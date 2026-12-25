@@ -1,0 +1,91 @@
+// Old versions of posts: the banner on /versions/…, the compare page, and `html.pane`
+// (a post shown inside the compare page, head.html).
+.version-banner {
+	margin: 0 0 24px; padding: 12px 16px;
+	border-left: 4px solid #b7791f; background: #fdf6e7; color: #4a3a17; font-size: 15px;
+	.post-container & p { margin: 0; }
+	.post-container & p + p { margin-top: 6px; }
+}
+html[data-theme="dark"] .version-banner { background: #2b2618; color: #e2d3ad; }
+
+html.pane {
+	.navbar, footer, .series-box, .series-toc, .side-series, .post-actions, .post-license, .pager, .related-posts, .backlinks,
+	.comment, .sidebar-container, .outline-reopen, .post-stale, .version-banner, .series-deck { display: none !important; }
+	.container { width: auto; max-width: 860px; margin-top: 0 !important; }
+	.page-header { margin-top: 16px; }
+	.page-header .title { font-size: 24px; }
+	.post-container { width: 100%; }
+	.vc-hit { outline: 3px solid #e0a030; outline-offset: 4px; }
+}
+
+.vc {
+	position: fixed; top: 61px; right: 0; bottom: 0; left: 0; z-index: 5;
+	display: flex; flex-direction: column; background: #fff; font-size: 14px;
+	a { color: @brand-primary; }
+}
+.vc-head {
+	flex: none; padding: 10px 16px; border-bottom: 1px solid #e3e6e8;
+	h1 { margin: 0 0 6px; font-size: 17px; line-height: 1.4; }
+}
+.vc-picks {
+	display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center;
+	label { margin: 0; font-weight: 400; }
+	select { max-width: 380px; padding: 2px 4px; border: 1px solid #c9d0d4; border-radius: 4px; background: #fff; color: inherit; }
+}
+.vc-note { margin: 6px 0 0; color: @gray; }
+.vc-tabs { display: none; }
+.vc-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 290px 1fr 1fr; }
+.vc-single { grid-template-columns: 290px 1fr; }
+.vc-list {
+	overflow: auto; padding: 8px 12px 30px; border-right: 1px solid #e3e6e8;
+	summary { padding: 6px 0; font-weight: 600; cursor: pointer; }
+	ul { margin: 0; padding: 0; list-style: none; }
+	li { margin: 0 0 2px; }
+	li button {
+		display: flex; gap: 8px; width: 100%; padding: 4px 6px; border: 0; border-radius: 4px;
+		background: none; color: inherit; text-align: left; line-height: 1.45;
+		&:hover { background: #eef4f5; }
+		&.is-active { background: #dcecef; }
+	}
+}
+.vc-kind { flex: none; color: @gray; }
+.vc-missing > summary { color: #a8330f; }
+.vc-hint { margin: 0 0 4px; color: @gray; font-size: 12.5px; }
+.vc-to { display: block; padding: 0 6px 4px 30px; font-size: 12.5px; color: @gray; }
+.vc-pane {
+	display: flex; flex-direction: column; min-width: 0;
+	& + & { border-left: 1px solid #e3e6e8; }
+	h2 { flex: none; margin: 0; padding: 7px 14px; border-bottom: 1px solid #e3e6e8; font-size: 14px; }
+	h2 a { margin-left: 12px; font-weight: 400; }
+	iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
+}
+@media (max-width: 991px) {
+	.vc-tabs {
+		display: flex; gap: 8px; margin-top: 8px;
+		button { flex: 1; padding: 6px 0; border: 1px solid #c9d0d4; border-radius: 4px; background: none; color: inherit; }
+		button[aria-selected="true"] { border-color: @brand-primary; color: @brand-primary; font-weight: 600; }
+	}
+	.vc-note { display: none; }
+	.vc-picks select { max-width: 100%; }
+	.vc-picks label { max-width: 100%; }
+	.vc-body, .vc-single { grid-template-columns: minmax(0, 1fr); }
+	.vc-list, .vc-pane { display: none; }
+	.vc-body[data-show="list"] .vc-list { display: block; }
+	.vc-body[data-show="old"] .vc-pane[data-pane="old"],
+	.vc-body[data-show="new"] .vc-pane[data-pane="new"] { display: flex; }
+}
+html:not(.author-ok) .vc { display: none; }
+body:has(.vc) footer { display: none; }
+html[data-theme="dark"] {
+	.vc { background: #17181b; color: #d5d7da; a { color: #5cc0d0; } }
+	.vc-head, .vc-list, .vc-pane + .vc-pane, .vc-pane h2 { border-color: #34373c; }
+	.vc-head h1, .vc-pane h2 { color: #e8eaed; }
+	.vc-picks select { background: #212327; border-color: #44484e; }
+	.vc-list li button:hover { background: #24282c; }
+	.vc-list li button.is-active { background: #20363b; }
+	.vc-missing > summary { color: #f0916f; }
+	.vc-kind, .vc-hint, .vc-note, .vc-to { color: #9aa0a6; }
+}
+html[data-theme="sepia"] .vc { background: #f4ecd8; select { background: #fbf5e6; } }
+
+.versions-index td:nth-child(1), .versions-index td:nth-child(5) { white-space: nowrap; }

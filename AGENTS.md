@@ -44,6 +44,8 @@ Workflow:
 
 - Content changes (posts, slides, figures) are committed straight to `master` and pushed; a PR
   only when the user asks. Run `npm run check` first.
+- Before a large rewrite, split or removal of a post, save the old one: `tools/versions.py save`
+  (`docs/agents/review.md`).
 - If the user's checkout is dirty in a file you need, work in a separate worktree and
   fast-forward `master`. Never edit their working tree.
 - Never edit `css/argan-blog*.css` or `js/blog.min.js` by hand: edit `less/` and `js/*.js`, then

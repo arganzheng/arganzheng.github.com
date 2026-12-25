@@ -1,0 +1,24 @@
+---
+layout: page
+title: 历史版本
+description: 被替换或下线的文章
+permalink: /versions/
+visibility: private
+noindex: true
+sitemap: false
+---
+
+{% if site.data.versions.size > 0 %}
+<div class="versions-index">
+<table>
+<thead><tr><th>旧版日期</th><th>文章</th><th>新版没有</th><th>替换原因</th><th></th></tr></thead>
+<tbody>
+{%- for v in site.data.versions %}
+<tr><td>{{ v.date }}</td><td><a href="{{ v.url | prepend: site.baseurl }}">{{ v.title }}</a></td><td>{{ v.missing }}</td><td>{{ v.note | escape }}</td><td>{% if v.posts.size > 0 %}<a href="{{ v.compare | prepend: site.baseurl }}">对比</a>{% else %}已下线{% endif %}</td></tr>
+{%- endfor %}
+</tbody>
+</table>
+</div>
+{% else %}
+<p>暂无历史版本</p>
+{% endif %}

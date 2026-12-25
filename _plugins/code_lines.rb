@@ -160,7 +160,7 @@ module CodeLines
 end
 
 Jekyll::Hooks.register :documents, :post_render do |doc|
-  next unless doc.output_ext == '.html' && doc.collection.label == 'posts'
+  next unless doc.output_ext == '.html' && %w[posts versions].include?(doc.collection.label)
   doc.output, _refs, unused = CodeLines.process(doc.output)
   # the search index (_plugins/search_index.rb) and the WeChat export read
   # doc.content, so the directive lines must go from there as well

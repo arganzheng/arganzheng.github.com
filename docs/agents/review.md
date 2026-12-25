@@ -18,6 +18,17 @@ review of a content change.
   PNGs and show it the way the user's global rules say. Every item states 修改前 / 修改后 /
   改了什么 / 为什么改; the report lists results, leftovers and open questions.
 
+## Keep the old version before a large rewrite
+
+- Before rewriting, splitting, merging or taking down a post: `tools/versions.py save <slug> --note
+  "<why it is replaced>"` (`--of a,b` when several posts replace it; `retire` to take it down).
+  Commit it with the rewrite. Small edits need no snapshot.
+- After the rewrite, open `/versions/<slug>/<date>/compare.html` and go through 新版没有: put back
+  what is useful or move it to the post where it belongs. Give the user this page with the report.
+- Figures edited or deleted: `tools/versions.py sync`, same commit.
+- Bring one back: `tools/versions.py restore <slug>/<date>` (today's text is saved first). For one
+  passage or figure, copy it from `_versions/<slug>/<date>.md`.
+
 ## PR workflow (only when the user asks for a review)
 
 1. Separate worktree: `git worktree add ../arganzheng.github.com-rev-<topic> -b rev/<topic>`.

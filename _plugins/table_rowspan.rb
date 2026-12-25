@@ -66,7 +66,7 @@ module TableRowspan
 end
 
 Jekyll::Hooks.register :documents, :post_render do |doc|
-  next unless doc.output_ext == '.html' && doc.collection.label == 'posts'
+  next unless doc.output_ext == '.html' && %w[posts versions].include?(doc.collection.label)
   doc.output = TableRowspan.process(doc.output)
   doc.content = TableRowspan.process(doc.content)
 end

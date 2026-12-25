@@ -1,0 +1,45 @@
+---
+layout: default
+---
+{%- comment -%} Old | new side by side, each side the real page in an iframe (`?pane=1` hides its chrome: head.html, less/versions.less). Script: js/version-compare.js. {%- endcomment -%}
+{%- assign v = page.version -%}
+<div class="vc">
+    <header class="vc-head">
+        <h1>{{ v.title | escape }}</h1>
+        <div class="vc-picks">
+            <label>旧版 <select class="vc-version">
+                {%- for s in page.siblings %}<option value="{{ s.compare | prepend: site.baseurl }}"{% if s.compare == v.compare %} selected{% endif %}>{{ s.date }} · {{ s.title | escape }}</option>{% endfor -%}
+            </select></label>
+            {% if v.posts.size > 0 %}<label>新版 <select class="vc-post">
+                {%- for p in v.posts %}<option value="{{ p.url | prepend: site.baseurl }}">{{ p.title | escape }}</option>{% endfor -%}
+            </select></label>{% endif %}
+            <a href="{{ '/versions/' | prepend: site.baseurl }}">全部旧版</a>
+        </div>
+        {% if v.note %}<p class="vc-note">替换原因：{{ v.note | escape }}</p>{% endif %}
+        <div class="vc-tabs" role="tablist"><button type="button" data-pane="list">清单</button><button type="button" data-pane="old">旧版</button>{% if v.posts.size > 0 %}<button type="button" data-pane="new">新版</button>{% endif %}</div>
+    </header>
+    <div class="vc-body{% if v.posts.size == 0 %} vc-single{% endif %}" data-show="list">
+        <nav class="vc-list" aria-label="旧版内容的去向">
+            {%- assign states = 'missing,similar,moved,kept' | split: ',' -%}
+            {%- for st in states -%}
+            {%- assign rows = v.items | where: 'status', st -%}
+            <details class="vc-group vc-{{ st }}"{% unless st == 'kept' %} open{% endunless %}>
+                <summary>{% case st %}{% when 'missing' %}新版没有{% when 'similar' %}改写了{% when 'moved' %}挪到别的文章{% else %}原样还在{% endcase %} <b>{{ rows.size }}</b></summary>
+                {% if st == 'missing' and rows.size > 0 %}<p class="vc-hint">标题、图片和文字都没有对上的，重点看这一组。</p>{% endif %}
+                {% if st == 'similar' and rows.size > 0 %}<p class="vc-hint">按文字相似度找到的最接近处，可能不准。</p>{% endif %}
+                <ul>
+                {%- for r in rows %}
+                    <li><button type="button" data-kind="{{ r.kind }}" data-title="{{ r.title | escape }}" data-file="{{ r.file }}"{% if r.to %} data-to="{{ r.to.url | prepend: site.baseurl }}" data-to-title="{{ r.to.item | escape }}" data-to-file="{{ r.to.file }}"{% endif %}><span class="vc-kind">{% case r.kind %}{% when 'section' %}节{% when 'figure' %}图{% else %}表{% endcase %}</span>{{ r.title | escape }}</button>
+                    {%- if r.to %}<span class="vc-to">→ {% assign same = v.posts | where: 'url', r.to.url %}{% if same.size == 0 or v.posts.size > 1 %}《{{ r.to.title | escape }}》{% endif %}{% if st == 'similar' %}{{ r.to.item | escape }}{% endif %}</span>{% endif %}</li>
+                {%- endfor %}
+                </ul>
+            </details>
+            {%- endfor -%}
+        </nav>
+        <section class="vc-pane" data-pane="old"><h2>旧版 {{ v.date }}<a href="{{ v.url | prepend: site.baseurl }}" target="_blank" rel="noopener">单独打开</a></h2>
+            <iframe class="vc-old" title="旧版" data-src="{{ v.url | prepend: site.baseurl }}?pane=1"></iframe></section>
+        {% if v.posts.size > 0 %}<section class="vc-pane" data-pane="new"><h2><span class="vc-new-name">新版</span><a class="vc-open-new" href="{{ v.posts[0].url | prepend: site.baseurl }}" target="_blank" rel="noopener">单独打开</a></h2>
+            <iframe class="vc-new" title="新版" data-src="{{ v.posts[0].url | prepend: site.baseurl }}?pane=1"></iframe></section>{% endif %}
+    </div>
+</div>
+<script src="{{ '/js/version-compare.js' | prepend: site.baseurl }}?v={{ '/js/version-compare.js' | asset_v }}" defer></script>

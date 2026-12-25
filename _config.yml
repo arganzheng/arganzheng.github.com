@@ -55,6 +55,14 @@ kramdown:
 
 
 
+# Old versions of posts (_plugins/versions.rb, tools/versions.py)
+collections:
+  versions:
+    output: true
+    permalink: /versions/:path.html
+
+
+
 # Slides (reveal.js)
 # Markdown files live directly in `slides/foo.md`, with `layout: slides`.
 # This is 100% compatible with GitHub Pages / safe mode.

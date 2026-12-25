@@ -150,6 +150,21 @@ search, themes, the service worker, or anything in `js/*.js`, `less/*.less`, `_i
   `blog:viewer` confirms the author. Jekyll still writes the HTML: source and deployed markup
   remain public, so this is not secrecy.
 
+## Old versions (`_versions/`, `/versions/`)
+
+- `_plugins/versions.rb` + `tools/versions.py` (both headers document the format). Snapshots are the
+  collection `versions`, not in `site.posts`: absent from home, series, tags, search, feed, sitemap;
+  `noindex`. A `_plugins/` text transform must accept the collection labels `posts` and `versions`.
+- `/versions/<slug>/<date>.html` (layout `version`) is readable by anyone with the link, so posts can
+  cite it. The entry points are author-only: 历史版本 in `post-meta.html` (`.post-history`),
+  `/versions/` and the compare pages (`visibility: private`).
+- Compare page: `_layouts/version-compare.html`, `js/version-compare.js` (not in the bundle),
+  `less/versions.less`. Each side is the real page in an iframe with `?pane=1`; `head.html` then sets
+  `html.pane`, which hides the page chrome and turns off view counting and reading progress. New
+  page chrome must be hidden there too.
+- `Versions.compare` statuses: `missing`, `similar` (idf cosine over the new posts, their series and the posts they link to),
+  `moved` (same title or file in another post), `kept`.
+
 ## Home, lists, archive
 
 - `_plugins/home_flow.rb` sets `hidden: true` on `category: life` and `pinned: true` posts so

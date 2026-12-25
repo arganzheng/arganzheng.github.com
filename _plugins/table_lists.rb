@@ -31,7 +31,7 @@ module TableLists
 end
 
 Jekyll::Hooks.register :documents, :post_render do |doc|
-  next unless doc.output_ext == '.html' && doc.collection.label == 'posts'
+  next unless doc.output_ext == '.html' && %w[posts versions].include?(doc.collection.label)
   doc.output = TableLists.process(doc.output)
   doc.content = TableLists.process(doc.content)
 end

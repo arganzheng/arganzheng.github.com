@@ -12,6 +12,7 @@
 # 1b. Q&A footnotes: every [^qN] marker has exactly one definition, numbered in reading order
 # 1c. tools/*.test.rb — unit tests of the _plugins/ text transforms (tools/run-tests.sh)
 # 1d. step-through animations: img/in-post/*.steps.json ids exist in the svg next to it (tools/anim-lint.py)
+# 1e. old versions of posts: the figures they show are kept (tools/versions.py check)
 # 2. css/argan-blog{,.min}.css are exactly what less/ compiles to (npm run css)
 # 3. js/blog.min.js is exactly what js/*.js bundle to (npm run js)
 # 4. jekyll build --future --unpublished --strict_front_matter -> _site-check (must print "done in";
@@ -46,6 +47,9 @@ tools/run-tests.sh && ok "all test suites pass" || bad "a plugin test failed —
 step "Step-through animations (img/in-post/*.steps.json)"
 python3 tools/anim-lint.py && ok "every step table matches its svg and is used by a post" || bad "fix the step table or regenerate the svg — see above"
 
+step "Old versions of posts (_versions/)"
+python3 tools/versions.py check && ok "every snapshot still has its figures and its new post" || bad "run: tools/versions.py sync, and commit img/versions/ — see above"
+
 step "css/ is built from less/"
 tools/build-css.sh --check >/dev/null 2>&1 && ok "css/argan-blog{,.min}.css match less/" || bad "css/ is stale or hand-edited — run: npm run css"
 
@@ -70,7 +74,7 @@ step "Internal links (lychee --offline)"
 if [ "${SKIP_LINKS:-}" = 1 ]; then echo "skipped (SKIP_LINKS=1)"
 elif ! command -v lychee >/dev/null; then echo "skipped (brew install lychee)"
 else
-  lout=$(lychee --offline --root-dir "$PWD/_site-check" --include-fragments --exclude '/tags/?#' --exclude-path _site-check/slides --no-progress '_site-check/**/*.html' 2>&1)
+  lout=$(lychee --offline --root-dir "$PWD/_site-check" --include-fragments --exclude '/tags/?#' --exclude-path _site-check/slides --exclude-path '_site-check/versions/.*/[0-9-]+\.html$' --no-progress '_site-check/**/*.html' 2>&1)
   if [ $? -eq 0 ]; then ok "$(printf '%s' "$lout" | grep -E '^[0-9]+ Total' || echo 'all internal links resolve')"
   else printf '%s\n' "$lout" | grep -vE '^\s*$' | tail -30; bad "broken internal links"; fi
 fi
