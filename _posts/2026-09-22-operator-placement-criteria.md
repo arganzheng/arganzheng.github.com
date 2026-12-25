@@ -24,7 +24,13 @@ Table: 算子库的四层（发版间隔按 2026 年各库 tag 日期算）
 
 下层被上层依赖，依赖只往作用范围更大的层指：vLLM 调 FlashInfer，FlashInfer 调 cuBLAS，反过来不行。一个算子「放在哪一层」，就是它的源码和发版归哪个仓库管、哪些上层能直接调用它。
 
-例子沿用那一篇的场景：vLLM v0.35.0，两块 H100，[TP](# "tip: Tensor Parallelism，张量并行：把一层的权重切到多块卡上，每块卡算一部分。TP=2 时 Llama 3 8B 的 8 个 KV head 每卡分到 4 个。")=2，Llama 3 8B，只改一处：权重换成 FP8 块量化格式，每 128 × 128 个权重共用一个 scale，激活在前向时按每 1 × 128 个元素一个 scale 现场量化。FP8 是每个数只占 1 字节的浮点格式（这里用 E4M3：4 位指数、3 位尾数，最大值 448）；scale 是一个 fp32 缩放因子，真实值 ≈ FP8 值 × scale。一组数共用一个 scale，取法是让组里绝对值最大的数正好映射到 448 附近。块越小，scale 越多、精度越好，128 是精度和 scale 开销之间的折中。batch 为 64 的一步 decode 里（每个请求这一步只算 1 个新 token，所以矩阵的行数 M = 64），一层 decoder 有两个算子挨在一起：
+例子沿用那一篇的场景：vLLM v0.35.0，两块 H100，[TP](# "tip: Tensor Parallelism，张量并行：把一层的权重切到多块卡上，每块卡算一部分。TP=2 时 Llama 3 8B 的 8 个 KV head 每卡分到 4 个。")=2，Llama 3 8B，只改一处：权重换成 FP8 块量化格式。先认识这种格式：
+
+- **FP8** 是每个数只占 1 字节的浮点格式（这里用 E4M3：4 位指数、3 位尾数，最大值 448），范围小，要配一个缩放因子才装得下真实的数；
+- **scale** 就是这个缩放因子，一个 fp32，真实值 ≈ FP8 值 × scale。一组数共用一个 scale，让组里绝对值最大的数正好映射到 448 附近；
+- **块量化**说的是怎样分组：权重每 128 × 128 个共用一个 scale，激活每 1 × 128 个共用一个、前向时现场量化。块越小精度越好，scale 也越多，128 是折中。
+
+一步 decode 的 batch 是 64，每个请求只算 1 个新 token，所以矩阵的行数 M = 64。一层 decoder 里有两个算子挨在一起：
 
 - 投影 GEMM：FP8 块量化线性层的候选实现里，M ≥ 32 时用的是 [DeepGEMM](# "tip: DeepSeek 开源的 FP8 GEMM 库，含稠密 GEMM、MoE 的分组 GEMM 等 kernel，在用户机器上 JIT 编译。vLLM 把它的源码编进自己的 wheel，v0.35.0 取自 vLLM 组织维护的分支。") 的 `fp8_gemm_nt`。vLLM 在 `vllm-project/DeepGEMM` 维护一份分支，按提交钉住、编进自己的 wheel，但这个 kernel 的契约由 DeepGEMM 定；
 - KV 写入：`reshape_and_cache_flash`，vLLM 自己写在 `csrc` 里、自己维护的 CUDA kernel。
@@ -37,7 +43,12 @@ Table: 算子库的四层（发版间隔按 2026 年各库 tag 日期算）
 
 ## 一、总览
 
-本文按**先立判据，再校准，再定规则，最后逐个判定**来组织。第二章给出六条判据，每条说明在源码里查什么；第三章拿开头那对算子校准判据，看六条判据怎样把两个都是手写 kernel 的算子分到两层；第四章处理判据之间的冲突，给出以状态耦合为准的理由和一张判定流程；第五章用流程判定七个真实算子，每个都给出源码证据；第六章反过来看放错层的代价，以及怎样确认运行时实际用了哪一层的实现。第二章的每条判据都配一个决策例子和一个放错的代价，数字都按开头的场景算。
+本文分四步：
+
+1. **立判据**（第二章）：六条判据，每条说明在源码里查什么，配一个决策例子和一个放错的代价；
+2. **校准**（第三章）：拿开头那对算子试一遍，看六条判据怎样把它们分到两层；
+3. **定规则**（第四章）：判据互相冲突时听谁的，最后得到一张判定流程；
+4. **应用**（第五、六章）：用流程判定七个真实算子，再看放错层的代价。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -101,7 +112,11 @@ Table: 本文的章节安排
 
 这里的「私有」不是指代码不公开，而是指**格式由这个引擎定义、随这个引擎变化**。vLLM 的 KV 写入用 -1 表示「这个 token 不写」，SGLang 把同样的 token 指向一个预留的 0 号 slot：同一件事，两个引擎各有一套约定（第三章第 2 节）。
 
-拿 KV 写入的位置参数 `slot_mapping` 看一个私有约定是怎样来的。vLLM 把 KV cache 切成固定大小的块（`block_size` 默认 64 个 token，本文的例子为了好画都取 16），每个 token 的 K、V 占一个 slot，slot 号 = 块号 × `block_size` + 块内位置。请求 A 的 `block_table` 是 `[7, 3]`，它的第 21 个 token 位置是 20，落在第 20 // 16 = 1 个块（块 3）的第 20 % 16 = 4 格，slot 号是 3 × 16 + 4 = 52。这一步还要过一道 [CUDA Graph](# "tip: 把一串 kernel 的启动录下来、之后按同样的形状整串重放，省掉每个 kernel 的 CPU 启动开销。只能重放录过的 batch 大小，vLLM 默认录 1、2、4、8、16、24……") 补齐：65 个请求要补到录过的 72 行，多出的 7 行不是真 token，`slot_mapping` 里写 -1，写入 kernel 见到负数就跳过。
+拿 KV 写入的位置参数 `slot_mapping` 看一个私有约定是怎样来的：
+
+- vLLM 把 KV cache 切成固定大小的块（默认 64 个 token，本文为了好画都取 16），每个 token 的 K、V 占一个 slot，slot 号 = 块号 × 块大小 + 块内位置；
+- 例如请求 A 的块表是 `[7, 3]`，它的第 21 个 token 位置是 20，落在第 2 个块（块 3）的第 4 格，slot 号是 3 × 16 + 4 = 52；
+- 还有一道补齐。[CUDA Graph](# "tip: 把一串 kernel 的启动录下来、之后按同样的形状整串重放，省掉每个 kernel 的 CPU 启动开销。只能重放录过的 batch 大小，vLLM 默认录 1、2、4、8、16、24……") 只能重放录过的 batch 大小，65 个请求要补到 72 行。多出的 7 行不是真 token，`slot_mapping` 里写 -1，写入 kernel 见到负数就跳过。
 
 -1 是 vLLM 定的约定，换一个不知道它的实现会怎样？用一行通用的 PyTorch 下标写入代替写入 kernel，在 8 个 slot 的玩具缓存上试：
 
@@ -200,7 +215,10 @@ flowchart LR
 
 **决策例子**：top-k / top-p 采样 kernel。它的参数是 logits、每个请求的 k 和 p，vLLM 的 `Sampler.sample` 和 SGLang 的采样器都调同一组 FlashInfer 函数，复用读数 2；契约多年不变（从概率分布里截掉 top-k / top-p 之外的词再抽样）。复用高、契约一致，所以 kernel 放在 FlashInfer，一处修好两个引擎都受益。
 
-**放错的代价**：复用高的算子留在某一个引擎里，另一个引擎就复制一份。SGLang 的 custom all-reduce CUDA kernel 注明「Adapted from vllm v0.8.2」（2025-03-24），现在 SGLang 的版本 799 行、vLLM 的 364 行；SGLang 后来又重写了一版 `CustomAllReduceV2`，在 CUDA 上默认用它，同一类 kernel 一共维护着三份。MoE 的 Triton kernel 也是这样，vLLM 和 SGLang 的调优配置各有 369 和 405 个，同一块 GPU 要调两遍（第六章第 2 节）。
+**放错的代价**：复用高的算子留在某一个引擎里，别的引擎就复制一份，之后各自维护（第六章第 2 节）：
+
+- SGLang 的 custom all-reduce kernel 是从 vLLM v0.8.2 改来的，后来又自己重写了一版，同一类 kernel 一共维护着三份；
+- MoE 的 Triton kernel 也是这样，vLLM 和 SGLang 的调优配置各有 369 和 405 个，同一块 GPU 要调两遍。
 
 读数高，算子值得放到作用范围更大的层，修一个 bug 所有使用方都受益；读数低，放下去也没有第二个使用方分摊维护。
 
@@ -210,7 +228,7 @@ flowchart LR
 
 查法是看契约在最近几个版本里的变化：
 
-- vLLM 的 KV cache 存储类型 `CacheDType` 在 v0.10.0（2025-07-23）有 5 种取值，v0.18.0（2026-03-19）8 种，v0.20.0 15 种，v0.28.0（2026-08-24）17 种，v0.35.0（2026-12-07）23 种：一年多里加了按 token 与 head 分组量化的 int4 / int8 / fp8、NVFP4，还有几种 turboquant 和 octave。`reshape_and_cache_flash` 的 `kv_cache_dtype` 参数每多一种取值，写入 kernel 就要多一个分支；
+- vLLM 的 KV cache 存储类型 `CacheDType`，从 v0.10.0（2025-07-23）的 5 种取值涨到 v0.35.0（2026-12-07）的 23 种（下图），新增的有按 token 与 head 分组量化的 int4 / int8 / fp8、NVFP4 等。每多一种，写入 kernel 就要多一个分支；
 - FP8 块量化 GEMM 的契约是「FP8 激活加每 1 × 128 一个 scale，乘以 FP8 权重加每 128 × 128 一个 scale，输出 bf16」。vLLM 的 `DeepGemmFp8BlockScaledMMKernel.can_implement` 只接受激活分组 `GroupShape(1, 128)`，给 FlashInfer 实现写的 `can_implement` 做同样的检查：两家库实现的是同一个契约。
 
 ![vLLM 的 KV 存储类型 CacheDType 的取值个数（v0.10.0 到 v0.35.0）](/img/in-post/operator-placement-criteria-dtype-growth.svg)
@@ -220,7 +238,10 @@ flowchart LR
 - 16 个半月（2025-07-23 到 2026-12-07）多了 18 种取值，平均不到一个月一种；每种都要写入 kernel 加一个分支（量化方式、scale 的形状、每个 slot 的字节数都不同），读这份 KV 的 attention kernel 也要跟着认它；
 - 新取值跟着模型和部署需求来：`fp8_ds_mla` 只有 DeepSeek 稀疏 MLA 的几个后端（`flashmla_sparse` 等）认，`nvfp4` 是每个数 4 位的 NVIDIA FP4 格式，`int4_per_token_head` 再把 KV 压到每个数半字节。**契约的变化速度由模型的变化速度决定**，不由算子本身决定。
 
-**决策例子**：v0.20.0 加 `nvfp4` 这种 KV 存储类型，写入那一半放在哪？契约（每个 slot 存什么、scale 放在哪）刚出现、下一版可能还要改（v0.28.0 又加了 `nvfp4_4over6`），按这条判据先放在引擎里，随 vLLM 两周多一版迭代。v0.32.0 起，Hopper 上的 `nvfp4` 写入改由 FlashInfer 来做（第四章第 3 节）。另一边，FP8 块量化 GEMM 的契约固定是激活 1 × 128、权重 128 × 128 各一个 scale，DeepGEMM 和 FlashInfer 两个实现的 `can_implement` 都按这个形状检查，可以交给领域库。
+**决策例子**：同样是和 FP8、FP4 打交道的两个算子，收敛程度不同，去处就不同：
+
+- **`nvfp4` 格式的 KV 写入**（v0.20.0 新增）：每个 slot 存什么、scale 放在哪都刚定下来，下一版可能还要改（v0.28.0 又加了 `nvfp4_4over6`）。先放在引擎里，随 vLLM 两周多一版迭代。v0.32.0 起，Hopper 上的这种写入改由 FlashInfer 来做（第四章第 3 节）；
+- **FP8 块量化 GEMM**：契约固定是激活 1 × 128、权重 128 × 128，DeepGEMM 和 FlashInfer 两个实现都按这个形状检查，可以交给领域库。
 
 **放错的代价**：假设 KV 写入一开始就放在 FlashInfer，18 种新取值每一种都要走「FlashInfer 改 kernel、发版、vLLM 改钉版本、vLLM 发版」，按第 5 节的数，每种最晚 38 天才能用；而 vLLM 自己加，最晚 23 天。
 
@@ -236,9 +257,18 @@ flowchart LR
 - custom all-reduce 依赖卡间的 P2P 直连：`should_custom_ar` 的注释写着，4 块以上没有 NVLink 的卡上，它比 NCCL 快不了多少，所以只在两卡或全互联时启用；
 - RMSNorm 是逐元素计算加一次规约，带宽受限，用原语写就够：开编译时 Inductor 把原语和前后的算子融合成一个 Triton kernel，这是 vLLM 的默认做法（[《算子的实现路线》的「编译器自动融合」](/operator-implementation-routes.html#1-编译器自动融合inductor-把原语融成一个-kernel)）。
 
-架构号后缀的含义：`9.0a` 里的 `a` 表示只在这一代芯片上有的指令（Hopper 的 [WGMMA](# "tip: Warp Group Matrix Multiply-Accumulate，Hopper 上由 4 个 warp 一起发起的异步矩阵乘指令，FP8 GEMM 要靠它跑满张量核。") 只能用 `sm_90a` 编译），编出来的代码换到别的架构上不能跑；`f` 表示同一族芯片都能跑的指令子集（CUDA 12.9 起有）。vLLM 给 DeepGEMM 编的是 `9.0a`、`10.0f`、`10.7f`（CUDA 13.4 起）、`12.0f` 四份，每份要求的最低 CUDA 版本都不一样：**硬件亲和度高的算子，每多一代硬件就多一份要编、要测、要调的代码**。
+架构号的后缀说的是这份机器码能在哪些卡上跑：
 
-判断一个算子吃不吃硬件，先算它在真实形状下是算力受限还是带宽受限。算术强度 = 浮点运算次数 ÷ 读写显存的字节数；H100 SXM 的 FP8 稠密算力 1979 TFLOPS、显存带宽 3.35 TB/s，两者之比约 591 FLOP/B，算术强度高于它时速度由算力决定，低于它时由带宽决定。代进开头的场景（qkv_proj：K = 4096，每卡 N = 3072）：
+- `9.0a` 的 `a`：用了只有这一代芯片才有的指令，换到别的架构上不能跑。例如 Hopper 的 [WGMMA](# "tip: Warp Group Matrix Multiply-Accumulate，Hopper 上由 4 个 warp 一起发起的异步矩阵乘指令，FP8 GEMM 要靠它跑满张量核。")；
+- `10.0f` 的 `f`：只用同一族芯片都有的指令，这一族都能跑（CUDA 12.9 起有）。
+
+vLLM 给 DeepGEMM 编了 `9.0a`、`10.0f`、`10.7f`、`12.0f` 四份。**硬件亲和度高的算子，每多一代硬件就多一份要编、要测、要调的代码**。
+
+判断一个算子吃不吃硬件，先问一句：**它的时间花在算上，还是花在搬数据上？** 用算术强度来量：算术强度 = 浮点运算次数 ÷ 读写显存的字节数。H100 SXM 的 FP8 算力是 1979 TFLOPS，显存带宽是 3.35 TB/s，两者一除约 591：每搬 1 字节，它来得及算 591 次。强度比 591 低，速度由带宽决定；比 591 高，由算力决定。
+
+![三个场景的算术强度在 H100 上落在哪一边](/img/in-post/operator-placement-criteria-intensity.svg)
+
+数字是这样来的（qkv_proj：K = 4096，每卡 N = 3072）：
 
 | 算子与场景 | 计算量 | 读写字节 | 算术强度（FLOP/B） | 算力下限 | 带宽下限 |
 |---|---:|---:|---:|---:|---:|
@@ -404,7 +434,7 @@ Table: vLLM 与 SGLang 的 KV 写入约定
 - 补齐行的写法相反：vLLM 用一个不存在的位置 -1，SGLang 用一个真实存在、专门留着不用的位置 0；
 - 两套约定交叉使用就出错。vLLM 的 -1 交给 SGLang 的 `store_cache`，不在 `[0, size_limit)` 里，触发设备端断言（`store_cache` 的文档字符串写着越界下标会这样「fail fast」）；SGLang 的 0 交给 vLLM 的 `reshape_and_cache_flash`，0 是合法 slot，会真的写进块 0 的第 0 格。**同一个「不写」，在两个引擎里是两个不兼容的数**。
 
-FlashInfer 作为独立领域库，也提供了写入函数 `flashinfer.page.append_paged_kv_cache`，按它自己定义的分页格式写。vLLM v0.35.0 和 SGLang v1.0.0 都没有调用它：vLLM 的 FlashInfer 后端写 bf16、FP8 的 KV 时用的仍是 vLLM 自己的 `reshape_and_cache_flash`（`vllm/v1/attention/backends/flashinfer.py`），SGLang 用自己的 `store_cache`。
+FlashInfer 也提供了写入函数 `flashinfer.page.append_paged_kv_cache`，按它自己定义的分页格式写。两个引擎都没有调用它：vLLM 的 FlashInfer 后端写 bf16、FP8 的 KV 时，用的仍是自己的 `reshape_and_cache_flash`；SGLang 用自己的 `store_cache`。
 
 **说明**：
 
@@ -535,7 +565,10 @@ Table: 判据指向不同层的三个算子
 
 **3、状态的不变量只有引擎能测。**
 
-「-1 跳过」「补齐行不写」「不归本卡的 token 不写」这些条件（第二章第 1 节的玩具例子里，不认识 -1 的写入会改坏别的请求的 KV），测试数据要由引擎的调度器和 batch 构造逻辑造出来，vLLM 的 `tests/kernels/attention/test_cache.py` 把 `reshape_and_cache_flash` 按 NHD / HND 两种布局、`auto` / `fp8` / `nvfp4` 三种存储类型、按张量与按 head 两种 scale、CUDA 与 Triton 两个实现参数化测试，这组组合由 vLLM 支持的格式决定，换一个引擎就是另一组。放进下层库，库的 CI 既不知道该测哪些组合，也造不出真实的补齐行，正确性只能由引擎在升级时回头验收。
+「-1 跳过」「不归本卡的 token 不写」这类条件，测试数据要由引擎的调度器造出来。
+
+- vLLM 的 `tests/kernels/attention/test_cache.py` 把布局、存储类型、scale 的粒度、CUDA 与 Triton 两个实现逐一组合起来测，这些组合由 vLLM 支持的格式决定，换一个引擎就是另一组；
+- 放进下层库，库的 CI 既不知道该测哪些组合，也造不出真实的补齐行，正确性只能由引擎在升级时回头验收。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -577,7 +610,9 @@ flowchart TB
 
 > [!NOTE] Java 经验参照：ORM 的持久化上下文与 JDBC 驱动
 >
-> Hibernate 一类 ORM 框架有自己的持久化上下文：一级缓存、脏检查用的快照、实体的标识映射，这些都是 ORM 私有的状态。真正执行 SQL 的 JDBC 驱动不认识这些状态，它只接收 SQL 字符串和绑定参数。ORM 每次刷新时把自己的状态翻译成 SQL 与参数，交给驱动执行。这和 vLLM 把 `block_table` 翻译成 FlashInfer 的分页描述、再交给 attention kernel 是同一个结构：私有状态留在上层，翻译成显式参数，下层只做无状态的执行。没有哪个 JDBC 驱动会去实现 Hibernate 的一级缓存。
+> Hibernate 这类 ORM 框架有自己的私有状态：一级缓存、脏检查用的快照、实体的标识映射。执行 SQL 的 JDBC 驱动不认识这些，它只收 SQL 字符串和绑定参数。ORM 每次刷新时把自己的状态翻译成 SQL 与参数，交给驱动执行。
+>
+> vLLM 把 `block_table` 翻译成 FlashInfer 的分页描述、再交给 attention kernel，是同一个结构：私有状态留在上层，翻译成显式参数，下层只做无状态的执行。
 >
 > 对不上的地方在接口由谁定义。JDBC 的接口（`java.sql` 包）由 JDK 定义，所有驱动实现同一套，ORM 只写一个翻译层；算子库的接口由各库自己定义，FlashInfer 的分页描述、DeepGEMM 的分组布局各是一套，引擎每接一个库就要多写一个翻译层。
 
@@ -759,7 +794,7 @@ CUDA 平台上，FP8 块量化线性层按一张有序表选实现，第一个�
 
 Table: CUDA 上 FP8 块量化线性层的候选顺序（vLLM v0.35.0 _POSSIBLE_FP8_BLOCK_KERNELS）
 
-第一项的选择写在一个 `torch.cond` 里：M < 32 走 FlashInfer 的 swapAB 写法，M ≥ 32 走 DeepGEMM；FlashInfer 的这个 kernel 只在 compute capability 9.0 上、并且装的 FlashInfer 带有 `fp8_blockscale_gemm_sm90` 时可用，第一项还要求它包着的 DeepGEMM 也可用，有一个不满足，第一项整个不可用，落到第二项。开头的例子 batch 为 64，M = 64，两种情况下用的都是 DeepGEMM。
+第一项是两个库的组合：M < 32 走 FlashInfer，M ≥ 32 走 DeepGEMM。开头的例子 M = 64，用的是 DeepGEMM。
 
 选择分两次：启动时每类层按候选表挑一次类，之后每次前向在第一项里面按 M 再分一次。拿开头的 qkv_proj（每卡 N = 3072、K = 4096）走一遍：
 
@@ -795,7 +830,8 @@ flowchart TB
 **说明**：
 
 - 第一项是个组合类：`is_supported` 和 `can_implement` 都要求 FlashInfer 和 DeepGEMM **两边同时**满足，所以在 B200 上它因为 compute capability 不是 9.0 整个落空，直接用第二项的 DeepGEMM；
-- M 的分界是精度问题：`_dynamic_flashinfer_deepgemm_blockscale_gemm_impl` 的文档字符串写着，DeepSeek-V3.1 在 M ≥ 32 时用 FlashInfer 的写法，GSM8K 只有 88%，用 DeepGEMM 是 95%，所以只把 M < 32 交给 FlashInfer。分支写成 `torch.cond` 而不是 `if`，是为了让 `torch.compile` 把两条路径都录进图里。设了 `VLLM_BATCH_INVARIANT` 时不分支，一律走 DeepGEMM；
+- M 按 32 分界是为了精度：源码的文档字符串写着，DeepSeek-V3.1 在 M ≥ 32 时用 FlashInfer 的写法，GSM8K 只有 88%，用 DeepGEMM 是 95%；
+- 分支写成 `torch.cond` 而不是 `if`，是为了让 `torch.compile` 把两条路径都录进图里。设了 `VLLM_BATCH_INVARIANT` 时不分支，一律走 DeepGEMM；
 - 排查时，启动日志里的类名只说明选中了哪一项；第一项在每一步走哪个库要看这一步的 M。想跳过某一项，把类名写进 `VLLM_DISABLED_KERNELS`（逗号分隔），`is_supported_and_can_implement_kernel` 第一件事就是查它。
 
 **契约收敛之后，几个库在同一个接口上竞争，引擎只负责挑**：表里同一个契约有 8 个实现，来自两个领域库、vLLM 自己和 PyTorch。怎样挑、挑不到怎样办，是[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)的内容。
@@ -807,7 +843,7 @@ flowchart TB
 - **依赖的私有结构**：读的是 vLLM 的 KV 布局，但布局和块号以显式参数传入（FlashAttention 直接收 `block_table`，FlashInfer 收 CSR 三数组），kernel 不知道调度器的存在；
 - **结论**：独立领域库，翻译层与写入算子留在引擎。
 
-vLLM 自己曾经有一个 CUDA 版的 PagedAttention kernel（`paged_attention_v1` / `v2`），这个项目最早就是因它出名的。2026-07-02 的提交「Delete PagedAttention」（随 v0.25.0 发布）把它从 CUDA 构建里删掉了，删了 1472 行，只在 `csrc/rocm/` 里还留着一份给 AMD 用。读分页 KV 的 kernel 交给了领域库，因为领域库已经支持用显式的块表读分页 KV。
+vLLM 自己曾经有一个 CUDA 版的 PagedAttention kernel，这个项目最早就是因它出名的。2026-07-02 的提交「Delete PagedAttention」（随 v0.25.0 发布）把它从 CUDA 构建里删掉了，只给 AMD 留了一份：领域库已经支持按显式的块表读分页 KV，引擎不必再自己维护一个。
 
 ### 4. RMSNorm：交给框架与编译器
 
@@ -816,7 +852,13 @@ vLLM 自己曾经有一个 CUDA 版的 PagedAttention kernel（`paged_attention_
 - **依赖的私有结构**：无。参数是输入、权重、epsilon；
 - **结论**：框架与编译器。
 
-六条判据的读数：没有私有状态；契约多年不变；带宽受限、硬件亲和度低，Inductor 生成的 kernel 还能和前后的加残差、量化融在一起；每个框架都有一份（PyTorch 的 `_fused_rms_norm`、FlashInfer 的 `rmsnorm`、TE 的 `nvte_rmsnorm_fwd`、vLLM 的 `_C.rms_norm`），复用到处都是，正说明它简单到每家都能写。vLLM 开编译时默认的优先级 `["native"]` 就是这个结论。
+六条判据的读数：
+
+- 没有私有状态，契约多年不变；
+- 带宽受限，硬件亲和度低，Inductor 生成的 kernel 还能和前后的加残差、量化融在一起；
+- 每个框架都有一份（PyTorch、FlashInfer、TE、vLLM 各一个），正说明它简单到每家都能写。
+
+vLLM 开编译时默认的优先级 `["native"]` 就是这个结论。
 
 例外是 TP > 1 的时候：[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)讲过，H100、TP=2 的默认配置下，all-reduce、加残差和 RMSNorm 被一起换成 FlashInfer 的 `allreduce_fusion`。被交给领域库的是那个融合算子，决定它去处的是 all-reduce 的硬件亲和度，不是 RMSNorm。
 
@@ -885,7 +927,9 @@ sequenceDiagram
 - 不在 CUDA Graph 里时走 `registered=False`：每次先把输入拷进初始化时登记好的缓冲区，源码注释估计这次拷贝不超过总延迟的 1%；
 - 这个过程把引擎的三样东西绑在一起：何时捕获 CUDA Graph（vLLM 的 model runner 决定）、在哪个进程组上通信（vLLM 的并行状态）、哪些地址进图（vLLM 的输出预分配约定）。一个独立库要提供这个 kernel，就得接管这三件事里的回调。
 
-硬件亲和度指向下层，状态耦合指向引擎，按第四章的规则留在引擎。但 v0.35.0 里已经能看到它往下走：FlashInfer 的融合 all-reduce 在创建工作区时接收引擎的进程组（`vllm/distributed/device_communicators/flashinfer_all_reduce.py` 的 `get_fi_ar_workspace(..., group)`），**状态在初始化时经显式参数传一次，之后每次调用只传张量**，状态耦合被拆开了，于是 H100、TP=2 的默认配置下，Llama 的 all-reduce 都和后面的 RMSNorm 一起换成了 FlashInfer 的融合 kernel，vLLM 自己的 custom all-reduce 只在不开编译或融合条件不满足时用到。
+硬件亲和度指向下层，状态耦合指向引擎，按第四章的规则留在引擎。
+
+但 v0.35.0 里已经能看到它往下走，办法正是把状态拆出来：FlashInfer 的融合 all-reduce 在创建工作区时接收一次引擎的进程组，**状态在初始化时传一次，之后每次调用只传张量**。于是 H100、TP=2 的默认配置下，Llama 的 all-reduce 都和后面的 RMSNorm 一起换成了 FlashInfer 的融合 kernel，vLLM 自己的 custom all-reduce 只在不开编译或融合条件不满足时用到。
 
 ### 6. MoE：框架留在引擎，专家 GEMM 交给领域库
 
@@ -968,7 +1012,8 @@ else:
 **说明**：
 
 - `seeds` 每个槽位都有值：`add_request` 在请求没传 `seed` 时填一个随机的 int64，`gumbel_sample` 对所有请求都用它；区分「用户要可复现」的是旁边的布尔数组 `seeds_set`，`any_explicit_seed` 就是 `np.any(seeds_set[idx_mapping_np])`；
-- 判定按批不按行：第 t+1 步槽位 2、0、3 的请求参数一个没变，只因为同批来了一个带种子的请求，它们这一步的采样就从 FlashInfer 换成了 `apply_top_k_top_p` 加 `gumbel_sample`。真实规模下 batch 为 64、1 个请求带种子，64 行一起换；那个请求结束、槽位释放之后，下一步又回到 FlashInfer。这种忽快忽慢没有日志可查，启动时只打一次 `Using FlashInfer for top-p & top-k sampling.`，说明采样器具备走 FlashInfer 的条件，不说明每一步都走了。
+- 判定按批不按行：第 t+1 步槽位 2、0、3 的请求参数一个没变，只因为同批来了一个带种子的请求，整批都离开了 FlashInfer。那个请求结束之后，下一步又回来；
+- 这种忽快忽慢没有日志可查。启动时打的 `Using FlashInfer for top-p & top-k sampling.` 只说明采样器具备走 FlashInfer 的条件，不说明每一步都走了。
 
 ### 8. 判定总表
 
