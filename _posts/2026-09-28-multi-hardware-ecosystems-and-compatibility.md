@@ -9,7 +9,15 @@ catalog: true
 
 > **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）；PyTorch 是 v2.14.0。
 
-《算子开发》和本系列前面十篇的例子几乎都跑在一块 H100 上。《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)拆开的那行 RMSNorm，在 CUDA 上既可以走 PyTorch 原语，也可以走手写的 CUDA kernel；[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)比较的几套选择机制，候选表也都是按 CUDA 排的。这一篇换一个问题：同一份 vLLM 代码要在 CUDA、[ROCm](# "tip: AMD 的 GPU 软件栈，相当于 CUDA 在 AMD GPU 上的对应物；HIP 是它的 C++ 编程接口。")、[XPU](# "tip: PyTorch 和 vLLM 对 Intel GPU 的设备名。")、[TPU](# "tip: Tensor Processing Unit，Google 的张量加速器。") 和 CPU 上都跑，再加上一块框架还不认识的新卡，算子从哪里来，选择层要怎样搭，才不至于每加一种硬件就改一遍框架。
+前面各篇的例子几乎都跑在一块 H100 上。可 vLLM 不只跑在 H100 上，同一份代码还要支持：
+
+- [ROCm](# "tip: AMD 的 GPU 软件栈，相当于 CUDA 在 AMD GPU 上的对应物；HIP 是它的 C++ 编程接口。")：AMD 的 GPU；
+- [XPU](# "tip: PyTorch 和 vLLM 对 Intel GPU 的设备名。")：Intel 的 GPU；
+- [TPU](# "tip: Tensor Processing Unit，Google 的张量加速器。")：Google 的加速器；
+- CPU；
+- 以及 vLLM 根本不认识的新卡。
+
+每种硬件上，算子从哪里来？怎样做到加一种硬件、不用把框架改一遍？
 
 贯穿全篇的例子还是 Llama 解码层，但换一块卡。假设有一块新加速卡，下文叫它 `mycard`，要以 out-of-tree（树外，即代码不进 vLLM 主仓库）插件的方式接进 vLLM v0.35.0。什么都不做的时候，Llama 第一层的这两行会这样：
 
@@ -19,7 +27,10 @@ hidden_states = self.input_layernorm(hidden_states)
 attn_output = self.attn(q, k, v)
 ```
 
-第一行能跑，但跑的是什么要看新卡在 PyTorch 里实现了多少算子：手写的 RMSNorm kernel 只有 CUDA、ROCm、XPU 三种，新卡上只剩参考实现，它是一串 PyTorch 原语，新卡缺哪个原语，那个原语就退回 CPU 算。第二行直接失败：`Platform.get_attn_backend_cls` 的默认实现返回空字符串，选择器抛出 `ValueError("Invalid attention backend for mycard")`。本文的核心问题是：
+- **第一行能跑，但可能很慢**。手写的 RMSNorm kernel 只有 CUDA、ROCm、XPU 三种，新卡上只剩参考实现，也就是一串 PyTorch 的基本运算（平方、求均值、乘……）。新卡没实现哪个，哪个就退回 CPU 去算；
+- **第二行直接报错**：attention 没有这样的参考实现，vLLM 问不到该用谁，抛出 `ValueError("Invalid attention backend for mycard")`。
+
+本文的核心问题是：
 
 > **接入一块新的加速卡，按本系列的分层，哪些工作落在插件里，哪些绝不该碰框架核心？[^q0] 面对算子分布形态不同的几种硬件生态，框架怎样同时兼容？[^q1]**
 
@@ -86,6 +97,7 @@ Table: 新卡在 PyTorch 与 vLLM 两层的扩展点
 | 七 | 兼容的成本 | N × M 的实现与测试<br/>漏进核心的硬件差异<br/>每个平台一套 CI<br/>让差异留在插件里的设计 |
 | 八 | 本文小结 |  |
 | 九 | 自测 | 9 道题 |
+| 十 | 附录 | 接入的症状、定位与修法 |
 
 Table: 本文的章节安排
 
@@ -131,7 +143,12 @@ vLLM v0.35.0 的 `vllm/platforms/` 下有五个内置平台的探测函数（`bu
 
 Table: Llama 一层的算子在五个平台上的来源（vLLM v0.35.0）
 
-表里的每一格都有源码出处：设备名与分发键是各平台类的 `device_type`、`dispatch_key`；GEMM 来自 `vllm/model_executor/layers/utils.py` 的 `dispatch_unquantized_gemm`，它对 ROCm 返回 `rocm_unquantized_gemm`、对 CPU 返回 `cpu_unquantized_gemm`、对 CUDA 返回 `cuda_unquantized_gemm`（权重形状在预先调好的表里才走 skinny GEMM），其余平台返回 `default_unquantized_gemm`，也就是 `F.linear`；通信库的文件名来自 `vllm/utils/nccl.py`，`torch.version.cuda` 不为空时加载 `libnccl.so.2`，`torch.version.hip` 不为空时加载 `librccl.so.1`；版本号来自 `requirements/cuda.txt`、`requirements/xpu.txt`、`requirements/tpu.txt`、`CMakeLists.txt` 里的 `CUTLASS_REVISION` 和 `docker/Dockerfile.rocm_base` 里的 `AITER_BRANCH`。
+**说明**（表里各项在源码里的出处）：
+
+- **设备名与分发键**：各平台类的 `device_type`、`dispatch_key`；
+- **稠密 GEMM**：`vllm/model_executor/layers/utils.py` 的 `dispatch_unquantized_gemm`，按平台返回不同的函数，不认识的平台返回 `F.linear`；
+- **通信库**：`vllm/utils/nccl.py`，按 PyTorch 是 CUDA 版还是 ROCm 版加载不同的动态库；
+- **版本号**：`requirements/` 下各平台的清单、`CMakeLists.txt` 和 ROCm 的 Dockerfile。
 
 [cuBLAS](# "tip: NVIDIA 的稠密线性代数库；cuBLASLt 是它的轻量版接口，可以选算法、融合 epilogue。")、[cuDNN](# "tip: NVIDIA 的深度神经网络原语库：卷积、归一化、attention 等。")、[CUTLASS](# "tip: CUDA Templates for Linear Algebra Subroutines，NVIDIA 开源的 GEMM 与卷积 C++ 模板库；CuTe DSL 是它的 Python 前端。")、[RCCL](# "tip: ROCm Communication Collectives Library，AMD 对应 NCCL 的集合通信库，接口与 NCCL 相同。")、[hipBLASLt](# "tip: AMD 对应 cuBLASLt 的 GEMM 库；rocBLAS 对应 cuBLAS。")、[AITER](# "tip: AI Tensor Engine for ROCm，AMD 为 ROCm 提供的高性能算子库，覆盖 attention、MoE、归一化、GEMM 等。") 这几个名字下文直接使用。
 
@@ -141,13 +158,31 @@ Table: Llama 一层的算子在五个平台上的来源（vLLM v0.35.0）
 
 **1、CUDA：厂商库覆盖底下两层，领域库由第三方填满。**
 
-NVIDIA 提供厂商基础库（cuBLAS、cuDNN、NCCL）和 kernel 模板（CUTLASS、CuTe DSL），再往上的领域库层是 FlashAttention、FlashInfer、DeepGEMM 这类由领域团队或社区维护的项目。vLLM 的 CUDA 依赖里这一层最厚：`requirements/cuda.txt` 除 PyTorch 外还钉了 FlashInfer、CuTe DSL、cuDNN frontend、TileLang 等十几个包，`CMakeLists.txt` 按 tag 拉进 CUTLASS，`cmake/external_projects/vllm_flash_attn.cmake` 按 commit 拉进 vLLM 自己维护的 FlashAttention 分支。`Platform.support_deep_gemm` 也只在 CUDA 平台上（Hopper、Blackwell）返回真。
+- NVIDIA 自己提供：厂商基础库（cuBLAS、cuDNN、NCCL）和 kernel 模板（CUTLASS、CuTe DSL）；
+- 领域团队和社区提供：再往上的 FlashAttention、FlashInfer、DeepGEMM。
+
+vLLM 的 CUDA 依赖里，后面这一层最厚：`requirements/cuda.txt` 除 PyTorch 外还钉了 FlashInfer、CuTe DSL、TileLang 等十几个包，构建时再拉进 CUTLASS 和自己维护的 FlashAttention 分支。
 
 **2、ROCm：接口与 CUDA 一一对应，领域库由厂商自己提供。**
 
-ROCm 的每个基础库都对着 CUDA 的一个：rocBLAS / hipBLASLt 对 cuBLAS / cuBLASLt，[MIOpen](# "tip: AMD 对应 cuDNN 的深度学习原语库。") 对 cuDNN，RCCL 对 NCCL，[CK](# "tip: Composable Kernel，AMD 的 kernel 模板库，地位相当于 CUTLASS。") 对 CUTLASS。对应到连 PyTorch 都不区分：PyTorch v2.14.0 的 `docs/source/notes/hip.rst` 写明 ROCm 构建「有意复用 `torch.cuda` 接口」，设备名就是 `cuda`，所以 vLLM 的 `RocmPlatform` 把 `device_type` 设成 `"cuda"`、`dispatch_key` 设成 `"CUDA"`。`torch.backends.cuda.preferred_blas_library` 在 ROCm 上可以在 hipBLAS、hipBLASLt、CK 之间选，`aten/src/ATen/native/miopen/` 下是 MIOpen 的卷积、归一化与 RNN 实现。
+ROCm 的每个基础库都对着 CUDA 的一个：
 
-这种一一对应从最底下的编程接口就开始了。**HIP**（Heterogeneous-compute Interface for Portability）是 ROCm 的 C++ 编程接口，它的运行时 API 和 kernel 语言几乎逐个照着 CUDA 起名：`cudaMalloc` 对 `hipMalloc`，`cudaStream_t` 对 `hipStream_t`，`<cub/cub.cuh>` 对 `<hipcub/hipcub.hpp>`，`__global__`、`threadIdx`、`__shared__` 写法相同。所以一份 CUDA 源码移植到 ROCm，大部分工作是**改名字**，这一步有工具自动做，叫 **hipify**。PyTorch 自带一份（`torch/utils/hipify/`），映射表 `cuda_to_hip_mappings.py` 在 v2.14.0 里有：
+| CUDA | ROCm | 做什么 |
+|---|---|---|
+| cuBLAS、cuBLASLt | rocBLAS、hipBLASLt | 矩阵乘 |
+| cuDNN | [MIOpen](# "tip: AMD 对应 cuDNN 的深度学习原语库。") | 卷积、归一化 |
+| NCCL | RCCL | 多卡通信 |
+| CUTLASS | [CK](# "tip: Composable Kernel，AMD 的 kernel 模板库，地位相当于 CUTLASS。") | 写矩阵乘 kernel 的模板 |
+
+Table: CUDA 与 ROCm 的基础库对应关系
+
+对应到连 PyTorch 都不区分：ROCm 版 PyTorch 有意沿用 `torch.cuda` 接口，AMD GPU 的设备名就是 `cuda`。所以 vLLM 的 `RocmPlatform` 里，`device_type` 是 `"cuda"`、`dispatch_key` 是 `"CUDA"`。
+
+这种对应从最底下的编程接口就开始了。**HIP**（Heterogeneous-compute Interface for Portability）是 ROCm 的 C++ 编程接口，几乎逐个照着 CUDA 起名。所以把一份 CUDA 源码搬到 ROCm，大部分工作是**改名字**，有工具自动做，叫 **hipify**。它改得了什么、改不了什么：
+
+![hipify 逐行处理 CUDA 源码：改得了名字，改不了语义](/img/in-post/multi-hardware-ecosystems-and-compatibility-hipify.svg)
+
+PyTorch 自带一份 hipify（`torch/utils/hipify/`），靠的就是一张对照表，v2.14.0 里有：
 
 | 映射表 | 条目数 | 例子 |
 |---|---:|---|
@@ -181,7 +216,8 @@ flowchart TB
 
 **说明**：
 
-- 两条路最后注册在**同一个分发键 `CUDA`** 上。ROCm 版 PyTorch 里「CUDA」指的就是 HIP 设备，PyTorch 源码 `aten/src/ATen/hip/impl/HIPGuardImplMasqueradingAsCUDA.h` 里的注释管这个叫「HIP masquerading as CUDA」（HIP 冒充 CUDA）：用户写 `x.cuda()` 把张量放到 AMD GPU 上，`torch.version.hip` 不为空才说明是 ROCm 构建。这就是本文说的 **CUDA 兼容层**：上层代码照写 CUDA 的名字，由改名工具和冒充层把它接到另一家的硬件上；
+- 两条路最后注册在**同一个分发键 `CUDA`** 上。ROCm 版 PyTorch 里「CUDA」指的就是 AMD GPU：用户写 `x.cuda()`，张量放到 AMD GPU 上，看 `torch.version.hip` 不为空才知道是 ROCm 版。PyTorch 源码管这个叫「HIP masquerading as CUDA」（HIP 冒充 CUDA）；
+- 改名工具加上这层冒充，就是本文说的 **CUDA 兼容层**：上层代码照写 CUDA 的名字，实际跑在另一家的硬件上；
 - 兼容层只能对上名字，对不上语义。最常见的是 [warp](# "tip: GPU 上一起执行同一条指令的一组线程。") 宽度：NVIDIA 一个 warp 32 个线程；AMD CDNA 架构（MI200、MI300 一代，编译宏 `__GFX9__`）一个 wavefront 64 个线程。vLLM 的 `csrc/core/cuda_compat.h` 为此手写了一层宏，hipify 不会替你做；
 - 调用这个 kernel 的 Python 函数在 ROCm 上还多一步：`vllm/kernels/vllm_c.py` 的 `rms_norm` 在 `IS_ROCM` 时把超过 2 维或不连续的输入先 `reshape` 成 2 维再调 kernel。**同一个函数里，Python 侧也可能有平台分支**。
 
@@ -231,11 +267,16 @@ struct Utils {
 
 vLLM 的 `layernorm_kernels.cu` 用 `cub::BlockReduce` 做规约，hipcub 按平台处理了 warp 宽度，所以它不受这个影响；手写 warp 规约的 kernel 才要自己用 `WARP_SIZE`。
 
-差别在领域库层：这一层在 ROCm 上主要由厂商自己的 AITER 提供，它同时提供 attention、MoE、归一化、GEMM。vLLM 里 AITER 既提供 RMSNorm 与 RoPE 的 kernel（`vllm/kernels/aiter_ops.py`），也是 attention 后端 `ROCM_AITER_FA`、`ROCM_AITER_UNIFIED_ATTN` 和低比特线性层的多个候选。PyTorch 自己的 ROCm 构建也用到它：`aten/src/ATen/CMakeLists.txt` 为 gfx942、gfx950 构建基于 CK 的 SDPA 时，把 `third_party/aiter` 的头文件加进了包含路径。
+基础库一一对应，差别在上面的领域库层：ROCm 上这一层主要由 AMD 自己的 AITER 提供。在 vLLM 里，AITER 一家就提供了 RMSNorm 与 RoPE 的 kernel、两个 attention 后端（`ROCM_AITER_FA`、`ROCM_AITER_UNIFIED_ATTN`），还有低比特线性层的多个候选。
 
 **3、XPU、TPU：引擎这一层的 kernel 由主仓库之外的包提供。**
 
-XPU 在 PyTorch 里有自己的分发键 `XPU`，ATen 算子来自 `third_party/xpu.txt` 钉住 commit 的 torch-xpu-ops。Intel GPU 的 kernel 用 SYCL 写、`icpx` 编译（PyTorch 的 `cmake/Modules/FindSYCLToolkit.cmake`），和 CUDA 源码不是改名就能互换的关系，PyTorch 里也没有对应 hipify 的工具，所以 XPU 的算子是另写一份，而不是从 CUDA 源码转出来。到了 vLLM 这一层，XPU 的 kernel 不在 vLLM 的 `csrc/` 里：`vllm/platforms/xpu.py` 开头导入 `vllm_xpu_kernels._C`、`_moe_C`、`_xpu_C` 三个扩展，`XPUPlatform.import_kernels` 不导入 vLLM 自己的 `_C`。TPU 走得更远：连平台类都在外部包 `tpu_inference` 里，vLLM 仓库里只剩一个 20 行的转发文件和 `requirements/tpu.txt` 里的 `tpu-inference==0.32.0`。
+Intel GPU 的 kernel 用 SYCL 写，和 CUDA 不是改个名字就能互换的，也没有对应 hipify 的工具，所以算子是**另写一份**：
+
+- PyTorch 里，XPU 有自己的分发键，算子来自单独的仓库 torch-xpu-ops；
+- vLLM 里，XPU 的 kernel 不在 `csrc/`，来自外部包 `vllm_xpu_kernels`，平台类启动时导入它。
+
+TPU 走得更远，连平台类都在外部包 `tpu_inference` 里，vLLM 仓库里只剩一个 20 行的转发文件。
 
 ### 3. kernel 代码放在主仓库里还是外面
 
@@ -251,8 +292,9 @@ Table: 三种代码放置形态
 
 **说明**：
 
-1. 往下一行，主仓库为这块硬件要维护的代码越少，硬件方的发版节奏越独立；代价是接口变了时，外部包要跟着改。XPU 的 RMSNorm 就是一例：`vllm/kernels/vllm_c.py` 的 `rms_norm` 声明为在 XPU 上可用（`GPGPU_DEVICE = CUDA_ALIKE or current_platform.is_xpu()`），调用的仍是 `torch.ops._C.rms_norm`；XPU 平台不导入 vLLM 自己的 `_C`，这个名字只能来自它导入的外部扩展 `vllm_xpu_kernels._C`（按导入关系推断，未在 XPU 上核实）。**Python 函数共用，同名算子的实现由各平台的扩展各自注册**，PyTorch 的分发键负责把调用送到对的那一份；
-2. 同一形态内部的版本也不一致：`requirements/cuda.txt` 钉 `torch==2.14.0`，`requirements/xpu.txt` 钉 `torch==2.15.0`，`docker/Dockerfile.rocm_base` 装的是 AMD 自己编的 `2.13.0+rocm10.1.0`，同一个 vLLM 版本对着三个 PyTorch 版本；ROCm 的 Triton、FlashAttention、AITER 也都在镜像里按 commit 或 tag 编出来。这类差别属于[《依赖、构建与交付》](/dependencies-build-and-delivery.html)的内容，这里只记住一点：**每多一种硬件，就多一套钉版本的清单**。
+- **越往下，主仓库要维护的代码越少**，硬件方的发版节奏越独立。代价是接口变了，外部包要跟着改；
+- **同名算子可以来自不同的包**。XPU 的 RMSNorm 和 CUDA 共用一个 Python 函数，都调 `torch.ops._C.rms_norm`；CUDA 上这个名字由 vLLM 自己的扩展注册，XPU 上由 `vllm_xpu_kernels` 注册（按导入关系推断，未在 XPU 上核实），PyTorch 的分发键负责送到对的那一份；
+- **每多一种硬件，就多一套钉版本的清单**。同一个 vLLM v0.35.0，CUDA 钉 PyTorch 2.14.0，XPU 钉 2.15.0，ROCm 镜像里是 AMD 自己编的 2.13.0。这类差别见[《依赖、构建与交付》](/dependencies-build-and-delivery.html)。
 
 一块新卡接进来时，只能落在最后一行：平台类、kernel、通信、worker 都在插件包里。第三到第五章讲这一行怎样落地。
 
@@ -270,7 +312,11 @@ vLLM 的模型代码最终调用的是 PyTorch 算子：`F.linear`、`F.silu`、
 - XPU 有树内的专用键 `XPU`，`native_functions.yaml` 里有 `XPU:` 一类的分发条目，比如 `_fused_rms_norm` 的 `XPU: _fused_rms_norm_xpu`；
 - 不在树内的设备共用预留的 `PrivateUse1`（`torchgen/model.py` 预留了 `PrivateUse1`、`PrivateUse2`、`PrivateUse3` 三个）。PyTorch v2.14.0 的加速器接入文档写的是：「理论上，之后所有新加速器都共用 `PrivateUse1`」。
 
-可以这么理解分发键：Dispatcher 给每个算子一行表（`OperatorEntry`），每个分发键是这行表里的一格，格子里放这个设备上的实现。以 PyTorch 自己的融合 RMSNorm 为例，`native_functions.yaml` 里它这一行是：
+可以把分发机制看成一张大表：一行是一个算子，一列是一种设备，格子里放这个设备上的实现。调用算子时，PyTorch 看张量在哪种设备上，去对应的格子里取。新卡刚来时，它那一列全是空的：
+
+![分发表里新卡的那一列：装设备扩展之前与之后](/img/in-post/multi-hardware-ecosystems-and-compatibility-dispatch-row.svg)
+
+以 PyTorch 自己的融合 RMSNorm 为例，它这一行在 `native_functions.yaml` 里是：
 
 | 分发键 | `aten::_fused_rms_norm` 这一格里的实现 |
 |---|---|
@@ -282,7 +328,9 @@ vLLM 的模型代码最终调用的是 PyTorch 算子：`F.linear`、`F.silu`、
 
 Table: aten::_fused_rms_norm 在各分发键上的实现（PyTorch v2.14.0）
 
-`PrivateUse1` 是一个空位：树内没有任何 ATen 算子为它注册实现，全部由设备扩展在运行时填进去。一块新卡改名成 `mycard` 后，PyTorch 报错信息里也会用这个名字：`OperatorEntry::reportError` 在拼「Could not run '…' with arguments from the '…' backend」时，用 `post_process_dispatch_key_str` 把 `PrivateUse1` 换成改名后的设备名，所以新卡上缺实现时看到的是 `from the 'mycard' backend`。
+最后一行不属于哪种设备：它用基本运算拼出来，哪种设备都能用，前提是这些基本运算在那种设备上有实现。
+
+`PrivateUse1` 可以改名。改成 `mycard` 之后，用户写 `x.to("mycard")`；缺实现时，报错里看到的也是 `from the 'mycard' backend`。
 
 ### 2. 一个 out-of-tree 设备扩展要注册的东西
 
@@ -356,7 +404,11 @@ PyTorch 有几千个算子，接入文档 `docs/source/accelerator/operators.md`
 
 Table: PrivateUse1 设备的最小算子集合（PyTorch v2.14.0 接入文档）
 
-12 个算子管的都是「内存在哪、怎么搬」，没有一个做计算。计算交给最后一行的 fallback。OpenReg 注册的全局回退是 PyTorch 提供的 `at::native::cpu_fallback`，它做三步：把所有设备上的张量参数用 `at::_to_cpu` 拷到 CPU，调用这个算子的 CPU 实现，再把结果拷回设备。
+12 个算子管的都是「内存在哪、怎么搬」，没有一个做计算。计算交给最后一行的 fallback。OpenReg 用的是 PyTorch 现成的 `at::native::cpu_fallback`，做三步：
+
+![CPU 回退走一遍：silu 可以，view 不行（4 个数）](/img/in-post/multi-hardware-ecosystems-and-compatibility-cpu-fallback.svg)
+
+所以最小集合里要有 `view`、`as_strided` 这些视图算子：它们不能靠回退，设备扩展必须自己写。
 
 在这块卡上调用一个 ATen 算子，Dispatcher 依次这样找实现：
 
@@ -385,7 +437,7 @@ flowchart TB
 **说明**：
 
 - 组合实现是 PyTorch 自己的「参考实现」：`native_functions.yaml` 里 `_fused_rms_norm` 为 CUDA、MPS、XPU 注册了专用 kernel，另有 `CompositeImplicitAutograd: rms_norm_composite`。新卡上没注册专用 kernel，就走组合实现，拆成 `pow`、`mean`、`rsqrt` 等原语再分发；
-- 视图算子不能回退：`cpu_fallback` 遇到视图算子时告警（或按参数报错），因为 CPU 上建出来的视图和设备上的存储不是同一块内存。这正是最小集合里要有 `view`、`as_strided` 的原因；
+- 视图算子落到 `cpu_fallback` 时，会告警或按参数报错；
 - OpenReg 还演示了一种选择性回退：全局 fallback 里放一张黑名单，`aten::abs` 在名单里就直接报错，而不是悄悄退回 CPU。**回退要不要报错，PyTorch 把决定权交给了设备扩展**。
 
 `cpu_fallback` 本身不打日志（视图算子除外），一个算子走了回退，结果照样对，只是慢。要知道哪些算子退回了 CPU，有两个办法：
@@ -432,11 +484,19 @@ flowchart TB
 
 **说明**：
 
-- vLLM 里 `backend` 没设时取平台类的 `get_compile_backend()`，基类返回 `simple_compile_backend`，默认值是 `"inductor"`（`vllm/platforms/interface.py`）。`vllm/compilation/backends.py` 的 `make_compiler` 按这个字符串分三路：`"inductor"`、`"eager"`，其他值当作类名加载，要求是 `CompilerInterface` 的子类；
-- 三张表各管一件事，登记函数依次是 `register_interface_for_device`（在 `torch/_dynamo/device_interface.py`）、`register_backend_for_device` 和 `register_device_op_overrides`（都在 `torch/_inductor/codegen/common.py`）。`device_interfaces` 是运行时查询（比如 Inductor 检查设备是否原生支持 bf16 时调用 `is_bf16_supported`），`device_codegens` 决定 kernel 和 wrapper 由谁生成，`device_op_overrides_dict` 是生成代码里那几行设备相关的模板（怎样切设备、取原始 stream）。**插件不覆盖 `get_compile_backend`、部署也不关编译时，`mycard` 一定走到 Inductor，后两张表缺任何一张，生成代码时就会失败**：`GraphLowering.init_wrapper_code` 先查 `device_op_overrides_dict`，缺这一项是字典查表的 `KeyError: 'mycard'`；再查 `device_codegens`，缺这一项报 `AssertionError: Device mycard not supported`。第一张表只在要查设备运行时信息的地方用到，缺了报 `NotImplementedError: No interface for device mycard`；
-- 对 `PrivateUse1` 设备，`init_backend_registration` 还会尝试从 `torch.mycard` 模块里取 `Scheduling`、`PythonWrapperCodegen`、`CppWrapperCodegen`（以及可选的 `WrapperFxCodegen`），前三个都有才自动注册 `device_codegens`。卡上如果有 Triton 后端，`Scheduling` 可以直接用 `TritonScheduling`，MTIA 就是这样注册的（`TritonScheduling` 加 `PythonWrapperMtia`）。
+- 走哪条路由 `backend` 这个字符串决定。没设时问平台类的 `get_compile_backend()`，默认是 `"inductor"`；填别的值，就当作插件自己的编译器类名去加载；
+- **插件什么都不改时，`mycard` 一定走到 Inductor，然后因为查不到表而失败**。
 
-OpenReg 只做了第一张表：`torch_openreg/compiler.py` 定义 `OpenRegInterface(DeviceInterface)`，实现 `current_device`、`set_device`、`exchange_device`、`device_count`、`synchronize` 等静态方法，调用 `register_interface_for_device("openreg", OpenRegInterface)`；编译器则用 `register_backend` 注册了一个名为 `openreg` 的 Dynamo 后端作演示，它只清理一下图、原样执行，不生成 kernel。
+三张表各回答一个问题，缺了各报各的错：
+
+![编译时按设备名查的三张表：mycard 缺了会怎样](/img/in-post/multi-hardware-ecosystems-and-compatibility-compiler-tables.svg)
+
+**说明**：
+
+- 登记函数依次是 `register_interface_for_device`、`register_device_op_overrides`、`register_backend_for_device`；
+- 后两张缺任何一张，生成代码时就会失败；第一张只在要查设备信息的地方才用到；
+- 卡上如果已经有 Triton 后端，第三张表可以直接用现成的 `TritonScheduling`，Meta 的 MTIA 就是这样登记的；
+- 参考实现 OpenReg 只登记了第一张，编译器用一个不生成 kernel 的演示后端代替。
 
 `mycard` 有三种做法，对第五章那次 RMSNorm 调用的影响不同：
 
@@ -562,7 +622,11 @@ Table: 插件平台类要覆盖的 Platform 方法（vLLM v0.35.0）
 
 Table: 模型层的四种选择机制与插件的口子
 
-`CustomOp` 和 `PluggableLayer` 都在 `vllm/model_executor/custom_op.py` 里，差别在换掉多少：`CustomOp` 的一个层里有 `forward_cuda`、`forward_hip`、`forward_oot` 等好几个实现，构造时按平台挑一个；`PluggableLayer` 不按平台挑，只管「构造这个类时换成插件的子类」，适合切分方式、权重加载都要跟着变的线性层。
+前两种都在 `vllm/model_executor/custom_op.py` 里，差别在换掉多少：
+
+![CustomOp 只换计算那一步，PluggableLayer 可以换整层](/img/in-post/multi-hardware-ecosystems-and-compatibility-replace-scope.svg)
+
+**说明**：线性层用第二种，因为换了硬件，权重怎么切、怎么加载往往也要跟着变。
 
 RMSNorm 用的是 `CustomOp`。它的两处 OOT 逻辑在源码里是这样的：
 
@@ -605,7 +669,7 @@ class CustomOp(nn.Module):
 
 **说明**：
 
-- [整类替换](#oot-new)：插件用 `@RotaryEmbedding.register_oot` 装饰一个子类，它就按父类的类名登记进 `op_registry_oot`；模型代码以后 `RotaryEmbedding(...)` 构造出来的其实是插件的子类。vLLM 自带的测试插件 `tests/plugins/vllm_add_dummy_platform` 就这样替换了 `RotaryEmbedding`，测试断言构造出来的类名是 `DummyRotaryEmbedding`。**模型代码一行不改**，换掉的是构造时查的那张表；
+- [整类替换](#oot-new)：插件用 `@RotaryEmbedding.register_oot` 装饰一个子类，它就按父类的类名登记进 `op_registry_oot`。以后模型代码写 `RotaryEmbedding(...)`，构造出来的其实是插件的子类，**模型代码一行不改**。vLLM 自带的测试插件 `tests/plugins/vllm_add_dummy_platform` 就是这样换的；
 - [默认等于参考实现](#oot-default)：插件什么都不登记时，插件平台上所有 `CustomOp` 都走 `forward_native`；
 - [先看开关，再看平台](#oot-enabled)：这个层在 `compilation_config.custom_ops` 里是关着的，就直接返回 `forward_native`，**轮不到 `forward_oot`**。开关的默认值和写法见第五章第 3 节；
 - [插件平台只有一个分支](#oot-dispatch)：所有插件共用 `forward_oot`。两块不同的新卡想在同一个 `CustomOp` 上走不同实现，只能各自用 `register_oot` 换类，不能指望框架为它们各开一个 `forward_xxx`。
@@ -631,7 +695,13 @@ mycard = "mycard_vllm:register"
 mycard_ops = "mycard_vllm:register_ops"
 ```
 
-`torch_mycard` 是第三章的设备扩展：导入时完成 `PrivateUse1` 的各项注册，把设备改名为 `mycard`。`mycard_vllm.register` 是 vLLM 的探测函数，在机器上找到卡时返回平台类名 `"mycard_vllm.platform.MyCardPlatform"`，否则返回 `None`。`register_ops` 只有一行 `import mycard_vllm.ops`，导入时把插件的算子登记进 vLLM 的表，第 3 节给出这个模块；vLLM 自带的测试插件 `vllm_add_dummy_platform` 也是这样分成两个入口的。平台类覆盖第四章表里的那几项：
+三个入口各做一件事：
+
+- `torch_mycard:_autoload`：第三章的设备扩展，完成 `PrivateUse1` 的各项注册，把设备改名为 `mycard`；
+- `mycard_vllm:register`：vLLM 的探测函数，机器上找得到卡就返回平台类名，找不到返回 `None`；
+- `mycard_vllm:register_ops`：只有一行 `import mycard_vllm.ops`，把插件的算子登记进 vLLM 的表，第 3 节给出这个模块。
+
+平台类覆盖第四章表里的那几项：
 
 ```python title="mycard_vllm/platform.py：新卡的平台类（示意）"
 from vllm.platforms.interface import Platform, PlatformEnum
@@ -695,7 +765,7 @@ flowchart TB
 
 **说明**：
 
-- `custom_ops` 的默认值在 `apply_config_platform_defaults` **之后**、`check_and_update_config` 之前填：`VllmConfig.__post_init__` 先调前者，再定编译模式，再填默认值，很靠后才调后者。插件要改编译方式，应该放在 `apply_config_platform_defaults` 里，否则 `custom_ops` 是按改之前的编译设置算的；
+- 图中第三步有先后：先调 `apply_config_platform_defaults`，再填 `custom_ops` 的默认值，最后才调 `check_and_update_config`。所以插件要改编译方式，得放在前一个方法里；放在后一个里，`custom_ops` 已经按旧设置填好了；
 - 选择发生在**构造模型时**，不是每次前向时：`CustomOp.__init__` 把选中的方法存进 `_forward_method`，之后每步前向直接调它。所以登记必须早于构造模型，worker 进程里先跑 `load_general_plugins` 就是为了这个；
 - 主进程和每个 worker 进程都会加载一遍插件，vLLM 的插件文档要求入口函数可以重复执行。把登记写在模块顶层，重复 `import` 不会登记两次。
 
@@ -806,7 +876,7 @@ TORCH_LIBRARY_IMPL(_mycard, PrivateUse1, m) {
 
 Table: mycard 平台上 RMSNorm 实际走到的实现
 
-**同一个算子在不同平台上的默认选择可以相反**。CUDA 开编译时 RMSNorm 默认走参考实现，让 Inductor 去融合；ROCm 打开 `VLLM_ROCM_USE_AITER` 并启用 CUDA Graph 时，却把 AITER 手写的 RMSNorm 排在参考实现前面，`rocm.py` 的注释给的理由是它在捕获 CUDA Graph 时最快。这个决定属于平台，不属于算子契约。用环境变量控制选择的问题在[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#八没有写进选择层的选择)里讲过。
+**同一个算子在不同平台上的默认选择可以相反。** CUDA 开编译时，RMSNorm 默认走参考实现，让 Inductor 去融合；ROCm 打开 AITER 并启用 CUDA Graph 时，却优先用 AITER 手写的，因为它在那种情况下最快（`rocm.py` 的注释）。这个决定属于平台，不属于算子契约。
 
 ### 4. attention：返回自己的 AttentionBackend
 
@@ -820,9 +890,10 @@ attention 没有参考实现可退。选择器 `_cached_get_attn_backend` 拿到
 
 Table: AttentionBackend 必须实现的三个方法
 
-还有一组带默认值的能力声明（`supports_head_size`、`supports_dtype`、`supports_kv_cache_dtype`、`supports_block_size`、`supported_kv_cache_layouts` 等）。内置平台的选择器靠它们过滤候选；插件平台的 `get_attn_backend_cls` 直接返回类名，不经过这一步，所以**插件要自己在 `check_and_update_config` 里拒绝后端不支持的配置**，否则错误会推迟到第一次前向时才出现。
+还有两处容易漏：
 
-attention 层怎样调用后端，还受 `Platform.opaque_attention_op` 控制。CUDA、ROCm、XPU、CPU 都返回 `True`：attention 层经过一个不透明的自定义算子 `torch.ops.vllm.unified_attention_with_output`，编译器只看见一个节点。插件平台默认 `False`：attention 层直接调用同名的 Python 函数，由 `torch.compile` 追踪进去。插件要是把它改成 `True`，调用就经过那个自定义算子；它用 `direct_register_custom_op` 注册，挂在 `current_platform.dispatch_key` 上，这是第四章表里 `dispatch_key` 要设成 `"PrivateUse1"` 的原因之一。
+- **支持什么，要插件自己检查**。后端可以声明自己支持哪些 head 大小、数据类型、块大小（`supports_head_size`、`supports_dtype` 等）。内置平台会先按声明过滤候选；插件平台直接返回类名，跳过了这一步。所以插件要在 `check_and_update_config` 里拒绝不支持的配置，否则要到第一次前向才出错；
+- **编译器看不看得见 attention 内部**，由 `Platform.opaque_attention_op` 决定。内置平台都返回 `True`：attention 包成一个自定义算子，编译器只看见一个节点。插件平台默认 `False`：编译器会追踪进去。改成 `True` 时，这个自定义算子挂在平台的 `dispatch_key` 上，这也是它要设成 `"PrivateUse1"` 的原因之一。
 
 ### 5. 线性层、RoPE、激活与 all-reduce
 
@@ -865,7 +936,10 @@ Table: mycard 接入时落在插件里的工作
 
 **说明**：
 
-- 上半部分在 `import torch` 时写好。① 只写设备扩展实现了的 ATen 算子，`aten::_fused_rms_norm` 的 `PrivateUse1` 一格没人写（红色虚线），调用时走 `CompositeImplicitAutograd` 那一格；② 写的是 Dispatcher 的后端兜底表，对所有命名空间的算子都生效，`vllm::`、`_mycard::` 下的自定义算子也会被它接住；③ 是第 3 节的 `_mycard::rms_norm`；
+- 上半部分在 `import torch` 时写好：
+  - ① 设备扩展实现了的 ATen 算子。`aten::_fused_rms_norm` 那一格没人写（红色虚线），调用时走组合实现；
+  - ② 兜底表，对所有命名空间的算子都生效，`vllm::`、`_mycard::` 下的自定义算子也会被它接住；
+  - ③ 第 3 节的 `_mycard::rms_norm`；
 - 下半部分在 worker 加载插件时写好。④ 让 `op_registry_oot` 多出 `"RMSNorm"` 一项，没登记的 `RotaryEmbedding` 仍用树内的类；⑤ 把 attention 后端登记到 `CUSTOM` 这个空位，`--attention-backend` 就能按名字选它（平台类直接返回类名时可以不登记）；
 - ⑥ 是低比特格式的例子：`_POSSIBLE_NVFP4_KERNELS` 按 `PlatformEnum` 分键，插件没登记之前，`OOT` 这一键根本不存在，选择函数取到空表就报错（第六章第 3 节）。**插件做的每件事，都能在这几张表里找到对应的一格**；排查「为什么没走我的 kernel」，也就是逐格去看这几张表。
 
@@ -917,7 +991,13 @@ def test_mycard_matches_native(dtype, n_tokens, hidden_size):
 - [两条断言](#acc-sel)依次检查登记和选中。**没有第二条，测试会拿参考实现和自己比，永远通过**；
 - [容忍度](#acc-tol)取自 `vllm/ir/` 下 RMSNorm 契约里的数。形状里 17 这种不整齐的行数专门用来测边界。示意只测了不带残差的调用，带残差的要再写一份。
 
-用[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)里那行能手算的数看「算得对」的标准有多宽：`x = [1, 2, 3, 4]`、`weight = [1, 0.5, 1.7, 1]`，bf16。参考实现先把 `x × 系数` 舍入成 bf16 再乘 weight，第三个元素得 1.859375；在 fp32 里连乘、最后舍入一次的 kernel 得 1.8671875，差 0.0078125，是 bf16 在 1 到 2 之间的一格。容忍度 $$10^{-3} + 1.6 \times 10^{-2} \times 1.859375 = 0.03075$$，差值在其内，**舍入顺序不同造成的一两格差别算通过**。
+「算得对」的标准有多宽？用一行能手算的数看：`x = [1, 2, 3, 4]`、`weight = [1, 0.5, 1.7, 1]`，bf16，看第三个元素：
+
+- 参考实现先把 `x × 系数` 舍入成 bf16，再乘 weight，得 1.859375；
+- 新 kernel 在 fp32 里连乘、最后舍入一次，得 1.8671875；
+- 两者差 0.0078125，正好是 bf16 在 1 到 2 之间的一格。容忍度是 $$10^{-3} + 1.6 \times 10^{-2} \times 1.859375 = 0.03075$$，通过。
+
+**舍入顺序不同造成的一两格差别算通过。**
 
 再看一个过不了的：从别的平台移植来的 kernel 把平方和直接在 bf16 里累加。
 
@@ -936,35 +1016,23 @@ Greatest absolute difference: 3.0 at index (0,) (up to 0.001 allowed)
 
 单元测试过了，还要在整机上确认「真被选中」：
 
-- 用 `VLLM_LOGGING_LEVEL=DEBUG` 启动，构造模型时每一层打一条 `Instantiating custom op: RMSNorm using <class 'mycard_vllm.ops.MyCardRMSNorm'>`，构造完打一条 `enabled custom ops: Counter({...})`，里面应该有 `RMSNorm`。Llama-3-8B 的计数是 65（每层 2 个、32 层，加最后 1 个）；它要是出现在 `disabled custom ops` 里，就是开关没开；
+- 用 `VLLM_LOGGING_LEVEL=DEBUG` 启动，看构造完模型打的那条 `enabled custom ops: Counter({...})`，里面应该有 `RMSNorm`，Llama-3-8B 的计数是 65（每层 2 个、32 层，加最后 1 个）。它要是出现在 `disabled custom ops` 里，就是开关没开；
 - 跑几步 decode 抓 profiler，表里应该有和层数成比例的 `_mycard::rms_norm`，而不是 `aten::pow`、`aten::rsqrt` 这些参考实现的原语，也不该有 `aten::_to_cpu`。
 
 ### 8. 跑不起来或跑得慢时怎么查
 
-下表是接入时最常遇到的情况，每一条的报错文字、日志与开关都出自 PyTorch v2.14.0 与 vLLM v0.35.0 的源码：
+先看日志里有没有 `Platform plugin mycard is activated`：没有，是 vLLM 没找到插件；有，再往后查。最常碰到的是这四种：
 
-| 症状 | 怎么定位 | 原因与修法 |
+| 现象 | 查什么 | 怎么改 |
 |---|---|---|
-| `import torch` 就失败：`Failed to load the backend extension: torch_mycard. You can disable extension auto-loading with TORCH_DEVICE_BACKEND_AUTOLOAD=0.` | 设 `TORCH_DEVICE_BACKEND_AUTOLOAD=0` 后 `import torch` 成功，再手动 `import torch_mycard` 看真正的异常 | 设备扩展导入时出错（缺动态库、注册冲突），`torch/__init__.py` 把它包成 `RuntimeError`；修设备扩展本身 |
-| 日志里没有 `Platform plugin mycard is activated`，vLLM 用了内置平台或 `UnspecifiedPlatform` | 日志开头 `Available plugins for group vllm.platform_plugins:` 下没有 `mycard`：entry point 没装上；有 `Failed to load plugin mycard`：入口模块导入失败；有 `Platform plugin mycard failed during detection.`：探测函数抛了异常，堆栈在日志里；都没有：探测函数返回了 `None` | 按日志修对应的那一步；设了 `VLLM_PLUGINS` 时，先看名单里有没有 `mycard` |
-| `RuntimeError: Only one platform plugin can be activated, but got: [...]` | 列表里是同时激活的插件名 | 环境里装了两个都能探测到硬件的插件；用 `VLLM_PLUGINS=mycard,mycard_ops` 只加载一个 |
-| RMSNorm 一直走参考实现，DEBUG 日志里没有 `Instantiating custom op: RMSNorm using` | 查 `VLLM_PLUGINS`；查 entry point 组 `vllm.general_plugins` | 子类没登记上。`VLLM_PLUGINS` 对两个组都生效，只写 `mycard` 会把 `mycard_ops` 过滤掉 |
-| 同上，但有那条日志，且 `disabled custom ops` 里有 `RMSNorm` | 看 `custom_ops` 的值；有没有 `Op 'rms_norm' not present in model` 的警告 | 开关没开：用了 Inductor 编译，默认是 `none`；或者写成了 `+rms_norm`。要开就写 `+RMSNorm` |
-| 加载插件时 `AssertionError: Duplicate op name: RMSNorm` | 看堆栈里第二次登记是谁 | 登记写在了会重复执行的函数里，或两个插件都登记了 `RMSNorm`；把登记移到模块顶层 |
-| 构造模型时 `ValueError: Invalid attention backend for mycard` | — | `get_attn_backend_cls` 没覆盖，默认返回空字符串；返回插件的后端类名 |
-| 加载量化模型时 `ValueError: Failed to find a kernel that can implement the ... linear layer` | 看报错里的格式名 | 这种格式的候选表里没有 `OOT` 键；用 `register_linear_kernel(..., PlatformEnum.OOT, kernel_type)` 登记。FP8 权重 + 16 位激活那张表没有登记入口 |
-| 能跑但很慢，越大的 batch 越慢 | profiler 里有和层数成比例的 `aten::_to_cpu`；`torch._C._dispatch_has_kernel_for_dispatch_key("aten::addmm", "PrivateUse1")` 一类检查对热点算子返回 `False` | 热路径上的算子走了 `cpu_fallback`；补设备 kernel，或者先把它放进回退黑名单让它报错，逼自己补 |
-| 告警 `The operator aten::... appears to be a view operator, but it has no implementation for the backend "..."` | 告警里的算子名 | 视图算子不能回退 CPU：`cpu_fallback` 默认只告警（`error_on_views=false`）、结果不可靠；补这个视图算子的设备实现 |
-| vLLM 的自定义算子在 mycard 张量上走了 CPU，或报 `Could not run 'vllm::...' with arguments from the 'mycard' backend` | 查平台类的 `dispatch_key` | `dispatch_key` 留着默认的 `"CPU"`，`direct_register_custom_op` 把 vLLM 的自定义算子挂在 `CPU` 键上；mycard 张量的 `PrivateUse1` 格是空的，有全局 fallback 时被拷到 CPU 上跑，没有时报错。设成 `"PrivateUse1"` |
-| ROCm 上手写的 warp 规约结果只在 MI300 一类卡上不对 | `grep` 写死的 32、`__shfl_xor_sync` | GFX9 的 wavefront 是 64 线程（第二章第 2 节）；改用 `WARP_SIZE` 和 `VLLM_SHFL_XOR_SYNC` |
-| 插件的 CI 全绿，但自己的 kernel 从没被测过 | `pytest -rs` 的跳过原因 | vLLM 树内的 RMSNorm 测试在插件平台上 `skip`；按第 7 节写插件自己的测试 |
+| vLLM 没认出 mycard | 日志里有没有 `Failed to load plugin mycard`（导入失败）或 `failed during detection`（探测函数出错） | 按日志修；设了 `VLLM_PLUGINS` 时看名单里有没有 `mycard` |
+| `Invalid attention backend for mycard` | `get_attn_backend_cls` 覆盖了没有 | 返回插件的后端类名 |
+| 自己的 RMSNorm kernel 没被用上 | DEBUG 日志：没有 `Instantiating custom op: RMSNorm`，是没登记上；在 `disabled custom ops` 里，是开关没开 | 前者把 `mycard_ops` 加进 `VLLM_PLUGINS`；后者写 `+RMSNorm`，不是 `+rms_norm` |
+| 能跑但很慢 | profiler 里有和层数成比例的 `aten::_to_cpu` | 热路径上的算子退回了 CPU，补设备 kernel |
 
-Table: mycard 接入时常见的症状、定位与修法（PyTorch v2.14.0、vLLM v0.35.0）
+Table: mycard 接入时最常碰到的四种情况
 
-**说明**：
-
-- 前三行发生在「找到平台」之前，后面的发生在「找到平台」之后。分界线就是日志里那条 `Platform plugin mycard is activated`，排查时先看它在不在；
-- 最难发现的是「能跑但不对」和「能跑但很慢」两类：开关关着时静默走参考实现，`cpu_fallback` 不打日志，两者都只在 DEBUG 日志或 profiler 里留下痕迹。**所以第 7 节把「真被选中」列为验收的一项，而不是假设登记好了就会走到**。
+**最难发现的是后两种：不报错，只在 DEBUG 日志或 profiler 里留下痕迹。** 所以第 7 节把「真被选中」列为验收的一项。全部症状见[附录](#十附录mycard-接入的症状定位与修法)。
 
 ## 六、覆盖矩阵与回退
 
@@ -1003,13 +1071,19 @@ Table: 平台 × 能力：各 Platform 子类在算子相关方法上的取值�
 
 **说明**：
 
-- 每格从上到下是选择顺序，最后一项是兜底。rms_norm 一列取默认开编译的情况：CUDA、XPU、CPU 都只有参考实现 `native`，ROCm 打开 AITER 开关后把 `aiter` 排在前面；不开编译时 CUDA、ROCm、XPU 改走手写的 C++ kernel。ROCm 的 attention 表尾还有 `ROCM_OCTAVE`、`ULTRAQUANT` 两个，和 `TURBOQUANT` 一样只管特殊的 KV cache 格式，图里只画了一个；
-- 颜色是来源：vLLM 主仓库里的 kernel、厂商库或领域库、主仓库之外的 kernel 包、插件、参考实现或 PyTorch。CUDA、ROCm 两行的候选来自主仓库、厂商库或领域库、PyTorch 三种来源，XPU 的 attention 来自外部包；**mycard 一行只有两种颜色：插件自己写的，和 PyTorch 或参考实现兜底的**。all-reduce 一列只画了每个平台的主路径，CUDA 上按消息大小还有 PyTorch 对称内存、FlashInfer 融合 all-reduce 等选择（见[《推理侧算子》](/inference-side-operators.html)）；
-- attention 一列只有新卡没有兜底：别的平台最后都有一个 Triton 或 CPU 实现，新卡的插件后端失败就没有下一个。Triton 在 CUDA、ROCm、XPU 三个平台上都充当这一层的通用兜底（XPU 用的是 `triton==3.9.0+xpu`），一块有 Triton 后端的新卡，可以在自己的 `get_attn_backend_cls` 里返回 `TRITON_ATTN`，但这需要设备方先把 Triton 编译器移植过去。
+- 每格从上到下是选择顺序，最后一项是兜底；
+- rms_norm 一列取的是默认开编译的情况：多数平台只有参考实现 `native`，ROCm 打开 AITER 开关后把 `aiter` 排在前面。不开编译时，CUDA、ROCm、XPU 都改走手写的 C++ kernel；
+- 颜色是来源。**mycard 一行只有两种颜色：插件自己写的，和 PyTorch 或参考实现兜底的**；
+- all-reduce 一列只画了每个平台的主路径，CUDA 上还有别的选择（见[《推理侧算子》](/inference-side-operators.html)）；
+- attention 一列只有新卡没有兜底：别的平台最后都有一个 Triton 或 CPU 实现，新卡的插件后端失败就没有下一个。如果设备方把 Triton 编译器移植过来了，插件也可以返回 `TRITON_ATTN`。
 
 ### 3. 格式 × 平台：低比特线性层的九张候选表
 
-格式一加进来，矩阵多一维。`vllm/model_executor/kernels/linear/__init__.py` 里按格式分了九张表，每张表按平台列候选：
+量化模型还多一个问题：这种格式，这块卡会不会算？同一个 NVFP4 线性层，在三种平台上的结局不同：
+
+![同一个 NVFP4 线性层，在三种平台上查候选表](/img/in-post/multi-hardware-ecosystems-and-compatibility-format-lookup.svg)
+
+`vllm/model_executor/kernels/linear/__init__.py` 里按格式分了九张表，每张表按平台列候选：
 
 | 表 | 格式 | CUDA | ROCm | XPU | CPU |
 |---|---|---:|---:|---:|---:|
@@ -1029,8 +1103,9 @@ Table: 格式 × 平台：低比特线性层候选表的条目数（vLLM v0.35.0
 
 **说明**：
 
-- 每个平台在一种格式上能不能用、有几个选择，这张表就是答案；**插件平台不在任何一张表里**，选择函数用 `possible_kernels.get(current_platform._enum, [])` 取到空表，抛 `ValueError("Failed to find a kernel ...")`。插件要支持某种格式，就调用 `register_linear_kernel(kernel_class, PlatformEnum.OOT, kernel_type)` 往表里追加。这个函数认的 `kernel_type` 只有 `mp`、`int8`、`fp8`、`fp8_block`、`mxfp8`、`nvfp4`、`mxfp4`、`mxfp6` 八种，对应九张表中的八张；`_POSSIBLE_WFP8A16_KERNELS` 没有对应的类型，传别的值抛 `ValueError("Unrecognized kernel type: ...")`。**插件没有公开的入口支持 FP8 权重加 16 位激活**；
-- ROCm 的 NVFP4 与 MXFP6 只有一个候选，都是 `Emulation*` 类：`EmulationNvFp4LinearKernel` 的说明写着「Software emulation fallback for NVFP4 (dequant → BF16 matmul)」，`is_supported` 与 `can_implement` 都无条件返回真。**格式在硬件上没有原生 kernel 时，表尾放一个反量化再走 BF16 GEMM 的实现，保证「能跑」**；
+- 每个平台在一种格式上能不能用、有几个选择，这张表就是答案；**插件平台不在任何一张表里**，要支持哪种格式，就调用 `register_linear_kernel` 往表里加；
+- 这个登记函数只认 8 种格式，表却有 9 张：FP8 权重加 16 位激活那张没有对应的类型，**插件没有公开的入口支持它**；
+- ROCm 的 NVFP4 与 MXFP6 只有一个候选，都是名字以 `Emulation` 开头的模拟实现：把权重还原成 BF16，再走普通的矩阵乘。**硬件上没有原生 kernel 时，放一个这样的实现垫底，保证「能跑」**；
 - 表里的「0」与「—」不同：`_POSSIBLE_WFP8A16_KERNELS` 给 ROCm 和 CPU 留了空列表，注释写着「To be added」，是已知的缺口；「—」是这个平台的键根本不存在。两者在运行时的结果一样，都是报错。
 
 ### 4. 四条回退路径与代价
@@ -1078,6 +1153,8 @@ flowchart TB
 
 Table: 四条回退路径的代价（按字节数估算）
 
+![四条回退路径的代价画成条](/img/in-post/multi-hardware-ecosystems-and-compatibility-fallback-cost.svg)
+
 **说明**：
 
 1. ① ③ 的代价是**倍数级**的：结果一样、都在卡上，只是多读写几遍显存。功能先跑通、再按热点逐个补 kernel，是可以接受的节奏；
@@ -1109,7 +1186,7 @@ Table: 四条回退路径的代价（按字节数估算）
 第六章的几张表都可以按格子数算账：
 
 - RMSNorm：参考实现 1 份、手写 kernel 4 种来源：vLLM 自己的 C++ kernel、AITER、oink（由外部插件注册的 kernel）和 mycard 这样的插件；vLLM 自己这一种又是三个平台各自的同名 C++ 算子（CUDA 与 ROCm 在 vLLM 的 `csrc/` 里、XPU 在 `vllm_xpu_kernels` 里）。每一种都要和参考实现比一遍；
-- attention：一个后端接口，枚举 `AttentionBackendEnum` 里登记了五十多个名字；同一个 `FLASH_ATTN` 后端在 CUDA、XPU、ROCm 上从三个不同的地方导入 `flash_attn_varlen_func`（`vllm/v1/attention/backends/fa_utils.py`：CUDA 用 vLLM 的 FlashAttention 分支，XPU 用 `vllm_xpu_kernels`，ROCm 用 AITER 的 Triton 实现）；
+- attention：枚举 `AttentionBackendEnum` 里登记了五十多个名字。同一个 `FLASH_ATTN` 后端，在 CUDA、XPU、ROCm 上还是从三个不同的地方导入同名函数；
 - 低比特线性层：9 种格式 × 4 个平台，110 个条目。每个条目要在它声明支持的平台上、它声明支持的每种配置下测正确性，再测性能。
 
 **成本是乘出来的**：加一个平台，要为已有的每种格式决定「写原生 kernel、放模拟实现、还是留空报错」；加一种格式，要为已有的每个平台做同样的决定。没有决定的格子，就是用户第一次遇到时才发现的报错。
@@ -1132,8 +1209,8 @@ Table: vLLM v0.35.0 的 vllm/ 下各平台判断出现的行数
 
 **说明**：
 
-- 前几行是硬件差异漏出平台对象的地方。这个数还在涨：三个半月前的 v0.28.0 里 `is_rocm()` 是 168 行、`is_cuda()` 是 147 行，到 v0.35.0 都翻了一倍多。上一节的 `fa_utils.py` 就是一例：同一个后端文件里三个分支各导入一个实现；`dispatch_unquantized_gemm` 里也是 `if is_rocm() ... elif is_cpu() ...`。把选择写进模型文件的更多例子（ROCm 上的 MoE 共享专家融合，开关判断散在十二个模型文件里）见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#八没有写进选择层的选择)；
-- `is_out_of_tree()` 只有 6 行，分布在 `CustomOp.dispatch_forward`、并行状态里取设备名、未量化 MoE 后端选择等处。**插件平台不能被框架按名字特判**，所以它在框架里的分支最少，代价是所有插件共用同一个分支：未量化 MoE 遇到插件平台一律返回 `UnquantizedMoeBackend.OOT`，具体怎么做完全交给插件。FP8 MoE 做得更好一些：平台类的 `get_moe_backends` 返回「名字 → 专家实现」的字典，框架按顺序试，不用再加分支。
+- 前几行是硬件差异漏出平台对象的地方，而且还在涨：三个半月前的 v0.28.0 里，`is_rocm()` 是 168 行、`is_cuda()` 是 147 行，到 v0.35.0 都翻了一倍多。`dispatch_unquantized_gemm` 就是一例，里面是 `if is_rocm() ... elif is_cpu() ...`；
+- `is_out_of_tree()` 只有 6 行：框架不知道插件是哪块卡，**没法按名字给它写特判**。代价是所有插件共用同一个分支，具体怎么做全交给插件。
 
 ### 3. 每个平台一套 CI
 
@@ -1214,7 +1291,7 @@ Table: 四种生态形态与框架的对接方式
 
 1. **一块卡的软件栈分七层**：运行时与驱动、编译器、厂商基础库、PyTorch 设备层、领域库与模板、引擎专属 kernel、vLLM 平台类。新卡除了 PyTorch 预留的 `PrivateUse1` 分发键，每一层都要设备方自己带来。
 2. **ROCm 靠改名与冒充复用 CUDA**：hipify 按 3404 条映射把 CUDA 源码改成 HIP，ROCm 版 PyTorch 让 HIP 设备冒充 `cuda` 设备、注册在 `CUDA` 分发键上；对不上的是语义，GFX9 的 wavefront 是 64 线程，写死 32 的 warp 规约会让 RMSNorm 输出偏大 41%。
-3. **生态形态差在厂商覆盖到哪一层、代码放在哪**：CUDA 上厂商覆盖基础库与模板，领域库由第三方填满；ROCm 的基础库与 CUDA 一一对应（PyTorch 直接复用 `cuda` 设备名和 `CUDA` 分发键），领域库层由厂商的 AITER 提供；XPU 的引擎专属 kernel 在外部包 `vllm_xpu_kernels`；TPU 连平台类都在外部包 `tpu_inference`。新卡只能落在「全部在外部包」这一形态。
+3. **生态形态差在厂商覆盖到哪一层、代码放在哪**：CUDA 的领域库由第三方填满，ROCm 的由 AMD 自己的 AITER 提供，XPU 的 kernel 在外部包，TPU 连平台类都在外部包。新卡只能是「全部在外部包」。
 4. **PyTorch 侧用 `PrivateUse1` 接入**：设备扩展注册运行时（guard、分配器、钩子）、12 个管内存的最小算子和一个全局 fallback，经 entry point 组 `torch.backends` 在 `import torch` 时自动加载；没实现的算子先拆组合实现，再退回 CPU。
 5. **vLLM 侧用 `vllm.platform_plugins` 接入**：插件的探测函数返回平台类名，插件优先于内置平台，同时只能激活一个插件；插件平台的 `_enum` 是 `PlatformEnum.OOT`，框架只能判断「是不是插件」，判断不出是哪块卡。
 6. **算子选择的扩展点有四个**：`CustomOp` 写子类、覆盖 `forward_oot`、用 `register_oot` 登记；`PluggableLayer` 用 `register_oot` 整层替换；attention 用 `get_attn_backend_cls`；低比特线性层用 `register_linear_kernel`。前两个不覆盖时走参考实现或树内的层，后两个不覆盖时报错。
@@ -1290,6 +1367,30 @@ Table: 四种生态形态与框架的对接方式
    </details>
 
 [《系列总结与通关自测》中的热路径覆盖与性能门禁](/operator-engineering-series-recap-and-self-test.html#rmsnorm-coverage)要求先从目标模型定分母，再逐格记录原生、组合、回退或不支持及其负责人。CPU 可以验回退选路，不能代替目标卡的性能验收。
+
+## 十、附录：mycard 接入的症状、定位与修法
+
+下表是接入时最常遇到的情况，每一条的报错文字、日志与开关都出自 PyTorch v2.14.0 与 vLLM v0.35.0 的源码：
+
+| 症状 | 怎么定位 | 原因与修法 |
+|---|---|---|
+| `import torch` 就失败：`Failed to load the backend extension: torch_mycard. You can disable extension auto-loading with TORCH_DEVICE_BACKEND_AUTOLOAD=0.` | 设 `TORCH_DEVICE_BACKEND_AUTOLOAD=0` 后 `import torch` 成功，再手动 `import torch_mycard` 看真正的异常 | 设备扩展导入时出错（缺动态库、注册冲突），`torch/__init__.py` 把它包成 `RuntimeError`；修设备扩展本身 |
+| 日志里没有 `Platform plugin mycard is activated`，vLLM 用了内置平台或 `UnspecifiedPlatform` | 日志开头 `Available plugins for group vllm.platform_plugins:` 下没有 `mycard`：entry point 没装上；有 `Failed to load plugin mycard`：入口模块导入失败；有 `Platform plugin mycard failed during detection.`：探测函数抛了异常，堆栈在日志里；都没有：探测函数返回了 `None` | 按日志修对应的那一步；设了 `VLLM_PLUGINS` 时，先看名单里有没有 `mycard` |
+| `RuntimeError: Only one platform plugin can be activated, but got: [...]` | 列表里是同时激活的插件名 | 环境里装了两个都能探测到硬件的插件；用 `VLLM_PLUGINS=mycard,mycard_ops` 只加载一个 |
+| RMSNorm 一直走参考实现，DEBUG 日志里没有 `Instantiating custom op: RMSNorm using` | 查 `VLLM_PLUGINS`；查 entry point 组 `vllm.general_plugins` | 子类没登记上。`VLLM_PLUGINS` 对两个组都生效，只写 `mycard` 会把 `mycard_ops` 过滤掉 |
+| 同上，但有那条日志，且 `disabled custom ops` 里有 `RMSNorm` | 看 `custom_ops` 的值；有没有 `Op 'rms_norm' not present in model` 的警告 | 开关没开：用了 Inductor 编译，默认是 `none`；或者写成了 `+rms_norm`。要开就写 `+RMSNorm` |
+| 加载插件时 `AssertionError: Duplicate op name: RMSNorm` | 看堆栈里第二次登记是谁 | 登记写在了会重复执行的函数里，或两个插件都登记了 `RMSNorm`；把登记移到模块顶层 |
+| 构造模型时 `ValueError: Invalid attention backend for mycard` | — | `get_attn_backend_cls` 没覆盖，默认返回空字符串；返回插件的后端类名 |
+| 加载量化模型时 `ValueError: Failed to find a kernel that can implement the ... linear layer` | 看报错里的格式名 | 这种格式的候选表里没有 `OOT` 键；用 `register_linear_kernel(..., PlatformEnum.OOT, kernel_type)` 登记。FP8 权重 + 16 位激活那张表没有登记入口 |
+| 能跑但很慢，越大的 batch 越慢 | profiler 里有和层数成比例的 `aten::_to_cpu`；`torch._C._dispatch_has_kernel_for_dispatch_key("aten::addmm", "PrivateUse1")` 一类检查对热点算子返回 `False` | 热路径上的算子走了 `cpu_fallback`；补设备 kernel，或者先把它放进回退黑名单让它报错，逼自己补 |
+| 告警 `The operator aten::... appears to be a view operator, but it has no implementation for the backend "..."` | 告警里的算子名 | 视图算子不能回退 CPU：`cpu_fallback` 默认只告警（`error_on_views=false`）、结果不可靠；补这个视图算子的设备实现 |
+| vLLM 的自定义算子在 mycard 张量上走了 CPU，或报 `Could not run 'vllm::...' with arguments from the 'mycard' backend` | 查平台类的 `dispatch_key` | `dispatch_key` 留着默认的 `"CPU"`，`direct_register_custom_op` 把 vLLM 的自定义算子挂在 `CPU` 键上；mycard 张量的 `PrivateUse1` 格是空的，有全局 fallback 时被拷到 CPU 上跑，没有时报错。设成 `"PrivateUse1"` |
+| ROCm 上手写的 warp 规约结果只在 MI300 一类卡上不对 | `grep` 写死的 32、`__shfl_xor_sync` | GFX9 的 wavefront 是 64 线程（第二章第 2 节）；改用 `WARP_SIZE` 和 `VLLM_SHFL_XOR_SYNC` |
+| 插件的 CI 全绿，但自己的 kernel 从没被测过 | `pytest -rs` 的跳过原因 | vLLM 树内的 RMSNorm 测试在插件平台上 `skip`；按第 7 节写插件自己的测试 |
+
+Table: mycard 接入时常见的症状、定位与修法（PyTorch v2.14.0、vLLM v0.35.0）
+
+前三行发生在「找到平台」之前，后面的发生在「找到平台」之后。
 
 [^q0]: 插件里有四类：PyTorch 侧的设备扩展（`PrivateUse1` 的运行时注册、ATen 算子的设备实现、CPU 回退及其黑名单、`torch.distributed` 进程组后端，经 `torch.backends` 组自动加载）；vLLM 的平台类（`PlatformEnum.OOT`、`device_type`、`dispatch_key`、worker、通信类，经 `vllm.platform_plugins` 组发现）；算子实现与默认选择（`register_oot` 登记的 `CustomOp` 与 `PluggableLayer` 子类、`apply_config_platform_defaults` 里定的默认开关、`get_attn_backend_cls` 返回的 attention 后端、`register_linear_kernel` 登记的低比特 kernel，经 `vllm.general_plugins` 组登记）；覆盖矩阵里的缺口与回退定义（哪些格子走参考实现、哪些报错）。不该碰的：层的参考实现、模型代码、调度器与 KV cache 管理、其他平台的平台类。需要改模型代码才能跑起来，说明那个算子的选择层没有分出来。详见[第五章](#五贯穿例子让-llama-的-rmsnorm-与-attention-在新卡上跑起来)。
 [^q1]: 用一份硬件无关的契约加开放的登记簿加平台给的默认选择。契约与参考实现（`CustomOp.forward_native`、PyTorch 的组合实现）只有一份，同时是正确性基准和任何平台的保底；实现的登记簿（`register_oot`、attention 的 `register_backend`、`register_linear_kernel`、`TORCH_LIBRARY_IMPL`）不关心实现来自主仓库、厂商库、外部 kernel 包还是插件；默认顺序由平台对象给出，部署者可以覆盖。四种形态由此对接：CUDA 的实现来自 vLLM `csrc/` 与第三方领域库，ROCm 的来自 `csrc/rocm/` 与厂商的 AITER，XPU 的来自外部包 `vllm_xpu_kernels` 注册的同名算子，TPU 和插件连平台类都在外部。框架按能力查询（`supports_fp8()` 等）而不按名字判断，每个缺口要么有必定成功的兜底，要么尽早报错。详见[第七章第 4 节](#4-让硬件差异留在插件里的设计)。
