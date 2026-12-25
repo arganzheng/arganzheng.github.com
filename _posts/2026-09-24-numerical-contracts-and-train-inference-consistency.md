@@ -7,7 +7,7 @@ tags: [Operator, Kernel, vLLM, PyTorch, Numerics, RL, AI-Infra]
 catalog: true
 ---
 
-> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。文中的容忍度表（`vllm/ir/tolerances.py`）和 `test_impls` 属于 vLLM IR，这层 IR 已被上游弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），不再接收新算子，RMSNorm 等五个算子仍走它；新写一个算子的做法见[《算子开发》](/operator-development-from-kernel-to-engine.html)。
+> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。文中提到的 `test_impls` 和 `vllm/ir/tolerances.py` 属于 vLLM IR，这层 IR 已被上游弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），不再接收新算子，RMSNorm 等五个算子仍走它；新写一个算子的做法见[《算子开发》](/operator-development-from-kernel-to-engine.html)。
 
 [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)把「什么样的输出算对」写进了契约：一段参考实现，加一张按数据类型分档的容忍度表，新实现的输出和参考实现差在容忍度内就算对。这个标准管的是**一个算子、一组输入**。到了整个模型、整条服务链路上，「对不对」会以另外几种样子出现：
 
@@ -80,11 +80,12 @@ Table: 三种不一致对比
 | 二 | 规约顺序 | 浮点加法不满足结合律<br/>规约顺序由谁决定<br/>末位差怎样变成不同的 token<br/>练习 |
 | 三 | 同一实现、不同 batch 组成 | rms_norm 按 token 数选线程数<br/>attention 按 batch 组成切分 KV<br/>split-K 与 all-reduce<br/>判别：批不变与确定性 |
 | 四 | 不同实现之间 | 同一引擎里的 provider 与编译路径<br/>训练器与推理引擎<br/>逐位对齐要对齐哪些算子<br/>判别 |
-| 五 | 精度格式与量化 | 容忍度表<br/>量化误差有方向<br/>判别 |
+| 五 | 精度格式与量化 | 容忍度：差多少还算对<br/>量化误差有方向<br/>判别 |
 | 六 | vLLM 的批不变模式 | 打开之后做了什么<br/>ATen 层替换的算子<br/>Hopper 上怎样关掉 split-K<br/>固定顺序的 Triton kernel<br/>固定顺序的 all-reduce<br/>对 attention backend 的要求<br/>代价<br/>练习 |
 | 七 | 一致性的分级 | 四级一致性与代价<br/>判别顺序<br/>谁定标准、谁签字 |
 | 八 | 本文小结 |  |
 | 九 | 自测 | 8 道题 |
+| 十 | 附录 | 给 `log_softmax` 定容忍度的脚本 |
 
 Table: 本文的章节安排
 
@@ -94,7 +95,14 @@ Table: 本文的章节安排
 
 ### 1. 浮点加法不满足结合律
 
-浮点数把一个实数存成三段：符号、指数、尾数，值 = $$(-1)^{\text{符号}} \times 2^{\text{指数} - \text{偏置}} \times 1.\text{尾数}_2$$。指数决定数落在哪个区间（$$[1, 2)$$、$$[256, 512)$$……），尾数决定区间里能放多少个数：尾数有 m 位，一个区间就被等分成 $$2^m$$ 格。所以**每个格式在每个区间里都只有固定间距的一排数**，算出来的结果不在这排数上，就要舍入到最近的一个。LLM 里常用的四种格式：
+把浮点数想成一把刻度不均匀的尺子：每个格式能表示的数是有限的一排刻度，算出来的结果不在刻度上，就要挪到最近的一格，这就是**舍入**。
+
+刻度怎么排，由浮点数的三段决定：值 = $$(-1)^{\text{符号}} \times 2^{\text{指数} - \text{偏置}} \times 1.\text{尾数}_2$$。
+
+- **指数**决定落在哪个区间：$$[1, 2)$$、$$[256, 512)$$……；
+- **尾数**决定这个区间里有多少格：尾数有 m 位，就等分成 $$2^m$$ 格。区间越往后越宽，格子数不变，所以**数越大，一格越宽**。
+
+LLM 里常用的四种格式：
 
 ![四种浮点格式的位布局与 bf16 在 256 附近的舍入](/img/in-post/numerical-contracts-and-train-inference-consistency-float-formats.svg)
 
@@ -225,7 +233,11 @@ flowchart TB
 
 **2、RL 的概率比。**
 
-RL 后训练里，推理引擎按旧策略 $$\pi_{rollout}$$ 生成回答，训练器用要更新的策略 $$\pi_{train}$$ 重算每个 token 的 logprob。[PPO](# "tip: Proximal Policy Optimization：一种策略梯度算法，用新旧策略的概率比给每个 token 的梯度加权，并把比值截断在 [1 − ε, 1 + ε] 里，防止一步更新太大。") 一类算法逐 token 算**重要性比** $$\rho = \exp(\log \pi_{train} - \log \pi_{rollout})$$，用它给这个 token 的梯度加权，并把它截断在 $$[1 - \varepsilon, 1 + \varepsilon]$$ 里（常取 ε = 0.2）。权重刚从训练器同步过来时，两边是同一份权重，ρ 本应恰好是 1，偏离 1 的部分全是数值差。[《RL 后训练基础设施（07）：异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)估计过量级：dense 模型上浮点累加顺序带来的逐 token logprob 差在 1e-4 到 1e-3，MoE 上路由翻转可以让单个 token 差到 1 以上。代进去算：
+RL 后训练里，同一个 token 的 logprob 算两遍：推理引擎按旧策略 $$\pi_{rollout}$$ 生成回答时算一遍，训练器用要更新的策略 $$\pi_{train}$$ 再算一遍。
+
+[PPO](# "tip: Proximal Policy Optimization：一种策略梯度算法，用新旧策略的概率比给每个 token 的梯度加权，并把比值截断在 [1 − ε, 1 + ε] 里，防止一步更新太大。") 一类算法逐 token 算**重要性比** $$\rho = \exp(\log \pi_{train} - \log \pi_{rollout})$$，用它给这个 token 的梯度加权，并把它截断在 $$[1 - \varepsilon, 1 + \varepsilon]$$ 里（常取 ε = 0.2）。
+
+权重刚从训练器同步过来时，两边是同一份权重，ρ 本应恰好是 1，**偏离 1 的部分全是数值差**。差有多大，[《RL 后训练基础设施（07）：异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)估计过量级：dense 模型上逐 token 差 1e-4 到 1e-3，MoE 上路由翻转可以让单个 token 差到 1 以上。代进去算：
 
 | 逐 token 的 logprob 差 Δ | 逐 token 的 ρ = exp(Δ) | 一条 2000 token 序列的比连乘（序列级的重要性权重） |
 |---|---:|---|
@@ -407,7 +419,9 @@ H100 上默认的 FlashAttention 后端也是同样的问题：`num_splits` 传 
 
 Table: QKV 投影的输出块数与 SM 数（Llama 3 8B，128 × 128 一块，示意）
 
-块数少于 SM 数时，split-K 能把闲着的 SM 用上：沿 K 再切几段，每段一个 CTA，各自算出部分和写进一块显存（workspace），最后再加起来。代价就是第二章那张图：**同一个输出元素，切几段就是几种加法分组**。cuBLAS 按 M、N、K 从一组算法里挑一个，挑哪个、切几段由它的启发式决定，源码不公开；split-K 是其中最大的一个来源，但不是唯一的：vLLM 在批不变模式里关掉它以后，cuBLAS 在有些形状上仍然随 batch 变（第六章第 2 节）。
+块数少于 SM 数时，split-K 能把闲着的 SM 用上：沿 K 再切几段，每段一个 CTA，各自算出部分和写进一块显存（workspace），最后再加起来。代价就是第二章那张图：**同一个输出元素，切几段就是几种加法分组**。
+
+切不切、切几段由 cuBLAS 自己按 M、N、K 决定，规则不公开。split-K 是最大的一个来源，但不是唯一的：关掉它以后，cuBLAS 在有些形状上仍然随 batch 变（第六章第 2 节）。
 
 [张量并行](# "tip: Tensor Parallelism：把一层的权重按行或列切到几张卡上，每张卡算一部分，再用 all-reduce 把部分和加起来。")时，每层末尾的 all-reduce 把几张卡上的部分和加起来，这也是一次规约。vLLM v0.35.0 的 `CudaCommunicator.all_reduce` 按顺序试几种实现，第一个说「这个大小我能做」的就用它：
 
@@ -471,9 +485,7 @@ out = pynccl_comm.all_reduce(input_)
 
 Table: 确定性与批不变
 
-**批不变比确定性更强**：每种 batch 形状各自确定，换一种形状照样换顺序。推理前向里 atomic 加法用得少，一个服务在同一个 batch 上重跑，通常就能得到相同的结果，但这对「这个请求和谁同批」毫无约束。训练的反向里 atomic 加法多：PyTorch v2.14.0 的 `docs/source/notes/randomness.md` 写明 FlashAttention、memory-efficient attention 的反向默认不确定。Megatron-LM core_v0.18.0 打开 `--deterministic-mode` 时，`arguments.py` 要求不用 flash attention、不用融合的交叉熵、显式设置 `NCCL_ALGO`，并调用 `torch.use_deterministic_algorithms(True)`；TE 的 attention 还要求环境变量 `NVTE_ALLOW_NONDETERMINISTIC_ALGO=0`。
-
-两个性质的区别放在一个例子里看：4 个线程各自算出一个部分和 256、1、1、1（bf16），要加到同一个输出地址上。
+**批不变比确定性更强**：每种 batch 形状可以各自确定，换一种形状却照样换顺序。放在一个例子里看：4 个线程各自算出一个部分和 256、1、1、1（bf16），要加到同一个输出地址上。
 
 | 写法 | 第一次运行 | 第二次运行 | 换一个 batch |
 |---|---|---|---|
@@ -484,6 +496,8 @@ Table: 确定性与批不变
 Table: 同样 4 个部分和在三种合并方式下的结果（bf16）
 
 第一行既不确定也不批不变，第二行确定但不批不变，第三行两样都有。vLLM 默认的推理前向大多在第二行，批不变模式要把它们挪到第三行。
+
+训练的反向更容易落在第一行，因为 atomic 加法多：PyTorch 的文档写明 FlashAttention 的反向默认不确定。所以训练框架有专门的开关，例如 Megatron-LM 的 `--deterministic-mode`，打开后不能用 FlashAttention 和融合的交叉熵。
 
 判别第一种不一致，按下面的顺序做：
 
@@ -501,7 +515,7 @@ Table: 同样 4 个部分和在三种合并方式下的结果（bf16）
 
 [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)已经给了两个例子，这里只指出它们和本文的关系：
 
-- 同一个 IR 算子的几个 provider（`native`、`vllm_c`、`oink`、`aiter`）只承诺和参考实现差在容忍度内，`test_impls` 用 `vllm/ir/tolerances.py` 的表比对。bf16 的默认值是 atol 1e-3、rtol 1.6e-2：**provider 之间本来就允许不逐位相同**；
+- 同一个算子在引擎里常有几个实现，vLLM 把每一个叫一个 **provider**。`rms_norm` 有四个：`native`（PyTorch 原语写的参考实现）、`vllm_c`（手写的 CUDA kernel）、`oink` 和 `aiter`（外部库提供的）。它们只承诺和参考实现差在容忍度内，bf16 是 atol 1e-3、rtol 1.6e-2：**provider 之间本来就允许不逐位相同**；
 - 同一块 H100 上，不开编译时 `rms_norm` 跑手写的 CUDA kernel，开编译（默认）时跑 Inductor 生成的 Triton kernel。同一个模型、同一个请求，`--enforce-eager` 与否，结果就可能差在末位。
 
 第二种不一致不需要大 batch，一行 4 个数就能看到。用[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)那行玩具输入：`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.703125, 1]`（1.7 存成 bf16 是 1.703125），bf16。两种实现算第三个元素时只差在**中间结果在哪一步舍入回 bf16**：
@@ -514,7 +528,7 @@ Table: 同样 4 个部分和在三种合并方式下的结果（bf16）
 - 一格在 bf16 的容忍度内（1.86 附近允许上下各 3 格），所以两者都「对」。kernel 的结果离精确值更近，但参考实现定义了语义，比对时它是基准；
 - 训练侧 PyTorch 的 `_fused_rms_norm` 也是 fp32 里连乘、舍入一次，所以在这个元素上它和 vLLM 的 CUDA kernel 相同、和 vLLM 的参考实现不同。**同一个算子名，换一个 provider、换一个框架，舍入的位置就可能换**。
 
-这两条都属于默认契约允许的范围。只有 `test_impls` 的第二项比对要求逐位相同：经过分发调用和直接调用同一个 provider，两次结果必须一样，那是在证明分发层没有改动参数。
+这两条都属于默认契约允许的范围。
 
 ### 2. 训练器与推理引擎
 
@@ -577,7 +591,12 @@ torchtitan v0.3.0 的 RL 实验 TitanRL（`torchtitan/experiments/rl/`）把「�
 - `patch_bmm_for_batch_invariance`：MoE 的路由 gate 在推理引擎里落到 `aten::bmm`，在训练器里落到 `aten::mm`，两边 gate 分数的末位不同，就会翻转 top-k 选中的专家。补丁把 `aten::bmm` 换成 vLLM 的批不变 `bmm`；
 - `force_logprobs_fn_for_batch_invariance`：把 vLLM 的 `_topk_log_softmax_kernel` 换成训练器的 `compute_logprobs`，**让两边走同一条 logprob 代码路径**。
 
-MoE gate 那一条值得单独看：gate 分数只差 fp32 的一个最低位，选中的专家就可能换人。在 CPU 上复现：hidden 4096、64 个专家、每个 token 选 8 个，gate 权重和输入都是 bf16，分数一次按 `x @ w.T` 求和（顺序 A），一次把 K 切成 4 段分别求和再相加（顺序 B，相当于 split-K），各自舍入成 bf16 后取 top-8。20 万个随机 token 里，fp32 分数每一行都有不同，舍成 bf16 后有 925 行不同，其中 1 行的 top-8 换了一个专家：
+MoE gate 那一条值得单独看：分数只差 fp32 的一个最低位，选中的专家就可能换人。在 CPU 上复现（hidden 4096，64 个专家选 8 个，全部 bf16）：
+
+- 同一个 token 的分数算两遍：顺序 A 从头加到尾，顺序 B 切成 4 段分别求和再相加（相当于 split-K）；
+- 两份分数各自舍入成 bf16，再取前 8 名。
+
+20 万个随机 token 里，925 个的 bf16 分数不同，其中 1 个换了专家：
 
 ![路由 gate 的分数差 fp32 一个最低位，bf16 舍入后 top-8 的第 8 名换人](/img/in-post/numerical-contracts-and-train-inference-consistency-moe-flip.svg)
 
@@ -813,141 +832,73 @@ Table: 在 vLLM 与训练框架上逐层导出激活的入口（vLLM v0.35.0）
 
 第三种不一致里，规约顺序甚至可以完全一样，变的是每一步的舍入粒度，或者输入本身。
 
-### 1. 容忍度表就是精度的账
+### 1. 容忍度：差多少还算对
 
-`vllm/ir/tolerances.py` 的表（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#4-什么样的输出算对atol-与-rtol)的「什么样的输出算对：atol 与 rtol」一节末尾列了各数据类型的取值）每一行都在注释里写了这种格式的精度。把它和第二章第 1 节的机器精度放在一起：
+新写了一个 kernel，输出和参考实现差了 0.0078，算对还是算错？要看这个数有多大、是什么格式。测试里的判断只有一条式子：
 
-| dtype | 机器精度（1 与下一个数的差） | 一次舍入的最大相对误差 | 默认 atol | 默认 rtol | rtol ÷ 机器精度 |
-|---|---:|---:|---:|---:|---:|
-| float32 | 1.19e-7 | 5.96e-8 | 1e-5 | 1.3e-6 | 10.9 |
-| float16 | 9.77e-4 | 4.88e-4 | 1e-3 | 1e-3 | 1.0 |
-| bfloat16 | 7.81e-3 | 3.91e-3 | 1e-3 | 1.6e-2 | 2.0 |
-| float8_e4m3fn | 0.125 | 0.0625 | 1e-1 | 1e-1 | 0.8 |
+$$|\text{新 kernel} - \text{参考}| \le \text{atol} + \text{rtol} \times |\text{参考}|$$
 
-Table: 默认容忍度与各格式的机器精度（vLLM v0.35.0 tolerances.py；机器精度取 torch.finfo）
+atol 是固定允许的差，rtol 是按数的大小成比例允许的差。拿 bf16 的默认值（atol 0.001、rtol 0.016）判 4 个数：
+
+![atol 与 rtol 各管哪一段（bf16 默认容忍度，示意的 4 个数）](/img/in-post/numerical-contracts-and-train-inference-consistency-atol-rtol.svg)
 
 **说明**：
 
-- 源码注释给 float16、bfloat16 写的是机器精度（约 9.8e-4、7.8e-3），给 float8_e4m3fn 写的「约 6.25e-2」是它的一半，也就是一次舍入的最大相对误差；`torch.finfo(torch.float8_e4m3fn).eps` 是 0.125；
-- 低精度格式的 rtol 都在一到两个机器精度，允许差一两格；float32 的 rtol 是机器精度的 11 倍，注释写明这组值取自 PyTorch 的 `test_transformers.py`；
-- **容忍度按数据类型分档，档距就是格式本身的舍入粒度**：精度格式换了，「差多少算对」的标准跟着换，这不是放松标准，而是格式能表达的精度就到这里。
+- 浮点数越大，相邻两格隔得越远：bf16 在 128 附近一格就是 1，在 1.86 附近一格是 0.0078。所以允许的差要跟着数变大，这是 rtol 的作用；
+- 参考值接近 0 时，rtol 那一项也跟着变成 0，差一点点都不许，这时靠 atol 兜底；
+- 第四个数差得只有 0.002，比第一个数的 1 小得多，却判不通过。**差多少算错，看的是和自己的大小比**。
 
-表里是默认值。一个新算子要不要用默认值、要不要 `override_tolerance`，按下面的顺序推：
+**默认值从哪来**：vLLM 的 kernel 测试把默认容忍度放在 `tests/kernels/allclose_default.py`，按数据类型取。把它和第二章第 1 节的机器精度（一格有多宽）放在一起：
 
-1. **写下契约**：输入输出的 dtype 和形状，参考实现是什么；
-2. **列误差来源**：每一次舍入、每一次规约，估出它们的上界和典型值；
-3. **实测**：用输入生成器在真实形状上跑，和**比两边都精确的**参考比，记最大误差；
-4. **定值**：在实测最大值上留几倍余量，同时远小于结果的使用者能容忍的量；
-5. **反向验证**：注入几个典型 bug，确认它们会被判失败；
-6. **写进契约**：要放宽就在算子文件里 `override_tolerance`，注释写明理由。
+| 数据类型 | 机器精度 | 默认 atol | 默认 rtol | rtol 约等于几格 |
+|---|---:|---:|---:|---:|
+| float32 | 1.19e-7 | 1e-5 | 1.3e-6 | 11 |
+| float16 | 9.77e-4 | 1e-3 | 1e-3 | 1 |
+| bfloat16 | 7.81e-3 | 1e-3 | 1.6e-2 | 2 |
 
-**例 1：bf16 输出的逐元素算子（`rms_norm` 的玩具行）。**
+Table: 默认容忍度与各格式的机器精度（vLLM v0.35.0 tests/kernels/allclose_default.py）
 
-1. 契约：输入、输出都是 bf16，参考实现是 vLLM IR 的 `native`；
-2. 误差来源：本文第四章第 1 节那张图，参考实现舍入两次，kernel 舍入一次。每次舍入的相对误差 ≤ $$u = 2^{-8}$$，两者各自离精确值 ≤ 2u 和 u，彼此最多差 3u = 1.2e-2，约 1.5 个机器精度；
-3. 实测：第三个元素差 0.0078125，相对差 0.0078125 / 1.859375 = 4.2e-3；
-4. 定值：默认 rtol 1.6e-2 约是 2 个机器精度，盖住 3u 还有余量，用默认值即可；|e| 很小时 rtol × |e| 趋于 0，靠 atol 1e-3 兜底；
-5. 反向验证：漏乘 weight，第三个元素变成 1.09375，差 0.77，远超 1e-3 + 1.6e-2 × 1.859375 = 0.03075，会失败；
-6. 不需要 override。
+**说明**：低精度格式的 rtol 就是一到两格，换了格式，「差多少算对」跟着换。这不是放松标准，而是这个格式只能表达到这里。8 位的 `float8_e4m3fn` 一格是 0.125，默认的 atol 和 rtol 都取 0.1（`vllm/ir/tolerances.py`）。
 
-**例 2：fp32 输出的 `log_softmax`，词表 128256（Llama 3 的词表大小）。**
+**默认值够不够用**，写新 kernel 的人要自己验一遍，三步：
 
-这是 RL 里算 logprob 的那一步。契约：输入 bf16 logits `[R, 128256]`，输出 fp32 logprob；kernel 每行一个程序，按 1024 一块累加 logsumexp（和第四章第 2 节表里推理引擎那一侧的做法相同）。
+1. **数一数会舍入几次**：每次舍入最多差半格，几次加起来就是最多该差多少；
+2. **实测**：和一个比两边都精确的参考比（通常是 fp64），看实际最大差多少，留几倍余量；
+3. **故意写错**：漏乘一项、换成低精度累加，确认测试真的会失败。容忍度放得太宽，错的 kernel 也能通过。
 
-误差来源有两处：
+下面两个例子，一个用默认值就行，一个不行。
 
-- **logsumexp 的规约**：128256 项 fp32 相加。最坏情况相对误差约 $$V \cdot u = 128256 \times 2^{-24} \approx 7.6 \times 10^{-3}$$，舍入误差正负抵消时典型值约 $$\sqrt{V} \cdot u \approx 2.1 \times 10^{-5}$$。取 log 以后，和的相对误差 δ 变成 logprob 的**绝对**误差 δ（$$\log(S(1+\delta)) \approx \log S + \delta$$），而且同一行的每个 token 都差同一个 δ；
-- **最后一步减法** $$z_i - \text{lse}$$：一次舍入，相对误差 ≤ u，|logprob| ≤ 40 时绝对误差 ≤ 2.4e-6。
+**例 1：默认值够用（RMSNorm，输出 bf16）。** 第四章第 1 节那个元素，参考实现得 1.859375，kernel 得 1.8671875：
 
-所以这个算子的误差主要是绝对的，atol 是主要的旋钮，rtol 管不住 |logprob| 接近 0 的那些 token。实测脚本：64 行随机 logits，和 fp64 参考、PyTorch 自己的 fp32 `log_softmax` 各比一次，再注入两个 bug：
+- 舍入次数：参考舍入两次，kernel 舍入一次，合起来最多差 3 个半格，相对差最多 1.2e-2；
+- 实测：差 0.0078，允许差 0.001 + 0.016 × 1.859375 = 0.0308，通过，还有余量；
+- 故意写错：漏乘 `weight`，结果变成 1.09375，差 0.77，远超 0.0308，会失败。
 
-```python title="为 log_softmax 定容差：实测误差、两种参考、两个注入的 bug（PyTorch，CPU）"
-import torch
+**例 2：默认值不够用（`log_softmax`，输出 fp32）。** RL 算 logprob 用的就是它：每个词的 logit 减去同一个数，也就是整个词表（Llama 3 是 128256 个词）指数和的对数。误差主要出在这个长长的求和里。和差了一点会怎样，用 4 个词看：
 
-torch.manual_seed(0)
-V, R, B = 128256, 64, 1024
-logits = (torch.randn(R, V) * 4).to(torch.bfloat16)
+![指数和偏大 1% 时，每个词的 logprob 都少同样多](/img/in-post/numerical-contracts-and-train-inference-consistency-logprob-offset.svg)
 
+**说明**：指数和的相对误差，取对数后变成每个 logprob 上**同样大小的偏移**。rtol 按 |logprob| 给余量，对概率大的词（logprob 接近 0）太严，对概率小的词太松。所以这个算子主要调 atol。
 
-def blockwise_log_softmax(x, acc_dtype=torch.float32):
-    x = x.float()
-    m = torch.full((x.shape[0],), float("-inf"))
-    s = torch.zeros(x.shape[0], dtype=acc_dtype)
-    for j in range(0, x.shape[1], B):
-        blk = x[:, j:j + B]
-        m_new = torch.maximum(m, blk.max(-1).values)
-        # !ref merge +2
-        s = (s.float() * torch.exp(m - m_new)).to(acc_dtype)
-        s = s + torch.exp(blk - m_new[:, None]).sum(-1).to(acc_dtype)
-        m = m_new
-    return x - m[:, None] - torch.log(s.float())[:, None]
+再实测。64 行随机 logits，一个正确的 kernel 和两个故意写错的，分别和 fp64、fp32 的 `log_softmax` 比（脚本在[附录](#十附录给-log_softmax-定容忍度的脚本)）：
 
-
-# !ref refs +1
-ref64 = torch.log_softmax(logits.double(), -1)
-ref32 = torch.log_softmax(logits.float(), -1)
-cands = {
-    "kernel": blockwise_log_softmax(logits),
-    # !ref bugs +1
-    "bug_bf16_sum": blockwise_log_softmax(logits, torch.bfloat16),
-    "bug_bf16_out": blockwise_log_softmax(logits).bfloat16().float(),
-}
-
-print("max |err| vs fp64: torch fp32 %.2e" % (ref32.double() - ref64).abs().max())
-for name, a in cands.items():
-    print("max |err| vs fp64: %s %.2e" % (name, (a.double() - ref64).abs().max()))
-print("max |kernel - torch fp32| %.2e" % (cands["kernel"] - ref32).abs().max())
-
-
-def n_out(a, ref, atol, rtol):
-    d = (a.double() - ref.double()).abs()
-    return int((d > atol + rtol * ref.double().abs()).sum())
-
-
-# !ref judge
-for ref_name, ref in (("fp64", ref64), ("fp32", ref32)):
-    for atol, rtol in ((1e-5, 1.3e-6), (1e-4, 0.0)):
-        row = [n_out(a, ref, atol, rtol) for a in cands.values()]
-        print(f"ref {ref_name} atol={atol:g} rtol={rtol:g}: out of {R * V} ->", row)
-```
+![log_softmax 的三种实现在三种比法下的判定（64 × 128256 个元素，CPU 实测）](/img/in-post/numerical-contracts-and-train-inference-consistency-log-softmax-judge.svg)
 
 **说明**：
 
-- [逐块合并](#merge)：新块的最大值更大时，先把旧的和乘 $$e^{m - m_{new}}$$ 再加新块，和第三章第 2 节 split-KV 的合并是同一个公式；
-- [两个参考](#refs)：fp64 的 `log_softmax` 当真值，fp32 的 `log_softmax` 是 vLLM IR 测试会用的那种「同 dtype 的参考实现」；
-- [两个 bug](#bugs)：累加器用 bf16，输出存成 bf16；
-- [判定](#judge)按 `assert_close` 的公式数超出的元素个数，三个数依次是 kernel、bf16 累加、bf16 输出。
+- 用同样是 fp32 的参考、用默认容忍度比，**正确的 kernel 也过不了**：参考自己的误差混进了比较；
+- 两个改法都可以：参考换成 fp64 算，继续用默认值；或者参考不变，把 atol 放宽到 1e-4；
+- 1e-4 是这样定的：实测最大差 4.96e-5，留 2 倍余量；两个 bug 的误差在 0.1 左右，大一千倍，仍然抓得住；对 RL 来说，logprob 差 1e-4 相当于重要性比 1.0001，可以忽略。
 
-在一台 Intel Mac（PyTorch 2.2.2，CPU）上的输出：
+放宽要写在测试里，并写明理由，让后来的人知道这不是随手改大的：
 
-```text
-max |err| vs fp64: torch fp32 4.75e-05
-max |err| vs fp64: kernel 2.15e-06
-max |err| vs fp64: bug_bf16_sum 9.90e-02
-max |err| vs fp64: bug_bf16_out 1.25e-01
-max |kernel - torch fp32| 4.96e-05
-ref fp64 atol=1e-05 rtol=1.3e-06: out of 8208384 -> [0, 8208384, 8208296]
-ref fp64 atol=0.0001 rtol=0: out of 8208384 -> [0, 8208384, 8207319]
-ref fp32 atol=1e-05 rtol=1.3e-06: out of 8208384 -> [392262, 8208384, 8208240]
-ref fp32 atol=0.0001 rtol=0: out of 8208384 -> [0, 8208384, 8207223]
+```python title="放宽容忍度的写法（示意）"
+# The fp32 reference is itself up to ~5e-5 away from fp64 on a 128256-entry
+# vocabulary, so the default atol=1e-5 rejects correct kernels.
+torch.testing.assert_close(out, ref, atol=1e-4, rtol=0.0)
 ```
 
-按上面六步读这组数：
-
-1. 和 fp64 比，kernel 的最大误差 2.15e-6，正好是最后一步减法的量级，规约的误差比典型估计还小；
-2. **PyTorch 自己的 fp32 `log_softmax` 在这台机器上离 fp64 最远 4.75e-5**，比 kernel 大 20 倍。拿它当参考、用 fp32 的默认容差（atol 1e-5、rtol 1.3e-6），正确的 kernel 有 392262 个元素「不过」：**参考实现自己的误差进了比较**；
-3. 两个 bug 的误差在 1e-1 量级，用哪组容差、和哪个参考比都全部失败；
-4. 决策：vLLM v0.35.0 里 IR 的 `test_impls` 拿 provider 和同 dtype 的 `native` 比，用 float32 的默认容差，就是输出里「ref fp32 atol=1e-05」那一行，正确的 kernel 过不了。两个办法：要么让参考在 fp64 里算，用默认容差；要么保留 fp32 参考，把 float32 放宽到 atol 1e-4、rtol 0：比 kernel 与 fp32 参考的实测最大差 4.96e-5 留了 2 倍余量，比两个 bug 的 1e-1 小三个数量级，对 RL 来说 1e-4 的 logprob 差对应重要性比 1.0001，可以忽略；
-5. 写进契约，照 `rms_norm` 的写法：
-
-```python title="假想的 log_softmax IR 算子放宽 float32 容差（写法照 vllm/ir/ops/layernorm.py）"
-# The logsumexp reduction over a 128256-entry vocabulary accumulates fp32
-# rounding error; the fp32 native reference itself is off by up to ~5e-5
-# from an fp64 computation, so the default atol=1e-5 rejects correct kernels.
-log_softmax.override_tolerance(torch.float32, atol=1e-4, rtol=0.0)
-```
-
-vLLM v0.35.0 的 IR 里没有 `log_softmax` 这个算子，上面是按 `rms_norm.override_tolerance(torch.float16, atol=1e-2, rtol=2e-3)` 的写法给的示例。IR 这一层之后被上游弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），这段示例要说明的是做法：容忍度的例外写在契约文件里，旁边带上理由。
+vLLM 自己也这样做：`tests/kernels/core/test_activation.py` 对 `swigluoai_and_mul` 和 `swiglustep_and_mul` 把 float16 的 rtol 从 1e-3 放宽到 2e-3、bf16 放宽到 2e-2；对 `silu_and_mul` 反而收紧到 0，要求逐位相同，因为两种写法的计算完全一样。
 
 ### 2. 量化误差有方向
 
@@ -973,7 +924,7 @@ Table: 同一个点积在六种分段下的误差：bf16 权重与 FP8 权重（
 - FP8 的差大五个数量级，而且六种分段下完全一样：它不是加法顺序带来的，而是权重本身变了，这个输入每算一次都差同样的 −0.0273；
 - 这一行权重量化后的相对误差中位数是 2.2%。
 
-还有一个原因让 RL 里的量化差**系统地**偏向一边：回答是从推理引擎的分布 $$\pi_{rollout}$$ 里采样出来的，按采样到的 token 求平均，$$\log \pi_{rollout} - \log \pi_{train}$$ 的期望就是 KL 散度 $$\text{KL}(\pi_{rollout} \Vert \pi_{train}) \ge 0$$。两个分布差得越多，这个均值越大；推理侧给自己采到的 token 的 logprob 平均偏高。规约顺序带来的差也满足这个式子，只是两个分布几乎相同，KL 小到可以忽略。
+还有一个原因让 RL 里的量化差**系统地**偏向一边。推理引擎更容易采到它自己打分偏高的 token，所以拿采到的 token 来比，推理侧的 logprob 平均总是偏高。写成式子，$$\log \pi_{rollout} - \log \pi_{train}$$ 的平均就是 KL 散度 $$\text{KL}(\pi_{rollout} \Vert \pi_{train})$$，它不会小于 0。两个分布差得越多，偏得越多；规约顺序带来的差太小，这一项可以忽略。
 
 块量化给每一小块权重配一个缩放因子，误差比整张量一个缩放因子小，但方向性还在。这也是为什么[《RL 后训练基础设施（07）》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)把「推理 FP8、训练 bf16」单独列为一个来源：它造成的 logprob 差在 1e-2 到 1e-1，比规约顺序的差大一到两个数量级，而且是系统性的偏移。
 
@@ -983,7 +934,7 @@ Table: 同一个点积在六种分段下的误差：bf16 权重与 FP8 权重（
 
 1. **和高精度参考比，看逐元素误差的均值**：均值接近 0、分布对称，是规约顺序或舍入噪声；均值明显偏离 0，是量化这类系统性偏差；
 2. **超出数据类型的容忍度时，查 scale**：同一个格式下误差远大于表里的档距，多半是缩放因子算错、块大小对错、反量化漏乘了 scale，这是 bug；
-3. **逐元素没法比时，比分布级的指标**：量化模型逐 token 的输出本来就和 bf16 版本不同，验收要看下游指标。vLLM 的 `tests/evals/gsm8k/` 为每个量化模型写了一份配置：`Qwen3-0.6B-FP8.yaml` 的 `accuracy_threshold` 是 0.375，跑 GSM8K 的全部 1319 道题，测试要求准确率不低于阈值减去容差（默认 0.08）：0.375 − 0.08 = 0.295，1319 × 0.295 = 389.1，至少答对 390 道才算过。这条线管的是「量化后还能用」，不是「和 bf16 一样」：准确率掉 8 个百分点以内都签字。
+3. **逐元素没法比时，比分布级的指标**：量化模型逐 token 的输出本来就和 bf16 版本不同，验收要看下游指标。vLLM 给每个量化模型定一条准确率线（`tests/evals/gsm8k/`），例如 `Qwen3-0.6B-FP8` 的阈值是 0.375，允许再低 0.08。GSM8K 一共 1319 道题，1319 × 0.295 = 389.1，至少答对 390 道才算过。这条线管的是「量化后还能用」，不是「和 bf16 一样」。
 
 ## 六、vLLM 的批不变模式
 
@@ -1016,7 +967,10 @@ def init_batch_invariance():
 **说明**：
 
 - [`resolve_tuned_matmul_configs`](#tuned) 按 GPU 架构取出批不变矩阵乘的分块参数表，本章第 4 节用到；
-- [`override_envs_for_invariance`](#envs) 设环境变量：关掉对称内存 all-reduce，把 `CUBLAS_WORKSPACE_CONFIG` 设成 `:4096:8`，把 NCCL 固定为单通道（`NCCL_MIN_NCHANNELS`、`NCCL_MAX_NCHANNELS` 都是 1）、`Simple` 协议、树形 all-reduce（`NCCL_ALGO=ring,tree;allreduce:tree`），关掉 NVLink 与 InfiniBand 上的交换机内规约（`NCCL_NVLS_ENABLE=0`、`NCCL_COLLNET_ENABLE=0`），关掉 AOT 编译（`VLLM_USE_AOT_COMPILE=0`），再打开 Inductor 自己的批不变开关（`torch._inductor.config.batch_invariant`）；
+- [`override_envs_for_invariance`](#envs) 设一组环境变量，目的都是让求和只有一种走法：
+  - all-reduce：关掉对称内存，NCCL 固定为单通道、树形，不让交换机代做求和；
+  - 矩阵乘：限制 cuBLAS 的 workspace（本章第 3 节）；
+  - 编译：关掉 AOT 编译，打开 Inductor 自己的批不变开关；
 - [`enable_batch_invariant_mode`](#enable) 在 ATen 层替换算子，下一节讲；
 - [关掉 TF32](#tf32)：fp32 矩阵乘不再用 [TF32](# "tip: TensorFloat-32：Ampere 起 Tensor Core 支持的一种格式，fp32 输入在乘法时只保留 10 位尾数，比 fp32 快、精度低。") 的低精度乘法。
 
@@ -1125,8 +1079,9 @@ if current_platform.is_cuda():
 
 - [`is_device_capability_family(80)`](#sm80) 判断主版本号是否为 8，A100（8.0）、A10（8.6）、L40S（8.9）都算；
 - 这一族上[换掉四个 GEMM 入口](#gemm)，改用 Triton 写的 `matmul_persistent`。源码注释给的理由是 Ampere 上没有办法让 cuBLASLt 做到批不变。`mm.out`、`addmm.out` 也要换：Inductor 编译出来的图调用的是带 `out` 参数的重载，只换默认的那个，编译后就仍走 cuBLAS；
-- 其他 CUDA 架构（Hopper、Blackwell）不换 GEMM，只[把 cuBLAS 与 cuBLASLt 的 workspace 设得很小](#ws)，下一节讲为什么这样就关掉了 split-K。但注释接着写明，**关掉 split-K 还不够**：有些形状上 cuBLAS 仍会随 batch 变，例子是很窄的 MoE 路由投影。这来自 [#35404](https://github.com/vllm-project/vllm/pull/35404)：在 H100 上跑 gpt-oss-20b 的批不变测试，32 个 prompt 全部不过。所以非量化线性层不经过 cuBLAS，直接用 Triton 的矩阵乘；
-- 所有平台都换掉[两个 softmax、`_log_softmax`、`mean.dim`](#common)，以及 [`bmm`](#bmm)。`bmm` 显式写了 `allow_override=True`：源码注释说 PyTorch 2.12 起 CUDA 上已经用 Python 注册了一个内置的 Triton `bmm` kernel（`torch._native.ops.bmm_outer_product`）。PyTorch 2.12 的 `Library.impl` 默认 `allow_override=False`，同一个算子、同一个键上已有 Python 注册时会报错；2.13 起默认改成了 `True`，vLLM v0.35.0 钉的 2.14.0 上不写也能覆盖；
+- 其他 CUDA 架构（Hopper、Blackwell）不换 GEMM，只[把 cuBLAS 与 cuBLASLt 的 workspace 设得很小](#ws)，下一节讲为什么这样就关掉了 split-K；
+- **但关掉 split-K 还不够**：有些形状上 cuBLAS 仍会随 batch 变，例如很窄的 MoE 路由投影。[#35404](https://github.com/vllm-project/vllm/pull/35404) 里，gpt-oss-20b 在 H100 上的批不变测试 32 个 prompt 全部不过。所以非量化线性层不经过 cuBLAS，直接用 Triton 的矩阵乘；
+- 所有平台都换掉[两个 softmax、`_log_softmax`、`mean.dim`](#common)，以及 [`bmm`](#bmm)。`bmm` 多写了一个 `allow_override=True`，因为 PyTorch 2.12 起自己也注册了一个 Triton 的 `bmm`，那一版不写这个参数会报错；
 - [最后几行](#rpr)关掉 cuBLAS 在 fp16、bf16 上的低精度规约与 split-K，并让 PyTorch 优先用 cuBLASLt。
 
 | ATen 算子 | Ampere（8.x） | Hopper、Blackwell | 替换成 |
@@ -1149,7 +1104,7 @@ Table: 批不变模式在 ATen 层替换的算子（vLLM v0.35.0，CUDA）
 - 同一个键上已有实现时，它打印一次 `TORCH_WARN_ONCE`「Overriding a previously registered kernel for the same operator and the same dispatch key」。**worker 日志里有这一行，是确认覆盖生效的最直接证据**：它只打印一次，后面的算子被覆盖时不再提示；
 - `_batch_invariant_LIB` 这个 `Library` 对象要一直活着：对象析构时注册会被撤销，vLLM 把它存在模块级变量里。
 
-注意上面那张替换表只管经过 ATen 分发的调用。模型里的非量化线性层和 LM head 在批不变模式下**不经过 ATen**，直接调用 `linear_batch_invariant`（上一节的表），它内部就是 `matmul_persistent`。这两处只判断 `current_platform.is_cuda_alike()`，不分架构：**在 Hopper 上，模型主干的投影 GEMM 同样是 Triton 的 persistent matmul**，关 split-K 管到的是其余经过 `aten::mm` 的调用。
+上面那张替换表只管经过 ATen 分发的调用。模型里的非量化线性层和 LM head 在批不变模式下**不经过 ATen**，不管什么架构都直接调用 `linear_batch_invariant`，内部就是 `matmul_persistent`。所以在 Hopper 上，模型主干的矩阵乘用的也是 Triton；关 split-K 管到的是其余经过 `aten::mm` 的调用。
 
 ### 3. Hopper 上怎样关掉 split-K
 
@@ -1162,7 +1117,7 @@ split-K 要把每段的部分和先写到一块显存（workspace）里，再合
 
 Table: cuBLAS 与 cuBLASLt 的 workspace 设置（PyTorch v2.14.0）
 
-再加上上一节的 `allow_bf16_reduced_precision_reduction = (False, False)`：PyTorch v2.14.0 的 `CUDABlas.cpp` 据此给 cuBLASLt 设 `CUBLASLT_REDUCTION_SCHEME_NONE`，不允许任何跨 CTA 的规约方案。`docs/source/notes/cuda.md` 写明了元组的含义：第一项是否允许低精度规约，第二项是否允许 split-K，`(False, False)` 两者都关。
+再加上上一节的 `allow_bf16_reduced_precision_reduction = (False, False)`：元组第一项管低精度规约，第二项管 split-K，两者都关。PyTorch 据此告诉 cuBLASLt：不许用任何跨 CTA 的规约方案。
 
 两条设置都落在同一次算法查询上：`bgemm_internal_cublaslt` 把它们写进 `cublasLtMatmulPreference`，再调用 `cublasLtMatmulAlgoGetHeuristic` 取一个算法（PyTorch v2.14.0 `CUDABlas.cpp`）：
 
@@ -1344,7 +1299,7 @@ print("max |delta logprob|:", max(abs(x - y) for x, y in zip(a[:n], b[:n])))
 |---|---|---|---|---|
 | 逐位相同（跨实现） | 训练器与推理引擎，同一输入逐位相同 | 两边逐算子用同一个 kernel，且都批不变；精度设置一致；并行度相同 | 推理侧放弃引擎自己的融合 kernel；计算慢 2.4 到 2.9 倍（torchtitan 文档的一组数据）；不支持序列并行 | TitanRL 的批不变配置 |
 | 同实现批不变 | 同一个引擎里，结果与 batch 组成无关 | `VLLM_BATCH_INVARIANT=1`，所有用到的后端都声明支持 | 不切 K、不切 KV；all-reduce 只用一种实现；部分后端不可用；vLLM 没有公布数字 | vLLM 的批不变模式 |
-| 容忍度内 | 每个算子和参考实现差在按数据类型的容忍度内 | 参考实现、容忍度表、自动比对的测试 | 几乎为零：kernel 可以按形状自由选规约方式 | vLLM v0.35.0 里 IR 算子的 `test_impls`，引擎默认 |
+| 容忍度内 | 每个算子和参考实现差在按数据类型的容忍度内 | 参考实现、容忍度表、自动比对的测试 | 几乎为零：kernel 可以按形状自由选规约方式 | vLLM 的 `tests/kernels/`，引擎默认 |
 | 分布一致 | 输出的分布或下游指标一致，单次输出可以不同 | 评测集、阈值 | 评测的算力与时间；单次结果不可比 | 量化模型的 GSM8K 阈值；`flashinfer_sample` 只保证和参考采样「统计上等价」 |
 
 Table: 四级一致性：含义、条件与代价
@@ -1400,7 +1355,7 @@ flowchart TB
 
 | 级别 | 谁定标准 | 标准写在哪 | 谁验收 |
 |---|---|---|---|
-| 容忍度内 | IR 算子的维护者；需要放宽的算子由 kernel 作者提出、在契约文件里写明理由 | `vllm/ir/tolerances.py`；各算子文件里的 `override_tolerance` | CI 里的 `test_impls`，每个注册的 provider 自动进入比对 |
+| 容忍度内 | 算子的维护者；要放宽由 kernel 作者提出、写明理由 | `tests/kernels/allclose_default.py` 的默认值；各测试里单独写的 atol、rtol | CI 里的 `tests/kernels/`，拿新 kernel 和参考实现比 |
 | 同实现批不变 | 引擎的维护者 | `batch_invariant.py`；各后端的 `supports_batch_invariance` | `tests/v1/determinism/` 的逐位测试 |
 | 逐位相同（跨实现） | 用到它的 RL 系统负责人 | torchtitan 的 `docs/bitwise_parity.md` 与批不变配置 | 每一步记录的 logprob 差，要求为 0 |
 | 分布一致 | 模型与评测的负责人 | `tests/evals/gsm8k/configs/*.yaml` 的阈值；调用处的文档字符串 | 评测任务 |
@@ -1411,7 +1366,7 @@ Table: 各级一致性由谁定标准、写在哪、由谁验收（vLLM v0.35.0 
 
 - **要哪一级，由结果的使用者决定**，不由 kernel 作者决定：在线服务通常接受容忍度级；需要复现线上问题、做 A/B 对比的场景要批不变；在策略上调试 RL 正确性要跨实现逐位相同；量化上线看分布级的指标；
 - **签字的是测试，不是人**：每一级的标准都落成了一个会失败的检查（容忍度比对、逐位比对、logprob 差为 0、评测阈值）。标准只写在文档里、没有对应的检查，就没有人真正签过字；
-- 放宽标准要留痕：`rms_norm` 把 float16 放宽到 atol 1e-2 时，理由写在同一个契约文件里（大形状上规约的舍入累积）。在某个测试里悄悄改一个阈值，等于绕过了签字。
+- 放宽标准要留痕：理由要和数字写在一起（第五章第 1 节）。悄悄改大一个阈值，等于绕过了签字。
 
 两个按这张表做决定的例子：
 
@@ -1431,10 +1386,10 @@ Table: 选一致性级别的两个决策例子
 ## 八、本文小结
 
 1. **根源是浮点加法不满足结合律**：同一行数换一种分段求和，结果就不同，三个结果没有哪个「更对」。规约在矩阵乘的 K 方向、RMSNorm 的平方和、attention 对 KV 的求和、张量并行的 all-reduce 里都有。
-2. **第一种不一致：同一实现随 batch 组成换规约顺序**。vLLM v0.35.0 的 `rms_norm` kernel 按 token 数是否小于 256 把线程上限定为 1024 或 256，hidden 4096、bf16 时实际是 512 或 256 个线程；Triton attention 在请求少、全是 decode 时把 KV 切成 16 段；cuBLAS 按形状选不选 split-K。判别方法是单独跑与成批跑对比，再打开批不变模式看差异是否消失。批不变比确定性更强。
-3. **第二种不一致：不同实现各有各的顺序**。provider 之间、编译与不编译之间、训练器与推理引擎之间都是。两边各自批不变还不够，逐位相同需要两边逐算子用同一个 kernel；torchtitan 的 TitanRL 为此对齐了 GEMM、softmax、attention 的切分、NCCL、MoE gate 的 `bmm`、logprob 的计算路径和 RoPE 的精度。判别用两步：端到端逐层导出看差异从哪里放大，再把同一份输入回放给两边的同名模块、各自和 fp64 比，超出容差的那个模块就是 bug 所在；MoE 还要比路由，gate 分数差 fp32 一个最低位就可能换掉一个专家。
-4. **第三种不一致：精度格式与量化**。容忍度按数据类型分档，档距就是格式的舍入粒度。给新算子定容差按六步走：写契约、列误差来源、和比两边都精确的参考实测、留余量定值、注入 bug 反向验证、写进契约；词表 128256 的 fp32 `log_softmax` 上，fp32 参考自己就差 fp64 4.75e-5，拿它当基准会冤枉正确的 kernel。量化误差有方向，均值不为 0，批不变模式对它不起作用，只能用容忍度或分布级指标验收。
-5. **vLLM 的批不变模式**在 ATen 层替换 `bmm`、两个 softmax、`_log_softmax`、`mean.dim`，Ampere 上再替换 `mm`、`addmm`、`matmul`、`linear`；Hopper、Blackwell 上靠 1 KiB 的 cuBLASLt workspace、不跨 CTA 的规约方案关掉 split-K，但这不能让 cuBLAS 在所有形状上都批不变。非量化线性层和 LM head 在所有 CUDA 架构上都直接用 Triton 的 persistent matmul：输出 tile 可以按 M 换大小，K 方向的块宽固定。attention 只能用声明支持的后端，KV 方向不切分；all-reduce 只用 custom all-reduce，按 GPU 编号的先后相加，大消息切段。
+2. **第一种不一致：同一实现随 batch 组成换规约顺序**。`rms_norm` 按 token 数换线程数，Triton attention 在请求少时切 KV，cuBLAS 按形状决定切不切 K，all-reduce 按消息大小换实现。判别方法：单独跑与成批跑对比，再打开批不变模式，看差异是否消失。
+3. **第二种不一致：不同实现各有各的顺序**。provider 之间、编译与不编译之间、训练器与推理引擎之间都是。两边各自批不变还不够，要逐位相同，就得逐算子用同一个 kernel。判别分两步：先逐层导出，看差异从哪里变大；再把同一份输入喂给两边的同名模块，各自和 fp64 比，超出容忍度的那个有 bug。MoE 还要比路由。
+4. **第三种不一致：精度格式与量化**。容忍度跟着格式走：低精度格式允许差一两格。给新算子定容忍度分三步：数舍入次数、和更精确的参考实测、故意写错看测试会不会失败。量化误差有方向，平均下来不为 0，批不变模式对它不起作用，要用准确率这类整体指标验收。
+5. **vLLM 的批不变模式**把每一处求和的顺序固定住：线性层和 LM head 换成 Triton 的矩阵乘，输出块的大小可以变，沿 K 累加的切法不变；attention 不切 KV；all-reduce 只用一种实现，按 GPU 编号的先后相加。代价是推理侧慢两倍多（torchtitan 文档的一组数据）。
 6. **一致性分四级**：跨实现逐位相同、同实现批不变、容忍度内、分布一致，每升一级都要用性能换。框架默认只承诺容忍度级；要哪一级由结果的使用者决定，每一级的标准都要落成一个会失败的检查。
 
 ## 九、自测
@@ -1478,7 +1433,7 @@ Table: 选一致性级别的两个决策例子
 7. 一个新的 `log_softmax` kernel 输出 fp32，词表 128256。拿它和 PyTorch 的 fp32 `log_softmax` 用 float32 默认容差（atol 1e-5、rtol 1.3e-6）比，有几十万个元素不过；和 fp64 的 `log_softmax` 比，全部通过，最大误差 2.15e-6。kernel 有 bug 吗？该怎么定容差？
 
    <details markdown="1"><summary>答案</summary>
-   没有 bug。fp32 参考自己离 fp64 就有 4.75e-5（Intel Mac、PyTorch 2.2.2 CPU 的实测），比 kernel 的误差大 20 倍，比较里混进了参考的误差。两个办法：参考改在 fp64 里算，用默认容差；或者保留 fp32 参考，把 float32 放宽到 atol 1e-4、rtol 0（kernel 与 fp32 参考的实测最大差 4.96e-5，留 2 倍余量），并确认 bf16 累加、bf16 输出这类 bug 的 1e-1 级误差仍会失败，放宽写进 `override_tolerance` 并注明理由。logsumexp 的误差会变成 logprob 的绝对误差，所以主要调 atol。
+   没有 bug。fp32 参考自己离 fp64 就有 4.75e-5（Intel Mac、PyTorch 2.2.2 CPU 的实测），比 kernel 的误差大 20 倍，比较里混进了参考的误差。两个办法：参考改在 fp64 里算，用默认容差；或者保留 fp32 参考，把 float32 放宽到 atol 1e-4、rtol 0（kernel 与 fp32 参考的实测最大差 4.96e-5，留 2 倍余量），并确认 bf16 累加、bf16 输出这类 bug 的 1e-1 级误差仍会失败，放宽写在测试里并注明理由。logsumexp 的误差会变成 logprob 的绝对误差，所以主要调 atol。
    </details>
 
 8. 训练侧和推理侧各跑同一个输入，逐层导出后发现第 0 层的 RMSNorm 输出就差 1.56e-2，第 2 层的 RMSNorm 跳到 1.41e-1。bug 在第 0 层吗？怎样确认在哪？
@@ -1486,6 +1441,81 @@ Table: 选一致性级别的两个决策例子
    <details markdown="1"><summary>答案</summary>
    不能下结论。第 0 层的 1.56e-2 是 bf16 在 1 到 2 之间两格，两边舍入位置不同就会有；端到端比较里，每层的差还会传给下一层。要把训练侧记录的每个模块的输入同时喂给两边的同名模块和 fp64 副本，各自算误差 / 容差：第四章第 4 节的实跑里，只有推理侧的 `layers.2.norm` 是 2.303 倍，其他都在 0.5 以下，bug 在推理侧第 2 层的 RMSNorm（平方和用 bf16 累加）。
    </details>
+
+## 十、附录：给 log_softmax 定容忍度的脚本
+
+第五章第 1 节例 2 的数字来自这个脚本。它按 1024 个词一块求指数和，和第四章第 2 节里推理引擎那一侧的做法相同；再和 fp64、fp32 两种参考各比一次，并放进两个故意写错的版本。
+
+```python title="为 log_softmax 定容差：实测误差、两种参考、两个注入的 bug（PyTorch，CPU）"
+import torch
+
+torch.manual_seed(0)
+V, R, B = 128256, 64, 1024
+logits = (torch.randn(R, V) * 4).to(torch.bfloat16)
+
+
+def blockwise_log_softmax(x, acc_dtype=torch.float32):
+    x = x.float()
+    m = torch.full((x.shape[0],), float("-inf"))
+    s = torch.zeros(x.shape[0], dtype=acc_dtype)
+    for j in range(0, x.shape[1], B):
+        blk = x[:, j:j + B]
+        m_new = torch.maximum(m, blk.max(-1).values)
+        # !ref merge +2
+        s = (s.float() * torch.exp(m - m_new)).to(acc_dtype)
+        s = s + torch.exp(blk - m_new[:, None]).sum(-1).to(acc_dtype)
+        m = m_new
+    return x - m[:, None] - torch.log(s.float())[:, None]
+
+
+# !ref refs +1
+ref64 = torch.log_softmax(logits.double(), -1)
+ref32 = torch.log_softmax(logits.float(), -1)
+cands = {
+    "kernel": blockwise_log_softmax(logits),
+    # !ref bugs +1
+    "bug_bf16_sum": blockwise_log_softmax(logits, torch.bfloat16),
+    "bug_bf16_out": blockwise_log_softmax(logits).bfloat16().float(),
+}
+
+print("max |err| vs fp64: torch fp32 %.2e" % (ref32.double() - ref64).abs().max())
+for name, a in cands.items():
+    print("max |err| vs fp64: %s %.2e" % (name, (a.double() - ref64).abs().max()))
+print("max |kernel - torch fp32| %.2e" % (cands["kernel"] - ref32).abs().max())
+
+
+def n_out(a, ref, atol, rtol):
+    d = (a.double() - ref.double()).abs()
+    return int((d > atol + rtol * ref.double().abs()).sum())
+
+
+# !ref judge
+for ref_name, ref in (("fp64", ref64), ("fp32", ref32)):
+    for atol, rtol in ((1e-5, 1.3e-6), (1e-4, 0.0)):
+        row = [n_out(a, ref, atol, rtol) for a in cands.values()]
+        print(f"ref {ref_name} atol={atol:g} rtol={rtol:g}: out of {R * V} ->", row)
+```
+
+**说明**：
+
+- [逐块合并](#merge)：新块的最大值更大时，先把旧的和乘 $$e^{m - m_{new}}$$ 再加新块，和第三章第 2 节 split-KV 的合并是同一个公式；
+- [两个参考](#refs)：fp64 的 `log_softmax` 当真值，fp32 的 `log_softmax` 是测试里常用的参考：和 kernel 同一种数据类型；
+- [两个 bug](#bugs)：累加器用 bf16，输出存成 bf16；
+- [判定](#judge)按 `assert_close` 的公式数超出的元素个数，三个数依次是 kernel、bf16 累加、bf16 输出。
+
+在一台 Intel Mac（PyTorch 2.2.2，CPU）上的输出：
+
+```text
+max |err| vs fp64: torch fp32 4.75e-05
+max |err| vs fp64: kernel 2.15e-06
+max |err| vs fp64: bug_bf16_sum 9.90e-02
+max |err| vs fp64: bug_bf16_out 1.25e-01
+max |kernel - torch fp32| 4.96e-05
+ref fp64 atol=1e-05 rtol=1.3e-06: out of 8208384 -> [0, 8208384, 8208296]
+ref fp64 atol=0.0001 rtol=0: out of 8208384 -> [0, 8208384, 8207319]
+ref fp32 atol=1e-05 rtol=1.3e-06: out of 8208384 -> [392262, 8208384, 8208240]
+ref fp32 atol=0.0001 rtol=0: out of 8208384 -> [0, 8208384, 8207223]
+```
 
 [^q0]: 默认配置下不是 bug。vLLM 默认只承诺容忍度级的一致：`rms_norm` 的 CUDA kernel 按 token 数选线程上限 1024 或 256（hidden 4096 时实际 512 或 256 个线程），Triton attention 在请求少、全是 decode 时把 KV 切成 16 段，cuBLAS 按形状选不选 split-K，同一个请求的同一行在不同 batch 里按不同顺序规约，末位不同；两个候选 token 的 logit 足够接近时，贪心解码的 argmax 会翻转，之后的输出全部分叉。vLLM 自己的测试 `test_logprobs_without_batch_invariance_should_fail` 要求默认模式下出现这种差异。打开 `VLLM_BATCH_INVARIANT=1` 后仍然不同，才是 bug。详见[第三章](#三同一实现不同-batch-组成)。
 
