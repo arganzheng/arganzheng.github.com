@@ -420,21 +420,22 @@ flowchart TB
 
 <!-- v -->
 
-### 从请求到 token 的六步
+### 渲染流水线的七步
 
 | 步 | 做什么 | 例子 |
 |---:|---|---|
 | 1 | 校验 | 带了工具而服务端没开解析，返回 400 |
-| 2 | 整理消息 | 工具参数：JSON 字符串 → 对象 |
+| 2 | 解析消息 | 工具参数：JSON 字符串 → dict |
 | 3 | 套模板 | 消息 + 工具 → 一段文本 |
 | 4 | 分词 | 文本 → 232 个 token id |
 | 5 | 展开图片 | 1024×1024 的图：1 个占位 → 1369 个 |
-| 6 | 补齐并组装 | 输出约束、结束 token |
+| 6 | 写约束 | 按 `tool_choice` 写结构化输出约束 |
+| 7 | 组装 | 合并停止 token |
 
 **引擎只收到最后那串 token id**
 
 <aside class="notes" markdown="1">
-原文：[/messages-to-tokens-chat-template.html#三从请求到-token-要走几步](/messages-to-tokens-chat-template.html#三从请求到-token-要走几步)。原文是流程图，这里改成表。找模板的顺序：`--chat-template` → vLLM 强制替换的少数模板 → processor 模板（不带 `tools` 时）→ tokenizer 模板 → vLLM 兜底文件。图片占位有两种写法：`openai` 由模板按内容顺序写，`string` 由 vLLM 写、默认放在文字前面。
+原文：[/messages-to-tokens-chat-template.html#三从请求到-token-要走几步](/messages-to-tokens-chat-template.html#三从请求到-token-要走几步)。原文是流程图，每步带函数名，这里改成表。找模板的顺序：`--chat-template` → vLLM 强制替换的少数模板 → processor 模板（不带 `tools` 时）→ tokenizer 模板 → vLLM 兜底文件。两种 content format 下图片占位不同：`openai` 由模板按内容顺序写，`string` 由 vLLM 写、默认放在文字前面。
 </aside>
 
 <!-- v -->
@@ -456,15 +457,15 @@ flowchart TB
 | 现象 | 原因 |
 |---|---|
 | 工具从来不被调用 | 模板里没有写入工具的部分 |
-| 调用文本出现在 `content` 里 | 模板教的格式和解析器认的不同 |
-| 答非所问，停不下来 | 用了别的模型的标记，或结束 token 没被识别 |
+| 调用文本出现在 `content` 里 | 模板教的格式和 tool parser 认的不同 |
+| 答非所问，停不下来 | 用了别的模型的标记，或停止 token 不在停止集合里 |
 | 模型替用户说话 | 末尾缺少「轮到助手说」的标记 |
 | 关了思考仍然思考 | 模板没有这个开关，参数被忽略 |
 
 **用 `POST /tokenize` 看拼出来的 token**
 
 <aside class="notes" markdown="1">
-原文：[/messages-to-tokens-chat-template.html#六模板和模型不配时会怎样](/messages-to-tokens-chat-template.html#六模板和模型不配时会怎样)。例子：Llama 3 的 `<|eot_id|>` 在 Qwen2.5 词表里是 7 个普通 token。会直接报错的只有两类：服务端没开工具解析返回 400；解析器必需的 token 不在词表里，启动失败。检查三样：工具在不在、标记有没有被切碎、末尾对不对。支持工具的模板样例在 `examples/tool_chat_template_*.jinja`。
+原文：[/messages-to-tokens-chat-template.html#六模板和模型不配时会怎样](/messages-to-tokens-chat-template.html#六模板和模型不配时会怎样)。例子：Llama 3 的 `<|eot_id|>` 在 Qwen2.5 词表里是 7 个普通 token。会直接报错的只有两类：服务端没开工具解析返回 400；parser 必需的 token 不在词表里，启动失败。检查三样：工具在不在、标记有没有被切碎、末尾对不对。支持工具的模板样例在 `examples/tool_chat_template_*.jinja`。
 </aside>
 
 ---
@@ -758,7 +759,7 @@ flowchart LR
 **同一串 token，切成 `reasoning`、`tool_calls`、`content`**
 
 - 先还原文本，再切思考，最后找工具调用
-- 04 的模板教什么格式，这里的解析器就认什么格式
+- 04 的模板教什么格式，这里的 tool parser 就认什么格式
 - 格式写坏了救不回来；要保证，就在采样时约束
 
 <aside class="notes" markdown="1">
@@ -767,24 +768,24 @@ flowchart LR
 
 <!-- v -->
 
-### 一个公共协程还原文本，每个请求一个协程解析
+### `output_handler()` 还原文本，每个请求一个 `generate()` 解析
 
-![一步的输出在 API Server 进程里怎样经过公共协程和各请求的协程](/img/in-post/tokens-to-response-output-parsing-runtime.svg){: style="max-height: 440px"}
+![一步的输出在 API Server 进程里怎样经过 output_handler() 和各请求的 generate()](/img/in-post/tokens-to-response-output-parsing-runtime.svg){: style="max-height: 440px"}
 
-**客户端收得慢，几个 token 会合成一块发出**
+**客户端收得慢，几个 token 会合成一个 chunk 发出**
 
 <aside class="notes" markdown="1">
-原文：[/tokens-to-response-output-parsing.html#二一个-token-怎样回到客户端](/tokens-to-response-output-parsing.html#二一个-token-怎样回到客户端)。公共协程是 `output_handler()`，每个请求的协程是 `AsyncLLM.generate()`，中间的格子是 `RequestOutputCollector`。都是 CPU 工作，用 `--api-server-count` 扩。chunk 数和 token 数对不上，统计 token 要看 `usage`。
+原文：[/tokens-to-response-output-parsing.html#二一个-token-怎样回到客户端](/tokens-to-response-output-parsing.html#二一个-token-怎样回到客户端)。`output_handler()` 全局一个，`AsyncLLM.generate()` 每个请求一个，中间经过每个请求自己的 `RequestOutputCollector`。一个 delta 先过 reasoning parser，推理结束后再过 tool parser，合成 `DeltaMessage`。都是 CPU 工作，用 `--api-server-count` 扩。chunk 数和 token 数对不上，统计 token 要看 `usage`。
 </aside>
 
 <!-- v -->
 
 ### 从 token 到文本：不能确定的先不发
 
-![一个字跨两个 token，以及停止词的扣留](/img/in-post/tokens-to-response-output-parsing-detokenize.svg){: style="max-height: 560px"}
+![一个字跨两个 token，以及 stop 字符串的扣留](/img/in-post/tokens-to-response-output-parsing-detokenize.svg){: style="max-height: 560px"}
 
 <aside class="notes" markdown="1">
-原文：[/tokens-to-response-output-parsing.html#三从-token-到文本](/tokens-to-response-output-parsing.html#三从-token-到文本)。扣留长度是最长停止词的长度减 1。停止词在 API Server 里检查，命中后反过来通知引擎停止，GPU 可能多算一步。停止 token 由引擎判断，不进文本。
+原文：[/tokens-to-response-output-parsing.html#三从-token-到文本](/tokens-to-response-output-parsing.html#三从-token-到文本)。扣留长度是最长的 `stop` 字符串长度减 1。`stop` 字符串在 API Server 里检查，命中后反过来通知引擎停止，GPU 可能多算一步。停止 token 由引擎判断，不进文本。
 </aside>
 
 <!-- v -->
@@ -794,34 +795,34 @@ flowchart LR
 ![两个模型的 prompt 末尾与输出各进哪个字段](/img/in-post/tokens-to-response-output-parsing-reasoning-boundary.svg){: style="max-height: 480px"}
 
 <aside class="notes" markdown="1">
-原文：[/tokens-to-response-output-parsing.html#四切出思考过程](/tokens-to-response-output-parsing.html#四切出思考过程)。按 token id 找 `</think>`。从 prompt 末尾往前找，先遇到 `<think>` 说明还没结束，先遇到 `</think>` 说明已经结束。思考里写的 `<tool_call>` 不算调用。
+原文：[/tokens-to-response-output-parsing.html#四切出思考过程](/tokens-to-response-output-parsing.html#四切出思考过程)。按 token id 找 `</think>`。从 prompt 末尾往前找，先遇到 `<think>` 说明还没结束，先遇到 `</think>` 说明已经结束。思考里写的 `<tool_call>` 不算调用。同一个 `--reasoning-parser` 在 API Server 和 EngineCore 各有一份实例，约束开始生效和 `content` 开始是同一个 token。
 </aside>
 
 <!-- v -->
 
 ### 流式输出一个工具调用：20 个 token
 
-![hermes 解析器逐个 token 处理一次工具调用](/img/in-post/tokens-to-response-output-parsing-tool-call-steps.svg){: style="max-height: 560px"}
+![hermes 逐个 token 处理一次工具调用](/img/in-post/tokens-to-response-output-parsing-tool-call-steps.svg){: style="max-height: 560px"}
 
 <aside class="notes" markdown="1">
-原文：[/tokens-to-response-output-parsing.html#五抠出工具调用](/tokens-to-response-output-parsing.html#五抠出工具调用)。`--enable-auto-tool-choice --tool-call-parser hermes`。函数名完整了才发；参数来多少发多少，客户端拼完才是合法 JSON。第 18 步最后一个 `}` 属于外层，不发。出现过工具调用，结束原因从 `stop` 改写成 `tool_calls`。
+原文：[/tokens-to-response-output-parsing.html#五抠出工具调用](/tokens-to-response-output-parsing.html#五抠出工具调用)。`--enable-auto-tool-choice --tool-call-parser hermes`。函数名完整了才发；参数来多少发多少，客户端拼完才是合法 JSON。第 18 步最后一个 `}` 属于外层，不发。出现过工具调用，`finish_reason` 从 `stop` 改写成 `tool_calls`；点名函数时保持 `stop`。
 </aside>
 
 <!-- v -->
 
 ### `required` 保证格式，`strict` 才保证参数
 
-| `tool_choice` | 会调用工具吗 | 调用格式 | 参数符合 schema |
-|---|---|---|---|
-| `auto` | 模型决定 | 不保证 | 不保证 |
-| `auto` + `strict` | 模型决定 | 保证 | 保证 |
-| `required` | 至少一次 | 保证 | 标了 `strict` 才保证 |
-| 点名函数 | 恰好一次 | 保证 | 标了 `strict` 才保证 |
+| `tool_choice` | 会调用工具吗 | 调用格式 | 参数符合 schema | `finish_reason` |
+|---|---|---|---|---|
+| `auto` | 模型决定 | 不保证 | 不保证 | 有调用时 `tool_calls` |
+| `auto` + `strict` | 模型决定 | 保证 | 保证 | 有调用时 `tool_calls` |
+| `required` | 至少一次 | 保证 | 标了 `strict` 才保证 | `tool_calls` |
+| 点名函数 | 恰好一次 | 保证 | 标了 `strict` 才保证 | **`stop`** |
 
 **默认的 `auto` 什么都不保证，写坏了也返回 200**
 
 <aside class="notes" markdown="1">
-原文：[/tokens-to-response-output-parsing.html#六格式写坏了怎么办](/tokens-to-response-output-parsing.html#六格式写坏了怎么办)。少一个右括号时：非流式请求整段退回 `content`；流式请求已经把函数名和参数发出去了。服务端可以用 `--tool-strict-level function` 或 `parameter` 统一加约束。代价是约束解码：第一次要编译规则，每步多花一点 CPU。被 `max_tokens` 截断时仍会得到半截 JSON。
+原文：[/tokens-to-response-output-parsing.html#六格式写坏了怎么办](/tokens-to-response-output-parsing.html#六格式写坏了怎么办)。少一个右括号时：非流式请求整段退回 `content`；流式请求已经把函数名和参数发出去了。服务端可以用 `--tool-strict-level function` 或 `parameter` 统一加约束。约束有两种写法：structural tag（模型原来的格式）和 JSON schema（tool parser 不支持前者时）。代价是约束解码：第一次要编译 grammar，每步算一张 bitmask。被 `max_tokens` 截断时仍会得到半截 JSON。
 </aside>
 
 ---

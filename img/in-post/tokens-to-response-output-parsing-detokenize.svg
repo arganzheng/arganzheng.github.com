@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 432" width="760" height="432" role="img" aria-labelledby="t d">
 <title id="t">从 token 到文本的两种扣留</title>
-<desc id="d">上：🧣 由两个 token 组成，第二个到了才发。下：停止词长 3 个字，末尾始终扣住 2 个字，命中后丢掉。</desc>
+<desc id="d">上：🧣 由两个 token 组成，第二个到了才发。下：stop 字符串长 3 个字，末尾始终扣住 2 个字，命中后丢掉。</desc>
 <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
 <marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
 <style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
@@ -62,7 +62,7 @@
 <text class="cellt" x="590.0" y="160.96" text-anchor="middle">。</text>
 <rect x="642" y="142" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
 <text class="cellt" x="694.0" y="160.96" text-anchor="middle">不发</text>
-<text class="title" x="12" y="204">设了停止词「观察：」：末尾始终扣住 2 个字</text>
+<text class="title" x="12" y="204">设了 stop 字符串「观察：」：末尾始终扣住 2 个字</text>
 <text class="cellt" x="112" y="243" text-anchor="end">token id</text>
 <rect x="122" y="222" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
 <text class="mono" x="174.0" y="240.96" text-anchor="middle">60726</text>
@@ -101,7 +101,7 @@
 <rect x="538" y="290" width="104" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="590.0" y="308.96" text-anchor="middle">先查广州。观察</text>
 <rect x="642" y="290" width="104" height="30" fill="#ffebee" stroke="#c62828" stroke-width="1.2" />
-<text class="cellt" x="694.0" y="308.96" text-anchor="middle">命中停止词</text>
+<text class="cellt" x="694.0" y="308.96" text-anchor="middle">命中 stop 字符串</text>
 <text class="cellt" x="112" y="345" text-anchor="end">扣住不发</text>
 <rect x="122" y="324" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
 <text class="cellt" x="174.0" y="342.96" text-anchor="middle">先</text>
@@ -128,5 +128,5 @@
 <text class="cellt" x="590.0" y="376.96" text-anchor="middle">州。</text>
 <rect x="642" y="358" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
 <text class="cellt" x="694.0" y="376.96" text-anchor="middle">不发</text>
-<text class="cellt" x="12" y="416">客户端最后得到「先查广州。」，停止词的任何一个字都没有漏出去</text>
+<text class="cellt" x="12" y="416">客户端最后得到「先查广州。」，stop 字符串的任何一个字都没有漏出去</text>
 </svg>

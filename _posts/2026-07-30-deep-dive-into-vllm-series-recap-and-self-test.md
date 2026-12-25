@@ -74,7 +74,7 @@ flowchart TB
 | [第五篇：Scheduler](/scheduler-batch-and-fairness.html) | GPU 这一轮到底给谁用、每个请求推进多少？ | 调度单位是 token：每步先服务 running（至少 1 token），再按 FCFS 准入 waiting，直到 token budget、`max_num_seqs` 或 KV block 用尽；waiting 分不到 block 只停止接纳，running 分不到才抢占队尾、之后重算 | 32K prompt、预算 8192、64 个 decode：切成 5 步，每步约 0.38 秒，不切要停约 1.5 秒<br/>预算 8192 时 500 个 decode 只用 6%，剩下的给 prompt<br/>50 GiB 的 KV 池最多同时放 553 个 2050 + 300 的请求，先于 `max_num_seqs` 1024 碰到<br/>抢占 = `running.pop()` + `num_computed_tokens = 0` + `prepend_request` |
 | [第六篇：KV Cache](/kv-cache-memory-core.html) | 历史状态放哪、如何复用、何时释放？Prefix Cache 怎样查命中、先驱逐谁、什么负载让命中率塌掉？混合注意力模型怎样用 KV cache group 共用块池、省多少？KV 存 FP8 时 scale 从哪来、哪些后端支持、并发多多少？ | 显存是被"不确定性"浪费的：按块分页、块满才进 Prefix Cache（链式哈希 + `ref_cnt`）；让 KV 更小有系统 / 架构 / 数值三个正交层面<br/>命中从链头逐块查、上限 `num_tokens − 1`；空闲队列 LRU，同一请求链尾先走<br/>混合模型按规格分 KV cache group，页大小统一后共用一个 `BlockPool`，滑窗组只留窗口内的块<br/>FP8 按张量的 scale 每层一对标量，checkpoint 没有就是 1.0 | 旧系统有效 KV 只占 20.4%–38.2%<br/>`block_size` 16、每卡一块 640 KB<br/>2050 token 129 块、2000 token 125 块全部命中<br/>MHA 64 头 2.56 MB → GQA-8 320 KB → FP8 160 KB（16 倍）<br/>Gemma-3-27B 7 个 group，32K 请求 15.5 GiB → 2.98 GiB（5.2×）<br/>FP8 每卡块池 81,920 → 163,840 块，8K 请求并发 160 → 320 |
 | [第七篇：GPU 执行](/gpu-execution-kernels-and-graphs.html) | `SchedulerOutput` 怎样变成 kernel 要的 `input_ids`、`slot_mapping`、`block_table`，一步之内 CPU 与 GPU 在哪里等谁？已经确定要算的 token 怎么算得更快？能不能少跑几轮 forward？ | 翻译层：`_update_states()` → `_prepare_inputs()` → attention metadata → 选 CUDA Graph / eager；`execute_model()` 全程异步，整步唯一的同步点在采样结果 D2H<br/>浪费只有四种：等 CPU 发指令（CUDA Graph）、等 HBM（FlashAttention、融合）、每个数太胖（量化）、轮次太多（投机解码）<br/>开编译时 CustomOp 走参考实现，Inductor 融原语，vLLM 的融合 pass 只补通信、手写算子与 KV 写入，且只在 PIECEWISE 切出的段内<br/>投机解码无损（拒绝采样保证分布不变），只把每步决定的位置数从 1 改成 1 + K：`1 + K` 进预算、`num_lookahead_tokens` 预留 KV、步后回滚 `num_computed_tokens` | Prefill 92 ms（40% MFU）占 3%、300 步 decode 3000 ms 占 97%<br/>一步约 10 ms，权重读取下界 5.3 ms<br/>capture sizes [1, 2, 4] + 8 步进到 256 + 16 步进到 512，默认 `FULL_AND_PIECEWISE`<br/>80 层切成约 81 段图<br/>18 个融合 pass 类，例子默认只开 all-reduce + RMSNorm，≤ 32 token 生效<br/>FP8 1979 vs BF16 989 TFLOPS<br/>投机临界点约 300 token / 步 / 卡：batch 1、接受长度 2.5 约 2.1×，batch 128 每步慢 1.9 倍 |
-| [第八篇：从 token 到响应](/tokens-to-response-output-parsing.html) | token 怎样还原成文本、切成三个字段？怎样保证工具调用的格式？ | 公共协程还原文本，每个请求一个协程解析并发送<br/>不能确定的先不发：半个字、停止词的开头、不完整的函数名<br/>解析器认的格式必须和模板教的一致 | 停止词长 n，末尾扣住 n − 1 个字<br/>20 个 token：第 9 步发函数名，第 13–18 步发参数，第 20 步发结束原因<br/>`required` 保证调用格式，`strict` 才保证参数符合 schema |
+| [第八篇：从 token 到响应](/tokens-to-response-output-parsing.html) | token 怎样还原成文本、切成三个字段？怎样保证工具调用的格式？ | `output_handler()` 还原文本，每个请求一个 `generate()` 解析并发送<br/>不能确定的先不发：半个字、`stop` 字符串的开头、不完整的函数名<br/>tool parser 认的格式必须和模板教的一致 | `stop` 字符串长 n，末尾扣住 n − 1 个字<br/>20 个 token：第 9 步发函数名，第 13–18 步发参数，第 20 步发 `finish_reason`<br/>`required` 保证调用格式，`strict` 才保证参数符合 schema<br/>点名函数时 `finish_reason` 是 `stop` |
 | [第九篇：Multi-GPU](/multi-gpu-scaling-strategies.html) | 一张卡不够时，模型和 KV 怎样分到多张卡上？要付出什么代价？ | 装得下就复制：DP<br/>装不下就切：TP 切每一层、PP 按层分成 Stage、EP 分 Expert、CP 按 token 切<br/>通信越频繁，卡要放得越近 | TP 每层 2 次 All-Reduce，80 层每步 160 次，留在机内 NVLink<br/>8 张卡：TP8 约 550 个请求，DP2×TP4 约 370 个<br/>PP4 单请求每 token 约 42 ms，TP4 约 10.5 ms<br/>总卡数 = DP × PP × PCP × TP，EP 与 DCP 不占额外的卡 |
 | [第十篇：PD 分离](/prefill-decode-disaggregation.html) | Prefill 产生的状态怎么办、Decode 何时接管、D 满了 P 还收不收？ | 三个设计问题：计算如何拆、状态如何交接、系统如何协同<br/>"匹配不等于就绪"、"计算结束不等于块可回收"<br/>PD 不会自动产生全局调度器或分布式缓存管理器 | 每 token 320 KiB<br/>2048 token → 640 MiB（TP8 每 rank 80 MiB）<br/>400 Gb/s ≈ 50 GB/s：共享一条链路 13.42 ms、八路并行 1.68 ms<br/>4096 token → 1.25 GiB、每 rank 160 MiB、3.4 ms ≈ 一步 decode 量级<br/>D 侧状态 `WAITING_FOR_REMOTE_KVS`<br/>P 待交接 KV 20000 tok/s × 0.2 s ≈ 1.22 GiB |
 | [第十一篇：KV 分层与共享](/tiered-and-shared-kv-cache.html) | 显存留不住的 KV 放哪里？取回和重算哪个快？多个实例怎样共用？ | 三种处理：常驻、换出、丢弃重算<br/>块写满就拷到 CPU，查找从左往右、第一块哪里都没有就停<br/>块在磁盘上要先到 CPU，请求留在队列，GPU 照常算别人<br/>键是内容哈希，配置一致的实例可共用；路由把排队、取回、剩余计算一起算 | 2000 token 前缀（655 MB）：重算 89 ms，CPU 1.3 ms，50 GB/s 远端 13 ms，单块 SSD 94 ms<br/>固定开销 5 ms 时，走 RDMA 要 131 token 以上才合算<br/>`--kv-offloading-size`，默认只存 prompt 的块 |
@@ -157,7 +157,7 @@ Table: 本文的章节安排
 - **复用 KV**：每次请求都把历史重新拼一遍，和上次逐个 token 相同才能复用，而且只有写满的块算数（默认每块 64 个）。同一段对话的三次请求是 166、211、232 个 token，第三次复用 192 个。两个工具换个顺序，就只剩第一块能用。
 - **配错了**：工具从不被调用、答非所问、停不下来、思考开关不起作用，多数返回 200。用 `POST /tokenize` 看拼出来的 token。
 
-**常见误解**："模板配错会报错"——服务端没开工具解析会返回 400，解析器缺少必需的 token 会启动失败，其余多半是 HTTP 200。
+**常见误解**："模板配错会报错"——服务端没开工具解析会返回 400，parser 缺少必需的 token 会启动失败，其余多半是 HTTP 200。
 
 ### 5. 第五篇：Scheduler：GPU 这一轮到底给谁用？
 
@@ -207,14 +207,14 @@ forward 之前先过一层翻译：`GPUModelRunner.execute_model()` 的前半段
 
 ### 8. 第八篇：从 token 到响应：流式还原与工具调用解析
 
-引擎每步把新 token id 发给 API Server 进程。一个公共协程把 token 还原成文本，每个请求再有一个协程解析并发送。先按 `</think>` 的 token id 切出思考（初始状态要看 prompt 末尾），再从剩下的文本里找工具调用，其余是 `content`。
+引擎每步把新 token id 发给 API Server 进程。全局一个 `output_handler()` 把 token 还原成文本，每个请求再有一个 `generate()` 解析并发送。先按 `</think>` 的 token id 切出思考（初始状态要看 prompt 末尾），再从剩下的文本里找工具调用，其余是 `content`。
 
-- **什么时候不发**：一个字的字节没到齐；末尾可能是停止词；函数名还没写完。所以 chunk 数和 token 数对不上。
+- **什么时候不发**：一个字的字节没到齐；末尾可能是 `stop` 字符串；函数名还没写完。所以 chunk 数和 token 数对不上。
 - **例子**：20 个 token 的工具调用，第 9 步发函数名，第 13–18 步发六段参数，第 20 步发 `finish_reason: "tool_calls"`。
 - **格式写坏时**：不报错。非流式请求整段退回 `content`，流式请求可能已经发出了函数名和参数。
 - **怎样保证**：在采样时加约束。`required` 和点名函数保证调用格式；工具标 `strict: true`，或服务端设 `--tool-strict-level parameter`，参数才一定符合 schema。
 
-**常见误解**："配了 tool parser 就保证工具调用格式合法"——解析器只能从写好的文本里找，默认的 `auto` 什么都不保证。"`required` 能保证参数正确"——它只保证调用格式和 JSON 合法，参数符合 schema 要靠 `strict`。
+**常见误解**："配了 tool parser 就保证工具调用格式合法"——tool parser 只能从写好的文本里找，默认的 `auto` 什么都不保证。"`required` 能保证参数正确"——它只保证调用格式和 JSON 合法，参数符合 schema 要靠 `strict`。
 
 **多卡、集群与 KV 分层（09–11）**
 
@@ -420,7 +420,7 @@ Table: 派生指标在 batch=1 与 batch=32 下的量级
 | adapter 的 GPU 槽位 | 启动时按上限一次买断，空着也占 | 每张卡的显存 | 整个实例；里面的内容按最久未用换出 | 同一步里用同一个 adapter 的请求 | [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html) |
 | encoder 的输出 | prefill 前现算，按图片哈希记账 | 张量在显存，账在 CPU 侧 | **很短**：这张图的占位 token 全部 prefill 完就可释放 | 本实例的请求可按哈希共用 | [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html) |
 | 编译好的 grammar 与每步的掩码 | 调度进程异步编译；掩码每步现填 | **调度进程的 CPU 侧** | grammar 比请求长（同 schema 可复用）；掩码一步 | 只有调度器 | [《输出在变》](/output-changes-sampling-and-structured-output.html) |
-| 两个输出解析器的流式状态 | API 进程为每个请求各建一份 | **API Server 进程** | 整个请求 | 只有 API 进程；引擎不知道有解析这件事 | [《从 token 到响应》](/tokens-to-response-output-parsing.html) |
+| 两个输出解析器的流式状态 | API 进程为每个请求各建一份 | **API Server 进程** | 整个请求 | 只有 API 进程；EngineCore 另有一份 reasoning parser 实例，只用来决定输出约束从哪个 token 开始 | [《从 token 到响应》](/tokens-to-response-output-parsing.html) |
 | PD 分离里 P 侧的源块 | P 侧 prefill 写入后继续保留 | **P 实例的显存** | 到 D 通知读完——比 P 侧的请求活得久 | P 持有，D 按描述符按字节片段读 | [《PD 分离》](/prefill-decode-disaggregation.html) |
 | CPU、磁盘上的 KV 副本 | 块写满后异步拷出 | **CPU 内存、文件或对象存储** | 跨请求，直到被淘汰；磁盘上的可以比实例活得久 | 按内容哈希查找；共享存储上的别的实例也能读 | [《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
 | 平台对象（硬件能力的统一入口） | 启动最早阶段探测得到 | **每个进程各一份** | 整个进程 | 核心代码只通过它提问，不直接认芯片 | [《硬件解耦》](/hardware-abstraction-and-portability.html) |
@@ -464,7 +464,7 @@ Table: 全系列的对象、生命周期与可见范围
 | Prefill / Decode 两种 workload | 一、二、五、七、十、十八 | 一建立判断<br/>二映射到指标<br/>五混批<br/>七 97% 在 decode、投机解码的分界<br/>十拆成两池<br/>十八推广为多阶段 |
 | Prefix Cache | 五、六、七、九、十、十一、十二 | 五让重算变便宜<br/>六给机制<br/>七 EAGLE 少命中一块<br/>九 DP 副本间不共享<br/>十 P 命中不等于 D 免传<br/>十一被驱逐后还能取回<br/>十二加 `extra_keys` |
 | CUDA Graph 的形状约束 | 七、十、十二 | 七分桶捕获、`1 + K` 改变纯 decode 定义<br/>十 D 实例用 FULL_DECODE_ONLY<br/>十二按有无 LoRA 各录一套 |
-| 工具调用的格式 | 四、八、十三 | 四的模板把格式教给模型<br/>八的解析器按同一种格式去抠<br/>十三用语法约束保证它 |
+| 工具调用的格式 | 四、八、十三 | 四的模板把格式教给模型<br/>八的 tool parser 按同一种格式去抠<br/>十三用语法约束保证它 |
 | 边界与契约 | 三、七、十、十五、十六、十八 | 三的控制面 / 数据面与进程边界<br/>七的翻译层<br/>十的 `KVConnector`<br/>十五的三层适配<br/>十六的五层硬件边界<br/>十八的层间契约 |
 
 Table: 贯穿十八篇的概念及其关系
@@ -509,7 +509,7 @@ flowchart TB
 | 投机解码总能加速、打破了 token 依赖 | 依赖在 draft 内部照样串行；batch × (1 + K) 超约 300 后验证不再免费 | batch 1 接受长度 2.5 约 2.1×；batch 128 每步慢 1.9 倍、吞吐反降 | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html#六能不能少跑几轮模型-投机解码) |
 | TP 卡数翻倍单请求延迟减半 | 每层两次 all-reduce，下一层要等它做完 | TP 只放 NVLink 内<br/>跨机用 PP<br/>DP 是最外层的吞吐倍增器 | [《Multi-GPU》](/multi-gpu-scaling-strategies.html) |
 | MTP / 投机解码的回滚是事务，要恢复 block table、释放候选写下的块 | 调度时 draft 已进预算、KV 已按 `num_lookahead_tokens` 预留槽位，验证后不调用任何撤销接口 | 只把 `num_computed_tokens` 减去被拒个数；被拒位置的 KV 留在原地，下一步按 `slot_mapping` 直接覆盖 | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html#4-调度器与-kvdraft-进预算预留-lookahead-槽位按接受数回滚)、[《模型适配》](/model-adaptation-architecture.html#3-mtp从单步生成到可验证的多步执行) |
-| 配了 `--tool-call-parser` 就保证工具调用格式合法 | 解析器只能从写好的文本里找。JSON 写坏时，非流式请求整段退回 `content`，流式请求可能已经发出一部分，都是 HTTP 200 | 在采样时约束：`required`、点名函数保证调用格式，工具标 `strict: true` 才保证参数符合 schema；模板教的格式还必须和解析器配对 | [《从 messages 到 token》第六章](/messages-to-tokens-chat-template.html#六模板和模型不配时会怎样)、[《从 token 到响应》第六章](/tokens-to-response-output-parsing.html#六格式写坏了怎么办) |
+| 配了 `--tool-call-parser` 就保证工具调用格式合法 | tool parser 只能从写好的文本里找。JSON 写坏时，非流式请求整段退回 `content`，流式请求可能已经发出一部分，都是 HTTP 200 | 在采样时约束：`required`、点名函数保证调用格式，工具标 `strict: true` 才保证参数符合 schema；模板教的格式还必须和 tool parser 配对 | [《从 messages 到 token》第六章](/messages-to-tokens-chat-template.html#六模板和模型不配时会怎样)、[《从 token 到响应》第六章](/tokens-to-response-output-parsing.html#六格式写坏了怎么办) |
 | 只加载一个 LoRA 就只占一个槽 | 槽位按 `max_loras × max_lora_rank` 静态买断 | 8 个 rank-16 槽位约 1.44 GB / 卡，与实际加载几个无关 | [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html) |
 | 多模态贵在 ViT encoder | encoder 输出 9–22 MB 且短命 | 图片占位 token 的 KV 184–438 MB、约 20 倍、伴随请求全程 | [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html) |
 | Attention Backend 应该继承 Platform | 一个平台多个 backend，接口与平台无关，继承会组合爆炸 | Platform 按条件派发一个类；backend 有独立实现树 | [《硬件解耦》](/hardware-abstraction-and-portability.html) |

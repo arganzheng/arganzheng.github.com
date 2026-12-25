@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 332" width="760" height="332" role="img" aria-labelledby="t d">
 <title id="t">一步的输出在 API Server 进程里怎样处理</title>
-<desc id="d">一个公共协程把三个请求的 token 还原成文本，放进各自的格子；每个请求的 generate() 协程取出、解析、发送。C 的客户端慢，两次的文本合并成一块。</desc>
+<desc id="d">全局一个 output_handler() 把三个请求的 token 还原成文本，放进各自的 RequestOutputCollector；每个请求的 generate() 协程取出、解析、发送。C 的客户端慢，两次的文本合并成一块。</desc>
 <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
 <marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
 <style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
@@ -14,10 +14,13 @@
 <text class="sub" x="70" y="68" text-anchor="middle">EngineCore 进程</text>
 <text class="note" x="70" y="88" text-anchor="middle">这一步的输出</text>
 <rect x="172" y="44" width="476" height="250" fill="#fbfdff" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
-<text class="sub" x="410" y="68" text-anchor="middle">API Server 进程</text>
-<text class="cellt" x="250.0" y="96" text-anchor="middle">公共协程：还原文本</text>
-<text class="cellt" x="406.0" y="96" text-anchor="middle">每个请求一个格子</text>
-<text class="cellt" x="567.0" y="96" text-anchor="middle">每个请求一个协程</text>
+<text class="sub" x="410" y="64" text-anchor="middle">API Server 进程</text>
+<text class="cellt" x="250.0" y="84" text-anchor="middle" font-weight="700">output_handler()</text>
+<text class="sm" x="250.0" y="99" text-anchor="middle">全局一个：还原文本</text>
+<text class="cellt" x="406.0" y="84" text-anchor="middle" font-weight="700">RequestOutputCollector</text>
+<text class="sm" x="406.0" y="99" text-anchor="middle">每个请求一个：暂存</text>
+<text class="cellt" x="567.0" y="84" text-anchor="middle" font-weight="700">AsyncLLM.generate()</text>
+<text class="sm" x="567.0" y="99" text-anchor="middle">每个请求一个：解析、发送</text>
 <rect x="186" y="106" width="128" height="176" fill="#fff" stroke="#607d8b" stroke-width="1.2" rx="6" stroke-dasharray="5 4" data-no-center=""/>
 <rect x="24" y="118" width="92" height="36" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
 <text class="mono" x="70.0" y="139.96" text-anchor="middle">A：497</text>
@@ -57,7 +60,7 @@
 <text class="mono12" x="406.0" y="255.96" text-anchor="middle">广州现在</text>
 <rect x="498" y="230" width="138" height="44" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
 <text class="cellt" x="567" y="248" text-anchor="middle">generate()：C</text>
-<text class="sm" x="567" y="266" text-anchor="middle">上一块还没发完</text>
+<text class="sm" x="567" y="266" text-anchor="middle">上一个 chunk 没发完</text>
 <rect x="684" y="234" width="64" height="36" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="sm" x="716.0" y="255.96" text-anchor="middle">等待中</text>
 <path class="arr" d="M116,252 L200,252" marker-end="url(#ar)" />
@@ -66,5 +69,5 @@
 <path class="cut" d="M636,252 L684,252" />
 <text class="cellt" x="716" y="96" text-anchor="middle">客户端</text>
 <text class="cellt" x="150" y="316" text-anchor="middle">ZMQ</text>
-<text class="cellt" x="346" y="316">C 的客户端收得慢：新文本和格子里没取走的合在一起，下次一块发出</text>
+<text class="cellt" x="346" y="316">C 的客户端收得慢：新文本和没取走的合在一起，下次作为一个 chunk 发出</text>
 </svg>

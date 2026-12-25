@@ -33,14 +33,14 @@ flowchart TB
     subgraph HOW["怎样拼（第二到四章）"]
         direction TB
         C2["<b>对话被拼成什么样（第二章）</b><br/>• 5 条消息加 1 个工具<br/>• 7 段文本，232 个 token"]
-        C3["<b>从请求到 token 的几步（第三章）</b><br/>• 校验、整理、套模板、分词<br/>• 展开图片、组装"]
+        C3["<b>从请求到 token 的几步（第三章）</b><br/>• 校验、解析消息、套模板、分词<br/>• 展开图片、写约束、组装"]
         C4["<b>模板从哪来，图片放在哪（第四章）</b><br/>• 按顺序找到一份模板<br/>• 1 个图片占位换成 1369 个"]
         C2 -- "这个结果是怎样得到的" --> C3
         C3 -- "放大「套模板」这一步" --> C4
     end
     subgraph EFFECT["拼得对不对有什么影响（第五、六章）"]
         direction TB
-        C5["<b>能不能复用 KV（第五章）</b><br/>• 三次请求：166、211、232 个 token<br/>• 第三次只需要算 40 个"]
+        C5["<b>能不能命中 prefix cache（第五章）</b><br/>• 三次请求：166、211、232 个 token<br/>• 第三次只需要算 40 个"]
         C6["<b>模板和模型不配（第六章）</b><br/>• 现象、原因、检查办法"]
         C5 -- "格式错了还会答错" --> C6
     end
@@ -64,9 +64,9 @@ flowchart TB
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 对话被拼成什么样 | 请求、文本、token 三者的对应<br/>特殊 token 与 chat template |
-| 三 | 从请求到 token 要走几步 | 六步流水线<br/>工具调用参数的变化<br/>请求里哪些字段会影响结果 |
-| 四 | 模板从哪来，图片放在哪 | 找模板的顺序<br/>图片占位的两种写法 |
-| 五 | 拼出来的 token 能不能复用 KV | 三次请求各复用多少<br/>工具换顺序、去掉思考内容的影响 |
+| 三 | 从请求到 token 要走几步 | 渲染流水线的七步<br/>工具调用参数的变化<br/>请求里哪些字段会影响结果 |
+| 四 | 模板从哪来，图片放在哪 | 找模板的顺序<br/>content format 与图片占位 |
+| 五 | 拼出来的 token 能不能复用 KV | prefix cache：三次请求各命中多少<br/>工具换顺序、去掉思考内容的影响 |
 | 六 | 模板和模型不配时会怎样 | 故障对照表<br/>用 `/tokenize` 检查 |
 | 七 | 本文小结 |  |
 | 八 | 自测 | 5 道题 |
@@ -155,49 +155,53 @@ For each function call, return a json object with function name and arguments wi
 
 `<|im_end|>` 还有第二个用处：模型写完自己这一轮，也会输出它，引擎看到就停止生成。
 
+`<tool_call>`（151657）和 `</tool_call>`（151658）在词表里也各是一个 token，但**不是**特殊 token。区别在输出侧：还原文本时默认会删掉特殊 token，这两个标记不会被删，所以 tool parser 能找到它们。
+
 这套格式每个模型都不一样，写在模型作者随权重发布的一段 Jinja 模板里，这就是 **chat template**。它通常在 `tokenizer_config.json` 的 `chat_template` 字段，或者单独的 `chat_template.jinja` 文件里。vLLM 不理解这个格式，只负责找到模板、把消息和工具填进去、拿回文本。
 
 ## 三、从请求到 token 要走几步
 
-### 1. 六步流水线
+### 1. 渲染流水线
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
-%% 图：一个 chat 请求在 API Server 进程里变成 token id 的六步
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：一个 chat 请求在 API Server 进程里从 JSON 变成 EngineCoreRequest
 flowchart TB
-  REQ["<b>HTTP 请求</b><br/>• messages、tools、tool_choice<br/>• 传给模板的开关、图片地址"]
   subgraph api["API Server 进程"]
     direction TB
-    S1["<b>① 校验</b><br/>服务端没开的功能，直接返回 400"]
-    S2["<b>② 整理消息</b><br/>• 工具调用的参数：字符串 → 对象<br/>• 图片单独收起来，原位置留占位"]
-    S3["<b>③ 套模板</b><br/>消息 + 工具 → 一段文本"]
-    S4["<b>④ 分词</b><br/>文本 → 232 个 token id"]
-    S5["<b>⑤ 展开图片</b><br/>1 个占位 → N 个（没有图片就跳过）"]
-    S6["<b>⑥ 补齐并组装</b><br/>• 按 tool_choice 加上对输出格式的约束<br/>• 收集表示「结束」的 token"]
-    S1 --> S2 --> S3 --> S4 --> S5 --> S6
+    req["<b>ChatCompletionRequest</b><br/>• messages、tools、tool_choice<br/>• chat_template_kwargs、图片 URL"]
+    chk["<b>① 校验：OnlineRenderer.render_chat()</b><br/>• 校验 tool_choice 与启动参数<br/>• tools → tool_dicts<br/>• 拒绝未受信任的请求级模板"]
+    parse["<b>② 解析消息：parse_chat_messages()</b><br/>• messages → ConversationMessage<br/>• 图片收进 mm_data，留下占位标记<br/>• 历史 tool_calls 的 arguments：字符串 → dict"]
+    tmpl["<b>③ 套模板：safe_apply_chat_template()</b><br/>• resolve_chat_template() 选模板<br/>• Jinja 渲染出 prompt 文本<br/>• add_generation_prompt 补上助手轮开头"]
+    tok["<b>④ 分词：tokenize_prompts_async()</b><br/>• 文本 → token id<br/>• add_special_tokens=False"]
+    mm["<b>⑤ 展开图片：_process_multimodal()</b><br/>• HF processor：一个占位 → N 个<br/>• 产出 PlaceholderRange"]
+    adj["<b>⑥ 写约束：Parser.adjust_request()</b><br/>按 tool_choice 写入结构化输出约束"]
+    ip["<b>⑦ 组装：InputProcessor.process_inputs()</b><br/>• 合并 generation_config 的停止 token<br/>• 组装 mm_features"]
+    req -- "5 条消息，1 个工具" --> chk --> parse -- "arguments 已是 dict" --> tmpl -- "一段文本" --> tok
+    tok -- "232 个 token id" --> mm -- "没有图片，原样通过" --> adj -- "auto，没有标 strict：不加约束" --> ip
   end
-  REQ --> S1
-  S6 -- "EngineCoreRequest（ZMQ）" --> CORE["<b>EngineCore 进程</b><br/>只看到 token id"]
-  classDef io fill:#eef5ff,stroke:#5880b4
-  classDef eng fill:#f5f5f5,stroke:#616161
-  class S1,S2,S3,S4,S5,S6 io
-  class REQ,CORE eng
+  ip -- "EngineCoreRequest（ZMQ）" --> core["<b>EngineCore 进程</b><br/>Scheduler 只看到 prompt_token_ids"]
 ```
+
+方框里是每一步做什么，箭头上是例子里的请求走到这里变成了什么。
 
 **说明**：
 
-1. **校验**：请求带了工具，服务端却没有开工具解析（`--enable-auto-tool-choice` 加 `--tool-call-parser`），会在这里返回 400；
-2. **整理消息**：把 OpenAI 格式的消息改成模板认识的样子，下一节用例子讲；
-3. **套模板**：用哪一份模板，见[第四章](#四模板从哪来图片放在哪)；
-4. **分词**：模板已经写好了开头的特殊 token，所以分词器默认不再添加，否则会重复；
-5. **展开图片**：图片要占多少个 token，取决于它的分辨率，这一步才知道；
-6. **补齐并组装**：约束的事在[《从 token 到响应》第六章](/tokens-to-response-output-parsing.html#六格式写坏了怎么办)讲。表示「结束」的 token 来自两个文件：tokenizer 的 `eos_token` 和模型的 `generation_config.json`。Qwen2.5 合起来是 151645（`<|im_end|>`）和 151643。
+1. **校验**。会直接返回 400 的有两种请求：
+   - 带了工具，服务端却没有开工具解析。`auto` 需要 `--enable-auto-tool-choice` 加 `--tool-call-parser`，`required` 和点名函数需要 `--tool-call-parser`；
+   - 自带 `chat_template`，服务端却没有开 `--trust-request-chat-template`。
+2. **解析消息**：把 OpenAI 格式的消息改成模板认识的 `ConversationMessage`。其中 `arguments` 的变化在下一节用例子讲。
+3. **套模板**：用哪一份模板见[第四章](#四模板从哪来图片放在哪)。模板不认识的 `chat_template_kwargs` 会在这里被过滤掉，不报错。
+4. **分词**：模板已经写好了 BOS 这样的开头，所以 `add_special_tokens` 默认是 `false`；再加一次就会有两个 BOS。
+5. **展开图片**：图片要占多少个 token 取决于它的分辨率，这一步才知道。每段占位的起点和长度记在 `PlaceholderRange` 里。
+6. **写约束**：`required` 或点名函数会在这里变成一条结构化输出约束，影响的是输出，见[《从 token 到响应》第六章](/tokens-to-response-output-parsing.html#2-在采样时加约束)。
+7. **组装**：停止 token 有两个来源，tokenizer 的 `eos_token` 和模型的 `generation_config.json`，这里并成一个停止集合。Qwen2.5 合起来是 151645（`<|im_end|>`）和 151643。
 
-①到⑤由 `vllm/renderers/` 完成，入口是 `OnlineRenderer.render_chat()`；最后组装请求的是 `InputProcessor`。模板和分词放在线程池里跑，`--renderer-num-workers` 决定线程数。一个 API Server 进程忙不过来时，用 `--api-server-count` 多开几个。
+①到⑥由 `vllm/renderers/` 完成。模板和分词放在线程池里跑，`--renderer-num-workers` 决定线程数。一个 API Server 进程忙不过来时，用 `--api-server-count` 多开几个。
 
 ### 2. 工具调用的参数：字符串 → 对象 → 文本
 
-第②步里最容易忽略的是历史工具调用的参数。OpenAI 协议规定 `arguments` 是一个**字符串**，里面装着 JSON；而模板期待的是**对象**，它自己会转成文本：
+流水线第②步里最容易忽略的是历史工具调用的参数。OpenAI 协议规定 `arguments` 是一个**字符串**，里面装着 JSON；而模板期待的是**对象**，它自己会转成文本：
 
 ![历史工具调用的参数怎样从字符串变成对象再变回文本](/img/in-post/messages-to-tokens-chat-template-arguments.svg)
 
@@ -209,12 +213,13 @@ vLLM 会自动做这次解析。如果你自己拼 prompt、直接调 `/v1/compl
 |---|---|---|
 | `messages` | 对话内容 | 必填 |
 | `tools` | 工具定义，写进 prompt 最前面 | 无 |
-| `tool_choice` | `none`、`auto`、`required` 或点名一个函数。主要影响输出侧怎样解析和约束 | 有工具时 `auto` |
+| `tool_choice` | `none`、`auto`、`required` 或点名一个函数，主要影响输出侧怎样解析和约束。<br/>`none` 时工具定义仍然写进 prompt；服务端开了 `--exclude-tools-when-tool-choice-none` 才去掉 | 有工具时 `auto`，没有时 `none` |
 | `add_generation_prompt` | 末尾要不要补上「轮到助手说」的标记 | `true` |
 | `continue_final_message` | 最后一条助手消息不结束，让模型接着写。用来给回答预填开头 | `false` |
-| `chat_template_kwargs` | 传给模板的开关，例如 Qwen3 的 `enable_thinking` | 无 |
+| `chat_template_kwargs` | 传给模板的变量，例如 Qwen3 的 `enable_thinking` | 服务端 `--default-chat-template-kwargs` 的值；两边都设时以请求为准 |
 | `reasoning_effort` | 设了它而没设 `enable_thinking` 时，`none` 换算成关闭思考，其他值换算成打开 | 无 |
 | `chat_template` | 请求自带模板。服务端开了 `--trust-request-chat-template` 才接受 | 无 |
+| `add_special_tokens` | 模板之外，要不要再加 BOS 等特殊 token | `false` |
 
 Table: chat 请求里影响 prompt 的字段
 
@@ -240,27 +245,31 @@ Table: vLLM 找 chat template 的顺序
 
 第 3 行的条件是因为 processor 模板往往只管图片、不支持工具。带工具的请求跳过它，去用 tokenizer 的模板。但这不保证工具一定能写进去：Qwen2.5-VL-7B-Instruct 的两份模板都没有处理工具的部分，这时要用 `--chat-template` 换一份支持工具的。
 
-### 2. 图片占位的两种写法
+### 2. content format 与图片占位
 
-模板处理的是文本，图片放不进去，只能先写一个占位标记。占位由谁写，取决于模板怎样读取消息内容：
+模板处理的是文本，图片放不进去，只能先写一个占位标记。占位由谁写，取决于模板怎样读取消息的 `content`。vLLM 把模板分成两种 **content format**：
 
-- **`openai` 写法**：模板会逐个遍历消息里的内容块，遇到图片就自己写下占位；
-- **`string` 写法**：模板只接受一整段字符串，占位由 vLLM 先写进字符串，再交给模板。
+| content format | 模板拿到的 `content` | 图片占位由谁写 | 占位的位置 |
+|---|---|---|---|
+| `openai` | 内容块列表，图片是其中一块 `{"type": "image"}` | 模板：遍历到图片块时写下 | 和内容块的顺序一致 |
+| `string` | 一整段字符串 | vLLM：先写进字符串，再交给模板 | 默认都放到文字前面；开了 `--interleave-mm-strings` 才按原来的顺序交错 |
 
-vLLM 默认分析模板的语法，自动判断是哪一种，也可以用 `--chat-template-content-format` 指定。Qwen2.5-VL 自带的模板是 `openai` 写法。下面假设给它换一份 `string` 写法的模板，对比同一条消息：
+Table: 两种 content format 下图片占位的写入方式
 
-![两种写法下图片占位的位置，以及占位怎样展开](/img/in-post/messages-to-tokens-chat-template-image-placeholder.svg)
+vLLM 默认分析模板的 Jinja 语法来判断：有遍历 `message['content']` 的循环就是 `openai`，没有就是 `string`。也可以用 `--chat-template-content-format` 指定。Qwen2.5-VL 自带的模板是 `openai`。下面假设给它换一份 `string` 的模板，对比同一条消息：
+
+![两种 content format 下图片占位的位置，以及占位怎样展开](/img/in-post/messages-to-tokens-chat-template-image-placeholder.svg)
 
 **说明**：
 
-- **区别在位置**：`openai` 写法按内容的先后顺序放；`string` 写法默认把图片都放到文字前面；
+- **占位标记相同，区别只在位置**：两种 content format 写下的都是 `<|vision_start|><|image_pad|><|vision_end|>`；
 - **数量由分辨率决定**：1024×1024 的图在 Qwen2.5-VL 里切成 37×37 个格子，所以是 1369 个 token。
 
 这 1369 个位置之后怎样填上图片的内容，在[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html#2-多模态-token-与占位符如何进入-prompt)里讲。
 
 ## 五、拼出来的 token 能不能复用 KV
 
-模型读过的每个 token 都会在显存里留下一份 KV。下一个请求的开头如果和它逐个 token 相同，就不用重算，这叫**前缀复用**。KV 按固定大小的块存放，v0.35.0 默认每块 64 个 token，只有写满的块才能复用。怎样存、怎样查找在[《KV Cache》](/kv-cache-memory-core.html#四prefix-cache命中怎么找谁先被驱逐)里讲，这里只看一件事：模板拼出来的 token 前面有多长是一样的。
+模型读过的每个 token 都会在显存里留下一份 KV。下一个请求的开头如果和它逐个 token 相同，就不用重算，这就是 **prefix cache**。KV 按固定大小的块存放，v0.35.0 默认每块 64 个 token，只有写满的块才能复用。怎样存、怎样查找在[《KV Cache》](/kv-cache-memory-core.html#四prefix-cache命中怎么找谁先被驱逐)里讲，这里只看一件事：模板拼出来的 token 前面有多长是一样的。
 
 ### 1. 一段对话，三次请求
 
@@ -286,7 +295,7 @@ vLLM 默认分析模板的语法，自动判断是哪一种，也可以用 `--ch
 | 有的请求带工具，有的不带 | 第 19 个 | 一块都不能用 |
 | Qwen3 的历史思考内容 | 上一轮回答的开头 | 模板拼历史时会去掉 `<think>` 里的内容，那一轮生成的部分不能用 |
 
-Table: 几种改动对前缀复用的影响
+Table: 几种改动对 prefix cache 命中的影响
 
 因此同一个应用的请求，工具列表要保持**相同的内容和相同的顺序**；会变的东西，例如当前时间，尽量放到对话后面。
 
@@ -299,17 +308,23 @@ Table: 几种改动对前缀复用的影响
 | 带工具的请求返回 400 | 服务端没有开工具解析 | 加 `--enable-auto-tool-choice` 和 `--tool-call-parser` |
 | 返回 200，工具从来不被调用 | 模板里没有写入工具的部分，模型不知道有工具 | 换一份支持工具的模板。vLLM 在 `examples/` 里备了一批，文件名以 `tool_chat_template_` 开头 |
 | 模型调用了工具，`tool_calls` 却是空的，调用文本出现在 `content` 里 | 模板教的格式和 `--tool-call-parser` 认的格式不同 | 两者配成一对，见[《从 token 到响应》第五章](/tokens-to-response-output-parsing.html#五抠出工具调用) |
-| 答非所问，或者一直写到 `max_tokens` | 用了别的模型的模板，或者表示结束的 token 没有被识别 | 换回模型自己的模板；检查 `generation_config.json` 里的 `eos_token_id` |
+| `tool_calls` 是空的，`content` 里是一段没有 `<tool_call>` 的 JSON | 格式配对了，但模型这一次漏写了标记。`auto` 不约束格式，偶尔会这样 | 给工具标 `strict: true` 不够，它只在 `<tool_call>` 出现之后才约束；一定要调用时用 `required` |
+| 答非所问，或者一直写到 `max_tokens` | 用了别的模型的模板 | 换回模型自己的模板 |
+| 回答正常，但写完一轮不停，接着往下编 | 模板用来结束一轮的 token 不在停止集合里：既不是 tokenizer 的 `eos_token`，也不在 `generation_config.json` 的 `eos_token_id` 里 | 补上 `eos_token_id`，或者在请求里加 `stop_token_ids` |
 | 模型替用户接着说话 | 末尾缺少「轮到助手说」的标记，多见于自己拼 prompt 的客户端 | 保持 `add_generation_prompt` 为 `true` |
-| 关了思考，模型照样思考 | 模板里没有这个开关，传进去的参数被直接忽略 | 查模板支持哪些变量 |
+| 关了思考，模型照样思考 | 模板里没有这个变量，传进去的 `chat_template_kwargs` 被过滤掉 | 查模板支持哪些变量 |
 
 Table: 模板相关的常见故障
 
-除了第一行，其余都返回 200，所以从状态码看不出问题。启动时能查出来的只有一部分：例如给 Qwen2.5 配 `--reasoning-parser deepseek_r1`，它的词表里没有 `<think>` 这个 token，服务会直接启动失败。
+除了第一行，其余都返回 200，所以从状态码看不出问题。
+
+`--generation-config vllm` 不会造成上面的「不停」：它只是不用模型自带的采样默认值，`eos_token_id` 照样会读。换成自己的目录（`--generation-config <路径>`）时，停止 token 才改从那个目录里读，漏写 `eos_token_id` 就会少掉一部分。
+
+启动时能查出来的只有一部分：例如给 Qwen2.5 配 `--reasoning-parser deepseek_r1`，它的词表里没有 `<think>` 这个 token，服务会直接启动失败。
 
 ### 2. 例子：把 Llama 3 的模板用在 Qwen2.5 上
 
-表里第四行为什么会停不下来，看两种结束标记怎样分词就清楚了：
+「用了别的模型的模板」为什么会停不下来，看两种结束标记怎样分词就清楚了：
 
 ![Qwen2.5 与 Llama 3 的结束标记在 Qwen2.5 词表里的切分](/img/in-post/messages-to-tokens-chat-template-end-marker.svg)
 
@@ -342,8 +357,8 @@ curl http://localhost:8000/tokenize -H 'Content-Type: application/json' -d '{
 ## 七、本文小结
 
 - **拼什么**：chat template 把消息和工具拼成模型训练时的格式。例子里 5 条消息加 1 个工具是 232 个 token，其中工具占 132 个，排在最前面。
-- **怎样拼**：校验、整理消息、套模板、分词、展开图片、组装，都在 API Server 进程里。引擎只收到 token id。
-- **为什么要拼得一致**：历史对话每一轮都会重新拼，和上次逐个 token 相同才能复用 KV。工具列表的内容和顺序要固定。
+- **怎样拼**：校验、解析消息、套模板、分词、展开图片、写约束、组装，都在 API Server 进程里。引擎只收到 token id。
+- **为什么要拼得一致**：历史对话每一轮都会重新拼，和上次逐个 token 相同才能命中 prefix cache。工具列表的内容和顺序要固定。
 - **配错了怎么查**：多数故障返回 200。用 `/tokenize` 看工具在不在、标记有没有被切碎、末尾对不对。
 
 ## 八、自测
@@ -388,6 +403,6 @@ curl http://localhost:8000/tokenize -H 'Content-Type: application/json' -d '{
 
    </details>
 
-[^q0]: 在 API Server 进程里走六步：校验请求；把消息整理成模板认识的样子，图片单独收起来；用 chat template 拼成模型训练时的格式；分词；把图片占位换成实际数量；加上输出约束和结束 token，组装成 `EngineCoreRequest`。例子里 5 条消息加 1 个工具得到 232 个 token。模板依次从启动参数、vLLM 的强制替换、processor（不带工具时）、tokenizer、vLLM 的兜底文件里找。详见[第二章](#二对话被拼成什么样)、[第三章](#三从请求到-token-要走几步)、[第四章](#四模板从哪来图片放在哪)。
+[^q0]: 在 API Server 进程里走七步：校验请求；把消息解析成模板认识的样子，图片单独收起来；用 chat template 渲染成模型训练时的格式；分词；把图片占位换成实际数量；按 `tool_choice` 写输出约束；加上停止 token，组装成 `EngineCoreRequest`。例子里 5 条消息加 1 个工具得到 232 个 token。模板依次从启动参数、vLLM 的强制替换、processor（不带工具时）、tokenizer、vLLM 的兜底文件里找。详见[第二章](#二对话被拼成什么样)、[第三章](#三从请求到-token-要走几步)、[第四章](#四模板从哪来图片放在哪)。
 [^q1]: 重新拼出来的历史必须和上次逐个 token 相同，并且以写满的块为单位复用。例子里第二次请求 211 个 token 复用 128 个，第三次 232 个复用 192 个，只算 40 个。工具列表排在最前面，内容或顺序一变，后面几乎都要重算；Qwen3 的模板会去掉历史思考内容，那一轮生成的部分也不能复用。详见[第五章](#五拼出来的-token-能不能复用-kv)。
 [^q2]: 多数返回 HTTP 200，只是结果不对：模板没写入工具，工具从不被调用；调用格式和解析器不配，调用文本留在 `content` 里；用了别的模型的标记，答非所问或停不下来；末尾缺少助手标记，模型替用户说话；模板不认识的开关被忽略。用 `POST /tokenize` 看拼出来的 token：工具在不在、标记有没有被切碎、末尾对不对。详见[第六章](#六模板和模型不配时会怎样)。
