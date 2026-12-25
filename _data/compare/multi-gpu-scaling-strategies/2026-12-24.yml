@@ -104,7 +104,7 @@ removed:
     status: 挪走
     to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html) 第四章第 2 节"
     why: "vLLM 没有用 Ring Attention。本篇第六章第 5 节留一张图和一张对照表。"
-  - item: "分块流水的四张图（边发 token 边算专家）"
+  - item: "分块流水的四张图（边发 token 边算 Expert）"
     status: 挪走
     to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html) 第六章第 5 节"
     why: "四张合成一张，那边原来只有表。"
@@ -135,7 +135,7 @@ removed:
   - item: "PP 什么时候适合、对 KV 的影响（两节长文）"
     status: 合并
     to: "本篇第四章第 1、2、6 节"
-    why: "原文说「各段要同步释放 KV」，不对：调度器只有一个，收回一次编号就行。"
+    why: "原文说「各 Stage 要同步释放 KV」，不对：调度器只有一个，收回一次编号就行。"
   - item: "按模型规模的推荐表"
     status: 合并
     to: "本篇第七章第 6 节"

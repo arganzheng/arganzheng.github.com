@@ -31,10 +31,10 @@ flowchart TB
     Q -->|"装不下"| CUT["<b>切哪一维（第三至六章）</b><br/>• TP：一个 Linear 放不下 → 层内按行列切（第三章）<br/>• PP：整个模型太大 → 按层分成 Stage（第四章）<br/>• EP：Expert 太多 → 按 Expert 切（第五章）<br/>• CP：上下文太长 → 按序列切（第六章）"]
     Q -->|"装得下但不够快"| DPN["<b>DP：整个模型复制一份（第二章）</b><br/>• 什么都不切，各副本处理不同请求<br/>• 永远是最外层"]
     CUT -- "每种切法带来一种通信" --> COMM["<b>切法一定，通信的位置与频率就定了（第三至六章）</b><br/>• TP：每层两次 All-Reduce，频率最高（第三章）<br/>• PP：只在 Stage 边界一次 P2P send（第四章）<br/>• EP：每个 MoE 层一次 Dispatch、一次 Combine（第五章）<br/>• CP：每层收齐 K、V，或合并部分结果（第六章）"]
-    COMM -- "几种切法叠在一起用" --> COMBO["<b>混合并行与 rank 布局（第七章第 1 节）</b><br/>• rank 按 DP × PP × PCP × TP 排布，TP 在最内层<br/>• TP 组 rank 相邻、PP 组隔一个 TP 组、DP 组隔一整个副本"]
+    COMM -- "几种切法叠在一起用" --> COMBO["<b>混合并行与 rank 布局（第七章第 1、6 节）</b><br/>• 按模型规模与场景选组合<br/>• rank 按 DP × PP × PCP × TP 排布，TP 在最内层<br/>• TP 组 rank 相邻、PP 组隔一个 TP 组、DP 组隔一整个副本"]
     DPN -- "整组卡再复制 N 份，放在最外层" --> COMBO
     COMBO -- "rank 摆定，每组通信走哪条链路" --> LINK["<b>通信落在哪条链路上（第七章第 2 节）</b><br/>• 机内：NVLink / NVSwitch<br/>• 跨节点：显存 → PCIe → 网卡 → IB 或 RoCE<br/>• 两者差一个数量级，所以高频通信必须留在机内"]
-    LINK -- "链路定了，再把通信藏起来" --> OPT["<b>让通信不出现在关键路径上（第七章第 4、5 节）</b><br/>• 与计算重叠<br/>• 定位时先分清是带宽不够还是在等人"]
+    LINK -- "链路定了，再把通信藏起来" --> OPT["<b>让通信不出现在关键路径上（第七章第 4、5 节）</b><br/>• 与计算重叠、减少同步点<br/>• 定位时先分清是带宽不够还是在等人"]
     classDef q fill:#f5f5f5,stroke:#616161
     classDef cut fill:#e3f2fd,stroke:#1565c0
     classDef comm fill:#fff8e1,stroke:#f9a825
@@ -744,7 +744,7 @@ EP 组跨过了两个副本，但不跨 PP Stage：同一层的 Expert 只会在
 ```mermaid
 %% 图：推理循环中的数据流向：CPU 与 GPU 之间是 PCIe，机内 GPU 之间是 NVLink / NVSwitch，跨节点经 NIC
 graph TB
-    CPU["<b>CPU / Host Memory</b><br/>• Scheduler<br/>• Block Table<br/>• sampled token ids"]
+    CPU["<b>CPU / Host Memory</b><br/>• Tokenizer<br/>• Scheduler<br/>• Block Table<br/>• Sampling Results"]
     CPU -->|"PCIe：input_ids, positions"| G0
     G0 -->|"PCIe：sampled token ids"| CPU
     G0["<b>GPU 0 (HBM)</b><br/>• Model Weights（分片）<br/>• hidden_states<br/>• KV cache block<br/>• logits"]
@@ -770,26 +770,31 @@ Table: 三种链路的带宽与用途
 TP 的几张卡要算同一批请求，必须拿到完全一样的输入。这部分不走 GPU 之间的通信，而是走 CPU 上的共享内存。以 TP = 2 为例：
 
 ```mermaid
-%% 图：TP = 2 的一步：SchedulerOutput 经共享内存发给所有 worker，只有 output_rank 交回结果
+%% 图：TP=2 一个 decode step 的消息路径：SchedulerOutput 经共享内存广播给全部 worker，只有 output_rank 回传结果
 sequenceDiagram
     participant E as EngineCore<br/>(Scheduler)
+    participant X as MultiprocExecutor
     participant Q as rpc_broadcast_mq<br/>(共享内存 MessageQueue)
-    participant W0 as WorkerProc rank 0<br/>(output_rank)
-    participant W1 as WorkerProc rank 1
-    E->>Q: enqueue SchedulerOutput，只写一次
+    participant W0 as WorkerProc rank 0<br/>(TP rank 0 = output_rank)
+    participant W1 as WorkerProc rank 1<br/>(TP rank 1)
+    E->>X: execute_model(scheduler_output)
+    X->>Q: enqueue(("execute_model", args, output_rank=0))
+    Note over X,Q: collective_rpc 只写一次，所有 worker 读到同一份 SchedulerOutput
     Q-->>W0: dequeue
     Q-->>W1: dequeue
-    par 两张卡同时算
-        W0->>W0: execute_model() 前向
-    and
-        W1->>W1: execute_model() 前向
-    end
-    W0<<->>W1: All-Reduce（TP 组，每层 2 次，NVLink）
-    W0->>E: ModelRunnerOutput（sampled token ids）
-    Note over W1: rank != output_rank，不回复
+    activate W0
+    activate W1
+    W0->>W0: worker.execute_model() 前向
+    W1->>W1: worker.execute_model() 前向
+    W0<<->>W1: NCCL All-Reduce（TP 组，每层 2 次，走 GroupCoordinator → CudaCommunicator / CustomAllreduce）
+    deactivate W1
+    Note over W1: rank != output_rank，返回值丢弃，不回复
+    W0->>X: worker_response_mq.enqueue((SUCCESS, ModelRunnerOutput))
+    deactivate W0
+    X->>E: ModelRunnerOutput（sampled token ids）
 ```
 
-- **每张卡一个 worker 进程**，平时就等在队列上，来一份 `SchedulerOutput` 就算一步。
+- **每张卡一个 worker 进程**（`WorkerProc`），平时就等在 `rpc_broadcast_mq` 上，来一份 `SchedulerOutput` 就算一步。
 - **只有 `output_rank` 交结果**：它是最后一个 Stage 的第一张卡。用 PP 时，前面几个 Stage 手里只有 `hidden_states`，没有 token。
 - **每个副本都有自己的一套**：一个 EngineCore 加 TP × PP 个 worker。上面 8 张卡的例子里，两台机器各有一套。
 
