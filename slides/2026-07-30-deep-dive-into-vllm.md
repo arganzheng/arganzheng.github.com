@@ -213,28 +213,28 @@ flowchart TB
 
 ---
 
-## 03 · 鸟瞰 vLLM：跟着一个请求走全程
+## 03 · 鸟瞰 vLLM：由哪些模块和进程组成
 
-**CPU 上做决定，只处理文本和编号；GPU 上做计算，只处理张量**
+**控制面在 CPU 上做决定，只处理元数据；数据面在 GPU 上做计算，只处理张量**
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 220}}}%%
 flowchart TB
-    subgraph CP["控制面 · CPU · 只处理文本、编号和数量"]
+    subgraph CP["控制面 · CPU · 只处理元数据"]
         direction LR
         API["<b>API Server + AsyncLLM</b><br/>文本 ↔ token id"]
         EngineCore["<b>EngineCore</b><br/>主循环"]
         Scheduler["<b>Scheduler</b><br/>每步给谁几个 token"]
-        KV["<b>KVCacheManager + BlockPool</b><br/>每个请求占哪些块"]
+        KV["<b>KVCacheManager + BlockPool</b><br/>每个请求占哪些 block"]
         API --> EngineCore --> Scheduler --> KV
     end
     subgraph DP["数据面 · GPU · 只处理张量"]
         direction LR
-        Worker["<b>Worker × 8</b><br/>ModelRunner：准备输入、前向、采样"]
-        Mem["<b>GPU 显存</b><br/>权重分片 · KV Cache · 中间结果"]
+        Worker["<b>Worker × 8</b><br/>ModelRunner：准备输入、forward、采样"]
+        Mem["<b>GPU 显存</b><br/>权重分片 · KV Cache · 激活"]
         Worker --> Mem
     end
-    CP <==>|"↓ SchedulerOutput：请求编号、token 数、新块号<br/>↑ ModelRunnerOutput：选出的 token id"| DP
+    CP <==>|"↓ SchedulerOutput：request id、token 数、新 block id<br/>↑ ModelRunnerOutput：采样出的 token id"| DP
     classDef cp fill:#eaf2fb,stroke:#5b8fd6,color:#1d3557
     classDef dp fill:#fdf0e6,stroke:#d9822b,color:#5a2e0e
     class API,EngineCore,Scheduler,KV cp
@@ -242,7 +242,7 @@ flowchart TB
 ```
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#四进程里的模块](/vllm-request-lifecycle-overview.html#四进程里的模块)。向下的 `SchedulerOutput`：第一次被调度的请求带全部 prompt token id、采样参数和块号，已经在跑的只带新增的部分；向上的 `ModelRunnerOutput` 主要是选出的 token id。权重、KV 和中间结果都不经过 EngineCore。KVCacheManager 管的块只是编号、引用计数和哈希，真正的 K、V 在显存里。
+原文：[/vllm-request-lifecycle-overview.html#2-控制面与数据面过界的只有整数](/vllm-request-lifecycle-overview.html#2-控制面与数据面过界的只有整数)。向下的 `SchedulerOutput`：第一次被调度的请求带全部 prompt token id、采样参数和块号，已经在跑的只带新增的部分；向上的 `ModelRunnerOutput` 主要是选出的 token id。权重、KV 和中间结果都不经过 EngineCore。KVCacheManager 管的块只是编号、引用计数和哈希，真正的 K、V 在显存里。
 </aside>
 
 <!-- v -->
@@ -252,17 +252,17 @@ flowchart TB
 ![一个请求从进门到出门](/img/in-post/vllm-request-lifecycle-whole-path.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#二跟着一个请求走一遍](/vllm-request-lifecycle-overview.html#二跟着一个请求走一遍)。第 1 圈算 2050 个 token，拿到 33 个 KV 块；后面每圈只算 1 个。EngineCore 把 token id 发出去就接着调度，不等文字处理。结束时归还 37 个块，写满的块仍可被后来的请求命中。
+原文：[/vllm-request-lifecycle-overview.html#2-处理一个请求进门循环出门](/vllm-request-lifecycle-overview.html#2-处理一个请求进门循环出门)。第 1 圈算 2050 个 token，拿到 33 个 KV 块；后面每圈只算 1 个。EngineCore 把 token id 发出去就接着调度，不等文字处理。结束时归还 37 个块，写满的块仍可被后来的请求命中。
 </aside>
 
 <!-- v -->
 
 ### 三类进程，互相只发消息
 
-![三类进程和它们之间的消息](/img/in-post/vllm-request-lifecycle-three-processes.svg){: style="max-height: 500px"}
+![三类进程和它们之间的消息](/img/in-post/vllm-architecture-overview-processes.svg){: style="max-height: 500px"}
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#三三类进程](/vllm-request-lifecycle-overview.html#三三类进程)。拆开的原因：文字处理占 CPU、忽快忽慢，和调度放在同一个 Python 进程里会互相等；每张 GPU 又要有自己的 CUDA 环境。调度结果写一次，每个 Worker 都读，因为 8 张卡要一起算同一批；回来只收一份，因为 8 个 Worker 选出的 token 相同。
+原文：[/vllm-request-lifecycle-overview.html#1-三类进程](/vllm-request-lifecycle-overview.html#1-三类进程)。拆开的原因：文字处理占 CPU、忽快忽慢，和调度放在同一个 Python 进程里会互相等；每张 GPU 又要有自己的 CUDA 环境。调度结果写一次，每个 Worker 都读，因为 8 张卡要一起算同一批；回来只收一份，因为 8 个 Worker 选出的 token 相同。
 </aside>
 
 <!-- v -->
@@ -277,27 +277,27 @@ flowchart TB
 **可见性边界就是进程边界：执行侧不知道前缀是否命中。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#3-每过一道边界请求就换一个样子](/vllm-request-lifecycle-overview.html#3-每过一道边界请求就换一个样子)。文本只在 API Server 里出现。引用计数和哈希不出 EngineCore，所以 Worker 不知道前缀有没有命中，只看到「已经算过」的数一开始就大于 0。SGLang 的调度和执行在同一个进程里，这一点和 vLLM 不同，见《vLLM 与 SGLang》。
+原文：[/vllm-request-lifecycle-overview.html#3-同一个请求在每一处都是不同的对象](/vllm-request-lifecycle-overview.html#3-同一个请求在每一处都是不同的对象)。文本只在 API Server 里出现。引用计数和哈希不出 EngineCore，所以 Worker 不知道前缀有没有命中，只看到「已经算过」的数一开始就大于 0。SGLang 的调度和执行在同一个进程里，这一点和 vLLM 不同，见《vLLM 与 SGLang》。
 </aside>
 
 <!-- v -->
 
-### 请求编号怎样变成显存里的一格
+### request_id 怎样变成显存里的一格
 
 ![R1 的请求编号怎样变成 KV 张量里的第 6 格](/img/in-post/vllm-request-lifecycle-request-to-slot.svg){: style="max-height: 500px"}
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#五请求和-kv-块怎样对上](/vllm-request-lifecycle-overview.html#五请求和-kv-块怎样对上)。R1 占块 3 和块 1，已经算过 6 个 token。位置 6 落在它的第 2 块（块 1），偏移 2：1 × 4 + 2 = 6。槽位在请求第一次被调度时领取，结束或被抢占时归还；这一步的批次每步现拼，用完就丢。
+原文：[/gpu-execution-kernels-and-graphs.html#代入一个例子从-request_id-到显存里的一格](/gpu-execution-kernels-and-graphs.html#代入一个例子从-request_id-到显存里的一格)。R1 占块 3 和块 1，已经算过 6 个 token。位置 6 落在它的第 2 块（块 1），偏移 2：1 × 4 + 2 = 6。槽位在请求第一次被调度时领取，结束或被抢占时归还；这一步的批次每步现拼，用完就丢。
 </aside>
 
 <!-- v -->
 
-### 异步调度：GPU 算这一步，CPU 排下一步
+### Async Scheduling：GPU 算这一步，CPU 排下一步
 
 ![同步与异步调度的对照](/img/in-post/vllm-request-lifecycle-async-scheduling.svg){: style="max-height: 480px"}
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#六cpu-怎样不拖慢-gpu](/vllm-request-lifecycle-overview.html#六cpu-怎样不拖慢-gpu)。时间是示意。上一步选出的 token 留在 GPU 的槽位里，下一步直接取，调度器只记一个占位。前提是 CPU 比 GPU 快：vLLM v0.6.0 优化之前，Llama-3-8B 在一张 H100 上，HTTP 占 33%、调度占 29%、GPU 计算只占 38%。
+原文：[/gpu-execution-kernels-and-graphs.html#提前排好下一步async-scheduling](/gpu-execution-kernels-and-graphs.html#提前排好下一步async-scheduling)。时间是示意。上一步选出的 token 留在 GPU 的槽位里，下一步直接取，调度器只记一个占位。前提是 CPU 比 GPU 快：vLLM v0.6.0 优化之前，Llama-3-8B 在一张 H100 上，HTTP 占 33%、调度占 29%、GPU 计算只占 38%。
 </aside>
 
 <!-- v -->
@@ -307,7 +307,7 @@ flowchart TB
 ![Prefill 与 Decode 的数据流对照](/img/in-post/vllm-request-lifecycle-prefill-decode-dataflow.svg){: style="max-height: 480px"}
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#七一次前向prefill-和-decode](/vllm-request-lifecycle-overview.html#七一次前向prefill-和-decode)。Prefill 有 N 行 Q，K、V 是自己刚算出的；Decode 只有 1 行 q，要读出全部 L 个位置的 K、V（绿色箭头）。两边都只用最后一个位置采样。两种请求可以拼在同一步里。
+原文：[/gpu-execution-kernels-and-graphs.html#6-一次-forward-里prefill-和-decode-各怎样走](/gpu-execution-kernels-and-graphs.html#6-一次-forward-里prefill-和-decode-各怎样走)。Prefill 有 N 行 Q，K、V 是自己刚算出的；Decode 只有 1 行 q，要读出全部 L 个位置的 K、V（绿色箭头）。两边都只用最后一个位置采样。两种请求可以拼在同一步里。
 </aside>
 
 <!-- v -->
@@ -342,7 +342,7 @@ flowchart LR
 **EngineCore 的个数 = 数据并行份数；每个带 TP × PP 个 Worker。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#八部署进程怎样落到-gpu-上](/vllm-request-lifecycle-overview.html#八部署进程怎样落到-gpu-上)。文中按单卡、单机多卡、两机、数据并行、多 API Server 各画了一张图。单卡没有 Worker 进程，Worker 就在 EngineCore 里。Worker 8 是最后一段的第一个（16 − 8 = 8），由它交回结果。Executor 是 EngineCore 里的一个对象，换成 Ray 只换拉起 Worker 的方式。
+原文：[/vllm-request-lifecycle-overview.html#六部署视图进程怎样落到-gpu-上](/vllm-request-lifecycle-overview.html#六部署视图进程怎样落到-gpu-上)。文中按单卡、单机多卡、两机、数据并行、多 API Server 各画了一张图。单卡没有 Worker 进程，Worker 就在 EngineCore 里。Worker 8 是最后一段的第一个（16 − 8 = 8），由它交回结果。Executor 是 EngineCore 里的一个对象，换成 Ray 只换拉起 Worker 的方式。
 </aside>
 
 <!-- v -->
@@ -391,7 +391,7 @@ flowchart TB
 **从 `vllm/v1/engine/core.py` 的主循环读起。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#九去哪里读源码](/vllm-request-lifecycle-overview.html#九去哪里读源码)。`vllm/v1/engine/` 分在两个进程里：`core.py` 在 EngineCore，其余多在 API Server。执行一步的代码在 `vllm/v1/worker/gpu/model_runner.py`。
+原文：[/vllm-request-lifecycle-overview.html#五开发视图模块在哪个目录编译成什么](/vllm-request-lifecycle-overview.html#五开发视图模块在哪个目录编译成什么)。`vllm/v1/engine/` 分在两个进程里：`core.py` 在 EngineCore，其余多在 API Server。执行一步的代码在 `vllm/v1/worker/gpu/model_runner.py`。
 </aside>
 
 ---

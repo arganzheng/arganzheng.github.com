@@ -960,11 +960,15 @@ A 的 256 个是长 Prompt 的一个 chunk，B 的 1 个是普通 Decode，C 的
 
 ### 5. 调度循环跑在哪里：EngineCoreProc 的三个线程与 `step()`
 
-前面几节讲的是一轮 `schedule()` 内部怎么分额度。这一轮本身由谁触发、算完交给谁，要回到 Scheduler 所在的进程看。默认部署下 Scheduler 活在 `EngineCoreProc` 里（进程划分见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#三三类进程)），这个进程常驻三个线程：
+前面几节讲的是一轮 `schedule()` 内部怎么分额度。这一轮本身由谁触发、算完交给谁，要回到 Scheduler 所在的进程看。默认部署下 Scheduler 活在 `EngineCoreProc` 里（进程划分见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#四进程视图模块跑在哪怎样通信)），这个进程常驻三个线程：
 
 1. **输入线程** `process_input_sockets()`：从 ZMQ 收 API Server 发来的 `EngineCoreRequest`，用 msgspec 解码；新请求在这里就调 `preprocess_add_request()`，经 `Request.from_engine_core_request()` 构造出调度器用的 `Request`（块哈希也在这时算好），再放进 `input_queue`。解码和构造都不占主线程。
 2. **主线程** `run_busy_loop()`：每圈先 `_process_input_queue()` 取空输入队列（没有活时阻塞在这里），把新请求交给 `Scheduler.add_request()`；再 `_process_engine_step()` 调一次 `step()`，把产出的 `EngineCoreOutputs` 放进 `output_queue`。
 3. **输出线程** `process_output_sockets()`：从 `output_queue` 取出结果，序列化后经 ZMQ 发回 API Server。
+
+三个线程和前后两个进程的关系是这样的：
+
+![vLLM 默认多进程部署：API Server、EngineCoreProc 与 WorkerProc 的线程和 IPC](/img/in-post/vllm-request-lifecycle-process-view.svg)
 
 源码注释说明了拆线程的理由：socket I/O 会释放 GIL，放在后台线程里，就能和 GPU 前向、以及主线程上的调度重叠。
 
@@ -996,7 +1000,7 @@ EngineCoreProc                               vllm/v1/engine/core.py
 4. `sample_tokens(grammar_output)` 把掩码发下去、等采样结果；只有 `output_rank` 回传 `ModelRunnerOutput`。
 5. `update_from_output()` 把采样出的 token 追加到各 `Request`、检查停止条件、释放结束请求的块，并产出发回前端的 `EngineCoreOutputs`。
 
-开启 async scheduling 时（v0.27.1 在没有不兼容选项时默认开启），`max_concurrent_batches` 为 2，`step` 换成 `step_with_batch_queue()`：发出一轮后只要队列没满，就直接返回去排下一轮，不等这一轮的结果；队列满了才阻塞取最早那一轮的结果，再 `update_from_output()`。于是 GPU 还在跑第 N 轮时，调度器已经在排第 N+1 轮——[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#2-提前排好下一步)那张同步与异步的对照图，下半部分靠的就是这个队列。
+开启 async scheduling 时（v0.27.1 在没有不兼容选项时默认开启），`max_concurrent_batches` 为 2，`step` 换成 `step_with_batch_queue()`：发出一轮后只要队列没满，就直接返回去排下一轮，不等这一轮的结果；队列满了才阻塞取最早那一轮的结果，再 `update_from_output()`。于是 GPU 还在跑第 N 轮时，调度器已经在排第 N+1 轮——[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#提前排好下一步async-scheduling)那张同步与异步的对照图，下半部分靠的就是这个队列。
 
 这一圈里调度器只碰整数：`execute_model()` 之后的事——`SchedulerOutput` 怎样在 Worker 里变成张量、`sample_tokens()` 在 Worker 那一侧等的是哪一个同步点——在[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 

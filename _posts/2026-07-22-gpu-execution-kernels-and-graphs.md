@@ -120,7 +120,7 @@ TTFT 只有 92 ms，而 97% 的时间花在那 300 次逐 token 的 decode 上�
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | forward 之前：SchedulerOutput 如何变成 GPU 张量 | `SchedulerOutput` 的字段<br/>`_update_states()`、`_prepare_inputs()`、attention metadata、执行模式选择四步翻译<br/>一步之内 CPU 与 GPU 在哪里等谁：`execute_model()` 与 `sample_tokens()`、唯一的同步点<br/>Worker 进程的常驻循环 `worker_busy_loop()`<br/>forward 里的 kernel 从哪来：`torch.ops._C.*` 与 `torch.ops.vllm.*` 两类注册 |
+| 二 | forward 之前：SchedulerOutput 如何变成 GPU 张量 | `SchedulerOutput` 的字段<br/>`_update_states()`、`_prepare_inputs()`、attention metadata、执行模式选择四步翻译<br/>一步之内 CPU 与 GPU 在哪里等谁：`execute_model()` 与 `sample_tokens()`、唯一的同步点；Async Scheduling<br/>Worker 进程的常驻循环 `worker_busy_loop()`<br/>forward 里的 kernel 从哪来：`torch.ops._C.*` 与 `torch.ops.vllm.*` 两类注册<br/>一次 forward 里 Prefill 和 Decode 各怎样走 |
 | 三 | GPU 为什么在空转？ | Kernel Launch Overhead 与 CUDA Graph 的捕获、重放 |
 | 四 | 数据为什么搬不动？ | FlashAttention（Attention 后端路由、Tiling 与 Online Softmax）<br/>线性注意力层（Gated DeltaNet）：递归与分块两套算子、六个分块 kernel、prefill / decode 分派、状态读写<br/>Kernel Fusion：手写的融合 kernel<br/>编译期融合：`custom_ops` 与 IR 优先级的默认值、18 个融合 pass 与执行顺序、all-reduce + RMSNorm 的模式与替换、O2 默认开哪些、PIECEWISE 切口即融合边界 |
 | 五 | 能不能少搬几个字节？ | 权重量化、FP8 推理与混合精度组合 |
@@ -154,7 +154,7 @@ Table: SchedulerOutput 的字段
 
 ### 2. 四步翻译：从调度决策到 kernel 参数
 
-Worker 一侧常驻一份 `InputBatch`（`vllm/v1/worker/gpu_input_batch.py`，每个在跑的请求占一行）和每个 KV cache group 一张 `BlockTable`（`vllm/v1/worker/block_table.py`）。它们和调度器进程里的对象怎样靠 `request_id`、`block_id` 两个整数对上，见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#3-代入一个例子从请求编号到显存里的一格)。那张图按 v0.35.0 画，每个请求占一个固定的槽位；本文讲的是 v0.27.1 的 V1 实现，请求结束后行号会变，其余的对应关系相同。每一步，Worker 把 `SchedulerOutput` 翻译成 GPU 数据结构，分四步：
+Worker 一侧常驻一份 `InputBatch`（`vllm/v1/worker/gpu_input_batch.py`，每个在跑的请求占一行）和每个 KV cache group 一张 `BlockTable`（`vllm/v1/worker/block_table.py`）。它们和 Scheduler 进程里的对象靠 `request_id`、`block_id` 两个 id 对上，总的关系见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#7-核心数据对象四个域两个-id)。每一步，Worker 把 `SchedulerOutput` 翻译成 GPU 数据结构，分四步：
 
 | 步骤 | 函数 | 做什么 | 细节 |
 |---|---|---|---|
@@ -164,6 +164,59 @@ Worker 一侧常驻一份 `InputBatch`（`vllm/v1/worker/gpu_input_batch.py`，�
 | ④ 执行模式选择 | `_determine_batch_execution_and_padding()` → `cudagraph_dispatcher.dispatch()` | 决定 FULL / PIECEWISE CUDA Graph 还是 eager，并把 batch pad 到捕获过的尺寸 | 纯 decode 且尺寸在捕获列表内 → 整张图 replay<br/>含 prefill / 超出尺寸 → piecewise graph 或 eager |
 
 Table: SchedulerOutput 到 GPU 输入的四步翻译
+
+#### Worker 一侧的数据结构
+
+把上面四步涉及的对象画在一起，`block_id` 从 `SchedulerOutput` 一路走到 KV Cache 张量：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
+%% 图：Worker 一侧：block_id 落到 InputBatch 的行与 BlockTable，派生出 slot_mapping
+flowchart TB
+    SO2["<b>SchedulerOutput</b><br/>• 新请求：prompt token ids + block_ids<br/>• 已有请求：new_block_ids 增量"]
+    subgraph WK["WorkerProc：GPUModelRunner"]
+        direction TB
+        CRS["<b>CachedRequestState</b><br/>• 每个请求一份<br/>• block_ids、num_computed_tokens、output_token_ids"]
+        IB["<b>InputBatch 的一行</b><br/>• req_id → 行号<br/>• token_ids_cpu#91;row, :#93;"]
+        BT["<b>BlockTable</b><br/>• 每个 KV cache group 一张<br/>• block_table#91;row, j#93; = block_id"]
+        SM["<b>slot_mapping</b><br/>• slot = block_id × block_size + offset<br/>• 由 Triton kernel 在 GPU 上算"]
+        KV["<b>KV Cache 张量（GPU HBM）</b><br/>kv_cache#91;block_id#93;#91;offset#93;"]
+    end
+    SO2 -- "按请求更新增量" --> CRS
+    CRS -- "占一行" --> IB
+    IB -- "该行的块号" --> BT
+    BT -- "拷到 GPU" --> SM
+    SM -- "写入新的 K、V" --> KV
+    BT -. "attention kernel 按行读 KV" .-> KV
+    classDef state fill:#e8f1ff,stroke:#3b6fb6;
+    classDef msg fill:#fff4e0,stroke:#d9822b;
+    classDef mem fill:#e9f7e9,stroke:#3a8a3a;
+    class CRS,IB,BT state;
+    class SO2 msg;
+    class SM,KV mem;
+```
+
+**说明**：
+
+- **`CachedRequestState` 是 `Request` 的只读副本**，靠每步的增量更新，从不写回。
+- **行号是临时的**。请求结束后，尾行会搬进空出来的行，`BlockTable` 和 token ids 都按行号索引，必须一起搬。跨进程的稳定身份只有 `request_id`。
+- **一格的位置怎样算**：slot = block_id × block_size + 块内偏移。
+
+#### 代入一个例子：从 request_id 到显存里的一格
+
+用 5 个小请求看这个过程，每个 block 只放 4 个 token。R0 刚来，这一步要算 3 个 token；R1 到 R4 各算 1 个，一共 7 个。蓝色的 R1 从头跟到尾：
+
+![R1 的 request_id 怎样变成 KV 张量里的第 6 格：EngineCore 里的 block 元数据、Worker 的 slot 表、这一步的批次](/img/in-post/vllm-request-lifecycle-request-to-slot.svg)
+
+**说明**：
+
+- **EngineCore 用 request_id 查 block_id**。R1 占了块 3 和块 1，block_id 不必连续。
+- **消息里只有整数**：R1 算 1 个 token，已经算过 6 个。这一步没给它新块，就不带 block_id。
+- **Worker 用 request_id 查 slot**。R1 第一次来的时候领到了 slot 2，block table、已算的个数、上一个 token 都记在这一行。请求结束，slot 才还回去。
+- **每步现拼一批**。从 5 个 slot 里取出 7 个 token，排成一条，用完就丢。它们的先后顺序和 slot 顺序无关，所以多记一行「来自 slot」。
+- **最后算出写到哪一格**。R1 的位置 6 落在它的第 2 块，也就是块 1，偏移是 2：1 × 4 + 2 = 6。
+
+这张图按 v0.35.0 画，每个请求占一个固定的 slot，不再搬行；v0.27.1 用的是会变的行号，其余对应关系相同。
 
 最终**给 GPU 的**是 `input_ids`、`positions`（直接传给 `model()`）和 attention metadata（经 `forward_context` 交给各层 Attention），**从 GPU 拿回的**是 `hidden_states → logits → sampled_token_ids`。
 
@@ -219,7 +272,17 @@ sequenceDiagram
 1. **`execute_model()` 全程不同步。** 从 `_update_states()` 到 `compute_logits()`，CPU 做的只是填 pinned buffer、发 `non_blocking` 拷贝、launch kernel（或 replay 一张图）。`commit_block_table()` 被刻意放在 `_prepare_inputs()` 的第一行，让 block table 的 H2D 拷贝和后面的 numpy 计算重叠——源码注释明说这是一项优化（“Start copying the block table first”）。
 2. **同步点只有一个，且被推到最后。** `_bookkeeping_sync()` 里的 `_to_list()` 用 `transfer_event.synchronize()` 等采样结果落到 CPU；它用 CUDA event 而不是 `tolist()` 直接触发的全 stream 同步，是为了不阻塞其他 stream 上的拷贝（比如 PD 分离时的 KV 传输）。在这个点之前，GPU 上排着的是 forward + 采样整条队列，CPU 等的时间就是 GPU 真正的计算时间。
 3. **为什么拆成两次调用。** `execute_model()` 返回后、`sample_tokens()` 之前，EngineCore 有一个窗口可以做需要上一步结果的事（结构化输出的 grammar bitmask），而 GPU 此刻正在跑 forward——把 CPU 侧这段工作塞进 GPU 的空当。
-4. **async scheduling 把最后那个同步点也拿掉了。** 采样结果留在 GPU，`AsyncGPUModelRunnerOutput` 在另一条 copy stream 上做 D2H，Scheduler 用占位 token 先调度下一步，等结果到达再修正。为什么要这样做，见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#2-提前排好下一步)。
+4. **async scheduling 把最后那个同步点也拿掉了。** 采样结果留在 GPU，`AsyncGPUModelRunnerOutput` 在另一条 copy stream 上做 D2H，Scheduler 用占位 token 先调度下一步，等结果到达再修正。为什么要这样做，见下面。
+
+#### 提前排好下一步：Async Scheduling
+
+如果每次都等 GPU 算完，再由 CPU 排下一步，GPU 就会空等。两种排法，每步的时间不同：同步是 CPU 时间加 GPU 时间，异步是两者中较长的那个。代入 CPU 3 ms、GPU 10 ms：
+
+![CPU 的活放在哪里做：同步时每步 13 ms、GPU 空等 3 ms，异步时每步 10 ms](/img/in-post/vllm-request-lifecycle-async-scheduling.svg)
+
+第 1 步的 token 还没算出来，第 2 步怎么排？Scheduler 只需要知道「每个请求再算 1 个」，不需要知道是哪个 token。它先记一个占位，等结果回来再填。真正用到这个 token 的是 GPU，而它就留在 GPU 上的 slot 里，下一步直接取，不用先回 CPU 再过来。
+
+代价是结束得晚一步：第 1 步如果选出了结束符，第 2 步已经发出去了，多算的那个 token 会被丢掉。
 
 ### 4. Worker 进程的常驻循环：execute_model 只是一个方法名
 
@@ -246,6 +309,8 @@ WorkerProc（每个 TP/PP rank 一个）           vllm/v1/worker/
 
 请求本身不在这个栈上：它只是 `SchedulerOutput` 里的一行，栈的形状是“死循环 + 一次方法调用”，每一步都一样。单卡时没有 WorkerProc，`UniProcExecutor` 在 EngineCore 进程里直接调 `Worker` 的方法，栈从 `Worker.execute_model()` 往下不变。
 
+从 HTTP 请求到 GPU kernel，一共跨三道边界：API Server 到 EngineCore、EngineCore 到 Worker 是两道进程边界，后一道同时是控制面和数据面的分界，单卡时退化成一次普通的函数调用；最后一道在 `_model_forward()` 里，是 Python 和 GPU 的边界，过了这里，一步的耗时就由 kernel 决定。
+
 ### 5. forward 里的 kernel 从哪来：Python 怎样调到 C++ / CUDA / Triton
 
 `_model_forward()` 里那一串 kernel 是 Python 调起来的，中间隔着 PyTorch 的 dispatcher。vLLM 的 CUDA 扩展模块不是用 PyBind11 绑出一组 Python 函数：`csrc/libtorch_stable/torch_bindings.cpp` 用 `STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops)` 向 dispatcher 声明算子 schema，用 `STABLE_TORCH_LIBRARY_IMPL(_C, CUDA, ops)` 挂上 CUDA 实现；文件末尾的 `REGISTER_EXTENSION(_C_stable_libtorch)`（`csrc/core/registration.h`）只生成一个空的 `PyInit_` 入口，好让 `import vllm._C_stable_libtorch` 能把 `.so` 装进进程、触发注册。之后 Python 一侧通过 `torch.ops._C.<算子名>` 调用，`vllm/_custom_ops.py` 再包一层同名函数（例如 `rms_norm()` 里就是 `torch.ops._C.rms_norm(...)`）。
@@ -261,56 +326,53 @@ WorkerProc（每个 TP/PP rank 一个）           vllm/v1/worker/
 
 Table: 从 Python 调用到 GPU 硬件的对应
 
-**这些 `.so` 从哪来。** 发布物是一个 wheel：Python 源码原样打包，CUDA/C++ 源码由 `setup.py` 声明成 `CMakeExtension`，交给 CMake（`CMakeLists.txt` 的 `define_extension_target`）编译成 CPython 扩展模块，放进同一个 wheel。CUDA 平台上源码目录和制品的对应关系如下：
+这些 `.so` 怎样从 `csrc/` 编译进 wheel，见[《鸟瞰 vLLM》的开发视图](/vllm-request-lifecycle-overview.html#3-编译和打包一个-wheel-里有什么)。
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
-%% 图：vLLM v0.27.1（CUDA）的源码与 wheel 制品：Python 源码原样打包，csrc 与 FlashAttention 经 CMake 编译成扩展模块
-flowchart LR
-    subgraph SRC["源码（vllm 仓库 + CMake 拉取的依赖）"]
-        PY["<b>vllm/ 下的 .py</b><br/>• entrypoints<br/>• v1<br/>• model_executor<br/>• distributed"]
-        CS["<b>csrc/libtorch_stable/</b><br/>• layernorm<br/>• 量化<br/>• cache<br/>• sampler<br/>• custom all-reduce"]
-        CM["<b>csrc/libtorch_stable/moe/</b><br/>• moe_align_sum<br/>• topk_softmax"]
-        CA["<b>csrc/cumem_allocator.cpp</b><br/>sleep mode 的显存分配器"]
-        FA["<b>vllm-project/flash-attention</b><br/>CMake FetchContent，固定 commit"]
-    end
-    subgraph WHL["wheel 里的制品"]
-        W1["<b>vllm/ 下的 .py</b><br/>原样打包"]
-        W2["<b>vllm/_C_stable_libtorch.abi3.so</b><br/>注册 torch 自定义算子"]
-        W3["vllm/_moe_C_stable_libtorch.abi3.so"]
-        W4["vllm/cumem_allocator.abi3.so"]
-        W5["<b>vllm/vllm_flash_attn/</b><br/>• _vllm_fa2_C<br/>• _vllm_fa3_C"]
-    end
-    PY -->|"setup.py 收集"| W1
-    CS -->|"CMake · nvcc"| W2
-    CM -->|"CMake · nvcc"| W3
-    CA -->|"CMake"| W4
-    FA -->|"CMake · nvcc"| W5
-    classDef src fill:#f4f4f4,stroke:#888,color:#333
-    classDef art fill:#f2eefb,stroke:#7a68a6,color:#2e2450
-    class PY,CS,CM,CA,FA src
-    class W1,W2,W3,W4,W5 art
-```
+### 6. 一次 forward 里：Prefill 和 Decode 各怎样走
 
-图里是 CUDA 平台的必选部分（`setup.py` 里 `ext_modules` 的 CUDA 分支）：
+前面几节讲输入怎样进 GPU。这一节看模型里面：token id 在一层 Attention 里怎样变成 Q、K、V，KV Cache 什么时候写、什么时候读。[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html#四读-prompt-和生成瓶颈正好相反)算过两种步骤的时间，原因就在下面这张图里。
 
-1. `_vllm_fa3_C` 要求 CUDA 12.3 以上。
-2. FlashMLA（`_flashmla_C`）、DeepGEMM（`_deep_gemm_C`）、qutlass（`_qutlass_C`）等标成 `optional=True`，目标架构不支持时不产出。
-3. 名字不带 `_stable_libtorch` 的 `vllm._C` 只在 ROCm 和 CPU 平台上构建。
+图中 N 是 prompt 的 token 数，L 是走到这一步时的总 token 数，$$H$$ 是 Q 的头数，$$H_{kv}$$ 是 KV 的头数，$$d$$ 是每个头的维度：
 
-制品在运行时由谁加载：`vllm/platforms/cuda.py` 在模块顶层 `import vllm._C_stable_libtorch`，把 kernel 注册成 torch 自定义算子；`vllm/_custom_ops.py` 再调 `current_platform.import_kernels()` 加载 `_moe_C_stable_libtorch`。所以只要一个进程解析了 `current_platform`——API Server 和 EngineCoreProc 构造配置时都会——这个 `.so` 就会被装进内存；真正在 GPU 上调用这些 kernel 的只有执行模型的进程：WorkerProc，单卡时是 EngineCoreProc 里的 Worker。FlashAttention 扩展由 `vllm/v1/attention/backends/fa_utils.py` 导入，在 Worker 的 attention 前向里用。
+![Prefill 与 Decode 的数据流对照](/img/in-post/vllm-request-lifecycle-prefill-decode-dataflow.svg)
 
-按层看，语言分工如下：
+**说明**：
 
-| 层面 | 语言 | 职责 | 为什么选这个语言 |
-|------|------|------|----------------|
-| API + 调度 | Python | 请求管理、调度策略、KV 块分配 | 逻辑复杂多变，需要快速迭代 |
-| 输入准备 | Python + PyTorch | 张量构建、block table 更新 | 利用 PyTorch 的张量接口 |
-| 模型 Forward | C++ / CUDA（经 PyTorch） | GEMM、Attention、MLP | 极致性能 |
-| 自定义算子 | CUDA / Triton | RMSNorm、RoPE、Fused Attention | 硬件特化 |
-| 集合通信 | C++（NCCL） | All-Reduce、All-Gather | 零拷贝、内核级调度 |
+- **Prefill 只写不读**：N 个 token 一起算出 N 行 Q、K、V，K 和 V 写进 KV Cache；注意力用的就是刚算出的这 N 行。（开头命中了 Prefix Cache 时，命中的部分不再算，直接从缓存里读。）
+- **Decode 写 1 个、读 L 个**：新 token 只算出 1 行 q、k、v，k 和 v 追加进 KV Cache，再把 L 个位置全部读出来和 q 做注意力。右图的绿色箭头就是这次读取，请求越长读得越多。
+- **两边都只采样 1 个 token**：Prefill 算出了 N 个位置的结果，但只有最后一个位置用来选下一个 token。
 
-Table: Python 与 C++ 的核心分工
+| 维度 | Prefill | Decode | 说明 |
+|---|---|---|---|
+| 单步输入的 token 数 | N 个 | 每个请求 1 个 | Prefill 一次送进整段 prompt；Decode 只送进上一步刚采样出的那个 token |
+| 单个请求内的并行度 | 高 | 低 | Prefill 的矩阵乘有 N 行，同时算；Decode 每步只有 1 行，下一个 token 要等这一个采样完 |
+| 跨请求的并行 | 可以拼 batch | 必须拼 batch | Decode 要把很多请求各自的 1 行拼在一起，矩阵乘才够大。请求随时结束、随时加入，所以每步都重新组 batch，见[《Scheduler》](/scheduler-batch-and-fairness.html) |
+| KV Cache 操作 | 写入 N 个位置 | 追加 1 个位置，读取全部 L 个 | 每个 token 的 K、V 算出来就存下，后面每个 token 做注意力时都要读 |
+| 注意力的计算量 | $$O(N^2 \cdot d)$$ | $$O(L \cdot d)$$ | Prefill 是 N 个 query 对 N 个 key，Decode 是 1 个 query 对 L 个 key |
+| 总计算量 | $$O(N \cdot d^2 + N^2 \cdot d)$$ | 每步 $$O(d^2 + L \cdot d)$$ | $$d^2$$ 那一项是投影和 MLP，每个 token 都要过一遍；另一项是上一行的注意力。这两行的 $$d$$ 指模型的隐藏维度，常数倍省略 |
+| 典型瓶颈 | 计算 | 读显存 | 权重都要读一遍。Prefill 读一遍算 N 行，算得多；Decode 读一遍只算 1 行，还要加上 L 个位置的 KV，读得多 |
+| 常见优化 | FlashAttention 分块计算、Chunked Prefill | 分页 KV、Flash-Decoding、CUDA Graph | Prefill 的难处是 N × N 的分数矩阵，分块算就不用写回显存。Decode 要从分散的块里读 KV，单条很长时再切成几段并行读。见第四章 |
+| CUDA Graph 能不能用上 | 常常用不上 | 通常能用上 | CUDA Graph 按一步的 token 总数分档提前录好，默认最大一档不超过 512。纯 Decode 一步的 token 数等于请求数，容易落在档内；Prefill 一步动辄几千个 token，超出后就逐个发射 kernel |
+
+Table: Prefill 与 Decode 的对比
+
+图和表都是按单个请求分开讲的。vLLM 实际执行时不分两个阶段：同一步里，有的请求分到几百个 token（在做 Prefill），有的只分到 1 个（在做 Decode），它们拼成一条输入，一次前向算完。
+
+**代入一个例子**：Llama-3-70B，prompt 2050 个 token，生成 300 个。每个 token 的 KV 是 320 KiB（8 张卡合计）：
+
+| | 第 1 步：Prefill | 第 2 步：Decode | 第 300 步：Decode |
+|---|---:|---:|---:|
+| 输入几个 token | 2050 | 1 | 1 |
+| 每个注意力头算多少对 q 和 k | 约 210 万 | 2051 | 2349 |
+| 写入 KV | 641 MiB | 320 KiB | 320 KiB |
+| 读出 KV | 0 | 641 MiB | 734 MiB |
+| 选出几个 token | 1 | 1 | 1 |
+
+Table: 同一个请求的三步各算多少、读写多少
+
+- **算得差很多**：第 1 步的注意力有 2050 × 2051 ÷ 2 ≈ 210 万对，第 2 步只有 2051 对，差一千倍。
+- **读得差不多**：第 2 步只算 1 个 token，却要把 641 MiB 的 KV 读一遍，外加一整份权重。所以一个请求单独生成很不划算，要很多请求拼在一起，分摊读权重的开销。
+- **越往后读得越多**：从 641 MiB 涨到 734 MiB，因为每一步都多出 1 个 token 的 KV。
 
 翻译层本身不会让 GPU 空等：它的 CPU 工作全部异步入队，被 GPU 上一段 forward 盖住。真正可能让 GPU 等 CPU 的，是 `_model_forward()` 里那串 kernel launch——一步几百到上千次，单个 kernel 又短。这就是下一章的第一种浪费。
 
