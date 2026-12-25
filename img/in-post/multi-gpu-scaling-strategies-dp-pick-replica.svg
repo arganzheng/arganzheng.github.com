@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 408" width="760" height="408" role="img" aria-labelledby="t d">
+<title id="t">DP 怎样选副本，前缀缓存为什么不共享</title>
+<desc id="d">副本 0 得 60 分，副本 1 因排队且 KV 紧张得 74 分，选副本 0。两个副本各算、各存一份相同的 system prompt。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="408" fill="#fff" />
+<text class="title" x="12" y="22">新请求来了：API Server 给每个副本算一个负载分，选分低的</text>
+<rect x="12" y="44" width="150" height="176" fill="#f5f5f5" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="87" y="68" text-anchor="middle">API Server 进程</text>
+<rect x="32" y="86" width="110" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="87.0" y="105.96" text-anchor="middle">新请求 R</text>
+<text class="cellt" x="87" y="146" text-anchor="middle">负载相等时</text>
+<text class="cellt" x="87" y="164" text-anchor="middle">轮流发</text>
+<rect x="230" y="44" width="518" height="80" fill="#fbfdff" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="244" y="66">副本 0（一个 EngineCore + 4 张卡）</text>
+<rect x="244" y="78" width="86" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="287.0" y="96.96" text-anchor="middle">排队 0</text>
+<rect x="336" y="78" width="86" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="379.0" y="96.96" text-anchor="middle">在跑 60</text>
+<rect x="428" y="78" width="86" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="471.0" y="96.96" text-anchor="middle">KV 用掉 60%</text>
+<text class="cellt" x="532" y="98">分数 0 + 60 = 60</text>
+<path class="arr" d="M162,102 L196,102 L196,84 L230,84" marker-end="url(#ar)" />
+<text class="cellt g" x="196" y="74" text-anchor="middle">选它</text>
+<rect x="230" y="140" width="518" height="80" fill="#fbfdff" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="244" y="162">副本 1（一个 EngineCore + 4 张卡）</text>
+<rect x="244" y="174" width="86" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="287.0" y="192.96" text-anchor="middle">排队 10</text>
+<rect x="336" y="174" width="86" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="379.0" y="192.96" text-anchor="middle">在跑 40</text>
+<rect x="428" y="174" width="86" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="471.0" y="192.96" text-anchor="middle">KV 用掉 90%</text>
+<text class="cellt" x="532" y="194">分数 10 + 40 + 10 × 6 × (0.9 − 0.5) = 74</text>
+<text class="title" x="12" y="252">两个副本各有一份前缀缓存，互相看不见</text>
+<text class="cellt" x="70" y="288" text-anchor="end">副本 0</text>
+<rect x="82" y="268" width="52" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="108.0" y="286.96" text-anchor="middle">S₀</text>
+<rect x="134" y="268" width="52" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="160.0" y="286.96" text-anchor="middle">S₁</text>
+<rect x="186" y="268" width="52" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="212.0" y="286.96" text-anchor="middle">S₂</text>
+<rect x="238" y="268" width="52" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="264.0" y="286.96" text-anchor="middle">S₃</text>
+<rect x="290" y="268" width="52" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="316.0" y="286.96" text-anchor="middle">S₄</text>
+<rect x="342" y="268" width="52" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="368.0" y="286.96" text-anchor="middle">…</text>
+<rect x="394" y="268" width="70" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="429.0" y="286.96" text-anchor="middle">A 的问题</text>
+<text class="cellt" x="480" y="288">A 先来：system prompt 2000 个 token 全部算一遍</text>
+<text class="cellt" x="70" y="350" text-anchor="end">副本 1</text>
+<rect x="82" y="330" width="52" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="108.0" y="348.96" text-anchor="middle">S₀</text>
+<rect x="134" y="330" width="52" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="160.0" y="348.96" text-anchor="middle">S₁</text>
+<rect x="186" y="330" width="52" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="212.0" y="348.96" text-anchor="middle">S₂</text>
+<rect x="238" y="330" width="52" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="264.0" y="348.96" text-anchor="middle">S₃</text>
+<rect x="290" y="330" width="52" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="316.0" y="348.96" text-anchor="middle">S₄</text>
+<rect x="342" y="330" width="52" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="368.0" y="348.96" text-anchor="middle">…</text>
+<rect x="394" y="330" width="70" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="429.0" y="348.96" text-anchor="middle">B 的问题</text>
+<text class="cellt" x="480" y="350">B 分到这里：同样的 2000 个 token 再算一遍</text>
+<text class="cellt" x="82" y="392">S 是 system prompt 切成的 KV 块，两边内容一样，各占一份显存</text>
+</svg>

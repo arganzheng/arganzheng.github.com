@@ -900,66 +900,120 @@ flowchart TB
 
 ---
 
-## 09 · Multi-GPU：按瓶颈切分模型与请求
+## 09 · Multi-GPU：复制一份，还是切开一份
 
-**TP/PP/EP/CP 解决装不下，DP 解决要更多吞吐且在最外层**
+**装得下就复制（DP），装不下就切（TP / PP / EP / CP）**
 
-| 遇到的问题 | 策略 | 切的是什么 |
-|---|---|---|
-| 单卡放不下一个 Linear 层 | TP | 层内的矩阵，按行 / 列切 |
-| 单层放得下，整个模型太大 | PP | 按层切，分段流水 |
-| MoE 的 Expert 太多 | EP | 按 Expert 切 |
-| 上下文太长，KV 装不下 | CP | 按 token 序列切 |
-| 装得下，但要更多吞吐 | DP | 不切，整个模型复制一份 |
+| 遇到的问题 | 用什么 | 怎么做 | 代价 |
+|---|---|---|---|
+| 装得下，要更多吞吐 | DP | 复制整份模型 | 权重存几份，前缀缓存不共享 |
+| 一张卡装不下、不够快 | TP | 每一层都切开 | 每层合并 2 次 |
+| 一台机器装不下 | PP | 按层分段 | 单个请求不变快 |
+| MoE 的专家太多 | EP | 专家分到各卡 | 副本要一起走 |
+| 长上下文 | CP | 按 token 切 | 每层多一次收发 |
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)。TP / PP / EP / CP 是被迫拆分，DP 的前提恰恰是装得下；生产部署先用前四种把模型塞进一组卡，再用 DP 把这组卡整体复制 N 份。
+原文：[/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)。先看缺什么，再决定怎么切；几种方法可以叠加。
 </aside>
 
 <!-- v -->
 
-### rank 布局：TP=2 × PP=2 × DP=2，两台 4 卡机器
+### 同样 8 张卡：TP8 比 DP2×TP4 多放约一半的请求
 
-![TP=2 × PP=2 × DP=2 在两台 4 卡机器上的 rank 布局](/img/in-post/multi-gpu-scaling-strategies-tp-pp-dp-rank-layout.svg){: style="max-height: 400px"}
-
-**TP 组是相邻的卡、走 NVLink；PP 组隔一个 TP 组；DP 组隔一整个副本、跨机。**
+![同样 8 张卡的三种切法](/img/in-post/multi-gpu-scaling-strategies-eight-cards.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)。vLLM 的 `initialize_model_parallel()` 按 DP × PP × PCP × TP 排布 rank，TP 在最内层。TP 组 [0,1] [2,3] [4,5] [6,7]：激活 All-Reduce，每层 2 次、在关键路径上；PP 组 [0,2] [1,3] [4,6] [5,7]：`hidden_states` 的 send / recv，每个 microbatch 1 次；DP 组 [0,4] [1,5] [2,6] [3,7]：不传激活，只在 MoE + EP 时 All-to-All 跨副本。每个 DP 副本一个 EngineCore，各自拉起 TP × PP = 4 个 WorkerProc。
+原文：[/multi-gpu-scaling-strategies.html#2-同样-8-张卡三种用法差多少](/multi-gpu-scaling-strategies.html#2-同样-8-张卡三种用法差多少)。DP2×TP4 权重存两份，每卡 35.3 GB；TP8 每卡 17.6 GB。可同时放的请求约 370 对 550。DP 的好处是坏一张卡另一个副本还能服务。
 </aside>
 
 <!-- v -->
 
-### TP 的代价：All-Reduce 在每层的关键路径上
+### DP：请求发给负载低的副本，不看前缀
 
-![All-Reduce 位于每层的关键路径](/img/in-post/multi-gpu-scaling-strategies-all-reduce-critical-path.svg){: style="max-height: 300px"}
-
-1. 每层 All-Reduce 两次：Attention 后、MLP 后各一次
-2. 每层通信量 $$2V$$，$$V = B \times S \times H \times \text{sizeof(dtype)}$$
-3. 只适合 NVLink / NVSwitch 互联的同机多卡
+![DP 怎样选副本，以及前缀缓存为什么不共享](/img/in-post/multi-gpu-scaling-strategies-dp-pick-replica.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#5-tp-的代价通信](/multi-gpu-scaling-strategies.html#5-tp-的代价通信)。列切的输出分片正好是行切的输入分片，中间不用通信，只有行切的部分和要在末尾求和；Attention 和 MLP 各一对「列切 → 行切」，所以每层两次。算例：batch 32、Decode $$S=1$$、$$H=8192$$、BF16，一次 512 KiB；80 层 × 2 次 = 160 次，一步约 80 MiB 逻辑通信量；两阶段（Reduce-Scatter + All-Gather）算法单卡实际传输约 $$2\frac{N-1}{N}V$$，TP=8 时约 $$1.75V$$；但 v0.27.1 在 H100 上这个 512 KiB 并不走 NCCL Ring：TP=8 时 CustomAllreduce 上限 256 KiB 不接，由 torch SymmMem 的 `multimem_all_reduce_` 在 NVSwitch 里规约。所有卡要等 All-Reduce 完成才能算下一层，对带宽和延迟都敏感，跨机时改用 PP、DP、EP 减少高频同步。
+原文：[/multi-gpu-scaling-strategies.html#二dp复制整份模型](/multi-gpu-scaling-strategies.html#二dp复制整份模型)。基本分是排队加在跑的请求数；有排队且 KV 用掉一半以上时加分。两个用户用同一段 system prompt，分到不同副本就要各算一遍。
 </aside>
 
 <!-- v -->
 
-### 两阶段 All-Reduce：每卡传约 2(N−1)/N · V
+### TP：两张卡合算一个小矩阵
 
-![两阶段 All-Reduce：缩小成 TP = 4、每卡 4 段](/img/in-post/multi-gpu-scaling-strategies-two-stage-allreduce-steps.svg){: style="max-height: 460px"}
+![两张卡合算一个小矩阵：W₁ 按列切，W₂ 按行切](/img/in-post/multi-gpu-scaling-strategies-tp-two-cards.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文 /multi-gpu-scaling-strategies.html 三.5，原文里这张图可以逐步播放。TP = 4，部分和切 4 段：阶段 1 Reduce-Scatter，GPU r 读 4 张卡的第 r 段相加，得到 22、20、20、18；阶段 2 All-Gather，每卡从 GPU s 取回第 s 段。每卡两阶段各读 3 段，共 1.5 V = 2(N − 1)/N · V，N = 8 时 1.75 V。vLLM v0.27.1、H100：TP = 4 时小于 32 MiB 走 CustomAllreduce，512 KiB 及以上用 `cross_device_reduce_2stage`，就是这张图的分工；TP = 8 时小于 256 KiB 走 CustomAllreduce，256 KiB – 64 MiB 走 torch SymmMem 的 multimem，更大才交给 NCCL。
+原文：[/multi-gpu-scaling-strategies.html#2-两张卡算一个小矩阵](/multi-gpu-scaling-strategies.html#2-两张卡算一个小矩阵)。W₁ 按列切、W₂ 按行切，中间的 Y 不用传。两张卡各得到一份部分和，相加才是答案，这就是 all-reduce。
 </aside>
 
 <!-- v -->
 
-### CP：Ring Attention 与因果 mask 的负载不均
+### TP 的代价：每层合并 2 次，80 层 160 次
 
-![Ring Attention：4 卡各 1 个 token、带因果 mask](/img/in-post/multi-gpu-scaling-strategies-ring-attention-steps.svg){: style="max-height: 460px"}
+![Llama-3-70B 的一层在 TP = 8 下怎样算](/img/in-post/multi-gpu-scaling-strategies-tp-transformer-layer.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文 /multi-gpu-scaling-strategies.html 六.2，原文里这张图可以逐步播放。K/V 沿 GPU 0 → 1 → 2 → 3 → 0 每步前进一站，GPU 0 依次拿到 K₀V₀、K₃V₃、K₂V₂、K₁V₁；每卡累加器 (m, l, O) 在线合并。因果 mask 下块号大于本卡的块整块跳过，四卡分别算 1、2、3、4 块，GPU 3 最忙，zigzag 切分用来拉平。GPU 3 的累加器 (1, 1, 6) → (1, 1.37, 6.74) → (2, 1.50, 10.48) → (2, 1.87, 11.95)，o = 6.39。vLLM v0.27.1 没有 Ring Attention：DCP 用 `cp_lse_ag_out_rs()` 一次 All-Gather LSE + Reduce-Scatter 合并，PCP 用 All-Gather 收齐 K/V。
+原文：[/multi-gpu-scaling-strategies.html#3-放进一层-transformer](/multi-gpu-scaling-strategies.html#3-放进一层-transformer)。每次的数据量是 token 数 × 16 KiB：256 个请求 decode 时一次 4 MiB、每步 640 MiB。只算传输，机内 NVLink 约 2.6 ms，400 Gb/s 网卡约 23.5 ms，所以 TP 留在一台机器里。
+</aside>
+
+<!-- v -->
+
+### 两阶段 all-reduce：每卡传约 2(N−1)/N 份
+
+![两阶段 all-reduce：缩小成 TP = 4、每卡 4 段](/img/in-post/multi-gpu-scaling-strategies-two-stage-allreduce-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文：[/multi-gpu-scaling-strategies.html#4-每步要传多少](/multi-gpu-scaling-strategies.html#4-每步要传多少)。原文里这张图可以逐步播放。阶段 1 每张卡加好其中一段，阶段 2 互相取回。N = 4 时共 1.5 份，N = 8 时 1.75 份。H100、TP = 8 时，vLLM v0.35.0 按大小选实现：小于 256 KiB 用 CustomAllreduce，到 64 MiB 用 PyTorch 对称内存，更大用 NCCL。
+</aside>
+
+<!-- v -->
+
+### PP：几批请求同时在路上，才填得满
+
+![PP 的在途批次：只有一批时三段空闲，四批错开后全部填满](/img/in-post/multi-gpu-scaling-strategies-pp-batches-in-flight.svg){: style="max-height: 520px"}
+
+<aside class="notes" markdown="1">
+原文：[/multi-gpu-scaling-strategies.html#四pp按层分段](/multi-gpu-scaling-strategies.html#四pp按层分段)。每段放自己那些层的权重和 KV，KV 不在段之间传。单个请求出一个 token 要走完四段，约 42 ms，TP4 是 10.5 ms；换来的是每批只传几次激活，可以跨机器。
+</aside>
+
+<!-- v -->
+
+### EP：先收齐 token，再各算各的专家
+
+![EP 的默认做法：收齐全部 token，各算各的专家，再相加分回去](/img/in-post/multi-gpu-scaling-strategies-ep-allgather.svg){: style="max-height: 520px"}
+
+<aside class="notes" markdown="1">
+原文：[/multi-gpu-scaling-strategies.html#五ep把专家分到各张卡](/multi-gpu-scaling-strategies.html#五ep把专家分到各张卡)。H100 上默认的 allgather_reducescatter。卡多了以后浪费变大：64 张卡时每个 token 发 63 份，按需发送平均 7.5 份，要换成 DeepEP 等后端。
+</aside>
+
+<!-- v -->
+
+### MoE 的副本要一起走每一步
+
+![两个 MoE 副本一起走每一步，没有请求也要跑空批次](/img/in-post/multi-gpu-scaling-strategies-ep-dummy-batches.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文：[/multi-gpu-scaling-strategies.html#5-moe-的副本要一起走每一步](/multi-gpu-scaling-strategies.html#5-moe-的副本要一起走每一步)。每一层的收发都要所有卡到场，没有请求的副本也要跑空批次；每 16 步互问一次，都做完了才一起停。最忙的副本决定每一步的时间。
+</aside>
+
+<!-- v -->
+
+### CP：DCP 按占比合并各卡的结果
+
+![DCP 怎样合并两张卡的注意力结果](/img/in-post/multi-gpu-scaling-strategies-dcp-merge.svg){: style="max-height: 520px"}
+
+<aside class="notes" markdown="1">
+原文：[/multi-gpu-scaling-strategies.html#六cp长上下文按-token-切](/multi-gpu-scaling-strategies.html#六cp长上下文按-token-切)。PCP 让几张卡分着读 prompt，每张卡最后都有完整的 KV，省时间不省显存；DCP 让几张卡分着存 KV，复用 TP 的卡。合并时先交换 softmax 的分母：20 × 2/8 + 30 × 6/8 = 27.5。vLLM v0.35.0 没有用 Ring Attention。
+</aside>
+
+<!-- v -->
+
+### 卡的编号：TP 在最里层，走最快的链路
+
+![TP=2 × PP=2 × DP=2 在两台 4 卡机器上的编号](/img/in-post/multi-gpu-scaling-strategies-tp-pp-dp-rank-layout.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文：[/multi-gpu-scaling-strategies.html#七组合起来卡怎样编号通信走哪条路](/multi-gpu-scaling-strategies.html#七组合起来卡怎样编号通信走哪条路)。总卡数 = DP × PP × PCP × TP。TP 组 [0,1] [2,3] [4,5] [6,7]，每层 2 次；PP 组 [0,2] [1,3] [4,6] [5,7]，每批 1 次；EP 组 [0,1,4,5] [2,3,6,7] 跨副本，每个 MoE 层 2 次。每个副本一个 EngineCore 和 TP × PP 个 worker。
 </aside>
 
 ---
@@ -1387,7 +1441,7 @@ flowchart TB
 | 06 | KV 切成块，125 个 system prompt 块可复用 | 147 块 / 734 MiB |
 | 05 | 没有 prefill 阶段，被持续发放 token 额度 | chunk=512 分 5 段 |
 | 07 | 97% 的时间花在 300 步 decode 上 | 92 ms + 3,000 ms |
-| 09 | 每 token 每步在 8 卡间同步 | 约 2.5 MB、~0.09 ms |
+| 09 | 每生成一个 token 在 8 卡间合并 | 160 次、共 2.5 MiB |
 | 10 | 拆成 PD 两池，KV 跨节点搬一次 | 641 MB ≈ 13 ms |
 
 **没有哪一个数字能单独说明问题，合在一起才是系统。**

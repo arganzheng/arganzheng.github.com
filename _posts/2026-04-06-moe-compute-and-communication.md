@@ -718,7 +718,13 @@ DeepSeek-V3 prefill 4096 token，每个专家只有 128 行；decode batch 32，
 
 Tensor Core GEMM kernel 以 tile 为单位计算，典型的 tile 是 128 × 128 或 128 × 256（M × N）。M = 128 恰好填满一个 tile，没有浪费，但一个专家的 GEMM 只有一个 tile 行，无法在 M 方向上做多 tile 的流水与负载分配；M = 1 时 tile 的 128 行中只有 1 行有效，算力利用率是 1/128。
 
-grouped GEMM 是对这个问题的工程回答：把 $$E$$ 个不同形状（行数各异）、共享 K 与 N 维的小 GEMM 打包成一个 kernel launch，让 GPU 的 SM 在专家之间做负载分配，避免 256 次 launch 的开销和 SM 空闲。CUTLASS 的 grouped GEMM、vLLM 的 fused MoE Triton kernel、Megatron 的 grouped GEMM 后端都是这个思路。它解决了 launch 开销与 SM 利用率问题，但没有改变每个专家 M 小这一事实：decode 阶段的 MoE 层，本质上还是在为每个专家读一遍 $$[7168, 2048]$$ 的权重然后只乘 1–4 行——[第四章](#四decode-的访存形态稀疏收益随-batch-减弱)算过的"访存量按激活专家数"，正是这里的直接体现。
+![专家收到 128、4、1 个 token 时，128 行的 tile 填了多少](/img/in-post/moe-compute-and-communication-tile-fill.svg)
+
+grouped GEMM 是对这个问题的工程回答：把 $$E$$ 个不同形状（行数各异）、共享 K 与 N 维的小 GEMM 打包成一个 kernel launch，让 GPU 的 SM 在专家之间做负载分配，避免 256 次 launch 的开销和 SM 空闲：
+
+![逐个专家启动 kernel 与 grouped GEMM 的时间对照](/img/in-post/moe-compute-and-communication-launch-vs-grouped.svg)
+
+CUTLASS 的 grouped GEMM、vLLM 的 fused MoE Triton kernel、Megatron 的 grouped GEMM 后端都是这个思路。它解决了 launch 开销与 SM 利用率问题，但没有改变每个专家 M 小这一事实：decode 阶段的 MoE 层，本质上还是在为每个专家读一遍 $$[7168, 2048]$$ 的权重然后只乘 1–4 行——[第四章](#四decode-的访存形态稀疏收益随-batch-减弱)算过的"访存量按激活专家数"，正是这里的直接体现。
 
 [《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)数参数的方法、[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)的 FLOPs 在 MoE 上都成立；不成立的是后者 [Roofline 分析](/transformer-flops-bytes-and-roofline.html#4-decode-权重-gemm-的算术强度--b)中"batch $$B$$ 时权重 GEMM 算术强度约为 $$B$$ FLOP/byte"这条：MoE 层里每个专家的算术强度是 $$Tk/E$$ 而不是 $$T$$，比 dense 低 $$E/k = 32$$ 倍（DeepSeek-V3）。要让专家 GEMM 越过 H100 的 [ridge point](# "tip: Roofline 图上算力上限与带宽上限的交点：峰值算力 ÷ 显存带宽；算术强度低于它时受访存限制，高于它时受算力限制")（约 295 FLOP/byte，BF16），需要每专家至少 300 行左右，即 $$T \geq 300 \times 32 \approx 9600$$ 个 token 同时在一层——这在 prefill 可以做到，在 decode 只有靠 EP 把大量并发请求的 token 汇聚到同一个专家上。DeepSeek-V3 用 EP320 做 decode，320 卡上的所有请求在每个专家上汇聚，是让专家 GEMM 有足够 M 的另一个理由。
 

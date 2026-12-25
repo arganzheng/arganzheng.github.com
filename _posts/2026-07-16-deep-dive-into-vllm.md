@@ -77,7 +77,7 @@ flowchart TB
     end
     subgraph S3["三、往外扩（09–11）"]
         direction LR
-        P09["<b>09 Multi-GPU</b><br/>• 一张卡装不下怎样切<br/>• TP / PP / DP / EP"]
+        P09["<b>09 Multi-GPU</b><br/>• 一张卡装不下怎样切<br/>• DP / TP / PP / EP / CP"]
         P10["<b>10 PD 分离</b><br/>• 两个阶段拆到两组卡"]
         P11["<b>11 KV 分层与共享</b><br/>• 显存放不下的 KV 去哪<br/>• 多个实例怎样共用"]
         P09 --> P10 --> P11
@@ -306,7 +306,7 @@ Table: 真实负载的几个基本数字（估算）
 
 > **一张卡装不下，或者不够快，该怎样切？[^q9]**
 
-讲张量并行、流水线并行、数据并行、专家并行各切什么、每步通信多少、怎样组合。MoE 模型的部署也在这一篇。
+讲数据并行、张量并行、流水线并行、专家并行、上下文并行各切什么、要传多少、怎样组合。MoE 模型的部署也在这一篇。
 
 **10 [《PD 分离》](/prefill-decode-disaggregation.html)**
 
@@ -439,7 +439,7 @@ vLLM 的版本会变，类名也会变，但分析方法不变。遇到一个新
 [^q6]: 放在显存里，切成固定大小的块（默认 16 个 token），用多少拿多少，不要求相邻。写满的块按内容登记哈希，前缀相同的请求直接共用。请求结束或被抢占时归还；归还的块仍可命中，直到被新请求占用。详见[《KV Cache》](/kv-cache-memory-core.html)。
 [^q7]: 分两类。**让每一步更短**：CUDA Graph 省掉逐个下发 kernel 的开销，融合减少中间结果的读写，低精度减少要读的字节。**让步数更少**：投机解码先猜几个 token，再一次验证，输出分布不变。并发很高、算力不再空闲时，投机解码的收益会消失。详见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)。
 [^q8]: 也在 API Server 进程里。先把新 token 增量还原成文本，再由推理解析器切出 `reasoning`，工具解析器切出 `tool_calls`，其余是 `content`。工具解析器认的格式必须和模板教的一致；模型把格式写坏时不会报错：非流式请求的内容原样退回 `content`、`tool_calls` 为空，流式请求可能已经发出了一部分。要格式有保证，得在采样时加约束。详见[《从 token 到响应》](/tokens-to-response-output-parsing.html)。
-[^q9]: 看缺什么。一层放不下用张量并行，每层多两次合并通信；层数太多、要跨机器用流水线并行；模型装得下、要更多吞吐用数据并行；MoE 的专家太多，用专家并行把专家分到各卡，每层按 token 去找专家。数据并行放在最外层，和其他几种组合。详见[《Multi-GPU》](/multi-gpu-scaling-strategies.html)。
+[^q9]: 看缺什么。装得下、要更多吞吐，用数据并行复制整份模型。装不下、或者单个请求不够快，用张量并行把每一层切开，每层多两次合并通信；一台机器装不下，用流水线并行按层分段；MoE 用专家并行把专家分到各卡；长上下文还可以用上下文并行分担 prompt 的计算或 KV 的存储。详见[《Multi-GPU》](/multi-gpu-scaling-strategies.html)。
 [^q10]: 读长 prompt 会拉长这一步，让正在生成的请求卡顿；两个阶段的瓶颈不同，适合的批次和卡数也不同。拆开后，prefill 实例算完把 KV 传给 decode 实例，一个请求传一次，确认收到后才能释放。prompt 短、负载低或网络慢时，不值得拆。详见[《PD 分离》](/prefill-decode-disaggregation.html)。
 [^q11]: 可以放到 CPU 内存、磁盘或远端。Llama-3-70B、8 张 H100、2000 token 的前缀，重算约 89 ms；从 CPU 取约 1.3 ms，从 50 GB/s 的远端内存取约 13 ms，从 7 GB/s 的单块 SSD 取约 94 ms。很短的前缀会输在查索引、建连接的固定开销上。详见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
 [^q12]: 能。LoRA 用一个 kernel 处理全批，按行号取各自 adapter 的权重，adapter 放在预先分好的槽位里；图片先由 encoder 单独算成 embedding，再盖到占位 token 的位置上。两者都要把 adapter 名或图片哈希写进块哈希，否则会错误地共用 KV。代价分别是固定占用的显存，和图片 token 的 KV。详见[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)。

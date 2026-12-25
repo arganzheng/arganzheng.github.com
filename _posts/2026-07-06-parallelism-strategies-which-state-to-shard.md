@@ -614,6 +614,10 @@ Ring 4 步合并后与完整注意力的最大误差（各卡）: ['6.0e-08', '1
 
 ![Ring Attention：K/V 块沿环传递的四步](/img/in-post/parallelism-ring-attention.svg)
 
+把它缩小到 4 张卡各持 1 个 token，就能看清每一步的数值。每张卡用三个数记录进度：见过的最大分数 $$m$$、分母 $$l$$、加权和 $$O$$，收到新的 K/V 块就按前面的表合并一次，最后输出 $$O / l$$。这里带因果 mask，所以卡 0 只需要算 1 块，卡 3 要算满 4 块：
+
+{% include anim.html name="parallelism-ring-attention-steps" title="Ring Attention 逐步演示：4 张卡各 1 个 token，带因果 mask" %}
+
 通信是**点对点的 send/recv**，每步传一个 K/V 块。每卡每层：前向接收 $$N_c - 1$$ 个 K/V 块；反向再接收一遍 K/V（重算局部注意力需要）并传递累积的 dK/dV，约为前向的两倍。每个 K/V 块的大小是 $$\frac{s}{N_c} \cdot b \cdot 2 \cdot h_{kv} \cdot 2$$ 字节（K 和 V 各一份，$$h_{kv}$$ 是 K/V 的总维度：MHA 下等于 $$h$$，GQA 下是 $$\text{kv\_heads} \times \text{head\_dim}$$；再有 TP 时除以 $$N_t$$）。合计：
 
 $$
@@ -867,7 +871,7 @@ C = \left\lceil \text{CF} \times \frac{T \cdot k}{E} \right\rceil,\qquad
 \text{例：}\ T = 64,\ k = 2,\ E = 8,\ \text{CF} = 1.25 \ \Rightarrow\ C = \lceil 1.25 \times 16 \rceil = 20
 $$
 
-$$T k / E$$ 是"完全均匀时每个专家该收到几个"（例子里 16），CF 是容许超出的倍数。上面那组负载里 21、21、22 三个专家超过 20，各丢 1–2 个 token。代价是训练信号被截断：被丢的 token 这一层等于没学；好处是通信与计算的上界确定了，buffer 可以预分配。推理侧一般不丢 token（会改变输出），所以推理侧的[「Capacity Factor（CF）：专家容量因子」](/multi-gpu-scaling-strategies.html#5-capacity-factorcf专家容量因子)一节把 CF 讲成"buffer 大小"的问题；训练侧它是"丢多少"的问题。
+$$T k / E$$ 是"完全均匀时每个专家该收到几个"（例子里 16），CF 是容许超出的倍数。上面那组负载里 21、21、22 三个专家超过 20，各丢 1–2 个 token。代价是训练信号被截断：被丢的 token 这一层等于没学；好处是通信与计算的上界确定了，buffer 可以预分配。推理侧一般不丢 token（会改变输出），负载不均要靠别的办法解决，例如把热门专家多放几份（见[《Multi-GPU》的「热门专家：多放几份」](/multi-gpu-scaling-strategies.html#6-热门专家多放几份)）。
 
 **辅助损失**（load balancing loss）从根上让路由器均匀：记 $$f_e$$ 为路由到专家 $$e$$ 的 token 比例、$$P_e$$ 为路由器给专家 $$e$$ 的平均概率，Switch Transformer 的辅助损失是 $$\alpha E \sum_e f_e P_e$$——两者都均匀（$$= 1/E$$）时取最小值 $$\alpha$$，某个专家既常被选中（$$f_e$$ 大）又被给了高概率（$$P_e$$ 大）时变大。它与主目标冲突（有时最好的专家就该多干活），所以 $$\alpha$$ 很小（$$10^{-2}$$ 量级）。DeepSeek-V3 换了一种"无辅助损失"的做法：给每个专家一个可调偏置加到路由分数上，负载高就调低，不进梯度。Megatron 的 `megatron/core/transformer/moe/moe_utils.py` 里 `switch_load_balancing_loss_func()` 与 `get_capacity()` 分别对应这两种手段。放进五元组时 EP 的通信量要带上 $$\rho$$：**切专家的参数、梯度、优化器状态与路由后的激活；每层 $$4 \cdot \rho \cdot \frac{sb}{N_c} k h$$；all-to-all；不可重叠（可分块流水）；尽量节点内，负载均衡是前提**。
 
@@ -882,6 +886,10 @@ $$T k / E$$ 是"完全均匀时每个专家该收到几个"（例子里 16），
 | combine（通信） | | | 块 0 | 块 1 | 块 2 … |
 
 Table: all-to-all 分块流水的时间表
+
+设一层的 dispatch、计算、combine 各占 4 格，切成 4 块后每块各占 1 格，总时间从 12 格变成 6 格：
+
+![不分块与分块流水的时间对照：12 格变成 6 格](/img/in-post/parallelism-ep-chunk-pipeline.svg)
 
 不分块时一层的时间是 $$T_{\text{dispatch}} + T_{\text{GEMM}} + T_{\text{combine}}$$；分块流水后接近 $$\max(T_{\text{通信}}, T_{\text{计算}})$$ 加一头一尾的填充。能藏多少取决于两者哪个更长：跨节点 IB 上 all-to-all 慢、专家 GEMM 又因为 token 少而短，经常是通信更长、藏不干净——这就是 EP 仍然"尽量节点内"的原因。DeepSeek-V3 的 DeepEP 与 Megatron 的 `MoEFlexTokenDispatcher` 做的正是这件事，前者还把节点内 NVLink 与节点间 IB 两段分开走（token 先 IB 到目标节点的某一张卡，再 NVLink 到目标卡，让 $$N_e(N_e-1)$$ 条流里跨节点的那部分变少）。
 

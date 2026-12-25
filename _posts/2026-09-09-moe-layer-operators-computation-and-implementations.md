@@ -679,7 +679,7 @@ flowchart TB
 
 - `moe_forward` 是用 `direct_register_custom_op` 注册的自定义算子（注册一个 PyTorch 算子要交什么，见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)）。它的实现只有一行：按层的名字找到 runner，调 `_forward_impl`。这样做是为了让 `torch.compile` 把整个 MoE 层看成一个不透明的节点；配套的 `_moe_forward_fake` 只按输入形状返回一个空张量，供编译器推导形状；
 - runner 还管几件专家 kernel 之外的事：[共享专家](# "tip: 有些模型（DeepSeek 系列）在路由专家之外还有每个 token 都要过的专家，叫 shared experts。它是一个普通的 FFN，输出和路由专家的输出相加。")、latent MoE 的输入输出变换、张量并行时最后的 all-reduce。共享专家怎样和跨卡合并重叠见[《MoE 层（下）：选择、调参与接入》的「共享专家和跨卡合并怎样重叠」](/moe-layer-operators-selection-and-integration.html#六共享专家和跨卡合并怎样重叠)；另外两件不属于「选哪个专家实现」，本文不展开；
-- 跨卡的专家并行怎样和数据并行、张量并行叠加，见[《Multi-GPU：一张卡不够时如何扩展？》的「EP (Expert Parallelism)」一章](/multi-gpu-scaling-strategies.html#五ep-expert-parallelism)。
+- 跨卡的专家并行怎样和数据并行、张量并行叠加，见[《Multi-GPU：一张卡不够时如何扩展？》的「EP：把专家分到各张卡」一章](/multi-gpu-scaling-strategies.html#五ep把专家分到各张卡)。
 
 ## 五、专家分在多张卡上
 

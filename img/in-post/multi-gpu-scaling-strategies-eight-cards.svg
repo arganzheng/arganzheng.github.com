@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 408" width="760" height="408" role="img" aria-labelledby="t d">
+<title id="t">同样 8 张卡的三种切法</title>
+<desc id="d">TP=8 与 PP=2×TP=4 每卡权重 17.6 GB、KV 池约 50 GiB；DP=2×TP=4 每卡权重 35.3 GB，KV 池约 34 GiB。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="408" fill="#fff" />
+<text class="title" x="12" y="22">同样 8 张 H100 跑 Llama-3-70B：每张卡放什么，一共能放多少请求</text>
+<text class="sub" x="12" y="62">TP = 8</text>
+<rect x="150" y="46" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="184.0" y="62.96" text-anchor="middle">GPU 0</text>
+<rect x="222" y="46" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="256.0" y="62.96" text-anchor="middle">GPU 1</text>
+<rect x="294" y="46" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="328.0" y="62.96" text-anchor="middle">GPU 2</text>
+<rect x="366" y="46" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="62.96" text-anchor="middle">GPU 3</text>
+<rect x="438" y="46" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="472.0" y="62.96" text-anchor="middle">GPU 4</text>
+<rect x="510" y="46" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="544.0" y="62.96" text-anchor="middle">GPU 5</text>
+<rect x="582" y="46" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="616.0" y="62.96" text-anchor="middle">GPU 6</text>
+<rect x="654" y="46" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="688.0" y="62.96" text-anchor="middle">GPU 7</text>
+<text class="cellt" x="436.0" y="88" text-anchor="middle">一份模型，每层切成 8 份</text>
+<text class="cellt" x="140" y="118" text-anchor="end">一张卡的 80 GB</text>
+<rect x="150" y="100" width="126.108125" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="213.0540625" y="117.96" text-anchor="middle">权重 17.6 GB</text>
+<rect x="276.108125" y="100" width="383.8627020800001" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="cellt" x="468.03947604" y="117.96" text-anchor="middle">KV 池 约 50 GiB</text>
+<rect x="659.97082708" y="100" width="62.02917291999995" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="690.9854135400001" y="117.96" text-anchor="middle">其他</text>
+<text class="cellt" x="150" y="146">8 张卡合起来约 550 个请求</text>
+<text class="sub" x="12" y="184">PP = 2 × TP = 4</text>
+<rect x="150" y="168" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="184.0" y="184.96" text-anchor="middle">GPU 0</text>
+<rect x="222" y="168" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="256.0" y="184.96" text-anchor="middle">GPU 1</text>
+<rect x="294" y="168" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="328.0" y="184.96" text-anchor="middle">GPU 2</text>
+<rect x="366" y="168" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="184.96" text-anchor="middle">GPU 3</text>
+<text class="cellt" x="292.0" y="210" text-anchor="middle">第 0–39 层，每层切成 4 份</text>
+<rect x="438" y="168" width="68" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="472.0" y="184.96" text-anchor="middle">GPU 4</text>
+<rect x="510" y="168" width="68" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="544.0" y="184.96" text-anchor="middle">GPU 5</text>
+<rect x="582" y="168" width="68" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="616.0" y="184.96" text-anchor="middle">GPU 6</text>
+<rect x="654" y="168" width="68" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="688.0" y="184.96" text-anchor="middle">GPU 7</text>
+<text class="cellt" x="580.0" y="210" text-anchor="middle">第 40–79 层，每层切成 4 份</text>
+<text class="cellt" x="140" y="240" text-anchor="end">一张卡的 80 GB</text>
+<rect x="150" y="222" width="126.108125" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="213.0540625" y="239.96" text-anchor="middle">权重 17.6 GB</text>
+<rect x="276.108125" y="222" width="383.8627020800001" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="cellt" x="468.03947604" y="239.96" text-anchor="middle">KV 池 约 50 GiB</text>
+<rect x="659.97082708" y="222" width="62.02917291999995" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="690.9854135400001" y="239.96" text-anchor="middle">其他</text>
+<text class="cellt" x="150" y="268">8 张卡合起来约 550 个请求</text>
+<text class="sub" x="12" y="306">DP = 2 × TP = 4</text>
+<rect x="150" y="290" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="184.0" y="306.96" text-anchor="middle">GPU 0</text>
+<rect x="222" y="290" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="256.0" y="306.96" text-anchor="middle">GPU 1</text>
+<rect x="294" y="290" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="328.0" y="306.96" text-anchor="middle">GPU 2</text>
+<rect x="366" y="290" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="306.96" text-anchor="middle">GPU 3</text>
+<text class="cellt" x="292.0" y="332" text-anchor="middle">副本 0：完整模型切成 4 份</text>
+<rect x="438" y="290" width="68" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="472.0" y="306.96" text-anchor="middle">GPU 4</text>
+<rect x="510" y="290" width="68" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="544.0" y="306.96" text-anchor="middle">GPU 5</text>
+<rect x="582" y="290" width="68" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="616.0" y="306.96" text-anchor="middle">GPU 6</text>
+<rect x="654" y="290" width="68" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="688.0" y="306.96" text-anchor="middle">GPU 7</text>
+<text class="cellt" x="580.0" y="332" text-anchor="middle">副本 1：完整模型切成 4 份</text>
+<text class="cellt" x="140" y="362" text-anchor="end">一张卡的 80 GB</text>
+<rect x="150" y="344" width="252.21625" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="276.108125" y="361.96" text-anchor="middle">权重 35.3 GB</text>
+<rect x="402.21625" y="344" width="257.7545770800001" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="cellt" x="531.09353854" y="361.96" text-anchor="middle">KV 池 约 34 GiB</text>
+<rect x="659.9708270800002" y="344" width="62.02917291999995" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="690.9854135400001" y="361.96" text-anchor="middle">其他</text>
+<text class="cellt" x="150" y="390">每个副本约 187 个，两个副本合起来约 370 个请求</text>
+</svg>

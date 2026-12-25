@@ -1,0 +1,160 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 450" width="760" height="450" role="img" aria-labelledby="t d">
+<title id="t">两张卡合算一个小矩阵</title>
+<desc id="d">W1 按列切、W2 按行切，每卡用自己的半个 Y 算出部分和 [1,2] 与 [10,4]，all-reduce 相加得 [11,6]，与单卡结果相同。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="450" fill="#fff" />
+<text class="title" x="12" y="22">一张卡算：Z = X · W₁ · W₂</text>
+<text class="cellt" x="60" y="48" text-anchor="middle">X</text>
+<text class="cellt" x="200" y="48" text-anchor="middle">W₁</text>
+<text class="cellt" x="360" y="48" text-anchor="middle">Y = X · W₁</text>
+<text class="cellt" x="510" y="48" text-anchor="middle">W₂</text>
+<text class="cellt" x="660" y="48" text-anchor="middle">Z = Y · W₂</text>
+<rect x="30" y="82" width="30" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="45.0" y="98.96" text-anchor="middle">1</text>
+<rect x="60" y="82" width="30" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="75.0" y="98.96" text-anchor="middle">2</text>
+<rect x="140" y="69" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="155.0" y="85.96" text-anchor="middle">1</text>
+<rect x="170" y="69" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="185.0" y="85.96" text-anchor="middle">0</text>
+<rect x="200" y="69" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="215.0" y="85.96" text-anchor="middle">2</text>
+<rect x="230" y="69" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="245.0" y="85.96" text-anchor="middle">1</text>
+<rect x="140" y="95" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="155.0" y="111.96" text-anchor="middle">0</text>
+<rect x="170" y="95" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="185.0" y="111.96" text-anchor="middle">1</text>
+<rect x="200" y="95" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="215.0" y="111.96" text-anchor="middle">1</text>
+<rect x="230" y="95" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="245.0" y="111.96" text-anchor="middle">1</text>
+<rect x="300" y="82" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="315.0" y="98.96" text-anchor="middle">1</text>
+<rect x="330" y="82" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="345.0" y="98.96" text-anchor="middle">2</text>
+<rect x="360" y="82" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="375.0" y="98.96" text-anchor="middle">4</text>
+<rect x="390" y="82" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="405.0" y="98.96" text-anchor="middle">3</text>
+<rect x="480" y="56" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="495.0" y="72.96" text-anchor="middle">1</text>
+<rect x="510" y="56" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="525.0" y="72.96" text-anchor="middle">0</text>
+<rect x="480" y="82" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="495.0" y="98.96" text-anchor="middle">0</text>
+<rect x="510" y="82" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="525.0" y="98.96" text-anchor="middle">1</text>
+<rect x="480" y="108" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="495.0" y="124.96" text-anchor="middle">1</text>
+<rect x="510" y="108" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="525.0" y="124.96" text-anchor="middle">1</text>
+<rect x="480" y="134" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="495.0" y="150.96" text-anchor="middle">2</text>
+<rect x="510" y="134" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="525.0" y="150.96" text-anchor="middle">0</text>
+<rect x="630" y="95" width="30" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="645.0" y="111.96" text-anchor="middle">11</text>
+<rect x="660" y="95" width="30" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="675.0" y="111.96" text-anchor="middle">6</text>
+<text class="sub" x="115" y="100" text-anchor="middle">·</text>
+<text class="sub" x="280" y="100" text-anchor="middle">=</text>
+<text class="sub" x="450" y="100" text-anchor="middle">·</text>
+<text class="sub" x="585" y="113" text-anchor="middle">=</text>
+<text class="title" x="12" y="198">两张卡算：W₁ 按列切，W₂ 按行切</text>
+<text class="cellt" x="110" y="224" text-anchor="middle">X（两张卡都有）</text>
+<text class="cellt" x="230" y="224" text-anchor="middle">W₁ 的两列</text>
+<text class="cellt" x="335" y="224" text-anchor="middle">Y 的一半</text>
+<text class="cellt" x="440" y="224" text-anchor="middle">W₂ 的两行</text>
+<text class="cellt" x="552" y="224" text-anchor="middle">部分和</text>
+<text class="cellt" x="690" y="224" text-anchor="middle">Z</text>
+<rect x="12" y="236" width="588" height="76" fill="#fbfdff" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="40" y="278" text-anchor="middle">GPU 0</text>
+<rect x="80" y="261" width="30" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="95.0" y="277.96" text-anchor="middle">1</text>
+<rect x="110" y="261" width="30" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="125.0" y="277.96" text-anchor="middle">2</text>
+<rect x="200" y="248" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="215.0" y="264.96" text-anchor="middle">1</text>
+<rect x="230" y="248" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="245.0" y="264.96" text-anchor="middle">0</text>
+<rect x="200" y="274" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="215.0" y="290.96" text-anchor="middle">0</text>
+<rect x="230" y="274" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="245.0" y="290.96" text-anchor="middle">1</text>
+<rect x="305" y="261" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="320.0" y="277.96" text-anchor="middle">1</text>
+<rect x="335" y="261" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="350.0" y="277.96" text-anchor="middle">2</text>
+<rect x="410" y="248" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="425.0" y="264.96" text-anchor="middle">1</text>
+<rect x="440" y="248" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="455.0" y="264.96" text-anchor="middle">0</text>
+<rect x="410" y="274" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="425.0" y="290.96" text-anchor="middle">0</text>
+<rect x="440" y="274" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="455.0" y="290.96" text-anchor="middle">1</text>
+<rect x="522" y="261" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="537.0" y="277.96" text-anchor="middle">1</text>
+<rect x="552" y="261" width="30" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="567.0" y="277.96" text-anchor="middle">2</text>
+<text class="sub" x="170" y="279" text-anchor="middle">·</text>
+<text class="sub" x="282" y="279" text-anchor="middle">=</text>
+<text class="sub" x="388" y="279" text-anchor="middle">·</text>
+<text class="sub" x="494" y="279" text-anchor="middle">=</text>
+<rect x="660" y="261" width="30" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="675.0" y="277.96" text-anchor="middle">11</text>
+<rect x="690" y="261" width="30" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="705.0" y="277.96" text-anchor="middle">6</text>
+<path class="arr" d="M600,274 L660,274" marker-end="url(#ar)" />
+<rect x="12" y="328" width="588" height="76" fill="#fbfdff" stroke="#2e7d32" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="40" y="370" text-anchor="middle">GPU 1</text>
+<rect x="80" y="353" width="30" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="95.0" y="369.96" text-anchor="middle">1</text>
+<rect x="110" y="353" width="30" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="125.0" y="369.96" text-anchor="middle">2</text>
+<rect x="200" y="340" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="215.0" y="356.96" text-anchor="middle">2</text>
+<rect x="230" y="340" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="245.0" y="356.96" text-anchor="middle">1</text>
+<rect x="200" y="366" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="215.0" y="382.96" text-anchor="middle">1</text>
+<rect x="230" y="366" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="245.0" y="382.96" text-anchor="middle">1</text>
+<rect x="305" y="353" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="320.0" y="369.96" text-anchor="middle">4</text>
+<rect x="335" y="353" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="350.0" y="369.96" text-anchor="middle">3</text>
+<rect x="410" y="340" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="425.0" y="356.96" text-anchor="middle">1</text>
+<rect x="440" y="340" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="455.0" y="356.96" text-anchor="middle">1</text>
+<rect x="410" y="366" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="425.0" y="382.96" text-anchor="middle">2</text>
+<rect x="440" y="366" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="455.0" y="382.96" text-anchor="middle">0</text>
+<rect x="522" y="353" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="537.0" y="369.96" text-anchor="middle">10</text>
+<rect x="552" y="353" width="30" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="567.0" y="369.96" text-anchor="middle">4</text>
+<text class="sub" x="170" y="371" text-anchor="middle">·</text>
+<text class="sub" x="282" y="371" text-anchor="middle">=</text>
+<text class="sub" x="388" y="371" text-anchor="middle">·</text>
+<text class="sub" x="494" y="371" text-anchor="middle">=</text>
+<rect x="660" y="353" width="30" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="675.0" y="369.96" text-anchor="middle">11</text>
+<rect x="690" y="353" width="30" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="705.0" y="369.96" text-anchor="middle">6</text>
+<path class="arr" d="M600,366 L660,366" marker-end="url(#ar)" />
+<rect x="615" y="306" width="28" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="629.0" y="323.96" text-anchor="middle">+</text>
+<path class="arr" d="M629,274 L629,306 M629,334 L629,366" stroke-dasharray="4 3"/>
+<text class="cellt" x="690" y="322" text-anchor="middle">两卡相加</text>
+<text class="cellt" x="12" y="436">中间的 Y 不用传：GPU 0 算出的正好是 W₂ 前两行要的。只有最后的部分和要相加：1 + 10 = 11，2 + 4 = 6</text>
+</svg>

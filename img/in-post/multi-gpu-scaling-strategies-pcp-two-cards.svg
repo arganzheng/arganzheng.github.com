@@ -1,0 +1,169 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 356" width="760" height="356" role="img" aria-labelledby="t d">
+<title id="t">PCP 把一条 prompt 分给两张卡</title>
+<desc id="d">首尾配对切分，各算 8 个 token 的 KV，再收齐成完整的 16 个；两卡注意力计算量都是 68。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="356" fill="#fff" />
+<text class="title" x="12" y="22">PCP = 2：一条 16 个 token 的 prompt 切成 4 段，一头一尾配成一对</text>
+<text class="cellt" x="90" y="60" text-anchor="end">prompt</text>
+<rect x="100" y="42" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="119.0" y="59.96" text-anchor="middle">0</text>
+<rect x="138" y="42" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="157.0" y="59.96" text-anchor="middle">1</text>
+<rect x="176" y="42" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="195.0" y="59.96" text-anchor="middle">2</text>
+<rect x="214" y="42" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="233.0" y="59.96" text-anchor="middle">3</text>
+<rect x="252" y="42" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="271.0" y="59.96" text-anchor="middle">4</text>
+<rect x="290" y="42" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="309.0" y="59.96" text-anchor="middle">5</text>
+<rect x="328" y="42" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="347.0" y="59.96" text-anchor="middle">6</text>
+<rect x="366" y="42" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="385.0" y="59.96" text-anchor="middle">7</text>
+<rect x="404" y="42" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="423.0" y="59.96" text-anchor="middle">8</text>
+<rect x="442" y="42" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="461.0" y="59.96" text-anchor="middle">9</text>
+<rect x="480" y="42" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="499.0" y="59.96" text-anchor="middle">10</text>
+<rect x="518" y="42" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="537.0" y="59.96" text-anchor="middle">11</text>
+<rect x="556" y="42" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="575.0" y="59.96" text-anchor="middle">12</text>
+<rect x="594" y="42" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="613.0" y="59.96" text-anchor="middle">13</text>
+<rect x="632" y="42" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="651.0" y="59.96" text-anchor="middle">14</text>
+<rect x="670" y="42" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="689.0" y="59.96" text-anchor="middle">15</text>
+<text class="cellt" x="176" y="88" text-anchor="middle">第 0 段 → GPU 0</text>
+<text class="cellt" x="328" y="88" text-anchor="middle">第 1 段 → GPU 1</text>
+<text class="cellt" x="480" y="88" text-anchor="middle">第 2 段 → GPU 1</text>
+<text class="cellt" x="632" y="88" text-anchor="middle">第 3 段 → GPU 0</text>
+<text class="cellt" x="12" y="118">① 各算各的：Q、K、V 都只算自己的 8 个 token</text>
+<text class="sub" x="90" y="146" text-anchor="end">GPU 0</text>
+<rect x="100" y="128" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="119.0" y="145.96" text-anchor="middle">K0</text>
+<rect x="138" y="128" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="157.0" y="145.96" text-anchor="middle">K1</text>
+<rect x="176" y="128" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="195.0" y="145.96" text-anchor="middle">K2</text>
+<rect x="214" y="128" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="233.0" y="145.96" text-anchor="middle">K3</text>
+<rect x="252" y="128" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="290" y="128" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="328" y="128" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="366" y="128" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="404" y="128" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="442" y="128" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="480" y="128" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="518" y="128" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="556" y="128" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="575.0" y="145.96" text-anchor="middle">K12</text>
+<rect x="594" y="128" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="613.0" y="145.96" text-anchor="middle">K13</text>
+<rect x="632" y="128" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="651.0" y="145.96" text-anchor="middle">K14</text>
+<rect x="670" y="128" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="689.0" y="145.96" text-anchor="middle">K15</text>
+<text class="sub" x="90" y="184" text-anchor="end">GPU 1</text>
+<rect x="100" y="166" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="138" y="166" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="176" y="166" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="214" y="166" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="252" y="166" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="271.0" y="183.96" text-anchor="middle">K4</text>
+<rect x="290" y="166" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="309.0" y="183.96" text-anchor="middle">K5</text>
+<rect x="328" y="166" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="347.0" y="183.96" text-anchor="middle">K6</text>
+<rect x="366" y="166" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="385.0" y="183.96" text-anchor="middle">K7</text>
+<rect x="404" y="166" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="423.0" y="183.96" text-anchor="middle">K8</text>
+<rect x="442" y="166" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="461.0" y="183.96" text-anchor="middle">K9</text>
+<rect x="480" y="166" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="499.0" y="183.96" text-anchor="middle">K10</text>
+<rect x="518" y="166" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="537.0" y="183.96" text-anchor="middle">K11</text>
+<rect x="556" y="166" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="594" y="166" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="632" y="166" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="670" y="166" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<text class="cellt" x="12" y="228">② 交换 K、V：两张卡都拿到 16 个 token 的完整 KV，再用自己的 Q 去查</text>
+<text class="sub" x="90" y="256" text-anchor="end">GPU 0</text>
+<rect x="100" y="238" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="119.0" y="255.96" text-anchor="middle">K0</text>
+<rect x="138" y="238" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="157.0" y="255.96" text-anchor="middle">K1</text>
+<rect x="176" y="238" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="195.0" y="255.96" text-anchor="middle">K2</text>
+<rect x="214" y="238" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="233.0" y="255.96" text-anchor="middle">K3</text>
+<rect x="252" y="238" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="271.0" y="255.96" text-anchor="middle">K4</text>
+<rect x="290" y="238" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="309.0" y="255.96" text-anchor="middle">K5</text>
+<rect x="328" y="238" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="347.0" y="255.96" text-anchor="middle">K6</text>
+<rect x="366" y="238" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="385.0" y="255.96" text-anchor="middle">K7</text>
+<rect x="404" y="238" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="423.0" y="255.96" text-anchor="middle">K8</text>
+<rect x="442" y="238" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="461.0" y="255.96" text-anchor="middle">K9</text>
+<rect x="480" y="238" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="499.0" y="255.96" text-anchor="middle">K10</text>
+<rect x="518" y="238" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="537.0" y="255.96" text-anchor="middle">K11</text>
+<rect x="556" y="238" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="575.0" y="255.96" text-anchor="middle">K12</text>
+<rect x="594" y="238" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="613.0" y="255.96" text-anchor="middle">K13</text>
+<rect x="632" y="238" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="651.0" y="255.96" text-anchor="middle">K14</text>
+<rect x="670" y="238" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="689.0" y="255.96" text-anchor="middle">K15</text>
+<text class="sub" x="90" y="294" text-anchor="end">GPU 1</text>
+<rect x="100" y="276" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="119.0" y="293.96" text-anchor="middle">K0</text>
+<rect x="138" y="276" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="157.0" y="293.96" text-anchor="middle">K1</text>
+<rect x="176" y="276" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="195.0" y="293.96" text-anchor="middle">K2</text>
+<rect x="214" y="276" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="233.0" y="293.96" text-anchor="middle">K3</text>
+<rect x="252" y="276" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="271.0" y="293.96" text-anchor="middle">K4</text>
+<rect x="290" y="276" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="309.0" y="293.96" text-anchor="middle">K5</text>
+<rect x="328" y="276" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="347.0" y="293.96" text-anchor="middle">K6</text>
+<rect x="366" y="276" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="385.0" y="293.96" text-anchor="middle">K7</text>
+<rect x="404" y="276" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="423.0" y="293.96" text-anchor="middle">K8</text>
+<rect x="442" y="276" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="461.0" y="293.96" text-anchor="middle">K9</text>
+<rect x="480" y="276" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="499.0" y="293.96" text-anchor="middle">K10</text>
+<rect x="518" y="276" width="38" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="537.0" y="293.96" text-anchor="middle">K11</text>
+<rect x="556" y="276" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="575.0" y="293.96" text-anchor="middle">K12</text>
+<rect x="594" y="276" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="613.0" y="293.96" text-anchor="middle">K13</text>
+<rect x="632" y="276" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="651.0" y="293.96" text-anchor="middle">K14</text>
+<rect x="670" y="276" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="689.0" y="293.96" text-anchor="middle">K15</text>
+<text class="cellt" x="12" y="340">第 i 个 token 要看前面 i + 1 个。GPU 0 看 10 + 58 = 68 次，GPU 1 看 26 + 42 = 68 次，两边一样多</text>
+</svg>

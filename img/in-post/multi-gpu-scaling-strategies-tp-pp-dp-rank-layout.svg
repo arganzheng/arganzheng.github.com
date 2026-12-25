@@ -87,8 +87,8 @@
  <text x="20" y="221" text-anchor="start" class="mute">Layers 40–79</text>
  <rect class="frame" x="110" y="50" width="270" height="196" data-no-center="" />
  <text x="245" y="72" text-anchor="middle" class="bold">Node 0：DP rank 0（副本 0）</text>
- <text x="195" y="95.5" text-anchor="middle" class="mute">TP rank 0</text>
- <text x="295" y="95.5" text-anchor="middle" class="mute">TP rank 1</text>
+ <text x="195" y="91" text-anchor="middle" class="mute">TP rank 0</text>
+ <text x="295" y="91" text-anchor="middle" class="mute">TP rank 1</text>
  <rect class="gpu" x="153" y="98" width="84" height="52" data-no-center="" />
  <text x="195.0" y="120.00" text-anchor="middle" class="body">rank 0</text>
  <text x="195.0" y="142.50" text-anchor="middle" class="small">GPU 0</text>
@@ -105,13 +105,13 @@
  <text x="295.0" y="222.50" text-anchor="middle" class="small">GPU 3</text>
  <line x1="237" y1="204" x2="253" y2="204" class="dbl" />
  <line x1="237" y1="204" x2="253" y2="204" class="dbl-in" />
- <line x1="195" y1="144" x2="195" y2="184" class="arrow" />
- <line x1="295" y1="144" x2="295" y2="184" class="arrow" />
+ <line x1="195" y1="150" x2="195" y2="177" class="arrow" />
+ <line x1="295" y1="150" x2="295" y2="177" class="arrow" />
  <text x="245" y="168" text-anchor="middle" class="mute">send/recv</text>
  <rect class="frame" x="470" y="50" width="270" height="196" data-no-center="" />
  <text x="605" y="72" text-anchor="middle" class="bold">Node 1：DP rank 1（副本 1）</text>
- <text x="555" y="95.5" text-anchor="middle" class="mute">TP rank 0</text>
- <text x="655" y="95.5" text-anchor="middle" class="mute">TP rank 1</text>
+ <text x="555" y="91" text-anchor="middle" class="mute">TP rank 0</text>
+ <text x="655" y="91" text-anchor="middle" class="mute">TP rank 1</text>
  <rect class="gpu" x="513" y="98" width="84" height="52" data-no-center="" />
  <text x="555.0" y="120.00" text-anchor="middle" class="body">rank 4</text>
  <text x="555.0" y="142.50" text-anchor="middle" class="small">GPU 0</text>
@@ -128,8 +128,8 @@
  <text x="655.0" y="222.50" text-anchor="middle" class="small">GPU 3</text>
  <line x1="597" y1="204" x2="613" y2="204" class="dbl" />
  <line x1="597" y1="204" x2="613" y2="204" class="dbl-in" />
- <line x1="555" y1="144" x2="555" y2="184" class="arrow" />
- <line x1="655" y1="144" x2="655" y2="184" class="arrow" />
+ <line x1="555" y1="150" x2="555" y2="177" class="arrow" />
+ <line x1="655" y1="150" x2="655" y2="177" class="arrow" />
  <text x="605" y="168" text-anchor="middle" class="mute">send/recv</text>
  <text x="425" y="142" text-anchor="middle" class="mute">两个副本之间</text>
  <text x="425" y="166" text-anchor="middle" class="mute">不传递激活</text>

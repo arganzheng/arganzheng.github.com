@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 356" width="760" height="356" role="img" aria-labelledby="t d">
+<title id="t">DCP 怎样合并两张卡的注意力结果</title>
+<desc id="d">两卡各得 20 和 30，eˢ 之和为 2 和 6，按 2/8、6/8 缩放后相加得 27.5，与单卡相同。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="356" fill="#fff" />
+<text class="title" x="12" y="22">DCP = 2：4 个 token 的 KV 分在两张卡上，新 token 的查询两边各算一半</text>
+<text class="cellt" x="140" y="50" text-anchor="end">全部 KV</text>
+<rect x="150" y="36" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="202.0" y="54.96" text-anchor="middle">token 0：V = 10</text>
+<rect x="260" y="36" width="104" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="312.0" y="54.96" text-anchor="middle">token 1：V = 20</text>
+<rect x="370" y="36" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="422.0" y="54.96" text-anchor="middle">token 2：V = 30</text>
+<rect x="480" y="36" width="104" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="532.0" y="54.96" text-anchor="middle">token 3：V = 40</text>
+<text class="cellt" x="600" y="56">单双号分开放</text>
+<rect x="12" y="88" width="736" height="92" fill="#fbfdff" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="44" y="138" text-anchor="middle">GPU 0</text>
+<text class="tick" x="150" y="104" text-anchor="middle">本卡的 token</text>
+<text class="tick" x="320" y="104" text-anchor="middle">本卡的 eˢ 之和</text>
+<text class="tick" x="440" y="104" text-anchor="middle">本卡的结果</text>
+<text class="tick" x="625" y="104" text-anchor="middle">按占比缩放</text>
+<rect x="84" y="112" width="140" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="154.0" y="129.96" text-anchor="middle">eˢ = 1，V = 10</text>
+<rect x="84" y="142" width="140" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="154.0" y="159.96" text-anchor="middle">eˢ = 1，V = 30</text>
+<rect x="280" y="124" width="80" height="30" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="numb" x="320.0" y="142.96" text-anchor="middle">2</text>
+<rect x="400" y="124" width="80" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="440.0" y="142.96" text-anchor="middle">20</text>
+<rect x="540" y="124" width="170" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="625.0" y="142.96" text-anchor="middle">20 × 2/8 = 5</text>
+<path class="arr" d="M224,139 L280,139" marker-end="url(#ar)" />
+<path class="arr" d="M360,139 L400,139" marker-end="url(#ar)" />
+<path class="arr" d="M480,139 L540,139" marker-end="url(#ar)" />
+<rect x="12" y="194" width="736" height="92" fill="#fbfdff" stroke="#2e7d32" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="44" y="244" text-anchor="middle">GPU 1</text>
+<rect x="84" y="218" width="140" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="154.0" y="235.96" text-anchor="middle">eˢ = 3，V = 20</text>
+<rect x="84" y="248" width="140" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="154.0" y="265.96" text-anchor="middle">eˢ = 3，V = 40</text>
+<rect x="280" y="230" width="80" height="30" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="numb" x="320.0" y="248.96" text-anchor="middle">6</text>
+<rect x="400" y="230" width="80" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="440.0" y="248.96" text-anchor="middle">30</text>
+<rect x="540" y="230" width="170" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="625.0" y="248.96" text-anchor="middle">30 × 6/8 = 22.5</text>
+<path class="arr" d="M224,245 L280,245" marker-end="url(#ar)" />
+<path class="arr" d="M360,245 L400,245" marker-end="url(#ar)" />
+<path class="arr" d="M480,245 L540,245" marker-end="url(#ar)" />
+<text class="cellt" x="320" y="312" text-anchor="middle">两张卡交换这个和：2 + 6 = 8</text>
+<path class="arr" d="M320,154 L320,230" />
+<text class="sub" x="625" y="312" text-anchor="middle">相加：5 + 22.5 = 27.5</text>
+<text class="cellt" x="12" y="340">一张卡从头算：(1×10 + 3×20 + 1×30 + 3×40) ÷ 8 = 27.5，结果一样</text>
+</svg>

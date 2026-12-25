@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 350" width="760" height="350" role="img" aria-labelledby="t d">
+<title id="t">专家重排前后各卡的 token 数</title>
+<desc id="d">示意：重排前四张卡 20、60、20、20；E3 复制后 27.5、27.5、32.5、32.5。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="350" fill="#fff" />
+<text class="title" x="12" y="22">重排之前：E3 太热门，GPU 1 收到 60 个 token，别的卡等它</text>
+<text class="cellt" x="70" y="56" text-anchor="end">GPU 0</text>
+<rect x="82" y="38" width="96.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="130.0" y="55.96" text-anchor="middle">E0</text>
+<rect x="178.0" y="38" width="96.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="226.0" y="55.96" text-anchor="middle">E1</text>
+<text class="cellt" x="284.0" y="56">20</text>
+<text class="cellt" x="70" y="90" text-anchor="end">GPU 1</text>
+<rect x="82" y="72" width="96.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="130.0" y="89.96" text-anchor="middle">E2</text>
+<rect x="178.0" y="72" width="480.0" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="418.0" y="89.96" text-anchor="middle">E3</text>
+<text class="cellt" x="668.0" y="90">60</text>
+<text class="cellt" x="70" y="124" text-anchor="end">GPU 2</text>
+<rect x="82" y="106" width="96.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="130.0" y="123.96" text-anchor="middle">E4</text>
+<rect x="178.0" y="106" width="96.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="226.0" y="123.96" text-anchor="middle">E5</text>
+<text class="cellt" x="284.0" y="124">20</text>
+<text class="cellt" x="70" y="158" text-anchor="end">GPU 3</text>
+<rect x="82" y="140" width="96.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="130.0" y="157.96" text-anchor="middle">E6</text>
+<rect x="178.0" y="140" width="96.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="226.0" y="157.96" text-anchor="middle">E7</text>
+<text class="cellt" x="284.0" y="158">20</text>
+<text class="title" x="12" y="198">每张卡多放一个专家，E3 复制 4 份：最忙的卡降到 32.5 个</text>
+<text class="cellt" x="70" y="232" text-anchor="end">GPU 0</text>
+<rect x="82" y="214" width="120.0" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="142.0" y="231.96" text-anchor="middle">E3</text>
+<rect x="202.0" y="214" width="48.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="226.0" y="231.96" text-anchor="middle">E0</text>
+<rect x="250.0" y="214" width="96.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="298.0" y="231.96" text-anchor="middle">E1</text>
+<text class="cellt" x="356.0" y="232">27.5</text>
+<text class="cellt" x="70" y="266" text-anchor="end">GPU 1</text>
+<rect x="82" y="248" width="120.0" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="142.0" y="265.96" text-anchor="middle">E3</text>
+<rect x="202.0" y="248" width="48.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="226.0" y="265.96" text-anchor="middle">E0</text>
+<rect x="250.0" y="248" width="96.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="298.0" y="265.96" text-anchor="middle">E2</text>
+<text class="cellt" x="356.0" y="266">27.5</text>
+<text class="cellt" x="70" y="300" text-anchor="end">GPU 2</text>
+<rect x="82" y="282" width="120.0" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="142.0" y="299.96" text-anchor="middle">E3</text>
+<rect x="202.0" y="282" width="96.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="250.0" y="299.96" text-anchor="middle">E4</text>
+<rect x="298.0" y="282" width="96.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="346.0" y="299.96" text-anchor="middle">E5</text>
+<text class="cellt" x="404.0" y="300">32.5</text>
+<text class="cellt" x="70" y="334" text-anchor="end">GPU 3</text>
+<rect x="82" y="316" width="120.0" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="142.0" y="333.96" text-anchor="middle">E3</text>
+<rect x="202.0" y="316" width="96.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="250.0" y="333.96" text-anchor="middle">E6</text>
+<rect x="298.0" y="316" width="96.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="346.0" y="333.96" text-anchor="middle">E7</text>
+<text class="cellt" x="404.0" y="334">32.5</text>
+</svg>
