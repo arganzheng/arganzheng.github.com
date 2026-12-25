@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 752 374" width="752" height="374" role="img" aria-labelledby="t d">
+<title id="t">torch.cholesky 的弃用与删除</title>
+<desc id="d">A 是 4、2、2、3，拆成 L 与它的转置。v1.8 及以前直接返回；v1.9 到 v2.13 返回结果并警告；v2.14 起抛 RuntimeError 并给出换法。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="752" height="374" fill="#fff" />
+<text class="sub" x="12" y="16">算的是什么：把 A 拆成 L × Lᵀ</text>
+<text class="cellt" x="156" y="40" text-anchor="middle">A</text>
+<rect x="100" y="48" width="56" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="128.0" y="65.96" text-anchor="middle">4</text>
+<rect x="156" y="48" width="56" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="184.0" y="65.96" text-anchor="middle">2</text>
+<rect x="100" y="76" width="56" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="128.0" y="93.96" text-anchor="middle">2</text>
+<rect x="156" y="76" width="56" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="184.0" y="93.96" text-anchor="middle">3</text>
+<text class="sub" x="232" y="80" text-anchor="middle">=</text>
+<text class="cellt" x="308" y="40" text-anchor="middle">L（下三角）</text>
+<rect x="252" y="48" width="56" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="280.0" y="65.96" text-anchor="middle">2</text>
+<rect x="308" y="48" width="56" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="336.0" y="65.96" text-anchor="middle">0</text>
+<rect x="252" y="76" width="56" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="280.0" y="93.96" text-anchor="middle">1</text>
+<rect x="308" y="76" width="56" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="336.0" y="93.96" text-anchor="middle">1.414</text>
+<text class="sub" x="384" y="80" text-anchor="middle">×</text>
+<text class="cellt" x="460" y="40" text-anchor="middle">Lᵀ（上三角）</text>
+<rect x="404" y="48" width="56" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="432.0" y="65.96" text-anchor="middle">2</text>
+<rect x="460" y="48" width="56" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="488.0" y="65.96" text-anchor="middle">1</text>
+<rect x="404" y="76" width="56" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="432.0" y="93.96" text-anchor="middle">0</text>
+<rect x="460" y="76" width="56" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="488.0" y="93.96" text-anchor="middle">1.414</text>
+<text class="cellt" x="534" y="80">1 × 1 + 1.414² = 3</text>
+<text class="sub" x="12" y="138">同一句 torch.cholesky(A)，三个阶段</text>
+<rect x="12" y="150" width="220" height="84" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="122.0" y="176.0" text-anchor="middle">v1.8 及以前</text>
+<text class="cellt" x="122.0" y="196.0" text-anchor="middle">返回 L</text>
+<text class="cellt" x="122.0" y="216.0" text-anchor="middle">没有提示</text>
+<rect x="266" y="150" width="220" height="84" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="376.0" y="176.0" text-anchor="middle">v1.9 到 v2.13（五年）</text>
+<text class="cellt" x="376.0" y="196.0" text-anchor="middle">返回 L，结果不变</text>
+<text class="cellt" x="376.0" y="216.0" text-anchor="middle">打一次警告，写着怎么换</text>
+<rect x="520" y="150" width="220" height="84" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="630.0" y="176.0" text-anchor="middle">v2.14 起</text>
+<text class="cellt" x="630.0" y="196.0" text-anchor="middle">抛 RuntimeError</text>
+<text class="cellt" x="630.0" y="216.0" text-anchor="middle">报错里仍写着怎么换</text>
+<path class="arr" d="M232,192 L266,192" marker-end="url(#ar)" />
+<path class="arr" d="M486,192 L520,192" marker-end="url(#ar)" />
+<text class="sub" x="12" y="266">警告里给的换法（照抄就行，结果逐位相同）</text>
+<rect x="12" y="278" width="270" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="147.0" y="295.96" text-anchor="middle">旧写法</text>
+<rect x="282" y="278" width="320" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="442.0" y="295.96" text-anchor="middle">新写法</text>
+<rect x="602" y="278" width="138" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="671.0" y="295.96" text-anchor="middle">得到</text>
+<rect x="12" y="306" width="270" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="147.0" y="323.96" text-anchor="middle">torch.cholesky(A)</text>
+<rect x="282" y="306" width="320" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="442.0" y="323.96" text-anchor="middle">torch.linalg.cholesky(A)</text>
+<rect x="602" y="306" width="138" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="671.0" y="323.96" text-anchor="middle">L</text>
+<rect x="12" y="334" width="270" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="147.0" y="351.96" text-anchor="middle">torch.cholesky(A, upper=True)</text>
+<rect x="282" y="334" width="320" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="442.0" y="351.96" text-anchor="middle">torch.linalg.cholesky(A).mH</text>
+<rect x="602" y="334" width="138" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="671.0" y="351.96" text-anchor="middle">Lᵀ</text>
+</svg>
