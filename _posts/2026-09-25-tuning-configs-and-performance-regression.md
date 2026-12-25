@@ -11,7 +11,12 @@ catalog: true
 
 [《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)讲的是换了实现之后结果还对不对。这一篇讲另一半：线上跑的是不是最快的做法，下一个版本会不会悄悄变慢。
 
-例子是用 vLLM v0.35.0 在两块 H100 SXM 上服务 Mixtral-8x7B-Instruct：bf16 权重，[张量并行](# "tip: tensor parallelism，TP。把一层的权重按行或列切到多块卡上，每块卡算一部分，再用集合通信合并。TP=2 就是切成两份。") TP=2。Mixtral 每层的 [MoE](# "tip: Mixture of Experts，混合专家。一层里有多个 FFN（专家），路由器为每个 token 选其中几个来算。Mixtral-8x7B 每层 8 个专家，每个 token 选 2 个。") 由 `--moe-backend triton` 固定用 Triton kernel `fused_moe_kernel` 来算（H100 上 v0.35.0 的默认后端是 FlashInfer，为什么要固定见[第二章](#二一次-moe-调用怎样拿到分块参数)），这个 kernel 的分块大小不写在代码里，而是在运行时从仓库里的一个 JSON 文件读出来：
+例子是用 vLLM v0.35.0 在两块 H100 SXM 上服务 Mixtral-8x7B-Instruct，bf16 权重，[张量并行](# "tip: tensor parallelism，TP。把一层的权重按行或列切到多块卡上，每块卡算一部分，再用集合通信合并。TP=2 就是切成两份。") TP=2：
+
+- Mixtral 每层是 [MoE](# "tip: Mixture of Experts，混合专家。一层里有多个 FFN（专家），路由器为每个 token 选其中几个来算。Mixtral-8x7B 每层 8 个专家，每个 token 选 2 个。")，用 `--moe-backend triton` 固定由 Triton kernel `fused_moe_kernel` 来算（H100 上的默认后端是 FlashInfer，为什么要固定见[第二章](#二一次-moe-调用怎样拿到分块参数)）；
+- 这个 kernel 一次处理多少行、多少列，叫**分块参数**。取多大最快，和 GPU 型号、batch 大小都有关，只能在卡上试出来。
+
+试出来的结果不写在代码里，而是存成 JSON 文件，运行时再读：
 
 ```text title="Mixtral-8x7B、TP=2、H100 SXM 上读取的调优文件（vLLM v0.35.0）"
 vllm/model_executor/layers/fused_moe/configs/E=8,N=7168,device_name=NVIDIA_H100_80GB_HBM3.json
@@ -97,7 +102,13 @@ N = 14336 ÷ 2 = 7168；`w1` 第二维的 14336 = 2 × 7168，是 gate、up 两�
 - 下文传给 `try_get_optimal_moe_config` 的 `w1`、`w2` 就是这两个参数，上表的 `w1` 指 `w13_weight`。第一个 GEMM 乘它得到 2N = 14336 列，SiLU(gate) × up 之后剩 N = 7168 列，第二个 GEMM 乘 `w2` 回到 4096；
 - 文件名里的 N 取的是 `w2.shape[2]`，即 SiLU 之后的 7168，不是 `w13_weight` 的 14336。调优脚本 `save_configs` 那里有一条注释专门提醒这一点。
 
-一块卡上这一层专家权重的字节数（bf16 每个数 2 字节）：`w13_weight` 8 × 14336 × 4096 × 2 B = 896 MiB，`w2_weight` 8 × 4096 × 7168 × 2 B = 448 MiB，合计 1344 MiB，每个专家 168 MiB。kernel 只为分到 token 的专家读权重：M = 1 时 2 个专家，读 336 MiB；M = 16 时 32 次选择落在 8 个专家上，通常 8 个都要读，1344 MiB。这时一次 MoE 调用只算十几个 token，却要从显存搬上 GiB 的权重，`get_default_config` 的源码注释把小 batch 归为「受访存限制」（memory-bound），说的就是这件事。
+一块卡上这一层专家权重有多大（bf16 每个数 2 字节）：
+
+- `w13_weight`：8 × 14336 × 4096 × 2 B = 896 MiB；
+- `w2_weight`：8 × 4096 × 7168 × 2 B = 448 MiB；
+- 合计 1344 MiB，每个专家 168 MiB。
+
+kernel 只为分到 token 的专家读权重：M = 1 时 2 个专家，读 336 MiB；M = 16 时 32 次选择落在 8 个专家上，通常 8 个都要读，1344 MiB。这时一次 MoE 调用只算十几个 token，却要从显存搬上 GiB 的权重，所以小 batch 是带宽受限的，时间花在搬权重上。
 
 **这一层由哪个后端来算**，由 `oracle/unquantized.py` 里的候选表决定，取第一个支持当前配置的。Mixtral 在 H100（Hopper，compute capability 9.0）上：
 
@@ -224,7 +235,13 @@ Table: fused_moe/configs 下 369 个调优文件的分布（vLLM v0.35.0）
 - **分块（tile）**：一次矩阵乘 C = A × B，GPU 不会让一个线程算整个 C，而是把 C 切成一块块小矩形，每块交给一组线程。一块的行数、列数，以及沿求和维度每次读进来多宽，就是分块大小。分块大小不改变结果的数学含义，只改变有多少组线程、每组读多少数据、占多少片上内存；
 - **编译期常量**：Triton kernel 里标了 `tl.constexpr` 的参数在编译时就定下来，编译器按它展开循环、分配寄存器和共享内存。六个参数换一组值，就是另一个编译出来的 kernel；同一组值在一个进程里只编译一次，之后从缓存里取。
 
-`fused_moe_kernel` 的分工是：一批 token 先按选中的专家排好序，每个专家的 token 数补齐到 `BLOCK_SIZE_M` 的整数倍；然后每个 Triton 程序块（program，一组协同工作的线程，对应 CUDA 里的一个线程块）负责「某个专家的 `BLOCK_SIZE_M` 行 token × 输出的 `BLOCK_SIZE_N` 列」，沿隐藏维度每次装入 `BLOCK_SIZE_K` 宽的一段累加。程序块的总数由分块参数算出来：
+`fused_moe_kernel` 怎样把活分给 GPU 的线程：
+
+1. 一批 token 先按选中的专家排好序，每个专家的 token 数补齐到 `BLOCK_SIZE_M` 的整数倍；
+2. 每个 Triton 程序块（program，一组协同工作的线程，对应 CUDA 里的一个线程块）负责一小块输出：某个专家的 `BLOCK_SIZE_M` 行 token × `BLOCK_SIZE_N` 列；
+3. 沿隐藏维度，每次装入 `BLOCK_SIZE_K` 宽的一段累加。
+
+程序块的总数由分块参数算出来：
 
 ```python title="vllm/model_executor/layers/fused_moe/fused_moe.py：invoke_fused_moe_triton_kernel 的网格（v0.35.0，节选）"
 EM = sorted_token_ids.size(0)
@@ -261,7 +278,10 @@ Table: fused MoE 调优配置里六个参数的含义
 - 如果在 M = 16 时用了键 256 的配置（`BLOCK_SIZE_M` = 64），每个专家补到 64 行，有效行只剩 4 / 64 ≈ 6%。所以这个文件里 M ≤ 32 的键都选 16，48 到 96 选 32，128 到 512 选 64，1024 起才用 128；
 - 路由不均时（某个专家分到 20 行），那个专家要两块：20 行补到 32。网格的上界已经为这种情况留了位置，多出来的块按 `num_tokens_post_padded` 返回。
 
-分块参数还决定一个程序块占多少**共享内存**（shared memory，SM 上由同一个程序块的线程共享的片上内存，读写比显存快得多，但每个 SM 只有几百 KiB）。`fused_moe_kernel` 每一级流水线要放一块 A（`BLOCK_SIZE_M × BLOCK_SIZE_K`）和一块 B（`BLOCK_SIZE_K × BLOCK_SIZE_N`），bf16 每个数 2 字节，`num_stages` 级同时在途。一个 SM 上能同时驻留几个程序块，叫作**占用率**（occupancy）：驻留的越多，一个程序块等显存数据时，SM 越能切去算另一个。
+分块参数还决定一个程序块占多少**共享内存**（shared memory，SM 上由同一个程序块的线程共享的片上内存，读写比显存快得多，但每个 SM 只有几百 KiB）：
+
+- 每一级流水线要放一块 A（`BLOCK_SIZE_M × BLOCK_SIZE_K`）和一块 B（`BLOCK_SIZE_K × BLOCK_SIZE_N`），bf16 每个数 2 字节，`num_stages` 级同时在途；
+- 一个 SM 上能同时驻留几个程序块，叫作**占用率**（occupancy）。驻留的越多，一个程序块等显存数据时，SM 越能切去算另一个。块开得太大，占用率就降下来。
 
 ![fused MoE 配置的共享内存估算与 H100 的上限](/img/in-post/tuning-configs-and-performance-regression-smem.svg)
 
@@ -1237,10 +1257,10 @@ Table: vLLM v0.35.0 仓库里与 MoE 性能相关的基准与 CI
 
 **说明**：
 
-- 引擎层的测试用例写在 JSON 里。latency 和 throughput 两组各有 3 个用例，其中都有 Mixtral-8x7B、TP=2：`latency_mixtral8x7B_tp2`、`throughput_mixtral8x7B_tp2`，权重用 `load_format: dummy`（随机权重，不下载 checkpoint）。两个用例都没有指定 MoE 后端，所以 v0.35.0 在 H100 上跑它们，测到的是 FlashInfer 的 kernel；**本文例子里的那个调优文件不在路径上，它过期与否，这组基准看不出来**。要测它，得自己加 `--moe-backend triton`；
+- 引擎层的测试用例写在 JSON 里，latency 和 throughput 两组都有 Mixtral-8x7B、TP=2。但它们没有指定 MoE 后端，在 H100 上测到的是 FlashInfer 的 kernel。**本文例子里的那个调优文件不在路径上，它过期与否，这组基准看不出来**。要测它，得自己加 `--moe-backend triton`；
 - 引擎层的 README 列出的硬件有 B200、A100、H100，以及几种 CPU 和加速器。README 还提到 vLLM 在 PyTorch CI HUD 上维护了一个持续运行的性能看板，那部分的实现不在这个仓库里；
 - CI 里的 MoE 测试会在 `configs/` 改动时触发，但它们检查的是数值，不是耗时：一个让 kernel 慢一倍的配置文件能通过全部测试；
-- JIT 监视器（`vllm/utils/jit_monitor.py`）在预热结束时打开，监视 Triton `@triton.autotune` 的缓存未命中、Triton 和 TileLang 的首次编译、CuTe DSL 的 `cute.compile`、FlyDSL 的编译。默认模式是 `warn`，`--jit-monitor-mode=error` 时直接报错；CI 那个用例就是用 `error` 模式启动一组 JIT 重的模型。它发现的是「请求路径上的编译尖刺」，发现不了「用了一个慢配置」。
+- JIT 监视器（`vllm/utils/jit_monitor.py`）在预热结束时打开，之后请求路径上再有 kernel 现场编译就告警，`--jit-monitor-mode=error` 时直接报错。它发现的是「突然卡一下」，发现不了「用了一个慢配置」。
 
 ### 2. 比较与阈值
 
@@ -1376,7 +1396,7 @@ awk -v t="$T" -v l="$LIMIT_US" 'BEGIN { exit (t > l) ? 1 : 0 }'
 1. **调优配置怎样被查到**：vLLM v0.35.0 里，走 Triton 的 fused MoE 用（E, N, GPU 型号, 量化方式, 块形状）拼出文件名，在 `VLLM_TUNED_CONFIG_FOLDER` 和包内 `configs/` 里依次找；JSON 的键是 batch 大小，值是六个 Triton 编译期常量，运行时取离 M 最近的键。文件名里没有隐藏维度、top-k 和 kernel 版本。
 2. **找不到时**：用 `get_default_config` 按 M、E 的阈值算出分块，结果正确，可能更慢，只打一条 `warning_once`。
 3. **生成的代价**：`benchmark_moe.py --tune` 对 18 个 batch 大小各测 1920 个组合，共 34560 次带 JIT 编译的测量，每个组合只比 20 次重放的平均值；一个文件只覆盖一种（模型形状 × 卡 × 量化方式），必须在目标卡上跑。分块参数决定程序块数、补齐的空行和共享内存占用：Mixtral 在 M = 16 时是 1120 个程序块、每块四分之一是真 token、每块约 144 KiB 共享内存。
-4. **生命周期**：配置文件里没有 kernel 的版本，加载时连 `triton_version` 都被丢掉，所以 kernel 改了旧配置照样加载。Mixtral 在 H100 上的文件自 2024-03-14 未变，其间 `fused_moe_kernel` 被改了 35 次。kernel 新加一条路径时，旧配置可能把它关掉或打开（swap-AB）、可能一律自动打开（权重走 TMA），只有另给一份文件（`_down.json`）的做法不影响旧配置；9 个文件的名字加载器永远拼不出来。
+4. **生命周期**：配置文件里没有 kernel 的版本，kernel 改了旧配置照样加载。Mixtral 在 H100 上的文件自 2024-03-14 未变，其间 `fused_moe_kernel` 被改了 35 次。kernel 新加一条路径时，旧配置可能把它关掉，也可能把它打开；还有 9 个文件的名字加载器永远拼不出来。
 5. **四种选择策略**：静态优先级表和按形状的规则没有启动开销，前者的判断会过期，改一行就给所有部署换一个 kernel，后者和 kernel 一起演进；离线调优表零开销、可分发，但覆盖靠人工、过期没人知道；在线 autotune 把软件版本甚至 kernel 源码哈希放进缓存键，过期能被正确识别，代价是测量时间和请求路径上的尖刺风险。
 6. **回归体系**：vLLM 仓库里有 kernel 层和引擎层的基准（都要手动运行），CI 只检查 MoE 的数值和 JIT 尖刺，比较脚本只给比值不判失败。先用标准误排除噪声，再按「后端 → 调优文件命中 → kernel 层对比 → 换配置复原」逐层定位，最后用 `git log -- <文件>`、`git log -L` 缩小提交范围，缩不下来再 `git bisect run`。
 
