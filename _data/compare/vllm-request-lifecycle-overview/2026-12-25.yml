@@ -1,0 +1,142 @@
+# 改前 / 改后 for /versions/vllm-request-lifecycle-overview/2026-12-25/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：按 4+1 视图分章"
+    old: main-old.webp
+    new: main-new.webp
+    what: "4+1 视图仍是全文的骨架：逻辑、进程、开发、部署、场景各一章。前面加「功能与边界」，后面加「设计理念」。"
+    why: "4+1 正好是从几个角度看同一个系统，和概要设计的目的一致。"
+  - title: "新增 L0 总图，放在最前面"
+    new: l0-new.webp
+    what: "Frontend、Engine、Worker 三层，加一组共用模块；每层标出属于控制面还是数据面，每个模块标出由哪一篇打开。"
+    why: "先看到整体有哪些模块，后面各篇才知道落在哪里。"
+  - title: "逻辑视图：原图保留，按 v0.35.0 更新"
+    old: call-old.webp
+    new: call-new.webp
+    what: "在原图上补 KVConnector，按 1、2、3 标出一步的顺序。"
+    why: "KVConnector 在 v0.35.0 里归 Scheduler 管，原图没有；标出顺序，才看得出一步怎样走。"
+  - title: "控制面与数据面：单独一节，新增示意图"
+    new: planes-new.webp
+    what: "用 2050 个 token 的第 1 步，画出两边各拿着什么、过界的是什么。正文保留原文的过界内容、三个例外和分开的好处，再补上代价。"
+    why: "这是 vLLM 最重要的设计思想，原文只有文字，没有图，也没讲代价。"
+  - title: "控制面用 Python 为什么不拖慢 GPU"
+    old: overlap-old.webp
+    new: overlap-new.webp
+    what: "原图说 Python 只占约 1%，是估算，和 vLLM 团队公布的实测（调度占 29%）对不上。新图改讲两段时间怎样重叠，正文补上实测数字。语言分工表从开发视图挪到这里。"
+    why: "结论要写清前提：CPU 排一步比 GPU 算一步快，才看不出来。"
+  - title: "三层模块：每层一张职责表"
+    new: core-new.webp
+    what: "每个模块写清管什么、收什么、交出什么、长期存着什么。原文的 EngineCore 构造代码、Scheduler 的两条上限、BlockPool 的三样东西、Executor 的几种实现、Worker 和 ModelRunner 各做哪几件事，都留在表后。"
+    why: "概要设计先讲清分工；函数级的流程由 05、06、07 展开。"
+  - title: "四个域：按控制面和数据面分两列"
+    old: dom-old.webp
+    new: dom-new.webp
+    what: "原图按域列字段。新图把每个域分成左右两半，中间标出靠哪个 id 对上；四个域各对应哪一类问题也写在图后。"
+    why: "原图看不出一个对象在哪一侧，现在和控制面、数据面的主线连上了。"
+  - title: "进程视图：先看模块落在哪类进程"
+    old: proc-old.webp
+    new: proc-new.webp
+    what: "新图标出每类进程里放哪些模块、EngineCore 的三个线程、进程之间的消息。原图画到函数，挪到 05《Scheduler》讲线程的那一节，没有删。"
+    why: "进程视图本来就包括线程，概要里点到为止。"
+  - title: "开发视图：编译打包按 v0.35.0 更新"
+    old: build-old.webp
+    new: build-new.webp
+    what: "原图保留，目录改成 v0.35.0 的（csrc/libtorch_stable/ 已经没有了）。图后保留可选扩展和「哪些进程会加载 .so」。"
+    why: "版本变了，目录也变了。"
+  - title: "部署视图：五张原图都保留"
+    old: dep-old.webp
+    new: dep-new.webp
+    what: "图没有改，只把「前端进程」写成 Frontend 进程。前面补一张进程数和 GPU 数的表；图后讲 output_rank 怎样算、用 Ray 时有什么不同。"
+    why: "原图直观，不需要重画。"
+  - title: "场景视图：处理一个请求"
+    old: seq-old.webp
+    new: seq-new.webp
+    what: "KVCacheManager 单独一列，每圈用底色分出控制面和数据面；图后讲 EngineCore 为什么不等 Frontend。"
+    why: "让场景视图能和前面四个视图对上。"
+  - title: "同一个请求在各处的对象"
+    old: obj-old.webp
+    new: obj-new.webp
+    what: "按请求走过的顺序排，用 2050 个 token 的例子；NewRequestData / CachedRequestData 并进 SchedulerOutput 一行。原文的三条规律都在表后。「谁能看见」一列并进第一条规律。"
+    why: "这张表就是 4+1 里「用场景验收前四个视图」那一步。"
+  - title: "设计决定：控制面与数据面放在第一个"
+    new: dec-new.webp
+    what: "用一张表写出它在五个视图里各是什么样子。"
+    why: "说明它是贯穿全文的主线，不是某一章的细节。"
+  - title: "小结：四问表保留，后面接导航表"
+    old: nav-old.webp
+    new: nav-new.webp
+    what: "四问表没变，后面新增一张表：后面每一篇打开哪个模块。"
+    why: "四问接着 01，导航表接着后面各篇。"
+  - title: "挪到 07：Prefill / Decode 数据流图和对比表"
+    old: pd-old.webp
+    new: pd-new.webp
+    what: "整节放进 07《GPU 执行》第二章第 6 节，图和 9 行的表一项没少，03 留说明和链接。右边是 07 里的样子。"
+    why: "讲的是 forward 内部，属于 07 的内容。"
+  - title: "挪到 07：block_id 怎样变成显存里的一格"
+    old: slot-old.webp
+    new: slot-new.webp
+    what: "原文 Worker 一侧的图挪到 07 第二章第 2 节，后面接一个数值例子。HTTP 到 kernel 的整条链和 Async Scheduling 也放进了同一章。"
+    why: "属于 ModelRunner 内部，应该由 07 打开。"
+  - title: "进程视图：两道边界上传什么"
+    old: bound-old.webp
+    new: bound-new.webp
+    what: "用原图，一字没改。图后补上 ADD、ABORT、UTILITY 各做什么，以及第二道边界为什么「发给所有、只收一份」。"
+    why: "原图把两道边界和 Worker 之间的通信画在一起，很直观。"
+  - title: "挪到 08：一个 token 的回程"
+    old: ret-old.webp
+    new: ret-new.webp
+    what: "原图放进 08《从 token 到响应》第二章开头，后面再接 08 原有的图，放大 API Server 里的两类协程。原图编号漏了 5，补上了。"
+    why: "讲的是 token 怎样回到客户端，正是 08 的主题；08 原来只讲了 API Server 这一半。"
+removed:
+  - item: "图：一次 schedule() 的流程"
+    status: 挪走
+    to: "[《Scheduler》](/scheduler-batch-and-fairness.html#7-scheduler-的核心源码逻辑)"
+    why: "讲的是 Scheduler 内部，本篇留两个队列、两条上限和 Preemption 的说明。"
+  - item: "图：三类进程的线程和 IPC"
+    status: 挪走
+    to: "[《Scheduler》](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)"
+    why: "原图画到函数。本篇换成更概要的一张。"
+  - item: "图和表：Prefill 与 Decode 的数据流、对比"
+    status: 挪走
+    to: "[《GPU 执行》](/gpu-execution-kernels-and-graphs.html) 第二章第 6 节"
+    why: "讲的是 forward 内部。"
+  - item: "图：Worker 一侧，block_id 到 slot_mapping"
+    status: 挪走
+    to: "[《GPU 执行》](/gpu-execution-kernels-and-graphs.html) 第二章第 2 节"
+    why: "属于 ModelRunner 内部。"
+  - item: "图：一个 token 的回程"
+    status: 挪走
+    to: "[《从 token 到响应》](/tokens-to-response-output-parsing.html#1-两类协程的分工)"
+    why: "本篇留「EngineCore 不等 Frontend」和「stop 字符串晚一步才停」两条说明。"
+  - item: "图：调度器一侧，request_id 找到 KVCacheBlock"
+    status: 合并
+    to: "[《KV Cache》](/kv-cache-memory-core.html#3-源码解密核心数据结构)"
+    why: "那里原来就有同样内容的图。"
+  - item: "图：Executor 与 Worker"
+    status: 合并
+    to: "本篇第六章「单机 TP=4」部署图、第三章第 4 节的 Executor 表"
+    why: "每个 WorkerProc 的 GPU、权重分片、KV Cache 都在部署图里。"
+  - item: "图：一个 decode step 的时序"
+    status: 合并
+    to: "本篇第七章第 2 节的时序图"
+    why: "步骤逐一对应。"
+  - item: "图：token 穿过 Serving 栈的泳道图"
+    status: 合并
+    to: "本篇第七章第 2 节的例子图"
+    why: "每一跳传什么都在，换成 2050 + 300 个 token 的数字。"
+  - item: "Kruchten 4+1 一节的长说明"
+    status: 合并
+    to: "本篇第一章第 2 节的表"
+    why: "改成一张表：每个视图按什么分组、回答什么。"
+  - item: "图：单次 Decode 迭代的时间线"
+    status: 合并
+    to: "本篇第三章第 2.3 节的新图，一步的四个阶段在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html) 第二章第 3 节"
+    why: "原图说 Python 只占约 1%，是估算，和 vLLM 团队公布的实测对不上。"
+  - item: "图：从 HTTP 请求到 GPU kernel 的调用链"
+    status: 删了
+    why: "图有错：Executor 画进了 WorkerProc，CUDA Graph 画在 Attention 之后。三道边界的说明放进[《GPU 执行》](/gpu-execution-kernels-and-graphs.html) 第二章第 4 节。"
+  - item: "表：调用主干之外 import 最多的方向"
+    status: 删了
+    why: "数字只对 v0.27.1 成立，留一句结论和两个例子。"
+  - item: "InputBatch 的行号会变、Model Runner V1 / V2 的开关、RayDistributedExecutor"
+    status: 删了
+    why: "v0.35.0 里已经没有这些。"
