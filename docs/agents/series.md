@@ -285,12 +285,14 @@ Only what the repo does not show. Series are named by key.
   keeps one conclusion + link. That link may point to a later series.
 - If posts move again, sync the overview (主线 Mermaid, 分章导读, 源码阅读线, q-footnotes), 01's 横切约束 table, the
   recap, the deck and other series' pointers.
-- 03 是鸟瞰: function-level source detail goes in the mechanism posts; 03 keeps only a folded
-  源码导航 at its end. Posts carry per-post 「本章源码导航」 tables; there is no standalone
-  source walkthrough.
+- 03 (`vllm-architecture-overview`) is the L0 概要设计 in 4+1 views: modules, processes, control /
+  data plane, design decisions. Internals of a module (L1: data structures, function-level flow)
+  go in the post that opens it. Posts carry per-post 「本章源码导航」 tables; there is no
+  standalone source walkthrough.
 - Never link `/source-code-request-walkthrough.html`: the post was dissolved and deliberately
   has no redirect.
-- Anchors into 03: `#三三类进程`, `#五请求和-kv-块怎样对上`, `#2-提前排好下一步`.
+- Anchors into 03 (used by 05–07, 17, the deck): `#2-控制面与数据面过界的只有整数`, `#7-核心数据对象四个域两个-id`,
+  `#四进程视图模块跑在哪怎样通信`, `#3-编译和打包一个-wheel-里有什么`.
 - Version plan: posts are upgraded to v0.35.0 one at a time as each is revised (11 already is); until then a post stays
   on v0.27.1 and says so in its NOTE. The overview's 版本与硬件基线 lists which post is on which version. v0.35.0 has no
   `gpu_model_runner.py`: 05 §五.5, 07 §二 and 13 are rewritten on

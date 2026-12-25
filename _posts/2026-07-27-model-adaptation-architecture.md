@@ -551,7 +551,7 @@ Table: Llama-3-8B：HF 权重到 vLLM 融合层的映射（HF key 省去 `model.
 - prefill、decode 和投机解码如何协同
 - 当前设备采用哪种执行策略
 
-这些由一条逐级细化的数据流承接，它们在[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)、[《Scheduler》](/scheduler-batch-and-fairness.html)、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)里已经逐个展开过，这里只列各自对模型适配的意义：
+这些由一条逐级细化的数据流承接，它们在[《vLLM 整体架构》](/vllm-architecture-overview.html)、[《Scheduler》](/scheduler-batch-and-fairness.html)、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)里已经逐个展开过，这里只列各自对模型适配的意义：
 
 | 对象 | 决定什么 | 包含 | 不包含 |
 |---|---|---|---|

@@ -62,7 +62,7 @@ transition: slide
 flowchart TB
     subgraph S1["从一个实例到多个实例"]
         direction LR
-        A["<b>一、问题与全景</b><br/>01 难在哪<br/>02 怎样衡量<br/>03 鸟瞰 vLLM"] --> B["<b>二、一个实例之内</b><br/>04 从 messages 到 token<br/>05 Scheduler<br/>06 KV Cache<br/>07 GPU 执行<br/>08 从 token 到响应"] --> C["<b>三、往外扩</b><br/>09 Multi-GPU<br/>10 PD 分离<br/>11 KV 分层与共享"]
+        A["<b>一、问题与全景</b><br/>01 难在哪<br/>02 怎样衡量<br/>03 vLLM 整体架构"] --> B["<b>二、一个实例之内</b><br/>04 从 messages 到 token<br/>05 Scheduler<br/>06 KV Cache<br/>07 GPU 执行<br/>08 从 token 到响应"] --> C["<b>三、往外扩</b><br/>09 Multi-GPU<br/>10 PD 分离<br/>11 KV 分层与共享"]
     end
     subgraph S2["变化、调优与对照"]
         direction LR
@@ -104,7 +104,7 @@ flowchart TB
 **变化段按粒度排：请求级（输入、输出，同一 batch 逐请求不同）→ 部署级（模型、硬件，实例启动时定下）。**
 
 <aside class="notes" markdown="1">
-01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-request-lifecycle-overview.html](/vllm-request-lifecycle-overview.html)；04 [/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)；05 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；06 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；07 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)；08 [/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)；09 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；10 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；11 [/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)；12 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；13 [/output-changes-sampling-and-structured-output.html](/output-changes-sampling-and-structured-output.html)；14 [/tuning-from-symptoms-to-parameters.html](/tuning-from-symptoms-to-parameters.html)；15 [/model-adaptation-architecture.html](/model-adaptation-architecture.html)；16 [/hardware-abstraction-and-portability.html](/hardware-abstraction-and-portability.html)；17 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)；18 [/future-of-serving-infra.html](/future-of-serving-infra.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
+01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-architecture-overview.html](/vllm-architecture-overview.html)；04 [/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)；05 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；06 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；07 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)；08 [/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)；09 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；10 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；11 [/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)；12 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；13 [/output-changes-sampling-and-structured-output.html](/output-changes-sampling-and-structured-output.html)；14 [/tuning-from-symptoms-to-parameters.html](/tuning-from-symptoms-to-parameters.html)；15 [/model-adaptation-architecture.html](/model-adaptation-architecture.html)；16 [/hardware-abstraction-and-portability.html](/hardware-abstraction-and-portability.html)；17 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)；18 [/future-of-serving-infra.html](/future-of-serving-infra.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
 </aside>
 
 ---
@@ -213,7 +213,7 @@ flowchart TB
 
 ---
 
-## 03 · 鸟瞰 vLLM：由哪些模块和进程组成
+## 03 · vLLM 整体架构与设计理念
 
 **控制面在 CPU 上做决定，只处理元数据；数据面在 GPU 上做计算，只处理张量**
 
@@ -242,7 +242,7 @@ flowchart TB
 ```
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#2-控制面与数据面过界的只有整数](/vllm-request-lifecycle-overview.html#2-控制面与数据面过界的只有整数)。向下的 `SchedulerOutput`：第一次被调度的请求带全部 prompt token id、采样参数和块号，已经在跑的只带新增的部分；向上的 `ModelRunnerOutput` 主要是选出的 token id。权重、KV 和中间结果都不经过 EngineCore。KVCacheManager 管的块只是编号、引用计数和哈希，真正的 K、V 在显存里。
+原文：[/vllm-architecture-overview.html#2-控制面与数据面过界的只有整数](/vllm-architecture-overview.html#2-控制面与数据面过界的只有整数)。向下的 `SchedulerOutput`：第一次被调度的请求带全部 prompt token id、采样参数和块号，已经在跑的只带新增的部分；向上的 `ModelRunnerOutput` 主要是选出的 token id。权重、KV 和中间结果都不经过 EngineCore。KVCacheManager 管的块只是编号、引用计数和哈希，真正的 K、V 在显存里。
 </aside>
 
 <!-- v -->
@@ -252,7 +252,7 @@ flowchart TB
 ![一个请求从进门到出门](/img/in-post/vllm-request-lifecycle-whole-path.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#2-处理一个请求进门循环出门](/vllm-request-lifecycle-overview.html#2-处理一个请求进门循环出门)。第 1 圈算 2050 个 token，拿到 33 个 KV 块；后面每圈只算 1 个。EngineCore 把 token id 发出去就接着调度，不等文字处理。结束时归还 37 个块，写满的块仍可被后来的请求命中。
+原文：[/vllm-architecture-overview.html#2-处理一个请求进门循环出门](/vllm-architecture-overview.html#2-处理一个请求进门循环出门)。第 1 圈算 2050 个 token，拿到 33 个 KV 块；后面每圈只算 1 个。EngineCore 把 token id 发出去就接着调度，不等文字处理。结束时归还 37 个块，写满的块仍可被后来的请求命中。
 </aside>
 
 <!-- v -->
@@ -262,7 +262,7 @@ flowchart TB
 ![三类进程和它们之间的消息](/img/in-post/vllm-architecture-overview-processes.svg){: style="max-height: 500px"}
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#1-三类进程](/vllm-request-lifecycle-overview.html#1-三类进程)。拆开的原因：文字处理占 CPU、忽快忽慢，和调度放在同一个 Python 进程里会互相等；每张 GPU 又要有自己的 CUDA 环境。调度结果写一次，每个 Worker 都读，因为 8 张卡要一起算同一批；回来只收一份，因为 8 个 Worker 选出的 token 相同。
+原文：[/vllm-architecture-overview.html#1-三类进程](/vllm-architecture-overview.html#1-三类进程)。拆开的原因：文字处理占 CPU、忽快忽慢，和调度放在同一个 Python 进程里会互相等；每张 GPU 又要有自己的 CUDA 环境。调度结果写一次，每个 Worker 都读，因为 8 张卡要一起算同一批；回来只收一份，因为 8 个 Worker 选出的 token 相同。
 </aside>
 
 <!-- v -->
@@ -277,7 +277,7 @@ flowchart TB
 **可见性边界就是进程边界：执行侧不知道前缀是否命中。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#3-同一个请求在每一处都是不同的对象](/vllm-request-lifecycle-overview.html#3-同一个请求在每一处都是不同的对象)。文本只在 API Server 里出现。引用计数和哈希不出 EngineCore，所以 Worker 不知道前缀有没有命中，只看到「已经算过」的数一开始就大于 0。SGLang 的调度和执行在同一个进程里，这一点和 vLLM 不同，见《vLLM 与 SGLang》。
+原文：[/vllm-architecture-overview.html#3-同一个请求在每一处都是不同的对象](/vllm-architecture-overview.html#3-同一个请求在每一处都是不同的对象)。文本只在 API Server 里出现。引用计数和哈希不出 EngineCore，所以 Worker 不知道前缀有没有命中，只看到「已经算过」的数一开始就大于 0。SGLang 的调度和执行在同一个进程里，这一点和 vLLM 不同，见《vLLM 与 SGLang》。
 </aside>
 
 <!-- v -->
@@ -342,7 +342,7 @@ flowchart LR
 **EngineCore 的个数 = 数据并行份数；每个带 TP × PP 个 Worker。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#六部署视图进程怎样落到-gpu-上](/vllm-request-lifecycle-overview.html#六部署视图进程怎样落到-gpu-上)。文中按单卡、单机多卡、两机、数据并行、多 API Server 各画了一张图。单卡没有 Worker 进程，Worker 就在 EngineCore 里。Worker 8 是最后一段的第一个（16 − 8 = 8），由它交回结果。Executor 是 EngineCore 里的一个对象，换成 Ray 只换拉起 Worker 的方式。
+原文：[/vllm-architecture-overview.html#六部署视图进程怎样落到-gpu-上](/vllm-architecture-overview.html#六部署视图进程怎样落到-gpu-上)。文中按单卡、单机多卡、两机、数据并行、多 API Server 各画了一张图。单卡没有 Worker 进程，Worker 就在 EngineCore 里。Worker 8 是最后一段的第一个（16 − 8 = 8），由它交回结果。Executor 是 EngineCore 里的一个对象，换成 Ray 只换拉起 Worker 的方式。
 </aside>
 
 <!-- v -->
@@ -391,7 +391,7 @@ flowchart TB
 **从 `vllm/v1/engine/core.py` 的主循环读起。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#五开发视图模块在哪个目录编译成什么](/vllm-request-lifecycle-overview.html#五开发视图模块在哪个目录编译成什么)。`vllm/v1/engine/` 分在两个进程里：`core.py` 在 EngineCore，其余多在 API Server。执行一步的代码在 `vllm/v1/worker/gpu/model_runner.py`。
+原文：[/vllm-architecture-overview.html#五开发视图模块在哪个目录编译成什么](/vllm-architecture-overview.html#五开发视图模块在哪个目录编译成什么)。`vllm/v1/engine/` 分在两个进程里：`core.py` 在 EngineCore，其余多在 API Server。执行一步的代码在 `vllm/v1/worker/gpu/model_runner.py`。
 </aside>
 
 ---

@@ -11,7 +11,7 @@ updated: 2026-12-11
 
 > **NOTE** 本文基于 vLLM v0.27.1（tag `6e448d0`, 2026-08-11）源码剖析。文中文件路径、类名和函数名均以该版本为准；vLLM 迭代很快，阅读时请以你手上的版本对照。
 
-[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)的全景图把几个核心问题放在一张图里。先从调度开始：这一轮 GPU 给谁用，每个请求推进多少 token？KV Cache 会随生成 token 增长，Scheduler 按 block 申请空间；详细管理留到[《KV Cache》](/kv-cache-memory-core.html)。
+[《vLLM 整体架构》](/vllm-architecture-overview.html)的全景图把几个核心问题放在一张图里。先从调度开始：这一轮 GPU 给谁用，每个请求推进多少 token？KV Cache 会随生成 token 增长，Scheduler 按 block 申请空间；详细管理留到[《KV Cache》](/kv-cache-memory-core.html)。
 
 > **GPU 这一轮到底给谁用？[^q0] 每个请求这一轮应该推进多少？[^q1]**
 
@@ -960,7 +960,7 @@ A 的 256 个是长 Prompt 的一个 chunk，B 的 1 个是普通 Decode，C 的
 
 ### 5. 调度循环跑在哪里：EngineCoreProc 的三个线程与 `step()`
 
-前面几节讲的是一轮 `schedule()` 内部怎么分额度。这一轮本身由谁触发、算完交给谁，要回到 Scheduler 所在的进程看。默认部署下 Scheduler 活在 `EngineCoreProc` 里（进程划分见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#四进程视图模块跑在哪怎样通信)），这个进程常驻三个线程：
+前面几节讲的是一轮 `schedule()` 内部怎么分额度。这一轮本身由谁触发、算完交给谁，要回到 Scheduler 所在的进程看。默认部署下 Scheduler 活在 `EngineCoreProc` 里（进程划分见[《vLLM 整体架构》](/vllm-architecture-overview.html#四进程视图模块跑在哪怎样通信)），这个进程常驻三个线程：
 
 1. **输入线程** `process_input_sockets()`：从 ZMQ 收 API Server 发来的 `EngineCoreRequest`，用 msgspec 解码；新请求在这里就调 `preprocess_add_request()`，经 `Request.from_engine_core_request()` 构造出调度器用的 `Request`（块哈希也在这时算好），再放进 `input_queue`。解码和构造都不占主线程。
 2. **主线程** `run_busy_loop()`：每圈先 `_process_input_queue()` 取空输入队列（没有活时阻塞在这里），把新请求交给 `Scheduler.add_request()`；再 `_process_engine_step()` 调一次 `step()`，把产出的 `EngineCoreOutputs` 放进 `output_queue`。

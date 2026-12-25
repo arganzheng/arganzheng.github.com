@@ -102,7 +102,7 @@ Table: 显存域里的核心对象及其生命周期
 2. **一个模型里的 KV 不止一种**：Gemma-3、gpt-oss 这类模型一部分层是全注意力、一部分是滑窗注意力，Mamba 混合模型还有固定大小的递归状态。各层要存的 token 数和存活时间都不同，一张块表管不了，vLLM 用「KV cache group」把它们分开管理、共用一个块池。
 3. **每个 token 本身要占多少字节**：GQA / MLA 从模型结构上减少要存的量，KV 量化（FP8 等）把每个元素压小。
 
-四类数据（请求、调度结果、KV 块、模型）怎样靠 `request_id` 和 `block_id` 对上，见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#7-核心数据对象四个域两个-id)，这里只展开 KV 块。
+四类数据（请求、调度结果、KV 块、模型）怎样靠 `request_id` 和 `block_id` 对上，见[《vLLM 整体架构》](/vllm-architecture-overview.html#7-核心数据对象四个域两个-id)，这里只展开 KV 块。
 
 ### 4. 本文的章节安排
 

@@ -164,5 +164,5 @@ removed:
     why: "和留下的图重复。"
   - item: "表：分布式源码导航（5 行）"
     status: 删了
-    to: "[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html) 有全系列的源码导航"
+    to: "[《vLLM 整体架构》](/vllm-architecture-overview.html) 有全系列的源码导航"
     why: "各文件在讲到它的文章里引用。"

@@ -154,7 +154,7 @@ Table: SchedulerOutput 的字段
 
 ### 2. 四步翻译：从调度决策到 kernel 参数
 
-Worker 一侧常驻一份 `InputBatch`（`vllm/v1/worker/gpu_input_batch.py`，每个在跑的请求占一行）和每个 KV cache group 一张 `BlockTable`（`vllm/v1/worker/block_table.py`）。它们和 Scheduler 进程里的对象靠 `request_id`、`block_id` 两个 id 对上，总的关系见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#7-核心数据对象四个域两个-id)。每一步，Worker 把 `SchedulerOutput` 翻译成 GPU 数据结构，分四步：
+Worker 一侧常驻一份 `InputBatch`（`vllm/v1/worker/gpu_input_batch.py`，每个在跑的请求占一行）和每个 KV cache group 一张 `BlockTable`（`vllm/v1/worker/block_table.py`）。它们和 Scheduler 进程里的对象靠 `request_id`、`block_id` 两个 id 对上，总的关系见[《vLLM 整体架构》](/vllm-architecture-overview.html#7-核心数据对象四个域两个-id)。每一步，Worker 把 `SchedulerOutput` 翻译成 GPU 数据结构，分四步：
 
 | 步骤 | 函数 | 做什么 | 细节 |
 |---|---|---|---|
@@ -326,7 +326,7 @@ WorkerProc（每个 TP/PP rank 一个）           vllm/v1/worker/
 
 Table: 从 Python 调用到 GPU 硬件的对应
 
-这些 `.so` 怎样从 `csrc/` 编译进 wheel，见[《鸟瞰 vLLM》的开发视图](/vllm-request-lifecycle-overview.html#3-编译和打包一个-wheel-里有什么)。
+这些 `.so` 怎样从 `csrc/` 编译进 wheel，见[《vLLM 整体架构》的开发视图](/vllm-architecture-overview.html#3-编译和打包一个-wheel-里有什么)。
 
 ### 6. 一次 forward 里：Prefill 和 Decode 各怎样走
 

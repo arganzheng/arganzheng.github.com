@@ -74,7 +74,16 @@ Table: 本文的章节安排
 
 ### 1. 两类协程的分工
 
-EngineCore 进程每走一步，把所有请求的新 token id 打成一包发给 API Server。API Server 进程里有两类常驻的协程接力处理：
+先看全程：GPU 采样出一个 token 以后，它怎样一站一站回到客户端：
+
+![一个 token 的回程：ModelRunner 采样后，EngineCore 主线程立刻回到 schedule()；序列化在输出线程，detokenize 与 stop 检查在 API Server 进程](/img/in-post/vllm-request-lifecycle-token-return.svg)
+
+**说明**：
+
+- **EngineCore 的主线程不等人**。它把 `EngineCoreOutputs` 放进 `output_queue`，立刻回去排下一步；序列化和发送由输出线程做。所以 detokenize 再慢，也拖不住 GPU。
+- **代价是 stop 字符串晚一步才停**。文本到了 API Server 才还原出来，命中以后再发 ABORT 回去，这时 GPU 可能已经为这个请求多算了一步。停止 token 不受影响，主线程在 `update_from_output()` 里就能判断。
+
+图的右边两列在 API Server 进程里，是两类常驻的协程。把这一段放大，看一步里有好几个请求时它们怎样接力：
 
 ![一步的输出在 API Server 进程里怎样经过公共协程和各请求的协程](/img/in-post/tokens-to-response-output-parsing-runtime.svg)
 

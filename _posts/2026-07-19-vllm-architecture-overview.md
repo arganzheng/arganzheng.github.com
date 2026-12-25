@@ -1,8 +1,8 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: 大模型推理系统揭秘（03）：鸟瞰 vLLM：由哪些模块和进程组成？
-subtitle: "A Bird's-Eye View of vLLM: Modules, Processes and How They Fit Together"
+title: 大模型推理系统揭秘（03）：vLLM 整体架构与设计理念
+subtitle: "vLLM: Overall Architecture and Design Principles"
 tags: [AI, AI-Infra, Inference]
 catalog: true
 updated: 2026-12-25
@@ -95,7 +95,7 @@ flowchart TB
 | 五 | 开发视图 | 目录之间的调用方向<br/>模块、源码、进程对照表<br/>源码编译成什么 |
 | 六 | 部署视图 | 进程数怎样算<br/>五种配置各一张图 |
 | 七 | 场景视图（+1） | 启动<br/>处理一个请求：通用流程，再代入一个例子<br/>同一个请求在各处的对象 |
-| 八 | 设计决定 | 五个决定的理由和代价<br/>六个可以替换的接口 |
+| 八 | 设计理念 | 五个决定的理由和代价<br/>六个可以替换的接口 |
 | 九 | 本文小结 | 后面每一篇打开哪个模块 |
 | 十 | 自测 | 9 道题 |
 
@@ -435,6 +435,7 @@ Table: 各层共用的模块
 - **调度域**：只活一步的消息，去一条，回一条。
 - **显存域**：唯一可以**跨请求共享**的域。`KVCacheBlock` 的 ref_cnt 大于 1，就是有几个请求在共用它；Prefix Cache 靠的就是这一点。
 - **模型域**：只在数据面，控制面没有对应的对象。
+- **四个域各对应一类问题**：请求域是输入；调度域回答「这一步给谁算、算几个 token」；显存域回答「KV 怎样存、怎样共用」；模型域回答「怎样算得更快」。后面各篇就是按这几类问题展开的。
 
 两个进程看不到对方的对象，全靠两个 id 对上：**request_id 说明是谁，block_id 说明 K、V 在哪**。由此有三点容易想错：
 
@@ -472,15 +473,15 @@ block id 怎样分配和命中，见[《KV Cache》](/kv-cache-memory-core.html)
 
 ### 2. 两道边界上传什么
 
-| 边界 | 方向 | 消息 | 里面装着什么 | 怎样传 |
-|---|---|---|---|---|
-| API Server ↔ EngineCore | 去 | `EngineCoreRequest` | token id、采样参数 | ZMQ + msgpack |
-| | 去 | ABORT | 客户端断开时，取消请求 | 同上 |
-| | 回 | `EngineCoreOutputs` | 新的 token id、结束原因 | 同上 |
-| EngineCore ↔ Worker | 去 | `SchedulerOutput` | 哪些请求、各算几个、block id | 共享内存 `MessageQueue`，跨机用 ZMQ |
-| | 回 | `ModelRunnerOutput` | 采样出的 token id | 同上 |
+![API Server、EngineCoreProc 与 WorkerProc 之间的 IPC 边界和消息内容](/img/in-post/vllm-request-lifecycle-process-boundaries.svg)
 
-Table: 两道进程边界上的消息
+**说明**：
+
+- **ADD** 送来一个新请求；**ABORT** 在客户端断开时取消请求；**UTILITY** 用来调用引擎的管理方法，例如清空 Prefix Cache、加载 LoRA。
+- **`SchedulerOutput`** 里装着这一步算哪些请求、各算几个 token、KV 写进哪些 block。新请求带全部内容，已经在跑的只带增量。
+- **激活走第三条路**：TP 的 all-reduce、PP 的 P2P 都在 Worker 之间直接传，两道边界都不经过。
+
+两道边界的作用不同：
 
 - **第一道边界隔开文本和 token id**。EngineCore 和 Worker 从头到尾见不到文本，也不需要 tokenizer。
 - **第二道边界就是控制面和数据面的分界**。单卡时没有这道进程边界，它退化成一次普通的函数调用，但传的东西不变。
@@ -579,8 +580,10 @@ Table: 模块、源码与进程的对照（vLLM v0.35.0）
 | 发给 Worker 的一步 | `vllm/v1/core/sched/output.py` → `SchedulerOutput`、`NewRequestData`、`CachedRequestData` |
 | Worker 交回的结果 | `vllm/v1/outputs.py` → `ModelRunnerOutput` |
 | 返回给 API 层的文本 | `vllm/outputs.py` → `RequestOutput` |
+| KV block 的元数据 | `vllm/v1/core/kv_cache_utils.py` → `KVCacheBlock` |
+| HTTP 服务的启动 | `vllm/entrypoints/openai/api_server.py` |
 | 共享内存 MessageQueue | `vllm/distributed/device_communicators/shm_broadcast.py` → `MessageQueue` |
-| Worker 之间的通信组 | `vllm/distributed/parallel_state.py` |
+| Worker 之间的通信组和通信函数 | `vllm/distributed/parallel_state.py`、`communication_op.py`、`device_communicators/pynccl.py` |
 | 启动多个 API Server | `vllm/entrypoints/cli/serve.py` → `run_multi_api_server()`；`vllm/v1/utils.py` → `APIServerProcessManager` |
 | 启动 EngineCore 与就绪握手 | `vllm/v1/engine/utils.py` → `launch_core_engines()` |
 | 拉起 Worker | `vllm/v1/executor/multiproc_executor.py` → `WorkerProc.make_worker_process()` |
@@ -626,7 +629,7 @@ flowchart LR
 **说明**：
 
 - **图里是主要的几个**。FlashMLA、DeepGEMM 等标成可选（`optional=True`），目标架构不支持时不产出；`_vllm_fa3_C` 要求 CUDA 12.3 以上。
-- **三类进程装的是同一个 wheel，用到的部分不同**。真正在 GPU 上调用这些 kernel 的，只有跑模型的进程，也就是数据面。
+- **三类进程装的是同一个 wheel，用到的部分不同**。`vllm/platforms/cuda.py` 一导入就加载 `_C_stable_libtorch`，所以 API Server 和 EngineCore 进程里也有它；真正在 GPU 上调用这些 kernel 的，只有跑模型的进程，也就是数据面。
 
 Python 怎样调到这些 kernel，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#5-forward-里的-kernel-从哪来python-怎样调到-c--cuda--triton)。
 
@@ -738,7 +741,7 @@ flowchart TB
 
 **说明**：
 
-- 节点 1 用 `--headless` 启动，只拉起本机的 8 个 WorkerProc。
+- 节点 1 用 `--headless` 启动，只拉起本机的 8 个 WorkerProc。也可以用 `--distributed-executor-backend ray`：由 Ray 把 Worker 放到各台机器上，不用逐台启动，Worker 之间的通信不变。
 - rank 按 TP 最内层编号，所以 rank 0–7 是 PP stage 0，正好占满节点 0。TP 的 all-reduce 每层都要做，留在机内走 NVLink；跨机的只有 PP 的激活和控制消息。
 - `output_rank` 是最后一个 PP stage 的第一个 TP rank：`world_size − tp_size` = 16 − 8 = 8。它在节点 1 上，所以采样结果要跨机回到 EngineCoreProc。
 
@@ -838,6 +841,7 @@ sequenceDiagram
 **说明**：
 
 - **顺序由依赖决定**。加载完权重，才知道剩多少显存；知道剩多少显存，才知道有几个 block；知道有几个 block，Scheduler 才能开始分配。
+- **就绪是逐级报上来的**。Worker 准备好了，经 pipe 告诉 Executor；Executor 等齐所有 rank。EngineCore 一启动先发 `HELLO` 登记，拿到通信地址和配置，全部初始化完再发 `READY`。少一个 rank，整个实例就不会开始接请求。
 - **启动慢，多半慢在 Worker**：加载权重、编译和 warmup。日志停在哪一步，就去看对应的进程。
 - **启动多个 API Server 时，顺序反过来**。`vllm serve` 先拉起 EngineCore，再拉起各个 API Server，自己只负责看着它们。
 
@@ -911,7 +915,7 @@ sequenceDiagram
 | ①→② | `ChatCompletionRequest` | API Server | 文本、采样参数 | 一次 HTTP 请求 |
 | ②→③ | `EngineCoreRequest` | API Server → EngineCore | 2050 个 token id、采样参数 | 一条消息 |
 | ③–⑪ | **`Request`** | EngineCore | status、`num_computed_tokens`、`output_token_ids`、block hash | 从排队到结束 |
-| ④→⑤ | `SchedulerOutput` | EngineCore → 所有 Worker | 这一步谁算、算几个、block id | 一步 |
+| ④→⑤ | `SchedulerOutput` | EngineCore → 所有 Worker | 第一次调度的请求用 `NewRequestData`，带全部 token id 和 block id；已经在跑的用 `CachedRequestData`，只带增量；另有每个请求算几个、哪些请求结束了 | 一步 |
 | ⑤–⑪ | **`RequestState`** 的一个 slot | Worker | `Request` 的副本：token id、已算几个 | 从第一次调度到结束 |
 | ⑦→⑧ | `ModelRunnerOutput` | output rank → EngineCore | 每个请求采样出的 token id | 一步 |
 | ⑧→⑨ | `EngineCoreOutputs` | EngineCore → API Server | 每个请求新增的 token id、结束原因 | 一步 |
@@ -925,7 +929,7 @@ Table: 一个请求在各处的对象
 2. **长期状态只有两份**，就是加粗的两行：`Request` 是权威，在控制面；`RequestState` 是副本，在数据面。其余的都是消息，读完就丢，所以换一种传法也不影响两头的模块。
 3. **文本只在 API Server 出现**，正好是 Frontend 层的范围。
 
-## 八、五个关键的设计决定
+## 八、设计理念：五个关键的决定
 
 ### 1. 控制面与数据面分离
 

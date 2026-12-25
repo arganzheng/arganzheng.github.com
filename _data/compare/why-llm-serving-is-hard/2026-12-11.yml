@@ -51,7 +51,7 @@ removed:
     why: "第一篇的读者还没有这些基础。"
   - item: "表：四个核心问题与代码落点"
     status: 挪走
-    to: "[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html) 的「四个问题与承担它的模块」表"
+    to: "[《vLLM 整体架构》](/vllm-architecture-overview.html) 的「四个问题与承担它的模块」表"
     why: "第一篇不需要类名。"
   - item: "四个横切约束（输入、输出、模型、硬件在变）"
     status: 挪走

@@ -10,7 +10,7 @@ updated: 2026-12-11
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 SGLang v0.5.19（2026-09-03）发布于本文日期之后。
 
-前六篇的机制都在一个请求内部。这一篇把它们放进一个对外的服务：请求从 HTTP 进来、排队、被分到一组卡、跑三段、把图片或视频交回去、记一笔钱。LLM serving 的这一层（[《大模型推理系统揭秘》的《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)与[《Scheduler》](/scheduler-batch-and-fairness.html)）围绕两件事组织——请求时长不可预测、memory-bound 下 batch 提吞吐——所以有连续批处理、抢占、KV 驻留。扩散的这一层围绕相反的两件事：**请求时长在收到它时就完全确定**（分辨率 × 步数 × CFG），**batch 几乎不提吞吐**（compute-bound）。于是调度像批处理系统而不像流处理系统：按时长排队、按形状分池、多实例横向扩，抢占只在步边界有意义。
+前六篇的机制都在一个请求内部。这一篇把它们放进一个对外的服务：请求从 HTTP 进来、排队、被分到一组卡、跑三段、把图片或视频交回去、记一笔钱。LLM serving 的这一层（[《大模型推理系统揭秘》的《vLLM 整体架构》](/vllm-architecture-overview.html)与[《Scheduler》](/scheduler-batch-and-fairness.html)）围绕两件事组织——请求时长不可预测、memory-bound 下 batch 提吞吐——所以有连续批处理、抢占、KV 驻留。扩散的这一层围绕相反的两件事：**请求时长在收到它时就完全确定**（分辨率 × 步数 × CFG），**batch 几乎不提吞吐**（compute-bound）。于是调度像批处理系统而不像流处理系统：按时长排队、按形状分池、多实例横向扩，抢占只在步边界有意义。
 
 另外还有三个 LLM serving 没有的问题：
 
