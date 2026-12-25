@@ -19,9 +19,20 @@ catalog: true
 - 一步 prefill：4 个新请求，每个 prompt 2048 个 token，合计 8192 个 token；
 - 一步 decode：64 个请求，每个请求本步只算 1 个新 token，各自已有 2048 个 token 的上下文。
 
-**prefill 与 decode**：推理引擎生成文本分两个阶段。prefill 一次处理整段提示词：2048 个 token 一起过 32 层，每层为每个 token 算出 K、V 存进 KV cache，最后预测第一个新 token。decode 每一步给每个请求生成 1 个新 token：这个 token 过 32 层，每层只为它自己算 K、V，写进缓存后，和缓存里的 2048 + 1 = 2049 个 token 做 attention。所以 prefill 步一个请求贡献 2048 行，decode 步一个请求只贡献 1 行。vLLM 每一步把若干请求拼成一个 batch 做一次前向，本文说的「一步」就是这样一次前向：prefill 步的 batch 是 4 × 2048 = 8192 行，decode 步是 64 × 1 = 64 行。
+**prefill 与 decode**：推理引擎生成文本分两个阶段，以一段 2048 个 token 的提示词为例。
 
-**算子、图节点与 kernel**：算子（operator，简称 op）是框架或计算图里有名称、有输入输出约定和语义的操作，例如 RMSNorm。图节点是对算子的一次调用；GPU kernel 是设备上实际启动执行的函数。同一个算子调用既可能落到一个 kernel，也可能展开为多个 kernel，编译器还可以把多个调用融合成一个 kernel。算子的粒度由框架或图的表示决定：一次 attention 可以保留为一个算子，也可以拆成矩阵乘、softmax 等操作。[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)用 RMSNorm 走了一遍算子的 schema、参考实现和各个具体实现（参考实现见其中的[「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/stateless-operators-rmsnorm-activation-and-rope.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)）。本文追的是一步里实际会调用哪些 kernel、各来自哪个库。
+- **prefill** 一次处理整段提示词：2048 个 token 一起过 32 层，每层为每个 token 算出 K、V 存进 KV cache，最后预测第一个新 token；
+- **decode** 每一步给每个请求生成 1 个新 token：这个 token 过 32 层，每层只为它自己算 K、V，写进缓存后，和缓存里的 2049 个 token 做 attention。
+
+vLLM 每一步把若干请求拼成一个 batch 做一次前向，本文说的「一步」就是这样一次前向。prefill 步的 batch 是 4 × 2048 = 8192 行，decode 步每个请求只贡献 1 行，64 个请求是 64 行。
+
+**算子、图节点与 kernel**：
+
+- **算子**（operator，简称 op）是有名称、有输入输出约定的操作，例如 RMSNorm；
+- **图节点**是计算图里对算子的一次调用；
+- **kernel** 是 GPU 上实际启动执行的函数。
+
+三者不是一一对应：一次算子调用可能落到一个 kernel，也可能展开成多个；编译器还可以把多个调用融合成一个 kernel。[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)用 RMSNorm 走了一遍算子的 schema、参考实现和各个具体实现。本文追的是一步里实际会调用哪些 kernel、各来自哪个库。
 
 本文的核心问题是：
 
@@ -31,7 +42,13 @@ catalog: true
 
 ## 一、总览
 
-本文按**一步推理从「用到哪些算子」到「这些算子要守什么约定」**来组织。第二章列出一步 prefill 与一步 decode 的逐算子来源，这张表是全文的骨架。表里 prefill 与 decode 的差别都落在形状上，第三到第五章各看一种：GEMM 的行数 M、attention 的 Q 长度与分页 KV、张量并行时 all-reduce 的消息大小。第六章把前几章碰到的特殊要求归成推理特有的五类契约。第四到第六章只讲到「这一步用了谁、为什么是它、它要守什么约定」，每一类算子的实现放在《算子开发》系列对应的那一篇里，各节末尾给出链接。
+本文分三步：
+
+1. **列清单**（第二章）：一步 prefill 与一步 decode 的每个算子来自哪个库。这张表是全文的骨架；
+2. **看差别**（第三到五章）：表里两个阶段的差别都落在形状上，各看一种——GEMM 的行数 M、attention 的 Q 长度与分页 KV、张量并行时 all-reduce 的消息大小；
+3. **归纳约定**（第六章）：把前几章碰到的特殊要求归成推理特有的五类契约。
+
+每一类算子内部怎样实现，放在《算子开发》系列对应的那一篇里，各节末尾给出链接。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -127,7 +144,18 @@ Table: Llama 3 8B 一层的四个投影与 lm_head 的形状
 - k、v 各只有 1024 列，是 GQA 的结果：q head 0 到 3 都和 k head 0、v head 0 做 attention；
 - `gate_up_proj` 同理：`[28672, 4096]` 的权重前一半是 gate、后一半是 up，激活函数在输出上按列切开。
 
-**参数量**：一层四个投影是 4096 × 6144 + 4096 × 4096 + 4096 × 28672 + 14336 × 4096 = 218.1 M 个参数，32 层 6.98 B，加上 `lm_head` 的 4096 × 128256 = 0.525 B，共 7.50 B 个，bf16 每个 2 字节，15.0 GB。词嵌入表 `embed_tokens` 也是 0.525 B 个参数，但它是按 token id 查表，一步只读本步 token 对应的那几行，不计入「每步读一遍的权重」；算上它，模型共 8.03 B 个参数，就是名字里的 8B。第三章算 decode 的代价时要用 15.0 GB 这个数。
+**参数量**：第三章算 decode 的代价时要用到「每步读一遍的权重」有多大，这里先算好。
+
+| 部分 | 算式 | 参数个数 |
+|---|---|---:|
+| 一层四个投影 | 4096 × 6144 + 4096 × 4096 + 4096 × 28672 + 14336 × 4096 | 218.1 M |
+| 32 层 | 32 × 218.1 M | 6.98 B |
+| `lm_head` | 4096 × 128256 | 0.525 B |
+| 合计 |  | 7.50 B |
+
+Table: Llama 3 8B 每步要读一遍的权重
+
+bf16 每个 2 字节，合计 15.0 GB。词嵌入表也是 0.525 B 个参数，但它按 token id 查表，一步只读几行，不计在内；算上它是 8.03 B，就是名字里的 8B。
 
 ### 2. 一层 decoder 的算子序列
 
@@ -161,7 +189,13 @@ class LlamaAttention(nn.Module):
 - [`rotary_emb`](#rope) 只改 q、k，不改 v；
 - `maybe_fused_act_quant` 看 `down_proj` 的输入要不要量化：要量化、又有合适的融合 kernel，就把激活和量化合成一次做完。本文是 bf16 权重，不量化，它就是 `self.act_fn(x)`。
 
-**attention 算什么**：对一个 token 的每个 q head，拿它的 q（128 维）和这个请求所有已有 token 在对应 KV head 上的 k 逐个做点积，得到一串分数；分数除以 $$\sqrt{128}$$ 后做 softmax，变成加起来为 1 的权重；再用这些权重对同样那些 token 的 v 加权求和，得到这个 head 的 128 维输出。32 个 head 的输出拼起来是 4096 维，交给 `o_proj`。prefill 时还要加因果掩码：第 i 个 token 只看位置 0 到 i，不看后面的。
+**attention 算什么**：对一个 token 的每个 q head，分三步算：
+
+1. 拿它的 q（128 维）和这个请求所有已有 token 的 k 逐个做点积，得到一串分数；
+2. 分数除以 $$\sqrt{128}$$ 后做 softmax，变成加起来为 1 的权重；
+3. 用这些权重对同样那些 token 的 v 加权求和，得到这个 head 的 128 维输出。
+
+32 个 head 的输出拼起来是 4096 维，交给 `o_proj`。prefill 时还要加因果掩码：第 i 个 token 只看位置 0 到 i，不看后面的。
 
 **激活 `SiluAndMul`**：`gate_up_proj` 的输出 `[T, 28672]` 前一半是 gate、后一半是 up，激活算 $$\text{silu}(g) \times u$$，其中 $$\text{silu}(g) = g \cdot \text{sigmoid}(g)$$，输出 `[T, 14336]`。用 6 个数手算一行（gate = [1, −1, 2]，up = [3, 4, 5]）：silu(gate) = [0.7311, −0.2689, 1.7616]，乘 up 得 [2.1932, −1.0758, 8.8080]（PyTorch 2.2.2 CPU 上 `F.silu(x[:3]) * x[3:]` 的输出）。
 
@@ -208,8 +242,8 @@ flowchart LR
 
 vLLM 有两种运行方式，同一个模型因此有两套 kernel：
 
-- **不开编译**（`--enforce-eager`）：模型代码逐行在 Python 里执行。以本文 H100 上的带残差 RMSNorm 为例：默认不开批不变时，`forward_cuda` 转到 `forward_native`，由 vLLM 的 IR 算子（vLLM 给少数算子做的一层候选表：同一个算子登记几种实现，按顺序挑；上游已在 [PR #63371](https://github.com/vllm-project/vllm/pull/63371) 弃用它，但 v0.35.0 的 RMSNorm 仍走这里）选中 `vllm_c`，再调用 `_C.fused_add_rms_norm`。这一个手写 kernel 同时做残差相加和归一化；
-- **开编译**（默认）：vLLM 先用 `torch.compile` 把整个模型的前向捕获成一张计算图，交给 Inductor 编译。这时 `CustomOp` 默认关闭，归一化等层走 `forward_native`，也就是只用 PyTorch 原语写的参考实现（RMSNorm 的参考实现见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)）。Inductor 把相邻的逐元素、按行算子「融合」成一个 Triton kernel：几个算子的中间结果留在寄存器里，不写回显存再读出来。
+- **不开编译**（`--enforce-eager`）：模型代码逐行在 Python 里执行。H100 上带残差的 RMSNorm 会调用 vLLM 手写的 `_C.fused_add_rms_norm`，这一个 kernel 同时做残差相加和归一化。挑中它的是 vLLM IR 的候选表（上游已在 [PR #63371](https://github.com/vllm-project/vllm/pull/63371) 弃用这层机制，但 v0.35.0 的 RMSNorm 仍走这里）；
+- **开编译**（默认）：vLLM 用 `torch.compile` 把整个模型的前向捕获成一张计算图，交给 Inductor 编译。归一化等层这时走 `forward_native`，也就是只用 PyTorch 原语写的参考实现。Inductor 把相邻的几个算子「融合」成一个 Triton kernel，中间结果留在寄存器里，不写回显存再读出来。
 
 逐个算子看：
 
@@ -268,7 +302,10 @@ sample_hidden_states = hidden_states[input_batch.logits_indices]
 logits = self.model_state.compute_sample_logits(sample_hidden_states)
 ```
 
-`logits_indices` 由一个 Triton kernel（`_combine_sampled_and_draft_tokens_kernel`）填写：每个请求从 `query_end - num_logits` 开始取 `num_logits` 行，`query_end` 是这个请求在 batch 里的结束行号；没有投机解码时 `num_logits` 为 1，就是只取 `query_end - 1` 这一行。prefill 步四个请求的结束行号是 2048、4096、6144、8192，于是只有 4 行进 `lm_head`；decode 步每个请求只有 1 行，64 行全选。
+`logits_indices` 记的是每个请求最后一个 token 在 batch 里的行号，也就是结束行号减 1（没有投机解码时）：
+
+- prefill 步四个请求的结束行号是 2048、4096、6144、8192，只有 4 行进 `lm_head`；
+- decode 步每个请求只有 1 行，64 行全选。
 
 ![logits_indices 只把每个请求的最后一行送进 lm_head（Llama 3 8B）](/img/in-post/inference-side-operators-logits-gather.svg)
 
@@ -408,7 +445,13 @@ Table: `qkv_proj` 在两种显卡上用哪个 GEMM（vLLM v0.35.0，bf16，无 b
 
 ### 1. Hopper 上的 attention 后端是 `FLASH_ATTN`
 
-vLLM 把 attention 的实现叫后端（backend）：同一个 `Attention` 层，背后可以是 FlashAttention、[FlashInfer](# "tip: 面向 LLM 推理的 kernel 库，提供 attention、采样、通信融合等 kernel，vLLM 和 SGLang 都在用。")、Triton 等几家的 kernel，各自要求的 KV cache 布局和元数据也不同。层构造时选定一个后端，之后整个进程都用它。CUDA 平台按 GPU 的 [compute capability](# "tip: NVIDIA 给每代 GPU 架构的版本号：A100 是 8.0，H100 是 9.0，B200 是 10.0。kernel 用到的硬件指令（如 Hopper 的 TMA、WGMMA）只在对应版本上有。") 给出一张有序的候选表，逐个调用后端的 `validate_configuration`（检查 head 维度、KV 的数据类型、compute capability 等），没有报出不合格原因的后端里排位最靠前的被选中；用 `--attention-backend` 指定了后端时只检查那一个，不合格就报错。
+vLLM 把 attention 的实现叫**后端**（backend）。同一个 `Attention` 层，背后可以是 FlashAttention、[FlashInfer](# "tip: 面向 LLM 推理的 kernel 库，提供 attention、采样、通信融合等 kernel，vLLM 和 SGLang 都在用。")、Triton 等几家的 kernel，各自要求的 KV cache 布局不同，所以构造层时选定一个，之后整个进程都用它。
+
+怎样选？按 GPU 的 [compute capability](# "tip: NVIDIA 给每代 GPU 架构的版本号：A100 是 8.0，H100 是 9.0，B200 是 10.0。kernel 用到的硬件指令（如 Hopper 的 TMA、WGMMA）只在对应版本上有。") 取一张有序的候选表，每个后端检查自己能不能做，合格的里面取排位最靠前的：
+
+![Llama 3 8B 在 H100 与 B200 上选到哪个 attention 后端（候选表只画前三项）](/img/in-post/inference-side-operators-backend-pick.svg)
+
+用 `--attention-backend` 指定了后端时只检查那一个，不合格就报错。
 
 | GPU | compute capability | 第一候选 | 实际 kernel |
 |---|---|---|---|
@@ -427,7 +470,13 @@ Table: H100 与 B200 上默认的 attention 后端（Llama 类 dense 模型）
 
 ### 2. prefill 与 decode 共用一次 `flash_attn_varlen_func`
 
-一个 batch 里各请求的 query 行数不同（prefill 2048，decode 1），补齐成矩形会浪费计算。`flash_attn_varlen_func` 让所有请求的 query 首尾相接排成一个张量，另给一个前缀和数组 `cu_seqlens_q` 标出每个请求的起止行；`seqused_k` 给出每个请求的 KV 有多长，`block_table` 给出每个请求的 KV 存在哪些块里。参数 `k`、`v` 不是本步算出的 K、V，而是整个 KV cache 的两个视图：kernel 按 `block_table` 自己去分页缓存里读，本步新写入的 K、V 已经在里面。用一个混合 batch 看：
+一个 batch 里各请求的 query 行数不同（prefill 2048，decode 1），补齐成矩形会浪费计算。`flash_attn_varlen_func` 的办法是首尾相接，再用几个数组说明怎样切开：
+
+- `cu_seqlens_q`：每个请求的 query 从哪一行到哪一行；
+- `seqused_k`：每个请求的 KV 有多长；
+- `block_table`：每个请求的 KV 存在哪些块里。
+
+参数 `k`、`v` 传的是整个 KV cache，不是本步算出的 K、V：kernel 按 `block_table` 自己去缓存里读，本步新写入的已经在里面。用一个混合 batch 看：
 
 ![一次 flash_attn_varlen_func 怎样同时算 decode 与 prefill 请求（混合 batch 示例）](/img/in-post/inference-side-operators-varlen.svg)
 
@@ -458,7 +507,13 @@ decode 的 attention 有一个和投影不同的性质：每个请求读的是�
 
 ### 3. KV 写入用 `slot_mapping`，读取用 `block_table`
 
-请求会生成多少 token 事先不知道，按最大长度给每个请求预留一段连续显存会大量浪费。vLLM 把 KV cache 切成固定大小的块（一块放 `block_size` 个 token，v0.35.0 默认 64），请求长到哪里就要一块，块在显存里不必相邻，每个请求在 `block_table` 里有一行记下自己的块号。一个 token 在缓存里的位置叫 slot，slot 号 = 块号 × `block_size` + 块内偏移。一步里这两张表由四个来源不同的环节写和读：
+请求会生成多少 token 事先不知道，按最大长度给每个请求预留一段连续显存会大量浪费。所以 vLLM 把 KV cache 切成固定大小的块：
+
+- 一块放 `block_size` 个 token（v0.35.0 默认 64），请求长到哪里就要一块，块在显存里不必相邻；
+- 每个请求在 `block_table` 里有一行，记下自己的块号；
+- 一个 token 在缓存里的位置叫 slot，slot 号 = 块号 × `block_size` + 块内偏移。
+
+一步里这两张表由四个来源不同的环节写和读：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -646,7 +701,7 @@ Table: Llama 3 8B 的权重换成 4 bit 后 decode 步读权重的下限（H100�
 
 **说明**：
 
-- **显存里的权重格式属于选中的 kernel**，不是 checkpoint 的格式。vLLM v0.35.0 在 `vllm/model_executor/kernels/linear/` 下按格式分出六个家族（`mixed_precision/`、`scaled_mm/`、`mxfp4/`、`mxfp6/`、`mxfp8/`、`nvfp4/`，旁边的 `cute_dsl/` 是第三章说的 bf16 瘦矩阵 GEMM，不是低比特格式），同一个家族里有多个实现，按性能排成候选表，加载模型时逐个检查，第一个能做的胜出；选中之后，`process_weights_after_loading` 把权重重排成这个 kernel 自己的布局，换 kernel 就要重新重排；
+- **显存里的权重格式属于选中的 kernel**，不是 checkpoint 的格式。同一种量化格式有多个实现，按性能排成候选表，加载模型时逐个检查，第一个能做的胜出；选中之后，权重被重排成这个 kernel 自己的布局，换 kernel 就要重新重排；
 - 例子：H100 上一个对称 4 bit、组大小 128、bf16 激活的 GPTQ 模型，候选表第一项 `CutlassW4A8LinearKernel` 要求 FP8 激活，拒绝；第二项 `MacheteLinearKernel` 接受，加载后调用 `machete_prepack_B` 重排权重；
 - 这是推理侧独有的：训练要对权重求梯度、更新权重，权重必须保持在可以直接运算的格式里；推理的权重只读，可以为某一个 kernel 重排到最适合它读取的样子。
 
@@ -671,7 +726,11 @@ Table: Llama 3 8B 的权重换成 4 bit 后 decode 步读权重的下限（H100�
 
 ### 5. 可被 CUDA Graph 捕获
 
-decode 一步有三百多次 kernel 启动（一层约 10 个，32 层），GPU 上每个 kernel 只算 64 行，CPU 逐个启动的开销就成了一个不能忽略的部分。启动一个 kernel，CPU 要走完 Python 层、PyTorch 的分发、CUDA 驱动的参数打包，才把它放进 GPU 的队列；GPU 算得比 CPU 发得快时，GPU 就在两个 kernel 之间空等。CUDA Graph 把一步里的 kernel 启动、参数和显存地址录下来，之后一次提交整张图重放。代价是**图里的一切都固定了**：kernel、启动参数、每个张量的地址、每个张量的形状。训练框架也用 CUDA Graph，但形状固定，一张图就够；推理的 token 数每步不同，要为一组大小各录一张、把实际大小补齐上去，下面对算子的要求由此而来（两边的对照见[《训练算子与推理算子的对比》的「CUDA Graph：两边都用，固定的东西不同」](/training-vs-inference-operators.html#5-cuda-graph两边都用固定的东西不同)）。
+decode 一步有三百多次 kernel 启动（一层约 10 个，32 层），每个 kernel 只算 64 行。启动一个 kernel，CPU 要走完 Python 层、PyTorch 的分发、CUDA 驱动的参数打包，才把它放进 GPU 的队列；GPU 算得比 CPU 发得快时，就在两个 kernel 之间空等。
+
+CUDA Graph 把一步里的 kernel 启动、参数和显存地址录下来，之后一次提交整张图重放。代价是**图里的一切都固定了**：kernel、启动参数、每个张量的地址和形状。
+
+训练框架也用 CUDA Graph，但形状固定，一张图就够；推理的 token 数每步不同，要为一组大小各录一张、把实际大小补齐上去，下面对算子的要求由此而来（两边的对照见[《训练算子与推理算子的对比》的「CUDA Graph：两边都用，固定的东西不同」](/training-vs-inference-operators.html#5-cuda-graph两边都用固定的东西不同)）。
 
 vLLM 默认在启动时按 51 个 token 数捕获：1、2、4，8 到 248 每隔 8 一个，256 到 512 每隔 16 一个（最大值是 `min(max_num_seqs × 2, 512)` 再和 `max_num_batched_tokens` 取小；B200 这一代把 512 换成 1024）。一步的 token 数向上补齐到最近的捕获大小：50 个请求的 decode 步用大小为 56 的那张图，多出的 6 行是补齐行：
 
@@ -726,12 +785,12 @@ Table: 推理特有的五类契约
 
 ## 七、本文小结
 
-1. **一步推理的算子来自五处**：cuBLAS（投影与 `lm_head`）、Inductor 现场生成的 Triton kernel（开编译时的归一化、激活、RoPE）、vLLM 自己的 CUDA / Triton kernel（KV 写入、`slot_mapping`、不开编译时的归一化与激活、custom all-reduce、一部分采样）、vLLM 维护的 FlashAttention 分支（H100 上的 attention）、FlashInfer（采样，以及张量并行时的 all-reduce）。这是单卡和默认开编译的两卡；不开编译时，大消息的 all-reduce 还会用到 PyTorch 对称内存或 NCCL。
+1. **一步推理的算子来自五处**：cuBLAS（投影与 `lm_head`）、Inductor 现场生成的 kernel（开编译时的归一化、激活、RoPE）、vLLM 自己的 kernel（KV 写入等）、vLLM 维护的 FlashAttention 分支（H100 上的 attention）、FlashInfer（采样，以及张量并行时的 all-reduce）。
 2. **prefill 与 decode 用同一批 kernel，差在形状**：投影的 M 从 8192 变成 64，attention 的 Q 长度从 2048 变成 1，两卡 all-reduce 的消息从 64 MiB 变成 512 KiB。唯一不同的选择是 CUDA Graph：64 请求的 decode 录整张图，8192 token 的 prefill 超过最大捕获大小 512，不用图。
 3. **GEMM 的算术强度 = 1 / (1/M + 1/K + 1/N)**，M 远小于 K、N 时接近 M。decode batch 64 时 `down_proj` 是 62.7 FLOP/B，远低于 H100 的拐点 295，读一遍 15.0 GB 权重至少要 4.48 ms；8192 token 的 prefill 是 2294 FLOP/B，算力受限。越过拐点需要 M 在 319 到 345 之间。
 4. **attention 在 H100 上是同一次 `flash_attn_varlen_func`**：Q 首尾相接，`cu_seqlens_q` 分段，`block_table` 指向分页 KV；KV 写入用 `slot_mapping`，读取用 `block_table`。decode attention 的算术强度 = 4 FLOP/B，与 batch 无关；64 个请求、2048 token 上下文的 decode 步读 KV 17.2 GB，比读权重的 15.0 GB 还多，上下文越长 decode 的时间越由读 KV 决定。
 5. **两卡张量并行的 all-reduce 有五种实现**：开编译时用 FlashInfer 的 all-reduce + RMSNorm 融合 kernel（H100 两卡上限 8192 token）；不开编译时按大小依次是 FlashInfer 单独的 all-reduce（不超过 2 MiB）、vLLM 的 custom all-reduce（小于 8 MiB）、PyTorch 对称内存（不超过 64 MiB，要求多播可用）、NCCL，每次调用按消息大小选。
-6. **推理特有的五类契约**：输出预分配（调用者管内存、地址固定）、跨步的持久状态（原地写 KV cache）、低比特权重格式（少读字节：组大小 128 的 4 bit 权重每个摊 4.125 bit，15.0 GB 变成 3.87 GB；权重格式属于 kernel）、采样（按分布定义「对」）、可被 CUDA Graph 捕获（地址固定、补齐行无副作用、不做主机同步、通信缓冲区预注册）。它们来自推理的三个特点：权重只读、状态跨步保留、每步很小而步数很多。
+6. **推理特有的五类契约**：输出预分配、跨步的持久状态、低比特权重格式、采样（按分布定义「对」）、可被 CUDA Graph 捕获。它们来自推理的三个特点：权重只读、状态跨步保留、每步很小而步数很多。
 
 每一类算子怎样实现、怎样接进引擎，按上面各节给出的链接读《算子开发》系列。
 
