@@ -1,0 +1,37 @@
+---
+layout: default
+---
+{%- comment -%} An old version of a post (_plugins/versions.rb): the text, its outline and its own comments; no series boxes, share bar or reading progress. {%- endcomment -%}
+{%- assign v = page.version -%}
+<div class="container" style="margin-top:6rem;">
+    <div class="row">
+        <div class="page-header">
+            <p class="h1 title">{{ page.title }}</p>
+            {% if page.subtitle %}<p class="h3 subtitle">{{ page.subtitle }}</p> {% endif %}
+        </div>
+    </div>
+</div>
+<article>
+    <div class="container">
+        <div class="row">
+            <div class="col-lg-9 col-md-12 post-container">
+                <div class="version-banner" role="note">
+                    <p><strong>这是 {{ v.date }} 的旧版</strong>，内容可能已经过时。
+                    {%- if v.posts.size > 0 %}请看新版：{% for p in v.posts %}<a href="{{ p.url | prepend: site.baseurl }}">《{{ p.title }}》</a>{% unless forloop.last %}、{% endunless %}{% endfor %}。{% else %}这篇文章已经下线。{% endif %}
+                    <span class="post-history" data-author="{{ site.github_username | strip }}" hidden><a href="{{ v.compare | prepend: site.baseurl }}">与新版对比</a></span></p>
+                    {% if v.note %}<p>替换原因：{{ v.note | escape }}</p>{% endif %}
+                </div>
+<!-- article -->
+{{ content | replace: '<img src=', '<img loading="lazy" decoding="async" src=' }}
+<!-- /article -->
+                {% include comments.html %}
+            </div>
+            <div class="col-lg-3 col-lg-offset-0 visible-lg-block sidebar-container catalog-container">
+                <div class="side-catalog">
+                    <div class="catalog-header"><h5>OUTLINE</h5></div>
+                    <ul class="catalog-body"></ul>
+                </div>
+            </div>
+        </div>
+    </div>
+</article>

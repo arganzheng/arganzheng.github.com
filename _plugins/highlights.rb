@@ -26,7 +26,7 @@ module MarkHighlights
   end
   private_class_method :highlight
 
-  [:posts, :private_posts].each do |collection|
+  [:posts, :private_posts, :versions].each do |collection|
     Jekyll::Hooks.register collection, :pre_render, priority: :low do |doc, _payload|
       doc.content = MarkHighlights.rewrite(doc.content)
     end

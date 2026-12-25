@@ -83,7 +83,7 @@ module Callouts
 end
 
 Jekyll::Hooks.register :documents, :post_convert do |doc|
-  next unless doc.output_ext == '.html' && doc.collection.label == 'posts'
+  next unless doc.output_ext == '.html' && %w[posts versions].include?(doc.collection.label)
 
   converted = Callouts.process(doc.content)
   doc.content = converted

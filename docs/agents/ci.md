@@ -50,6 +50,8 @@ Mirrors `.github/workflows/check.yml`, ~20 s. Steps:
 - `tools/run-tests.sh`: every `tools/*.test.rb` (Minitest suites of the `_plugins/` transforms). A
   new plugin test only needs to be dropped into `tools/`; CI runs the same script before the build.
 - `tools/fa-subset.py --check`.
+- `tools/versions.py check`: a figure used by an old version was edited or deleted without a copy.
+  Run `tools/versions.py sync` and commit `img/versions/`.
 - lychee offline over `_site-check` (skipped when lychee is missing or `SKIP_LINKS=1`).
 - `git diff --check`.
 

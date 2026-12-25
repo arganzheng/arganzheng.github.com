@@ -33,7 +33,7 @@ jobs:
         with:
           args: >-
             --no-progress --root-dir "${{ github.workspace }}/_site"
-            --exclude-path _site/slides --exclude-path _site/feed.xml
+            --exclude-path _site/slides --exclude-path _site/versions --exclude-path _site/feed.xml
             --scheme http --scheme https
             --exclude '^https?://(localhost|127\.0\.0\.1|arganzheng\.life|arganzheng\.github\.io)'
             --exclude '^https?://(twitter|x)\.com' --exclude '^https?://(www\.)?linkedin\.com'
