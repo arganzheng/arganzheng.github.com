@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 342" width="760" height="342" role="img" aria-labelledby="t d">
-<title id="t">8 张卡上注意力头与专家的分布</title>
-<desc id="d">不开专家并行时每个副本各存一套专家，按 TP 切；打开后 64 个专家分到 8 张卡，每卡 8 个完整专家。</desc>
+<title id="t">8 张卡上 Head 与 Expert 的分布</title>
+<desc id="d">不开 EP 时每个副本各存一套 Expert，按 TP 切；打开后 64 个 Expert 分到 8 张卡，每卡 8 个完整的。</desc>
 <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
 <marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
 <style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
@@ -9,7 +9,7 @@
 .arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
 .g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
 <rect width="760" height="342" fill="#fff" />
-<text class="title" x="12" y="22">DP = 2 × TP = 4、一层 64 个专家：开不开专家并行，每张卡放什么</text>
+<text class="title" x="12" y="22">DP = 2 × TP = 4、一层 64 个 Expert：开不开 EP，每张卡放什么</text>
 <rect x="112" y="58" width="76" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
 <text class="cellt" x="150.0" y="75.96" text-anchor="middle">GPU 0</text>
 <rect x="192" y="58" width="76" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
@@ -28,52 +28,52 @@
 <text class="cellt" x="710.0" y="75.96" text-anchor="middle">GPU 7</text>
 <text class="sub" x="270" y="50" text-anchor="middle">副本 0</text>
 <text class="sub" x="590" y="50" text-anchor="middle">副本 1</text>
-<text class="sub" x="100" y="116" text-anchor="end">注意力</text>
+<text class="sub" x="100" y="116" text-anchor="end">Attention</text>
 <text class="tick" x="100" y="134" text-anchor="end">两种情况都一样</text>
 <rect x="112" y="100" width="76" height="46" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="150" y="127" text-anchor="middle">第 1 份头</text>
+<text class="sm" x="150" y="127" text-anchor="middle">Head 分片 0</text>
 <rect x="192" y="100" width="76" height="46" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="230" y="127" text-anchor="middle">第 2 份头</text>
+<text class="sm" x="230" y="127" text-anchor="middle">Head 分片 1</text>
 <rect x="272" y="100" width="76" height="46" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="310" y="127" text-anchor="middle">第 3 份头</text>
+<text class="sm" x="310" y="127" text-anchor="middle">Head 分片 2</text>
 <rect x="352" y="100" width="76" height="46" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="390" y="127" text-anchor="middle">第 4 份头</text>
+<text class="sm" x="390" y="127" text-anchor="middle">Head 分片 3</text>
 <rect x="432" y="100" width="76" height="46" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="470" y="127" text-anchor="middle">第 1 份头</text>
+<text class="sm" x="470" y="127" text-anchor="middle">Head 分片 0</text>
 <rect x="512" y="100" width="76" height="46" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="550" y="127" text-anchor="middle">第 2 份头</text>
+<text class="sm" x="550" y="127" text-anchor="middle">Head 分片 1</text>
 <rect x="592" y="100" width="76" height="46" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="630" y="127" text-anchor="middle">第 3 份头</text>
+<text class="sm" x="630" y="127" text-anchor="middle">Head 分片 2</text>
 <rect x="672" y="100" width="76" height="46" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="710" y="127" text-anchor="middle">第 4 份头</text>
-<text class="sub" x="100" y="182" text-anchor="end">专家</text>
-<text class="tick" x="100" y="200" text-anchor="end">不开专家并行</text>
+<text class="sm" x="710" y="127" text-anchor="middle">Head 分片 3</text>
+<text class="sub" x="100" y="182" text-anchor="end">Expert</text>
+<text class="tick" x="100" y="200" text-anchor="end">不开 EP</text>
 <rect x="112" y="166" width="76" height="46" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="150" y="186" text-anchor="middle">64 个专家</text>
+<text class="sm" x="150" y="186" text-anchor="middle">64 个 Expert</text>
 <text class="sm" x="150" y="203" text-anchor="middle">各切 1/4</text>
 <rect x="192" y="166" width="76" height="46" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="230" y="186" text-anchor="middle">64 个专家</text>
+<text class="sm" x="230" y="186" text-anchor="middle">64 个 Expert</text>
 <text class="sm" x="230" y="203" text-anchor="middle">各切 1/4</text>
 <rect x="272" y="166" width="76" height="46" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="310" y="186" text-anchor="middle">64 个专家</text>
+<text class="sm" x="310" y="186" text-anchor="middle">64 个 Expert</text>
 <text class="sm" x="310" y="203" text-anchor="middle">各切 1/4</text>
 <rect x="352" y="166" width="76" height="46" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="390" y="186" text-anchor="middle">64 个专家</text>
+<text class="sm" x="390" y="186" text-anchor="middle">64 个 Expert</text>
 <text class="sm" x="390" y="203" text-anchor="middle">各切 1/4</text>
 <rect x="432" y="166" width="76" height="46" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="470" y="186" text-anchor="middle">64 个专家</text>
+<text class="sm" x="470" y="186" text-anchor="middle">64 个 Expert</text>
 <text class="sm" x="470" y="203" text-anchor="middle">各切 1/4</text>
 <rect x="512" y="166" width="76" height="46" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="550" y="186" text-anchor="middle">64 个专家</text>
+<text class="sm" x="550" y="186" text-anchor="middle">64 个 Expert</text>
 <text class="sm" x="550" y="203" text-anchor="middle">各切 1/4</text>
 <rect x="592" y="166" width="76" height="46" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="630" y="186" text-anchor="middle">64 个专家</text>
+<text class="sm" x="630" y="186" text-anchor="middle">64 个 Expert</text>
 <text class="sm" x="630" y="203" text-anchor="middle">各切 1/4</text>
 <rect x="672" y="166" width="76" height="46" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
-<text class="sm" x="710" y="186" text-anchor="middle">64 个专家</text>
+<text class="sm" x="710" y="186" text-anchor="middle">64 个 Expert</text>
 <text class="sm" x="710" y="203" text-anchor="middle">各切 1/4</text>
-<text class="sub" x="100" y="248" text-anchor="end">专家</text>
-<text class="tick" x="100" y="266" text-anchor="end">打开专家并行</text>
+<text class="sub" x="100" y="248" text-anchor="end">Expert</text>
+<text class="tick" x="100" y="266" text-anchor="end">打开 EP</text>
 <rect x="112" y="232" width="76" height="46" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" data-no-center=""/>
 <text class="sm" x="150" y="252" text-anchor="middle">E0–E7</text>
 <text class="sm" x="150" y="269" text-anchor="middle">完整的 8 个</text>
@@ -98,6 +98,6 @@
 <rect x="672" y="232" width="76" height="46" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" data-no-center=""/>
 <text class="sm" x="710" y="252" text-anchor="middle">E56–E63</text>
 <text class="sm" x="710" y="269" text-anchor="middle">完整的 8 个</text>
-<text class="cellt" x="112" y="304">不开：每个副本自己有一套专家，全机存 2 套，算的时候不跨副本</text>
-<text class="cellt" x="112" y="326">打开：8 张卡合起来只存 1 套，副本 0 的 token 也要用到副本 1 卡上的专家</text>
+<text class="cellt" x="112" y="304">不开：每个副本自己有一套 Expert，全机存 2 套，算的时候不跨副本</text>
+<text class="cellt" x="112" y="326">打开：8 张卡合起来只存 1 套，副本 0 的 Token 也要用到副本 1 卡上的 Expert</text>
 </svg>

@@ -67,7 +67,7 @@
 <text class="sub" x="280" y="100" text-anchor="middle">=</text>
 <text class="sub" x="450" y="100" text-anchor="middle">·</text>
 <text class="sub" x="585" y="113" text-anchor="middle">=</text>
-<text class="title" x="12" y="198">两张卡算：W₁ 按列切，W₂ 按行切</text>
+<text class="title" x="12" y="198">两张卡算：W₁ 按列切（Column Parallel），W₂ 按行切（Row Parallel）</text>
 <text class="cellt" x="110" y="224" text-anchor="middle">X（两张卡都有）</text>
 <text class="cellt" x="230" y="224" text-anchor="middle">W₁ 的两列</text>
 <text class="cellt" x="335" y="224" text-anchor="middle">Y 的一半</text>
@@ -155,6 +155,6 @@
 <rect x="615" y="306" width="28" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
 <text class="numb" x="629.0" y="323.96" text-anchor="middle">+</text>
 <path class="arr" d="M629,274 L629,306 M629,334 L629,366" stroke-dasharray="4 3"/>
-<text class="cellt" x="690" y="322" text-anchor="middle">两卡相加</text>
+<text class="cellt" x="690" y="322" text-anchor="middle">All-Reduce</text>
 <text class="cellt" x="12" y="436">中间的 Y 不用传：GPU 0 算出的正好是 W₂ 前两行要的。只有最后的部分和要相加：1 + 10 = 11，2 + 4 = 6</text>
 </svg>

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 380" width="760" height="380" role="img" aria-labelledby="t d">
-<title id="t">EP 的按需发送</title>
+<title id="t">EP 的 All-to-All 做法</title>
 <desc id="d">只有 t0 和 t3 各跨卡一次，结果仍是 [4,6,21,28]。</desc>
 <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
 <marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
@@ -9,12 +9,12 @@
 .arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
 .g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
 <rect width="760" height="380" fill="#fff" />
-<text class="title" x="12" y="22">按需发送：只把 token 发给它选中的专家所在的卡</text>
+<text class="title" x="12" y="22">All-to-All：只把 Token 发给目标 Expert 所在的 GPU</text>
 <rect x="12" y="36" width="360" height="30" fill="#f5f5f5" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
-<text class="sub" x="192" y="56" text-anchor="middle">GPU 0：放专家 E0（×2）、E1（×4）</text>
+<text class="sub" x="192" y="56" text-anchor="middle">GPU 0：Expert E0（×2）、E1（×4）</text>
 <rect x="388" y="36" width="360" height="30" fill="#f5f5f5" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
-<text class="sub" x="568" y="56" text-anchor="middle">GPU 1：放专家 E2（×6）、E3（×8）</text>
-<text class="cellt" x="12" y="90">① 同样 4 个 token，同样的选择：t0 → E0、E2　t1 → E0、E1　t2 → E2、E3　t3 → E1、E3</text>
+<text class="sub" x="568" y="56" text-anchor="middle">GPU 1：Expert E2（×6）、E3（×8）</text>
+<text class="cellt" x="12" y="90">① 同样 4 个 Token，同样的路由结果：t0 → E0、E2　t1 → E0、E1　t2 → E2、E3　t3 → E1、E3</text>
 <rect x="140" y="100" width="52" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
 <text class="num" x="166.0" y="117.96" text-anchor="middle">1</text>
 <rect x="192" y="100" width="52" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
@@ -23,8 +23,8 @@
 <text class="num" x="542.0" y="117.96" text-anchor="middle">3</text>
 <rect x="568" y="100" width="52" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
 <text class="num" x="594.0" y="117.96" text-anchor="middle">4</text>
-<text class="cellt" x="12" y="156">② 只发 2 份</text>
-<text class="cellt" x="182" y="156">t0 要用 E2，发给 GPU 1；t3 要用 E1，发给 GPU 0</text>
+<text class="cellt" x="12" y="156">② Dispatch：只发 2 份</text>
+<text class="cellt" x="210" y="156">t0 要用 E2，发给 GPU 1；t3 要用 E1，发给 GPU 0</text>
 <rect x="114" y="190" width="52" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
 <text class="num" x="140.0" y="207.96" text-anchor="middle">1</text>
 <rect x="166" y="190" width="52" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
@@ -38,7 +38,7 @@
 <rect x="594" y="190" width="52" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
 <text class="num" x="620.0" y="207.96" text-anchor="middle">4</text>
 <path class="arr" d="M166,128 L166,172 L516,172 L516,190" marker-end="url(#ar)"/><path class="cut" d="M594,128 L594,180 L244,180 L244,190" marker-end="url(#ar)"/>
-<text class="cellt" x="12" y="246">③ 每张卡对收到的 token 算自己的专家</text>
+<text class="cellt" x="12" y="246">③ 本地 Expert 计算：对收到的 Token 算自己的 Expert</text>
 <rect x="114" y="256" width="52" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
 <text class="num" x="140.0" y="273.96" text-anchor="middle">1</text>
 <rect x="166" y="256" width="52" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
@@ -51,7 +51,7 @@
 <text class="num" x="568.0" y="273.96" text-anchor="middle">21</text>
 <rect x="594" y="256" width="52" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
 <text class="num" x="620.0" y="273.96" text-anchor="middle">24</text>
-<text class="cellt" x="12" y="312">④ 算完的结果沿原路发回去再相加：GPU 1 把 3 发给 t0，GPU 0 把 4 发给 t3</text>
+<text class="cellt" x="12" y="312">④ Combine：结果发回源 GPU 再相加：GPU 1 把 3 发给 t0，GPU 0 把 4 发给 t3</text>
 <rect x="140" y="322" width="52" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
 <text class="num" x="166.0" y="339.96" text-anchor="middle">4</text>
 <rect x="192" y="322" width="52" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />

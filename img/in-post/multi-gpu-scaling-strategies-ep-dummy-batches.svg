@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 236" width="760" height="236" role="img" aria-labelledby="t d">
-<title id="t">MoE 副本的空批次与同步</title>
-<desc id="d">副本 0 第 1–10 步有请求，副本 1 第 4–8 步有请求，其余各步跑空批次；第 1、16 步同步一次是否还有请求。</desc>
+<title id="t">MoE 副本的 dummy batch 与同步</title>
+<desc id="d">副本 0 第 1–10 步有请求，副本 1 第 4–8 步有请求，其余 step 跑 dummy batch；第 1、16 步同步一次是否还有请求。</desc>
 <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
 <marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
 <style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
@@ -9,93 +9,93 @@
 .arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
 .g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
 <rect width="760" height="236" fill="#fff" />
-<text class="title" x="12" y="22">两个 MoE 副本一起走每一步，没有请求也要跑空批次</text>
-<text class="tick" x="108.0" y="50" text-anchor="middle">1</text>
-<text class="tick" x="148.0" y="50" text-anchor="middle">2</text>
-<text class="tick" x="188.0" y="50" text-anchor="middle">3</text>
-<text class="tick" x="228.0" y="50" text-anchor="middle">4</text>
-<text class="tick" x="268.0" y="50" text-anchor="middle">5</text>
-<text class="tick" x="308.0" y="50" text-anchor="middle">6</text>
-<text class="tick" x="348.0" y="50" text-anchor="middle">7</text>
-<text class="tick" x="388.0" y="50" text-anchor="middle">8</text>
-<text class="tick" x="428.0" y="50" text-anchor="middle">9</text>
-<text class="tick" x="468.0" y="50" text-anchor="middle">10</text>
-<text class="tick" x="508.0" y="50" text-anchor="middle">11</text>
-<text class="tick" x="548.0" y="50" text-anchor="middle">12</text>
-<text class="tick" x="588.0" y="50" text-anchor="middle">13</text>
-<text class="tick" x="628.0" y="50" text-anchor="middle">14</text>
-<text class="tick" x="668.0" y="50" text-anchor="middle">15</text>
-<text class="tick" x="708.0" y="50" text-anchor="middle">16</text>
-<text class="tick" x="80" y="50" text-anchor="end">第几步</text>
-<rect x="88" y="60" width="40" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="sm" x="108.0" y="80.96" text-anchor="middle">R0</text>
-<rect x="128" y="60" width="40" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="sm" x="148.0" y="80.96" text-anchor="middle">R0</text>
-<rect x="168" y="60" width="40" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="sm" x="188.0" y="80.96" text-anchor="middle">R0</text>
-<rect x="208" y="60" width="40" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="sm" x="228.0" y="80.96" text-anchor="middle">R0</text>
-<rect x="248" y="60" width="40" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="sm" x="268.0" y="80.96" text-anchor="middle">R0</text>
-<rect x="288" y="60" width="40" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="sm" x="308.0" y="80.96" text-anchor="middle">R0</text>
-<rect x="328" y="60" width="40" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="sm" x="348.0" y="80.96" text-anchor="middle">R0</text>
-<rect x="368" y="60" width="40" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="sm" x="388.0" y="80.96" text-anchor="middle">R0</text>
-<rect x="408" y="60" width="40" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="sm" x="428.0" y="80.96" text-anchor="middle">R0</text>
-<rect x="448" y="60" width="40" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="sm" x="468.0" y="80.96" text-anchor="middle">R0</text>
-<rect x="488" y="60" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="508.0" y="80.96" text-anchor="middle">空</text>
-<rect x="528" y="60" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="548.0" y="80.96" text-anchor="middle">空</text>
-<rect x="568" y="60" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="588.0" y="80.96" text-anchor="middle">空</text>
-<rect x="608" y="60" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="628.0" y="80.96" text-anchor="middle">空</text>
-<rect x="648" y="60" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="668.0" y="80.96" text-anchor="middle">空</text>
-<rect x="688" y="60" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="708.0" y="80.96" text-anchor="middle">空</text>
-<rect x="88" y="104" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="108.0" y="124.96" text-anchor="middle">空</text>
-<rect x="128" y="104" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="148.0" y="124.96" text-anchor="middle">空</text>
-<rect x="168" y="104" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="188.0" y="124.96" text-anchor="middle">空</text>
-<rect x="208" y="104" width="40" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
-<text class="sm" x="228.0" y="124.96" text-anchor="middle">R1</text>
-<rect x="248" y="104" width="40" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
-<text class="sm" x="268.0" y="124.96" text-anchor="middle">R1</text>
-<rect x="288" y="104" width="40" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
-<text class="sm" x="308.0" y="124.96" text-anchor="middle">R1</text>
-<rect x="328" y="104" width="40" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
-<text class="sm" x="348.0" y="124.96" text-anchor="middle">R1</text>
-<rect x="368" y="104" width="40" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
-<text class="sm" x="388.0" y="124.96" text-anchor="middle">R1</text>
-<rect x="408" y="104" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="428.0" y="124.96" text-anchor="middle">空</text>
-<rect x="448" y="104" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="468.0" y="124.96" text-anchor="middle">空</text>
-<rect x="488" y="104" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="508.0" y="124.96" text-anchor="middle">空</text>
-<rect x="528" y="104" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="548.0" y="124.96" text-anchor="middle">空</text>
-<rect x="568" y="104" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="588.0" y="124.96" text-anchor="middle">空</text>
-<rect x="608" y="104" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="628.0" y="124.96" text-anchor="middle">空</text>
-<rect x="648" y="104" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="668.0" y="124.96" text-anchor="middle">空</text>
-<rect x="688" y="104" width="40" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
-<text class="sm" x="708.0" y="124.96" text-anchor="middle">空</text>
-<text class="sub" x="80" y="82" text-anchor="end">副本 0</text>
-<text class="sub" x="80" y="126" text-anchor="end">副本 1</text>
-<path class="arr" d="M108.0,172 L108.0,140" marker-end="url(#ar)" />
-<path class="arr" d="M708.0,172 L708.0,140" marker-end="url(#ar)" />
-<text class="cellt" x="108" y="190" text-anchor="middle">第 1 步问一次</text>
-<text class="cellt" x="648" y="190" text-anchor="middle">第 16 步再问：都没有请求了，一起停</text>
-<text class="cellt" x="12" y="220">问的是：「还有谁有没做完的请求？」每 16 步问一次，所以第 11 到 16 步两边都在空跑</text>
+<text class="title" x="12" y="22">两个 MoE 副本一起走每个 step，没有请求也要跑 dummy batch</text>
+<text class="tick" x="93.0" y="50" text-anchor="middle">1</text>
+<text class="tick" x="135.0" y="50" text-anchor="middle">2</text>
+<text class="tick" x="177.0" y="50" text-anchor="middle">3</text>
+<text class="tick" x="219.0" y="50" text-anchor="middle">4</text>
+<text class="tick" x="261.0" y="50" text-anchor="middle">5</text>
+<text class="tick" x="303.0" y="50" text-anchor="middle">6</text>
+<text class="tick" x="345.0" y="50" text-anchor="middle">7</text>
+<text class="tick" x="387.0" y="50" text-anchor="middle">8</text>
+<text class="tick" x="429.0" y="50" text-anchor="middle">9</text>
+<text class="tick" x="471.0" y="50" text-anchor="middle">10</text>
+<text class="tick" x="513.0" y="50" text-anchor="middle">11</text>
+<text class="tick" x="555.0" y="50" text-anchor="middle">12</text>
+<text class="tick" x="597.0" y="50" text-anchor="middle">13</text>
+<text class="tick" x="639.0" y="50" text-anchor="middle">14</text>
+<text class="tick" x="681.0" y="50" text-anchor="middle">15</text>
+<text class="tick" x="723.0" y="50" text-anchor="middle">16</text>
+<text class="tick" x="66" y="50" text-anchor="end">step</text>
+<rect x="72" y="60" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="93.0" y="80.96" text-anchor="middle">R0</text>
+<rect x="114" y="60" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="135.0" y="80.96" text-anchor="middle">R0</text>
+<rect x="156" y="60" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="177.0" y="80.96" text-anchor="middle">R0</text>
+<rect x="198" y="60" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="219.0" y="80.96" text-anchor="middle">R0</text>
+<rect x="240" y="60" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="261.0" y="80.96" text-anchor="middle">R0</text>
+<rect x="282" y="60" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="303.0" y="80.96" text-anchor="middle">R0</text>
+<rect x="324" y="60" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="345.0" y="80.96" text-anchor="middle">R0</text>
+<rect x="366" y="60" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="387.0" y="80.96" text-anchor="middle">R0</text>
+<rect x="408" y="60" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="429.0" y="80.96" text-anchor="middle">R0</text>
+<rect x="450" y="60" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="471.0" y="80.96" text-anchor="middle">R0</text>
+<rect x="492" y="60" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="513.0" y="80.96" text-anchor="middle">dummy</text>
+<rect x="534" y="60" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="555.0" y="80.96" text-anchor="middle">dummy</text>
+<rect x="576" y="60" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="597.0" y="80.96" text-anchor="middle">dummy</text>
+<rect x="618" y="60" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="639.0" y="80.96" text-anchor="middle">dummy</text>
+<rect x="660" y="60" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="681.0" y="80.96" text-anchor="middle">dummy</text>
+<rect x="702" y="60" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="723.0" y="80.96" text-anchor="middle">dummy</text>
+<rect x="72" y="104" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="93.0" y="124.96" text-anchor="middle">dummy</text>
+<rect x="114" y="104" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="135.0" y="124.96" text-anchor="middle">dummy</text>
+<rect x="156" y="104" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="177.0" y="124.96" text-anchor="middle">dummy</text>
+<rect x="198" y="104" width="42" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="219.0" y="124.96" text-anchor="middle">R1</text>
+<rect x="240" y="104" width="42" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="261.0" y="124.96" text-anchor="middle">R1</text>
+<rect x="282" y="104" width="42" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="303.0" y="124.96" text-anchor="middle">R1</text>
+<rect x="324" y="104" width="42" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="345.0" y="124.96" text-anchor="middle">R1</text>
+<rect x="366" y="104" width="42" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="387.0" y="124.96" text-anchor="middle">R1</text>
+<rect x="408" y="104" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="429.0" y="124.96" text-anchor="middle">dummy</text>
+<rect x="450" y="104" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="471.0" y="124.96" text-anchor="middle">dummy</text>
+<rect x="492" y="104" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="513.0" y="124.96" text-anchor="middle">dummy</text>
+<rect x="534" y="104" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="555.0" y="124.96" text-anchor="middle">dummy</text>
+<rect x="576" y="104" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="597.0" y="124.96" text-anchor="middle">dummy</text>
+<rect x="618" y="104" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="639.0" y="124.96" text-anchor="middle">dummy</text>
+<rect x="660" y="104" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="681.0" y="124.96" text-anchor="middle">dummy</text>
+<rect x="702" y="104" width="42" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="723.0" y="124.96" text-anchor="middle">dummy</text>
+<text class="sub" x="64" y="82" text-anchor="end">副本 0</text>
+<text class="sub" x="64" y="126" text-anchor="end">副本 1</text>
+<path class="arr" d="M93.0,172 L93.0,140" marker-end="url(#ar)" />
+<path class="arr" d="M723.0,172 L723.0,140" marker-end="url(#ar)" />
+<text class="cellt" x="92" y="190" text-anchor="middle">step 1 问一次</text>
+<text class="cellt" x="662" y="190" text-anchor="middle">step 16 再问：都没有请求了，一起停</text>
+<text class="cellt" x="12" y="220">问的是：「还有谁有没做完的请求？」每 16 个 step 问一次，所以 step 11 到 16 两边都在空跑</text>
 </svg>

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 398" width="760" height="398" role="img" aria-labelledby="t d">
-<title id="t">PP 的在途批次：一批与四批</title>
-<desc id="d">一批时每个时刻只有一段在算；四批错开后从 t3 起四段全满，每批仍是四格出一个 token。</desc>
+<title id="t">PP 同时在路上的 microbatch：一个与四个</title>
+<desc id="d">一个 microbatch 时每个时刻只有一个 Stage 在算；四个错开后从 t3 起四个 Stage 全满，每个 microbatch 仍是四格出一个 token。</desc>
 <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
 <marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
 <style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
@@ -9,7 +9,7 @@
 .arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
 .g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
 <rect width="760" height="398" fill="#fff" />
-<text class="title" x="12" y="22">只有一批请求：任何时刻只有一张卡在干活</text>
+<text class="title" x="12" y="22">只有一个 microbatch：任何时刻只有一张卡在干活</text>
 <text class="tick" x="132.0" y="44" text-anchor="middle">t0</text>
 <text class="tick" x="204.0" y="44" text-anchor="middle">t1</text>
 <text class="tick" x="276.0" y="44" text-anchor="middle">t2</text>
@@ -19,9 +19,9 @@
 <text class="tick" x="564.0" y="44" text-anchor="middle">t6</text>
 <text class="tick" x="636.0" y="44" text-anchor="middle">t7</text>
 <text class="tick" x="708.0" y="44" text-anchor="middle">t8</text>
-<text class="cellt" x="86" y="70" text-anchor="end">第 0 段</text>
+<text class="cellt" x="86" y="70" text-anchor="end">Stage 0</text>
 <rect x="96" y="52" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="132.0" y="69.96" text-anchor="middle">A 第 1 步</text>
+<text class="cellt" x="132.0" y="69.96" text-anchor="middle">A · step 1</text>
 <rect x="168" y="52" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="204.0" y="69.96" text-anchor="middle">空闲</text>
 <rect x="240" y="52" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
@@ -29,7 +29,7 @@
 <rect x="312" y="52" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="348.0" y="69.96" text-anchor="middle">空闲</text>
 <rect x="384" y="52" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="420.0" y="69.96" text-anchor="middle">A 第 2 步</text>
+<text class="cellt" x="420.0" y="69.96" text-anchor="middle">A · step 2</text>
 <rect x="456" y="52" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="492.0" y="69.96" text-anchor="middle">空闲</text>
 <rect x="528" y="52" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
@@ -37,12 +37,12 @@
 <rect x="600" y="52" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="636.0" y="69.96" text-anchor="middle">空闲</text>
 <rect x="672" y="52" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="708.0" y="69.96" text-anchor="middle">A 第 3 步</text>
-<text class="cellt" x="86" y="100" text-anchor="end">第 1 段</text>
+<text class="cellt" x="708.0" y="69.96" text-anchor="middle">A · step 3</text>
+<text class="cellt" x="86" y="100" text-anchor="end">Stage 1</text>
 <rect x="96" y="82" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="132.0" y="99.96" text-anchor="middle">空闲</text>
 <rect x="168" y="82" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="204.0" y="99.96" text-anchor="middle">A 第 1 步</text>
+<text class="cellt" x="204.0" y="99.96" text-anchor="middle">A · step 1</text>
 <rect x="240" y="82" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="276.0" y="99.96" text-anchor="middle">空闲</text>
 <rect x="312" y="82" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
@@ -50,20 +50,20 @@
 <rect x="384" y="82" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="420.0" y="99.96" text-anchor="middle">空闲</text>
 <rect x="456" y="82" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="492.0" y="99.96" text-anchor="middle">A 第 2 步</text>
+<text class="cellt" x="492.0" y="99.96" text-anchor="middle">A · step 2</text>
 <rect x="528" y="82" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="564.0" y="99.96" text-anchor="middle">空闲</text>
 <rect x="600" y="82" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="636.0" y="99.96" text-anchor="middle">空闲</text>
 <rect x="672" y="82" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="708.0" y="99.96" text-anchor="middle">空闲</text>
-<text class="cellt" x="86" y="130" text-anchor="end">第 2 段</text>
+<text class="cellt" x="86" y="130" text-anchor="end">Stage 2</text>
 <rect x="96" y="112" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="132.0" y="129.96" text-anchor="middle">空闲</text>
 <rect x="168" y="112" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="204.0" y="129.96" text-anchor="middle">空闲</text>
 <rect x="240" y="112" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="276.0" y="129.96" text-anchor="middle">A 第 1 步</text>
+<text class="cellt" x="276.0" y="129.96" text-anchor="middle">A · step 1</text>
 <rect x="312" y="112" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="348.0" y="129.96" text-anchor="middle">空闲</text>
 <rect x="384" y="112" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
@@ -71,12 +71,12 @@
 <rect x="456" y="112" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="492.0" y="129.96" text-anchor="middle">空闲</text>
 <rect x="528" y="112" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="564.0" y="129.96" text-anchor="middle">A 第 2 步</text>
+<text class="cellt" x="564.0" y="129.96" text-anchor="middle">A · step 2</text>
 <rect x="600" y="112" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="636.0" y="129.96" text-anchor="middle">空闲</text>
 <rect x="672" y="112" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="708.0" y="129.96" text-anchor="middle">空闲</text>
-<text class="cellt" x="86" y="160" text-anchor="end">第 3 段</text>
+<text class="cellt" x="86" y="160" text-anchor="end">Stage 3</text>
 <rect x="96" y="142" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="132.0" y="159.96" text-anchor="middle">空闲</text>
 <rect x="168" y="142" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
@@ -84,7 +84,7 @@
 <rect x="240" y="142" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="276.0" y="159.96" text-anchor="middle">空闲</text>
 <rect x="312" y="142" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="348.0" y="159.96" text-anchor="middle">A 第 1 步</text>
+<text class="cellt" x="348.0" y="159.96" text-anchor="middle">A · step 1</text>
 <rect x="384" y="142" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="420.0" y="159.96" text-anchor="middle">空闲</text>
 <rect x="456" y="142" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
@@ -92,10 +92,10 @@
 <rect x="528" y="142" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="564.0" y="159.96" text-anchor="middle">空闲</text>
 <rect x="600" y="142" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="636.0" y="159.96" text-anchor="middle">A 第 2 步</text>
+<text class="cellt" x="636.0" y="159.96" text-anchor="middle">A · step 2</text>
 <rect x="672" y="142" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="708.0" y="159.96" text-anchor="middle">空闲</text>
-<text class="title" x="12" y="204">四批请求错开走：填满之后四张卡都在干活</text>
+<text class="title" x="12" y="204">四个 microbatch 错开走：填满之后四张卡都在干活</text>
 <text class="tick" x="132.0" y="226" text-anchor="middle">t0</text>
 <text class="tick" x="204.0" y="226" text-anchor="middle">t1</text>
 <text class="tick" x="276.0" y="226" text-anchor="middle">t2</text>
@@ -105,64 +105,64 @@
 <text class="tick" x="564.0" y="226" text-anchor="middle">t6</text>
 <text class="tick" x="636.0" y="226" text-anchor="middle">t7</text>
 <text class="tick" x="708.0" y="226" text-anchor="middle">t8</text>
-<text class="cellt" x="86" y="252" text-anchor="end">第 0 段</text>
+<text class="cellt" x="86" y="252" text-anchor="end">Stage 0</text>
 <rect x="96" y="234" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="132.0" y="251.96" text-anchor="middle">A 第 1 步</text>
+<text class="cellt" x="132.0" y="251.96" text-anchor="middle">A · step 1</text>
 <rect x="168" y="234" width="72" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
-<text class="cellt" x="204.0" y="251.96" text-anchor="middle">B 第 1 步</text>
+<text class="cellt" x="204.0" y="251.96" text-anchor="middle">B · step 1</text>
 <rect x="240" y="234" width="72" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
-<text class="cellt" x="276.0" y="251.96" text-anchor="middle">C 第 1 步</text>
+<text class="cellt" x="276.0" y="251.96" text-anchor="middle">C · step 1</text>
 <rect x="312" y="234" width="72" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
-<text class="cellt" x="348.0" y="251.96" text-anchor="middle">D 第 1 步</text>
+<text class="cellt" x="348.0" y="251.96" text-anchor="middle">D · step 1</text>
 <rect x="384" y="234" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="420.0" y="251.96" text-anchor="middle">A 第 2 步</text>
+<text class="cellt" x="420.0" y="251.96" text-anchor="middle">A · step 2</text>
 <rect x="456" y="234" width="72" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
-<text class="cellt" x="492.0" y="251.96" text-anchor="middle">B 第 2 步</text>
+<text class="cellt" x="492.0" y="251.96" text-anchor="middle">B · step 2</text>
 <rect x="528" y="234" width="72" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
-<text class="cellt" x="564.0" y="251.96" text-anchor="middle">C 第 2 步</text>
+<text class="cellt" x="564.0" y="251.96" text-anchor="middle">C · step 2</text>
 <rect x="600" y="234" width="72" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
-<text class="cellt" x="636.0" y="251.96" text-anchor="middle">D 第 2 步</text>
+<text class="cellt" x="636.0" y="251.96" text-anchor="middle">D · step 2</text>
 <rect x="672" y="234" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="708.0" y="251.96" text-anchor="middle">A 第 3 步</text>
-<text class="cellt" x="86" y="282" text-anchor="end">第 1 段</text>
+<text class="cellt" x="708.0" y="251.96" text-anchor="middle">A · step 3</text>
+<text class="cellt" x="86" y="282" text-anchor="end">Stage 1</text>
 <rect x="96" y="264" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="132.0" y="281.96" text-anchor="middle">空闲</text>
 <rect x="168" y="264" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="204.0" y="281.96" text-anchor="middle">A 第 1 步</text>
+<text class="cellt" x="204.0" y="281.96" text-anchor="middle">A · step 1</text>
 <rect x="240" y="264" width="72" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
-<text class="cellt" x="276.0" y="281.96" text-anchor="middle">B 第 1 步</text>
+<text class="cellt" x="276.0" y="281.96" text-anchor="middle">B · step 1</text>
 <rect x="312" y="264" width="72" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
-<text class="cellt" x="348.0" y="281.96" text-anchor="middle">C 第 1 步</text>
+<text class="cellt" x="348.0" y="281.96" text-anchor="middle">C · step 1</text>
 <rect x="384" y="264" width="72" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
-<text class="cellt" x="420.0" y="281.96" text-anchor="middle">D 第 1 步</text>
+<text class="cellt" x="420.0" y="281.96" text-anchor="middle">D · step 1</text>
 <rect x="456" y="264" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="492.0" y="281.96" text-anchor="middle">A 第 2 步</text>
+<text class="cellt" x="492.0" y="281.96" text-anchor="middle">A · step 2</text>
 <rect x="528" y="264" width="72" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
-<text class="cellt" x="564.0" y="281.96" text-anchor="middle">B 第 2 步</text>
+<text class="cellt" x="564.0" y="281.96" text-anchor="middle">B · step 2</text>
 <rect x="600" y="264" width="72" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
-<text class="cellt" x="636.0" y="281.96" text-anchor="middle">C 第 2 步</text>
+<text class="cellt" x="636.0" y="281.96" text-anchor="middle">C · step 2</text>
 <rect x="672" y="264" width="72" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
-<text class="cellt" x="708.0" y="281.96" text-anchor="middle">D 第 2 步</text>
-<text class="cellt" x="86" y="312" text-anchor="end">第 2 段</text>
+<text class="cellt" x="708.0" y="281.96" text-anchor="middle">D · step 2</text>
+<text class="cellt" x="86" y="312" text-anchor="end">Stage 2</text>
 <rect x="96" y="294" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="132.0" y="311.96" text-anchor="middle">空闲</text>
 <rect x="168" y="294" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="204.0" y="311.96" text-anchor="middle">空闲</text>
 <rect x="240" y="294" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="276.0" y="311.96" text-anchor="middle">A 第 1 步</text>
+<text class="cellt" x="276.0" y="311.96" text-anchor="middle">A · step 1</text>
 <rect x="312" y="294" width="72" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
-<text class="cellt" x="348.0" y="311.96" text-anchor="middle">B 第 1 步</text>
+<text class="cellt" x="348.0" y="311.96" text-anchor="middle">B · step 1</text>
 <rect x="384" y="294" width="72" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
-<text class="cellt" x="420.0" y="311.96" text-anchor="middle">C 第 1 步</text>
+<text class="cellt" x="420.0" y="311.96" text-anchor="middle">C · step 1</text>
 <rect x="456" y="294" width="72" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
-<text class="cellt" x="492.0" y="311.96" text-anchor="middle">D 第 1 步</text>
+<text class="cellt" x="492.0" y="311.96" text-anchor="middle">D · step 1</text>
 <rect x="528" y="294" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="564.0" y="311.96" text-anchor="middle">A 第 2 步</text>
+<text class="cellt" x="564.0" y="311.96" text-anchor="middle">A · step 2</text>
 <rect x="600" y="294" width="72" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
-<text class="cellt" x="636.0" y="311.96" text-anchor="middle">B 第 2 步</text>
+<text class="cellt" x="636.0" y="311.96" text-anchor="middle">B · step 2</text>
 <rect x="672" y="294" width="72" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
-<text class="cellt" x="708.0" y="311.96" text-anchor="middle">C 第 2 步</text>
-<text class="cellt" x="86" y="342" text-anchor="end">第 3 段</text>
+<text class="cellt" x="708.0" y="311.96" text-anchor="middle">C · step 2</text>
+<text class="cellt" x="86" y="342" text-anchor="end">Stage 3</text>
 <rect x="96" y="324" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="132.0" y="341.96" text-anchor="middle">空闲</text>
 <rect x="168" y="324" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
@@ -170,16 +170,16 @@
 <rect x="240" y="324" width="72" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
 <text class="cellt" x="276.0" y="341.96" text-anchor="middle">空闲</text>
 <rect x="312" y="324" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="348.0" y="341.96" text-anchor="middle">A 第 1 步</text>
+<text class="cellt" x="348.0" y="341.96" text-anchor="middle">A · step 1</text>
 <rect x="384" y="324" width="72" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
-<text class="cellt" x="420.0" y="341.96" text-anchor="middle">B 第 1 步</text>
+<text class="cellt" x="420.0" y="341.96" text-anchor="middle">B · step 1</text>
 <rect x="456" y="324" width="72" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
-<text class="cellt" x="492.0" y="341.96" text-anchor="middle">C 第 1 步</text>
+<text class="cellt" x="492.0" y="341.96" text-anchor="middle">C · step 1</text>
 <rect x="528" y="324" width="72" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
-<text class="cellt" x="564.0" y="341.96" text-anchor="middle">D 第 1 步</text>
+<text class="cellt" x="564.0" y="341.96" text-anchor="middle">D · step 1</text>
 <rect x="600" y="324" width="72" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="636.0" y="341.96" text-anchor="middle">A 第 2 步</text>
+<text class="cellt" x="636.0" y="341.96" text-anchor="middle">A · step 2</text>
 <rect x="672" y="324" width="72" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
-<text class="cellt" x="708.0" y="341.96" text-anchor="middle">B 第 2 步</text>
-<text class="cellt" x="12" y="384">每格约 10.5 ms（读完一段 35.3 GB 权重的下限）。A 的第 2 步要等第 1 步走完四段，所以每批都是四格出一个 token</text>
+<text class="cellt" x="708.0" y="341.96" text-anchor="middle">B · step 2</text>
+<text class="cellt" x="12" y="384">每格约 10.5 ms（读完一个 Stage 35.3 GB 权重的下限）。A 的 step 2 要等 step 1 走完四个 Stage，所以每个 microbatch 都是四格出一个 token</text>
 </svg>

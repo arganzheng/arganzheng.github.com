@@ -75,7 +75,7 @@ flowchart TB
 | [第六篇：KV Cache](/kv-cache-memory-core.html) | 历史状态放哪、如何复用、何时释放？Prefix Cache 怎样查命中、先驱逐谁、什么负载让命中率塌掉？混合注意力模型怎样用 KV cache group 共用块池、省多少？KV 存 FP8 时 scale 从哪来、哪些后端支持、并发多多少？ | 显存是被"不确定性"浪费的：按块分页、块满才进 Prefix Cache（链式哈希 + `ref_cnt`）；让 KV 更小有系统 / 架构 / 数值三个正交层面<br/>命中从链头逐块查、上限 `num_tokens − 1`；空闲队列 LRU，同一请求链尾先走<br/>混合模型按规格分 KV cache group，页大小统一后共用一个 `BlockPool`，滑窗组只留窗口内的块<br/>FP8 按张量的 scale 每层一对标量，checkpoint 没有就是 1.0 | 旧系统有效 KV 只占 20.4%–38.2%<br/>`block_size` 16、每卡一块 640 KB<br/>2050 token 129 块、2000 token 125 块全部命中<br/>MHA 64 头 2.56 MB → GQA-8 320 KB → FP8 160 KB（16 倍）<br/>Gemma-3-27B 7 个 group，32K 请求 15.5 GiB → 2.98 GiB（5.2×）<br/>FP8 每卡块池 81,920 → 163,840 块，8K 请求并发 160 → 320 |
 | [第七篇：GPU 执行](/gpu-execution-kernels-and-graphs.html) | `SchedulerOutput` 怎样变成 kernel 要的 `input_ids`、`slot_mapping`、`block_table`，一步之内 CPU 与 GPU 在哪里等谁？已经确定要算的 token 怎么算得更快？能不能少跑几轮 forward？ | 翻译层：`_update_states()` → `_prepare_inputs()` → attention metadata → 选 CUDA Graph / eager；`execute_model()` 全程异步，整步唯一的同步点在采样结果 D2H<br/>浪费只有四种：等 CPU 发指令（CUDA Graph）、等 HBM（FlashAttention、融合）、每个数太胖（量化）、轮次太多（投机解码）<br/>开编译时 CustomOp 走参考实现，Inductor 融原语，vLLM 的融合 pass 只补通信、手写算子与 KV 写入，且只在 PIECEWISE 切出的段内<br/>投机解码无损（拒绝采样保证分布不变），只把每步决定的位置数从 1 改成 1 + K：`1 + K` 进预算、`num_lookahead_tokens` 预留 KV、步后回滚 `num_computed_tokens` | Prefill 92 ms（40% MFU）占 3%、300 步 decode 3000 ms 占 97%<br/>一步约 10 ms，权重读取下界 5.3 ms<br/>capture sizes [1, 2, 4] + 8 步进到 256 + 16 步进到 512，默认 `FULL_AND_PIECEWISE`<br/>80 层切成约 81 段图<br/>18 个融合 pass 类，例子默认只开 all-reduce + RMSNorm，≤ 32 token 生效<br/>FP8 1979 vs BF16 989 TFLOPS<br/>投机临界点约 300 token / 步 / 卡：batch 1、接受长度 2.5 约 2.1×，batch 128 每步慢 1.9 倍 |
 | [第八篇：从 token 到响应](/tokens-to-response-output-parsing.html) | token 怎样还原成文本、切成三个字段？怎样保证工具调用的格式？ | 公共协程还原文本，每个请求一个协程解析并发送<br/>不能确定的先不发：半个字、停止词的开头、不完整的函数名<br/>解析器认的格式必须和模板教的一致 | 停止词长 n，末尾扣住 n − 1 个字<br/>20 个 token：第 9 步发函数名，第 13–18 步发参数，第 20 步发结束原因<br/>`required` 保证调用格式，`strict` 才保证参数符合 schema |
-| [第九篇：Multi-GPU](/multi-gpu-scaling-strategies.html) | 一张卡不够时，模型和 KV 怎样分到多张卡上？要付出什么代价？ | 装得下就复制：DP<br/>装不下就切：TP 切每一层、PP 按层分段、EP 分专家、CP 按 token 切<br/>通信越频繁，卡要放得越近 | TP 每层 2 次 all-reduce，80 层每步 160 次，留在机内 NVLink<br/>8 张卡：TP8 约 550 个请求，DP2×TP4 约 370 个<br/>PP4 单请求每 token 约 42 ms，TP4 约 10.5 ms<br/>总卡数 = DP × PP × PCP × TP，EP 与 DCP 不占额外的卡 |
+| [第九篇：Multi-GPU](/multi-gpu-scaling-strategies.html) | 一张卡不够时，模型和 KV 怎样分到多张卡上？要付出什么代价？ | 装得下就复制：DP<br/>装不下就切：TP 切每一层、PP 按层分成 Stage、EP 分 Expert、CP 按 token 切<br/>通信越频繁，卡要放得越近 | TP 每层 2 次 All-Reduce，80 层每步 160 次，留在机内 NVLink<br/>8 张卡：TP8 约 550 个请求，DP2×TP4 约 370 个<br/>PP4 单请求每 token 约 42 ms，TP4 约 10.5 ms<br/>总卡数 = DP × PP × PCP × TP，EP 与 DCP 不占额外的卡 |
 | [第十篇：PD 分离](/prefill-decode-disaggregation.html) | Prefill 产生的状态怎么办、Decode 何时接管、D 满了 P 还收不收？ | 三个设计问题：计算如何拆、状态如何交接、系统如何协同<br/>"匹配不等于就绪"、"计算结束不等于块可回收"<br/>PD 不会自动产生全局调度器或分布式缓存管理器 | 每 token 320 KiB<br/>2048 token → 640 MiB（TP8 每 rank 80 MiB）<br/>400 Gb/s ≈ 50 GB/s：共享一条链路 13.42 ms、八路并行 1.68 ms<br/>4096 token → 1.25 GiB、每 rank 160 MiB、3.4 ms ≈ 一步 decode 量级<br/>D 侧状态 `WAITING_FOR_REMOTE_KVS`<br/>P 待交接 KV 20000 tok/s × 0.2 s ≈ 1.22 GiB |
 | [第十一篇：KV 分层与共享](/tiered-and-shared-kv-cache.html) | 显存留不住的 KV 放哪里？取回和重算哪个快？多个实例怎样共用？ | 三种处理：常驻、换出、丢弃重算<br/>块写满就拷到 CPU，查找从左往右、第一块哪里都没有就停<br/>块在磁盘上要先到 CPU，请求留在队列，GPU 照常算别人<br/>键是内容哈希，配置一致的实例可共用；路由把排队、取回、剩余计算一起算 | 2000 token 前缀（655 MB）：重算 89 ms，CPU 1.3 ms，50 GB/s 远端 13 ms，单块 SSD 94 ms<br/>固定开销 5 ms 时，走 RDMA 要 131 token 以上才合算<br/>`--kv-offloading-size`，默认只存 prompt 的块 |
 | [第十二篇：请求形态的扩展](/request-shapes-multi-lora-and-multimodal.html) | 各带不同 LoRA、各带几张图时"一个模型、一份权重、一串 token"在哪里破了？ | 三个假设被破：同一份权重、embedding 是查表、相同前缀相同 KV<br/>LoRA 靠一个 kernel 处理全部 adapter + 槽位静态预分配 + 两层 LRU<br/>多模态靠 encoder 独立预算 + 占位符 + 布尔掩码散射<br/>两者都往块哈希加 `extra_keys` | 8 个 rank-16 槽位 ≈ 1.44 GB / 卡 = 15 个请求的 KV，与实际加载几个无关<br/>每步多 1120 次 launch、FLOPs 只多 0.2%<br/>一张图 576 / 1369 个 token，encoder 输出 9–22 MB 但 KV 184–438 MB（约 20 倍）<br/>`encoder_compute_budget` = `max(max_num_batched_tokens, 单项最大 token 数)` |
@@ -220,14 +220,14 @@ forward 之前先过一层翻译：`GPUModelRunner.execute_model()` 的前半段
 
 加卡有两种用法：装得下、只是不够快，就复制整份模型（DP）；装不下，就把一份模型切开（TP、PP、EP、CP）。几种可以叠加，总卡数是 DP × PP × PCP × TP。
 
-- **DP**：每个副本有自己的调度器和 KV 池。请求按负载分发，不看前缀，所以前缀缓存互不可见。
-- **TP**：每一层都切，先按列切、再按行切，softmax 和 SiLU 留在本卡算；KV 按头切开，单个请求变快。每层 2 次 all-reduce，80 层每步 160 次，下一层要等它做完，所以留在一台机器里。
-- **PP**：按层分段，段之间每批只传一次激活，适合跨机器。单个请求不会变快，要同时放几批请求才能填满各段，最慢的一段决定多久出来一批。
-- **EP**：把完整的专家分到所有副本的卡上。默认先收齐全部 token、各算各的专家、再相加分回去；卡多了改成按需发送。所有副本必须一起走每一步，没有请求也要跑空批次。
+- **DP**：每个副本有自己的 Scheduler 和 KV 池。请求按负载分发，不看前缀，所以前缀缓存互不可见。
+- **TP**：每一层都切，先 Column Parallel、再 Row Parallel，softmax 和 SiLU 留在本卡算；KV 按 Head 切开，单个请求变快。每层 2 次 All-Reduce，80 层每步 160 次，下一层要等它做完，所以留在一台机器里。
+- **PP**：按层分成 Stage，每个 microbatch 在 Stage 边界只传一次 `hidden_states`，适合跨机器。单个请求不会变快，要同时放几个 microbatch 才能填满各个 Stage，最慢的 Stage 决定多久出来一个。
+- **EP**：把完整的 Expert 分到所有副本的卡上。默认用 All-Gather 收齐 Token、各算各的 Expert、再 Reduce-Scatter；卡多了改成 All-to-All。所有副本必须一起走每一步，没有请求也要跑 dummy batch。
 - **CP**：PCP 让几张卡分着读 prompt，省时间不省显存；DCP 让几张卡分着存 KV，省显存不加卡。
 - **通信慢时**：先看卡怎样连、通信库选了什么，再用 nccl-tests 分清是网络的问题还是应用的问题。
 
-**常见误解**："TP 让单请求延迟按卡数线性下降"——每卡计算量减少，但每层两次 all-reduce 都要等，卡越多占比越大。"PP 能让单个请求更快"——一个 token 仍要走完全部的层，PP 提高的是能装多大的模型。"MoE 的 DP 副本各跑各的"——打开专家并行后，每一层都要所有卡到场。
+**常见误解**："TP 让单请求延迟按卡数线性下降"——每卡计算量减少，但每层两次 all-reduce 都要等，卡越多占比越大。"PP 能让单个请求更快"——一个 token 仍要走完全部的层，PP 提高的是能装多大的模型。"MoE 的 DP 副本各跑各的"——打开 EP 后，每个 MoE 层都要所有卡到场。
 
 ### 10. 第十篇：PD 分离：从资源混部走向计算解耦
 
@@ -668,7 +668,7 @@ Table: 常见误区与正确说法
    <details markdown="1"><summary>答案</summary>
 
    **答案要点**：(1) 先问装不装得下：70B BF16 约 140 GB，单卡放不下，TP/PP 是被迫拆分，DP 是吞吐倍增器且必须单副本装得下（[《Multi-GPU》](/multi-gpu-scaling-strategies.html)）；(2) TP8：每卡 17.6 GB 权重、KV 池最大、单请求 decode 最快，代价每层 2 次 all-reduce、每步 160 次，只能在 NVLink 内；(3) DP2 × TP4：两个独立 EngineCore，吞吐随请求数线性、通信减半，但权重两份、每副本 KV 池减半、prefix cache 互不可见；(4) TP4 × PP2：机内只有一台时没必要，PP 用于跨机或 NVLink 不足，且有流水线气泡、需要足够并发；(5) 按 SLO 选：追单请求 TPOT 用 TP8，追高并发吞吐且请求短用 DP；用 Goodput 而非 tokens/s 验证（[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)）。
-   **追问方向**：MoE 模型怎么加 EP（专家分到 DP × TP 的所有卡上，不占额外的卡）；超长上下文何时加 CP；如何定位 NCCL 通信问题。
+   **追问方向**：MoE 模型怎么加 EP（Expert 分到 DP × TP 的所有卡上，不占额外的卡）；超长上下文何时加 CP；如何定位 NCCL 通信问题。
    **好答案与一般答案的区别**：一般答案只说"TP 放机内、PP 跨机"；好答案把 KV 池大小、prefix cache 可见性与通信次数一起放进决策。
 
    </details>

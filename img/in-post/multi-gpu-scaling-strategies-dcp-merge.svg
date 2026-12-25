@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 356" width="760" height="356" role="img" aria-labelledby="t d">
-<title id="t">DCP 怎样合并两张卡的注意力结果</title>
+<title id="t">DCP 怎样合并两张卡的 Attention 输出</title>
 <desc id="d">两卡各得 20 和 30，eˢ 之和为 2 和 6，按 2/8、6/8 缩放后相加得 27.5，与单卡相同。</desc>
 <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
 <marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
@@ -9,7 +9,7 @@
 .arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
 .g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
 <rect width="760" height="356" fill="#fff" />
-<text class="title" x="12" y="22">DCP = 2：4 个 token 的 KV 分在两张卡上，新 token 的查询两边各算一半</text>
+<text class="title" x="12" y="22">DCP = 2：4 个 token 的 KV 分在两张卡上，新 token 的 Q 两边各算一半</text>
 <text class="cellt" x="140" y="50" text-anchor="end">全部 KV</text>
 <rect x="150" y="36" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
 <text class="sm" x="202.0" y="54.96" text-anchor="middle">token 0：V = 10</text>
@@ -24,7 +24,7 @@
 <text class="sub" x="44" y="138" text-anchor="middle">GPU 0</text>
 <text class="tick" x="150" y="104" text-anchor="middle">本卡的 token</text>
 <text class="tick" x="320" y="104" text-anchor="middle">本卡的 eˢ 之和</text>
-<text class="tick" x="440" y="104" text-anchor="middle">本卡的结果</text>
+<text class="tick" x="440" y="104" text-anchor="middle">本卡的 Attention 输出</text>
 <text class="tick" x="625" y="104" text-anchor="middle">按占比缩放</text>
 <rect x="84" y="112" width="140" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
 <text class="mono" x="154.0" y="129.96" text-anchor="middle">eˢ = 1，V = 10</text>

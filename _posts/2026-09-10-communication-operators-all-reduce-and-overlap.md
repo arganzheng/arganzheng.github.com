@@ -130,7 +130,7 @@ else:
     output = output_parallel
 ```
 
-另外两个线性层 `qkv_proj` 和 `gate_up_proj` 按输出这一侧切，每张卡算出输出的一段，不需要相加。两种切法为什么这样配对，见[《Multi-GPU：一张卡不够时如何扩展？》的「TP：每一层都切开」一章](/multi-gpu-scaling-strategies.html#三tp每一层都切开)。
+另外两个线性层 `qkv_proj` 和 `gate_up_proj` 按输出这一侧切，每张卡算出输出的一段，不需要相加。两种切法为什么这样配对，见[《Multi-GPU：一张卡不够时如何扩展？》的「TP (Tensor Parallelism)：每一层都切开」一章](/multi-gpu-scaling-strategies.html#三tp-tensor-parallelism每一层都切开)。
 
 ### 2. 一次要传多少数据
 

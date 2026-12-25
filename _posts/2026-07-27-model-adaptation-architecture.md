@@ -1230,7 +1230,7 @@ MLA 的特殊性被限制在模型、规格和后端三个明确的边界内，�
 
 ### 2. MoE：从静态执行图到动态专家路由
 
-Mixture-of-Experts（MoE）把单一的前馈网络换成多个专家，由路由器为每个 token 选少数几个专家执行：在保持较大参数规模的同时，每个 token 只激活部分参数。对推理引擎而言，MoE 带来的不是多几个 `Linear` 层，而是一套动态的 token → 专家执行机制。Dense 模型的路径是 token → Attention → MLP → 下一层；MoE 层里变成 Router → Top-k 选专家 → 按专家重排（跨卡时 All-to-All dispatch）→ 专家计算 → 还原顺序（跨卡时 All-to-All combine）。矩阵乘法的输入排列不再固定，各专家的负载也不再均匀，而且每一批 token 都不同。Token-to-Expert 映射、dispatch / combine 的通信和重叠，[《Multi-GPU》的 EP 一章](/multi-gpu-scaling-strategies.html#五ep把专家分到各张卡)已经逐步展开。
+Mixture-of-Experts（MoE）把单一的前馈网络换成多个专家，由路由器为每个 token 选少数几个专家执行：在保持较大参数规模的同时，每个 token 只激活部分参数。对推理引擎而言，MoE 带来的不是多几个 `Linear` 层，而是一套动态的 token → 专家执行机制。Dense 模型的路径是 token → Attention → MLP → 下一层；MoE 层里变成 Router → Top-k 选专家 → 按专家重排（跨卡时 All-to-All dispatch）→ 专家计算 → 还原顺序（跨卡时 All-to-All combine）。矩阵乘法的输入排列不再固定，各专家的负载也不再均匀，而且每一批 token 都不同。Token-to-Expert 映射、dispatch / combine 的通信和重叠，[《Multi-GPU》的 EP 一章](/multi-gpu-scaling-strategies.html#五ep-expert-parallelism把-expert-分到各张卡)已经逐步展开。
 
 **1、模型层：路由器 + 融合专家层。**
 

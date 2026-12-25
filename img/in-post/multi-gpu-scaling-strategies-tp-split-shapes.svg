@@ -9,7 +9,7 @@
 .arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
 .g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
 <rect width="760" height="346" fill="#fff" />
-<text class="title" x="12" y="22">两个矩阵怎样切才接得上：W₁ 按列切，W₂ 按行切，都是切 Y 的那 8 个数</text>
+<text class="title" x="12" y="22">W₁ 按列切（Column Parallel），W₂ 按行切（Row Parallel）：都是切 Y 的那 8 个数</text>
 <text class="sub" x="102.0" y="116" text-anchor="middle">X</text>
 <text class="tick" x="102.0" y="131" text-anchor="middle">B × 8</text>
 <rect x="14" y="140" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />

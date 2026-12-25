@@ -813,9 +813,9 @@ flowchart LR
 | 遇到的问题 | 用什么 | 怎么做 | 代价 |
 |---|---|---|---|
 | 装得下，要更多吞吐 | DP | 复制整份模型 | 权重存几份，前缀缓存不共享 |
-| 一张卡装不下、不够快 | TP | 每一层都切开 | 每层合并 2 次 |
-| 一台机器装不下 | PP | 按层分段 | 单个请求不变快 |
-| MoE 的专家太多 | EP | 专家分到各卡 | 副本要一起走 |
+| 一张卡装不下、不够快 | TP | 每一层都切开 | 每层 2 次 All-Reduce |
+| 一台机器装不下 | PP | 按层分成 Stage | 单个请求不变快 |
+| MoE 的 Expert 太多 | EP | Expert 分到各卡 | 副本要一起走 |
 | 长上下文 | CP | 按 token 切 | 每层多一次收发 |
 
 <aside class="notes" markdown="1">
@@ -839,17 +839,17 @@ flowchart LR
 ![DP 怎样选副本，以及前缀缓存为什么不共享](/img/in-post/multi-gpu-scaling-strategies-dp-pick-replica.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#二dp复制整份模型](/multi-gpu-scaling-strategies.html#二dp复制整份模型)。基本分是排队加在跑的请求数；有排队且 KV 用掉一半以上时加分。两个用户用同一段 system prompt，分到不同副本就要各算一遍。
+原文：[/multi-gpu-scaling-strategies.html#二dp-data-parallelism复制整份模型](/multi-gpu-scaling-strategies.html#二dp-data-parallelism复制整份模型)。基本分是排队加在跑的请求数；有排队且 KV 用掉一半以上时加分。两个用户用同一段 system prompt，分到不同副本就要各算一遍。
 </aside>
 
 <!-- v -->
 
-### TP：W₁ 按列切，W₂ 按行切，中间不用传
+### TP：Column Parallel 接 Row Parallel，中间不用传
 
 ![W₁ 按列切、W₂ 按行切的形状](/img/in-post/multi-gpu-scaling-strategies-tp-split-shapes.svg){: style="max-height: 480px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#3-为什么两种切法总是成对用](/multi-gpu-scaling-strategies.html#3-为什么两种切法总是成对用)。两个矩阵切的都是 Y 的那 8 个数，所以每张卡算出的 Yᵢ 正好是自己下一步的输入。按列切的结果拼起来，按行切的结果加起来。
+原文：[/multi-gpu-scaling-strategies.html#3-为什么两种切法总是成对用](/multi-gpu-scaling-strategies.html#3-为什么两种切法总是成对用)。两个矩阵切的都是 Y 的那 8 个数，所以每张卡算出的 Yᵢ 正好是自己下一步的输入。Column Parallel 的结果拼起来，Row Parallel 的结果加起来。
 </aside>
 
 <!-- v -->
@@ -859,24 +859,24 @@ flowchart LR
 ![两张卡合算一个小矩阵：W₁ 按列切，W₂ 按行切](/img/in-post/multi-gpu-scaling-strategies-tp-two-cards.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#4-例子两张卡算一个小矩阵](/multi-gpu-scaling-strategies.html#4-例子两张卡算一个小矩阵)。W₁ 按列切、W₂ 按行切，中间的 Y 不用传。两张卡各得到一份部分和，相加才是答案，这就是 all-reduce。
+原文：[/multi-gpu-scaling-strategies.html#4-例子两张卡算一个小矩阵](/multi-gpu-scaling-strategies.html#4-例子两张卡算一个小矩阵)。W₁ 按列切、W₂ 按行切，中间的 Y 不用传。两张卡各得到一份部分和，相加才是答案，这就是 All-Reduce。
 </aside>
 
 <!-- v -->
 
 ### 一层 Transformer：两头切开，中间留在本卡
 
-![一层 Transformer 切到多张卡，每一步怎样处理](/img/in-post/multi-gpu-scaling-strategies-tp-layer-inside.svg){: style="max-height: 520px"}
+![TP=4 下的 Transformer Layer](/img/in-post/multi-gpu-scaling-strategies-tp-transformer-layer.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#5-放进一层-transformer](/multi-gpu-scaling-strategies.html#5-放进一层-transformer)。Q、K、V 和 Gate、Up 按列切；softmax、SiLU 在本卡算；O 和 Down 按行切，各做一次 all-reduce。
+原文：[/multi-gpu-scaling-strategies.html#5-放进一层-transformer](/multi-gpu-scaling-strategies.html#5-放进一层-transformer)。Q / K / V 和 Gate / Up Projection 用 Column Parallel；softmax、SiLU 是 GPU 本地计算；O 和 Down Projection 用 Row Parallel，各做一次 All-Reduce。
 </aside>
 
 <!-- v -->
 
-### TP 的代价：每层合并 2 次，80 层 160 次
+### TP 的代价：每层 2 次 All-Reduce，80 层 160 次
 
-![Llama-3-70B 的一层在 TP = 8 下怎样算](/img/in-post/multi-gpu-scaling-strategies-tp-transformer-layer.svg){: style="max-height: 520px"}
+![Llama-3-70B 的一层在 TP = 8 下怎样算](/img/in-post/multi-gpu-scaling-strategies-tp-layer-llama.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
 原文：[/multi-gpu-scaling-strategies.html#5-放进一层-transformer](/multi-gpu-scaling-strategies.html#5-放进一层-transformer)。每次的数据量是 token 数 × 16 KiB：256 个请求 decode 时一次 4 MiB、每步 640 MiB。只算传输，机内 NVLink 约 2.6 ms，400 Gb/s 网卡约 23.5 ms，所以 TP 留在一台机器里。
@@ -884,72 +884,72 @@ flowchart LR
 
 <!-- v -->
 
-### 两阶段 all-reduce：每卡传约 2(N−1)/N 份
+### 两阶段 All-Reduce：每卡传约 2(N−1)/N 份
 
-![两阶段 all-reduce：缩小成 TP = 4、每卡 4 段](/img/in-post/multi-gpu-scaling-strategies-two-stage-allreduce-steps.svg){: style="max-height: 460px"}
+![两阶段 All-Reduce：缩小成 TP = 4、每卡 4 段](/img/in-post/multi-gpu-scaling-strategies-two-stage-allreduce-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#6-每步要传多少](/multi-gpu-scaling-strategies.html#6-每步要传多少)。原文里这张图可以逐步播放。阶段 1 每张卡加好其中一段，阶段 2 互相取回。N = 4 时共 1.5 份，N = 8 时 1.75 份。H100、TP = 8 时，vLLM v0.35.0 按大小选实现：小于 256 KiB 用 CustomAllreduce，到 64 MiB 用 PyTorch 对称内存，更大用 NCCL。
+原文：[/multi-gpu-scaling-strategies.html#6-每步要传多少](/multi-gpu-scaling-strategies.html#6-每步要传多少)。原文里这张图可以逐步播放。阶段 1 是 Reduce-Scatter，每张卡加好其中一段；阶段 2 是 All-Gather，互相取回。N = 4 时共 1.5 份，N = 8 时 1.75 份。H100、TP = 8 时，vLLM v0.35.0 按大小选实现：小于 256 KiB 用 CustomAllreduce，到 64 MiB 用 PyTorch 的 Symmetric Memory，更大用 NCCL。
 </aside>
 
 <!-- v -->
 
-### PP：按层分段，只在交界处传激活
+### PP：按层分成 Stage，只在边界传 hidden_states
 
-![PP 的通用结构：L 层切成 P 段](/img/in-post/multi-gpu-scaling-strategies-pp-stages.svg){: style="max-height: 460px"}
+![PP = 4 时权重和 KV block 怎样分到四个 Stage](/img/in-post/multi-gpu-scaling-strategies-pp-kv-by-stage.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#1-按层分段](/multi-gpu-scaling-strategies.html#1-按层分段)。每段存约 1/P 的权重和自己那些层的 KV。P 段有 P − 1 个交界，和层数无关。最慢的一段决定多久出来一批。
+原文：[/multi-gpu-scaling-strategies.html#1-按层分成-stage](/multi-gpu-scaling-strategies.html#1-按层分成-stage)。每个 Stage 存约 1/P 的权重和自己那些层的 KV cache。P 个 Stage 有 P − 1 个边界，和层数无关。最慢的 Stage 决定多久出来一个 microbatch。
 </aside>
 
 <!-- v -->
 
-### PP：几批请求同时在路上，才填得满
+### PP：几个 microbatch 同时在路上，才填得满
 
-![PP 的在途批次：只有一批时三段空闲，四批错开后全部填满](/img/in-post/multi-gpu-scaling-strategies-pp-batches-in-flight.svg){: style="max-height: 520px"}
+![PP 同时在路上的 microbatch：只有一个时三个 Stage 空闲，四个错开后全部填满](/img/in-post/multi-gpu-scaling-strategies-pp-batches-in-flight.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#四pp按层分段](/multi-gpu-scaling-strategies.html#四pp按层分段)。每段放自己那些层的权重和 KV，KV 不在段之间传。单个请求出一个 token 要走完四段，约 42 ms，TP4 是 10.5 ms；换来的是每批只传几次激活，可以跨机器。
+原文：[/multi-gpu-scaling-strategies.html#四pp-pipeline-parallelism按层分成-stage](/multi-gpu-scaling-strategies.html#四pp-pipeline-parallelism按层分成-stage)。每个 Stage 放自己那些层的权重和 KV，KV 不在 Stage 之间传。单个请求出一个 token 要走完四个 Stage，约 42 ms，TP4 是 10.5 ms；换来的是每个 microbatch 只传几次 hidden_states，可以跨机器。
 </aside>
 
 <!-- v -->
 
-### EP：先收齐 token，再各算各的专家
+### EP：All-Gather → 本地 Expert 计算 → Reduce-Scatter
 
-![EP 的默认做法：收齐全部 token，各算各的专家，再相加分回去](/img/in-post/multi-gpu-scaling-strategies-ep-allgather.svg){: style="max-height: 520px"}
+![EP 的默认做法：All-Gather 收齐全部 Token，各算各的 Expert，再 Reduce-Scatter](/img/in-post/multi-gpu-scaling-strategies-ep-allgather.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#五ep把专家分到各张卡](/multi-gpu-scaling-strategies.html#五ep把专家分到各张卡)。H100 上默认的 allgather_reducescatter。卡多了以后浪费变大：64 张卡时每个 token 发 63 份，按需发送平均 7.5 份，要换成 DeepEP 等后端。
+原文：[/multi-gpu-scaling-strategies.html#五ep-expert-parallelism把-expert-分到各张卡](/multi-gpu-scaling-strategies.html#五ep-expert-parallelism把-expert-分到各张卡)。H100 上默认的 allgather_reducescatter。卡多了以后浪费变大：64 张卡时每个 Token 发 63 份，All-to-All 平均 7.5 份，要换成 DeepEP 等后端。
 </aside>
 
 <!-- v -->
 
 ### MoE 的副本要一起走每一步
 
-![两个 MoE 副本一起走每一步，没有请求也要跑空批次](/img/in-post/multi-gpu-scaling-strategies-ep-dummy-batches.svg){: style="max-height: 460px"}
+![两个 MoE 副本一起走每一步，没有请求也要跑 dummy batch](/img/in-post/multi-gpu-scaling-strategies-ep-dummy-batches.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#6-moe-的副本要一起走每一步](/multi-gpu-scaling-strategies.html#6-moe-的副本要一起走每一步)。每一层的收发都要所有卡到场，没有请求的副本也要跑空批次；每 16 步互问一次，都做完了才一起停。最忙的副本决定每一步的时间。
+原文：[/multi-gpu-scaling-strategies.html#6-moe-的副本要一起走每一步](/multi-gpu-scaling-strategies.html#6-moe-的副本要一起走每一步)。每一层的收发都要所有卡到场，没有请求的副本也要跑 dummy batch；每 16 步互问一次，都做完了才一起停。最忙的副本决定每一步的时间。
 </aside>
 
 <!-- v -->
 
 ### CP：DCP 按占比合并各卡的结果
 
-![DCP 怎样合并两张卡的注意力结果](/img/in-post/multi-gpu-scaling-strategies-dcp-merge.svg){: style="max-height: 520px"}
+![DCP 怎样合并两张卡的 Attention 输出](/img/in-post/multi-gpu-scaling-strategies-dcp-merge.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#六cp长上下文按-token-切](/multi-gpu-scaling-strategies.html#六cp长上下文按-token-切)。PCP 让几张卡分着读 prompt，每张卡最后都有完整的 KV，省时间不省显存；DCP 让几张卡分着存 KV，复用 TP 的卡。合并时先交换 softmax 的分母：20 × 2/8 + 30 × 6/8 = 27.5。vLLM v0.35.0 没有用 Ring Attention。
+原文：[/multi-gpu-scaling-strategies.html#六cp-context-parallelism长上下文按-token-切](/multi-gpu-scaling-strategies.html#六cp-context-parallelism长上下文按-token-切)。PCP 让几张卡分着读 prompt，每张卡最后都有完整的 KV，省时间不省显存；DCP 让几张卡分着存 KV，复用 TP 的卡。合并时先交换 softmax 的分母：20 × 2/8 + 30 × 6/8 = 27.5。vLLM v0.35.0 没有用 Ring Attention。
 </aside>
 
 <!-- v -->
 
-### 卡的编号：TP 在最里层，走最快的链路
+### rank 布局：TP 在最内层，走最快的链路
 
-![TP=2 × PP=2 × DP=2 在两台 4 卡机器上的编号](/img/in-post/multi-gpu-scaling-strategies-tp-pp-dp-rank-layout.svg){: style="max-height: 400px"}
+![TP=2 × PP=2 × DP=2 在两台 4 卡机器上的 rank 布局](/img/in-post/multi-gpu-scaling-strategies-tp-pp-dp-rank-layout.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#七组合起来卡怎样编号通信走哪条路](/multi-gpu-scaling-strategies.html#七组合起来卡怎样编号通信走哪条路)。总卡数 = DP × PP × PCP × TP。TP 组 [0,1] [2,3] [4,5] [6,7]，每层 2 次；PP 组 [0,2] [1,3] [4,6] [5,7]，每批 1 次；EP 组 [0,1,4,5] [2,3,6,7] 跨副本，每个 MoE 层 2 次。每个副本一个 EngineCore 和 TP × PP 个 worker。
+原文：[/multi-gpu-scaling-strategies.html#七组合起来rank-怎样排通信走哪条链路](/multi-gpu-scaling-strategies.html#七组合起来rank-怎样排通信走哪条链路)。总卡数 = DP × PP × PCP × TP。TP 组 [0,1] [2,3] [4,5] [6,7]，每层 2 次；PP 组 [0,2] [1,3] [4,6] [5,7]，每个 microbatch 1 次；EP 组 [0,1,4,5] [2,3,6,7] 跨副本，每个 MoE 层 2 次。每个副本一个 EngineCore 和 TP × PP 个 worker。
 </aside>
 
 ---

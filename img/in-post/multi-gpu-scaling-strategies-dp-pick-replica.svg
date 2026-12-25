@@ -9,7 +9,7 @@
 .arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
 .g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
 <rect width="760" height="408" fill="#fff" />
-<text class="title" x="12" y="22">新请求来了：API Server 给每个副本算一个负载分，选分低的</text>
+<text class="title" x="12" y="22">新请求来了：API Server 给每个副本（EngineCore）算一个负载分，选分低的</text>
 <rect x="12" y="44" width="150" height="176" fill="#f5f5f5" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
 <text class="sub" x="87" y="68" text-anchor="middle">API Server 进程</text>
 <rect x="32" y="86" width="110" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />

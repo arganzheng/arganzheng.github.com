@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 350" width="760" height="350" role="img" aria-labelledby="t d">
-<title id="t">PP 下权重和 KV 按层分到各段</title>
-<desc id="d">一个调度器分配块编号，四段都用同样的编号，各存自己 20 层的内容。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 352" width="760" height="352" role="img" aria-labelledby="t d">
+<title id="t">PP 下权重和 KV 按层分到各个 Stage</title>
+<desc id="d">一个 Scheduler 分配 block 编号，四个 Stage 都用同样的编号，各存自己 20 层的内容，Stage 之间用 P2P send 传 hidden_states。</desc>
 <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
 <marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
 <style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
@@ -8,69 +8,75 @@
 .mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
 .arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
 .g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
-<rect width="760" height="350" fill="#fff" />
-<text class="title" x="12" y="22">PP = 4：每一段存自己的层和这些层的 KV，块编号四段通用</text>
-<rect x="250" y="40" width="260" height="54" fill="#f5f5f5" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
-<text class="sub" x="380" y="62" text-anchor="middle">一个调度器，一张块表</text>
-<text class="cellt" x="380" y="82" text-anchor="middle">R0 → 块 7、3　R1 → 块 5</text>
-<rect x="12" y="122" width="160" height="190" fill="#fff" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
-<text class="sub" x="92" y="144" text-anchor="middle">第 0 段 · GPU 0</text>
-<rect x="20" y="154" width="144" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="92.0" y="171.96" text-anchor="middle">第 0–19 层的权重</text>
-<text class="cellt" x="92" y="202" text-anchor="middle">35.3 GB</text>
-<text class="cellt" x="92" y="226" text-anchor="middle">这 20 层的 KV 块</text>
-<rect x="23" y="236" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="44.0" y="256.96" text-anchor="middle">块 3</text>
-<rect x="71" y="236" width="42" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
-<text class="cellt" x="92.0" y="256.96" text-anchor="middle">块 5</text>
-<rect x="119" y="236" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="140.0" y="256.96" text-anchor="middle">块 7</text>
-<text class="cellt" x="92" y="292" text-anchor="middle">R0 用 3 和 7，R1 用 5</text>
-<path class="arr" d="M380,94 L380,108 L92,108 L92,122" marker-end="url(#ar)" />
-<path class="arr" d="M172,168 L204,168" marker-end="url(#ar)" />
-<rect x="204" y="122" width="160" height="190" fill="#fff" stroke="#2e7d32" stroke-width="1.2" rx="6" data-no-center=""/>
-<text class="sub" x="284" y="144" text-anchor="middle">第 1 段 · GPU 1</text>
-<rect x="212" y="154" width="144" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
-<text class="cellt" x="284.0" y="171.96" text-anchor="middle">第 20–39 层的权重</text>
-<text class="cellt" x="284" y="202" text-anchor="middle">35.3 GB</text>
-<text class="cellt" x="284" y="226" text-anchor="middle">这 20 层的 KV 块</text>
-<rect x="215" y="236" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="236.0" y="256.96" text-anchor="middle">块 3</text>
-<rect x="263" y="236" width="42" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
-<text class="cellt" x="284.0" y="256.96" text-anchor="middle">块 5</text>
-<rect x="311" y="236" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="332.0" y="256.96" text-anchor="middle">块 7</text>
-<text class="cellt" x="284" y="292" text-anchor="middle">R0 用 3 和 7，R1 用 5</text>
-<path class="arr" d="M380,94 L380,108 L284,108 L284,122" marker-end="url(#ar)" />
-<path class="arr" d="M364,168 L396,168" marker-end="url(#ar)" />
-<rect x="396" y="122" width="160" height="190" fill="#fff" stroke="#7b1fa2" stroke-width="1.2" rx="6" data-no-center=""/>
-<text class="sub" x="476" y="144" text-anchor="middle">第 2 段 · GPU 2</text>
-<rect x="404" y="154" width="144" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
-<text class="cellt" x="476.0" y="171.96" text-anchor="middle">第 40–59 层的权重</text>
-<text class="cellt" x="476" y="202" text-anchor="middle">35.3 GB</text>
-<text class="cellt" x="476" y="226" text-anchor="middle">这 20 层的 KV 块</text>
-<rect x="407" y="236" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="428.0" y="256.96" text-anchor="middle">块 3</text>
-<rect x="455" y="236" width="42" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
-<text class="cellt" x="476.0" y="256.96" text-anchor="middle">块 5</text>
-<rect x="503" y="236" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="524.0" y="256.96" text-anchor="middle">块 7</text>
-<text class="cellt" x="476" y="292" text-anchor="middle">R0 用 3 和 7，R1 用 5</text>
-<path class="arr" d="M380,94 L380,108 L476,108 L476,122" marker-end="url(#ar)" />
-<path class="arr" d="M556,168 L588,168" marker-end="url(#ar)" />
-<rect x="588" y="122" width="160" height="190" fill="#fff" stroke="#a08000" stroke-width="1.2" rx="6" data-no-center=""/>
-<text class="sub" x="668" y="144" text-anchor="middle">第 3 段 · GPU 3</text>
-<rect x="596" y="154" width="144" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
-<text class="cellt" x="668.0" y="171.96" text-anchor="middle">第 60–79 层的权重</text>
-<text class="cellt" x="668" y="202" text-anchor="middle">35.3 GB</text>
-<text class="cellt" x="668" y="226" text-anchor="middle">这 20 层的 KV 块</text>
-<rect x="599" y="236" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="620.0" y="256.96" text-anchor="middle">块 3</text>
-<rect x="647" y="236" width="42" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
-<text class="cellt" x="668.0" y="256.96" text-anchor="middle">块 5</text>
-<rect x="695" y="236" width="42" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
-<text class="cellt" x="716.0" y="256.96" text-anchor="middle">块 7</text>
-<text class="cellt" x="668" y="292" text-anchor="middle">R0 用 3 和 7，R1 用 5</text>
-<path class="arr" d="M380,94 L380,108 L668,108 L668,122" marker-end="url(#ar)" />
-<text class="cellt" x="380" y="336" text-anchor="middle">段与段之间只传激活：prefill 2050 个 token 约 64 MiB，decode 每个请求 32 KiB</text>
+<rect width="760" height="352" fill="#fff" />
+<text class="title" x="12" y="22">PP = 4：每个 Stage 存自己的 Layers 和这些层的 KV cache，KV block 编号四个 Stage 通用</text>
+<rect x="240" y="40" width="280" height="54" fill="#f5f5f5" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="380" y="62" text-anchor="middle">一个 Scheduler，一张 Block Table</text>
+<text class="cellt" x="380" y="82" text-anchor="middle">R0 → block 7、3　R1 → block 5</text>
+<rect x="12.0" y="122" width="126" height="190" fill="#fff" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="75.0" y="144" text-anchor="middle">Stage 0 · GPU 0</text>
+<rect x="19.0" y="154" width="112" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="75.0" y="171.96" text-anchor="middle">Layers 0–19</text>
+<text class="cellt" x="75.0" y="202" text-anchor="middle">权重 35.3 GB</text>
+<text class="cellt" x="75.0" y="226" text-anchor="middle">这 20 层的 KV block</text>
+<rect x="18.0" y="236" width="36" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="36.0" y="256.96" text-anchor="middle">3</text>
+<rect x="57.0" y="236" width="36" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="75.0" y="256.96" text-anchor="middle">5</text>
+<rect x="96.0" y="236" width="36" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="114.0" y="256.96" text-anchor="middle">7</text>
+<text class="cellt" x="75.0" y="292" text-anchor="middle">R0：3、7　R1：5</text>
+<path class="arr" d="M380,94 L380,108 L75.0,108 L75.0,122" marker-end="url(#ar)" />
+<path class="arr" d="M138.0,168 L215.33333333333334,168" marker-end="url(#ar)" />
+<text class="sm" x="176.66666666666669" y="160" text-anchor="middle">P2P send</text>
+<text class="sm" x="176.66666666666669" y="184" text-anchor="middle">hidden_states</text>
+<rect x="215.33333333333334" y="122" width="126" height="190" fill="#fff" stroke="#2e7d32" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="278.33333333333337" y="144" text-anchor="middle">Stage 1 · GPU 1</text>
+<rect x="222.33333333333334" y="154" width="112" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="278.33333333333337" y="171.96" text-anchor="middle">Layers 20–39</text>
+<text class="cellt" x="278.33333333333337" y="202" text-anchor="middle">权重 35.3 GB</text>
+<text class="cellt" x="278.33333333333337" y="226" text-anchor="middle">这 20 层的 KV block</text>
+<rect x="221.33333333333334" y="236" width="36" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="239.33333333333334" y="256.96" text-anchor="middle">3</text>
+<rect x="260.33333333333337" y="236" width="36" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="278.33333333333337" y="256.96" text-anchor="middle">5</text>
+<rect x="299.33333333333337" y="236" width="36" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="317.33333333333337" y="256.96" text-anchor="middle">7</text>
+<text class="cellt" x="278.33333333333337" y="292" text-anchor="middle">R0：3、7　R1：5</text>
+<path class="arr" d="M380,94 L380,108 L278.33333333333337,108 L278.33333333333337,122" marker-end="url(#ar)" />
+<path class="arr" d="M341.33333333333337,168 L418.6666666666667,168" marker-end="url(#ar)" />
+<text class="sm" x="380.00000000000006" y="160" text-anchor="middle">P2P send</text>
+<text class="sm" x="380.00000000000006" y="184" text-anchor="middle">hidden_states</text>
+<rect x="418.6666666666667" y="122" width="126" height="190" fill="#fff" stroke="#7b1fa2" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="481.6666666666667" y="144" text-anchor="middle">Stage 2 · GPU 2</text>
+<rect x="425.6666666666667" y="154" width="112" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="481.6666666666667" y="171.96" text-anchor="middle">Layers 40–59</text>
+<text class="cellt" x="481.6666666666667" y="202" text-anchor="middle">权重 35.3 GB</text>
+<text class="cellt" x="481.6666666666667" y="226" text-anchor="middle">这 20 层的 KV block</text>
+<rect x="424.6666666666667" y="236" width="36" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="442.6666666666667" y="256.96" text-anchor="middle">3</text>
+<rect x="463.6666666666667" y="236" width="36" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="481.6666666666667" y="256.96" text-anchor="middle">5</text>
+<rect x="502.6666666666667" y="236" width="36" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="520.6666666666667" y="256.96" text-anchor="middle">7</text>
+<text class="cellt" x="481.6666666666667" y="292" text-anchor="middle">R0：3、7　R1：5</text>
+<path class="arr" d="M380,94 L380,108 L481.6666666666667,108 L481.6666666666667,122" marker-end="url(#ar)" />
+<path class="arr" d="M544.6666666666667,168 L622.0,168" marker-end="url(#ar)" />
+<text class="sm" x="583.3333333333334" y="160" text-anchor="middle">P2P send</text>
+<text class="sm" x="583.3333333333334" y="184" text-anchor="middle">hidden_states</text>
+<rect x="622.0" y="122" width="126" height="190" fill="#fff" stroke="#a08000" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="685.0" y="144" text-anchor="middle">Stage 3 · GPU 3</text>
+<rect x="629.0" y="154" width="112" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="cellt" x="685.0" y="171.96" text-anchor="middle">Layers 60–79</text>
+<text class="cellt" x="685.0" y="202" text-anchor="middle">权重 35.3 GB</text>
+<text class="cellt" x="685.0" y="226" text-anchor="middle">这 20 层的 KV block</text>
+<rect x="628.0" y="236" width="36" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="646.0" y="256.96" text-anchor="middle">3</text>
+<rect x="667.0" y="236" width="36" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="685.0" y="256.96" text-anchor="middle">5</text>
+<rect x="706.0" y="236" width="36" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="724.0" y="256.96" text-anchor="middle">7</text>
+<text class="cellt" x="685.0" y="292" text-anchor="middle">R0：3、7　R1：5</text>
+<path class="arr" d="M380,94 L380,108 L685.0,108 L685.0,122" marker-end="url(#ar)" />
+<text class="cellt" x="380" y="338" text-anchor="middle">Stage 之间传 hidden_states 和 residual：prefill 2050 个 token 约 64 MiB，decode 每个请求 32 KiB</text>
 </svg>

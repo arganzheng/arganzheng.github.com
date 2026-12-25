@@ -518,7 +518,7 @@ TP 下 `lm_head` 是按词表切的 `VocabParallelEmbedding`，每张卡只算�
 
 ### 2. PP：只有末 stage 采样
 
-PP 下 logits 只在最后一个 stage 产生。[《Multi-GPU》的 PP 一章](/multi-gpu-scaling-strategies.html#四pp按层分段)说过，非末 stage 算完把激活发给下游就返回；落到 `GPUModelRunner` 上，这些 rank 的 `execute_model()` 返回 `IntermediateTensors`，不保存采样所需的状态，于是随后的 `sample_tokens(grammar_output)` 在它们那里直接返回——`GrammarOutput` 照样广播给所有 worker，但只有末 stage 用得上。
+PP 下 logits 只在最后一个 stage 产生。[《Multi-GPU》的 PP 一章](/multi-gpu-scaling-strategies.html#四pp-pipeline-parallelism按层分成-stage)说过，非末 stage 算完把激活发给下游就返回；落到 `GPUModelRunner` 上，这些 rank 的 `execute_model()` 返回 `IntermediateTensors`，不保存采样所需的状态，于是随后的 `sample_tokens(grammar_output)` 在它们那里直接返回——`GrammarOutput` 照样广播给所有 worker，但只有末 stage 用得上。
 
 下一步的输入要回到第一个 stage。同步调度下，采出的 token 经 `ModelRunnerOutput` 回到调度器，再随下一步的 `SchedulerOutput` 发出去。异步调度下调度器已经提前一步把下一步发出去了，等不及这条路，于是：
 

@@ -45,7 +45,7 @@
 <text class="cellt" x="328.0" y="184.96" text-anchor="middle">GPU 2</text>
 <rect x="366" y="168" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
 <text class="cellt" x="400.0" y="184.96" text-anchor="middle">GPU 3</text>
-<text class="cellt" x="292.0" y="210" text-anchor="middle">第 0–39 层，每层切成 4 份</text>
+<text class="cellt" x="292.0" y="210" text-anchor="middle">Stage 0：Layers 0–39，每层切成 4 份</text>
 <rect x="438" y="168" width="68" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
 <text class="cellt" x="472.0" y="184.96" text-anchor="middle">GPU 4</text>
 <rect x="510" y="168" width="68" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
@@ -54,7 +54,7 @@
 <text class="cellt" x="616.0" y="184.96" text-anchor="middle">GPU 6</text>
 <rect x="654" y="168" width="68" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
 <text class="cellt" x="688.0" y="184.96" text-anchor="middle">GPU 7</text>
-<text class="cellt" x="580.0" y="210" text-anchor="middle">第 40–79 层，每层切成 4 份</text>
+<text class="cellt" x="580.0" y="210" text-anchor="middle">Stage 1：Layers 40–79，每层切成 4 份</text>
 <text class="cellt" x="140" y="240" text-anchor="end">一张卡的 80 GB</text>
 <rect x="150" y="222" width="126.108125" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
 <text class="cellt" x="213.0540625" y="239.96" text-anchor="middle">权重 17.6 GB</text>

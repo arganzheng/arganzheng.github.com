@@ -9,7 +9,7 @@
 .arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
 .g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
 <rect width="760" height="356" fill="#fff" />
-<text class="title" x="12" y="22">PCP = 2：一条 16 个 token 的 prompt 切成 4 段，一头一尾配成一对</text>
+<text class="title" x="12" y="22">PCP = 2：一条 16 个 token 的 prompt 切成 4 个 chunk，一头一尾配成一对</text>
 <text class="cellt" x="90" y="60" text-anchor="end">prompt</text>
 <rect x="100" y="42" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
 <text class="num" x="119.0" y="59.96" text-anchor="middle">0</text>
@@ -43,10 +43,10 @@
 <text class="num" x="651.0" y="59.96" text-anchor="middle">14</text>
 <rect x="670" y="42" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
 <text class="num" x="689.0" y="59.96" text-anchor="middle">15</text>
-<text class="cellt" x="176" y="88" text-anchor="middle">第 0 段 → GPU 0</text>
-<text class="cellt" x="328" y="88" text-anchor="middle">第 1 段 → GPU 1</text>
-<text class="cellt" x="480" y="88" text-anchor="middle">第 2 段 → GPU 1</text>
-<text class="cellt" x="632" y="88" text-anchor="middle">第 3 段 → GPU 0</text>
+<text class="cellt" x="176" y="88" text-anchor="middle">chunk 0 → GPU 0</text>
+<text class="cellt" x="328" y="88" text-anchor="middle">chunk 1 → GPU 1</text>
+<text class="cellt" x="480" y="88" text-anchor="middle">chunk 2 → GPU 1</text>
+<text class="cellt" x="632" y="88" text-anchor="middle">chunk 3 → GPU 0</text>
 <text class="cellt" x="12" y="118">① 各算各的：Q、K、V 都只算自己的 8 个 token</text>
 <text class="sub" x="90" y="146" text-anchor="end">GPU 0</text>
 <rect x="100" y="128" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
@@ -98,7 +98,7 @@
 <rect x="594" y="166" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
 <rect x="632" y="166" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
 <rect x="670" y="166" width="38" height="28" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
-<text class="cellt" x="12" y="228">② 交换 K、V：两张卡都拿到 16 个 token 的完整 KV，再用自己的 Q 去查</text>
+<text class="cellt" x="12" y="228">② All-Gather K、V：两张卡都拿到 16 个 token 的完整 KV，再用自己的 Q 去查</text>
 <text class="sub" x="90" y="256" text-anchor="end">GPU 0</text>
 <rect x="100" y="238" width="38" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
 <text class="num" x="119.0" y="255.96" text-anchor="middle">K0</text>

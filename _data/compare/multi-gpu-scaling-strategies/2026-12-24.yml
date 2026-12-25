@@ -3,7 +3,7 @@ changes:
   - title: "主线图"
     old: c-main-old.webp
     new: c-main-new.webp
-    what: "逻辑不变：缺什么 → 切哪一维 → 通信走哪条链路。DP 排到最前，EP、CP 的通信按 vLLM 的实际做法改正，章节号更新。"
+    what: "逻辑不变：缺什么 → 切哪一维 → 通信落在哪条链路。每个框标上对应的章节，EP、CP 的通信按 vLLM 的实际做法改正。"
     why: "和正文章节一一对应。"
   - title: "同样 8 张卡差多少"
     new: c-eight-new.webp
@@ -12,57 +12,58 @@ changes:
   - title: "DP：请求发给谁"
     old: c-dp-old.webp
     new: c-dp-new.webp
-    what: "新增一张图：两个副本的负载分怎样算，同一段 system prompt 为什么要算两遍。"
+    what: "原图保留。后面新增一张图：两个副本的负载分怎样算，同一段 system prompt 为什么要算两遍。"
     why: "原文只说「按负载分发」，没说怎样算。"
   - title: "TP：两张卡算一个小矩阵"
     old: c-tp2-old.webp
     new: c-tp2-new.webp
-    what: "原理图仍在前面（列切、行切、怎样配对），后面新增一张例子图，把真实数值从头算到尾。"
+    what: "原理图仍在前面（Column Parallel、Row Parallel、怎样配对），后面新增一张例子图，把真实数值从头算到尾。"
     why: "看得到部分和 [1, 2] 和 [10, 4] 怎样加成 [11, 6]。"
   - title: "TP：放进一层 Transformer"
     old: c-tpl-old.webp
     new: c-tpl-new.webp
-    what: "整层每一步怎样处理的图按原图重画，补上 RMSNorm、RoPE 和残差；后面新增一张 Llama-3-70B、TP = 8 的例子图。"
+    what: "在原图上补了 RMSNorm、RoPE 和 Residual；后面新增一张 Llama-3-70B、TP = 8 的例子图。"
     why: "先看懂一般做法，再看每张卡上具体是多少。"
-  - title: "PP：通用结构"
+  - title: "PP：按层分成 Stage"
+    old: c-ppst-old.webp
     new: c-ppst-new.webp
-    what: "新增一张图：L 层切成 P 段，每段放什么、段之间传什么。"
-    why: "原文只有一张三段的示意图。"
+    what: "在原图上补了每个 Stage 放什么：Embedding、KV cache、LM Head，以及 sampled token 送回 Stage 0。"
+    why: "原图只写了 Layers，看不出每个 Stage 还放什么。"
   - title: "PP：KV 怎样分段"
     new: c-ppkv-new.webp
-    what: "新增一张图：四段用同样的块编号，各存自己那些层的 KV。"
+    what: "新增一张图：四个 Stage 用同样的 block 编号，各存自己那些层的 KV cache。"
     why: "原文用文字讲，不容易想象。"
-  - title: "PP：几批请求同时在路上"
+  - title: "PP：几个 microbatch 同时在路上"
     old: c-ppb-old.webp
     new: c-ppb-new.webp
-    what: "原图「填满、稳定、排空」保留，补上利用率的算法。后面新增推理的情形：只有一批时三段空闲，四批错开后填满，同一批隔四格才走下一步。"
+    what: "原图「填满、稳定、排空」保留，补上利用率的算法。后面新增推理的情形：只有一个 microbatch 时三个 Stage 空闲，四个错开后填满，同一个要隔四格才走下一步。"
     why: "说明单个请求为什么不会变快。"
-  - title: "PP：prefill 与 decode 怎样走过各段"
+  - title: "PP：prefill 与 decode 怎样走过各个 Stage"
     new: c-pppd-new.webp
-    what: "新增一张图和一张表：6 个 token 的 prompt 走过四段，每段写哪些 KV、读哪些 KV。"
+    what: "新增一张图和一张表：6 个 token 的 prompt 走过四个 Stage，每个写哪些 KV、读哪些 KV。"
     why: "原文只有文字。"
-  - title: "PP：最慢的一段决定节拍"
+  - title: "PP：最慢的 Stage 决定节拍"
     new: c-ppslow-new.webp
-    what: "新增一张图：四段用时 10、10、15、10 ms，每 15 ms 才出来一批。"
+    what: "新增一张图：四个 Stage 用时 10、10、15、10 ms，每 15 ms 才出来一个 microbatch。"
     why: "原文说「会被最慢的拖慢」，没有数字。"
-  - title: "EP：五步流程"
+  - title: "EP：五个阶段"
     old: c-ep5-old.webp
     new: c-ep5-new.webp
-    what: "五个阶段保留，标出哪两步跨卡，并列两种发送方式。"
+    what: "在原图右边补了两列：Dispatch 和 Combine 在 vLLM 默认做法和 DeepEP 里各用什么通信。"
     why: "原图只画了 all-to-all，它不是 H100 上的默认做法。"
   - title: "EP：默认做法"
     old: c-ep1-old.webp
     new: c-ep1-new.webp
-    what: "改正：vLLM 在 H100 上默认先收齐全部 token、各算各的专家、再相加分回去，不是原文讲的 all-to-all。用 4 个 token、4 个专家把数值算完。"
+    what: "改正：vLLM 在 H100 上默认用 All-Gather 加 Reduce-Scatter，不是原文讲的 All-to-All。用 4 个 Token、4 个 Expert 把数值算完。"
     why: "原文讲的是另一种后端的做法。"
-  - title: "EP：按需发送"
+  - title: "EP：All-to-All"
     old: c-ep2-old.webp
     new: c-ep2-new.webp
-    what: "同一个例子，只发 2 份。后面补一张表，说明卡多到什么程度才划算。"
+    what: "原来的 All-to-All Dispatch 图和执行全图保留。后面用同一个例子再算一遍，只发 2 份，并补一张表，说明卡多到什么程度才划算。"
     why: "两种做法用同一组数，能直接对比。"
   - title: "EP：副本要一起走"
     new: c-ep3-new.webp
-    what: "新增一节和一张图：没有请求的副本也要跑空批次，每 16 步一起决定停不停。"
+    what: "新增一节和一张图：没有请求的副本也要跑 dummy batch，每 16 步一起决定停不停。"
     why: "原文没有讲，部署 MoE 时会直接碰到。"
   - title: "CP：按 token 切以后缺什么"
     new: c-cpb-new.webp
@@ -71,7 +72,7 @@ changes:
   - title: "CP：PCP"
     old: c-pcp-old.webp
     new: c-pcp-new.webp
-    what: "改讲 vLLM 实际的做法。图里画出一头一尾配对后两张卡各算 68 次。"
+    what: "改讲 vLLM 实际的做法。图里画出一头一尾配对后两张卡各算 68 次。原来的 chunk 图保留在前面。"
     why: "原文以 Ring Attention 为主，而 vLLM 没有用它。"
   - title: "CP：DCP"
     new: c-dcp-new.webp
@@ -107,22 +108,22 @@ removed:
     status: 挪走
     to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html) 第六章第 5 节"
     why: "四张合成一张，那边原来只有表。"
-  - item: "grouped GEMM 与专家矩阵填不满的三张图"
+  - item: "图：逐个 launch 与 Grouped GEMM 的对比、大批次与小批次的 GEMM 效率（2 张）"
     status: 挪走
     to: "[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html) 第六章第 2 节"
-    why: "合成两张。本篇第五章第 3 节留一段说明。"
+    why: "重画后放到那边。本篇第五章第 3 节保留「Grouped GEMM」那张图。"
   - item: "图：W₁ 的列切、W₂ 的行切、部分和的 all-reduce（3 张）"
     status: 合并
     to: "前两张合成本篇第三章第 3 节的「W₁ 按列切、W₂ 按行切的形状」，第三张在同一节的「Linear 1 列切、Linear 2 行切」里"
     why: "两个矩阵放在一起，才看得出切的是同一个维度。"
-  - item: "图：all-to-all 分发与合并、按专家分组、执行全图（6 张）"
+  - item: "图：单个 Token 的 Dispatch、All-to-All Combine（2 张）"
     status: 合并
-    to: "本篇第五章第 3、4 节的两张图"
-    why: "每一步都有数值。原文讲的不是 H100 上的默认做法，已改正。"
+    to: "本篇第五章第 4 节的「All-to-All Dispatch」和「MoE + EP 执行过程全图」"
+    why: "全图里已经画出 t₀ 发往 GPU 1，以及 Combine 回到源 GPU。"
   - item: "表：TP × EP 的分配"
     status: 合并
     to: "本篇第五章第 5 节的一张图"
-    why: "改用 8 张卡、64 个专家的同一个例子。"
+    why: "改用 8 张卡、64 个 Expert 的同一个例子。"
   - item: "表：DP=2 与 TP=2 的对比（9 行）"
     status: 合并
     to: "本篇第二章第 4 节（DP2×TP4 与 TP8）"
