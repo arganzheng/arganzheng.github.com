@@ -39,18 +39,18 @@ transition: slide
 
 <!-- v -->
 
-### 版本：六篇用 v0.35.0，其余 v0.27.1
+### 版本：七篇用 v0.35.0，其余 v0.27.1
 
 | 两个版本之间的变化 | 涉及 |
 |---|---|
-| 旧的 `gpu_model_runner.py` 删除，执行代码都在 `vllm/v1/worker/gpu/` | 03 · 07 · 13 |
+| 旧的 `gpu_model_runner.py` 删除，执行代码都在 `vllm/v1/worker/gpu/` | 07 · 13 |
 | 占着 KV 块的等待请求单独排队、优先调度 | 05 · 10 |
 | 前缀哈希默认有固定的起始值，多实例算出同样的键 | 06 · 11 |
 | ≥160 GB 显存的卡在线服务默认 `max_num_batched_tokens` 16384；H100 仍是 8192 | 05 · 14 |
 | KV 池按预热后实测剩余的显存来定，`gpu_memory_utilization` 默认 1.0（NVIDIA 卡） | 06 · 14 |
 
 <aside class="notes" markdown="1">
-01、02、04、08、11、14 用 vLLM v0.35.0（2026-12-07），其余各篇用 v0.27.1（2026-08-11）。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
+01、02、03、04、08、11、14 用 vLLM v0.35.0（2026-12-07），其余各篇用 v0.27.1（2026-08-11）。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
 </aside>
 
 ---
@@ -213,28 +213,28 @@ flowchart TB
 
 ---
 
-## 03 · 鸟瞰 vLLM：4+1 视图落到一次请求
+## 03 · 鸟瞰 vLLM：跟着一个请求走全程
 
-**控制面在 CPU 只动元数据，数据面在 GPU 只动张量；边界上只过两条消息**
+**CPU 上做决定，只处理文本和编号；GPU 上做计算，只处理张量**
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 220}}}%%
 flowchart TB
-    subgraph CP["控制面 · CPU · 只处理元数据"]
+    subgraph CP["控制面 · CPU · 只处理文本、编号和数量"]
         direction LR
-        API["<b>API Server + AsyncLLM</b><br/>tokenize、流式输出"]
-        EngineCore["<b>EngineCore</b><br/>step() 主循环"]
-        Scheduler["<b>Scheduler</b><br/>每轮给谁几个 token"]
-        KV["<b>KVCacheManager + BlockPool</b><br/>请求 → block id"]
+        API["<b>API Server + AsyncLLM</b><br/>文本 ↔ token id"]
+        EngineCore["<b>EngineCore</b><br/>主循环"]
+        Scheduler["<b>Scheduler</b><br/>每步给谁几个 token"]
+        KV["<b>KVCacheManager + BlockPool</b><br/>每个请求占哪些块"]
         API --> EngineCore --> Scheduler --> KV
     end
     subgraph DP["数据面 · GPU · 只处理张量"]
         direction LR
-        Worker["<b>GPU Worker × N</b><br/>ModelRunner：准备输入、前向、采样"]
-        Mem["<b>GPU 显存</b><br/>权重分片 · KV Cache · 激活"]
+        Worker["<b>Worker × 8</b><br/>ModelRunner：准备输入、前向、采样"]
+        Mem["<b>GPU 显存</b><br/>权重分片 · KV Cache · 中间结果"]
         Worker --> Mem
     end
-    CP <==>|"↓ SchedulerOutput：请求 id、token 数、新 block id<br/>↑ ModelRunnerOutput：采样出的 token id"| DP
+    CP <==>|"↓ SchedulerOutput：请求编号、token 数、新块号<br/>↑ ModelRunnerOutput：选出的 token id"| DP
     classDef cp fill:#eaf2fb,stroke:#5b8fd6,color:#1d3557
     classDef dp fill:#fdf0e6,stroke:#d9822b,color:#5a2e0e
     class API,EngineCore,Scheduler,KV cp
@@ -242,215 +242,27 @@ flowchart TB
 ```
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#二逻辑视图静态系统拓扑自顶向下](/vllm-request-lifecycle-overview.html#二逻辑视图静态系统拓扑自顶向下)。向下的 `SchedulerOutput`：首次调度的请求以 `NewRequestData` 带 prompt token ids、采样参数和 block ids，已在 Worker 上的请求以 `CachedRequestData` 只带增量；向上的 `ModelRunnerOutput` 主体是 `req_ids` 与 `sampled_token_ids`，只有 `output_rank` 回传。从不过边界的是权重、激活和 KV Cache：KVCacheManager 管的「块」只是 `block_id`、`ref_cnt` 与可选哈希，是显存里 KV 张量的下标；分配、释放、前缀复用、抢占都是整数运算。收益三条：CPU 工作（如填语法 bitmask、异步调度下一轮）与 GPU 前向重叠；边界消息大小与模型大小无关；调度状态只有一份，换 Uni / Multiproc / Ray 只换中间的 Executor。Executor 不是进程，是 EngineCore 构造时创建的对象：`UniProc` 本进程直接调，`Multiproc` 经共享内存 MessageQueue 广播，`Ray` 走 actor。
+原文：[/vllm-request-lifecycle-overview.html#四进程里的模块](/vllm-request-lifecycle-overview.html#四进程里的模块)。向下的 `SchedulerOutput`：第一次被调度的请求带全部 prompt token id、采样参数和块号，已经在跑的只带新增的部分；向上的 `ModelRunnerOutput` 主要是选出的 token id。权重、KV 和中间结果都不经过 EngineCore。KVCacheManager 管的块只是编号、引用计数和哈希，真正的 K、V 在显存里。
 </aside>
 
 <!-- v -->
 
-### 4+1：进程视图
+### 一个请求的十一步，中间一圈转 300 次
 
-**Executor 是引擎内对象：DP 定 EngineCoreProc 数、TP×PP 定 WorkerProc 数**
-
-![进程视图：API Server、EngineCoreProc、Executor 与 WorkerProc 的职责和通信](/img/in-post/vllm-request-lifecycle-process-view.svg){: style="max-height: 390px"}
+![一个请求从进门到出门](/img/in-post/vllm-request-lifecycle-whole-path.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html](/vllm-request-lifecycle-overview.html)。Kruchten 4+1：逻辑、开发、进程、部署/物理四个视图，加上串联它们的场景。vLLM v0.27.1：world_size=1 默认选 UniProcExecutor，Worker 在 EngineCore 进程内初始化，没有 WorkerProc；多进程模式下 Executor 进程内调度 WorkerProc。DP size 对应 EngineCoreProc 数；每个 EngineCoreProc 内按 TP×PP×PCP rank 启动 WorkerProc；EP 复用已有 rank、不新增进程。（版本提示：v0.29 起所有模型默认是 Model Runner V2，`vllm/v1/worker/gpu/`，v0.27.1 里非 MoE 的生成模型大多已默认走 V2；本页讲的是 v0.27.1 的 V1 路径。）
+原文：[/vllm-request-lifecycle-overview.html#二跟着一个请求走一遍](/vllm-request-lifecycle-overview.html#二跟着一个请求走一遍)。第 1 圈算 2050 个 token，拿到 33 个 KV 块；后面每圈只算 1 个。EngineCore 把 token id 发出去就接着调度，不等文字处理。结束时归还 37 个块，写满的块仍可被后来的请求命中。
 </aside>
 
 <!-- v -->
 
-### 执行层三层：Executor → Worker → ModelRunner
+### 三类进程，互相只发消息
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
-graph TB
-    EX["<b>Executor</b><br/><i>执行抽象：单设备或多设备模型调用</i>"]
-    EX --> W0 & W1 & WN
-    subgraph W0["Worker 0 (GPU 0)"]
-        direction TB
-        M0["ModelRunner"] --- S0["Model Weights（分片）<br/>KV Cache"]
-    end
-    subgraph W1["Worker 1 (GPU 1)"]
-        direction TB
-        M1["ModelRunner"] --- S1["Model Weights（分片）<br/>KV Cache"]
-    end
-    subgraph WN["Worker N (GPU N)"]
-        direction TB
-        MN["ModelRunner"] --- SN["Model Weights（分片）<br/>KV Cache"]
-    end
-    NC["NCCL：TP all-reduce / PP 激活收发"]
-    W0 & W1 & WN <-.-> NC
-```
-
-**Executor 定交给哪些 Worker，Worker 管一张卡，ModelRunner 跑完一轮。**
+![三类进程和它们之间的消息](/img/in-post/vllm-request-lifecycle-three-processes.svg){: style="max-height: 500px"}
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#24-executorworker-与-modelrunner模型执行的设备抽象](/vllm-request-lifecycle-overview.html#24-executorworker-与-modelrunner模型执行的设备抽象)。Executor：`UniProcExecutor`、`MultiprocExecutor`、`RayDistributedExecutor`、`RayExecutorV2`（继承 `MultiprocExecutor`，只把进程拉起方式换成 Ray）、`ExecutorWithExternalLauncher`——用不用 Ray 是部署方式的差异，不是执行模型的差异。Worker：初始化设备与 TP / PP 通信组、加载权重分片、测显存余量并分配 KV Cache、把 `execute_model()` 转给 ModelRunner。ModelRunner（`GPUModelRunner`）常驻一份 `InputBatch`，每轮准备输入（`_prepare_inputs()`）、前向（能用 CUDA Graph 时走捕获好的图）、采样（`sample_tokens()`）。
-</aside>
-
-<!-- v -->
-
-### 4+1：开发视图与包依赖
-
-![vLLM v0.27.1 的包图：运行时调用方向](/img/in-post/vllm-request-lifecycle-package-view.svg){: style="max-height: 440px"}
-
-**实线是一条请求从入口驱动到 kernel 的调用方向，虚线是主干之外的直接依赖。**
-
-<aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#四开发视图模块在源码树的哪里](/vllm-request-lifecycle-overview.html#四开发视图模块在源码树的哪里)。调用方向：entrypoints → v1.engine → v1.core 与 v1.executor；v1.executor → v1.worker → model_executor（含 v1/attention）与 distributed；model_executor → csrc。import 关系并不分层：v0.27.1 里这些目录两两之间有 38 个方向存在 import，量最大的是 model_executor → distributed（270 处，并行线性层与 collective）、model_executor → v1/attention（126）、model_executor → v1/worker（83）、distributed → v1/core（61，KV connector 读调度输出），多数是引用数据结构或注册表，不是运行时反向调用。
-</aside>
-
-<!-- v -->
-
-### 开发视图：源码与 wheel 制品
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 480}}}%%
-%% 图：vLLM v0.27.1（CUDA）的源码与 wheel 制品：Python 源码原样打包，csrc 与 FlashAttention 经 CMake 编译成扩展模块
-flowchart LR
-    subgraph SRC["源码（vllm 仓库 + CMake 拉取的依赖）"]
-        PY["<b>vllm/ 下的 .py</b><br/>entrypoints · v1 · model_executor · distributed"]
-        CS["<b>csrc/libtorch_stable/</b><br/>layernorm、量化、cache、sampler、all-reduce"]
-        CM["<b>csrc/libtorch_stable/moe/</b><br/>moe_align_sum · topk_softmax"]
-        CA["<b>csrc/cumem_allocator.cpp</b><br/>sleep mode 的显存分配器"]
-        FA["<b>vllm-project/flash-attention</b><br/>CMake FetchContent，固定 commit"]
-    end
-    subgraph WHL["wheel 里的制品"]
-        W1["<b>vllm/ 下的 .py</b><br/>原样打包"]
-        W2["<b>vllm/_C_stable_libtorch.abi3.so</b><br/>注册 torch 自定义算子"]
-        W3["vllm/_moe_C_stable_libtorch.abi3.so"]
-        W4["vllm/cumem_allocator.abi3.so"]
-        W5["<b>vllm/vllm_flash_attn/</b><br/>_vllm_fa2_C · _vllm_fa3_C"]
-    end
-    PY -->|"setup.py 收集"| W1
-    CS -->|"CMake · nvcc"| W2
-    CM -->|"CMake · nvcc"| W3
-    CA -->|"CMake"| W4
-    FA -->|"CMake · nvcc"| W5
-    classDef src fill:#f4f4f4,stroke:#888,color:#333
-    classDef art fill:#f2eefb,stroke:#7a68a6,color:#2e2450
-    class PY,CS,CM,CA,FA src
-    class W1,W2,W3,W4,W5 art
-```
-
-**Python 源码原样打包；csrc 与 FlashAttention 经 CMake 编译成扩展模块。**
-
-<aside class="notes" markdown="1">
-原文同上，第四章第 2 节。CUDA 平台上是 `_C_stable_libtorch` / `_moe_C_stable_libtorch`，名字不带 `_stable_libtorch` 的 `vllm._C` 只在 ROCm 和 CPU 上构建。`vllm/platforms/cuda.py` 在模块顶层导入 `_C_stable_libtorch`，所以 API Server、EngineCoreProc 也会加载这个 .so；真正在 GPU 上调用 kernel 的只有 WorkerProc。
-</aside>
-
-<!-- v -->
-
-### 4+1：部署视图
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
-%% 图：两机 TP=8 × PP=2：节点 0 跑 API Server、EngineCoreProc 和 PP stage 0，节点 1 以 --headless 只拉起 PP stage 1 的 8 个 WorkerProc
-flowchart LR
-    subgraph N0["节点 0 · --node-rank 0"]
-        API["<b>API Server 进程</b>"]
-        ECP["<b>EngineCoreProc</b><br/>Scheduler · MultiprocExecutor"]
-        S0["<b>WorkerProc rank 0–7</b><br/>PP stage 0 · TP=8"]
-    end
-    subgraph N1["节点 1 · --node-rank 1 --headless"]
-        HL["<b>headless 启动进程</b><br/>只拉起本机 Worker"]
-        S1["<b>WorkerProc rank 8–15</b><br/>PP stage 1 · TP=8"]
-    end
-    API <--> ECP
-    ECP -->|"本机共享内存"| S0
-    ECP -->|"跨机 ZMQ"| S1
-    HL --> S1
-    S0 ==>|"PP 激活"| S1
-    S1 -.->|"output_rank = 8 回传"| ECP
-    classDef cp fill:#eaf2fb,stroke:#5b8fd6,color:#1d3557
-    classDef dp fill:#fdf0e6,stroke:#d9822b,color:#5a2e0e
-    class API,ECP,HL cp
-    class S0,S1 dp
-```
-
-**两机 TP=8 × PP=2：节点 0 有完整的控制面，节点 1 只有 WorkerProc。**
-
-<aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#五部署物理视图进程怎样落到-gpu-和节点上](/vllm-request-lifecycle-overview.html#五部署物理视图进程怎样落到-gpu-和节点上)，文中按单卡、单机 TP=4、两机 TP×PP、单机 DP=2 × TP=2、多 API Server 各画了一张部署图。rank 按 TP 最内层编号，rank 0–7 是 PP stage 0、占满节点 0；output_rank = world_size − tp_size = 8 在节点 1。DP=2 时不指定 `--api-server-count` 默认起 2 个 API Server，另有一个 DPCoordinator 进程。EP 在既有 DP×TP rank 上执行，不额外创建进程。
-</aside>
-
-<!-- v -->
-
-### 四个域：给源码里的每个对象定位
-
-![核心数据对象全景图：四个域](/img/in-post/source-code-request-walkthrough-four-domains.svg){: style="max-height: 440px"}
-
-**只有显存域跨请求共享；跨进程只传整数 `block_id`，`KVCacheBlock` 对象不出 EngineCore。**
-
-<aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#3-核心数据对象四个域](/vllm-request-lifecycle-overview.html#3-核心数据对象四个域)。请求域 `Request`（token ids、采样参数、状态机状态、块哈希）；调度域 `SchedulerOutput` / `ModelRunnerOutput`；显存域 `KVCacheBlock`（`block_id`、`ref_cnt`、哈希）与 Worker 侧 `BlockTable`；模型域是权重与激活。下面两页是串起它们的两把钥匙：调度器一侧、Worker 一侧各一张图。
-</aside>
-
-<!-- v -->
-
-### 两把钥匙 · 调度器一侧
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 160}}}%%
-%% 图：调度器一侧：request_id 找到 KVCacheBlock，跨进程只剩 block_id
-flowchart LR
-    subgraph SB["EngineCoreProc：Scheduler / KVCacheManager"]
-        direction TB
-        REQ["<b>Request</b><br/>• request_id、status、num_computed_tokens<br/>• output_token_ids、block_hashes"]
-        R2B["<b>req_to_blocks</b><br/>request_id → list#91;KVCacheBlock#93;"]
-        BLK["<b>KVCacheBlock</b><br/>block_id、ref_cnt、block_hash"]
-        POOL["<b>BlockPool</b><br/>• blocks#91;block_id#93;：全部块<br/>• block hash → 块：前缀缓存表"]
-    end
-    SO["<b>SchedulerOutput</b><br/>• 每步一份，广播给每个 Worker<br/>• 只带 block_id 整数，不带 KVCacheBlock 对象"]
-    REQ -- "request_id" --> R2B --> BLK
-    BLK -- "block_id 是下标" --> POOL
-    REQ -. "block_hashes 查前缀命中" .-> POOL
-    R2B -- "只取出 block_id" --> SO
-    classDef state fill:#e8f1ff,stroke:#3b6fb6;
-    classDef msg fill:#fff4e0,stroke:#d9822b;
-    classDef mem fill:#e9f7e9,stroke:#3a8a3a;
-    class REQ,R2B state;
-    class SO msg;
-    class BLK,POOL mem;
-```
-
-<aside class="notes" markdown="1">
-原文同上，第二章第 3 节第 1 点。`request_id` 经 `req_to_blocks` 找到 `KVCacheBlock` 列表；`block_id` 就是 `BlockPool.blocks` 的下标；`block_hashes` 查前缀命中。`ref_cnt` 和 `block_hash` 只在这一侧有意义（能否复用、何时释放），写进 `SchedulerOutput` 的只有新请求分到的块号与老请求新增的块号——这就是"只传 `block_id` 整数"的那一刀，所以 Prefix Cache 命中与否 Worker 完全不知情。
-</aside>
-
-<!-- v -->
-
-### 两把钥匙 · Worker 一侧
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 160}}}%%
-%% 图：Worker 一侧：block_id 落到 InputBatch 的行与 BlockTable，派生出 slot_mapping
-flowchart LR
-    SO2["<b>SchedulerOutput</b><br/>• 新请求：prompt token ids + block_ids<br/>• 已有请求：new_block_ids 增量"]
-    subgraph WK["WorkerProc：GPUModelRunner"]
-        direction TB
-        CRS["<b>CachedRequestState</b><br/>• 每个请求一份<br/>• block_ids、num_computed_tokens、output_token_ids"]
-        IB["<b>InputBatch 的一行</b><br/>• req_id → 行号<br/>• token_ids_cpu#91;row, :#93;"]
-        BT["<b>BlockTable</b><br/>• 每个 KV cache group 一张<br/>• block_table#91;row, j#93; = block_id"]
-        SM["<b>slot_mapping</b><br/>• slot = block_id × block_size + offset<br/>• 由 Triton kernel 在 GPU 上算"]
-        KV["<b>KV Cache 张量（GPU HBM）</b><br/>kv_cache#91;block_id#93;#91;offset#93;"]
-    end
-    SO2 --> CRS
-    CRS --> IB
-    IB --> BT
-    BT --> SM
-    SM --> KV
-    BT -.-> KV
-    classDef state fill:#e8f1ff,stroke:#3b6fb6;
-    classDef msg fill:#fff4e0,stroke:#d9822b;
-    classDef mem fill:#e9f7e9,stroke:#3a8a3a;
-    class CRS,IB,BT state;
-    class SO2 msg;
-    class SM,KV mem;
-```
-
-<aside class="notes" markdown="1">
-原文同上，第二章第 3 节第 2 点。原图的边标注：`SchedulerOutput` 按请求更新增量 → `CachedRequestState` 占 `InputBatch` 一行 → 该行的块号进 `BlockTable` → 拷到 GPU 算出 `slot_mapping` → 写入新的 K、V；虚线是 attention kernel 按 `BlockTable` 的行读 KV。`CachedRequestState` 是 `Request` 的只读镜像，靠每步 `CachedRequestData` 的增量维护、从不反向同步；`InputBatch` 每个在跑的请求占一行，请求结束后尾行搬进空行，行号每步都可能变，`BlockTable` 与 token ids 跟着同步搬行——`request_id` 才是跨进程的稳定身份。`slot = block_id × block_size + offset` 由 Triton kernel 在 GPU 上算；每步的四个函数（`_update_states()`、`_prepare_inputs()`、`_build_attention_metadata()`、选图）见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html)。
+原文：[/vllm-request-lifecycle-overview.html#三三类进程](/vllm-request-lifecycle-overview.html#三三类进程)。拆开的原因：文字处理占 CPU、忽快忽慢，和调度放在同一个 Python 进程里会互相等；每张 GPU 又要有自己的 CUDA 环境。调度结果写一次，每个 Worker 都读，因为 8 张卡要一起算同一批；回来只收一份，因为 8 个 Worker 选出的 token 相同。
 </aside>
 
 <!-- v -->
@@ -460,71 +272,126 @@ flowchart LR
 | 边界 | 过界前有什么 | 过界后只剩什么 |
 |---|---|---|
 | API Server → 引擎 | 原始 messages、工具定义、文本 | 一串 token id 加采样参数 |
-| 调度器 → Worker | 块对象、引用计数、块哈希、队列顺序 | 整数块号与「这一步推进几个 token」 |
+| 调度器 → Worker | 块对象、引用计数、块哈希、队列顺序 | 整数块号与「这一步算几个 token」 |
 
 **可见性边界就是进程边界：执行侧不知道前缀是否命中。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#3-核心数据对象四个域](/vllm-request-lifecycle-overview.html#3-核心数据对象四个域)，以及第六章第 2 节的对象表（该表有一列专门写「谁能看见」）。执行侧也不知道谁刚被抢占，所以依赖这两件事的优化只能放在调度侧。两条推论：文本只在 API Server 进程里存在，EngineCoreProc 与 WorkerProc 完全不需要 tokenizer；`KVCacheBlock` 对象不出 EngineCore，Worker 只收到整数，所以 Prefix Cache 命中与否它完全不知情——它只是少收到几个要算的 token。这一条也是《vLLM 与 SGLang》里最底层那处差异的来源：SGLang 的调度器与执行同进程，调度与执行看到同一棵基数树，于是「按命中情况在执行侧做优化」这件事在 SGLang 里是可能的，在 vLLM 里不可能。
-
+原文：[/vllm-request-lifecycle-overview.html#2-每过一道边界请求就换一个样子](/vllm-request-lifecycle-overview.html#2-每过一道边界请求就换一个样子)。文本只在 API Server 里出现。引用计数和哈希不出 EngineCore，所以 Worker 不知道前缀有没有命中，只看到「已经算过」的数一开始就大于 0。SGLang 的调度和执行在同一个进程里，这一点和 vLLM 不同，见《vLLM 与 SGLang》。
 </aside>
 
 <!-- v -->
 
-### 控制面开销：一步 decode 里 Python 占多少
+### 请求编号怎样变成显存里的一格
 
-![单次 Decode 迭代：Python 控制面与 GPU 数据面](/img/in-post/source-code-request-walkthrough-decode-iteration-timeline.svg){: style="max-height: 420px"}
-
-**schedule ~0.05 ms + prepare ~0.1 ms，对十毫秒量级的 forward 约 1%，且被流水线化。**
+![R1 的请求编号怎样变成 KV 张量里的第 6 格](/img/in-post/vllm-request-lifecycle-request-to-slot.svg){: style="max-height: 500px"}
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#1-两个面控制面与数据面的分离](/vllm-request-lifecycle-overview.html#1-两个面控制面与数据面的分离)。四个阶段：schedule（CPU）→ prepare（CPU）→ model forward（GPU，纯 decode 时一次 CUDA Graph replay）→ sample（GPU → CPU）。GPU 跑第 N 步时 CPU 已在准备第 N+1 步。图中毫秒数是估算，不是源码常量。四个阶段各落在哪些函数、一步之内谁等谁、唯一的同步点在哪，见[《GPU 执行》第二章第 3 节](/gpu-execution-kernels-and-graphs.html#3-一步之内的时序cpu-与-gpu-在哪里等谁)；EngineCore 一侧的主循环见[《Scheduler》第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)。
+原文：[/vllm-request-lifecycle-overview.html#五请求和-kv-块怎样对上](/vllm-request-lifecycle-overview.html#五请求和-kv-块怎样对上)。R1 占块 3 和块 1，已经算过 6 个 token。位置 6 落在它的第 2 块（块 1），偏移 2：1 × 4 + 2 = 6。槽位在请求第一次被调度时领取，结束或被抢占时归还；这一步的批次每步现拼，用完就丢。
 </aside>
 
 <!-- v -->
 
-### 放大：同一条生命周期，落到组件和关键方法上
+### 异步调度：GPU 算这一步，CPU 排下一步
 
-![从 HTTP 请求到 GPU kernel 的时间顺序链](/img/in-post/source-code-request-walkthrough-request-to-kernel-chain.svg){: style="max-height: 440px"}
-
-**十一步、三道边界：③ ZMQ 与 ⑤ 共享内存队列是进程边界，⑦ 是 Python → CUDA。**
+![同步与异步调度的对照](/img/in-post/vllm-request-lifecycle-async-scheduling.svg){: style="max-height: 480px"}
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#放大同一条生命周期落到组件和关键方法上](/vllm-request-lifecycle-overview.html#放大同一条生命周期落到组件和关键方法上)。① `create_chat_completion()` → ② `AsyncLLM.add_request()` + `InputProcessor` tokenize → ③ ZMQ + msgspec 进 EngineCore → ④ `Scheduler.schedule()` → ⑤ `Executor.execute_model()` 经 `rpc_broadcast_mq` 到 Worker（也是控制面与数据面的边界；单卡 `UniProcExecutor` 时退化为函数调用）→ ⑥ `GPUModelRunner` 准备张量 → ⑦ `model(input_ids, positions)` → ⑧ attention kernel → ⑨ 可选 CUDA Graph 重放 → ⑩ 采样结果 D2H → ⑪ `update_from_output()`、detokenize、SSE。三段分别活在 API Server、EngineCoreProc、WorkerProc 里，彼此只靠消息队列衔接；每个进程里常驻的循环与调用栈在机制篇：API Server 的协程见[《从 token 到响应》第二章](/tokens-to-response-output-parsing.html#二一个-token-怎样回到客户端)，EngineCoreProc 的三个线程与 `step()` 见[《Scheduler》第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)，WorkerProc 的循环与 Python 怎样调到 kernel 见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。（版本提示：执行侧走的是 v0.27.1 的 V1 `GPUModelRunner`；v0.29 起调试断点要打在 `vllm/v1/worker/gpu/model_runner.py`。）
+原文：[/vllm-request-lifecycle-overview.html#六cpu-怎样不拖慢-gpu](/vllm-request-lifecycle-overview.html#六cpu-怎样不拖慢-gpu)。时间是示意。上一步选出的 token 留在 GPU 的槽位里，下一步直接取，调度器只记一个占位。前提是 CPU 比 GPU 快：vLLM v0.6.0 优化之前，Llama-3-8B 在一张 H100 上，HTTP 占 33%、调度占 29%、GPU 计算只占 38%。
 </aside>
 
 <!-- v -->
 
-### 4+1：token 如何穿过 Serving 栈
-
-![Client、API Server、EngineCore 与 GPU 之间的 token 数据流](/img/in-post/vllm-request-lifecycle-token-dataflow.svg){: style="max-height: 410px"}
-
-**跨进程传递的是请求元数据、token IDs 与调度结果，不是完整模型状态。**
-
-<aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html](/vllm-request-lifecycle-overview.html)。文本在 API Server tokenize，进程边界上传 token IDs；采样结果返回后在 API Server detokenize。
-</aside>
-
-<!-- v -->
-
-### 4+1：一个 token 的回程
-
-![ModelRunner、EngineCore 主线程、输出线程、output_handler 与 SSE 的 token 回程](/img/in-post/vllm-request-lifecycle-token-return.svg){: style="max-height: 410px"}
-
-**主线程立即回到 schedule；序列化走输出线程，detokenize 与 stop 检查在 API Server 进程。**
-
-<aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html](/vllm-request-lifecycle-overview.html)。stop 字符命中后 abort_requests_async 回到 EngineCoreProc；RequestOutputCollector 合并 deltas，再由 generate() 发 SSE。
-</aside>
-
-<!-- v -->
-
-### 放大到一次前向：Prefill 只写 KV，Decode 写 1 个、读全部
+### 一次前向：Prefill 只写 KV，Decode 写 1 个、读全部
 
 ![Prefill 与 Decode 的数据流对照](/img/in-post/vllm-request-lifecycle-prefill-decode-dataflow.svg){: style="max-height: 480px"}
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#3-放大到一次前向prefill-与-decode-在-gpu-上各怎样走](/vllm-request-lifecycle-overview.html#3-放大到一次前向prefill-与-decode-在-gpu-上各怎样走)。Prefill 有 N 行 Q，K、V 是自己刚算出的；Decode 只有 1 行 q，要读出全部 L 个位置的 K、V（绿色箭头）。两边都只用最后一个位置采样。原文的对比表另有计算量、优化手段和 CUDA Graph 几行。vLLM 实际执行时，两种请求可以拼在同一步里。
+原文：[/vllm-request-lifecycle-overview.html#七一次前向prefill-和-decode](/vllm-request-lifecycle-overview.html#七一次前向prefill-和-decode)。Prefill 有 N 行 Q，K、V 是自己刚算出的；Decode 只有 1 行 q，要读出全部 L 个位置的 K、V（绿色箭头）。两边都只用最后一个位置采样。两种请求可以拼在同一步里。
+</aside>
+
+<!-- v -->
+
+### 部署：进程怎样落到机器上
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+%% 图：两机，张量并行 8 × 流水线 2：机器 1 只有 Worker
+flowchart LR
+    subgraph N0["机器 0 · --node-rank 0"]
+        API["<b>API Server 进程</b>"]
+        ECP["<b>EngineCore 进程</b><br/>Scheduler · MultiprocExecutor"]
+        S0["<b>Worker 0–7</b><br/>流水线第 1 段"]
+    end
+    subgraph N1["机器 1 · --node-rank 1 --headless"]
+        HL["<b>启动进程</b><br/>只拉起本机 Worker"]
+        S1["<b>Worker 8–15</b><br/>流水线第 2 段"]
+    end
+    API <--> ECP
+    ECP -->|"本机共享内存"| S0
+    ECP -->|"跨机 ZMQ"| S1
+    HL --> S1
+    S0 ==>|"中间结果"| S1
+    S1 -.->|"Worker 8 交回"| ECP
+    classDef cp fill:#eaf2fb,stroke:#5b8fd6,color:#1d3557
+    classDef dp fill:#fdf0e6,stroke:#d9822b,color:#5a2e0e
+    class API,ECP,HL cp
+    class S0,S1 dp
+```
+
+**EngineCore 的个数 = 数据并行份数；每个带 TP × PP 个 Worker。**
+
+<aside class="notes" markdown="1">
+原文：[/vllm-request-lifecycle-overview.html#八部署进程怎样落到-gpu-上](/vllm-request-lifecycle-overview.html#八部署进程怎样落到-gpu-上)。文中按单卡、单机多卡、两机、数据并行、多 API Server 各画了一张图。单卡没有 Worker 进程，Worker 就在 EngineCore 里。Worker 8 是最后一段的第一个（16 − 8 = 8），由它交回结果。Executor 是 EngineCore 里的一个对象，换成 Ray 只换拉起 Worker 的方式。
+</aside>
+
+<!-- v -->
+
+### 去哪里读源码
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+%% 图：vLLM v0.35.0 的源码目录：实线是一条请求的调用方向，虚线是进程之间的消息
+flowchart TB
+    subgraph PA["API Server 进程"]
+        direction LR
+        EP["<b>vllm/entrypoints/</b><br/>• HTTP 接口<br/>• 命令行 vllm serve"]
+        RD["<b>vllm/renderers/</b><br/>• 套对话模板、分词"]
+        EN1["<b>vllm/v1/engine/</b><br/>• async_llm.py<br/>• input_processor.py<br/>• output_processor.py"]
+        EP --> RD
+        EP --> EN1
+    end
+    subgraph PE["EngineCore 进程"]
+        direction LR
+        EN2["<b>vllm/v1/engine/core.py</b><br/>• 主循环"]
+        CO["<b>vllm/v1/core/</b><br/>• sched/：调度器<br/>• KV 块管理"]
+        EX["<b>vllm/v1/executor/</b><br/>• 拉起和驱动 Worker"]
+        EN2 --> CO
+        EN2 --> EX
+    end
+    subgraph PW["Worker 进程"]
+        direction LR
+        WK["<b>vllm/v1/worker/</b><br/>• gpu_worker.py<br/>• gpu/model_runner.py"]
+        ME["<b>vllm/model_executor/</b><br/>• 模型定义<br/>• 并行线性层"]
+        AT["<b>vllm/v1/attention/</b><br/>• FlashAttention、Triton 等后端"]
+        CS["<b>csrc/</b><br/>• CUDA / C++ kernel"]
+        WK --> ME --> AT
+        ME --> CS
+    end
+    PA -. "core_client.py 发 ZMQ 消息" .-> PE
+    PE -. "共享内存队列" .-> PW
+    classDef api fill:#eef5ff,stroke:#5880b4
+    classDef core fill:#fff8e1,stroke:#c98a1b
+    classDef work fill:#eff9f4,stroke:#4b9477
+    class EP,RD,EN1 api
+    class EN2,CO,EX core
+    class WK,ME,AT,CS work
+```
+
+**从 `vllm/v1/engine/core.py` 的主循环读起。**
+
+<aside class="notes" markdown="1">
+原文：[/vllm-request-lifecycle-overview.html#九去哪里读源码](/vllm-request-lifecycle-overview.html#九去哪里读源码)。`vllm/v1/engine/` 分在两个进程里：`core.py` 在 EngineCore，其余多在 API Server。执行一步的代码在 `vllm/v1/worker/gpu/model_runner.py`。
 </aside>
 
 ---
@@ -708,6 +575,45 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文：[/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)。Prefill 2,050 token 约 92 ms；300 步 decode 约 3,000 ms，占总时间 97%。四种浪费是 CPU launch、HBM 等待、数值过胖与解码轮次过多。
+</aside>
+
+<!-- v -->
+
+### kernel 从哪来：源码与安装包
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 480}}}%%
+%% 图：vLLM v0.27.1（CUDA）的源码与 wheel 制品：Python 源码原样打包，csrc 与 FlashAttention 经 CMake 编译成扩展模块
+flowchart LR
+    subgraph SRC["源码（vllm 仓库 + CMake 拉取的依赖）"]
+        PY["<b>vllm/ 下的 .py</b><br/>entrypoints · v1 · model_executor · distributed"]
+        CS["<b>csrc/libtorch_stable/</b><br/>layernorm、量化、cache、sampler、all-reduce"]
+        CM["<b>csrc/libtorch_stable/moe/</b><br/>moe_align_sum · topk_softmax"]
+        CA["<b>csrc/cumem_allocator.cpp</b><br/>sleep mode 的显存分配器"]
+        FA["<b>vllm-project/flash-attention</b><br/>CMake FetchContent，固定 commit"]
+    end
+    subgraph WHL["wheel 里的制品"]
+        W1["<b>vllm/ 下的 .py</b><br/>原样打包"]
+        W2["<b>vllm/_C_stable_libtorch.abi3.so</b><br/>注册 torch 自定义算子"]
+        W3["vllm/_moe_C_stable_libtorch.abi3.so"]
+        W4["vllm/cumem_allocator.abi3.so"]
+        W5["<b>vllm/vllm_flash_attn/</b><br/>_vllm_fa2_C · _vllm_fa3_C"]
+    end
+    PY -->|"setup.py 收集"| W1
+    CS -->|"CMake · nvcc"| W2
+    CM -->|"CMake · nvcc"| W3
+    CA -->|"CMake"| W4
+    FA -->|"CMake · nvcc"| W5
+    classDef src fill:#f4f4f4,stroke:#888,color:#333
+    classDef art fill:#f2eefb,stroke:#7a68a6,color:#2e2450
+    class PY,CS,CM,CA,FA src
+    class W1,W2,W3,W4,W5 art
+```
+
+**Python 源码原样打包；csrc 与 FlashAttention 经 CMake 编译成扩展模块。**
+
+<aside class="notes" markdown="1">
+原文：[/gpu-execution-kernels-and-graphs.html#5-forward-里的-kernel-从哪来python-怎样调到-c--cuda--triton](/gpu-execution-kernels-and-graphs.html#5-forward-里的-kernel-从哪来python-怎样调到-c--cuda--triton)。CUDA 平台上是 `_C_stable_libtorch` / `_moe_C_stable_libtorch`；名字不带 `_stable_libtorch` 的 `vllm._C` 只在 ROCm 和 CPU 上构建。只要进程解析了当前平台就会加载这个 `.so`，真正在 GPU 上调用 kernel 的只有 Worker。
 </aside>
 
 <!-- v -->

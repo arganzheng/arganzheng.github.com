@@ -154,7 +154,7 @@ Table: SchedulerOutput 的字段
 
 ### 2. 四步翻译：从调度决策到 kernel 参数
 
-Worker 一侧常驻一份 `InputBatch`（`vllm/v1/worker/gpu_input_batch.py`，每个在跑的请求占一行）和每个 KV cache group 一张 `BlockTable`（`vllm/v1/worker/block_table.py`）。它们和调度器进程里的对象怎样靠 `request_id`、`block_id` 两个整数对上，见[《鸟瞰 vLLM》“核心数据对象：四个域”](/vllm-request-lifecycle-overview.html#3-核心数据对象四个域)那张图。每一步，Worker 把 `SchedulerOutput` 翻译成 GPU 数据结构，分四步：
+Worker 一侧常驻一份 `InputBatch`（`vllm/v1/worker/gpu_input_batch.py`，每个在跑的请求占一行）和每个 KV cache group 一张 `BlockTable`（`vllm/v1/worker/block_table.py`）。它们和调度器进程里的对象怎样靠 `request_id`、`block_id` 两个整数对上，见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#2-从请求编号到显存里的一格)。那张图按 v0.35.0 画，每个请求占一个固定的槽位；本文讲的是 v0.27.1 的 V1 实现，请求结束后行号会变，其余的对应关系相同。每一步，Worker 把 `SchedulerOutput` 翻译成 GPU 数据结构，分四步：
 
 | 步骤 | 函数 | 做什么 | 细节 |
 |---|---|---|---|
@@ -173,7 +173,7 @@ Table: SchedulerOutput 到 GPU 输入的四步翻译
 
 ### 3. 一步之内的时序：CPU 与 GPU 在哪里等谁
 
-[《鸟瞰 vLLM》的控制面与数据面](/vllm-request-lifecycle-overview.html#1-两个面控制面与数据面的分离)那张单步时间线把一步分成四段，落到源码是：
+一步分成四段：调度、准备输入、前向、采样。落到源码是：
 
 1. **schedule（CPU，EngineCore 进程）**：`Scheduler.schedule()` 从 running / waiting 里按 token 预算分配本步额度，产出 `SchedulerOutput`（主循环见[《Scheduler》](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)）。
 2. **prepare（CPU，Worker 进程）**：`GPUModelRunner._update_states()` 按 `SchedulerOutput` 增删 `InputBatch` 的行，`_prepare_inputs()` 拼 `input_ids` / `positions`、H2D 拷贝、算 `slot_mapping`。
@@ -219,7 +219,7 @@ sequenceDiagram
 1. **`execute_model()` 全程不同步。** 从 `_update_states()` 到 `compute_logits()`，CPU 做的只是填 pinned buffer、发 `non_blocking` 拷贝、launch kernel（或 replay 一张图）。`commit_block_table()` 被刻意放在 `_prepare_inputs()` 的第一行，让 block table 的 H2D 拷贝和后面的 numpy 计算重叠——源码注释明说这是一项优化（“Start copying the block table first”）。
 2. **同步点只有一个，且被推到最后。** `_bookkeeping_sync()` 里的 `_to_list()` 用 `transfer_event.synchronize()` 等采样结果落到 CPU；它用 CUDA event 而不是 `tolist()` 直接触发的全 stream 同步，是为了不阻塞其他 stream 上的拷贝（比如 PD 分离时的 KV 传输）。在这个点之前，GPU 上排着的是 forward + 采样整条队列，CPU 等的时间就是 GPU 真正的计算时间。
 3. **为什么拆成两次调用。** `execute_model()` 返回后、`sample_tokens()` 之前，EngineCore 有一个窗口可以做需要上一步结果的事（结构化输出的 grammar bitmask），而 GPU 此刻正在跑 forward——把 CPU 侧这段工作塞进 GPU 的空当。
-4. **async scheduling 把最后那个同步点也拿掉了。** 采样结果留在 GPU，`AsyncGPUModelRunnerOutput` 在另一条 copy stream 上做 D2H，Scheduler 用占位 token 先调度下一步，等结果到达再修正。这就是[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)说的“流水线化”在源码里更激进的形态。
+4. **async scheduling 把最后那个同步点也拿掉了。** 采样结果留在 GPU，`AsyncGPUModelRunnerOutput` 在另一条 copy stream 上做 D2H，Scheduler 用占位 token 先调度下一步，等结果到达再修正。为什么要这样做，见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#2-提前排好下一步)。
 
 ### 4. Worker 进程的常驻循环：execute_model 只是一个方法名
 
@@ -261,7 +261,56 @@ WorkerProc（每个 TP/PP rank 一个）           vllm/v1/worker/
 
 Table: 从 Python 调用到 GPU 硬件的对应
 
-这些 `.so` 由哪些进程加载、wheel 里有哪几个，见[《鸟瞰 vLLM》的开发视图](/vllm-request-lifecycle-overview.html#2-构建与打包python-包--编译扩展)。
+**这些 `.so` 从哪来。** 发布物是一个 wheel：Python 源码原样打包，CUDA/C++ 源码由 `setup.py` 声明成 `CMakeExtension`，交给 CMake（`CMakeLists.txt` 的 `define_extension_target`）编译成 CPython 扩展模块，放进同一个 wheel。CUDA 平台上源码目录和制品的对应关系如下：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+%% 图：vLLM v0.27.1（CUDA）的源码与 wheel 制品：Python 源码原样打包，csrc 与 FlashAttention 经 CMake 编译成扩展模块
+flowchart LR
+    subgraph SRC["源码（vllm 仓库 + CMake 拉取的依赖）"]
+        PY["<b>vllm/ 下的 .py</b><br/>• entrypoints<br/>• v1<br/>• model_executor<br/>• distributed"]
+        CS["<b>csrc/libtorch_stable/</b><br/>• layernorm<br/>• 量化<br/>• cache<br/>• sampler<br/>• custom all-reduce"]
+        CM["<b>csrc/libtorch_stable/moe/</b><br/>• moe_align_sum<br/>• topk_softmax"]
+        CA["<b>csrc/cumem_allocator.cpp</b><br/>sleep mode 的显存分配器"]
+        FA["<b>vllm-project/flash-attention</b><br/>CMake FetchContent，固定 commit"]
+    end
+    subgraph WHL["wheel 里的制品"]
+        W1["<b>vllm/ 下的 .py</b><br/>原样打包"]
+        W2["<b>vllm/_C_stable_libtorch.abi3.so</b><br/>注册 torch 自定义算子"]
+        W3["vllm/_moe_C_stable_libtorch.abi3.so"]
+        W4["vllm/cumem_allocator.abi3.so"]
+        W5["<b>vllm/vllm_flash_attn/</b><br/>• _vllm_fa2_C<br/>• _vllm_fa3_C"]
+    end
+    PY -->|"setup.py 收集"| W1
+    CS -->|"CMake · nvcc"| W2
+    CM -->|"CMake · nvcc"| W3
+    CA -->|"CMake"| W4
+    FA -->|"CMake · nvcc"| W5
+    classDef src fill:#f4f4f4,stroke:#888,color:#333
+    classDef art fill:#f2eefb,stroke:#7a68a6,color:#2e2450
+    class PY,CS,CM,CA,FA src
+    class W1,W2,W3,W4,W5 art
+```
+
+图里是 CUDA 平台的必选部分（`setup.py` 里 `ext_modules` 的 CUDA 分支）：
+
+1. `_vllm_fa3_C` 要求 CUDA 12.3 以上。
+2. FlashMLA（`_flashmla_C`）、DeepGEMM（`_deep_gemm_C`）、qutlass（`_qutlass_C`）等标成 `optional=True`，目标架构不支持时不产出。
+3. 名字不带 `_stable_libtorch` 的 `vllm._C` 只在 ROCm 和 CPU 平台上构建。
+
+制品在运行时由谁加载：`vllm/platforms/cuda.py` 在模块顶层 `import vllm._C_stable_libtorch`，把 kernel 注册成 torch 自定义算子；`vllm/_custom_ops.py` 再调 `current_platform.import_kernels()` 加载 `_moe_C_stable_libtorch`。所以只要一个进程解析了 `current_platform`——API Server 和 EngineCoreProc 构造配置时都会——这个 `.so` 就会被装进内存；真正在 GPU 上调用这些 kernel 的只有执行模型的进程：WorkerProc，单卡时是 EngineCoreProc 里的 Worker。FlashAttention 扩展由 `vllm/v1/attention/backends/fa_utils.py` 导入，在 Worker 的 attention 前向里用。
+
+按层看，语言分工如下：
+
+| 层面 | 语言 | 职责 | 为什么选这个语言 |
+|------|------|------|----------------|
+| API + 调度 | Python | 请求管理、调度策略、KV 块分配 | 逻辑复杂多变，需要快速迭代 |
+| 输入准备 | Python + PyTorch | 张量构建、block table 更新 | 利用 PyTorch 的张量接口 |
+| 模型 Forward | C++ / CUDA（经 PyTorch） | GEMM、Attention、MLP | 极致性能 |
+| 自定义算子 | CUDA / Triton | RMSNorm、RoPE、Fused Attention | 硬件特化 |
+| 集合通信 | C++（NCCL） | All-Reduce、All-Gather | 零拷贝、内核级调度 |
+
+Table: Python 与 C++ 的核心分工
 
 翻译层本身不会让 GPU 空等：它的 CPU 工作全部异步入队，被 GPU 上一段 forward 盖住。真正可能让 GPU 等 CPU 的，是 `_model_forward()` 里那串 kernel launch——一步几百到上千次，单个 kernel 又短。这就是下一章的第一种浪费。
 

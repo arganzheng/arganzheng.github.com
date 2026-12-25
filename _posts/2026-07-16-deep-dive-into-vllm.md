@@ -407,9 +407,9 @@ Table: 顺着一个请求读源码，各段在哪个目录、哪一篇
 
 ### 版本与硬件基线
 
-- **源码**：每篇开头写明所用的版本。01、02、04、08、11、14 这六篇用 **vLLM v0.35.0**（tag `4cc0dd4`，2026-12-07），其余各篇用 **vLLM v0.27.1**（tag `6e448d0`，2026-08-11）。文中的路径、类名和函数名以该篇的版本为准；
+- **源码**：每篇开头写明所用的版本。01、02、03、04、08、11、14 这七篇用 **vLLM v0.35.0**（tag `4cc0dd4`，2026-12-07），其余各篇用 **vLLM v0.27.1**（tag `6e448d0`，2026-08-11）。文中的路径、类名和函数名以该篇的版本为准；
 - **两个版本之间，读源码时最需要注意的变化**：
-  - **执行侧换了实现**：v0.35.0 删除了 `vllm/v1/worker/gpu_model_runner.py`，执行代码都在 `vllm/v1/worker/gpu/` 下。[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《输出在变》](/output-changes-sampling-and-structured-output.html)里讲旧文件的部分，概念仍然适用，类名和文件要换；
+  - **执行侧换了实现**：v0.35.0 删除了 `vllm/v1/worker/gpu_model_runner.py`，执行代码都在 `vllm/v1/worker/gpu/` 下。[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《输出在变》](/output-changes-sampling-and-structured-output.html)里讲旧文件的部分，概念仍然适用，类名和文件要换；
   - **调度**：已经占着 KV 块的等待请求进入单独的队列，优先于普通等待请求；
   - **前缀缓存**：sha256 类哈希默认就有固定的起始值，不必再设 `PYTHONHASHSEED`；
   - **默认值**：每步的 token 预算 `max_num_batched_tokens`，在线服务在 160 GB 及以上显存的卡上默认 16384，在 H100（80 GB）上仍是 8192；
@@ -433,7 +433,7 @@ vLLM 的版本会变，类名也会变，但分析方法不变。遇到一个新
 [^q0]: 因为生成是逐 token、带状态、长度未知的。每一步要读一遍全部权重，却只给每个请求算一个 token，所以必须把很多请求放在一起算，这带来了**调度**；每个请求都要保留全部历史的 KV，而且一直在增长，这带来了**显存管理**；模型装不下一张卡，或者一个实例不够用，这带来了**通信**；多轮对话和公共前缀可以复用，这带来了跨请求、跨实例的**状态管理**。后一个问题都是前一个解决办法的结果。详见[系列的整体主线](#系列的整体主线)。
 [^q1]: 三点不同。**逐步执行**：一个请求要跑几百步，每一步的批次组成都在变。**带状态**：KV Cache 随生成增长，Llama-3-70B 每个 token 320 KiB，一个 2050 + 300 token 的请求约 734 MiB。**两种负载混在一起**：读 prompt 时瓶颈在算力，生成时瓶颈在显存带宽。目标也不同：不是批次越大越好，而是在延迟达标的前提下服务更多请求。详见[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)。
 [^q2]: 单个请求看首字延迟 TTFT 和逐字间隔 ITL；很多请求看分位数，P99 说明最慢的那部分人；整个系统看 Goodput，也就是每秒有多少请求同时满足各项延迟目标。吞吐上涨时 Goodput 可能下降。压测要固定长度分布、到达方式、缓存冷热和请求数，并且测一组请求速率，结果才能比。详见[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)。
-[^q3]: 三类进程：API Server 做文本和 token 的转换，EngineCore 里的调度器做决定，每张卡一个 Worker 执行。请求先经 ZMQ 进入 EngineCore，每一步的调度结果再经共享内存广播给 Worker。对象分成请求、调度、显存、模型四类，调度器和 Worker 靠请求编号和整数块号对上。详见[《鸟瞰 vLLM》的「核心数据对象：四个域」](/vllm-request-lifecycle-overview.html#3-核心数据对象四个域)。
+[^q3]: 三类进程：API Server 做文本和 token 的转换，EngineCore 里的调度器做决定，每张卡一个 Worker 执行。请求先经 ZMQ 进入 EngineCore，每一步的调度结果再经共享内存广播给 Worker。对象分成请求、调度、显存、模型四类，调度器和 Worker 靠请求编号和整数块号对上。详见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)。
 [^q4]: 在 API Server 进程里分几步：校验参数，把消息整理成模板认识的形式，用模型自带的 chat template 拼成训练时的格式，再分词；有图片时把一个占位换成 N 个。引擎只看到最后那串 token id。模板配错时多半不报错：返回 200，但工具从不被调用，或者模型停不下来。用 `POST /tokenize` 可以看到渲染结果。详见[《从 messages 到 token》](/messages-to-tokens-chat-template.html)。
 [^q5]: 每一步有一个 token 预算。先给正在运行的请求，正在生成的各算 1 个；剩下的预算给等待队列里的请求读 prompt，长 prompt 分几步读完。还要满足两个条件：同时运行的请求数不超过上限，KV 块够用。块不够时，先到先服务的策略会让最晚到的请求退出，释放它的块，以后重算。详见[《Scheduler》](/scheduler-batch-and-fairness.html)。
 [^q6]: 放在显存里，切成固定大小的块（默认 16 个 token），用多少拿多少，不要求相邻。写满的块按内容登记哈希，前缀相同的请求直接共用。请求结束或被抢占时归还；归还的块仍可命中，直到被新请求占用。详见[《KV Cache》](/kv-cache-memory-core.html)。

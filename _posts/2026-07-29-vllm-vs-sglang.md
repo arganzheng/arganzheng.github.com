@@ -182,7 +182,7 @@ flowchart LR
 
 ### 1. vLLM：一个调度器、N 个 worker
 
-[《鸟瞰 vLLM》的进程视图](/vllm-request-lifecycle-overview.html#三进程视图谁在什么进程里如何交互)画过 vLLM 的三类进程，这里只重述和 SGLang 对照时要用的部分：
+[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#三三类进程)画过 vLLM 的三类进程，这里只重述和 SGLang 对照时要用的部分：
 
 - **API Server 进程**：FastAPI 路由 → `AsyncLLM`（`v1/engine/async_llm.py`）→ `InputProcessor` 在这里 **tokenize**，产出 `EngineCoreRequest`；输出侧 `OutputProcessor` 持每个请求的 `IncrementalDetokenizer`，**detokenize 也在这里**。
 - **EngineCore 进程**（`v1/engine/core.py` 的 `EngineCoreProc`）：经 ZMQ 收请求；`Scheduler` + `KVCacheManager` 做决策；通过 `Executor` 下发。
@@ -329,7 +329,7 @@ Table: 调度旋钮对照
 
 ### 1. vLLM：块、哈希链、引用计数
 
-[《KV Cache》](/kv-cache-memory-core.html)与[《鸟瞰 vLLM》的「四个域」](/vllm-request-lifecycle-overview.html#3-核心数据对象四个域)讲过的结构，这里列出对照要用的四个事实：
+[《KV Cache》](/kv-cache-memory-core.html)与[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#五请求和-kv-块怎样对上)讲过的结构，这里列出对照要用的四个事实：
 
 - 物理单位是 `KVCacheBlock`，默认 16 个 token（`CacheConfig.DEFAULT_BLOCK_SIZE`），每层的 KV tensor 形如 `[num_blocks, block_size, …]`。
 - 复用索引是 `BlockPool.cached_block_hash_to_block`（`v1/core/block_pool.py`）：**哈希 → 块**。块的哈希是一条链——`hash_block_tokens(parent_hash, tokens, extra_keys)`（默认 `sha256`），所以相同 token 在不同前缀下得到不同的哈希，一个块只能被同一前缀链上的请求命中。

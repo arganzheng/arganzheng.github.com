@@ -43,15 +43,15 @@ changes:
 removed:
   - item: "图：Prefill 与 Decode 的数据流对照"
     status: 挪走
-    to: "[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html) 第六章第 3 节"
+    to: "[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html) 第七章"
     why: "您提出保留。放在看全景的那一篇，并补上 Decode 读 KV 的箭头。"
   - item: "表：Prefill 与 Decode 对比的完整 9 行（O(N²·d)、FlashAttention、CUDA Graph 等）"
     status: 挪走
-    to: "[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html) 第六章第 3 节；本篇留 5 行"
+    to: "[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html) 第七章；本篇留 5 行"
     why: "第一篇的读者还没有这些基础。"
   - item: "表：四个核心问题与代码落点"
     status: 挪走
-    to: "[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html) 的「四问与承担模块」表"
+    to: "[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html) 的「四个问题与承担它的模块」表"
     why: "第一篇不需要类名。"
   - item: "四个横切约束（输入、输出、模型、硬件在变）"
     status: 挪走

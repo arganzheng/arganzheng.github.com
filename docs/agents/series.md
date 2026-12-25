@@ -290,11 +290,10 @@ Only what the repo does not show. Series are named by key.
   source walkthrough.
 - Never link `/source-code-request-walkthrough.html`: the post was dissolved and deliberately
   has no redirect.
-- Anchors into 03: `#3-核心数据对象四个域`,
-  `#24-executorworker-与-modelrunner模型执行的设备抽象`, `#放大同一条生命周期落到组件和关键方法上`.
+- Anchors into 03: `#三三类进程`, `#五请求和-kv-块怎样对上`, `#2-提前排好下一步`.
 - Version plan: posts are upgraded to v0.35.0 one at a time as each is revised (11 already is); until then a post stays
   on v0.27.1 and says so in its NOTE. The overview's 版本与硬件基线 lists which post is on which version. v0.35.0 has no
-  `gpu_model_runner.py`: 03's ModelRunner section and request-flow zoom, 05 §五.5, 07 §二 and 13 are rewritten on
+  `gpu_model_runner.py`: 05 §五.5, 07 §二 and 13 are rewritten on
   `vllm/v1/worker/gpu/`. An upgraded post gets the `> **更新 @…**` note.
 
 ### `rl-post-training-infra`, `diffusion-inference-infra`

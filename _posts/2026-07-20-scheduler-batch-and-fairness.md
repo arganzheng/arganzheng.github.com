@@ -706,6 +706,47 @@ flowchart TB
 
 > **计算 Request 当前需要推进多少 token，并在本轮剩余 Token Budget 和其他资源约束下决定实际推进多少。**
 
+上面的代码省略了要 KV 块的过程。把它补上，一次 `schedule()` 是这样的，蓝色是 Scheduler 自己的步骤，橙色是对 KVCacheManager 的调用：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+%% 图：一次 schedule() 里 Scheduler、KVCacheManager 与 BlockPool 的交互：先排 running、块不够就抢占，再接纳 waiting
+flowchart TB
+    S["<b>Scheduler.schedule()</b><br/>token_budget = max_num_scheduled_tokens"]
+    R["<b>取 running 队列下一个请求</b><br/>num_new_tokens 截到剩余预算"]
+    A["<b>KVCacheManager.allocate_slots()</b><br/>BlockPool.get_new_blocks()：空闲块够吗？"]
+    P["<b>Scheduler._preempt_request()</b><br/>• KVCacheManager.free() → BlockPool.free_blocks()<br/>• ref_cnt − 1，请求放回 waiting（FCFS 在队首）"]
+    OK["<b>记入本轮</b><br/>token_budget −= num_new_tokens"]
+    W["<b>取 waiting 队首请求</b><br/>running 数未到 max_num_running_reqs"]
+    G["<b>KVCacheManager.get_computed_blocks()</b><br/>查 BlockPool 的 hash → block 表，得到命中的块"]
+    A2["<b>KVCacheManager.allocate_slots()</b><br/>• 命中块 touch：ref_cnt + 1<br/>• 其余 token 要新块：够吗？"]
+    OUT["<b>打包 SchedulerOutput</b><br/>交给 Executor"]
+
+    S --> R
+    R --> A
+    A -->|够| OK
+    A -->|不够| P
+    P -->|重试| A
+    OK -->|还有 running 请求且有预算| R
+    OK -->|"running 排完，本轮无抢占"| W
+    OK -->|"running 排完，本轮有抢占"| OUT
+    W --> G
+    G --> A2
+    A2 -->|够，下一个 waiting 请求| W
+    A2 -->|不够 / 预算用完| OUT
+
+    classDef sched fill:#eaf2fb,stroke:#5b8fd6,color:#1d3557
+    classDef kv fill:#fdf0e6,stroke:#d9822b,color:#5a2e0e
+    class S,R,OK,W,OUT,P sched
+    class A,G,A2 kv
+```
+
+**说明**：
+
+- **先排 running**：每个请求要到块，才能记入本轮；空闲块不够，就让一个请求退出来，把块让给别人，再重试。
+- **再排 waiting**：先查前缀缓存，命中的部分不再算，只给剩下的 token 要新块。本轮发生过抢占，就不接纳新请求。
+- `BlockPool.*` 是这些调用最终落到的操作。块的布局、哈希和驱逐见[《KV Cache》](/kv-cache-memory-core.html)。
+
 ### 8. Token Budget 与 KV Cache 是两个不同维度的约束
 
 Scheduler 同时受到两类资源约束：
@@ -919,7 +960,7 @@ A 的 256 个是长 Prompt 的一个 chunk，B 的 1 个是普通 Decode，C 的
 
 ### 5. 调度循环跑在哪里：EngineCoreProc 的三个线程与 `step()`
 
-前面几节讲的是一轮 `schedule()` 内部怎么分额度。这一轮本身由谁触发、算完交给谁，要回到 Scheduler 所在的进程看。默认部署下 Scheduler 活在 `EngineCoreProc` 里（进程划分见[《鸟瞰 vLLM》的进程视图](/vllm-request-lifecycle-overview.html#三进程视图谁在什么进程里如何交互)），这个进程常驻三个线程：
+前面几节讲的是一轮 `schedule()` 内部怎么分额度。这一轮本身由谁触发、算完交给谁，要回到 Scheduler 所在的进程看。默认部署下 Scheduler 活在 `EngineCoreProc` 里（进程划分见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#三三类进程)），这个进程常驻三个线程：
 
 1. **输入线程** `process_input_sockets()`：从 ZMQ 收 API Server 发来的 `EngineCoreRequest`，用 msgspec 解码；新请求在这里就调 `preprocess_add_request()`，经 `Request.from_engine_core_request()` 构造出调度器用的 `Request`（块哈希也在这时算好），再放进 `input_queue`。解码和构造都不占主线程。
 2. **主线程** `run_busy_loop()`：每圈先 `_process_input_queue()` 取空输入队列（没有活时阻塞在这里），把新请求交给 `Scheduler.add_request()`；再 `_process_engine_step()` 调一次 `step()`，把产出的 `EngineCoreOutputs` 放进 `output_queue`。
@@ -955,7 +996,7 @@ EngineCoreProc                               vllm/v1/engine/core.py
 4. `sample_tokens(grammar_output)` 把掩码发下去、等采样结果；只有 `output_rank` 回传 `ModelRunnerOutput`。
 5. `update_from_output()` 把采样出的 token 追加到各 `Request`、检查停止条件、释放结束请求的块，并产出发回前端的 `EngineCoreOutputs`。
 
-开启 async scheduling 时（v0.27.1 在没有不兼容选项时默认开启），`max_concurrent_batches` 为 2，`step` 换成 `step_with_batch_queue()`：发出一轮后只要队列没满，就直接返回去排下一轮，不等这一轮的结果；队列满了才阻塞取最早那一轮的结果，再 `update_from_output()`。于是 GPU 还在跑第 N 轮时，调度器已经在排第 N+1 轮——[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)单步时间线下半部分画的流水线，就是这个队列。
+开启 async scheduling 时（v0.27.1 在没有不兼容选项时默认开启），`max_concurrent_batches` 为 2，`step` 换成 `step_with_batch_queue()`：发出一轮后只要队列没满，就直接返回去排下一轮，不等这一轮的结果；队列满了才阻塞取最早那一轮的结果，再 `update_from_output()`。于是 GPU 还在跑第 N 轮时，调度器已经在排第 N+1 轮——[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#2-提前排好下一步)那张同步与异步的对照图，下半部分靠的就是这个队列。
 
 这一圈里调度器只碰整数：`execute_model()` 之后的事——`SchedulerOutput` 怎样在 Worker 里变成张量、`sample_tokens()` 在 Worker 那一侧等的是哪一个同步点——在[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 
