@@ -11,7 +11,7 @@ updated: 2026-12-26
 
 > **NOTE** 本文基于 vLLM v0.35.0（tag `4cc0dd4`, 2026-12-07）源码剖析。文中文件路径、类名和函数名均以该版本为准；vLLM 迭代很快，阅读时请以你手上的版本对照。
 
-一个推理引擎要承受四种外部变化：输入、输出、模型、硬件。上一篇[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)讲输入：同一个 batch 里的请求各带不同的 LoRA、各带几张图。这一篇讲输出，它和输入一样是**请求级**的变化。后面两种是部署级的变化，分别在[《模型适配》](/model-adaptation-architecture.html)和[《硬件解耦》](/hardware-abstraction-and-portability.html)里讲。
+一个推理引擎要承受四种外部变化：输入、输出、模型、硬件。上一篇[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)讲输入：同一个 batch 里的请求各带不同的 LoRA、各带几张图。这一篇讲输出，它和输入一样是**请求级**的变化。后面两种是部署级的变化，分别在[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)和[《硬件解耦》](/hardware-abstraction-and-portability.html)里讲。
 
 引擎对输出的默认约定很简单：每一步，每个请求在 logits 里占一行，从这一行采出一个 token。真实服务里，请求会对这一步提出各种要求：
 

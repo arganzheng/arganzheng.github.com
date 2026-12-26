@@ -93,7 +93,7 @@ flowchart TB
     end
     subgraph S6["六、模型与硬件在变（15–16）"]
         direction LR
-        P15["<b>15 模型适配</b><br/>• 新结构进来，改动停在哪一层"]
+        P15["<b>15 模型形态的扩展</b><br/>• 新结构进来，改动停在哪一层"]
         P16["<b>16 硬件解耦</b><br/>• 换芯片，核心代码怎样不动"]
         P15 --> P16
     end
@@ -344,11 +344,11 @@ Table: 真实负载的几个基本数字（估算）
 
 ### 第六段：模型与硬件在变
 
-**15 [《模型适配》](/model-adaptation-architecture.html)**
+**15 [《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)**
 
 > **一种新结构的模型进来，要改 vLLM 的哪几层？[^q15]**
 
-讲模型怎样声明自己的能力，怎样注册，哪些差异会一直影响到 KV 管理和 kernel。
+按三层讲：模型层怎样找到模型类、装进权重，运行时层怎样按规格管理状态，算子层怎样换 kernel；最后把它们排成接入一个新模型的步骤。
 
 **16 [《硬件解耦》](/hardware-abstraction-and-portability.html)**
 
@@ -384,7 +384,7 @@ Table: 真实负载的几个基本数字（估算）
 | 找前缀、分配块 | EngineCore | `vllm/v1/core/` | [《KV Cache》](/kv-cache-memory-core.html) |
 | 广播给每张卡 | EngineCore → Worker | `vllm/v1/executor/` | [《Multi-GPU》](/multi-gpu-scaling-strategies.html) |
 | 准备输入，执行模型 | Worker | `vllm/v1/worker/`、`vllm/v1/attention/` | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
-| 模型本身的代码 | Worker | `vllm/model_executor/` | [《模型适配》](/model-adaptation-architecture.html) |
+| 模型本身的代码 | Worker | `vllm/model_executor/` | [《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html) |
 | 采样 | Worker | `vllm/v1/worker/gpu/sample/`、`vllm/v1/worker/gpu/states.py` | [《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html) |
 | KV 送出去、取回来 | EngineCore 与 Worker | `vllm/distributed/kv_transfer/`、`vllm/v1/kv_offload/` | [《PD 分离》](/prefill-decode-disaggregation.html)<br/>[《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
 | token 变回文本和字段 | API Server | `vllm/v1/engine/`、`vllm/parser/` | [《从 token 到响应》](/tokens-to-response-output-parsing.html) |
@@ -407,7 +407,7 @@ Table: 顺着一个请求读源码，各段在哪个目录、哪一篇
 
 ### 版本与硬件基线
 
-- **源码**：每篇开头写明所用的版本。01–14 这十四篇用 **vLLM v0.35.0**（tag `4cc0dd4`，2026-12-07），其余各篇用 **vLLM v0.27.1**（tag `6e448d0`，2026-08-11）。文中的路径、类名和函数名以该篇的版本为准；
+- **源码**：每篇开头写明所用的版本。01–15 这十五篇用 **vLLM v0.35.0**（tag `4cc0dd4`，2026-12-07），其余各篇用 **vLLM v0.27.1**（tag `6e448d0`，2026-08-11）。文中的路径、类名和函数名以该篇的版本为准；
 - **两个版本之间，读源码时最需要注意的变化**：
   - **执行侧换了实现**：v0.35.0 删除了 `vllm/v1/worker/gpu_model_runner.py`，执行代码都在 `vllm/v1/worker/gpu/` 下。其余各篇提到旧文件的地方，概念仍然适用，类名和文件要换；
   - **调度**：已经占着 KV 块的等待请求进入单独的队列，优先于普通等待请求；
@@ -445,7 +445,7 @@ vLLM 的版本会变，类名也会变，但分析方法不变。遇到一个新
 [^q12]: 能。LoRA 用一个 kernel 处理全批，按行号取各自 adapter 的权重，adapter 放在预先分好的槽位里；图片先由 encoder 单独算成 embedding，再盖到占位 token 的位置上。两者都要把 adapter 名或图片哈希写进块哈希，否则会错误地共用 KV。代价分别是固定占用的显存，和图片 token 的 KV。详见[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)。
 [^q13]: 都在采样这一步。温度、top-p 等写在每个请求固定的槽位里，每一行按映射去取，一次处理全批；语法约束编译后，每一步给出一张掩码，把不合法的 token 屏蔽掉。它们会影响调度，是因为语法没编译好之前请求不能开始，掩码又取决于上一步选出的 token。详见[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html)。
 [^q14]: 先把指标拆开：TTFT 拆成排队和读 prompt；ITL 分均值和 P99，均值高说明每一步都太重，只有 P99 高多半是抢占，或者混进了大段 prompt。再看碰到了哪道限制：入口、名额、每步预算、KV 池，只有调碰到的那一道才有用。每个参数都是拿一个指标换另一个：`max_num_batched_tokens` 和 `max_num_seqs` 调大，一步多装东西，吞吐上升，这一步也变长。详见[《线上调优》](/tuning-from-symptoms-to-parameters.html)。
-[^q15]: 看差异有多深。只是层的组合不同，写一个模型类、注册就行；注意力的状态形式变了（例如 MLA、Mamba），KV 管理也要跟着变，这一类最费事；计算方式变了，要加专门的 kernel。模型用 `SupportsLoRA`、`SupportsPP` 这样的协议声明能力，引擎据此决定能开哪些功能。详见[《模型适配》](/model-adaptation-architecture.html)。
+[^q15]: 看差异有多深。只是层的组合不同，先试 Transformers backend，不行再写一个模型类、注册就行；注意力的状态形式变了（例如 MLA、Mamba），KV 管理也要跟着变，这一类最费事；计算方式变了，要加专门的 kernel。模型用 `SupportsLoRA`、`SupportsPP` 这样的协议声明能力，引擎据此决定能开哪些功能。详见[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)。
 [^q16]: 核心代码只问「有没有这个能力」，不问「是什么芯片」。设备差异集中在 `Platform`、Worker、attention 后端和 kernel 里，树外插件通过入口点注册，不改主仓库。性能特性抹不平，例如 CUDA Graph，只能各平台各自实现。详见[《硬件解耦》](/hardware-abstraction-and-portability.html)。
 [^q17]: 四处不同：vLLM 一个调度器指挥各卡，SGLang 每张卡跑一份同样的调度器；vLLM 用一个 token 预算混合两种请求，SGLang 先 prefill 后 decode；vLLM 按块哈希复用前缀，SGLang 用基数树；PD 分离时 vLLM 靠外部代理，SGLang 自带队列和网关。前三处来自设计出发点，不容易趋同。详见[《vLLM 与 SGLang》](/vllm-vs-sglang.html)。
 [^q18]: 需要一个统一管理计算、状态和调度的系统：自动选择并行方式和容量，跨实例管理 KV 和会话，把请求拆成几个阶段执行，出故障后能从中间接上。vLLM 在其中是单个实例的执行引擎，跨实例的部分由 llm-d、Dynamo、Mooncake 一类系统承担。详见[《Serving Infra 的下一站》](/future-of-serving-infra.html)。

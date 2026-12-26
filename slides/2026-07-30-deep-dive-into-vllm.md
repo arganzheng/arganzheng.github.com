@@ -50,7 +50,7 @@ transition: slide
 | KV 池按预热后实测剩余的显存来定，`gpu_memory_utilization` 默认 1.0（NVIDIA 卡） | 06 · 14 |
 
 <aside class="notes" markdown="1">
-01–14 用 vLLM v0.35.0（2026-12-07），其余各篇用 v0.27.1（2026-08-11）。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
+01–15 用 vLLM v0.35.0（2026-12-07），其余各篇用 v0.27.1（2026-08-11）。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
 </aside>
 
 ---
@@ -66,7 +66,7 @@ flowchart TB
     end
     subgraph S2["变化、调优与对照"]
         direction LR
-        D["<b>四、请求在变</b><br/>12 LoRA 与多模态<br/>13 采样与结构化输出"] --> E["<b>五、把它调好</b><br/>14 线上调优"] --> H["<b>六、模型与硬件在变</b><br/>15 模型适配<br/>16 硬件解耦"] --> F["<b>七、更大的范围</b><br/>17 对照 SGLang<br/>18 下一站"]
+        D["<b>四、请求在变</b><br/>12 LoRA 与多模态<br/>13 采样与结构化输出"] --> E["<b>五、把它调好</b><br/>14 线上调优"] --> H["<b>六、模型与硬件在变</b><br/>15 模型形态的扩展<br/>16 硬件解耦"] --> F["<b>七、更大的范围</b><br/>17 对照 SGLang<br/>18 下一站"]
     end
     S1 --> S2
 ```
@@ -104,7 +104,7 @@ flowchart TB
 **变化段按粒度排：请求级（输入、输出，同一 batch 逐请求不同）→ 部署级（模型、硬件，实例启动时定下）。**
 
 <aside class="notes" markdown="1">
-01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-architecture-overview.html](/vllm-architecture-overview.html)；04 [/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)；05 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；06 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；07 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)；08 [/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)；09 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；10 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；11 [/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)；12 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；13 [/output-shapes-sampling-and-structured-output.html](/output-shapes-sampling-and-structured-output.html)；14 [/tuning-from-symptoms-to-parameters.html](/tuning-from-symptoms-to-parameters.html)；15 [/model-adaptation-architecture.html](/model-adaptation-architecture.html)；16 [/hardware-abstraction-and-portability.html](/hardware-abstraction-and-portability.html)；17 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)；18 [/future-of-serving-infra.html](/future-of-serving-infra.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
+01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-architecture-overview.html](/vllm-architecture-overview.html)；04 [/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)；05 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；06 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；07 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)；08 [/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)；09 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；10 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；11 [/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)；12 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；13 [/output-shapes-sampling-and-structured-output.html](/output-shapes-sampling-and-structured-output.html)；14 [/tuning-from-symptoms-to-parameters.html](/tuning-from-symptoms-to-parameters.html)；15 [/model-shapes-registration-kv-specs-and-kernels.html](/model-shapes-registration-kv-specs-and-kernels.html)；16 [/hardware-abstraction-and-portability.html](/hardware-abstraction-and-portability.html)；17 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)；18 [/future-of-serving-infra.html](/future-of-serving-infra.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
 </aside>
 
 ---
@@ -1100,7 +1100,7 @@ flowchart TB
 ![一个 kernel 按排序后的 token 索引 gather 不同 LoRA adapter 的权重行](/img/in-post/request-shapes-multi-lora-and-multimodal-lora-gather.svg){: style="max-height: 390px"}
 
 <aside class="notes" markdown="1">
-原文：[/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)。变化段的第一篇，属于请求级变化：同一个 batch 里每个请求都可能带自己的 LoRA、带几张图片，引擎必须逐请求处理；模型类经 `SupportsLoRA` / `SupportsMultiModal` 声明能力，引擎据此启用对应路径（完整机制在《模型适配》）。LoRA FLOPs 只多约 0.3%，但每步多 640 次 kernel launch；图片贵在一直占到请求结束的 KV，不是 encoder 输出。
+原文：[/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)。变化段的第一篇，属于请求级变化：同一个 batch 里每个请求都可能带自己的 LoRA、带几张图片，引擎必须逐请求处理；模型类经 `SupportsLoRA` / `SupportsMultiModal` 声明能力，引擎据此启用对应路径（完整机制在《模型形态的扩展》）。LoRA FLOPs 只多约 0.3%，但每步多 640 次 kernel launch；图片贵在一直占到请求结束的 KV，不是 encoder 输出。
 </aside>
 
 <!-- v -->
@@ -1334,7 +1334,7 @@ flowchart LR
 
 ---
 
-## 15 · 模型适配：变化落在哪一层
+## 15 · 模型形态的扩展：变化落在哪一层
 
 **模型变化按「算什么 / 状态长什么样 / 怎么算」落到模型层、运行时层、算子层**
 
@@ -1342,13 +1342,13 @@ flowchart LR
 |---|---|---|---|
 | 激活、归一化 | 组合公共层 | 不动 | 缺算子时加 `CustomOp` |
 | MLA | MLA attention 层 | `MLAAttentionSpec` | MLA 专用后端 |
-| Mamba / 混合 | `IsHybrid` 声明 | `MambaSpec` 定长状态 | mamba 算子切图 |
-| MoE | `FusedMoE` + 路由 | EP 组、EPLB | fused MoE、All-to-All |
+| Mamba / 混合 | `IsHybrid` 声明 | `MambaSpec` 定长状态 | Mamba 算子 |
+| MoE | 路由器 + `FusedMoEFactory` | EP 组、EPLB | fused MoE、All-to-All |
 | MTP | `DeepSeekMTP` 类 | 回退 `num_computed_tokens` | `RejectionSampler` |
 | 新量化 | 不改 | 只有 KV 量化要改 | `LinearMethodBase` 子类 |
 
 <aside class="notes" markdown="1">
-原文：[/model-adaptation-architecture.html#2-新模型差异如何向下游扩散](/model-adaptation-architecture.html#2-新模型差异如何向下游扩散)。四种外部变化里的第三种，进入部署级变化：模型在实例启动时就定下，引擎要在接口层把它隔离。表从上往下越来越贵：前两行停在模型层或只多一个后端选项；MLA、Mamba 改了"状态长什么样"，调度器算显存的方式跟着变；MoE、MTP 改了"一步怎么执行"，牵动并行和调度。MTP 不是事务式回滚：被拒位置的 KV 留在原地，下一步覆盖；MoE 也不往 `SchedulerOutput` 加字段。《请求形态的扩展》用到的 `SupportsLoRA` / `SupportsMultiModal` 就是这里的能力声明，在两个时间点检查：启动时注册表在子进程里查类、写进 `_ModelInfo`（不支持 PP 却开 PP 启动即报错），Worker 加载后对实例做 `isinstance`（要不要包 LoRA 层、挂 EPLB）。
+原文：[/model-shapes-registration-kv-specs-and-kernels.html#2-一处差异穿过哪几层](/model-shapes-registration-kv-specs-and-kernels.html#2-一处差异穿过哪几层)。四种外部变化里的第三种，进入部署级变化：模型在实例启动时就定下，引擎要在接口层把它隔离。表从上往下越来越贵：第一行停在模型层；MLA、Mamba 改了"状态长什么样"，调度器算显存的方式跟着变；MoE、MTP 改了"一步怎么执行"，牵动并行和调度。MTP 不是事务式回滚：被拒位置的 KV 留在原地，下一步覆盖；MoE 也不往 `SchedulerOutput` 加字段。《请求形态的扩展》用到的 `SupportsLoRA` / `SupportsMultiModal` 就是这里的能力声明，在两个时间点检查：启动时注册表在子进程里查类、写进 `_ModelInfo`（不支持 PP 却开 PP 启动即报错），Worker 加载后对实例做 `isinstance`（要不要包 LoRA 层、挂 EPLB）。
 </aside>
 
 <!-- v -->
@@ -1368,29 +1368,41 @@ flowchart TB
     end
     subgraph P2["每个 Worker 进程：建模型、装权重"]
         direction LR
-        INIT["<b>initialize_model</b><br/>这时才 import 模型文件"]
+        INIT["<b>initialize_model</b><br/>import 专用实现，或走 Transformers backend"]
         LW["<b>load_weights</b><br/>AutoWeightsLoader + WeightsMapper"]
         WRAP["<b>按能力包装</b><br/>isinstance：LoRA、EPLB、CUDA Graph"]
-        SPEC["<b>get_kv_cache_spec</b><br/>逐层收集 KVCacheSpec"]
+        SPEC["<b>get_kv_cache_layer_configs</b><br/>逐层收集 KV 规格"]
         INIT --> LW --> WRAP --> SPEC
     end
     P1 --> P2
 ```
 
 <aside class="notes" markdown="1">
-原文：[/model-adaptation-architecture.html#1-接入链路全景](/model-adaptation-architecture.html#1-接入链路全景)，原图每个方框还列了字段，这里只留方框标题与一句话。Worker 里在 `initialize_model` 之前是 `GPUModelRunner.load_model` → `get_model_loader`，`load_weights` 之后有加载后处理（`track_weights_loading`、`process_weights_after_loading`）。主进程按 `architectures` 查注册表，`_ModelInfo` 按源码 hash 缓存，未命中才在子进程里 import 模型类做 Protocol 检查；Worker 里 `resolve_model_cls` 才真正 import 模型文件，`load_weights` 经 `AutoWeightsLoader` + `WeightsMapper` 改名，每个参数的 `weight_loader` 切出本 rank 的一片；有参数没被加载就报错。新模型的验收阶梯 10 级，每级只加一个变量。
+原文：[/model-shapes-registration-kv-specs-and-kernels.html#三模型层找到模型类装进权重](/model-shapes-registration-kv-specs-and-kernels.html#三模型层找到模型类装进权重)，原图每个方框还列了字段，这里只留方框标题与一句话。Worker 里在 `initialize_model` 之前是 `GPUModelRunner.load_model` → `get_model_loader`，`load_weights` 之后有加载后处理（`track_weights_loading`、`process_weights_after_loading`）。主进程按 `architectures` 查注册表，`_ModelInfo` 按源码 hash 缓存，未命中才在子进程里 import 模型类做 Protocol 检查；Worker 里 `resolve_model_cls` 才真正 import 模型文件，`load_weights` 经 `AutoWeightsLoader` + `WeightsMapper` 改名，每个参数的 `weight_loader` 切出本 rank 的一片；有参数没被加载就报错。新模型的验收阶梯 10 级，每级只加一个变量。
+</aside>
+
+<!-- v -->
+
+### Transformers backend：接新模型先试它
+
+![Transformers backend 把 Llama 的部件换成 vLLM 的部件](/img/in-post/model-shapes-transformers-backend.svg){: style="max-height: 400px"}
+
+**结构用 Transformers 的，线性层、归一化和 attention 换成 vLLM 的；接得住就不用写模型文件。**
+
+<aside class="notes" markdown="1">
+原文：[/model-shapes-registration-kv-specs-and-kernels.html#1-找到模型类](/model-shapes-registration-kv-specs-and-kernels.html#1-找到模型类)。模型实现有三种来源：专用实现、按硬件分目录的实现、Transformers backend。v0.35.0 里 Llama 已经走 Transformers backend。接入新模型时先跑 `vllm serve`，不行再写模型文件并注册。
 </aside>
 
 <!-- v -->
 
 ### MLA：状态表示变了，运行时层最贵
 
-![模型适配中的 KV Cache 与 latent 表示变化](/img/in-post/model-adaptation-kv-vs-latent.svg){: style="max-height: 400px"}
+![模型形态扩展中的 KV Cache 与 latent 表示变化](/img/in-post/model-shapes-kv-vs-latent.svg){: style="max-height: 400px"}
 
 **MLA 每 token 存 512 维 latent + 64 维 RoPE key，`get_num_kv_heads()` 返回 1。**
 
 <aside class="notes" markdown="1">
-原文：[/model-adaptation-architecture.html#1-mla从注意力优化到-kv-cache-协议扩展](/model-adaptation-architecture.html#1-mla从注意力优化到-kv-cache-协议扩展)。MLA 落在三层：模型层的 `DeepseekV2MLAAttention` + `MultiHeadLatentAttentionWrapper`，运行时层的 `MLAAttentionSpec`（1 个"头" × 576 维），算子层的一族 MLA 后端，prefill、decode 两条计算路径。
+原文：[/model-shapes-registration-kv-specs-and-kernels.html#1-mla缓存里存的东西变了](/model-shapes-registration-kv-specs-and-kernels.html#1-mla缓存里存的东西变了)。MLA 落在三层：模型层的 `DeepseekV2MLAAttention` + `MultiHeadLatentAttentionWrapper`，运行时层的 `MLAAttentionSpec`（1 个"头" × 576 维），算子层的一族 MLA 后端，prefill、decode 两条计算路径。
 </aside>
 
 ---

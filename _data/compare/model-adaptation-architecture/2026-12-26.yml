@@ -1,0 +1,115 @@
+# 改前 / 改后 for /versions/model-adaptation-architecture/2026-12-26/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图：两张合成一张"
+    old: c-main-old.webp
+    new: c-main-new.webp
+    what: "原来有两张主线图，留下更顺的第二张。三层各占一章：模型层第三章、运行时层第四章、算子层第五章。"
+    why: "原图 2 的逻辑更顺，三章对三层也更对称。"
+  - title: "新增：三层对应整体架构"
+    new: c-l0-new.webp
+    what: "在《整体架构》的 L0 总图上涂色，标出每一层要改的模块。下面一张表说明两种分层的分法不同。"
+    why: "这里的分层要和整体架构的分层对得上。"
+  - title: "变化 × 三层的矩阵"
+    old: c-matrix-old.webp
+    new: c-matrix-new.webp
+    what: "按贵贱重新排序，类名更新到 v0.35.0，合并了「新的并行方式」一行。去掉了旁边「四个目标」和打分表。"
+    why: "打分表没有依据，读者用不上。"
+  - title: "接入链路图：在原图上改"
+    old: c-chain-old.webp
+    new: c-chain-new.webp
+    what: "结构不变，函数名换成 v0.35.0 的，补上投机解码的 draft 加载。"
+    why: "v0.35.0 重写了 Worker 侧的 model runner。"
+  - title: "注册表查找图：在原图上改"
+    old: c-reg-old.webp
+    new: c-reg-new.webp
+    what: "补上「旧版支持过」「要装插件」两种明确的报错，并标出主进程和 Worker 各走哪一条。"
+    why: "原图没说清哪一步在哪个进程里做。"
+  - title: "新增：模型实现的三种来源"
+    new: c-src-new.webp
+    what: "专用实现、按硬件分目录的实现、Transformers backend，各举一例。"
+    why: "v0.35.0 里 Llama 已经不走专用实现，原文「8 个架构名共用 llama.py」不再成立。"
+  - title: "新增：Transformers backend 怎样替换部件"
+    new: c-tf-new.webp
+    what: "逐个部件画出：原来是什么、怎样认出来、换成什么。正文讲五步过程。"
+    why: "它现在是接入新模型的第一选择，原文只有一段话，还说性能不是最优。"
+  - title: "新增：权重切片的数值图"
+    new: c-slices-new.webp
+    what: "用小矩阵把每个数从 checkpoint 跟到两张卡上。"
+    why: "先看清「装到哪、取哪几行」，再看真实模型的布局图。"
+  - title: "融合权重布局图：保留，例子换成 Qwen3-8B"
+    old: c-layout-old.webp
+    new: c-layout-new.webp
+    what: "布局和标注不变，数字换成 Qwen3-8B，去掉了数学字体。"
+    why: "全篇的手写模型例子统一用 qwen3.py。"
+  - title: "KV 规格：换成新接口"
+    old: c-kv-old.webp
+    new: c-kv-new.webp
+    what: "拆成两件事：spec 说一页长什么样，manager 说怎样管理。例子换成 Qwen3-8B 和 DeepSeek V3 的一页多大。"
+    why: "v0.35.0 改了接口：滑窗不再有单独的规格类，区别写在 manager 上。"
+  - title: "新增：声明之后发生什么"
+    new: c-kvflow-new.webp
+    what: "画出层声明 → 收集 → 分组 → 算块数 → 分配。"
+    why: "说明为什么运行时层要控制面和数据面一起改。"
+  - title: "接缝图：保留，换成 qwen3"
+    old: c-seam-old.webp
+    new: c-seam-new.webp
+    what: "布局不变，补上 Qwen3 特有的 q_norm、k_norm。原来旁边那张五行的数据流大表收成一个链接，指向 05、07。"
+    why: "大表的内容在《Scheduler》《GPU 执行》里已经讲过。"
+  - title: "CustomOp：换掉 vLLM IR 的图"
+    old: c-cop-old.webp
+    new: c-cop-new.webp
+    what: "vLLM IR 一节整段删除，只留 CustomOp 的两步选择：先看开关，再看平台。"
+    why: "vLLM IR 已经被上游弃用。"
+  - title: "新增：按硬件各写一份的例子"
+    new: c-hw-new.webp
+    what: "用 Qwen3.5 的入口文件说明什么时候走出通用抽象，代价是什么。"
+    why: "原文只列了抽象的取舍，没有 vLLM 里的实例。"
+  - title: "接入决策：表换成流程图"
+    old: c-dec-old.webp
+    new: c-dec-new.webp
+    what: "第一步改成先跑 vllm serve。"
+    why: "官方接入文档的第一条建议；原文从写差异分析开始。"
+  - title: "验收阶梯：保留十级，说法精简"
+    old: c-ladder-old.webp
+    new: c-ladder-new.webp
+    what: "十级和测试文件都在，删掉了后面重复的分类清单。"
+    why: "清单和表格内容重复。"
+  - title: "DeepSeek 对照：八行收成三行"
+    old: c-ds-old.webp
+    new: c-ds-new.webp
+    what: "只留 MLA、MoE、MTP 三个特性，按三层列。删掉「三层架构」「接入的本质」两节。"
+    why: "原表把特性和手段混在一起，后两节又重复了一遍。"
+removed:
+  - item: "vLLM IR 一节：register_op、register_impl、默认优先级表"
+    status: 删了
+    to: "第五章第 1 节讲 CustomOp"
+    why: "vLLM IR 已经被上游弃用。"
+  - item: "Monkey Patch 一节"
+    status: 删了
+    why: "vLLM 不用这种方式；替换一层的正式入口是第五章第 1 节的 `register_oot`。"
+  - item: "方案的灵活性、性能打分表"
+    status: 删了
+    why: "打分没有依据。"
+  - item: "运行时数据流上的对象表（五行）"
+    status: 合并
+    to: "[《Scheduler》](/scheduler-batch-and-fairness.html)、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)"
+    why: "那两篇已经讲过，这里只留接缝图和链接。"
+  - item: "动态部分与静态部分的对照表"
+    status: 合并
+    to: "第五章第 2 节"
+    why: "收成编译要写清的两处边界。"
+  - item: "按场景的性能指标表、测试场景清单"
+    status: 合并
+    to: "第七章第 4 节给出[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)和[《线上调优》](/tuning-from-symptoms-to-parameters.html)的链接"
+    why: "指标和排查方法在那两篇里讲得更完整。"
+  - item: "MTP 的预算、预留槽位、回退过程"
+    status: 合并
+    to: "[《GPU 执行》第七章](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)"
+    why: "所有投机解码方法共用这套机制，这里只讲 MTP 怎样接进来。"
+  - item: "DeepSeek 的「三层架构」「接入的本质」两节"
+    status: 合并
+    to: "第八章第 4 节的对照表"
+    why: "和前面的三层重复。"
+  - item: "「推理引擎的核心竞争力」「模型与引擎共演进」两节"
+    status: 删了
+    why: "是泛泛的总结，没有新的信息。"

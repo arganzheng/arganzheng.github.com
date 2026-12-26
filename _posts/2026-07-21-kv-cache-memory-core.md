@@ -547,7 +547,7 @@ Prefix Cache 的收益完全取决于负载。vLLM 用 `vllm:prefix_cache_querie
 | 滑窗注意力 | Gemma-3 其余 5/6 的层（窗口 1024）；gpt-oss 的偶数层（窗口 128） | 同上 | 只有最近 w 个 token | `SlidingWindowManager` |
 | chunked local attention | Llama 4 的局部层 | 同上 | 当前 chunk 内的 token | `ChunkedLocalAttentionManager` |
 | MLA | DeepSeek-V2 / V3 | 一个 latent 向量（512 + 64 维） | 全部 token | `FullAttentionManager` |
-| Mamba / 线性注意力 | Jamba、Nemotron-H、Qwen3-Next 等混合模型的递归层 | 不按 token 存，每个请求一份固定大小的状态 | 一份状态，开 Prefix Cache 时再留少数检查点 | `MambaManager` |
+| Mamba / 线性注意力 | Nemotron-H、Qwen3-Next 等混合模型的递归层 | 不按 token 存，每个请求一份固定大小的状态 | 一份状态，开 Prefix Cache 时再留少数检查点 | `MambaManager` |
 | 跨层共享 | Gemma 3n 的后若干层复用前面某层的 KV | 不存 | — | 不单独管理，挂到目标层所在的组 |
 
 Table: 各类注意力层的 KV 形状、寿命与 v0.35.0 的管理器
@@ -676,7 +676,7 @@ gpt-oss-120b 是另一种比例：36 层里 18 层全注意力、18 层滑窗，
 
 1. **分组填充**：Gemma-3-27B 的滑窗组每个 block 空 1–2 页，滑窗部分最多 15% 的显存是空的。
 2. **有的功能不支持**：decode context parallel 不支持滑窗组。命中查找要让多组对齐，也更慢。
-3. **KV connector 要支持 HMA**：PD 分离、CPU offload 的 connector 如果没有实现 `SupportsHMA`，`VllmConfig` 会自动关掉混合管理器（HMA，hybrid KV cache manager）并打警告——滑窗模型照样能跑，只是退回上面左列的显存占用；Jamba、Bamba 这类 Mamba 混合模型则必须有 HMA，直接启动失败。
+3. **KV connector 要支持 HMA**：PD 分离、CPU offload 的 connector 如果没有实现 `SupportsHMA`，`VllmConfig` 会自动关掉混合管理器（HMA，hybrid KV cache manager）并打警告——滑窗模型照样能跑，只是退回上面左列的显存占用；Nemotron-H 这类 Mamba 混合模型则必须有 HMA，直接启动失败。
 4. **Mamba 的 block 要清零**：`KVCacheConfig.needs_kv_cache_zeroing` 在有 Mamba 层或混合精度 KV 时为真，新分配的 block 要先清零。
 
 开关是 `--disable-hybrid-kv-cache-manager`：默认 `None`，由 vLLM 按平台、KV connector 和模型自动决定；显式设成 `False` 而配置又不支持时会报错。
@@ -755,7 +755,7 @@ graph LR
 
 以[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)的 Llama-3-70B 为参照，三层叠起来是：MHA 64 头 BF16 每 token `2 × 64 × 128 × 2 B × 80 层 = 2.5 MiB`，GQA-8 是 320 KiB，再存成 FP8 是 160 KiB，一共缩小 16 倍。
 
-vLLM 里 MLA 层是 `MLAAttention`（`vllm/model_executor/layers/attention/mla_attention.py`，模型侧经 `vllm/model_executor/layers/mla.py` 的 `MultiHeadLatentAttentionWrapper` 接入）。它的 `get_kv_cache_spec()` 返回 `MLAAttentionSpec(num_kv_heads=1, head_size=576)`：把 latent 当成「只有 1 个头、576 维、K 和 V 不分开」的 KV，页大小是 `block_size × 576 × dtype 字节`，没有全注意力公式里那个 2。这一层由 `FullAttentionManager` 管理，所以分页、Prefix Cache、驱逐都和普通模型完全一样——变的只是每页的字节数。
+vLLM 里 MLA 层是 `MLAAttention`（`vllm/model_executor/layers/attention/mla_attention.py`，模型侧经 `vllm/model_executor/layers/mla.py` 的 `MultiHeadLatentAttentionWrapper` 接入）。它的 `get_kv_cache_config()` 给出的规格是 `MLAAttentionSpec(num_kv_heads=1, head_size=576)`：把 latent 当成「只有 1 个头、576 维、K 和 V 不分开」的 KV，页大小是 `block_size × 576 × dtype 字节`，没有全注意力公式里那个 2。这一层由 `FullAttentionManager` 管理，所以分页、Prefix Cache、驱逐都和普通模型完全一样——变的只是每页的字节数。
 
 ### 3. KV 量化：每个元素占几个字节
 
@@ -866,7 +866,7 @@ Table: Llama-3-70B / 8×H100 每卡 50 GiB KV 池在 BF16 与 FP8 下的并发�
 | 各类 KV spec、manager 配置、量化模式 | `vllm/v1/kv_cache_interface.py` → `KVCacheSpec` 及其子类、`ManagerConfig`、`KVCacheLayerConfig`、`KVQuantMode`、`KVCacheConfig` |
 | 分组与页大小统一 | `vllm/v1/core/kv_cache_planning.py` → `get_kv_cache_groups()`、`unify_kv_cache_spec_page_size()`、`_get_kv_cache_groups_uniform_page_size()`、`get_kv_cache_config_from_groups()` |
 | Mamba 混合模型的 block 大小对齐 | `vllm/platforms/interface.py` → `Platform.update_block_size_for_backend()` |
-| MLA 层 | `vllm/model_executor/layers/attention/mla_attention.py` → `MLAAttention.get_kv_cache_spec()` |
+| MLA 层 | `vllm/model_executor/layers/attention/mla_attention.py` → `MLAAttention.get_kv_cache_config()` |
 | KV 量化的 scale | `vllm/model_executor/layers/quantization/kv_cache.py` → `BaseKVCacheMethod` |
 | 各后端支持的 KV dtype | `vllm/v1/attention/backends/*.py` → `supported_kv_cache_dtypes` |
 | 相关配置 | `vllm/config/cache.py` → `CacheConfig`（`block_size`、`cache_dtype`、`enable_prefix_caching`、`prefix_caching_hash_algo`、`prefix_cache_retention_interval`、`kv_offloading_size`） |

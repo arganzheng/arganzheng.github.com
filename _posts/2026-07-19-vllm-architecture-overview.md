@@ -147,7 +147,7 @@ flowchart TB
 | Multi-LoRA、多模态输入 | 一个实例服务多种需求 | Scheduler、ModelRunner | [《multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html) |
 | Sampling、Structured Output | 每个请求各有各的要求 | Sampler、StructuredOutputManager | [《采样参数与结构化输出》](/output-shapes-sampling-and-structured-output.html) |
 | **适配和运维** | | | |
-| 支持新模型 | 新结构不断出现 | Model、Plugin | [《模型适配》](/model-adaptation-architecture.html) |
+| 支持新模型 | 新结构不断出现 | Model、Plugin | [《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html) |
 | 支持不同硬件 | 不只有 NVIDIA GPU | Platform | [《硬件解耦》](/hardware-abstraction-and-portability.html) |
 | Metrics 与调参 | 知道慢在哪，改哪个参数 | Metrics、VllmConfig | [《线上调优》](/tuning-from-symptoms-to-parameters.html) |
 
@@ -423,7 +423,7 @@ Table: Worker 层的模块
 - **Attention Backend 负责真正去算**。启动时由 Platform 按硬件和模型选好。换一种硬件，换这一块。
 - **FlashAttention 和 FlashInfer 是第三方库**，图上画成虚线；Triton 的那个 kernel 是 vLLM 自己写的。
 
-见[《模型适配》](/model-adaptation-architecture.html)和[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#五减少-hbm-读写flashattention线性注意力层与算子融合)。
+见[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)和[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#五减少-hbm-读写flashattention线性注意力层与算子融合)。
 
 #### 4.4 Sampler：选出下一个 token
 
@@ -1166,7 +1166,7 @@ Table: 控制面与数据面在五个视图里的样子
 Table: 六个可以替换的地方
 
 - **理由**：加一种模型或一种硬件，EngineCore 和 Scheduler 不用改。
-- **代价**：多一层抽象。为了性能，有些模型和硬件仍要写专门的 kernel，见[《模型适配》](/model-adaptation-architecture.html)和[《硬件解耦》](/hardware-abstraction-and-portability.html)。
+- **代价**：多一层抽象。为了性能，有些模型和硬件仍要写专门的 kernel，见[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)和[《硬件解耦》](/hardware-abstraction-and-portability.html)。
 
 ## 十、本文小结
 
@@ -1200,7 +1200,7 @@ Table: 四问与承担的模块
 | Scheduler、ModelRunner 的扩展 | 同一个 batch 里带着不同的 LoRA 和图片 | [《multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html) |
 | Sampler、StructuredOutputManager | 每个请求怎样按自己的规则选 token | [《采样参数与结构化输出》](/output-shapes-sampling-and-structured-output.html) |
 | VllmConfig、Metrics | 从症状找到该改的参数 | [《线上调优》](/tuning-from-symptoms-to-parameters.html) |
-| Model、Plugin | 新模型怎样接进来 | [《模型适配》](/model-adaptation-architecture.html) |
+| Model、Plugin | 新模型怎样接进来 | [《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html) |
 | Platform | 新硬件怎样接进来 | [《硬件解耦》](/hardware-abstraction-and-portability.html) |
 
 Table: 后面各篇分别打开哪个模块
