@@ -148,7 +148,7 @@ flowchart TB
 | Sampling、Structured Output | 每个请求各有各的要求 | Sampler、StructuredOutputManager | [《采样参数与结构化输出》](/output-shapes-sampling-and-structured-output.html) |
 | **适配和运维** | | | |
 | 支持新模型 | 新结构不断出现 | Model、Plugin | [《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html) |
-| 支持不同硬件 | 不只有 NVIDIA GPU | Platform | [《硬件解耦》](/hardware-abstraction-and-portability.html) |
+| 支持不同硬件 | 不只有 NVIDIA GPU | Platform | [《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html) |
 | Metrics 与调参 | 知道慢在哪，改哪个参数 | Metrics、VllmConfig | [《线上调优》](/tuning-from-symptoms-to-parameters.html) |
 
 Table: vLLM 的功能、对应的模块和文章
@@ -1166,7 +1166,7 @@ Table: 控制面与数据面在五个视图里的样子
 Table: 六个可以替换的地方
 
 - **理由**：加一种模型或一种硬件，EngineCore 和 Scheduler 不用改。
-- **代价**：多一层抽象。为了性能，有些模型和硬件仍要写专门的 kernel，见[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)和[《硬件解耦》](/hardware-abstraction-and-portability.html)。
+- **代价**：多一层抽象。为了性能，有些模型和硬件仍要写专门的 kernel，见[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)和[《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html)。
 
 ## 十、本文小结
 
@@ -1201,7 +1201,7 @@ Table: 四问与承担的模块
 | Sampler、StructuredOutputManager | 每个请求怎样按自己的规则选 token | [《采样参数与结构化输出》](/output-shapes-sampling-and-structured-output.html) |
 | VllmConfig、Metrics | 从症状找到该改的参数 | [《线上调优》](/tuning-from-symptoms-to-parameters.html) |
 | Model、Plugin | 新模型怎样接进来 | [《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html) |
-| Platform | 新硬件怎样接进来 | [《硬件解耦》](/hardware-abstraction-and-portability.html) |
+| Platform | 新硬件怎样接进来 | [《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html) |
 
 Table: 后面各篇分别打开哪个模块
 

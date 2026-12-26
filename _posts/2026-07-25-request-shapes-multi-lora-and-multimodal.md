@@ -14,7 +14,7 @@ updated: 2026-12-26
 前面几篇——调度、KV Cache、GPU 执行，再到多卡、PD 分离与 KV 分层——讲的都是一个固定的服务如何算得更快、扩得更大。从这一篇起换一个方向，看引擎如何承受四种外部变化，以及每种变化应该停在哪一层：
 
 - **请求级的变化**：输入在变（本篇）、输出在变（[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html)）。同一个 batch 里每个请求都可能不同，引擎必须逐请求处理。
-- **部署级的变化**：模型在变（[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)）、硬件在变（[《硬件解耦》](/hardware-abstraction-and-portability.html)）。一个实例启动时就定下，引擎在接口层把它们隔离开。
+- **部署级的变化**：模型在变（[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)）、硬件在变（[《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html)）。一个实例启动时就定下，引擎在接口层把它们隔离开。
 
 前面的执行链路（API 进程把请求变成 token id → Scheduler → `Worker + ModelRunner`）有一个没有说出口的前提：**服务里只有一个模型、一份权重，每个请求就是一串 token id**。调度器按 token 分预算，KV Cache 按 token 分块，model runner 把所有请求的 token 拼成一条 `input_ids` 送进同一个 forward。
 
@@ -846,7 +846,7 @@ Table: multi-LoRA 与多模态的开销对照
 - **LoRA 的两个 kernel**：vLLM 按平台选实现（`get_punica_wrapper()`），GPU 用 Triton，CPU 用 PyTorch 算子，XPU 有自己的一套。新硬件可以先退回 PyTorch 实现，能跑但不如一次 launch 处理全部 adapter 快；
 - **ViT 的注意力**：encoder 没有 KV Cache，用的注意力后端和 decoder 不是同一个，要单独选（`mm_encoder_attn_backend`）。
 
-平台接口怎样组织见[《硬件解耦》](/hardware-abstraction-and-portability.html)。
+平台接口怎样组织见[《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html)。
 
 ## 六、本文小结
 

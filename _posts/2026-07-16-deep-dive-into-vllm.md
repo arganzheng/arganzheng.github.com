@@ -94,7 +94,7 @@ flowchart TB
     subgraph S6["六、模型与硬件在变（15–16）"]
         direction LR
         P15["<b>15 模型形态的扩展</b><br/>• 新结构进来，改动停在哪一层"]
-        P16["<b>16 硬件解耦</b><br/>• 换芯片，核心代码怎样不动"]
+        P16["<b>16 硬件形态的扩展</b><br/>• 换芯片，核心代码怎样不动"]
         P15 --> P16
     end
     subgraph S7["七、放到更大的范围看（17–18）"]
@@ -350,7 +350,7 @@ Table: 真实负载的几个基本数字（估算）
 
 按三层讲：模型层怎样找到模型类、装进权重，运行时层怎样按规格管理状态，算子层怎样换 kernel；最后把它们排成接入一个新模型的步骤。
 
-**16 [《硬件解耦》](/hardware-abstraction-and-portability.html)**
+**16 [《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html)**
 
 > **换一种芯片，怎样不改调度和 KV 管理？[^q16]**
 
@@ -446,6 +446,6 @@ vLLM 的版本会变，类名也会变，但分析方法不变。遇到一个新
 [^q13]: 都在采样这一步。温度、top-p 等写在每个请求固定的槽位里，每一行按映射去取，一次处理全批；语法约束编译后，每一步给出一张掩码，把不合法的 token 屏蔽掉。它们会影响调度，是因为语法没编译好之前请求不能开始，掩码又取决于上一步选出的 token。详见[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html)。
 [^q14]: 先把指标拆开：TTFT 拆成排队和读 prompt；ITL 分均值和 P99，均值高说明每一步都太重，只有 P99 高多半是抢占，或者混进了大段 prompt。再看碰到了哪道限制：入口、名额、每步预算、KV 池，只有调碰到的那一道才有用。每个参数都是拿一个指标换另一个：`max_num_batched_tokens` 和 `max_num_seqs` 调大，一步多装东西，吞吐上升，这一步也变长。详见[《线上调优》](/tuning-from-symptoms-to-parameters.html)。
 [^q15]: 看差异有多深。只是层的组合不同，先试 Transformers backend，不行再写一个模型类、注册就行；注意力的状态形式变了（例如 MLA、Mamba），KV 管理也要跟着变，这一类最费事；计算方式变了，要加专门的 kernel。模型用 `SupportsLoRA`、`SupportsPP` 这样的协议声明能力，引擎据此决定能开哪些功能。详见[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)。
-[^q16]: 核心代码只问「有没有这个能力」，不问「是什么芯片」。设备差异集中在 `Platform`、Worker、attention 后端和 kernel 里，树外插件通过入口点注册，不改主仓库。性能特性抹不平，例如 CUDA Graph，只能各平台各自实现。详见[《硬件解耦》](/hardware-abstraction-and-portability.html)。
+[^q16]: 核心代码只问「有没有这个能力」，不问「是什么芯片」。设备差异集中在 `Platform`、Worker、attention 后端和 kernel 里，平台在每个进程启动时探测出来，插件优先；树外插件通过 entry point 注册，主仓库缺扩展点的地方只能打补丁。性能特性抹不平，例如 CUDA Graph，只能各平台各自实现。详见[《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html)。
 [^q17]: 四处不同：vLLM 一个调度器指挥各卡，SGLang 每张卡跑一份同样的调度器；vLLM 用一个 token 预算混合两种请求，SGLang 先 prefill 后 decode；vLLM 按块哈希复用前缀，SGLang 用基数树；PD 分离时 vLLM 靠外部代理，SGLang 自带队列和网关。前三处来自设计出发点，不容易趋同。详见[《vLLM 与 SGLang》](/vllm-vs-sglang.html)。
 [^q18]: 需要一个统一管理计算、状态和调度的系统：自动选择并行方式和容量，跨实例管理 KV 和会话，把请求拆成几个阶段执行，出故障后能从中间接上。vLLM 在其中是单个实例的执行引擎，跨实例的部分由 llm-d、Dynamo、Mooncake 一类系统承担。详见[《Serving Infra 的下一站》](/future-of-serving-infra.html)。

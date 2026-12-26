@@ -66,7 +66,7 @@ flowchart TB
     end
     subgraph S2["变化、调优与对照"]
         direction LR
-        D["<b>四、请求在变</b><br/>12 LoRA 与多模态<br/>13 采样与结构化输出"] --> E["<b>五、把它调好</b><br/>14 线上调优"] --> H["<b>六、模型与硬件在变</b><br/>15 模型形态的扩展<br/>16 硬件解耦"] --> F["<b>七、更大的范围</b><br/>17 对照 SGLang<br/>18 下一站"]
+        D["<b>四、请求在变</b><br/>12 LoRA 与多模态<br/>13 采样与结构化输出"] --> E["<b>五、把它调好</b><br/>14 线上调优"] --> H["<b>六、模型与硬件在变</b><br/>15 模型形态的扩展<br/>16 硬件形态的扩展"] --> F["<b>七、更大的范围</b><br/>17 对照 SGLang<br/>18 下一站"]
     end
     S1 --> S2
 ```
@@ -104,7 +104,7 @@ flowchart TB
 **变化段按粒度排：请求级（输入、输出，同一 batch 逐请求不同）→ 部署级（模型、硬件，实例启动时定下）。**
 
 <aside class="notes" markdown="1">
-01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-architecture-overview.html](/vllm-architecture-overview.html)；04 [/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)；05 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；06 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；07 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)；08 [/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)；09 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；10 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；11 [/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)；12 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；13 [/output-shapes-sampling-and-structured-output.html](/output-shapes-sampling-and-structured-output.html)；14 [/tuning-from-symptoms-to-parameters.html](/tuning-from-symptoms-to-parameters.html)；15 [/model-shapes-registration-kv-specs-and-kernels.html](/model-shapes-registration-kv-specs-and-kernels.html)；16 [/hardware-abstraction-and-portability.html](/hardware-abstraction-and-portability.html)；17 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)；18 [/future-of-serving-infra.html](/future-of-serving-infra.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
+01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-architecture-overview.html](/vllm-architecture-overview.html)；04 [/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)；05 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；06 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；07 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)；08 [/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)；09 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；10 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；11 [/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)；12 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；13 [/output-shapes-sampling-and-structured-output.html](/output-shapes-sampling-and-structured-output.html)；14 [/tuning-from-symptoms-to-parameters.html](/tuning-from-symptoms-to-parameters.html)；15 [/model-shapes-registration-kv-specs-and-kernels.html](/model-shapes-registration-kv-specs-and-kernels.html)；16 [/hardware-shapes-platform-and-plugins.html](/hardware-shapes-platform-and-plugins.html)；17 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)；18 [/future-of-serving-infra.html](/future-of-serving-infra.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
 </aside>
 
 ---
@@ -1407,14 +1407,14 @@ flowchart TB
 
 ---
 
-## 16 · 硬件解耦：Platform 是边界，不是万能胶
+## 16 · 硬件形态的扩展：Platform 是边界，不是万能胶
 
 **核心依赖抽象能力而非具体芯片；OOT 靠主仓库的稳定契约**
 
 ![Platform 按硬件与能力派发 Attention Backend、Worker 与算子实现](/img/in-post/hardware-abstraction-platform-dispatch.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文：[/hardware-abstraction-and-portability.html](/hardware-abstraction-and-portability.html)。四种外部变化的最后一种：输入、输出、模型都还是软件侧的变化，硬件也是部署级、实例启动时定下。Platform 是硬件能力中心，不是所有底层组件的唯一父类；Serving Core、抽象契约、平台实现、硬件运行时与 Kernel 形成多层边界。
+原文：[/hardware-shapes-platform-and-plugins.html](/hardware-shapes-platform-and-plugins.html)。四种外部变化的最后一种：输入、输出、模型都还是软件侧的变化，硬件也是部署级、实例启动时定下。一次请求路径上碰到芯片的只有三处：设备（`torch.cuda`）、kernel（CUDA 实现）、通信（NCCL），默认都按 CUDA 写；Engine、Scheduler、KV Cache Manager 不关心设备。`current_platform` 在每个进程第一次访问时探测内置平台和插件，插件优先；之后 Worker 和通信靠返回类名换掉，kernel 靠 Attention Backend 选择、`import_kernels()`、`CustomOp` 和模型的平台目录分派。Platform 是硬件能力中心，不是所有底层组件的唯一父类。插件经 entry point 注册，主仓库缺扩展点的地方只能打补丁：vllm-ascend v0.35.0rc1 有 52 个补丁文件。验收：v0.35.0 的 `v1/core/` 只剩 2 行平台判断。
 </aside>
 
 ---

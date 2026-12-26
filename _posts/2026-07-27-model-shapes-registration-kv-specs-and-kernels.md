@@ -11,7 +11,7 @@ updated: 2026-12-26
 
 > **NOTE** 本文基于 vLLM v0.35.0（tag `4cc0dd4`, 2026-12-07）源码剖析。文中文件路径、类名和函数名均以该版本为准；vLLM 迭代很快，阅读时请以你手上的版本对照。
 
-一个推理引擎要承受四种外部变化：输入、输出、模型、硬件。前两种是**请求级**的变化，同一个 batch 里每个请求都可能不同，[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)和[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html)已经讲过。后两种是**部署级**的变化，一个实例启动时就定下：这一篇讲模型，下一篇[《硬件解耦》](/hardware-abstraction-and-portability.html)讲硬件。
+一个推理引擎要承受四种外部变化：输入、输出、模型、硬件。前两种是**请求级**的变化，同一个 batch 里每个请求都可能不同，[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)和[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html)已经讲过。后两种是**部署级**的变化，一个实例启动时就定下：这一篇讲模型，下一篇[《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html)讲硬件。
 
 新模型出得很快，每一个都可能和上一个不一样：
 
