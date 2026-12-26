@@ -73,7 +73,7 @@
    }
   },
   {
-   "caption": "step t+1：r2 和 proposer 新出的 3 个 draft 从位置 22 开始，num_new_tokens = 26 − 22 = 4；预留位置 26–28。",
+   "caption": "step t+1：r2 和 speculator 新出的 3 个 draft 从位置 22 开始，num_new_tokens = 26 − 22 = 4；预留位置 26–28。",
    "code": "request.num_tokens_with_spec",
    "show": [
     "in1-0",

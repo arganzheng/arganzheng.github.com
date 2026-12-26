@@ -508,7 +508,7 @@ vLLM 的默认选法是：**不开编译用手写的 `vllm_c`，开编译用原�
 >
 > **CUDA Graph** 的办法是录一次、放多次：启动时用一组固定的输入缓冲区把整串 kernel 跑一遍并录下来，记下每个 kernel、它的启动参数和读写的显存地址；之后每一步把新数据拷进这组缓冲区，一次调用重放整串，CPU 一侧只剩一次调用。vLLM 开编译时默认打开（`FULL_AND_PIECEWISE`），`--enforce-eager` 和 `-O0` 时关掉。
 >
-> 详见[《GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#1-痛点kernel-launch-overhead)的 kernel 启动开销与 [CUDA Graph](/gpu-execution-kernels-and-graphs.html#2-cuda-graph静态执行图捕获与重放) 两节；vLLM 怎样按 batch 选捕获方式，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-录一次放很多次)。
+> 详见[《GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#1-痛点gpu-等-cpu-提交-kernel)的 kernel 启动开销与 [CUDA Graph](/gpu-execution-kernels-and-graphs.html#2-办法先录一遍之后一次重放) 两节；vLLM 怎样按 batch 选捕获方式，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-录一次放很多次)。
 
 本节的情形没有 CUDA Graph，下面的启动次数每一次都由 CPU 提交。
 

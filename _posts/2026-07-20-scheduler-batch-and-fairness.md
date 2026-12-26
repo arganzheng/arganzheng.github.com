@@ -622,7 +622,7 @@ Table: 一步 512 预算里 Prefill、Decode、Speculative 共存
 
 普通 Decode 一步推进 1 个 token，投机解码希望一步推进 $$1 + k$$ 个。对 Scheduler 来说两者走的是同一条计算链：读出 `num_tokens_with_spec` 和 `num_computed_tokens`，相减，再被预算截一次。差别只在前一个数上，多了 `spec_token_ids` 的长度。
 
-所以不需要另写一套 Speculative Scheduler。这背后的设计是：**上层优化可以改变一个请求一步想推进多少 token，不需要改变 Scheduler 分配资源的方式。** draft token 从哪来、怎样验证、KV 怎样回滚，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#六能不能少跑几轮模型-投机解码)。
+所以不需要另写一套 Speculative Scheduler。这背后的设计是：**上层优化可以改变一个请求一步想推进多少 token，不需要改变 Scheduler 分配资源的方式。** draft token 从哪来、怎样验证、KV 怎样回滚，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)。
 
 ### 3. 到了 GPU 上，就是一条序列
 
@@ -692,7 +692,7 @@ EngineCoreProc                               vllm/v1/engine/core.py
 5. `_process_aborts_queue()` 先处理执行期间到达的取消请求。
 6. `update_from_output()` 把采样出的 token 追加到各 `Request`、检查停止条件、释放结束请求的 block，并产出发回前端的 `EngineCoreOutputs`。
 
-开启 async scheduling 时（没有不兼容选项时默认开启），同时在途的步数 `max_concurrent_batches` 是 2（PP 时再加上多出来的级数），`step` 换成 `step_with_batch_queue()`：发出一步后只要队列没满，就直接返回去排下一步，不等这一步的结果；队列满了才阻塞取最早那一步的结果，再 `update_from_output()`。于是 GPU 还在跑第 N 步时，Scheduler 已经在排第 N+1 步——[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#提前排好下一步async-scheduling)那张同步与异步的对照图，下半部分靠的就是这个队列。
+开启 async scheduling 时（没有不兼容选项时默认开启），同时在途的步数 `max_concurrent_batches` 是 2（PP 时再加上多出来的级数），`step` 换成 `step_with_batch_queue()`：发出一步后只要队列没满，就直接返回去排下一步，不等这一步的结果；队列满了才阻塞取最早那一步的结果，再 `update_from_output()`。于是 GPU 还在跑第 N 步时，Scheduler 已经在排第 N+1 步——[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)那张同步与异步的对照图，下半部分靠的就是这个队列。
 
 这一圈里 Scheduler 只碰整数：`execute_model()` 之后的事——`SchedulerOutput` 怎样在 Worker 里变成张量、`sample_tokens()` 在 Worker 那一侧等的是哪一个同步点——在[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 

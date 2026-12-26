@@ -564,7 +564,7 @@ def _merge_multimodal_embeddings(inputs_embeds, multimodal_embeddings, is_multim
 2. chunk 2 从 encoder 输出的第 4 个开始取，而不是从占位区间的第 5 个位置算起——`get_embeds_indices_in_range()` 做的正是这两个坐标系之间的换算；
 3. 最后一步就是 `inputs_embeds[is_multimodal] = mm_embeds_flat`，盖掉查表得到的占位 embedding。
 
-encoder 输出从 `EncoderCache.encoder_outputs[identifier]` 取，这是一个普通的 `dict[str, torch.Tensor]`。取不到会报 `Encoder cache miss`。唯一的例外是投机解码的 draft 多看了一个位置、读到了尚未编码的下一张图，这时退回用查表的 embedding 起草（见[《GPU 执行》的投机解码一章](/gpu-execution-kernels-and-graphs.html#六能不能少跑几轮模型-投机解码)）。
+encoder 输出从 `EncoderCache.encoder_outputs[identifier]` 取，这是一个普通的 `dict[str, torch.Tensor]`。取不到会报 `Encoder cache miss`。唯一的例外是投机解码的 draft 多看了一个位置、读到了尚未编码的下一张图，这时退回用查表的 embedding 起草（见[《GPU 执行》的投机解码一章](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)）。
 
 ### 3. encoder 的独立执行与预算
 

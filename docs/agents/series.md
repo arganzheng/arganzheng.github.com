@@ -193,7 +193,7 @@ Facts that live in the repo are not repeated here. Read them there:
   summaries, do not grow them.
 - L6 `efficient-inference` builds on 现代 LLM 结构 Roofline / 投机解码 / KV and must not
   re-derive them; L7 `multimodal` builds on its 多模态 post and L3-05 (ViT).
-- vLLM: speculative decoding → 07 §六
+- vLLM: speculative decoding → 07 §七
   (`/gpu-execution-kernels-and-graphs.html#六能不能少跑几轮模型-投机解码`); multi-LoRA / 多模态
   input → 12; sampling / structured output → 13; chat template → 04; output parsing → 08; Multi-GPU → 09;
   PD 分离 → 10; KV offloading / sharing → 11.
@@ -282,7 +282,8 @@ Only what the repo does not show. Series are named by key.
 - Two running examples: mechanisms use the 5-request, 7-token batch of 《算子开发》 (block_size 4, see "Running
   examples" below); accounts use Llama-3-70B, 8×H100, TP=8, 2050 + 300 tokens (2000 of them the shared system prompt).
 - Content cut from a post but worth keeping moves, with its figure, to the post that owns the topic, and the old place
-  keeps one conclusion + link. That link may point to a later series.
+  keeps one conclusion + link. It moves only to a post of the same series or an
+  earlier series.
 - If posts move again, sync the overview (主线 Mermaid, 分章导读, 源码阅读线, q-footnotes), 01's 横切约束 table, the
   recap, the deck and other series' pointers.
 - 03 (`vllm-architecture-overview`) is the L0 概要设计 in 4+1 views: modules, processes, control /
@@ -295,7 +296,7 @@ Only what the repo does not show. Series are named by key.
   `#四进程视图模块跑在哪怎样通信`, `#3-编译和打包一个-wheel-里有什么`.
 - Version plan: posts are upgraded to v0.35.0 one at a time as each is revised (11 already is); until then a post stays
   on v0.27.1 and says so in its NOTE. The overview's 版本与硬件基线 lists which post is on which version. v0.35.0 has no
-  `gpu_model_runner.py`: 05 §五.5, 07 §二 and 13 are rewritten on
+  `gpu_model_runner.py`: executor-side material is written on
   `vllm/v1/worker/gpu/`. An upgraded post gets the `> **更新 @…**` note.
 
 ### `rl-post-training-infra`, `diffusion-inference-infra`

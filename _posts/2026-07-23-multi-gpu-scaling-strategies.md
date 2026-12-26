@@ -318,7 +318,7 @@ Table: H100、TP = 8 时按大小选择 All-Reduce 实现（v0.35.0 默认配置
 
 NCCL 自己也要再选一次：把卡连成环（Ring）、连成树（Tree），或者让 NVSwitch 做加法（NVLS），取决于消息大小和卡的连接方式，见[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)。
 
-平时不用管这些选择。分界会随显卡和卡数变化，例如 TP = 4 时 `CustomAllreduce` 能管到 32 MiB。它们各自怎样实现、怎样换成别的，见[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)和[《通信算子》](/communication-operators-all-reduce-and-overlap.html)。
+平时不用管这些选择。分界会随显卡和卡数变化，例如 TP = 4 时 `CustomAllreduce` 能管到 32 MiB。它们各自怎样实现，见[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)。
 
 ### 8. 为什么 TP 要留在一台机器里
 
@@ -544,7 +544,7 @@ TP 切的是同一个线性层的权重，EP 分的是不同的 Expert：
 
 Grouped GEMM 省的是一次次启动的开销，省不掉另一个问题：**每个 Expert 分到的 Token 太少时，GPU 填不满**。GPU 一次按 128 行左右的小块来算，某个 Expert 只收到 1 个 Token，这一块也要占满一次。decode 时尤其明显，要靠更多的并发来填，见[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html#2-为什么-moe-的-gemm-天然低效)。
 
-vLLM 还把分组、计算和加权放进同一个 kernel，叫 Fused MoE，省掉中间结果在显存里的来回读写。怎样分组、有哪些现成的 kernel，见[《MoE 层（上）》](/moe-layer-operators-computation-and-implementations.html)。
+vLLM 还把分组、计算和加权放进同一个 kernel，叫 Fused MoE，省掉中间结果在显存里的来回读写。现成的实现有三类：基于 CUTLASS 的、FlashInfer 的，以及用 Triton 写的后备实现，vLLM 按显卡和量化格式挑一个。
 
 ### 4. 卡多了以后：All-to-All
 
@@ -864,7 +864,7 @@ A 半在通信时，GPU 正好算 B 半。通信时间没有变短，只是藏�
 拆 batch 是 vLLM 的办法，还有两种思路也很常见：
 
 - **分块流水**：把 MoE 层的 Token 分成几个 chunk，chunk 0 在算 Expert 时，chunk 1 正在 Dispatch。时间从三段相加，降到接近通信和计算中较长的那个，见[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html#5-分块流水把-all-to-all-藏进专家计算)。
-- **拆开 All-Reduce**：先做 Reduce-Scatter，每张卡先拿到自己那一段的完整结果；矩阵乘算完一段就能先发一段，不用等全部算完，见[《通信算子》](/communication-operators-all-reduce-and-overlap.html#3-好处二能和矩阵乘同时做)。
+- **拆开 All-Reduce**：先做 Reduce-Scatter，每张卡先拿到自己那一段的完整结果；矩阵乘算完一段就能先发一段，不用等全部算完。
 
 无论哪一种，要让两件事真的同时发生，都要把通信放到另一条 CUDA stream 上，并避开各种隐式的等待，见[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html#六async_optrue-与计算通信重叠)。
 

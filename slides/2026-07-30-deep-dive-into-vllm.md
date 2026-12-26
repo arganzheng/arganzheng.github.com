@@ -297,7 +297,7 @@ flowchart TB
 ![同步与异步调度的对照](/img/in-post/vllm-request-lifecycle-async-scheduling.svg){: style="max-height: 480px"}
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#提前排好下一步async-scheduling](/gpu-execution-kernels-and-graphs.html#提前排好下一步async-scheduling)。时间是示意。上一步选出的 token 留在 GPU 的槽位里，下一步直接取，调度器只记一个占位。前提是 CPU 比 GPU 快：vLLM v0.6.0 优化之前，Llama-3-8B 在一张 H100 上，HTTP 占 33%、调度占 29%、GPU 计算只占 38%。
+原文：[/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)。时间是示意。上一步选出的 token 留在 GPU 的槽位里，下一步直接取，调度器只记一个占位。前提是 CPU 比 GPU 快：vLLM v0.6.0 优化之前，Llama-3-8B 在一张 H100 上，HTTP 占 33%、调度占 29%、GPU 计算只占 38%。
 </aside>
 
 <!-- v -->
@@ -307,7 +307,7 @@ flowchart TB
 ![Prefill 与 Decode 的数据流对照](/img/in-post/vllm-request-lifecycle-prefill-decode-dataflow.svg){: style="max-height: 480px"}
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#6-一次-forward-里prefill-和-decode-各怎样走](/gpu-execution-kernels-and-graphs.html#6-一次-forward-里prefill-和-decode-各怎样走)。Prefill 有 N 行 Q，K、V 是自己刚算出的；Decode 只有 1 行 q，要读出全部 L 个位置的 K、V（绿色箭头）。两边都只用最后一个位置采样。两种请求可以拼在同一步里。
+原文：[/gpu-execution-kernels-and-graphs.html#4-一次-forward-里prefill-和-decode-各怎样走](/gpu-execution-kernels-and-graphs.html#4-一次-forward-里prefill-和-decode-各怎样走)。Prefill 有 N 行 Q，K、V 是自己刚算出的；Decode 只有 1 行 q，要读出全部 L 个位置的 K、V（绿色箭头）。两边都只用最后一个位置采样。两种请求可以拼在同一步里。
 </aside>
 
 <!-- v -->
@@ -634,7 +634,7 @@ flowchart LR
 **Python 源码原样打包；csrc 与 FlashAttention 经 CMake 编译成扩展模块。**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#5-forward-里的-kernel-从哪来python-怎样调到-c--cuda--triton](/gpu-execution-kernels-and-graphs.html#5-forward-里的-kernel-从哪来python-怎样调到-c--cuda--triton)。CUDA 平台上是 `_C_stable_libtorch` / `_moe_C_stable_libtorch`；名字不带 `_stable_libtorch` 的 `vllm._C` 只在 ROCm 和 CPU 上构建。只要进程解析了当前平台就会加载这个 `.so`，真正在 GPU 上调用 kernel 的只有 Worker。
+原文：[/gpu-execution-kernels-and-graphs.html#3-forward-里的-kernel-从哪来python-怎样调到-c--cuda--triton](/gpu-execution-kernels-and-graphs.html#3-forward-里的-kernel-从哪来python-怎样调到-c--cuda--triton)。CUDA 平台上是 `_C_stable_libtorch` / `_moe_C_stable_libtorch`；名字不带 `_stable_libtorch` 的 `vllm._C` 只在 ROCm 和 CPU 上构建。只要进程解析了当前平台就会加载这个 `.so`，真正在 GPU 上调用 kernel 的只有 Worker。
 </aside>
 
 <!-- v -->
@@ -651,7 +651,7 @@ flowchart LR
 **Prefill 2050 token ≈ 92 ms 占 3%，300 步 decode ≈ 3000 ms 占 97%——优化都冲着 Decode。**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#一总览四种浪费与一笔账](/gpu-execution-kernels-and-graphs.html#一总览四种浪费与一笔账)。TP=8 下每卡 17.6 GB 权重、3.35 TB/s，一次 decode 的权重读取下界约 5.3 ms；加上 KV 读取、80 层 × 2 次 All-Reduce 和 kernel 开销，实测一步约 10 ms。量化与减少搬运次数正交、可叠加。
+原文：[/gpu-execution-kernels-and-graphs.html#一总览一步的时间花在哪](/gpu-execution-kernels-and-graphs.html#一总览一步的时间花在哪)。TP=8 下每卡 17.6 GB 权重、3.35 TB/s，一次 decode 的权重读取下界约 5.3 ms；加上 KV 读取、80 层 × 2 次 All-Reduce 和 kernel 开销，实测一步约 10 ms。量化与减少搬运次数正交、可叠加。
 </aside>
 
 <!-- v -->
@@ -709,7 +709,7 @@ flowchart LR
 ![Proposer、Scheduler 与 Target 在投机解码中的角色和约束](/img/in-post/decoding-extensions-spec-decode-roles.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#六能不能少跑几轮模型-投机解码](/gpu-execution-kernels-and-graphs.html#六能不能少跑几轮模型-投机解码)。投机解码用拒绝采样保证输出分布不变，所以归在执行优化；它改变每步决定的位置数（1 → 1 + K），牵动调度预算、KV lookahead 预留、回滚与 CUDA Graph。batch × (1 + K) 超过约 300 token / 步 / 卡后验证不再免费。（版本提示：Model Runner V2 有自己的一套 speculator 与拒绝采样，`vllm/v1/worker/gpu/spec_decode/`，机制相同；Medusa 在 v0.33 预发布版中已删除。）
+原文：[/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)。投机解码用拒绝采样保证输出分布不变，所以归在执行优化；它改变每步决定的位置数（1 → 1 + K），牵动调度预算、KV lookahead 预留、回滚与 CUDA Graph。batch × (1 + K) 超过约 300 token / 步 / 卡后验证不再免费。（版本提示：Model Runner V2 有自己的一套 speculator 与拒绝采样，`vllm/v1/worker/gpu/spec_decode/`，机制相同；Medusa 在 v0.33 预发布版中已删除。）
 </aside>
 
 <!-- v -->
@@ -721,7 +721,7 @@ flowchart LR
 **「KV 回滚」就是 `num_computed_tokens -= num_rejected`：被拒槽位不清理、不释放，下一步直接覆盖。**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#4-调度器与-kvdraft-进预算预留-lookahead-槽位按接受数回滚](/gpu-execution-kernels-and-graphs.html#4-调度器与-kvdraft-进预算预留-lookahead-槽位按接受数回滚)。① draft 进 token 预算：带 K 个 draft 的请求本轮推进 1+K 个 token，预算紧时 draft 被截断；chunked prefill 中的请求不调度 draft。② `allocate_slots(..., num_lookahead_tokens)` 为 draft 模型下一步写 KV 预留槽位：EAGLE / MTP / draft model 为 K，n-gram 为 0；例子里 K=3、每卡每 token 40 KB，只预留 120 KB，代价是更早碰到 watermark。③ step 后按接受数回滚，正确性靠 `num_computed_tokens` 这个游标，prefix cache 也以它为界，脏槽位不会被命中。EAGLE / MTP 开启时 prefix cache 命中的最后一块会被主动丢掉（125 块变 124 块），留一个位置真正跑 forward 产生 hidden state。model runner 一次 forward 算 K+1 个位置，`RejectionSampler` 得到 `[batch, K+1]`，被拒位置填 -1。
+原文：[/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退](/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退)。① draft 进 token 预算：带 K 个 draft 的请求本轮推进 1+K 个 token，预算紧时 draft 被截断；chunked prefill 中的请求不调度 draft。② `allocate_slots(..., num_lookahead_tokens)` 为 draft 模型下一步写 KV 预留槽位：EAGLE / MTP / draft model 为 K，n-gram 为 0；例子里 K=3、每卡每 token 40 KB，只预留 120 KB，代价是更早碰到 watermark。③ step 后按接受数回滚，正确性靠 `num_computed_tokens` 这个游标，prefix cache 也以它为界，脏槽位不会被命中。EAGLE / MTP 开启时 prefix cache 命中的最后一块会被主动丢掉（125 块变 124 块），留一个位置真正跑 forward 产生 hidden state。model runner 一次 forward 算 K+1 个位置，`RejectionSampler` 得到 `[batch, K+1]`，被拒位置填 -1。
 </aside>
 
 <!-- v -->
@@ -749,7 +749,7 @@ flowchart LR
 **batch=128 时每步慢 1.9 倍、只换来 2.5 倍步数减少——系统吞吐反降。**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#7-收益与代价的量化](/gpu-execution-kernels-and-graphs.html#7-收益与代价的量化)。临界点 $$T_\text{ridge} \approx 295$$ token / 步 / 卡（989 TFLOPS 对 3.35 TB/s）；40% MFU 时还要更低。batch=1、300 个输出 token：EAGLE K=3 接受长度 2.5 → 120 步 × 12 ms ≈ 1450 ms，≈ 2.1×；接受长度 1.6 → 1.3×；n-gram 抄 RAG 原文、接受长度 3.5 → 3.5×。不该开：每步 token 已近临界、输出很短、请求需要 `min_p` / `logit_bias`（开投机时在前端被拒）、高温高熵文本。动态 K（`num_speculative_tokens_per_batch_size`）在大 batch 时降到 0，但 DP > 1 时被关掉；draft 只在最后一个 PP rank；PD 下异步拉 KV 的那一步不预留 lookahead。
+原文：[/gpu-execution-kernels-and-graphs.html#7-收益与代价什么时候划算](/gpu-execution-kernels-and-graphs.html#7-收益与代价什么时候划算)。临界点 $$T_\text{ridge} \approx 295$$ token / 步 / 卡（989 TFLOPS 对 3.35 TB/s）；40% MFU 时还要更低。batch=1、300 个输出 token：EAGLE K=3 接受长度 2.5 → 120 步 × 12 ms ≈ 1450 ms，≈ 2.1×；接受长度 1.6 → 1.3×；n-gram 抄 RAG 原文、接受长度 3.5 → 3.5×。不该开：每步 token 已近临界、输出很短、请求需要 `min_p` / `logit_bias`（开投机时在前端被拒）、高温高熵文本。动态 K（`num_speculative_tokens_per_batch_size`）在大 batch 时降到 0，但 DP > 1 时被关掉；draft 只在最后一个 PP rank；PD 下异步拉 KV 的那一步不预留 lookahead。
 </aside>
 
 ---

@@ -197,7 +197,7 @@ Table: 新模型差异扩散的三个层次
 
 Table: 模型变化 × 三层：每种变化在 vLLM 里要动的对象
 
-这张表从上往下越来越贵：前两行停在模型层或只多一个后端选项；MLA、Mamba 改了"状态长什么样"，调度器算显存的方式跟着变；MoE、MTP 改了"一步怎么执行"，牵动并行和调度。MTP 这一行的通用链路——proposer、lookahead 槽位、拒绝采样、按接受数回退——在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#六能不能少跑几轮模型-投机解码)，本文第七章第 3 节只讲 DeepSeek 的 MTP 头本身怎样接进来。
+这张表从上往下越来越贵：前两行停在模型层或只多一个后端选项；MLA、Mamba 改了"状态长什么样"，调度器算显存的方式跟着变；MoE、MTP 改了"一步怎么执行"，牵动并行和调度。MTP 这一行的通用链路——proposer、lookahead 槽位、拒绝采样、按接受数回退——在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)，本文第七章第 3 节只讲 DeepSeek 的 MTP 头本身怎样接进来。
 
 以标准 Attention 为例，论文里的计算是：
 
@@ -802,7 +802,7 @@ Monkey Patch 适合过渡阶段，不适合作为稳定扩展接口。vLLM 的 `
 - 少数情况下 vLLM 自己加开关：权重按块量化的 FP8 模型自动加 `"+quant_fp8"`（H100 上手写的分组量化比 Inductor 生成的快），用户写 `"-quant_fp8"` 可以挡住；
 - 写了模型里没有的名字只打一条「has no effect」警告，不报错。
 
-开关不只决定走哪个 `forward_*`，还牵动编译期的融合 pass：`rms_norm` 或 `quant_fp8` 一旦启用，RMSNorm + 量化的融合 pass 随之打开，把被手写算子断开的融合接回去。这部分在 GPU 执行一侧，见[《GPU 执行》第四章第 4 节](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)。
+开关不只决定走哪个 `forward_*`，还牵动编译期的融合 pass：`rms_norm` 或 `quant_fp8` 一旦启用，RMSNorm + 量化的融合 pass 随之打开，把被手写算子断开的融合接回去。这部分在 GPU 执行一侧，见[《GPU 执行》第五章第 4 节](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)。
 
 适合下沉为 Custom Op 的部分包括 Attention、RMSNorm、RoPE、Fused MLP、MoE Routing、Quantization、Sampling。Custom Op 解决的是"算子如何高效执行"，下面这些它不解决：
 
@@ -826,7 +826,7 @@ IR 位于模型表达和硬件执行之间。它不描述某块 GPU 上的线程
 
 模型代码 → IR → 图变换与优化 → 后端 Kernel → 硬件执行。相比单纯的算子注册，IR 能进一步支持算子融合、内存访问重排、自动选择后端、统一表达静态与动态 shape、为不同硬件生成代码、让模型结构与 kernel 实现解耦。
 
-vLLM v0.27.1 里有两层"IR"。第一层是 `torch.compile` 捕获的 fx 图：`@support_torch_compile` 把模型 forward 追踪成图，在切图点切出的每一段里跑 `vllm/compilation/passes/fusion/` 下的融合 pass（13 个文件、18 个 pass 类），把相邻算子换成一个手写的融合 kernel；pass 的顺序、模式与替换、默认开哪些，见[《GPU 执行》第四章第 4 节](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)。第二层是 **vLLM IR**（`vllm/ir/`）：用 `@register_op` 以纯 PyTorch 写出一个算子的参考语义，再由各个提供者用 `register_impl` 登记实现。这个版本里只有 `rms_norm` 和 `fused_add_rms_norm` 两个 IR op：
+vLLM v0.27.1 里有两层"IR"。第一层是 `torch.compile` 捕获的 fx 图：`@support_torch_compile` 把模型 forward 追踪成图，在切图点切出的每一段里跑 `vllm/compilation/passes/fusion/` 下的融合 pass，把相邻算子换成一个手写的融合 kernel；一个 pass 怎样匹配和替换、默认开哪些，见[《GPU 执行》第五章第 4 节](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)。第二层是 **vLLM IR**（`vllm/ir/`）：用 `@register_op` 以纯 PyTorch 写出一个算子的参考语义，再由各个提供者用 `register_impl` 登记实现。这个版本里只有 `rms_norm` 和 `fused_add_rms_norm` 两个 IR op：
 
 ```python title="vllm/ir/ops/layernorm.py：算子的语义，用 PyTorch 写成参考实现"
 @register_op
@@ -1324,7 +1324,7 @@ return hidden_states, self.shared_head(hidden_states)
 
 KV Cache、序列长度、位置以及相关元数据都必须能区分这两者。直觉上，回退似乎要做很多事：回退序列长度、释放或重新标记缓存块、恢复 block table、清理临时 metadata、撤销候选 token 的 logits、恢复位置和采样状态、修正请求的生成进度，像一个"记录旧状态 → 写入暂存结果 → 验证 → 提交或恢复"的事务。
 
-vLLM 的做法要简单得多（[《GPU 执行》的调度器与 KV 一节](/gpu-execution-kernels-and-graphs.html#4-调度器与-kvdraft-进预算预留-lookahead-槽位按接受数回滚)）：调度时 draft token 进 token 预算，KV 按 `num_lookahead_tokens` 预留槽位；验证后只把请求的 `num_computed_tokens` 减去被拒的个数。被拒 token 写下的 KV 留在原地，下一步的 token 按 `num_computed_tokens` 算出 `slot_mapping`，直接覆盖它们；不调用任何撤销接口，也不释放物理块。"暂存 vs 提交"在 vLLM 里就是 `num_computed_tokens` 与实际写入 KV 的位置之间的差。所以 MTP 带进运行时的不是事务式回滚，而是**显式的候选状态和部分接受**：推理状态除了前进，还要能"只前进一部分"。
+vLLM 的做法要简单得多（[《GPU 执行》的调度器与 KV 一节](/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退)）：调度时 draft token 进 token 预算，KV 按 `num_lookahead_tokens` 预留槽位；验证后只把请求的 `num_computed_tokens` 减去被拒的个数。被拒 token 写下的 KV 留在原地，下一步的 token 按 `num_computed_tokens` 算出 `slot_mapping`，直接覆盖它们；不调用任何撤销接口，也不释放物理块。"暂存 vs 提交"在 vLLM 里就是 `num_computed_tokens` 与实际写入 KV 的位置之间的差。所以 MTP 带进运行时的不是事务式回滚，而是**显式的候选状态和部分接受**：推理状态除了前进，还要能"只前进一部分"。
 
 三者的分工是：
 

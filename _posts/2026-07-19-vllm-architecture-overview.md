@@ -289,7 +289,7 @@ Python 慢，但只要它和 GPU 的时间重叠，就看不出来。假设 CPU 
 - **重叠**：每步是两段里较长的那个，10 ms。这就是 Async Scheduling，默认开启，遇到不兼容的配置会自动关掉。
 - **前提是 CPU 比 GPU 快**。模型越小、卡越快、并发越高，这个前提越难满足。
 
-前提不满足时影响很大。vLLM 团队在 [v0.6.0 的发布说明](https://vllm.ai/blog/2024-09-05-perf-update)里给过一组优化之前的数字：Llama-3-8B 跑在单张 H100 上，HTTP 服务占 33% 的时间，调度占 29%，GPU 计算只占 38%。后来把 Frontend 搬进单独的进程、异步调度，都是冲着它来的。上一步的 token 还没回来，下一步怎样排，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#提前排好下一步async-scheduling)。
+前提不满足时影响很大。vLLM 团队在 [v0.6.0 的发布说明](https://vllm.ai/blog/2024-09-05-perf-update)里给过一组优化之前的数字：Llama-3-8B 跑在单张 H100 上，HTTP 服务占 33% 的时间，调度占 29%，GPU 计算只占 38%。后来把 Frontend 搬进单独的进程、异步调度，都是冲着它来的。上一步的 token 还没回来，下一步怎样排，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)。
 
 > [!NOTE] Java 经验参照：热点之外的那层可以慢
 >
@@ -414,7 +414,7 @@ Table: Worker 层的模块
 
 **显存里长期放着两样东西**：权重和 KV Cache。权重加载后不变；KV Cache 启动时一次分好，之后只改内容，不再申请和释放。
 
-Prefill 和 Decode 走的是同一条路，ModelRunner 把它们拼在一起，一次 forward 算完。两者的数据流有什么不同，为什么一个费算力、一个费读显存，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#6-一次-forward-里prefill-和-decode-各怎样走)的对照图和对比表。
+Prefill 和 Decode 走的是同一条路，ModelRunner 把它们拼在一起，一次 forward 算完。两者的数据流有什么不同，为什么一个费算力、一个费读显存，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#4-一次-forward-里prefill-和-decode-各怎样走)的对照图和对比表。
 
 ### 6. 各层共用：VllmConfig、Plugin、Platform、Metrics
 
@@ -635,7 +635,7 @@ flowchart LR
 - **图里是主要的几个**。FlashMLA、DeepGEMM 等标成可选（`optional=True`），目标架构不支持时不产出；`_vllm_fa3_C` 要求 CUDA 12.3 以上。
 - **三类进程装的是同一个 wheel，用到的部分不同**。`vllm/platforms/cuda.py` 一导入就加载 `_C_stable_libtorch`，所以 API Server 和 EngineCore 进程里也有它；真正在 GPU 上调用这些 kernel 的，只有跑模型的进程，也就是数据面。
 
-Python 怎样调到这些 kernel，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#5-forward-里的-kernel-从哪来python-怎样调到-c--cuda--triton)。
+Python 怎样调到这些 kernel，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#3-forward-里的-kernel-从哪来python-怎样调到-c--cuda--triton)。
 
 ## 六、部署视图：进程怎样落到 GPU 上
 

@@ -283,7 +283,7 @@ SGLang 的 `Scheduler.get_next_batch_to_run()` 是另一种形状：
 
 ### 4. 两种 CPU / GPU 重叠
 
-两边都要解决[《GPU 执行》第二章第 3 节](/gpu-execution-kernels-and-graphs.html#3-一步之内的时序cpu-与-gpu-在哪里等谁)的问题：GPU 跑这一轮时 CPU 在干什么。
+两边都要解决[《GPU 执行》第三章第 2 节](/gpu-execution-kernels-and-graphs.html#2-一步之内的时序cpu-与-gpu-在哪里等谁)的问题：GPU 跑这一轮时 CPU 在干什么。
 
 - vLLM 的 `async_scheduling`（`v1/core/sched/async_scheduler.py`）：调度器在上一轮采样结果回来之前就排下一轮，给请求记一个占位（`num_output_placeholders`）代替还没出来的那个 token；worker 在 `_prepare_input_ids()` 里把上一轮留在 GPU 上的 `prev_sampled_token_ids` 拷进 `input_ids`，结果回到调度器时占位减掉。v0.27.1 的默认是 `None`，由 `config/vllm.py` 决定——没有冲突选项（pooling 模型、不支持的投机方法、不支持的 executor 等）时**开启**。
 - SGLang 的 overlap scheduler（`Scheduler.event_loop_overlap()`，默认开，`--disable-overlap-schedule` 关闭）：`FutureMap`（`managers/overlap_utils.py`）是一块按 `req_pool_idx` 编址的 GPU 缓冲 `output_tokens_buf`：第 N 轮采出的 token 由 `stash()` 写进 `output_tokens_buf[req_pool_indices]`，第 N+1 轮 batch 的 `input_ids` 留成 `None`，forward 入口 `resolve_forward_inputs()` 直接取 `output_tokens_buf[batch.req_pool_indices]`，同一个请求的 `req_pool_idx` 两轮不变，不用另记下标；调度线程维护一个 `result_queue`，GPU 跑第 N 轮时 CPU 处理第 N−1 轮的结果、准备第 N+1 轮。

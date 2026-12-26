@@ -1848,7 +1848,7 @@ flowchart TB
 
 ### 8. CUDA Graph 对后端的约束
 
-[CUDA Graph](# "tip: CUDA 的一个功能：把一串 kernel 调用连同它们的参数录下来，之后一次提交重放，省掉每个 kernel 单独从 CPU 发起的开销。录下来的参数包括每个张量的地址。") 把一次前向里的所有 kernel 调用录成一张图，之后每步重放。它为什么省时间见[《GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#三gpu-为什么在空转-kernel-launch-与-cuda-graph)。对 attention 后端来说，重放意味着三条约束：
+[CUDA Graph](# "tip: CUDA 的一个功能：把一串 kernel 调用连同它们的参数录下来，之后一次提交重放，省掉每个 kernel 单独从 CPU 发起的开销。录下来的参数包括每个张量的地址。") 把一次前向里的所有 kernel 调用录成一张图，之后每步重放。它为什么省时间见[《GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#四cuda-graph几百个-kernel-一次提交)。对 attention 后端来说，重放意味着三条约束：
 
 ![CUDA Graph 重放：同一块内存原地改写，不足的行补齐](/img/in-post/attention-backends-and-kv-cache-operators-cuda-graph.svg)
 

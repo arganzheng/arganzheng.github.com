@@ -568,7 +568,7 @@ class Communicator:
 
 ### 2. 录 CUDA Graph：问一次，录进去
 
-[CUDA Graph](/gpu-execution-kernels-and-graphs.html#2-cuda-graph静态执行图捕获与重放) 把一次前向里发起的所有 kernel 录下来，以后直接重放，不再执行 Python。判断链是 Python 代码，所以只在录的时候跑一遍，选中谁，图里就是谁的 kernel。
+[CUDA Graph](/gpu-execution-kernels-and-graphs.html#2-办法先录一遍之后一次重放) 把一次前向里发起的所有 kernel 录下来，以后直接重放，不再执行 Python。判断链是 Python 代码，所以只在录的时候跑一遍，选中谁，图里就是谁的 kernel。
 
 这样不会出错，因为一张图只对应一种 token 数。300 个 token 的批会补到 304 个，再放 304 那张图。304 个 token 是 2.4 MiB，超过 FlashInfer 的 2 MiB，录的时候选中的是 custom all-reduce，以后每次重放都是它。
 

@@ -1022,7 +1022,8 @@ o = chunk_fwd_o(
 **说明**：
 
 - 第 2–4 步就是[第三章第 5 节](#5-把块起点状态拆出方程组u-和-w)的第一遍：方程组的右端项拆成与状态无关的 $$u$$ 和要乘状态的 $$w$$，对所有块并行做完；第 5 步是第二遍，只剩 $$U = u - w S$$ 这一次矩阵乘是串行的。`chunk_delta_h.py:190–204` 正是 `b_v = u - w @ h`，`:155` 的 `for i_t in range(NT)` 是那条串行的块链；
-- 第 5 步顺带把每块进入时的状态存进 `h`，第 6 步各块就能并行；
+- 第 5 步顺带把每块进入时的状态存进 `h`，第 6 步各块就能并行。代价是一块临时显存：形状 `[B, NT, H, V, K]`，NT 是块数。例如 2050 个 token 分成 33 块，每块 32 个 head，每个 head 一个 $$128 \times 128$$ 的 bf16 矩阵，共 33 MiB，这次 forward 结束就释放；
+- **autotune 要在显存占满之前跑完**。这些 kernel 带 `@triton.autotune`，第一次调用时逐组试参数，要用额外的显存。vLLM 启动时先试跑一次、量出显存，再把剩下的大部分分给 KV cache；如果等第一个真实请求来了才试，就会 OOM。所以试跑时 `_warmup_prefill_kernels()` 用 64 个 token 的假输入把 `chunk_gated_delta_rule` 跑一遍。结果全局缓存，只有第一个 GDN 层付这笔时间；
 - 每一步的块内计算是若干个 $$64 \times 64$$、$$64 \times 128$$ 的小矩阵乘，Triton 里是 `tl.dot`。它的写法见《GPU Kernel 工程》的[《Triton——块级编程与编译器的边界》的「matmul」一节](/triton-block-level-programming.html#3-matmultldot-与-l2-swizzle)，分块算法的推导见 [DeltaNet 的并行化论文](https://arxiv.org/abs/2406.06484)，本文不重讲。
 
 ### 3. 其余几套 prefill kernel

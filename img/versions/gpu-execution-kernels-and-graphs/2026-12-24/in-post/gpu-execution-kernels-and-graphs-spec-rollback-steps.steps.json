@@ -1,0 +1,114 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "step t 调度：num_new_tokens = 24 − 20 = 4（上一步采出的 s 加 K = 3 个 draft），占 token 预算的 4 个；allocate_slots 按 4 + 3 分槽位，位置 24–26 先预留给 draft 模型下一步写 KV。",
+   "code": "num_lookahead_tokens=self.num_lookahead_tokens,",
+   "show": [
+    "in0-0",
+    "in0-1",
+    "in0-2",
+    "in0-3",
+    "lk0"
+   ]
+  },
+  {
+   "caption": "forward 把 4 个位置的 KV 写进槽位 20–23；调度器在发出这一步时已把游标推进：20 + 4 = 24。",
+   "code": "request.num_computed_tokens += num_scheduled_token",
+   "show": [
+    "kv0-0",
+    "kv0-1",
+    "kv0-2",
+    "kv0-3",
+    "c1"
+   ],
+   "move": {
+    "kv0-0": "in0-0",
+    "kv0-1": "in0-1",
+    "kv0-2": "in0-2",
+    "kv0-3": "in0-3"
+   },
+   "merge": {
+    "c1": [
+     "c0"
+    ]
+   }
+  },
+  {
+   "caption": "拒绝采样：位置 20 的输出验证 d1，接受；位置 21 的输出验证 d2，拒绝，并在这个位置重采出 r2；d3 和 bonus 跳过。sampled_token_ids 这一行是 [d1, r2]。",
+   "show": [
+    "v-0",
+    "v-1",
+    "v-2",
+    "v-3"
+   ],
+   "merge": {
+    "v-0": [
+     "in0-1"
+    ],
+    "v-1": [
+     "in0-2"
+    ],
+    "v-2": [
+     "in0-3"
+    ],
+    "v-3": [
+     "in0-3"
+    ]
+   }
+  },
+  {
+   "caption": "num_accepted = 2 − 1 = 1，num_rejected = 3 − 1 = 2，游标退回 24 − 2 = 22。槽位 22、23 里 d2、d3 的 KV 原样留着，不释放、不清零。",
+   "code": "request.num_computed_tokens -= num_rejected",
+   "show": [
+    "rb",
+    "c2"
+   ],
+   "merge": {
+    "c2": [
+     "c1",
+     "v-0",
+     "v-1"
+    ]
+   }
+  },
+  {
+   "caption": "step t+1：r2 和 proposer 新出的 3 个 draft 从位置 22 开始，num_new_tokens = 26 − 22 = 4；预留位置 26–28。",
+   "code": "request.num_tokens_with_spec",
+   "show": [
+    "in1-0",
+    "in1-1",
+    "in1-2",
+    "in1-3",
+    "lk1"
+   ],
+   "merge": {
+    "in1-0": [
+     "v-1"
+    ]
+   }
+  },
+  {
+   "caption": "forward 按 slot_mapping 写位置 22–25：r2 盖掉 d2、d1' 盖掉 d3，脏槽位就这样被覆盖；游标 22 + 4 = 26。",
+   "code": "request.num_computed_tokens += num_scheduled_token",
+   "show": [
+    "kv1-0",
+    "kv1-1",
+    "kv1-2",
+    "kv1-3",
+    "c3"
+   ],
+   "move": {
+    "kv1-0": "in1-0",
+    "kv1-1": "in1-1",
+    "kv1-2": "in1-2",
+    "kv1-3": "in1-3"
+   },
+   "merge": {
+    "c3": [
+     "c2"
+    ]
+   }
+  }
+ ]
+}
