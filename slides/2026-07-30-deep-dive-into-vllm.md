@@ -469,9 +469,9 @@ flowchart TB
 
 ---
 
-## 05 · Scheduler：每轮按 token 推进请求
+## 05 · Scheduler：每一步按 token 推进请求
 
-**每轮结合 token budget、请求状态与 KV 空间，决定运行哪些请求、每个请求推进多少 token。**
+**每一步结合 Token Budget、请求状态与 KV 空间，决定运行哪些请求、每个请求推进多少 token。**
 
 ```mermaid
 %% 图：Scheduler 的全貌：Token Budget、KV Cache、Mixed Batch
@@ -491,22 +491,42 @@ flowchart TB
 ```
 
 <aside class="notes" markdown="1">
-原文：[/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)。Continuous Batching、Chunked Prefill 与 Mixed Batch 都是同一资源调度模型的结果；KV 不足时按策略抢占并重算。没有 prefill / decode 两个阶段：每轮让 `num_computed_tokens` 追上 `num_tokens_with_spec`（prompt + 已生成 + 投机 token）。两者是精确等式：普通 decode 时 `num_tokens_with_spec = num_computed_tokens + 1`（上一轮采出的 token 正是这一轮的输入），带 k 个 draft 时是 `+ 1 + k`；默认开启的异步调度下用 `num_output_placeholders` 记已调度、结果未回的 token，`num_tokens_with_spec + num_output_placeholders = num_computed_tokens + 1`。调度循环跑在 EngineCoreProc 的主线程里，另有输入、输出两个线程收发 ZMQ 消息，见[第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)。
+原文：[/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)。Continuous Batching、Chunked Prefill 与 Mixed Batch 都是同一资源调度模型的结果；KV 不够时，waiting 的请求停止接纳，running 的请求才触发抢占和重算。没有 prefill / decode 两个阶段：每一步让 `num_computed_tokens` 追上 `num_tokens_with_spec`（到现在为止已有的 token：prompt + 已生成 + 投机 token，每采样一个加 1，不是最终长度）。两者是精确等式：普通 decode 时 `num_tokens_with_spec = num_computed_tokens + 1`（上一步采出的 token 正是这一步的输入），带 k 个 draft 时是 `+ 1 + k`；默认开启的异步调度下用 `num_output_placeholders` 记已调度、结果未回的 token，`num_tokens_with_spec + num_output_placeholders = num_computed_tokens + 1`。调度循环跑在 EngineCoreProc 的主线程里，另有输入、输出两个线程收发 ZMQ 消息，见[第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)。
 </aside>
 
 <!-- v -->
 
-### 一轮 512 的 Token Budget 怎样分完
+### 五个请求走 7 步
+
+![五个请求走 7 步：每一步算了谁的 token、7 个 block 归谁](/img/in-post/scheduler-batch-and-fairness-five-steps.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文：[/scheduler-batch-and-fairness.html#3-五个请求的例子](/scheduler-batch-and-fairness.html#3-五个请求的例子)。预算每步 7 个 token，池里 7 个 block、每个 4 格，每个请求生成 4 个 token。step 3 就是总纲那张「5 个请求、7 个 token」。step 4 R2 缺 block，抢占队尾的 R0；step 5 R0 重新接纳，重算 4 个 token；step 7 全部结束。
+</aside>
+
+<!-- v -->
+
+### step 3：7 个 token 怎样分完
+
+![step 3：预算从 7 减到 0，空闲 block 同时减少](/img/in-post/scheduler-batch-and-fairness-step3-ledger.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文：[/scheduler-batch-and-fairness.html#5-代入例子step-3-的-7-个-token-怎样分完](/scheduler-batch-and-fairness.html#5-代入例子step-3-的-7-个-token-怎样分完)。先 running 后 waiting，每行 `num_new_tokens` = `num_tokens_with_spec` − `num_computed_tokens`，再和剩余的 `token_budget` 取小；预算和空闲 block 一起减。
+</aside>
+
+<!-- v -->
+
+### 换成 512 的 Token Budget
 
 ![schedule() 中 512 的 Token Budget 依次分给 A、B、C、D](/img/in-post/scheduler-batch-and-fairness-budget-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /scheduler-batch-and-fairness.html 四.5，原文里这张图可以逐步播放。running 循环：A 还差 400，min(400, 512) = 400，预算剩 112；B、C 各推进 1，剩 111、110。本轮没有抢占才进 waiting 循环：D 的 Prompt 300、未命中，min(300, 110) = 110，预算归零，`while … token_budget > 0` 停下。本轮 512 = 400 + 1 + 1 + 110，一个 Mixed Batch。
+原文 /scheduler-batch-and-fairness.html 四.6，原文里这张图可以逐步播放。running 循环：A 还差 400，min(400, 512) = 400，预算剩 112；B、C 各推进 1，剩 111、110。这一步没有抢占才进 waiting 循环：D 的 Prompt 300、未命中，min(300, 110) = 110，预算归零，`while … token_budget > 0` 停下。这一步 512 = 400 + 1 + 1 + 110，一个 Mixed Batch。
 </aside>
 
 <!-- v -->
 
-### LIFO 抢占：D 让出块，恢复时只重算 14 个
+### LIFO 抢占：D 让出 block，恢复时只重算 14 个
 
 ![LIFO 抢占与重新入队：A、B、C、D 四个请求的队列、空闲块和 D 的计数](/img/in-post/scheduler-batch-and-fairness-preempt-steps.svg){: style="max-height: 460px"}
 

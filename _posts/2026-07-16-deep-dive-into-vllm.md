@@ -280,7 +280,7 @@ Table: 真实负载的几个基本数字（估算）
 
 > **GPU 这一步给哪些请求算、各算多少？[^q5]**
 
-讲连续批处理、把长 prompt 切开算、token 预算，以及显存不够时让谁先退出。
+用上一节的五个请求走完 7 步，讲 Continuous Batching、Chunked Prefill 和 Token Budget，以及 KV 不够时谁进不来、谁要让出来。
 
 **06 [《KV Cache》](/kv-cache-memory-core.html)**
 

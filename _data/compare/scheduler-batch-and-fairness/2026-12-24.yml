@@ -1,0 +1,123 @@
+# 改前 / 改后 for /versions/scheduler-batch-and-fairness/2026-12-24/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "新增：五个请求的例子，贯穿全文"
+    new: c-five-new.webp
+    what: "五个请求走 7 步，每步画出算了谁的 token、7 个 block 归谁。step 3 就是总纲和 07 里那个「5 个请求、7 个 token」。"
+    why: "原文每章换一组请求（A/B/C 各不相同），读者要反复适应。同一组请求依次碰到 Continuous Batching、Chunked Prefill、Mixed Batch 和抢占，五个机制就连起来了。"
+  - title: "先讲原理：两种资源，两个问题"
+    old: c-two-old.webp
+    new: c-two-new.webp
+    what: "原第四章第 8 节的三张图（两类约束、预算够但 block 不够、全貌）合成一张，提到第一章，配上公式。"
+    why: "这是全文的总纲，原来到第四章末尾才出现。三张图讲的是同一件事。"
+  - title: "主线图：原图保留，改正第六章的内容"
+    old: c-main-old.webp
+    new: c-main-new.webp
+    what: "「分不到块就停止接纳、抢占、重算或换出」改成 waiting 停止接纳、running 才抢占、之后重算。图下五条说明都保留。"
+    why: "vLLM V1 只有重算，没有换出；抢占不是由新请求触发的。"
+  - title: "Continuous Batching：两张原图都保留"
+    old: c-cb-old.webp
+    new: c-cb-new.webp
+    what: "图只改了一个数字：「Step 4：B、C 已完成」改成 Step 6，B 要生成 6 个 token。第一张图下补了两条说明，讲清 B、C 空出来的 slot 没人用、D 进不来；4 个 slot 的图补了 27 / 48 格的解释。"
+    why: "Continuous Batching 是请求粒度的事，只看谁进谁出。"
+  - title: "Chunked Prefill：三张原图都保留，新增真实大小的算例"
+    old: c-chunk-old.webp
+    new: c-chunk-new.webp
+    what: "阻塞、切块、对比三张图没有动。新增一张表：32K 的 prompt、每步 8192 的预算、64 个请求正在 Decode，切成 5 步，Decode 从停住 1.5 秒变成每 0.38 秒出一个 token。"
+    why: "用真实大小算，看得出为什么要切、切多大。"
+  - title: "Token Budget：一步怎样分完"
+    old: c-ledger-old.webp
+    new: c-ledger-new.webp
+    what: "用 step 3 逐行画出 num_tokens_with_spec、num_computed_tokens、num_new_tokens、token_budget 和空闲 block。原来的 512 例子和逐步动画原样保留，另加 Llama-3-70B 的 8192 预算。"
+    why: "原图只有预算在减，看不到 block 也在减。"
+  - title: "新增：num_tokens_with_spec 不是最终长度"
+    new: c-grow-new.webp
+    what: "它是到现在为止已有的 token 数，每采样一个就加 1。用 R1 的 4 步列出两个数怎样变化，以及什么时候才知道该停。"
+    why: "请求不知道什么时候结束，要把这个数讲清楚，免得被当成预先定好的长度。"
+  - title: "schedule() 流程图：三张合一"
+    old: c-flow-old.webp
+    new: c-flow-new.webp
+    what: "「一轮调度」「两个循环」「判断链」三张合成一张，公式用源码变量名，补上「为 0 就跳过」「整条放得下」；和 KVCacheManager 交互的那张保留。"
+    why: "原文把同一个流程画了四遍。每张独有的分支都并进来了，「一轮调度」下面的说明逐条保留。"
+  - title: "和 KVCacheManager 的交互：原图保留"
+    old: c-kv-old.webp
+    new: c-kv-new.webp
+    what: "只改了用词：块 → block，名额参数改成 v0.35.0 的 max_num_active_reqs。"
+    why: "这张图讲的是模块之间谁调用谁，和总流程不重复。"
+  - title: "SchedulerOutput：原图保留，按 v0.35.0 更新函数名"
+    old: c-out-old.webp
+    new: c-out-new.webp
+    what: "三步改成 update_requests()、prepare_inputs()、prepare_attn()；常驻的状态改成 RequestState 和 BlockTables。版式和字段都没有动。"
+    why: "v0.35.0 换了新的 Model Runner，原来的三个函数已经没有了。每一步的细节链接到 07。"
+  - title: "改正错误：新请求不会触发抢占"
+    old: c-admit-old.webp
+    new: c-admit-new.webp
+    what: "原图说「D 进不来，只能抢占 Running Request」，不对。新图画出接纳前的每道检查，并补上整条 prompt 的检查（scheduler_reserve_full_isl）。"
+    why: "源码里 waiting 请求分不到 block 只会停止接纳；只有 running 里的请求缺 block 才抢占。"
+  - title: "新增：两种请求分不到 block 时的对比表"
+    new: c-role-new.webp
+    what: "把接纳和抢占分开讲，先说清由谁触发。"
+    why: "原文把两件事连在一起讲，正是上面那个错误的来源。"
+  - title: "Watermark：原图保留，新增例子"
+    old: c-wm-old.webp
+    new: c-wm-new.webp
+    what: "写清什么时候起作用：只对接纳、只在已有请求在跑时、默认是 0。例子里 R0 从一共算 9 个 token 变成 6 个，首 token 晚两步。"
+    why: "原文只有示意图和公式，没说默认不开，也没说代价。"
+  - title: "抢占：新增四个时刻的 block 图"
+    new: c-pre-new.webp
+    what: "从池子占满，到 R0 归还、R2 拿走，再到 R0 重算 4 个 token。原来 A/B/C/D 的逐步表和动画保留，接在后面讲 Prefix Cache 命中。"
+    why: "先用小例子看清动作，再看命中后只重算 14 个的完整例子。"
+  - title: "抢占前后的容器：在原图上更新"
+    old: c-queue-old.webp
+    new: c-queue-new.webp
+    what: "skipped_waiting 换成 deferred_waiting，F 仍留在 waiting 里。其余不变。"
+    why: "v0.35.0 删掉了 skipped_waiting 队列。"
+  - title: "状态机：原图保留，箭头标签改短"
+    old: c-state-old.webp
+    new: c-state-new.webp
+    what: "长标签原来叠在一起看不清，说明移进方框。图下补一句：PREEMPTED 排队时也可能被取消。六个终态的表原样保留。"
+    why: "原文说 PREEMPTED 只有一条出路，不准确。"
+  - title: "三个等待子状态：原图保留，补一张队列表"
+    old: c-sub-old.webp
+    new: c-sub-new.webp
+    what: "函数名更新为 _handle_blocked_waiting_request()，新增一张表说明 v0.35.0 的三个等待队列。"
+    why: "被跳过的请求放回原位，不再进单独的队列。"
+removed:
+  - item: "图：传统深度学习里的 Batch"
+    status: 合并
+    to: "第一章第 1 节的文字，和第二章第 1 节的 Static Batching 图"
+    why: "两张图讲的是同一件事。"
+  - item: "图：Scheduler 调度 Request、分配 Token"
+    status: 合并
+    to: "第四章第 1 节的文字，和第 5 节的 step 3 图"
+    why: "改用有数值的图。"
+  - item: "图：Token Budget 在请求间分配（512），以及同内容的表"
+    status: 合并
+    to: "第四章第 6 节的逐步动画"
+    why: "动画里的数字完全一样。"
+  - item: "图：一轮调度、两个循环、判断链（3 张）"
+    status: 合并
+    to: "第四章第 7 节的总流程图"
+    why: "同一个流程，每张独有的分支都并进来了。"
+  - item: "图：两类约束、预算够但还要 KV、两层约束全貌（3 张）"
+    status: 合并
+    to: "第一章第 2 节"
+    why: "三张讲的是同一件事，提到最前面。"
+  - item: "图：D 进不来，只能抢占"
+    status: 删了
+    why: "内容有错：新请求不会触发抢占。正确的流程在第六章第 2 节，_preempt_request() 的四步在第 4 节。"
+  - item: "图：小结里的请求流、一个 Request 的生命周期（2 张）"
+    status: 合并
+    to: "第四章第 7 节的总流程图和第六章第 6 节的状态机"
+    why: "内容重复。"
+  - item: "表：五个问题到对应机制"
+    status: 合并
+    to: "第一章第 2、4、6 节"
+    why: "和主线图、章节安排重复。"
+  - item: "表：Mixed Batch 两张同内容的表"
+    status: 合并
+    to: "第五章第 1 节"
+    why: "合成一张。"
+  - item: "自测第 2 题"
+    status: 合并
+    to: "第八章"
+    why: "改成问「新请求会不会触发抢占」。"
