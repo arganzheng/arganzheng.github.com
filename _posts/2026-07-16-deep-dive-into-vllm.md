@@ -292,7 +292,7 @@ Table: 真实负载的几个基本数字（估算）
 
 > **要算的 token 已经定了，怎样算得更快？[^q7]**
 
-先看调度结果怎样变成 GPU 的输入，再看 CUDA Graph、attention kernel、融合和低精度怎样缩短一步，投机解码怎样减少步数。
+先看一步的时间花在哪，再逐项缩短：异步调度、CUDA Graph、FlashAttention 与算子融合、低精度。最后用投机解码减少步数。
 
 **08 [《从 token 到响应》](/tokens-to-response-output-parsing.html)**
 
@@ -407,9 +407,9 @@ Table: 顺着一个请求读源码，各段在哪个目录、哪一篇
 
 ### 版本与硬件基线
 
-- **源码**：每篇开头写明所用的版本。01–06、08、09、11、14 这十篇用 **vLLM v0.35.0**（tag `4cc0dd4`，2026-12-07），其余各篇用 **vLLM v0.27.1**（tag `6e448d0`，2026-08-11）。文中的路径、类名和函数名以该篇的版本为准；
+- **源码**：每篇开头写明所用的版本。01–12、14 这十三篇用 **vLLM v0.35.0**（tag `4cc0dd4`，2026-12-07），其余各篇用 **vLLM v0.27.1**（tag `6e448d0`，2026-08-11）。文中的路径、类名和函数名以该篇的版本为准；
 - **两个版本之间，读源码时最需要注意的变化**：
-  - **执行侧换了实现**：v0.35.0 删除了 `vllm/v1/worker/gpu_model_runner.py`，执行代码都在 `vllm/v1/worker/gpu/` 下。[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《输出在变》](/output-changes-sampling-and-structured-output.html)里讲旧文件的部分，概念仍然适用，类名和文件要换；
+  - **执行侧换了实现**：v0.35.0 删除了 `vllm/v1/worker/gpu_model_runner.py`，执行代码都在 `vllm/v1/worker/gpu/` 下。[《输出在变》](/output-changes-sampling-and-structured-output.html)里讲旧文件的部分，概念仍然适用，类名和文件要换；
   - **调度**：已经占着 KV 块的等待请求进入单独的队列，优先于普通等待请求；
   - **前缀缓存**：sha256 类哈希默认就有固定的起始值，不必再设 `PYTHONHASHSEED`；
   - **默认值**：每步的 token 预算 `max_num_batched_tokens`，在线服务在 160 GB 及以上显存的卡上默认 16384，在 H100（80 GB）上仍是 8192；

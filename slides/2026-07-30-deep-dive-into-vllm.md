@@ -39,18 +39,18 @@ transition: slide
 
 <!-- v -->
 
-### 版本：十篇用 v0.35.0，其余 v0.27.1
+### 版本：十三篇用 v0.35.0，其余 v0.27.1
 
 | 两个版本之间的变化 | 涉及 |
 |---|---|
-| 旧的 `gpu_model_runner.py` 删除，执行代码都在 `vllm/v1/worker/gpu/` | 07 · 13 |
+| 旧的 `gpu_model_runner.py` 删除，执行代码都在 `vllm/v1/worker/gpu/` | 13 |
 | 占着 KV 块的等待请求单独排队、优先调度 | 05 · 10 |
 | 前缀哈希默认有固定的起始值，多实例算出同样的键 | 06 · 11 |
 | ≥160 GB 显存的卡在线服务默认 `max_num_batched_tokens` 16384；H100 仍是 8192 | 05 · 14 |
 | KV 池按预热后实测剩余的显存来定，`gpu_memory_utilization` 默认 1.0（NVIDIA 卡） | 06 · 14 |
 
 <aside class="notes" markdown="1">
-01–06、08、09、11、14 用 vLLM v0.35.0（2026-12-07），其余各篇用 v0.27.1（2026-08-11）。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
+01–12、14 用 vLLM v0.35.0（2026-12-07），其余各篇用 v0.27.1（2026-08-11）。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
 </aside>
 
 ---
@@ -347,46 +347,33 @@ flowchart LR
 
 <!-- v -->
 
+### 编译和打包：一个 wheel 里有什么
+
+| 源码 | 怎样处理 | wheel 里的产物 |
+|---|---|---|
+| `vllm/` 下的 `.py` | 原样打包 | `vllm/` 下的 `.py` |
+| `csrc/`：layernorm、量化、cache | CMake · nvcc | `_C_stable_libtorch` |
+| `csrc/moe/`：topk、专家的合并与拆分 | CMake · nvcc | `_moe_C_stable_libtorch` |
+| `csrc/cumem_allocator.cpp`：sleep mode 的显存分配器 | CMake | `cumem_allocator` |
+| `vllm-project/flash-attention`，固定 commit | CMake · nvcc | `vllm_flash_attn/` |
+
+**Python 源码原样打包，`csrc/` 与 FlashAttention 编译成扩展模块。**
+
+<aside class="notes" markdown="1">
+原文：[/vllm-architecture-overview.html#3-编译和打包一个-wheel-里有什么](/vllm-architecture-overview.html#3-编译和打包一个-wheel-里有什么)。三类进程装的是同一个 wheel，`_C_stable_libtorch` 在 API Server 和 EngineCore 里也会加载，真正在 GPU 上调用 kernel 的只有 Worker。Python 怎样调到这些 kernel，见 07。
+</aside>
+
+<!-- v -->
+
 ### 去哪里读源码
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
-%% 图：vLLM v0.35.0 的源码目录：实线是一条请求的调用方向，虚线是进程之间的消息
-flowchart TB
-    subgraph PA["API Server 进程"]
-        direction LR
-        EP["<b>vllm/entrypoints/</b><br/>• HTTP 接口<br/>• 命令行 vllm serve"]
-        RD["<b>vllm/renderers/</b><br/>• 套对话模板、分词"]
-        EN1["<b>vllm/v1/engine/</b><br/>• async_llm.py<br/>• input_processor.py<br/>• output_processor.py"]
-        EP --> RD
-        EP --> EN1
-    end
-    subgraph PE["EngineCore 进程"]
-        direction LR
-        EN2["<b>vllm/v1/engine/core.py</b><br/>• 主循环"]
-        CO["<b>vllm/v1/core/</b><br/>• sched/：调度器<br/>• KV 块管理"]
-        EX["<b>vllm/v1/executor/</b><br/>• 拉起和驱动 Worker"]
-        EN2 --> CO
-        EN2 --> EX
-    end
-    subgraph PW["Worker 进程"]
-        direction LR
-        WK["<b>vllm/v1/worker/</b><br/>• gpu_worker.py<br/>• gpu/model_runner.py"]
-        ME["<b>vllm/model_executor/</b><br/>• 模型定义<br/>• 并行线性层"]
-        AT["<b>vllm/v1/attention/</b><br/>• FlashAttention、Triton 等后端"]
-        CS["<b>csrc/</b><br/>• CUDA / C++ kernel"]
-        WK --> ME --> AT
-        ME --> CS
-    end
-    PA -. "core_client.py 发 ZMQ 消息" .-> PE
-    PE -. "共享内存队列" .-> PW
-    classDef api fill:#eef5ff,stroke:#5880b4
-    classDef core fill:#fff8e1,stroke:#c98a1b
-    classDef work fill:#eff9f4,stroke:#4b9477
-    class EP,RD,EN1 api
-    class EN2,CO,EX core
-    class WK,ME,AT,CS work
-```
+| 进程 | 目录 | 管什么 |
+|---|---|---|
+| API Server | `vllm/entrypoints/`<br/>`vllm/renderers/` | HTTP 接口、`vllm serve`<br/>套对话模板、分词 |
+| API Server | `vllm/v1/engine/` | `async_llm.py`、`input_processor.py`、`output_processor.py` |
+| EngineCore | `vllm/v1/engine/core.py`<br/>`vllm/v1/core/`、`vllm/v1/executor/` | 主循环<br/>Scheduler 和 KV block 管理、拉起 Worker |
+| Worker | `vllm/v1/worker/gpu/model_runner.py`<br/>`vllm/model_executor/` | 执行一步<br/>模型定义、并行线性层 |
+| Worker | `vllm/v1/attention/`<br/>`csrc/` | FlashAttention、Triton 等后端<br/>CUDA / C++ kernel |
 
 **从 `vllm/v1/engine/core.py` 的主循环读起。**
 
@@ -588,70 +575,36 @@ flowchart TB
 
 ---
 
-## 07 · GPU 执行：减少等待、搬运与轮次
+## 07 · GPU 执行：先缩短一步，再减少步数
 
-**Decode 权重读取下界约 5.3 ms、实测约 10 ms；decode 占总时 97%**
+| 同时 decode 的请求 | 读显存 | 计算 | 一步 |
+|---:|---:|---:|---:|
+| 1 | 5.3 ms | 0.05 ms | 8.3 ms |
+| 64 | 7.1 ms | 2.9 ms | 10.1 ms |
+| 256 | 12.6 ms | 11.5 ms | 15.6 ms |
 
-![标准 Attention 与 FlashAttention 的 HBM 读写和分块计算](/img/in-post/gpu-execution-kernels-and-graphs-standard-vs-flash.svg){: style="max-height: 400px"}
+**一步 ≈ max(读显存, 计算) + 其他开销（约 3 ms）**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)。Prefill 2,050 token 约 92 ms；300 步 decode 约 3,000 ms，占总时间 97%。四种浪费是 CPU launch、HBM 等待、数值过胖与解码轮次过多。
+原文：[/gpu-execution-kernels-and-graphs.html#一总览一步的时间花在哪](/gpu-execution-kernels-and-graphs.html#一总览一步的时间花在哪)。估算，Llama-3-70B、8×H100、BF16。每步都要读一遍权重：每卡 17.6 GB ÷ 3.35 TB/s ≈ 5.3 ms。计算按 40% 利用率，每个 token 约 45 µs。Prefill 2050 token 约 92 ms，占 3%；300 步 decode 约 3000 ms，占 97%，所以多数优化针对 decode。
 </aside>
 
 <!-- v -->
 
-### kernel 从哪来：源码与安装包
+### 一步里的五种浪费
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 480}}}%%
-%% 图：vLLM v0.27.1（CUDA）的源码与 wheel 制品：Python 源码原样打包，csrc 与 FlashAttention 经 CMake 编译成扩展模块
-flowchart LR
-    subgraph SRC["源码（vllm 仓库 + CMake 拉取的依赖）"]
-        PY["<b>vllm/ 下的 .py</b><br/>entrypoints · v1 · model_executor · distributed"]
-        CS["<b>csrc/libtorch_stable/</b><br/>layernorm、量化、cache、sampler、all-reduce"]
-        CM["<b>csrc/libtorch_stable/moe/</b><br/>moe_align_sum · topk_softmax"]
-        CA["<b>csrc/cumem_allocator.cpp</b><br/>sleep mode 的显存分配器"]
-        FA["<b>vllm-project/flash-attention</b><br/>CMake FetchContent，固定 commit"]
-    end
-    subgraph WHL["wheel 里的制品"]
-        W1["<b>vllm/ 下的 .py</b><br/>原样打包"]
-        W2["<b>vllm/_C_stable_libtorch.abi3.so</b><br/>注册 torch 自定义算子"]
-        W3["vllm/_moe_C_stable_libtorch.abi3.so"]
-        W4["vllm/cumem_allocator.abi3.so"]
-        W5["<b>vllm/vllm_flash_attn/</b><br/>_vllm_fa2_C · _vllm_fa3_C"]
-    end
-    PY -->|"setup.py 收集"| W1
-    CS -->|"CMake · nvcc"| W2
-    CM -->|"CMake · nvcc"| W3
-    CA -->|"CMake"| W4
-    FA -->|"CMake · nvcc"| W5
-    classDef src fill:#f4f4f4,stroke:#888,color:#333
-    classDef art fill:#f2eefb,stroke:#7a68a6,color:#2e2450
-    class PY,CS,CM,CA,FA src
-    class W1,W2,W3,W4,W5 art
-```
+| 浪费 | 对策 | prefill | decode |
+|---|---|---|---|
+| CPU 和 GPU 互相等 | 异步调度 | 有用 | 有用 |
+| 等 CPU 发指令 | CUDA Graph | 有用，常超出档位 | 最明显 |
+| 等 HBM 送数据 | FlashAttention、算子融合 | 有用 | 有用 |
+| 每个数太大 | FP8、INT4 量化 | FP8 有用，INT4 没有 | 有用 |
+| 步数太多 | 投机解码 | 没有 | 有用 |
 
-**Python 源码原样打包；csrc 与 FlashAttention 经 CMake 编译成扩展模块。**
+**前四种缩短一步，只有投机解码减少步数**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#3-forward-里的-kernel-从哪来python-怎样调到-c--cuda--triton](/gpu-execution-kernels-and-graphs.html#3-forward-里的-kernel-从哪来python-怎样调到-c--cuda--triton)。CUDA 平台上是 `_C_stable_libtorch` / `_moe_C_stable_libtorch`；名字不带 `_stable_libtorch` 的 `vllm._C` 只在 ROCm 和 CPU 上构建。只要进程解析了当前平台就会加载这个 `.so`，真正在 GPU 上调用 kernel 的只有 Worker。
-</aside>
-
-<!-- v -->
-
-### GPU 上的四种浪费
-
-| 浪费形态 | 症状 | 对策 |
-|---|---|---|
-| GPU 在等 CPU 发指令 | kernel 之间有气泡 | CUDA Graph |
-| GPU 在等 HBM 送数据 | 算力闲置、访存打满 | FlashAttention、算子融合 |
-| 搬的每个数太胖 | 带宽被低信息密度的数据占满 | FP8 / INT8 / INT4 量化 |
-| 轮次本身太多 | 每轮只产出 1 个 token | 投机解码 |
-
-**Prefill 2050 token ≈ 92 ms 占 3%，300 步 decode ≈ 3000 ms 占 97%——优化都冲着 Decode。**
-
-<aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#一总览一步的时间花在哪](/gpu-execution-kernels-and-graphs.html#一总览一步的时间花在哪)。TP=8 下每卡 17.6 GB 权重、3.35 TB/s，一次 decode 的权重读取下界约 5.3 ms；加上 KV 读取、80 层 × 2 次 All-Reduce 和 kernel 开销，实测一步约 10 ms。量化与减少搬运次数正交、可叠加。
+原文：[/gpu-execution-kernels-and-graphs.html#1-五种浪费](/gpu-execution-kernels-and-graphs.html#1-五种浪费)。一步（step）是一个 SchedulerOutput 从排出来到处理完的全过程，分四段：调度、准备输入和 forward、采样、处理输出。同步调度时正好是一次 `EngineCore.step()`；异步时主循环是 `step_with_batch_queue()`，相邻两步会重叠。
 </aside>
 
 <!-- v -->
@@ -660,20 +613,70 @@ flowchart LR
 
 ![SchedulerOutput → GPU 输入的映射](/img/in-post/source-code-request-walkthrough-scheduler-output-to-gpu.svg){: style="max-height: 420px"}
 
-**`slot_mapping` 说 KV 写去哪，`block_table` 说能读哪些块；整步唯一的同步点在采样结果 D2H。**
+**每个请求固定占一个 slot；取数由 GPU 上的小 kernel 做**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。四步：① `_update_states()` 增量同步跨步常驻的 `InputBatch`；② `_prepare_inputs()` 拼 `input_ids` / `positions`、pinned buffer 异步 H2D，Triton kernel 由 block table 算 `slot_mapping`（Prefix Cache 命中的那段根本不在本轮 token 里）；③ `_build_attention_metadata()`；④ 选 FULL / PIECEWISE CUDA Graph 或 eager 并 pad。`execute_model()` 全程异步入队，同步点只有 `sample_tokens()` 里 `_bookkeeping_sync()` 的 `transfer_event.synchronize()`；async scheduling 把它也移到独立 copy stream 上。三个字段对应三处设计约束：分块存储、Prefix Cache 共享、CUDA Graph 形状固定。同一章第 3–5 节还有：一步四个阶段的源码位置与 CPU / GPU 时序、WorkerProc 的常驻循环（`worker_busy_loop`，`execute_model` 只是一个方法名）、Python 怎样经编译扩展调到 C++ / CUDA / Triton kernel。
+原文：[/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。四步：① 更新 slot（`add_requests()`、`update_requests()`，只写变化的部分）；② `dispatch_cg_and_sync_dp()` 选 CUDA Graph 或 eager；③ `prepare_inputs()` 从 slot 取数，拼成 `input_ids`、`positions`；④ `prepare_attn()` 抄出 block table，算出 `slot_mapping`。Prefix Cache 命中的那段已计入 `num_computed_tokens`，不在本轮 token 里。
 </aside>
 
 <!-- v -->
 
-### CUDA Graph 的一次 dispatch：取档、查键、replay
+### 异步调度：连排两步，再等结果
 
-![CUDA Graph 的一次 dispatch：取档、查键、写固定 buffer、replay，以及 PIECEWISE 和 NONE 两种退路](/img/in-post/gpu-execution-kernels-and-graphs-cudagraph-dispatch-steps.svg){: style="max-height: 460px"}
+![异步调度的三步：EngineCore 连排两步后才等结果，GPU 一步接一步不空等](/img/in-post/gpu-execution-kernels-and-graphs-async-timeline.svg){: style="max-height: 420px"}
+
+**Scheduler 只需要知道「再算 1 个」，不需要知道是哪个 token**
 
 <aside class="notes" markdown="1">
-原文 /gpu-execution-kernels-and-graphs.html 三.2，原文里这张图可以逐步播放。默认 max_cudagraph_capture_size = 512，共 51 档。5 个纯 decode 请求：pad[5] = 8，拼出 (8, 8, True) 命中 FULL；前 5 格写本步的值，第 5–7 格 positions、seq_lens 填 0，slot_mapping 填 -1，input_ids 留旧值；replay G8，后 3 行输出丢弃。13 token 的混合 batch 取 16 档，(16, 16, False) 不在 FULL 键里，抹掉 num_reqs 得 (16, None, False) 命中 PIECEWISE。600 token 超过 512，返回 NONE，整步 eager。
+原文：[/gpu-execution-kernels-and-graphs.html#4-提前排好下一步占位符与两步队列](/gpu-execution-kernels-and-graphs.html#4-提前排好下一步占位符与两步队列)。`num_output_placeholders` 占位，token 预算和 KV block 照样能分。`step_with_batch_queue()` 用长度为 2 的队列控制提前量。代价：请求选出结束符时，下一步已经发出去了，多算的 1 个 token 会被丢掉。结构化输出要等上一个 token，`sample_tokens()` 会晚一点发。
+</aside>
+
+<!-- v -->
+
+### 上一步的 token 留在显存里
+
+![三个 decode 请求连着走两步：第 N 步选出的 token 写进 slot，第 N+1 步直接取来当输入](/img/in-post/gpu-execution-kernels-and-graphs-last-token-on-gpu.svg){: style="max-height: 500px"}
+
+<aside class="notes" markdown="1">
+原文：[/gpu-execution-kernels-and-graphs.html#5-token-留在-gpu下一步直接从-slot-取](/gpu-execution-kernels-and-graphs.html#5-token-留在-gpu下一步直接从-slot-取)。采样后 `post_update()` 把 token 写进请求的 slot，下一步 `prepare_inputs()` 按 slot 取出来。两步的 kernel 在同一条 stream 上，顺序不会乱。拷回 CPU 的那一份只用来判断结束、转成文字，晚到不影响下一步。
+</aside>
+
+<!-- v -->
+
+### CUDA Graph：按档位录图，每步查表
+
+| 这一批 | 按什么分档 | 例子 | 怎样执行 |
+|---|---|---|---|
+| 纯 decode | 请求数 | 5 个请求 → 8 档 | 整图（FULL），一次提交 |
+| prefill 或混合 | token 总数 | 13 个 token → 16 档 | 分段图（PIECEWISE），attention 由 CPU 提交 |
+| 超过最大档 512 | —— | 600 个 token | 逐个提交（eager） |
+
+**形状和地址录死了，所以按档位录、补齐到最近的一档**
+
+<aside class="notes" markdown="1">
+原文：[/gpu-execution-kernels-and-graphs.html#3-怎样用启动时按档位录好每步查表重放](/gpu-execution-kernels-and-graphs.html#3-怎样用启动时按档位录好每步查表重放)。图里的形状和地址是固定的，所以按档位录、补齐到最近的一档。decode 图按请求数分档，prefill 或混合批次按 token 总数分档。H100 默认是 1、2、4，8 到 248 每隔 8，256 到 512 每隔 16，共 51 档。key 是 `BatchExecutionDescriptor`。开了 LoRA，每一档录两张。
+</aside>
+
+<!-- v -->
+
+### CUDA Graph 的一次 dispatch：整图、分段图、逐个提交
+
+![CUDA Graph 的一次 dispatch：5 个 decode 请求命中整图，13 个 token 的混合批次用分段图，600 个 token 逐个提交](/img/in-post/gpu-execution-kernels-and-graphs-cudagraph-dispatch-steps.svg){: style="max-height: 500px"}
+
+<aside class="notes" markdown="1">
+原文：[/gpu-execution-kernels-and-graphs.html#3-怎样用启动时按档位录好每步查表重放](/gpu-execution-kernels-and-graphs.html#3-怎样用启动时按档位录好每步查表重放)。原文里这张图可以逐步播放。5 个 decode 请求用 8 个请求的整图，后 3 格 `seq_lens` 填 0、`slot_mapping` 填 -1，只取前 5 行输出。13 个 token 的混合批次用 16 档的分段图，attention 由 CPU 逐次提交。600 超过最大档 512，逐个提交。默认模式 `FULL_AND_PIECEWISE`，80 层切成 81 段图。
+</aside>
+
+<!-- v -->
+
+### FlashAttention：N×N 的中间矩阵不写回显存
+
+![标准 Attention 与 FlashAttention 的 HBM 读写和分块计算](/img/in-post/gpu-execution-kernels-and-graphs-standard-vs-flash.svg){: style="max-height: 420px"}
+
+**计算量没有减少，省的是 HBM 读写**
+
+<aside class="notes" markdown="1">
+原文：[/gpu-execution-kernels-and-graphs.html#1-flashattentionnn-的中间矩阵不写回显存](/gpu-execution-kernels-and-graphs.html#1-flashattentionnn-的中间矩阵不写回显存)。S、P 两个 N×N 矩阵只在 SRAM 里一小块一小块地出现。Decode 时每个请求的 Q 只有一行，没法沿 Q 分给多个 SM，所以改成沿 K、V 切（split-KV）。
 </aside>
 
 <!-- v -->
@@ -682,74 +685,95 @@ flowchart LR
 
 ![线性注意力的递归、并行、分块三种算法](/img/in-post/long-context-cost-linear-attention-three-forms.svg){: style="max-height: 380px"}
 
-**Gated DeltaNet 每请求每层只存一份状态；prefill 2050 token = 33 块，串行 33 步而不是 2050 步。**
+**每个请求只有一份固定大小的状态；prefill 2050 token 串行 33 步**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#2-线性注意力层没有-nn-矩阵换成一条状态链](/gpu-execution-kernels-and-graphs.html#2-线性注意力层没有-nn-矩阵换成一条状态链)。Qwen3-Next 48 层里 36 层是 Gated DeltaNet，不走 softmax attention 的后端：层在 `layers/mamba/gdn/`，后端 `GDN_ATTN`，状态是 `MambaSpec` 下每请求一份 32 × 128 × 128 的 `ssm_state` 加卷积状态。decode 用递归 kernel（遗忘 → 读旧值算差额 → 秩 1 写入 → 读出），成本与上下文长度无关。prefill 用分块算子，块长 64，六个 Triton kernel 里五个按块并行，只有 `chunk_gated_delta_rule_fwd_h` 沿块串行；delta rule 让块内多解一个 64 × 64 的下三角方程组。实现按平台三选一：H100 默认 FlashInfer，Blackwell 可选 CuTe DSL，其余是随源码分发的 FLA Triton kernel。调度器的 chunked prefill 跨步续算靠写回的 `ssm_state`，不回读历史 token。FULL CUDA Graph 只覆盖 decode；autotune 在 profile run 里预热；投机解码每请求留 `num_spec + 1` 个状态槽，从 `num_accepted_tokens - 1` 号槽恢复。
+原文：[/gpu-execution-kernels-and-graphs.html#2-线性注意力层没有-nn-矩阵换成一条状态链](/gpu-execution-kernels-and-graphs.html#2-线性注意力层没有-nn-矩阵换成一条状态链)。Qwen3-Next 的 48 层里有 36 层是 Gated DeltaNet，一层的状态是 32 × 128 × 128，BF16 下 1 MiB，和上下文长度无关。decode 每步更新一次，prefill 每 64 个 token 一块。整图只覆盖纯 decode。猜错的 token 加进状态就减不掉，所以开投机解码时每个请求留 K + 1 份状态。
 </aside>
 
 <!-- v -->
 
-### 编译期融合：切口也是融合边界
+### 编译期融合：切图的位置就是融合的边界
 
 ![一层 Llama 的 FX 节点与默认 splitting_ops 切出的段（示意）](/img/in-post/gpu-execution-kernels-and-graphs-split-fusion-boundary.svg){: style="max-height: 420px"}
 
-**pass 逐段运行：all-reduce + RMSNorm 在段内能融，RoPE + KV 写入跨切口融不了**
+**all-reduce + RMSNorm 在段内能融，RoPE + KV 写入跨切口融不了**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)。默认 O2 下 `custom_ops` 为 `none`、RMSNorm 的 IR 优先级为 `["native"]`：图里是参考实现，Inductor 把原语融成 Triton kernel。`vllm/compilation/passes/fusion/` 的 18 个 pass 类只补 Inductor 融不了的组合——手写算子（块量化 FP8 自动打开 `quant_fp8`）、all-reduce、KV 写入；`PostGradPassManager` 在 IR lowering 之前按固定顺序跑，模式写在 IR 算子上。例子（BF16、TP=8、H100）默认只开 `AllReduceFusionPass`：FlashInfer 工作区 0.5 MiB ÷（8192 × 2 B）= 32 token，只在 `[1, 32]` 这个编译区间生效，一步少 160 个 kernel。`split_graph()` 先于 pass：默认 `splitting_ops` 是 attention 类算子加 `unified_kv_cache_update`，跨切口的 RoPE + KV 写入、attention + 量化匹配不到；打开 `fuse_attn_quant` 或序列并行会清空 `splitting_ops`、`FULL_AND_PIECEWISE` 降成 `FULL`；`use_inductor_graph_partition` 让 pass 先在整张图上跑、代码生成时再切，默认关。优化级别：O0 不编译、不录图；O1 编译 + `PIECEWISE`；O2（默认）再到 `FULL_AND_PIECEWISE`，并多开 all-reduce + RMSNorm 等融合；O3 目前与 O2 相同。`--enforce-eager` 不改级别，只把编译模式和 `cudagraph_mode` 设成 `NONE`，所以 FlashInfer autotune 仍按 O2 开着。
+原文：[/gpu-execution-kernels-and-graphs.html#5-切图的位置就是融合的边界](/gpu-execution-kernels-and-graphs.html#5-切图的位置就是融合的边界)。默认开编译时，RMSNorm 这类层用 PyTorch 原语写的参考实现，由 Inductor 和前后的算子合成一个 Triton kernel。vLLM 的 pass 只补编译器融不了的三类：手写算子、通信、KV 写入。例子（BF16、TP=8、H100）默认只多开 `fuse_allreduce_rms`，一步不超过 32 个 token 时生效，80 层省 160 个 kernel。
 </aside>
 
 <!-- v -->
 
-### 投机解码：少跑几轮 forward
+### 量化：INT4 帮不了 prefill
 
-**无损：只改每步决定的位置数；batch 1、接受长度 2.5 约 2.1×，batch 128 每步慢 1.9 倍**
+| 组合 | 每卡权重 | Prefill 2050 token | 1 个请求一步 | 64 个请求一步 |
+|---|---:|---:|---:|---:|
+| BF16 权重 + BF16 KV | 17.6 GB | 92 ms | 8.3 ms | 10.1 ms |
+| FP8 权重和激活 + BF16 KV | 8.8 GB | 46 ms | 5.7 ms | 7.5 ms |
+| FP8 权重和激活 + FP8 KV | 8.8 GB | 46 ms | 5.6 ms | 6.5 ms |
+| INT4 权重 + BF16 KV | 4.4 GB | 92 ms | 4.3 ms | 6.1 ms |
 
-![Proposer、Scheduler 与 Target 在投机解码中的角色和约束](/img/in-post/decoding-extensions-spec-decode-roles.svg){: style="max-height: 400px"}
+**INT4 权重只减少读，不减少算**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)。投机解码用拒绝采样保证输出分布不变，所以归在执行优化；它改变每步决定的位置数（1 → 1 + K），牵动调度预算、KV lookahead 预留、回滚与 CUDA Graph。batch × (1 + K) 超过约 300 token / 步 / 卡后验证不再免费。（版本提示：Model Runner V2 有自己的一套 speculator 与拒绝采样，`vllm/v1/worker/gpu/spec_decode/`，机制相同；Medusa 在 v0.33 预发布版中已删除。）
+原文：[/gpu-execution-kernels-and-graphs.html#4-代入例子每一步快多少](/gpu-execution-kernels-and-graphs.html#4-代入例子每一步快多少)。估算，Llama-3-70B、8×H100、TP=8。W4A16 做乘法前先把权重还原成 BF16；两边都是 FP8 才能用 FP8 矩阵乘，算力是 BF16 的两倍（1979 对 989 TFLOPS）。约 3 ms 的通信和小算子不变，所以一步没有快一倍。精度要用自己的任务测。
 </aside>
 
 <!-- v -->
 
-### 投机解码在调度器里：进预算、预留 lookahead、按接受数回滚
+### 投机解码：先猜 K 个，再一次验证
+
+![Speculator、Scheduler 与 Target 在投机解码中的角色](/img/in-post/decoding-extensions-spec-decode-roles.svg){: style="max-height: 420px"}
+
+**拒绝采样保证输出的分布不变**
+
+<aside class="notes" markdown="1">
+原文：[/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)。一步的顺序：Scheduler 排 1 + K 个 token，target 跑一次 forward，`RejectionSampler` 决定接受几个，`Speculator.propose()` 为下一步猜 K 个，结果回到 Scheduler，按被拒的个数回退。draft 一直留在显存里，能和异步调度一起用。
+</aside>
+
+<!-- v -->
+
+### 候选从哪来：EAGLE-3、MTP 串行，DSpark 一次出 K 个
+
+![EAGLE-3、MTP 串行起草，DSpark 一次 forward 起草 K 个位置](/img/in-post/gpu-execution-kernels-and-graphs-draft-serial-parallel.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文：[/gpu-execution-kernels-and-graphs.html#3-候选从哪来各种-speculator](/gpu-execution-kernels-and-graphs.html#3-候选从哪来各种-speculator)。三种都复用 target 算出来的 hidden state。EAGLE-3 要针对每个 target 训练一个小的 draft 头；MTP 是模型出厂就带的层；DSpark 一次算出 K 个位置，再用很小的 Markov head 补上相邻依赖。另外还有独立的 draft model，以及不跑模型的 n-gram 和 suffix。
+</aside>
+
+<!-- v -->
+
+### 投机解码在调度器里：进预算、预留 lookahead、按拒绝数回退
 
 ![连续两步的 KV 槽位（K=3）](/img/in-post/decoding-extensions-spec-kv-slots.svg){: style="max-height: 400px"}
 
-**「KV 回滚」就是 `num_computed_tokens -= num_rejected`：被拒槽位不清理、不释放，下一步直接覆盖。**
+**「KV 回滚」就是 `num_computed_tokens -= num_rejected`**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退](/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退)。① draft 进 token 预算：带 K 个 draft 的请求本轮推进 1+K 个 token，预算紧时 draft 被截断；chunked prefill 中的请求不调度 draft。② `allocate_slots(..., num_lookahead_tokens)` 为 draft 模型下一步写 KV 预留槽位：EAGLE / MTP / draft model 为 K，n-gram 为 0；例子里 K=3、每卡每 token 40 KB，只预留 120 KB，代价是更早碰到 watermark。③ step 后按接受数回滚，正确性靠 `num_computed_tokens` 这个游标，prefix cache 也以它为界，脏槽位不会被命中。EAGLE / MTP 开启时 prefix cache 命中的最后一块会被主动丢掉（125 块变 124 块），留一个位置真正跑 forward 产生 hidden state。model runner 一次 forward 算 K+1 个位置，`RejectionSampler` 得到 `[batch, K+1]`，被拒位置填 -1。
+原文：[/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退](/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退)。① draft 占 token 预算，带 K 个 draft 的请求本轮是 1 + K 个，预算不够就截断；② 分 block 时多留 `num_lookahead_tokens` 格给 draft 模型写 KV，n-gram 和 suffix 是 0；③ 按拒绝数回退，被拒的 KV 不清理，下一步直接盖掉。
 </aside>
 
 <!-- v -->
 
 ### 游标回退再覆盖：被拒的 KV 不清理
 
-![投机解码在调度器里：draft 进预算、预留 lookahead、按接受数回滚游标，下一步覆盖脏槽位](/img/in-post/gpu-execution-kernels-and-graphs-spec-rollback-steps.svg){: style="max-height: 460px"}
+![投机解码在调度器里：draft 进预算、预留 lookahead、游标回退，下一步覆盖旧 KV](/img/in-post/gpu-execution-kernels-and-graphs-spec-rollback-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /gpu-execution-kernels-and-graphs.html 六.4，原文里这张图可以逐步播放。K = 3，step t 之前已算 20 个位置：输入 s d1 d2 d3 放在 20–23，num_new_tokens = 4，预留 24–26，游标 20 + 4 = 24。d1 接受、d2 被拒并重采 r2：num_accepted = 2 − 1 = 1，num_rejected = 3 − 1 = 2，游标退回 22，槽位 22、23 的 KV 不清理。step t+1 输入 r2 d1' d2' d3' 放在 22–25，r2 盖掉 d2、d1' 盖掉 d3，游标 26。
+原文：[/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退](/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退)。原文里这张图可以逐步播放。K = 3，已算 20 个位置：输入 s、d1、d2、d3 放在 20–23，游标到 24。d1 接受，d2 被拒并重采 r2，拒绝 2 个，游标退回 22。下一步 r2 盖掉 d2，d1′ 盖掉 d3。
 </aside>
 
 <!-- v -->
 
-### 收益有临界点：每步约 300 token / 卡
+### 什么时候划算：请求越多，越不划算
 
-| batch | K | 每步 token | 验证免费？ | 每步（估） |
-|---:|---:|---:|---|---|
-| 1 | 3 | 4 | 是 | ≈ 10 ms |
-| 32 | 3 | 128 | 是 | ≈ 10–11 ms |
-| 64 | 3 | 256 | 接近临界 | ≈ 12 ms |
-| 128 | 3 | 512 | 否，≈ 1.7× 临界 | ≈ 17 ms |
-| 128 | 0（不开） | 128 | —— | ≈ 10 ms |
+![同时跑的请求越多，投机解码越不划算](/img/in-post/gpu-execution-kernels-and-graphs-spec-payoff.svg){: style="max-height: 480px"}
 
-**batch=128 时每步慢 1.9 倍、只换来 2.5 倍步数减少——系统吞吐反降。**
+**分界约 140 个 token / 步，K = 3 时约 35 个请求**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#7-收益与代价什么时候划算](/gpu-execution-kernels-and-graphs.html#7-收益与代价什么时候划算)。临界点 $$T_\text{ridge} \approx 295$$ token / 步 / 卡（989 TFLOPS 对 3.35 TB/s）；40% MFU 时还要更低。batch=1、300 个输出 token：EAGLE K=3 接受长度 2.5 → 120 步 × 12 ms ≈ 1450 ms，≈ 2.1×；接受长度 1.6 → 1.3×；n-gram 抄 RAG 原文、接受长度 3.5 → 3.5×。不该开：每步 token 已近临界、输出很短、请求需要 `min_p` / `logit_bias`（开投机时在前端被拒）、高温高熵文本。动态 K（`num_speculative_tokens_per_batch_size`）在大 batch 时降到 0，但 DP > 1 时被关掉；draft 只在最后一个 PP rank；PD 下异步拉 KV 的那一步不预留 lookahead。
+原文：[/gpu-execution-kernels-and-graphs.html#7-收益与代价什么时候划算](/gpu-execution-kernels-and-graphs.html#7-收益与代价什么时候划算)。估算，K = 3，每步平均得到 2.5 个 token，起草每步 2 ms。32 个请求以内约快一倍；256 个请求一步从 15.6 ms 变成 51.1 ms，慢 3.3 倍，只换来 2.5 倍的 token。按负载调整：Dynamic K 按请求数换 K，Adaptive Verification 把验证的机会给最可能猜对的位置。
 </aside>
 
 ---
@@ -1139,7 +1163,7 @@ flowchart LR
 
 | 层 | 采样语义 | 结构化输出 |
 |---|---|---|
-| API | 校验参数；开投机时拒绝 `min_p` / `logit_bias` | 校验 schema、选后端 |
+| API | 校验参数 | 校验 schema、选后端 |
 | Scheduler | —— | 异步编译 grammar、每步填 bitmask、推进 FSM |
 | KV Cache | —— | —— |
 | ModelRunner / Sampler | 每请求参数按行向量化 | GPU 上按行打掩码 |

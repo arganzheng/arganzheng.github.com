@@ -1,0 +1,151 @@
+# 改前 / 改后 for /versions/gpu-execution-kernels-and-graphs/2026-12-24/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图：七章变九章"
+    old: c-main-old.webp
+    new: c-main-new.webp
+    what: "加了异步调度一章，低精度单独成章，每个方框写成标题加列表。第一个方框写「一步的时间花在哪」，不只说 decode。"
+    why: "原图把调度重叠放在第二章里，看不出它也在缩短一步。"
+  - title: "新增：先说清「一步」是什么"
+    new: c-step-new.webp
+    what: "一步 = 一个 SchedulerOutput 从排出来到处理完，分四段。写明它和 step()、step_with_batch_queue() 的关系。"
+    why: "同步调度时，一步就是一次 EngineCore.step()；异步调度时不是一一对应，要先说清。"
+  - title: "五种浪费：加 prefill、decode 两列"
+    old: c-waste-old.webp
+    new: c-waste-new.webp
+    what: "写明每种对策对 prefill 和 decode 有没有用。"
+    why: "原来的说法只覆盖 decode。"
+  - title: "时间账：先给公式，再代入 1、64、256 个请求"
+    old: c-cost-old.webp
+    new: c-cost-new.webp
+    what: "新增「一步 ≈ max(读显存, 计算) + 其他开销」和并发数的表，后面各章都用这一套算。"
+    why: "原来只有一个「约 10 ms」，没说是几个请求，也分不清是算出来的还是测出来的。"
+  - title: "输入翻译：在原图上改"
+    old: c-in-old.webp
+    new: c-in-new.webp
+    what: "四步的结构不变，函数名换成 v0.35.0 的。"
+    why: "v0.35.0 删掉了原来的 gpu_model_runner.py。"
+  - title: "Worker 的数据结构：跟着新版改"
+    old: c-ds-old.webp
+    new: c-ds-new.webp
+    what: "InputBatch 不再常驻，请求固定占一个 slot，每步按 idx_mapping 取数。"
+    why: "行为变了：原来有请求结束，别的请求会换行，现在不会。"
+  - title: "一步之内的时序：搬到第三章并更新"
+    old: c-seq-old.webp
+    new: c-seq-new.webp
+    what: "加上单独的输出线程，主线程从头到尾不等 GPU。"
+    why: "异步调度成章以后，它是「CPU 和 GPU 在哪里互相等」的答案。"
+  - title: "新增：异步调度怎样连排两步"
+    new: c-async-new.webp
+    what: "四条时间线：EngineCore、Worker、GPU、拷贝。"
+    why: "原文只用文字讲，占位符和两步队列不容易想出来。"
+  - title: "新增：上一步的 token 怎样留在 GPU"
+    new: c-last-new.webp
+    what: "用真实数值画出三个请求按 slot 写入、下一步按 slot 取出。"
+    why: "这是异步调度能成立的关键，原文一句带过。"
+  - title: "CUDA Graph 分档：在原图上改"
+    old: c-buckets-old.webp
+    new: c-buckets-new.webp
+    what: "布局不变：档位 → 拼 key → 两个框各录各的图。补上 key 的字段、LoRA、max_num_seqs 上限、图存在哪里。两种图的分档参数分开写。"
+    why: "字段和参数名按 v0.35.0：两种档位分成了两组参数。H100 上默认仍是同一组 51 档。CUDAGraphWrapper 不再存整图。"
+  - title: "新增：key 由哪些字段组成"
+    new: c-key-new.webp
+    what: "五个字段各是什么意思。下面的正文还补了一段：开了 LoRA，每档默认录两张图。"
+    why: "查图靠这个 key，先说清里面有什么。"
+  - title: "固定 buffer：在原图上改"
+    old: c-buf-old.webp
+    new: c-buf-new.webp
+    what: "补齐的格子怎么填更新了，输出也写在固定 buffer 里。"
+    why: "跟着 v0.35.0 更新。"
+  - title: "PIECEWISE：原图保留，新增「两种切法」"
+    old: c-piece-old.webp
+    new: c-piece-new.webp
+    what: "切段的 Mermaid 图原样保留。右边是新增的表：编译时切，和运行时切（breakable CUDA Graph）。"
+    why: "DeepSeek、GLM、Qwen3.5 等模型默认已经走第二种。"
+  - title: "FlashAttention：两段重复的代码合成一段，加数值例子"
+    old: c-fa-old.webp
+    new: c-fa-new.webp
+    what: "三张图都保留。新增用 4 个数分两块算 softmax，结果和一次算完相同。"
+    why: "原文同一个循环写了两遍，「为什么等价」只有文字。"
+  - title: "线性注意力：先讲原理，去掉 kernel 细节"
+    old: c-gdn-old.webp
+    new: c-gdn-new.webp
+    what: "保留三种算法的图，以及 vLLM 里怎样执行、状态多大、对 CUDA Graph 和投机解码的影响。"
+    why: "推导在更靠前的《长上下文的成本与结构手段》里已经讲全，已加链接。六个 kernel 的细节对理解本篇没有帮助。"
+  - title: "算子融合：换成真实存在的例子，算出字节数"
+    old: c-fuse-old.webp
+    new: c-fuse-new.webp
+    what: "三步融合后，每个 token 读写从 104 KiB 降到 56 KiB。手写融合算子的表保留。"
+    why: "原来的例子 RMSNorm → RoPE → Residual，在 Llama 里并不相邻。"
+  - title: "编译期融合：18 个 pass 的清单改成三类空缺"
+    old: c-pass-old.webp
+    new: c-pass-new.webp
+    what: "按「编译器为什么融不了」归成三类，all-reduce + RMSNorm 的例子和图、O0 到 O3 的表都保留。"
+    why: "清单里大半只在 AMD 上用，读者要记的是为什么需要它们。"
+  - title: "量化的收益：改成按例子算出来"
+    old: c-quant-old.webp
+    new: c-quant-new.webp
+    what: "用第一章的公式算四种组合的 prefill 和 decode 时间。"
+    why: "原表的倍数没有出处，还有两行都是 FP8 全链路，数字却不同。INT4 能加速矩阵乘的说法也不对，已更正。"
+  - title: "投机解码的方法：换成现在的主流"
+    old: c-spec-old.webp
+    new: c-spec-new.webp
+    what: "去掉 Medusa，主讲 EAGLE-3、MTP、DSpark，其余几种各留表里一行。"
+    why: "Medusa 在 v0.35.0 里已经没有了。"
+  - title: "Medusa 换成 DSpark"
+    old: c-dspark-old.webp
+    new: c-dspark-new.webp
+    what: "画出 EAGLE-3、MTP 跑 K 次和 DSpark 跑 1 次的区别。"
+    why: "同上。"
+  - title: "拒绝采样：公式保留，加数值例子"
+    old: c-rej-old.webp
+    new: c-rej-new.webp
+    what: "用三个 token 的词表算一遍，最后的概率和 target 完全一样。"
+    why: "原文只说「数学上保证」，看不出为什么。"
+  - title: "四个组件：在原图上改"
+    old: c-roles-old.webp
+    new: c-roles-new.webp
+    what: "Proposer 换成 Speculator，猜完的 draft 留在显存。"
+    why: "跟着 v0.35.0 更新。"
+  - title: "什么时候划算：新增一张图，数字重算"
+    old: c-pay-old.webp
+    new: c-pay-new.webp
+    what: "1 到 256 个请求，开和不开各多快。不同接受率的表也重算了，仍保留。"
+    why: "原来的数字用的是另一套假设，和第一章对不上。"
+  - title: "新增：按负载调整 K"
+    new: c-adapt-new.webp
+    what: "Dynamic K 和 Adaptive Verification，各一个例子。"
+    why: "这是 v0.35.0 里解决「请求多了不划算」的办法。"
+  - title: "《线性注意力算子》：补上两点"
+    new: c-ssm-new.webp
+    what: "07 删掉的 kernel 细节里，这两点那一篇原来没有：分块算法的临时显存，和 autotune 为什么要在启动时跑。"
+    why: "写 kernel 的人要用，放在讲 kernel 的那一篇。"
+removed:
+  - item: "Medusa 一节和它的图"
+    status: 删了
+    why: "v0.35.0 已经删掉 Medusa，换成现在主流的 DSpark。图还留着，《投机解码》那两篇在用。"
+  - item: "线性注意力分块算子的六个 kernel、prefill 的三种实现、FlashAttention 与 GDN 对照"
+    status: 删了
+    why: "只对写这类 kernel 的人有用，对理解引擎怎样执行没有帮助。"
+  - item: "分块算子的临时显存、autotune 为什么在启动时跑"
+    status: 挪走
+    to: "《线性注意力与 SSM 算子》第四章第 2 节"
+    why: "那一篇专讲怎样写这类 kernel。"
+  - item: "18 个融合 pass 的清单和逐个开关的取值"
+    status: 合并
+    to: "第五章第 4 节的表"
+    why: "按「编译器为什么融不了」归成三类。"
+  - item: "pass 的编译流程图"
+    status: 合并
+    to: "第五章第 4 节的三步文字"
+    why: "完整机制在《编译执行与图优化》里。"
+  - item: "权重量化的加速倍数、混合精度组合表"
+    status: 合并
+    to: "第六章第 4 节"
+    why: "原来的倍数没有出处，按第一章的公式重算。"
+  - item: "源码导航的三张表"
+    status: 合并
+    to: "各章正文"
+    why: "关键文件路径写在讲到它的地方。"
+  - item: "EAGLE 主动少命中一个 block（drop_eagle_block）"
+    status: 删了
+    why: "v0.35.0 改成在 block 的 hash 里多包含 1 个 token，见第七章第 9 节。"
