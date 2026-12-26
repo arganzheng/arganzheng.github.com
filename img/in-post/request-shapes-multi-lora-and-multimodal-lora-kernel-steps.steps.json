@@ -48,7 +48,7 @@
    }
   },
   {
-   "caption": "同一次 unique 的 return_counts：第 0 组 2 行、第 1 组 3 行、第 2 组 1 行，就是点名单上三段的长度。",
+   "caption": "同一次 unique 的 return_counts：第 0 组 2 行、第 1 组 3 行、第 2 组 1 行，就是行号数组上三段的长度。",
    "code": "self.num_tokens_per_lora[: num_tokens_per_lora.size(0)].copy_(",
    "show": [
     "l-3",
@@ -73,7 +73,7 @@
    }
   },
   {
-   "caption": "计数做前缀和 [2, 5, 6]，写到 lora_token_start_loc[1:4]；[0] 固定为 0。第 k 组在点名单里占 [start[k], start[k] + 计数)。",
+   "caption": "计数做前缀和 [2, 5, 6]，写到 lora_token_start_loc[1:4]；[0] 固定为 0。第 k 组在行号数组里占 [start[k], start[k] + 计数)。",
    "code": "lora_token_start_loc = torch.cumsum(num_tokens_per_lora, dim=0)",
    "show": [
     "l-4",
@@ -124,7 +124,7 @@
    }
   },
   {
-   "caption": "lora_idx = 1 从名单第 2 格起取 3 个行号 [0, 1, 5]，lora_idx = 2 从第 5 格起取 [2]：这就是 gather 的行号 ram。例子只有 6 行，第一维每个 adapter 只有 pid_m = 0 那块 CTA 干活。",
+   "caption": "lora_idx = 1 从数组第 2 格起取 3 个行号 [0, 1, 5]，lora_idx = 2 从第 5 格起取 [2]：这就是 gather 的行号 ram。例子只有 6 行，第一维每个 adapter 只有 pid_m = 0 那块 CTA 干活。",
    "code": "ram = tl.load(cta_lora_seq_indices + offset_m)",
    "show": [
     "l-6",

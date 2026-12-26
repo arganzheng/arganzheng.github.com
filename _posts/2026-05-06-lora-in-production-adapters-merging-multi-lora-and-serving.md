@@ -44,7 +44,7 @@ flowchart TB
         C7["<b>multi-LoRA 服务的账（第七章）</b><br/>• 8B 50 个客户：20 GB 对 800 GB<br/>• 槽位按 max_loras × max_lora_rank 预留"]
         C6 -->|"几十个客户同时在线"| C7
     end
-    C8["<b>上线清单（第八章）</b><br/>• 八项检查，每项对回一章"]
+    C8["<b>上线清单（第八章）</b><br/>• 九项检查，每项对回一章"]
     C5 -->|"同一个底座挂几个"| C6
     C7 -->|"每一步要查的收成清单"| C8
     classDef one fill:#e3f2fd,stroke:#1565c0;
@@ -75,7 +75,7 @@ flowchart TB
 | 五 | 量化底座与 adapter 的失配 | 训练与服务时底座精度的四种组合<br/>NF4 底座、先合并再量化的实测 |
 | 六 | 多个 adapter | 一个底座挂两个 adapter<br/>`linear` / `cat` / `svd` 合成<br/>`disable_adapter()` 作参考模型 |
 | 七 | multi-LoRA 服务的账 | 合并模型与 multi-LoRA 的对照<br/>槽位显存 |
-| 八 | 上线清单 | 八项检查 |
+| 八 | 上线清单 | 九项检查 |
 | 九 | 本文小结 | |
 | 十 | 自测 | 六道题 |
 
@@ -325,6 +325,7 @@ $$
 | 多 adapter 合成 | 不同任务用 `cat` / `svd`，同任务 checkpoint 才用 `linear` | 第六章第 2 节 |
 | DPO / GRPO | `ref_model=None`，用 `disable_adapter()` | 第六章第 3 节 |
 | 服务方案 | 一个 adapter 合并；多个 adapter 走 multi-LoRA，按 `max_loras × max_lora_rank` 预留 | 第七章 |
+| 更新线上的 adapter | 新权重放到新路径再加载，不覆盖原目录；vLLM 的 prefix cache 只按 adapter 的名字和路径区分，路径不变，旧权重算出的 KV 仍会被复用 | 第七章 |
 
 Table: LoRA 上线前的检查项
 

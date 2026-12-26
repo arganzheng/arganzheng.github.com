@@ -270,7 +270,7 @@ Table: 8 张 1024² 图的请求在 chunked prefill 下的两步（Qwen2.5-VL-7B
 
 Table: 控制 image token 数的旋钮
 
-最后一行要注意：剪枝发生在编码**之后**，省的是 LLM 的 prefill 与 KV，编码器照样要算全部帧。机制见 vLLM 12 的[「视频与音频：差在哪里」](/request-shapes-multi-lora-and-multimodal.html#7-视频与音频差在哪里)。
+最后一行要注意：剪枝发生在编码**之后**，省的是 LLM 的 prefill 与 KV，编码器照样要算全部帧。机制见 vLLM 12 的[「视频与音频的处理」](/request-shapes-multi-lora-and-multimodal.html#6-视频与音频的处理)。
 
 ## 五、图像 token 进 KV cache 的显存账
 
@@ -287,7 +287,7 @@ Table: 一张 1024² 图的 KV 与 encoder 输出
 
 **说明**：
 
-1. **KV 是 encoder 输出的几倍，而且活得久得多。**比值等于 $$2 L \cdot n_{kv} d_\text{head} / d_\text{model}$$：K、V 两份，乘层数，乘 KV 头的总维度与模型维度之比。Qwen2.5-VL 是 8，vLLM 12 里 Llama-3-70B 规格的例子是 20（[「显存账：encoder 输出与 KV 之争」](/request-shapes-multi-lora-and-multimodal.html#6-显存账encoder-输出与-kv-之争)）。
+1. **KV 是 encoder 输出的几倍，而且活得久得多。**比值等于 $$2 L \cdot n_{kv} d_\text{head} / d_\text{model}$$：K、V 两份，乘层数，乘 KV 头的总维度与模型维度之比。Qwen2.5-VL 是 8，vLLM 12 里 Llama-3-70B 规格的例子是 20（[「一张图的显存：encoder 输出与 KV」](/request-shapes-multi-lora-and-multimodal.html#5-一张图的显存encoder-输出与-kv)）。
 2. **Qwen3-VL 的 encoder 输出是 4 份。**它的 deepstack 把视觉编码器第 8、16、24 层的特征也送进 LLM 的前几层，所以每个 image token 的 encoder 输出是 $$4096 \times (1 + 3)$$ 维。这会影响第七章：编码器单独部署时，每个 image token 要传的字节是 Qwen2.5-VL 的 4.6 倍。
 
 ### 2. 一个 KV 池能放多少个带图请求
@@ -324,7 +324,7 @@ Table: vLLM 里一张图的四层缓存
 
 1. **四层的键是同一个 `mm_hash`，值越往下越贵。**processor cache 存像素张量，encoder cache 和 EC connector 存 encoder 输出，prefix cache 存 KV。命中越靠下的层，省掉的计算越多。图里假设这张图从 prompt 的第 12 个 token 开始，KV 块哈希的 extra key 是图的哈希加「图的起点相对块起点的偏移」，所以块 0 是 12、块 1 是 −4。
 2. **encoder cache 很小、活得很短。**它的容量按 embedding 个数算，默认约 83 张 1024² 图（784 MiB）；一张图的占位区间 prefill 完，它就进入可驱逐队列（vLLM 12 的[「`EncoderCacheManager`」一节](/request-shapes-multi-lora-and-multimodal.html#4-encodercachemanagerencoder-输出的分配与释放)）。跨请求的命中要靠两个请求离得足够近。
-3. **prefix cache 的命中条件最严。**同一张图，前面的系统提示词或对话历史变了一个 token，后面的块哈希就全不一样；图换了位置也不命中（vLLM 12 的[「多模态 prefix cache」一节](/request-shapes-multi-lora-and-multimodal.html#5-多模态-prefix-cache哈希与复用条件)）。多轮对话是它最理想的场景：历史原样渲染，图一直在同一个位置。
+3. **prefix cache 的命中条件最严。**同一张图，前面的系统提示词或对话历史变了一个 token，后面的块哈希就全不一样；图换了位置也不命中（vLLM 12 的[「prefix cache 隔离」一章](/request-shapes-multi-lora-and-multimodal.html#四prefix-cache-隔离块哈希要多加什么键)）。多轮对话是它最理想的场景：历史原样渲染，图一直在同一个位置。
 4. **EC connector 把 encoder cache 从「一个实例、几步」扩到「多个实例、按存储容量」。**`ECCPUConnector` 用 CPU 内存里的 mmap 区域，一个 `ec_both` 角色的实例会把自己算过的 encoder 输出卸到这里、下次直接读回，不必等第七章的三池部署也能用。
 
 SGLang 的做法相同而层数少：`MultiModalStaticCache` 是一个服务级的 embedding LRU（容量由环境变量 `SGLANG_VLM_CACHE_SIZE_MB` 定，默认 100 MiB），按一个请求里全部图片的组合哈希查找；prefix cache 用 RadixAttention 的前缀树：每张图的占位 token 被换成由图片哈希算出的 pad 值，前缀树因此能区分不同的图。

@@ -1076,17 +1076,17 @@ flowchart LR
 ![一个 kernel 按排序后的 token 索引 gather 不同 LoRA adapter 的权重行](/img/in-post/request-shapes-multi-lora-and-multimodal-lora-gather.svg){: style="max-height: 390px"}
 
 <aside class="notes" markdown="1">
-原文：[/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)。变化段的第一篇，属于请求级变化：同一个 batch 里每个请求都可能带自己的 LoRA、带几张图片，引擎必须逐请求处理；模型类经 `SupportsLoRA` / `SupportsMultiModal` 声明能力，引擎据此启用对应路径（完整机制在《模型适配》）。LoRA FLOPs 只多 0.2%，但每步多 1,120 次 kernel launch；图片贵在持续驻留的 KV，而不是短命的 encoder 输出。
+原文：[/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)。变化段的第一篇，属于请求级变化：同一个 batch 里每个请求都可能带自己的 LoRA、带几张图片，引擎必须逐请求处理；模型类经 `SupportsLoRA` / `SupportsMultiModal` 声明能力，引擎据此启用对应路径（完整机制在《模型适配》）。LoRA FLOPs 只多约 0.3%，但每步多 640 次 kernel launch；图片贵在一直占到请求结束的 KV，不是 encoder 输出。
 </aside>
 
 <!-- v -->
 
-### multi-LoRA kernel：点名单、gather、shrink、expand
+### multi-LoRA kernel：行号数组、gather、shrink、expand
 
-![multi-LoRA kernel 从点名单元数据到 shrink、expand（6 个 token、max_loras = 3）](/img/in-post/request-shapes-multi-lora-and-multimodal-lora-kernel-steps.svg){: style="max-height: 460px"}
+![multi-LoRA kernel 从行号数组到 shrink、expand（6 个 token、max_loras = 3）](/img/in-post/request-shapes-multi-lora-and-multimodal-lora-kernel-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /request-shapes-multi-lora-and-multimodal.html 二.2，原文里这张图可以逐步播放。token_lora_mapping = [1, 1, 2, −1, −1, 1]：稳定排序得点名单 [3, 4, 0, 1, 5, 2]；unique 得 active_lora_ids = [−1, 1, 2, −1]、num_tokens_per_lora = [2, 3, 1, 0]；前缀和 lora_token_start_loc = [0, 2, 5, 6, 0]。grid 第三维默认 max_loras + 1 = 4，lora_idx 0 和 3 读到 −1 直接 return；开 specialize_active_lora 时取不同值个数 3，向上取到捕获档位 [1, 2, 4] 里的 4。lora_idx 1 gather 第 0、1、5 行，lora_idx 2 gather 第 2 行；shrink 写 fp32 buffer（乘 scale），expand 乘 B 后加回 y，第 3、4 行只有基座 Wx。
+原文 /request-shapes-multi-lora-and-multimodal.html 第二章第 2 节，原文里这张图可以逐步播放。token_lora_mapping = [1, 1, 2, −1, −1, 1]：稳定排序得行号数组 [3, 4, 0, 1, 5, 2]；unique 得 active_lora_ids = [−1, 1, 2, −1]、num_tokens_per_lora = [2, 3, 1, 0]；前缀和 lora_token_start_loc = [0, 2, 5, 6, 0]。grid 第三维默认 max_loras + 1 = 4，lora_idx 0 和 3 读到 −1 直接 return；开 specialize_active_lora 时取不同值个数 3，向上取到捕获档位 [1, 2, 4] 里的 4。lora_idx 1 gather 第 0、1、5 行，lora_idx 2 gather 第 2 行；shrink 写 fp32 buffer（乘 scale），expand 乘 B 后加回 y，第 3、4 行只有基座 Wx。
 </aside>
 
 <!-- v -->
@@ -1096,7 +1096,7 @@ flowchart LR
 ![adapter 在磁盘、CPU LRU 与 GPU 槽位之间换入换出（max_loras = 2、max_cpu_loras = 3）](/img/in-post/request-shapes-multi-lora-and-multimodal-lora-lru-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /request-shapes-multi-lora-and-multimodal.html 二.3，原文里这张图可以逐步播放。请求流 a；b；a,b；c；a；d。GPU 层淘汰只把 lora_index_to_id 置 None，旧权重留在槽里，到下次换入才 reset_lora 清零；adapter 仍在 CPU 层，所以步 5 的 a 只 H2D、不读盘。CPU 层淘汰才真正丢弃：步 6 先读盘校验 d（CPU 侧暂时 4 个），再淘汰最旧的 b。读盘 4 次（步 1、2、4、6），只 H2D 1 次（步 5），零拷贝 1 次（步 3）。
+原文 /request-shapes-multi-lora-and-multimodal.html 第二章第 3 节，原文里这张图可以逐步播放。请求流 a；b；a,b；c；a；d。GPU 层淘汰只把 lora_index_to_id 置 None，旧权重留在槽里，到下次换入才 reset_lora 清零；adapter 仍在 CPU 层，所以步 5 的 a 只 H2D、不读盘。CPU 层淘汰才真正丢弃：步 6 先读盘校验 d（CPU 侧暂时 4 个），再淘汰最旧的 b。读盘 4 次（步 1、2、4、6），只 H2D 1 次（步 5），零拷贝 1 次（步 3）。
 </aside>
 
 <!-- v -->
@@ -1105,10 +1105,20 @@ flowchart LR
 
 ![占位区间、embedding 掩码、encoder 输出下标与 chunk 窗口对齐](/img/in-post/request-shapes-multi-lora-and-multimodal-placeholder-align.svg){: style="max-height: 400px"}
 
-**一张图 encoder 输出 9–22 MB，它占的 KV 184–438 MB，约 20 倍**
+**一张图 encoder 输出 9–21 MiB，它占的 KV 180–428 MiB，20 倍**
 
 <aside class="notes" markdown="1">
-原文：[/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)。图片示例 576 或 1,369 个 token；encoder 输出短命，KV 在生成期间持续驻留。
+原文：[/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)。图片示例 576 或 1,369 个 token；encoder 输出在图 prefill 完后就可以清掉，没被挤出之前还能复用；KV 一直占到请求结束。
+</aside>
+
+<!-- v -->
+
+### prefix cache 隔离：adapter 与图片都要进块哈希
+
+![五个请求的 prefix cache 命中情况：不加键会错误命中，加键后只复用相同的块](/img/in-post/request-shapes-multi-lora-and-multimodal-prefix-isolation.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文：[/request-shapes-multi-lora-and-multimodal.html#四prefix-cache-隔离块哈希要多加什么键](/request-shapes-multi-lora-and-multimodal.html#四prefix-cache-隔离块哈希要多加什么键)。adapter 的名字与路径加在每一块上，图片哈希与偏移加在与图重叠的块上。漏掉键不报错，只会算出错的结果。键里没有权重内容，所以更新 adapter 要换一个新路径。
 </aside>
 
 ---
@@ -1147,7 +1157,7 @@ flowchart LR
 ![Sampler 的流水线：batch 2 行、词表 6 个 token 逐段处理](/img/in-post/output-changes-sampling-and-structured-output-sampler-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /output-changes-sampling-and-structured-output.html 二.2，原文里这张图可以逐步播放。r0 greedy、`logit_bias` 给 t3 加 1.5：1 + 1.5 = 2.5 超过 t1 的 2，greedy 从 t1 变成 t3，所以 bias 排在 greedy 之前。r1 的 t2 扣 presence 0.5：2.4 → 1.9；温度 0.8 后 top-k = 3 砍掉 t1、t4、t5，top-p = 0.9 再砍 t3（升序累加 0.074 ≤ 0.1）；除以 Exp(1) 噪声后 1.018 > 0.659，抽到 t2。greedy 行温度先换成 1，也被抽了一次（t0），最后 `torch.where` 按温度取 greedy，得到 [3, 2]。
+原文 /output-changes-sampling-and-structured-output.html 第二章第 2 节，原文里这张图可以逐步播放。r0 greedy、`logit_bias` 给 t3 加 1.5：1 + 1.5 = 2.5 超过 t1 的 2，greedy 从 t1 变成 t3，所以 bias 排在 greedy 之前。r1 的 t2 扣 presence 0.5：2.4 → 1.9；温度 0.8 后 top-k = 3 砍掉 t1、t4、t5，top-p = 0.9 再砍 t3（升序累加 0.074 ≤ 0.1）；除以 Exp(1) 噪声后 1.018 > 0.659，抽到 t2。greedy 行温度先换成 1，也被抽了一次（t0），最后 `torch.where` 按温度取 greedy，得到 [3, 2]。
 </aside>
 
 <!-- v -->

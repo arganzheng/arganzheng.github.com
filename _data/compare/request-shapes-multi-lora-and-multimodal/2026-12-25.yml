@@ -1,0 +1,106 @@
+# 改前 / 改后 for /versions/request-shapes-multi-lora-and-multimodal/2026-12-25/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图"
+    old: c-main-old.webp
+    new: c-main-new.webp
+    what: "三个假设列在第一个框里（无序列表、左对齐，保留 ①②③），后面三章一章处理一个，最后一章讲两种扩展同时使用。"
+    why: "原图没有写出三个假设，也看不出 prefix cache 隔离是单独的一件事。"
+  - title: "多走的三步"
+    old: c-chain-old.webp
+    new: c-chain-new.webp
+    what: "原图保留，更新章节号，改正两处：一张图由 encoder 一次编完，但 decoder 的 prefill 可以切在图中间；adapter 个数的上限按运行中的请求算。"
+    why: "原图写「分块不能把一张图切开」，和正文、源码都不一致。"
+  - title: "multi-LoRA：能手算的例子"
+    new: c-numeric-new.webp
+    what: "新增一张图，6 行 token 分别走 x → Ax → B(Ax)，再加上 Wx。"
+    why: "先用小数字看清每一行选自己的 A、B，再讲 kernel 怎样一次算完。例子和下面的原图是同一个 batch。"
+  - title: "multi-LoRA：kernel 怎样取行"
+    old: c-gather-old.webp
+    new: c-gather-new.webp
+    what: "原图保留，「点名单」改成「行号数组」。"
+    why: "「点名单」是比喻，要多绕一步才明白指的是一个存行号的数组。"
+  - title: "multi-LoRA：什么时候加载"
+    old: c-load-old.webp
+    new: c-load-new.webp
+    what: "改正：调用加载接口时就读盘并放进 GPU 槽位，成功才返回。后面加一张表，列出请求来时 adapter 在哪里、要做什么。"
+    why: "原文说第一个请求到来时才加载，和 v0.35.0 不符。"
+  - title: "multi-LoRA：max_loras 怎样影响调度"
+    old: c-skip-old.webp
+    new: c-skip-new.webp
+    what: "一大段源码说明改成三步，再加一张图：队首的请求被跳过，后面三个先进来。"
+    why: "原文要对着变量名读，看不出先到先服务在哪里不成立。"
+  - title: "多模态：一张图的路径"
+    old: c-path-old.webp
+    new: c-path-new.webp
+    what: "原图保留，只更新三个函数名和字段名。"
+    why: "和 v0.35.0 一致。"
+  - title: "多模态：encoder 输出的状态"
+    old: c-state-old.webp
+    new: c-state-new.webp
+    what: "原图保留。「另一个请求命中」原来是一条绕回自己的箭头，和旁边的标签叠在一起，改写进方框里。"
+    why: "原图两个标签重叠，看不清。"
+  - title: "多模态：一张图的显存"
+    old: c-cost-old.webp
+    new: c-cost-new.webp
+    what: "单位统一成 MiB，最后一行改成「占多久」，表下面补一句 20 倍怎样算出来。"
+    why: "原表的 MB 是把 KB 当 1000 换算的，和全系列口径不同。"
+  - title: "prefix cache 隔离：命中哪些块"
+    old: c-prefix-old.webp
+    new: c-prefix-new.webp
+    what: "LoRA 和图片两处的隔离合成一章，新增一张图：同样的 token 序列，不加键会复用几块错的 KV，加键后能复用几块。"
+    why: "原文分散在两章，只有文字。"
+  - title: "prefix cache 隔离：更新 adapter 要换新路径"
+    new: c-reload-new.webp
+    what: "新增一节，《LoRA 工程》的上线清单也加了一行。"
+    why: "块哈希只看名字和路径，原地覆盖权重之后，旧 KV 仍会命中。"
+  - title: "LoRA 与多模态同时使用：走完全程"
+    new: c-flow-new.webp
+    what: "新增一张图：同一个请求在第 1 步、第 2 步和 decode 各做什么，encoder 输出和 KV 各占多少。"
+    why: "原文两种扩展各讲各的，没有放到同一个请求里看。"
+  - title: "LoRA 与多模态同时使用：PD 分离与其他硬件"
+    old: c-pd-old.webp
+    new: c-pd-new.webp
+    what: "原来两节都只提问题，合成一节，每个问题给出结论。"
+    why: "v0.35.0 已经有实现，可以直接回答。"
+  - title: "两种扩展的开销对照"
+    old: c-table-old.webp
+    new: c-table-new.webp
+    what: "原表保留，改正数字：每步多 640 次 kernel launch（原 1120）、FLOPs 多 0.3%（原 0.2%），主机内存单独成一行。"
+    why: "q/k/v 和 gate/up 在 vLLM 里各合并成一层，每个 Transformer 层是 4 个线性层，不是 7 个。"
+removed:
+  - item: "三种输入变化各影响哪些模块的总表（原第一章第 4 节）"
+    status: 挪走
+    to: "第二章、第三章开头各一张表"
+    why: "到那一章时再看，不用提前记。"
+  - item: "总表里 chat template 那一行"
+    status: 删了
+    to: "[《从 messages 到 token》](/messages-to-tokens-chat-template.html)"
+    why: "它不影响任何一个假设，那一篇已经讲了模板与工具定义。"
+  - item: "新增对象的生命周期表（原第一章第 2 节）"
+    status: 挪走
+    to: "第五章第 3 节"
+    why: "对象都讲过之后再汇总。"
+  - item: "LoRA 的块哈希（原第二章第 5 节）、多模态的块哈希（原第三章第 5 节）"
+    status: 合并
+    to: "第四章"
+    why: "同一个机制。"
+  - item: "「留给《硬件解耦》的问题」「放回《PD 分离》的问题」两节"
+    status: 合并
+    to: "第五章第 5 节"
+    why: "改成直接给结论。"
+  - item: "两张源码导航表"
+    status: 删了
+    to: "关键类和文件名在正文讲到的地方"
+    why: "源码位置在讲到它的小节里引用。"
+  - item: "encoder 比作「菜、锅、盘子」的两段"
+    status: 删了
+    to: "第三章第 3、4 节直接说预算和缓存"
+    why: "表和图已经说清，比喻要再翻译一遍。"
+  - item: "ViT 的注意力矩阵比输出大得多"
+    status: 删了
+    to: "第三章第 5 节保留「激活峰值靠启动时实测」"
+    why: "FlashAttention 不会存下整个注意力矩阵，原说法不对。"
+  - item: "多段视频剪枝时逐个编码的特殊处理"
+    status: 删了
+    to: "不留"
+    why: "实现细节，对理解机制没有帮助。"

@@ -1,0 +1,214 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "对 token_lora_mapping 做稳定排序，只要下标：−1 的第 3、4 行排最前，槽 1 的第 0、1、5 行保持原来的先后，槽 2 的第 2 行最后。x 本身一行都没动。",
+   "code": "_, token_indices_sorted_by_lora_ids = torch.sort(",
+   "show": [
+    "l-1",
+    "s-0",
+    "s-1",
+    "s-2",
+    "s-3",
+    "s-4",
+    "s-5"
+   ],
+   "move": {
+    "s-0": "map-3",
+    "s-1": "map-4",
+    "s-2": "map-0",
+    "s-3": "map-1",
+    "s-4": "map-5",
+    "s-5": "map-2"
+   }
+  },
+  {
+   "caption": "torch.unique(sorted=True) 得到出现过的槽位 −1、1、2，写进 active_lora_ids 的前 3 格；第 4 格是 _reset 时 fill_(−1) 留下的。",
+   "code": "self.active_lora_ids[: lora_ids.size(0)].copy_(lora_ids, non_blocking=True)",
+   "show": [
+    "l-2",
+    "act-0",
+    "act-1",
+    "act-2",
+    "act-3"
+   ],
+   "merge": {
+    "act-0": [
+     "map-3",
+     "map-4"
+    ],
+    "act-1": [
+     "map-0",
+     "map-1",
+     "map-5"
+    ],
+    "act-2": [
+     "map-2"
+    ]
+   }
+  },
+  {
+   "caption": "同一次 unique 的 return_counts：第 0 组 2 行、第 1 组 3 行、第 2 组 1 行，就是点名单上三段的长度。",
+   "code": "self.num_tokens_per_lora[: num_tokens_per_lora.size(0)].copy_(",
+   "show": [
+    "l-3",
+    "cnt-0",
+    "cnt-1",
+    "cnt-2",
+    "cnt-3"
+   ],
+   "merge": {
+    "cnt-0": [
+     "s-0",
+     "s-1"
+    ],
+    "cnt-1": [
+     "s-2",
+     "s-3",
+     "s-4"
+    ],
+    "cnt-2": [
+     "s-5"
+    ]
+   }
+  },
+  {
+   "caption": "计数做前缀和 [2, 5, 6]，写到 lora_token_start_loc[1:4]；[0] 固定为 0。第 k 组在点名单里占 [start[k], start[k] + 计数)。",
+   "code": "lora_token_start_loc = torch.cumsum(num_tokens_per_lora, dim=0)",
+   "show": [
+    "l-4",
+    "st-0",
+    "st-1",
+    "st-2",
+    "st-3",
+    "st-4"
+   ],
+   "merge": {
+    "st-1": [
+     "cnt-0"
+    ],
+    "st-2": [
+     "cnt-0",
+     "cnt-1"
+    ],
+    "st-3": [
+     "cnt-0",
+     "cnt-1",
+     "cnt-2"
+    ]
+   }
+  },
+  {
+   "caption": "grid 第三维默认 max_loras + 1 = 4 格。每个 program 先读 active_lora_ids[lora_idx]：0 号和 3 号读到 −1，整个 program 直接 return。开 specialize_active_lora 时第三维取本步不同槽位值的个数 3（−1 也算），向上取到捕获档位 [1, 2, 4] 里的 4，这里同样是 4。",
+   "code": "lora_id = tl.load(lora_ids + lora_idx)",
+   "show": [
+    "l-5",
+    "p-0",
+    "p-1",
+    "p-2",
+    "p-3"
+   ],
+   "merge": {
+    "p-0": [
+     "act-0"
+    ],
+    "p-1": [
+     "act-1"
+    ],
+    "p-2": [
+     "act-2"
+    ],
+    "p-3": [
+     "act-3"
+    ]
+   }
+  },
+  {
+   "caption": "lora_idx = 1 从名单第 2 格起取 3 个行号 [0, 1, 5]，lora_idx = 2 从第 5 格起取 [2]：这就是 gather 的行号 ram。例子只有 6 行，第一维每个 adapter 只有 pid_m = 0 那块 CTA 干活。",
+   "code": "ram = tl.load(cta_lora_seq_indices + offset_m)",
+   "show": [
+    "l-6",
+    "ram-1",
+    "ram-2"
+   ],
+   "merge": {
+    "ram-1": [
+     "st-1",
+     "s-2",
+     "s-3",
+     "s-4"
+    ],
+    "ram-2": [
+     "st-2",
+     "s-5"
+    ]
+   }
+  },
+  {
+   "caption": "shrink：按 ram 从 x 读第 0、1、5 行乘槽 1 的 A，第 2 行乘槽 2 的 A，乘 scale 后写进 fp32 buffer 的同一行号；第 3、4 行没人写，保持开头 zero_() 的 0。",
+   "code": "accumulator *= scaling",
+   "show": [
+    "l-7",
+    "buf-0",
+    "buf-1",
+    "buf-2",
+    "buf-3",
+    "buf-4",
+    "buf-5"
+   ],
+   "merge": {
+    "buf-0": [
+     "ram-1",
+     "x-0",
+     "wa-1"
+    ],
+    "buf-1": [
+     "ram-1",
+     "x-1",
+     "wa-1"
+    ],
+    "buf-2": [
+     "ram-2",
+     "x-2",
+     "wa-2"
+    ],
+    "buf-5": [
+     "ram-1",
+     "x-5",
+     "wa-1"
+    ]
+   }
+  },
+  {
+   "caption": "expand：用同一份 ram 读 buffer 的这几行乘各自槽位的 B，加回 y（ADD_INPUTS，y 里已有基座 Wx）。第 3、4 行只剩 Wx。一个带 LoRA 的线性层每步就是这两次 launch。",
+   "code": "tiled_c += tiled_out",
+   "show": [
+    "l-8",
+    "y-0",
+    "y-1",
+    "y-2",
+    "y-3",
+    "y-4",
+    "y-5"
+   ],
+   "merge": {
+    "y-0": [
+     "buf-0",
+     "wb-1"
+    ],
+    "y-1": [
+     "buf-1",
+     "wb-1"
+    ],
+    "y-2": [
+     "buf-2",
+     "wb-2"
+    ],
+    "y-5": [
+     "buf-5",
+     "wb-1"
+    ]
+   }
+  }
+ ]
+}
