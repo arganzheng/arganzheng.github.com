@@ -190,7 +190,7 @@ tokenizer 切的是字节，不是字。常用字一般有自己的 token，少�
 **同一个 `--reasoning-parser`，两个进程各有一份实例**，看的是同一串 token：
 
 - API Server 里的那份决定文本进哪个字段；
-- EngineCore 里的那份决定这一步加不加输出约束。思考阶段通常不加，见[《输出在变》](/output-changes-sampling-and-structured-output.html#5-reasoning-模式下的跳过)。
+- EngineCore 里的那份决定这一步加不加输出约束。思考阶段通常不加，见[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html#4-reasoning-模式下的跳过)。
 
 上面从 prompt 判断出的初始状态会随请求发给 EngineCore，两边又用同一个 `is_reasoning_end_streaming()` 找结束标记。所以约束开始生效的位置，和 `content` 开始的位置是同一个 token。
 
@@ -321,7 +321,7 @@ Table: 少一个右括号时两种请求的结果
 
 ### 2. 在采样时加约束
 
-要从根上避免写坏，就要在模型**选 token 的时候**限制它：每一步只允许选符合格式的 token。这叫**约束解码**，怎样实现、花多少代价在[《输出在变》](/output-changes-sampling-and-structured-output.html#三输出约束把-grammar-变成每步一张掩码)里讲。
+要从根上避免写坏，就要在模型**选 token 的时候**限制它：每一步只允许选符合格式的 token。这叫**约束解码**，怎样实现、花多少代价在[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html#四结构化输出每步一张掩码)里讲。
 
 vLLM 在请求进引擎之前，由 `Parser.adjust_request()` 根据 `tool_choice` 和工具上的 `strict` 字段决定加不加约束。`strict: true` 写在工具的 `function` 里。约束有两种写法：
 
@@ -337,7 +337,7 @@ Table: 把工具调用写成输出约束的两种写法
 - **structural tag 更贴近模型学过的格式**，而且支持 `auto`：前面的文字自由写，一旦写出 `<tool_call>`，后面就必须是合法的调用。
 - **JSON schema 只用于 `required` 和点名函数**。用这种写法时 `auto` 加不了约束，标了 `strict` 也没有用。
 
-两种写法之后走的是同一条路：编译成 grammar，每一步算出一张 bitmask，盖掉不合法的 token。这一段在[《输出在变》](/output-changes-sampling-and-structured-output.html#三输出约束把-grammar-变成每步一张掩码)里讲。
+两种写法之后走的是同一条路：编译成 grammar，每一步算出一张 bitmask，盖掉不合法的 token。这一段在[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html#四结构化输出每步一张掩码)里讲。
 
 以 `hermes` 为例，各种 `tool_choice` 能保证什么，结束时 `finish_reason` 是什么：
 

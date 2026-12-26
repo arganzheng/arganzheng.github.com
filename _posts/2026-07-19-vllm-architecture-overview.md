@@ -155,7 +155,7 @@ flowchart TB
 | KV Offloading 与共享 | 显存放不下的 KV 存到别处 | KVConnector | [《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
 | **请求和输出的种类** | | | |
 | Multi-LoRA、多模态输入 | 一个实例服务多种需求 | Scheduler、ModelRunner | [《multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html) |
-| Sampling、Structured Output | 每个请求各有各的要求 | Sampler、StructuredOutputManager | [《采样参数与结构化输出》](/output-changes-sampling-and-structured-output.html) |
+| Sampling、Structured Output | 每个请求各有各的要求 | Sampler、StructuredOutputManager | [《采样参数与结构化输出》](/output-shapes-sampling-and-structured-output.html) |
 | **适配和运维** | | | |
 | 支持新模型 | 新结构不断出现 | Model、Plugin | [《模型适配》](/model-adaptation-architecture.html) |
 | 支持不同硬件 | 不只有 NVIDIA GPU | Platform | [《硬件解耦》](/hardware-abstraction-and-portability.html) |
@@ -1017,7 +1017,7 @@ Table: 四问与承担的模块
 | **Executor、Worker** | 模型怎样切到多张卡上 | [《Multi-GPU》](/multi-gpu-scaling-strategies.html) |
 | KVConnector | KV 怎样在实例之间、显存之外流动 | [《PD 分离》](/prefill-decode-disaggregation.html)、[《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
 | Scheduler、ModelRunner 的扩展 | 同一个 batch 里带着不同的 LoRA 和图片 | [《multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html) |
-| Sampler、StructuredOutputManager | 每个请求怎样按自己的规则选 token | [《采样参数与结构化输出》](/output-changes-sampling-and-structured-output.html) |
+| Sampler、StructuredOutputManager | 每个请求怎样按自己的规则选 token | [《采样参数与结构化输出》](/output-shapes-sampling-and-structured-output.html) |
 | VllmConfig、Metrics | 从症状找到该改的参数 | [《线上调优》](/tuning-from-symptoms-to-parameters.html) |
 | Model、Plugin | 新模型怎样接进来 | [《模型适配》](/model-adaptation-architecture.html) |
 | Platform | 新硬件怎样接进来 | [《硬件解耦》](/hardware-abstraction-and-portability.html) |

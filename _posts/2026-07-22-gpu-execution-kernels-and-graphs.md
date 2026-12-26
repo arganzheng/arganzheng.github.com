@@ -1204,7 +1204,7 @@ Table: 带 draft 的请求取 1 + K 个位置的 logits
 3. 找到第一个被拒的位置，在那里重采；全接受就采 bonus。
 4. 把结果写回 slot，后面的作废。
 
-这几步都是 GPU 上的 kernel，按请求并行。采样参数怎样处理，见[《采样与结构化输出》](/output-changes-sampling-and-structured-output.html)。
+这几步都是 GPU 上的 kernel，按请求并行。采样参数怎样处理，见[《采样与结构化输出》](/output-shapes-sampling-and-structured-output.html)。
 
 **3、默认把 draft 当成确定的猜测**
 

@@ -39,18 +39,18 @@ transition: slide
 
 <!-- v -->
 
-### 版本：十三篇用 v0.35.0，其余 v0.27.1
+### 版本：十四篇用 v0.35.0，其余 v0.27.1
 
 | 两个版本之间的变化 | 涉及 |
 |---|---|
-| 旧的 `gpu_model_runner.py` 删除，执行代码都在 `vllm/v1/worker/gpu/` | 13 |
+| 旧的 `gpu_model_runner.py` 删除，执行代码都在 `vllm/v1/worker/gpu/` | 07 · 13 |
 | 占着 KV 块的等待请求单独排队、优先调度 | 05 · 10 |
 | 前缀哈希默认有固定的起始值，多实例算出同样的键 | 06 · 11 |
 | ≥160 GB 显存的卡在线服务默认 `max_num_batched_tokens` 16384；H100 仍是 8192 | 05 · 14 |
 | KV 池按预热后实测剩余的显存来定，`gpu_memory_utilization` 默认 1.0（NVIDIA 卡） | 06 · 14 |
 
 <aside class="notes" markdown="1">
-01–12、14 用 vLLM v0.35.0（2026-12-07），其余各篇用 v0.27.1（2026-08-11）。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
+01–14 用 vLLM v0.35.0（2026-12-07），其余各篇用 v0.27.1（2026-08-11）。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
 </aside>
 
 ---
@@ -98,13 +98,13 @@ flowchart TB
 | 机制 | 输出分布 | 归属 |
 |---|---|---|
 | 投机解码 | 不变（拒绝采样保证无损） | 07 执行效率 |
-| 采样参数、结构化输出 | 改变「输出什么」 | 13 输出在变 |
+| 采样参数、结构化输出 | 改变「输出什么」 | 13 输出形态的扩展 |
 | multi-LoRA、多模态 | 每个请求带进来的东西不同 | 12 请求形态的扩展 |
 
 **变化段按粒度排：请求级（输入、输出，同一 batch 逐请求不同）→ 部署级（模型、硬件，实例启动时定下）。**
 
 <aside class="notes" markdown="1">
-01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-architecture-overview.html](/vllm-architecture-overview.html)；04 [/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)；05 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；06 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；07 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)；08 [/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)；09 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；10 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；11 [/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)；12 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；13 [/output-changes-sampling-and-structured-output.html](/output-changes-sampling-and-structured-output.html)；14 [/tuning-from-symptoms-to-parameters.html](/tuning-from-symptoms-to-parameters.html)；15 [/model-adaptation-architecture.html](/model-adaptation-architecture.html)；16 [/hardware-abstraction-and-portability.html](/hardware-abstraction-and-portability.html)；17 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)；18 [/future-of-serving-infra.html](/future-of-serving-infra.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
+01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-architecture-overview.html](/vllm-architecture-overview.html)；04 [/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)；05 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；06 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；07 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)；08 [/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)；09 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；10 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；11 [/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)；12 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；13 [/output-shapes-sampling-and-structured-output.html](/output-shapes-sampling-and-structured-output.html)；14 [/tuning-from-symptoms-to-parameters.html](/tuning-from-symptoms-to-parameters.html)；15 [/model-adaptation-architecture.html](/model-adaptation-architecture.html)；16 [/hardware-abstraction-and-portability.html](/hardware-abstraction-and-portability.html)；17 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)；18 [/future-of-serving-infra.html](/future-of-serving-infra.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
 </aside>
 
 ---
@@ -1147,64 +1147,74 @@ flowchart TB
 
 ---
 
-## 13 · 输出在变：采样参数与结构化输出
+## 13 · 输出形态的扩展：采样参数与结构化输出
 
-**同一 batch 每行按自己的采样参数；grammar 变成每步一张 16 KB / 行的 bitmask**
+**同一 batch 每行按自己的采样参数；历史按槽位常驻 GPU；grammar 变成每步一张 16 KB / 行的 bitmask**
 
 ![结构化输出生效的四个位置](/img/in-post/decoding-extensions-structured-output-positions.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文：[/output-changes-sampling-and-structured-output.html](/output-changes-sampling-and-structured-output.html)。采样参数改分布本身、结构化输出改分布的支撑集；参数按 batch 维张量向量化，penalties 每步搬历史输出；grammar 在调度器侧异步编译，与投机解码同开时逐个 draft 位置对账；TP 下每个 rank 都拿到完整 logits、各自采样，GrammarOutput 广播到所有 worker。（版本提示：Model Runner V2 有独立采样器 `vllm/v1/worker/gpu/sample/` 和新的 logits processor 接口；结构化输出的调度器侧不变。）
+原文：[/output-shapes-sampling-and-structured-output.html](/output-shapes-sampling-and-structured-output.html)。采样参数改分布本身、结构化输出改分布的支撑集；参数和历史写在每个请求固定的槽位里，每步只算「行 → 槽位」的映射；grammar 在调度器侧异步编译，与投机解码同开时每个 draft 位置一行掩码；TP 下每个 rank 都拿到完整 logits、各自采样，GrammarOutput 广播到所有 worker。采样器在 `vllm/v1/worker/gpu/sample/`。
 </aside>
 
 <!-- v -->
 
 ### 两类输出变化落在哪几层
 
-| 层 | 采样语义 | 结构化输出 |
+| 层 | 采样参数与历史 | 结构化输出 |
 |---|---|---|
 | API | 校验参数 | 校验 schema、选后端 |
 | Scheduler | —— | 异步编译 grammar、每步填 bitmask、推进 FSM |
 | KV Cache | —— | —— |
-| ModelRunner / Sampler | 每请求参数按行向量化 | GPU 上按行打掩码 |
-| 多卡 | TP 每 rank 各自采样；PP 末 stage 采样 | `GrammarOutput` 广播给所有 worker |
+| ModelRunner / Sampler | 参数、历史按槽位存；每行按映射取 | GPU 上按行打掩码 |
+| 多卡 | TP 默认每 rank 各自采样；PP 末 stage 采样 | `GrammarOutput` 广播给所有 worker |
 | PD 分离 | 参数随请求交接 | P、D 各编译一次，都落在 TTFT 上 |
 
 <aside class="notes" markdown="1">
-原文：[/output-changes-sampling-and-structured-output.html#5-变化落在哪几层](/output-changes-sampling-and-structured-output.html#5-变化落在哪几层)。KV Cache 一行是空的，这本身就是结论：输出语义的变化不影响状态怎么存，不同参数、不同 grammar 产生的都是普通 token，KV 与 prefix cache 不需要多一个键（对比《请求形态的扩展》：LoRA 和多模态都要往块哈希里加 `extra_keys`）。代价：采样语义几乎为零，值得算的是 penalties（每步两张 `[B, V+1]` int64 直方图 + 历史输出上传）和 `seed`；结构化输出几乎全在 CPU 与 TTFT——编译、每步填 bitmask、FSM 推进，GPU 只有一个掩码 kernel。batch=64 全开 JSON：每步 H2D 64 × 16 KB = 1 MB。
+原文：[/output-shapes-sampling-and-structured-output.html#4-各模块要做什么](/output-shapes-sampling-and-structured-output.html#4-各模块要做什么)。KV Cache 一行是空的，这本身就是结论：输出的变化不影响状态怎么存，不同参数、不同 grammar 产生的都是普通 token，KV 与 prefix cache 不需要多一个键（对比《请求形态的扩展》：LoRA 和多模态都要往块哈希里加 `extra_keys`）。代价：采样参数几乎为零，值得算的是 penalties 的计数表（每槽位 501 KiB，1024 个槽位 501 MiB，没人用也占）；结构化输出几乎全在 CPU 与 TTFT——编译、每步填 bitmask、FSM 推进，GPU 只有一个掩码 kernel。batch=64 全开 JSON：每步 H2D 64 × 16 KB = 1 MB。
 </aside>
 
 <!-- v -->
 
-### Sampler 流水线：先共用、再分叉、按行合流
+### 固定槽位：batch 的行变了，状态不搬
 
-![Sampler 的流水线：batch 2 行、词表 6 个 token 逐段处理](/img/in-post/output-changes-sampling-and-structured-output-sampler-steps.svg){: style="max-height: 460px"}
+![请求增删时槽位不动，只有行到槽位的映射变化](/img/in-post/output-shapes-request-slots.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /output-changes-sampling-and-structured-output.html 第二章第 2 节，原文里这张图可以逐步播放。r0 greedy、`logit_bias` 给 t3 加 1.5：1 + 1.5 = 2.5 超过 t1 的 2，greedy 从 t1 变成 t3，所以 bias 排在 greedy 之前。r1 的 t2 扣 presence 0.5：2.4 → 1.9；温度 0.8 后 top-k = 3 砍掉 t1、t4、t5，top-p = 0.9 再砍 t3（升序累加 0.074 ≤ 0.1）；除以 Exp(1) 噪声后 1.018 > 0.659，抽到 t2。greedy 行温度先换成 1，也被抽了一次（t0），最后 `torch.where` 按温度取 greedy，得到 [3, 2]。
+原文：[/output-shapes-sampling-and-structured-output.html#1-固定槽位状态不跟着-batch-的行走](/output-shapes-sampling-and-structured-output.html#1-固定槽位状态不跟着-batch-的行走)。B、D、F 结束，槽位 4、2、0 依次还回空闲列表；G 拿到最后还回的 0，参数重写、计数清零。A、C、E 换了行号，槽位没变。这一步只上传映射 [5, 3, 1, 0]。自定义处理器的 `add_request()` 在参数没设时也要写默认值，否则会用上上一个请求的参数。
+</aside>
+
+<!-- v -->
+
+### Sampler 流水线：整批走同一条，不拆 greedy
+
+![Sampler 的流水线：batch 2 行、词表 6 个 token 逐段处理](/img/in-post/output-shapes-sampling-and-structured-output-sampler-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /output-shapes-sampling-and-structured-output.html 第二章第 2 节，原文里这张图可以逐步播放。r0 greedy、`logit_bias` 给 t3 加 1.5：1 + 1.5 = 2.5 超过 t1 的 2，greedy 从 t1 变成 t3。r1 的 t2 扣 presence 0.5：2.4 → 1.9；温度 0.8 后 top-k = 3 砍掉 t1、t4、t5，top-p = 0.9 再砍 t3（t0 + t2 已到 0.926）；加上 Gumbel 噪声后 t2 是 3.11，超过 t0 的 2.70，抽到 t2。r0 温度为 0，不缩放也不加噪声，取最大就是 t3，得到 [3, 2]。logprobs 默认从原始 logits 上取。
 </aside>
 
 <!-- v -->
 
 ### 投机解码下：每个 draft 位置一行 bitmask
 
-![投机解码下沿 draft 逐行填 bitmask、rollback、再按实际输出推进](/img/in-post/output-changes-sampling-and-structured-output-spec-bitmask-steps.svg){: style="max-height: 460px"}
+![投机解码下沿 draft 逐行填 bitmask、rollback、再按实际输出推进](/img/in-post/output-shapes-sampling-and-structured-output-spec-bitmask-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /output-changes-sampling-and-structured-output.html 三.4，原文里这张图可以逐步播放。grammar `{"n": <整数>}`，已输出 `{"n":`，draft [4, 2, }]：按 S0 填 row 0（只允许数字），`accept_tokens` 假设推进到 S1、S2 填 row 1、row 2（数字和 }），推进到 S3 填 bonus 行（只允许 EOS），然后 `rollback(3)`。GPU 上接受 4、2，拒绝 }，recovered token 按 row 2 采到 7；调度器 num_accepted = 2、num_rejected = 1，`accept_tokens([4, 2, 7])` 推进到 `{"n":427`。
+原文 /output-shapes-sampling-and-structured-output.html 第五章第 2 节，原文里这张图可以逐步播放。grammar `{"n": <整数>}`，已输出 `{"n":`，draft [4, 2, }]：按 S0 填 row 0（只允许数字），`accept_tokens` 假设推进到 S1、S2 填 row 1、row 2（数字和 }），推进到 S3 填 bonus 行（只允许 EOS），然后 `rollback(3)`。GPU 上接受 4、2，拒绝 }，recovered token 按 row 2 采到 7；调度器 num_accepted = 2、num_rejected = 1，`accept_tokens([4, 2, 7])` 推进到 `{"n":427`。
 </aside>
 
 <!-- v -->
 
 ### 多卡与 PD 下：谁采样、grammar 在哪编译
 
-- **TP**：logits all-gather 到每个 rank，各 rank 用同一种子各自采样，只有 `output_rank` 回复
-- **PP**：只有末 stage 采样；异步调度下把采出的 token 广播回其他 stage
+- **TP**：默认 logits all-gather 到每个 rank，各自采样、结果相同，只有 `output_rank` 回复<br/>`enable_batch_sharded_sampling`：请求分给各 rank，每个 rank 只采自己那几个
+- **PP**：只有末 stage 采样，再把采出的 token 广播给其他 stage
 - **DP**：每个 DP rank 自己的调度器编译 grammar，同一 schema 打到 4 个 rank 编译 4 次
 - **PD**：P、D 两侧各编译一次 grammar；D 上编译排在 KV 拉取之前，串行
 
 <aside class="notes" markdown="1">
-原文：[/output-changes-sampling-and-structured-output.html#四多卡与-pd-分离下的适配](/output-changes-sampling-and-structured-output.html#四多卡与-pd-分离下的适配)。TP：`lm_head` 按词表切，`Platform.use_all_gather()` 默认 True，CUDA 平台每个 rank 都得到完整 `[num_tokens, V]`；`sample_tokens(grammar_output)` 经共享内存一次广播；各 rank 自己采是为了让下一步输入直接留在本 rank 的 `InputBatch`，省一次广播，前提是 `set_random_seed(model_config.seed)` 对齐随机状态。例子 batch=64、TP=8：完整 bf16 logits 约 16 MB、每卡贡献 2 MB，all-gather 在 NVLink 上几十微秒。`external_launcher` 下每个 TP rank 一个调度器，异步编译会让各 rank 状态转换时刻不同而死锁，所以改同步编译。PD（NIXL toy proxy）：P 收到 `max_tokens=1` 的请求，同样等 grammar 就绪才调度、用掩码采出一个会被丢弃的 token；P 上的编译落在 $$Q_P$$，D 上的串在 $$T_{\text{handoff}}$$ 前。缓解：xgrammar 缓存让重复 schema 几乎免费；proxy 可在发往 P 的请求里去掉结构化输出参数。
+原文：[/output-shapes-sampling-and-structured-output.html#六多卡与-pd-分离](/output-shapes-sampling-and-structured-output.html#六多卡与-pd-分离)。TP：`lm_head` 按词表切，`Platform.use_all_gather()` 默认 True，CUDA 平台每个 rank 都得到完整 `[num_tokens, V]`；`sample_tokens(grammar_output)` 经共享内存一次广播；各 rank 自己采是为了让下一步输入直接留在本 rank 的 GPU 上，省一次广播，前提是各 rank 的 seed 相同。例子 batch=64、TP=8：完整 bf16 logits 约 16.4 MB，默认每个 rank 收 14.4 MB、采 64 个请求；按请求分时收 1.8 MB、采 8 个。`external_launcher` 下每个 TP rank 一个调度器，异步编译会让各 rank 状态转换时刻不同而死锁，所以改同步编译。PD（NIXL toy proxy）：P 收到 `max_tokens=1` 的请求，同样等 grammar 就绪才调度、用掩码采出一个会被丢弃的 token；P 上的编译落在 $$Q_P$$，D 上的串在 $$T_{\text{handoff}}$$ 前。缓解：xgrammar 缓存让重复 schema 几乎免费；proxy 可在发往 P 的请求里去掉结构化输出参数。
 </aside>
 
 ---

@@ -496,7 +496,7 @@ Table: PD 分离与多级缓存对照
 
 ## 九、解码的扩展
 
-[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)（投机解码）、[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)（multi-LoRA 与多模态）与[《输出在变》](/output-changes-sampling-and-structured-output.html)（结构化输出）讲的几类扩展两边都有，差别在清单与默认值。
+[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)（投机解码）、[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)（multi-LoRA 与多模态）与[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html)（结构化输出）讲的几类扩展两边都有，差别在清单与默认值。
 
 | 能力 | vLLM | SGLang |
 |---|---|---|

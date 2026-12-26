@@ -14,7 +14,7 @@ updated: 2026-12-11
 > **NOTE** 本文基于 vLLM v0.27.1（tag `6e448d0`, 2026-08-11）源码剖析。文中文件路径、类名和函数名均以该版本为准；vLLM 迭代很快，阅读时请以你手上的版本对照。
 
 
-前面几篇先解决一个固定模型如何被高效地调度、缓存、执行和扩展，再看请求可见的契约怎样变——输入（[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)：一个请求带自己的 LoRA、带几张图片）与输出（[《输出在变》](/output-changes-sampling-and-structured-output.html)：采样参数与结构化输出）。这一篇换到模型本身。模型世界变化极快：MLA、MoE、MTP、Mamba、各种量化格式和权重布局层出不穷，而每一种差异都会往下捅穿好几层——Attention Kernel、KV Cache 布局、调度预算、并行与通信都可能被牵动。它是四种外部变化——输入在变（《请求形态的扩展》）、《输出在变》、模型在变（本篇）、硬件在变（[《硬件解耦》](/hardware-abstraction-and-portability.html)）——里的第三种：同样要问这种变化应该停在哪一层。
+前面几篇先解决一个固定模型如何被高效地调度、缓存、执行和扩展，再看请求可见的契约怎样变——输入（[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)：一个请求带自己的 LoRA、带几张图片）与输出（[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html)：采样参数与结构化输出）。这一篇换到模型本身。模型世界变化极快：MLA、MoE、MTP、Mamba、各种量化格式和权重布局层出不穷，而每一种差异都会往下捅穿好几层——Attention Kernel、KV Cache 布局、调度预算、并行与通信都可能被牵动。它是四种外部变化——输入在变（《请求形态的扩展》）、输出在变（《输出形态的扩展》）、模型在变（本篇）、硬件在变（[《硬件解耦》](/hardware-abstraction-and-portability.html)）——里的第三种：同样要问这种变化应该停在哪一层。
 
 本篇的核心问题是：
 

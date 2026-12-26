@@ -146,7 +146,7 @@ flowchart TB
 - **① 调度**决定给谁算、算几个。7 个 token 里，R0 占 3 个，其余各 1 个（[《Scheduler》](/scheduler-batch-and-fairness.html)）；
 - **② 显存**给新 token 找位置。R1 的 KV 放在块 3 和块 1，两块不相邻也没关系（[《KV Cache》](/kv-cache-memory-core.html)）；
 - **③ 执行**把 7 个 token 拼成一条，一次算完。同时处理 5 个请求，权重只读一遍（[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)）；
-- **④ 采样**每个请求取最后一个 token 的结果，R0 的前两个 token 只为留下 KV（[《输出在变》](/output-changes-sampling-and-structured-output.html)）；
+- **④ 采样**每个请求取最后一个 token 的结果，R0 的前两个 token 只为留下 KV（[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html)）；
 - **⑤ 返回**把 token 变回文本发给客户端（[《从 token 到响应》](/tokens-to-response-output-parsing.html)）。
 
 后面讲机制时，会反复用到这个例子。
@@ -328,11 +328,11 @@ Table: 真实负载的几个基本数字（估算）
 
 「一个模型、一份权重、一串 token」的假设不再成立。这一篇看它在哪里被打破，又怎样补上。
 
-**13 [《输出在变》](/output-changes-sampling-and-structured-output.html)**
+**13 [《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html)**
 
 > **同一批请求各有各的采样参数，有的还要求输出合法 JSON，在哪里处理？[^q13]**
 
-讲采样怎样逐行按参数处理，语法约束怎样变成每一步的掩码，以及它们为什么会影响调度。
+「每个请求一行 logits、按同一套规则采样、不看历史、每个 token 都能选」的默认约定不再成立。这一篇看采样怎样逐行按参数处理，历史怎样按槽位记下来，语法约束怎样变成每一步的掩码，以及它为什么会影响调度。
 
 ### 第五段：把它调好
 
@@ -385,7 +385,7 @@ Table: 真实负载的几个基本数字（估算）
 | 广播给每张卡 | EngineCore → Worker | `vllm/v1/executor/` | [《Multi-GPU》](/multi-gpu-scaling-strategies.html) |
 | 准备输入，执行模型 | Worker | `vllm/v1/worker/`、`vllm/v1/attention/` | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
 | 模型本身的代码 | Worker | `vllm/model_executor/` | [《模型适配》](/model-adaptation-architecture.html) |
-| 采样 | Worker | `vllm/v1/sample/`、`vllm/v1/worker/gpu/sample/` | [《输出在变》](/output-changes-sampling-and-structured-output.html) |
+| 采样 | Worker | `vllm/v1/worker/gpu/sample/`、`vllm/v1/worker/gpu/states.py` | [《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html) |
 | KV 送出去、取回来 | EngineCore 与 Worker | `vllm/distributed/kv_transfer/`、`vllm/v1/kv_offload/` | [《PD 分离》](/prefill-decode-disaggregation.html)<br/>[《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
 | token 变回文本和字段 | API Server | `vllm/v1/engine/`、`vllm/parser/` | [《从 token 到响应》](/tokens-to-response-output-parsing.html) |
 
@@ -407,9 +407,9 @@ Table: 顺着一个请求读源码，各段在哪个目录、哪一篇
 
 ### 版本与硬件基线
 
-- **源码**：每篇开头写明所用的版本。01–12、14 这十三篇用 **vLLM v0.35.0**（tag `4cc0dd4`，2026-12-07），其余各篇用 **vLLM v0.27.1**（tag `6e448d0`，2026-08-11）。文中的路径、类名和函数名以该篇的版本为准；
+- **源码**：每篇开头写明所用的版本。01–14 这十四篇用 **vLLM v0.35.0**（tag `4cc0dd4`，2026-12-07），其余各篇用 **vLLM v0.27.1**（tag `6e448d0`，2026-08-11）。文中的路径、类名和函数名以该篇的版本为准；
 - **两个版本之间，读源码时最需要注意的变化**：
-  - **执行侧换了实现**：v0.35.0 删除了 `vllm/v1/worker/gpu_model_runner.py`，执行代码都在 `vllm/v1/worker/gpu/` 下。[《输出在变》](/output-changes-sampling-and-structured-output.html)里讲旧文件的部分，概念仍然适用，类名和文件要换；
+  - **执行侧换了实现**：v0.35.0 删除了 `vllm/v1/worker/gpu_model_runner.py`，执行代码都在 `vllm/v1/worker/gpu/` 下。其余各篇提到旧文件的地方，概念仍然适用，类名和文件要换；
   - **调度**：已经占着 KV 块的等待请求进入单独的队列，优先于普通等待请求；
   - **前缀缓存**：sha256 类哈希默认就有固定的起始值，不必再设 `PYTHONHASHSEED`；
   - **默认值**：每步的 token 预算 `max_num_batched_tokens`，在线服务在 160 GB 及以上显存的卡上默认 16384，在 H100（80 GB）上仍是 8192；
@@ -443,7 +443,7 @@ vLLM 的版本会变，类名也会变，但分析方法不变。遇到一个新
 [^q10]: 读长 prompt 会拉长这一步，让正在生成的请求卡顿；两个阶段的瓶颈不同，适合的批次和卡数也不同。拆开后，prefill 实例算完把 KV 传给 decode 实例，一个请求传一次，确认收到后才能释放。prompt 短、负载低或网络慢时，不值得拆。详见[《PD 分离》](/prefill-decode-disaggregation.html)。
 [^q11]: 可以放到 CPU 内存、磁盘或远端。Llama-3-70B、8 张 H100、2000 token 的前缀，重算约 89 ms；从 CPU 取约 1.3 ms，从 50 GB/s 的远端内存取约 13 ms，从 7 GB/s 的单块 SSD 取约 94 ms。很短的前缀会输在查索引、建连接的固定开销上。详见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
 [^q12]: 能。LoRA 用一个 kernel 处理全批，按行号取各自 adapter 的权重，adapter 放在预先分好的槽位里；图片先由 encoder 单独算成 embedding，再盖到占位 token 的位置上。两者都要把 adapter 名或图片哈希写进块哈希，否则会错误地共用 KV。代价分别是固定占用的显存，和图片 token 的 KV。详见[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)。
-[^q13]: 都在采样这一步。温度、top-p 等按行组成张量，一次处理全批；语法约束编译后，每一步给出一张掩码，把不合法的 token 屏蔽掉。它们会影响调度，是因为语法没编译好之前请求不能开始，掩码又取决于上一步选出的 token。详见[《输出在变》](/output-changes-sampling-and-structured-output.html)。
+[^q13]: 都在采样这一步。温度、top-p 等写在每个请求固定的槽位里，每一行按映射去取，一次处理全批；语法约束编译后，每一步给出一张掩码，把不合法的 token 屏蔽掉。它们会影响调度，是因为语法没编译好之前请求不能开始，掩码又取决于上一步选出的 token。详见[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html)。
 [^q14]: 先把指标拆开：TTFT 拆成排队和读 prompt；ITL 分均值和 P99，均值高说明每一步都太重，只有 P99 高多半是抢占，或者混进了大段 prompt。再看碰到了哪道限制：入口、名额、每步预算、KV 池，只有调碰到的那一道才有用。每个参数都是拿一个指标换另一个：`max_num_batched_tokens` 和 `max_num_seqs` 调大，一步多装东西，吞吐上升，这一步也变长。详见[《线上调优》](/tuning-from-symptoms-to-parameters.html)。
 [^q15]: 看差异有多深。只是层的组合不同，写一个模型类、注册就行；注意力的状态形式变了（例如 MLA、Mamba），KV 管理也要跟着变，这一类最费事；计算方式变了，要加专门的 kernel。模型用 `SupportsLoRA`、`SupportsPP` 这样的协议声明能力，引擎据此决定能开哪些功能。详见[《模型适配》](/model-adaptation-architecture.html)。
 [^q16]: 核心代码只问「有没有这个能力」，不问「是什么芯片」。设备差异集中在 `Platform`、Worker、attention 后端和 kernel 里，树外插件通过入口点注册，不改主仓库。性能特性抹不平，例如 CUDA Graph，只能各平台各自实现。详见[《硬件解耦》](/hardware-abstraction-and-portability.html)。

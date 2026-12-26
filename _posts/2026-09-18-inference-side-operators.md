@@ -722,7 +722,7 @@ Table: Llama 3 8B 的权重换成 4 bit 后 decode 步读权重的下限（H100�
 
 每一步都要重新判断走哪个：这一批里没有请求用 top-k 或 top-p、有贪心请求、有显式指定 seed 的请求、要返回处理后的 logprobs，四种情况任何一种出现就不走 FlashInfer。**需要可复现的请求因此落到 vLLM 自己的 kernel 上**；让指定了 seed 的请求走只保证统计等价的实现，结果就不可复现。
 
-四步的手算与 Gumbel-max 的原理见[《采样算子——每步按请求选实现》的「采样算什么」](/sampling-operators.html#二采样算什么)，两个实现与每步的排除条件见[「每步怎样选实现」](/sampling-operators.html#五每步怎样选实现)。采样参数的语义（temperature、top-k、top-p、惩罚项）在[《大模型推理系统揭秘（13）：输出在变：采样参数与结构化输出》](/output-changes-sampling-and-structured-output.html)里讲过。
+四步的手算与 Gumbel-max 的原理见[《采样算子——每步按请求选实现》的「采样算什么」](/sampling-operators.html#二采样算什么)，两个实现与每步的排除条件见[「每步怎样选实现」](/sampling-operators.html#五每步怎样选实现)。采样参数的语义（temperature、top-k、top-p、惩罚项）在[《大模型推理系统揭秘（13）：输出形态的扩展：采样参数与结构化输出》](/output-shapes-sampling-and-structured-output.html)里讲过。
 
 ### 5. 可被 CUDA Graph 捕获
 

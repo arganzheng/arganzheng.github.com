@@ -120,7 +120,7 @@ flowchart TB
 3. **top-p**：从大到小累加概率，一过 p 就停，后面的全删；
 4. **抽样**：剩下的换成概率，按概率抽一个。
 
-每个参数怎样取值，见[《输出在变：采样参数与结构化输出》的「采样语义」一章](/output-changes-sampling-and-structured-output.html#二采样语义让同一个-batch-里的每一行按自己的规矩走)。
+每个参数怎样取值，见[《输出形态的扩展：采样参数与结构化输出》的「采样参数」一章](/output-shapes-sampling-and-structured-output.html#二采样参数每个请求用自己的规则)。
 
 ### 3. 加噪声取最大：不用算概率也能抽
 

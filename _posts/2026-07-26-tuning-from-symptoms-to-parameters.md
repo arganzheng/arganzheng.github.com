@@ -195,7 +195,7 @@ Table: 症状、确认方法与先动的参数
 - **`n` 是翻倍的请求**。`n=4` 的一个请求，引擎会当成 4 个来跑：占 4 个名额，各自生成、各自占 KV，只有相同的 prompt 部分可以共用。用户请求数没有变，处理中的请求却多了 3 倍，原因往往在这里。
 - **`logprobs` 每一步都有代价**。每生成一个 token，都要在整个词表里挑出概率最大的几个，再传回 CPU、转成文字发出去。要的个数越多，这些工作越多。
 
-每一行背后的机制，请求和 KV 的部分在[《Scheduler》](/scheduler-batch-and-fairness.html)和[《KV Cache》](/kv-cache-memory-core.html)，异步调度、CUDA Graph 和投机解码在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)，结构化输出在[《采样与结构化输出》](/output-changes-sampling-and-structured-output.html)，LoRA 在[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)，加卡和加副本在[《Multi-GPU》](/multi-gpu-scaling-strategies.html)和[《PD 分离》](/prefill-decode-disaggregation.html)，把 KV 放到 CPU 内存在[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
+每一行背后的机制，请求和 KV 的部分在[《Scheduler》](/scheduler-batch-and-fairness.html)和[《KV Cache》](/kv-cache-memory-core.html)，异步调度、CUDA Graph 和投机解码在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)，结构化输出在[《采样与结构化输出》](/output-shapes-sampling-and-structured-output.html)，LoRA 在[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)，加卡和加副本在[《Multi-GPU》](/multi-gpu-scaling-strategies.html)和[《PD 分离》](/prefill-decode-disaggregation.html)，把 KV 放到 CPU 内存在[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
 
 ### 4. PD 分离部署的症状
 

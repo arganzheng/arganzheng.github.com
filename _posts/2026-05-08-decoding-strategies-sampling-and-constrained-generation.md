@@ -5,7 +5,7 @@ title: "高效推理与压缩（01）：解码策略、采样与约束生成"
 subtitle: "Decoding Strategies: Sampling, Truncation, Penalties and Constrained Generation"
 tags: [AI, LLM, Inference, Decoding]
 catalog: true
-updated: 2026-10-18
+updated: 2026-12-26
 ---
 
 模型的一次前向给出的不是一个 token，是一个 $$V$$ 维的分布。从这个分布里取一个 token 的规则——greedy、beam、temperature、top-k、top-p、min-p、重复惩罚、语法约束——统称解码策略。它不改变模型的任何参数，不改变一次前向的成本，但决定了用户看到的每一个字、决定了评测报出的每一个数字、也决定了 RL 训练时策略探索到什么。同一个模型在 GSM8K 上，greedy 报 78、temperature 0.6 采样报 76、多次采样投票报 85——三个数字都"对"，说的是不同的事。
@@ -102,7 +102,7 @@ flowchart TB
 图中是概念顺序；同一组参数在不同推理框架里的实际执行顺序不同（源码对照见第三章）：
 
 - Hugging Face Transformers：重复 / prefix 处理器在前；temperature → top-k → top-p → min-p。
-- vLLM：token allowlist / bad words → penalties → temperature → min-p → top-k / top-p。
+- vLLM：logit_bias（含 token 白名单）→ penalties → bad words → temperature → min-p → top-k / top-p。
 
 ### 2. temperature 调大，pass@1 与 pass@64 各怎么变
 
@@ -113,7 +113,7 @@ flowchart TB
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 搜索 | greedy 的短视<br/>beam search 的长度偏差与重复<br/>开放式 chat 为什么通常选采样 |
-| 三 | 变形与截断 | temperature 与熵的推导<br/>top-k / top-p / min-p 各裁掉什么<br/>框架中的组合顺序 |
+| 三 | 变形与截断 | temperature 与熵的推导<br/>top-k / top-p / min-p 各裁掉什么<br/>框架中的组合顺序<br/>按概率抽一个 token：Gumbel-max |
 | 四 | 重复惩罚 | 三种惩罚的数学<br/>副作用<br/>为什么推理模型要关掉它 |
 | 五 | 约束解码 | 语法 → 状态机 → token mask<br/>两种编译策略<br/>预处理成本<br/>对分布的影响 |
 | 六 | 多步：多次采样与选择 | self-consistency、best-of-n、pass@k 的无偏估计；test-time compute |
@@ -229,13 +229,45 @@ Table: 三种截断在不同分布形状上裁掉的部分
 
 ### 6. 组合顺序
 
-组合顺序由框架实现决定。当前 Hugging Face Transformers `generate` 先加入 repetition penalty、prefix constraint 等 processor；采样 warper 随后按 temperature → top-k → top-p → min-p 执行。[源码](https://github.com/huggingface/transformers/blob/v5.8.0/src/transformers/generation/utils.py#L1234-L1251) vLLM 的 sampler 文档列出的顺序是 token allowlist / bad words → penalties → temperature → min-p → top-k / top-p。[Sampler 文档](https://docs.vllm.ai/en/stable/api/vllm/v1/sample/sampler/)
+组合顺序由框架实现决定。当前 Hugging Face Transformers `generate` 先加入 repetition penalty、prefix constraint 等 processor；采样 warper 随后按 temperature → top-k → top-p → min-p 执行。[源码](https://github.com/huggingface/transformers/blob/v5.8.0/src/transformers/generation/utils.py#L1234-L1251) vLLM 的顺序是 logit_bias（含 token 白名单）→ penalties → bad words → temperature → min-p → top-k / top-p。[源码](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/v1/worker/gpu/sample/sampler.py#L223-L273)
 
 **先温度再截断**时，截断作用在温度变形后的分布上——这是 top-p 在高温下失效的原因（上一节）。先截断再调温度，则先按原始分布决定保留谁。不要把某个框架的顺序当成通用规则。
 
 min-p 的论文建议的顺序是 temperature → min-p，让阈值在变形后的分布上计算；但因为它的相对性，两种顺序的差别比 top-p 小得多。
 
 **不要同时开三个截断**。top-k 与 top-p 同时开时，通常是较严的一个先决定候选集。各模型的推荐值见第七章。
+
+### 7. 抽样：按概率抽一个 token
+
+截断之后，要按剩下的概率抽出一个 token。有两种等价的做法。
+
+**先算概率再抽**：softmax 得到每个 token 的概率，从头累加，看一个 0 到 1 之间的随机数落在哪一段。它要先对整行求和，再累加一遍。
+
+**加噪声取最大（Gumbel-max）**：给每个 logit 加一个随机数，直接取最大的那个：
+
+$$
+g_i = -\ln(-\ln u_i),\qquad \text{sampled} = \arg\max_i\,(z_i + g_i)
+$$
+
+$$u_i$$ 是 0 到 1 之间的均匀随机数，每个 token 各取一个；$$z_i$$ 是温度和截断之后的 logit，被截掉的是 $$-\infty$$，加什么都不会被选中。
+
+用三个 token 走一遍，$$z = (2, 1, 0)$$：
+
+| token | logit | softmax 概率 | 随机数 u | 噪声 g | 相加 |
+|---|---|---|---|---|---|
+| A | 2 | 0.665 | 0.3 | −0.19 | 1.81 |
+| B | 1 | 0.245 | 0.8 | 1.50 | **2.50**，被选中 |
+| C | 0 | 0.090 | 0.5 | 0.37 | 0.37 |
+
+Table: 三个 token 用加噪声取最大抽一次
+
+这一次抽中的是 B，它的概率不是最高的，靠噪声赢了。换一组随机数，结果会变。抽很多次，A、B、C 被抽中的比例趋向 0.665、0.245、0.090，也就是 softmax 的概率。原因如下：
+
+1. $$z_i + g_i$$ 取负再取指数，得到 $$t_i = -\ln u_i / e^{z_i}$$，所以 $$z_i + g_i$$ 最大等价于 $$t_i$$ 最小；
+2. $$-\ln u_i$$ 服从速率为 1 的指数分布，除以 $$e^{z_i}$$ 之后，$$t_i$$ 服从速率为 $$e^{z_i}$$ 的指数分布。可以把它看成一个闹钟响的时刻，logit 越大，平均响得越早；
+3. 几个独立的指数分布里，第 i 个最先到的概率等于它的速率占总速率的比例：$$e^{z_i} / \sum_j e^{z_j}$$，正是 softmax。
+
+它在推理引擎里常用，有两个原因：每个 token 只看自己，不用先对整行求和；不加噪声就是 greedy，同一批里 greedy 和随机采样的请求可以一起算。
 
 ## 四、重复惩罚
 

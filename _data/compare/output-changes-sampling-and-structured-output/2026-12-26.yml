@@ -1,0 +1,121 @@
+# 改前 / 改后 for /versions/output-changes-sampling-and-structured-output/2026-12-26/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "标题和开头"
+    old: c-intro-old.webp
+    new: c-intro-new.webp
+    what: "标题改成《输出形态的扩展：采样参数与结构化输出》，网址一起改。开头说明输入、输出、模型、硬件四种变化各由哪一篇讲。"
+    why: "和上一篇《请求形态的扩展》对称，说明这一组文章讲的是 vLLM 的扩展性。"
+  - title: "主线图"
+    old: c-main-old.webp
+    new: c-main-new.webp
+    what: "三个默认约定列在第一个框里，后面三章一章处理一个，再放到投机解码、多卡和 PD 分离下。"
+    why: "原图按两类变化分，看不出采样依赖历史是单独的一件事。"
+  - title: "三个进程的分工"
+    old: c-proc-old.webp
+    new: c-proc-new.webp
+    what: "原图保留，更新 Worker 和 Sampler 两个框：参数、历史按槽位保存，整批走一条流水线。"
+    why: "v0.35.0 不再每步重建直方图，也没有 greedy 和随机两条支路。"
+  - title: "从 hidden_states 到 token"
+    old: c-chain-old.webp
+    new: c-chain-new.webp
+    what: "原图保留，改两处文字：TP 下是 all-gather，每个 rank 都有整行；Sampler 的参数名更新。"
+    why: "原图写「gather 到一张卡」，和正文、源码都不一致。"
+  - title: "采样参数：Sampler 的流水线"
+    old: c-pipe-old.webp
+    new: c-pipe-new.webp
+    what: "流程图保留「会不会改变 argmax」的分组，去掉 greedy / 随机两条支路，最后一步换成加噪声取最大。"
+    why: "v0.35.0 的采样器重写了，greedy 和随机采样走同一条路。"
+  - title: "采样参数：逐步演示"
+    old: c-anim-old.webp
+    new: c-anim-new.webp
+    what: "同样两个请求、同样的 logits，步骤换成新版本的顺序，共 9 步。最后两步是加噪声取最大、从原始 logits 算 logprobs。"
+    why: "旧动画里的 torch.where 合流在新版本里已经没有了。"
+  - title: "采样参数：抽样怎样做"
+    new: c-gumbel-new.webp
+    what: "新增一节，公式之后代入动画里的 r1 手算一次。推导补在《解码策略》第三章第 7 节。"
+    why: "新版本用这个办法，所以 seed 不再需要逐个请求循环。"
+  - title: "依赖历史输出的处理：固定槽位"
+    old: c-slots-old.webp
+    new: c-slots-new.webp
+    what: "在原图的三栏布局和 A–G 例子上改：请求增删时槽位不动，只换行到槽位的映射。"
+    why: "旧接口 BatchUpdate 已删除，状态不再跟着行搬动。"
+  - title: "依赖历史输出的处理：penalties 的计数表"
+    old: c-pen-old.webp
+    new: c-pen-new.webp
+    what: "新增一张数字图：采出 t2，这一格加 1，下一步三种 penalty 依次改 logits。"
+    why: "计数表现在常驻 GPU，代价从每步重建变成启动时占住 501 MiB。"
+  - title: "依赖历史输出的处理：自定义处理器"
+    old: c-proto-old.webp
+    new: c-proto-new.webp
+    what: "接口换成 v0.35.0 的五个方法，加一个完整的小例子，列出两处最容易写错的地方。"
+    why: "按旧接口写的插件在 v0.35.0 加载时就会报错。"
+  - title: "结构化输出：掩码怎样对上 logits"
+    old: c-mask-old.webp
+    new: c-mask-new.webp
+    what: "保留左右两张表和同样的三个请求，中间换成映射，下面写出两行怎样算。"
+    why: "新版本不重排掩码，只传一份映射。"
+  - title: "与投机解码同时开启：采样参数按行展开"
+    old: c-rows-old.webp
+    new: c-rows-new.webp
+    what: "新增一张图：6 行 logits 各查到哪个槽位、penalties 用哪些历史。正文改成 min_p、logit_bias、自定义处理器都能用。"
+    why: "原文说开投机时要禁用它们，v0.35.0 已经不禁用。"
+  - title: "与投机解码同时开启：掩码的逐步演示"
+    old: c-spec-old.webp
+    new: c-spec-new.webp
+    what: "动画的例子和步骤不变，只更新函数名和代码行。"
+    why: "和 v0.35.0 一致。"
+  - title: "与投机解码同时开启：一步之内的顺序"
+    old: c-order-old.webp
+    new: c-order-new.webp
+    what: "原图保留，改四处文字：所有行走同一条处理链、拒绝处换成 recovered token、speculator.propose()、trim_spec_tokens()。"
+    why: "原来的两条处理器链和函数名已经没有了。"
+  - title: "多卡：谁来采样"
+    old: c-tp-old.webp
+    new: c-tp-new.webp
+    what: "新增一张图，对比默认做法和 enable_batch_sharded_sampling，并算出每个 rank 收到多少数据。"
+    why: "v0.35.0 多了按请求分给各 rank 的做法，默认做法不变。"
+  - title: "《解码策略》：补上抽样的原理"
+    new: c-dec-new.webp
+    what: "第三章新增第 7 节，讲按概率抽和加噪声取最大为什么等价，带一个三个 token 的例子。vLLM 的处理顺序也按 v0.35.0 更正。"
+    why: "原理放在讲解码方法的文章里，这一篇只用小例子。"
+removed:
+  - item: "对象生命周期表、各层影响表（原第一章第 2、5 节）"
+    status: 合并
+    to: "第一章第 4 节一张表"
+    why: "两张表的行大多相同。"
+  - item: "一步之内的顺序（原第五章）"
+    status: 挪走
+    to: "第五章第 3 节"
+    why: "它讲的就是三种功能同时开启。"
+  - item: "与投机解码同时开启的两节（原第二章第 6 节、第三章第 4 节）"
+    status: 合并
+    to: "第五章"
+    why: "三章都讲完之后再看多行的情况。"
+  - item: "BatchUpdate、update_state()、AdapterLogitsProcessor"
+    status: 删了
+    to: "第三章第 1、4 节讲槽位和新接口"
+    why: "v0.35.0 已删除。"
+  - item: "每步重建两张 int64 直方图、上传历史输出"
+    status: 删了
+    to: "第三章第 2 节讲常驻的计数表"
+    why: "v0.35.0 已换成常驻 GPU、采出一个加 1。"
+  - item: "带 seed 的请求逐个循环"
+    status: 删了
+    to: "第二章第 4 节"
+    why: "噪声由 seed 和位置算出，不再需要循环。"
+  - item: "开投机解码时禁用 min_p、logit_bias、自定义处理器"
+    status: 删了
+    to: "第五章第 1 节说明现在都能用"
+    why: "v0.35.0 不再禁用。"
+  - item: "小 batch 走 PyTorch 排序的 top-p"
+    status: 删了
+    to: "第二章第 3 节讲现在的两条实现"
+    why: "v0.35.0 在 GPU 上不走这条路。"
+  - item: "PD 分离的 TTFT 分解公式"
+    status: 删了
+    to: "第六章第 4 节用文字说明编译加在哪两处；公式在[《PD 分离》](/prefill-decode-disaggregation.html)"
+    why: "结论不需要公式也能看懂。"
+  - item: "三张源码导航表"
+    status: 删了
+    to: "关键类和文件名在正文讲到的地方"
+    why: "文件和类名会随版本变，正文讲到的地方已经给出。"
