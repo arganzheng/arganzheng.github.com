@@ -1,0 +1,89 @@
+# 改前 / 改后 for /versions/api-server-text-in-text-out/2026-12-24/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "一篇拆成两篇，各有主线图"
+    old: c-main-old.webp
+    new: c-main-new.webp
+    what: "「进」成为[《从 messages 到 token》](/messages-to-tokens-chat-template.html)，「出」成为[《从 token 到响应》](/tokens-to-response-output-parsing.html)。两篇仍用同一个例子：232 个 token 进，20 个 token 出。"
+    why: "两件事发生在请求的一头一尾，分开后各自跟着阅读顺序讲。"
+  - title: "输入：渲染流水线"
+    old: c-pipe-old.webp
+    new: c-pipe-new.webp
+    what: "原图保留，加上步骤号①到⑦，箭头上写例子里的请求走到这一步变成什么。"
+    why: "说明里的 7 条能和图上的步骤一一对应。"
+  - title: "输入：请求字段"
+    old: c-fld-old.webp
+    new: c-fld-new.webp
+    what: "表格保留，按 v0.35.0 更新。`tool_choice` 一行写明：`none` 时工具定义仍然进 prompt，服务端开了 `--exclude-tools-when-tool-choice-none` 才去掉。"
+    why: "设了 `none` 就以为 prompt 里没有工具，是容易犯的错。"
+  - title: "输入：content format 与图片占位"
+    old: c-fmt-old.webp
+    new: c-fmt-new.webp
+    what: "对比表保留，新增一张图：两种 content format 下占位写在哪里、怎样展开。"
+    why: "占位的位置用图看更直观。"
+  - title: "输入：拼出来的 token 能不能复用 KV"
+    new: c-kv-new.webp
+    what: "原文的两条说明扩成一章，新增一张图：同一段对话的三次请求各能复用多少 KV；再列出哪些改动会让复用失效。"
+    why: "模板的写法直接影响 prefix cache 的命中。"
+  - title: "输入：模板和模型不配时的故障"
+    old: c-err-old.webp
+    new: c-err-new.webp
+    what: "几段文字改成一张「现象、原因、怎么处理」的表。原文说 `--generation-config vllm` 不读结束 token，核对源码后改正：它照样会读。"
+    why: "出了问题可以按现象查。"
+  - title: "输出：API Server 里的两类协程"
+    old: c-run-old.webp
+    new: c-run-new.webp
+    what: "调用栈改成一张图：`output_handler()`、`RequestOutputCollector` 和各请求的 `generate()` 怎样配合。"
+    why: "看得出哪些是所有请求共用的，哪些是每个请求一份。"
+  - title: "输出：一个 delta 怎样流过 parser"
+    old: c-flow-old.webp
+    new: c-flow-new.webp
+    what: "原图保留，方框上标出在第几章细讲。"
+    why: "先看全貌，再进各章。"
+  - title: "输出：从 token 还原文本"
+    new: c-det-new.webp
+    what: "新增一章：一个字跨两个 token、`stop` 字符串要提前扣住、停止 token 不进文本。"
+    why: "原文只提到会增量还原，没有讲为什么有的 token 到了却不发。"
+  - title: "输出：为什么 reasoning parser 要看 prompt"
+    new: c-bnd-new.webp
+    what: "原文的两个例子画成一张图：DeepSeek-R1-Distill 和关闭思考的 Qwen3。"
+    why: "两边的输出里都没有 `<think>`，并排看才知道差别在 prompt 末尾。"
+  - title: "输出：`deepseek_r1` 的流式切分"
+    old: c-r1-old.webp
+    new: c-r1-new.webp
+    what: "对照表保留，最后一行只写 `deepseek_r1` 的结果，和基类的差别移到下面的说明。"
+    why: "表里每一行只讲一个 parser。"
+  - title: "输出：参数"
+    old: c-arg-old.webp
+    new: c-arg-new.webp
+    what: "表格保留，按 v0.35.0 更新。表下说明 `include_reasoning: false` 只是不返回，模型照样会思考。"
+    why: "免得把它当成关闭思考的开关。"
+  - title: "输出：20 个 token 逐个看"
+    old: c-steps-old.webp
+    new: c-steps-new.webp
+    what: "逐步的表改成一张图：每一步累计到哪里、发出什么，函数名和参数用两种颜色。"
+    why: "一眼看出函数名等完整了才发，参数来多少发多少。"
+  - title: "输出：约束的两种写法"
+    old: c-tag-old.webp
+    new: c-tag-new.webp
+    what: "两段文字改成一张表：structural tag 和 JSON schema 各约束成什么样、什么时候用。"
+    why: "两种写法要放在一起比。"
+  - title: "输出：`tool_choice` 能保证什么"
+    old: c-cho-old.webp
+    new: c-cho-new.webp
+    what: "表格改成按「能保证什么」分列，`finish_reason` 一列保留。"
+    why: "写客户端的人最需要知道的是哪些情况下格式有保证。"
+removed:
+  - item: "两张「源码导航」表"
+    status: 删了
+    why: "正文讲到哪个函数就在哪里写出名字，不再单独列一遍源码位置。"
+  - item: "代码块：API Server 进程里的调用栈"
+    status: 合并
+    to: "[《从 token 到响应》](/tokens-to-response-output-parsing.html) 第二章第 1 节的图；输入那一半在[《从 messages 到 token》](/messages-to-tokens-chat-template.html) 第三章第 1 节的流水线图"
+    why: "输入和输出拆成两篇，各看各的一半。"
+  - item: "表：一个 hermes 工具调用的流式解析过程（20 步）"
+    status: 合并
+    to: "[《从 token 到响应》](/tokens-to-response-output-parsing.html) 第五章第 2 节的图"
+    why: "内容相同，改成图。"
+  - item: "Parser 类怎样拼装（`ParserManager`、`DelegatingParser`、gpt-oss 用的 `HarmonyParser` 等）"
+    status: 删了
+    why: "属于代码组织，不影响怎样使用。每个请求一份实例、状态互不影响这个结论，保留在[《从 token 到响应》](/tokens-to-response-output-parsing.html) 第二章第 2 节。"
