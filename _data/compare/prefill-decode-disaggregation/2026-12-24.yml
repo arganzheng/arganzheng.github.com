@@ -1,0 +1,111 @@
+# 改前 / 改后 for /versions/prefill-decode-disaggregation/2026-12-24/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图"
+    old: c-main-old.webp
+    new: c-main-new.webp
+    what: "保留「三个设计问题」的底框，一个问题一章。前面加「为什么要拆分」，后面加「vLLM 怎样实现」。vLLM 的方框按计算、状态、协同列成二级列表。"
+    why: "原文把 vLLM 的实现放在「状态如何交接」里，计算和协同两部分没有对应的实现。"
+  - title: "多出来的那条链"
+    old: c-chain-old.webp
+    new: c-chain-new.webp
+    what: "原图没有改，只更新图里和说明里的章节号。"
+    why: "章节顺序变了。"
+  - title: "为什么要拆分：干扰有多大"
+    old: c-interf-old.webp
+    new: c-interf-new.webp
+    what: "原图和三条说明都保留。后面新增一张图，把数字代进去：正在生成的 64 个请求卡 102 ms、33 ms 还是不受影响，新请求的首 token 各要多久。"
+    why: "先看规律，再看数字。原文只画了先后，没有大小。"
+  - title: "计算如何拆：首 token 由谁产生、要付多少显存"
+    new: c-first-new.webp
+    what: "「首 token 由谁产生」从第三章挪到这里，单独成一节，加一张两种切分点的表。后面新增一张表：同样 8 张卡，共置能放约 550 个请求，P、D 各 4 张只能放约 185 个。"
+    why: "P 算到哪里、D 从哪里接，是「计算如何拆」的核心。原文只讲了拆开的好处，没有算代价。"
+  - title: "状态如何交接：要传多久"
+    old: c-xfer-old.webp
+    new: c-xfer-new.webp
+    what: "文字算式换成图：八个 rank 共用一张网卡 13.4 ms，各有一张 1.7 ms，并和 D 的一步 decode（约 10 ms）放在一起比。"
+    why: "比较之后才看得出 D 为什么不能停下来等。数字统一成全系列用的 2050 token。"
+  - title: "系统如何协同：联合选 P 和 D"
+    old: c-route-old.webp
+    new: c-route-new.webp
+    what: "原表换成图，两条路线的总时间仍是 90 ms 和 57 ms。每段时间怎样来的写在图下。"
+    why: "一眼看出 90 ms 主要花在 D0 的排队上。"
+  - title: "系统如何协同：D 慢了，P 会怎样"
+    old: c-held-old.webp
+    new: c-held-new.webp
+    what: "原来的一句话换成一张表（留 0.2 秒、2 秒、30 秒各占多少）和一张图（D 接得慢时，P 的 KV 池多久占满）。"
+    why: "说明背压为什么必要：D 每秒只比 P 少接 3 个请求，不到 4 分钟就占满。"
+  - title: "vLLM 怎样实现：计算"
+    old: c-start-old.webp
+    new: c-start-new.webp
+    what: "补全两台机器的启动命令和 Proxy，再加一段 Proxy 的代码：同一个请求发两次，P 那次只生成 1 个 token。"
+    why: "原文只给了两段 JSON，看不出 P 为什么只做 Prefill。"
+  - title: "vLLM 怎样实现：状态的三层抽象"
+    old: c-layers-old.webp
+    new: c-layers-new.webp
+    what: "三层的定义、每层的例子和边界都保留，章节号改到第六章。开头的六个问句并进职责表，不再单独画一遍。"
+    why: "同一件事原文先用问句列一遍，又用表列一遍。"
+  - title: "vLLM 怎样实现：源块保留多久"
+    old: c-state-old.webp
+    new: c-state-new.webp
+    what: "在原图上补三处：租约 30 秒加心跳续期、D 读之前检查剩余时间、快到期就放弃读取。原图的方框和箭头都在。"
+    why: "原文按旧版本写，说过期之后仍可能读到无效 KV。v0.35.0 已经加了读取前后的检查。"
+  - title: "vLLM 怎样实现：租约的参数"
+    old: c-lease-old.webp
+    new: c-lease-new.webp
+    what: "新增参数表，后面分「D 还在排队、D 消失、D 来晚了」三种情况说明。"
+    why: "原文只说有租约和心跳，没有说多长、多久续一次。"
+  - title: "vLLM 怎样实现：完整时序"
+    old: c-seq-old.webp
+    new: c-seq-new.webp
+    what: "在原图上加两处：D 给 P 发心跳、读之前检查租约。"
+    why: "和 v0.35.0 一致。"
+  - title: "vLLM 怎样实现：协同"
+    new: c-coord-new.webp
+    what: "新增一节：第五章的六个问题，vLLM 各提供什么，外部系统各负责什么。"
+    why: "vLLM 的实现要覆盖计算、状态和系统协同三个问题。"
+  - title: "何时值得分离：没有收益时看哪一段"
+    old: c-judge-old.webp
+    new: c-judge-new.webp
+    what: "本文留三条总结，完整的对照表挪到《线上调优》第三章第 4 节，并补上 NIXL 的指标。"
+    why: "《线上调优》统一讲从症状找参数。"
+removed:
+  - item: "首 token 由谁产生、谁返回（原第三章第 1 节）"
+    status: 挪走
+    to: "本文第三章第 2 节"
+    why: "它回答的是从哪里切开计算。"
+  - item: "交接里的几个对象（原第一章第 3 节，含表）"
+    status: 挪走
+    to: "本文第四章第 2 节"
+    why: "先讲清交接契约，再列对象。"
+  - item: "吞吐、Goodput 与延迟目标（原第二章第 5 节）"
+    status: 挪走
+    to: "本文第二章第 4 节"
+    why: "属于「为什么要拆分」。"
+  - item: "vLLM 的 KV Transfer 抽象、Scheduler 与 Worker 的交接流程、完整时序（原第三章第 5～7 节）"
+    status: 挪走
+    to: "本文第六章第 2～7 节"
+    why: "实现集中到一章。"
+  - item: "多轮对话的 bidirectional_kv_xfer 与 kv_recompute_threshold"
+    status: 挪走
+    to: "原理留在本文第五章第 2 节，参数在第六章第 8 节"
+    why: "原理和实现分开。"
+  - item: "表：按观测现象定位 PD 分离的瓶颈"
+    status: 挪走
+    to: "[《线上调优》](/tuning-from-symptoms-to-parameters.html#4-pd-分离部署的症状)第三章第 4 节，本文第七章留三条总结"
+    why: "《线上调优》统一讲症状和参数。"
+  - item: "三个设计问题与两种观察尺度（原第一章第 4 节，含表）"
+    status: 合并
+    to: "本文第一章第 1 节的说明和第 3 节的章节表"
+    why: "和主线图、章节表讲的是同一件事。"
+  - item: "表：联合选择 P 与 D 的教学例子"
+    status: 合并
+    to: "本文第五章第 1 节的图，数字相同"
+    why: "换成图。"
+  - item: "热、温、冷 KV 的划分"
+    status: 删了
+    to: "[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)已经讲了怎样取舍，本文留一句总结和链接"
+    why: "和那一篇重复。"
+  - item: "源码阅读顺序、源码导航两张表"
+    status: 删了
+    to: "用到的函数和文件名写在第六章各节里"
+    why: "源码位置在讲到它的小节里引用。"
