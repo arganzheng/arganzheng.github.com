@@ -1,0 +1,101 @@
+# 改前 / 改后 for /versions/kv-cache-memory-core/2026-12-24/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "时序图合并进链式哈希图"
+    old: c-hash-old.webp
+    new: c-hash-new.webp
+    what: "去掉时序图，它讲的 A 登记、B 逐个命中、ref_cnt 加 1、只算剩下的部分，写进链式哈希图下面的 4 条说明。"
+    why: "两张图用的是同一组请求、同样的 hash 值，时序图里多出来的 get_computed_blocks() 调用，补进了图和说明。"
+  - title: "新增：开头用五个请求的例子"
+    new: c-five-new.webp
+    what: "沿用 05 的五个请求，换成从 block 的角度看：每个 block 先后归谁、写了几格、何时还回来。"
+    why: "05 看的是每步算谁，06 看的是 block 的一生。同一组请求，读者不用重新适应。"
+  - title: "先写公式，再代入数字"
+    old: c-formula-old.webp
+    new: c-formula-new.webp
+    what: "原来的一段文字改成公式，后面代入 Llama-3-70B / 8×H100：550 个，按最大长度预留只有 40 个。主线图保留。"
+    why: "先给通用算法，再用例子说明每一项是多少。"
+  - title: "主线图：保留"
+    old: c-main-old.webp
+    new: c-main-new.webp
+    what: "结构不变，「块」改回 block，「哈希」等用词跟着源码。"
+    why: "您说过专业术语不要写成中文。"
+  - title: "block_id 到显存：在原图上改"
+    old: c-hbm-old.webp
+    new: c-hbm-new.webp
+    what: "block 从 16 个 token 改成 64 个。"
+    why: "v0.35.0 的 block_size 默认值是 64。"
+  - title: "生命周期全景：在原图上改"
+    old: c-life-old.webp
+    new: c-life-new.webp
+    what: "同上，数字和用词更新，画法不变。"
+    why: "同上。"
+  - title: "allocate_slots() 五种场景：在原图上改"
+    old: c-slots-old.webp
+    new: c-slots-new.webp
+    what: "2050 个 token 从 129 个 block 变成 33 个，命中从 125 个（2000 个 token）变成 31 个（1984 个 token）。"
+    why: "block 变大以后，system prompt 末尾的 16 个 token 装不满一个 block，每次都要重算。"
+  - title: "free_block_queue：在原图上改"
+    old: c-queue-old.webp
+    new: c-queue-new.webp
+    what: "只改用词。"
+    why: "内容没有变化。"
+  - title: "驱逐顺序：三处合成一处"
+    old: c-evict-old.webp
+    new: c-evict-new.webp
+    what: "原来在第三章、例子说明、本节各讲一遍，合成一张表，每条规则对应例子里的一步。"
+    why: "三处说的是同样的规则，分开读容易以为有区别。"
+  - title: "命中省下多少：改成一张表"
+    old: c-save-old.webp
+    new: c-save-new.webp
+    what: "按 block 64 重算：2050 个 token 只算 66 个，prefill 从 37 ms 降到 5.3 ms，每张卡少占 77.5 MiB。"
+    why: "原来的 92 ms 和 625 MB 用的是旧算法和旧单位，和 01 对不上。"
+  - title: "Gemma-3 怎样分组：补一张图"
+    old: c-group-old.webp
+    new: c-group-new.webp
+    what: "画出 62 层怎样切成 7 组、怎样叠在同一段显存上、哪里空着。原表保留，规格一列换成 v0.35.0 的 manager。"
+    why: "原来只有文字和表，「第 i 个张量由每组的第 i 层共享」不容易想出来。"
+  - title: "滑窗组的 block table：在原图上改"
+    old: c-hybrid-old.webp
+    new: c-hybrid-new.webp
+    what: "block 改成 64 个 token，示意窗口改成 256，位置重新算过。"
+    why: "按 v0.35.0 的默认值更新。"
+  - title: "混合模型的命中：重写并补一张图"
+    old: c-hit-old.webp
+    new: c-hit-new.webp
+    what: "三个请求共用一段 system prompt：A 登记，B 命中 0 但补登记，C 命中 1984 个 token。"
+    why: "行为变了：原来滑窗组每个写满的 block 都登记，v0.35.0 默认只登记 prompt 末尾和公共前缀末尾。"
+  - title: "Gemma-3 算账：保留，数字重算"
+    old: c-gemma-old.webp
+    new: c-gemma-new.webp
+    what: "block 从 2048 / 65 个变成 513 / 17 个，总量仍是 15.5 GiB 对约 3.0 GiB。新增一段：读长 prompt 时准入要按 273 个 block 检查。"
+    why: "结论不变；准入门槛是 v0.35.0 默认打开 async scheduling 带来的，容易被忽略。"
+  - title: "新增：scale 到底起什么作用"
+    new: c-fp8-new.webp
+    what: "用 5 个数走一遍：除以 scale、存成 E4M3、读回来，和 scale 为 1.0 时对比。"
+    why: "原文说「精度全靠 3 位尾数」，没说清 scale 影响的是哪些数。"
+  - title: "kv_cache_dtype 表：更新到 v0.35.0"
+    old: c-dtype-old.webp
+    new: c-dtype-new.webp
+    what: "新增 nvfp4_4over6、octave 等取值和 MLA 的每 token 字节数。"
+    why: "跟着源码更新。"
+  - title: "Llama-3-70B 能多装多少：保留，数字重算"
+    old: c-calc-old.webp
+    new: c-calc-new.webp
+    what: "block 数从 81,920 变成 20,480，8K 和 32K 的并发不变，2,350 token 的请求从 557 个变成 553 个。"
+    why: "block 变大，最后一个 block 平均空得更多。"
+removed:
+  - item: "图：Prefix Cache 复用时序图"
+    status: 合并
+    to: "第四章第 1 节的链式哈希图和 4 条说明"
+    why: "两张图用的是同一组请求、同样的 hash 值。"
+  - item: "驱逐顺序的三处说明"
+    status: 合并
+    to: "第四章第 4 节的表"
+    why: "三处说的是同样的规则。"
+  - item: "cascade attention、VLLM_PREFIX_CACHE_RETENTION_INTERVAL、--calculate-kv-scales"
+    status: 删了
+    why: "v0.35.0 的源码里已经没有。"
+  - item: "FullAttentionSpec、SlidingWindowSpec 等规格类"
+    status: 合并
+    to: "第五章第 1 节的 spec 与 manager"
+    why: "v0.35.0 改成了 AttentionSpec 加各自的 manager。"

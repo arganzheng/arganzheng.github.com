@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 336" width="760" height="336" role="img" aria-labelledby="t d">
+<title id="t">五个请求走 7 步时，7 个 block 的归属与写入进度</title>
+<desc id="d">每行一个 block，每列一步。R1 的 block 3、1 在 step 4 结束时归还；block 2 在 step 4 从 R0 换给 R2；R2、R3、R4 在 step 5 归还；R0 重算时拿到 block 1，step 6 再拿 block 3。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.redt{font-size:11px;font-weight:700;fill:#c62828}.gr{font-size:10.5px;fill:#8a97a5}</style></defs>
+<rect width="760" height="336" fill="#fff" />
+<text class="title" x="12" y="22">还是那五个请求，这次按 block 看：每个 block 先后归谁、写了几格</text>
+<text class="cellt" x="12" y="44">R1 3/4 = 归 R1，4 格写了 3 格；↩ = 这一步结束时归还</text>
+<text class="tick" x="131" y="68" text-anchor="middle">step 1</text>
+<text class="tick" x="225" y="68" text-anchor="middle">step 2</text>
+<text class="tick" x="319" y="68" text-anchor="middle">step 3</text>
+<text class="tick" x="413" y="68" text-anchor="middle">step 4</text>
+<text class="tick" x="507" y="68" text-anchor="middle">step 5</text>
+<text class="tick" x="601" y="68" text-anchor="middle">step 6</text>
+<text class="tick" x="695" y="68" text-anchor="middle">step 7</text>
+<text class="sub" x="12" y="97">block 1</text>
+<rect x="84" y="76" width="94" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="131.0" y="95.96" text-anchor="middle">R1 1/4</text>
+<rect x="178" y="76" width="94" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="225.0" y="95.96" text-anchor="middle">R1 2/4</text>
+<rect x="272" y="76" width="94" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="319.0" y="95.96" text-anchor="middle">R1 3/4</text>
+<rect x="366" y="76" width="94" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="413.0" y="95.96" text-anchor="middle">R1 4/4 ↩</text>
+<rect x="460" y="76" width="94" height="32" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="507.0" y="95.96" text-anchor="middle">R0 4/4</text>
+<rect x="554" y="76" width="94" height="32" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="601.0" y="95.96" text-anchor="middle">R0 4/4</text>
+<rect x="648" y="76" width="94" height="32" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="695.0" y="95.96" text-anchor="middle">R0 4/4 ↩</text>
+<text class="sub" x="12" y="129">block 2</text>
+<rect x="84" y="108" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="131.0" y="127.96" text-anchor="middle">空闲</text>
+<rect x="178" y="108" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="225.0" y="127.96" text-anchor="middle">空闲</text>
+<rect x="272" y="108" width="94" height="32" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="319.0" y="127.96" text-anchor="middle">R0 3/4</text>
+<rect x="366" y="108" width="94" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="413.0" y="127.96" text-anchor="middle">R2 1/4</text>
+<rect x="460" y="108" width="94" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="507.0" y="127.96" text-anchor="middle">R2 2/4 ↩</text>
+<rect x="554" y="108" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="601.0" y="127.96" text-anchor="middle">空闲</text>
+<rect x="648" y="108" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="695.0" y="127.96" text-anchor="middle">空闲</text>
+<text class="sub" x="12" y="161">block 3</text>
+<rect x="84" y="140" width="94" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="131.0" y="159.96" text-anchor="middle">R1 4/4</text>
+<rect x="178" y="140" width="94" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="225.0" y="159.96" text-anchor="middle">R1 4/4</text>
+<rect x="272" y="140" width="94" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="319.0" y="159.96" text-anchor="middle">R1 4/4</text>
+<rect x="366" y="140" width="94" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="413.0" y="159.96" text-anchor="middle">R1 4/4 ↩</text>
+<rect x="460" y="140" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="507.0" y="159.96" text-anchor="middle">空闲</text>
+<rect x="554" y="140" width="94" height="32" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="601.0" y="159.96" text-anchor="middle">R0 1/4</text>
+<rect x="648" y="140" width="94" height="32" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="695.0" y="159.96" text-anchor="middle">R0 2/4 ↩</text>
+<text class="sub" x="12" y="193">block 4</text>
+<rect x="84" y="172" width="94" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="131.0" y="191.96" text-anchor="middle">R2 2/4</text>
+<rect x="178" y="172" width="94" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="225.0" y="191.96" text-anchor="middle">R2 3/4</text>
+<rect x="272" y="172" width="94" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="319.0" y="191.96" text-anchor="middle">R2 4/4</text>
+<rect x="366" y="172" width="94" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="413.0" y="191.96" text-anchor="middle">R2 4/4</text>
+<rect x="460" y="172" width="94" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="507.0" y="191.96" text-anchor="middle">R2 4/4 ↩</text>
+<rect x="554" y="172" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="601.0" y="191.96" text-anchor="middle">空闲</text>
+<rect x="648" y="172" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="695.0" y="191.96" text-anchor="middle">空闲</text>
+<text class="sub" x="12" y="225">block 5</text>
+<rect x="84" y="204" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="131.0" y="223.96" text-anchor="middle">空闲</text>
+<rect x="178" y="204" width="94" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="225.0" y="223.96" text-anchor="middle">R3 4/4</text>
+<rect x="272" y="204" width="94" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="319.0" y="223.96" text-anchor="middle">R3 4/4</text>
+<rect x="366" y="204" width="94" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="413.0" y="223.96" text-anchor="middle">R3 4/4</text>
+<rect x="460" y="204" width="94" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="507.0" y="223.96" text-anchor="middle">R3 4/4 ↩</text>
+<rect x="554" y="204" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="601.0" y="223.96" text-anchor="middle">空闲</text>
+<rect x="648" y="204" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="695.0" y="223.96" text-anchor="middle">空闲</text>
+<text class="sub" x="12" y="257">block 6</text>
+<rect x="84" y="236" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="131.0" y="255.96" text-anchor="middle">空闲</text>
+<rect x="178" y="236" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="225.0" y="255.96" text-anchor="middle">空闲</text>
+<rect x="272" y="236" width="94" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="319.0" y="255.96" text-anchor="middle">R3 1/4</text>
+<rect x="366" y="236" width="94" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="413.0" y="255.96" text-anchor="middle">R3 2/4</text>
+<rect x="460" y="236" width="94" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="507.0" y="255.96" text-anchor="middle">R3 3/4 ↩</text>
+<rect x="554" y="236" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="601.0" y="255.96" text-anchor="middle">空闲</text>
+<rect x="648" y="236" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="695.0" y="255.96" text-anchor="middle">空闲</text>
+<text class="sub" x="12" y="289">block 7</text>
+<rect x="84" y="268" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="131.0" y="287.96" text-anchor="middle">空闲</text>
+<rect x="178" y="268" width="94" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="225.0" y="287.96" text-anchor="middle">R4 1/4</text>
+<rect x="272" y="268" width="94" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="319.0" y="287.96" text-anchor="middle">R4 2/4</text>
+<rect x="366" y="268" width="94" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="413.0" y="287.96" text-anchor="middle">R4 3/4</text>
+<rect x="460" y="268" width="94" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="507.0" y="287.96" text-anchor="middle">R4 4/4 ↩</text>
+<rect x="554" y="268" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="601.0" y="287.96" text-anchor="middle">空闲</text>
+<rect x="648" y="268" width="94" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="gr" x="695.0" y="287.96" text-anchor="middle">空闲</text>
+<text class="cellt" x="12" y="322">block 2 在 step 4 换了主人：R0 被抢占，先归还，再分给 R2。block 1 和 3 从 R1 手里还回来，又给了重算的 R0。</text>
+</svg>

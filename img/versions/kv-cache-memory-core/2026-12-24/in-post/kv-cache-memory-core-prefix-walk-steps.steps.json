@@ -1,0 +1,269 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "启动：块 0 先被取走当 null_block，可分配的 1–8 全挂在 free_block_queue 上，哈希表为空。",
+   "code": "self.null_block = self.free_block_queue.popleft()",
+   "show": [
+    "lab0",
+    "h0-none",
+    "q0-1",
+    "q0-2",
+    "q0-3",
+    "q0-4",
+    "q0-5",
+    "q0-6",
+    "q0-7",
+    "q0-8"
+   ]
+  },
+  {
+   "caption": "A 到达：S + a1 a2 a3 共 11 token，查 h1 未命中。从 head 取 3 块（1 2 3）；allocate_slots 末尾的 cache_blocks 登记 2 个满块 h1→1、h2→2，块 3 只有 3 个 token，不登记。",
+   "code": "ret: list[KVCacheBlock] = self.free_block_queue.popleft_n(num_blocks)",
+   "show": [
+    "lab1",
+    "rl1-A",
+    "b1-A-1",
+    "b1-A-2",
+    "b1-A-3",
+    "h1-h1",
+    "h1-h2",
+    "q1-4",
+    "q1-5",
+    "q1-6",
+    "q1-7",
+    "q1-8"
+   ],
+   "move": {
+    "b1-A-1": "q0-1",
+    "b1-A-2": "q0-2",
+    "b1-A-3": "q0-3"
+   }
+  },
+  {
+   "caption": "A decode：第 12 个 token 写满块 3，登记 h3A→3；第 13 个 token 没有位置了，从 head 再取块 4。",
+   "code": "self.coordinator.cache_blocks(request, num_tokens_to_cache)",
+   "show": [
+    "lab2",
+    "rl2-A",
+    "b2-A-1",
+    "b2-A-2",
+    "b2-A-3",
+    "b2-A-4",
+    "h2-h1",
+    "h2-h2",
+    "h2-h3A",
+    "q2-5",
+    "q2-6",
+    "q2-7",
+    "q2-8"
+   ],
+   "move": {
+    "b2-A-4": "q1-4"
+   },
+   "merge": {
+    "h2-h3A": [
+     "b1-A-3"
+    ]
+   }
+  },
+  {
+   "caption": "B 到达：S + b1 b2 共 10 token，查找上限 9 token → 最多 2 块，h1、h2 都命中。块 1、2 正被 A 用（ref_cnt 1），不占空闲容量；touch 后 ref_cnt 变 2，两个请求共享同一份物理块。再从 head 取块 5。",
+   "code": "self.block_pool.touch(new_computed_blocks)",
+   "show": [
+    "lab3",
+    "rl3-A",
+    "b3-A-1",
+    "b3-A-2",
+    "b3-A-3",
+    "b3-A-4",
+    "rl3-B",
+    "b3-B-1",
+    "b3-B-2",
+    "b3-B-5",
+    "h3-h1",
+    "h3-h2",
+    "h3-h3A",
+    "q3-6",
+    "q3-7",
+    "q3-8"
+   ],
+   "move": {
+    "b3-B-5": "q2-5"
+   },
+   "merge": {
+    "b3-B-1": [
+     "h2-h1"
+    ],
+    "b3-B-2": [
+     "h2-h2"
+    ]
+   }
+  },
+  {
+   "caption": "A 完成，按 4 3 2 1 反序交给 free_blocks：块 4 没有 hash，插到 head；块 3 有 hash，追加到 tail；块 1、2 还被 B 用，ref_cnt 降到 1，不进链表。",
+   "code": "self.block_pool.free_blocks(reversed(self.pop_blocks_for_free(request_id)))",
+   "show": [
+    "lab4",
+    "rl4-B",
+    "b4-B-1",
+    "b4-B-2",
+    "b4-B-5",
+    "h4-h1",
+    "h4-h2",
+    "h4-h3A",
+    "q4-4",
+    "q4-6",
+    "q4-7",
+    "q4-8",
+    "q4-3"
+   ],
+   "move": {
+    "q4-4": "b3-A-4",
+    "q4-3": "b3-A-3"
+   }
+  },
+  {
+   "caption": "C 到达（A 那段对话的下一轮，13 token）：h1 h2 h3A 全中，12 个 token 免算。要 1 个新块 + 1 个空闲命中块（块 3）= 2 ≤ 5。touch 用 remove 把块 3 直接从链表里摘出（不必在 head）；新块取 head 的块 4，它没有 hash，不用驱逐。",
+   "code": "self.free_block_queue.remove(block)",
+   "show": [
+    "lab5",
+    "rl5-B",
+    "b5-B-1",
+    "b5-B-2",
+    "b5-B-5",
+    "rl5-C",
+    "b5-C-1",
+    "b5-C-2",
+    "b5-C-3",
+    "b5-C-4",
+    "h5-h1",
+    "h5-h2",
+    "h5-h3A",
+    "q5-6",
+    "q5-7",
+    "q5-8"
+   ],
+   "move": {
+    "b5-C-4": "q4-4"
+   },
+   "merge": {
+    "b5-C-1": [
+     "h4-h1"
+    ],
+    "b5-C-2": [
+     "h4-h2"
+    ],
+    "b5-C-3": [
+     "h4-h3A",
+     "q4-3"
+    ]
+   }
+  },
+  {
+   "caption": "B 完成：块 5 已被 B 的 decode 写满、登记了 h3B→5。按 5 2 1 反序归还：块 5 有 hash，追加到 tail；块 1、2 还被 C 用。",
+   "code": "self.free_block_queue.append_n(blocks_with_hash)",
+   "show": [
+    "lab6",
+    "rl6-C",
+    "b6-C-1",
+    "b6-C-2",
+    "b6-C-3",
+    "b6-C-4",
+    "h6-h1",
+    "h6-h2",
+    "h6-h3A",
+    "h6-h3B",
+    "q6-6",
+    "q6-7",
+    "q6-8",
+    "q6-5"
+   ],
+   "move": {
+    "q6-5": "b5-B-5"
+   },
+   "merge": {
+    "h6-h3B": [
+     "b5-B-5"
+    ]
+   }
+  },
+  {
+   "caption": "D 到达：前缀完全不同的 14 token，要 4 块，popleft 取走 6 7 8 5。取到块 5 时删掉 h3B：它是链表里最新释放的，照样被驱逐。D 的 3 个满块随后登记 hD1–hD3。",
+   "code": "self._maybe_evict_cached_block(block)",
+   "show": [
+    "lab7",
+    "rl7-C",
+    "b7-C-1",
+    "b7-C-2",
+    "b7-C-3",
+    "b7-C-4",
+    "rl7-D",
+    "b7-D-6",
+    "b7-D-7",
+    "b7-D-8",
+    "b7-D-5",
+    "h7-h1",
+    "h7-h2",
+    "h7-h3A",
+    "h7-hD1",
+    "h7-hD2",
+    "h7-hD3",
+    "h7-del",
+    "q7-empty"
+   ],
+   "move": {
+    "b7-D-6": "q6-6",
+    "b7-D-7": "q6-7",
+    "b7-D-8": "q6-8",
+    "b7-D-5": "q6-5"
+   },
+   "merge": {
+    "h7-del": [
+     "h6-h3B",
+     "q6-5"
+    ]
+   }
+  },
+  {
+   "caption": "E 到达（B 那段对话的下一轮，13 token）：h1、h2 命中，h3B 已被驱逐，未命中。还要 2 个新块，空闲 0，allocate_slots 返回 None，E 留在 waiting，命中的块 1、2 一个都不 touch。",
+   "code": "if required_blocks > available_blocks:",
+   "show": [
+    "lab8",
+    "rl8-C",
+    "b8-C-1",
+    "b8-C-2",
+    "b8-C-3",
+    "b8-C-4",
+    "rl8-D",
+    "b8-D-6",
+    "b8-D-7",
+    "b8-D-8",
+    "b8-D-5",
+    "rl8-E",
+    "b8-E-1",
+    "b8-E-2",
+    "b8-E-miss",
+    "b8-E-none",
+    "h8-h1",
+    "h8-h2",
+    "h8-h3A",
+    "h8-hD1",
+    "h8-hD2",
+    "h8-hD3",
+    "q8-empty"
+   ],
+   "merge": {
+    "b8-E-1": [
+     "h7-h1"
+    ],
+    "b8-E-2": [
+     "h7-h2"
+    ],
+    "b8-E-none": [
+     "q7-empty"
+    ]
+   }
+  }
+ ]
+}

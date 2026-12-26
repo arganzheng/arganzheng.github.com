@@ -1,0 +1,340 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 526" width="760" height="526" role="img" aria-labelledby="t d">
+<title id="t">Gemma-3-27B 的 62 层怎样分成 7 组、共用一个 KV 池</title>
+<desc id="d">上：62 层里 10 层全注意力、52 层滑窗。中：全注意力 10 层一组，滑窗 52 层交错切成 6 组，各 9、9、9、9、8、8 层。下：KV 池里每个 block 有 10 段，归哪个组就放哪个组的层，不足 10 层的组留下空段。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.redt{font-size:11px;font-weight:700;fill:#c62828}.gr{font-size:10.5px;fill:#8a97a5}</style></defs>
+<rect width="760" height="526" fill="#fff" />
+<text class="title" x="12" y="22">Gemma-3-27B：62 层分成 7 组，每组最多 10 层，共用一个 KV 池</text>
+<text class="sub" x="12" y="50">① 62 层：每 6 层里 5 层滑窗、1 层全注意力（蓝）。颜色相同的层在同一组</text>
+<rect x="12.0" y="60" width="11.8" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="23.8" y="60" width="11.8" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="35.6" y="60" width="11.8" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="47.4" y="60" width="11.8" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<rect x="59.2" y="60" width="11.8" height="24" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<rect x="71.0" y="60" width="11.8" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="tick" x="76.9" y="98" text-anchor="middle">5</text>
+<rect x="82.8" y="60" width="11.8" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<rect x="94.6" y="60" width="11.8" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="106.4" y="60" width="11.8" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="118.2" y="60" width="11.8" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="130.0" y="60" width="11.8" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<rect x="141.8" y="60" width="11.8" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="tick" x="147.7" y="98" text-anchor="middle">11</text>
+<rect x="153.6" y="60" width="11.8" height="24" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<rect x="165.4" y="60" width="11.8" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<rect x="177.2" y="60" width="11.8" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="189.0" y="60" width="11.8" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="200.8" y="60" width="11.8" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="212.6" y="60" width="11.8" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="tick" x="218.5" y="98" text-anchor="middle">17</text>
+<rect x="224.4" y="60" width="11.8" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<rect x="236.2" y="60" width="11.8" height="24" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<rect x="248.0" y="60" width="11.8" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<rect x="259.8" y="60" width="11.8" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="271.6" y="60" width="11.8" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="283.4" y="60" width="11.8" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="tick" x="289.3" y="98" text-anchor="middle">23</text>
+<rect x="295.2" y="60" width="11.8" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="307.0" y="60" width="11.8" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<rect x="318.8" y="60" width="11.8" height="24" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<rect x="330.6" y="60" width="11.8" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<rect x="342.4" y="60" width="11.8" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="354.2" y="60" width="11.8" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="tick" x="360.1" y="98" text-anchor="middle">29</text>
+<rect x="366.0" y="60" width="11.8" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="377.8" y="60" width="11.8" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="389.6" y="60" width="11.8" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<rect x="401.4" y="60" width="11.8" height="24" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<rect x="413.2" y="60" width="11.8" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<rect x="425.0" y="60" width="11.8" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="tick" x="430.9" y="98" text-anchor="middle">35</text>
+<rect x="436.8" y="60" width="11.8" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="448.6" y="60" width="11.8" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="460.4" y="60" width="11.8" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="472.2" y="60" width="11.8" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<rect x="484.0" y="60" width="11.8" height="24" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<rect x="495.8" y="60" width="11.8" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="tick" x="501.7" y="98" text-anchor="middle">41</text>
+<rect x="507.6" y="60" width="11.8" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<rect x="519.4" y="60" width="11.8" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="531.2" y="60" width="11.8" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="543.0" y="60" width="11.8" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="554.8" y="60" width="11.8" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<rect x="566.6" y="60" width="11.8" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="tick" x="572.5" y="98" text-anchor="middle">47</text>
+<rect x="578.4" y="60" width="11.8" height="24" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<rect x="590.2" y="60" width="11.8" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<rect x="602.0" y="60" width="11.8" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="613.8" y="60" width="11.8" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="625.6" y="60" width="11.8" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="637.4" y="60" width="11.8" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="tick" x="643.3" y="98" text-anchor="middle">53</text>
+<rect x="649.2" y="60" width="11.8" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<rect x="661.0" y="60" width="11.8" height="24" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<rect x="672.8" y="60" width="11.8" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<rect x="684.6" y="60" width="11.8" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="696.4" y="60" width="11.8" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="708.2" y="60" width="11.8" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="tick" x="714.1" y="98" text-anchor="middle">59</text>
+<rect x="720.0" y="60" width="11.8" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="731.8" y="60" width="11.8" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="sub" x="12" y="128">② 7 个 KV cache group：格子里是层号，每组的层依次排在第 0–9 段</text>
+<text class="tick" x="133" y="148" text-anchor="middle">第 0 段</text>
+<text class="tick" x="179" y="148" text-anchor="middle">第 1 段</text>
+<text class="tick" x="225" y="148" text-anchor="middle">第 2 段</text>
+<text class="tick" x="271" y="148" text-anchor="middle">第 3 段</text>
+<text class="tick" x="317" y="148" text-anchor="middle">第 4 段</text>
+<text class="tick" x="363" y="148" text-anchor="middle">第 5 段</text>
+<text class="tick" x="409" y="148" text-anchor="middle">第 6 段</text>
+<text class="tick" x="455" y="148" text-anchor="middle">第 7 段</text>
+<text class="tick" x="501" y="148" text-anchor="middle">第 8 段</text>
+<text class="tick" x="547" y="148" text-anchor="middle">第 9 段</text>
+<text class="cellt" x="12" y="175">全注意力组</text>
+<rect x="110" y="156" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="133.0" y="173.96" text-anchor="middle">5</text>
+<rect x="156" y="156" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="179.0" y="173.96" text-anchor="middle">11</text>
+<rect x="202" y="156" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="225.0" y="173.96" text-anchor="middle">17</text>
+<rect x="248" y="156" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="271.0" y="173.96" text-anchor="middle">23</text>
+<rect x="294" y="156" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="317.0" y="173.96" text-anchor="middle">29</text>
+<rect x="340" y="156" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="363.0" y="173.96" text-anchor="middle">35</text>
+<rect x="386" y="156" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="409.0" y="173.96" text-anchor="middle">41</text>
+<rect x="432" y="156" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="455.0" y="173.96" text-anchor="middle">47</text>
+<rect x="478" y="156" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="501.0" y="173.96" text-anchor="middle">53</text>
+<rect x="524" y="156" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="547.0" y="173.96" text-anchor="middle">59</text>
+<text class="cellt" x="582" y="175">10 层，10 段用满</text>
+<text class="cellt" x="12" y="203">滑窗组 1</text>
+<rect x="110" y="184" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="133.0" y="201.96" text-anchor="middle">0</text>
+<rect x="156" y="184" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="179.0" y="201.96" text-anchor="middle">7</text>
+<rect x="202" y="184" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="225.0" y="201.96" text-anchor="middle">14</text>
+<rect x="248" y="184" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="271.0" y="201.96" text-anchor="middle">21</text>
+<rect x="294" y="184" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="317.0" y="201.96" text-anchor="middle">28</text>
+<rect x="340" y="184" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="363.0" y="201.96" text-anchor="middle">36</text>
+<rect x="386" y="184" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="409.0" y="201.96" text-anchor="middle">43</text>
+<rect x="432" y="184" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="455.0" y="201.96" text-anchor="middle">50</text>
+<rect x="478" y="184" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="501.0" y="201.96" text-anchor="middle">57</text>
+<rect x="524" y="184" width="46" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="gr" x="547.0" y="201.96" text-anchor="middle">空</text>
+<text class="cellt" x="582" y="203">9 层，每个 block 空 1 段</text>
+<text class="cellt" x="12" y="231">滑窗组 2</text>
+<rect x="110" y="212" width="46" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="133.0" y="229.96" text-anchor="middle">1</text>
+<rect x="156" y="212" width="46" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="179.0" y="229.96" text-anchor="middle">8</text>
+<rect x="202" y="212" width="46" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="225.0" y="229.96" text-anchor="middle">15</text>
+<rect x="248" y="212" width="46" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="271.0" y="229.96" text-anchor="middle">22</text>
+<rect x="294" y="212" width="46" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="317.0" y="229.96" text-anchor="middle">30</text>
+<rect x="340" y="212" width="46" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="363.0" y="229.96" text-anchor="middle">37</text>
+<rect x="386" y="212" width="46" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="409.0" y="229.96" text-anchor="middle">44</text>
+<rect x="432" y="212" width="46" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="455.0" y="229.96" text-anchor="middle">51</text>
+<rect x="478" y="212" width="46" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="501.0" y="229.96" text-anchor="middle">58</text>
+<rect x="524" y="212" width="46" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="gr" x="547.0" y="229.96" text-anchor="middle">空</text>
+<text class="cellt" x="582" y="231">9 层，每个 block 空 1 段</text>
+<text class="cellt" x="12" y="259">滑窗组 3</text>
+<rect x="110" y="240" width="46" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="133.0" y="257.96" text-anchor="middle">2</text>
+<rect x="156" y="240" width="46" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="179.0" y="257.96" text-anchor="middle">9</text>
+<rect x="202" y="240" width="46" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="225.0" y="257.96" text-anchor="middle">16</text>
+<rect x="248" y="240" width="46" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="271.0" y="257.96" text-anchor="middle">24</text>
+<rect x="294" y="240" width="46" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="317.0" y="257.96" text-anchor="middle">31</text>
+<rect x="340" y="240" width="46" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="363.0" y="257.96" text-anchor="middle">38</text>
+<rect x="386" y="240" width="46" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="409.0" y="257.96" text-anchor="middle">45</text>
+<rect x="432" y="240" width="46" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="455.0" y="257.96" text-anchor="middle">52</text>
+<rect x="478" y="240" width="46" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="501.0" y="257.96" text-anchor="middle">60</text>
+<rect x="524" y="240" width="46" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="gr" x="547.0" y="257.96" text-anchor="middle">空</text>
+<text class="cellt" x="582" y="259">9 层，每个 block 空 1 段</text>
+<text class="cellt" x="12" y="287">滑窗组 4</text>
+<rect x="110" y="268" width="46" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="133.0" y="285.96" text-anchor="middle">3</text>
+<rect x="156" y="268" width="46" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="179.0" y="285.96" text-anchor="middle">10</text>
+<rect x="202" y="268" width="46" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="225.0" y="285.96" text-anchor="middle">18</text>
+<rect x="248" y="268" width="46" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="271.0" y="285.96" text-anchor="middle">25</text>
+<rect x="294" y="268" width="46" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="317.0" y="285.96" text-anchor="middle">32</text>
+<rect x="340" y="268" width="46" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="363.0" y="285.96" text-anchor="middle">39</text>
+<rect x="386" y="268" width="46" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="409.0" y="285.96" text-anchor="middle">46</text>
+<rect x="432" y="268" width="46" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="455.0" y="285.96" text-anchor="middle">54</text>
+<rect x="478" y="268" width="46" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="501.0" y="285.96" text-anchor="middle">61</text>
+<rect x="524" y="268" width="46" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="gr" x="547.0" y="285.96" text-anchor="middle">空</text>
+<text class="cellt" x="582" y="287">9 层，每个 block 空 1 段</text>
+<text class="cellt" x="12" y="315">滑窗组 5</text>
+<rect x="110" y="296" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="num" x="133.0" y="313.96" text-anchor="middle">4</text>
+<rect x="156" y="296" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="num" x="179.0" y="313.96" text-anchor="middle">12</text>
+<rect x="202" y="296" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="num" x="225.0" y="313.96" text-anchor="middle">19</text>
+<rect x="248" y="296" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="num" x="271.0" y="313.96" text-anchor="middle">26</text>
+<rect x="294" y="296" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="num" x="317.0" y="313.96" text-anchor="middle">33</text>
+<rect x="340" y="296" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="num" x="363.0" y="313.96" text-anchor="middle">40</text>
+<rect x="386" y="296" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="num" x="409.0" y="313.96" text-anchor="middle">48</text>
+<rect x="432" y="296" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="num" x="455.0" y="313.96" text-anchor="middle">55</text>
+<rect x="478" y="296" width="46" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="gr" x="501.0" y="313.96" text-anchor="middle">空</text>
+<rect x="524" y="296" width="46" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="gr" x="547.0" y="313.96" text-anchor="middle">空</text>
+<text class="cellt" x="582" y="315">8 层，每个 block 空 2 段</text>
+<text class="cellt" x="12" y="343">滑窗组 6</text>
+<rect x="110" y="324" width="46" height="28" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="133.0" y="341.96" text-anchor="middle">6</text>
+<rect x="156" y="324" width="46" height="28" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="179.0" y="341.96" text-anchor="middle">13</text>
+<rect x="202" y="324" width="46" height="28" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="225.0" y="341.96" text-anchor="middle">20</text>
+<rect x="248" y="324" width="46" height="28" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="271.0" y="341.96" text-anchor="middle">27</text>
+<rect x="294" y="324" width="46" height="28" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="317.0" y="341.96" text-anchor="middle">34</text>
+<rect x="340" y="324" width="46" height="28" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="363.0" y="341.96" text-anchor="middle">42</text>
+<rect x="386" y="324" width="46" height="28" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="409.0" y="341.96" text-anchor="middle">49</text>
+<rect x="432" y="324" width="46" height="28" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="455.0" y="341.96" text-anchor="middle">56</text>
+<rect x="478" y="324" width="46" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="gr" x="501.0" y="341.96" text-anchor="middle">空</text>
+<rect x="524" y="324" width="46" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="gr" x="547.0" y="341.96" text-anchor="middle">空</text>
+<text class="cellt" x="582" y="343">8 层，每个 block 空 2 段</text>
+<text class="sub" x="12" y="382">③ KV 池：每个 block 都是 10 段、每段 512 KiB，谁拿到就按谁的层来放</text>
+<text class="num" x="12" y="414">block 41</text>
+<rect x="110" y="394" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="133.0" y="411.96" text-anchor="middle">层 5</text>
+<rect x="156" y="394" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="179.0" y="411.96" text-anchor="middle">层 11</text>
+<rect x="202" y="394" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="225.0" y="411.96" text-anchor="middle">层 17</text>
+<rect x="248" y="394" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="271.0" y="411.96" text-anchor="middle">层 23</text>
+<rect x="294" y="394" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="317.0" y="411.96" text-anchor="middle">层 29</text>
+<rect x="340" y="394" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="363.0" y="411.96" text-anchor="middle">层 35</text>
+<rect x="386" y="394" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="409.0" y="411.96" text-anchor="middle">层 41</text>
+<rect x="432" y="394" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="455.0" y="411.96" text-anchor="middle">层 47</text>
+<rect x="478" y="394" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="501.0" y="411.96" text-anchor="middle">层 53</text>
+<rect x="524" y="394" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="547.0" y="411.96" text-anchor="middle">层 59</text>
+<text class="cellt" x="582" y="414">此刻归全注意力组</text>
+<text class="num" x="12" y="444">block 42</text>
+<rect x="110" y="424" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="133.0" y="441.96" text-anchor="middle">层 0</text>
+<rect x="156" y="424" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="179.0" y="441.96" text-anchor="middle">层 7</text>
+<rect x="202" y="424" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="225.0" y="441.96" text-anchor="middle">层 14</text>
+<rect x="248" y="424" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="271.0" y="441.96" text-anchor="middle">层 21</text>
+<rect x="294" y="424" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="317.0" y="441.96" text-anchor="middle">层 28</text>
+<rect x="340" y="424" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="363.0" y="441.96" text-anchor="middle">层 36</text>
+<rect x="386" y="424" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="409.0" y="441.96" text-anchor="middle">层 43</text>
+<rect x="432" y="424" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="455.0" y="441.96" text-anchor="middle">层 50</text>
+<rect x="478" y="424" width="46" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="501.0" y="441.96" text-anchor="middle">层 57</text>
+<rect x="524" y="424" width="46" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="gr" x="547.0" y="441.96" text-anchor="middle">空</text>
+<text class="cellt" x="582" y="444">此刻归滑窗组 1</text>
+<text class="num" x="12" y="474">block 43</text>
+<rect x="110" y="454" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="cellt" x="133.0" y="471.96" text-anchor="middle">层 4</text>
+<rect x="156" y="454" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="cellt" x="179.0" y="471.96" text-anchor="middle">层 12</text>
+<rect x="202" y="454" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="cellt" x="225.0" y="471.96" text-anchor="middle">层 19</text>
+<rect x="248" y="454" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="cellt" x="271.0" y="471.96" text-anchor="middle">层 26</text>
+<rect x="294" y="454" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="cellt" x="317.0" y="471.96" text-anchor="middle">层 33</text>
+<rect x="340" y="454" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="cellt" x="363.0" y="471.96" text-anchor="middle">层 40</text>
+<rect x="386" y="454" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="cellt" x="409.0" y="471.96" text-anchor="middle">层 48</text>
+<rect x="432" y="454" width="46" height="28" fill="#e0f7fa" stroke="#00838f" stroke-width="1.2" />
+<text class="cellt" x="455.0" y="471.96" text-anchor="middle">层 55</text>
+<rect x="478" y="454" width="46" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="gr" x="501.0" y="471.96" text-anchor="middle">空</text>
+<rect x="524" y="454" width="46" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="gr" x="547.0" y="471.96" text-anchor="middle">空</text>
+<text class="cellt" x="582" y="474">此刻归滑窗组 5</text>
+<text class="num" x="12" y="504">block 44</text>
+<rect x="110" y="484" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="133.0" y="501.96" text-anchor="middle">层 5</text>
+<rect x="156" y="484" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="179.0" y="501.96" text-anchor="middle">层 11</text>
+<rect x="202" y="484" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="225.0" y="501.96" text-anchor="middle">层 17</text>
+<rect x="248" y="484" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="271.0" y="501.96" text-anchor="middle">层 23</text>
+<rect x="294" y="484" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="317.0" y="501.96" text-anchor="middle">层 29</text>
+<rect x="340" y="484" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="363.0" y="501.96" text-anchor="middle">层 35</text>
+<rect x="386" y="484" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="409.0" y="501.96" text-anchor="middle">层 41</text>
+<rect x="432" y="484" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="455.0" y="501.96" text-anchor="middle">层 47</text>
+<rect x="478" y="484" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="501.0" y="501.96" text-anchor="middle">层 53</text>
+<rect x="524" y="484" width="46" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="547.0" y="501.96" text-anchor="middle">层 59</text>
+<text class="cellt" x="582" y="504">此刻归全注意力组</text>
+</svg>

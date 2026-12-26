@@ -1,0 +1,424 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 506" width="760" height="506" role="img" aria-labelledby="t d">
+<title id="t">滑窗组只留少数位置时，三个请求各命中多少</title>
+<desc id="d">A 的滑窗组只登记 block 16 到 31；B 只共享 block 0 到 30，滑窗组缺 block 15，命中 0；B 算完后补登记 15 到 30；C 两组都命中 31 个 block，即 1984 个 token。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.redt{font-size:11px;font-weight:700;fill:#c62828}.gr{font-size:10.5px;fill:#8a97a5}</style></defs>
+<rect width="760" height="506" fill="#fff" />
+<text class="title" x="12" y="22">三个请求共用 2000 个 token 的 system prompt：滑窗组到第三个才命中</text>
+<text class="cellt" x="12" y="44">block 64、窗口 1024：在某个位置接着算，滑窗组要它前面连续 16 个 block。每格一个 block，数字是第几个</text>
+<text class="sub" x="12" y="74">A 算完 2050 个 token，登记下来的 block</text>
+<text class="cellt" x="12" y="101">全注意力组</text>
+<rect x="100" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="110.0" y="99.96" text-anchor="middle">0</text>
+<rect x="120" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="130.0" y="99.96" text-anchor="middle">1</text>
+<rect x="140" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="150.0" y="99.96" text-anchor="middle">2</text>
+<rect x="160" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="170.0" y="99.96" text-anchor="middle">3</text>
+<rect x="180" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="190.0" y="99.96" text-anchor="middle">4</text>
+<rect x="200" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="210.0" y="99.96" text-anchor="middle">5</text>
+<rect x="220" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="230.0" y="99.96" text-anchor="middle">6</text>
+<rect x="240" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="250.0" y="99.96" text-anchor="middle">7</text>
+<rect x="260" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="270.0" y="99.96" text-anchor="middle">8</text>
+<rect x="280" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="290.0" y="99.96" text-anchor="middle">9</text>
+<rect x="300" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="310.0" y="99.96" text-anchor="middle">10</text>
+<rect x="320" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="330.0" y="99.96" text-anchor="middle">11</text>
+<rect x="340" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="350.0" y="99.96" text-anchor="middle">12</text>
+<rect x="360" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="370.0" y="99.96" text-anchor="middle">13</text>
+<rect x="380" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="390.0" y="99.96" text-anchor="middle">14</text>
+<rect x="400" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="410.0" y="99.96" text-anchor="middle">15</text>
+<rect x="420" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="430.0" y="99.96" text-anchor="middle">16</text>
+<rect x="440" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="450.0" y="99.96" text-anchor="middle">17</text>
+<rect x="460" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="470.0" y="99.96" text-anchor="middle">18</text>
+<rect x="480" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="490.0" y="99.96" text-anchor="middle">19</text>
+<rect x="500" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="510.0" y="99.96" text-anchor="middle">20</text>
+<rect x="520" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="530.0" y="99.96" text-anchor="middle">21</text>
+<rect x="540" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="550.0" y="99.96" text-anchor="middle">22</text>
+<rect x="560" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="570.0" y="99.96" text-anchor="middle">23</text>
+<rect x="580" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="590.0" y="99.96" text-anchor="middle">24</text>
+<rect x="600" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="610.0" y="99.96" text-anchor="middle">25</text>
+<rect x="620" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="630.0" y="99.96" text-anchor="middle">26</text>
+<rect x="640" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="650.0" y="99.96" text-anchor="middle">27</text>
+<rect x="660" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="670.0" y="99.96" text-anchor="middle">28</text>
+<rect x="680" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="690.0" y="99.96" text-anchor="middle">29</text>
+<rect x="700" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="710.0" y="99.96" text-anchor="middle">30</text>
+<rect x="720" y="84" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="730.0" y="99.96" text-anchor="middle">31</text>
+<text class="cellt" x="12" y="129">滑窗组</text>
+<rect x="100" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="120" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="140" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="160" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="180" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="200" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="220" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="240" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="260" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="280" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="300" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="320" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="340" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="360" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="380" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="400" y="112" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="420" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="430.0" y="127.96" text-anchor="middle">16</text>
+<rect x="440" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="450.0" y="127.96" text-anchor="middle">17</text>
+<rect x="460" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="470.0" y="127.96" text-anchor="middle">18</text>
+<rect x="480" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="490.0" y="127.96" text-anchor="middle">19</text>
+<rect x="500" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="510.0" y="127.96" text-anchor="middle">20</text>
+<rect x="520" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="530.0" y="127.96" text-anchor="middle">21</text>
+<rect x="540" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="550.0" y="127.96" text-anchor="middle">22</text>
+<rect x="560" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="570.0" y="127.96" text-anchor="middle">23</text>
+<rect x="580" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="590.0" y="127.96" text-anchor="middle">24</text>
+<rect x="600" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="610.0" y="127.96" text-anchor="middle">25</text>
+<rect x="620" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="630.0" y="127.96" text-anchor="middle">26</text>
+<rect x="640" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="650.0" y="127.96" text-anchor="middle">27</text>
+<rect x="660" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="670.0" y="127.96" text-anchor="middle">28</text>
+<rect x="680" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="690.0" y="127.96" text-anchor="middle">29</text>
+<rect x="700" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="710.0" y="127.96" text-anchor="middle">30</text>
+<rect x="720" y="112" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="730.0" y="127.96" text-anchor="middle">31</text>
+<text class="cellt" x="100" y="154">滑窗组只留 prompt 末尾的 16 个（16–31），前面的不登记</text>
+<text class="sub" x="12" y="186">B 来查：block 0–30 和 A 相同，31 开始不同</text>
+<text class="cellt" x="12" y="213">全注意力组</text>
+<rect x="100" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="110.0" y="211.96" text-anchor="middle">0</text>
+<rect x="120" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="130.0" y="211.96" text-anchor="middle">1</text>
+<rect x="140" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="150.0" y="211.96" text-anchor="middle">2</text>
+<rect x="160" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="170.0" y="211.96" text-anchor="middle">3</text>
+<rect x="180" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="190.0" y="211.96" text-anchor="middle">4</text>
+<rect x="200" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="210.0" y="211.96" text-anchor="middle">5</text>
+<rect x="220" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="230.0" y="211.96" text-anchor="middle">6</text>
+<rect x="240" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="250.0" y="211.96" text-anchor="middle">7</text>
+<rect x="260" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="270.0" y="211.96" text-anchor="middle">8</text>
+<rect x="280" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="290.0" y="211.96" text-anchor="middle">9</text>
+<rect x="300" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="310.0" y="211.96" text-anchor="middle">10</text>
+<rect x="320" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="330.0" y="211.96" text-anchor="middle">11</text>
+<rect x="340" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="350.0" y="211.96" text-anchor="middle">12</text>
+<rect x="360" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="370.0" y="211.96" text-anchor="middle">13</text>
+<rect x="380" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="390.0" y="211.96" text-anchor="middle">14</text>
+<rect x="400" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="410.0" y="211.96" text-anchor="middle">15</text>
+<rect x="420" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="430.0" y="211.96" text-anchor="middle">16</text>
+<rect x="440" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="450.0" y="211.96" text-anchor="middle">17</text>
+<rect x="460" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="470.0" y="211.96" text-anchor="middle">18</text>
+<rect x="480" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="490.0" y="211.96" text-anchor="middle">19</text>
+<rect x="500" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="510.0" y="211.96" text-anchor="middle">20</text>
+<rect x="520" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="530.0" y="211.96" text-anchor="middle">21</text>
+<rect x="540" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="550.0" y="211.96" text-anchor="middle">22</text>
+<rect x="560" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="570.0" y="211.96" text-anchor="middle">23</text>
+<rect x="580" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="590.0" y="211.96" text-anchor="middle">24</text>
+<rect x="600" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="610.0" y="211.96" text-anchor="middle">25</text>
+<rect x="620" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="630.0" y="211.96" text-anchor="middle">26</text>
+<rect x="640" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="650.0" y="211.96" text-anchor="middle">27</text>
+<rect x="660" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="670.0" y="211.96" text-anchor="middle">28</text>
+<rect x="680" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="690.0" y="211.96" text-anchor="middle">29</text>
+<rect x="700" y="196" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="710.0" y="211.96" text-anchor="middle">30</text>
+<rect x="720" y="196" width="20" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="tick" x="730.0" y="211.96" text-anchor="middle">31</text>
+<text class="cellt" x="12" y="241">滑窗组</text>
+<rect x="100" y="224" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="120" y="224" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="140" y="224" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="160" y="224" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="180" y="224" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="200" y="224" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="220" y="224" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="240" y="224" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="260" y="224" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="280" y="224" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="300" y="224" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="320" y="224" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="340" y="224" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="360" y="224" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="380" y="224" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="400" y="224" width="20" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="tick" x="410.0" y="239.96" text-anchor="middle">15</text>
+<rect x="420" y="224" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="430.0" y="239.96" text-anchor="middle">16</text>
+<rect x="440" y="224" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="450.0" y="239.96" text-anchor="middle">17</text>
+<rect x="460" y="224" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="470.0" y="239.96" text-anchor="middle">18</text>
+<rect x="480" y="224" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="490.0" y="239.96" text-anchor="middle">19</text>
+<rect x="500" y="224" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="510.0" y="239.96" text-anchor="middle">20</text>
+<rect x="520" y="224" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="530.0" y="239.96" text-anchor="middle">21</text>
+<rect x="540" y="224" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="550.0" y="239.96" text-anchor="middle">22</text>
+<rect x="560" y="224" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="570.0" y="239.96" text-anchor="middle">23</text>
+<rect x="580" y="224" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="590.0" y="239.96" text-anchor="middle">24</text>
+<rect x="600" y="224" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="610.0" y="239.96" text-anchor="middle">25</text>
+<rect x="620" y="224" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="630.0" y="239.96" text-anchor="middle">26</text>
+<rect x="640" y="224" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="650.0" y="239.96" text-anchor="middle">27</text>
+<rect x="660" y="224" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="670.0" y="239.96" text-anchor="middle">28</text>
+<rect x="680" y="224" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="690.0" y="239.96" text-anchor="middle">29</text>
+<rect x="700" y="224" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="710.0" y="239.96" text-anchor="middle">30</text>
+<rect x="720" y="224" width="20" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="tick" x="730.0" y="239.96" text-anchor="middle">31</text>
+<text class="redt" x="100" y="266">16–30 只有连续 15 个，差一个 15。滑窗组命中 0，两组取短的：命中 0，2050 个全算</text>
+<text class="sub" x="12" y="298">B 算完后，滑窗组多登记一处：公共前缀的末尾</text>
+<text class="cellt" x="12" y="325">滑窗组</text>
+<rect x="100" y="308" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="120" y="308" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="140" y="308" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="160" y="308" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="180" y="308" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="200" y="308" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="220" y="308" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="240" y="308" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="260" y="308" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="280" y="308" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="300" y="308" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="320" y="308" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="340" y="308" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="360" y="308" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="380" y="308" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="400" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="410.0" y="323.96" text-anchor="middle">15</text>
+<rect x="420" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="430.0" y="323.96" text-anchor="middle">16</text>
+<rect x="440" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="450.0" y="323.96" text-anchor="middle">17</text>
+<rect x="460" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="470.0" y="323.96" text-anchor="middle">18</text>
+<rect x="480" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="490.0" y="323.96" text-anchor="middle">19</text>
+<rect x="500" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="510.0" y="323.96" text-anchor="middle">20</text>
+<rect x="520" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="530.0" y="323.96" text-anchor="middle">21</text>
+<rect x="540" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="550.0" y="323.96" text-anchor="middle">22</text>
+<rect x="560" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="570.0" y="323.96" text-anchor="middle">23</text>
+<rect x="580" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="590.0" y="323.96" text-anchor="middle">24</text>
+<rect x="600" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="610.0" y="323.96" text-anchor="middle">25</text>
+<rect x="620" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="630.0" y="323.96" text-anchor="middle">26</text>
+<rect x="640" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="650.0" y="323.96" text-anchor="middle">27</text>
+<rect x="660" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="670.0" y="323.96" text-anchor="middle">28</text>
+<rect x="680" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="690.0" y="323.96" text-anchor="middle">29</text>
+<rect x="700" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="710.0" y="323.96" text-anchor="middle">30</text>
+<rect x="720" y="308" width="20" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="tick" x="730.0" y="323.96" text-anchor="middle">31</text>
+<text class="cellt" x="100" y="350">全注意力组命中过 1984 个 token，说明这里是公共前缀的末尾，于是把 15–30 也留下</text>
+<text class="sub" x="12" y="382">C 来查</text>
+<text class="cellt" x="12" y="409">全注意力组</text>
+<rect x="100" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="110.0" y="407.96" text-anchor="middle">0</text>
+<rect x="120" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="130.0" y="407.96" text-anchor="middle">1</text>
+<rect x="140" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="150.0" y="407.96" text-anchor="middle">2</text>
+<rect x="160" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="170.0" y="407.96" text-anchor="middle">3</text>
+<rect x="180" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="190.0" y="407.96" text-anchor="middle">4</text>
+<rect x="200" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="210.0" y="407.96" text-anchor="middle">5</text>
+<rect x="220" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="230.0" y="407.96" text-anchor="middle">6</text>
+<rect x="240" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="250.0" y="407.96" text-anchor="middle">7</text>
+<rect x="260" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="270.0" y="407.96" text-anchor="middle">8</text>
+<rect x="280" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="290.0" y="407.96" text-anchor="middle">9</text>
+<rect x="300" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="310.0" y="407.96" text-anchor="middle">10</text>
+<rect x="320" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="330.0" y="407.96" text-anchor="middle">11</text>
+<rect x="340" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="350.0" y="407.96" text-anchor="middle">12</text>
+<rect x="360" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="370.0" y="407.96" text-anchor="middle">13</text>
+<rect x="380" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="390.0" y="407.96" text-anchor="middle">14</text>
+<rect x="400" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="410.0" y="407.96" text-anchor="middle">15</text>
+<rect x="420" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="430.0" y="407.96" text-anchor="middle">16</text>
+<rect x="440" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="450.0" y="407.96" text-anchor="middle">17</text>
+<rect x="460" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="470.0" y="407.96" text-anchor="middle">18</text>
+<rect x="480" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="490.0" y="407.96" text-anchor="middle">19</text>
+<rect x="500" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="510.0" y="407.96" text-anchor="middle">20</text>
+<rect x="520" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="530.0" y="407.96" text-anchor="middle">21</text>
+<rect x="540" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="550.0" y="407.96" text-anchor="middle">22</text>
+<rect x="560" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="570.0" y="407.96" text-anchor="middle">23</text>
+<rect x="580" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="590.0" y="407.96" text-anchor="middle">24</text>
+<rect x="600" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="610.0" y="407.96" text-anchor="middle">25</text>
+<rect x="620" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="630.0" y="407.96" text-anchor="middle">26</text>
+<rect x="640" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="650.0" y="407.96" text-anchor="middle">27</text>
+<rect x="660" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="670.0" y="407.96" text-anchor="middle">28</text>
+<rect x="680" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="690.0" y="407.96" text-anchor="middle">29</text>
+<rect x="700" y="392" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="710.0" y="407.96" text-anchor="middle">30</text>
+<rect x="720" y="392" width="20" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="tick" x="730.0" y="407.96" text-anchor="middle">31</text>
+<text class="cellt" x="12" y="437">滑窗组</text>
+<rect x="100" y="420" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="120" y="420" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="140" y="420" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="160" y="420" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="180" y="420" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="200" y="420" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="220" y="420" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="240" y="420" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="260" y="420" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="280" y="420" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="300" y="420" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="320" y="420" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="340" y="420" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="360" y="420" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="380" y="420" width="20" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="400" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="410.0" y="435.96" text-anchor="middle">15</text>
+<rect x="420" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="430.0" y="435.96" text-anchor="middle">16</text>
+<rect x="440" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="450.0" y="435.96" text-anchor="middle">17</text>
+<rect x="460" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="470.0" y="435.96" text-anchor="middle">18</text>
+<rect x="480" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="490.0" y="435.96" text-anchor="middle">19</text>
+<rect x="500" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="510.0" y="435.96" text-anchor="middle">20</text>
+<rect x="520" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="530.0" y="435.96" text-anchor="middle">21</text>
+<rect x="540" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="550.0" y="435.96" text-anchor="middle">22</text>
+<rect x="560" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="570.0" y="435.96" text-anchor="middle">23</text>
+<rect x="580" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="590.0" y="435.96" text-anchor="middle">24</text>
+<rect x="600" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="610.0" y="435.96" text-anchor="middle">25</text>
+<rect x="620" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="630.0" y="435.96" text-anchor="middle">26</text>
+<rect x="640" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="650.0" y="435.96" text-anchor="middle">27</text>
+<rect x="660" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="670.0" y="435.96" text-anchor="middle">28</text>
+<rect x="680" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="690.0" y="435.96" text-anchor="middle">29</text>
+<rect x="700" y="420" width="20" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="tick" x="710.0" y="435.96" text-anchor="middle">30</text>
+<rect x="720" y="420" width="20" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="tick" x="730.0" y="435.96" text-anchor="middle">31</text>
+<text class="cellt" x="100" y="462">15–30 正好连续 16 个：两组都命中 31 × 64 = 1984 个 token，只要算 66 个</text>
+<rect x="100" y="480" width="16" height="14" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="cellt" x="122" y="491">登记了 hash</text>
+<rect x="230" y="480" width="16" height="14" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="252" y="491">命中</text>
+<rect x="360" y="480" width="16" height="14" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="382" y="491">未命中</text>
+<rect x="490" y="480" width="16" height="14" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="512" y="491">没有登记，也不用查</text>
+</svg>

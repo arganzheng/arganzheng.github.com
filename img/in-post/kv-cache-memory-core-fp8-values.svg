@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 370" width="760" height="370" role="img" aria-labelledby="t d">
+<title id="t">BF16 的 K、V 存成 E4M3 再读回的数值</title>
+<desc id="d">同样 5 个数，scale 为 1.0 时最小的 0.0007 变成 0；scale 为 0.02 时 5 个数都保住，误差在百分之几以内。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.redt{font-size:11px;font-weight:700;fill:#c62828}.gr{font-size:10.5px;fill:#8a97a5}</style></defs>
+<rect width="760" height="370" fill="#fff" />
+<text class="title" x="12" y="22">5 个数存成 FP8（E4M3）再读回来：scale 不同，丢的东西不同</text>
+<text class="cellt" x="12" y="59">BF16 原值，每个 2 字节</text>
+<rect x="196" y="40" width="92" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="242.0" y="57.96" text-anchor="middle">8.9</text>
+<rect x="288" y="40" width="92" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="334.0" y="57.96" text-anchor="middle">−3.3</text>
+<rect x="380" y="40" width="92" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="426.0" y="57.96" text-anchor="middle">0.47</text>
+<rect x="472" y="40" width="92" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="518.0" y="57.96" text-anchor="middle">−0.062</text>
+<rect x="564" y="40" width="92" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="610.0" y="57.96" text-anchor="middle">0.0007</text>
+<text class="sub" x="12" y="96">scale = 1.0（checkpoint 没给）</text>
+<text class="cellt" x="12" y="125">取最近的 E4M3，存 1 字节</text>
+<rect x="196" y="106" width="92" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="242.0" y="123.96" text-anchor="middle">9</text>
+<rect x="288" y="106" width="92" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="334.0" y="123.96" text-anchor="middle">−3.25</text>
+<rect x="380" y="106" width="92" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="426.0" y="123.96" text-anchor="middle">0.4688</text>
+<rect x="472" y="106" width="92" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="518.0" y="123.96" text-anchor="middle">−0.0625</text>
+<rect x="564" y="106" width="92" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="610.0" y="123.96" text-anchor="middle">0</text>
+<text class="cellt" x="12" y="153">读取：不用换算</text>
+<rect x="196" y="134" width="92" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="242.0" y="151.96" text-anchor="middle">9</text>
+<rect x="288" y="134" width="92" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="334.0" y="151.96" text-anchor="middle">−3.25</text>
+<rect x="380" y="134" width="92" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="426.0" y="151.96" text-anchor="middle">0.4688</text>
+<rect x="472" y="134" width="92" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="518.0" y="151.96" text-anchor="middle">−0.0625</text>
+<rect x="564" y="134" width="92" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="610.0" y="151.96" text-anchor="middle">0</text>
+<text class="cellt" x="12" y="181">误差</text>
+<text class="cellt" x="242.0" y="181" text-anchor="middle">1.1%</text>
+<text class="cellt" x="334.0" y="181" text-anchor="middle">1.5%</text>
+<text class="cellt" x="426.0" y="181" text-anchor="middle">0.3%</text>
+<text class="cellt" x="518.0" y="181" text-anchor="middle">0.8%</text>
+<text class="redt" x="610.0" y="181" text-anchor="middle">全丢了</text>
+<text class="sub" x="12" y="215">scale = 0.02（checkpoint 给的，校准得到）</text>
+<text class="cellt" x="12" y="244">写入：除以 0.02</text>
+<rect x="196" y="225" width="92" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="242.0" y="242.96" text-anchor="middle">445</text>
+<rect x="288" y="225" width="92" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="334.0" y="242.96" text-anchor="middle">−165</text>
+<rect x="380" y="225" width="92" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="426.0" y="242.96" text-anchor="middle">23.5</text>
+<rect x="472" y="225" width="92" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="518.0" y="242.96" text-anchor="middle">−3.1</text>
+<rect x="564" y="225" width="92" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="610.0" y="242.96" text-anchor="middle">0.035</text>
+<text class="cellt" x="12" y="272">取最近的 E4M3，存 1 字节</text>
+<rect x="196" y="253" width="92" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="242.0" y="270.96" text-anchor="middle">448</text>
+<rect x="288" y="253" width="92" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="334.0" y="270.96" text-anchor="middle">−160</text>
+<rect x="380" y="253" width="92" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="426.0" y="270.96" text-anchor="middle">24</text>
+<rect x="472" y="253" width="92" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="518.0" y="270.96" text-anchor="middle">−3</text>
+<rect x="564" y="253" width="92" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="610.0" y="270.96" text-anchor="middle">0.03516</text>
+<text class="cellt" x="12" y="300">读取：乘回 scale</text>
+<rect x="196" y="281" width="92" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="242.0" y="298.96" text-anchor="middle">8.96</text>
+<rect x="288" y="281" width="92" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="334.0" y="298.96" text-anchor="middle">−3.2</text>
+<rect x="380" y="281" width="92" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="426.0" y="298.96" text-anchor="middle">0.48</text>
+<rect x="472" y="281" width="92" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="518.0" y="298.96" text-anchor="middle">−0.06</text>
+<rect x="564" y="281" width="92" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="610.0" y="298.96" text-anchor="middle">0.0007</text>
+<text class="cellt" x="12" y="328">误差</text>
+<text class="cellt" x="242.0" y="328" text-anchor="middle">0.7%</text>
+<text class="cellt" x="334.0" y="328" text-anchor="middle">3.0%</text>
+<text class="cellt" x="426.0" y="328" text-anchor="middle">2.1%</text>
+<text class="cellt" x="518.0" y="328" text-anchor="middle">3.2%</text>
+<text class="cellt" x="610.0" y="328" text-anchor="middle">0.4%</text>
+<text class="cellt" x="12" y="356">E4M3 能表示的最小非零数约 0.002，最大 448。除以 scale，就是把这一层的数挪进这个范围。</text>
+</svg>

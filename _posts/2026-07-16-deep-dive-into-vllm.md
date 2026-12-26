@@ -407,7 +407,7 @@ Table: 顺着一个请求读源码，各段在哪个目录、哪一篇
 
 ### 版本与硬件基线
 
-- **源码**：每篇开头写明所用的版本。01、02、03、04、08、11、14 这七篇用 **vLLM v0.35.0**（tag `4cc0dd4`，2026-12-07），其余各篇用 **vLLM v0.27.1**（tag `6e448d0`，2026-08-11）。文中的路径、类名和函数名以该篇的版本为准；
+- **源码**：每篇开头写明所用的版本。01–06、08、09、11、14 这十篇用 **vLLM v0.35.0**（tag `4cc0dd4`，2026-12-07），其余各篇用 **vLLM v0.27.1**（tag `6e448d0`，2026-08-11）。文中的路径、类名和函数名以该篇的版本为准；
 - **两个版本之间，读源码时最需要注意的变化**：
   - **执行侧换了实现**：v0.35.0 删除了 `vllm/v1/worker/gpu_model_runner.py`，执行代码都在 `vllm/v1/worker/gpu/` 下。[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《输出在变》](/output-changes-sampling-and-structured-output.html)里讲旧文件的部分，概念仍然适用，类名和文件要换；
   - **调度**：已经占着 KV 块的等待请求进入单独的队列，优先于普通等待请求；
@@ -436,7 +436,7 @@ vLLM 的版本会变，类名也会变，但分析方法不变。遇到一个新
 [^q3]: 分三层，对应三类进程：API Server 做文本和 token 的转换，EngineCore 里的 Scheduler 做决定，每张卡一个 Worker 执行。前两层是控制面，只处理 id 和数量；Worker 是数据面，权重、激活和 KV Cache 从不离开它。请求先经 ZMQ 进入 EngineCore，每一步的调度结果再经共享内存广播给 Worker。对象分成请求、调度、显存、模型四类，调度器和 Worker 靠请求编号和整数块号对上。详见[《vLLM 整体架构》](/vllm-architecture-overview.html)。
 [^q4]: 在 API Server 进程里分几步：校验参数，把消息整理成模板认识的形式，用模型自带的 chat template 拼成训练时的格式，再分词；有图片时把一个占位换成 N 个。引擎只看到最后那串 token id。模板配错时多半不报错：返回 200，但工具从不被调用，或者模型停不下来。用 `POST /tokenize` 可以看到渲染结果。详见[《从 messages 到 token》](/messages-to-tokens-chat-template.html)。
 [^q5]: 每一步有一个 token 预算。先给正在运行的请求，正在生成的各算 1 个；剩下的预算给等待队列里的请求读 prompt，长 prompt 分几步读完。还要满足两个条件：同时运行的请求数不超过上限，KV 块够用。块不够时，先到先服务的策略会让最晚到的请求退出，释放它的块，以后重算。详见[《Scheduler》](/scheduler-batch-and-fairness.html)。
-[^q6]: 放在显存里，切成固定大小的块（默认 16 个 token），用多少拿多少，不要求相邻。写满的块按内容登记哈希，前缀相同的请求直接共用。请求结束或被抢占时归还；归还的块仍可命中，直到被新请求占用。详见[《KV Cache》](/kv-cache-memory-core.html)。
+[^q6]: 放在显存里，切成固定大小的 block（v0.35.0 默认 64 个 token），用多少拿多少，不要求相邻。写满的块按内容登记哈希，前缀相同的请求直接共用。请求结束或被抢占时归还；归还的块仍可命中，直到被新请求占用。详见[《KV Cache》](/kv-cache-memory-core.html)。
 [^q7]: 分两类。**让每一步更短**：CUDA Graph 省掉逐个下发 kernel 的开销，融合减少中间结果的读写，低精度减少要读的字节。**让步数更少**：投机解码先猜几个 token，再一次验证，输出分布不变。并发很高、算力不再空闲时，投机解码的收益会消失。详见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)。
 [^q8]: 也在 API Server 进程里。先把新 token 增量还原成文本，再由 reasoning parser 切出 `reasoning`，tool parser 切出 `tool_calls`，其余是 `content`。tool parser 认的格式必须和模板教的一致；模型把格式写坏时不会报错：非流式请求的内容原样退回 `content`、`tool_calls` 为空，流式请求可能已经发出了一部分。要格式有保证，得在采样时加约束。详见[《从 token 到响应》](/tokens-to-response-output-parsing.html)。
 [^q9]: 看缺什么。装得下、要更多吞吐，用 DP（Data Parallelism）复制整份模型。装不下、或者单个请求不够快，用 TP（Tensor Parallelism）把每一层切开，每层多两次 All-Reduce；一台机器装不下，用 PP（Pipeline Parallelism）按层分成 Stage；MoE 用 EP（Expert Parallelism）把 Expert 分到各卡；长上下文还可以用 CP（Context Parallelism）分担 prompt 的计算或 KV 的存储。详见[《Multi-GPU》](/multi-gpu-scaling-strategies.html)。

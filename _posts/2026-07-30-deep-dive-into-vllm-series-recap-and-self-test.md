@@ -72,7 +72,7 @@ flowchart TB
 | [第三篇：vLLM 整体架构与设计理念](/vllm-architecture-overview.html) | vLLM 由哪些模块和进程组成，各管什么？控制面和数据面怎样分开，之间传什么？做决定的部分用 Python 写，为什么不会拖慢 GPU？ | 三层对应三类进程：Frontend 层转换文本，Engine 层做决定，Worker 层做计算<br/>控制面与数据面分离：过界的只有 `SchedulerOutput` 和 `ModelRunnerOutput`，传 id，不传张量<br/>request id 说明是谁，block id 说明 K、V 在哪<br/>会变的部分留成接口：Executor、KVConnector、Attention Backend、Model、Platform | 2050 token 的 prompt、生成 300 个：转 300 圈，占 37 个 block（每个 64 个 token）<br/>进程数：EngineCore = DP 份数，每个带 TP × PP 个 Worker<br/>v0.6.0 优化之前，Llama-3-8B 在一张 H100 上只有 38% 的时间在 GPU 计算 |
 | [第四篇：从 messages 到 token](/messages-to-tokens-chat-template.html) | 对话和工具怎样变成 token id？怎样拼才能复用 KV？模板配错会怎样？ | 全在 API Server 进程，引擎只看到 token id<br/>chat template 按模型训练时的格式拼文本<br/>历史每一轮都重新拼，逐个 token 相同才能复用 KV | Qwen2.5 例子共 232 token，工具占 132，排在最前面<br/>三次请求 166 → 211 → 232，第三次只算 40 个<br/>配错多数返回 200，用 `POST /tokenize` 检查 |
 | [第五篇：Scheduler](/scheduler-batch-and-fairness.html) | GPU 这一轮到底给谁用、每个请求推进多少？ | 调度单位是 token：每步先服务 running（至少 1 token），再按 FCFS 准入 waiting，直到 token budget、`max_num_seqs` 或 KV block 用尽；waiting 分不到 block 只停止接纳，running 分不到才抢占队尾、之后重算 | 32K prompt、预算 8192、64 个 decode：切成 5 步，每步约 0.38 秒，不切要停约 1.5 秒<br/>预算 8192 时 500 个 decode 只用 6%，剩下的给 prompt<br/>50 GiB 的 KV 池最多同时放 553 个 2050 + 300 的请求，先于 `max_num_seqs` 1024 碰到<br/>抢占 = `running.pop()` + `num_computed_tokens = 0` + `prepend_request` |
-| [第六篇：KV Cache](/kv-cache-memory-core.html) | 历史状态放哪、如何复用、何时释放？Prefix Cache 怎样查命中、先驱逐谁、什么负载让命中率塌掉？混合注意力模型怎样用 KV cache group 共用块池、省多少？KV 存 FP8 时 scale 从哪来、哪些后端支持、并发多多少？ | 显存是被"不确定性"浪费的：按块分页、块满才进 Prefix Cache（链式哈希 + `ref_cnt`）；让 KV 更小有系统 / 架构 / 数值三个正交层面<br/>命中从链头逐块查、上限 `num_tokens − 1`；空闲队列 LRU，同一请求链尾先走<br/>混合模型按规格分 KV cache group，页大小统一后共用一个 `BlockPool`，滑窗组只留窗口内的块<br/>FP8 按张量的 scale 每层一对标量，checkpoint 没有就是 1.0 | 旧系统有效 KV 只占 20.4%–38.2%<br/>`block_size` 16、每卡一块 640 KB<br/>2050 token 129 块、2000 token 125 块全部命中<br/>MHA 64 头 2.56 MB → GQA-8 320 KB → FP8 160 KB（16 倍）<br/>Gemma-3-27B 7 个 group，32K 请求 15.5 GiB → 2.98 GiB（5.2×）<br/>FP8 每卡块池 81,920 → 163,840 块，8K 请求并发 160 → 320 |
+| [第六篇：KV Cache](/kv-cache-memory-core.html) | 历史状态放哪、如何复用、何时释放？Prefix Cache 怎样查命中、先驱逐谁、什么负载让命中率塌掉？混合注意力模型怎样用 KV cache group 共用块池、省多少？KV 存 FP8 时 scale 从哪来、哪些后端支持、并发多多少？ | 显存是被"不确定性"浪费的：按块分页、块满才进 Prefix Cache（链式哈希 + `ref_cnt`）；让 KV 更小有系统 / 架构 / 数值三个正交层面<br/>命中从链头逐块查、上限 `num_tokens − 1`；空闲队列 LRU，同一请求链尾先走<br/>混合模型按规格分 KV cache group，页大小统一后共用一个 `BlockPool`，滑窗组只留窗口内的块，默认只在 prompt 末尾和公共前缀末尾可命中<br/>FP8 按张量的 scale 每层一对标量，checkpoint 没有就是 1.0 | 旧系统有效 KV 只占 20.4%–38.2%<br/>`block_size` 64、每卡一个 block 2.5 MiB<br/>2050 token 33 个 block，2000 token 的前缀命中 31 个，只算 66 个 token<br/>MHA 64 头 2.5 MiB → GQA-8 320 KiB → FP8 160 KiB（16 倍）<br/>Gemma-3-27B 7 个 group，32K 请求 15.5 GiB → 3.0 GiB（5.2×）<br/>FP8 每卡 KV 池 20,480 → 40,960 个 block，8K 请求并发 160 → 320 |
 | [第七篇：GPU 执行](/gpu-execution-kernels-and-graphs.html) | `SchedulerOutput` 怎样变成 kernel 要的 `input_ids`、`slot_mapping`、`block_table`，一步之内 CPU 与 GPU 在哪里等谁？已经确定要算的 token 怎么算得更快？能不能少跑几轮 forward？ | 翻译层：`_update_states()` → `_prepare_inputs()` → attention metadata → 选 CUDA Graph / eager；`execute_model()` 全程异步，整步唯一的同步点在采样结果 D2H<br/>浪费只有四种：等 CPU 发指令（CUDA Graph）、等 HBM（FlashAttention、融合）、每个数太胖（量化）、轮次太多（投机解码）<br/>开编译时 CustomOp 走参考实现，Inductor 融原语，vLLM 的融合 pass 只补通信、手写算子与 KV 写入，且只在 PIECEWISE 切出的段内<br/>投机解码无损（拒绝采样保证分布不变），只把每步决定的位置数从 1 改成 1 + K：`1 + K` 进预算、`num_lookahead_tokens` 预留 KV、步后回滚 `num_computed_tokens` | Prefill 92 ms（40% MFU）占 3%、300 步 decode 3000 ms 占 97%<br/>一步约 10 ms，权重读取下界 5.3 ms<br/>capture sizes [1, 2, 4] + 8 步进到 256 + 16 步进到 512，默认 `FULL_AND_PIECEWISE`<br/>80 层切成约 81 段图<br/>18 个融合 pass 类，例子默认只开 all-reduce + RMSNorm，≤ 32 token 生效<br/>FP8 1979 vs BF16 989 TFLOPS<br/>投机临界点约 300 token / 步 / 卡：batch 1、接受长度 2.5 约 2.1×，batch 128 每步慢 1.9 倍 |
 | [第八篇：从 token 到响应](/tokens-to-response-output-parsing.html) | token 怎样还原成文本、切成三个字段？怎样保证工具调用的格式？ | `output_handler()` 还原文本，每个请求一个 `generate()` 解析并发送<br/>不能确定的先不发：半个字、`stop` 字符串的开头、不完整的函数名<br/>tool parser 认的格式必须和模板教的一致 | `stop` 字符串长 n，末尾扣住 n − 1 个字<br/>20 个 token：第 9 步发函数名，第 13–18 步发参数，第 20 步发 `finish_reason`<br/>`required` 保证调用格式，`strict` 才保证参数符合 schema<br/>点名函数时 `finish_reason` 是 `stop` |
 | [第九篇：Multi-GPU](/multi-gpu-scaling-strategies.html) | 一张卡不够时，模型和 KV 怎样分到多张卡上？要付出什么代价？ | 装得下就复制：DP<br/>装不下就切：TP 切每一层、PP 按层分成 Stage、EP 分 Expert、CP 按 token 切<br/>通信越频繁，卡要放得越近 | TP 每层 2 次 All-Reduce，80 层每步 160 次，留在机内 NVLink<br/>8 张卡：TP8 约 550 个请求，DP2×TP4 约 370 个<br/>PP4 单请求每 token 约 42 ms，TP4 约 10.5 ms<br/>总卡数 = DP × PP × PCP × TP，EP 与 DCP 不占额外的卡 |
@@ -177,14 +177,14 @@ Scheduler 在 Token Budget 与 KV Cache 的双重约束下，每一轮动态决�
 
 显存不是被模型吃掉的，是被不确定性浪费掉的——按最坏情况预留连续显存，旧系统有效 KV 只占 20.4%–38.2%。PagedAttention 把 KV 切成固定大小的块，用多少申请多少、块间不要求相邻：`KVCacheManager` 管每请求的块列表、`BlockPool` 管空闲块与引用计数、Block Table 做逻辑到物理的映射；块只有写满才进 Prefix Cache，键是链式哈希。让 KV 更小有系统（分页、前缀复用、分层存储）、架构（GQA / MLA）、数值（FP8）三个正交层面。
 
-Prefix Cache 的命中由 `find_longest_cache_hit()` 从链头逐块查哈希表、第一块未命中就停，上限是 `num_tokens − 1`（最后一个 token 必须重算出 logits）；命中的块若还在空闲队列里，也要算进本次分配的容量。驱逐顺序是 LRU，同一请求归还的块链尾先走，没写满的块直接插到队首。命中率塌掉的五种负载：前缀开头不稳定、工作集比块池大（LRU 轮转下接近零命中）、高负载时能当缓存的空闲块少、抢占与前缀无感的多实例路由、粒度是整块。混合模型按层的规格分成若干 KV cache group，页大小统一后共用一个 `BlockPool`，滑窗组每步把窗口外的块换成 `null_block` 归还。KV 量化里 `fp8` 是按张量：每层一对 `k_scale` / `v_scale` 标量从 checkpoint 读，没有就是 1.0；H100 默认的 FlashAttention 只接受 `fp8` / `fp8_e4m3`，per-token-head 只有 Triton 后端。
+Prefix Cache 的命中由 `find_longest_cache_hit()` 从链头逐块查哈希表、第一块未命中就停，上限是 `num_tokens − 1`（最后一个 token 必须重算出 logits）；命中的块若还在空闲队列里，也要算进本次分配的容量。驱逐顺序是 LRU，同一请求归还的块链尾先走，没写满的块直接插到队首。命中率塌掉的五种负载：前缀开头不稳定、工作集比块池大（LRU 轮转下接近零命中）、高负载时能当缓存的空闲块少、抢占与前缀无感的多实例路由、粒度是整块。混合模型按层的规格分成若干 KV cache group，页大小统一后共用一个 `BlockPool`，滑窗组每步把窗口外的块换成 `null_block` 归还，默认只在 prompt 末尾和公共前缀末尾留下可命中的一个窗口，所以几个请求共用前缀时，第三个请求才开始命中。KV 量化里 `fp8` 是按张量：每层一对 `k_scale` / `v_scale` 标量从 checkpoint 读，没有就是 1.0；H100 默认的 FlashAttention 只接受 `fp8` / `fp8_e4m3`，per-token-head 只有 Triton 后端。
 
-- `block_size` 16、TP8 每卡每 token 40 KB → 一块 640 KB；2050 token 129 块；2000 token system prompt = 125 个整块全部命中，2005 token 则最后 5 个要重算——复用粒度是块。
-- MHA 64 头 2.56 MB → GQA-8 320 KB → FP8 160 KB，缩 16 倍；MLA 每 token 每层 (512 + 64) × 2 B ≈ 1.1 KB vs 4 KB；KV 占比 70B 12.5%、8B 25%、DeepSeek-V3 约 2%。
+- `block_size` 64、TP8 每卡每 token 40 KiB → 一个 block 2.5 MiB；2050 token 33 个 block；2000 token 的 system prompt 有 31 个写满的 block（1984 个 token）命中，最后 16 个要重算——复用粒度是 block。
+- MHA 64 头 2.5 MiB → GQA-8 320 KiB → FP8 160 KiB，缩 16 倍；MLA 每 token 每层 (512 + 64) × 2 B ≈ 1.1 KB vs 4 KB；KV 占比 70B 12.5%、8B 25%、DeepSeek-V3 约 2%。
 - 分层存储带宽：HBM 3.35 TB/s、CPU DRAM 约 200 GB/s（PCIe Gen5 64 GB/s）、NVMe 约 7 GB/s。
 - Prefix Cache 上限：2048 token 的 prompt 与缓存完全一致，也只能命中 `2047 // 16 = 127` 块；每卡约 131 万 token 的池，64 份 32K 文档轮转（210 万 token）时命中接近 0。
-- Gemma-3-27B：10 层全注意力 + 52 层窗口 1024 → 7 个 KV cache group、10 个 `KVCacheTensor`；一个 32K 请求不区分窗口 15.5 GiB，窗口感知约 2.98 GiB（5.2×）。
-- FP8 KV：Llama-3-70B / 8×H100 每卡约 50 GiB 的池从 81,920 块变成 163,840 块，8K 上下文并发 160 → 320；2,350 token 的请求 557 → 1,114，被 `max_num_seqs` 默认的 1,024 截住。
+- Gemma-3-27B：10 层全注意力 + 52 层窗口 1024 → 7 个 KV cache group，叠在同一段显存的 10 段上；一个 32K 请求不区分窗口 15.5 GiB，窗口感知约 3.0 GiB（5.2×）。
+- FP8 KV：Llama-3-70B / 8×H100 每卡约 50 GiB 的池从 20,480 个 block 变成 40,960 个，8K 上下文并发 160 → 320；2,350 token 的请求 553 → 1,107，被 `max_num_seqs` 默认的 1,024 截住。
 
 **常见误解**："Prefix Cache 的键是本块 token 的哈希"——同样 16 个 token 在不同前缀后 K、V 不同，必须链式哈希；"`ref_cnt` 归零就失去内容"——归零只是进空闲队列尾，哈希仍在、可再被命中；"块池装不下全部前缀时，装得下的那部分照样命中"——按顺序轮转访问时 LRU 恰好在每段前缀再被用到之前把它逐出，命中率接近 0。
 
@@ -348,13 +348,13 @@ forward 之前先过一层翻译：`GPUModelRunner.execute_model()` 的前半段
 
 ### 1. 一个请求的五笔账与各环节耗时量级
 
-[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)定下的例子（Llama-3-70B、8×H100、TP=8、2050 + 300 token）是全系列的度量衡。《为什么 LLM Serving 难》算出每 token 320 KiB、请求 734 MiB、权重每卡 17.6 GB、Prefill 算力下界 37 ms、Decode 带宽下界 5.3 ms；[《Scheduler》](/scheduler-batch-and-fairness.html)把 2050 按 512 切成 5 段；[《KV Cache》](/kv-cache-memory-core.html)把 734 MiB 切成 147 个 640 KB 的块，其中 125 个 system prompt 块可共享；[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)把时间账算成 92 ms + 3000 ms，解释了为什么优化都在 Decode 侧，并在这条账上加投机解码（120 步 ≈ 1450 ms、2.1×）；[《Multi-GPU》](/multi-gpu-scaling-strategies.html)加通信（每步 160 次 all-reduce，共 2.5 MiB）；[《PD 分离》](/prefill-decode-disaggregation.html)算 KV 跨节点搬一次（2048 token 640 MiB、13.42 ms）；[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)加 LoRA 槽位（1.44 GB / 卡 = 15 个这样的请求）与一张图（KV 184–438 MB）；[《输出在变》](/output-changes-sampling-and-structured-output.html)加 logits（513 KB 一行）。
+[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)定下的例子（Llama-3-70B、8×H100、TP=8、2050 + 300 token）是全系列的度量衡。《为什么 LLM Serving 难》算出每 token 320 KiB、请求 734 MiB、权重每卡 17.6 GB、Prefill 算力下界 37 ms、Decode 带宽下界 5.3 ms；[《Scheduler》](/scheduler-batch-and-fairness.html)把 2050 按 512 切成 5 段；[《KV Cache》](/kv-cache-memory-core.html)把每张卡上的 92 MiB 切成 37 个 2.5 MiB 的 block，其中 system prompt 的 31 个可共享；[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)把时间账算成 92 ms + 3000 ms，解释了为什么优化都在 Decode 侧，并在这条账上加投机解码（120 步 ≈ 1450 ms、2.1×）；[《Multi-GPU》](/multi-gpu-scaling-strategies.html)加通信（每步 160 次 all-reduce，共 2.5 MiB）；[《PD 分离》](/prefill-decode-disaggregation.html)算 KV 跨节点搬一次（2048 token 640 MiB、13.42 ms）；[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)加 LoRA 槽位（1.44 GB / 卡 = 15 个这样的请求）与一张图（KV 184–438 MB）；[《输出在变》](/output-changes-sampling-and-structured-output.html)加 logits（513 KB 一行）。
 
 其中五笔账并排放在下表：
 
 | 篇 | 这个请求在这一篇遭遇了什么 | 数字 |
 |---|---|---|
-| 六 | 它的 KV 被切成块存放；system prompt 那 125 个整块可被后续请求复用 | 147 块 / 734 MiB |
+| 六 | 它的 KV 被切成块存放；system prompt 那 31 个写满的 block 可被后续请求复用 | 37 个 block / 734 MiB |
 | 五 | 它没有"prefill 阶段"，只是被持续发放 token 额度，直到追平 2050 | 若 chunk=512 则分 5 段 |
 | 七 | 97% 的时间花在 300 次逐 token 的 decode 上 | 92 ms + 3000 ms |
 | 九 | 每生成一个 token，要在 8 张卡之间合并 160 次，一共 2.5 MiB | 只算传输约 0.01 ms，时间主要花在 160 次启动和等待上 |
@@ -503,7 +503,7 @@ flowchart TB
 | `/metrics` 的数应该和 `vllm bench` 对得上，Goodput 也能从直方图算 | 服务端 TTFT 不含网络、ITL 每步记一次、排队只算第一次；直方图把 TTFT、TPOT 分开统计，回不到单个请求 | TTFT 差几毫秒是正常的；Goodput 要在网关或请求日志里逐请求算 | [《线上调优》](/tuning-from-symptoms-to-parameters.html#2-和压测的数为什么对不上) |
 | TTFT 高就调大 `max_num_seqs` | 名额没用完时，调大它什么都不会变；卡在 KV 池时，放进来的请求更多，抢占更频繁 | 先看碰到了入口、名额、预算、KV 池里的哪一道，再动管那一道的参数 | [《线上调优》](/tuning-from-symptoms-to-parameters.html) |
 | 抢占重算一定很贵，应该 swap | Prefix Cache 让前缀块大多还在缓存，重算远低于理论最坏；swap 要 PCIe 拷贝且管理复杂 | V1 主要用重算：`num_computed_tokens = 0`，恢复时只算未命中的部分 | [《Scheduler》](/scheduler-batch-and-fairness.html)、[《KV Cache》](/kv-cache-memory-core.html) |
-| Prefix Cache 按 token 复用 | 块只有写满才进缓存，键是链式哈希 | 复用粒度是块：2000 token 命中 125 块，2005 token 最后 5 个要重算 | [《KV Cache》](/kv-cache-memory-core.html) |
+| Prefix Cache 按 token 复用 | 块只有写满才进缓存，键是链式哈希 | 复用粒度是块：2000 token 命中 31 个 block，最后 16 个 token 要重算 | [《KV Cache》](/kv-cache-memory-core.html) |
 | CUDA Graph 把 forward 融成一个超级 kernel | 图只记录 kernel 序列一次重放，减少的是 launch 开销与间隙 | 每个 kernel 内部时间不变；与 `torch.compile` 正交 | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
 | 开了 `torch.compile`，算子融合都是 vLLM 的融合 pass 做的 | 默认 `custom_ops` 为 `none`、IR 优先级为 `native`，`fuse_norm_quant`、`fuse_act_quant` 都关着 | Inductor 在参考实现的原语上融合；pass 只补 all-reduce、手写算子、KV 写入，且不能跨 PIECEWISE 切口 | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
 | 投机解码总能加速、打破了 token 依赖 | 依赖在 draft 内部照样串行；batch × (1 + K) 超约 300 后验证不再免费 | batch 1 接受长度 2.5 约 2.1×；batch 128 每步慢 1.9 倍、吞吐反降 | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html#六能不能少跑几轮模型-投机解码) |
@@ -529,11 +529,11 @@ Table: 常见误区与正确说法
 
    </details>
 
-2. `block_size = 16`、Llama-3-70B TP8：一个 4096 token 的 prompt 要几个块？每卡这个请求的 KV 多大？
+2. `block_size = 64`、Llama-3-70B TP8：一个 4096 token 的 prompt 要几个块？每卡这个请求的 KV 多大？
 
    <details markdown="1"><summary>答案</summary>
 
-   4096 / 16 = 256 块，正好整除、没有块内浪费；每卡每 token 40 KB，4096 × 40 KB = 160 MiB——与[《PD 分离》](/prefill-decode-disaggregation.html)"4096 token、TP8 每 rank 160 MiB"一致。
+   4096 / 64 = 64 个 block，正好整除、没有块内浪费；每卡每 token 40 KiB，4096 × 40 KiB = 160 MiB——与[《PD 分离》](/prefill-decode-disaggregation.html)"4096 token、TP8 每 rank 160 MiB"一致。
 
    </details>
 
@@ -615,7 +615,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   [《KV Cache》](/kv-cache-memory-core.html)：2000 token 是 125 个整块，第二个请求全部命中、只 prefill 50 token。[《Multi-GPU》](/multi-gpu-scaling-strategies.html)：DP 两个副本各自一个 KV 池、prefix cache 互不可见，system prompt 在每个副本各算一次，且每副本 KV 池只有一半；TP8 只算一次、池更大、单请求 decode 更快但每层通信更多。[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)：块哈希的 `extra_keys` 带 `lora_name`，不同 adapter 的请求即使 token 完全相同也不能复用同一份 KV——命中率按 adapter 数摊薄。
+   [《KV Cache》](/kv-cache-memory-core.html)：2000 token 里有 31 个写满的 block，第二个请求全部命中、只 prefill 66 个 token。[《Multi-GPU》](/multi-gpu-scaling-strategies.html)：DP 两个副本各自一个 KV 池、prefix cache 互不可见，system prompt 在每个副本各算一次，且每副本 KV 池只有一半；TP8 只算一次、池更大、单请求 decode 更快但每层通信更多。[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)：块哈希的 `extra_keys` 带 `lora_name`，不同 adapter 的请求即使 token 完全相同也不能复用同一份 KV——命中率按 adapter 数摊薄。
 
    </details>
 
@@ -709,7 +709,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 问题：请求长度到达时未知，按最坏预留连续显存让有效 KV 只占 20.4%–38.2%（[《KV Cache》](/kv-cache-memory-core.html)）；(2) 分页：固定 `block_size` 的块、用多少申请多少、Block Table 做逻辑到物理映射，碎片上限一块；(3) Prefix Cache：块满才进缓存，链式哈希编码整个前缀，`ref_cnt` 共享物理块，所有 `ref_cnt == 0` 的块在同一条 LRU 队列上、驱逐是分配的副作用；2000 token system prompt 125 块全命中；(4) 对调度的影响：抢占选重算不选 swap，因为前缀块大多还在（[《Scheduler》](/scheduler-batch-and-fairness.html)）；Admission 与 Watermark 由块数触发；(5) 对请求形态的影响：LoRA 与多模态要往 `extra_keys` 加 `lora_name`、`(mm_hash, 偏移)` 否则错误复用（[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)）；EAGLE 主动少命中一块以拿 hidden state（[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)）；DP 副本间缓存不共享（[《Multi-GPU》](/multi-gpu-scaling-strategies.html)）；PD 下 P 命中不等于 D 免传（[《PD 分离》](/prefill-decode-disaggregation.html)）。
+   **答案要点**：(1) 问题：请求长度到达时未知，按最坏预留连续显存让有效 KV 只占 20.4%–38.2%（[《KV Cache》](/kv-cache-memory-core.html)）；(2) 分页：固定 `block_size` 的块、用多少申请多少、Block Table 做逻辑到物理映射，碎片上限一块；(3) Prefix Cache：块满才进缓存，链式哈希编码整个前缀，`ref_cnt` 共享物理块，所有 `ref_cnt == 0` 的块在同一条 LRU 队列上、驱逐是分配的副作用；2000 token 的 system prompt 命中 31 个 block；(4) 对调度的影响：抢占选重算不选 swap，因为前缀块大多还在（[《Scheduler》](/scheduler-batch-and-fairness.html)）；Admission 与 Watermark 由块数触发；(5) 对请求形态的影响：LoRA 与多模态要往 `extra_keys` 加 `lora_name`、`(mm_hash, 偏移)` 否则错误复用（[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)）；EAGLE 主动少命中一块以拿 hidden state（[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)）；DP 副本间缓存不共享（[《Multi-GPU》](/multi-gpu-scaling-strategies.html)）；PD 下 P 命中不等于 D 免传（[《PD 分离》](/prefill-decode-disaggregation.html)）。
    **追问方向**：GQA / MLA / FP8 三个正交层面各缩多少；KV 读取何时超过权重读取；分层存储的带宽量级。
    **好答案与一般答案的区别**：一般答案把它讲成"虚拟内存分页"就停下；好答案说清复用粒度是块、`ref_cnt` 与哈希两者独立，并能举出它牵动的三四处系统行为。
 
@@ -719,7 +719,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 显存账：KV 147 块 / 734 MB，其中 125 个 system prompt 块可被后续请求复用（[《KV Cache》](/kv-cache-memory-core.html)），对比每卡 17.6 GB 权重；(2) 调度账：没有 prefill 阶段，chunk = 512 时 2050 token 分 5 段追平（[《Scheduler》](/scheduler-batch-and-fairness.html)）；(3) 时间账：Prefill 92 ms、300 步 decode 3000 ms，decode 占 97%（[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)）；(4) 通信账：TP8 每步 160 次 all-reduce、一共合并 2.5 MiB；数据量很小，时间主要花在启动和等待上（[《Multi-GPU》](/multi-gpu-scaling-strategies.html)）；(5) 交接账：拆成 PD 两池时 641 MB KV 跨节点搬一次，约 13 ms（[《PD 分离》](/prefill-decode-disaggregation.html)）。(6) 优化一笔常动另一笔：大 batch 省时间账但涨显存账、投机解码省轮次但涨每步时间和 KV 预留、PD 分离去掉干扰但加了交接账——合起来才是系统。
+   **答案要点**：(1) 显存账：KV 37 个 block / 734 MiB，其中 system prompt 的 31 个可被后续请求复用（[《KV Cache》](/kv-cache-memory-core.html)），对比每卡 17.6 GB 权重；(2) 调度账：没有 prefill 阶段，chunk = 512 时 2050 token 分 5 段追平（[《Scheduler》](/scheduler-batch-and-fairness.html)）；(3) 时间账：Prefill 92 ms、300 步 decode 3000 ms，decode 占 97%（[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)）；(4) 通信账：TP8 每步 160 次 all-reduce、一共合并 2.5 MiB；数据量很小，时间主要花在启动和等待上（[《Multi-GPU》](/multi-gpu-scaling-strategies.html)）；(5) 交接账：拆成 PD 两池时 641 MB KV 跨节点搬一次，约 13 ms（[《PD 分离》](/prefill-decode-disaggregation.html)）。(6) 优化一笔常动另一笔：大 batch 省时间账但涨显存账、投机解码省轮次但涨每步时间和 KV 预留、PD 分离去掉干扰但加了交接账——合起来才是系统。
    **追问方向**：batch 从 1 到 32 为什么单步时间不是 ×32（7B / A100 口径 ~10 → ~15 ms，权重只读一遍）；哪一笔账会随上下文长度反转（32K 时 KV 读取超过权重）；PD 交接时间与一步 decode 比，什么时候必须与计算重叠。
    **好答案与一般答案的区别**：一般答案只报一个吞吐或延迟数字；好答案能说出每笔账属于哪一层（显存 / 调度 / 执行 / 通信 / 交接）、量级是多少，并举出一个"改善一笔、恶化另一笔"的例子。
 
@@ -748,5 +748,5 @@ Table: 掌握程度的判据
 回到总纲：[《大模型推理系统揭秘：从 vLLM 看 LLM Serving Infra 核心技术》](/deep-dive-into-vllm.html)。
 
 [^q0]: 四个核心问题加四个横切约束：这一轮谁执行、执行多少（token 级调度、Chunked Prefill、准入与抢占）；历史状态放哪、怎么复用、何时释放（分页 KV、Prefix Cache、GQA / MLA / FP8）；已经确定要算的 token 怎么算得更快（四种浪费：CUDA Graph、FlashAttention 与融合、量化，以及让 forward 轮数变少、输出分布不变的投机解码）；一张卡不够怎么扩（TP / PP / EP / CP / DP、PD 分离、集群级的状态平面与编排）；输入、输出、模型、硬件在变时变化停在哪一层（请求级：multi-LoRA 与多模态、采样参数与结构化输出；部署级：三层模型适配、五层硬件边界）。再加上能把每个概念落到源码里的对象、状态变化与调用链（[《vLLM 整体架构》](/vllm-architecture-overview.html)的 L0 总图与处理一个请求的时序图，[《Scheduler》](/scheduler-batch-and-fairness.html)、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《从 token 到响应》](/tokens-to-response-output-parsing.html)各进程里的调用栈，《GPU 执行》 `SchedulerOutput` → GPU 张量的翻译层），以及把同一套框架用到第二个引擎（SGLang）上、分清出发点与时间差。详见[第二章](#二逐篇回顾)。
-[^q1]: 贯穿全文的请求：Llama-3-70B 每 token KV 320 KiB（每层 4 KiB）、请求 734 MiB、权重每卡 17.6 GB、拐点 295 FLOP/B、Prefill 算力下界 37 ms（40% MFU 约 92 ms）、Decode 一步带宽下界 5.3 ms、实测约 10 ms；TPOT = (E2E − TTFT) / (N − 1)，Goodput 按请求计、三项"与"；2050 token 按 512 切 5 段；`block_size` 16、一块每卡 640 KB、2000 token 125 块全命中；旧系统有效 KV 20.4%–38.2%；MHA → GQA-8 → FP8 是 2.56 MB → 320 KB → 160 KB；capture sizes [1, 2, 4] + 8 步进 + 16 步进、默认 FULL_AND_PIECEWISE；投机解码分界约 300 token / 步 / 卡、batch 1 约 2.1×、batch 128 每步慢 1.9 倍；TP8 每层 2 次 all-reduce、每步 160 次；8 个 rank-16 LoRA 槽位 1.44 GB / 卡；一张图 KV 约 encoder 输出的 20 倍；PD 交接 2048 token 640 MiB、400 Gb/s 共享链路 13.42 ms；单卡口径（Llama-2-7B / A100）下权重读取 13.5 GB ÷ 2.0 TB/s ≈ 6.6 ms，decode 一步 batch 1 8–12 ms、batch 32 10–18 ms，吞吐 100 → 2000 tok/s。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
+[^q1]: 贯穿全文的请求：Llama-3-70B 每 token KV 320 KiB（每层 4 KiB）、请求 734 MiB、权重每卡 17.6 GB、拐点 295 FLOP/B、Prefill 算力下界 37 ms（40% MFU 约 92 ms）、Decode 一步带宽下界 5.3 ms、实测约 10 ms；TPOT = (E2E − TTFT) / (N − 1)，Goodput 按请求计、三项"与"；2050 token 按 512 切 5 段；`block_size` 64、一个 block 每卡 2.5 MiB、2000 token 命中 31 个 block；旧系统有效 KV 20.4%–38.2%；MHA → GQA-8 → FP8 是 2.5 MiB → 320 KiB → 160 KiB；capture sizes [1, 2, 4] + 8 步进 + 16 步进、默认 FULL_AND_PIECEWISE；投机解码分界约 300 token / 步 / 卡、batch 1 约 2.1×、batch 128 每步慢 1.9 倍；TP8 每层 2 次 all-reduce、每步 160 次；8 个 rank-16 LoRA 槽位 1.44 GB / 卡；一张图 KV 约 encoder 输出的 20 倍；PD 交接 2048 token 640 MiB、400 Gb/s 共享链路 13.42 ms；单卡口径（Llama-2-7B / A100）下权重读取 13.5 GB ÷ 2.0 TB/s ≈ 6.6 ms，decode 一步 batch 1 8–12 ms、batch 32 10–18 ms，吞吐 100 → 2000 tok/s。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
 [^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 8 道面试题（每题说出一半以上要点）；D 组的表给出"读过 / 掌握 / 能教人"三级的表现。详见[第五章](#五通关自测)。

@@ -39,7 +39,7 @@ transition: slide
 
 <!-- v -->
 
-### 版本：七篇用 v0.35.0，其余 v0.27.1
+### 版本：十篇用 v0.35.0，其余 v0.27.1
 
 | 两个版本之间的变化 | 涉及 |
 |---|---|
@@ -50,7 +50,7 @@ transition: slide
 | KV 池按预热后实测剩余的显存来定，`gpu_memory_utilization` 默认 1.0（NVIDIA 卡） | 06 · 14 |
 
 <aside class="notes" markdown="1">
-01、02、03、04、08、11、14 用 vLLM v0.35.0（2026-12-07），其余各篇用 v0.27.1（2026-08-11）。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
+01–06、08、09、11、14 用 vLLM v0.35.0（2026-12-07），其余各篇用 v0.27.1（2026-08-11）。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
 </aside>
 
 ---
@@ -539,12 +539,12 @@ flowchart TB
 
 ## 06 · KV Cache：管理增长中的状态
 
-**`block_size`=16；2,050 token 占 129 块，Prefix Cache 只复用满块**
+**`block_size`=64；2,050 token 占 33 个 block，Prefix Cache 只复用写满的 block**
 
 ![KV Cache 从 Prefill 写入、Decode 追加到完成或抢占归还的生命周期](/img/in-post/kv-cache-memory-core-kv-cache-lifecycle.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文：[/kv-cache-memory-core.html](/kv-cache-memory-core.html)。固定大小的块按需分配；请求持 block table。示例中 2,000 token 前缀对应 125 个整块，可由后续请求复用。Prefix Cache 两条容易忽略的规则：命中最多到 `num_tokens − 1`（最后一个 token 要重算出 logits，按块对齐后是最后一整块，2048 token 完全一致也只命中 127 块）；命中的块若还在空闲队列（`ref_cnt == 0`），也算进本次分配的容量，容量不够时一块都不 touch。驱逐：LRU，同一请求链尾先走，没写满的块插队首最先被分走——驱逐发生在别人申请新块时顺手做，没有后台回收线程。顺带一个容易看错的指标：`vllm:kv_cache_usage_perc` 是「1 − 空闲队列长度 ÷ 总块数」，而空闲队列里有一大半块还装着有用的缓存，所以「用量 70%、空闲 30%」不等于「30% 是浪费」——接纳新请求取走的正是这些仍有缓存价值的块。命中率塌掉的五种负载：前缀开头不稳定、工作集比块池大（LRU 轮转下接近零命中）、高负载、抢占与前缀无感的多实例路由、整块粒度。
+原文：[/kv-cache-memory-core.html](/kv-cache-memory-core.html)。固定大小的块按需分配；请求持 block table。示例中 2,000 token 前缀有 31 个写满的 block（1,984 个 token）可由后续请求复用，第二个请求只算 66 个 token。Prefix Cache 两条容易忽略的规则：命中最多到 `num_tokens − 1`（最后一个 token 要重算出 logits，按块对齐后是最后一整块，2048 token 完全一致也只命中 31 个 block）；命中的块若还在空闲队列（`ref_cnt == 0`），也算进本次分配的容量，容量不够时一块都不 touch。驱逐：LRU，同一请求链尾先走，没写满的块插队首最先被分走——驱逐发生在别人申请新块时顺手做，没有后台回收线程。顺带一个容易看错的指标：`vllm:kv_cache_usage_perc` 是「1 − 空闲队列长度 ÷ 总块数」，而空闲队列里有一大半块还装着有用的缓存，所以「用量 70%、空闲 30%」不等于「30% 是浪费」——接纳新请求取走的正是这些仍有缓存价值的块。命中率塌掉的五种负载：前缀开头不稳定、工作集比块池大（LRU 轮转下接近零命中）、高负载、抢占与前缀无感的多实例路由、整块粒度。
 </aside>
 
 <!-- v -->
@@ -566,7 +566,7 @@ flowchart TB
 **Gemma-3-27B 一个 32K 请求：不区分窗口 15.5 GiB → 窗口感知约 3 GiB（5.2×）**
 
 <aside class="notes" markdown="1">
-原文：[/kv-cache-memory-core.html#五混合-kv一个模型里有几种注意力](/kv-cache-memory-core.html#五混合-kv一个模型里有几种注意力)。图里用 64 token 的窗口示意（Gemma-3 是 1024）。Gemma-3-27B 62 层：10 层全注意力 + 52 层滑窗 → 7 个 KV cache group（1 + 6，每个滑窗组 9 或 8 层，最多 15.38% 填充）、10 个 `KVCacheTensor`；页大小统一后所有组共用一个 `BlockPool`。滑窗组把窗口外的块换成 `null_block` 归还，哈希保留。15 GiB 的池：不区分窗口一个 32K 请求都放不下（0.97），窗口感知放 5 个。代价：分组填充、cascade attention 用不上、KV connector 要支持 HMA，否则自动关掉混合管理器。
+原文：[/kv-cache-memory-core.html#五混合-kv一个模型里有几种注意力](/kv-cache-memory-core.html#五混合-kv一个模型里有几种注意力)。图里 block 为 64 个 token，用 256 token 的窗口示意（Gemma-3 是 1024）。Gemma-3-27B 62 层：10 层全注意力 + 52 层滑窗 → 7 个 KV cache group（1 + 6，每个滑窗组 9 或 8 层，最多 15.38% 填充），叠在同一段显存的 10 段上；页大小统一后所有组共用一个 `BlockPool`。滑窗组把窗口外的块换成 `null_block` 归还；默认只在 prompt 末尾和公共前缀末尾留下可命中的一个窗口，所以几个请求共用一段前缀时，第三个请求才开始命中。稳态下全注意力组 513 个 block，每个滑窗组 17 个。15 GiB 的池：不区分窗口一个 32K 请求都放不下（0.97），窗口感知放 5 个。代价：分组填充、decode context parallel 不支持滑窗组、KV connector 要支持 HMA，否则自动关掉混合管理器。
 </aside>
 
 <!-- v -->
@@ -575,15 +575,15 @@ flowchart TB
 
 | 场景（每卡约 50 GiB KV 池） | BF16 | FP8（E4M3） |
 |---|---:|---:|
-| 每卡块池 | 81,920 块 | 163,840 块 |
-| 2,350 token 的请求 | 557 | 1,114 → `max_num_seqs` 1,024 封顶 |
+| 每卡 KV 池 | 20,480 个 block | 40,960 个 block |
+| 2,350 token 的请求 | 553 | 1,107 → `max_num_seqs` 1,024 封顶 |
 | 8K 上下文 | 160 | 320 |
 | 32K 上下文 | 40 | 80 |
 
 **每 token 每卡 40 KiB → 20 KiB：并发翻倍，decode 每步读的 KV 也减半。**
 
 <aside class="notes" markdown="1">
-原文：[/kv-cache-memory-core.html#3-kv-量化每个元素占几个字节](/kv-cache-memory-core.html#3-kv-量化每个元素占几个字节)。Llama-3-70B / 8×H100、TP8 每卡 1 个 KV 头。scale：`fp8` 按张量，每层一对 `k_scale` / `v_scale` 标量从 checkpoint 读，没有就是 1.0 并告警（风险最大）；`*_per_token_head` 写 cache 时由 kernel 动态算，scale 从 KV 池里划（多约 3%）。后端：FlashAttention 只接受 `fp8` / `fp8_e4m3`（FA3 + Hopper 或 FA4 + Blackwell），FlashInfer 还有 `fp8_e5m2`、`nvfp4`，per-token-head 只有 Triton。PD 两端 `kv_cache_dtype` 必须一致。
+原文：[/kv-cache-memory-core.html#3-kv-量化每个元素占几个字节](/kv-cache-memory-core.html#3-kv-量化每个元素占几个字节)。Llama-3-70B / 8×H100、TP8 每卡 1 个 KV 头。scale：`fp8` 按张量，每层一对 `k_scale` / `v_scale` 标量从 checkpoint 读，没有就是 1.0 并告警（风险最大）；`*_per_token_head` 写 cache 时由 kernel 动态算，scale 紧跟在每个头的 K、V 后面（多约 3%）。后端：FlashAttention 只接受 `fp8` / `fp8_e4m3`（FA3 + Hopper 或 FA4 + Blackwell），FlashInfer 还有 `fp8_e5m2`、`nvfp4`、`nvfp4_4over6`，per-token-head 只有 Triton。PD 两端 `kv_cache_dtype` 必须一致。
 </aside>
 
 ---
@@ -1396,7 +1396,7 @@ flowchart TB
 
 | 篇 | 这个请求遭遇了什么 | 数字 |
 |---|---|---|
-| 06 | KV 切成块，125 个 system prompt 块可复用 | 147 块 / 734 MiB |
+| 06 | KV 切成 block，system prompt 的 31 个可复用 | 37 个 block / 734 MiB |
 | 05 | 没有 prefill 阶段，被持续发放 token 额度 | chunk=512 分 5 段 |
 | 07 | 97% 的时间花在 300 步 decode 上 | 92 ms + 3,000 ms |
 | 09 | 每生成一个 token 在 8 卡间合并 | 160 次、共 2.5 MiB |

@@ -164,7 +164,7 @@ attention 的 kernel 因此面对的是一块**别的调用写好、自己只读
 - **连续预留**：上限 12，三个请求就把 36 个位置占满，其中 20 个空着，别人用不了；
 - **分页**：把显存切成固定大小的**块**（block），请求长到哪里就再要一块，块不必相邻，用一张表记下自己占了哪些。浪费的最多是最后一块的零头。这和操作系统的分页内存是同一个办法。
 
-块由调度器一侧的 `BlockPool` 分配和回收，前缀相同的请求还可以共用块；这些管理逻辑见[《KV Cache：LLM Serving 的第一号内存问题》](/kv-cache-memory-core.html#三一个-kv-块的完整生命周期分配写入读取归还)，本文只讲 attention 后端这一侧：拿到块号之后怎么写、怎么读。
+块由调度器一侧的 `BlockPool` 分配和回收，前缀相同的请求还可以共用块；这些管理逻辑见[《KV Cache：LLM Serving 的第一号内存问题》](/kv-cache-memory-core.html#三一个-kv-block-的完整生命周期分配写入读取归还)，本文只讲 attention 后端这一侧：拿到块号之后怎么写、怎么读。
 
 ### 4. block、block_size、block_table、slot_mapping
 
