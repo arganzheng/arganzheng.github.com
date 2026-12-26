@@ -84,9 +84,9 @@ Table: 本文的章节安排
 
 **说明**：
 
-- **TTFT**（Time To First Token，首 token 延迟）是 300 ms。真正在读 prompt 的只有 102 ms，排队占了 185 ms。
+- **TTFT**（Time To First Token，首 token 延迟）是 300 ms。真正在读 prompt 的只有 102 ms（蓝色），排队占了 185 ms（灰色）。
 - **ITL**（Inter-Token Latency，token 间隔）是相邻两个 token 到达的时间差。300 个 token 之间有 299 个间隔，所以有 299 个 ITL。
-- **橙色的 102 ms** 是卡顿。平时一步 10 ms；有新请求在同一步里读 2050 个 token 的 prompt，要多花 92 ms，这一步就成了 102 ms。
+- **橙色的 102 ms** 是卡顿。平时一步 10 ms；**别人的**新请求在同一步里做 Prefill，读 2050 个 token 的 prompt，要多花 92 ms，这一步就成了 102 ms。整段生成里碰上了 4 次，右下图放大的是其中一次。
 - **TPOT**（Time Per Output Token，每个输出 token 的平均时间）是这 299 个间隔的平均值，一个请求只有一个数。
 - **E2E**（End-to-End，端到端延迟）是从发出请求到收完最后一个字，3658 ms。
 
@@ -198,6 +198,14 @@ Table: 请求数增加时，吞吐一直在涨，TPOT 先越过了目标
 - **GPU 利用率**：这段时间里有没有 kernel 在跑。只要有一个在跑就算忙，不管它在算还是在等数据。所以两种步骤都是 100%。
 - **带宽利用率**：实际读写显存的速度，除以硬件上限（H100 约 3.35 TB/s）。生成时一步 10.1 ms 里有 7.1 ms 在读显存，约七成。
 - **MFU**（Model FLOPs Utilization，算力利用率）：模型真正需要的运算量，除以这段时间硬件最多能做的运算量。读 prompt 时约四成，生成时只有约一成。
+
+> [!NOTE] 读数据的时候 GPU 为什么也算忙，不是 IO Wait 吗？
+>
+> 读显存发生在 kernel **执行的过程中**：kernel 已经在 GPU 上跑，只是里面的计算单元在等数据，所以这段时间照样算进利用率。
+>
+> CPU 也是这样。程序等内存时，`top` 里显示的是 CPU 忙；IO Wait 指的是等磁盘这类外部设备，这时 CPU 上没有程序可跑。GPU 上和它相近的情形是一个 kernel 都没有，比如在等 CPU 准备下一步，这时利用率才会低。
+>
+> 这个指标的定义，见[《Python 并发》](/python-concurrency-asynchrony-and-task-collaboration.html#5-gpu在算还是在等-cpu)。
 
 生成时 MFU 低是正常的，因为瓶颈在读显存（[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html#四读-prompt-和生成瓶颈正好相反)）。这时想提高速度，要减少读取量，或者让更多请求分摊一次读取，而不是换一个算得更快的 kernel。
 

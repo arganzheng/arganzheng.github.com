@@ -583,7 +583,7 @@ flowchart TB
 | 64 | 7.1 ms | 2.9 ms | 10.1 ms |
 | 256 | 12.6 ms | 11.5 ms | 15.6 ms |
 
-**一步 ≈ max(读显存, 计算) + 其他开销（约 3 ms）**
+**一步 ≈ max(读显存, 计算) + 卡间通信与零碎开销（约 3 ms）**
 
 <aside class="notes" markdown="1">
 原文：[/gpu-execution-kernels-and-graphs.html#一总览一步的时间花在哪](/gpu-execution-kernels-and-graphs.html#一总览一步的时间花在哪)。估算，Llama-3-70B、8×H100、BF16。每步都要读一遍权重：每卡 17.6 GB ÷ 3.35 TB/s ≈ 5.3 ms。计算按 40% 利用率，每个 token 约 45 µs。Prefill 2050 token 约 92 ms，占 3%；300 步 decode 约 3000 ms，占 97%，所以多数优化针对 decode。
