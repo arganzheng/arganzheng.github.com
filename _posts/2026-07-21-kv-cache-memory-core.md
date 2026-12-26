@@ -115,7 +115,7 @@ block 切好以后，还有三件事决定一张卡最终能装下多少请求�
 2. **一个模型里的 KV 不止一种**：Gemma-3、gpt-oss 这类模型一部分层是全注意力、一部分是滑窗注意力，Mamba 混合模型还有固定大小的递归状态。各层要存的 token 数和存活时间都不同，一张 block table 管不了，vLLM 用「KV cache group」把它们分开管理、共用一个 KV 池。
 3. **每个 token 本身要占多少字节**：GQA / MLA 从模型结构上减少要存的量，KV 量化（FP8 等）把每个元素压小。
 
-四类数据（请求、调度结果、KV block、模型）怎样靠 `request_id` 和 `block_id` 对上，见[《vLLM 整体架构》](/vllm-architecture-overview.html#7-核心数据对象四个域两个-id)，这里只展开 KV block。
+四类数据（请求、调度结果、KV block、模型）怎样靠 `request_id` 和 `block_id` 对上，见[《vLLM 整体架构》](/vllm-architecture-overview.html#3-核心数据对象四个域两个-id)，这里只展开 KV block。
 
 ### 5. 本文的章节安排
 

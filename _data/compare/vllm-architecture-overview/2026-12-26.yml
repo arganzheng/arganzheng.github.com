@@ -1,0 +1,75 @@
+# 改前 / 改后 for /versions/vllm-architecture-overview/2026-12-26/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图"
+    old: c-main-old.webp
+    new: c-main-new.webp
+    what: "原第三章拆成两章：第三章认识模块，第四章看它们怎样配合。后面各章顺延一章，内容不变。"
+    why: "读者评论：讲各层模块的几节对应的是图 1，却排在图 4 后面。"
+  - title: "L0 总图"
+    old: c-l0-old.webp
+    new: c-l0-new.webp
+    what: "移到第三章开头。加上 AsyncLLM 外框；NCCL、FlashAttention、GPU 等移到最下面的虚线框「第三方与硬件」；EngineCore 里的步骤改成真实函数名。"
+    why: "读者评论：要分清哪些是 vLLM 的模块，哪些是第三方的；图 1 里没有 AsyncLLM。"
+  - title: "Frontend 层：每个模块一张小图"
+    old: c-fe-old.webp
+    new: c-fe-new.webp
+    what: "原来的一串文字拆成 5 个小节，每节一张图、两三条说明，细节链到后面的文章。"
+    why: "读者评论：这一层也拆小节。"
+  - title: "step() 的源码"
+    old: c-step-old.webp
+    new: c-step-new.webp
+    what: "补上简化源码，和构造函数的写法一致，另配一张循环图。"
+    why: "读者评论：step() 也按代码块的方式写一下。"
+  - title: "Engine 层：每个模块一张小图"
+    old: c-en-old.webp
+    new: c-en-new.webp
+    what: "Scheduler、KVCacheManager 与 BlockPool、StructuredOutputManager、KVConnector、Executor 各成一节，图里填上具体数值。"
+    why: "读者评论：这几段连在一起，看不出在讲哪个模块。"
+  - title: "分到 1 个就是 Decode"
+    old: c-spec-old.webp
+    new: c-spec-new.webp
+    what: "补上括号：投机解码时是 1 + K 个，链到《Scheduler》。"
+    why: "读者评论：投机解码时不止 1 个 token。"
+  - title: "Worker 层：每个模块一张小图"
+    old: c-wk-old.webp
+    new: c-wk-new.webp
+    what: "Worker、ModelRunner、Model 与 Attention Backend、Sampler、Speculator 各成一节。后两个原来只在表里有一行。"
+    why: "读者评论：Worker 层也有同样的问题。"
+  - title: "一步里谁调用谁"
+    old: c-call-old.webp
+    new: c-call-new.webp
+    what: "EngineCore 框里写出四步的函数名和参数，箭头编号和它对应；补上原来漏掉的 update_from_output()；结果改成经 Executor 返回；第三方单独一组。"
+    why: "读者评论：步骤和图 1 对不上。原图还把返回箭头画成 Worker 直接到 EngineCore，不准确。"
+  - title: "控制面与数据面各拿着什么"
+    old: c-pl-old.webp
+    new: c-pl-new.webp
+    what: "改成「不感知」；标明写 1 份、8 个都读，只由 rank 0 发回；标明这一刻 num_computed 还没更新；例外加星号。block id 改成从 1 开始：0 号是 vLLM 保留的空 block，不会分给请求。"
+    why: "读者评论。block id 从 0 开始是原图的错。"
+  - title: "过界的三个例外"
+    old: c-exc-old.webp
+    new: c-exc-new.webp
+    what: "改成表：什么情况、为什么整数不够、传什么、在哪一篇讲。"
+    why: "读者评论：没看懂。"
+  - title: "调度状态只有一份"
+    old: c-one-old.webp
+    new: c-one-new.webp
+    what: "补上原因：8 张卡必须算同一批请求；链到第五章「两道边界上传什么」。"
+    why: "读者评论：这一句不好理解。"
+  - title: "CPU 和 GPU 怎样重叠"
+    old: c-ov-old.webp
+    new: c-ov-new.webp
+    what: "图下补两条：Stream 让 CPU 提交完就走，占位符让下一步不用等上一步的 token；完整时序链到《GPU 执行》。"
+    why: "读者评论：没看懂怎么异步的。"
+removed:
+  - item: "EngineCoreClient 几种实现的类名和用法"
+    status: 合并
+    to: "第三章第 2.4 节的图"
+    why: "三种实现并排画出来，比一段文字好对比。"
+  - item: "BlockPool 的三样东西：全部 block、空闲队列、hash 表"
+    status: 合并
+    to: "第三章第 3.3 节的图和说明"
+    why: "图里用两个请求共用 block 1、2 的例子画出来。"
+  - item: "Worker 启动的四步、ModelRunner 的三步"
+    status: 合并
+    to: "第三章第 4.1、4.2 节的图"
+    why: "步骤画在图里，文字只留要点。"

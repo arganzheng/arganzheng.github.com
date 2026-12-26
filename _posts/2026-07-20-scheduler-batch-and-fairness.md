@@ -650,7 +650,7 @@ Scheduler 不会自己去跑模型。它把结果装进一个 `SchedulerOutput`�
 
 ### 5. 调度循环跑在哪里：EngineCoreProc 的三个线程与 `step()`
 
-前面几节讲的是一次 `schedule()` 内部怎么分额度。它由谁触发、算完交给谁，要回到 Scheduler 所在的进程看。默认部署下 Scheduler 活在 `EngineCoreProc` 里（进程划分见[《vLLM 整体架构》](/vllm-architecture-overview.html#四进程视图模块跑在哪怎样通信)），这个进程常驻三个线程：
+前面几节讲的是一次 `schedule()` 内部怎么分额度。它由谁触发、算完交给谁，要回到 Scheduler 所在的进程看。默认部署下 Scheduler 活在 `EngineCoreProc` 里（进程划分见[《vLLM 整体架构》](/vllm-architecture-overview.html#五进程视图模块跑在哪怎样通信)），这个进程常驻三个线程：
 
 1. **输入线程** `process_input_sockets()`：从 ZMQ 收 API Server 发来的 `EngineCoreRequest`，用 msgspec 解码；新请求在这里就调 `preprocess_add_request()`，经 `Request.from_engine_core_request()` 构造出Scheduler 用的 `Request`（block hash 也在这时算好），再放进 `input_queue`。解码和构造都不占主线程。
 2. **主线程** `run_busy_loop()`：每圈先 `_process_input_queue()` 取空输入队列（没有活时阻塞在这里），把新请求交给 `Scheduler.add_request()`；再 `_process_engine_step()` 调一次 `step()`，把产出的 `EngineCoreOutputs` 放进 `output_queue`。

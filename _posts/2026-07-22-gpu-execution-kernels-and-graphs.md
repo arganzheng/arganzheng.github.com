@@ -186,7 +186,7 @@ Table: SchedulerOutput 的字段
 
 ### 2. 四步翻译：从调度决策到 kernel 参数
 
-Worker 给每个请求分一个固定的 **slot**（行号），它的状态都记在这一行：`RequestState`（`states.py`）存 token、已算个数、上一步选出的 token，`BlockTables`（`block_table.py`）存它占的 block。Worker 和 Scheduler 两边靠 `request_id`、`block_id` 对上，总的关系见[《vLLM 整体架构》](/vllm-architecture-overview.html#7-核心数据对象四个域两个-id)。
+Worker 给每个请求分一个固定的 **slot**（行号），它的状态都记在这一行：`RequestState`（`states.py`）存 token、已算个数、上一步选出的 token，`BlockTables`（`block_table.py`）存它占的 block。Worker 和 Scheduler 两边靠 `request_id`、`block_id` 对上，总的关系见[《vLLM 整体架构》](/vllm-architecture-overview.html#3-核心数据对象四个域两个-id)。
 
 每一步分四步翻译：
 

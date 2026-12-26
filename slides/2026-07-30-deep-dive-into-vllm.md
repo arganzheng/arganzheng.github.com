@@ -342,7 +342,7 @@ flowchart LR
 **EngineCore 的个数 = 数据并行份数；每个带 TP × PP 个 Worker。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-architecture-overview.html#六部署视图进程怎样落到-gpu-上](/vllm-architecture-overview.html#六部署视图进程怎样落到-gpu-上)。文中按单卡、单机多卡、两机、数据并行、多 API Server 各画了一张图。单卡没有 Worker 进程，Worker 就在 EngineCore 里。Worker 8 是最后一段的第一个（16 − 8 = 8），由它交回结果。Executor 是 EngineCore 里的一个对象，换成 Ray 只换拉起 Worker 的方式。
+原文：[/vllm-architecture-overview.html#七部署视图进程怎样落到-gpu-上](/vllm-architecture-overview.html#七部署视图进程怎样落到-gpu-上)。文中按单卡、单机多卡、两机、数据并行、多 API Server 各画了一张图。单卡没有 Worker 进程，Worker 就在 EngineCore 里。Worker 8 是最后一段的第一个（16 − 8 = 8），由它交回结果。Executor 是 EngineCore 里的一个对象，换成 Ray 只换拉起 Worker 的方式。
 </aside>
 
 <!-- v -->
@@ -378,7 +378,7 @@ flowchart LR
 **从 `vllm/v1/engine/core.py` 的主循环读起。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-architecture-overview.html#五开发视图模块在哪个目录编译成什么](/vllm-architecture-overview.html#五开发视图模块在哪个目录编译成什么)。`vllm/v1/engine/` 分在两个进程里：`core.py` 在 EngineCore，其余多在 API Server。执行一步的代码在 `vllm/v1/worker/gpu/model_runner.py`。
+原文：[/vllm-architecture-overview.html#六开发视图模块在哪个目录编译成什么](/vllm-architecture-overview.html#六开发视图模块在哪个目录编译成什么)。`vllm/v1/engine/` 分在两个进程里：`core.py` 在 EngineCore，其余多在 API Server。执行一步的代码在 `vllm/v1/worker/gpu/model_runner.py`。
 </aside>
 
 ---
