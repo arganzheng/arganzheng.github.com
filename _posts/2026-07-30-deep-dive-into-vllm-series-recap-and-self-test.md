@@ -83,7 +83,7 @@ flowchart TB
 | [第十四篇：线上调优](/tuning-from-symptoms-to-parameters.html) | 一个指标变差了，怎样找到该动的参数？代价出现在哪里？上线以后看什么？ | 四道限制：入口、名额、每步预算、KV 池；先碰到哪一道就停在哪一道，调没碰到的那道没有用<br/>TTFT 拆成排队和读 prompt，ITL 分均值和 P99<br/>每个参数都是拿一个指标换另一个，默认值不会替你守住延迟目标 | 预算 2048 → 8192：总吞吐 +5%，卡顿 99 → 376 ms<br/>约 550 个请求装满 KV 池，那时 TPOT 约 24 ms；目标 15 ms 最多约 234 个，KV 用 fp8 约 468 个<br/>抢占一次重算 2300 个 token，约 104 ms<br/>入口上限 = TTFT 目标 × 每秒能读的 prompt token |
 | [第十五篇：模型形态的扩展](/model-shapes-registration-kv-specs-and-kernels.html) | 模型剧变时引擎在哪一层吸收变化？ | 三层适配模型：模型层吸收结构变化、运行时层吸收状态表示变化（最贵）、算子层吸收执行方式变化；通用抽象扩大范围，特化 kernel 守住性能<br/>能力用 `Supports*` 协议声明，检查两次：启动时注册表在子进程里查类、写进 `_ModelInfo`；Worker 建好实例后用 `isinstance` 查 | 判断法：改了「算什么」→ 模型层，「状态长什么样」→ 运行时层，「怎么算」→ 算子层<br/>MLA = 512 维 latent + 64 维 RoPE key<br/>新模型先试 Transformers backend，不行再写一个文件 + 注册，权重经 `WeightsMapper` / `AutoWeightsLoader` 映射<br/>新量化 = `QuantizationConfig` + `LinearMethodBase` 子类<br/>MTP 被拒的位置只回退 `num_computed_tokens`<br/>验收阶梯 10 级，每级只加一个变量 |
 | [第十六篇：硬件解耦](/hardware-abstraction-and-portability.html) | 如何让芯片差异不渗进 Scheduler、KV Cache 与请求生命周期？ | 三句话：Serving 核心依赖抽象能力不依赖具体芯片<br/>Platform 是能力中心但不是所有底层组件的唯一父类<br/>Out-of-Tree 独立演进的前提是主仓库提供稳定契约 | 五层边界：Serving Core / 抽象契约 / 平台实现 / 硬件运行时 / Kernel<br/>`get_attn_backend_cls`、`get_device_communicator_cls`、`get_worker_cls`、`check_and_update_config`<br/>插件经 `vllm.platform_plugins` entry point 注册<br/>五条检查项 |
-| [第十七篇：对照 SGLang](/vllm-vs-sglang.html) | 同一个请求在 SGLang 里走哪条路？哪些差异来自出发点、哪些只是时间差？ | vLLM「一个调度器 + 块」，SGLang「N 个相同的调度器 + 树」：前者把状态做成可序列化、可跨进程传递的单位，后者把状态做成调度器直接看见、直接利用的结构<br/>差异分三类：出发点（块 vs 树、1 份 vs N 份调度器）、定位（执行层 vs 带编排）、时间差<br/>按工作负载选，不按 benchmark | SGLang 每 TP rank 一份 Scheduler、与 ModelRunner 同进程，rank 0 收请求后广播<br/>先 prefill 后 decode，`PrefillAdder` 用 `new_token_ratio` 预估准入，`retract_decode` 批量撤回并调高 ratio<br/>`RadixCache` token 粒度（`page_size` 默认 1）、`lock_ref`、无锁叶子驱逐；`req_to_token` 矩阵对应 block table<br/>DP attention 要求 `dp_size == tp_size`；PD 两级队列 + `bootstrap_room`；benchmark 至少七个变量 |
+| [第十七篇：对照 SGLang](/vllm-vs-sglang.html) | 同一个请求在 SGLang 里走哪条路？哪些差异来自出发点、哪些只是时间差？ | vLLM「一个调度器 + 块」，SGLang「N 个相同的调度器 + 树」：前者把状态做成可序列化、可跨进程传递的单位，后者把状态做成调度器直接看见、直接利用的结构<br/>差异分三类：出发点（块 vs 树、1 份 vs N 份调度器）、定位（执行层 vs 带编排）、时间差<br/>按工作负载选，不按 benchmark | SGLang 每 TP rank 一份 Scheduler、与 ModelRunner 同进程，rank 0 收请求后广播<br/>先 prefill 后 decode，`PrefillAdder` 用 `new_token_ratio` 预估准入，`retract_decode` 批量撤回并调高 ratio<br/>`UnifiedRadixCache` token 粒度（`page_size` 默认 1）、`lock_ref`、无锁叶子驱逐；`req_to_token` 矩阵对应 block table<br/>DP attention 在 TP 组内再划分，`tp_size` 要能被 `attn_dp_size` 整除；PD 两级队列 + `bootstrap_room`；benchmark 至少七个变量 |
 | [第十八篇：Serving Infra 的下一站](/future-of-serving-infra.html) | Serving 会不会从模型执行器演化为分布式系统？vLLM 在哪？ | 会，且在发生：四个转变（手工配置 → 自动执行计划、本地缓存 → 分布式状态平面、单体推理 → 多阶段分布式执行、GPU 利用率 → Goodput / SLO / 成本）；vLLM 是执行引擎层 | 三个平面：计算 / 状态 / 调度<br/>OS 类比：vLLM = 内核里的调度器 + 内存管理器（请求 = 进程、KV 块 = 页），llm-d / Dynamo / Mooncake 一类 = 集群资源管理器<br/>契约 = KV 传输、能力发现、指标 |
 
 Table: 十八篇的核心问题、结论与必记公式
@@ -338,17 +338,17 @@ Prefix Cache 的命中由 `find_longest_cache_hit()` 从链头逐块查哈希表
 
 ### 17. 第十七篇：vLLM 与 SGLang：同一个请求穿过两套 Serving 系统
 
-**核心问题**：把前面各篇的框架用到 SGLang v0.5.18 上，同一个请求在两边各走哪条路；哪些差异来自出发点、哪些来自定位、哪些只是时间差；什么工作负载更适合谁。
+**核心问题**：把前面各篇的框架用到 SGLang v1.0.1 上，同一个请求在两边各走哪条路；哪些差异来自出发点、哪些来自定位、哪些只是时间差；什么工作负载更适合谁。
 
-**结论**：vLLM 是「一个调度器 + 块」，SGLang 是「N 个相同的调度器 + 树」。进程上，vLLM 的 Scheduler 与 KVCacheManager 在 EngineCore 进程、`SchedulerOutput` 经共享内存队列发给被动的 WorkerProc；SGLang 每个 TP rank 一个 Scheduler 进程、内含 TpModelWorker 与 ModelRunner，rank 0 收请求后广播、所有 rank 做相同决策，`ScheduleBatch` 直接变成 `ForwardBatch`。调度上，vLLM 一个 token 预算、无阶段、事后逐个抢占；SGLang 先组 prefill batch 否则 decode、`PrefillAdder` 用 `new_token_ratio` 预估未来 KV 做准入、`retract_decode` 事前批量撤回并把 ratio 调高。KV 上，块哈希表 + `ref_cnt` + LRU 空闲队列 vs 基数树 + `lock_ref` + 无锁叶子驱逐，前者可序列化给 `KVConnector`，后者能被 `lpm` / `dfs-weight` 调度与同批前缀检测直接利用。PD 分离一边是 `KVConnector` 钩子加外部 proxy，一边是 P / D 各两级队列加原生 Rust 网关。差异分三类：出发点（短期不变，选型最该看）、定位（执行层 vs 带编排）、时间差（下一个版本就可能抹平）。
+**结论**：vLLM 是「一个调度器 + 块」，SGLang 是「N 个相同的调度器 + 树」。进程上，vLLM 的 Scheduler 与 KVCacheManager 在 EngineCore 进程、`SchedulerOutput` 经共享内存队列发给被动的 WorkerProc；SGLang 每个 TP rank 一个 Scheduler 进程、内含 TpModelWorker 与 ModelRunner，rank 0 收请求后广播、所有 rank 做相同决策，`ScheduleBatch` 直接变成 `ForwardBatch`。调度上，vLLM 一个 token 预算、无阶段、事后逐个抢占；SGLang 先组 prefill batch 否则 decode、`PrefillAdder` 用 `new_token_ratio` 预估未来 KV 做准入、`retract_decode` 事前批量撤回并把 ratio 调高。KV 上，块哈希表 + `ref_cnt` + LRU 空闲队列 vs 基数树 + `lock_ref` + 无锁叶子驱逐，前者可序列化给 `KVConnector`，后者能被 `lpm` / `dfs-weight` 等调度策略直接利用（默认 `fcfs` 不用）。PD 分离一边是 `KVConnector` 钩子加外部 proxy，一边是 P / D 各自的队列加同仓库的 Rust 网关 `sgl-router`。差异分三类：出发点（短期不变，选型最该看）、定位（执行层 vs 带编排）、时间差（下一个版本就可能抹平）。
 
 **必记**：
 
-- 调度默认：vLLM `max_num_batched_tokens` 8192 / 2048 按硬件、`max_num_seqs` 1024 / 256；SGLang `max_prefill_tokens` 16384、`chunked_prefill_size` 2048 ~ 16384 按显存档位、`schedule_policy` 默认 `fcfs`（另有 `lpm`、`dfs-weight`、`lof`、`priority`）。
-- KV 粒度：vLLM 块 16 token、哈希链 `sha256`；SGLang `page_size` 默认 1，`req_to_token` 是 `[max_running_requests, max_context_len]` 的 `int32` 矩阵。
-- 重叠：vLLM `async_scheduling` 无冲突选项时默认开；SGLang overlap scheduler 默认开，`FutureMap` 按 `req_pool_idx` 中转上一轮采出的 token，下一轮 `input_ids` 留空、forward 入口再取。
-- 多卡：SGLang DP attention 要求 `dp_size == tp_size`、`attn_tp_size = tp_size / dp_size / cp_size`；两边都有 EPLB，SGLang TBO 对应 vLLM DBO（`dbo_decode_token_threshold` 32）。
-- benchmark 至少七个变量：模型、硬件、输入 / 输出长度分布、并发、prefix cache 命中率、attention / 采样 backend、默认值；用自己的 trace、同一口径配置、`vllm bench serve` 与 `sglang.bench_serving` 各测一遍。
+- 调度默认：vLLM `max_num_batched_tokens` 16384 / 8192 / 2048 按硬件、`max_num_seqs` 1024 / 256；SGLang `max_prefill_tokens` 16384、`chunked_prefill_size` 2048 ~ 16384 按显存档位、`schedule_policy` 默认 `fcfs`（另有 `lpm`、`dfs-weight`、`lof` 等，优先级是单独的开关）。
+- KV 粒度：vLLM 块 64 token、哈希链 `sha256`；SGLang `page_size` 默认 1，`req_to_token` 是 `[max_running_requests, max_context_len]` 的 `int32` 矩阵。
+- 重叠：vLLM `async_scheduling` 无冲突选项时默认开；SGLang overlap scheduler 默认开。两边都把采出的 token 留在 GPU 上，按请求固定的编号存取：vLLM 是 `last_sampled_tokens` 的 slot，SGLang 是 `FutureMap` 的 `req_pool_idx`。
+- 多卡：SGLang DP attention 是 TP 组内的再划分，`attn_tp_size = tp_size / attn_dp_size / attn_cp_size`；vLLM 是多个 EngineCore，两个数互相独立；两边都有 EPLB，SGLang TBO 对应 vLLM DBO（`dbo_decode_token_threshold` 32）。
+- benchmark 至少七个变量：模型、硬件、输入 / 输出长度分布、并发、prefix cache 命中率、attention / 采样 backend、默认值；用自己的 trace、同一口径配置、`vllm bench serve` 与 `sglang.benchmark.server_traffic` 各测一遍。
 
 **常见误解**："SGLang 有 RadixAttention 所以 prefix cache 更强、vLLM 没有"——vLLM V1 默认开 prefix caching，差别是块粒度 vs token 粒度、调度器能否利用命中信息，不是有无。另一个："两边都是 continuous batching，调度一样"——vLLM 没有 prefill / decode 阶段、SGLang 有 `forward_mode`，抢占与撤回的时机、粒度、反馈都不同。
 
@@ -516,7 +516,7 @@ flowchart TB
 | ITL 等于 TPOT × batch | 稳态下 ITL 约等于 TPOT；batch 从 1 到 32，7B / A100 单步只从 ~10 ms 涨到 ~15 ms | ITL 反映的是波动：chunked prefill 插入、抢占会造成尖峰，优化靠稳定调度而不是缩小 batch | [《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)、[本文第三章第 1 节](#1-一个请求的五笔账与各环节耗时量级) |
 | TTFT 等于 Prefill 时间 | TTFT 从客户端发出请求起算，含排队、调度等待、首 token 采样与网络 | TTFT 高先看 waiting 队列、`max_num_seqs`、抢占次数、长 prompt 独占 budget | [《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)、[《线上调优》](/tuning-from-symptoms-to-parameters.html) |
 | GPU 利用率高 = 系统高效 | 利用率只说 SM 上有 kernel；decode memory-bound 时 MFU 只有几个百分点 | 看带宽利用率、每步时间对下界的比值、Goodput | [《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)、[《Serving Infra 的下一站》](/future-of-serving-infra.html) |
-| vLLM 与 SGLang 谁更快有定论 | 一张吞吐图至少藏着模型、硬件、长度分布、并发、命中率、backend、默认值七个变量，两边每周发版 | 按工作负载选：前缀共享高偏 SGLang，异构硬件与外部编排生态偏 vLLM；用自己的 trace 同口径压测 | [《vLLM 与 SGLang》](/vllm-vs-sglang.html) |
+| vLLM 与 SGLang 谁更快有定论 | 一张吞吐图至少藏着模型、硬件、长度分布、并发、命中率、backend、默认值七个变量，两边每周发版 | 按工作负载选：前缀共享高偏 SGLang，已有外部编排偏 vLLM，异构硬件看芯片在哪边有现成支持；用自己的 trace 同口径压测 | [《vLLM 与 SGLang》](/vllm-vs-sglang.html) |
 | Scheduler 先跑 prefill 阶段再跑 decode 阶段 | Scheduler 没有阶段，只有"这一轮给这个请求推进多少 token" | Continuous Batching、Chunked Prefill、混合批次、投机解码是同一模型的四种取值 | [《Scheduler》](/scheduler-batch-and-fairness.html) |
 | `/metrics` 的数应该和 `vllm bench` 对得上，Goodput 也能从直方图算 | 服务端 TTFT 不含网络、ITL 每步记一次、排队只算第一次；直方图把 TTFT、TPOT 分开统计，回不到单个请求 | TTFT 差几毫秒是正常的；Goodput 要在网关或请求日志里逐请求算 | [《线上调优》](/tuning-from-symptoms-to-parameters.html#2-和压测的数为什么对不上) |
 | TTFT 高就调大 `max_num_seqs` | 名额没用完时，调大它什么都不会变；卡在 KV 池时，放进来的请求更多，抢占更频繁 | 先看碰到了入口、名额、预算、KV 池里的哪一道，再动管那一道的参数 | [《线上调优》](/tuning-from-symptoms-to-parameters.html) |

@@ -416,7 +416,7 @@ Table: 顺着一个请求读源码，各段在哪个目录、哪一篇
   - **KV 池大小**：在 NVIDIA 和 AMD 的卡上，预热后按实测剩余的显存来定，`gpu_memory_utilization` 默认是 1.0，不再是 0.92；
 - **硬件**：默认 **H100 SXM**，80 GB 显存，带宽约 3.35 TB/s，BF16 约 989 TFLOPS。没有注明「实测」的时间都是估算，用来看量级；
 - **模型**：算账以 Llama-3-70B 为主，MoE 和 MLA 以 DeepSeek-V3 为例；
-- **对照引擎**：**SGLang v0.5.18**（tag `71de97b`，2026-08-20）。
+- **对照引擎**：**SGLang v1.0.1**（tag `48602b7`，2026-12-22）。
 
 本系列只讲文本生成。图像和视频生成的推理没有 KV Cache，瓶颈也不同，见[《多模态与生成模型的推理基础设施》](/diffusion-model-inference-infrastructure.html)。
 

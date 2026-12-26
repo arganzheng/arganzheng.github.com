@@ -37,8 +37,8 @@
    }
   },
   {
-   "caption": "GPU 跑 forward 2 的同时，CPU 从 result_queue 弹出 batch 1，等它的 D2H 拷贝（copy_stream）完成，处理 17、5：追加到请求、查停止条件、发给 detokenizer。forward 2 采出 42、23，写回同两格。",
-   "code": "self.process_batch_result(tmp_batch, tmp_result)",
+   "caption": "GPU 跑 forward 2 的同时，CPU 从 inflight_steps 弹出 batch 1，等它的 D2H 拷贝（copy_stream）完成，处理 17、5：追加到请求、查停止条件、发给 detokenizer。forward 2 采出 42、23，写回同两格。",
+   "code": "self.process_batch_result(step.batch, step.result)",
    "show": [
     "c1a",
     "b1-3",
@@ -66,7 +66,7 @@
   },
   {
    "caption": "GPU 跑第 N 轮时，CPU 处理第 N−1 轮的结果（这里是 42、23）、准备第 N+1 轮。代价是停止条件晚一轮才生效：请求在第 N 轮已经停了，第 N+1 轮可能多算一步。",
-   "code": "tmp_batch, tmp_result = self.result_queue.popleft()",
+   "code": "step = self.inflight_steps.popleft()",
    "show": [
     "c2a",
     "b2-3",
@@ -80,8 +80,8 @@
    }
   },
   {
-   "caption": "vLLM 第 1 步：调度器排完第 1 步，给每个请求的 num_output_placeholders 加 1（0 → 1）。worker 执行完，把采出的 17、5 留在 GPU 上，记作 prev_sampled_token_ids。",
-   "code": "self.input_batch.prev_sampled_token_ids = sampled_token_ids",
+   "caption": "vLLM 第 1 步：调度器排完第 1 步，给每个请求的 num_output_placeholders 加 1（0 → 1）。worker 执行完，把采出的 17、5 留在 GPU 上，按请求的 slot（这里是 0、1）写进 last_sampled_tokens。",
+   "code": "tl.store(last_sampled_tokens_ptr + req_state_idx, token_id)",
    "show": [
     "v-s1",
     "v-w1",
@@ -90,8 +90,8 @@
    ]
   },
   {
-   "caption": "第 1 步的结果还在路上，调度器已排第 2 步，占位 1 → 2。worker 在 _prepare_input_ids 里按上一步的 batch 位置，把 prev_sampled_token_ids 拷进 input_ids：batch 没变时就是一次切片拷贝。",
-   "code": "self.input_ids.gpu[:num_common_tokens].copy_(",
+   "caption": "第 1 步的结果还在路上，调度器已排第 2 步，占位 1 → 2。worker 准备第 2 步的输入时，按 slot 从 last_sampled_tokens 取出来，写进 input_ids。",
+   "code": "last_token_id = tl.load(last_sampled_tokens_ptr + req_state_idx)",
    "show": [
     "v-s2",
     "v-in0",
@@ -104,8 +104,8 @@
    }
   },
   {
-   "caption": "第 1 步的 17、5 回到调度器，追加到请求，占位减掉回来的个数：2 → 1。两边都不让 token 先回 CPU 再下发；vLLM 按 batch 位置对齐，SGLang 按 req_pool_idx 对齐。",
-   "code": "request.num_output_placeholders -= len(new_token_ids)",
+   "caption": "第 1 步的 17、5 回到调度器，追加到请求，占位减掉回来的个数：2 → 1。两边都不让 token 先回 CPU 再下发，也都按「请求固定的编号」对齐：vLLM 用 slot，SGLang 用 req_pool_idx。",
+   "code": "request.num_output_placeholders -= num_new_tokens",
    "show": [
     "v-o1"
    ],

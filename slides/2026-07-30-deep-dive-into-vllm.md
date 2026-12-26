@@ -1421,17 +1421,17 @@ flowchart TB
 
 ## 17 · vLLM 与 SGLang：同一请求，两种状态组织
 
-| 维度 | vLLM v0.27.1 | SGLang v0.5.18 |
+| 维度 | vLLM v0.35.0 | SGLang v1.0.1 |
 |---|---|---|
 | 出发点 | PagedAttention：显存碎片 → 块 | RadixAttention：前缀复用 → 树 |
 | 调度 | 一个调度器，token 预算，无阶段 | 每 rank 一份调度器，prefill 优先 |
-| KV | block hash、`block_table` | RadixCache、`req_to_token` |
+| KV | 块哈希表（默认 64 token 一块）、`block_table` | 基数树（按 token）、`req_to_token` |
 | 进程 | SchedulerOutput 跨进程到 WorkerProc | Scheduler 与 ModelRunner 同进程 |
 
 **一句话：vLLM 是“一个调度器 + 块”，SGLang 是“N 个相同调度器 + 树”。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-vs-sglang.html](/vllm-vs-sglang.html)。两边功能面已重叠；结构差异来自状态归属与最初要解决的问题，而非单一 benchmark 排名。版本以正文标注的 vLLM v0.27.1 与 SGLang v0.5.18 为准。
+原文：[/vllm-vs-sglang.html](/vllm-vs-sglang.html)。两边功能面已重叠；结构差异来自状态归属与最初要解决的问题，而非单一 benchmark 排名。差异分三类：出发点（块 vs 树、一份 vs N 份调度器）和定位（网关在不在仓库里）留了下来，时间差（模型清单、投机解码与异步调度能否同用、jump-forward）几个月里就消失了。版本以正文标注的 vLLM v0.35.0 与 SGLang v1.0.1 为准。
 </aside>
 
 <!-- v -->
@@ -1441,7 +1441,7 @@ flowchart TB
 ![SGLang 的 token 槽、req_to_token 与基数树：插入、命中切节点、解锁、驱逐](/img/in-post/vllm-vs-sglang-radix-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /vllm-vs-sglang.html 五.2，原文里这张图可以逐步播放。page_size = 1、12 个槽：r1 = a b c d e 未命中，分到槽 1–5 和第 4 行，prefill 后插进树（lock_ref 1）；r2 = a b c x y 命中 3 个，`_split_node` 切成 a b c 与 d e，`inc_lock_ref` 让 a b c 变 2，只为 x y 要槽 6、7，第 3 行前 3 列抄槽 1–3；r1 结束，d e 的 lock_ref 降到 0；r3 = p q r s t u 要 6 个槽、空闲只有 5 个，`evict(1)` 驱逐唯一的无锁叶子 d e，槽 4、5 接到空闲列表尾部，r3 分到槽 8–12 和 4，复用第 4 行。
+原文 /vllm-vs-sglang.html 五.2，原文里这张图可以逐步播放。page_size = 1、12 个槽：r1 = a b c d e 未命中，分到槽 1–5 和第 4 行，prefill 后插进树（lock_ref 1）；r2 = a b c x y 命中 3 个，`_split_node` 切成 a b c 与 d e，上锁让 a b c 的 lock_ref 变 2，只为 x y 要槽 6、7，第 3 行前 3 列抄槽 1–3；r1 结束，d e 的 lock_ref 降到 0；r3 = p q r s t u 要 6 个槽、空闲只有 5 个，驱逐唯一的无锁叶子 d e，槽 4、5 接到空闲列表尾部，r3 分到槽 8–12 和 4，复用第 4 行。
 </aside>
 
 <!-- v -->
@@ -1451,7 +1451,7 @@ flowchart TB
 ![SGLang overlap scheduler 与 vLLM async_scheduling 的三轮时间线](/img/in-post/vllm-vs-sglang-overlap-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /vllm-vs-sglang.html 四.4，原文里这张图可以逐步播放。SGLang：GPU 跑第 N 轮时 CPU 处理第 N−1 轮结果、组第 N+1 轮，下一轮 `input_ids` 留空；采出的 token 按 `req_pool_idx` 写进 `FutureMap.output_tokens_buf`，下一轮 forward 入口取 `output_tokens_buf[batch.req_pool_indices]`。vLLM：调度器排第 2 步时第 1 步结果还没回来，`num_output_placeholders` 1 → 2；worker 把留在 GPU 上的 `prev_sampled_token_ids` 拷进 `input_ids`，结果回到调度器后占位减为 1。
+原文 /vllm-vs-sglang.html 四.4，原文里这张图可以逐步播放。SGLang：GPU 跑第 N 轮时 CPU 处理第 N−1 轮结果、组第 N+1 轮，下一轮 `input_ids` 留空；采出的 token 按 `req_pool_idx` 写进 `FutureMap.output_tokens_buf`，下一轮 forward 入口取 `output_tokens_buf[batch.req_pool_indices]`。vLLM：调度器排第 2 步时第 1 步结果还没回来，`num_output_placeholders` 1 → 2；worker 按请求的 slot 从 GPU 上的 `last_sampled_tokens` 取出 token，拼进 `input_ids`，结果回到调度器后占位减为 1。
 </aside>
 
 ---
