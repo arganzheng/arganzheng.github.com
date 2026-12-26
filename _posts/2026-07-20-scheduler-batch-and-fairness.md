@@ -970,7 +970,7 @@ flowchart TB
 三个子状态对 batch 组成的影响各不相同：
 
 1. **`WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR`** 只是把请求推迟到 grammar 编译完，编译失败的请求在 `update_from_output()` 里以 `FINISHED_ERROR` 结束。
-2. **`WAITING_FOR_REMOTE_KVS`** 是 PD 分离里 Decode 实例的门槛：block 已经分配、`num_computed_tokens` 也已预先记上，但 KV 没到齐之前不能进模型计算。到齐后若整个 prompt 都命中，`_update_waiting_for_remote_kv()` 把 `num_computed_tokens` 退一格，让最后一个输入 token 重算一次以得到采样用的 logits。它的完整交接流程在[《PD 分离》第三章](/prefill-decode-disaggregation.html#三状态如何交接从请求契约到-kv-transfer)。
+2. **`WAITING_FOR_REMOTE_KVS`** 是 PD 分离里 Decode 实例的门槛：block 已经分配、`num_computed_tokens` 也已预先记上，但 KV 没到齐之前不能进模型计算。到齐后若整个 prompt 都命中，`_update_waiting_for_remote_kv()` 把 `num_computed_tokens` 退一格，让最后一个输入 token 重算一次以得到采样用的 logits。它的完整交接流程在[《PD 分离》第六章](/prefill-decode-disaggregation.html#4-状态d-怎样匹配分配目标块等待)。
 3. **`WAITING_FOR_STREAMING_REQ`** 停下的会话不在 `running` 里，却仍占着 model runner 的一个请求 slot，所以 waiting 循环判断名额时用的是 `len(self.running) + self.num_waiting_for_streaming_input`，它们会挤占 `max_num_seqs`。
 
 等待的请求也不都在一个队列里。v0.35.0 按「占没占 block」分开放：

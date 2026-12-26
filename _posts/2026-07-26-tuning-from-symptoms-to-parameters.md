@@ -62,7 +62,7 @@ flowchart TB
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 一个请求会碰到四道限制 | 入口、名额、每步预算、KV 池<br/>常用参数与默认值 |
-| 三 | 从症状定位到限制 | 排查图<br/>一个排查的例子<br/>症状对照表 |
+| 三 | 从症状定位到限制 | 排查图<br/>一个排查的例子<br/>症状对照表<br/>PD 分离部署的症状 |
 | 四 | 动手之前先算账 | token 预算、并发、长 prompt、抢占、显存、入口限流 |
 | 五 | 上线以后看什么 | 指标名、与压测的差别、看板、告警 |
 | 六 | 本文小结 |  |
@@ -196,6 +196,23 @@ Table: 症状、确认方法与先动的参数
 - **`logprobs` 每一步都有代价**。每生成一个 token，都要在整个词表里挑出概率最大的几个，再传回 CPU、转成文字发出去。要的个数越多，这些工作越多。
 
 每一行背后的机制，请求和 KV 的部分在[《Scheduler》](/scheduler-batch-and-fairness.html)和[《KV Cache》](/kv-cache-memory-core.html)，异步调度、CUDA Graph 和投机解码在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)，结构化输出在[《采样与结构化输出》](/output-changes-sampling-and-structured-output.html)，LoRA 在[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)，加卡和加副本在[《Multi-GPU》](/multi-gpu-scaling-strategies.html)和[《PD 分离》](/prefill-decode-disaggregation.html)，把 KV 放到 CPU 内存在[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
+
+### 4. PD 分离部署的症状
+
+[《PD 分离》](/prefill-decode-disaggregation.html)把 prefill 和 decode 放到两组实例（P 和 D）上，中间多了一次 KV 交接，症状也多出一类。先查中间一列，不要直接下右边的结论：
+
+| 观测现象 | 优先检查 | 不应立刻下的结论 |
+|---|---|---|
+| P 计算很快，TTFT 仍高 | Proxy 往返、D 分配等待、握手、传输与就绪后排队 | 「继续增加 P 算力」 |
+| 网络平均带宽不高，交接很慢 | 小片段 / 描述符数量、提交延迟、拓扑、尾部传输 | 「不是网络路径的问题」 |
+| P KV 越来越满 | 已算完待交接的保留时长、D 容量与完成通知 | 「P 的 Prompt batch 太大」 |
+| D 在分离后仍有 ITL 尖峰 | batch / 上下文变化、通信与 HBM 竞争、抢占、recompute | 「PD 分离完全无效」或「已经没有干扰」 |
+| 命中率上升而 Goodput 下降 | 热点实例、队列、加载代价、缓存层争用 | 「缓存总是越多越好」 |
+| 加载失败后业务放大拥塞 | 重试预算、重算并发、两侧取消与清理 | 「把默认 fail 全改成 recompute」 |
+
+Table: PD 分离部署的症状与优先检查的地方
+
+交接这一段有自己的指标：`vllm:nixl_xfer_time_seconds`（传输时间）、`vllm:nixl_post_time_seconds`（提交时间）、`vllm:nixl_bytes_transferred`、`vllm:nixl_num_descriptors`、`vllm:nixl_num_failed_transfers`，以及 `vllm:nixl_num_kv_expired_reqs`（P 上租约到期的请求）和 `vllm:nixl_num_declined_expired_reads`（D 因为租约快到期而放弃的读取）。后两个在涨，先查 Proxy 是不是在 P 返回之后压着请求没有转给 D。它们要和引擎、Proxy 的排队时间一起看，单个传输指标不等于请求的 TTFT。
 
 ## 四、动手之前先算账
 

@@ -975,14 +975,24 @@ flowchart LR
 
 ---
 
-## 10 · PD 分离：状态交接需要明确契约
+## 10 · PD 分离：先看为什么要拆
 
-**匹配≠就绪、算完≠可回收；分离换来配置自由与交接成本**
+**长 prompt 不再拖慢正在生成的请求，代价是多一次交接**
+
+![一个 2050 token 的 prompt 到来时，三种做法的每步时间与 TTFT](/img/in-post/prefill-decode-disaggregation-interference-numbers.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文：[/prefill-decode-disaggregation.html#二为什么要拆分共置的干扰去不掉](/prefill-decode-disaggregation.html#二为什么要拆分共置的干扰去不掉)。64 个请求正在生成，每步 10 ms。整段共置：一步 102 ms，卡 1 次；每步最多 512 个 token：33 ms，连续卡 4 次，新请求的 TTFT 142 ms；分离：D 始终 10 ms，新请求约 116 ms。拆开以后有三个设计问题：计算如何拆、状态如何交接、系统如何协同。
+</aside>
+
+<!-- v -->
+
+### 状态交接：匹配≠就绪，算完≠可回收
 
 ![Prefill 与 Decode 分离下的 KV 传输、执行与资源干扰时间线](/img/in-post/prefill-decode-disaggregation-overlap-timelines.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文：[/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)。分离后 P、D 两侧仍各自管理本地计算与内存；Connector 管状态交接，外围编排连接请求与池级资源。
+原文：[/prefill-decode-disaggregation.html#5-传输优化拓扑粒度与计算通信重叠](/prefill-decode-disaggregation.html#5-传输优化拓扑粒度与计算通信重叠)。分离后 P、D 两侧仍各自管理本地计算与内存；Connector 管状态交接，外围编排连接请求与池级资源。2050 token 的 KV 是 641 MiB：8 个 rank 共用一张 400 Gb/s 网卡要 13.4 ms，各有一张要 1.7 ms。NIXL pull 做到的是图里上半部分的跨请求重叠。
 </aside>
 
 <!-- v -->
@@ -992,7 +1002,17 @@ flowchart LR
 ![PD 分离一次 NIXL pull 交接：P 源块、KV 传输与 D 目标块和请求状态的逐时刻变化](/img/in-post/prefill-decode-disaggregation-handoff-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /prefill-decode-disaggregation.html 三.1.3，原文里这张图可以逐步播放。prompt 40 token、block_size 16，3 块：P 的源块 17 18 19 从 t1 保留到 t6；D 在 t2 分到 5 6 7、请求进入 `WAITING_FOR_REMOTE_KVS`，READ 完成（t4）才可读；`_update_waiting_for_remote_kv` 把 `num_computed_tokens` 从 40 退到 39，状态改回 `WAITING`（抢占过的改回 `PREEMPTED`），t5 重算第 40 个 token 得到首 token。t2～t6 同一份 KV 同时占两侧显存。
+原文 /prefill-decode-disaggregation.html 四.1，原文里这张图可以逐步播放。prompt 40 token、block_size 16，3 块：P 的源块 17 18 19 从 t1 保留到 t6；D 在 t2 分到 5 6 7、请求进入 `WAITING_FOR_REMOTE_KVS`，READ 完成（t4）才可读；`_update_waiting_for_remote_kv` 把 `num_computed_tokens` 从 40 退到 39，状态改回 `WAITING`（抢占过的改回 `PREEMPTED`），t5 重算第 40 个 token 得到首 token。t2～t6 同一份 KV 同时占两侧显存。D 迟迟不来，P 靠租约回收（默认 30 秒，D 每 5 秒发心跳续期）；租约快到期时，D 放弃读取，按加载失败处理。
+</aside>
+
+<!-- v -->
+
+### D 接得比 P 产得慢，P 的显存很快占满
+
+![D 的接收速度不同时，P 每张卡上待交接 KV 随时间的增长](/img/in-post/prefill-decode-disaggregation-held-kv.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文：[/prefill-decode-disaggregation.html#3-容量配比p-的生产网络的搬运与-d-的消费](/prefill-decode-disaggregation.html#3-容量配比p-的生产网络的搬运与-d-的消费)。P 每 92 ms 算完一个 2050 token 的 prompt，每秒约 10.8 个，每个在每张卡上占 80 MiB。D 停住约 1 分钟占满 50 GiB，D 每秒只接 8 个不到 4 分钟占满（没有算租约回收）。vLLM 只提供指标、KV 事件和单实例的接纳上限，池级路由和背压由外部 Proxy / Router 负责。
 </aside>
 
 ---
