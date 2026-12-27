@@ -1,0 +1,115 @@
+# 改前 / 改后 for /versions/future-of-serving-infra/2026-12-25/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：从推理引擎到 AI Serving OS"
+    old: c-main-old.webp
+    new: c-main-new.webp
+    what: "以演化方向开头，中间四章各讲操作系统的一项职责，每个框都写今天做到哪、还差什么，最后回到方向。"
+    why: "原来的大方向保留，并让每一章都为它服务；原文分不清哪些今天能用、哪些是展望。"
+  - title: "新增：四个阶段的图"
+    new: c-stages-new.webp
+    what: "从模型执行器到 AI Serving OS，每个阶段画出它管理的对象。"
+    why: "方向原来只有一句话，没有画出来。"
+  - title: "新增：操作系统的职责对照表"
+    new: c-os-new.webp
+    what: "七项职责，各写 Serving 里对应什么、今天做到哪、还差什么。"
+    why: "「操作系统」要落到具体职责，不能只当比喻。"
+  - title: "几个对象从实例到集群的进展表"
+    old: c-obj-old.webp
+    new: c-obj-new.webp
+    what: "从「今天在哪、预期搬到哪」改为「在单个实例里、今天做到哪」。"
+    why: "当时的多数预期已经有了第一版实现。"
+  - title: "第二章：用一个 Agent 任务引出问题"
+    old: c-why-old.webp
+    new: c-why-new.webp
+    what: "步骤清单和九个指标的清单换成一个具体任务：四个时刻、四个问题，加上 4 万 token 的 KV 账和进程对照表。"
+    why: "原文全是概括的清单，没有例子；指标在《如何衡量 LLM Serving》里讲过。"
+  - title: "执行计划由谁产出"
+    old: c-plan-old.webp
+    new: c-plan-new.webp
+    what: "「Serving Plan Compiler」换成今天的两条路：配置靠仿真搜索加流量回放，kernel 按重点模型和硬件手写。"
+    why: "没有出现产出整套计划的编译器，vLLM 正在减少对整图编译的依赖。"
+  - title: "每个池开多少"
+    old: c-cap-old.webp
+    new: c-cap-new.webp
+    what: "两层图保留；到达率公式加上命中率，并代入例子：命中率从 0 到 90%，prefill 实例从 4 个减到 1 个。"
+    why: "原来只有公式和清单，看不出容量规划和 KV 管理的关系。"
+  - title: "状态平面换成 KV hints 的工作过程"
+    old: c-state-old.webp
+    new: c-state-new.webp
+    what: "能力清单换成 vLLM v0.35.0 已有的机制：租约怎么续、怎么放、有哪些限制，配时间线图。"
+    why: "统一的状态平面没有出现；传递使用意图这一步已经有了实现。"
+  - title: "阶段流程图：去掉单独的 draft 池"
+    old: c-flow-old.webp
+    new: c-flow-new.webp
+    what: "draft 并入 decode 池，其余不变。"
+    why: "draft 每一步都要和目标模型来回，今天仍放在一起。"
+  - title: "新增：按任务调度"
+    new: c-prog-new.webp
+    what: "用抖动的例子说明为什么要限制同时活跃的任务，画出 vLLM Router 里一个任务的状态变化。"
+    why: "这是从管理请求到管理任务的关键一步，原文没有。"
+  - title: "多租户：按用掉的 token 分"
+    old: c-ten-old.webp
+    new: c-ten-new.webp
+    what: "三种做法的取舍保留，补上按 token 加权分配的算例；多目标公式删掉。"
+    why: "给出今天可用的做法和具体数字。"
+  - title: "恢复：断了从哪接上"
+    old: c-rec-old.webp
+    new: c-rec-new.webp
+    what: "状态与恢复办法的表保留并更新；补三种恢复办法的用时，以及 vLLM 实例内恢复、Dynamo 换实例续写的过程。"
+    why: "原文只有原则，没有具体做法。"
+  - title: "七层图：标出每层今天由谁做"
+    old: c-lay-old.webp
+    new: c-lay-new.webp
+    what: "七层保留，右边加两列；「编译层」改为「执行计划」，执行层的 Tools 换成 Encoder Pool。"
+    why: "能直接看出 AI Serving OS 今天由哪些项目拼成；工具在应用层执行，不在推理的执行层。"
+  - title: "vLLM 的位置"
+    old: c-pos-old.webp
+    new: c-pos-new.webp
+    what: "分开讲 vLLM 引擎和 vLLM 组织下的项目，补上 vLLM Router、AIBrix 等，再列出引擎和上层之间的五个接口。"
+    why: "vLLM 确实在往集群层走，但方式是另开项目，不是把引擎做大。"
+  - title: "结尾：还差什么、往哪走"
+    old: c-end-old.webp
+    new: c-end-new.webp
+    what: "工程师技能清单换成三处缺口、新出现的问题、六个方向的判断和依据；「只优化一层会白做」的三个例子留在小结。"
+    why: "回到开头提出的方向，原来的结尾偏离了主题。"
+removed:
+  - item: "PD 解耦的动机与优缺点、KV 传输的路径与成本（原第六章第 1、2 节）"
+    status: 合并
+    to: "[《PD 分离》](/prefill-decode-disaggregation.html)"
+    why: "那一篇已经完整讲过。"
+  - item: "九个性能指标的清单、Goodput 公式"
+    status: 合并
+    to: "[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)"
+    why: "那一篇已经完整讲过，这里留一句和链接。"
+  - item: "TP、PP、DP、EP、CP 各自的利弊清单"
+    status: 合并
+    to: "[《Multi-GPU》](/multi-gpu-scaling-strategies.html)"
+    why: "那一篇已经完整讲过；并行方式与拓扑的对照表保留。"
+  - item: "MoE 专家资源的需求清单"
+    status: 合并
+    to: "第三章第 2 节"
+    why: "专家重排和冗余副本已经实现，写成一条现状。"
+  - item: "投机解码作为多模型协同（原第六章第 4 节）"
+    status: 合并
+    to: "第三章第 1 节"
+    why: "原理在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)；这里只留 draft 为什么不单独成池。"
+  - item: "并行策略的联合优化公式、多目标调度公式"
+    status: 删了
+    why: "没有给出怎么算，读者用不上。"
+  - item: "Serving Plan Compiler 的输入输出清单、编译器边界的四级演进"
+    status: 删了
+    why: "今天没有走这条路。"
+  - item: "状态平面应提供的十项能力清单"
+    status: 删了
+    why: "换成已经实现的机制。"
+  - item: "`--mm-encoder-tp-mode data` 的说明"
+    status: 合并
+    to: "[《请求形态》](/request-shapes-multi-lora-and-multimodal.html)"
+    why: "属于单个实例内的配置；本篇的阶段表里保留「encoder 用数据并行」。"
+  - item: "vLLM 的优势与下一阶段对照表"
+    status: 合并
+    to: "第一章第 2 节的职责对照表、第七章第 2 节"
+    why: "改为写明今天做到哪、由哪个项目做。"
+  - item: "Serving Engineer 过去与未来的技能清单（原第十章）"
+    status: 删了
+    why: "偏离主题；其中三个跨层的例子保留在小结。"

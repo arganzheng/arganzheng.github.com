@@ -340,7 +340,7 @@ Table: 把同一个请求发给三个实例，各要多久（排队时间为示�
 - **存**：块写满就异步拷到 CPU，驱逐时不用再搬。默认只存 prompt 的块。
 - **找和取**：从左往右逐块查，第一块哪里都没有就停。磁盘上的块要先搬到 CPU，这期间查找返回 `None`，请求留在队列；从 CPU 往显存搬时，请求处于 `WAITING_FOR_REMOTE_KVS`，GPU 照常算别的请求。
 - **共享**：键是内容哈希，配置一致的实例能读同一份副本。路由把命中量、取回时间和排队时间一起算，KV 事件告诉它每块在哪。
-- 再往前一步，KV 不再属于某个实例，而由一个独立的系统管理，见[《推理系统的下一站》第五章](/future-of-serving-infra.html#五状态从-kv-cache-到-inference-state-plane)。
+- 再往前一步，上层要能告诉引擎一段 KV 还用不用、该留多久，见[《Serving Infra 的下一站》](/from-inference-engine-to-ai-serving-os.html#四管理内存kv-留多久放在哪)。
 
 ## 七、自测
 

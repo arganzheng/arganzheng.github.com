@@ -39,9 +39,9 @@ transition: slide
 
 <!-- v -->
 
-### 版本：十四篇用 v0.35.0，其余 v0.27.1
+### 版本：全系列用 v0.35.0
 
-| 两个版本之间的变化 | 涉及 |
+| 相比 v0.27.1 的变化 | 涉及 |
 |---|---|
 | 旧的 `gpu_model_runner.py` 删除，执行代码都在 `vllm/v1/worker/gpu/` | 07 · 13 |
 | 占着 KV 块的等待请求单独排队、优先调度 | 05 · 10 |
@@ -50,7 +50,7 @@ transition: slide
 | KV 池按预热后实测剩余的显存来定，`gpu_memory_utilization` 默认 1.0（NVIDIA 卡） | 06 · 14 |
 
 <aside class="notes" markdown="1">
-01–15 用 vLLM v0.35.0（2026-12-07），其余各篇用 v0.27.1（2026-08-11）。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
+全系列用 vLLM v0.35.0（2026-12-07）；表里列的是相比 v0.27.1（2026-08-11）最需要注意的变化。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
 </aside>
 
 ---
@@ -104,7 +104,7 @@ flowchart TB
 **变化段按粒度排：请求级（输入、输出，同一 batch 逐请求不同）→ 部署级（模型、硬件，实例启动时定下）。**
 
 <aside class="notes" markdown="1">
-01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-architecture-overview.html](/vllm-architecture-overview.html)；04 [/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)；05 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；06 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；07 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)；08 [/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)；09 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；10 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；11 [/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)；12 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；13 [/output-shapes-sampling-and-structured-output.html](/output-shapes-sampling-and-structured-output.html)；14 [/tuning-from-symptoms-to-parameters.html](/tuning-from-symptoms-to-parameters.html)；15 [/model-shapes-registration-kv-specs-and-kernels.html](/model-shapes-registration-kv-specs-and-kernels.html)；16 [/hardware-shapes-platform-and-plugins.html](/hardware-shapes-platform-and-plugins.html)；17 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)；18 [/future-of-serving-infra.html](/future-of-serving-infra.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
+01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-architecture-overview.html](/vllm-architecture-overview.html)；04 [/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)；05 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；06 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；07 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)；08 [/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)；09 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；10 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；11 [/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)；12 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；13 [/output-shapes-sampling-and-structured-output.html](/output-shapes-sampling-and-structured-output.html)；14 [/tuning-from-symptoms-to-parameters.html](/tuning-from-symptoms-to-parameters.html)；15 [/model-shapes-registration-kv-specs-and-kernels.html](/model-shapes-registration-kv-specs-and-kernels.html)；16 [/hardware-shapes-platform-and-plugins.html](/hardware-shapes-platform-and-plugins.html)；17 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)；18 [/from-inference-engine-to-ai-serving-os.html](/from-inference-engine-to-ai-serving-os.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
 </aside>
 
 ---
@@ -1456,14 +1456,39 @@ flowchart TB
 
 ---
 
-## 18 · Serving 的下一站：分布式智能操作系统
+## 18 · 下一站：从推理引擎到 AI Serving OS
 
-**四转变：配置→自动计划、缓存→分布式状态、执行→多阶段、目标→Goodput**
+**管理的对象从一个个请求，变成长期运行的任务**
 
-![AI Serving Operating System 的计算、状态与编排层次](/img/in-post/future-of-serving-infra-ai-serving-os-layers.svg){: style="max-height: 400px"}
+![从模型执行器到 AI Serving OS 的四个阶段](/img/in-post/from-inference-engine-to-ai-serving-os-four-stages.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文：[/future-of-serving-infra.html](/future-of-serving-infra.html)。未来系统还要管理可编排计算、可迁移状态、可恢复请求、异构资源和动态执行计划；vLLM 当前代表 Runtime 层。多阶段执行不止 PD：encoder 独立成池（交给 P 的 encoder 输出比 KV 小约 20 倍）、多模型级联与路由，每个阶段各出一份执行计划；多租户时 Goodput 里每个租户各一项 SLO。
+原文：[/from-inference-engine-to-ai-serving-os.html](/from-inference-engine-to-ai-serving-os.html)。一个 Agent 任务很像一个进程：算一段、等工具、再回来，有自己的状态，要和别的任务抢资源。今天处在第三阶段，第四阶段刚起步。
+</aside>
+
+<!-- v -->
+
+### 操作系统的四项职责，今天做到了哪
+
+| 职责 | 今天 | 还差 |
+|---|---|---|
+| 分配计算资源 | 分池、按负载扩缩、仿真搜索配置 | 上线后自动重配 |
+| 管理内存（KV） | 分页、换出；KV hints 的租约 | 副本的全局放置 |
+| 调度与隔离 | 按命中、负载、预测延迟选实例 | 按任务调度、按用量隔离 |
+| 故障恢复与迁移 | 实例内重算；换实例接着写 | 默认都不开 |
+
+<aside class="notes" markdown="1">
+还差三处：统一的任务对象、全局的状态管理、通用的接口。多租户按 token 分：一个 4 万输入、1000 输出的请求，用量是 1000 输入、300 输出的约 26 倍。
+</aside>
+
+<!-- v -->
+
+### 每一层今天由谁做
+
+![AI Serving OS 的七层，以及每层今天由谁做](/img/in-post/from-inference-engine-to-ai-serving-os-layers.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+vLLM 引擎相当于单机内核；集群层由 vLLM 组织另开的项目（vLLM Router、AIBrix 等）或 llm-d、Dynamo 承担。引擎和上层之间有五个接口：KV 事件、KV 传输参数、KV hints、指标、故障恢复 API。
 </aside>
 
 ---
