@@ -8,7 +8,7 @@ changes:
   - title: "主线图"
     old: c-main-old.webp
     new: c-main-new.webp
-    what: "第三章换成设计目标与理念，后面各章顺延一章；最后停在场景视图。"
+    what: "第三章换成设计目标与理念，方框里写「三个目标」和「五条理念」两行；后面各章顺延一章；最后停在场景视图。"
     why: "和新的章节顺序一致。"
   - title: "4+1 视图表里的场景视图"
     old: c-view-old.webp
@@ -38,7 +38,7 @@ changes:
   - title: "一步里谁调用谁"
     old: c-call-old.webp
     new: c-call-new.webp
-    what: "每条线都标上函数名和返回值；三种线分别表示函数调用、进程间消息、读写显存和卡间通信；补上原来漏掉的 EngineCoreOutputs 返回线；step() 的四步改成有序列表。"
+    what: "每条线都标上函数名和返回值，一个函数占一行；EngineCore 发起的调用带上 step() 的编号；三种线分别表示函数调用、进程间消息、读写显存和卡间通信；补上原来漏掉的 EngineCoreOutputs 返回线；step() 的四步改成有序列表，第 3 步分成 3a 算 bitmask、3b 采样。"
     why: "读者评论：有的线有标注，有的没有；无序列表里又写 1、2、3、4。"
   - title: "新增：调用的参数和返回值"
     new: c-args-new.webp

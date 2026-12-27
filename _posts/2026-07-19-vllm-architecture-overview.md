@@ -45,7 +45,7 @@ Table: 4+1 视图各回答什么问题
 %% 图：本篇主线：先看边界和设计理念，再看模块怎样分、怎样配合、放在哪，最后跟着一个请求走一遍
 flowchart TB
     C2["<b>功能与边界（第二章）</b><br/>• vLLM 提供什么<br/>• 哪些事不归它管"]
-    C3["<b>设计目标与理念（第三章）</b><br/>• 不浪费显存和 GPU 时间，跟得上变化<br/>• 五条理念，各付出什么代价"]
+    C3["<b>设计目标与理念（第三章）</b><br/>• 三个目标：不浪费显存、不浪费 GPU 时间、跟得上变化<br/>• 五条理念：各针对什么问题，付出什么代价"]
     subgraph G0["逻辑视图：有什么，怎样配合（第四、五章）"]
         direction LR
         V0["<b>分层与模块（第四章）</b><br/>• L0 总图：三层加共用模块<br/>• 每个模块收什么、存什么、交出什么"]
@@ -79,7 +79,7 @@ flowchart TB
 | 章 | 视图 | 内容 |
 |---|---|---|
 | 二 | 功能与边界 | vLLM 和周围系统的关系<br/>vLLM 提供哪些功能，各解决什么问题 |
-| 三 | 设计目标与理念 | 目标：显存、GPU 时间、跟得上变化<br/>五条理念：针对什么问题，怎样体现在架构上，付出什么代价 |
+| 三 | 设计目标与理念 | 三个目标：不浪费显存、不浪费 GPU 时间、跟得上变化<br/>五条理念：针对什么问题，怎样体现在架构上，付出什么代价 |
 | 四 | 逻辑视图（上） | L0 总图<br/>Frontend、Engine、Worker 三层和共用模块，每个模块一张图 |
 | 五 | 逻辑视图（下） | 一步里谁调用谁<br/>控制面与数据面的分离<br/>核心数据对象的四个域<br/>六个可以替换的接口 |
 | 六 | 进程视图 | 三类进程和里面的线程<br/>两道边界上的消息 |
@@ -445,10 +445,10 @@ def step(self):
     # 2. 交给 Worker 去跑 forward，不等它跑完
     future = self.model_executor.execute_model(scheduler_output, non_block=True)
 
-    # 趁 GPU 在算，CPU 算好语法 bitmask
+    # 3a. 趁 GPU 在算，CPU 算好语法 bitmask
     grammar_output = self.scheduler.get_grammar_bitmask(scheduler_output)
 
-    # 3. 等 forward 跑完，再让 Worker 采样
+    # 3b. 等 forward 跑完，再让 Worker 采样
     model_output = future.result()
     if model_output is None:
         model_output = self.model_executor.sample_tokens(grammar_output)
@@ -619,7 +619,7 @@ Table: 各层共用的模块
 
 ### 1. 一步里谁调用谁
 
-总图按层摆放，下面这张图画的是一步里的调用方向。EngineCore 框里的编号是 `step()` 的四步。线有三种：
+总图按层摆放，下面这张图画的是一步里的调用方向。EngineCore 框里的编号是 `step()` 的四步，第 3 步分成两次调用：3a 算 bitmask，3b 采样。线上的编号和它对应，一个函数占一行。线有三种：
 
 - **细线**是同一个进程里的函数调用，写着函数名，「→」后面是返回值。
 - **粗线**是进程之间的消息，写着传的对象。
@@ -635,7 +635,7 @@ flowchart TB
         direction TB
         API["<b>API Server</b><br/>• FastAPI + uvicorn"]
         AsyncLLM["<b>AsyncLLM</b><br/>• Renderer、InputProcessor：对话变成 token id<br/>• EngineCoreClient：收发消息<br/>• OutputProcessor：token id 变回文本"]
-        EngineCore["<b>EngineCore：step()</b><br/>1. scheduler_output = schedule()<br/>2. execute_model(scheduler_output)<br/>3. model_output = sample_tokens(grammar_output)<br/>4. update_from_output(scheduler_output, model_output)"]
+        EngineCore["<b>EngineCore：step()</b><div style='text-align:left;white-space:nowrap'>1. scheduler_output = schedule()<br/>2. execute_model(scheduler_output)<br/>3a. grammar_output = get_grammar_bitmask(scheduler_output)<br/>3b. model_output = sample_tokens(grammar_output)<br/>4. update_from_output(scheduler_output, model_output)</div>"]
         Scheduler["<b>Scheduler</b><br/>• 请求状态<br/>• 每步给谁几个 token"]
         SOManager["<b>StructuredOutputManager</b><br/>• 语法约束 bitmask"]
         KC["<b>KVConnector</b><br/>• 显存以外有没有现成的 KV"]
@@ -659,20 +659,20 @@ flowchart TB
     end
 
     Client ==>|"HTTP 请求"| API
-    API -->|"generate()<br/>→ RequestOutput 流"| AsyncLLM
-    AsyncLLM ==>|"EngineCoreRequest<br/>（ZMQ）"| EngineCore
-    EngineCore ==>|"EngineCoreOutputs<br/>（ZMQ）"| AsyncLLM
-    EngineCore -->|"schedule()<br/>→ SchedulerOutput<br/>get_grammar_bitmask()<br/>→ GrammarOutput<br/>update_from_output()<br/>→ EngineCoreOutputs"| Scheduler
-    Scheduler -->|"grammar_bitmask()<br/>→ bitmask"| SOManager
-    Scheduler -->|"get_num_new_<br/>matched_tokens()<br/>→ token 数"| KC
-    Scheduler -->|"get_computed_blocks()<br/>allocate_slots()<br/>→ block"| KVCacheManager
+    API -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>generate() → RequestOutput 流</div>"| AsyncLLM
+    AsyncLLM ==>|"<div style='white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>EngineCoreRequest<br/>（ZMQ）</div>"| EngineCore
+    EngineCore ==>|"<div style='white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>EngineCoreOutputs<br/>（ZMQ）</div>"| AsyncLLM
+    EngineCore -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>1. schedule() → SchedulerOutput<br/>3a. get_grammar_bitmask() → GrammarOutput<br/>4. update_from_output() → EngineCoreOutputs</div>"| Scheduler
+    Scheduler -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>grammar_bitmask() → bitmask</div>"| SOManager
+    Scheduler -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>get_num_new_matched_tokens() → token 数</div>"| KC
+    Scheduler -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>get_computed_blocks() → 命中的 block<br/>allocate_slots() → 新分到的 block</div>"| KVCacheManager
     BlockPool ~~~ EX
-    KVCacheManager -->|"get_cached_block()<br/>get_new_blocks()<br/>→ block"| BlockPool
-    EngineCore -->|"execute_model()<br/>sample_tokens()<br/>→ ModelRunnerOutput"| EX
-    EX ==>|"SchedulerOutput<br/>GrammarOutput<br/>广播给每个 rank"| Worker
-    Worker ==>|"ModelRunnerOutput<br/>只有 output rank 回"| EX
-    Worker -->|"forward()<br/>→ hidden states"| Attn
-    Attn -->|"Attention kernel<br/>→ 计算结果"| FA
+    KVCacheManager -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>get_cached_block() → 缓存里的 block<br/>get_new_blocks() → 空闲的 block</div>"| BlockPool
+    EngineCore -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>2. execute_model()<br/>3b. sample_tokens() → ModelRunnerOutput</div>"| EX
+    EX ==>|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>2. SchedulerOutput<br/>3b. GrammarOutput<br/>（广播给每个 rank）</div>"| Worker
+    Worker ==>|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>3b. ModelRunnerOutput<br/>（只有 output rank 回）</div>"| EX
+    Worker -->|"<div style='white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>forward() → hidden states</div>"| Attn
+    Attn -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>Attention kernel → 计算结果</div>"| FA
     Attn -.->|"读写"| Mem
     Worker -.->|"卡间通信"| NCCL
 
