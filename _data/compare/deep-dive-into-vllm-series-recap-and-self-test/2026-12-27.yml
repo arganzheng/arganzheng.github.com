@@ -1,0 +1,99 @@
+# 改前 / 改后 for /versions/deep-dive-into-vllm-series-recap-and-self-test/2026-12-27/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "开头"
+    old: c-intro-old.webp
+    new: c-intro-new.webp
+    what: "十八篇的简介删掉，只说这篇做哪三件事。"
+    why: "原来一段 12 行，和总纲重复。"
+  - title: "主线图"
+    old: c-main-old.webp
+    new: c-main-new.webp
+    what: "改成和总纲同样的七段，方框里写每篇的结论；线上调优排到四种变化之后。"
+    why: "原图只有篇名和箭头，和总纲的分段也不一致。"
+  - title: "十八篇总表"
+    old: c-tab-old.webp
+    new: c-tab-new.webp
+    what: "只留问题和一句话结论，数字挪到逐篇回顾；结论全部压到一两句。「vLLM 是推理操作系统」的说法删掉。"
+    why: "原表四列塞满数字，很难扫读；操作系统的说法和《Serving Infra 的下一站》矛盾。"
+  - title: "逐篇回顾：以第六篇为例"
+    old: c-r6-old.webp
+    new: c-r6-new.webp
+    what: "每篇统一为一段结论、最多三条必记、一个常见误解。「2047 // 16 = 127 块」这类旧数字改正或删掉。"
+    why: "原来各篇写法不一，这一篇近 2000 字；现在默认每块 64 个 token。"
+  - title: "逐篇回顾：以第十七篇为例"
+    old: c-r17-old.webp
+    new: c-r17-new.webp
+    what: "同样的格式，默认值和参数名清单不再罗列。"
+    why: "总结篇只留要记住的，细节在原文里。"
+  - title: "一个请求的五笔账"
+    old: c-acc-old.webp
+    new: c-acc-new.webp
+    what: "画成一张图；补「改一笔会动哪一笔」；Llama-2-7B / A100 的耗时表换成贯穿全系列的 70B、8 张 H100。"
+    why: "最该画的内容原来只有文字和表；旧表的模型和卡都过时，很多行查不到出处。"
+  - title: "对象总表的结论"
+    old: c-obj-old.webp
+    new: c-obj-new.webp
+    what: "表保留；掩码改为「每步广播给全部 Worker」；「活多久」从三档改成四档，补上跨请求的缓存；激活峰值不再算作长期对象。"
+    why: "原来的结论和表里的内容自相矛盾，掩码一行和源码不符。"
+  - title: "KV Cache 这条线"
+    old: c-kv-old.webp
+    new: c-kv-new.webp
+    what: "大段文字换成一张关系图和一张表；「唯一随时间增长的状态」改成「标准注意力下，KV 随生成长度增长」。"
+    why: "对话历史也会增长，滑窗和线性注意力的状态大小固定，原说法不准确。"
+  - title: "调度单位、Prefill 与 Decode 两条线"
+    old: c-pd-old.webp
+    new: c-pd-new.webp
+    what: "各用一张表，列出同一件事在各篇里怎样出现。"
+    why: "原来每句话带一个链接，读起来很散。"
+  - title: "边界与契约"
+    old: c-bd-old.webp
+    new: c-bd-new.webp
+    what: "按「什么变化、停在哪、靠什么隔开」列表；原来的概念总表并进各节。"
+    why: "原来的文字太长，概念表用「一、五、六」这样的编号，要来回查。"
+  - title: "常见误区"
+    old: c-err-old.webp
+    new: c-err-new.webp
+    what: "从 21 行减到 12 行，只留跨篇的；新增「并发上限就是 max_num_seqs」「多开副本缓存会自动共用」「有长 prompt 就该上 PD 分离」。"
+    why: "单篇的误解在第二章已经有了。"
+  - title: "通关自测"
+    old: c-q-old.webp
+    new: c-q-new.webp
+    what: "总题数不变，换掉三道：A2 改为取回还是重算，B3 改为工具调用出问题查哪里，C8 改为 Agent 等工具时 KV 留不留。另改正四处旧说法。"
+    why: "原来《从 messages 到 token》《从 token 到响应》《KV 分层与共享》《Serving Infra 的下一站》一道题都没有。"
+removed:
+  - item: "Llama-2-7B / A100 的各环节耗时表与派生指标表"
+    status: "删了"
+    why: "模型和卡过时，多数行没有出处。batch 变大时的关系改用 70B、8 张 H100 的表，在第三章第 1 节"
+  - item: "总表里的「必记的数字」一列"
+    status: "合并"
+    to: "并进第二章各篇的必记，每篇最多三条"
+    why: "同一组数字原来在总表和逐篇回顾里各写一遍。"
+  - item: "「贯穿十八篇的概念及其关系」表"
+    status: "合并"
+    to: "并进第三章第 3 到 6 节的四张表"
+    why: "原表用篇号，要来回查；拆进各节后就在用到的地方。"
+  - item: "全景依赖图"
+    status: "合并"
+    to: "换成七段主线图"
+    why: "和总纲的分段不一致，方框里只有篇名。"
+  - item: "误区表中只涉及一篇的约 10 行"
+    status: "合并"
+    to: "第二章各篇的常见误解已有，或在对应正文里"
+    why: "同一条误解原来写了两遍。"
+  - item: "逐篇回顾里的默认值、参数名和实现细节"
+    status: "删了"
+    why: "都在对应正文里，这里只留要记住的"
+  - item: "「ITL 不等于 TPOT × batch」"
+    status: "合并"
+    to: "第二章第 2 篇写明 TPOT 是 ITL 的平均，会盖住卡顿"
+    why: "和 TPOT 的定义放在一起更好懂。"
+  - item: "自测 A2：4096 token 占几个块"
+    status: "删了"
+    why: "和 A9 都在算 KV 大小"
+  - item: "自测 B3：PD 分离里开 EAGLE"
+    status: "删了"
+    why: "太偏；做法在[《PD 分离》](/prefill-decode-disaggregation.html)和[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)里"
+  - item: "自测 C8：复述五笔账"
+    status: "合并"
+    to: "五笔账已画成图，在第三章第 1 节"
+    why: "和第三章重复，把题目留给没有覆盖到的篇。"

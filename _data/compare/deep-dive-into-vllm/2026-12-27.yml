@@ -1,0 +1,12 @@
+# 改前 / 改后 for /versions/deep-dive-into-vllm/2026-12-27/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "系列主线图"
+    old: c-main-old.webp
+    new: c-main-new.webp
+    what: "《线上调优》从 14 挪到 16，排在四种变化之后；请求、输出、模型、硬件合成一段，再分成「每个请求都可能不同」和「实例启动时就定下」两组。《vLLM 与 SGLang》和《Serving Infra 的下一站》各成一段。"
+    why: "调优插在四种变化中间，把同一组内容拆成了两段。它还要用到前面全部机制，放在机制讲完之后更合适。17 横向比较另一个引擎，18 看单个引擎之上的集群，不是同一件事。"
+  - title: "分章导读"
+    old: c-guide-old.webp
+    new: c-guide-new.webp
+    what: "12–15 连在一起，开头补一句四篇怎样分工；线上调优改为 16；17、18 分成两段。"
+    why: "和主线图一致，读者能看出四种变化是同一组。"
