@@ -1,11 +1,11 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: 大模型推理系统揭秘（14）：线上调优：从症状到参数
+title: 大模型推理系统揭秘（16）：线上调优：从症状到参数
 subtitle: "Tuning vLLM in Production: From Symptoms to Parameters"
 tags: [AI, AI-Infra, Inference]
 catalog: true
-date: 2026-07-26 12:00:00
+date: 2026-07-28 12:00:00
 updated: 2026-12-25
 ---
 

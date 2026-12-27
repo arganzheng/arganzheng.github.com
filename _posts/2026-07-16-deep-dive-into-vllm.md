@@ -3,7 +3,7 @@ layout: post
 title: 大模型推理系统揭秘：从 vLLM 看 LLM Serving Infra 核心技术（总纲）
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-24
+updated: 2026-12-27
 ---
 
 > **更新 @2026-12-24**：本系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0（2026-12-07）发布于本文日期之后。版本说明见[版本与硬件基线](#版本与硬件基线)。
@@ -49,7 +49,7 @@ updated: 2026-12-24
 
 ## 系列的整体主线
 
-主线是把同一件事的范围逐步放大：先说清问题，再看一个实例怎样跑，再扩到多张卡、多个实例。这条线走完，再看请求、模型和硬件变化时，系统的哪一部分要跟着变。
+主线是把同一件事的范围逐步放大：先说清问题，再看一个实例怎样跑，再扩到多张卡、多个实例。这条线走完，再看请求、输出、模型和硬件这四种变化分别由系统的哪一部分承受；机制都讲完了，先用到线上，再对照另一个引擎，最后看单个引擎之上还要长出什么。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 250}}}%%
@@ -82,33 +82,37 @@ flowchart TB
         P11["<b>11 KV 分层与共享</b><br/>• 显存放不下的 KV 去哪<br/>• 多个实例怎样共用"]
         P09 --> P10 --> P11
     end
-    subgraph S4["四、请求在变（12–13）"]
-        direction LR
-        P12["<b>12 LoRA 与多模态</b><br/>• 各带各的 adapter<br/>• 各带各的图片"]
-        P13["<b>13 采样与结构化输出</b><br/>• 同一批里各有各的输出要求"]
-        P12 --> P13
+    subgraph S4["四、四种变化（12–15）"]
+        direction TB
+        subgraph REQ["每个请求都可能不同"]
+            direction LR
+            P12["<b>12 LoRA 与多模态</b><br/>• 各带各的 adapter<br/>• 各带各的图片"]
+            P13["<b>13 采样与结构化输出</b><br/>• 同一批里各有各的输出要求"]
+            P12 --> P13
+        end
+        subgraph DEP["实例启动时就定下"]
+            direction LR
+            P14["<b>14 模型形态的扩展</b><br/>• 新结构进来，改动停在哪一层"]
+            P15["<b>15 硬件形态的扩展</b><br/>• 换芯片，核心代码怎样不动"]
+            P14 --> P15
+        end
+        REQ --> DEP
     end
-    subgraph S5["五、把它调好（14）"]
-        P14["<b>14 线上调优</b><br/>• 从症状找到参数<br/>• 动之前算清代价"]
+    subgraph S5["五、用到线上（16）"]
+        P16["<b>16 线上调优</b><br/>• 从症状找到参数<br/>• 动之前算清代价"]
     end
-    subgraph S6["六、模型与硬件在变（15–16）"]
-        direction LR
-        P15["<b>15 模型形态的扩展</b><br/>• 新结构进来，改动停在哪一层"]
-        P16["<b>16 硬件形态的扩展</b><br/>• 换芯片，核心代码怎样不动"]
-        P15 --> P16
-    end
-    subgraph S7["七、放到更大的范围看（17–18）"]
-        direction LR
+    subgraph S6["六、对照另一个引擎（17）"]
         P17["<b>17 对照 SGLang</b><br/>• 同一个请求走另一套系统"]
-        P18["<b>18 下一站</b><br/>• 从推理引擎到 AI Serving OS"]
-        P17 --> P18
+    end
+    subgraph S7["七、下一站（18）"]
+        P18["<b>18 Serving Infra 的下一站</b><br/>• 从推理引擎到 AI Serving OS"]
     end
     S1 -- "先看一个实例怎样解决" --> S2
     S2 -- "一张卡、一个实例不够了" --> S3
-    S3 -- "同一批请求各不相同时" --> S4
+    S3 -- "请求、模型、芯片会变" --> S4
     S4 -- "机制讲完了，怎样调好" --> S5
-    S5 -- "模型和芯片也会换" --> S6
-    S6 -- "拿它去对照和展望" --> S7
+    S5 -- "哪些做法是 vLLM 特有的" --> S6
+    S6 -- "单个引擎之上还要什么" --> S7
     classDef a fill:#f5f5f5,stroke:#616161
     classDef b fill:#eff9f4,stroke:#4b9477
     classDef c fill:#eef5ff,stroke:#5880b4
@@ -118,8 +122,8 @@ flowchart TB
     class P01,P02,P03 a
     class P04,P05,P06,P07,P08 b
     class P09,P10,P11 c
-    class P12,P13,P15,P16 d
-    class P14 f
+    class P12,P13,P14,P15 d
+    class P16 f
     class P17,P18 e
 ```
 
@@ -128,10 +132,10 @@ flowchart TB
 - **第一段**给出问题、指标和地图，后面每一篇都会用到；
 - **第二段**跟着一个请求走。一头一尾是文本和 token 的互相转换，在 API Server 进程里完成；中间三篇是核心，调度、显存、执行每一步都在一起发生，下一节用一个例子走一遍。只关心引擎内部的读者可以先跳过 04，直接从 05 读起；
 - **第三段**每一篇解决一种「不够」：显存不够、阶段互相干扰、KV 留不住；
-- **第四段**看同一批里的差异：每个请求带的 adapter、图片和输出要求都可能不同，每一步都要处理；
-- **第五段**把前面的机制用到线上：指标变差了，怎样找到该动的参数。它要用到调度、显存、执行、多卡和 LoRA 的知识，所以放在这些篇之后。急着排查线上问题的读者可以先读它，遇到不懂的机制再往回翻；
-- **第六段**看模型和硬件的变化。它们在启动时就定了，要在接口处隔开；
-- **第七段**把前面的方法用到另一个引擎上，再看一组实例之上还需要什么。
+- **第四段**看四种变化。请求和输出是每个请求都可能不同：各带各的 adapter、图片和输出要求，每一步都要处理；模型和硬件在实例启动时就定了，要在接口处隔开；
+- **第五段**把前面的机制用到线上：指标变差了，怎样找到该动的参数。它要用到调度、显存、执行、多卡、LoRA 和结构化输出的知识，所以放在全部机制之后。急着排查线上问题的读者可以先读它，遇到不懂的机制再往回翻；
+- **第六段**让同一个请求在 SGLang 里走一遍，分清哪些做法是 vLLM 特有的，哪些是引擎都要做的；
+- **第七段**离开单个引擎，看一组实例之上还要什么，推理系统会往哪里走。
 
 投机解码放在第二段，因为它不改变输出分布，只让同样的输出更快算出来；采样和结构化输出改变的是「输出什么」，所以放在第四段。08 也讲输出，但它不改变任何 token，只负责把 token 变回客户端认识的字段，每个请求都要经过，所以在第二段。
 
@@ -215,7 +219,7 @@ flowchart TB
 
 - **给定量**：硬件与模型规格是外生的，一个实例启动后就不再变；全系列的算账都从这里出发，具体数字见[下文的版本与硬件基线](#版本与硬件基线)。
 - **每卡权重**：它是 decode 每一步的固定成本——不管这一步服务 1 个还是 256 个请求，这些字节都要从 HBM 读一遍。整个系列「为什么要把请求批在一起」的理由只有这一条，推导在[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)。
-- **每 token 的 KV**：唯一随生成增长的量，由模型结构（GQA / MLA 的 KV head 数）和 KV 的 dtype 决定，是[《KV Cache》](/kv-cache-memory-core.html)全篇在压缩的那个数。
+- **每 token 的 KV**：每生成一个 token 就多出这么多，由模型结构（GQA / MLA 的 KV head 数）和 KV 的 dtype 决定，是[《KV Cache》](/kv-cache-memory-core.html)全篇在压缩的那个数。
 - **KV 池容量**：权重、激活峰值和 CUDA Graph 都先从显存里扣，剩下的才是池子——所以[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)里多录几档 CUDA Graph，代价会出现在并发上。
 - **并发上限**：这是整个系列的瓶颈量。它不是由并发参数决定的，而是由池容量除以单请求 KV 决定的，参数只是在它之上再压一道，见[《Scheduler》](/scheduler-batch-and-fairness.html)与[《KV Cache》](/kv-cache-memory-core.html)。
 - **每步的 token 预算**：唯一同时作用在延迟两端的旋钮——调大它 prefill 切块变少（TTFT 降），但这一步变重（ITL 升），[《Scheduler》](/scheduler-batch-and-fairness.html)按这条取舍组织。
@@ -320,7 +324,9 @@ Table: 真实负载的几个基本数字（估算）
 
 讲 CPU 内存、磁盘、远端各适合放什么，vLLM 怎样取回，多个实例怎样共用同一段前缀。
 
-### 第四段：请求在变
+### 第四段：四种变化
+
+前两篇讲**每个请求都可能不同**的变化：带什么进来、要什么样的输出。后两篇讲**实例启动时就定下**的变化：换模型、换芯片。
 
 **12 [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)**
 
@@ -334,35 +340,35 @@ Table: 真实负载的几个基本数字（估算）
 
 「每个请求一行 logits、按同一套规则采样、不看历史、每个 token 都能选」的默认约定不再成立。这一篇看采样怎样逐行按参数处理，历史怎样按槽位记下来，语法约束怎样变成每一步的掩码，以及它为什么会影响调度。
 
-### 第五段：把它调好
+**14 [《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)**
 
-**14 [《线上调优》](/tuning-from-symptoms-to-parameters.html)**
-
-> **指标变差了，怎样找到该动的参数？代价会出现在哪里？[^q14]**
-
-讲一个请求会碰到的四道限制、一张排查图、六笔取舍的账，以及上线后的看板和告警。
-
-### 第六段：模型与硬件在变
-
-**15 [《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)**
-
-> **一种新结构的模型进来，要改 vLLM 的哪几层？[^q15]**
+> **一种新结构的模型进来，要改 vLLM 的哪几层？[^q14]**
 
 按三层讲：模型层怎样找到模型类、装进权重，运行时层怎样按规格管理状态，算子层怎样换 kernel；最后把它们排成接入一个新模型的步骤。
 
-**16 [《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html)**
+**15 [《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html)**
 
-> **换一种芯片，怎样不改调度和 KV 管理？[^q16]**
+> **换一种芯片，怎样不改调度和 KV 管理？[^q15]**
 
 讲 `Platform` 抽象、树外插件，以及哪些性能特性无法靠抽象抹平。
 
-### 第七段：放到更大的范围看
+### 第五段：用到线上
+
+**16 [《线上调优》](/tuning-from-symptoms-to-parameters.html)**
+
+> **指标变差了，怎样找到该动的参数？代价会出现在哪里？[^q16]**
+
+讲一个请求会碰到的四道限制、一张排查图、六笔取舍的账，以及上线后的看板和告警。
+
+### 第六段：对照另一个引擎
 
 **17 [《vLLM 与 SGLang》](/vllm-vs-sglang.html)**
 
 > **同一个请求在 SGLang 里走哪条路，差别来自哪里？[^q17]**
 
 把前面的分析方法用到第二个系统上，分清哪些差别来自设计出发点，哪些只是功能先后。
+
+### 第七段：下一站
 
 **18 [《Serving Infra 的下一站》](/from-inference-engine-to-ai-serving-os.html)**
 
@@ -444,8 +450,8 @@ vLLM 的版本会变，类名也会变，但分析方法不变。遇到一个新
 [^q11]: 可以放到 CPU 内存、磁盘或远端。Llama-3-70B、8 张 H100、2000 token 的前缀，重算约 89 ms；从 CPU 取约 1.3 ms，从 50 GB/s 的远端内存取约 13 ms，从 7 GB/s 的单块 SSD 取约 94 ms。很短的前缀会输在查索引、建连接的固定开销上。详见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
 [^q12]: 能。LoRA 用一个 kernel 处理全批，按行号取各自 adapter 的权重，adapter 放在预先分好的槽位里；图片先由 encoder 单独算成 embedding，再盖到占位 token 的位置上。两者都要把 adapter 名或图片哈希写进块哈希，否则会错误地共用 KV。代价分别是固定占用的显存，和图片 token 的 KV。详见[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)。
 [^q13]: 都在采样这一步。温度、top-p 等写在每个请求固定的槽位里，每一行按映射去取，一次处理全批；语法约束编译后，每一步给出一张掩码，把不合法的 token 屏蔽掉。它们会影响调度，是因为语法没编译好之前请求不能开始，掩码又取决于上一步选出的 token。详见[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html)。
-[^q14]: 先把指标拆开：TTFT 拆成排队和读 prompt；ITL 分均值和 P99，均值高说明每一步都太重，只有 P99 高多半是抢占，或者混进了大段 prompt。再看碰到了哪道限制：入口、名额、每步预算、KV 池，只有调碰到的那一道才有用。每个参数都是拿一个指标换另一个：`max_num_batched_tokens` 和 `max_num_seqs` 调大，一步多装东西，吞吐上升，这一步也变长。详见[《线上调优》](/tuning-from-symptoms-to-parameters.html)。
-[^q15]: 看差异有多深。只是层的组合不同，先试 Transformers backend，不行再写一个模型类、注册就行；注意力的状态形式变了（例如 MLA、Mamba），KV 管理也要跟着变，这一类最费事；计算方式变了，要加专门的 kernel。模型用 `SupportsLoRA`、`SupportsPP` 这样的协议声明能力，引擎据此决定能开哪些功能。详见[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)。
-[^q16]: 核心代码只问「有没有这个能力」，不问「是什么芯片」。设备差异集中在 `Platform`、Worker、attention 后端和 kernel 里，平台在每个进程启动时探测出来，插件优先；树外插件通过 entry point 注册，主仓库缺扩展点的地方只能打补丁。性能特性抹不平，例如 CUDA Graph，只能各平台各自实现。详见[《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html)。
+[^q14]: 看差异有多深。只是层的组合不同，先试 Transformers backend，不行再写一个模型类、注册就行；注意力的状态形式变了（例如 MLA、Mamba），KV 管理也要跟着变，这一类最费事；计算方式变了，要加专门的 kernel。模型用 `SupportsLoRA`、`SupportsPP` 这样的协议声明能力，引擎据此决定能开哪些功能。详见[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)。
+[^q15]: 核心代码只问「有没有这个能力」，不问「是什么芯片」。设备差异集中在 `Platform`、Worker、attention 后端和 kernel 里，平台在每个进程启动时探测出来，插件优先；树外插件通过 entry point 注册，主仓库缺扩展点的地方只能打补丁。性能特性抹不平，例如 CUDA Graph，只能各平台各自实现。详见[《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html)。
+[^q16]: 先把指标拆开：TTFT 拆成排队和读 prompt；ITL 分均值和 P99，均值高说明每一步都太重，只有 P99 高多半是抢占，或者混进了大段 prompt。再看碰到了哪道限制：入口、名额、每步预算、KV 池，只有调碰到的那一道才有用。每个参数都是拿一个指标换另一个：`max_num_batched_tokens` 和 `max_num_seqs` 调大，一步多装东西，吞吐上升，这一步也变长。详见[《线上调优》](/tuning-from-symptoms-to-parameters.html)。
 [^q17]: 四处不同：vLLM 一个调度器指挥各卡，SGLang 每张卡跑一份同样的调度器；vLLM 用一个 token 预算混合两种请求，SGLang 先 prefill 后 decode；vLLM 按块哈希复用前缀，SGLang 用基数树；PD 分离时 vLLM 靠外部代理，SGLang 自带队列和网关。前三处来自设计出发点，不容易趋同。详见[《vLLM 与 SGLang》](/vllm-vs-sglang.html)。
 [^q18]: 会，而且已经在发生，但不会是一个大一统的系统，而是引擎加一组集群组件，靠接口拼起来。按负载扩缩、按 KV 命中选实例已经可用；KV 的使用意图、按任务调度、断了接着写都有了第一版；还差统一的任务对象、全局的状态管理和通用的接口。vLLM 引擎相当于单机内核，集群层由 vLLM Router、AIBrix 或 llm-d、Dynamo 承担。详见[《Serving Infra 的下一站》](/from-inference-engine-to-ai-serving-os.html)。

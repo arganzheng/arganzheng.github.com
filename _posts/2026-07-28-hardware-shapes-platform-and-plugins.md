@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: 大模型推理系统揭秘（16）：硬件形态的扩展：Platform 与硬件插件
+title: 大模型推理系统揭秘（15）：硬件形态的扩展：Platform 与硬件插件
 tags: [AI, AI-Infra, Inference]
 catalog: true
 updated: 2026-12-26

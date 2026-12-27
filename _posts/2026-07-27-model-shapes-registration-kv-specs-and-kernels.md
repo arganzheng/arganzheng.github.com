@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: 大模型推理系统揭秘（15）：模型形态的扩展：模型注册、KV 规格与 kernel
+title: 大模型推理系统揭秘（14）：模型形态的扩展：模型注册、KV 规格与 kernel
 tags: [AI, AI-Infra, Inference]
 catalog: true
 updated: 2026-12-26
