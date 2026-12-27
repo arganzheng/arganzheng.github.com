@@ -247,6 +247,22 @@ flowchart TB
 
 <!-- v -->
 
+### 五条设计理念：不浪费显存和 GPU 时间，跟得上变化
+
+| 设计理念 | 针对什么问题 | 落到架构上 |
+|---|---|---|
+| 像操作系统管内存那样管显存 | 按最大长度预留，大半空着 | KV 切成 block，用多少分多少，共用前缀 |
+| 不让 GPU 等 CPU | CPU 的活占掉 GPU 的时间 | Frontend 单独的进程、Async Scheduling、只传增量 |
+| 所有工作都折算成 token 数 | 每种优化各写一套调度，很难叠加 | 一个 Scheduler，输出 `{request_id: num_tokens}` |
+| 控制面与数据面分离 | 决定要灵活，计算要快 | 之间只传 id 和数量 |
+| 核心稳定，变化留在接口后面 | 模型、硬件、部署方式一直在变 | Executor、Platform、Plugin 等接口 |
+
+<aside class="notes" markdown="1">
+原文：[/vllm-architecture-overview.html#三设计目标与五条理念](/vllm-architecture-overview.html#三设计目标与五条理念)。前三条都要靠第四条：block 对控制面只是一个编号，两边分开才能同时干活，调度只算数量。v0.6.0 优化之前，Llama-3-8B 在单张 H100 上只有 38% 的时间在 GPU 计算。
+</aside>
+
+<!-- v -->
+
 ### 一个请求的十一步，中间一圈转 300 次
 
 ![一个请求从进门到出门](/img/in-post/vllm-request-lifecycle-whole-path.svg){: style="max-height: 520px"}
@@ -342,7 +358,7 @@ flowchart LR
 **EngineCore 的个数 = 数据并行份数；每个带 TP × PP 个 Worker。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-architecture-overview.html#七部署视图进程怎样落到-gpu-上](/vllm-architecture-overview.html#七部署视图进程怎样落到-gpu-上)。文中按单卡、单机多卡、两机、数据并行、多 API Server 各画了一张图。单卡没有 Worker 进程，Worker 就在 EngineCore 里。Worker 8 是最后一段的第一个（16 − 8 = 8），由它交回结果。Executor 是 EngineCore 里的一个对象，换成 Ray 只换拉起 Worker 的方式。
+原文：[/vllm-architecture-overview.html#八部署视图进程怎样落到-gpu-上](/vllm-architecture-overview.html#八部署视图进程怎样落到-gpu-上)。文中按单卡、单机多卡、两机、数据并行、多 API Server 各画了一张图。单卡没有 Worker 进程，Worker 就在 EngineCore 里。Worker 8 是最后一段的第一个（16 − 8 = 8），由它交回结果。Executor 是 EngineCore 里的一个对象，换成 Ray 只换拉起 Worker 的方式。
 </aside>
 
 <!-- v -->
@@ -378,7 +394,7 @@ flowchart LR
 **从 `vllm/v1/engine/core.py` 的主循环读起。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-architecture-overview.html#六开发视图模块在哪个目录编译成什么](/vllm-architecture-overview.html#六开发视图模块在哪个目录编译成什么)。`vllm/v1/engine/` 分在两个进程里：`core.py` 在 EngineCore，其余多在 API Server。执行一步的代码在 `vllm/v1/worker/gpu/model_runner.py`。
+原文：[/vllm-architecture-overview.html#七开发视图模块在哪个目录编译成什么](/vllm-architecture-overview.html#七开发视图模块在哪个目录编译成什么)。`vllm/v1/engine/` 分在两个进程里：`core.py` 在 EngineCore，其余多在 API Server。执行一步的代码在 `vllm/v1/worker/gpu/model_runner.py`。
 </aside>
 
 ---

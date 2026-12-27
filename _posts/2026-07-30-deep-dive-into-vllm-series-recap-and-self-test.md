@@ -164,7 +164,7 @@ Table: 本文的章节安排
 
 ### 3. 第三篇：vLLM 整体架构与设计理念
 
-API Server 管文字，EngineCore 做决定，Worker 做计算。控制面在 CPU 上，只处理 request id、token id、block id；数据面在 GPU 上，处理权重、激活和 KV。会变的部分留成接口：Executor、KVConnector、Attention Backend、Model、Platform。
+vLLM 有五条设计理念：像操作系统管内存那样管显存；不让 GPU 等 CPU；所有工作都折算成 token 数；控制面与数据面分离；核心稳定，变化留在接口后面。落到架构上，API Server 管文字，EngineCore 做决定，Worker 做计算。控制面在 CPU 上，只处理 request id、token id、block id；数据面在 GPU 上，处理权重、激活和 KV。可以替换的接口有 Executor、KVConnector、Attention Backend、Model、Platform 等。
 
 - **进程数**：EngineCore 的个数等于 DP 份数，每个带 TP × PP 个 Worker；单卡时 Worker 就在 EngineCore 进程里。
 - **两个 id**：request id 对上两边的请求，block id 对上账本和显存。Worker 不知道前缀有没有命中。

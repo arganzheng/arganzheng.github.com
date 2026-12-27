@@ -185,7 +185,7 @@ flowchart LR
 
 ### 1. vLLM：一个调度器、N 个 worker
 
-[《vLLM 整体架构》](/vllm-architecture-overview.html#五进程视图模块跑在哪怎样通信)画过 vLLM 的三类进程，这里只重述和 SGLang 对照时要用的部分：
+[《vLLM 整体架构》](/vllm-architecture-overview.html#六进程视图模块跑在哪怎样通信)画过 vLLM 的三类进程，这里只重述和 SGLang 对照时要用的部分：
 
 - **API Server 进程**：FastAPI 路由 → `AsyncLLM`（`v1/engine/async_llm.py`）→ `InputProcessor` 在这里 **tokenize**，产出 `EngineCoreRequest`；输出侧 `OutputProcessor` 持每个请求的 `IncrementalDetokenizer`，**detokenize 也在这里**。
 - **EngineCore 进程**（`v1/engine/core.py` 的 `EngineCoreProc`）：经 ZMQ 收请求；`Scheduler` + `KVCacheManager` 做决策；通过 `Executor` 下发。

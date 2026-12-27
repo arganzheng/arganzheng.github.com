@@ -5,7 +5,7 @@ title: 大模型推理系统揭秘（03）：vLLM 整体架构与设计理念
 subtitle: "vLLM: Overall Architecture and Design Principles"
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 > **更新 @2026-12-25**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0（2026-12-07）发布于本文日期之后。
@@ -14,9 +14,9 @@ updated: 2026-12-26
 
 [《为什么 LLM Serving 比传统 DL 推理难？》](/why-llm-serving-is-hard.html)说明了难在哪，[《如何衡量一个 LLM Serving 系统？》](/how-to-measure-llm-serving.html)给出了尺子。从这一篇开始看 vLLM 本身。
 
-这一篇相当于 vLLM 的概要设计，只看最上面一层（L0）：有哪些功能，由哪些模块组成，模块放在哪些进程里，彼此怎样配合。每个模块只看它对外的样子，里面怎样实现，由后面各篇逐个打开。
+这一篇相当于 vLLM 的概要设计，只看最上面一层（L0）：有哪些功能，由哪些模块组成，模块放在哪些进程里，彼此怎样配合。每个模块只看它对外的样子，里面怎样实现，由后面各篇逐个打开。看模块之前，先讲 vLLM 想达到什么目标、按什么理念设计，后面的架构都是从这里来的。
 
-> **vLLM 由哪些模块组成，各自管什么、不管什么？[^q0] 决定「算什么」的部分和真正「去算」的部分怎样分开，一个请求又怎样穿过它们？[^q1]**
+> **vLLM 按什么理念设计？[^q0] 由哪些模块组成，各自管什么、不管什么？[^q1] 决定「算什么」的部分和真正「去算」的部分怎样分开，一个请求又怎样穿过它们？[^q2]**
 
 ## 一、总览：用 4+1 视图看同一个系统
 
@@ -24,51 +24,51 @@ updated: 2026-12-26
 
 要把一个系统说清楚，得回答好几个问题：有哪些模块，跑在哪些进程里，代码在哪，怎样放到机器上，请求来了怎样流动。一张图装不下。
 
-软件架构里有一套现成的办法，叫 Kruchten 4+1 视图。它把**同一批模块**按四种方式各分一次组：
+软件架构里有一套现成的办法，叫 Kruchten 4+1 视图。前四个视图把**同一批模块**按四种方式各分一次组，最后一个用真实的请求把它们串起来：
 
-| 视图 | 按什么分组 | 回答什么 |
+| 视图 | 从什么角度看 | 回答什么 |
 |---|---|---|
 | **逻辑视图** | 职责和调用关系 | 有哪些模块，各管什么 |
 | **进程视图** | 进程和线程 | 模块跑在哪，彼此怎样通信 |
 | **开发视图** | 源码目录和编译产物 | 去哪读代码，装到机器上的是什么 |
 | **部署视图** | GPU 和机器 | 单卡、多卡、多机各起几个进程 |
-| **场景视图（+1）** | 时间 | 一个请求来了，前四张图里的东西怎样动起来 |
+| **场景视图（+1）** | 一个请求的生命周期 | 一个请求从进入到返回，依次经过哪些模块、跨过哪些进程、传递什么数据 |
 
 Table: 4+1 视图各回答什么问题
 
 「+1」不引入新东西。它沿着时间走一遍真实的请求，检查前四张图能不能对上：每一跳传的是什么，跨了哪道进程边界，落在哪张卡上。
 
-### 2. 本篇的主线：先看边界，再看五个视图，最后问为什么
+### 2. 本篇的主线：先看边界和设计理念，再看五个视图
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：先看功能，再逐层打开模块，然后看它们怎样配合、跑在哪、怎样动起来
+%% 图：本篇主线：先看边界和设计理念，再看模块怎样分、怎样配合、放在哪，最后跟着一个请求走一遍
 flowchart TB
     C2["<b>功能与边界（第二章）</b><br/>• vLLM 提供什么<br/>• 哪些事不归它管"]
-    subgraph G0["逻辑视图：有什么，怎样配合（第三、四章）"]
+    C3["<b>设计目标与理念（第三章）</b><br/>• 不浪费显存和 GPU 时间，跟得上变化<br/>• 五条理念，各付出什么代价"]
+    subgraph G0["逻辑视图：有什么，怎样配合（第四、五章）"]
         direction LR
-        V0["<b>分层与模块（第三章）</b><br/>• L0 总图：三层加共用模块<br/>• 每个模块收什么、存什么、交出什么"]
-        V1["<b>模块怎样配合（第四章）</b><br/>• 一步里谁调用谁<br/>• 控制面与数据面<br/>• 四个域的数据对象"]
+        V0["<b>分层与模块（第四章）</b><br/>• L0 总图：三层加共用模块<br/>• 每个模块收什么、存什么、交出什么"]
+        V1["<b>模块怎样配合（第五章）</b><br/>• 一步里谁调用谁<br/>• 控制面与数据面<br/>• 四个域的数据对象<br/>• 可以替换的接口"]
         V0 -- "认识了模块，再看调用" --> V1
     end
-    subgraph G1["同一批模块，换三种分组（第五到七章）"]
+    subgraph G1["同一批模块，换三种分组（第六到八章）"]
         direction LR
-        V2["<b>进程视图（第五章）</b><br/>• 三类进程<br/>• 两道边界"]
-        V3["<b>开发视图（第六章）</b><br/>• 模块在哪个目录<br/>• 编译出什么"]
-        V4["<b>部署视图（第七章）</b><br/>• 五种配置<br/>• 各几个进程、几张卡"]
+        V2["<b>进程视图（第六章）</b><br/>• 三类进程<br/>• 两道边界"]
+        V3["<b>开发视图（第七章）</b><br/>• 模块在哪个目录<br/>• 编译出什么"]
+        V4["<b>部署视图（第八章）</b><br/>• 五种配置<br/>• 各几个进程、几张卡"]
         V2 --> V3 --> V4
     end
-    SC["<b>场景视图（第八章）</b><br/>• 启动<br/>• 一个请求从进门到出门"]
-    C8["<b>设计决定（第九章）</b><br/>• 为什么这样分<br/>• 各付出什么代价"]
-    C2 -- "谁来提供这些功能" --> G0
+    SC["<b>场景视图（第九章）</b><br/>• 启动<br/>• 一个请求从进门到出门"]
+    C2 -- "按什么原则做到这些" --> C3
+    C3 -- "理念落成分层和模块" --> G0
     G0 -- "放进进程、目录和机器" --> G1
-    G1 -- "沿时间走一遍，对上前四个视图" --> SC
-    SC -- "看清楚了，再问为什么" --> C8
+    G1 -- "跟着一个请求走一遍" --> SC
     classDef out fill:#f5f5f5,stroke:#616161
     classDef view fill:#eef5ff,stroke:#5880b4
     classDef code fill:#fff8e1,stroke:#f9a825
     classDef sc fill:#eff9f4,stroke:#4b9477
-    class C2,C8 out
+    class C2,C3 out
     class V0,V1 view
     class V2,V3,V4 code
     class SC sc
@@ -78,16 +78,16 @@ flowchart TB
 
 | 章 | 视图 | 内容 |
 |---|---|---|
-| 二 | 功能与边界 | vLLM 和周围系统的关系<br/>功能表：每项功能靠哪个模块 |
-| 三 | 逻辑视图（上） | L0 总图<br/>Frontend、Engine、Worker 三层和共用模块，每个模块一张图 |
-| 四 | 逻辑视图（下） | 一步里谁调用谁<br/>控制面与数据面的分离<br/>核心数据对象的四个域 |
-| 五 | 进程视图 | 三类进程和里面的线程<br/>两道边界上的消息 |
-| 六 | 开发视图 | 目录之间的调用方向<br/>模块、源码、进程对照表<br/>源码编译成什么 |
-| 七 | 部署视图 | 进程数怎样算<br/>五种配置各一张图 |
-| 八 | 场景视图（+1） | 启动<br/>处理一个请求：通用流程，再代入一个例子<br/>同一个请求在各处的对象 |
-| 九 | 设计理念 | 五个决定的理由和代价<br/>六个可以替换的接口 |
-| 十 | 本文小结 | 后面每一篇打开哪个模块 |
-| 十一 | 自测 | 9 道题 |
+| 二 | 功能与边界 | vLLM 和周围系统的关系<br/>vLLM 提供哪些功能，各解决什么问题 |
+| 三 | 设计目标与理念 | 目标：显存、GPU 时间、跟得上变化<br/>五条理念：针对什么问题，怎样体现在架构上，付出什么代价 |
+| 四 | 逻辑视图（上） | L0 总图<br/>Frontend、Engine、Worker 三层和共用模块，每个模块一张图 |
+| 五 | 逻辑视图（下） | 一步里谁调用谁<br/>控制面与数据面的分离<br/>核心数据对象的四个域<br/>六个可以替换的接口 |
+| 六 | 进程视图 | 三类进程和里面的线程<br/>两道边界上的消息 |
+| 七 | 开发视图 | 目录之间的调用方向<br/>模块、源码、进程对照表<br/>源码编译成什么 |
+| 八 | 部署视图 | 进程数怎样算<br/>五种配置各一张图 |
+| 九 | 场景视图（+1） | 启动<br/>处理一个请求：通用流程，再代入一个例子<br/>同一个请求在各处的对象 |
+| 十 | 本文小结 | 五条理念对照架构<br/>后面每一篇打开哪个模块 |
+| 十一 | 自测 | 10 道题 |
 
 Table: 本文的章节安排
 
@@ -127,35 +127,188 @@ flowchart TB
 - **灰框是别的系统**。请求发给哪个实例、实例不够时加几个，由 Gateway 和部署平台决定。单独使用时，应用可以直接连 vLLM。
 - **PD 分离和共享 KV 要跨过这条线**：一个实例算出的 KV，另一个实例拿去用。这时 vLLM 负责把 KV 送出去、接进来，请求怎样分配仍由外面的 Router 决定。
 
-### 2. 功能表：每项功能靠哪个模块
+### 2. vLLM 提供哪些功能
 
-| 功能 | 解决什么问题 | 主要靠哪个模块 | 在哪一篇打开 |
-|---|---|---|---|
-| **接口** | | | |
-| 在线服务，兼容 OpenAI API | 换掉地址就能接入 | API Server | [《从 messages 到 token》](/messages-to-tokens-chat-template.html) |
-| 离线批量推理 | 在脚本里直接调用 | `LLM` | 本篇 |
-| Streaming、Reasoning、Tool Calling | 边生成边返回，切出结构 | OutputProcessor、Parser | [《从 token 到响应》](/tokens-to-response-output-parsing.html) |
-| **单机性能** | | | |
-| Continuous Batching | 请求随时进出，GPU 不空等 | Scheduler | [《Scheduler》](/scheduler-batch-and-fairness.html) |
-| PagedAttention、Prefix Cache | 显存不留碎片，相同的开头只算一次 | KVCacheManager | [《KV Cache》](/kv-cache-memory-core.html) |
-| 高效 kernel、CUDA Graph、Quantization、Speculative Decoding | 每一步算得更快，或少跑几步 | ModelRunner、Attention Backend、Speculator | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
-| **扩大规模** | | | |
-| TP、PP、DP、EP | 一张卡放不下，或者算不过来 | Executor、Worker | [《Multi-GPU》](/multi-gpu-scaling-strategies.html) |
-| PD 分离 | Prefill 和 Decode 互不干扰 | KVConnector | [《PD 分离》](/prefill-decode-disaggregation.html) |
-| KV Offloading 与共享 | 显存放不下的 KV 存到别处 | KVConnector | [《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
-| **请求和输出的种类** | | | |
-| Multi-LoRA、多模态输入 | 一个实例服务多种需求 | Scheduler、ModelRunner | [《multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html) |
-| Sampling、Structured Output | 每个请求各有各的要求 | Sampler、StructuredOutputManager | [《采样参数与结构化输出》](/output-shapes-sampling-and-structured-output.html) |
-| **适配和运维** | | | |
-| 支持新模型 | 新结构不断出现 | Model、Plugin | [《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html) |
-| 支持不同硬件 | 不只有 NVIDIA GPU | Platform | [《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html) |
-| Metrics 与调参 | 知道慢在哪，改哪个参数 | Metrics、VllmConfig | [《线上调优》](/tuning-from-symptoms-to-parameters.html) |
+| 功能 | 解决什么问题 |
+|---|---|
+| **接口** | |
+| 在线服务，兼容 OpenAI API | 换掉地址就能接入 |
+| 离线批量推理 | 在脚本里直接调用 |
+| Streaming、Reasoning、Tool Calling | 边生成边返回，切出结构 |
+| **单机性能** | |
+| Continuous Batching | 请求随时进出，GPU 不空等 |
+| PagedAttention、Prefix Cache | 显存不留碎片，相同的开头只算一次 |
+| 高效 kernel、CUDA Graph、Quantization、Speculative Decoding | 每一步算得更快，或少跑几步 |
+| **扩大规模** | |
+| TP、PP、DP、EP | 一张卡放不下，或者算不过来 |
+| PD 分离 | Prefill 和 Decode 互不干扰 |
+| KV Offloading 与共享 | 显存放不下的 KV 存到别处 |
+| **请求和输出的种类** | |
+| Multi-LoRA、多模态输入 | 一个实例服务多种需求 |
+| Sampling、Structured Output | 每个请求各有各的要求 |
+| **适配和运维** | |
+| 支持新模型 | 新结构不断出现 |
+| 支持不同硬件 | 不只有 NVIDIA GPU |
+| Metrics 与调参 | 知道慢在哪，改哪个参数 |
 
-Table: vLLM 的功能、对应的模块和文章
+Table: vLLM 提供的功能
 
-除了生成文本，vLLM 也支持 Embedding、Classification 和 Rerank 模型（`/v1/embeddings`、`/classify`、`/v1/rerank`）。它们走同一套模块，区别是不用一步步生成，算完就返回结果。本系列只讲生成。
+每项功能由哪个模块承担、在哪一篇展开，等认识了模块，在[小结](#十本文小结)里对照。
 
-## 三、逻辑视图（上）：分层与模块
+除了生成文本，vLLM 也支持 Embedding、Classification 和 Rerank 模型（`/v1/embeddings`、`/classify`、`/v1/rerank`）。它们走同一套流程，区别是不用一步步生成，算完就返回结果。本系列只讲生成。
+
+## 三、设计目标与五条理念
+
+### 1. 目标：不浪费显存和 GPU 时间，还要跟得上变化
+
+大模型推理最贵的是 GPU。vLLM 要让一组 GPU 又快又稳地服务尽量多的请求，先得守住两样东西：
+
+- **显存**。每个请求都要在显存里存一份 KV Cache。显存浪费得越少，同时能服务的请求越多。
+- **GPU 时间**。一步里有几十上百个请求一起算。GPU 空等 1 ms，它们全都多等 1 ms。
+
+第三个目标是**跟得上变化**。模型、硬件和优化方法一直在换，不能每加一样就重写一遍。vLLM 自己吃过这个亏：V0 的功能各自开发，越来越难放到一起用。V1 因此重写了调度、KV 管理、Worker、采样和 API Server，定下的目标是代码简单、模块化，CPU 开销接近零，关键优化合进同一套架构，并且默认打开，见 [V1 的发布文章](https://vllm.ai/blog/2025-01-27-v1-alpha-release)。
+
+对照论文、发布文章和源码，vLLM 的做法可以归纳成五条理念（这是本文的归纳，不是官方列的清单）：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：三个目标和五条理念：前三条都要靠理念四，理念五专管跟上变化
+flowchart TB
+    T1["目标：不浪费显存"]
+    T2["目标：不浪费 GPU 时间"]
+    T3["目标：跟得上变化"]
+    P1["<b>理念一：像操作系统管内存那样管显存</b><br/>• 切成 block，用多少分多少<br/>• 相同的开头共用"]
+    P2["<b>理念二：不让 GPU 等 CPU</b><br/>• 挪开、重叠、减少 CPU 的活"]
+    P3["<b>理念三：所有工作都折算成 token 数</b><br/>• 一套调度支持多种优化"]
+    P4["<b>理念四：控制面与数据面分离</b><br/>• 决定在 CPU，计算在 GPU<br/>• 之间只传 id 和数量"]
+    P5["<b>理念五：核心稳定，变化留在接口后面</b><br/>• 换模型、硬件、部署方式<br/>• 主循环不用改"]
+    T1 --> P1
+    T2 --> P2
+    T2 --> P3
+    T3 --> P3
+    T3 --> P5
+    P1 -- "block 只是一个编号" --> P4
+    P2 -- "两边才能同时干活" --> P4
+    P3 -- "调度只算数量" --> P4
+    P3 ~~~ P5
+    classDef goal fill:#f5f5f5,stroke:#616161
+    classDef idea fill:#eef5ff,stroke:#5880b4
+    classDef base fill:#eff9f4,stroke:#4b9477
+    class T1,T2,T3 goal
+    class P1,P2,P3 idea
+    class P4,P5 base
+```
+
+下面每一条都按同样的顺序讲：针对什么问题，理念是什么，怎样体现在架构上，付出什么代价。
+
+### 2. 理念一：像操作系统管内存那样管显存
+
+**问题**：一个请求会生成多长，事先不知道。早先的系统按最大长度给每个请求预留一整段连续的显存，大半空着，别的请求又用不了。vLLM 2023 年[发布时](https://vllm.ai/blog/2023-06-20-vllm)说，当时的系统因此浪费 60%–80% 的 KV 显存。
+
+**理念**：操作系统早就遇到过同样的问题：程序要多少内存，事先也不知道。它的办法是分页：内存切成固定大小的页，用到了才分配，物理上不必相邻，几个进程可以共用一页。vLLM 把这一套搬到显存上，叫 **PagedAttention**，页在这里叫 **block**：
+
+![按最大长度预留与按 block 分页的对比：同样 24 格显存，前者 R3 进不来，后者还剩 3 个空闲 block](/img/in-post/vllm-architecture-overview-paging.svg)
+
+**说明**：
+
+- **用多少分多少**。每个请求浪费的，最多是最后一个 block 里没写满的那几格。同一篇发布文章给出的浪费比例是 4% 以下。
+- **共用就是写同一个编号**。R1、R2 的开头相同，两张表都写 block 1，不用复制，也不用重算。Prefix Cache 就是这样来的。
+- **图上每个 block 放 4 个 token，是为了好画**。v0.35.0 默认放 64 个。
+
+**体现在架构上**：Engine 层有专门的模块管 block，像操作系统的内存管理器。它记着每个请求占哪些 block、每个 block 有几个请求在用。block 不够时，让一个请求退出来，以后重算；也可以把 KV 挪到显存以外，像内存换出到磁盘。
+
+**代价**：
+
+- KV 不连续了，普通的 Attention kernel 读不了，要用认得这张表的 kernel。
+- 每一步都要查账、记账，这部分时间花在 CPU 上，所以理念二更加重要。
+
+和操作系统逐项对照，见[《KV Cache》](/kv-cache-memory-core.html#2-页表思想的映射操作系统虚拟内存在推理系统中的重现)。
+
+### 3. 理念二：不让 GPU 等 CPU
+
+**问题**：GPU 每算一步，CPU 都有一堆事要做：收 HTTP 请求、tokenize、调度、准备输入、把结果还原成文本。这些事如果和 GPU 排成一队，GPU 就得等。vLLM 团队在 [v0.6.0 的发布文章](https://vllm.ai/blog/2024-09-05-perf-update)里给过一组优化之前的数字，Llama-3-8B 跑在单张 H100 上：
+
+| 时间花在哪 | 占比 |
+|---|---:|
+| HTTP 服务 | 33% |
+| 调度 | 29% |
+| **GPU 计算** | **38%** |
+
+Table: vLLM v0.6.0 优化之前，Llama-3-8B 在单张 H100 上的时间分布
+
+GPU 越快，一步越短，CPU 这部分就越显眼。
+
+**理念**：CPU 的活不能占用 GPU 的时间。办法有三个：
+
+1. **挪开**：和这一步无关的活，放到别的进程。tokenize、拼 JSON 忽快忽慢，几十个请求一起来，几毫秒就没了。Python 有 GIL，一个进程里同一时刻只有一个线程在执行 Python 代码，放在一起就会拖住下一步的调度。
+2. **重叠**：GPU 在算这一步时，CPU 已经在排下一步。这叫 Async Scheduling，时间怎样省下来见[第五章第 2 节](#2-控制面与数据面过界的只有整数)的图。
+3. **减少**：Worker 留着上一步的状态，每步只收增量。一个请求的几千个 prompt token id 只传一次，不用每步重传。
+
+**体现在架构上**：Frontend 是单独的进程；EngineCore 只管调度和执行；Worker 里每个请求留一份状态。
+
+**代价**：
+
+- 多一次进程间通信；进程多了，启动和排查故障也更复杂。
+- 排下一步时，还不知道上一步采样出了什么。如果恰好是结束符，下一步就多算了一个 token，要丢掉。
+- Worker 留的状态是副本，必须一直和 Engine 层对得上。
+
+### 4. 理念三：所有工作都折算成 token 数
+
+**问题**：Prefill 一次算几千个 token，Decode 一次算 1 个，看上去是两种工作。再加上长 prompt 要切开、前缀有现成的 KV、投机解码一次验证好几个，如果每种情况各写一套调度，就很难放到一起用。
+
+**理念**：不管哪种工作，都是「这个请求还有几个 token 没算」。一步的调度结果，核心就是一个字典 `{request_id: num_tokens}`。各种情况只是数字不同：
+
+| 情况 | 例子 | 这一步的数字 |
+|---|---|---|
+| Prefill | prompt 有 2050 个 token | `{R1: 2050}` |
+| Decode | 每步生成 1 个 | `{R1: 1}` |
+| Chunked Prefill | prompt 有 32000 个 token，一步最多算 8192 个 | `{R1: 8192}`，剩下的以后再算 |
+| Prefix Cache 命中 | prompt 有 2050 个 token，前 1984 个有现成的 KV | `{R1: 66}` |
+| Speculative Decoding | 猜了 3 个，连同上一步的 1 个一起验证 | `{R1: 4}` |
+| 混在一起 | R1 在 Decode，R2 在验证，R3 在 Prefill | `{R1: 1, R2: 4, R3: 2050}` |
+
+Table: 各种情况都变成「这一步算几个 token」
+
+**体现在架构上**：Scheduler 只有一个，里面没有 Prefill 阶段和 Decode 阶段。这些优化走的是同一套流程，可以叠加；Chunked Prefill 和 Prefix Cache 默认就开着。
+
+**代价**：Prefill 和 Decode 挤在同一步里，长 prompt 会让别人的那一步变慢。限制每步的 token 总数能缓解，彻底分开要靠 PD 分离，见[《PD 分离》](/prefill-decode-disaggregation.html)。
+
+### 5. 理念四：控制面与数据面分离
+
+**问题**：推理里有两类工作，要求正好相反。决定「算什么」要灵活，要看到所有请求，改得又勤；「去算」要快，要贴着显存。写在一起，两边都做不好。
+
+**理念**：把它们分成两半，中间只传很小的消息。
+
+- **控制面**在 CPU 上，决定算什么，只处理 id 和数量。
+- **数据面**在 GPU 上，负责去算，只处理张量。
+
+前三条理念都要靠它：block 对控制面来说只是一个编号，所以分配和共用都不用搬数据；两边分开了，才能同时干活；调度只算数量，所以不用关心模型长什么样。
+
+**体现在架构上**：这是整个架构最重要的一条分界。Frontend 层和 Engine 层是控制面，Worker 层是数据面。五个视图里都看得到它，[第五章第 2 节](#2-控制面与数据面过界的只有整数)专门讲。
+
+**代价**：
+
+- 同一件事记了两份，控制面有元数据，数据面有实物，必须一直对得上。
+- CPU 排一步比 GPU 算一步还慢时，控制面就成了瓶颈。
+
+### 6. 理念五：核心稳定，变化留在接口后面
+
+**问题**：新模型、新芯片、新的部署方式不断出现。如果每来一个都要改主循环和调度，代码很快就改不动了。
+
+**理念**：主循环和 Scheduler 不认识具体的模型、硬件和部署方式，只认接口。变化都留在接口后面：
+
+- **接口统一**。所有模型的构造函数参数都一样，引擎不用知道自己在建哪种模型。
+- **配置只有一份**。所有启动参数汇成一个配置对象，传给每个模块，各取所需。加一个只和执行有关的选项，中间各层的代码都不用改。
+- **可以从外面加**。新的模型和硬件能装成单独的 Python 包，不改 vLLM 的源码。
+
+**体现在架构上**：拉起 Worker 的方式、调度策略、KV 存到哪、Attention 怎样算、模型结构、硬件，六处都可以替换，[第五章第 4 节](#4-六个可以替换的接口)列出每一处怎样换。
+
+**代价**：
+
+- 多一层抽象。为了性能，有些模型和硬件仍要写专门的 kernel，见[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)和[《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html)。
+- 每个模块都依赖完整的配置对象，单独测试一个模块时，也要先造出一份配置。
+
+## 四、逻辑视图（上）：分层与模块
 
 ### 1. L0 总图：三层，加一组共用模块
 
@@ -166,23 +319,23 @@ Table: vLLM 的功能、对应的模块和文章
 - **Frontend 层**面对用户。它把文本变成 token id 交给 Engine 层，再把新的 token id 变回文本。
 - **Engine 层**做决定：这一步给哪些请求算，各算几个 token，KV 放在哪。它只用 CPU，不碰张量。
 - **Worker 层**做计算。每张 GPU 一份，按 Engine 层的安排跑模型，采样出下一个 token。
-- **上面两层是控制面，下面一层是数据面**。这是全图最重要的一条分界，[第四章第 2 节](#2-控制面与数据面过界的只有整数)专门讲。
+- **上面两层是控制面，下面一层是数据面**。这是全图最重要的一条分界，[第五章第 2 节](#2-控制面与数据面过界的只有整数)专门讲。
 - **虚线框不是 vLLM 的**。NCCL、FlashAttention、PyTorch、GPU 都是别人提供的，vLLM 负责选用和调用。例如 Attention Backend 是 vLLM 的接口，真正的 kernel 可以来自 FlashAttention。
 - **蓝字是文章名**。后面每一篇，都是打开图上的一个或几个框。
 
 ### 2. Frontend 层：文本和 token id 互相转换
 
-从这里开始逐层看模块。每一层先用一张表看全，再逐个打开。
+从这里开始逐层看模块。每一层先用一张表看全，再逐个打开。表里的「└」表示这个模块属于上面那一个，例如 Renderer 是 AsyncLLM 里的一个对象。
 
 | 模块 | 管什么 | 收什么 | 交出什么 | 长期存着什么 |
 |---|---|---|---|---|
 | **API Server** | HTTP 接口，SSE 流式返回 | HTTP 请求 | HTTP 响应 | 每个连接的状态 |
-| **`LLM`** | 离线接口，一次收一批 prompt | Python 调用 | 一批完整结果 | 无 |
-| **`AsyncLLM`** | 把下面几个串起来，等结果 | token id、采样参数 | 一个请求的 `RequestOutput` 流 | 每个请求一个队列 |
-| **Renderer** | chat template、tokenize、处理图片等输入 | messages | token id | tokenizer、chat template |
-| **InputProcessor** | 校验采样参数，打包 | token id、采样参数 | `EngineCoreRequest` | 无 |
-| **EngineCoreClient** | 和 EngineCore 收发消息 | `EngineCoreRequest` | `EngineCoreOutputs` | 连接 |
-| **OutputProcessor** | detokenize、stop 字符串检查、整理 logprobs | `EngineCoreOutputs` | `RequestOutput` | 每个请求已还原到哪里 |
+| **LLM** | 离线接口，一次收一批 prompt | Python 调用 | 一批完整结果 | 无 |
+| **AsyncLLM** | 把里面四个对象串起来，等结果 | token id、采样参数 | 一个请求的 `RequestOutput` 流 | 每个请求一个队列 |
+| └&nbsp;**Renderer** | chat template、tokenize、处理图片等输入 | messages | token id | tokenizer、chat template |
+| └&nbsp;**InputProcessor** | 校验采样参数，打包 | token id、采样参数 | `EngineCoreRequest` | 无 |
+| └&nbsp;**EngineCoreClient** | 和 EngineCore 收发消息 | `EngineCoreRequest` | `EngineCoreOutputs` | 连接 |
+| └&nbsp;**OutputProcessor** | detokenize、stop 字符串检查、整理 logprobs | `EngineCoreOutputs` | `RequestOutput` | 每个请求已还原到哪里 |
 
 Table: Frontend 层的模块
 
@@ -245,12 +398,12 @@ Table: Frontend 层的模块
 
 | 模块 | 管什么 | 收什么 | 交出什么 | 长期存着什么 |
 |---|---|---|---|---|
-| **EngineCore** | 主循环 `step()` | `EngineCoreRequest` | `EngineCoreOutputs` | 下面几个模块 |
-| **Scheduler** | 这一步给哪些请求算，各算几个 token | 新请求、上一步的结果 | `SchedulerOutput` | 所有请求的状态 |
-| **KVCacheManager** | 给请求分配和回收 KV block，查 Prefix Cache | 请求、要几个 token 的位置 | block id | 每个 block 的元数据 |
-| **StructuredOutputManager** | 算出这一步哪些 token 符合语法 | grammar、已生成的 token | bitmask | 编译好的 grammar |
-| **KVConnector** | 到显存以外找 KV、存 KV | 请求 | 能取回多少、该存哪些 | 由具体实现决定 |
-| **Executor** | 拉起 Worker，把一步交给它们，收回结果 | `SchedulerOutput` | `ModelRunnerOutput` | Worker 的连接 |
+| **EngineCore** | 主循环 `step()` | `EngineCoreRequest` | `EngineCoreOutputs` | 里面的几个模块 |
+| └&nbsp;**Scheduler** | 这一步给哪些请求算，各算几个 token | 新请求、上一步的结果 | `SchedulerOutput` | 所有请求的状态 |
+| 　└&nbsp;**KVCacheManager** | 给请求分配和回收 KV block，查 Prefix Cache | 请求、要几个 token 的位置 | block id | 每个 block 的元数据 |
+| 　└&nbsp;**KVConnector** | 到显存以外找 KV、存 KV | 请求 | 能取回多少、该存哪些 | 由具体实现决定 |
+| └&nbsp;**StructuredOutputManager** | 算出这一步哪些 token 符合语法 | grammar、已生成的 token | bitmask | 编译好的 grammar |
+| └&nbsp;**Executor** | 拉起 Worker，把一步交给它们，收回结果 | `SchedulerOutput` | `ModelRunnerOutput` | Worker 的连接 |
 
 Table: Engine 层的模块
 
@@ -309,7 +462,7 @@ def step(self):
 
 - **执行分成两次调用**，是为了让算 bitmask 和 forward 同时进行。bitmask 要到采样时才用，不必让 forward 等它。
 - **先处理 ABORT，再更新状态**。GPU 在算的时候，客户端可能已经断开了。
-- **这是一步接一步的版本**。Async Scheduling 开着时跑的是 `step_with_batch_queue()`，做的还是这四件事，只是不等上一步的结果就排下一步，见[第四章第 2 节](#2-控制面与数据面过界的只有整数)。
+- **这是一步接一步的版本**。Async Scheduling 开着时跑的是 `step_with_batch_queue()`，做的还是这四件事，只是不等上一步的结果就排下一步，见[第五章第 2 节](#2-控制面与数据面过界的只有整数)。
 
 #### 3.2 Scheduler：这一步给谁算
 
@@ -317,7 +470,7 @@ def step(self):
 
 **说明**：
 
-- **它不分 Prefill 和 Decode 两个阶段**，只看每个请求还差几个 token。分到几千个，就是 Prefill；分到 1 个（投机解码时是 1 + K 个，K 是猜的个数，见[《Scheduler》](/scheduler-batch-and-fairness.html#2-speculative-decoding-为什么可以自然融入)），就是 Decode；额度不够只分到一部分，就是 Chunked Prefill。
+- **它不分 Prefill 和 Decode 两个阶段**，只看每个请求还差几个 token，这就是[理念三](#4-理念三所有工作都折算成-token-数)。分到几千个，就是 Prefill；分到 1 个（投机解码时是 1 + K 个，K 是猜的个数，见[《Scheduler》](/scheduler-batch-and-fairness.html#2-speculative-decoding-为什么可以自然融入)），就是 Decode；额度不够只分到一部分，就是 Chunked Prefill。
 - **每步有两条上限**：总共算多少个 token（`max_num_batched_tokens`），同时跑多少个请求（`max_num_seqs`）。
 - **先排 running，再接 waiting**。running 的请求要不到 block，就让其中一个退出来，把 block 让给别人，以后重算。这叫 Preemption。
 
@@ -328,6 +481,8 @@ def step(self):
 ![KVCacheManager 记着每个请求占哪些 block，BlockPool 记着 ref_cnt、空闲队列和 hash 表](/img/in-post/vllm-architecture-overview-m-kvcache.svg)
 
 **说明**：
+
+这两个对象就是[理念一](#2-理念一像操作系统管内存那样管显存)里的「内存管理器」：
 
 - **KVCacheManager 按请求记账**：R1 占了哪些 block，R2 占了哪些。
 - **BlockPool 按 block 记账**：每个 block 有几个请求在用（ref_cnt），哪些空着，内容的 hash 是什么。
@@ -380,11 +535,11 @@ Table: Executor 的主要实现
 | 模块 | 管什么 | 收什么 | 交出什么 | 长期存着什么 |
 |---|---|---|---|---|
 | **Worker** | 一张 GPU 的初始化、权重加载、KV 显存 | Executor 的调用 | 执行结果 | 设备和通信环境 |
-| **ModelRunner** | 跑完一步 | `SchedulerOutput` | `ModelRunnerOutput` | 每个请求的 slot |
-| **Model** | 某一种模型的网络结构 | 输入张量 | hidden states | 这张卡的权重 |
-| **Attention Backend** | Attention、MoE 等最重的计算 | Q、K、V 等张量 | 计算结果 | 无 |
-| **Sampler** | 按每个请求的参数选 token | logits | token id | 无 |
-| **Speculator** | 先猜几个 token，下一步一起验证 | hidden states 等 | draft token | draft 模型 |
+| └&nbsp;**ModelRunner** | 跑完一步 | `SchedulerOutput` | `ModelRunnerOutput` | 每个请求的 slot |
+| 　└&nbsp;**Model** | 某一种模型的网络结构 | 输入张量 | hidden states | 这张卡的权重 |
+| 　　└&nbsp;**Attention Backend** | Attention、MoE 等最重的计算 | Q、K、V 等张量 | 计算结果 | 无 |
+| 　└&nbsp;**Sampler** | 按每个请求的参数选 token | logits | token id | 无 |
+| 　└&nbsp;**Speculator** | 先猜几个 token，下一步一起验证 | hidden states 等 | draft token | draft 模型 |
 
 Table: Worker 层的模块
 
@@ -458,17 +613,21 @@ Table: Worker 层的模块
 
 Table: 各层共用的模块
 
-## 四、逻辑视图（下）：模块怎样配合
+## 五、逻辑视图（下）：模块怎样配合
 
 上一章逐个看了模块。这一章看它们怎样一起完成一步：谁调用谁，中间传什么，各自拿着哪些数据。
 
 ### 1. 一步里谁调用谁
 
-总图按层摆放，下面这张图画的是一步里的调用方向。编号是 `step()` 里的四步，名字就是函数名：
+总图按层摆放，下面这张图画的是一步里的调用方向。EngineCore 框里的编号是 `step()` 的四步。线有三种：
+
+- **细线**是同一个进程里的函数调用，写着函数名，「→」后面是返回值。
+- **粗线**是进程之间的消息，写着传的对象。
+- **虚线**是读写显存和卡间通信。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
-%% 图：vLLM 的逻辑视图：CPU 上的控制面只处理元数据，GPU 上的数据面只处理张量，两者只经 SchedulerOutput / ModelRunnerOutput 交互
+%% 图：一步里谁调用谁：细线是函数调用，粗线是进程间消息，虚线是读写显存和卡间通信
 flowchart TB
     Client["Client / OpenAI SDK"]
 
@@ -476,7 +635,7 @@ flowchart TB
         direction TB
         API["<b>API Server</b><br/>• FastAPI + uvicorn"]
         AsyncLLM["<b>AsyncLLM</b><br/>• Renderer、InputProcessor：对话变成 token id<br/>• EngineCoreClient：收发消息<br/>• OutputProcessor：token id 变回文本"]
-        EngineCore["<b>EngineCore：step()</b><br/>• 1、scheduler_output = schedule()<br/>• 2、execute_model(scheduler_output)<br/>• 3、model_output = sample_tokens(grammar_output)<br/>• 4、update_from_output(scheduler_output, model_output)"]
+        EngineCore["<b>EngineCore：step()</b><br/>1. scheduler_output = schedule()<br/>2. execute_model(scheduler_output)<br/>3. model_output = sample_tokens(grammar_output)<br/>4. update_from_output(scheduler_output, model_output)"]
         Scheduler["<b>Scheduler</b><br/>• 请求状态<br/>• 每步给谁几个 token"]
         SOManager["<b>StructuredOutputManager</b><br/>• 语法约束 bitmask"]
         KC["<b>KVConnector</b><br/>• 显存以外有没有现成的 KV"]
@@ -499,22 +658,23 @@ flowchart TB
         NCCL["<b>NCCL</b><br/>• rank 之间 all-reduce / P2P"]
     end
 
-    Client -->|HTTP| API
-    API --> AsyncLLM
-    AsyncLLM -->|"EngineCoreRequest（ZMQ）"| EngineCore
-    EngineCore -->|"1、schedule()<br/>4、update_from_output()"| Scheduler
-    Scheduler --> SOManager
-    Scheduler --> KC
-    Scheduler --> KVCacheManager
-    KVCacheManager --> BlockPool
+    Client ==>|"HTTP 请求"| API
+    API -->|"generate()<br/>→ RequestOutput 流"| AsyncLLM
+    AsyncLLM ==>|"EngineCoreRequest<br/>（ZMQ）"| EngineCore
+    EngineCore ==>|"EngineCoreOutputs<br/>（ZMQ）"| AsyncLLM
+    EngineCore -->|"schedule()<br/>→ SchedulerOutput<br/>get_grammar_bitmask()<br/>→ GrammarOutput<br/>update_from_output()<br/>→ EngineCoreOutputs"| Scheduler
+    Scheduler -->|"grammar_bitmask()<br/>→ bitmask"| SOManager
+    Scheduler -->|"get_num_new_<br/>matched_tokens()<br/>→ token 数"| KC
+    Scheduler -->|"get_computed_blocks()<br/>allocate_slots()<br/>→ block"| KVCacheManager
     BlockPool ~~~ EX
-    EngineCore ==>|"2、execute_model()<br/>3、sample_tokens()"| EX
-    EX ==>|"SchedulerOutput<br/>广播给每个 rank"| Worker
+    KVCacheManager -->|"get_cached_block()<br/>get_new_blocks()<br/>→ block"| BlockPool
+    EngineCore -->|"execute_model()<br/>sample_tokens()<br/>→ ModelRunnerOutput"| EX
+    EX ==>|"SchedulerOutput<br/>GrammarOutput<br/>广播给每个 rank"| Worker
     Worker ==>|"ModelRunnerOutput<br/>只有 output rank 回"| EX
-    Worker --> Attn
-    Attn --> FA
-    Attn --> Mem
-    Worker -.- NCCL
+    Worker -->|"forward()<br/>→ hidden states"| Attn
+    Attn -->|"Attention kernel<br/>→ 计算结果"| FA
+    Attn -.->|"读写"| Mem
+    Worker -.->|"卡间通信"| NCCL
 
     classDef cp fill:#eaf2fb,stroke:#5b8fd6,color:#1d3557
     classDef dp fill:#fdf0e6,stroke:#d9822b,color:#5a2e0e
@@ -523,15 +683,36 @@ flowchart TB
     class API,AsyncLLM,EngineCore,Scheduler,SOManager,KC,KVCacheManager,BlockPool cp
     class Worker,Attn dp
     class FA,Mem,NCCL ext
-    class EX,Client edge
+    class Client,EX edge
 ```
+
+图上只写了函数名和返回值，主要参数列在这里：
+
+| 谁调用谁 | 函数和主要参数 | 返回什么 |
+|---|---|---|
+| API Server → AsyncLLM | `generate(prompt, sampling_params, request_id)` | 异步生成器，逐个产出 `RequestOutput` |
+| EngineCore → Scheduler | `schedule()` | `SchedulerOutput` |
+| EngineCore → Executor | `execute_model(scheduler_output)` | 通常是 `None`：forward 的结果先留在 Worker 里，等 `sample_tokens()` 再采样 |
+| EngineCore → Scheduler | `get_grammar_bitmask(scheduler_output)` | `GrammarOutput`；没有请求用到时是 `None` |
+| EngineCore → Executor | `sample_tokens(grammar_output)` | `ModelRunnerOutput` |
+| EngineCore → Scheduler | `update_from_output(scheduler_output, model_output)` | `EngineCoreOutputs`，每个 Frontend 一份 |
+| Scheduler → KVCacheManager | `get_computed_blocks(request)` | 命中的 block、命中的 token 数等 |
+| Scheduler → KVCacheManager | `allocate_slots(request, num_new_tokens)` | 新分到的 block；不够时是 `None` |
+| Scheduler → KVCacheManager | `free(request)` | 无 |
+| Scheduler → KVConnector | `get_num_new_matched_tokens(request, num_computed_tokens)` | 外面还有几个 token 的 KV，是否异步加载 |
+| Scheduler → StructuredOutputManager | `grammar_bitmask(requests, request_ids, …)` | 每个请求一行 bitmask |
+| KVCacheManager → BlockPool | `get_cached_block(block_hash, …)` | 缓存里的 block，没有就是 `None` |
+| KVCacheManager → BlockPool | `get_new_blocks(num_blocks)` | 从空闲队列取出的 block |
+| KVCacheManager → BlockPool | `free_blocks(ordered_blocks)` | 无 |
+
+Table: 一步里的主要调用、参数和返回值（vLLM v0.35.0）
 
 **说明**：
 
 - **EngineCore 是中间人**。Scheduler 和 Executor 互相不认识，都由 EngineCore 调用。它从 `schedule()` 拿到 `SchedulerOutput`，传给 `execute_model()`；`ModelRunnerOutput` 经 Executor 返回，再传给 `update_from_output()`。
 - **KV block 只由 Scheduler 去要**。分到了 block，请求才能算；没有 block，就得等。所以「能不能算」和「有没有地方放 KV」是同一个决定。
 - **Worker 不会反过来问 Scheduler**。它收到什么就算什么。
-- **粗箭头是控制面和数据面之间唯一的来往**，下一节单独看。
+- **Executor 和 Worker 之间的那一对粗线，是控制面和数据面之间唯一的来往**，下一节单独看。单卡时 Worker 就在 EngineCore 进程里，这一对粗线变成普通的函数调用。
 
 ### 2. 控制面与数据面：过界的只有整数
 
@@ -553,6 +734,18 @@ vLLM 把系统分成两半：
 - **回的是 `ModelRunnerOutput`**，主体是每个请求采样出的 token id，只由 output rank 发一份。需要时再带上 logprobs。
 - **从不过界的是权重、激活和 KV Cache**。控制面里的「block」只是一个小对象，记着 block id、ref_cnt 和 hash；真正的 K、V 在显存里，block id 就是它的下标。
 - **激活在 Worker 之间直接传**，走 NCCL，不经过 EngineCore。
+
+这条分界在五个视图里都看得到：
+
+| 视图 | 控制面 | 数据面 |
+|---|---|---|
+| 逻辑视图 | Frontend 层、Engine 层：只处理元数据 | Worker 层：只处理张量 |
+| 进程视图 | API Server、EngineCore 进程 | Worker 进程 |
+| 开发视图 | Python：`vllm/v1/engine/`、`vllm/v1/core/` | PyTorch、CUDA、Triton：`vllm/model_executor/`、`csrc/` |
+| 部署视图 | 只占 CPU | 每个 rank 占一张 GPU |
+| 场景视图 | 每步开头排一次，结尾更新一次 | 每步中间算一次 |
+
+Table: 控制面与数据面在五个视图里的样子
 
 有三个例外，光传整数不够。它们过界时都在 CPU 内存里，和权重、KV 相比小得多：
 
@@ -602,7 +795,7 @@ Python 慢，但只要它和 GPU 的时间重叠，就看不出来。假设 CPU 
   - 完整的时序见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)。
 - **前提是 CPU 比 GPU 快**。模型越小、卡越快、并发越高，这个前提越难满足。
 
-前提不满足时影响很大。vLLM 团队在 [v0.6.0 的发布说明](https://vllm.ai/blog/2024-09-05-perf-update)里给过一组优化之前的数字：Llama-3-8B 跑在单张 H100 上，HTTP 服务占 33% 的时间，调度占 29%，GPU 计算只占 38%。后来把 Frontend 搬进单独的进程、异步调度，都是冲着它来的。
+前提不满足时，就会出现[理念二](#3-理念二不让-gpu-等-cpu)里的情况：GPU 计算只占 38% 的时间。把 Frontend 搬进单独的进程、异步调度，都是冲着它来的。
 
 > [!NOTE] Java 经验参照：热点之外的那层可以慢
 >
@@ -634,11 +827,28 @@ block id 怎样分配和命中，见[《KV Cache》](/kv-cache-memory-core.html)
 >
 > `Request` 和 `RequestState` 的关系，像数据库里的一行和靠消息增量更新的本地缓存。有一处不一样：本地缓存发现不一致，可以丢掉重读；这里没有这条路，只能靠每一步的消息不丢、不重。所以 Worker 出错退出时，整个引擎也跟着停，而不是丢掉这个 Worker 接着跑。
 
-## 五、进程视图：模块跑在哪，怎样通信
+### 4. 六个可以替换的接口
+
+前面的调用关系里，EngineCore 和 Scheduler 从不关心对方具体是哪个实现。[理念五](#6-理念五核心稳定变化留在接口后面)就落在这几处：
+
+| 什么会变 | 接口 | 怎样换 |
+|---|---|---|
+| 怎样拉起 Worker | `Executor` | `--distributed-executor-backend`：`mp`、`ray`，或自己写的类 |
+| 调度策略 | `SchedulerInterface` | `--scheduler-cls` |
+| KV 存到哪、怎样传 | `KVConnectorBase_V1` | `--kv-transfer-config` 里指定名字或模块路径 |
+| Attention 怎样算 | Attention Backend | 由 Platform 按硬件和模型自动选，也可以指定 |
+| 模型结构 | `ModelRegistry` | 装一个 Plugin 包 |
+| 硬件 | `Platform` | 装一个 Plugin 包 |
+
+Table: 六个可以替换的地方
+
+加一种模型或一种硬件，换的是接口后面的实现，EngineCore 和 Scheduler 都不用改。
+
+## 六、进程视图：模块跑在哪，怎样通信
 
 ### 1. 三类进程
 
-模块按职责分，进程按运行时分。在线服务把上面这些模块放进三类进程：
+模块按职责分，进程按运行时分。文本处理单独成一个进程，是[理念二](#3-理念二不让-gpu-等-cpu)的「挪开」；调度和计算分成两类进程，是[理念四](#5-理念四控制面与数据面分离)。在线服务把上面这些模块放进三类进程：
 
 ![模块分别落在 API Server、EngineCore、Worker 三类进程里，以及进程之间的消息](/img/in-post/vllm-architecture-overview-processes.svg)
 
@@ -676,7 +886,7 @@ block id 怎样分配和命中，见[《KV Cache》](/kv-cache-memory-core.html)
 - **去的时候写一次，每个 Worker 都读**。TP=8 时，8 张卡各有 1/8 的权重，要一起算同一个 batch。这一步有谁、各算几个 token、KV 写到哪个 block，8 个 rank 必须一致，forward 里的 all-reduce 才对得上。
 - **回的时候只有一个 Worker 发**，叫 output rank。TP 的各个 rank 采样结果相同，收一份就够；PP 只有最后一段算得出 logits，所以由最后一段的第一个 rank 来回。
 
-## 六、开发视图：模块在哪个目录，编译成什么
+## 七、开发视图：模块在哪个目录，编译成什么
 
 前面按职责和进程分过组，这一章按源码目录分组。
 
@@ -818,7 +1028,7 @@ flowchart LR
 
 Python 怎样调到这些 kernel，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#3-forward-里的-kernel-从哪来python-怎样调到-c--cuda--triton)。
 
-## 七、部署视图：进程怎样落到 GPU 上
+## 八、部署视图：进程怎样落到 GPU 上
 
 ### 1. 进程数怎样算
 
@@ -995,7 +1205,7 @@ flowchart TB
 
 还有一种部署不在这五种里：把 Prefill 和 Decode 拆到两组不同的 vLLM 上，中间传 KV。每一组仍是上面的某一种，见[《PD 分离》](/prefill-decode-disaggregation.html)。
 
-## 八、场景视图（+1）：沿着时间走一遍
+## 九、场景视图（+1）：沿着时间走一遍
 
 前四个视图是静止的：模块、进程、目录、机器。这一章让它们动起来，看两件事：实例怎样启动，一个请求怎样走完全程。
 
@@ -1114,66 +1324,25 @@ Table: 一个请求在各处的对象
 2. **长期状态只有两份**，就是加粗的两行：`Request` 是权威，在控制面；`RequestState` 是副本，在数据面。其余的都是消息，读完就丢，所以换一种传法也不影响两头的模块。
 3. **文本只在 API Server 出现**，正好是 Frontend 层的范围。
 
-## 九、设计理念：五个关键的决定
-
-### 1. 控制面与数据面分离
-
-这是最根本的一个决定，五个视图里都看得到它：
-
-| 视图 | 控制面 | 数据面 |
-|---|---|---|
-| 逻辑视图 | Frontend 层、Engine 层：只处理元数据 | Worker 层：只处理张量 |
-| 进程视图 | API Server、EngineCore 进程 | Worker 进程 |
-| 开发视图 | Python：`vllm/v1/engine/`、`vllm/v1/core/` | PyTorch、CUDA、Triton：`vllm/model_executor/`、`csrc/` |
-| 部署视图 | 只占 CPU | 每个 rank 占一张 GPU |
-| 场景视图 | 每步开头排一次，结尾更新一次 | 每步中间算一次 |
-
-Table: 控制面与数据面在五个视图里的样子
-
-- **理由**：决定要灵活、要全局一致，只需要整数；计算要快，要靠近显存。两者的要求不同，分开以后各用各的语言，各自扩展，还能同时干活。
-- **代价**：元数据和实物各一份，必须一直对得上；CPU 比 GPU 慢时，控制面就成了瓶颈。
-
-### 2. Frontend 再从控制面里分出来
-
-- **理由**：一步 Decode 只有约 10 ms。tokenize 和拼 JSON 忽快忽慢，几十个请求一起来，几毫秒就没了。Python 有 GIL，一个进程里同一时刻只有一个线程在执行 Python 代码，放在一起，文本处理就会拖住下一步的调度。
-- **代价**：多一次进程间通信；进程多了，启动和排查故障也更复杂。
-
-### 3. 统一按 token 数调度，不分两种阶段
-
-- **理由**：对 Scheduler 来说，每个请求只差「还有几个 token 没算」。Chunked Prefill、Prefix Cache 命中、Speculative Decoding，都变成「这一步算几个」，不需要各写一套流程。
-- **代价**：Prefill 和 Decode 挤在同一步里，长 prompt 会让别人的那一步变慢。限制每步的 token 总数能缓解，彻底分开要靠 PD 分离。
-
-见[《Scheduler》](/scheduler-batch-and-fairness.html)和[《PD 分离》](/prefill-decode-disaggregation.html)。
-
-### 4. GPU 算这一步时，CPU 排好下一步
-
-- **理由**：等 GPU 算完再排，CPU 每排一次，GPU 就空等一次。提前排好，两边就能重叠。
-- **代价**：排下一步时还不知道上一步采样出了什么。如果上一步恰好是结束符，下一步就多算了一个，要丢掉。
-
-### 5. 会变的部分留成接口
-
-模型、硬件和部署方式一直在变，主循环不应该跟着改。vLLM 在这几处留了可以替换的接口：
-
-| 什么会变 | 接口 | 怎样换 |
-|---|---|---|
-| 怎样拉起 Worker | `Executor` | `--distributed-executor-backend`：`mp`、`ray`，或自己写的类 |
-| 调度策略 | `SchedulerInterface` | `--scheduler-cls` |
-| KV 存到哪、怎样传 | `KVConnectorBase_V1` | `--kv-transfer-config` 里指定名字或模块路径 |
-| Attention 怎样算 | Attention Backend | 由 Platform 按硬件和模型自动选，也可以指定 |
-| 模型结构 | `ModelRegistry` | 装一个 Plugin 包 |
-| 硬件 | `Platform` | 装一个 Plugin 包 |
-
-Table: 六个可以替换的地方
-
-- **理由**：加一种模型或一种硬件，EngineCore 和 Scheduler 不用改。
-- **代价**：多一层抽象。为了性能，有些模型和硬件仍要写专门的 kernel，见[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)和[《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html)。
-
 ## 十、本文小结
 
+- **三个目标**：不浪费显存，不浪费 GPU 时间，跟得上变化。
 - **三层**：Frontend 层转换文本，Engine 层做决定，Worker 层做计算。
 - **一条分界**：控制面只传 id 和数量，张量只在 GPU 上和 GPU 之间。
 - **三类进程**：API Server、EngineCore、Worker，和三层一一对应，之间只传消息。
 - **一个循环**：schedule、execute、update，每生成一个 token 转一圈。
+
+五条理念在架构里各有落点：
+
+| 设计理念 | 落在哪些模块和机制上 | 本文哪里讲 |
+|---|---|---|
+| 像操作系统管内存那样管显存 | KVCacheManager、BlockPool、KVConnector | [第四章](#四逻辑视图上分层与模块) |
+| 不让 GPU 等 CPU | API Server 单独的进程、Async Scheduling、每步只传增量 | [第五章](#五逻辑视图下模块怎样配合)、[第六章](#六进程视图模块跑在哪怎样通信) |
+| 所有工作都折算成 token 数 | Scheduler、`SchedulerOutput` | [第四章](#四逻辑视图上分层与模块) |
+| 控制面与数据面分离 | 三层之间的分界、两道进程边界 | [第五章](#五逻辑视图下模块怎样配合)、[第六章](#六进程视图模块跑在哪怎样通信) |
+| 核心稳定，变化留在接口后面 | Executor、Attention Backend、Plugin、Platform 等 | [第五章](#五逻辑视图下模块怎样配合) |
+
+Table: 五条理念和对应的模块
 
 [《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html#六由此引出的问题)列出的问题里，有四个落在引擎内部，每一个都有模块承担：
 
@@ -1186,28 +1355,39 @@ Table: 六个可以替换的地方
 
 Table: 四问与承担的模块
 
-后面各篇从 L0 往里走一层，每次打开图上的几个框：
+后面各篇从 L0 往里走一层，每次打开图上的几个框。[第二章](#二功能与边界)列的功能，也在这里对上模块：
 
-| 打开哪里 | 里面要回答的问题 | 文章 |
-|---|---|---|
-| Renderer、InputProcessor | messages 怎样变成 token | [《从 messages 到 token》](/messages-to-tokens-chat-template.html) |
-| **Scheduler** | 这一步给谁算，显存不够时让谁退出 | [《Scheduler》](/scheduler-batch-and-fairness.html) |
-| **KVCacheManager** | KV 怎样分块、共用、回收 | [《KV Cache》](/kv-cache-memory-core.html) |
-| **ModelRunner**、Attention Backend、Speculator | id 怎样变成张量，怎样算得更快 | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
-| OutputProcessor | token 怎样变回文本，tool call 怎样切出来 | [《从 token 到响应》](/tokens-to-response-output-parsing.html) |
-| **Executor、Worker** | 模型怎样切到多张卡上 | [《Multi-GPU》](/multi-gpu-scaling-strategies.html) |
-| KVConnector | KV 怎样在实例之间、显存之外流动 | [《PD 分离》](/prefill-decode-disaggregation.html)、[《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
-| Scheduler、ModelRunner 的扩展 | 同一个 batch 里带着不同的 LoRA 和图片 | [《multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html) |
-| Sampler、StructuredOutputManager | 每个请求怎样按自己的规则选 token | [《采样参数与结构化输出》](/output-shapes-sampling-and-structured-output.html) |
-| VllmConfig、Metrics | 从症状找到该改的参数 | [《线上调优》](/tuning-from-symptoms-to-parameters.html) |
-| Model、Plugin | 新模型怎样接进来 | [《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html) |
-| Platform | 新硬件怎样接进来 | [《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html) |
+| 功能 | 靠哪些模块 | 里面要回答的问题 | 文章 |
+|---|---|---|---|
+| 在线服务，兼容 OpenAI API | API Server、Renderer、InputProcessor | messages 怎样变成 token | [《从 messages 到 token》](/messages-to-tokens-chat-template.html) |
+| Continuous Batching | **Scheduler** | 这一步给谁算，显存不够时让谁退出 | [《Scheduler》](/scheduler-batch-and-fairness.html) |
+| PagedAttention、Prefix Cache | **KVCacheManager** | KV 怎样分块、共用、回收 | [《KV Cache》](/kv-cache-memory-core.html) |
+| 高效 kernel、CUDA Graph、Quantization、Speculative Decoding | **ModelRunner**、Attention Backend、Speculator | id 怎样变成张量，怎样算得更快 | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
+| Streaming、Reasoning、Tool Calling | OutputProcessor、Parser | token 怎样变回文本，tool call 怎样切出来 | [《从 token 到响应》](/tokens-to-response-output-parsing.html) |
+| TP、PP、DP、EP | **Executor、Worker** | 模型怎样切到多张卡上 | [《Multi-GPU》](/multi-gpu-scaling-strategies.html) |
+| PD 分离 | KVConnector | KV 怎样从一个实例传到另一个 | [《PD 分离》](/prefill-decode-disaggregation.html) |
+| KV Offloading 与共享 | KVConnector | KV 怎样存到显存以外，几个实例怎样共用 | [《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
+| Multi-LoRA、多模态输入 | Scheduler、ModelRunner 的扩展 | 同一个 batch 里怎样带着不同的 LoRA 和图片 | [《multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html) |
+| Sampling、Structured Output | Sampler、StructuredOutputManager | 每个请求怎样按自己的规则选 token | [《采样参数与结构化输出》](/output-shapes-sampling-and-structured-output.html) |
+| 支持新模型 | Model、Plugin | 新模型怎样接进来 | [《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html) |
+| 支持不同硬件 | Platform | 新硬件怎样接进来 | [《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html) |
+| Metrics 与调参 | Metrics、VllmConfig | 从症状找到该改的参数 | [《线上调优》](/tuning-from-symptoms-to-parameters.html) |
 
-Table: 后面各篇分别打开哪个模块
+Table: 每项功能对应的模块，以及在哪一篇打开
+
+离线批量推理的入口是 `LLM`，后面用的是同一套模块，本系列不单独成篇。
 
 ## 十一、自测
 
-1. 控制面和数据面之间传什么，不传什么？为什么共用一段前缀不用搬 KV？
+1. 一个请求的 prompt 有 2050 个 token，其中前 1984 个命中 Prefix Cache。这一步的调度结果里，它对应的数字是几？这体现了哪两条设计理念？
+
+   <details markdown="1"><summary>答案</summary>
+
+   66，也就是 2050 − 1984。命中的部分直接共用现成的 block，是「像操作系统管内存那样管显存」；命中之后只是要算的 token 变少，不需要另一套流程，是「所有工作都折算成 token 数」。
+
+   </details>
+
+2. 控制面和数据面之间传什么，不传什么？为什么共用一段前缀不用搬 KV？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -1215,7 +1395,7 @@ Table: 后面各篇分别打开哪个模块
 
    </details>
 
-2. 控制面用 Python 写，什么时候会拖慢 GPU？
+3. 控制面用 Python 写，什么时候会拖慢 GPU？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -1223,7 +1403,7 @@ Table: 后面各篇分别打开哪个模块
 
    </details>
 
-3. 一个请求能不能进入这一步，由哪个模块决定？它要先问谁？
+4. 一个请求能不能进入这一步，由哪个模块决定？它要先问谁？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -1231,7 +1411,7 @@ Table: 后面各篇分别打开哪个模块
 
    </details>
 
-4. Executor 和 Worker 都和「执行」有关，它们各在哪个进程？
+5. Executor 和 Worker 都和「执行」有关，它们各在哪个进程？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -1239,7 +1419,7 @@ Table: 后面各篇分别打开哪个模块
 
    </details>
 
-5. TP=8 时，`SchedulerOutput` 为什么要发给 8 个 Worker，`ModelRunnerOutput` 却只收一份？
+6. TP=8 时，`SchedulerOutput` 为什么要发给 8 个 Worker，`ModelRunnerOutput` 却只收一份？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -1247,7 +1427,7 @@ Table: 后面各篇分别打开哪个模块
 
    </details>
 
-6. 启动时，为什么要先加载权重，再创建 Scheduler？
+7. 启动时，为什么要先加载权重，再创建 Scheduler？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -1255,7 +1435,7 @@ Table: 后面各篇分别打开哪个模块
 
    </details>
 
-7. 有人想把 KV 存到自己的存储系统里，要改 Scheduler 吗？
+8. 有人想把 KV 存到自己的存储系统里，要改 Scheduler 吗？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -1263,7 +1443,7 @@ Table: 后面各篇分别打开哪个模块
 
    </details>
 
-8. 现象是 GPU 利用率不高，而 EngineCore 进程占满了一个 CPU 核。问题在哪一层？
+9. 现象是 GPU 利用率不高，而 EngineCore 进程占满了一个 CPU 核。问题在哪一层？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -1271,13 +1451,14 @@ Table: 后面各篇分别打开哪个模块
 
    </details>
 
-9. 把 DP 从 1 改成 2、TP 从 2 改成 4、`--api-server-count` 从 1 改成 4，各多出什么进程？
+10. 把 DP 从 1 改成 2、TP 从 2 改成 4、`--api-server-count` 从 1 改成 4，各多出什么进程？
 
-   <details markdown="1"><summary>答案</summary>
+    <details markdown="1"><summary>答案</summary>
 
-   DP：多一个 EngineCore 和它带的一组 Worker，还多一个 `DPCoordinator`；没指定 `--api-server-count` 时，API Server 也变成 2 个。TP：每个 EngineCore 多带 2 个 Worker。`--api-server-count`：只多 3 个 API Server，GPU 这边不变。
+    DP：多一个 EngineCore 和它带的一组 Worker，还多一个 `DPCoordinator`；没指定 `--api-server-count` 时，API Server 也变成 2 个。TP：每个 EngineCore 多带 2 个 Worker。`--api-server-count`：只多 3 个 API Server，GPU 这边不变。
 
-   </details>
+    </details>
 
-[^q0]: 分三层。**Frontend 层**（API Server、AsyncLLM、Renderer、InputProcessor、OutputProcessor、EngineCoreClient）负责文本和 token id 互相转换，不管先算谁。**Engine 层**（EngineCore、Scheduler、KVCacheManager、StructuredOutputManager、KVConnector、Executor）决定每一步给谁算、算几个、KV 放在哪，不管怎样算。**Worker 层**（Worker、ModelRunner、Model、Attention Backend、Sampler、Speculator）在每张 GPU 上计算，不管选哪些请求。VllmConfig、Plugin、Platform、Metrics 由各层共用。详见[第三章](#三逻辑视图上分层与模块)。
-[^q1]: 决定「算什么」的是**控制面**，在 CPU 上，只处理 request id、token id、block id；「去算」的是**数据面**，在 GPU 上，只处理权重、激活和 KV Cache。两者之间只有 `SchedulerOutput` 和 `ModelRunnerOutput`，里面都是整数。一个请求先在 API Server 变成 token id，经 ZMQ 进入 EngineCore 排队；之后每一步，EngineCore 排好，广播给所有 Worker，其中一个交回采样出的 token id，EngineCore 更新状态、进入下一步，同时把 token id 发回 API Server 变成文本。详见[第四章第 2 节](#2-控制面与数据面过界的只有整数)和[第八章](#八场景视图1沿着时间走一遍)。
+[^q0]: 目标是不浪费显存、不浪费 GPU 时间，还要跟得上模型和硬件的变化。由此有五条理念：像操作系统管内存那样管显存；不让 GPU 等 CPU；所有工作都折算成 token 数；控制面与数据面分离；核心稳定，变化留在接口后面。详见[第三章](#三设计目标与五条理念)。
+[^q1]: 分三层。**Frontend 层**（API Server、AsyncLLM、Renderer、InputProcessor、OutputProcessor、EngineCoreClient）负责文本和 token id 互相转换，不管先算谁。**Engine 层**（EngineCore、Scheduler、KVCacheManager、StructuredOutputManager、KVConnector、Executor）决定每一步给谁算、算几个、KV 放在哪，不管怎样算。**Worker 层**（Worker、ModelRunner、Model、Attention Backend、Sampler、Speculator）在每张 GPU 上计算，不管选哪些请求。VllmConfig、Plugin、Platform、Metrics 由各层共用。详见[第四章](#四逻辑视图上分层与模块)。
+[^q2]: 决定「算什么」的是**控制面**，在 CPU 上，只处理 request id、token id、block id；「去算」的是**数据面**，在 GPU 上，只处理权重、激活和 KV Cache。两者之间只有 `SchedulerOutput` 和 `ModelRunnerOutput`，里面都是整数。一个请求先在 API Server 变成 token id，经 ZMQ 进入 EngineCore 排队；之后每一步，EngineCore 排好，广播给所有 Worker，其中一个交回采样出的 token id，EngineCore 更新状态、进入下一步，同时把 token id 发回 API Server 变成文本。详见[第五章第 2 节](#2-控制面与数据面过界的只有整数)和[第九章](#九场景视图1沿着时间走一遍)。
