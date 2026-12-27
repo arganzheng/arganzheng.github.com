@@ -120,7 +120,7 @@ Table: 同一批对象在两套系统里的位置、寿命与可见范围
 | PD 分离 | `KVConnector` 抽象（NIXL / LMCache / Mooncake / …），proxy 由外部提供 | `disaggregation/` 内置 P / D 两套队列，网关原生路由 | 定位 |
 | 多级 KV 缓存 | 走 connector，仓库自带 CPU 卸载和分层存储 | 长在基数树上：host 内存 L2，`mem_cache/storage/` L3 | 出发点（挂在哪），能力已趋同 |
 | 解码的扩展 | 投机解码、结构化输出、LoRA、多模态都有 | 都有，另有前端 DSL | 时间差；DSL 来自出发点 |
-| 网关 | 外部项目 | `sgl-router`（Rust）在同一仓库 | 定位 |
+| 网关 | 独立仓库：vLLM Router（Rust），或 llm-d 等外部项目 | `sgl-router`（Rust）在同一仓库 | 定位 |
 | 硬件 | 内置平台 + 外部插件 | 内置平台 + 外部插件 | 时间差，机制已趋同 |
 
 Table: 两套系统的一句话对照
@@ -533,7 +533,7 @@ flowchart LR
 | | vLLM | SGLang |
 |---|---|---|
 | PD 分离的形态 | `KVConnector` 钩子 + 普通实例 | `disaggregation/` 模块 + `--disaggregation-mode` |
-| P / D 配对与路由 | 外部 proxy | `sgl-router` 原生，`bootstrap_room` |
+| P / D 配对与路由 | 引擎之外的 proxy 或 vLLM Router | `sgl-router` 原生，`bootstrap_room` |
 | D 侧"匹配 ≠ 就绪"的处理 | Scheduler 中 `WAITING_FOR_REMOTE_KVS` 状态（[《PD 分离》](/prefill-decode-disaggregation.html)） | `PreallocQueue` → `TransferQueue` 两级队列 |
 | 传输实现 | NIXL、Mooncake、LMCache、<span class="inline-tip" data-tip="Modular RDMA Interface：AMD 的 MoE 通信库">MoRI</span> IO 等 connector | Mooncake（默认）、NIXL、Mori、Ascend |
 | CPU 卸载 | `offloading_connector.py` | `UnifiedRadixCache` 的 host 层（L2） |
@@ -570,7 +570,7 @@ Table: 解码扩展的清单对照
 |---|---|---|
 | OpenAI 兼容 API | chat / completions / responses（`entrypoints/openai/`），embed / classify / score 在 `entrypoints/pooling/`，transcription 在 `speech_to_text/`；另有 Anthropic、Cohere 兼容入口 | chat / completions / responses / embedding / rerank / score / classify / tokenize / transcription（`entrypoints/openai/`）；另有 Anthropic、Ollama 兼容入口 |
 | 原生 API | `LLM` / `AsyncLLM` Python 类，gRPC server | `/generate` HTTP 接口、`Engine` 类、gRPC server |
-| 网关 / 路由 | 外部项目（production-stack、llm-d、AIBrix 等） | `sgl-router`（Rust）：一个路由服务一个模型；`power_of_two`（默认）、`cache_aware`、`session_aware` 三种策略；PD 路由、重试与熔断、按请求长度分组；静态地址或 Kubernetes 发现实例 |
+| 网关 / 路由 | 不在引擎仓库里。vLLM 组织下另有 [vLLM Router](https://github.com/vllm-project/router)（Rust）：`kv_aware`、`cache_aware`、`power_of_two`、`consistent_hash` 等策略，PD 路由、重试与熔断、Kubernetes 发现实例；AIBrix 管 Kubernetes 上的部署与扩缩。也可以接 llm-d、Dynamo 等外部项目 | `sgl-router`（Rust）：一个路由服务一个模型；`power_of_two`（默认）、`cache_aware`、`session_aware` 三种策略；PD 路由、重试与熔断、按请求长度分组；静态地址或 Kubernetes 发现实例 |
 | 硬件 | `platforms/`：CUDA、ROCm、TPU、XPU、CPU；外部插件（Ascend 等，entry point `vllm.platform_plugins`） | `platforms/`：CUDA、ROCm、NPU、XPU、MUSA、MLU、CPU、MPS 等；外部插件（entry point `sglang.srt.platforms`） |
 | 模型清单 | `model_executor/models/` 291 个 `.py`，另有 `models/` 下 21 个按模型分的目录 | `models/` 291 个 `.py` |
 | 指标 | Prometheus `/metrics`，`vllm bench` | Prometheus `/metrics`，`sglang.benchmark.server_traffic` |
@@ -579,9 +579,9 @@ Table: 解码扩展的清单对照
 
 Table: 入口与生态对照
 
-一个常被忽略的差别是**网关的归属**。vLLM 仓库只管单个实例，多实例的路由、prefix 亲和、PD 配对、弹性伸缩是另外几个项目的事；SGLang 把 Rust 写的网关放进同一个仓库。`sgl-router` 收到请求后先做 tokenize，再决定发给谁：`cache_aware` 策略看哪个实例缓存的前缀最长（至少命中 1024 个 token 才算数），够长就优先发给它，否则按负载挑。它判断前缀靠的是各实例上报的 KV 事件，在路由里拼出一份全局的前缀索引，不去读实例内部的树。
+一个常被忽略的差别是**网关的归属**。vLLM 的引擎仓库只管单个实例，多实例的路由、prefix 亲和、PD 配对、弹性伸缩放在另外几个项目里：有 vLLM 组织自己的（vLLM Router、AIBrix），也有外部的（llm-d、Dynamo）。SGLang 把 Rust 写的网关放进同一个仓库。两个路由器还有渊源：vLLM Router 是从 SGLang 早期的网关分出来的，所以策略名称很像。`sgl-router` 收到请求后先做 tokenize，再决定发给谁：`cache_aware` 策略看哪个实例缓存的前缀最长（至少命中 1024 个 token 才算数），够长就优先发给它，否则按负载挑。它判断前缀靠的是各实例上报的 KV 事件，在路由里拼出一份全局的前缀索引，不去读实例内部的树。
 
-vLLM 也能发布 KV 事件，外部的路由项目同样可以做前缀亲和。差别在于谁来保证两头对得上：SGLang 改了上报格式，路由在同一个仓库里一起改；vLLM 要靠约定好的接口和别的项目配合。
+vLLM 也能发布 KV 事件，vLLM Router 的 `kv_aware` 策略就是靠它同时看 KV 命中和实例负载。差别在于谁来保证两头对得上：SGLang 改了上报格式，路由在同一个仓库里一起改；vLLM 的引擎和路由器分开发布，要靠约定好的接口配合，升级时要核对两边的版本。
 
 ## 十一、怎么选：按工作负载，不按排行榜
 
@@ -608,7 +608,7 @@ vLLM 也能发布 KV 事件，外部的路由项目同样可以做前缀亲和�
 | 模型 / 量化格式覆盖面、与 HF 生态的贴合 | 两者都行 | 模型文件数已经一样多（十）；直接查你要的那个模型 |
 | 需要 KV 多级缓存（CPU、外部存储）且不想引入第三方 | 两者都行 | vLLM 自带 CPU 卸载与分层存储，SGLang 自带 L2 / L3（八） |
 | 已有 Ray / Kubernetes 编排与 vLLM 社区的部署栈 | vLLM | 外部生态围绕 vLLM 实例设计（十） |
-| 需要网关、PD 配对、熔断开箱即用 | SGLang | `sgl-router`（八、十）；它一个实例只服务一个模型，多模型要自己在前面再分一层 |
+| 需要网关、PD 配对、熔断 | 两边都有 | SGLang 的 `sgl-router` 随引擎仓库一起发布，一个实例只服务一个模型；vLLM 用独立发布的 vLLM Router，要自己核对版本（八、十） |
 | 需要把推理嵌进 Python 程序（离线批处理、RL rollout） | 两者都行 | `LLM` 类 vs `Engine` 类；RL 框架两边都有集成 |
 | 结构化输出重、JSON 模板固定 | 没有明显倾向 | 两边都是 xgrammar + bitmask（九） |
 | 团队更熟悉哪一边的源码 | 那一边 | 两边的调优都要读源码，第三至六章的结构差异决定了排障时看哪里 |

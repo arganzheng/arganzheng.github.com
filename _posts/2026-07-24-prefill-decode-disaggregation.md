@@ -1162,7 +1162,7 @@ Table: 系统协同中 vLLM 与外部系统的分工
 
 **说明**：
 
-- **示例 Proxy 只做轮流分配**。`toy_proxy_server.py` 依次选下一个 P 和下一个 D，不看负载，也不看缓存，只适合验证功能。生产环境用 llm-d、Dynamo、production-stack 这类系统，各自覆盖的部分不同。
+- **示例 Proxy 只做轮流分配**。`toy_proxy_server.py` 依次选下一个 P 和下一个 D，不看负载，也不看缓存，只适合验证功能。生产环境用 [vLLM Router](https://github.com/vllm-project/router)（vLLM 组织自己的路由器，支持 PD 路由），或 llm-d、Dynamo 这类更大的系统，各自覆盖的部分不同。
 - **KV 事件只提供观察能力**。Connector 的 `take_events()` 与本地块事件不一定发布相同粒度的信息，用之前要核对。
 - **双向传输**默认关闭，两侧都要打开，并且要求 PP = 1。D 上的块保留 `decoder_kv_blocks_ttl`（默认 480 秒，心跳不续期）；远端能提供的 token 少于 `kv_recompute_threshold`（默认 64）时，P 直接重算。配套的有状态 Proxy 是 `examples/disaggregated/disaggregated_serving/disagg_proxy_multiturn.py`，它保存 D 返回的交接参数，下一轮交给 P。
 - **vLLM 的加载失败回退只覆盖恢复 Prompt KV 这一部分**，没有完整的跨实例流式故障恢复。已经生成了几百个 token 之后 D 崩溃，要靠上层重放或快照。
@@ -1203,7 +1203,7 @@ flowchart TB
 | **Mooncake Store** | 分布式对象 / KV 存储能力 | 有 `MooncakeStoreConnector` 接入；不等同于直接 P→D Connector |
 | **LMCache** | KV 缓存、复用与分层管理 | 有 `LMCacheConnectorV1`、`LMCacheMPConnector` 等接入；传输可使用 NIXL 等机制 |
 | **OffloadingConnector** | 为实例接入 KV 卸载与加载 | 可只改善单实例缓存容量或复用，并不必然发生 PD 分离 |
-| **外部 Serving 编排系统** | 池级路由、容量、部署与可靠性等 | llm-d、Dynamo、production-stack 等项目覆盖其中不同部分，具体能力需按版本核实 |
+| **引擎之外的 Serving 系统** | 池级路由、容量、部署与可靠性等 | vLLM Router 管路由，AIBrix、production-stack 管 Kubernetes 部署，llm-d、Dynamo 范围更大；这些项目覆盖其中不同部分，具体能力需按版本核实 |
 
 Table: PD 分离生态组件各自站在哪一层
 
