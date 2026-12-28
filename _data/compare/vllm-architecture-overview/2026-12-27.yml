@@ -15,6 +15,30 @@ changes:
     new: c-edge-new.webp
     what: "第二章按系统上下文来写：和谁打交道，谁发起，交互什么，两边各负责什么。写明工具由 Agent 执行，KV 可以离开实例。"
     why: "读者评论：功能表讲的是实现手段；这一章应该是上下文视图；工具调用不是 vLLM 执行的；「这条线」指什么不清楚。"
+  - title: "图 3：标题不再折行"
+    old: c-goal-old.webp
+    new: c-goal-new.webp
+    what: "方框加宽，五条理念的标题都放在一行；理念二、理念三的用词跟着正文改。"
+    why: "读者评论：差一个字就换行，不好看。"
+  - title: "理念一：为什么叫 PagedAttention"
+    new: c-paged-new.webp
+    what: "加提示块：它包含分块存放的 KV Cache，加上认得 block 表的 Attention kernel。"
+    why: "读者评论：名字里带 Attention，容易以为只是存储方式。"
+  - title: "理念二：三个办法换成专业词汇，配图和例子"
+    old: c-idea2-old.webp
+    new: c-idea2-new.webp
+    what: "「挪开、重叠、减少」改成「进程隔离、异步调度、增量传输」；新增一张图，每个办法画出之前与之后。"
+    why: "读者评论：原来的用词太口语，也不好懂；最好和理念一一样有图有例子。"
+  - title: "理念三：调度任务统一抽象成 token 数"
+    old: c-idea3-old.webp
+    new: c-idea3-new.webp
+    what: "「所有工作」改成「调度任务」，「折算」改成「抽象」；小结、自测、总结篇、讲义一起改。"
+    why: "读者评论：「所有工作」不具体，「折算」不合适。"
+  - title: "理念五：点明用了哪种设计模式"
+    old: c-idea5-old.webp
+    new: c-idea5-new.webp
+    what: "写明是依赖倒置加策略模式；用 Java 经验参照说明它和模板方法的区别，以及 vLLM 里哪一处才是模板方法。"
+    why: "读者评论：看起来像 Template 设计模式。"
   - title: "可以替换的接口 → 插件化"
     old: c-spi-old.webp
     new: c-spi-new.webp

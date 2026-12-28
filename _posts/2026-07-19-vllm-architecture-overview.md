@@ -165,15 +165,15 @@ Table: vLLM 和每个外部系统的边界
 对照论文、发布文章和源码，vLLM 的做法可以归纳成五条理念（这是本文的归纳，不是官方列的清单）：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：三个目标和五条理念：前三条都要靠理念四，理念五专管跟上变化
 flowchart TB
     T1["目标：不浪费显存"]
     T2["目标：不浪费 GPU 时间"]
     T3["目标：跟得上变化"]
     P1["<b>理念一：像操作系统管内存那样管显存</b><br/>• 切成 block，用多少分多少<br/>• 相同的开头共用"]
-    P2["<b>理念二：不让 GPU 等 CPU</b><br/>• 挪开、重叠、减少 CPU 的活"]
-    P3["<b>理念三：所有工作都折算成 token 数</b><br/>• 一套调度支持多种优化"]
+    P2["<b>理念二：不让 GPU 等 CPU</b><br/>• 进程隔离、异步调度、增量传输"]
+    P3["<b>理念三：调度任务统一抽象成 token 数</b><br/>• 一套调度支持多种优化"]
     P4["<b>理念四：控制面与数据面分离</b><br/>• 决定在 CPU，计算在 GPU<br/>• 之间只传 id 和数量"]
     P5["<b>理念五：核心稳定，变化留在接口后面</b><br/>• 换模型、硬件、部署方式<br/>• 主循环不用改"]
     T1 --> P1
@@ -209,11 +209,18 @@ flowchart TB
 - **共用就是写同一个编号**。R1、R2 的开头相同，两张表都写 block 1，不用复制，也不用重算。Prefix Cache 就是这样来的。
 - **图上每个 block 放 4 个 token，是为了好画**。v0.35.0 默认放 64 个。
 
+> [!NOTE] 为什么叫 PagedAttention，不叫 Paged KV Cache
+>
+> 因为它包含两个部分，缺一不可：
+>
+> - **存储**：KV Cache 切成固定大小的 block，按需分配，逻辑上连续，物理上不连续。block 里放的就是 K 和 V，没有别的东西。
+> - **计算**：普通的 Attention kernel 要求 K、V 是一整段连续的数组。分了 block 以后，要换成认得 block 表的 kernel，它按表里的编号算出地址，直接到各个 block 里读，不用先把 K、V 拼到一起。
+
 **体现在架构上**：Engine 层有专门的模块管 block，像操作系统的内存管理器。它记着每个请求占哪些 block、每个 block 有几个请求在用。block 不够时，让一个请求退出来，以后重算；也可以把 KV 挪到显存以外，像内存换出到磁盘。
 
 **代价**：
 
-- KV 不连续了，普通的 Attention kernel 读不了，要用认得这张表的 kernel。
+- Attention kernel 要专门写，现成的不能直接用。
 - 每一步都要查账、记账，这部分时间花在 CPU 上，所以理念二更加重要。
 
 和操作系统逐项对照，见[《KV Cache》](/kv-cache-memory-core.html#2-页表思想的映射操作系统虚拟内存在推理系统中的重现)。
@@ -234,9 +241,17 @@ GPU 越快，一步越短，CPU 这部分就越显眼。
 
 **理念**：CPU 的活不能占用 GPU 的时间。办法有三个：
 
-1. **挪开**：和这一步无关的活，放到别的进程。tokenize、拼 JSON 忽快忽慢，几十个请求一起来，几毫秒就没了。Python 有 GIL，一个进程里同一时刻只有一个线程在执行 Python 代码，放在一起就会拖住下一步的调度。
-2. **重叠**：GPU 在算这一步时，CPU 已经在排下一步。这叫 Async Scheduling，时间怎样省下来见[第五章第 2 节](#2-控制面与数据面过界的只有整数)的图。
-3. **减少**：Worker 留着上一步的状态，每步只收增量。一个请求的几千个 prompt token id 只传一次，不用每步重传。
+1. **进程隔离**：文本处理放到单独的进程，不和调度抢 GIL。
+2. **异步调度**（Async Scheduling）：GPU 在算第 N 步时，CPU 同时排第 N+1 步。
+3. **增量传输**：Worker 留着每个请求的状态，每步只传变化的部分。
+
+![让 GPU 不等 CPU 的三个办法：进程隔离、异步调度、增量传输，各自的之前与之后](/img/in-post/vllm-architecture-overview-cpu-gpu.svg)
+
+**说明**：
+
+- **进程隔离**。Python 有 GIL，一个进程里同一时刻只有一个线程在执行 Python 代码。图中来了一个新请求，tokenize 占了 6 ms，第 2 步的调度只能往后推，GPU 空等 9 ms。分到两个进程以后，tokenize 再慢也不影响调度，GPU 只等调度自己的 3 ms。
+- **异步调度**。剩下的这 3 ms，靠提前排下一步省掉：每步从 13 ms 降到 10 ms。上一步的结果还没出来，下一步怎么排，见[第五章第 2 节](#2-控制面与数据面过界的只有整数)。
+- **增量传输**。每步都传全量，要重复打包、发送几千个 token id，请求越长越慢。Worker 记下这些以后，后面每步只要告诉它「R1 再算 1 个 token」；写满一个 block 时，再加上新分到的 block id。
 
 **体现在架构上**：Frontend 是单独的进程；EngineCore 只管调度和执行；Worker 里每个请求留一份状态。
 
@@ -246,11 +261,11 @@ GPU 越快，一步越短，CPU 这部分就越显眼。
 - 排下一步时，还不知道上一步采样出了什么。如果恰好是结束符，下一步就多算了一个 token，要丢掉。
 - Worker 留的状态是副本，必须一直和 Engine 层对得上。
 
-### 4. 理念三：所有工作都折算成 token 数
+### 4. 理念三：调度任务统一抽象成 token 数
 
 **问题**：Prefill 一次算几千个 token，Decode 一次算 1 个，看上去是两种工作。再加上长 prompt 要切开、前缀有现成的 KV、投机解码一次验证好几个，如果每种情况各写一套调度，就很难放到一起用。
 
-**理念**：不管哪种工作，都是「这个请求还有几个 token 没算」。一步的调度结果，核心就是一个字典 `{request_id: num_tokens}`。各种情况只是数字不同：
+**理念**：不管是哪种调度任务，在 Scheduler 看来都是「这个请求还有几个 token 没算」。一步的调度结果，核心就是一个字典 `{request_id: num_tokens}`。各种情况只是数字不同：
 
 | 情况 | 例子 | 这一步的数字 |
 |---|---|---|
@@ -294,6 +309,17 @@ Table: 各种情况都变成「这一步算几个 token」
 - **接口统一**。所有模型的构造函数参数都一样，引擎不用知道自己在建哪种模型。
 - **配置只有一份**。所有启动参数汇成一个配置对象，传给每个模块，各取所需。加一个只和执行有关的选项，中间各层的代码都不用改。
 - **可以从外面加**。新的模型和硬件能装成单独的 Python 包，不改 vLLM 的源码。
+
+用设计模式的说法，这是**依赖倒置**加**策略模式**：`EngineCore.step()` 的流程固定，它调用的 Scheduler、Executor 是抽象类，具体用哪个实现由配置决定。
+
+> [!NOTE] Java 经验参照：策略模式与模板方法
+>
+> 「流程固定，步骤可换」也像模板方法（Template Method），区别在怎样换：
+>
+> - **模板方法靠继承**：父类写好流程，子类重写其中几步。
+> - **策略模式靠组合**：流程写在一个类里，可换的部分是它持有的对象，类似 Spring 按配置注入接口的实现。EngineCore 是这一种，换 Executor 不需要写 EngineCore 的子类。
+>
+> vLLM 里也有模板方法，只是在局部：`Executor` 基类写好了 `compile_or_warm_up_model()`（启动时预热模型），里面调用 `collective_rpc()`；怎样把调用发给 Worker，由单进程、多进程、Ray 等子类各自实现。
 
 **体现在架构上**：模型和硬件可以做成插件，拉起 Worker 的方式、调度策略、KV 存到哪、Attention 怎样算也都可以替换，[第五章第 4 节](#4-插件化在扩展点上换实现)讲每一处怎样换。
 
@@ -464,7 +490,7 @@ def step(self):
 
 **说明**：
 
-- **它不分 Prefill 和 Decode 两个阶段**，只看每个请求还差几个 token，这就是[理念三](#4-理念三所有工作都折算成-token-数)。分到几千个，就是 Prefill；分到 1 个（投机解码时是 1 + K 个，K 是猜的个数，见[《Scheduler》](/scheduler-batch-and-fairness.html#2-speculative-decoding-为什么可以自然融入)），就是 Decode；额度不够只分到一部分，就是 Chunked Prefill。
+- **它不分 Prefill 和 Decode 两个阶段**，只看每个请求还差几个 token，这就是[理念三](#4-理念三调度任务统一抽象成-token-数)。分到几千个，就是 Prefill；分到 1 个（投机解码时是 1 + K 个，K 是猜的个数，见[《Scheduler》](/scheduler-batch-and-fairness.html#2-speculative-decoding-为什么可以自然融入)），就是 Decode；额度不够只分到一部分，就是 Chunked Prefill。
 - **每步有两条上限**：总共算多少个 token（`max_num_batched_tokens`），同时跑多少个请求（`max_num_seqs`）。
 - **先排 running，再接 waiting**。running 的请求要不到 block，就让其中一个退出来，把 block 让给别人，以后重算。这叫 Preemption。
 
@@ -789,7 +815,7 @@ Python 慢，但只要它和 GPU 的时间重叠，就看不出来。假设 CPU 
   - 完整的时序见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)。
 - **前提是 CPU 比 GPU 快**。模型越小、卡越快、并发越高，这个前提越难满足。
 
-前提不满足时，就会出现[理念二](#3-理念二不让-gpu-等-cpu)里的情况：GPU 计算只占 38% 的时间。把 Frontend 搬进单独的进程、异步调度，都是冲着它来的。
+前提不满足时，就会出现[理念二](#3-理念二不让-gpu-等-cpu)里的情况：GPU 计算只占 38% 的时间。进程隔离和异步调度，都是冲着它来的。
 
 > [!NOTE] Java 经验参照：热点之外的那层可以慢
 >
@@ -853,7 +879,7 @@ Table: 主要的扩展点和替换方式
 
 ### 1. 三类进程
 
-模块按职责分，进程按运行时分。文本处理单独成一个进程，是[理念二](#3-理念二不让-gpu-等-cpu)的「挪开」；调度和计算分成两类进程，是[理念四](#5-理念四控制面与数据面分离)。在线服务把上面这些模块放进三类进程：
+模块按职责分，进程按运行时分。文本处理单独成一个进程，是[理念二](#3-理念二不让-gpu-等-cpu)的「进程隔离」；调度和计算分成两类进程，是[理念四](#5-理念四控制面与数据面分离)。在线服务把上面这些模块放进三类进程：
 
 ![模块分别落在 API Server、EngineCore、Worker 三类进程里，以及进程之间的消息](/img/in-post/vllm-architecture-overview-processes.svg)
 
@@ -1113,7 +1139,7 @@ flowchart TB
 **3、两机 TP=8 × PP=2：节点 0 有完整的控制面，节点 1 只有 WorkerProc。**
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
 %% 图：两机 TP=8 × PP=2：节点 0 跑 API Server、EngineCoreProc 和 PP stage 0，节点 1 以 --headless 只拉起 PP stage 1 的 8 个 WorkerProc
 flowchart TB
     subgraph N0["节点 0 · 8 × GPU · vllm serve --nnodes 2 --node-rank 0"]
@@ -1350,7 +1376,7 @@ Table: 一个请求在各处的对象
 |---|---|---|
 | 像操作系统管内存那样管显存 | KVCacheManager、BlockPool、KVConnector | [第四章](#四逻辑视图上分层与模块) |
 | 不让 GPU 等 CPU | API Server 单独的进程、Async Scheduling、每步只传增量 | [第五章](#五逻辑视图下模块怎样配合)、[第六章](#六进程视图模块跑在哪怎样通信) |
-| 所有工作都折算成 token 数 | Scheduler、`SchedulerOutput` | [第四章](#四逻辑视图上分层与模块) |
+| 调度任务统一抽象成 token 数 | Scheduler、`SchedulerOutput` | [第四章](#四逻辑视图上分层与模块) |
 | 控制面与数据面分离 | 三层之间的分界、两道进程边界 | [第五章](#五逻辑视图下模块怎样配合)、[第六章](#六进程视图模块跑在哪怎样通信) |
 | 核心稳定，变化留在接口后面 | Executor、Attention Backend、Plugin、Platform 等 | [第五章](#五逻辑视图下模块怎样配合) |
 
@@ -1395,7 +1421,7 @@ Table: 每项功能对应的模块，以及在哪一篇打开
 
    <details markdown="1"><summary>答案</summary>
 
-   66，也就是 2050 − 1984。命中的部分直接共用现成的 block，是「像操作系统管内存那样管显存」；命中之后只是要算的 token 变少，不需要另一套流程，是「所有工作都折算成 token 数」。
+   66，也就是 2050 − 1984。命中的部分直接共用现成的 block，是「像操作系统管内存那样管显存」；命中之后只是要算的 token 变少，不需要另一套流程，是「调度任务统一抽象成 token 数」。
 
    </details>
 
@@ -1471,6 +1497,6 @@ Table: 每项功能对应的模块，以及在哪一篇打开
 
     </details>
 
-[^q0]: 目标是不浪费显存、不浪费 GPU 时间，还要跟得上模型和硬件的变化。由此有五条理念：像操作系统管内存那样管显存；不让 GPU 等 CPU；所有工作都折算成 token 数；控制面与数据面分离；核心稳定，变化留在接口后面。详见[第三章](#三设计目标与五条理念)。
+[^q0]: 目标是不浪费显存、不浪费 GPU 时间，还要跟得上模型和硬件的变化。由此有五条理念：像操作系统管内存那样管显存；不让 GPU 等 CPU；调度任务统一抽象成 token 数；控制面与数据面分离；核心稳定，变化留在接口后面。详见[第三章](#三设计目标与五条理念)。
 [^q1]: 分三层。**Frontend 层**（API Server、AsyncLLM、Renderer、InputProcessor、OutputProcessor、EngineCoreClient）负责文本和 token id 互相转换，不管先算谁。**Engine 层**（EngineCore、Scheduler、KVCacheManager、StructuredOutputManager、KVConnector、Executor）决定每一步给谁算、算几个、KV 放在哪，不管怎样算。**Worker 层**（Worker、ModelRunner、Model、Attention Backend、Sampler、Speculator）在每张 GPU 上计算，不管选哪些请求。VllmConfig、Plugin、Platform、Metrics 由各层共用。详见[第四章](#四逻辑视图上分层与模块)。
 [^q2]: 决定「算什么」的是**控制面**，在 CPU 上，只处理 request id、token id、block id；「去算」的是**数据面**，在 GPU 上，只处理权重、激活和 KV Cache。两者之间只有 `SchedulerOutput` 和 `ModelRunnerOutput`，里面都是整数。一个请求先在 API Server 变成 token id，经 ZMQ 进入 EngineCore 排队；之后每一步，EngineCore 排好，广播给所有 Worker，其中一个交回采样出的 token id，EngineCore 更新状态、进入下一步，同时把 token id 发回 API Server 变成文本。详见[第五章第 2 节](#2-控制面与数据面过界的只有整数)和[第九章](#九场景视图1沿着时间走一遍)。

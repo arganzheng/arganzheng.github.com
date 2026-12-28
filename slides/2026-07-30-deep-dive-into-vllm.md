@@ -253,7 +253,7 @@ flowchart TB
 |---|---|---|
 | 像操作系统管内存那样管显存 | 按最大长度预留，大半空着 | KV 切成 block，用多少分多少，共用前缀 |
 | 不让 GPU 等 CPU | CPU 的活占掉 GPU 的时间 | Frontend 单独的进程、Async Scheduling、只传增量 |
-| 所有工作都折算成 token 数 | 每种优化各写一套调度，很难叠加 | 一个 Scheduler，输出 `{request_id: num_tokens}` |
+| 调度任务统一抽象成 token 数 | 每种优化各写一套调度，很难叠加 | 一个 Scheduler，输出 `{request_id: num_tokens}` |
 | 控制面与数据面分离 | 决定要灵活，计算要快 | 之间只传 id 和数量 |
 | 核心稳定，变化留在接口后面 | 模型、硬件、部署方式一直在变 | Executor、Platform、Plugin 等接口 |
 
