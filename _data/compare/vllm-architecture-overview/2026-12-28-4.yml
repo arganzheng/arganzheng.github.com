@@ -1,0 +1,28 @@
+# 改前 / 改后 for /versions/vllm-architecture-overview/2026-12-28-4/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第八章第 1 节：进程数怎样算"
+    old: c-num-old.webp
+    new: c-num-new.webp
+    what: "三个数各写一段。原来的三条补充并进对应的段落：DPCoordinator 归 DP，单卡和 EP 归 Worker 数。PCP 讲清是什么、默认不用，给出 TP=4、PCP=2 的例子和链接。开头说明三类进程都跑在 CPU 上，Worker 另占一张 GPU。"
+    why: "读者评论：适合分段展开；PCP 没看懂；三条补充不知道针对哪一点；单卡时 EngineCore 是不是跑在 GPU 上。"
+  - title: "第八章第 2 节：四种常见配置（图前的说明）"
+    old: c-cfg-old.webp
+    new: c-cfg-new.webp
+    what: "新增「卡数不是固定的」：两条限制，加一个 8 张卡的例子。图例补上细实线、虚线、粗线各表示什么。四张部署图没有改。"
+    why: "读者评论：前面都是 8 卡，这里是 4 卡，要说明能不能随便定；图中的线型没有解释。"
+  - title: "第九章第 1 节：启动"
+    old: c-boot-old.webp
+    new: c-boot-new.webp
+    what: "说明改成四个带序号的段落。讲清 pipe 是操作系统的进程间管道，传的是 READY 和回传队列的句柄；多个 API Server 时为什么由 vllm serve 统一拉起，以及先后只是创建的顺序。"
+    why: "读者评论：pipe 是不是 IPC 的 pipe；多个 API Server 时顺序为什么反过来，说明太简单。"
+  - title: "第九章第 2 节：处理一个请求（两张图）"
+    old: c-req-old.webp
+    new: c-req-new.webp
+    what: "时序图重画：标注整块居中、列表项左对齐，补上 ①–⑪ 编号、模块（灰条）和长期保存的对象（黄条）；控制面的底色对齐 EngineCore 进程，数据面的底色只在 Worker 一列。例子图换成逐圈的数字：列和方向都与时序图相同，一行是一圈，看每圈算几个 token、占几个 block。"
+    why: "读者评论：连线标注要居中；例子图只到进程，和时序图对不上；底色要和进程对应；例子图和时序图内容重复，方向一致才方便对比。原来的例子图还在讲义里用。"
+  - title: "第九章第 3 节：同一个请求，在每一处都是不同的对象"
+    old: c-obj-old.webp
+    new: c-obj-new.webp
+    what: "表前说明编号和对象在图里的位置。补上 OutputProcessor 里的 RequestState 一行，「长期状态只有两份」改成三份，每个进程一份。"
+    why: "读者评论：这些对象在图里最好有标注。核对源码时发现原来漏了 API Server 里的一份状态。"
+removed: []

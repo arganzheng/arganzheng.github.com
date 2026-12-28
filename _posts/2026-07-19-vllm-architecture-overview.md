@@ -1290,17 +1290,19 @@ Python 怎样调到这些 kernel，见[《GPU 执行》](/gpu-execution-kernels-
 
 ### 1. 进程数怎样算
 
-API Server 和 EngineCore 只用 CPU，每个 Worker 占一张 GPU。各有几个，由三个数决定：
+三类进程都跑在 CPU 上，由 CPU 执行 Python 代码。其中 Worker 还要占一张 GPU：它把 kernel 提交给这张卡去算，权重和 KV Cache 也放在这张卡的显存里。各有几个，由三个数决定：
 
-- **EngineCore 的个数 = DP 的份数**（`--data-parallel-size`）。每份有自己的 Scheduler 和 KV Cache，互不共用。
-- **每个 EngineCore 带的 Worker 数 = TP × PP**（`--tensor-parallel-size` × `--pipeline-parallel-size`）。用 PCP 让几张卡分担 Prefill 时，再乘上它的份数。
-- **API Server 的个数**由 `--api-server-count` 指定。不指定时，默认和 DP 的份数相同。
+**1、EngineCore 的个数 = DP 的份数**（`--data-parallel-size`）。每份有自己的 Scheduler 和 KV Cache，互不共用。
 
-另有三条补充：
+DP 大于 1 时，还会多一个 `DPCoordinator` 进程。它收集每份引擎的排队情况，告诉各个 API Server，好让它们挑一个空一点的；MoE 模型还靠它让各份引擎步调一致。它不参与每一步的计算。
 
-- **单卡没有 Worker 进程**。只有一张卡时，Worker 直接跑在 EngineCore 进程里，省掉一次进程间通信。
+**2、每个 EngineCore 带的 Worker 数 = TP × PP**（`--tensor-parallel-size` × `--pipeline-parallel-size`）。例如 TP=8、PP=2，就是 16 个 Worker，占 16 张 GPU。有三种情况要另外说明：
+
+- **单卡没有单独的 Worker 进程**。只有一张卡时，Worker 是 EngineCore 进程里的一个对象，省掉一次进程间通信。这时 EngineCore 进程兼做 Worker 的事，占用这张 GPU。
 - **EP 不增加进程**。MoE 模型的专家分散放在已有的 Worker 上。
-- **DP 多一个 `DPCoordinator` 进程**。它收集每份引擎的排队情况，告诉各个 API Server，好让它们挑一个空一点的；MoE 模型还靠它让各份引擎步调一致。它不参与每一步的计算。
+- **PCP 要再乘上它的份数**。prompt 很长时，可以让几张卡分着算同一条 prompt，每张算其中一部分 token，这叫 PCP（Prefill Context Parallelism）。它默认是 1，也就是不用。TP=4、PCP=2 时，Worker 数是 4 × 2 = 8。怎样分、什么模型能用，见[《Multi-GPU》的 PCP 一节](/multi-gpu-scaling-strategies.html#3-pcp几张卡分着读一条-prompt)。
+
+**3、API Server 的个数**由 `--api-server-count` 指定。不指定时，默认和 DP 的份数相同。它和 GPU 数无关，只看文本处理忙不忙得过来，见本章第 3 节。
 
 这几种并行各自怎样切模型、什么时候选哪种，见[《Multi-GPU》](/multi-gpu-scaling-strategies.html)。
 
@@ -1308,7 +1310,7 @@ API Server 和 EngineCore 只用 CPU，每个 Worker 占一张 GPU。各有几�
 
 | 配置 | API Server | EngineCore | Worker 进程 | GPU |
 |---|---:|---:|---:|---:|
-| 单卡 | 1 | 1 | 0（在 EngineCore 里） | 1 |
+| 单卡 | 1 | 1 | 0（Worker 在 EngineCore 进程里） | 1 |
 | 单机，TP=4 | 1 | 1 | 4 | 4 |
 | 两机，TP=8、PP=2 | 1 | 1 | 16 | 16 |
 | 单机，DP=2、TP=2 | 2 | 2 | 4 | 4 |
@@ -1317,7 +1319,20 @@ Table: 四种常见配置的进程数和 GPU 数
 
 前三种是官方文档按模型大小给的[建议](https://docs.vllm.ai/en/v0.35.0/serving/parallelism_scaling/)：一张卡放得下，用单卡；一张卡放不下、一台机器放得下，用 TP；一台机器也放不下，用 TP × PP。第四种 DP 是多起几份引擎，提高吞吐。
 
-下面的部署图里，外框是一台节点，蓝色是只用 CPU 的进程，橙色是占 GPU 的进程。
+**卡数不是固定的**。一台机器有几张卡由硬件决定，常见的 GPU 服务器是 8 张，前面的例子用的就是 8 张；这里用 4 张，是为了让图小一点。选配置时受两条限制：
+
+- 总卡数 = DP × PP × PCP × TP，不能超过手上的卡。
+- TP 要能整除模型的 attention head 数，否则 head 分不匀，启动时就会报错。
+
+所以同样 8 张卡，可以是 TP=8，也可以是 DP=2、TP=4；后者是 2 个 EngineCore、8 个 Worker 和 1 个 `DPCoordinator`。
+
+下面的部署图里，外框是一台节点。方框颜色和连线线型的含义是：
+
+- **蓝色方框**：不占 GPU 的进程，以及它们用的队列。
+- **橙色方框**：占 GPU 的进程。
+- **细实线**：控制面的消息，例如请求和 `SchedulerOutput`。只有标着「拉起」的那条是创建进程。
+- **虚线**：Worker 交回的 `ModelRunnerOutput`。
+- **粗线**：卡和卡之间传激活，走 NCCL。
 
 **1、单卡：两个进程，没有 WorkerProc。**
 
@@ -1497,53 +1512,29 @@ sequenceDiagram
 
 **说明**：
 
-- **顺序由依赖决定**。加载完权重，才知道剩多少显存；知道剩多少显存，才知道有几个 block；知道有几个 block，Scheduler 才能开始分配。
-- **就绪是逐级报上来的**。Worker 准备好了，经 pipe 告诉 Executor；Executor 等齐所有 rank。EngineCore 一启动先发 `HELLO` 登记，拿到通信地址和配置，全部初始化完再发 `READY`。少一个 rank，整个实例就不会开始接请求。
-- **启动慢，多半慢在 Worker**：加载权重、编译和 warmup。日志停在哪一步，就去看对应的进程。
-- **启动多个 API Server 时，顺序反过来**。`vllm serve` 先拉起 EngineCore，再拉起各个 API Server，自己只负责看着它们。
+**1、顺序由依赖决定**。加载完权重，才知道剩多少显存；知道剩多少显存，才知道有几个 block；知道有几个 block，Scheduler 才能开始分配。
+
+**2、就绪是逐级报上来的**。少一个 rank，整个实例就不会开始接请求。
+
+- **Worker → Executor，走 pipe**。这是操作系统的进程间管道，Python 里是 `multiprocessing.Pipe`，单向，一头写一头读。Executor 创建 Worker 进程时就把写端交给它。Worker 初始化完，往里写一条消息，里面除了 `READY`，还有自己那条 `response_mqs` 队列的句柄（handle）。
+- **为什么不直接用 `MessageQueue`**。回传结果的队列是 Worker 自己建的，Executor 拿到句柄才连得上，所以第一条消息只能走另外的通道。连上以后，每一步的消息就都走 `MessageQueue` 了。
+- **EngineCore → API Server，走 ZMQ**。EngineCore 一启动先发 `HELLO` 登记，拿到通信地址和配置；Executor 等齐所有 rank、KV Cache 也分配好以后，再发 `READY`。
+
+**3、启动慢，多半慢在 Worker**：加载权重、编译和 warmup。日志停在哪一步，就去看对应的进程。
+
+**4、多个 API Server 时，由父进程统一拉起**。上图画的是一个 API Server 的情况，EngineCore 归它专用，由它拉起。多个 API Server 共用同一组 EngineCore，不能每个都去拉起一遍；只让其中一个拉起，其余几个又得等它、再向它要通信地址。所以改由 `vllm serve` 这个父进程统一做：
+
+- 先定好 ZMQ 地址，拉起 EngineCore；DP 大于 1 时还有 `DPCoordinator`。
+- 再拉起各个 API Server，把地址传给它们。
+- 等 EngineCore 都报了 `READY`，之后只负责看着这些进程，有一个退出就把整个实例停掉。
+
+这里的先后只是创建的顺序。父进程不等权重加载完就去拉起 API Server，两边同时初始化。
 
 ### 2. 处理一个请求：进门、循环、出门
 
 不管 prompt 多长、几张卡，请求走的都是同一条路。先进 waiting 队列，然后一步一步地循环，满足结束条件就离开：
 
-```mermaid
-%% 图：处理一个请求：进门时变成 token id，中间循环 schedule、execute、update，结束时归还 KV block
-sequenceDiagram
-    participant C as Client
-    participant A as API Server
-    participant E as EngineCore
-    participant S as Scheduler
-    participant K as KVCacheManager
-    participant W as Worker × N
-
-    C->>A: POST /v1/chat/completions（文本）
-    A->>A: chat template、tokenize
-    A->>E: EngineCoreRequest（token id）
-    E->>S: 建 Request，status = WAITING
-
-    loop 每一步 step()，直到结束
-        rect rgb(234, 242, 251)
-            Note over E,K: 控制面：决定这一步算什么
-            E->>S: schedule()
-            S->>K: get_computed_blocks()：查 Prefix Cache<br/>allocate_slots()：分配新 block
-            K-->>S: KVCacheBlocks（或 None：block 不够）
-            S-->>E: SchedulerOutput（谁算、算几个、block id）
-        end
-        E->>W: Executor.execute_model(SchedulerOutput)，广播给每个 rank
-        rect rgb(253, 240, 230)
-            Note over W: 数据面：执行计算
-            W->>W: 准备输入：input_ids / positions / slot_mapping<br/>forward：读写 KV Cache，得到 hidden states<br/>采样：lm_head 算出 logits，Sampler 选出 token id
-        end
-        W-->>E: ModelRunnerOutput（采样出的 token id，只有 output rank 回）
-        E->>S: update_from_output()：更新 Request，检查 stop token / max_tokens
-        E-->>A: EngineCoreOutputs（新的 token id）
-        A->>A: detokenize、stop 字符串检查
-        A-->>C: SSE chunk（文本）
-    end
-
-    S->>K: free(request)：归还所有 block
-    A-->>C: data: [DONE]
-```
+![处理一个请求：进门时变成 token id，中间循环 schedule、execute、update，结束时归还 KV block](/img/in-post/vllm-architecture-overview-request-sequence.svg)
 
 **说明**：
 
@@ -1554,36 +1545,36 @@ sequenceDiagram
 
 **代入一个例子**：Llama-3-70B 跑在 8 张 H100 上，prompt 有 2050 个 token，生成 300 个，没有命中 Prefix Cache，prompt 一步算完：
 
-![一个请求从进门到出门：四类角色、十一步，中间的虚线框转 300 圈](/img/in-post/vllm-request-lifecycle-whole-path.svg)
+![代入数字：一个请求转 300 圈，每一圈算几个 token、占几个 block；列和编号与上一张图相同](/img/in-post/vllm-architecture-overview-request-rounds.svg)
 
 **说明**：
 
-- **进门（①–③）**：API Server 把对话变成 2050 个 token id，EngineCore 让它排队。
-- **第 1 圈（④–⑩）是 Prefill**：2050 个 token 全部算一遍，分到 33 个 block（默认每个 block 放 64 个 token），采样出第 1 个 token。
-- **后面 299 圈是 Decode**：每圈只算 1 个 token，采样出下一个。
-- **出门（⑪）**：满 300 个，归还 37 个 block。
+- **第 1 圈和后面的 299 圈，走的是同一条路**。差别只在 ④ 定的个数：Prefill 一次算 2050 个，Decode 每圈算 1 个，就是上一圈采样出的那个。
+- **block 按需要加，不是一次分够**。33 个 block 装得下 2112 个 token，所以到第 64 圈才加第 34 个。以后每 64 圈加 1 个，结束时是 37 个。
+- **Worker 晚一步才知道请求结束了**。EngineCore 当场就归还 block；下一步的 `SchedulerOutput` 带上这个请求的 request id，Worker 收到后才收回它占的 slot。
 
 ### 3. 同一个请求，在每一处都是不同的对象
 
-请求每跨过一道边界，就换一个对象。把它们排成一张表，就能看出谁拿着请求的真实状态，谁只是一次性的消息：
+请求每跨过一道边界，就换一个对象。上一节的时序图里都标出了它们：写在箭头旁边的是消息，黄条是长期保存的对象。按图里的编号排成一张表，就能看出谁拿着请求的真实状态，谁只是一次性的消息：
 
 | 走到哪 | 对象 | 在哪个进程 | 里面装着什么 | 活多久 |
 |---|---|---|---|---|
 | ①→② | `ChatCompletionRequest` | API Server | 文本、采样参数 | 一次 HTTP 请求 |
 | ②→③ | `EngineCoreRequest` | API Server → EngineCore | 2050 个 token id、采样参数 | 一条消息 |
+| ②–⑩ | **`RequestState`**（`OutputProcessor` 里的） | API Server | detokenize 到哪、已经发出多少文本 | 从收到请求到发完 |
 | ③–⑪ | **`Request`** | EngineCore | status、`num_computed_tokens`、`output_token_ids`、block hash | 从排队到结束 |
 | ④→⑤ | `SchedulerOutput` | EngineCore → 所有 Worker | 第一次调度的请求用 `NewRequestData`，带全部 token id 和 block id；已经在跑的用 `CachedRequestData`，只带增量；另有每个请求算几个、哪些请求结束了 | 一步 |
-| ⑤–⑪ | **`RequestState`** 的一个 slot | Worker | `Request` 的副本：token id、已算几个 | 从第一次调度到结束 |
+| ⑤–⑪ | **`RequestState`**（Worker 里的）的一个 slot | Worker | `Request` 的副本：token id、已算几个 | 从第一次调度到结束 |
 | ⑦→⑧ | `ModelRunnerOutput` | output rank → EngineCore | 每个请求采样出的 token id | 一步 |
 | ⑧→⑨ | `EngineCoreOutputs` | EngineCore → API Server | 每个请求新增的 token id、结束原因 | 一步 |
-| ⑨→⑩ | `RequestOutput` | API Server | 新增的**文本** | 一个 SSE chunk |
+| ⑨→⑩ | `RequestOutput` | API Server | 新增的**文本**，再包成 SSE chunk 发出去 | 一个 SSE chunk |
 
 Table: 一个请求在各处的对象
 
 用它把前四个视图对一遍：
 
 1. **每过一道进程边界，信息就少一部分**。过第一道，丢掉文本；过第二道，丢掉 ref_cnt 和 hash，只剩整数。
-2. **长期状态只有两份**，就是加粗的两行：`Request` 是权威，在控制面；`RequestState` 是副本，在数据面。其余的都是消息，读完就丢，所以换一种传法也不影响两头的模块。
+2. **长期状态有三份**，每个进程一份。EngineCore 里的 `Request` 是权威，决定请求算到哪、什么时候结束；Worker 里的 `RequestState` 是它的副本，供计算用；`OutputProcessor` 里的 `RequestState` 只管文本，和 Worker 里的同名，但是两个不同的类。其余的都是消息，读完就丢，所以换一种传法也不影响两头的模块。
 3. **文本只在 API Server 出现**，正好是 Frontend 层的范围。
 
 ## 十、本文小结

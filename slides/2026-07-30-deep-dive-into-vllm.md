@@ -265,7 +265,7 @@ flowchart TB
 
 ### 一个请求的十一步，中间一圈转 300 次
 
-![一个请求从进门到出门](/img/in-post/vllm-request-lifecycle-whole-path.svg){: style="max-height: 520px"}
+![一个请求从进门到出门](/img/in-post/vllm-request-lifecycle-whole-path.svg){: style="max-height: 600px"}
 
 <aside class="notes" markdown="1">
 原文：[/vllm-architecture-overview.html#2-处理一个请求进门循环出门](/vllm-architecture-overview.html#2-处理一个请求进门循环出门)。第 1 圈算 2050 个 token，拿到 33 个 KV 块；后面每圈只算 1 个。EngineCore 把 token id 发出去就接着调度，不等文字处理。结束时归还 37 个块，写满的块仍可被后来的请求命中。
