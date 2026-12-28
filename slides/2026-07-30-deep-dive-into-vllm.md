@@ -376,7 +376,7 @@ flowchart LR
 **Python 源码原样打包，`csrc/` 与 FlashAttention 编译成扩展模块。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-architecture-overview.html#3-编译和打包一个-wheel-里有什么](/vllm-architecture-overview.html#3-编译和打包一个-wheel-里有什么)。三类进程装的是同一个 wheel，`_C_stable_libtorch` 在 API Server 和 EngineCore 里也会加载，真正在 GPU 上调用 kernel 的只有 Worker。Python 怎样调到这些 kernel，见 07。
+原文：[/vllm-architecture-overview.html#4-编译和打包一个-wheel-里有什么](/vllm-architecture-overview.html#4-编译和打包一个-wheel-里有什么)。三类进程装的是同一个 wheel，`_C_stable_libtorch` 在 API Server 和 EngineCore 里也会加载，真正在 GPU 上调用 kernel 的只有 Worker。Python 怎样调到这些 kernel，见 07。
 </aside>
 
 <!-- v -->
@@ -388,13 +388,13 @@ flowchart LR
 | API Server | `vllm/entrypoints/`<br/>`vllm/renderers/` | HTTP 接口、`vllm serve`<br/>套对话模板、分词 |
 | API Server | `vllm/v1/engine/` | `async_llm.py`、`input_processor.py`、`output_processor.py` |
 | EngineCore | `vllm/v1/engine/core.py`<br/>`vllm/v1/core/`、`vllm/v1/executor/` | 主循环<br/>Scheduler 和 KV block 管理、拉起 Worker |
-| Worker | `vllm/v1/worker/gpu/model_runner.py`<br/>`vllm/model_executor/` | 执行一步<br/>模型定义、并行线性层 |
+| Worker | `vllm/v1/worker/gpu/model_runner.py`<br/>`vllm/model_executor/`、`vllm/models/` | 执行一步<br/>模型定义、并行线性层 |
 | Worker | `vllm/v1/attention/`<br/>`csrc/` | FlashAttention、Triton 等后端<br/>CUDA / C++ kernel |
 
 **从 `vllm/v1/engine/core.py` 的主循环读起。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-architecture-overview.html#七开发视图模块在哪个目录编译成什么](/vllm-architecture-overview.html#七开发视图模块在哪个目录编译成什么)。`vllm/v1/engine/` 分在两个进程里：`core.py` 在 EngineCore，其余多在 API Server。执行一步的代码在 `vllm/v1/worker/gpu/model_runner.py`。
+原文：[/vllm-architecture-overview.html#七开发视图设计怎样落到代码仓](/vllm-architecture-overview.html#七开发视图设计怎样落到代码仓)。`vllm/v1/engine/` 分在两个进程里：`core.py` 在 EngineCore，其余多在 API Server。执行一步的代码在 `vllm/v1/worker/gpu/model_runner.py`。依赖方向从上到下，`v1/core/` 运行时不导入 Worker 和模型的代码；`vllm/models/` 放按硬件分目录的模型。
 </aside>
 
 ---

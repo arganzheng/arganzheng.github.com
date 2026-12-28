@@ -30,7 +30,7 @@ updated: 2026-12-28
 |---|---|---|
 | **逻辑视图** | 职责和调用关系 | 有哪些模块，各管什么 |
 | **进程视图** | 进程和线程 | 模块跑在哪，彼此怎样通信 |
-| **开发视图** | 源码目录和编译产物 | 去哪读代码，装到机器上的是什么 |
+| **开发视图** | 源码目录和编译产物 | 设计怎样落到代码仓，去哪读代码，装到机器上的是什么 |
 | **部署视图** | GPU 和机器 | 单卡、多卡、多机各起几个进程 |
 | **场景视图（+1）** | 一个请求的生命周期 | 一个请求从进入到返回，依次经过哪些模块、跨过哪些进程、传递什么数据 |
 
@@ -57,7 +57,7 @@ flowchart TB
     subgraph G1["同一批模块：跑在哪，代码在哪，怎样部署（第六到八章）"]
         direction LR
         V2["<b>进程视图（第六章）</b><br/>• 三类进程：API Server、EngineCore、Worker<br/>• 两道边界：各隔开什么，传什么消息"]
-        V3["<b>开发视图（第七章）</b><br/>• 模块在哪个目录<br/>• 编译出什么"]
+        V3["<b>开发视图（第七章）</b><br/>• 目录怎样组织，依赖朝哪个方向<br/>• 编译出什么"]
         V4["<b>部署视图（第八章）</b><br/>• 进程数怎样算<br/>• 四种常见配置：从单卡到多机"]
         V2 --> V3 --> V4
     end
@@ -85,7 +85,7 @@ flowchart TB
 | 四 | 逻辑视图（上） | L0 总图<br/>Frontend、Engine、Worker 三层和共用模块，每个模块一张图 |
 | 五 | 逻辑视图（下） | 一步里谁调用谁<br/>控制面与数据面的分离<br/>核心数据对象的四个域<br/>插件化：扩展点和两种替换方式 |
 | 六 | 进程视图 | 三类进程和里面的线程<br/>两道边界上的消息 |
-| 七 | 开发视图 | 目录之间的调用方向<br/>模块、源码、进程对照表<br/>源码编译成什么 |
+| 七 | 开发视图 | 代码仓的目录组织<br/>三层、两个平面、三类进程落在哪些目录<br/>目录之间的依赖<br/>源码编译成什么 |
 | 八 | 部署视图 | 进程数怎样算<br/>四种常见配置，各一张图<br/>多起几个 API Server |
 | 九 | 场景视图（+1） | 启动<br/>处理一个请求：通用流程，再代入一个例子<br/>同一个请求在各处的对象 |
 | 十 | 本文小结 | 五条理念对照架构<br/>后面每一篇打开哪个模块 |
@@ -1130,63 +1130,56 @@ Table: 主要的扩展点和替换方式
 - **去的时候写一次，每个 Worker 都读**。TP=8 时，8 张卡各有 1/8 的权重，要一起算同一个 batch。这一步有谁、各算几个 token、KV 写到哪个 block，8 个 rank 必须一致，forward 里的 all-reduce 才对得上。
 - **回的时候只有一个 Worker 发**，叫 output rank。TP 的各个 rank 采样结果相同，收一份就够；PP 只有最后一段算得出 logits，所以由最后一段的第一个 rank 来回。
 
-## 七、开发视图：模块在哪个目录，编译成什么
+## 七、开发视图：设计怎样落到代码仓
 
-前面看了模块的职责和所在的进程，这一章看它们在哪个目录。
+三层架构、两个平面、三类进程，前面讲的都是逻辑上的划分。这一章看它们怎样落到代码仓里：目录怎样组织，每个逻辑概念在哪些目录，目录之间谁依赖谁，最后编译成什么。
 
-### 1. 目录之间谁调用谁
+### 1. 代码仓的目录组织
 
-和一条请求有关的目录有十个：
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
-%% 图：vLLM v0.35.0 的源码目录：实线是一条请求的调用方向，虚线是进程之间的消息
-flowchart TB
-    subgraph PA["API Server 进程"]
-        direction LR
-        EP["<b>vllm/entrypoints/</b><br/>• HTTP 接口<br/>• 命令行 vllm serve"]
-        RD["<b>vllm/renderers/</b><br/>• chat template、tokenize"]
-        EN1["<b>vllm/v1/engine/</b><br/>• async_llm.py<br/>• input_processor.py<br/>• output_processor.py"]
-        EP --> RD
-        EP --> EN1
-    end
-    subgraph PE["EngineCore 进程"]
-        direction LR
-        EN2["<b>vllm/v1/engine/core.py</b><br/>• 主循环"]
-        CO["<b>vllm/v1/core/</b><br/>• sched/：Scheduler<br/>• KVCacheManager、BlockPool"]
-        EX["<b>vllm/v1/executor/</b><br/>• 拉起和驱动 Worker"]
-        EN2 --> CO
-        EN2 --> EX
-    end
-    subgraph PW["Worker 进程"]
-        direction LR
-        WK["<b>vllm/v1/worker/</b><br/>• gpu_worker.py<br/>• gpu/model_runner.py"]
-        ME["<b>vllm/model_executor/</b><br/>• 模型定义<br/>• TP 的并行线性层"]
-        AT["<b>vllm/v1/attention/</b><br/>• FlashAttention、Triton 等 backend"]
-        CS["<b>csrc/</b><br/>• CUDA / C++ kernel"]
-        WK --> ME --> AT
-        ME --> CS
-    end
-    DI["<b>vllm/distributed/</b><br/>• parallel_state：TP / PP 通信组<br/>• pynccl：NCCL 封装<br/>• shm_broadcast：MessageQueue"]
-    PW -. "collective" .-> DI
-    PE -. "广播" .-> DI
-    PA -. "core_client.py 发 ZMQ 消息" .-> PE
-    PE -. "共享内存 MessageQueue" .-> PW
-    classDef api fill:#eef5ff,stroke:#5880b4
-    classDef core fill:#fff8e1,stroke:#c98a1b
-    classDef work fill:#eff9f4,stroke:#4b9477
-    class EP,RD,EN1 api
-    class EN2,CO,EX core
-    class WK,ME,AT,CS work
-```
+![vLLM v0.35.0 代码仓的目录树：vllm/ 下的主要目录、csrc、rust 和构建文件，各放什么，属于 Frontend、Engine、Worker 哪一层](/img/in-post/vllm-architecture-overview-dev-tree.svg)
 
 **说明**：
 
-- `vllm/v1/engine/` 分在两个进程里：`core.py` 在 EngineCore，`async_llm.py` 等在 API Server。目录是按功能分的，不是按进程分的。
-- `vllm/distributed/` 各处都用：共享内存 MessageQueue 和 NCCL 的封装都在那里。
-- 代码里的 `import` 并不严格按这个方向，常有下层引用上层定义的数据结构。读代码时跟着图里的箭头走，不要跟着 `import` 走。例如 Model 引用 `vllm/distributed/` 里的通信函数，KVConnector 的实现引用 `SchedulerOutput` 的定义。
+**1、仓库顶层按语言和用途分**。`vllm/` 是 Python 包，`csrc/` 是 CUDA / C++ kernel，`rust/` 是实验性的 Rust 前端。其余的管构建、测试和文档。
 
-### 2. 模块、源码和进程对照
+**2、`vllm/` 下面按功能分，层和进程不出现在目录名里**。`v1/` 是引擎的主体，但 Frontend 和 Worker 的代码也有一部分在 `v1/` 外面，例如 `entrypoints/` 和 `model_executor/`。
+
+**3、变化最多的部分单独放**。每个模型一般一个文件或一个目录，每种 Attention Backend 一般一个文件，每种硬件一个 `platforms/*.py`。加一个新的，主要是加文件，调度和 KV 管理的代码不用跟着改。这就是理念五的「核心稳定，变化留在接口后面」。
+
+**4、模型有两个目录**。通用的写法在 `vllm/model_executor/models/`，各种硬件共用一份代码。DeepSeek V4、Qwen3.5 这类要按硬件分别优化的模型在 `vllm/models/`，每个模型下面再分 `nvidia/`、`amd/` 等子目录，启动时按当前平台选一份。
+
+### 2. 逻辑设计怎样落到目录
+
+把三层、两个平面、三类进程和目录放在一张图里：
+
+![九组目录对应到 Frontend、Engine、Worker 三层和三类进程：多数目录只落在一列，v1/engine、v1/executor、distributed 各跨两列](/img/in-post/vllm-architecture-overview-dev-map.svg)
+
+**说明**：
+
+**1、多数目录只落在一层**。看到 `v1/core/` 就知道是 Engine 层、控制面，看到 `v1/worker/` 就知道是 Worker 层、数据面。
+
+**2、有三个目录跨两列，要看到文件或类才能确定**。它们管的都是两边之间的通信，所以一头在这个进程，一头在那个进程：
+
+- **`v1/engine/`**：`async_llm.py` 等在 API Server，`core.py` 在 EngineCore。两边之间的消息 `EngineCoreRequest` 也定义在这里。
+- **`v1/executor/`**：`multiproc_executor.py` 一个文件里有两个类。`MultiprocExecutor` 在 EngineCore，负责发；`WorkerProc` 在 Worker，负责收。
+- **`distributed/`**：MessageQueue 和 KVConnector 都是两个进程各用一半。
+
+**3、控制面和数据面没有对应的目录名**。这条分界体现在两处：消息的定义，即 `v1/core/sched/output.py` 里的 `SchedulerOutput`；还有依赖的方向，下一节讲。
+
+[第五章](#4-插件化在扩展点上换实现)讲的扩展点也各有自己的目录，下表的路径都在 `vllm/` 下面：
+
+| 扩展点 | 接口定义在 | 内置的实现在 |
+|---|---|---|
+| `ModelRegistry` | `model_executor/models/registry.py`、`interfaces_base.py` | `model_executor/models/`、`models/` |
+| `Platform` | `platforms/interface.py` | `platforms/`：`cuda.py`、`rocm.py`、`cpu.py` 等 |
+| `Executor` | `v1/executor/abstract.py` | `v1/executor/`：`multiproc_executor.py`、`ray_executor_v2.py` 等 |
+| `KVConnectorBase_V1` | `distributed/kv_transfer/kv_connector/v1/base.py` | `distributed/kv_transfer/kv_connector/v1/` |
+| `SchedulerInterface` | `v1/core/sched/interface.py` | `v1/core/sched/`：`scheduler.py`、`async_scheduler.py` |
+| `AttentionBackend` | `v1/attention/backend.py` | `v1/attention/backends/` |
+
+Table: 六个扩展点的源码位置
+
+要找某个模块的代码，查下面这张表：
 
 | 想看什么 | 从哪开始 | 在哪个进程 |
 |---|---|---|
@@ -1205,7 +1198,7 @@ flowchart TB
 | 一张卡的初始化、权重和 KV 显存 | `vllm/v1/worker/gpu_worker.py` → `Worker` | Worker |
 | 跑一步 | `vllm/v1/worker/gpu/model_runner.py` → `GPUModelRunner.execute_model()`、`sample_tokens()` | Worker |
 | slot、block table、这一步的 batch | `vllm/v1/worker/gpu/`：`states.py`、`block_table.py`、`input_batch.py` | Worker |
-| Model | `vllm/model_executor/models/` | Worker |
+| Model | `vllm/model_executor/models/`；一部分模型在 `vllm/models/`，按硬件分子目录 | Worker |
 | Attention Backend | `vllm/v1/attention/backends/` | Worker |
 
 Table: 模块、源码与进程的对照（vLLM v0.35.0）
@@ -1232,7 +1225,28 @@ Table: 消息、通信和启动的源码位置
 
 </details>
 
-### 3. 编译和打包：一个 wheel 里有什么
+### 3. 目录之间的依赖
+
+依赖指 Python 的 `import`：A 目录的代码导入 B 目录里的类或函数，就是 A 依赖 B。它和调用不是一回事：EngineCore 每一步都要让 Worker 干活，但两边隔着进程，靠消息联系，`core.py` 不需要导入 Worker 的实现。
+
+![vLLM v0.35.0 主要目录之间的依赖：实线是从上到下的主方向，虚线是反向的依赖](/img/in-post/vllm-architecture-overview-dev-deps.svg)
+
+**说明**：
+
+**1、主方向从上到下**。Frontend 依赖引擎，引擎依赖 Executor，Executor 依赖 Worker，Worker 依赖模型。`config/`、`platforms/`、`distributed/` 各层都用，图里每层只画一条线。
+
+**2、控制面的核心不依赖计算**。`v1/core/` 运行时不导入 `v1/executor/`、`v1/worker/`、`model_executor/` 和 `v1/attention/`。所以调度和 KV 管理的代码可以脱离 GPU 单独测试，换模型、换 kernel 也不影响它。
+
+**3、稳定的代码不直接导入具体实现，只记它的名字**。例如用哪个 Worker 类，由 `platforms/` 填一个字符串：CUDA 上是 `vllm.v1.worker.gpu_worker.Worker`，CPU 上是 `vllm.v1.worker.cpu_worker.CPUWorker`，启动时再按名字加载。模型也一样，注册表里记的是类名和所在的模块。换硬件、换模型因此不用改 Executor 和 ModelRunner。
+
+**4、反向的依赖主要是为了用同一份定义**：
+
+- **消息**：`SchedulerOutput` 定义在 `v1/core/`，由 Scheduler 产生。Executor 要转发它，Worker 要读它，所以都得导入这个类。它们依赖的是数据的格式，不是调度的逻辑。
+- **MLA 的公共实现**：`v1/attention/` 里各个 MLA backend 要继承 `model_executor/layers/attention/mla_attention.py` 里的基类，而网络层又要用 Attention Backend 的接口，两个目录就互相依赖了。
+
+**5、这些边界靠约定维持，不是严格的分层**。除了上面两类，还有零散的反向导入，例如 `distributed/` 里的 KVConnector 会用到 `v1/core/` 的 block hash。读代码时，想知道一步怎样走，看[第五章的调用图](#1-一步里谁调用谁)；想知道改一个目录会影响谁，看这张依赖图。
+
+### 4. 编译和打包：一个 wheel 里有什么
 
 发布物是一个 wheel。Python 源码原样打包；CUDA / C++ 源码由 `setup.py` 声明成 `CMakeExtension`，交给 CMake 编译成扩展模块，放进同一个 wheel：
 

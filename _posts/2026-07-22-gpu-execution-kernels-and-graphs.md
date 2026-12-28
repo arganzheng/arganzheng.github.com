@@ -276,7 +276,7 @@ flowchart TB
 
 Table: 从 Python 调用到 GPU 硬件的对应
 
-这些 `.so` 怎样从 `csrc/` 编译进 wheel，见[《vLLM 整体架构》的开发视图](/vllm-architecture-overview.html#3-编译和打包一个-wheel-里有什么)。
+这些 `.so` 怎样从 `csrc/` 编译进 wheel，见[《vLLM 整体架构》的开发视图](/vllm-architecture-overview.html#4-编译和打包一个-wheel-里有什么)。
 
 ### 4. 一次 forward 里：Prefill 和 Decode 各怎样走
 

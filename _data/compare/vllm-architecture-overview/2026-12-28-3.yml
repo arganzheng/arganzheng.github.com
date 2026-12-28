@@ -1,0 +1,18 @@
+# 改前 / 改后 for /versions/vllm-architecture-overview/2026-12-28-3/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第七章：开头和第 1 节，代码仓的目录组织（新增）"
+    old: c-dir-old.webp
+    new: c-tree-new.webp
+    what: "章名改成「设计怎样落到代码仓」。先给一张目录树：顶层和 vllm/ 下的主要目录各放什么、属于哪一层。补上原来漏掉的 vllm/models/ 和 rust/。左边是原来这一章的第 1 节。"
+    why: "读者评论：讲依赖之前，应该先有代码仓的目录组织，说明前面的逻辑设计怎样落到物理结构上。"
+  - title: "第七章第 2 节：逻辑设计怎样落到目录"
+    old: c-map-old.webp
+    new: c-map-new.webp
+    what: "新增一张对应图：九组目录 × 三层 / 两个平面 / 三类进程，看出哪三个目录跨进程。新增六个扩展点的接口和实现所在目录。原来的模块对照表保留在这一节，Model 一行补上 vllm/models/。"
+    why: "三层、两个平面、三类进程都是逻辑概念，要说清它们和目录不是一一对应的。"
+  - title: "第七章第 3 节：目录之间的依赖"
+    old: c-dir-old.webp
+    new: c-dep-new.webp
+    what: "「谁调用谁」改成「依赖」，图按源码里真实的 import 重画：实线是主方向，虚线是反向依赖。讲清控制面核心不依赖计算、具体实现按名字加载、反向依赖从哪来。调用关系在第五章已有，这里不再重复。"
+    why: "读者评论：目录之间说调用有点奇怪，应该是依赖。"
+removed: []
