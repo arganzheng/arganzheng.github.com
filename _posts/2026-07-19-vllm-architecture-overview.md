@@ -533,7 +533,20 @@ def step(self):
 
 - **KVCacheManager 按请求记账**：R1 占了哪些 block，R2 占了哪些。
 - **BlockPool 按 block 记账**：每个 block 有几个请求在用（ref_cnt），哪些空着，内容的 hash 是什么。
+- **block 总数 N 在启动时定下来**：扣掉权重等占用后，剩下的显存能切成几个 block，N 就是几。编号从 0 到 N-1，其中 0 号保留作占位（`null_block`），不分配给请求。
+
+BlockPool 的账记在三个数据结构里：
+
+| 数据结构 | 是什么 | 用来做什么 |
+|---|---|---|
+| `blocks` | 数组，下标就是 `block_id`，每项是一个 `KVCacheBlock` | 存每个 block 的元数据，如 `ref_cnt`、`block_hash` |
+| `free_block_queue` | 双向链表，串起所有 `ref_cnt` 为 0 的 block | 要新 block，从队头取；命中 Prefix Cache 时，把那个 block 从链表中间直接摘走 |
+| `cached_block_hash_to_block` | hash 表，内容的 hash → `block_id` | 查 Prefix Cache：这段内容有没有现成的 block |
+
+Table: BlockPool 的三个数据结构
+
 - **共用靠 hash 表**。R2 的开头和 R1 一样，查到 block 1、2 是现成的，把它们的 ref_cnt 加 1，直接用。
+- **空闲的 block 也可能还在 hash 表里**。R2 结束后，block 34 的 ref_cnt 变回 0，排到空闲队列的队尾，但内容和 hash 都还在。之后来了开头相同的请求，仍然能命中它；直到它排到队头、被分给别人，才从 hash 表里删掉。
 
 这几个对象怎样互相引用，见[《KV Cache》](/kv-cache-memory-core.html#3-源码解密核心数据结构)的数据结构图。
 

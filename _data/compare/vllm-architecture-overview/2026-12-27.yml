@@ -52,6 +52,11 @@ changes:
     new: c-vocab-new.webp
     what: "第四章第 2.3 节新增对照表：各存什么、来自哪里、放在哪、谁用它。"
     why: "读者评论：两张表容易混。"
+  - title: "BlockPool：三个数据结构，block 编号画到 N-1"
+    old: c-pool-old.webp
+    new: c-pool-new.webp
+    what: "图里标出 blocks、free_block_queue、cached_block_hash_to_block 三个数据结构；block_id 补上 0 号和末尾的 … N-1；说明加一张表，并讲清空闲的 block 为什么还能命中。"
+    why: "读者评论：BlockPool 内部是什么数据结构没有讲；编号只画到 48，看不出后面还有。"
   - title: "StructuredOutputManager：写明是哪张词表"
     old: c-struct-old.webp
     new: c-struct-new.webp
