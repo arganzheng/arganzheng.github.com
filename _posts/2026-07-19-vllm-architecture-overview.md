@@ -1,11 +1,11 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: 大模型推理系统揭秘（03）：vLLM 整体架构与设计理念
-subtitle: "vLLM: Overall Architecture and Design Principles"
+title: 大模型推理系统揭秘（03）：vLLM 设计理念与整体架构
+subtitle: "vLLM: Design Principles and Overall Architecture"
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-27
+updated: 2026-12-28
 ---
 
 > **更新 @2026-12-25**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0（2026-12-07）发布于本文日期之后。
@@ -14,7 +14,7 @@ updated: 2026-12-27
 
 [《为什么 LLM Serving 比传统 DL 推理难？》](/why-llm-serving-is-hard.html)说明了难在哪，[《如何衡量一个 LLM Serving 系统？》](/how-to-measure-llm-serving.html)给出了尺子。从这一篇开始看 vLLM 本身。
 
-这一篇相当于 vLLM 的概要设计，只看最上面一层（L0）：有哪些功能，由哪些模块组成，模块放在哪些进程里，彼此怎样配合。每个模块只看它对外的样子，里面怎样实现，由后面各篇逐个打开。看模块之前，先讲 vLLM 想达到什么目标、按什么理念设计，后面的架构都是从这里来的。
+这一篇相当于 vLLM 的概要设计，只看最上面一层（L0）：和哪些系统打交道，由哪些模块组成，模块放在哪些进程里，彼此怎样配合。每个模块只看它对外的样子，里面怎样实现，由后面各篇逐个打开。看模块之前，先讲 vLLM 想达到什么目标、按什么理念设计，后面的架构都是从这里来的。
 
 > **vLLM 按什么理念设计？[^q0] 由哪些模块组成，各自管什么、不管什么？[^q1] 决定「算什么」的部分和真正「去算」的部分怎样分开，一个请求又怎样穿过它们？[^q2]**
 
@@ -24,7 +24,7 @@ updated: 2026-12-27
 
 要把一个系统说清楚，得回答好几个问题：有哪些模块，跑在哪些进程里，代码在哪，怎样放到机器上，请求来了怎样流动。一张图装不下。
 
-软件架构里有一套现成的办法，叫 Kruchten 4+1 视图。前四个视图把**同一批模块**按四种方式各分一次组，最后一个用真实的请求把它们串起来：
+软件架构里有一套现成的办法，叫 Kruchten 4+1 视图。前四个视图看的是**同一批模块**，各换一个角度；最后一个用真实的请求把它们串起来：
 
 | 视图 | 从什么角度看 | 回答什么 |
 |---|---|---|
@@ -38,29 +38,31 @@ Table: 4+1 视图各回答什么问题
 
 「+1」不引入新东西。它沿着时间走一遍真实的请求，检查前四张图能不能对上：每一跳传的是什么，跨了哪道进程边界，落在哪张卡上。
 
+这五个视图看的都是系统里面。画它们之前，先要知道系统外面有什么，所以[第二章](#二系统上下文vllm-和周围的系统)先画一张**系统上下文图**：把 vLLM 当成一个黑盒，看它和谁打交道，各自负责什么。
+
 ### 2. 本篇的主线：先看边界和设计理念，再看五个视图
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：先看边界和设计理念，再看模块怎样分、怎样配合、放在哪，最后跟着一个请求走一遍
 flowchart TB
-    C2["<b>功能与边界（第二章）</b><br/>• vLLM 提供什么<br/>• 哪些事不归它管"]
+    C2["<b>系统上下文（第二章）</b><br/>• vLLM 和哪些系统打交道<br/>• 各自负责什么"]
     C3["<b>设计目标与理念（第三章）</b><br/>• 三个目标：不浪费显存、不浪费 GPU 时间、跟得上变化<br/>• 五条理念：各针对什么问题，付出什么代价"]
     subgraph G0["逻辑视图：有什么，怎样配合（第四、五章）"]
         direction LR
-        V0["<b>分层与模块（第四章）</b><br/>• L0 总图：三层加共用模块<br/>• 每个模块收什么、存什么、交出什么"]
-        V1["<b>模块怎样配合（第五章）</b><br/>• 一步里谁调用谁<br/>• 控制面与数据面<br/>• 四个域的数据对象<br/>• 可以替换的接口"]
+        V0["<b>分层与模块（第四章）</b><br/>• 三层架构：Frontend、Engine、Worker<br/>• 每个模块收什么、存什么、交出什么"]
+        V1["<b>模块怎样配合（第五章）</b><br/>• 一个循环：schedule → execute → update<br/>• 两个平面：控制面做决定，数据面做计算<br/>• 四个域：请求、调度、显存、模型<br/>• 插件化：换模型、换硬件，不改核心"]
         V0 -- "认识了模块，再看调用" --> V1
     end
-    subgraph G1["同一批模块，换三种分组（第六到八章）"]
+    subgraph G1["同一批模块：跑在哪，代码在哪，怎样部署（第六到八章）"]
         direction LR
-        V2["<b>进程视图（第六章）</b><br/>• 三类进程<br/>• 两道边界"]
+        V2["<b>进程视图（第六章）</b><br/>• 三类进程：API Server、EngineCore、Worker<br/>• 两道边界：各隔开什么，传什么消息"]
         V3["<b>开发视图（第七章）</b><br/>• 模块在哪个目录<br/>• 编译出什么"]
-        V4["<b>部署视图（第八章）</b><br/>• 五种配置<br/>• 各几个进程、几张卡"]
+        V4["<b>部署视图（第八章）</b><br/>• 进程数怎样算<br/>• 四种常见配置：从单卡到多机"]
         V2 --> V3 --> V4
     end
     SC["<b>场景视图（第九章）</b><br/>• 启动<br/>• 一个请求从进门到出门"]
-    C2 -- "按什么原则做到这些" --> C3
+    C2 -- "边界之内，按什么原则设计" --> C3
     C3 -- "理念落成分层和模块" --> G0
     G0 -- "放进进程、目录和机器" --> G1
     G1 -- "跟着一个请求走一遍" --> SC
@@ -78,84 +80,76 @@ flowchart TB
 
 | 章 | 视图 | 内容 |
 |---|---|---|
-| 二 | 功能与边界 | vLLM 和周围系统的关系<br/>vLLM 提供哪些功能，各解决什么问题 |
+| 二 | 系统上下文 | vLLM 和哪些系统打交道，谁发起、交互什么<br/>每条边界两边各负责什么 |
 | 三 | 设计目标与理念 | 三个目标：不浪费显存、不浪费 GPU 时间、跟得上变化<br/>五条理念：针对什么问题，怎样体现在架构上，付出什么代价 |
 | 四 | 逻辑视图（上） | L0 总图<br/>Frontend、Engine、Worker 三层和共用模块，每个模块一张图 |
-| 五 | 逻辑视图（下） | 一步里谁调用谁<br/>控制面与数据面的分离<br/>核心数据对象的四个域<br/>六个可以替换的接口 |
+| 五 | 逻辑视图（下） | 一步里谁调用谁<br/>控制面与数据面的分离<br/>核心数据对象的四个域<br/>插件化：扩展点和两种替换方式 |
 | 六 | 进程视图 | 三类进程和里面的线程<br/>两道边界上的消息 |
 | 七 | 开发视图 | 目录之间的调用方向<br/>模块、源码、进程对照表<br/>源码编译成什么 |
-| 八 | 部署视图 | 进程数怎样算<br/>五种配置各一张图 |
+| 八 | 部署视图 | 进程数怎样算<br/>四种常见配置，各一张图<br/>多起几个 API Server |
 | 九 | 场景视图（+1） | 启动<br/>处理一个请求：通用流程，再代入一个例子<br/>同一个请求在各处的对象 |
 | 十 | 本文小结 | 五条理念对照架构<br/>后面每一篇打开哪个模块 |
 | 十一 | 自测 | 10 道题 |
 
 Table: 本文的章节安排
 
-## 二、功能与边界
+## 二、系统上下文：vLLM 和周围的系统
 
-### 1. vLLM 和周围的系统
+一次 `vllm serve` 启动的是**一个实例**：一组进程，带着若干张 GPU，服务一个基础模型。这一章把这个实例当成黑盒，只看它和外面的关系。
 
-一次 `vllm serve` 启动的是**一个实例**：一组进程，带着若干张 GPU，服务一个基础模型。它和周围的关系是这样的：
+### 1. 上下文图：谁找谁，传什么
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
-%% 图：vLLM 实例和周围的系统：请求从 Gateway 来，模型从仓库加载，KV 可以存到外面
+%% 图：vLLM 的系统上下文：箭头从发起的一方指向被调用的一方，线上写传什么
 flowchart TB
-    U["<b>应用</b><br/>• 聊天、Agent、批处理"]
-    G["<b>Gateway / Router</b><br/>• 多个实例之间选一个<br/>• 鉴权、限流、扩缩容"]
-    subgraph V["一个 vLLM 实例"]
-        direction TB
-        E["<b>vLLM</b><br/>• 收 HTTP 请求，流式返回<br/>• 调度、管理 KV、驱动 GPU"]
-    end
+    U["<b>应用、Agent</b><br/>• 组织对话<br/>• 执行工具"]
+    G["<b>Gateway / Router</b><br/>• 多个实例之间选一个<br/>• 限流"]
+    D["<b>部署平台</b><br/>• 启停、扩缩容"]
+    P["<b>监控系统</b><br/>• Prometheus 等"]
+    V["<b>一个 vLLM 实例</b><br/>• 收请求，流式返回<br/>• 调度、管理 KV、驱动 GPU"]
     M["<b>模型仓库</b><br/>• 权重、tokenizer、chat template<br/>• LoRA adapter"]
     K["<b>外部 KV 存储（可选）</b><br/>• 几个实例共用"]
-    P["<b>监控系统</b><br/>• Prometheus 等"]
-    U -- "HTTP" --> G
-    G -- "HTTP" --> E
-    M -- "启动时加载" --> E
-    E <-- "存取 KV" --> K
-    P -- "定时读 /metrics" --> E
+    V2["<b>另一个 vLLM 实例（可选）</b><br/>• PD 分离：Prefill、Decode 各一个"]
+    U -- "HTTP 请求" --> G
+    G -- "转发 HTTP 请求" --> V
+    D -- "启动参数<br/>探测 /health" --> V
+    P -- "定时拉取 /metrics" --> V
+    V -- "启动时读取权重等" --> M
+    V -- "存取 KV" --> K
+    V <-- "传 KV" --> V2
     classDef own fill:#eef5ff,stroke:#5880b4
     classDef ext fill:#f5f5f5,stroke:#616161
-    class E own
-    class U,G,M,K,P ext
+    class V,V2 own
+    class U,G,D,P,M,K ext
 ```
 
 **说明**：
 
-- **蓝框以内是 vLLM 的事**：把一组 GPU 用好，让一个模型又快又稳地服务很多请求。
-- **灰框是别的系统**。请求发给哪个实例、实例不够时加几个，由 Gateway 和部署平台决定。单独使用时，应用可以直接连 vLLM。
-- **PD 分离和共享 KV 要跨过这条线**：一个实例算出的 KV，另一个实例拿去用。这时 vLLM 负责把 KV 送出去、接进来，请求怎样分配仍由外面的 Router 决定。
+- **箭头表示谁发起**，不是数据往哪流。例如监控指标是监控系统定时来**拉**的，vLLM 不往外推；权重是 vLLM 启动时自己去读的。
+- **Gateway 不是必需的**。只有一个实例时，应用可以直接连 vLLM。
+- **另一个 vLLM 实例也在边界外面**。每个实例有自己的调度和显存，两边只传 KV。
 
-### 2. vLLM 提供哪些功能
+### 2. 边界：各自负责什么
 
-| 功能 | 解决什么问题 |
-|---|---|
-| **接口** | |
-| 在线服务，兼容 OpenAI API | 换掉地址就能接入 |
-| 离线批量推理 | 在脚本里直接调用 |
-| Streaming、Reasoning、Tool Calling | 边生成边返回，切出结构 |
-| **单机性能** | |
-| Continuous Batching | 请求随时进出，GPU 不空等 |
-| PagedAttention、Prefix Cache | 显存不留碎片，相同的开头只算一次 |
-| 高效 kernel、CUDA Graph、Quantization、Speculative Decoding | 每一步算得更快，或少跑几步 |
-| **扩大规模** | |
-| TP、PP、DP、EP | 一张卡放不下，或者算不过来 |
-| PD 分离 | Prefill 和 Decode 互不干扰 |
-| KV Offloading 与共享 | 显存放不下的 KV 存到别处 |
-| **请求和输出的种类** | |
-| Multi-LoRA、多模态输入 | 一个实例服务多种需求 |
-| Sampling、Structured Output | 每个请求各有各的要求 |
-| **适配和运维** | |
-| 支持新模型 | 新结构不断出现 |
-| 支持不同硬件 | 不只有 NVIDIA GPU |
-| Metrics 与调参 | 知道慢在哪，改哪个参数 |
+| 外部系统 | 谁发起 | 交互什么 | vLLM 负责 | 对方负责 |
+|---|---|---|---|---|
+| 应用、Agent | 对方 | HTTP 请求，兼容 OpenAI API | 生成文本，从输出里解析出 `tool_calls` | 组织对话，执行工具 |
+| Gateway / Router | 对方 | 转发来的请求 | 处理发到本实例的请求 | 选实例、限流 |
+| 部署平台 | 对方 | 启动参数、`/health` | 报告自己是否健康 | 启停、扩缩容 |
+| 模型仓库 | vLLM | 权重、tokenizer、chat template、LoRA | 加载，切分到各张卡 | 存放，管理版本 |
+| 外部 KV 存储 | vLLM | KV | 决定存什么、取什么 | 保存 |
+| 另一个 vLLM 实例 | 两边都可能 | KV | 把 KV 送出去，或接进来 | 同左 |
+| 监控系统 | 对方 | 定时拉取 `/metrics` | 提供指标 | 采集、存储、告警 |
 
-Table: vLLM 提供的功能
+Table: vLLM 和每个外部系统的边界
 
-每项功能由哪个模块承担、在哪一篇展开，等认识了模块，在[小结](#十本文小结)里对照。
+有两条边界容易想错：
 
-除了生成文本，vLLM 也支持 Embedding、Classification 和 Rerank 模型（`/v1/embeddings`、`/classify`、`/v1/rerank`）。它们走同一套流程，区别是不用一步步生成，算完就返回结果。本系列只讲生成。
+- **工具由 Agent 执行，不由 vLLM 执行**。vLLM 做两件事：把工具的定义写进 prompt；把模型写出的调用解析成 `tool_calls`，返回给 Agent。Agent 执行完，再带着结果发一次新请求。v0.35.0 的 Responses API 有一个默认不开的例外，见[《从 token 到响应》](/tokens-to-response-output-parsing.html#5-工具由谁执行)。
+- **KV 可以离开实例，请求怎样分配仍由外面决定**。共享 KV 时，KV 存到外部存储，几个实例都能取；PD 分离时，做 Prefill 的实例把 KV 传给做 Decode 的实例。vLLM 只管送出和接入，请求发给哪个实例由 Router 决定。
+
+对外的接口不只有生成文本。vLLM 也支持 Embedding、Classification 和 Rerank 模型（`/v1/embeddings`、`/classify`、`/v1/rerank`）。它们走同一套流程，区别是不用一步步生成，算完就返回结果。本系列只讲生成。
 
 ## 三、设计目标与五条理念
 
@@ -301,7 +295,7 @@ Table: 各种情况都变成「这一步算几个 token」
 - **配置只有一份**。所有启动参数汇成一个配置对象，传给每个模块，各取所需。加一个只和执行有关的选项，中间各层的代码都不用改。
 - **可以从外面加**。新的模型和硬件能装成单独的 Python 包，不改 vLLM 的源码。
 
-**体现在架构上**：拉起 Worker 的方式、调度策略、KV 存到哪、Attention 怎样算、模型结构、硬件，六处都可以替换，[第五章第 4 节](#4-六个可以替换的接口)列出每一处怎样换。
+**体现在架构上**：模型和硬件可以做成插件，拉起 Worker 的方式、调度策略、KV 存到哪、Attention 怎样算也都可以替换，[第五章第 4 节](#4-插件化在扩展点上换实现)讲每一处怎样换。
 
 **代价**：
 
@@ -827,22 +821,33 @@ block id 怎样分配和命中，见[《KV Cache》](/kv-cache-memory-core.html)
 >
 > `Request` 和 `RequestState` 的关系，像数据库里的一行和靠消息增量更新的本地缓存。有一处不一样：本地缓存发现不一致，可以丢掉重读；这里没有这条路，只能靠每一步的消息不丢、不重。所以 Worker 出错退出时，整个引擎也跟着停，而不是丢掉这个 Worker 接着跑。
 
-### 4. 六个可以替换的接口
+### 4. 插件化：在扩展点上换实现
 
-前面的调用关系里，EngineCore 和 Scheduler 从不关心对方具体是哪个实现。[理念五](#6-理念五核心稳定变化留在接口后面)就落在这几处：
+前面的调用关系里，EngineCore 和 Scheduler 从不关心对方具体是哪个实现，只认抽象类。[理念五](#6-理念五核心稳定变化留在接口后面)就落在这些扩展点上。换实现有两种方式：
 
-| 什么会变 | 接口 | 怎样换 |
-|---|---|---|
-| 怎样拉起 Worker | `Executor` | `--distributed-executor-backend`：`mp`、`ray`，或自己写的类 |
-| 调度策略 | `SchedulerInterface` | `--scheduler-cls` |
-| KV 存到哪、怎样传 | `KVConnectorBase_V1` | `--kv-transfer-config` 里指定名字或模块路径 |
-| Attention 怎样算 | Attention Backend | 由 Platform 按硬件和模型自动选，也可以指定 |
-| 模型结构 | `ModelRegistry` | 装一个 Plugin 包 |
-| 硬件 | `Platform` | 装一个 Plugin 包 |
+- **插件**：装一个 Python 包，vLLM 启动时自动发现并加载，不改 vLLM 的源码，也不用写明类名。官方把这一套叫 [Plugin System](https://docs.vllm.ai/en/v0.35.0/design/plugin_system/)。
+- **指定实现类**：在启动参数里选一个内置的实现，或写上自己的类名。
 
-Table: 六个可以替换的地方
+| 方式 | 换什么 | 扩展点 | 怎样换 |
+|---|---|---|---|
+| **插件** | 模型结构 | `ModelRegistry` | 包里声明 `vllm.general_plugins`，加载时注册模型 |
+| **插件** | 硬件 | `Platform` | 包里声明 `vllm.platform_plugins`，返回自己的 Platform 类 |
+| **指定实现类** | 怎样拉起 Worker | `Executor` | `--distributed-executor-backend`：`mp`、`ray`，或自己写的类 |
+| **指定实现类** | KV 存到哪、怎样传 | `KVConnectorBase_V1` | `--kv-transfer-config` 里指定名字或模块路径 |
+| **指定实现类** | 调度策略 | `SchedulerInterface` | `--scheduler-cls` |
+| **指定实现类** | Attention 怎样算 | `AttentionBackend` | 默认由 Platform 按硬件和模型选，也可以指定 |
 
-加一种模型或一种硬件，换的是接口后面的实现，EngineCore 和 Scheduler 都不用改。
+Table: 主要的扩展点和替换方式
+
+**说明**：
+
+- **换的是边缘，不是核心**。加一种模型或一种硬件，EngineCore 和 Scheduler 都不用改。
+- **vLLM 不是微内核**。微内核只留最小的核心，其余功能都做成插件；vLLM 的调度、KV 管理、Prefix Cache、投机解码都在核心里，关键优化合在一起才能同时打开。
+- **各个扩展点的稳定程度不一样**。Scheduler 虽然可以换，源码里写明它的接口不公开、不保证兼容，升级 vLLM 时自己写的类可能要跟着改。
+
+> [!NOTE] Java 经验参照：entry_points 与 SPI
+>
+> 插件这一种相当于 Java 的 SPI：jar 包在 `META-INF/services` 里声明实现类，`ServiceLoader` 启动时去找；Python 包在 `entry_points` 里声明，vLLM 用 `importlib.metadata` 去找。指定实现类这一种更像在配置文件里写类名，再用 `Class.forName()` 加载。
 
 ## 六、进程视图：模块跑在哪，怎样通信
 
@@ -888,7 +893,7 @@ Table: 六个可以替换的地方
 
 ## 七、开发视图：模块在哪个目录，编译成什么
 
-前面按职责和进程分过组，这一章按源码目录分组。
+前面看了模块的职责和所在的进程，这一章看它们在哪个目录。
 
 ### 1. 目录之间谁调用谁
 
@@ -1046,7 +1051,7 @@ API Server 和 EngineCore 只用 CPU，每个 Worker 占一张 GPU。各有几�
 
 这几种并行各自怎样切模型、什么时候选哪种，见[《Multi-GPU》](/multi-gpu-scaling-strategies.html)。
 
-### 2. 五种常见配置
+### 2. 四种常见配置
 
 | 配置 | API Server | EngineCore | Worker 进程 | GPU |
 |---|---:|---:|---:|---:|
@@ -1054,11 +1059,12 @@ API Server 和 EngineCore 只用 CPU，每个 Worker 占一张 GPU。各有几�
 | 单机，TP=4 | 1 | 1 | 4 | 4 |
 | 两机，TP=8、PP=2 | 1 | 1 | 16 | 16 |
 | 单机，DP=2、TP=2 | 2 | 2 | 4 | 4 |
-| 单卡，4 个 API Server | 4 | 1 | 0（在 EngineCore 里） | 1 |
 
-Table: 五种配置的进程数和 GPU 数
+Table: 四种常见配置的进程数和 GPU 数
 
-下面五张部署图里，外框是一台节点，蓝色是只用 CPU 的进程，橙色是占 GPU 的进程。
+前三种是官方文档按模型大小给的[建议](https://docs.vllm.ai/en/v0.35.0/serving/parallelism_scaling/)：一张卡放得下，用单卡；一张卡放不下、一台机器放得下，用 TP；一台机器也放不下，用 TP × PP。第四种 DP 是多起几份引擎，提高吞吐。
+
+下面的部署图里，外框是一台节点，蓝色是只用 CPU 的进程，橙色是占 GPU 的进程。
 
 **1、单卡：两个进程，没有 WorkerProc。**
 
@@ -1180,7 +1186,11 @@ flowchart TB
 - 两个 DP rank 的 KV 不共用。同一段前缀要让后面的请求命中，得把它们发给同一个 rank。
 - 有多个 API Server 时，`vllm serve` 本身变成只负责启动和监控的父进程（`run_multi_api_server`），图里没有画。
 
-**5、多 API Server：只加 Frontend 进程，模型侧不变。**
+还有一种部署不在这四种里：把 Prefill 和 Decode 拆到两组不同的 vLLM 上，中间传 KV。每一组仍是上面的某一种，见[《PD 分离》](/prefill-decode-disaggregation.html)。
+
+### 3. 文本处理忙不过来：多起几个 API Server
+
+上面每一种配置都可以再用 `--api-server-count` 单独加 API Server。它只加 Frontend 进程，EngineCore、Worker 和 GPU 都不变。以单卡为例：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 340}}}%%
@@ -1201,9 +1211,8 @@ flowchart TB
     class ECP dp
 ```
 
-文本处理成了瓶颈时用这种方式，例如 prompt 很长、并发很高、每步都要解析 tool call。GPU 已经跑满时，加它没有用。
+文本处理成了瓶颈时才用，例如 prompt 很长、并发很高、每步都要解析 tool call。GPU 已经跑满时，加它没有用。
 
-还有一种部署不在这五种里：把 Prefill 和 Decode 拆到两组不同的 vLLM 上，中间传 KV。每一组仍是上面的某一种，见[《PD 分离》](/prefill-decode-disaggregation.html)。
 
 ## 九、场景视图（+1）：沿着时间走一遍
 
@@ -1327,9 +1336,12 @@ Table: 一个请求在各处的对象
 ## 十、本文小结
 
 - **三个目标**：不浪费显存，不浪费 GPU 时间，跟得上变化。
+- **五条理念**：怎样达到这三个目标，见下面的表。
 - **三层**：Frontend 层转换文本，Engine 层做决定，Worker 层做计算。
-- **一条分界**：控制面只传 id 和数量，张量只在 GPU 上和 GPU 之间。
-- **三类进程**：API Server、EngineCore、Worker，和三层一一对应，之间只传消息。
+- **两个平面**：控制面做决定，只传 id 和数量；数据面做计算，张量只在 GPU 上和 GPU 之间。
+- **四个域**：请求、调度、显存、模型，两边的对象靠 request id 和 block id 对上。
+- **三类进程**：API Server、EngineCore、Worker，和三层一一对应。
+- **两道边界**：第一道隔开文本和 token id，第二道隔开控制面和数据面，过边界的只有消息。
 - **一个循环**：schedule、execute、update，每生成一个 token 转一圈。
 
 五条理念在架构里各有落点：
@@ -1355,27 +1367,27 @@ Table: 五条理念和对应的模块
 
 Table: 四问与承担的模块
 
-后面各篇从 L0 往里走一层，每次打开图上的几个框。[第二章](#二功能与边界)列的功能，也在这里对上模块：
+后面各篇从 L0 往里走一层，每次打开图上的几个框。vLLM 的主要功能，也在这里对上模块：
 
-| 功能 | 靠哪些模块 | 里面要回答的问题 | 文章 |
+| 功能，解决什么问题 | 靠哪些模块 | 里面要回答的问题 | 文章 |
 |---|---|---|---|
-| 在线服务，兼容 OpenAI API | API Server、Renderer、InputProcessor | messages 怎样变成 token | [《从 messages 到 token》](/messages-to-tokens-chat-template.html) |
-| Continuous Batching | **Scheduler** | 这一步给谁算，显存不够时让谁退出 | [《Scheduler》](/scheduler-batch-and-fairness.html) |
-| PagedAttention、Prefix Cache | **KVCacheManager** | KV 怎样分块、共用、回收 | [《KV Cache》](/kv-cache-memory-core.html) |
-| 高效 kernel、CUDA Graph、Quantization、Speculative Decoding | **ModelRunner**、Attention Backend、Speculator | id 怎样变成张量，怎样算得更快 | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
-| Streaming、Reasoning、Tool Calling | OutputProcessor、Parser | token 怎样变回文本，tool call 怎样切出来 | [《从 token 到响应》](/tokens-to-response-output-parsing.html) |
-| TP、PP、DP、EP | **Executor、Worker** | 模型怎样切到多张卡上 | [《Multi-GPU》](/multi-gpu-scaling-strategies.html) |
-| PD 分离 | KVConnector | KV 怎样从一个实例传到另一个 | [《PD 分离》](/prefill-decode-disaggregation.html) |
-| KV Offloading 与共享 | KVConnector | KV 怎样存到显存以外，几个实例怎样共用 | [《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
-| Multi-LoRA、多模态输入 | Scheduler、ModelRunner 的扩展 | 同一个 batch 里怎样带着不同的 LoRA 和图片 | [《multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html) |
-| Sampling、Structured Output | Sampler、StructuredOutputManager | 每个请求怎样按自己的规则选 token | [《采样参数与结构化输出》](/output-shapes-sampling-and-structured-output.html) |
-| 支持新模型 | Model、Plugin | 新模型怎样接进来 | [《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html) |
-| 支持不同硬件 | Platform | 新硬件怎样接进来 | [《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html) |
-| Metrics 与调参 | Metrics、VllmConfig | 从症状找到该改的参数 | [《线上调优》](/tuning-from-symptoms-to-parameters.html) |
+| **在线服务，兼容 OpenAI API**：换掉地址就能接入 | API Server、Renderer、InputProcessor | messages 怎样变成 token | [《从 messages 到 token》](/messages-to-tokens-chat-template.html) |
+| **Continuous Batching**：请求随时进出，GPU 不空等 | **Scheduler** | 这一步给谁算，显存不够时让谁退出 | [《Scheduler》](/scheduler-batch-and-fairness.html) |
+| **PagedAttention、Prefix Cache**：显存不留碎片，相同的开头只算一次 | **KVCacheManager** | KV 怎样分块、共用、回收 | [《KV Cache》](/kv-cache-memory-core.html) |
+| **高效 kernel、CUDA Graph、Quantization、Speculative Decoding**：每一步算得更快，或少跑几步 | **ModelRunner**、Attention Backend、Speculator | id 怎样变成张量，怎样算得更快 | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
+| **Streaming、Reasoning、Tool Calling**：边生成边返回，切出思考过程和工具调用 | OutputProcessor、Parser | token 怎样变回文本，tool call 怎样切出来 | [《从 token 到响应》](/tokens-to-response-output-parsing.html) |
+| **TP、PP、DP、EP**：一张卡放不下，或者算不过来 | **Executor、Worker** | 模型怎样切到多张卡上 | [《Multi-GPU》](/multi-gpu-scaling-strategies.html) |
+| **PD 分离**：Prefill 和 Decode 互不干扰 | KVConnector | KV 怎样从一个实例传到另一个 | [《PD 分离》](/prefill-decode-disaggregation.html) |
+| **KV Offloading 与共享**：显存放不下的 KV 存到别处 | KVConnector | KV 怎样存到显存以外，几个实例怎样共用 | [《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
+| **Multi-LoRA、多模态输入**：一个实例服务多种需求 | Scheduler、ModelRunner 的扩展 | 同一个 batch 里怎样带着不同的 LoRA 和图片 | [《multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html) |
+| **Sampling、Structured Output**：每个请求各有各的要求 | Sampler、StructuredOutputManager | 每个请求怎样按自己的规则选 token | [《采样参数与结构化输出》](/output-shapes-sampling-and-structured-output.html) |
+| **支持新模型**：新结构不断出现 | Model、Plugin | 新模型怎样接进来 | [《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html) |
+| **支持不同硬件**：不只有 NVIDIA GPU | Platform | 新硬件怎样接进来 | [《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html) |
+| **Metrics 与调参**：知道慢在哪，改哪个参数 | Metrics、VllmConfig | 从症状找到该改的参数 | [《线上调优》](/tuning-from-symptoms-to-parameters.html) |
 
 Table: 每项功能对应的模块，以及在哪一篇打开
 
-离线批量推理的入口是 `LLM`，后面用的是同一套模块，本系列不单独成篇。
+离线批量推理在 Python 脚本里直接调用，入口是 `LLM`，后面用的是同一套模块，本系列不单独成篇。
 
 ## 十一、自测
 

@@ -5,7 +5,7 @@ title: 大模型推理系统揭秘（08）：从 token 到响应：流式还原�
 date: 2026-07-22 12:00:00
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-25
+updated: 2026-12-28
 ---
 
 > **更新 @2026-12-25**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0（2026-12-07）发布于本文日期之后。
@@ -63,7 +63,7 @@ flowchart TB
 | 二 | 一个 token 怎样回到客户端 | 两类协程的分工<br/>一个 delta 怎样流过 parser<br/>一个 chunk 不一定是一个 token |
 | 三 | 从 token 到文本 | 一个字跨两个 token<br/>stop 字符串的扣留<br/>停止 token |
 | 四 | 切出思考过程 | 按 token id 找边界<br/>为什么还要看 prompt<br/>`deepseek_r1` 的流式切分 |
-| 五 | 抠出工具调用 | 要打开的参数<br/>20 个 token 逐步看<br/>tool parser 和模板配对 |
+| 五 | 抠出工具调用 | 要打开的参数<br/>20 个 token 逐步看<br/>tool parser 和模板配对<br/>工具由谁执行 |
 | 六 | 格式写坏了怎么办 | 流式和非流式的不同结果<br/>约束的两种写法：structural tag 与 JSON schema<br/>`tool_choice` 与约束、`finish_reason` 对照<br/>和 JSON 输出格式一起用 |
 | 七 | 本文小结 |  |
 | 八 | 自测 | 5 道题 |
@@ -295,6 +295,16 @@ Table: 几个常用 tool parser 认的格式
 `hermes` 每来一个 token 都从头扫描一遍累计的文本。写法简单，但输出越长每一步越慢，参数是几千个 token 的代码时，会多花不少 CPU。
 
 v0.35.0 里很多新模型的 parser 换成了一套统一的引擎（`vllm/parser/engine/`）：它是一个状态机，记住当前处在「思考」「正文」还是「工具参数」，新 token 到了接着往下走，不再回头扫描，而且思考和工具由同一个状态机处理。对使用者来说参数和结果都不变。
+
+### 5. 工具由谁执行
+
+解析出 `tool_calls`，vLLM 的工作就结束了。执行工具是客户端（通常是 Agent）的事：它拿到函数名和参数，自己去调用，再把结果作为一条 `tool` 消息，连同前面的对话发一次新请求。
+
+v0.35.0 有一个例外：用 Responses API，并且启动时加了 `--tool-server <host:port>`。这时 API Server 自己通过 MCP 调用工具，把结果接到对话后面，再向引擎发下一次生成，直到模型不再要求调用工具。使用时注意：
+
+- **默认不开**。不加这个参数，工具一律交回客户端。
+- **目前主要用于 gpt-oss**（Harmony 格式）。其他模型走这条路的代码还在开发中，要用环境变量 `VLLM_USE_EXPERIMENTAL_PARSER_CONTEXT` 打开。
+- **调用工具的是 API Server 进程**。对 EngineCore 来说，每一轮都是一个普通的新请求。
 
 ## 六、格式写坏了怎么办
 

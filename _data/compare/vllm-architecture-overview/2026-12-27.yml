@@ -1,0 +1,48 @@
+# 改前 / 改后 for /versions/vllm-architecture-overview/2026-12-27/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图"
+    old: c-main-old.webp
+    new: c-main-new.webp
+    what: "成体系的内容写成「几个 XX」：三层架构、一个循环、两个平面、四个域、三类进程、两道边界、四种常见配置；第二章换成系统上下文；「换三种分组」改成「跑在哪，代码在哪，怎样部署」。"
+    why: "读者评论：几个 XX 朗朗上口，容易记住，但要确实完备、稳定；视图不是分组。"
+  - title: "系统上下文图"
+    old: c-ctx-old.webp
+    new: c-ctx-new.webp
+    what: "箭头统一表示谁发起；加上「另一个 vLLM 实例」和「部署平台」；监控这条线写明「定时拉取 /metrics」。"
+    why: "读者评论：/metrics 是拉还是推看不出来；图里没有 PD 分离。原图的箭头有的表示谁发起，有的表示数据往哪流。"
+  - title: "功能表换成边界表"
+    old: c-feat-old.webp
+    new: c-edge-new.webp
+    what: "第二章按系统上下文来写：和谁打交道，谁发起，交互什么，两边各负责什么。写明工具由 Agent 执行，KV 可以离开实例。"
+    why: "读者评论：功能表讲的是实现手段；这一章应该是上下文视图；工具调用不是 vLLM 执行的；「这条线」指什么不清楚。"
+  - title: "可以替换的接口 → 插件化"
+    old: c-spi-old.webp
+    new: c-spi-new.webp
+    what: "分成两种方式：模型和硬件是插件，自动发现；Executor、KVConnector、Scheduler、Attention Backend 是指定实现类。说明它相当于 Java 的 SPI，但 vLLM 不是微内核。"
+    why: "读者评论：接口不够 high level，用大家熟悉的架构模式更合适，前提是真的是。按 v0.35.0 源码核对后分开写。"
+  - title: "多 API Server 单独成一节"
+    new: c-api-new.webp
+    what: "从「五种常见配置」里拿出来，常见配置剩四种，并写明前三种来自官方文档的建议。"
+    why: "它是文本处理忙不过来时的调优手段，算不上一种常见的部署配置。"
+  - title: "小结"
+    old: c-sum-old.webp
+    new: c-sum-new.webp
+    what: "和主线图用同一套说法；功能表里「解决什么问题」并进功能与模块的对照表。"
+    why: "前后呼应，功能表的内容也不丢。"
+  - title: "《从 token 到响应》新增：工具由谁执行"
+    new: c-tool-new.webp
+    what: "正常情况由客户端执行；例外是 Responses API 加 `--tool-server`，由 API Server 通过 MCP 调用。"
+    why: "读者评论：工具调用应该是 agent 做的事。大体如此，例外也要讲清楚。"
+removed:
+  - item: "第二章第 2 节的功能表"
+    status: 合并
+    to: "第十章小结的功能与模块对照表"
+    why: "读到小结时已经认识了模块；第二章只回答 vLLM 在整个系统里处在什么位置。"
+  - item: "Embedding、Classification、Rerank 一段"
+    status: 挪走
+    to: "第二章边界表之后"
+    why: "它们是对外的接口。"
+  - item: "第二章说明里的「蓝框以内是 vLLM 的事」「灰框是别的系统」"
+    status: 合并
+    to: "第二章的边界表"
+    why: "表里逐个写清两边各负责什么。"
