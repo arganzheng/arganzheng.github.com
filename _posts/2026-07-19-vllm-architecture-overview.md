@@ -257,9 +257,20 @@ GPU 越快，一步越短，CPU 这部分就越显眼。
 
 **代价**：
 
-- 多一次进程间通信；进程多了，启动和排查故障也更复杂。
+- 多一次进程间通信；进程多了，启动和排查故障也更复杂。文本都留在 API Server，EngineCore 看不到，要看文本才能做的决定，只能跨进程通知它，见下面的案例。
 - 排下一步时，还不知道上一步采样出了什么。如果恰好是结束符，下一步就多算了一个 token，要丢掉。
 - Worker 留的状态是副本，必须一直和 Engine 层对得上。
+
+> [!NOTE] 案例：命中 stop 字符串，要跨进程发 ABORT
+>
+> Agent 在请求里设了 `stop: ["观察："]`，要求模型写到这里就停，由 Agent 去执行工具：
+>
+> 1. EngineCore 每步只看到新的 token id，它不知道这些 id 拼起来是什么字。
+> 2. API Server 还原出「行动：查天气 观察：」，发现命中了 `stop`，把前面的文本返回给用户。
+> 3. 模型自己还没说完，EngineCore 会接着算，写出编造的「今天晴，25 度……」。所以 API Server 要发一条 ABORT，让它停下，释放占着的 block。
+> 4. ABORT 到达之前，GPU 可能已经多算了一步，多出来的 token 丢掉。
+>
+> 如果文本处理和调度在同一个进程，命中后就能直接结束请求，不用发消息，但每步都要在调度的进程里还原文本，占用调度的时间。SGLang 选的是这一种，见[《vLLM 与 SGLang》](/vllm-vs-sglang.html#2-sglang每个-tp-rank-一份调度器)。
 
 ### 4. 理念三：调度任务统一抽象成 token 数
 
@@ -409,10 +420,9 @@ Table: Frontend 层的模块
 
 **说明**：
 
-- **每个请求一份状态**：文本还原到哪里，有没有剩半个字符。
-- **stop 字符串在这里检查**，因为 EngineCore 看不到文本。命中后，要发一条 ABORT 让 EngineCore 停下。
-
-见[《从 token 到响应》](/tokens-to-response-output-parsing.html#三从-token-到文本)。
+- **每个请求一份状态**：文本还原到哪里，有没有剩半个字符。tokenizer 切的是字节，不是字。例如 🧣 有 4 个字节，可能分在两个 token 里：第一个 token 到了，只有前 3 个字节，还拼不出字，要等下一个。见[《从 token 到响应》](/tokens-to-response-output-parsing.html#1-一个字跨两个-token)。
+- **`stop` 字符串在这里检查**。它是用户指定的一段文本，要还原成文本才找得到，而 EngineCore 只看得到 token id。命中后要发一条 ABORT，否则 EngineCore 会一直算下去，直到模型输出结束符或达到 `max_tokens`，过程见[理念二的案例](#3-理念二不让-gpu-等-cpu)。
+- **结束符不用这样**。它本身就是一个 token，EngineCore 自己能判断。什么时候会用 `stop` 字符串，见[《从 token 到响应》](/tokens-to-response-output-parsing.html#2-stop-字符串要提前扣住)。
 
 ### 3. Engine 层：每一步都由它决定
 
@@ -431,7 +441,7 @@ Table: Engine 层的模块
 
 #### 3.1 EngineCore：主循环
 
-![EngineCore 的 step()：schedule、execute_model、sample_tokens、update_from_output 四步循环](/img/in-post/vllm-architecture-overview-m-enginecore.svg)
+![EngineCore 的一步循环：schedule、execute、update；execute 在源码里拆成 execute_model() 和 sample_tokens() 两次调用](/img/in-post/vllm-architecture-overview-m-enginecore.svg)
 
 创建时，它依次建好三样东西，顺序不能换：
 
@@ -459,30 +469,31 @@ class EngineCore:
 ```python title='EngineCore.step()（简化）'
 # vllm/v1/engine/core.py
 def step(self):
-    # 1. 排出这一步：谁算、算几个、用哪些 block
+    # 1. schedule：排出这一步，谁算、算几个、用哪些 block
     scheduler_output = self.scheduler.schedule()
 
-    # 2. 交给 Worker 去跑 forward，不等它跑完
+    # 2a. execute：交给 Worker 去跑 forward，不等它跑完
     future = self.model_executor.execute_model(scheduler_output, non_block=True)
 
-    # 3a. 趁 GPU 在算，CPU 算好语法 bitmask
+    # 2b. execute：趁 GPU 在算，CPU 算好语法 bitmask
     grammar_output = self.scheduler.get_grammar_bitmask(scheduler_output)
 
-    # 3b. 等 forward 跑完，再让 Worker 采样
+    # 2c. execute：等 forward 跑完，再让 Worker 采样
     model_output = future.result()
     if model_output is None:
         model_output = self.model_executor.sample_tokens(grammar_output)
 
-    # 4. 用结果更新请求状态，得到要发回 Frontend 的 token id
+    # 3. update：用结果更新请求状态，得到要发回 Frontend 的 token id
     self._process_aborts_queue()
     return self.scheduler.update_from_output(scheduler_output, model_output)
 ```
 
 **说明**：
 
-- **执行分成两次调用**，是为了让算 bitmask 和 forward 同时进行。bitmask 要到采样时才用，不必让 forward 等它。
+- **一步循环是三步**：schedule 排出这一步，execute 交给 Worker 去算，update 用结果更新请求状态。
+- **execute 在源码里拆成两次调用**：`execute_model()` 跑 forward，`sample_tokens()` 采样。拆开是为了让算 bitmask 和 forward 同时进行：bitmask 要到采样时才用，不必让 forward 等它。
 - **先处理 ABORT，再更新状态**。GPU 在算的时候，客户端可能已经断开了。
-- **这是一步接一步的版本**。Async Scheduling 开着时跑的是 `step_with_batch_queue()`，做的还是这四件事，只是不等上一步的结果就排下一步，见[第五章第 2 节](#2-控制面与数据面过界的只有整数)。
+- **这是一步接一步的版本**。Async Scheduling 开着时跑的是 `step_with_batch_queue()`，做的还是这三步，只是不等上一步的结果就排下一步，见[第五章第 2 节](#2-控制面与数据面过界的只有整数)。
 
 #### 3.2 Scheduler：这一步给谁算
 
@@ -639,7 +650,7 @@ Table: 各层共用的模块
 
 ### 1. 一步里谁调用谁
 
-总图按层摆放，下面这张图画的是一步里的调用方向。EngineCore 框里的编号是 `step()` 的四步，第 3 步分成两次调用：3a 算 bitmask，3b 采样。线上的编号和它对应，一个函数占一行。线有三种：
+总图按层摆放，下面这张图画的是一步里的调用方向。EngineCore 框里的编号是一步循环的三步：1 是 schedule，2 是 execute，3 是 update。其中 execute 又分三小步：2a 跑 forward，2b 算 bitmask，2c 采样。线上的编号和它对应，一个函数占一行。线有三种：
 
 - **细线**是同一个进程里的函数调用，写着函数名，「→」后面是返回值。
 - **粗线**是进程之间的消息，写着传的对象。
@@ -655,7 +666,7 @@ flowchart TB
         direction TB
         API["<b>API Server</b><br/>• FastAPI + uvicorn"]
         AsyncLLM["<b>AsyncLLM</b><br/>• Renderer、InputProcessor：对话变成 token id<br/>• EngineCoreClient：收发消息<br/>• OutputProcessor：token id 变回文本"]
-        EngineCore["<b>EngineCore：step()</b><div style='text-align:left;white-space:nowrap'>1. scheduler_output = schedule()<br/>2. execute_model(scheduler_output)<br/>3a. grammar_output = get_grammar_bitmask(scheduler_output)<br/>3b. model_output = sample_tokens(grammar_output)<br/>4. update_from_output(scheduler_output, model_output)</div>"]
+        EngineCore["<b>EngineCore：step()</b><div style='text-align:left;white-space:nowrap'>1. scheduler_output = schedule()<br/>2a. execute_model(scheduler_output)<br/>2b. grammar_output = get_grammar_bitmask(scheduler_output)<br/>2c. model_output = sample_tokens(grammar_output)<br/>3.&nbsp;update_from_output(scheduler_output, model_output)</div>"]
         Scheduler["<b>Scheduler</b><br/>• 请求状态<br/>• 每步给谁几个 token"]
         SOManager["<b>StructuredOutputManager</b><br/>• 语法约束 bitmask"]
         KC["<b>KVConnector</b><br/>• 显存以外有没有现成的 KV"]
@@ -682,15 +693,15 @@ flowchart TB
     API -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>generate() → RequestOutput 流</div>"| AsyncLLM
     AsyncLLM ==>|"<div style='white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>EngineCoreRequest<br/>（ZMQ）</div>"| EngineCore
     EngineCore ==>|"<div style='white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>EngineCoreOutputs<br/>（ZMQ）</div>"| AsyncLLM
-    EngineCore -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>1. schedule() → SchedulerOutput<br/>3a. get_grammar_bitmask() → GrammarOutput<br/>4. update_from_output() → EngineCoreOutputs</div>"| Scheduler
+    EngineCore -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>1. schedule() → SchedulerOutput<br/>2b. get_grammar_bitmask() → GrammarOutput<br/>3. update_from_output() → EngineCoreOutputs</div>"| Scheduler
     Scheduler -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>grammar_bitmask() → bitmask</div>"| SOManager
     Scheduler -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>get_num_new_matched_tokens() → token 数</div>"| KC
     Scheduler -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>get_computed_blocks() → 命中的 block<br/>allocate_slots() → 新分到的 block</div>"| KVCacheManager
     BlockPool ~~~ EX
     KVCacheManager -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>get_cached_block() → 缓存里的 block<br/>get_new_blocks() → 空闲的 block</div>"| BlockPool
-    EngineCore -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>2. execute_model()<br/>3b. sample_tokens() → ModelRunnerOutput</div>"| EX
-    EX ==>|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>2. SchedulerOutput<br/>3b. GrammarOutput<br/>（广播给每个 rank）</div>"| Worker
-    Worker ==>|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>3b. ModelRunnerOutput<br/>（只有 output rank 回）</div>"| EX
+    EngineCore -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>2a. execute_model()<br/>2c. sample_tokens() → ModelRunnerOutput</div>"| EX
+    EX ==>|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>2a. SchedulerOutput<br/>2c. GrammarOutput<br/>（广播给每个 rank）</div>"| Worker
+    Worker ==>|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>2c. ModelRunnerOutput<br/>（只有 output rank 回）</div>"| EX
     Worker -->|"<div style='white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>forward() → hidden states</div>"| Attn
     Attn -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>Attention kernel → 计算结果</div>"| FA
     Attn -.->|"读写"| Mem

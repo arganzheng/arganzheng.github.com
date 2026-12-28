@@ -6,7 +6,7 @@ subtitle: "vLLM vs SGLang: One Request Through Two LLM Serving Systems"
 tags: [AI, AI-Infra, Inference, vLLM, SGLang]
 catalog: true
 date: 2026-07-29
-updated: 2026-12-26
+updated: 2026-12-28
 ---
 
 > **更新 @2026-12-26**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0（2026-12-07）与 SGLang v1.0.1（2026-12-22）发布于本文日期之后。
@@ -235,6 +235,7 @@ flowchart LR
 |---|---|---|
 | tokenize 在哪 | API Server 进程（`InputProcessor`） | HTTP Server 进程（`TokenizerManager`） |
 | detokenize 在哪 | API Server 进程（`OutputProcessor`） | 独立的 Detokenizer 进程 |
+| `stop` 字符串在哪检查 | API Server 进程；命中后发 ABORT 通知 EngineCore，可能多算一步 | Scheduler 进程；每步把末尾几个 token 还原成文本来找，命中后直接结束请求 |
 | 调度器份数 | 1 | tp_size × pp_size（每 rank 一份，决策相同） |
 | 调度结果如何到 GPU | 跨进程：`SchedulerOutput` 经共享内存队列 | 同进程：`ScheduleBatch` → `ForwardBatch` |
 | 请求如何到达其他 TP rank | 不需要：worker 只收 `SchedulerOutput` | rank 0 拉取后 `broadcast_pyobj` 给同组 rank |

@@ -39,6 +39,25 @@ changes:
     new: c-idea5-new.webp
     what: "写明是依赖倒置加策略模式；用 Java 经验参照说明它和模板方法的区别，以及 vLLM 里哪一处才是模板方法。"
     why: "读者评论：看起来像 Template 设计模式。"
+  - title: "理念二的代价：加一个真实案例"
+    new: c-stop-new.webp
+    what: "用 stop 字符串说明进程隔离的代价：文本都在 API Server，EngineCore 看不到，命中后要跨进程发 ABORT；并和 SGLang 的做法对照。"
+    why: "读者评论：为什么要发 ABORT 让 EngineCore 停下。它正好是进程隔离的代价，放在这里最说明问题。"
+  - title: "L0 总图：EngineCore 不再列四个函数"
+    old: c-l0-old.webp
+    new: c-l0-new.webp
+    what: "方框里只写一步循环：schedule → execute → update。"
+    why: "读者评论：L0 不适合展开具体函数。函数留给第四章第 3.1 节。"
+  - title: "EngineCore：四步统一成三步"
+    old: c-step-old.webp
+    new: c-step-new.webp
+    what: "整体是 schedule、execute、update 三步，execute 里再分 2a、2b、2c；代码注释和一步的调用图用同一套编号。"
+    why: "读者评论：主线说三步，这里说四步，要统一或讲清对应关系。"
+  - title: "OutputProcessor：半个字符和 ABORT"
+    old: c-out-old.webp
+    new: c-out-new.webp
+    what: "举例说明为什么会有半个字符，说明 stop 字符串和结束符的区别，各链到《从 token 到响应》的对应小节。"
+    why: "读者评论：读到这里会有两个疑问，最好有例子和链接。"
   - title: "可以替换的接口 → 插件化"
     old: c-spi-old.webp
     new: c-spi-new.webp
@@ -57,6 +76,14 @@ changes:
     new: c-tool-new.webp
     what: "正常情况由客户端执行；例外是 Responses API 加 `--tool-server`，由 API Server 通过 MCP 调用。"
     why: "读者评论：工具调用应该是 agent 做的事。大体如此，例外也要讲清楚。"
+  - title: "《从 token 到响应》新增：什么时候用 stop 字符串，三种停止条件"
+    new: c-stop08-new.webp
+    what: "列出四种使用场景，对照结束符、stop_token_ids、stop 字符串各由谁定、在哪判断。"
+    why: "核对评论时补充的问题：stop 字符串是谁指定的，和结束符什么关系。"
+  - title: "《vLLM 与 SGLang》新增一行：stop 字符串在哪检查"
+    new: c-sgl-new.webp
+    what: "vLLM 在 API Server，命中后发 ABORT；SGLang 在 Scheduler 进程，直接结束请求。"
+    why: "两套系统的进程分法不同，代价也不同。"
 removed:
   - item: "第二章第 2 节的功能表"
     status: 合并
