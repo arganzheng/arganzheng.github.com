@@ -1113,8 +1113,11 @@ Table: 主要的扩展点和替换方式
 
 **说明**：
 
-- **ADD** 送来一个新请求；**ABORT** 在客户端断开时取消请求；**UTILITY** 用来调用引擎的管理方法，例如清空 Prefix Cache、加载 LoRA。
+- **ADD** 送来一个新请求；**ABORT** 在客户端断开时取消请求；**UTILITY** 用来调用引擎的管理方法，例如加载 LoRA、清空 Prefix Cache。消息里带方法名和参数：API Server 发来 `add_lora` 和 `lora_request`，EngineCore 收到后就执行 `add_lora(lora_request)`。
 - **`SchedulerOutput`** 里装着这一步算哪些请求、各算几个 token、KV 写进哪些 block。新请求带全部内容，已经在跑的只带增量。
+- **去和回各走各的通道**：
+  - 边界一是两组 ZMQ socket：请求走 ROUTER → DEALER，结果走 PUSH → PULL。
+  - 边界二是两种队列：`rpc_broadcast_mq` 只有一个，EngineCore 写，所有 Worker 读；`response_mqs` 每个 Worker 一个，Worker 写，EngineCore 读。
 - **激活走第三条路**：TP 的 all-reduce、PP 的 P2P 都在 Worker 之间直接传，两道边界都不经过。
 
 两道边界的作用不同：

@@ -8,7 +8,7 @@ changes:
   - title: "第六章第 2 节：两道边界的图"
     old: c-ipc-old.webp
     new: c-ipc-new.webp
-    what: "两道边界统一成一种格式：线上写用什么传，线下用左对齐的列表写传什么。字号、行距统一，分隔号改成「；」，去掉方向文字和重复的两句「不传 activations」。token budget 改成真实字段名 num_scheduled_tokens。"
+    what: "两道边界统一成一种格式：线上写用什么传，线下用左对齐的列表写传什么。每组列表整体居中、各项左对齐。字号、行距统一，并列的几项用「；」隔开；UTILITY 从「method / args」改成具体的 add_lora()。去和回的队列标出各自的名字 rpc_broadcast_mq、response_mqs，去掉方向文字和重复的两句「不传 activations」。token budget 改成真实字段名 num_scheduled_tokens。"
     why: "读者评论：两个方框里的连线写法不一致，文字对齐和间距乱。"
   - title: "2.2 分离的好处与代价"
     old: c-gain-old.webp
