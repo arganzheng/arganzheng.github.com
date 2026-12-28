@@ -43,11 +43,30 @@ changes:
     new: c-stop-new.webp
     what: "用 stop 字符串说明进程隔离的代价：文本都在 API Server，EngineCore 看不到，命中后要跨进程发 ABORT；并和 SGLang 的做法对照。"
     why: "读者评论：为什么要发 ABORT 让 EngineCore 停下。它正好是进程隔离的代价，放在这里最说明问题。"
-  - title: "L0 总图：EngineCore 不再列四个函数"
+  - title: "L0 总图：EngineCore 不列函数，底部按技术栈分层"
     old: c-l0-old.webp
     new: c-l0-new.webp
-    what: "方框里只写一步循环：schedule → execute → update。"
-    why: "读者评论：L0 不适合展开具体函数。函数留给第四章第 3.1 节。"
+    what: "EngineCore 方框里只写一步循环；最下面「第三方与硬件」从五个并排的框改成三层：第三方库、GPU 计算软件栈、硬件基础设施，并链到《AI-Infra 工程师学习地图》。"
+    why: "读者评论：L0 不适合展开具体函数，函数留给第四章第 3.1 节；第三方与硬件按 AI-Infra 技术栈来画更清楚。"
+  - title: "tokenizer 词表和 Embedding 表"
+    new: c-vocab-new.webp
+    what: "第四章第 2.3 节新增对照表：各存什么、来自哪里、放在哪、谁用它。"
+    why: "读者评论：两张表容易混。"
+  - title: "StructuredOutputManager：写明是哪张词表"
+    old: c-struct-old.webp
+    new: c-struct-new.webp
+    what: "图里写成「tokenizer 词表」，加上 token id 一行（Qwen2.5 的真实编号）；说明补上它自己加载一份 tokenizer。"
+    why: "读者评论：图里的「词表」指哪一张看不出来。"
+  - title: "KVConnector：两半具体怎样分"
+    old: c-kvc-old.webp
+    new: c-kvc-new.webp
+    what: "箭头改从 build_connector_meta() 直着连出；标上 role；说明写清是同一个类在两边各建一个实例。"
+    why: "读者评论：箭头没有理由拐弯；「分成两半」是两个类还是一个类的不同方法，没讲清。"
+  - title: "Executor：连线补文字，图下补说明"
+    old: c-exec-old.webp
+    new: c-exec-new.webp
+    what: "EngineCore 和 Executor 之间标上传什么；说明讲清每个 Worker 收到的内容相同，再用一张表解释哪些 Worker 要回结果、为什么（只有 TP、PP > 1、用了 KVConnector）。"
+    why: "读者评论：不同 Worker 收到的请求一样吗；连线没有标注；这里也应该有说明。"
   - title: "EngineCore：四步统一成三步"
     old: c-step-old.webp
     new: c-step-new.webp

@@ -265,7 +265,7 @@ GPU 越快，一步越短，CPU 这部分就越显眼。
 >
 > Agent 在请求里设了 `stop: ["观察："]`，要求模型写到这里就停，由 Agent 去执行工具：
 >
-> 1. EngineCore 每步只看到新的 token id，它不知道这些 id 拼起来是什么字。
+> 1. EngineCore 每步只看到新的 token id，它不把 id 还原成文本。
 > 2. API Server 还原出「行动：查天气 观察：」，发现命中了 `stop`，把前面的文本返回给用户。
 > 3. 模型自己还没说完，EngineCore 会接着算，写出编造的「今天晴，25 度……」。所以 API Server 要发一条 ABORT，让它停下，释放占着的 block。
 > 4. ABORT 到达之前，GPU 可能已经多算了一步，多出来的 token 丢掉。
@@ -343,7 +343,7 @@ Table: 各种情况都变成「这一步算几个 token」
 
 ### 1. L0 总图：三层，加一组共用模块
 
-![vLLM 的 L0 总图：Frontend 层、Engine 层、Worker 层，各层共用的模块，以及最下面的第三方与硬件，每个模块标出由哪一篇打开](/img/in-post/vllm-architecture-overview-modules.svg)
+![vLLM 的 L0 总图：Frontend 层、Engine 层、Worker 层，各层共用的模块，以及最下面的第三方库、GPU 计算软件栈和硬件，每个模块标出由哪一篇打开](/img/in-post/vllm-architecture-overview-modules.svg)
 
 **说明**：
 
@@ -351,7 +351,10 @@ Table: 各种情况都变成「这一步算几个 token」
 - **Engine 层**做决定：这一步给哪些请求算，各算几个 token，KV 放在哪。它只用 CPU，不碰张量。
 - **Worker 层**做计算。每张 GPU 一份，按 Engine 层的安排跑模型，采样出下一个 token。
 - **上面两层是控制面，下面一层是数据面**。这是全图最重要的一条分界，[第五章第 2 节](#2-控制面与数据面过界的只有整数)专门讲。
-- **虚线框不是 vLLM 的**。NCCL、FlashAttention、PyTorch、GPU 都是别人提供的，vLLM 负责选用和调用。例如 Attention Backend 是 vLLM 的接口，真正的 kernel 可以来自 FlashAttention。
+- **虚线框不是 vLLM 的**，由别人提供，vLLM 负责选用和调用。从上到下三层，下面两层和[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html#第一张图架构视图)里的分法一致：
+  - **第三方库**：例如 Attention Backend 是 vLLM 的接口，真正的 kernel 可以来自 FlashAttention。
+  - **GPU 计算软件栈**：把 kernel 交给 GPU 执行，在卡之间传数据。换一家硬件，这一层就换一套，例如 AMD 用 ROCm，昇腾用 CANN。
+  - **硬件基础设施**：计算、网络、存储。
 - **蓝字是文章名**。后面每一篇，都是打开图上的一个或几个框。
 
 ### 2. Frontend 层：文本和 token id 互相转换
@@ -402,6 +405,19 @@ Table: Frontend 层的模块
 - **Renderer 管内容**：套 chat template 把对话拼成一段文本，再 tokenize；有图片时，也由它处理。
 - **InputProcessor 管请求**：校验采样参数，检查长度，打包成 `EngineCoreRequest`。
 - 过了这一步，后面就只有 token id，没有文本了。
+
+**两张容易混的表**。文本变成 token id，查的是 tokenizer 词表。模型拿到 token id 以后，还要查另一张表，把它换成向量，那是 Embedding 表。两张表用同一套 token id 编号，但不是一回事：
+
+| | tokenizer 词表 | Embedding 表 |
+|---|---|---|
+| 存什么 | 文字片段 ↔ token id，例如 `true` ↔ 1866（Qwen2.5 的编号） | token id → 向量，例如 1866 → 一行几千个浮点数 |
+| 来自哪里 | tokenizer 文件 | 模型权重的一部分，训练得到 |
+| 放在哪 | 控制面，CPU 内存 | 数据面，Worker 的显存 |
+| 谁用它 | Renderer、OutputProcessor；还有 [StructuredOutputManager](#34-structuredoutputmanager哪些-token-可以选)，它要知道每个 token 是什么文字，才能判断合不合法 | Model，forward 的第一步 |
+
+Table: tokenizer 词表和 Embedding 表
+
+本文说「词表」，都指 tokenizer 词表。
 
 每一步的细节，见[《从 messages 到 token》](/messages-to-tokens-chat-template.html#1-渲染流水线)。
 
@@ -523,12 +539,14 @@ def step(self):
 
 #### 3.4 StructuredOutputManager：哪些 token 可以选
 
-![StructuredOutputManager：已生成到冒号，布尔值对应的位是 1，其他是 0，bitmask 交给 Sampler](/img/in-post/vllm-architecture-overview-m-structured.svg)
+![StructuredOutputManager：对照 tokenizer 词表，布尔值对应的位是 1，其他是 0，bitmask 交给 Sampler](/img/in-post/vllm-architecture-overview-m-structured.svg)
 
 **说明**：
 
 - **只有要求了输出格式的请求才用到它**，例如必须符合某个 JSON Schema。
 - **语法由第三方库编译**，默认自动选，常用的是 xgrammar。vLLM 记着每个请求走到了语法的哪一步。
+- **图里的词表是 tokenizer 词表**。语法规定的是文字，模型选的是 token id，要靠词表对上。所以它在 EngineCore 进程里自己加载了一份 tokenizer，只用来查词表，不用来还原输出的文本。
+- **bitmask 每个 token id 占一位**，1 表示可以选，0 表示不行。
 - **它只算哪些可以选**，真正选 token 的是 Worker 里的 Sampler。
 
 见[《采样参数与结构化输出》](/output-shapes-sampling-and-structured-output.html)。
@@ -539,16 +557,38 @@ def step(self):
 
 **说明**：
 
-- **一个 KVConnector 分成两半**，在两个进程里：scheduler 侧决定，worker 侧动手搬。和整个系统的分法一样，决定只传数量和位置，张量不经过 EngineCore。
+- **同一个类，两边各建一个实例**。基类 `KVConnectorBase_V1` 把方法分成 scheduler 侧和 worker 侧两组。创建时传入 `role`：Scheduler 建一个 `SCHEDULER` 的，每个 Worker 各建一个 `WORKER` 的，各自只调自己那一组方法。
+- **内部常常再拆成两个类**。例如 `NixlPullConnector` 按 `role` 只创建其中一个：`NixlPullConnectorScheduler` 或 `NixlPullConnectorWorker`。
+- **scheduler 侧决定，worker 侧动手搬**。`build_connector_meta()` 写明这一步取哪些、存哪些，放进 `SchedulerOutput` 发给 Worker。和整个系统的分法一样，决定只传数量和位置，张量不经过 EngineCore。
 - **不做 PD 分离、也不做 KV Offloading 时，没有这个模块**。
 
 见[《PD 分离》](/prefill-decode-disaggregation.html)和[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
 
 #### 3.6 Executor：把一步交给所有 Worker
 
-![Executor 把 SchedulerOutput 发给 8 个 Worker，只收 rank 0 的 ModelRunnerOutput](/img/in-post/vllm-architecture-overview-m-executor.svg)
+![Executor 把同一份 SchedulerOutput 发给 8 个 Worker，通常只收 rank 0 的 ModelRunnerOutput](/img/in-post/vllm-architecture-overview-m-executor.svg)
 
-它有几种实现，区别在于怎样拉起 Worker：
+**说明**：
+
+- **发给每个 Worker 的内容都一样**。Executor 只往共享内存的广播队列里写一次，所有 Worker 读到同一份 `SchedulerOutput`。
+- **不一样的是各自手里的东西**。每个 Worker 拿着自己那份权重和 KV，按同一份安排各算各的，再用 all-reduce 合起来。所以它们必须算同一批请求。
+- **图里只有 rank 0 回结果**，因为 8 张卡只做 TP。TP 把每一层切开，几张卡一起算，最后每张卡都得到同样的 logits，选出同样的 token，收一份就够了。
+- **EngineCore 不用管有几个 Worker**，也不用管它们是怎样拉起的。它只调用 `execute_model()` 和 `sample_tokens()`。
+
+**哪些 Worker 要回结果**。上图是最简单的情况，有两种情况不是只收 rank 0：
+
+| 情况 | 谁回 | 为什么 |
+|---|---|---|
+| 只有 TP | rank 0 | 每张卡的结果都一样 |
+| PP > 1 | 最后一个 stage 的第一个 rank | PP 把模型按层切成几段，每段叫一个 stage。最后一段算完，才知道下一个 token 是什么；这一段里的几张卡做 TP，结果相同，由第一张回 |
+| 用了 KVConnector | 所有 Worker | 每张卡只存自己那一份 KV，也各搬各的。有的搬完了，有的还没有，也可能失败了，只问一张卡不知道别的卡怎样 |
+
+Table: 一步算完后，哪些 Worker 把结果交回 Executor
+
+- **PP 的例子**：TP = 8、PP = 2，共 16 张卡。rank 0–7 是第一段，rank 8–15 是第二段，回结果的是 rank 8。
+- **用了 KVConnector 时，token 仍然只取一份**，从其他 Worker 那里要的只是 KV 的搬运情况。Executor 按请求计数，所有 Worker 都报告搬完，这个请求的 KV 才算搬完。
+
+**Executor 的几种实现**，区别在于怎样拉起 Worker：
 
 | 实现 | 怎样拉起 Worker | 什么时候用 |
 |---|---|---|
