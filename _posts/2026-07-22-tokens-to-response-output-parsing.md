@@ -148,7 +148,7 @@ chunk 和 token 的数量经常对不上：
 
 ### 1. 一个字跨两个 token
 
-tokenizer 切的是字节，不是字。常用字一般有自己的 token，少见的字和表情会被切成几段。图中上半部分，🧣 的 4 个字节分在两个 token 里：第一个只有前 3 个字节，还不是一个完整的字，这一步就什么都不发；第二个补上最后 1 个字节，才把 🧣 整个发出去。
+tokenizer 切的是字节，不是字。常用字一般有自己的 token，少见的字和表情会被切成几段。图中上半部分，红包表情 🧧 的 4 个字节分在两个 token 里：第一个只有前 3 个字节，还不是一个完整的字，这一步就什么都不发；第二个补上最后 1 个字节，才把 🧧 整个发出去。
 
 如果客户端自己拿 token id 逐个解码，就会在这里看到乱码「�」。要连着前面的 token 一起解码才对，vLLM 的 `IncrementalDetokenizer` 做的就是这件事，它为每个请求记住还没凑齐的字节。
 
@@ -462,6 +462,6 @@ Table: 工具调用与 JSON 输出格式同时出现时的结果
    </details>
 
 [^q0]: 引擎每步把所有请求的新 token id 打包，经 ZMQ 发给 API Server 进程。那里有一个全局的 `output_handler()` 协程，把 token 还原成文本、检查 `stop` 字符串，放进每个请求自己的 `RequestOutputCollector`；每个请求再有一个 `generate()` 协程，取出文本、经 reasoning parser 和 tool parser 切成字段、写成 SSE 发给客户端。客户端收得慢时，没取走的文本会合并，所以一个 chunk 不一定对应一个 token。详见[第二章](#二一个-token-怎样回到客户端)。
-[^q1]: 逐个 token 增量还原。三种情况不能马上发：一个字的字节分在几个 token 里，凑齐才发，例如 🧣 是两个 token；设了 `stop` 字符串时，末尾始终扣住「最长的长度减 1」个字；停止 token 只触发结束，不进文本。详见[第三章](#三从-token-到文本)。
+[^q1]: 逐个 token 增量还原。三种情况不能马上发：一个字的字节分在几个 token 里，凑齐才发，例如 🧧 是两个 token；设了 `stop` 字符串时，末尾始终扣住「最长的长度减 1」个字；停止 token 只触发结束，不进文本。详见[第三章](#三从-token-到文本)。
 [^q2]: 先切思考，再找工具。reasoning parser 按 token id 找 `</think>`，之前的进 `reasoning`；思考是否已经开始或结束，要从 prompt 末尾判断。之后的文本交给 tool parser，例如 `hermes` 从 `<tool_call>` 里取出函数名和参数，函数名完整了才发，参数来多少发多少；其余是 `content`。tool parser 认的格式必须和模板教的一致。详见[第四章](#四切出思考过程)、[第五章](#五抠出工具调用)。
 [^q3]: 不报错，返回 200。少一个括号时，非流式请求的 `tool_calls` 为空、整段文本进 `content`；流式请求可能已经把函数名和参数发出去了。要保证格式，就在采样时加约束：`required` 和点名函数保证调用格式，工具标 `strict: true`（或服务端设 `--tool-strict-level parameter`）才保证参数符合 schema。约束写成 structural tag 或 JSON schema，在进引擎前加好。被 `max_tokens` 截断时仍会不完整。详见[第六章](#六格式写坏了怎么办)。

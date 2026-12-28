@@ -420,7 +420,7 @@ Table: Frontend 层的模块
 
 **说明**：
 
-- **每个请求一份状态**：文本还原到哪里，有没有剩半个字符。tokenizer 切的是字节，不是字。例如 🧣 有 4 个字节，可能分在两个 token 里：第一个 token 到了，只有前 3 个字节，还拼不出字，要等下一个。见[《从 token 到响应》](/tokens-to-response-output-parsing.html#1-一个字跨两个-token)。
+- **每个请求一份状态**：文本还原到哪里，有没有剩半个字符。tokenizer 切的是字节，不是字。例如红包表情 🧧 有 4 个字节，在 Qwen2.5 的 tokenizer 里是两个 token：第一个 token 到了，只有前 3 个字节，还拼不出字，要等下一个。见[《从 token 到响应》](/tokens-to-response-output-parsing.html#1-一个字跨两个-token)。
 - **`stop` 字符串在这里检查**。它是用户指定的一段文本，要还原成文本才找得到，而 EngineCore 只看得到 token id。命中后要发一条 ABORT，否则 EngineCore 会一直算下去，直到模型输出结束符或达到 `max_tokens`，过程见[理念二的案例](#3-理念二不让-gpu-等-cpu)。
 - **结束符不用这样**。它本身就是一个 token，EngineCore 自己能判断。什么时候会用 `stop` 字符串，见[《从 token 到响应》](/tokens-to-response-output-parsing.html#2-stop-字符串要提前扣住)。
 
