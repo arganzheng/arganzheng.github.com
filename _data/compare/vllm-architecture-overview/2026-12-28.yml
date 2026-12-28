@@ -1,0 +1,43 @@
+# 改前 / 改后 for /versions/vllm-architecture-overview/2026-12-28/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "2.5 OutputProcessor：说明改成带序号的段落"
+    old: c-out-old.webp
+    new: c-out-new.webp
+    what: "三条说明各成一段，内容不变。"
+    why: "读者评论：一两句话讲不清的说明，不适合放在列表里。"
+  - title: "3.3 KVCacheManager 与 BlockPool：四点，新增一张图"
+    old: c-pool-old.webp
+    new: c-pool-new.webp
+    what: "分成四点：两本账、三个数据结构、共用靠 hash 表、空闲的 block 也能命中。新图跟着 block 1 和 block 34 走，画出 ref_cnt、空闲队列、hash 表怎样变。"
+    why: "读者评论：每一点要展开，最好有图和例子。"
+  - title: "3.6 Executor：「哪些 Worker 要回结果」并到第 3 点"
+    old: c-exec-old.webp
+    new: c-exec-new.webp
+    what: "表格、PP 的例子、KVConnector 的例子都放到「图里只有 rank 0 回结果」下面；Executor 的几种实现是第 4 点。"
+    why: "读者评论：这张表回答的就是第 3 点，应该紧跟在后面。"
+  - title: "Worker 层的模块表：Model 交出什么"
+    old: c-table-old.webp
+    new: c-table-new.webp
+    what: "改成「hidden states；再经 lm_head 得到 logits」。"
+    why: "读者评论：Model 交出 hidden states，Sampler 收 logits，中间缺了 lm_head。"
+  - title: "4.2 ModelRunner：四步各自展开，补 lm_head"
+    old: c-runner-old.webp
+    new: c-runner-new.webp
+    what: "原图右边补上 lm_head 和 Sampler。新增一张图，用 R1、R2 走一步：更新 slot，再拼成 773 个 token 的输入。第 4 点讲清 lm_head 为什么放在采样这一步。"
+    why: "读者评论：更新 slot 应该画图；hidden states 和 logits 之间缺了 lm_head。"
+  - title: "4.3 Model：就是 PyTorch 的 nn.Module"
+    old: c-model-old.webp
+    new: c-model-new.webp
+    what: "补一段简化的 Llama 源码，点明和普通 PyTorch 模型的三点不同。"
+    why: "读者评论：Model 是不是用 nn.Module 的 __init__ 和 forward 定义的。"
+  - title: "4.4 Sampler：和 lm_head 的分工"
+    old: c-sampler-old.webp
+    new: c-sampler-new.webp
+    what: "加一条：lm_head 打分，有权重；Sampler 挑选，没有权重。"
+    why: "读者评论：Sampler 是不是就是 lm_head。"
+  - title: "第九章：处理一个请求的时序图"
+    old: c-seq-old.webp
+    new: c-seq-new.webp
+    what: "「forward 得到 logits」改成「forward 得到 hidden states」，采样那行补上 lm_head。"
+    why: "和 4.2 节同一个问题，一起改。"
+removed: []

@@ -169,6 +169,9 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 - Long items are paragraphs, not list items: when each item is several sentences, write a bold
   one-line lead `**1、向下：一句话概括。**` (「1、」 not `1.`, so kramdown makes no list) followed
   by ordinary paragraphs; short sub-enumerations under it may be lists.
+- The same holds for the 「**说明**：」 under a figure: points of one or two sentences stay a list;
+  if any point needs an explanation, example, figure or table, write all of them as 「**1、…**」
+  paragraphs, each with its own material directly below it (never after the whole list).
 - A `；`-separated enumeration is a list, in prose and in cells:
   - prose 「X 有三个后果：A；B；C」 → lead-in line + ordered / unordered list, one item per `；`;
   - a table cell enumerating ≥ 3 items → one item per line with `<br/>` (the build turns
@@ -212,7 +215,8 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 - Mechanisms get a data-structure figure, not only a flowchart (程序 = 算法 + 数据结构): when a
   section explains how something works underneath (a cache, a graph transform, fusion, memory
   reuse, a runtime hook), draw the steps (Mermaid flowchart) and the objects they read / write
-  (hand SVG; how: `docs/agents/figures.md`). Follow the figure with a short 「**说明**：」 list.
+  (hand SVG; how: `docs/agents/figures.md`). Follow the figure with 「**说明**：」
+  (list or numbered paragraphs: see "Lists, paragraphs, tables").
 - Placement figures (MIG slices) also show why an excluded placement is illegal.
 - Series prerequisite posts (00·N) have at least one figure in every `###` section; the only
   exception is a section that is purely a lookup table.

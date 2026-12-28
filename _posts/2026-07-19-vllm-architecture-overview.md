@@ -436,9 +436,17 @@ Table: tokenizer 词表和 Embedding 表
 
 **说明**：
 
-- **每个请求一份状态**：文本还原到哪里，有没有剩半个字符。tokenizer 切的是字节，不是字。例如红包表情 🧧 有 4 个字节，在 Qwen2.5 的 tokenizer 里是两个 token：第一个 token 到了，只有前 3 个字节，还拼不出字，要等下一个。见[《从 token 到响应》](/tokens-to-response-output-parsing.html#1-一个字跨两个-token)。
-- **`stop` 字符串在这里检查**。它是用户指定的一段文本，要还原成文本才找得到，而 EngineCore 只看得到 token id。命中后要发一条 ABORT，否则 EngineCore 会一直算下去，直到模型输出结束符或达到 `max_tokens`，过程见[理念二的案例](#3-理念二不让-gpu-等-cpu)。
-- **结束符不用这样**。它本身就是一个 token，EngineCore 自己能判断。什么时候会用 `stop` 字符串，见[《从 token 到响应》](/tokens-to-response-output-parsing.html#2-stop-字符串要提前扣住)。
+**1、每个请求一份状态：文本还原到哪里，有没有剩半个字符。**
+
+tokenizer 切的是字节，不是字。例如红包表情 🧧 有 4 个字节，在 Qwen2.5 的 tokenizer 里是两个 token：第一个 token 到了，只有前 3 个字节，还拼不出字，要先记下来，等下一个。见[《从 token 到响应》](/tokens-to-response-output-parsing.html#1-一个字跨两个-token)。
+
+**2、`stop` 字符串在这里检查。**
+
+它是用户指定的一段文本，要还原成文本才找得到，而 EngineCore 只看得到 token id。命中后要发一条 ABORT，否则 EngineCore 会一直算下去，直到模型输出结束符或达到 `max_tokens`，过程见[理念二的案例](#3-理念二不让-gpu-等-cpu)。
+
+**3、结束符不用这样。**
+
+它本身就是一个 token，EngineCore 自己能判断。什么时候会用 `stop` 字符串，见[《从 token 到响应》](/tokens-to-response-output-parsing.html#2-stop-字符串要提前扣住)。
 
 ### 3. Engine 层：每一步都由它决定
 
@@ -529,24 +537,41 @@ def step(self):
 
 **说明**：
 
+**1、两本账：一本按请求记，一本按 block 记。**
+
 这两个对象就是[理念一](#2-理念一像操作系统管内存那样管显存)里的「内存管理器」：
 
 - **KVCacheManager 按请求记账**：R1 占了哪些 block，R2 占了哪些。
 - **BlockPool 按 block 记账**：每个 block 有几个请求在用（ref_cnt），哪些空着，内容的 hash 是什么。
-- **block 总数 N 在启动时定下来**：扣掉权重等占用后，剩下的显存能切成几个 block，N 就是几。编号从 0 到 N-1，其中 0 号保留作占位（`null_block`），不分配给请求。
 
-BlockPool 的账记在三个数据结构里：
+**2、BlockPool 的账记在三个数据结构里。**
 
 | 数据结构 | 是什么 | 用来做什么 |
 |---|---|---|
 | `blocks` | 数组，下标就是 `block_id`，每项是一个 `KVCacheBlock` | 存每个 block 的元数据，如 `ref_cnt`、`block_hash` |
-| `free_block_queue` | 双向链表，串起所有 `ref_cnt` 为 0 的 block | 要新 block，从队头取；命中 Prefix Cache 时，把那个 block 从链表中间直接摘走 |
+| `free_block_queue` | 双向链表，串起所有 `ref_cnt` 为 0 的 block | 要新 block，从队头取；命中 Prefix Cache 时，不管那个 block 排在哪，都能直接摘走 |
 | `cached_block_hash_to_block` | hash 表，内容的 hash → `block_id` | 查 Prefix Cache：这段内容有没有现成的 block |
 
 Table: BlockPool 的三个数据结构
 
-- **共用靠 hash 表**。R2 的开头和 R1 一样，查到 block 1、2 是现成的，把它们的 ref_cnt 加 1，直接用。
-- **空闲的 block 也可能还在 hash 表里**。R2 结束后，block 34 的 ref_cnt 变回 0，排到空闲队列的队尾，但内容和 hash 都还在。之后来了开头相同的请求，仍然能命中它；直到它排到队头、被分给别人，才从 hash 表里删掉。
+block 总数 N 在启动时定下来：扣掉权重等占用后，剩下的显存能切成几个 block，N 就是几。编号从 0 到 N-1，其中 0 号保留作占位（`null_block`），不分配给请求。
+
+**3、共用靠 hash 表。**
+
+一个 block 写满以后，按内容算出 hash，登记到表里。新请求进来，先按同样的办法算自己开头几个 block 的 hash，到表里查。查到了，就把那个 block 的 ref_cnt 加 1，直接用；第一个查不到的地方往后，才要分配新 block。
+
+R2 的开头和 R1 一样，查到 block 1、2 是现成的，ref_cnt 从 1 变成 2，对应下图的第 ② 行。这两个 block 共 128 个 token，不用再算。
+
+**4、空闲的 block 也能命中。**
+
+请求结束时，ref_cnt 减 1。减到 0 的 block 回到空闲队列，但里面的 K、V 没有清掉，hash 也还在表里：
+
+![跟着 block 1 和 block 34 走：R2 命中时 ref_cnt 加 1，结束后 34 回到空闲队列、hash 还在，之后被 R3 命中，或者分给 R4](/img/in-post/vllm-architecture-overview-m-blocklife.svg)
+
+- **回到队列时，还有用的排后面**。写满的 block 有 hash，以后可能命中，排到队尾，尽量晚点分出去。没写满的（图中的 46）不会再被命中，排到队头，先给别人用。
+- **之后有两种结局**。R3 来了，命中 block 34，就把它从链表里摘走，ref_cnt 加 1；一直没人命中，等它排到队头，就分给 R4，这时才从 hash 表里删掉。
+
+所以显存里没有专门划给 Prefix Cache 的一块：空闲的 block 就是缓存，要用时随时可以收回。
 
 这几个对象怎样互相引用，见[《KV Cache》](/kv-cache-memory-core.html#3-源码解密核心数据结构)的数据结构图。
 
@@ -583,12 +608,17 @@ Table: BlockPool 的三个数据结构
 
 **说明**：
 
-- **发给每个 Worker 的内容都一样**。Executor 只往共享内存的广播队列里写一次，所有 Worker 读到同一份 `SchedulerOutput`。
-- **不一样的是各自手里的东西**。每个 Worker 拿着自己那份权重和 KV，按同一份安排各算各的，再用 all-reduce 合起来。所以它们必须算同一批请求。
-- **图里只有 rank 0 回结果**，因为 8 张卡只做 TP。TP 把每一层切开，几张卡一起算，最后每张卡都得到同样的 logits，选出同样的 token，收一份就够了。
-- **EngineCore 不用管有几个 Worker**，也不用管它们是怎样拉起的。它只调用 `execute_model()` 和 `sample_tokens()`。
+**1、发给每个 Worker 的内容都一样。**
 
-**哪些 Worker 要回结果**。上图是最简单的情况，有两种情况不是只收 rank 0：
+Executor 只往共享内存的广播队列里写一次，所有 Worker 读到同一份 `SchedulerOutput`。
+
+**2、不一样的是各自手里的东西。**
+
+每个 Worker 拿着自己那份权重和 KV，按同一份安排各算各的，再用 all-reduce 合起来。所以它们必须算同一批请求。
+
+**3、图里只有 rank 0 回结果，因为 8 张卡只做 TP。**
+
+TP 把每一层切开，几张卡一起算，最后每张卡都得到同样的 logits，选出同样的 token，收一份就够了。另外两种情况不是只收 rank 0：
 
 | 情况 | 谁回 | 为什么 |
 |---|---|---|
@@ -601,7 +631,9 @@ Table: 一步算完后，哪些 Worker 把结果交回 Executor
 - **PP 的例子**：TP = 8、PP = 2，共 16 张卡。rank 0–7 是第一段，rank 8–15 是第二段，回结果的是 rank 8。
 - **用了 KVConnector 时，token 仍然只取一份**，从其他 Worker 那里要的只是 KV 的搬运情况。Executor 按请求计数，所有 Worker 都报告搬完，这个请求的 KV 才算搬完。
 
-**Executor 的几种实现**，区别在于怎样拉起 Worker：
+**4、Worker 怎样拉起，由 Executor 的不同实现决定。**
+
+EngineCore 不用管有几个 Worker，也不用管它们是怎样拉起的，只调用 `execute_model()` 和 `sample_tokens()`：
 
 | 实现 | 怎样拉起 Worker | 什么时候用 |
 |---|---|---|
@@ -620,7 +652,7 @@ Table: Executor 的主要实现
 |---|---|---|---|---|
 | **Worker** | 一张 GPU 的初始化、权重加载、KV 显存 | Executor 的调用 | 执行结果 | 设备和通信环境 |
 | └&nbsp;**ModelRunner** | 跑完一步 | `SchedulerOutput` | `ModelRunnerOutput` | 每个请求的 slot |
-| 　└&nbsp;**Model** | 某一种模型的网络结构 | 输入张量 | hidden states | 这张卡的权重 |
+| 　└&nbsp;**Model** | 某一种模型的网络结构 | 输入张量 | hidden states；再经 `lm_head` 得到 logits | 这张卡的权重 |
 | 　　└&nbsp;**Attention Backend** | Attention、MoE 等最重的计算 | Q、K、V 等张量 | 计算结果 | 无 |
 | 　└&nbsp;**Sampler** | 按每个请求的参数选 token | logits | token id | 无 |
 | 　└&nbsp;**Speculator** | 先猜几个 token，下一步一起验证 | hidden states 等 | draft token | draft 模型 |
@@ -641,14 +673,39 @@ Table: Worker 层的模块
 
 #### 4.2 ModelRunner：这一步怎么算
 
-![ModelRunner 跑一步：execute_model() 更新 slot、准备输入、跑 forward，sample_tokens() 选出 token id](/img/in-post/vllm-architecture-overview-m-modelrunner.svg)
+![ModelRunner 跑一步：execute_model() 更新 slot、准备输入、跑 forward，得到 hidden states；sample_tokens() 经 lm_head 算出 logits，再选出 token id](/img/in-post/vllm-architecture-overview-m-modelrunner.svg)
 
 **说明**：
 
-- **更新 slot**：每个请求在 Worker 里占一行，记着 token、已经算了几个、占哪些 block。按 `SchedulerOutput` 里的增量更新。
-- **准备输入**：拼出这一步的 token id、position 和 KV 写入位置。
-- **forward**：调用 Model，读写 KV Cache；能用 CUDA Graph 时，走录好的图。
-- **Prefill 和 Decode 走同一条路**，拼在一起，一次 forward 算完。
+用前面的 R1 和 R2 走一步。R1 的 2050 个 token 上一步算完了，这一步开始 Decode；R2 刚进来，900 个 token 里有 128 个命中了 Prefix Cache：
+
+![更新 slot、准备输入：R1 出 1 个 token，R2 出 772 个，拼成一条 773 个 token 的输入](/img/in-post/vllm-architecture-overview-m-slot.svg)
+
+**1、更新 slot。**
+
+每个请求在 Worker 里占一行，叫一个 slot，记着它的 token、已经算了几个、占哪些 block。`SchedulerOutput` 只带变化的部分：
+
+- **R2 是新来的**，领一个空行，写进全部 900 个 token id 和 15 个 block 编号。
+- **R1 已经有一行了**，只要改一个数：已算 2050 个。上一步选出的 token，Worker 自己已经记下，不用再传。block 33 还没写满，也不用新 block。
+
+这就是理念二里的[增量传输](#3-理念二不让-gpu-等-cpu)。
+
+**2、准备输入。**
+
+从每一行取出这一步要算的 token，拼成一条：R1 出 1 个，R2 出 900 − 128 = 772 个，共 773 个。每个 token 还要带两样东西：
+
+- **position**：它是请求里的第几个，从 0 数。
+- **KV 写到哪**：由 position 和 block 表算出来。例如 R1 这个 token 的 position 是 2050，2050 ÷ 64 = 32 余 2，所以写进它的第 33 个 block（编号也是 33）的第 2 格（从 0 数）。
+
+**3、forward。**
+
+调用 Model，把这 773 个 token 一次算完，得到每个位置的 hidden states，同时把新的 K、V 写进 KV Cache。R1 在 Decode，R2 在 Prefill，走的是同一条路，不分两次。能用 CUDA Graph 时，走录好的图。
+
+**4、采样：先经 `lm_head` 算出 logits，再由 Sampler 选。**
+
+hidden states 还不能直接选 token。`lm_head` 是 Model 的最后一层，把一个位置的 hidden states 换成 logits，也就是给词表里每个 token 打一个分。
+
+它放在 `sample_tokens()` 里，不放在 forward 里，是因为**只有要选 token 的位置才需要 logits**。图中 773 个位置，只有 R1 的这 1 个和 R2 的最后 1 个要选，所以只算 2 行 logits，再由 Sampler 选出 2 个 token。词表有十几万个 token，773 行全算一遍，又慢又占显存。
 
 这几步怎样落到张量上，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#2-四步翻译从调度决策到-kernel-参数)；Prefill 和 Decode 为什么一个费算力、一个费读显存，见[它的对照图](/gpu-execution-kernels-and-graphs.html#4-一次-forward-里prefill-和-decode-各怎样走)。
 
@@ -658,9 +715,46 @@ Table: Worker 层的模块
 
 **说明**：
 
-- **Model 只写网络结构**：有几层，每层先做什么、后做什么。换一个模型，换这一块。
-- **Attention Backend 负责真正去算**。启动时由 Platform 按硬件和模型选好。换一种硬件，换这一块。
-- **FlashAttention 和 FlashInfer 是第三方库**，图上画成虚线；Triton 的那个 kernel 是 vLLM 自己写的。
+**1、Model 只写网络结构：有几层，每层先做什么、后做什么。**
+
+它就是一个普通的 PyTorch `nn.Module`：`__init__()` 建好各层，`forward()` 写怎样算。换一个模型，换这一块。以 Llama 为例：
+
+```python title='Llama 的网络结构（简化，省去 PP）'
+# vllm/model_executor/models/llama.py
+class LlamaModel(nn.Module):
+    def __init__(self, *, vllm_config, prefix=""):
+        self.embed_tokens = VocabParallelEmbedding(...)     # Embedding 表
+        self.layers = [LlamaDecoderLayer(...) for _ in range(num_layers)]
+        self.norm = RMSNorm(...)
+
+    def forward(self, input_ids, positions, ...):
+        hidden_states, residual = self.embed_tokens(input_ids), None
+        for layer in self.layers:                           # 每层先 Attention，后 MLP
+            hidden_states, residual = layer(positions, hidden_states, residual)
+        hidden_states, _ = self.norm(hidden_states, residual)
+        return hidden_states
+
+class LlamaForCausalLM(nn.Module):
+    def __init__(self, *, vllm_config, prefix=""):
+        self.model = LlamaModel(...)
+        self.lm_head = ParallelLMHead(...)
+
+    def forward(self, input_ids, positions, ...):           # execute_model() 里调用
+        return self.model(input_ids, positions, ...)
+
+    def compute_logits(self, hidden_states):                # sample_tokens() 里调用
+        return self.logits_processor(self.lm_head, hidden_states)
+```
+
+和平时写的 PyTorch 模型有三点不同：
+
+- **构造参数统一**：所有模型都收 `vllm_config` 和 `prefix`，引擎用同一种方式创建，见[理念五](#6-理念五核心稳定变化留在接口后面)。
+- **层换成 vLLM 自己的**：名字里带 `Parallel` 的层，会按 TP 只加载自己那一份权重；Attention 交给 Attention Backend 去算。
+- **`forward()` 只算到 hidden states**：`lm_head` 单独放在 `compute_logits()` 里，这样才能只算要选 token 的位置。
+
+**2、Attention Backend 负责真正去算。**
+
+它在启动时由 Platform 按硬件和模型选好。换一种硬件，换这一块。FlashAttention 和 FlashInfer 是第三方库，图上画成虚线；Triton 的那个 kernel 是 vLLM 自己写的。
 
 见[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)和[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#五减少-hbm-读写flashattention线性注意力层与算子融合)。
 
@@ -670,6 +764,7 @@ Table: Worker 层的模块
 
 **说明**：
 
+- **`lm_head` 打分，Sampler 挑选**。`lm_head` 是 Model 的一层，有权重，给每个 token 算一个分；Sampler 没有权重，按分数和请求的参数选出一个。
 - **同一批里，每个请求的参数可以不同**，Sampler 一次算完，不逐个循环。
 - **bitmask 在这里生效**：不合法的 token，logits 改成 −∞，就不会被选中。
 
@@ -1369,7 +1464,7 @@ sequenceDiagram
         E->>W: Executor.execute_model(SchedulerOutput)，广播给每个 rank
         rect rgb(253, 240, 230)
             Note over W: 数据面：去算
-            W->>W: 准备输入：input_ids / positions / slot_mapping<br/>forward：读写 KV Cache，得到 logits<br/>采样：logits → token id
+            W->>W: 准备输入：input_ids / positions / slot_mapping<br/>forward：读写 KV Cache，得到 hidden states<br/>采样：lm_head 算出 logits，Sampler 选出 token id
         end
         W-->>E: ModelRunnerOutput（采样出的 token id，只有 output rank 回）
         E->>S: update_from_output()：更新 Request，检查 stop token / max_tokens
