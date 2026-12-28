@@ -16,7 +16,7 @@ updated: 2026-12-28
 
 这一篇相当于 vLLM 的概要设计，只看最上面一层（L0）：和哪些系统打交道，由哪些模块组成，模块放在哪些进程里，彼此怎样配合。每个模块只看它对外的样子，里面怎样实现，由后面各篇逐个打开。看模块之前，先讲 vLLM 想达到什么目标、按什么理念设计，后面的架构都是从这里来的。
 
-> **vLLM 按什么理念设计？[^q0] 由哪些模块组成，各自管什么、不管什么？[^q1] 决定「算什么」的部分和真正「去算」的部分怎样分开，一个请求又怎样穿过它们？[^q2]**
+> **vLLM 按什么理念设计？[^q0] 由哪些模块组成，各自管什么、不管什么？[^q1] 决定「算什么」的部分和「执行计算」的部分怎样分开，一个请求又怎样穿过它们？[^q2]**
 
 ## 一、总览：用 4+1 视图看同一个系统
 
@@ -221,7 +221,7 @@ flowchart TB
 **代价**：
 
 - Attention kernel 要专门写，现成的不能直接用。
-- 每一步都要查账、记账，这部分时间花在 CPU 上，所以理念二更加重要。
+- 每一步都要查账、记账，这部分时间花在 CPU 上，所以理念二「不让 GPU 等 CPU」更加重要。
 
 和操作系统逐项对照，见[《KV Cache》](/kv-cache-memory-core.html#2-页表思想的映射操作系统虚拟内存在推理系统中的重现)。
 
@@ -295,12 +295,12 @@ Table: 各种情况都变成「这一步算几个 token」
 
 ### 5. 理念四：控制面与数据面分离
 
-**问题**：推理里有两类工作，要求正好相反。决定「算什么」要灵活，要看到所有请求，改得又勤；「去算」要快，要贴着显存。写在一起，两边都做不好。
+**问题**：推理里有两类工作，要求正好相反。决定「算什么」要灵活，要看到所有请求，改得又勤；「执行计算」要快，要贴着显存。写在一起，两边都做不好。
 
 **理念**：把它们分成两半，中间只传很小的消息。
 
 - **控制面**在 CPU 上，决定算什么，只处理 id 和数量。
-- **数据面**在 GPU 上，负责去算，只处理张量。
+- **数据面**在 GPU 上，执行计算，只处理张量。
 
 前三条理念都要靠它：block 对控制面来说只是一个编号，所以分配和共用都不用搬数据；两边分开了，才能同时干活；调度只算数量，所以不用关心模型长什么样。
 
@@ -442,7 +442,7 @@ tokenizer 切的是字节，不是字。例如红包表情 🧧 有 4 个字节�
 
 **2、`stop` 字符串在这里检查。**
 
-它是用户指定的一段文本，要还原成文本才找得到，而 EngineCore 只看得到 token id。命中后要发一条 ABORT，否则 EngineCore 会一直算下去，直到模型输出结束符或达到 `max_tokens`，过程见[理念二的案例](#3-理念二不让-gpu-等-cpu)。
+它是用户指定的一段文本，要还原成文本才找得到，而 EngineCore 只看得到 token id。命中后要发一条 ABORT，否则 EngineCore 会一直算下去，直到模型输出结束符或达到 `max_tokens`，过程见[理念二「不让 GPU 等 CPU」的案例](#3-理念二不让-gpu-等-cpu)。
 
 **3、结束符不用这样。**
 
@@ -514,7 +514,7 @@ def step(self):
 
 **说明**：
 
-- **一步循环是三步**：schedule 排出这一步，execute 交给 Worker 去算，update 用结果更新请求状态。
+- **一步循环是三步**：schedule 排出这一步，execute 交给 Worker 执行，update 用结果更新请求状态。
 - **execute 在源码里拆成两次调用**：`execute_model()` 跑 forward，`sample_tokens()` 采样。拆开是为了让算 bitmask 和 forward 同时进行：bitmask 要到采样时才用，不必让 forward 等它。
 - **先处理 ABORT，再更新状态**。GPU 在算的时候，客户端可能已经断开了。
 - **这是一步接一步的版本**。Async Scheduling 开着时跑的是 `step_with_batch_queue()`，做的还是这三步，只是不等上一步的结果就排下一步，见[第五章第 2 节](#2-控制面与数据面过界的只有整数)。
@@ -525,7 +525,7 @@ def step(self):
 
 **说明**：
 
-- **它不分 Prefill 和 Decode 两个阶段**，只看每个请求还差几个 token，这就是[理念三](#4-理念三调度任务统一抽象成-token-数)。分到几千个，就是 Prefill；分到 1 个（投机解码时是 1 + K 个，K 是猜的个数，见[《Scheduler》](/scheduler-batch-and-fairness.html#2-speculative-decoding-为什么可以自然融入)），就是 Decode；额度不够只分到一部分，就是 Chunked Prefill。
+- **它不分 Prefill 和 Decode 两个阶段**，只看每个请求还差几个 token，这就是[理念三](#4-理念三调度任务统一抽象成-token-数)的「调度任务统一抽象成 token 数」。分到几千个，就是 Prefill；分到 1 个（投机解码时是 1 + K 个，K 是猜的个数，见[《Scheduler》](/scheduler-batch-and-fairness.html#2-speculative-decoding-为什么可以自然融入)），就是 Decode；额度不够只分到一部分，就是 Chunked Prefill。
 - **每步有两条上限**：总共算多少个 token（`max_num_batched_tokens`），同时跑多少个请求（`max_num_seqs`）。
 - **先排 running，再接 waiting**。running 的请求要不到 block，就让其中一个退出来，把 block 让给别人，以后重算。这叫 Preemption。
 
@@ -539,7 +539,7 @@ def step(self):
 
 **1、两本账：一本按请求记，一本按 block 记。**
 
-这两个对象就是[理念一](#2-理念一像操作系统管内存那样管显存)里的「内存管理器」：
+这两个对象就是[理念一](#2-理念一像操作系统管内存那样管显存)「像操作系统管内存那样管显存」里的内存管理器：
 
 - **KVCacheManager 按请求记账**：R1 占了哪些 block，R2 占了哪些。
 - **BlockPool 按 block 记账**：每个 block 有几个请求在用（ref_cnt），哪些空着，内容的 hash 是什么。
@@ -683,12 +683,12 @@ Table: Worker 层的模块
 
 **1、更新 slot。**
 
-每个请求在 Worker 里占一行，叫一个 slot，记着它的 token、已经算了几个、占哪些 block。`SchedulerOutput` 只带变化的部分：
+每个请求在 Worker 里占一行，叫一个 slot，记着它的 token、已经算了几个、占哪些 block。源码里这一行分在两张表里，行号相同：`RequestState` 记 token 和已算几个，`BlockTables` 记占哪些 block。`SchedulerOutput` 只带变化的部分：
 
 - **R2 是新来的**，领一个空行，写进全部 900 个 token id 和 15 个 block 编号。
 - **R1 已经有一行了**，只要改一个数：已算 2050 个。上一步选出的 token，Worker 自己已经记下，不用再传。block 33 还没写满，也不用新 block。
 
-这就是理念二里的[增量传输](#3-理念二不让-gpu-等-cpu)。
+这就是[理念二](#3-理念二不让-gpu-等-cpu)「不让 GPU 等 CPU」里的增量传输。
 
 **2、准备输入。**
 
@@ -748,11 +748,11 @@ class LlamaForCausalLM(nn.Module):
 
 和平时写的 PyTorch 模型有三点不同：
 
-- **构造参数统一**：所有模型都收 `vllm_config` 和 `prefix`，引擎用同一种方式创建，见[理念五](#6-理念五核心稳定变化留在接口后面)。
-- **层换成 vLLM 自己的**：名字里带 `Parallel` 的层，会按 TP 只加载自己那一份权重；Attention 交给 Attention Backend 去算。
+- **构造参数统一**：所有模型都收 `vllm_config` 和 `prefix`，引擎用同一种方式创建，见[理念五](#6-理念五核心稳定变化留在接口后面)「核心稳定，变化留在接口后面」。
+- **层换成 vLLM 自己的**：名字里带 `Parallel` 的层，会按 TP 只加载自己那一份权重；Attention 交给 Attention Backend 计算。
 - **`forward()` 只算到 hidden states**：`lm_head` 单独放在 `compute_logits()` 里，这样才能只算要选 token 的位置。
 
-**2、Attention Backend 负责真正去算。**
+**2、Attention Backend 执行 Attention 的计算。**
 
 它在启动时由 Platform 按硬件和模型选好。换一种硬件，换这一块。FlashAttention 和 FlashInfer 是第三方库，图上画成虚线；Triton 的那个 kernel 是 vLLM 自己写的。
 
@@ -900,7 +900,7 @@ Table: 一步里的主要调用、参数和返回值（vLLM v0.35.0）
 vLLM 把系统分成两半：
 
 - **控制面**在 CPU 上，决定「算什么」。它只处理元数据：request id、token id、block id、每步的调度决策。
-- **数据面**在 GPU 上，负责「去算」。它只处理张量：权重、激活和 KV Cache。
+- **数据面**在 GPU 上，负责「执行计算」。它只处理张量：权重、激活和 KV Cache。
 
 代入 Llama-3-70B、8 张 H100、prompt 2050 个 token 的第 1 步，两边手里的东西是这样的：
 
@@ -936,29 +936,50 @@ Table: 控制面与数据面在五个视图里的样子
 
 Table: 过界的不只是整数的三种情况
 
-#### 2.2 分开以后得到什么
+#### 2.2 分离的好处与代价
 
-1. **消息大小和模型大小无关**。一步的 `SchedulerOutput` 只随 batch 里的请求数和新 block 数变化，8B 和 671B 的模型差不多大。所以用一块共享内存就能广播给所有 rank。
-2. **管理 KV 不用搬数据**。分配、共享、释放、抢占，在控制面都只是改几个整数。两个请求共用一段前缀，就是把同一个 block id 发给它们。
-3. **调度状态只有一份**。8 张卡各有 1/8 的权重，每一步必须算同一批请求，结果才能合到一起。如果每张卡各排各的，一张先算 R1、另一张先算 R2，就合不上了。所以只由 EngineCore 排一次，再把同一份 `SchedulerOutput` 发给所有 rank，见[《两道边界上传什么》](#2-两道边界上传什么)。
-4. **换部署方式不用改调度**。单卡、多卡、Ray 之间切换，换的只是中间那个 Executor。
-5. **两边可以同时干活**。GPU 在算第 N 步时，CPU 已经在排第 N+1 步。
+好处有五个。
 
-代价是同一件事记了两份：控制面有元数据，数据面有实物，两边必须一直对得上。对不上时没有办法重新核对，所以一个 Worker 出错，整个引擎就停。
+**1、消息大小和模型大小无关。**
+
+一步的 `SchedulerOutput` 只随 batch 里的请求数和新 block 数变化，8B 和 671B 的模型差不多大。所以用一块共享内存就能广播给所有 rank。
+
+**2、管理 KV 不用搬数据。**
+
+分配、共用、释放、抢占，在控制面都只是改几个整数。两个请求共用一段前缀，就是把同一个 block id 发给它们。
+
+**3、调度状态只有一份。**
+
+8 张卡各有 1/8 的权重，每一步必须算同一批请求，结果才能合到一起。如果每张卡各排各的，一张先算 R1、另一张先算 R2，就合不上了。所以只由 EngineCore 排一次，再把同一份 `SchedulerOutput` 发给所有 rank，见[《两道边界上传什么》](#2-两道边界上传什么)。
+
+**4、换部署方式不用改调度。**
+
+单卡、多卡、Ray 之间切换，换的只是中间那个 Executor。
+
+**5、两边可以同时干活。**
+
+GPU 在算第 N 步时，CPU 已经在排第 N+1 步，见[下一节](#23-控制面用-python-写为什么不拖慢-gpu)。
+
+代价有两个：
+
+- **同一件事记了两份，必须一直对得上**。控制面有元数据，数据面有实物。对不上时没有办法重新核对，所以一个 Worker 出错，整个引擎就停。
+- **CPU 可能成为瓶颈**。控制面排一步比 GPU 算一步还慢时，GPU 就要等它。
 
 #### 2.3 控制面用 Python 写，为什么不拖慢 GPU
 
 两半用的语言不同：
 
-| 部分 | 语言 | 做什么 | 为什么选它 |
-|---|---|---|---|
-| Frontend、调度 | Python | 请求管理、调度策略、KV block 分配 | 条件多、数据结构灵活、改得勤 |
-| 输入准备 | Python + PyTorch | 拼张量、更新 block table | 直接用 PyTorch 的张量接口 |
-| forward | C++ / CUDA（经 PyTorch） | 矩阵乘、Attention、MLP | 要榨干算力 |
-| 自定义算子 | CUDA / Triton | 融合的 Attention、RoPE、MoE kernel | 针对硬件优化 |
-| 卡间通信 | C++（NCCL） | all-reduce、all-gather | 直接在显存之间传 |
+| 所在平面 | 模块 | 语言 | 做什么 | 为什么选它 |
+|---|---|---|---|---|
+| **控制面** | Frontend、Scheduler、KVCacheManager | Python | 请求管理、调度策略、KV block 分配 | 条件多、数据结构灵活、改得勤 |
+| **数据面** | ModelRunner（准备输入） | Python + PyTorch | 拼张量、更新 block table | 直接用 PyTorch 的张量接口 |
+| **数据面** | Model（forward） | C++ / CUDA（经 PyTorch） | 矩阵乘、Attention、MLP | 要榨干算力 |
+| **数据面** | Attention Backend 等自定义算子 | CUDA / Triton | 融合的 Attention、RoPE、MoE kernel | 针对硬件优化 |
+| **数据面** | 卡间通信 | C++（NCCL） | all-reduce、all-gather | 直接在显存之间传 |
 
 Table: 控制面和数据面的语言分工
+
+ModelRunner 准备输入的代码也是 Python，有一部分在 CPU 上跑。它归数据面，是因为它在 Worker 进程里，只按 `SchedulerOutput` 执行，不做决定。
 
 Python 慢，但只要它和 GPU 的时间重叠，就看不出来。假设 CPU 排一步要 3 ms，GPU 算一步要 10 ms：
 
@@ -974,7 +995,7 @@ Python 慢，但只要它和 GPU 的时间重叠，就看不出来。假设 CPU 
   - 完整的时序见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)。
 - **前提是 CPU 比 GPU 快**。模型越小、卡越快、并发越高，这个前提越难满足。
 
-前提不满足时，就会出现[理念二](#3-理念二不让-gpu-等-cpu)里的情况：GPU 计算只占 38% 的时间。进程隔离和异步调度，都是冲着它来的。
+前提不满足时，就会出现[理念二](#3-理念二不让-gpu-等-cpu)「不让 GPU 等 CPU」里的情况：GPU 计算只占 38% 的时间。进程隔离和异步调度，都是冲着它来的。
 
 > [!NOTE] Java 经验参照：热点之外的那层可以慢
 >
@@ -988,17 +1009,47 @@ Python 慢，但只要它和 GPU 的时间重叠，就看不出来。假设 CPU 
 
 **说明**：
 
-- **请求域**：`Request` 是权威，Worker 里的 `RequestState` 只是副本，靠每步的增量跟着更新，从不写回。
-- **调度域**：只活一步的消息，去一条，回一条。
-- **显存域**：唯一可以**跨请求共享**的域。`KVCacheBlock` 的 ref_cnt 大于 1，就是有几个请求在共用它；Prefix Cache 靠的就是这一点。
-- **模型域**：只在数据面，控制面没有对应的对象。
-- **四个域各对应一类问题**：请求域是输入；调度域回答「这一步给谁算、算几个 token」；显存域回答「KV 怎样存、怎样共用」；模型域回答「怎样算得更快」。后面各篇就是按这几类问题展开的。
+两个进程看不到对方的对象，全靠两个 id 对上：**request_id 说明是谁，block_id 说明 K、V 在哪**。下面还是用 [4.2 节](#42-modelrunner这一步怎么算)的那一步，逐个域看：R1 的 2050 个 token 已经算完，这一步开始 Decode；R2 刚进来，900 个 token 里命中了 128 个。
 
-两个进程看不到对方的对象，全靠两个 id 对上：**request_id 说明是谁，block_id 说明 K、V 在哪**。由此有三点容易想错：
+**1、请求域：`Request` 是权威，`RequestState` 是副本。**
 
-1. **ref_cnt 和 hash 不会发给 Worker**。一段前缀有没有命中，Worker 并不知道，它只是发现这个请求要算的 token 变少了。
-2. **`RequestState` 不会往回传**。两边一旦对不上，结果就是错的，没有「重新读一遍」来补救。
-3. **释放 block 不会动显存**。只是 ref_cnt 减 1，K、V 还留在原处，直到别的请求拿到这个 block、写进新的内容。
+![请求域：EngineCore 里每个请求一个 Request 对象，Worker 里一张 RequestState 表，每个请求占一行](/img/in-post/vllm-architecture-overview-d-request.svg)
+
+- **`Request`** 在 EngineCore 里，每个请求一个对象，记着完整的状态：排到哪了、算了几个 token、生成了哪些 token。
+- **`RequestState`** 在 Worker 里，是一张大表，所有请求共用，每个请求占一行，这一行就是它的 slot。里面只有执行时要用的：全部 token id、已算几个、上一步选出的 token。
+- **怎样更新**：第一次调度时写入整行，之后每步只改增量，请求结束就收回这一行。
+- **为什么要有副本**：Worker 每步都要取 token 来拼输入。自己留一份，就不用每步重传几千个 token id。
+- **从不往回传**：EngineCore 只收选出的 token，不收这张表。两边一旦对不上，结果就是错的，没有「重新读一遍」来补救。
+
+API Server 里还有一个同名的 `RequestState`（`vllm/v1/engine/output_processor.py`），存的是 detokenize 的进度等，和这里的不是一回事。
+
+**2、调度域：只活一步的消息，去一条，回一条。**
+
+![调度域：SchedulerOutput 带着新请求的全部内容和老请求的增量，ModelRunnerOutput 带回每个请求选出的 token](/img/in-post/vllm-architecture-overview-d-schedule.svg)
+
+- **`SchedulerOutput`** 回答「这一步给谁算、各算几个 token」。R2 是新来的，带全部内容；R1 只带增量。
+- **`ModelRunnerOutput`** 带回每个请求选出的 token id。EngineCore 用它更新 `Request`，这一步就结束了。
+- **`finished_req_ids`** 告诉 Worker 哪些请求结束了，好收回它们的 slot。
+
+**3、显存域：唯一可以跨请求共享的域。**
+
+![显存域：KVCacheBlock 记 ref_cnt 和 hash，BlockTables 记每个请求占哪些 block，两行都写着 1，指向显存里同一份 K、V](/img/in-post/vllm-architecture-overview-d-memory.svg)
+
+- **`KVCacheBlock`** 在 EngineCore 里，每个 block 一个对象，记着 ref_cnt 和 hash。block 1 的 ref_cnt 是 2，就是有两个请求在共用它，Prefix Cache 靠的就是这一点。
+- **`BlockTables`** 在 Worker 里，也是一张表，行号和 `RequestState` 是同一个 slot，记着每个请求占哪些 block。
+- **KV Cache** 是显存里真正的 K、V，block_id 就是它的下标。
+- **ref_cnt 和 hash 不会发给 Worker**。一段前缀有没有命中，Worker 并不知道，它只是发现这个请求要算的 token 变少了。
+- **释放 block 不会动显存**。只是 ref_cnt 减 1，K、V 还留在原处，直到别的请求拿到这个 block、写进新的内容。
+
+**4、模型域：只在数据面。**
+
+![模型域：每张卡放每一层 1/8 的权重，一直在显存里；激活只有正在算的一层有，算完就释放](/img/in-post/vllm-architecture-overview-d-model.svg)
+
+- **权重**在启动时加载，之后不变，所有请求共用。
+- **激活**是每一层算出来的中间结果，下一层用完就释放。这一步有 773 个 token，它就有 773 行。
+- **控制面没有对应的对象**，所以换一个模型，Scheduler 和 KVCacheManager 不用跟着改。
+
+四个域各对应一类问题，后面各篇就是按这几类问题展开的：请求域是输入；调度域回答「这一步给谁算、算几个 token」；显存域回答「KV 怎样存、怎样共用」；模型域回答「怎样算得更快」。
 
 block id 怎样分配和命中，见[《KV Cache》](/kv-cache-memory-core.html)；request id 和 block id 怎样一步步变成显存里的一格，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#代入一个例子从-request_id-到显存里的一格)。
 
@@ -1008,7 +1059,7 @@ block id 怎样分配和命中，见[《KV Cache》](/kv-cache-memory-core.html)
 
 ### 4. 插件化：在扩展点上换实现
 
-前面的调用关系里，EngineCore 和 Scheduler 从不关心对方具体是哪个实现，只认抽象类。[理念五](#6-理念五核心稳定变化留在接口后面)就落在这些扩展点上。换实现有两种方式：
+前面的调用关系里，EngineCore 和 Scheduler 从不关心对方具体是哪个实现，只认抽象类。[理念五](#6-理念五核心稳定变化留在接口后面)「核心稳定，变化留在接口后面」就落在这些扩展点上。换实现有两种方式：
 
 - **插件**：装一个 Python 包，vLLM 启动时自动发现并加载，不改 vLLM 的源码，也不用写明类名。官方把这一套叫 [Plugin System](https://docs.vllm.ai/en/v0.35.0/design/plugin_system/)。
 - **指定实现类**：在启动参数里选一个内置的实现，或写上自己的类名。
@@ -1038,7 +1089,7 @@ Table: 主要的扩展点和替换方式
 
 ### 1. 三类进程
 
-模块按职责分，进程按运行时分。文本处理单独成一个进程，是[理念二](#3-理念二不让-gpu-等-cpu)的「进程隔离」；调度和计算分成两类进程，是[理念四](#5-理念四控制面与数据面分离)。在线服务把上面这些模块放进三类进程：
+模块按职责分，进程按运行时分。文本处理单独成一个进程，是[理念二](#3-理念二不让-gpu-等-cpu)的「进程隔离」；调度和计算分成两类进程，是[理念四](#5-理念四控制面与数据面分离)的「控制面与数据面分离」。在线服务把上面这些模块放进三类进程：
 
 ![模块分别落在 API Server、EngineCore、Worker 三类进程里，以及进程之间的消息](/img/in-post/vllm-architecture-overview-processes.svg)
 
@@ -1463,7 +1514,7 @@ sequenceDiagram
         end
         E->>W: Executor.execute_model(SchedulerOutput)，广播给每个 rank
         rect rgb(253, 240, 230)
-            Note over W: 数据面：去算
+            Note over W: 数据面：执行计算
             W->>W: 准备输入：input_ids / positions / slot_mapping<br/>forward：读写 KV Cache，得到 hidden states<br/>采样：lm_head 算出 logits，Sampler 选出 token id
         end
         W-->>E: ModelRunnerOutput（采样出的 token id，只有 output rank 回）
@@ -1658,4 +1709,4 @@ Table: 每项功能对应的模块，以及在哪一篇打开
 
 [^q0]: 目标是不浪费显存、不浪费 GPU 时间，还要跟得上模型和硬件的变化。由此有五条理念：像操作系统管内存那样管显存；不让 GPU 等 CPU；调度任务统一抽象成 token 数；控制面与数据面分离；核心稳定，变化留在接口后面。详见[第三章](#三设计目标与五条理念)。
 [^q1]: 分三层。**Frontend 层**（API Server、AsyncLLM、Renderer、InputProcessor、OutputProcessor、EngineCoreClient）负责文本和 token id 互相转换，不管先算谁。**Engine 层**（EngineCore、Scheduler、KVCacheManager、StructuredOutputManager、KVConnector、Executor）决定每一步给谁算、算几个、KV 放在哪，不管怎样算。**Worker 层**（Worker、ModelRunner、Model、Attention Backend、Sampler、Speculator）在每张 GPU 上计算，不管选哪些请求。VllmConfig、Plugin、Platform、Metrics 由各层共用。详见[第四章](#四逻辑视图上分层与模块)。
-[^q2]: 决定「算什么」的是**控制面**，在 CPU 上，只处理 request id、token id、block id；「去算」的是**数据面**，在 GPU 上，只处理权重、激活和 KV Cache。两者之间只有 `SchedulerOutput` 和 `ModelRunnerOutput`，里面都是整数。一个请求先在 API Server 变成 token id，经 ZMQ 进入 EngineCore 排队；之后每一步，EngineCore 排好，广播给所有 Worker，其中一个交回采样出的 token id，EngineCore 更新状态、进入下一步，同时把 token id 发回 API Server 变成文本。详见[第五章第 2 节](#2-控制面与数据面过界的只有整数)和[第九章](#九场景视图1沿着时间走一遍)。
+[^q2]: 决定「算什么」的是**控制面**，在 CPU 上，只处理 request id、token id、block id；「执行计算」的是**数据面**，在 GPU 上，只处理权重、激活和 KV Cache。两者之间只有 `SchedulerOutput` 和 `ModelRunnerOutput`，里面都是整数。一个请求先在 API Server 变成 token id，经 ZMQ 进入 EngineCore 排队；之后每一步，EngineCore 排好，广播给所有 Worker，其中一个交回采样出的 token id，EngineCore 更新状态、进入下一步，同时把 token id 发回 API Server 变成文本。详见[第五章第 2 节](#2-控制面与数据面过界的只有整数)和[第九章](#九场景视图1沿着时间走一遍)。

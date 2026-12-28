@@ -1,0 +1,38 @@
+# 改前 / 改后 for /versions/vllm-architecture-overview/2026-12-28-2/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第五章第 3 节：四个域各一段，各配一张图"
+    old: c-domains-old.webp
+    new: c-domains-new.webp
+    what: "总图保留，下面四个域各一段，都用 R1、R2 走的那一步作例子。请求域讲清 RequestState 是一张大表，每个请求占一行。原来的「三点容易想错」并进请求域和显存域，内容没有删。"
+    why: "读者评论：RequestState 需要解释；每个域应该单独一段，配图说明。"
+  - title: "第六章第 2 节：两道边界的图"
+    old: c-ipc-old.webp
+    new: c-ipc-new.webp
+    what: "两道边界统一成一种格式：线上写用什么传，线下用左对齐的列表写传什么。字号、行距统一，分隔号改成「；」，去掉方向文字和重复的两句「不传 activations」。token budget 改成真实字段名 num_scheduled_tokens。"
+    why: "读者评论：两个方框里的连线写法不一致，文字对齐和间距乱。"
+  - title: "2.2 分离的好处与代价"
+    old: c-gain-old.webp
+    new: c-gain-new.webp
+    what: "标题改名。五个好处改成带序号的段落；代价从一段话改成两点，补上「CPU 可能成为瓶颈」。"
+    why: "读者评论：「分开以后得到什么」太口语化。"
+  - title: "2.3 语言分工表：加「所在平面」"
+    old: c-lang-old.webp
+    new: c-lang-new.webp
+    what: "「部分」改成「模块」，名字和第四章一致；新增「所在平面」一列。表下说明 ModelRunner 的 Python 代码为什么归数据面。"
+    why: "读者评论：列名口语化，应该按平面归类。"
+  - title: "2.1 「去算」改成「执行计算」"
+    old: c-planes-old.webp
+    new: c-planes-new.webp
+    what: "引言、理念四、2.1、第九章时序图和自测答案里的同类说法一起改。"
+    why: "读者评论：太口语化。"
+  - title: "第六章第 1 节：写出理念的名字"
+    old: c-proc-old.webp
+    new: c-proc-new.webp
+    what: "「是理念四」改成「是理念四的『控制面与数据面分离』」。全文其他只写「理念 X」的地方也补上名字。"
+    why: "读者评论：只写编号，读者要翻回去查。"
+  - title: "4.2 slot：一行分在两张表里"
+    old: c-slot-old.webp
+    new: c-slot-new.webp
+    what: "补一句：RequestState 记 token 和已算几个，BlockTables 记占哪些 block，两张表行号相同。"
+    why: "核对源码时发现原来合在一起说，和第五章对不上。"
+removed: []
