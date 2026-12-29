@@ -9,7 +9,7 @@ updated: 2026-12-04
 date: 2026-10-06
 ---
 
-月底看账单，推理平台上一张 80 GB 的 H100 每小时几美元，一个月跑满是四位数。再看 [DCGM](# "tip: Data Center GPU Manager，NVIDIA 的 GPU 监控与管理组件。dcgm-exporter 把它采到的指标导出给 Prometheus，指标名以 DCGM_FI_ 开头。") 的曲线：这张卡上唯一的服务是一个 7B 模型的 vLLM 副本，`DCGM_FI_DEV_FB_USED` 常年 22 GB 左右，`DCGM_FI_PROF_SM_ACTIVE`（[SM](# "tip: Streaming Multiprocessor，流式多处理器：GPU 上执行 kernel 的计算单元。A100 有 108 个，H100 SXM 有 132 个。") 忙碌的时间占比；dcgm-exporter 4.6.0-4.8.3 默认的 `etc/default-counters.csv` 里这一行是注释掉的，这个集群的监控已经在 counters CSV 里把它打开，做法见[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)）白天峰值不到 30%，夜里几乎是零。也就是说，这张卡四分之三的显存和七成以上的算力在付费但没有产出。集群里这样的卡有几十张：每个团队的每个小模型都要"一张卡"，因为 `nvidia.com/gpu: 1` 是 device plugin 唯一听得懂的请求。
+月底看账单，推理平台上一张 80 GB 的 H100 每小时几美元，一个月跑满是四位数。再看 [DCGM](# "tip: Data Center GPU Manager，NVIDIA 的 GPU 监控与管理组件。dcgm-exporter 把它采到的指标导出给 Prometheus，指标名以 DCGM_FI_ 开头。") 的曲线：这张卡上唯一的服务是一个 7B 模型的 vLLM 副本，`DCGM_FI_DEV_FB_USED` 常年 22 GB 左右，`DCGM_FI_PROF_SM_ACTIVE`（[SM](# "tip: Streaming Multiprocessor，流式多处理器：GPU 上执行 kernel 的计算单元。A100 有 108 个，H100 SXM 有 132 个。") 忙碌的时间占比；dcgm-exporter 4.6.0-4.8.3 默认的 `etc/default-counters.csv` 里这一行是注释掉的，这个集群的监控已经在 counters CSV 里把它打开，做法见《可观测、成本与 FinOps》）白天峰值不到 30%，夜里几乎是零。也就是说，这张卡四分之三的显存和七成以上的算力在付费但没有产出。集群里这样的卡有几十张：每个团队的每个小模型都要"一张卡"，因为 `nvidia.com/gpu: 1` 是 device plugin 唯一听得懂的请求。
 
 于是有人把两个服务塞到同一张卡上——直接在 Pod 里不声明 GPU、用 `hostPath` 挂上 `/dev/nvidia*`。省了一半的钱，也带来了新的事故：一个服务的请求突增、[KV cache](# "tip: 推理时每个请求每一层的 Key / Value 张量，按 token 累积，生成越长占的显存越多。vLLM 启动时就把剩余显存整块预留给它。") 把显存吃到 79 GB，另一个服务在 `cudaMalloc` 上抛出 [OOM](# "tip: Out Of Memory，这里指显存不够：cudaMalloc 返回 out of memory。") 崩掉；两个服务的进程在同一张卡上轮转，尾延迟从 80 ms 涨到 300 ms，而且没人能说清楚哪个服务该为这 220 ms 负责。
 
@@ -924,7 +924,7 @@ Table: 三个小模型与一张 A100 的三种方案
 | 共卡但显存上限要被强制、邻居 OOM 不能波及自己 | kubelet 不理解显存，无法表达"20 GB" | MPS（`sharing.mps`，1/N pinned memory limit）；HAMi（`nvidia.com/gpumem` + `libvgpu.so` 拦截） | MPS 实验性、均分、独占计算模式；HAMi 软件隔离、故障域整卡、替换调度器与 device plugin |
 | 有 SLA 的服务要硬隔离：算力、带宽、故障都不受邻居影响 | 无任何硬件分区概念 | MIG：MIG Manager + `nvidia.com/mig.config` + mig-parted；device plugin `migStrategy=single/mixed` 上报 `nvidia.com/mig-<profile>` | 几何枚举与碎片<br/>改配置要排空节点<br/>单进程、无 NCCL<br/>仅数据中心卡 |
 | 调度器按"剩余显存 ≥ X"选卡 | 默认调度器只计数 | HAMi scheduler extender（Filter / Bind，binpack / spread）；DRA 的 `SharedCounters` / `AllowMultipleAllocations`（v1.37 beta） | extender 是额外的调度跳与单点；DRA 切分语义与驱动支持仍在演进 |
-| 训练要整卡与 NCCL | — | 不切分；MIG 节点池与训练池分开 | 训练卡的利用率问题只能靠调度与排队解决（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)、[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)） |
+| 训练要整卡与 NCCL | — | 不切分；MIG 节点池与训练池分开 | 训练卡的利用率问题只能靠调度与排队解决（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)、《可观测、成本与 FinOps》） |
 
 Table: 引擎需求、K8s 空缺、平台机制与代价
 
@@ -962,8 +962,8 @@ Table: 引擎需求、K8s 空缺、平台机制与代价
 
 - **训练不切分**。所有方案对 NCCL 负载都没有意义，MIG 甚至让 NCCL 不可用。
 - **共享策略是节点级的**：时间片 / MPS 的 ConfigMap、MIG 的几何、HAMi 的 device plugin 都以节点为单位生效。一个节点池一种策略，用节点标签加调度器的队列把负载分到对应的池（Kueue 用 `ResourceFlavor` 表示「带某组标签的一类节点」，见[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html#2-五个对象)）。
-- **利用率的收益上限由负载的互补性决定**。两个都在高峰打满算力的服务共卡，任何机制都只是让它们各拿一半；共享的收益来自负载的时间错峰与资源维度互补（一个吃显存不吃算力，一个反之）。平台在决定切分之前，应先用[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的 `SM_ACTIVE` 与 `FB_USED` 曲线确认这种互补确实存在。
-- **切分让成本分摊与容量规划复杂化**：账单要按 GI、按 `gpumem` 而不是按卡算，队列配额要按 profile 或按显存 MB 设（Kueue 的写法见[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html#2-五个对象)）——这些都要在调度器的队列配置与[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的成本模型里同步改。
+- **利用率的收益上限由负载的互补性决定**。两个都在高峰打满算力的服务共卡，任何机制都只是让它们各拿一半；共享的收益来自负载的时间错峰与资源维度互补（一个吃显存不吃算力，一个反之）。平台在决定切分之前，应先用《可观测、成本与 FinOps》的 `SM_ACTIVE` 与 `FB_USED` 曲线确认这种互补确实存在。
+- **切分让成本分摊与容量规划复杂化**：账单要按 GI、按 `gpumem` 而不是按卡算，队列配额要按 profile 或按显存 MB 设（Kueue 的写法见[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html#2-五个对象)）——这些都要在调度器的队列配置与《可观测、成本与 FinOps》的成本模型里同步改。
 
 ### 3. 虚拟机场景：商业 vGPU
 

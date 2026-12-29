@@ -279,7 +279,7 @@ flowchart TB
 
 Table: 一个副本的三种形态
 
-第三种形态与训练任务的形状一样：一组 Pod 强耦合、同时起、同时停、有 leader 有 worker。但它是**长驻服务**而不是批处理，需要滚动升级、按组重启、按组扩缩。Deployment 的副本是单 Pod，StatefulSet 的序号是单 Pod——原生对象里没有"多 Pod 一个副本"的概念，这是 LeaderWorkerSet 存在的原因（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）。
+第三种形态与训练任务的形状一样：一组 Pod 强耦合、同时起、同时停、有 leader 有 worker。但它是**长驻服务**而不是批处理，需要滚动升级、按组重启、按组扩缩。Deployment 的副本是单 Pod，StatefulSet 的序号是单 Pod——原生对象里没有"多 Pod 一个副本"的概念，这是 LeaderWorkerSet 存在的原因（《Serving 平台》）。
 
 本文核心问题里的 TP=2 服务属于第二种：每个副本是一个 Pod，请求 2 张卡，最好在 NVLink 相连的一对上。
 
@@ -287,7 +287,7 @@ Table: 一个副本的三种形态
 
 一个 LLM 请求在引擎里分两个阶段。**prefill** 把整段 prompt 一次算完，生成第一个 token，是计算密集的——几千个 token 并行通过模型，GPU 的算力被填满。**decode** 之后每步只生成一个 token，每步都要把全部权重从显存读一遍，是显存带宽密集的——GPU 算力大部分时间空着，瓶颈是每秒能读多少次权重。
 
-这个差别对平台有两个后果。第一，同一张卡上 prefill 与 decode 混跑时互相干扰：一个长 prompt 的 prefill 会让正在 decode 的所有请求那一步变慢，用户看到的是输出突然卡一下。第二，两个阶段的最优硬件不同：prefill 要算力，decode 要显存带宽和容量。PD 分离（prefill 与 decode 跑在不同的 Pod 组里，中间传 KV cache）把它们拆开，各自扩缩——这意味着**一个服务有两种副本、两套扩缩容指标、副本之间还要传数据**，[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)和[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)会处理它的部署与路由形态。推理服务的"副本"可能不止一种。
+这个差别对平台有两个后果。第一，同一张卡上 prefill 与 decode 混跑时互相干扰：一个长 prompt 的 prefill 会让正在 decode 的所有请求那一步变慢，用户看到的是输出突然卡一下。第二，两个阶段的最优硬件不同：prefill 要算力，decode 要显存带宽和容量。PD 分离（prefill 与 decode 跑在不同的 Pod 组里，中间传 KV cache）把它们拆开，各自扩缩——这意味着**一个服务有两种副本、两套扩缩容指标、副本之间还要传数据**，《Serving 平台》和《模型网关与多租户》会处理它的部署与路由形态。推理服务的"副本"可能不止一种。
 
 对应两个阶段的两个延迟指标贯穿 Serving、网关、可观测三篇：**TTFT**（time to first token，prefill 阶段加排队时间）与 **TPOT**（time per output token，decode 每步的时间）。vLLM v0.28.0 在 `vllm/v1/metrics/loggers.py` 的 `PrometheusStatLogger` 里以 `vllm:time_to_first_token_seconds` 和 `vllm:inter_token_latency_seconds` 两个直方图暴露它们。
 
@@ -307,13 +307,13 @@ KV cache 决定同时能服务多少 token；两张图的 KV 段差 4 倍多，�
 
 ### 4. 扩容一个副本要多久
 
-一个 Web 服务的副本扩容以秒计：调度、拉一个几百 MB 的镜像、进程起来、就绪探针通过。推理副本的扩容多了一个主项：**把几十到几百 GB 的权重从存储读进显存**（70B 是 140 GB）。调度、拉镜像、拉权重、加载到显存、预热五段各要多久、哪几段平台能缩短，在[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html#6-扩容时间的分解)逐段拆开。
+一个 Web 服务的副本扩容以秒计：调度、拉一个几百 MB 的镜像、进程起来、就绪探针通过。推理副本的扩容多了一个主项：**把几十到几百 GB 的权重从存储读进显存**（70B 是 140 GB）。调度、拉镜像、拉权重、加载到显存、预热五段各要多久、哪几段平台能缩短，在《Serving 平台》逐段拆开。
 
-一个 70B 模型的副本从"决定扩容"到"能接流量"以分钟计，常见的数字是 5–10 分钟。这有两个后果。第一，**扩缩容必须提前触发**：等队列已经排起来再扩，新副本就绪时高峰已经过了；这要求预测式或阈值很低的扩容策略（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）。第二，**缩容到零很贵**：省下的是空闲时的 GPU 费用，付出的是下一个请求要等几分钟。就绪探针要等到权重加载与预热完成才能返回成功，否则请求会被路由到一个还在加载的副本上。
+一个 70B 模型的副本从"决定扩容"到"能接流量"以分钟计，常见的数字是 5–10 分钟。这有两个后果。第一，**扩缩容必须提前触发**：等队列已经排起来再扩，新副本就绪时高峰已经过了；这要求预测式或阈值很低的扩容策略（《Serving 平台》）。第二，**缩容到零很贵**：省下的是空闲时的 GPU 费用，付出的是下一个请求要等几分钟。就绪探针要等到权重加载与预热完成才能返回成功，否则请求会被路由到一个还在加载的副本上。
 
 ### 5. 负载信号在引擎内部
 
-Kubernetes 原生的 HPA 以 CPU 与内存利用率为默认信号。对推理服务这两个信号都无意义：GPU 上的 kernel 在跑时 CPU 几乎空闲，内存（宿主机内存）也与负载无关。GPU 利用率（DCGM 的 `DCGM_FI_DEV_GPU_UTIL`）看起来相关，但它只表示"这段时间内有没有 kernel 在跑"，一个 decode 请求就能让它接近 100%，与"还能接多少请求"无关（[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)）。
+Kubernetes 原生的 HPA 以 CPU 与内存利用率为默认信号。对推理服务这两个信号都无意义：GPU 上的 kernel 在跑时 CPU 几乎空闲，内存（宿主机内存）也与负载无关。GPU 利用率（DCGM 的 `DCGM_FI_DEV_GPU_UTIL`）看起来相关，但它只表示"这段时间内有没有 kernel 在跑"，一个 decode 请求就能让它接近 100%，与"还能接多少请求"无关（《可观测、成本与 FinOps》）。
 
 真正能说明负载的数字在引擎内部。vLLM v0.28.0 的 `vllm/v1/metrics/loggers.py` 里 `PrometheusStatLogger` 定义的指标中，与扩缩容和路由直接相关的是：
 
@@ -330,7 +330,7 @@ Kubernetes 原生的 HPA 以 CPU 与内存利用率为默认信号。对推理�
 
 Table: vLLM 与扩缩容和路由直接相关的 Prometheus 指标
 
-平台要做的是把这些指标从每个副本采出来、聚合、接到扩缩容控制器（[KEDA](# "tip: Kubernetes Event-driven Autoscaling：按外部事件或指标（如 Prometheus 查询）驱动扩缩容，并自己处理 0 和 1 之间的激活。") 的 Prometheus scaler 或 HPA 的 external metrics）和路由器（[Endpoint Picker](# "tip: 简称 EPP：网关的外部处理器，按每个副本的队列长度、KV cache 使用率和已加载的 LoRA 挑选目标 Pod。") 直接抓每个副本的 `/metrics`）。这条链路上每个环节——采集周期、聚合方式、阈值——都会影响扩容延迟和路由质量。指标由引擎定义、由平台消费，是引擎与交付层之间的接口，Serving、网关、可观测三篇（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)、[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)）反复用到。
+平台要做的是把这些指标从每个副本采出来、聚合、接到扩缩容控制器（[KEDA](# "tip: Kubernetes Event-driven Autoscaling：按外部事件或指标（如 Prometheus 查询）驱动扩缩容，并自己处理 0 和 1 之间的激活。") 的 Prometheus scaler 或 HPA 的 external metrics）和路由器（[Endpoint Picker](# "tip: 简称 EPP：网关的外部处理器，按每个副本的队列长度、KV cache 使用率和已加载的 LoRA 挑选目标 Pod。") 直接抓每个副本的 `/metrics`）。这条链路上每个环节——采集周期、聚合方式、阈值——都会影响扩容延迟和路由质量。指标由引擎定义、由平台消费，是引擎与交付层之间的接口，Serving、网关、可观测三篇（《Serving 平台》、《模型网关与多租户》、《可观测、成本与 FinOps》）反复用到。
 
 ### 6. 推理服务的生命周期
 
@@ -393,7 +393,7 @@ Table: 训练任务与推理服务的对照表
 - **两者都要 GPU 有属性**。训练要同型号同拓扑，推理要按显存大小选卡。device plugin 的"计数"模型对两者都不够，[DRA](# "tip: Dynamic Resource Allocation，动态资源分配：驱动把每个设备的属性发布成 ResourceSlice 对象，Pod 用 ResourceClaim 里的表达式按属性选设备。") 的属性选择对两者都有用。
 - **两者的成本都要落到 GPU 时间上**。训练按任务算、推理按 token 算，最后都要分摊到"哪张卡在哪段时间归谁"。可观测与成本的底层是同一份数据。
 
-这也是为什么本系列把两者放在同一个平台里讨论：资源层的大部分机制对两者通用，差别集中在调度策略与交付层。
+这也是为什么本篇把两者放在同一个平台里讨论：资源层的大部分机制对两者通用，差别集中在调度策略与交付层。
 
 ## 五、需求的寿命：平台要保证它活多久
 
@@ -445,7 +445,7 @@ Kubernetes 的核心对象——Pod、Deployment、Service、Job——建立在�
 | Pod 之间独立，逐个调度 | 训练是 W 个 Pod 强耦合，缺一不可 | gang scheduling、队列与配额、拓扑 | 资源层的调度层：[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | 资源是 CPU / 内存，可细分 | GPU 是整数个、有型号、有拓扑、不能超卖 | 设备发现与属性、共享与切分 | 资源层的设备层与切分层：[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)、[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | 一张 overlay 网卡 | NCCL 需要直接打开 RDMA 设备 | 第二张网卡、RDMA 设备直通 | 资源层的网络层：[《RDMA 进容器》](/rdma-networking-in-containers.html) |
-| Service 轮询 + HPA 看 CPU | 副本状态在引擎内部；请求长短差百倍 | 多 Pod 副本、引擎指标扩缩容、状态感知路由 | 交付层的 Serving 层与网关层：[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
+| Service 轮询 + HPA 看 CPU | 副本状态在引擎内部；请求长短差百倍 | 多 Pod 副本、引擎指标扩缩容、状态感知路由 | 交付层的 Serving 层与网关层：《Serving 平台》、《模型网关与多租户》 |
 
 Table: K8s 的四个假设、AI 负载的四类空缺与补在哪一层
 
@@ -489,9 +489,9 @@ DRA（`resource.k8s.io/v1`，Kubernetes v1.37.0 的 `staging/src/k8s.io/api/reso
 
 **Deployment** 假设副本是一个 Pod，Pod 之间可互换、无序、独立就绪。跨节点的 TP 副本是 $$M$$ 个 Pod、有 leader / worker 角色、组内要稳定寻址、要一起滚动。StatefulSet 给了序号与稳定 DNS，但序号是 Pod 级的，没有"组"。
 
-**Service** 假设后端可互换，kube-proxy 按轮询或随机分发。推理副本不可互换：一个副本 KV cache 已满、另一个空着，轮询会把请求送到满的那个排队；同一前缀的请求去同一副本能命中 prefix cache，轮询完全不管。请求还是流式长连接，时长差百倍，连接数均衡不等于负载均衡。[Gateway API](# "tip: K8s 新一代的入口路由 API：Gateway 定义入口，HTTPRoute 定义按路径、header、权重怎么转发。") 的 `HTTPRoute` 能按路径与 header 路由、能按权重分流，但选哪个后端 Pod 还是 Service 的事——除非把后端换成 [`InferencePool`](# "tip: Gateway API Inference Extension 的对象：一组跑同一模型的推理 Pod，替代 Service 作为 HTTPRoute 的后端。")（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）。
+**Service** 假设后端可互换，kube-proxy 按轮询或随机分发。推理副本不可互换：一个副本 KV cache 已满、另一个空着，轮询会把请求送到满的那个排队；同一前缀的请求去同一副本能命中 prefix cache，轮询完全不管。请求还是流式长连接，时长差百倍，连接数均衡不等于负载均衡。[Gateway API](# "tip: K8s 新一代的入口路由 API：Gateway 定义入口，HTTPRoute 定义按路径、header、权重怎么转发。") 的 `HTTPRoute` 能按路径与 header 路由、能按权重分流，但选哪个后端 Pod 还是 Service 的事——除非把后端换成 [`InferencePool`](# "tip: Gateway API Inference Extension 的对象：一组跑同一模型的推理 Pod，替代 Service 作为 HTTPRoute 的后端。")（《模型网关与多租户》）。
 
-**HPA** 假设信号是 CPU / 内存，或通过 metrics API 接入的自定义指标。前者对推理无意义；后者要一条从引擎 `/metrics` 到 Prometheus 到 metrics adapter 的管线，HPA 自身不提供。HPA 缩到零要 `HPAScaleToZero` 特性门（Kubernetes v1.37.0 里是 beta、默认开启），而且只在配置了 Object / External 指标时才允许 `minReplicas: 0`——又回到那条外部指标管线。KEDA 补的正是这条管线，并自己处理 0 ↔ 1 的激活（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）。
+**HPA** 假设信号是 CPU / 内存，或通过 metrics API 接入的自定义指标。前者对推理无意义；后者要一条从引擎 `/metrics` 到 Prometheus 到 metrics adapter 的管线，HPA 自身不提供。HPA 缩到零要 `HPAScaleToZero` 特性门（Kubernetes v1.37.0 里是 beta、默认开启），而且只在配置了 Object / External 指标时才允许 `minReplicas: 0`——又回到那条外部指标管线。KEDA 补的正是这条管线，并自己处理 0 ↔ 1 的激活（《Serving 平台》）。
 
 ### 6. 空缺清单
 
@@ -546,12 +546,12 @@ Table: 原生 Kubernetes 的三种空缺
 - **输入**：资源层交出的引擎 Pod（或声明式的"要 N 个这样的副本"）；请求流量；租户与配额策略
 - **输出**：一个稳定的服务端点：按模型名路由、按租户限流、副本随负载伸缩、有 TTFT/TPOT 的 [SLO](# "tip: Service Level Objective，服务等级目标：内部定的指标目标值，如 TTFT 的 P99 不超过 2 秒。")、有按 token 的账单
 
-两个子层自内向外对应两篇（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）：
+两个子层自内向外对应两篇（《Serving 平台》、《模型网关与多租户》）：
 
-- **Serving 层**（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）：副本的生命周期。LeaderWorkerSet v0.10.0 的 `LeaderWorkerSet`（`api/leaderworkerset/v1/leaderworkerset_types.go` 的 `LeaderWorkerSetSpec.LeaderWorkerTemplate`）表达多 Pod 副本；[KServe](# "tip: K8s 上的模型推理平台：用 InferenceService / LLMInferenceService 对象描述一个推理服务。") v0.20.0 的 `InferenceService`（`serving.kserve.io/v1beta1`）面向传统模型、`LLMInferenceService`（`serving.kserve.io/v1alpha1` 与 `v1alpha2`，后者是存储版本，`pkg/apis/serving/v1alpha2/llm_inference_service_types.go`）面向 LLM 并内置 llm-d 的架构；llm-d v0.9.0 是 vLLM 与 Kubernetes 社区共同推动的 LLM Serving 栈；KubeRay 的 `RayService` 把 Ray Serve 放到 Kubernetes 上；KEDA v2.20.2 的 `ScaledObject`（`apis/keda/v1alpha1/scaledobject_types.go`，`triggers` 字段接 Prometheus scaler）按引擎指标扩缩容。
-- **网关层**（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）：请求的路由与治理。Gateway API Inference Extension v1.6.1 的 `InferencePool`（`inference.networking.k8s.io/v1`，`api/v1/inferencepool_types.go`，`EndpointPickerRef` 字段指向 EPP）替代 Service 作为 `HTTPRoute` 的后端；Endpoint Picker（EPP）的实现在 llm-d-router v0.10.0（`cmd/epp`、`pkg/epp`），按每个副本的队列、KV cache 使用率与已加载的 [LoRA](# "tip: Low-Rank Adaptation：一种轻量微调方法，在基础模型上叠加小的适配权重；一个副本可以同时加载多个 LoRA，服务不同的微调版本。") 选目标；`InferenceObjective` 在 llm-d-router 的 `apix/v1alpha2` 表达请求优先级。多租户、配额、灰度建立在这个网关之上。
+- **Serving 层**（《Serving 平台》）：副本的生命周期。LeaderWorkerSet v0.10.0 的 `LeaderWorkerSet`（`api/leaderworkerset/v1/leaderworkerset_types.go` 的 `LeaderWorkerSetSpec.LeaderWorkerTemplate`）表达多 Pod 副本；[KServe](# "tip: K8s 上的模型推理平台：用 InferenceService / LLMInferenceService 对象描述一个推理服务。") v0.20.0 的 `InferenceService`（`serving.kserve.io/v1beta1`）面向传统模型、`LLMInferenceService`（`serving.kserve.io/v1alpha1` 与 `v1alpha2`，后者是存储版本，`pkg/apis/serving/v1alpha2/llm_inference_service_types.go`）面向 LLM 并内置 llm-d 的架构；llm-d v0.9.0 是 vLLM 与 Kubernetes 社区共同推动的 LLM Serving 栈；KubeRay 的 `RayService` 把 Ray Serve 放到 Kubernetes 上；KEDA v2.20.2 的 `ScaledObject`（`apis/keda/v1alpha1/scaledobject_types.go`，`triggers` 字段接 Prometheus scaler）按引擎指标扩缩容。
+- **网关层**（《模型网关与多租户》）：请求的路由与治理。Gateway API Inference Extension v1.6.1 的 `InferencePool`（`inference.networking.k8s.io/v1`，`api/v1/inferencepool_types.go`，`EndpointPickerRef` 字段指向 EPP）替代 Service 作为 `HTTPRoute` 的后端；Endpoint Picker（EPP）的实现在 llm-d-router v0.10.0（`cmd/epp`、`pkg/epp`），按每个副本的队列、KV cache 使用率与已加载的 [LoRA](# "tip: Low-Rank Adaptation：一种轻量微调方法，在基础模型上叠加小的适配权重；一个副本可以同时加载多个 LoRA，服务不同的微调版本。") 选目标；`InferenceObjective` 在 llm-d-router 的 `apix/v1alpha2` 表达请求优先级。多租户、配额、灰度建立在这个网关之上。
 
-可观测与成本不属于其中任何一层，它读两层的数（[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)）：DCGM Exporter 4.6.0-4.8.3 的硬件指标（`etc/default-counters.csv` 里的 `DCGM_FI_DEV_GPU_UTIL`、`DCGM_FI_DEV_FB_USED`；`DCGM_FI_PROF_SM_ACTIVE` 在同一文件中默认注释掉，需要打开）、引擎的 `vllm:*` 指标、网关的 token 计数，三处拼成从硬件到请求的链条；OpenCost v1.121.2（`pkg/costmodel` 的 allocation 逻辑含 GPU 字段）按 label 把 GPU 成本分摊到团队与模型。
+可观测与成本不属于其中任何一层，它读两层的数（《可观测、成本与 FinOps》）：DCGM Exporter 4.6.0-4.8.3 的硬件指标（`etc/default-counters.csv` 里的 `DCGM_FI_DEV_GPU_UTIL`、`DCGM_FI_DEV_FB_USED`；`DCGM_FI_PROF_SM_ACTIVE` 在同一文件中默认注释掉，需要打开）、引擎的 `vllm:*` 指标、网关的 token 计数，三处拼成从硬件到请求的链条；OpenCost v1.121.2（`pkg/costmodel` 的 allocation 逻辑含 GPU 字段）按 label 把 GPU 成本分摊到团队与模型。
 
 ### 4. 两层之间的接口
 
@@ -561,7 +561,7 @@ Table: 原生 Kubernetes 的三种空缺
 - **Pod 组抽象**：LeaderWorkerSet / JobSet 定义"哪些 Pod 是一组"，调度层（Kueue / Volcano）据此做 gang；两层共用这个概念
 - **指标**：DCGM（资源层产出）与 vllm:*（引擎产出）在可观测与成本这一处汇合；成本分摊要同时用到"谁占了卡"与"谁发了请求"
 
-训练任务只走资源层：`TrainJob` 提交、Kueue 准入、Pod 起来、跑完释放，交付层的[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)和[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)对它几乎没有内容，与它有关的只有[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的任务级可观测与成本。推理服务两层都走：先由资源层给出 Pod，再由交付层包装成服务。这也是总纲把全系列画成两条路径的原因：一条是训练作业从提交到跑起来，一条是推理请求从进门到计费。
+训练任务只走资源层：`TrainJob` 提交、Kueue 准入、Pod 起来、跑完释放，交付层的《Serving 平台》和《模型网关与多租户》对它几乎没有内容，与它有关的只有《可观测、成本与 FinOps》的任务级可观测与成本。推理服务两层都走：先由资源层给出 Pod，再由交付层包装成服务。这也是总纲把全系列画成两条路径的原因：一条是训练作业从提交到跑起来，一条是推理请求从进门到计费。
 
 ```mermaid
 %% 图：训练任务从提交到运行的三个等待点：Kueue 配额排队、kube-scheduler 逐 Pod 调度、torchrun rendezvous
@@ -604,19 +604,19 @@ sequenceDiagram
 | 调度 | Kueue v0.19.4 | 缺概念：队列、配额、gang 准入 | 全员到齐才开始；团队配额与借用 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | ^^ | Volcano v1.15.2 | 缺概念：批调度器 | gang、公平分享、拓扑 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | ^^ | Kubeflow Trainer v2.3.0 | 缺概念：训练任务对象 | `RANK` / `MASTER_ADDR` 注入；整组重启 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
-| ^^ | KubeRay v1.7.0 | 缺概念：Ray 集群对象 | Ray 任务与服务的表达 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
+| ^^ | KubeRay v1.7.0 | 缺概念：Ray 集群对象 | Ray 任务与服务的表达 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>《Serving 平台》 |
 | 网络 | NVIDIA Network Operator v26.7.0 | 缺插件：RDMA 驱动栈 | 节点间 RDMA | [《RDMA 进容器》](/rdma-networking-in-containers.html) |
 | ^^ | Multus CNI v4.3.1 | 缺概念：第二张网卡 | RDMA 网卡进 Pod | [《RDMA 进容器》](/rdma-networking-in-containers.html) |
 | ^^ | k8s-rdma-shared-dev-plugin v1.5.4 | 缺插件：RDMA 设备作为资源 | `/dev/infiniband` 进容器 | [《RDMA 进容器》](/rdma-networking-in-containers.html) |
 | 存储 | CSI（[PFS](# "tip: Parallel File System，并行文件系统：数据分散在多台存储服务器上并行读写，如 Lustre、GPFS。") / 对象存储 / 缓存层） | 缺规划：突发写与并发读带宽 | checkpoint 写、数据集读、权重分发 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
-| Serving | LeaderWorkerSet v0.10.0 | 缺概念：多 Pod 一副本 | 跨节点 TP / PP 副本；PD 分离 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
-| ^^ | KServe v0.20.0 | 缺概念：推理服务对象 | InferenceService / LLMInferenceService | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
-| ^^ | llm-d v0.9.0 | 缺概念：LLM Serving 栈 | PD 分离、KV 感知路由的整体方案 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)<br/>[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
-| ^^ | KEDA v2.20.2 | 缺信号：按引擎指标扩缩 | `vllm:num_requests_running` 等引擎指标驱动扩容 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
-| 网关 | Gateway API Inference Extension v1.6.1 | 缺概念：InferencePool | 副本不可互换的后端集合 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
-| ^^ | llm-d-router v0.10.0（EPP） | 缺信号：按副本状态选后端 | KV cache / 队列 / LoRA 感知路由 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
-| 可观测 | DCGM Exporter 4.6.0-4.8.3 | 缺信号：硬件指标 | 分配率 vs 使用率 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
-| ^^ | OpenCost v1.121.2 | 缺信号：成本分摊 | 每团队、每模型、每百万 token 的成本 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
+| Serving | LeaderWorkerSet v0.10.0 | 缺概念：多 Pod 一副本 | 跨节点 TP / PP 副本；PD 分离 | 《Serving 平台》 |
+| ^^ | KServe v0.20.0 | 缺概念：推理服务对象 | InferenceService / LLMInferenceService | 《Serving 平台》 |
+| ^^ | llm-d v0.9.0 | 缺概念：LLM Serving 栈 | PD 分离、KV 感知路由的整体方案 | 《Serving 平台》<br/>《模型网关与多租户》 |
+| ^^ | KEDA v2.20.2 | 缺信号：按引擎指标扩缩 | `vllm:num_requests_running` 等引擎指标驱动扩容 | 《Serving 平台》 |
+| 网关 | Gateway API Inference Extension v1.6.1 | 缺概念：InferencePool | 副本不可互换的后端集合 | 《模型网关与多租户》 |
+| ^^ | llm-d-router v0.10.0（EPP） | 缺信号：按副本状态选后端 | KV cache / 队列 / LoRA 感知路由 | 《模型网关与多租户》 |
+| 可观测 | DCGM Exporter 4.6.0-4.8.3 | 缺信号：硬件指标 | 分配率 vs 使用率 | 《可观测、成本与 FinOps》 |
+| ^^ | OpenCost v1.121.2 | 缺信号：成本分摊 | 每团队、每模型、每百万 token 的成本 | 《可观测、成本与 FinOps》 |
 
 Table: 组件全景图按层落位
 
@@ -630,7 +630,7 @@ Slurm 与 Ray 经常被问到"它们在这张图上哪里"。它们不是图上�
 
 **Ray** 是另一个方向：它自己有调度器（placement group、资源标签、actor），自己管进程组，自己做弹性。Ray Train 跑训练、Ray Serve 跑推理，都在 Ray 的抽象里。放到 Kubernetes 上，KubeRay v1.7.0 的 `RayCluster` / `RayJob` / `RayService`（`ray-operator/apis/ray/v1` 的 `RayClusterSpec` 等）申请节点级资源，Ray 在拿到的节点里再做细粒度调度——**两层调度器**。它适合 Python 逻辑重、多阶段流水线的场景；代价是 Ray 拿到的资源在 Kubernetes 看来已经"用掉了"，两层之间的利用率信息不通。
 
-两者的定位：Slurm 替代的是[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的调度层（并且顺带替代了任务表达），Ray 替代的是[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的调度层加[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)的 Serving 层（但都在自己的边界内）。本系列以 Kubernetes 生态为主线，两者只在[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)与[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)作对照。
+两者的定位：Slurm 替代的是[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的调度层（并且顺带替代了任务表达），Ray 替代的是[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的调度层加《Serving 平台》的 Serving 层（但都在自己的边界内）。本系列以 Kubernetes 生态为主线，两者只在[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)与《Serving 平台》作对照。
 
 ## 八、核心问题：两张需求表
 
@@ -657,8 +657,8 @@ Slurm 与 Ray 经常被问到"它们在这张图上哪里"。它们不是图上�
 | 11 | checkpoint 突发写：1 TB 级在 1 分钟内落盘 | 接口是（PVC）；带宽否：K8s 不做存储容量规划 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
 | 12 | 数据集持续随机读，32 个 rank 并发 | 接口是（PVC）；性能取决于存储 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
 | 13 | 任务结束整体释放 32 张卡 | 是：Job 完成即释放 | — |
-| 14 | 任务级 GPU 利用率、每 rank 的 step 时间、排队时长 | 否：需要 DCGM + 按任务聚合的指标管线 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
-| 15 | 成本按任务分摊到团队 | 否：需要成本模型与 label 分摊 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
+| 14 | 任务级 GPU 利用率、每 rank 的 step 时间、排队时长 | 否：需要 DCGM + 按任务聚合的指标管线 | 《可观测、成本与 FinOps》 |
+| 15 | 成本按任务分摊到团队 | 否：需要成本模型与 label 分摊 | 《可观测、成本与 FinOps》 |
 
 Table: 训练任务的需求与原生 K8s 能否满足
 
@@ -678,18 +678,18 @@ Table: 训练任务的需求与原生 K8s 能否满足
 | 1 | 每副本一个 Pod、2 张卡、同节点、最好 NVLink 相连 | 部分：2 张卡能请求；是否 NVLink 相连取决于插件的分配策略 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | 2 | 显存独占：这 2 张卡上不能有别的进程 | 是（整卡分配时）；一旦切分共享，隔离由切分方案决定 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | 3 | 小流量时段该模型用不满 2 张 80 GB 卡，想让别人用剩余部分 | 否：device plugin 不能把一张卡的一部分给别人 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
-| 4 | 副本数按引擎指标（`vllm:num_requests_running`、`vllm:num_requests_waiting`）扩缩 | 否：HPA 默认只看 CPU / 内存；自定义指标要自建管线 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
-| 5 | 高峰前提前扩容（一个副本就绪要 5 分钟以上） | 否：HPA 是反应式的；需要预测或低阈值策略 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
-| 6 | 夜间缩到 1 甚至 0，且第一个请求能接受几分钟冷启动 | 部分：缩到 1 可以；缩到 0 要 `HPAScaleToZero`（v1.37 beta）且只认 Object / External 指标，管线仍要自建 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
-| 7 | 就绪探针等到权重加载与预热完成 | 是：`readinessProbe` 打引擎的 `/health` | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
+| 4 | 副本数按引擎指标（`vllm:num_requests_running`、`vllm:num_requests_waiting`）扩缩 | 否：HPA 默认只看 CPU / 内存；自定义指标要自建管线 | 《Serving 平台》 |
+| 5 | 高峰前提前扩容（一个副本就绪要 5 分钟以上） | 否：HPA 是反应式的；需要预测或低阈值策略 | 《Serving 平台》 |
+| 6 | 夜间缩到 1 甚至 0，且第一个请求能接受几分钟冷启动 | 部分：缩到 1 可以；缩到 0 要 `HPAScaleToZero`（v1.37 beta）且只认 Object / External 指标，管线仍要自建 | 《Serving 平台》 |
+| 7 | 就绪探针等到权重加载与预热完成 | 是：`readinessProbe` 打引擎的 `/health` | 《Serving 平台》 |
 | 8 | 从 1 个副本扩到 6 个时，5 个新 Pod 并发读同一份 60 GB 权重 | 接口是；带宽否 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
-| 9 | 滚动升级时等在途流式请求完成再终止旧副本 | 部分：`terminationGracePeriodSeconds` + `preStop`；引擎要配合 drain | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
-| 10 | 请求不轮询：按每副本的 KV cache 使用率与队列长度选副本 | 否：Service 是轮询 / 随机；不知道副本状态 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
-| 11 | 同前缀请求去同一副本（prefix cache 命中） | 否：Service 无会话亲和到内容 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
-| 12 | 按请求体的 model 字段路由到对应模型的副本集合 | 否：HTTPRoute 按路径 / header 路由，不解析 body | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
-| 13 | BF16 与 FP8 两个版本按 9:1 分流，按 header 定向 | 部分：HTTPRoute 权重与 header 匹配可做；后端仍要能区分版本 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
-| 14 | 租户 A 每分钟 100 万 token、租户 B 30 万；超了排队而非拒绝 | 否：没有 token 计数，没有租户概念，没有排队 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
-| 15 | TTFT / TPOT 分位数、goodput、每百万 token 成本 | 否：需要引擎指标 + 网关计数 + 成本模型 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
+| 9 | 滚动升级时等在途流式请求完成再终止旧副本 | 部分：`terminationGracePeriodSeconds` + `preStop`；引擎要配合 drain | 《Serving 平台》 |
+| 10 | 请求不轮询：按每副本的 KV cache 使用率与队列长度选副本 | 否：Service 是轮询 / 随机；不知道副本状态 | 《模型网关与多租户》 |
+| 11 | 同前缀请求去同一副本（prefix cache 命中） | 否：Service 无会话亲和到内容 | 《模型网关与多租户》 |
+| 12 | 按请求体的 model 字段路由到对应模型的副本集合 | 否：HTTPRoute 按路径 / header 路由，不解析 body | 《模型网关与多租户》 |
+| 13 | BF16 与 FP8 两个版本按 9:1 分流，按 header 定向 | 部分：HTTPRoute 权重与 header 匹配可做；后端仍要能区分版本 | 《模型网关与多租户》 |
+| 14 | 租户 A 每分钟 100 万 token、租户 B 30 万；超了排队而非拒绝 | 否：没有 token 计数，没有租户概念，没有排队 | 《模型网关与多租户》 |
+| 15 | TTFT / TPOT 分位数、goodput、每百万 token 成本 | 否：需要引擎指标 + 网关计数 + 成本模型 | 《可观测、成本与 FinOps》 |
 
 Table: 推理服务的需求与原生 K8s 能否满足
 
@@ -702,10 +702,10 @@ Table: 推理服务的需求与原生 K8s 能否满足
 | 组 | 训练表 | 推理表 | 机制 | 篇 |
 | --- | --- | --- | --- | --- |
 | GPU 是不透明整数：无属性、无拓扑、不可分 | 1、2、3 | 1、3 | device plugin 上报 + GFD 标签<br/>DRA<br/>切分 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
-| 没有"一组 Pod"：无 gang、无组级重启 | 4、7、8 | — | Kueue / Volcano<br/>TrainJob<br/>[LWS](# "tip: LeaderWorkerSet 的缩写。") | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
+| 没有"一组 Pod"：无 gang、无组级重启 | 4、7、8 | — | Kueue / Volcano<br/>TrainJob<br/>[LWS](# "tip: LeaderWorkerSet 的缩写。") | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>《Serving 平台》 |
 | 没有队列、配额借用、拓扑与抢占策略 | 5、6、9 | — | [ClusterQueue](# "tip: Kueue 的集群级队列对象：定义一组配额，团队的作业从这里排队准入。") / [cohort](# "tip: Kueue 中一组 ClusterQueue 的集合，成员之间可以借用彼此的空闲配额。") / [TAS](# "tip: Topology-Aware Scheduling：Kueue 的拓扑感知调度，按机柜、交换机的层级把一组 Pod 放得尽量紧凑。")；[PodGroup](# "tip: Volcano 的调度单位：一组 Pod，凑齐 minMember 个才一起调度。") | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | 一张网卡；存储只有接口没有规划 | 10、11、12 | 8 | Multus + RDMA plugin；CSI 与存储选型 | [《RDMA 进容器》](/rdma-networking-in-containers.html)<br/>[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
-| 交付信号缺失：扩缩容、升级、路由、租户、成本 | 14、15 | 4–6、9–15 | KEDA<br/>InferencePool + EPP<br/>DCGM + OpenCost | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)<br/>[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)<br/>[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
+| 交付信号缺失：扩缩容、升级、路由、租户、成本 | 14、15 | 4–6、9–15 | KEDA<br/>InferencePool + EPP<br/>DCGM + OpenCost | 《Serving 平台》<br/>《模型网关与多租户》<br/>《可观测、成本与 FinOps》 |
 
 Table: 原生满足不了的五组需求
 
@@ -744,7 +744,7 @@ Table: 引擎需求 → K8s 空缺 → 平台机制 → 代价
 
 **两套对象模型**。用了 Kueue 就要理解 `Workload` 与 `ClusterQueue`，用了 Volcano 就要理解 `PodGroup` 与 `Queue`，用了 LeaderWorkerSet 就不能直接用 Deployment 的滚动升级参数。每个 CRD 都是对原生对象的一次包装，排障时要穿过这层包装找到底下的 Pod。第八章说这一层生态选择了"扩展而非替换"，好处是原生工具（`kubectl describe`、事件、标签）都还能用，代价是**对象数量翻倍**——一个 `TrainJob` 背后是 JobSet、Job、Pod 三层，一个 `LLMInferenceService` 背后是 Deployment（多节点时是 LeaderWorkerSet 与它生成的 StatefulSet）、Pod、InferencePool、HTTPRoute。
 
-**信号延迟的叠加**。推理扩容的链路是：引擎指标每 N 秒被 Prometheus 抓一次 → KEDA 每 M 秒查一次 → HPA 决定 → 调度 → 拉镜像 → 加载权重 → 就绪。每一段的延迟相加才是"从负载上升到新副本可用"的时间。平台每加一个环节，这个数字就多一项；[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)的核心问题就是把它分解并压缩。
+**信号延迟的叠加**。推理扩容的链路是：引擎指标每 N 秒被 Prometheus 抓一次 → KEDA 每 M 秒查一次 → HPA 决定 → 调度 → 拉镜像 → 加载权重 → 就绪。每一段的延迟相加才是"从负载上升到新副本可用"的时间。平台每加一个环节，这个数字就多一项；《Serving 平台》的核心问题就是把它分解并压缩。
 
 ### 3. 什么时候不该上这一层
 
@@ -752,7 +752,7 @@ Table: 引擎需求 → K8s 空缺 → 平台机制 → 代价
 
 - **单团队、固定负载、几台机器**。三台 8 卡机跑一个团队的训练，`torchrun` 直接上 SSH 或用 Slurm 就够了，gang 与配额没有多租户就没有意义。
 - **只有推理、只有小模型、副本数固定**。一个 Deployment 加 Service 加 HPA（就算看 CPU 也无所谓，因为不扩）可能足够；InferencePool 与 EPP 的收益在副本多、请求长短悬殊、prefix 重复率高时才明显。
-- **云上托管服务能接受黑盒**。各云的 GPU 节点池替你做了[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)（驱动与插件），托管推理服务替你做了[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)与[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)的大部分；代价是排障时看不到内部、换厂商时经验不迁移。本系列讨论的是自建路线，托管服务在相关处会标注"替你做了哪一步"。按层看，托管方案替掉的主要是两头（设备层与交付层的黑盒部分），中间的调度、切分与规划仍然留在你手上：
+- **云上托管服务能接受黑盒**。各云的 GPU 节点池替你做了[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)（驱动与插件），托管推理服务替你做了《Serving 平台》与《模型网关与多租户》的大部分；代价是排障时看不到内部、换厂商时经验不迁移。本系列讨论的是自建路线，托管服务在相关处会标注"替你做了哪一步"。按层看，托管方案替掉的主要是两头（设备层与交付层的黑盒部分），中间的调度、切分与规划仍然留在你手上：
 
 | 层 | 自建要装的 | 托管方案替你做了什么 | 仍然留给你的 |
 |---|---|---|---|
@@ -768,7 +768,7 @@ Table: 自建与托管方案各层的分工
 
 ### 4. 本系列的边界
 
-本系列只讨论**引擎之下的资源层**与**引擎之外的交付层**，以下内容作为"需求来源"一句带过，不展开：
+本系列接下来只讲**引擎之下的资源层**。交付层由后面两个系列展开：《模型服务》讲 Serving 平台、网关与 MaaS，《模型上线与运维》讲制品、发布、可观测与成本。以下内容作为"需求来源"一句带过，不展开：
 
 - **引擎内部**：训练框架的并行策略与状态切分、checkpoint 的格式与异步写法；推理引擎的请求调度、KV cache 管理、PD 分离在引擎内的实现。本文第二、三章用到的只是它们对外的形状——进程组、环境变量、显存构成、指标名。
 - **通信与网络协议内部**：NCCL 的算法与 channel、RDMA verbs、InfiniBand 与 RoCE 的差别。[《RDMA 进容器》](/rdma-networking-in-containers.html)只讨论如何让 RDMA 设备在容器里可用、如何验证 NCCL 走了正确的路径。
@@ -900,15 +900,15 @@ kubectl delete -f probes/pending-gpu-pod.yaml
 | TrainJob | Kubeflow Trainer 的训练任务对象，引用 TrainingRuntime，底层生成 JobSet | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | GPUDirect RDMA | 网卡直接读写 GPU 显存，NCCL 跨节点通信不经过主机内存 | [《RDMA 进容器》](/rdma-networking-in-containers.html) |
 | NetworkAttachmentDefinition | Multus 的 CRD，定义 Pod 可以额外挂的一张网卡 | [《RDMA 进容器》](/rdma-networking-in-containers.html) |
-| LeaderWorkerSet（LWS） | 一个 leader 加 N 个 worker 作为一个副本单元的 Kubernetes 对象；多节点推理的标准表达 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
-| PD 分离 | prefill 与 decode 跑在不同的 Pod 组里，中间传 KV cache；两组独立扩缩 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
-| InferencePool | Gateway API Inference Extension 的 CRD：一组同模型同硬件的 Pod，替代 Service 作为路由后端 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
-| EPP（Endpoint Picker） | Envoy [ext_proc](# "tip: Envoy 的外部处理扩展：把请求交给一个外部 gRPC 服务，由它决定改写什么、转发到哪。") 外部处理器，按每个副本的队列、KV cache、LoRA 状态选目标 Pod；llm-d-router 实现 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
-| InferenceObjective | 表达请求优先级的扩展 API（llm-d-router `apix/v1alpha2`） | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
+| LeaderWorkerSet（LWS） | 一个 leader 加 N 个 worker 作为一个副本单元的 Kubernetes 对象；多节点推理的标准表达 | 《Serving 平台》 |
+| PD 分离 | prefill 与 decode 跑在不同的 Pod 组里，中间传 KV cache；两组独立扩缩 | 《Serving 平台》 |
+| InferencePool | Gateway API Inference Extension 的 CRD：一组同模型同硬件的 Pod，替代 Service 作为路由后端 | 《模型网关与多租户》 |
+| EPP（Endpoint Picker） | Envoy [ext_proc](# "tip: Envoy 的外部处理扩展：把请求交给一个外部 gRPC 服务，由它决定改写什么、转发到哪。") 外部处理器，按每个副本的队列、KV cache、LoRA 状态选目标 Pod；llm-d-router 实现 | 《模型网关与多租户》 |
+| InferenceObjective | 表达请求优先级的扩展 API（llm-d-router `apix/v1alpha2`） | 《模型网关与多租户》 |
 | TTFT / TPOT | 首 token 延迟（排队 + prefill）/ 每输出 token 时间（decode 每步）；`vllm:time_to_first_token_seconds`、`vllm:inter_token_latency_seconds` | 第三章 |
-| goodput | 单位时间内满足 SLO（TTFT 与 TPOT 都在阈值内）的请求或 token 数；与吞吐的差是"跑了但没用"的部分 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
-| 分配率 / 使用率 | 分配率：被 Pod 请求占用的 GPU 比例<br/>使用率：`DCGM_FI_PROF_SM_ACTIVE` 这类真实负载<br/>差距是平台改进空间 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
-| `DCGM_FI_DEV_GPU_UTIL` | "有 kernel 在跑"的时间比例，不是算力利用率；与 SM_ACTIVE 的区别是[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的起点 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
+| goodput | 单位时间内满足 SLO（TTFT 与 TPOT 都在阈值内）的请求或 token 数；与吞吐的差是"跑了但没用"的部分 | 《可观测、成本与 FinOps》 |
+| 分配率 / 使用率 | 分配率：被 Pod 请求占用的 GPU 比例<br/>使用率：`DCGM_FI_PROF_SM_ACTIVE` 这类真实负载<br/>差距是平台改进空间 | 《可观测、成本与 FinOps》 |
+| `DCGM_FI_DEV_GPU_UTIL` | "有 kernel 在跑"的时间比例，不是算力利用率；与 SM_ACTIVE 的区别是《可观测、成本与 FinOps》的起点 | 《可观测、成本与 FinOps》 |
 
 Table: 全系列术语表
 
@@ -956,7 +956,7 @@ Table: 全系列术语表
 | Gateway API Inference Extension v1.6.1 `api/v1/inferencepool_types.go` | `InferencePool`（`inference.networking.k8s.io/v1`）、`EndpointPickerRef`<br/>EPP 实现在 llm-d-router v0.10.0 `cmd/epp`、`pkg/epp`<br/>`InferenceObjective` 在 llm-d-router `apix/v1alpha2` |
 | KEDA v2.20.2 `apis/keda/v1alpha1/scaledobject_types.go`、`pkg/scalers/prometheus_scaler.go` | `ScaledObjectSpec.Triggers`；Prometheus scaler |
 | DCGM Exporter 4.6.0-4.8.3 `etc/default-counters.csv` | `DCGM_FI_DEV_GPU_UTIL`、`DCGM_FI_DEV_FB_USED` 默认开启；`DCGM_FI_PROF_SM_ACTIVE` 默认注释 |
-| OpenCost v1.121.2 `pkg/costmodel/allocation.go` | allocation 合并逻辑中的 GPU 字段（[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)展开） |
+| OpenCost v1.121.2 `pkg/costmodel/allocation.go` | allocation 合并逻辑中的 GPU 字段（《可观测、成本与 FinOps》展开） |
 
 Table: 本篇涉及的源码与 CRD 位置
 

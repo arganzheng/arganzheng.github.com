@@ -570,7 +570,7 @@ Table: 掌握程度的判据
 
 本系列讲的是一个能跑的 AI 应用怎样变成可靠、可控、可持续运营的产品：网关、成本、延迟、安全、治理与合规、发布工程、飞轮。模型怎么被 serving、通用后端怎么运维、攻击怎么实施、法律义务怎么解释、微调怎么做，都紧邻这一层而不在本系列范围内。往外走有这些方向：
 
-- **模型 serving 的基础设施**——推理引擎、GPU 调度、量化属于 [Infra 地图](/ai-infra-learning-roadmap.html)的[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)与[《AI 平台工程》](/gpu-cluster-and-resources.html)系列；本系列把模型当 API 消费。
+- **模型 serving 的基础设施**——推理引擎、GPU 调度、量化属于 [Infra 地图](/ai-infra-learning-roadmap.html)的[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)与[《模型服务》](/model-serving-platform.html)、[《模型上线与运维》](/model-release-and-operations.html)系列；本系列把模型当 API 消费。
 - **通用后端的 SRE**——Kubernetes、数据库、通用监控不重复，本系列只讲 AI 应用新增的维度。
 - **安全的攻击技术细节**——本系列只讲攻击链的结构与每一层的防御，不提供利用代码。
 - **法律意见**——合规那一篇讲的是工程上要建什么与公开的时间表，具体义务以法律顾问的解读为准。

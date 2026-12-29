@@ -130,15 +130,15 @@ flowchart TB
     end
     subgraph W2["支线：MLOps / LLMOps"]
         direction TB
-        S16["<b>16 模型上线与运维（部分规划中）</b><br/>checkpoint 怎样变成线上版本"]
+        S16["<b>16 模型上线与运维</b><br/>checkpoint 怎样变成线上版本"]
     end
     subgraph W1["支线：数据平台"]
         direction TB
-        S17["<b>17 训练数据工程（规划中）</b><br/>样本怎样用 GPU 加工并交给训练"]
+        S17["<b>17 训练数据工程</b><br/>样本怎样用 GPU 加工并交给训练"]
     end
     subgraph X["横切：每一块都用得上的方法"]
         direction TB
-        S18["<b>18 全栈性能诊断（规划中）</b><br/>变慢了，是哪一层的问题"]
+        S18["<b>18 全栈性能诊断</b><br/>变慢了，是哪一层的问题"]
         S19["<b>19 开源贡献指南</b><br/>改好之后怎样合入上游"]
     end
     START --> G0 --> G1 --> G2 --> G3 --> G4 --> G5 --> G6
@@ -183,11 +183,11 @@ flowchart TB
 | ^^ | ^^ | 11 | 多模态与生成模型的训练基础设施：从一个 batch 到一次训练 |
 | ^^ | 计算栈：框架与算子库 | 12 | 算子开发：从一个 kernel 到接进训练与推理引擎 |
 | ^^ | ^^ | 13 | 算子工程：从一个 kernel 到算子库生态 |
-| ^^ | 底座：集群与资源、硬件 | 14 | 集群与资源（由 AI 平台工程拆出） |
-| ^^ | 计算栈：模型服务 | 15 | 模型服务（由 AI 平台工程拆出） |
-| 支线 | MLOps / LLMOps | 16 | 模型上线与运维（由 AI 平台工程拆出） |
-| ^^ | 数据平台 | 17 | 训练数据工程（规划中） |
-| 横切 | 图上没有：方法 | 18 | 全栈性能诊断（规划中） |
+| ^^ | 底座：集群与资源、硬件 | 14 | 集群与资源：把一组 GPU 节点变成可调度、可维修的资源池 |
+| ^^ | 计算栈：模型服务 | 15 | 模型服务：从引擎副本到按量计费的 API |
+| 支线 | MLOps / LLMOps | 16 | 模型上线与运维：从 checkpoint 到线上版本和账单 |
+| ^^ | 数据平台 | 17 | 训练数据工程：从一份网页快照到训练读到的样本 |
+| 横切 | 图上没有：方法 | 18 | 全栈性能诊断：从现象追到根因 |
 | ^^ | ^^ | 19 | AI-Infra 开源贡献指南 |
 
 Table: Infra 地图的学习路径：每个系列在架构视图上的位置
@@ -345,13 +345,13 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 ### 底座：集群与资源
 
-14、15、16 目前合在一个系列[《AI 平台工程：资源层与交付层》](/gpu-cluster-and-resources.html)里，正在拆成三个：它们在架构视图上属于三个不同的块，读者也不同。拆开之前，三节的文章都在这个系列里读。
-
 #### 14 集群与资源
+
+总纲：[《集群与资源》](/gpu-cluster-and-resources.html)。
 
 > **一个 GPU 集群如何被切分、调度和喂饱？卡坏了怎么办？**
 
-先用三篇 Kubernetes 前置篇（最小集、扩展机制、五个实战场景）补齐基础，再列出引擎对平台的需求，然后逐项讲：容器里的 GPU（device plugin、驱动与 CUDA 版本匹配、镜像）；GPU 切分（MIG / 时间片 / MPS / HAMi，商业 vGPU 仅作对照）；AI 任务调度（Volcano / Kueue、gang scheduling、拓扑感知）、Slurm 与 Ray；RDMA 网络配置；存储与 checkpoint I/O（对象存储、并行文件系统）。集群可靠性（节点验收、坏卡的发现、隔离、修复与放回）还在规划中。
+先用三篇 Kubernetes 前置篇（最小集、扩展机制、五个实战场景）补齐基础，再列出引擎对平台的需求，然后逐项讲：容器里的 GPU（device plugin、驱动与 CUDA 版本匹配、镜像）；GPU 切分（MIG / 时间片 / MPS / HAMi，商业 vGPU 仅作对照）；AI 任务调度（Volcano / Kueue、gang scheduling、拓扑感知）、Slurm 与 Ray；RDMA 网络配置；存储与 checkpoint I/O（对象存储、并行文件系统）；集群可靠性（节点验收、坏卡的发现、隔离、修复与放回，以及要备几台节点）。
 
 它在架构视图上是底座，在学习顺序上排在引擎之后，因为它的每个设计决定都由引擎的需求推出来。前置要求只是**跑过一个训练任务或部署过一个推理服务**、知道引擎向平台要什么（整卡、拓扑、通信、几百 GB 的权重文件）：07 或 08 读完一个就可以进入，其余引擎系列在碰到对应负载（RL 任务的两类 GPU 池、生成服务的按形状分池）时再回头读。
 
@@ -359,31 +359,39 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 #### 15 模型服务
 
+总纲：[《模型服务》](/model-serving-platform.html)。
+
 > **一个推理引擎怎样变成可以对外提供的 API？**
 
-Serving 平台（KServe / Triton Inference Server / Ray Serve）怎样部署副本、按什么指标扩缩；模型网关怎样路由请求，怎样按租户限额、按 token 计费。MaaS（多供应商路由、故障切换与对账）还在规划中。
+Serving 平台（KServe / Triton Inference Server / Ray Serve）怎样部署副本、按什么指标扩缩；模型网关怎样路由请求，怎样按租户限额、按 token 计费。MaaS 怎样把一个请求在多家供应商之间路由、切换和对账。
 
 ### 支线：MLOps / LLMOps
 
 #### 16 模型上线与运维
 
+总纲：[《模型上线与运维》](/model-release-and-operations.html)。
+
 > **一个训好的 checkpoint 怎样变成线上版本？上线之后怎样知道它跑得好不好、花了多少钱？**
 
-现有的一篇讲可观测与成本：GPU 指标与请求指标怎样对上、利用率的差距去了哪里、钱怎样分摊。从 checkpoint 到可上线的制品（格式转换、量化、版本登记、与引擎版本匹配）、评测与发布（评测当作批量推理来跑、灰度与回滚）两篇还在规划中。
+三篇：从 checkpoint 到可上线的模型（格式转换、量化、与引擎版本匹配、验收、版本登记）；评测与发布（评测当作批量推理来跑、分清噪声和退化、卡不够时怎样灰度、回滚要多久）；可观测与成本（GPU 指标与请求指标怎样对上、利用率的差距去了哪里、钱怎样分摊）。
 
 实验跟踪、流水线编排是 MLOps 的通用问题，与计算栈关系不大，不写。
 
 ### 支线：数据平台
 
-#### 17 训练数据工程（规划中）
+#### 17 训练数据工程
+
+总纲：[《训练数据工程》](/training-data-engineering.html)。
 
 > **训练样本怎样用 GPU 加工出来，又怎样不间断地喂给训练？**
 
-只讲与计算栈直接相关的四步：CPU 与 GPU 混合的数据流水线（以 Ray Data 为例）、用 GPU 去重与打分过滤、合成数据的批量生成、交付给训练（分片、混合、流式读取与断点续读）。数据怎么选、怎么配比由算法地图的[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)讲；Kafka、Flink、数据湖与通用的 Spark 内容在架构视图上标了位置，但不写。
+只讲与计算栈直接相关的四步：CPU 与 GPU 混合的数据流水线（以 Ray Data 为例，含 GPU 打分）、用 GPU 去重、合成数据的批量生成、交付给训练（分片、混合、流式读取与断点续读）。数据怎么选、怎么配比由算法地图的[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)讲；Kafka、Flink、数据湖与通用的 Spark 内容在架构视图上标了位置，但不写。
 
 ### 横切：每一块都用得上的方法
 
-#### 18 全栈性能诊断（规划中）
+#### 18 全栈性能诊断
+
+总纲：[《全栈性能诊断》](/full-stack-performance-diagnosis.html)。
 
 > **训练慢了一成、推理的 P99 突然翻倍，是哪一层的问题？**
 
@@ -526,7 +534,7 @@ Table: 按目标选择的 Infra 学习路径
 | 分布式训练 | 并行策略、checkpoint、容错、MFU | DDP / FSDP 的启用、并行度对配方的影响 | 03 · 07 |
 | 推理系统机制 | PagedAttention、continuous batching、chunked prefill、PD 分离 | 知道存在；自己的结构对它们意味着什么 | 08 |
 | RL 后训练 | rollout 引擎与训练器的共置 / 分离 / 异步、显存切换、权重同步、环境调度 | 算法：奖励、目标函数、配方 | 09 |
-| 数据管线 | tokenization 离线化、流式加载、打包的**实现** | 数据配比、质量、去重的**决策** | 07 · 17（规划中） |
+| 数据管线 | tokenization 离线化、流式加载、打包的**实现** | 数据配比、质量、去重的**决策** | 07 · 17 |
 | 多模态 | 理解模型：encoder 的调度与缓存、image token 的 KV、请求形态；生成模型：compute-bound 的推理、序列并行、跨步缓存、生成服务 | VLM 架构选择、对齐训练、扩散模型的数学与配方 | 08 · 10 · 11 |
 
 Table: Infra 地图与算法地图的重叠主题分工
@@ -602,12 +610,16 @@ Table: 主线技术与同位替代品
 {% include series-row.html key="multimodal-training-infra" layer="计算栈：引擎" %}
 {% include series-row.html key="operator-development" layer="计算栈：算子库" %}
 {% include series-row.html key="operator-engineering" layer="计算栈：算子库" %}
-{% include series-row.html key="ai-platform-engineering" layer="底座、模型服务、MLOps（14–16 的现有文章）" %}
+{% include series-row.html key="gpu-cluster-and-resources" layer="底座：集群与资源" %}
+{% include series-row.html key="model-serving-platform" layer="计算栈：模型服务" %}
+{% include series-row.html key="model-release-and-operations" layer="支线：MLOps / LLMOps" %}
+{% include series-row.html key="training-data-engineering" layer="支线：数据平台" %}
+{% include series-row.html key="performance-diagnosis" layer="横切" %}
 {% include series-row.html key="contributing-to-ai-infra-open-source" layer="横切" %}
 
 Table: Infra 地图已有文章的系列：位置、篇数与时长
 
-{% assign infra_map = site.data.series_index.roadmaps | where: "key", "ai-infra" | first %}{% assign infra_main_hours = infra_map.hours | minus: site.data.series['ml-compilers'].hours | round %}17 训练数据工程、18 全栈性能诊断还没有文章，不在表里。时长按每分钟 450 字估算通读一遍的量（含代码，由构建时统计各篇字数得出），表里的系列去掉选修合计约 {{ infra_main_hours }} 小时，加选修约 {{ infra_map.hours | round }} 小时，不含前置知识的两个系列。篇数与时长只计正文；每个系列末尾另有一篇「系列总结与通关自测」（逐篇回顾 + 判断计算 / 跨篇综合 / 面试题三段自测），读完正文再做。这是给贡献者的深度；只想建立系统视角的读者，每个总纲都有一节「第一遍怎么读」，挑出必读的篇与章。
+{% assign infra_map = site.data.series_index.roadmaps | where: "key", "ai-infra" | first %}{% assign infra_main_hours = infra_map.hours | minus: site.data.series['ml-compilers'].hours | round %}时长按每分钟 450 字估算通读一遍的量（含代码，由构建时统计各篇字数得出），表里的系列去掉选修合计约 {{ infra_main_hours }} 小时，加选修约 {{ infra_map.hours | round }} 小时，不含前置知识的两个系列。篇数与时长只计正文；每个系列末尾另有一篇「系列总结与通关自测」（逐篇回顾 + 判断计算 / 跨篇综合 / 面试题三段自测），读完正文再做。这是给贡献者的深度；只想建立系统视角的读者，每个总纲都有一节「第一遍怎么读」，挑出必读的篇与章。
 
 ### 配套代码
 
@@ -623,10 +635,11 @@ Table: Infra 地图已有文章的系列：位置、篇数与时长
 | 09 | `rl-post-training-infra/` | 《负载画像》的账本，纯 Python；后续实验需 verl 与 8 卡 |
 | 10 | `diffusion-inference-infra/` | 《负载画像》的账本（三段 FLOPs / 显存 / 时间、五个模型预设），纯 Python |
 | 12 | `operator-development/` | 各篇算子的参考实现与检查，只依赖 PyTorch，CPU 可跑；`triton_*.py` 另要 Triton 3.8 |
+| 17 | `training-data-engineering/` | 《CPU 与 GPU 混合的数据流水线》《交付给训练》的小脚本，CPU 可跑 |
 
 Table: 配套代码按系列的目录与依赖
 
-03、05、06、08、11、13–16、19 以源码走读为主，04 的 CUDA 主线实验也还没有收录，示例直接给出命令与输出，暂无单独目录（05 的全部 IR 由文中给出的 `triton-opt` / `mlir-opt` / `llc` 命令在本地复现）。
+03、05、06、08、11、13–16、18、19 以源码走读和公开案例为主，04 的 CUDA 主线实验也还没有收录，示例直接给出命令与输出，暂无单独目录（05 的全部 IR 由文中给出的 `triton-opt` / `mlir-opt` / `llc` 命令在本地复现）。
 
 **哪些需要硬件，哪些不需要**：01、02、03、12、两个前置系列与两本账本（09 与 10 的《负载画像》）在笔记本上就能跑——Python、C++ 编译器、CPU 版 PyTorch 足够，03 的 Dispatcher 与 Autograd 走读也可以在 CPU 上打断点单步跟。04 GPU Kernel 与 06 通信必须有 NVIDIA 卡（Mac 的 MPS 不能跑 CUDA，FlashAttention、NCCL 也没有 Mac 实现），按小时租一张卡足以完成 04 的全部实验；07 大规模训练与 09 的 verl 实验要多卡，文中给的是源码走读与可以对照日志验算的账本。08 vLLM 在 CPU 上能装能跑（`VLLM_TARGET_DEVICE=cpu`），足够走读调度与 KV 管理的代码路径，但性能数字要在卡上看。没有卡不妨碍读完这张地图——所有"千卡""H100"的数字都是算出来的，读者可以用同一套公式验算。选修 05 特意全程不用 GPU：Homebrew 的 LLVM（`mlir-opt` / `opt` / `llc`）与 macOS 上从源码构建的 Triton 编译器（`triton-opt`、lit 测试、从 Python 编到 PTX 与 AMD ISA）足够跑出文中每一份 IR，只有最后把 cubin 跑起来那一步需要卡。
 
@@ -646,10 +659,10 @@ Table: 配套代码按系列的目录与依赖
 | RL 训练里推理引擎和训练器怎样轮流用同一组 GPU？新权重怎么进引擎？ | 09 |
 | 一个带图请求比纯文本慢多少、贵在哪？一张图 / 一段视频的生成为什么 FLOPs 是 LLM 的几百倍、时间却相近？它的服务为什么不用 KV cache 与连续批处理？ | 10 |
 | 这个算子为什么放在这个库？有几个实现、选了哪个？换了实现结果还对吗？ | 12 · 13 |
-| 集群为什么把任务放在这几张卡上？服务为什么这样扩缩容？ | 14 · 15 |
+| 集群为什么把任务放在这几张卡上？坏了一张卡怎么办？服务为什么这样扩缩容？ | 14 · 15 |
 | 新模型怎样上线、怎样回滚？一百万 token 花多少钱？ | 16 |
-| 样本为什么供不上训练？ | 07 · 17（规划中） |
-| 整体变慢了，先查哪一层？ | 18（规划中） |
+| 样本为什么供不上训练？ | 07 · 17 |
+| 整体变慢了，先查哪一层？ | 18 |
 | 发现问题之后，怎么把修复合入上游？ | 19 |
 
 Table: 读完 Infra 地图后能追问的问题与答案来源

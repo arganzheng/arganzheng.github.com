@@ -61,13 +61,13 @@ Facts that live in the repo are not repeated here. Read them there:
 - Order: the four maps (01-01 全栈 … 01-04 应用) → algorithm L0 → L1 → Infra Python → C++ →
   PyTorch → algorithm L2 → L3 → Transformer → 现代 LLM 结构 → 预训练 → 后训练 → 实验方法论 (one
   导读) → HF 源码 → LoRA → L6 → L7 → GPU Kernel → `ml-compilers` (Infra 05, 选修) → 通信 →
-  大规模训练 → vLLM → RL → 多模态推理 → 多模态训练 → 算子开发 → 算子工程 → 平台 → 开源贡献 → the seven
+  大规模训练 → vLLM → RL → 多模态推理 → 多模态训练 → 算子开发 → 算子工程 → 集群与资源 → 模型服务 → 模型上线与运维 → 训练数据工程 → 全栈性能诊断 → 开源贡献 → the seven
   application series (L1 → L7). Body posts are daily (the recap shares the last body day); one
   spare day after 算法 L1, PyTorch, 算法 L3, 预训练, 算法 L7 and 开源贡献. `coding-interview` sits in 2025-12, before the maps.
 - Infra numbers follow this order: 01 Python, 02 C++, 03 PyTorch, 04 GPU Kernel, 05 ML 编译器 (选修), 06 通信,
   07 大规模训练, 08 vLLM, 09 RL, 10 多模态推理, 11 多模态训练, 12 算子开发, 13 算子工程, 14 集群与资源, 15 模型服务,
-  16 模型上线与运维 (支线), 17 训练数据工程 (支线, planned), 18 全栈性能诊断 (横切, planned), 19 开源贡献 (横切).
-  `ai-platform-engineering` holds the posts of 14–16 until it is split. These numbers belong to the
+  16 模型上线与运维 (支线), 17 训练数据工程 (支线), 18 全栈性能诊断 (横切), 19 开源贡献 (横切).
+  These numbers belong to the
   roadmap posts; body prose names the series (《大模型推理系统揭秘》, linked when it is earlier), never
   「Infra 地图 NN」.
 - Keep a series contiguous (daily posts are fine): overview, then body posts, then the recap on
@@ -333,25 +333,25 @@ Only what the repo does not show. Series are named by key.
   理解类 (VLM) summary — conclusions and numbers only, mechanisms link to vLLM 12; posts 2–10 are the
   生成类 (diffusion) body. It mirrors the training series `multimodal-training-infra`.
 
-### `ai-platform-engineering`
+### `gpu-cluster-and-resources`, `model-serving-platform`, `model-release-and-operations`
 
-- Order: 00 Kubernetes 扩展机制全景 (primer, 2026-10-02, no lab) → 01 需求 → 一张卡 (02 容器里的 GPU, 03 GPU 共享与切分) → 一组卡 (04 AI 任务调度, 05 RDMA
-  进容器, 06 存储与 checkpoint I/O) → 交付层 (07 Serving 平台, 08 模型网关与多租户) → 09 可观测.
-  05 and 06 share a day (06 at 12:00).
-- The overview's 主线 is two paths (训练作业 / 推理请求) drawn on the base map
-  `img/in-post/ai-platform-engineering-two-paths.svg` (generator
-  `~/Desktop/blog-compare/_tools/svg-gen/ai-platform-engineering-two-paths.py`); never describe
+- 14 `gpu-cluster-and-resources`: 00·上 / 中 / 下 Kubernetes primers (no lab) → 01 需求 → 一张卡 (02 容器里的 GPU,
+  03 GPU 共享与切分) → 一组卡 (04 AI 任务调度, 05 RDMA 进容器, 06 存储与 checkpoint I/O) → 整个集群 (07 集群可靠性).
+- 15 `model-serving-platform`: 01 Serving 平台 → 02 模型网关与多租户 → 03 MaaS.
+- 16 `model-release-and-operations`: 01 从 checkpoint 到可上线的模型 → 02 评测与发布 → 03 可观测、成本与 FinOps.
+- 14's overview 主线 is two paths (训练作业 / 推理请求) drawn on `img/in-post/gpu-cluster-and-resources-two-paths.svg`
+  (generator `~/Desktop/blog-compare/_tools/svg-gen/gpu-cluster-and-resources-two-paths.py`); never describe
   it as 「训练作业自下而上穿过四层」: a training job does not use GPU sharing.
-- Ownership: the PD request sequence and the EPP plugin chain live in 08, 07 keeps deployment
-  shapes and a one-line definition of InferencePool / EPP; 推理侧的权重分发 lives in 06 and 07
-  links to it.
-- 01 is the requirements inventory (what training and inference engines need → which needs
-  native Kubernetes cannot meet → which layer and component fills each, linking to the post
-  that explains it); it does not explain mechanisms or give 怎么查、怎么修.
-- No fixed chapter template for 02–09: each post keeps the narrative that suits it (03 goes
-  from no isolation to hardware partitioning). Do not restructure a post to match another.
-- If posts move again, sync the overview (base map, two step tables, ordered list, 分章导读,
-  实践线, 源码表, 章节目录, q-footnotes), the recap, the deck.
+- 14's posts name later posts (《Serving 平台》…) as plain text, without a link.
+- Ownership: the PD request sequence and the EPP plugin chain live in 模型网关, Serving 平台 keeps deployment
+  shapes and a one-line definition of InferencePool / EPP; 推理侧的权重分发 lives in 存储 and Serving 平台 links to
+  it. Node health (Xid 分类, 隔离, 复验, 备机) lives in 集群可靠性; 任务侧的恢复 in 《容错与弹性》.
+- 需求 is the requirements inventory (what training and inference engines need → which needs
+  native Kubernetes cannot meet → which layer and component fills each); it does not explain
+  mechanisms or give 怎么查、怎么修.
+- No fixed chapter template: each post keeps the narrative that suits it. Do not restructure a post to
+  match another.
+- If posts move again, sync each overview (figure, tables, 分章导读, q-footnotes), recap and deck.
 
 ### `coding-interview`
 
@@ -400,10 +400,9 @@ Only what the repo does not show. Series are named by key.
 - `large-scale-training`: `../pytorch-v2.13.0`, `../Megatron-LM` (core_v0.18.0), `../DeepSpeed` (v0.19.2),
   `../torchtitan` (v0.3.0), `../torchft` (v0.2.0), `../nvidia-resiliency-ext` (v0.6.0).
 - `communication-and-interconnect` (MoE post): `../DeepEP` (v1.2.1). `deep-dive-into-vllm`: `../vllm-v0.27.1`, `../vllm-v0.35.0`.
-- `ai-platform-engineering` and `contributing-to-ai-infra-open-source`: `../vllm-v0.28.0`; the platform series uses it only for CLI flags /
+- The three platform series and `contributing-to-ai-infra-open-source`: `../vllm-v0.28.0`; the platform series uses it only for CLI flags /
   metric names / OpenAI protocol fields. The contributing series also uses `../pytorch-v2.14.0`.
-- `ai-platform-engineering` components (tags released before the overview's 2026-09-30, stated once in
-  the overview's 组件与版本基线): Kubernetes v1.37.0, GPU Operator v26.7.0, k8s-device-plugin
+- Platform-series components (stated once in the 14 overview's 组件与版本基线; newer posts state their own): Kubernetes v1.37.0, GPU Operator v26.7.0, k8s-device-plugin
   v0.20.0, Container Toolkit v1.20.0, DCGM Exporter 4.6.0-4.8.3, k8s-dra-driver-gpu v0.5.0,
   mig-parted v0.15.0, Network Operator v26.7.0, k8s-rdma-shared-dev-plugin v1.5.4, Multus
   v4.3.1, Kueue v0.19.4, Volcano v1.15.2, Kubeflow Trainer v2.3.0, KubeRay v1.7.0, Slinky

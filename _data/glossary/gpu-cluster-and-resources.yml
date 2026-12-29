@@ -29,11 +29,6 @@
   zh: 袋外
   say: O-O-B
   desc: 袋外样本：随机森林里没被某棵树抽中的样本，可当验证集用
-- term: EP
-  full: expert parallelism
-  zh: 专家并行
-  say: 逐字母 E-P
-  desc: 专家并行，把 MoE 的专家分到不同卡上
 - term: DP
   full: data parallelism
   zh: 数据并行
@@ -124,11 +119,6 @@
   zh: 模型算力利用率
   say: 逐字母 M-F-U
   desc: 模型算力利用率：实际吞吐 ÷ 理论峰值，预训练看它的健康度
-- term: HBM
-  full: high bandwidth memory
-  zh: 高带宽显存
-  say: 逐字母 H-B-M
-  desc: GPU 上的高带宽显存
 - term: D2H
   full: device to host
   zh: 设备到主机

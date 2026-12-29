@@ -552,7 +552,7 @@ Table: StatefulSet 的主要字段
 - **按序号逐个建、倒序删。**默认 `kv-0` Ready 之后才建 `kv-1`；缩容从序号最大的开始删。
 - **PVC 不随 Pod 删除。**删 Pod、缩容、甚至删掉 StatefulSet，PVC 默认都留着，数据不丢；确实不要了，要自己删 PVC。这个例子要求集群有默认的 StorageClass，PVC 怎样变成一块真的盘，见[八、存储](#八存储换一个-pod数据还在不在)。
 - **不记录"完成"。**StatefulSet 维持的是长期运行的副本，序号是身份，不是任务编号；跑完就结束的分片任务仍用 Indexed Job。
-- **在 AI 平台里。**多机推理用的 LeaderWorkerSet 是在 StatefulSet 之上做的：leader 是一个 StatefulSet，每组的 worker 又各是一个 StatefulSet，见[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)。
+- **在 AI 平台里。**多机推理用的 LeaderWorkerSet 是在 StatefulSet 之上做的：leader 是一个 StatefulSet，每组的 worker 又各是一个 StatefulSet，见《Serving 平台》。
 
 ### 4. DaemonSet：每台节点一个
 
@@ -950,7 +950,7 @@ sequenceDiagram
 - **Service 不创建 Pod，也不转发包。**它只是一个对象。EndpointSlice Controller 按它的 selector 维护 EndpointSlice，kube-proxy（或集群的替代实现）把 EndpointSlice 翻成节点上的转发规则。
 - **只有 Ready 的后端接流量。**Pod 的 `Ready` 是 False 时，EndpointSlice 里它的 `ready` 也是 false，转发规则不选它。第三章的 ⑤ 就是这一步。
 - **同命名空间用短名。**`http://web` 能用，是因为 Pod 的 DNS 搜索域里有 `ai-basics.svc.cluster.local`；跨命名空间写 `web.ai-basics`。
-- **Service 只做连接级的分发。**它不知道哪台推理副本还有空闲的 KV cache，按请求内容选副本要靠后面讲的推理网关（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）。
+- **Service 只做连接级的分发。**它不知道哪台推理副本还有空闲的 KV cache，按请求内容选副本要靠后面讲的推理网关（《模型网关与多租户》）。
 
 ### 2. Headless Service：让 ranks 互相找到
 
@@ -987,7 +987,7 @@ spec:
 
 Table: 从集群外访问 Service 的三种方式
 
-只创建 `Ingress` 或 `HTTPRoute` 对象不会出现任何转发：真正处理流量的是对应的 Controller 和它管理的代理。本系列的推理网关建在 Gateway API 上。
+只创建 `Ingress` 或 `HTTPRoute` 对象不会出现任何转发：真正处理流量的是对应的 Controller 和它管理的代理。后面《模型服务》系列讲的推理网关就建在 Gateway API 上。
 
 ### 4. 小结
 
@@ -1396,7 +1396,7 @@ flowchart TB
 
 Table: 三个扩缩容组件的分工
 
-推理服务按排队请求数扩容、GPU 节点扩容慢这些问题，在[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)展开。
+推理服务按排队请求数扩容、GPU 节点扩容慢这些问题，在《Serving 平台》展开。
 
 实验结束，确认没有往 `ai-basics` 放入其他对象后，运行 `kubectl delete namespace ai-basics`；第七章打过的节点标签和污点用 `kubectl label node <节点名> accelerator-` 和 `kubectl taint node <节点名> dedicated-` 去掉。
 

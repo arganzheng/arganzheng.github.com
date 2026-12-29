@@ -147,7 +147,7 @@ Table: 本文的章节安排
 | 规模 | 稳定的高吞吐（每天数十亿 token 以上）；自托管的每 token 成本已低于 API | 流量小、波动大、不可预测 |
 | 控制 | 需要固定权重（[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)里的非确定性硬需求、审计复现）、需要微调、需要特殊解码（结构化输出之外的约束） | 接受供应商的模型更新节奏 |
 | 能力 | 开源模型在你的评测集上过门限 | 只有闭源前沿模型过门限 |
-| 团队 | 有 Infra 能力（GPU 采购或租用、serving 引擎、监控、容量规划——[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)与[《AI 平台工程》](/gpu-cluster-and-resources.html)两个系列的全部内容） | 没有，或不想建 |
+| 团队 | 有 Infra 能力（GPU 采购或租用、serving 引擎、监控、容量规划——[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)、[《模型服务》](/model-serving-platform.html)与[《模型上线与运维》](/model-release-and-operations.html)三个系列的全部内容） | 没有，或不想建 |
 
 Table: 自托管与 API 的判据
 

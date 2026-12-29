@@ -839,7 +839,7 @@ SchedMD 的 Slinky 项目有两个方向。检出里的 `slurm-operator` v1.2.2 
 
 Ray 有自己的调度器：任务和 actor 在 Ray 集群内部按逻辑资源（`num_cpus`、`num_gpus`、自定义资源）分配到 worker，**placement group** 提供 gang 语义——一组 bundle 要么全部预留成功要么全部失败，`STRICT_PACK` / `PACK` / `SPREAD` / `STRICT_SPREAD` 策略表达"同一节点"或"分散"。所以在 Ray 的世界里，本篇讨论的 gang 和局部性问题在**Ray 集群内部**已经解决了——前提是 Ray 集群本身有足够的节点。
 
-KubeRay 负责 Ray 集群本身（`kuberay ray-operator/apis/ray/v1/`）：`RayCluster`（`HeadGroupSpec` + `WorkerGroupSpecs[]`，每个 worker group 有 `Replicas` / `MinReplicas` / `MaxReplicas`、`RayStartParams`、Pod 模板）、`RayJob`（`RayClusterSpec` + `Entrypoint` + `SubmissionMode`，可选 `ShutdownAfterJobFinishes`）、`RayService`（Serving 用，[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）。于是 GPU 资源经过两层调度：
+KubeRay 负责 Ray 集群本身（`kuberay ray-operator/apis/ray/v1/`）：`RayCluster`（`HeadGroupSpec` + `WorkerGroupSpecs[]`，每个 worker group 有 `Replicas` / `MinReplicas` / `MaxReplicas`、`RayStartParams`、Pod 模板）、`RayJob`（`RayClusterSpec` + `Entrypoint` + `SubmissionMode`，可选 `ShutdownAfterJobFinishes`）、`RayService`（Serving 用，《Serving 平台》）。于是 GPU 资源经过两层调度：
 
 - **第一层**：K8s 调度器把 RayCluster 的 head / worker Pod 放到节点上（每个 Pod 请求 N 张 nvidia.com/gpu）
 - **第二层**：Ray 调度器把任务 / actor / placement group 放到 worker 上（按 Pod 里可见的 GPU 数）
@@ -910,7 +910,7 @@ Table: 机制线上的这一段：调度
 
 **抢占与 checkpoint 的耦合。** 平台开启抢占之后，训练脚本必须处理 SIGTERM、checkpoint 间隔必须适配、`terminationGracePeriodSeconds` 必须够长——这三件事分属训练代码、训练配置和平台配置三个地方，任何一个没跟上，抢占就从"提高集群利用率"变成"浪费 GPU 时"。
 
-**这一层不该做的事。** 调度器不负责 GPU 的切分（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）、不负责 RDMA 网卡的分配（[《RDMA 进容器》](/rdma-networking-in-containers.html)，那是 device plugin 和 Multus 的事，调度器只看资源计数）、不负责推理服务的扩缩容（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)，那是 HPA/KEDA）。把这些塞进调度器插件是常见的过度设计。
+**这一层不该做的事。** 调度器不负责 GPU 的切分（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）、不负责 RDMA 网卡的分配（[《RDMA 进容器》](/rdma-networking-in-containers.html)，那是 device plugin 和 Multus 的事，调度器只看资源计数）、不负责推理服务的扩缩容（《Serving 平台》，那是 HPA/KEDA）。把这些塞进调度器插件是常见的过度设计。
 
 ## 十二、实践：mini-platform/sched/
 
