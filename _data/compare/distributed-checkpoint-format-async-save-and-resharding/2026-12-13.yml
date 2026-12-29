@@ -1,0 +1,79 @@
+# 改前 / 改后 for /versions/distributed-checkpoint-format-async-save-and-resharding/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "Megatron 异步保存单独成节"
+    new: c-async-new.webp
+    what: "第七章新增第 3 节：NVRx 常驻 worker、三条队列、五步流程、谁写提交标记、计划缓存。"
+    why: "Megatron 0.21.0 删掉了内置的异步实现，只剩 NVRx，而且必须开 `--use-persistent-ckpt-worker`；原文的两种策略和源码路径都不存在了。"
+  - title: "新增图：训练进程、worker 进程与三条队列"
+    new: c-fig-new.webp
+    what: "画出显存经 CUDA IPC 被 worker 直接读走、训练进程停在 `preload_q.join()` 的那一段。"
+    why: "训练停多久取决于这段等待，光看流程文字看不出数据在哪个进程的内存里。"
+  - title: "不再写 `common.pt`"
+    old: c-serial-old.webp
+    new: c-serial-new.webp
+    what: "`args`、`iteration`、调度器状态合成 `common_state`，和分片一起存进 `.distcp`；保存流程改成六步，并写明旧文件怎么兼容。"
+    why: "0.21.0 的 `serialization.save()` 已改成这样。直接 `torch.load(\"common.pt\")` 的脚本会找不到文件。"
+  - title: "目录与文件表"
+    old: c-table-old.webp
+    new: c-table-new.webp
+    what: "删掉 `common.pt` 一行，补上 `common_state` 在哪；DeepSpeed 的 `latest` 改为 rank 0 在 barrier 之后写。"
+    why: "`latest` 不是 `commit()` 写的，原文说错了。"
+  - title: "PyTorch 2.14 及更早读不了新 checkpoint"
+    new: c-strides-new.webp
+    what: "第四章第 4 节新增提示：`TensorProperties` 多了 `strides`，新读旧可以，旧读新报错，版本号看不出来。"
+    why: "升级训练环境时最容易踩：评测、导出、推理环境如果还在旧版，读 `.metadata` 就失败。"
+  - title: "`dp_reshardable` 能变 DP 度"
+    old: c-dp-old.webp
+    new: c-dp-new.webp
+    what: "改正「只能在 DP 度不变时原样读回」：Megatron 默认格式能变 DP，不能变 TP / PP；真正绑定 DP 度的是 DeepSpeed 的 ZeRO 文件。"
+    why: "原文这里与第七章的表自相矛盾，源码支持后者。"
+  - title: "重分片条件流程图"
+    old: c-q3-old.webp
+    new: c-q3-new.webp
+    what: "第三个条件的「否」分支把 Megatron 与 DeepSpeed 分开写。"
+    why: "同上，图里原来写的是「只能同 DP 度原样读回」。"
+  - title: "换 DP 度还有一个前提"
+    old: c-bucket-old.webp
+    new: c-bucket-new.webp
+    what: "补上：bucket 划分要相同，默认 bucket 大小在 DP 超过 40 后随 DP 度变，要用 `--ddp-bucket-size` 固定。"
+    why: "加载时有断言，大规模任务换 DP 度恢复可能在这里失败。"
+  - title: "torchtitan 换 DP 度时数据加载器报错"
+    old: c-grain-old.webp
+    new: c-grain-new.webp
+    what: "改成 `GrainDataLoader` 的行为：DP 度变了抛 `ValueError`，要排除 `dataloader` 才能继续。"
+    why: "v0.5.0 的数据加载换成了 Grain，并且会检查 DP 度。"
+  - title: "等 staging 的位置"
+    old: c-stage-old.webp
+    new: c-stage-new.webp
+    what: "等待点在 `TrainingEngine.optim_step()` 开头，在梯度裁剪之前；补上保存前等计算 stream 的原因。"
+    why: "v0.5.0 把训练步搬进了 `TrainingEngine`，裁剪也在等待之后。"
+  - title: "DeepSpeed 何时写 `latest`"
+    old: c-ds-old.webp
+    new: c-ds-new.webp
+    what: "写明默认路径的顺序，以及 Decoupled 模式到下一个梯度累积边界就等写完。"
+    why: "原文说 `commit()` 写 `latest`，也没说后台写入最多只有一个 step 的窗口。"
+  - title: "谁会 fsync"
+    old: c-fsync-old.webp
+    new: c-fsync-new.webp
+    what: "新增一张表：DeepSpeed 默认的 `TorchCheckpointEngine` 不 fsync 数据文件。"
+    why: "原文说三家都先 fsync 再写标记，对 DeepSpeed 默认引擎不成立。"
+removed:
+  - item: "Megatron 内置的 `mcore` 异步策略、每次保存起一个进程的 `TemporalAsyncCaller`、`strategies/async_utils.py` 等源码位置"
+    status: 删了
+    why: "Megatron Core 0.21.0 删掉了这些文件，只剩 NVRx；`TemporalAsyncCaller` 在 NVRx 里也标注将弃用。"
+  - item: "`common.pt`：非分片对象单独一个文件"
+    status: 合并
+    to: "第七章第 2 节"
+    why: "0.21.0 把它们合成 `common_state` 存进 `.distcp`；读旧文件的办法还在正文里。"
+  - item: "DeepSpeed 的 `NebulaCheckpointEngine`"
+    status: 删了
+    why: "DeepSpeed 0.20.4 已删除。"
+  - item: "`ShardedTensor` 的 `flattened_range` 字段"
+    status: 删了
+    why: "传非 None 会直接抛异常，`dp_reshardable` 实际存的是一维 `ShardedTensor`；第七章第 4 节按这个讲。"
+  - item: "torchtitan 的 `ParallelAwareDataloader`、`components/checkpoint.py`、`dcp_load()`、`create_seed_checkpoint` 字段"
+    status: 删了
+    why: "v0.5.0 换成 `GrainDataLoader`、`_load_checkpoint()`，兼容文件已删，`create_seed_checkpoint` 挪到了 `Trainer.Config`。"
+  - item: "「二级 checkpoint 由外部脚本清理」"
+    status: 删了
+    why: "说法不对：Megatron 有 `--save-retain-interval`，第九章第 4 节已改。"

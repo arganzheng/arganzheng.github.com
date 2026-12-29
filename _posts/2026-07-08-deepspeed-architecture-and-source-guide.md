@@ -8,12 +8,14 @@ catalog: true
 date: 2026-07-08
 ---
 
+> **更新 @2026-12-29**：DeepSpeed v0.19.2 → v0.20.4，PyTorch 2.13.0 → 2.16.0。变了的结论：AutoTP 训练可以与 ZeRO-3 组合；流水线多了 DualPipeV 调度；Apex AMP 这条路径已删除。一处更正：与流水线不兼容的是 Stage 2 和 Stage 3，不只是 Stage 3。
+
 > [!NOTE]
-> 本文源码引用以 DeepSpeed v0.19.2、PyTorch 2.13.0 为准。
+> 本文源码引用以 DeepSpeed v0.20.4、PyTorch 2.16.0 为准。
 
 
 
-[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)给了 ZeRO-1/2/3 的字节账与通信账。本篇沿同一条 bf16 参数的生命线进 DeepSpeed 0.19.2 的源码：Stage 3 里 `param.data` 只是一个壳，完整的 bf16 参数在用到前由 hook all-gather 出来、用完立即打碎，常驻的是每参数 $$1/N_d$$ 的 `ds_tensor` 碎片和扁平 fp32 分区。三个框架并排的对照在[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)，本篇只读 DeepSpeed。
+[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)给了 ZeRO-1/2/3 的字节账与通信账。本篇沿同一条 bf16 参数的生命线进 DeepSpeed 0.20.4 的源码：Stage 3 里 `param.data` 只是一个壳，完整的 bf16 参数在用到前由 hook all-gather 出来、用完立即打碎，常驻的是每参数 $$1/N_d$$ 的 `ds_tensor` 碎片和扁平 fp32 分区。三个框架并排的对照在[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)，本篇只读 DeepSpeed。
 
 > **一个 bf16 参数在 DeepSpeed Stage 3 里存在哪里、什么时候被 all-gather、什么时候被释放、它的 fp32 主副本在哪张卡上？[^q0]**
 
@@ -61,6 +63,7 @@ flowchart TB
 第六章这条主线贯穿全篇：参数在构造时就被切碎，engine 把用户模型连同进程组一起包起来，训练循环的三个调用分别触发取回、归约与更新。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 540}}}%%
 %% 图：从 deepspeed.initialize 到 engine.step 的一条主线
 flowchart TB
     INIT["<b>deepspeed.zero.Init（第六章第 4 节）</b><br/>• 每个 nn.Module 构造完就分片<br/>• 本 rank 只留 ds_tensor（$$1/N_d$$ 碎片）<br/>• param.data 换成 0 元素空张量，形状记在 ds_shape"]
@@ -122,7 +125,7 @@ train-ledger 的 8 卡配置：ZeRO-3、DP=8，模型形状沿用[《Megatron-LM
 
 Table: ZeRO-3、DP=8 时每卡的常驻字节（$$N \approx 1.50 \times 10^9$$）
 
-每一行都是「每参数字节 × $$N / N_d$$」，所以合计就是 $$16N/N_d$$，约 3.0 GB / 卡。梯度分区那一行是 2 字节而不是 4：0.19.2 里 `data_types.grad_accum_dtype` 默认取模型 dtype（`runtime/engine.py` 的 `get_data_types()`），`bf16.enabled=true` 且不设 `data_types` 时梯度累积分区是 bf16，`grad_partitions_flat_buffer` 按 `gradient_accumulation_dtype` 分配（`stage3.py`）。
+每一行都是「每参数字节 × $$N / N_d$$」，所以合计就是 $$16N/N_d$$，约 3.0 GB / 卡。梯度分区那一行是 2 字节而不是 4：0.20.4 里 `data_types.grad_accum_dtype` 默认取模型 dtype（`runtime/engine.py` 的 `get_data_types()`），`bf16.enabled=true` 且不设 `data_types` 时梯度累积分区是 bf16，`grad_partitions_flat_buffer` 按 `gradient_accumulation_dtype` 分配（`stage3.py`）。
 
 表里没有的是临时项：正在算的那一层完整的 bf16 参数，每层约 60.8M 参数 ≈ 121.6 MB；预取几层就乘几，深度由 `stage3_prefetch_bucket_size` 与 `stage3_max_live_parameters` 控制。
 
@@ -143,7 +146,7 @@ Table: ZeRO-3、DP=8 时每卡的常驻字节（$$N \approx 1.50 \times 10^9$$�
 | 2022 | Rajbhandari 等 | MoE 专家数多、单卡装不下，推理也慢 | [DeepSpeed-MoE 论文](https://arxiv.org/abs/2201.05596)：专家并行 + MoE 专用推理 | 论文报 MoE 推理最高快 7.3 倍 | 多了一套专家进程组要配置 |
 | 2023 | 微软 | ZeRO-3 每层两次 all-gather 通信量大 | [ZeRO++ 论文](https://arxiv.org/abs/2306.10209)：量化通信 + hpZ 节点内二级参数分区 | 论文报 ZeRO-3 通信量明显下降 | 多一个二级分片副本和一组配置项 |
 | 2023 | Jacobs、Tanaka 等 | 已有的序列并行方案通信量随序列长增长 | [DeepSpeed-Ulysses 论文](https://arxiv.org/abs/2309.14509)：attention 时用 all-to-all 换回完整序列的头分片，序列长与设备数同比增大时单卡通信量保持不变 | 论文报可训超长序列，通信近似不随序列长膨胀 | 与 ZeRO、TP 的组合要另外配置 |
-| 2023-02 | DeepSpeed 团队 | 推理侧每张卡还要手工配 TP injection policy | [AutoTP 推理教程](https://www.deepspeed.ai/tutorials/automatic-tensor-parallelism/)：不给 policy 时按模型结构自动推 TP 切分 | 推理时免手写切分配置；2025 起同一机制扩展到训练（[AutoTP 训练](https://github.com/deepspeedai/DeepSpeed/tree/master/blogs/huggingface-tp)，deepspeed ≥0.16.4） | 训练侧官方先集成 ZeRO-1/2，与 ZeRO-3 的组合当时在路线图上 |
+| 2023-02 | DeepSpeed 团队 | 推理侧每张卡还要手工配 TP injection policy | [AutoTP 推理教程](https://www.deepspeed.ai/tutorials/automatic-tensor-parallelism/)：不给 policy 时按模型结构自动推 TP 切分 | 推理时免手写切分配置；2025 起同一机制扩展到训练（[AutoTP 训练](https://github.com/deepspeedai/DeepSpeed/tree/master/blogs/huggingface-tp)，deepspeed ≥0.16.4） | 训练侧官方先集成 ZeRO-1/2，与 ZeRO-3 的组合后来才支持（v0.20.4 可用） |
 
 Table: DeepSpeed 的来龙去脉
 
@@ -191,7 +194,7 @@ Table: DeepSpeed 的核心对象：谁创建、活在哪一侧、活多久、谁
 
 ## 四、最小任务：runs/deepspeed
 
-train-ledger 里的练手配置是 ZeRO-3、DP 8，模型形状沿用同一个 Llama 3.2 1B。三个框架并排的对账与预期数字在《三个框架对比》的[「train-ledger：三框架的常驻显存与通信对账」](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html#九train-ledger三框架的常驻显存与通信对账)，这里只留 DeepSpeed 这份配置（`runs/deepspeed/ds_config.json`，键名以 0.19.2 `runtime/constants.py` 与 `zero/config.py` 为准）：
+train-ledger 里的练手配置是 ZeRO-3、DP 8，模型形状沿用同一个 Llama 3.2 1B。三个框架并排的对账与预期数字在《三个框架对比》的[「train-ledger：三框架的常驻显存与通信对账」](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html#九train-ledger三框架的常驻显存与通信对账)，这里只留 DeepSpeed 这份配置（`runs/deepspeed/ds_config.json`，键名以 0.20.4 `runtime/constants.py` 与 `zero/config.py` 为准）：
 
 ```json title="runs/deepspeed/ds_config.json"
 {
@@ -224,7 +227,7 @@ train-ledger 里的练手配置是 ZeRO-3、DP 8，模型形状沿用同一个 L
 JSON 键分四组：
 
 - **批次**：`train_micro_batch_size_per_gpu` × `gradient_accumulation_steps` × DP 数推出 `train_batch_size`（这里 1 × 2 × 8 = 16），`train_batch_size` 本身省略不写。
-- **精度与优化器**：`bf16.enabled` 决定模型 dtype，也连带决定默认的梯度累积 dtype（本文第一章的字节账）；`optimizer` 段建 AdamW，`gradient_clipping` 在 step 里做裁剪。
+- **精度与优化器**：`bf16.enabled` 决定模型 dtype，也连带决定默认的梯度累积 dtype（本文第一章的字节账）；`optimizer` 段建 AdamW，`gradient_clipping` 在 step 里做裁剪；这个键不写时默认是 1.0，照样裁剪，要关掉得显式写 0.0。
 - **ZeRO 阈值**：这一段的六个键各管一件事。
   - `stage3_prefetch_bucket_size`：每次顺带预取的参数量，对应第六章第 4 节参数驻留曲线图里的「同时活着的完整参数」。
   - `stage3_param_persistence_threshold`：多小的参数在前向、反向期间一直保持完整（`ds_persist`，见第六章第 4、5 节）。
@@ -304,7 +307,8 @@ deepspeed/
     pipe/
       module.py                        PipelineModule、LayerSpec、TiedLayerSpec
       engine.py                        PipelineEngine(DeepSpeedEngine)：train_batch、_exec_* 指令实现
-      schedule.py                      TrainSchedule 等 PipeSchedule；PipeInstruction 子类
+      schedule.py                      TrainSchedule、DualPipeVSchedule 等 PipeSchedule；PipeInstruction 子类
+      dualpipev.py                     DualPipeVModule、DualPipeVEngine
       topology.py                      ProcessTopology、PipelineParallelGrid
       p2p.py                           send / recv
   utils/groups.py                      进程组（第五章）
@@ -318,15 +322,16 @@ deepspeed/
 **直觉**：包一层 engine。DeepSpeed 的入口是 `deepspeed.initialize(model=..., optimizer=..., config=...)`，返回一个 `DeepSpeedEngine`（`runtime/engine.py`）。它继承 `nn.Module`，持有用户的 `self.module`，用户之后调用的是 `engine(batch)`、`engine.backward(loss)`、`engine.step()` 三个方法，模型代码一行不改。构造函数的顺序：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 540}}}%%
 %% 图：DeepSpeedEngine 构造时的三步与优化器包装类的挑选
 flowchart TB
-    MODEL["<b>_configure_distributed_model(model)</b><br/>• 按 bf16 / fp16 转参数 dtype，未用 zero.Init 时把 module 移到设备<br/>• 取 data_parallel_group、seq_data_parallel_group、expert_data_parallel_group<br/>• 未用 zero.Init 构造时 _broadcast_model() 对齐各 rank 的初始参数"]
-    OPT["<b>_configure_optimizer(client_optimizer, model_parameters)</b><br/>• 用户没传优化器时 _configure_basic_optimizer() 按 JSON 建 Adam / AdamW / FusedAdam…<br/>• 传了就直接作为 basic_optimizer<br/>• _check_for_duplicates() 查同一参数是否出现在多个 param group"]
+    MODEL["<b>_configure_distributed_model(model)</b><br/>• 按 bf16 / fp16 转参数 dtype<br/>• 未用 zero.Init 时把 module 移到设备<br/>• 取三个通信组<br/>◦ data_parallel_group<br/>◦ seq_data_parallel_group<br/>◦ expert_data_parallel_group<br/>• 未用 zero.Init 时 _broadcast_model() 对齐初始参数"]
+    OPT["<b>_configure_optimizer(client_optimizer, model_parameters)</b><br/>• 用户没传优化器时 _configure_basic_optimizer()<br/>◦ 按 JSON 建 Adam / AdamW / FusedAdam…<br/>• 传了就直接作为 basic_optimizer<br/>• _check_for_duplicates()<br/>◦ 查同一参数是否出现在多个 param group"]
     PICK{"_do_optimizer_sanity_check()"}
     ZSTAGE{"zero_optimization_stage()"}
     S12["<b>DeepSpeedZeroOptimizer</b><br/>stage_1_and_2.py，Stage 1 / 2"]
     S3["<b>DeepSpeedZeroOptimizer_Stage3</b><br/>stage3.py，Stage 3"]
-    OTHER["<b>不走 ZeRO 包装类的几条路</b><br/>• bf16 参数 + fp32 梯度累积（ZeRO-1 或流水线）：_configure_bf16_optimizer()<br/>• fp16、或 bf16 参数 + bf16 累积：_configure_fp16_optimizer()<br/>• apex amp：amp.initialize()<br/>• 纯 fp32：basic_optimizer 原样使用"]
+    OTHER["<b>不走 ZeRO 包装类的几条路</b><br/>• bf16 参数 + fp32 梯度累积（ZeRO-1 或流水线）<br/>◦ _configure_bf16_optimizer()<br/>• fp16、或 bf16 参数 + bf16 累积<br/>◦ _configure_fp16_optimizer()<br/>• 纯 fp32：basic_optimizer 原样使用"]
     SCHED["<b>_configure_lr_scheduler()</b>"]
     MODEL --> OPT
     OPT --> PICK
@@ -342,7 +347,7 @@ flowchart TB
 所以 DeepSpeed 的「ZeRO 优化器」是一个**优化器包装类**：它接管用户优化器的 `param_groups`，把里面的参数替换成分片；ZeRO 的一切——分片、hook、通信——都在这个包装类里，engine 只在 `backward()` 与 `step()` 里调用它。这与 Megatron（DDP 负责梯度通信、优化器负责参数分片与 all-gather，两个类）和 torchtitan（FSDP 负责一切通信、优化器是普通的）都不同。三种「谁持有分片、谁发起通信」的归属画在一起（黄色 = 分片与集合通信所在的类）：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 200}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：三个框架的分工：Megatron 是 DDP + DistributedOptimizer 两个类，DeepSpeed 是 ZeRO 优化器包装类，torchtitan 是 FSDP 负责一切通信
 flowchart TB
     subgraph MG["Megatron Core"]
@@ -412,7 +417,7 @@ Stage 1 与 Stage 2 的分歧在归约的时机和归约后留什么：
 另有两个开关改变这条路径的形态：
 
 - `overlap_comm=True`：通信放在单独的 stream 上，与反向计算重叠。
-- `contiguous_gradients=True`：本 rank 分区的梯度拷进一段连续内存（`grads_in_partition`）以减少碎片。它在做归约的那次反向里第一次用到时分配（Stage 2 每次反向，Stage 1 只有梯度累积边界那次；`offload_optimizer` 时不分配），按整个参数拷，长度是与本 rank 分区有交集的各参数的元素数之和，通常比分区大；反向结束时引用置 `None`。没有梯度累积时，显存由梯度视图留到 `step()` 拼出 fp32 梯度为止；Stage 2 有梯度累积时，后几次反向的梯度加进第一次那块里，自己的那块随即释放。
+- `contiguous_gradients=True`：本 rank 分区的梯度拷进一段连续内存（`grads_in_partition`）以减少碎片。它在做归约的那次反向里第一次用到时分配（Stage 2 每次反向，Stage 1 只有梯度累积边界那次；`offload_optimizer` 时不分配），按整个参数拷，长度是与本 rank 分区有交集的各参数的元素数之和，通常比分区大；反向结束时引用置 `None`。没有梯度累积时，显存由梯度视图留到 `step()` 拼出 fp32 梯度为止；Stage 2 有梯度累积时，后几次反向的梯度加进第一次那块里，自己的那块随即释放。`data_types.grad_accum_dtype` 设成 `fp32` 而模型是 bf16 时不分配这块缓冲：归约结果直接累加进一段正好等于分区大小的 fp32 张量。
 
 ![IPGBucket、param.grad 与 grads_in_partition 在归约前后的指向](/img/in-post/deepspeed-ipg-bucket-grads.svg)
 
@@ -603,7 +608,11 @@ Table: DeepSpeed 训练循环的三个调用
 
 流水线在 DeepSpeed 里是另一个 engine：`runtime/pipe/module.py` 的 `PipelineModule` 要求用户把模型写成一个 `LayerSpec` 列表（每层的类与构造参数），`_partition_layers()` 按 `partition_method`（`"uniform"`、`"parameters"`、`"type:regex"`）把层分给各 stage；`runtime/pipe/engine.py` 的 `PipelineEngine` 继承 `DeepSpeedEngine`，`train_batch()` 取代 forward / backward / step 三步：它构造一个 `TrainSchedule`（`runtime/pipe/schedule.py`），`_exec_schedule()` 逐步执行调度产出的指令。
 
-`TrainSchedule.steps()` 是一个生成器，共 `2 × (micro_batches + stages - 1)` 步，每步 yield 一组 `PipeInstruction`——`RecvActivation`、`ForwardPass`、`SendActivation`、`RecvGrad`、`BackwardPass`、`SendGrad`、`LoadMicroBatch`、最后一步加 `ReduceTiedGrads`、`ReduceGrads`、`OptimizerStep`；`_exec_schedule()` 用 `_INSTRUCTION_MAP` 把每种指令映射到 `_exec_forward_pass()`、`_exec_send_activations()` 等方法。这是介于 Megatron 的过程式与 PyTorch pipelining 的动作表之间的第三种写法：调度是声明的（指令序列），执行是解释的。`num_pipe_buffers()` 返回 `max(2, min(stages - stage_id, micro_batches))`——里面的 `min` 就是 1F1B 在途 micro-batch 数 $$p - i$$，外面的 `max` 让每个 stage 至少有 2 块缓冲（末级 stage 的 $$p - i = 1$$ 也分 2 块）。PP 与 ZeRO 的组合有限制：`_configure_zero_optimizer()` 在 `PipelineModule` 下强制 `overlap_comm=False`，Stage 3 与 PP 不兼容。
+`TrainSchedule.steps()` 是一个生成器，共 `2 × (micro_batches + stages - 1)` 步，每步 yield 一组 `PipeInstruction`——`RecvActivation`、`ForwardPass`、`SendActivation`、`RecvGrad`、`BackwardPass`、`SendGrad`、`LoadMicroBatch`、最后一步加 `ReduceTiedGrads`、`ReduceGrads`、`OptimizerStep`；`_exec_schedule()` 用 `_INSTRUCTION_MAP` 把每种指令映射到 `_exec_forward_pass()`、`_exec_send_activations()` 等方法。这是介于 Megatron 的过程式与 PyTorch pipelining 的动作表之间的第三种写法：调度是声明的（指令序列），执行是解释的。`num_pipe_buffers()` 返回 `max(2, min(stages - stage_id, micro_batches))`——里面的 `min` 就是 1F1B 在途 micro-batch 数 $$p - i$$，外面的 `max` 让每个 stage 至少有 2 块缓冲（末级 stage 的 $$p - i = 1$$ 也分 2 块）。PP 与 ZeRO 的组合有限制：`_configure_zero_optimizer()` 在 `PipelineModule` 下强制 `overlap_comm=False`；`PipelineEngine` 构造时断言 `zero_optimization_stage() < ZeroStageEnum.gradients`，所以能与流水线组合的只有 Stage 1，Stage 2 和 Stage 3 都不行。
+
+> [!NOTE] DualPipeV：同一个引擎换一张调度表
+>
+> 调度从 `PipelineEngine._train_schedule()` 取，默认是上面的 `TrainSchedule`。把模型写成 `DualPipeVModule`（`runtime/pipe/dualpipev.py`），`deepspeed.initialize()` 就建 `DualPipeVEngine`，它重写这个方法、返回 `DualPipeVSchedule`。这是 DeepSeek-V3 用的那种双向流水线：模型切成 `2 × stages` 段，每个 rank 拿一去一回的两段，rank 0 既读数据也算 loss。它要求 `gradient_accumulation_steps ≥ 2 × stages`，`num_pipe_buffers()` 返回 `2 × micro_batches`，比 1F1B 的缓冲多。参考实现还把权重梯度推迟计算（zero bubble），DeepSpeed 这版没有做。
 
 JSON 配置是 DeepSpeed 易用性的来源，也是它的代价所在。`runtime/zero/config.py` 的 `DeepSpeedZeroConfig` 有四十多个字段，其中影响 Stage 3 的六个阈值（`stage3_prefetch_bucket_size`、`stage3_param_persistence_threshold`、`stage3_max_live_parameters`、`stage3_max_reuse_distance`、`sub_group_size`、`reduce_bucket_size`）共同决定显存峰值与通信重叠程度，但它们之间的关系不在任何一个地方被算出来——用户要靠经验或 `see_memory_usage` 的日志调。而且配置里有大量隐式耦合：
 
@@ -617,17 +626,17 @@ JSON 无法表达这些约束，只能在 `DeepSpeedConfig` 的校验里报错�
 
 一个 bf16 参数在 DeepSpeed Stage 3 里的一生：常驻 $$1/N_d$$ 碎片（`ds_tensor`），`param.data` 只是形状对的空壳；前向到某个 module 时 hook 触发参数协调器 all-gather 出完整参数、用完立即释放回碎片，反向再来一次；fp32 主参数是优化器里的扁平分区，只在 step 时被 Adam 看到——合计常驻约 $$16N/N_d$$、通信 $$3N$$。`param.data` 身份的流动（一个 step 内换四次）是 Stage 3 一切的来源，也是它一切代价的来源。
 
-本篇涉及的源码位置（DeepSpeed 0.19.2，另见各节目录地图）：
+本篇涉及的源码位置（DeepSpeed 0.20.4，另见各节目录地图）：
 
 | 路径 | 内容 |
 |---|---|
-| DeepSpeed 0.19.2 `deepspeed/__init__.py`、`runtime/engine.py` | `initialize()`；`DeepSpeedEngine`：`_configure_distributed_model()`、`_configure_optimizer()`、`_configure_zero_optimizer()`、`forward()`、`backward()`、`_backward_epilogue()`、`allreduce_gradients()`、`step()`、`_take_model_step()`、`is_gradient_accumulation_boundary()`、`get_data_types()` |
-| DeepSpeed 0.19.2 `deepspeed/runtime/zero/stage_1_and_2.py` | `DeepSpeedZeroOptimizer`：`bit16_groups_flat`、`parallel_partitioned_bit16_groups`、`single_partition_of_fp32_groups`、`create_gradient_handling_hooks()`、`reduce_ready_partitions_and_remove_grads()`、`reduce_ipg_grads()`、`average_tensor()`、`step()`、`_optimizer_step()`、`update_lp_params()`；`IPGBucket` |
-| DeepSpeed 0.19.2 `deepspeed/runtime/zero/stage3.py` | `DeepSpeedZeroOptimizer_Stage3`：`_create_fp16_partitions_with_defragmentation()`、`_create_fp32_partitions()`、`create_reduce_and_remove_grad_hooks()`、`reduce_independent_p_g_buckets_and_remove_grads()`、`partition_grads()`、`grad_partitions_flat_buffer`、`step()`、`_optimizer_step()`、`_reassign_or_swap_out_partitioned_parameters()`、`_post_step()`、`_partition_all_parameters()`；`sub_group_size` |
-| DeepSpeed 0.19.2 `deepspeed/runtime/zero/partition_parameters.py`、`parameter_offload.py`、`partitioned_param_coordinator.py` | `Init`（`_post_init_method()`、`_convert_to_deepspeed_param()`、`_partition()`）、`ZeroParamStatus`、`free_param()`、`AllGatherCoalescedHandle`<br/>`DeepSpeedZeRoOffload`（`setup_zero_stage3_hooks()`、`_register_deepspeed_module()`、`pre_sub_module_forward_function()` 等四个）<br/>`PartitionedParameterCoordinator`（`fetch_sub_module()`、`release_sub_module()`、`record_module()`、`trace_prologue()`） |
-| DeepSpeed 0.19.2 `deepspeed/runtime/zero/config.py`、`runtime/constants.py`、`profiling/constants.py` | `DeepSpeedZeroConfig`（`stage`、`overlap_comm`、`contiguous_gradients`、`reduce_bucket_size`、`allgather_bucket_size`、`prefetch_bucket_size` 等 `stage3_*` 别名、`sub_group_size`、`zero_hpz_partition_size`）；JSON 键常量（`data_types.grad_accum_dtype` 默认 `None` → 取模型 dtype） |
-| DeepSpeed 0.19.2 `deepspeed/runtime/pipe/{module,engine,schedule,topology,p2p}.py` | `PipelineModule`、`LayerSpec`、`TiedLayerSpec`、`_partition_layers()`<br/>`PipelineEngine`（`train_batch()`、`_exec_schedule()`、`_exec_forward_pass()` 等）<br/>`TrainSchedule`（`steps()`、`num_pipe_buffers()`）、`PipeInstruction` 子类<br/>`ProcessTopology`、`PipeModelDataParallelTopology`、`PipelineParallelGrid` |
-| DeepSpeed 0.19.2 `deepspeed/utils/groups.py`、`comm/comm.py` | `mpu` 委托、`_get_data_parallel_group()`、`_clone_world_group()`、`_create_expert_and_data_parallel()`、`_create_zero_param_parallel_group()`、`_init_tp_mesh_device()`；`initialize_mesh_device()`、`init_distributed()` |
+| DeepSpeed 0.20.4 `deepspeed/__init__.py`、`runtime/engine.py` | `initialize()`；`DeepSpeedEngine`：`_configure_distributed_model()`、`_configure_optimizer()`、`_configure_zero_optimizer()`、`forward()`、`backward()`、`_backward_epilogue()`、`allreduce_gradients()`、`step()`、`_take_model_step()`、`is_gradient_accumulation_boundary()`、`get_data_types()` |
+| DeepSpeed 0.20.4 `deepspeed/runtime/zero/stage_1_and_2.py` | `DeepSpeedZeroOptimizer`：`bit16_groups_flat`、`parallel_partitioned_bit16_groups`、`single_partition_of_fp32_groups`、`create_gradient_handling_hooks()`、`reduce_ready_partitions_and_remove_grads()`、`reduce_ipg_grads()`、`average_tensor()`、`step()`、`_optimizer_step()`、`update_lp_params()`；`IPGBucket` |
+| DeepSpeed 0.20.4 `deepspeed/runtime/zero/stage3.py` | `DeepSpeedZeroOptimizer_Stage3`：`_create_fp16_partitions_with_defragmentation()`、`_create_fp32_partitions()`、`create_reduce_and_remove_grad_hooks()`、`reduce_independent_p_g_buckets_and_remove_grads()`、`partition_grads()`、`grad_partitions_flat_buffer`、`step()`、`_optimizer_step()`、`_reassign_or_swap_out_partitioned_parameters()`、`_post_step()`、`_partition_all_parameters()`；`sub_group_size` |
+| DeepSpeed 0.20.4 `deepspeed/runtime/zero/partition_parameters.py`、`parameter_offload.py`、`partitioned_param_coordinator.py` | `Init`（`_post_init_method()`、`_convert_to_deepspeed_param()`、`_partition()`）、`ZeroParamStatus`、`free_param()`、`AllGatherCoalescedHandle`<br/>`DeepSpeedZeRoOffload`（`setup_zero_stage3_hooks()`、`_register_deepspeed_module()`、`pre_sub_module_forward_function()` 等四个）<br/>`PartitionedParameterCoordinator`（`fetch_sub_module()`、`release_sub_module()`、`record_module()`、`trace_prologue()`） |
+| DeepSpeed 0.20.4 `deepspeed/runtime/zero/config.py`、`runtime/constants.py`、`profiling/constants.py` | `DeepSpeedZeroConfig`（`stage`、`overlap_comm`、`contiguous_gradients`、`reduce_bucket_size`、`allgather_bucket_size`、`prefetch_bucket_size` 等 `stage3_*` 别名、`sub_group_size`、`zero_hpz_partition_size`）；JSON 键常量（`data_types.grad_accum_dtype` 默认 `None` → 取模型 dtype） |
+| DeepSpeed 0.20.4 `deepspeed/runtime/pipe/{module,engine,schedule,dualpipev,topology,p2p}.py` | `PipelineModule`、`LayerSpec`、`TiedLayerSpec`、`_partition_layers()`<br/>`PipelineEngine`（`train_batch()`、`_exec_schedule()`、`_exec_forward_pass()` 等）<br/>`TrainSchedule`（`steps()`、`num_pipe_buffers()`）、`DualPipeVSchedule`、`PipeInstruction` 子类<br/>`DualPipeVModule`、`DualPipeVEngine`<br/>`ProcessTopology`、`PipeModelDataParallelTopology`、`PipelineParallelGrid` |
+| DeepSpeed 0.20.4 `deepspeed/utils/groups.py`、`comm/comm.py` | `mpu` 委托、`_get_data_parallel_group()`、`_clone_world_group()`、`_create_expert_and_data_parallel()`、`_create_zero_param_parallel_group()`、`_init_tp_mesh_device()`；`initialize_mesh_device()`、`init_distributed()` |
 | train-ledger `runs/deepspeed/`、`probe_memory.py` | 本篇练手配置与探针，见第四章 |
 | labs `large-scale-training/04_deepspeed_toys.py`、`04_deepspeed_figures.py` | 本篇的 ZeRO-3 toy（shards / lifecycle / memory）与插图生成脚本 |
 

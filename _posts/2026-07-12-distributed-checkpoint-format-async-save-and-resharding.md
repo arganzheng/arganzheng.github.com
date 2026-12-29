@@ -5,12 +5,10 @@ title: "大规模训练工程（08）：分布式 checkpoint——格式、异�
 subtitle: "Distributed Checkpoint: Format, Async Save and Resharding"
 tags: [PyTorch, Megatron, DeepSpeed, torchtitan, Checkpoint, Distributed Training, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 torchtitan v0.3.0（2026-09-02）发布于本文日期之后。
-
-> **更新 @2026-09-06**：本文 torchtitan 部分基于 v0.3.0 刷新；其余源码引用仍以 PyTorch 2.13.0 / Megatron Core 0.18.0 / DeepSpeed 0.19.2 为准。
+> **更新 @2026-12-29**：源码升到 PyTorch 2.13.0 → 2.16.0、Megatron Core 0.18.0 → 0.21.0（异步保存用 NVRx 0.7.1）、DeepSpeed 0.19.2 → 0.20.4、torchtitan v0.3.0 → v0.5.0。变了的结论：Megatron 不再写 `common.pt`，异步保存只剩 NVRx 的常驻 worker；DCP 元数据多了 `strides`，PyTorch 2.14 及更早版本读不了新 checkpoint；DeepSpeed 删掉了 Nebula 引擎；torchtitan 换 DP 度时数据加载器状态不能直接恢复。
 
 前四篇解决的是"怎么配、怎么跑满"。配置定了、MFU 到了预期，任务开始按一个月的日程往前跑。这时候训练引擎面对的第一个可靠性问题不是故障本身，而是一个更朴素的问题：**这一千多 GB 到几 TB 的状态，怎么写到磁盘上，写多久一次，写的时候要不要停**。
 
@@ -22,7 +20,7 @@ Llama 3 论文（Dubey et al. 2024）给出的数字是：16K 张 H100、54 天�
 
 > **一个 405B 模型、6 TB 状态的 checkpoint，同步写要停训练几分钟？[^q0] 异步写代价是什么？[^q1] 故障后剩 15 个节点而不是 16 个，能不能直接加载？[^q2]**
 
-依照系列惯例：带宽一律取公开标称值（每 GPU 一张 400 Gb/s 网卡即 50 GB/s、PCIe 5.0 x16 单向约 64 GB/s），并行文件系统的聚合带宽随集群而异，正文中给出的是量级与算法而不是某台集群的实测。源码以 PyTorch 2.13.0、Megatron Core 0.18.0、DeepSpeed 0.19.2 为准，torchtitan 依更新声明以 v0.3.0 为准。
+依照系列惯例：带宽一律取公开标称值（每 GPU 一张 400 Gb/s 网卡即 50 GB/s、PCIe 5.0 x16 单向约 64 GB/s），并行文件系统的聚合带宽随集群而异，正文中给出的是量级与算法而不是某台集群的实测。源码以 PyTorch 2.16.0、Megatron Core 0.21.0、NVRx（nvidia-resiliency-ext）0.7.1、DeepSpeed 0.20.4、torchtitan v0.5.0 为准。
 
 ## 一、总览
 
@@ -46,7 +44,7 @@ flowchart TB
         C4 -->|"磁盘上带全局坐标的块怎样读回"| C5
         C5 -->|"格式定了，再把写入挪到后台"| C6
     end
-    FW["<b>三个框架的实现（第七、八章）</b><br/>• Megatron 的 dist_checkpointing（第七章）<br/>◦ ShardedTensor 与 strategies<br/>◦ 分布式优化器的四种分片<br/>• DeepSpeed 与 torchtitan（第八章）<br/>◦ CheckpointEngine 与 universal checkpoint<br/>◦ CheckpointManager 怎么包 DCP"]
+    FW["<b>三个框架的实现（第七、八章）</b><br/>• Megatron 的 dist_checkpointing（第七章）<br/>◦ ShardedTensor 与 strategies<br/>◦ 异步保存：NVRx 的常驻 worker<br/>◦ 分布式优化器的四种分片<br/>• DeepSpeed 与 torchtitan（第八章）<br/>◦ CheckpointEngine 与 universal checkpoint<br/>◦ CheckpointManager 怎么包 DCP"]
     C9["<b>多级存储与存多久一次（第九章）</b><br/>• 本地 NVMe → PFS、邻居恢复<br/>• Young 公式代入 Llama 3<br/>• 校验、保留、版本兼容"]
     C3 -->|"分片写要一套格式和协议"| C4
     C6 -->|"同一套机制在框架里的样子"| FW
@@ -71,7 +69,7 @@ flowchart TB
 - **DCP 的对象模型**：一次保存分 plan、write 等四步，Planner 决定谁写什么，`.metadata` 最后原子写入（[第四章](#四dcp-的对象模型)）。
 - **重分片加载**：每个 rank 拿新的本地块与磁盘块求交集，只读交集那部分，卡数变了也能加载（[第五章](#五重分片加载)）。
 - **异步保存**：训练只停在 staging 那一段，写盘挪到后台线程或进程，代价是主机内存和几处隐藏成本（[第六章](#六异步保存)）。
-- **Megatron 的 dist_checkpointing**：用 `ShardedTensor` 记全局坐标，底层写入走 DCP（[第七章](#七megatron-的-dist_checkpointing)）。
+- **Megatron 的 dist_checkpointing**：用 `ShardedTensor` 记全局坐标，底层写入走 DCP，异步保存交给 NVRx 的常驻 worker 进程（[第七章](#七megatron-的-dist_checkpointing)）。
 - **DeepSpeed 与 torchtitan**：DeepSpeed 每 rank 一份 `torch.save`、换配置要离线转换；torchtitan 直接包 DCP（[第八章](#八deepspeed-与-torchtitan)）。
 - **多级存储与存多久一次**：本地 NVMe 加邻居复制缩短恢复，Young 公式由停顿时间和故障间隔算出最优间隔（[第九章](#九多级存储与存多久一次)）。
 - **train-ledger：算间隔、测异步与重分片**：`ledger/checkpoint_interval.py` 算出第九章的 δ 表，`ckpt/` 下两个 torchrun 脚本在 8 卡上验证第六章的阻塞时间与第五章的换布局加载（[第十章](#十train-ledger算保存间隔测异步保存与重分片加载)）。
@@ -92,7 +90,7 @@ flowchart TB
 - **plan：按新的分片布局重映射**（[第五章](#五重分片加载)）：每个 rank 拿自己的新本地块与磁盘上的块逐维求交集，得到一串 `ReadItem`。这一步是"卡数变了还能加载"的全部机关。
 - **read 与 `set_state_dict()`**（[第五章](#五重分片加载)）：只读交集那部分字节，`narrow` 之后 `copy_` 进本地张量，再装回模型与优化器。整个加载没有 rank 间通信。
 
-两条线的交汇点就是中间那个目录：保存写下的数据块和 `.metadata`，正是加载要读的东西。后面所有的设计都由三个观察决定：
+两条线的交汇点就是中间那个目录：保存写下的数据块和 `.metadata`，正是加载要读的东西。后面的设计都由三点决定：
 
 - **磁盘上是全局张量的一组分片**，而不是某个 rank 的内存映像。所以加载时的分片布局可以与保存时不同。
 - **`.metadata` 最后写**，它的出现就等于"这个 checkpoint 完整"，所以写它必须是原子的。
@@ -124,15 +122,15 @@ Table: 本篇用到的记账符号
 ### 3. 三框架在 checkpoint 上的对照
 
 {: style="overflow-wrap:anywhere"}
-| | Megatron Core 0.18.0 | DeepSpeed 0.19.2 | torchtitan v0.3.0 |
+| | Megatron Core 0.21.0 | DeepSpeed 0.20.4 | torchtitan v0.5.0 |
 |---|---|---|---|
 | <span style="white-space:nowrap">分片抽象</span> | `ShardedTensor` / `ShardedObject`（`megatron/core/` `dist_checkpointing/` `mapping.py`） | 无——每 rank 的 state_dict 直接 `torch.save` | DTensor（FSDP2 / TP 原生） |
-| <span style="white-space:nowrap">磁盘格式</span> | `torch_dist`（DCP 文件 + `common.pt` + `metadata.json`）<br/>也可 `torch` / `torch_dcp` / `fsdp_dtensor` | `mp_rank_XX_model_states.pt` + `zero_pp_rank_X_` `mp_rank_XX_optim_states.pt` | DCP：`step-N/__i_0.distcp` + `.metadata`（可导出 HF safetensors） |
-| <span style="white-space:nowrap">底层写入</span> | DCP `FileSystemWriter` 的子类 `FileSystemWriterAsync` | CheckpointEngine：Torch / Fast / Decoupled / Nebula / DataStates | DCP `FileSystemWriter` |
-| <span style="white-space:nowrap">异步保存</span> | `--async-save`<br/>nvrx 或 mcore 策略<br/>可持久后台 worker | `writer.decoupled = true`（独立进程） | `checkpoint.async_mode = async / async_with_pinned_mem` |
+| <span style="white-space:nowrap">磁盘格式</span> | `torch_dist`（DCP 文件 + `metadata.json`）<br/>也可 `torch` / `torch_dcp` / `fsdp_dtensor` | `mp_rank_XX_model_states.pt` + `zero_pp_rank_X_` `mp_rank_XX_optim_states.pt` | DCP：`step-N/__i_0.distcp` + `.metadata`（可导出 HF safetensors） |
+| <span style="white-space:nowrap">底层写入</span> | 同步：DCP `FileSystemWriter`<br/>异步：NVRx 的子类 `FileSystemWriterAsync` | CheckpointEngine：Torch / Fast / Decoupled / DataStates | DCP `FileSystemWriter` |
+| <span style="white-space:nowrap">异步保存</span> | `--async-save` + `--use-persistent-ckpt-worker`<br/>NVRx 的常驻 worker 进程 | `writer.decoupled = true`（独立进程） | `checkpointer.async_mode = async / async_with_pinned_mem` |
 | <span style="white-space:nowrap">写入去重 / 并行</span> | `FullyParallelSaveStrategyWrapper` 在 DP 副本间分摊写入 | `data_parallel = replica/socket/machine` | DCP `DefaultSavePlanner` 去重 |
 | <span style="white-space:nowrap">重分片</span> | 模型：任意 TP/PP/DP<br/>优化器按 `sharding_type`（`dp_reshardable` / `fully_reshardable`） | ZeRO 文件绑定 DP 度<br/>换配置需先转 universal checkpoint（`ds_to_universal.py`） | 任意 DP / TP（DTensor 决定）<br/>PP 需切分点一致 |
-| <span style="white-space:nowrap">本地 / 多级存储</span> | `non_persistent_ckpt_type = local` + replication（借 nvidia-resiliency-ext） | 无内置 | 无内置（`keep_latest_k` 清理） |
+| <span style="white-space:nowrap">本地 / 多级存储</span> | `non_persistent_ckpt_type = local` + replication（借 NVRx） | 无内置 | 无内置多级（`folder` 可以是 fsspec 支持的远程地址；`keep_latest_k` 清理） |
 
 Table: 三框架在 checkpoint 上的对照
 
@@ -147,7 +145,7 @@ DeepSpeed 这一列后文只在第八章展开一节：它的 checkpoint 是"每
 | 四 | DCP 的对象模型 | `dcp.save` 的四步<br/>Planner / StorageWriter / Metadata 三组类<br/>`state_dict` 一侧的 API<br/>对象模型图<br/>各对象谁创建、活在哪一侧、活多久 |
 | 五 | 重分片加载 | `dcp.load` 的流程<br/>`resharding.py` 怎么算交集（带数字例子）<br/>能与不能重分片的边界<br/>回答"15 个节点" |
 | 六 | 异步保存 | 三段时间线<br/>DefaultStager / StagingOptions<br/>线程还是进程<br/>staging 主机内存代价（数字）<br/>隐藏成本 |
-| 七 | Megatron 的 `dist_checkpointing` | ShardedTensor<br/>`serialization.save/load`<br/>strategies<br/>分布式优化器的四种分片<br/>CheckpointConfig 参数族 |
+| 七 | Megatron 的 `dist_checkpointing` | ShardedTensor<br/>`serialization.save/load`<br/>strategies<br/>异步保存与 NVRx<br/>分布式优化器的四种分片<br/>CheckpointConfig 参数族 |
 | 八 | DeepSpeed 与 torchtitan | CheckpointEngine 与 universal checkpoint；torchtitan CheckpointManager 怎么包 DCP |
 | 九 | 多级存储与存多久一次 | 本地 NVMe → PFS<br/>邻居恢复<br/>Young 公式推导<br/>代入 Llama 3<br/>校验、保留、版本兼容 |
 | 十 | train-ledger：算保存间隔，测异步保存与重分片加载 | `ledger/checkpoint_interval.py` 与输出<br/>`ckpt/async_dcp.py` 三种保存模式<br/>`ckpt/reshard_check.py` 换布局加载 |
@@ -210,17 +208,18 @@ Table: 落盘字节的分布：8B 与 405B
 
 **Megatron**：`generate_state_dict()`（`megatron/training/checkpointing.py`）
 
-- 产出 `args`、`checkpoint_version`（当前是 3.0）、`iteration`、`model`（PP 多个虚拟 stage 时是 `model0`、`model1`…）、`optimizer`、`opt_param_scheduler`、`rng_state`。
+- 产出 `args`、`checkpoint_version`（当前是 3.1）、`iteration`、`model`（PP 多个虚拟 stage 时是 `model0`、`model1`…）、`optimizer`、`opt_param_scheduler`、`rng_state`。
 - 可选 `rerun_state_machine`（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)里的 SDC 检测状态）与 `num_floating_point_operations_so_far`。
 - `--ckpt-format torch_dist` 时 `model` 与 `optimizer` 来自 `sharded_state_dict()`，值是 `ShardedTensor`；其他格式来自普通 `state_dict()`。
-- RNG 由 `get_rng_state()` 收集 Python、NumPy、torch CPU、CUDA 四个生成器，加 TP 组的 `CudaRNGStatesTracker`。在 `torch_dist` 格式下包成一个按 `(pp_rank, tp_rank)` 分片的 `ShardedObject`：RNG 状态是"按 TP/PP 位置存、DP 内相同"的东西，这个分片形状精确表达了它的语义。
+- RNG 由 `get_rng_state()` 收集 Python、NumPy、torch CPU、CUDA 四个生成器，加 TP 组的 `CudaRNGStatesTracker`。在 `torch_dist` 格式下包成一个按 `(pp_rank, tp_rank, dp_cp_rank)` 三维编址的 `ShardedObject`，每个位置各存各的。加载时如果 `(TP, PP)` 或 world size 与 checkpoint 不同，RNG 状态直接不恢复，打印 `Job sharding has changed: RNG state will be ignored`。
 - 数据加载器位置走单独的文件（`maybe_save_dataloader_state()`），因为它按 DP rank 分片、与模型无关。
 
 **torchtitan**：`CheckpointManager`（`torchtitan/components/checkpointer/dcp.py`）把 `states` 字典交给 DCP
 
 - `model` 是 `ModelWrapper`，`optimizer` 是 `OptimizersContainer`，`lr_scheduler` 是 `LRSchedulersContainer`。
-- `dataloader` 是 `ParallelAwareDataloader`（基于 `torchdata` 的 `StatefulDataLoader`）。
-- `train_state` 是 `Trainer` 自己：它实现了 `Stateful` 协议，`state_dict()` 返回 `step` 与 `ntokens_seen`。
+- `dataloader` 是 `GrainDataLoader`：`state_dict()` 里有 `version`、`dp_world_size` 和本 DP rank 的迭代器状态（key 是 `dp_rank_i`）。
+- `train_state` 是 `TrainingEngine`：它实现了 `Stateful` 协议，`state_dict()` 返回 `step` 与 `ntokens_seen`。
+- 开了 EMA（默认关）时再多一项 `ema`。
 - 这些对象全部实现 `torch.distributed.checkpoint.stateful.Stateful`，DCP 在 `_stateful_to_state_dict()` 里逐个调用它们的 `state_dict()`。
 
 **DeepSpeed**：`DeepSpeedEngine.save_checkpoint()`（`deepspeed/runtime/engine.py`）
@@ -234,7 +233,7 @@ Table: 落盘字节的分布：8B 与 405B
 | 优化器状态 + fp32 主参数 | `optimizer` | `optimizer` | 优化器（ZeRO 时按 DP rank 另存文件） |
 | 学习率调度器 | `opt_param_scheduler` | `lr_scheduler` | lr scheduler |
 | 数据加载器位置 | 单独文件（`maybe_save_dataloader_state()`） | `dataloader` | 用户放进 `client_state` |
-| RNG 状态 | `rng_state`（按 TP/PP 位置分片） | 上面的 `states` 里没有单独一项 | 用户放进 `client_state` |
+| RNG 状态 | `rng_state`（按 PP/TP/DP 位置分片） | 上面的 `states` 里没有单独一项 | 用户放进 `client_state` |
 | 迭代计数与累计量 | `iteration`、`num_floating_point_operations_so_far` | `train_state`（`step`、`ntokens_seen`） | `global_steps`、`skipped_steps` |
 | 训练配置 | `args`、`checkpoint_version` | 上面的 `states` 里没有单独一项 | `ds_config` |
 
@@ -261,8 +260,8 @@ Table: 三框架 state_dict 的 key 对照
 三个框架都要把优化器状态**重新按 FQN 编址**：
 
 - PyTorch 的 `torch/distributed/checkpoint/state_dict.py` 提供 `get_optimizer_state_dict()`，内部 `_get_optim_state_dict()` 把下标换成参数 FQN，并在 FSDP2 / TP 下让每个状态张量跟随对应参数的 DTensor 布局（`m`、`v` 与参数同形状、同分片）；`set_optimizer_state_dict()` 反向映射，且在优化器尚未跑过一步（state 为空）时先 `_init_optim_state()` 造出零状态再装。
-- torchtitan 的 `OptimizersContainer.state_dict()` 调 `torchtitan/components/optimizer/utils.py` 的 `get_flat_optim_state_dict()`，把多个 optimizer（每个 PP stage 一个）的状态拍平成一个 FQN 键的 dict；`load_flat_optim_state_dict()` 反向。
-- Megatron 的 `megatron/core/dist_checkpointing/optimizer.py` 提供 `get_param_id_to_sharded_param_map()` 与 `make_sharded_optimizer_tensor()`：先建 `param id → 模型 ShardedTensor` 的映射，再给每个优化器状态造一个与对应参数**同分片描述**的 `ShardedTensor`（key 加前缀 `optimizer.state.exp_avg.` 等）。分布式优化器的情况更复杂，第七章第 3 节单独讲。
+- torchtitan 的 `OptimizersContainer.state_dict()` 调 `torchtitan/components/optim/utils.py` 的 `get_flat_optim_state_dict()`，把多个 optimizer（每个 PP stage 一个）的状态拍平成一个 FQN 键的 dict；`load_flat_optim_state_dict()` 反向。
+- Megatron 的 `megatron/core/dist_checkpointing/optimizer.py` 提供 `get_param_id_to_sharded_param_map()` 与 `make_sharded_optimizer_tensor()`：先建 `param id → 模型 ShardedTensor` 的映射，再给每个优化器状态造一个与对应参数**同分片描述**的 `ShardedTensor`（key 加前缀 `optimizer.state.exp_avg.` 等）。分布式优化器的情况更复杂，第七章第 4 节单独讲。
 
 结论：优化器状态在磁盘上必须表达成"参数 X 的 m 的第几块"，而不是"rank 7 的 optimizer 的第 12 个状态"。这一转换做对了，重分片才有可能。
 
@@ -316,17 +315,16 @@ Table: rank-0 汇总的三个瓶颈
 |---|---|---|---|
 | DCP / torchtitan<br/>`step-1000/` | `__0_0.distcp` … `__N_0.distcp` | 数据块的字节 | 每个 rank 写自己的那个（或那几个） |
 | ^^ | `.metadata` | 每个 key 的全局形状<br/>所有块的全局坐标<br/>每块在哪个文件的哪个偏移 | coordinator，全部数据文件之后 |
-| Megatron `torch_dist`<br/>`iter_0001000/` | `__0_0.distcp` … `__N_0.distcp`、`.metadata` | 同 DCP | 同 DCP |
-| ^^ | `common.pt` | 非分片对象：`args`、`iteration`、调度器状态等 | rank 0 |
+| Megatron `torch_dist`<br/>`iter_0001000/` | `__0_0.distcp` … `__N_0.distcp`、`.metadata` | 同 DCP；`args`、`iteration`、调度器状态等非分片对象合成一个 `common_state`，也存在 `.distcp` 里 | 同 DCP；`common_state` 只由 rank 0 写 |
 | ^^ | `metadata.json` | 格式后端与版本（`CheckpointingConfig`） | rank 0，在 finalize 里 |
 | ^^ | `../latest_checkpointed_iteration.txt` | 提交标记：加载哪个 iteration | rank 0，在 finalize 里 |
 | DeepSpeed ZeRO<br/>`global_step1000/` | `mp_rank_XX_model_states.pt` | 模型参数（bf16），每个 TP/PP 位置一份 | 该位置的 DP 副本中的一个 rank |
 | ^^ | `zero_pp_rank_X_` `mp_rank_XX_optim_states.pt` | ZeRO 分片：该 rank 的 fp32 展平缓冲与优化器状态 | 每个 DP rank 各一份 |
-| ^^ | `../latest` | 提交标记：指向最新 tag | `checkpoint_engine.commit()` |
+| ^^ | `../latest` | 提交标记：指向最新 tag | rank 0，在所有 rank 的 `commit()` 与一次 barrier 之后 |
 
 Table: 三框架的 checkpoint 目录与文件
 
-DCP 的 `__{rank}_{n}.distcp` 文件名里 `n` 是该 rank 的第几个写线程（`FileSystemWriter(thread_count=k)` 时每 rank 产出 k 个文件）。Megatron 的 `torch_dist` 格式**就是** DCP 的目录再加两个文件；这是两者互通的物理基础，第七章展开。DeepSpeed 的文件名把 `mp_rank`（TP×PP 位置）和 `zero_pp_rank`（DP 位置）编进去了——文件与并行布局一一对应，这正是它换布局要先转换的原因。
+DCP 的 `__{rank}_{n}.distcp` 文件名里 `n` 是该 rank 的第几个写线程（`FileSystemWriter(thread_count=k)` 时每 rank 产出 k 个文件）。Megatron 的 `torch_dist` 格式**就是** DCP 的目录再加一个 `metadata.json`（旁边还有 `run_config.yaml`、tokenizer 文件之类的配置副本）；这是两者互通的物理基础，第七章展开。DeepSpeed 的文件名把 `mp_rank`（TP×PP 位置）和 `zero_pp_rank`（DP 位置）编进去了——文件与并行布局一一对应，这正是它换布局要先转换的原因。
 
 ## 四、DCP 的对象模型
 
@@ -351,7 +349,7 @@ DCP 的 `__{rank}_{n}.distcp` 文件名里 `n` 是该 rank 的第几个写线程
 4. **`finish_checkpoint()`（coordinator）**
    - `storage_writer.finish()`：汇总所有 `WriteResult`，写 `.metadata`。
 
-图里两次跨列的通信是 `_DistWrapper` 的方法：`distW.reduce_scatter("plan", local_step, global_step)` 是"gather 到 coordinator、处理、scatter 回去"，`distW.all_reduce("write", write_data, finish_checkpoint)` 是"gather、处理、broadcast 结果"，都走 `process_group` 参数指定的进程组——异步保存时这个组必须是 gloo 的，因为它在后台线程里跑，不能碰 NCCL。`use_collectives=False` 时跳过全部通信，每个 rank 写自己的 `__{rank}.metadata`，这是 2.13 里标注为实验性的"无协调保存"。
+图里两次跨列的通信是 `_DistWrapper` 的方法：`distW.reduce_scatter("plan", local_step, global_step)` 是"gather 到 coordinator、处理、scatter 回去"，`distW.all_reduce("write", write_data, finish_checkpoint)` 是"gather、处理、broadcast 结果"，都走 `process_group` 参数指定的进程组——异步保存时这个组必须是 gloo 的，因为它在后台线程里跑，不能碰 NCCL。`use_collectives=False` 时跳过全部通信，每个 rank 写自己的 `__{rank}.metadata`，这是标注为实验性的"无协调保存"。
 
 ### 2. Planner：谁写什么
 
@@ -361,7 +359,7 @@ DCP 的 `__{rank}_{n}.distcp` 文件名里 `n` 是该 rank 的第几个写线程
 - `SavePlanner` 的四个钩子：`set_up_planner` → `create_local_plan` → `create_global_plan`（仅 coordinator）→ `finish_plan`，再加 `resolve_data(write_item)`——存储层写数据时通过它取到真正的张量或 `BytesIO`。
 - `DefaultSavePlanner.set_up_planner()` 先 `flatten_state_dict()` 把嵌套 dict 展平成 `optimizer.state.layers.0.wq.weight.exp_avg` 这样的点分 key（映射存进 `planner_data`），再 `_flatten_sharded_tensors()`；`create_local_plan()` 调 `create_default_local_save_plan()`，对每个值分派：DTensor → `_create_write_items_for_dtensor()`（一个 `WriteItem`，块的 offset 由 DTensor 的 placements 与 mesh 坐标算出）；普通 tensor → 整个张量一个块；非张量对象 → pickle 成 `BYTE_IO`。这两类在**每个 rank** 上都生成 `WriteItem`（源码注释 `Coordinator will decide whether to deduplicate the values based on the keys`），由哪个 rank 写交给下一步的去重决定。
 - `create_global_plan()` 先 `dedup_save_plans()`（`_dedup_save_plans.py`）：同一个 `MetadataIndex` 出现在多个 rank 的计划里时，只留给"目前计划写入字节最少"的那个 rank，把负载摊平——这就是 DP 副本只写一份的实现；`dedup_save_to_lowest_rank=True` 时改为总给最小 rank。然后 `create_default_global_save_plan()` 把所有 `WriteItem` 汇成 `Metadata`，`_validate_global_plan()` 检查每个张量的块是否越界或重叠。
-- `enable_plan_caching=True`（2.13 的 `DefaultSavePlanner` 构造参数）：本地计划与上次相同时发一个空的 `SavePlan(usable=False)`，coordinator 复用缓存的全局计划与 `Metadata`，把每次保存的 gather 从"几千个 WriteItem"降为"几个字节"。
+- `enable_plan_caching=True`（`DefaultSavePlanner` 的构造参数，默认关）：本地计划与上次相同时发一个空的 `SavePlan(usable=False)`，coordinator 复用缓存的全局计划与 `Metadata`，把每次保存的 gather 从"几千个 WriteItem"降为"几个字节"。
 
 去重按块第一次出现的顺序逐个处理，重复块落到谁手里取决于处理到它时各 rank 已有的计划字节。后文 `08_ckpt_toys.py` 里 4 个 rank 各持有 w、opt.m、opt.v 的一块、`train_state` 每个 rank 一份，`train_state` 因此只落在 rank 1 的文件里：
 
@@ -371,7 +369,7 @@ DCP 的 `__{rank}_{n}.distcp` 文件名里 `n` 是该 rank 的第几个写线程
 
 `torch/distributed/checkpoint/storage.py` 定义 `StorageWriter` / `StorageReader`；`filesystem.py` 的 `FileSystemWriter` 是默认实现：
 
-- `prepare_global_plan()` 给第 `i` 个计划的 `storage_data` 赋 `_StoragePrefix("__i_")`；`write_data()` 按 `thread_count` 用 `_split_by_size_and_type()` 把 `WriteItem` 分桶（先按类型分，再按大小贪心均衡），每桶一个文件 `__i_k.distcp`，`_write_files_from_queue()` 在各线程里顺序 `torch.save` 每个块并 `fsync`。`per_thread_copy_ahead`（默认 10 MB）控制从 GPU 预拷多少到主机再写——这是同步保存路径下的小型流水线；异步保存时数据已在主机上，`FileSystemWriter.stage()` 把它置 0。
+- `prepare_global_plan()` 给第 `i` 个计划的 `storage_data` 赋 `_StoragePrefix("__i_")`；`write_data()` 按 `thread_count` 用 `_split_by_size_and_type()` 把 `WriteItem` 分桶（先按类型分，再按大小贪心均衡），每桶一个文件 `__i_k.distcp`，`_write_files_from_queue()` 在各线程里顺序 `torch.save` 每个块，写完一个文件后 `flush` 再 `fsync`（底层流不支持 `fsync` 时只告警，不报错）。`per_thread_copy_ahead`（默认 10 MB）控制从 GPU 预拷多少到主机再写——这是同步保存路径下的小型流水线；异步保存时数据已在主机上，`FileSystemWriter.stage()` 把它置 0。
 - `finish()` 在 `Metadata` 里填 `version`（`CURRENT_DCP_VERSION`，当前 "1.0.0"）与 `storage_data`（每个 `MetadataIndex` → 文件名、偏移、长度），pickle 到 `.metadata.tmp`，fsync，再 `rename` 成 `.metadata`。`rename` 在 POSIX 文件系统上是原子的，所以"目录里有 `.metadata`"与"checkpoint 完整"等价——加载器只看这个文件。
 - `FileSystemWriter` 同时继承 `BlockingAsyncStager`（`staging.py`），所以它既是写入者也是一个 stager；`async_save()` 若发现 `storage_writer` 本身是 `AsyncStager` 且没传单独的 stager，就直接用它做 staging（第六章）。
 - `SerializationFormat` 枚举（`TORCH_SAVE` / `SAFETENSORS`）决定每个块的序列化方式；`hf_storage.py` 的 `HuggingFaceStorageWriter` / `HuggingFaceStorageReader` 在其上实现 safetensors 目录格式，torchtitan 的 HF 导出用的就是它。
@@ -390,7 +388,7 @@ DCP 的 `__{rank}_{n}.distcp` 文件名里 `n` 是该 rank 的第几个写线程
 Metadata
  ├─ state_dict_metadata: dict[fqn → TensorStorageMetadata | BytesStorageMetadata]
  │     TensorStorageMetadata
- │      ├─ properties: TensorProperties(dtype, …)
+ │      ├─ properties: TensorProperties(dtype, …, strides)
  │      ├─ size: torch.Size                    ← 全局形状
  │      └─ chunks: list[ChunkStorageMetadata]  ← 每一块的 offsets 与 sizes（全局坐标）
  ├─ planner_data                               ← DefaultSavePlanner：展平 key → 原嵌套路径
@@ -414,6 +412,16 @@ storage_data[MetadataIndex(fqn, offset=[2048, 0])] = _StorageInfo("__1_0.distcp"
 
 `.metadata` 里没有任何"rank"、"TP"、"PP" 的概念，只有全局形状与块坐标。这就是加载时可以换并行配置的原因——加载器不需要知道保存时用了什么并行，只需要知道每块在哪。
 
+> [!NOTE] PyTorch 2.14 及更早版本读不了 2.15 之后写的 checkpoint
+>
+> `TensorProperties` 从 2.15 起多了一个 `strides` 字段，pickle 出来的元组从 5 项变成 6 项。
+>
+> - **新版读旧文件**：可以。`__setstate__()` 见到 5 项就把 `strides` 置为 `None`。
+> - **旧版读新文件**：不行。旧版按 5 项解包，读 `.metadata` 时就抛 `ValueError: too many values to unpack`。
+> - **版本号看不出来**：两边写的 `Metadata.version` 都是 "1.0.0"。
+>
+> 所以训练侧升级 PyTorch 之前，先确认读同一批 checkpoint 的评测、导出、推理环境也升到了 2.15 以上。
+
 ### 5. state_dict 一侧：把并行框架的细节藏起来
 
 `dcp.save` 接受的是 `dict[str, Stateful | Any]`。从一个 FSDP2 + TP 包装过的模型和优化器得到"可重分片"的 state_dict，靠的是 `torch/distributed/checkpoint/state_dict.py`：
@@ -421,7 +429,7 @@ storage_data[MetadataIndex(fqn, offset=[2048, 0])] = _StorageInfo("__1_0.distcp"
 - `get_model_state_dict(model, options=StateDictOptions(...))`：返回 canonical FQN 键的 dict，值在 FSDP2 / TP 下是 DTensor（保留分片信息），`full_state_dict=True` 时 all-gather 成完整张量，`cpu_offload=True` 时搬到 CPU。
 - `get_optimizer_state_dict(model, optimizers, options)`：优化器状态改为按参数 FQN 编址，状态张量跟随参数的 DTensor 布局；`flatten_optimizer_state_dict=True` 时进一步拍平。
 - `set_model_state_dict()` / `set_optimizer_state_dict()` / `set_state_dict()`：反向；`broadcast_from_rank0=True` 允许只在 rank 0 有完整 state_dict、逐张量 broadcast 后按本地 DTensor 分片切下来——这是"从单文件 `torch.save` 迁移进 FSDP2"的路径。
-- `Stateful` 协议（`stateful.py`）：只要对象有 `state_dict()` / `load_state_dict()`，就能直接放进 `dcp.save` 的 dict 里，DCP 在 `_stateful_to_state_dict()` 里替你调用；`dcp.load` 时反向调 `load_state_dict()`。torchtitan 的四个容器与 `Trainer` 本身都实现了它。
+- `Stateful` 协议（`stateful.py`）：只要对象有 `state_dict()` / `load_state_dict()`，就能直接放进 `dcp.save` 的 dict 里，DCP 在 `_stateful_to_state_dict()` 里替你调用；`dcp.load` 时反向调 `load_state_dict()`。torchtitan 的模型、优化器、调度器、数据加载器与 `TrainingEngine` 都实现了它。
 
 PyTorch 文档里推荐的写法是把模型与优化器包成一个 `Stateful`：
 
@@ -485,7 +493,7 @@ Table: DCP 各对象的创建者、所在侧、生命周期与可见性
 
 ### 2. 交集是怎么算的
 
-`planner_helpers.py` 的 `create_read_items_for_chunk_list(fqn, checkpoint_md, local_chunks)` 是重分片算法本体。输入是磁盘上这个张量的所有块（`checkpoint_md.chunks`）与本 rank 需要的块（`local_chunks`），输出是一组 `ReadItem`。2.13 的实现是一个扫描线：选延伸最长的维度做 `sweep_dim`，两组块各按该维起点排序，维护一个"活动的已存块"有序列表，对每个本地块只与活动集里的块做逐维判定——把 $$O(S \times L)$$ 的两两比较降到接近线性。逐维判定就是 `resharding.py` 的两个函数：
+`planner_helpers.py` 的 `create_read_items_for_chunk_list(fqn, checkpoint_md, local_chunks)` 是重分片算法本体。输入是磁盘上这个张量的所有块（`checkpoint_md.chunks`）与本 rank 需要的块（`local_chunks`），输出是一组 `ReadItem`。实现是一个扫描线：选延伸最长的维度做 `sweep_dim`，两组块各按该维起点排序，维护一个"活动的已存块"有序列表，对每个本地块只与活动集里的块做逐维判定——把 $$O(S \times L)$$ 的两两比较降到接近线性。逐维判定就是 `resharding.py` 的两个函数：
 
 - `_check_shard_metadata_pair_overlap(shard1, shard2)`：每一维上，若一块的起点 ≥ 另一块的终点则不相交；所有维都相交才算相交（矩形相交的标准判定）。
 - `_shards_get_overlap_region_wrt_saved_tensor(saved_shard, current_shard)`：对每一维返回 `(dim, 在已存块内的偏移, 在本地块内的偏移, 长度)`——长度是两段的 `min(终点) - max(起点)`，偏移是各自起点到 `max(起点)` 的距离。
@@ -508,15 +516,15 @@ rank 2 发两个读请求，从 `__0_0.distcp` 读 408 行、从 `__1_0.distcp` 
 重分片能自动发生，条件是：**同一个 FQN、同一个全局形状、分片在磁盘上表达成全局坐标的块**。加载时对 state_dict 里的每个张量，这三个条件是依次检查的，哪一步不满足就落到哪种"额外工作"：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 240}}}%%
-%% 图：重分片的三个条件：FQN 在 .metadata 里、全局形状一致、磁盘块带全局坐标，哪一步不满足就落到哪种额外工作
+%%{init: {"flowchart": {"wrappingWidth": 540}}}%%
+%% 图：重分片的三个条件：FQN 在 .metadata 里、全局形状一致、磁盘块带参数的全局坐标，哪一步不满足就落到哪种额外工作
 flowchart TB
     S["加载：state_dict 里的一个本地张量"] --> Q1{"FQN 在 .metadata 里？"}
-    Q1 -- "否" --> K["<b>key 不一致</b><br/>• PP 虚拟 stage 的 model0 / model1 前缀<br/>• → planner 展平 key（MCoreSavePlanner / ModelWrapper），或 allow_partial_load / strictness 放行"]
+    Q1 -- "否" --> K["<b>key 不一致</b><br/>• PP 虚拟 stage 的 model0 / model1 前缀<br/>• → planner 展平 key（MCoreSavePlanner / ModelWrapper）<br/>• → 或 allow_partial_load / strictness 放行"]
     Q1 -- "是" --> Q2{"全局形状一致？"}
-    Q2 -- "否" --> M["<b>Size mismatch</b><br/>• 张量定义随并行度变（grouped GEMM 的 #91;E_local, …#93; 随 EP 度变）<br/>• → ShardedTensorFactory 保存时按专家拆开"]
-    Q2 -- "是" --> Q3{"磁盘上的块带全局坐标？"}
-    Q3 -- "否" --> N["<b>按字节切的连续缓冲</b><br/>• Megatron dp_reshardable<br/>• DeepSpeed ZeRO optim_states<br/>• → 只能同 DP 度原样读回，或先转 fully_reshardable / universal"]
+    Q2 -- "否" --> M["<b>Size mismatch</b><br/>• 张量定义随并行度变<br/>• 如 grouped GEMM 的 #91;E_local, …#93; 随 EP 度变<br/>• → ShardedTensorFactory 保存时按专家拆开"]
+    Q2 -- "是" --> Q3{"磁盘上的块带参数的全局坐标？"}
+    Q3 -- "否" --> N["<b>坐标只在缓冲区里有意义，或没有坐标</b><br/>• Megatron dp_reshardable：坐标是 bucket 内的位置<br/>◦ 能变 DP，不能变 TP / PP<br/>◦ 要变就在保存时用 fully_reshardable<br/>• DeepSpeed ZeRO optim_states：没有坐标<br/>◦ 只能同 DP 度原样读回，或先转 universal"]
     Q3 -- "是" --> OK["<b>自动重分片</b><br/>• 本地块 ∩ 磁盘块 → ReadItem<br/>• DP / FSDP / TP / CP 任意变化，零通信"]
     classDef good fill:#e6f4ea,stroke:#2e7d32;
     classDef work fill:#fff4e5,stroke:#ef6c00;
@@ -529,7 +537,7 @@ flowchart TB
 在三个条件都满足的情况下，DP 度、FSDP 分片数、TP 度、CP 度的任何变化都由上面的交集算法吸收。三种情况需要额外工作：
 
 - **PP 切分点变化**：PP 不切张量，切的是层。`layers.31.wq.weight` 无论在哪个 stage 都叫这个名字，所以 PP 度变化本身没问题；但 Megatron 的 `model0`/`model1` 这种按虚拟 stage 编号的顶层 key 会变，需要 planner 展平（Megatron 的 `MCoreSavePlanner` 用 ShardedTensor 的 `key` 而不是 dict 路径）。torchtitan 通过 `ModelWrapper` 把多个 stage 的 state_dict 合成一个扁平 dict 解决同一问题。
-- **优化器状态的分片不跟随参数**：Megatron 分布式优化器默认把 fp32 主参数与矩按"bucket 里的连续字节"切给 DP rank，与参数的逻辑形状无关。这种布局在磁盘上表达不成"参数 X 的第几块"，只能在 DP 度不变时原样读回（第七章第 3 节的 `dp_reshardable` vs `fully_reshardable`）。
+- **优化器状态的分片不跟随参数**：Megatron 分布式优化器默认把 fp32 主参数与矩按"bucket 里的连续字节"切给 DP rank，与参数的逻辑形状无关。磁盘上记的是"bucket b 的第几个元素到第几个元素"，而不是"参数 X 的第几块"：DP 度变了，bucket 还是那个 bucket，重新切一次就行；TP / PP 变了，bucket 里装的东西变了，就读不回来（第七章第 4 节的 `dp_reshardable` vs `fully_reshardable`）。
 - **张量本身的定义随并行度变化**：MoE 专家权重在 EP 下按专家切、专家数不变时可重分片；但若使用把多个专家拼成一个 `[E_local, …]` 张量的 grouped GEMM 布局，`E_local` 随 EP 度变，全局形状不一致就直接报 `Size mismatch`。Megatron 用 `ShardedTensorFactory` 把这类张量在保存时拆成每专家一块、加载时合回去。
 
 DeepSpeed 的 ZeRO checkpoint 不满足上面的条件——它的 `zero_pp_rank_X_..._optim_states.pt` 里是该 DP rank 的展平 fp32 缓冲区，不带全局坐标，所以换 DP 度必须先离线转换成 universal checkpoint（第八章）。
@@ -538,7 +546,7 @@ DeepSpeed 的 ZeRO checkpoint 不满足上面的条件——它的 `zero_pp_rank
 
 假设原配置 16 节点 128 卡、TP=8、PP=1、FSDP=16。坏了一个节点、只剩 15 个，能不能直接加载？
 
-分两层看。**checkpoint 层**：可以。FSDP 从 16 变 15，每个参数的 DTensor 分片从 16 块变 15 块，`create_read_items_for_chunk_list()` 为每个新块算出与旧块的交集——大多数新块跨两个旧块，各发两个读请求；优化器状态跟随参数，同样处理；`train_state`、`lr_scheduler` 是标量，任何 rank 都能读。**训练层**：global batch 是 $$d \times b \times m$$，DP 从 16 变 15 时要么 $$m$$ 或 $$b$$ 跟着变（Megatron 会因 global batch 不能被 $$d \times b$$ 整除而报错），要么接受 global batch 变成原来的 15/16 并相应改 lr。torchtitan 从 `TrainingConfig.global_batch_size` 与 `local_batch_size` 重算 `gradient_accumulation_steps`：原来 global batch 512 条序列 = $$16 \times 4 \times 8$$，DP 变 15 后 $$512 / (15 \times 4)$$ 不整除，同样报错。所以答案是：**DCP 层面直接加载没有问题，需要人为决定的是训练配方在 15/16 规模下怎么办**——这是[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的起点（torchft 的副本组模型允许 DP 副本数动态变化）。
+分两层看。**checkpoint 层**：可以。FSDP 从 16 变 15，每个参数的 DTensor 分片从 16 块变 15 块，`create_read_items_for_chunk_list()` 为每个新块算出与旧块的交集——大多数新块跨两个旧块，各发两个读请求；优化器状态跟随参数，同样处理；`train_state`、`lr_scheduler` 是标量，任何 rank 都能读。**训练层**：global batch 是 $$d \times b \times m$$，DP 从 16 变 15 时要么 $$m$$ 或 $$b$$ 跟着变（Megatron 会因 global batch 不能被 $$d \times b$$ 整除而报错），要么接受 global batch 变成原来的 15/16 并相应改 lr。torchtitan 按 token 数算：`gradient_accumulation_steps` = `num_tokens_per_train_step` / (`num_tokens_per_dp_rank` × DP 度)。每个 DP rank 一次前向吃 4 条 8192 token 的序列（32768 token）、每步 4194304 token 时，16 个 DP rank 累积 8 次；变成 15 个后 $$4194304 / (32768 \times 15) \approx 8.53$$ 不是整数，抛 `ValueError`。所以答案是：**DCP 层面直接加载没有问题，需要人为决定的是训练配方在 15/16 规模下怎么办**——这是[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的起点（torchft 的副本组模型允许 DP 副本数动态变化）。
 
 重分片本身可以用一个 4 → 3 的缩小例看清（toy `reshard` 实测的块表）：
 
@@ -582,7 +590,7 @@ DeepSpeed 的 ZeRO checkpoint 不满足上面的条件——它的 `zero_pp_rank
 
 注意 `train_state` 这个标量只落在 `__1_0.distcp` 里：planner 去重时 rank 0 已有三块，`train_state` 派给计划字节为 0 且编号最小的 rank 1，四个副本只写一份。每个 `WriteItem` 在文件里占 1577 B，所以 `__1_0.distcp` 是 6308 B，比其余三个多 1577 B。
 
-数据加载器是另一个坑：`StatefulDataLoader` 的状态按 DP rank 存，16 份状态装到 15 个 rank 里没有自然的映射。Megatron 的 dataloader 状态文件也是按 DP rank 分的。实践中的做法是记录**全局已消费的 sample 数**，重启时用它重建每个 rank 的起点，而不是恢复每个 rank 的私有迭代器状态——[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)的[「Megatron：位置是一个整数」](/training-stability-and-data-pipeline.html#3-megatron位置是一个整数)讲这件事。
+数据加载器是另一个坑：它的状态按 DP rank 存，16 份状态装到 15 个 rank 里没有自然的映射。torchtitan 的 `GrainDataLoader` 会检查这一点，DP 度变了就抛 `ValueError: cannot resume after changing the effective data-parallel degree`；要继续只能设 `exclude_from_loading=["dataloader"]`，放弃数据位置。Megatron 的 dataloader 状态文件也是按 DP rank 分的。实践中的做法是记录**全局已消费的 sample 数**，重启时用它重建每个 rank 的起点，而不是恢复每个 rank 的私有迭代器状态——[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)的[「Megatron：位置是一个整数」](/training-stability-and-data-pipeline.html#3-megatron位置是一个整数)讲这件事。
 
 ## 六、异步保存
 
@@ -646,10 +654,10 @@ toy `async` 在 CPU 上量同一件事：`dcp.save` 阻塞 311.6 ms，`dcp.async
 
 异步保存把 δ 从分钟降到亚秒，但四样东西没有消失，只是换了形态：
 
-- **后台 I/O 与训练争资源**。写文件的线程或进程占 CPU 核、占内存带宽、若 PFS 走以太网还占网卡——与数据加载 worker、与 NCCL 的主机侧代理线程争。Megatron 为此给异步 worker 设 nice 值与 I/O 优先级（`async_ckpt_cpu_priority`、`async_ckpt_io_priority`，在 `strategies/async_utils.py` 的 `_set_process_qos()` 里调 `os.nice` 与 `ionice`）。表现是保存期间 step 时间上浮几个百分点，练手项目会测这个数。
+- **后台 I/O 与训练争资源**。写文件的线程或进程占 CPU 核、占内存带宽、若 PFS 走以太网还占网卡——与数据加载 worker、与 NCCL 的主机侧代理线程争。Megatron 为此给异步 worker 设 nice 值与 I/O 优先级（`async_ckpt_cpu_priority`、`async_ckpt_io_priority`，由 NVRx `async_ckpt/core.py` 的 `_set_process_qos()` 设置：nice 默认 10，I/O 类默认 3，即 idle）。表现是保存期间 step 时间上浮几个百分点，练手项目会测这个数。
 - **上一次没写完就到了下一次**。`async_save` 的调用者必须在下一次保存前 `future.result()`（torchtitan 的 `maybe_wait_for_saving()` 在 `_save()` 开头做这件事）。若写入时间 > 保存间隔，训练会在这里等——异步保存的**间隔下限就是后台写入时间**。
-- **staging 的正确性窗口**。`use_async_staging=True` 时拷贝在后台线程进行，训练不能在拷贝完成前修改参数——也就是 `optimizer.step()` 之前必须等 `staging_completion`。torchtitan 把 `checkpointer.maybe_wait_for_staging()` 放在 `train_step()` 里 `clip_grad_norm_` 之后、`optimizers.step()` 之前：前向反向已经和拷贝重叠过了，只在真正要改参数时才等。这是 δ 能进一步压低的原因：staging 与整个前向反向重叠，训练只在 `step()` 前等剩余部分。
-- **GC**。staged dict 是几万个张量对象，Python 的分代 GC 会在保存期间被触发；torchtitan 在 `_save()` 前后手动 `GarbageCollection.collect()`，Megatron 的 `async_utils.py` 里有 `_disable_gc()` 上下文。
+- **staging 的正确性窗口**。`use_async_staging=True` 时拷贝在后台线程进行，训练不能在拷贝完成前修改参数——也就是 `optimizer.step()` 之前必须等 `staging_completion`。torchtitan 把 `checkpointer.maybe_wait_for_staging()` 放在 `TrainingEngine.optim_step()` 的开头，之后才裁剪梯度、更新参数：前向反向已经和拷贝重叠过了，只在真正要改参数时才等。这是 δ 能进一步压低的原因：staging 与整个前向反向重叠，训练只在 `optim_step()` 开头等剩余部分。窗口的另一端也要守住：拷贝在 stager 自己的 stream 上跑，不会自动等计算 stream，所以 torchtitan 保存前先调 `staging_stream.wait_stream(torch.accelerator.current_stream())`，否则可能在上一次 `step()` 还没写完时就开始拷。
+- **GC**。staged dict 是几万个张量对象，Python 的分代 GC 会在保存期间被触发；torchtitan 在 `_save()` 里手动调 `GarbageCollector.collect()`（`async` 模式保存前后各一次，`async_with_pinned_mem` 只在保存前），NVRx 的 worker 主循环和写盘函数都套着 `_disable_gc()`，处理完一次保存才手动 `gc.collect()`。
 
 把上面两个等待点（`staging_completion` 在 `optimizer.step()` 前、`upload_completion` 在下一次保存前）放到一条时间线上，就是 torchtitan `async_with_pinned_mem` 模式下"谁等谁"的完整关系：
 
@@ -665,10 +673,10 @@ sequenceDiagram
     ST-->>T: 立即返回 staging_completion future
     T->>EX: execute_save(staged dict)，得到 upload_completion future
     Note over T,ST: step k+1 的前向、反向与 D2H 拷贝重叠
-    T->>T: forward / backward / clip_grad_norm_
+    T->>T: forward / backward
     ST-->>T: staging_completion 完成
     Note over T: maybe_wait_for_staging，optimizer.step 前必须等到这里
-    T->>T: optimizer.step（此后才允许改参数）
+    T->>T: 梯度裁剪、optimizer.step（此后才允许改参数）
     EX->>EX: plan，gloo reduce_scatter（不能碰 NCCL）
     EX->>FS: 写 __i_k.distcp 并 fsync
     EX->>FS: 写 .metadata.tmp 后 rename 为 .metadata
@@ -684,7 +692,7 @@ sequenceDiagram
 
 ### 1. ShardedTensor：Megatron 的"全局坐标"
 
-Megatron 早于 DTensor 建立了自己的分片描述。`megatron/core/dist_checkpointing/mapping.py` 的 `ShardedTensor` 是一个 dataclass：`key`（全局唯一名）、`data`（本地张量）、`global_shape`、`global_offset`、`axis_fragmentations`（每个轴被切成几段）、`replica_id`（这个分片在哪些维度上是复制的——DP 副本的 `replica_id` 不同，只有 `is_main_replica()` 为真的那个写）、`prepend_axis_num`（本地张量比全局少几维，PP 下把层号作为前置轴）、`flattened_range`（分布式优化器的连续缓冲切片）、`allow_shape_mismatch`（词表 padding 之类允许全局形状不一致的张量）。构造函数 `ShardedTensor.from_rank_offsets()` 从 `(axis, rank, size)` 三元组算出 offset。
+Megatron 早于 DTensor 建立了自己的分片描述。`megatron/core/dist_checkpointing/mapping.py` 的 `ShardedTensor` 是一个 dataclass：`key`（全局唯一名）、`data`（本地张量）、`global_shape`、`global_offset`、`axis_fragmentations`（每个轴被切成几段）、`replica_id`（这个分片在哪些维度上是复制的——DP 副本的 `replica_id` 不同，只有 `is_main_replica()` 为真的那个写）、`prepend_axis_num`（本地张量比全局少几维，PP 下把层号作为前置轴）、`allow_shape_mismatch`（词表 padding 之类允许全局形状不一致的张量）。构造函数 `ShardedTensor.from_rank_offsets()` 从 `(axis, rank, size)` 三元组算出 offset。
 
 同一文件里还有三个类：
 
@@ -696,22 +704,60 @@ Megatron 早于 DTensor 建立了自己的分片描述。`megatron/core/dist_che
 
 ### 2. serialization 与 strategies
 
-`megatron/core/dist_checkpointing/serialization.py` 的 `save(sharded_state_dict, checkpoint_dir, sharded_strategy, common_strategy, async_sharded_save, ...)` 按七步走：应用 factories → 剥离 `LocalNonpersistentObject` → 抽出所有 `ShardedBase` → 其余对象由 rank 0 写 `common.pt` → 校验分片完整性（`validation.py` 的 `validate_sharding_integrity()`：每个全局张量的每一块恰好被一个 main replica 覆盖）→ 用 `sharded_strategy` 写分片 → 写 `metadata.json`（`core.py` 的 `CheckpointingConfig`：`sharded_backend`、版本）。`load()` 对称，多一个 `strict` 参数（`validation.py` 的 `StrictHandling` 枚举：`assume_ok_unexpected` / `log_unexpected` / `raise_all` / `return_all` 等八种，对应 `--dist-ckpt-strictness`）。
+`megatron/core/dist_checkpointing/serialization.py` 的 `save(sharded_state_dict, checkpoint_dir, sharded_strategy, async_sharded_save, ...)` 分六步：
 
-`strategies/` 是可插拔后端，`base.py` 定义 `SaveShardedStrategy` / `LoadShardedStrategy` / `AsyncSaveShardedStrategy`：
+1. 应用 factories，剥离 `LocalNonpersistentObject`。
+2. 抽出所有 `ShardedBase`（`ShardedTensor` 与 `ShardedObject`），剩下的 `args`、`iteration`、调度器状态等是公共状态。
+3. 校验分片完整性（`validation.py` 的 `validate_sharding_integrity()`）：每个全局张量的每一块恰好被一个 main replica 覆盖。
+4. 把公共状态整个包成一个 key 为 `common_state` 的 `ShardedObject`，`replica_id` 填本 rank 号，于是只有 rank 0 是 main replica、只有它写。
+5. 用 `sharded_strategy` 把 `common_state` 和所有分片一起写成 DCP 文件。
+6. 各 rank 都写完后，rank 0 写 `metadata.json`（`core.py` 的 `CheckpointingConfig`：`sharded_backend` 与版本）；开了 `verify_integrity` 再写一份哈希清单。
 
-- `strategies/torch.py` 的 `TorchDistSaveShardedStrategy` / `TorchDistLoadShardedStrategy`：默认后端 `torch_dist`。`mcore_to_pyt_state_dict()` 把 `ShardedTensor` 翻译成 PyTorch 的 `ShardedTensor`（legacy 分片抽象，DCP 支持它）；`MCoreSavePlanner` / `MCoreLoadPlanner` 继承 DCP 的 `DefaultSavePlanner` / `DefaultLoadPlanner`，加上 `replica_id` 感知的去重（`keep_only_main_replica=True`——比 DCP 按字节均衡的去重更贴合 Megatron 的复制语义）与 `allow_shape_mismatch` 处理；写入用 `strategies/filesystem_async.py` 的 `FileSystemWriterAsync`——`FileSystemWriter` 的子类，把 `write_data` 拆成"准备"（在训练进程）与"执行"（在后台进程），`separation_hint` 可以把某个前缀的张量单独成文件；`cached_metadata=True` 时缓存全局 `Metadata`，`state_dict_saver.py` 的 `save_state_dict_async_plan()` 与 `verify_global_md_reuse()` 负责判断能否复用。所以**Megatron `torch_dist` 目录里的 `.distcp` 与 `.metadata` 就是 DCP 的文件**，用 `dcp.load` 或 `FileSystemReader` 能直接读（key 是 Megatron 的 `ShardedTensor.key`）。
+第 4 步让目录里只剩一种数据文件：公共状态不再单独写 `common.pt`。加载侧两种都认，`load_common_state_dict()` 先找 `common.pt`，没有才从 DCP 文件里读 `common_state`，所以旧 checkpoint 照常能加载。自己写的脚本如果直接 `torch.load("common.pt")` 拿 `args`，要改成调这个函数。
+
+`load()` 对称，多一个 `strict` 参数（`validation.py` 的 `StrictHandling` 枚举：`assume_ok_unexpected` / `log_unexpected` / `raise_all` / `return_all` 等八种，对应 `--dist-ckpt-strictness`）。
+
+真正的读写在 `strategies/` 里：
+
+- `strategies/torch.py` 的 `TorchDistSaveShardedStrategy` / `TorchDistLoadShardedStrategy`：后端 `torch_dist`。`mcore_to_pyt_state_dict()` 把 `ShardedTensor` 翻译成 PyTorch 的 `ShardedTensor`（legacy 分片抽象，DCP 支持它）；`MCoreSavePlanner` / `MCoreLoadPlanner` 继承 DCP 的 `DefaultSavePlanner` / `DefaultLoadPlanner`，加上 `replica_id` 感知的去重（`keep_only_main_replica=True`——比 DCP 按字节均衡的去重更贴合 Megatron 的复制语义）与 `allow_shape_mismatch` 处理。同步的 `save()` 直接调 PyTorch 的 `checkpoint.save` + `FileSystemWriter`，异步的 `async_save()` 换成 NVRx 的写入器（下一节）。所以**Megatron `torch_dist` 目录里的 `.distcp` 与 `.metadata` 就是 DCP 的文件**，用 `dcp.load` 或 `FileSystemReader` 能直接读（key 是 Megatron 的 `ShardedTensor.key`）。
 - `strategies/fully_parallel.py` 的 `FullyParallelSaveStrategyWrapper`：包在任何 save 策略外面，用 `distribute_main_replicas_with_precomputed_distribution()` 在 DP 组内重新分配"谁是 main replica"——原本 DP rank 0 写全部模型参数、其他 rank 空闲，改成按字节贪心摊到所有 DP rank，让每个 rank 写的量接近均衡。`do_cache_distribution=True` 时缓存分配结果。这是 `--ckpt-fully-parallel-save`（默认开）。`FullyParallelLoadStrategyWrapper` 对称：每个 rank 读一部分，再用 `exchange_utils.py` 的 broadcast / gather 分发给需要的 rank（`--ckpt-fully-parallel-load`，默认关；`ckpt_fully_parallel_load_exchange_algo` 选算法）。
-- `strategies/async_utils.py`：`AsyncRequest`（写函数 + 参数 + finalize 回调）、`TemporalAsyncCaller`（每次保存起一个进程）、`PersistentAsyncCaller`（常驻 worker，`--use-persistent-ckpt-worker`）、`AsyncCallsQueue`。`megatron/training/async_utils.py` 的 `schedule_async_save()` 入队，`maybe_finalize_async_save()` 在训练循环里每步检查一次是否有完成的请求、执行 finalize（写 tracker 文件、清理旧 checkpoint）。
-- `strategies/nvrx.py`：`async_strategy="nvrx"`（默认）时把异步部分委托给 nvidia-resiliency-ext 的 `checkpointing.async_ckpt` 实现；`"mcore"` 用内置实现。两者接口一致。
+- `strategies/nvrx.py`：检查 NVRx 是否装了、版本够不够（至少 0.7.1），并把写函数、参数、finalize 回调包成 NVRx 的 `AsyncRequest`。
 
-### 3. 分布式优化器的四种分片
+### 3. 异步保存：NVRx 的常驻 worker
+
+Megatron 自己不再带异步写入的实现，`--async-save` 全部交给 NVRx（nvidia-resiliency-ext）的 `checkpointing.async_ckpt`，并且必须同时开 `--use-persistent-ckpt-worker`，否则参数检查直接断言失败。没装 NVRx 时同步保存不受影响，异步保存抛 `ModuleNotFoundError`。
+
+每个训练进程旁边有一个 `spawn` 出来的 worker 进程（`PersistentAsyncCaller`），启动训练时就预热好，之后一直活着。两个进程之间有三条队列：
+
+![Megatron 异步保存时训练进程、NVRx worker 进程与三条队列里的内容](/img/in-post/distributed-checkpoint-nvrx-async-worker.svg)
+
+一次保存按编号走：
+
+1. **plan（训练进程）**：`save_state_dict_async_plan()` 算出本 rank 写哪些块，得到一个 `AsyncRequest`：写函数、参数、finalize 回调，外加一个负责把张量拷到主机的 `preload_fn`。
+2. **入队**：`schedule_async_call()` 往 `preload_q` 放一个编号，往 `queue` 放请求。请求里的 GPU 张量只传 CUDA IPC 句柄，不传字节。
+3. **等拷贝**：训练主线程停在 `preload_q.join()`。worker 拿到句柄后自己把显存拷进它的主机内存，拷完 `task_done()`，主线程才继续。**δ 就是第 1 步加这段等待**，写盘不在里面。
+4. **写盘（worker）**：写 `.distcp` 并 `fsync`，写完把编号放进 `comp_q`。
+5. **finalize（训练进程）**：训练循环每步调一次 `maybe_finalize_async_save(blocking=False)`，看 `comp_q` 里有没有编号，再做一次集合通信确认所有 rank 都写完了。都写完才执行回调，依次写 `.metadata`、`metadata.json`、`latest_checkpointed_iteration.txt`。
+
+**说明**：
+
+- **提交标记由训练进程写**。DCP 的 `async_save` 把 `.metadata` 也放在后台写，这里则留到训练循环里某一步的 finalize。worker 写完之后、下一次检查之前任务挂掉，数据文件齐全但没有标记，这份 checkpoint 不算数。
+- **等待发生在保存当步**。torchtitan 的 `async_with_pinned_mem` 把拷贝与下一步的前向反向重叠，只在 `optim_step()` 开头等；这里主线程原地等拷贝完，所以不需要另外守"改参数之前"那个窗口。
+- **`--async-ckpt-use-cpu-shm`**：改由训练进程先把张量拷进 `/dev/shm`，再把共享内存交给 worker。用在 CUDA IPC 资源紧张的机器（如多节点 NVLink）上，代价是 `/dev/shm` 要放得下本 rank 的全部 checkpoint 字节。
+
+**计划缓存**：第 1 步的 plan 要在所有 rank 之间 gather，规模大了很慢。`--ckpt-assume-constant-structure` 打开后：
+
+1. 进程内第一次保存时，每个 rank 给自己要写的块算哈希，一次 all-reduce 求和，与加载 checkpoint 时拿到的元数据比对。一致就直接复用那份元数据，不一致才 gather 重建。
+2. 之后的保存沿用上一次的计划和元数据，不再通信。
+3. 每个 rank 仍会在本地重算自己的计划；与上次不同就抛 `RuntimeError: rank N: the local save plan differs from the previous save's…`，不会悄悄写错。
+
+### 4. 分布式优化器的四种分片
 
 `megatron/core/optimizer/distrib_optimizer.py` 的 `DistributedOptimizer.sharded_state_dict()` 按 `metadata['distrib_optim_sharding_type']` 分派到四种实现，这是 Megatron checkpoint 里最能体现"格式决定可重分片性"的地方：
 
 | sharding_type → 实现函数 | 磁盘表达 | 可重分片性 | 代价 |
 |---|---|---|---|
-| `dp_reshardable`（默认）→ `sharded_param_state_dp_reshardable` | 每个 bucket 的连续缓冲切片，`ShardedTensor` 带 `flattened_range` | 只能变 DP 度 | 零通信、零拷贝 |
+| `dp_reshardable`（默认）→ `sharded_param_state_dp_reshardable` | 每个 bucket 是一个一维全局张量（不含桶尾 padding），各 rank 存自己那一段 | 只能变 DP 度 | 零通信、零拷贝 |
 | `fully_reshardable`（`--dist-ckpt-optim-fully-reshardable`）→ `sharded_param_state_fully_reshardable` | 每个参数的 fp32 主副本与两个矩按模型张量的分片描述存（与模型参数同坐标） | TP/PP/EP/DP 任意 | 保存时要把连续缓冲按参数切开、加载时合回；额外内存与时间 |
 | `fully_sharded_model_space` → `sharded_param_state_fs_model_space` | 同上的旧实现 | 同上 | 标注将废弃 |
 | `dp_zero_gather_scatter` → `sharded_param_state_dp_zero` | DP rank 0 gather 全部后写 | 只能变 DP 度 | 通信量大；标注将废弃 |
@@ -722,37 +768,43 @@ Table: DistributedOptimizer 的四种分片
 
 ![dp_reshardable 与 fully_reshardable 在 bucket 上的切法](/img/in-post/distributed-checkpoint-optimizer-bucket-sharding.svg)
 
-- `dp_reshardable`：磁盘上一块 = "bucket b 的字节 [15, 30)"（`ShardedTensor` + `flattened_range`），切分线落在 p0、p2 内部；TP 变 → 参数大小与排列变 → 字节区间不再对应任何东西。
+- `dp_reshardable`：磁盘上一块 = "bucket b 的第 15 到第 29 个元素"。整个 bucket 的 `exp_avg` 是一个一维 `ShardedTensor`，rank 的区间再按参数边界分成几个小块，全局坐标是桶内的位置。DP 变 → 还是同一个一维张量，重新求交集就行；TP 变 → 参数大小与排列变 → 桶内的位置不再对应原来的参数。
 - `fully_reshardable`：磁盘上一块 = "p1 的 exp_avg 的第 j 块"（与模型参数同全局坐标）。保存时把 rank 持有的字节区间按参数边界切开、还原成参数形状；加载时反向——多一次切拼，换来 TP/PP/EP/DP 任意变。
 
-默认的 `dp_reshardable` 之所以只能变 DP，是因为 bucket 的边界与切分依赖 `DistributedOptimizer` 内部的参数排列——同一个模型在 TP=4 与 TP=8 下 bucket 里的字节顺序不同。想换 TP/PP 加载，保存时就得用 `fully_reshardable`。`distrib_optim_fully_reshardable_mem_efficient` 是它的省内存变体（gloo 通信、单 rank 写）。`--no-ckpt-fully-parallel-save` 会让 `dp_reshardable` 格式连 DP 都不能变（`CheckpointConfig.fully_parallel_save` 的文档说明如此）。
+默认的 `dp_reshardable` 之所以只能变 DP，是因为 bucket 的边界与切分依赖 `DistributedOptimizer` 内部的参数排列——同一个模型在 TP=4 与 TP=8 下 bucket 里的字节顺序不同。
 
-### 4. `CheckpointConfig` 与参数族
+变 DP 也有一个前提：**两次运行的 bucket 划分要相同**。加载时会断言每个 bucket 的元素数与 checkpoint 里记的一致，而开着 `--overlap-grad-reduce` 时，默认的 bucket 大小是 $$\max(4 \times 10^7,\ 10^6 \times \text{DP 度})$$ 个元素：DP 度不超过 40 时是常数，超过之后随 DP 度变。大规模任务打算换 DP 度恢复，就用 `--ddp-bucket-size` 把它固定下来。
 
-Megatron 0.18.0 的 CLI 参数由 dataclass 生成（[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)讲过 `megatron/training/argument_utils.py` 的 `ArgumentGroupFactory`：字段名下划线换连字符）。checkpoint 相关字段在 `megatron/training/config/training_config.py` 的 `CheckpointConfig`，对应的 CLI：
+想换 TP/PP 加载，保存时就得用 `fully_reshardable`。`distrib_optim_fully_reshardable_mem_efficient` 是它的省内存变体（gloo 通信、单 rank 写）。`--no-ckpt-fully-parallel-save` 会让 `dp_reshardable` 格式连 DP 都不能变（`CheckpointConfig.fully_parallel_save` 的文档说明如此）。
+
+### 5. `CheckpointConfig` 与参数族
+
+Megatron 的 CLI 参数由 dataclass 生成（[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)讲过 `megatron/training/argument_utils.py` 的 `ArgumentGroupFactory`：字段名下划线换连字符）。checkpoint 相关字段在 `megatron/training/config/training_config.py` 的 `CheckpointConfig`，对应的 CLI：
 
 | 字段（CLI） | 含义 |
 |---|---|
 | `save` / `load` / `save_interval`（`--save-interval`） | 目录与持久 checkpoint 间隔 |
 | `ckpt_format`（`--ckpt-format`） | `torch` \| `torch_dist`（默认）\| `torch_dcp` \| `fsdp_dtensor` |
-| `async_save`（`--async-save`） | 异步保存；只支持 `torch_dist` |
-| `async_strategy`（`--async-strategy`） | `nvrx`（默认）\| `mcore` |
-| `use_persistent_ckpt_worker` | 常驻后台 worker；`async_ckpt_cpu_priority` / `async_ckpt_io_priority` 调它的 nice 与 ionice |
-| `async_ckpt_use_cpu_shm` | 先拷到 CPU 共享内存再交给 worker（避开 CUDA IPC） |
+| `async_save`（`--async-save`） | 异步保存；支持 `torch_dist`、`torch_dcp`、`fsdp_dtensor`，必须同时开 `use_persistent_ckpt_worker` |
+| `async_strategy`（`--async-strategy`） | 只剩 `nvrx`，标注将移除 |
+| `use_persistent_ckpt_worker` | 常驻后台 worker；`async_ckpt_cpu_priority` / `async_ckpt_io_priority` 调它的 nice 与 I/O 类 |
+| `async_ckpt_use_cpu_shm` | 训练进程先拷到 CPU 共享内存再交给 worker（避开 CUDA IPC） |
+| `dist_ckpt_workers` | 每个 rank 写几个文件（默认 1），只对异步保存生效 |
+| `save_retain_interval` | 每隔多少步永久留一个 checkpoint，其余的存好下一个就删；必须是 `save_interval` 的整数倍 |
 | `fully_parallel_save`（`--no-ckpt-fully-parallel-save` 关） | DP 组内分摊写入；`fully_parallel_load`（`--ckpt-fully-parallel-load`） |
 | `ckpt_assume_constant_structure` | 结构不变 → 缓存计划与全局元数据 |
 | `dist_ckpt_optim_fully_reshardable` | 分布式优化器用 `fully_reshardable` 格式 |
 | `dist_ckpt_strictness` | 加载时 key 不匹配的处理（`StrictHandling`） |
 | `ckpt_load_validate_sharding_integrity` | 加载时校验每块恰被一个 main replica 访问 |
-| `non_persistent_save_interval` / `non_persistent_ckpt_type`（`global` \| `local` \| `in_memory`）/ `non_persistent_local_ckpt_dir` / `non_persistent_local_ckpt_algo`（`fully_parallel` \| `atomic`） | 第九章的本地 checkpoint |
-| `replication` / `replication_jump` / `replication_factor` | 本地 checkpoint 的跨节点副本（借 nvidia-resiliency-ext） |
-| `verify_integrity` | 保存时对文件做哈希清单、加载时校验 |
+| `non_persistent_save_interval` / `non_persistent_ckpt_type`（`global` \| `local`；`in_memory` 还没实现，选了断言失败）/ `non_persistent_local_ckpt_dir` / `non_persistent_local_ckpt_algo`（`fully_parallel` \| `atomic`） | 第九章的本地 checkpoint |
+| `replication` / `replication_jump` / `replication_factor` | 本地 checkpoint 的跨节点副本（借 NVRx）；要求类型为 `local`，`replication_jump` 必填，`replication_factor` 默认 2 |
+| `verify_integrity` | 保存时对文件做哈希清单、加载时校验；只支持 `torch_dist` |
 | `use_checkpoint_args` / `use_mp_args_from_checkpoint_args` | 从 checkpoint 里恢复模型 / 并行参数 |
 | `no_load_optim` / `no_load_rng` / `finetune` | 部分加载 |
 
 Table: CheckpointConfig 的字段与 CLI
 
-`megatron/training/checkpointing.py` 的 `save_checkpoint()` 是把这些串起来的地方：`generate_state_dict()` 组 dict → 按 `ckpt_format` 选路径（`torch_dist` 走 `dist_checkpointing.save()`，可传 `async_sharded_save=True` 得到 `AsyncRequest`）→ `--async-save` 时 `schedule_async_save()`，finalize 回调里写 `latest_checkpointed_iteration.txt`（`get_checkpoint_tracker_filename()`）——这个文件是 Megatron 的"提交标记"，晚于全部数据文件写，加载时 `read_metadata()` 读它决定加载哪个 iteration。`load_checkpoint()` 先 `_load_base_checkpoint()` 按 `_get_checkpoint_format()` 判断目录格式（`auto_detect_ckpt_format`），`torch_dist` 时先加载 `common.pt` 拿 `args`、再 `generate_state_dict()` 造出带 `ShardedTensor` 的"空"模板（`is_loading=True`）、交给 `dist_checkpointing.load()` 填充。`fix_query_key_value_ordering()` 处理 `checkpoint_version` < 2.0 的 QKV 布局——这是版本兼容在代码里的形状。
+`megatron/training/checkpointing.py` 的 `save_checkpoint()` 是把这些串起来的地方：`generate_state_dict()` 组 dict → 按 `ckpt_format` 选路径（`torch_dist` 走 `dist_checkpointing.save()`，可传 `async_sharded_save=True` 得到 `AsyncRequest`）→ `--async-save` 时 `schedule_async_save()`，finalize 回调里写 `latest_checkpointed_iteration.txt`（`get_checkpoint_tracker_filename()`）——这个文件是 Megatron 的"提交标记"，晚于全部数据文件写，加载时 `read_metadata()` 读它决定加载哪个 iteration。`load_checkpoint()` 先 `_load_base_checkpoint()` 按 `_get_checkpoint_format()` 判断目录格式（`auto_detect_ckpt_format`），`torch_dist` 时先用 `load_common_state_dict()` 拿 `args`、再 `generate_state_dict()` 造出带 `ShardedTensor` 的"空"模板（`is_loading=True`）、交给 `dist_checkpointing.load()` 填充。`fix_query_key_value_ordering()` 处理 `checkpoint_version` < 2.0 的 QKV 布局——这是版本兼容在代码里的形状。
 
 ## 八、DeepSpeed 与 torchtitan
 
@@ -762,15 +814,18 @@ DeepSpeed 的 checkpoint 抽象在 `deepspeed/runtime/checkpoint_engine/checkpoi
 
 | 实现 | 选择条件 | 行为 |
 |---|---|---|
-| TorchCheckpointEngine | 默认 | torch.save / torch.load |
-| FastCheckpointEngine | checkpoint.writer 配置存在、decoupled=false | 双缓冲 io_buffer_size（默认 64 MB）的流式写； data_parallel = replica ∣ socket ∣ machine 决定 DP 副本 内谁写（越粗的单位写的 rank 越少） |
-| DecoupledCheckpointEngine | writer.decoupled = true | spawn 一个常驻子进程，save 只是把 state_dict 放进 mp.SimpleQueue，commit 时写 latest；即 DeepSpeed 的异步保存 |
-| NebulaCheckpointEngine | nebula.enabled | Azure Nebula 服务 |
-| DataStatesCheckpointEngine | datastates.enabled | DataStates-LLM 的异步多级引擎 |
+| TorchCheckpointEngine | 默认 | torch.save / torch.load，写完不 fsync |
+| FastCheckpointEngine | checkpoint.writer 配置存在、decoupled=false | 双缓冲 io_buffer_size（默认 256 MB）的流式写，关闭文件前 fsync； data_parallel = replica ∣ socket ∣ machine 决定 DP 副本 内谁写（越粗的单位写的 rank 越少） |
+| DecoupledCheckpointEngine | writer.decoupled = true | spawn 一个常驻子进程，save 只是把 state_dict 放进 mp.SimpleQueue，由子进程用 FastCheckpointEngine 写；即 DeepSpeed 的异步保存 |
+| DataStatesCheckpointEngine | datastates.enabled | DataStates-LLM 的异步多级引擎；没装它的包就退回 TorchCheckpointEngine |
 
 Table: DeepSpeed CheckpointEngine 的实现与选择条件
 
-`DeepSpeedEngine.save_checkpoint()`（`deepspeed/runtime/engine.py`）的流程：`checkpoint_engine.create(CheckpointCommitInfo(tag, save_dir, save_latest))` → `_save_checkpoint()` 写 `mp_rank_XX_model_states.pt`（`_get_ckpt_name()`，每个 TP×PP 位置一份、DP 副本中一份）→ ZeRO 开启时 `_save_zero_checkpoint()` 写 `zero_pp_rank_X_mp_rank_XX_optim_states.pt`（`_get_zero_ckpt_name()`，**每个 DP rank 一份**）→ `checkpoint_engine.commit()` 写 `latest` 文件。ZeRO 文件里是该 rank 的 fp32 展平缓冲区与优化器状态——它们与 DP 度、与 `zero_optimization` 的 partition 方式绑定，换 DP 度加载会因为分片形状对不上而失败。
+`DeepSpeedEngine.save_checkpoint()`（`deepspeed/runtime/engine.py`）的流程：`checkpoint_engine.create(CheckpointCommitInfo(tag, save_dir, save_latest))` → `_save_checkpoint()` 写 `mp_rank_XX_model_states.pt`（`_get_ckpt_name()`，每个 TP×PP 位置一份、DP 副本中一份）→ ZeRO 开启时 `_save_zero_checkpoint()` 写 `zero_pp_rank_X_mp_rank_XX_optim_states.pt`（`_get_zero_ckpt_name()`，**每个 DP rank 一份**）→ 各 rank `checkpoint_engine.commit()` → `dist.barrier()` → rank 0 写 `latest`（先写临时文件、fsync，再 `os.replace`）。
+
+Decoupled 模式的提交往后挪：`save_checkpoint()` 返回时子进程还在写，等到**下一个梯度累积边界**的 `engine.step()`，在更新参数之前等子进程写完（最多 300 s）、barrier、rank 0 写 `latest`。所以它能藏起来的写入时间只有一个 step；写得比一个 step 慢，多出来的部分照样停训练。这与 DCP、NVRx 可以跨很多个 step 慢慢写不同。
+
+ZeRO 文件里是该 rank 的 fp32 展平缓冲区与优化器状态——它们与 DP 度、与 `zero_optimization` 的 partition 方式绑定，换 DP 度加载会因为分片形状对不上而失败。
 
 解法是 **universal checkpoint**（`deepspeed/checkpoint/`）：离线脚本 `ds_to_universal.py` 读一个 ZeRO checkpoint，`extract_zero_shards()` 把每个 DP rank 的展平缓冲按参数切开（`dump_param_fragment()`：每个参数每个状态一个文件片段），`merge_tp_slices()` 把 TP 切片按 `reshape_meg_2d.py` 的规则合成完整张量（ZeRO-3 走 `merge_zero3_slices()`），输出一个"每参数一个目录、每个状态一个 `.pt`"的与并行无关的布局，并写 `latest_universal`。加载时 JSON 配 `"checkpoint": {"load_universal": true}`，`engine.load_checkpoint()` 走 `load_universal_checkpoint()` 分支，`deepspeed/checkpoint/universal_checkpoint.py` 的 `load_hp_checkpoint_state()` 按当前 TP rank / world size 从完整张量切出本 rank 的那份、再装进 ZeRO 的展平缓冲。
 
@@ -778,17 +833,22 @@ Table: DeepSpeed CheckpointEngine 的实现与选择条件
 
 ### 2. torchtitan：`CheckpointManager` 怎么包 DCP
 
-torchtitan v0.3.0 把 checkpoint 放在 `torchtitan/components/checkpointer/`：`base.py` 的 `BaseCheckpointManager`（`load` / `save` / `maybe_wait_for_staging` / `maybe_wait_for_saving` / `close` 五个接口）与 `ModelWrapper`，`dcp.py` 的 `CheckpointManager`（DCP 实现），`torch_checkpointing.py` 的 `TorchCheckpointingManager`（另一套基于外部 `torch_checkpointing` 包的实现，本文不展开）。`components/checkpoint.py` 只是兼容性重导出。
+torchtitan 把 checkpoint 放在 `torchtitan/components/checkpointer/`：`base.py` 的 `BaseCheckpointManager`（`load` / `save` / `maybe_wait_for_staging` / `maybe_wait_for_saving` / `close` 五个接口）与 `ModelWrapper`，`dcp.py` 的 `CheckpointManager`（DCP 实现），`torch_checkpointing.py` 的 `TorchCheckpointingManager`（另一套基于外部 `torch_checkpointing` 包的实现，本文不展开）。
 
 `CheckpointManager` 的要点：
 
-- **配置**：`BaseCheckpointManager.Config` 有 `enable`、`folder`、`interval`、`keep_latest_k`（默认 10）、`load_step`、`initial_load_path` / `initial_load_model_only` / `initial_load_in_hf`、`last_save_model_only` / `last_save_in_hf`、`export_dtype`、`exclude_from_loading`、`enable_first_step_checkpoint`、`create_seed_checkpoint`；`CheckpointManager.Config` 加 `async_mode`：`disabled` / `async` / `async_with_pinned_mem`。
-- **states 字典**：构造时把 `MODEL: ModelWrapper(model_parts)`、`OPTIMIZER: optimizers`、`DATALOADER: dataloader`、`LR_SCHEDULER: lr_schedulers` 合进用户传的 `states`（`Trainer` 传 `{"train_state": self}`）。`_flattened_model_states_sd()` 在保存前把 `MODEL` 的内容提到顶层（key 直接是参数 FQN），这样导出的 checkpoint 与 HF 格式转换更直接。
+- **配置**：`checkpointer=None` 就是不存。`BaseCheckpointManager.Config` 的字段按用途分：
+  - 存在哪、多久一次、留几个：`folder`（可以是 fsspec 支持的远程地址）、`interval`（默认 500）、`keep_latest_k`（默认 10，0 是全留）、`enable_first_step_checkpoint`。
+  - 从哪加载：`load_step`、`initial_load_path` / `initial_load_model_only` / `initial_load_in_hf`、`exclude_from_loading`。
+  - 最后一步怎么存：`last_save_model_only`（默认开）/ `last_save_in_hf`、`export_dtype`。
+  - 异步：`async_mode`，取 `disabled` / `async` / `async_with_pinned_mem`。
+- **states 字典**：构造时把 `MODEL`、`OPTIMIZER`、`LR_SCHEDULER`（开了 EMA 再加 `EMA`）合进调用者传的 `extra_states`，数据加载器和 `train_state` 就在后者里。`_flattened_model_states_sd()` 在保存前把 `MODEL` 的内容提到顶层（key 直接是参数 FQN），这样导出的 checkpoint 与 HF 格式转换更直接。
 - **`dcp_save()`**：`async` 模式调 `dcp.async_save(state_dict, checkpoint_id, process_group=self.pg)`——`self.pg` 是构造时 `dist.new_group(backend="gloo")` 建的；`async_with_pinned_mem` 模式额外传 `async_checkpointer_type=AsyncCheckpointerType.PROCESS` 与 `async_stager=self.stager`，stager 是 `DefaultStager(StagingOptions(use_pinned_memory=True, use_shared_memory=True, use_async_staging=True, use_non_blocking_copy=True))`，第一次保存时懒创建、`close()` 时释放；`disabled` 调 `dcp.save`。`to_hf=True` 时先用 `sd_adapter.to_hf()` 转 key、再用 `HuggingFaceStorageWriter` 写 safetensors，分片写完后 `consolidate_safetensors_files_on_every_rank()` 合并。
-- **`_save()`**：`_should_save()` 判定（间隔、首步、末步）→ `maybe_wait_for_saving()` 等上一次的 `save_future` → `_create_checkpoint_id()` 得到 `folder/step-N` → 按模式保存，记录 `staging_future` / `save_future` → `_purge_stale_checkpoints()`：超过 `keep_latest_k` 的目录路径放进 `purge_queue`，由一个 daemon `purge_thread` 在后台 `rmtree`——删除几百 GB 的目录在 PFS 上要几十秒，不能挡训练。
-- **训练循环里的位置**：`Trainer.train_step()` 在 `clip_grad_norm_()` 之后、`optimizers.step()` 之前调 `checkpointer.maybe_wait_for_staging()`；`train()` 主循环每步之后调 `checkpointer.save(self.step, last_step=...)`。第六章第 5 节讲过为什么放这里。
+- **`_save()`**：`_should_save()` 判定（间隔、首步、末步）→ `maybe_wait_for_saving()` 等上一次的 `save_future` → `_purge_stale_checkpoints()` 腾位置 → `_create_checkpoint_id()` 得到 `folder/step-N` → 按模式保存，记录 `staging_future` / `save_future`。清理排在保存之前：只留 `keep_latest_k - 1` 个完整的 checkpoint，没有提交标记的残缺目录也一并清掉，路径放进 `purge_queue`，由一个 daemon `purge_thread` 在后台删——删除几百 GB 的目录在 PFS 上要几十秒，不能挡训练。
+- **最后一步**：默认只存模型参数，写到 `exports/step-N`，**不能用来续训**。打算接着训，就设 `last_save_model_only=False`。
+- **训练循环里的位置**：`TrainingEngine.optim_step()` 一开头调 `checkpointer.maybe_wait_for_staging()`，然后才裁剪梯度、更新参数；主循环每步之后调 `TrainingEngine.save_checkpoint(last_step=...)`。第六章第 5 节讲过为什么放这里。
 - **`ModelWrapper` 的 storage 稳定性**：`state_dict()` 返回缓存的 dict，值与参数共享 storage；由 hook 产出的新张量（如把融合参数拆开的 hook）用 `copy_` 刷进旧缓冲而不是替换——为的是让 `StateDictStager` 的按 storage 缓存命中，pinned 缓冲跨保存复用。
-- **`_load()`**：`_find_load_step()` 扫描 `step-*` 目录取最大；`_states_to_load(model_only)` 决定装哪些 key（`exclude_from_loading` 可排除 `dataloader` 等）；`dcp_load()` 调 `dcp.load(states, checkpoint_id)`，`initial_load_in_hf` 时用 `HuggingFaceStorageReader` 加 `sd_adapter.from_hf()`。
+- **`load()`**：`_find_load_step()` 扫描 `step-*` 目录，只认里面有 `.metadata` 的，取步数最大的；`_states_to_load(model_only)` 决定装哪些 key（`exclude_from_loading` 可排除 `dataloader` 等）；`_load_checkpoint()` 调 `dcp.load(state_dict, checkpoint_id)`，从 HF 权重初始化时换成 HF 的 storage reader 加 `sd_adapter.from_hf()`。
 
 ## 九、多级存储与存多久一次
 
@@ -803,13 +863,13 @@ torchtitan v0.3.0 把 checkpoint 放在 `torchtitan/components/checkpointer/`：
 
 Table: 两级 checkpoint 存储的分工
 
-一级 checkpoint 的问题是"节点坏了它的分片就没了"，解法是**副本**：每个 rank 的本地分片同时发一份给另外一个或几个节点（走 NCCL / RDMA，带宽远高于 PFS）。恢复时坏节点的替代者从持有副本的邻居节点拿数据，其余节点从自己的本地盘读——整个恢复不碰 PFS。Megatron 的 `non_persistent_ckpt_type="local"` 加 `--replication --replication-jump J --replication-factor F` 就是这个模型：`megatron/training/training.py` 从 nvidia-resiliency-ext 导入 `LocalCheckpointManager` 与 `CliqueReplicationStrategy`，rank $$n$$ 的副本放在 $$n + J, n + 2J, \ldots$$；`non_persistent_local_ckpt_algo` 的 `fully_parallel` / `atomic` 决定本地写法。以 8 个节点、J=2、F=3 为例，副本的放置是：
+一级 checkpoint 的问题是"节点坏了它的分片就没了"，解法是**副本**：每个 rank 的本地分片同时发一份给另外一个或几个节点（走 NCCL / RDMA，带宽远高于 PFS）。恢复时坏节点的替代者从持有副本的邻居节点拿数据，其余节点从自己的本地盘读——整个恢复不碰 PFS。Megatron 的 `non_persistent_ckpt_type="local"` 加 `--replication --replication-jump J --replication-factor F` 就是这个模型：`megatron/training/training.py` 从 NVRx 导入 `LocalCheckpointManager` 与 `CliqueReplicationStrategy`，rank $$n$$ 的副本放在 $$n + J, n + 2J, \ldots$$；`non_persistent_local_ckpt_algo` 的 `fully_parallel` / `atomic` 决定本地写法。以 8 个节点、J=2、F=3 为例，副本的放置是：
 
 ![本地 checkpoint 的副本放置（8 节点，replication_jump J=2，replication_factor F=3）](/img/in-post/distributed-checkpoint-local-checkpoint-replica-placement.svg)
 
 恢复路径：节点 3 故障 → 替代节点上线 → 从节点 5（+J）或节点 7（+2J）拉回 S3；其余节点从本机 NVMe 读自己的 S_n。整个恢复不碰 PFS。
 
-DCP 侧 `staging.py` 的 `_ReplicationStager` 与 `_pg_transport.py` 的 `PGTransport`（通过进程组直接传 state_dict）是同一思路的构件，2.13 里仍是内部 API，torchft 用后者做副本组之间的状态同步（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的[「恢复：从邻居拉参数而不是从存储读」](/fault-tolerance-and-elastic-training.html#4-恢复从邻居拉参数而不是从存储读)）。
+DCP 侧 `staging.py` 的 `_ReplicationStager` 与 `_pg_transport.py` 的 `PGTransport`（通过进程组直接传 state_dict）是同一思路的构件，仍是内部 API，torchft 用后者做副本组之间的状态同步（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的[「恢复：从邻居拉参数而不是从存储读」](/fault-tolerance-and-elastic-training.html#4-恢复从邻居拉参数而不是从存储读)）。
 
 多级存储改变了 Young 公式里的两个量：一级 checkpoint 的 δ 更小（本地写），所以 τ₁ 可以更短；二级只需要保证"节点整批丢失"这种低频事件下的恢复，τ₂ 可以按更低的故障率算。
 
@@ -872,7 +932,20 @@ Table: 代入 Llama 3：几个 δ 下的 τ_opt 与浪费
 
 ### 4. 校验、保留与版本兼容
 
-**校验**。一个 checkpoint 目录"完整"的判据是提交标记的存在：DCP 的 `.metadata`（fsync 后原子 rename）、Megatron 的 `latest_checkpointed_iteration.txt`（异步保存的 finalize 回调里写）、DeepSpeed 的 `latest`（`commit()` 里写）。三者都要求**数据文件全部 fsync 之后才写标记**——`FileSystemWriter(sync_files=True)` 默认如此，关掉它保存会快但崩溃时可能留下"标记在、数据不全"的目录。内容级校验：Megatron 的 `verify_integrity=True` 在保存时 `save_integrity_manifest()` 对每个文件算哈希、加载时 `verify_integrity_manifest()` 比对（`dist_checkpointing/validation.py`）；`ckpt_load_validate_sharding_integrity` 检查每块恰好被一个 main replica 访问。最可靠的校验是**加载一次**：写完后在另一组进程里 `dcp.load` 到 `_EmptyStateDictLoadPlanner`（`default_planner.py`，从 metadata 重建空 state_dict 再填充）并比对若干张量的 checksum——练手项目的 `reshard_check.py` 顺带做这件事。
+**校验**。一个 checkpoint 目录"完整"的判据是提交标记的存在：DCP 的 `.metadata`（fsync 后原子 rename）、Megatron 的 `latest_checkpointed_iteration.txt`（异步保存的 finalize 回调里写）、DeepSpeed 的 `latest`（barrier 之后 rank 0 写）。标记要可信，**数据文件必须先 fsync 再写标记**，三家做得不一样：
+
+| 写入路径 | 数据文件 fsync | 标记文件 fsync |
+|---|---|---|
+| DCP `FileSystemWriter`（torchtitan、Megatron 同步保存） | 默认开（`sync_files=True`） | 是，再原子 `rename` |
+| NVRx `FileSystemWriterAsync`（Megatron 异步保存） | 是 | 是，再原子 `rename` |
+| DeepSpeed Fast / Decoupled | 是 | 是，再 `os.replace` |
+| DeepSpeed 默认的 `TorchCheckpointEngine` | **否** | 是，再 `os.replace` |
+
+Table: 三框架写数据文件与提交标记时的 fsync
+
+前两行的标记指 `.metadata`。最后一行的后果是：节点在写完 `latest` 后不久掉电或内核崩溃，可能留下"标记在、数据不全"的目录；进程自己崩溃没有这个问题，页缓存还在。把 `FileSystemWriter` 的 `sync_files` 关掉也一样。
+
+内容级校验：Megatron 的 `verify_integrity=True` 在保存时 `save_integrity_manifest()` 对每个文件算哈希、加载时 `verify_integrity_manifest()` 比对（`dist_checkpointing/validation.py`）；`ckpt_load_validate_sharding_integrity` 检查每块恰好被一个 main replica 访问。最可靠的校验是**加载一次**：写完后在另一组进程里 `dcp.load` 到 `_EmptyStateDictLoadPlanner`（`default_planner.py`，从 metadata 重建空 state_dict 再填充）并比对若干张量的 checksum——练手项目的 `reshard_check.py` 顺带做这件事。
 
 **保留**。每 3.5 分钟 5.7 TB 不能全留。常见策略是三层：
 
@@ -880,12 +953,12 @@ Table: 代入 Llama 3：几个 δ 下的 τ_opt 与浪费
 2. **每 N 小时留一个**：供 loss spike 回退——[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)里 PaLM 的做法要回退到 spike 前约 100 步。
 3. **里程碑永久保留**：每 1000 亿 token 之类。
 
-Megatron 的 `cleanup_old_non_persistent_checkpoint()` 只管一级本地 checkpoint 的清理（`leave_ckpt_num`），二级由外部脚本管。删除本身要异步——`_async_delete_checkpoint_impl()`、torchtitan 的 `purge_thread` 都是为此。
+Megatron 的持久 checkpoint 用 `--save-retain-interval` 对应第 2 层：只有步数落在这个间隔上的永久留下，其余的在新 checkpoint 存好后删掉，不设就全留。非持久的 checkpoint 由 `cleanup_old_non_persistent_checkpoint()` 单独清理。删除本身要异步——`_async_delete_checkpoint_impl()`、torchtitan 的 `purge_thread` 都是为此。
 
 **版本兼容**。三个层次：
 
-1. **格式版本**：DCP 的 `Metadata.version`（"1.0.0"）与 `_version.py` 里对 2.3 以前展平方式的兼容判断；Megatron `metadata.json` 的 `sharded_backend` 与 `sharded_backend_version`。
-2. **内容版本**：Megatron 的 `checkpoint_version` 3.0，`fix_query_key_value_ordering()` 兼容 < 2.0 的 QKV 交错布局。
+1. **格式版本**：DCP 的 `Metadata.version`（"1.0.0"）与 `_version.py` 里对 2.3 以前展平方式的兼容判断。这个版本号不能说明全部：2.15 给 `TensorProperties` 加了 `strides`，2.14 及更早版本读不了新文件，版本号却没变（第四章第 4 节）；Megatron `metadata.json` 的 `sharded_backend` 与 `sharded_backend_version`。
+2. **内容版本**：Megatron 的 `checkpoint_version` 3.1，`fix_query_key_value_ordering()` 兼容 < 2.0 的 QKV 交错布局，< 3.1 的分布式优化器状态在加载时转换旧的 dtype key。
 3. **框架版本**：`args` 存进 checkpoint，`check_checkpoint_args()` 加载时比对。
 
 实践原则是：checkpoint 目录里必须能找到写它的框架 commit 与配置；升级框架前先用新版本加载旧 checkpoint 跑 10 步比对 loss。`DefaultLoadPlanner(allow_partial_load=True)` 与 Megatron 的 `dist_ckpt_strictness=log_unexpected` 是处理"新版本多了一个 buffer"这类小差异的开关。
@@ -1051,9 +1124,10 @@ def main():
         loss = model(x).float().logsumexp(-1).mean()
         loss.backward()
         if stager is not None and fut is not None:
-            fut.staging_completion.result()                # 等 staging 结束再改参数（torchtitan 放在 optimizer.step 前）
+            fut.staging_completion.result()                # 等 staging 结束再改参数（torchtitan 放在 optim_step 开头）
         opt.step(); opt.zero_grad()
-        torch.cuda.synchronize(); step_times.append(time.perf_counter() - t0)
+        torch.cuda.synchronize()                          # 计时，也保证 opt.step 写完了才开始 staging
+        step_times.append(time.perf_counter() - t0)
 
         if step == args.save_at:
             state["app"].extra["step"] = step
@@ -1173,19 +1247,19 @@ if __name__ == "__main__":
 - **单文件**：rank-0 汇总撞三堵墙：主机内存放不下、单网卡 114 s、单写入者 19–95 min → δ 十分钟量级 → 浪费 1/3。
 - **分片写**：每卡 350 MB（405B/16K）；由 PFS 聚合带宽决定，秒级；DP 副本去重；计划阶段的集合通信要缓存。
 - **DCP**：save = `local_step` → `reduce_scatter` → `write_data` → `all_reduce`；Planner 决定谁写什么、Storage 写文件、Metadata 记全局形状与块坐标。`.metadata` 最后原子写入 = 提交标记；磁盘上没有 rank / TP / PP，只有全局坐标。
-- **重分片**：load 时每个本地块 ∩ 磁盘块 → `ReadItem`；`resharding.py` 逐维算交集，`planner_helpers` 扫描线；零通信。条件：同 FQN、同全局形状、块带全局坐标；PP 变需展平 key；Megatron 分布式优化器需 `fully_reshardable`；DeepSpeed 需 universal。
+- **重分片**：load 时每个本地块 ∩ 磁盘块 → `ReadItem`；`resharding.py` 逐维算交集，`planner_helpers` 扫描线；零通信。条件：同 FQN、同全局形状、块带全局坐标；PP 变需展平 key；Megatron 分布式优化器默认只能变 DP（bucket 划分要相同），换 TP / PP 需 `fully_reshardable`；DeepSpeed 需 universal。
 - **异步**：δ 从写入时间变 staging 时间；`DefaultStager` 四个开关（默认全 False）；线程受 GIL、进程要 `/dev/shm`。staging 内存 = 每卡唯一字节 ×（1–2）：8B/8 卡是每卡 12 GB，千卡反而轻；等 staging 放在 `optimizer.step` 前。
-- **Megatron**：`ShardedTensor` 手写全局坐标；`torch_dist` = DCP 文件 + `common.pt` + `metadata.json`；FullyParallelSave 分摊写；nvrx / mcore 异步。
-- **DeepSpeed**：CheckpointEngine（Torch / Fast / Decoupled）；ZeRO 文件绑 DP 度；`ds_to_universal` 离线合并成全局再切。
-- **torchtitan**：`CheckpointManager` 包 `dcp.async_save`；`async_with_pinned_mem` = PROCESS executor + 全 True 的 `StagingOptions`；gloo 组；`keep_latest_k`。
+- **Megatron**：`ShardedTensor` 手写全局坐标；`torch_dist` = DCP 文件 + `metadata.json`，公共状态是其中的 `common_state`；FullyParallelSave 分摊写；异步只有 NVRx 的常驻 worker，主线程等它拷完显存，`.metadata` 由训练进程在 finalize 里写。
+- **DeepSpeed**：CheckpointEngine（Torch / Fast / Decoupled / DataStates），默认的 Torch 引擎不 fsync 数据文件，Decoupled 到下一个累积边界就等写完；ZeRO 文件绑 DP 度；`ds_to_universal` 离线合并成全局再切。
+- **torchtitan**：`CheckpointManager` 包 `dcp.async_save`；`async_with_pinned_mem` = PROCESS executor + 全 True 的 `StagingOptions`；gloo 组；`keep_latest_k`；换 DP 度要排除 `dataloader`；最后一步默认只存模型。
 - **Young**：τ_opt = sqrt(2δM)，最小浪费 sqrt(2δ/M)；M ≈ 3.1 h 时 δ = 10 min → 33%，δ = 2 s → 1.9%；异步不是优化是必需。
-- **多级**：本地 NVMe + 邻居副本（`replication_jump`）秒级、PFS 持久；校验靠提交标记 + fsync + 加载验证；保留三层；版本三层。
+- **多级**：本地 NVMe + 邻居副本（`replication_jump`）秒级、PFS 持久；校验靠提交标记 + fsync + 加载验证；保留三层；版本三层，PyTorch 2.14 及更早读不了 2.15 之后的 checkpoint。
 
 ### 2. 本篇涉及的源码位置
 
 | 路径 | 关键符号 / 内容 |
 |---|---|
-| **PyTorch v2.13.0** | |
+| **PyTorch v2.16.0** | |
 | `torch/distributed/` `checkpoint/` `state_dict_saver.py` | save / async_save / _save_state_dict<br/>AsyncCheckpointerType<br/>AsyncSaveResponse<br/>_stateful_to_state_dict<br/>local_step / global_step / write_data / finish_checkpoint |
 | `torch/distributed/` `checkpoint/` `state_dict_loader.py` | load；local_step / global_step / read_data |
 | `torch/distributed/` `checkpoint/planner.py` | SavePlanner / LoadPlanner<br/>SavePlan / LoadPlan<br/>WriteItem / ReadItem<br/>WriteItemType / TensorWriteData |
@@ -1206,18 +1280,14 @@ if __name__ == "__main__":
 | `torch/distributed/` `checkpoint/` `hf_storage.py` | HuggingFaceStorageWriter / HuggingFaceStorageReader |
 | `torch/distributed/` `checkpoint/` `format_utils.py` | dcp_to_torch_save / torch_save_to_dcp；BroadcastingTorchSaveReader |
 | `torch/distributed/` `checkpoint/` `_pg_transport.py` | PGTransport（进程组直传 state_dict，内部 API） |
-| **Megatron Core 0.18.0** | |
-| `megatron/core/` `dist_checkpointing/` `mapping.py` | ShardedTensor（from_rank_offsets、replica_id、flattened_range）/ ShardedObject / ShardedTensorFactory / LocalNonpersistentObject；is_main_replica |
+| **Megatron Core 0.21.0** | |
+| `megatron/core/` `dist_checkpointing/` `mapping.py` | ShardedTensor（from_rank_offsets、replica_id）/ ShardedObject / ShardedTensorFactory / LocalNonpersistentObject；is_main_replica |
 | `megatron/core/` `dist_checkpointing/` `serialization.py` | save / load / load_common_state_dict / load_tensors_metadata / load_sharded_metadata |
 | `megatron/core/` `dist_checkpointing/` `core.py` | CheckpointingConfig；metadata.json |
-| `megatron/core/` `dist_checkpointing/` `strategies/` `common.py` | common.pt 的读写 |
-| `megatron/core/` `dist_checkpointing/` `strategies/` `base.py` | SaveShardedStrategy / LoadShardedStrategy / AsyncSaveShardedStrategy；get_default_strategy |
-| `megatron/core/` `dist_checkpointing/` `strategies/` `torch.py` | TorchDistSaveShardedStrategy / TorchDistLoadShardedStrategy<br/>MCoreSavePlanner / MCoreLoadPlanner<br/>mcore_to_pyt_state_dict<br/>get_async_strategy |
-| `megatron/core/` `dist_checkpointing/` `strategies/` `filesystem_async.py` | FileSystemWriterAsync |
+| `megatron/core/` `dist_checkpointing/` `strategies/` `common.py` | 只剩读旧 common.pt 的兼容代码 |
+| `megatron/core/` `dist_checkpointing/` `strategies/` `torch.py` | TorchDistSaveShardedStrategy / TorchDistLoadShardedStrategy<br/>MCoreSavePlanner / MCoreLoadPlanner<br/>mcore_to_pyt_state_dict<br/>_check_plan_unchanged |
 | `megatron/core/` `dist_checkpointing/` `strategies/` `fully_parallel.py` | FullyParallelSaveStrategyWrapper / FullyParallelLoadStrategyWrapper； distribute_main_replicas_with_precomputed_distribution |
-| `megatron/core/` `dist_checkpointing/` `strategies/` `async_utils.py` | AsyncRequest<br/>TemporalAsyncCaller / PersistentAsyncCaller<br/>AsyncCallsQueue<br/>_set_process_qos<br/>_disable_gc |
-| `megatron/core/` `dist_checkpointing/` `strategies/` `state_dict_saver.py` | save_state_dict_async_plan / save_state_dict_async_finalize；verify_global_md_reuse |
-| `megatron/core/` `dist_checkpointing/` `strategies/` `nvrx.py` | has_nvrx_async_support；make_nvrx_async_request |
+| `megatron/core/` `dist_checkpointing/` `strategies/` `nvrx.py` | NVRX_MIN_VERSION；has_nvrx_async_support；make_nvrx_async_request |
 | `megatron/core/` `dist_checkpointing/` `optimizer.py` | get_param_id_to_sharded_param_map<br/>make_sharded_optimizer_tensor<br/>optim_state_to_sharding_state |
 | `megatron/core/` `dist_checkpointing/` `validation.py` | StrictHandling<br/>validate_sharding_integrity<br/>save_integrity_manifest / verify_integrity_manifest |
 | `megatron/core/` `optimizer/` `distrib_optimizer.py` | DistributedOptimizer.sharded_state_dict；sharded_param_state_dp_reshardable / _fully_reshardable / _fs_model_space / _dp_zero |
@@ -1225,25 +1295,30 @@ if __name__ == "__main__":
 | `megatron/training/` `async_utils.py` | schedule_async_save / maybe_finalize_async_save / init_persistent_async_worker |
 | `megatron/training/` `config/` `training_config.py` | CheckpointConfig（ckpt_format / async_save / async_strategy / fully_parallel_save / …） |
 | `megatron/training/` `argument_utils.py` | ArgumentGroupFactory：字段 → CLI |
-| `megatron/training/` `training.py` | LocalCheckpointManager / CliqueReplicationStrategy 的接入（nvidia-resiliency-ext） |
-| **DeepSpeed 0.19.2** | |
+| `megatron/training/` `training.py` | LocalCheckpointManager / CliqueReplicationStrategy 的接入；每步 maybe_finalize_async_save |
+| **NVRx 0.7.1**（`src/nvidia_resiliency_ext/`） | |
+| `checkpointing/async_ckpt/` `core.py` | AsyncRequest<br/>PersistentAsyncCaller（schedule_async_call / async_loop）<br/>AsyncCallsQueue<br/>_set_process_qos |
+| `checkpointing/async_ckpt/` `filesystem_async.py` | FileSystemWriterAsync（preload_tensors / write_preloaded_data） |
+| `checkpointing/async_ckpt/` `state_dict_saver.py` | save_state_dict_async_plan / save_state_dict_async_finalize；CheckpointMetadataCache |
+| `checkpointing/utils.py` | _disable_gc |
+| **DeepSpeed 0.20.4** | |
 | `deepspeed/runtime/` `checkpoint_engine/` `checkpoint_engine.py` | CheckpointEngine；CheckpointCommitInfo |
 | `deepspeed/runtime/` `checkpoint_engine/` `utils.py` | create_checkpoint_engine |
-| `deepspeed/runtime/` `checkpoint_engine/` `*_checkpoint_engine.py` | torch / fast / decoupled / nebula / datastates 五种实现 |
+| `deepspeed/runtime/` `checkpoint_engine/` `*_checkpoint_engine.py` | torch / fast / decoupled / datastates 四种实现 |
 | `deepspeed/runtime/` `model_checkpointing/` `constants.py` | CHECKPOINT_FORMAT（writer 的 JSON 字段）<br/>CheckpointWriterType<br/>CheckpointDataParallel |
-| `deepspeed/runtime/` `engine.py` | save_checkpoint / load_checkpoint / _get_ckpt_name / _get_zero_ckpt_name / load_universal_checkpoint |
+| `deepspeed/runtime/` `engine.py` | save_checkpoint / load_checkpoint / _write_latest_tag / _commit_decoupled_checkpoint / _get_ckpt_name / _get_zero_ckpt_name / load_universal_checkpoint |
 | `deepspeed/checkpoint/` `ds_to_universal.py` | extract_zero_shards / merge_tp_slices / merge_zero3_slices / dump_param_fragment |
 | `deepspeed/checkpoint/` `universal_checkpoint.py` | load_hp_checkpoint_state；enable_universal_checkpoint |
 | `deepspeed/checkpoint/` `deepspeed_checkpoint.py` / `zero_checkpoint.py` / `reshape_meg_2d.py` | DeepSpeedCheckpoint / ZeROCheckpoint / 重排规则 |
-| **torchtitan v0.3.0** | |
-| `torchtitan/components/` `checkpointer/base.py` | BaseCheckpointManager（Config：interval / keep_latest_k / exclude_from_loading …）<br/>ModelWrapper<br/>purge_thread |
-| `torchtitan/components/` `checkpointer/dcp.py` | CheckpointManager（Config.async_mode）<br/>AsyncMode<br/>dcp_save / dcp_load / _save / _load / _maybe_wait_for_staging / _wait_for_saving / _purge_stale_checkpoints / _create_checkpoint_id |
+| **torchtitan v0.5.0** | |
+| `torchtitan/components/` `checkpointer/base.py` | BaseCheckpointManager（Config：interval / keep_latest_k / exclude_from_loading …）<br/>load / _find_load_step / _purge_stale_checkpoints / _create_checkpoint_id<br/>ModelWrapper<br/>purge_thread |
+| `torchtitan/components/` `checkpointer/dcp.py` | CheckpointManager（Config.async_mode）<br/>AsyncMode<br/>dcp_save / _load_checkpoint / _save / _save_last_step / _maybe_wait_for_staging / _wait_for_saving |
 | `torchtitan/components/` `checkpointer/` `torch_checkpointing.py` | TorchCheckpointingManager（另一实现） |
-| `torchtitan/components/` `checkpoint.py` | 兼容性重导出 |
-| `torchtitan/components/` `optimizer/` `optimizer.py` | OptimizersContainer.state_dict / load_state_dict |
-| `torchtitan/components/` `optimizer/utils.py` | init_optim_state / get_flat_optim_state_dict / load_flat_optim_state_dict |
-| `torchtitan/components/` `dataloader.py` | ParallelAwareDataloader（StatefulDataLoader） |
-| `torchtitan/trainer.py` | Trainer 实现 Stateful（step / ntokens_seen）<br/>train_step 里 maybe_wait_for_staging 的位置<br/>train 里 save |
+| `torchtitan/components/` `optim/` `optimizer.py` | OptimizersContainer.state_dict / load_state_dict |
+| `torchtitan/components/` `optim/utils.py` | init_optim_state / get_flat_optim_state_dict / load_flat_optim_state_dict |
+| `torchtitan/components/` `data/loader.py` | GrainDataLoader（state_dict 带 dp_world_size） |
+| `torchtitan/training_engine.py` | TrainingEngine 实现 Stateful（step / ntokens_seen）<br/>optim_step 开头的 maybe_wait_for_staging<br/>load_checkpoint / save_checkpoint |
+| `torchtitan/tools/` `garbage_collector.py` | GarbageCollector.collect |
 
 Table: 本篇涉及的源码位置
 
@@ -1283,7 +1358,7 @@ checkpoint 解决的是"状态怎么安全落盘、怎么灵活装回"。但 You
 
    <details markdown="1"><summary>答案</summary>
 
-   零通信——每个 rank 读自己新分片与磁盘块的交集；做不到的情况：FQN 变了（PP 变时层编号偏移要展平 key）、全局形状变了、块没带全局坐标（DeepSpeed ZeRO 的文件绑 DP 度，要先 `ds_to_universal`）。
+   零通信——每个 rank 读自己新分片与磁盘块的交集；做不到的情况：FQN 变了（PP 变时层编号偏移要展平 key）、全局形状变了、优化器状态没按参数的全局坐标存（Megatron 默认的 `dp_reshardable` 只能变 DP，要换 TP / PP 得在保存时用 `fully_reshardable`；DeepSpeed ZeRO 的文件绑 DP 度，要先 `ds_to_universal`）。
 
    </details>
 
@@ -1297,4 +1372,4 @@ checkpoint 解决的是"状态怎么安全落盘、怎么灵活装回"。但 You
 
 [^q0]: 训练态 16 B / 参数、落盘 14（Megatron）或 12（FSDP2）B / 参数，405B 约 5.7 TB。rank-0 汇总写单文件撞三堵墙——主机内存放不下、单网卡 114 s、单写入者 **19–95 分钟**；分片写每卡约 350 MB（16K 卡），由并行文件系统的聚合带宽决定，秒级——但同步写期间训练停着，$$\delta$$ 十分钟量级时按 Young 公式 $$\tau_{opt} = \sqrt{2\delta M}$$、$$M \approx 3.1$$ h 会浪费 33% 的算力。详见[第二章](#二checkpoint-里有什么为什么缺一样都不行)、[第三章](#三为什么不能写成一个文件405b-的算术)。
 [^q1]: $$\delta$$ 从写入时间变成 staging 时间（把状态拷到主机内存的时间），$$\delta = 2$$ s 时浪费降到 1.9%——异步不是优化是必需。代价是 staging 内存：每卡唯一字节 ×（1–2），8B 模型 8 卡每卡 12 GB、千卡反而轻；线程 staging 受 GIL 影响、进程 staging 要 `/dev/shm`；等 staging 完成的点要放在 `optimizer.step` 之前，否则写出去的是被改过的状态。详见[第六章](#六异步保存)。
-[^q2]: **能**，前提是 checkpoint 格式与并行配置无关。DCP 的 `.metadata` 记每个张量的全局形状与每个块的全局坐标——磁盘上没有 rank / TP / PP；加载时每个本地块与磁盘块逐维算交集生成 `ReadItem`，零通信完成重分片。条件：同 FQN、同全局形状、块带全局坐标；PP 变了要展平 key；Megatron 分布式优化器需 `fully_reshardable`，DeepSpeed 需先 `ds_to_universal` 合并成全局再切。详见[第四章](#四dcp-的对象模型)、[第五章](#五重分片加载)、[第七章](#七megatron-的-dist_checkpointing)、[第八章](#八deepspeed-与-torchtitan)。
+[^q2]: **能**，前提是 checkpoint 格式与并行配置无关。DCP 的 `.metadata` 记每个张量的全局形状与每个块的全局坐标——磁盘上没有 rank / TP / PP；加载时每个本地块与磁盘块逐维算交集生成 `ReadItem`，零通信完成重分片。条件：同 FQN、同全局形状、块带全局坐标；PP 变了要展平 key；Megatron 分布式优化器的默认格式能变 DP 度，换 TP / PP 才需 `fully_reshardable`，DeepSpeed 需先 `ds_to_universal` 合并成全局再切。详见[第四章](#四dcp-的对象模型)、[第五章](#五重分片加载)、[第七章](#七megatron-的-dist_checkpointing)、[第八章](#八deepspeed-与-torchtitan)。
