@@ -8,18 +8,15 @@ catalog: true
 updated: 2026-12-29
 ---
 
-> **更新 @2026-12-29**：硬件层的 DCGM 指标换到 dcgm-exporter 4.10.0 的名字和单位（时钟用 Hz、显存用字节、活跃度用 0–1），告警规则和面板随之重写。
-> 结论有变的两处：降频原因的位图字段不能再直接导出，改看按原因分开的累计秒数；行重映射待处理从 page 移到 record，与第五章的分级一致。
-
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 torchtitan v0.3.0（2026-09-02）发布于本文日期之后。
-
-> **更新 @2026-09-06**：本文 torchtitan 部分基于 v0.3.0 刷新；其余源码引用仍以 PyTorch 2.13.0 / Megatron Core 0.18.0 为准。
+> **更新 @2026-12-29**：PyTorch 从 2.13.0 更新到 2.16.0，Megatron Core 从 0.18.0 到 0.21.0，torchtitan 从 v0.3.0 到 v0.5.0，DeepSpeed 从 0.19.2 到 0.20.4，DCGM 指标换到 dcgm-exporter 4.10.0 的名字和单位。
+> 结论有变：PyTorch 换了新的 NCCL 后端，超时不再广播，每个 rank 自己发现超时、自己写 dump，约 15 s 后退出，所以可能有 rank 没有 dump；命名管道没有了，手动 dump 用 `_dump_fr_trace(backend="nccl2")` 或调试服务。
+> torchtitan 的 MFU 按实际 batch 数 FLOP，step 日志晚一步打印；GPU 降频的原因改看按原因分开的累计秒数。
 
 前面十篇把一个千卡训练任务从"配出来"讲到"跑满"再讲到"不倒"：显存账、并行策略、三个框架、MFU 拆解、checkpoint、容错、稳定性与数据。每一篇都在回答"出了某件事该怎么办"。本篇回答的是前面那半句——**怎么知道出了事**，以及知道之后的十分钟里该看哪里、该叫谁、该按什么顺序查。
 
 Llama 3 论文（Dubey et al. 2024）报告的 54 天里 419 次意外中断，平均每三小时一次；同一篇论文说他们只有 3 次需要显著的人工介入，有效训练时间超过 90%。两组数字之间的差距，一半是[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)与[《容错与弹性》](/fault-tolerance-and-elastic-training.html)讲的自动恢复，另一半是**检测**：故障在几秒内被发现，而不是被早上来上班的人发现。三类故障里，显式故障（进程崩溃、NCCL 报错）会自己喊；静默故障（SDC、数据错误）要靠《容错与弹性》与[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)的校验；夹在中间的"hang 或变慢"最麻烦——所有进程都活着、日志还在滚、GPU 利用率甚至是 100%，但 step 计数不动了。这一类只有监控能发现，而且发现之后还要能回答"哪个 rank 在哪次通信上没有到"。
 
-所以本篇的重心有两个。一个是**指标体系**：任务层、进程层、硬件层三层各看什么、从哪采、写到哪、怎么按 rank 看。另一个是 **hang 的排查**：PyTorch 的 Flight Recorder 把每一次集合通信的发起与完成都记在一个环形缓冲里，超时时所有 rank 各自 dump 一份，一个分析脚本把它们对齐，指出第几次集合通信上哪些 rank 缺席、或者谁发了一个尺寸不同的张量。这套机制在 2.13.0 里已经默认打开，但多数团队不知道它存在，也没有把 dump 路径接到能拿到文件的地方。
+所以本篇的重心有两个。一个是**指标体系**：任务层、进程层、硬件层三层各看什么、从哪采、写到哪、怎么按 rank 看。另一个是 **hang 的排查**：PyTorch 的 Flight Recorder 把每一次集合通信的发起与完成都记在一个环形缓冲里，哪个 rank 发现超时，就把自己的缓冲写成一个文件，一个分析脚本把这些文件对齐，指出第几次集合通信上哪些 rank 缺席、或者谁发了一个尺寸不同的张量。这套机制默认就是打开的，但多数团队不知道它存在，也没有把 dump 路径接到能拿到文件的地方。
 
 围绕这两个重心，还有三件次要但必需的事：性能回归（step 时间慢慢变长）的排查顺序、告警的分级（什么叫醒人、什么只记录）、以及运维流程本身——开训前的检查清单、值班手册、复盘模板。最后用成本把它们串起来：每一个 MFU 百分点、每一次故障各值多少 GPU 小时，决定先修什么。
 
@@ -27,7 +24,7 @@ Llama 3 论文（Dubey et al. 2024）报告的 54 天里 419 次意外中断，�
 
 > **凌晨三点告警：step 时间从 12 秒变成 40 秒，没有报错。十分钟内你要判断是 straggler、数据、通信、还是硬件降频。你需要的每一个信号，在开训前有没有采集？[^q0]**
 
-源码以 PyTorch 2.13.0、Megatron Core 0.18.0 为准，torchtitan 依更新声明以 v0.3.0 为准。DCGM 指标名与单位以 dcgm-exporter 4.10.0 为准；GPU 单价是标注为假设的数字，不是任何供应商的报价。本篇不引用其他系列的文章，集合通信只用语义。
+源码以 PyTorch 2.16.0、Megatron Core 0.21.0、torchtitan v0.5.0、DeepSpeed 0.20.4 为准，作业级重启与超时取证以 NVRx 0.7.1 为准。DCGM 指标名与单位以 dcgm-exporter 4.10.0 为准；GPU 单价是标注为假设的数字，不是任何供应商的报价。本篇不引用其他系列的文章，集合通信只用语义。
 
 ## 一、总览
 
@@ -42,7 +39,7 @@ flowchart TB
   Q{"step 计数停了，<br/>还是只是变慢了？"}
   subgraph PATH["两条互不重叠的排查路径（第三、四章）"]
     direction TB
-    HANG["<b>hang：等不到的那次通信（第三章）</b><br/>• Flight Recorder 环形缓冲，超时时所有 rank 各 dump 一份<br/>• torchfrtrace 按 collective_seq_id 对齐各 rank<br/>• NCCL 之外用 py-spy 与 TORCH_DISTRIBUTED_DEBUG"]
+    HANG["<b>hang：等不到的那次通信（第三章）</b><br/>• Flight Recorder：发现超时的 rank 各写一份 dump<br/>• torchfrtrace 按 collective_seq_id 对齐各 rank<br/>• 没有 dump 的 rank：py-spy、调试服务"]
     SLOW["<b>变慢：多出来的那一段时间（第四章）</b><br/>• 四个嫌疑各有一个决定性指标<br/>• 新旧两份 profiler trace 做差<br/>• 少数 rank 上开 Nsight Systems"]
     HANG ~~~ SLOW
   end
@@ -79,7 +76,7 @@ flowchart TB
 - **三层指标的采集与落地**：任务层一份、进程层每 rank 一份、硬件层每卡一份，其中「step 是否前进」是唯一能区分「在跑」和「卡住」的量；曲线进 TensorBoard / W&B 供分析，时序进 Prometheus 供告警（[第二章](#二三层指标的采集)）。
 - **告警**：只有 page 与 record 两级，判据是「没人处理的话接下来一小时会不会持续损失 GPU 小时」（[第五章](#五告警设计)）。
 - **判别**：step 计数不前进走 hang 的路径，step 时间变长走性能回归的路径；先分这一刀，是因为两条路径之后用的工具几乎没有交集。
-- **hang 的排查**：Flight Recorder 记下最近 N 次集合通信的元数据，超时时所有 rank 一起 dump，分析器按序号对齐，第一个不一致的地方就是答案（[第三章](#三hang-排查flight-recorder)）。
+- **hang 的排查**：Flight Recorder 记下最近 N 次集合通信的元数据，发现超时的 rank 各写一份 dump，分析器按序号对齐，第一个不一致的地方就是答案；没有 dump 的 rank 单独查（[第三章](#三hang-排查flight-recorder)）。
 - **变慢的排查**：先用四个零成本的指标各排除一个嫌疑，再用新旧两份 trace 做差，最后才在少数 rank 上开 Nsight（[第四章](#四性能回归的排查)）。
 - **结论的粒度**：两条路径都要收敛到「某个 rank 的某次操作」或「某张卡的某个计数器」，停在「集群好像变慢了」上无法处置。
 - **运维流程**：开训清单保证信号在事故前就存在，runbook 把结论变成命令，复盘把检测与恢复的时间拆开（[第六章](#六运维流程)）。
@@ -96,10 +93,9 @@ flowchart TB
 | DCGM 的硬件计数器 | GPU 驱动与固件维护，DCGM 守护进程读出 | 节点上，与训练进程无关 | XID / ECC / 重映射是累计量，重启节点才归零 | 节点上任何有权限的进程，经 dcgm-exporter 进 Prometheus；训练进程崩了也还在 | 第二章第 4 节 |
 | 最近一次 step 完成的时间戳 | 训练循环每 step 往 JSONL 写一行 | 节点本地文件，再由 exporter 变成一个 gauge | 只有最新一行有意义 | **必须由训练进程之外的东西读**：进程自己卡住时不会报告自己卡住了 | 第二章第 5 节<br/>第五章第 2 节 |
 | torchrun 的每 rank 日志目录 | elastic agent 按 `--log-dir` 建 `attempt_<n>/<local_rank>/` | 各节点本地 | 文件持久；每次重启新开一个 attempt 目录 | 能登到节点或有日志收集的人 | 第二章第 6 节 |
-| Flight Recorder 的环形缓冲 | 进程内单例 `FlightRecorder<EventType>::get()`，构造时按 `TORCH_FR_BUFFER_SIZE`（默认 2000）定条目数 | 训练进程的 host 内存：每个 rank 一份，该进程的**所有**进程组共用这一份 | 只有最近 N 次集合通信，写满即覆盖（每 step 几百次通信时 2000 条只够几个 step）<br/>**进程退出即消失** | 只有本进程——要让第二个人看见，必须 dump 成文件：超时自动 dump、命名管道、或 `torch._C._distributed_c10d._dump_nccl_trace()` | 第三章第 2、3 节 |
-| 进程组状态 `pg_status` | `ProcessGroupNCCL` 入队时与 watchdog 轮询时更新 | 同上，进程的 host 内存 | 只保留最后一个入队 / 开始 / 完成的序号 | 不用分析器也能看见：超时错误消息里直接打出 `lastEnqueuedSeq` / `lastStartedSeq` / `lastCompletedSeq` | 第三章第 2 节 |
-| watchdog 的心跳计数 | `ProcessGroupNCCL` 的 watchdog 线程每轮循环加一 | 进程内的一个原子计数 | 只用来比较两次读数之差 | 同进程的 HeartbeatMonitor 线程；`TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC`（默认 480 秒）内不变就 dump 并终止进程 | 第三章第 4 节 |
-| FR 的 dump 文件 | 各 rank 上 PG uid 0 的 monitor 线程写 | dump 路径指向的文件系统，默认 `$HOME/.cache/torch/` 下 | 文件持久，但默认路径在容器里往往随容器消失 | 能读到那个路径、并且能把 1024 份收到一起的人——这是开训前必须验证的一项 | 第三章第 4 节<br/>第六章第 1 节 |
+| Flight Recorder 的环形缓冲 | `FlightRecorderHook` 在建进程组时挂上，第一次用到时按后端名建一个 `FlightRecorder`，条目数取 `TORCH_FR_BUFFER_SIZE`（默认 2000） | 训练进程的 host 内存：每个 rank 上 NCCL 一份，该进程的**所有** NCCL 进程组共用；gloo 另有一份 | 只有最近 N 次集合通信，写满即覆盖（每 step 几百次通信时 2000 条只够几个 step）<br/>**进程退出即消失** | 只有本进程——要让第二个人看见，必须 dump 成文件：超时自动 dump、`_dump_fr_trace(backend="nccl2")`、或调试服务 | 第三章第 2、3、5 节 |
+| 进程组状态 `pg_status` | `FlightRecorderHook` 在集合通信发起时与完成时更新 | 同上，进程的 host 内存 | 只保留最后一个入队与最后一个完成的序号 | 在 dump 里；超时日志不打印它 | 第三章第 2 节 |
+| FR 的 dump 文件 | 自己发现超时或通信错误的那些 rank，各写自己的一份 | dump 路径指向的文件系统，默认 `$HOME/.cache/torch/` 下 | 文件持久，但默认路径在容器里往往随容器消失 | 能读到那个路径、并且能把各 rank 的文件收到一起的人——这是开训前必须验证的一项 | 第三章第 4、9 节<br/>第六章第 1 节 |
 | profiler / Nsight 的 trace 文件 | 被采样的那几个 rank | `dump_folder` 或节点本地磁盘 | 文件持久，一个 step 的 trace 几十到几百 MB | 事后在 Perfetto / Nsight GUI 里打开的人；做差还需要"以前"那一份一直留着 | 第四章第 2、3 节 |
 
 Table: 本篇涉及的观测对象：谁创建、活在哪一侧、活多久、谁能看见
@@ -146,7 +142,7 @@ checkpoint/重启的周期在本篇里的意义是：**检测时间是有效训�
 | 任务 | loss（全局平均 / 全局最大） | 训练循环；跨 DP 归约后由一个 rank 写出 | 平滑下降；spike、NaN、平台（[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)） |
 | ^^ | grad norm · params norm · lr | 优化器 step 后 | grad norm 缓慢下降且抖动稳定；持续上升 = 前兆 |
 | ^^ | loss scale · 跳过 / NaN 迭代数 | fp16 时；Megatron 的 skipped / nan iterations | 为 0；连续非 0 = 数值问题 |
-| ^^ | token/s · TFLOPS/GPU · MFU | 用 6N + 12Lhs 与 step 时间算 | 平直<br/>缓慢下滑 = 性能回归<br/>阶跃 = straggler / 降频 |
+| ^^ | token/s · TFLOPS/GPU · MFU | 用模型的 FLOP 估算与 step 时间算 | 平直<br/>缓慢下滑 = 性能回归<br/>阶跃 = straggler / 降频 |
 | ^^ | step 时间及其 p50 / p95 / 抖动 | 每 step 计时，最好每 rank | 抖动 1–2%；p95/p50 > 1.2 = 有 rank 在拖 |
 | ^^ | step 计数是否前进 | 最近一次 step 完成的时间戳 | 持续前进；停止 = hang（唯一可靠的 hang 信号） |
 | ^^ | checkpoint 保存时长与成功/失败 | checkpoint 组件 | δ 稳定；失败 = 立即告警 |
@@ -170,13 +166,13 @@ Table: 三层指标表
 
 ### 4. 三框架在"可观测面"上的对照
 
-| 项 | Megatron Core 0.18.0 | DeepSpeed 0.19.2 | torchtitan v0.3.0 |
+| 项 | Megatron Core 0.21.0 | DeepSpeed 0.20.4 | torchtitan v0.5.0 |
 |---|---|---|---|
 | 计时器 | megatron/core/timers.py：Timers / Timer<br/>--timing-log-level 0/1/2<br/>--timing-log-option max/minmax/all | deepspeed/utils/timer.py：SynchronizedWallClockTimer<br/>wall_clock_breakdown 配置 | torchtitan/observability/structured_logger<br/>log_trace_span 写每 rank JSONL<br/>gantt_generator 合成 Chrome trace |
-| step 日志 | megatron/training/training.py：training_log()<br/>elapsed time per iteration · throughput per GPU<br/>grad norm · num zeros · skipped / nan iterations | engine.py 按 steps_per_print 打印<br/>ThroughputTimer · memory/max_active · data_loading(%) | torchtitan/components/metrics.py<br/>MetricsProcessor.log()：tps · tflops · mfu(%) |
-| MFU / TFLOPS | num_floating_point_operations() / (Δt × world_size) | flops_profiler（按 op 统计，非每 step） | num_flops_per_token × tps / get_peak_flops() |
+| step 日志 | megatron/training/training.py：training_log()<br/>elapsed time per iteration · throughput per GPU<br/>grad norm · num zeros · skipped / nan iterations | engine.py 按 steps_per_print 打印<br/>ThroughputTimer · memory/max_active · data_loading(%) | torchtitan/observability/metrics.py<br/>MetricsProcessor.log_async() / flush()：tps · tflops · mfu(%) |
+| MFU / TFLOPS | num_floating_point_operations() / (Δt × world_size) | flops_profiler（按 op 统计，非每 step） | num_flops（按实际 batch 累计）/ (Δt × 非 DP 维度大小) / get_peak_flops() |
 | 显存 | --log-memory-to-tensorboard 写 memory_stats 四项<br/>report_memory()<br/>--record-memory-history 存快照 | monitor 配置写 tensorboard / wandb / csv<br/>active / reserved 峰值<br/>num_alloc_retries · num_ooms | DeviceMemoryMonitor.get_peak_stats()<br/>max_active · max_reserved（GiB 与占容量百分比）<br/>num_alloc_retries · num_ooms（非零即 warning） |
-| 后端 | TensorBoard · W&B · one_logger | deepspeed/monitor/：tensorboard · wandb · comet · csv | TensorBoardLogger · WandBLogger（LoggerContainer） |
+| 后端 | TensorBoard · W&B · one_logger<br/>可选 OpenTelemetry（megatron/core/telemetry/） | deepspeed/monitor/：tensorboard · wandb · comet · csv | TensorBoardLogger · WandBLogger · MLFlowLogger（loggers 列表） |
 | straggler | megatron/core/utils.py：StragglerDetector<br/>--log-straggler<br/>运行时可通过端口开关 | 无 | 无（靠每 rank JSONL 事后比较） |
 | Flight Recorder | 由 PyTorch 提供，Megatron 不额外封装 | 同左 | CommConfig.trace_buf_size（默认 20000）自动设 TORCH_FR_BUFFER_SIZE / TORCH_FR_DUMP_TEMP_FILE |
 
@@ -189,7 +185,7 @@ DeepSpeed 这一列后文不再展开：它的计时与监控概念与 Megatron 
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 三层指标的采集 | Megatron 的 Timers 与 `training_log` · torchtitan 的 MetricsProcessor 与结构化日志 · `memory_stats` · DCGM · TB/W&B 与 Prometheus 的分工 · 每 rank 可见性 |
-| 三 | hang 排查 | Flight Recorder：记什么 · 开关与默认值 · 从超时到 dump 的链路 · `fr_trace` 分析器 · 一次完整走查 · py-spy · `TORCH_DISTRIBUTED_DEBUG` · 常见成因 |
+| 三 | hang 排查 | Flight Recorder：记什么 · 开关与默认值 · 从超时到 dump 的链路 · 手动 dump 与调试服务 · `fr_trace` 分析器 · 一次完整走查 · py-spy · `TORCH_DISTRIBUTED_DEBUG` · 没有 dump 的 rank · 常见成因 |
 | 四 | 性能回归的排查 | step 时间慢慢变长的四个嫌疑 · profiler 时间线对比 · 少数 rank 上的 Nsight · 与七项拆解的衔接 |
 | 五 | 告警设计 | page 与 record 的边界 · 规则表 · 抑制与合并 · 任务状态与告警的对应 |
 | 六 | 运维流程 | 开训检查清单 · 值班手册 · 复盘模板 |
@@ -210,50 +206,69 @@ Megatron 的计时器在 `megatron/core/timers.py`。`Timers` 是一组命名计
 
 日志行由 `megatron/training/training.py` 的 `training_log()` 拼出。它按 `timing_log_level` 决定报哪些计时器：级别 1 是 `forward-backward`、`all-grads-sync`、`params-all-gather`、`optimizer` 及其子项；级别 2 加上 `batch-generator`、`forward-compute` / `backward-compute` 与八种 PP 收发计时器。每 `log_interval` 步它调用 `timers('interval-time').elapsed(barrier=True)` 得到区间时间，除以迭代数得到 `elapsed time per iteration (ms)`；开 `--log-throughput` 时用 `num_floating_point_operations()` 除以（每迭代时间 × world_size）得到 `throughput per GPU (TFLOP/s/GPU)`——这就是[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)的 MFU 分子，除以标称峰值即 MFU。一行典型的日志：
 
-```text title="Megatron training_log 的一行典型日志"
- [2026-08-08 03:12:44.118201] iteration     1370/  100000 | consumed samples:       701440 | elapsed time per iteration (ms): 4812.3 |
- throughput per GPU (TFLOP/s/GPU): 411.2 | learning rate: 2.987E-04 | global batch size:   512 | lm loss: 2.104E+00 |
+```text title="Megatron training_log 的一行日志（示意，数字为假设，折成四行）"
+ [2026-12-20 03:12:44.118201] iteration     1370/  100000 | consumed samples:       701440 | elapsed time per iteration (ms): 4812.3 |
+ throughput per GPU (TFLOP/s/GPU): 411.2 | learning rate: 2.987000E-04 | global batch size:   512 | lm loss: 2.104000E+00 |
  loss scale: 1.0 | grad norm: 0.812 | num zeros: 1834 | params norm: 2731.402 | number of skipped iterations:   0 | number of nan iterations:   0 |
 ```
 
-`training_log()` 同时把这些量写进 TensorBoard 与 W&B（`get_tensorboard_writer()` / `get_wandb_writer()`），并在 `--log-memory-to-tensorboard` 下写 `torch.cuda.memory_stats()` 的四项：`reserved_bytes.all.current`、`allocated_bytes.all.current`、`allocated_bytes.all.peak`、`allocation.all.current`。日志由 `print_rank_last()` 打印——最后一个 rank 才有完整的 loss，这与 torchtitan 的 `_get_metrics_rank()` 选"最后一个 PP stage 的第一个 rank"是同一个理由。`--record-memory-history` 让 `training_log()` 每个 log 周期把 `torch.cuda.memory._snapshot()` pickle 到 `--memory-snapshot-path`，用于事后看碎片。
+loss 是 NaN 时这一行里没有 loss 字段（只在平均值不小于 0 时打印），要看的是末尾的 `number of nan iterations`。
+
+`training_log()` 同时把这些量写进 TensorBoard 与 W&B（`get_tensorboard_writer()` / `get_wandb_writer()`），并在 `--log-memory-to-tensorboard` 下写 `torch.cuda.memory_stats()` 的四项：`reserved_bytes.all.current`、`allocated_bytes.all.current`、`allocated_bytes.all.peak`、`allocation.all.current`。日志由 `print_rank_last()` 打印——最后一个 rank 才有完整的 loss，这与 torchtitan 的 `_get_metrics_rank()` 选"最后一个 PP stage 的第一个 rank"是同一个理由。`--record-memory-history` 让 `training_log()` 每个 log 周期调一次 `torch.cuda.memory._dump_snapshot()`，写到 `--memory-snapshot-path`（文件名后接 rank 号），用于事后看碎片；`--profile-ranks` 为空表示**所有** rank 都写，千卡任务上要指定几个 rank。装 `megatron-core[otel]` 后，同样的指标还能走 OpenTelemetry（`megatron/core/telemetry/`）。
 
 Megatron 还有一个内置的 straggler 探测器：`megatron/core/utils.py` 的 `StragglerDetector`（单例，`training.py` 里的 `stimer`），`--log-straggler` 开启，每 `log_interval` 调用 `stimer.report()`，报告各 rank 的最小 / 最大 round-trip 时间、估算吞吐、功耗与温度（`MnRtt/Rnk`、`MnPwr/Rnk`、`MnTmp/Rnk` 一类的字段），`--straggler-minmax-count` 控制列出几个最快最慢的 rank，`--straggler-ctrlr-port` 允许运行时通过一个端口开关它。它把进程层与硬件层的一部分合在一起，是排查 straggler 时最先看的东西。
 
 ### 2. 任务层：torchtitan 的 MetricsProcessor
 
-torchtitan v0.3.0 的指标在 `torchtitan/components/metrics.py`。`MetricsProcessor` 持有一个 `BaseLogger`（空实现）、`TensorBoardLogger`、`WandBLogger` 或把二者装在一起的 `LoggerContainer`，由 `_build_metric_logger()` 按 `MetricsProcessor.Config` 的 `enable_tensorboard` / `enable_wandb` 构建。哪个 rank 写由 `_get_metrics_rank()` 决定：非 PP 是 rank 0；PP 下是最后一个 stage 的第一个 rank（因为只有它算 loss）；`ZBVZeroBubble` 调度例外，loss 回到 rank 0。`save_for_all_ranks=True` 让每个 rank 都写、目录按 `rank_{n}` 分开——千卡下不要这么做，TensorBoard 目录会有一千个子目录，那是 Prometheus 的活（第 5 节）。
+torchtitan 的指标在 `torchtitan/observability/metrics.py`。`MetricsProcessor.Config` 的 `loggers` 是一个列表，写了哪个就导出到哪个：
 
-MFU 的计算在 `MetricsProcessor.log()`：
+```python title="配置指标的导出后端"
+metrics=MetricsProcessor.Config(
+    log_freq=10,
+    loggers=[TensorBoardLogger.Config(), WandBLogger.Config()],   # 还有 MLFlowLogger；空列表只打 stdout
+)
+```
 
-```python title="MetricsProcessor.log() 里的 MFU 计算"
-# torchtitan/components/metrics.py，MetricsProcessor.log()，有删节
-time_delta = time.perf_counter() - self.time_last_log
-tps = self.ntokens_since_last_log / (time_delta * self.parallel_dims.non_data_parallel_size)
-tflops = self.num_flops_per_token * tps / 1e12
-mfu = None if self.has_quantization else 100 * self.num_flops_per_token * tps / self.gpu_peak_flops
+哪个 rank 写由 `_get_metrics_rank()` 决定：非 PP 是 rank 0；PP 下是最后一个 stage 的第一个 rank（因为只有它算 loss）；`ZBVZeroBubble` 与 `DualPipeV` 两种 V 形调度把最后一个 stage 放回 rank 0，所以也是 rank 0。`save_for_all_ranks=True` 让每个 rank 都写、目录按 `rank_{n}` 分开（MLflow 除外，它始终只有一个 rank 写）——千卡下不要这么做，TensorBoard 目录会有一千个子目录，那是 Prometheus 的活（第 5 节）。
+
+MFU 由 `compute_training_performance_metrics()` 算：
+
+```python title="compute_training_performance_metrics() 里的 MFU 计算"
+# torchtitan/observability/metrics.py，有删节
+tokens_per_second = num_tokens / (elapsed_time * non_data_parallel_size)
+device_flops_per_second = num_flops / (elapsed_time * non_data_parallel_size)
+tflops = device_flops_per_second / 1e12
+...
+if not has_quantization and gpu_peak_flops is not None:
+    metrics["mfu_percent"] = 100 * device_flops_per_second / gpu_peak_flops
 ```
 
 四个量的来源：
 
-1. `ntokens_since_last_log` 由 `Trainer` 的 batch 生成器在每次 `next(data_iterator)` 后累加 `labels.numel()`。
-2. `non_data_parallel_size` 是 TP × PP × CP 的乘积，除以它得到**每卡** token/s（同一个 batch 被非 DP 维度的卡共同处理，只算一份）。
-3. `num_flops_per_token` 来自模型的 `get_nparams_and_flops()`（[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)：`6N + 12Lhs`）。
-4. `gpu_peak_flops` 来自 `torchtitan/tools/utils.py` 的 `get_peak_flops()`——按设备名查表，H100 SXM 返回 989e12、H100 PCIe 756e12、H100 NVL 835e12、A100 312e12，它还会调用 `lspci` 读真实的 PCI 设备名，因为 `torch.cuda.get_device_name()` 分不清 SXM 与 PCIe。
+1. `num_tokens` 是 `ntokens_since_last_log`：`Trainer` 每取一个 microbatch，加上配置里的 `num_tokens_per_microbatch_per_dp_rank`。
+2. `non_data_parallel_size` 是 TP × PP × CP 的乘积，除以它得到**每卡**的 token/s 与 FLOP/s（同一个 batch 被非 DP 维度的卡共同处理，只算一份）。
+3. `num_flops` 是这段时间里实际送进模型的 batch 累计出来的 FLOP，再在 DP 副本之间取平均。attention 一项按 mask 里真正可见的位置数，所以文档越短、打包越碎，数出来的 FLOP 越少；这个 MFU 不能与按 `6N + 12Lhs` 算的数直接比。
+4. `gpu_peak_flops` 来自 `torchtitan/tools/utils.py` 的 `get_peak_flops()`——按设备名查表，H100 SXM 返回 989e12、H100 PCIe 756e12、H100 NVL 835e12、A100 312e12、B200 2.25e15；查不到的卡返回 `None`。
 
-开 FP8 等量化时 `mfu` 置为 `None`（日志显示 `N/A`），因为按 bf16 峰值算的 MFU 在 FP8 下没有意义——这与《千卡配置实战》的讨论一致。
+开 FP8 等量化、或表里没有这张卡时，没有 `mfu_percent`（日志显示 `N/A`）：按 bf16 峰值算的 MFU 在 FP8 下没有意义——这与《千卡配置实战》的讨论一致。
 
-同一个 `log()` 还写：`time_metrics/end_to_end(s)`（区间时间除以 `log_freq`，即每 step 时间）、`time_metrics/data_loading(s)` 与 `data_loading(%)`（生成器里 `next()` 前后计时的累加，即数据等待），以及 `DeviceMemoryMonitor.get_peak_stats()` 的六项：`active_bytes.all.peak`、`reserved_bytes.all.peak` 各折成 GiB 与百分比、`num_alloc_retries`、`num_ooms`——后两项非零时直接 `logger.warning`。stdout 上是一行：
+同一份指标里还有：`time_metrics/end_to_end(s)`（每 step 时间）、`time_metrics/data_loading(s)` 与 `data_loading(%)`（取数据前后计时的累加，即数据等待），以及 `DeviceMemoryMonitor.get_peak_stats()` 的六项：`active_bytes.all.peak`、`reserved_bytes.all.peak` 各折成 GiB 与百分比、`num_alloc_retries`、`num_ooms`。stdout 上是一行：
 
-```text title="torchtitan stdout 上的一行 step 日志"
-[titan] step: 1370  loss:  2.10412  grad_norm:  0.8123  memory: 61.38GiB(77.42%)  tps: 3,412  tflops: 413.9  mfu: 41.85%
+```text title="torchtitan stdout 上的一行 step 日志（示意，数字为假设）"
+[titan] 2026-12-20 03:12:44,118 - torchtitan.observability.metrics - INFO - step: 1370  loss:  2.10412  grad_norm:  0.8123  memory: 61.38GiB(77.42%)  tps: 3,412  tflops: 413.90  mfu: 41.85%
 ```
 
-`Trainer` 在调用 `metrics_processor.log()` 之前先做了两件事：用 `dist_sum` / `dist_max` 在 loss mesh 上归约出 `global_avg_loss` 与 `global_max_loss`；检查 `math.isfinite(global_avg_loss)`，不是有限值就 `raise RuntimeError`——这是 torchtitan 内建的"loss NaN 就停"，比告警更快，代价是重启由外层负责。
+**说明**：
+
+**1、这一行晚一步才出现。** `log_async()` 只把本步的 loss、grad norm 拷向 CPU（不等 GPU），到下一次 `flush()` 才算出数字、写后端、打日志；`train_step()` 在**下一步**的前向反向发出之后调 `flush()`，所以第 N 步的那一行要到第 N+1 步才看到。hang 的时候，日志最后一行可能比真正停住的位置早，判断停在哪一步要看下一节 JSONL 里的 `step` 记录。
+
+**2、checkpoint 的停顿不在 `end_to_end(s)` 里。** 计时窗口在保存 checkpoint 与验证之后由 `reset()` 重新开始。checkpoint 拖慢了训练，这个数看不出来，要看 `checkpoint_save` 这段 span 或墙钟时间。
+
+**3、NaN 在更新参数之前拦下。** `torchtitan/components/optim/optim.py` 的 `Optim._update()` 裁剪梯度之后检查 loss 与 grad norm 是否有限，经 all-reduce 让所有 rank 得到同一个结论，再用 `torch._assert_async` 在 GPU 上断言，之后才执行 `optimizers.step()`。坏掉的那次更新不会写进参数，进程随之报错退出；这比告警更快，代价是重启由外层负责。
 
 ### 3. 进程层：memory_stats、每 rank 计时与结构化日志
 
-进程层的第一个来源是 `torch.cuda.memory_stats()`。它返回 PyTorch Caching Allocator 的全部计数器，本篇用到的键（PyTorch 2.13.0，`torch/cuda/memory.py` 的 `memory_stats()` 文档串列出全部）：
+进程层的第一个来源是 `torch.cuda.memory_stats()`。它返回 PyTorch Caching Allocator 的全部计数器，本篇用到的键（`torch/cuda/memory.py` 的 `memory_stats()` 文档串列出全部）：
 
 | 键 | 含义 |
 |---|---|
@@ -270,9 +285,9 @@ Table: memory_stats 里本篇用到的键
 
 这些计数器每 step 读一次几乎没有开销（不涉及同步），每个 rank 都应当采。第四章会用 `inactive_split_bytes` 与 `num_alloc_retries` 诊断"step 时间慢慢变长"。
 
-第二个来源是**每 rank 的阶段计时**。Megatron 的 `Timers` 在 `log_option='all'` 下给出每 rank 每阶段的时间，但要经过一次 all-gather 并打在一行里，千卡下这一行有一千个数字。torchtitan v0.3.0 的做法更适合大规模：`torchtitan/observability/structured_logger/` 是一个每 rank 写 JSONL 的结构化日志器，`init_structured_logger(source, output_dir)` 在每个进程里初始化一次，`log_trace_span("fwd_bwd")` 作为上下文管理器或装饰器写出 `fwd_bwd_start` / `fwd_bwd_end` 两条记录，`log_trace_instant()` 写点事件，`log_trace_scalar({...})` 写数值，`set_step(step)` 让之后的每条记录带上 step 号。`Trainer` 里已经埋好的 span 有 `step`、`fetching_batch`、`post_dataloading_process`、`fwd_bwd`、`optim`、`collect_dist_metrics`，以及初始化阶段的 `torch_distributed_init`、`model_parallelism_init`；数值有 `local_valid_tokens`、`global_valid_tokens`。每条记录由 `jsonl_handler.py` 的 `TraceJsonlFormatter` 写成一行 JSON，字段含 `rank`、`source`、`step`、`relative_step`、`time_us`、`log_type_name`（如 `fwd_bwd_end`）、`caller`（文件:行:函数），文件名为 `structured_logs/{source}.global_rank_{rank}.{时间戳}-{随机}.jsonl`。`gantt_generator.py` 的 `generate_gantt_trace(log_dir, output_path)` 把一个目录下所有 rank 的 JSONL 合成一个 Chrome trace JSON，在 Perfetto 里打开就是一张**所有 rank 同一时间轴的甘特图**——`fwd_bwd` 在哪个 rank 上总是最长、`fetching_batch` 在哪个 rank 上偶尔冒出来，一眼可见。配置项是 `DebugConfig.enable_structured_logging`（默认 `True`），自定义后端通过环境变量 `TITAN_STRUCT_LOGGER_HANDLERS` 指定 handler 工厂。
+第二个来源是**每 rank 的阶段计时**。Megatron 的 `Timers` 在 `log_option='all'` 下给出每 rank 每阶段的时间，但要经过一次 all-gather 并打在一行里，千卡下这一行有一千个数字。torchtitan 的做法更适合大规模：`torchtitan/observability/structured_logger/` 是一个每 rank 写 JSONL 的结构化日志器，`init_structured_logger(source, output_dir)` 在每个进程里初始化一次，`log_trace_span("forward_backward")` 作为上下文管理器或装饰器写出 `forward_backward_start` / `forward_backward_end` 两条记录，`log_trace_instant()` 写点事件，`log_trace_scalar({...})` 写数值，`set_step(step)` 让之后的每条记录带上 step 号。训练循环里已经埋好的 span 有 `step`、`fetching_batch`、`preprocess_inputs`、`forward_backward`、`optim_step`、`collect_dist_metrics`，不是每步都有的 `checkpoint_save`、`eval`、`gc_collect`，以及初始化阶段的 `torch_distributed_init`、`initialize`、`checkpoint_load`；数值有 `local_valid_tokens`、`global_valid_tokens`。每条记录由 `jsonl_handler.py` 的 `TraceJsonlFormatter` 写成一行 JSON，字段含 `rank`、`source`、`step`、`relative_step`、`time_us`、`log_type_name`（如 `forward_backward_end`）、`caller`（文件:行:函数），文件名为 `structured_logs/{source}.global_rank_{rank}.{时间戳}-{随机}.jsonl`。`gantt_generator.py` 的 `generate_gantt_trace(log_dir, output_path)` 把一个目录下所有 rank 的 JSONL 合成一个 Chrome trace JSON，在 Perfetto 里打开就是一张**所有 rank 同一时间轴的甘特图**——`forward_backward` 在哪个 rank 上总是最长、`fetching_batch` 在哪个 rank 上偶尔冒出来，一眼可见。配置项是 `DebugConfig.enable_structured_logging`（默认 `True`），自定义后端通过环境变量 `TITAN_STRUCT_LOGGER_HANDLERS` 指定 handler 工厂。
 
-这套东西的设计原则可以照搬：**每 rank 一个文件、追加写、不阻塞训练、事后合并**。它不做任何跨 rank 通信，所以不会成为新的 hang 源；它的数据粒度是"阶段"而不是"kernel"，所以文件大小可控（每 step 十几行）。它没有 Prometheus 后端，[第八章](#八train-ledger指标导出告警规则与一次-hang-演练)的 `dash/` 会补一个。
+这套东西的设计原则可以照搬：**每 rank 一个文件、追加写、不阻塞训练、事后合并**。写文件由一个后台线程完成，训练线程只把记录放进队列；进程被 SIGKILL、SIGTERM 或 `abort()` 直接终止时，队列里还没写出的最后几条会丢。它不做任何跨 rank 通信，所以不会成为新的 hang 源；它的数据粒度是"阶段"而不是"kernel"，所以文件大小可控（每 step 十几行）。它没有 Prometheus 后端，[第八章](#八train-ledger指标导出告警规则与一次-hang-演练)的 `dash/` 会补一个。
 
 第三个来源是 CPU 侧：dataloader 的队列深度（`torch.utils.data.DataLoader` 没有直接暴露，torchtitan 用 `data_loading(s)` 间接反映）、进程的 CPU 利用率与 RSS（node exporter 的 `process_*` 或 cgroup 指标）、NCCL proxy 线程与 dataloader worker 是否在争同一批核。
 
@@ -355,7 +370,7 @@ flowchart TB
 千卡任务的排障工具首先要能回答"第 517 号 rank 在干什么"。四件基础设施：
 
 - **日志按 rank 分文件**。torchrun（`torch/distributed/run.py`）的 `--log-dir` 让每个本地 rank 的 stdout/stderr 落到 `<log_dir>/<run_id>/attempt_<n>/<local_rank>/` 下，`--redirects 3` 重定向 stdout 与 stderr，`--tee 3` 同时打到终端，`--local-ranks-filter 0,4` 只在终端显示指定的 rank。所有 rank 的日志都要留，但只有少数 rank 的要实时看。
-- **日志行带 rank 前缀**。Megatron 的 `print_rank_0` / `print_rank_last` 已经把大多数日志压到一个 rank；剩下的（warning、NCCL 输出、`report_memory()` 的 `[Rank N]` 前缀）要能按 rank 过滤。PyTorch 的 c10d 日志（`ProcessGroupNCCL` 的 `logPrefix()`）自带 `[PG ID x PG GUID y Rank z]`，这是 hang 排查时要读的那些行。
+- **日志行带 rank 前缀**。Megatron 的 `print_rank_0` / `print_rank_last` 已经把大多数日志压到一个 rank；剩下的（warning、NCCL 输出、`report_memory()` 的 `[Rank N]` 前缀）要能按 rank 过滤。PyTorch 自己的 C++ 日志以全局 rank 开头（`[rank3]:[E…]`），NCCL 后端再加一段 `[TC][rank=…][name=…]`：`rank` 是组内编号，`name` 是进程组名，默认进程组是 `0`。其余的 `print` 由 torchrun 补前缀：`--log-line-prefix-template "${hostname}:${rank}: "`。
 - **指标带 rank 标签**。第 3 节的 JSONL 与第 5 节的 Prometheus 标签。
 - **rank 到物理位置的映射**。`RANK` → `hostname` + `LOCAL_RANK` → GPU UUID → 机架/交换机端口。straggler 定位到 rank 之后要能落到一张具体的卡，这张映射表在开训时生成（各 rank 打印 `socket.gethostname()`、`torch.cuda.current_device()` 与 `nvidia-smi -L` 的 UUID），存进 run 的元数据里。
 
@@ -385,154 +400,204 @@ step 时间被 all_reduce 等齐，看不出谁慢；compute 时间里 rank 1 �
 
 ### 1. hang 是什么、为什么难查
 
-同步训练里每个 step 有几十到几百次集合通信，每一次都要求同一进程组内所有 rank 到达。**任何一个 rank 没有发起某次通信，其余 rank 就在那次通信上永远等下去**——GPU 上是 NCCL kernel 自旋（利用率 100%），CPU 上是主线程阻塞在 `work.wait()` 或下一次 launch 上。没有异常、没有错误日志，直到 `ProcessGroupNCCL` 的 watchdog 发现某个 work 超过了超时时间（默认 `kProcessGroupNCCLDefaultTimeout` = 10 分钟；torchtitan 的 `CommConfig.train_timeout_seconds` 默认 100 秒，初始化阶段 300 秒）。
+同步训练里每个 step 有几十到几百次集合通信，每一次都要求同一进程组内所有 rank 到达。**任何一个 rank 没有发起某次通信，其余 rank 就在那次通信上永远等下去**——GPU 上是 NCCL kernel 自旋（利用率 100%），CPU 上是主线程阻塞在 `work.wait()` 或下一次 launch 上。没有异常、没有错误日志，直到 `ProcessGroupNCCL` 的 watchdog 发现某个 work 超过了超时时间（默认 `kProcessGroupNCCLDefaultTimeout` = 10 分钟；torchtitan 的 `CommConfig.train_timeout_seconds` 默认 100 秒，初始化与第一步用 300 秒）。
 
-难查在两处。第一，**报错的 rank 不是肇事的 rank**：超时在等待的 rank 上抛出，而没有到的那个 rank 可能正在做别的事、也可能自己也在等另一次通信。第二，**等到超时时现场已经没了**：抛异常、abort communicator、进程退出，谁在等谁的信息随之消失。事后能拿到的只有各 rank 的最后几行日志。
+难查在两处。第一，**报错的 rank 不是肇事的 rank**：超时由等待的 rank 报出来，而没有到的那个 rank 可能正在做别的事、也可能自己也在等另一次通信。第二，**超时之后现场很快就没了**：默认设置下，报完超时的进程再等 15 秒就 `abort()`，谁在等谁的信息随之消失。事后能拿到的只有各 rank 的最后几行日志。
 
-Flight Recorder 解决的正是第二个问题：在每个 rank 上持续记录最近 N 次集合通信的元数据（谁、哪个进程组、第几次、什么操作、多大、什么状态、Python 栈），超时时**所有 rank 一起 dump**，事后用分析器把各 rank 的记录按序列号对齐——第一个不一致的地方就是答案。
+Flight Recorder 解决的正是第二个问题：在每个 rank 上持续记录最近 N 次集合通信的元数据（谁、哪个进程组、第几次、什么操作、多大、什么状态、Python 栈），**发现超时的 rank 各自写成文件**，事后用分析器把各 rank 的记录按序列号对齐——第一个不一致的地方就是答案。
 
 ### 2. Flight Recorder 记录什么
 
-实现在 `torch/csrc/distributed/c10d/FlightRecorder.hpp` 与 `FlightRecorder.cpp`（模板实现在 `FlightRecorderDetail.hpp`，CUDA 事件的特化在 `FlightRecorderCuda.cpp`）。`FlightRecorder<EventType>` 是进程内单例（`get()`），核心是一个大小为 `max_entries_` 的环形数组 `entries_`，元素是 `Entry`：
+记录由 `FlightRecorderHook`（`torch/csrc/distributed/c10d/hooks/`）完成：每建一个进程组，`distributed_c10d.py` 就给它挂一个，在集合通信发出之前记一条，完成之后补上完成时刻。数据存在 `FlightRecorder`（`FlightRecorder.hpp` / `.cpp`，模板实现在 `FlightRecorderDetail.hpp`）里：每种后端一个实例，NCCL 的实例名是 `nccl2`（新 NCCL 后端在代码里的名字），同一进程的所有 NCCL 进程组共用它。核心是一个大小为 `max_entries_` 的环形数组 `entries_`，元素是 `Entry`：
 
 | Entry 字段（FlightRecorder.hpp） | dump 出来的键 | 含义 |
 |---|---|---|
 | `id_` / `reset_epoch_` | `record_id` | 环形缓冲里的序号 |
 | `pg_id_` / `pg_name_` | `pg_id` / `process_group` | 进程组的 uid 与 (name, desc)；desc 由 init_process_group 的 group_desc 给 |
 | `collective_seq_id_` / `p2p_seq_id_` / `op_id_` | `collective_seq_id` / `p2p_seq_id` / `op_id` | 集合通信序号（每个 kernel launch +1）/ p2p 序号 / 逻辑 op 序号（coalesced 组内每 op +1） |
-| `profiling_name_` | `profiling_name` | "nccl:all_reduce"、"nccl:_allgather_base" 一类的名字 |
+| `profiling_name_` | `profiling_name` | "nccl2:all_reduce"、"nccl2:_all_gather_base" 一类的名字；p2p 带两端的 rank，如 "nccl2:send 3->4" |
 | `traceback_` | `frames` | 发起时的 Python 栈（C++ 栈需 TORCH_FR_CPP_STACK） |
-| `start_` / `end_` | `state` | 两个 CUDA event；查询后得 scheduled / started / completed，没开计时没有 start event，不会出现 started |
-| `time_created_` | `time_created_ns` | 入队时间 |
-| `time_discovered_started_` / `_completed_` | `time_discovered_started_ns` / `_completed_ns` | `update_state()` 查到 kernel 已开始 / 已结束的时间（晚于实际）；没有 start event 时前者为空 |
+| `start_` / `end_` | — | 两个 CUDA event 的指针；hook 不给 event，始终是 nullptr |
+| `time_created_` | `time_created_ns` | 记录时间，即集合通信发出之前 |
+| `time_discovered_started_` / `_completed_` | `time_discovered_started_ns` / `_completed_ns` | 成功后由回调一起补上，两者是同一时刻（晚于实际完成） |
+| （dump 时推出） | `state` | 有完成时刻是 completed，否则 scheduled；NCCL 的记录不会出现 started |
 | `timeout_ms_` | `timeout_ms` | 该 work 的超时 |
 | `isP2P_` | `is_p2p` |  |
 | `input_dims_` / `input_dtypes_` / `output_*` | `input_sizes` / `input_dtypes` / `output_sizes` / `output_dtypes` | 张量形状与类型——尺寸不匹配靠它抓 |
-| `duration_` | `duration_ms` | 完成后的 kernel 时长（需 TORCH_NCCL_ENABLE_TIMING） |
-| `retired_` | `retired` | 已从 watchdog 的 work 列表移除；retired 但未 completed = 超时了 |
+| `duration_` | `duration_ms` | 完成后的耗时（需 TORCH_NCCL_ENABLE_TIMING） |
+| `retired_` | `retired` | 已成功完成、不再等结果；超时或出错的一直是 false |
 
 Table: Flight Recorder 的 Entry 字段与 dump 键
 
-`record()` 在 `ProcessGroupNCCL` 每次发起集合通信或 p2p 时被调用，`update_state()` 查询两个 CUDA event、把查到的时刻记进 `time_discovered_*`，只在两处被调用：watchdog 发现 work 完成后调的 `retire_id()`，和 dump 时的 `dump_entries()`；`retire_id()` 随后把 event 指针清掉并可选计算时长。`dump()` 产出 pickle，`dump_json()` 产出 JSON（不含栈，太大）；两者都带 `version`（`FlightRecorder.hpp` 里 `version_val` 为 "2.10"）、`pg_config`（每个进程组的 rank 列表，由 `record_pg_ranks()` 记录）、`pg_status`（每个进程组最后入队 / 开始 / 完成的序号）与 `entries`。
+一条记录有两次写入：
 
-![Flight Recorder 的环形数组、Entry 与 WorkNCCL 的指向](/img/in-post/long-running-training-fr-entry-ring.svg)
+1. **发出之前**，`onPre()` 调 `recordWithResetEnabled()` 写进环形数组，并把记录的位置存进 `inflight_`。
+2. **成功之后**，这次通信的 `Work` 触发回调 `onResult()`，调 `retire_completed()` 补上完成时刻、置 `retired_`。超时或出错时不改 `Entry`，它就停在 scheduled。
+
+`dump()` 产出 pickle，`dump_json()` 产出 JSON（不含栈，太大）；两者都带 `version`（`"2.10"`）、`pg_config`（每个进程组的 rank 列表）、`pg_status` 与 `entries`。
+
+![Flight Recorder 的环形数组、Entry 与 FlightRecorderHook 的 inflight_](/img/in-post/long-running-training-fr-entry-ring.svg)
 
 **说明**：
 
 - 为了画得下，`max_entries_` 取 8（默认 2000），已记 11 条；`next_` 指向的 [3] 是最旧的一条，`dump_entries()` 从这里开始按顺序读一圈。
-- `WorkNCCL` 用 `trace_id_` 与 `trace_reset_epoch_` 找回自己的 `Entry`：下标是 (`reset_epoch_start_idx_[0]` + 10) % 8 = 2，再核对格子里的 `id_` 与 `reset_epoch_`；对不上说明那条已被覆盖，直接跳过。
-- 两条 Entry 的 `start_` 都是 nullptr：没开计时不建 start event（`TORCH_NCCL_ENABLE_TIMING`、`TORCH_NCCL_DESYNC_DEBUG`、`TORCH_DISTRIBUTED_DEBUG=DETAIL` 任一会开）。`retire_id()` 把 `end_` 也清掉并置 `retired_`。
-- `Entry` 里没有 `state` 字段，dump 时才推出来：`time_discovered_completed_`（图中「发现完成的时刻」）有值就是 completed，否则看 `time_discovered_started_`，都没有就是 scheduled。
+- 回调用 `inflight_` 里的 `trace_id` 找回自己的 `Entry`：下标是 (`reset_epoch_start_idx_[0]` + 10) % 8 = 2，再核对格子里的 `id_` 与 `reset_epoch_`；对不上说明那条已被覆盖，直接跳过。
+- `Entry` 里没有 `state` 字段，dump 时才推出来：`time_discovered_completed_`（图中「发现完成的时刻」）有值就是 completed，没有就是 scheduled。所以 scheduled 只说明「发出了、还没成功」，分不出 kernel 是没开始还是正在等对端。
+- CUDA graph 录制期间的集合通信不记：它在回放时才真正执行，记下来会像一次永远没完成的通信。
 
-进程组级的 `pg_status` 单独有用：`ProcessGroupStatus` 的 `lastEnqueuedSeq` / `lastStartedSeq` / `lastCompletedSeq` 出现在超时的错误消息里（`getNCCLWatchdogTimeoutErrorMsg()`），不用分析器也能先看一眼"这个 rank 入队到第几次、完成到第几次"。
+dump 里的 `pg_status` 单独有用：每个进程组的 `last_enqueued_collective` 与 `last_completed_collective`，不用分析器也能先看一眼"这个 rank 发到第几次、完成到第几次"。
 
 > [!NOTE] Java 经验参照：Flight Recorder 与 JFR
 >
-> 这个机制与 JDK 的 JFR（Java Flight Recorder）是同一个思路，连名字都一样：进程里常开一个固定大小的事件环形缓冲，开销低到可以一直开着，平时不落盘，出事时把缓冲倒成一个文件；`jcmd <pid> JFR.dump` 对应第 4 节不等超时就 dump 的两条路：命名管道与 `_dump_nccl_trace()`。
+> 这个机制与 JDK 的 JFR（Java Flight Recorder）是同一个思路，连名字都一样：进程里常开一个固定大小的事件环形缓冲，开销低到可以一直开着，平时不落盘，出事时把缓冲倒成一个文件；`jcmd <pid> JFR.dump` 对应第 5 节不等超时就 dump 的两条路：`_dump_fr_trace()` 与调试服务。
 >
-> 不一样的地方是**一份 dump 不够用**。一个 JFR 文件自己就能读出一次请求的全貌，而一个 rank 的 FR 缓冲只说明"我发起了第 2891 次 all-gather、还没完成"，这句话在每个等待的 rank 上都一样；要知道谁缺席，必须把同一进程组**所有** rank 的 dump 按 `collective_seq_id` 对齐。所以 FR 的部署重点不是单份文件的内容，而是"所有 rank 的文件都能收到"——这也是第 4 节那条链路里每一步都在保证的事。
+> 不一样的地方是**一份 dump 不够用**。一个 JFR 文件自己就能读出一次请求的全貌，而一个 rank 的 FR 缓冲只说明"我发起了第 2891 次 all-gather、还没完成"，这句话在每个等待的 rank 上都一样；要知道谁缺席，必须把同一进程组**所有** rank 的 dump 按 `collective_seq_id` 对齐。所以 FR 的部署重点不是单份文件的内容，而是"每个 rank 的文件都能收到，收不到的知道为什么"——第 4 节讲文件怎么来，第 9 节讲缺了怎么办。
 
 ### 3. 开关与默认值
 
-全部环境变量在 `torch/csrc/distributed/c10d/ProcessGroupNCCL.hpp`、`FlightRecorder.hpp` 与 `FlightRecorder.cpp` 里定义，2.13.0 的默认值：
+环境变量在 `torch/csrc/distributed/c10d/` 的 `FlightRecorder.hpp`、`FlightRecorder.cpp` 与 `NCCLCommon.hpp` 里定义，默认值：
 
-| 环境变量 | 默认值 | 含义（读取位置） |
+| 环境变量 | 默认值 | 含义 |
 |---|---|---|
-| TORCH_FR_BUFFER_SIZE = TORCH_NCCL_TRACE_BUFFER_SIZE | 2000 （同一值的旧名，二者任一生效；ProcessGroupNCCL 构造函数也读它填 traceBufferSize_） | 环形缓冲条目数；> 0 即启用（FlightRecorder 构造函数） |
-| TORCH_FR_CPP_STACK = TORCH_NCCL_TRACE_CPP_STACK | false | 是否同时抓 C++ 栈（慢，默认关） |
-| TORCH_NCCL_DUMP_ON_TIMEOUT | true | 超时或异常时 dump（HeartbeatMonitor 构造函数；注释说明名字已不准确，异常也会触发） |
-| TORCH_NCCL_ENABLE_MONITORING | true | 启用 heartbeat monitor 线程（dump 由它执行） |
-| TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC | 480（8 分钟） | watchdog 线程本身无心跳多久后判定 watchdog 卡死并 abort 进程 |
-| TORCH_NCCL_WAIT_TIMEOUT_DUMP_MILSEC | 15000 | 等 dump 完成的时间；watchdog 抛异常前额外 sleep 它的 4 倍（60 s）给全体 rank 时间 dump |
-| TORCH_NCCL_COORD_CHECK_MILSEC | 1000 | monitor 线程轮询 TCPStore 上"有人要 dump"信号的间隔 |
-| TORCH_FR_DUMP_TEMP_FILE | $XDG_CACHE_HOME 或 $HOME/.cache 下 torch/comm_lib_trace_rank_ | dump 文件前缀，后接全局 rank 号 |
-| = TORCH_NCCL_DEBUG_INFO_TEMP_FILE | （旧名，兼容） | （DebugInfoWriter::getWriter()） |
-| TORCH_FR_DUMP_DYNAMIC_FILE_NAME | false | 每次 write 时重新读 TORCH_FR_DUMP_TEMP_FILE（用于按时间命名） |
-| TORCH_NCCL_DEBUG_INFO_PIPE_FILE | 空 | 设了则在 <值><rank>.pipe 处建命名管道，往里写任何字节触发一次 dump 而不终止训练 |
+| TORCH_FR_BUFFER_SIZE<br/>= TORCH_NCCL_TRACE_BUFFER_SIZE | 2000 | 环形缓冲条目数；0 即关闭 |
+| TORCH_FR_DUMP_ON_TIMEOUT<br/>= TORCH_NCCL_DUMP_ON_TIMEOUT | true | 超时或通信出错时自动 dump |
+| TORCH_FR_DUMP_TEMP_FILE<br/>= TORCH_NCCL_DEBUG_INFO_TEMP_FILE | $XDG_CACHE_HOME 或 $HOME/.cache 下 torch/comm_lib_trace_rank_ | dump 文件前缀，后接全局 rank 号 |
+| TORCH_FR_DUMP_DYNAMIC_FILE_NAME | false | 每次写之前重新读 TORCH_FR_DUMP_TEMP_FILE，并把它当**完整路径**用，不再接 rank 号；要自己让每个 rank 的值不同 |
+| TORCH_FR_WAIT_TIMEOUT_DUMP_MILSEC<br/>= TORCH_NCCL_WAIT_TIMEOUT_DUMP_MILSEC | 15000 | 一次 dump 最多等多久；带栈的没写完就换成不带栈的再试一次 |
+| TORCH_NCCL_WAIT_TIMEOUT_DUMP_MILSEC | 15000 | 进程 `abort()` 之前再等多久 |
+| TORCH_NCCL_ASYNC_ERROR_HANDLING | 3（SkipCleanUp） | 超时后的处理：0 不处理 / 1 TearDown / 2 CleanUpOnly / 3 SkipCleanUp；**torchrun 在没设时替 worker 设成 1** |
+| TORCH_NCCL_ENABLE_TIMING | false | 记录每次通信的耗时 |
 | TORCH_INCLUDE_STACK_TRACE | true | dump 里包含 Python 栈 |
+| TORCH_FR_CPP_STACK<br/>= TORCH_NCCL_TRACE_CPP_STACK | false | 是否同时抓 C++ 栈（慢，默认关） |
 | TORCH_INCLUDE_ONLY_ACTIVE | false | 只 dump 未完成的条目 |
-| TORCH_NCCL_ENABLE_TIMING | false | 记录 kernel 时长（需要额外的 CUDA event，略有开销） |
-| TORCH_NCCL_ASYNC_ERROR_HANDLING | 3（SkipCleanUp） | 超时后的处理：0 不处理 / 1 TearDown / 2 CleanUpOnly / 3 SkipCleanUp |
-| TORCH_NCCL_PROPAGATE_ERROR | false | 把错误通过 TCPStore 广播到同进程组其他 rank |
-| TORCH_NCCL_DESYNC_DEBUG | false | 另一套更早的 desync 诊断（DesyncDebugger），与 FR 独立 |
-| TORCH_DISTRIBUTED_DEBUG | OFF | OFF / INFO / DETAIL；DETAIL 时 desync debug 与 timing 自动开（见第 7 节） |
+| TORCH_NCCL_BLOCKING_WAIT | false | 设成 true 时不启动 watchdog 线程，超时改由 `wait()` 抛出 |
+| TORCH_DISTRIBUTED_DEBUG | OFF | OFF / INFO / DETAIL（见第 8 节） |
 
 Table: Flight Recorder 的环境变量与默认值
 
 **说明**：
 
-**1、2.13.0 里 Flight Recorder 与超时 dump 都是默认开的。** `TORCH_FR_BUFFER_SIZE` 默认 2000、`TORCH_NCCL_DUMP_ON_TIMEOUT` 默认 true、`TORCH_NCCL_ENABLE_MONITORING` 默认 true。很多"要开 FR 得设一堆环境变量"的经验来自更早的版本；2.13.0 上要做的不是开它，而是**把 dump 路径指到一个所有 rank 都能写、事后能收集到的地方**（默认在 `$HOME/.cache/torch/` 下，容器里往往是临时文件系统，进程退出即丢）。
+**1、记录与超时 dump 都是默认开的。** 要做的不是开它，而是**把 dump 路径指到一个所有 rank 都能写、事后能收集到的地方**（默认在 `$HOME/.cache/torch/` 下，容器里往往是临时文件系统，进程退出即丢）。
 
-**2、`TORCH_NCCL_ASYNC_ERROR_HANDLING` 不能是 1。** TearDown 模式下 watchdog 会先 abort，dump 来不及完成。torchtitan 的 `torchtitan/distributed/utils.py` 的 `init_distributed()` 强制把它设成 `"3"`，并按 `CommConfig.trace_buf_size`（默认 20000）设 `TORCH_FR_BUFFER_SIZE`，把 `TORCH_FR_DUMP_TEMP_FILE` 指到 `<dump_folder>/comm_traces/rank_`，注释里写明原因。
+**2、`TORCH_NCCL_ASYNC_ERROR_HANDLING` 建议显式设成 3。** 1 和 3 都会终止进程，区别是 1 在 `abort()` 之前先调 `commAbort` 清理 communicator，而通信已经卡住时清理本身可能也要等很久。dump 在清理之前就写了，不受影响。torchtitan 的 `init_distributed()`（`torchtitan/distributed/utils.py`）强制设成 `"3"`；0 和 2 不终止进程，hang 会一直挂着，只有自己接管了退出逻辑才用。
 
-**3、缓冲要够大。** 2000 条在一个每 step 几百次通信的任务里只够几个 step，PP 加 FSDP 的任务一个 step 可能上千次。torchtitan 选 20000 是合理的量级，每条几百字节，内存代价几 MB。
+**3、缓冲要够大。** 2000 条在一个每 step 几百次通信的任务里只够几个 step，PP 加 FSDP 的任务一个 step 可能上千次。torchtitan 的 `CommConfig.trace_buf_size` 取 20000，并把 `TORCH_FR_DUMP_TEMP_FILE` 指到 `<dump_folder>/comm_traces/rank_`，可以照抄。
+
+**4、网上很多变量已经不起作用。** `TORCH_NCCL_ENABLE_MONITORING`、`TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC`、`TORCH_NCCL_COORD_CHECK_MILSEC`、`TORCH_NCCL_PROPAGATE_ERROR`、`TORCH_NCCL_DESYNC_DEBUG`、`TORCH_NCCL_DEBUG_INFO_PIPE_FILE` 只属于已被替换的旧 NCCL 后端，设了不报错，也没有效果；启动脚本里还留着就删掉，免得误以为有保护。
 
 ### 4. 从超时到 dump 的链路
 
-```text title="从 watchdog 超时到 dump 的链路"
-  rank k 的 watchdog 线程（ProcessGroupNCCL::Watchdog::runLoop）
-      │  发现某个 work 超过 timeout_ms
-      ├─ 打印超时消息：seq 号、profiling name、lastEnqueued / lastStarted / lastCompleted
-      ├─ work.printTraceback()：该集合通信发起时的 Python 栈
-      ├─ pg_->broadcastDumpSignal()
-      │     ├─ broadcastSignal(globalStore_, kStoreDumpKey, globalRank())   ← 往 TCPStore 写"rank k 要 dump"
-      │     └─ shouldDump_.store(true)                                      ← 通知本进程的 monitor 线程
-      ├─ sleep(TORCH_NCCL_WAIT_TIMEOUT_DUMP_MILSEC × 4 = 60 s)              ← 给所有 rank 时间
-      └─ 按 TORCH_NCCL_ASYNC_ERROR_HANDLING 处理（默认 3：抛异常但不 abort communicator）
-
-  每个 rank 上 PG uid 0 的 monitor 线程（ProcessGroupNCCL::HeartbeatMonitor::runLoop）
-      │  每 TORCH_NCCL_COORD_CHECK_MILSEC 轮询一次
-      ├─ shouldDump_ 为 true（本 rank 先发现）或 globalStore_->check(kStoreDumpKey) 为 true（别的 rank 发现）
-      ├─ 日志："Observed flight recorder dump signal from another rank via TCPStore." / "First PG on this rank to signal dumping."
-      ├─ 读出发信号的 rank 号，拼进错误消息："Received a dump signal due to a collective timeout from rank X ..."
-      └─ pg_->dumpDebuggingInfo(includeStackTrace, onlyActive)
-            ├─ dump_nccl_trace(...) → FlightRecorder::dump()：pickle
-            ├─ DebugInfoWriter::getWriter(globalRank()).write(trace)   → <TORCH_FR_DUMP_TEMP_FILE><rank>
-            └─ 日志："Flight Recorder trace successfully dumped." / "Finished flight recorder successfully. Output can be analyzed using the fr_trace script."
-         第一次带栈 dump 若在 TORCH_NCCL_WAIT_TIMEOUT_DUMP_MILSEC 内没完成，再试一次不带栈
+```text title="一个 rank 从发现超时到退出的调用树（torch/csrc/distributed/c10d/）"
+ProcessGroupNCCL::timeoutWatchdog()                       每个进程组一个线程，每 1 s 醒一次
+  ├─ checkWorkQueue()
+  │    ├─ workq_.garbageCollect() → WorkNCCL::checkStatus()
+  │    │     从发出算起超过 timeout → 日志 "Operation timed out after N ms"
+  │    └─ 有超时或出错 → runAbortHooks()
+  │          ├─ HealthCheckHook
+  │          └─ FlightRecorderHook::onAbort()              整个进程只写一次
+  │                ├─ 带 Python 栈写文件，最多等 15 s
+  │                └─ 没写完 → 不带栈再写一次，最多再等 15 s
+  ├─ commGetAsyncError()                                  没有超时，但 NCCL 报了异步错误，也走 runAbortHooks()
+  └─ handleWatchdogFailure()
+        ├─ enable_reconfigure → 撤销 communicator 后返回，不终止进程
+        ├─ 错误处理模式是 1 或 2 → 先 commAbort 清理
+        └─ abortProcess()                                 模式是 0 或 2 时直接返回
+              ├─ 日志 "Aborting process on rank R due to …"
+              ├─ sleep(TORCH_NCCL_WAIT_TIMEOUT_DUMP_MILSEC = 15 s)
+              └─ ::abort()                                进程收到 SIGABRT 退出
 ```
 
-上面是单个 rank 内两条线程各自的调用树；跨 rank 看，dump 信号是怎样从发现超时的 rank k 传到其余 rank、以及为什么 watchdog 要在抛异常前多睡 60 秒，见时序图：
+整条链路都在**一个进程之内**：没有 rank 会通知别的 rank「该 dump 了」。放到多个 rank 上看，谁有文件、谁没有，取决于谁自己等超时了：
 
 ```mermaid
-%% 图：从超时到 dump 的跨 rank 链路：rank k 的 watchdog 经 TCPStore 广播信号，各 rank 的 monitor 写文件，watchdog 多睡 60 s 再抛异常
+%% 图：同一次 hang 里三个 rank 的经过：rank 0 与 rank 5 各自超时、各写一份 dump，rank 7 停在 Python 里，没有等待中的通信，可能没有 dump
 sequenceDiagram
-  participant WK as rank k Watchdog
-  participant MK as rank k Monitor (PG 0)
-  participant TS as TCPStore (rank 0)
-  participant MJ as 其余 rank 的 Monitor
-  participant FS as TORCH_FR_DUMP_TEMP_FILE
-  Note over WK,MJ: 集合通信 seq N 上 rank k 等了 timeout_ms（默认 10 min，torchtitan 100 s）
-  WK->>WK: 打印超时消息 + printTraceback()
-  WK->>TS: broadcastSignal(kStoreDumpKey, rank k)
-  WK->>MK: shouldDump_ = true
-  activate WK
-  Note over WK: sleep 4 × WAIT_TIMEOUT_DUMP_MILSEC = 60 s，给全体 rank 时间
-  MK->>FS: dumpDebuggingInfo() 写文件 prefix + k
-  loop 每 COORD_CHECK_MILSEC = 1 s
-    MJ->>TS: check(kStoreDumpKey)?
-  end
-  TS-->>MJ: 有，来自 rank k
-  MJ->>FS: dumpDebuggingInfo() 各写文件 prefix + j
-  Note over MK,FS: 带栈 dump 在 15 s 内未完成则重试一次不带栈
-  deactivate WK
-  WK->>WK: 按 ASYNC_ERROR_HANDLING=3 抛异常（不 abort communicator）
-  Note over WK,FS: 若为 1（TearDown）会先 abort，其余 rank 的 dump 来不及写完
+  participant A as rank 0
+  participant B as rank 5
+  participant C as rank 7
+  participant FS as dump 目录
+  A->>A: 发出 all_gather，等其余 rank
+  B->>B: 发出 all_reduce，等其余 rank
+  C->>C: 停在 Python 里（如 DataLoader）<br/>没有发出通信
+  Note over A,B: 各等满 timeout<br/>（默认 10 min，torchtitan 100 s）
+  A->>FS: rank 0 的 watchdog 写 prefix + 0
+  B->>FS: rank 5 的 watchdog 写 prefix + 5
+  Note over C,FS: rank 7 的 watchdog 也在检查<br/>没有未完成的通信，不会超时
+  Note over A,B: 各自再等 15 s
+  A->>A: abort()，SIGABRT
+  B->>B: abort()，SIGABRT
+  Note over C: 可能随后因 NCCL 报错补写一份<br/>也可能先被 torchrun 停掉
 ```
 
 几个细节决定了实际能不能拿到文件。
 
-**1、dump 是在 monitor 线程里做的，不是 watchdog 线程。** 因为 watchdog 可能正卡在 CUDA API 上。monitor 线程同时负责检查 watchdog 的心跳（`TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC`，默认 8 分钟），watchdog 卡死时它也会 dump 然后 `LOG(FATAL)` 终止进程。
+**1、从超时到进程退出通常只有十几秒。** 正常情况下 dump 几秒内写完，再等 15 秒就 `abort()`；写得慢时最多再加两个 15 秒。文件必须落在进程外也能读到的地方，要人工看现场（py-spy、调试服务）得在这之前动手。
 
-**2、只有 PG uid 0（默认进程组）的 monitor 线程做 dump 与轮询 TCPStore。** 因为所有进程组共用同一个 FlightRecorder 单例，dump 一次就包含全部进程组的记录。
+**2、每个 rank 只写自己的一份，而且只写一次。** 一个进程里不管有多少个进程组超时，第一个写的包含全部 NCCL 进程组的记录，后来的直接返回。
 
-**3、信号通过 TCPStore 传播。** 所以 TCPStore（rendezvous 用的那个，rank 0 上）必须还活着；如果 rank 0 自己崩了，其他 rank 的 monitor 会打 "Failed to check the should dump flag on TCPStore" 然后放弃。
+**3、写成功没有日志。** 出错时的几行是 ERROR 级，默认可见；"Finished writing Flight Recorder debug info to …" 是 INFO 级，默认日志级别下看不到（要 `TORCH_CPP_LOG_LEVEL=INFO`）。确认 dump 是否成功，直接数目录里的文件。
 
-**不等超时也能 dump**。两条路：设 `TORCH_NCCL_DEBUG_INFO_PIPE_FILE=/some/dir/fr_`，每个 rank 在 `/some/dir/fr_<rank>.pipe` 建一个命名管道（`DumpPipe` 结构，只在 Linux 上），值班的人 `echo 1 > /some/dir/fr_517.pipe` 就触发 rank 517 dump 一次，**训练继续**——这是"任务看起来变慢但没超时"时看通信状态的手段；或者在 Python 里直接调 `torch._C._distributed_c10d._dump_nccl_trace(includeCollectives=True, includeStackTraces=True, onlyActive=False)`（`init.cpp` 里绑定）拿到 pickle 字节，自己写到任意位置——把它接到一个信号处理器上（`SIGUSR1`），就有了不依赖文件系统布局的手动 dump。`DebugInfoWriter::registerWriter()` 允许注册自定义 writer（例如写对象存储），要在第一次 dump 之前注册（否则默认 writer 已被自动注册），重复注册会告警并以最后一个为准。
+**4、没有未完成通信的 rank 可能没有 dump。** 卡在 Python 里、或主线程停在别处的 rank，watchdog 没有东西可以判超时。这一条是从源码推出来的，没有在 GPU 上实测；缺文件时怎么查见第 9 节。
 
-### 5. 分析器：fr_trace
+### 5. 不等超时：手动 dump 与调试服务
 
-分析器在 `torch/distributed/flight_recorder/`，入口 `fr_trace.py` 的 `main()`，安装时注册为命令 `torchfrtrace`（`setup.py` 的 console_scripts；随 PyTorch 一起装上），也可以 `python -m torch.distributed.flight_recorder.fr_trace`。参数由 `components/config_manager.py` 的 `JobConfig` 定义：
+任务看起来变慢但没超时，或者想赶在进程退出之前取证，有两种办法，都**不终止训练**。
+
+**办法一：在进程里调 `_dump_fr_trace()`。** 它返回 pickle 字节，写到哪里由自己定。`backend` 默认是 `gloo`，NCCL 的记录必须写明 `nccl2`：
+
+```python title="手动 dump：后台线程看到触发文件就写一份（示意）"
+import os, threading, time
+from torch._C._distributed_c10d import _dump_fr_trace
+
+def watch(trigger, out_dir, rank):
+    seen = 0.0
+    while True:
+        time.sleep(5)
+        mtime = os.path.getmtime(trigger) if os.path.exists(trigger) else 0.0
+        if mtime > seen:                      # touch 一次触发文件，每个 rank 各写一份
+            seen = mtime
+            with open(f"{out_dir}/rank_{rank}", "wb") as f:
+                f.write(_dump_fr_trace(includeCollectives=True, includeStackTraces=True,
+                                       onlyActive=False, backend="nccl2"))
+
+threading.Thread(target=watch, args=("/work/run42/fr_now", "/work/run42/fr_manual", rank), daemon=True).start()
+```
+
+用线程而不用 `SIGUSR1` 的信号处理函数，是因为 Python 的信号处理函数只在主线程回到解释器时才执行，而 hang 的时候主线程往往停在 C++ 里。旧文档里的 `_dump_nccl_trace()` 读的是另一个没人写的缓冲，调用不报错，拿到的是空记录。
+
+**办法二：`torch.distributed.debug` 调试服务。** 每个 rank 起一个小服务，rank 0 上再起一个网页前端，从一个地址看全部 rank：
+
+```python title="在训练入口启动调试服务，每个 rank 都要调用"
+from torch.distributed.debug import start_debug_server
+
+start_debug_server(
+    port=25999,                       # rank 0 上网页前端的端口
+    start_method="spawn",             # 用了 CUDA 时官方建议 spawn
+    dump_dir="/work/run42/debug",     # 周期性落盘，不设就不落
+    dump_interval=60.0,
+    enabled_dumps={"stacks"},         # 只周期性存 Python 栈
+)
+```
+
+| 地址（`http://<rank 0 的机器>:25999` 之后） | 拿到什么 |
+|---|---|
+| `/stacks` | 所有 rank 的 Python 栈 |
+| `/pyspy_dump` | 所有 rank 的 py-spy 输出；要装 py-spy，也受同样的权限限制 |
+| `/fr_trace?backend=nccl2` | 各 rank 还没完成的通信，以及对齐后的分析 |
+| `/fr_dump_file?backend=nccl2` | 让每个 rank 立刻写一份 dump 文件（不带栈），之后用 `torchfrtrace` 分析 |
+
+Table: 调试服务里排查 hang 常用的几个地址
+
+**说明**：
+
+- **`backend=nccl2` 要自己写上**：不写时看的是 gloo 的记录；导航栏里的「FlightRecorder NCCL」一页读的是没人写的那个缓冲，看到空白不代表没有通信。周期性落盘的 `fr_trace` 同样不含 `nccl2` 的记录，所以上面只开了 `stacks`。
+- **`stacks` 值得一直开着**：每 60 秒存一次全部 rank 的栈，hang 发生时手里至少有一份停住之后的现场，不用抢那十几秒。
+- **`/stacks` 要先拿到 GIL**：某个 rank 的 GIL 被卡死的线程占着，这个 rank 的栈就取不到，这时用 `py-spy dump`。
+- **安全**：这是实验功能，依赖 Jinja2 与 aiohttp，没有鉴权，只能放在可信的内网。
+
+### 6. 分析器：fr_trace
+
+分析器在 `torch/distributed/flight_recorder/`，入口 `fr_trace.py` 的 `main()`，安装时注册为命令 `torchfrtrace`（`pyproject.toml` 的 `[project.scripts]`；随 PyTorch 一起装上），也可以 `python -m torch.distributed.flight_recorder.fr_trace`。参数由 `components/config_manager.py` 的 `JobConfig` 定义：
 
 ```text title="torchfrtrace 的命令行形式"
 torchfrtrace <trace_dir> [-p PREFIX] [-o out.pkl] [-j] [-v] [--print_stack_trace]
@@ -546,7 +611,7 @@ torchfrtrace <trace_dir> [-p PREFIX] [-o out.pkl] [-j] [-v] [--print_stack_trace
 | `-p` / `--prefix` | 文件名前缀；不给则由 `loader._determine_prefix()` 推断（目录里只能有一组前缀） |
 | `-j` / `--just_print_entries` | 不做匹配，只按 rank 逐条打印 |
 | `--selected-ranks` / `--pg-filters` | 只看指定的 rank 或进程组，用来缩小范围；两者都要求同时给 `-j`，否则直接报错 |
-| `--allow-incomplete-ranks` | 缺少部分 rank 的 dump 时仍做尽力分析（默认要求进程组内所有 rank 都有文件） |
+| `--allow-incomplete-ranks` | 缺少部分 rank 的 dump 时仍做尽力分析（默认要求所有 rank 都有文件，缺一个就报错） |
 | `--mismatch_cap` | 最多报多少处不一致（默认 10，从最早的开始） |
 | `--transform-ft` | torchft 的副本组场景，把组内 rank 映射为全局 rank，需配 `--group-world-size` |
 | `-o` / `--output` | 把扁平数据库 pickle 出来供进一步分析 |
@@ -570,44 +635,42 @@ Table: MatchState 的取值与典型根因
 
 匹配失败时 `utils.py` 的 `error_analysis()` 分四种情况报告，每种都通过 `EntryState.log()` 打出同一组字段——序号、`record_id`、进程组、集合通信名、输入输出尺寸、world size、期望的 rank 集合、状态、栈：
 
-1. case 1：`Not all ranks joining collective, sequence number: N` + `missing ranks: {…}`——有 rank 根本没发起这次通信。
+1. case 1：`Not all ranks joining collective, sequence number: N` + `missing ranks: {…}`——有 rank 有 dump，但里面没有这个序号。
 2. case 2：all_to_all 的尺寸检查：`Input/output mismatch in the collective sequence number: N`。
 3. case 3：全部匹配，无输出。
-4. case 4：`Collective sequence number: N has errors` + `error msg: Culprit rank R; Error type: SIZE_OR_SYNTAX_MISMATCH`——有 rank 发了不一样的东西。
+4. case 4：`Collective sequence number: N has errors` + `error msg: Culprit rank R; Error type: SIZE_OR_SYNTAX_MISMATCH`——有 rank 在同一序号上发了不一样的东西。它以遍历到的第一个 rank 为基准，如果肇事的正是这个 rank，其余 rank 会全部被报成 culprit。
 5. 默认（缺 dump）：`We cannot decide what's wrong with this collective entry because we missed FR dumps from ranks (…)`；或 `No errors found for this collective entry, There could be some other reasons why we see collective timeout.`
 
 关于最后一条：**FR 只能发现"通信层面的不一致"**。如果所有 rank 都正确地发起了同一次 all-reduce、尺寸一致、但它就是不完成，FR 会告诉你"没有错误"——那是 NCCL 或硬件的问题（网卡挂了、某张卡的 kernel 没被调度、GPU 掉了），要转向 dmesg、XID 与 NCCL 自己的调试输出。FR 的定位能力止步于"哪个 rank 在哪次通信上做了什么"。
 
-### 6. 一次完整的走查
+### 7. 一次完整的走查
 
-设定：8 卡 FSDP 训练，第 41 步开始 step 计数不动，100 秒后（torchtitan 的 `train_timeout_seconds`）rank 3 的日志出现：
+设定：8 卡 FSDP 训练，第 41 步开始 step 计数不动。下面的日志与分析输出是按源码里的格式写的示意，不是一次真实运行。100 秒后（torchtitan 的 `train_timeout_seconds`）每个 rank 的 stderr 里各出现几行，rank 3 的是：
 
-```text title="rank 3 的 watchdog 超时日志"
-[rank3]:[E ProcessGroupNCCL.cpp] [PG ID 0 PG GUID 0(default_pg) Rank 3] Watchdog caught collective operation timeout:
-  WorkNCCL(SeqNum=2891, OpType=ALLGATHER_BASE, NumelIn=..., NumelOut=..., Timeout(ms)=100000) ran for 100032 milliseconds before timing out.
-[rank3]:[E ProcessGroupNCCL.cpp] ... last enqueued NCCL work: 2891, last completed NCCL work: 2890.
-[rank3]:[E ProcessGroupNCCL.cpp] ... First PG on this rank to signal dumping.
-[rank0]:[E ProcessGroupNCCL.cpp] ... Observed flight recorder dump signal from another rank via TCPStore.
-[rank0]:[E ProcessGroupNCCL.cpp] ... Received a dump signal due to a collective timeout from  rank 3 and we will try our best to dump the debug info. ...
-[rank5]:[I ProcessGroupNCCL.cpp] ... ProcessGroupNCCL dumping nccl trace to /work/run42/comm_traces/rank_5
-...
-[rank0]:[I ProcessGroupNCCL.cpp] ... Finished flight recorder successfully. Output can be analyzed using the fr_trace script.
+```text title="rank 3 的超时日志（示意，时间与数字为假设）"
+[rank3]:[E1220 03:14:24.118201337 WorkNCCL.cpp:379] [TC][rank=3][name=0] Operation timed out after 100214 ms
+[rank3]:[E1220 03:14:24.118460112 FlightRecorderHook.cpp:606] FlightRecorderHook: dumping trace on collective failure
+[rank3]:[E1220 03:14:25.902117540 ProcessGroupNCCL.cpp:720] [TC][rank=3][name=0] Aborting process on rank 3 due to timeout - timeout watchdog detected operation timeout
+[rank3]:[E1220 03:14:25.902288006 ProcessGroupNCCL.cpp:725] [TC][rank=3][name=0] Waiting 15000ms for health check and flight recorder dump before aborting
 ```
 
-第一步，从日志确认**所有 8 个 rank 都 dump 成功**（每个 rank 一行 "Flight Recorder trace successfully dumped."），并把 8 个文件收到一台机器的同一目录：多节点时用 `pdsh` / `srun` 从各节点的 `comm_traces/` 拷。第二步，跑分析器：
+日志里没有操作名和序号，这些都在 dump 里。检索日志用 `Operation timed out after` 这一句。
 
-```text title="torchfrtrace 的输出：序号 2891 缺 rank 5"
+第一步，数文件：`comm_traces/` 下有没有 `rank_0` 到 `rank_7` 八个，再收到一台机器的同一目录（多节点时用 `pdsh` / `srun` 拷）。这一次八个都在，因为 rank 5 也在等一次通信，也超时了。第二步，跑分析器：
+
+```text title="torchfrtrace 的输出（示意，长行已折）：序号 2891 上 rank 5 的操作类型不同"
 $ torchfrtrace /work/run42/comm_traces -p rank_
-Not all ranks joining collective, sequence number: 2891
-internal record id: 14887
+Collective sequence number: 2891 has errors
+internal record id: 2890
 group info: 0:default_pg
-collective: nccl:_allgather_base
-missing ranks: {5}
+collective: nccl2:_all_gather_base
 input sizes: [[2097152]]
 output sizes: [[16777216]]
 world size: 8
-expected ranks: {0, 1, 2, 3, 4, 6, 7}
+expected ranks: {0, 1, 2, 3, 4, 5, 6, 7}
 collective state: scheduled
+error msg: Culprit rank 5; Error type: COLLECTIVE_TYPE_MISMATCH,
+  Expected collective type: '_all_gather_base' does not match found collective type: 'all_reduce'
 collective stack trace:
   all_gather_into_tensor at .../torch/distributed/distributed_c10d.py
   foreach_all_gather at .../torch/distributed/fsdp/_fully_shard/_fsdp_collectives.py
@@ -615,13 +678,13 @@ collective stack trace:
   ...
 ```
 
-读法：序号 2891 这次 all-gather，7 个 rank 发起了、都停在 `scheduled`（已入队、没有完成；没开计时看不出 kernel 是否已开始，这里是 NCCL 的 kernel 在等最后一个参与者），**rank 5 没有发起它**。栈说明这是 FSDP 某个参数组的前向 unshard。第三步，看 rank 5 在干什么——用 `-j --selected-ranks 5` 只打它的记录：
+读法：序号 2891 上，7 个 rank 发的是 all-gather，停在 `scheduled`（发出了、没有完成），**rank 5 发的是 all_reduce**。栈说明这次 all-gather 是 FSDP 某个参数组的前向 unshard。第三步，看 rank 5 在干什么——用 `-j --selected-ranks 5` 只打它的记录：
 
-```text title="只看 rank 5 的记录"
+```text title="只看 rank 5 的记录（示意）"
 $ torchfrtrace /work/run42/comm_traces -p rank_ -j --selected-ranks 5 --print_stack_trace | tail -8
 Rank 5
 --------------------------------------------------------------
-_allgather_base(input_sizes=[[2097152]], state=completed)
+_all_gather_base(input_sizes=[[2097152]], state=completed)
 _reduce_scatter_base(input_sizes=[[16777216]], state=completed)
 all_reduce(input_sizes=[[1]], state=scheduled)
   stack_id  frame_stack
@@ -629,20 +692,25 @@ all_reduce(input_sizes=[[1]], state=scheduled)
             _check_batch at .../train.py
 ```
 
-`-j` 模式按 rank 列出每条记录（`Op.__repr__` 的短格式：操作、输入尺寸、状态；`-v` 给出全部字段），`--print_stack_trace` 把去重后的栈按 `stack_id` 列在后面。rank 5 的第 2891 次集合通信是一个 1 元素的 `all_reduce`，来自 `train.py` 的 `_check_batch`——一段只在某个条件下执行的校验代码，在 rank 5 上被触发了（例如它那份数据里出现了一个坏样本，代码想 all-reduce 一个标志位），其他 rank 没有触发，直接进了下一层的 all-gather。两边都在等：rank 5 等别人参加它的 all_reduce，别人等 rank 5 参加 all-gather。这就是 FR 能给出的全部：**序号、操作、尺寸、状态、发起栈、缺席者**。剩下的（为什么 rank 5 走了那个分支）回到代码与[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)的数据管线。
+`-j` 模式按 rank 列出每条记录（`Op.__repr__` 的短格式：操作、输入尺寸、状态；`-v` 给出全部字段），`--print_stack_trace` 把去重后的栈按 `stack_id` 列在后面。rank 5 的第 2891 次集合通信是一个 1 元素的 `all_reduce`，来自 `train.py` 的 `_check_batch`——一段只在某个条件下执行的校验代码，在 rank 5 上被触发了（例如它那份数据里出现了一个坏样本，代码想 all-reduce 一个标志位），其他 rank 没有触发，直接进了下一层的 all-gather。两边都在等：rank 5 等别人参加它的 all_reduce，别人等 rank 5 参加 all-gather。这就是 FR 能给出的全部：**序号、操作、尺寸、状态、发起栈、哪个 rank 不一样**。剩下的（为什么 rank 5 走了那个分支）回到代码与[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)的数据管线。
 
 把 8 个 rank 的环形缓冲按 `collective_seq_id` 对齐，分析器看到的就是下面这张表——"第一个不一致的列"就是答案，之后 rank 5 的每条记录都会与其他 rank 错开一格：
 
 | seq | rank 0,1,2,3,4,6,7 | rank 5 | 匹配结果 |
 |---|---|---|---|
-| 2889 | `_allgather_base` completed | `_allgather_base` completed | FULLY_MATCHED |
-| 2890 | `_reduce_scatter` completed | `_reduce_scatter` completed | FULLY_MATCHED |
-| **2891** | **`_allgather_base` scheduled** | **`all_reduce` [1] scheduled** | **case 1: missing {5}** |
+| 2889 | `_all_gather_base` completed | `_all_gather_base` completed | FULLY_MATCHED |
+| 2890 | `_reduce_scatter_base` completed | `_reduce_scatter_base` completed | FULLY_MATCHED |
+| **2891** | **`_all_gather_base` scheduled** | **`all_reduce` [1] scheduled** | **case 4: COLLECTIVE_TYPE_MISMATCH，Culprit rank 5** |
 | 2892 | （未发起，阻塞在 2891） | （未发起，等 7 rank） | — |
 
 Table: 8 个 rank 的环形缓冲按 seq 对齐
 
-如果第二步的输出是 "Collective sequence number: 2891 has errors ... Culprit rank 5; Error type: SIZE_OR_SYNTAX_MISMATCH"，说明 rank 5 发了同类型但尺寸不同的张量——变长序列没有 pad 到一致、或某个 rank 的 micro-batch 数不同；如果是 "No errors found"，转第 5 节末尾的硬件路径。
+第二步还可能是另外几种输出：
+
+- **`Error type: SIZE_OR_SYNTAX_MISMATCH`**：rank 5 发了同类型但尺寸不同的张量，多半是变长序列没有 pad 到一致。
+- **`Not all ranks joining collective … missing ranks: {5}`**：rank 5 有 dump，但里面没有这个序号，它比别人少发了一次。
+- **`We cannot decide … we missed FR dumps from ranks ({5})`**：rank 5 没有 dump，转第 9 节。
+- **`No errors found`**：转第 6 节末尾的硬件路径。
 
 CPU 上完整演练一遍（`11_obs_toys.py fr`）：4 个 gloo rank，rank 3 跳过第 5 次 all_reduce，超时后每个 rank 用 `_dump_fr_trace` 把环形缓冲写成 pickle，交给 `torchfrtrace` 分析：
 
@@ -672,12 +740,12 @@ collective stack trace:
 
 实测的两处细节：
 
-1. **gloo 也写 FR**：`ProcessGroupGloo` 同样填这个缓冲（`torch/csrc/distributed/c10d/ProcessGroupGloo.cpp` 里有 `FlightRecorder` 的记录点），`profiling_name` 是 `gloo:all_reduce`，字段名与正文 §三.2 的表完全一致——toy 没做任何模拟，dump 与分析都是真路径。
+1. **gloo 也写 FR**：`FlightRecorderHook` 对每个进程组都挂，gloo 的记录进它自己的那个实例，`profiling_name` 是 `gloo:all_reduce`，字段名与第 2 节的表一致——toy 没做任何模拟，dump 与分析都是真路径。gloo 不支持超时后自动 dump，所以 toy 里由每个 rank 自己调 `_dump_fr_trace()`。
 2. **错位会传播**：rank 3 跳过了它自己的第 5 次，于是分析器报的不一致落在 seq 6 上（它的 seq 5 对应别人的 seq 6）——"第一个不一致的列"之后每条都错开一格，与正文的表是同一个现象。
 
-唯一要补丁的地方：gloo 的 dump 把 `pg_config` 写在空串名下而 entries 里 pg_id 是 `0`，分析前把键对齐即可（toy 代码里两行）。
+这次运行用的 PyTorch 比 2.16 早，有两处与 2.16 不同：当时 gloo 不回填完成时刻，所以图里已完成的 all_reduce 也显示 scheduled；`pg_config` 的键与 entries 里的进程组名对不上，toy 在分析前用两行代码把它改成一致。
 
-### 7. py-spy 与 TORCH_DISTRIBUTED_DEBUG
+### 8. py-spy 与 TORCH_DISTRIBUTED_DEBUG
 
 FR 给的是 NCCL 层的视角。有两类 hang 不在那一层：训练进程卡在 Python 里（dataloader 的 worker 死锁、`.item()` 等一个永远不完成的 kernel、GIL 死锁、日志库的锁），以及 rank 之间根本没到发起通信的那一步。这时用 `py-spy dump --pid <pid>` 直接读一个正在运行的 Python 进程的栈，不需要进程配合、不需要重启：
 
@@ -703,54 +771,103 @@ done
 >
 > 两处不一样。第一，jstack 是 JVM 自己配合的（attach 上去，在安全点上给出一致的栈），py-spy 是**从外面读另一个进程的内存**，所以它要求同用户或 `CAP_SYS_PTRACE`，而 JVM 不需要这个 capability。第二，Java 的等待点通常就在 Java 栈上，而训练进程真正卡住的位置常常在 C++ 或 CUDA 里（`cudaStreamSynchronize`、`ncclCommInitRank`），只看 Python 栈会一律停在某个 `work.wait()` 上、看不出区别，所以要加 `--native`。
 
-`TORCH_DISTRIBUTED_DEBUG`（`torch/csrc/distributed/c10d/debug.cpp` 解析，取值 `OFF` / `INFO` / `DETAIL`）是另一类工具：`DETAIL` 时 `torch/distributed/distributed_c10d.py` 把每个进程组包进 `ProcessGroupWrapper`（`ProcessGroupWrapper.hpp`），**每次集合通信前先在 gloo 上做一次校验**——比较各 rank 的操作类型与张量形状，不一致就在**发起前**抛出带 rank 信息的异常，而不是等 10 分钟超时。同时 `ProcessGroupNCCL` 构造函数在 `DETAIL` 下自动打开 `TORCH_NCCL_DESYNC_DEBUG` 与 `enableTiming_`。代价大（每次通信多一次 CPU 侧的集合通信），**只用于复现阶段**：在 8 卡上开着它跑，能把"rank 相关的控制流"这类 bug 在开训前抓出来；千卡生产任务上不要开。
+`TORCH_DISTRIBUTED_DEBUG`（`torch/csrc/distributed/c10d/debug.cpp` 解析，取值 `OFF` / `INFO` / `DETAIL`）是另一类工具：`DETAIL` 时 `torch/distributed/distributed_c10d.py` 把每个进程组包进 `ProcessGroupWrapper`（`ProcessGroupWrapper.hpp`），**每次集合通信前先在 gloo 上做一次校验**——比较各 rank 的操作类型与张量形状，不一致就在**发起前**抛出带 rank 信息的异常，而不是等 10 分钟超时。代价大（每次通信多一次 CPU 侧的集合通信），**只用于复现阶段**：在 8 卡上开着它跑，能把"rank 相关的控制流"这类 bug 在开训前抓出来；千卡生产任务上不要开。还有一个副作用：`ProcessGroupWrapper` 没有把「支持超时回调」这一点转达给外层，按源码推断，`DETAIL` 下超时**不会自动写 FR dump**（没有实测），要用第 5 节的办法手动取。
 
-### 8. 常见成因
+### 9. 没有 dump 的 rank 怎么排查
+
+收上来的文件少了几份，先别当成部署问题：**缺席本身就是线索**。7 个 rank 都在等第 2891 次通信、各写了一份，唯独没有 rank 5 的，那么 rank 5 多半不在等通信。带着缺口也能分析：
+
+```text title="缺 rank 5 的 dump 时 torchfrtrace 的输出（示意，长行已折）"
+$ torchfrtrace /work/run42/comm_traces -p rank_ --allow-incomplete-ranks
+We cannot decide what's wrong with this collective entry because we missed
+  FR dumps from ranks ({5}) so we don't have enough information.
+  If you want to debug further use -j to dump all raw trace
+```
+
+分析器定不了性，但其余 rank 的记录还在：用 `-j` 看它们停在哪个序号、哪次操作，就知道 rank 5 该来而没来的是哪一次。再按下表查 rank 5 自己：
+
+| 为什么没有 dump | 怎么确认 | 下一步 |
+|---|---|---|
+| 主线程停在 Python 或 CUDA 里，没有未完成的通信 | 进程还在时 `py-spy dump --native`；已退出就看调试服务存的 `stacks` | 按栈所在位置处理：DataLoader、锁、`.item()` |
+| 进程早就崩了：掉卡、OOM、被系统杀掉 | 退出码；`dmesg` 里的 XID 与 oom-kill；该 rank 日志的最后几行 | 硬件类隔离节点（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)） |
+| 还没等到超时就被停掉：同一节点上别的 rank 先 `abort()`，torchrun 把其余进程一起停了 | 日志里没有 `Operation timed out after`，torchrun 报的第一个失败 rank 不是它 | 看它的 `stacks`；各进程组的超时不要差太多 |
+| 想写但没写成 | 日志里有 `Error opening file for writing Flight Recorder debug info`，或 `trace dump did not finish within … giving up` | 检查目录权限与存储是否卡住 |
+| 压根没开 | `TORCH_FR_BUFFER_SIZE=0`、`TORCH_FR_DUMP_ON_TIMEOUT=0`、`TORCH_NCCL_BLOCKING_WAIT=1`，或 `TORCH_DISTRIBUTED_DEBUG=DETAIL` | 改启动脚本 |
+
+Table: 没有 dump 的 rank：原因、确认方法与下一步
+
+第一行最要紧，也最赶时间：其余 rank 超时后十几秒就开始退出，rank 5 随后也会被停掉，栈就没了。两个办法把现场留住。
+
+**1、让取证早于超时。** `TrainingStepStalled` 告警在停住约 100 秒后发出（[第五章](#五告警设计)），torchtitan 的训练期超时默认也是 100 秒，人还没登上节点进程就没了。把超时放宽到 5–10 分钟能留出人工取证的时间，代价是没人处理时多空转几分钟；或者像第 5 节那样让调试服务每分钟存一次栈，不动超时。
+
+**2、让 launcher 在杀进程之前取证。** 用 NVRx 的 `ft_launcher` 启动时，它在节点上有一个独立的监控进程，按「段」计时（例如 `step`、`checkpointing`）；某个 rank 的某一段超时，先对这个 rank 依次跑 py-spy、gdb、cuda-gdb，再终止它。这里判的是「这一段太久没结束」，不要求有未完成的通信，正好补上卡在 Python 里的情形：
+
+```bash title="NVRx 0.7.1 的 timeout dump（默认关，要显式打开）"
+ft_launcher \
+  --ft-timeout-dump-tools=pyspy,gdb \
+  --ft-timeout-dump-gdb-command-file=/work/config/gdb-timeout.txt \
+  --ft-timeout-dump-sections=step \
+  --ft-nvrx-logfile=/work/run42/nvrx/logs/launcher.log \
+  --ft-per-cycle-applog-prefix=/work/run42/logs/training.log \
+  ... train.py
+```
+
+**说明**：
+
+- **输出在哪**：每个 rank 每个工具一个文本文件，放在 `<nvrx-root>/diags/`，上面的例子里是 `/work/run42/nvrx/diags/`。
+- **只认有名字、有期限的段**：选中的段要在 `rank_section_timeouts` 里配了有限的超时，并且真的超时才触发；心跳超时和段外超时不触发。
+- **取证一共 30 秒**，几个工具平分；时间到了照常终止进程，没跑完的就没有。cuda-gdb 通常不够用，要加长。
+- **缺一样，那个节点就整个不取证**：工具没装、命令文件读不到、日志目录不合要求，训练照常跑，只是没有取证；而且只有节点 0 会把错误记进日志。上线前要演练一次。
+- **只抓训练进程本身**：DataLoader worker 与异步保存进程的栈不在里面。
+
+### 10. 常见成因
 
 | 成因 | FR 的表现 | 修法 |
 |---|---|---|
-| rank 相关的条件分支里有集合通信 | case 1 missing ranks，或 COLLECTIVE_TYPE_MISMATCH | 集合通信放在分支外；要传的标志先本地算、再无条件 all_reduce |
-| 某 rank 的 dataloader 耗尽 / 抛异常 | 该 rank 停在上一步末尾，其他 rank 停在本步第一次通信 | 每个 rank 的样本数一致（drop_last / 定长 epoch）；耗尽时 all_reduce 一个"结束"标志 |
+| rank 相关的条件分支里有集合通信 | COLLECTIVE_TYPE_MISMATCH；其他 rank 都停在别处时是 missing ranks | 集合通信放在分支外；要传的标志先本地算、再无条件 all_reduce |
+| 某 rank 的 dataloader 耗尽 / 抛异常 | 该 rank 可能没有 dump，或停在上一步末尾；其他 rank 停在本步第一次通信 | 每个 rank 的样本数一致（drop_last / 定长 epoch）；耗尽时 all_reduce 一个"结束"标志 |
 | 变长输入没有 pad | SIZE_OR_SYNTAX_MISMATCH，culprit 是尺寸不同的 rank | pad 到一致；或先 all_gather 尺寸 |
 | PP 的 send/recv 配对错 | p2p 记录里 src/dst 对不上；一边 scheduled 一边没有 | 调度表检查；用 batch_isend_irecv 成组 |
 | 不同 rank 上的 micro-batch 数不同 | rank 间同一 step 内集合通信次数不同 → 序号错位 | m 由 global batch 统一算，不由本地数据量算 |
-| 一个 rank 在 `.item()` 或 `print(tensor)` 上等 | FR 无异常（通信都完成了）；py-spy 停在 `.item()` | 找出并去掉训练循环里的同步点 |
+| 一个 rank 在 `.item()` 或 `print(tensor)` 上等 | 自己的通信都完成了，该 rank 可能没有 dump；py-spy 停在 `.item()` | 找出并去掉训练循环里的同步点 |
 | NCCL 初始化卡住 | FR 里没有记录（还没开始）；py-spy 在 ncclCommInitRank | TCPStore 可达性、NCCL_SOCKET_IFNAME、防火墙、网卡状态 |
 | 硬件：某卡 kernel 不调度 / 网卡掉 | FR "No errors found"<br/>dmesg 有 XID<br/>DCGM 有 DBE/掉卡 | 隔离节点，重启（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)） |
-| GIL 死锁 / 日志锁 | FR 无异常；py-spy 多个线程互相等锁 | 换日志 handler；避免在 hook 里打日志 |
-| watchdog 自己卡死 | "watchdog got stuck for 480 seconds"，monitor 线程 abort | 通常是 CUDA API hang，按硬件路径处理 |
+| GIL 死锁 / 日志锁 | 该 rank 可能没有 dump；py-spy 多个线程互相等锁 | 换日志 handler；避免在 hook 里打日志 |
+| 进程没了，别的 rank 还在等 | 该 rank 没有 dump；`dmesg` 有 oom-kill 或 XID | 按退出码与 dmesg 归因；隔离节点或降主机内存占用 |
 
 Table: hang 的常见成因、FR 表现与修法
 
-前五条是**代码问题**，8 卡上开 `TORCH_DISTRIBUTED_DEBUG=DETAIL` 就能抓到；后四条是**环境问题**，只能靠 FR 排除掉代码问题后转向硬件层指标。把本章的工具按"先看什么、结果指向哪里"串起来，就是值班时从 step 停止到归因的决策树（第六章的 runbook 是它的命令版）：
+前五条是**代码问题**，8 卡上开 `TORCH_DISTRIBUTED_DEBUG=DETAIL` 就能抓到；通信初始化卡住、硬件、进程消失这几条是**环境问题**，靠 FR 排除掉代码问题后转向硬件层指标。把本章的工具按"先看什么、结果指向哪里"串起来，就是值班时从 step 停止到归因的决策树（第六章的 runbook 是它的命令版）：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：从 step 停止到归因的决策树：先排除重启中，再看有没有 Watchdog 超时，无则 py-spy，有则等 FR dump
+%% 图：从 step 停止到归因的决策树：先看有没有通信超时，有就数 dump，齐的跑分析器，缺的先查缺席的 rank；没有超时就 py-spy
 flowchart TB
-  S["<b>step 计数停止</b><br/>（TrainingStepStalled）"] --> Q1{"restarts 面板 +1 /<br/>torchrun 有 death signal？"}
-  Q1 -->|"是"| R["<b>不是 hang，是重启中</b><br/>恢复链路见《容错与弹性》"]
-  Q1 -->|"否"| Q2{"stderr 里有<br/>Watchdog caught timeout？"}
-  Q2 -->|"否（未到超时或<br/>卡在 NCCL 之外）"| PS["py-spy dump 全部 rank"]
-  PS --> Q3{"多数 rank 停在 wait，<br/>少数停在别处？"}
-  Q3 -->|"少数在 .item / print<br/>/ 锁 / DataLoader"| C1["<b>代码或数据问题</b><br/>• 去掉同步点<br/>• 换日志 handler<br/>• 数据侧见《训练稳定性与数据管线》"]
+  S["<b>step 计数停止</b><br/>（TrainingStepStalled）"] --> Q1{"stderr 里有<br/>Operation timed out after？"}
+  Q1 -->|"否"| Q2{"restarts 面板 +1？"}
+  Q2 -->|"是"| R["<b>不是 hang，是重启中</b><br/>恢复链路见《容错与弹性》"]
+  Q2 -->|"否（未到超时或<br/>卡在 NCCL 之外）"| PS["py-spy dump 全部 rank<br/>或调试服务 /stacks"]
+  PS --> Q3{"停在哪里？"}
   Q3 -->|"全部在 ncclCommInitRank"| C2["<b>通信初始化卡住</b><br/>• TCPStore<br/>• SOCKET_IFNAME<br/>• 网卡"]
-  Q2 -->|"是"| FR["<b>等 dump（60–75 s）</b><br/>收集 comm_traces/ → torchfrtrace"]
-  FR --> Q4{"fr_trace 结论"}
+  Q3 -->|"少数在 .item / print<br/>/ 锁 / DataLoader"| C1["<b>代码或数据问题</b><br/>• 去掉同步点<br/>• 换日志 handler<br/>• 数据侧见《训练稳定性与数据管线》"]
+  Q1 -->|"是（约 15 s 后<br/>进程退出）"| N{"comm_traces/ 里<br/>每个 rank 都有文件？"}
+  N -->|"都有"| Q4{"torchfrtrace 结论"}
+  N -->|"缺几个 rank"| ND["<b>先查缺的那几个 rank</b><br/>• 还活着：py-spy、/stacks<br/>• 已退出：存下的 stacks、退出码<br/>• dmesg 有 XID / oom-kill：隔离节点后重启"]
+  ND -->|"停在代码里"| C1
   Q4 -->|"missing ranks /<br/>TYPE_MISMATCH"| C3["<b>代码问题</b><br/>• rank 相关分支<br/>• dataloader 耗尽<br/>• micro-batch 数不一致"]
-  Q4 -->|"Culprit rank<br/>SIZE_OR_SYNTAX"| C4["<b>代码问题</b><br/>• 变长输入未 pad<br/>• PP 收发配对错"]
+  Q4 -->|"SIZE_OR_SYNTAX"| C4["<b>代码问题</b><br/>• 变长输入未 pad<br/>• PP 收发配对错"]
   Q4 -->|"No errors found"| HW{"dmesg XID / DCGM DBE /<br/>IB 计数器异常？"}
   HW -->|"有"| C5["<b>硬件：隔离节点</b><br/>从 checkpoint 重启"]
   HW -->|"无"| C6["<b>网络或未知：查 IB 连通性</b><br/>无结论则整体重启"]
   classDef q fill:#fff8e1,stroke:#c58a00;
   classDef code fill:#e3f2fd,stroke:#1e6bb8;
   classDef env fill:#fdecea,stroke:#c62828;
-  class Q1,Q2,Q3,Q4,HW q;
+  class Q1,Q2,Q3,Q4,HW,N q;
   class C1,C3,C4 code;
   class C2,C5,C6 env;
 ```
 
-蓝色是**代码问题**（8 卡复现即可修），红色是**环境问题**（处置是隔离与重启，白天再找根因）。
+蓝色是**代码问题**（8 卡复现即可修），红色是**环境问题**（处置是隔离与重启，白天再找根因）。先看超时再看重启，是因为 hang 在超时后会自己退出、被 launcher 拉起：restarts +1 可能正是这次 hang 的结果，dump 还在目录里。
 
 ## 四、性能回归的排查
 
@@ -760,10 +877,10 @@ hang 是阶跃，性能回归是斜坡：跑了三天，step 时间从 4.75 秒�
 
 | 嫌疑 | 机制 | 证据（哪个指标） | 处置 |
 |---|---|---|---|
-| 显存碎片 | Caching Allocator 的块被切碎，大分配找不到连续块 → cudaFree + cudaMalloc 反复（每次是设备同步）→ step 时间上涨 | inactive_split_bytes 持续上涨<br/>num_alloc_retries > 0<br/>num_device_alloc / num_device_free 稳态下仍增长 | `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`<br/>固定形状<br/>避免每 step 变化的临时大张量 |
+| 显存碎片 | Caching Allocator 的块被切碎，大分配找不到连续块 → cudaFree + cudaMalloc 反复（每次是设备同步）→ step 时间上涨 | inactive_split_bytes 持续上涨<br/>num_alloc_retries > 0<br/>num_device_alloc / num_device_free 稳态下仍增长 | `PYTORCH_ALLOC_CONF=expandable_segments:True`<br/>固定形状<br/>避免每 step 变化的临时大张量 |
 | 日志过多 | 每 step 打几十行、或某个 warning 被触发几千次 → 主线程在写 stdout（经常是同步的管道） | stdout 字节数 / step 上涨<br/>py-spy 栈频繁在 logging<br/>data_loading(%) 不变但 end_to_end 涨 | 限流 warning<br/>warning 只在 rank 0<br/>日志 handler 异步 |
 | 数据加载队列 | 数据源变慢（对象存储限流、某个 shard 大文件、在线 tokenize 遇到长文档）→ GPU 等数据 | data_loading(s) 与 data_loading(%) 上涨<br/>GPU 有空隙 | 预取深度<br/>worker 数<br/>离线 tokenize（[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)） |
-| 温度降频 | 机房温度 / 某节点风扇 / 某卡散热片 → SM 时钟从 1.98 GHz 掉到 1.3 GHz → 该卡成为 straggler → 全体等它 | DCGM_FI_DEV_SM_CLOCK_HERTZ 下降<br/>GPU_THERMAL_THROTTLE_SECONDS_TOTAL 在涨<br/>GPU_TEMP_CELSIUS 上升<br/>该 rank 的 fwd_bwd 时间偏长 | 隔离节点（straggler，[《容错与弹性》](/fault-tolerance-and-elastic-training.html)）<br/>报机房 |
+| 温度降频 | 机房温度 / 某节点风扇 / 某卡散热片 → SM 时钟从 1.98 GHz 掉到 1.3 GHz → 该卡成为 straggler → 全体等它 | DCGM_FI_DEV_SM_CLOCK_HERTZ 下降<br/>GPU_THERMAL_THROTTLE_SECONDS_TOTAL 在涨<br/>GPU_TEMP_CELSIUS 上升<br/>该 rank 的 forward_backward 时间偏长 | 隔离节点（straggler，[《容错与弹性》](/fault-tolerance-and-elastic-training.html)）<br/>报机房 |
 
 Table: step 时间慢慢变长的四个嫌疑
 
@@ -816,7 +933,7 @@ Table: 新旧两份 trace 的七项拆解对比
 
 这张差分表把四个嫌疑对应到四个不同的桶，这是它比看单一 MFU 数字有用的地方。
 
-生产任务上拿 trace 的方式：torchtitan 的 `Profiler.Config` 按 `profile_freq` 周期性采（[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)），trace 落在 `dump_folder`；Megatron 的 `--profile-step-start/end` 只在指定步采一次，所以长时任务里要靠重启时改参数或用 Nsight 的 `cudaProfilerApi` 区间。周期性采样的代价：一个 step 的 trace 几十到几百 MB，每小时采一次、只在 3–4 个 rank 上采，一周下来几十 GB，可以接受。
+生产任务上拿 trace 的方式：torchtitan 的 `Profiler.Config(trace=KinetoTraceProfiler.Config(freq=…))` 每隔 `freq` 步采一次，默认不采（[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)），trace 落在 `dump_folder`；Megatron 的 `--profile-step-start/end` 只在指定步采一次，所以长时任务里要靠重启时改参数或用 Nsight 的 `cudaProfilerApi` 区间。周期性采样的代价：一个 step 的 trace 几十到几百 MB，每小时采一次、只在 3–4 个 rank 上采，一周下来几十 GB，可以接受。
 
 ### 3. 少数 rank 上的 Nsight Systems
 
@@ -975,7 +1092,7 @@ Prometheus 规则的形式（完整文件见[第八章](#八train-ledger指标�
 %% 图：任务状态与告警的对应：红色会 page，蓝色是自动迁移，黄色必须有人决定
 flowchart TB
     RUN["<b>正常训练</b><br/>step 前进，restarts 计数不变"]
-    STALL["<b>停滞</b><br/>• TrainingStepStalled<br/>• page<br/>• 等 Watchdog 超时<br/>• 超时后 FR dump"]
+    STALL["<b>停滞</b><br/>• TrainingStepStalled<br/>• page<br/>• 等通信超时<br/>• 写 FR dump 后退出"]
     NAN["<b>数值异常</b><br/>• TrainingLossNotFinite<br/>• page<br/>• 框架内建停止或人工停"]
     XID["<b>单卡硬件异常</b><br/>• GpuXidError（page）<br/>• 任务可能仍在跑"]
     RESTART["<b>自动重启中</b><br/>• TrainingRestarting 活跃<br/>• 抑制同 run 的 StepStalled"]
@@ -1011,7 +1128,7 @@ flowchart TB
 
 **1、为什么 `TrainingRestarting` 要抑制 `StepStalled`。** 停滞是重启的前一个状态，重启期间 step 当然不前进，再报一次是重复。
 
-**2、XID 有两条出边。** 任务还在跑时主动排除节点走蓝色的自动路径；等它拖成 hang 再处理，就要多付一次 dump 与 Watchdog 超时——这就是第 1 节把 XID 归为 page 的原因。
+**2、XID 有两条出边。** 任务还在跑时主动排除节点走蓝色的自动路径；等它拖成 hang 再处理，就要多付一次通信超时与 dump 的等待——这就是第 1 节把 XID 归为 page 的原因。
 
 **3、从"恢复"出去的三条边就是升级条件。** 回到正常是默认；30 分钟内再停滞说明根因没除，进黄色人工状态；连续 K 次失败说明自动恢复已经不工作，直接停——继续让 launcher 拉起只会反复消耗回退重算的时间。
 
@@ -1033,7 +1150,7 @@ flowchart TB
 | checkpoint 保存与恢复演练 | 存一次、kill 全部进程、从 checkpoint 恢复、比对 loss 与数据位置 | loss 精确衔接<br/>数据顺序一致<br/>保存时长 δ 已记录 | [《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)<br/>[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html) |
 | 换配置加载 | 用不同 DP/TP 加载同一 checkpoint | 成功且 loss 一致 | [《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html) |
 | 故障注入 | kill 一个 rank<br/>人为拖慢一个 rank<br/>篡改一个梯度 | 自动重启成功<br/>straggler 被检测<br/>SDC 被检测 | [《容错与弹性》](/fault-tolerance-and-elastic-training.html) |
-| Flight Recorder | TORCH_FR_DUMP_TEMP_FILE 指向持久且可收集的路径；跑一次 hang 演练 | 所有 rank 的 dump 都能收到<br/>fr_trace 指出正确 rank | 本篇 |
+| Flight Recorder | TORCH_FR_DUMP_TEMP_FILE 指向持久且可收集的路径；跑一次 hang 演练 | 等待中的 rank 都写出 dump 且收得到<br/>fr_trace 指出正确 rank<br/>卡在 Python 里的 rank 有栈可查 | 本篇 |
 | 指标与告警 | Prometheus 抓到每个 rank 的 train_*、每张卡的 DCGM_*；测试 page 通路 | 人为停止 step 计数 → 2 分钟内收到 page | 本篇 |
 | 日志 | torchrun --log-dir 落盘；rank → host/GPU 映射表已生成 | 每 rank 一个文件<br/>能从 rank 号查到物理卡 | 本篇 |
 | 配置留痕 | 启动脚本、环境变量、镜像 tag、框架 commit 进 git；启动时打印全部参数 | 变更表有条目 | [《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html) |
@@ -1049,14 +1166,19 @@ runbook 的形式是"症状 → 五分钟内的检查 → 处置 → 升级条�
 
 ```text title="runbook 骨架：step 停止"
 症状：step 停止（TrainingStepStalled）
-  1. 确认是 hang 不是重启：Grafana 面板 "restarts" 最近 10 分钟有没有 +1；torchrun 日志末尾有没有 "Received N death signal"
-  2. 看是否已有超时：grep -l "Watchdog caught collective operation timeout" <log_dir>/*/*/stderr
-     有 → 等 dump 完成（约 60–75 s），收集 comm_traces/，跑 torchfrtrace（第三章第 6 节）
-     无 → 训练还没超时（在 100 s 内）或卡在 NCCL 之外：py-spy dump 全部 rank（第三章第 7 节）
+  1. 看是否已有通信超时：grep -rl "Operation timed out after" <log_dir>
+     有 → 进程约 15 s 后自行退出，dump 已在 comm_traces/。先数文件：
+          齐 → 跑 torchfrtrace（第三章第 7 节）
+          缺 → 先查缺的 rank：stacks、退出码、dmesg；torchfrtrace 加 --allow-incomplete-ranks（第三章第 9 节）
+     无 → 看第 2 步
+  2. 看是不是重启中：Grafana 面板 "restarts" 最近 10 分钟有没有 +1
+     是 → 等恢复，记下退出原因
+     否 → 训练还没超时，或卡在 NCCL 之外：py-spy dump 全部 rank（第三章第 8 节），或打开调试服务 /stacks；
+          再访问 /fr_dump_file?backend=nccl2 提前存一份 dump
   3. 硬件：DCGM_FI_DEV_XID_ERROR > 0 的卡（值是最近一次的编号）；dmesg -T | grep Xid
   4. 处置：
-     - FR 指出某 rank 缺席且 dmesg 有该节点 XID → 把节点加入排除列表，触发重启，从最近 checkpoint 恢复
-     - FR 指出代码问题（missing ranks 无硬件异常）→ 记录序号与栈，重启；白天修代码
+     - 某 rank 缺席（没有 dump，或 missing ranks）且 dmesg 有该节点 XID → 把节点加入排除列表，触发重启，从最近 checkpoint 恢复
+     - FR 指出代码问题（missing ranks / TYPE_MISMATCH / SIZE_OR_SYNTAX，无硬件异常）→ 记录序号与栈，重启；白天修代码
      - FR "No errors found" 且无 XID → 查网络（IB 计数器、节点连通性）；无结论则整体重启
   5. 升级：重启后 30 分钟内再次 hang → 叫二线；连续 3 次 → 停任务
 
@@ -1068,7 +1190,7 @@ runbook 的形式是"症状 → 五分钟内的检查 → 处置 → 升级条�
   3. 升级：无法归因且持续 > 2 h → 叫二线
 
 症状：loss NaN（TrainingLossNotFinite）
-  1. 框架是否已停止（torchtitan 会 raise；Megatron 看 nan iterations 计数）
+  1. 框架是否已停止（torchtitan 在更新参数前断言退出；Megatron 看 number of nan iterations，loss 是 NaN 时日志里没有 loss 字段）
   2. 看《训练稳定性与数据管线》里列的信号：grad norm 与 max_attention_logit 在 NaN 前 100 步的形态；数据位置
   3. 处置：回退到 NaN 前 ≥ 100 步的 checkpoint，跳过对应的数据区间（见《训练稳定性与数据管线》），重启
   4. 升级：同一位置再次 NaN → 数据问题，叫数据负责人；不同位置 → 数值问题，叫算法负责人
@@ -1095,14 +1217,14 @@ runbook 的形式是"症状 → 五分钟内的检查 → 处置 → 升级条�
   - **02:58:12**：node037 dmesg: NVRM Xid 79（GPU has fallen off the bus）
   - **02:58:40**：rank 293 最后一次 step 完成（step 51,300）
   - **03:00:20**：TrainingStepStalled page（90 s 下限 + 抓取与评估的间隔，停止后约 100 s）
-  - **03:00:22**：rank 12 watchdog 超时；FR 广播 dump 信号；03:01:35 全部 1024 rank dump 完成
-  - **03:07**：值班收集 dump，torchfrtrace：seq 2,183,441 missing ranks {293}；结合 XID 判定硬件
+  - **03:00:22**：其余 rank 的 watchdog 先后报超时，各写一份 dump；03:00:40 前后进程陆续退出
+  - **03:07**：值班数 dump：1023 份，缺 rank 293；`torchfrtrace --allow-incomplete-ranks` 显示同组的 rank 都停在 seq 2,183,441；结合 node037 的 XID 判定硬件
   - **03:11**：node037 加入排除列表；触发重启
   - **03:19**：rendezvous 完成（1016 卡 + 1 备用节点）；03:26 checkpoint 加载完成，从 step 51,000 继续；03:50 重新到达 step 51,300
 - **根因**：GPU 硬件故障（XID 79），非软件
 - **检测**：page 在 hang 后 100 s 发出——符合预期
-- **恢复**：停机 27 min 里 9 min 是人工决策，15 min 是重启（含 rendezvous）+ 加载，剩下约 3 min 是检测与 dump 等待
-- **做得好**：FR dump 全部收到；runbook 的 hang 路径直接可用
+- **恢复**：停机 27 min 里 9 min 是人工决策，15 min 是重启（含 rendezvous）+ 加载，剩下约 3 min 是检测、dump 与进程退出
+- **做得好**：1023 份 dump 都写进了共享目录，缺的那一份直接指向故障节点；runbook 的 hang 路径直接可用
 - **待改进**
   - XID 79 出现到 hang 有 30 s，若 GpuXidError 直接触发自动排除 + 重启，可省下 9 min 人工决策 → 加自动化
   - checkpoint 间隔 300 步 × 4.75 s ≈ 24 min；按 Young 公式 τ_opt = √(2 × 45 s × 3 h) ≈ 16 min → 缩到 200 步
@@ -1121,7 +1243,7 @@ $$
 
 **一个 MFU 百分点**：设计目标 42%，一个点是吞吐的 $$1/42 \approx 2.4\%$$。一个跑 30 天的任务，1 个 MFU 点等于 0.71 天，约 44,000 美元；[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)那 10 个点就是 44 万美元，或者一周的训练时间。这解释了为什么《千卡配置实战》说"MFU 从 32% 到 42% 不是锦上添花"。
 
-**一次 hang**：从停止到重新跑到原来的 step，第六章复盘那个例子是 51 分钟（停机 27 分钟，回退重算 24 分钟），约 870 GPU 小时、2,180 美元。拆开是：检测 100 秒（有告警）或 10 分钟（只靠 NCCL 默认超时）、dump 与等待 1–2 分钟、人工决策 9 分钟（有 runbook）或 30 分钟以上（没有）、重启与 rendezvous 8 分钟、加载 7 分钟、回退重算 24 分钟。**告警与 runbook 两项合起来省下的时间（约 30 分钟 = 512 GPU 小时 = 1,280 美元）每次事故都在发生**——以每三小时一次的频率，一天 8 次，一个月就是 30 万美元。这就是本篇讨论的东西的价格。把两种情形的时间线并排（每格约 2 分钟），省下的正是最前面和中间那两段——检测靠告警、决策靠 runbook，其余四段（dump、重启、加载、回退重算）与监控无关（图里每段按整分钟向上取整，合计略大于 51 分钟）：
+**一次 hang**：从停止到重新跑到原来的 step，第六章复盘那个例子是 51 分钟（停机 27 分钟，回退重算 24 分钟），约 870 GPU 小时、2,180 美元。拆开是：检测 100 秒（有告警）或 10 分钟（只靠 NCCL 默认超时）、dump、进程退出与收集文件 1–2 分钟、人工决策 9 分钟（有 runbook）或 30 分钟以上（没有）、重启与 rendezvous 8 分钟、加载 7 分钟、回退重算 24 分钟。**告警与 runbook 两项合起来省下的时间（约 30 分钟 = 512 GPU 小时 = 1,280 美元）每次事故都在发生**——以每三小时一次的频率，一天 8 次，一个月就是 30 万美元。这就是本篇讨论的东西的价格。把两种情形的时间线并排（每格约 2 分钟），省下的正是最前面和中间那两段——检测靠告警、决策靠 runbook，其余四段（dump、重启、加载、回退重算）与监控无关（图里每段按整分钟向上取整，合计略大于 51 分钟）：
 
 ![有无告警与 runbook 的两条事故时间线](/img/in-post/long-running-training-observability-incident-timelines.svg)
 
@@ -1211,7 +1333,7 @@ def handle_signal_line(rec):
             p50.labels(run=RUN).set(statistics.median(allv))
 
 def handle_titan_line(rec):
-    # torchtitan structured_logger: {"rank":..,"step":..,"time_us":..,"log_type_name":"fwd_bwd_start"|"fwd_bwd_end"|...}
+    # torchtitan structured_logger: {"rank":..,"step":..,"time_us":..,"log_type_name":"forward_backward_start"|"forward_backward_end"|...}
     name, rank = rec.get("log_type_name", ""), str(rec.get("rank", "?"))
     if name.endswith("_start"):
         open_spans[(rank, name[:-6])] = rec["time_us"]
@@ -1350,7 +1472,7 @@ groups:
 | 任务层（按 job） | checkpoint | train_ckpt_duration_s（柱）；increase(train_ckpt_failed_total) | 单位 s |
 | 任务层（按 job） | 有效训练时间 | avg_over_time(train_effective_fraction[24h]) | 单位 percent；阈值线 0.85 / 0.90 |
 | 进程层（按 rank，热力图或 topk） | step 时间热力图 | train_step_time_s | rank 为 y 轴；颜色 = 相对 p50 |
-| 进程层（按 rank，热力图或 topk） | 阶段时间 topk | topk(5, train_span_seconds{name="fwd_bwd"})；同 optim / fetching_batch |  |
+| 进程层（按 rank，热力图或 topk） | 阶段时间 topk | topk(5, train_span_seconds{name="forward_backward"})；同 optim_step / fetching_batch |  |
 | 进程层（按 rank，热力图或 topk） | 显存 | train_mem_reserved_peak · train_mem_allocated_peak · train_mem_inactive_split | 单位 bytes；每 rank 一线或 max/min |
 | 进程层（按 rank，热力图或 topk） | 分配器重试 | increase(train_num_alloc_retries[1h]) by rank | > 0 标红 |
 | 进程层（按 rank，热力图或 topk） | 数据等待 | train_data_wait_s / train_step_time_s by rank | 单位 percent |
@@ -1365,35 +1487,38 @@ Table: dash/panels.md：Grafana 面板清单（按任务层、进程层、硬件
 
 ### 4. hang 演练：`chaos/fr_hang_drill.py`
 
-`chaos/fr_hang_drill.py` 是一次 8 卡 hang 演练。目的不是测 FR 能不能工作，而是**测你的部署能不能拿到 dump 并读懂它**。脚本让 rank 5 在第 3 步发起一个与其他 rank 不同的集合通信（`--mode size`：同样 all_reduce 但尺寸不同；`--mode skip`：干脆不发，直接进下一次），超时设成 30 秒，dump 路径指到当前目录的 `fr_dumps/`：
+`chaos/fr_hang_drill.py` 是一次 8 卡 hang 演练。目的不是测 FR 能不能工作，而是**测你的部署能不能拿到 dump 并读懂它**。脚本让 rank 5 在第 3 步发起一个与其他 rank 不同的集合通信（`--mode size`：同样 all_reduce 但尺寸不同；`--mode skip`：不发，直接进下一次；`--mode stall`：停在 Python 里，什么都不发），超时设成 30 秒，dump 路径指到当前目录的 `fr_dumps/`：
 
 ```python title="chaos/fr_hang_drill.py：8 卡 hang 演练"
 #!/usr/bin/env python3
-"""train-ledger/chaos/fr_hang_drill.py — Flight Recorder hang 演练（PyTorch 2.13.0，8 卡）。
+"""train-ledger/chaos/fr_hang_drill.py — Flight Recorder hang 演练（PyTorch 2.16.0，8 卡）。
 
 用法（在同一台 8 卡机器上）：
-  export TORCH_FR_BUFFER_SIZE=2000 TORCH_NCCL_DUMP_ON_TIMEOUT=1 TORCH_NCCL_ASYNC_ERROR_HANDLING=3
+  export TORCH_FR_BUFFER_SIZE=2000 TORCH_FR_DUMP_ON_TIMEOUT=1 TORCH_NCCL_ASYNC_ERROR_HANDLING=3
   export TORCH_FR_DUMP_TEMP_FILE=$PWD/fr_dumps/rank_
   mkdir -p fr_dumps && torchrun --nproc_per_node 8 --log-dir logs chaos/fr_hang_drill.py --culprit 5 --mode size
-  # 约 30 s 超时 + 60 s dump 等待后所有进程退出；然后：
+  # 约 30 s 超时，再过约 15 s 进程以 SIGABRT 退出；然后：
   torchfrtrace fr_dumps -p rank_                 # 期望：Collective sequence number: N has errors ... Culprit rank 5; SIZE_OR_SYNTAX_MISMATCH
   torchfrtrace fr_dumps -p rank_ -j --selected-ranks 5 --print_stack_trace   # 看 rank 5 那条记录的栈：hang_step()
---mode skip 时 rank 5 跳过这次 all_reduce 直接进入下一步的 all_gather，期望输出：Not all ranks joining collective ... missing ranks: {5}
+--mode skip：rank 5 少发一次 all_reduce，之后序号错位一格，期望 COLLECTIVE_TYPE_MISMATCH（一边 all_reduce，一边 _all_gather_base）
+--mode stall：rank 5 停在 time.sleep，没有未完成的通信；期望缺 rank_5，加 --allow-incomplete-ranks 再分析
 """
-import argparse, datetime, os, torch, torch.distributed as dist
+import argparse, datetime, os, time, torch, torch.distributed as dist
 
 def hang_step(rank, culprit, mode, x):
     if rank == culprit and mode == "size":
         dist.all_reduce(torch.ones(1, device="cuda"))       # 同类型、不同尺寸 → SIZE_OR_SYNTAX_MISMATCH
     elif rank == culprit and mode == "skip":
-        pass                                                # 不发 → 其他 rank 的这次 all_reduce 永远等不到它
+        pass                                                # 不发 → 它下一步的 all_reduce 顶上来，之后的序号错位一格
+    elif rank == culprit and mode == "stall":
+        time.sleep(600)                                     # 停在 Python 里 → 其他 rank 超时，它自己不会超时
     else:
         dist.all_reduce(x)
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--culprit", type=int, default=5)
-    ap.add_argument("--mode", choices=["size", "skip"], default="size")
+    ap.add_argument("--mode", choices=["size", "skip", "stall"], default="size")
     ap.add_argument("--hang-at", type=int, default=3)
     ap.add_argument("--timeout-s", type=int, default=30)
     a = ap.parse_args()
@@ -1416,7 +1541,17 @@ if __name__ == "__main__":
     main()
 ```
 
-演练的读法分三步，与第三章第 6 节一致。第一步看 `logs/` 下各 rank 的 stderr：应当有一个 rank 先打 "Watchdog caught collective operation timeout"，随后 8 个 rank 各有一行 "Flight Recorder trace successfully dumped."，`fr_dumps/` 下有 `rank_0` 到 `rank_7` 八个文件——**少一个都说明部署有问题**（路径不可写、`ASYNC_ERROR_HANDLING` 被设成 1、TCPStore 提前退出）。第二步跑 `torchfrtrace`，`--mode size` 应当报 `Culprit rank 5; Error type: SIZE_OR_SYNTAX_MISMATCH` 并给出 `input sizes` 的差别（`[[1048576]]` 对 `[[1]]`）；`--mode skip` 应当报 `missing ranks: {5}`，且 rank 5 用 `-j` 看时它的下一条记录是 `all_gather_into_tensor` 而其他 rank 停在 `all_reduce`——序号错位一格。第三步，把 `TORCH_FR_DUMP_TEMP_FILE` 改成你生产环境真实使用的路径（对象存储挂载、共享文件系统）再跑一遍：dump 写在哪、由谁收集、收集脚本对 1024 个文件要多久，这三个问题的答案就是 runbook 里 hang 路径的第 2 步。
+演练的读法分三步，与第三章第 7 节一致。下面的预期是按源码推出来的，要在你自己的集群上跑一遍来核对。
+
+**第一步，数文件。** `--mode size` 与 `--mode skip` 下 8 个 rank 都在等通信，各自 stderr 里有一行 `Operation timed out after`，`fr_dumps/` 下应当有 `rank_0` 到 `rank_7` 八个文件；少了就查路径是否可写、同节点的进程是不是被 torchrun 提前停掉。
+
+**第二步，跑 `torchfrtrace`。**
+
+- `--mode size`：报 `Culprit rank 5; Error type: SIZE_OR_SYNTAX_MISMATCH`，后面带两边的尺寸（`[[1048576]]` 对 `[[1]]`）。
+- `--mode skip`：报 `Culprit rank 5; Error type: COLLECTIVE_TYPE_MISMATCH`。rank 5 少发的那一次由它下一步的 all_reduce 顶上，类型和尺寸都对得上；真正对不上的是再下一次，其他 rank 发 all_reduce，它发 all-gather。出错的序号比出问题的代码晚一格，读栈时要往前看一次。
+- `--mode stall`：`fr_dumps/` 里可能只有七个文件，缺 `rank_5`；分析器报 `We cannot decide …`。这一种检验的不是 FR，而是你有没有办法拿到 rank 5 的 Python 栈。
+
+**第三步，换成生产路径。** 把 `TORCH_FR_DUMP_TEMP_FILE` 改成生产环境真实使用的路径（对象存储挂载、共享文件系统）再跑一遍：dump 写在哪、由谁收集、收集脚本对 1024 个文件要多久，这三个问题的答案就是 runbook 里 hang 路径的第 1 步。
 
 再做一个变体：不设 `TORCH_FR_DUMP_TEMP_FILE`，看默认路径落在哪（容器里通常是 `/root/.cache/torch/comm_lib_trace_rank_*`），进程退出后它还在不在——多数团队的第一次真实 hang 就是这样丢掉了 dump。
 
@@ -1439,14 +1574,15 @@ if __name__ == "__main__":
 ### 1. 要点回顾
 
 - **三层指标**：任务层（loss · grad norm · lr · token/s · MFU · step 时间与抖动 · step 是否前进）一份；进程层（每 rank 阶段时间 · 通信等待 · memory_stats · 数据队列）每 rank 一份；硬件层（温度 · 功耗 · 时钟 · XID · ECC · 行重映射 · 链路错误）每卡一份。"step 是否前进"是 hang 唯一可靠信号。
-- **采集**：Megatron 是 Timers（max/minmax/all，minmax 是 straggler 第一道探测）· `training_log()` · StragglerDetector；torchtitan 是 `MetricsProcessor.log()`（mfu = flops/token × tps / `get_peak_flops()`，FP8 时为 N/A）· 每 rank JSONL 的 structured_logger · gantt_generator；memory_stats 的 inactive_split_bytes / num_alloc_retries 看碎片；DCGM 的 DEV_* / PROF_* 看硬件。
+- **采集**：Megatron 是 Timers（max/minmax/all，minmax 是 straggler 第一道探测）· `training_log()` · StragglerDetector；torchtitan 是 `MetricsProcessor`（mfu = 实际 batch 的 FLOP / (时间 × 非 DP 维度大小 × `get_peak_flops()`)，FP8 时为 N/A；日志晚一步打印）· 每 rank JSONL 的 structured_logger · gantt_generator；memory_stats 的 inactive_split_bytes / num_alloc_retries 看碎片；DCGM 的 DEV_* / PROF_* 看硬件。
 - **分工**：TB/W&B 按 step 看曲线；Prometheus 按时间与 rank 告警；训练进程写 JSONL、sidecar 暴露，避免千个抓取目标。
-- **观测对象的寿命**：JSONL、dump 文件、trace 是节点上的文件，进程死了还在；Flight Recorder 的环形缓冲、`memory_stats` 的计数器、watchdog 的心跳只活在进程内存里，不 dump 出来就随进程消失；"最近一次 step 完成的时间戳"必须由训练进程之外的东西读。
-- **每 rank**：torchrun --log-dir/--redirects/--tee/--local-ranks-filter；c10d 日志的 `[PG ID x Rank z]` 前缀；rank → host/GPU 映射表。
-- **Flight Recorder**：2.13.0 默认开（TORCH_FR_BUFFER_SIZE=2000，TORCH_NCCL_DUMP_ON_TIMEOUT=true，ENABLE_MONITORING=true）；要做的是把 TORCH_FR_DUMP_TEMP_FILE 指到可收集的路径、缓冲加大到 2 万、ASYNC_ERROR_HANDLING 保持 3。链路：watchdog 超时 → broadcastDumpSignal（TCPStore）→ 各 rank monitor 线程 dumpDebuggingInfo → DebugInfoWriter。手动：TORCH_NCCL_DEBUG_INFO_PIPE_FILE 命名管道 / `_dump_nccl_trace()`；分析：torchfrtrace → missing ranks / Culprit rank。
+- **观测对象的寿命**：JSONL、dump 文件、trace 是节点上的文件，进程死了还在；Flight Recorder 的环形缓冲、`memory_stats` 的计数器只活在进程内存里，不 dump 出来就随进程消失；"最近一次 step 完成的时间戳"必须由训练进程之外的东西读。
+- **每 rank**：torchrun --log-dir/--redirects/--tee/--local-ranks-filter；c10d 日志的 `[rank3]:` 与 `[TC][rank=…][name=…]` 前缀；rank → host/GPU 映射表。
+- **Flight Recorder**：默认开（TORCH_FR_BUFFER_SIZE=2000，TORCH_FR_DUMP_ON_TIMEOUT=true）；要做的是把 TORCH_FR_DUMP_TEMP_FILE 指到可收集的路径、缓冲加大到 2 万、ASYNC_ERROR_HANDLING 显式设 3。链路：每个 rank 的 watchdog 每 1 s 检查 → 自己超时 → FlightRecorderHook 写文件 → 等 15 s → SIGABRT；没有跨 rank 通知。手动：`_dump_fr_trace(backend="nccl2")` / 调试服务 `/fr_dump_file?backend=nccl2`；分析：torchfrtrace → missing ranks / Culprit rank。
+- **没有 dump 的 rank**：多半不在等通信，本身就是嫌疑人；用 py-spy、调试服务周期性存的 `stacks`、退出码与 dmesg 查。NVRx 的 timeout dump 按段计时，能在终止进程前取到它的栈。
 - **FR 的边界**：只能发现通信层面的不一致；"No errors found" → 转硬件路径（dmesg XID、DCGM、IB 计数器）。
 - **py-spy**：`py-spy dump --pid --native`，只读无副作用；多数 rank 停在 wait、少数停在别处 → 少数是嫌疑人。
-- **DEBUG=DETAIL**：ProcessGroupWrapper 在发起前校验类型与形状；只用于 8 卡复现，不上生产。
+- **DEBUG=DETAIL**：ProcessGroupWrapper 在发起前校验类型与形状；只用于 8 卡复现，不上生产；按源码推断，开着它超时不会自动写 FR dump。
 - **性能回归**：四个嫌疑各一个决定性指标：inactive_split_bytes / stdout 字节数 / data_loading(%) / SM_CLOCK_HERTZ；两份 trace 用 mfu_breakdown 做差。
 - **告警**：page：step 停止 · NaN · 连续重启失败 · checkpoint 失败 · 有效训练时间跌破 · MFU 掉 15% · XID/DBE；其余 record；按 job 聚合、抑制成串。
 - **流程**：开训清单 13 项（FR 演练与 page 通路测试最常被跳过）；runbook 症状 → 五分钟检查 → 处置 → 升级；复盘写检测时间与恢复分解。
@@ -1456,24 +1592,28 @@ if __name__ == "__main__":
 
 | 项目 | 路径 | 关键符号 / 内容 |
 |---|---|---|
-| PyTorch v2.13.0 | `torch/csrc/distributed/c10d/FlightRecorder.hpp` | `FlightRecorder<EventType>`：Entry（各字段）· record / update_state / retire_id / dump / dump_json · getCollectiveTrace / getPgConfig / getPgStatus<br/>DebugInfoWriter：write / getWriter / registerWriter<br/>version_val "2.10"<br/>TORCH_INCLUDE_STACK_TRACE / TORCH_INCLUDE_ONLY_ACTIVE<br/>dump_fr_trace / dump_fr_trace_json |
-|  | `torch/csrc/distributed/c10d/FlightRecorder.cpp` | DebugInfoWriter::getWriter 的默认路径（`$XDG_CACHE_HOME|$HOME/.cache/torch/comm_lib_trace_rank_`）<br/>TORCH_FR_DUMP_TEMP_FILE / TORCH_NCCL_DEBUG_INFO_TEMP_FILE / TORCH_FR_DUMP_DYNAMIC_FILE_NAME |
-|  | `torch/csrc/distributed/c10d/FlightRecorderDetail.hpp` · `FlightRecorderCuda.cpp` | 模板实现；CUDA event 特化 |
-|  | `torch/csrc/distributed/c10d/ProcessGroupNCCL.hpp` | 环境变量定义：TORCH_NCCL_DUMP_ON_TIMEOUT / ENABLE_MONITORING / HEARTBEAT_TIMEOUT_SEC / TRACE_BUFFER_SIZE / WAIT_TIMEOUT_DUMP_MILSEC / COORD_CHECK_MILSEC / PROPAGATE_ERROR / DESYNC_DEBUG / ASYNC_ERROR_HANDLING / ENABLE_TIMING / LOG_CPP_STACK_ON_UNCLEAN_SHUTDOWN<br/>DumpPipe<br/>ErrorHandlingMode<br/>kProcessGroupNCCLDefaultTimeout（10 min）<br/>HeartbeatMonitor · Watchdog · DesyncDebugger |
-|  | `torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp` | 构造函数读 traceBufferSize_ / debugInfoPipeFile_<br/>HeartbeatMonitor 构造函数的默认值<br/>HeartbeatMonitor::runLoop<br/>Watchdog::runLoop 的超时分支<br/>broadcastDumpSignal<br/>dumpDebuggingInfo<br/>getNCCLWatchdogTimeoutErrorMsg |
-|  | `torch/csrc/distributed/c10d/init.cpp` | `_dump_nccl_trace` / `_dump_nccl_trace_json` 的 Python 绑定 |
+| PyTorch v2.16.0 | `torch/csrc/distributed/c10d/hooks/FlightRecorderHook.hpp/.cpp` | onPre / onPost / onResult（一条记录的两次写入）· onAbort（超时 dump：每进程一次、带栈失败再试不带栈）· InflightOp |
+|  | `torch/csrc/distributed/c10d/FlightRecorder.hpp` | `FlightRecorder<EventType>`：Entry（各字段）· recordWithResetEnabled / retire_completed / dump / dump_json · TraceIdentifier<br/>TORCH_FR_* 与 TORCH_INCLUDE_* 变量 |
+|  | `torch/csrc/distributed/c10d/FlightRecorder.cpp` · `FlightRecorderDetail.hpp` | DebugInfoWriter::getWriter / write（默认路径 `$XDG_CACHE_HOME|$HOME/.cache/torch/comm_lib_trace_rank_`）；getCollectiveTrace / getPgConfig / getPgStatus |
+|  | `torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCLUtils.cpp` | timeoutWatchdog · checkWorkQueue |
+|  | `torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCL.cpp` | handleWatchdogFailure · abortProcess |
+|  | `torch/csrc/distributed/c10d/nccl2/WorkNCCL.cpp` | State::checkStatus（"Operation timed out after"） |
+|  | `torch/csrc/distributed/c10d/NCCLCommon.hpp` | TORCH_NCCL_* 变量 · ErrorHandlingMode · kProcessGroupNCCLDefaultTimeout（10 min） |
+|  | `torch/csrc/distributed/c10d/init.cpp` | `_dump_fr_trace` / `_dump_fr_trace_file` 的 Python 绑定 |
+|  | `torch/distributed/debug/` | start_debug_server；`/stacks`、`/fr_trace`、`/fr_dump_file` 等页面 |
+|  | `torch/distributed/elastic/agent/server/local_elastic_agent.py` | 没设时把 TORCH_NCCL_ASYNC_ERROR_HANDLING 设成 1 |
 |  | `torch/csrc/distributed/c10d/debug.cpp` · `debug.h` | TORCH_DISTRIBUTED_DEBUG 解析；DebugLevel |
 |  | `torch/csrc/distributed/c10d/ProcessGroupWrapper.hpp/.cpp` | DETAIL 下的发起前校验 |
-|  | `torch/distributed/distributed_c10d.py` | DETAIL 时包装 ProcessGroupWrapper |
-|  | `torch/distributed/flight_recorder/fr_trace.py` | main（torchfrtrace 入口，setup.py console_scripts） |
+|  | `torch/distributed/distributed_c10d.py` | 建进程组时挂 FlightRecorderHook；DETAIL 时包装 ProcessGroupWrapper |
+|  | `torch/distributed/flight_recorder/fr_trace.py` | main（torchfrtrace 入口，注册在 pyproject.toml） |
 |  | `torch/distributed/flight_recorder/components/config_manager.py` | JobConfig：全部命令行参数 |
 |  | `torch/distributed/flight_recorder/components/loader.py` | read_dir / read_dump / _determine_prefix |
 |  | `torch/distributed/flight_recorder/components/builder.py` | build_db / build_groups_memberships / build_collectives / transform_ft |
 |  | `torch/distributed/flight_recorder/components/types.py` | MatchState / MatchInfo / Op.match / EntryState.log / Database / Collective / NCCLCall / Group / Membership |
 |  | `torch/distributed/flight_recorder/components/utils.py` | error_analysis（四种情况）· just_print_entries · align_trace_from_beginning · check_no_missing_dump_files · check_version |
 |  | `torch/cuda/memory.py` | memory_stats（各键的文档）· reset_peak_memory_stats · _record_memory_history · _snapshot · _dump_snapshot · memory_summary |
-|  | `torch/distributed/run.py` | --log-dir / --redirects / --tee / --local-ranks-filter |
-| Megatron Core 0.18.0 | `megatron/core/timers.py` | TimerBase / DummyTimer / Timer / Timers：__call__ · _get_elapsed_time_all_ranks · _get_global_min_max_time · log · write |
+|  | `torch/distributed/run.py` | --log-dir / --redirects / --tee / --local-ranks-filter / --log-line-prefix-template |
+| Megatron Core 0.21.0 | `megatron/core/timers.py` | TimerBase / DummyTimer / Timer / Timers：__call__ · _get_elapsed_time_all_ranks · _get_global_min_max_time · log · write |
 |  | `megatron/training/training.py` | training_log（timers_to_log 两级 · elapsed time per iteration · throughput per GPU · memory_stats 四项 · print_rank_last）<br/>train_step 返回 grad_norm / num_zeros_in_grad；stimer（StragglerDetector 单例）· stimer.report |
 |  | `megatron/training/config/training_config.py` | log_interval · timing_log_level · timing_log_option · log_throughput · log_timers_to_tensorboard · log_memory_to_tensorboard · log_memory_interval · log_params_norm · log_num_zeros_in_grad · log_max_attention_logit · log_energy |
 |  | `megatron/training/config/common_config.py` | record_memory_history |
@@ -1481,17 +1621,20 @@ if __name__ == "__main__":
 |  | `megatron/core/utils.py` | StragglerDetector（configure / report） |
 |  | `megatron/training/utils/common_utils.py` | report_memory · print_rank_last |
 |  | `megatron/training/ft_integration.py` | RankMonitorClient 的接入（心跳，[《容错与弹性》](/fault-tolerance-and-elastic-training.html)） |
-| torchtitan v0.3.0 | `torchtitan/components/metrics.py` | DeviceMemoryMonitor.get_peak_stats · BaseLogger / TensorBoardLogger / WandBLogger / LoggerContainer · _get_metrics_rank · MetricsProcessor（Config：log_freq / enable_tensorboard / enable_wandb / save_for_all_ranks；log；log_validation） |
+| torchtitan v0.5.0 | `torchtitan/observability/metrics.py` | compute_training_performance_metrics · TensorBoardLogger / WandBLogger / MLFlowLogger · _get_metrics_rank · MetricsProcessor（Config：log_freq / loggers / save_for_all_ranks；log_async / flush / reset / log_validation） |
 |  | `torchtitan/tools/utils.py` | get_peak_flops（按设备名查标称峰值；lspci 区分 SXM/PCIe/NVL） |
-|  | `torchtitan/trainer.py` | ntokens_since_last_log / data_loading_times 的累加<br/>dist_sum / dist_max 归约 loss<br/>isfinite 检查<br/>sl.log_trace_span 埋点 |
+|  | `torchtitan/trainer.py` | ntokens_since_last_log / data_loading_times 的累加；train_step 里 flush 与 log_async 的位置；fetching_batch / collect_dist_metrics / step 埋点 |
+|  | `torchtitan/training_engine.py` | forward_backward / preprocess_inputs / optim_step / initialize 埋点 |
+|  | `torchtitan/components/optim/optim.py` | Optim._update：更新参数前检查 loss 与 grad norm 是否有限 |
 |  | `torchtitan/observability/structured_logger/structured_logging.py` | init_structured_logger · log_trace_span · log_trace_instant · log_trace_scalar · LogType · event_extra · TraceEventsOnlyFilter |
 |  | `torchtitan/observability/structured_logger/step_state.py` | set_step · add_step_tag · get_step |
 |  | `torchtitan/observability/structured_logger/jsonl_handler.py` | TraceJsonlFormatter · TraceJsonlHandler（文件名格式）· register_jsonl_handler；TITAN_STRUCT_LOGGER_HANDLERS |
 |  | `torchtitan/observability/structured_logger/gantt_generator.py` | generate_gantt_trace（JSONL → Chrome trace） |
-|  | `torchtitan/distributed/utils.py` | init_distributed：强制 TORCH_NCCL_ASYNC_ERROR_HANDLING=3；按 CommConfig 设 TORCH_FR_BUFFER_SIZE / TORCH_NCCL_DUMP_ON_TIMEOUT / TORCH_FR_DUMP_TEMP_FILE |
+|  | `torchtitan/distributed/utils.py` | init_distributed：强制 TORCH_NCCL_ASYNC_ERROR_HANDLING=3；按 CommConfig 设 TORCH_FR_BUFFER_SIZE / TORCH_NCCL_DUMP_ON_TIMEOUT（TORCH_FR_DUMP_ON_TIMEOUT 的别名）/ TORCH_FR_DUMP_TEMP_FILE |
 |  | `torchtitan/config/configs.py` | CommConfig：init_timeout_seconds（300）· train_timeout_seconds（100）· trace_buf_size（20000）· save_traces_folder · save_traces_file_prefix<br/>DebugConfig.enable_structured_logging |
-|  | `torchtitan/tools/profiler.py` | Profiler.Config（[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)） |
-| DeepSpeed 0.19.2 | `deepspeed/utils/timer.py` · `deepspeed/monitor/` · `deepspeed/profiling/flops_profiler/` | SynchronizedWallClockTimer · ThroughputTimer<br/>tensorboard/wandb/comet/csv monitor<br/>flops profiler |
+|  | `torchtitan/observability/profiler.py` | Profiler.Config · KinetoTraceProfiler.Config（[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)） |
+| DeepSpeed 0.20.4 | `deepspeed/utils/timer.py` · `deepspeed/monitor/` · `deepspeed/profiling/flops_profiler/` | SynchronizedWallClockTimer · ThroughputTimer<br/>tensorboard/wandb/comet/csv monitor<br/>flops profiler |
+| NVRx 0.7.1 | `docs/source/fault_tolerance/timeout_dump.rst` · `src/nvidia_resiliency_ext/fault_tolerance/timeout_dump/` | timeout dump 的选项、取证时限与输出目录 |
 | 工具 |  | torchfrtrace · py-spy dump · nsys profile --capture-range=cudaProfilerApi · dcgm-exporter · perfquery · Prometheus / Alertmanager / Grafana |
 
 Table: 本篇涉及的源码位置
@@ -1531,11 +1674,13 @@ train-ledger 的 `dash/`、`chaos/fr_hang_drill.py` 与 `runbook.md`：指标导
 
    </details>
 
-4. Flight Recorder 在 PyTorch 2.13 默认开了什么？还需要你做什么？它发现不了什么？
+4. Flight Recorder 默认开了什么？还需要你做什么？某个 rank 没有 dump 说明什么？
 
    <details markdown="1"><summary>答案</summary>
 
-   默认 `TORCH_FR_BUFFER_SIZE=2000`、`TORCH_NCCL_DUMP_ON_TIMEOUT=true`、`ENABLE_MONITORING=true`；要做：把 `TORCH_FR_DUMP_TEMP_FILE` 指到可收集的路径、缓冲加到 2 万、`ASYNC_ERROR_HANDLING` 保持 3。它只看通信层面的不一致，硬件故障、数据 hang 表现为 “No errors found”。
+   默认就在记录（`TORCH_FR_BUFFER_SIZE=2000`），超时也会自动 dump（`TORCH_FR_DUMP_ON_TIMEOUT=true`）。要做：把 `TORCH_FR_DUMP_TEMP_FILE` 指到可收集的路径、缓冲加到 2 万、`TORCH_NCCL_ASYNC_ERROR_HANDLING` 显式设 3（torchrun 会在没设时替你设成 1）。
+
+   每个 rank 只在自己发现超时时写，没有跨 rank 通知。所以某个 rank 没有 dump，多半是它根本不在等通信：卡在 Python 里，或者进程已经没了——它就是嫌疑人，用 py-spy、存下的栈、退出码与 dmesg 查。FR 只看通信层面的不一致，硬件与网络故障表现为 “No errors found”。
 
    </details>
 
