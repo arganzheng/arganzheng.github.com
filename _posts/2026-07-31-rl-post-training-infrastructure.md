@@ -487,7 +487,7 @@ Table: 与实践线平行的源码阅读线
 ### 前置要求
 
 - 理解分布式训练的状态与并行：知道 FSDP / Megatron 把参数、梯度、优化器状态切在哪、每参数 16 字节从哪来、TP / PP / DP / EP 各是什么（[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)前两篇的内容）；
-- 理解 LLM 推理引擎的基本机制：prefill 与 decode 的形态差别、KV cache 的字节数、连续批处理、TP 部署（[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)前五篇的内容）；
+- 理解 LLM 推理引擎的基本机制：prefill 与 decode 的形态差别、KV cache 的字节数、连续批处理、TP 部署（[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)的[《Scheduler》](/scheduler-batch-and-fairness.html)、[《KV Cache》](/kv-cache-memory-core.html)与[《Multi-GPU》](/multi-gpu-scaling-strategies.html)等篇的内容）；
 - 知道 GRPO / PPO 一步在做什么：采样、打分、更新，参考模型与 KL，重要性比与 clip（[《后训练》的《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)讲的内容；本系列[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)会用一节复述所需的最小集）；
 - 能读 Python 源码、用 profiler 看时间线；
 - 至少一台 8 卡 GPU 机器（Ampere 或更新）用于实践；几百卡的内容以计算外推与公开数据为主。

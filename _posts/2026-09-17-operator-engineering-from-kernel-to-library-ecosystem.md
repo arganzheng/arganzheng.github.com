@@ -566,7 +566,7 @@ flowchart TB
 - 会用 Roofline 判断一个 kernel 是算力受限还是带宽受限（[《GPU Kernel 工程（01）：GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)；本系列在用到 GEMM 算术强度的地方会复述所需的最小集）；
 - 理解 PyTorch 的算子系统：schema、DispatchKey、自定义算子、Meta 与 Fake 实现（[《PyTorch 深度实践（06）：Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)、[《PyTorch 深度实践（07）：C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)）；
 - 知道 `torch.compile` 的三段与融合的收益来源（[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）；
-- 见过推理引擎里的算子：融合、量化 GEMM、attention 后端、CUDA Graph（[《大模型推理系统揭秘（06）：GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《GPU Kernel 工程（09）：量化与融合 kernel》](/quantization-and-fused-kernels.html)）；
+- 见过推理引擎里的算子：融合、量化 GEMM、attention 后端、CUDA Graph（[《大模型推理系统揭秘（07）：GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《GPU Kernel 工程（09）：量化与融合 kernel》](/quantization-and-fused-kernels.html)）；
 - 见过训练引擎的显存账与重计算（[《大规模训练工程（01）：训练任务的状态解剖——显存账与 MFU》](/training-state-anatomy-memory-and-mfu.html)）。
 
 不要求：

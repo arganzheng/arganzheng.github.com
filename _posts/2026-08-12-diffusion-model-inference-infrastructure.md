@@ -475,7 +475,7 @@ Table: 源码阅读线
 
 ### 前置要求
 
-- 理解 LLM 推理引擎的基本机制：prefill 与 decode 的形态差别、KV cache 的字节数、连续批处理、TP 部署、roofline 与 MFU（[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)前五篇的内容；本系列每处对照都会先复述所需的最小集）；读[《理解类负载》](/vlm-inference-what-an-image-costs-in-llm-serving.html)之前最好读过它的[《请求形态的扩展：multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html)；
+- 理解 LLM 推理引擎的基本机制：prefill 与 decode 的形态差别、KV cache 的字节数、连续批处理、TP 部署、roofline 与 MFU（[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)的[《Scheduler》](/scheduler-batch-and-fairness.html)、[《KV Cache》](/kv-cache-memory-core.html)与[《Multi-GPU》](/multi-gpu-scaling-strategies.html)等篇的内容；本系列每处对照都会先复述所需的最小集）；读[《理解类负载》](/vlm-inference-what-an-image-costs-in-llm-serving.html)之前最好读过它的[《请求形态的扩展：multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html)；
 - 知道 Transformer 一层的 FLOPs 从哪来（$$2 P N$$ 与 $$4 N^2 d$$，[《现代 LLM 结构（02）：前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)）；
 - 知道扩散模型在做什么：从噪声 latent 出发、网络预测噪声或速度、几十步去噪、VAE 解码、CFG 是两次前向（算法地图 《[多模态（06）：扩散模型（上）：DDPM——加噪、去噪与「预测噪声」](/diffusion-models-ddpm-score-matching-and-flow-matching.html)》、《[多模态（08）：Latent diffusion、DiT 与文生图配方](/latent-diffusion-dit-and-text-to-image-recipes.html)》的内容；本系列的[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)会用一节复述所需的最小集，不涉及数学）；
 - 会用 diffusers 跑一个文生图 pipeline、读 Python 源码、用 profiler 看时间线；
