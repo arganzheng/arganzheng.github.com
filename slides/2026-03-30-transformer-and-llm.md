@@ -89,12 +89,42 @@ flowchart TB
 
 <!-- v -->
 
+### 为什么除以 √d：softmax 把差值变成倍数
+
+![分数差 10 时权重相差 22026 倍，除以根号 128 后只差 2.4 倍](/img/in-post/transformer-01-softmax-saturation.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第三章第 4 节。d = 128 时点积的标准差约 11，两个分数差 10 很平常。权重对分数的斜率是 p(1 − p)：不除是 0.00005，除过是 0.21。训练刚开始时哪个分数最高是随机的，饱和之后又改不过来。
+</aside>
+
+<!-- v -->
+
 ### GPT-2 真实的头在看什么
 
 ![GPT-2 small 处理 The cat sat on the mat because it was tired：第 4 层第 11 头看上一个词，第 3 头把 it 指回 cat（0.84）](/img/in-post/transformer-01-gpt2-attention-heads.svg){: style="max-height: 400px"}
 
 <!-- v -->
 
+
+### 多头：用 d = 4 切两个头算一遍
+
+![Q、K、V 的前两列归头 0、后两列归头 1，各自做六步，拼接后乘 W_O](/img/in-post/transformer-01-multi-head-by-hand.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第三章第 6 节。切的是投影之后的结果，每个头都读得到输入的全部维度。sat 那一行：头 0 的权重 0.25、0.25、0.50，头 1 是三个 0.33；拼接后乘 W_O，得 1.09、1.09、0.33、0.33。
+</aside>
+
+<!-- v -->
+
+### 换序实验：attention 不知道顺序
+
+![t0 的输出按两种顺序各算一遍，同样三行换了先后，和相同](/img/in-post/transformer-01-reorder-experiment.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第四章第 1 节。去掉 mask，t0 的分数 4、0、3，除以 2 后 softmax 得 0.57、0.08、0.35。打乱顺序后加的还是同样三项。
+</aside>
+
+<!-- v -->
 
 ### 要点
 
@@ -106,30 +136,30 @@ flowchart TB
 ### FFN：从参数里取出知识
 
 ```mermaid
-%% 图：输入里没有 Seattle，模型怎样取到它
+%% 图：attention 凑齐主语，FFN 加进相关信息
 flowchart LR
-    A["<b>前几层 attention</b><br/>• 凑齐主语<br/>• Needle 取来 Space"] --> F["<b>中间层 FFN</b><br/>• 向量与 key 对上<br/>• 加进 Seattle 的信息"] --> B["<b>后几层 attention</b><br/>• 搬到最后的 token"] --> H["<b>lm_head</b><br/>• Seattle 分数最高"]
+    A["<b>前几层 attention</b><br/>• 凑齐主语<br/>• Jordan 取来 Michael"] --> F["<b>中间层 FFN</b><br/>• 向量与 key 对上<br/>• 加进篮球、球员等信息"] --> B["<b>后几层 attention</b><br/>• 把篮球搬到最后的 token"] --> H["<b>lm_head</b><br/>• basketball 的分数高"]
 ```
 
-- The Space Needle is in downtown → **Seattle**：输入里没有这个词，知识存在参数里
+- Michael Jordan plays the sport of …：输入里没有**篮球**，这条信息存在 FFN 的参数里
 - $$W_1$$ 的列是 key，$$W_2$$ 的行是 value；GELU 只留下对上的
 
 **attention 搬运已有的信息，FFN 加进训练时学到的知识**
 
 <aside class="notes" markdown="1">
-原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第五章第 3 节。FFN 同时提供非线性变换，占一层参数的三分之二。Geva 等 2021 观察到 key-value 结构；Meng 等 2022 在 GPT-2 XL 上只改一层 FFN 的 W_2，模型就改口说 Space Needle 在 Paris。知识主要在 FFN，不是全部在 FFN。
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第五章第 3 节。FFN 同时提供非线性变换，占一层参数的三分之二。Geva 等 2021 观察到 key-value 结构；Meng 等 2022 在 GPT-2 XL 上只改一层 FFN 的 W_2，模型就改口说西雅图的地标 Space Needle 在 Paris。知识主要在 FFN，不是全部在 FFN。
 </aside>
 
 <!-- v -->
 
 ### FFN 的一个单元：两个条件都满足才触发
 
-![FFN 的一个中间单元：key (1, 1, 0, 0)、偏置 −1、value (0, 0, 1, 0)，只有 Space 和 Needle 都在的向量触发，加进 Seattle](/img/in-post/transformer-01-ffn-unit-space-needle.svg){: style="max-height: 400px"}
+![FFN 的一个中间单元：key (1, 1, 0, 0, 0)、偏置 −1、value (0, 0, 1, 1, 0)，只有 Michael 和 Jordan 都在的向量触发，加进篮球和球员](/img/in-post/transformer-01-ffn-unit-michael-jordan.svg){: style="max-height: 400px"}
 
 **key 提问，偏置定门槛，ReLU / GELU 关掉没过门槛的，value 写回**
 
 <aside class="notes" markdown="1">
-原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第五章第 3 节。只有 Space 或只有 needle：1 − 1 = 0；都有：2 − 1 = 1。没有非线性，banana 会带着 −1 去减一份 Seattle。真实模型里一条知识由许多单元一起写入，一个单元存一条只是为了手算。GPT-2 small 每层 3072 个单元。
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第五章第 3 节。只有 Michael 或只有 Jordan：1 − 1 = 0；都有：2 − 1 = 1。没有非线性，banana 会带着 −1 去减一份篮球和球员。真实模型里一条知识由许多单元一起写入，一个单元存一条只是为了手算。GPT-2 small 每层 3072 个单元。
 </aside>
 
 <!-- v -->
