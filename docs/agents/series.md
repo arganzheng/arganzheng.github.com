@@ -304,10 +304,10 @@ Only what the repo does not show. Series are named by key.
   has no redirect.
 - Anchors into 03 (used by 05–07, 17, the deck): `#2-控制面与数据面过界的只有整数`, `#3-核心数据对象四个域两个-id`,
   `#六进程视图模块跑在哪怎样通信`, `#3-编译和打包一个-wheel-里有什么`.
-- Version plan: posts are upgraded to v0.35.0 one at a time as each is revised (11 already is); until then a post stays
-  on v0.27.1 and says so in its NOTE. The overview's 版本与硬件基线 lists which post is on which version. v0.35.0 has no
-  `gpu_model_runner.py`: executor-side material is written on
-  `vllm/v1/worker/gpu/`. An upgraded post gets the `> **更新 @…**` note.
+- Version pins: the whole series (overview, body, recap, deck) is on one set: vLLM v0.35.0, vllm-ascend v0.35.0rc1,
+  the rest in the overview's 版本与硬件基线. Never upgrade a single post; move to a newer vLLM only when vllm-ascend has a
+  matching release, all posts together. v0.35.0 has no `gpu_model_runner.py`: executor-side material is written on
+  `vllm/v1/worker/gpu/`.
 
 ### `rl-post-training-infra`, `diffusion-inference-infra`
 

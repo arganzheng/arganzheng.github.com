@@ -188,12 +188,11 @@ $$
 
 | kernel | 主要字节数（读+写） | FLOPs | 算术强度 | 类型 | A100 理论时间 |
 |---|---|---|---|---|---|
-| RMSNorm ×2 | 2 × (8192×4096×2 B ×2) = 256 MiB | ~0.27 G | ~1 | memory-bound | ~134 µs |
+| fused add+RMSNorm ×2（attention 前、FFN 前） | 每次读写 x、residual 各 64 MiB = 256 MiB，两次 512 MiB | ~0.6 G | ~1 | memory-bound | 2 × 134 ≈ 268 µs |
 | QKV GEMM | A 64 MiB + W 48 MiB + C 96 MiB | 2·8192·4096·6144 ≈ 412 G | ~1900 | compute-bound | ~1.32 ms |
 | RoPE（Q、K） | 读写 Q 64 MiB + K 16 MiB = 160 MiB | ~0.3 G | ~2 | memory-bound | ~84 µs |
 | attention（causal） | Q/K/V/O 各 ≤ 64 MiB | ≈ 2·2·8192²·128·32/2 ≈ 550 G | 高 | compute-bound | ~1.76 ms |
 | O-proj GEMM | 64 + 32 + 64 MiB | 2·8192·4096² ≈ 275 G | ~1700 | compute-bound | ~0.88 ms |
-| fused add+RMSNorm | 读 x、residual 写两者 = 256 MiB | ~0.3 G | ~1 | memory-bound | ~134 µs |
 | gate/up GEMM | 64 + 224 + 448 MiB | 2·8192·4096·28672 ≈ 1.92 T | ~2500 | compute-bound | ~6.2 ms |
 | SiLU-mul | 读 448 MiB 写 224 MiB = 672 MiB | ~0.7 G | ~1 | memory-bound | ~352 µs |
 | down GEMM | 224 + 112 + 64 MiB | 2·8192·14336·4096 ≈ 962 G | ~2300 | compute-bound | ~3.1 ms |
@@ -202,7 +201,7 @@ Table: Llama-3-8B 一层 decoder 在 M = 8192 prefill 下每个 kernel 的字节
 
 GEMM 的理论时间按 312 TFLOPS 算，memory-bound kernel 按 2.0 TB/s 算，attention 的 FLOPs 已经乘了因果掩码的 1/2。这张表有两个用途：
 
-1. 给后面每一个 profiler 数字一个参照：fused add+RMSNorm（理论 134 µs）实测 180 µs 就是 74% 的带宽利用率，可以接受；实测 400 µs 就一定有问题。
+1. 给后面每一个 profiler 数字一个参照：fused add+RMSNorm（一次的理论时间 134 µs）实测 180 µs 就是 74% 的带宽利用率，可以接受；实测 400 µs 就一定有问题。
 2. 给出 profiler 应该先看谁：如果 GEMM 与 attention 各自达到峰值的 70% 以上，整层的时间就由它们主导，memory-bound kernel 加起来不到 1 ms，融合它们的收益上限就是这 1 ms 的一部分。
 
 decode 阶段（$$M = 1$$ 或几十）这张表会完全翻转：所有 GEMM 的算术强度都变成 $$M$$ 量级，全部 memory-bound，时间由读权重决定，整层理论时间约为权重字节 / 带宽。那时 profiler 要回答的问题变成"GEMV 类 kernel 的带宽利用率是多少"以及"kernel 之间的空隙有多大"。同一个 layer、两种形状、两套完全不同的瓶颈，这是 Nsight Systems 与 Nsight Compute 分工的起点。
@@ -556,7 +555,7 @@ flowchart TB
 
 ![SM 跑满带宽需要的在飞字节](/img/in-post/kernel-profiling-testing-and-contribution-inflight-bytes.svg)
 
-延迟隐藏的账是这样的：DRAM 延迟约 500–800 周期，一个 SM 要把带宽跑满需要"在飞"的字节数 ≈ 延迟 × 每 SM 带宽份额。A100 每 SM 每周期约 2.0 TB/s ÷ 108 ÷ 1.41 GHz ≈ 13 字节，乘 600 周期约 8 KB 在飞。16 个 warp、每 warp 一次 512 字节的请求只有 8 KB——刚刚够，任何一点不均衡就掉下来；每 warp 同时发 4 个请求就是 32 KB，余量充足。这就是为什么低 occupancy 下 ILP 能救回来，也是 cuBLAS/CUTLASS 在 12.5% occupancy 下仍能满带宽的原因。
+延迟隐藏的账是这样的：DRAM 延迟按约 600 ns（1.41 GHz 下约 850 周期）估算，一个 SM 要把带宽跑满需要"在飞"的字节数 ≈ 延迟 × 每 SM 带宽份额。A100 每 SM 每周期约 2.0 TB/s ÷ 108 ÷ 1.41 GHz ≈ 13 字节，乘 850 周期约 11 KB 在飞。16 个 warp、每 warp 一次 512 字节的请求只有 8 KB——不够，带宽最多跑到约七成；每 warp 同时发 4 个请求就是 32 KB，约 3 倍余量。这就是为什么低 occupancy 下 ILP 能救回来，也是 cuBLAS/CUTLASS 在 12.5% occupancy 下仍能满带宽的原因。
 
 **第四步：改完回到第一步。** 目标不是把 long scoreboard 压到零（memory-bound kernel 永远在等内存），而是让 SOL Memory 或 SOL Compute 之一升到 80% 以上。
 

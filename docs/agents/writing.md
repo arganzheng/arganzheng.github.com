@@ -352,8 +352,18 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   post to the latest stable version in the same change (large ones: list them and ask first).
 - Nothing the post covers changed: leave the pin, and say in the report which versions were checked.
 - An implementation that is gone is replaced by the current mainstream one, not just deleted.
+- One version set per series. Never upgrade one post of a series alone: list what the whole series needs, ask, and
+  publish the upgrade in one go.
 - A refresh covers the whole series consistently: body posts, overview pins, recap, deck, and the
   pins listed in `docs/agents/series.md`.
+- Site-wide version set (series agree with each other, not only inside one series):
+  - vLLM v0.35.0 everywhere; vllm-ascend v0.35.0rc1. Move all series together, and only when vllm-ascend has the
+    matching release.
+  - Inference, kernel and operator series: PyTorch v2.14.0, Triton v3.8.0, CUTLASS v4.7.1, CUDA Toolkit 13.2.1 (the
+    set vLLM v0.35.0 is built with).
+  - Training, PyTorch and communication series: PyTorch v2.16.0 (torchtitan v0.5.0 needs a recent PyTorch). Their
+    overviews say why it differs from the inference series.
+  - A series still on an older version moves to this set when it is next revised, whole series at once.
 
 ## Version rule: update-note exception
 

@@ -836,7 +836,8 @@ if (warpgroup == producer) {
   if (elect_one()) {
     for (kt = 0; kt < KT; ++kt) {
       s = kt % STAGES;
-      mbarrier.wait(empty[s], phase);      // 等 consumer 释放
+      if (kt >= STAGES)                    // 前 STAGES 轮 stage 本来就是空的
+        mbarrier.wait(empty[s], phase);    // 等 consumer 释放
       mbarrier.arrive.expect_tx(full[s], bytes_A + bytes_B);
       tma_load(smem_A[s], tmap_A, {kt*BK, bm}, full[s]);
       tma_load(smem_B[s], tmap_B, {kt*BK, bn}, full[s]);
@@ -851,7 +852,8 @@ if (warpgroup == producer) {
     for (k16 in stage s) wgmma.mma_async(acc, desc_A[s][k16], desc_B[s][k16]);
     wgmma.commit_group;
     wgmma.wait_group 1;                    // 保留一组在飞，形成 wgmma 级流水
-    mbarrier.arrive(empty[(kt - 1) % STAGES]);   // 上一 stage 的 wgmma 已完成，释放
+    if (kt > 0)                            // 第 0 轮还没有读完的 stage
+      mbarrier.arrive(empty[(kt - 1) % STAGES]);   // 上一 stage 的 wgmma 已完成，释放
   }
   wgmma.wait_group 0;
   epilogue(acc);

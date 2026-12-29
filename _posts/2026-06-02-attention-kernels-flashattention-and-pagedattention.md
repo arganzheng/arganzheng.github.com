@@ -609,7 +609,7 @@ for (int i = threadIdx.x; i < HEAD_SIZE; i += NUM_THREADS) {
 
 这个思路在 FlashAttention 仓库里叫 **Flash-decoding**（split-KV）：decode 时 $$\text{batch} \times \text{heads}$$ 不够填满 SM，就把 KV 序列切成 $$S$$ 段，$$S$$ 倍的 block 并行，最后一个小 kernel 合并。FA2/FA3 的 `num_splits` 参数、FlashInfer 的 split-KV plan、vLLM Triton kernel 的 "3D" 模式（`NUM_SEGMENTS_PER_SEQ`）都是同一个东西。vLLM 还有一个通用的 `merge_attn_states` kernel（`csrc/attention/merge_attn_states.cu`）专门做两段结果的合并，接口是 `(prefix_output, prefix_lse, suffix_output, suffix_lse)`——以 logsumexp 形式传 $$(m, l)$$，用 `p_scale = e^{lse_p - lse_{max}} / (e^{lse_p - lse_{max}} + e^{lse_s - lse_{max}})` 加权。它被用在 cascade attention（多个请求共享前缀时，前缀部分算一次、后缀各算一次再 merge）和 chunked prefill 中。
 
-在 v0.20.0 的 CUDA 路径上，V1 引擎的 attention 已经交给 FlashAttention、FlashInfer 或 Triton 后端；这套 `paged_attention_v1/v2` 主要还在 ROCm 等路径（`rocm_aiter_fa.py`）里使用。但它是理解"分页 KV 如何被 kernel 访问"最直接的教材。
+在 v0.20.0 的 CUDA 路径上，V1 引擎的 attention 已经交给 FlashAttention、FlashInfer 或 Triton 后端；ROCm 路径（`rocm_aiter_fa.py`）调用的是 AMD 的 AITER 库。这套 CUDA 版 `paged_attention_v1/v2` 的源码还在 `csrc/attention` 里，但引擎已经不再调用。它仍然是理解"分页 KV 如何被 kernel 访问"最直接的教材。
 
 ## 七、变长 batch、因果掩码与 sliding window
 
@@ -928,7 +928,10 @@ __device__ void attn_1rowblock_warp(/* ... */) {
       for (int nn = 0; nn < 8; ++nn)           // 沿 BLOCK_N 的 n8 片
         mma_m16n8k16_bf16(acc_s[nn], frag_q[kk], ldmatrix_k(smem_k, nn, kk));
 
-    // (2) mask（仅对角块）+ 行最大值：本线程 4 个 float/片 覆盖两行各两列，
+    // (2) 先乘 scale 换到 log2 域，后面的 m、alpha、P 都在这个域里算
+    for (int nn = 0; nn < 8; ++nn)
+      for (int e = 0; e < 4; ++e) acc_s[nn][e] *= scale_log2e;
+    //     mask（仅对角块）+ 行最大值：本线程 4 个 float/片 覆盖两行各两列，
     //     先在线程内取 max，再与同一行的另外 3 个 lane 用 shfl_xor(1), (2) 归约
     float m_new[2];
     for (int r = 0; r < 2; ++r) {
@@ -938,15 +941,15 @@ __device__ void attn_1rowblock_warp(/* ... */) {
       mx = fmaxf(mx, __shfl_xor_sync(0xffffffff, mx, 2));
       m_new[r] = mx;
     }
-    // (3) P = exp2(S*scale - m_new)，行和；同时用 alpha 缩放 O 与 l（延迟归一化）
+    // (3) P = exp2(S - m_new)，行和；同时用 alpha 缩放 O 与 l（延迟归一化）
     for (int r = 0; r < 2; ++r) {
       float alpha = exp2f(m_row[r] - m_new[r]);
       l_row[r] *= alpha;
       for (int nn = 0; nn < 16; ++nn) { acc_o[nn][2*r] *= alpha; acc_o[nn][2*r+1] *= alpha; }
       float rs = 0.f;
       for (int nn = 0; nn < 8; ++nn) {
-        acc_s[nn][2*r]   = exp2f(acc_s[nn][2*r]   * scale_log2e - m_new[r]);
-        acc_s[nn][2*r+1] = exp2f(acc_s[nn][2*r+1] * scale_log2e - m_new[r]);
+        acc_s[nn][2*r]   = exp2f(acc_s[nn][2*r]   - m_new[r]);
+        acc_s[nn][2*r+1] = exp2f(acc_s[nn][2*r+1] - m_new[r]);
         rs += acc_s[nn][2*r] + acc_s[nn][2*r+1];
       }
       rs += __shfl_xor_sync(0xffffffff, rs, 1);
@@ -987,8 +990,9 @@ frag_p[kk].reg3 = pack(acc_s[2kk+1][2], acc_s[2kk+1][3]);  // 行 g+8, 列 8-15
 
 - (a) $$Q$$ 的 A fragment 全程常驻寄存器，这是 "外循环遍历 Q 块" 的直接后果；
 - (b) 步骤 (4) 的 C→A fragment 复用是 FA2 能在寄存器内完成 $$S \to P \to PV$$ 的关键——`m16n8k16` 的累加器布局中每线程持有第 `lane/4` 行与第 `lane/4 + 8` 行的两对相邻元素，与 A 操作数布局中每线程持有的位置重合，只差一次 FP32→BF16 的 pack；
-- (c) 行归约只需 `shfl_xor` 1 和 2 两步，因为 mma 布局里一行的 8 列分布在同一 quad 的 4 个 lane 上（"split Q" 让归约不出 warp）；
-- (d) $$V$$ 需要转置载入（`ldmatrix.trans`），因为 $$PV$$ 的 B 操作数要求 k-major——这就是 FA3 在 FP8 下需要显式重排 $$V$$ 布局的原因（FP8 的 `ldmatrix` 没有对应的转置形式）。
+- (c) scale 要在求行最大值之前乘。先求最大值再乘 scale，指数里减掉的就不是这一行真正的最大值：某行最大的分数是 200、scale 是 0.1 时，指数是 20 − 200 = −180，`exp2f` 下溢成 0，整行的 $$l$$ 也是 0，最后 $$O / l$$ 得到 NaN；
+- (d) 行归约只需 `shfl_xor` 1 和 2 两步，因为 mma 布局里一行的 8 列分布在同一 quad 的 4 个 lane 上（"split Q" 让归约不出 warp）；
+- (e) $$V$$ 需要转置载入（`ldmatrix.trans`），因为 $$PV$$ 的 B 操作数要求 k-major——这就是 FA3 在 FP8 下需要显式重排 $$V$$ 布局的原因（FP8 的 `ldmatrix` 没有对应的转置形式）。
 
 ## 九、后端生态与 vLLM 的选择
 

@@ -43,7 +43,7 @@ flowchart TB
         C6 -->|"no kernel image 这类错误要看编译产物"| C7
     end
     C8["<b>warp 的执行方式（第八章）</b><br/>• 一条指令、32 个线程、一个 mask<br/>• 分支发散的代价<br/>• 独立线程调度与部分 warp"]
-    C9["<b>第一个 kernel 的测量（第九章）</b><br/>• 先算理论：3 GiB 至少 1.6 ms<br/>• L2 flush、event 计时与 bench 脚手架<br/>• 结果落在 80–92%，差距的来源"]
+    C9["<b>第一个 kernel 的测量（第九章）</b><br/>• 先算理论：3 GiB 至少 1.6 ms<br/>• L2 flush、event 计时与 bench 脚手架<br/>• 估计落在 80–90%，差距的来源"]
     C7 -->|"SASS 指令由 warp 发射执行"| C8
     C8 -->|"模型和执行都清楚了，测一个 kernel"| C9
     classDef pm fill:#e3f2fd,stroke:#1565c0
@@ -94,7 +94,7 @@ flowchart TB
 - **grid → block → thread**：grid 大小向上取整，所以要边界检查；block 取 32 的倍数，常用 256（[第三章](#三线程层级gridblockthread)）。
 - **加载时的选择**：有匹配的 SASS 直接加载，没有就 JIT 编译 PTX，两样都没有报 `cudaErrorNoKernelImageForDevice`（[「`compute_XX` 与 `sm_XX` 的区别，以及前向兼容」一节](#3-compute_xx-与-sm_xx-的区别以及前向兼容)）。
 - **warp**：block 线性化后每 32 个线程一组，`x` 变化最快；分支只在 warp 内部发散才有代价（[「block 在硬件上如何切成 warp」一节](#5-block-在硬件上如何切成-warp)、[第八章](#八warp-的执行方式)）。
-- **HBM**：vector add 的算术强度约 0.08 FLOP/byte，时间只由字节数决定；等效带宽通常是标称值的 80–92%，差距的四个来源见[「结果应该落在哪里，为什么跑不满」一节](#5-结果应该落在哪里为什么跑不满)。
+- **HBM**：vector add 的算术强度约 0.08 FLOP/byte，时间只由字节数决定；等效带宽估计是标称值的 80–90%，差距的四个来源见[「结果应该落在哪里，为什么跑不满」一节](#5-结果应该落在哪里为什么跑不满)。
 - **同步点**：event 给 GPU 侧时间戳，计时靠它；越界这类异步错误要到下一个同步点才报出，而且是粘性的（[第五章](#五streamevent-与异步语义)、[第六章](#六错误处理)）。
 
 图里的几样东西分属不同的存储和寿命，读代码时容易混：
@@ -1382,9 +1382,9 @@ if __name__ == "__main__":
 
 ### 5. 结果应该落在哪里，为什么跑不满
 
-理论下界 1.6 ms、带宽 2.0 TB/s。读者在 A100 上跑上面的程序，FP32 版本的中位数通常会落在 **1.7–2.0 ms**，等效带宽 **1.6–1.9 TB/s**，即标称值的 **80–92%**；BF16 版本在 0.85–1.0 ms 附近。`torch.add` 会稍好一点，因为 ATen 的 elementwise kernel 做了向量化访存（[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的主题）。差距去了哪里，可以分成四个部分。先把几个时间画在一条轴上：
+理论下界 1.6 ms、带宽 2.0 TB/s。读者在 A100 上跑上面的程序，FP32 版本的中位数估计会落在 **1.8–2.0 ms**，等效带宽 **1.6–1.8 TB/s**，即标称值的 **80–90%**；BF16 版本字节减半，估计在 0.9–1.0 ms。`torch.add` 会稍好一点，因为 ATen 的 elementwise kernel 做了向量化访存（[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的主题）。差距去了哪里，可以分成四个部分。先把几个时间画在一条轴上：
 
-![FP32 vector add（3 GiB）在 A100 上的时间：理论下界 1.61 ms、实际屋顶 1.74–1.84 ms、常见实测 1.7–2.0 ms（示意）](/img/in-post/cuda-programming-model-and-first-kernel-gap-sources.svg)
+![FP32 vector add（3 GiB）在 A100 上的时间：理论下界 1.61 ms、实际屋顶 1.74–1.84 ms、估计 1.8–2.0 ms（示意）](/img/in-post/cuda-programming-model-and-first-kernel-gap-sources.svg)
 
 下面逐个说明四个来源：
 
@@ -1420,7 +1420,7 @@ Table: vector add 没跑满带宽的四个来源
 - 异步错误在下一次同步点才报出、且粘性不可恢复；每个 CUDA 调用包 `CUDA_CHECK`，launch 后查 `cudaGetLastError`，调试用 `CUDA_LAUNCH_BLOCKING=1` 与 `compute-sanitizer`。
 - nvcc 分离编译 host 与 device；device 代码 → PTX（虚拟指令集）→ ptxas → SASS，SASS 装进 cubin，再和 PTX 一起打包成 fatbin 嵌进可执行文件；`-arch=sm_80` = SASS + PTX；SASS 同大版本内向前兼容，PTX 靠 JIT 跨大版本；`compute_XX` 是虚拟架构、`sm_XX` 是真实架构；`-lineinfo` 与 `--ptxas-options=-v` 常开。
 - warp 内分支发散时两路都走、以 mask 屏蔽；Volta 之后线程有独立 PC 和调用栈，发散的两路可以交错执行，不能假定 lockstep，warp 内通信必须用 `_sync` 原语或 `__syncwarp()`。
-- vector add：先算下界（3 GiB / 2.0 TB/s ≈ 1.6 ms），再测（通常 1.7–2.0 ms），差距来自 DRAM 物理开销（可达带宽约 85–92%）、launch 与尾部、SM 填充不足、每线程工作量太小。
+- vector add：先算下界（3 GiB / 2.0 TB/s ≈ 1.6 ms），再测（估计 1.8–2.0 ms），差距来自 DRAM 物理开销（可达带宽约 85–92%）、launch 与尾部、SM 填充不足、每线程工作量太小。
 
 ### 2. 速查表
 
@@ -1464,8 +1464,8 @@ Table: benchmark 脚手架要点：`bench(fn, warmup=10, iters=100, flush_l2=Tru
 
 | 项 | 数值 | 说明 |
 | --- | --- | --- |
-| FP32 流量 | 3 GiB | 理论下界 ≈ 1.6 ms @ 2.0 TB/s；常见实测区间 1.7–2.0 ms |
-| BF16 流量 | 1.5 GiB | 理论下界 ≈ 0.8 ms；常见实测区间 0.85–1.0 ms |
+| FP32 流量 | 3 GiB | 理论下界 ≈ 1.6 ms @ 2.0 TB/s；估计 1.8–2.0 ms |
+| BF16 流量 | 1.5 GiB | 理论下界 ≈ 0.8 ms；估计 0.9–1.0 ms |
 | FLOPs | 0.27 GFLOP → 14 µs @ 19.5 TFLOPS | 与访存差两个数量级 |
 | 可达带宽 | 标称的 85–92% | DRAM refresh<br/>读写 turnaround<br/>协议开销 |
 | 差距来源 | 可达带宽 > 每线程工作量太小 > launch/尾部 > SM 填充 | |
@@ -1522,5 +1522,5 @@ Table: vector add 数字（A100，`n = 2^28`）
 
    </details>
 
-[^q0]: 先算下界：$$n = 2^{28}$$ 个 float 的 `c = a + b` 读 2 写 1 共 3 GiB，A100 2.0 TB/s 下约 1.6 ms；五行 kernel 实测通常 1.7–2.0 ms，即理论带宽的 **80–92%**。详见[第九章](#九第一个-kernel-的测量)。
+[^q0]: 先算下界：$$n = 2^{28}$$ 个 float 的 `c = a + b` 读 2 写 1 共 3 GiB，A100 2.0 TB/s 下约 1.6 ms；五行 kernel 估计 1.8–2.0 ms，即理论带宽的 **80–90%**。详见[第九章](#九第一个-kernel-的测量)。
 [^q1]: 四处：DRAM 的物理开销（刷新、行切换、读写转向）让可达带宽只有标称的 85–92%，任何 kernel 都拿不到这部分；launch 延迟与尾部——最后一波 block 填不满 108 个 SM；grid 太小时 SM 没有填满；每线程只搬一个元素，warp 生命周期太短，在飞的访存请求不够多。另外，计时必须用 event：用 CPU 时钟量一个异步 launch，量到的是提交时间。要接近 90% 以上：每线程搬 16 字节（`float4`）、grid-stride 摊薄固定开销、block 取 128–256，是[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的内容。详见[第五章](#五streamevent-与异步语义)、[第九章](#九第一个-kernel-的测量)。
