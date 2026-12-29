@@ -209,7 +209,7 @@ with ThreadPoolExecutor(max_workers=1) as ex:
     f2 = ex.submit(time.sleep, 0.3)           # 排队等 f1
     try:
         f1.result(timeout=0.05)
-    except TimeoutError:                      # Python 3.10 要写 concurrent.futures.TimeoutError
+    except TimeoutError:                      # 3.10 要写 futures.TimeoutError
         print("任务还在跑：", f1.running())
     print("取消正在跑的：", f1.cancel(), "取消排队的：", f2.cancel())
 ```
