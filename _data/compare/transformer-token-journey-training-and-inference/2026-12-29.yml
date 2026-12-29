@@ -1,0 +1,72 @@
+# 改前 / 改后 for /versions/transformer-token-journey-training-and-inference/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "一个位置的 loss：四步加小标题"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "四步改成：算分数、变成概率、取正确答案的那一个、取负对数。"
+    why: "原来每步都是一长句，看不出这一步在做什么。"
+  - title: "拍平：报错细节放进提示块"
+    old: c02-old.webp
+    new: c02-new.webp
+    what: "「不拍平会报错」「为什么用 reshape」两条移进提示块。"
+    why: "写代码时才用得到，不影响理解交叉熵。"
+  - title: "激活值：Llama 的尺寸放进提示块"
+    old: c03-old.webp
+    new: c03-new.webp
+    what: "正文直接给表和结论；层数、KV 头数、FFN 结构这些尺寸，还有 logits 那一份，移到表后的提示块。"
+    why: "原来先列四条 Llama 的结构，把「激活值有多大」隔断了。"
+  - title: "梯度怎样穿过 attention：补图"
+    old: c04-old.webp
+    new: c04-new.webp
+    what: "先写通用公式，再用同一组数值画一张图：左右对照前向与反向，下面是三个位置一起回传时的一列之和。循环代码删掉；与 RNN 的对比放进提示块。"
+    why: "原来只有公式、代码和一段数字，看不出「反向用的是同一组权重」。"
+  - title: "AdamW 一步：拆成两小节"
+    old: c05-old.webp
+    new: c05-new.webp
+    what: "6.1 四件事的公式，6.2 走一遍第 1 步。五条长说明留三条；权重衰减的大小、m 和 v 存在哪里，放进两个提示块。"
+    why: "说明太长，盖过了主要结论「第 1 步的改动等于学习率」。"
+  - title: "生成是一个循环：拆成 3 小节"
+    old: c06-old.webp
+    new: c06-new.webp
+    what: "1.1 循环的四步、1.2 每一圈只用最后一行、1.3 聊天就是补全剧本。「基座模型不一定会这样回答」放进提示块。"
+    why: "三件事连着讲，原来没有小标题。"
+  - title: "采样：拆成 4 小节，补图"
+    old: c07-old.webp
+    new: c07-new.webp
+    what: "2.1 贪心与采样、2.2 温度、2.3 top-k、2.4 实际抽 10 次。新增一张图，把五种做法的分数和概率逐格画出来；温度的公式和「分数之差 → 概率之比」写成一张小表。那段 16 个概率的长输出换成图。"
+    why: "原来先甩一大段输出，再一句话带过温度和 top-k，中间怎么算的看不到。"
+  - title: "KV cache 存什么、怎样读写：拆成 4 小节"
+    old: c08-old.webp
+    new: c08-new.webp
+    what: "4.2 存什么、4.3 怎样读写（动画提到前面）、4.4 代码、4.5 用与不用的差别。内容没有删。"
+    why: "一节里有概念、代码、动画、验证、对比五件事。"
+  - title: "prefill 与 decode 的快慢：拆成 3 小节，补图"
+    old: c09-old.webp
+    new: c09-new.webp
+    what: "6.1 用户的感受、6.2 时间花在哪、6.3 拼 batch。九列的大表换成时间条形图和一张四列小表；硬件数字和算式放进提示块。"
+    why: "原来一张大表接七条说明，读者要自己在九列里找对比。"
+  - title: "KV cache 实测：拆成两小节"
+    old: c10-old.webp
+    new: c10-new.webp
+    what: "6.4 生成越长省得越多，6.5 cache 越长每步越慢一点；测速环境和波动放进提示块。"
+    why: "两个不同的结论原来写在一节里。"
+  - title: "上下文长度：两处旁支放进提示块"
+    old: c11-old.webp
+    new: c11-new.webp
+    what: "LLaMA 7B 的论文数据、vLLM 到上限时的处理，各放一个提示块。"
+    why: "主线是玩具模型的实验，这两处是补充。"
+removed:
+  - item: "prefill / decode 的九列算量与访存量表"
+    status: 合并
+    to: "本篇第三章第 6.2 小节的时间条形图和提示块、第 6.3 小节的小表"
+    why: "原来要自己在九列里找对比。"
+  - item: "「B 到 150 左右，计算时间才追上读权重的时间」"
+    status: 删了
+    why: "只看权重、不算 KV 的假设；同一节已经写明读权重是计算的 150 倍，KV 读写会先成为大头。"
+  - item: "attention 反向：按权重回传之和的循环代码"
+    status: 删了
+    why: "新图用同一组数值画出了每一步。"
+  - item: "五种采样做法的长输出（两组 16 个概率）"
+    status: 合并
+    to: "本篇第三章第 2 节的图与第 2.4 小节的表"
+    why: "抽 10 次的结果全部保留在表里，概率画进图里。"
