@@ -595,7 +595,7 @@ loader = DataLoader(
 
 ![DataLoader 由主进程限量派任务](/img/in-post/python-concurrency-threads-and-processes-dataloader.svg)
 
-worker 做完手上的任务、又没有新任务号时，就停在 `index_queue.get()` 上等。结果队列本身没有上限，但派出去的一共只有 4 个，它最多也就存 4 批（PyTorch v2.10.0 `torch/utils/data/dataloader.py` 的 `_try_put_index`）。
+worker 做完手上的任务、又没有新任务号时，就停在 `index_queue.get()` 上等。结果队列本身没有上限，但派出去的一共只有 4 个，它最多也就存 4 批（PyTorch v2.14.0 `torch/utils/data/dataloader.py` 的 `_try_put_index`）。
 
 这也是背压，只是换了一种做法：有界队列是放不进去才停，这里是一开始就不多派。
 

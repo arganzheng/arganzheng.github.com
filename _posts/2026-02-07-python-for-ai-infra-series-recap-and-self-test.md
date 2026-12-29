@@ -349,7 +349,7 @@ Table: 本文的章节安排
 **必记**：
 
 - `pip install torch` 在 Linux 上装的是捆绑 CUDA 运行时的默认变体（2 GB+，连带 `nvidia-*` 库），一个只写了 `torch` 的项目环境 5–8 GB；镜像 8–12 GB 里 torch + CUDA 库占 5–7 GB，`python:3.11-slim` 只约 150 MB。十个服务共用同一个基础镜像那 7 GB 只存一份，各自 `pip install torch` 存十份。
-- `torch==2.4.0` 这个约束可以被 `2.4.0+cu121` 满足，但只记录这一变体不会自动兼容其他 CUDA 目标；通用锁可以显式记录不同平台与来源分支。uv 用 `[[tool.uv.index]]` 的 `explicit = true` + `[tool.uv.sources]` 让只有 torch 走 PyTorch 索引。
+- `torch==2.14.0` 这个约束可以被 `2.14.0+cu126` 满足，但只记录这一变体不会自动兼容其他 CUDA 目标；通用锁可以显式记录不同平台与来源分支。uv 用 `[[tool.uv.index]]` 的 `explicit = true` + `[tool.uv.sources]` 让只有 torch 走 PyTorch 索引。
 - 报错对应的层：`CUDA driver version is insufficient` 是 driver 太老；`is_available() == False` 但有 GPU 是装了 `+cpu` 或容器没挂 GPU；`undefined symbol: ...cudnn...` 是 cuDNN 版本不一致；`no kernel image is available` 是 GPU 架构不在 wheel 编译目标里。
 - 版本上界：应用用 `>=` 就够（可复现由锁文件保证）；库默认不加上界，已知不兼容用 `!=` 排除具体版本。`uv sync --locked` 是 CI 的形式——锁文件与 `pyproject.toml` 不一致就直接失败；`--frozen` 是跳过检查直接装，用在锁已核过的镜像构建里。
 - worker 数：纯 I/O 转发 2–4 个靠 asyncio 撑并发；Python 层有 CPU 工作约等于核数；本地 GPU 推理 = 1（或按 GPU 数），4 个 worker × 14 GB 模型 = 56 GB 显存直接 OOM。
@@ -634,7 +634,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 抽象依赖写 `pyproject.toml`、锁文件（`uv.lock`，带 hash）提交并在 CI `uv sync --locked`（不一致即失败；`--frozen` 跳过这项检查，留给镜像构建），两者不能互相替代；(2) torch 是几 GB 的平台相关二进制，`+cu121` 本地版本 PyPI 不接受，装它用 `--index-url` 不用 `--extra-index-url`，通用锁仍须验证支持的平台与 CUDA 目标；(3) 可以由项目锁定 torch 与索引，也可以使用按 digest 固定的受控基础镜像；后一条路径需明确解释器、系统包可见性和运行契约，并在目标 GPU 上测试；(4) Dockerfile 按变化频率分层：基础层 → 依赖层（`--no-install-project --no-dev`）→ 代码层，权重不进镜像，`.dockerignore`，容器里仍用 venv 便于 `COPY --from`；(5) CI 门禁 `ruff check` + `ruff format --check` + `mypy src/` + `pytest` + `uv lock --check`，任一失败不产出制品——这是 Python 的"编译器"；(6) CUDA 三层兼容矩阵与四种典型报错。
+   **答案要点**：(1) 抽象依赖写 `pyproject.toml`、锁文件（`uv.lock`，带 hash）提交并在 CI `uv sync --locked`（不一致即失败；`--frozen` 跳过这项检查，留给镜像构建），两者不能互相替代；(2) torch 是几 GB 的平台相关二进制，`+cu126` 本地版本 PyPI 不接受，装它用 `--index-url` 不用 `--extra-index-url`，通用锁仍须验证支持的平台与 CUDA 目标；(3) 可以由项目锁定 torch 与索引，也可以使用按 digest 固定的受控基础镜像；后一条路径需明确解释器、系统包可见性和运行契约，并在目标 GPU 上测试；(4) Dockerfile 按变化频率分层：基础层 → 依赖层（`--no-install-project --no-dev`）→ 代码层，权重不进镜像，`.dockerignore`，容器里仍用 venv 便于 `COPY --from`；(5) CI 门禁 `ruff check` + `ruff format --check` + `mypy src/` + `pytest` + `uv lock --check`，任一失败不产出制品——这是 Python 的"编译器"；(6) CUDA 三层兼容矩阵与四种典型报错。
    **追问方向**：库项目该不该加版本上界；conda 什么时候真的需要；`nvidia-smi` 的 CUDA Version 是什么；readiness 与 liveness 为什么要分。
    **好答案与一般答案的区别**：一般答案说"用 Docker 就可复现"；好答案说出可复现性的责任在锁文件与镜像 tag 之间怎么转移、代价是什么。
 

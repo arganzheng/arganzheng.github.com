@@ -1362,7 +1362,7 @@ nvidia-smi --query-gpu=memory.used,memory.free --format=csv -l 1
 
 - **`tracemalloc`** 只记经 Python 分配接口（pymalloc、`PyMem_*`）分配出去、仍然活着的 block，加上 NumPy 主动登记的数据缓冲区。pymalloc 留着的空闲 block 和空 pool 它看不到，PyTorch 的 CPU Storage 也不在里面。
 - **memray 的 heap**：memray 拦截的是系统分配器的调用（`malloc` / `free`、`posix_memalign`、`mmap` / `munmap` 等），heap 是这些调用里分配了、还没释放的总量。pymalloc 的 arena 是用 `mmap` 整块向内核要的（CPython 3.12 `Objects/obmalloc.c` 的 `_PyMem_ArenaAlloc`），所以默认模式下一个 arena 整块算进 heap，不管里面的 block 有没有在用。用 `PYTHONMALLOC=malloc` 关掉 pymalloc 后，每个 Python 对象直接走 `malloc`，heap 里就只剩真正活着的对象。
-- **PyTorch CPU 张量**的数据在 Linux / macOS 上由 c10 的 `alloc_cpu` 调 `posix_memalign` 分配，释放时调 `free`（PyTorch v2.10.0 `c10/core/impl/alloc_cpu.cpp`）。它不进 `tracemalloc`，但进 memray 的 heap；`free` 之后这块内存是否还给内核，由 glibc 决定。
+- **PyTorch CPU 张量**的数据在 Linux / macOS 上由 c10 的 `alloc_cpu` 调 `posix_memalign` 分配，释放时调 `free`（PyTorch v2.14.0 `c10/core/impl/alloc_cpu.cpp`）。它不进 `tracemalloc`，但进 memray 的 heap；`free` 之后这块内存是否还给内核，由 glibc 决定。
 - **glibc 已 `free` 的块**：memray 记为已释放，`tracemalloc` 不知道它，只有 RSS 还算着它。
 - **线程栈、共享库代码、文件映射**不经过上面任何一个分配器，要看 `/proc/<pid>/smaps`。
 - **显存不在 RSS 里**（[第七章](#2-cpu-内存与-gpu-显存是不同的资源)）。它在 GPU 上有同样的两种状态：`memory_allocated()` 是活跃张量，`memory_reserved()` 再加上缓存池里已释放未归还的块，`nvidia-smi` 还含 CUDA context 与库工作区（[第十章](#5-gpu-显存诊断)）。

@@ -52,7 +52,7 @@ flowchart TB
         C2["<b>pyproject.toml（第二章）</b><br/>• [project] 段与可选依赖<br/>• [project.scripts] 命令行入口<br/>• [build-system] 构建后端<br/>• 工具配置的聚合"]
         C3["<b>虚拟环境（第三章）</b><br/>• 为什么比 Java 更依赖环境隔离<br/>• venv 基本操作<br/>• 虚拟环境解决不了什么<br/>• conda vs venv"]
         C4["<b>依赖管理与可复现构建（第四章）</b><br/>• 抽象依赖与锁定依赖<br/>• requirements.txt 为什么不等于可复现<br/>• 工具选型与版本上界<br/>• 供应链安全"]
-        C5["<b>AI-Infra 的依赖难题（第五章）</b><br/>• +cu121 本地版本标识<br/>• index-url 与 extra-index-url<br/>• CUDA 兼容矩阵<br/>• 把 torch 从项目依赖里摘出去"]
+        C5["<b>AI-Infra 的依赖难题（第五章）</b><br/>• +cu126 本地版本标识<br/>• index-url 与 extra-index-url<br/>• CUDA 兼容矩阵<br/>• 把 torch 从项目依赖里摘出去"]
         C2 -- "声明好依赖，装进哪个环境" --> C3
         C3 -- "环境隔离了，版本还会漂" --> C4
         C4 -- "torch 与 CUDA 让锁定更难" --> C5
@@ -128,7 +128,7 @@ Table: 从项目声明到运行环境的交付对象
 | 二 | `pyproject.toml`：项目元数据的单一入口 | 示例约定（工具链版本）、[project]、可选依赖与分组、scripts 入口、build-system、工具配置聚合、对照 Maven |
 | 三 | 虚拟环境与解释器隔离 | 为什么比 Java 更依赖隔离、venv 操作、隔离解决不了什么、conda vs venv |
 | 四 | 依赖管理与可复现构建 | 对照 Maven 的五件事、抽象依赖与锁定依赖、`requirements.txt` 的局限、工具选型、版本上界、供应链安全 |
-| 五 | AI-Infra 的依赖难题 | +cu121 本地版本、index-url 与 extra-index-url、CUDA 兼容矩阵、锁文件跨平台失效、把 torch 摘出去 |
+| 五 | AI-Infra 的依赖难题 | +cu126 本地版本、index-url 与 extra-index-url、CUDA 兼容矩阵、锁文件跨平台失效、把 torch 摘出去 |
 | 六 | 代码质量工具链 | Ruff、渐进式引入与 noqa、pre-commit、与类型检查的分工、对照 Checkstyle/SpotBugs |
 | 七 | 打包与分发 | wheel 与 sdist、纯 Python 包 vs 带扩展的包、类型信息随包分发、版本号与发布 |
 | 八 | 容器化：Python 服务的交付形态 | 分层与缓存、torch 装在哪一层、容器里为何仍用 venv、镜像里启动几个 worker |
@@ -145,7 +145,7 @@ Python 曾经有过 `setup.py`、`setup.cfg`、`requirements.txt`、`Pipfile`、
 
 ### 1. 示例约定：工具链版本
 
-工具链以 Python 3.11–3.12、uv 0.5、PyTorch 2.4、setuptools 75 为基线；NGC 镜像示例使用镜像自带的 Python / torch，版本由镜像清单另行确定，不能把它当成 PyTorch 2.4 的同义物。GPU 兼容性仍需在目标节点验证。
+工具链以 Python 3.11–3.12、uv 0.5、PyTorch 2.14、setuptools 75 为基线；NGC 镜像示例使用镜像自带的 Python / torch，版本由镜像清单另行确定，不能把它当成 PyTorch 2.14 的同义物。GPU 兼容性仍需在目标节点验证。
 
 ### 2. `[project]` 段：项目元数据
 
@@ -673,34 +673,34 @@ default = true
 
 根源在于：**PyTorch 这类框架不是纯 Python 包，它捆绑了几个 GB 的、针对特定 CUDA 版本编译的二进制**。整个 PEP 440 版本体系和 PyPI 的分发模型都不是为这种情况设计的。
 
-### 1. 本地版本标识：`+cu121` 是什么
+### 1. 本地版本标识：`+cu126` 是什么
 
 你会看到这样的版本号：
 
 ```text title="torch 的四种本地版本标识"
-torch==2.4.0+cu121
-torch==2.4.0+cu124
-torch==2.4.0+cpu
-torch==2.4.0+rocm6.1
+torch==2.14.0+cu126
+torch==2.14.0+cu130
+torch==2.14.0+cpu
+torch==2.14.0+rocm7.2
 ```
 
 `+` 后面的部分叫**本地版本标识**（local version identifier，PEP 440）。它的语义是"同一个上游版本的本地变体"，原本设计给"打了私有补丁的重新构建"用，PyTorch 借用它来区分 CUDA 编译目标。
 
 **本地版本标识的性质**：
 
-- **PyPI 不接受带本地版本标识的包**。所以 `pip install torch==2.4.0+cu121` 从默认 PyPI 装不到，必须指定 PyTorch 自己的索引；
-- **`==2.4.0` 可以匹配 `2.4.0+cu121`**：约束没有本地版本段时，匹配时忽略候选的本地版本；`==2.4.0+cu121` 则要求这个具体变体。排序时 `2.4.0 < 2.4.0+cu121 < 2.5.0`，匹配与排序不是同一件事；
-- 锁里若只记录 `2.4.0+cu121`，它不会自动变成另一个 CUDA 目标；通用锁也可以按平台标记记录不同来源和构建，见本章 §4。
+- **PyPI 不接受带本地版本标识的包**。所以 `pip install torch==2.14.0+cu126` 从默认 PyPI 装不到，必须指定 PyTorch 自己的索引；
+- **`==2.14.0` 可以匹配 `2.14.0+cu126`**：约束没有本地版本段时，匹配时忽略候选的本地版本；`==2.14.0+cu126` 则要求这个具体变体。排序时 `2.14.0 < 2.14.0+cu126 < 2.15.0`，匹配与排序不是同一件事；
+- 锁里若只记录 `2.14.0+cu126`，它不会自动变成另一个 CUDA 目标；通用锁也可以按平台标记记录不同来源和构建，见本章 §4。
 
-那 `pip install torch` 从默认 PyPI 装到的是什么？在 Linux 上是**捆绑了 CUDA 运行时的默认变体**（当前默认对应某个 CUDA 版本，随 torch 发布而变），体积极大（2GB+），因为它把 `nvidia-*` 系列的 CUDA 库作为依赖一起拉下来了：
+那 `pip install torch` 从默认 PyPI 装到的是什么？在 Linux 上是**捆绑了 CUDA 运行时的默认变体**（对应哪个 CUDA 版本随 torch 发布而变，2.14.0 是 CUDA 13.0）。wheel 本身约 555 MB，它还会把 CUDA 运行时、cuDNN、NCCL 等库作为依赖一起拉下来，加起来有几个 GB：
 
-```bash title="默认 PyPI 装 torch 会顺带拉进一堆 nvidia-* 库"
-$ pip install torch
+```bash title="默认 PyPI 装 torch 会顺带拉进一堆 CUDA 库"
+$ pip install torch==2.14.0
 # 会顺带装进来一堆：
-#   nvidia-cublas-cu12
-#   nvidia-cudnn-cu12
-#   nvidia-cuda-nvrtc-cu12
-#   nvidia-cusparse-cu12
+#   cuda-toolkit（含 cuBLAS、cuFFT、cuSPARSE、NVRTC 等）
+#   nvidia-cudnn-cu13
+#   nvidia-nccl-cu13
+#   nvidia-cusparselt-cu13
 #   ...
 ```
 
@@ -712,10 +712,10 @@ $ pip install torch
 
 ```bash title="--index-url 替换索引、--extra-index-url 追加索引"
 # --index-url：替换默认索引（只从这里找）
-pip install torch==2.4.0+cu121 --index-url https://download.pytorch.org/whl/cu121
+pip install torch==2.14.0+cu126 --index-url https://download.pytorch.org/whl/cu126
 
 # --extra-index-url：追加索引（在多个索引里都找，取版本最高的）
-pip install torch --extra-index-url https://download.pytorch.org/whl/cu121
+pip install torch --extra-index-url https://download.pytorch.org/whl/cu126
 ```
 
 **`--extra-index-url` 在这里是危险的**：pip 不区分候选来自哪个索引，它把 PyPI 和 PyTorch 索引上的所有 `torch` 合成一个列表，再按 PEP 440 取满足约束的最高版本：
@@ -724,16 +724,16 @@ pip install torch --extra-index-url https://download.pytorch.org/whl/cu121
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：--extra-index-url 下 pip 怎样在两个索引的 torch 里选一个
 flowchart TB
-    R["pip install torch<br/>--extra-index-url .../whl/cu121"] --> P["<b>PyPI</b><br/>• torch 2.4.0、2.5.0 …<br/>• 默认构建，CUDA 版本由该版本决定"]
-    R --> T["<b>PyTorch cu121 索引</b><br/>torch 2.4.0+cu121 …"]
+    R["pip install torch<br/>--extra-index-url .../whl/cu126"] --> P["<b>PyPI</b><br/>• torch 2.14.0、2.15.0、2.16.0 …<br/>• 默认构建，CUDA 版本由该版本决定"]
+    R --> T["<b>PyTorch cu126 索引</b><br/>torch 2.14.0+cu126、2.14.1+cu126<br/>（之后的版本不再提供 cu126）"]
     P --> M["合并成一个候选列表"]
     T --> M
     M --> V{"取最高版本"}
-    V -- "PyPI 有更新的上游版本" --> W1["<b>2.5.0 > 2.4.0+cu121</b><br/>装上 PyPI 的默认构建"]
-    V -- "上游版本相同" --> W2["<b>2.4.0+cu121 > 2.4.0</b><br/>装上 cu121 构建"]
+    V -- "PyPI 有更新的上游版本" --> W1["<b>2.16.0 > 2.14.1+cu126</b><br/>装上 PyPI 的默认构建"]
+    V -- "上游版本相同" --> W2["<b>2.14.1+cu126 > 2.14.1</b><br/>装上 cu126 构建"]
 ```
 
-本地版本标识只在上游版本相同时才参与比较，所以结果取决于 PyPI 当天有没有更新的版本：今天装到 cu121，PyTorch 发了新版之后，同一条命令就装到 PyPI 上的默认构建，你以为装的是 cu121 专版，实际装的是别的。这类"明明指定了却没生效"的问题非常难查。
+本地版本标识只在上游版本相同时才参与比较，所以结果取决于 PyPI 当天有没有更新的版本。cu126 索引停在 2.14.1，而 PyPI 上已经有 2.16.0：2.14.1 还是最新版时，这条命令装到 cu126；现在再执行，装到的是 PyPI 上的默认构建，你以为装的是 cu126 专版，实际装的是别的。这类"明明指定了却没生效"的问题非常难查。
 
 **结论：装 PyTorch 时用 `--index-url`，不要用 `--extra-index-url`。**
 
@@ -741,15 +741,15 @@ flowchart TB
 
 ```toml title="uv 按包指定索引来源：torch 走 PyTorch 索引"
 [project]
-dependencies = ["torch==2.4.0", "fastapi>=0.115"]
+dependencies = ["torch==2.14.0", "fastapi>=0.115"]
 
 [[tool.uv.index]]
-name = "pytorch-cu121"
-url = "https://download.pytorch.org/whl/cu121"
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
 explicit = true          # 只有显式指定的包才从这里找
 
 [tool.uv.sources]
-torch = { index = "pytorch-cu121" }    # 只有 torch 走这个索引
+torch = { index = "pytorch-cu126" }    # 只有 torch 走这个索引
 ```
 
 `explicit = true` 是关键——它避免了上面那个 dependency confusion 式的问题：这个索引不参与其他包的解析，只服务于 `[tool.uv.sources]` 里点名的包。
@@ -760,7 +760,7 @@ torch = { index = "pytorch-cu121" }    # 只有 torch 走这个索引
 
 | 层 | 典型内容 | 来源与隔离 |
 |---|---|---|
-| 3. torch 与扩展的编译目标 | `torch 2.4.0+cu121`、GPU 架构、Python / C++ ABI | 安装到各自环境；同一 venv 通常只装一个 torch |
+| 3. torch 与扩展的编译目标 | `torch 2.14.0+cu126`、GPU 架构、Python / C++ ABI | 安装到各自环境；同一 venv 通常只装一个 torch |
 | 2. 用户态 CUDA 库 / toolkit | `libcudart.so`、cuBLAS、cuDNN；toolkit 另含 `nvcc` 和头文件 | 由 wheel 依赖或镜像提供；只运行预编译 wheel 通常不需完整 toolkit |
 | 1. NVIDIA driver | 内核模块及用户态驱动接口 | 由宿主机及容器运行时提供，venv 无法隔离内核驱动 |
 
@@ -769,18 +769,18 @@ Table: CUDA 兼容矩阵的三层（自上而下：上层依赖下层）
 先查所选运行时的**最低 driver 要求**，再查 torch / 扩展的发布说明。CUDA 11 之后提供同一大版本内的**次要版本兼容性**，但有最低驱动门槛，PTX JIT 或新特性还可能要求更高驱动：
 
 - 较新 driver 运行较旧 CUDA runtime，通常属于驱动的向后兼容路径；
-- `nvidia-smi` 显示 12.2 而 torch 是 cu124，不能仅凭两个数字下结论，需要核对次要版本兼容条件；
+- `nvidia-smi` 显示 12.4 而 torch 是 cu126，不能仅凭两个数字下结论，需要核对次要版本兼容条件；
 - 仅支持 CUDA 11 的旧驱动通常不能直接运行 CUDA 12 构建；特定硬件上的 forward compatibility 包属于另外的受限机制。
 
 诊断命令：
 
 ```bash title="三层 CUDA 版本各自的诊断命令"
 # 第 1 层：driver 支持的最高 CUDA 版本
-nvidia-smi                     # 右上角 "CUDA Version: 12.2"
+nvidia-smi                     # 右上角 "CUDA Version: 12.8"
 
 # 第 3 层：torch 实际链接的 CUDA 版本
 python -c "import torch; print(torch.__version__, torch.version.cuda)"
-# 2.4.0+cu121 12.1
+# 2.14.0+cu126 12.6
 
 # 能不能真的用起来
 python -c "import torch; print(torch.cuda.is_available(), torch.cuda.device_count())"
@@ -807,7 +807,7 @@ Table: CUDA 兼容性典型报错与对应层次
 
 根因是**同一份抽象依赖在不同平台解析出不同结果**，而这在 AI 项目里比普通项目严重得多：
 
-- torch 的变体取决于 CUDA 目标（`+cu121` / `+cpu` / `+rocm`）；
+- torch 的变体取决于 CUDA 目标（`+cu126` / `+cpu` / `+rocm`）；
 - CUDA 相关依赖的 wheel 支持范围与 torch 版本、操作系统和架构有关，macOS 不使用 NVIDIA CUDA 这套依赖；
 - 某些版本的扩展只覆盖部分平台、Python 或 GPU 架构，其他组合需要现场编译，甚至不支持；
 - Apple Silicon 上 torch 走 MPS 后端，依赖集完全不同。
@@ -828,7 +828,7 @@ environments = [
 
 ```toml title="用环境标记声明只在 Linux x86_64 装 flash-attn"
 dependencies = [
-    "torch==2.4.0",
+    "torch==2.14.0",
     "flash-attn>=2.6; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 ```
@@ -845,7 +845,7 @@ docker run --rm -v "$PWD:/app" -w /app python:3.11-slim \
 
 对固定运行在一套受控 GPU 镜像里的**应用**，可以让平台团队维护 torch / CUDA；可复用的库仍应正确声明运行依赖。这是与第八章容器化衔接的一种选择，另一种是把 torch 和指定索引一起锁在项目里，利用独立依赖层和下载缓存。
 
-**问题**：如果 `pyproject.toml` 里写着 `torch==2.4.0`，那么：
+**问题**：如果 `pyproject.toml` 里写着 `torch==2.14.0`，那么：
 
 - 冷缓存安装需要下载数 GB；缓存命中时不必每次重下；
 - 若先 `COPY . .` 再装依赖，改业务代码也会让依赖层失效；
@@ -866,7 +866,7 @@ dependencies = ["fastapi>=0.115", "pydantic>=2.9"]   # 不含 torch
 
 [project.optional-dependencies]
 # Linux x86_64 本地开发用；还要使用本章 §2 的 torch 索引配置
-torch-cu121 = ["torch==2.4.0; sys_platform == 'linux' and platform_machine == 'x86_64'"]
+torch-cu126 = ["torch==2.14.0; sys_platform == 'linux' and platform_machine == 'x86_64'"]
 ```
 
 ```dockerfile title="镜像里 uv sync 只装业务依赖"
@@ -887,7 +887,7 @@ FROM nvcr.io/nvidia/pytorch:24.10-py3
 FROM nvcr.io/nvidia/pytorch:latest
 ```
 
-还要保证使用的是**预装 torch 的同一个 Python 安装**。若 torch 在另一个 conda 环境，`--system-site-packages` 也不会让任意解释器看到它。开放系统包后，项目 venv 中的同名依赖可能遮蔽镜像包；uv 的锁只管理项目安装的部分，需核对镜像清单，并在目标 GPU 节点验证导入、设备发现和最小推理。NGC 的镜像自带 torch 也未必等于本地 extra 的 2.4.0。
+还要保证使用的是**预装 torch 的同一个 Python 安装**。若 torch 在另一个 conda 环境，`--system-site-packages` 也不会让任意解释器看到它。开放系统包后，项目 venv 中的同名依赖可能遮蔽镜像包；uv 的锁只管理项目安装的部分，需核对镜像清单，并在目标 GPU 节点验证导入、设备发现和最小推理。NGC 的镜像自带 torch 也未必等于本地 extra 的 2.14.0。
 
 > [!NOTE] 与 Java 对照：运行平台提供依赖
 > 思路类似 Java 的 provided scope：应用依赖运行环境提供某个组件。Python extras 不等于 provided，默认也没有容器替它校验约定，因此必须明确解释器路径、镜像 digest 和兼容性测试。
@@ -1135,15 +1135,15 @@ python -m build
 #   inference_service-0.1.0-py3-none-any.whl ← wheel
 ```
 
-wheel 的文件名编码了兼容性信息。以 `torch-2.4.0+cu121-cp311-cp311-linux_x86_64.whl` 为例，按 `-` 切开：
+wheel 的文件名编码了兼容性信息。以 `torch-2.14.0+cu126-cp312-cp312-manylinux_2_28_x86_64.whl` 为例，按 `-` 切开：
 
 | 段 | 取值 | 含义 |
 |---|---|---|
 | 包名 | `torch` | |
-| 版本 | `2.4.0+cu121` | 含本地版本标识 |
-| Python 标签 | `cp311` | Python 版本：CPython 3.11 |
-| ABI 标签 | `cp311` | CPython 3.11 ABI |
-| 平台标签 | `linux_x86_64` | Linux x86_64 |
+| 版本 | `2.14.0+cu126` | 含本地版本标识 |
+| Python 标签 | `cp312` | Python 版本：CPython 3.12 |
+| ABI 标签 | `cp312` | CPython 3.12 ABI |
+| 平台标签 | `manylinux_2_28_x86_64` | glibc 2.28 及以上的 Linux x86_64 |
 
 Table: torch wheel 文件名各段的含义
 
@@ -1157,7 +1157,7 @@ Table: torch wheel 文件名各段的含义
 
 Table: 纯 Python 包的 py3-none-any wheel 文件名
 
-`py3-none-any` 不绑定平台和 CPython ABI，但仍受 `Requires-Python`、依赖和代码实际兼容性限制。`cp311-cp311-linux_x86_64` 则绑定 CPython 3.11 ABI 与 Linux x86_64；使用常规 CPython ABI 的扩展通常需按 Python 版本和平台分别构建，稳定 ABI 是例外。
+`py3-none-any` 不绑定平台和 CPython ABI，但仍受 `Requires-Python`、依赖和代码实际兼容性限制。`cp312-cp312-manylinux_2_28_x86_64` 则绑定 CPython 3.12 ABI 与 glibc 2.28 以上的 Linux x86_64；使用常规 CPython ABI 的扩展通常需按 Python 版本和平台分别构建，稳定 ABI 是例外。
 
 **实践建议**：发布时**两种都传**。wheel 让多数用户装得快，sdist 是兜底——如果用户的平台/Python 版本没有对应 wheel，至少还能从源码构建。
 
@@ -1255,7 +1255,7 @@ myops = ["py.typed", "*.pyi"]
 - **1.0.0rc1**：release candidate
 - **1.0.0.post1**：发布后修订（只改包装，不改代码）
 - **1.0.0.dev3**：开发版
-- **1.0.0+cu121**：本地版本标识（第五章）
+- **1.0.0+cu126**：本地版本标识（第五章）
 
 注意 PEP 440 的写法是 `1.0.0a1` 而不是 SemVer 的 `1.0.0-alpha.1`。
 
@@ -1404,7 +1404,7 @@ Table: 一个装了 torch 的镜像的体积构成
 FROM nvcr.io/nvidia/pytorch:24.10-py3
 
 # 或者用 CUDA 运行时镜像自己装
-FROM nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04
+FROM nvidia/cuda:12.6.3-cudnn-runtime-ubuntu22.04
 ```
 
 同一节点可按 digest 复用相同的镜像层，不同节点仍各需拉取。统一基础镜像更容易得到相同的 torch 层；自行安装时是否复用也取决于实际层内容和构建缓存，不能只看安装命令或包版本相同。
@@ -1540,8 +1540,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# 本地开发时装：uv sync --extra torch-cu121
-torch-cu121 = ["torch==2.4.0; sys_platform == 'linux' and platform_machine == 'x86_64'"]
+# 本地开发时装：uv sync --extra torch-cu126
+torch-cu126 = ["torch==2.14.0; sys_platform == 'linux' and platform_machine == 'x86_64'"]
 
 [dependency-groups]
 dev = [
@@ -1568,12 +1568,12 @@ inference_service = ["py.typed"]
 
 # ---- torch 走 PyTorch 官方索引（第五章）----
 [[tool.uv.index]]
-name = "pytorch-cu121"
-url = "https://download.pytorch.org/whl/cu121"
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
 explicit = true
 
 [tool.uv.sources]
-torch = { index = "pytorch-cu121" }
+torch = { index = "pytorch-cu126" }
 
 # ---- 质量工具（第六章）----
 [tool.ruff]
@@ -1724,7 +1724,7 @@ jobs:
       - run: uv run --no-sync pytest -m "not gpu"
 ```
 
-此作业不选择 `torch-cu121` extra，只跑不依赖 torch 的检查；CUDA 构建的 torch 并非必须有 GPU 才能安装。CPU 单元测试如果会导入 torch，应另配 CPU extra / 索引并安装，不能把“没有 GPU”当成“所有测试不需要 torch”。`-m "not gpu"` 也不会阻止 pytest 收集阶段导入模块：GPU 测试要延迟导入，或在缺依赖时用 `pytest.importorskip()` 跳过。
+此作业不选择 `torch-cu126` extra，只跑不依赖 torch 的检查；CUDA 构建的 torch 并非必须有 GPU 才能安装。CPU 单元测试如果会导入 torch，应另配 CPU extra / 索引并安装，不能把“没有 GPU”当成“所有测试不需要 torch”。`-m "not gpu"` 也不会阻止 pytest 收集阶段导入模块：GPU 测试要延迟导入，或在缺依赖时用 `pytest.importorskip()` 跳过。
 
 生产镜像还需要独立 GPU 作业，确认镜像 torch 与依赖兼容、设备可见、最小推理成功，并撤掉可选后端的类型检查豁免。GitHub Actions 中的 `@v4` 是可读示例，要求严格复现时也应锁定 action commit SHA。
 
@@ -1795,7 +1795,7 @@ Table: Java 与 Python 工程化工具链对照
 
 ## 十二、自测
 
-1. `pyproject.toml` 里写 `torch>=2.4` 与锁文件里写 `torch==2.5.1`，各表达什么？只留一个行不行？
+1. `pyproject.toml` 里写 `torch>=2.14` 与锁文件里写 `torch==2.14.0`，各表达什么？只留一个行不行？
 
    <details markdown="1"><summary>答案</summary>
 

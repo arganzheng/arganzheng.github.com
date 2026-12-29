@@ -257,7 +257,7 @@ Java 工程师在这里会遇到最大的落差：
 
 Table: 依赖与交付：Java 与 Python 的落差
 
-这一篇覆盖 `pyproject.toml`、虚拟环境、依赖锁定与可复现构建、**AI-Infra 特有的依赖难题**（`torch==2.4.0+cu121` 的本地版本标识、`--index-url` 与 `--extra-index-url` 的区别、CUDA driver/runtime/wheel 三层兼容矩阵）、Ruff 与 pre-commit、打包分发、容器化交付，最后给出一个可直接用的项目骨架。
+这一篇覆盖 `pyproject.toml`、虚拟环境、依赖锁定与可复现构建、**AI-Infra 特有的依赖难题**（`torch==2.14.0+cu126` 的本地版本标识、`--index-url` 与 `--extra-index-url` 的区别、CUDA driver/runtime/wheel 三层兼容矩阵）、Ruff 与 pre-commit、打包分发、容器化交付，最后给出一个可直接用的项目骨架。
 
 核心结论是：**Python 把 Java 里由框架和编译器强制的事情，交还给了你。** 这份自由度是 Python 在 AI 领域胜出的原因之一，但也意味着一个没有工程纪律的 Python 项目会腐化得更快。
 

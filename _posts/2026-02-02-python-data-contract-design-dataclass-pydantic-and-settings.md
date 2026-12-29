@@ -384,13 +384,13 @@ except ValidationError as e:
 
 ```python title='AI-Infra 实例：vLLM 的 ChatCompletionRequest'
 # 结构摘录：省略 vLLM 的导入、基类定义与路由依赖，不是独立脚本
-# vLLM: vllm/entrypoints/openai/protocol.py
+# vLLM v0.35.0: vllm/entrypoints/openai/chat_completion/protocol.py
 class ChatCompletionRequest(OpenAIBaseModel):
-    model: str
     messages: list[ChatCompletionMessageParam]
-    temperature: float | None = None
-    max_tokens: int | None = None
+    model: str | None = None
+    max_completion_tokens: int | None = None
     stream: bool | None = False
+    temperature: float | None = None
 
 # FastAPI 路由直接使用 Pydantic 模型
 @app.post("/v1/chat/completions")
@@ -662,10 +662,10 @@ model_name='llama-3' backend='cuda' seed=None
 
 Table: 新客户端发给旧服务端：三种 extra 策略的结果
 
-vLLM 的对外 API 选的是第三种，再加一条日志，让「被忽略的字段」至少在服务端看得见。v0.15.0 里所有 OpenAI 协议模型的基类：
+vLLM 的对外 API 选的是第三种，再把被忽略的字段记进日志。v0.35.0 里所有 OpenAI 协议模型的基类：
 
-```python title='vLLM v0.15.0 的 OpenAIBaseModel：extra="allow"，并记录被忽略的字段'
-# vllm/entrypoints/openai/engine/protocol.py（摘录）
+```python title='vLLM v0.35.0 的 OpenAIBaseModel：extra="allow"，并记录被忽略的字段'
+# vllm/entrypoints/serve/engine/protocol.py（摘录）
 class OpenAIBaseModel(BaseModel):
     # OpenAI API does allow extra fields
     model_config = ConfigDict(extra="allow")
@@ -676,21 +676,30 @@ class OpenAIBaseModel(BaseModel):
         result = handler(data)
         ...
         # field_names = 所有字段名及其 alias
-        if any(k not in field_names for k in data):
-            logger.warning(
+        extra_keys = data.keys() - field_names
+        if extra_keys:
+            removed = extra_keys & _REMOVED_GUIDED_FIELDS   # guided_json 等已删除的字段
+            if removed:
+                logger.warning_once(...)                    # 提示改用 structured_outputs
+            logger.debug(
                 "The following fields were present in the request but ignored: %s",
-                data.keys() - field_names,
+                extra_keys,
             )
         return result
 ```
+
+日志分两级，按「忽略之后会不会出错」来分：
+
+- **普通的多余字段记 debug**：vLLM 的默认日志级别是 INFO，所以平时看不到。怀疑某个参数没生效时，设 `VLLM_LOGGING_LEVEL=DEBUG` 再看。
+- **已经删除的字段记 warning**：客户端还在发 `guided_json`，以为输出会按 Schema 约束，实际上没有约束。这种情况必须让人看见。
 
 删除字段是新增的反方向：旧客户端还在发被删的字段。服务端若是 `extra="forbid"`，删字段当天这些请求就全部变成 422；所以删除前先走下一节的废弃流程。
 
 ### 4. 废弃字段：先兼容读，再告警，最后删除
 
-改名还有另一种做法，vLLM v0.15.0 的 `ChatCompletionRequest` 就是这么做的：新旧两个字段都保留，旧字段标 `deprecated`，使用处取「新字段或旧字段」：
+改名还有另一种做法，vLLM v0.35.0 的 `ChatCompletionRequest` 就是这么做的：新旧两个字段都保留，旧字段标 `deprecated`，使用处取「新字段或旧字段」：
 
-```python title='vLLM v0.15.0：max_tokens 标为 deprecated，使用处合并两个字段'
+```python title='vLLM v0.35.0：max_tokens 标为 deprecated，使用处合并两个字段'
 # vllm/entrypoints/openai/chat_completion/protocol.py（摘录）
 class ChatCompletionRequest(OpenAIBaseModel):
     max_tokens: int | None = Field(
@@ -700,10 +709,17 @@ class ChatCompletionRequest(OpenAIBaseModel):
     )
     max_completion_tokens: int | None = None
 
-# vllm/entrypoints/openai/engine/serving.py（摘录）
-# TODO(#9845): remove max_tokens when field dropped from OpenAI API
-max_tokens = request.max_completion_tokens or request.max_tokens
+# vllm/entrypoints/openai/chat_completion/serving.py（摘录）
+max_tokens = get_max_tokens(
+    max_model_len,
+    request.max_completion_tokens
+    if request.max_completion_tokens is not None
+    else request.max_tokens,
+    ...
+)
 ```
+
+合并时判断的是 `is not None`，不要写成 `新字段 or 旧字段`：`or` 会把 `0` 也当成没填，新字段明明传了 0，取到的却是旧字段的值。
 
 `deprecated` 在什么时候起作用，用一个缩小的模型跑一下：
 
@@ -721,15 +737,17 @@ class ChatRequest(BaseModel):
 warnings.simplefilter("always")
 req = ChatRequest.model_validate({"max_tokens": 32})  # 校验时不告警
 print("validated")
-limit = req.max_completion_tokens or req.max_tokens   # 读旧字段时告警
+limit = req.max_completion_tokens
+if limit is None:
+    limit = req.max_tokens  # 读旧字段时告警
 print(limit)
 print(ChatRequest.model_json_schema()["properties"]["max_tokens"])
 ```
 
 ```text title="运行输出（Python 3.12，Pydantic 2.12.5；第 2、3 行是 stderr）"
 validated
-deprecate.py:14: DeprecationWarning: max_tokens 已废弃，请改用 max_completion_tokens
-  limit = req.max_completion_tokens or req.max_tokens   # 读旧字段时告警
+deprecate.py:16: DeprecationWarning: max_tokens 已废弃，请改用 max_completion_tokens
+  limit = req.max_tokens  # 读旧字段时告警
 32
 {'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'default': None, 'deprecated': True, 'title': 'Max Tokens'}
 ```
