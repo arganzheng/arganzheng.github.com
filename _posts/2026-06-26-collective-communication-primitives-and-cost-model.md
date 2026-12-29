@@ -5,7 +5,7 @@ title: "通信与互联（01）：集合通信原语与代价模型——α-β �
 subtitle: "Collective Communication Primitives and the Alpha-Beta Cost Model: Deriving Ring All-Reduce"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-10
+updated: 2026-12-29
 ---
 
 总纲把这个系列要回答的问题定为一句话：一次 all_reduce 从调用到完成，数据在 PCIe、NVLink、InfiniBand 上是怎么流动的，为什么有时候是带宽的问题、有时候是延迟的问题。要回答它，先得有一把尺子。没有尺子，nccl-tests 打出来的 `busbw 23.1 GB/s` 只是一个数字，profiler 里 `ncclDevKernel_AllReduce` 的 145 µs 也只是一个数字，你不知道它们是好是坏、离上限多远、差的那部分该去哪一层找。
@@ -254,7 +254,7 @@ $$
 集合通信（collective）是一组进程（rank）**同时参与**、语义上一次完成的数据交换。与点对点 send/recv 的区别在于：每个 rank 调用同一个函数，参数里没有"发给谁"，数据的流向由原语的定义决定。下面用 $$n = 4$$、每个 rank 持有一段数据的方式给出八个原语的语义。记 rank $$i$$ 的输入为 $$x_i$$。
 
 > [!NOTE] Java 经验参照：CyclicBarrier 的参与方必须一致
-> `new CyclicBarrier(8)` 要等 8 个线程都调用 `await()` 才放行：少一个，其余七个全部卡在那里——参与方有几个是建对象时定下的，调用处只管 `await()`，参数里没有"等谁"。集合通信是同一回事——communicator 里的 8 个 rank 必须都调用 `all_reduce`，而且多个集合操作在各 rank 上的调用顺序要一致，有一个 rank 漏调或两个 rank 把 `all_reduce` 和 `reduce_scatter` 的顺序对调，整个 communicator 就停住。PyTorch 2.12 的 `ProcessGroupNCCL.cpp` 在 watchdog 超时时打印的正是这几种原因："wrong sizes used across ranks, the order of collectives is not same for all ranks or the scheduled collective, for some reason, didn't run"。对不上的地方有两处：barrier 只同步、不搬数据，而原语还规定了每个 rank 的输入和输出；barrier 的带超时版本 `await(timeout, unit)` 会抛 `TimeoutException`，集合通信的卡住要等 watchdog 或 NCCL 的超时才暴露出来（[《PyTorch 的通信栈》的「错误处理与超时」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#八错误处理与超时watchdog-与-heartbeat-monitor)）。
+> `new CyclicBarrier(8)` 要等 8 个线程都调用 `await()` 才放行：少一个，其余七个全部卡在那里——参与方有几个是建对象时定下的，调用处只管 `await()`，参数里没有"等谁"。集合通信是同一回事——communicator 里的 8 个 rank 必须都调用 `all_reduce`，而且多个集合操作在各 rank 上的调用顺序要一致，有一个 rank 漏调或两个 rank 把 `all_reduce` 和 `reduce_scatter` 的顺序对调，整个 communicator 就停住。对不上的地方有两处：barrier 只同步、不搬数据，而原语还规定了每个 rank 的输入和输出；barrier 的带超时版本 `await(timeout, unit)` 会抛 `TimeoutException`，集合通信的卡住要等 watchdog 或 NCCL 的超时才暴露出来（[《PyTorch 的通信栈》的「错误处理与超时」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#八错误处理与超时watchdog-与-abort-hook)）。
 
 ![八个原语：每个 rank 的 buffer 在调用前后的内容（n = 4）。颜色表示数据来自哪个 rank，灰色是 ⊕ 归约结果，[j] 是第 j 块；前三行左右两个原语互为对偶](/img/in-post/collective-communication-primitives-and-cost-model-eight-primitives.svg)
 
@@ -373,7 +373,7 @@ Table: 每个原语每 rank 接收字节数的下界
 
 Table: 五种并行策略产生的通信：原语、消息大小、参与者、关键路径
 
-**DP 的 all_reduce 是带宽账的典型**：25 MiB 的桶、总量十几 GB，反向传播一边算一边发，通信时间能否被计算掩盖取决于带宽而不是延迟。`kDefaultBucketBytesCap = 25 * 1024 * 1024` 定义在 PyTorch 的 `torch/csrc/distributed/c10d/reducer.hpp`（以 PyTorch 2.12 为准），第一个桶更小（`kDefaultFirstBucketBytes` 为 1 MiB），目的是让反向刚开始就有东西可发。
+**DP 的 all_reduce 是带宽账的典型**：25 MiB 的桶、总量十几 GB，反向传播一边算一边发，通信时间能否被计算掩盖取决于带宽而不是延迟。`kDefaultBucketBytesCap = 25 * 1024 * 1024` 定义在 PyTorch 的 `torch/csrc/distributed/c10d/reducer.hpp`（以 PyTorch 2.16.0 为准），第一个桶更小（`kDefaultFirstBucketBytes` 为 1 MiB），目的是让反向刚开始就有东西可发。
 
 **TP 的 all_reduce 在关键路径上**。Megatron 风格的张量并行每一层有两次 all_reduce（attention 输出和 MLP 输出），下一步计算依赖它的结果，没有东西可以和它重叠。所以 TP 一般不出节点：8 卡 NVLink 上一次 32 MB 的 all_reduce 是几百 µs 量级，跨 IB 就是几 ms，乘以每层两次、几十层，差距直接体现在迭代时间上。
 
@@ -560,7 +560,7 @@ $$
 
 ![double binary tree：两棵互补的树各处理一半数据。树 A 是 ncclGetBtree，树 B 是它的镜像（r → 7 − r），A 的内部节点在 B 里全是叶子，反之亦然](/img/in-post/collective-communication-primitives-and-cost-model-double-binary-tree.svg)
 
-（$$n$$ 为偶数时 NCCL 的第二棵树是第一棵树的镜像，rank $$r$$ 换成 $$n-1-r$$；奇数时把 rank 编号平移一位；见 NCCL 2.28.9 `src/graph/trees.cc` 里的 `ncclGetBtree` 与 `ncclGetDtree`，由[《NCCL 架构：拓扑探测、channel、算法与协议》的「图搜索：在拓扑上找 ring 与 tree」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#五图搜索在拓扑上找-ring-与-tree)展开。）
+（$$n$$ 为偶数时 NCCL 的第二棵树是第一棵树的镜像，rank $$r$$ 换成 $$n-1-r$$；奇数时把 rank 编号平移一位；见 NCCL 2.32.3 `src/graph/trees.cc` 里的 `ncclGetBtree` 与 `ncclGetDtree`，由[《NCCL 架构：拓扑探测、channel、算法与协议》的「图搜索：在拓扑上找 ring 与 tree」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#五图搜索在拓扑上找-ring-与-tree)展开。）
 
 现在算每个 rank 的链路负载。对树 A 来说 rank 3 是叶子，reduce 阶段入向 0、出向 $$S/2$$；对树 B 它是内部节点，入向 $$2 \times S/2 = S$$、出向 $$S/2$$。两棵树同时进行，rank 3 在 reduce 阶段的入向总量是 $$S$$、出向 $$S$$。反过来 rank 2 在 A 里是内部节点、在 B 里是叶子，账目一样。broadcast 阶段对称，也是入向 $$S$$、出向 $$S$$。每个 rank 都如此（两个根只有一个孩子，负载更轻，不构成瓶颈）。把单棵树和两棵树的每个方向的负载并排列出来，就能看到"补回一半"是怎么发生的：
 
@@ -613,24 +613,28 @@ tree 的曲线是台阶状的：步数 $$2\lceil\log_2 n\rceil$$ 只在 n 跨过
 
 ### 5. 看一看：NCCL 的调优模型里就是这几个公式
 
-NCCL 自己也用这几个公式。NCCL 2.28.9 的 `src/graph/tuning.cc` 里 `ncclTopoTuneModel` 为每种（原语 × 算法 × 协议）估算时间时，步数正是这样定义的：
+NCCL 自己也用这几个公式。NCCL 2.32.3 的代价模型在 `src/tuning/` 目录里，每种算法一个文件，为每种（原语 × 算法 × 协议）估算时间时，步数正是这样定义的：
 
-```cpp title='tuning.cc 里的 nsteps 与 tree 的 0.92 系数'
-// src/graph/tuning.cc, ncclTopoTuneModel (NCCL 2.28.9)
-int nsteps = coll == ncclFuncAllReduce ? 2*(nRanks-1) :
-  coll == ncclFuncReduceScatter || coll == ncclFuncAllGather ? nRanks-1 :
-  nRanks;
+```cpp title='src/tuning 里的步数与 tree 的 0.92 系数'
+// src/tuning/tuning_general.cc, ncclTuningGetNsteps（NCCL 2.32.3）
+if (coll == ncclFuncAllReduce) {
+  return 2 * (nRanks - 1);
+} else if (coll == ncclFuncReduceScatter || coll == ncclFuncAllGather) {
+  return nRanks - 1;
+} else {
+  return nRanks;
+}
+
+// src/tuning/tree.cc, ncclTuningTreeModelInit（NCCL 2.32.3，删节）
+if (c == ncclFuncAllReduce) busBw = std::min(busBw * .92, comm->graphs[algo].nChannels * perChMaxTreeBw);
 // ...
-if (a == NCCL_ALGO_TREE && coll == ncclFuncAllReduce) busBw = std::min(busBw*.92, ...);
-// ...
-} else if (a == NCCL_ALGO_TREE) {
-  if (coll == ncclFuncAllReduce) {
-    comm->latencies[coll][a][p] +=
-      2 * ((nRanks/nNodes-1) * intraLat + log2i(nNodes) * interLat);
-  }
+if (c == ncclFuncAllReduce) {
+  comm->tuningContext.generalLatencies[c][algo][proto] +=
+    2 * ((comm->nRanks / comm->nNodes - 1) * intraLat + log2i(comm->nNodes) * interLat);
+}
 ```
 
-ring all_reduce 走 $$2(n-1)$$ 步、reduce_scatter 与 all_gather 走 $$n-1$$ 步，与第五章一致；tree 的带宽乘 0.92 的经验系数，延迟按"节点内链 + 节点间树"算——后一条是第八章分层算法的内容。NCCL 用这套 α-β 模型给每个候选算法打分、选最快的那个，`NCCL_ALGO` / `NCCL_PROTO` 环境变量（在 `tuning.cc` 与 `src/enqueue.cc` 里以 `ncclGetEnv("NCCL_ALGO")` 读取）可以覆盖这个选择。《NCCL 架构》的[「调优模型：NCCL 如何估算时间」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#八调优模型nccl-如何估算时间)会把这张调优表整个读一遍。
+ring all_reduce 走 $$2(n-1)$$ 步、reduce_scatter 与 all_gather 走 $$n-1$$ 步，与第五章一致；tree 的带宽乘 0.92 的经验系数，延迟按"节点内链 + 节点间树"算——后一条是第八章分层算法的内容。NCCL 用这套 α-β 模型给每个候选算法打分、选最快的那个，`NCCL_ALGO` / `NCCL_PROTO` 环境变量（在 `src/tuning/cost_model.cc` 与 `src/tuning/tuning.cc` 里以 `ncclGetEnv("NCCL_ALGO")` 读取）可以覆盖这个选择。《NCCL 架构》的[「调优模型：NCCL 如何估算时间」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#八调优模型nccl-如何估算时间)会把这张调优表整个读一遍。
 
 ## 七、algbw 与 busbw
 
@@ -932,8 +936,8 @@ Table: 核心问题（n=8，β=25 GB/s，α=10 µs）
 | nccl-tests `src/all_gather.cu`、`src/reduce_scatter.cu`、`src/alltoall.cu` | `AllGatherGetBw`、`ReduceScatterGetBw`、`AlltoAllGetBw`：baseBw 乘 `nranks` 得总量，系数 $$(n-1)/n$$ |
 | nccl-tests `src/broadcast.cu`、`src/reduce.cu` | `BroadcastGetBw`、`ReduceGetBw`：系数 1 |
 | nccl-tests `src/common.cu` | `BenchTime` 计时后调用 `collTest->getBw(...)`；`nranks = nProcs * nThreads * nGpus` |
-| NCCL 2.28.9 `src/graph/tuning.cc` | `ncclTopoTuneModel`：ring 步数 $$2(n-1)$$ / $$n-1$$，tree 带宽 ×0.92，tree 延迟 $$2[(p-1)\alpha_i + \log_2 N\,\alpha_e]$$；读取 `NCCL_ALGO` / `NCCL_PROTO` |
-| NCCL 2.28.9 `src/graph/trees.cc` | `ncclGetBtree`、`ncclGetDtree`：单棵与 double binary tree 的构造 |
+| NCCL 2.32.3 `src/tuning/` | `ncclTuningGetNsteps`、`ncclTuningTreeModelInit`：ring 步数 $$2(n-1)$$ / $$n-1$$，tree 带宽 ×0.92，tree 延迟 $$2[(p-1)\alpha_i + \log_2 N\,\alpha_e]$$；读取 `NCCL_ALGO` / `NCCL_PROTO` |
+| NCCL 2.32.3 `src/graph/trees.cc` | `ncclGetBtree`、`ncclGetDtree`：单棵与 double binary tree 的构造 |
 | PyTorch `torch/csrc/distributed/c10d/reducer.hpp` | `kDefaultBucketBytesCap = 25 MiB`、`kDefaultFirstBucketBytes = 1 MiB`（DDP bucket 默认值） |
 | comm-probe `cost_model.py` | 本篇增量，见下 |
 

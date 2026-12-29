@@ -10,8 +10,8 @@
    ]
   },
   {
-   "caption": "dist.all_reduce(t, async_op=True) 进入 collective()：seqCollective_ 加一，ncclStream 取内部 stream；syncStream 在当前 stream 上 record ncclEvents_[key]（排在 randn 之后），再让 NCCL stream 等这个 event。",
-   "code": "syncStream(device, ncclEvents_[key], ncclStream);",
+   "caption": "dist.all_reduce(t, async_op=True) 进入 ProcessGroupNCCL：sequence_number_ 加一，getOperationStream 选内部 stream；它在当前 stream 上 record dependency_event_（排在 randn 之后），再让 NCCL stream 等这个 event。",
+   "code": "dependency_event.record(current_stream); dependency_event.block(stream);",
    "show": [
     "c2",
     "cur2",
@@ -19,8 +19,8 @@
    ]
   },
   {
-   "caption": "initWork 构造 WorkNCCL，collective() 把 outputs 存进 work->outputs_ 和 future（all_reduce 的输出就是 t），再把 inputs、outputs stash 进 shelf：B 的持有者 1 → 3。",
-   "code": "work->stashed_for_allocator_safety_->stash(inputs);",
+   "caption": "createWork 构造 WorkNCCL，把输入 t 放进 shelf；返回给用户的 work 还用 outputs_ 持有输出（all_reduce 的输出就是 t）。start event 随后记在 NCCL stream 上。B 的持有者 1 → 3。",
+   "code": "createWork(stream, timeout, tensor)",
    "show": [
     "c3",
     "h3"
@@ -33,16 +33,16 @@
    }
   },
   {
-   "caption": "fn 调 ncclAllReduce(..., comm, ncclStream)：AllReduce kernel 排进 NCCL stream，排在对 ncclEvents_ 的等待之后。这一步只入队，CPU 不等 GPU。",
-   "code": "fn(inputs[0], outputs[0], comm, ncclStream),",
+   "caption": "调 ncclAllReduce(..., nccl_comm_, stream)：AllReduce kernel 排进 NCCL stream，排在对 dependency_event_ 的等待之后。这一步只入队，CPU 不等 GPU。",
+   "code": "nccl_api_->allReduce(..., nccl_comm_, stream, native_config)",
    "show": [
     "c4",
     "n4"
    ]
   },
   {
-   "caption": "NCCL stream 上 record ncclEndEvent_，排在 kernel 之后；workEnqueue 把 work 的一份拷贝放进 workMetaList_ 交给 watchdog（拷贝不带 outputs_，只共享 shelf），all_reduce 返回 work。这时 GPU 可能还在跑 randn。",
-   "code": "work->ncclEndEvent_->record(ncclStream);",
+   "caption": "NCCL stream 上 record end event，排在 kernel 之后；enqueueWork 把 state 与 shelf 的引用放进 WorkNCCLQueue 交给 watchdog（不带 outputs_），all_reduce 返回 work。这时 GPU 可能还在跑 randn。",
+   "code": "work->recordEnd(); enqueueWork(work, stream);",
    "show": [
     "c5",
     "n5",
@@ -61,7 +61,7 @@
    }
   },
   {
-   "caption": "GPU 上 randn 跑完，ncclEvents_ 触发，NCCL stream 放行，AllReduce kernel 开始：先与其他 rank 握手，别的 rank 还没到就占着 SM 自旋。",
+   "caption": "GPU 上 randn 跑完，dependency_event_ 触发，NCCL stream 放行，AllReduce kernel 开始：先与其他 rank 握手，别的 rank 还没到就占着 SM 自旋。",
    "show": [
     "cur7",
     "n7"
@@ -72,16 +72,16 @@
    }
   },
   {
-   "caption": "work.wait() 走 synchronizeStream()：在当前 stream 上插一个对 ncclEndEvent_ 的等待（cudaStreamWaitEvent），CPU 立即往下走。",
-   "code": "ncclEndEvent_->block(currentStream);",
+   "caption": "work.wait() 走 synchronizeInternal()：在当前 stream 上插一个对 end event 的等待（cudaStreamWaitEvent），CPU 立即往下走。",
+   "code": "end->block(current_stream);",
    "show": [
     "c8",
     "cur8"
    ]
   },
   {
-   "caption": "屏障插好之后才 unstash（源码注释：THIS MUST HAPPEN AFTER THE BLOCKING CALL ABOVE）：shelf 放手，持有者 2 → 1，只剩 work。",
-   "code": "stashed_for_allocator_safety_->unstash();",
+   "caption": "屏障插好之后才清空 shelf：shelf 放手，持有者 2 → 1，只剩 work。",
+   "code": "inputTensors_->clear();",
    "show": [
     "c9",
     "h9"
@@ -102,7 +102,7 @@
    }
   },
   {
-   "caption": "NCCL kernel 完成，ncclEndEvent_ 触发，当前 stream 的屏障解除，v.fill_ 这时才写 B。B 从 t 换到 v，中间没有两条 stream 同时写它。",
+   "caption": "NCCL kernel 完成，end event 触发，当前 stream 的屏障解除，v.fill_ 这时才写 B。B 从 t 换到 v，中间没有两条 stream 同时写它。",
    "show": [
     "n11",
     "cur11"

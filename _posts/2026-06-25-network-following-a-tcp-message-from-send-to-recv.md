@@ -6,13 +6,14 @@ subtitle: "The Network: Following a TCP Message from send() to recv()"
 tags: [TCP, Linux, Networking, AI-Infra]
 catalog: true
 date: 2026-06-25
+updated: 2026-12-29
 ---
 
 前三篇讲了一台机器里面的事：[《机器：一台 GPU 服务器里的部件怎样协作》](/gpu-server-how-the-parts-work-together.html)讲网卡怎样被 CPU 找到、怎样做 DMA、怎样发中断；[《操作系统：一个 rank 从启动到退出》](/os-following-a-rank-from-launch-to-exit.html)讲系统调用、fd、线程和 namespace；[《GPU：一个通信 kernel 从发起到完成》](/gpu-following-a-communication-kernel-from-launch-to-completion.html)讲 GPU 上的执行。本系列后面的正文还默认读者熟悉机器之间的一层：[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)开篇就拿「TCP 路径上有内核协议栈、两次拷贝、每个包都要 CPU 处理」做对照，《硬件互联》讲跨 leaf 的流量按「五元组哈希」分到上行链路，排障时要会配 `NCCL_SOCKET_IFNAME`、看懂 `Connection refused` 和 `Connection timed out` 的区别。本文把这一层讲清楚。
 
 > **rank 8 调用 `send()` 返回时，数据到对端了吗？[^q0] 一台机器有好几张网卡，一条 TCP 连接从哪张出去，NCCL 为什么会挑错？[^q1] 一条 100 Gb/s 的链路，TCP 实际能跑多少，丢一个包要付出什么？[^q2] 收发两端的 CPU 各做了哪些事，RDMA 拿掉的是哪几段？[^q3]**
 
-全文用同一个例子：两台机器 node-0（IP 地址 10.0.0.1）和 node-1（10.0.0.2），各有一张 100 Gb/s 的以太网卡（单向 12.5 GB/s），接在同一台交换机上，[MTU](# "tip: Maximum Transmission Unit，最大传输单元：一个以太网帧能装的 IP 包的最大字节数，第四章第 2 节细讲") 1500 字节。rank 0 在 node-0 上，rank 8 在 node-1 上。没有 RDMA 网卡时 NCCL 退到 Socket 传输、PyTorch 的 [Gloo](# "tip: PyTorch 自带的 CPU 通信后端，走 TCP") 后端、PyTorch 的 TCPStore、NCCL 的 bootstrap，走的都是这样一条 TCP 连接。Linux 的行为以 [6.12 版内核文档](https://www.kernel.org/doc/html/v6.12/networking/index.html)为准，NCCL 源码以 [v2.28.9-1](https://github.com/NVIDIA/nccl/tree/v2.28.9-1) 为准，PyTorch 源码以 [v2.12.0](https://github.com/pytorch/pytorch/tree/v2.12.0) 为准。文中的命令在任何一台 Linux 服务器上都能执行；不展示命令输出，只说明字段的含义。
+全文用同一个例子：两台机器 node-0（IP 地址 10.0.0.1）和 node-1（10.0.0.2），各有一张 100 Gb/s 的以太网卡（单向 12.5 GB/s），接在同一台交换机上，[MTU](# "tip: Maximum Transmission Unit，最大传输单元：一个以太网帧能装的 IP 包的最大字节数，第四章第 2 节细讲") 1500 字节。rank 0 在 node-0 上，rank 8 在 node-1 上。没有 RDMA 网卡时 NCCL 退到 Socket 传输、PyTorch 的 [Gloo](# "tip: PyTorch 自带的 CPU 通信后端，走 TCP") 后端、PyTorch 的 TCPStore、NCCL 的 bootstrap，走的都是这样一条 TCP 连接。Linux 的行为以 [6.12 版内核文档](https://www.kernel.org/doc/html/v6.12/networking/index.html)为准，NCCL 源码以 [v2.32.3-1](https://github.com/NVIDIA/nccl/tree/v2.32.3-1) 为准，PyTorch 源码以 [v2.16.0](https://github.com/pytorch/pytorch/tree/v2.16.0) 为准。文中的命令在任何一台 Linux 服务器上都能执行；不展示命令输出，只说明字段的含义。
 
 ## 一、总览
 
@@ -147,7 +148,7 @@ sequenceDiagram
 - **握手之后才有连接**：三个包走完，两端的 socket 都进入 `ESTABLISHED`。服务端内核在握手完成时就把连接放进监听 socket 的队列，应用调用 `accept()` 取走；队列的上限由 `listen` 的参数和 `net.core.somaxconn`（默认 4096）决定。
 - **拒绝（RST）**：对方机器在，但那个端口上没有进程在 `listen`，对方内核回一个 RST（reset，复位）包，`connect` 马上失败，报 `Connection refused`。在训练里最常见的原因是 rank 0 还没起来，或者 `MASTER_PORT` 两边写得不一样。
 - **没有回音（超时）**：SYN 发出去没有任何回应，内核隔一会儿重发一次：默认重发 10 次（`net.ipv4.tcp_syn_retries` 的 6 次，加上 `net.ipv4.tcp_syn_linear_timeouts` 的 4 次，见 [`net/ipv4/tcp_timer.c`](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp_timer.c#L258)），前 5 次每隔 1 秒，之后间隔按 2、4、8、16、32 秒翻倍，最后一次重发在约 67 秒，按内核文档约 131 秒后放弃，报 `Connection timed out`。原因是包根本没到对方，或者回不来：防火墙丢弃、地址写错、走错了网卡（第三章）。
-- **两种失败指向不同的地方**：refused 说明网络是通的，问题在对方进程；timed out 说明网络这一段就不通，先查地址和路由。NCCL 的 socket 连接对这两种错误都会重试（`socketConnectCheck`，[`src/misc/socket.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/misc/socket.cc)）：每次失败后睡 100 ms × 已重试次数，最多 34 次（`NCCL_SOCKET_RETRY_CNT`、`NCCL_SOCKET_RETRY_SLEEP_MSEC`）。refused 这种立即返回的错误，重试满 34 次合计约一分钟，所以 rank 0 晚起来几十秒不会出错。
+- **两种失败指向不同的地方**：refused 说明网络是通的，问题在对方进程；timed out 说明网络这一段就不通，先查地址和路由。NCCL 的 socket 连接对这两种错误都会重试（`socketConnectCheck`，[`src/os/linux.cc`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/os/linux.cc)）：每次失败后睡 100 ms × 已重试次数，最多 34 次（`NCCL_SOCKET_RETRY_CNT`、`NCCL_SOCKET_RETRY_SLEEP_MSEC`）。refused 这种立即返回的错误，重试满 34 次合计约一分钟，所以 rank 0 晚起来几十秒不会出错。
 
 ### 4. 在本系列里：TCPStore 与 NCCL 的 bootstrap
 
@@ -172,12 +173,12 @@ flowchart TB
 
 **说明**：
 
-- **TCPStore（①②）**：PyTorch 的 `init_process_group` 用它做「集合点」，是一个键值存储，提供 `set`、`get`、`wait`。服务端监听的就是 `MASTER_ADDR:MASTER_PORT`：直接启动时在 rank 0 进程里，用 torchrun 启动时在 0 号节点的 torchrun 进程里，地址不变。`ProcessGroupNCCL::broadcastUniqueNCCLID` 用它把 `ncclUniqueId` 发给所有 rank：rank 0 `set`，其余 rank `get`，还没有值就等（[`ProcessGroupNCCL.cpp`](https://github.com/pytorch/pytorch/blob/v2.12.0/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp)）。
+- **TCPStore（①②）**：PyTorch 的 `init_process_group` 用它做「集合点」，是一个键值存储，提供 `set`、`get`、`wait`。服务端监听的就是 `MASTER_ADDR:MASTER_PORT`：直接启动时在 rank 0 进程里，用 torchrun 启动时在 0 号节点的 torchrun 进程里，地址不变。`ProcessGroupNCCL` 初始化时（`NCCLBootstrap::exchangeUniqueId`）用它把 `ncclUniqueId` 发给所有 rank：rank 0 `set`，其余 rank `get`，还没有值就等（[`NCCLBootstrap.cpp`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/csrc/distributed/c10d/nccl2/NCCLBootstrap.cpp)）。
 - **传的是什么（上图上半）**：
   - TCPStore 里的那一项：键是 `"0"`（这个进程组的第 0 个 communicator），值是 128 字节的 `ncclUniqueId`。PyTorch 不解读它，原样 `set`、`get`。
-  - `ncclUniqueId` 拆开是 `ncclBootstrapHandle`：一个 64 位随机数 magic，加 root 的 socket 地址，其余字节补零（[`src/include/bootstrap.h`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/include/bootstrap.h)）。root 是 rank 0 里 NCCL 起的一个线程。
+  - `ncclUniqueId` 拆开是 `ncclBootstrapHandle`：一个 64 位随机数 magic，加 root 的 socket 地址，其余字节补零（[`src/include/bootstrap.h`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/include/bootstrap.h)）。root 是 rank 0 里 NCCL 起的一个线程。
   - 每个 rank 报到时发一个 `extInfo`：自己的 rank 号、总 rank 数，以及自己开的两个监听地址 A、B。
-- **NCCL 的 bootstrap（③～⑥）**（[`src/bootstrap.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/bootstrap.cc) 的 `bootstrapRoot`、`bootstrapInit`）：
+- **NCCL 的 bootstrap（③～⑥）**（[`src/bootstrap.cc`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/bootstrap.cc) 的 `bootstrapRoot`、`bootstrapInit`）：
   - ③ 每个 rank 按 uniqueId 里的地址连 root，发 `extInfo` 报到。
   - ④ root 收齐以后，连回每个 rank 的 A，告诉它下一个 rank 的 B。
   - ⑤ 每个 rank 连下一个 rank 的 B，16 个 rank 连成一个环。
@@ -279,7 +280,7 @@ Table: 同一个网卡端口在各层的名字
 
 - **硬件与 PCIe**：每个端口在 PCIe 上一般是一个独立的 function，有自己的地址（BDF：总线、设备、功能号，[《机器》第四章](/gpu-server-how-the-parts-work-together.html#四cpu-怎样找到设备怎样给它下命令)）。
 - **Linux 里，每个端口两个对象**：驱动在每个 function 上建一个 network interface（第 1 节），收发走内核的 TCP/IP；再建一个 RDMA 设备，收发走 verbs，绕过内核协议栈（[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)）。两者在 `/sys` 里都指回同一个 PCIe 设备（[《机器》第七章](/gpu-server-how-the-parts-work-together.html#七驱动sys-与-dev软件看到的机器)）。
-- **NCCL 里合并**：NCCL 按 PCIe 地址建 NIC 节点时忽略功能号，同一张卡的两个 function 落到同一个 NIC 上（[`src/graph/topo.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/graph/topo.cc)）；每个端口各报一个 NET。拓扑怎样用它们，见[《NCCL 架构》第三章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#三拓扑探测从-sys-和-nvml-到-xml-树)。
+- **NCCL 里合并**：NCCL 按 PCIe 地址建 NIC 节点时忽略功能号，同一张卡的两个 function 落到同一个 NIC 上（[`src/graph/topo.cc`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/graph/topo.cc)）；每个端口先各报一个 NET。NCCL 默认再把同一张卡两个口的 NET 合成一个虚拟 NET，一条连接同时用两个口（`NCCL_NET_MERGE_LEVEL` 默认 `PORT`，`NCCL_IB_MERGE_NICS` 默认 1）；上面的表和图画的是合并之前。拓扑怎样用它们，见[《NCCL 架构》第三章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#三拓扑探测从-sys-和-nvml-到-xml-树)。
 
 一台 8 卡 GPU 服务器上通常有好几类 network interface，各在各的子网里：
 
@@ -288,7 +289,7 @@ Table: 同一个网卡端口在各层的名字
 **说明**：
 
 - **几类 network interface**：`lo` 是本机回环（127.0.0.1，只通本机）；`docker0` 是 Docker 建的虚拟网桥（只通本机上的容器）；`eno1` 之类是接管理网的以太网口；`ens1f0` 之类是接前端或存储网的高速以太网口；`ib0`～`ib7` 是计算网 InfiniBand 网卡上的 IPoIB 接口，或者 RoCE 网卡对应的以太网接口。
-- **NCCL 怎么挑**：bootstrap 和 Socket 传输用哪个 network interface，由 `ncclFindInterfaces` 决定（[`src/misc/socket.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/misc/socket.cc)）。设了 `NCCL_SOCKET_IFNAME` 就只用它指定的；没设就按顺序找：名字以 `ib` 开头的；和 `NCCL_COMM_ID` 里的地址同一子网的；除 `docker`、`lo`、`virbr` 以外的任何一个；最后才是 `docker`、`lo`、`virbr`。
+- **NCCL 怎么挑**：bootstrap 和 Socket 传输用哪个 network interface，由 `ncclFindInterfaces` 决定（[`src/misc/socket.cc`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/misc/socket.cc)）。设了 `NCCL_SOCKET_IFNAME` 就只用它指定的；没设就按顺序找：名字以 `ib` 开头的；和 `NCCL_COMM_ID` 里的地址同一子网的；除 `docker`、`lo`、`virbr` 以外的任何一个；最后才是 `docker`、`lo`、`virbr`。
 - **会挑错的情形**：各 rank 挑中的 network interface 不在同一个子网（比如有的机器 `ib0` 有 IP、有的没有），一方报出的监听地址另一方连不到，表现为 bootstrap 连接超时；或者挑中了只有 1 Gb/s 的管理网口，Socket 传输慢一个数量级。所以多机任务一般显式写 `NCCL_SOCKET_IFNAME`，值是 network interface 名字的前缀（`ens1f0`、`ib`），开头加 `=` 表示完全匹配，加 `^` 表示排除。
 - **在容器里**：容器有自己的网络 namespace（[《操作系统》第九章](/os-following-a-rank-from-launch-to-exit.html#九放进容器隔离限额与权限)），默认只看到一个 veth 的 `eth0`（第 1 节），包要经主机上的网桥和地址转换出去，看不到物理网卡。多机训练的容器一般用 `--network=host`（Kubernetes 里是 `hostNetwork: true`），或者用 Multus 之类的插件把物理网卡交给容器。
 - **PyTorch 这一侧**：TCPStore 连的是 `MASTER_ADDR`，走哪个 network interface 由路由表决定，不看 `NCCL_SOCKET_IFNAME`；Gloo 后端用 `GLOO_SOCKET_IFNAME` 指定。
@@ -319,7 +320,7 @@ Table: 同一个网卡端口在各层的名字
 - **段数**：1 MB（1048576 字节）÷ 1448 ≈ 725 段。每一段都要有自己的头、自己的序号，对端要逐段处理。
 - **巨型帧**：MTU 9000 时 MSS 是 8948，同样 1 MB 只要 118 段，头的开销和每段的处理次数都降到约六分之一。但一条路径上所有网卡和交换机的 MTU 都要调成一样，有一处是 1500，大包就过不去（第九章第 1 节讲怎样测）。
 - **谁来切**：逻辑上由 TCP 切；实际上内核常常交给网卡切成一个个 MSS（第五章第 3 节），对端网卡也可能先把它们拼回大段再交给内核（第七章第 2 节）。
-- **RDMA 的 MTU**：RDMA 也按 MTU 分包，但 IB 的 MTU 是 256 到 4096 字节，和以太网的 1500、9000 是两套数，见[《RDMA 与 GPUDirect》第六章](/rdma-and-gpudirect.html#1-同一套-verbs两种链路)。
+- **RDMA 的 MTU**：RDMA 也按 MTU 分包，但 IB 的 MTU 是 256 到 4096 字节，和以太网的 1500、9000 是两套数，见[《RDMA 与 GPUDirect》第七章](/rdma-and-gpudirect.html#1-同一套-verbs两种链路)。
 
 ### 3. 序号、确认与重传
 
@@ -351,7 +352,7 @@ sequenceDiagram
 - **ACK 是累计的**：ACK 1448 的意思是「1448 之前的字节都收到了」。段 3、4、5 到了也不能确认，因为中间缺了段 2；接收端先把它们存着，等段 2 补上再一起确认。
 - **快速重传**：发送端连续收到三个重复的 ACK，就知道某一段丢了，后面的段在陆续到达，于是立即重传，延迟只多一个来回。Linux 6.12 默认用 RACK 判丢（`net.ipv4.tcp_recovery = 1`），经典的「数重复 ACK」规则在这时是关掉的（[`tcp_time_to_recover`](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp_input.c#L2385) 里的 `!tcp_is_rack(sk)`）；它看重复 ACK 里带的 SACK 块：被 SACK 的段数达到 `net.ipv4.tcp_reordering`（默认 3）时，重排窗口降为 0，前面没确认的段立即判丢（[`tcp_rack_reo_wnd`](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp_recovery.c#L16)）。所以本例里同样是第三个重复 ACK 触发重传。
 - **超时重传**：如果丢的是最后几段，后面没有段来触发重复 ACK。Linux 默认先发尾部丢失探测（TLP，`net.ipv4.tcp_early_retrans = 3`）：约 2 个 RTT 加 2 ms 后重发最后一段，对端回的 SACK 再暴露前面的空洞；只剩一段在途时，这个探测要等 2 个 RTT 加 200 ms（[`tcp_schedule_loss_probe`](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp_output.c#L2891)）。探测也没用，就只能等重传定时器（RTO，Retransmission Timeout）超时。RTO 按测得的 RTT（Round-Trip Time，往返时间）算，但 Linux 下最小 200 ms。数据中心里一个来回只有几十微秒，一次超时重传就让这条消息慢了几千倍。
-- **为什么丢包这么贵**：TCP 还把丢包当作网络拥塞的信号，丢一次就把发送速率砍掉一截（下一节）。所以 TCP 在偶尔丢包的网络上也能工作，只是吞吐和尾延迟变差；RDMA 的重传机制更粗（丢一个包，后面的全部重发），所以要求网络基本不丢包（[《RDMA 与 GPUDirect》第六章](/rdma-and-gpudirect.html#4-无损与拥塞信用流控-vs-pfc--ecn)）。
+- **为什么丢包这么贵**：TCP 还把丢包当作网络拥塞的信号，丢一次就把发送速率砍掉一截（下一节）。所以 TCP 在偶尔丢包的网络上也能工作，只是吞吐和尾延迟变差；RDMA 的重传机制更粗（丢一个包，后面的全部重发），所以要求网络基本不丢包（[《RDMA 与 GPUDirect》第七章](/rdma-and-gpudirect.html#4-无损与拥塞信用流控-vs-pfc--ecn)）。
 
 ### 4. 窗口：一次能有多少数据在路上
 
@@ -449,7 +450,7 @@ TCP 切好的段交给 IP 层加上 IP 头，查好邻居表填上 MAC 地址，
 - **排队就是延迟**：一个包到出口时前面已经排了 1 MB，它要等 1 MB ÷ 12.5 GB/s = 80 µs 才轮到。空载时一跳不到 1 µs 的交换机，忙时能多出几十到上百微秒。
 - **满了就丢**：普通以太网交换机缓冲区满时直接丢弃新来的帧，由 TCP 的重传补救（第四章第 3 节）。
 - **ECN**（Explicit Congestion Notification，显式拥塞通知）：队列超过一个阈值时，交换机不丢包，而是在 IP 头里打一个标记；接收端把标记带回给发送端，发送端主动降速。这样在丢包之前就能刹车。
-- **PFC**（Priority Flow Control，基于优先级的流量控制）：队列快满时向上游端口发暂停帧，让上游先别发，从而一个包都不丢。RoCE 网络靠 PFC 加 ECN 做到不丢包，代价和风险见[《RDMA 与 GPUDirect》第六章](/rdma-and-gpudirect.html#4-无损与拥塞信用流控-vs-pfc--ecn)。
+- **PFC**（Priority Flow Control，基于优先级的流量控制）：队列快满时向上游端口发暂停帧，让上游先别发，从而一个包都不丢。RoCE 网络靠 PFC 加 ECN 做到不丢包，代价和风险见[《RDMA 与 GPUDirect》第七章](/rdma-and-gpudirect.html#4-无损与拥塞信用流控-vs-pfc--ecn)。
 
 ### 4. 一个包在网络里的延迟
 
@@ -545,7 +546,7 @@ TCP 处理完一个段，按四元组找到对应的 socket，把数据挂到它
 - **拿掉拷贝**（zero copy）：网卡直接 DMA 读写应用事先注册过的 buffer，没有内核缓冲区。代价是 buffer 要先注册、钉住（[《操作系统》第四章](/os-following-a-rank-from-launch-to-exit.html#四给设备用的内存锁页注册与-iommu)）。
 - **拿掉 CPU 上的协议处理**（offload）：分段、序号、确认、重传都在网卡里做，CPU 每条消息只参与一次「提交」和一次「收完成」。
 - **没有拿掉的**：网络这一段还在，排队、丢包照样会发生；RDMA 对丢包更敏感，所以 InfiniBand 用链路层的信用流控、RoCE 用 PFC 加 ECN 做到基本不丢包。连接建立和交换地址仍然借 TCP（第二章第 4 节）。
-- 细节在[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)：第二章算三条路径的账，第三到六章讲 verbs 的对象、操作、连接和链路层。
+- 细节在[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)：第二章算三条路径的账，第三到七章讲 verbs 的对象、内存注册、连接、收发和链路层。
 
 ## 九、出了问题：从外面看一条连接
 

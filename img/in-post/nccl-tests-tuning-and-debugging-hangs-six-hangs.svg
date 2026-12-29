@@ -88,7 +88,7 @@
 <text class="t11b" x="456.0" y="255.0" text-anchor="middle">r3</text>
 <text class="t10" x="456.0" y="274.0" text-anchor="middle">AR 等</text>
 <text class="t10" x="274" y="318">进程少一个，或它的栈不在 c10d</text>
-<text class="t10" x="274" y="336">FR：它少一条，末条 completed</text>
+<text class="t10" x="274" y="336">FR：缺它的文件，或少一条</text>
 <rect x="508" y="196" width="232" height="168" fill="#fafbfc" stroke="#c5cdd6" stroke-width="1.2" rx="6" data-no-center=""/>
 <text class="t12b" x="518" y="218">F 网络或硬件断了</text>
 <rect x="514" y="240" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>

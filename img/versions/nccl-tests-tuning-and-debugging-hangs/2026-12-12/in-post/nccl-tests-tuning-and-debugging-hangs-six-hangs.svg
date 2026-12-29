@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 428" width="760" height="428" role="img" aria-labelledby="t d">
+<title id="t">六类 hang：4 个 rank 各停在哪里</title>
+<desc id="d">2 行 3 列小图，每格 4 个 rank 方框，写着它停在的操作。A：rank 3 的大小是 1M+4K；B：rank 2 顶着下一步的 4M；C：rank 1 recv 的对端错了；D：rank 2、3 先 comm2 后 comm1；E：rank 2 在 torch.save；F：全体一致，rank 1 与 2 之间的链路断了。</desc>
+<defs><marker id="ab" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#3b6ea5" /></marker><marker id="ag2" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker><marker id="arr2" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#c0392b" /></marker><marker id="ao" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#b45309" /></marker><marker id="ak" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker><marker id="agr" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#5f6f80" /></marker><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.t13{font-size:13px;font-weight:700}.t12{font-size:12px}.t12b{font-size:12px;font-weight:700}.t11{font-size:11px}.t11b{font-size:11px;font-weight:700}.t10{font-size:10.5px;fill:#40566f}.li{font-size:11px}.lk{fill:none}.rd{font-size:11px;font-weight:700;fill:#c0392b}.gn{font-size:11px;font-weight:700;fill:#2e7d32}.or{font-size:11px;font-weight:700;fill:#b45309}.bl{font-size:11px;font-weight:700;fill:#3b6ea5}.m11{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.m10{font-family:"DejaVu Sans Mono",monospace;font-size:10px}.ax{font-size:10.5px;fill:#40566f}</style></defs>
+<rect width="760" height="428" fill="#fff" />
+<rect x="20" y="14" width="232" height="168" fill="#fafbfc" stroke="#c5cdd6" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="t12b" x="30" y="36">A 参数不一致</text>
+<rect x="26" y="58" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="50.0" y="73.0" text-anchor="middle">r0</text>
+<text class="t10" x="50.0" y="92.0" text-anchor="middle">1M</text>
+<rect x="80" y="58" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="104.0" y="73.0" text-anchor="middle">r1</text>
+<text class="t10" x="104.0" y="92.0" text-anchor="middle">1M</text>
+<rect x="134" y="58" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="158.0" y="73.0" text-anchor="middle">r2</text>
+<text class="t10" x="158.0" y="92.0" text-anchor="middle">1M</text>
+<rect x="188" y="58" width="48" height="40" fill="#fde0dc" stroke="#c0392b" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="212.0" y="73.0" text-anchor="middle">r3</text>
+<text class="t10" x="212.0" y="92.0" text-anchor="middle">1M+4K</text>
+<text class="t10" x="30" y="136">FR：SIZE_OR_SYNTAX_MISMATCH</text>
+<text class="t10" x="30" y="154">culprit = rank 3</text>
+<rect x="264" y="14" width="232" height="168" fill="#fafbfc" stroke="#c5cdd6" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="t12b" x="274" y="36">B 调用次数不一致</text>
+<rect x="270" y="58" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="294.0" y="73.0" text-anchor="middle">r0</text>
+<text class="t10" x="294.0" y="92.0" text-anchor="middle">2M</text>
+<rect x="324" y="58" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="348.0" y="73.0" text-anchor="middle">r1</text>
+<text class="t10" x="348.0" y="92.0" text-anchor="middle">2M</text>
+<rect x="378" y="58" width="48" height="40" fill="#fde0dc" stroke="#c0392b" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="402.0" y="73.0" text-anchor="middle">r2</text>
+<text class="t10" x="402.0" y="92.0" text-anchor="middle">4M</text>
+<rect x="432" y="58" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="456.0" y="73.0" text-anchor="middle">r3</text>
+<text class="t10" x="456.0" y="92.0" text-anchor="middle">2M</text>
+<text class="t10" x="274" y="136">rank 2 跳过一次，</text>
+<text class="t10" x="274" y="154">顶着下一步的形状</text>
+<rect x="508" y="14" width="232" height="168" fill="#fafbfc" stroke="#c5cdd6" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="t12b" x="518" y="36">C send / recv 不配对</text>
+<rect x="514" y="58" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="538.0" y="73.0" text-anchor="middle">r0</text>
+<text class="t10" x="538.0" y="92.0" text-anchor="middle">send→1</text>
+<rect x="568" y="58" width="48" height="40" fill="#fde0dc" stroke="#c0392b" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="592.0" y="73.0" text-anchor="middle">r1</text>
+<text class="t10" x="592.0" y="92.0" text-anchor="middle">recv←2</text>
+<rect x="622" y="58" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="646.0" y="73.0" text-anchor="middle">r2</text>
+<text class="t10" x="646.0" y="92.0" text-anchor="middle">AR</text>
+<rect x="676" y="58" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="700.0" y="73.0" text-anchor="middle">r3</text>
+<text class="t10" x="700.0" y="92.0" text-anchor="middle">AR</text>
+<text class="t10" x="518" y="136">只有 r0、r1 先停，r2、r3 被拖住</text>
+<text class="t10" x="518" y="154">FR 里 p2p 条目找不到配对</text>
+<rect x="20" y="196" width="232" height="168" fill="#fafbfc" stroke="#c5cdd6" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="t12b" x="30" y="218">D 两个 comm 交叉等待</text>
+<rect x="26" y="240" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="50.0" y="255.0" text-anchor="middle">r0</text>
+<text class="t10" x="50.0" y="274.0" text-anchor="middle">c1→c2</text>
+<rect x="80" y="240" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="104.0" y="255.0" text-anchor="middle">r1</text>
+<text class="t10" x="104.0" y="274.0" text-anchor="middle">c1→c2</text>
+<rect x="134" y="240" width="48" height="40" fill="#fde0dc" stroke="#c0392b" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="158.0" y="255.0" text-anchor="middle">r2</text>
+<text class="t10" x="158.0" y="274.0" text-anchor="middle">c2→c1</text>
+<rect x="188" y="240" width="48" height="40" fill="#fde0dc" stroke="#c0392b" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="212.0" y="255.0" text-anchor="middle">r3</text>
+<text class="t10" x="212.0" y="274.0" text-anchor="middle">c2→c1</text>
+<text class="t10" x="30" y="318">各自合法、顺序相反</text>
+<text class="t10" x="30" y="336">py-spy：停在不同 PG 的调用上</text>
+<rect x="264" y="196" width="232" height="168" fill="#fafbfc" stroke="#c5cdd6" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="t12b" x="274" y="218">E 崩溃或卡在别处</text>
+<rect x="270" y="240" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="294.0" y="255.0" text-anchor="middle">r0</text>
+<text class="t10" x="294.0" y="274.0" text-anchor="middle">AR 等</text>
+<rect x="324" y="240" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="348.0" y="255.0" text-anchor="middle">r1</text>
+<text class="t10" x="348.0" y="274.0" text-anchor="middle">AR 等</text>
+<rect x="378" y="240" width="48" height="40" fill="#fde0dc" stroke="#c0392b" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="402.0" y="255.0" text-anchor="middle">r2</text>
+<text class="t10" x="402.0" y="274.0" text-anchor="middle">save</text>
+<rect x="432" y="240" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="456.0" y="255.0" text-anchor="middle">r3</text>
+<text class="t10" x="456.0" y="274.0" text-anchor="middle">AR 等</text>
+<text class="t10" x="274" y="318">进程少一个，或它的栈不在 c10d</text>
+<text class="t10" x="274" y="336">FR：它少一条，末条 completed</text>
+<rect x="508" y="196" width="232" height="168" fill="#fafbfc" stroke="#c5cdd6" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="t12b" x="518" y="218">F 网络或硬件断了</text>
+<rect x="514" y="240" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="538.0" y="255.0" text-anchor="middle">r0</text>
+<text class="t10" x="538.0" y="274.0" text-anchor="middle">AR 等</text>
+<rect x="568" y="240" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="592.0" y="255.0" text-anchor="middle">r1</text>
+<text class="t10" x="592.0" y="274.0" text-anchor="middle">AR 等</text>
+<rect x="622" y="240" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="646.0" y="255.0" text-anchor="middle">r2</text>
+<text class="t10" x="646.0" y="274.0" text-anchor="middle">AR 等</text>
+<rect x="676" y="240" width="48" height="40" fill="#f4f4f4" stroke="#9aa5b1" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="700.0" y="255.0" text-anchor="middle">r3</text>
+<text class="t10" x="700.0" y="274.0" text-anchor="middle">AR 等</text>
+<path class="lk" d="M592.0,282 L592.0,294 L646.0,294 L646.0,282" stroke="#c0392b" stroke-width="1.4" stroke-dasharray="4 3" />
+<text class="rd" x="619.0" y="298" text-anchor="middle">✕</text>
+<text class="t10" x="518" y="318">全体一致、都未完成</text>
+<text class="t10" x="518" y="336">NCCL WARN、dmesg 里有错</text>
+<text class="li" x="20" y="394">• 红框是掉队或出错的 rank；A～D 是代码问题，E、F 是环境问题</text>
+<text class="li" x="20" y="413">• 第一步永远是比各 rank 的最后一次操作：一致 → 环境，不一致 → 代码</text>
+</svg>

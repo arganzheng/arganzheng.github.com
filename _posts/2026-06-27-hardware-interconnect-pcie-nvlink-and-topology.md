@@ -5,7 +5,7 @@ title: "通信与互联（02）：硬件互联——PCIe、NVLink、NVSwitch 与
 subtitle: "Hardware Interconnect: PCIe, NVLink, NVSwitch and Network Topology"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-12
+updated: 2026-12-29
 ---
 
 [《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)把一次通信的时间写成 $$T = \alpha + S/\beta$$：α 是固定开销，β 是带宽，S 是字节数；ring all_reduce 在 n 个参与者上的时间是 $$T_{\text{ring}} = 2(n-1)\,\alpha + \frac{2(n-1)}{n}\cdot\frac{S}{\beta}$$。这个模型能算出"8 卡 1 GB 的 all_reduce 在单向 25 GB/s 的链路上大约 70 ms"，但它有两个空位：α 和 β 是多少，取决于数据走的是哪条链路。同一台机器上，两张 GPU 之间的 β（单向）可能是 450 GB/s，也可能是 25 GB/s，也可能只有 10 GB/s，差 40 倍；α 可能是 2 微秒，也可能是 20 微秒。哪一个成立，由硬件拓扑决定。
@@ -318,22 +318,22 @@ cat /proc/cmdline    # 看有没有 intel_iommu=on / amd_iommu=on / iommu=pt
 一台"看起来拓扑完美"的机器，P2P 带宽却明显低于 PCIe 直连，ACS 是第一个要查的。排除 ACS 之后，还有两项 PCIe 设置同样会让带宽上不去，而 `topo -m` 上看不出来：
 
 - **MPS 与 MRRS**：MaxPayloadSize 是一个写 TLP 最多带多少字节，MaxReadRequestSize 是一次读请求最多读多少字节，都在 `lspci -vvv` 的 `DevCtl` 一行里（`MaxPayload 256 bytes, MaxReadReq 4096 bytes`）。网卡发送时要从显存或内存**读**数据，MRRS 太小，同样多的字节要拆成更多次读请求，每次都有往返开销；网卡厂商的调优文档通常建议把网卡的 MaxReadReq 调到 4096（`setpci`）。MPS 由整条路径上最小的那个设备决定，BIOS 设得偏小时整条链路都按小 payload 走。
-- **Relaxed Ordering**：PCIe 默认要求写按顺序到达，开了 Relaxed Ordering 后 root complex 可以让无依赖的写乱序完成，NCCL 的环境变量文档说它在虚拟化环境里对 IB 的性能帮助很大（虚机里写要经 IOMMU 与虚拟化层，保序的代价更高）。它要两边都开：设备的 `DevCtl` 里 `RlxdOrd+`（BIOS 与平台允许），以及注册内存时带上 `IBV_ACCESS_RELAXED_ORDERING`。后一半由 NCCL 做：`src/transport/net_ib.cc` 的 `NCCL_PARAM(IbPciRelaxedOrdering, "IB_PCI_RELAXED_ORDERING", 2)` 默认 2，表示 verbs 库支持（`ibv_reg_mr_iova2` 可用）就自动带上，见[《RDMA 与 GPUDirect》的「Memory Region：lkey 与 rkey」一节](/rdma-and-gpudirect.html#1-memory-regionlkey-与-rkey)。
+- **Relaxed Ordering**：PCIe 默认要求写按顺序到达，开了 Relaxed Ordering 后 root complex 可以让无依赖的写乱序完成，NCCL 的环境变量文档说它在虚拟化环境里对 IB 的性能帮助很大（虚机里写要经 IOMMU 与虚拟化层，保序的代价更高）。它要两边都开：设备的 `DevCtl` 里 `RlxdOrd+`（BIOS 与平台允许），以及注册内存时带上 `IBV_ACCESS_RELAXED_ORDERING`。后一半由 NCCL 做：`src/transport/net_ib/init.cc` 的 `NCCL_PARAM(IbPciRelaxedOrdering, "IB_PCI_RELAXED_ORDERING", 2)` 默认 2，表示 verbs 库支持（`ibv_reg_mr_iova2` 可用）就自动带上，见[《RDMA 与 GPUDirect》的「Memory Region：lkey 与 rkey」一节](/rdma-and-gpudirect.html#1-memory-regionlkey-与-rkey)。
 
 ### 5. NCCL 如何估算 PCIe 带宽
 
 NCCL 不测带宽，它读 `/sys` 里的链路参数然后按公式估算。`src/graph/xml.cc` 的 `ncclTopoGetXmlFromSys` 从每个 PCI 设备目录读 `max_link_speed` 和 `max_link_width`（并与上游端口的值取较小者，因为链路速率由两端中较慢的一方决定）；`src/graph/topo.cc` 的 `ncclTopoAddPci` 用一张表把 GT/s 换成每 lane 的速率，再乘 lane 数：
 
 ```cpp title='topo.cc 里的 kvDictPciGen：按代际与宽度估算 PCIe 带宽'
-// src/graph/topo.cc（NCCL 2.28.9）
+// src/graph/topo.cc（NCCL 2.32.3）
 struct kvDict kvDictPciGen[] = {
-  { "2.5 GT/s", 15 }, { "5 GT/s", 30 }, { "8 GT/s", 60 }, { "16 GT/s", 120 }, { "32 GT/s", 240 },
+  {"2.5 GT/s", 15}, {"5 GT/s", 30}, {"8 GT/s", 60}, {"16 GT/s", 120}, {"32 GT/s", 240},
   // ... 新内核的字符串带 "PCIe" 后缀，另有 "64.0 GT/s PCIe" → 480
   { NULL, 60 /* Default fallback */ } }; // x100 Mbps per lane
 // ...
 if (width == 0) width = 16;
 NCCLCHECK(kvConvertToInt(str, &speed, kvDictPciGen)); // Values in 100Mbps, per lane
-NCCLCHECK(ncclTopoConnectNodes(node, parent, LINK_PCI, width*speed/80.0));
+bw = width * speed / 80.0;   // 之后作为这条 LINK_PCI 边的带宽
 ```
 
 `width*speed/80` 对 PCIe 3.0 x16 是 $$16 \times 60 / 80 = 12$$ GB/s（NCCL 拓扑里的带宽都是单向，下同），4.0 x16 是 24 GB/s，5.0 x16 是 48 GB/s——恰好是理论值 16/32/64 的 75%。`src/graph/topo.h` 里也定义了 `#define PCI_BW 12.0  // PCI Gen3 x16` 作为默认值。由此可知：
@@ -341,7 +341,7 @@ NCCLCHECK(ncclTopoConnectNodes(node, parent, LINK_PCI, width*speed/80.0));
 1. NCCL 假设 PCIe 能达到理论值的四分之三；
 2. 它对 PCIe 的估算只用来**比较路径**和**搜索 ring/tree**（见[《NCCL 架构》的「图搜索：在拓扑上找 ring 与 tree」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#五图搜索在拓扑上找-ring-与-tree)），不是性能承诺。
 
-同一个文件里跨 CPU 的互联带宽按 CPU 型号取常量：`BDW_QPI_BW 6.0`、`SKL_QPI_BW 10.0`、`SRP_QPI_BW 22.0`、`ERP_QPI_BW 40.0`（Intel 各代）、`AMD_BW 16.0`、`ARM_BW 6.0`——这就是第一章表里"跨 socket 路径 NCCL 按单向 6–40 GB/s 估算"的来源。
+同一个文件里跨 CPU 的互联带宽按 CPU 型号取常量：`BDW_QPI_BW 6.0`、`SKL_QPI_BW 10.0`、`SRP_QPI_BW 22.0`、`ERP_QPI_BW 40.0`（Intel 各代）、`AMD_ZEN12_BW 16.0`、`AMD_ZEN34_BW 24.0`、`AMD_ZEN5_BW 32.0`（AMD 各代）、`ARM_BW 6.0`——这就是第一章表里"跨 socket 路径 NCCL 按单向 6–40 GB/s 估算"的来源。
 
 ## 三、NVLink 与 NVSwitch
 
@@ -459,7 +459,7 @@ NCCL 从 2.17 起支持 NVLS 算法，`src/transport/nvls.cc` 里 `NCCL_PARAM(Nv
 `src/graph/topo.h` 里定义了 NCCL 对每代 NVLink **每链路单向**带宽的估算：
 
 ```cpp title='topo.h 里每代 NVLink 每链路单向带宽'
-// src/graph/topo.h（NCCL 2.28.9）
+// src/graph/topo.h（NCCL 2.32.3）
 #define LOC_BW 5000.0
 #define SM60_NVLINK_BW 18.0
 #define SM70_NVLINK_BW 20.0
@@ -467,6 +467,7 @@ NCCL 从 2.17 起支持 NVLS 算法，`src/transport/nvls.cc` 里 `NCCL_PARAM(Nv
 #define SM90_NVLINK_BW 20.6
 #define SM86_NVLINK_BW 12.0
 #define SM100_NVLINK_BW 40.1
+#define RUBIN_NVLINK_BW 31.2
 #define PCI_BW 12.0           // PCI Gen3 x16
 // ...
 #define NET_BW 12.0           // 100Gbit
@@ -647,7 +648,7 @@ Legend:
 **为什么 NCCL 为 GPU0 选 NIC0 而不是 NIC4**：NCCL 在初始化时为每张 GPU 计算到每张网卡的路径类型与带宽（`src/graph/paths.cc` 的 `ncclTopoComputePaths`），然后 `src/graph/topo.cc` 的 `ncclTopoGetLocalNet` 调用 `ncclTopoGetLocal(system, GPU, gpu, NET, ...)` 挑出"带宽最大、带宽相同时路径类型最近"的那一组网卡：
 
 ```cpp title='ncclTopoGetLocal：按带宽与路径类型挑最近的网卡'
-// src/graph/topo.cc（NCCL 2.28.9）ncclTopoGetLocal，删节
+// src/graph/topo.cc（NCCL 2.32.3）ncclTopoGetLocal，删节
 int minType = PATH_DIS;
 float maxBw = 0;
 for (int i=0; i<system->nodes[resultType].count; i++) {
@@ -722,9 +723,9 @@ $ lspci -tv
 
 ### 6. NCCL 的路径类型：同一套词汇
 
-NCCL 内部对路径的分类与 `nvidia-smi` 几乎一一对应，定义在 `src/graph/topo.h`（NCCL 2.28.9）：
+NCCL 内部对路径的分类与 `nvidia-smi` 几乎一一对应，定义在 `src/include/graph.h`（NCCL 2.32.3）：
 
-```cpp title='topo.h 里的路径类型：PATH_LOC 到 PATH_PXN'
+```cpp title='graph.h 里的路径类型：PATH_LOC 到 PATH_PXN'
 #define PATH_LOC 0   // Local (myself)
 #define PATH_NVL 1   // Connection traversing NVLink
 #define PATH_NVB 2   // Connection through NVLink using an intermediate GPU
@@ -822,19 +823,19 @@ flowchart TB
 NCCL 自己也做这件事，而且做得很克制。`src/graph/xml.cc` 的 `ncclTopoGetXmlFromCpu` 从 `/sys/devices/system/node/node<N>/cpumap` 读出每个 NUMA 节点的 CPU 掩码存进拓扑；`src/graph/topo.cc` 的 `ncclTopoGetCpuAffinity` 在初始化时计算本 rank 应该用哪些 CPU：
 
 ```cpp title='ncclTopoGetCpuAffinity：进程亲和与 GPU 所在 NUMA 的交集'
-// src/graph/topo.cc（NCCL 2.28.9）ncclTopoGetCpuAffinity，删节
+// src/graph/topo.cc（NCCL 2.32.3）ncclTopoGetCpuAffinity，删节
 NCCL_PARAM(IgnoreCpuAffinity, "IGNORE_CPU_AFFINITY", 0);
 
-ncclResult_t ncclTopoGetCpuAffinity(struct ncclTopoSystem* system, int rank, cpu_set_t* affinity) {
+ncclResult_t ncclTopoGetCpuAffinity(struct ncclTopoSystem* system, int rank, ncclAffinity* affinity) {
   // ... 找到本 rank 的 GPU 以及离它最近的 CPU 节点（ncclGetLocalCpu）
-  cpu_set_t mask;
-  SYSCHECK(sched_getaffinity(0, sizeof(cpu_set_t), &mask), "sched_getaffinity");  // 进程当前的亲和
-  cpu_set_t cpuMask = cpu->cpu.affinity;                                           // GPU 所在 NUMA 节点的 CPU
-  cpu_set_t finalMask;
+  ncclAffinity mask;                               // Linux 上就是 cpu_set_t
+  NCCLCHECK(ncclOsGetAffinity(&mask));             // 进程当前的亲和（sched_getaffinity）
+  ncclAffinity cpuMask = cpu->cpu.affinity;        // GPU 所在 NUMA 节点的 CPU
+  ncclAffinity finalMask;
   if (ncclParamIgnoreCpuAffinity())
     finalMask = cpuMask;             // 忽略进程已有的亲和，直接用 GPU 的
   else
-    CPU_AND(&finalMask, &mask, &cpuMask);  // 取交集：只在用户允许的范围内选靠近 GPU 的核
+    finalMask = ncclOsCpuAnd(mask, cpuMask);  // 取交集：只在用户允许的范围内选靠近 GPU 的核
   // ...
   INFO(NCCL_INIT, "%s: %s", __func__, msg);   // 日志：Affinity for GPU 0 is 0-31,64-95. (GPU affinity = ... ; CPU affinity = ...)
 ```
@@ -977,7 +978,7 @@ flowchart TB
 
 它的依据正是第四章的分析：GPU i 用 NIC i，所以跨节点的流量天然按 GPU 编号分成了 8 股互不干扰的流。在 rail-optimized 网络里，节点 A 的 GPU0 到节点 B 的 GPU0 的流量只经过 leaf 0，**一跳**，不上 spine；只有 GPU0 到 GPU3 这种跨 rail 的流量才需要经 spine 绕行（两跳、三段链路，且与其他跨 rail 流争抢 spine 带宽）。而分层 all_reduce 的节点间阶段恰好是"每台机器的 GPU i 与其他机器的 GPU i 通信"，全部落在同一条 rail 内。结果：节点间通信的大部分流量只走 leaf，spine 层可以做更高的超额订阅而不影响 all_reduce，延迟少一跳。
 
-NCCL 对此有明确的配合。当一个 GPU 需要发给的目标 GPU 不在同一 rail 上时，它可以先经 NVLink 把数据交给本机同 rail 的那张 GPU，再由它的网卡发出——`src/graph/topo.h` 里的 `PATH_PXN`（"Connection between a GPU and a NIC using an intermediate GPU. Used to enable rail-local, aggregated network send/recv operations"）就是这条路径，`src/graph/paths.cc` 里 `NCCL_PARAM(PxnDisable, "PXN_DISABLE", 0)` 控制它。跨 rail 的成本从"经 spine 的网络跳"变成"一次 NVLink 转发"，NVLink 比网卡快 9 倍，这笔账划得来。`NCCL_CROSS_NIC`（`src/graph/search.cc`，默认 2 = 自动）控制 ring 的两端是否允许落在不同网卡上，它的取值也与网络是否 rail-optimized 相关。
+NCCL 对此有明确的配合。当一个 GPU 需要发给的目标 GPU 不在同一 rail 上时，它可以先经 NVLink 把数据交给本机同 rail 的那张 GPU，再由它的网卡发出——`src/include/graph.h` 里的 `PATH_PXN`（"Connection between a GPU and a NIC using an intermediate GPU. Used to enable rail-local, aggregated network send/recv operations"）就是这条路径，`src/graph/paths.cc` 里 `NCCL_PARAM(PxnDisable, "PXN_DISABLE", 0)` 控制它。跨 rail 的成本从"经 spine 的网络跳"变成"一次 NVLink 转发"，NVLink 比网卡快 9 倍，这笔账划得来。`NCCL_CROSS_NIC`（`src/graph/search.cc`，默认 2 = 自动）控制 ring 的两端是否允许落在不同网卡上，它的取值也与网络是否 rail-optimized 相关。
 
 ### 3. 对任务调度的意义
 
@@ -1092,7 +1093,7 @@ Table: 比一比：差距的解释与检查清单
 - PCIe 是树：root complex → switch → endpoint。同 switch 下的 P2P 在 switch 内转发（`PIX`/`PXB`），经 root complex（`PHB`/`NODE`）带宽打折且可能不支持，跨 socket（`SYS`）最差。ACS 会把 switch 内的 P2P 强制重定向到 root complex，是"拓扑完美但 P2P 慢"的首要嫌疑。
 - NVSwitch 让 8 卡任意两两之间都能用满全部 NVLink 链路（`NV12`/`NV18` 清一色），节点内 β 是常数。NVLink 上的 all_reduce 在几 MB 之后就是带宽主导，因为 β 大、α 小、且没有 CPU proxy 参与；NVLink SHARP（NVLS）在 Hopper 起让交换机做归约，busbw 可以超过 ring 的理论系数。
 - 8 卡配 8 张网卡、每张网卡的速率约为 GPU PCIe 链路的 78%（HDR/4.0、NDR/5.0、800G/6.0 都是这个比例），每张 GPU 与自己的网卡同 switch。整机 NVLink 交换容量是网卡总带宽的 7–9 倍（单向标称 450 GB/s 对 50 GB/s 是 9 倍，按 NCCL 可用估算 371 GB/s 是 7.4 倍），这是分层算法的物理依据。RoCE v2 必须配 PFC + ECN，否则 Go-Back-N 重传让带宽崩塌。
-- `nvidia-smi topo -m` 的六个等级 `NV#`/`PIX`/`PXB`/`PHB`/`NODE`/`SYS` 与 NCCL `src/graph/topo.h` 的 `PATH_NVL`/`PATH_PIX`/`PATH_PXB`/`PATH_PHB`/`PATH_SYS` 一一对应；`NCCL_P2P_LEVEL` 与 `NCCL_NET_GDR_LEVEL` 的默认边界都是 `PXB`，即"不跨 CPU"。NCCL 为 GPU 选网卡的规则是"带宽最大、其次路径最近"（`ncclTopoGetLocal`），所以 GPU0 选 `PIX` 的 NIC0 而不是 `SYS` 的 NIC4。
+- `nvidia-smi topo -m` 的六个等级 `NV#`/`PIX`/`PXB`/`PHB`/`NODE`/`SYS` 与 NCCL `src/include/graph.h` 的 `PATH_NVL`/`PATH_PIX`/`PATH_PXB`/`PATH_PHB`/`PATH_SYS` 一一对应；`NCCL_P2P_LEVEL` 与 `NCCL_NET_GDR_LEVEL` 的默认边界都是 `PXB`，即"不跨 CPU"。NCCL 为 GPU 选网卡的规则是"带宽最大、其次路径最近"（`ncclTopoGetLocal`），所以 GPU0 选 `PIX` 的 NIC0 而不是 `SYS` 的 NIC4。
 - NUMA 亲和影响的是 proxy 线程与 host staging buffer，不影响 NVLink 路径。NCCL 默认取"进程亲和 ∩ GPU 所属节点 CPU"，交集为空时放弃；`NCCL_IGNORE_CPU_AFFINITY=1` 强制用 GPU 的；`NCCL_PROXY_CPUSET` 钉 proxy 线程。
 - 数据必须经主机内存的两种情况：节点内 P2P 不可用（走 SHM）、节点间 GDR 不可用（走 host staging）。两者都多一次 PCIe 传输和 5–10 µs 的延迟。
 - 集群级：fat-tree 的超额订阅让跨 leaf 的 β 不再是常数；rail-optimized 把同编号 GPU 的流量收在同一台 leaf 下一跳完成，NCCL 用 PXN 经 NVLink 转发跨 rail 流量；任务应整机、同 leaf 组分配，GPU–NIC 映射必须一致。
@@ -1114,11 +1115,12 @@ Table: 比一比：差距的解释与检查清单
 
 ### 3. 本篇涉及的源码与工具位置
 
-以 NCCL 2.28.9 的源码树为准（更新的版本目录可能调整，以你手上的版本为准）。
+以 NCCL 2.32.3 的源码树为准。
 
 | 位置 | 内容 |
 |---|---|
-| `src/graph/topo.h` | `PATH_LOC`/`PATH_NVL`/`PATH_NVB`/`PATH_C2C`/`PATH_PIX`/`PATH_PXB`/`PATH_P2C`/`PATH_PXN`/`PATH_PHB`/`PATH_SYS`/`PATH_NET`/`PATH_DIS` 路径类型<br/>`SM80_NVLINK_BW`/`SM90_NVLINK_BW`/`SM100_NVLINK_BW`、`PCI_BW`、`*_QPI_BW`、`AMD_BW`、`NET_BW` 带宽常量<br/>`ncclTopoNVLinkBw` |
+| `src/include/graph.h` | `PATH_LOC`/`PATH_NVL`/`PATH_NVB`/`PATH_C2C`/`PATH_PIX`/`PATH_PXB`/`PATH_P2C`/`PATH_PXN`/`PATH_PHB`/`PATH_SYS`/`PATH_NET`/`PATH_DIS` 路径类型 |
+| `src/graph/topo.h` | `SM80_NVLINK_BW`/`SM90_NVLINK_BW`/`SM100_NVLINK_BW`、`PCI_BW`、`*_QPI_BW`、`AMD_ZEN*_BW`、`NET_BW` 带宽常量<br/>`ncclTopoNVLinkBw` |
 | `src/graph/topo.cc` | `topoPathTypeStr[]`<br/>`kvDictPciGen[]` 与 `ncclTopoAddPci`（PCIe 带宽 = width×speed/80）<br/>`ncclTopoAddNvLinks`（NVLink 带宽 = count×每链路）<br/>`ncclTopoGetInterCpuBw`<br/>`ncclTopoGetLocal`、`ncclTopoGetLocalNet`（为 GPU 选网卡）<br/>`ncclTopoGetCpuAffinity` 与 `NCCL_PARAM(IgnoreCpuAffinity, "IGNORE_CPU_AFFINITY", 0)`<br/>`ncclTopoGetSystem` 读 `NCCL_TOPO_FILE` / 写 `NCCL_TOPO_DUMP_FILE` |
 | `src/graph/xml.cc` | `ncclTopoGetXmlFromSys`（读 `/sys/bus/pci/devices/*/{max_link_speed,max_link_width,numa_node}`）<br/>`ncclTopoGetXmlFromCpu`（读 `/sys/devices/system/node/node*/cpumap`）<br/>`ncclTopoFillGpu`、`ncclTopoFillNet` |
 | `src/graph/paths.cc` | `ncclTopoComputePaths`<br/>`ncclTopoCheckP2p`（默认 `p2pLevel = PATH_PXB`）与 `NCCL_P2P_LEVEL`/`NCCL_P2P_DISABLE`（经 `ncclGetLevel`）<br/>`ncclTopoCheckGdr`（默认 `netGdrLevel = PATH_PXB`）与 `NCCL_NET_GDR_LEVEL`<br/>`NCCL_PARAM(PxnDisable, "PXN_DISABLE", 0)`<br/>`ncclGetLocalCpu` |

@@ -1,0 +1,43 @@
+# 改前 / 改后 for /versions/pytorch-communication-stack-processgroupnccl-and-streams/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第三章第 1 节：communicator 什么时候建"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "从「第一次通信时懒创建、按 deviceKey 缓存」改成「建组时就创建，一个组一个 communicator」；send / recv 与集合通信共用它，补了分开发会成环等待的图。"
+    why: "PyTorch 2.16.0 的 `nccl` 后端换成 `nccl2/` 实现，缓存表和 deviceKey 都没有了。"
+  - title: "第五章第 3 节：输入 tensor 怎样保活"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "对象名、归还时机按 `InputTensorShelf` 重写，补了一张「谁持有 shelf」的图。"
+    why: "新实现里 shelf 由 Work 与队列共同持有，回收路径和旧版不同。"
+  - title: "第六章第 5 节：合并通信省什么"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "结论改成：`_coalescing_manager` 省 Python 往返和 Flight Recorder 条目，不省 kernel launch；真正省延迟项的是 DDP bucket。"
+    why: "2.16.0 的 `allreduce_coalesced` 逐个 tensor 调 `all_reduce`，外面没有 `ncclGroupStart/End`。"
+  - title: "第八章第 1、2 节：watchdog"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "两条边线程改成一条；轮询从 100 ms 改成 1 s；每轮的检查顺序和代码摘录重写。"
+    why: "新实现没有 heartbeat 线程，watchdog 的逻辑也换了。"
+  - title: "第八章第 4 节：哪些 rank 会留下 dump"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "原来讲 heartbeat monitor，换成「谁会写 Flight Recorder 文件」：发现超时的 rank 自己写，没有未完成通信的 rank 可能没有文件。"
+    why: "跨 rank 的 dump 广播取消了，排障时缺哪个文件本身就是线索。"
+removed:
+  - item: "heartbeat monitor 及其「8～16 分钟才发现」的图"
+    status: 删了
+    why: "2.16.0 没有这条线程"
+  - item: "communicator 的懒创建、deviceKey 与 `devNCCLCommMap_`"
+    status: 删了
+    why: "建组时就创建 communicator，缓存表不存在了"
+  - item: "`batch_isend_irecv` 第一次 send 时先关掉 group 再建 communicator 的图"
+    status: 删了
+    why: "communicator 已提前建好，不再有这一步；换成分开发与批量发的对比图"
+  - item: "经 TCPStore 广播 dump 信号"
+    status: 删了
+    why: "改成每个 rank 自己写，见第八章第 4 节"
+  - item: "只对旧实现有效的环境变量（心跳、`AVOID_RECORD_STREAMS`、`COORD_CHECK_MILSEC` 等）"
+    status: 删了
+    why: "2.16.0 不再读取，速查表换成仍有效的"
