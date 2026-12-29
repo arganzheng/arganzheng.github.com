@@ -1,0 +1,52 @@
+# 改前 / 改后 for /versions/thousand-gpu-configuration-and-mfu-tuning/2026-12-12/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 7 节：预期 step 时间"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "理论计算时间从 2.0 s 改为 1.86 s，各项随之重算，合计从 4.0–4.4 s 改为 3.7–4.1 s。"
+    why: "注意力的 FLOP 按因果掩码减半（12Lhs 改为 6Lhs），与《训练任务的状态解剖》以及 Megatron、torchtitan 的算法一致。"
+  - title: "第六章第 9 节：缺的 10 个点去了哪里"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "42% 对应 4.43 s，32% 对应 5.81 s；七项增量重算，表里补一行「七项之外 0.59 s」，配置错误从约 6 个点改为约 7 个点，瀑布图重画。"
+    why: "FLOP 口径变了；另外旧表各项加起来对不上总时间。"
+  - title: "第四章第 3 节：重计算"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "三种 AC 类换成按 region 点名的四种写法，新增一张「一个 Llama block 的 14 步在四种策略下各放在哪」的图。"
+    why: "v0.5.0 用 torch_remat 按 region 名决定保存还是重算，FullAC、SelectiveAC、MemoryBudgetAC 都没有了。"
+  - title: "第四章第 4 节：激活 offload"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "补 torchtitan 的激活 offload：官方配置、搬运时机、哪些不搬，并说明 GB300 的实测数字不能搬到 H100。"
+    why: "旧版没有这个功能；GB300 的 CPU–GPU 带宽约是 PCIe 5.0 的三倍，直接引用会误导。"
+  - title: "第七章第 3 节：torch.compile"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "改成「编译停在哪一层」：torchtitan 只编译小函数，DeepCompile 编译整图并把 ZeRO 通信放进图里，Megatron 不编译。补对照表和两轮编译的流程图。"
+    why: "torchtitan 去掉了整块编译；旧文「DeepSpeed 没有 compile 集成」不对。"
+  - title: "第七章第 4 节：CUDA graph"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "写清三条约束、torchtitan 默认打开、重放时 trace 里没有 CPU 事件。"
+    why: "它现在默认打开，会让第六章靠 CPU 事件做的分桶失效，测量前要先关掉。"
+  - title: "第七章第 1 节：FP8"
+    old: c7-old.webp
+    new: c7-new.webp
+    what: "H100 上只剩 Megatron 加 Transformer Engine 一条路；step 时间减少的比例从 20–25% 重算为 14–19%。"
+    why: "torchtitan 去掉了 Float8，低精度只支持 Blackwell；旧的比例与它自己的前提算不拢。"
+  - title: "第九章第 2 节：sweep/recipes.py"
+    old: c8-old.webp
+    new: c8-new.webp
+    what: "按 v0.5.0 的配置接口重写，维度换成 TP、重计算、CUDA graph 三项的组合，另加 offload 和异步 TP。"
+    why: "旧的配置字段都不存在了。这份代码没有在 GPU 上运行过。"
+removed:
+  - item: "MemoryBudgetAC 与 activation_memory_budget"
+    status: "删了"
+    why: "torchtitan v0.5.0 没有这个策略；近似的做法是用 collect_trace() 量每个 region 再点名重算"
+  - item: "TP → AC → compile → FSDP 的次序及三条理由"
+    status: "删了"
+    why: "次序的约束来自整块编译；现在编译范围在这几步之外，正文写了新的顺序"
+  - item: "torchao 的 Float8LinearConverter"
+    status: "删了"
+    why: "torchtitan 已去掉，正文改写 MXFP8 与 NVFP4 的硬件要求"

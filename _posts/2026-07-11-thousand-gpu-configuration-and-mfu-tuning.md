@@ -5,12 +5,10 @@ title: "大规模训练工程（07）：千卡配置实战——并行搭配、m
 subtitle: "Configuring a Thousand-GPU Job: Parallelism, Micro-batch, Recompute and MFU"
 tags: [Megatron, torchtitan, Distributed Training, MFU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 torchtitan v0.3.0（2026-09-02）发布于本文日期之后。
-
-> **更新 @2026-09-06**：本文 torchtitan 部分基于 v0.3.0 刷新；其余源码引用仍以 PyTorch 2.13.0 / Megatron Core 0.18.0 为准。
+> **更新 @2026-12-29**：版本换到 Megatron Core 0.21.0、torchtitan v0.5.0、DeepSpeed 0.20.4、PyTorch 2.16.0。变了的结论：注意力 FLOP 按因果 mask 计 $$6Lhs$$，理论 step 时间从 2.0 s 改为 1.86 s，后面的 MFU 数字随之重算；torchtitan 默认几乎不重算矩阵乘法，并支持激活 offload；整 block 编译与 H100 上的 Float8 已从 torchtitan 移除；CUDA graph 支持 PP。
 
 [《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)把一个训练任务拆成了四种状态，[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)把并行策略拆成了"复制还是切分"的选择，[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)把三个框架拆成了"一个 bf16 参数的一生"。这些是零件。本篇把零件装回去：拿到一份模型规格和一份集群规格，坐下来算出一组配置，跑起来，然后面对那个所有人都会遇到的数字——**MFU 比预期低了 10 个点**。
 
@@ -28,7 +26,7 @@ updated: 2026-12-11
 - 推导出的显存与时间是账本数字，不是实测。
 - 第六章那张"32% 是怎么来的"的表是**构造的示例**，用来演示拆解方法，不是任何一台集群的实测。
 
-源码以 Megatron Core 0.18.0、PyTorch 2.13.0 为准，torchtitan 依更新声明以 v0.3.0 为准。
+源码以 Megatron Core 0.21.0、torchtitan v0.5.0、DeepSpeed 0.20.4、PyTorch 2.16.0 为准。
 
 ## 一、总览
 
@@ -58,7 +56,7 @@ flowchart TB
         BRK["<b>七项损失拆解（第六章）</b><br/>• 气泡、未重叠通信、重计算<br/>• 数据等待、kernel 效率、CPU 发射<br/>• straggler"]
         FIX{"超支的是哪一类？"}
         HW["<b>隔离坏节点后重跑</b><br/>• 开训前的体检脚本<br/>• 把坏节点换掉"]
-        PERF["<b>再榨一层：融合、FP8、编译（第七章）</b><br/>• 融合是无风险基线<br/>• FP8 只快 GEMM<br/>• CUDA Graph 只治 CPU 发射"]
+        PERF["<b>再榨一层：融合、FP8、编译（第七章）</b><br/>• 融合是无风险基线<br/>• FP8 只快 GEMM<br/>• CUDA graph 只治 CPU 发射"]
         OVL -->|"开关打开，先存一份基准"| BASE
         BASE --> OK
         OK -- "没到" --> BRK
@@ -73,7 +71,7 @@ flowchart TB
     MEM -- "放得下" --> OVL
     FIX -- "结构或 batch 不对" --> PAR
     PERF -->|"这份配置要跑几周"| LOCK
-    LOCK -->|"第二章的推导与第六章的拆解做成工具，先在 8 卡上验证"| LED["<b>train-ledger：8 卡测七项、外推到 1024 卡（第九章）</b><br/>• sweep：TP × AC × compile 的配置矩阵<br/>• mfu_breakdown.py 把 trace 按七项分桶<br/>• extrapolate.py 用账本把比率搬到千卡"]
+    LOCK -->|"第二章的推导与第六章的拆解做成工具，先在 8 卡上验证"| LED["<b>train-ledger：8 卡测七项、外推到 1024 卡（第九章）</b><br/>• sweep：TP × 重计算 × CUDA graph 的配置矩阵<br/>• mfu_breakdown.py 把 trace 按七项分桶<br/>• extrapolate.py 用账本把比率搬到千卡"]
     classDef dec fill:#fff7e0,stroke:#c8a038;
     classDef act fill:#e8f2ff,stroke:#3d6fb4;
     classDef out fill:#e8f5e9,stroke:#2e7d32;
@@ -120,7 +118,8 @@ Table: 本篇用到的符号
 三条结论：
 
 - **每参数 16 字节**：bf16 参数 2 + bf16 梯度 2 + fp32 主参数 4 + Adam 一阶矩 4 + 二阶矩 4。Megatron 默认用 fp32 累积梯度（`--accumulate-allreduce-grads-in-fp32`），梯度项变成 4 字节，合计 18；本篇按 Megatron 的路径用 18，按 FSDP2 的路径用 16。
-- **每 token 6N FLOP**（前向 2、反向 4），再加注意力的 $$12Lhs$$。Megatron `megatron/training/training.py` 的 `num_floating_point_operations()` 与 torchtitan `torchtitan/models/utils.py` 的 `get_dense_model_nparams_and_flops()` 都是这个式子（后者不计输入 embedding 的参数）。MFU 按 PaLM 论文的定义，不计重计算的 FLOP。
+- **每 token $$6N$$ FLOP**（前向 2、反向 4），再加因果注意力的 $$6Lhs$$。推导见《训练任务的状态解剖》的[「算力账：6N 与注意力项」](/training-state-anatomy-memory-and-mfu.html#六算力账6n-与注意力项)；$$N$$ 只算参与 GEMM 的参数，不含输入 embedding。Megatron `megatron/training/training.py` 的 `num_floating_point_operations()` 与 torchtitan `torchtitan/models/common/flops.py` 都按这个口径算。MFU 按 PaLM 论文的定义，不计重计算的 FLOP。
+
 - **每层激活**：Korthikanti et al. 2022 给出无并行时每层 $$sbh\left(34 + 5\frac{as}{h}\right)$$ 字节；TP 加序列并行后除以 $$t$$；用 FlashAttention 后 $$5as/h$$ 项基本消失，本篇取 $$34sbh/t$$。**流水线气泡率** $$\frac{p-1}{m}$$，交错（interleaved）调度下再除以每卡的虚拟 stage 数 $$v$$。
 
 四种并行的每 step 每卡通信量（[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)的五元组只取"量"这一列）：
@@ -197,17 +196,17 @@ Table: 本篇的旋钮与量：谁决定、活在哪、活多久、谁能看见
 
 同一件事三个框架各有各的名字，本篇正文以 Megatron 和 torchtitan 为主：
 
-| 配置项 | Megatron Core 0.18.0 | DeepSpeed 0.19.2 | torchtitan v0.3.0 |
+| 配置项 | Megatron Core 0.21.0 | DeepSpeed 0.20.4 | torchtitan v0.5.0 |
 |---|---|---|---|
-| 并行度 | `--tensor-model-parallel-size`<br/>`--pipeline-model-parallel-size`<br/>`--context-parallel-size` | TP 需模型侧支持；PP 用 `PipelineModule`<br/>ZeRO stage 决定 DP 形态 | `ParallelismConfig.tensor_parallel_degree` / `pipeline_parallel_degree` / `data_parallel_shard_degree` / `data_parallel_replicate_degree` / `context_parallel_degree` |
-| micro-batch | `--micro-batch-size` / `--global-batch-size`<br/>m 由 `num_microbatches_calculator` 算 | `train_micro_batch_size_per_gpu` / `gradient_accumulation_steps` | `TrainingConfig.local_batch_size` / `global_batch_size`<br/>PP 下再由 `pipeline_parallel_microbatch_size` 切 |
-| 重计算 | `TransformerConfig.recompute_granularity` / `recompute_method` / `recompute_num_layers` / `recompute_modules` | `activation_checkpointing` 段（`partition_activations`、`cpu_checkpointing`） | `activation_checkpoint` 子命令：selective / full / memory-budget / none（`activation_checkpoint.py`） |
-| 重叠 | `DistributedDataParallelConfig.overlap_grad_reduce` / `overlap_param_gather`<br/>`ModelParallelConfig.tp_comm_overlap` / `overlap_p2p_comm` | ZeRO `overlap_comm`<br/>`stage3_prefetch_bucket_size` | FSDP2 隐式预取 + `set_modules_to_forward_prefetch`<br/>`CompileConfig.enable_async_tensor_parallel` |
-| 编译 / 低精度 | `--fp8`（TE）<br/>`cuda_graph_impl` | 无原生 compile 集成 | `CompileConfig.enable`（per-block）<br/>`Float8LinearConverter` |
+| 并行度 | `--tensor-model-parallel-size`<br/>`--pipeline-model-parallel-size`<br/>`--context-parallel-size` | TP 用 AutoTP 或模型侧实现；PP 用 `PipelineModule`<br/>ZeRO stage 决定 DP 形态 | `ParallelismConfig.tensor_parallel_degree` / `pipeline_parallel_degree` / `data_parallel_shard_degree` / `data_parallel_replicate_degree` / `context_parallel_degree` |
+| micro-batch | `--micro-batch-size` / `--global-batch-size`<br/>m 由 `num_microbatches_calculator` 算 | `train_micro_batch_size_per_gpu` / `gradient_accumulation_steps` | 按 token 数定：`TrainingConfig.num_tokens_per_microbatch_per_dp_rank` / `num_tokens_per_train_step`<br/>PP 的 micro-batch 个数是 `num_pp_microbatches` |
+| 重计算 | `TransformerConfig.recompute_granularity` / `recompute_method` / `recompute_num_layers` / `recompute_modules` | `activation_checkpointing` 段（`partition_activations`、`cpu_checkpointing`） | `activation_remat`：`None` / `DefaultActivationRematConfig` / `FullActivationRematConfig` / 自己点名 region（`activation_remat.py`） |
+| 重叠 | `DistributedDataParallelConfig.overlap_grad_reduce` / `overlap_param_gather`<br/>`ModelParallelConfig.tp_comm_overlap` / `overlap_p2p_comm` | ZeRO `overlap_comm`<br/>`stage3_prefetch_bucket_size` | FSDP2 隐式预取 + `set_modules_to_forward_prefetch`<br/>`AsyncTensorParallelTransform` |
+| 编译 / 低精度 | `--fp8`（TE）<br/>`cuda_graph_impl` | DeepCompile：`compile.deepcompile`（默认关） | `LocalCompileConfig`（只编译小函数）<br/>`disable_accelerator_graphs`（CUDA graph 默认开）<br/>MXFP8 / NVFP4 要 Blackwell |
 
 Table: 三框架在配置面上的对照
 
-DeepSpeed 这一列后文不再展开：它的配置面是 JSON，概念与 Megatron 的 ZeRO-1 一致，重计算沿用 `deepspeed/runtime/activation_checkpointing/checkpointing.py`，读者按对照表映射即可。
+DeepSpeed 这一列后文只在第七章展开 DeepCompile：它的配置面是 JSON，概念与 Megatron 的 ZeRO-1 一致，重计算沿用 `deepspeed/runtime/activation_checkpointing/checkpointing.py`，读者按对照表映射即可。
 
 ### 6. 本文的章节安排
 
@@ -215,10 +214,10 @@ DeepSpeed 这一列后文不再展开：它的配置面是 JSON，概念与 Mega
 |---|---|---|
 | 二 | 从规格推配置 | 70B / 1024 H100 的四步推导：TP → PP → DP → CP<br/>三个候选<br/>推导表<br/>预期 MFU 与 step 时间 |
 | 三 | global batch、micro-batch 与梯度累积 | 三个量的关系 · micro-batch 的两头约束 · 三框架里它们叫什么 |
-| 四 | 激活重计算与 offload | 三种策略的代价 · Megatron 参数族 · `torch.utils.checkpoint` 与 torchtitan 的三种 AC · offload |
+| 四 | 激活重计算与 offload | 三种策略的代价 · Megatron 参数族 · `torch.utils.checkpoint` 与 torchtitan 按 region 的重计算 · offload |
 | 五 | 通信与计算的重叠 | DP reduce · TP 通信 · PP p2p 各自怎么重叠 · 重叠失败的五种原因 |
 | 六 | MFU 损失的七项拆解 | 每项的现象、在 profiler 时间线上的形状、测法与处置 · 回答"缺的 10 个点" |
-| 七 | 融合、低精度与编译 | TE FP8 · 融合 kernel · `torch.compile` per-block 与 FSDP2/TP 的兼容 · CUDA Graph |
+| 七 | 融合、低精度与编译 | TE FP8 · 融合 kernel · `torch.compile` 编译到哪一层：Local Compile 与 DeepCompile · CUDA graph |
 | 八 | 配置纪律 | 版本控制 · 前后基准 · 变更留痕 |
 | 九 | train-ledger：8 卡测七项、外推到 1024 卡 | `sweep/` 配置矩阵<br/>`mfu_breakdown.py` 七项分桶与应看到的定性规律<br/>`extrapolate.py` 外推到 1024 卡 |
 | 十 | 本文小结 | 要点 · 源码位置 |
@@ -237,7 +236,7 @@ Table: 本文的章节安排
 三个与配置无关的数：
 
 - **静态状态总量**：$$70.6\text{B} \times 18 \approx 1.27\text{ TB}$$（Megatron 路径）；平均到 1024 卡是 1.24 GB/卡——只要状态被充分切分，静态状态不是问题；问题在于**怎么切**决定通信量。
-- **每 step FLOP**：每 token $$6 \times 69.5\text{B} + 12 \times 80 \times 8192 \times 8192 \approx 4.17 \times 10^{11} + 0.64 \times 10^{11} = 4.81 \times 10^{11}$$；每 step $$4.81 \times 10^{11} \times 4.19 \times 10^6 \approx 2.02 \times 10^{18}$$。分到 1024 卡、按 989 TFLOPS 标称，**理论下限 2.0 s/step**。MFU 42% 对应 4.75 s/step、约 88 万 token/s；32% 对应 6.2 s/step、约 68 万 token/s。
+- **每 step FLOP**：每 token $$6 \times 69.5\text{B} + 6 \times 80 \times 8192 \times 8192 \approx 4.17 \times 10^{11} + 0.32 \times 10^{11} = 4.49 \times 10^{11}$$；每 step $$4.49 \times 10^{11} \times 4.19 \times 10^6 \approx 1.88 \times 10^{18}$$。分到 1024 卡、按 989 TFLOPS 标称，**理论下限 1.86 s/step**。MFU 42% 对应 4.43 s/step、约 95 万 token/s；32% 对应 5.81 s/step、约 72 万 token/s。
 - **每层每 micro-batch 激活**（$$b=1$$、TP=8 + SP、FlashAttention）：$$34 \times 8192 \times 8192 / 8 \approx 285\text{ MB}$$。SwiGLU 的两个 3.5h 中间量比论文假设的 GELU 4h 多存一份，账本在这个数上预留 20% 余量。
 
 ### 2. 第一步：TP
@@ -285,13 +284,13 @@ $$d = 1024 / (8p)$$：候选 A 是 32，B 是 64。每条流水线每 step 处�
 
 气泡率：A 非交错 $$3/16 = 18.8\%$$，B 是 $$1/8 = 12.5\%$$——都太高。交错调度取 $$v=4$$（A 每 chunk 5 层，B 每 chunk 10 层）：A 降到 $$3/64 = 4.7\%$$，B 降到 $$1/32 = 3.1\%$$。Megatron 用 `--num-virtual-stages-per-pipeline-rank 4`（或 `--num-layers-per-virtual-pipeline-stage`），调度在 `megatron/core/pipeline_parallel/schedules.py` 的 `forward_backward_pipelining_with_interleaving()`；PyTorch 侧是 `torch/distributed/pipelining/schedules.py` 的 `ScheduleInterleaved1F1B`，torchtitan 通过 `pipeline_parallel_schedule = "Interleaved1F1B"` 选它。
 
-DP 的通信：ZeRO-1（Megatron 的分布式优化器 `--use-distributed-optimizer`）每 step 每卡 reduce-scatter 一次梯度、all-gather 一次更新后的 bf16 参数，量约 $$2 \times N_{local} \times 2$$ 字节（`--grad-reduce-in-bf16` 时）：A 是 8.8 GB、B 是 17.6 GB；按 50 GB/s 网卡分别是 0.18 s 和 0.35 s，占 4.75 s 目标的 4% 和 7%，且两段都能重叠（第五章）。
+DP 的通信：ZeRO-1（Megatron 的分布式优化器 `--use-distributed-optimizer`）每 step 每卡 reduce-scatter 一次梯度、all-gather 一次更新后的 bf16 参数，量约 $$2 \times N_{local} \times 2$$ 字节（`--grad-reduce-in-bf16` 时）：A 是 8.8 GB、B 是 17.6 GB；按 50 GB/s 网卡分别是 0.18 s 和 0.35 s，占 4.43 s 目标的 4% 和 8%，且两段都能重叠（第五章）。
 
-为什么不用 FSDP 代替 PP？torchtitan 的自然写法是 TP8 + FSDP128（候选 C 的 FSDP 版）：静态状态 $$70.6\text{B} \times 16 / 1024 \approx 1.1\text{ GB}$$，加激活 27 GB，显存最松、没有气泡。代价在通信：每卡持有 TP 份额 8.8B 参数，每个 micro-batch 前向 all-gather 17.6 GB、反向再 all-gather 17.6 GB（默认 `reshard_after_forward=True`）、reduce-scatter 一次；$$m = 512/128 = 4$$ 个 micro-batch，每 step 每卡约 $$4 \times 35 + 35 \approx 175\text{ GB}$$ 走节点间网卡，按 50 GB/s 要 3.5 s——比 2.0 s 的理论计算时间还长，怎么重叠都盖不住。`reshard_after_forward=False` 省掉一半 all-gather 还有 105 GB、2.1 s。根本原因是**每卡每 step 只有 4096 个 token**：参数切分的通信量按参数算，不随 token 数摊薄；每卡 token 少的大规模任务，PP + ZeRO-1 的 $$2N_{local}$$ 远比 FSDP 的 $$3N_{local} \times m$$ 便宜。HSDP 把 all-gather 限制在节点内能救一部分，但节点内 8 卡已经被 TP 占了。这就是 Llama 3 405B 用 TP8/CP16/PP16/DP128 而不是 FSDP 的算术。
+为什么不用 FSDP 代替 PP？torchtitan 的自然写法是 TP8 + FSDP128（候选 C 的 FSDP 版）：静态状态 $$70.6\text{B} \times 16 / 1024 \approx 1.1\text{ GB}$$，加激活 27 GB，显存最松、没有气泡。代价在通信：每卡持有 TP 份额 8.8B 参数，每个 micro-batch 前向 all-gather 17.6 GB、反向再 all-gather 17.6 GB（默认 `reshard_after_forward=True`）、reduce-scatter 一次；$$m = 512/128 = 4$$ 个 micro-batch，每 step 每卡约 $$4 \times 35 + 35 \approx 175\text{ GB}$$ 走节点间网卡，按 50 GB/s 要 3.5 s——比 1.86 s 的理论计算时间还长，怎么重叠都盖不住。`reshard_after_forward=False` 省掉一半 all-gather 还有 105 GB、2.1 s。根本原因是**每卡每 step 只有 4096 个 token**：参数切分的通信量按参数算，不随 token 数摊薄；每卡 token 少的大规模任务，PP + ZeRO-1 的 $$2N_{local}$$ 远比 FSDP 的 $$3N_{local} \times m$$ 便宜。HSDP 把 all-gather 限制在节点内能救一部分，但节点内 8 卡已经被 TP 占了。这就是 Llama 3 405B 用 TP8/CP16/PP16/DP128 而不是 FSDP 的算术。
 
 ### 5. 第四步：CP
 
-$$s = 8192$$、TP8 + SP 之后一层的激活 285 MB，注意力用 FlashAttention 不存 $$s^2$$ 的分数矩阵，CP 没有必要。到 $$s \ge 32\text{K}$$，激活每层过 1 GB、注意力的计算占比从 13% 升到近 40%，才需要 CP 把序列切到多卡（Megatron `--context-parallel-size`，torchtitan `context_parallel_degree`）；CP 的卡从 $$d$$ 里扣，通信是 ring attention 的 K/V 传递，走 NVLink 或节点间取决于 c 放在哪一层。本篇 $$c = 1$$。
+$$s = 8192$$、TP8 + SP 之后一层的激活 285 MB，注意力用 FlashAttention 不存 $$s^2$$ 的分数矩阵，CP 没有必要。到 $$s \ge 32\text{K}$$，激活每层过 1 GB、注意力的计算占比从 7% 升到约四分之一，才需要 CP 把序列切到多卡（Megatron `--context-parallel-size`，torchtitan `context_parallel_degree`）；CP 的卡从 $$d$$ 里扣，走 NVLink 还是节点间取决于 c 放在哪一层。通信随实现不同：Megatron 传的是 K/V，torchtitan 在 K/V all-gather 与 Ulysses 的 all-to-all 之间选。本篇 $$c = 1$$。
 
 ### 6. 推导表
 
@@ -311,8 +310,8 @@ $$s = 8192$$、TP8 + SP 之后一层的激活 285 MB，注意力用 FlashAttenti
 | DP 通信 / step / 卡 | 8.8 GB → 0.18 s | 17.6 GB → 0.35 s | 50 GB/s 网卡；可重叠 |
 | TP 通信 / step / 卡 | 0.94 GB × 20 层 × 16 = 300 GB | 0.94 GB × 40 层 × 8 = 300 GB | NVLink 450 GB/s → 0.67 s；须与 GEMM 重叠 |
 | PP p2p / step / 卡 | 16 × 2 × 16.8 MB × v = 2.1 GB | 8 × 2 × 16.8 MB × v = 0.5 GB | 量小，延迟敏感 |
-| 理论计算时间 / step | 2.0 s | 2.0 s | 2.02e18 / 1024 / 989e12 |
-| 预期 step 时间 | 4.4–4.9 s | 4.3–4.8 s | 见下节 |
+| 理论计算时间 / step | 1.86 s | 1.86 s | 1.88e18 / 1024 / 989e12 |
+| 预期 step 时间 | 4.1–4.7 s | 4.0–4.5 s | 见下节 |
 | 预期 MFU 区间 | 40–45% | 41–46% | 设计目标 42% |
 
 Table: 候选 A 与候选 B 的推导表
@@ -359,16 +358,16 @@ A 与 B 的差别在于把显存换成了 DP 通信：B 每卡多 13 GB 静态�
 
 "预期 step 时间"一行不是拍的，是按第六章的七项各给一个正常范围加出来的：
 
-| 项 | 正常范围（占理论计算时间 2.0 s 的倍数或绝对值） | 候选 A 的预期 |
+| 项 | 正常范围（占理论计算时间 1.86 s 的倍数或绝对值） | 候选 A 的预期 |
 |---|---|---|
-| kernel 效率 | GEMM 达峰 70–75%，非 GEMM kernel 再占 15–20% | → 计算实际耗时 ≈ 2.0 / 0.62 ≈ 3.2 s |
-| PP 气泡 | 气泡率 × 前后向时间 | 3.2 × 4.7% ≈ 0.15 s |
+| kernel 效率 | GEMM 达峰 70–75%，非 GEMM kernel 再占 15–20% | → 计算实际耗时 ≈ 1.86 / 0.62 ≈ 3.0 s |
+| PP 气泡 | 气泡率 × 前后向时间 | 3.0 × 4.7% ≈ 0.14 s |
 | 未重叠通信 | TP 未盖住部分 0.2–0.4 s；DP 尾部 0.05–0.1 s | ≈ 0.3–0.5 s |
 | 重计算 | 不开为 0<br/>选择性 +3–5%<br/>全量 +30–35% | 0 |
 | 数据等待 | 应为 0；预取够深时 < 0.05 s | ≈ 0 |
 | CPU 发射开销 | 每 step 0.1–0.3 s（b=1 时 kernel 小而多） | ≈ 0.2 s |
 | straggler | 健康集群 < 2% | ≈ 0.1 s |
-| 合计 |  | ≈ 4.0–4.4 s → MFU 45–50%（乐观），取 40–45% 为预期区间 |
+| 合计 |  | ≈ 3.7–4.1 s → MFU 45–50%（乐观），取 40–45% 为预期区间 |
 
 Table: 预期 step 时间的七项加法
 
@@ -388,7 +387,7 @@ $$
 
 1. **$$B$$ 是算法参数**：由训练配方定，与卡数无关。卡数变了只能动 $$d$$ 和 $$m$$，不能动 $$B$$。
 2. **$$b$$ 是性能参数**：每次前向喂进去的序列数，由显存与 GEMM 效率决定。
-3. **$$m$$ 是前两者的商**：它同时是 PP 的 micro-batch 数和梯度累积步数——**在 PP 下这两个概念是同一个数**。Megatron 的 `megatron/core/num_microbatches_calculator.py` 的 `get_num_microbatches()` 返回的就是它；torchtitan 的 `Trainer` 用 `global_batch_size // (local_batch_size × dp_degree)` 算出 `gradient_accumulation_steps`，PP 下再由 `pipeline_parallel_microbatch_size` 把 `local_batch_size` 切成流水 micro-batch。
+3. **$$m$$ 是前两者的商**：它同时是 PP 的 micro-batch 数和梯度累积步数——**在 PP 下这两个概念是同一个数**。Megatron 的 `megatron/core/num_microbatches_calculator.py` 的 `get_num_microbatches()` 返回的就是它；torchtitan 按 token 数算，把两者拆开：`num_tokens_per_train_step // (num_tokens_per_microbatch_per_dp_rank × num_pp_microbatches × dp)` 是梯度累积步数，每个累积步里再走 `num_pp_microbatches` 个流水 micro-batch，两者之积才是这里的 $$m$$；不能整除时直接报错。
 
 等价性有个条件：梯度累积里每一步的 loss 要按累积步数平均，否则梯度会大 $$m$$ 倍。CPU toy 实测（`07_config_toys.py accum`）：
 
@@ -421,7 +420,7 @@ Table: micro-batch 大小对气泡与显存的影响
 
 ### 3. batch 渐增
 
-训练配方常要求前期用小 global batch。Megatron 的 `--rampup-batch-size <start> <increment> <samples>`（`megatron/training/config/training_config.py` 的 `rampup_batch_size` 字段，0.18.0 已标记 deprecated 并指向 `step_batch_size_schedule`）让 $$B$$ 按 sample 数线性增长，$$m$$ 随之变化——意味着渐增期的气泡率比稳态高，MFU 曲线前段偏低是正常的，不要在渐增期做基准对比。
+训练配方常要求前期用小 global batch。Megatron 的 `--rampup-batch-size <start> <increment> <samples>`（`megatron/training/config/training_config.py` 的 `rampup_batch_size` 字段，已标记 deprecated 并指向 `step_batch_size_schedule`）让 $$B$$ 按 sample 数线性增长，$$m$$ 随之变化——意味着渐增期的气泡率比稳态高，MFU 曲线前段偏低是正常的，不要在渐增期做基准对比。
 
 ## 四、激活重计算与 offload
 
@@ -435,7 +434,7 @@ Table: micro-batch 大小对气泡与显存的影响
 
 Table: 三种重计算策略与代价
 
-选择性重计算的论点是：注意力的 softmax、dropout、分数矩阵占激活的大头（$$5as/h$$ 项）但算力占比小，重算它们几乎不花时间。这个论点在 FlashAttention 普及后要重新审视：FlashAttention 本身就不存分数矩阵，反向时在 kernel 内重算，所以"重算注意力"的收益已经被 kernel 拿走了，选择性重计算剩下的收益很小。Megatron 0.18.0 的 `recompute_modules` 默认仍是 `["core_attn"]`，在 TE fused attention 下开它的收益要用 `torch.cuda.memory_stats` 实测确认，否则只是多花了 3–5% 算力。
+选择性重计算的论点是：注意力的 softmax、dropout、分数矩阵占激活的大头（$$5as/h$$ 项）但算力占比小，重算它们几乎不花时间。这个论点在 FlashAttention 普及后要重新审视：FlashAttention 本身就不存分数矩阵，反向时在 kernel 内重算，所以"重算注意力"的收益已经被 kernel 拿走了，选择性重计算剩下的收益很小。Megatron 的 `recompute_modules` 默认仍是 `["core_attn"]`，在 TE fused attention 下开它的收益要用 `torch.cuda.memory_stats` 实测确认，否则只是多花了 3–5% 算力。
 
 按层 N 是显存"差一点"时最经济的手段：候选 A 若把 $$b$$ 提到 2、激活到 54 GB 总计 76 GB，重计算 20 层里的 6 层省 6 × 285 MB × 4 ≈ 6.8 GB、多算 6/20 × 33% ≈ 10%——比全量重计算便宜三倍。
 
@@ -453,7 +452,7 @@ selective: 反向期保存的激活     41.0 MiB（ 36.3%），FLOP  66.57 G（1
 
 ### 2. Megatron 的参数族
 
-0.18.0 把重计算配置放在 `megatron/core/transformer/transformer_config.py` 的 `TransformerConfig` 里，CLI 参数由 `megatron/training/argument_utils.py` 的 `ArgumentGroupFactory` 从 dataclass 字段自动生成（字段名下划线换连字符），所以 `arguments.py` 里只看得到几个手写的兼容项：
+Megatron 把重计算配置放在 `megatron/core/transformer/transformer_config.py` 的 `TransformerConfig` 里，CLI 参数由 `megatron/training/argument_utils.py` 的 `ArgumentGroupFactory` 从 dataclass 字段自动生成（字段名下划线换连字符），所以 `arguments.py` 里只看得到几个手写的兼容项：
 
 | 字段 / CLI | 含义 |
 |---|---|
@@ -477,21 +476,56 @@ Table: Megatron 重计算的参数族
 
 PP 下还有一个细粒度旋钮：`ModelParallelConfig.num_microbatches_with_partial_activation_checkpoints`——只对前若干个 micro-batch 做重计算（它们在 1F1B 里存活最久），`schedules.py` 的 `forward_step()` 通过 `checkpoint_activations_microbatch` 参数传入。它没有 CLI 参数（`arguments.py` 的 exclude 列表里明确列出），要在代码里设。
 
-### 3. `torch.utils.checkpoint` 与 torchtitan 的三种 AC
+### 3. `torch.utils.checkpoint` 与 torchtitan 按 region 的重计算
 
-PyTorch 2.13 的 `torch/utils/checkpoint.py` 有两条路径：`use_reentrant=True` 的 `CheckpointFunction`（旧路径，一个 autograd Function 包住整段前向，不支持 `torch.autograd.grad`、与 FSDP 的 hook 有兼容问题）和 `use_reentrant=False` 的非重入路径（用 saved-tensor hooks 实现，推荐）。选择性重计算的接口是 `CheckpointPolicy` 枚举（`MUST_SAVE / PREFER_SAVE / MUST_RECOMPUTE / PREFER_RECOMPUTE`）和 `create_selective_checkpoint_contexts(policy_fn)`，policy 函数按 op 决定存还是重算。`set_checkpoint_early_stop()` 控制重计算是否在拿到所需张量后提前停止。
+PyTorch 的 `torch/utils/checkpoint.py` 有两条路径：`use_reentrant=True` 的 `CheckpointFunction`（旧路径，一个 autograd Function 包住整段前向，不支持 `torch.autograd.grad`、与 FSDP 的 hook 有兼容问题）和 `use_reentrant=False` 的非重入路径（用 saved-tensor hooks 实现，推荐）。选择性重计算的接口是 `CheckpointPolicy` 枚举（`MUST_SAVE / PREFER_SAVE / MUST_RECOMPUTE / PREFER_RECOMPUTE`）和 `create_selective_checkpoint_contexts(policy_fn)`，policy 函数按 op 决定存还是重算。`set_checkpoint_early_stop()` 控制重计算是否在拿到所需张量后提前停止。
 
-torchtitan v0.3.0 的 `torchtitan/distributed/activation_checkpoint.py` 在这之上给了三种策略，都以 transformer block 为单位包裹（`ActivationCheckpointing.apply()` 遍历 `model.layers`，用 `torch/distributed/algorithms/_checkpoint/checkpoint_wrapper.py` 的 `checkpoint_wrapper` 替换每个 block）：
+按 op 决定有一个难处：policy 函数只看得到 `aten::mm` 这样的算子名，看不出这个 mm 是 attention 投影还是路由门。torchtitan 换了一种划分：模型代码给有意义的一段计算起名字，叫 region，例如 `attention.wo.linear` 是一次矩阵乘法，`attention.wo.tp_reduce` 是紧跟着的那次 reduce-scatter；配置只要按名字说这段是保存还是重算。底层是 `torch_remat` 包，仍以 Transformer block 为单位做 checkpoint。
 
-- `FullAC`：整个 block 重算；
-- `SelectiveAC`：per-op 策略。`_get_default_save_ops()` 把 SDPA/FlexAttention、`aten.linear`、`aten.max`（低精度缩放因子）、`aten.topk`（MoE 路由稳定性）、reduce-scatter / all-to-all 等通信 op 标成 `MUST_SAVE`，其余 `PREFER_RECOMPUTE`；同时**每隔一个 mm 重算一个**（`wrapped_policy` 里的 `mm_count % 2`），在存和算之间取中；`force_recompute_mm_shapes_by_fqns` 让路由门这类小 GEMM 总是重算。它与 Megatron 的 selective 不是一回事：Megatron 按子模块（core_attn）选，torchtitan 按 op 选，并且默认就重算一半 GEMM——所以 torchtitan 的 selective 比 Megatron 的 selective 省得多、也贵得多（大约 +15% FLOP 量级，视 GEMM 占比而定）；
-- `MemoryBudgetAC`：交给编译器——设 `torch._functorch.config.activation_memory_budget`（0 到 1），由 AOTAutograd（ahead-of-time Autograd，编译前提前把前向、反向图都生成出来） 的 partitioner 按预算决定存哪些中间量。**要求模型已 compile**（`Trainer.Config` 校验），是 `torch.compile` 才有的选项。
+![一个 Llama block 前向的 14 步在四种策略下的去处：不重计算时全部存 GPU；默认策略重算两个 norm、RoPE 与 SwiGLU 激活，其余存 GPU；offload 示例把 block 输入与 attention 的各 region 搬到 CPU；全量策略只存 block 输入](/img/in-post/thousand-gpu-configuration-remat-regions.svg)
 
-配置面是 tyro 子命令：`activation_checkpoint:selective`、`:full`、`:memory-budget`、`:none`；Python 配置里直接赋 `config.activation_checkpoint = SelectiveAC.Config()`。`llama3_8b()`（`torchtitan/models/llama3/config_registry.py`）默认 `SelectiveAC`，`llama3_70b()` 与 `llama3_405b()` 默认 `FullAC` 配 TP8——这两个默认值对 8 卡是合理的（70B 在 8 卡 TP8 上没有 PP 和 DP 可分显存，只能全量重算），但不是千卡的答案。
+配置在 `torchtitan/distributed/activation_remat.py`，常用的四种写法是：
+
+| 写法 | 存什么 | 重算什么 |
+|---|---|---|
+| `activation_remat=None` | autograd 需要的全部 | 无 |
+| `DefaultActivationRematConfig()` | 所有 region | region 之外的 norm、RoPE、激活函数；MoE 的专家 `w13` 投影 |
+| `FullActivationRematConfig()` | 每个 block 的输入 | 整个 block，包括矩阵乘法与 TP 通信 |
+| `ActivationRematConfig(save_regions=[…], recompute_regions=[…])` | 点名的 region | 其余 |
+
+Table: torchtitan 的四种重计算写法
+
+**说明**：
+
+1. **默认策略在 dense 模型上几乎不多算**：矩阵乘法和 TP 通信都有 region 名，全部保存，重算的只有逐元素运算。它和 Megatron 的 selective 目标不同：Megatron 重算 `core_attn`，torchtitan 恰好把 attention 存下来。
+2. **差一点放不下时，点名重算**：从 `save_regions=["*"]` 开始，把最占显存的 region 逐个加进 `recompute_regions`。`BlockRematOverride(blocks=["layers.0", …])` 可以只改某几层，对应上一节的「按层 N」。
+3. **先量再选**：`torch_remat` 的 `collect_trace()` 能列出每个 region 保留了多少字节，不用猜。
+
+官方 recipe 里 `llama3_8b()` 用默认策略，`llama3_70b()` 用 `FullActivationRematConfig` 配 TP8——这个默认值对 8 卡是合理的（70B 在 8 卡 TP8 上没有 PP 和 DP 可分显存，只能全量重算），但不是千卡的答案。
 
 ### 4. 激活 offload
 
-重计算用算力换显存，offload 用 PCIe 带宽换显存：前向把激活拷到 CPU pinned memory，反向拷回。H100 的 PCIe 5.0 x16 单向约 64 GB/s 标称，一层 285 MB 来回要约 9 ms，而一层前向的计算时间（候选 A，b=1）约 2 ms 量级——offload 只有在拷贝能藏在几层计算后面、并且显存实在放不下时才划算。Megatron 提供两层实现：`ModelParallelConfig.cpu_offloading` 加 `cpu_offloading_num_layers`（`--cpu-offloading-num-layers N`，设了就自动置 `cpu_offloading=True`；`transformer_config.py` 检查它与 PP 和 `recompute_granularity` 互斥），以及 0.18 的细粒度版 `fine_grained_activation_offloading` 加 `offload_modules`（`core_attn / attn_proj / expert_fc1 / moe_act / attn_norm / mlp_norm / qkv_linear`，实现在 `megatron/core/pipeline_parallel/fine_grained_activation_offload.py`）。PyTorch 原生是 `torch/autograd/graph.py` 的 `save_on_cpu` saved-tensor hooks。torchtitan 没有激活 offload，只有 FSDP2 的参数/梯度/优化器 offload（`TrainingConfig.enable_cpu_offload` → `CPUOffloadPolicy`），那是另一回事。
+重计算用算力换显存，offload 用 PCIe 带宽换显存：前向把激活拷到 CPU pinned memory，反向拷回。H100 的 PCIe 5.0 x16 单向约 64 GB/s 标称，一层 285 MB 来回要约 9 ms；一层一个 micro-batch 的前向加反向，按标称峰值算是 $$1.86 / (20 \times 16) \approx 5.8$$ ms，按 62% 的实际效率约 9 ms。也就是说整层激活全搬，PCIe 要一直占满才勉强跟得上，所以 H100 上通常只挑一部分激活搬，并且只在显存实在放不下时才划算。Megatron 提供两层实现：`ModelParallelConfig.cpu_offloading` 加 `cpu_offloading_num_layers`（`--cpu-offloading-num-layers N`，设了就自动置 `cpu_offloading=True`；`transformer_config.py` 检查它与 PP 和 `recompute_granularity` 互斥），以及细粒度版 `fine_grained_activation_offloading` 加 `offload_modules`（`core_attn / attn_proj / expert_fc1 / moe_act / attn_norm / mlp_norm / qkv_linear` 等，实现在 `megatron/core/pipeline_parallel/fine_grained_activation_offload.py`）。PyTorch 原生是 `torch/autograd/graph.py` 的 `save_on_cpu` saved-tensor hooks。把选择性重计算放进 `save_on_cpu` 里会直接抛 `RuntimeError`，要给 `checkpoint()` 传 `respect_saved_tensors_hooks=` 说清楚想要哪种行为。
+
+torchtitan 的激活 offload（`torchtitan/distributed/activation_offload.py`）是重计算策略的一部分：每个保留下来的 region 除了「存 GPU」，还可以选「搬到 CPU」。官方 recipe `llama3_8b_activation_offload()` 搬走 block 输入和 attention 的全部 region：
+
+```python title="torchtitan_recipes/models/llama3.py：llama3_8b_activation_offload() 的核心配置"
+config.activation_remat = DefaultActivationRematConfig(
+    offload_block_input=True,
+    offload_regions=["attention.*"],
+    block_overrides=[
+        BlockRematOverride(blocks=[last_block], offload_block_input=False, offload_regions=[]),
+    ],
+)
+```
+
+- **搬运时机**：一个 block 是一组。前向结束后用单独的 stream 拷到 CPU 的 pinned memory，下一个 block 前向完成后释放显存；反向走到后一个 block 时提前拷回。
+- **最后一个 block 不搬**：它的前向与反向之间只隔着 loss，没有别的计算可以盖住拷贝。
+- **小张量不搬**：不到 1 MiB 的跳过。
+
+recipe 的注释给出一组实测：4 张 GB300、FSDP、每 rank 8K token，开 CUDA graph 并绑定 NUMA，峰值显存少 8.4 GiB，吞吐不变。这组数字不能搬到 H100：GB300 的 CPU–GPU 走 NVLink-C2C，每个方向约 200 GB/s，是 PCIe 5.0 x16 的三倍；H100 上的收益要自己测。
+
+还有一个名字相近的开关，搬的不是激活：`parallelism.fsdp_enable_cpu_offloading` 把 FSDP 的参数、梯度和优化器状态放到 CPU，不能与 TP 或 CP 同开。
 
 本篇的 70B 配置不需要 offload；它的位置是长序列（$$s \ge 64\text{K}$$）或单机微调这类显存极端受限的场景。
 
@@ -524,7 +558,7 @@ RS = reduce-scatter 梯度，AG = all-gather 更新后的参数；bucket 按反�
 
 TP 的 all-gather / reduce-scatter 夹在 GEMM 之间，数据依赖是直接的：reduce-scatter 的输入就是 GEMM 的输出，all-gather 的输出就是下一个 GEMM 的输入，没有"前面还在算别的"可以借。重叠只能靠**把 GEMM 和通信都切成块**：GEMM 沿 M 维分成若干片，第 $$i$$ 片算完就开始通信，同时算第 $$i+1$$ 片。这需要 GEMM kernel 与通信 kernel 的细粒度协作。
 
-Megatron 走 Transformer Engine 的 userbuffers：`ModelParallelConfig.tp_comm_overlap`（`--tp-comm-overlap`），细项 `tp_comm_overlap_ag / tp_comm_overlap_rs / tp_comm_overlap_rs_dgrad / tp_comm_bulk_*`，`--tp-comm-overlap-cfg` 指向每层每 GEMM 的 YAML 配置。torchtitan 走 Inductor 的 async TP：`CompileConfig.enable_async_tensor_parallel`，`torchtitan/distributed/compile.py` 的 `_maybe_enable_async_tp()` 给 TP 进程组开 symmetric memory 并置 `torch._inductor.config._micro_pipeline_tp = True`，让编译器把 all-gather + matmul、matmul + reduce-scatter 的模式改写成分块流水。两者都要求 SP 开着（否则通信是 all-reduce，没法分块流水），都只对足够大的 GEMM 有收益——M 太小时分块后每片都跑不满 SM。
+Megatron 走 Transformer Engine 的 userbuffers：`ModelParallelConfig.tp_comm_overlap`（`--tp-comm-overlap`），细项 `tp_comm_overlap_ag / tp_comm_overlap_rs / tp_comm_overlap_rs_dgrad / tp_comm_bulk_*`，`--tp-comm-overlap-cfg` 指向每层每 GEMM 的 YAML 配置。torchtitan 用配置变换 `AsyncTensorParallelTransform`（`torchtitan/config/transform/async_tensor_parallel.py`）：把 `ColumnParallelLinear` / `RowParallelLinear` 换成 `AsyncColumnParallelLinear` / `AsyncRowParallelLinear`，它们的前向是一个融合算子，把 all-gather + matmul、matmul + reduce-scatter 在算子内部切块流水，走 symmetric memory，不经过编译器。打开它要同时传 `disable_inplace_wgrad_accum=True`，因为融合算子自己算 wgrad，不能原地累加。两者都要求 SP 开着（否则通信是 all-reduce，没法分块流水），都只对足够大的 GEMM 有收益——M 太小时分块后每片都跑不满 SM。
 
 ### 3. PP 点对点与计算的重叠
 
@@ -541,7 +575,7 @@ Megatron 走 Transformer Engine 的 userbuffers：`ModelParallelConfig.tp_comm_o
 | 通信 kernel 与计算 kernel 交替而不并行 | 通信 kernel 占了太多 SM，计算 kernel 没有 SM 可用；或计算 kernel 把 SM 占满，通信 kernel 排不进去 | 减 NCCL channel 数；或让 GEMM 留出 SM（TE userbuffers 的做法） |
 | TP 的 all-gather 每次都暴露 | 没开 SP（通信是 all-reduce，不可分块）；或 M 太小 | 开 SP<br/>b 或 s 加大<br/>确认 tp_comm_overlap / async TP 实际生效（看日志） |
 | p2p 有等待但两边都空闲 | 相邻 stage 的 micro-batch 顺序不一致、或 stage 层数不均 | 查 pipeline 布局；用 --decoder-first/last-pipeline-num-layers 平衡 |
-| CPU 侧发射慢，通信虽异步但发得晚 | 每个 step 几千个小 kernel，Python 跟不上 GPU | 第六章第 7 节<br/>CUDA Graph<br/>融合 |
+| CPU 侧发射慢，通信虽异步但发得晚 | 每个 step 几千个小 kernel，Python 跟不上 GPU | 第六章第 7 节<br/>CUDA graph<br/>融合 |
 
 Table: 重叠失败的常见原因与处置
 
@@ -555,7 +589,7 @@ $$
 \text{MFU} = \frac{T_{ideal}}{T_{step}}, \qquad T_{step} = T_{ideal} + \sum_{i=1}^{7} \Delta_i
 $$
 
-$$T_{ideal}$$ 是模型 FLOP 除以标称峰值（候选 A：2.0 s），七个 $$\Delta_i$$ 是本章的七项。每一项的测法都基于同一份材料：**一个 step 的 torch.profiler 时间线**（Chrome trace JSON），要求 `ProfilerActivity.CUDA` 开着、`record_shapes=True`、覆盖至少一个完整的 `ProfilerStep#N` 区间。torchtitan 的 `torchtitan/tools/profiler.py`（`Profiler.Config` 的 `enable_profiling / profile_freq / profiler_warmup / profiler_active`）默认就这么配并 `export_chrome_trace()`；Megatron 用 `--use-pytorch-profiler --profile-step-start 10 --profile-step-end 12 --profile-ranks 0 8 16`（`megatron/training/config/common_config.py` 的 `ProfilingConfig`），或 `--profile` 走 Nsight Systems 的 `cudaProfilerStart/Stop` 区间。
+$$T_{ideal}$$ 是模型 FLOP 除以标称峰值（候选 A：1.86 s），七个 $$\Delta_i$$ 是本章的七项。每一项的测法都基于同一份材料：**一个 step 的 torch.profiler 时间线**（Chrome trace JSON），要求 `ProfilerActivity.CUDA` 开着、`record_shapes=True`、覆盖至少一个完整的 `ProfilerStep#N` 区间。torchtitan 的 profiler 默认关闭，要显式配 `Profiler.Config(trace=KinetoTraceProfiler.Config(freq=…, warmup=…, active=…))`（`torchtitan/observability/profiler.py`），打开后带 `record_shapes=True` 并导出 Chrome trace；Megatron 用 `--use-pytorch-profiler --profile-step-start 10 --profile-step-end 12 --profile-ranks 0 8 16`（`megatron/training/config/common_config.py` 的 `ProfilingConfig`），或 `--profile` 走 Nsight Systems 的 `cudaProfilerStart/Stop` 区间。
 
 时间线上要看的只有三条泳道：计算 stream 上的 kernel、通信 stream 上的 NCCL kernel（名字以 `ncclDevKernel_` 开头，`SendRecv` 是 p2p，`AllGather / ReduceScatter / AllReduce` 是集合通信）、以及 CPU 线程上的 op 与 `cudaLaunchKernel`。七项就是这三条泳道上七种不同的**空隙形状**：
 
@@ -600,7 +634,7 @@ flowchart TB
 
 ### 2. PP 气泡
 
-理论值 $$\frac{p-1}{mv} \times T_{fb}$$，$$T_{fb}$$ 是一个 step 全部前向加反向的时间。时间线上气泡出现在 step 开头（warmup：前 $$p-1$$ 个 micro-batch 只有前向）和结尾（cooldown：只有反向），稳态里没有。测法是把没有计算 kernel 并行的 `SendRecv` 时长加起来，与理论值比：**高于理论值**通常是 stage 不均衡——第一个 stage 多了 embedding、最后一个多了 lm_head 和 loss，按层数均分的话首尾 stage 更慢，其他 stage 每个 micro-batch 都要等它们。Megatron 用 `--decoder-first-pipeline-num-layers` / `--decoder-last-pipeline-num-layers`（`TransformerConfig.num_layers_in_first_pipeline_stage / num_layers_in_last_pipeline_stage`）或 `--pipeline-model-parallel-layout` 手工不均分；torchtitan 用 `pipeline_parallel_first_stage_less_layers` / `pipeline_parallel_last_stage_less_layers`（默认各 1）或 `module_fqns_per_model_part` 显式指定。处置顺序：先均衡 stage，再加 $$v$$，最后才是加 $$m$$（要 $$b$$ 更小或 $$d$$ 更小）或减 $$p$$。
+理论值 $$\frac{p-1}{mv} \times T_{fb}$$，$$T_{fb}$$ 是一个 step 全部前向加反向的时间。时间线上气泡出现在 step 开头（warmup：前 $$p-1$$ 个 micro-batch 只有前向）和结尾（cooldown：只有反向），稳态里没有。测法是把没有计算 kernel 并行的 `SendRecv` 时长加起来，与理论值比：**高于理论值**通常是 stage 不均衡——第一个 stage 多了 embedding、最后一个多了 lm_head 和 loss，按层数均分的话首尾 stage 更慢，其他 stage 每个 micro-batch 都要等它们。Megatron 用 `--decoder-first-pipeline-num-layers` / `--decoder-last-pipeline-num-layers`（`TransformerConfig.num_layers_in_first_pipeline_stage / num_layers_in_last_pipeline_stage`）或 `--pipeline-model-parallel-layout` 手工不均分；torchtitan 用 `pipeline_parallel_first_stage_less_layers` / `pipeline_parallel_last_stage_less_layers`（默认各 1）或 `pipeline_parallel_module_fqns_per_model_part` 显式指定。处置顺序：先均衡 stage，再加 $$v$$，最后才是加 $$m$$（要 $$b$$ 更小或 $$d$$ 更小）或减 $$p$$。
 
 ### 3. 未重叠的通信
 
@@ -622,7 +656,7 @@ GEMM 形状不友好的典型：M 维太小（$$b=1$$ 且 TP 大）、N 或 K �
 
 ### 7. CPU 发射开销
 
-GPU 计算 stream 上有空隙、CPU 线程在忙、又不在 DataLoader 里——GPU 在等 CPU 把下一个 kernel 发出来。一个 70B 模型 80 层每层几十个 op，$$b=1$$ 时每个 kernel 只有几十到几百微秒，而 Python 侧一个 op 的调度开销在 10 µs 量级，几千个 op 就是几十毫秒；再加上 autograd 引擎、FSDP/DDP 的 hook、`DTensor` 的 dispatch，很容易到 0.2–0.3 s。它的特征是**与 GPU 快慢无关、与 $$b$$ 成反比**：把 $$b$$ 翻倍，这项占比减半。处置有三层：融合（减少 op 数）、`torch.compile`（把一个 block 的几十个 op 变成几个 Triton kernel）、CUDA Graph（把整个 micro-batch 的发射录下来重放，Megatron `TransformerConfig.cuda_graph_impl` 取 `local / transformer_engine / full_iteration`，torchtitan 默认开启前后向的 CUDA graph 捕获，`TrainingConfig.disable_cuda_graphs` 可关）。
+GPU 计算 stream 上有空隙、CPU 线程在忙、又不在 DataLoader 里——GPU 在等 CPU 把下一个 kernel 发出来。一个 70B 模型 80 层每层几十个 op，$$b=1$$ 时每个 kernel 只有几十到几百微秒，而 Python 侧一个 op 的调度开销在 10 µs 量级，几千个 op 就是几十毫秒；再加上 autograd 引擎、FSDP/DDP 的 hook、`DTensor` 的 dispatch，很容易到 0.2–0.3 s。它的特征是**与 GPU 快慢无关、与 $$b$$ 成反比**：把 $$b$$ 翻倍，这项占比减半。处置有三层：融合（减少 op 数）、`torch.compile`（把一串逐元素 op 变成一个 Triton kernel）、CUDA graph（把整个 micro-batch 的发射录下来重放，Megatron `TransformerConfig.cuda_graph_impl` 取 `local / transformer_engine / full_iteration`，torchtitan 默认开启前反向的 CUDA graph 捕获，`TrainingConfig.disable_accelerator_graphs` 可关）。
 
 ### 8. straggler
 
@@ -636,37 +670,38 @@ GPU 计算 stream 上有空隙、CPU 线程在忙、又不在 DataLoader 里—�
 
 ### 9. 回答核心问题：缺的 10 个点去了哪里
 
-候选 A 设计目标 42%（4.75 s/step），假设跑出来 32%（6.2 s/step），多出 1.45 s。下面是一张**构造的**拆解表——数字是按第 1 节的测法从一份假想的 trace 里读出来的，用来演示七项如何加起来正好是 10 个点；它不是任何一次真实测量：
+候选 A 设计目标 42%（4.43 s/step），假设跑出来 32%（5.81 s/step），多出 1.38 s。下面是一张**构造的**拆解表——数字是按第 1 节的测法从一份假想的 trace 里读出来的，用来演示七项如何加起来正好是 10 个点；它不是任何一次真实测量：
 
 | 项 | 预算（第二章第 7 节） | "实测" | 超出 | 折成 MFU 点 | 现象与归因 | 处置 |
 |---|---|---|---|---|---|---|
-| 1 PP 气泡 | 0.15 s | 0.23 s | +0.08 | ~0.5 | 首尾 stage 各多算 embedding / lm_head+loss，其余 stage 等 | 首尾 stage 少放 1 层 |
-| 2 未重叠通信 | 0.4 s | 0.8 s | +0.4 | ~3 | --overlap-grad-reduce / --overlap-param-gather 没开，DP 全暴露；<br/>tp_comm_overlap 没开，TP 独占接近 0.67 s 上界 | 开两个 overlap；开 tp_comm_overlap |
-| 3 重计算 | 0 | 0.13 s | +0.13 | ~1 | 示例配置带着 --recompute-granularity selective，TE fused attention 下白算 | 关掉；用 memory_stats 确认放得下 |
-| 4 数据等待 | 0 | 0.05 s | +0.05 | ~0.5 | 在线 tokenize，2 个 worker | 离线 tokenize<br/>worker 数 ≥ 4<br/>pin_memory |
-| 5 kernel 效率 | 3.2 s | 3.4 s | +0.2 | ~1.5 | --no-bias-swiglu-fusion / --no-rope-fusion 被示例脚本带进来；词表未 pad | 去掉两个 no-fusion；--make-vocab-size-divisible-by 128 |
-| 6 CPU 发射开销 | 0.2 s | 0.45 s | +0.25 | ~1.5 | b=1、无 CUDA Graph、每 step 数千个小 kernel | cuda_graph_impl=local；或 b=2 配 v 更大 |
-| 7 straggler | 0.1 s | 0.45 s | +0.35 | ~2 | 节点 37 一张卡持续降频，所有 DP reduce-scatter 等它 | 隔离该节点（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)）<br/>开训前跑 gpu_sniff_test |
-| 合计 | 4.75 s → 42% | 6.2 s → 32% | +1.45 | ~10 |  |  |
+| 1 PP 气泡 | 0.14 s | 0.22 s | +0.08 | 0.6 | 首尾 stage 各多算 embedding / lm_head+loss，其余 stage 等 | 首尾 stage 少放 1 层 |
+| 2 未重叠通信 | 0.40 s | 0.80 s | +0.40 | 2.9 | --overlap-grad-reduce / --overlap-param-gather 没开，DP 全暴露；<br/>tp_comm_overlap 没开，TP 独占接近 0.67 s 上界 | 开两个 overlap；开 tp_comm_overlap |
+| 3 重计算 | 0 | 0.12 s | +0.12 | 0.9 | 示例配置带着 --recompute-granularity selective，TE fused attention 下白算 | 关掉；用 memory_stats 确认放得下 |
+| 4 数据等待 | 0 | 0.05 s | +0.05 | 0.4 | 在线 tokenize，2 个 worker | 离线 tokenize<br/>worker 数 ≥ 4<br/>pin_memory |
+| 5 kernel 效率 | 3.00 s | 3.20 s | +0.20 | 1.4 | --no-bias-swiglu-fusion / --no-rope-fusion 被示例脚本带进来；词表未 pad | 去掉两个 no-fusion；--make-vocab-size-divisible-by 128 |
+| 6 CPU 发射开销 | 0.20 s | 0.42 s | +0.22 | 1.6 | b=1、无 CUDA graph、每 step 数千个小 kernel | cuda_graph_impl=local；或 b=2 配 v 更大 |
+| 7 straggler | 0.10 s | 0.41 s | +0.31 | 2.2 | 节点 37 一张卡持续降频，所有 DP reduce-scatter 等它 | 隔离该节点（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)）<br/>开训前跑 gpu_sniff_test |
+| 七项之外 | 0.59 s | 0.59 s | 0 | 0 | 优化器、日志等没有单列的时间 | 不处理 |
+| 合计 | 4.43 s → 42% | 5.81 s → 32% | +1.38 | 10 |  |  |
 
 Table: 缺的 10 个 MFU 点的拆解表（构造）
 
-"折成 MFU 点"一列按 $$\Delta_i / 1.45 \times 10$$ 等比分摊。为什么要分摊、而不是一项一项地算，用四行数就能算清——$$T_{ideal}$$ 固定是 2.0 s，去掉某一项后 MFU 等于 2.0 除以剩下的 step 时间：
+"折成 MFU 点"一列按 $$\Delta_i / 1.38 \times 10$$ 等比分摊。为什么要分摊、而不是一项一项地算，用四行数就能算清——$$T_{ideal}$$ 固定是 1.86 s，去掉某一项后 MFU 等于 1.86 除以剩下的 step 时间：
 
-| 去掉的项 | 超出 $$\Delta$$ | 去掉后的 step 时间 | 去掉后的 MFU | 比 32.3% 高出 |
+| 去掉的项 | 超出 $$\Delta$$ | 去掉后的 step 时间 | 去掉后的 MFU | 比 32.0% 高出 |
 |---|---:|---:|---:|---:|
-| 2 未重叠通信 | 0.40 s | 5.80 s | 34.5% | +2.2 点 |
-| 7 straggler | 0.35 s | 5.85 s | 34.2% | +1.9 点 |
-| 6 CPU 发射开销 | 0.25 s | 5.95 s | 33.6% | +1.4 点 |
-| 七项全部去掉 | 1.45 s | 4.75 s | 42.1% | +9.8 点 |
+| 2 未重叠通信 | 0.40 s | 5.41 s | 34.4% | +2.4 点 |
+| 7 straggler | 0.31 s | 5.50 s | 33.8% | +1.8 点 |
+| 6 CPU 发射开销 | 0.22 s | 5.59 s | 33.3% | +1.3 点 |
+| 七项的超出全部去掉 | 1.38 s | 4.43 s | 42.0% | +10.0 点 |
 
 Table: 单独去掉一项换来多少 MFU
 
-单项提升加起来（2.2 + 1.9 + 1.4 + …）比 9.8 小：MFU 是 step 时间的倒数，先修掉一项之后分母变小，剩下的每一项能换来的点数反而更多。所以上表那一列用等比分摊，让七项之和正好是那 10 个点。[第九章](#九train-ledger在-8-卡上测七项损失外推到-1024-卡)的 `mfu_breakdown.py` 打印的 "MFU pts" 用的是另一个口径——一阶近似 $$\Delta_i T_{ideal} / T_{step}^2$$（0.40 s 那项算出 2.1 点，与这里的 2.2 点接近），单项够用，七项相加会偏小。
+单项提升加起来（2.4 + 1.8 + 1.3 + …）比 10.0 小：MFU 是 step 时间的倒数，先修掉一项之后分母变小，剩下的每一项能换来的点数反而更多。所以上表那一列用等比分摊，让七项之和正好是那 10 个点。[第九章](#九train-ledger在-8-卡上测七项损失外推到-1024-卡)的 `mfu_breakdown.py` 打印的 "MFU pts" 用的是另一个口径——一阶近似 $$\Delta_i T_{ideal} / T_{step}^2$$（0.40 s 那项算出 2.2 点，与这里的 2.4 点接近），单项够用，七项相加会偏小。
 
 七项按"谁来修"分成四类：
 
-1. **配置错误**：四项（2、3、5、6），加起来 6 个点，靠读一遍启动脚本就能修。
+1. **配置错误**：四项（2、3、5、6），加起来约 7 个点，靠读一遍启动脚本就能修。
 2. **硬件问题**：一项（7），约 2 个点。profiler 只能指出它存在，修它要靠[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的手段。
 3. **结构问题**：一项（1），要改 pipeline 布局。
 4. **管线问题**：一项（4），归[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)。
@@ -681,13 +716,14 @@ Table: 单独去掉一项换来多少 MFU
 
 ### 1. Transformer Engine 的 FP8
 
-H100 的 FP8 tensor core 峰值是 bf16 的两倍（1979 对 989 TFLOPS 标称）。MFU 按 bf16 峰值算的话，FP8 GEMM 会让 GEMM 部分的"达峰率"看起来超过 100%——更规范的做法是按实际精度的峰值算，或者只比 token/s。FP8 的收益全部在 GEMM：GEMM 时间大约减少 30–40%（不是 50%，因为量化、缩放、转置有开销，且小 GEMM 本来就不受算力限制）；非 GEMM kernel、通信、气泡、CPU 开销一样不变。所以 FP8 对 step 时间的贡献取决于 GEMM 占比：候选 A 里 GEMM 约占计算时间的 70%，FP8 能带来 20–25% 的 step 时间下降，相当于 MFU（按 bf16 峰值）从 42% 到 52% 左右——这是它被广泛使用的原因。
+H100 的 FP8 tensor core 峰值是 bf16 的两倍（1979 对 989 TFLOPS 标称）。MFU 按 bf16 峰值算的话，FP8 GEMM 会让 GEMM 部分的"达峰率"看起来超过 100%——更规范的做法是按实际精度的峰值算，或者只比 token/s。FP8 的收益全部在 GEMM：GEMM 时间大约减少 30–40%（不是 50%，因为量化、缩放、转置有开销，且小 GEMM 本来就不受算力限制）；非 GEMM kernel、通信、气泡、CPU 开销一样不变。所以 FP8 对 step 时间的贡献取决于 GEMM 占比：候选 A 的计算时间约 3.0 s，GEMM 约占其中 70%，即 2.1 s；少掉 30–40% 是 0.6–0.8 s，step 时间从 4.43 s 降到 3.6–3.8 s，下降 14–19%，相当于 MFU（按 bf16 峰值）从 42% 到 49–52%——这是它被广泛使用的原因。
 
-约束分两边。
+H100 上走这条路要靠 Megatron 与 Transformer Engine 的集成。开关是 `--fp8-format hybrid` 这一族与 `TransformerConfig.fp8` / `fp8_recipe`，recipe 有 `tensorwise` / `delayed` / `mxfp8` / `blockwise`；真正让 FP8 生效的层是 `megatron/core/extensions/transformer_engine.py` 的 `TELinear` / `TELayerNormColumnParallelLinear` / `TERowParallelLinear`，不走这几个类的线性层仍然是 bf16。两个细节：
 
-**1、Megatron 走 Transformer Engine 的集成。** 开关是 `--fp8-format hybrid` 这一族与 `TransformerConfig.fp8` / `fp8_recipe`，recipe 有 `tensorwise` / `delayed` / `mxfp8` / `blockwise`；真正让 FP8 生效的层是 `megatron/core/extensions/transformer_engine.py` 的 `TELinear` / `TELayerNormColumnParallelLinear` / `TERowParallelLinear`，不走这几个类的线性层仍然是 bf16。两个细节：首尾层常被留在 bf16（`first_last_layers_bf16`）；`delayed` recipe 需要跨 step 的 amax 历史，所以它与 checkpoint 和重计算都有交互——重计算时 amax 不能被统计两次，这件事由 TE 的 checkpoint 路径处理。
+- 首尾层常被留在 bf16（`first_last_layers_bf16`）。
+- `delayed` recipe 需要跨 step 的 amax 历史，所以它与 checkpoint 和重计算都有交互：重计算时 amax 不能被统计两次，这件事由 TE 的 checkpoint 路径处理。
 
-**2、torchtitan 走 torchao 的 `Float8LinearConverter`**（`torchtitan/components/quantization/float8.py`）。`llama3_405b()` 默认开，`filter_fqns=["lm_head"]` 排除输出层，recipe 为 `rowwise` 或 `rowwise_with_gw_hp`，任一维不是 16 的倍数的线性层自动跳过。它要求 `torch.compile`（`model_compile_enabled` 传给 converter）才有性能：不编译的话量化 op 不融合，反而变慢。
+torchtitan 的低精度训练在 `torchtitan/quantization/` 下，只有 MXFP8 与 NVFP4 两种，都要 Blackwell 硬件和 torchao；H100 上没有对应的低精度路径，用 torchtitan 训练就是 bf16。
 
 收敛性不在本篇范围，但 FP8 是数值配置的变更，第八章的"前后基准"对它必须包含 loss 曲线对比，不能只看 MFU。
 
@@ -697,31 +733,63 @@ H100 的 FP8 tensor core 峰值是 bf16 的两倍（1979 对 989 TFLOPS 标称�
 
 融合对 MFU 的贡献没有 FP8 那么大——通常是几个点——但它几乎没有约束和风险，是所有配置都应该打开的基线。
 
-### 3. `torch.compile` per-block 与 FSDP2 / TP 的兼容
+### 3. `torch.compile` 编译到哪一层：Local Compile 与 DeepCompile
 
-torchtitan 的编译策略在 `torchtitan/distributed/compile.py` 的 `apply_compile()`：**对每个 transformer block 单独 `compile(backend=..., fullgraph=True)`**，而不是编译整个模型。理由是重复结构：80 个 block 结构相同，Dynamo 只需追踪一次、其余命中缓存，编译时间从几十分钟降到几分钟；`fullgraph=True` 保证 block 内没有 graph break。收益在第六章第 6、7 项：Inductor 把 norm / RoPE / 激活函数 / residual 融成少数 Triton kernel，一个 block 的 kernel 数从几十降到十几，CPU 发射开销与非 GEMM 时间同时下降；`MemoryBudgetAC` 只有在它之上才可用。
+编译能减少 kernel 数和 CPU 发射，但编译器看到的范围越大，约束也越多：hook、集合通信、重计算都要能放进图里。三个框架停在了不同的位置：
 
-`torchtitan/models/llama3/parallelize.py` 的 `parallelize_llama()` 的次序是：TP（`model.parallelize`）→ AC（`ac_config.build().apply(model)`）→ compile（`apply_compile`）→ FSDP（`apply_fsdp_to_decoder`）。三处先后各有理由。
+| | torchtitan Local Compile | DeepSpeed DeepCompile | Megatron |
+|---|---|---|---|
+| 编译范围 | 点名的小函数 | 整个模型的前向与反向图 | 不编译，用 TE 手写的融合 kernel |
+| FSDP / ZeRO 的通信 | 在图外，由 hook 发 | 在图内，由编译 pass 插入并排序 | 在图外 |
+| 开关 | 模型配置里的 `LocalCompileConfig(regions=[…])` | `compile.deepcompile: true`，再调 `engine.compile()` | — |
+| 默认 | Llama 3 开三处 | 关 | — |
 
-**1、TP 在 compile 之前。** DTensor 的 TP 是模块级改写，所以编译器看到的是已经并行的 block，通信 op 进入了图里——这也是 async TP 能把 all-gather 与 matmul 改写成分块流水的前提。
+Table: 三个框架把编译停在哪一层
 
-**2、AC 在 compile 之前。** `checkpoint_wrapper` 要包住整个 block，Dynamo 才能把它当作一个 higher-order op 处理；包在编译区域里面的话它就只是一堆普通调用。
+**1、torchtitan 只编译小函数。** 模型代码用 `@local_compile("名字")` 标出可以独立编译的函数，配置里的 `regions` 决定编译哪几个（`torchtitan/distributed/local_compile.py`）。Llama 3 默认编译三处：loss、FFN 里 gate 与 up 相乘的激活（`fused_binary_activation`）、RoPE。它们都是一串逐元素运算，融合后各成一个 kernel；每个函数用 `fullgraph=True`，内部不允许 graph break。
 
-**3、FSDP 在 compile 之后。** `fully_shard` 的 pre/post-forward hook 落在被编译的 block 外面，编译区域内没有 FSDP 的通信，于是 FSDP2 的隐式预取和 reshard 不受编译影响；代价是 FSDP 的 all-gather 也就不能被编译器改写。
+矩阵乘法、TP 通信、FSDP hook、重计算的 region 都留在编译范围之外，互不影响。`BaseModel.parallelize()` 的顺序因此很简单：先绑定这些编译过的函数，再做 TP、重计算、FSDP，后三步看到的仍是普通的 module。代价是编译器看不到通信，不能替你把 all-gather 提前；那件事由 FSDP2 的预取和 `AsyncTensorParallelTransform` 负责。
 
-`apply_compile()` 还设置了两个 Dynamo 开关：`capture_scalar_outputs`（MoE 的动态形状）和 `skip_fwd_side_effects_in_bwd_under_checkpoint`（AC 重算时不重放前向的 Python 副作用，比如 RoPE cache 更新——这是 compile + AC 组合时的已知语义差异，`activation_checkpoint.py` 的 `_disable_dynamo_lru_cache()` 处理的是 SAC + PP + FlexAttention 的另一个交互）。
+**2、DeepCompile 把 ZeRO 的通信也放进图里。** DeepSpeed 平时靠 hook 在每个 module 前后取参数、放参数；DeepCompile 关掉这些 hook，改由编译 pass 在 FX 图里直接插入 all-gather、释放和 reduce-scatter 节点。ZeRO-3 下的过程是：
 
-Megatron 没有等价的 per-block compile；它的路径是 TE 的融合 kernel 加 CUDA Graph（`cuda_graph_impl`）。两者达到的效果相似（少 kernel、少发射），实现哲学不同：一个靠编译器，一个靠手写 kernel 加录制回放。
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：DeepCompile 在 ZeRO-3 下的两轮编译：先插入取参与释放，测过耗时再重排
+flowchart TB
+    A["<b>engine.compile()</b><br/>• Dynamo 抓出前向图，AOTAutograd 生成反向图<br/>• 关掉 ZeRO-3 的 module hook"]
+    B["<b>第一轮：add_z3_gather_release</b><br/>• 在参数第一次使用前插入 all-gather<br/>• 在最后一次使用后插入释放<br/>• 梯度算完插入归约"]
+    C["<b>跑几步，记录耗时与显存</b><br/>• 每个算子的时间<br/>• 每个时刻的显存余量"]
+    D["<b>第二轮：prefetch 与 selective_gather</b><br/>• 把 all-gather 提前并合并<br/>• 显存有余量时让部分参数不释放"]
+    A --> B --> C --> D
+    classDef a fill:#e8f2ff,stroke:#3d6fb4;
+    classDef b fill:#fff7e0,stroke:#c8a038;
+    class A,C a;
+    class B,D b;
+```
 
-### 4. CUDA Graph
+第二轮在第 5 步触发（`deepspeed/compile/init_z3.py` 的 `WARMUP = 5`）。它对应的是第五章的重叠：手工要调 `stage3_prefetch_bucket_size`、`stage3_param_persistence_threshold` 这些阈值，DeepCompile 用测到的时间和显存来定。它支持 ZeRO-1、2、3；关着时仍走原来的 hook 路径，开着时遇到 graph break，断开处的参数按 eager 方式逐个取回。所以基准要跳过前几步，让两轮编译都完成。
 
-CUDA Graph 只解决第 7 项（CPU 发射开销），对 kernel 效率和通信没有帮助。约束是形状固定、区间内不能有 CPU-GPU 同步（`.item()`、动态形状、数据依赖的分支）、PP 下目前不支持（torchtitan 的 `disable_cuda_graphs` 文档明确说明）。它与 `torch.compile` 独立（`mode="reduce-overhead"` 是编译器自己的图捕获），可以叠加。
+**3、Megatron 不走编译器。** 它的路径是 TE 的融合 kernel 加 CUDA graph（`cuda_graph_impl`）。三者的目标都是少 kernel、少发射：一个靠编译器，一个靠手写 kernel 加录制回放。
+
+### 4. CUDA graph
+
+CUDA graph 只解决第 6 项（CPU 发射开销），对 kernel 效率和通信没有帮助：先正常跑几步，把下发给 GPU 的工作录成一张图，之后每步直接重放，Python 不再参与。约束有三条：
+
+- **形状固定**：输入的结构、形状、dtype 每步都一样，所以数据要打包到固定的 token 数。
+- **区间内 CPU 不能等 GPU**：不能有 `.item()`、`torch.cuda.synchronize()`、依赖数据的分支。
+- **有些并行方式要额外配置**：torchtitan 支持 PP 下录制，会自动配好调度需要的进程组；EP 只支持设了 `non_blocking_capacity_factor` 的 HybridEP，其他 EP 后端在分发时要和 CPU 同步。
+
+它在 torchtitan 里默认开启（`training.disable_accelerator_graphs=False`），在 Megatron 里默认关闭（`cuda_graph_impl="none"`）。它与 `torch.compile` 互相独立（`mode="reduce-overhead"` 是编译器自己的图捕获），可以叠加。
+
+> [!WARNING] 重放时 trace 里没有 Python 侧的事件
+>
+> 重放不执行 Python，`autograd::engine` 和 `aten::` 这些 CPU 事件不再出现。第六章靠它们区分前向与反向的那几项（重计算、CPU 发射）就分不出来。拆损失时先关掉 CUDA graph 采一份 trace，再打开它比较 step 时间。
 
 ## 八、配置纪律
 
 一个千卡任务要跑几周，配置会被改几十次——加一个重叠开关、换一个 bucket 大小、开 FP8、调 checkpoint 间隔。不留痕的话，三周后 MFU 从 42% 掉到 38% 时没有人能说清是哪一次改动造成的。三条纪律：
 
-**配置进版本控制**。启动脚本、环境变量（`NCCL_*`、`TORCH_NCCL_*`、`CUDA_DEVICE_MAX_CONNECTIONS`）、容器镜像 tag、框架 commit、模型配置一起提交，每次训练启动时把 `git rev-parse HEAD` 和完整的 `args` 打进日志开头（Megatron 会打印全部 args；torchtitan 打印 `Trainer.Config`）。torchtitan v0.3.0 把配置从 TOML 改成 Python 函数（`torchtitan_recipes/` 与各模型的 `config_registry.py`，`--module X --config f` 选择），`--section.option` 的 CLI 覆盖只为兼容保留、"不再增加"——这个方向本身就是配置纪律：一份配置是一个可 import、可 diff、可 code review 的函数，而不是一条几百字符的命令行。
+**配置进版本控制**。启动脚本、环境变量（`NCCL_*`、`TORCH_NCCL_*`、`CUDA_DEVICE_MAX_CONNECTIONS`）、容器镜像 tag、框架 commit、模型配置一起提交，每次训练启动时把 `git rev-parse HEAD` 和完整的 `args` 打进日志开头（Megatron 会打印全部 args；torchtitan 打印 `Trainer.Config`）。torchtitan 的配置就是 Python 函数（放在 `torchtitan_recipes/`，用 `--module X --config f` 选择），命令行不能再逐个改字段，只留 `--override`、`--output-dir`、`--resume-step` 等少数参数——这个方向本身就是配置纪律：一份配置是一个可 import、可 diff、可 code review 的函数，而不是一条几百字符的命令行。
 
 **每次改动前后各跑一段基准**。基准是同一份数据、同一个 seed、至少 100 个稳态 step（跳过 warmup 和 batch 渐增期），记录 step 时间的中位数与 p95、token/s、MFU、`max_memory_allocated`、loss 曲线，加一份 profiler trace 存档。只改一个变量。MFU 变化小于 1 个点视为噪声——千卡任务的 step 时间本身有 1–2% 的抖动。
 
@@ -737,7 +805,7 @@ CUDA Graph 只解决第 7 项（CPU 发射开销），对 kernel 效率和通信
 train-ledger/
   ledger/            显存与算力账本：model.py memory.py flops.py parallel.py
   sweep/
-    recipes.py       torchtitan 配置矩阵（Python 配置函数，v0.3.0 的方式）
+    recipes.py       torchtitan 配置矩阵（Python 配置函数）
     run_sweep.sh     逐个跑、收集日志与 trace
     extrapolate.py   用 ledger.parallel 把 8 卡结论外推到 1024 卡
   mfu_breakdown.py   读 torch.profiler 的 Chrome trace，按七项分桶
@@ -745,53 +813,64 @@ train-ledger/
 
 ### 2. 配置矩阵：`sweep/recipes.py`
 
-torchtitan v0.3.0 没有 TOML 配置文件（旧版的 `train_configs/*.toml` 已移除），配置是返回 `Trainer.Config` 的 Python 函数，用 `--module` 指定模块、`--config` 指定函数名。`sweep/recipes.py` 从 `llama3_8b()` 派生出矩阵 TP ∈ {1, 2} × AC ∈ {none, selective, full} × compile ∈ {off, on}，FSDP 填满剩余的卡：
+torchtitan 的配置是返回 `Trainer.Config` 的 Python 函数，用 `--module` 指定模块、`--config` 指定函数名。`sweep/recipes.py` 照着官方的 `llama3_8b()` 搭出矩阵 TP ∈ {1, 2} × 重计算 ∈ {none, default, full} × CUDA graph ∈ {off, on}，FSDP 填满剩余的卡；另加三组，分别看 micro-batch、async TP 与激活 offload。模型里每层的布局由 `ParallelismConfig` 决定，所以要先定并行度，再用它构造模型：
 
 ```python title="sweep/recipes.py：torchtitan 配置矩阵"
-# train-ledger/sweep/recipes.py — torchtitan v0.3.0 配置矩阵；MODULE=sweep.recipes CONFIG=<函数名> ./run_train.sh
-from torchtitan.config import CompileConfig
-from torchtitan.distributed.activation_checkpoint import FullAC, SelectiveAC
-from torchtitan.models.llama3.config_registry import llama3_8b
-from torchtitan.tools.profiler import Profiler
+# train-ledger/sweep/recipes.py -- torchtitan v0.5.0; MODULE=sweep.recipes CONFIG=<name> ./run_train.sh
+from torchtitan.config.parallelism import ParallelismConfig
+from torchtitan.config.transform import AsyncTensorParallelTransform, apply_transforms
+from torchtitan.distributed.activation_remat import DefaultActivationRematConfig, FullActivationRematConfig
+from torchtitan.models.llama3 import build_model_config
+from torchtitan.observability.profiler import KinetoTraceProfiler, Profiler
 from torchtitan.trainer import Trainer
+from torchtitan_recipes.data import c4_document_capacity
+from torchtitan_recipes.models.llama3 import llama3_8b, llama3_8b_activation_offload
 
-NGPU = 8
-AC = {"none": lambda: None, "selective": SelectiveAC.Config, "full": FullAC.Config}
+NGPU, SEQ_LEN = 8, 8192
+REMAT = {"none": lambda: None, "default": DefaultActivationRematConfig, "full": FullActivationRematConfig}
 
-def _base(tp: int, ac: str, compile_on: bool, *, local_batch: int = 1, steps: int = 60) -> Trainer.Config:
-    cfg = llama3_8b()
-    cfg.parallelism.tensor_parallel_degree = tp
-    cfg.parallelism.data_parallel_shard_degree = NGPU // tp     # FSDP 用满剩余的卡
-    cfg.activation_checkpoint = AC[ac]()
-    cfg.compile = CompileConfig(enable=compile_on)              # components 默认 ["model", "loss"]
-    cfg.training.local_batch_size = local_batch
-    cfg.training.seq_len = 8192
+
+def _tune(cfg: Trainer.Config, *, graph: bool, batch: int = 1, steps: int = 60) -> Trainer.Config:
+    tokens = batch * SEQ_LEN                                    # tokens per microbatch per DP rank
+    cfg.training.num_tokens_per_microbatch_per_dp_rank = tokens
+    cfg.dataloader.max_num_documents = c4_document_capacity(tokens)
     cfg.training.steps = steps
-    cfg.profiler = Profiler.Config(enable_profiling=True, profile_freq=50,
-                                   profiler_warmup=3, profiler_active=1)   # 第 50 步附近采一个完整 step
-    cfg.metrics.enable_tensorboard = True
+    cfg.training.disable_accelerator_graphs = not graph
+    cfg.profiler = Profiler.Config(trace=KinetoTraceProfiler.Config(freq=50, warmup=3, active=1))
     return cfg
 
-# 矩阵：函数名即配置名，便于 run_sweep.sh 用 CONFIG=... 选择
-def tp1_ac_none_eager():      return _base(1, "none", False)
-def tp1_ac_none_compile():    return _base(1, "none", True)
-def tp1_ac_sel_eager():       return _base(1, "selective", False)
-def tp1_ac_sel_compile():     return _base(1, "selective", True)
-def tp1_ac_full_eager():      return _base(1, "full", False)
-def tp1_ac_full_compile():    return _base(1, "full", True)
-def tp2_ac_none_eager():      return _base(2, "none", False)
-def tp2_ac_none_compile():    return _base(2, "none", True)
-def tp2_ac_sel_eager():       return _base(2, "selective", False)
-def tp2_ac_sel_compile():     return _base(2, "selective", True)
-def tp2_ac_full_eager():      return _base(2, "full", False)
-def tp2_ac_full_compile():    return _base(2, "full", True)
 
-# 附加两组，用来观察 micro-batch 与 async TP 的影响
-def tp1_ac_none_compile_b2(): return _base(1, "none", True, local_batch=2)
-def tp2_ac_none_asynctp():
-    cfg = _base(2, "none", True)
-    cfg.compile.enable_async_tensor_parallel = True
-    return cfg
+def _base(tp: int, remat: str, graph: bool, **kw) -> Trainer.Config:
+    cfg = llama3_8b(SEQ_LEN)
+    cfg.parallelism = ParallelismConfig(tensor_parallel_degree=tp, data_parallel_shard_degree=NGPU // tp)
+    cfg.model = build_model_config("8B", seq_len=SEQ_LEN, parallelism=cfg.parallelism)
+    cfg.activation_remat = REMAT[remat]()
+    return _tune(cfg, graph=graph, **kw)
+
+
+# The matrix: function name = config name, so run_sweep.sh can pick one with CONFIG=...
+def tp1_none_eager():     return _base(1, "none", False)
+def tp1_none_graph():     return _base(1, "none", True)
+def tp1_default_eager():  return _base(1, "default", False)
+def tp1_default_graph():  return _base(1, "default", True)
+def tp1_full_eager():     return _base(1, "full", False)
+def tp1_full_graph():     return _base(1, "full", True)
+def tp2_none_eager():     return _base(2, "none", False)
+def tp2_none_graph():     return _base(2, "none", True)
+def tp2_default_eager():  return _base(2, "default", False)
+def tp2_default_graph():  return _base(2, "default", True)
+def tp2_full_eager():     return _base(2, "full", False)
+def tp2_full_graph():     return _base(2, "full", True)
+
+
+# Three extras: micro-batch size, async TP, activation offload
+def tp1_none_eager_b2():  return _base(1, "none", False, batch=2)
+def tp1_offload_graph():  return _tune(llama3_8b_activation_offload(SEQ_LEN), graph=True)
+def tp2_none_asynctp():
+    cfg = _base(2, "none", False)
+    return apply_transforms(cfg, [
+        AsyncTensorParallelTransform(enable_sequence_parallel=True, disable_inplace_wgrad_accum=True),
+    ])
 ```
 
 `sweep/run_sweep.sh` 在 torchtitan 仓库根目录下执行（`sweep/` 需在 `PYTHONPATH` 里），逐个配置跑 60 步，从日志里取第 20 步之后的 `mfu(%)` 与 tps 的中位数，trace 落在各自的 `dump_folder`。它只是一个循环加一段日志解析，这里不贴。
@@ -915,25 +994,27 @@ if __name__ == "__main__":
 
 1. "MFU pts" 一列按 $$\Delta_i \cdot T_{ideal} / T_{step}^2$$ 折算——把该项归零后 MFU 的一阶提升量。
 2. kernel 效率项用 `ideal_s` 作基准，所以它把 GEMM 未达峰与非 GEMM kernel 两者都算进去，想分开看就对照 `gemm_s / attn_s` 与总 `compute_s`。
-3. `recompute` 用"反向 GEMM 超出前向两倍"的差法，对 torchtitan 的 `SelectiveAC`（重算一半 mm）和 `FullAC` 有效，对只重算非 GEMM 的策略会低估。
-4. 最后一行的 residual 是自检：七项加理论时间应当接近 step 时间，差得多说明分类规则（GEMM 名字模式、DataLoader op 名）需要按你的 trace 调整——kernel 名字随 cuBLAS/TE 版本变，这份列表不是权威。
+3. `recompute` 用"反向 GEMM 超出前向两倍"的差法，只对重算矩阵乘法的策略有效：`FullActivationRematConfig` 会读出一整份前向；torchtitan 的默认策略和 Megatron 的 selective 只重算非 GEMM，读数接近 0，代价藏在 `kernel_eff` 里。
+4. 它靠 `autograd::engine` 事件找反向的起点，所以要用 `*_eager` 那几组的 trace；`*_graph` 组重放时没有 CPU 事件，只比 step 时间。
+5. 最后一行的 residual 是自检：七项加理论时间应当接近 step 时间，差得多说明分类规则（GEMM 名字模式、DataLoader op 名）需要按你的 trace 调整——kernel 名字随 cuBLAS/TE 版本变，这份列表不是权威。
 
 在 8 卡上应当能看到四条**定性**规律（数字随机器而异，这里不给）：
 
 1. `tp2` 比 `tp1` 的 `comm_exposed` 明显更高——TP 通信在 8 卡内走 NVLink，但 8B 模型的 GEMM 太小，盖不住它；`asynctp` 能把它压回去一部分。
-2. `ac_full` 的 `recompute` 接近一份前向 GEMM 的时间，`ac_sel` 约为其一半。
-3. `compile` 同时降低 `cpu_launch` 与 `kernel_eff`（非 GEMM 的那部分），kernel 数量减少数倍。
+2. `full` 的 `recompute` 接近一份前向 GEMM 的时间；`default` 与 `none` 的 `recompute` 都接近 0，峰值显存 `default` 更低。
+3. `graph` 比同一组的 `eager` 的 step 时间短，差值约等于 `eager` 那组的 `cpu_launch`。
 4. `b2` 让 `cpu_launch` 的占比减半。
+5. `offload` 比 `default` 的峰值显存低；step 时间变不变取决于拷贝能不能藏在计算后面，这一组就是用来测它的。
 
 ### 4. 外推到 1024 卡
 
-8 卡的结论有两类。**比率类**（compile 减少多少 CPU 开销、全量重计算多算多少、TP 独占能藏多少）随规模基本不变，可以直接搬到千卡的预算表里。**绝对量类**（通信时间、气泡、显存）随并行度变化，要用账本重算。`sweep/extrapolate.py` 做的就是后一件事——它不跑任何 GPU 代码，只调用[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)那一篇留下的 `ledger.parallel`：
+8 卡的结论有两类。**比率类**（CUDA graph 减少多少 CPU 开销、全量重计算多算多少、TP 独占能藏多少）随规模基本不变，可以直接搬到千卡的预算表里。**绝对量类**（通信时间、气泡、显存）随并行度变化，要用账本重算。`sweep/extrapolate.py` 做的就是后一件事——它不跑任何 GPU 代码，只调用[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)那一篇留下的 `ledger.parallel`：
 
 ```python title="sweep/extrapolate.py：8 卡校准量 + 账本 → 1024 卡预算"
 # train-ledger/sweep/extrapolate.py（节选）— 8 卡校准量 + 账本 → 1024 卡预算
 from ledger.model import llama3_70b                       # 《训练任务的状态解剖》：结构常量（seq_len=8192）
 from ledger.memory import state_bytes                     # 《训练任务的状态解剖》：四类状态字节数
-from ledger.flops import step_time_lower_bound            # 《训练任务的状态解剖》：6N + 12Lhs / 峰值
+from ledger.flops import step_time_lower_bound            # 《训练任务的状态解剖》：(6N + 6Lhs) / 峰值
 from ledger.parallel import ParallelConfig, place, activation_bytes_per_layer  # 《并行策略全景》
 
 model = llama3_70b()
@@ -946,7 +1027,7 @@ for cfg in (ParallelConfig(tp=8, pp=4, dp=32, zero_stage=1, micro_batch=1, num_m
     act = activation_bytes_per_layer(model, cfg) * model.layers / cfg.pp   # 一个 micro-batch 的在途激活（不重计算）
     t_ideal = step_time_lower_bound(model, tokens_per_step=B_TOKENS, n_gpus=1024)   # 989 TFLOPS 标称
     ib_bytes = pl.total_bytes("dp") + pl.total_bytes("pp")
-    ...  # 把 8 卡测到的比率（TP 藏住比例、CPU 开销/kernel、compile 收益）乘到 pl.comms 与 t_ideal 上，输出第二章第 7 节那张预算表
+    ...  # 把 8 卡测到的比率（TP 藏住比例、CPU 开销/kernel、CUDA graph 收益）乘到 pl.comms 与 t_ideal 上，输出第二章第 7 节那张预算表
 ```
 
 调用方式就是这几行：`ParallelConfig(tp, pp, dp, cp, ep, zero_stage, micro_batch, num_microbatches, vp)` 描述一种放置，`place()` 返回每卡常驻状态、按维度和原语分项的通信量与气泡率，`activation_bytes_per_layer()` 给出激活；重计算与 offload 的折减是本篇加在这两个数上的系数。第二章的推导表就是它的输出加上第二章第 7 节的预算表。做完这一步，读者手上有：一份在 8 卡上验证过比率、用账本外推到 1024 卡的配置，以及一个能把任何一份 trace 拆成七项的脚本——这是接手一个千卡任务时用来"第一天就知道 MFU 为什么不到预期"的工具。
@@ -956,12 +1037,12 @@ for cfg in (ParallelConfig(tp=8, pp=4, dp=32, zero_stage=1, micro_batch=1, num_m
 ### 1. 要点回顾
 
 - **推导顺序**：TP（NVLink 域 8，开 SP）→ PP（放下 N/(t·p) + 在途激活，交错调度压气泡）→ DP（用满卡；每卡 token 少选 ZeRO-1 不选 FSDP）→ CP（s ≥ 32K）。
-- **70B / 1024 卡**：候选 A：TP8/PP4(v=4)/DP32，b=1，m=16，气泡 4.7%，每卡 ~49 GB 不重计算；候选 B：TP8/PP2(v=4)/DP64，m=8，~62 GB。FSDP128 版每 step 每卡 ~175 GB 节点间通信、3.5 s，压不住——每卡 4096 token 太少。理论 2.0 s/step；目标 42% ≈ 4.75 s ≈ 88 万 token/s。
+- **70B / 1024 卡**：候选 A：TP8/PP4(v=4)/DP32，b=1，m=16，气泡 4.7%，每卡 ~49 GB 不重计算；候选 B：TP8/PP2(v=4)/DP64，m=8，~62 GB。FSDP128 版每 step 每卡 ~175 GB 节点间通信、3.5 s，压不住——每卡 4096 token 太少。理论 1.86 s/step；目标 42% ≈ 4.43 s ≈ 95 万 token/s。
 - **三个 batch**：B = d·b·m；B 是算法参数；PP 下 m 既是 micro-batch 数也是梯度累积步；b 小 GEMM 差、b 大气泡大，通常 1 或 2。
-- **重计算**：全量 +33% FLOP 省 94% 激活；选择性在 FlashAttention 下几乎不省；按层 N 是「差一点」时最经济；先确认放不下再开。
+- **重计算**：全量 +33% FLOP 省 94% 激活；Megatron 的选择性（`core_attn`）在 FlashAttention 下几乎不省；torchtitan 按 region 点名，默认只重算逐元素运算；按层 N 是「差一点」时最经济；先确认放不下再开。激活 offload 用 CPU–GPU 带宽换显存，在 H100 的 PCIe 上只适合搬一部分。
 - **重叠**：DP 靠 bucket 与反向重叠、all-gather 与下一前向重叠，只在最后一个 micro-batch 发生；TP 靠分块流水（TE userbuffers / async TP），须开 SP；PP 靠 isend/irecv；失败五因：没开 / bucket 太大 / 多余同步 / SM 争抢 / CPU 发得晚。
-- **七项拆解**：气泡 · 未重叠通信 · 重计算 · 数据等待 · kernel 效率 · CPU 发射 · straggler；一份 trace 测前六项，多 rank 测第七项。缺的 10 个点：配置错误 ~6（先修）、硬件 ~2（隔离）、结构 ~0.5（布局）、管线 ~0.5（[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)）。
-- **FP8 / 融合 / 编译**：FP8 只快 GEMM，step 时间降 20–25%；融合是无风险基线；per-block compile 顺序 TP → AC → compile → FSDP；CUDA Graph 只治 CPU 开销。
+- **七项拆解**：气泡 · 未重叠通信 · 重计算 · 数据等待 · kernel 效率 · CPU 发射 · straggler；一份 trace 测前六项，多 rank 测第七项。缺的 10 个点：配置错误 ~7（先修）、硬件 ~2（隔离）、结构 ~0.5（布局）、管线 ~0.5（[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)）。
+- **FP8 / 融合 / 编译**：FP8 只快 GEMM，step 时间降 14–19%；融合是无风险基线；编译范围各不相同：torchtitan 只编译小函数，DeepCompile 把 ZeRO 的通信也编进图里；CUDA graph 只治 CPU 开销。
 - **纪律**：配置进 git、启动时打印全部参数；改一个变量、前后各 100 step 基准 + trace；变更表。
 
 ### 2. 本篇涉及的源码位置
@@ -969,7 +1050,7 @@ for cfg in (ParallelConfig(tp=8, pp=4, dp=32, zero_stage=1, micro_batch=1, num_m
 {: style="overflow-wrap:anywhere"}
 | 项目 | 路径 | 关键符号 / 内容 |
 |---|---|---|
-| <span style="white-space:nowrap">Megatron Core 0.18.0</span> | `megatron/core/transformer/transformer_config.py` | `TransformerConfig`：`recompute_granularity` / `recompute_method` / `recompute_num_layers` / `recompute_modules` / `distribute_saved_activations`<br/>fp8 / `fp8_recipe`<br/>`fine_grained_activation_offloading` / `offload_modules`<br/>`cuda_graph_impl`<br/>`num_layers_in_first/last_pipeline_stage`<br/>`__post_init__` 的合法性检查 |
+| <span style="white-space:nowrap">Megatron Core 0.21.0</span> | `megatron/core/transformer/transformer_config.py` | `TransformerConfig`：`recompute_granularity` / `recompute_method` / `recompute_num_layers` / `recompute_modules` / `distribute_saved_activations`<br/>fp8 / `fp8_recipe`<br/>`fine_grained_activation_offloading` / `offload_modules`<br/>`cuda_graph_impl`<br/>`num_layers_in_first/last_pipeline_stage`<br/>`__post_init__` 的合法性检查 |
 | ^^ | `megatron/core/model_parallel_config.py` | `ModelParallelConfig`：`tp_comm_overlap` 及 `tp_comm_overlap_ag/rs/rs_dgrad`<br/>`overlap_p2p_comm`<br/>`batch_p2p_comm`<br/>`cpu_offloading` / `cpu_offloading_num_layers`<br/>`sequence_parallel`<br/>`num_microbatches_with_partial_activation_checkpoints`<br/>`microbatch_group_size_per_vp_stage` |
 | ^^ | `megatron/core/distributed/distributed_data_parallel_config.py` | `DistributedDataParallelConfig`：`overlap_grad_reduce` / `overlap_param_gather` / `align_param_gather` / `bucket_size` / `num_buckets` / `pad_buckets_for_high_nccl_busbw` / `average_in_collective` |
 | ^^ | `megatron/core/pipeline_parallel/schedules.py` | `get_forward_backward_func`<br/>`forward_backward_pipelining_without_interleaving` / `_with_interleaving`<br/>`forward_step` 的 `checkpoint_activations_microbatch`<br/>`disable/enable_grad_sync` |
@@ -983,26 +1064,24 @@ for cfg in (ParallelConfig(tp=8, pp=4, dp=32, zero_stage=1, micro_batch=1, num_m
 | ^^ | `megatron/training/config/training_config.py`、`common_config.py` | `micro_batch_size` / `global_batch_size` / `rampup_batch_size`<br/>`ProfilingConfig` |
 | ^^ | `megatron/training/training.py` | `num_floating_point_operations`<br/>throughput 日志<br/>profiler 区间 |
 | ^^ | `megatron/training/theoretical_memory_usage.py` | `compute_weight_and_optimizer_memory` / `compute_activation_memory` / `report_theoretical_memory` |
-| <span style="white-space:nowrap">torchtitan v0.3.0</span> | `torchtitan/distributed/activation_checkpoint.py` | `ActivationCheckpointing` / `FullAC` / `SelectiveAC` / `MemoryBudgetAC`<br/>`_get_default_save_ops`<br/>`_disable_dynamo_lru_cache`<br/>`ActivationCheckpointingConfig` 子命令 |
-| ^^ | `torchtitan/distributed/compile.py` | `apply_compile`（per-block, fullgraph）<br/>`_maybe_enable_async_tp`<br/>`_maybe_regional_inductor_backend` |
+| <span style="white-space:nowrap">torchtitan v0.5.0</span> | `torchtitan/distributed/activation_remat.py`、`activation_offload.py` | `ActivationRematConfig` / `DefaultActivationRematConfig` / `FullActivationRematConfig`<br/>`BlockRematOverride`<br/>`ActivationOffloader` |
+| ^^ | `torchtitan/distributed/local_compile.py`、`accelerator_graph.py` | `LocalCompileConfig` / `local_compile`<br/>CUDA graph 的捕获与重放 |
 | ^^ | `torchtitan/distributed/fsdp.py` | `apply_fsdp_to_decoder`<br/>`reshard_after_forward` 策略<br/>EP 下的 `set_modules_to_forward/backward_prefetch` |
-| ^^ | `torchtitan/models/llama3/parallelize.py` | `parallelize_llama`：TP → AC → compile → FSDP 的顺序 |
-| ^^ | `torchtitan/models/llama3/config_registry.py` | `llama3_8b` / `llama3_70b` / `llama3_405b` 的默认 AC、TP、compile、`FP8` |
-| ^^ | `torchtitan/config/configs.py` | `TrainingConfig`（`local_batch_size` / `global_batch_size` / `seq_len` / `disable_cuda_graphs` / `enable_cpu_offload`）<br/>`ParallelismConfig`（各 degree、`pipeline_parallel_schedule`、`*_stage_less_layers`、`fsdp_reshard_after_forward`）<br/>`CompileConfig`（enable / components / backend / `enable_async_tensor_parallel`） |
-| ^^ | `torchtitan/config/README.md` | Python 配置、`--module`/`--config`、CLI 冻结说明 |
+| ^^ | `torchtitan/config/transform/async_tensor_parallel.py` | `AsyncTensorParallelTransform` |
+| ^^ | `torchtitan/models/base/model.py` | `BaseModel.parallelize`：local compile → TP → 重计算 → FSDP |
+| ^^ | `torchtitan_recipes/models/llama3.py` | `llama3_8b` / `llama3_8b_activation_offload` / `llama3_70b` |
+| ^^ | `torchtitan/config/configs.py`、`parallelism.py` | `TrainingConfig`（`num_tokens_per_microbatch_per_dp_rank` / `num_tokens_per_train_step` / `disable_accelerator_graphs`）<br/>`ParallelismConfig`（各 degree、`num_pp_microbatches`、`pipeline_parallel_schedule`、`*_stage_less_layers`、`fsdp_reshard_after_forward`、`fsdp_enable_cpu_offloading`） |
 | ^^ | `torchtitan/trainer.py` | `gradient_accumulation_steps` 的推导 |
-| ^^ | `torchtitan/tools/profiler.py` | `Profiler.Config`<br/>`export_chrome_trace` |
-| ^^ | `torchtitan/models/utils.py` | `get_dense_model_nparams_and_flops`（6N + `12Lhs`） |
-| ^^ | `torchtitan/components/metrics.py` | mfu 的计算与打印 |
-| <span style="white-space:nowrap">PyTorch v2.13.0</span> | `torch/utils/checkpoint.py` | checkpoint（`use_reentrant`）<br/>`CheckpointFunction`<br/>`CheckpointPolicy`<br/>`create_selective_checkpoint_contexts`<br/>`set_checkpoint_early_stop` |
-| ^^ | `torch/distributed/algorithms/_checkpoint/checkpoint_wrapper.py` | `checkpoint_wrapper` |
+| ^^ | `torchtitan/observability/profiler.py`、`metrics.py` | `Profiler.Config` / `KinetoTraceProfiler`<br/>mfu 的计算与打印 |
+| ^^ | `torchtitan/models/common/flops.py` | `active_parameter_flops_per_token`（$$6N$$）<br/>`quadratic_attention_flops`（因果注意力） |
+| <span style="white-space:nowrap">DeepSpeed 0.20.4</span> | `deepspeed/compile/` | `CompileConfig`<br/>`init_z3`：两轮 pass 的安排<br/>`passes/zero3_compile.py` / `prefetch.py` / `selective_gather.py` |
+| <span style="white-space:nowrap">PyTorch v2.16.0</span> | `torch/utils/checkpoint.py` | checkpoint（`use_reentrant`）<br/>`CheckpointFunction`<br/>`CheckpointPolicy`<br/>`create_selective_checkpoint_contexts`<br/>`set_checkpoint_early_stop` |
 | ^^ | `torch/distributed/fsdp/_fully_shard/_fully_shard.py` | `fully_shard`<br/>`FSDPModule` 的 `set_modules_to_forward_prefetch` / `set_modules_to_backward_prefetch` / `set_requires_gradient_sync` / `set_reshard_after_forward` / `set_reshard_after_backward` / `set_unshard_in_backward` |
 | ^^ | `torch/distributed/fsdp/_fully_shard/_fsdp_api.py` | `MixedPrecisionPolicy` / `OffloadPolicy` / `CPUOffloadPolicy` |
 | ^^ | `torch/distributed/fsdp/_fully_shard/_fsdp_param_group.py` | `wait_for_unshard` / reshard / `_backward_prefetch` / `_prefetch_unshard` |
 | ^^ | `torch/distributed/fsdp/_fully_shard/_fsdp_collectives.py` | `foreach_all_gather` / `foreach_reduce` |
 | ^^ | `torch/distributed/pipelining/schedules.py` | `Schedule1F1B` / `ScheduleInterleaved1F1B` / `ScheduleInterleavedZeroBubble` / `ScheduleZBVZeroBubble` / `ScheduleDualPipeV` |
 | ^^ | `torch/autograd/graph.py` | `saved_tensors_hooks` / `save_on_cpu` |
-| ^^ | `torch/_functorch/config.py` | `activation_memory_budget` |
 
 Table: 本篇涉及的源码位置
 
@@ -1035,7 +1114,7 @@ train-ledger 的 `sweep/`、`mfu_breakdown.py` 与 `sweep/extrapolate.py`：8 �
    <details markdown="1"><summary>答案</summary>
 
    - 全量：+33% FLOP，省 94% 激活。
-   - 选择性（只重算注意力分数）：FlashAttention 下分数矩阵本来就不物化，几乎不省。
+   - 选择性：Megatron 只重算注意力分数，FlashAttention 下分数矩阵本来就不物化，几乎不省；torchtitan 按 region 选，默认只重算 norm、激活函数这些逐元素运算，几乎不多算。
    - 按层 $$N$$：重算前 $$N$$ 层，线性可调，“差一点放不下”时最经济。
 
    原则：先确认放不下再开。
@@ -1050,16 +1129,16 @@ train-ledger 的 `sweep/`、`mfu_breakdown.py` 与 `sweep/extrapolate.py`：8 �
 
    </details>
 
-5. FP8 训练让 step 时间降多少？为什么不是 2 倍？CUDA Graph 治什么？
+5. FP8 训练让 step 时间降多少？为什么不是 2 倍？CUDA graph 治什么？
 
    <details markdown="1"><summary>答案</summary>
 
-   GEMM 快约 2 倍但 GEMM 只占 step 的一部分（attention、通信、逐元素、气泡不变），step 时间降 20–25%；CUDA Graph 只消除 CPU 发射开销，对 GPU 已经饱和的大模型训练收益小，对小 micro-batch / 小模型有效。
+   GEMM 快约 2 倍但 GEMM 只占 step 的一部分（attention、通信、逐元素、气泡不变），step 时间降 14–19%；CUDA graph 只消除 CPU 发射开销，对 GPU 已经饱和的大模型训练收益小，对小 micro-batch / 小模型有效。
 
    </details>
 
 [^q0]: 推导顺序 TP → PP → DP → CP。TP 锁在 NVLink 域：**TP 8**、开 SP。PP 要放下 $$N/(t \cdot p)$$ 的参数与在途激活并压气泡：候选 A **TP8 / PP4**（$$v = 4$$）**/ DP32**，$$m = 16$$，气泡 4.7%，每卡约 49 GB 不重计算；候选 B TP8 / PP2 / DP64 约 62 GB。DP 用满剩下的卡，每卡 token 少（4096）时选 ZeRO-1 不选 FSDP——FSDP128 每 step 每卡约 175 GB 节点间通信，压不住。$$s = 8192 < 32$$K 不开 CP。详见[第二章](#二从规格推配置70b--1024-h100-的完整推导)。
 [^q1]: $$B = d \cdot b \cdot m$$：$$b$$ 小 GEMM 效率差、$$b$$ 大气泡大，通常 **1 或 2**；候选 A 是 $$b = 1$$、$$m = 16$$。PP 下 $$m$$ 既是 micro-batch 数也是梯度累积步。详见[第三章](#三global-batchmicro-batch-与梯度累积)。
-[^q2]: 先确认放不下再开。全量重计算 +33% FLOP 省 94% 激活；选择性重计算在 FlashAttention 下几乎不省；「差一点」时按层重计算最经济。候选 A 每卡 49 GB 放得下，**不需要**。详见[第四章](#四激活重计算与-offload)。
-[^q3]: 理论 2.0 s / step；目标 **42%** ≈ 4.75 s / step ≈ 88 万 token/s。详见[第六章](#六mfu-损失的七项拆解)。
-[^q4]: 按七项拆解——气泡、未重叠的通信、重计算、数据等待、kernel 效率、CPU 发射、straggler——一份 trace 测前六项、多 rank 测第七项。经验分布：配置错误约 6 个点（重叠没开、bucket 太大、多余同步、SM 争抢、CPU 发得晚——先修）、硬件约 2 个点（降频、坏卡，隔离）、结构约 0.5、管线约 0.5。FP8 只快 GEMM、step 时间降 20–25%；融合是无风险基线；compile 顺序 TP → AC → compile → FSDP；纪律：配置进 git、改一个变量、前后各 100 step 基准 + trace。详见[第五](#五通信与计算的重叠)至[八章](#八配置纪律)。
+[^q2]: 先确认放不下再开。全量重计算 +33% FLOP 省 94% 激活；Megatron 的选择性重计算在 FlashAttention 下几乎不省；「差一点」时按层重计算最经济。候选 A 每卡 49 GB 放得下，**不需要**。详见[第四章](#四激活重计算与-offload)。
+[^q3]: 理论 1.86 s / step；目标 **42%** ≈ 4.43 s / step ≈ 95 万 token/s。详见[第六章](#六mfu-损失的七项拆解)。
+[^q4]: 按七项拆解——气泡、未重叠的通信、重计算、数据等待、kernel 效率、CPU 发射、straggler——一份 trace 测前六项、多 rank 测第七项。经验分布：配置错误约 7 个点（重叠没开、bucket 太大、多余同步、SM 争抢、CPU 发得晚——先修）、硬件约 2 个点（降频、坏卡，隔离）、结构约 0.5、管线约 0.5。FP8 只快 GEMM、step 时间降 14–19%；融合是无风险基线；torchtitan 只编译小函数，DeepCompile 把 ZeRO 通信编进图里；纪律：配置进 git、改一个变量、前后各 100 step 基准 + trace。详见[第五](#五通信与计算的重叠)至[八章](#八配置纪律)。

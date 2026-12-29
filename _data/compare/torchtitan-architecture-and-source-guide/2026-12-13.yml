@@ -1,0 +1,46 @@
+# 改前 / 改后 for /versions/torchtitan-architecture-and-source-guide/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第六章第 2 节：装配顺序"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "装配分成 Trainer（训练什么）和 TrainingEngine（怎么算）两个对象，骨架按 v0.5.0 重写：进程组、模型、优化器、checkpoint、CUDA graph 依次在 engine 里建好。"
+    why: "v0.5.0 把装配、前反向和更新移进了 TrainingEngine，旧骨架里的 parallelize_fn、pipelining_fn、batch_degree 都不存在了。"
+  - title: "第六章第 3 节：TP"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "分成「声明」「通信」「谁把两边接起来」三段，新增一张 TP2 的 FFN 数值图、一张布局声明表、一段 forward 源码和一个提示块。"
+    why: "结论变了：ShardingConfig 只声明和检查布局，all-gather / reduce-scatter 写在模块的 forward 里；改声明不会改通信。旧文说由 DTensor redistribute 自动推导。"
+  - title: "第六章第 5 节：PP 与 CP"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "CP 重写成切输入、换 inner attention、参数分片三处，给出打开 CP 的配置和两种做法的对照表。"
+    why: "v0.5.0 不再用 PyTorch 的 context_parallel 实验 API，改成配置变换加专用的 inner attention（all-gather K/V 或 Ulysses）。"
+  - title: "第六章第 6 节：一个 bf16 参数的一生"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "跟踪的参数从 feed_forward.w1.weight 换成 feed_forward.w2.weight，切分维度和字节数随之重写。"
+    why: "FFN 的两个输入投影合成了一个 w13，FSDP 切它的第 1 维；w2 仍是最常见的 Shard(0) 情形，适合当例子。"
+  - title: "第六章第 7 节：train_step"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "骨架按 v0.5.0 重写：等 staging 在裁剪之前；更新前检查 loss 与梯度是否有限；日志晚一步写出。新增 CUDA graph 提示块。"
+    why: "执行顺序变了；CUDA graph 默认打开，第三步起重放，在 hook 里加打印会看不到输出。"
+  - title: "第五章：进程组"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "ParallelDims 改为 ParallelismContext，三张 mesh 的轴名按源码更新。"
+    why: "类名、文件和轴名（edp_shard、dp、loss）都变了。"
+removed:
+  - item: "colwise_config()、norm_config()、set_llama3_sharding_config() 等函数清单"
+    status: "合并"
+    to: "第六章第 3 节「decoder 里几种 module 的布局声明」表"
+    why: "函数改名，按「参数怎么切、输入输出是什么」列表更好查"
+  - item: "apply_cp_to_forward() 与 partial_dtensor 后端的说明"
+    status: "删了"
+    why: "v0.5.0 没有这条路径，CP 改由 inner attention 实现"
+  - item: "ModelSpec 的 parallelize_fn / pipelining_fn 两个入口"
+    status: "删了"
+    why: "改成 BaseModel.parallelize() 与 pipeline() 两个方法，新骨架里已写"
+  - item: "TOML 配置改成 Python 函数的历史"
+    status: "删了"
+    why: "正文只写现在的用法"
