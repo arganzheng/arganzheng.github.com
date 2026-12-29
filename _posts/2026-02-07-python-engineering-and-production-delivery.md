@@ -776,11 +776,11 @@ TEMPLATE = files("inference_service").joinpath("templates/chat.jinja").read_text
                         '…/inference_service/templates/chat.jinja'
 ```
 
-开发机用的是 **editable 安装**：`site-packages` 里只放一个指向 `src/` 的链接，读到的是源码目录里的文件。而 setuptools 默认只把 `.py` 打进 wheel，模板文件漏掉了。要在配置里写明：
+开发机用的是 **editable 安装**：`site-packages` 里只放一个指向 `src/` 的链接，读到的是源码目录里的文件。而 setuptools 默认只把 `.py`、`.pyi` 和 `py.typed`（69.0 起）打进 wheel，模板文件漏掉了。要在配置里写明：
 
-```toml title="pyproject.toml：把模板和 py.typed 打进 wheel"
+```toml title="pyproject.toml：把模板打进 wheel"
 [tool.setuptools.package-data]
-inference_service = ["py.typed", "templates/*.jinja"]
+inference_service = ["templates/*.jinja"]
 ```
 
 这类问题在开发机上看不出来，所以 CI 里要加一步：**构建 wheel，装进一个新环境，导入一次**。
@@ -952,7 +952,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-inference_service = ["py.typed", "templates/*.jinja"]
+inference_service = ["templates/*.jinja"]
 
 # ---- 支持的平台，以及 torch 从哪里来 ----
 [tool.uv]

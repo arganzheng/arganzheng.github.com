@@ -1,0 +1,57 @@
+# 改前 / 改后 for /versions/python-decorators-generators-and-context-managers/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "wraps：加和不加的对比表"
+    old: wraps-old.webp
+    new: wraps-new.webp
+    what: "用同一个 predict，对比函数名和签名读到什么。"
+    why: "原文只说「元数据会丢」，没有给出读到的实际值。"
+  - title: "装饰方法时的叠放顺序"
+    old: order-old.webp
+    new: order-new.webp
+    what: "拆成三小节，每种写反的情况都给代码和实际报错；用类写的装饰器补上 __get__ 之后能用。"
+    why: "原来三种情况挤在三条长列表里，没有代码。"
+  - title: "同步包装器包异步函数"
+    old: async-old.webp
+    new: async-new.webp
+    what: "补一段可运行的代码和输出：completed 出现在函数体执行之前。"
+    why: "这个现象原来只用文字描述。"
+  - title: "contextmanager 怎样驱动生成器"
+    old: cm-old.webp
+    new: cm-new.webp
+    what: "加一张图：进入、正常结束、抛异常三个时刻各对生成器做了什么，有没有 try/finally 差在哪里。"
+    why: "next 和 throw 的对应关系原来在一段长文字里，不容易看清「没有 finally 就不释放」。"
+  - title: "PyTorch 的状态切换类上下文管理器"
+    old: state-old.webp
+    new: state-new.webp
+    what: "四个「要问的问题」改成三小节：恢复到进入前的值（附嵌套两层时每一步的值）、只对当前线程生效、当装饰器用。"
+    why: "原文只提问，没有给答案。"
+  - title: "异步上下文管理器：服务的启动与关闭"
+    old: actx-old.webp
+    new: actx-new.webp
+    what: "补一个能运行的 lifespan 例子和它的输出。"
+    why: "原来只有两句话，没有例子。"
+  - title: "工程建议并入小结"
+    old: end-old.webp
+    new: end-new.webp
+    what: "第五章第 6 节删去，和本篇机制直接相关的四条放进小结的「落地顺序」。"
+    why: "原来八条里有几条属于别的文章（异常处理、依赖方向），和前后文没有衔接。"
+removed:
+  - item: "第五章第 6 节「从追踪到工程建议」的八条"
+    status: 合并
+    to: "第六章小结的「落地顺序」"
+    why: "保留和本篇有关的四条。异常要处理或重抛见《异常处理与失败传播》，依赖方向见《模块与导入系统》。"
+  - item: "「给重要对象一个好的 __repr__」「不确定就做实验」两条建议"
+    status: 删了
+    why: "和装饰器、生成器、with 都没有关系。"
+  - item: "开头的 for batch in loader"
+    status: 合并
+    to: "开头改为 for token in runner.stream(batch)"
+    why: "DataLoader 的迭代器不是生成器，用它引出生成器会误导。"
+  - item: "第五章末尾的五行对照表（「上篇四、四」这类章节代号）"
+    status: 合并
+    to: "同一位置的「五个阶段用到的机制与讲解位置」"
+    why: "章节代号已经对不上，换成文章链接。"
+  - item: "小结里的「读代码时的这些疑问」列表"
+    status: 合并
+    to: "第二章第 6 节、第三章第 4 节"
+    why: "正文已经给出代码和报错。"

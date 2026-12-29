@@ -235,7 +235,7 @@ flowchart TB
 |---|---|---|
 | 装饰器 | 定义时一次，等于 `f = d(f)` | 模块没被导入，注册就不发生 |
 | 生成器 | `next()` 时才跑函数体 | `break` 不等于 `close()` |
-| `with` | 进入、退出各一次，异常时也执行 | `__exit__` 返回真值会吞掉异常 |
+| `with` | 进入、退出各一次，异常时也执行 | `__exit__` 返回真值会吞掉异常；退出时要恢复进入前的值 |
 
 <aside class="notes" markdown="1">
 原文 /python-decorators-generators-and-context-managers.html。
@@ -316,7 +316,7 @@ flowchart LR
 ### 常见误区
 
 - 「过了 mypy 就是被检查过了」：默认不检查没有标注的函数体，要打开 `check_untyped_defs` 或 `strict`
-- 「仓库里有 `py.typed` 就行」：没有写进 `package-data`，wheel 里就没有
+- 「给关键模块在 `overrides` 里写 `strict = true`」：它是全局开关，整个项目都会变严格
 
 ---
 
@@ -331,7 +331,7 @@ flowchart LR
 | 引擎内部 | `@dataclass` | 不检查类型，靠 mypy |
 
 <aside class="notes" markdown="1">
-原文 /python-data-contract-design-dataclass-pydantic-and-settings.html。vLLM 也是这样分的：API 层用 Pydantic，引擎内部用数据类。
+原文 /python-data-contract-design-dataclass-pydantic-and-settings.html。vLLM 也是这样分的：请求入口用 `BaseModel`，启动配置用 Pydantic dataclass，跨进程消息用 `msgspec.Struct`，引擎内部用普通 dataclass。补充要点：Pydantic 只在构造时校验，`model_copy(update=…)` 和直接赋值默认不校验。
 </aside>
 
 <!-- v -->

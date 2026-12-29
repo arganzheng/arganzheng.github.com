@@ -155,7 +155,7 @@ Table: 本文的章节安排
 - 属性读取优先级：数据描述符 → 实例 `__dict__` → 非数据描述符或类属性 → `__getattr__`；`property` 是数据描述符，所以赢过实例字典。
 - 特殊方法在类型上查找，往实例上塞一个 `__call__` 不会让它变得可调用。
 - 只定义 `__eq__` 会让 `__hash__` 被置为 `None`；`@dataclass(frozen=True)` 自动生成一致的两者，可变 dataclass 默认不可哈希。
-- `super()` 调的是实例 MRO 中当前类之后的下一个；协作式多继承里任何一层漏掉 `super()`，之后的层全被跳过。
+- `super()` 调的是实例 MRO 中当前类之后的下一个；协作式多继承里任何一层漏掉 `super()`，之后的层全被跳过，而且不报错。Mixin 的 `__init__` 漏掉它，`nn.Module` 就没有初始化。
 
 **常见误解**："`super()` 调的是父类"——它调的是实例 MRO 中当前类之后的下一个，`Logging.run` 里的 `super().run()` 可能调到 `Metrics.run`。
 
@@ -173,6 +173,7 @@ Table: 本文的章节安排
 - 用类实现的装饰器（`__init__` 存函数、`__call__` 转发）用在方法上会报 `missing 1 required positional argument: 'self'`：它没有 `__get__`，绑定不会发生。
 - `break` 只退出循环不关闭生成器，CPython 靠引用计数归零时析构 `close()`；需要确定性清理用 `finally` 里 `close()` 或 `contextlib.closing`。
 - `__exit__` 返回假值时异常在退出动作之后继续向外传播，返回真值才被抑制。
+- 切换状态的上下文管理器要恢复到**进入前的值**，写死默认值会在嵌套时出错；`torch.no_grad()` 只对当前线程生效，线程池里的线程要在自己执行的函数里进入。
 
 **常见误解**："`for` 里 `break` 了，生成器的 `finally` 就会执行"——`break` 只退出循环；生成器被别处引用着就不会及时回收，文件、游标会一直开着。
 
@@ -205,7 +206,10 @@ Table: 本文的章节安排
 
 - `get_type_hints()` 比裸 `__annotations__` 多做四件事：把字符串注解（`from __future__ import annotations` 后全是字符串）求值成类型对象、合并整条 MRO 的注解、默认去掉 `Annotated` 的元数据、3.10 及之前给带 `None` 默认值的参数补成 `Optional[X]`。框架都用它。
 - mypy 默认不检查没标注的函数体（参数视为 `Any`），`check_untyped_defs` 或 `strict` 等配置才会收紧这部分检查——"过了 mypy"不等于"被检查过"。
-- `py.typed` 在源码目录存在不够，还要在 `[tool.setuptools.package-data]` 里带上，否则构建 wheel 时不会打进去，下游依然看不到类型。
+- 包里没有 `py.typed`，注解写得再全，下游的 mypy 也把整个包当作 `Any`。setuptools 69.0 起默认把它打进 wheel；用别的构建工具或更老的版本，解开 wheel 看一眼。
+- 注解什么时候求值：3.13 及之前在定义时，3.14 起在第一次读取时；写了 `from __future__ import annotations` 则存成字符串。
+- 运行时才生成的 `__init__`，检查器看不到：自己写的类装饰器要标 `dataclass_transform`，`BaseSettings` 这类要启用 mypy 插件。
+- `strict = true` 不能写在 `overrides` 里，写了会让整个项目都变严格；只收紧几个模块，用 `disallow_untyped_defs` 这类具体选项。
 
 **常见误解**："类型注解会在运行时生效"——不会，除非有 Pydantic、beartype 这类消费者；写了注解不等于做了检查。
 
@@ -215,14 +219,16 @@ Table: 本文的章节安排
 
 **核心问题**：什么时候用 `dataclass`、什么时候上 Pydantic，校验放在系统的哪一层？
 
-**结论**：`@dataclass`、Pydantic `BaseModel`、`BaseSettings` 是同一份注解的三种消费方式，各有适用位置。核心原则：**在系统边界用 Pydantic 校验一次，内部传递不自动校验字段类型的 `@dataclass`**，靠静态检查保障内部——vLLM 的 API 层用 Pydantic、引擎内部（`SamplingParams`、`SchedulerConfig`）一律 `@dataclass`。`BaseSettings` 让配置错误在 `Settings()` 那一瞬间暴露，把它从运行期挪到启动期。
+**结论**：`@dataclass`、Pydantic `BaseModel`、`BaseSettings` 是同一份注解的三种消费方式，各有适用位置。核心原则：**在系统边界用 Pydantic 校验一次，内部传递不自动校验字段类型的 `@dataclass`**，靠静态检查保障内部——vLLM 也是这样分的：请求入口用 `BaseModel`，启动配置（`SchedulerConfig` 等）用 Pydantic dataclass，跨进程消息（`SamplingParams` 等）用 `msgspec.Struct`，引擎内部用普通 `@dataclass`。`BaseSettings` 让配置错误在 `Settings()` 那一瞬间暴露，把它从运行期挪到启动期。
 
 **必记**：
 
 - Pydantic 校验默认发生、是 `__init__` 的一部分且会转换（`"1"` → `1`）、错误一次性全部报出（`loc` 是字段路径，FastAPI 拿它生成 422）；Java 的 Bean Validation 要 `@Valid` 触发才发生。
 - `BaseSettings` 优先级：显式传入 > 环境变量 > `.env` > 默认值；`Settings()` 那一瞬间失败。
 - 字段改名分三次发布：读方先双读（`AliasChoices(新名, 旧名)`），写方再写新名，最后删旧名；跳过双读时，默认 `extra="ignore"` 的旧服务端把新名静默丢弃、取回默认值。
-- `@dataclass(slots=True)`（3.10+）用于实例数量极大的内部对象。
+- `@dataclass(slots=True)`（3.10+）用于实例数量极大的内部对象；`frozen` 和 `slots` 互不相关，可以一起用。`frozen` 只禁止换引用，字段是列表时内容仍然能改。
+- Pydantic 只在构造时校验：直接赋值、`model_copy(update=…)`、`model_construct` 默认都不校验；赋值也要校验就设 `validate_assignment=True`。
+- `.env` 里有模型没声明的键，`BaseSettings` 默认报错；而 `BaseModel` 默认忽略多余的键，拼错的键会静默取默认值，自己控制的配置要设 `extra="forbid"`。
 
 **常见误解**："`@dataclass` 就是 Lombok"——Lombok 在编译期改 AST，`@dataclass` 在运行时 `exec` 字符串生成方法，而且不校验字段类型。
 
@@ -657,7 +663,7 @@ Table: 常见误区与正确说法
    - **原因**：wheel 里漏了这个子包。本地测试读的是源码目录，所以发现不了。
    - **src 布局**：避免测试时直接从项目根目录导入源码（《模块与导入系统》）。
    - **在干净环境里装 wheel**：editable 安装读的仍是源码目录，要构建 wheel，装进新环境再导入（《项目工程化与生产交付》）。
-   - **同类问题**：`py.typed` 和模板文件没写进 `package-data`，也会「源码里有，wheel 里没有」。
+   - **同类问题**：模板文件没写进 `package-data`，也会「源码里有，wheel 里没有」。
 
    </details>
 

@@ -1,0 +1,68 @@
+# 改前 / 改后 for /versions/python-type-information-distribution-and-consumption/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "类型载体：从一次传错参数开始"
+    old: stub-old.webp
+    new: stub-new.webp
+    what: "用一个 C 扩展 fastops 开头：没有 .pyi 时传错类型不报，加上之后报错。查找顺序的例子换成 requests 自带注解之后仍被旧存根盖住。"
+    why: "原文先讲概念再举例；requests 从 2.34.0 起自带类型信息，「requests 没有注解」已经过时。"
+  - title: "mypy 与 pyright：同一段代码，两种结果"
+    old: mypy-old.webp
+    new: mypy-new.webp
+    what: "补一段没有注解的装饰器，对比两个检查器的判断；对比表只留影响使用的几行。"
+    why: "改正错误：mypy 最早由 Jukka Lehtosalo 开发，不是 Guido 发起。原来的例子两边结果一样，说明不了差别。"
+  - title: "渐进式引入：同一个文件逐级收紧"
+    old: adopt-old.webp
+    new: adopt-new.webp
+    what: "用 service.py 看三级配置各报几个错（1、2、4），再给 vLLM v0.35.0 的真实配置。"
+    why: "改正错误：原文在 overrides 里写 strict = true，实测会让整个项目都变严格。"
+  - title: "新增：检查器怎样认识运行时生成的方法"
+    new: gen-new.webp
+    what: "讲 dataclass_transform 和 pydantic.mypy 插件，各有一个能复现的例子。"
+    why: "原文只说「需要插件」，没有解释为什么 dataclass 能被认识、自己写的装饰器不行。"
+  - title: "静态检查看不到什么"
+    old: limit-old.webp
+    new: limit-new.webp
+    what: "三段代码合成一张表：情况、检查器的结果、怎么办。SQLAlchemy 更新到 2.0 的写法。"
+    why: "原来 type: ignore 的三个例子里，getattr 和 pickle 两种本来就不会报错。"
+  - title: "注解存在哪里、什么时候求值、怎样读"
+    old: anno-old.webp
+    new: anno-new.webp
+    what: "一节拆成四节：存放位置、求值时机、get_type_hints()、二十行写一个校验器。加一张图，对比 3.13 及之前、加 __future__ 导入、3.14 三种情况。"
+    why: "求值时机原来只在一个提示块里，而它决定框架读到的是类型还是字符串。"
+  - title: "dataclass 与 Pydantic 怎样消费注解"
+    old: frame-old.webp
+    new: frame-new.webp
+    what: "加一张图：User 的两个注解变成验证树，再用它校验一次输入。"
+    why: "「验证树」原来只有名字，没有画出来。"
+  - title: "beartype、typeguard 与分工"
+    old: bear-old.webp
+    new: bear-new.webp
+    what: "写清抽样检查的实际命中率，typeguard 怎样设成检查全部元素；协作边界只留分工表和图。"
+    why: "改正错误：typeguard 默认只查第一个元素，不是完整检查。"
+removed:
+  - item: "信任边界、注解保持一致的代码例子"
+    status: 挪走
+    to: "《数据契约设计》第七章第 3 节"
+    why: "它们讲的是用什么类型承载数据，和那一篇的「边界校验一次」是同一件事。"
+  - item: "「不要在热路径上做运行时检查」的 forward 例子"
+    status: 合并
+    to: "第四章第 7 节的提示块「beartype 放在哪些函数上合适」"
+    why: "原例子说 forward 上不能加，但检查一次是微秒级，forward 是毫秒级；真正要避开的是每个 token 都调用的小函数。"
+  - item: "mypy 与 pyright 对比表里的「速度」「CI 常见度」「维护方」等行"
+    status: 删了
+    why: "没有数据支持，也不影响怎么用。"
+  - item: "identity(42) 的 reveal_type 例子"
+    status: 合并
+    to: "第三章第 1 节的装饰器例子"
+    why: "两个检查器结果一样，说明不了差别。"
+  - item: "setuptools 的 package-data 配置"
+    status: 合并
+    to: "第二章第 3 节末尾一句"
+    why: "setuptools 69.0.0 起默认打包 py.typed 和 .pyi，不再需要手写。"
+  - item: "get_type_hints 表里的「Optional 补全」一行"
+    status: 删了
+    why: "只影响 3.10 及之前的版本，本系列用 3.12。"
+  - item: "「何时需要运行时类型检查」两组列表"
+    status: 合并
+    to: "第四章第 6 节的对比表、第 7 节的分工表"
+    why: "适用场景在表里都有。"

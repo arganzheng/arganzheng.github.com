@@ -17,7 +17,7 @@ Python 常被认为是一门"简单易学"的语言。但在深度学习框架�
 | `except Exception: log; raise` | 异常是否重抛，决定 Worker 是否退出 | [《异常处理与失败传播》](/python-exceptions-and-failure-propagation.html) |
 | `model(x)` | 走的是 `__call__`，中间可能插入 hooks | [《对象模型与协议》](/python-object-model-and-protocols.html) |
 | `self.linear = nn.Linear(4, 4)` | `__setattr__` 拦截赋值，把子模块登记到 `_modules` | [《对象模型与协议》](/python-object-model-and-protocols.html) |
-| `for batch in loader` | 迭代协议，加上生成器的暂停与恢复 | [《对象模型与协议》](/python-object-model-and-protocols.html)、[《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html) |
+| `for batch in loader` | 迭代协议：先 `iter()`，再反复 `next()` | [《对象模型与协议》](/python-object-model-and-protocols.html) |
 | `with torch.inference_mode()` | 上下文管理协议：进入时改状态，退出时恢复 | [《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html) |
 | `@register("cuda")` | 装饰器在模块导入时执行，注册表能否填上取决于谁导入了它 | [《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html) |
 
