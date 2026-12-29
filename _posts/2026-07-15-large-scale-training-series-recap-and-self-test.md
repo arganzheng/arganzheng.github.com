@@ -9,7 +9,7 @@ date: 2026-07-15 20:00:00
 updated: 2026-12-29
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 torchtitan v0.3.0（2026-09-02）发布于本文日期之后。
+> **更新 @2026-12-29**：版本换到 Megatron Core 0.21.0、DeepSpeed 0.20.4、torchtitan v0.5.0、PyTorch 2.16.0、NVRx 0.7.1。变了的结论：70B / 1024 卡的理论 step 从 2.0 s 改为 1.86 s（注意力按因果 mask 计）；NVRx 删掉了进程内重启，16K 卡的有效训练时间从 94% 改为 92.6%；NCCL 超时后每个 rank 自己写记录，等 15 s 后直接终止进程。
 
 十一篇正文回答了一个问题：**一个千卡训练任务，怎么配、怎么跑满、怎么跑一个月不倒**。前七篇是静态与稳态——[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)算一张卡上四种状态的字节数与 FLOP，[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)把每种并行写成"切哪种状态、付哪种通信"，[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html)各追一个 bf16 参数在对应框架里的一生，[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)把三者放在一起对比，[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)从模型与集群规格推出 70B / 1024 卡的配置并拆解 MFU 损失；后四篇是长时——[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)把状态写到磁盘并允许换布局读回，[《容错与弹性》](/fault-tolerance-and-elastic-training.html)算故障之后每一秒去了哪里，[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)让数值不跑飞、数据可回放，[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)把任务当作服务来运维。十一篇合起来，是[《大规模训练工程：从并行策略到容错恢复》](/large-scale-training-from-parallelism-to-fault-tolerance.html)总纲里"训练引擎这一层"的全部。
 
@@ -19,19 +19,19 @@ updated: 2026-12-29
 
 ## 一、总览：系列回答的问题与主线
 
-系列的主张是：**训练引擎围绕状态组织，先算再试**。一个训练任务的全部状态只有四样——参数、梯度、优化器状态、激活；并行策略是决定它们放在哪张卡上，checkpoint 是把其中两样（参数与优化器状态）写到持久存储，容错是在一部分卡消失后重建它们，稳定性是保证它们的数值不跑飞，可观测是让它们的字节数与位置成为指标。每一篇都先给公式、代入 Llama 3 的 8B / 70B / 405B 与 1024 或 16K 张 H100，再到 Megatron Core 0.18.0、DeepSpeed 0.19.2、PyTorch 2.13.0（toy 实测 2.14）与 torchtitan v0.3.0 的源码里把同一个系数找出来（《训练稳定性与数据管线》用的是 Megatron Core 0.21.0 与 torchtitan v0.5.0）。配置不是试出来的，是算出来再用少量实验校准的；checkpoint 间隔不是拍脑袋，是一个平方根；有效训练时间不是运气，是一个五项公式。
+系列的主张是：**训练引擎围绕状态组织，先算再试**。一个训练任务的全部状态只有四样——参数、梯度、优化器状态、激活；并行策略是决定它们放在哪张卡上，checkpoint 是把其中两样（参数与优化器状态）写到持久存储，容错是在一部分卡消失后重建它们，稳定性是保证它们的数值不跑飞，可观测是让它们的字节数与位置成为指标。每一篇都先给公式、代入 Llama 3 的 8B / 70B / 405B 与 1024 或 16K 张 H100，再到 Megatron Core 0.21.0、DeepSpeed 0.20.4、PyTorch 2.16.0（toy 用较早的 CPU 版本实测）与 torchtitan v0.5.0 的源码里把同一个系数找出来。配置不是试出来的，是算出来再用少量实验校准的；checkpoint 间隔不是拍脑袋，是一个平方根；有效训练时间不是运气，是一个五项公式。
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
 | [第一篇：状态解剖](/training-state-anatomy-memory-and-mfu.html) | 70B、$$s = 8192$$，一张 80 GB 的 H100 上参数与优化器状态要多少字节？一层激活多少？每 token 多少 FLOP？ | 四种状态里三种是 $$N$$ 的线性函数、一种是 token 数的线性函数；两本账（字节、FLOP）的公式很短，难在系数 | 每参数 16 字节（Megatron fp32 累加梯度 18）<br/>70B 常驻 1.13 TB、405B 6.49 TB<br/>激活每层 $$sbh(34 + 5as/h)$$，FlashAttention 后 $$34sbh$$，70B 每层 2.28 GB<br/>每 token $$6N + 6Lsh$$（因果），70B 449 GFLOP<br/>MFU 不含重计算、HFU 含，全量重计算 HFU = 4/3 MFU<br/>千卡 dense ≥ 40% 是好成绩 |
 | [第二篇：并行策略全景](/parallelism-strategies-which-state-to-shard.html) | 每个并行维度通信量多少、走哪条链路、能否与计算重叠？ | 并行是状态的放置方案：每一个"切"对应一种通信；不可重叠且量大的放最近，可重叠的放远 | DP / ZeRO-1 / ZeRO-2 通信 $$2N$$，ZeRO-3 $$3N$$<br/>TP 每层 2 + 2 次 all-reduce、$$N_t \le 8$$<br/>PP 气泡 $$\frac{p-1}{m}$$，交错后 $$\frac{p-1}{vm}$$<br/>组合顺序 TP → CP → PP → DP<br/>Llama 3 405B TP 8 / PP 16 / DP 128 每 step：TP 220 GB NVLink、DP 12.6 GB IB、PP 1 GB IB |
-| [第三篇：Megatron-LM](/megatron-lm-architecture-and-source-guide.html) | 一个 bf16 参数在 Megatron 里存在哪、何时被 all-gather、何时释放、fp32 主副本在哪张卡？ | 常驻完整 bf16（`_ParamAndGradBuffer` 的 buffer 视图），梯度 fp32 `main_grad`，bucket 满 reduce-scatter；`DistributedOptimizer` 按字节区间切优化器状态与 fp32 主参数 | 每参数常驻 $$2 + 4 + 12/N_d$$<br/>RS(fp32 梯度) + AG(bf16 参数) = $$2N$$，都与计算重叠<br/>进程组：`RankGenerator(order="tp-cp-ep-dp-pp")` 填全局变量 |
+| [第三篇：Megatron-LM](/megatron-lm-architecture-and-source-guide.html) | 一个 bf16 参数在 Megatron 里存在哪、何时被 all-gather、何时释放、fp32 主副本在哪张卡？ | 常驻完整 bf16（`_ParamAndGradBuffer` 的 buffer 视图），梯度 fp32 `main_grad`，bucket 满 reduce-scatter；`DistributedOptimizer` 按字节区间切优化器状态与 fp32 主参数 | 每参数常驻 $$2 + 4 + 12/N_d$$<br/>RS(fp32 梯度) + AG(bf16 参数) = $$2N$$，都与计算重叠<br/>进程组：`RankGenerator(order="tp-cp-ep-dp-pp")` 枚举，以 `ProcessGroupCollection` 显式传递 |
 | [第四篇：DeepSpeed](/deepspeed-architecture-and-source-guide.html) | 一个 bf16 参数在 DeepSpeed Stage 3 里存在哪、何时被 all-gather、何时释放、fp32 主副本在哪张卡？ | 常驻 $$1/N_d$$ 碎片（`ds_tensor`），module hook 触发参数协调器按 trace 预取 all-gather、用完立即释放；fp32 主参数是扁平分区 | 每参数常驻 $$(16 或 18)/N_d$$ + 临时层<br/>AG + AG + RS = $$3N$$<br/>进程组：委托 mpu 或克隆 world |
 | [第五篇：torchtitan](/torchtitan-architecture-and-source-guide.html) | 一个 bf16 参数在 torchtitan 里存在哪、何时被 all-gather、何时释放、fp32 主副本在哪张卡？ | bf16 不常驻——`fully_shard` 让参数成为 `Shard(0)` fp32 DTensor，unshard 出临时 bf16；fp32 分片既是模型参数也是主参数 | 每参数常驻 $$16/N_d$$ + 临时 bf16<br/>AG + AG + RS = $$3N$$（不 reshard 则 $$2N$$）<br/>进程组：`DeviceMesh` 切成几张视图 |
 | [第六篇：三个框架对比](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html) | 三种取向、三条时序、同一个动作的三种实现，各自适合什么场景？ | 通信量相同（$$2N$$ 或 $$3N$$），表示决定可组合性；选型按"追求 MFU / 零侵入放大 / 可读可组合"分 | 见上三行的常驻与通信数字<br/>`ds_tensor` / `FlatParameter` / `DTensor` 表示对比 |
-| [第七篇：千卡配置实战](/thousand-gpu-configuration-and-mfu-tuning.html) | 70B、1024 张 H100、$$s = 8192$$、global batch 4M：TP / PP / DP 各多少？micro-batch？重计算？预期 MFU？只有 32% 时缺的 10 个点在哪？ | 推导顺序 TP → PP → DP → CP<br/>每卡 token 少时选 PP + ZeRO-1 不选 FSDP<br/>MFU 损失拆成七项各自标价，先修配置错误 | 候选 A TP8 / PP4（$$v = 4$$）/ DP32，$$b = 1$$、$$m = 16$$，气泡 4.7%，每卡约 49 GB 不重计算<br/>FSDP128 每卡每 step 175 GB 节点间通信、3.5 s<br/>理论 2.0 s / step，目标 42% ≈ 4.75 s ≈ 88 万 token/s<br/>全量重计算 +33% FLOP 省 94% 激活<br/>FP8 step 时间降 20–25%<br/>缺的 10 个点：配置约 6、硬件约 2、结构约 0.5、管线约 0.5 |
+| [第七篇：千卡配置实战](/thousand-gpu-configuration-and-mfu-tuning.html) | 70B、1024 张 H100、$$s = 8192$$、global batch 4M：TP / PP / DP 各多少？micro-batch？重计算？预期 MFU？只有 32% 时缺的 10 个点在哪？ | 推导顺序 TP → PP → DP → CP<br/>每卡 token 少时选 PP + ZeRO-1 不选 FSDP<br/>MFU 损失拆成七项各自标价，先修配置错误 | 候选 A TP8 / PP4（$$v = 4$$）/ DP32，$$b = 1$$、$$m = 16$$，气泡 4.7%，每卡约 49 GB 不重计算<br/>FSDP128 每卡每 step 175 GB 节点间通信、3.5 s<br/>理论 1.86 s / step，目标 42% ≈ 4.43 s ≈ 95 万 token/s<br/>全量重计算 +33% FLOP 省 94% 激活<br/>FP8 step 时间降 14–19%<br/>缺的 10 个点：配置约 7、硬件约 2、结构约 0.5、管线约 0.5 |
 | [第八篇：分布式 checkpoint](/distributed-checkpoint-format-async-save-and-resharding.html) | 405B、6 TB 状态的 checkpoint 同步写要停几分钟？异步写代价是什么？剩 15 个节点能不能直接加载？ | 磁盘上是"全局张量的一组分片"而不是某个 rank 的内存映像，所以能零通信重分片；$$\delta$$ 从写入时间变成 staging 时间，异步不是优化是必需 | 落盘每参数 14（Megatron）或 12（FSDP2）字节，405B 5.7 TB<br/>单文件 19–95 分钟，分片写每卡 350 MB 秒级<br/>Young 公式 $$\tau_{opt} = \sqrt{2\delta M}$$、最小浪费 $$\sqrt{2\delta/M}$$<br/>$$M \approx 3.1$$ h 时 $$\delta = 10$$ min → 33%、2 s → 1.9%<br/>staging 内存 = 每卡唯一字节 ×（1–2） |
-| [第九篇：容错与弹性](/fault-tolerance-and-elastic-training.html) | 每次故障从发现到恢复要多久？检测、重启、加载、回退各占多少？85% → 95% 最该缩短哪一段？ | 故障是常态：$$M = M_{gpu}/N$$；先 $$\delta$$（同步改异步），再 $$T_d$$（hang 检测 10 分钟 → 1 分钟），再 $$T_r$$（进程重启 → 进程内），$$T_l$$ 最后 | $$G = \dfrac{1 - (T_d + T_r + T_l + \tau/2)/M}{1 + \delta/\tau}$$<br/>Llama 3：16K 卡 54 天 419 次意外中断、$$M \approx 3.1$$ h、单卡约 5 万小时、78% 硬件、58.7% GPU、1.4% SDC、>90% 有效、3 次人工<br/>16K 卡同步 71% → 异步 87% → 压检测与重启 94%<br/>NCCL watchdog 10 min、进程重启 2–5 min |
+| [第九篇：容错与弹性](/fault-tolerance-and-elastic-training.html) | 每次故障从发现到恢复要多久？检测、重启、加载、回退各占多少？85% → 95% 最该缩短哪一段？ | 故障是常态：$$M = M_{gpu}/N$$；先 $$\delta$$（同步改异步），再 $$T_d$$（hang 检测 10 分钟 → 2 分钟），再 $$T_r$$（热备节点省掉等替换节点），$$T_l$$ 最后 | $$G = \dfrac{1 - (T_d + T_r + T_l + \tau/2)/M}{1 + \delta/\tau}$$<br/>Llama 3：16K 卡 54 天 419 次意外中断、$$M \approx 3.1$$ h、单卡约 5 万小时、78% 硬件、58.7% GPU、1.4% SDC、>90% 有效、3 次人工<br/>16K 卡同步 71% → 异步 87% → 压检测与重启 92.6%（按假设的时长算）<br/>NCCL watchdog 10 min、进程重启 2–5 min |
 | [第十篇：稳定性与数据管线](/training-stability-and-data-pipeline.html) | 第 137,000 步 loss 从 2.1 跳到 4.8——数据、学习率还是精度？哪些信号要事前记、哪些状态要能回放？ | 五种成因各有信号指纹，靠事前记录的原始值归因；处理是回退 + 跳过，前提是 checkpoint 密度与数据管线确定性 | 三种形态（瞬时 / 可恢复 / 发散）× 五种成因（LR / bf16 / logit / 坏数据 / 优化器状态）<br/>max attention logit 单调升过约 100<br/>裁剪阈值 1.0<br/>PaLM 回退约 100 步 + 跳过 200–500 batch，代价约 150–250 步 / 次（均值约 200）<br/>Megatron 位置 = `consumed_train_samples` 可换 DP，torchtitan `GrainDataLoader` 不可换 |
 | [第十一篇：可观测与运维](/long-running-training-observability-and-operations.html) | 凌晨三点 step 时间 12 s → 40 s、没有报错：十分钟内怎么判断是 straggler、数据、通信还是降频？信号在开训前采了吗？ | 三层指标（任务 / 进程 / 硬件）、按 rank 看、以 step 为时钟<br/>"step 是否前进"是 hang 唯一可靠的信号<br/>Flight Recorder 指出哪个 rank 缺席哪次集合通信 | 四个嫌疑各一个决定性指标：Timers minmax / `data_loading(%)` / 通信等待 + IB 计数器 / `SM_CLOCK_HERTZ`<br/>FR 2.13.0 起默认开（buffer 2000、dump on timeout；gloo 的集合通信同样写进这个缓冲），要把 dump 路径接好、缓冲加到 2 万<br/>假设 2.5 美元 / 卡时：1 个 MFU 点 ≈ 30 天任务的 0.71 天 ≈ 4.4 万美元，告警 + runbook 每次事故省约 30 min ≈ 512 GPU 小时 |
 
@@ -99,7 +99,7 @@ Table: 本文的章节安排
 
 - 每参数常驻：$$2 + 4 + 12/N_d$$（默认 fp32 梯度）；通信 RS + AG = $$2N$$，两处都与计算重叠。
 - 1F1B：过程式三段循环 + `P2PCommunicator` 合并收发 + `deallocate_output_tensor()` 释放已发出的激活（受 `ModelParallelConfig.deallocate_pipeline_outputs` 控制，默认关闭）。
-- 趋势：Megatron-FSDP 的 `ShardingStrategy` 四级——"只做 ZeRO-1"的立场在松动。
+- 趋势：Megatron-FSDP 也能切梯度与参数，"只做 ZeRO-1"的立场在松动；它以 v2 为主线（尚未稳定），v1 与 PyTorch FSDP2 后端计划弃用。
 
 **常见误解**："Megatron 的显存省在算法上"——它的 ZeRO-1 字节账与别家一致，省的是通信重叠与碎片。
 
@@ -121,7 +121,7 @@ Table: 本文的章节安排
 
 **核心问题**：一个 bf16 参数在 torchtitan 里存在哪里、什么时候被 all-gather、什么时候被释放、它的 fp32 主副本在哪张卡上？
 
-**结论**：torchtitan 从参数的表示出发：`fully_shard` 让每个参数成为 `Shard(0)` 的 fp32 DTensor——它既是模型参数也是主参数；前向前 unshard 进连续 buffer 并按 `MixedPrecisionPolicy` 转成临时 bf16，反向后 reduce-scatter、free。装配顺序 meta 设备构造 → `parallelize` → `to_empty` → `init_weights`，405B 也不在单卡上物化完整模型；v0.3.0 配置是返回 `Trainer.Config` 的 Python 函数，TP 由声明式 `ShardingConfig` 描述，进程组是 `DeviceMesh` 切成的几张视图。
+**结论**：torchtitan 从参数的表示出发：`fully_shard` 让每个参数成为 fp32 的 DTensor（多数是 `Shard(0)`）——它既是模型参数也是主参数；前向前 unshard 进连续 buffer 并按 `MixedPrecisionPolicy` 转成临时 bf16，反向后 reduce-scatter、free。装配顺序 meta 设备构造 → `parallelize` → `to_empty` → `init_weights`，405B 也不在单卡上物化完整模型；配置是返回 `Trainer.Config` 的 Python 函数，TP 的布局由 `ShardingConfig` 声明、通信写在 `forward` 里，进程组是 `DeviceMesh` 切成的几张视图。
 
 **必记**：
 
@@ -137,7 +137,7 @@ Table: 本文的章节安排
 
 **结论**：三个框架的差异压缩成一句话——各自从四种状态中的哪一种出发组织代码。三者通信量相同（$$2N$$ 或 $$3N$$），表示决定可组合性：`ds_tensor` 灵活但私有、`FlatParameter` 高效但抹掉参数身份、`DTensor` 自描述能与 TP / DCP / `torch.compile` 直接组合。选型：追求 MFU 的千卡预训练选 Megatron，已有脚本要放大选 DeepSpeed，新项目与研究选 torchtitan。趋势是同向的：Megatron-FSDP、DeepSpeed 的 DeviceMesh、torchtitan 的 `ShardingConfig`——分片正在成为数据的属性。
 
-**必记**：进程组三种组织（`RankGenerator` 填全局变量 / mpu 委托 / `DeviceMesh` 视图）；前向前 all-gather 三种实现（`ds_tensor` + coalesced / `FlatParameter` / DTensor 拷进连续 buffer）；1F1B 两种写法（过程式 / 动作表）。
+**必记**：进程组三种组织（`RankGenerator` 枚举后显式传递 / mpu 委托 / `DeviceMesh` 视图）；前向前 all-gather 三种实现（`ds_tensor` + coalesced / `FlatParameter` / DTensor 拷进连续 buffer）；1F1B 三种写法（过程式 / 指令流 / 动作表）。
 
 **常见误解**："三个框架显存不一样是因为算法不一样"——ZeRO-1 / ZeRO-3 的字节数三家一致，差别在临时层与表示。
 
@@ -150,11 +150,11 @@ Table: 本文的章节安排
 **必记**：
 
 - 候选 A：TP8 / PP4（$$v = 4$$）/ DP32，$$b = 1$$、$$m = 16$$，气泡 4.7%，每卡静态 14 GB + 激活 27 GB + 开销 8 GB ≈ 49 GB，不需要重计算；候选 B：TP8 / PP2（$$v = 4$$）/ DP64，$$m = 8$$，约 62 GB。
-- 每 step 通信（候选 A）：TP 300 GB NVLink（须与 GEMM 重叠）、DP 8.8 GB → 0.18 s、PP 2.1 GB；FSDP128 版 175 GB 节点间、3.5 s，比 2.0 s 的计算时间还长。
-- 理论 2.0 s / step（$$6 \times 69.5\text{B} + 12Lhs = 4.81 \times 10^{11}$$ FLOP / token）；42% ≈ 4.75 s ≈ 88 万 token/s；32% ≈ 6.2 s。
+- 每 step 通信（候选 A）：TP 300 GB NVLink（须与 GEMM 重叠）、DP 8.8 GB → 0.18 s、PP 2.1 GB；FSDP128 版 175 GB 节点间、3.5 s，比 1.86 s 的计算时间还长。
+- 理论 1.86 s / step（$$6 \times 69.5\text{B} + 6Lhs = 4.49 \times 10^{11}$$ FLOP / token）；42% ≈ 4.43 s ≈ 95 万 token/s；32% ≈ 5.81 s。
 - 重计算：全量 +33% FLOP 省 94% 激活；选择性在 FlashAttention 下几乎不省；按层 $$N$$ 是"差一点"时最经济；先确认放不下再开。
 - 重叠失败五因：没开 / bucket 太大 / 多余同步 / SM 争抢 / CPU 发得晚；DP 重叠只在最后一个 micro-batch 发生；TP 重叠靠分块流水、前提是开 SP。
-- FP8 只快 GEMM，step 时间降 20–25%；compile 顺序 TP → AC → compile → FSDP；CUDA Graph 只治 CPU 开销。
+- FP8 只快 GEMM，step 时间降 14–19%；torchtitan 只编译小函数，DeepSpeed 的 DeepCompile（默认关）编译整图；CUDA Graph 只治 CPU 开销。
 
 **常见误解**："PP 越深激活越少"——激活总量不变，减少激活的是 micro-batch、SP、CP 和重计算。另一个："MFU 低先换调度或换并行"——经验分布里配置错误约 6 个点，读一遍启动脚本就能修；结构问题只有约 0.5 个点。
 
@@ -170,8 +170,8 @@ Table: 本文的章节安排
 - $$\tau_{opt} = \sqrt{2\delta M}$$，$$f_{min} = \sqrt{2\delta/M}$$；$$M \approx 3.1$$ h：$$\delta$$ = 600 s → 61 min、32.8%；60 s → 19 min、10.4%；10 s → 8 min、4.2%；2 s → 3.5 min、1.9%。
 - 每 3.5 分钟 5.7 TB 需 27 GB/s 聚合带宽、2.3 PB / 天写入量，保留策略必须跟上（最近 $$k$$ 个 / 每 $$N$$ 小时一个 / 里程碑）。
 - staging 内存 = 每卡唯一字节 ×（1–2）：8B / 8 卡每卡 12 GB，千卡反而轻；等 staging 完成的点放在 `optimizer.step` 之前。
-- 重分片条件：同 FQN、同全局形状、块带全局坐标；PP 变要展平 key；Megatron 分布式优化器需 `fully_reshardable`；DeepSpeed ZeRO 文件绑 DP 度、需先 `ds_to_universal`。
-- 提交标记：DCP `.metadata`、Megatron `latest_checkpointed_iteration.txt`、DeepSpeed `latest`，都要求数据文件 fsync 之后再写。
+- 重分片条件：同 FQN、同全局形状、块带全局坐标；PP 变要展平 key；Megatron 分布式优化器的默认格式能变 DP（bucket 划分要相同），变 TP / PP 需 `fully_reshardable`；DeepSpeed ZeRO 文件绑 DP 度、需先 `ds_to_universal`。
+- 提交标记：DCP `.metadata`、Megatron `latest_checkpointed_iteration.txt`、DeepSpeed `latest`，都在数据文件写完之后才写；DCP、NVRx、DeepSpeed 的 Fast / Decoupled 引擎会先对数据文件 fsync，DeepSpeed 默认引擎不会。
 
 **常见误解**："checkpoint 大小随并行配置变"——TP / PP / DP 只决定每个张量切成几块放哪张卡，去掉 DP 复制后的唯一字节不变。另一个："异步保存是性能优化，同步也能用"——3 小时 MTBF 下同步保存的最小浪费是 10% 以上，Llama 3 的 >90% 有效训练时间在同步保存下算不出来。
 
@@ -179,13 +179,13 @@ Table: 本文的章节安排
 
 **核心问题**：一千张卡平均每几小时坏一张。每次故障从发现到恢复训练要多久？其中检测、重启、加载 checkpoint、回退重算各占多少？把有效训练时间从 85% 提到 95%，最该缩短的是哪一段？
 
-**结论**：$$M = M_{gpu}/N$$，故障率随卡数线性增长而每次故障的代价与卡数无关，所以同一套容错方案在 1024 卡上 98%、到 16K 卡可能只剩 85%。一次故障的损失 = 检测 $$T_d$$ + 重启 $$T_r$$ + 加载 $$T_l$$ + 平均回退 $$\tau/2$$，有效训练时间 $$G = (1 - L/M)/(1 + \delta/\tau)$$，Young 公式是忽略前三项时的一阶最优。代入 Llama 3 的数字：16K 卡同步保存无论怎么选 $$\tau$$ 都亏 20% 以上（71%），改异步到 87%，此时主导项变成 $$T_d$$——hang 只能靠超时发现，NCCL watchdog 默认 10 分钟；把检测压到 1 分钟、进程重启（2–5 分钟，NCCL comm init 是千卡下最不可控的一项）换成进程内重启（NVRx `inprocess.Wrapper`：abort 通信 → finalize → health check → 重分配 rank → 重进训练函数），到 94%。弹性是另一条路：torchft 把 DP 副本当独立失败单元，Lighthouse 做 quorum，坏一组其他组继续。此外还有三件时间线之外的事：straggler 的判据是计算长、等待短，且多数不是硬件而是序列长度与 stage 不均；SDC 靠在梯度 reduce 之前校验，`RerunStateMachine` 原地重跑分瞬时、换卡重跑分持久。
+**结论**：$$M = M_{gpu}/N$$，故障率随卡数线性增长而每次故障的代价与卡数无关，所以同一套容错方案在 1024 卡上 98%、到 16K 卡可能只剩 85%。一次故障的损失 = 检测 $$T_d$$ + 重启 $$T_r$$ + 加载 $$T_l$$ + 平均回退 $$\tau/2$$，有效训练时间 $$G = (1 - L/M)/(1 + \delta/\tau)$$，Young 公式是忽略前三项时的一阶最优。代入 Llama 3 的数字：16K 卡同步保存无论怎么选 $$\tau$$ 都亏 20% 以上（71%），改异步到 87%，此时主导项变成 $$T_d$$——hang 只能靠超时发现，NCCL watchdog 默认 10 分钟；把检测压到 2 分钟（NVRx 的 section 超时），重启换成作业内重启（`ft_launcher` 终止全部 worker → 健康检查 → 热备节点顶上 → 拉起新进程 → 读 checkpoint），省掉等替换节点的时间，按假设的时长算到 92.6%。弹性是另一条路：torchft 把 DP 副本当独立失败单元，Lighthouse 做 quorum，坏一组其他组继续。此外还有三件时间线之外的事：straggler 的判据是计算长、等待短，且多数不是硬件而是序列长度与 stage 不均；SDC 靠在梯度 reduce 之前校验，`RerunStateMachine` 原地重跑分瞬时、换卡重跑分持久。
 
 **必记**：
 
 - Llama 3：16K 卡、54 天、466 次中断、419 次意外 → $$M \approx 3.1$$ h，反推单卡约 5 万小时（5.8 年）；78% 硬件、58.7% GPU、1.4% SDC；>90% 有效、3 次人工。
 - 1024 卡 $$M \approx 48.8$$ h，三个场景 93.8% → 98.9% 差别很小；16K 卡 A → B 提升 16 个点全部来自 $$\delta$$，B → C 再提升 8 个点来自检测与重启。
-- 超时默认值：NCCL watchdog 10 min、HeartbeatMonitor 8 min、inprocess `soft_timeout` 60 s、torchft `heartbeat_timeout_ms` 5 s（`join_timeout_ms` 60 s 只是等 straggler 的上限，心跳一超时新 quorum 立刻形成）；`TORCH_NCCL_ASYNC_ERROR_HANDLING=3` 把超时变成显式错误。
+- 超时默认值：NCCL watchdog 10 min（到点后写记录、等 15 s、以 SIGABRT 退出）、NVRx section 超时（要自己设，文档示例 `step` 120 s）、torchft `heartbeat_timeout_ms` 5 s（`join_timeout_ms` 60 s 只是等 straggler 的上限，心跳一超时新 quorum 立刻形成）；`TORCH_NCCL_ASYNC_ERROR_HANDLING` 代码默认 3，torchrun 没见到这个变量时会设成 1，两种取值都会把超时变成进程退出。
 - NVRx 的监视进程不随 worker 重启：`ft_launcher` 在拉起 worker **之前**就为每个 local rank fork 一个 `RankMonitorServer`，worker 重启时它只收到新的 cycle 号。
 - torchrun：`--max-restarts` 默认 0；rendezvous c10d / etcd、`min:max` + `last_call` 30 s、join 600 s、心跳 5 s 一次、15 s 无心跳剔除。
 - what-if 论文（OSDI 2025）：42.5% 的任务因 straggler 至少慢 10%，尾部浪费 45%；先看是否每步换 rank。
@@ -220,12 +220,12 @@ Table: 本文的章节安排
 
 - 四个嫌疑：straggler——Timers minmax 或每 rank 阶段时间；数据——`data_loading(%)` 或 GPU 空隙 ∩ `__next__`；通信——等待上升而计算不变 + IB 计数器；降频——`SM_CLOCK_HERTZ` 在满载时掉到 1.5 GHz 以下、温度 / 功耗触顶。另两个：碎片（`inactive_split_bytes`、`num_alloc_retries`）与日志爆量。
 - 健康形态：step 时间抖动 1–2%，p95 / p50 > 1.2 有 rank 在拖；通信等待 < 2% step 时间。
-- FR 在 2.13.0 默认 `TORCH_FR_BUFFER_SIZE=2000`、`TORCH_NCCL_DUMP_ON_TIMEOUT=true`、`ENABLE_MONITORING=true`；要做的是把 `TORCH_FR_DUMP_TEMP_FILE` 指到可收集的路径、缓冲加到 2 万、`ASYNC_ERROR_HANDLING` 保持 3。
+- FR 默认开着：`TORCH_FR_BUFFER_SIZE=2000`、`TORCH_FR_DUMP_ON_TIMEOUT=true`；要做的是把 `TORCH_FR_DUMP_TEMP_FILE` 指到可收集的路径、缓冲加到 2 万、显式设 `TORCH_NCCL_ASYNC_ERROR_HANDLING=3`（torchrun 否则会设成 1）。
 - 分工：TensorBoard / W&B 按 step 看曲线，Prometheus 按时间与 rank 告警；训练进程写每 rank JSONL、节点 sidecar 暴露，不让 Prometheus 抓一千个目标。
 - 告警：page 的是 step 停止、NaN、连续重启失败、checkpoint 失败、有效训练时间跌破、MFU 掉 15%、XID / DBE；其余 record。
 - 成本（假设 2.5 美元 / 卡时）：1024 卡一天 6.1 万美元；1 个 MFU 点 ≈ 30 天任务的 0.71 天 ≈ 4.4 万美元；hang 检测 10 分钟 vs 100 秒，乘每三小时一次就是 4–5 个百分点有效训练时间；告警 + runbook 每次事故省约 30 min ≈ 512 GPU 小时 ≈ 1,280 美元，一个月约 30 万美元。
 
-**常见误解**："GPU 利用率 100% 说明在正常训练"——NCCL kernel 自旋等对端时利用率也是 100%，只有 step 计数能区分"在跑"和"卡住"。另一个："Flight Recorder 是要额外开的调试工具"——2.13.0 起默认开着（`ProcessGroupGloo` 也往同一个缓冲写），多数团队只是没把 dump 路径接到能拿到文件的地方。
+**常见误解**："GPU 利用率 100% 说明在正常训练"——NCCL kernel 自旋等对端时利用率也是 100%，只有 step 计数能区分"在跑"和"卡住"。另一个："Flight Recorder 是要额外开的调试工具"——它默认就开着（gloo 有自己的一份缓冲），多数团队只是没把 dump 路径接到能拿到文件的地方。
 
 ## 三、贯穿全系列的几条线
 
@@ -241,34 +241,34 @@ Table: 本文的章节安排
 
 ### 2. 算账线：显存 → 通信 → MFU → checkpoint 间隔 → 有效训练时间 → GPU 小时
 
-每一篇加一项，最后换成同一个单位。[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)是两本账：字节的账决定能不能跑（$$16N$$ + 激活 + 开销 ≤ 每卡显存），FLOP 的账决定最快能多快（step 下限 = tokens × FLOP/token ÷ 卡数 × 峰值），MFU 是两者之比。[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)加通信量：$$2N$$、$$3N$$、$$sbh$$ 每层四次、气泡 $$\frac{p-1}{m}$$。[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)把它们合成配置推导——候选 A 的 49 GB、300 GB NVLink、2.0 s 理论、42% 目标——并把 MFU 缺口拆成七项各自标价；"每卡 token 少选 ZeRO-1 不选 FSDP"是通信账直接推出的结论。
+每一篇加一项，最后换成同一个单位。[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)是两本账：字节的账决定能不能跑（$$16N$$ + 激活 + 开销 ≤ 每卡显存），FLOP 的账决定最快能多快（step 下限 = tokens × FLOP/token ÷ 卡数 × 峰值），MFU 是两者之比。[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)加通信量：$$2N$$、$$3N$$、$$sbh$$ 每层四次、气泡 $$\frac{p-1}{m}$$。[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)把它们合成配置推导——候选 A 的 49 GB、300 GB NVLink、1.86 s 理论、42% 目标——并把 MFU 缺口拆成七项各自标价；"每卡 token 少选 ZeRO-1 不选 FSDP"是通信账直接推出的结论。
 
-[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)加 $$\delta$$ 与 $$M$$：Young 公式 $$\tau_{opt} = \sqrt{2\delta M}$$，最小浪费 $$\sqrt{2\delta/M}$$。[《容错与弹性》](/fault-tolerance-and-elastic-training.html)把它嵌进五项公式 $$G = (1 - (T_d + T_r + T_l + \tau/2)/M)/(1 + \delta/\tau)$$，Young 公式是忽略前三项时的一阶最优；同一套方案 1024 卡 98%、16K 卡 71% 到 94%，差别全在 $$M$$ 与各项的相对大小。[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)把所有项换成 GPU 小时与美元：1 个 MFU 点 4.4 万美元、一次 hang 的告警 + runbook 省 512 GPU 小时、checkpoint 间隔按 Young 调整每天省 550 GPU 小时——用它排优先级。这条线的意义不在精确（每项 ±10%），在于先算再试：不可能的配置开机前排除，"多久存一次"从拍脑袋变成一个平方根。
+[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)加 $$\delta$$ 与 $$M$$：Young 公式 $$\tau_{opt} = \sqrt{2\delta M}$$，最小浪费 $$\sqrt{2\delta/M}$$。[《容错与弹性》](/fault-tolerance-and-elastic-training.html)把它嵌进五项公式 $$G = (1 - (T_d + T_r + T_l + \tau/2)/M)/(1 + \delta/\tau)$$，Young 公式是忽略前三项时的一阶最优；同一套方案 1024 卡 98%、16K 卡 71% 到 92.6%，差别全在 $$M$$ 与各项的相对大小。[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)把所有项换成 GPU 小时与美元：1 个 MFU 点 4.4 万美元、一次 hang 的告警 + runbook 省 512 GPU 小时、checkpoint 间隔按 Young 调整每天省 550 GPU 小时——用它排优先级。这条线的意义不在精确（每项 ±10%），在于先算再试：不可能的配置开机前排除，"多久存一次"从拍脑袋变成一个平方根。
 
 ### 3. 框架线：三种取向，同一个对象的三个名字
 
 Megatron-LM 按模型结构切、DeepSpeed 按优化器状态切、torchtitan 用 PyTorch 原生原语组合。取向不同，要做的事是同一套：把四种状态装进容器、把 rank 组织成进程组、把状态写到磁盘、在故障后重建、让它们可观测。所以同一个对象在三家里各有一个名字：
 
-| 对象 / 主题 | Megatron Core 0.18.0 | DeepSpeed 0.19.2 | torchtitan v0.3.0 | 讲它的篇 |
+| 对象 / 主题 | Megatron Core 0.21.0 | DeepSpeed 0.20.4 | torchtitan v0.5.0 | 讲它的篇 |
 |---|---|---|---|---|
-| 进程组 | `RankGenerator(order="tp-cp-ep-dp-pp")` 枚举后填进全局变量 | 委托 `mpu`，或克隆 world | `DeviceMesh` 切成的几张视图 | 框架四篇 |
+| 进程组 | `RankGenerator(order="tp-cp-ep-dp-pp")` 枚举后以 `ProcessGroupCollection` 显式传递 | 委托 `mpu`，或克隆 world | `DeviceMesh` 切成的几张视图 | 框架四篇 |
 | 常驻的 bf16 参数 | `_ParamAndGradBuffer` 里的一段视图，整个训练不释放 | $$1/N_d$$ 的 `ds_tensor` 碎片，`param.data` 是 0 元素张量 | 不常驻：`Shard(0)` 的 fp32 DTensor，用到时 unshard 出临时 bf16 | 框架四篇 |
 | 梯度 | 同一个 buffer 里的 fp32 `main_grad`，bucket 满了 reduce-scatter | 反向 hook 填 `IPGBucketZ3`，满了 reduce-scatter 进 `grad_partitions_flat_buffer` | 反向后 reduce-scatter 成 fp32 分片梯度（`MixedPrecisionPolicy` 的 `reduce_dtype`） | 框架四篇 |
 | fp32 主参数与优化器状态 | `DistributedOptimizer` 按 bucket 里的字节区间切成 $$1/N_d$$ | 优化器里的扁平 fp32 分区 | fp32 DTensor 分片本身就是主参数 | 框架四篇 |
-| 配置面 | argparse：`--tensor-model-parallel-size`、`recompute_*` 参数族 | 一份 JSON | 返回 `Trainer.Config` 的 Python 函数，TP 由声明式 `ShardingConfig` 描述 | 《千卡配置实战》 |
-| checkpoint 格式 | `ShardedTensor` 手写全局坐标（torch_dist 格式）；优化器分 `dp_reshardable` / `fully_reshardable` | 每 rank 一份 `torch.save`，绑 DP 度，换配置先 `ds_to_universal` | `CheckpointManager` 包 `dcp.async_save` | 《分布式 checkpoint》 |
+| 配置面 | argparse：`--tensor-model-parallel-size`、`recompute_*` 参数族 | 一份 JSON | 返回 `Trainer.Config` 的 Python 函数；TP 布局由 `ShardingConfig` 声明，通信写在 `forward` 里 | 《千卡配置实战》 |
+| checkpoint 格式 | `ShardedTensor` 手写全局坐标（torch_dist 格式）；优化器分 `dp_reshardable`（只能变 DP）/ `fully_reshardable`（都能变） | 每 rank 一份 `torch.save`，绑 DP 度，换配置先 `ds_to_universal` | `CheckpointManager` 包 `dcp.async_save` | 《分布式 checkpoint》 |
 | 全局梯度范数在哪个组上归约 | `grad_stats_parallel_group`（分布式优化器时等于整个 world） | `scaled_global_norm` 按参数组算 | DTensor 的 `_NormPartial` 归约后，PP 组再 all-reduce | 《训练稳定性与数据管线》 |
 | 数据位置 | `consumed_train_samples` 一个整数，可换 DP 度 | 仅课程学习有状态 | `GrainDataLoader`（v0.5.0）按 dp_rank 存迭代器状态，不可换 DP 度 | 《训练稳定性与数据管线》 |
-| 容错接口 | 与 NVRx 配合，覆盖检测、进程内重启、straggler、SDC、故障注入、预检六件事 | 基本依赖 torchrun | torchft 的集成示范 | 《容错与弹性》 |
+| 容错接口 | 与 NVRx 配合，覆盖检测、作业内重启、straggler、SDC、故障注入、预检六件事 | 基本依赖 torchrun | torchft 的集成示范 | 《容错与弹性》 |
 | 可观测入口 | `Timers`（`--timing-log-option max / minmax / all`）与 `StragglerDetector` | `SynchronizedWallClockTimer` 与 monitor 后端 | `MetricsProcessor` 与每 rank 的结构化 JSONL | 《长时训练的可观测与运维》 |
 
 Table: 同一个对象在三个框架里的名字
 
-对照着读，能分清两件事：哪些是分布式训练本身的要求——优化器状态一定以 fp32 存在某处、ZeRO 三级的字节数三家一致、落盘字节与并行配置无关；哪些只是框架的选择——连续 buffer 还是碎片、argparse 还是 Python 函数、自己写全局坐标还是让 DTensor 自描述。共同底座是 `torch.distributed`，三家的趋势同向：Megatron-FSDP 的 `ShardingStrategy`、DeepSpeed 的 DeviceMesh、torchtitan 的 `ShardingConfig`——分片正在成为数据的属性。
+对照着读，能分清两件事：哪些是分布式训练本身的要求——优化器状态一定以 fp32 存在某处、ZeRO 三级的字节数三家一致、落盘字节与并行配置无关；哪些只是框架的选择——连续 buffer 还是碎片、argparse 还是 Python 函数、自己写全局坐标还是让 DTensor 自描述。共同底座是 `torch.distributed`，三家的趋势同向：Megatron-FSDP v2、DeepSpeed 的 DeviceMesh、torchtitan 的 `ShardingConfig`——分片正在成为数据的属性。
 
 ### 4. 运维线：从恢复点到有人值班的系统
 
-后四篇是一条从"能恢复"到"自动恢复"到"知道要恢复"的线。[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)的 checkpoint 是恢复点：提交标记、fsync、保留策略、版本兼容，异步保存让间隔短到几分钟。[《容错与弹性》](/fault-tolerance-and-elastic-training.html)是自动化：三类故障三种检测手段——显式秒级、隐式靠超时、静默靠校验——torchrun 的 `_invoke_run` 循环、进程内重启、坏卡隔离与 `gpu_sniff_test` 预检，让 419 次中断里 416 次不需要人。[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)是数值层的可观测：十个信号每步记原始值、随 checkpoint 留档，回退 + 跳过是有章法的处置而不是重启。
+后四篇是一条从"能恢复"到"自动恢复"到"知道要恢复"的线。[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)的 checkpoint 是恢复点：提交标记、fsync、保留策略、版本兼容，异步保存让间隔短到几分钟。[《容错与弹性》](/fault-tolerance-and-elastic-training.html)是自动化：三类故障三种检测手段——显式秒级、隐式靠超时、静默靠校验——torchrun 的 `_invoke_run` 循环、作业内重启、坏卡隔离与 `gpu_sniff_test` 预检，让 419 次中断里 416 次不需要人。[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)是数值层的可观测：十个信号每步记原始值、随 checkpoint 留档，回退 + 跳过是有章法的处置而不是重启。
 
 [《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)把它们接成一个有人值班的系统：三层指标、"step 是否前进"的独立 watchdog、Flight Recorder 的 dump 路径、page 与 record 的边界、开训清单 13 项（FR 演练与 page 通路测试最常被跳过）、runbook 的"症状 → 五分钟检查 → 处置 → 升级"、复盘写检测时间与恢复分解。检测时间 $$T_d$$ 是有效训练时间公式里唯一完全由监控决定的一项——这条线的终点回到《容错与弹性》的五项公式。
 
@@ -321,8 +321,8 @@ flowchart TB
   [      OK] 落盘 12N，70B（GB）：重算 846.600 vs 文中 847
   [      OK] 激活 34sbh，70B 每层（GB）：重算 2.282 vs 文中 2.28
   [      OK] 每 token 6N+6Lsh，70B（GFLOP）：重算 449.212 vs 文中 449
-  [      OK] 每 token 6N+12Lsh，70B（GFLOP）：重算 481.425 vs 文中 481
-  [      OK] 理论 step 下限（s，文中取整为 2.0）：重算 1.901 vs 文中 1.9
+  [      OK] 理论 step 下限（s）：重算 1.860 vs 文中 1.86
+  [      OK] 42% MFU 的 step 时间（s）：重算 4.430 vs 文中 4.43
   [      OK] 候选 A 气泡 (p-1)/(vm)，p=4 v=4 m=16（%）：重算 4.688 vs 文中 4.7
   [      OK] 候选 B 气泡 (p-1)/(vm)，p=2 v=4 m=8（%）：重算 3.125 vs 文中 3.1
   [      OK] 405B 非交错气泡 (p-1)/m，p=16 m=16（%）：重算 93.750 vs 文中 94
@@ -336,7 +336,7 @@ flowchart TB
   [      OK] 最小浪费，δ=2s（%）：重算 1.893 vs 文中 1.9
   [      OK] G 场景 A 同步（%）：重算 70.737 vs 文中 70.8
   [      OK] G 场景 B 异步（%）：重算 86.726 vs 文中 86.7
-  [      OK] G 场景 C 异步+快检测重启（%）：重算 94.484 vs 文中 94.5
+  [      OK] G 场景 C 异步+快检测+热备节点（%）：重算 92.611 vs 文中 92.6
   [      OK] 1 个 MFU 点 = 30 天 / 42（天）：重算 0.714 vs 文中 0.71
   [      OK] 1 个 MFU 点 = 0.714 天 × 1024 卡 × $2.5/h（美元）：重算 43885.714 vs 文中 43750
   [      OK] 1024 卡一天（万美元）：重算 6.144 vs 文中 6.1
@@ -345,7 +345,7 @@ flowchart TB
 27/27 项一致
 ```
 
-注意"必记"值都是取整：理论 step 下限公式给出 1.9 s 而文中写 2.0 s，1 个 MFU 点给出 0.714 天 ≈ 43,886 美元而文中写 0.71 天 ≈ 4.4 万美元——重算值比文中值更精确，方向一致。
+注意"必记"值都是取整：1 个 MFU 点给出 0.714 天 ≈ 43,886 美元而文中写 0.71 天 ≈ 4.4 万美元——重算值比文中值更精确，方向一致。
 
 </details>
 
@@ -438,11 +438,11 @@ Table: 常见误区与正确说法
 
    </details>
 
-9. 候选 A 里 GEMM 约占计算时间 70%，FP8 让 GEMM 时间减 30–40%，step 时间降 20–25%。若某配置 GEMM 只占 50%，FP8 能让 step 时间降多少？
+9. 候选 A 一步 4.43 s，其中计算约 3.0 s、GEMM 占计算的 70%，FP8 让 GEMM 时间减 30–40%，step 时间降 14–19%。若某配置 GEMM 只占计算的 50%，FP8 能让 step 时间降多少？
 
    <details markdown="1"><summary>答案</summary>
 
-   $$0.5 \times (0.30 \sim 0.40) = 15\% \sim 20\%$$——非 GEMM kernel、通信、气泡、CPU 开销都不变，FP8 的收益完全取决于 GEMM 占比；GEMM 占比低的配置先修的不是精度。
+   $$3.0 \times 0.5 \times (0.30 \sim 0.40) / 4.43 \approx 10\% \sim 14\%$$——非 GEMM kernel、通信、气泡、CPU 开销都不变，FP8 的收益完全取决于 GEMM 占比；GEMM 占比低的配置先修的不是精度。
 
    </details>
 
@@ -476,12 +476,12 @@ Table: 常见误区与正确说法
 
    </details>
 
-3. 第 137,000 步出现 spike，要按 PaLM 的做法回退到 spike 前约 100 步。候选 A 的配置（4.75 s / step）下，异步 checkpoint（$$\tau_{opt}$$ = 3.5 min）与同步 checkpoint（$$\tau_{opt}$$ = 61 min）各能回退到多远？这对《训练稳定性与数据管线》的处置意味着什么？
+3. 第 137,000 步出现 spike，要按 PaLM 的做法回退到 spike 前约 100 步。候选 A 的配置（4.43 s / step）下，异步 checkpoint（$$\tau_{opt}$$ = 3.5 min）与同步 checkpoint（$$\tau_{opt}$$ = 61 min）各能回退到多远？这对《训练稳定性与数据管线》的处置意味着什么？
 
    <details markdown="1"><summary>答案</summary>
 
-   - [《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)：候选 A 是 4.75 s / step。
-   - [《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)：异步的 3.5 min ≈ 44 步一个 checkpoint，能回退到 spike 前 100–144 步之内；同步的 61 min ≈ 770 步一个，最近的 checkpoint 可能在 spike 前几百步，一次处置的算力代价从约 150–250 步涨到近千步。
+   - [《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)：候选 A 是 4.43 s / step。
+   - [《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)：异步的 3.5 min ≈ 47 步一个 checkpoint，能回退到 spike 前 100–147 步之内；同步的 61 min ≈ 830 步一个，最近的 checkpoint 可能在 spike 前几百步，一次处置的算力代价从约 150–250 步涨到近千步。
    - [《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)：回退 + 跳过成立的三个前提之一就是 checkpoint 密度——异步保存不只是容错的必需，也是稳定性处置的必需；另外《分布式 checkpoint》的保留策略要留"每 $$N$$ 小时一个"供回退。
 
    </details>
@@ -514,7 +514,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 先算三个与配置无关的数：静态状态 $$18N \approx 1.27$$ TB、每 step $$2.02 \times 10^{18}$$ FLOP → 理论 2.0 s、每层每 micro-batch 激活 285 MB（TP8 + SP + FlashAttention）；(2) TP = 8 锁 NVLink 域、开 SP；(3) PP 放下 $$N/(t \cdot p)$$ 与 $$p$$ 个在途 micro-batch：PP4 每卡 49 GB、PP2 62 GB、PP1 89 GB 放不下；(4) DP = 32，$$m = 16$$，$$v = 4$$ 交错把气泡从 18.8% 压到 4.7%；(5) 不开重计算、不开 CP；(6) DP 用 ZeRO-1 不用 FSDP——每卡 4096 token，FSDP 175 GB / 3.5 s 盖不住；(7) 预期 MFU 40–45%，目标 42% ≈ 4.75 s。
+   **答案要点**：(1) 先算三个与配置无关的数：静态状态 $$18N \approx 1.27$$ TB、每 step $$1.88 \times 10^{18}$$ FLOP → 理论 1.86 s、每层每 micro-batch 激活 285 MB（TP8 + SP + FlashAttention）；(2) TP = 8 锁 NVLink 域、开 SP；(3) PP 放下 $$N/(t \cdot p)$$ 与 $$p$$ 个在途 micro-batch：PP4 每卡 49 GB、PP2 62 GB、PP1 89 GB 放不下；(4) DP = 32，$$m = 16$$，$$v = 4$$ 交错把气泡从 18.8% 压到 4.7%；(5) 不开重计算、不开 CP；(6) DP 用 ZeRO-1 不用 FSDP——每卡 4096 token，FSDP 175 GB / 3.5 s 盖不住；(7) 预期 MFU 40–45%，目标 42% ≈ 4.43 s。
    **追问方向**：$$b = 2$$ 会怎样（激活 54 GB，太紧）；$$s$$ 拉到 32K 后哪一步变（CP）；FSDP 什么时候合适（每卡 token 多、m 小）；Llama 3 405B 的 16K 卡阶段为什么是 TP8 / CP1 / PP16 / DP128，而 128K 长上下文阶段改成 TP8 / CP16 / PP16 / DP4。
    **好答案与一般答案的区别**：一般答案报一组并行度；好答案先算出每卡显存、每 step 各类通信量与理论时间，再说每个维度为什么落在那条链路上。
 
@@ -544,7 +544,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 写出 $$G = (1 - (T_d + T_r + T_l + \tau/2)/M)/(1 + \delta/\tau)$$，分母是保存代价、分子是故障损失；(2) 先看分母：如果还是同步保存，改异步一步能拿十几个点（71% → 87%）；(3) 分母压到 2% 以内后看分子最大项——通常是 $$T_d$$：hang 靠 NCCL watchdog 默认 10 分钟发现，改成"step 停 90 s"告警 + `ASYNC_ERROR_HANDLING=3` + NVRx 心跳；(4) 再 $$T_r$$：进程重启 2–5 分钟里 CUDA context 与 NCCL comm init 是大头，进程内重启压到秒级；(5) $$T_l$$ 最后（本地 NVMe + 并行读）；(6) 回退项随 $$\delta$$ 自动变小；(7) 弹性（torchft 副本组）是把 $$T_r$$ 做到约 0 的另一条路。
+   **答案要点**：(1) 写出 $$G = (1 - (T_d + T_r + T_l + \tau/2)/M)/(1 + \delta/\tau)$$，分母是保存代价、分子是故障损失；(2) 先看分母：如果还是同步保存，改异步一步能拿十几个点（71% → 87%）；(3) 分母压到 2% 以内后看分子最大项——通常是 $$T_d$$：hang 靠 NCCL watchdog 默认 10 分钟发现，改成"step 停 90 s"告警 + NVRx 的 section 超时；(4) 再 $$T_r$$：进程重启要重建 CUDA context 与 NCCL communicator，这部分省不掉；能省的是等替换节点，用热备节点顶上；(5) $$T_l$$ 最后（本地 NVMe + 并行读）；(6) 回退项随 $$\delta$$ 自动变小；(7) 弹性（torchft 副本组）是把 $$T_r$$ 做到约 0 的另一条路。
    **追问方向**：为什么 1024 卡上三个场景只差 5 个点；坏卡隔离能改哪一项；SDC 不在这个公式里怎么算。
    **好答案与一般答案的区别**：一般答案说"多存 checkpoint、快点重启"；好答案按公式给顺序，并说出每一步能拿几个点。
 
@@ -564,8 +564,8 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 这是 hang：唯一可靠的信号是"step 是否前进"，告警必须由独立于训练进程的 watchdog 读取；(2) Flight Recorder 在 2.13.0 起默认开着（`ProcessGroupGloo` 也往同一个缓冲写），watchdog 超时 → 广播 dump 信号 → 各 rank 写文件，前提是开训前把 `TORCH_FR_DUMP_TEMP_FILE` 指到可收集的路径、缓冲加到 2 万；(3) `torchfrtrace` 对齐所有 rank 的记录，指出第几次集合通信上哪些 rank 缺席、或谁发了尺寸不同的张量；(4) 手动路径：`py-spy dump --native` 全部 rank，多数停在 wait、少数停在别处 → 少数是嫌疑人；(5) 常见成因：某 rank 条件分支不一致、数据加载器在某 rank 耗尽、点对点死锁；(6) FR 报 "No errors found" → 转硬件路径（dmesg XID、DCGM、IB 计数器）；(7) 定位后按 runbook 处置：隔离节点、重启、从 checkpoint 恢复，复盘时写下检测时间与恢复分解。
-   **追问方向**：为什么 `TORCH_NCCL_ASYNC_ERROR_HANDLING` 要保持 3；`TORCH_DISTRIBUTED_DEBUG=DETAIL` 为什么不上生产；hang 检测从 10 分钟到 90 秒值多少有效训练时间。
+   **答案要点**：(1) 这是 hang：唯一可靠的信号是"step 是否前进"，告警必须由独立于训练进程的 watchdog 读取；(2) Flight Recorder 默认开着，每个 rank 自己发现超时、自己写文件（没有广播），没有文件的 rank 可能就是没发起通信的那个，用 `py-spy` 或存下的栈查；前提是开训前把 `TORCH_FR_DUMP_TEMP_FILE` 指到可收集的路径、缓冲加到 2 万；(3) `torchfrtrace` 对齐所有 rank 的记录，指出第几次集合通信上哪些 rank 缺席、或谁发了尺寸不同的张量；(4) 手动路径：`py-spy dump --native` 全部 rank，多数停在 wait、少数停在别处 → 少数是嫌疑人；(5) 常见成因：某 rank 条件分支不一致、数据加载器在某 rank 耗尽、点对点死锁；(6) FR 报 "No errors found" → 转硬件路径（dmesg XID、DCGM、IB 计数器）；(7) 定位后按 runbook 处置：隔离节点、重启、从 checkpoint 恢复，复盘时写下检测时间与恢复分解。
+   **追问方向**：为什么建议显式设 `TORCH_NCCL_ASYNC_ERROR_HANDLING=3`（避免清理 communicator 时再卡住）；`TORCH_DISTRIBUTED_DEBUG=DETAIL` 为什么不上生产；hang 检测从 10 分钟到 90 秒值多少有效训练时间。
    **好答案与一般答案的区别**：一般答案说"看日志、重启"；好答案说出 hang 为什么只有 step 计数能发现，以及 Flight Recorder 的链路与边界。
 
    </details>
@@ -622,9 +622,9 @@ Table: 掌握程度的判据
 
     1. **字节与算力**：每参数 16 字节（Megatron fp32 累加梯度 18），70B 1.13 TB、405B 6.49 TB；激活每层 $$34sbh$$（TP + SP 后除以 $$N_t$$）；每 token $$6N + 6Lsh$$。
     2. **通信与气泡**：DP / ZeRO-1 / ZeRO-2 通信 $$2N$$、ZeRO-3 $$3N$$；TP $$N_t \le 8$$；气泡 $$\frac{p-1}{m}$$、交错后除以 $$v$$；组合顺序 TP → CP → PP → DP。
-    3. **一份配置**：70B / 1024 卡 TP8 / PP4（$$v = 4$$）/ DP32、$$m = 16$$、每卡 49 GB、理论 2.0 s、目标 42% ≈ 4.75 s。
+    3. **一份配置**：70B / 1024 卡 TP8 / PP4（$$v = 4$$）/ DP32、$$m = 16$$、每卡 49 GB、理论 1.86 s、目标 42% ≈ 4.43 s。
     4. **落盘与间隔**：落盘 14 或 12 字节、405B 5.7 TB；$$\tau_{opt} = \sqrt{2\delta M}$$、最小浪费 $$\sqrt{2\delta/M}$$，$$M \approx 3.1$$ h 时 $$\delta$$ = 10 min → 33%、2 s → 1.9%。
-    5. **故障与恢复**：$$G = (1 - (T_d + T_r + T_l + \tau/2)/M)/(1 + \delta/\tau)$$，16K 卡 71% → 87% → 94%；Llama 3 的 419 次 / 54 天、78% 硬件、1.4% SDC、>90% 有效；NCCL watchdog 10 min。
+    5. **故障与恢复**：$$G = (1 - (T_d + T_r + T_l + \tau/2)/M)/(1 + \delta/\tau)$$，16K 卡 71% → 87% → 92.6%；Llama 3 的 419 次 / 54 天、78% 硬件、1.4% SDC、>90% 有效；NCCL watchdog 10 min。
     6. **数值与成本**：PaLM 回退约 100 步 + 跳过 200–500 batch；max attention logit 约 100；1 个 MFU 点 ≈ 4.4 万美元。
 
 [^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 7 道面试题（每题说出一半以上要点）；D 组的表给出"读过 / 掌握 / 能教人"三级的表现。详见[第五章](#五通关自测)。

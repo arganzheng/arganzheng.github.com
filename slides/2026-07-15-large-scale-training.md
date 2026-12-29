@@ -30,7 +30,7 @@ transition: slide
 
 <aside class="notes" markdown="1">
 总纲：/large-scale-training-from-parallelism-to-fault-tolerance.html。配置不是试出来的，是算出来再校准的；checkpoint 间隔是一个平方根；有效训练时间是一个五项公式。
-版本基线（总纲里声明一次；第 10 篇用 Megatron Core 0.21.0 与 torchtitan v0.5.0）：Megatron Core 0.18.0、DeepSpeed v0.19.2、torchtitan v0.3.0、PyTorch 2.13.0、torchft v0.2.0、NVIDIA Resiliency Extension v0.6.0，硬件默认 H100 SXM。
+版本基线（总纲里声明一次）：Megatron Core 0.21.0、DeepSpeed v0.20.4、torchtitan v0.5.0、PyTorch 2.16.0、torchft v0.3.1、NVIDIA Resiliency Extension v0.7.1，硬件默认 H100 SXM。
 </aside>
 
 <!-- v -->
@@ -213,7 +213,7 @@ flowchart LR
 ```
 
 <aside class="notes" markdown="1">
-三个核心对象都在 `setup_model_and_optimizer()` 里诞生：TP 分片参数、`_ParamAndGradBuffer` 的两段连续内存、按字节区间切开的 fp32 主参数分片。`train()` 把 `no_sync` / `start_grad_sync` / `start_param_sync` / `finalize_model_grads` 四个回调挂到 `config` 上，调度函数只认这四个回调。进程组由 `initialize_model_parallel()` 里的 `RankGenerator(order="tp-cp-ep-dp-pp")` 一次填进模块级全局变量。
+三个核心对象都在 `setup_model_and_optimizer()` 里诞生：TP 分片参数、`_ParamAndGradBuffer` 的两段连续内存、按字节区间切开的 fp32 主参数分片。`train()` 把 `no_sync` / `start_grad_sync` / `start_param_sync` / `finalize_model_grads` 四个回调挂到 `config` 上，调度函数只认这四个回调。进程组由 `initialize_model_parallel()` 里的 `RankGenerator(order="tp-cp-ep-dp-pp")` 枚举出来，放进 `ProcessGroupCollection` 显式传给各模块（旧的全局读取函数已弃用）。
 </aside>
 
 <!-- v -->
@@ -311,9 +311,9 @@ flowchart LR
 
 | 框架 | 每参数常驻 | 每 step 通信 | 进程组 |
 |---|---|---|---|
-| Megatron Core 0.18 | \(2+4+12/N_d\) | RS + AG = \(2N\) | `RankGenerator(order="tp-cp-ep-dp-pp")` |
-| DeepSpeed 0.19 Stage 3 | \((16\text{ 或 }18)/N_d\) + 临时层 | AG + AG + RS = \(3N\) | `mpu` 委托 |
-| torchtitan v0.3（FSDP2） | \(16/N_d\) + 临时层 | \(3N\) | `DeviceMesh` + DTensor |
+| Megatron Core 0.21 | \(2+4+12/N_d\) | RS + AG = \(2N\) | `RankGenerator(order="tp-cp-ep-dp-pp")` |
+| DeepSpeed 0.20 Stage 3 | \((16\text{ 或 }18)/N_d\) + 临时层 | AG + AG + RS = \(3N\) | `mpu` 委托 |
+| torchtitan v0.5（FSDP2） | \(16/N_d\) + 临时层 | \(3N\) | `DeviceMesh` + DTensor |
 
 <aside class="notes" markdown="1">
 原文 /megatron-deepspeed-torchtitan-architecture-and-source-guide.html。
@@ -346,7 +346,7 @@ flowchart TB
 ```
 
 <aside class="notes" markdown="1">
-四层：同一个问题 → 切的单位（字节区间 vs 每个参数）→ 谁发起通信（优化器与 DDP 的两大块 vs 每层 hook 的三小块）→ checkpoint 格式。容器决定格式：字节区间要靠偏移重建参数，`ds_tensor` 是私有约定所以换并行度要先转 universal，`DTensor` 自描述所以 DCP 能直接按参数名重分片。Megatron Core 0.18.0 的 Megatron-FSDP（`--use-megatron-fsdp`，`ShardingStrategy` 四级 NO_SHARD / OPTIM / OPTIM_GRADS / OPTIM_GRADS_PARAMS）打开后也走 hook 那条路。
+四层：同一个问题 → 切的单位（字节区间 vs 每个参数）→ 谁发起通信（优化器与 DDP 的两大块 vs 每层 hook 的三小块）→ checkpoint 格式。容器决定格式：字节区间要靠偏移重建参数，`ds_tensor` 是私有约定所以换并行度要先转 universal，`DTensor` 自描述所以 DCP 能直接按参数名重分片。Megatron-FSDP 打开后也走 hook 那条路；它以 v2 为主线（尚未稳定），v1 与 PyTorch FSDP2 后端计划弃用。
 </aside>
 
 <!-- v -->
@@ -374,8 +374,8 @@ flowchart TB
 | 并行 | TP8 / PP4（v = 4 交错）/ DP32 |
 | micro-batch | b = 1、m = 16；气泡 4.7% |
 | 每卡显存 | 约 49 GB，不重计算 |
-| 理论 step | 2.0 s；目标 42% MFU ≈ 4.75 s ≈ **88 万 token/s** |
-| 只有 32% 时缺的 10 个点 | 配置约 6、硬件约 2、结构约 0.5、管线约 0.5 |
+| 理论 step | 1.86 s；目标 42% MFU ≈ 4.43 s ≈ **95 万 token/s** |
+| 只有 32% 时缺的 10 个点 | 配置约 7、硬件约 2、结构约 0.5、管线约 0.5 |
 
 <aside class="notes" markdown="1">
 原文 /thousand-gpu-configuration-and-mfu-tuning.html。s = 8192、global batch 4M。
@@ -390,7 +390,7 @@ flowchart TB
 
 ### 要点
 
-- 全量重计算 +33% FLOP 省 94% 激活；FP8 step 时间降 20–25%
+- 全量重计算 +33% FLOP 省 94% 激活；FP8 step 时间降 14–19%
 
 <!-- v -->
 
@@ -450,7 +450,7 @@ $$
 | Llama 3 405B | 数 |
 |---|---|
 | 中断成因 | 78% 硬件、58.7% GPU；M = $$M_{gpu}/N$$，16K 卡 M ≈ 3.1 h |
-| 16K 卡：同步 → 异步 → 压检测与重启 | 71% → 87% → 94% |
+| 16K 卡：同步 → 异步 → 压检测与重启 | 71% → 87% → 92.6%（按假设的时长算） |
 
 <aside class="notes" markdown="1">
 原文 /fault-tolerance-and-elastic-training.html。Llama 3 论文第 3.3.4 节：16K 卡、54 天窗口里 466 次中断，47 次计划内、419 次意外，平均每 3.1 小时一次；意外里约 78% 归因硬件、GPU（含 HBM3）58.7%、6 次（1.4%）是 SDC。
@@ -472,7 +472,7 @@ flowchart LR
     Q1 -->|"没停，只是变慢"| ST["<b>定位慢 rank</b>"]
     Q1 -->|"算错但不报错"| SD["<b>重跑定责</b>"]
     Q2 -->|"进程已死"| R1["进程重启"]
-    Q2 -->|"通信坏了"| R2["进程内重启"]
+    Q2 -->|"有热备节点"| R2["作业内重启"]
     Q2 -->|"有复制维"| R3["副本组弹性"]
     R1 --> LD
     R2 --> LD
@@ -487,7 +487,7 @@ flowchart LR
 ```
 
 <aside class="notes" markdown="1">
-图上各格对应的章节：怎么发现是第三章，三条恢复路径分别是第四、五、六章，隔离与自检是第七章，定位慢 rank 是第八章，重跑定责是第九章，故障代价回到第二章的公式。「卡住」与「算错」同样是故障，而且更难发现——这是分成三条处置路径的理由。三条恢复路径的差别只在重建的范围：进程重启把进程、CUDA、NCCL communicator 全部重建；进程内重启 abort 通信后保留进程、CUDA context 与 import，热备顶上；副本组弹性连 checkpoint 都不读，回归的副本从邻居拷参数。最后一格的那五项就是有效训练时间公式的分子，哪一项最大决定下一步缩短哪一段。
+图上各格对应的章节：怎么发现是第三章，三条恢复路径分别是第四、五、六章，隔离与自检是第七章，定位慢 rank 是第八章，重跑定责是第九章，故障代价回到第二章的公式。「卡住」与「算错」同样是故障，而且更难发现——这是分成三条处置路径的理由。三条恢复路径的差别只在重建的范围：torchrun 重启和作业内重启都把进程、CUDA、NCCL communicator 全部重建，后者由热备节点顶上坏节点，省掉等替换节点的时间；副本组弹性连 checkpoint 都不读，回归的副本从邻居拷参数。最后一格的那五项就是有效训练时间公式的分子，哪一项最大决定下一步缩短哪一段。
 </aside>
 
 <!-- v -->
@@ -653,7 +653,7 @@ flowchart LR
 ```
 
 <aside class="notes" markdown="1">
-图上各格对应的章节：三层采集与两种落地是第二章，告警是第五章，hang 是第三章，变慢是第四章，流程与成本是第六、七章。三层里「step 是否前进」是唯一能区分「在跑」和「卡住」的量。TensorBoard / W&B 与 Prometheus 有重叠但职责不换：一个存按 step 的曲线供分析，一个存按时间与 rank 的时序供告警。先分 hang / 变慢这一刀，是因为两条路径之后用的工具几乎没有交集。Flight Recorder 在 PyTorch 2.13.0 里默认开（`TORCH_FR_BUFFER_SIZE` 2000、`TORCH_NCCL_DUMP_ON_TIMEOUT` true、`ENABLE_MONITORING` true），要做的不是开它，而是把 `TORCH_FR_DUMP_TEMP_FILE` 指到事后能收集到的路径、缓冲加到 2 万、`ASYNC_ERROR_HANDLING` 保持 3（设成 1 时 watchdog 会先 abort，dump 来不及完成）。
+图上各格对应的章节：三层采集与两种落地是第二章，告警是第五章，hang 是第三章，变慢是第四章，流程与成本是第六、七章。三层里「step 是否前进」是唯一能区分「在跑」和「卡住」的量。TensorBoard / W&B 与 Prometheus 有重叠但职责不换：一个存按 step 的曲线供分析，一个存按时间与 rank 的时序供告警。先分 hang / 变慢这一刀，是因为两条路径之后用的工具几乎没有交集。Flight Recorder 默认开（`TORCH_FR_BUFFER_SIZE` 2000、`TORCH_FR_DUMP_ON_TIMEOUT` true），要做的不是开它，而是把 `TORCH_FR_DUMP_TEMP_FILE` 指到事后能收集到的路径、缓冲加到 2 万、显式设 `TORCH_NCCL_ASYNC_ERROR_HANDLING=3`（设成 1 会先清理 communicator，可能再卡住）。
 </aside>
 
 <!-- v -->
@@ -661,7 +661,7 @@ flowchart LR
 
 ### 要点
 
-- Flight Recorder 2.13.0 默认开（buffer 2000）；把 dump 路径接好、缓冲加到 2 万
+- Flight Recorder 默认开（buffer 2000）；把 dump 路径接好、缓冲加到 2 万；没有 dump 的 rank 先查
 - 2.5 美元 / 卡时下 1 个 MFU 点 ≈ 30 天任务的 0.71 天 ≈ **4.4 万美元**
 
 ---
@@ -711,9 +711,9 @@ flowchart LR
 | 04 | 常驻 (16 或 18)/N_d；3N；`free_param()` 换成 `torch.empty(0)` |
 | 05 | 常驻 16/N_d；3N（不 reshard 则 2N）；fp32 分片就是主参数 |
 | 06 | 通信量相同，容器决定 checkpoint 格式：buffer / ds_tensor / DTensor |
-| 07 | TP8 / PP4 / DP32，b = 1、m = 16；42% ≈ 88 万 token/s；缺的 10 点 = 6 + 2 + 0.5 + 0.5 |
+| 07 | TP8 / PP4 / DP32，b = 1、m = 16；42% ≈ 95 万 token/s；缺的 10 点 = 7 + 2 + 0.5 + 0.5 |
 | 08 | $$\tau_{opt} = \sqrt{2\delta M}$$；405B 5.7 TB、每卡 350 MB；33% → 1.9% |
-| 09 | $$G = \frac{1 - (T_d + T_r + T_l + \tau/2)/M}{1 + \delta/\tau}$$；419 次 / 54 天；71% → 87% → 94% |
+| 09 | $$G = \frac{1 - (T_d + T_r + T_l + \tau/2)/M}{1 + \delta/\tau}$$；419 次 / 54 天；71% → 87% → 92.6% |
 | 10 | 3 形态 × 5 成因；max logit > 100；回退 100 + 跳 200–500 ≈ 200 步 / 次 |
 | 11 | step 是否前进；FR buffer 2 万；1 MFU 点 ≈ 4.4 万美元 |
 

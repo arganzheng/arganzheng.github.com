@@ -10,9 +10,7 @@ updated: 2026-12-11
 
 ## 内容简介
 
-> **更新 @2026-12-11**：本系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 PyTorch 2.13.0（2026-07-08）、torchtitan v0.3.0（2026-09-02）、torchft v0.2.0（2026-08-27）发布于本文日期之后。
-
-> **更新 @2026-09-06**：本文"框架与版本基线"及后续各篇的 torchtitan / torchft 部分基于 torchtitan v0.3.0、torchft v0.2.0 刷新（两者发布于本系列之后）；其余源码引用仍以 PyTorch 2.13.0 / Megatron Core 0.18.0 / DeepSpeed 0.19.2 为准。
+> **更新 @2026-12-29**：全系列版本换到 PyTorch 2.16.0、Megatron Core 0.21.0、DeepSpeed v0.20.4、torchtitan v0.5.0、torchft v0.3.1、NVRx v0.7.1。影响最大的变化：PyTorch 换了 NCCL 后端，超时后直接终止进程；NVRx 删掉了进程内重启，改用作业内重启加热备节点；torchtitan 的数据加载、重计算、编译和 TP 写法都换了。
 
 《大规模训练工程：从并行策略到容错恢复》是一组共十一篇正文加一篇总结的系列文章，面向已经会用 PyTorch 写训练循环、了解 DDP、准备把训练任务从几张卡放大到几百几千张卡的工程师，系统讲解一个大规模训练任务是如何被**配置、跑满、并且长期跑住**的。
 
@@ -181,7 +179,7 @@ Table: 十一篇的主题与内容
 | 优化器状态（fp32 主参数、一阶矩、二阶矩） | 优化器初始化：Megatron `optimizer/distrib_optimizer.py`、DeepSpeed ZeRO、FSDP2 下的 DTensor 优化器 | GPU HBM，可 offload 到主机内存 | 整个任务常驻 | 每 rank 只看自己的字节区间或分片<br/>要看全量只能通过 checkpoint 的 metadata |
 | 激活值 | 前向传播 | GPU HBM | 前向产生、反向消费；开了重计算的只活在重算窗口内 | 只有持有这段 micro-batch 与序列切片的 rank |
 | 通信 buffer | 进程组初始化与每次集合通信：NCCL 的缓冲区、DCP 的 staging 缓冲 | GPU HBM 加主机 pinned 内存 | 进程组存续期间；单次通信的临时 buffer 随调用释放 | 框架内部<br/>不进 checkpoint，但要计入显存账 |
-| DeviceMesh 与 ProcessGroup | 初始化阶段：Megatron `core/parallel_state.py`、torchtitan `distributed/parallel_dims.py` 的 `ParallelDims.build_mesh()` | CPU 侧 Python 对象，加设备侧 communicator | 整个任务；弹性重启后重建 | 每 rank 看到自己所属的各维子组 |
+| DeviceMesh 与 ProcessGroup | 初始化阶段：Megatron `core/parallel_state.py`、torchtitan `distributed/parallelism_context.py` 的 `ParallelismContext` | CPU 侧 Python 对象，加设备侧 communicator | 整个任务；弹性重启后重建 | 每 rank 看到自己所属的各维子组 |
 | checkpoint 的 state_dict、planner、storage writer | 保存时刻：`torch/distributed/checkpoint/` 的 `state_dict_saver.py`、`planner.py`、`filesystem.py` | GPU → 主机 pinned 内存（`staging.py` 的 `DefaultStager`）→ 存储 | 一次保存调用；异步保存延长到后台写完 | `metadata.py` 让所有 rank 看到全局形状与分片位置 |
 | 数据加载器游标与 shuffle 索引 | dataset 构建：Megatron `core/datasets/gpt_dataset.py`、torchtitan `components/dataloader.py` | CPU 侧，在 dataloader 的 worker 进程里 | 整个任务，必须进 checkpoint | 每个 DP rank 一份自己的游标 |
 | 随机数状态 | 初始化 seed；TP 域内另有独立的 dropout RNG（Megatron `tensor_parallel/random.py` 的 RNG tracker） | CPU 与设备各一份 | 整个任务，必须进 checkpoint | 每 rank 自己的一份 |
@@ -290,7 +288,7 @@ Table: 一次训练任务里的核心状态对象
 这四篇会覆盖：
 
 - **Megatron-LM / Megatron Core**
-  - `megatron/core/parallel_state.py` 如何初始化并管理 TP、PP、DP、CP、EP 各个进程组
+  - `megatron/core/parallel_state.py` 如何初始化 TP、PP、DP、CP、EP 各个进程组，再显式传给各模块
   - `tensor_parallel/layers.py` 与 `mappings.py` 的 column/row-parallel 线性层与通信原语
   - `pipeline_parallel/schedules.py` 与 `p2p_communication.py` 的调度与点对点通信
   - `distributed/distributed_data_parallel.py` 与 `param_and_grad_buffer.py` 的梯度 bucket 与重叠
@@ -303,10 +301,10 @@ Table: 一次训练任务里的核心状态对象
   - `deepspeed/runtime/pipe/` 的流水线引擎
   - JSON 配置驱动的设计及其代价
 - **torchtitan**
-  - `torchtitan/train.py` 与 `trainer.py` 的训练循环
-  - `torchtitan/distributed/parallel_dims.py` 用 `DeviceMesh` 定义多维并行
-  - `fsdp.py`、`pipeline_parallel.py`、`context_parallel/` 对 PyTorch 原生 API 的调用，以及 v0.3.0 用 `protocols/sharding.py` 的 `ShardingConfig` 与 `models/common/decoder_sharding.py` 描述 TP 切分的新路径
-  - `torchtitan/components/` 里的 checkpoint、optimizer、metrics、dataloader
+  - `torchtitan/trainer.py` 与 `training_engine.py` 的训练循环
+  - `torchtitan/distributed/parallelism_context.py` 用 `DeviceMesh` 定义多维并行
+  - `fsdp.py`、`pipeline_parallel.py`、`context_parallel.py` 对 PyTorch 原生 API 的调用，以及用 `models/base/sharding.py` 的 `ShardingConfig` 声明 TP 布局、在 `forward` 里写通信的做法
+  - `torchtitan/components/` 里的 checkpointer、optim、data，以及 `torchtitan/observability/` 里的指标
 - **三者的共同底座——PyTorch 分布式**
   - `torch/distributed/device_mesh.py` 的 DeviceMesh
   - `torch/distributed/tensor/` 的 DTensor 及其 `parallel/` 子包（TP 的原生实现）
@@ -346,7 +344,7 @@ Table: 一次训练任务里的核心状态对象
   - 重叠失败的常见原因：bucket 太小、stream 同步、CPU 侧发射太慢
 - **MFU 损失的逐项拆解**：PP 气泡、通信未重叠、重计算、数据加载等待、kernel 效率（GEMM 形状不友好）、CPU 开销、straggler，用 profiler 时间线给每一项标价；
 - **融合与低精度**：Transformer Engine 的 FP8、融合的 LayerNorm/RoPE/交叉熵——它们在 MFU 上的贡献与代价；
-- **`torch.compile` 在训练中的位置**：torchtitan 的 per-block compile，以及与 FSDP2、TP 的兼容性；
+- **`torch.compile` 在训练中的位置**：torchtitan 只编译小函数的 Local Compile，以及与 FSDP2、TP 的兼容性；
 - **长时任务的配置纪律**：配置写进版本控制、变更留痕、每次改动前后各跑一段基准。
 
 核心问题是：
@@ -379,7 +377,7 @@ Table: 一次训练任务里的核心状态对象
 - **异步保存**
   - 先把状态拷到主机 pinned 内存（staging），再由后台线程或进程写入存储，训练继续
   - DCP 的 `async_save` 与 `staging.py`、`_async_executor.py`
-  - Megatron 的 `--async-save`
+  - Megatron 的 `--async-save`：由 NVRx 的常驻 worker 执行，要同时开 `--use-persistent-ckpt-worker`
   - 异步保存的显存与主机内存代价
 - **多级存储**
   - 本地 NVMe 作为一级、并行文件系统或对象存储作为二级
@@ -420,7 +418,7 @@ Table: 一次训练任务里的核心状态对象
 - **重启**
   - `torchrun`（`torch/distributed/run.py`）与 `torch/distributed/elastic/` 的 agent、rendezvous（`elastic/rendezvous/` 下的 c10d 与 etcd 后端）、`--max-restarts`
   - 进程组重建的成本
-  - 进程内重启（in-process restart，NVIDIA Resiliency Extension 的 `inprocess` 模块、Megatron 的 `inprocess_restart.py`）如何跳过进程拉起和 CUDA 初始化，把重启时间从分钟压到秒
+  - 作业内重启（in-job restart，NVIDIA Resiliency Extension 的 `ft_launcher`）：不重新排队，用热备节点顶上坏节点；进程仍要全部重建，省的是等替换节点的时间
 - **弹性训练**：卡数变化后怎么继续
   - torchft 的思路：把 DP 的各个副本组视为可独立失败的单元，用 Lighthouse 做 quorum，一组挂了其余组继续，坏组恢复后从活着的组拉参数
   - 它与 DDP/FSDP/HSDP 的配合，以及 torchtitan 的 `experiments/torchft/`
@@ -500,11 +498,11 @@ Table: 一次训练任务里的核心状态对象
   - 进程层：各 rank 的计算时间与通信等待时间、显存峰值与碎片、CPU 与数据加载队列
   - 硬件层：GPU 温度、功耗、频率、XID 错误、HBM 纠错计数、网络错包与重传
 - **指标采集的实现**
-  - Megatron 的 `timers.py` 与日志、torchtitan 的 `components/metrics.py`、`torch.cuda.memory_stats`、DCGM 导出的硬件指标
+  - Megatron 的 `timers.py` 与日志、torchtitan 的 `observability/metrics.py`、`torch.cuda.memory_stats`、DCGM 导出的硬件指标
   - 写入 TensorBoard/W&B 与 Prometheus 的分工
 - **每 rank 的可见性**：千卡下必须能按 rank 看数据，否则找不到 straggler 和异常节点，所以日志要有 rank 标记、要能聚合与抽样；
 - **hang 的排查**：hang 是长时训练最常见也最难查的故障——所有进程都活着但没有进展
-  - NCCL Flight Recorder（`torch/distributed/flight_recorder/` 与 c10d 的 `FlightRecorder.hpp`，通过 `TORCH_NCCL_TRACE_BUFFER_SIZE`、`TORCH_NCCL_DUMP_ON_TIMEOUT` 启用）记录每个集合通信的发起与完成状态，从中找出哪个 rank 没有到达哪次通信
+  - NCCL Flight Recorder（`torch/distributed/flight_recorder/` 与 c10d 的 `FlightRecorder.hpp`，默认就开，用 `TORCH_FR_BUFFER_SIZE`、`TORCH_FR_DUMP_ON_TIMEOUT` 调）记录每个集合通信的发起与完成状态，从中找出哪个 rank 没有到达哪次通信
   - `py-spy dump` 全部 rank 看 Python 栈
   - `TORCH_DISTRIBUTED_DEBUG`
   - 常见成因：某 rank 的条件分支不一致、数据加载器在某 rank 上耗尽、死锁的点对点通信
@@ -558,26 +556,26 @@ Table: 训练账本项目在各篇的部分
 
 | 篇 | 项目 | 文件 |
 |---|---|---|
-| [第一篇](/training-state-anatomy-memory-and-mfu.html) | Megatron-LM | `megatron/training/theoretical_memory_usage.py`<br/>`megatron/training/training.py` 的 FLOPs 计算 |
+| [第一篇](/training-state-anatomy-memory-and-mfu.html) | Megatron-LM | `megatron/training/theoretical_memory_usage.py`<br/>各层的 `estimate_flops()` |
 | [第二篇](/parallelism-strategies-which-state-to-shard.html) | PyTorch | `torch/distributed/fsdp/_fully_shard/`<br/>`torch/distributed/tensor/parallel/`<br/>`torch/distributed/pipelining/schedules.py` |
 | [第三篇](/megatron-lm-architecture-and-source-guide.html) | Megatron-LM | `megatron/core/parallel_state.py`<br/>`megatron/core/tensor_parallel/`<br/>`megatron/core/pipeline_parallel/`<br/>`megatron/core/distributed/`<br/>`megatron/core/optimizer/distrib_optimizer.py` |
 | [第四篇](/deepspeed-architecture-and-source-guide.html) | DeepSpeed | `deepspeed/runtime/engine.py`<br/>`deepspeed/runtime/zero/stage_1_and_2.py`<br/>`deepspeed/runtime/zero/stage3.py`<br/>`deepspeed/runtime/zero/partition_parameters.py`<br/>`deepspeed/runtime/pipe/` |
-| [第五篇](/torchtitan-architecture-and-source-guide.html) | torchtitan | `torchtitan/train.py`<br/>`torchtitan/trainer.py`<br/>`torchtitan/distributed/parallel_dims.py`<br/>`torchtitan/distributed/{fsdp,pipeline_parallel}.py`<br/>`torchtitan/protocols/sharding.py`<br/>`torchtitan/models/common/decoder_sharding.py` |
-| [第七篇](/thousand-gpu-configuration-and-mfu-tuning.html) | torchtitan | `torchtitan/distributed/activation_checkpoint.py`<br/>`torchtitan/compile.py` |
+| [第五篇](/torchtitan-architecture-and-source-guide.html) | torchtitan | `torchtitan/train.py`<br/>`torchtitan/trainer.py`<br/>`torchtitan/training_engine.py`<br/>`torchtitan/distributed/parallelism_context.py`<br/>`torchtitan/distributed/{fsdp,pipeline_parallel}.py`<br/>`torchtitan/models/base/sharding.py`<br/>`torchtitan/models/common/decoder_sharding.py` |
+| [第七篇](/thousand-gpu-configuration-and-mfu-tuning.html) | torchtitan | `torchtitan/distributed/{activation_remat,activation_offload,local_compile}.py` |
 | | PyTorch | `torch/utils/checkpoint.py` |
 | | Megatron-LM | `megatron/core/pipeline_parallel/schedules.py` |
 | [第八篇](/distributed-checkpoint-format-async-save-and-resharding.html) | PyTorch | `torch/distributed/checkpoint/{state_dict_saver,planner,filesystem,resharding,staging}.py` |
 | | Megatron-LM | `megatron/core/dist_checkpointing/`<br/>`megatron/training/checkpointing.py` |
-| | torchtitan | `torchtitan/components/checkpoint.py`<br/>`torchtitan/components/checkpointer/` |
+| | torchtitan | `torchtitan/components/checkpointer/` |
 | [第九篇](/fault-tolerance-and-elastic-training.html) | PyTorch | `torch/distributed/run.py`<br/>`torch/distributed/elastic/agent/server/`<br/>`torch/distributed/elastic/rendezvous/` |
 | | torchft | `torchft/manager.py`<br/>`torchft/process_group.py` |
-| | Megatron-LM | `megatron/core/rerun_state_machine.py`<br/>`megatron/training/{ft_integration,inprocess_restart}.py` |
+| | Megatron-LM | `megatron/core/rerun_state_machine.py`<br/>`megatron/training/ft_integration.py` |
 | [第十篇](/training-stability-and-data-pipeline.html) | Megatron-LM | `megatron/core/optimizer/clip_grads.py`<br/>`megatron/core/datasets/{indexed_dataset,blended_dataset,gpt_dataset}.py` |
-| | torchtitan | `torchtitan/components/dataloader.py`<br/>`torchtitan/hf_datasets/` |
+| | torchtitan | `torchtitan/components/data/` |
 | | DeepSpeed | `deepspeed/runtime/data_pipeline/` |
 | [第十一篇](/long-running-training-observability-and-operations.html) | PyTorch | `torch/distributed/flight_recorder/`<br/>`torch/csrc/distributed/c10d/FlightRecorder.hpp` |
 | | Megatron-LM | `megatron/core/timers.py` |
-| | torchtitan | `torchtitan/components/metrics.py` |
+| | torchtitan | `torchtitan/observability/metrics.py` |
 
 Table: 各篇平行的源码阅读线
 
@@ -601,11 +599,11 @@ Table: 各篇平行的源码阅读线
 
 ### 框架与版本基线
 
-- PyTorch **v2.13.0**（2026-07 发布）；重点使用 FSDP2（`fully_shard`）、DTensor、`torch.distributed.checkpoint`、`torch.distributed.pipelining`、torchrun 与 Flight Recorder；
-- Megatron-LM 以 **Megatron Core 0.18.0**（`core_v0.18.0`，2026-06 发布）为准，源码路径以 `megatron/core/` 与 `megatron/training/` 为主；参数名和默认值变化较快，正文随文标注；
-- DeepSpeed 以 **v0.19.2**（2026-06 发布）为准，源码路径以 `deepspeed/runtime/` 为主；
-- torchtitan 以 **v0.3.0** 为准、torchft 以 **v0.2.0** 为准。这两个版本发布于本系列之后（2026-09 与 2026-08）：torchtitan 在系列开始前唯一的 tag 是半年前的 v0.2.2，目录结构已与主线相去甚远；torchft 则没有更早的 tag。因此凡是读到它们源码的文章，开头都带有"更新"声明，标明哪一部分按新版本刷新过，其余项目仍以上面的版本为准；
-- NVIDIA Resiliency Extension 以 **v0.6.0**（2026-05 发布）为准；
+- PyTorch **v2.16.0**（2026-12 发布）；它是 torchtitan v0.5.0 对齐并验证的版本，推理类系列用的是 vLLM 固定的 v2.14.0；重点使用 FSDP2（`fully_shard`）、DTensor、`torch.distributed.checkpoint`、`torch.distributed.pipelining`、torchrun 与 Flight Recorder；
+- Megatron-LM 以 **Megatron Core 0.21.0**（`core_v0.21.0`，2026-12 发布）为准，源码路径以 `megatron/core/` 与 `megatron/training/` 为主；参数名和默认值变化较快，正文随文标注；
+- DeepSpeed 以 **v0.20.4**（2026-12 发布）为准，源码路径以 `deepspeed/runtime/` 为主；
+- torchtitan 以 **v0.5.0** 为准、torchft 以 **v0.3.1** 为准（torchft 官方只测到 PyTorch 2.15，和 2.16 的组合没有官方验证）；
+- NVIDIA Resiliency Extension 以 **v0.7.1**（2026-11 发布）为准；
 - 硬件以 **H100 SXM（80 GB HBM3，BF16 dense 约 989 TFLOPS）** 为默认分析对象，节点内 8 卡 NVLink、节点间 InfiniBand；给出的公开 MFU 与故障数字均注明来源（Megatron-LM 论文、PaLM 论文、Llama 3 论文），实测会因集群与版本而异。
 
 ### 关于"千卡"

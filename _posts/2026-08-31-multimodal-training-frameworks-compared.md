@@ -713,7 +713,7 @@ torchtitan 的 FLUX 用的是 BFL 原始实现的结构：single block 把 q、k
 | 配置 | `torchtitan_recipes/models/flux.py::flux_dev` → `FluxTrainer.Config` | `recipes/{flux,wan,qwen_vl}/h100/*.py` → `ConfigContainer` | `argparse` 的 `args` + accelerate 配置文件 |
 | 模型构建 | `TrainingEngine`：meta 设备 → `FluxModel.parallelize` → `init_weights` | provider 的 `provide_distributed_model`（`models/model_provider.py::get_model`） | `FluxTransformer2DModel.from_pretrained` → `accelerator.prepare` |
 | 取数据 | `data.py::FluxSampleProcessor`，Grain 加载器，HF datasets 流式读 WebDataset | Energon：`diffusion/data/{flux,wan}/*_taskencoder.py`；VLM SFT 读 HF datasets | `DreamBoothDataset`（图像目录或 HF datasets） |
-| 冻结编码 | 每步现算：`utils.py::preprocess_data`；T5 FSDP（`_parallelize_encoders`） | FLUX、Wan 离线：`examples/models/{flux,wan}/prepare_*`；Qwen3-VL 的 ViT 在模型里，`freeze_*` 开关 | 每步现算 VAE；文本编码一次或每步 |
+| 冻结编码 | 每步现算：`FluxModel.preprocess_inputs` 调 `utils.py::preprocess_data`；T5 FSDP（`_parallelize_encoders`） | FLUX、Wan 离线：`examples/models/{flux,wan}/prepare_*`；Qwen3-VL 的 ViT 在模型里，`freeze_*` 开关 | 每步现算 VAE；文本编码一次或每步 |
 | 采时间步、加噪 | `FluxModel.preprocess_inputs`，`torch.rand` | `FlowMatchingPipeline.step`，logit-normal | 脚本循环，`compute_density_for_timestep_sampling` |
 | 前向 | `model.py::FluxModel` | `diffusion/models/flux/flux_model.py`、`wan/wan_model.py`（Megatron-Core 层） | diffusers 的 `FluxTransformer2DModel` |
 | loss | `components/loss.py::MSELoss` | `compute_loss` + `masked_next_token_loss` | 脚本里 `torch.mean(weighting × (pred − target)²)` |

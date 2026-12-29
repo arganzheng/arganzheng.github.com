@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-11
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Megatron-Bridge v0.7.1（2026-11-19）发布于本文日期之后。
+> **更新 @2026-12-29**：全系列升到 torchtitan v0.5.0、Megatron-Bridge v0.8.0、diffusers v0.44.0。结论变了四处：torchtitan 有了内置的 EMA（默认关）；它用一个后台线程取数据；它的验证要自己写进配方；VAE 漏关梯度多出的约 15 GiB 只在编码那一刻，整步峰值高约 3 GiB。
 
 九篇正文回答的是一个问题：**一个能把 [LLM](# "tip: Large Language Model，大语言模型。") 训练跑好的团队，接手一个 [VLM](# "tip: Vision-Language Model，视觉语言模型：视觉编码器 + 投影层 + LLM。") 或文生图、文生视频模型的训练，哪些经验还成立、哪些要换**。[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)把一步训练拆成数据、冻结编码、主干三段并记账，[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)处理第一段：解码放哪、编码要不要预先算好，[《变长样本》](/variable-length-samples-bucketing-and-packing.html)处理形状不齐：裁剪、分桶、打包与按算量均衡，[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)处理第二段：不训练的编码器怎样放、冻结在前与在后的区别，[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)把算量不均的模型与十万 token 的视频切到多卡，[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)算时间步、[CFG](# "tip: Classifier-Free Guidance，无分类器引导：推理每步多算一次无条件的前向，按强度把两个预测合成；训练时要按概率把文本条件置空。") 置空与 [EMA](# "tip: Exponential Moving Average，指数滑动平均：训练权重之外再维护一份影子权重，评测与发布用它。") 的系统代价，[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html)把生成模型的评测当作一次推理来放，[《三个框架的对照》](/multimodal-training-frameworks-compared.html)走一遍 Megatron-Bridge、torchtitan 与 diffusers，[《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html)变成配置推导与排障。九篇合起来，是[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)那条训练主线的另一半。
 
@@ -58,7 +58,7 @@ $$(k_\text{lin}, k_\text{attn})$$ 由冻结的位置决定（训练 (3, 3)、冻
 | [第一篇：负载画像](/multimodal-training-workload-anatomy-and-cost-ledger.html) | FLUX.1-dev 一张 1024² 图，[DiT](# "tip: Diffusion Transformer，用 Transformer 做去噪网络的扩散模型主干。") 与 T5、[VAE](# "tip: Variational Autoencoder，变分自编码器：训练时用编码器把图像压成 latent。") 编码各多少 FLOPs？换成 Wan 的 5 秒 720p，哪一项变了几个量级？VLM 第一阶段只训投影层，算量为什么还有六成？ | 一步 = 数据 + 冻结编码 + 主干，LLM 只有第三段<br/>视频涨的是 attention 项<br/>算量看梯度要穿过多少层，不看多少参数在更新 | FLUX 1024²：$$N$$ = 4608、前向 74.4 T、训练 223 T、编码算力占 4.2%（256² 按配方全量重算占一步时间 12%）<br/>LLM 4096 token 201 T<br/>Wan：75,600 token、attention 72%、19.6 P、主干 49.5 s、含 VAE 编码约 51 s<br/>Qwen3-VL 三张图：全量 253 T、第一阶段 158 T（62%）<br/>$$k$$：(3, 3)、(2, 3)、(1, 1) |
 | [第二篇：数据管线](/multimodal-training-data-pipeline-decoding-and-latent-caching.html) | torchtitan 256² 训 FLUX 时把 latent 与 T5 嵌入预先算好，每样本存储从多少变成多少？省下的是算力还是显存？哪些增强做不了？ | 处理放得越靠前，训练越省、存储越贵、能每轮重新随机的越少<br/>预先算好总省显存与编码时间，算力只在数据用一次以上时才省 | 105 KiB → 4.03 MiB（39 倍），T5 嵌入是 latent 的 128 倍<br/>cc12m 1.07 → 42 TiB，读带宽 45 倍<br/>81 帧 720p 解码 213.6 MiB，预先算好每样本 11 MiB<br/>$$W \ge B \cdot t_\text{cpu} / t_\text{step}$$<br/>0.7 轮时预先算好多花约 12 GPU·h |
 | [第三篇：变长样本](/variable-length-samples-bucketing-and-packing.html) | 一半纯文本、一半带三张 1024² 图，按 token 数打成等长序列后各卡视觉编码器算量差多少？怎样打包才能各卡一样忙？ | token 数决定显存，算量还看 patch 数与各段长度<br/>装包按 token 数，分包按算量 | 1920×1080：256 / 4,080 / 2,040 token<br/>1024² 图 1,024 token、视觉编码器前向 5.8 T<br/>11 个桶 token 数差不到 1.2%<br/>图像包 253.0 T 对文本包 187.8 T（1.35 倍），视频 1.8 倍；8 卡多花 15%<br/>`cu_seqlens_padded` 补齐到 $$2 \cdot \text{CP}$$ |
-| [第四篇：冻结模块放在哪](/frozen-encoders-placement-and-precompute.html) | 8 卡 [FSDP](# "tip: Fully Sharded Data Parallel，完全分片数据并行：参数、梯度、优化器状态按卡切开，用到某层时再 all-gather 收齐。") 训 FLUX，T5-XXL 四种放法各占多少显存、每步多花多少时间？为什么只分片 T5、不分片 CLIP？ | 冻结参数只剩权重、前向与搬运三项<br/>token 数够时分片与 offload 藏得住，只有预先算好省时间<br/>冻结在后省参数侧，不省激活侧 | T5 4.76B：每卡一份 8.87 GiB、分片常驻 1.35 GiB、分片加 offload 0.25 GiB<br/>藏得住：$$T > \eta \cdot \text{峰值} / \text{带宽}$$，NVLink 约 1,300、PCIe 约 7,900<br/>预先算好省 0.44 s / 3.78 s（12%）<br/>CLIP 分片只省 0.2 GiB<br/>VAE 漏关梯度多约 15 GiB |
+| [第四篇：冻结模块放在哪](/frozen-encoders-placement-and-precompute.html) | 8 卡 [FSDP](# "tip: Fully Sharded Data Parallel，完全分片数据并行：参数、梯度、优化器状态按卡切开，用到某层时再 all-gather 收齐。") 训 FLUX，T5-XXL 四种放法各占多少显存、每步多花多少时间？为什么只分片 T5、不分片 CLIP？ | 冻结参数只剩权重、前向与搬运三项<br/>token 数够时分片与 offload 藏得住，只有预先算好省时间<br/>冻结在后省参数侧，不省激活侧 | T5 4.76B：每卡一份 8.87 GiB、分片常驻 1.35 GiB、分片加 offload 0.25 GiB<br/>藏得住：$$T > \eta \cdot \text{峰值} / \text{带宽}$$，NVLink 约 1,300、PCIe 约 7,900<br/>预先算好省 0.44 s / 3.78 s（12%）<br/>CLIP 分片只省 0.2 GiB<br/>VAE 漏关梯度：编码时多约 15 GiB，整步峰值高约 3 GiB |
 | [第五篇：异构模型怎样切](/heterogeneous-model-parallelism-vlm-and-video-dit.html) | 4 段流水线、视觉编码器在第一段、图像数 0 到 3，空闲怎样变？是波动还是平均变重？视频为什么切序列而不加流水线段？ | LLM 切法默认三件事：每层一样重、每个 micro-batch 一样重、一个样本放得进一张卡<br/>VLM 打破前两件，修均值；视频打破第三件，切序列 | 第一段 130 ms + 每张图 44 ms<br/>$$m$$ = 32：纯文本 10.4%、带图 29.7%；方差只值一两个点<br/>重切 6 / 11 / 11 / 8：6.53 → 5.27 s<br/>Wan：[PP](# "tip: Pipeline Parallel，流水线并行：按层把模型切成几段，micro-batch 依次流过。") 4 空闲 75%，[CP](# "tip: Context Parallel，上下文并行：把一条序列按 token 切到几张卡，attention 时交换 K / V。") 4 算是搬的 14 倍<br/>30B-A3B 的视觉编码器是语言模型的 54% |
 | [第六篇：扩散训练目标](/diffusion-training-objective-system-costs.html) | 12B DiT 加 EMA，8 卡 FSDP 每卡多占多少、每步多花多少？EMA 放卡上、放 CPU 还是只在保存时算？ | 三样附加项都不改 FLOP 账<br/>时间步改 loss 方差，要数独立 $$\sigma$$ 的个数<br/>EMA 按字节记 | 独立 $$\sigma$$：torchtitan 256 个，Megatron-Bridge 默认不随 [DP](# "tip: Data Parallel，数据并行。") 增长，Wan 一包 1 个<br/>置空 0.447、两路都空 20%<br/>EMA 44.3 GiB，分片每卡 5.54 GiB、5.3 / 10.7 ms<br/>checkpoint 133 → 177 GiB<br/>bf16 时间步在 [0.5, 1) 只有 128 个值 |
 | [第七篇：评测与训练中的采样](/generative-model-evaluation-and-in-training-sampling.html) | 每 1000 步一次验证相当于多少步训练？一次 [FID](# "tip: Fréchet Inception Distance：比较生成图与真实图在 Inception-v3 特征上的分布距离，越小越好。") 在训练卡上要停多久，交给另一组卡要几张？ | 生成模型的评测是一次推理，算力 99.9% 以上在生成<br/>同步、异步、代理指标三种放法 | 一次验证 192 s ≈ 51 步、每 1000 步多 5%<br/>生成时 all-gather 69 ms 长于计算 52 ms<br/>FID-10K 7.3 GPU·h、停 55 分钟；异步每 1000 步 7 张卡<br/>EMA 有效窗口 $$(10 + s) / 9$$ 步 |
@@ -110,8 +110,8 @@ Table: 本文的章节安排
 - 每样本四种样子：105 KiB（存储）→ 773 KiB（worker 交出）→ 4.03 MiB（卡上算出 / 预先算好）。
 - 1024² 时 latent 512 KiB，每样本 4.50 MiB，文本嵌入是 latent 的 8 倍；视频 latent 9.23 MiB 加 umT5 嵌入 1.77 MiB，共 11 MiB。
 - 数据加载进程 $$W \ge B \cdot t_\text{cpu} / t_\text{step}$$；不够时 GPU 利用率每 $$W$$ 步掉一次底；预取缓冲只盖住开头。
-- torchtitan 默认 `num_workers=0`，取数据在训练进程里同步做；Megatron-Bridge 的 Wan 每 rank 16 个 worker，TP、CP 组里每个 rank 各读一遍。
-- 断点续训：LLM 存一个整数；torchtitan 按 DP rank 存 `StatefulDataLoader` 的状态（不存 RNG）；Energon 存每个 worker 的 slice 顺序、位置与缓冲区里的样本键，写在 `energon/iter_N/`。两者都不允许改 DP 大小后恢复。
+- torchtitan 用训练进程里的一个后台线程取数据，预取 2 个 micro-batch，没有 worker 数可调；Megatron-Bridge 的 Wan 每 rank 16 个 worker，TP、CP 组里每个 rank 各读一遍。
+- 断点续训：LLM 存一个整数；torchtitan 按 DP rank 存 Grain 迭代器的状态，恢复后裁剪与 CFG 置空能复现，时间步与噪声不能；Energon 存每个 worker 的 slice 顺序、位置与缓冲区里的样本键，写在 `energon/iter_N/`。改了 DP 大小，两者都拒绝恢复；Energon 可以先用 `energon checkpoint redist` 离线重分。
 
 **常见误解**：「预先算好就省算力」——数据只过一轮时现算与预先算好的编码算力相同，0.7 轮时预先算好反而多编码那 0.3 轮没用上的样本。另一个：「预先算好能把图像数据压小」——256² 时每样本是原始数据的 39 倍，大头是文本嵌入。
 
@@ -119,7 +119,7 @@ Table: 本文的章节安排
 
 **核心问题**：一个 VLM 的 batch 里一半是纯文本样本、一半是带三张 1024² 图的样本，按 token 数打成等长序列之后，各卡的视觉编码器算量差多少？怎样打包才能让各卡一样忙？
 
-**结论**：形状不齐有三个来源：图像的 token 数随面积，视频再乘时长，VLM 再乘图像数并按原始分辨率出 token。同一张 1920×1080 的照片，torchtitan 的 FLUX 裁成 256²、256 个 token，diffusers 分桶缩成 768×1360、4,080 个，Qwen3-VL 的处理器缩成 1088×1920、2,040 个。处理办法有三种：统一裁成方块（torchtitan，张量规整、各卡等量，丢掉构图、宽高比与小图）；分桶（diffusers 的 11 个等像素预算的宽高比桶，token 数差不到 1.2%，各卡近似等量，桶越细缓冲越大、冷门桶越难凑满）；打包（Megatron-Bridge 的 Qwen3-VL 与 Wan，Energon 在每个 worker 里攒 `packing_buffer_size` 个样本 [FFD](# "tip: First Fit Decreasing：按长度降序，逐个放进第一个放得下的箱子。") 装箱，一箱拼成一条 [THD](# "tip: 把一包里各样本的 token 首尾相接排成一维（token、head、dim）的布局。") 序列，`cu_seqlens` 隔开样本）。打包之后，**token 数相同不等于算量相同**：一条 4096-token 序列装一个三图样本时，视觉编码器要处理 12,288 个 patch，前向 17.4 T、训练 52 T，装 8 个 512-token 对话时为零；按该篇的计算两包训练算量 253.0 对 187.8 T，差 1.35 倍，视频包差 1.8 倍。8 卡每卡 4 包时按 token 数分配，最慢的卡比按算量分配多花 15%。装包仍按 token 数（它决定显存），分包按每包估算的算量（token 数、各段长度的平方和、各图的 patch 数）用 [LPT](# "tip: Longest Processing Time first：按算量从大到小，逐个分给当前最轻的卡。") 分给各卡，或在装包时把算量也当约束；Megatron-Bridge v0.7.1 的 Energon 打包只看 token 数、不跨卡。
+**结论**：形状不齐有三个来源：图像的 token 数随面积，视频再乘时长，VLM 再乘图像数并按原始分辨率出 token。同一张 1920×1080 的照片，torchtitan 的 FLUX 裁成 256²、256 个 token，diffusers 分桶缩成 768×1360、4,080 个，Qwen3-VL 的处理器缩成 1088×1920、2,040 个。处理办法有三种：统一裁成方块（torchtitan，张量规整、各卡等量，丢掉构图、宽高比与小图）；分桶（diffusers 的 11 个等像素预算的宽高比桶，token 数差不到 1.2%，各卡近似等量，桶越细缓冲越大、冷门桶越难凑满）；打包（Megatron-Bridge 的 Qwen3-VL 与 Wan，Energon 在每个 worker 里攒 `packing_buffer_size` 个样本 [FFD](# "tip: First Fit Decreasing：按长度降序，逐个放进第一个放得下的箱子。") 装箱，一箱拼成一条 [THD](# "tip: 把一包里各样本的 token 首尾相接排成一维（token、head、dim）的布局。") 序列，`cu_seqlens` 隔开样本）。打包之后，**token 数相同不等于算量相同**：一条 4096-token 序列装一个三图样本时，视觉编码器要处理 12,288 个 patch，前向 17.4 T、训练 52 T，装 8 个 512-token 对话时为零；按该篇的计算两包训练算量 253.0 对 187.8 T，差 1.35 倍，视频包差 1.8 倍。8 卡每卡 4 包时按 token 数分配，最慢的卡比按算量分配多花 15%。装包仍按 token 数（它决定显存），分包按每包估算的算量（token 数、各段长度的平方和、各图的 patch 数）用 [LPT](# "tip: Longest Processing Time first：按算量从大到小，逐个分给当前最轻的卡。") 分给各卡，或在装包时把算量也当约束；Megatron-Bridge v0.8.0 的 Energon 打包只看 token 数、不跨卡；torchtitan 有两个现成的均衡器（`LocalBalancer`、`GlobalBalancer`），默认关，默认的算量不含视觉 patch。
 
 **必记**：
 
@@ -140,7 +140,7 @@ Table: 本文的章节安排
 **必记**：
 
 - FSDP2 对根模块默认不在前向后重新分片，冻结模块没有反向，根就一直收齐：T5 多 0.25 GiB，umT5 多 2 GiB；显式传 `reshard_after_forward=True`。
-- 漏关一个参数不报错：torchtitan 的 VAE 没有 `requires_grad_(False)`、编码又不在 `no_grad` 里，按结构估算每卡多存约 15 GiB 激活。
+- 漏关一个参数不报错：torchtitan 的 VAE 没有 `requires_grad_(False)`、编码又不在 `no_grad` 里，按结构估算每卡在编码那一刻多存约 15 GiB 激活，进 DiT 之前释放，整步峰值高约 3 GiB。
 - 1024²、每卡 4 个样本时 $$T = 2{,}048$$，低于 PCIe 门槛：整份 offload 每步多约 0.14 s，分片加 offload 仍藏得住。
 - 精度：冻结编码器的误差是条件的系统偏移，训练与推理的编码精度、调用方式（是否传 `attention_mask`）要一致；每卡一份时 FP8 省 4.4 GiB，分片后只省 0.55 GiB；预先算好时精度只付一次离线计算。torchtitan 的编码器开 FSDP 时 bf16、否则 fp32。
 - 四种冻结组合（Qwen3-VL 三张图）：只训 merger 158 T（62%），冻结 ViT 训其余 220 T，冻结语言模型训其余 191 T（约 75%）。
@@ -168,7 +168,7 @@ Table: 本文的章节安排
 
 **核心问题**：给 12B 的 DiT 加 EMA，8 卡 FSDP 下每卡多占多少显存、每步多花多少时间？EMA 权重该放卡上、放 CPU，还是只在保存 checkpoint 时算？
 
-**结论**：扩散训练多出的三样东西都不改 FLOP 账：时间步采样改的是 loss 的方差，CFG 置空改的是数据管线要准备什么，EMA 的代价按字节记。时间步：torchtitan 均匀、diffusers 默认均匀并提供 logit-normal 与 mode、Megatron-Bridge 用 logit-normal 加 shift 与混入均匀；logit-normal(0, 1) 把两端 10% 区间的样本从各 10% 降到各 1.4%。平均扩散独有的那部分方差靠的是一步里**独立的 $$\sigma$$ 个数**：torchtitan `flux_dev` 每样本一个、各 DP rank 种子不同，256 个；Megatron-Bridge 每个 micro-batch 一个，`data_parallel_random_init` 默认关、各 DP rank 种子相同，扩 DP 时独立个数不增长；Wan 一包只有一个。loss 加权按 Kish 有效样本数 $$(\sum w)^2 / \sum w^2$$ 折算：`cosmap` 与 $$1 + s\,\sigma$$ 损失 4%–7%，`sigma_sqrt` 在 1000 档离散 $$\sigma$$ 上把 256 个样本变成 0.64 个。CFG 置空：torchtitan 在数据加载进程里让 T5、CLIP 各以 0.447 的概率换成空字符串（两路都空 20%），空文本照样过编码器；Megatron-Bridge 的 FLUX 默认不置空、打开时整批换成全零张量；Wan 不置空、推理用负向提示词。EMA 是一份 fp32 影子：11.9B × 4 字节 = 44.3 GiB，用 FSDP 分片后的参数构造时同样分片，每卡 5.54 GiB；每步一次逐元素更新，`_foreach_lerp_`（每参数 12 字节）5.3 ms、diffusers 的 foreach 写法（24 字节）10.7 ms，不到一步 3.78 s 的 0.4%。从完整模型构造（diffusers 脚本的做法）时每卡 44.3 GiB，加上默认配置约 36.4 GiB 的峰值超过 80 GB。应当放卡上并与 FSDP 同样分片；放 CPU 只省前向反向期间的显存，完整副本每步 PCIe 往返约 1.9 s；可以每 $$k$$ 步更新一次、衰减取 $$d^k$$；只在保存 checkpoint 时算做不到——EMA 是整条轨迹的加权和。
+**结论**：扩散训练多出的三样东西都不改 FLOP 账：时间步采样改的是 loss 的方差，CFG 置空改的是数据管线要准备什么，EMA 的代价按字节记。时间步：torchtitan 均匀、diffusers 默认均匀并提供 logit-normal 与 mode、Megatron-Bridge 用 logit-normal 加 shift 与混入均匀；logit-normal(0, 1) 把两端 10% 区间的样本从各 10% 降到各 1.4%。平均扩散独有的那部分方差靠的是一步里**独立的 $$\sigma$$ 个数**：torchtitan `flux_dev` 每样本一个、各 DP rank 种子不同，256 个（打开 CP 时同一样本的各 CP rank 也会抽到不同的值，要改）；Megatron-Bridge 每个 micro-batch 一个，`data_parallel_random_init` 默认关、各 DP rank 种子相同，扩 DP 时独立个数不增长；Wan 一包只有一个。loss 加权按 Kish 有效样本数 $$(\sum w)^2 / \sum w^2$$ 折算：`cosmap` 与 $$1 + s\,\sigma$$ 损失 4%–7%，`sigma_sqrt` 在 1000 档离散 $$\sigma$$ 上把 256 个样本变成 0.64 个。CFG 置空：torchtitan 在数据处理里让 T5、CLIP 各以 0.447 的概率换成空字符串（两路都空 20%），空文本照样过编码器；Megatron-Bridge 的 FLUX 默认不置空、打开时整批换成全零张量；Wan 不置空、推理用负向提示词。EMA 是一份 fp32 影子：11.9B × 4 字节 = 44.3 GiB，用 FSDP 分片后的参数构造时同样分片，每卡 5.54 GiB；每步一次逐元素更新，`_foreach_lerp_`（每参数 12 字节）5.3 ms、diffusers 的 foreach 写法（24 字节）10.7 ms，不到一步 3.78 s 的 0.4%。从完整模型构造（diffusers 脚本的做法）时每卡 44.3 GiB，加上默认配置约 36.4 GiB 的峰值超过 80 GB。应当放卡上并与 FSDP 同样分片；放 CPU 只省前向反向期间的显存，完整副本每步 PCIe 往返约 1.9 s；可以每 $$k$$ 步更新一次、衰减取 $$d^k$$；只在保存 checkpoint 时算做不到——EMA 是整条轨迹的加权和。
 
 **必记**：
 
@@ -184,7 +184,7 @@ Table: 本文的章节安排
 
 **核心问题**：torchtitan 打开验证后每 1000 步做一次，一次验证相当于多少步训练的算力？要算一次 FID 的话，在训练的卡上做要停多久，交给另一组卡做要多少卡？
 
-**结论**：LLM 与 VLM 的验证是一次前向的 loss，几秒；扩散模型的验证 loss 随时间步变、要固定时间步才可比，而且只检查单步预测，测不到 50 步采样路径、CFG 与 VAE 解码的问题，看生成质量就要真的生成——一张图 50 步 × CFG 2 = 100 次前向。torchtitan `flux_dev` 的 validator 默认 `enable=False`，打开后每 1000 步同步执行：每卡 12 个 batch、384 个样本按固定的 8 个时间步轮转算验证 loss，约 15 s；前 50 个样本（`save_img_count=50`）各生成一张 256² 图，每次前向只有 1536 个 token，FSDP 收齐 20.8 GB 参数要 69 ms、比计算的 52 ms 长，一张 3.53 s，50 张 176 s。合计约 192 s，相当于 51 步训练，每 1000 步多 5%，九成多在生成；按算量只值约 39 步，差的是 all-gather。`save_img_count=-1` 时约 363 步、多 36%；只算 loss 时 4 步、0.4%。FID 至少要 1 万张图：256²、50 步 CFG 一张 1.04 P，批量生成约 2.64 s，FID-10K 7.3 GPU·h，在 8 张训练卡上同步做要停约 55 分钟（约 870 步）；交给另一组卡异步做，评测卡数 = 生成量 × 每张时间 / 间隔的墙钟时间，每 1000 步一次要 7 张 H100，每 5000 步一次要 1.4 张，训练只付出存 checkpoint 的时间。Megatron-Bridge 的 FLUX、Wan 每 2000 步、Qwen3-VL 每 500 步只算 32 个迭代的验证 loss，不生成图。
+**结论**：LLM 与 VLM 的验证是一次前向的 loss，几秒；扩散模型的验证 loss 随时间步变、要固定时间步才可比，而且只检查单步预测，测不到 50 步采样路径、CFG 与 VAE 解码的问题，看生成质量就要真的生成——一张图 50 步 × CFG 2 = 100 次前向。torchtitan 的 `flux_dev` 不带 validator，要自己写进配方；按每 1000 步一次配置，它与训练同步执行：每卡 12 个 batch、384 个样本按固定的 8 个时间步轮转算验证 loss，约 15 s；前 50 个样本（`save_img_count=50`）各生成一张 256² 图，每次前向只有 1536 个 token，FSDP 收齐 20.8 GB 参数要 69 ms、比计算的 52 ms 长，一张 3.53 s，50 张 176 s。合计约 192 s，相当于 51 步训练，每 1000 步多 5%，九成多在生成；按算量只值约 39 步，差的是 all-gather。`save_img_count=-1` 时约 363 步、多 36%；只算 loss 时 4 步、0.4%。FID 至少要 1 万张图：256²、50 步 CFG 一张 1.04 P，批量生成约 2.64 s，FID-10K 7.3 GPU·h，在 8 张训练卡上同步做要停约 55 分钟（约 870 步）；交给另一组卡异步做，评测卡数 = 生成量 × 每张时间 / 间隔的墙钟时间，每 1000 步一次要 7 张 H100，每 5000 步一次要 1.4 张，训练只付出存 checkpoint 的时间。Megatron-Bridge 的 FLUX、Wan 每 2000 步、Qwen3-VL 每 500 步只算 32 个迭代的验证 loss，不生成图。
 
 **必记**：
 
@@ -194,13 +194,13 @@ Table: 本文的章节安排
 - 三种放法：同步（不加资源，训练停）、异步（多一组卡，结果晚一个间隔）、代理指标（固定时间步的验证 loss、固定 seed 的小图集，每次十几秒，不能代替正式指标）；常见组合是代理指标加异步正式指标。
 - 监控用训练权重，正式指标、选 checkpoint 与发布用 EMA 权重；EMA 有效窗口 $$(10 + s) / 9$$ 步，约 9 万步后固定为 1 万步。在训练卡上换 EMA 验证要 `store` / `restore` 经 PCIe 搬 96 GB、约 2 s。
 
-**常见误解**：「扩散模型像 LLM 一样看验证 loss 就够」——它测不到采样路径、CFG、VAE 解码与多样性。另一个：「一次验证生成了 400 张图，可以顺手算 FID」——样本少于 2049 张时协方差不满秩，何况默认配置的文件名互相覆盖、只落盘 8 张。
+**常见误解**：「扩散模型像 LLM 一样看验证 loss 就够」——它测不到采样路径、CFG、VAE 解码与多样性。另一个：「一次验证生成了 400 张图，可以顺手算 FID」——样本少于 2049 张时协方差不满秩，400 张算出来的 FID 不能用。
 
 ### 8. 第八篇：三个框架的对照——Megatron-Bridge、torchtitan 与 diffusers
 
 **核心问题**：同一个「训一个带冻结编码器的模型」的需求，三个框架各把编码器放在哪、数据管线在哪、并行能做到几维？各自适合什么规模的任务？
 
-**结论**：三个框架的训练目标是同一行公式：$$x_t = (1-\sigma)\,x_0 + \sigma\,\varepsilon$$，目标 $$\varepsilon - x_0$$，MSE；分歧全在这一行之外。torchtitan 的 `FluxTrainer` 继承通用训练器，编码、加噪、前向、loss 都在 `forward_backward_step` 里；T5、CLIP、VAE 每步在训练卡上现算（T5 按 block 用 FSDP 分片）；数据是 HF datasets 流式读 WebDataset、CPU 上解码裁剪；并行有 FSDP、HSDP、CP；有采样验证（默认关），没有 EMA。Megatron-Bridge 的配方是返回 `ConfigContainer` 的函数，provider 把模型结构与并行度放在同一个 dataclass 里，step 函数只管前向与 loss，反向与 micro-batch 归 Megatron-Core 的 `forward_backward_func`；FLUX 与 Wan 的编码离线算好、训练进程不加载编码器，Wan 用 Energon 在线打包，Qwen3-VL 用 `freeze_*` 开关；并行有数据并行（分布式优化器）、TP、SP、PP、CP、EP，可以全部组合；只算验证 loss，没有 EMA，FLUX 默认不做 CFG 置空。diffusers 是一个脚本加 accelerate：编码器在训练卡上，冻结编码器的放法都是命令行开关（`--cache_latents`、`--offload` 一类）；`EMAModel` 在 SDXL 等脚本里，FLUX 脚本没有；主进程采样验证；并行只有数据并行一维（DDP、DeepSpeed ZeRO、FSDP）。权重进出：diffusers 训练的就是 Hugging Face 的类；torchtitan 拆开融合的 `qkv` 与 `linear1`、对调最后一层 adaLN 的 shift 与 scale；Megatron 按 query group 交错 q、k、v，让 TP 等分时每个 rank 拿到完整的组。选型看一个模型能不能整个放进一张卡做前向反向：能，用 diffusers（微调、LoRA）或 torchtitan（FSDP 放得下的预训练）；不能，用 Megatron-Bridge（大规模 VLM、MoE、视频 DiT）。
+**结论**：三个框架的训练目标是同一行公式：$$x_t = (1-\sigma)\,x_0 + \sigma\,\varepsilon$$，目标 $$\varepsilon - x_0$$，MSE；分歧全在这一行之外。torchtitan 的训练步是通用的 `TrainingEngine`，FLUX 只实现 `FluxModel.preprocess_inputs`（编码、加噪、CP 切分）；T5、CLIP、VAE 每步在训练卡上现算（T5 按 block 用 FSDP 分片）；数据是 HF datasets 流式读 WebDataset、CPU 上解码裁剪；并行有 FSDP、HSDP、CP；采样验证与 EMA 都有，默认都关。Megatron-Bridge 的配方是返回 `ConfigContainer` 的函数，provider 把模型结构与并行度放在同一个 dataclass 里，step 函数只管前向与 loss，反向与 micro-batch 归 Megatron-Core 的 `forward_backward_func`；FLUX 与 Wan 的编码离线算好、训练进程不加载编码器，Wan 用 Energon 在线打包，Qwen3-VL 用 `freeze_*` 开关；并行有数据并行（分布式优化器）、TP、SP、PP、CP、EP，可以全部组合；只算验证 loss，没有 EMA，FLUX 默认不做 CFG 置空。diffusers 是一个脚本加 accelerate：编码器在训练卡上，冻结编码器的放法都是命令行开关（`--cache_latents`、`--offload` 一类）；`EMAModel` 在 SDXL 等脚本里，FLUX 脚本没有；主进程采样验证；并行只有数据并行一维（DDP、DeepSpeed ZeRO、FSDP）。权重进出：diffusers 训练的就是 Hugging Face 的类；torchtitan 拆开融合的 `qkv` 与 `linear1`、对调最后一层 adaLN 的 shift 与 scale；Megatron 按 query group 交错 q、k、v，让 TP 等分时每个 rank 拿到完整的组。选型看一个模型能不能整个放进一张卡做前向反向：能，用 diffusers（微调、LoRA）或 torchtitan（FSDP 放得下的预训练）；不能，用 Megatron-Bridge（大规模 VLM、MoE、视频 DiT）。
 
 **必记**：
 
@@ -240,7 +240,7 @@ Table: 本文的章节安排
 - [《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)把各段的算量换成流水线的节拍：一步由最慢的一段决定，第一段 = 分到的语言模型层 + 这个 micro-batch 的全部图像；
 - [《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)不加 FLOPs，加字节（EMA 每参数 4 字节，更新 12 到 32 字节）与方差（独立 $$\sigma$$ 的个数、Kish 有效样本数）；
 - [《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html)把一次验证折成训练步数：51 步、每 1000 步多 5%；
-- [《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html)把这张账写成推导顺序，排障时拿实测对账：比账高一个常数的显存（VAE 漏关梯度的 15 GiB）、比样本数少的独立 $$\sigma$$，都只有对着账才看得出。
+- [《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html)把这张账写成推导顺序，排障时拿实测对账：编码那一刻比账高的显存（VAE 漏关梯度的 15 GiB）、比样本数少的独立 $$\sigma$$，都只有对着账才看得出。
 
 这条线让不同篇的数字能放在一起比：冻结编码的算力在 FLUX 1024² 上只占 4.2%，在 Wan 上占 1.9%；在 256² 上按配方的全量激活重算约占一步时间的 12%——所以「编码要不要预先算好」在 256² 的图像上是时间问题，在视频上是存储与随机性问题。
 
@@ -257,7 +257,7 @@ Table: 本文的章节安排
 
 LLM 训练里「token 数相同就是算量相同」；这一句在多模态训练里不成立，是第三段里最大的变化。
 
-- [《变长样本》](/variable-length-samples-bucketing-and-packing.html)：token 数相同的两包，图像包多出视觉编码器（52 T）与长样本的 attention（13 T），差 1.35 倍；所以装包按 token 数、分包按算量。
+- [《变长样本》](/variable-length-samples-bucketing-and-packing.html)：token 数相同的两包，图像包多出视觉编码器（52 T）与长样本的 attention（13 T），差 1.35 倍；所以装包按 token 数、分包按算量。torchtitan 的 `GlobalBalancer` 就是跨卡按算量搬 micro-batch，用在 VLM 上要自己把视觉 patch 算进去。
 - [《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)：同一件事落在流水线上，第一段的算量随 micro-batch 里的图像数变，平均变重让空闲停在三成；落在 CP 上，打包后顺序切让最慢的卡是平均的 1.27 倍。
 - [《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)：打包还改了随机量——一包一个时间步，loss 按 token 加权，长样本占大头。
 - [《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html)：显存按最重的 micro-batch 算（两个图文样本同批 78 GiB），排障按样本形状区分负载不均与慢卡；样本形状是两个框架都没有、事后又补不上的信号。
@@ -278,7 +278,7 @@ LLM 训练里「token 数相同就是算量相同」；这一句在多模态训�
 
 LLM 训练的一步由 batch 决定，状态是权重、优化器与一个数据位置整数。扩散与多模态训练多出几样随机量和状态，每一样都要决定在哪抽、存不存、恢复时怎样接上：
 
-- 数据位置：[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)里 torchtitan 按 DP rank 存迭代器状态、Energon 存位置加缓冲区里的样本键，两者都不能改 DP 大小后恢复；[《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html)里数据状态缺失只打日志、从头读，表现是恢复后 loss 先低一截再回升。
+- 数据位置：[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)里 torchtitan 按 DP rank 存迭代器状态、Energon 存位置加缓冲区里的样本键，两者都不能直接改 DP 大小后恢复（Energon 有离线重分命令）；[《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html)里数据状态缺失只打日志、从头读，表现是恢复后 loss 先低一截再回升。
 - 时间步与噪声：[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)要求同一样本在 TP、CP 上相同、在 DP 上不同；Megatron-Bridge 默认反过来，各 DP rank 相同，[《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html)的 Wan 32 卡因此只有 8 组独立的 $$(\sigma, \epsilon)$$，打开 `data_parallel_random_init` 才是 32 组。
 - CFG 置空的硬币：现算时在数据加载进程里抛，预先算好时仍在加载时抛、替换成那一份空文本嵌入。
 - EMA 的步数：恢复时丢了 `optimization_step`，衰减从 0 重新爬升，影子被当前权重覆盖。
@@ -289,7 +289,7 @@ LLM 训练的一步由 batch 决定，状态是权重、优化器与一个数据
 
 - [《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)的 EMA 多一份 fp32 权重，存在的目的就是拿来生成与发布；
 - [《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html)把评测当成一次推理任务来放：一张图 100 次前向，FSDP 下小 batch 生成被 all-gather 卡住，正式指标的算力 99.9% 以上在生成；监控用训练权重，正式指标用 EMA 权重；
-- [《三个框架的对照》](/multimodal-training-frameworks-compared.html)显示三个框架在这里分歧最大：只有 diffusers 有 EMA，Megatron-Bridge 训练中只算验证 loss，torchtitan 的生成验证默认关；
+- [《三个框架的对照》](/multimodal-training-frameworks-compared.html)显示三个框架在这里分歧最大：torchtitan 的 EMA 与生成验证都有、默认都关，Megatron-Bridge 两样都没有、只算验证 loss，diffusers 的 EMA 在 SDXL 等脚本里；
 - [《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html)把生成放到异步代理评测（Wan 约 0.8 张卡），并把「步时间周期性变长」的排查列为验证、checkpoint、GC 与 EMA 四项。
 
 推理那一半的账——一次生成多少 FLOPs、单请求为什么 compute-bound——在[《多模态与生成模型推理》](/diffusion-model-inference-infrastructure.html)系列；本系列只算它在训练里占多少时间、该放在哪。
@@ -332,8 +332,8 @@ flowchart TB
 | 预先算好 | 二、四、六、八、九 | 二算存储、算力与随机性<br/>四是第四种放法<br/>六存空文本嵌入<br/>八看谁离线<br/>九 Wan 离线 |
 | 上下文并行 | 三、五、八、九 | 三补齐到 $$2 \cdot \text{CP}$$<br/>五按文档切、藏得住的条件<br/>八只有 Megatron-Bridge 与 torchtitan 有<br/>九 Wan TP 2 × CP 4 |
 | 独立的时间步 | 三、六、九 | 三一包一个<br/>六 DP 种子与 Kish 有效样本数<br/>九打开 `data_parallel_random_init` |
-| 数据状态 | 二、九 | 二两种状态、不能改 DP 大小<br/>九恢复后 loss 跳变 |
-| EMA | 六、七、八、九 | 六算字节与放法<br/>七用 EMA 权重做正式指标<br/>八只有 diffusers 有<br/>九周期性耗时 |
+| 数据状态 | 二、九 | 二两种状态、改 DP 大小要离线重分<br/>九恢复后 loss 跳变 |
+| EMA | 六、七、八、九 | 六算字节与放法<br/>七用 EMA 权重做正式指标<br/>八torchtitan（默认关）与 diffusers 有<br/>九周期性耗时 |
 | 采样验证 | 七、八、九 | 七算 51 步与 FID 的卡数<br/>八三个框架各做到哪<br/>九异步代理评测 |
 
 Table: 贯穿全系列的概念及其关系
@@ -350,14 +350,14 @@ Table: 贯穿全系列的概念及其关系
 | CFG 置空用全零张量就等于空文本 | 空文本的 T5 嵌入不是零 | 存一份对 `""` 的嵌入、加载时按概率替换，与现算逐位相同 | [《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)、[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html) |
 | token 数相同的两包算量相同 | 视觉 patch 与各段长度的平方和不同 | VLM 图像包是文本包的 1.35 倍，视频 1.8 倍；按算量分包 | [《变长样本》](/variable-length-samples-bucketing-and-packing.html) |
 | 分片或 offload 冻结编码器一定拖慢每步 | 每卡每步 token 数过门槛时搬运藏得住 | T5 分片后时间不变；只有预先算好省时间 | [《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html) |
-| 漏关 `requires_grad` 会报错 | autograd 只是照常建图 | torchtitan 的 VAE 每卡多存约 15 GiB 激活，只有对账才看得出 | [《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)、[《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html) |
+| 漏关 `requires_grad` 会报错 | autograd 只是照常建图 | torchtitan 的 VAE 编码时每卡多存约 15 GiB 激活，只有对账才看得出 | [《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)、[《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html) |
 | 加大 micro-batch 数能摊掉 VLM 带图的气泡 | 那是第一段平均变重，不是填充与排空 | $$m$$ = 32 时带图仍 29.7%；减轻第一段或让视觉编码器离开流水线 | [《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html) |
 | 视频样本太长就加流水线段 | 流水线切层，每段仍处理整条序列，且一步样本少 | PP 4 一个样本空闲 75%；CP 4 没有气泡，算是搬的 14 倍 | [《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html) |
 | 视频 CP 要像 LLM 那样头尾配对 | 双向 attention 顺序切天然均衡 | 不需要因果负载均衡；打包后要按文档切 | [《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html) |
 | 全局 batch 有多大就有多少独立时间步 | 默认各 DP rank 种子相同，打包一包一个 | 按独立 $$\sigma$$ 个数与 Kish 有效样本数定 batch | [《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html) |
 | EMA 可以只在保存 checkpoint 时算 | EMA 是整条轨迹的加权和 | 放卡上与 FSDP 同样分片（每卡 5.54 GiB、约 5 ms），或每 $$k$$ 步更新一次 | [《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html) |
 | 扩散模型看验证 loss 就知道生成好不好 | 单步预测测不到采样路径、CFG、VAE 解码 | 要真的生成；一张图 100 次前向，一次验证约 51 步训练 | [《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html) |
-| 三个框架都有 EMA 与生成验证 | torchtitan 与 Megatron-Bridge 都没有 EMA | 只有 diffusers 有 EMA（FLUX 脚本没有）；Megatron-Bridge 只算验证 loss | [《三个框架的对照》](/multimodal-training-frameworks-compared.html) |
+| 三个框架都有 EMA 与生成验证 | Megatron-Bridge 两样都没有，torchtitan 默认都关 | Megatron-Bridge 只算验证 loss；torchtitan 要自己写进配方，验证用的仍是训练权重；diffusers 的 FLUX 脚本没有 EMA | [《三个框架的对照》](/multimodal-training-frameworks-compared.html) |
 | `forward-backward` 各卡一样，说明负载均衡 | 屏障把等待算进了它 | 看 `forward-compute` / `backward-compute` 的 min 与 max | [《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html) |
 | 恢复后 loss 变低说明训练更好了 | 数据状态没恢复，从头读了见过的样本 | 查 `energon/` 状态目录与恢复后第一批样本的键 | [《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html) |
 
@@ -439,7 +439,7 @@ Table: 常见误区与正确说法
 
    </details>
 
-10. torchtitan `flux_dev` 打开验证：每卡 384 个样本算验证 loss 约 15 s，前 50 个样本各生成一张图、每张 3.53 s；一步训练 3.78 s。一次验证相当于多少步训练？再要每 1000 步异步算一次 256² 的 FID-10K（批量生成每张 2.64 s），评测要几张 H100？
+10. 给 torchtitan 的 `flux_dev` 配方加上验证：每卡 384 个样本算验证 loss 约 15 s，前 50 个样本各生成一张图、每张 3.53 s；一步训练 3.78 s。一次验证相当于多少步训练？再要每 1000 步异步算一次 256² 的 FID-10K（批量生成每张 2.64 s），评测要几张 H100？
 
     <details markdown="1"><summary>答案</summary>
 
@@ -477,7 +477,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   [《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)：用 FSDP 分片后的参数构造 `EMAModel`，影子同样分片，每卡 5.54 GiB、每步约 5 ms；从完整模型构造则每卡 44.3 GiB，放不下；checkpoint 133 → 177 GiB，恢复要带 `optimization_step`；不能只在保存时算。[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html)：监控用训练权重的代理指标，正式 FID 用 EMA 权重，异步从 checkpoint 加载 EMA，免掉 `store` / `restore` 的 96 GB PCIe 搬运；FID-10K 每 1000 步要 7 张 H100，或每 5000 步 1.4 张。[《三个框架的对照》](/multimodal-training-frameworks-compared.html)：只有 diffusers 有 `EMAModel`（FLUX 脚本里没有）；torchtitan 有生成验证（默认关）、无 EMA；Megatron-Bridge 两样都没有，只算验证 loss。[《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html)：验证、checkpoint、EMA 的耗时都要单独计时，否则表现为步时间周期性变长。
+   [《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)：用 FSDP 分片后的参数构造 `EMAModel`，影子同样分片，每卡 5.54 GiB、每步约 5 ms；从完整模型构造则每卡 44.3 GiB，放不下；checkpoint 133 → 177 GiB，恢复要带 `optimization_step`；不能只在保存时算。[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html)：监控用训练权重的代理指标，正式 FID 用 EMA 权重，异步从 checkpoint 加载 EMA，免掉 `store` / `restore` 的 96 GB PCIe 搬运；FID-10K 每 1000 步要 7 张 H100，或每 5000 步 1.4 张。[《三个框架的对照》](/multimodal-training-frameworks-compared.html)：torchtitan 有 `optim.ema` 与生成验证（默认都关，验证不会换上 EMA 权重）；diffusers 有 `EMAModel`（FLUX 脚本里没有）；Megatron-Bridge 两样都没有，只算验证 loss。[《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html)：验证、checkpoint、EMA 的耗时都要单独计时，否则表现为步时间周期性变长。
 
    </details>
 
@@ -555,7 +555,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 训练目标同一行公式，分歧在编码放哪、并行几维、一步的代码归谁；(2) torchtitan：通用训练器里重写一步，编码每步在训练卡上现算（T5 FSDP 分片），FSDP / HSDP / CP，有采样验证（默认关）、无 EMA，适合 FSDP 放得下的文生图预训练与读懂机制（12B DiT FSDP 8 每卡约 22 GiB）；(3) Megatron-Bridge：配方 → `ConfigContainer`、provider、step 函数，反向归 Megatron-Core，扩散模型编码离线、Energon 打包、冻结开关，TP / SP / PP / CP / EP 全组合，适合大规模 VLM、MoE（235B 256 卡）、视频 DiT（Wan 14B TP 2 × CP 4），代价是上手成本、无 EMA、FLUX 默认不置空；(4) diffusers：一个脚本加 accelerate，冻结编码器的省显存开关最全，有 EMA（SDXL 等脚本）与主进程采样验证，只有数据并行一维，全量微调 12B 要 ZeRO-2 以上（DDP 177 GiB）；(5) 判据：一个模型能不能整个放进一张卡做前向反向；(6) 权重进出：Megatron 按 query group 交错 q、k、v，导出只含 DiT。
+   **答案要点**：(1) 训练目标同一行公式，分歧在编码放哪、并行几维、一步的代码归谁；(2) torchtitan：训练步通用，FLUX 只实现 `preprocess_inputs`，编码每步在训练卡上现算（T5 FSDP 分片），FSDP / HSDP / CP，采样验证与 EMA 都有（默认关），适合 FSDP 放得下的文生图预训练与读懂机制（12B DiT FSDP 8 每卡约 22 GiB）；(3) Megatron-Bridge：配方 → `ConfigContainer`、provider、step 函数，反向归 Megatron-Core，扩散模型编码离线、Energon 打包、冻结开关，TP / SP / PP / CP / EP 全组合，适合大规模 VLM、MoE（235B 256 卡）、视频 DiT（Wan 14B TP 2 × CP 4），代价是上手成本、无 EMA、FLUX 默认不置空；(4) diffusers：一个脚本加 accelerate，冻结编码器的省显存开关最全，有 EMA（SDXL 等脚本）与主进程采样验证，只有数据并行一维，全量微调 12B 要 ZeRO-2 以上（DDP 177 GiB）；(5) 判据：一个模型能不能整个放进一张卡做前向反向；(6) 权重进出：Megatron 按 query group 交错 q、k、v，导出只含 DiT。
    **追问方向**：Megatron 为什么要交错 q、k、v 而 FSDP 不需要；Wan 为什么另外两个框架做不了；在 Megatron-Bridge 里训 FLUX 时反向是谁调的。
    **好答案与一般答案的区别**：一般答案比功能表；好答案说出三种出发点（通用训练器、Megatron-Core 的多维切分、用户脚本）怎样决定结构与代价，并给出按规模选的判据。
 
