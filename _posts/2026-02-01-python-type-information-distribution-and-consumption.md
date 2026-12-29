@@ -711,7 +711,7 @@ print(type(User))               # <class 'pydantic._internal._model_construction
 print(User.__pydantic_core_schema__ is not None)   # True
 ```
 
-上面 `type(User)` 打印出 `ModelMetaclass` 而不是 `type`，正是[《类型表达与 typing 工具箱》的「`type[C]`：类对象本身」一节](/python-type-expression-and-the-typing-toolbox.html#1-typec类对象本身)里 "类的类型是 `type`，自定义元类则是 `type` 的子类"那条规则的直接体现。`User` 这个**类对象**是 `ModelMetaclass` 的实例；它能传给接受 `type[BaseModel]` 的函数，则是因为 `User` 是 `BaseModel` 的子类——前者说的是类由谁创建，后者说的是类之间的继承关系。
+上面 `type(User)` 打印出 `ModelMetaclass` 而不是 `type`，因为类本身也是对象：普通类由 `type` 创建，写了自定义元类的类由元类创建（元类怎么写，见[《动态机制（上）》](/python-dynamic-mechanisms-reflection-and-class-creation.html)）。`User` 这个**类对象**是 `ModelMetaclass` 的实例；它能传给接受 `type[BaseModel]` 的函数，则是因为 `User` 是 `BaseModel` 的子类——前者说的是类由谁创建，后者说的是类之间的继承关系。
 
 > 元类本身的机制（`__new__` 在哪一步执行、与 `__init_subclass__` 的取舍）见[《动态机制（上）》的「类创建时的钩子」一章](/python-dynamic-mechanisms-reflection-and-class-creation.html#三类创建时的钩子)，这里只关注它作为注解消费者的角色。
 

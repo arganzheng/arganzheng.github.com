@@ -5,238 +5,226 @@ title: "Python 在 AI-Infra（07）：类型系统（上）——类型表达与
 subtitle: "Type System I: Type Expression and the typing Toolbox"
 tags: [Python]
 catalog: true
-updated: 2026-11-18
+updated: 2026-12-29
 ---
 
-Python 是动态类型语言，但这不意味着"无类型"。自 Python 3.5 引入 `typing` 模块以来，类型注解已经从"可选装饰"演变为大型项目的工程标配。PyTorch、vLLM、FastAPI 等 AI Infra 项目大量依赖类型系统的高级特性。
+下面这个函数算一个请求最多占多少个 token。平时一直正常，直到有一个请求没有填 `max_tokens`：
 
-与 Java 把类型声明、编译检查、`.class` 文件携带类型信息、运行时反射合为一体不同，Python 的类型系统由两个协作层构成——**类型信息提供层**和**类型信息消费层**。而在这两层之上，还有一层工程落地：用它们构建**数据契约**。
+```python title='一个请求没填 max_tokens，运行到加法才报错'
+def budget(prompt_len, max_tokens):
+    return prompt_len + max_tokens
 
-类型系统这三篇沿着一条链路展开：Python 的类型信息从哪里来、被谁消费，又如何在系统边界上落成可执行的数据契约。这条链路太长，一篇放不下，所以拆成三篇：本篇讲类型表达——`typing` 工具箱里每个工具解决什么问题；[《类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)讲类型信息怎么分发、被谁消费——存根与 `py.typed`、mypy / pyright、运行时怎么读注解；[《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)讲用这些能力构建数据契约——dataclass、Pydantic、序列化与配置。
+budget(100, 16)      # 116
+budget(100, None)    # TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'
+```
 
-本篇是上篇：**类型表达**，围绕的核心问题是：
+函数签名上看不出 `max_tokens` 可能没有，所以没有人想到要处理。把这一点写进注解，类型检查器在代码运行之前就能指出那一行加法有问题。
 
-> **「可能没有」「只能取这几个值」「输出类型随输入变化」「装饰器不能丢签名」「有固定键的 dict」——这些类型意图各用 `typing` 里的哪个工具写下来？写下来的注解在运行时又做了什么？[^q0]**
+`typing` 模块里有几十个工具，解决的都是这类问题：把「这个值可能是什么」写下来，让错误提前暴露。本篇讲每个工具拦住的是哪一种错误，围绕的核心问题是：
 
-`typing` 模块的每个工具都会说明它解决什么问题、怎么用、Java 中对应什么、在 AI Infra 真实项目中长什么样。
+> **「可能没有」「只能取这几个值」「输出类型随输入变化」「装饰器不能丢签名」「有固定键的 dict」，这些意思各用哪个工具写下来？[^q0] 写下来的注解，在运行时又做了什么？[^q1]**
+
+类型系统一共三篇。本篇讲怎么写；[《类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)讲写下来的类型怎么随包分发、被谁读取；[《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)讲用它们定义请求体和配置。
 
 ## 一、总览
 
-本篇按想表达的类型意图分章。第二章是最基本的注解。第三、四章是值的类型：一个值「可能没有」「几种之一」，类型系统的两端 `Any` / `Never`，以及输入与输出之间要保持一致的泛型。第五、六章是函数与类：函数本身当值传，类对象与接口。第七、八章是结构与控制流：有固定键的 dict，以及让检查器跟上分支的收窄与多签名。第九章收其余常用工具，第十章是速查表与 Java 对照。
+检查器要发现错误，得先知道一个值可能是什么，再知道函数的输入和输出怎么对应，然后知道传进来的对象和数据长什么样。最后还有一类信息检查器用不上，是留给 Pydantic 这类库在运行时读的。本篇按这个顺序讲。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：从基础注解出发，按值的类型、函数与类、结构与控制流三组展开 typing 工具，最后收成速查表
+%% 图：本篇主线：先说清一个值是什么，再说输入和输出怎么对应，最后把信息留给运行时的库
 flowchart TB
-    subgraph VAL["值的类型（第二到四章）"]
-        direction TB
-        C2["<b>基础注解（第二章）</b><br/>• 变量、参数与返回值<br/>• 容器：list#91;str#93;、dict#91;str, int#93;<br/>• 新特性从 typing_extensions 导入"]
-        C3["<b>可能性与边界（第三章）</b><br/>• Union、Optional：几种之一、可能没有<br/>• Literal：只能取这几个值<br/>• Any 与 Never：类型系统的两端"]
-        C4["<b>泛型（第四章）</b><br/>• TypeVar：输入与输出的类型关系<br/>• bound、约束与自定义泛型类<br/>• 协变与逆变，3.12 的新语法"]
-        C2 -->|"一个值不止一种可能"| C3
-        C3 -->|"类型要随输入变化"| C4
-    end
-    subgraph FC["函数与类（第五、六章）"]
-        direction TB
-        C5["<b>函数类型（第五章）</b><br/>• Callable：可调用对象的签名<br/>• ParamSpec：装饰器保住原函数签名<br/>• Concatenate：装饰器在前面加参数"]
-        C6["<b>类与接口（第六章）</b><br/>• type#91;C#93;：类对象本身<br/>• ABC：名义接口，要显式继承<br/>• Protocol：结构接口，有这些方法就算"]
-        C5 -->|"类本身也是可调用对象"| C6
-    end
-    subgraph SF["结构与控制流（第七、八章）"]
-        direction TB
-        C7["<b>TypedDict（第七章）</b><br/>• 固定键的 dict 的形状<br/>• 可选字段<br/>• 与 dataclass、Pydantic 的分工"]
-        C8["<b>收窄与多签名（第八章）</b><br/>• TypeGuard、TypeIs：自定义收窄函数<br/>• overload：一个函数的多个调用签名"]
-        C7 -->|"按值分支后，检查器也要知道类型"| C8
-    end
-    C9["<b>其他常用工具（第九章）</b><br/>• Annotated：给类型挂元数据<br/>• Final、ClassVar、Self、TypeAlias<br/>• cast、TYPE_CHECKING"]
-    C10["<b>附录（第十章）</b><br/>• typing 功能速查表<br/>• Java 与 Python 类型系统对照"]
-    C4 -->|"函数本身也当值传"| C5
-    C6 -->|"数据不是类，而是 dict"| C7
-    C8 -->|"其余常用工具"| C9
-    C9 -->|"全部工具收成一张表"| C10
-    classDef val fill:#e3f2fd,stroke:#1565c0;
-    classDef fc fill:#e8f5e9,stroke:#2e7d32;
-    classDef sf fill:#fff3e0,stroke:#ef6c00;
-    classDef misc fill:#f3e5f5,stroke:#6a1b9a;
-    class C2,C3,C4 val;
-    class C5,C6 fc;
-    class C7,C8 sf;
-    class C9,C10 misc;
+  subgraph Sa["一个值是什么（二到四）"]
+  direction TB
+    N0["<b>基础注解（第二章）</b><br/>• 变量、参数、返回值<br/>• 容器：从 List 到 list#91;str#93;<br/>• type 语句：给类型起名"]
+    N1["<b>一个值有几种可能（第三章）</b><br/>• Union、None、Literal<br/>• 收窄：检查器沿 if 分支改变类型<br/>• 穷尽检查、Any 与 object、cast"]
+    N2["<b>自己写收窄函数（第四章）</b><br/>• TypeGuard：只对 True 作保证<br/>• TypeIs：False 也作保证"]
+    N0 -->|"一个值可能不止一种类型"| N1
+    N1 -->|"判断写成函数后，检查器看不懂了"| N2
+  end
+  subgraph Sb["输入和输出怎么对应（五到七）"]
+  direction TB
+    N3["<b>泛型：输入和输出保持一致（第五章）</b><br/>• TypeVar、bound、约束<br/>• type#91;T#93; 工厂与 Self"]
+    N4["<b>协变与逆变（第六章）</b><br/>• 可写的容器不行，只读的可以<br/>• 回调的参数方向相反"]
+    N5["<b>函数的类型（第七章）</b><br/>• Callable、overload<br/>• ParamSpec：装饰器不丢签名"]
+    N3 -->|"list#91;int#93; 能不能当 list#91;float#93; 传"| N4
+    N4 -->|"函数自己也要当值传"| N5
+  end
+  subgraph Sc["对象和数据长什么样（八、九）"]
+  direction TB
+    N6["<b>接口：ABC 与 Protocol（第八章）</b><br/>• ABC：没实现全就不能创建<br/>• Protocol：有这些方法就算"]
+    N7["<b>TypedDict（第九章）</b><br/>• 写错键名当场报错<br/>• 必需键与可选键"]
+    N6 -->|"数据不是类，而是 dict"| N7
+  end
+  subgraph Sd["把信息留给运行时（十、十一）"]
+  direction TB
+    N8["<b>Annotated（第十章）</b><br/>• 类型后面挂元数据<br/>• 检查器忽略，Pydantic / FastAPI 读取"]
+    N9["<b>TYPE_CHECKING 与求值时机（第十一章）</b><br/>• 只给检查器看的导入<br/>• 代价：运行时读注解的库找不到名字"]
+    N8 -->|"运行时有人读注解，求值时机就重要了"| N9
+  end
+  N2 -->|"一个值说清了，再说输入和输出"| N3
+  N5 -->|"传进来的是对象，要约定它有哪些方法"| N6
+  N7 -->|"注解里还想带上给库看的信息"| N8
+  classDef a fill:#e3f2fd,stroke:#1565c0;
+  class N0,N1,N2 a;
+  classDef b fill:#e8f5e9,stroke:#2e7d32;
+  class N3,N4,N5 b;
+  classDef c fill:#fff3e0,stroke:#ef6c00;
+  class N6,N7 c;
+  classDef d fill:#f3e5f5,stroke:#6a1b9a;
+  class N8,N9 d;
 ```
 
 **说明**：
 
-- **基础注解**：变量、参数、返回值与容器的写法；注解默认不影响运行时，靠 mypy / pyright 检查（[第二章](#二基础注解变量函数与容器)）。
-- **可能性与边界**：`Union` / `Optional` 写「几种之一」「可能没有」，`Literal` 把取值限定到几个字面量；`Any` 关掉检查，`Never` 表示不可能的值，用来做穷尽检查（[第三章](#三可能性与边界unionoptionalliteralany-与-never)）。
-- **泛型**：`TypeVar` 表达输入与输出之间的类型关系，`bound` 与约束限定它的范围；只读容器协变、可写容器不变（[第四章](#四泛型typevargeneric-与变型)）。
-- **函数类型**：`Callable` 写可调用对象的签名；装饰器要把原函数的签名原样传出去，用 `ParamSpec`，要在前面加参数再配 `Concatenate`（[第五章](#五函数类型callableparamspec-与-concatenate)）。
-- **类与接口**：`type[C]` 写「一个类，而不是实例」；接口有两种：`ABC` 要求显式继承，`Protocol` 只看结构（[第六章](#六类与接口typecabc-与-protocol)）。
-- **TypedDict**：给 dict 的键和值类型写静态约束，不改变它在运行时仍是普通 dict（[第七章](#七typeddict字典的类型约束)）。
-- **收窄与多签名**：`TypeGuard` / `TypeIs` 让自定义判断函数也能收窄类型，`overload` 给一个函数写多个调用签名（[第八章](#八收窄与多签名typeguardtypeis-与-overload)）。
-- **其他常用工具**：`Annotated` 给类型挂框架读取的元数据；`Final`、`ClassVar`、`Self`、`TypeAlias`、`cast`、`TYPE_CHECKING` 各解决一个具体问题（[第九章](#九其他常用工具从-annotated-到-type_checking)）。
-- **附录**：全部工具的版本、一句话说明与 Java 对应，以及两边泛型的逐项对照（[第十章](#十附录typing-功能速查表与-java-类型系统对照)）。
+- **基础注解**：变量、参数、返回值和容器怎么写，怎样给一个复杂的类型起名（[第二章](#二基础注解变量函数与容器)）。
+- **一个值有几种可能**：几种类型之一、可能没有、只能取几个值；检查器怎样沿着 `if` 分支排除可能（[第三章](#三一个值有几种可能)）。
+- **自己写收窄函数**：把判断写成函数以后，怎样让检查器仍然看得懂（[第四章](#四自己写收窄函数typeguard-与-typeis)）。
+- **泛型**：传进去什么类型，出来就是什么类型（[第五章](#五泛型输出类型跟着输入走)）。
+- **协变与逆变**：`list[int]` 为什么不能当 `list[float]` 传，`Sequence[int]` 为什么可以（[第六章](#六协变与逆变)）。
+- **函数的类型**：回调、多个调用签名，以及装饰器怎样不丢签名（[第七章](#七函数的类型)）。
+- **接口**：要求显式继承的 `ABC`，和只看有没有这些方法的 `Protocol`（[第八章](#八接口abc-与-protocol)）。
+- **TypedDict**：固定键的 dict，写错键名当场报错（[第九章](#九typeddict固定键的字典)）。
+- **Annotated**：类型后面挂的信息，留给运行时的库读（[第十章](#十annotated给运行时库留的信息)）。
+- **TYPE_CHECKING**：只给检查器看的导入，以及注解什么时候求值（[第十一章](#十一type_checking-与注解的求值时机)）。
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
-%% 图：类型意图与 typing 工具的对应；注解在运行时只是存进 __annotations__
-flowchart TB
-    Q["想表达的类型意图 → typing 里对应的工具"]
-    Q --> A["「可能没有」→ Optional[T] / T | None"]
-    Q --> B["「几种之一」→ Union、Literal、枚举"]
-    A --> C["「对什么都行，但要一致」→ TypeVar、Generic、ParamSpec"]
-    B --> D["「长得像就行」→ Protocol（结构化子类型，鸭子类型的静态版）"]
-    C --> E["「一个有固定键的 dict」→ TypedDict"]
-    D --> F["「可调用的东西」→ Callable、装饰器保留签名"]
-    E & F --> N["<b>注解本身在运行时什么都不做</b><br/>• 只是存进 __annotations__<br/>• 谁来读它、怎么用，是中篇的事"]
+### 1. 不写会漏掉什么错
 
-```
+下表按「想表达什么」列出本篇的主要工具。中间一列是不写注解时，错误在运行中的样子。
 
-### 1. 提供层、消费层与数据契约：三篇的地图
+| 想表达的意思 | 不写时，错误在哪里出现 | 工具 | 章 |
+|---|---|---|---|
+| 可能没有 | 用到它的那一行抛 `TypeError` 或 `AttributeError` | `X` 与 `None` 的联合 | [三](#三一个值有几种可能) |
+| 只能取这几个值 | 拼错了也不报错，走进 `else` 分支 | `Literal` | [三](#三一个值有几种可能) |
+| 每种取值都要处理 | 新增一种取值后，某个分支悄悄返回 `None` | `assert_never` | [三](#三一个值有几种可能) |
+| 输出类型随输入变化 | 调用方拿到基类，子类的方法没有提示也没有检查 | `TypeVar`、`type[T]` | [五](#五泛型输出类型跟着输入走) |
+| 装饰器不能丢签名 | 参数写错，运行到那一行才抛 `TypeError` | `ParamSpec` | [七](#七函数的类型) |
+| 对象要有这些方法 | 调用到缺的那个方法才抛 `AttributeError` | `ABC`、`Protocol` | [八](#八接口abc-与-protocol) |
+| 有固定键的 dict | 键名写错，隔了几层函数才抛 `KeyError` | `TypedDict` | [九](#九typeddict固定键的字典) |
+
+Table: 想表达的意思、不写时的错误与对应的工具
+
+### 2. 本篇在类型系统三篇里的位置
+
+Java 的类型写在源码里，由编译器检查，再存进 `.class` 供反射读取，三件事是一体的。Python 把它们拆开了：写类型、检查类型、在运行时读类型，由不同的工具来做，可以只用其中一部分。
 
 ![类型信息的三层地图：提供层、消费层与数据契约](/img/in-post/python-type-expression-and-the-typing-toolbox-type-info-map.svg)
 
-- **提供层**解决"类型信息从哪里来"——包括如何用语法表达类型意图（`typing` 模块的各种工具），以及如何把类型信息分发给消费方（`.pyi` 存根、`py.typed` 标记等）。
-- **消费层**解决"类型信息被谁使用"——静态分析工具（mypy、pyright）在开发时检查类型正确性，动态工具（Pydantic、beartype）在运行时读取注解并据此生成代码或执行校验。
-- **数据契约**解决"用这些能力构建什么"——把类型注解落到具体的数据结构上：请求体、配置项、模型元数据。这是 AI Infra 中类型系统最主要的落地形式。
+本篇讲图里高亮的那一块。文中的报错来自 mypy 2.5.0（太长的折了行），运行结果来自 Python 3.12，用到 3.14 的地方会注明。
 
-Java 把前两件事合为一体：类型写在源码里，编译器既是提供者也是消费者，`.class` 文件既是载体也是运行时反射的依据。Python 则把提供和消费拆开，各层可以单独使用，也可以组合使用。本篇只讲图里高亮的部分——**类型表达**。
-
-提供层解决"类型信息从哪里来"。它包括两部分：**类型表达**——用什么语法和工具把类型意图写出来，是本篇第二到九章的全部内容；**类型载体与分发**——如何让没有源码注解的库也能提供类型信息给消费方，在[《类型信息的分发与消费》第二章](/python-type-information-distribution-and-consumption.html#二类型载体与分发存根typeshed-与-pytyped)。这八章覆盖所有"把类型意图表达出来"的语法和工具——从 Python 内建的类型注解语法，到 `typing` 模块提供的高级类型构造，再到 `typing_extensions` 对旧版本的兼容。
-
-### 2. 本文的章节安排
+### 3. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 基础注解：变量、函数与容器 | 变量与函数注解<br/>容器注解的演进<br/>`typing_extensions` |
-| 三 | 可能性与边界 | `Union`、`Optional` 与 `None`<br/>`Literal`<br/>`Any`、`Never` 与 `NoReturn` |
-| 四 | 泛型 | `TypeVar`、`bound` 与约束<br/>自定义泛型类<br/>协变与逆变<br/>3.12 的新语法 |
-| 五 | 函数类型 | `Callable`；`ParamSpec` 与 `Concatenate` |
-| 六 | 类与接口 | `type[C]`；`ABC` 与 `Protocol` |
-| 七 | TypedDict | 基本用法<br/>可选字段<br/>与 dataclass、Pydantic 的关系 |
-| 八 | 收窄与多签名 | `TypeGuard` 与 `TypeIs`；`overload` |
-| 九 | 其他常用工具 | `Annotated`<br/>`Final` 与 `ClassVar`<br/>`Self`<br/>`TypeAlias` 与 `type` 语句<br/>`cast`<br/>`TYPE_CHECKING` |
-| 十 | 附录 | typing 速查表；Java 与 Python 类型系统对照 |
-| 十一 | 本文小结 |  |
-| 十二 | 自测 | 3 道题 |
+| 二 | 基础注解 | 变量、参数和返回值<br/>容器<br/>`Sequence` 与 `Mapping`<br/>`type` 语句 |
+| 三 | 一个值有几种可能 | `Union`、`None`、`Literal`<br/>收窄与穷尽检查<br/>`Any` 与 `object`<br/>`cast` |
+| 四 | 自己写收窄函数 | `TypeGuard`<br/>`TypeIs`<br/>怎么选 |
+| 五 | 泛型 | `TypeVar`、`bound`、约束<br/>`type[T]` 工厂<br/>泛型类与 `Self` |
+| 六 | 协变与逆变 | 可写的容器<br/>只读的容器<br/>回调的参数 |
+| 七 | 函数的类型 | `Callable`<br/>`overload`<br/>`ParamSpec` 与 `Concatenate` |
+| 八 | 接口 | `ABC`<br/>`Protocol`<br/>`Final` 与 `ClassVar` |
+| 九 | TypedDict | 必需键与可选键<br/>约束关键字参数<br/>与 dataclass、Pydantic 的分工 |
+| 十 | Annotated | 元数据由谁读取 |
+| 十一 | TYPE_CHECKING | 只给检查器看的导入<br/>求值时机<br/>代价 |
+| 十二 | 附录 | typing 速查表<br/>`collections.abc` 速查表<br/>Java 与 Python 对照 |
+| 十三 | 本文小结 |  |
+| 十四 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
 
 ## 二、基础注解：变量、函数与容器
 
-> **关于 `typing_extensions`**：Python 类型系统演进很快，每个小版本都有新特性。但很多项目需要支持旧版本（AI Infra 项目线上常见 3.8 或 3.10）。`typing_extensions` 把新版本的特性向后移植，是 PyTorch、Pydantic、vLLM、FastAPI 的必装依赖。本文在介绍各特性时会标注版本要求；如果你的项目需要兼容旧版本，从 `typing_extensions` 导入即可。
+### 1. 变量、参数和返回值
 
-### 1. 变量和函数注解
-
-```python title='变量注解与函数注解的基本写法'
-# 变量注解
-name: str = "Alice"
-age: int = 18
+```python title='变量注解与函数注解'
+name: str = "llama"
 scores: list[float] = [95.5, 87.0]
 
-# 函数注解
 def greet(name: str, *, excited: bool = False) -> str:
     suffix = "!" if excited else "."
     return f"Hello, {name}{suffix}"
 ```
 
-对应 Java：
+注解写在冒号后面，返回值写在 `->` 后面。解释器不会拿它检查参数：`greet(3)` 照样执行，得到 `Hello, 3.`。检查是 mypy、pyright 这类**静态检查器**做的，它们读源码、不执行代码，会对 `greet(3)` 报 `expected "str"`。
 
-```java title='Java 对应：类型声明是语法强制的'
-String name = "Alice";
-int age = 18;
-List<Double> scores = List.of(95.5, 87.0);
+没有写注解的函数，mypy 默认不检查函数体。所以一个项目「mypy 通过」，不代表每个函数都检查过；打开 `strict` 才会要求处处都写。
 
-String greet(String name, boolean excited) {
-    String suffix = excited ? "!" : ".";
-    return "Hello, " + name + suffix;
-}
+### 2. 容器：从 List[str] 到 list[str]
+
+容器要写明里面装的是什么：
+
+| 写法 | 含义 | 旧写法（3.8 及之前） |
+|---|---|---|
+| `list[str]` | 每个元素都是字符串 | `List[str]` |
+| `dict[str, int]` | 键是字符串，值是整数 | `Dict[str, int]` |
+| `set[int]` | 整数集合 | `Set[int]` |
+| `tuple[int, str]` | 正好两个元素，类型各不相同 | `Tuple[int, str]` |
+| `tuple[int, ...]` | 任意多个整数 | `Tuple[int, ...]` |
+
+Table: 内置容器的注解写法
+
+旧写法要从 `typing` 导入，因为当时的内置 `list` 还不支持方括号。3.9 起直接用小写，读旧代码时知道两者是同一个意思就够了。
+
+> [!NOTE] typing_extensions：在旧版本上用新工具
+> `typing` 的工具随 Python 版本增加，例如 `Self` 是 3.11 加入的，`TypeIs` 是 3.13。项目要支持更早的版本时，从 `typing_extensions` 导入同名工具即可，vLLM 和 Pydantic 都依赖它。
+>
+> 它只能补工具，不能补语法。`def first[T](...)` 这样的写法是 3.12 的新语法，旧解释器读到就报 `SyntaxError`，装什么包都没有用。
+
+### 3. 只要读，就写 Sequence 和 Mapping
+
+`total` 只求和，不修改传进来的数据。参数写成 `list[int]`，调用方手里是元组时就传不进来，得先转一次。写成 `Sequence[int]`，列表和元组都可以传：
+
+```python title='参数写 Sequence：列表和元组都能传，函数里不能改'
+from collections.abc import Sequence
+
+def total(xs: Sequence[int]) -> int:
+    return sum(xs)
+
+total([1, 2])     # OK
+total((1, 2))     # OK
+
+def add_one(xs: Sequence[int]) -> None:
+    xs.append(1)  # mypy: "Sequence[int]" has no attribute "append"
 ```
 
-核心区别：Java 的类型声明是语法强制的，编译器检查；Python 的类型注解**默认不影响运行时**，需要 mypy/pyright 做静态检查（见消费层"静态分析与推理"部分）。
+`Sequence` 这个类型里没有 `append`，所以函数一旦想改它，检查器就会报错。`Mapping` 和 `dict` 的关系相同。调用方看到 `Sequence`，也就知道自己的数据不会被改。
 
-### 2. 内置容器类型注解的演进
+> [!NOTE] Java 经验参照：只读由谁保证
+> Java 没有只读的集合接口，`List.copyOf(...)` 返回的仍是 `List<Integer>`，调 `add` 能通过编译，运行时才抛 `UnsupportedOperationException`。Python 反过来：类型上不允许改，但传进来的仍是一个普通 `list`，绕过检查器就能改。
 
-Python 的容器类型注解经历了三个阶段：
+### 4. type 语句：给类型起名
 
-```python title='容器类型注解的三个阶段：typing.List → list[str] → 3.10 的 |'
-# 阶段一：Python 3.5-3.8，必须从 typing 导入
-from typing import List, Dict, Set, Tuple, FrozenSet
-def process(items: List[str]) -> Dict[str, int]:
-    ...
+类型写长了不好读，可以起一个名字：
 
-# 阶段二：Python 3.9+，内置类型直接支持下标
-def process(items: list[str]) -> dict[str, int]:
-    ...
+```python title='用 type 语句给类型起名'
+type TokenIds = list[int]
+type Batch = dict[str, TokenIds]      # 请求 id → token
 
-# 阶段三：Python 3.12+，泛型类/函数的新语法（第四章详述）
-def first[T](items: list[T]) -> T:
-    return items[0]
+def pad_batch(batch: Batch, length: int) -> Batch: ...
 ```
 
-**推荐**：如果项目的最低 Python 版本 >= 3.9，直接用小写 `list`、`dict`、`set`、`tuple`，不需要从 `typing` 导入。
+`type` 语句是 3.12 加入的，旧代码里的写法是 `TokenIds: TypeAlias = list[int]`。两者对检查器是同一个意思。`type` 语句右边的内容用到时才求值，所以可以引用自己，写出递归的类型：`type Tree = int | list[Tree]`。
 
-### 3. 真实项目中的基础注解
+别名只是换个名字，不是新类型：`TokenIds` 和 `list[int]` 可以互相传。
 
-```python title='真实项目里的基础注解：FastAPI 的 add_api_route'
-# FastAPI: fastapi/applications.py
-class FastAPI(Starlette):
-    def add_api_route(
-        self,
-        path: str,
-        endpoint: Callable[..., Any],
-        *,
-        response_model: type[Any] | None = None,
-        status_code: int | None = None,
-        tags: list[str | Enum] | None = None,
-        summary: str | None = None,
-    ) -> None: ...
+## 三、一个值有几种可能
 
-# PyTorch: torch/_C/_VariableFunctions.pyi
-def matmul(input: Tensor, other: Tensor, *, out: Tensor | None = None) -> Tensor: ...
-```
+### 1. Union：几种类型之一
 
-| typing 旧写法 | 3.9+ 新写法 | Java 对应 | 说明 |
-|---|---|---|---|
-| `List[str]` | `list[str]` | `List<String>` | 有序、可变 |
-| `Dict[str, int]` | `dict[str, int]` | `Map<String, Integer>` | 键值映射 |
-| `Set[int]` | `set[int]` | `Set<Integer>` | 无序、唯一 |
-| `Tuple[int, str]` | `tuple[int, str]` | 无直接对应 | 固定长度、异构 |
-| `Tuple[int, ...]` | `tuple[int, ...]` | 无直接对应 | 不定长度、同构 |
-| `FrozenSet[str]` | `frozenset[str]` | `Set.of(...)` | 不可变集合 |
-| `Sequence[int]` | `collections.abc.Sequence[int]` | 无直接对应：Java 没有只读的集合接口，`List<Integer>` 自带 `add` / `remove` | 只读序列：类型里只有读取方法 |
-| `Mapping[str, int]` | `collections.abc.Mapping[str, int]` | 无直接对应：`Map<String, Integer>` 自带 `put` / `remove` | 只读映射：类型里只有读取方法 |
+用户 id 有时是整数，有时是从 URL 里取出来的字符串，写成 `str | int`：
 
-Table: 内置容器的类型注解对照
-
-最后两行的差别在于「只读」由谁保证。Python 的 `Sequence` / `Mapping` 是**类型上**只读：接口里没有修改方法，对它调 `append` 类型检查器就报错，传进来的仍可以是一个普通 `list`。Java 的只读是**运行时**的：`List.copyOf(...)`、`Collections.unmodifiableList(...)` 返回的对象类型仍是 `List<Integer>`，调 `add` 能通过编译，运行时才抛 `UnsupportedOperationException`。
-
-## 三、可能性与边界：Union、Optional、Literal、Any 与 Never
-
-### 1. Union、Optional 与 None：表达"可能性"
-
-**Union 类型**
-
-```python title='Union 的旧写法：Union[str, int]'
-# 旧写法：Python 3.5+
-from typing import Union
-
-def parse_id(raw: Union[str, int]) -> int:
-    if isinstance(raw, str):
-        return int(raw)
-    return raw
-```
-
-```python title='Union 的新写法：str | int'
-# 新写法：Python 3.10+
+```python title='参数可以是字符串，也可以是整数'
 def parse_id(raw: str | int) -> int:
     if isinstance(raw, str):
         return int(raw)
     return raw
 ```
 
-对应 Java：Java 没有直接的 Union 类型。Java 21 的 sealed interface + pattern matching 可以实现类似效果：
+3.9 及之前写成 `Union[str, int]`，要从 `typing` 导入。
 
-```java title='Java 对应：sealed interface + pattern matching 模拟 Union'
+Java 没有这种写法，要表达「两种之一」，得先定义一个封闭的接口，再把每种情况包成一个类：
+
+```java title='Java 对应：sealed interface 加模式匹配'
 sealed interface RawId permits StringId, IntId {}
 record StringId(String value) implements RawId {}
 record IntId(int value) implements RawId {}
@@ -249,372 +237,410 @@ int parseId(RawId raw) {
 }
 ```
 
-**Optional：可空类型**
+Python 的 `str | int` 不产生包装，运行时 `raw` 就是一个普通的字符串或整数。
 
-```python title='Optional 的三种等价写法'
-# 三种等价写法
-from typing import Optional
+### 2. 可能没有：忘了判断 None 会怎样
 
-# 写法一：旧式
-def find_user(user_id: int) -> Optional[User]:
-    ...
+「可能没有」是最常见的一种联合：`int | None`。给开头的 `budget` 补上注解：
 
-# 写法二：Union 写法
-def find_user(user_id: int) -> Union[User, None]:
-    ...
-
-# 写法三：3.10+ 推荐写法
-def find_user(user_id: int) -> User | None:
-    ...
+```python title='写明 max_tokens 可能没有'
+def budget(prompt_len: int, max_tokens: int | None) -> int:
+    return prompt_len + max_tokens
 ```
 
-`Optional[X]` 就是 `Union[X, None]` 的语法糖，仅此而已。
+不用运行，mypy 就指出问题：
 
-对应 Java：
-
-```java title='Java 对应：Optional<User> 是包装类型'
-// Java: Optional<User> 是一个包装类型
-Optional<User> findUser(long userId) {
-    ...
-}
+```text title='mypy 指出 None 不能参与加法'
+error: Unsupported operand types for + ("int" and "None")  [operator]
+note: Right operand is of type "int | None"
 ```
 
-关键区别：Java 的 `Optional` 是一个运行时包装对象，有 `map`、`orElse` 等方法；Python 的 `X | None` 纯粹是类型注解，运行时就是 `X` 的实例或 `None`，没有额外包装。
+先处理没有的情况，报错就消失了：
 
-对于 3.10+ 的项目更推荐 `X | None`，因为它：
+```python title='先处理 None，再做加法'
+DEFAULT_MAX_TOKENS = 16
 
-- **更简洁**：不需要从 `typing` 导入 `Optional` 或 `Union`；
-- **更易读**：`|` 直观地表达了"或者（OR）"的概念。
-
-三者在类型检查时完全等价，`Optional[User]`、`Union[User, None]`、`User | None` 对 mypy/pyright 而言是同一个类型。
-
-> [!NOTE] 延伸：竖线运算符在 Python 中身兼数职
-> 这一段与类型系统无关，但有助于理解为什么 Python 选了 `|` 来表示联合类型。
->
-> Python 官方设计团队非常喜欢复用 `|`，因为它的直观语义就是"合并 / 或者"。这使得 `|` 在不同上下文中扮演完全不同的角色。
->
-> 很早的版本中，`|` 就用作集合的并集（Set Union）：
->
-> ```python
-> set_a = {1, 2, 3}
-> set_b = {3, 4, 5}
->
-> # 合并生成新集合
-> union_set = set_a | set_b
-> print(union_set)  # {1, 2, 3, 4, 5}
->
-> # |= 就地更新（求并集并赋给自身）
-> set_a |= set_b
-> print(set_a)      # set_a 本身已被改变：{1, 2, 3, 4, 5}
-> ```
->
-> Python 3.9+ 又把它泛化到字典合并与更新。在 3.9 之前合并字典需要 `**` 解包或 `.update()`，比较冗长：
->
-> - `|`（合并）：返回新字典。键冲突时右边的值覆盖左边。
-> - `|=`（就地更新）：类似 `+=`，直接修改左边的字典。
->
-> ```python
-> defaults = {"host": "localhost", "port": 8080, "debug": True}
-> overrides = {"port": 9000, "debug": False}
->
-> merged = defaults | overrides
-> print(merged)    # {'host': 'localhost', 'port': 9000, 'debug': False}
->
-> defaults |= overrides
-> print(defaults)  # defaults 本身已被改变
-> ```
->
-> 所以 Python 3.10 用 `X | Y` 表示联合类型，是这个"合并"语义的自然延续——只不过合并的对象从值变成了类型。
-
-**真实项目中的用法**
-
-```python title='真实项目里的 Optional：vLLM 的 SamplingParams'
-# vLLM: sampling_params.py
-@dataclass
-class SamplingParams:
-    temperature: float = 1.0
-    top_p: float = 1.0
-    max_tokens: int | None = None  # None 表示不限制
-    stop: list[str] = field(default_factory=list)
+def budget(prompt_len: int, max_tokens: int | None) -> int:
+    if max_tokens is None:
+        max_tokens = DEFAULT_MAX_TOKENS
+    return prompt_len + max_tokens
 ```
 
-### 2. Literal：字面量类型
+判断要写 `is None`，不要写 `if not max_tokens`：后者会把用户明确传来的 `0` 也当成没填。这两种写法 mypy 都不报错，要自己分清。
 
-`Literal` 将类型限制为特定的字面值，类似 Java 中枚举的部分功能，但更轻量。
+vLLM 的采样参数就是这样声明的（v0.35.0，`vllm/sampling_params.py`）：
 
-```python title='Literal 限定为三个字符串值的 Mode'
-from typing import Literal
-
-# 只允许这三个字符串值
-Mode = Literal["train", "eval", "export"]
-
-def set_mode(mode: Mode) -> None:
-    print(f"Setting mode to {mode}")
-
-set_mode("train")    # OK
-set_mode("debug")    # mypy 报错：不在允许的值中
+```python title='vLLM SamplingParams 里可能没有的字段（节选）'
+max_tokens: int | None = 16
+"""Maximum number of tokens to generate per output sequence."""
 ```
 
-对应 Java：
+默认值是 16，而不是 `None`。类型里的 `None` 说的是「允许传 `None`」，和默认值是两回事。
 
-```java title='Java 对应：用枚举实现'
-// Java: 通常用枚举实现
-enum Mode { TRAIN, EVAL, EXPORT }
-void setMode(Mode mode) { ... }
+> [!NOTE] Optional 与 int ∣ None
+> 旧代码里常见 `Optional[int]`，它和 `int | None`、`Union[int, None]` 完全等价。名字容易误会：`Optional` 不表示「参数可以不传」，可以不传是由默认值决定的。`def f(x: Optional[int])` 没有默认值，调用时必须传 `x`，只是可以传 `None`。
+>
+> 它和 Java 的 `Optional<T>` 也不同：Java 的是一个包装对象，要 `get()` 或 `orElse()` 取出来；Python 的值没有任何包装。
+
+### 3. Literal：只能取这几个值
+
+设备名写成 `str`，拼错了不会报错：
+
+```python title='设备名拼错，程序走进了另一个分支'
+def pick(device: str) -> str:
+    if device == "cuda":
+        return "GPU"
+    return "other"
+
+pick("cude")     # 'other'，没有任何提示
 ```
 
-区别：`Literal` 是纯静态的，运行时不做检查；Java 枚举是运行时的真实类型。
+`Literal` 把取值限定到列出的几个。vLLM 的设备类型就是这样写的（v0.35.0，`vllm/config/device.py`）：
 
-**真实项目中的 Literal**
-
-```python title='真实项目里的 Literal：vLLM 量化方法、Pydantic schema 模式、httpx HTTP 方法'
-# vLLM: vllm/config.py — 量化方法限定为几个固定字符串
-QuantMethod = Literal["awq", "gptq", "squeezellm", "marlin"]
-
-# Pydantic: pydantic/fields.py — 字段的 JSON Schema 模式
-JsonSchemaMode = Literal["validation", "serialization"]
-
-# httpx: httpx/_types.py — HTTP 方法限定
-HttpMethod = Literal["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]
+```python title='vLLM 的 Device 类型'
+Device = Literal["auto", "cuda", "cpu", "tpu", "xpu"]
 ```
 
-`Literal` 非常适合替代那些"只接受几个固定字符串"的场景——不值得定义一个完整 Enum 类，但又想让类型检查器帮你约束。
+把参数改成 `device: Device`，拼错时 mypy 会列出可用的值：
 
-### 3. Any、Never 与 NoReturn：类型系统的边界
+```text title='mypy 指出拼错的设备名'
+error: Argument 1 to "pick" has incompatible type "Literal['cude']";
+       expected "Literal['auto', 'cuda', 'cpu', 'tpu', 'xpu']"  [arg-type]
+```
 
-**Any：逃逸舱**
+`Literal` 只在检查时起作用。从命令行或 HTTP 请求里来的字符串，检查器只知道是 `str`，直接传给 `pick` 会报错，要先在运行时校验过。校验通常交给 Pydantic：字段类型写成 `Device`，它会在收到请求时检查。
 
-```python title='Any：与所有类型兼容的逃逸舱'
+> [!NOTE] Literal 还是枚举
+> 只有几个固定字符串、不需要方法，用 `Literal`，调用方直接写 `"cuda"`。需要挂方法、要遍历所有取值，用 `Enum`。两者都支持本章第 5 节的穷尽检查。
+
+### 4. 收窄：检查器沿着 if 分支改变类型
+
+前面几个例子里，`raw` 的类型是 `str | int`，但在 `if isinstance(raw, str)` 里面调用 `int(raw)` 没有报错。原因是检查器读到这个判断后，认为**这个分支里**的 `raw` 只可能是 `str`。这叫**收窄**（narrowing）：同一个变量，在不同的分支里有不同的类型。
+
+mypy 提供 `reveal_type`，可以打印出它在某一行推断的类型：
+
+```python title='用 reveal_type 看每个分支里的类型'
+def parse_id(raw: str | int) -> int:
+    reveal_type(raw)            # str | int
+    if isinstance(raw, str):
+        reveal_type(raw)        # str
+        return int(raw)
+    reveal_type(raw)            # int
+    return raw
+```
+
+第一个分支已经 `return`，能走到最后两行的只剩 `int`。
+
+![检查器沿着分支排除可能，走完所有分支后剩下 Never](/img/in-post/python-type-expression-and-the-typing-toolbox-narrow.svg)
+
+图里最后一格是空的：`str` 和 `int` 都处理过了，再往下没有任何值能走到。这种「不可能有值」的类型叫 **`Never`**，下一节要用到它。
+
+检查器认得的判断有这几种：
+
+- `isinstance(x, str)`；
+- `x is None`、`x is not None`；
+- `x == "cuda"`，`x` 的类型是 `Literal` 时；
+- `if x:`，会排除 `None`；
+- `match` 的各个 `case`。
+
+### 5. 穷尽检查：新增一种取值，哪些分支漏了
+
+vLLM 按用途决定从哪一边截断过长的输入：生成任务留后面，池化任务留前面。这类代码的风险是，以后新增一种用途，却忘了改这里。
+
+`assert_never` 用来防止这种遗漏。它的参数类型是 `Never`，也就是说，检查器只在「不可能走到这里」时才放行：
+
+```python title='vLLM 选择截断方向（节选，tokenizers/registry.py，v0.35.0）'
+if runner_type == "generate" or runner_type == "draft":
+    kwargs["truncation_side"] = "left"
+elif runner_type == "pooling":
+    kwargs["truncation_side"] = "right"
+else:
+    assert_never(runner_type)
+```
+
+看一个能跑的小例子，假设有人给 `Side` 加了一个 `"middle"`，没有改 `truncate`：
+
+```python title='新增了 middle，truncate 没有跟着改'
+from typing import Literal, assert_never
+
+Side = Literal["left", "right", "middle"]
+
+def truncate(ids: list[int], n: int, side: Side) -> list[int]:
+    if side == "left":
+        return ids[-n:]
+    elif side == "right":
+        return ids[:n]
+    else:
+        assert_never(side)
+```
+
+两个分支排除了 `"left"` 和 `"right"`，走到 `else` 时还剩 `"middle"`，不是 `Never`，mypy 就报错：
+
+```text title='mypy 指出漏掉的取值'
+error: Argument 1 to "assert_never" has incompatible type "Literal['middle']";
+       expected "Never"  [arg-type]
+```
+
+报错里直接写着漏了哪一个。如果没有经过检查就上线，运行到这里也会抛 `AssertionError`，不会悄悄返回 `None`。
+
+> [!NOTE] NoReturn：函数不会正常返回
+> 函数一定会抛异常或退出进程时，返回类型写 `NoReturn`，例如 `sys.exit`。检查器据此知道后面的代码走不到。它和 `Never` 对检查器是同一个类型，习惯上返回值写 `NoReturn`，其他位置写 `Never`。
+
+### 6. Any 与 object：都能接收任何值，差在哪
+
+两者都可以接收任何值，差别在接收之后能做什么：
+
+```python title='Any 不检查，object 什么都不让做'
 from typing import Any
 
-def process(data: Any) -> Any:
-    # Any 与所有类型兼容，类型检查器不会报错
-    return data.whatever()
+def f(data: Any) -> None:
+    data.whatever()       # mypy 不报错
+
+def g(data: object) -> None:
+    data.whatever()       # mypy: "object" has no attribute "whatever"
+
+f(1)                      # 运行时：AttributeError: 'int' object has no attribute 'whatever'
 ```
 
-`Any` 类似 Java 的裸类型（raw type）：`List` 而不是 `List<String>`。它告诉类型检查器"不要管这个"。
+- **`Any`** 是关掉检查：对它做什么都不报错，得到的结果也还是 `Any`，会一路传下去。
+- **`object`** 是「不知道是什么」：要用它，得先收窄。
 
-**使用场景**：和无类型注解的第三方库交互、快速原型阶段。**不要**把它当作"不知道写什么类型"时的默认选择。
+参数「什么都能传」时，默认写 `object`。确实没法描述类型，或者在和没有注解的库打交道时，才写 `Any`。
 
-**真实项目中的 Any**
+### 7. cast：检查器推不出来时
 
-```python title='真实项目里的 Any：Module.__setattr__ 与 model_validate'
-# PyTorch: torch/nn/modules/module.py
-# __setattr__ 用 Any 接收灵活的子模块注册——value 可能是 Parameter、Module、Tensor 或普通属性
-class Module:
-    def __setattr__(self, name: str, value: Any) -> None: ...
+有时你知道一个值的类型，检查器却推不出来。vLLM 处理输入时，前面的代码已经确认这是一个 token 形式的提示，但检查器跟不上这段逻辑，于是写了：
 
-# Pydantic: pydantic/main.py
-# model_validate 接受任意数据源——JSON dict、ORM 对象、甚至原始字符串都行
-class BaseModel:
-    @classmethod
-    def model_validate(cls, obj: Any, *, strict: bool | None = None) -> Self: ...
-
-# FastAPI: fastapi/params.py
-# Depends 的 dependency 参数接受任意可调用对象
-class Depends:
-    def __init__(self, dependency: Callable[..., Any] | None = None, *, use_cache: bool = True): ...
+```python title='vLLM 用 cast 告诉检查器类型（renderers/base.py，v0.35.0）'
+token_ids = cast(TokensPrompt, prompt).get("prompt_token_ids")
 ```
 
-`Any` 在成熟项目中通常出现在两种位置：
+`cast` 在运行时什么都不做，原样返回第二个参数。`cast(int, "abc")` 得到的还是 `"abc"`，不会像 Java 的强制转换那样抛异常。写错了，检查器也会相信你，所以能用收窄就不要用 `cast`。
 
-1. **对外接口的入口**——接受用户传入的任意数据（如 Pydantic 的 `model_validate`、FastAPI 的 `Depends`）
-2. **动态分发的边界**——对象在运行时才确定具体类型（如 PyTorch 的 `Module.__setattr__`）
+## 四、自己写收窄函数：TypeGuard 与 TypeIs
 
-核心内部逻辑尽量避免使用 `Any`，用它意味着你主动放弃了类型检查的保护。
+### 1. 判断写成函数，收窄就断了
 
-**Never 与 NoReturn**
+判断条件长了，自然会提成一个函数。提出来之后，检查器却看不懂了：
 
-```python title='NoReturn 与 Never 的声明'
-from typing import Never, NoReturn
+```python title='把 isinstance 提成函数，两个分支都报错'
+class Tensor:
+    def __init__(self, layout: str) -> None:
+        self.layout = layout
 
-# NoReturn: 函数永远不会正常返回（抛异常或无限循环）
-def fail(message: str) -> NoReturn:
-    raise RuntimeError(message)
+def is_tensor(x: Tensor | str) -> bool:
+    return isinstance(x, Tensor)
 
-# Never (3.11+): 不可能存在的类型
-# 在大多数场景下 Never 和 NoReturn 可以互换
-# Never 更语义化：表示"这个类型不可能被实例化"
-def assert_never(value: Never) -> Never:
-    raise AssertionError(f"Unexpected value: {value}")
+def show(x: Tensor | str) -> str:
+    if is_tensor(x):
+        return x.layout      # mypy: Item "str" of "Tensor | str" has no attribute "layout"
+    return x.upper()         # mypy: Item "Tensor" of "Tensor | str" has no attribute "upper"
 ```
 
-对应 Java：Java 没有直接对应的类型；最接近的是 Kotlin 的 `Nothing`。
+检查器只看函数签名，不看函数体。`-> bool` 只说返回真或假，没有说「真」意味着什么。`TypeGuard` 和 `TypeIs` 就是用来补上这句话的。
 
-**实际用途**：`Never` 配合穷尽检查非常有用：
+### 2. TypeGuard：只保证返回 True 时的类型
 
-```python title='Never 配合 match 做穷尽检查'
-from enum import Enum
+PyTorch 有一个判断稀疏张量的函数（v2.14.0，`torch/_subclasses/meta_utils.py`）：
 
-class Status(Enum):
-    ACTIVE = "active"
-    INACTIVE = "inactive"
-
-def handle(status: Status) -> str:
-    match status:
-        case Status.ACTIVE:
-            return "ok"
-        case Status.INACTIVE:
-            return "disabled"
-        case _ as unreachable:
-            assert_never(unreachable)  # 如果遗漏了某个枚举值，mypy 会报错
+```python title='PyTorch 的 is_sparse_coo'
+# TypeGuard (not TypeIs): False does not imply !torch.Tensor
+def is_sparse_coo(t: object) -> TypeGuard[torch.Tensor]:
+    return isinstance(t, torch.Tensor) and t.layout is torch.sparse_coo
 ```
 
-**真实项目中的 NoReturn / Never**
+`TypeGuard[torch.Tensor]` 的意思是：返回 `True` 时，`t` 一定是 `Tensor`。返回 `False` 时，它什么也没有说。源码的注释强调的正是这一点：返回 `False`，不代表 `t` 不是张量，也可能是一个普通的稠密张量。
 
-```python title='真实项目里的 NoReturn / Never：click 与 sys.exit'
-# click（命令行框架）: click/exceptions.py
-# 所有 Abort/UsageError 最终调用的退出函数
-class ClickException(Exception):
-    def show(self, file: t.IO[t.Any] | None = None) -> None: ...
-    def format_message(self) -> str:
-        return self.message
+### 3. TypeIs：返回 False 也作保证
 
-# sys.exit 本身的类型声明（typeshed）
-def exit(code: int = ...) -> NoReturn: ...
+`TypeIs[X]` 的保证更强：返回 `True` 时是 `X`，返回 `False` 时**一定不是** `X`。上面的 `is_tensor` 正好符合，它就是一个 `isinstance`：
 
-# 穷尽检查实战：click + Literal 组合
-# 来源：https://purarue.xyz/x/blog/click-choice-type-narrowing/
-from typing import Literal, assert_never, get_args
-import click
+```python title='is_tensor 改用 TypeIs，两个分支都收窄'
+from typing_extensions import TypeIs     # 3.13 起可以从 typing 导入
 
-OutputFormat = Literal["text", "json"]
+def is_tensor(x: Tensor | str) -> TypeIs[Tensor]:
+    return isinstance(x, Tensor)
 
-@click.command()
-@click.option("-o", "--output", type=click.Choice(get_args(OutputFormat)), default="text")
-def main(output: OutputFormat) -> None:
-    match output:
-        case "text":
-            print(data)
-        case "json":
-            print({"data": data})
-        case _:
-            assert_never(output)  # 新增 Literal 值时，mypy 立刻报错提醒你处理
+def show(x: Tensor | str) -> str:
+    if is_tensor(x):
+        return x.layout      # x 是 Tensor
+    return x.upper()         # x 是 str
 ```
 
-`assert_never` 是 Python 3.11 加入 `typing` 模块的内置函数，底层就是 `def assert_never(arg: Never) -> Never`。
+### 4. 该用 TypeGuard 却写了 TypeIs，会怎样
 
-**AI-Infra 中的穷尽检查**
+仿照 `is_sparse_coo` 写一个判断，故意标成 `TypeIs`：
 
-穷尽检查在 AI Infra 代码中极为重要——后端选型、硬件架构、量化方法等枚举分支**必须全部处理**，遗漏一个就可能导致运行时静默失败：
+```python title='判断条件比类型更窄，却标成了 TypeIs'
+def is_coo(x: Tensor | str) -> TypeIs[Tensor]:
+    return isinstance(x, Tensor) and x.layout == "coo"
 
-```python title='AI-Infra 里的穷尽检查：Backend 枚举与 assert_never'
-from enum import Enum
-from typing import assert_never
+def show(x: Tensor | str) -> str:
+    if is_coo(x):
+        return x.layout
+    return x.upper()
 
-# vLLM 风格：推理后端选型
-class Backend(Enum):
-    CUDA = "cuda"
-    ROCM = "rocm"
-    CPU = "cpu"
-    TPU = "tpu"
-
-def get_attention_impl(backend: Backend) -> type:
-    match backend:
-        case Backend.CUDA:
-            return FlashAttention
-        case Backend.ROCM:
-            return ROCmFlashAttention
-        case Backend.CPU:
-            return PagedAttention
-        case Backend.TPU:
-            return TPUAttention
-        case _ as unreachable:
-            assert_never(unreachable)
-    # 如果后续新增 Backend.XPU 但忘记处理，mypy 立刻报错：
-    # error: Argument 1 to "assert_never" has incompatible type "Literal[Backend.XPU]"
-
-# DeepSpeed 风格：硬件架构分支
-class DeviceArch(Enum):
-    AMPERE = "ampere"       # A100
-    HOPPER = "hopper"       # H100
-    ADA = "ada"             # L40S/RTX 4090
-
-def select_kernel(arch: DeviceArch, dtype: str) -> str:
-    match arch:
-        case DeviceArch.AMPERE:
-            return "flash_attn_v2"
-        case DeviceArch.HOPPER:
-            return "flash_attn_v3" if dtype == "fp8" else "flash_attn_v2"
-        case DeviceArch.ADA:
-            return "flash_attn_v2"
-        case _ as unreachable:
-            assert_never(unreachable)
+show("abc")               # 'ABC'
+show(Tensor("coo"))       # 'coo'
+show(Tensor("strided"))   # AttributeError: 'Tensor' object has no attribute 'upper'
 ```
 
-这种模式的核心价值：**把运行时的"找不到匹配分支"错误，提前到开发期的 mypy 检查阶段暴露**。在 GPU 硬件快速迭代的 AI Infra 领域，新增硬件/后端是家常便饭，穷尽检查能确保每次新增枚举值时，所有相关的分支逻辑都被更新。
+mypy 一个错误都不报，第三次调用却在运行时出错。
 
-## 四、泛型：TypeVar、Generic 与变型
+![把 is_coo 标成 TypeIs，稠密张量被误当成字符串](/img/in-post/python-type-expression-and-the-typing-toolbox-typeguard.svg)
 
-### 1. TypeVar 基础
+稠密张量让 `is_coo` 返回 `False`。检查器相信了 `TypeIs` 的保证，认为走到 `else` 的一定不是张量，只剩字符串。
 
-`TypeVar` 对应 Java 的类型参数 `<T>`，用于表达"输入和输出之间的类型关系"。
+把返回类型换成 `TypeGuard[Tensor]`，检查器在 `else` 里不再排除张量，同一行当场报错：
 
-```python title='TypeVar 基础：first(items: list[T]) -> T'
+```text title='换成 TypeGuard 后，mypy 指出 else 里可能还有张量'
+error: Item "Tensor" of "Tensor | str" has no attribute "upper"  [union-attr]
+```
+
+### 5. 怎么选
+
+问一句：**返回 `False` 时，能不能断定它不是这个类型？** 能，用 `TypeIs`；不能，用 `TypeGuard`。
+
+| 写法 | `if` 分支里 | `else` 分支里 | 例子 |
+|---|---|---|---|
+| `TypeIs[Tensor]` | `Tensor` | `str` | 只判断 `isinstance` |
+| `TypeGuard[Tensor]` | `Tensor` | `Tensor` 或 `str`，不变 | 还判断了 `layout` |
+
+Table: 参数类型为 Tensor 或 str 时，两种写法的收窄结果
+
+另外，只用一次的判断不必写成函数，直接在 `if` 里写 `isinstance` 就能收窄。
+
+> [!NOTE] 函数体对不对，检查器不管
+> 这两个工具都是作者向检查器作的承诺，检查器不验证函数体。vLLM 的 `is_list_of` 返回 `TypeIs[list[T]]`，但默认只看第一个元素（为了省时间）：`is_list_of([1, "a"], int)` 返回 `True`，检查器会认为它是 `list[int]`。要逐个检查，得传 `check="all"`。
+
+## 五、泛型：输出类型跟着输入走
+
+### 1. TypeVar：同一个类型，出现在两处
+
+`first` 返回列表的第一个元素。返回类型写成 `object`，调用方拿到之后什么都不能做；写成 `Any`，就没有检查了。想说的是「列表里装什么，就返回什么」：
+
+```python title='first 的返回类型跟着参数走'
+def first[T](items: list[T]) -> T:
+    return items[0]
+
+first([1, 2])        # 检查器推断为 int
+first(["a", "b"])    # 检查器推断为 str
+```
+
+`T` 是**类型变量**，在每次调用时确定。它的作用在于出现了两次，把参数和返回值连起来。只出现一次的类型变量没有意义，直接写具体类型就可以。
+
+这是 3.12 的写法，和 Java 的 `<T> T first(List<T> items)` 对应。要支持更早版本的项目，例如 PyTorch 和 vLLM，仍然用旧写法，读源码时会经常看到：
+
+```python title='3.11 及之前的写法：先创建 TypeVar，再使用'
 from typing import TypeVar
 
 T = TypeVar("T")
 
 def first(items: list[T]) -> T:
     return items[0]
-
-# 类型检查器知道：
-result = first([1, 2, 3])     # result: int
-result = first(["a", "b"])    # result: str
 ```
 
-对应 Java：
+下文都用新写法。
 
-```java title='Java 对应：<T> T first(List<T>)'
-<T> T first(List<T> items) {
-    return items.get(0);
+### 2. bound：和直接写基类差在哪
+
+`freeze` 冻结模型的参数，再把模型原样返回。直接用基类写注解：
+
+```python title='参数和返回值都写基类，子类的方法丢了'
+class Module:
+    def requires_grad_(self, flag: bool) -> None: ...
+
+class Llama(Module):
+    def generate(self, prompt: str) -> str: ...
+
+def freeze(model: Module) -> Module:
+    model.requires_grad_(False)
+    return model
+
+freeze(Llama()).generate("hi")     # mypy: Module has no attribute "generate"
+```
+
+传进去的是 `Llama`，签名却说返回 `Module`，检查器只能按签名来。改成类型变量，并限定它必须是 `Module` 的子类：
+
+```python title='用 bound 限定上界，同时保住具体类型'
+def freeze[M: Module](model: M) -> M:
+    model.requires_grad_(False)      # M 至少是 Module，所以能调用
+    return model
+
+freeze(Llama()).generate("hi")       # OK，返回类型是 Llama
+freeze(3)
+# mypy: Value of type variable "M" of "freeze" cannot be "int"
+```
+
+`M: Module` 叫**上界**（bound），对应 Java 的 `<M extends Module>`。函数只用参数、不返回它时，直接写 `model: Module` 就够了。
+
+### 3. 约束：和 Union 差在哪
+
+`concat` 拼接两段文本，可以都是 `str`，也可以都是 `bytes`，但不能混用。写成联合类型，检查器会认为两个参数可以各取各的：
+
+```python title='Union 允许两个参数类型不同，约束不允许'
+def concat_u(a: str | bytes, b: str | bytes) -> str | bytes:
+    return a + b        # mypy: Unsupported operand types for + ("str" and "bytes")
+
+def concat[T: (str, bytes)](a: T, b: T) -> T:
+    return a + b        # OK
+
+concat("a", "b")        # OK，返回 str
+concat("a", b"b")       # mypy: Value of type variable "T" of "concat" cannot be ...
+```
+
+`T: (str, bytes)` 要求 `T` 在一次调用里只能取其中一个，两个参数因此一定相同。日常代码很少用到它，多数时候要的是上一节的上界。
+
+### 4. type[T]：传类进去，返回它的实例
+
+前面传的都是实例。框架里经常要传**类本身**，由框架来创建实例。注解 `Model` 表示一个实例，`type[Model]` 表示 `Model` 这个类或它的子类：
+
+```python title='type[Model] 接收类，返回值却只剩基类'
+class Model: ...
+
+class Llama(Model):
+    def generate(self) -> str: ...
+
+def build(cls: type[Model]) -> Model:
+    return cls()
+
+build(Llama())             # mypy: incompatible type "Llama"; expected "type[Model]"
+build(Llama).generate()    # mypy: "Model" has no attribute "generate"
+```
+
+第二个错误和 `freeze` 的一样，办法也一样，加一个类型变量：
+
+```python title='type[T] 工厂：传哪个类，就返回哪个类的实例'
+def build[T: Model](cls: type[T]) -> T:
+    return cls()
+
+build(Llama).generate()    # OK，返回类型是 Llama
+```
+
+Java 里对应的参数类型是 `Class<? extends Model>`：
+
+```java title='Java 对应：Class 参数加反射'
+<T extends Model> T build(Class<T> cls) throws Exception {
+    return cls.getDeclaredConstructor().newInstance();
 }
 ```
 
-### 2. bound：类型上界
+Python 的类可以直接调用，不需要反射。
 
-```python title='bound：T 必须是 SupportsFloat 的子类型'
-from typing import TypeVar
+插件注册表里存的就是类，值的类型写 `type[Model]`，写法见[《动态机制（上）》](/python-dynamic-mechanisms-reflection-and-class-creation.html)。
 
-# T 必须是 SupportsFloat 的子类型（即支持 float() 转换的类型）
-T = TypeVar("T", bound="SupportsFloat")
+> [!NOTE] 抽象类不能直接传给 type[T]
+> 参数写成 `type[AbstractModel]`，把抽象类自己传进去，mypy 会报 `Only concrete class can be given where "type[AbstractModel]" is expected`，因为函数里可能会创建它的实例。只想登记、不想创建时，也会遇到这个报错，改返回类型没有用。确认不会实例化，就在这一行加 `# type: ignore[type-abstract]`。
 
-def normalize(value: T) -> float:
-    return float(value) / 100.0
+> [!NOTE] type[Model] 还是 Callable[..., Model]
+> 只需要「调用后得到一个 `Model`」，写 `Callable[..., Model]`，类、工厂函数、`functools.partial` 都能传。还要访问类属性、调用类方法，或者做 `issubclass` 判断，才写 `type[Model]`。
 
-# 更常见的实际用法：bound 到自定义基类
-from torch.nn import Module
-M = TypeVar("M", bound=Module)
+### 5. 自定义泛型类
 
-def freeze(model: M) -> M:
-    """冻结模型参数，返回值类型与传入类型一致"""
-    for p in model.parameters():
-        p.requires_grad_(False)
-    return model
-```
+类也可以带类型变量，常见于容器：
 
-对应 Java 的 `<T extends Number>` 或 `<M extends Module>`。
-
-### 3. 约束到特定类型
-
-```python title='约束到特定类型：StrOrBytes 只能是 str 或 bytes'
-# T 只能是 str 或 bytes，不能是其他类型
-StrOrBytes = TypeVar("StrOrBytes", str, bytes)
-
-def concat(a: StrOrBytes, b: StrOrBytes) -> StrOrBytes:
-    return a + b
-```
-
-这比 `Union[str, bytes]` 更严格：它要求 `a` 和 `b` 必须是**同一个类型**。
-
-### 4. 自定义泛型类
-
-```python title='自定义泛型类 Stack(Generic[T])'
-from typing import TypeVar, Generic
-
-T = TypeVar("T")
-
-class Stack(Generic[T]):
+```python title='泛型类 Stack：创建时确定元素类型'
+class Stack[T]:
     def __init__(self) -> None:
         self._items: list[T] = []
 
@@ -624,260 +650,229 @@ class Stack(Generic[T]):
     def pop(self) -> T:
         return self._items.pop()
 
-stack = Stack[int]()
-stack.push(1)       # OK
-stack.push("a")     # mypy 报错
+s = Stack[int]()
+s.push(1)
+s.push("a")
+# mypy: Argument 1 to "push" of "Stack" has incompatible type "str"; expected "int"
 ```
 
-对应 Java：
+旧写法是 `class Stack(Generic[T])`。和 Java 一样，运行时不检查元素类型，`s.push("a")` 真的执行时会成功。
 
-```java title='Java 对应：Stack<T>'
-public class Stack<T> {
-    private final List<T> items = new ArrayList<>();
+### 6. Self：返回自己这个类的实例
 
-    public void push(T item) { items.add(item); }
-    public T pop() { return items.remove(items.size() - 1); }
-}
+类方法 `load` 返回当前类的实例。返回类型写死成 `"Config"`，子类调用时就不对了：
+
+```python title='返回类型写 Self，子类调用时推断为子类'
+from typing import Self
+
+class Config:
+    @classmethod
+    def load_old(cls) -> "Config":
+        return cls()
+
+    @classmethod
+    def load(cls) -> Self:
+        return cls()
+
+class TrainConfig(Config):
+    lr = 0.1
+
+TrainConfig.load_old().lr      # mypy: "Config" has no attribute "lr"
+TrainConfig.load().lr          # OK，返回类型是 TrainConfig
 ```
 
-### 5. 协变与逆变
+返回 `self` 的链式调用、上下文管理器的 `__enter__`，也用 `Self`。Pydantic 的 `model_validate` 返回的就是 `Self`，所以 `UserModel.model_validate(...)` 会推断成 `UserModel`。
 
-Java 程序员熟悉 `? extends T`（协变）和 `? super T`（逆变）。Python 通过 TypeVar 的参数来表达：
+## 六、协变与逆变
 
-```python title='协变与逆变：covariant=True 与 contravariant=True'
-from typing import TypeVar, Generic
+`int` 可以传给要 `float` 的地方，检查器允许。那么 `list[int]` 能不能传给要 `list[float]` 的地方？
 
-T_co = TypeVar("T_co", covariant=True)      # 协变：只读场景
-T_contra = TypeVar("T_contra", contravariant=True)  # 逆变：只写场景
+### 1. list[int] 为什么不能当 list[float] 传
+
+`pad` 在列表末尾补一个 `0.5`：
+
+```python title='把 list[int] 传给要 list[float] 的函数'
+def pad(xs: list[float]) -> None:
+    xs.append(0.5)
+
+sizes: list[int] = [1, 2]
+pad(sizes)
+print(sizes)        # [1, 2, 0.5]
+range(sizes[2])     # TypeError: 'float' object cannot be interpreted as an integer
 ```
 
-**例子**：一个只读容器 `ReadOnlyList`。
+`pad` 自己没有错，它收到的声明是 `list[float]`，往里加一个小数完全合法。`sizes` 的声明也没有错。问题出在传参那一步：两个名字指向同一个列表，对里面能装什么的约定却不一样。
 
-```python title='只读容器 ReadOnlyList 用协变是安全的'
-from typing import TypeVar, Generic, Iterator
+![两个名字指向同一个列表，pad 写进去的 0.5 出现在 sizes 里](/img/in-post/python-type-expression-and-the-typing-toolbox-list-alias.svg)
 
-T_co = TypeVar("T_co", covariant=True)
+所以检查器在传参的地方就拦下来：
 
-class ReadOnlyList(Generic[T_co]):
-    """只读容器——协变是安全的：ReadOnlyList[Cat] 可以赋值给 ReadOnlyList[Animal]"""
-    def __getitem__(self, index: int) -> T_co: ...
-    def __iter__(self) -> Iterator[T_co]: ...
-
-# 类比 Java: List<? extends Animal>
+```text title='mypy 拦在传参这一步'
+error: Argument 1 to "pad" has incompatible type "list[int]";
+       expected "list[float]"  [arg-type]
+note: "list" is invariant -- see https://mypy.readthedocs.io/…#variance
+note: Consider using "Sequence" instead, which is covariant
 ```
 
-这三个词说的是同一件事：已知 `Cat` 是 `Animal` 的子类型，那么 `容器[Cat]` 和 `容器[Animal]` 之间是什么关系。答案取决于容器对 `T` 做什么：
+`invariant` 就是**不变**：`list[int]` 和 `list[float]` 之间没有任何兼容关系，尽管 `int` 和 `float` 之间有。
+
+### 2. 只读为什么就安全
+
+出错是因为 `pad` 往里写了东西。如果函数只读，就不会有问题：每个元素都是整数，当小数用没有关系。`Sequence` 没有任何写的方法，所以检查器允许：
+
+```python title='只读的 Sequence 允许传 list[int]'
+from collections.abc import Sequence
+
+def total(xs: Sequence[float]) -> float:
+    return sum(xs)
+
+total(sizes)     # OK
+```
+
+`Sequence[int]` 可以当作 `Sequence[float]`，方向和元素类型一致，这叫**协变**。
+
+实际写代码时记住一条就够了：**参数只读，就写 `Sequence`、`Mapping`、`Iterable`**。它们能接收的更多，也不会触发上一节的报错。
+
+### 3. 回调的参数为什么反过来
+
+函数的参数类型，方向是相反的。`on_err` 会用一个 `ValueError` 去调用传进来的回调：
+
+```python title='回调能处理的范围，可以更宽，不能更窄'
+from collections.abc import Callable
+
+def on_err(cb: Callable[[ValueError], None]) -> None:
+    cb(ValueError("bad"))
+
+def wide(e: Exception) -> None: ...        # 什么异常都能处理
+def narrow(e: UnicodeError) -> None: ...   # 只会处理编码错误
+
+on_err(wide)       # OK
+on_err(narrow)     # mypy: incompatible type "Callable[[UnicodeError], None]"
+```
+
+`Exception` 是 `ValueError` 的父类，`UnicodeError` 是它的子类。能处理所有异常的函数，当然能处理 `ValueError`；只会处理编码错误的函数，收到一个普通的 `ValueError` 就可能出错。
+
+![on_err 送出一个 ValueError：参数更宽的回调接得住，更窄的接不住](/img/in-post/python-type-expression-and-the-typing-toolbox-callback.svg)
+
+需要「接收 `ValueError` 的回调」，可以给「接收 `Exception` 的回调」。类型变宽了反而兼容，方向和元素类型相反，这叫**逆变**。
+
+### 4. 三种关系合起来看
 
 ```mermaid
-%% 图：协变、逆变与不变：元素类型的子类关系怎样传到容器类型上
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：不变、协变与逆变：元素类型的兼容关系怎样传到外层类型
 flowchart TB
-    subgraph E["元素类型"]
+    subgraph CO["协变：只读，方向相同"]
         direction LR
-        CAT["Cat"] -- "是子类型" --> ANI["Animal"]
+        A1["Sequence#91;int#93;"] -->|"可以当作"| A2["Sequence#91;float#93;"]
     end
-    subgraph CO["协变：只往外读 T"]
+    subgraph CT["逆变：回调的参数，方向相反"]
         direction LR
-        RC["ReadOnlyList#91;Cat#93;"] -- "可以当作" --> RA["ReadOnlyList#91;Animal#93;"]
+        B1["Callable#91;#91;Exception#93;, None#93;"] -->|"可以当作"| B2["Callable#91;#91;ValueError#93;, None#93;"]
     end
-    subgraph CT["逆变：只往里写 T"]
+    subgraph IV["不变：既读又写，互不兼容"]
         direction LR
-        SA["Sink#91;Animal#93;"] -- "可以当作" --> SC["Sink#91;Cat#93;"]
+        C1["list#91;int#93;"] -.-|"不能互换"| C2["list#91;float#93;"]
     end
-    subgraph IV["不变：既读又写 T"]
-        direction LR
-        LC["list#91;Cat#93;"] -. "互不兼容" .- LA["list#91;Animal#93;"]
-    end
-    E ~~~ CO ~~~ CT ~~~ IV
+    CO ~~~ CT ~~~ IV
 ```
 
-**说明**：
-
-1. **协变，方向相同**。需要 `ReadOnlyList[Animal]` 的代码只会从里面**读**出元素、当作 `Animal` 用；给它一个装满 `Cat` 的列表，读出来的每一个都确实是 `Animal`，不会出错。
-2. **逆变，方向反过来**。设 `Sink[T]` 只有一个 `send(item: T)` 方法。需要 `Sink[Cat]` 的代码只会往里**写** `Cat`；一个能接收任意 `Animal` 的 `Sink[Animal]` 当然也能接收 `Cat`，所以 `Sink[Animal]` 可以顶替 `Sink[Cat]`。函数参数是最常见的逆变位置：`Callable[[Animal], None]` 可以赋给 `Callable[[Cat], None]`。
-3. **不变，互不兼容**。`list` 既能读又能写。如果允许把 `list[Cat]` 当作 `list[Animal]`，接收方就能合法地 `append(Dog())`，原来那个只该装 `Cat` 的列表里混进了一只 `Dog`；反过来把 `list[Animal]` 当作 `list[Cat]`，读出来的又可能不是 `Cat`。两个方向都不安全，所以 `list[T]`、`dict[K, V]` 都是不变的；只读的 `Sequence[T]`、`Mapping[K, V]` 的值类型才是协变的。
-
-| | 协变 (covariant) | 逆变 (contravariant) | 不变 (invariant) |
+| 关系 | 什么时候 | 例子 | Java 对应 |
 |---|---|---|---|
-| Java | `? extends T` | `? super T` | `T` (默认) |
-| Python 旧语法 | `TypeVar(..., covariant=True)` | `TypeVar(..., contravariant=True)` | `TypeVar(...)` (默认) |
-| Python 3.12+ | 类型参数后加 `+` | 类型参数后加 `-` | 无标记 |
-| 适用场景 | 只读/生产者 | 只写/消费者 | 可读可写 |
+| 协变 | 只从里面读 | `Sequence`、`Iterable`、`Mapping` 的值 | `? extends T` |
+| 逆变 | 只往里面送 | `Callable` 的参数 | `? super T` |
+| 不变 | 又读又写 | `list`、`dict`、`set` | 默认 |
 
-Table: 协变、逆变、不变：Java 与 Python 的写法
+Table: 协变、逆变与不变
 
-在实践中，很少需要手动声明协变/逆变——Protocol 中类型检查器会自动推断。主要在定义泛型容器/接口类时才需要关心。
+Java 由使用方在传参处写通配符，Python 由定义容器的一方决定，使用方不用写。
 
-### 6. Python 3.12+ 的泛型新语法
+> [!NOTE] 自己定义泛型接口时，方向怎么声明
+> 3.12 的写法不用声明，检查器按 `T` 出现的位置推断。下面的 `T` 只出现在返回值上，推断为协变：
+>
+> ```python
+> class Reader[T](Protocol):
+>     def read(self) -> T: ...
+> ```
+>
+> 旧写法要自己声明：`T_co = TypeVar("T_co", covariant=True)`，逆变是 `contravariant=True`。忘了写，mypy 会提示 `Invariant type variable "T" used in protocol where covariant one is expected`。名字以 `_co`、`_contra` 结尾只是习惯。
 
-Python 3.12 引入了更简洁的泛型语法，不再需要手动创建 `TypeVar`。上面的所有写法都有对应的新形式：
+## 七、函数的类型
 
-```python title='Python 3.12 的新泛型语法与旧写法对照'
-# === 旧写法 ===
-from typing import TypeVar, Generic
+### 1. Callable：回调的签名
 
-T = TypeVar("T")
+参数是一个函数时，用 `Callable[[参数类型], 返回类型]` 写明它的签名：
 
-class Stack(Generic[T]):
-    def push(self, item: T) -> None: ...
-    def pop(self) -> T: ...
+```python title='Callable 写明回调要接收什么、返回什么'
+from collections.abc import Callable
 
-def first(items: list[T]) -> T:
-    return items[0]
-
-# === 新写法：Python 3.12+ ===
-class Stack[T]:
-    def push(self, item: T) -> None: ...
-    def pop(self) -> T: ...
-
-def first[T](items: list[T]) -> T:
-    return items[0]
-
-# 带 bound 约束
-def freeze[M: Module](model: M) -> M:
-    for p in model.parameters():
-        p.requires_grad_(False)
-    return model
-
-# 协变/逆变：PEP 695 语法**没有** +T / -T 这种写法（那是 Kotlin / Scala 的，写了是 SyntaxError，3.12 实测）
-# 变性由类型检查器根据 T 在类里的用法自动推断——只在返回位置出现即协变，只在参数位置出现即逆变
-class ReadOnlyList[T]:      # 检查器推断为协变（对应旧写法 TypeVar('T', covariant=True)）
-    def __getitem__(self, index: int) -> T: ...
-
-class WriteOnlyList[T]:     # 检查器推断为逆变（对应旧写法 contravariant=True）
-    def append(self, item: T) -> None: ...
-```
-
-新语法更接近 Java 和 TypeScript 的泛型声明方式。如果项目目标版本 >= 3.12，推荐使用。不过截至目前，大多数主流项目（PyTorch、vLLM、Pydantic）仍使用旧语法以兼容 3.10/3.11。
-
-### 7. 真实项目中的 TypeVar 与泛型
-
-```python title='真实项目里的 TypeVar：SQLAlchemy Session.get 的 bound'
-# SQLAlchemy: sqlalchemy/orm/session.py
-# Session.get() 使用 TypeVar + bound 确保返回值类型安全
-_O = TypeVar("_O", bound=object)
-
-class Session:
-    def get(self, entity: type[_O], ident: Any) -> _O | None:
-        # 返回类型和传入的 entity 类型一致
-        ...
-
-# 用法：类型检查器能推断 user 的类型
-user = session.get(User, 42)  # user: User | None
-
-# vLLM: vllm/v1/utils.py — 泛型工具类
-T = TypeVar("T")
-
-class CpuGpuBuffer(Generic[T]):
-    """在 CPU 和 GPU 之间同步的缓冲区"""
-    def __init__(self, *size: int, dtype: torch.dtype, device: torch.device): ...
-    def get_cpu_value(self) -> T: ...
-    def get_gpu_value(self) -> T: ...
-
-# 调用方指定具体类型后，类型检查器自动推断返回值：
-buf = CpuGpuBuffer[torch.Tensor](1024, dtype=torch.float32, device="cuda:0")
-cpu_val = buf.get_cpu_value()   # cpu_val: torch.Tensor（自动推断）
-gpu_val = buf.get_gpu_value()   # gpu_val: torch.Tensor
-
-# typing 模块标准库自身就是 TypeVar 协变/逆变的最大用户
-# typing.py
-T_co = TypeVar("T_co", covariant=True)
-
-class Iterator(Iterable[T_co]):
-    """Iterator 是协变的：Iterator[Cat] 可以赋值给 Iterator[Animal]"""
-    @abstractmethod
-    def __next__(self) -> T_co: ...
-```
-
-## 五、函数类型：Callable、ParamSpec 与 Concatenate
-
-### 1. Callable：函数类型
-
-**基本用法**
-
-```python title='Callable 基本用法：Callable[[int, int], int]'
-from typing import Callable
-
-# 接受两个 int 参数，返回 int 的函数
 def apply(fn: Callable[[int, int], int], a: int, b: int) -> int:
     return fn(a, b)
 
-apply(lambda x, y: x + y, 1, 2)  # OK
+apply(max, 1, 2)    # OK
+apply(len, 1, 2)    # mypy: incompatible type "Callable[[Sized], int]"
 ```
 
-对应 Java：
+不关心参数时写 `Callable[..., int]`，三个点表示任意参数，传参时也就不再检查。
 
-```java title='Java 对应：BiFunction 函数式接口'
-// Java: 函数式接口
-int apply(BiFunction<Integer, Integer, Integer> fn, int a, int b) {
-    return fn.apply(a, b);
-}
+`Callable` 写不出关键字参数和默认值。需要时改用[第八章](#八接口abc-与-protocol)的 `Protocol`，在里面定义 `__call__`。
+
+### 2. overload：参数不同，返回类型不同
+
+`fetch` 按 `as_json` 返回字典或者字符串：
+
+```python title='返回类型写成联合，调用方每次都要再判断'
+def fetch(url: str, as_json: bool = False) -> dict[str, int] | str: ...
+
+fetch("u").upper()
+# mypy: Item "dict[str, int]" of "dict[str, int] | str" has no attribute "upper"
 ```
 
-**更灵活的可调用类型**
+写代码的人知道没有传 `as_json` 时一定返回字符串，但签名没有说。`overload` 把两种对应关系分别写出来：
 
-`Callable[[int, int], int]` 无法表达 keyword-only 参数、默认值等复杂签名。如果需要精确描述，使用 Protocol：
+```python title='用 overload 写出参数和返回类型的对应关系'
+from typing import Literal, overload
 
-```python title='用 Protocol 的 __call__ 描述复杂签名'
-from typing import Protocol
+@overload
+def fetch(url: str, as_json: Literal[True]) -> dict[str, int]: ...
+@overload
+def fetch(url: str, as_json: Literal[False] = False) -> str: ...
 
-class Comparator(Protocol):
-    def __call__(self, a: str, b: str, *, reverse: bool = False) -> int: ...
+def fetch(url: str, as_json: bool = False) -> dict[str, int] | str:
+    return {"n": 1} if as_json else "text"
 
-def sort_with(items: list[str], cmp: Comparator) -> list[str]:
-    ...
+fetch("u").upper()        # OK，返回 str
+fetch("u", True)["n"]     # OK，返回 dict
 ```
 
-**任意参数的 Callable**
+带 `@overload` 的几个只给检查器看，运行时只有最后一个。这和 Java 的重载不同，Java 的每个重载都是一个真正的方法。
 
-```python title='任意参数的 Callable[..., None]'
-from typing import Callable
+PyTorch 优化器的 `step` 也是这样写的（v2.14.0，`torch/optim/optimizer.py`）：不传 `closure` 返回 `None`，传了就返回 loss：
 
-# 接受任意参数的函数
-handler: Callable[..., None]  # ... 表示"任意参数"
+```python title='PyTorch 的 Optimizer.step（节选）'
+@overload
+def step(self, closure: None = None) -> None: ...
+
+@overload
+def step(self, closure: Callable[[], float]) -> float: ...
 ```
 
-**真实项目中的 Callable**
+返回类型不随参数变化时，不需要 `overload`，一个签名加默认值就够了。
 
-```python title='真实项目里的 Callable：Optimizer.step 的 closure 与 use_tqdm'
-# PyTorch: torch/optim/optimizer.py
-# 优化器的 step() 接受一个 closure 参数（用于重新计算 loss）
-class Optimizer:
-    def step(self, closure: Callable[[], float] | None = None) -> float | None:
-        ...
+> [!WARNING] 传变量时可能一个都匹配不上
+> 上面两个签名只接收字面量 `True` 和 `False`。调用方写 `fetch("u", flag)`，`flag` 是一个 `bool` 变量时，mypy 报 `No overload variant of "fetch" matches argument types "str", "bool"`。要支持这种调用，得再加一个 `as_json: bool`、返回联合类型的签名。
 
-# vLLM: vllm/entrypoints/llm.py
-# use_tqdm 参数既接受 bool，也接受自定义的 tqdm 工厂函数
-class LLM:
-    def generate(
-        self,
-        prompts: PromptType | Sequence[PromptType],
-        sampling_params: SamplingParams | None = None,
-        *,
-        use_tqdm: bool | Callable[..., tqdm] = True,  # Callable[..., tqdm]
-    ) -> list[RequestOutput]: ...
+### 3. 装饰器丢了什么
 
-# FastAPI: fastapi/params.py
-# Depends 接受一个 Callable 作为依赖注入的工厂函数
-class Depends:
-    def __init__(
-        self,
-        dependency: Callable[..., Any] | None = None,
-        *,
-        use_cache: bool = True,
-    ): ...
-```
+给 `add` 加一个打印日志的装饰器，然后少传一个参数：
 
-### 2. ParamSpec 与 Concatenate：保留装饰器的类型信息
-
-**问题：装饰器吃掉了类型信息**
-
-```python title='无类型的装饰器 logged：吃掉了原函数的签名'
+```python title='没有注解的装饰器，参数写错也查不出来'
 from functools import wraps
 
 def logged(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
-        print(f"Calling {fn.__name__}")
+        print(f"calling {fn.__name__}")
         return fn(*args, **kwargs)
     return wrapper
 
@@ -885,130 +880,73 @@ def logged(fn):
 def add(a: int, b: int) -> int:
     return a + b
 
-# 问题：类型检查器认为 add 的签名变成了 (*args, **kwargs) -> Any
-# 原始的 (a: int, b: int) -> int 信息丢失了
+add("x")     # mypy 不报错
+# 运行时：TypeError: add() missing 1 required positional argument: 'b'
 ```
 
-**ParamSpec 解决方案**
+`add` 本来写了完整的注解。加上装饰器后，mypy 看到的 `add` 是 `Any`，因为 `logged` 没有说自己返回什么。
 
-```python title='用 ParamSpec 透传被装饰函数的完整签名'
-from typing import ParamSpec, TypeVar, Callable
-from functools import wraps
+第一个想到的改法是给装饰器标上 `Callable`，用 `R` 连起返回类型：
 
-P = ParamSpec("P")
-R = TypeVar("R")
+```python title='用 Callable[..., R]：返回类型保住了，参数还是不检查'
+from collections.abc import Callable
+from typing import Any
 
-def logged(fn: Callable[P, R]) -> Callable[P, R]:
+def logged[R](fn: Callable[..., R]) -> Callable[..., R]:
     @wraps(fn)
-    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        print(f"Calling {fn.__name__}")
+    def wrapper(*args: Any, **kwargs: Any) -> R:
+        print(f"calling {fn.__name__}")
         return fn(*args, **kwargs)
     return wrapper
-
-@logged
-def add(a: int, b: int) -> int:
-    return a + b
-
-# 现在类型检查器知道 add 仍然是 (a: int, b: int) -> int
 ```
 
-`ParamSpec` 捕获了被装饰函数的**完整参数签名**并透传出来。
+现在检查器知道 `add` 返回 `int`，但参数是 `...`，`add("x")` 仍然不报错。
 
-**Concatenate：装饰器添加参数**
+### 4. ParamSpec：把参数表整个带过去
 
-如果装饰器需要在原始函数前面添加参数：
+缺的是一个能代表「整个参数表」的变量。`T` 只能代表一个类型，`**P` 代表一组参数，包括名字、默认值和关键字参数：
 
-```python title='Concatenate：装饰器在前面添加 Request 参数'
-from typing import Callable, Concatenate, ParamSpec, TypeVar
-
-P = ParamSpec("P")
-R = TypeVar("R")
-
-def with_request(
-    fn: Callable[Concatenate[Request, P], R]
-) -> Callable[P, R]:
+```python title='用 ParamSpec 保住完整的参数表'
+def logged[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
     @wraps(fn)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        request = get_current_request()
-        return fn(request, *args, **kwargs)
+        print(f"calling {fn.__name__}")
+        return fn(*args, **kwargs)
     return wrapper
-
-@with_request
-def handle(request: Request, user_id: int) -> Response:
-    ...
-
-# 装饰后：handle(user_id: int) -> Response
-# request 参数被装饰器自动注入了
 ```
 
-Java 没有对应概念——Java 的注解处理器不会改变方法签名。
+装饰后的 `add` 仍是 `(a: int, b: int) -> int`，两个错误都查得出来：
 
-**真实项目中的 ParamSpec**
+```text title='参数少了、类型错了，mypy 都能指出'
+error: Missing positional argument "b" in call to "add"  [call-arg]
+error: Argument 1 to "add" has incompatible type "str"; expected "int"  [arg-type]
+```
 
-```python title='真实项目里的 ParamSpec：Tenacity 的 retry'
-# Tenacity（重试库）: tenacity/__init__.py
-# retry 装饰器用 ParamSpec 保留原始函数签名
-from typing import ParamSpec, TypeVar, Callable
-P = ParamSpec("P")
-R = TypeVar("R")
+![三种装饰器写法各保住了 add 签名的哪一部分](/img/in-post/python-type-expression-and-the-typing-toolbox-paramspec.svg)
 
-class Retrying:
-    def __call__(self, fn: Callable[P, R]) -> Callable[P, R]:
-        @wraps(fn)
-        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-            ...  # 重试逻辑
+vLLM 查询 GPU 信息的函数都加了这样一个装饰器：进函数前初始化 NVML，出来时关闭（v0.35.0，`vllm/platforms/cuda.py`）。`_P` 和 `_R` 是旧写法的 `ParamSpec("_P")` 和 `TypeVar("_R")`：
+
+```python title='vLLM 的 with_nvml_context'
+def with_nvml_context(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    @wraps(fn)
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        pynvml.nvmlInit()
+        try:
             return fn(*args, **kwargs)
-        return wrapper
+        finally:
+            pynvml.nvmlShutdown()
 
-# Celery（任务队列）: celery/app/task.py 风格
-# 异步任务装饰器保留函数签名
-def task(fn: Callable[P, R]) -> Task[P, R]:
-    ...
-
-# Pydantic-AI: 用 ParamSpec 在 pydantic_ai 的 agent 装饰器中保留工具函数签名
-from typing_extensions import ParamSpec
-P = ParamSpec("P")
+    return wrapper
 ```
 
-`ParamSpec` 是装饰器密集型项目的"救星"——Python 生态有大量装饰器（retry、cache、trace、auth），没有 `ParamSpec` 之前类型信息全部丢失。
+### 5. Concatenate：装饰器替调用方填掉一个参数
 
-**AI-Infra 中的 ParamSpec 与 Concatenate**
+分布式训练里，很多函数的第一个参数是当前进程的编号 `rank`。装饰器可以自动填上，调用方就不用传：
 
-在 AI Infra 中，装饰器模式无处不在：训练循环的 hook、性能分析、分布式通信包装、自动混合精度等等。`ParamSpec` 和 `Concatenate` 让这些装饰器不再是类型信息的黑洞。
+```python title='with_rank 填掉第一个参数'
+from typing import Concatenate
 
-```python title='AI-Infra 里的 ParamSpec 与 Concatenate：性能分析、分布式包装、AMP'
-from typing import ParamSpec, TypeVar, Callable, Concatenate
-from functools import wraps
-
-P = ParamSpec("P")
-R = TypeVar("R")
-
-# 场景一：PyTorch 风格的性能分析装饰器
-# 包装任意函数，记录 CUDA 事件耗时，但不改变函数签名
-def cuda_timer(fn: Callable[P, R]) -> Callable[P, R]:
-    @wraps(fn)
-    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        start = torch.cuda.Event(enable_timing=True)
-        end = torch.cuda.Event(enable_timing=True)
-        start.record()
-        result = fn(*args, **kwargs)
-        end.record()
-        torch.cuda.synchronize()
-        print(f"{fn.__name__}: {start.elapsed_time(end):.2f}ms")
-        return result
-    return wrapper
-
-@cuda_timer
-def forward_pass(model: nn.Module, x: torch.Tensor) -> torch.Tensor:
-    return model(x)
-
-# 类型检查器知道 forward_pass 仍然是 (nn.Module, torch.Tensor) -> torch.Tensor
-
-# 场景二：Concatenate——自动注入分布式 rank 参数
-def with_rank(
-    fn: Callable[Concatenate[int, P], R]
-) -> Callable[P, R]:
-    """自动在第一个参数注入当前进程的 rank"""
+def with_rank[**P, R](fn: Callable[Concatenate[int, P], R]) -> Callable[P, R]:
     @wraps(fn)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
         rank = torch.distributed.get_rank()
@@ -1017,336 +955,70 @@ def with_rank(
 
 @with_rank
 def log_metrics(rank: int, loss: float, step: int) -> None:
-    if rank == 0:  # 只在主进程打印
-        print(f"Step {step}: loss={loss:.4f}")
+    if rank == 0:
+        print(f"step {step}: loss={loss:.4f}")
 
-# 装饰后签名变为：log_metrics(loss: float, step: int) -> None
-# rank 被自动注入，调用方不需要传
-log_metrics(loss=0.5, step=100)
+log_metrics(0.5, 100)       # OK，签名变成 (loss: float, step: int)
+log_metrics(0, 0.5, 100)    # mypy: Too many arguments for "log_metrics"
 ```
 
-这在分布式训练框架中特别有用——很多函数需要 `rank`/`world_size`/`device` 等上下文参数，通过 `Concatenate` 装饰器自动注入后，调用方的代码更干净，类型检查也不会丢失。
+`Concatenate[int, P]` 把参数表拆成两段：开头是一个 `int`，剩下的是 `P`。装饰器返回的函数只有 `P`，开头那个参数就从签名里去掉了。
 
-## 六、类与接口：`type[C]`、ABC 与 Protocol
+PyTorch 用它的方式略有不同：输入和输出都写 `Concatenate[_TensorLike, _P]`，参数没有变少，只是要求第一个参数必须是张量（v2.14.0，`torch/_tensor.py`）。
 
-### 1. `type[C]`：类对象本身
+## 八、接口：ABC 与 Protocol
 
-[第五章](#五函数类型callableparamspec-与-concatenate)的 `Callable` 描述"可以被调用的东西"。而在 Python 里，**类本身就是一个可以被调用的对象**——调用它会返回实例。给类对象本身写类型，用的注解是 `type[C]`。
+### 1. ABC：没有实现全，就不能创建
 
-**实例 vs 类对象**
+推理引擎可以把模型放在一个进程、多个进程或者 Ray 集群上执行。vLLM 为此定义了一个抽象基类 `Executor`，每种方式写一个子类。它的骨架是这样的（v0.35.0，`vllm/v1/executor/abstract.py`）：
 
-```python title='实例与类对象：Model 与 type[Model]'
-class Model: ...
+```python title='vLLM 的 Executor（节选）'
+class Executor(ABC):
+    @abstractmethod
+    def _init_executor(self) -> None:
+        raise NotImplementedError
 
-def run(m: Model) -> None: ...        # 参数是"一个 Model 实例"
-def build(c: type[Model]) -> Model:   # 参数是"Model 这个类本身"
-    return c()                        # 检查器知道调用它得到 Model 实例
-
-run(Model())      # OK
-run(Model)        # 错误：期望实例，给了类
-build(Model)      # OK
-build(Model())    # 错误：期望类，给了实例
+    @abstractmethod
+    def check_health(self) -> None:
+        """Checks if the executor is healthy. If not, it should raise an
+        exception."""
+        raise NotImplementedError
 ```
 
-`type[C]` 也接受 `C` 的**任意子类**（协变）：
+写子类时漏了一个方法，创建实例就会失败。用一个缩小的例子来试：
 
-```python title='type[C] 也接受子类：build(LlamaModel)'
-class LlamaModel(Model): ...
-
-build(LlamaModel)   # OK，type[LlamaModel] 是 type[Model] 的子类型
-```
-
-不带参数的裸 `type` 表示"任意类"，等价于 `type[Any]`——和裸 `list` 一样，属于放弃了类型信息的写法，尽量避免。
-
-对应 Java：
-
-```java title='Java 对应：Class<? extends Model>'
-// Java: Class<T> 就是 type[C] 的对应物
-Model build(Class<? extends Model> cls) throws Exception {
-    return cls.getDeclaredConstructor().newInstance();
-}
-```
-
-| Python | Java | 说明 |
-| :--- | :--- | :--- |
-| `Model` | `Model` | 实例类型 |
-| `type[Model]` | `Class<? extends Model>` | 类对象，含子类 |
-| `type` / `type[Any]` | `Class<?>` | 任意类 |
-| `c()` | `cls.getDeclaredConstructor().newInstance()` | Python 里类天生可调用 |
-| `type(x)` | `x.getClass()` | 取运行时类型 |
-| `issubclass(a, b)` | `b.isAssignableFrom(a)` | 子类判定 |
-| `isinstance(x, C)` | `C.isInstance(x)` / `instanceof` | 实例判定 |
-
-Table: 实例类型与类对象类型：Python 与 Java 对照
-
-两个实质差异：
-
-1. **构造是一等操作。** Java 拿到 `Class<T>` 后要经过反射才能 `newInstance()`，还要处理一堆受检异常；Python 里 `c()` 就是普通调用，类型检查器甚至会**校验构造参数**——传错参数是静态错误，不是运行时才炸的 `NoSuchMethodException`。
-2. **类对象本身就是运行时令牌。** Java 的 `Class<T>` 常被用作"运行时类型令牌"（比如 `Gson.fromJson(json, Foo.class)`），因为泛型被擦除后，方法体里不能直接取得 `T` 对应的类对象。Python 的类本来就是普通对象，直接把 `Foo` 传进去即可，`type[C]` 只是给这个参数写上静态约束：它要"一个类，而不是一个实例"。这不代表所有实例都会记住泛型实参：`list[int]` 这类声明可从注解中读取（见[《类型信息的分发与消费》第四章](/python-type-information-distribution-and-consumption.html#四类型信息消费层下动态消费运行时如何读取类型注解)），`[1, 2]` 本身却不记得元素类型。部分用户自定义泛型实例可能有 `__orig_class__` 元数据，但不能把它当作通用保证，更不会因此自动检查放进去的值。
-
-**典型用途：工厂与注册表**
-
-`type[C]` 最常见的场景是把类当作值来传递和存储：
-
-```python title='泛型工厂：create(cls: type[T]) -> T'
-from typing import TypeVar
-
-T = TypeVar("T", bound=Model)
-
-# 泛型工厂：输入什么类，就返回什么类的实例
-def create(cls: type[T], **kwargs) -> T:
-    return cls(**kwargs)
-
-model = create(LlamaModel, hidden_size=4096)   # 推断为 LlamaModel，不是 Model
-```
-
-这里 `type[T]` 和 `TypeVar` 的配合是关键。如果写成 `def create(cls: type[Model]) -> Model`，返回值就退化成基类，调用方拿不到子类特有的方法。**这与 Java 里 `<T> T create(Class<T> cls)` 而不是 `Model create(Class<?> cls)` 是完全相同的动机。**
-
-注册表则是插件化架构的基础形态：
-
-```python title='注册表：dict[str, type[Model]] 与保留类型的 register 装饰器'
-_REGISTRY: dict[str, type[Model]] = {}
-
-def register(name: str) -> Callable[[type[T]], type[T]]:
-    def decorator(cls: type[T]) -> type[T]:
-        _REGISTRY[name] = cls
-        return cls                    # 装饰器必须原样返回类
-    return decorator
-
-@register("llama")
-class LlamaModel(Model): ...
-
-def load(name: str) -> Model:
-    return _REGISTRY[name]()
-```
-
-注意装饰器的签名 `Callable[[type[T]], type[T]]`——**接收类、返回类**。写成 `Callable[[type], type]` 会丢失具体类型，被装饰的类在下游就变成了 `type[Any]`。
-
-**`type[C]` vs `Callable[..., C]`**
-
-两者都能表达"能造出 C 的东西"，但语义不同：
-
-```python title='type[Model] 与 Callable[..., Model] 的语义差别'
-from collections.abc import Callable
-from functools import partial
-
-class Model:
-    def __init__(self, size: int = 1) -> None:
-        self.size = size
-
-def a(factory: type[Model]) -> Model:          # 必须是类
-    return factory()
-
-def b(factory: Callable[..., Model]) -> Model: # 类或函数都行
-    return factory()
-
-a(Model)                       # OK
-b(Model)                       # OK：类也是可调用对象
-b(partial(Model, size=8))      # OK：只要调用结果是 Model
-a(partial(Model, size=8))      # 静态类型错误：partial 不是类；解释器仍可调用
-```
-
-- 需要访问**类属性、classmethod 或做 `issubclass` 判断**时，必须用 `type[C]`；
-- 只关心"能调用出实例"，允许传入 `functools.partial`、lambda 或工厂函数时，用 `Callable[..., C]` 更宽松。
-
-一个常见坑：**抽象类不满足 `type[C]` 的可实例化预期**。mypy 会对下面这段报 `Only concrete class can be given where "type[AbstractModel]" is expected`：
-
-```python title='抽象类不满足 type[C]：mypy 的 Only concrete class 报错'
+```python title='漏了 check_health，创建实例时报错'
 from abc import ABC, abstractmethod
 
-class AbstractModel(ABC):
+class Executor(ABC):
     @abstractmethod
-    def forward(self) -> None: ...
-
-def build(cls: type[AbstractModel]) -> AbstractModel:
-    return cls()
-
-build(AbstractModel)     # mypy 报错：抽象类不能实例化
-```
-
-这其实是件好事——静态检查器帮你拦住了 `TypeError: Can't instantiate abstract class`。如果确实只想传递类而不实例化（比如存进注册表），把返回类型改成 `type[AbstractModel]` 即可。
-
-**classmethod 与 `Self`**
-
-classmethod 的第一个参数 `cls` 隐式就是 `type[Self]`，所以通常不需要显式标注：
-
-```python title='classmethod 的 cls 隐式是 type[Self]'
-from typing import Self
-
-class Config:
-    @classmethod
-    def from_dict(cls, data: dict) -> Self:    # cls 隐式是 type[Self]
-        return cls(**data)
-
-class TrainConfig(Config): ...
-
-cfg = TrainConfig.from_dict({})   # 推断为 TrainConfig，不是 Config
-```
-
-用 `Self` 而不是 `Config` 作返回类型，子类才能拿到正确的推断结果（`Self` 见[第九章](#3-self311)）。这解决的正是 Java 里"自限定泛型" `class Config<T extends Config<T>>` 那套笨重写法要解决的问题。
-
-**与元类的关系**
-
-`type` 除了作为注解，它本身还是 **Python 中所有类的类**——这就是元类的起点：
-
-```python title='type 是所有类的类：type(Model())、type(Model)、type(type)'
-class Model: ...
-
-type(Model())      # <class 'Model'>       实例的类型是类
-type(Model)        # <class 'type'>        类的类型是 type
-type(type)         # <class 'type'>        type 是自己的实例，递归终点
-```
-
-所以自定义元类都写成 `class Meta(type)`：元类就是"类的类"，继承 `type` 才能拦截类的创建过程。Pydantic 的 `ModelMetaclass` 正是这么来的（见[《类型信息的分发与消费》第四章](/python-type-information-distribution-and-consumption.html#四类型信息消费层下动态消费运行时如何读取类型注解) §2）。
-
-两个用法之间的桥梁是：**如果一个类的元类是 `Meta`，那么这个类对象的类型就是 `Meta`**，可以直接用来注解：
-
-```python title='用元类 Meta 直接注解类对象'
-class Meta(type): ...
-class Base(metaclass=Meta): ...
-
-def configure(cls: Meta) -> None:     # 只接受元类为 Meta 的类
-    ...
-```
-
-> **注意区分两个 `type`**：内置的 `type`（本节讨论的类对象），和 Python 3.12 引入的软关键字 `type`（用于声明类型别名，如 `type Vector = list[float]`，见[第九章](#4-typealias310与-type-语句312)）。两者拼写相同但毫无关系，靠语法位置区分。
-
-**版本说明**
-
-`typing.Type[C]` 从 Python 3.9 起被内置的 `type[C]` 取代（PEP 585），新代码一律用小写。这和 `List` → `list`、`Dict` → `dict` 是同一次演进。
-
-**真实项目中的 `type[C]`**
-
-```python title='真实项目里的 type[C]：transformers AutoConfig 与 vLLM 模型注册表'
-# transformers: transformers/models/auto/configuration_auto.py
-# AutoConfig 的核心是一张 "模型类型字符串 -> 配置类" 的注册表，
-# from_pretrained 读到 config.json 里的 model_type 后据此查表并实例化
-CONFIG_MAPPING_NAMES: OrderedDict[str, str] = ...   # 惰性加载，值是类名
-# 实际查表后得到的就是 type[PretrainedConfig]
-
-# vLLM: vllm/model_executor/models/registry.py
-# 架构名（来自 HF config 的 architectures 字段）-> 模型实现类
-class _ModelRegistry:
-    models: dict[str, _BaseRegisteredModel]
-
-    def register_model(self, model_arch: str, model_cls: type[nn.Module]) -> None:
-        ...
-
-    def resolve_model_cls(self, architectures: str | list[str]) -> tuple[type[nn.Module], str]:
-        ...
-
-# Starlette: starlette/applications.py
-# 异常处理器注册：键可以是异常类本身，也可以是 HTTP 状态码
-def add_exception_handler(
-    self,
-    exc_class_or_status_code: type[Exception] | int,
-    handler: Callable[[Request, Exception], Response],
-) -> None: ...
-
-# Pydantic: pydantic/main.py
-# model_validate 是 classmethod，返回 Self 而非 BaseModel，
-# 这样 MyModel.model_validate(...) 才能推断成 MyModel
-class BaseModel:
-    @classmethod
-    def model_validate(cls, obj: Any, *, strict: bool | None = None) -> Self: ...
-```
-
-这几个例子体现了同一个模式：**框架把"用户提供的类"当作数据存起来，在运行时按需实例化**。这正是 Python 插件化架构的骨架——注册表的值类型永远是 `type[SomeBase]`，而不是 `SomeBase`。Java 里对应的是 Spring 的 `BeanDefinition` 持有 `Class<?>`、或 SPI 的 `ServiceLoader<S>`。
-
-### 2. ABC 与 Protocol：接口的两种方式
-
-Python 定义"接口"有两种机制：**ABC（抽象基类）**和 **Protocol（协议）**。它们的定位不同，适用场景不同，理解两者的区别是读懂 AI Infra 源码的关键。
-
-**ABC：抽象基类（名义类型）**
-
-ABC（Abstract Base Class）来自标准库的 `abc` 模块，对应 Java 的 `abstract class` + `interface`。
-
-```python title='ABC 抽象基类：Animal 与 @abstractmethod'
-from abc import ABC, abstractmethod
-
-class Animal(ABC):
-    @abstractmethod
-    def speak(self) -> str:
-        """子类必须实现此方法"""
-        ...
-
-    def breathe(self) -> str:
-        """可以提供默认实现"""
-        return "breathing..."
-
-class Dog(Animal):
-    def speak(self) -> str:
-        return "Woof!"
-
-# 如果忘记实现抽象方法，实例化时立刻报 TypeError
-class BadAnimal(Animal):
-    pass
-
-BadAnimal()  # TypeError: Can't instantiate abstract class BadAnimal
-             # with abstract method speak
-```
-
-**真实项目中的 ABC**
-
-ABC 在主流框架中大量使用，特别是作为**框架基类**：
-
-```python title='真实项目里的 ABC：PyTorch nn.Module 与 collections.abc'
-# PyTorch: torch/nn/modules/module.py
-# nn.Module 继承了 ABC——这是 PyTorch 整个模型体系的根基
-class Module:
-    # 虽然 Module 没有直接写 (ABC)，但它的 forward 方法
-    # 通过 raise NotImplementedError 达到了类似抽象方法的效果
-    def forward(self, *input: Any) -> Any:
-        raise NotImplementedError(
-            f"Module [{type(self).__name__}] is missing the required 'forward' function"
-        )
-
-# 用户必须继承并实现 forward
-class MyModel(nn.Module):
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.linear(x)
-
-# collections.abc: Python 标准库中最重要的 ABC 集合
-# 这些 ABC 定义了 Python 核心数据结构的"接口契约"
-from collections.abc import Iterable, Iterator, Sequence, Mapping, MutableMapping
-
-# 任何实现了 __iter__ 的类都可以注册为 Iterable
-# 任何实现了 __getitem__ + __len__ 的类都可以注册为 Sequence
-
-# SQLAlchemy: sqlalchemy/engine/interfaces.py
-# 数据库方言的抽象接口
-class Dialect(ABC):
-    @abstractmethod
-    def connect(self, *cargs: Any, **cparams: Any) -> DBAPIConnection: ...
+    def execute_model(self, batch: list[int]) -> list[int]: ...
 
     @abstractmethod
-    def create_connect_args(self, url: URL) -> ConnectArgsType: ...
+    def check_health(self) -> None: ...
+
+    def ping(self) -> str:          # 普通方法，子类直接继承
+        return "pong"
+
+class GpuExecutor(Executor):
+    def execute_model(self, batch: list[int]) -> list[int]:
+        return batch
+
+GpuExecutor()
+# TypeError: Can't instantiate abstract class GpuExecutor
+# without an implementation for abstract method 'check_health'
 ```
 
-**collections.abc 速查**
+mypy 也会指出同一行：`Cannot instantiate abstract class "GpuExecutor" with abstract attribute "check_health"`。即使没有人运行检查器，错误也会在启动时出现，而不是等到第一次健康检查。
 
-| ABC | 需要实现的方法 | Java 对应 | 说明 |
-|---|---|---|---|
-| `Iterable` | `__iter__` | `Iterable<T>` | 可迭代 |
-| `Iterator` | `__iter__`, `__next__` | `Iterator<T>` | 迭代器 |
-| `Sequence` | `__getitem__`, `__len__` | `List<T>`（只读） | 有序序列 |
-| `MutableSequence` | + `__setitem__`, `__delitem__`, `insert` | `List<T>` | 可变序列 |
-| `Mapping` | `__getitem__`, `__len__`, `__iter__` | `Map<K,V>`（只读） | 映射 |
-| `MutableMapping` | + `__setitem__`, `__delitem__` | `Map<K,V>` | 可变映射 |
-| `Set` | `__contains__`, `__iter__`, `__len__` | `Set<T>` | 集合 |
-| `Callable` | `__call__` | `Function<T,R>` | 可调用 |
-| `Hashable` | `__hash__` | 重写 `hashCode()` | 可哈希 |
-| `Sized` | `__len__` | 无直接对应 | 有长度 |
+> [!NOTE] nn.Module 不是 ABC
+> PyTorch 的 `nn.Module` 要求子类实现 `forward`，但它没有继承 `ABC`。忘了写 `forward`，模型照样能创建，第一次调用时才抛 `NotImplementedError`。
 
-Table: collections.abc 速查
+### 2. Protocol：有这些方法就算
 
-在类型注解中，当你希望参数是"只读"的时候，用 `Sequence` 而不是 `list`，用 `Mapping` 而不是 `dict`——这和 Java 中用 `List<T>` 接口而不是 `ArrayList<T>` 作为参数类型是同一个道理。
+`ABC` 要求对方继承你的类。如果对象来自第三方库，就做不到。`Protocol` 只列出需要哪些方法，不要求继承：
 
-**Protocol：结构化子类型（静态鸭子类型）**
-
-ABC 要求显式继承，但 Python 是鸭子类型语言——"如果它走路像鸭子、叫声像鸭子，那它就是鸭子"。`Protocol`（Python 3.8+）将这种理念形式化为类型系统的一部分：**不需要显式继承，只要方法签名匹配就算实现了该协议**。
-
-```python title='Protocol：只要有 close() 就是 Closeable'
+```python title='Conn 没有继承 Closeable，也能传'
 from typing import Protocol
 
 class Closeable(Protocol):
@@ -1355,720 +1027,463 @@ class Closeable(Protocol):
 def cleanup(resource: Closeable) -> None:
     resource.close()
 
-# 任何有 close() 方法的对象都可以传入，不需要继承 Closeable
-class DatabaseConnection:
+class Conn:
     def close(self) -> None:
-        print("disconnected")
+        print("closed")
 
-class FileHandle:
-    def close(self) -> None:
-        print("file closed")
+class Bad:
+    def shutdown(self) -> None: ...
 
-cleanup(DatabaseConnection())  # OK —— 没有继承 Closeable，但有 close() 方法就行
-cleanup(FileHandle())          # OK
+cleanup(Conn())     # OK
+cleanup(Bad())
+# mypy: Argument 1 to "cleanup" has incompatible type "Bad"; expected "Closeable"
 ```
 
-对应 Java：
+不检查就运行，`cleanup(Bad())` 会在 `resource.close()` 那一行抛 `AttributeError`。
 
-```java title='Java 对应：接口必须显式 implements'
-// Java: 必须显式 implements
-interface Closeable {
-    void close();
-}
+检查器比较的不只是方法名，还有参数和返回类型。所以 `Protocol` 也可以描述 `Callable` 写不出的签名，例如带关键字参数的回调：
 
-class DatabaseConnection implements Closeable {  // 必须写 implements
-    public void close() { ... }
-}
+```python title='用 __call__ 描述带关键字参数的回调'
+class OnToken(Protocol):
+    def __call__(self, token: str, *, finished: bool = False) -> None: ...
+
+def stream(cb: OnToken) -> None:
+    cb("hi", finished=True)
+
+def on_token(token: str) -> None: ...
+
+stream(on_token)
+# mypy: incompatible type "Callable[[str], None]"; expected "OnToken"
 ```
 
-**ABC vs Protocol：选择指南**
+### 3. 怎么选
 
-| 特性 | Java interface | Python ABC | Python Protocol |
-|---|---|---|---|
-| 显式继承 | 必须 `implements` | 必须继承 | **不需要** |
-| 默认实现 | default method | 普通方法 | 不支持 |
-| 运行时检查 | `instanceof` | `isinstance` | 需要 `@runtime_checkable` |
-| 检查时机 | 编译期 | 实例化时 | 静态分析时 |
-| 核心理念 | 名义类型 | 名义类型 | **结构化类型** |
+![ABC 看继承关系，Protocol 逐个比对方法](/img/in-post/python-type-expression-and-the-typing-toolbox-abc-protocol.svg)
 
-Table: Java interface、Python ABC 与 Protocol 的选择指南
+| 你要的是 | 选 | vLLM 里的例子 |
+|---|---|---|
+| 子类没实现全，启动时就失败 | `ABC` | `Executor` |
+| 子类共用一部分实现 | `ABC` | `Executor` 里的公共方法 |
+| 接收第三方的对象，没法让它继承 | `Protocol` | |
+| 只问「有没有这个能力」 | `Protocol` | `SupportsLoRA` |
 
-**何时选 ABC：**
+Table: 按需要选 ABC 或 Protocol
 
-- 你在写**框架基类**，需要强制子类实现某些方法（如 PyTorch `nn.Module`）
-- 需要在实例化时立刻报错（而不是等到调用时）
-- 需要提供**默认实现**（抽象方法 + 普通方法混合）
-- 需要 `isinstance` 运行时检查
+vLLM 支持几百种模型，其中一部分支持 LoRA（一种在原模型旁边加小矩阵的微调方法）。模型已经继承了 `nn.Module`，「支持 LoRA」是额外的一种能力，用 `Protocol` 来写最合适。引擎加载模型后调用 `supports_lora(model)` 判断，它的返回类型是 `TypeIs[SupportsLoRA]`，判断之后就能直接访问 LoRA 相关的属性，正好用上[第四章](#四自己写收窄函数typeguard-与-typeis)讲的收窄。
 
-**何时选 Protocol：**
+Java 的 `interface` 更接近 `ABC`：必须写 `implements` 才算。`Protocol` 在 Java 里没有对应。
 
-- 你不控制第三方类的代码（无法让它继承你的基类）
-- 只想约束"这个对象需要有某些方法"，不关心它的继承关系
-- 跨库/跨团队的接口约定
-- 更灵活，更 Pythonic
+> [!NOTE] Protocol 里的方法也可以有实现
+> 显式继承 `Protocol` 的类能拿到里面的普通方法和默认属性。`SupportsLoRA` 就带着 `supports_lora = True` 这样的默认值，vLLM 的模型类写上继承，就不必再声明一遍。没有继承、只是方法对得上的类，拿不到这些。
 
-简单记忆：**框架作者用 ABC，框架使用者用 Protocol**。
+### 4. isinstance 能不能判断 Protocol
 
-**带 `@runtime_checkable` 的 Protocol**
+默认不能。给 `Protocol` 加上 `@runtime_checkable` 之后可以，但它**只看有没有这个名字，不看参数**：
 
-默认情况下 Protocol 只在静态检查时有效。加上 `@runtime_checkable` 后可以用 `isinstance` 做运行时检查：
-
-```python title='@runtime_checkable 让 Protocol 支持 isinstance'
+```python title='runtime_checkable 不检查参数'
 from typing import Protocol, runtime_checkable
 
 @runtime_checkable
-class Sized(Protocol):
-    def __len__(self) -> int: ...
+class Sender(Protocol):
+    def send(self, data: bytes) -> int: ...
 
-print(isinstance([1, 2, 3], Sized))  # True
-print(isinstance(42, Sized))          # False
+class Fake:
+    def send(self): ...          # 参数不对
+
+isinstance(Fake(), Sender)       # True
 ```
 
-注意：`@runtime_checkable` 只检查方法**是否存在**，不检查签名是否匹配。
+所以加载插件时，不能只靠它确认插件写对了，怎样检查得更全见[《动态机制（下）》](/python-dynamic-mechanisms-building-a-plugin-system.html)。
 
-**泛型 Protocol**
+### 5. Final 与 ClassVar：类里的常量和共享属性
 
-```python title='泛型 Protocol：Reader[T_co]'
-from typing import Protocol, TypeVar
+接口和基类里常见这两个标记：
 
-T_co = TypeVar("T_co", covariant=True)
+```python title='Final 不让改，ClassVar 表示属于类'
+from typing import ClassVar, Final
 
-class Reader(Protocol[T_co]):
-    def read(self) -> T_co: ...
+class Engine:
+    MAX_RETRIES: Final = 3              # 不允许再赋值
+    supports_pp: ClassVar[bool] = False # 属于类，不属于某个实例
 
-def process(reader: Reader[str]) -> str:
-    return reader.read().upper()
+Engine.MAX_RETRIES = 4                  # mypy: Cannot assign to final attribute "MAX_RETRIES"
 ```
 
-**真实项目中的 Protocol**
+- **`Final`** 类似 Java 的 `final` 字段，但只有检查器管，运行时照样能改。不允许子类重写的**方法**，用装饰器 `@final`。
+- **`ClassVar`** 类似 Java 的 `static` 字段。它对 dataclass 和 Pydantic 有实际作用：标了 `ClassVar` 的属性不会变成构造参数。
 
-```python title='真实项目里的 Protocol：ForwardModule 与 vLLM ExecutorBase'
-# PyTorch 风格：任何实现了 forward 和 __call__ 的对象
-class ForwardModule(Protocol):
-    def forward(self, x: torch.Tensor) -> torch.Tensor: ...
-    def __call__(self, x: torch.Tensor) -> torch.Tensor: ...
+## 九、TypedDict：固定键的字典
 
-# vLLM 风格：可替换的 executor 接口
-class ExecutorBase(Protocol):
-    def initialize(self, num_gpu_blocks: int) -> None: ...
-    def execute_model(self, seq_group_metadata: list) -> list: ...
+### 1. 写错键名会怎样
+
+请求经常以字典的形式在函数之间传递。把 `prompt` 误写成 `promt`，字典本身不会有意见，直到有人去取它：
+
+```python title='键名写错，隔了几层才报错'
+def preprocess(p: dict) -> dict:
+    return p
+
+def tokenize(p: dict) -> list[int]:
+    return [ord(c) for c in p["prompt"]]
+
+def generate(p: dict) -> int:
+    return len(tokenize(preprocess(p)))
+
+generate({"promt": "hi"})      # 在 tokenize 里抛 KeyError: 'prompt'
 ```
 
-## 七、TypedDict：字典的类型约束
+写错的地方在最后一行，报错的地方在 `tokenize`。`TypedDict` 把字典有哪些键、值是什么类型写下来：
 
-Python 中大量使用 `dict` 传递数据。`TypedDict` 让你能对字典的"形状"（哪些 key、每个 key 的值类型）进行静态约束。
-
-### 1. TypedDict 的基本用法
-
-```python title='TypedDict 基本用法：MovieRecord'
+```python title='用 TypedDict 写明有哪些键'
 from typing import TypedDict
 
-class MovieRecord(TypedDict):
-    title: str
-    year: int
-    rating: float
+class TextPrompt(TypedDict):
+    prompt: str
 
-movie: MovieRecord = {
-    "title": "Inception",
-    "year": 2010,
-    "rating": 8.8,
-}
+def generate(p: TextPrompt) -> int: ...
 
-# mypy 会报错：
-bad: MovieRecord = {"title": "X"}  # 缺少 year 和 rating
+generate({"promt": "hi"})
 ```
 
-对应 Java：Java 通常用 DTO / record 代替，很少直接使用 `Map<String, Object>`。
+mypy 报错的位置就是写错的那一行：
 
-### 2. 可选字段
-
-```python title='TypedDict 的可选字段：total=False 与 NotRequired'
-from typing import TypedDict, Required, NotRequired
-
-# 方式一：total=False 让所有字段都可选
-class Config(TypedDict, total=False):
-    host: str
-    port: int
-    debug: bool
-
-# 方式二：精确控制（3.11+）
-class Config(TypedDict):
-    host: Required[str]
-    port: NotRequired[int]
-    debug: NotRequired[bool]
+```text title='mypy 指出缺哪个键、多了哪个键'
+error: Missing key "prompt" for TypedDict "TextPrompt"  [typeddict-item]
+error: Extra key "promt" for TypedDict "TextPrompt"  [typeddict-unknown-key]
 ```
 
-### 3. TypedDict 与其他数据定义方式的关系
+运行时它就是一个普通字典，`type(...)` 是 `dict`，没有任何检查。
 
-Python 有三种主流的"结构化数据"定义方式：`TypedDict`（约束字典形状，运行时仍是普通 `dict`）、`dataclass`（标准库数据类，类似 Java Record）、Pydantic `BaseModel`（带运行时校验，类似 Java Bean Validation）。
+### 2. 必需键与可选键
 
-`TypedDict` 与后两者的根本区别在于：**它不创建新的对象类型**。`MovieRecord` 在运行时就是一个普通 `dict`，类型约束只对静态检查器生效。所以如果数据本身已经是 dict（JSON API 返回值、配置文件解析结果），用 `TypedDict` 约束形状最自然；如果需要创建新的结构化对象，则用 `dataclass` 或 Pydantic。
+vLLM 接收的提示就是用 `TypedDict` 定义的（v0.35.0，`vllm/inputs/llm.py`）。多个类共用的可选键放在父类里：
 
-> 三者的完整对比、选型决策树以及"边界校验、内部传递"的工程模式，见[《数据契约设计》的「选型」一章](/python-data-contract-design-dataclass-pydantic-and-settings.html#七选型边界校验一次内部自由传递)。
+```python title='vLLM 的 TextPrompt 与 TokensPrompt（节选）'
+class _PromptOptions(TypedDict):
+    cache_salt: NotRequired[str]
 
-**用 TypedDict 约束 `**kwargs`（3.12+）**
+class TextPrompt(_PromptOptions):
+    prompt: str
 
-```python title='用 Unpack[TypedDict] 约束 **kwargs'
-from typing import Unpack, TypedDict
+class TokensPrompt(_PromptOptions):
+    prompt_token_ids: list[int]
+    prompt: NotRequired[str]
+```
+
+没有标记的键必须有，标了 `NotRequired` 的可以没有。所以用户可以直接写：
+
+```python title='直接传字典，不用先构造对象'
+llm.generate({"prompt": "hi"})
+llm.generate({"prompt_token_ids": [1, 2, 3], "cache_salt": "tenant-a"})
+```
+
+`NotRequired` 和[第三章](#三一个值有几种可能)的 `None` 不是一回事：前者是没有这个键，后者是有键、值为 `None`。
+
+> [!WARNING] 直接取可选键，mypy 不会提醒
+> `p["cache_salt"]` 在键不存在时抛 `KeyError`，mypy 2.5.0 默认不报错。取可选键要用 `p.get("cache_salt")`，它的类型是 `str | None`，后面就会被要求判断。
+
+所有键都可选时，写 `class Options(TypedDict, total=False)`，不用每个都标。
+
+### 3. 约束关键字参数
+
+`**kwargs: Any` 接收任何关键字参数，写错名字查不出来。用 `Unpack` 把 `TypedDict` 展开，就能限定有哪些：
+
+```python title='用 Unpack 限定关键字参数'
+from typing import TypedDict, Unpack
 
 class Options(TypedDict, total=False):
     timeout: float
     retries: int
-    verbose: bool
 
-def request(url: str, **kwargs: Unpack[Options]) -> str:
-    ...
+def request(url: str, **kwargs: Unpack[Options]) -> str: ...
 
-# 类型检查器知道 kwargs 只能包含 timeout、retries、verbose
-request("https://api.example.com", timeout=5.0)        # OK
-request("https://api.example.com", unknown_key=True)    # mypy 报错
+request("https://example.com", timeout=5.0)    # OK
+request("https://example.com", timeuot=5.0)
+# mypy: Unexpected keyword argument "timeuot" for "request"; did you mean "timeout"?
 ```
 
-### 4. 真实项目中的 TypedDict
+参数不多时，直接写成函数的关键字参数更清楚。这种写法适合一组参数要原样转交给另一个函数的情况。
 
-```python title='真实项目里的 TypedDict：PyTorch 优化器状态'
-# PyTorch: torch/optim/optimizer.py
-# 优化器状态用 TypedDict 描述每个参数组的结构
-class _RequiredParameter(TypedDict):
-    params: list[Tensor]
+### 4. 和 dataclass、Pydantic 的分工
 
-class _AdamState(TypedDict):
-    step: int
-    exp_avg: Tensor
-    exp_avg_sq: Tensor
+三者都能描述「有哪些字段」：
 
-# Pydantic-AI: examples/pydantic_ai_examples/chat_app.py
-# 聊天消息用 TypedDict 描述传给前端的 JSON 形状
-from typing_extensions import TypedDict
-class ChatMessage(TypedDict):
-    role: str
-    timestamp: str
-    content: str
-
-# SQLAlchemy: 查询选项
-class ExecuteOptions(TypedDict, total=False):
-    stream_results: bool
-    max_row_buffer: int
-    yield_per: int
-```
-
-## 八、收窄与多签名：TypeGuard、TypeIs 与 overload
-
-### 1. TypeGuard 与 TypeIs：类型收窄
-
-**TypeGuard（3.10+）**
-
-类型收窄函数：返回 `True` 时，告诉类型检查器参数是特定类型。
-
-```python title='TypeGuard：is_str_list 收窄 list[object] 为 list[str]'
-from typing import TypeGuard
-
-def is_str_list(val: list[object]) -> TypeGuard[list[str]]:
-    return all(isinstance(x, str) for x in val)
-
-def process(data: list[object]) -> None:
-    if is_str_list(data):
-        # 这里 mypy 知道 data 是 list[str]
-        print(data[0].upper())
-```
-
-对应 Java 的 `instanceof` pattern matching：
-
-```java title='Java 对应：instanceof pattern matching'
-if (data instanceof List<?> list && isStringList(list)) {
-    // 但 Java 的类型擦除让这种检查比较有限
-}
-```
-
-**TypeIs（3.13+；3.12 及更早从 `typing_extensions` 导入）**
-
-`TypeIs` 是 `TypeGuard` 的改进版，行为更直观：
-
-```python title='TypeIs：在 else 分支也收窄'
-from typing_extensions import TypeIs   # 3.13+ 可直接 from typing import TypeIs
-
-def is_string(val: object) -> TypeIs[str]:
-    return isinstance(val, str)
-
-def process(val: str | int) -> None:
-    if is_string(val):
-        print(val.upper())   # val: str
-    else:
-        print(val + 1)       # val: int（TypeIs 能正确收窄 else 分支）
-```
-
-`TypeGuard` 和 `TypeIs` 的区别：`TypeIs` 在 `else` 分支也会收窄类型，`TypeGuard` 不会。以参数 `val: str | int` 为例：
-
-| 守卫函数的返回注解 | `if` 分支里 `val` 的类型 | `else` 分支里 `val` 的类型 | 对守卫类型的要求 |
+| 工具 | 运行时是什么 | 会不会检查数据 | 适合 |
 |---|---|---|---|
-| `TypeGuard[str]` | `str` | `str | int`（不收窄） | 无，可以是任意类型，例如把 `list[object]` 收窄成 `list[str]` |
-| `TypeIs[str]` | `str` | `int` | 必须是参数类型的子类型；函数必须"返回 `True` 当且仅当是 `str`" |
+| `TypedDict` | 普通 `dict` | 不会 | 数据本来就是字典，不想转换 |
+| `dataclass` | 一个新的类 | 不会 | 程序内部传递 |
+| Pydantic | 一个新的类 | 创建时检查 | 来自外部的数据 |
 
-Table: TypeGuard 与 TypeIs 在两个分支上的收窄结果
+Table: TypedDict、dataclass 与 Pydantic 的分工
 
-`TypeGuard` 不收窄 `else`，是因为它对守卫类型没有任何约束：`list[str]` 甚至不是 `list[object]` 的子类型（`list` 不变，见[第四章「协变与逆变」一节](#5-协变与逆变)），检查器无法从"返回了 `False`"推出参数**不是**什么类型，只能保持原样；`TypeIs` 要求守卫类型是参数类型的一部分、判断是精确的，所以 `else` 分支可以把 `str` 从 `str | int` 里减掉。`typing.TypeIs` 是 3.13 才进标准库的（PEP 742），3.12 上 `from typing import TypeIs` 会 ImportError——用 `typing_extensions.TypeIs`；能用就优先用它。
+怎么选、怎么组合，见[《数据契约设计》的「选型」一章](/python-data-contract-design-dataclass-pydantic-and-settings.html#七选型边界校验一次内部自由传递)。
 
-**真实项目中的 TypeGuard**
+## 十、Annotated：给运行时库留的信息
 
-```python title='真实项目里的 TypeGuard：Pydantic is_model_instance 与 typeshed'
-# Pydantic: pydantic/_internal/_utils.py
-# 判断一个值是否是 Pydantic 模型实例
-from typing import TypeGuard
+### 1. 类型后面挂的东西，谁来读
 
-def is_model_instance(value: Any) -> TypeGuard[BaseModel]:
-    return isinstance(value, BaseModel)
+`limit` 是一个整数，而且应该在 1 到 100 之间。类型只能表达前一半，后一半可以挂在类型后面：
 
-# typeshed（Python 官方类型存根库）: builtins.pyi
-# callable() 内置函数本身的类型声明就用了 TypeGuard
-def callable(obj: object) -> TypeGuard[Callable[..., object]]: ...
+```python title='Annotated：第一个是类型，后面是附加信息'
+from typing import Annotated, get_type_hints
 
-# pandas-stubs: 判断 DataFrame 的列类型
-def is_numeric_dtype(arr_or_dtype: Any) -> TypeGuard[np.number]: ...
+def list_items(limit: Annotated[int, "1..100"] = 10) -> int:
+    return limit
+
+list_items(9999)          # 9999，没有人检查
+
+get_type_hints(list_items)
+# {'limit': <class 'int'>, 'return': <class 'int'>}
+get_type_hints(list_items, include_extras=True)
+# {'limit': typing.Annotated[int, '1..100'], 'return': <class 'int'>}
 ```
 
-`TypeGuard` 在大型项目中使用相对低频——因为大多数场景 `isinstance` 已经能自动收窄。它主要出现在需要自定义复杂检查逻辑的地方（如容器内元素类型检查），以及类型存根（`.pyi`）文件中。
+对 mypy 来说，`Annotated[int, ...]` 就是 `int`，后面的内容它不看。解释器也不看。只有主动去读的库才会用到，用 `include_extras=True` 就能取出来。
 
-**AI-Infra 中的 TypeGuard / TypeIs**
+### 2. Pydantic 和 FastAPI 怎么用它
 
-在 AI Infra 代码中，TypeGuard/TypeIs 最典型的场景是**根据模型/张量的运行时属性做类型分支**——这些属性无法通过简单的 `isinstance` 判断：
+这两个库约定了自己认得的附加信息：
 
-```python title='AI-Infra 里的 TypeGuard / TypeIs：按张量运行时属性做类型分支'
-from typing import TypeGuard, TypeIs
-
-# 场景一：判断张量是否在 CUDA 上
-# isinstance 无法区分 CPU Tensor 和 CUDA Tensor（它们是同一个类）
-# 但我们可以用 TypeGuard 让类型检查器理解分支逻辑
-
-class CUDATensor(torch.Tensor):
-    """标记类型：表示已经在 GPU 上的张量"""
-    device: torch.device  # device.type == "cuda"
-
-def is_cuda_tensor(t: torch.Tensor) -> TypeGuard[CUDATensor]:
-    return t.is_cuda
-
-def process(t: torch.Tensor) -> torch.Tensor:
-    if is_cuda_tensor(t):
-        # 类型检查器知道这里 t 是 CUDATensor
-        return torch.ops.custom_cuda_kernel(t)
-    else:
-        return t.to("cuda")
-
-# 场景二：判断模型是否已量化
-class QuantizedModel:
-    """标记类型：已经过量化处理的模型"""
-    quantization_config: dict
-
-def is_quantized(model: nn.Module) -> TypeIs[QuantizedModel]:
-    return hasattr(model, "quantization_config") and model.quantization_config is not None
-
-def optimize(model: nn.Module) -> nn.Module:
-    if is_quantized(model):
-        # TypeIs: 这里 model 被收窄为 QuantizedModel
-        print(f"Already quantized: {model.quantization_config}")
-        return model
-    else:
-        # TypeIs: else 分支也能收窄（TypeGuard 做不到）
-        return quantize(model)
-```
-
-这种模式在 vLLM 的模型加载器、PyTorch 的 quantization 模块中都有类似逻辑——虽然不一定用了 `TypeGuard` 注解（很多是运行时 `if` 检查），但理解 TypeGuard 的思路有助于写出更清晰的分支代码。
-
-### 2. overload：多签名声明
-
-`@overload` 不是运行时重载（Python 没有函数重载），而是给类型检查器提供多个调用签名的描述。
-
-```python title='@overload 声明 fetch 的三个调用签名'
-from typing import overload
-
-@overload
-def fetch(url: str, as_json: Literal[True]) -> dict: ...
-@overload
-def fetch(url: str, as_json: Literal[False]) -> str: ...
-@overload
-def fetch(url: str) -> str: ...
-
-# 实际实现（运行时只有这一个）
-def fetch(url: str, as_json: bool = False) -> dict | str:
-    response = requests.get(url)
-    if as_json:
-        return response.json()
-    return response.text
-```
-
-对应 Java：Java 的方法重载是编译器真正支持的多个方法；Python 的 `@overload` 只是类型检查层面的声明，运行时只有最后一个实现生效。
-
-**真实项目中的 overload**
-
-```python title='真实项目里的 overload：torch.zeros 存根与 vLLM LLM.generate'
-# PyTorch: torch/_C/_VariableFunctions.pyi (类型存根文件)
-# zeros 支持两种调用方式
-@overload
-def zeros(size: Sequence[int], *, dtype: torch.dtype = ...) -> Tensor: ...
-@overload
-def zeros(*size: int, dtype: torch.dtype = ...) -> Tensor: ...
-
-# vLLM: vllm/entrypoints/llm.py
-# generate() 同时支持新旧两种 API 风格
-class LLM:
-    @overload
-    def generate(
-        self,
-        prompts: PromptType | Sequence[PromptType],
-        /,
-        sampling_params: SamplingParams | None = None,
-    ) -> list[RequestOutput]: ...
-
-    @overload  # LEGACY: 旧式参数
-    @deprecated("'prompt_token_ids' will become part of 'prompts'")
-    def generate(
-        self,
-        prompts: str,
-        sampling_params: SamplingParams | None = None,
-        prompt_token_ids: list[int] | None = None,
-    ) -> list[RequestOutput]: ...
-
-# httpx: httpx/_client.py
-# Client.request() 根据 stream 参数返回不同类型
-class Client:
-    @overload
-    def request(self, method: str, url: URL, *, stream: Literal[True]) -> Response: ...
-    @overload
-    def request(self, method: str, url: URL, *, stream: Literal[False] = ...) -> Response: ...
-```
-
-`@overload` 在需要向后兼容旧 API 的项目中尤其常见（如 vLLM 的 generate 方法同时支持新旧调用方式）。
-
-## 九、其他常用工具：从 Annotated 到 TYPE_CHECKING
-
-### 1. Annotated：给类型附加元数据
-
-`Annotated` 允许在类型上附加额外的元数据，类型检查器本身忽略这些元数据，但框架（如 FastAPI、Pydantic）可以读取并使用。
-
-```python title='Annotated 的基本语法'
+```python title='Pydantic 与 FastAPI 读取的附加信息'
 from typing import Annotated
-
-# 基本语法：Annotated[类型, 元数据1, 元数据2, ...]
-UserId = Annotated[int, "must be positive"]
-```
-
-**Pydantic 中的 Annotated**
-
-```python title='Pydantic 里的 Annotated：把 Field 约束写进类型'
-from typing import Annotated
+from fastapi import FastAPI, Header, Query
 from pydantic import BaseModel, Field
 
-class User(BaseModel):
-    name: Annotated[str, Field(min_length=2, max_length=50)]
-    age: Annotated[int, Field(ge=0, le=150)]
-```
+class GenerateRequest(BaseModel):
+    prompt: Annotated[str, Field(min_length=1)]
+    max_tokens: Annotated[int, Field(ge=1, le=4096)] = 16
 
-**FastAPI 中的 Annotated**
+app = FastAPI()
 
-```python title='FastAPI 里的 Annotated：Query、Header、Depends'
-from typing import Annotated
-from fastapi import Depends, Header, Query
-
-# 片段：Session、get_db、Item 来自应用自己的数据库层和模型定义
-# 把依赖注入、校验规则等信息附加到类型上；没有默认值的参数要排在前面
+@app.get("/items")
 async def list_items(
     token: Annotated[str, Header()],
-    db: Annotated[Session, Depends(get_db)],
-    q: Annotated[str | None, Query(max_length=50)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 10,
-) -> list[Item]:
-    ...
+) -> list[int]: ...
 ```
 
-`Annotated` 的元数据对解释器和 mypy 都没有约束力：`Query(ge=1)` 只有 FastAPI 在启动时读到、在请求进来时执行，`limit` 才会被检查范围。
+- **`Field(ge=1)`**：Pydantic 在定义类时读到，创建实例时检查。
+- **`Header()`**：FastAPI 在注册路由时读到，请求来时从请求头里取这个参数。
 
-> [!NOTE] 与 Java 对照：参数校验注解
-> 最接近的是 Bean Validation 一类**注解（Annotation）**：`@NotNull`、`@Size(max=50)` 作用在参数或字段上，由 Hibernate Validator、Spring 等框架读取并执行。Python 的 `Annotated` 把元数据挂在类型表达式上，同样要靠框架消费。
->
-> ```java title='Java 对应：注解作用在参数或字段上'
-> // Java 的方式
-> void createUser(@NotNull @Size(min=2, max=50) String name,
->                 @Min(0) @Max(150) int age) { ... }
-> ```
+类似 Java 里 `@Size(max = 50)` 这样的参数注解：注解自己什么都不做，由 Hibernate Validator 或 Spring 去读。区别是 Python 把它放在类型里面，所以可以起名复用：`type Limit = Annotated[int, Query(ge=1, le=100)]`。
 
-### 2. Final 和 ClassVar
+这些库怎样在运行时读到注解，是[《类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)的内容。
 
-```python title='Final 与 ClassVar'
-from typing import Final, ClassVar
+## 十一、TYPE_CHECKING 与注解的求值时机
 
-class Config:
-    MAX_RETRIES: Final = 3                # 常量，不允许重新赋值
-    instances: ClassVar[int] = 0          # 类变量，不是实例变量
-    name: str = "default"                 # 普通实例变量
+### 1. 只给检查器看的导入
+
+有些类只在注解里用到，为它导入一个模块却有代价：模块可能很大，也可能反过来又导入了当前模块，形成循环。`TYPE_CHECKING` 在运行时是 `False`，检查器则当它是 `True`，所以下面的导入只有检查器会看：
+
+```python title='导入放进 if TYPE_CHECKING，运行时跳过'
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from heavy import HeavyClass
+
+def process(obj: HeavyClass) -> None: ...
 ```
 
-- `Final` 对应 Java 的 `final`
-- `ClassVar` 对应 Java 的 `static` 字段（在 dataclass 中特别有用，防止被当作构造参数）
+这种写法很常见：vLLM v0.35.0 里有 629 个文件用到它。
 
-```python title='真实项目里的 ClassVar：vLLM LLM 与 Pydantic model_config'
-# vLLM: vllm/entrypoints/llm.py — ClassVar 在真实项目中的用法
-class LLM:
-    DEPRECATE_LEGACY: ClassVar[bool] = False  # 类级别开关，不是实例属性
+### 2. 导入被跳过，注解为什么不报错
 
-# Pydantic: BaseModel 的 model_config 就是 ClassVar
-class User(BaseModel):
-    model_config: ClassVar[ConfigDict] = ConfigDict(strict=True)
-    name: str  # 这是实例字段
+上面这段代码在 Python 3.12 上其实会报错：
 
-# PyTorch: torch/nn/modules/module.py — Final 标记不可重写的方法
-class Module:
-    dump_patches: bool = False
-    _version: int = 1
-
-    # training 是 Final，子类不应该重写
-    training: bool
+```text title='Python 3.12：定义函数时就报错'
+    def process(obj: HeavyClass) -> None: ...
+                     ^^^^^^^^^^
+NameError: name 'HeavyClass' is not defined
 ```
 
-### 3. Self（3.11+）
+因为在 3.13 及之前，解释器执行到 `def` 时，会**计算**每个注解的值，再存进函数的 `__annotations__`。`HeavyClass` 没有导入，计算时就找不到。
 
-```python title='Self：Builder 链式调用在子类上仍正确'
-from typing import Self
+有两种办法让它不计算：
 
-class Builder:
-    def set_name(self, name: str) -> Self:
-        self.name = name
-        return self  # 返回 Self 让子类继承后链式调用仍然正确
+- 给注解加引号：`obj: "HeavyClass"`，存进去的就是一个字符串；
+- 在文件开头写 `from __future__ import annotations`，整个文件的注解都按字符串保存。
 
-    def set_value(self, value: int) -> Self:
-        self.value = value
-        return self
-```
+vLLM 的 `platforms/cuda.py` 用的是第二种。
 
-对应 Java 中 Builder 模式返回 `this` 的场景。在 `Self` 出现之前，Python 中实现这个需要复杂的 TypeVar bound。
+3.14 改了规则：注解在**第一次被读取时**才计算。同一段代码不加引号也能正常运行，直到有人去读 `process.__annotations__`，才抛出同样的 `NameError`。
 
-```python title='真实项目里的 Self：httpx Client.__enter__'
-# httpx: httpx/_client.py — 上下文管理器返回 Self
-class Client:
-    def __enter__(self) -> Self:
-        return self
-    def __exit__(self, *args: Any) -> None:
-        self.close()
+| 写法 | 3.13 及之前 | 3.14 起 |
+|---|---|---|
+| 直接写 `HeavyClass` | 执行到 `def` 就抛 `NameError` | 正常，读取注解时才抛 |
+| 加引号，或者用 `__future__` 导入 | 正常 | 正常 |
 
-class AsyncClient(Client):
-    async def __aenter__(self) -> Self:  # 子类仍然返回正确的类型
-        return self
+Table: 注解里的名字没有导入时，不同版本的结果
 
-# Pydantic: pydantic/main.py — model_validate 返回 Self
-class BaseModel:
-    @classmethod
-    def model_validate(cls, obj: Any, *, strict: bool | None = None) -> Self: ...
+### 3. 代价：运行时读注解的库找不到名字
 
-# 子类继承后类型仍然正确：
-class UserModel(BaseModel):
-    name: str
-user = UserModel.model_validate(data)  # user: UserModel（不是 BaseModel）
+Pydantic 在定义类时就要读注解，才知道每个字段是什么类型。把字段用到的类放进 `TYPE_CHECKING`，它就找不到了：
 
-# SQLAlchemy: Query 的链式调用
-class Query(Generic[_T]):
-    def filter(self, *criterion: Any) -> Self: ...
-    def order_by(self, *clauses: Any) -> Self: ...
-    def limit(self, limit: int) -> Self: ...
-```
-
-`Self` 在返回 `self` 的链式调用和 `@classmethod` 工厂方法中特别有价值——PEP 673 统计发现它在 typeshed 中的使用频率是 `Callable` 的 40%，非常常见。
-
-### 4. TypeAlias（3.10+）与 `type` 语句（3.12+）
-
-```python title='TypeAlias 与 3.12 的 type 语句'
-# 3.10+: 显式声明类型别名
-from typing import TypeAlias
-
-Vector: TypeAlias = list[float]
-Matrix: TypeAlias = list[Vector]
-
-# 3.12+: 新语法
-type Vector = list[float]
-type Matrix = list[Vector]
-
-# 支持延迟求值——可以引用尚未定义的类型
-type Tree[T] = T | list[Tree[T]]  # 递归类型别名
-```
-
-Java 没有类型别名（没有 `typedef`），这是 Python 类型系统比 Java 灵活的一个方面。
-
-```python title='真实项目里的 TypeAlias：torch.types 与 vLLM PromptType'
-# PyTorch: torch/types.py — 大量使用 TypeAlias 简化复杂类型
-from typing import TypeAlias
-Device: TypeAlias = str | torch.device | int
-Number: TypeAlias = int | float
-
-# vLLM: vllm/inputs/data.py — 输入类型的别名
-PromptType: TypeAlias = str | TextPrompt | TokensPrompt
-
-# Pydantic: pydantic/fields.py
-JsonValue: TypeAlias = int | float | str | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
-```
-
-TypeAlias 在大型项目中极为常见——它让复杂的联合类型和嵌套泛型变得可读。
-
-### 5. cast：类型断言
-
-```python title='cast：只给类型检查器的断言'
-from typing import cast
-
-# 告诉类型检查器："相信我，这个值就是这个类型"
-raw = get_value()                        # 返回 object
-value = cast(int, raw)                   # 类型检查器认为 value: int
-```
-
-对应 Java 的强制类型转换 `(int) raw`。关键区别：Python 的 `cast` **运行时什么都不做**，只是给类型检查器的提示。
-
-```python title='真实项目里的 cast：vLLM、PyTorch JIT、SQLAlchemy'
-# vLLM: vllm/entrypoints/llm.py — 用 cast 在类型检查器无法推断时提供帮助
-from typing import cast
-outputs = cast(list[RequestOutput], req_outputs)
-
-# PyTorch: torch/jit/_script.py — 从动态注册表中取回已知类型
-fn = cast(ScriptFunction, _get_function(qualified_name))
-
-# SQLAlchemy: sqlalchemy/engine/result.py — 窄化 row 类型
-row = cast(tuple[str, int], result.fetchone())
-```
-
-`cast` 的使用频率在成熟项目中相当高，典型场景有两个：
-
-1. 从 `dict`/`list` 中取值后类型检查器无法推断。
-2. 经过动态注册/反射后丢失了类型信息。
-
-### 6. TYPE_CHECKING：避免循环导入
-
-```python title='TYPE_CHECKING：只在类型检查时执行的 import'
+```python title='Pydantic 的字段类型只在检查时导入'
 from __future__ import annotations
 from typing import TYPE_CHECKING
+from pydantic import BaseModel
 
 if TYPE_CHECKING:
-    # 这个 import 只在类型检查时执行，运行时不执行
-    from heavy_module import HeavyClass
+    from heavy import HeavyClass
 
-class Light:
-    def process(self, obj: "HeavyClass") -> None:
-        ...
+class Request(BaseModel):
+    model_config = {"arbitrary_types_allowed": True}
+    obj: HeavyClass
+
+Request(obj=1)
 ```
 
-这是解决循环导入的标准做法：把只用于类型注解的 import 放在 `if TYPE_CHECKING:` 块中。
-
-**真实项目中的 TYPE_CHECKING**
-
-```python title='真实项目里的 TYPE_CHECKING：vLLM api_router'
-# vLLM: vllm/entrypoints/openai/generate/api_router.py
-# 经典用法：避免在运行时导入重型引擎模块
-from typing import TYPE_CHECKING
-
-from fastapi import FastAPI
-
-if TYPE_CHECKING:
-    from argparse import Namespace
-    from vllm.engine.protocol import EngineClient
-    from vllm.entrypoints.logger import RequestLogger
-    from vllm.tasks import SupportedTask
-else:
-    RequestLogger = object  # 运行时用 object 占位
-
-async def init_generate_state(
-    engine_client: "EngineClient",       # 引号内的前向引用
-    args: "Namespace",
-    request_logger: RequestLogger | None,
-    supported_tasks: tuple["SupportedTask", ...],
-): ...
-
-# SQLAlchemy: sqlalchemy/orm/relationships.py
-# ORM 关系定义中解决 Model 之间的循环引用
-from typing import TYPE_CHECKING
-if TYPE_CHECKING:
-    from .mapper import Mapper
-
-class RelationshipProperty:
-    mapper: "Mapper"  # 只在类型检查时需要 Mapper 的导入
+```text title='创建实例时报错'
+pydantic.errors.PydanticUserError: `Request` is not fully defined;
+you should define `HeavyClass`, then call `Request.model_rebuild()`.
 ```
 
-`TYPE_CHECKING` 在 vLLM 源码中出现超过 200 次，在 PyTorch 中出现超过 500 次。它是大型 Python 项目管理模块依赖的标准手段。
+3.14 去掉第一行的 `__future__` 导入，结果也一样，因为 Pydantic 主动去读了注解。
 
-## 十、附录：typing 功能速查表与 Java 类型系统对照
+FastAPI 更隐蔽。接口参数的类型放进 `TYPE_CHECKING` 之后，服务能正常启动，但它认不出这是请求体，把参数当成了查询参数：
 
-### 1. typing 功能速查表
+```python title='请求体的类型只在检查时导入，接口变了样'
+if TYPE_CHECKING:
+    from models import GenerateRequest      # 一个 Pydantic 模型
 
-| 工具 | 版本 | 一句话说明 | Java 对应 | 频次 |
-|---|---|---|---|---|
-| `list[str]` | 3.9 | 内置容器泛型 | `List<String>` | ★★★★★ |
-| `X ∣ Y` | 3.10 | 联合类型 | sealed interface | ★★★★★ |
-| `Optional[X]` | 3.5 | `X ∣ None` 的语法糖 | `Optional<X>` | ★★★★★ |
-| `Any` | 3.5 | 逃逸舱，跳过检查 | 裸类型 `List` | ★★★★☆ |
-| `Literal` | 3.8 | 字面量类型 | `enum` | ★★★★☆ |
-| `TypeVar` | 3.5 | 泛型类型变量 | `<T>` | ★★★★☆ |
-| `Generic[T]` | 3.5 | 泛型基类 | `class Foo<T>` | ★★★★☆ |
-| `ABC` | 2.6 | 抽象基类 | `abstract class` | ★★★★★ |
-| `Protocol` | 3.8 | 结构化子类型 | 无直接对应 | ★★★☆☆ |
-| `TypedDict` | 3.8 | 字典形状约束 | DTO / record | ★★★☆☆ |
-| `Annotated` | 3.9 | 附加元数据 | `@Annotation` | ★★★★☆ |
-| `Callable` | 3.5 | 函数类型 | `Function<T,R>` | ★★★★☆ |
-| `ParamSpec` | 3.10 | 保留函数签名 | 无直接对应 | ★★☆☆☆ |
-| `Concatenate` | 3.10 | 装饰器添加参数 | 无直接对应 | ★☆☆☆☆ |
-| `TypeGuard` | 3.10 | 类型收窄函数 | `instanceof` | ★★☆☆☆ |
-| `TypeIs` | 3.12 | 改进的类型收窄 | `instanceof` | ★☆☆☆☆ |
-| `overload` | 3.5 | 多签名声明 | 方法重载 | ★★★★☆ |
-| `Final` | 3.8 | 常量标记 | `final` | ★★★☆☆ |
-| `ClassVar` | 3.5.3 | 类变量（非实例） | `static` | ★★★☆☆ |
-| `Self` | 3.11 | 返回自身类型 | 返回 `this` | ★★★☆☆ |
-| `Never` | 3.11 | 不可能的类型 | Kotlin `Nothing` | ★★☆☆☆ |
-| `cast` | 3.5 | 类型断言 | `(Type) obj` | ★★★★☆ |
-| `TYPE_CHECKING` | 3.5.2 | 避免循环导入 | 无直接对应 | ★★★★★ |
-| `TypeAlias` | 3.10 | 类型别名 | 无 | ★★★★☆ |
-| `get_type_hints()` | 3.5 | 运行时获取注解 | `Field.getGenericType()` | ★★★☆☆ |
+@app.post("/generate")
+async def generate(req: GenerateRequest) -> str:
+    return req.prompt
 
-Table: typing 功能速查表
+# POST /generate，请求体 {"prompt": "hi"}
+# 422 {"detail": [{"type": "missing", "loc": ["query", "req"], "msg": "Field required", ...}]}
+```
 
-> 表里的 `X ∣ Y` 是 `X | Y`——Markdown 表格里写不出竖线，用了形近的 ∣ 代替。频次说明：基于 PyTorch、vLLM、FastAPI、Pydantic、httpx、SQLAlchemy 等主流项目源码中的实际出现情况估算。★★★★★ 表示几乎每个模块都会用到，★☆☆☆☆ 表示仅在特定场景出现。
+所以规则是：**只有检查器会看的注解，才能把导入放进 `TYPE_CHECKING`**。Pydantic 模型的字段、FastAPI 接口函数的参数，都会在运行时被读取，它们的类型要正常导入。
 
-### 2. Java 与 Python 类型系统对照
+## 十二、附录：速查表
 
-| 维度 | Java 泛型 | Python 泛型 |
+### 1. typing 速查表
+
+| 工具 | 加入版本 | 用来说什么 | Java 对应 |
+|---|---|---|---|
+| `list[str]` | 3.9 | 容器里装什么 | `List<String>` |
+| `X ∣ Y` | 3.10 | 几种类型之一 | sealed interface |
+| `X ∣ None` | 3.10 | 可能没有，旧写法 `Optional[X]` | 无直接对应 |
+| `type` 语句 | 3.12 | 给类型起名，旧写法 `TypeAlias` | 无 |
+| `Literal` | 3.8 | 只能取这几个值 | `enum` |
+| `assert_never` | 3.11 | 所有取值都处理过了 | `switch` 的穷尽检查 |
+| `Any` | 3.5 | 不检查 | 裸类型 `List` |
+| `cast` | 3.5 | 让检查器相信我 | `(Type) obj`，但不抛异常 |
+| `TypeGuard` | 3.10 | 返回 True 时是这个类型 | 无 |
+| `TypeIs` | 3.13 | 返回 False 时也确定不是 | 无 |
+| `[T]`、`TypeVar` | 3.12、3.5 | 两处是同一个类型 | `<T>` |
+| `type[C]` | 3.9 | 类本身，不是实例 | `Class<? extends C>` |
+| `Self` | 3.11 | 当前类的实例 | 无 |
+| `Callable` | 3.5 | 回调的签名 | 函数式接口 |
+| `overload` | 3.5 | 参数不同，返回类型不同 | 方法重载 |
+| `ParamSpec` | 3.10 | 整个参数表 | 无 |
+| `Concatenate` | 3.10 | 参数表前面的一段 | 无 |
+| `ABC` | 3.4 | 必须继承，必须实现全 | `abstract class` |
+| `Protocol` | 3.8 | 有这些方法就算 | 无 |
+| `Final` | 3.8 | 不能再赋值 | `final` |
+| `ClassVar` | 3.5.3 | 属于类，不属于实例 | `static` |
+| `TypedDict` | 3.8 | 字典有哪些键 | record |
+| `NotRequired` | 3.11 | 这个键可以没有 | 无 |
+| `Annotated` | 3.9 | 给库读的附加信息 | 参数注解 |
+| `TYPE_CHECKING` | 3.5.2 | 只给检查器看的导入 | 无 |
+
+Table: typing 工具速查
+
+### 2. collections.abc 速查表
+
+| 类型 | 需要实现的方法 | 什么时候写 |
 |---|---|---|
-| 引入版本 | Java 5 (2004) | Python 3.5 (2015) |
-| 实现方式 | 类型擦除（对象不记得类型实参，声明处签名仍在 `.class` 里） | 注解 + 静态检查；解释器不自动校验泛型实参 |
-| 运行时获取泛型信息 | 声明处可用反射读取（如 `Field.getGenericType()`） | 声明处可用 `get_type_hints()`；内建容器实例不保留元素类型，自定义泛型元数据另论 |
-| 通配符 | `? extends T` / `? super T` | `TypeVar(covariant/contravariant)` |
-| 上界约束 | `<T extends Number>` | `TypeVar("T", bound=Number)` |
-| 多重约束 | `<T extends A & B>` | 不直接支持（可用 Protocol 组合） |
-| 协议/接口 | 名义类型（必须 implements） | Protocol 结构化类型（不需要继承） |
-| 检查时机 | 编译期 | 开发时（mypy/pyright）或运行时（Pydantic） |
-| 新语法 | 无变化 | 3.12+ `class Stack[T]:` |
+| `Iterable` | `__iter__` | 只遍历一遍 |
+| `Iterator` | `__iter__`、`__next__` | 生成器的返回值 |
+| `Sequence` | `__getitem__`、`__len__` | 要下标、要长度，不修改 |
+| `MutableSequence` | 再加 `__setitem__`、`__delitem__`、`insert` | 要修改 |
+| `Mapping` | `__getitem__`、`__iter__`、`__len__` | 只按键读取 |
+| `MutableMapping` | 再加 `__setitem__`、`__delitem__` | 要修改 |
+| `Hashable` | `__hash__` | 要当字典的键 |
 
-Table: Java 与 Python 类型系统对照
+Table: collections.abc 的常用类型
 
-## 十一、本文小结
+> [!NOTE] 自己写的类，算不算 Iterable 或 Sequence
+> 有 `__iter__` 的类自动算 `Iterable`，`issubclass` 返回 `True`。`Sequence` 不会自动识别：只写了 `__getitem__` 和 `__len__` 的类，`issubclass(B, Sequence)` 是 `False`，要显式继承它，或者调用 `Sequence.register(B)`。`register` 不检查方法有没有写。
 
-本篇是三篇里的"词汇表"：`typing` 工具箱里每一个工具，解决的都是"**把一个类型意图写下来**"这件事里的一个具体困难——`Union` / `Optional` 写"可能性"，`TypeVar` 写"输入输出的类型关系"，`Protocol` 写"结构接口"，`TypedDict` 写"字典的形状"，`Annotated` 给类型挂元数据，`ParamSpec` 让装饰器不丢签名，`TypeGuard` / `TypeIs` 让收窄可表达，`overload` 写多签名。附录的速查表是这一篇的索引。
+### 3. Java 与 Python 泛型对照
 
-写下来的类型意图**默认什么都不发生**——解释器只把它存进 `__annotations__`。谁来读它、怎么把它随包分发给别人、静态检查器和运行时框架各读到什么，是[《类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)的内容；用它们构建数据契约（dataclass、Pydantic、配置），是[《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)的内容。
+| 对比项 | Java | Python |
+|---|---|---|
+| 谁来检查 | 编译器，不通过就不能运行 | mypy、pyright，不通过也能运行 |
+| 运行时还有没有类型实参 | 对象没有，声明处可以用反射读 | 对象没有，声明处可以用 `get_type_hints` 读 |
+| 上界 | `<T extends Number>` | `[T: Number]` |
+| 多个上界 | `<T extends A & B>` | 不支持，用一个 `Protocol` 合并 |
+| 协变与逆变 | 使用方写通配符 | 定义方决定 |
+| 接口 | 必须 `implements` | `ABC` 要继承，`Protocol` 不用 |
 
-## 十二、自测
+Table: Java 与 Python 泛型对照
 
-1. `Optional[Tensor]`、`Tensor | None`、`Union[Tensor, None]` 有区别吗？mypy 会怎么对待一个没标注的函数？
+## 十三、本文小结
+
+- **先说清一个值可能是什么**：`int | None` 让人不会忘记判断，`Literal` 拦住拼错的字符串，`assert_never` 指出漏掉的分支。检查器靠收窄跟上 `if` 的判断；判断提成函数后，用 `TypeIs` 或 `TypeGuard` 说明返回值的含义。
+- **再说清输入和输出怎么对应**：类型变量把两处连起来，`ParamSpec` 把整个参数表连起来，`overload` 逐条写出对应关系。只读的参数写 `Sequence`，能接收的更多。
+- **对象和数据长什么样**：要子类实现全，用 `ABC`；只要求有某些方法，用 `Protocol`；数据就是字典，用 `TypedDict`。
+- **最后是留给运行时的信息**：`Annotated` 挂的内容只有主动读它的库会用。注解在运行时会被读取的，它的类型就不能放进 `TYPE_CHECKING`。
+
+**落地顺序**：给已有项目加类型时，可以按这个顺序来：
+
+1. 先给函数的参数和返回值写注解，尤其是可能为 `None` 的。
+2. 只能取几个值的字符串改成 `Literal`，分支末尾加 `assert_never`。
+3. 给公用的装饰器补上 `ParamSpec`，否则被装饰的函数都查不了。
+4. 跨函数传递的字典改成 `TypedDict` 或 dataclass。
+5. 泛型和协变只在写公共库时用到，遇到报错再回来看。
+
+写下来的类型怎样随包发布，mypy 和 Pydantic 各自怎样读取它，是[《类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)的内容。
+
+## 十四、自测
+
+1. 一个项目运行 mypy 没有报错，能说明每个函数的类型都对吗？
 
    <details markdown="1"><summary>答案</summary>
 
-   语义相同，`X | None` 是 3.10+ 的写法。没标注的函数 mypy 默认不检查函数体（参数视为 `Any`），`--check-untyped-defs` 或 `strict` 才检查——所以“过了 mypy”不等于“被检查过”。
+   不能。没有写注解的函数，mypy 默认不检查函数体；类型是 `Any` 的值，做什么都不报错；`cast` 和 `TypeIs` 的内容，检查器只能相信作者。打开 `strict` 可以要求每个函数都写注解。
 
    </details>
 
-2. `Protocol` 与 `ABC` 各表达什么样的接口？推理引擎的后端抽象更适合哪个？
+2. 下面的 `retry` 加在 `infer` 上之后，mypy 认为 `infer("x")` 有没有问题？
+
+   ```python
+   def retry[R](fn: Callable[..., R]) -> Callable[..., R]: ...
+
+   @retry
+   def infer(prompt: str, max_tokens: int) -> str: ...
+   ```
 
    <details markdown="1"><summary>答案</summary>
 
-   `ABC` 是名义子类型（必须显式继承），`Protocol` 是结构子类型（有这些方法就算实现）。第三方后端不必依赖你的基类时 `Protocol` 更松；需要强制注册、共享默认实现时 `ABC`。两者 mypy 都能检查。
+   认为没有问题。`Callable[..., R]` 只保住了返回类型，参数是任意的，所以少传 `max_tokens` 查不出来。改成 `def retry[**P, R](fn: Callable[P, R]) -> Callable[P, R]` 才会报缺少参数。
 
    </details>
 
-3. 函数签名写成 `def total(xs: list[float]) -> float`，调用方传入一个 `list[int]`，mypy 会报错吗？把参数改成 `Sequence[float]` 呢？
+3. 有一个函数 `is_gpu_tensor(x: Tensor | None)`，在 `x` 是张量并且在 GPU 上时返回 `True`。返回类型应该写 `TypeIs[Tensor]` 还是 `TypeGuard[Tensor]`？
 
    <details markdown="1"><summary>答案</summary>
 
-   第一种会报错，第二种不会。`list` 可读可写，是**不变**的：`list[int]` 不是 `list[float]`（否则 `total` 可以往里 `append(0.5)`）。`Sequence` 只读，元素类型**协变**，而 `int` 被类型检查器当作 `float` 的子类型，所以 `Sequence[int]` 可以当作 `Sequence[float]`。只读参数优先写 `Sequence` / `Mapping` / `Iterable`。
+   `TypeGuard[Tensor]`。返回 `False` 时，`x` 可能是 `None`，也可能是 CPU 上的张量，不能断定「不是张量」。写成 `TypeIs`，检查器会认为 `else` 里只剩 `None`，把 CPU 张量漏掉。
 
    </details>
 
-[^q0]: **按意图选工具**：「可能没有」「几种之一」写 `T | None`、`Union`，「只能取这几个值」写 `Literal`，关掉检查用 `Any`，不可能出现的值用 `Never` 做穷尽检查（[第三章](#三可能性与边界unionoptionalliteralany-与-never)）；输出类型随输入变化用 `TypeVar` / `Generic`，`bound` 与约束限定范围，只读容器可以协变（[第四章](#四泛型typevargeneric-与变型)）；可调用对象的签名写 `Callable`，装饰器要保住原函数签名用 `ParamSpec`，在前面加参数再配 `Concatenate`（[第五章](#五函数类型callableparamspec-与-concatenate)）；类对象本身写 `type[C]`，接口用 `ABC`（显式继承）或 `Protocol`（只看结构）（[第六章](#六类与接口typecabc-与-protocol)）；有固定键的 dict 写 `TypedDict`（[第七章](#七typeddict字典的类型约束)）；让自定义判断函数也能收窄用 `TypeGuard` / `TypeIs`，一个函数有几种调用签名用 `overload`（[第八章](#八收窄与多签名typeguardtypeis-与-overload)）；给类型挂框架读取的元数据用 `Annotated`，`Final`、`ClassVar`、`Self`、`TypeAlias`、`cast`、`TYPE_CHECKING` 各解决一个具体问题（[第九章](#九其他常用工具从-annotated-到-type_checking)）。**运行时做了什么**：几乎什么都不做，解释器只把注解存进 `__annotations__`，不检查也不转换（[第二章](#二基础注解变量函数与容器)）；读它的是 mypy / pyright 这类静态检查器，以及 `dataclasses`、Pydantic、FastAPI 这些运行时主动读注解的库（[《类型信息的分发与消费》第三章](/python-type-information-distribution-and-consumption.html#三类型信息消费层上静态分析与推理)、[第四章](/python-type-information-distribution-and-consumption.html#四类型信息消费层下动态消费运行时如何读取类型注解)）。
+4. 函数写成 `def total(xs: list[float]) -> float`，传入一个声明为 `list[int]` 的变量，mypy 报错吗？参数改成 `Sequence[float]` 呢？
+
+   <details markdown="1"><summary>答案</summary>
+
+   第一种报错，第二种不报。`list` 可以写，如果允许，`total` 就能往里加一个 `0.5`，调用方的 `list[int]` 里就混进了小数。`Sequence` 只能读，把整数当小数读没有问题。
+
+   </details>
+
+5. 一个 FastAPI 接口的参数类型是 `GenerateRequest`。为了加快启动，有人把它的导入移进了 `if TYPE_CHECKING:`，并在文件开头加了 `from __future__ import annotations`。mypy 会报错吗？运行会有问题吗？
+
+   <details markdown="1"><summary>答案</summary>
+
+   mypy 不报错，它看得到这个导入。运行有问题，而且不容易看出来：FastAPI 注册路由时解析不出 `GenerateRequest`，也没有抛异常，而是把这个参数当成了 URL 里的查询参数。服务正常启动，之后每个请求都返回 422，提示 `query` 里缺少这个字段。
+
+   </details>
+
+[^q0]: 「可能没有」写 `X | None`，「只能取这几个值」写 `Literal`，两者都靠收窄在各个分支里生效（[第三章](#三一个值有几种可能)）；输出类型随输入变化，用类型变量，传类进去就写 `type[T]`（[第五章](#五泛型输出类型跟着输入走)），返回类型由参数的取值决定时用 `overload`；装饰器不丢签名用 `ParamSpec`，要填掉前面的参数再加 `Concatenate`（[第七章](#七函数的类型)）；有固定键的 dict 写 `TypedDict`，可以没有的键标 `NotRequired`（[第九章](#九typeddict固定键的字典)）。
+[^q1]: 解释器自己不拿注解检查任何东西。3.13 及之前，执行到 `def` 或类体时计算注解的值，存进 `__annotations__`，名字找不到就抛 `NameError`；3.14 起第一次读取时才计算。用到它的是主动去读的库，例如 Pydantic 在定义类时读字段类型，FastAPI 在注册路由时读参数类型（[第十章](#十annotated给运行时库留的信息)、[第十一章](#十一type_checking-与注解的求值时机)）。

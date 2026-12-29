@@ -326,7 +326,7 @@ class User(BaseModel):
     age: int = Field(default=18, ge=0, le=120)
 ```
 
-约束也可以写在 `Annotated` 里，这是 Pydantic v2 更推荐的形式，因为它让类型和元数据分离得更干净（见[《类型表达与 typing 工具箱》的「Annotated：给类型附加元数据」一节](/python-type-expression-and-the-typing-toolbox.html#1-annotated给类型附加元数据)）：
+约束也可以写在 `Annotated` 里，这是 Pydantic v2 更推荐的形式，因为它让类型和元数据分离得更干净（见[《类型表达与 typing 工具箱》的「Annotated」一章](/python-type-expression-and-the-typing-toolbox.html#十annotated给运行时库留的信息)）：
 
 ```python title='约束写进 Annotated：Pydantic v2 推荐形式'
 from typing import Annotated
@@ -1012,7 +1012,7 @@ flowchart TB
 
 Table: 字段取值约束与运行时类型检查的选用
 
-接口、泛型与多签名不属于数据契约的选型：接口（ABC / `Protocol`）见[《类型表达与 typing 工具箱》的「类与接口」一章](/python-type-expression-and-the-typing-toolbox.html#六类与接口typecabc-与-protocol)，泛型（`TypeVar`、`Generic[T]`）见[「泛型」一章](/python-type-expression-and-the-typing-toolbox.html#四泛型typevargeneric-与变型)，装饰器保留签名（`ParamSpec`）见[「函数类型」一章](/python-type-expression-and-the-typing-toolbox.html#五函数类型callableparamspec-与-concatenate)，多签名（`@overload`）见[「收窄与多签名」一章](/python-type-expression-and-the-typing-toolbox.html#八收窄与多签名typeguardtypeis-与-overload)。
+接口、泛型与多签名不属于数据契约的选型：接口（ABC / `Protocol`）见[《类型表达与 typing 工具箱》的「接口」一章](/python-type-expression-and-the-typing-toolbox.html#八接口abc-与-protocol)，泛型（`TypeVar`、`Generic[T]`）见[「泛型」一章](/python-type-expression-and-the-typing-toolbox.html#五泛型输出类型跟着输入走)，装饰器保留签名（`ParamSpec`）和多签名（`@overload`）见[「函数的类型」一章](/python-type-expression-and-the-typing-toolbox.html#七函数的类型)。
 
 ### 3. 核心原则：边界校验一次，内部自由传递
 
