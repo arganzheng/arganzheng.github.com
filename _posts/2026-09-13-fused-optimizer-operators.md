@@ -642,7 +642,7 @@ torchtitan 的参数是 [DTensor](# "tip: PyTorch 的分布式张量：一个逻
 
 表：AdamW 实现的选择（PyTorch v2.14.0、TE v2.18、Megatron-LM core_v0.18.0、torchtitan v0.3.0）
 
-训练系统层面的配置见[《大规模训练工程（07）：千卡配置实战——并行搭配、micro-batch、激活重计算与 MFU 调优》](/thousand-gpu-configuration-and-mfu-tuning.html#七融合低精度与-torchcompile)。
+训练系统层面的配置见[《大规模训练工程（08）：千卡配置与调优（下）——MFU 只有 32%，缺的 10 个点怎样找回来》](/thousand-gpu-tuning-finding-lost-mfu.html#五处置二融合fp8编译cuda-graph)。
 
 ## 七、优化器的状态
 
@@ -734,7 +734,7 @@ class MyAdamW(torch.optim.Optimizer):
 
 第二行也要看：它应当**不是** 0。是 0，说明这个测试没测到状态。
 
-多卡时各卡只有一片状态，换了卡数怎样重新切，见[《大规模训练工程（08）：分布式 checkpoint——格式、异步保存与重分片恢复》](/distributed-checkpoint-format-async-save-and-resharding.html#3-优化器状态为什么最难)。
+多卡时各卡只有一片状态，换了卡数怎样重新切，见[《大规模训练工程（09）：分布式 checkpoint——格式、异步保存与重分片恢复》](/distributed-checkpoint-format-async-save-and-resharding.html#5-优化器状态按什么名字存)。
 
 ### 4. CUDA Graph 要 `capturable`
 

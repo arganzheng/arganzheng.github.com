@@ -13,7 +13,7 @@ updated: 2026-12-29
 
 前八篇各处理一步训练里的一段：[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)记账，[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)、[《变长样本》](/variable-length-samples-bucketing-and-packing.html)、[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)、[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)分别处理数据、形状、冻结模块与并行，[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)和[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html)处理扩散多出来的几样东西，[《三个框架的对照》](/multimodal-training-frameworks-compared.html)把它们落到源码。这一篇把它们变成两件日常工作：**上线前**，给定模型、数据和 GPU，按什么顺序推出一份配置；**上线后**，吞吐上不去、显存突然爆了、恢复后 loss 跳了，各先看什么。
 
-LLM（Large Language Model，大语言模型）训练的这两件事，[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)和[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)讲过：配置按张量并行、流水线并行、数据并行、上下文并行、micro-batch 与重算的顺序推，排障看 step 时间、各 rank 的计时与 hang。多模态训练在这之上多出几个变量：样本的形状不齐，编码器住在哪，数据加载进程要几个，扩散模型的验证与 EMA。本文用两个算例各推一遍：
+LLM（Large Language Model，大语言模型）训练的这两件事，[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)和[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)讲过：配置按张量并行、流水线并行、数据并行、上下文并行、micro-batch 与重算的顺序推，排障看 step 时间、各 rank 的计时与 hang。多模态训练在这之上多出几个变量：样本的形状不齐，编码器住在哪，数据加载进程要几个，扩散模型的验证与 EMA。本文用两个算例各推一遍：
 
 1. **Qwen3-VL-8B 在 8 张 H100 上做全量 SFT**（Supervised Fine-Tuning，监督微调）：起点是 Megatron-Bridge 的 `qwen3_vl_8b_sft_2gpu_h100_bf16_config`，数据一半是 512 个 token 的纯文本对话，一半是带三张 1024² 图的样本；
 2. **Wan2.1-14B 在 32 张 H100 上预训练**：起点是 `wan_14b_pretrain_8gpu_h100_bf16_config`，数据以 720p、81 帧的视频为主，VAE latent 与文本嵌入离线算好。
@@ -106,7 +106,7 @@ Table: 本文的章节安排
 
 ### 1. LLM 训练的配置推导
 
-[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)给的顺序是：
+[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)给的顺序是：
 
 1. **TP**（Tensor Parallel，张量并行）：上限是一个 NVLink 域的卡数；
 2. **PP**（Pipeline Parallel，流水线并行）：决定每卡的参数份额与在途激活；
@@ -148,7 +148,7 @@ flowchart TB
 | ③ 编码器放法 | 冻结的编码器放卡上、分片、offload 还是预先算好 | 卡上剩下的显存；存储量 | [《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)、[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html) |
 | ④ 数据加载进程数 | 每个 rank 开几个 worker | `num_workers`；主机内存 | [《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第四章 |
 | ⑤ 分桶与打包 | 样本怎样组成 micro-batch，各卡怎样一样忙 | 打包容量；桶；均衡方式 | [《变长样本》](/variable-length-samples-bucketing-and-packing.html) |
-| ⑥ 并行方式 | TP、PP、CP、DP 与 micro-batch、重算 | 并行度；每卡显存；一步的时间 | [《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)、[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html) |
+| ⑥ 并行方式 | TP、PP、CP、DP 与 micro-batch、重算 | 并行度；每卡显存；一步的时间 | [《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)、[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html) |
 | ⑦ 验证、EMA 与随机种子 | 训练中怎样评测，EMA 放哪，随机数怎样分 | 验证频率与放法；EMA 的显存；种子设置 | [《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)、[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html) |
 
 Table: 配置推导七步的问题、输出与依据
@@ -509,7 +509,7 @@ flowchart LR
 
 1. **数据加载跟不上：同一列一起掉。**每格是这个 rank 在这一步里真正在算的时间比例。worker 不够时（这里 $$W = 2$$、一个 worker 做一个 batch 要 3 步的时间），每 3 步所有 rank 一起等一步，那一列全是 49%，其余是 95%；`batch-generator` 的 min 与 max 同时变大。
 2. **负载不均：掉的格子每步换地方，跟着图像数走。**格子里括号中是这一步这个 rank 分到的图像数，忙碌比例与它同升同降；`forward-compute` 的 max 与 min 差很多，`batch-generator` 为零。
-3. **慢卡：总是同一行满、其他行一起低。**rank 2 每步都是 96%，其余三个都是 83%，与图像数无关；这时 rank 2 的 SM 时钟或温度通常有异常（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)）。
+3. **慢卡：总是同一行满、其他行一起低。**rank 2 每步都是 96%，其余三个都是 83%，与图像数无关；这时 rank 2 的 SM 时钟或温度通常有异常（[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html#三慢的卡定位是谁为什么慢)）。
 
 对到两个算例：案例一如果 worker 降到 0（数据处理在训练进程里同步做），等数据的 0.36 s 会在每步出现，所有 rank 一起；案例一不配对时是第 2 种，利用率在 50% 到 100% 之间乱跳；案例二的 4 个副本拿到视频包与图像包混杂时也是第 2 种，只是周期以分钟计。
 
@@ -542,7 +542,7 @@ Table: 显存突增的三种形态
 
 ### 4. 恢复训练后 loss 跳变
 
-LLM 的数据位置是一个整数，恢复几乎不会出错（[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)）。多模态的数据位置分散在每个 rank、每个 worker 的迭代器里（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第八章），出错的方式更多：
+LLM 的数据位置是一个整数，恢复几乎不会出错（[《训练数据管线》](/training-data-pipeline-sample-to-token.html#2-megatron位置是一个整数)）。多模态的数据位置分散在每个 rank、每个 worker 的迭代器里（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第八章），出错的方式更多：
 
 | 方向 | 可能的原因 | 区分信号 |
 |---|---|---|

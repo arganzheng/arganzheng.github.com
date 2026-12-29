@@ -352,7 +352,7 @@ Only what the repo does not show. Series are named by key.
 - 14's posts name later posts (《Serving 平台》…) as plain text, without a link.
 - Ownership: the PD request sequence and the EPP plugin chain live in 模型网关, Serving 平台 keeps deployment
   shapes and a one-line definition of InferencePool / EPP; 推理侧的权重分发 lives in 存储 and Serving 平台 links to
-  it. Node health (Xid 分类, 隔离, 复验, 备机) lives in 集群可靠性; 任务侧的恢复 in 《容错与弹性》.
+  it. Node health (Xid 分类, 隔离, 复验, 备机) lives in 集群可靠性; 任务侧的恢复 in 《容错与弹性（上）》.
 - 需求 is the requirements inventory (what training and inference engines need → which needs
   native Kubernetes cannot meet → which layer and component fills each); it does not explain
   mechanisms or give 怎么查、怎么修.

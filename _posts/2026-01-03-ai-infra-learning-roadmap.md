@@ -284,7 +284,7 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 > **一个千卡训练任务，怎么配、怎么跑满、怎么跑一个月不倒？**
 
-十一篇。Megatron-LM / DeepSpeed / torchtitan 的架构对比与源码导读；多维并行的实际配置与 MFU 计算；分布式 checkpoint 与恢复；容错、弹性、straggler 与 silent data corruption；训练稳定性（loss spike、梯度范数）；数据管线（tokenization、数据混合、shuffle、流式加载）；长时训练的可观测。
+十四篇。Megatron-LM / DeepSpeed / torchtitan 的架构对比与源码导读；多维并行的实际配置与 MFU 调优；分布式 checkpoint 与恢复；容错、弹性、straggler 与 silent data corruption；训练稳定性（loss spike、梯度范数）；数据管线（tokenization、数据混合、shuffle、流式加载）；长时训练的可观测。
 
 #### 08 大模型推理系统揭秘：从 vLLM 看 LLM Serving Infra 核心技术
 
@@ -564,7 +564,7 @@ Table: 主线技术与同位替代品
 - **算法与训练方法**：预训练配方、数据配比、SFT、RLHF / DPO / GRPO、评测、多模态的对齐训练、扩散模型的数学与配方。这些属于[算法工程师的地图](/ai-algorithm-engineer-learning-roadmap.html)；10、11 只讲多模态与生成模型的推理与训练系统。
 - **数据平台与 MLOps 的通用部分**：数据集成与消息队列（Kafka）、流计算（Flink）、湖仓、Spark 作业，以及实验跟踪、流水线编排、特征平台。架构视图标出了它们的位置，但两条支线只写与计算栈直接相关的部分。
 - **经典机器学习与前 Transformer 时代的深度学习**：scikit-learn 一族、XGBoost、CNN / RNN 的模型谱系。AI-Infra 的负载以 Transformer 为主，CNN 时代的推理基础设施（TensorRT、Triton Inference Server）只在 15 作为 serving 平台出现。残差连接、LayerNorm 这些 Transformer 借用的部件，《Transformer 原理与实现》在需要处直接给出；想系统补的话，算法地图的 [L2 经典机器学习](/classical-machine-learning-in-the-llm-era.html)与 [L3 深度学习基础](/deep-learning-foundations.html)两个系列各十篇。
-- **NLP 基础与 tokenizer**：分词算法（BPE / SentencePiece）、词向量、n-gram。tokenizer 在本图中只以它对系统的影响出现：词表大小决定 embedding 与 lm_head 的参数量（现代 LLM 结构 01）、tokenize / detokenize 在推理引擎里留在 CPU 侧的进程（08 的《vLLM 设计理念与整体架构》）、离线 tokenization 与 `.bin / .idx` 索引（07 的《训练稳定性与数据管线》）。算法侧的完整讲法在预训练系列的[《分词与词表：BPE、词表大小与 token 效率》](/tokenizer-vocabulary-and-token-efficiency.html)。
+- **NLP 基础与 tokenizer**：分词算法（BPE / SentencePiece）、词向量、n-gram。tokenizer 在本图中只以它对系统的影响出现：词表大小决定 embedding 与 lm_head 的参数量（现代 LLM 结构 01）、tokenize / detokenize 在推理引擎里留在 CPU 侧的进程（08 的《vLLM 设计理念与整体架构》）、离线 tokenization 与 `.bin / .idx` 索引（07 的《训练数据管线》）。算法侧的完整讲法在预训练系列的[《分词与词表：BPE、词表大小与 token 效率》](/tokenizer-vocabulary-and-token-efficiency.html)。
 - **通用后端与云原生知识的系统课程**：Kubernetes、计算机网络、Linux 系统编程。地图假设读者有后端工程基础，只在用到的地方补最小集：06 的四篇前置篇讲机器、操作系统、GPU 与网络，14 的三篇前置篇讲 Kubernetes。
 - **端侧推理、推荐系统推理与 embedding / rerank 服务**：llama.cpp 一类端侧引擎、以稀疏特征和大 embedding 表为主的推荐模型、只做一次前向的向量化服务。它们的瓶颈与数据中心里的 LLM 训练和推理不同，本图不展开。
 - **数学的系统课程**：不从零讲线性代数、概率与优化。但 AI-Infra 用到的数学是一个很小的子集，列出来比一句"另有课程"更有用；每一条在算法地图的 [L0 数学系列](/math-for-ai-algorithm-engineers.html)里都有一篇从定义讲起：

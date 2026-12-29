@@ -584,7 +584,7 @@ if accelerator.is_main_process:
 
 训练只负责每隔 $$K$$ 步存一次 checkpoint；另一组卡（评测卡）发现新的 checkpoint 就加载权重、批量生成、算指标。torchtitan 现成的零件：
 
-- `CheckpointManager.Config(interval=1000, async_mode="async")`：`interval` 默认 500，这里取和验证一样的频率；`async` 让保存在后台进行（阻塞训练的只有把状态拷到主机内存的那一段，机制见[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html#六异步保存)）；
+- `CheckpointManager.Config(interval=1000, async_mode="async")`：`interval` 默认 500，这里取和验证一样的频率；`async` 让保存在后台进行（阻塞训练的只有把状态拷到主机内存的那一段，机制见[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html#七异步保存)）；
 - `torchtitan/models/flux/inference/infer.py`：构造同一个 `FluxTrainer`，从配方的 `checkpointer` 加载权重，按 rank 轮流分 prompt 生成并存图（文件名带 prompt 序号）。把 `load_only=True` 和 `exclude_from_loading` 写进评测用的配方，就只加载模型（第八章）。
 
 **解决了什么**：训练只付出存 checkpoint 的时间；评测卡上的生成可以开大 batch，不受训练的并行方式约束。**没解决的**：评测结果比训练晚一个间隔；要多一组卡、多一份存储（checkpoint 至少要保留到评测读完），以及一套发现 checkpoint、调度评测、回写结果的流程。

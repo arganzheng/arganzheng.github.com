@@ -59,7 +59,7 @@ removed:
     why: "旧 NCCL 后端的机制，PyTorch 2.16 里没有。"
   - item: "第六章第 5 节：杀掉一个 torchtitan 实例再拉起的过程"
     status: 合并
-    to: "/fault-tolerance-and-elastic-training.html"
+    to: "/fault-tolerance-fast-recovery.html"
     why: "和第十章演练 4 的预期日志重复，并入演练 4。"
   - item: "第一章第 6 节与源码表：DeepSpeed `elasticity/`"
     status: 删了

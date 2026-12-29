@@ -111,7 +111,7 @@ Table: 本文的章节安排
 
 ### 1. LLM 训练里的数据：离线分词后的整数
 
-[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html#六数据管线上存储与索引)讲过 Megatron 的做法，这里只复述最小集：
+[《训练数据管线》](/training-data-pipeline-sample-to-token.html#二从样本号到文档)讲过 Megatron 的做法，这里只复述最小集：
 
 - 文本离线分词一次，所有 token 首尾相接写进一个 `.bin`，`.idx` 记每篇文档的起点；
 - 训练时由一个整数 `consumed_train_samples` 加上预先算好的打乱下标，直接算出这一步该读 `.bin` 的哪一段；
@@ -826,7 +826,7 @@ diffusers 用 `Hasher.hash((vae_path, args))` 当 VAE 缓存的键，把「什�
 
 ### 1. LLM：位置是一个整数
 
-[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html#七数据管线下加载与恢复)讲过：Megatron 的 GPT 数据集里，打乱下标是用固定种子预先算好的数组，「读到哪」就是 `consumed_train_samples` 这一个整数，随 checkpoint 存下。恢复时采样器从这个整数往后数；改 DP 大小也行，因为每个 rank 拿哪些样本是由这个整数现算出来的。
+[《训练数据管线》](/training-data-pipeline-sample-to-token.html#六怎样精确恢复)讲过：Megatron 的 GPT 数据集里，打乱下标是用固定种子预先算好的数组，「读到哪」就是 `consumed_train_samples` 这一个整数，随 checkpoint 存下。恢复时采样器从这个整数往后数；改 DP 大小也行，因为每个 rank 拿哪些样本是由这个整数现算出来的。
 
 流式读取的 WebDataset 没有这样的全局下标数组。「读到哪」分散在每个 rank、每个 worker 手里，而且打乱用的窗口或缓冲区里还有读出来、没交出去的样本。
 
