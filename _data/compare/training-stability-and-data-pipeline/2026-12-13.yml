@@ -35,6 +35,16 @@ changes:
     new: replay-new.webp
     what: "改成一张表。删掉「快照间隔没对齐就会失败」，加上「改 seed、权重或打包参数，不报错但序列不同」。"
     why: "状态跟着交付走，对齐问题没有了；现在最容易出错的是恢复时不校验的那些配置。"
+  - title: "怎样判断是坏数据"
+    old: r-d-bad-old.webp
+    new: r-d-bad-new.webp
+    what: "改成从同一个 checkpoint、按原来的数据顺序重跑：坏数据在同一步再现，跳过后消失。"
+    why: "原来说换 seed 回放。seed 决定打乱顺序，换了以后同一位置是另一批样本，验证不了。"
+  - title: "15T token 的索引有多大"
+    old: r-d-idx-old.webp
+    new: r-d-idx-new.webp
+    what: "拆成 10 个来源来算，列成表。"
+    why: "原例把 150 亿篇放进一个来源，超过 int32 上限，源码里跑不通。"
 removed:
   - item: "`snapshot_every_n_steps` 要与 checkpoint 间隔对齐"
     status: 删了

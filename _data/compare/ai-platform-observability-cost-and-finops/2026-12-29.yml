@@ -35,6 +35,11 @@ changes:
     new: script-new.webp
     what: "先记下每个模型由哪些工作负载提供，再把每个工作负载的成本加一次；MIG 实例的键里加上 GPU_I_ID。"
     why: "用正文账单表的数造了一份示意数据跑脚本：原来的写法把 17 个副本的服务算成 51 万美元，改后是 3 万美元、每百万 token 3.47 美元，和正文一致。"
+  - title: "pod 标签：去掉 Prometheus 补上的那一份"
+    old: r-o-label-old.webp
+    new: r-o-label-new.webp
+    what: "抓取配置里加一条 labeldrop，去掉抓取目标自带的 pod / namespace / container；装完多一步检查。"
+    why: "不去掉的话，指标上的 pod 是 dcgm-exporter 自己：分配率恒为 100%，XID 告警报错 Pod，成本分摊也对不上业务。"
 removed:
   - item: "OpenCost 边界第 3 条：自己导出的指标不规范化资源名，导致匹配不上"
     status: 删了

@@ -13,8 +13,13 @@ changes:
   - title: "告警规则：换名换单位，修两处错误"
     old: alerts-old.webp
     new: alerts-new.webp
-    what: "时钟阈值写成 1.5e9；RankStepTimeOutlier 的表达式改成合法的 PromQL；行重映射待处理单独成一条，从 page 改为 record。"
-    why: "原来那条表达式 Prometheus 解析不了，整个规则文件都加载不进去；行重映射待处理在第五章的分级表里本来就是 record。改后的文件用 promtool 检查并跑过示意数据。"
+    what: "时钟阈值写成 1.5e9；RankStepTimeOutlier 的表达式改成合法的 PromQL；行重映射待处理单独成一条，从 page 改为 record；新增 TrainingRestarting，重启期间不再报 step 停止；标签 job 改名为 run。"
+    why: "原来那条表达式 Prometheus 解析不了，整个规则文件都加载不进去；行重映射待处理在第五章的分级表里本来就是 record。改后的文件用 promtool 检查过，也用示意数据测过。抑制规则原来引用了一条不存在的告警；job 这个标签名会和 Prometheus 自己加的重名，被改成 exported_job，几个任务会混成一组。"
+  - title: "复盘例子的时间账"
+    old: r-t-inc-old.webp
+    new: r-t-inc-new.webp
+    what: "重新排了时间线：停机 27 分钟，回退重算 24 分钟，合计 51 分钟、约 870 GPU 小时；粗体没生效、序号都是 1 的地方一起修了。"
+    why: "原来写停机 43 分钟，各段加起来却是 52 分钟，合计又写 67 分钟，三个数对不上。"
 removed:
   - item: "降频原因位图字段 CLOCK_THROTTLE_REASONS / CLOCKS_EVENT_REASONS"
     status: 合并

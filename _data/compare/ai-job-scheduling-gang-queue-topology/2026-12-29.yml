@@ -38,6 +38,11 @@ changes:
     new: c-ray-new.webp
     what: "一整段拆成两条接口和三条要求，补上 `kueue.x-k8s.io/elastic-job` 注解。"
     why: "Kueue 的弹性作业支持默认打开，原文的限制已经没有了。"
+  - title: "A 团队常跑 32 卡任务时，Volcano 怎样配"
+    old: r-a-vol-old.webp
+    new: r-a-vol-new.webp
+    what: "B 不设 guarantee，靠 deserved 加 reclaim 保护。"
+    why: "原来建议给 B 设 guarantee 16。保底的卡不外借，A 最多只有 16 张，32 卡任务永远起不来。"
 removed:
   - item: "KubeRay `validation.go` 里关于 Kueue 限制的注释引用"
     status: 删了

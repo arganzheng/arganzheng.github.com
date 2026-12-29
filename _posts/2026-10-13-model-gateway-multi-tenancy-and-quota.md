@@ -601,7 +601,7 @@ schedulingProfiles:
       - pluginRef: token-load-scorer              # 在剩下的候选里挑待处理 token 最少的
 ```
 
-- **什么时候留在热副本**：只要热副本预计的 TTFT 比其他副本高不过 `maxTTFTPenaltyMs`（默认 18 秒），候选就只有热副本；超过了，filter 放开全部副本。TTFT 按"在途 token ÷ `peakPrefillThroughput`"估。
+- **什么时候留在热副本**：只要热副本预计的 TTFT 比其他副本高不过 `maxTTFTPenaltyMs`（默认 18 秒），候选就只有热副本；超过了，filter 放开全部副本。TTFT 的估法是在途 token 除以 `peakPrefillThroughput`。
 - **同一个例子的结果不同**：r1 是唯一命中率过 0.80 的副本。假设它排着 6 个 8k 的请求，在途约 48k token，约 3 秒，远不到 18 秒，请求会留在 r1；上面的加权打分则把它送去 r3。
 - **两种组合不能混用。**亲和 filter 后面再放加权的 `prefix-cache-scorer`，filter 因过载放开候选时，前缀分又会把请求拉回热副本，等于没放开。这是该插件 README 写明的限制。
 

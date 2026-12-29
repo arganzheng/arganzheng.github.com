@@ -40,6 +40,11 @@ changes:
     new: c-dcgm-new.webp
     what: "全篇的指标名换新，SM 忙碌占比从百分数改成 0–1；第一次出现的地方说明从哪个版本起用这套名字。"
     why: "dcgm-exporter 4.9.0 起改名，GPU Operator v26.7.3 自带的就是这一版。"
+  - title: "三个服务要 MIG 隔离时怎样切 80 GB 的卡"
+    old: r-h-mig-old.webp
+    new: r-h-mig-new.webp
+    what: "改成三个 2g.20gb。"
+    why: "原来的 3g.40gb × 2 + 1g.10gb 要 9 个显存 slice，一张卡只有 8 个，创建会失败。"
 removed:
   - item: "HAMi README 的两句英文引文（与 vLLM、GPU Operator 的配合）"
     status: 删了

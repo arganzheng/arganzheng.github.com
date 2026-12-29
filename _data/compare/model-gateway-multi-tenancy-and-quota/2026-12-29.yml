@@ -52,6 +52,11 @@ changes:
     new: c-usage-new.webp
     what: "新增一张表，比较外层网关、引擎、EPP 三个地方补 `include_usage` 时，谁能看到 `usage`。"
     why: "EPP 新增的 `requestStreamUsage` 会在转发前去掉 usage chunk，只开它时外层计费收不到用量。"
+  - title: "选副本的插件：两种组合，不能混用"
+    old: r-g-combo-old.webp
+    new: r-g-combo-new.webp
+    what: "配置里去掉亲和 filter，只留过载 filter 加四个 scorer；llm-d 推荐的「亲和 filter + 只按负载打分」单独讲成另一种组合，用同一个例子比较结果。"
+    why: "原来的配置把两种组合混在一起：过载的副本会被亲和 filter 单独留下，与文中的结论相反；插件的 README 也写明亲和 filter 之后不能再放加权的前缀 scorer。"
 removed:
   - item: "插件表里的 `by-label`、`precise-prefix-cache-scorer`、`pd-profile-handler`、`data-parallel-profile-handler`"
     status: 删了
