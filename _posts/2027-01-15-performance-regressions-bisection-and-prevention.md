@@ -723,14 +723,16 @@ exit $status
 - 一份各 kernel 的时间线，新旧两版可以直接对比；
 - 镜像的摘要（`sha256:…`），不只是标签，标签可能被重新指向别的内容。
 
+{% raw %}
 ```bash title="record.sh：跑基准时顺手存下环境"
 D=results/$(date +%F); mkdir -p "$D"
 nvidia-smi --query-gpu=name,driver_version,clocks.max.sm,power.limit --format=csv > "$D/gpu.csv"
 nvidia-smi --query-compute-apps=pid,name,used_memory --format=csv > "$D/procs.csv"
-docker image inspect --format '{% raw %}{{join .RepoDigests "\n"}}{% endraw %}' "$IMAGE" > "$D/image.txt"
+docker image inspect --format '{{join .RepoDigests "\n"}}' "$IMAGE" > "$D/image.txt"
 docker logs "$NAME" > "$D/serve.log" 2>&1
 hostname > "$D/host.txt"
 ```
+{% endraw %}
 
 ## 八、本文小结
 
