@@ -1,0 +1,29 @@
+# 改前 / 改后 for /versions/python-scopes-and-closures/2026-12-14/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "编译器怎么给名称分类"
+    old: classify-old.webp
+    new: classify-new.webp
+    what: "先列 code object 上的四张名单，再用一张判断图走一遍；规则只在这里讲一次，放在例子前面。可能还没有值的局部变量补上 LOAD_FAST_CHECK。"
+    why: "原文同一条规则讲了五遍，其中文字版漏了 cell 变量和参数、for、import 等绑定方式；报 UnboundLocalError 的指令也写成了 LOAD_FAST。"
+  - title: "类体不在 LEGB 里"
+    new: body-new.webp
+    what: "新增例子：方法里直接写类属性名，报 NameError；要写 self.names 或 Pool.names。"
+    why: "Java 的方法里可以直接写字段名，从 Java 转过来的人容易写错，原文没有提。"
+  - title: "循环里注册 hook"
+    old: hook-old.webp
+    new: hook-new.webp
+    what: "加一个能跑的例子，对比 lambda 和 partial 两种写法记下的名字。"
+    why: "原文只用一句话说「都会遇到这个问题」，没有例子。"
+  - title: "闭包还是类"
+    old: class-old.webp
+    new: class-new.webp
+    what: "同一个重试计数用闭包和类各写一遍，再用三行表对比：从外面看计数、重置、用 pickle 传给别的进程。"
+    why: "原文只有两条取舍标准。DataLoader 用 spawn 启动 worker 时 collate_fn 不能是内层函数，这一点实际工作中常遇到。"
+removed:
+  - item: "LEGB 缩写和 LGBT 相似的一句"
+    status: 删了
+    why: "与内容无关。"
+  - item: "「有没有绑定决定归哪类」的几处重复说明"
+    status: 合并
+    to: "第二章第 2 节"
+    why: "只讲一次，以判断图为准。"

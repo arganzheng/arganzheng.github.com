@@ -6,7 +6,7 @@ subtitle: "Where Names Are Resolved — Scopes and Closures"
 tags: [Python]
 catalog: true
 date: 2026-01-26
-updated: 2026-11-18
+updated: 2026-12-30
 ---
 
 [《代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)说函数对象携带 `__globals__`，帧里存放局部变量。那么函数体里写下一个名称时，Python 在哪里找它？答案是**编译期就决定了**——这是理解闭包、`nonlocal` 和"循环里的 lambda 全都返回同一个值"的钥匙。
@@ -17,7 +17,7 @@ updated: 2026-11-18
 
 ## 一、总览
 
-本篇先讲规则，再讲实现，最后讲由实现带来的现象：名称归属哪个作用域是编译期定的（第二章）；内层函数用到的外层变量存在 cell 里，这就是闭包（第三章）；`UnboundLocalError` 和延迟绑定都是这两条的直接后果（第四、五章）；最后是闭包与类的取舍（第六章）。
+本篇先讲规则，再讲实现，最后讲由实现带来的现象：名称归属哪个作用域是编译期定的（第二章）；内层函数用到的外层变量存在 cell（一个只装一个值的小对象）里，这就是闭包（第三章）；`UnboundLocalError` 和延迟绑定都是这两条的直接后果（第四、五章）；最后是闭包与类的取舍（第六章）。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -25,7 +25,7 @@ updated: 2026-11-18
 flowchart TB
     subgraph RULE["规则与实现（第二、三章）"]
         direction TB
-        C2["<b>LEGB 是编译期规则（第二章）</b><br/>• 编译时把每个名称归进局部、外层、全局、内置<br/>• 四类名称对应不同的字节码"]
+        C2["<b>LEGB 是编译期规则（第二章）</b><br/>• 编译时把每个名称归进局部、外层、全局、内置<br/>• 四类名称存在不同的地方，取值指令也不同"]
         C3["<b>闭包：函数对象 + cell（第三章）</b><br/>• 外层变量存在 cell 里，不在帧里<br/>• 内层函数的 __closure__ 引用 cell"]
         C2 -->|"外层变量归进 Enclosing：它存在哪"| C3
     end
@@ -54,21 +54,37 @@ flowchart TB
 - **延迟绑定**：多个闭包共享同一个 cell，调用时才读，读到的是最终值（[第五章](#五延迟绑定cell-是共享的)）。
 - **闭包还是类**：两种保存状态的方式按状态的数量和生命周期取舍（[第六章](#六闭包还是类)）。
 
-| 章 | 主题 | 内容 |
+### 1. 本文的章节安排
+
+| 章 | 主题 | 小节 |
 |---|---|---|
-| 二 | LEGB 是编译期规则 | 四类作用域、名称归属在编译期决定、对应的字节码 |
+| 二 | LEGB 是编译期规则 | 1 LEGB：名称的四层<br/>2 编译器怎么给名称分类<br/>3 四类名称各存在哪<br/>4 取值指令 |
 | 三 | 闭包就是"函数对象 + cell" | `__closure__`、cell 的生命周期 |
-| 四 | `nonlocal` 与 `UnboundLocalError` | 赋值让名称变成局部、`global` / `nonlocal` 声明 |
-| 五 | 延迟绑定：cell 是共享的 | 循环里的 `lambda`、默认参数的修法 |
-| 六 | 闭包还是类 | 两种保存状态方式的取舍 |
+| 四 | `nonlocal` 与 `UnboundLocalError` | 改外层的变量要先声明 |
+| 五 | 延迟绑定：cell 是共享的 | 1 现象与原因<br/>2 修法：创建时把值存下来<br/>3 例子：循环里注册 hook |
+| 六 | 闭包还是类 | 同一个重试计数的两种写法、三点区别 |
 | 七 | 本文小结 |  |
-| 八 | 自测 | 3 道题 |
+| 八 | 自测 | 4 道题 |
 
 Table: 本文的章节安排
 
 ## 二、LEGB 是编译期规则
 
-名称查找的四层通常叫 LEGB：Local（当前函数）→ Enclosing（外层函数）→ Global（模块）→ Builtins。这个缩写乍一看很像 LGBT，第一次见的人常常念串；它其实没有别的含义，只是四个单词的首字母，按**由内到外**的顺序排：先看自己这个函数，再看包着它的函数，再看模块，最后看内置。
+### 1. LEGB：名称的四层
+
+名称查找的四层通常叫 LEGB，按**由内到外**的顺序排：
+
+- **L**ocal：当前函数。
+- **E**nclosing：包着它的外层函数。
+- **G**lobal：所在的模块。
+- **B**uiltins：内置名称，例如 `len`、`print`。
+
+Python 没有变量声明。**一个名称属于哪一层，由"这个函数体里有没有绑定它"决定，而且是在编译期、看整个函数体一次决定的。** "绑定"就是让名称指向一个对象，除了赋值，参数、`for x`、`import x`、`def x` 都算。
+
+> [!NOTE] 与 Java 对照：声明与赋值
+> Java 里 `int count;` 先声明局部变量，之后的 `count++` 只是使用；Python 里一句 `count = 99` 本身就让编译器把 `count` 归为本函数的局部变量，不管它写在函数的第几行（显式 `global` / `nonlocal` 除外）。
+
+### 2. 编译器怎么给名称分类
 
 编译器编译每个函数时，把函数体里出现的每个名字归进四类之一，记在这个函数的 code object 的四张名单上：
 
@@ -81,7 +97,116 @@ Table: 本文的章节安排
 
 Table: code object 上的四张名单，对应编译器给名字分的四类
 
-**例子**：四层各放一个名字，把四张名单打印出来。
+前三类的区别在于变量是谁的、有没有被内层函数用到。cell 是一个只装一个值的小对象，放在帧外面，外层函数和内层函数都通过它读写同一个变量（第 3 节有图）。
+
+对函数体里的每个名称，编译器做的是同一串判断：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：编译器给函数里的一个名称分类，以及对应的取值指令
+flowchart TB
+    N["函数体里出现名称 x"] --> D{"本函数声明了<br/>global x 或 nonlocal x？"}
+    D -- "global x" --> GL["<b>全局名称</b><br/>• LOAD_GLOBAL<br/>• 先查模块 __dict__，再查 builtins"]
+    D -- "nonlocal x" --> FV["<b>自由变量</b><br/>• LOAD_DEREF<br/>• 从外层函数的 cell 取值"]
+    D -- "都没有" --> A{"本函数里绑定了 x？<br/>（参数、=、+=、for x、import x、def x）"}
+    A -- "绑定了" --> IN{"内层函数引用了 x？"}
+    IN -- "没有" --> LO["<b>局部变量</b><br/>• LOAD_FAST：帧里的局部槽位<br/>• 可能还没有值时用 LOAD_FAST_CHECK"]
+    IN -- "引用了" --> CV["<b>cell 变量</b><br/>• LOAD_DEREF<br/>• 放进 cell，与内层函数共享"]
+    A -- "没绑定" --> E{"外层函数里绑定了 x？"}
+    E -- "是" --> FV
+    E -- "否" --> GL
+```
+
+第二步只问"有没有绑定"，不问绑定出现在第几行。
+
+**例子**：模块里有一个 `count = 10`，三个函数各自读它。
+
+```python title="只读、先读后赋值、声明后赋值：同一个 count 的三种归类"
+import traceback
+
+count = 10
+
+
+def only_read():
+    return count                # 整个函数没有给 count 赋值
+
+
+def read_then_assign():
+    first = count               # 第一行想读模块里的 count
+    count = 99                  # 后面才赋值
+    return first
+
+
+def declare_then_assign():
+    global count                # 先声明
+    first = count
+    count = 99
+    return first
+
+
+for fn in (only_read, read_then_assign, declare_then_assign):
+    names = str(fn.__code__.co_varnames)
+    try:
+        result = fn()
+    except UnboundLocalError as error:
+        frame = traceback.extract_tb(error.__traceback__)[-1]
+        result = "UnboundLocalError，出错的行：" + frame.line.split("#")[0].strip()
+    print(f"{fn.__name__:20s} 局部变量 {names:19s} → {result}")
+print("模块里的 count 现在是", count)
+```
+
+```text title="运行输出（Python 3.12）"
+only_read            局部变量 ()                  → 10
+read_then_assign     局部变量 ('count', 'first')  → UnboundLocalError，出错的行：first = count
+declare_then_assign  局部变量 ('first',)          → 10
+模块里的 count 现在是 99
+```
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+%% 图：三个函数各自去哪里找 count：没有赋值的去模块字典，有赋值的只看自己的帧，声明了 global 的读写都落在模块字典
+flowchart TB
+    A["<b>only_read 的帧</b><br/>• 局部变量：无<br/>• 读 count：去模块字典"]
+    B["<b>read_then_assign 的帧</b><br/>• 局部变量：count、first（没有值）<br/>• 读 count：本帧里是空的，报错"]
+    C["<b>declare_then_assign 的帧</b><br/>• 局部变量：first<br/>• count 声明了 global"]
+    MOD["<b>模块字典</b><br/>count = 10，最后被改成 99"]
+    A -- "读到 10" --> MOD
+    B ~~~ MOD
+    C -- "读到 10，写入 99" --> MOD
+
+    classDef bad fill:#fdecea,stroke:#c0392b,stroke-width:2px,color:#222
+    classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222
+    class B bad
+    class A,C,MOD ok
+```
+
+中间那一帧没有连到模块字典的线：模块里明明有 `count = 10`，它不去看。由此得到三条后果，每条都能在上面的输出里找到：
+
+1. **一个名字在一个函数里只归一类，不存在"前半段是全局、后半段是局部"。** `read_then_assign` 第一行想读的是模块里的 `count`，但函数后面有一句赋值，整个函数里的 `count` 就都是局部变量了。输出里出错的行是 `first = count`——读的那一行，而不是赋值那一行。
+2. **局部变量可以"有位置、没有值"。** `count` 在 `read_then_assign` 的局部变量名单里，位置已经留好，只是执行到第一行时还没放进值。所以报的是 `UnboundLocalError`（局部变量还没绑定值），不是"找不到这个名字"的 `NameError`。
+3. **要在函数里改外层的变量，必须先声明。** `declare_then_assign` 多了一句 `global count`，`count` 就从局部变量名单里消失了，读到 10、写入的 99 落在模块字典里（最后一行）。要改的是外层函数的变量时，用的是 `nonlocal`（第四章）。
+
+> [!NOTE] 是哪条指令报的错
+> 编译器看得出 `first = count` 这一行执行时 `count` 可能还没有值，所以这里生成的是 `LOAD_FAST_CHECK`，由它检查槽位是不是空的，是空的就抛 `UnboundLocalError`。能确定已经有值的地方才用 `LOAD_FAST`，它不做检查。
+
+**类体不在这四层里。** 在类体里绑定的名称，方法里不能直接写：
+
+```python title="方法里直接写类属性名"
+class Pool:
+    names = ["a"]
+
+    def show(self):
+        return names
+
+
+Pool().show()        # NameError: name 'names' is not defined
+```
+
+类体不是函数，不算"外层函数"。编译 `show` 时，编译器在外层函数里找不到 `names`，就把它归为全局名称，运行时去模块字典里找，自然找不到。要写成 `self.names` 或 `Pool.names`。Java 的方法里可以直接写字段名，从 Java 转过来的人很容易在这里出错。
+
+### 3. 四类名称各存在哪
+
+下面的例子在四层里各放一个名字，再把四张名单打印出来：
 
 ```python title="四层各放一个名字：看 code object 上的四张名单"
 import builtins
@@ -112,7 +237,8 @@ for fn in (outer, inner):
     print("  自由变量 co_freevars:", code.co_freevars)
     print("  按名字查的 co_names  :", code.co_names)
 print("inner.__closure__[0].cell_contents =", inner.__closure__[0].cell_contents)
-print("limit 在模块字典里:", "limit" in globals(), "  min 在 builtins 里:", hasattr(builtins, "min"))
+print("limit 在模块字典里:", "limit" in globals())
+print("min 在 builtins 里:", hasattr(builtins, "min"))
 ```
 
 ```text title="运行输出（Python 3.12）"
@@ -127,16 +253,17 @@ inner
   自由变量 co_freevars: ('seen',)
   按名字查的 co_names  : ('append', 'min', 'limit')
 inner.__closure__[0].cell_contents = [20, 160]
-limit 在模块字典里: True   min 在 builtins 里: True
+limit 在模块字典里: True
+min 在 builtins 里: True
 ```
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 210}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 240}}}%%
 %% 图：四层例子里每个名字存在哪：局部变量在各自的帧里，seen 在 cell 里被两边共同引用，limit 与 min 在两个字典里
 flowchart TB
     subgraph IFR["inner 的帧（L，每次调用一个）"]
         IL["<b>局部变量</b><br/>• x、doubled<br/>• LOAD_FAST：就在本帧里"]
-        IG["<b>全局名称</b><br/>• limit、min<br/>• LOAD_GLOBAL：到字典里按名字找"]
+        IG["<b>全局名称</b><br/>• limit、min<br/>• LOAD_GLOBAL：按名字查字典"]
         IFV["<b>自由变量</b><br/>• seen<br/>• LOAD_DEREF：到 cell 里取"]
     end
     subgraph MOD["模块字典（G）：先查这里"]
@@ -173,7 +300,7 @@ flowchart TB
 
 | 名字绑定在哪一层（LEGB） | 站在使用它的函数里，编译器归为 | 值存在哪 | 取值指令 | 上例中 |
 |---|---|---|---|---|
-| L：本函数，没有内层函数用它 | **局部变量** | 这次调用的帧里 | `LOAD_FAST` | `outer` 的 `total`<br/>`inner` 的 `x`、`doubled` |
+| L：本函数，没有内层函数用它 | **局部变量** | 这次调用的帧里 | `LOAD_FAST`（或 `LOAD_FAST_CHECK`） | `outer` 的 `total`<br/>`inner` 的 `x`、`doubled` |
 | L：本函数，且有内层函数用它 | **cell 变量** | 一个单独的 cell 对象里，帧只留一个指向它的引用 | `LOAD_DEREF` | `outer` 的 `seen` |
 | E：外层函数 | **自由变量** | 外层函数的那个 cell（同一个对象） | `LOAD_DEREF` | `inner` 的 `seen` |
 | G：模块<br/>B：内置 | **全局名称**（编译器不区分 G 与 B） | 模块的字典；找不到再查内置的字典 | `LOAD_GLOBAL` | `limit`（模块）<br/>`min`（内置） |
@@ -182,100 +309,9 @@ Table: LEGB 四层与编译器的四类名称怎样对应
 
 L 这一层被拆成了两类，G 与 B 被并成了一类。
 
-编译器怎么决定一个名字归哪一类：编译 `inner` 时扫描整个函数体，有赋值的是局部变量，没有赋值但在外层函数中有定义的是**自由变量**（free variable），其余都当作全局/内置。
+### 4. 取值指令
 
-**Python 没有变量声明，一个名称属于哪个作用域由"这个函数体里有没有对它赋值"决定，而且是在编译期、看整个函数体一次决定的。**
-
-> [!NOTE] 与 Java 对照：声明与赋值
-> Java 里 `int count;` 先声明局部变量，之后的 `count++` 只是使用；Python 里一句 `count = 99` 本身就让编译器把 `count` 归为本函数的局部变量，不管它写在函数的第几行（显式 `global` / `nonlocal` 除外）。
-
-**例子**：模块里有一个 `count = 10`，三个函数各自读它。
-
-```python title="只读、先读后赋值、声明后赋值：同一个 count 的三种归类"
-import traceback
-
-count = 10
-
-
-def only_read():
-    return count                # 整个函数没有给 count 赋值
-
-
-def read_then_assign():
-    first = count               # 第一行想读模块里的 count
-    count = 99                  # 后面才赋值
-    return first
-
-
-def declare_then_assign():
-    global count                # 先声明
-    first = count
-    count = 99
-    return first
-
-
-for fn in (only_read, read_then_assign, declare_then_assign):
-    names = str(fn.__code__.co_varnames)
-    try:
-        result = fn()
-    except UnboundLocalError as error:
-        failing_line = traceback.extract_tb(error.__traceback__)[-1].line.split("#")[0].strip()
-        result = f"UnboundLocalError，出错的行：{failing_line}"
-    print(f"{fn.__name__:20s} 局部变量 {names:19s} → {result}")
-print("模块里的 count 现在是", count)
-```
-
-```text title="运行输出（Python 3.12）"
-only_read            局部变量 ()                  → 10
-read_then_assign     局部变量 ('count', 'first')  → UnboundLocalError，出错的行：first = count
-declare_then_assign  局部变量 ('first',)          → 10
-模块里的 count 现在是 99
-```
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 220}}}%%
-%% 图：三个函数各自去哪里找 count：没有赋值的去模块字典，有赋值的只看自己的帧，声明了 global 的读写都落在模块字典
-flowchart TB
-    A["<b>only_read 的帧</b><br/>• 局部变量：无<br/>• 读 count：去模块字典"]
-    B["<b>read_then_assign 的帧</b><br/>• 局部变量：count、first（都还没有值）<br/>• 读 count：只看自己的帧，是空的，报错"]
-    C["<b>declare_then_assign 的帧</b><br/>• 局部变量：first<br/>• count 声明了 global"]
-    MOD["<b>模块字典</b><br/>count = 10，最后被改成 99"]
-    A -- "读到 10" --> MOD
-    B ~~~ MOD
-    C -- "读到 10，写入 99" --> MOD
-
-    classDef bad fill:#fdecea,stroke:#c0392b,stroke-width:2px,color:#222
-    classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222
-    class B bad
-    class A,C,MOD ok
-```
-
-中间那一帧没有连到模块字典的线：模块里明明有 `count = 10`，它不去看。由此得到三条后果，每条都能在上面的输出里找到：
-
-1. **一个名字在一个函数里只归一类，不存在"前半段是全局、后半段是局部"。** `read_then_assign` 第一行想读的是模块里的 `count`，但函数后面有一句赋值，整个函数里的 `count` 就都是局部变量了。输出里出错的行是 `first = count`——读的那一行，而不是赋值那一行。
-2. **局部变量可以"有位置、没有值"。** `count` 在 `read_then_assign` 的局部变量名单里，位置已经留好，只是执行到第一行时还没放进值。所以报的是 `UnboundLocalError`（局部变量还没绑定值），不是"找不到这个名字"的 `NameError`。
-3. **要在函数里改外层的变量，必须先声明。** `declare_then_assign` 多了一句 `global count`，`count` 就从局部变量名单里消失了，读到 10、写入的 99 落在模块字典里（最后一行）。要改的是外层函数的变量时，用的是 `nonlocal`（第四章）。
-
-编译器对函数体里的每个名称做的是同一串判断，判断的结果就是运行时用哪条取值指令：
-
-```mermaid
-%% 图：编译器给函数里的一个名称分类，以及对应的取值指令
-flowchart TB
-    N["函数体里出现名称 x"] --> D{"本函数声明了<br/>global x 或 nonlocal x？"}
-    D -- "global x" --> GL["<b>全局名称</b><br/>LOAD_GLOBAL：运行时先查模块 __dict__，再查 builtins"]
-    D -- "nonlocal x" --> FV["<b>自由变量</b><br/>LOAD_DEREF：从外层函数的 cell 取值"]
-    D -- "都没有" --> A{"本函数里绑定了 x？<br/>（参数、=、+=、for x、import x、def x）"}
-    A -- "绑定了" --> IN{"内层函数引用了 x？"}
-    IN -- "没有" --> LO["<b>局部变量</b><br/>LOAD_FAST：帧里的局部槽位"]
-    IN -- "引用了" --> CV["<b>cell 变量</b><br/>LOAD_DEREF：放进 cell，与内层函数共享"]
-    A -- "没绑定" --> E{"外层函数里绑定了 x？"}
-    E -- "是" --> FV
-    E -- "否" --> GL
-```
-
-图里只有 `LOAD_GLOBAL` 在运行时按名字查字典（模块 `__dict__` 找不到再去 `builtins`）；局部变量和 cell 都是按编译时排好的下标取值，运行时不再"找"。判断的第二步只问"有没有绑定"，不问绑定出现在第几行——第四章的 `UnboundLocalError` 就落在"局部变量"这个出口上，只是读的时候槽位里还没有值。
-
-分类结果直接体现在字节码里。接着上面的例子，把 `inner` 里每个名字用的取值指令列出来：
+接着上面的例子，把 `inner` 里每个名字用的取值指令列出来：
 
 ```python title="inner 里每个名字用哪条指令取值"
 import dis
@@ -297,7 +333,7 @@ limit    LOAD_GLOBAL
 
 `x`、`doubled` 是 `LOAD_FAST`，`seen` 是 `LOAD_DEREF`，`min`、`limit` 是 `LOAD_GLOBAL`，与上面那张表逐行对得上（`append` 是属性，用 `LOAD_ATTR`）。
 
-`LOAD_DEREF` 表示"从 cell 中取值"，而不是 `LOAD_FAST`（局部）或 `LOAD_GLOBAL`（全局）。查找**位置**是编译期确定的，运行时只是按位置取值。这也是为什么在函数里对一个名称赋值，会让**整个函数**中该名称都变成局部变量，哪怕赋值语句在后面——下面第四章的 `UnboundLocalError` 就是这个规则的直接后果。
+只有 `LOAD_GLOBAL` 在运行时按名字查字典：先查模块的 `__dict__`，找不到再查 `builtins`。局部变量和 cell 都按编译时排好的下标取值，运行时不再"找"。
 
 ## 三、闭包就是"函数对象 + cell"
 
@@ -342,11 +378,11 @@ flowchart LR
 
 Table: 一个闭包从创建到被调用的四步
 
-{% include anim.html name="python-scopes-and-closures-closure-cell-steps" title="outer([10, 80]) 与 inner(5) 执行时帧、cell 与 __closure__ 的逐步演示（CPython v3.12.0 的指令，含循环里的两次 inner 调用）" %}
+{% include anim.html name="python-scopes-and-closures-closure-cell-steps" title="outer([10, 80]) 与 inner(5) 执行时帧、cell 与 __closure__ 的逐步演示（CPython v3.12.12 的指令，含循环里的两次 inner 调用）" %}
 
-所以 `inner` 还能用 `seen`：外层帧销毁了，但 cell 对象被内层函数对象引用着，所以还活着。再调用一次 `outer()` 会新建另一个 cell 和另一个 `inner` 函数对象，两次得到的闭包互不影响——第四章的计数器就靠这一点让每个计数器各数各的。这就是**词法作用域**：名称的解析依据函数**定义时**的代码结构，与调用位置无关。
+所以 `inner` 还能用 `seen`：外层帧销毁了，但 cell 对象被内层函数对象引用着，所以还活着。再调用一次 `outer()` 会新建另一个 cell 和另一个 `inner` 函数对象，两次得到的闭包互不影响（第四章的两个计数器就是这样各数各的）。这就是**词法作用域**：名称的解析依据函数**定义时**的代码结构，与调用位置无关。
 
-在 AI-Infra 中闭包常用来携带少量配置进入回调：后端名、重试次数、指标标签、模型引用。但它也是隐式依赖——读者无法从函数签名看出它依赖了什么。
+在 AI-Infra 中闭包常用来携带少量配置进入回调：后端名、重试次数、指标标签、模型引用。
 
 ## 四、`nonlocal` 与 `UnboundLocalError`
 
@@ -364,9 +400,10 @@ def make_counter(start=0):
     return increment
 
 
-counter = make_counter()
-print(counter(), counter())                 # 1 2
-print(counter.__closure__[0].cell_contents)  # 2   —— 修改的是同一个 cell
+c1 = make_counter()
+c2 = make_counter()
+print(c1(), c1(), c2())                  # 1 2 1 —— 两个计数器各数各的
+print(c1.__closure__[0].cell_contents)   # 2     —— c1 两次改的是同一个 cell
 ```
 
 去掉 `nonlocal` 会得到：
@@ -375,12 +412,14 @@ print(counter.__closure__[0].cell_contents)  # 2   —— 修改的是同一个 
 UnboundLocalError: cannot access local variable 'count' where it is not associated with a value
 ```
 
-按第二章的规则，`count += 1` 是赋值，编译器因此把 `count` 判定为 `increment` 的**局部变量**；执行时先读局部槽位，而它还没有值。这个错误经常出现在把一个模块级计数器、开关或缓存直接在函数里 `+=` 的时候——那时需要的是 `global`。
+原因在[第二章](#2-编译器怎么给名称分类)讲过：`count += 1` 也是赋值，`count` 就成了 `increment` 的局部变量，读的时候还没有值。这个错误经常出现在把一个模块级计数器、开关或缓存直接在函数里 `+=` 的时候——那时需要的是 `global`。
 
 > [!NOTE] 与 Java 对照：修改捕获的状态
 > Java 的 lambda 和匿名内部类捕获的外层局部变量必须是 `final` 或 effectively final，不能像 Python 的 `nonlocal count` 那样重新绑定。要累加状态，通常捕获数组、`AtomicInteger` 或其他对象的引用，再修改其内容；引用不能重新赋值，不代表对象不可变。
 
 ## 五、延迟绑定：cell 是共享的
+
+### 1. 现象与原因
 
 闭包最常见的陷阱：
 
@@ -395,11 +434,14 @@ def make_fns():
 print([fn() for fn in make_fns()])          # [2, 2, 2]
 ```
 
-`lambda 参数列表: 表达式` 定义一个匿名函数，冒号前是参数、冒号后是返回值；`lambda: i` 的参数列表是**空的**，所以 `i` 不是参数，而是一个要到外层去找的自由变量——每次调用它，都去 `make_fns` 的作用域里取 `i` **当前**的值。
+> [!NOTE] lambda 的写法
+> `lambda 参数列表: 表达式` 定义一个匿名函数，冒号前是参数，冒号后是返回值。`lambda: i` 的参数列表是空的，所以 `i` 不是参数，是要到外层去取的自由变量。
 
 结果是 `[2, 2, 2]` 的原因：`i` 是 `make_fns` 的 cell 变量，三个 lambda 的 `__closure__` 指向**同一个** cell（可以打印 `id(fn.__closure__[0])` 验证，三者相同）。lambda 体里的 `i` 在**调用时**才 `LOAD_DEREF`，此时循环早已结束，cell 里是最后一个值。
 
-修法是在创建时就把值固定下来——用默认参数（默认值在 `def`/`lambda` 求值时计算一次）：
+### 2. 修法：创建时把值存下来
+
+用默认参数。默认值在执行 `def` / `lambda` 时只算一次（[《代码如何被执行》的「默认值存在函数对象里，只算一次」一节](/python-execution-model-code-objects-functions-and-frames.html#3-默认值存在函数对象里只算一次)），正好把当时的值留住：
 
 ```python title='用默认参数在创建时固定 i'
 fns.append(lambda i=i: i)                    # [0, 1, 2]
@@ -432,24 +474,113 @@ flowchart LR
 
 {% include anim.html name="python-scopes-and-closures-late-binding-steps" title="循环三轮里 cell i 被改写、默认值各存一份，以及调用时各读到什么的逐步演示" %}
 
-或者用 `functools.partial(handler, i)`，语义更明确。构造一批 Worker 回调、为每个 GPU 生成一个任务函数、在循环里注册 hook，都会遇到这个问题。
+### 3. 例子：循环里注册 hook
+
+给三个模块各注册一个 hook，让它在运行时打印自己的名字。`partial(record, name)` 得到一个新的可调用对象，调用它等于调用 `record(name)`，`name` 的值在创建时就存进去了，意思比默认参数更清楚：
+
+```python title="两种注册写法：lambda 与 partial"
+from functools import partial
+
+
+def record(name):
+    print("forward:", name)
+
+
+def register_hooks(names):
+    late, fixed = [], []
+    for name in names:
+        late.append(lambda: record(name))       # 调用时才读 name
+        fixed.append(partial(record, name))     # 现在就把 name 的值存下来
+    return late, fixed
+
+
+late, fixed = register_hooks(["encoder", "decoder", "head"])
+for hook in late:
+    hook()
+print("----")
+for hook in fixed:
+    hook()
+```
+
+```text title="lambda 版三个 hook 都记成了最后一层"
+forward: head
+forward: head
+forward: head
+----
+forward: encoder
+forward: decoder
+forward: head
+```
+
+程序不会报错，只是统计结果全都算到了 `head` 头上。为每个 GPU 生成一个任务函数、构造一批 Worker 回调时，也要这样把当轮的值存下来。
 
 > [!NOTE] 与 Java 对照：捕获值与共享变量
 > Java 的 lambda 捕获外层局部变量的值；如果值是引用，拷贝的也是引用。Python 闭包共享的是 cell，调用时读当前值。上面会变化的循环变量 `i` 在 Java 中不满足 effectively final，直接捕获会编译失败；通常在每轮声明一个新的局部变量保存当轮值，再交给 lambda。
 
 ## 六、闭包还是类
 
-闭包和类都能"把状态和行为绑在一起"。取舍标准是状态的数量和生命周期：
+闭包和类都能"把状态和行为绑在一起"。同一个"最多重试 N 次"的计数，两种写法：
 
-- 一两个只读配置、一个简单计数：闭包即可，代码短；
-- 状态多于两三个、需要被外部检查或重置、有清理逻辑：用类。类的状态在 `__dict__` 里可见可调试，闭包的状态藏在 `cell_contents` 里。
+```python title="同一个重试计数：闭包版与类版"
+def make_retry(limit):
+    count = 0
 
-[《装饰器、生成器与上下文管理器》的「装饰器」一章](/python-decorators-generators-and-context-managers.html#二装饰器用闭包和描述符改写调用路径)会看到，装饰器既可以用闭包写，也可以用类写，取舍标准相同。
+    def allow():
+        nonlocal count
+        if count >= limit:
+            return False
+        count += 1
+        return True
+
+    return allow
+
+
+class Retry:
+    def __init__(self, limit):
+        self.limit = limit
+        self.count = 0
+
+    def allow(self):
+        if self.count >= self.limit:
+            return False
+        self.count += 1
+        return True
+
+    def reset(self):
+        self.count = 0
+
+
+allow = make_retry(2)
+retry = Retry(2)
+print([allow() for _ in range(3)])            # [True, True, False]
+print([retry.allow() for _ in range(3)])      # [True, True, False]
+```
+
+计数的行为完全一样，区别在计数之外：
+
+| 要做的事 | 闭包 `allow` | 类 `retry` |
+|---|---|---|
+| 从外面看当前计数 | `allow.__closure__[0].cell_contents`，还要知道它是第几个 cell | `retry.count` |
+| 重置 | 做不到，要再返回一个函数 | `retry.reset()` |
+| 用 pickle 传给别的进程 | 报错：`Can't get local object 'make_retry.<locals>.allow'` | 可以，前提是类定义在模块顶层 |
+
+Table: 闭包与类保存状态时的三点区别
+
+pickle 保存函数时只记"模块名 + 函数名"，到另一个进程里再按名字找回来，内层函数没有这样的名字可找。DataLoader 用 `spawn` 方式启动 worker 时，会把 `collate_fn` 用 pickle 传过去，所以它不能是内层函数或 `lambda`；需要带参数时，写成有 `__call__` 的类，或者对模块顶层的函数用 `partial`。
+
+**怎么选**：
+
+- 一两个只读配置、一个简单计数：闭包即可，代码短。
+- 状态多于两三个、需要被外部检查或重置、有清理逻辑、要传给别的进程：用类。
+- 闭包依赖了什么，从函数签名上看不出来。依赖的东西多了，也应该换成类，在 `__init__` 里写明。
+
+[《装饰器、生成器与上下文管理器》的「装饰器」一章](/python-decorators-generators-and-context-managers.html#二装饰器用闭包和描述符改写调用路径)里，装饰器既可以用闭包写，也可以用类写，取舍标准相同。
 
 ## 七、本文小结
 
 - 名称属于哪个作用域（Local → Enclosing → Global → Builtins）在**编译期**按"本函数里有没有绑定"决定，运行时只是按位置取值。
 - 函数体内任何位置对一个名称赋值，它在整个函数里都是局部变量；要改外层的用 `global` / `nonlocal`。
+- 类体不算外层函数：方法里要写 `self.x` 或 `类名.x`。
 - 闭包 = 函数对象 + cell。外层帧销毁后，cell 被内层函数的 `__closure__` 引用着，所以还活着。
 - cell 是共享的、调用时才读，所以循环里创建的多个闭包读到的是同一个变量的最终值。
 
@@ -476,6 +607,14 @@ flowchart LR
    <details markdown="1"><summary>答案</summary>
 
    被 `inner` 用到的外层变量不存在帧的普通槽位里，而是存在一个 cell 对象里；`inner` 的 `__closure__` 引用着这个 cell，所以帧销毁后它还活着。不共享：每次调用 `outer()` 都新建一个 cell 和一个 `inner` 函数对象。
+
+   </details>
+
+4. 类体里写了 `names = ["a"]`，方法里直接写 `return names`，会得到什么？
+
+   <details markdown="1"><summary>答案</summary>
+
+   `NameError`。类体不是函数，它的名称不算外层函数作用域，方法里的 `names` 被归为全局名称，到模块字典和内置里找。要写 `self.names` 或 `类名.names`。
 
    </details>
 

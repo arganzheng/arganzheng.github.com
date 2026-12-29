@@ -85,6 +85,7 @@ Table: 本文的章节安排
 - 一个从未被调用的函数里有语法错误，`import` 这个模块照样报 `SyntaxError`：编译单位是整个模块。
 - 第一次 `import mod` 把 code object 缓存到 `__pycache__/mod.cpython-312.pyc`；`python script.py` 不为脚本写 `.pyc`。
 - 每执行一次 `def` 就是一个新的函数对象，多个函数对象可以共享同一个 code object。
+- 默认值在执行 `def` 时只算一次，存在函数对象里：默认值写成 `[]`，几次调用用的是同一个列表；改用 `None`，在函数体里新建。
 - `==` 比值，`is` 比身份；两个值相同的对象是不是同一个取决于实现细节，`is` 只用于 `None` 这类单例。
 
 **常见误解**："Python 是逐行解释的"——执行之前整个模块已经编译成字节码，所以才有"没调用的函数里的语法错误让整个模块导不进来"。
@@ -102,6 +103,7 @@ Table: 本文的章节安排
 - `x = x + 1` 而 `x` 是全局变量时报 `UnboundLocalError`：赋值让 `x` 在整个函数里都是局部变量；要改外层的用 `global` / `nonlocal`。
 - `fns.append(lambda: i)` 的三个函数都返回 2；`lambda i=i: i` 返回 0、1、2——默认值在创建函数时求值，存进各自的 `__defaults__`。
 - 每调用一次外层函数就新建一个 cell 和一个内层函数对象，两次得到的闭包互不影响。
+- 类体不算外层函数：方法里直接写类属性名会报 `NameError`，要写 `self.x` 或 `类名.x`。
 
 **常见误解**："找名字是运行时一层层往外找"——局部变量和 cell 的位置在编译期就定了，运行时按下标取；所以才会出现"前面读、后面赋值"就 `UnboundLocalError`。
 
@@ -117,7 +119,8 @@ Table: 本文的章节安排
 
 - `sys.path[0]`：`python script.py` 是脚本所在目录、`__package__` 为 `None`；`python -m pkg.mod` 是当前目录、`__package__` 为 `pkg`。相对导入依赖 `__package__`，所以脚本方式跑会报 `attempted relative import with no known parent package`。
 - 同一文件以 `__main__` 和模块名两个名字导入会执行两次：注册表里出现重复项、`isinstance` 莫名为 `False`；入口文件要薄。
-- editable 安装不复制文件，只改查找路径：一行 `.pth` 把 `src/` 追加进 `sys.path`（复杂布局下 setuptools 64 起用 `MetaPathFinder`，PEP 660）；改 `.py` 立即生效，新增顶层包、改 `[project.scripts]` 要重装。
+- editable 安装不复制文件，只改查找路径：一行 `.pth` 把 `src/` 追加进 `sys.path`（复杂布局下 setuptools 64 起用 `MetaPathFinder`，PEP 660）；改 `.py` 不用重装，但要重启进程才生效；改 `[project.scripts]`、增减依赖要重装。
+- 子进程的注册表取决于启动方式：`fork` 复制主进程的内存，运行期间注册的也在；`spawn` 从头导入，只有写在模块顶层的注册会重新发生。
 - flat 布局下测试通过与否取决于 `pytest` 还是 `python -m pytest`、`tests/` 下有没有 `__init__.py`，与包装得对不对无关；src 布局把这条路堵死。
 - `importlib.util.find_spec(name)` 只查找不导入：返回 `None` 表示没装，返回 spec 时模块也没有进 `sys.modules`。
 
@@ -133,11 +136,11 @@ Table: 本文的章节安排
 
 **必记**：
 
-- `except BaseException` 和裸 `except:` 会吞掉 `KeyboardInterrupt`、`SystemExit`、`GeneratorExit`；业务代码捕获 `Exception`。
-- 裸 `raise` 不改 traceback，`raise exc` 多追加当前一行；`from exc` 设 `__cause__`，不写 `from` 记到 `__context__`，`from None` 切断链。
+- `except BaseException` 和裸 `except:` 会吞掉 `CancelledError`、`KeyboardInterrupt`、`SystemExit`、`GeneratorExit`；业务代码捕获 `Exception`。
+- 裸 `raise` 不改 traceback，`raise exc` 多追加当前一行；`from exc` 设 `__cause__`，不写 `from` 记到 `__context__`；`from None` 只是让 traceback 不显示原异常，它还在 `__context__` 上。
 - 异常每离开一帧，先执行这一帧里活动的 `finally` 和 `__exit__`，再到调用者那一帧找 `except`。
 
-**常见误解**："记了日志就算处理了"——只记录不重抛，上层以为任务成功，Worker 带着不一致的状态继续跑，分布式训练里表现为某个 rank 悄悄掉队、其他 rank 在集合通信上无限等待。
+**常见误解**："记了日志就算处理了"——只记录不重抛，上层以为任务成功，Worker 带着不一致的状态继续跑。多卡训练里，某个 rank 跳过一步以后，all-reduce 相加的就不是同一步的梯度，中间不报错，直到最后没有出错的 rank 超时。
 
 ### 5. 对象模型与协议
 

@@ -500,7 +500,7 @@ with ProcessPoolExecutor(8, initializer=_init_worker, initargs=(path,)) as ex:
 
 Table: 创建子进程的三种方式
 
-**`if __name__ == "__main__":` 为什么必须写**：`spawn` 和 `forkserver` 的子进程要重新导入你的脚本才能找到目标函数。没有这层保护，导入时又会执行到创建进程池的那一行。Python 会检测到并报错：子进程抛 `RuntimeError: An attempt has been made to start a new process before the current process has finished its bootstrapping phase`，主进程收到 `BrokenProcessPool`。子进程里的 `__name__` 不是 `"__main__"`，这层判断正好把它挡住，参见[《模块与导入系统》](/python-modules-and-the-import-system.html#五syspath-的构成以及-python-scriptpy-与-python--m-的差别)。
+**`if __name__ == "__main__":` 为什么必须写**：`spawn` 和 `forkserver` 的子进程要重新导入你的脚本才能找到目标函数。没有这层保护，导入时又会执行到创建进程池的那一行。Python 会检测到并报错：子进程抛 `RuntimeError: An attempt has been made to start a new process before the current process has finished its bootstrapping phase`，主进程收到 `BrokenProcessPool`。子进程里的 `__name__` 不是 `"__main__"`，这层判断正好把它挡住，参见[《模块与导入系统》](/python-modules-and-the-import-system.html#六syspath-的构成以及-python-scriptpy-与-python--m-的差别)。
 
 想让代码在各平台表现一致，就明确指定一种：
 

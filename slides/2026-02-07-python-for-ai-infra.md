@@ -143,7 +143,7 @@ flowchart TB
 | `sys.path[0]` | 由启动方式决定：`python script.py` 是脚本目录，`python -m` 是当前目录 |
 | `sys.modules` | 每进程一份——spawn 的子进程要重新导入 |
 | 同一文件两个名字 | 执行两次，注册表重复、`isinstance` 为 `False` |
-| editable 安装 | 不复制文件，只改查找路径 |
+| editable 安装 | 不复制文件，只改查找路径；改了 `.py` 要重启进程才生效 |
 
 <!-- v -->
 
@@ -152,7 +152,7 @@ flowchart TB
 ![循环导入 a ↔ b 的失败过程：sys.modules、a.__dict__ 与调用栈](/img/in-post/python-modules-and-the-import-system-circular-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /python-modules-and-the-import-system.html 八，原文里这张图可以逐步播放。入口是别处的 `import a`。a 先登记进 `sys.modules`（`_initializing` 为真）再执行顶层；a 第 1 行导入 b，b 同样先登记；b 第 1 行 `from a import A` 命中 `sys.modules['a']`，模块锁由本线程持有、可重入，拿到停在第 1 行的半成品 a；`a.__dict__` 里没有 A，报 `cannot import name 'A' from partially initialized module 'a'`；异常回传时先删 `sys.modules['b']`，再删 `sys.modules['a']`。
+原文 /python-modules-and-the-import-system.html 九，原文里这张图可以逐步播放。入口是别处的 `import a`。a 先登记进 `sys.modules`（`_initializing` 为真）再执行顶层；a 第 1 行导入 b，b 同样先登记；b 第 1 行 `from a import A` 命中 `sys.modules['a']`，模块锁由本线程持有、可重入，拿到停在第 1 行的半成品 a；`a.__dict__` 里没有 A，报 `cannot import name 'A' from partially initialized module 'a'`；异常回传时先删 `sys.modules['b']`，再删 `sys.modules['a']`。
 </aside>
 
 ---
@@ -172,8 +172,8 @@ flowchart TB
 <aside class="notes" markdown="1">
 原文 /python-exceptions-and-failure-propagation.html。
 结论原文：异常沿帧链 `f_back` 向上传播，每离开一帧先执行这一帧里活动的 `finally` 和 `__exit__`；只记录不重抛是反模式。
-补充要点：`__exit__` 返回真值会抑制异常；只记录不重抛时 Worker 带着不一致的状态继续跑，分布式训练里表现为某个 rank 悄悄掉队。
-一组异常（第七章）：`TaskGroup` 里几个子任务同时失败，父协程收到 `ExceptionGroup`，`except BackendError:` 接不住；`except*` 每个子句最多执行一次，没认领的部分继续往外抛，子句里再抛的异常与剩余部分合并成新组；要交给调用方单个异常，在边界用普通 `except ExceptionGroup`，`split(BackendError)` 后 `raise NoBackendError(...) from eg`，不认识的裸 `raise`。
+补充要点：`__exit__` 返回真值会抑制异常；只记录不重抛时 rank 0 跳过一步后继续跑，all-reduce 按调用先后配对，之后相加的不是同一步的梯度，前面都不报错，最后是没出错的 rank 1 超时。
+一组异常（第七章）：`TaskGroup` 里几个子任务同时失败，父协程收到 `ExceptionGroup`，`except ShardError:` 接不住；`except*` 每个子句最多执行一次，没认领的部分继续往外抛，子句里再抛的异常与剩余部分合并成新组；要交给调用方单个异常，在边界用普通 `except ExceptionGroup`，`split(ShardError)` 后 `raise CheckpointLoadError(...) from eg`，不认识的裸 `raise`。
 </aside>
 
 <!-- v -->
@@ -193,7 +193,7 @@ flowchart TB
 ![except* 逐个子句拆组：TaskGroup 的四个失败经两次 split 后的对象](/img/in-post/python-exceptions-and-failure-propagation-except-star-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /python-exceptions-and-failure-propagation.html 七.2，原文里这张图可以逐步播放。TaskGroup 的四个失败：cuda、rocm（BackendUnavailableError）、cpu（BackendExecutionError）、npu（KeyError）。子句一 `split(BackendUnavailableError)` 拿走 cuda、rocm，打印 ①；子句二对剩余部分 `split(BackendExecutionError)` 拿走 cpu，打印 ②；剩下 `KeyError('npu')` 在 try 结束时由 `_PyExc_PrepReraiseStar` 按原组投影后重抛，外层打印 ③。新组 message 相同，成员和 `__traceback__` 是原来的对象。源码 CPython v3.12.0 `Python/ceval.c` `exception_group_match`、`Objects/exceptions.c`。
+原文 /python-exceptions-and-failure-propagation.html 七.2，原文里这张图可以逐步播放。TaskGroup 的四个失败：shard-0、shard-1（ShardUnavailableError）、shard-2（ShardCorruptError）、shard-3（KeyError）。子句一 `split(ShardUnavailableError)` 拿走 shard-0、shard-1，打印 ①；子句二对剩余部分 `split(ShardCorruptError)` 拿走 shard-2，打印 ②；剩下 `KeyError('shard-3')` 在 try 结束时由 `_PyExc_PrepReraiseStar` 按原组投影后重抛，外层打印 ③。新组 message 相同，成员和 `__traceback__` 是原来的对象。源码 CPython v3.12.0 `Python/ceval.c` `exception_group_match`、`Objects/exceptions.c`。
 </aside>
 
 ---
