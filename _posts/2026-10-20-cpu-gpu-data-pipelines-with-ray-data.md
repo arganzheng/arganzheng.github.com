@@ -102,7 +102,7 @@ flowchart TB
 
 - **每条规则留下什么、去掉什么，是算法问题**，在算法地图的[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)里讲过；本篇只关心它们要多少 CPU。
 - **首尾两端是公开数字。**2.76 亿篇（275,924,241 行）和 2126 亿 GPT-2 token 来自 FineWeb 数据卡，1998 万篇（19,983,600 行）来自 FineWeb-Edu 数据卡。
-- **去重的输入是推算的。**FineWeb 论文给的是 96 个快照的合计：规则过滤之后 36T token，逐个快照做 MinHash 去重之后 20T。假设 CC-MAIN-2024-10 去重留下的比例也是 20/36，去重前就是 212.6 ÷ (20/36) ≈ 3830 亿 token，按每篇 771 token 折成约 4.97 亿篇。
+- **去重的输入是推算的。**FineWeb 论文给的是 96 个快照的合计：规则过滤之后 36T token，逐个快照做 MinHash 去重之后 20T。假设 CC-MAIN-2024-10 去重留下的比例也是 20/36，去重前就是 212.6 ÷ (20/36) ≈ 3830 亿 token，按每篇 771 token 折成约 4.97 亿篇。这里还多了一个假设：FineWeb 的去重做在 C4 与 FineWeb 自家规则之前，2126 亿是过完这两组规则之后的数；拿它除以 20/36，等于假设这两组规则不改变去重的留存比例。
 - **去重把流水线切成两个作业。**去重要拿每篇文档和其他所有文档比，规则过滤没跑完之前没法开始；它的做法在[《用 GPU 去重》](/gpu-deduplication-exact-fuzzy-and-semantic.html)里讲。本篇讲去重前后的两个作业。
 
 ### 2. 每段一个核、一张卡每秒处理多少
@@ -127,7 +127,7 @@ FineWebQualityFilter          99    77     1.74        57
 **说明**：
 
 - **抽取最贵，占 79% 的 CPU 时间。**[trafilatura](# "tip: 一个开源的 Python 网页正文抽取库，FineWeb 用它从 HTML 里取出正文。") 要把整页 HTML 解析成一棵树，再判断哪块是正文；单页中位数约 124 毫秒。规则过滤只是对已经抽出来的文本做分词和计数。
-- **这是一颗 2013 年的笔记本 CPU，而且测的时候机器上还有别的负载。**服务器核会快一些，但快多少要实测。另一个依据是 FineWeb 自己的配置：一个快照开 8000 个单核任务、每个限时 10 小时。它能跑完，就说明每核每秒不低于 31.6 亿 ÷ (8000 × 36000 秒) ≈ 11 页。
+- **这是一颗 2013 年的笔记本 CPU，而且测的时候机器上还有别的负载。**服务器核会快一些，但快多少要实测。另一个依据是 FineWeb 自己的配置：一个快照开 8000 个单核任务、每个限时 10 小时。它能跑完，就说明整个作业一（抽取加全部规则）每核每秒不低于 31.6 亿 ÷ (8000 × 36000 秒) ≈ 11 页，单算抽取不低于 11 ÷ 0.79 ≈ 14 页。
 - **本系列按每核每秒抽 20 页算。**抽取占 79%，作业一合计每页约 1 ÷ 20 ÷ 0.79 = 0.063 核·秒。
 
 **作业二的 GPU 段**：FineWeb-Edu 的数据卡写着，给 FineWeb 的 15T token 打分用了 6000 H100 小时。按 token 数等比例折算：
@@ -147,7 +147,7 @@ FineWeb-Edu 是先去重、再打分。也可以反过来：规则过滤之后�
 | 对比项 | 先去重、再打分（本系列） | 先打分、再去重 |
 |---|---|---|
 | 打分的输入 | 2.76 亿篇、2126 亿 token | 约 4.97 亿篇、3830 亿 token |
-| GPU 时间 | 约 85 H100 小时 | 约 153 H100 小时（多 1.8 倍） |
+| GPU 时间 | 约 85 H100 小时 | 约 153 H100 小时（是 1.8 倍，多约 80%） |
 | 作业数 | 两个，中间写一次约 1 TB 的 Parquet | 一个，从 WARC 直接到分数 |
 | 去重的范围 | 全部 4.97 亿篇 | 只在高分文档之间，结果和 FineWeb-Edu 不同 |
 | 每张卡要配的 CPU 核 | 约 4（只有 tokenize） | 约 287（抽取也在同一个作业里） |
@@ -160,7 +160,7 @@ Table: 打分放在去重之前与之后的代价
 
 - **放在一个作业里，GPU 几乎一直在等。**只用 4 台 GPU 节点自带的 448 个核，光抽取就要跑 98 小时（加上规则过滤约 124 小时，见第七章）。打分总共只需要 153 H100 小时，摊到这 98 小时里平均 1.6 张卡就够，32 张卡有 95% 的时间空着。
 - **两个作业可以各用各的资源。**作业一只用 CPU，可以放在 CPU 节点上跑一天，GPU 节点同时做别的事；作业二几个小时就跑完。
-- **单位吞吐只差 45 倍，处理量却差 11.5 倍。**每张卡每秒 900 篇，每个核每秒 20 页；可是 CPU 要处理 31.6 亿页，GPU 只处理 2.76 亿篇。决定资源配比的是两者的乘积，不是单位吞吐。
+- **两个比值要乘起来看。**一张卡每秒打 900 篇，是一个核每秒抽 20 页的 45 倍；可 CPU 要处理 31.6 亿页，是 GPU 处理的 2.76 亿篇的 11.5 倍。只算抽取，CPU 的核·小时约是 GPU 卡·小时的 45 × 11.5 ≈ 520 倍：一张卡的吞吐高，抵不过 CPU 要处理的量大。
 
 本系列采用 FineWeb 的顺序，后面四篇都按这条线走：作业一产出约 4.97 亿篇，《用 GPU 去重》把它们去到 2.76 亿篇，作业二给 2.76 亿篇打分、留下 1998 万篇高分文档。
 
@@ -173,7 +173,7 @@ Table: 打分放在去重之前与之后的代价
 
 Table: 两个作业的工作量与时间（推算）
 
-作业二的 380 核·小时是 2.76 亿篇 ÷ 每核每秒 203 篇。作业一的时间对抽取速度很敏感：按 FineWeb 配置的下限（每核每秒 11 页）算要 40 小时，按《预训练数据工程》里的假设（每核每秒 100 页）算只要 4.5 小时。
+作业二的 380 核·小时是 2.76 亿篇 ÷ 每核每秒 203 篇。作业一的时间对抽取速度很敏感：按 FineWeb 配置的下限算，整个作业一（抽取加规则）每核每秒 11 页，约 8.0 万核·小时、32 小时；按《预训练数据工程》里的假设（抽取每核每秒 100 页）算只要 4.5 小时。
 
 ## 三、block 与流式执行
 
@@ -198,6 +198,7 @@ from datatrove.data import Document
 from datatrove.pipeline.extractors import Trafilatura
 from datatrove.pipeline.filters import (
     LanguageFilter, GopherRepetitionFilter, GopherQualityFilter)
+from datatrove.pipeline.filters.base_filter import get_filter_result
 from datatrove.pipeline.readers.warc import process_record
 
 class Extract:
@@ -219,13 +220,16 @@ class Extract:
                 if not text:
                     continue
                 doc = Document(text=text, id=d["id"], metadata={"url": d["url"]})
-                if all(f.filter(doc) for f in self.filters):
+                # Gopher 过滤器拒绝时返回 (False, 原因)，要取第一个元素
+                if all(get_filter_result(f.filter(doc))[0]
+                       for f in self.filters):
                     out.append({"id": doc.id, "url": d["url"],
                                 "text": text, "warc": row["path"]})
         return out
 
 paths = ray.data.from_items([{"path": p} for p in warc_paths])  # 9 万行
-docs = paths.flat_map(Extract, num_cpus=1, concurrency=2496)
+docs = paths.flat_map(Extract, num_cpus=1,
+                      compute=ray.data.ActorPoolStrategy(size=2496))
 docs.write_parquet("s3://bucket/cc-main-2024-10/stage1/")
 ```
 
@@ -316,7 +320,7 @@ flowchart TB
 |---|---|---|
 | 进程 | 每个 block 起一个 Ray Task，用完即走 | 一组常驻的 Actor 进程，`__init__` 只跑一次 |
 | 适合 | 无状态的变换：规则过滤、tokenize、格式转换 | 要先加载东西的变换：模型、词表、大的查找表 |
-| 并发数 | 默认按可用 CPU 和输入 block 数；`concurrency=n` 或 `TaskPoolStrategy(size=n)` 设上限 | `ActorPoolStrategy(size=n)` 固定 n 个，或 `min_size` / `max_size` 自动扩缩 |
+| 并发数 | 默认按可用 CPU 和输入 block 数；`compute=TaskPoolStrategy(size=n)` 设上限（`concurrency` 参数自 2.51 起已废弃） | `ActorPoolStrategy(size=n)` 固定 n 个，或 `min_size` / `max_size` 自动扩缩 |
 | GPU | 可以，但每个任务都要重新加载模型 | 每个 Actor 设 `num_gpus=1`，模型一直留在显存里 |
 | 在途任务 | 一个任务一个 block | 每个 Actor 默认同时排 2 个任务：一个在算，一个在取输入 |
 
@@ -491,7 +495,7 @@ Table: 作业二的对象存储预算（ReservationOpResourceAllocator，预留�
 
 | 规则 | 看什么 | 默认行为 |
 |---|---|---|
-| `ConcurrencyCapBackpressurePolicy` | 这个算子正在跑的任务数 | 不超过用户给的 `concurrency`；按输出队列增速自动调并发的功能默认关闭 |
+| `ConcurrencyCapBackpressurePolicy` | 这个算子正在跑的任务数 | 不超过 Task 池的 `size` 或 Actor 池的大小；按输出队列增速自动调并发的功能默认关闭 |
 | `ResourceBudgetBackpressurePolicy` | 这个算子的 CPU、GPU、对象存储预算 | 预算用完就不能再提交 |
 | `DownstreamCapacityBackpressurePolicy` | 这个算子的输出排了多少，下游正在处理的输入有多少 | 预算用过一半、并且「输出队列 ÷ 下游在处理的输入」超过 2 时挡住 |
 
@@ -526,13 +530,14 @@ Table: 作业一的核数与时间（每核每秒抽 20 页）
 
 ### 2. 作业二：每张卡配几个核
 
-作业二的 CPU 段只有 tokenize，每张卡约 4.4 个核，32 张卡约 142 个。写成代码，就是给 tokenize 的并发一个范围：
+作业二的 CPU 段只有 tokenize，每张卡约 4.4 个核，32 张卡约 142 个。写成代码，就是给 tokenize 的并发一个上限：
 
 ```python
-ds = ds.map_batches(tokenize, batch_size=1024, num_cpus=1, concurrency=(32, 320))
+ds = ds.map_batches(tokenize, batch_size=1024, num_cpus=1,
+                    compute=ray.data.TaskPoolStrategy(size=320))
 ```
 
-`concurrency=(32, 320)` 让 tokenize 的任务数在 32 到 320 之间按需增减。上限留余量，是因为 203 篇/秒是一颗老 CPU 上的数，读 Parquet、解压也要 CPU。
+Task 池只有上限，没有 `(最小, 最大)` 这种范围（那是 Actor 池的写法，传给函数会报 `ValueError`）：同时最多跑 320 个 tokenize 任务，实际跑多少由背压和可用 CPU 决定。上限留余量，是因为 203 篇/秒是一颗老 CPU 上的数，读 Parquet、解压也要 CPU。
 
 ### 3. 从运行统计找瓶颈段
 
@@ -570,7 +575,7 @@ flowchart LR
 
 Ray Core 一直能做这件事：它记得每个对象是哪个任务产出的，丢了就重跑那个任务。Ray 2.61 起 Ray Data 有了自己的做法（`doc/source/data/fault-tolerance.md`）：沿着 block 的来历一直追到读入任务，把这一串任务重新提交，并且让它们和普通任务一样受背压和资源预算的约束。区别在于，Ray Core 的重算任务会立即运行，可能一下子产出大量 block、引发溢写；Ray Data 的重算任务要排队等资源。
 
-这个功能在 2.61.0 是实验性的、默认关闭，要在 `ray.init` 时传 `JobConfig(_disable_job_level_lineage_reconstruction=True)` 才打开，而且只支持由读入和 map 类变换组成的数据集；用了 `limit`、`union`、聚合、`sort`、shuffle，或者设了 `preserve_order=True`，整个数据集就不走它。
+这个功能在 2.61.0 是实验性的、默认关闭，要在 `ray.init` 时传 `JobConfig(_disable_job_level_lineage_reconstruction=True)` 才打开：这个参数关掉的是 Ray Core 的重算，Ray Data 检测到后自动启用自己的重算；而且只支持由读入和 map 类变换组成的数据集；用了 `limit`、`union`、聚合、`sort`、shuffle，或者设了 `preserve_order=True`，整个数据集就不走它。
 
 对作业一，重算的单位是一个 WARC 文件：丢了一个 block，就要从头把那个文件再抽一遍，约 30 分钟的单核时间。一台 128 核节点上同时在跑 128 个文件，挂掉时这 128 个都要重跑，加上已产出未写出的 block，损失是几十到一百多核·小时，相对作业一的 5.6 万核·小时可以忽略。
 
@@ -602,7 +607,7 @@ ctx.checkpoint_config = CheckpointConfig(
 
 网页里什么都有：几 MB 的单行 HTML、编码错乱的字节、让解析器陷入死循环的嵌套。默认 `max_errored_blocks = 0`，任何一个任务抛出异常并重试失败，整个作业就失败。
 
-`DataContext.max_errored_blocks = n` 允许 n 个 block 失败，作业照常跑完。但作业一的一个 block 就是一个 WARC 文件的全部产出，容忍一个失败的 block 等于扔掉 3.5 万页。更好的做法是在 [UDF](# "tip: User-Defined Function，用户传给 map_batches、flat_map 的函数或类。") 里逐篇 `try` / `except`，坏的那篇记一笔、跳过，`max_errored_blocks` 只用来兜住 UDF 以外的错误（例如读文件失败）。datatrove 的 `Trafilatura` 也是这样：每篇有 1 秒超时，超时只丢这一篇。
+`DataContext.max_errored_blocks = n` 允许 n 个 block 失败，作业照常跑完。但作业一的一个 block 就是一个 WARC 文件的全部产出，容忍一个失败的 block 等于扔掉 3.5 万页。更好的做法是在 [UDF](# "tip: User-Defined Function，用户传给 map_batches、flat_map 的函数或类。") 里逐篇 `try` / `except`，坏的那篇记一笔、跳过，`max_errored_blocks` 只用来兜住 UDF 以外的错误（例如读文件失败）。datatrove 的 `Trafilatura` 也是这样：每篇有 1 秒超时，超时只丢这一篇。不过这个超时在 `run()` 里的 `ExtractorSandbox` 中，上面的代码直接调 `extract()`，不经过它，没有超时，要自己加。
 
 ## 九、什么时候不这样跑
 
@@ -630,12 +635,12 @@ Table: 不能流式执行的三类操作
 
 Table: 同一条流水线的几种执行方式
 
-datatrove 那一行值得多说一句：FineWeb 的作业一就是这样跑的，每个 Slurm 任务从读 WARC 到写出文档一气呵成，中间不经过任何对象存储。它没有 CPU 与 GPU 两类资源要协调，这种「一个进程走到底」反而最省事。Ray Data 的价值在 GPU 段出现以后：GPU 贵、数量少，要让它们按自己的速度消化 CPU 段的产出，而不是每个 CPU 进程都去抢一张卡。
+FineWeb 的作业一就是按表里 datatrove 那一行跑的：每个 Slurm 任务从读 WARC 到写出文档一气呵成，中间不经过任何对象存储。它没有 CPU 与 GPU 两类资源要协调，这种「一个进程走到底」反而最省事。Ray Data 的价值在 GPU 段出现以后：GPU 贵、数量少，要让它们按自己的速度消化 CPU 段的产出，而不是每个 CPU 进程都去抢一张卡。
 
 ## 十、本文小结
 
-- **先算账再搭流水线。**CC-MAIN-2024-10 的作业一约 5.6 万核·小时，作业二约 85 H100 小时。每核每秒 20 页、每卡每秒 900 篇，单位吞吐差 45 倍，处理量又差 11.5 倍；两者乘起来，CPU 要的资源远多于 GPU。
-- **去重把流水线切成两个作业。**按 FineWeb 的顺序先去重再打分，GPU 少算 1.8 倍，作业二每张卡只需约 4 个核；放在一个作业里，每张卡要配约 287 个核。
+- **先算账再搭流水线。**CC-MAIN-2024-10 的作业一约 5.6 万核·小时，作业二约 85 H100 小时。一张卡的吞吐是一个核的 45 倍（每秒 900 篇对 20 页），CPU 要处理的量又是 GPU 的 11.5 倍（31.6 亿页对 2.76 亿篇）；两者乘起来，CPU 要的核·小时是卡·小时的约 520 倍。
+- **去重把流水线切成两个作业。**按 FineWeb 的顺序先去重再打分，GPU 只算先打分时的约 56%，作业二每张卡只需约 4 个核；放在一个作业里，每张卡要配约 287 个核。
 - **block 是 Ray Data 调度和交接的单位。**一个 block 是一张 Arrow 表，放在节点的对象存储里；资源参数相同的相邻 Task 段融合成一个算子，CPU 段与 GPU 段分成两个算子。
 - **模型段用 Actor 池，tokenize 留在 Task 池。**放进 GPU 的 Actor，一张卡只有一个核喂，利用率不到四分之一。
 - **GPU 打分段：截断、按长度排序、每批截到最长那篇。**77 篇的实测里，padding 从 29% 降到 11%。排序只在一个 block 内做。
@@ -654,9 +659,9 @@ datatrove 那一行值得多说一句：FineWeb 的作业一就是这样跑的�
 
 ## 十一、自测
 
-1. 作业一用 2496 个核，抽取速度从每核每秒 20 页变成 11 页，作业一要多久？
+1. 作业一用 2496 个核，按 FineWeb 配置的下限（整个作业一每核每秒 11 页）算，作业一要多久？
    <details markdown="1"><summary>答案</summary>
-   约 40 小时。作业一的核·小时与抽取速度成反比：5.6 万 × 20 ÷ 11 ≈ 10.1 万核·小时，除以 2496 个核约 40.5 小时。
+   约 32 小时。11 页是 8000 个任务 × 10 小时跑完 31.6 亿页反推的，已经包含规则过滤，不能再除以抽取占比 0.79：31.6 亿 ÷ 11 ÷ 3600 ≈ 8.0 万核·小时，除以 2496 个核约 32 小时。
    </details>
 2. 为什么作业二里 tokenize 和打分会被分成两个物理算子，而读入和 tokenize 会合成一个？
    <details markdown="1"><summary>答案</summary>
@@ -684,10 +689,10 @@ datatrove 那一行值得多说一句：FineWeb 的作业一就是这样跑的�
    </details>
 8. 把打分放在去重之前，GPU 时间是多少？为什么本系列不这样做？
    <details markdown="1"><summary>答案</summary>
-   约 153 H100 小时，是先去重的 1.8 倍，因为要多给约 2.2 亿篇重复文档打分；而且抽取和打分放在一个作业里，每张卡要约 287 个核喂。
+   约 153 H100 小时，是先去重的 1.8 倍（多约 80%），因为要多给约 2.2 亿篇重复文档打分；而且抽取和打分放在一个作业里，每张卡要约 287 个核喂。
    </details>
 
-[^q0]: 作业一（WARC → 抽取 → 语言识别 → 各种规则）约 5.6 万核·小时：31.6 亿页按每核每秒抽 20 页、抽取占 CPU 时间 79% 推算；作业二（给去重后的 2.76 亿篇打分）约 85 H100 小时，由 FineWeb-Edu 公布的「15T token 用 6000 H100 小时」按 token 数折算。两段的单位吞吐只差 45 倍（每卡每秒约 900 篇对每核每秒 20 页），但 CPU 要处理 31.6 亿页、GPU 只处理 2.76 亿篇。去重要看全部数据，必须夹在两段之间；如果把打分提到去重前、和抽取放进一个作业，GPU 要多算 1.8 倍，而且每张卡要约 287 个核才喂得饱。详见[第二章](#二两个作业的账)。
+[^q0]: 作业一（WARC → 抽取 → 语言识别 → 各种规则）约 5.6 万核·小时：31.6 亿页按每核每秒抽 20 页、抽取占 CPU 时间 79% 推算；作业二（给去重后的 2.76 亿篇打分）约 85 H100 小时，由 FineWeb-Edu 公布的「15T token 用 6000 H100 小时」按 token 数折算。一张卡的吞吐是一个核的 45 倍（每秒约 900 篇对 20 页），但 CPU 要处理 31.6 亿页，是 GPU 处理的 2.76 亿篇的 11.5 倍，乘起来 CPU 的核·小时约是卡·小时的 520 倍。去重要看全部数据，必须夹在两段之间；如果把打分提到去重前、和抽取放进一个作业，GPU 的算量是 1.8 倍（多约 80%），而且每张卡要约 287 个核才喂得饱。详见[第二章](#二两个作业的账)。
 [^q1]: 约 4 个。tokenize 是作业二唯一的 CPU 段，单核每秒约 203 篇（在 i7-4770HQ 上实测），GPU 每卡每秒约 900 篇，900 ÷ 203 ≈ 4.4；一台 8 卡节点约 36 个核，节点自带的 112 个核就够。前提是 tokenize 放在 Task 池里，而不是写进 GPU 的 Actor：后者一张卡只有一个核，利用率不到四分之一。详见[第四章](#四cpu-段与-gpu-段的进程)和[第七章](#七资源配比)。
 [^q2]: block 放在各节点的对象存储里（默认内存的 30%，上限 200 GB），Ray Data 只用其中 50%；作业二在 4 台节点上的 400 GB 里，每个算子预留约 67 GB，其中一半只给输出。三条默认背压规则（并发上限、资源预算、下游消化能力）都放行才能提交新任务：上游输出超过下游正在处理的 2 倍、且预算用过一半时，上游暂停。挡不住时，对象存储溢写到磁盘（变慢）或进程被 OOM 杀掉（反复重试）。详见[第六章](#六背压中间结果不撑爆内存)。
 [^q3]: 不用从头跑。只丢了 block、driver 还在时，Ray Data 2.61 的血缘重算（实验性，需 `JobConfig(_disable_job_level_lineage_reconstruction=True)`）从读入开始重跑产出这些 block 的任务，作业一的损失是那台节点上正在处理的 128 个 WARC 文件，约百来核·小时。整个作业停了时，作业二用 `CheckpointConfig(id_column="id")` 跳过已写出的行（至少一次，下游按 id 去重）；作业一按文件写输出，重启时跳过已有输出的文件。详见[第八章](#八坏了以后)。

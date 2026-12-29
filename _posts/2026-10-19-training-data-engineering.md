@@ -54,8 +54,8 @@ flowchart TB
 
 **说明**：
 
-1. **CPU 与 GPU 要在一条流水线里共存。**正文抽取、语言识别、规则过滤是 CPU 活，打分、嵌入、生成是 GPU 活。本例的 CPU 作业约 5.6 万核·小时，GPU 打分只要约 85 H100 小时：单位吞吐差 45 倍，CPU 要处理的量又是 GPU 的 11.5 倍，所以要的 CPU 远多于 GPU。[《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html)以 Ray Data 为例讲两个作业怎样分、GPU 打分段怎样跑满、背压与续跑。
-2. **去重夹在两个作业之间。**打分每篇独立，可以挂进流式流水线（第一篇）；去重要拿每篇和所有文档比，瓶颈在跨卡 shuffle 和图算法，只能一段一段地跑。[《用 GPU 去重》](/gpu-deduplication-exact-fuzzy-and-semantic.html)讲精确、模糊、语义三种去重在多卡上每一步交换多少数据、怎样从桶变成「留一篇、删其余」。
+1. **CPU 与 GPU 要在一条流水线里共存。**正文抽取、语言识别、规则过滤是 CPU 活，打分、嵌入、生成是 GPU 活。本例的 CPU 作业约 5.6 万核·小时，GPU 打分只要约 85 H100 小时：一张卡的吞吐是一个核的 45 倍，可 CPU 要处理的量又是 GPU 的 11.5 倍，乘起来 CPU 的核·小时约是卡·小时的 520 倍。[《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html)以 Ray Data 为例讲两个作业怎样分、GPU 打分段怎样跑满、背压与续跑。
+2. **去重夹在两个作业之间。**打分每篇独立，可以挂进流式流水线（[《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html)）；去重要拿每篇和所有文档比，瓶颈在跨卡 shuffle 和图算法，只能一段一段地跑。[《用 GPU 去重》](/gpu-deduplication-exact-fuzzy-and-semantic.html)讲精确、模糊、语义三种去重在多卡上每一步交换多少数据、怎样从桶变成「留一篇、删其余」。
 3. **合成数据是一次离线推理。**[《合成数据的批量生成》](/batch-synthetic-data-generation.html)把改写 1998 万篇文档当作一个约 869 H100 小时（32 张卡约 27 小时）的推理任务：引擎旋钮、编排、故障续跑、生成后的过滤。
 4. **交付是数据管线和训练任务的接口。**[《交付给训练》](/delivering-data-to-training-sharding-mixing-streaming-and-resume.html)讲 tokenize 成什么格式、比例在哪一层实现、从对象存储怎样读、中断和改变 DP 大小之后怎样接着读。
 
@@ -81,7 +81,7 @@ Table: 本系列的总账（推算）
 
 **说明**：
 
-- **打分放在去重之后**，与 FineWeb-Edu 相同。反过来先打分，GPU 要给 4.97 亿篇打分（约 153 H100 小时，多 1.8 倍），而且抽取和打分在一个作业里，每张卡要配约 287 个核。两种顺序的完整对比在[《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html)第二章。
+- **打分放在去重之后**，与 FineWeb-Edu 相同。反过来先打分，GPU 要给 4.97 亿篇打分（约 153 H100 小时，是 1.8 倍，多约 80%），而且抽取和打分在一个作业里，每张卡要配约 287 个核。两种顺序的完整对比在[《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html)第二章。
 - **去重前的 4.97 亿篇是推算的**：按 FineWeb 论文 96 个快照合计的去重留存比例 20/36 反推。
 - **合成改写的每卡每秒 9200 token** 来自 FinePhrase 论文（vLLM 0.8.4 加 suffix 投机解码），不是本系列测的。
 
