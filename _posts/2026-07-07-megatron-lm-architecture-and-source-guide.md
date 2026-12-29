@@ -539,7 +539,7 @@ Table: Megatron Core 0.21.0 的三条 FSDP 路径
 
 三条路径都要求 `CUDA_DEVICE_MAX_CONNECTIONS` 不等于 1（`arguments.py` 里有断言），all-gather、reduce-scatter 才能与计算并行提交。在 Hopper 及更早的 GPU 上，TP 或 CP 却希望它等于 1，与 FSDP 同开时 Megatron 会打印警告；Blackwell 起没有这个冲突。
 
-**1、v1：在 buffer 思路上再把参数切开。** `mcore_adapter_v1.py` 的 `FullyShardedDataParallelV1` 把 `megatron_fsdp.py` 的 `MegatronFSDP` 接进 Megatron 的 `_BaseDataParallel` 接口，与 `DistributedDataParallel` 平级。整个模型选一个 `ShardingStrategy`：`NO_SHARD`、`OPTIM`（ZeRO-1）、`OPTIM_GRADS`（ZeRO-2）、`OPTIM_GRADS_PARAMS`（ZeRO-3），由 `--data-parallel-sharding-strategy` 指定，默认是最后一个。它自己有一份 `param_and_grad_buffer.py`，分片用 DTensor 表达（`uneven_dtensor.py`），更新仍由 `DistributedOptimizer` 完成，`step_with_ready_grads()` 里专门留了 `use_megatron_fsdp` 分支。
+**1、v1：在 buffer 思路上再把参数切开。** `mcore_adapter_v1.py` 的 `FullyShardedDataParallelV1` 把 `megatron_fsdp.py` 的 `MegatronFSDP` 接进 Megatron 的 `_BaseDataParallel` 接口，与 `DistributedDataParallel` 平级。整个模型选一个 `ShardingStrategy`（MoE 的专家参数可以另选）：`NO_SHARD`、`OPTIM`（ZeRO-1）、`OPTIM_GRADS`（ZeRO-2）、`OPTIM_GRADS_PARAMS`（ZeRO-3），由 `--data-parallel-sharding-strategy` 指定，默认是最后一个。它自己有一份 `param_and_grad_buffer.py`，分片用 DTensor 表达（`uneven_dtensor.py`），更新仍由 `DistributedOptimizer` 完成，`step_with_ready_grads()` 里专门留了 `use_megatron_fsdp` 分支。
 
 **2、v2：每个 module 一组 buffer，三种状态各写一个 placement。** 接口与 PyTorch 的 `fully_shard` 相近：每个 Transformer 层调用一次，不再有整个模型共用的分片策略。`Placements` 对每个数据并行轴分别写参数、梯度、优化器状态怎么放，ZeRO 的四级就成了下面四种组合：
 
@@ -571,11 +571,11 @@ flowchart TB
         FP["<b>完整的 bf16 参数</b><br/>• 前向、反向各取回一次<br/>• 这一层算完就释放"]
         FG["<b>完整的 bf16 梯度</b><br/>• autograd 写出<br/>• 归约后就释放"]
     end
-    MW -->|"① 上一次 step 之后转成 bf16"| CW
+    MW -->|"① step 后转成 bf16"| CW
     CW -->|"② pre-hook：all-gather"| FP
     FP -->|"③ 前向、反向计算"| FG
-    FG -->|"④ post-hook：reduce-scatter 并累加"| MG
-    MG -->|"⑤ optimizer.step() 用它更新"| MW
+    FG -->|"④ reduce-scatter"| MG
+    MG -->|"⑤ optimizer.step()"| MW
     classDef keep fill:#e3f2fd,stroke:#1565c0
     classDef temp fill:#fff3e0,stroke:#b45309
     class MW,CW,MG keep
