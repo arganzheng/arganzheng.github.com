@@ -7,8 +7,6 @@ tags: [Data Pipeline, Ray, Deduplication, Synthetic Data, Training, AI, AI-Infra
 catalog: true
 ---
 
-> 这是大纲草稿：只有内容简介、主线、分章导读与大纲附注，正文等大纲确认后再写。日期是占位日期。
-
 ## 内容简介
 
 《训练数据工程》是一组共四篇正文加一篇总结的支线系列，只讲数据加工里**和计算栈直接相关**的部分：一份原始语料在 CPU 与 GPU 混合的集群上怎样流过去，哪些步骤值得搬上 GPU，合成数据怎样当作一次批量推理来跑，加工好的数据怎样交给训练任务、在几周的训练里不间断地读下去。
@@ -34,34 +32,54 @@ catalog: true
 
 ## 系列的整体主线
 
-四篇沿着**同一份语料从原始网页到训练样本的路径**推进：先讲 CPU 与 GPU 两类资源怎样在一条流水线里共存，再讲搬上 GPU 的两类作业（看全部数据的去重、逐条的打分与生成），最后讲交接给训练。
+四篇沿着**同一份语料从原始网页到训练样本的路径**推进：先讲 CPU 与 GPU 两类资源怎样在一条流水线里共存（含 GPU 打分），再讲夹在两个作业之间的去重，然后是作为离线推理的合成数据，最后讲交接给训练。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 %% 图：本系列主线：CC-MAIN-2024-10 从原始网页到训练样本，每篇负责一段
 flowchart TB
-    N01["<b>01《CPU 与 GPU 混合的数据流水线》</b><br/>• 90 TiB WARC：抽取、语言识别、规则过滤在 CPU 上<br/>• 打分模型在 GPU 上，两边吞吐差几个量级<br/>• Ray Data 的流式执行、背压与续跑"]
-    N02["<b>02《用 GPU 去重和打分过滤》</b><br/>• 去重要看全部数据：shuffle 与连通分量<br/>• 打分逐条独立：分类器推理的吞吐<br/>• 2.76 亿篇 → Edu ≥ 3 分的 1998 万篇"]
-    N03["<b>03《合成数据的批量生成》</b><br/>• 把 1998 万篇改写成四种格式<br/>• 一次几千 GPU 小时的离线推理<br/>• 生成之后再筛一遍"]
+    N01["<b>01《CPU 与 GPU 混合的数据流水线》</b><br/>• 90 TiB WARC：抽取、语言识别、规则过滤在 CPU 上<br/>• 去重之后，FineWeb-Edu 分类器在 GPU 上打分<br/>• 约 5.6 万核·小时对 85 H100 小时<br/>• Ray Data 的流式执行、背压与续跑"]
+    N02["<b>02《用 GPU 去重》</b><br/>• 精确、模糊、语义三种去重<br/>• 要看全部数据：shuffle 与连通分量<br/>• 约 4.97 亿篇 → 2.76 亿篇"]
+    N03["<b>03《合成数据的批量生成》</b><br/>• 把 1998 万篇改写成四种格式<br/>• 约 869 H100 小时，32 张卡约 27 小时<br/>• 生成之后再筛一遍"]
     N04["<b>04《交付给训练》</b><br/>• tokenize 成分片、按比例混合<br/>• 从对象存储流式读<br/>• 中断与改变 DP 大小之后接着读"]
-    N01 -->|"流水线能跑了，最重的两类 GPU 作业单独讲"| N02
-    N02 -->|"高分文档太少，用模型改写补量"| N03
-    N02 -->|"网页数据加工完"| N04
+    N01 -->|"作业一产出约 4.97 亿篇，去重后才进作业二"| N02
+    N02 -->|"打分后高分文档只有 1998 万篇，用模型改写补量"| N03
+    N02 -->|"网页与高分子集加工完"| N04
     N03 -->|"合成数据加工完"| N04
 ```
 
 **说明**：
 
-1. **CPU 与 GPU 要在一条流水线里共存。**正文抽取、语言识别、规则过滤是 CPU 活，打分、嵌入、生成是 GPU 活；两类资源的吞吐差几个量级，一条流水线要让两边都不空等、中间结果又不撑爆内存。[《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html)以 Ray Data 为例讲流式执行、按资源分配、背压与续跑。
-2. **搬上 GPU 的作业分两类。**去重要看全部数据，瓶颈在跨卡 shuffle 和图算法；打分每篇独立，瓶颈在模型推理的 batch。[《用 GPU 去重和打分过滤》](/gpu-deduplication-and-quality-scoring.html)讲两类作业各在 GPU 上快在哪里、为什么一个能挂进流式流水线、一个不能。
-3. **合成数据是一次离线推理。**[《合成数据的批量生成》](/batch-synthetic-data-generation.html)把改写 1998 万篇文档当作一个几千 GPU 小时的推理任务：引擎旋钮、编排、故障续跑、生成后的过滤。
+1. **CPU 与 GPU 要在一条流水线里共存。**正文抽取、语言识别、规则过滤是 CPU 活，打分、嵌入、生成是 GPU 活。本例的 CPU 作业约 5.6 万核·小时，GPU 打分只要约 85 H100 小时：单位吞吐差 45 倍，CPU 要处理的量又是 GPU 的 11.5 倍，所以要的 CPU 远多于 GPU。[《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html)以 Ray Data 为例讲两个作业怎样分、GPU 打分段怎样跑满、背压与续跑。
+2. **去重夹在两个作业之间。**打分每篇独立，可以挂进流式流水线（第一篇）；去重要拿每篇和所有文档比，瓶颈在跨卡 shuffle 和图算法，只能一段一段地跑。[《用 GPU 去重》](/gpu-deduplication-exact-fuzzy-and-semantic.html)讲精确、模糊、语义三种去重在多卡上每一步交换多少数据、怎样从桶变成「留一篇、删其余」。
+3. **合成数据是一次离线推理。**[《合成数据的批量生成》](/batch-synthetic-data-generation.html)把改写 1998 万篇文档当作一个约 869 H100 小时（32 张卡约 27 小时）的推理任务：引擎旋钮、编排、故障续跑、生成后的过滤。
 4. **交付是数据管线和训练任务的接口。**[《交付给训练》](/delivering-data-to-training-sharding-mixing-streaming-and-resume.html)讲 tokenize 成什么格式、比例在哪一层实现、从对象存储怎样读、中断和改变 DP 大小之后怎样接着读。
 
 三条交织的线索：
 
 - 资源线：CPU 核 · GPU · 内存与对象存储——每一段放在哪种资源上、要多少；
 - 账本线：文档数 · token 数 · 小时——同一份 CC-MAIN-2024-10 每过一段剩下多少、花多少；
-- 续跑线：一段作业跑到一半坏了，从哪里接着跑，四篇各有一种答案（block 重算、作业级 checkpoint、请求级重试、训练侧的数据位置）。
+- 续跑线：一段作业跑到一半坏了，从哪里接着跑：流式作业靠 block 重算与作业级 checkpoint，去重靠一段一段落盘，批量生成靠请求级重试与按 id 跳过，训练侧靠数据位置。
+
+### 整个系列的账
+
+四篇用的是同一组数字，各篇的推算都从这里出发：
+
+| 阶段 | 输入 | 输出 | 工作量 | 设定的资源与时间 |
+|---|---|---|---|---|
+| 作业一：抽取与规则（CPU） | 9 万个 WARC，31.6 亿页 | 约 4.97 亿篇（推算） | 约 5.6 万核·小时 | 2496 核，约 22 小时 |
+| 去重（GPU） | 约 4.97 亿篇 | 2.76 亿篇、2126 亿 token | 见《用 GPU 去重》 | 公开材料只有总时间 |
+| 作业二：打分（GPU + CPU） | 2.76 亿篇 | Edu ≥ 3 分的 1998 万篇、约 209 亿 token | 约 85 H100 小时 | 32 张 H100，约 2.7 小时 |
+| 合成改写（GPU） | 1998 万篇 × 4 种格式 | 约 288 亿 token | 约 869 H100 小时 | 32 张 H100，约 27 小时 |
+| tokenize 与写出（CPU） | 三份合计约 2623 亿 token | 1.05 TB 的 `.bin` | 约 187 核·小时 | 一台 128 核机器约 1.5 小时 |
+
+Table: 本系列的总账（推算）
+
+**说明**：
+
+- **打分放在去重之后**，与 FineWeb-Edu 相同。反过来先打分，GPU 要给 4.97 亿篇打分（约 153 H100 小时，多 1.8 倍），而且抽取和打分在一个作业里，每张卡要配约 287 个核。两种顺序的完整对比在[《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html)第二章。
+- **去重前的 4.97 亿篇是推算的**：按 FineWeb 论文 96 个快照合计的去重留存比例 20/36 反推。
+- **合成改写的每卡每秒 9200 token** 来自 FinePhrase 论文（vLLM 0.8.4 加 suffix 投机解码），不是本系列测的。
 
 ## 章节结构与分章导读
 
@@ -71,15 +89,15 @@ flowchart TB
 
 核心问题是：
 
-> **CC-MAIN-2024-10 的 9 万个 WARC 文件要先在 CPU 上抽正文、识别语言、过规则，再在 GPU 上过打分模型。两段的每秒处理量差几个量级，怎样分配 CPU 核和 GPU，才能让 GPU 不空等、中间结果又不撑爆内存？跑了十几个小时后一台节点挂了，要从头重跑吗？**
+> **CC-MAIN-2024-10 的 9 万个 WARC 文件要在 CPU 上抽正文、过规则，去重之后再在 GPU 上用 FineWeb-Edu 分类器给 2.76 亿篇文档打分。两段各要多少核·小时、多少 GPU 小时，为什么不放进同一个作业？打分作业里，每张 H100 要配几个 CPU 核才不空等？各段同时跑时，中间结果怎样不撑爆内存？跑到第 14 个小时一台节点挂了，要从头重跑吗？**
 
-### 2. 用 GPU 去重和打分过滤
+### 2. 用 GPU 去重
 
-[《用 GPU 去重和打分过滤》](/gpu-deduplication-and-quality-scoring.html)以 NeMo Curator v1.4.0 为例，讲去重与打分搬上 GPU 之后各快在哪里。
+[《用 GPU 去重》](/gpu-deduplication-exact-fuzzy-and-semantic.html)以 NeMo Curator v1.4.0 为例，讲精确、模糊、语义三种去重怎样在多张 GPU 上执行。
 
 核心问题是：
 
-> **NeMo Curator 公布的模糊去重在 3 台 H100 节点上从 10.7 小时降到 0.65 小时。这 16 倍快在算签名、LSH 分桶的 shuffle，还是连通分量？给 2.76 亿篇文档跑一遍教育价值分类器要多少 GPU 小时，为什么要先按长度排序？去重为什么不能像打分那样挂进上一篇的流式流水线？**
+> **给 4.97 亿篇文档做模糊去重，签名、分桶、边各有多大，哪一步要跨卡交换、交换多少？同一个桶里的几篇文档怎样变成「留一篇、删其余」，为什么相似度只有 0.25 的两篇也会被删掉一篇？语义去重比模糊去重多出来的 GPU 时间花在哪一步？FineWeb 在 CPU 上用 datatrove 做同一件事，哪一步只能单进程跑，GPU 版怎样把它拆开？**
 
 ### 3. 合成数据的批量生成
 
@@ -87,7 +105,7 @@ flowchart TB
 
 核心问题是：
 
-> **把 CC-MAIN-2024-10 里 Edu ≥ 3 分的 1998 万篇文档用 SmolLM2-1.7B 改写成四种格式，要生成多少 token、多少 H100 小时？几十张卡跑几天，怎样一直满载、中途坏了不重来？生成出来的东西怎样筛掉坍缩和重复？**
+> **把 1998 万篇文档用 SmolLM2-1.7B 改写成四种格式，要生成多少 token、多少 H100 小时，32 张卡跑多久？一个引擎实例怎样配才满载？几十个引擎实例由 Ray Data 编排时，一条长输出怎样不拖住整批？跑到一半坏了，已经生成的不重来，又不重复写出，怎样做到？生成出来的东西怎样筛？**
 
 ### 4. 交付给训练
 
@@ -95,19 +113,19 @@ flowchart TB
 
 核心问题是：
 
-> **网页数据、高分子集、合成数据三份产出要按固定比例喂给一个 8B 模型的预训练，数据放在对象存储上。数据要写成什么格式、多大一片？比例在离线写入时定，还是训练时按权重读？训练中断后 DP 从 64 降到 56，数据位置还能接上吗？中途加进一份新的合成数据呢？**
+> **三份产出要按固定比例喂给一个 8B 模型的预训练，分片放在对象存储上。tokenize 要多少核·小时，写成什么格式、一片多大？比例在离线写入时定，还是训练时按权重读？64 张卡读数据要多少带宽，对象存储上真正贵的是什么？训练中断后 DP 从 64 降到 56，数据位置还能接上吗？中途改了比例、加进一份新的合成数据呢？**
 
 ## 与已有文章的分工
 
-| 主题 | 已经讲过（文件 · 章节） | 本系列接在哪里 |
+| 主题 | 已经讲过 | 本系列接在哪里 |
 |---|---|---|
-| 漏斗每级留多少、规则与模型打分的标准、MinHash / LSH 数学、配比换算成 epoch、合成数据的动机与风险、管线 CPU 账 | 《预训练数据工程》`2026-04-15-pretraining-data-pipeline-dedup-filtering-and-mixture.md` 第二至六章 | 只引用结论与数字；本系列讲同样的步骤在集群上怎样执行、哪些上 GPU |
-| MinHash 与 LSH 的概率推导 | 《LLM 时代的经典机器学习》的《去重》`2026-03-12-deduplication-minhash-and-lsh-probabilities.md` | 不重推；《用 GPU 去重和打分过滤》讲这些步骤在多卡上的数据流 |
-| `.bin` / `.idx`、三个索引、按权重贪心混合、多阶段、打包、流式读取、断点续训的三条要求、Megatron / torchtitan / DeepSpeed 的数据位置 | 《训练稳定性与数据管线》`2026-07-14-training-stability-and-data-pipeline.md` 第六、七章 | 《交付给训练》只讲它没讲的：分片怎样产出、比例在哪层实现、改变 DP 大小与数据版本变化 |
-| WebDataset、Energon 的索引与恢复、解码放 CPU 还是 GPU | 《多模态训练的数据管线》`2026-08-25-multimodal-training-data-pipeline-decoding-and-latent-caching.md` 第二至四、八章 | 不再讲图像视频；《交付给训练》只补 Energon 8.0.0 的拓扑迁移 |
-| Ray 的 Task / Actor / 对象存储 / 所有权、KubeRay | RL 系列《Kubernetes 上的 Ray》`2026-08-01-ray-actors-placement-groups-and-kuberay.md` 第三、四章（第二章只用一句话提到 Ray Data） | 《CPU 与 GPU 混合的数据流水线》从 block 和流式执行讲起，对象存储只给链接 |
+| 漏斗每级留多少、规则与模型打分的标准、MinHash / LSH 数学、配比换算成 epoch、合成数据的动机与风险、管线 CPU 账 | [《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html) 第二至六章 | 只引用结论与数字；本系列讲同样的步骤在集群上怎样执行、哪些上 GPU |
+| MinHash 与 LSH 的概率推导 | 《LLM 时代的经典机器学习》的[《去重》](/deduplication-minhash-and-lsh-probabilities.html) | 不重推；《用 GPU 去重》讲这些步骤在多卡上的数据流 |
+| `.bin` / `.idx`、三个索引、按权重贪心混合、多阶段、打包、流式读取、断点续训的三条要求、Megatron / torchtitan / DeepSpeed 的数据位置 | [《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html) 第六、七章 | 《交付给训练》只讲它没讲的：分片怎样产出、比例在哪层实现、改变 DP 大小与数据版本变化 |
+| WebDataset、Energon 的索引与恢复、解码放 CPU 还是 GPU | [《多模态训练的数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html) 第二至四、八章 | 不再讲图像视频；《交付给训练》只补 Energon 8.0.0 的拓扑迁移 |
+| Ray 的 Task / Actor / 对象存储 / 所有权、KubeRay | RL 系列[《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html) 第三、四章（第二章只用一句话提到 Ray Data） | 《CPU 与 GPU 混合的数据流水线》从 block 和流式执行讲起，对象存储只给链接 |
 | vLLM 的离线入口 `LLM`、调度、调优 | vLLM 系列《架构总览》（离线入口一节）与《线上调优》 | 《合成数据的批量生成》只讲离线吞吐相关的旋钮和外层编排 |
-| 数据集的读路径、缓存层、对象存储 | AI 平台工程《存储与 checkpoint I/O》`2026-10-09-storage-and-checkpoint-io.md` 第二章 | 《交付给训练》讲训练读分片时对象存储的请求数、首字节延迟与本地缓存 |
+| 数据集的读路径、缓存层、对象存储 | AI 平台工程[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) 第二章 | 《交付给训练》讲训练读分片时对象存储的请求数、首字节延迟与本地缓存 |
 
 Table: 本系列与已有文章的分工
 
@@ -135,42 +153,9 @@ Table: 本系列与已有文章的分工
 
 | 问题 | 去哪一篇 |
 |---|---|
-| 这条流水线每段放 CPU 还是 GPU、各要多少？为什么 GPU 利用率上不去、内存爆了？ | [《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html) |
-| 去重、打分值不值得上 GPU？要几台、几小时？ | [《用 GPU 去重和打分过滤》](/gpu-deduplication-and-quality-scoring.html) |
+| 这条流水线每段放 CPU 还是 GPU、各要多少？打分放在去重前还是后？为什么 GPU 利用率上不去、内存爆了？ | [《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html) |
+| 去重在多卡上每一步交换多少数据？为什么不能挂进流式流水线？ | [《用 GPU 去重》](/gpu-deduplication-exact-fuzzy-and-semantic.html) |
 | 生成一批合成数据要多少 GPU 小时？怎样跑满、怎样续跑、怎样筛？ | [《合成数据的批量生成》](/batch-synthetic-data-generation.html) |
 | 交给训练的数据写成什么样？比例在哪里实现？中断、缩容、换数据之后怎样接着读？ | [《交付给训练》](/delivering-data-to-training-sharding-mixing-streaming-and-resume.html) |
 
 Table: 四个问题与它们各自的那一篇
-
-## 大纲附注（写正文时删除）
-
-### 4 篇的划分：一处建议
-
-作者确认的四篇按管线顺序排，整体合理。有一处建议调整，供作者定：
-
-- **问题**：「打分」和「去重」放在同一篇，但两者在系统上是两类作业。打分逐条独立，是一个挂在流式流水线里的 GPU 推理段，和第一篇的 GPU 段是同一件事；去重要看全部数据，靠跨卡 shuffle 和图算法，NeMo Curator v1.4.0 也只允许它在 `RayActorPoolExecutor` 上跑（`FuzzyDeduplicationWorkflow.run` 对别的执行器直接报错）。放在一篇里，第二篇要讲两套机制，第一篇的 GPU 段又缺一个真实的例子。
-- **替代方案**：第一篇的 GPU 段就用质量分类器打分（流水线变成「抽取 → 语言识别 → 规则 → GPU 打分 → 写出」，这正是 FineWeb-Edu 的做法）；第二篇改为《用 GPU 去重》，讲精确、模糊、语义三种去重的多卡实现。
-- **按 4 篇交付时的处理**：第二篇以「两类 GPU 作业：看全部数据的去重与逐条的打分」为组织轴，第一篇把打分模型当作一个不展开的 GPU 段，打分的吞吐细节留在第二篇。
-
-### 关键资料与版本
-
-- Common Crawl CC-MAIN-2024-10：[数据页](https://data.commoncrawl.org/crawl-data/CC-MAIN-2024-10/index.html)与[发布公告](https://commoncrawl.org/blog/february-march-2024-crawl-archive-now-available)（2024-03-11）：31.6 亿页、未压缩 424.7 TiB、WARC 90.36 TiB / 90000 个文件、WET 8.40 TiB。
-- FineWeb 该快照：[数据卡](https://huggingface.co/datasets/HuggingFaceFW/fineweb)的逐快照表（581.3 GB、212.6B GPT-2 token），datasets-server 给出 275,924,241 行、Parquet 624,181,992,764 字节；FineWeb-Edu 该快照 19,983,600 行、61,337,371,523 字节。
-- FineWeb 论文 [arXiv:2406.17557](https://arxiv.org/abs/2406.17557)；FinePhrase 论文 [arXiv:2604.13977](https://arxiv.org/abs/2604.13977)（COLM 2026，表 10 与第 6 节：486B token、约 14,700 H100 小时、约 9,200 token/s/GPU）。
-- NeMo Curator v1.4.0 [README](https://github.com/NVIDIA-NeMo/Curator/tree/v1.4.0) 的吞吐表（模糊去重 10.7 h → 0.65 h、1/2/4 节点 2.05 / 1.01 / 0.50 h），来源是其 scaling 文档。
-- Ray 2.61.0 的 `doc/source/data/`（internals、fault-tolerance、execution-configurations、working-with-llms、mixing-data、benchmark）与 `python/ray/data/_internal/execution/`。
-- 本机已稀疏检出（只读）：`/Users/argan/Code/ray-v2.61.0`、`nemo-curator-v1.4.0`、`vllm-v0.36.0`、`megatron-core-v0.21.0`、`megatron-energon-v8.0.0`、`torchtitan-v0.5.0`、`mosaicml-streaming-v0.13.0`、`datatrove-v0.11.0`、`datadesigner-v1.2.0`。
-
-### 没核实到的
-
-- CC-MAIN-2024-10 在 FineWeb 管线里每一级（抽取后、语言识别后、规则后、去重前）各剩多少：FineWeb 只公布了最终产出；写正文时去读 FineWeb 论文与 datatrove 的 `examples/fineweb.py` 的统计输出，找不到就只给首尾两端。
-- NeMo Curator 16 倍那组数字的「RedPajama v2 子集」有多大、CPU 对照是哪个实现：README 指向 NVIDIA 的 scaling 文档，第三方转述给了 8 TB / 120 h 一类数字，口径不一，还没读到原文。
-- Ray Data LLM 比直接用 vLLM `LLM` 吞吐高约 2 倍：只有 Anyscale 的博客，没有独立复现；正文只当作厂商数字引用或不引用。
-
-### 需要作者定的问题
-
-1. **打分放第一篇还是第二篇**（见上）。建议：放第一篇，第二篇改名《用 GPU 去重》。
-2. **合成数据篇用哪个 vLLM 版本**：Ray 2.61.0 的 `ray[llm]` 钉在 vLLM 0.34.0，NeMo Curator v1.4.0 钉在 vLLM 0.22.0，最新稳定版是 v0.36.0。建议：引擎机制按 v0.36.0 写，`ray.data.llm` 的配置按 Ray 2.61.0 写，并在文中写明它默认装的是 0.34.0。
-3. **系列 key 与名字**：在本分支加了 `training-data-engineering`（number 17，名字「训练数据工程：从一份网页快照到训练读到的样本」），主会话拆分平台系列时可以改。
-4. **每篇是否要配套脚本**：这台机器没有 GPU，Ray Data 的 CPU 段可以在笔记本上跑一个缩小的例子（几个 WARC 文件）。建议：只给第一、四篇各写一个 CPU 能跑的小脚本，第二、三篇写「动手（建议）」。
-
