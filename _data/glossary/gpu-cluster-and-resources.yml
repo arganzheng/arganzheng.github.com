@@ -135,22 +135,12 @@
   say: D-C-G-M
   desc: NVIDIA 的 GPU 监控套件
 - term: Xid
-  full: NVIDIA Xid error
-  zh: 驱动报告的 GPU 错误编号
-  say: X-I-D
-  desc: NVIDIA 驱动写进内核日志的错误编号，不同编号对应不同的处理
-- term: ECC
-  full: Error-Correcting Code
-  zh: 纠错码
-  say: E-C-C
-  desc: 给显存数据加校验位，能纠正 1 位错、发现 2 位错
+  full: NVIDIA driver error identifier
+  zh: NVIDIA 驱动的 GPU 错误编号
+  say: "「X-I-D」"
+  desc: 驱动给 GPU 错误编的号，写在内核日志里；有的是硬件故障，有的是程序错误
 - term: SDC
-  full: Silent Data Corruption
-  zh: 静默数据错误
+  full: silent data corruption
+  zh: 硬件出错但不报错
   say: S-D-C
-  desc: 硬件算错了却不报任何错误
-- term: PDB
-  full: PodDisruptionBudget
-  zh: Pod 中断预算
-  say: P-D-B
-  desc: 规定主动驱逐时一组 Pod 至少要留几个
+  desc: 静默数据损坏：硬件出错但不报错

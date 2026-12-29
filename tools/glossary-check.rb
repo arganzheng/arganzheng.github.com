@@ -16,7 +16,7 @@
 # TE: Tensor Expression (TVM) / Transformer Engine (NVIDIA)).
 require 'yaml'
 
-HOMONYMS = %w[CFG AR ORM A2A TLS TE].freeze
+HOMONYMS = %w[CFG AR ORM A2A TLS TE OOB].freeze
 
 # Abbreviations too well-known to need a gloss; a file must not contain them.
 # Applies to every series yml: the tables only collect abbreviations a working

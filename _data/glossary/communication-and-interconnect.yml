@@ -125,15 +125,15 @@
   say: D-C-Q-C-N
   desc: RoCE 常用的基于 ECN 的拥塞控制算法
 - term: LID
-  full: local identifier / global identifier
-  zh: InfiniBand 子网内地址 / 跨子网（R…
+  full: local identifier
+  zh: InfiniBand 子网内的端口地址
   say: L-I-D
-  desc: InfiniBand 子网内地址 / 跨子网（RoCE 必用）地址
+  desc: InfiniBand 子网内的端口地址，由子网管理器分配
 - term: GID
-  full: local identifier / global identifier
-  zh: InfiniBand 子网内地址 / 跨子网（R…
+  full: global identifier
+  zh: RDMA 端口的全局地址
   say: G-I-D
-  desc: InfiniBand 子网内地址 / 跨子网（RoCE 必用）地址
+  desc: 可以跨子网使用的 RDMA 端口地址，RoCE 必须用它
 - term: QP
   full: queue pair / queue pair number
   zh: RDMA 的收发队列对及其编号
@@ -220,15 +220,15 @@
   say: 逐字母 M-O-E
   desc: 混合专家模型，每个 token 只激活少数专家
 - term: busbw
-  full: bus bandwidth / algorithm bandwidth
-  zh: 校正后的链路带宽与 S/T
-  say: "「busbw」"
-  desc: nccl-tests 报的两个带宽：校正后的链路带宽与 S/T
+  full: bus bandwidth
+  zh: 校正后的链路带宽
+  say: "「bus B-W」"
+  desc: nccl-tests 按集合通信算法校正后的带宽，可以和链路带宽比较
 - term: algbw
-  full: bus bandwidth / algorithm bandwidth
-  zh: 校正后的链路带宽与 S/T
+  full: algorithm bandwidth
+  zh: 数据量除以时间
   say: "「algbw」"
-  desc: nccl-tests 报的两个带宽：校正后的链路带宽与 S/T
+  desc: nccl-tests 报的 S/T：消息大小除以完成时间，不按算法校正
 - term: RDMA
   full: remote direct memory access
   zh: 远程直接内存访问

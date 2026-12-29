@@ -90,10 +90,10 @@
   say: 逐字母 M-O-E
   desc: 混合专家模型，每个 token 只激活少数专家
 - term: busbw
-  full: bus bandwidth / algorithm bandwidth
-  zh: 校正后的链路带宽与 S/T
-  say: "「busbw」"
-  desc: nccl-tests 报的两个带宽：校正后的链路带宽与 S/T
+  full: bus bandwidth
+  zh: 校正后的链路带宽
+  say: "「bus B-W」"
+  desc: nccl-tests 按集合通信算法校正后的带宽，可以和链路带宽比较
 - term: RDMA
   full: remote direct memory access
   zh: 远程直接内存访问
