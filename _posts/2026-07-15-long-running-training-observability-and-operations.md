@@ -155,7 +155,7 @@ checkpoint/重启的周期在本篇里的意义是：**检测时间是有效训�
 | ^^ | CPU 利用率 · dataloader 队列深度 | 进程或 node exporter | 队列满；空 = 数据跟不上 |
 | ^^ | 进程存活 · 最后一次日志时间戳 | torchrun 日志目录 | 每 rank 都在写 |
 | 硬件 | 温度 · 功耗 · SM 时钟 · 降频原因 | DCGM_FI_DEV_GPU_TEMP / POWER_USAGE / SM_CLOCK | SM 时钟贴近最大值；掉到 1.3 GHz 以下 = 降频 |
-| ^^ | XID 错误 | DCGM_FI_DEV_XID_ERRORS · dmesg | 0；出现即隔离节点（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)） |
+| ^^ | XID 错误 | DCGM_FI_DEV_XID_ERRORS · dmesg | 0；出现后先按编号分类<br/>79、48、95 等硬件类：隔离节点（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)） |
 | ^^ | ECC 单比特 / 双比特 · 行重映射 | DCGM_FI_DEV_ECC_SBE/DBE_VOL_TOTAL · ROW_REMAP_* | SBE 缓慢增长可接受；DBE / 重映射待处理 = 换卡 |
 | ^^ | NVLink / PCIe 错误与重放 | DCGM_FI_DEV_NVLINK_*_ERROR_COUNT · PCIE_REPLAY | 不增长；增长 = 链路问题 → straggler 的常见根因 |
 | ^^ | 网卡错包 · 重传 · 链路降速 | IB 计数器（perfquery / rdma statistics） | 不增长 |
@@ -287,7 +287,7 @@ Table: memory_stats 里本篇用到的键
 | ^^ | DCGM_FI_PROF_PIPE_TENSOR_ACTIVE | Tensor core 活跃比例<br/>与 MFU 同趋势，是"这张卡在算矩阵"的直接证据 |
 | ^^ | DCGM_FI_PROF_DRAM_ACTIVE | HBM 带宽活跃度 |
 | ^^ | DCGM_FI_PROF_NVLINK_TX_BYTES / RX_BYTES · PCIE_TX/RX_BYTES | 链路流量；TP 组内各卡应对称 |
-| 错误 | DCGM_FI_DEV_XID_ERRORS | 最近的 XID 码；任何非 0 值 = 该卡不可信 |
+| 错误 | DCGM_FI_DEV_XID_ERRORS | 最近的 XID 码；非 0 时先看编号<br/>79、48、95 等硬件类 = 该卡不可信<br/>13、31、43 多为程序错误 |
 | ^^ | DCGM_FI_DEV_ECC_SBE_VOL_TOTAL · ECC_DBE_VOL_TOTAL | 单 / 双比特错误累计；DBE = 立即隔离 |
 | ^^ | DCGM_FI_DEV_ROW_REMAP_PENDING · UNCORRECTABLE_REMAPPED_ROWS | HBM 行重映射；pending = 需要重置 GPU |
 | ^^ | DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL · NVLINK_REPLAY_ERROR_COUNT_TOTAL | NVLink 链路错误与重放 |
@@ -874,7 +874,7 @@ flowchart TB
 | checkpoint 保存失败、或连续两次保存时长超阈值 | checkpoint 时长缓慢上涨 |
 | 有效训练时间（滑动 24 h）跌破阈值（如 85%） | MFU 相对基准下滑 < 5% |
 | MFU 相对基准下滑 > 15% 且持续 > 30 min | 任何一张卡 SM 时钟低于阈值（先 record，重复出现再升级） |
-| 任何一张卡 XID / ECC DBE / 行重映射 pending | ECC SBE 增长 |
+| 任何一张卡出现硬件类 XID（如 79、48、95）/ ECC DBE | ECC SBE 增长；行重映射 pending（任务结束后重置 GPU） |
 | 任务进程消失且未被自动拉起 | dataloader 等待占比 > 5% |
 | 数据消费位置回退或重复（恢复后顺序不对） | 显存 reserved 上涨 / num_alloc_retries > 0 |
 
@@ -882,7 +882,7 @@ Table: page 与 record 的边界
 
 其中三条的归类理由：
 
-- **XID 是 page**，尽管一张卡的 XID 不一定立刻让任务停——因为它几乎总是在几小时内导致 hang 或崩溃，而且隔离节点的动作越早，回退到的 checkpoint 越近。
+- **硬件类 XID 是 page**，即使任务还没停：这张卡已经不可信，越早隔离节点，白跑的步数越少。13、31、43 多半是程序错误，不隔离节点，去查代码；同一张卡反复报 13、31 时再怀疑硬件。
 - **MFU 下滑 15% 是 page 而 5% 不是**——按第七章的成本换算，1024 卡上 15% 的 MFU 损失每小时值几百美元，等到早上就是几千；5% 在 step 时间抖动的范围边缘，容易误报。
 - **dataloader 等待是 record**——它通常是慢慢恶化的，而且处置（调整 worker 数、换数据源）多半要重启任务，白天做更合适。
 
