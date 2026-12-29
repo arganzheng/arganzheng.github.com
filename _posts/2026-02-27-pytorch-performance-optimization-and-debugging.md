@@ -1406,7 +1406,7 @@ Table: Adam 下每个参数的静态占用：三种写法
 
 第三种写法把参数存成 bf16，就必须另留一份 fp32 主参数，否则小的更新量会丢失（第六章 §5），省下的又加了回来。
 
-案例有 37,828,608 个参数，静态部分是 37.8M × 16 B ≈ 605 MB。7B 参数的模型是 112 GB，单卡放不下，这是[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)的起点。要把静态部分真正压下去，得换做法：连 `m`、`v` 也存成 bf16、8-bit 优化器，或把优化器状态分片到多卡（ZeRO）。
+案例有 37,828,608 个参数，静态部分是 37.8M × 16 B ≈ 605 MB。7B 参数的模型是 112 GB，单卡放不下，要靠[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)的办法分到多张卡上。要把静态部分真正压下去，得换做法：连 `m`、`v` 也存成 bf16、8-bit 优化器，或把优化器状态分片到多卡（ZeRO）。
 
 ### 3. 为什么要缓存
 
@@ -1678,7 +1678,7 @@ Table: 案例用不用 checkpoint 的显存与下界（推算）
 
 - **DataLoader 多 worker**：每个 worker 是一个进程；用 Python list 持有的数据集会因引用计数触发 copy-on-write，N 个 worker 复制 N 份。用 numpy 数组、内存映射文件或 Arrow 格式避免；
 - **pinned memory**：页锁定内存不能换出，总量受操作系统限制；`pin_memory=True` 加大 prefetch 时可能耗尽；
-- **CPU offload**：把优化器状态或部分参数放到内存（[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)里的 ZeRO-Offload），用 PCIe 带宽换显存容量；此时 CPU 内存容量和 PCIe 带宽同时成为约束；
+- **CPU offload**：把优化器状态或部分参数放到内存（[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)里的 CPU offload），用 PCIe 带宽换显存容量；此时 CPU 内存容量和 PCIe 带宽同时成为约束；
 - **数据集缓存**：把预处理结果全部放进内存加速 epoch，前提是放得下。
 
 诊断手段是操作系统级的（`free`、`/proc/<pid>/status`、`psutil`），PyTorch 没有对应 `memory_allocated` 的 API——因为 CPU Tensor 用的是系统分配器，没有 Caching Allocator 那一层。

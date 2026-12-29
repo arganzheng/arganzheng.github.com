@@ -1189,7 +1189,7 @@ if ddp:
 - **分工**：每个进程用自己的那张卡；只有 rank 0 打日志、存 checkpoint。
 - **[随机种子](#init-seed)**：种子固定为 1337，实验可以复现（[《算法工程师的工具箱（06）：GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)）。每个进程再加上自己的 rank，否则 8 张卡会抽到同样的 batch。
 - **累积次数按卡数分摊**：默认累积 40 次，8 张卡时每卡 5 次，合起来还是 40 个 micro-batch，[每次迭代的 token 数](#init-tokens)不变。改卡数不用改配方。
-- **[包装模型](#wrap-ddp)**：`DDP(model)` 在 `backward` 时自动做 all-reduce（[《PyTorch 深度实践》的《分布式 PyTorch（上）》第三章「DDP」](/pytorch-distributed-ddp-and-fsdp2.html#三并行策略1ddp复制模型切分数据同步梯度)）。
+- **[包装模型](#wrap-ddp)**：`DDP(model)` 在 `backward` 时自动做 all-reduce（[《PyTorch 深度实践》的《分布式 PyTorch（上）》第三章「DDP」](/pytorch-distributed-ddp-and-fsdp2.html#三ddp复制模型切分数据同步梯度)）。
 
 ### 7. 这些代码在循环里的位置
 
