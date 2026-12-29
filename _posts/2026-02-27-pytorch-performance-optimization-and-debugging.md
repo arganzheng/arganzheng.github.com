@@ -511,7 +511,7 @@ Table: Triton Kernel 名字的前缀与融合类别（PyTorch v2.16.0）
 
 ### 4. Nsight Systems：系统级时间线
 
-`torch.profiler` 看的是 PyTorch 眼中的世界。Nsight Systems（`nsys`）看的是操作系统眼中的世界：所有线程、CUDA API 调用、Kernel、内存拷贝、甚至 NCCL 通信（[《分布式 PyTorch》](/pytorch-distributed-training.html)），以及 PyTorch 之外的进程。
+`torch.profiler` 看的是 PyTorch 眼中的世界。Nsight Systems（`nsys`）看的是操作系统眼中的世界：所有线程、CUDA API 调用、Kernel、内存拷贝、甚至 NCCL 通信（[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)），以及 PyTorch 之外的进程。
 
 ```bash title="nsys profile 采集系统级时间线"
 nsys profile -t cuda,nvtx,osrt -o report python train.py
@@ -551,7 +551,7 @@ ncu --set full --kernel-name regex:triton_poi_fused_add_relu -c 1 python demo.py
 
 Table: Nsight Compute 的关键指标
 
-这是最深的一层，只在已经确认某个 Kernel 是瓶颈、且要动手写或改 Kernel（[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)）时才需要。理解它的指标需要第六章的性能模型。
+这是最深的一层，只在已经确认某个 Kernel 是瓶颈、且要动手写或改 Kernel（[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)）时才需要。理解它的指标需要第六章的性能模型。
 
 > [!NOTE] Java 经验参照：系统级追踪与硬件计数器
 > Nsight Systems 的位置相当于在 JVM 之外用 `perf` 或操作系统级追踪看整个进程：所有线程、系统调用和设备活动，不限于框架自己记录的事件。Nsight Compute 在 Java 的常用工具里没有直接对应物，最接近的是用 `perf stat` 看一个热点函数的硬件计数器（cache miss、IPC）——两者回答的都是"这一小段代码在硬件上为什么慢"。
@@ -720,7 +720,7 @@ GPU 已经满负荷，问题变成：它在忙什么？GPU 执行一个 Kernel �
 
 ### 1. 一个 Kernel 的时间下界
 
-本章会用到 warp、SM、occupancy、shared memory 这几个 CUDA 执行模型的概念，[《C++ 扩展与自定义算子》第七章的「读懂一个 Kernel 需要的几个概念」](/pytorch-cpp-extension-and-custom-operators.html#2-读懂一个-kernel-需要的几个概念)有一节最小集介绍；这里默认读者知道它们指什么。
+本章会用到 warp、SM、occupancy、shared memory 这几个 CUDA 执行模型的概念，[《C++ 扩展与自定义算子》第七章的「读懂一个 Kernel 需要的几个概念」](/extending-pytorch-cpp-extensions-and-custom-operators.html#2-读懂一个-kernel-需要的几个概念)有一节最小集介绍；这里默认读者知道它们指什么。
 
 从显存读入数据、写出结果是**访存**；对数据做算术是**计算**。两者在硬件上由不同单元执行，可以重叠。因此一个 Kernel 的时间下界是：
 
@@ -834,13 +834,13 @@ Table: 分开执行与融合执行的访存次数
 Table: FP32、TF32、FP16、BF16 四种精度格式
 
 - **TF32** 不是存储格式：输入输出仍是 fp32 Tensor，矩阵乘内部把尾数截到 10 位。`torch.set_float32_matmul_precision("high")` 开启。对用户几乎透明，代价是矩阵乘精度降到 fp16 水平。
-- **FP16** 指数位少，**容易溢出和下溢**：梯度小于 6.1e-5 就进入非正规数区间、有效位逐位丢失，小于约 3e-8 才真正归零（`torch.tensor(1e-5).half()` 仍是 1.0014e-5，不是 0）；激活值大于 65504 变 inf。[《训练系统》的「GradScaler：给 float16 的梯度留出范围」一节](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html#2-gradscaler给-float16-的梯度留出范围)里的 `GradScaler` 为它存在：把 loss 放大后反向，让小梯度不下溢。
+- **FP16** 指数位少，**容易溢出和下溢**：梯度小于 6.1e-5 就进入非正规数区间、有效位逐位丢失，小于约 3e-8 才真正归零（`torch.tensor(1e-5).half()` 仍是 1.0014e-5，不是 0）；激活值大于 65504 变 inf。[《训练系统》的「GradScaler：给 float16 的梯度留出范围」一节](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html#2-gradscaler给-float16-的梯度留出范围)里的 `GradScaler` 为它存在：把 loss 放大后反向，让小梯度不下溢。
 - **BF16** 范围与 fp32 相同，不需要 GradScaler，但尾数只有 7 位——相近的数相减会损失大部分有效位。它是当前大模型训练的默认，因为范围问题比精度问题更难处理。
 
 > [!NOTE] Java 经验参照：把 double 换成 float
 > Java 服务里把 `double` 换成 `float` 通常只为省内存，标量运算的速度差别不大，所以很少有人为了快去降精度。GPU 上情况不同，原因在上面的 Roofline：矩阵乘走 Tensor Core 时 bf16 的峰值算力是 fp32 的 16 倍，逐元素算子要搬的数据量减半，降精度直接换成时间和显存。所以 PyTorch 的基线已经是 fp32，训练还要继续降到 bf16。
 
-[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)讲过 `autocast` 的用法。它不是把所有 Tensor 变成 bf16，而是按算子分类：
+[《训练系统》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html)讲过 `autocast` 的用法。它不是把所有 Tensor 变成 bf16，而是按算子分类：
 
 | autocast 的处理 | 算子 | 为什么 |
 |---|---|---|
@@ -900,11 +900,11 @@ w = y.contiguous() + x       # 先复制一次（一读一写），之后逐元�
 
 GPU 靠大量并发线程隐藏访存延迟：一个 warp 等数据时，调度器切换到另一个 warp。能同时驻留多少 warp 称为 **Occupancy**，受每个线程的寄存器数、每个 Block 的共享内存、Block 大小限制。
 
-Occupancy 低的 Kernel 即使 AI 合适也达不到 Roofline，因为访存延迟暴露出来了。这是第四章 §5 Nsight Compute 里 "Achieved Occupancy" 指标的意义。它只在自己写 Kernel 时（[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)）需要直接关心；用 PyTorch 原生算子和 Inductor 生成的 Kernel 时，这一层通常已经处理好。
+Occupancy 低的 Kernel 即使 AI 合适也达不到 Roofline，因为访存延迟暴露出来了。这是第四章 §5 Nsight Compute 里 "Achieved Occupancy" 指标的意义。它只在自己写 Kernel 时（[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)）需要直接关心；用 PyTorch 原生算子和 Inductor 生成的 Kernel 时，这一层通常已经处理好。
 
 ### 9. 何时停止
 
-当矩阵乘 Kernel 的 Tensor Core 利用率接近峰值、逐元素算子已融合到不能再融合、Nsight Compute 显示主要 Kernel 的 DRAM 或 SM Throughput 接近 100%——GPU 侧到了硬件上限。剩下的路只有减少计算量本身（模型结构、序列长度、稀疏化），或增加硬件（[《分布式 PyTorch》](/pytorch-distributed-training.html)）。
+当矩阵乘 Kernel 的 Tensor Core 利用率接近峰值、逐元素算子已融合到不能再融合、Nsight Compute 显示主要 Kernel 的 DRAM 或 SM Throughput 接近 100%——GPU 侧到了硬件上限。剩下的路只有减少计算量本身（模型结构、序列长度、稀疏化），或增加硬件（[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)）。
 
 ## 七、时间维度（3）：两侧之间——Sync-bound
 
@@ -1087,7 +1087,7 @@ torch.cuda.set_sync_debug_mode("warn")     # 检测到隐式同步时发出警�
 
 Table: Adam 下每个参数的静态占用：三种 recipe
 
-三种写法的静态部分都是 16 B/参数，**没有减少**，收益全在激活值上。7B 参数的模型仅静态部分就是 112 GB，单卡放不下——这是[《分布式 PyTorch》](/pytorch-distributed-training.html)的起点。要把静态部分真正压下去，得换 recipe：bf16 参数 + bf16 的 m/v（DeepSeek-V3 的做法）、8-bit 优化器、或把 optimizer 状态分片到多卡（ZeRO）。
+三种写法的静态部分都是 16 B/参数，**没有减少**，收益全在激活值上。7B 参数的模型仅静态部分就是 112 GB，单卡放不下——这是[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)的起点。要把静态部分真正压下去，得换 recipe：bf16 参数 + bf16 的 m/v（DeepSeek-V3 的做法）、8-bit 优化器、或把 optimizer 状态分片到多卡（ZeRO）。
 
 ### 3. Caching Allocator：`allocated` 与 `reserved`
 
@@ -1232,7 +1232,7 @@ flowchart TB
 
 - **DataLoader 多 worker**：每个 worker 是一个进程；用 Python list 持有的数据集会因引用计数触发 copy-on-write，N 个 worker 复制 N 份。用 numpy 数组、内存映射文件或 Arrow 格式避免；
 - **pinned memory**：页锁定内存不能换出，总量受操作系统限制；`pin_memory=True` 加大 prefetch 时可能耗尽；
-- **CPU offload**：把优化器状态或部分参数放到内存（[《分布式 PyTorch》](/pytorch-distributed-training.html)里的 ZeRO-Offload），用 PCIe 带宽换显存容量；此时 CPU 内存容量和 PCIe 带宽同时成为约束；
+- **CPU offload**：把优化器状态或部分参数放到内存（[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)里的 ZeRO-Offload），用 PCIe 带宽换显存容量；此时 CPU 内存容量和 PCIe 带宽同时成为约束；
 - **数据集缓存**：把预处理结果全部放进内存加速 epoch，前提是放得下。
 
 诊断手段是操作系统级的（`free`、`/proc/<pid>/status`、`psutil`），PyTorch 没有对应 `memory_allocated` 的 API——因为 CPU Tensor 用的是系统分配器，没有 Caching Allocator 那一层。
@@ -1479,7 +1479,7 @@ Table: 症状、归类、工具与处方速查
 |---|---|---|
 | 访存模式决定 memory-bound Kernel 的实际带宽 | 第六章 §7 | [《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)：stride / contiguous |
 | 泄漏几乎总是持有了带 `grad_fn` 的 Tensor | 第八章 §6 | [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)：`grad_fn` 持有计算图 |
-| 混合精度为什么快、快在哪类瓶颈、代价的边界 | 第六章 §5–6 | [《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)：autocast / GradScaler |
+| 混合精度为什么快、快在哪类瓶颈、代价的边界 | 第六章 §5–6 | [《训练系统》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html)：autocast / GradScaler |
 | 每个算子在 CPU 上的固定成本从哪来 | 第五章 §1 | [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)：入口 / 分发 / 执行 |
 | 融合是 memory-bound 算子的处方 | 第六章 §4 | [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)：融合与内存规划 |
 
@@ -1502,7 +1502,7 @@ Table: 本篇各结论与前几篇机制的对应
 
 Table: 本篇涉及的源码位置
 
-到这里，单卡上的 PyTorch 已经讲完：Tensor、Autograd、Module、算子、扩展、编译、性能。第八章算过，7B 模型仅静态显存就要 112 GB，单卡放不下。[《分布式 PyTorch》](/pytorch-distributed-training.html)进入多卡：
+到这里，单卡上的 PyTorch 已经讲完：Tensor、Autograd、Module、算子、扩展、编译、性能。第八章算过，7B 模型仅静态显存就要 112 GB，单卡放不下。[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)进入多卡：
 
 > **当一张卡放不下模型或跑不完数据时，PyTorch 如何把计算和状态切分到多个设备，并让通信与计算重叠？**
 

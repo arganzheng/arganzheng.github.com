@@ -316,7 +316,7 @@ Table: 冻结的三个层面
 
 ![FP32 + Adam(W) 下每个参数的 16 字节](/img/in-post/pytorch-module-16-bytes-per-parameter.svg)
 
-`Net` 有 243 个参数，走一步之后 `state` 里的 `exp_avg` 和 `exp_avg_sq` 合计 486 个数，正好两倍。优化器状态占这 16 字节里的 8 字节，正好一半；激活值另算。混合精度不减少这 16 字节，减少的是激活值。[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)把这几块放在一起算；多卡训练时，[《分布式 PyTorch》](/pytorch-distributed-training.html)的 ZeRO 最先切分的是优化器状态，FSDP 把参数、梯度和优化器状态一起切。
+`Net` 有 243 个参数，走一步之后 `state` 里的 `exp_avg` 和 `exp_avg_sq` 合计 486 个数，正好两倍。优化器状态占这 16 字节里的 8 字节，正好一半；激活值另算。混合精度不减少这 16 字节，减少的是激活值。[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)把这几块放在一起算；多卡训练时，[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)的 ZeRO 最先切分的是优化器状态，FSDP 把参数、梯度和优化器状态一起切。
 
 ## 三、数据管线：一个 batch 是怎么造出来的
 

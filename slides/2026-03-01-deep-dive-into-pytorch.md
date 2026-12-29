@@ -189,7 +189,7 @@ flowchart TB
 ![FP32 + Adam(W) 下每个参数的 16 字节：param、grad 各 4 B 由 Module 持有，exp_avg、exp_avg_sq 各 4 B 由 Optimizer 持有](/img/in-post/pytorch-module-16-bytes-per-parameter.svg){: style="max-height: 340px"}
 
 <aside class="notes" markdown="1">
-原文 /pytorch-training-system-optimizer-dataloader-and-checkpoint.html。`backward()` 写 `.grad`，`step()` 读 `.grad` 原地改参数；`state` 第一次 `step()` 才创建。冻结参数后 BatchNorm 的 Buffer 仍在更新，要 `.eval()`。
+原文 /pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html。`backward()` 写 `.grad`，`step()` 读 `.grad` 原地改参数；`state` 第一次 `step()` 才创建。冻结参数后 BatchNorm 的 Buffer 仍在更新，要 `.eval()`。
 GradScaler 初始 65536、溢出 ÷2、连续 2000 步 ×2；prefetch_factor 默认 2；DataLoader worker 是进程。恢复训练只加载模型不报错，但优化器统计量从 0 开始，轨迹变了。
 </aside>
 
@@ -214,7 +214,7 @@ flowchart LR
 ![两个 worker 时的派发、乱序到达、按序交出与补派：b1 先到暂存在 _task_info，b0 到了才按序交出并补派 b4](/img/in-post/pytorch-training-system-optimizer-dataloader-and-checkpoint-worker-queue-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /pytorch-training-system-optimizer-dataloader-and-checkpoint.html 三.3，原文里这张图可以逐步播放。Toy(10)、batch_size=2、num_workers=2、prefetch_factor=2：5 个 batch，_reset 先派 2 × 2 = 4 个（b0、b2 给 w0，b1、b3 给 w1）。假设 w1 先交回 b1：1 ≠ rcvd_idx 0，暂存进 _task_info[1]；b0 到了才交出，_process_data 先补派 b4 给 w0 再返回；下一次 next 直接从 _task_info 取 b1。rcvd_idx 走到 5 = send_idx 时抛 StopIteration。源码 torch/utils/data/dataloader.py `_next_data`、`_try_put_index`（v2.16.0）。
+原文 /pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html 三.3，原文里这张图可以逐步播放。Toy(10)、batch_size=2、num_workers=2、prefetch_factor=2：5 个 batch，_reset 先派 2 × 2 = 4 个（b0、b2 给 w0，b1、b3 给 w1）。假设 w1 先交回 b1：1 ≠ rcvd_idx 0，暂存进 _task_info[1]；b0 到了才交出，_process_data 先补派 b4 给 w0 再返回；下一次 next 直接从 _task_info 取 b1。rcvd_idx 走到 5 = send_idx 时抛 StopIteration。源码 torch/utils/data/dataloader.py `_next_data`、`_try_put_index`（v2.16.0）。
 </aside>
 
 ---
@@ -308,7 +308,7 @@ flowchart TB
 | 四 · Autograd 与 Meta | `autograd.Function` 或 `register_autograd`；`register_fake` 给 compile | `gradcheck` 用 float64 |
 
 <aside class="notes" markdown="1">
-原文 /pytorch-cpp-extension-and-custom-operators.html。「自定义 Kernel 处理连续 float32 就够了」——dtype、device、stride、空 Tensor、生命周期、backward 都要处理。
+原文 /extending-pytorch-cpp-extensions-and-custom-operators.html。「自定义 Kernel 处理连续 float32 就够了」——dtype、device、stride、空 Tensor、生命周期、backward 都要处理。
 结论原文：定义 / 注册 / 实现三步；`torch.library` 或 `TORCH_LIBRARY` 接入；Python → C++ CPU → CUDA → Autograd 与 Meta 四阶段；实现层必须处理 **device、dtype、stride、生命周期**四件事。
 补充要点：stride 2 访问带宽利用 50%，最坏多搬 8 倍；ABI：官方包固定按 cxx11 ABI 编译，扩展别把 `_GLIBCXX_USE_CXX11_ABI` 设成 0，否则符号找不到
 </aside>
@@ -522,7 +522,7 @@ flowchart LR
 | PP | 切层间 | 参数 / K | 层间激活 | 气泡 $$(K-1)/(M+K-1)$$ |
 
 <aside class="notes" markdown="1">
-原文 /pytorch-distributed-training.html。DDP Reducer 第一次迭代默认只有一个桶，之后按梯度就位顺序重建，每桶 25 MiB（不传 bucket_cap_mb 时首桶上限 1 MiB）；compute stream 与 NCCL stream 两条 stream 重叠。
+原文 /pytorch-distributed-ddp-and-fsdp2.html。DDP Reducer 第一次迭代默认只有一个桶，之后按梯度就位顺序重建，每桶 25 MiB（不传 bucket_cap_mb 时首桶上限 1 MiB）；compute stream 与 NCCL stream 两条 stream 重叠。
 结论原文：参数、梯度、优化器状态、激活、数据——各选**复制还是分片**，每个决定对应一种集合通信原语与一个时机；ring all_reduce 每 rank 收发 $$2(N-1)/N \cdot n \to 2n$$。
 「计算」列：DDP、FSDP 是数据并行，每个 rank 算完整的一层；TP、PP 是模型并行，一条样本的前向要多个 rank 合作。SPMD 的 Single 指程序一份，进程有 N 个；MASTER_ADDR 指向启动时互相发现用的 TCPStore，不是调度进程。NCCL 的集合通信在 GPU 上是通信 Kernel（ncclDevKernel_ 开头），异步发起（DDP、FSDP 都是）时和计算 Kernel 排在不同的 Stream 上；async_op=False 时排进当前 Stream。
 </aside>
@@ -536,7 +536,7 @@ flowchart LR
 FSDP 分片的是存储，仍是**数据并行**；TP / PP / CP / EP 切开计算，是**模型并行**
 
 <aside class="notes" markdown="1">
-原文 /pytorch-distributed-training.html 的「分片之后：计算切不切」一节。W 是 2 行 4 列，N = 2。FSDP：两个 rank 各存一行，all_gather 后各用自己的输入算出完整输出。TP 列并行：各存两列，不凑齐，同一个输入各算出输出的一半，拼接后才完整。前者省静态显存，单层仍要放进一张卡；后者能处理单层放不下，代价是通信在前向的关键路径上。
+原文 /pytorch-distributed-ddp-and-fsdp2.html 的「分片之后：计算切不切」一节。W 是 2 行 4 列，N = 2。FSDP：两个 rank 各存一行，all_gather 后各用自己的输入算出完整输出。TP 列并行：各存两列，不凑齐，同一个输入各算出输出的一半，拼接后才完整。前者省静态显存，单层仍要放进一张卡；后者能处理单层放不下，代价是通信在前向的关键路径上。
 </aside>
 
 <!-- v -->
@@ -546,7 +546,7 @@ FSDP 分片的是存储，仍是**数据并行**；TP / PP / CP / EP 切开计�
 ![DDP Reducer：layer 4、2、1、3 的梯度依次就位，b1 先归零也要等 b0，同一次循环发出 all_reduce b0、b1，再逐桶等待拷回 .grad](/img/in-post/pytorch-distributed-training-reducer-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /pytorch-distributed-training.html 三.2，原文里这张图可以逐步播放。4 个参数各 3276800 个 fp32 = 12.5 MiB，显式 bucket_cap_mb=25，重建后 buckets_[0] = layer 4、layer 3，buckets_[1] = layer 2、layer 1，2 个 rank。每就位一个梯度，乘 1/2 拷进桶、pending 减 1。layer 3 最后到：b1 先归零，mark_bucket_ready(1) 因 next_bucket_ 为 0 直接返回；b0 归零后同一次循环依次发 b0、b1，next_bucket_ 到 2 后排队 finalize_backward，逐桶 wait 并把平均值 0.4、0.3、0.7、0.6 拷回 .grad。不传 bucket_cap_mb 时首桶上限 1 MiB，同样 4 个参数会分成 {layer 4}、{layer 3, 2}、{layer 1} 三个桶。
+原文 /pytorch-distributed-ddp-and-fsdp2.html 三.2，原文里这张图可以逐步播放。4 个参数各 3276800 个 fp32 = 12.5 MiB，显式 bucket_cap_mb=25，重建后 buckets_[0] = layer 4、layer 3，buckets_[1] = layer 2、layer 1，2 个 rank。每就位一个梯度，乘 1/2 拷进桶、pending 减 1。layer 3 最后到：b1 先归零，mark_bucket_ready(1) 因 next_bucket_ 为 0 直接返回；b0 归零后同一次循环依次发 b0、b1，next_bucket_ 到 2 后排队 finalize_backward，逐桶 wait 并把平均值 0.4、0.3、0.7、0.6 拷回 .grad。不传 bucket_cap_mb 时首桶上限 1 MiB，同样 4 个参数会分成 {layer 4}、{layer 3, 2}、{layer 1} 三个桶。
 </aside>
 
 <!-- v -->
@@ -556,7 +556,7 @@ FSDP 分片的是存储，仍是**数据并行**；TP / PP / CP / EP 切开计�
 ![异步 TP：rank 1 先把 A1 拷进对称内存并 barrier，再在当前流与 backend_stream 上交替拷贝 rank 2、3、0 的分片和计算 matmul](/img/in-post/pytorch-distributed-training-async-tp-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /pytorch-distributed-training.html 五.7，原文里这张图可以逐步播放。TP = 4，A_r 是 1 × 2，rank 1 的 B = [3, 1]。各 rank 先把分片拷进对称内存的 p2p 缓冲区并 barrier(channel=1)，本地分片 A1·B = 1 才开算；step 1、3 在 backend_stream，step 2 在当前流，remote_rank = (step + rank) % 4 依次是 2、3、0，输出 4、7、3。同一条流上拷贝和 matmul 串行，重叠来自两条流交替；最后当前流 wait_stream(backend_stream) 并 barrier(channel=0)。
+原文 /pytorch-distributed-ddp-and-fsdp2.html 五.7，原文里这张图可以逐步播放。TP = 4，A_r 是 1 × 2，rank 1 的 B = [3, 1]。各 rank 先把分片拷进对称内存的 p2p 缓冲区并 barrier(channel=1)，本地分片 A1·B = 1 才开算；step 1、3 在 backend_stream，step 2 在当前流，remote_rank = (step + rank) % 4 依次是 2、3、0，输出 4、7、3。同一条流上拷贝和 matmul 串行，重叠来自两条流交替；最后当前流 wait_stream(backend_stream) 并 barrier(channel=0)。
 </aside>
 
 <!-- v -->

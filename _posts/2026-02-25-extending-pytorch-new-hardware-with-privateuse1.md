@@ -11,7 +11,7 @@ updated: 2026-12-29
 
 > **更新 @2026-12-29**：本文的 PyTorch 源码引用与行为以 v2.16.0 为准。
 
-[《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)和[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)讨论了模型对象与训练系统：Module 如何组织子模块、Parameter 和 Buffer，Optimizer 如何更新参数，DataLoader 如何把数据送入训练循环。
+[《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)和[《训练系统》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html)讨论了模型对象与训练系统：Module 如何组织子模块、Parameter 和 Buffer，Optimizer 如何更新参数，DataLoader 如何把数据送入训练循环。
 
 但写下：
 
@@ -364,7 +364,7 @@ lib = torch.library.Library("myops", "DEF")
 lib.define("scale(Tensor x, float alpha) -> Tensor")
 ```
 
-它与 YAML 声明进入同一个 Operator Table，遵守同一套 Schema 语法。因此“定义层 = YAML”是不完整的说法：YAML 是原生算子的定义入口，`torch.library` 是扩展算子的定义入口，二者定义的算子在运行态没有区别。这是[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)的起点。
+它与 YAML 声明进入同一个 Operator Table，遵守同一套 Schema 语法。因此“定义层 = YAML”是不完整的说法：YAML 是原生算子的定义入口，`torch.library` 是扩展算子的定义入口，二者定义的算子在运行态没有区别。这是[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)的起点。
 定义完成后，开发者还需要告诉 Dispatcher：在哪个 Key 下，用哪个函数实现这个 Schema。这是下一步：注册。
 
 ## 三、开发态（2）：注册实现到 DispatchKey
@@ -956,7 +956,7 @@ flowchart LR
 | 注册代码 | 开发者手写 `TORCH_LIBRARY_IMPL` / `lib.impl`（[第三章](#3-自定义算子的注册torch_library_impl)） |
 | Python 入口 | 不用生成：`torch.ops.myops.scale` 在第一次访问时按算子名从 Operator Table 里查出来 |
 | C++ 入口 `at::xxx` | 没有；C++ 里按名字向 Dispatcher 取 `OperatorHandle` 再调用 |
-| Autograd 包装与反向函数 | 开发者自己提供反向（[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)） |
+| Autograd 包装与反向函数 | 开发者自己提供反向（[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)） |
 
 Table: 自定义算子没有 Codegen 时，各部分从哪里来
 
@@ -1901,7 +1901,7 @@ Table: 几个容易混淆的名字
 
 Table: 本篇涉及的源码位置
 
-[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)进入开发态的实践：
+[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)进入开发态的实践：
 
 > **如何用 C++ 和 CUDA 编写一个自定义算子，完成定义、注册、实现三步，并正确处理 Tensor、dtype、device、stride、Autograd 和 ABI？**
 

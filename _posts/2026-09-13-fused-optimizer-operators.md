@@ -502,7 +502,7 @@ flowchart TB
 
 ### 4. 和 `GradScaler` 的配合
 
-用 float16 训练时，太小的梯度会变成 0，所以先把损失放大，梯度跟着变大，更新前再除回去。放大过头会溢出成 inf，那一步就要跳过。这些由 `torch.amp.GradScaler` 管（原理见[《PyTorch 深度实践（05）：训练系统——Optimizer、DataLoader 与 checkpoint》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html#2-gradscaler给-float16-的梯度留出范围)）。
+用 float16 训练时，太小的梯度会变成 0，所以先把损失放大，梯度跟着变大，更新前再除回去。放大过头会溢出成 inf，那一步就要跳过。这些由 `torch.amp.GradScaler` 管（原理见[《PyTorch 深度实践（05）：训练系统——Optimizer、DataLoader 与 checkpoint》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html#2-gradscaler给-float16-的梯度留出范围)）。
 
 fused 优化器把「除回去」和「要不要跳过」都放进自己的 kernel：
 
@@ -626,7 +626,7 @@ TE 存 checkpoint 之前，会把低精度的状态都转回 float32。这样换
 
 torchtitan 的参数是 [DTensor](# "tip: PyTorch 的分布式张量：一个逻辑张量加上它在各卡上的切分方式。")。对它调用一个算子，PyTorch 要先知道「各卡能不能只算自己那片」。`_foreach_*` 和 `_fused_adamw_` 都登记过了；**自己写的算子没有登记，第一次调用就报错**：`Operator ... does not have a sharding strategy registered.`。
 
-登记用实验性的 `torch.distributed.tensor.experimental.register_sharding`。背景见[《PyTorch 深度实践（10）：分布式 PyTorch》](/pytorch-distributed-training.html)。
+登记用实验性的 `torch.distributed.tensor.experimental.register_sharding`。背景见[《PyTorch 深度实践（10）：分布式 PyTorch》](/pytorch-distributed-ddp-and-fsdp2.html)。
 
 ### 5. 什么时候选哪种
 

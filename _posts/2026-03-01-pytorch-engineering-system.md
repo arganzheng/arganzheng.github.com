@@ -18,13 +18,13 @@ PyTorch 的 `native_functions.yaml` 里有两千多条算子声明（含重载�
 
 > **一个框架的工程体系，就是一次改动从写下到进入用户生产环境所经过的全部关卡，以及每个关卡守住什么。**
 
-本文沿着这条路走一遍：改动先要在开发者机器上**构建**起来，然后证明自己**正确**、**没有变慢**，通过**审查与 CI 合入**主干，随一个版本**发布**成二进制制品，最后到达用户手里时**不能破坏**他们的代码、扩展和 checkpoint。走完这条路，再站到使用者一侧，看 AI-Infra 工程师应当怎样跟随这条演进线；最后把整套方法收回到[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)做出的自定义算子上，作为全系列的实践终点。
+本文沿着这条路走一遍：改动先要在开发者机器上**构建**起来，然后证明自己**正确**、**没有变慢**，通过**审查与 CI 合入**主干，随一个版本**发布**成二进制制品，最后到达用户手里时**不能破坏**他们的代码、扩展和 checkpoint。走完这条路，再站到使用者一侧，看 AI-Infra 工程师应当怎样跟随这条演进线；最后把整套方法收回到[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)做出的自定义算子上，作为全系列的实践终点。
 
-与《C++ 扩展与自定义算子》的关系：它的[「测试与 Benchmark」](/pytorch-cpp-extension-and-custom-operators.html#九测试与-benchmark)和[「构建、ABI 与分发」](/pytorch-cpp-extension-and-custom-operators.html#十构建abi-与分发)两章讲过单个自定义算子怎么用 `opcheck`、`gradcheck`、Benchmark 验证以及 ABI 为什么会坏，本文不重复那些 API 的用法，而是回答它们背后的问题——PyTorch 自己是怎么系统性地做这些事的。
+与《C++ 扩展与自定义算子》的关系：它的[「测试与 Benchmark」](/extending-pytorch-cpp-extensions-and-custom-operators.html#九测试与-benchmark)和[「构建、ABI 与分发」](/extending-pytorch-cpp-extensions-and-custom-operators.html#十构建abi-与分发)两章讲过单个自定义算子怎么用 `opcheck`、`gradcheck`、Benchmark 验证以及 ABI 为什么会坏，本文不重复那些 API 的用法，而是回答它们背后的问题——PyTorch 自己是怎么系统性地做这些事的。
 
 ## 一、总览：一次改动的七个关卡
 
-本篇按一次改动从源码到用户手里依次要过的七个关卡组织：第二到七章是框架维护者一侧的前六关，从本地构建、测试、性能、合入、发布到兼容承诺；第八章换到使用者一侧，是第七关；第九章让[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)写出的树外扩展 `myops` 把七关走一遍。
+本篇按一次改动从源码到用户手里依次要过的七个关卡组织：第二到七章是框架维护者一侧的前六关，从本地构建、测试、性能、合入、发布到兼容承诺；第八章换到使用者一侧，是第七关；第九章让[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)写出的树外扩展 `myops` 把七关走一遍。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -110,7 +110,7 @@ flowchart TB
 - **发布制品**：主干每天构建 nightly；大约每两个月从主干 cut 一个 release 分支，经 RC 发成正式版。每个版本是一组 wheel，一个 wheel 对应 Python 版本 × 加速后端 × 平台的一个组合。
 - **兼容承诺**：wheel 到用户手里时附带的保证，按接口面分级——Python API 有弃用周期，算子 Schema 有自动化检查，C++ API 没有保证，序列化格式有版本机制，平台支持是滑动窗口。
 - **版本化的镜像**：使用者一侧的产物。驱动、CUDA、PyTorch、C++ 扩展、上层框架五个版本写成一组，一组对应一个镜像 tag；升级和回退都以它为单位。
-- **myops**：[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)写出的树外扩展。它对 PyTorch 是使用者，对自己的用户是维护者，所以第九章让它把七关都走一遍。
+- **myops**：[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)写出的树外扩展。它对 PyTorch 是使用者，对自己的用户是维护者，所以第九章让它把七关都走一遍。
 
 ### 1. 生命周期
 
@@ -194,12 +194,12 @@ Table: 本文的章节安排
       - cuda/            CUDA Kernel
       - ...              sparse/ quantized/ mkldnn/ 等后端
     - core/                Tensor、TensorBase、Dispatcher、boxing
-    - TensorIterator.*     [《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)用过的 stride 处理机制
+    - TensorIterator.*     [《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)用过的 stride 处理机制
   - torch/                   Python 包
     - csrc/                C++ 侧的 Python 绑定与运行时
       - autograd/        Autograd 引擎（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)）、generated/（Codegen 产物）
       - jit/             TorchScript 的 C++ 运行时、算子 upgraders（第七章 §3）
-      - distributed/     c10d：ProcessGroup、NCCL 后端、Reducer（[《分布式 PyTorch》](/pytorch-distributed-training.html)）
+      - distributed/     c10d：ProcessGroup、NCCL 后端、Reducer（[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)）
       - dynamo/          Dynamo 的 C 扩展（帧求值 hook，[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）
       - inductor/        AOTInductor 运行时、C shim（第七章 §4）
       - api/             C++ 前端（libtorch 的 torch::nn 等）
@@ -270,7 +270,7 @@ python -m pip install --no-build-isolation -v -e .
 > [!NOTE] Java 经验参照：增量编译
 > Maven / Gradle 的增量编译以类为单位：改一个方法体，通常只重编这个类，签名变了才波及依赖它的类。C++ 的头文件是按文本包含进每个翻译单元的，`c10/` 里一个头文件改任何一行，所有直接或间接 `#include` 它的 `.cpp` 都要重编。Ninja 负责只编这些文件，ccache 负责在预处理后的内容没变时复用旧的目标文件。
 
-`TORCH_CUDA_ARCH_LIST` 不设置时会为所有支持的架构生成代码，构建时间和 `libtorch_cuda.so` 的体积都翻几倍。这也是[《C++ 扩展与自定义算子》「构建、ABI 与分发」一章](/pytorch-cpp-extension-and-custom-operators.html#十构建abi-与分发)里"no kernel image is available"错误的另一面。
+`TORCH_CUDA_ARCH_LIST` 不设置时会为所有支持的架构生成代码，构建时间和 `libtorch_cuda.so` 的体积都翻几倍。这也是[《C++ 扩展与自定义算子》「构建、ABI 与分发」一章](/extending-pytorch-cpp-extensions-and-custom-operators.html#十构建abi-与分发)里"no kernel image is available"错误的另一面。
 
 ### 4. 调试到 C++
 
@@ -406,7 +406,7 @@ Table: torch.testing.assert_close 各 dtype 的默认容差
 
 ### 4. gradcheck 的内部
 
-[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)说"用 `gradcheck`，必须 float64"。这一节说它做了什么，从而知道它能抓什么、抓不到什么。
+[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)说"用 `gradcheck`，必须 float64"。这一节说它做了什么，从而知道它能抓什么、抓不到什么。
 
 `torch.autograd.gradcheck(fn, inputs)` 的核心是比较两个 Jacobian——左边一列完全不碰被测的反向代码，右边一列完全依赖它：
 
@@ -482,7 +482,7 @@ Table: gradcheck 比较的两个 Jacobian
 
 **编译器**的 oracle 是 eager：同一函数 `torch.compile` 后结果应与不编译一致。`test/inductor/test_torchinductor_opinfo.py` 把整个 `op_db` 在 Inductor 下跑一遍，与 eager 比对，容差放宽（融合改变了浮点运算顺序）；`inductor_expected_failures_single_sample` 列出已知不支持的算子。Dynamo 测试关心捕获行为：`torch._dynamo.testing.CompileCounter` 统计触发了几次编译、几个 graph break，`fullgraph=True` 断言没有 break。[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)讨论的 Guard、动态 shape、重编译都有对应的测试类。
 
-**分布式**的困难是每个测试需要多个进程。`torch.testing._internal.common_distributed.MultiProcessTestCase` 为每个测试方法 spawn `world_size` 个进程，每个进程跑同一个测试函数，rank 从 `self.rank` 取；`@skip_if_lt_x_gpu(2)` 在 GPU 不够时跳过。它慢（每个测试重新初始化进程组），所以有两个轻量替代：`MultiThreadedTestCase` 用线程模拟 rank（共享一个进程，快，但只能测逻辑不能测 NCCL）；`FakeProcessGroup`（`FakeStore` 后端）让集合通信直接返回而不真正通信，用于单进程验证 DTensor 的 shape 推导和 FSDP 的分片逻辑。[《分布式 PyTorch》](/pytorch-distributed-training.html)讨论的 DTensor 有专门的 `DTensorTestBase` 和 `@with_comms` 装饰器。
+**分布式**的困难是每个测试需要多个进程。`torch.testing._internal.common_distributed.MultiProcessTestCase` 为每个测试方法 spawn `world_size` 个进程，每个进程跑同一个测试函数，rank 从 `self.rank` 取；`@skip_if_lt_x_gpu(2)` 在 GPU 不够时跳过。它慢（每个测试重新初始化进程组），所以有两个轻量替代：`MultiThreadedTestCase` 用线程模拟 rank（共享一个进程，快，但只能测逻辑不能测 NCCL）；`FakeProcessGroup`（`FakeStore` 后端）让集合通信直接返回而不真正通信，用于单进程验证 DTensor 的 shape 推导和 FSDP 的分片逻辑。[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)讨论的 DTensor 有专门的 `DTensorTestBase` 和 `@with_comms` 装饰器。
 
 ### 7. `test/` 目录导读
 
@@ -700,7 +700,7 @@ gitGraph TB:
 - **加速后端**：× CPU / CUDA 13.2（PyPI 默认）/ CUDA 13.4 / CUDA 13.5 / ROCm 10.1 / ROCm 10.2 / XPU
 - **平台**：× Linux x86_64 / Linux aarch64 / Windows / macOS arm64，不是每种后端都有全部平台
 
-三个维度各自绑定一部分 ABI，[《C++ 扩展与自定义算子》「构建、ABI 与分发」一章](/pytorch-cpp-extension-and-custom-operators.html#十构建abi-与分发)列出的因素可以逐一归到某一维上：
+三个维度各自绑定一部分 ABI，[《C++ 扩展与自定义算子》「构建、ABI 与分发」一章](/extending-pytorch-cpp-extensions-and-custom-operators.html#十构建abi-与分发)列出的因素可以逐一归到某一维上：
 
 | 维度 | 取值（2.16） | 落在这一维上的 ABI 约束 |
 |---|---|---|
@@ -794,7 +794,7 @@ CI 里的 `test/forward_backward_compatibility/check_forward_backward_compatibil
 
 ### 4. C++ API：无保证、稳定子集与后端扩展点
 
-`at::Tensor`、`c10::TensorImpl`、`TORCH_LIBRARY` 这些 C++ 接口**没有 BC 承诺**。每个小版本都可能改内部结构，[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)那样的扩展要针对具体 PyTorch 版本重新编译。这是有意为之的：C++ 层是实现，锁定它会让框架无法演进。
+`at::Tensor`、`c10::TensorImpl`、`TORCH_LIBRARY` 这些 C++ 接口**没有 BC 承诺**。每个小版本都可能改内部结构，[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)那样的扩展要针对具体 PyTorch 版本重新编译。这是有意为之的：C++ 层是实现，锁定它会让框架无法演进。
 
 两个缓解措施：
 
@@ -874,7 +874,7 @@ flowchart TB
     class OK good;
 ```
 
-这就是 BatchNorm 在 1.0 之前加字段而旧 checkpoint 仍能加载的机制。自己写的 Module 加了 buffer 或改了参数名，应该走同样的路，而不是让用户手动改 checkpoint。[《分布式 PyTorch》](/pytorch-distributed-training.html)的 DCP 在此之上加了分片与 reshard；生态中的 `safetensors` 用纯 Tensor 字典 + JSON 头绕开了 pickle。
+这就是 BatchNorm 在 1.0 之前加字段而旧 checkpoint 仍能加载的机制。自己写的 Module 加了 buffer 或改了参数名，应该走同样的路，而不是让用户手动改 checkpoint。[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)的 DCP 在此之上加了分片与 reshard；生态中的 `safetensors` 用纯 Tensor 字典 + JSON 头绕开了 pickle。
 
 > [!NOTE] Java 经验参照：序列化版本号
 > 两边都是"旧数据缺字段，由加载代码补上"：Java 在 `readObject` 里给旧流中没有的字段赋值，`_load_from_state_dict` 给旧 checkpoint 补 `num_batches_tracked`。不同在版本号的用法：`serialVersionUID` 只用来判等，不一致就抛 `InvalidClassException`，兼容演进时要保持它不变，`readObject` 也就无从知道数据是哪一版写的；`_version` 是随数据保存的递增整数，加载代码可以按"低于 2"这样的条件分支。
@@ -1009,14 +1009,14 @@ flowchart TB
 
 ## 九、实践终点：把《C++ 扩展与自定义算子》的 `myops` 走完这七关
 
-[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)做出了 `myops::scale_shift`：Schema、CPU、CUDA、Autograd、Meta 都有，`opcheck` 和 `gradcheck` 通过。那是"一个算子能用"。这一章让它也走一遍前面七关，变成"一个能持续维护的工程"。给骨架和关键片段，重点是**为什么这样组织**。
+[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)做出了 `myops::scale_shift`：Schema、CPU、CUDA、Autograd、Meta 都有，`opcheck` 和 `gradcheck` 通过。那是"一个算子能用"。这一章让它也走一遍前面七关，变成"一个能持续维护的工程"。给骨架和关键片段，重点是**为什么这样组织**。
 
 ### 1. 目录结构
 
 - **myops/**
   - pyproject.toml / setup.py       第一关：cpp_extension.CUDAExtension；把构建时的 torch 版本写进包元数据
   - myops/
-    - __init__.py                 import _C（触发 TORCH_LIBRARY）；注册 autograd / fake；运行时版本检查（[《C++ 扩展与自定义算子》「构建、ABI 与分发」一章的「运行时检查」](/pytorch-cpp-extension-and-custom-operators.html#4-运行时检查)）
+    - __init__.py                 import _C（触发 TORCH_LIBRARY）；注册 autograd / fake；运行时版本检查（[《C++ 扩展与自定义算子》「构建、ABI 与分发」一章的「运行时检查」](/extending-pytorch-cpp-extensions-and-custom-operators.html#4-运行时检查)）
     - _autograd.py                backward、setup_context、fake
     - ops.py                      面向用户的 Python 函数；弃用垫片放这里（第六关）
   - csrc/
@@ -1111,9 +1111,9 @@ def test_compile_matches_eager(self, device, dtype):
     assert_close(g_c, g_e)
 ```
 
-`fullgraph=True` 是关键：[《C++ 扩展与自定义算子》「阶段四：Autograd 与 Meta」一章](/pytorch-cpp-extension-and-custom-operators.html#八阶段四autograd-与-meta)注册的 Fake 实现如果缺失或 shape 推错，Dynamo 会 graph break 或报错，测试立刻失败，而不是静默退化成 eager。
+`fullgraph=True` 是关键：[《C++ 扩展与自定义算子》「阶段四：Autograd 与 Meta」一章](/extending-pytorch-cpp-extensions-and-custom-operators.html#八阶段四autograd-与-meta)注册的 Fake 实现如果缺失或 shape 推错，Dynamo 会 graph break 或报错，测试立刻失败，而不是静默退化成 eager。
 
-分布式测试用第三章 §6 的 `MultiProcessTestCase`，oracle 是"DDP 两卡各 batch/2 的梯度 == 单进程整 batch 的梯度"（[《分布式 PyTorch》第三章的「只分片数据」](/pytorch-distributed-training.html#1-只分片数据)里的数学等价）：
+分布式测试用第三章 §6 的 `MultiProcessTestCase`，oracle 是"DDP 两卡各 batch/2 的梯度 == 单进程整 batch 的梯度"（[《分布式 PyTorch（上）》第三章的「只分片数据」](/pytorch-distributed-ddp-and-fsdp2.html#1-只分片数据)里的数学等价）：
 
 ```python title="test/test_distributed.py：DDP 与单进程梯度等价"
 # test/test_distributed.py
@@ -1213,7 +1213,7 @@ myops::scale_shift(Tensor x, float alpha, float beta, Tensor? mask=None) -> Tens
 
 ### 6. 第七关：作为使用者
 
-`myops` 依赖 PyTorch，所以它也要走第八章：`setup.py` 里声明 `torch>=2.15,<2.17`，每个 PyTorch 小版本发布后把 CI 矩阵加一列、跑一遍、必要时重编译并发新 tag；`__init__.py` 里的运行时版本检查（[《C++ 扩展与自定义算子》「构建、ABI 与分发」一章的「运行时检查」](/pytorch-cpp-extension-and-custom-operators.html#4-运行时检查)）把 ABI 不匹配变成明确的 `ImportError`。
+`myops` 依赖 PyTorch，所以它也要走第八章：`setup.py` 里声明 `torch>=2.15,<2.17`，每个 PyTorch 小版本发布后把 CI 矩阵加一列、跑一遍、必要时重编译并发新 tag；`__init__.py` 里的运行时版本检查（[《C++ 扩展与自定义算子》「构建、ABI 与分发」一章的「运行时检查」](/extending-pytorch-cpp-extensions-and-custom-operators.html#4-运行时检查)）把 ABI 不匹配变成明确的 `ImportError`。
 
 ### 7. 检查清单
 
@@ -1231,7 +1231,7 @@ myops::scale_shift(Tensor x, float alpha, float beta, Tensor? mask=None) -> Tens
 
 Table: 自定义算子项目的正确性覆盖与工程质量两张清单
 
-"支持 CPU、CUDA、Autograd、Meta，并具有完整测试和 Benchmark 的自定义算子"到这里在**结构上**完成——本章给的是骨架与关键片段（`test_autograd.py`、`test_compile.py` 只有节选，没有完整 `__main__` 与注册），CI 文件是结构示意；这些片段没有编译运行过，使用前要补齐文件，并在有 CUDA 的机器上跑通。它把前十篇串成了一条线：Schema（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)）→ stride 与 dtype 处理（[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)、[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)）→ 反向（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)）→ Fake 与 compile（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）→ Benchmark（[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）→ DDP 一致性（[《分布式 PyTorch》](/pytorch-distributed-training.html)）→ 七个关卡（本篇）。
+"支持 CPU、CUDA、Autograd、Meta，并具有完整测试和 Benchmark 的自定义算子"到这里在**结构上**完成——本章给的是骨架与关键片段（`test_autograd.py`、`test_compile.py` 只有节选，没有完整 `__main__` 与注册），CI 文件是结构示意；这些片段没有编译运行过，使用前要补齐文件，并在有 CUDA 的机器上跑通。它把前十篇串成了一条线：Schema（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)）→ stride 与 dtype 处理（[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)、[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)）→ 反向（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)）→ Fake 与 compile（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）→ Benchmark（[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）→ DDP 一致性（[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)）→ 七个关卡（本篇）。
 
 ## 十、本文小结
 
@@ -1245,7 +1245,7 @@ Table: 自定义算子项目的正确性覆盖与工程质量两张清单
 - **用户升级不坏**：接口面按稳定程度分级——Python API 有弃用周期，算子 Schema 有自动化 BC/FC 检查，C++ API 无保证但有稳定子集与 PrivateUse1，序列化有版本机制；
 - **使用者跟随演进**：pin 什么、跟多紧，把弃用警告变成 CI 错误，升级 playbook 与版本化的兼容矩阵，用 nightly / RC 提前暴露问题。
 
-[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)的 `myops` 走完这七关的实践表明：一个树外扩展只要复用 PyTorch 的测试基础设施、把契约与实现分离、把性能基线入库，就能以很低的成本获得同样的保障。
+[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)的 `myops` 走完这七关的实践表明：一个树外扩展只要复用 PyTorch 的测试基础设施、把契约与实现分离、把性能基线入库，就能以很低的成本获得同样的保障。
 
 ## 十一、自测
 

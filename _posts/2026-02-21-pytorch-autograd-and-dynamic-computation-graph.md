@@ -955,7 +955,7 @@ print(optimizer.state[p]['exp_avg']) # tensor([[0.1000, 0.1000]])：状态原样
 - **`zero_grad()` 不清状态**：它只清 `.grad`。Adam 的状态从第一次 step 起一直存在，直到 Optimizer 对象被销毁。
 - **恢复训练要存两份**：`model.state_dict()` 里只有参数，`optimizer.state_dict()` 里才有 `exp_avg`、`exp_avg_sq` 和 `step`。只存前者，恢复后 Adam 的动量从零开始。
 
-不同 Optimizer 的状态不同：不带 momentum 的 SGD 没有任何状态（`optimizer.state` 是空的）；带 momentum 的 SGD 每个参数存一个 `momentum_buffer`；Adam 每个参数存上面三项。Adam 的两个矩各和参数同形，所以用 Adam 训练时，每个参数除了自身和梯度，还要多占两份同样大小的内存。完整的显存账见[《混合精度、显存的账与多卡》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html#1-16-字节--参数)，Optimizer 状态的更多细节见[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html#1-它持有什么param_groups-与-state)。
+不同 Optimizer 的状态不同：不带 momentum 的 SGD 没有任何状态（`optimizer.state` 是空的）；带 momentum 的 SGD 每个参数存一个 `momentum_buffer`；Adam 每个参数存上面三项。Adam 的两个矩各和参数同形，所以用 Adam 训练时，每个参数除了自身和梯度，还要多占两份同样大小的内存。完整的显存账见[《混合精度、显存的账与多卡》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html#1-16-字节--参数)，Optimizer 状态的更多细节见[《训练系统》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html#1-它持有什么param_groups-与-state)。
 
 #### 顺序排错的后果
 

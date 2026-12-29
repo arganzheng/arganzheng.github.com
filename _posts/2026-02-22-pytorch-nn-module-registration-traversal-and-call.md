@@ -113,7 +113,7 @@ Table: nn.Module 的四个机制
 
 Table: 本文的章节安排
 
-Optimizer、DataLoader、训练循环、混合精度和 checkpoint 在[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)。
+Optimizer、DataLoader、训练循环、混合精度和 checkpoint 在[《训练系统》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html)。
 
 ## 二、实例里有什么：三张登记表
 
@@ -252,7 +252,7 @@ Table: Net 对象的组成部分和它们放在哪里
 - **Module 树不是计算图**。梯度记录开着时，每次前向 Autograd 另外记一张计算图，记的是这一次实际执行了哪些运算；它在 `backward()` 之后释放，下一次前向重新建（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)）。Module 树从构造到销毁一直在。
 - **device 和 dtype 不是 Module 的属性**。它们是每个 Tensor 自己的属性，Module 上没有一个字段记着「我在哪个设备上」。`.to()` 是把树上登记过的每个 Tensor 逐个转过去（[第四章第 3 节](#3-tohalfdouble_apply-对两张表的不同做法)）。
 - **`state_dict` 不是另存的一份东西**。它是调用时从第二、三行现收集出来的字典（[第五章](#五state_dict把树拍平成一个字典)）。
-- 优化器的状态、数据管线、训练进度都不在这个对象里，见[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)。
+- 优化器的状态、数据管线、训练进度都不在这个对象里，见[《训练系统》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html)。
 
 ## 三、登记与取值
 
@@ -835,7 +835,7 @@ True False
 - 优化器、学习率调度器的状态；
 - 训练进度和随机数状态。
 
-所以拿到一个权重文件，还需要构造模型的代码和超参数才能用。后三项是恢复训练时要另外保存的，[《训练系统》的「checkpoint 与恢复」一章](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html#六checkpoint-与恢复)讲。
+所以拿到一个权重文件，还需要构造模型的代码和超参数才能用。后三项是恢复训练时要另外保存的，[《训练系统》的「checkpoint 与恢复」一章](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html#六checkpoint-与恢复)讲。
 
 > [!NOTE] Java 经验参照：state_dict 与序列化
 > Java 的 `ObjectOutputStream` 序列化的是整张对象图：类名和字段结构写进流里，反序列化时按类名找到类、直接重建对象。`state_dict` 只是「名字 → Tensor」的字典，不带任何类信息，更接近把对象的状态导出成一个 `Map`：加载前必须先用代码构造出结构相同的 Module，再按 key 和 shape 逐项回填。好处是权重文件与模型代码解耦，状态边界明确；代价是模型结构一变（属性改名、shape 变化），key 的兼容要自己显式处理。PyTorch 里与 Java 序列化对应的是 `torch.save(model)`——把整个 Module 对象 pickle 下来，加载时同样要求原来的类能按原路径导入，所以一般不这样保存。

@@ -10,7 +10,7 @@ updated: 2026-12-29
 
 > **更新 @2026-12-29**：本文的 PyTorch 源码引用与行为以 v2.16.0 为准。
 
-前两篇讨论的是**单个算子**：[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)解释一次 `torch.add` 调用如何经过入口、分发、执行；[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)把一个自定义算子接入了同样的路径。无论原生还是自定义，每个算子都是独立走完这条路的。
+前两篇讨论的是**单个算子**：[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)解释一次 `torch.add` 调用如何经过入口、分发、执行；[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)把一个自定义算子接入了同样的路径。无论原生还是自定义，每个算子都是独立走完这条路的。
 
 这一篇把视角从单个算子拉远到**一段程序**。写下：
 
@@ -549,7 +549,7 @@ classDiagram
 
 Table: FakeTensor 比 Meta Tensor 多出来的东西
 
-Dynamo 用 FakeTensor 跑一遍程序，得到每个中间结果的元数据，但不做任何真实计算。这也是[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)强调自定义算子必须注册 Fake 实现的原因：没有它，Dynamo 走到这个算子就无法继续推断。
+Dynamo 用 FakeTensor 跑一遍程序，得到每个中间结果的元数据，但不做任何真实计算。这也是[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)强调自定义算子必须注册 Fake 实现的原因：没有它，Dynamo 走到这个算子就无法继续推断。
 
 > [!NOTE] Java 经验参照：Truffle 的部分求值
 > 熟悉 GraalVM Truffle 的读者可以把这一步看作一种部分求值（partial evaluation）：把一部分输入当作已知量，能算的在编译期算掉，算不了的留作残余代码。Dynamo 把 Python 值当已知量在模拟栈上折叠，Tensor 操作作为残余进入 FX Graph。特化的对象不同：Truffle 特化的是语言解释器（被解释的程序当常量），Dynamo 特化的是用户函数本身。两边都要记下“当作已知量”的前提，在前提不成立时让产物失效；Dynamo 这边记下的就是 Guard。
@@ -770,7 +770,7 @@ AOTAutograd 同时完成两件事，让图对后端更友好：
 
 **函数化**（functionalization）：把 in-place 操作和 view 上的写入改写成纯函数形式。`x.add_(y)` 变成 `x_new = aten.add(x, y)` 并追踪后续对 `x` 的引用。目的是让图没有副作用，编译器才能安全地重排、融合、复用内存。
 
-函数化依赖 Schema 里的 alias 与 mutability 标注（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里的 `Tensor(a!)`）。这解释了[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)为什么把“修改了输入却不声明”列为最危险的错误：函数化会认为算子是纯的，编译器据此重排，结果静默出错。
+函数化依赖 Schema 里的 alias 与 mutability 标注（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里的 `Tensor(a!)`）。这解释了[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)为什么把“修改了输入却不声明”列为最危险的错误：函数化会认为算子是纯的，编译器据此重排，结果静默出错。
 
 ### 5. 看一眼前向图与反向图
 
@@ -1168,7 +1168,7 @@ Inductor 选择 Triton 生成 GPU 代码的原因：
 > [!NOTE] Java 经验参照：两个编译器串联不是分层编译
 > HotSpot 的 C1、C2 都直接生成机器码。分层编译指同一个方法先由 C1 编译、够热之后再由 C2 重新编译，两份代码是先后替换的关系。Inductor 与 Triton 是上下游关系：前一个编译器的输出是后一个的输入，每次冷编译两个都要经过。更接近的参照是把 C 当作目标语言、再交给 C 编译器的那类编译器。
 
-Triton 不是 Inductor 的唯一目标。CPU 路径生成 C++，用 OpenMP 做多线程并行、用 SIMD 内建函数做向量化。[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)讨论的手写 CUDA Kernel 和 Triton Kernel 是两种不同的“自定义算子实现方式”，前者控制力更强，后者开发效率更高。
+Triton 不是 Inductor 的唯一目标。CPU 路径生成 C++，用 OpenMP 做多线程并行、用 SIMD 内建函数做向量化。[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)讨论的手写 CUDA Kernel 和 Triton Kernel 是两种不同的“自定义算子实现方式”，前者控制力更强，后者开发效率更高。
 
 ### 7. 融合的收益从哪里来
 
@@ -1323,7 +1323,7 @@ flowchart TB
 | 依赖 Tensor 值的 Python 控制流 | `if x.sum() > 0:` | 编译期不知道值，无法决定分支 |
 | 把 Tensor 转成 Python 标量 | `x.item()` | 值在编译期不存在 |
 | 副作用调用 | `print(x)`、日志、写文件 | 无法放进图 |
-| 未注册的 Python 自定义算子 | 直接调用一个 C 扩展函数 | 不是按[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)的方式注册的 `torch.library` 算子，Dynamo 看不进去 |
+| 未注册的 Python 自定义算子 | 直接调用一个 C 扩展函数 | 不是按[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)的方式注册的 `torch.library` 算子，Dynamo 看不进去 |
 | 不支持的 Python 特性 | 部分生成器、动态 `__getattr__`、某些第三方库调用 | 符号求值器不支持 |
 
 Table: Graph Break 的常见触发原因
@@ -1343,7 +1343,7 @@ TORCH_LOGS="graph_breaks" python demo.py
 
 如果希望 graph break 直接报错而非静默降级——例如在性能敏感的推理路径上——用 `torch.compile(f, fullgraph=True)`。它同时改变 `.item()` 和 `torch.nonzero` 这类算子的处理方式：默认配置下它们断图；`fullgraph=True` 时把结果当作一个值未知的符号留在图里，只有后面的代码必须知道具体值时才报错。
 
-修复思路是把“Python 侧的动态”改成“Tensor 侧的动态”：`if cond: a else: b` 改为 `torch.where(cond, a, b)`（两个分支都算，按掩码选结果）或 `torch.cond`（把两个分支作为子图放进图中，运行时选择）；`.item()` 尽量后移到编译区域之外；自定义算子按[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)的方式注册。
+修复思路是把“Python 侧的动态”改成“Tensor 侧的动态”：`if cond: a else: b` 改为 `torch.where(cond, a, b)`（两个分支都算，按掩码选结果）或 `torch.cond`（把两个分支作为子图放进图中，运行时选择）；`.item()` 尽量后移到编译区域之外；自定义算子按[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)的方式注册。
 
 ### 2. Guard：编译产物的有效条件
 
@@ -1564,7 +1564,7 @@ y.sum().backward()
 
 `y.sum()` 在编译区域外，由 Eager Autograd 处理。`backward()` 沿 `grad_fn` 回溯：`SumBackward0` 是普通 Eager 节点；下一个是 `CompiledFunctionBackward`。第一次走到这里时，反向图才交给 Inductor 编译（第四章 §6），之后的 `backward()` 直接复用；它调用编译后的反向 `call()`，内部是一个融合 Kernel 加两次 cuBLAS。再往前是 `x`、`weight`、`bias` 的叶子节点，梯度累加到 `.grad`。
 
-[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)的 Autograd 引擎、[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)的参数与 Optimizer、本篇的编译产物，在这一步汇合：**编译改变的是节点内部的执行方式，没有改变 Autograd 图的拓扑和 Optimizer 看到的接口**。
+[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)的 Autograd 引擎、[《训练系统》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html)的参数与 Optimizer、本篇的编译产物，在这一步汇合：**编译改变的是节点内部的执行方式，没有改变 Autograd 图的拓扑和 Optimizer 看到的接口**。
 
 ### 4. 第三次调用：shape 变化，同一分支
 
