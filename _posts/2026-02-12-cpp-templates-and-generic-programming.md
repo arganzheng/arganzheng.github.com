@@ -115,7 +115,7 @@ sizeof(T)=8 out[0]=4
 
 `template <typename T>` 说明下面的函数有一个类型参数 `T`。模板本身不产生机器码。编译器看到 `add(fa, fb, …)`，才把 `T` 换成 `float`，生成一份 `add<float>`；看到第二个调用，再生成一份 `add<double>`。这一步叫**实例化**。
 
-![左边是源码里的一份模板 add，右边是目标文件里的 add<float> 和 add<double> 两份函数](/img/in-post/cpp-templates-and-generic-programming-instantiate.svg)
+![左边是源码里的一份模板 add，右边是目标文件里的 add&lt;float&gt; 和 add&lt;double&gt; 两份函数](/img/in-post/cpp-templates-and-generic-programming-instantiate.svg)
 
 两份代码用的机器指令不同：一份按 4 字节取数、做单精度加法，一份按 8 字节取数、做双精度加法。循环里没有「现在是什么类型」的判断，这就是模板快的原因。
 
