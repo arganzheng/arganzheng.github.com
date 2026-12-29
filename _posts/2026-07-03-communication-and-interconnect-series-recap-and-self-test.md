@@ -694,7 +694,7 @@ Table: 掌握程度的判据
 - **通用网络知识**：TCP/IP、以太网交换、路由。假设读者作为后端工程师已经具备；本系列只讲 RDMA 与 GPU 相关的部分。
 - **集群网络的物理设计与运维**：交换机选型、布线、fat-tree 的层数与超额订阅比。[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html)会在拓扑一节提及它们对通信的影响，但不展开。
 - **NVIDIA 之外的通信栈**：AMD 的 RCCL 与 CUDA 版 NCCL 高度对应，华为 HCCL、Intel oneCCL 结构类似；正文在相关位置提及，不展开。
-- 本系列在整张地图上的位置（L3）见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)。
+- 本系列在整张地图上的位置（计算栈的「GPU 计算软件栈」）见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)。
 
 回到总纲：[《通信与互联：从 NCCL 到 RDMA》](/communication-and-interconnect-for-ai-infra.html)。
 

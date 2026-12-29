@@ -5,7 +5,7 @@ subtitle: One System, Three Roles — an Overview of the Three AI Learning Roadm
 tags: [AI, AI-Infra, LLM, Agent, Roadmap]
 catalog: true
 pinned: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
 ## 内容简介
@@ -19,7 +19,7 @@ updated: 2026-12-11
 | 地图 | 面向 | 一句话 | 地图分层 |
 |---|---|---|---|
 | [AI 算法工程师](/ai-algorithm-engineer-learning-roadmap.html) | **造模型的人**：能复现论文、设计后训练配方、把模型评测清楚 | **把模型的效果做上去**：为什么这样建模，怎么训、怎么评、怎么证明一次改动是真的变好 | 八层 + 横切 | 
-| [AI-Infra](/ai-infra-learning-roadmap.html) | **跑模型的人**：从后端工程师到 PyTorch / vLLM / NCCL 的贡献者 | **让模型在硬件上跑得快、稳、便宜**：每个结构决定在硬件上花多少钱、系统怎么实现，并把训练与推理的迭代周期缩短，让另两类人试得更快 | 五层 + 横切 + 一个选修 | 
+| [AI-Infra](/ai-infra-learning-roadmap.html) | **跑模型的人**：从后端工程师到 PyTorch / vLLM / NCCL 的贡献者 | **让模型在硬件上跑得快、稳、便宜**：每个结构决定在硬件上花多少钱、系统怎么实现，并把训练与推理的迭代周期缩短，让另两类人试得更快 | 计算栈与底座 + 数据、MLOps 两条支线 + 横切 |
 | [AI 应用工程师](/ai-application-engineer-learning-roadmap.html) | **用模型做产品的人**：在非确定性组件之上做可靠产品 | **在模型之上做出可靠的产品**：用哪个模型、怎么和检索 / 工具 / 人组合、上线后效果好不好 | 七层 + 横切 + 选修 | 
 
 Table: 三张地图的分工：面向的人、一句话与已写成的系列
@@ -101,9 +101,16 @@ flowchart LR
 
 Table: 同一个名词在三张地图里各讲什么
 
-### 两个共享的系列
+### 两张地图的交点：模型结构
 
-算法地图与 Infra 地图共享两个核心系列：[《Transformer 原理与实现：从论文到手搓 GPT-2》](/transformer-and-llm-structure-implementation-and-evolution.html)（Infra 地图的 04、算法地图 L4）与[《现代 LLM 结构：从 GPT-2 到今天的演进》](/llm-architecture-evolution-roadmap-from-gpt2.html)（Infra 地图的 05、算法地图 L4）。前者四篇，从 Transformer 的部件、token 旅程到 nanoGPT 的实现与训练；后者十篇，从 GPT-2 到 Llama / DeepSeek 的结构演进，持续计算参数量、FLOPs、字节数、KV 与通信量。这些成本是算法工程师与 Infra 工程师对话的语言：前者知道自己的结构决定在硬件上花多少钱，后者知道要优化什么。训练侧的 tokenizer、scaling law、数据工程与配方在算法地图的[《预训练：从 tokenizer 到训练配方》](/pretraining-from-tokenizer-to-training-recipe.html)，不与 Infra 地图共享。应用工程师读现代系列的 KV cache 与多模态篇，能理解长上下文与图片为什么贵。Python 与 PyTorch 不共享：算法地图 L1 工具箱讲用法，机制与实现在 Infra 地图的 [01 Python](/python-for-ai-infra.html) 与 [03 PyTorch](/deep-dive-into-pytorch.html)。
+算法地图 L4 的两个系列也是 Infra 地图的前置知识：
+
+- **[《Transformer 原理与实现：从论文到手搓 GPT-2》](/transformer-and-llm-structure-implementation-and-evolution.html)**：四篇，从 Transformer 的部件、token 旅程到 nanoGPT 的实现与训练。
+- **[《现代 LLM 结构：从 GPT-2 到今天的演进》](/llm-architecture-evolution-roadmap-from-gpt2.html)**：十篇，从 GPT-2 到 Llama / DeepSeek 的结构演进，持续计算参数量、FLOPs、字节数、KV 与通信量。
+
+这些成本是算法工程师与 Infra 工程师对话的语言：前者知道自己的结构决定在硬件上花多少钱，后者知道要优化什么。训练侧的 tokenizer、scaling law、数据工程与配方在算法地图的[《预训练：从 tokenizer 到训练配方》](/pretraining-from-tokenizer-to-training-recipe.html)，不是 Infra 地图的前置。应用工程师读现代 LLM 结构系列的 KV cache 与多模态篇，能理解长上下文与图片为什么贵。
+
+Python 与 PyTorch 在两张地图上分工不同：算法地图 L1 工具箱讲用法，机制与实现在 Infra 地图的 [01 Python](/python-for-ai-infra.html) 与 [03 PyTorch](/deep-dive-into-pytorch.html)。
 
 ### 一个常见的误分类
 
@@ -122,11 +129,11 @@ Table: 同一个名词在三张地图里各讲什么
 | 你是 | 先读 | 什么时候翻到另一张 |
 |---|---|---|
 | **零基础**（会编程、数学忘光、没碰过 AI），目标全栈 | 算法地图的数学（L0）→ 工具箱（L1）（共 14 篇、约 3 小时），然后按下面[「全栈的一条线」](#全栈的一条线)走 | 那条线把三张地图交织在一起，每一段都标了系列与预计时长；Infra 地图的 Python（01）、C++（02）、PyTorch（03）第一遍可以略读 |
-| 后端工程师，想转 AI 但方向未定 | 算法地图的数学（L0）→ 工具箱（L1）（有编程基础的人[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)过一遍即可，重点是从[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)起的 NumPy / pandas 与 PyTorch 用法），然后按[「全栈的一条线」](#全栈的一条线)的第 2、3 段走到共享的 Transformer 系列 | 到《Transformer 原理与实现》与《现代 LLM 结构》读完再定方向：做应用转应用地图，做系统进入 Infra 地图并回头精读 C++（02）与 PyTorch（03），做模型继续第 4 段；Infra 的 Python、C++、PyTorch（01–03）不要一开始就读 |
-| 后端工程师，想进 AI 基础设施 | Infra 地图 | 读 Transformer 原理与实现（04）、现代 LLM 结构（05）两个共享系列时会碰到算法侧的动机<br/>到大规模训练（09）、AI 平台（16）时，读算法地图的预训练（L4）、后训练（L5）知道用户在要什么<br/>做多模态与生成模型的推理与训练（12、13）时读算法地图的多模态（L7） |
-| 想做模型：后训练、数据、预训练 | 算法地图 | 读 L4 的 Transformer 原理与实现、现代 LLM 结构时读的就是共享系列<br/>做后训练的 RL 时读 Infra 地图的《RL 后训练基础设施》（11）<br/>做高效推理与压缩（L6）时必须读 Infra 地图的 vLLM（10） |
+| 后端工程师，想转 AI 但方向未定 | 算法地图的数学（L0）→ 工具箱（L1）（有编程基础的人[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)过一遍即可，重点是从[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)起的 NumPy / pandas 与 PyTorch 用法），然后按[「全栈的一条线」](#全栈的一条线)的第 2、3 段走到 Transformer 的两个系列 | 到《Transformer 原理与实现》与《现代 LLM 结构》读完再定方向：做应用转应用地图，做系统进入 Infra 地图并回头精读 C++（02）与 PyTorch（03），做模型继续第 4 段；Infra 的 Python、C++、PyTorch（01–03）不要一开始就读 |
+| 后端工程师，想进 AI 基础设施 | Infra 地图 | 读完 PyTorch（03）后，先到算法地图读 L4 的 Transformer 原理与实现、现代 LLM 结构两个前置系列<br/>到大规模训练（07）、集群与资源（14）时，读算法地图的预训练（L4）、后训练（L5）知道用户在要什么<br/>做多模态与生成模型的推理与训练（10、11）时读算法地图的多模态（L7） |
+| 想做模型：后训练、数据、预训练 | 算法地图 | 做后训练的 RL 时读 Infra 地图的《RL 后训练基础设施》（09）<br/>做高效推理与压缩（L6）时必须读 Infra 地图的 vLLM（08） |
 | 想用模型做产品 | 应用地图 | 读模型作为组件（L1）时翻 Infra 地图 vLLM 系列的[《为什么 LLM Serving 比传统 DL 推理难？》](/why-llm-serving-is-hard.html)与[《如何衡量一个 LLM Serving 系统？》](/how-to-measure-llm-serving.html)，理解 token 计费与延迟形态的来源<br/>读检索与知识接入（L3）时翻现代 LLM 结构系列的 KV cache 篇，理解长上下文为什么贵<br/>考虑微调时翻算法地图的后训练（L5）与 LoRA |
-| 产品经理 / 技术负责人 | 应用地图的模型作为组件（L1）、产品与体验（L7）、场景轴 | 需要判断"自建还是用 API"时读 Infra 地图的 vLLM（10，一个推理服务的成本形态）、AI 平台（16）的交付层（网关、多租户与成本）与算法地图后训练（L5）的概念层 |
+| 产品经理 / 技术负责人 | 应用地图的模型作为组件（L1）、产品与体验（L7）、场景轴 | 需要判断"自建还是用 API"时读 Infra 地图的 vLLM（08，一个推理服务的成本形态）、模型服务（15，网关与多租户）、模型上线与运维（16，成本）与算法地图后训练（L5）的概念层 |
 | 不确定方向，想先建立全貌 | 本文 → 三张地图的"内容简介"与"两张图" | 三张地图的开头各有一张架构图和一张学习路径表，加起来两小时能读完；再挑一张深入 |
 
 Table: 不同起点的读者从哪一张地图进入
@@ -135,35 +142,40 @@ Table: 不同起点的读者从哪一张地图进入
 
 ### 全栈的一条线
 
-如果目标不是某一个方向，而是把三张地图都走一遍，推荐的顺序是把三张地图**交织**而不是逐张读完。时长按每分钟 450 字估算，是通读一遍的量，不含动手：
+如果目标不是某一个方向，而是把三张地图都走一遍，推荐的顺序是把三张地图**交织**而不是逐张读完。时长按每分钟 450 字估算，是通读一遍的量，不含动手：{% assign fs_infra = 0 %}{% assign fs_ks = "gpu-kernel-engineering|ml-compilers|communication-and-interconnect|large-scale-training|deep-dive-into-vllm|rl-post-training-infra|diffusion-inference-infra|multimodal-training-infra|operator-development|operator-engineering|ai-platform-engineering" | split: "|" %}{% for k in fs_ks %}{% assign fs_infra = fs_infra | plus: site.data.series[k].hours %}{% endfor %}{% assign fs_infra = fs_infra | round %}{% assign fs_lang = site.data.series['python-for-ai-infra'].hours | plus: site.data.series['cpp-for-ai-infra'].hours | plus: site.data.series['deep-dive-into-pytorch'].hours | round %}
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：全栈的一条线：六段主线与按需进入的 Infra 01–03
 flowchart TB
     S1["`**1 算法基础**
-L0 数学 8 篇 ≈ 1.7h
-L1 工具箱 6 篇 ≈ 1.3h`"]
+L0 数学 8 篇 ≈ 1.8h
+L1 工具箱 6 篇 ≈ 1.5h`"]
     S2["`**Infra 语言与框架（按需分支）**
-01 Python 14 篇 ≈ 6.6h
-02 C++ 9 篇 ≈ 9.5h
-03 PyTorch 11 篇 ≈ 7.9h`"]
+01 Python 14 篇 ≈ 7.8h
+02 C++ 9 篇 ≈ 10.0h
+03 PyTorch 11 篇 ≈ 8.5h`"]
     S3["`**2 两代基础**
-L2 经典 ML 10 篇 ≈ 4.6h
-L3 深度学习 10 篇 ≈ 3.5h`"]
-    S4["`**3 共享的核心**
-04 Transformer 原理与实现 4 篇 ≈ 2.6h
-05 现代 LLM 结构 10 篇 ≈ 5.6h
+L2 经典 ML 10 篇 ≈ 5.0h
+L3 深度学习 10 篇 ≈ 4.0h`"]
+    S4["`**3 模型结构与预训练**
+L4 Transformer 原理与实现 4 篇 ≈ 3.1h
+L4 现代 LLM 结构 10 篇 ≈ 6.0h
 预训练 5 篇 ≈ 2.6h`"]
     S5["`**4 造模型**
-后训练 8 篇 ≈ 2.4h · 横切 1 篇
-L6 / L7 按方向 ≈ 1.9h + 2.8h`"]
+后训练 8 篇 ≈ 2.8h · 横切 1 篇
+L6 / L7 按方向 ≈ 2.3h + 3.1h`"]
     S6["`**5 跑模型**
-Infra 06–16 十一个系列 ≈ 68h（含选修 07 ≈ 4.4h）
-17 开源贡献 4 篇 ≈ 2.9h`"]
+Infra 04–16 ≈ 84h（含选修 05 ≈ 4.9h）
+19 开源贡献 4 篇 ≈ 3.0h`"]
     S7["`**6 用模型**
-应用地图 L1–L7 共 47 篇 ≈ 12.4h
-L1 模型作为组件 6 篇 ≈ 2h · L2 上下文工程 6 篇 ≈ 1.6h · L3 检索 7 篇 ≈ 1.8h · L4 Agent 与 harness 9 篇 ≈ 2.4h · L5 评测与可观测 7 篇 ≈ 1.6h · L6 生产化与运营 7 篇 ≈ 1.8h · L7 产品与体验 5 篇 ≈ 1.2h`"]
+L1 模型作为组件 6 篇 ≈ 2.4h
+L2 上下文工程 6 篇 ≈ 1.9h
+L3 检索 7 篇 ≈ 2.2h
+L4 Agent 与 harness 9 篇 ≈ 2.8h
+L5 评测与可观测 7 篇 ≈ 2.3h
+L6 生产化与运营 7 篇 ≈ 2.6h
+L7 产品与体验 5 篇 ≈ 1.4h`"]
     S1 --> S3 --> S4 --> S5 --> S6 --> S7
     S4 -. "做 Infra、改框架时精读；\n01 / 03 可在 L1 后先读总纲的「第一遍怎么读」" .-> S2
     S2 -.-> S6
@@ -180,25 +192,25 @@ L1 模型作为组件 6 篇 ≈ 2h · L2 上下文工程 6 篇 ≈ 1.6h · L3 �
     class S7 app
 ```
 
-黄色是算法地图、紫色是两张地图共享、蓝色是 Infra、绿色是应用。实线是主线，六段；虚线框是 Infra 地图的 Python、C++、PyTorch（01–03），不在主线上，按需进入。六段的内容：
+黄色与紫色是算法地图（紫色一段也是 Infra 地图的前置知识）、蓝色是 Infra、绿色是应用。实线是主线，六段；虚线框是 Infra 地图的 Python、C++、PyTorch（01–03），不在主线上，按需进入。六段的内容：
 
 1. **算法基础**：数学（L0）、工具箱（L1）——从零开始的地基，三条路都用得上。一个会编程但数学忘光的后端工程师，从这里进入不需要任何前置。
 2. **两代基础**：算法地图的经典机器学习（L2）、深度学习基础（L3）——用 Python / NumPy / PyTorch 把"学习"与"反向传播"亲手跑出来，全部在 CPU 上。
-3. **共享的核心**：Transformer 原理与实现（04）、现代 LLM 结构（05）两个系列——先用四篇手搓 GPT，再用十篇看结构演进与成本，两张地图在这里会合；接着读预训练 5 篇。到这里，一个大模型从 token 进到 token 出的每一步都能写出来、也能算账了。
+3. **模型结构与预训练**：Transformer 原理与实现、现代 LLM 结构两个系列——先用四篇手搓 GPT，再用十篇看结构演进与成本，它们也是 Infra 地图的前置知识；接着读预训练 5 篇。到这里，一个大模型从 token 进到 token 出的每一步都能写出来、也能算账了。
 4. **造模型**：后训练八篇——SFT、偏好、在线与离线 RL、推理模型、Agent RL、蒸馏、评测；横切的实验方法论；读 Hugging Face 源码、LoRA 两个 L5 专题；高效推理与压缩（L6）、多模态（L7）按方向选。
-5. **跑模型**：Infra 地图 06–16——GPU Kernel（06）、ML 编译器（07，选修）、通信与互联（08）、大规模训练（09）、vLLM（10）、RL 后训练基础设施（11）、多模态与生成模型的推理（12）与训练（13）、算子开发（14）、算子工程（15）、AI 平台（16）；再加开源贡献指南（17）（贡献者路径，只做部署运维可跳过）。这一段约 68 小时，比前四段之和还多，先按各总纲的「第一遍怎么读」走。
+5. **跑模型**：Infra 地图 04–16——GPU Kernel（04）、ML 编译器（05，选修）、通信与互联（06）、大规模训练（07）、vLLM（08）、RL 后训练基础设施（09）、多模态与生成模型的推理（10）与训练（11）、算子开发（12）、算子工程（13）、集群与资源（14）、模型服务（15）、模型上线与运维（16）；再加开源贡献指南（19）（贡献者路径，只做部署运维可跳过）。训练数据工程（17）与全栈性能诊断（18）还在规划中。这一段约 {{ fs_infra }} 小时，比前四段之和还多，先按各总纲的「第一遍怎么读」走。
 6. **用模型**：应用地图的七个系列——模型作为组件（L1）、Prompt 与上下文工程（L2）、检索与知识接入（L3）、工具、Agent 与 harness（L4）、评测、可观测与可追溯（L5）、生产化与运营（L6）、产品与体验（L7）。
 
-**Infra 地图的 Python（01）、C++（02）、PyTorch（03）** 只属于 Infra 地图，不在这条线的主线上。它们合计约 24 小时，单篇篇幅是数学（L0）、工具箱（L1）的两到四倍。刚学完矩阵乘法的读者不必接着读 9 个多小时的 C++ 模板与 Dispatcher：第 2、3、4 段用工具箱（L1）讲的 PyTorch **用法**就够了，Python（01）与 PyTorch（03）讲的是它的**机制与实现**。进入的时机是：决定做 Infra（第 5 段之前，C++（02）与 PyTorch（03）是第 5 段各系列的前置）、要改框架或写扩展、或者第 3 段算账时想知道"这行代码底下到底发生了什么"。方向明确做应用的读者可以完全不读 C++（02）。Python 与 PyTorch 的总纲各有一节「第一遍怎么读」，在第 1 段之后翻一遍即可。
+**Infra 地图的 Python（01）、C++（02）、PyTorch（03）** 只属于 Infra 地图，不在这条线的主线上。它们合计约 {{ fs_lang }} 小时，单篇篇幅是数学（L0）、工具箱（L1）的两到四倍。刚学完矩阵乘法的读者不必接着读十来个小时的 C++ 模板与 Dispatcher：第 2、3、4 段用工具箱（L1）讲的 PyTorch **用法**就够了，Python（01）与 PyTorch（03）讲的是它的**机制与实现**。进入的时机是：决定做 Infra（第 5 段之前，C++（02）与 PyTorch（03）是第 5 段各系列的前置）、要改框架或写扩展、或者第 3 段算账时想知道"这行代码底下到底发生了什么"。方向明确做应用的读者可以完全不读 C++（02）。Python 与 PyTorch 的总纲各有一节「第一遍怎么读」，在第 1 段之后翻一遍即可。
 
-本博客文章的发布顺序与这条线**大致**一致：四张地图先发（本文、算法、Infra、应用），然后算法地图的数学（L0）、工具箱（L1），Infra 地图的 Python、C++、PyTorch，算法地图的经典机器学习（L2）、深度学习基础（L3），共享的 Transformer 原理与实现、现代 LLM 结构，预训练、后训练、实验方法论、读 Hugging Face 源码、LoRA、高效推理与压缩（L6）、多模态（L7），再是 Infra 的系统各系列（GPU Kernel、选修的 ML 编译器、通信、大规模训练、vLLM、RL 后训练、多模态推理与训练、算子开发、算子工程、平台、开源贡献），应用地图的系列在最后。差别有两处：Python、C++、PyTorch 紧接工具箱（L1）发布，却不在这条线的主线上——按发布时间从头读的人，读完工具箱先跳过它们、按上面说的时机再回来；选修的 ML 编译器紧接 GPU Kernel 发布，不读它不影响后面的系列。发布顺序不是必须遵守的学习顺序；上面的读者表按方向给的入口才是。
+本博客文章的发布顺序与这条线**大致**一致：四张地图先发（本文、算法、Infra、应用），然后算法地图的数学（L0）、工具箱（L1），Infra 地图的 Python、C++、PyTorch，算法地图的经典机器学习（L2）、深度学习基础（L3），Transformer 原理与实现、现代 LLM 结构、预训练、后训练、实验方法论、读 Hugging Face 源码、LoRA、高效推理与压缩（L6）、多模态（L7），再是 Infra 的系统各系列（GPU Kernel、选修的 ML 编译器、通信、大规模训练、vLLM、RL 后训练、多模态推理与训练、算子开发、算子工程、平台、开源贡献），应用地图的系列在最后。差别有两处：Python、C++、PyTorch 紧接工具箱（L1）发布，却不在这条线的主线上——按发布时间从头读的人，读完工具箱先跳过它们、按上面说的时机再回来；选修的 ML 编译器紧接 GPU Kernel 发布，不读它不影响后面的系列。发布顺序不是必须遵守的学习顺序；上面的读者表按方向给的入口才是。
 
 
 ## 三张地图共有的写法
 
 三张地图和它们下面的系列共用几条约定，读的时候知道这些约定能省时间：
 
-**每张地图两张图。** 一张描述**系统怎么叠起来**（Infra 的架构视图、算法的模型生命周期、应用的架构视图），一张描述**人怎么进入它**（学习路径）。两张图的层不重合——架构上的一层可能对应学习上的三层，反过来也是——混在一起是很多学习计划失败的原因。每张地图都有一节"两张图的叠加"把它们对上。
+**每张地图两张图。** 一张描述**系统怎么叠起来**（Infra 的架构视图、算法的模型生命周期、应用的架构视图），一张描述**人怎么进入它**（学习路径）。两张图的顺序不一样，混在一起是很多学习计划失败的原因，所以每张地图都有一张表把两者对上。
 
 **每层回答一个问题。** 学习路径表里每一层都写成一个问句（"梯度怎么流？为什么深了就难训？""模型这一步该看到什么？"）。问句是这一层的验收标准：能回答就是学会了，不能回答就回去读。
 
@@ -215,8 +227,8 @@ L1 模型作为组件 6 篇 ≈ 2h · L2 上下文工程 6 篇 ≈ 1.6h · L3 �
 
 | 地图 | 系列（正文篇数与时长） | 合计 |
 |---|---|---|
-| AI-Infra | {% assign ks = "python-for-ai-infra:Python|cpp-for-ai-infra:C++|deep-dive-into-pytorch:PyTorch|transformer-and-llm:Transformer 原理与实现|modern-llm-architecture:现代 LLM 结构|gpu-kernel-engineering:GPU Kernel|ml-compilers:ML 编译器（选修）|communication-and-interconnect:通信与互联|large-scale-training:大规模训练|deep-dive-into-vllm:vLLM|rl-post-training-infra:RL 后训练基础设施|diffusion-inference-infra:多模态与生成模型推理|multimodal-training-infra:多模态与生成模型训练|operator-development:算子开发|operator-engineering:算子工程|ai-platform-engineering:AI 平台|contributing-to-ai-infra-open-source:开源贡献" | split: "|" %}{% assign n = 0 %}{% assign h = 0 %}{% for kv in ks %}{% assign p = kv | split: ":" %}{% assign k = p[0] %}{% assign s = site.data.series[k] %}{{ p[1] }} {{ s.body_planned }}（{{ s.hours }}h）{% unless forloop.last %}、{% endunless %}{% assign n = n | plus: s.body_planned %}{% assign h = h | plus: s.hours %}{% endfor %} | {{ ks.size }} 个系列、{{ n }} 篇、约 {{ h | round }} 小时 |
-| AI 算法工程师 | {% assign ks = "math-for-ai:数学（L0）|algorithm-tooling:工具箱（L1）|classical-ml:经典机器学习（L2）|deep-learning-foundations:深度学习基础（L3）|pretraining:预训练（L4）|post-training:后训练（L5）|hf-source-reading:读 Hugging Face 源码（L5）|lora:LoRA（L5）|efficient-inference:高效推理与压缩（L6）|multimodal:多模态（L7）" | split: "|" %}{% assign n = 0 %}{% assign h = 0 %}{% for kv in ks %}{% assign p = kv | split: ":" %}{% assign k = p[0] %}{% assign s = site.data.series[k] %}{{ p[1] }} {{ s.body_planned }}（{{ s.hours }}h）{% unless forloop.last %}、{% endunless %}{% assign n = n | plus: s.body_planned %}{% assign h = h | plus: s.hours %}{% endfor %}；L4 另读与 Infra 地图共享的 Transformer 原理与实现、现代 LLM 结构（计在 Infra 一行）；横切的实验方法论 1 篇 | {{ ks.size }} 个系列、{{ n }} 篇、约 {{ h | round }} 小时 |
+| AI-Infra | {% assign ks = "python-for-ai-infra:Python|cpp-for-ai-infra:C++|deep-dive-into-pytorch:PyTorch|gpu-kernel-engineering:GPU Kernel|ml-compilers:ML 编译器（选修）|communication-and-interconnect:通信与互联|large-scale-training:大规模训练|deep-dive-into-vllm:vLLM|rl-post-training-infra:RL 后训练基础设施|diffusion-inference-infra:多模态与生成模型推理|multimodal-training-infra:多模态与生成模型训练|operator-development:算子开发|operator-engineering:算子工程|ai-platform-engineering:AI 平台（14–16）|contributing-to-ai-infra-open-source:开源贡献" | split: "|" %}{% assign n = 0 %}{% assign h = 0 %}{% for kv in ks %}{% assign p = kv | split: ":" %}{% assign k = p[0] %}{% assign s = site.data.series[k] %}{{ p[1] }} {{ s.body_planned }}（{{ s.hours }}h）{% unless forloop.last %}、{% endunless %}{% assign n = n | plus: s.body_planned %}{% assign h = h | plus: s.hours %}{% endfor %} | {{ ks.size }} 个系列、{{ n }} 篇、约 {{ h | round }} 小时 |
+| AI 算法工程师 | {% assign ks = "math-for-ai:数学（L0）|algorithm-tooling:工具箱（L1）|classical-ml:经典机器学习（L2）|deep-learning-foundations:深度学习基础（L3）|transformer-and-llm:Transformer 原理与实现（L4）|modern-llm-architecture:现代 LLM 结构（L4）|pretraining:预训练（L4）|post-training:后训练（L5）|hf-source-reading:读 Hugging Face 源码（L5）|lora:LoRA（L5）|efficient-inference:高效推理与压缩（L6）|multimodal:多模态（L7）" | split: "|" %}{% assign n = 0 %}{% assign h = 0 %}{% for kv in ks %}{% assign p = kv | split: ":" %}{% assign k = p[0] %}{% assign s = site.data.series[k] %}{{ p[1] }} {{ s.body_planned }}（{{ s.hours }}h）{% unless forloop.last %}、{% endunless %}{% assign n = n | plus: s.body_planned %}{% assign h = h | plus: s.hours %}{% endfor %}；横切的实验方法论 1 篇 | {{ ks.size }} 个系列、{{ n }} 篇、约 {{ h | round }} 小时 |
 | AI 应用工程师 | {% assign ks = "model-as-component:模型作为组件（L1）|context-engineering:Prompt 与上下文工程（L2）|retrieval-and-knowledge:检索与知识接入（L3）|agent-and-harness:工具、Agent 与 harness（L4）|evals-and-observability:评测、可观测与可追溯（L5）|production-and-operations:生产化与运营（L6）|product-and-experience:产品与体验（L7）" | split: "|" %}{% assign n = 0 %}{% assign h = 0 %}{% for kv in ks %}{% assign p = kv | split: ":" %}{% assign k = p[0] %}{% assign s = site.data.series[k] %}{{ p[1] }} {{ s.body_planned }}（{{ s.hours }}h）{% unless forloop.last %}、{% endunless %}{% assign n = n | plus: s.body_planned %}{% assign h = h | plus: s.hours %}{% endfor %} | {{ ks.size }} 个系列、{{ n }} 篇、约 {{ h | round }} 小时 |
 
 Table: 三张地图的写作现状
@@ -225,4 +237,4 @@ Table: 三张地图的写作现状
 
 三张地图都开着评论与划线评论。哪一层的问句你回答不上来、哪一段推导跳步了、哪一个数字对不上，划出来说一句，是这组文章改进的主要来源。
 
-[^q0]: 三张地图对应同一个系统里的三种角色——**造模型**（预训练、后训练、评测）、**跑模型**（引擎、集群、平台）、**用模型**（检索、工具、编排、产品）。它们用同一批名词（PyTorch、KV cache、LoRA、量化、评测、Agent），但对每个名词的追问方向不同，塞进一张地图就得每个名词讲三遍或对两类读者说错话。分工见上表：算法地图负责「效果做上去」、Infra 地图负责「跑得快、稳、便宜」、应用地图负责「在模型之上做可靠产品」；交汇点是共享的 Transformer 与现代 LLM 结构系列（算法地图的 L4 与 Infra 地图的 04、05）、推理优化（算法侧改模型与解码，Infra 侧改调度与内存）、模型网关（应用侧用、Infra 侧建）。进入方式按身份：造模型的人从算法地图、后端 / 系统工程师从 Infra 地图、做产品的人从应用地图；读到「这个结构在硬件上花多少」换到 Infra，读到「这个指标怎么证明变好」换到算法，读到「上线后用户怎么用」换到应用——正文「从哪一张进入」一节给出了各身份的切换点。
+[^q0]: 三张地图对应同一个系统里的三种角色——**造模型**（预训练、后训练、评测）、**跑模型**（引擎、集群、平台）、**用模型**（检索、工具、编排、产品）。它们用同一批名词（PyTorch、KV cache、LoRA、量化、评测、Agent），但对每个名词的追问方向不同，塞进一张地图就得每个名词讲三遍或对两类读者说错话。分工见上表：算法地图负责「效果做上去」、Infra 地图负责「跑得快、稳、便宜」、应用地图负责「在模型之上做可靠产品」；交汇点是 Transformer 原理与实现、现代 LLM 结构两个系列（算法地图的 L4，也是 Infra 地图的前置知识）、推理优化（算法侧改模型与解码，Infra 侧改调度与内存）、模型网关（应用侧用、Infra 侧建）。进入方式按身份：造模型的人从算法地图、后端 / 系统工程师从 Infra 地图、做产品的人从应用地图；读到「这个结构在硬件上花多少」换到 Infra，读到「这个指标怎么证明变好」换到算法，读到「上线后用户怎么用」换到应用——正文「从哪一张进入」一节给出了各身份的切换点。

@@ -584,7 +584,7 @@ Table: 掌握程度的判据
 - **存储系统**：对象存储、并行文件系统、checkpoint 的写入带宽。它们在[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)；本系列只算预先算好的缓存有多大、每步要读多少字节。
 - **kernel 与通信的实现**：变长 FlashAttention、环形 attention、all-gather 与 all-to-all 的算法。它们分别在[《GPU Kernel 工程》](/gpu-kernel-engineering.html)与[《通信与互联》](/communication-and-interconnect-for-ai-infra.html)；本系列只用它们的接口、带宽与藏得住的条件。
 - **扩散模型的后训练与 RL**：Diffusion-DPO、奖励微调、Flow-GRPO 一类的系统，rollout 是生成、训练是本系列的这一套。rollout 与训练怎样共享一组 GPU 在[《RL 后训练基础设施》](/rl-post-training-infrastructure.html)。
-- 本系列在整张地图上的位置（L4 引擎层，与[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)同层，是训练主线的另一半）见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)。
+- 本系列在整张地图上的位置（计算栈的「引擎」，与[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)同层，是训练主线的另一半）见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)。
 
 回到总纲：[《多模态与生成模型的训练基础设施：从一个 batch 到一次训练》](/multimodal-and-generative-model-training-infrastructure.html)。
 

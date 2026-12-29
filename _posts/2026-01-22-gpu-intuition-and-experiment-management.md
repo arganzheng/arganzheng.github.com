@@ -121,7 +121,7 @@ $$
 
 Table: decode 吞吐随 batch 的变化：带宽时间与算力时间
 
-batch 从 1 到 128，时间几乎不变（都是 4.8 ms），吞吐涨 128 倍——**这就是"为什么 batch 大才快"**。到 batch ≈ 295（ridge）之后才开始受算力限制。推理系统（vLLM 一类）的核心工作就是把尽量多的请求凑成一个大 batch；Infra 10 系列讲它。
+batch 从 1 到 128，时间几乎不变（都是 4.8 ms），吞吐涨 128 倍——**这就是"为什么 batch 大才快"**。到 batch ≈ 295（ridge）之后才开始受算力限制。推理系统（vLLM 一类）的核心工作就是把尽量多的请求凑成一个大 batch；Infra 地图的《大模型推理系统揭秘》讲它。
 
 ### 2. prefill 与训练是 compute-bound
 
@@ -198,7 +198,7 @@ aten::native_layer_norm_backward                    2.85%      1.519ms          
 - **反向约是前向的两倍**：`_scaled_dot_product_flash_attention_backward` 8.4 ms vs 前向 5.2 ms，`gelu_backward` 5.6 vs 3.8——《[深度学习基础（03）：反向传播——手推一个两层网络](/backpropagation-by-hand.html)》讲的"反向 = 2 × 前向"在表里直接可见。
 - `mm` 调用 43 次：4 层 × 每层几个线性层 × 前向 + 反向两个 GEMM。从调用次数能反推出模型结构。
 
-会读它意味着能回答"这一步 300 ms 花在哪"——是 attention、是 FFN 的 GEMM、是数据加载等 GPU 空转（表里 GPU 时间加起来远小于墙钟时间）、还是几千个小算子的 launch 开销。到这里为止；怎么让那个算子快起来，是 Infra 06 系列的事。
+会读它意味着能回答"这一步 300 ms 花在哪"——是 attention、是 FFN 的 GEMM、是数据加载等 GPU 空转（表里 GPU 时间加起来远小于墙钟时间）、还是几千个小算子的 launch 开销。到这里为止；怎么让那个算子快起来，是 Infra 地图《GPU Kernel 工程》的事。
 
 ## 六、实验管理
 

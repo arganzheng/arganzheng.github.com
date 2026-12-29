@@ -43,8 +43,12 @@ Facts that live in the repo are not repeated here. Read them there:
   the last post's 下一篇 become 下一个系列.
 - A series whose overview is unpublished renders as grey 即将发布 text; never link a future
   post by hand. Roadmaps do link forward to series published later (established convention).
-- Transformer / 现代 LLM 结构 live in the Infra map and are `shared_with` the algorithm map
-  (listed there unnumbered). Python / PyTorch are Infra-only: the algorithm map's subset is
+- The Infra map follows its 架构视图 figure: series are placed on 计算栈 / 底座 / 两条支线 (数据平台, MLOps) /
+  横切, not on L-layers. The two branches cover only what touches the 计算栈: no Kafka / Flink / 湖仓 /
+  实验跟踪 / 流水线 posts.
+- Transformer / 现代 LLM 结构 belong to the algorithm map only (L4, numbers 5 and 6); the Infra map lists
+  them as 前置知识 between 03 and 04, without a number and not in its 系列总览 table. Python / PyTorch are
+  Infra-only: the algorithm map's subset is
   `algorithm-tooling`; the algorithm map and its posts carry a one-line pointer to Infra 01 / 03
   and never count them (篇数 / 时长) or call them its 深入篇.
 - `coding-interview` is on no map on purpose; only its overview's last paragraph points to the
@@ -56,13 +60,14 @@ Facts that live in the repo are not repeated here. Read them there:
   dates are free to move. Publication order = reading order.
 - Order: the four maps (01-01 全栈 … 01-04 应用) → algorithm L0 → L1 → Infra Python → C++ →
   PyTorch → algorithm L2 → L3 → Transformer → 现代 LLM 结构 → 预训练 → 后训练 → 实验方法论 (one
-  导读) → HF 源码 → LoRA → L6 → L7 → GPU Kernel → `ml-compilers` (Infra 07, 选修) → 通信 →
+  导读) → HF 源码 → LoRA → L6 → L7 → GPU Kernel → `ml-compilers` (Infra 05, 选修) → 通信 →
   大规模训练 → vLLM → RL → 多模态推理 → 多模态训练 → 算子开发 → 算子工程 → 平台 → 开源贡献 → the seven
   application series (L1 → L7). Body posts are daily (the recap shares the last body day); one
   spare day after 算法 L1, PyTorch, 算法 L3, 预训练, 算法 L7 and 开源贡献. `coding-interview` sits in 2025-12, before the maps.
-- Infra numbers follow this order: 01 Python, 02 C++, 03 PyTorch, 04 Transformer, 05 现代 LLM
-  结构, 06 GPU Kernel, 07 ML 编译器 (选修), 08 通信, 09 大规模训练, 10 vLLM, 11 RL, 12 多模态推理,
-  13 多模态训练, 14 算子开发, 15 算子工程, 16 平台, 17 开源贡献 (横切). These numbers belong to the
+- Infra numbers follow this order: 01 Python, 02 C++, 03 PyTorch, 04 GPU Kernel, 05 ML 编译器 (选修), 06 通信,
+  07 大规模训练, 08 vLLM, 09 RL, 10 多模态推理, 11 多模态训练, 12 算子开发, 13 算子工程, 14 集群与资源, 15 模型服务,
+  16 模型上线与运维 (支线), 17 训练数据工程 (支线, planned), 18 全栈性能诊断 (横切, planned), 19 开源贡献 (横切).
+  `ai-platform-engineering` holds the posts of 14–16 until it is split. These numbers belong to the
   roadmap posts; body prose names the series (《大模型推理系统揭秘》, linked when it is earlier), never
   「Infra 地图 NN」.
 - Keep a series contiguous (daily posts are fine): overview, then body posts, then the recap on

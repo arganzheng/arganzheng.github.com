@@ -397,7 +397,7 @@ GPT-2 的 attention / FFN 线性投影带 bias，LayerNorm 也有偏移参数；
 
 - 结构上少一组可学习的常数偏移，是一个需要评测的简化，而不是等价变换。RMSNorm 不减均值，因此不能用“输入已中心化，bias 就没用”来解释，也不能保证后续矩阵总能吸收任意 bias；
 - PaLM（Chowdhery 等 2022）的报告指出去掉 bias 提升了大模型训练的稳定性；
-- 对系统而言，无 bias 的 GEMM 是纯 $$Y = XW$$，少一次 broadcast add 的 epilogue，量化时也少一个需要处理的浮点向量（INT4 权重量化只需要处理 $$W$$，见《高效推理与压缩》的[《训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)）。
+- 对系统而言，无 bias 的 GEMM 是纯 $$Y = XW$$，少一次 broadcast add 的 epilogue，量化时也少一个需要处理的浮点向量（INT4 权重量化把每个权重从 16 bit 压到 4 bit，只需要处理 $$W$$）。
 
 Qwen2 系列是一个例外，它在 Q、K、V 投影上保留 bias（`attention_bias: true`），据其报告是为了改善 RoPE 的长度外推。DeepSeek-V3 与 Llama 一样无 bias。本系列的参数量公式忽略 bias。
 
@@ -461,7 +461,7 @@ Table: 2025 年几个代表性开放权重模型在路线图上的位置（配�
 - GQA 的 KV 头数从 Llama-3 的 8 收到 Qwen3 的 4、MLA 把头数从 128 减到 64：线 1 / 2 的 KV 账，见[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)。
 - 滑窗与全局交错、NoPE 层、分块 attention：线 1，见[《位置编码与外推》](/positional-encoding-and-long-context.html)与[《长上下文的成本与结构手段》](/long-context-cost-and-structural-remedies.html)。
 - 专家数从 256 到 384、top-k 从 8 到 1、有无共享专家：线 2，见[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html)。
-- MXFP4 与 FP8 分块：线 2，见[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)与《高效推理与压缩》的[《训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)。
+- MXFP4 与 FP8 分块：线 2，见[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)。
 - Llama 4 的 early fusion：线 5，见[《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)。
 
 QK-norm 是本篇五处改动之外Qwen3、Llama 4 Scout、Gemma 3 都采用的第六处小改动（对 Q、K 各做一次 RMSNorm 再算点积，抑制 attention logit 增长，《浮点格式、数值稳定性与混合精度》讨论它的数值动机）。后面各篇的数字仍以 Llama-3 与 DeepSeek-V3 为准，读者可以把这张表里的任何一行代进同一组公式——这就是贯穿脚本 `llm_cost.py` 存在的理由。
@@ -886,8 +886,8 @@ Table: Llama-3-8B 与 70B 的参数分布
 
 这张表也决定了优化精力应该花在哪里：
 
-- **权重量化**（《高效推理与压缩》的[《训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)）：只量化 FFN 的三个矩阵、保留 attention 为 BF16，就已经覆盖了 70% 的字节。attention 投影的量化收益有限，很多量化方案对 `o_proj` 单独保留更高精度：`o_proj` 占 8B 参数的 6.7%，从 4 bit 回到 16 bit 多出 $$0.54\text{B} \times 1.5$$ 字节 ≈ 0.8 GB。对 `down_proj` 这么做就贵得多，它一项占 23%。
-- **LoRA**（算法地图的[《LoRA 专题》](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)）：默认只挂在 Q、K、V、O 四个矩阵上，覆盖的是那 17% 的参数。要覆盖 FFN 就得再挂 gate、up、down，按 Llama-3-8B 的形状，七个矩阵的 LoRA 参数量约是四个的 3.1 倍（FFN 矩阵更宽，$$r(d + d_{ff})$$ 对 $$r(d + d_{kv})$$）。
+- **权重量化**（用更少的 bit 存每个权重，例如 16 bit 压到 4 bit）：只量化 FFN 的三个矩阵、保留 attention 为 BF16，就已经覆盖了 70% 的字节。attention 投影的量化收益有限，很多量化方案对 `o_proj` 单独保留更高精度：`o_proj` 占 8B 参数的 6.7%，从 4 bit 回到 16 bit 多出 $$0.54\text{B} \times 1.5$$ 字节 ≈ 0.8 GB。对 `down_proj` 这么做就贵得多，它一项占 23%。
+- **LoRA**（微调时冻结原矩阵，只训练加在它旁边的两个低秩小矩阵）：默认只挂在 Q、K、V、O 四个矩阵上，覆盖的是那 17% 的参数。要覆盖 FFN 就得再挂 gate、up、down，按 Llama-3-8B 的形状，七个矩阵的 LoRA 参数量约是四个的 3.1 倍（FFN 矩阵更宽，$$r(d + d_{ff})$$ 对 $$r(d + d_{kv})$$）。
 - **跳过 embedding 的量化**：embedding 与 lm_head 在 8B 上占 13%，是 INT4 量化通常跳过的部分。跳过它们，8B 模型量化后的字节数是 $$6.98\text{B} \times 0.5 + 1.05\text{B} \times 2 \approx 5.6$$ GB，相对 BF16 的压缩比不是 4 倍而是不到 3 倍，容量规划时不能忽略。
 
 ### 10. 几种常见的算错方式

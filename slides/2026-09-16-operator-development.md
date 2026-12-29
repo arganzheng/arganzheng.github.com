@@ -1551,5 +1551,5 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 - [《系列总结与通关自测》](/operator-development-series-recap-and-self-test.html)
 
 <aside class="notes" markdown="1">
-本系列在 AI-Infra 学习地图的引擎层，排在《GPU Kernel 工程》和《大模型推理系统揭秘》之后；《算子工程》以本系列为前置。配套练习在 `ai-learning-labs` 仓库的 `operator-development/` 下，各篇一个目录，只依赖 PyTorch，在笔记本的 CPU 上就能跑；03 到 13 的 `triton_*.py` 另要 Triton 3.8，没有显卡时设 `TRITON_INTERPRET=1` 用解释器在 CPU 上跑。
+本系列在 AI-Infra 学习地图计算栈的「框架与算子库」，排在《GPU Kernel 工程》和《大模型推理系统揭秘》之后；《算子工程》以本系列为前置。配套练习在 `ai-learning-labs` 仓库的 `operator-development/` 下，各篇一个目录，只依赖 PyTorch，在笔记本的 CPU 上就能跑；03 到 13 的 `triton_*.py` 另要 Triton 3.8，没有显卡时设 `TRITON_INTERPRET=1` 用解释器在 CPU 上跑。
 </aside>

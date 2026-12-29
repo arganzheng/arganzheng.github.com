@@ -45,10 +45,10 @@ Table: 工具箱系列覆盖的六层工具
 
 | 工具 | 算法工程师（本系列） | Infra 工程师（Infra 地图） |
 |---|---|---|
-| Python | 训练代码里出现的那一小撮语法的**用法**：协议方法、生成器、装饰器、上下文管理器、`dataclass`、多进程（[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)） | GIL、内存模型、C 扩展、打包交付 → [01 系列](/python-for-ai-infra.html) |
-| PyTorch | Tensor / Autograd / Module / DataLoader / Optimizer / AMP / DDP-FSDP 的**用法** | Dispatcher、Autograd 引擎、编译、分布式通信栈的**实现** → [03 系列](/deep-dive-into-pytorch.html) |
-| GPU | 算力与带宽两个上限、显存去向、为什么 batch 大才快 | CUDA 编程模型、访存、Tensor Core、写 kernel → [05 系列](/gpu-kernel-engineering.html) |
-| 分布式训练 | DDP / FSDP 启用、并行度对配方的影响 | 并行策略、checkpoint、容错、MFU → [07 系列](/large-scale-training-from-parallelism-to-fault-tolerance.html) |
+| Python | 训练代码里出现的那一小撮语法的**用法**：协议方法、生成器、装饰器、上下文管理器、`dataclass`、多进程（[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)） | GIL、内存模型、C 扩展、打包交付 → 《Python 在 AI-Infra》 |
+| PyTorch | Tensor / Autograd / Module / DataLoader / Optimizer / AMP / DDP-FSDP 的**用法** | Dispatcher、Autograd 引擎、编译、分布式通信栈的**实现** → 《PyTorch 深度实践》 |
+| GPU | 算力与带宽两个上限、显存去向、为什么 batch 大才快 | CUDA 编程模型、访存、Tensor Core、写 kernel → 《GPU Kernel 工程》 |
+| 分布式训练 | DDP / FSDP 启用、并行度对配方的影响 | 并行策略、checkpoint、容错、MFU → 《大规模训练工程》 |
 
 Table: Python、PyTorch、CUDA 在算法地图与 Infra 地图上的分工
 

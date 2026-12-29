@@ -426,7 +426,7 @@ Table: 掌握程度的判据
 - **多卡训练**：DDP 之外的张量 / 流水 / 序列 / 专家并行、ZeRO、分布式 checkpoint 与容错。[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)只读到 DDP 与单文件 `ckpt.pt`；其余在[《大规模训练工程：从并行策略到容错恢复》](/large-scale-training-from-parallelism-to-fault-tolerance.html)。
 - **推理服务**：KV cache 的内存管理（PagedAttention）、continuous batching、调度。[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)只讲 KV cache 为什么成立和多大；服务端的工程在[《大模型推理系统揭秘：从 vLLM 看 LLM Serving Infra 核心技术》](/deep-dive-into-vllm.html)。
 - **训练之后**：SFT、RLHF / RLVR，以及采样策略、约束解码。见[《后训练：从 SFT 到可验证奖励》](/post-training-from-sft-to-verifiable-rewards.html)与[《高效推理与压缩（算法侧）：解码、投机、量化与 KV》](/efficient-inference-and-compression-for-llms.html)。
-- **地图定位**：本系列在两张地图里的位置见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)与[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)。
+- **地图定位**：本系列在[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的 L4，也是[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)的前置知识。
 
 回到总纲：[《Transformer 原理与实现：从论文到手搓 GPT-2》](/transformer-and-llm-structure-implementation-and-evolution.html)。
 

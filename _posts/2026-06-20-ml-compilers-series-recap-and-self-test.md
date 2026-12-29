@@ -11,7 +11,7 @@ updated: 2026-12-11
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
 
-十三篇正文回答了总纲提出的一个问题：**一段块级的张量程序，怎样一步步变成一条条 GPU 指令，中间每一个决定是哪个 pass 凭什么分析做的。** 前四篇讲通用机制（IR / SSA / pass、LLVM、MLIR 的结构与变换），中间七篇顺着 Triton v3.8.0 的编译流水线自上而下逐站打开（前端、AxisInfo、layout、layout 优化、流水与异步、下降到 LLVM、缓存与运行时），[《TVM》](/tvm-schedule-language-and-auto-tuning.html)用 TVM 做对照，[《编译器开发者的工作台》](/ml-compiler-developer-workbench.html)讲工作台。全部真实 IR 在一台没有 NVIDIA GPU 的 Mac 上跑出来。这一篇不讲新内容：总表、逐篇回顾、贯穿的线、误区、三段式自测，最后是 Infra 地图的收束。
+十三篇正文回答了总纲提出的一个问题：**一段块级的张量程序，怎样一步步变成一条条 GPU 指令，中间每一个决定是哪个 pass 凭什么分析做的。** 前四篇讲通用机制（IR / SSA / pass、LLVM、MLIR 的结构与变换），中间七篇顺着 Triton v3.8.0 的编译流水线自上而下逐站打开（前端、AxisInfo、layout、layout 优化、流水与异步、下降到 LLVM、缓存与运行时），[《TVM》](/tvm-schedule-language-and-auto-tuning.html)用 TVM 做对照，[《编译器开发者的工作台》](/ml-compiler-developer-workbench.html)讲工作台。全部真实 IR 在一台没有 NVIDIA GPU 的 Mac 上跑出来。这一篇不讲新内容：总表、逐篇回顾、贯穿的线、误区、三段式自测，最后是下一步。
 
 > **读完这十三篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
@@ -45,7 +45,7 @@ Table: 十三篇的核心问题、结论与必记
 | 三 | 贯穿十三篇的五条线、产物的四档寿命与概念表 |
 | 四 | 常见误区表 |
 | 五 | 通关自测：A 判断与计算 10 题、B 跨篇综合 5 题、C 面试题 7 题、D 掌握判据 |
-| 六 | Infra 地图的收束与下一步，以及延伸阅读 |
+| 六 | 系列在地图上的位置、下一步与延伸阅读 |
 
 Table: 本文的章节安排
 
@@ -386,9 +386,9 @@ Table: 掌握程度的判据
 
 通关标准：A 组 8 题以上正确（计算题精确），B 组 4 题以上能写出完整推理链并指出依据的 pass 与分析，C 组每题能说出至少三个要点并回答一个追问。
 
-## 六、Infra 地图的收束与下一步
+## 六、下一步
 
-本系列是[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)的**选修**——十四个主线系列之外唯一的一门，也是地图上最后写完的一门。它的位置在 L2 之下：[《GPU Kernel 工程》](/gpu-kernel-engineering.html)的《Triton——块级编程与编译器的边界》画的六层图是它的入口，[《PyTorch 深度实践》](/deep-dive-into-pytorch.html)的《编译执行与图优化》（Dynamo → AOTAutograd → Inductor）是它的另一个入口——Inductor 生成的 Triton kernel 从这里进入编译器。
+本系列是[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)上唯一的**选修**系列，属于「GPU 计算软件栈」这一块，在 kernel 之下：[《GPU Kernel 工程》](/gpu-kernel-engineering.html)的《Triton——块级编程与编译器的边界》画的六层图是它的入口，[《PyTorch 深度实践》](/deep-dive-into-pytorch.html)的《编译执行与图优化》（Dynamo → AOTAutograd → Inductor）是它的另一个入口——Inductor 生成的 Triton kernel 从这里进入编译器。
 
 读完它之后，面对一个 Triton kernel 的性能或正确性问题，追问可以一直到底：
 
@@ -410,9 +410,9 @@ Table: 读完系列后可以追问到底的问题
 - 想给新硬件接后端：B.4 的清单，`third_party/amd` 是范例；先让 lit 全绿再谈性能。
 - 想在 MLIR 生态里横向迁移：IREE、torch-mlir、StableHLO 用的是同一套基础设施（[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)与[《MLIR（下）》](/mlir-passes-pattern-rewriting-and-dialect-conversion.html)），差别只在方言与 pass。
 - 想做 GPU 上的极致性能而不想等编译器：Gluon（[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html) §七）或 CUTLASS，两者在设计空间轴上是邻居。
-- 本系列在整张地图上的位置（选修，在 L2 之下、[《GPU Kernel 工程》](/gpu-kernel-engineering.html)与[《PyTorch 深度实践》](/deep-dive-into-pytorch.html)之后）见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)；三张地图如何拼在一起见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。
+- 本系列在整张地图上的位置（选修，属于「GPU 计算软件栈」，排在[《GPU Kernel 工程》](/gpu-kernel-engineering.html)与[《PyTorch 深度实践》](/deep-dive-into-pytorch.html)之后）见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)；三张地图如何拼在一起见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。
 
-Infra 地图的十五个系列到此完成。
+回到总纲：[《ML 编译器内部：从 SSA、MLIR 到 Triton 编译器》](/ml-compiler-internals.html)。
 
 ### 延伸阅读
 

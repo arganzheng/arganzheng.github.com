@@ -698,4 +698,4 @@ READ 与 WRITE 用同一套 MR、QP、CQ：读请求不带数据，B 的网卡�
 - **通信与网络协议**：《通信与互联》——NCCL 的算法与 channel、RDMA verbs、IB 与 RoCE
 - **GPU 硬件与 kernel**：《GPU Kernel 工程》——SM、显存层次、kernel 性能
 - **应用层**：RAG、Agent、prompt 管理在网关之上，见《AI 应用工程师学习地图》
-- 本系列在《AI-Infra 工程师学习地图》上是 L5；通关自测在系列总结
+- 本系列在《AI-Infra 工程师学习地图》上占三块：集群与资源、模型服务、MLOps 的可观测与成本；通关自测在系列总结

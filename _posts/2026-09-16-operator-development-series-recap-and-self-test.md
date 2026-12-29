@@ -891,7 +891,7 @@ Table: 与系列目标对应的动手任务
 - **算子系统本身的机制**：Dispatcher、`torch.library`、autograd 引擎、`torch.compile` 的各个阶段，在[《PyTorch 深度实践：从 Tensor 到深度学习运行时》](/deep-dive-into-pytorch.html)。本系列把它们当作已知，只讲一个算子在它们之上要登记什么。
 - **ML 编译器的内部**：Triton 编译器怎样把块级程序变成机器码，在[《ML 编译器内部：从 SSA、MLIR 到 Triton 编译器》](/ml-compiler-internals.html)。本系列只把编译器自动融合当作一种融合办法，看它能融合什么、被什么打断。
 - **整图级的部署**：把整个模型导出给 TensorRT、ONNX Runtime 这类图编译器。本系列讲的都是算子级的实现，只在[《算子的实现路线》](/operator-implementation-routes.html)划了一次边界；这个方向目前没有对应的系列。
-- 本系列在整张地图上的位置（L4 引擎层）见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)；三张地图如何拼在一起见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。
+- 本系列在整张地图上的位置（计算栈的「框架与算子库」）见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)；三张地图如何拼在一起见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。
 
 回到总纲：[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)。
 

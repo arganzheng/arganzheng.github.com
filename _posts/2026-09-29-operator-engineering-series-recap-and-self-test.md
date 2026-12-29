@@ -851,7 +851,7 @@ Table: 掌握程度的判据
 - **集合通信的内部**：NCCL 的算法与通道、RDMA，在[《通信与互联：从 NCCL 到 RDMA》](/communication-and-interconnect-for-ai-infra.html)。本系列只讲 all-reduce 的几种实现怎样按消息大小选、怎样和 RMSNorm 融合。
 - **量化算法本身**：GPTQ 的误差模型、FP8 与 FP4 格式的精度取舍，在[《高效推理与压缩（算法侧）：解码、投机、量化与 KV》](/efficient-inference-and-compression-for-llms.html)。本系列只讲低比特格式作为算子契约的一部分：权重布局属于 kernel，候选表按格式和平台分开登记。
 - **训推不一致的算法侧处理**：重要性采样修正、off-policy 的容忍程度，在[《RL 后训练基础设施：rollout 与训练如何共享一组 GPU》](/rl-post-training-infrastructure.html)。本系列只回答差落在哪些算子上、怎样判别与消除。
-- 本系列在整张地图上的位置（L4 引擎层）见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)；三张地图如何拼在一起见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。
+- 本系列在整张地图上的位置（计算栈的「框架与算子库」）见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)；三张地图如何拼在一起见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。
 
 回到总纲：[《算子工程：从一个 kernel 到算子库生态》](/operator-engineering-from-kernel-to-library-ecosystem.html)。
 

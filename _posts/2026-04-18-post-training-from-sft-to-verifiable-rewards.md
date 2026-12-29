@@ -196,7 +196,7 @@ rollout 引擎与训练器共置、权重同步、生成与训练的算力配比
 - GRPO（DeepSeekMath 2024）：同一 prompt 采样一组 $$G$$ 个回答，用组内的均值与标准差归一化奖励作为优势，去掉价值模型；显存降到三个模型；代价是每个 prompt 要生成 $$G$$ 倍的 token；
 - RLOO 与 REINFORCE++：leave-one-out baseline、全局 baseline——同样去掉价值模型的另外两种做法；它们与 GRPO 在方差与偏差上的区别；
 - 2025 年对 GRPO 的修正：DAPO 的 clip-higher、动态采样、token 级 loss 与超长惩罚；Dr. GRPO 去掉长度与标准差归一化带来的偏差；GSPO（Qwen3）把 token 级重要性比换成序列级——每一个修正对应 GRPO 目标函数里的一项；
-- 成本账：一次 GRPO 训练生成多少 token（prompt 数 × $$G$$ × 平均长度），推理为什么是 RL 训练算力的大头；on-policy 与 off-policy（rollout 与训练用不同版本的权重）对权重同步频率的要求——Infra 地图选修那一节的算法侧；
+- 成本账：一次 GRPO 训练生成多少 token（prompt 数 × $$G$$ × 平均长度），推理为什么是 RL 训练算力的大头；on-policy 与 off-policy（rollout 与训练用不同版本的权重）对权重同步频率的要求（系统怎样同步权重，属于 Infra 地图的《RL 后训练基础设施》）；
 - 三件套对照表（第一版）：SFT、RM、PPO、GRPO、RLOO、REINFORCE++ 各用了哪几个组件、奖励从哪来、参考怎么约束、是否从当前策略采样（在线 / 离线）。
 
 核心问题是：
@@ -260,7 +260,7 @@ rollout 引擎与训练器共置、权重同步、生成与训练的算力配比
 - 轨迹数据的三种来源：人工示范（贵且少）、更强模型生成再按结果过滤（拒绝采样在多轮上的形态）、大规模合成环境（Kimi K2 用模拟的工具与用户批量造轨迹）；为什么 Agent SFT 数据比对话 SFT 数据难得多——每条都要真实跑过环境；
 - 奖励的设计：结果奖励（测试通过、答案匹配、任务完成的判定）为主；过程奖励与 rubric judge 作为 shaping 的风险（[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)的 hacking 在多轮上更容易）；对无效调用、超时、超步数的惩罚；
 - 训练目标：GRPO / PPO 在轨迹级上的写法——loss 只算模型生成的 token，**工具输出与用户轮次全部 mask 掉**（[《SFT》](/sft-data-chat-template-loss-mask-and-peft.html) loss mask 的多轮版本）；轨迹级优势与 turn 级信用分配的取舍；KL 与 clip 在长轨迹上的行为；
-- 系统与成本：rollout 要与环境交互，每一步有 IO 与沙箱启动的延迟，同一 batch 的轨迹长度与耗时方差极大——**异步 rollout** 与 off-policy 修正成为必需（Infra 地图选修那一节在这里被逼出来）；一次训练的成本要加上环境步数与沙箱数，代码任务里环境比模型贵是常态；
+- 系统与成本：rollout 要与环境交互，每一步有 IO 与沙箱启动的延迟，同一 batch 的轨迹长度与耗时方差极大——**异步 rollout** 与 off-policy 修正成为必需（Infra 地图的《RL 后训练基础设施》就是由此而来）；一次训练的成本要加上环境步数与沙箱数，代码任务里环境比模型贵是常态；
 - 公开配方：SWE-RL（用 GitHub PR 的相似度做奖励训代码修复）、Search-R1 与 ReTool（搜索 / 代码解释器作为工具的 RLVR）、Kimi K2 的 Agent 数据合成与 RL、Qwen3 的 Agent 阶段、o3 / gpt-oss 把工具调用放进思维链；
 - 评测的预告：τ-bench、BFCL、SWE-bench Verified、GAIA、Terminal-Bench 各测哪一类 Agent 能力，[《评测》](/evaluating-llms-benchmarks-judges-and-contamination.html)展开。
 

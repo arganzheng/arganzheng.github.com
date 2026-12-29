@@ -74,11 +74,6 @@
   zh: 混合专家
   say: 逐字母 M-O-E
   desc: 混合专家模型，每个 token 只激活少数专家
-- term: AWQ
-  full: Activation-aware Weight Quantization
-  zh: 激活感知权重量化
-  say: 逐字母 A-W-Q
-  desc: 按激活大小保护关键权重的低比特量化方法
 - term: CUTLASS
   full: CUDA Templates for Linear Algebra Subroutines
   zh: NVIDIA 矩阵乘模板库
