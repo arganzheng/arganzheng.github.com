@@ -258,3 +258,9 @@ multimodal-training-infra:
   slides: /slides/multimodal-training-infra.html
   roadmap: ai-infra
   number: 11
+performance-diagnosis:
+  level: 3
+  name: 全栈性能诊断：从现象追到根因
+  overview: /full-stack-performance-diagnosis.html
+  roadmap: ai-infra
+  number: 18
