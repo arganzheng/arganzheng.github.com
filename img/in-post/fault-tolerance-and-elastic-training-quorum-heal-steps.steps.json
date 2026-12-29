@@ -78,8 +78,8 @@
    }
   },
   {
-   "caption": "两个 Manager 拿到 quorum_id 2，与自己记的 1 不同，调 pg.configure() 重建副本间进程组：副本 0 是 replica_rank 0、副本 2 是 replica_rank 1，replica_world_size = 2。两边都在 max_step 3，不用 heal。",
-   "code": "self._pg.configure(",
+   "caption": "两个 Manager 拿到 quorum_id 2，与自己记的 1 不同，调 pg.reconfigure() 重建副本间进程组：副本 0 是 replica_rank 0、副本 2 是 replica_rank 1，replica_world_size = 2。两边都在 max_step 3，不用 heal。",
+   "code": "self._pg.reconfigure(opts).wait()",
    "show": [
     "cf0",
     "cf2"
@@ -113,7 +113,7 @@
    }
   },
   {
-   "caption": "step 4：上一轮 [0, 2] 都来了，fast quorum。成员没变、上一步提交成功（commit_failures 已归零），quorum_id 仍是 2，Manager 不调 pg.configure()。均值 1.3122，w = −0.8190。",
+   "caption": "step 4：上一轮 [0, 2] 都来了，fast quorum。成员没变、上一步提交成功（commit_failures 已归零），quorum_id 仍是 2，Manager 不调 pg.reconfigure()。均值 1.3122，w = −0.8190。",
    "code": "if quorum_id != self._quorum_id:",
    "show": [
     "lh4",
@@ -150,7 +150,7 @@
    }
   },
   {
-   "caption": "ManagerServer 按 replica_id 排序 [0, 1, 2]：max_step = 5，副本 1 的 _step 0 落后，进恢复列表；up_to_date = [0, 2]。第 i = 0 个落后者在 group_rank 0 上取 up_to_date[(0 + 0) % 2] = 副本 0（组内 group_rank 1 的 rank 算出 1，从副本 2 拉，分摊带宽）。三个副本都调 pg.configure() 进 quorum_id 3。",
+   "caption": "ManagerServer 按 replica_id 排序 [0, 1, 2]：max_step = 5，副本 1 的 _step 0 落后，进恢复列表；up_to_date = [0, 2]。第 i = 0 个落后者在 group_rank 0 上取 up_to_date[(0 + 0) % 2] = 副本 0（组内 group_rank 1 的 rank 算出 1，从副本 2 拉，分摊带宽）。三个副本都调 pg.reconfigure() 进 quorum_id 3。",
    "code": "let up_to_date_idx = (i + group_rank as usize) % up_to_date_ranks.len();",
    "show": [
     "asg",

@@ -1,0 +1,216 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "step 3 的 quorum 已按 [0, 1, 2] 算好，副本 1 在前向 / 反向中途掉线，t = 0 是它最后一次心跳。Lighthouse 只从心跳时间判断谁活着，此刻还不知道它死了。",
+   "show": [
+    "hb",
+    "dead1"
+   ]
+  },
+  {
+   "caption": "副本 0、2 在旧进程组上的 allreduce 出错：异常被捕获、记进 report_error()，不抛给训练循环。should_commit() 看到本步有错，返回 False，optimizer 不 step：w 仍是 −0.5420，_step 仍是 3。",
+   "code": "local_should_commit = enough_replicas and self._errored is None",
+   "show": [
+    "err0",
+    "err2"
+   ],
+   "merge": {
+    "err0": [
+     "dead1"
+    ],
+    "err2": [
+     "dead1"
+    ]
+   }
+  },
+  {
+   "caption": "下一次 zero_grad() 调 start_quorum()，两个副本带着 _step = 3 重新请求 quorum。Lighthouse 的两个集合：5 s 内有心跳的 healthy_replicas = {0, 1, 2}，其中来请求的 healthy_participants = {0, 2}。",
+   "code": "self._quorum_future = self._executor.submit(",
+   "show": [
+    "sets",
+    "alive1",
+    "rq0",
+    "rq2"
+   ],
+   "move": {
+    "rq0": "err0",
+    "rq2": "err2"
+   }
+  },
+  {
+   "caption": "quorum_compute() 逐条判断：上一轮成员 1 没来，不走 fast quorum；2 ≥ min_replicas、2 > 3 / 2 都通过；但副本 1 还算活着却没来，距第一个参加者加入不到 60 s，规则 ④ 拦住。每 100 ms 一次 tick，前 5 s 都停在这里。",
+   "code": "let all_healthy_joined = healthy_participants.len() == healthy_replicas.len();",
+   "show": [
+    "rule0",
+    "rule1",
+    "rule2",
+    "rule3",
+    "n-wait"
+   ],
+   "merge": {
+    "rule0": [
+     "sets"
+    ],
+    "rule1": [
+     "sets"
+    ],
+    "rule2": [
+     "sets"
+    ],
+    "rule3": [
+     "sets"
+    ]
+   }
+  },
+  {
+   "caption": "t = 5 s：副本 1 距最后一次心跳满 5 s，不再算 healthy。healthy_replicas = {0, 2} 与 participants 相同，「活着的都到齐」成立，新 quorum [0, 2]。成员和上一轮不同，quorum_id 从 1 加到 2。",
+   "code": "if now.duration_since(*last_heartbeat) < Duration::from_millis(opt.heartbeat_timeout_ms)",
+   "show": [
+    "q2",
+    "out1"
+   ],
+   "merge": {
+    "q2": [
+     "sets",
+     "hb"
+    ]
+   }
+  },
+  {
+   "caption": "两个 Manager 拿到 quorum_id 2，与自己记的 1 不同，调 pg.configure() 重建副本间进程组：副本 0 是 replica_rank 0、副本 2 是 replica_rank 1，replica_world_size = 2。两边都在 max_step 3，不用 heal。",
+   "code": "self._pg.configure(",
+   "show": [
+    "cf0",
+    "cf2"
+   ],
+   "merge": {
+    "cf0": [
+     "q2"
+    ],
+    "cf2": [
+     "q2"
+    ]
+   }
+  },
+  {
+   "caption": "step 3 重做：g = 0.4580 和 2.4580，all-reduce 求和后除以 num_participants() = 2，均值 1.4580，w = −0.5420 − 0.1 × 1.4580 = −0.6878。提交成功，_step 变成 4。",
+   "code": "tensor /= num_participants",
+   "show": [
+    "lh3",
+    "w3_0",
+    "w3_2"
+   ],
+   "merge": {
+    "w3_0": [
+     "b0",
+     "b2"
+    ],
+    "w3_2": [
+     "b0",
+     "b2"
+    ]
+   }
+  },
+  {
+   "caption": "step 4：上一轮 [0, 2] 都来了，fast quorum。成员没变、上一步提交成功（commit_failures 已归零），quorum_id 仍是 2，Manager 不调 pg.configure()。均值 1.3122，w = −0.8190。",
+   "code": "if quorum_id != self._quorum_id:",
+   "show": [
+    "lh4",
+    "w4_0",
+    "w4_2"
+   ],
+   "merge": {
+    "lh4": [
+     "q2"
+    ],
+    "w4_0": [
+     "w3_0",
+     "w3_2"
+    ],
+    "w4_2": [
+     "w3_0",
+     "w3_2"
+    ]
+   }
+  },
+  {
+   "caption": "副本 1 重启，Manager 从 _step = 0 开始，恢复心跳并请求 quorum。上一轮成员 [0, 2] 都在 participants 里，fast quorum 以全部候选者 [0, 1, 2] 成立；成员变了，quorum_id 加到 3。",
+   "code": "state.quorum_id += 1;",
+   "show": [
+    "q3",
+    "rb1",
+    "rq5_0",
+    "rq5_2"
+   ],
+   "merge": {
+    "q3": [
+     "lh4"
+    ]
+   }
+  },
+  {
+   "caption": "ManagerServer 按 replica_id 排序 [0, 1, 2]：max_step = 5，副本 1 的 _step 0 落后，进恢复列表；up_to_date = [0, 2]。第 i = 0 个落后者在 group_rank 0 上取 up_to_date[(0 + 0) % 2] = 副本 0（组内 group_rank 1 的 rank 算出 1，从副本 2 拉，分摊带宽）。三个副本都调 pg.configure() 进 quorum_id 3。",
+   "code": "let up_to_date_idx = (i + group_rank as usize) % up_to_date_ranks.len();",
+   "show": [
+    "asg",
+    "h0",
+    "h1",
+    "h2"
+   ],
+   "merge": {
+    "asg": [
+     "q3"
+    ],
+    "h0": [
+     "q3"
+    ],
+    "h1": [
+     "q3",
+     "rb1"
+    ],
+    "h2": [
+     "q3"
+    ]
+   }
+  },
+  {
+   "caption": "heal：副本 1 在 recovery stream 上从副本 0 拉 state dict（HTTPTransport 或 PGTransport），w = −0.8190，_step = 5；should_commit() 之前 apply 到模型。没有全局重启，也不读存储里的 checkpoint。",
+   "code": "self._pending_state_dict = self._checkpoint_transport.recv_checkpoint(",
+   "show": [
+    "lh5",
+    "heal1"
+   ],
+   "move": {
+    "heal1": "w4_0"
+   }
+  },
+  {
+   "caption": "step 5 三个副本一起算：g = 0.1810、1.1810、2.1810，均值 1.1810，三副本 w 都是 −0.9371，最大差 0。提交后 _step 变成 6。",
+   "code": "self._step += 1",
+   "show": [
+    "lh6",
+    "w5_0",
+    "w5_1",
+    "w5_2"
+   ],
+   "merge": {
+    "w5_0": [
+     "w4_0",
+     "heal1",
+     "w4_2"
+    ],
+    "w5_1": [
+     "w4_0",
+     "heal1",
+     "w4_2"
+    ],
+    "w5_2": [
+     "w4_0",
+     "heal1",
+     "w4_2"
+    ]
+   }
+  }
+ ]
+}
