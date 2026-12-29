@@ -140,7 +140,7 @@ stream 是软件里的概念，个数不限；GPU 上真正接收命令的是有
 **说明**：
 
 - **stream 等 event**：`cudaStreamWaitEvent(s2, e)` 让 stream `s2` 后面排的工作等 `e` 完成再开始。这一步也是入队，CPU 不等。PyTorch 每次集合通信前都这样做一次：在计算 stream 上记一个 event，让 NCCL stream 等它（`syncStream`，[`ProcessGroupNCCL.cpp`](https://github.com/pytorch/pytorch/blob/v2.12.0/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp)），保证 all_reduce 读到的是 backward 算完的梯度；通信完成后反过来，让计算 stream 等 NCCL stream 上的 event。
-- **CPU 等 event**：`cudaEventSynchronize` 阻塞到 event 完成；`cudaEventQuery` 只问一声、马上返回。PyTorch 的 watchdog 线程就是定期 `cudaEventQuery` 每个集合通信的结束 event，超过时限还没完成就判定超时（[《PyTorch 通信栈》第八章](/pytorch-communication-stack-processgroupnccl-and-streams.html#八错误处理与超时watchdog-与-heartbeat-monitor)）。
+- **CPU 等 event**：`cudaEventSynchronize` 阻塞到 event 完成；`cudaEventQuery` 只问一声、马上返回。PyTorch 的 watchdog 线程就是定期 `cudaEventQuery` 每个集合通信的结束 event，超过时限还没完成就判定超时（[《PyTorch 通信栈》第八章](/pytorch-communication-stack-processgroupnccl-and-streams.html#八错误处理与超时watchdog-与-abort-hook)）。
 - **整设备同步**：`cudaDeviceSynchronize` 等这张卡上所有 stream 的所有工作做完，代价最大。`cudaFree` 也隐含一次设备同步，这是 PyTorch 要用缓存分配器、不在训练中途频繁释放显存的原因之一（第四章第 3 节）。
 - **计时**：两个 event 之间的时间差（`cudaEventElapsedTime`）是 GPU 上的执行时间，不含 CPU 那边的排队；nccl-tests 和 profiler 都这样计时。
 
