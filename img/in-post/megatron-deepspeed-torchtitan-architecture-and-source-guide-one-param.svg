@@ -1,0 +1,215 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 794" width="760" height="794" role="img" aria-labelledby="t d">
+<title id="t">同一个参数 A 在三个框架里走完一个 step</title>
+<desc id="d">三列分别是 Megatron、DeepSpeed Stage 3、torchtitan，都是两张卡、两个 micro-batch。同样的初值 0.5、同样的梯度，归约后的梯度 Megatron 与 torchtitan 是 0.78003，DeepSpeed 在 bf16 里累加得到 0.78125；更新后的主参数都是 0.499，转成 bf16 都是 0.49805。每卡常驻 288、192、192 字节，每卡每个 step 发出 72、144、192 字节。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="794" fill="#fff" />
+<text class="sub" x="229.0" y="18" text-anchor="middle">Megatron</text>
+<text class="tick" x="229.0" y="38" text-anchor="middle">bf16 参数和梯度常驻完整</text>
+<text class="tick" x="163.0" y="57" text-anchor="middle">A[0]</text>
+<text class="tick" x="229.0" y="57" text-anchor="middle">A[1]</text>
+<text class="tick" x="295.0" y="57" text-anchor="middle">A[2]</text>
+<text class="sub" x="441.0" y="18" text-anchor="middle">DeepSpeed Stage 3</text>
+<text class="tick" x="441.0" y="38" text-anchor="middle">都切开，全程 bf16</text>
+<text class="tick" x="375.0" y="57" text-anchor="middle">A[0]</text>
+<text class="tick" x="441.0" y="57" text-anchor="middle">A[1]</text>
+<text class="tick" x="507.0" y="57" text-anchor="middle">A[2]</text>
+<text class="sub" x="653.0" y="18" text-anchor="middle">torchtitan</text>
+<text class="tick" x="653.0" y="38" text-anchor="middle">都切开，fp32 常驻</text>
+<text class="tick" x="587.0" y="57" text-anchor="middle">A[0]</text>
+<text class="tick" x="653.0" y="57" text-anchor="middle">A[1]</text>
+<text class="tick" x="719.0" y="57" text-anchor="middle">A[2]</text>
+<rect x="10" y="69" width="740" height="26" fill="#eceff1" stroke="none" stroke-width="1.2" data-no-center=""/>
+<text class="sub" x="18" y="86">step 开始时常驻的参数</text>
+<text class="cellt" x="120" y="112" text-anchor="end">bf16 参数</text>
+<text class="tick" x="120" y="131" text-anchor="end"></text>
+<rect x="130" y="103" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="163.0" y="120.96" text-anchor="middle">0.5</text>
+<rect x="196" y="103" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="229.0" y="120.96" text-anchor="middle">−0.25</text>
+<rect x="262" y="103" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="295.0" y="120.96" text-anchor="middle">1</text>
+<rect x="342" y="103" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="375.0" y="120.96" text-anchor="middle">0.5</text>
+<rect x="408" y="103" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="441.0" y="120.96" text-anchor="middle">−0.25</text>
+<rect x="474" y="103" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="507.0" y="120.96" text-anchor="middle">1</text>
+<rect x="554" y="103" width="198" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="653.0" y="120.96" text-anchor="middle">这时卡上没有</text>
+<text class="cellt" x="120" y="151" text-anchor="end">fp32 主参数</text>
+<text class="tick" x="120" y="170" text-anchor="end"></text>
+<rect x="130" y="142" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="163.0" y="159.96" text-anchor="middle">0.5</text>
+<rect x="196" y="142" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="229.0" y="159.96" text-anchor="middle">−0.25</text>
+<rect x="262" y="142" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="295.0" y="159.96" text-anchor="middle">1</text>
+<rect x="342" y="142" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="375.0" y="159.96" text-anchor="middle">0.5</text>
+<rect x="408" y="142" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="441.0" y="159.96" text-anchor="middle">−0.25</text>
+<rect x="474" y="142" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="507.0" y="159.96" text-anchor="middle">1</text>
+<rect x="554" y="142" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="587.0" y="159.96" text-anchor="middle">0.5</text>
+<rect x="620" y="142" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="653.0" y="159.96" text-anchor="middle">−0.25</text>
+<rect x="686" y="142" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="719.0" y="159.96" text-anchor="middle">1</text>
+<rect x="10" y="186" width="740" height="26" fill="#eceff1" stroke="none" stroke-width="1.2" data-no-center=""/>
+<text class="sub" x="18" y="203">第 1 个 micro-batch</text>
+<text class="cellt" x="120" y="234" text-anchor="end">通信</text>
+<rect x="130" y="220" width="198" height="44" fill="#fff8e1" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="229.0" y="236" text-anchor="middle">不通信</text>
+<text class="cellt" x="229.0" y="254" text-anchor="middle">参数、梯度都在卡上</text>
+<rect x="342" y="220" width="198" height="44" fill="#fff8e1" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="441.0" y="236" text-anchor="middle">all-gather bf16 两次</text>
+<text class="cellt" x="441.0" y="254" text-anchor="middle">reduce-scatter bf16 一次</text>
+<rect x="554" y="220" width="198" height="44" fill="#fff8e1" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="653.0" y="236" text-anchor="middle">all-gather bf16 两次</text>
+<text class="cellt" x="653.0" y="254" text-anchor="middle">reduce-scatter fp32 一次</text>
+<text class="cellt" x="120" y="280" text-anchor="end">梯度</text>
+<text class="tick" x="120" y="299" text-anchor="end">卡 0 上</text>
+<rect x="130" y="271" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="163.0" y="288.96" text-anchor="middle">0.5</text>
+<rect x="196" y="271" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="229.0" y="288.96" text-anchor="middle">−0.25</text>
+<rect x="262" y="271" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="295.0" y="288.96" text-anchor="middle">0.125</text>
+<rect x="342" y="271" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="375.0" y="288.96" text-anchor="middle">0.75</text>
+<rect x="408" y="271" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="441.0" y="288.96" text-anchor="middle">−0.75</text>
+<rect x="474" y="271" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="507.0" y="288.96" text-anchor="middle">0.25</text>
+<rect x="554" y="271" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="587.0" y="288.96" text-anchor="middle">0.75</text>
+<rect x="620" y="271" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="653.0" y="288.96" text-anchor="middle">−0.75</text>
+<rect x="686" y="271" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="719.0" y="288.96" text-anchor="middle">0.25</text>
+<rect x="10" y="315" width="740" height="26" fill="#eceff1" stroke="none" stroke-width="1.2" data-no-center=""/>
+<text class="sub" x="18" y="332">第 2 个 micro-batch</text>
+<text class="cellt" x="120" y="363" text-anchor="end">通信</text>
+<rect x="130" y="349" width="198" height="44" fill="#fff8e1" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="229.0" y="365" text-anchor="middle">反向里归约一次</text>
+<text class="cellt" x="229.0" y="383" text-anchor="middle">reduce-scatter fp32</text>
+<rect x="342" y="349" width="198" height="44" fill="#fff8e1" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="441.0" y="365" text-anchor="middle">再来一遍</text>
+<text class="cellt" x="441.0" y="383" text-anchor="middle">两次 all-gather、一次归约</text>
+<rect x="554" y="349" width="198" height="44" fill="#fff8e1" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="653.0" y="365" text-anchor="middle">再来一遍</text>
+<text class="cellt" x="653.0" y="383" text-anchor="middle">两次 all-gather、一次归约</text>
+<text class="cellt" x="120" y="409" text-anchor="end">梯度</text>
+<text class="tick" x="120" y="428" text-anchor="end">归约并累加后</text>
+<rect x="130" y="400" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="163.0" y="417.96" text-anchor="middle">0.78003</text>
+<rect x="196" y="400" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="229.0" y="417.96" text-anchor="middle">−0.73999</text>
+<rect x="262" y="400" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="295.0" y="417.96" text-anchor="middle">0.30005</text>
+<rect x="342" y="400" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="375.0" y="417.96" text-anchor="middle">0.78125</text>
+<rect x="408" y="400" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="441.0" y="417.96" text-anchor="middle">−0.73828</text>
+<rect x="474" y="400" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="507.0" y="417.96" text-anchor="middle">0.30078</text>
+<rect x="554" y="400" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="587.0" y="417.96" text-anchor="middle">0.78003</text>
+<rect x="620" y="400" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="653.0" y="417.96" text-anchor="middle">−0.73999</text>
+<rect x="686" y="400" width="66" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="719.0" y="417.96" text-anchor="middle">0.30005</text>
+<rect x="10" y="444" width="740" height="26" fill="#eceff1" stroke="none" stroke-width="1.2" data-no-center=""/>
+<text class="sub" x="18" y="461">优化器更新</text>
+<text class="cellt" x="120" y="487" text-anchor="end">fp32 主参数</text>
+<text class="tick" x="120" y="506" text-anchor="end">更新后</text>
+<rect x="130" y="478" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="163.0" y="495.96" text-anchor="middle">0.499</text>
+<rect x="196" y="478" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="229.0" y="495.96" text-anchor="middle">−0.249</text>
+<rect x="262" y="478" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="295.0" y="495.96" text-anchor="middle">0.999</text>
+<rect x="342" y="478" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="375.0" y="495.96" text-anchor="middle">0.499</text>
+<rect x="408" y="478" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="441.0" y="495.96" text-anchor="middle">−0.249</text>
+<rect x="474" y="478" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="507.0" y="495.96" text-anchor="middle">0.999</text>
+<rect x="554" y="478" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="587.0" y="495.96" text-anchor="middle">0.499</text>
+<rect x="620" y="478" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="653.0" y="495.96" text-anchor="middle">−0.249</text>
+<rect x="686" y="478" width="66" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="719.0" y="495.96" text-anchor="middle">0.999</text>
+<text class="cellt" x="120" y="526" text-anchor="end">bf16 参数</text>
+<text class="tick" x="120" y="545" text-anchor="end">写回后</text>
+<rect x="130" y="517" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="163.0" y="534.96" text-anchor="middle">0.49805</text>
+<rect x="196" y="517" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="229.0" y="534.96" text-anchor="middle">−0.24902</text>
+<rect x="262" y="517" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="295.0" y="534.96" text-anchor="middle">1</text>
+<rect x="342" y="517" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="375.0" y="534.96" text-anchor="middle">0.49805</text>
+<rect x="408" y="517" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="441.0" y="534.96" text-anchor="middle">−0.24902</text>
+<rect x="474" y="517" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="507.0" y="534.96" text-anchor="middle">1</text>
+<rect x="554" y="517" width="198" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="653.0" y="534.96" text-anchor="middle">这时卡上没有</text>
+<rect x="10" y="561" width="740" height="26" fill="#eceff1" stroke="none" stroke-width="1.2" data-no-center=""/>
+<text class="sub" x="18" y="578">下一个 step 的前向</text>
+<text class="cellt" x="120" y="609" text-anchor="end">通信</text>
+<rect x="130" y="595" width="198" height="44" fill="#fff8e1" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="229.0" y="611" text-anchor="middle">all-gather bf16 一次</text>
+<text class="cellt" x="229.0" y="629" text-anchor="middle">补齐别的卡更新的部分</text>
+<rect x="342" y="595" width="198" height="44" fill="#fff8e1" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="441.0" y="611" text-anchor="middle">all-gather bf16</text>
+<text class="cellt" x="441.0" y="629" text-anchor="middle">照常按层取</text>
+<rect x="554" y="595" width="198" height="44" fill="#fff8e1" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="653.0" y="611" text-anchor="middle">转 bf16，再 all-gather</text>
+<text class="cellt" x="653.0" y="629" text-anchor="middle">照常按层取</text>
+<text class="cellt" x="120" y="655" text-anchor="end">计算用的参数</text>
+<text class="tick" x="120" y="674" text-anchor="end">bf16，完整</text>
+<rect x="130" y="646" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="163.0" y="663.96" text-anchor="middle">0.49805</text>
+<rect x="196" y="646" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="229.0" y="663.96" text-anchor="middle">−0.24902</text>
+<rect x="262" y="646" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="295.0" y="663.96" text-anchor="middle">1</text>
+<rect x="342" y="646" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="375.0" y="663.96" text-anchor="middle">0.49805</text>
+<rect x="408" y="646" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="441.0" y="663.96" text-anchor="middle">−0.24902</text>
+<rect x="474" y="646" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="507.0" y="663.96" text-anchor="middle">1</text>
+<rect x="554" y="646" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="587.0" y="663.96" text-anchor="middle">0.49805</text>
+<rect x="620" y="646" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="653.0" y="663.96" text-anchor="middle">−0.24902</text>
+<rect x="686" y="646" width="66" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="719.0" y="663.96" text-anchor="middle">1</text>
+<rect x="10" y="690" width="740" height="26" fill="#eceff1" stroke="none" stroke-width="1.2" data-no-center=""/>
+<text class="sub" x="18" y="707">整个模型 24 个元素、每个 step 两个 micro-batch 的账</text>
+<text class="cellt" x="120" y="741" text-anchor="end">每卡常驻</text>
+<rect x="130" y="724" width="198" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="229.0" y="740.96" text-anchor="middle">288 字节</text>
+<rect x="342" y="724" width="198" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="441.0" y="740.96" text-anchor="middle">192 字节</text>
+<rect x="554" y="724" width="198" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="653.0" y="740.96" text-anchor="middle">192 字节</text>
+<text class="cellt" x="120" y="772" text-anchor="end">每卡发出</text>
+<rect x="130" y="755" width="198" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="229.0" y="771.96" text-anchor="middle">72 字节</text>
+<rect x="342" y="755" width="198" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="441.0" y="771.96" text-anchor="middle">144 字节</text>
+<rect x="554" y="755" width="198" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="653.0" y="771.96" text-anchor="middle">192 字节</text>
+</svg>
