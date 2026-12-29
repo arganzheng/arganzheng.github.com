@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-12-29
 ---
 
-> **本篇在系列中的位置。** 《Transformer 原理与实现》系列的最后一篇正文。[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)写好了模型，本篇把它训练到会续写。读完之后，用[《系列总结与通关自测》](/transformer-principles-series-recap-and-self-test.html)检查五篇学到的内容。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
+> **本篇在系列中的位置。** 《Transformer 原理与实现》系列的第五篇。[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)写好了模型，本篇把它训练到会续写。下一篇[《打开训好的 GPT-2》](/inside-a-trained-gpt2-heads-layers-and-ablation.html)打开一个训好的模型，看每一层实际在做什么。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
 
 [《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)逐行读过的 `model.py` 定义了一个 GPT，但它的参数是随机数，输出是乱码。这一篇用莎士比亚剧本训练它，让它写出像台词的文字。
 
@@ -1285,7 +1285,7 @@ Table: nanoGPT 的各环节与真实预训练的对照
 
 配套代码：`nanogpt/`（nanoGPT 提交 `93a43d9a`（2024-12-09）原样的 `train.py`、`configurator.py`、`sample.py`、`data/shakespeare_char/prepare.py`）、`expected/train_shakespeare_char_{base,L2,L8}.txt`、`expected/sample_shakespeare_char_base.txt`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）。
 
-到这里，一个 GPT-2 结构的模型从零到能续写走完了：[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)画结构，[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)和[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)讲训练和推理时数据怎样流动，[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)写成代码，本篇把它训练出来。今天的 Llama、Qwen、DeepSeek 沿用同一个骨架，把其中的部件逐个换掉。
+到这里，一个 GPT-2 结构的模型从零到能续写走完了：[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)画结构，[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)和[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)讲训练和推理时数据怎样流动，[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)写成代码，本篇把它训练出来。训好的部件各自在做什么，关掉一个会怎样，见[《打开训好的 GPT-2》](/inside-a-trained-gpt2-heads-layers-and-ablation.html)。今天的 Llama、Qwen、DeepSeek 沿用同一个骨架，把其中的部件逐个换掉。
 
 ## 十四、自测
 

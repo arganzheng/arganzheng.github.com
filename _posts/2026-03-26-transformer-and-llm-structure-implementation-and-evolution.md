@@ -7,11 +7,11 @@ catalog: true
 updated: 2026-12-29
 ---
 
-> **系列总览。** 从 Transformer 的静态结构开始，沿着一个 token 的旅程，再亲手写出并训练 GPT-2 风格的小模型。本系列由五篇正文与一篇系列总结组成。
+> **系列总览。** 从 Transformer 的静态结构开始，沿着一个 token 的旅程，再亲手写出并训练 GPT-2 风格的小模型。本系列由六篇正文与一篇系列总结组成。
 
 ## 总览：一个小模型从文本到续写
 
-Transformer 的结构图里每个部件为什么在那里？训练与推理的一次前向分别做什么？一个最小 GPT 如何从公式落到代码，再从随机权重训练成会续写的模型？五篇文章围绕同一个 GPT-2 结构的小模型回答这些问题。下图是这个模型从文本到续写经过的环节：
+Transformer 的结构图里每个部件为什么在那里？训练与推理的一次前向分别做什么？一个最小 GPT 如何从公式落到代码，再从随机权重训练成会续写的模型？训好之后，里面的部件实际在做什么？六篇文章围绕同一个 GPT-2 结构的小模型回答这些问题。下图是这个模型从文本到续写经过的环节：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -49,6 +49,8 @@ flowchart TB
 - **训练**：[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)讲一步训练的数据流，包括 loss 怎么来、反向要保存什么、参数怎么更新；[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)读 `train.py` 的训练循环，并实际训出一个会续写的模型。
 - **推理**：[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)讲 prefill、decode 与 KV cache；nanoGPT 的生成代码 `generate` 在[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)，它是不带 KV cache 的写法，每生成一个 token 都把整段重算一遍。
 
+训好之后，[《打开训好的 GPT-2》](/inside-a-trained-gpt2-heads-layers-and-ablation.html)再回到「模型」这一块，看每一层、每个头实际在做什么。
+
 ## 缩写
 
 {% include glossary-table.html series="transformer-and-llm" %}
@@ -63,7 +65,7 @@ flowchart TB
 
 ### 想亲手写一个 Transformer 的人
 
-你可能是算法方向的学生或转行者，读过 attention 的公式，却还没有从头写出并训练一个 Transformer。五篇正文按“图 → 数据流（先训练、后推理）→ 代码 → 训练”展开，每一步都有可以在笔记本上运行的代码和数字，不需要 GPU。
+你可能是算法方向的学生或转行者，读过 attention 的公式，却还没有从头写出并训练一个 Transformer。六篇正文按“图 → 数据流（先训练、后推理）→ 代码 → 训练 → 看内部”展开，每一步都有可以在笔记本上运行的代码和数字，不需要 GPU。
 
 ### 想把结构知识落到实现上的工程师
 
@@ -75,7 +77,7 @@ flowchart TB
 
 ## 系列的整体主线
 
-五篇沿同一条路线逐步增加细节：先画出静态结构，再追踪一个 token 的数据流，先看训练、后看推理，然后把结构写成代码，最后读训练脚本并实际训出一个会续写的模型。全程使用小例子手算形状与结果，用 PyTorch 对拍数值，再与 nanoGPT、HuggingFace 的实现核对。
+六篇沿同一条路线逐步增加细节：先画出静态结构，再追踪一个 token 的数据流，先看训练、后看推理，然后把结构写成代码，再读训练脚本并实际训出一个会续写的模型，最后打开训好的 GPT-2 small，看每一层在做什么。全程使用小例子手算形状与结果，用 PyTorch 对拍数值，再与 nanoGPT、HuggingFace 的实现核对。
 
 ## 分章导读
 
@@ -119,9 +121,17 @@ flowchart TB
 
 实践：运行 nanoGPT 的 `prepare.py` 与 `train.py`，查看 2 / 4 / 8 层实验日志。
 
+### 06. 打开训好的 GPT-2：每一层在做什么
+
+装入训好的 GPT-2 small，先看后动手：统计 144 个头各在看谁，在每一层之后都让模型猜一次，找出照抄前文的几个头；再把位置表、残差、每一层、每个头逐个关掉，看 loss 变多少；最后追一条知识（Michael Jordan 打篮球）经过了哪几层，和第一篇画的分工图对照。
+
+> **训好的 GPT-2 small 里，每一层、每个头实际在做什么？关掉其中一个，模型会差多少？**
+
+实践：运行 `inside_gpt2.py` 的各个子命令，只做推理，在 CPU 上就能跑。
+
 ## nanoGPT 贯穿实践线
 
-五篇共享一条能运行的代码线：`attention_by_hand.py` 验证 attention，`token_journey.py` 把它放进带 KV cache 的极小 GPT，`nanogpt_walkthrough.py` 对照 `model.py`，最后用 `nanogpt/` 中的训练脚本和日志读懂 `train.py`。脚本及完整输出保存在 [ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)。
+六篇共享一条能运行的代码线：`attention_by_hand.py` 验证 attention，`token_journey.py` 把它放进带 KV cache 的极小 GPT，`nanogpt_walkthrough.py` 对照 `model.py`，再用 `nanogpt/` 中的训练脚本和日志读懂 `train.py`，最后用 `inside_gpt2.py` 打开训好的 GPT-2。脚本及完整输出保存在 [ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)。
 
 ## 前置要求
 
@@ -137,12 +147,13 @@ flowchart TB
 3. [一个 token 的旅程（下）——推理线：从 prompt 到逐个 token](/transformer-token-journey-inference.html)
 4. [手搓 GPT（上）——nanoGPT model.py 逐行解析](/nanogpt-model-py-line-by-line.html)
 5. [手搓 GPT（下）——nanoGPT train.py 与训一个会续写的模型](/nanogpt-train-py-and-training-a-model-that-writes.html)
+6. [打开训好的 GPT-2——每一层在做什么](/inside-a-trained-gpt2-heads-layers-and-ablation.html)
 
 [系列总结与通关自测](/transformer-principles-series-recap-and-self-test.html)
 
 ## 最终目标
 
-读完本系列，能够解释 Transformer 各部件的作用，追踪训练与推理的数据流，在 nanoGPT 和 HuggingFace 实现中找到对应代码，并从文本预处理开始训练一个能续写的小模型。
+读完本系列，能够解释 Transformer 各部件的作用，追踪训练与推理的数据流，在 nanoGPT 和 HuggingFace 实现中找到对应代码，从文本预处理开始训练一个能续写的小模型，并能打开一个训好的模型，用实验判断某个部件在做什么。
 
 ## 读完之后
 
