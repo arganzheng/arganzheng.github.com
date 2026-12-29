@@ -7,7 +7,7 @@ tags: [Operator, Kernel, vLLM, SGLang, FlashInfer, DeepGEMM, PyTorch, Architectu
 catalog: true
 ---
 
-> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期），SGLang 是 v1.0.0，FlashInfer 是 0.7.6.post1，各库的提交经过也写到这一天。讲某次提交时引用的是那次提交的代码。
+> **更新 @2026-12-29**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期），SGLang 是 v1.0.0，FlashInfer 是 0.7.6.post1，torchtitan 是 v0.5.0，各库的提交经过也写到这一天。讲某次提交时引用的是那次提交的代码。
 
 [《算子库的分层与归属》](/operator-library-layering-and-ownership.html)回答了「一个算子现在在哪一层」，[《算子的放置判据》](/operator-placement-criteria.html)回答了「它应该在哪一层」。两篇看的都是 vLLM v0.35.0 这一个时间点。这一篇把时间轴拉开：同一个算子，过去在哪个库，后来搬到了哪个库，搬的时候两边各改了什么。
 
@@ -862,7 +862,7 @@ Tensor rms_norm_symint(const Tensor& input, c10::SymIntArrayRef normalized_shape
 
 节选省略了输入检查、MPS 的分支和 `normalized_shape` 的类型转换（写作 `...`），签名与条件按排版折了行。
 
-torchtitan 的 Llama 3 8B 训练里，RMSNorm 的输入是 `[1, 8192, 4096]` 的 bf16、普通连续布局，权重也是 bf16（torchtitan v0.3.0 的 `mixed_precision_param` 默认 `bfloat16`，FSDP 分片时参数以 bf16 参与计算）。拿它和另外两种输入走一遍这几个分支：
+torchtitan 的 Llama 3 8B 训练里，RMSNorm 的输入是 `[8192, 4096]` 的 bf16、普通连续布局，权重也是 bf16（torchtitan v0.5.0 的 `PrecisionConfig.param_dtype` 默认 `bfloat16`，FSDP 分片时参数以 bf16 参与计算）。拿它和另外两种输入走一遍这几个分支：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -872,7 +872,7 @@ flowchart TB
     C1 -- "是" --> FB["<b>rms_norm_composite</b><br/>• pow、mean、add、rsqrt、mul 几个原语<br/>• 例：复数输入"]
     C1 -- "否" --> C2{"权重与输入 dtype 相同"}
     C2 -- "不同" --> FB2["<b>rms_norm_composite</b><br/>• 例：x 是 bf16，w 留在 fp32"]
-    C2 -- "相同" --> FU["<b>at::_fused_rms_norm</b><br/>• 一个融合 kernel，另返回 rstd<br/>• 例：torchtitan 的 [1, 8192, 4096] bf16，w 也是 bf16"]
+    C2 -- "相同" --> FU["<b>at::_fused_rms_norm</b><br/>• 一个融合 kernel，另返回 rstd<br/>• 例：torchtitan 的 [8192, 4096] bf16，w 也是 bf16"]
 ```
 
 **说明**：
@@ -888,7 +888,7 @@ flowchart TB
 | 算子 | 原来在哪里 | 进入 PyTorch | 上层的变化 |
 |---|---|---|---|
 | FlashAttention | Dao-AILab 的独立库 | 2022-09-09 把源码复制进 ATen（`aten/src/ATen/native/transformers/cuda/flash_attn/`）；2025-02-26 改成 `third_party/flash-attention` 子模块，删除 5749 行复制的代码（v2.7.0） | SDPA 的 FlashAttention 后端；PyTorch v2.14.0 的子模块钉上游 `14c3779`，不维护自己的分支 |
-| FlexAttention | 新写，由 `torch.compile` 生成 Triton kernel | 2024-07-16 公开 API（v2.5.0） | torchtitan v0.3.0 语言模型的默认 attention |
+| FlexAttention | 新写，由 `torch.compile` 生成 Triton kernel | 2024-07-16 公开 API（v2.5.0） | torchtitan 用 `FlexInnerAttention` 接入，v0.5.0 语言模型默认用的是另一种 varlen attention |
 | fused AdamW | Apex、TE 各有自己的 `FusedAdam` | 2023-02-01「Implement fused adamw」（v2.0.0） | Megatron-LM 的优化器在 TE、Apex、PyTorch 之间三级回退，最后一级是 PyTorch 的 |
 | RMSNorm | 训练框架各自实现 | 2024-03-27 `nn.RMSNorm`（v2.4.0），2025-07-18 融合 kernel（v2.9.0） | torchtitan 删掉自己的 |
 
