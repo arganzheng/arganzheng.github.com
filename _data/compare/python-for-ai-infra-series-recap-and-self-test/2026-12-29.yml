@@ -1,0 +1,29 @@
+# 改前 / 改后 for /versions/python-for-ai-infra-series-recap-and-self-test/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总表：每格限量"
+    old: table-old.webp
+    new: table-new.webp
+    what: "十八篇各一行，问题和结论各一句，必记最多两条。"
+    why: "原表一格最多八条，后几行每行都像一小节，读不动。"
+  - title: "逐篇回顾：以内存一篇为例"
+    old: mem-old.webp
+    new: mem-new.webp
+    what: "07 与 15–18 按新正文重写，结论缩成一两段，保留关键数字。"
+    why: "原来一段一千六百多字。arena 256 KB / pool 4 KB 是旧数，与正文的 1 MiB / 16 KiB 矛盾，已改正。"
+  - title: "贯穿全系列的几条线"
+    old: line-old.webp
+    new: line-new.webp
+    what: "长段落换成步骤和表，每一行链到出处；图和表里的「一、三、四」改成篇号。"
+    why: "「七的 src 布局」这种写法指的是第几部分，读者会当成第七篇。"
+removed:
+  - item: "表：贯穿七个部分的概念及其关系"
+    status: 合并
+    to: "第三章各节的表和图"
+    why: "和五条线的内容重复，而且用的是部分编号。"
+  - item: "A10 里「各自安装共约 70 GB」"
+    status: 删了
+    why: "数字没有出处，改成问为什么要共用基础镜像。"
+  - item: "回顾里的 nvidia-smi、malloc_trim、logger 组件等细节"
+    status: 挪走
+    to: "对应正文"
+    why: "回顾只留考得到的判据。"

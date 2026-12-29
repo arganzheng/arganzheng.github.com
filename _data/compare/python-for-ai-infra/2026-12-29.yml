@@ -1,0 +1,31 @@
+# 改前 / 改后 for /versions/python-for-ai-infra/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "分章导读：每篇给出它回答的问题"
+    old: guide-old.webp
+    new: guide-new.webp
+    what: "每篇一到三个问题，答案放在脚注；删掉正文里已有的摘要。"
+    why: "后几篇原来没有问题，只有越写越长的内容清单，和正文重复。"
+  - title: "贯穿全系列的实践线：新增"
+    new: line-new.webp
+    what: "列出每篇用的例子，以及能亲眼看到什么。"
+    why: "动手的读者需要知道从哪个例子开始，原来只有一句配套代码。"
+  - title: "最终目标：新增"
+    new: goal-new.webp
+    what: "六条读完之后能做到的事。"
+    why: "原来没有说明学完要达到什么程度。"
+removed:
+  - item: "表：依赖与交付：Java 与 Python 的落差"
+    status: 合并
+    to: "《项目工程化与生产交付》第一章第 3 节"
+    why: "同样的表在正文里有。"
+  - item: "「自由度是 Python 胜出的原因之一」"
+    status: 删了
+    why: "没有依据。"
+  - item: "测试、内存、动态机制各篇的内容清单"
+    status: 挪走
+    to: "对应正文"
+    why: "导读只负责提出问题。"
+  - item: "版本基线 Python 3.11+"
+    status: 合并
+    to: "「前置要求与说明」"
+    why: "正文的输出都来自 3.12，基线改成 3.12。"
