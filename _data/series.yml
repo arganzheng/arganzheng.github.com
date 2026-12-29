@@ -92,6 +92,12 @@ ai-platform-engineering:
   slides: /slides/ai-platform-engineering.html
   roadmap: ai-infra
   number: 14
+training-data-engineering:
+  level: 3
+  name: 训练数据工程：从一份网页快照到训练读到的样本
+  overview: /training-data-engineering.html
+  roadmap: ai-infra
+  number: 17
 contributing-to-ai-infra-open-source:
   level: 2
   name: AI-Infra 开源贡献指南
