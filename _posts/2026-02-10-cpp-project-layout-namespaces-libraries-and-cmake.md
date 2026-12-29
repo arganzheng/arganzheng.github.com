@@ -172,6 +172,8 @@ Table: torch:: 前缀的名字实际来自哪里
 > | 名字里有 `impl`、`detail` | 实现细节，外面不要用 |
 > | `torch::stable` | 给扩展用的稳定接口，可以跨 PyTorch 版本 |
 >
+> Table: 其他常见的命名空间
+>
 > 老代码里的 `Variable` 就是 `Tensor`，两个类早已合并，只留下别名。vLLM 的 `csrc/` 主要用 `vllm` 这个命名空间，移植来的量化 kernel 保留了原来的名字。
 
 ### 4. 一个命名空间可以分在几个库里

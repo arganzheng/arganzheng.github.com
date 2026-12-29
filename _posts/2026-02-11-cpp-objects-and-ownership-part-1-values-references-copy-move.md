@@ -169,7 +169,7 @@ int main() {
 | `Tracer a("a");` | `make    a` | 创建 `a` |
 | `Tracer b = a;` | `copy    a'` | 拷贝构造，多了一个对象 |
 | `by_value(b);` | `copy    a''`<br/>`  in by_value: a''`<br/>`destroy a''` | 形参 `t` 是 `b` 的拷贝，函数返回时销毁 |
-| `by_cref(b);` | `  in by_cref: a'` | 没有拷贝，`t` 就是 `b` |
+| `by_cref(b);` | `in by_cref: a'` | 没有拷贝，`t` 就是 `b` |
 | `main` 结束 | `destroy a'`<br/>`destroy a` | 后创建的先销毁 |
 
 Table: Tracer 例子逐行的输出
@@ -769,7 +769,7 @@ Table: 各种写法有没有拷贝
 
 4. 下面的代码错在哪？
 
-   ```cpp
+   ```cpp title="first 引用了容器里的元素"
    std::vector<std::string> names = {"a"};
    const std::string& first = names[0];
    names.push_back("b");

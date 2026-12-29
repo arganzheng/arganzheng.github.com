@@ -431,7 +431,7 @@ Table: 玩具版 Ref 与真实 intrusive_ptr 的对应
 
 创建对象用 `c10::make_intrusive<T>(参数…)`，它 `new` 一个 `T`，把计数设成 1。不要自己 `new` 一个 `TensorImpl` 再到处传裸指针。
 
-> [!NOTE] 函数参数为什么常写 `const Tensor&`
+> [!NOTE] 函数参数为什么常写成 const 引用
 > 按值传一个有名字的 `Tensor`，进函数加一，出函数减一，是两次原子操作。写成 `const Tensor&` 就都没有。
 
 ## 五、从 `Tensor` 到内存的持有链
@@ -877,7 +877,7 @@ flowchart TB
 
 3. 执行完下面的代码，`TensorImpl` 的计数是多少？
 
-   ```cpp
+   ```cpp title="拷贝、移动、放进容器"
    at::Tensor a = at::ones({4});
    at::Tensor b = a;
    at::Tensor c = std::move(b);

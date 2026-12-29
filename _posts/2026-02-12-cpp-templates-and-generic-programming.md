@@ -203,8 +203,8 @@ flowchart TB
     HDR ~~~ EXP
 ```
 
-- 左边是默认做法：任何 `T` 都能用，但每个 `.cpp` 都要编译一遍。
-- 右边只编译一次，但 `T` 只能是列表里的类型。对别的类型写 `data_ptr<MyStruct>()`，编译能过，链接时才报错。
+- 上半张图是默认做法：任何 `T` 都能用，但每个 `.cpp` 都要编译一遍。
+- 下半张图只编译一次，但 `T` 只能是列表里的类型。对别的类型写 `data_ptr<MyStruct>()`，编译能过，链接时才报错。
 
 ## 三、枚举到类型的映射
 
@@ -647,7 +647,7 @@ Table: 形状数据用什么类型
 
 `auto s = x.sizes();` 也是借用：`x` 释放了，或者调用过 `resize_`，`s` 就不能再用。
 
-> [!NOTE] `std::optional<T>`：可能没有的值
+> [!NOTE] std::optional：可能没有的值
 > 函数签名里的 `std::optional<ScalarType> dtype` 表示这个参数可以不给。用 `has_value()` 判断有没有，`*dtype` 取值，`value_or(默认值)` 在没有时用默认值。不给就传 `std::nullopt`。旧代码里的 `c10::optional` 是同一个东西。
 
 ## 七、mini-c10：按 dtype 选 kernel
@@ -915,7 +915,7 @@ Table: 模板与分派的常见报错
 
 5. 下面的函数错在哪？
 
-   ```cpp
+   ```cpp title="返回一个 lambda"
    std::function<int()> make_counter() {
      int n = 0;
      return [&] { return ++n; };
