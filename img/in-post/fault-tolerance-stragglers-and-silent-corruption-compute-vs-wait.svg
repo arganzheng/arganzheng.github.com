@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 266" width="760" height="266" role="img" aria-labelledby="t d">
+<title id="t">4 个 rank 一个 step 的计算与等待时间（实测）</title>
+<desc id="d">合计都在 98 到 100 毫秒；计算时间 rank 2 是 78.7 毫秒，其余 16 到 17 毫秒，等待时间正好相反。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="266" fill="#fff" />
+<rect x="80" y="14" width="16" height="14" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="102" y="26">计算：到最后一个梯度算完</text>
+<rect x="310" y="14" width="16" height="14" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="332" y="26">等通信：到 backward() 返回</text>
+<text class="cellt" x="68" y="64" text-anchor="end">rank 0</text>
+<rect x="80" y="44" width="84.2" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="num" x="122.12" y="64" text-anchor="middle">16.2</text>
+<rect x="164.24" y="44" width="433.2" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="num" x="380.82000000000005" y="64" text-anchor="middle">83.3</text>
+<text class="cellt" x="607.4" y="64">合计 99.5 ms</text>
+<text class="cellt" x="68" y="104" text-anchor="end">rank 1</text>
+<rect x="80" y="84" width="85.8" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="num" x="122.9" y="104" text-anchor="middle">16.5</text>
+<rect x="165.8" y="84" width="423.3" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="num" x="377.44000000000005" y="104" text-anchor="middle">81.4</text>
+<text class="cellt" x="599.08" y="104">合计 97.9 ms</text>
+<text class="sub" x="68" y="144" text-anchor="end">rank 2</text>
+<rect x="80" y="124" width="409.2" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="numb" x="284.62" y="144" text-anchor="middle">78.7</text>
+<rect x="489.24" y="124" width="110.2" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="num" x="544.36" y="144" text-anchor="middle">21.2</text>
+<text class="cellt" x="609.48" y="144">合计 99.9 ms</text>
+<text class="cellt" x="68" y="184" text-anchor="end">rank 3</text>
+<rect x="80" y="164" width="88.4" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="num" x="124.2" y="184" text-anchor="middle">17.0</text>
+<rect x="168.4" y="164" width="420.7" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="num" x="378.74" y="184" text-anchor="middle">80.9</text>
+<text class="cellt" x="599.08" y="184">合计 97.9 ms</text>
+<path class="arr" d="M80,212 L600.0,212" />
+<path class="arr" d="M80.0,212 L80.0,217" />
+<text class="tick" x="80.0" y="231" text-anchor="middle">0 ms</text>
+<path class="arr" d="M184.0,212 L184.0,217" />
+<text class="tick" x="184.0" y="231" text-anchor="middle">20 ms</text>
+<path class="arr" d="M288.0,212 L288.0,217" />
+<text class="tick" x="288.0" y="231" text-anchor="middle">40 ms</text>
+<path class="arr" d="M392.0,212 L392.0,217" />
+<text class="tick" x="392.0" y="231" text-anchor="middle">60 ms</text>
+<path class="arr" d="M496.0,212 L496.0,217" />
+<text class="tick" x="496.0" y="231" text-anchor="middle">80 ms</text>
+<path class="arr" d="M600.0,212 L600.0,217" />
+<text class="tick" x="600.0" y="231" text-anchor="middle">100 ms</text>
+<text class="cellt" x="340.0" y="252" text-anchor="middle">看合计，四个 rank 一样快；看计算，只有 rank 2 是 78.7 ms</text>
+</svg>
