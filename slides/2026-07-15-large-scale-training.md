@@ -729,7 +729,7 @@ flowchart LR
 
 ## 下一步
 
-- **往下**：《通信与互联：从 NCCL 到 RDMA》——2N / 3N 的每一次通信走哪条链路；《分布式 PyTorch》——DDP / FSDP 的源码
+- **往下**：《通信与互联：从 NCCL 到 RDMA》——2N / 3N 的每一次通信走哪条链路；《分布式 PyTorch（上）》——DDP / FSDP 的源码
 - **往旁**：《集群与资源》——千卡怎么调度、故障怎么隔离；《RL 后训练基础设施》——训练引擎里再塞一个推理引擎
 - **算法侧**：《训练配方与稳定性：学习率、batch、调度与 loss spike》——同一件事的算法视角
 - 原文总纲：`/large-scale-training-from-parallelism-to-fault-tolerance.html`；通关自测在系列总结

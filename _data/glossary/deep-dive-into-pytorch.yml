@@ -69,11 +69,6 @@
   zh: AMD GPU 软件栈
   say: "/ˈrɒkəm/「若康」"
   desc: AMD 的 GPU 计算平台，对应 NVIDIA 的 CUDA
-- term: GEMM
-  full: general matrix multiply
-  zh: 通用矩阵乘
-  say: "/dʒɛm/「jem」"
-  desc: 通用矩阵乘，深度学习里最主要的计算
 - term: H2D
   full: host to device
   zh: 主机到设备

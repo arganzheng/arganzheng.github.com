@@ -1943,7 +1943,7 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   `symbolic_trace` 用 Proxy 在 Python 对象层追踪，对 Proxy 做 `bool()` 直接报错；Dynamo 在字节码层符号求值，这个分支依赖 Tensor **值**，切一个 Graph Break：分支前一张图、分支后一张图，中间回到 Python 执行。
+   `symbolic_trace` 用 Proxy 在 Python 对象层追踪，对 Proxy 做 `bool()` 直接报错；Dynamo 在字节码层符号求值，这个分支依赖 Tensor **值**，切一个 Graph Break：`if` 之前一张图，条件由 Python 判断，走到的那一支从头捕获成另一张图。
 
    </details>
 
