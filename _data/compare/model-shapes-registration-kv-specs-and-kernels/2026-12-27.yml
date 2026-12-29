@@ -1,0 +1,55 @@
+# 改前 / 改后 for /versions/model-shapes-registration-kv-specs-and-kernels/2026-12-27/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第三章第 1 节：找到模型类"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "32 段拆成五小节：读配置、查注册表、查能力和拿到类是两步、Transformers backend、能力协议。原有的图、表、代码都保留。补一句 QKVFuser 在三个输出一样宽时按先后顺序认 q、k、v（transformers/fusers/qkv.py:66-80）。"
+    why: "五个问题连成一节，只有加粗的编号行隔开，目录里也看不到；「主进程只查能力、Worker 才 import」藏在图后的说明里。"
+  - title: "第三章第 2 节：装进权重"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "拆成五小节；切片先写三个数怎么算，再代入 4 个头的小例子；Qwen3-8B 单独一节，新增 rank 1 五段逐个算的表；卡数比 KV 头多的情况放进提示块。"
+    why: "原来直接说「从第 r × 每段行数 行开始取」，每段行数是多少没有算；Qwen3-8B 的图用 rank r 表示，要自己代数。"
+  - title: "第四章第 1 节：状态怎样声明"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "拆成四小节；新增「四种层的一页放什么、什么时候释放」图；字节数写出公式，用表对比 Qwen3-8B 和 DeepSeek V3，再往下算到能放多少块。"
+    why: "spec 和 manager 是两件事，只有表里的类名，看不到页的样子；字节数算完就停了，不知道调度器拿它做什么。"
+  - title: "第四章第 2 节：状态怎样传进来"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "拆成三小节；新增两个请求的例子（一个 Decode、一个 Prefill），列出哪些数据走 forward 参数、哪些走 forward context，slot_mapping 逐个算出。"
+    why: "只说 metadata 从另一条路来，没有给出里面到底是什么数。"
+  - title: "第五章第 1 节：三个入口"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "拆成四小节；新增 custom_ops 四种写法下 SiluAndMul 用哪份实现的表；PluggableLayer 放进提示块；量化的层名匹配写成三步，补上只有一部分不量化时会报错（quantization/utils/quant_utils.py:716-735）。"
+    why: "开关的基调和加减号组合起来是什么结果没有例子；qkv_proj 怎样和 checkpoint 里的三个名字对上只有一句。"
+  - title: "第五章第 2 节：编译的边界"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "拆成三小节：哪一维会变、在哪里切图、新模型要做到的两点。"
+    why: "两处边界只用加粗的「第一处」「第二处」区分，标题里看不出各讲什么。"
+  - title: "第八章第 1 节：MLA"
+    old: c7-old.webp
+    new: c7-new.webp
+    what: "拆成四小节：少存多少、模型层、运行时层、算子层；1,152 和 65,536 字节写出算式；Prefill 与 Decode 的两种算法改成列表。"
+    why: "两个字节数直接给出，看不出怎么来的；三层的内容挤在段首的加粗句里。"
+  - title: "第八章第 3 节：MTP"
+    old: c8-old.webp
+    new: c8-new.webp
+    what: "拆成四小节；新增一层 MTP 连猜 3 个 token 的图；补上返回的两份 hidden states 各做什么（deepseek_mtp.py:134-139）。"
+    why: "「同一层循环使用，每次用上一次的输出」只有一句，看不出每次的输入是哪个 token、哪份 hidden states。"
+removed:
+  - item: "「比算子更大的替换是 PluggableLayer」一段"
+    status: "挪走"
+    to: "第五章第 1 节 1.3 末尾的提示块"
+    why: "它不是三个入口之一，原来夹在 CustomOp 和量化方法中间"
+  - item: "卡数多于 KV 头数时怎样取"
+    status: "挪走"
+    to: "第三章第 2 节 2.4 的提示块"
+    why: "特殊情况，打断主线"
+  - item: "forward context 说明里 attn_metadata 的内容清单"
+    status: "合并"
+    to: "第四章 2.3 的例子表"
+    why: "表里给了每一项的值"

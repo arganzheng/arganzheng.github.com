@@ -316,7 +316,7 @@ LoRA 和图片打破了三个假设：同一批请求用同一份权重，embedd
 
 vLLM 是一个调度器加块：调度结果发给被动的 Worker，块可以序列化、跨进程传递。SGLang 是 N 个相同的调度器加树：每个 TP rank 一个 Scheduler，做相同的决策，调度器直接看见前缀树。差异分三类：出发点短期不会变，选型时最该看；定位不同；其余只是时间差。
 
-- **调度**：vLLM 不分阶段，缺块时逐个抢占；SGLang 先组 prefill 再 decode，用 `new_token_ratio` 预估 KV，不够时提前批量撤回。
+- **调度**：vLLM 不分阶段，缺块时逐个抢占；SGLang 先组 prefill 再 decode；新请求按完整 `max_new_tokens` 预留 KV，正在跑的请求按 `new_token_ratio` 打折预留，不够时提前批量撤回。
 - **KV 粒度**：vLLM 按 64 个 token 的块，SGLang 的 `page_size` 默认是 1。
 - **比较性能**：至少有七个变量（模型、硬件、长度分布、并发、命中率、backend、默认值），要用自己的 trace、同一口径测。
 

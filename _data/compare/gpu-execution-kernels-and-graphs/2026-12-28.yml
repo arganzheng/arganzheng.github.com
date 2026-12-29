@@ -1,0 +1,69 @@
+# 改前 / 改后 for /versions/gpu-execution-kernels-and-graphs/2026-12-28/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第一章第 2 节：每一步多少毫秒"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "拆成 2.1～2.4：先公式，再用表列出 5.3 ms、45 µs、96 MB 各怎么算，64 个请求那一行写出中间值。"
+    why: "17.6 GB、17.6 GFLOP、45 µs 直接给出，不知道从哪来；公式、数字、说明混在一个列表里。"
+  - title: "第二章第 2 节：从 request_id 到显存里的一格"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "图里的「槽位、块」改回 slot、block，行高和字距重排；写出 6 ÷ 4 = 1 余 2 → 第 2 个 block → 第 6 格，再加一个 R2 的算例；「为什么需要这层翻译」单列 2.5。锚点保持不变。"
+    why: "图和正文用词不一致，要自己对应；第 6 格少了「为什么是第 2 个 block」这一环。"
+  - title: "第三章第 4 节：占位的账"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "补上 num_new_tokens 的公式（v1/core/sched/scheduler.py:844-848），用 R1 列出三个时刻的账。"
+    why: "原文只说「照样算得出来」，没说怎么算，这一环跳掉了。"
+  - title: "第四章第 2 节：CUDA Graph 能省多少"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "拆成录什么、省多少、三条约束；省多少接着上一节的 1000 μs 空等算：9000 → 8010 μs，省 11%。Java 对照挪到约束表后面。"
+    why: "原来的 10000 μs 和 20% 没有来历，和上一节算出的 1000 μs 也接不上。"
+  - title: "第四章第 3 节：录图、分档、查图"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "18 段拆成 3.1～3.5，LoRA 放进提示块。"
+    why: "录图、分档、查表、补齐、参数连成一片，找不到自己要看的。"
+  - title: "第五章第 1 节：分块怎么做 softmax"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "四行的分母小表换成数值格子图，补上 V 和 O_acc，一直算到输出 30.9，并和一次算完整行对照；整节拆成 1.1～1.6。"
+    why: "原例子只算了分母，代码里最关键的 O_acc 没有算。"
+  - title: "第五章第 2 节：线性注意力层对投机解码的影响"
+    old: c7-old.webp
+    new: c7-new.webp
+    what: "新增一张图：prefill、decode、投机解码三种场合怎样读写状态；K = 3 时 4 份状态各含哪些 token、下一步从哪份接着算（gdn_attn.py:560-585、mamba/abstract.py get_mamba_num_speculative_blocks）。"
+    why: "「留 K + 1 份状态」只有一句话，看不出为什么是 4 份、选哪一份。"
+  - title: "第七章第 2 节：拒绝采样"
+    old: c8-old.webp
+    new: c8-new.webp
+    what: "表里补上被拒绝的部分、max(0, q − p)、归一化后的 q′，最后一行写明是两部分相加。"
+    why: "「拒绝后重采得到 0.2」是直接给的，公式里的归一化看不到。"
+  - title: "第七章第 6 节：draft 的概率与验证例子"
+    old: c9-old.webp
+    new: c9-new.webp
+    what: "给 R0 的 3 个 draft 列出 q、随机数 u 和接受 / 拒绝 / 作废；提示块补充 v0.35.0 的 block、fly、synthetic 三种验证方法（config/speculative.py:605-612）。"
+    why: "步骤只有文字，没有一个例子从头走到尾。"
+  - title: "第七章第 7 节：什么时候划算"
+    old: c10-old.webp
+    new: c10-new.webp
+    what: "更正：64 个请求不是「开始变慢」，而是仍快 1.5 倍（与图一致），写出算式；Per-position acceptance rate 更正为「从第 1 个一直接受到这个位置的比例」（v1/spec_decode/metrics.py，除以的是 num_drafts）。分界点 35 个请求写出算法。"
+    why: "正文和图对不上；指标容易和第 8 节的条件接受率弄混。"
+removed:
+  - item: "softmax 分母的小表"
+    status: "合并"
+    to: "新图 online-softmax"
+    why: "图里有同样的数，还多了 O_acc"
+  - item: "三个层级（FlashAttention、split-KV、Ring Attention）的表"
+    status: "挪走"
+    to: "同一处的提示块"
+    why: "不影响主线"
+  - item: "LoRA 图翻倍、NVFP4、3958 稀疏口径、enforce-eager 与 O0 的差别"
+    status: "挪走"
+    to: "各自原处的提示块"
+    why: "旁支或特殊配置"
+  - item: "「提交开销完全露出来 10000 μs，最多省 20%」"
+    status: "删了"
+    to: "换成 9000 → 8010 μs、省 11%"
+    why: "没有来历，和上一节的数接不上"

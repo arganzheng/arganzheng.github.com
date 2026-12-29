@@ -1,0 +1,77 @@
+# 改前 / 改后 for /versions/request-shapes-multi-lora-and-multimodal/2026-12-26/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第一章第 3 节：请求的处理流程"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "流程图不动，图下 7 条说明收成一张四行的表：位置、多做什么、为什么这样做、哪里讲。"
+    why: "7 条里有一半是把框里的字再说一遍，真正新的信息是「为什么这样改」，埋在长句里找不到。"
+  - title: "第二章第 1 节：LoRA 的公式与两步计算"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "拆成三小节：为什么不能合并、shrink 与 expand、计算量。0.3% 补上逐个投影的算式：每层基座 855.6 M、LoRA 2.59 M。"
+    why: "原来直接给「只多约 0.3%」，看不到怎样算出来；为什么不能合并夹在公式中间。"
+  - title: "第二章 2.2 和 2.3：行号数组"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "整节 27 段拆成 6 个小节，这里是前三个。排序、计数、前缀和三步各给出例子里的真实数组。"
+    why: "原来三步只说调哪个函数，数组的值要到后面的表里去对。"
+  - title: "第二章 2.4：三种编号（新图）"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "新增一张图，画出 lora_int_id 7、9 怎样反查成槽位 1、2，以及 lora_idx 为什么不是槽位号。编号表去掉过长的源码位置；第 3 节末尾讲编号换算的一段并到这里。"
+    why: "三个编号都带 lora，原例子里 lora_idx=1 恰好等于槽位 1，容易让人以为是同一个数。图里换掉一个请求，两者就不相等了。"
+  - title: "第二章 3.1：槽位里放什么（新图）"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "新增格子图：沿用第 1 节客服、代码两个 adapter 的数值，画出 rank 1 放进 rank 2 的槽位怎样补零，并把同一行再算一遍，结果不变。依据 vllm/lora/layers/base_linear.py:136-191。"
+    why: "原来只有一句「多出的部分是零」，看不出为什么小 rank 也占满槽位、又为什么不影响结果。"
+  - title: "第二章 3.3 和 3.4：换入换出"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "加载入口和激活步骤合成一条线，再看请求流的例子；删掉把表格又念一遍的段落。"
+    why: "原来先讲激活、再讲加载，和实际顺序相反。"
+  - title: "第三章 1.2：processor 的三步"
+    old: c7-old.webp
+    new: c7-new.webp
+    what: "三步配上同一个例子：336×336 的图切成 576 个 patch，prompt 展开成 680 个 token，占位区间是 offset=64、length=576。"
+    why: "原来只有「换成 N 个」，N 是多少、区间长什么样，要到第四、五章才出现。"
+  - title: "第三章 2.1：先占位、再覆盖（新图）"
+    old: c8-old.webp
+    new: c8-new.webp
+    what: "新增格子图：5 个 token、每行 3 个数，画出查表、掩码、encoder 输出、覆盖四步。"
+    why: "「形状对、值错」原来只是一句话。图里三个占位 token 查出来的是同一行数，一眼看出为什么值是错的。"
+  - title: "第三章 2.3：切成两个 chunk 的例子"
+    old: c9-old.webp
+    new: c9-new.webp
+    what: "写出下标换算的每一步：7 − 2 = 5，前面 5 个 is_embed 加起来是 4，所以从 e4 取。取不到时的例外放进提示块。依据 vllm/multimodal/inputs.py:160-178。"
+    why: "原来只说「做的正是两个坐标系之间的换算」，没有说怎样算。"
+  - title: "第三章 3.3 和 3.4：encoder 预算"
+    old: c10-old.webp
+    new: c10-new.webp
+    what: "先讲图为什么不能拆开编码，再讲条件和处理；新增两个带图请求争用 1024 预算的分步例子。补上一种情况：不许切图、而起点已在图中间时，这一步不算（scheduler.py:2264-2268）。TP 的两种切法放进提示块。"
+    why: "规则表抽象，看不出「token 预算还有剩，请求却停在图前面」是怎样发生的。"
+removed:
+  - item: "开头「这两问的答案」的分层长列表"
+    status: "合并"
+    to: "开头三条结论；细节在本文小结和引导问题答案里"
+    why: "引言 26 段，读者还没见到问题就先看完全部答案"
+  - item: "开头「调度器按 token 分预算，KV Cache 按 token 分块……」一句"
+    status: "合并"
+    to: "第一章第 1 节的假设表"
+    why: "重复"
+  - item: "流程图下「请求带进来什么」「先压成一串 token id」两条说明"
+    status: "合并"
+    to: "流程图的框里已有；请求级变化在开头已讲"
+    why: "重复"
+  - item: "第二章第 3 节「每一步的映射」一段"
+    status: "挪走"
+    to: "第二章 2.4 的说明和提示块"
+    why: "和三种编号是同一件事，原来讲了两遍"
+  - item: "两层 LRU 表格后「读磁盘：步 1、2、4、6……」一段"
+    status: "删了"
+    to: ""
+    why: "和表里「代价」一列相同"
+  - item: "prefill 和 decode 用同一套 kernel；TP 下 encoder 的两种切法；encoder cache miss 的例外"
+    status: "挪走"
+    to: "同一节的提示块"
+    why: "删掉后主线仍通"

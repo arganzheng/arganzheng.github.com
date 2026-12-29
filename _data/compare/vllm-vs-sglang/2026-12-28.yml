@@ -1,0 +1,78 @@
+# 改前 / 改后 for /versions/vllm-vs-sglang/2026-12-28/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第一章第 2、3 节：对象对照表与三个结论"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "对象表每格压到一两句，「带来什么后果」单独一列；三个长段改成「1、2、3、」加短段。 标题「活多久、谁能看见」改成「放在哪、谁能看见」：表里讲的是在哪和后果，没有讲活多久。"
+    why: "总览里还没讲到的名词挤在长格子里，一段近两百字，第一遍读不出重点。"
+  - title: "第三章第 2 节：SGLang 起哪几种进程、请求怎样走"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "拆成 2.1 进程表、2.2 请求的 5 步、2.3 对照表；DP 分发策略放进提示块。"
+    why: "原来每条同时讲「有什么进程」和「请求怎样流动」，两件事缠在一起。"
+  - title: "第三章第 3 节：决策算一次，还是每个 rank 各算一次"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "新增左右对照图（TP = 2 的一步）；代价和好处改成表；Java 参照挪到讲完确定性之后。"
+    why: "全篇最底层的差异只有一段三百多字的文字，还先遇到一大段 Java 类比，看不出什么东西过了进程。"
+  - title: "第四章第 2 节：先 prefill 后 decode、预留 KV"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "拆成四小节，新增两张图：20000 token 的长 prompt 到来时两边前 4 轮各算什么；同样的 KV 池两边各收几个新请求。两套循环的流程图从第 4 节挪到这里。更正预留的算法：正在跑的请求按 (max_new_tokens − 已生成) × ratio 预留，新请求按输入 + 完整的 max_new_tokens 算，不打折（prefill_admission.py:401-420、1175-1186）；ratio 的 0.7、0.14、600 轮、撤回公式见 environ.py:737-740、new_token_ratio_tracker.py。"
+    why: "「分不分阶段」和「预留」都只有定义，没有数字，看不出对 TTFT、TPOT 和收请求数有什么影响。"
+  - title: "第四章第 3 节：抢占与撤回"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "一整段改成按「什么时候发现、退几个、先退谁、影响不影响后面」对照的表，补上默认先退输出短、输入长的请求。"
+    why: "两边交替着讲，要自己在脑子里对齐。"
+  - title: "第四章第 4 节：两种 CPU / GPU 重叠"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "先讲要解决什么、为什么排的时候不需要知道 token 是哪个，再用表逐项对照；自动关闭的条件放进提示块；旋钮表和「有没有阶段」单独成第 5 节。"
+    why: "原来 6 段 1569 字，直接进入字段名，而且后半节讲的已经不是 CPU / GPU 重叠。"
+  - title: "第五章第 2 节：槽、req_to_token、基数树"
+    old: c7-old.webp
+    new: c7-new.webp
+    what: "拆成三个对象、一个请求的路径、两种结构并排；新增图：同一个请求第 130 个位置的 KV，两边怎样找到；allocator、节点字段、Rust 实现放进提示块。"
+    why: "三个对象每个都带一串类名，看不出它们怎样配合，和 block table 的对应也只有一句话。"
+  - title: "第六章第 3 节：CUDA Graph 的配置方式"
+    old: c8-old.webp
+    new: c8-new.webp
+    what: "vLLM、SGLang 各一小节，backend 三种取值列表，显存档位放进提示块。另更正第 1 节：ROCm 上的 MLA，KV head 数是 16 或 128 时用 aiter，其余用 triton（sglang model_override_base.py 约 483-489 行）。"
+    why: "一段里塞了图的模式、五档显存、mem_fraction_static 和 torch.compile 四件事。"
+  - title: "第七章第 2 节：大规模 MoE 的四样机制与 attention DP"
+    old: c9-old.webp
+    new: c9-new.webp
+    what: "四条列表和后面重复的表合成一张，加「解决什么」一列；attention DP 单独成小节，图改成 vLLM 在上、SGLang 在下，和其它图一致。"
+    why: "列表和表讲同一批东西，要来回对；真正的分歧（DP 放在哪一层）被淹没。"
+  - title: "第八章第 2 节：SGLang 的 PD 队列，D 满了停在哪"
+    old: c10-old.webp
+    new: c10-new.webp
+    what: "队列改成表；新增图：D 的 KV 池满了，三种做法里请求停在哪、P 的显存占不占；early 与 prefill_complete 各列好处和代价。"
+    why: "「谁决定 P 收不收」原来在章末一大段里，看不出后果落在哪一侧。"
+  - title: "第十一章第 1 节：benchmark 为什么不能直接搬"
+    old: c11-old.webp
+    new: c11-new.webp
+    what: "改成「变量 | 两边差在哪 | 对结果的影响」的表，再给三步怎样比。更正 attention backend 的例子：H100 上 vLLM 的 FlashAttention 默认也是 FA3（vllm/v1/attention/backends/fa_utils.py:92-94），两边不是不同的 backend；改用 A100 举例（platforms/cuda.py:167-175、model_override_base.py:462-466）。"
+    why: "六条里每条都夹着两边的参数，而且 H100 的例子会让人误以为两边用的 kernel 不同。"
+removed:
+  - item: "第七章「并行能力对照」表里的「TP / PP / EP / DP：有 | 有」一行"
+    status: "删了"
+    to: "第七章第 1 节"
+    why: "和共同点一节重复"
+  - item: "第八章对照表里的 CPU 卸载、外部存储两行"
+    status: "合并"
+    to: "第八章第 3 节「多级缓存挂在哪里」表"
+    why: "和那一节的列表重复"
+  - item: "对象表里「活多久」的说明（决策活一步）"
+    status: "删了"
+    to: ""
+    why: "对比时用不到；标题没改"
+  - item: "jump-forward 的来历与去掉的原因"
+    status: "挪走"
+    to: "第九章提示块"
+    why: "旁支"
+  - item: "H100 上「一边默认 FlashAttention，一边默认 FA3」"
+    status: "删了"
+    to: "第十一章第 1.1 节换成 A100 的例子"
+    why: "不成立，两边都是 FlashAttention 3"

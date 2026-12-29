@@ -1,0 +1,182 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "P 做 Prefill：40 个 token 写进源块 17、18、19（16 + 16 + 8）。此刻 D 还不知道这个请求。",
+   "show": [
+    "l0",
+    "p0-17",
+    "p0-18",
+    "p0-19",
+    "ps0",
+    "r0"
+   ]
+  },
+  {
+   "caption": "P 的请求 max_tokens=1，采样完就结束。request_finished 发现有块要交接，返回「延迟释放」，块进入保留；响应里的 kv_transfer_params 带着 remote_block_ids [17, 18, 19]，Proxy 把它附到原请求上发给 D。",
+   "code": "delay_free_blocks = any(len(group) > 0 for group in block_ids)",
+   "show": [
+    "l1",
+    "p1-17",
+    "p1-18",
+    "p1-19",
+    "ps1",
+    "x1",
+    "r1"
+   ],
+   "merge": {
+    "x1": [
+     "p0-17",
+     "p0-18",
+     "p0-19"
+    ]
+   }
+  },
+  {
+   "caption": "D 的 get_num_new_matched_tokens 报告外部能提供 40 个 token、异步加载；allocate_slots 分到目标块 5、6、7，但不登记 hash（delay_cache_blocks）。请求进入 WAITING_FOR_REMOTE_KVS，num_computed_tokens 先记成 40：可寻址不等于可读。",
+   "code": "request.status = RequestStatus.WAITING_FOR_REMOTE_KVS",
+   "show": [
+    "l2",
+    "p2-17",
+    "p2-18",
+    "p2-19",
+    "ps2",
+    "x2",
+    "d2-5",
+    "d2-6",
+    "d2-7",
+    "ds2",
+    "r2"
+   ],
+   "merge": {
+    "r2": [
+     "r1"
+    ]
+   }
+  },
+  {
+   "caption": "D 的 Worker 建好 READ（本地 5 6 7 ← 远端 17 18 19）并提交。提交返回只表示已受理，数据还在路上；schedule() 每轮看到它仍是 WAITING_FOR_REMOTE_KVS，就跳过。",
+   "code": "self.nixl_wrapper.transfer(handle)",
+   "show": [
+    "l3",
+    "p3-17",
+    "p3-18",
+    "p3-19",
+    "ps3",
+    "x3-17",
+    "x3-18",
+    "x3-19",
+    "x3-lab",
+    "d3-5",
+    "d3-6",
+    "d3-7",
+    "ds3",
+    "r3"
+   ],
+   "move": {
+    "x3-17": "p2-17",
+    "x3-18": "p2-18",
+    "x3-19": "p2-19"
+   }
+  },
+  {
+   "caption": "Worker 轮询到传输状态 DONE，把请求放进 finished_recving，随执行结果回到 Scheduler。目标块此刻才可读。",
+   "code": "if xfer_state == \"DONE\":",
+   "show": [
+    "l4",
+    "p4-17",
+    "p4-18",
+    "p4-19",
+    "ps4",
+    "x4",
+    "d4-5",
+    "d4-6",
+    "d4-7"
+   ],
+   "move": {
+    "d4-5": "x3-17",
+    "d4-6": "x3-18",
+    "d4-7": "x3-19"
+   },
+   "merge": {
+    "x4": [
+     "x3-17",
+     "x3-18",
+     "x3-19"
+    ]
+   }
+  },
+  {
+   "caption": "下一次 schedule() 里 _try_promote_blocked_waiting_request 调 _update_waiting_for_remote_kv：cache_blocks 登记 2 个满块，整段 prompt 都命中，num_computed_tokens 从 40 退到 39。状态改回 WAITING（被抢占过的请求改回 PREEMPTED）。",
+   "code": "request.num_computed_tokens = request.num_tokens - 1",
+   "show": [
+    "ds4",
+    "r4"
+   ],
+   "merge": {
+    "r4": [
+     "r3",
+     "x4"
+    ]
+   }
+  },
+  {
+   "caption": "调度器选中它，状态变 RUNNING。本轮只算第 40 个 token：它的 KV 重写进块 7 第 7 格（从 0 数），得到 logits，采样出客户端看到的首 token。此时 P 的源块还在保留中，两侧同时占着这份 KV。",
+   "code": "request.status = RequestStatus.RUNNING",
+   "show": [
+    "l5",
+    "p5-17",
+    "p5-18",
+    "p5-19",
+    "ps5",
+    "d5-5",
+    "d5-6",
+    "d5-7",
+    "ds5",
+    "r5"
+   ],
+   "merge": {
+    "r5": [
+     "r4"
+    ]
+   }
+  },
+  {
+   "caption": "读完通知：READ 建立时就带了 notif_msg，传输完成时 NIXL 把它送到 P。P 的 Worker 收齐通知后把请求报为 finished_sending。这一步和 D 的首 token 并行，谁先谁后不固定。",
+   "code": "notif_msg=notif_id,",
+   "show": [
+    "x5"
+   ],
+   "merge": {
+    "x5": [
+     "x4"
+    ]
+   }
+  },
+  {
+   "caption": "P 的 Scheduler 处理 finished_sending，释放 17、18、19 的交接保留引用；开着 Prefix Cache 时，满块 17、18 带着 hash 追加到空闲队列尾，未满的 19 插到队首。D 继续 Decode，块 7 接着往后写。",
+   "code": "self._free_blocks(self.requests[req_id])",
+   "show": [
+    "l6",
+    "p6-17",
+    "p6-18",
+    "p6-19",
+    "ps6",
+    "x6",
+    "d6-5",
+    "d6-6",
+    "d6-7",
+    "ds6",
+    "r6"
+   ],
+   "merge": {
+    "ps6": [
+     "x5"
+    ],
+    "x6": [
+     "x5"
+    ]
+   }
+  }
+ ]
+}

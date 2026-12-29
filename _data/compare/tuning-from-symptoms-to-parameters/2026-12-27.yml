@@ -1,0 +1,42 @@
+# 改前 / 改后 for /versions/tuning-from-symptoms-to-parameters/2026-12-27/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第三章第 2 节：排查的例子"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "反推请求长度的三步写成算式；新增对比图：名额没满，KV 池快满。"
+    why: "一段里塞了六七个数，2400 和 3350 看不出怎么来。"
+  - title: "第三章第 3 节：症状对照表"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "15 行的大表按症状分成五张小表，说明和「机制见哪篇」跟在对应的表后面。内容没有删。"
+    why: "一张表太长，说明离对应的行很远。"
+  - title: "第四章第 1 节：token 预算"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "两种预算下每一步的时间和四个 TTFT 逐个算出；反推预算单独成小节，分三步。"
+    why: "表里的 99、199、328、379 ms 只有结果。"
+  - title: "第四章第 2 节：名额"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "给出 TPOT 的算式并代入 128 个请求；「最多约 234 个」分三步倒推；fp8 单独成小节。"
+    why: "TPOT 一列没有公式，234 没有来历。"
+  - title: "第四章第 4 节：抢占"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "拆成「付出什么」和「怎么办」；新增图：块怎样收回，请求 C 经历的时间。"
+    why: "抢占是动态过程，纯文字要自己想象。"
+  - title: "第四章第 5 节：显存怎么分"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "拆成四小节；新增显存分配图；「少掉一成」改为 KV 池从约 50 GiB 变成约 43 GiB，少约 15%。"
+    why: "少的是整张卡显存的一成，全从 KV 池里扣，原文容易误解成 KV 少一成。"
+  - title: "第四章第 6 节：入口"
+    old: c7-old.webp
+    new: c7-new.webp
+    what: "拆成「上限怎样算」和「命中率高时要放大」。"
+    why: "公式、例子和例外连在一起。"
+removed:
+  - item: "症状对照表后面「每一行背后的机制」一段"
+    status: "合并"
+    to: "第三章第 3 节各张小表后面"
+    why: "一段列了八篇文章，对不上是哪一行"

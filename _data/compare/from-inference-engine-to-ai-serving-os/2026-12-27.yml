@@ -1,0 +1,32 @@
+# 改前 / 改后 for /versions/from-inference-engine-to-ai-serving-os/2026-12-27/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第三章第 1 节：先按阶段分池"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "拆成四小节：各阶段的瓶颈、encoder 为什么独立成池、代价、在 vLLM 里怎样配。交接数据的大小和时间写出算式；四种连接器改成表；draft 的改进方向放进提示块。"
+    why: "一节里讲了阶段对比、draft 例外、encoder 分池理由、代价、配置五件事。"
+  - title: "第三章第 2 节：每个池开多少"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "拆成两个决定、prefill 池、decode 池、负载变了怎么办。prefill 的表逐行写出乘法和除法；补上 decode 实例数的算法：每个 token 25 ms，同时在生成 25 个请求，约 101 万个 token 的 KV，一个实例约能放 130 万个，取 1 个。400 GiB / 130 万取自《KV 分层与共享》，25 ms 取自本篇第六章。"
+    why: "原来只给 decode 的每秒 token 数，没有说要开几个实例，公式和结果之间少一步。"
+  - title: "第四章第 2 节：KV hints"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "拆成引擎缺什么信息、两种动作、等 3 分钟的例子、它是建议不是命令；正文和图没有改。"
+    why: "原因、接口、例子、限制连在一起，找不到限制在哪。"
+  - title: "第五章第 4 节：按任务调度"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "拆成三小节。「10 个位置来了 15 个任务」换成 3 个位置、4 个任务的逐步表，每一步写出挤掉谁；端到端测试的三个耗时改成表。状态图没有改。"
+    why: "「互相挤掉」只有结论，看不出为什么只多一个任务就人人重算；三个耗时夹在一句话里不好比。"
+  - title: "开头的版本说明"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "「本文以 2026 年 12 月 27 日能查到的状态为准」改成「本文以下列版本为准」，版本号不变。"
+    why: "vLLM v0.36.0 在 12 月 25 日已经发布，写「12 月 27 日能查到的状态」却列 v0.35.0，日期和版本对不上。系列按 v0.35.0 讲，因为 vllm-ascend 还没有对应 v0.36 的版本。"
+removed:
+  - item: "「放得下 10 个任务，来了 15 个」的例子"
+    status: "合并"
+    to: "第五章第 4.1 节的逐步表（3 个位置、4 个任务）"
+    why: "数字小才能一步步写出来"

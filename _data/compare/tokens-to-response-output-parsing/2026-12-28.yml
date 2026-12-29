@@ -1,0 +1,45 @@
+# 改前 / 改后 for /versions/tokens-to-response-output-parsing/2026-12-28/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 1 节：两类协程的分工"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "拆成「经过哪几站」和「两类协程」；128 个请求让一次、多开 API Server 进提示块；stop 晚一步的细节只在第三章讲。 回程图重画：自上而下分 Worker、EngineCore、API Server 三个进程，6 步编号，ABORT 的虚线回到 schedule()，文字不再压着生命线。"
+    why: "两张图和旁支连在一起；stop 的 ABORT 讲了两遍。 原图文字压着生命线虚线，进程边界也看不清。"
+  - title: "第二章第 2 节：一个 delta 怎样流过 parser"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "七条说明拆成 2.1～2.4；新增 4 步的例子，看「。</think>我」怎样分给两个 parser（按 abstract_parser.py:860 parse_delta 和 deepseek_r1、hermes 的代码推演，没有实际运行）。"
+    why: "切换那一步最难懂，原来只有一句「重新开始累计」。"
+  - title: "第三章第 2 节：stop 字符串扣几个字"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "拆成什么时候用、三种停止条件、扣多少、命中之后；补上为什么是「长度减 1」，并跟着图走后四步。"
+    why: "只给了规则，没说理由；图要自己看。"
+  - title: "第四章第 2 节：为什么还要看 prompt"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "拆成现象和做法，做法改成表；EngineCore 里那份 reasoning parser 进提示块。"
+    why: "两个进程各一份实例的说明冲断了「怎样判断」。"
+  - title: "第五章第 2 节：20 个 token 逐个看"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "先讲 hermes 每步做的两件事，再看图；写出第 17 步「累计参数减去已发的」；finish_reason 单列一小节。更正第 18 步的 token：是两个右括号加一个换行，和图一致。"
+    why: "只看得到每步发了什么，看不到这一段是怎样算出来的。"
+  - title: "第六章第 2 节：在采样时加约束"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "拆成 2.1～2.4；两种写法的表换成一张图，同一次调用逐段标出写死、参数、自由三种（structural_tag_registry.py:358-411、tool_parsers/utils.py:462）。补充参数那段约束到什么程度。"
+    why: "三张表连着，两种写法只有文字描述，想不出模型到底要写成什么样；链接《输出形态的扩展》的话说了两遍。"
+removed:
+  - item: "两种约束写法的表"
+    status: "合并"
+    to: "2.2 的列表和新图"
+    why: "图直接画出格式"
+  - item: "include_reasoning 的说明、思考被截断的处理、EngineCore 里的 reasoning parser、Responses API 自己调工具"
+    status: "挪走"
+    to: "各自原处的提示块"
+    why: "特殊配置或实现细节"
+  - item: "第二章里 stop 命中后发 ABORT 的重复说明"
+    status: "合并"
+    to: "第三章 2.4"
+    why: "同一件事讲了两遍"

@@ -1,0 +1,60 @@
+# 改前 / 改后 for /versions/scheduler-batch-and-fairness/2026-12-27/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第一章第 3 节：五个请求的例子"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "拆成「请求和两个上限」「从 step 1 到 step 7」；补上占几个 block 的算法（⌈token 数 ÷ 4⌉）和编号的含义；每一步写出算式，补上 step 6、7；关掉了什么放进提示块。"
+    why: "图上能看到 R2 在 step 4 缺 block，但看不出为什么偏偏这一步缺（2 + 1 + 1 = 4 个，正好写满）；R1 占的是 3 和 1，也没有解释。"
+  - title: "第四章第 3 节：每个请求有多少 token 还没算"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "一节拆成四小节：两个计数、跟着 R1 看变化、各阶段只是差值不同、async 下的第三个数。R1 的表换成格子图；async 的例子从一段文字改成三个时刻的表，每行写出算式。"
+    why: "一节连着讲四件事；async 那段把四个数字挤在一句话里，读者要自己列表才跟得上。"
+  - title: "第四章第 4 节：三道上限"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "公式里的三个上限逐个说明，「模型长度允许的」补上算法和例子（scheduler.py:858-863）；截断为 0 的情形举了例。"
+    why: "公式里「模型长度允许的」没有解释，也看不出什么时候会截成 0。"
+  - title: "第四章第 7 节：源码主干"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "第 7 节拆成流程、源码、KVCacheManager 三小节；源码主干从折叠块放进正文，标 ①–⑤，和流程图、第 3、4 节对应；PRIORITY 的两处不同放进提示块。"
+    why: "两张流程图和一段折叠源码连着放，不知道代码的哪一行对应图上的哪一步。"
+  - title: "第四章第 8 节：max_num_seqs"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "「先碰到哪个」和「KV 装得下几个」分成两小节；553 个请求分五步算出来；max_num_active_seqs 放进提示块。"
+    why: "原来直接给出 20,480 个 block、37 个、553 个请求，读者不知道怎么来的。"
+  - title: "第五章第 5 节：async scheduling 的队列"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "第 5 节拆成三小节：三个线程、step() 的六件事、async scheduling。batch_queue 用三圈的表走一遍；GIL 的理由放进提示块。第 4 步补上先等 future、等的时候也处理新请求（core.py:727-731、2001-2034）。"
+    why: "「队列没满就直接返回，满了才阻塞」读完想不出每一圈实际发生什么。"
+  - title: "第六章第 2 节：接纳前检查什么"
+    old: c7-old.webp
+    new: c7-new.webp
+    what: "拆成「依次过哪几道检查」和「为什么要看整条放不放得下」；流程图后补说明：为什么有的跳过、有的停止接纳。"
+    why: "图上两种结果都有，但没说为什么不一样。"
+  - title: "第六章第 3 节：Watermark"
+    old: c8-old.webp
+    new: c8-new.webp
+    what: "例子代入公式，逐步写出 step 3、4、5 为什么接纳 / 不接纳。"
+    why: "图上只有结果，看不出 0.15 怎样变成「留 1 个」，也看不出 R0 为什么要等到 step 5。"
+  - title: "第六章第 5 节：重算有多贵"
+    old: c9-old.webp
+    new: c9-new.webp
+    what: "拆成四小节；例子的设定从括号里拿出来列成三条；14 个 token 分三步算出；「为什么选重算」单独成小节。"
+    why: "设定挤在一个长括号里，表、动画、图、三种办法连着放，不知道各自回答什么问题。"
+removed:
+  - item: "第四章第 3 节「R1 的两个计数怎样逐步变化」表"
+    status: "合并"
+    to: "新图 scheduler-batch-and-fairness-r1-counters.svg，三列数字都在图上"
+    why: "图上能同时看到算的是哪个 token"
+  - item: "「running 里也不是绝对的先来先得」一句"
+    status: "合并"
+    to: "第四章第 4 节末尾，改成具体例子"
+    why: "原句没有说什么时候会这样"
+  - item: "源码主干的折叠块外壳"
+    status: "挪走"
+    to: "第四章 7.2 正文"
+    why: "代码是讲清流程的一部分，不该折起来"

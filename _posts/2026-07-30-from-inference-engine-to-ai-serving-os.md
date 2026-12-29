@@ -4,12 +4,12 @@ series: deep-dive-into-vllm
 title: "大模型推理系统揭秘（18）：Serving Infra 的下一站：从推理引擎到 AI Serving OS"
 tags: [AI, AI-Infra, Inference, vLLM]
 catalog: true
-updated: 2026-12-27
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-27**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的各项目版本（见下）和三篇论文都发布于本文日期之后。
 
-> **NOTE** 本文以 2026 年 12 月 27 日能查到的状态为准：vLLM v0.35.0（2026-12-07）、vLLM Router v0.1.18.1（2026-12-15）、llm-d v1.1.0（2026-12-07）、Dynamo v1.8.0（2026-12-18）。实验功能和提案会很快变化，用之前请以手上的版本核对。
+> **NOTE** 本文以下列版本为准：vLLM v0.35.0（2026-12-07）、vLLM Router v0.1.18.1（2026-12-15）、llm-d v1.1.0（2026-12-07）、Dynamo v1.8.0（2026-12-18）。实验功能和提案会很快变化，用之前请以手上的版本核对。
 
 前面各篇讲的都是一件事：怎样让一个 vLLM 实例又快又省地处理请求。它有自己的调度器、自己的 KV 内存管理，已经很像一台机器上的操作系统。
 
@@ -188,6 +188,8 @@ Table: 进程与 Agent 任务的对应关系
 
 ### 1. 先按阶段分池
 
+#### 1.1 各阶段的瓶颈不同
+
 [《PD 分离》](/prefill-decode-disaggregation.html)讲过，prefill 受算力限制，decode 受显存带宽限制，分成两个池可以各自配置。同样的道理可以推广到其他阶段：
 
 | 阶段 | 瓶颈 | 并行方式 | 凑 batch 的单位 | 扩缩看什么 |
@@ -200,9 +202,13 @@ Table: 进程与 Agent 任务的对应关系
 
 Table: 各阶段的瓶颈与执行计划
 
-encoder、prefill、decode 三个池今天都有现成的实现。**draft 是例外**：目标模型每一步都要等它的候选 token，拆到另一台机器上，每步要多一次网络往返。vLLM 里 draft 仍和目标模型在一起，改进的方向是按负载决定每步验证多少个候选（[adaptive verification](https://github.com/vllm-project/vllm/blob/v0.35.0/docs/features/speculative_decoding/adaptive_verification.md)，默认关闭）：GPU 空闲时多验证几个，忙的时候少验证几个。
+encoder、prefill、decode 三个池今天都有现成的实现。**draft 是例外**：目标模型每一步都要等它的候选 token，拆到另一台机器上，每步要多一次网络往返。所以 vLLM 里 draft 仍和目标模型在一起。
 
-**encoder 为什么值得独立成池**
+> [!NOTE] draft 不拆池，改进在哪
+>
+> 改进的方向是按负载决定每步验证多少个候选：GPU 空闲时多验证几个，忙的时候少验证几个。vLLM 里这项功能叫 [adaptive verification](https://github.com/vllm-project/vllm/blob/v0.35.0/docs/features/speculative_decoding/adaptive_verification.md)，默认关闭。
+
+#### 1.2 encoder 为什么值得独立成池
 
 [《请求形态》](/request-shapes-multi-lora-and-multimodal.html)讲过，vLLM 在一个实例里先跑视觉 encoder，把输出放进 encoder cache，再在 prefill 时填进占位 token。单独成池有三个理由：
 
@@ -210,50 +216,87 @@ encoder、prefill、decode 三个池今天都有现成的实现。**draft 是例
 2. **扩缩节奏不同**：图片多的时段要的是更多 encoder，不是更多 decode 卡。
 3. **输出能跨实例复用**：同一张图在任何 prefill 实例上都可以用同一份 encoder 输出，不必各算一次。
 
-代价是多搬一次数据。沿用《请求形态》的例子（Qwen2-VL 类模型，一张 1024×1024 的图是 1369 个 token，hidden 8192，每 token 的 KV 320 KiB），走 50 GB/s 的链路：
+#### 1.3 代价：多搬一次 encoder 输出
+
+沿用《请求形态》的例子（Qwen2-VL 类模型，一张 1024×1024 的图是 1369 个 token，hidden 8192，每 token 的 KV 320 KiB），走 50 GB/s 的链路：
 
 ![E/P/D 三池之间交接的两样数据：encoder 输出与 KV](/img/in-post/from-inference-engine-to-ai-serving-os-epd-handoff.svg)
 
 **说明**：
 
-- **encoder 输出比 KV 小 20 倍**：每 token 一个 hidden 向量是 16 KiB，80 层的 K 和 V 是 320 KiB。同一张图，① 约 22 MB、约 0.45 ms，② 约 449 MB、约 9 ms。
+- **① encoder 输出**：每 token 一个 hidden 向量，8192 × 2 字节 = 16 KiB；1369 × 16 KiB ≈ 22 MB，÷ 50 GB/s ≈ 0.45 ms。
+- **② KV**：每 token 320 KiB；1369 × 320 KiB ≈ 449 MB，÷ 50 GB/s ≈ 9 ms，是 ① 的 20 倍。多搬的这一次，代价很小。
 - **两份数据的寿命不同**：encoder 输出被 prefill 读一次就可以释放；KV 要在 decode 上活到请求结束。
 - **encoder 池没有 KV**：显存全给权重和激活，扩缩看每秒图片数。
 
-vLLM v0.35.0 用 `--ec-transfer-config` 配置：`ec_role` 取 `ec_producer` 或 `ec_consumer`，一个实例只跑 encoder，另一个从它那里取输出。连接器有四种：写共享文件的 `ECExampleConnector`、走共享 CPU 内存的 `ECCPUConnector`、分层存放的 `ECTieringConnector`，以及用 Mooncake Transfer Engine 传输、支持 RDMA 的 `ECMooncakeConnector`（[文档](https://github.com/vllm-project/vllm/blob/v0.35.0/docs/features/disagg_encoder.md)）。
+#### 1.4 在 vLLM 里怎样配
+
+vLLM v0.35.0 用 `--ec-transfer-config` 配置（[文档](https://github.com/vllm-project/vllm/blob/v0.35.0/docs/features/disagg_encoder.md)）。`ec_role` 决定实例的角色：`ec_producer` 只跑 encoder，`ec_consumer` 从它那里取输出。输出怎样传，由连接器决定：
+
+| 连接器 | encoder 输出怎样传 |
+|---|---|
+| `ECExampleConnector` | 写成共享文件 |
+| `ECCPUConnector` | 走共享的 CPU 内存 |
+| `ECTieringConnector` | 分层存放 |
+| `ECMooncakeConnector` | 用 Mooncake Transfer Engine 传输，支持 RDMA |
+
+Table: vLLM v0.35.0 传输 encoder 输出的四种连接器
 
 ### 2. 每个池开多少
 
-![自动化并行与 PD 容量均衡的层次](/img/in-post/from-inference-engine-to-ai-serving-os-parallel-vs-pd-levels.svg)
+#### 2.1 两个决定：实例内怎样切，实例开几个
 
-这里有两个不同的决定：
+![自动化并行与 PD 容量均衡的层次](/img/in-post/from-inference-engine-to-ai-serving-os-parallel-vs-pd-levels.svg)
 
 - **实例内部**：TP、PP、EP 各取多少，决定一个实例怎样用它的卡；
 - **实例之间**：prefill 开 N 个、decode 开 M 个，决定整个集群的比例。
 
-N 和 M 各由一个量决定。prefill 看每秒有多少输入 token **要算**，decode 看每秒要生成多少 token：
+前者见第 3 节，下面先算后者。
+
+#### 2.2 prefill 池：看每秒有多少 token 要算
+
+命中前缀缓存的 token 不用算，所以要减掉：
 
 $$
 \lambda_{\text{prefill}} = \text{每秒请求数} \times \text{输入 token 数} \times (1 - \text{命中率})
 $$
 
 $$
-\lambda_{\text{decode}} = \text{每秒请求数} \times \text{输出 token 数}
+N = \left\lceil \frac{\lambda_{\text{prefill}}}{\text{一个实例每秒能算的 token 数}} \right\rceil
 $$
 
-用前面的任务代入。每秒来 2 轮，每轮输入 4 万 token、输出 500 token；一个 prefill 实例每 token 45 µs，一秒最多算约 2.2 万个：
+用前面的任务代入：每秒来 2 轮，每轮输入 4 万 token、输出 500 token。一个 prefill 实例每 token 45 µs，每秒最多算 1 ÷ 45 µs ≈ 2.2 万个：
 
-| 前缀命中率 | 每秒要算的输入 token | prefill 实例 | 每秒生成的 token |
+| 前缀命中率 | 每秒要算的输入 token | 除以 2.2 万 | prefill 实例 N |
 |---:|---:|---:|---:|
-| 0% | 80000 | 4 个 | 1000 |
-| 50% | 40000 | 2 个 | 1000 |
-| 90% | 8000 | 1 个 | 1000 |
+| 0% | 2 × 40000 × 1 = 80000 | 3.6 | 4 个 |
+| 50% | 2 × 40000 × 0.5 = 40000 | 1.8 | 2 个 |
+| 90% | 2 × 40000 × 0.1 = 8000 | 0.36 | 1 个 |
 
 Table: 命中率不同时，要开的 prefill 实例数（按满负荷估算，实际要留余量）
 
-decode 侧一点没变，prefill 实例却从 4 个减到 1 个。Agent 任务的命中率取决于 KV 留没留住，所以**容量不能单独规划，它和下一章的状态管理绑在一起**。
+#### 2.3 decode 池：看同时有多少请求在生成
 
-今天的做法：
+每秒要生成的 token 数和命中率无关：
+
+$$
+\lambda_{\text{decode}} = \text{每秒请求数} \times \text{输出 token 数} = 2 \times 500 = 1000
+$$
+
+decode 实例还要放得下所有正在生成的请求的 KV。同时在生成的请求数，等于每秒来的请求数乘以每个请求要生成多久。按每个输出 token 25 ms 估算：
+
+1. 一个请求要生成 500 × 25 ms = 12.5 s；
+2. 同时在生成的有 2 × 12.5 = 25 个；
+3. 每个最多占 40500 个 token 的 KV，一共约 101 万个 token；
+4. 一个 8 卡实例的 KV 池约 400 GiB，每 token 320 KiB，能放约 130 万个 token。
+
+101 ÷ 130 ≈ 0.78，所以 **decode 实例 M 取 1 个**。这里只看放不放得下，25 ms 这个速度能不能达到，还要实测。
+
+命中率从 0 提高到 90%，M 一直是 1 个，N 却从 4 个减到 1 个。Agent 任务的命中率取决于 KV 留没留住，所以**容量不能单独规划，它和下一章的状态管理绑在一起**。
+
+#### 2.4 负载变了怎么办
+
+负载一直在变，算一次不够。今天有两种自动调整：
 
 - **按负载分别扩缩**：Dynamo 的 Planner 分别调整两个池的副本数；llm-d v1.1 可以按 token 量扩缩，这项功能已经去掉实验标记。
 - **按负载重排专家**：MoE 模型的热门专家会让卡之间忙闲不均。vLLM 的 EPLB 统计最近的负载，定期重新安排专家的位置，还可以给热门专家多放几份（`--eplb-config.num_redundant_experts`），原理见[《Multi-GPU》](/multi-gpu-scaling-strategies.html)。
@@ -332,7 +375,11 @@ Table: 一个任务的两类状态
 
 ### 2. KV hints：告诉引擎这段 KV 还要不要用
 
+#### 2.1 引擎缺什么信息
+
 引擎只看得到一个个请求。第 1 轮结束后，它不知道这个任务是在等工具，还是已经做完了，只能按最近使用时间淘汰。真正知道的是上层：Agent 框架清楚自己刚发起了一次工具调用。
+
+#### 2.2 两种动作：多留一会儿，提前放手
 
 vLLM v0.35.0 加了一条通道让上层说出来，叫 **KV hints**。上层在请求里附上一组动作，引擎里负责 CPU 卸载的部分会处理其中两种：
 
@@ -354,7 +401,7 @@ vLLM v0.35.0 加了一条通道让上层说出来，叫 **KV hints**。上层在
 }
 ```
 
-放回那个等 3 分钟的例子：
+#### 2.3 放回等 3 分钟的例子
 
 ![等工具的 3 分钟里，KV 的 CPU 副本有没有租约的差别](/img/in-post/from-inference-engine-to-ai-serving-os-kv-lease-timeline.svg)
 
@@ -364,7 +411,9 @@ vLLM v0.35.0 加了一条通道让上层说出来，叫 **KV hints**。上层在
 - **用 `cpu.retain`**：租约盖住了等待的 3 分钟，第 2 轮回来直接取回。每一轮结束时再续一次，新增的 KV 也会纳入同一份租约。
 - **用 `cpu.release`**：任务中途取消，上层让引擎提前放手，不用等租约到期。hints 要随请求送达，所以释放动作由后面的某个请求捎带。
 
-它和 `madvise` 一样，是建议而不是命令：
+#### 2.4 它是建议，不是命令
+
+这一点和 `madvise` 一样，有三条限制：
 
 1. **尽力而为**：CPU 内存不够时，有租约的副本也可能被淘汰；
 2. **只管 CPU 副本**：不管显存和磁盘；
@@ -457,9 +506,27 @@ Table: 级联与路由的成本和延迟（示意：大模型成本 10 倍、升
 
 ### 4. 按任务调度：同时放多少个任务进来
 
+#### 4.1 任务太多，KV 会互相挤掉
+
 上面都是给一个请求选去处。Agent 任务还带来一个新问题：**同时活跃的任务太多，它们的 KV 就会互相挤掉**。
 
-假设一个实例的显存放得下 10 个任务的 KV，却来了 15 个。如果一视同仁地轮流处理，每个任务回来时，自己的 KV 都可能刚被别人挤掉，于是人人都在重算。操作系统里有同样的现象，叫[抖动](# "tip: thrashing：内存不够时，进程反复换入换出，大部分时间花在搬数据上，真正的计算反而很少")，办法也一样：**少放几个进来，让放进来的跑得顺**。
+假设一个实例的显存只放得下 3 个任务的 KV，却来了 A、B、C、D 四个，轮流发请求，显存满了就淘汰最久没用的：
+
+| 轮到谁 | 它的 KV 还在吗 | 挤掉谁 | 之后显存里有 |
+|---|---|---|---|
+| A、B、C 第 1 轮 | 第一次来，要算 | 无 | A、B、C |
+| D 第 1 轮 | 第一次来，要算 | A | B、C、D |
+| A 第 2 轮 | 刚被挤掉，重算 | B | C、D、A |
+| B 第 2 轮 | 刚被挤掉，重算 | C | D、A、B |
+| C 第 2 轮 | 刚被挤掉，重算 | D | A、B、C |
+
+Table: 显存放得下 3 个任务，4 个任务轮流来，每次回来都要重算（示意，不考虑 CPU 副本）
+
+只多了一个任务，四个任务却每一轮都在重算，4 万 token 的上下文每次约 1.8 秒。如果先只放 A、B、C 进来，它们每次回来 KV 都在，D 等有了空位再进。
+
+操作系统里有同样的现象，叫[抖动](# "tip: thrashing：内存不够时，进程反复换入换出，大部分时间花在搬数据上，真正的计算反而很少")，办法也一样：**少放几个进来，让放进来的跑得顺**。
+
+#### 4.2 vLLM Router：给每个任务记一个状态
 
 vLLM Router 的 [Program scheduling](https://github.com/vllm-project/router/blob/v0.1.18.1/docs/program_scheduling/program-scheduling.md) 就是这样做的。它把同一个任务的请求归到一个 **Program**，Program 有自己的状态：
 
@@ -494,9 +561,21 @@ flowchart TB
 - **等太久会强制放行**，默认上限 300 秒，避免有的任务一直排不上。
 - **它不直接管 KV**：路由器只控制放多少任务进来，不指挥引擎淘汰或保留哪些块。也就是说，它和上一章的 KV hints 还没有接起来。
 
-这件事要做好，关键是估准每个任务占多少 KV。文档里给出过一次额度很紧的端到端测试：额度估不准时，总耗时 762.5 秒，比不开这个功能的 340.0 秒还慢；用准确的 token 数，则降到 240.0 秒。
-
 llm-d 也有类似的插件 `thunder-agent`（Alpha）：它为每个会话记一笔 KV 占用，放不下的会话留在队列里。
+
+#### 4.3 效果取决于估得准不准
+
+放几个任务进来，要看每个任务占多少 KV，而这个数是估出来的。vLLM Router 的文档给出过一次额度很紧的端到端测试：
+
+| 做法 | 总耗时 |
+|---|---:|
+| 不开按任务调度 | 340.0 s |
+| 打开，但占用估不准 | 762.5 s |
+| 打开，用准确的 token 数 | 240.0 s |
+
+Table: 按任务调度的一次端到端测试（vLLM Router 文档，额度很紧）
+
+估准了，比不开快约 30%；估不准，反而慢一倍多。
 
 ### 5. 多租户：按用掉的 token 分，不按请求数
 
@@ -757,7 +836,7 @@ Table: 对几个方向的判断与依据
 
    <details markdown="1"><summary>答案</summary>
 
-   一个实例每秒最多算 1 ÷ 45 µs ≈ 2.2 万 token。命中率为 0 时每秒要算 8 万，需要 4 个；90% 时只要算 8000，1 个就够。decode 侧仍是每秒生成 1000 个 token，不变。
+   一个实例每秒最多算 1 ÷ 45 µs ≈ 2.2 万 token。命中率为 0 时每秒要算 8 万，需要 4 个；90% 时只要算 8000，1 个就够。decode 侧不变：每秒仍生成 1000 个 token，同时在生成的仍是约 25 个请求，1 个实例放得下。
 
    </details>
 

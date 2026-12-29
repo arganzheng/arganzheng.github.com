@@ -1,0 +1,37 @@
+# 改前 / 改后 for /versions/tiered-and-shared-kv-cache/2026-12-27/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第三章第 2 节：2000 token 的账"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "拆成「多大、重算多久、取回多久」，逐步给出 320 KiB、3165 TFLOPS、45 µs、89 ms。"
+    why: "每 token 45 µs 是后面所有比较的基准，原文没有算式。"
+  - title: "第三章第 3 节：固定开销"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "拆成三小节：131 个 token 怎样算出、从近到远判断、vLLM 实际做到哪一步。"
+    why: "理想的判断和 vLLM 的实际做法混在一起。"
+  - title: "第四章第 2 节：存"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "新增两张图：四次搬运各由谁动手；一次工具调用前后 5 个块在哪。"
+    why: "全是文字，看不出数据怎样走，也没有把第二章的智能体例子接上。"
+  - title: "第四章第 3 节：找"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "四种查找结果单独成表，再给代码；说明二级层的查找也在后台做。"
+    why: "四种结果只写在代码注释里，RETRY 和 HIT_PENDING 分不清。"
+  - title: "第四章第 4 节：取"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "新增三次查找的格子图；更正为查三次：第 1 次只知道「还没查完」，第 2 次才开始搬 b5（tiering/manager.py:724-812、tiering/fs/manager.py:199-203、async_lookup.py:146-180）。"
+    why: "原文写两次就能取到，和源码不符。"
+  - title: "第五章第 1 节：怎样认出同一段前缀"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "新增共享目录图：三个实例，谁能命中谁；一块一个文件，里面依次放各 Worker 的片。"
+    why: "文字说「目录名不同就各存各的」，看不出目录和文件长什么样。"
+removed:
+  - item: "先量化再换出；一步之内同步取完"
+    status: "挪走"
+    to: "各自小节的提示块"
+    why: "旁支"

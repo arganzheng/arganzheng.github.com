@@ -1,0 +1,74 @@
+# 改前 / 改后 for /versions/kv-cache-memory-core/2026-12-26/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 3 节：核心数据结构"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "拆成「有哪些对象，谁引用谁」「block_id 怎样对上显存」「代入例子：一个请求要几个 block」三小节，例子每步写出算式。"
+    why: "一节里连着讲对象关系、显存地址和容量计算三件事。"
+  - title: "第三章第 1 节：BlockPool 与 allocate_slots()"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "拆成 BlockPool、五段、五种场景三小节。两处更正：① comp 与 new_comp 的说明原来写反，computed 是请求以前算过的，new_computed 是本次 Prefix Cache 命中的（kv_cache_manager.py:480 起的 Blocks layout 注释）；② 场景 4（EAGLE，K=3）原来写 new=1、lookahead=3，改成 new=4、lookahead=3：待验证的 draft token 已经算在 num_new_tokens 里，lookahead 是 draft 模型自己写 KV 要的位置（config/vllm.py:713-726、scheduler.py:923）。配图同步改。"
+    why: "五段的含义和五种场景混在一起讲；两处与 v0.35.0 源码不符。"
+  - title: "第三章第 4 节：归还与复用"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "拆成「归还时排到队列的哪一头」「驱逐」「ref_cnt」三小节；「归还触发与后果」表换成「三种去向」表；KV 用量放进单独的提示块；Java 参照缩短，移到节末。"
+    why: "归还、驱逐、引用计数交替出现，看不出一个 block 归还以后会去哪。"
+  - title: "第四章第 1 节：block hash 与 extra_keys"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "拆成「为什么要把前面的 block 也算进 hash」「hash 由三样东西算出」「什么时候算、什么时候登记」；extra_keys 改成表；hash 函数的选择、一个 hash 挂多个 block 放进提示块。更正：LoRA 的 extra key 是名字和路径，不只是名字（kv_cache_utils.py:647）。"
+    why: "extra_keys 的四种来源挤在一个长段里；LoRA 一项与源码不符。"
+  - title: "第四章第 2 节：find_longest_cache_hit"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "拆成查找过程、规则一（最后一个 token 要重算）、规则二（命中的 block 也占空闲容量），两条规则都代入数字。"
+    why: "两条规则夹在源码说明里，没有例子。"
+  - title: "第四章第 6 节：命中率为什么会塌"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "五种原因各成一小节；轮转访问补一张 LRU 图和一次计算：KV 池装得下 40 份文档，轮流用 64 份，命中率接近 0，不是 60%。"
+    why: "五段加粗开头的长文字；「差一份就全不命中」光靠文字想不出来。"
+  - title: "第五章第 2、3 节：分组，各组怎样分 block"
+    old: c7-old.webp
+    new: c7-new.webp
+    what: "第 2 节拆成「为什么要分组」「Gemma-3-27B 分成 7 组」「页大小不同时怎样统一」；第 3 节按图里的 T2 算出跳过 257 个 token、归还 4 个 block、剩 5 个；在途 token 放进提示块。"
+    why: "规则和例子混写；释放几个 block 只有结论，没有算式。"
+  - title: "第五章第 4 节：混合模型的 Prefix Cache 命中"
+    old: c8-old.webp
+    new: c8-new.webp
+    what: "拆成五小节：各组要哪些 block、怎样对齐、滑窗组留哪两处、三个请求的例子、为什么先被驱逐。B 为什么一个也没命中分三步写出。"
+    why: "一节连着讲查找、保留策略、例子和驱逐；B 命中 0 是最难懂的地方。"
+  - title: "第五章第 5 节：Gemma-3-27B 算账"
+    old: c9-old.webp
+    new: c9-new.webp
+    what: "先逐步推出 513 个和 17 个 block，再给对比表；读长 prompt 时要 273 个 block 单独成一小节，写出算式；gpt-oss 放进提示块。"
+    why: "表里直接出现结果，17 和 273 从哪来要读者自己推。"
+  - title: "第六章第 2 节：MLA"
+    old: c10-old.webp
+    new: c10-new.webp
+    what: "拆成「存 576 维 latent」「吸收」「压缩了多少」。吸收分三步推导，补一张朴素做法与吸收的对照图；补上 V 一侧怎样处理；vLLM 的实现和位置信息单独存放的原因放进提示块。"
+    why: "吸收只有一条公式，看不出省在哪里。"
+  - title: "第六章第 3 节：KV 量化"
+    old: c11-old.webp
+    new: c11-new.webp
+    what: "原 3.2 拆成「scale 起什么作用」和「scale 从哪来、存在哪」，两种 scale 用一张表对比，后面的小节顺延；结构与数值两种手段叠加缩小 16 倍的计算移到算账小节末尾，分步写出。"
+    why: "作用、来源、存放位置写在一节里；16 倍原来放在 MLA 一节，那时还没有讲量化。"
+removed:
+  - item: "「归还触发与后果」表"
+    status: "合并"
+    to: "第三章 4.1「三种去向」表"
+    why: "按 block 的去向列更直接"
+  - item: "Java 参照里关于 KV 用量的一段"
+    status: "挪走"
+    to: "同一节的单独提示块"
+    why: "与 Java 类比无关"
+  - item: "hash 函数返回类型、NONE_HASH 起点、重复 block 不去重"
+    status: "挪走"
+    to: "第四章第 1 节的两个提示块"
+    why: "旁支，不影响理解命中"
+  - item: "MLA 一节的「三层叠起来缩小 16 倍」"
+    status: "挪走"
+    to: "第六章 3.5 末尾"
+    why: "要先讲完量化才能算"

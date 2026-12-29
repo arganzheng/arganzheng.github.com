@@ -4,7 +4,7 @@ series: deep-dive-into-vllm
 title: 大模型推理系统揭秘（15）：硬件形态的扩展：Platform 与硬件插件
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-26
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-26**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0（2026-12-07）与 vllm-ascend v0.35.0rc1（2026-12-22）发布于本文日期之后。
@@ -111,17 +111,14 @@ sequenceDiagram
     Core->>Core: update_from_output()：更新请求状态、释放块
 ```
 
-在这条路径中：
+图里的模块按「碰不碰芯片」分成两组：
 
-- API 层不关心设备；
-- Engine 不关心设备；
-- Scheduler 不关心设备；
-- KV Cache Manager 不关心设备，它只管块号；
-- Worker 负责设备生命周期；
-- Attention Backend 负责关键的 attention 实现；
-- Platform 负责能力查询、扩展加载和平台组件选择，图里没有画它，因为它不在请求的数据路径上，只在启动时决定上面每个框用哪个类。
+- **不关心设备**：API Server、Engine、Scheduler、KV Cache Manager。它们只处理请求、token 数和块号。
+- **和设备打交道**：Worker 负责设备生命周期，Attention Backend 负责关键的 attention 实现。
 
-这就是硬件解耦真正想要达到的效果：
+图里没有画 Platform，因为它不在请求的数据路径上。它在启动时决定上面每个框用哪个类，也负责能力查询和扩展加载。
+
+硬件解耦要达到的效果就是：
 
 > **上层流程保持稳定，底层实现可以替换。**
 
@@ -182,7 +179,7 @@ Table: 硬件抽象里的对象及其生命周期
 | 二 | 原则 | 硬件适配不能污染 Serving 核心：反例与原则 |
 | 三 | Platform 的解析 | 启动时怎样从内置平台和插件里选出 `current_platform` |
 | 四 | Platform 的接口 | 换 Worker、换通信实现、检查配置、回答能力 |
-| 五 | kernel 的平台分派 | Attention Backend 的选择、平台算子库、CustomOp、模型的平台目录 |
+| 五 | kernel 的平台分派 | Attention Backend 的选择、平台算子库、CustomOp、模型的平台目录、各平台对照 |
 | 六 | 硬件插件 | entry point、最少要实现的类、主仓库与插件的分工 |
 | 七 | 昇腾插件 | 平台识别、Worker 与设备生命周期、Attention Backend、KV Cache、算子、量化、通信 |
 | 八 | 插件的边界 | 插件给主仓库打的补丁：打在哪里、为什么、什么时候能删 |
@@ -194,70 +191,58 @@ Table: 本文的章节安排
 
 ## 二、原则：Serving 核心不认芯片
 
-**反例**：假设 Scheduler 需要根据硬件特性决定是否允许某种调度策略，于是代码变成：
+### 1. 反例：核心里按芯片写分支
 
-```python title="反例：Scheduler 里按硬件分支"
+假设 Scheduler 要根据硬件特性决定是否允许某种调度策略，KV Cache 管理器要按设备分配显存，最直接的写法是加 `if`：
+
+```python title="反例：Scheduler 和 KV Cache 管理器里按硬件分支"
+# Scheduler
 if is_cuda():
     ...
 elif is_ascend():
     ...
 elif is_rocm():
     ...
-```
 
-KV Cache 管理器也出现类似判断：
-
-```python title="反例：KV Cache 管理器里按硬件分支"
+# KV Cache 管理器
 if is_cuda():
     allocate_cuda_blocks()
 elif is_ascend():
     allocate_npu_blocks()
 ```
 
-Attention、通信、量化和模型执行路径中也不断加入类似分支。
+Attention、通信、量化里也会各来一份。芯片只有一两种时看不出问题，再加一种就不一样了：
 
-一开始，这种方式看起来很直接。但随着硬件类型增加，问题会迅速暴露：
+![按芯片写分支与收进 Platform 的对比：左边五个模块各有一排 if，加一种芯片要改五处；右边 Scheduler 和 KVCacheManager 不碰芯片，其余模块问 current_platform，加一种芯片只多一份平台实现](/img/in-post/hardware-shapes-platform-and-plugins-branches.svg)
 
-- 调度逻辑开始依赖具体设备名称；
-- KV Cache 管理器需要理解不同设备的内存模型；
-- 模型执行器被迫维护多套硬件分支；
-- 每加入一种芯片，都要修改多个核心模块；
-- 不同硬件分支之间逐渐产生行为差异；
-- 测试矩阵从“功能 × 模型”膨胀为“功能 × 模型 × 芯片”。
+**说明**：
 
-最终，Serving 核心不再是一个与硬件无关的调度系统，而变成了各种硬件特殊情况的集合。
+- **左边是「模块 × 芯片」的一张表**。加一种芯片就多一列，每个模块都要改，而且改的人要同时懂调度、显存和这块芯片。
+- **测试也跟着乘一遍**：从「功能 × 模型」变成「功能 × 模型 × 芯片」。各分支由不同的人维护，行为还会慢慢变得不一样。
+- **右边只多一份平台实现**，五个模块都不用改。
 
-因此，硬件适配首先是一条架构原则：
+所以硬件适配首先是一条架构原则：
 
 > **硬件适配不能污染上层 Serving 逻辑。**
 
-[《Scheduler》](/scheduler-batch-and-fairness.html)里讲的 Scheduler 关心的是：
+### 2. 每个模块只管自己的事
 
-- 当前请求需要执行多少 token；
-- 当前 batch 还有多少计算预算；
-- 哪些请求应该继续 decode；
-- 哪些请求应该被抢占或延迟。
+右边那种写法能成立，是因为 Scheduler 和 KV Cache Manager 本来就用不到芯片信息：
 
-[《KV Cache》](/kv-cache-memory-core.html)里讲的 KV Cache Manager 关心的是：
+| 模块 | 它要回答的问题 | 用到的信息 |
+|---|---|---|
+| Scheduler（[《Scheduler》](/scheduler-batch-and-fairness.html)） | 哪些请求继续 decode，哪些被抢占或延迟；每个请求这一步算多少 token | token 预算、请求状态 |
+| KVCacheManager（[《KV Cache》](/kv-cache-memory-core.html)） | 哪些 block 已分配、哪些可以复用；prefix cache 是否命中；显存不足时回收或换出哪些 | block 的编号、数量和 hash |
+| Model Executor | 模型的各层怎样执行 | 层的结构、输入张量 |
+| 硬件平台层 | 设备、算子、通信、数据类型和内存怎样实现 | 芯片型号、运行时、算子库 |
 
-- KV Cache 被划分成多少个 block；
-- 哪些 block 已经分配；
-- 哪些 block 可以复用；
-- prefix cache 是否命中；
-- 显存不足时如何回收或换出。
+Table: 各模块要回答的问题和用到的信息
 
-这些模块应该依赖的是抽象能力，而不是具体芯片：
+只有最后一行要知道芯片是什么。
 
-- **Scheduler**
-  - 只关心 token 预算、请求状态和执行资源
-- **KVCacheManager**
-  - 只关心 block、容量、分配和回收
-- **Model Executor**
-  - 只关心模型层如何执行
-- **硬件平台层**
-  - 负责设备、算子、通信、数据类型和内存实现
+### 3. 依赖方向：核心只依赖 Platform
 
-理想的依赖关系如下：
+把最后一行单独抽成一层，依赖关系是这样：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 230}}}%%
@@ -283,23 +268,18 @@ graph TD
     style PLATFORM fill:#fff4d6,stroke:#d99a00
 ```
 
-上层只需要提出类似的问题：
+核心向 Platform 提问，问的是能力，不是芯片的名字：
 
-- 当前设备是什么类型？
-- 支持哪些数据类型？
-- 支持 FP8 或其他量化格式吗？
-- 使用哪个 Attention Backend？
-- 集合通信由哪个实现负责？
-- 需要加载哪些平台扩展？
+| 核心可以问 | 核心不该问 |
+|---|---|
+| 支持哪些数据类型，能不能用 FP8 等量化格式 | 这是 NVIDIA GPU、AMD GPU，还是昇腾 NPU |
+| 用哪个 Attention Backend | 具体 kernel 在哪个动态库里 |
+| 集合通信由哪个类负责 | 底下是 NCCL、RCCL 还是 HCCL |
+| 要加载哪些平台扩展 | 底层用 CUDA、HIP 还是 CANN |
 
-它不应该关心：
+Table: 核心代码可以问和不该问的问题
 
-- 这是 NVIDIA GPU、AMD GPU，还是昇腾 NPU？
-- 底层使用 CUDA、HIP 还是 CANN？
-- 具体 kernel 是哪个动态库？
-- 通信实现是 NCCL、RCCL（ROCm Communication Collectives Library，AMD 上的 NCCL 移植版）还是 HCCL（Huawei Collective Communication Library，昇腾的集合通信库）？
-
-这些问题应该由平台层回答。
+[RCCL](# "tip: ROCm Communication Collectives Library，AMD 上的 NCCL 移植版")、[HCCL](# "tip: Huawei Collective Communication Library，昇腾的集合通信库") 和 NCCL 是三家各自的集合通信库。右边一列都由平台层回答。
 
 ## 三、Platform 的解析：启动时认出当前平台
 
@@ -307,13 +287,19 @@ graph TD
 
 ### 1. 候选全部探测一遍，再选一个
 
+#### 1.1 什么时候解析：第一次访问时
+
 后续代码不到处判断设备类型，而是统一读取：
 
 ```python title="统一读取 current_platform"
 from vllm.platforms import current_platform
 ```
 
-`current_platform` 不是导入时就有的变量。`vllm/platforms/__init__.py` 用模块级的 `__getattr__` 拦下第一次访问，那时才去解析：
+`current_platform` 不是导入时就有的变量。`vllm/platforms/__init__.py` 用模块级的 `__getattr__` 拦下第一次访问，那时才去解析。
+
+推迟到这时，是因为插件的平台类要先 `from vllm.platforms import Platform` 才能继承它。如果一导入 `vllm.platforms` 就解析，插件还没加载，就会选错平台。这个原因写在 `__getattr__` 的注释里。
+
+#### 1.2 怎样选：全部探测，插件优先
 
 ```python title="vllm/platforms/__init__.py：解析当前平台（节选）"
 builtin_platform_plugins = {
@@ -347,31 +333,53 @@ def resolve_current_platform_cls_qualname() -> str:
     return platform_cls_qualname
 ```
 
+每个候选都是一个函数，认出自己就返回平台类的全名字符串，否则返回 `None`。内置五个的判断依据：
+
+| 候选 | 怎样判断 |
+|---|---|
+| `tpu` | 能不能 `import libtpu` |
+| `cuda` | 用 NVML 数到的 GPU 大于 0 |
+| `rocm` | 用 `amdsmi` 数到的 GPU 大于 0 |
+| `xpu` | `torch.xpu.is_available()` |
+| `cpu` | `VLLM_TARGET_DEVICE` 是 `cpu`，或 vLLM 的版本号里有 `cpu`，或在 macOS 上 |
+
+Table: 内置五个平台的探测依据
+
 **说明**：
 
-- **每个候选都是一个函数**，返回平台类的全名字符串，或者 `None` 表示「不是我」。内置五个的判断依据：`tpu` 看能否 `import libtpu`；`cuda` 用 NVML 数 GPU；`rocm` 用 `amdsmi` 数 GPU；`xpu` 看 `torch.xpu.is_available()`；`cpu` 看 `VLLM_TARGET_DEVICE`、vLLM 的版本号里有没有 `cpu`、是不是 macOS。
-- **函数只返回字符串**，不 import 平台类，更不初始化设备。全部探测完、选定之后，才 `resolve_obj_by_qualname()` import 那一个类并实例化。
 - **选择规则**：插件命中就用插件，内置的即使也命中也让位；同一类里命中两个直接报错，不猜。
+- **候选函数只返回字符串**，不初始化设备。选定之后，才由 `resolve_obj_by_qualname()` import 那一个类并实例化。
 
-四台机器上的结果：
+#### 1.3 四台机器上的结果
 
 ![四台机器上平台怎样选出来：只有 cuda 命中用 CudaPlatform；只有昇腾插件命中用 NPUPlatform；cuda 和昇腾插件都命中时插件优先；两个插件都命中报 RuntimeError](/img/in-post/hardware-shapes-platform-resolve.svg)
 
-**说明**：第三列是一台装了 vllm-ascend 的 NVIDIA 服务器。vllm-ascend 的 `register()` 不检查设备，直接返回 `"vllm_ascend.platform.NPUPlatform"`，于是插件命中，CUDA 让位，这台机器会被当成昇腾来用，在 Worker 初始化设备时失败。所以平台插件应该只装在对应的机器上；需要临时禁用时，用 `VLLM_PLUGINS` 环境变量列出允许加载的插件名。
+**说明**：
+
+- **第三列是一台装了 vllm-ascend 的 NVIDIA 服务器**。vllm-ascend 的 `register()` 不检查设备，直接返回 `"vllm_ascend.platform.NPUPlatform"`。于是插件命中，CUDA 让位，这台机器被当成昇腾来用，到 Worker 初始化设备时失败。
+- **所以平台插件应该只装在对应的机器上**。要临时禁用，用 `VLLM_PLUGINS` 环境变量列出允许加载的插件名。
 
 ### 2. 每个进程各解析一次
 
+`current_platform` 是一个进程里的全局变量，不在进程之间共享。API Server、EngineCore 和每个 Worker 进程各解析一次，各有一份：
+
+- **主进程里的那一份**用来回答配置问题，例如填哪个 Worker 类、支不支持某种量化。
+- **Worker 进程里的那一份**才真正用在设备上，例如选 Attention Backend、建通信组。
+
+核心代码不需要知道它背后是内置平台还是插件平台。
+
 > [!NOTE] Java 经验参照：服务发现，但解析本身有副作用
 >
-> 「探测几个候选、按规则选一个、结果存成一个全局入口」，形状上就是 ServiceLoader 加一个单例持有者。两处差别需要留意。第一，**解析这件事本身有副作用**：选中之后要 import 平台类，这往往意味着导入该平台的运行时；CUDA 平台的模块一被导入就会加载 `vllm._C_stable_libtorch`，XPU 平台的模块会导入 `vllm_xpu_kernels`。所以「查一下当前是什么平台」这种看起来只读的调用，可能顺带把一堆东西装进当前进程，它在什么时机被第一次调用是有讲究的，不能像读一个配置项那样随手调。第二，**它不是进程间共享的单例**：主进程和每个 Worker 进程各解析一次，各自持有自己那一份；主进程那一份只用来回答配置问题，真正在设备上干活的是 Worker 里的那一份。把它当成「全局一个」来推理，就会在多进程启动顺序上得出错误结论。
-
-延迟到第一次访问才解析还有一个原因，写在 `__getattr__` 的注释里：插件的平台类要 `from vllm.platforms import Platform` 才能继承它，如果导入 `vllm.platforms` 时就解析，插件还没加载，就会选错平台。
-
-所以 `current_platform` 是运行时平台选择的统一出口。它背后可能是内置平台，也可能是通过插件机制注册的 Out-of-Tree 平台，核心代码不需要知道是哪一种。
+> 「探测几个候选、按规则选一个、结果存成一个全局入口」，形状上就是 ServiceLoader 加一个单例持有者。有两处差别：
+>
+> - **解析有副作用**：选中之后要 import 平台类，会带进该平台的运行时。CUDA 平台的模块一被导入就加载 `vllm._C_stable_libtorch`，XPU 平台的模块会导入 `vllm_xpu_kernels`。所以「查一下当前是什么平台」不是只读调用，不能像读一个配置项那样随手调。
+> - **它不是进程间共享的单例**：把它当成「全局一个」来推理，就会在多进程启动顺序上得出错误结论。
 
 ## 四、Platform 的接口：换类、改配置、查能力
 
 ### 1. current_platform 的几条路径
+
+#### 1.1 五条并行的路径
 
 `current_platform` 选定之后，核心代码在不同地方、不同时机向它提问。这些提问构成几条并行的路径：
 
@@ -402,7 +410,11 @@ graph TD
     WORKER --> DEVICE["<b>Worker 类</b><br/>• 设备初始化<br/>• 内存管理<br/>• 执行上下文"]
 ```
 
-Attention 和 kernel 两条路径在第五章讲，本章讲其余三条。`interface.py` 里 `Platform` 有一百多个方法和属性，按作用可以分成三类：
+Attention 和 kernel 两条路径在第五章讲，本章讲其余三条。
+
+#### 1.2 接口上的三类方法
+
+`interface.py` 里 `Platform` 有一百多个方法和属性，按作用可以分成三类：
 
 | 类别 | 做什么 | 例子 | 谁在什么时候调用 |
 |---|---|---|---|
@@ -413,10 +425,6 @@ Attention 和 kernel 两条路径在第五章讲，本章讲其余三条。`inte
 Table: Platform 接口的三类方法
 
 返回类名而不是返回对象，是为了让平台模块不必在被问到之前就 import 这些类：Worker 类只在 Worker 进程里导入，主进程永远不碰它。
-
-下图是这几条路径对应的方法：
-
-![current_platform 的多路派发](/img/in-post/hardware-abstraction-platform-dispatch.svg)
 
 ### 2. 换 Worker：在配置检查里填 worker_cls
 
@@ -439,24 +447,7 @@ def check_and_update_config(cls, vllm_config: VllmConfig) -> None:
 
 这个函数同时是平台改配置的地方。不支持的选项在这里报错或改掉，第九章第 3 节的「提前失败」就靠它。
 
-把这几条路径落到 v0.35.0 的内置平台和 vllm-ascend 上，每个扩展点分别由谁实现，可以对照下表（Attention 一列只列 `get_attn_backend_cls()` 最常返回的几种）：
-
-| 后端 | Platform 类 | Worker / ModelRunner | Attention Backend | `import_kernels()` 加载 | Device Communicator |
-|---|---|---|---|---|---|
-| CUDA | `CudaPlatform`（`cuda.py`，按 <span class="inline-tip" data-tip="NVIDIA Management Library：查询 GPU 状态与拓扑的管理库">NVML</span> 可用性选 `NvmlCudaPlatform` / `NonNvmlCudaPlatform`） | `gpu_worker.Worker` + `GPUModelRunner`（`v1/worker/gpu/model_runner.py`） | FlashAttention / FlashInfer / Triton 等，按 compute capability 与配置排优先级 | `_C_stable_libtorch`、`_moe_C_stable_libtorch` | `CudaCommunicator`（NCCL） |
-| ROCm | `RocmPlatform`（`rocm.py`） | 复用 `gpu_worker.Worker` + `GPUModelRunner` | `ROCM_ATTN` / `ROCM_AITER_FA` / `ROCM_AITER_UNIFIED_ATTN` / `TRITON_ATTN` 等 | `_C`、`_moe_C_stable_libtorch`，再加 `_rocm_C` | 复用 `CudaCommunicator`（底层为 RCCL） |
-| CPU | `CpuPlatform`（`cpu.py`；AMD Zen 且装了 zentorch 时用子类 `ZenCpuPlatform`） | `CPUWorker` + `CPUModelRunner`（`v1/worker/cpu/`） | `CPU_ATTN`；MLA 模型用 `CPU_MLA` / `AMX_MLA` | `_C`（按 AVX2 / AVX512 选库） | `CpuCommunicator` |
-| XPU | `XPUPlatform`（`xpu.py`） | `XPUWorker` + `XPUModelRunner` | `FLASH_ATTN` / `TRITON_ATTN` 等；MLA 用 `FLASH_ATTN_MLA` / `TRITON_MLA` | 平台模块开头导入独立包 `vllm_xpu_kernels`；`import_kernels()` 只导入 `_moe_C` | `XpuCommunicator`（XCCL） |
-| TPU | `TpuPlatform`，由独立包 `tpu_inference` 提供，主仓库 `tpu.py` 只做转发 import | 由 `tpu_inference` 提供 | 由 `tpu_inference` 提供 | 无 `_C` 扩展 | 由 `tpu_inference` 提供 |
-| 插件 vllm-ascend | 经 `vllm.platform_plugins` entry point 注册的 `NPUPlatform` | `NPUWorker` + `NPUModelRunner`，分别继承 GPU 的两个类 | `AscendAttentionBackend`、`AscendMLABackend` 等，查表选（第七章第 3 节） | 自己的 `vllm_ascend_C`，延迟到 Worker 里加载；算子靠 `register_oot` 整类替换 | `NPUCommunicator`（HCCL） |
-
-Table: 内置平台与 vllm-ascend 在各扩展点的实现
-
-**说明**：
-
-- ROCm 与 CUDA 共用 Worker、ModelRunner 和 Communicator，差异只落在 Platform 与 kernel 两层。这是“上层稳定、底层替换”做得最彻底的一对。
-- TPU 实际上走的是和插件相同的路径：主仓库只保留一个转发用的 `tpu.py`，真正的实现在 `tpu_inference` 包里。这也说明第六章要讲的 Out-of-Tree 机制并不只是给第三方厂商用的。
-- vllm-ascend 的 Worker 和 ModelRunner 都继承 GPU 的版本，只重写和设备有关的方法。复用多，就要跟着 GPU 版本的内部细节走，第八章会看到这件事的代价。
+各平台填的类：CUDA 和 ROCm 都用 `gpu_worker.Worker`，CPU 用 `CPUWorker`，XPU 用 `XPUWorker`，昇腾用 `NPUWorker`。加上其他几条路径的完整对照，见[第五章第 6 节](#6-对照各平台在扩展点上的实现)。
 
 ### 3. 换通信：返回 Device Communicator 的类名
 
@@ -470,16 +461,18 @@ def get_device_communicator_cls(cls) -> str:
     )
 ```
 
-不同硬件平台分别对接：
+Device Communicator 之外，进程组的 backend 名也来自平台：Worker 初始化分布式环境时，把 `Platform.dist_backend` 传给 `torch.distributed`。各平台的取值：
 
-- NVIDIA GPU：→ `CudaCommunicator` → NCCL
-- AMD GPU：→ 复用 `CudaCommunicator` → RCCL
-- 昇腾 NPU：→ `NPUCommunicator` → HCCL
-- Intel XPU：→ `XpuCommunicator` → XCCL
+| 平台 | Device Communicator | `dist_backend` | 底下的通信库 |
+|---|---|---|---|
+| CUDA | `CudaCommunicator` | `"nccl"` | NCCL |
+| ROCm | 复用 `CudaCommunicator` | `"nccl"` | RCCL |
+| XPU | `XpuCommunicator` | `"xccl"` | XCCL |
+| 昇腾 | `NPUCommunicator` | 不经过这个属性，`NPUWorker` 直接传 `"hccl"` | HCCL |
+
+Table: 各平台的 Device Communicator 与通信库
 
 Serving 核心和模型层只调用 `tensor_model_parallel_all_reduce(x)` 这样的函数，不知道底下是哪个通信库。
-
-Device Communicator 之外，进程组本身的 backend 名也来自平台：`Platform.dist_backend` 属性，CUDA 是 `"nccl"`，XPU 是 `"xccl"`，Worker 初始化分布式环境时把它传给 `torch.distributed`。
 
 ### 4. 查能力：核心只问「有没有」
 
@@ -501,7 +494,9 @@ current_platform.verify_quantization("awq")   # 不支持就抛 ValueError
 
 ### 1. Attention Backend：平台按条件选一个
 
-每个 attention 层在构造时调用 `get_attn_backend()`（`vllm/v1/attention/selector.py`），把 head size、dtype、KV Cache 的 dtype、是否 MLA、是否 sliding window 等打包成 `AttentionSelectorConfig`，交给平台：
+#### 1.1 交给平台的条件：AttentionSelectorConfig
+
+每个 attention 层在构造时调用 `get_attn_backend()`（`vllm/v1/attention/selector.py`）。它把这一层的条件打包成 `AttentionSelectorConfig`，交给平台，换回一个类名：
 
 ```python title="vllm/v1/attention/selector.py：_cached_get_attn_backend（节选）"
 attention_cls = current_platform.get_attn_backend_cls(
@@ -512,20 +507,19 @@ attention_cls = current_platform.get_attn_backend_cls(
 backend = resolve_obj_by_qualname(attention_cls)
 ```
 
-平台在选择 Attention Backend 时，可能需要综合判断：
+平台要综合的条件来自三处：
 
-- 设备类型；
-- GPU compute capability 或 NPU 型号；
-- head size；
-- query 和 KV 的数据类型；
-- KV Cache 的数据类型；
-- 是否使用 MLA；
-- 是否启用 sliding window；
-- 是否是多模态的双向 attention；
-- prefill 和 decode 的执行模式；
-- 当前硬件是否存在对应 kernel。
+| 来自哪里 | 具体条件 |
+|---|---|
+| 模型和这一层的结构 | head size、dtype、是否 MLA、是否稀疏、是否 sliding window、是否多模态的双向 attention |
+| 用户的配置 | KV Cache 的 dtype、block size、是否用 KV connector，以及 `--attention-backend` |
+| 平台自己知道的 | GPU 的 compute capability 或 NPU 型号，对应的 kernel 装没装 |
 
-CUDA 平台的做法是一张优先级表加逐个校验：
+Table: 选 Attention Backend 用到的条件
+
+前两行大多装在 `AttentionSelectorConfig` 里，第三行由平台自己查。
+
+#### 1.2 CUDA 的做法：优先级表加逐个校验
 
 ```python title="vllm/platforms/cuda.py：非 MLA 模型的优先级表与选择（节选）"
 def _get_backend_priorities(use_mla, device_capability, ..., use_non_causal, use_mm_prefix):
@@ -548,9 +542,21 @@ for priority, backend in enumerate(backend_priorities):
 # get_attn_backend_cls 在合法的候选里取优先级最高的；一个都没有时，把各自的原因一起报出来
 ```
 
-H100 上的文本模型，默认顺序是 FlashAttention 第一、FlashInfer 第二；只有 compute capability 10.x 上的 causal attention 才把 FlashInfer 排在最前。排在前面的后端校验不过，就轮到下一个。例如 `--kv-cache-dtype fp8_e5m2`：FlashAttention 的 `supported_kv_cache_dtypes` 只有 `auto`、`float16`、`bfloat16`、`fp8`、`fp8_e4m3`，校验不过；FlashInfer 支持 `fp8_e5m2`，于是选中 FlashInfer。被拒的原因都记在 `invalid_reasons` 里，全部不合法时报错信息逐个列出。
+排在前面的后端校验不过，就轮到下一个。下面是四次选择：
 
-这并不意味着所有平台都必须把选择逻辑写成同样的形式。XPU 和 CPU 平台用的是一串 `if`；昇腾插件用一张以 `(是否 MLA, 是否稀疏, 是否压缩)` 为键的表（第七章第 3 节）。接口只约定输入和输出：给一份 `AttentionSelectorConfig`，返回一个类名。
+![CUDA 平台上四次 attention backend 的选择：H100 文本模型选 FLASH_ATTN；KV Cache 用 fp8_e5m2 时 FLASH_ATTN 校验不过，改选 FLASHINFER；多模态双向 attention 选 TRITON_FLASH_ATTN；B200 上 FLASHINFER 排第一](/img/in-post/hardware-shapes-platform-and-plugins-attn-select.svg)
+
+**说明**：
+
+- **第一列和第四列只差芯片**。H100 上 FlashAttention 排第一；compute capability 10.x 上的 causal attention，FlashInfer 排第一。
+- **第二列只多了一个启动参数**。FlashAttention 的 `supported_kv_cache_dtypes` 只有 `auto`、`float16`、`bfloat16`、`fp8`、`fp8_e4m3`，没有 `fp8_e5m2`；FlashInfer 有，于是选中 FlashInfer。
+- **第三列的表多了一项**。`TRITON_FLASH_ATTN` 只在 H100 这一代、模型用到多模态双向 attention 时才加进来。
+- **被拒的原因都记在 `invalid_reasons` 里**。一个合法的都没有时，报错信息把每个候选的原因逐个列出。
+- **用户指定了 `--attention-backend` 时不走这张表**，只校验那一个，不合法就报错，不会换成别的。
+
+#### 1.3 其他平台：写法不同，接口相同
+
+XPU 和 CPU 平台用的是一串 `if`；昇腾插件用一张以 `(是否 MLA, 是否稀疏, 是否压缩)` 为键的表（第七章第 3 节）。接口只约定输入和输出：给一份 `AttentionSelectorConfig`，返回一个类名。
 
 ### 2. 平台算子库：import_kernels()
 
@@ -570,20 +576,21 @@ def import_kernels(cls) -> None:
         import vllm._moe_C_stable_libtorch  # noqa: F401
 ```
 
-这些扩展可能包含：
+`import` 一个扩展模块，模块里的 `TORCH_LIBRARY` 注册就会把 `torch.ops._C.silu_and_mul` 这样的符号装进 PyTorch。扩展里常见的是 MoE、量化、RMSNorm、RoPE、矩阵乘法和自定义通信的算子。
 
-- MoE 相关算子；
-- 量化相关算子；
-- RMSNorm、RoPE 等基础算子；
-- GEMM 或矩阵乘法优化；
-- 自定义通信算子；
-- 平台专用的运行时扩展。
-
-`import` 一个扩展模块，模块里的 `TORCH_LIBRARY` 注册就会把 `torch.ops._C.silu_and_mul` 这样的符号装进 PyTorch。调用 `import_kernels()` 的是 `vllm/_custom_ops.py`、`vllm/kernels/vllm_c.py` 这些包装模块的开头，谁第一次被导入，谁就触发加载。
+调用 `import_kernels()` 的是 `vllm/_custom_ops.py`、`vllm/kernels/vllm_c.py` 这些包装模块的开头，谁第一次被导入，谁就触发加载。
 
 ### 3. CustomOp：构造时绑定一个 forward
 
-`import_kernels()` 只解决“把 `torch.ops._C.*` 这些符号装进进程”，还没有回答另一个问题：模型层里的一次 `SiluAndMul()(x)`，到底怎么走到不同平台的实现？这一步由 `vllm/model_executor/custom_op.py` 里的 `CustomOp` 基类负责。它的分派不是每次 forward 时做 `if is_cuda()`，而是在构造时一次性完成：先看插件有没有用 `CustomOp.register_oot` 把整个算子类换掉；再由 `dispatch_forward()` 根据 `current_platform` 选定一个 `forward_*` 方法，绑定到 `self._forward_method`，之后 `forward()` 只是转调它：
+#### 3.1 只在构造时选一次
+
+`import_kernels()` 只把 `torch.ops._C.*` 这些符号装进进程。模型层里的一次 `SiluAndMul()(x)` 走到哪个平台的实现，由 `vllm/model_executor/custom_op.py` 里的 `CustomOp` 基类决定。
+
+它不在每次 forward 时做 `if is_cuda()`，而是在构造时选好：
+
+1. `__new__` 先看插件有没有用 `CustomOp.register_oot` 把整个算子类换掉。
+2. `dispatch_forward()` 再根据 `current_platform` 选定一个 `forward_*` 方法，绑定到 `self._forward_method`。
+3. 之后 `forward()` 只是转调它。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
@@ -618,9 +625,33 @@ flowchart TB
 
 **说明**：
 
-- **默认实现**：`forward_hip` 默认直接转调 `forward_cuda`，因为 vLLM 假设 HIP 编译出的 `_C` 扩展与 CUDA 版本接口相同；`forward_cpu` / `forward_tpu` / `forward_xpu` / `forward_oot` 默认都退回 `forward_native`，也就是“没有专用 kernel 就用纯 PyTorch 跑”。各平台只需要重写自己有专用实现的那一个方法：以 `SiluAndMul` 为例，`forward_xpu` 被重写为转调 `forward_cuda`（XPU 的 `vllm_xpu_kernels` 也提供了 `_C`），`forward_cpu` 只在 PowerPC 上走 `_C`、其余架构走 native。
-- **插件的两种介入方式**：粗粒度的 `register_oot` 整类替换，或者细粒度地只实现 `forward_oot`。vllm-ascend 两种一起用：`AscendSiluAndMul` 继承 `SiluAndMul`，用 `register_oot` 替换它，类里只重写 `forward_oot`，调用 `torch_npu.npu_swiglu(x)`。这两个钩子都在主仓库里，插件不必改 `dispatch_forward()`。
-- **算子是否启用**：由 `compilation_config.custom_ops` 控制，禁用时一律走 `forward_native`，让 `torch.compile` 有机会把它和相邻算子融合。这个开关与 `CustomOp.register` 的登记方式属于模型的算子层，在[《模型形态的扩展》第五章第 1 节](/model-shapes-registration-kv-specs-and-kernels.html#1-三个入口)里讲；本篇只关心启用时按平台选哪个方法。
+- **`forward_hip` 默认转调 `forward_cuda`**，因为 vLLM 假设 HIP 编译出的 `_C` 扩展与 CUDA 版本接口相同。
+- **其他平台默认退回 `forward_native`**，也就是没有专用 kernel 就用纯 PyTorch 跑。各平台只需要重写自己有专用实现的那一个方法。
+
+> [!NOTE] 算子也可以被禁用
+>
+> 上面讲的是算子启用时。算子是否启用由 `compilation_config.custom_ops` 控制，禁用时一律走 `forward_native`，让 `torch.compile` 有机会把它和相邻算子融合。这个开关与 `CustomOp.register` 的登记方式属于模型的算子层，在[《模型形态的扩展》第五章第 1 节](/model-shapes-registration-kv-specs-and-kernels.html#1-三个入口)里讲。
+
+#### 3.2 例子：SiluAndMul 在五个平台上
+
+模型代码都是同一行 `SiluAndMul()`，构造出来的结果不同：
+
+| 平台 | 构造出的类 | 绑定的方法 | 最后执行 |
+|---|---|---|---|
+| CUDA | `SiluAndMul` | `forward_cuda` | `torch.ops._C.silu_and_mul` |
+| ROCm | `SiluAndMul` | `forward_hip`，转调 `forward_cuda` | HIP 编译的 `torch.ops._C.silu_and_mul` |
+| XPU | `SiluAndMul` | `forward_xpu`，重写为转调 `forward_cuda` | `vllm_xpu_kernels` 提供的 `torch.ops._C.silu_and_mul` |
+| CPU | `SiluAndMul` | `forward_cpu` | PowerPC 上走 `_C`，其余架构走 `forward_native` |
+| 昇腾 | `AscendSiluAndMul` | `forward_oot` | `torch_npu.npu_swiglu(x)` |
+
+Table: 同一个 SiluAndMul 在五个平台上的分派
+
+最后一行就是插件的两种介入方式，vllm-ascend 一起用：
+
+- **换掉整个类**：`register_oot` 用 `AscendSiluAndMul` 替换 `SiluAndMul`，前者继承后者。
+- **只换 forward**：类里只重写 `forward_oot`。
+
+这两个钩子都在主仓库里，插件不必改 `dispatch_forward()`。
 
 ### 4. 模型目录：少数模型按平台各写一份
 
@@ -643,39 +674,48 @@ Table: vllm/models 下各模型的平台子目录（v0.35.0，共 21 个模型�
 
 ### 5. 为什么 Attention 要单独做选择
 
-Attention 之所以单独做一层选择，不只是因为它名字特殊，而是因为它同时具备三个特点：
+Attention 和 RMSNorm 这样的普通算子，都按平台换实现，但选法不同：
 
-1. **计算量大**：Attention 是推理性能的关键组成部分；
-2. **硬件敏感**：不同设备对矩阵乘法、稀疏访问、KV Cache 读取的优化方式不同；
-3. **场景复杂**：prefill、decode、paged KV Cache、MLA、不同 head size 和不同数据类型，都可能影响最优实现。
+| | Attention | RMSNorm、RoPE、激活函数等 |
+|---|---|---|
+| 一个平台上有几份实现 | 多份，CUDA 上有 FlashAttention、FlashInfer、Triton、FlexAttention 等 | 通常一份 |
+| 选哪份取决于什么 | 芯片，再加 head size、KV Cache 的 dtype、是否 MLA 等运行配置 | 只取决于平台 |
+| 谁来选 | `get_attn_backend_cls()`，逐个校验 | `CustomOp`，构造时按平台绑定 |
 
-因此，Attention 往往需要根据运行配置动态选择后端。例如，同一块 H100 上：
+Table: Attention 与普通算子的选法对比
 
-- **BF16、常见 head size**：FlashAttention
-- **KV Cache 用 `fp8_e5m2`**：FlashAttention 校验不过，换成 FlashInfer
-- **多模态的双向 attention**：排在最前的是 `TRITON_FLASH_ATTN`
-- **特殊模型结构或前面都不满足**：Triton 或 FlexAttention
+Attention 会有这么多份实现，有三个原因：
 
-而 RMSNorm、RoPE 等算子，平台通常只有一份实现，`CustomOp` 在构造时按平台绑定就够了，不需要像 Attention 一样根据大量运行时条件选择。
+1. **计算量大**：它是推理性能的关键部分，值得为一种情况专门写一个 kernel。
+2. **硬件敏感**：不同设备对矩阵乘法、稀疏访问、KV Cache 读取的优化方式不同。
+3. **场景复杂**：prefill、decode、paged KV Cache、MLA、不同的 head size 和数据类型，都可能影响哪一份最快，甚至能不能跑。
 
-所以，Attention 的选择可以看作：
+同一块 H100，只改一个 `--kv-cache-dtype`，选中的后端就变了（本章 1.2 的例子）。所以光知道平台不够，必须看运行配置。
 
-> **性能关键路径上的动态决策机制。**
+### 6. 对照：各平台在扩展点上的实现
 
-而 `import_kernels()` 和 `CustomOp` 更像是：
+到这里，换 Worker、换通信、换 kernel 的几条路径都讲过了。落到 v0.35.0 的内置平台和 vllm-ascend 上，每个扩展点由谁实现，见下表（Attention 一列只列最常返回的几种）：
 
-> **平台级实现的加载和绑定机制。**
+| 后端 | Platform 类 | Worker / ModelRunner | Attention Backend | `import_kernels()` 加载 | Device Communicator |
+|---|---|---|---|---|---|
+| CUDA | `CudaPlatform`（`cuda.py`，按 <span class="inline-tip" data-tip="NVIDIA Management Library：查询 GPU 状态与拓扑的管理库">NVML</span> 可用性选 `NvmlCudaPlatform` / `NonNvmlCudaPlatform`） | `gpu_worker.Worker` + `GPUModelRunner`（`v1/worker/gpu/model_runner.py`） | FlashAttention / FlashInfer / Triton 等，按 compute capability 与配置排优先级 | `_C_stable_libtorch`、`_moe_C_stable_libtorch` | `CudaCommunicator`（NCCL） |
+| ROCm | `RocmPlatform`（`rocm.py`） | 复用 `gpu_worker.Worker` + `GPUModelRunner` | `ROCM_ATTN` / `ROCM_AITER_FA` / `ROCM_AITER_UNIFIED_ATTN` / `TRITON_ATTN` 等 | `_C`、`_moe_C_stable_libtorch`，再加 `_rocm_C` | 复用 `CudaCommunicator`（底层为 RCCL） |
+| CPU | `CpuPlatform`（`cpu.py`；AMD Zen 且装了 zentorch 时用子类 `ZenCpuPlatform`） | `CPUWorker` + `CPUModelRunner`（`v1/worker/cpu/`） | `CPU_ATTN`；MLA 模型用 `CPU_MLA` / `AMX_MLA` | `_C`（按 AVX2 / AVX512 选库） | `CpuCommunicator` |
+| XPU | `XPUPlatform`（`xpu.py`） | `XPUWorker` + `XPUModelRunner` | `FLASH_ATTN` / `TRITON_ATTN` 等；MLA 用 `FLASH_ATTN_MLA` / `TRITON_MLA` | 平台模块开头导入独立包 `vllm_xpu_kernels`；`import_kernels()` 只导入 `_moe_C` | `XpuCommunicator`（XCCL） |
+| TPU | `TpuPlatform`，由独立包 `tpu_inference` 提供，主仓库 `tpu.py` 只做转发 import | 由 `tpu_inference` 提供 | 由 `tpu_inference` 提供 | 无 `_C` 扩展 | 由 `tpu_inference` 提供 |
+| 插件 vllm-ascend | 经 `vllm.platform_plugins` entry point 注册的 `NPUPlatform` | `NPUWorker` + `NPUModelRunner`，分别继承 GPU 的两个类 | `AscendAttentionBackend`、`AscendMLABackend` 等，查表选（第七章第 3 节） | 自己的 `vllm_ascend_C`，延迟到 Worker 里加载；算子靠 `register_oot` 整类替换 | `NPUCommunicator`（HCCL） |
 
-两者都属于硬件适配，但解决的问题不同。
+Table: 内置平台与 vllm-ascend 在各扩展点的实现
+
+**说明**：
+
+- **ROCm 与 CUDA 共用 Worker、ModelRunner 和 Communicator**，差异只落在 Platform 与 kernel 两层。这是「上层稳定、底层替换」做得最彻底的一对。
+- **TPU 走的是和插件相同的路径**：主仓库只保留一个转发用的 `tpu.py`，真正的实现在 `tpu_inference` 包里。可见第六章要讲的 Out-of-Tree 机制并不只给第三方厂商用。
+- **vllm-ascend 的 Worker 和 ModelRunner 都继承 GPU 的版本**，只重写和设备有关的方法。复用多，就要跟着 GPU 版本的内部细节走，第八章会看到这件事的代价。
 
 ## 六、硬件插件：实现放在主仓库之外
 
-如果每接入一种硬件，都必须修改 vLLM 主仓库，那么硬件生态很容易受到两个问题限制：
-
-- 主仓库需要长期维护大量平台代码；
-- 硬件厂商无法独立发布适配版本。
-
-因此，vLLM 支持 Out-of-Tree（OOT，树外）适配：
+如果每接入一种硬件都要改 vLLM 主仓库，主仓库就得长期维护大量平台代码，硬件厂商也没法按自己的节奏发版。因此，vLLM 支持 Out-of-Tree（OOT，树外）适配：
 
 > **主仓库提供稳定的扩展接口，第三方通过独立包实现具体平台。**
 
@@ -743,7 +783,18 @@ def register():
 
 Table: 平台插件至少要实现的部分（vLLM v0.35.0 `docs/design/plugin_system.md`）
 
-此外还有一组可选的扩展点：MoE 后端（`get_moe_backends()`）、Triton kernel 替换（`register_triton_kernel_overrides()`）、KV Cache 的分组与布局（`get_kv_cache_config_builder_cls()`）、图捕获的类与档位（`get_static_graph_wrapper_cls()`、`get_*_cudagraph_capture_grid()`）、EPLB 的策略与通信（`check_and_update_eplb_config()`）、LoRA（`get_punica_wrapper()`）。
+还有一组可选的扩展点，不实现也能跑：
+
+| 可选的扩展点 | `Platform` 上的方法 |
+|---|---|
+| MoE 后端 | `get_moe_backends()` |
+| Triton kernel 替换 | `register_triton_kernel_overrides()` |
+| KV Cache 的分组与布局 | `get_kv_cache_config_builder_cls()` |
+| 图捕获的类与档位 | `get_static_graph_wrapper_cls()`、`get_*_cudagraph_capture_grid()` |
+| EPLB 的策略与通信 | `check_and_update_eplb_config()` |
+| LoRA | `get_punica_wrapper()` |
+
+Table: 平台插件的可选扩展点
 
 ### 3. 主仓库与插件的分工
 
@@ -762,18 +813,11 @@ Table: 平台插件至少要实现的部分（vLLM v0.35.0 `docs/design/plugin_s
 
 Table: vLLM 主仓库与昇腾插件的分工
 
-因此，“接入昇腾”绝不是简单地把：
-
-```python title="接入昇腾不是加一个 if"
-if device == "npu":
-    ...
-```
-
-添加到几个文件里。一个真正可用的昇腾后端，需要完成下一章的七项工作。
+可见「接入昇腾」不是在几个文件里加一句 `if device == "npu"`。一个真正可用的后端，要完成下一章的七项工作。
 
 ## 七、昇腾插件：七项能力各由哪个类实现
 
-vllm-ascend v0.35.0rc1 配套 vLLM v0.35.0，支持 Atlas 800I A2 / A3、Atlas 300I Duo、950 系列，要求 CANN 9.2.1 以上。下表是七项能力在插件里的实现，后面七节逐项展开：
+vllm-ascend v0.35.0rc1 配套 vLLM v0.35.0，支持 Atlas 800I A2 / A3、Atlas 300I Duo、950 系列，版本表里配套的是 CANN 9.3.0 的开发版和 torch 2.13.0。下表是七项能力在插件里的实现，后面七节逐项展开：
 
 | 能力 | vLLM 的接口 | vllm-ascend 的实现 | 位置 |
 |---|---|---|---|
@@ -791,7 +835,7 @@ Table: 昇腾适配的七项能力与 vllm-ascend 的实现（v0.35.0rc1）
 
 ### 1. 平台识别与注册
 
-平台对象需要提供基础信息：
+#### 1.1 NPUPlatform 先报上基础信息
 
 ```python title="vllm_ascend/platform.py：NPUPlatform 的基础信息（节选）"
 class NPUPlatform(Platform):
@@ -808,16 +852,21 @@ class NPUPlatform(Platform):
     ]
 ```
 
-但平台识别并不等于适配完成。它还需要解决：
+这些属性各有用处：
 
-- 如何检测 NPU 是否可用；
-- 如何读取设备数量；
-- 如何设置当前设备；
-- 如何初始化 CANN 运行时；
-- 如何让分布式进程看到正确的设备（`ASCEND_RT_VISIBLE_DEVICES`）；
-- 如何让 vLLM 在启动时加载正确的插件。
+| 属性 | vLLM 拿它做什么 |
+|---|---|
+| `_enum = OOT` | `is_out_of_tree()` 返回真，`CustomOp` 据此绑定 `forward_oot` |
+| `device_type` | 建 `torch.device("npu:0")` 时用的设备名 |
+| `device_control_env_var` | 知道该读写哪个环境变量，让每个进程看到正确的卡，相当于 CUDA 的 `CUDA_VISIBLE_DEVICES` |
+| `ray_device_key` | 用 Ray 部署时，按这个资源名申请卡 |
+| `supported_quantization` | `verify_quantization()` 检查用的列表（本章第 6 节） |
 
-启动阶段的时序：
+Table: NPUPlatform 几个基础属性的用途
+
+#### 1.2 从 register() 到 init_device()
+
+有了这个类，还要让每个进程找到它，并在合适的时候初始化 NPU。启动阶段的时序：
 
 ```mermaid
 %% 图：平台识别与注册的启动时序：每个进程第一次访问 current_platform 时探测，vllm-ascend 的 register() 只返回类名，NPU 运行时到 Worker 的 init_device() 才初始化
@@ -843,59 +892,62 @@ sequenceDiagram
     W->>W: init_device()：torch.npu.set_device()，初始化 HCCL
 ```
 
-> **平台注册只解决“让系统看见这个硬件”，不代表底层算子、通信和模型执行都已经可用。**
+> **平台注册只解决「让系统看见这个硬件」，不代表底层算子、通信和模型执行都已经可用。**
 
-注册函数之所以只返回字符串、不初始化设备，有一个具体原因：`NPUPlatform.import_kernels()` 的注释写明，过早导入 `vllm_ascend_C` 会让 `ASCEND_RT_VISIBLE_DEVICES` 在运行时初始化时失效，所以自定义算子延迟到 Worker 里加载。
+> [!NOTE] 为什么自定义算子要延迟加载
+>
+> `NPUPlatform.import_kernels()` 只设置自定义算子的路径，不导入 `vllm_ascend_C`。注释里写了原因：过早导入会让 `ASCEND_RT_VISIBLE_DEVICES` 在运行时初始化时失效，进程就可能看到不该看到的卡。所以自定义算子延迟到 Worker 里加载。
 
 ### 2. Worker 与设备生命周期
 
-Serving 核心不直接操作每一种硬件的底层运行时，而是通过 Worker 负责：
+#### 2.1 NPUWorker 从启动到退出
 
-- 设备初始化；
-- 设备上下文建立；
-- 模型加载；
-- 权重搬运；
-- 内存统计；
-- 执行请求；
-- 设备同步；
-- 进程退出时资源释放。
+Serving 核心不直接操作硬件的运行时，都通过 Worker。`NPUWorker` 继承 `gpu_worker.Worker`，把每个阶段映射到 NPU 和 CANN 上：
 
-`NPUWorker` 把这些流程映射到 NPU 和 CANN 的运行时上：
+| 阶段 | 方法 | 在 NPU 上做什么 |
+|---|---|---|
+| 构造 | `__init__` | 打 Worker 侧补丁（第八章），注册昇腾算子，读昇腾配置，再调父类的 `__init__` |
+| 初始化设备 | `init_device()` | 1. `torch.npu.set_device()` 绑卡<br/>2. 记录内存快照，空闲的不够 `gpu_memory_utilization` 就报错<br/>3. 用 `"hccl"` 初始化分布式环境<br/>4. 建 `NPUModelRunner` |
+| 加载权重 | `load_model()` | 把权重加载到 NPU |
+| 量内存 | `determine_available_memory()` | 用假输入跑一次，算出 KV Cache 能用多少 |
+| 分配 KV Cache | `initialize_from_config()` | 按 `KVCacheConfig` 在 NPU 上分配 |
+| 预热 | `compile_or_warm_up_model()` | 预热，录 ACL graph |
+| 每一步 | `execute_model()`、`sample_tokens()` | 执行模型、采样 |
+| 休眠与退出 | `sleep()`、`wake_up()`、`shutdown()` | 释放和恢复 NPU 内存，关闭 KV 传输、profiler 等 |
 
-1. `__init__`：打 Worker 侧补丁（第八章）、注册昇腾算子、读昇腾配置，再调用父类 `gpu_worker.Worker.__init__`
-2. `init_device()`：`torch.npu.set_device()`；记录显存快照，检查空闲显存够不够 `gpu_memory_utilization`；用 `"hccl"` 初始化分布式环境；建 `NPUModelRunner`
-3. `load_model()`：把权重加载到 NPU
-4. `determine_available_memory()`：profile 一次，算出 KV Cache 能用多少
-5. `initialize_from_config()`：按 `KVCacheConfig` 分配 NPU 上的 KV Cache
-6. `compile_or_warm_up_model()`：预热，录 ACL graph
-7. `execute_model()` / `sample_tokens()`：每一步执行模型、采样
-8. `sleep()` / `wake_up()`、`shutdown()`：释放和恢复显存、退出时清理
+Table: NPUWorker 各阶段的方法和动作
 
-这里最容易被低估的是“错误处理”和“同步语义”。不同设备的执行可能是异步的，算子错误也可能延迟到同步点才暴露。因此，Worker 不能只完成基本的 `forward()` 调用，还需要适配：
+#### 2.2 多个 DP 组怎样不抢同一张卡
 
-- 设备同步方式；
-- 异步执行异常；
-- 内存不足错误；
-- 设备复位或上下文失效；
-- 多进程下的设备隔离；
-- 进程退出时的资源清理。
+每个 Worker 只知道自己在组内的编号 `local_rank`，从 0 开始。DP = 2 时，两个 DP 组里都有 `local_rank = 0`，直接拿它当卡号就会抢同一张卡。
 
-`NPUWorker` 里对应的例子：开启容错时用 `torch.npu.set_op_timeout_ms()` 给算子设超时；DP 场景下按 `dp_local_rank × (TP × PP)` 重新计算本进程绑定的卡号，避免多个 DP 组抢同一张卡。
+![DP 等于 2、TP 等于 4 时每个 NPUWorker 绑哪张卡：主进程给 DP 0 分卡 0 到 3，给 DP 1 分卡 4 到 7；DP 1 里 local_rank 为 2 的 Worker 取列表第 2 项，绑定 NPU 6](/img/in-post/hardware-shapes-platform-and-plugins-dp-cards.svg)
+
+**说明**：
+
+- **分卡在主进程做**。昇腾是树外平台，vLLM 启动每个 DP 组的 EngineCore 之前，先算出这一组的卡号列表 `assigned_physical_gpu_ids`，从 `DP 编号 × world_size` 开始取。DP 1 从 1 × 4 = 4 开始，得到 `[4, 5, 6, 7]`。
+- **Worker 按 `local_rank` 查这个列表**。绿色那个 Worker 的 `local_rank` 是 2，列表里第 2 项是 6，于是 `torch.npu.set_device()` 绑到 NPU 6。
+- **没有这个列表时自己算**。`NPUWorker` 把 `local_rank` 加上 `dp_local_rank × (TP × PP)`，结果一样：2 + 1 × (4 × 1) = 6。
+
+#### 2.3 设备是异步的：同步、超时和报错
+
+`forward()` 返回时，NPU 上的计算不一定已经完成，算子的错误也可能到同步时才报出来。所以 Worker 除了能跑，还要处理这些情况：
+
+| 要处理的情况 | `NPUWorker` 的做法 |
+|---|---|
+| 释放内存前，设备上还有没算完的任务 | `sleep()` 先调 `synchronize_device()`，等任务做完再释放 |
+| 某个算子一直不返回 | 开启容错时，用 `torch.npu.set_op_timeout_ms()` 给算子设超时 |
+| 卡上的内存被别的进程占了 | `init_device()` 比较空闲内存和要用的内存，不够就报错，并写明两个数 |
+| 怀疑卡出了问题 | `check_health()` 调 `npu-smi` 查询，失败时记日志 |
+| 进程退出 | `shutdown()` 依次关闭 KV 传输、profiler、ModelRunner |
+
+Table: NPUWorker 对异步执行和异常的处理
 
 ### 3. Attention Backend
 
-Attention 通常是昇腾适配中最关键的部分之一。一个昇腾的 Attention Backend 至少需要回答：
+Attention 通常是昇腾适配里最关键的部分。先选后端，再看选中的后端一步里做什么。
 
-- 使用哪一种 CANN attention 算子；
-- 输入张量布局是什么；
-- Q、K、V 的数据类型是什么；
-- KV Cache 的布局如何组织；
-- 如何支持分页 KV Cache；
-- prefill 和 decode 是否使用不同 kernel；
-- 是否支持 sliding window；
-- 是否支持 MLA 或其他特殊 attention 结构；
-- 不同 head size 是否都能运行；
-- 不支持的配置如何回退。
+#### 3.1 选后端：查表
 
 `NPUPlatform.get_attn_backend_cls()` 不用优先级表，而是查表：
 
@@ -910,28 +962,60 @@ backend_map = {
 return backend_map[backend_key]
 ```
 
-选完之后，它再单独检查一项：所选后端支不支持用户设的 `kv_cache_dtype`，不支持就在启动时报错，并列出支持的取值。
+选完之后，它再单独检查一项：所选后端支不支持用户设的 `kv_cache_dtype`。后端声明了支持范围而用户设的不在里面，启动时就报错，并列出支持的取值。
 
-调用路径是：
+#### 3.2 一步里做两件事：写 KV，算 attention
 
-1. attention 层
-2. `AscendAttentionBackendImpl.forward()`
-3. 按 prefill、decode 等状态选择 CANN 算子，如 `torch_npu.npu_fused_infer_attention_score`、`torch_npu._npu_paged_attention`
-4. NPU kernel
+最常用的是 `AscendAttentionBackend`。它的 `forward()` 做两件事：把这一步的 K、V 写进 KV Cache，再算 attention。两件事都要知道 K、V 在哪，这些信息由 `AscendAttentionMetadataBuilder` 装进 `AscendMetadata`。用一个小例子看两步：
 
-Attention Backend 并不是只实现一个数学公式。它必须适配 vLLM 的运行时语义：
+![昇腾 attention 的 prefill 和 decode：prefill 写进槽位 20 到 23、8 到 10，直接用刚算出的 K、V；decode 写进槽位 11，再按 block_tables 从 KV Cache 读 8 个位置](/img/in-post/hardware-shapes-platform-and-plugins-ascend-forward.svg)
 
-1. 请求调度结果
-2. attention metadata（`AscendAttentionMetadataBuilder` 构造 `AscendMetadata`）
-3. block table 与 KV Cache 位置
-4. prefill 或 decode
-5. 设备专用的 attention kernel
+**说明**：
 
-如果平台只实现了一个能够计算 attention 的算子，但不能正确理解 vLLM 的 KV Cache 块布局，那么它仍然不能作为完整的 vLLM Attention Backend 使用。
+**1、`slot_mapping` 说明这一步的 K、V 写到哪。**
+
+槽位是 `block_ids[i // 4] × 4 + i % 4`。token 7 的 i = 7：`block_ids[1] × 4 + 3 = 2 × 4 + 3 = 11`。
+
+**2、`block_tables` 和 `seq_lens` 说明从哪读、读多少。**
+
+decode 这一步，block 5 和 block 2 里的 8 个位置都要读。
+
+**3、`attn_state` 决定 K、V 从哪来。**
+
+它由 `build_attn_state()` 按这一批请求算出来：
+
+| `attn_state` | 什么时候 | attention 用的 K、V |
+|---|---|---|
+| `PrefillNoCache` | 每个请求都从头算，整个 prompt 一步算完 | 这一步刚算出的 |
+| `DecodeOnly` | 每个请求都只算 1 个 token | 从 KV Cache 读 |
+| `ChunkedPrefill` | prefill 和 decode 混在一批，或 prompt 分几步算 | 从 KV Cache 读 |
+| `PrefillCacheHit` | 其余情况，例如关掉 chunked prefill 且命中了 prefix cache | 从 KV Cache 读 |
+
+Table: attn_state 的取值和 K、V 的来源
+
+**4、计算默认用 `npu_fused_infer_attention_score`。**
+
+只有在支持的型号上、并且满足特定条件时，`DecodeOnly` 才改用 `torch_npu._npu_paged_attention`，例如 head size 为 512，或者用户在 `pa_shape_list` 里列了这一档 batch 大小。
+
+#### 3.3 写一个新后端要回答的问题
+
+所以 Attention Backend 不只是实现一个数学公式，还要接上 vLLM 的分页 KV Cache。能算 attention、但读不懂 block 布局的算子，不能直接当作 vLLM 的后端。以 `AscendAttentionBackend` 为例：
+
+| 要回答的问题 | 它的答案 |
+|---|---|
+| 用哪些设备算子 | 写：`npu_scatter_pa_kv_cache`；算：`npu_fused_infer_attention_score` |
+| KV Cache 的形状 | `(2, num_blocks, block_size, num_kv_heads, head_size)`，2 是 K 和 V |
+| 支持多大的 block | 128 |
+| prefill 和 decode 是否区别对待 | 是，看 `attn_state` |
+| MLA、稀疏 attention 怎么办 | 不在这个类里支持，查表时就分给别的后端 |
+
+Table: AscendAttentionBackend 怎样接上分页 KV Cache
 
 ### 4. KV Cache 与内存管理
 
-vLLM 的 KV Cache 管理器保持平台无关，它负责的是逻辑块：块 0、块 1、块 2……但这些块最终如何落到 NPU 内存上，需要平台和 Worker 共同完成。用一个缩小的例子看这件事：
+#### 4.1 同一份 block_ids 落到两种设备
+
+vLLM 的 KV Cache 管理器保持平台无关，它只管逻辑块：块 0、块 1、块 2……这些块落到 NPU 内存的哪里，由平台和 Worker 完成。还是上一节的 r1，看它 prefill 时的 7 个 token 在两种设备上各落到哪：
 
 ![同一份 block_ids 落到两种设备的 KV 池：调度器只给出块号 5 和 2；Worker 算出槽位 20 到 23、8 到 10；GPU 与 NPU 上的位置相同，张量所在设备、索引的整数类型和读写它的 kernel 不同](/img/in-post/hardware-shapes-platform-blocks.svg)
 
@@ -941,45 +1025,38 @@ vLLM 的 KV Cache 管理器保持平台无关，它负责的是逻辑块：块 0
 - **Worker 一侧**：第 i 个 token 的槽位是 `block_ids[i // 4] × 4 + i % 4`，前 4 个落在 20 到 23，后 3 个落在 8 到 10。这个计算两种设备上相同。
 - **不同的只有三处**：KV 张量分配在哪个设备上；槽位索引的整数类型，vLLM 用 int64，昇腾的算子要 int32；读写它的是哪个 kernel。AscendAttentionBackend 的 KV 形状 `(2, num_blocks, block_size, num_kv_heads, head_size)` 和 FlashAttention 一样。
 
-昇腾适配需要处理：
+#### 4.2 昇腾要自己处理的几处
 
-- NPU 内存容量查询；
-- KV Cache 块大小：不指定时昇腾设成 128，vLLM 在 CUDA 上默认 64；
-- Cache Tensor 的创建、数据类型和布局；
-- block table 到设备张量的映射，即上图的 int32 槽位；
-- KV Cache 的分组：`AscendKVCacheConfigBuilder` 继承默认的分组逻辑，给 DSpark 等草稿模型的 KV 单独分池；
-- 内存池或缓存分配器：sleep mode 要能整块释放和恢复，`CaMemAllocator` 继承 vLLM 的 `CuMemAllocator`，底层换成 CANN 的接口；
-- 多卡场景下的内存隔离。
+| 要处理的 | 昇腾的做法 |
+|---|---|
+| 块大小 | 不指定时设成 128，vLLM 在 CUDA 上默认 64 |
+| 槽位索引的类型 | 用 `AscendBlockTables` 替换 `BlockTables`，得到上图的 int32 槽位 |
+| KV Cache 的分组 | `AscendKVCacheConfigBuilder` 继承默认的分组逻辑，给 DSpark 等草稿模型的 KV 单独分组 |
+| 整块释放和恢复 | sleep mode 要用。`CaMemAllocator` 继承 vLLM 的 `CuMemAllocator`，底层换成 CANN 的接口 |
 
-理想的分层是 KV Cache Manager → Worker → NPU Memory Allocator → Attention Kernel，各层只认识相邻一层。关键点在于：
+Table: 昇腾在 KV Cache 与内存上的改动
+
+这几处都在 Worker 及以下。理想的分层是 KV Cache Manager → Worker → NPU Memory Allocator → Attention Kernel，各层只认识相邻一层：
 
 > **KV Cache Manager 不应该知道昇腾的内存 API；昇腾 Worker 也不应该重新实现一套 KV Cache 调度逻辑。**
 
-如果这两个层次混在一起，未来接入另一种 NPU 时，就会再次出现核心逻辑复制。
+两层混在一起，接入下一种 NPU 时，就得再复制一遍核心逻辑。
 
 ### 5. 基础算子与自定义 kernel
 
-完整的模型执行不仅包含 attention，还包括大量基础算子：
+#### 5.1 算子从哪来
 
-- RMSNorm；
-- LayerNorm；
-- RoPE；
-- SiLU、GELU 等激活函数；
-- Linear / GEMM；
-- 量化；
-- MoE Router；
-- Top-k；
-- Expert 执行；
-- Logits 计算；
-- 采样前后的数据处理。
+一次 forward 除了 attention，还有线性层、归一化、RoPE、激活函数、MoE、logits 计算等。昇腾上它们的实现有三个来源：
 
-这些算子可能来自：
+| 来源 | 例子 |
+|---|---|
+| `torch_npu` 提供的算子，底下是 CANN | `AscendRMSNorm` 调 `npu_rms_norm`；`AscendSiluAndMul` 调 `npu_swiglu`；RoPE 用 `npu_rotary_mul`；MoE 的分发用 `npu_moe_init_routing_v2` |
+| 自己写的 `vllm_ascend_C` | `npu_add_rms_norm_bias`，把残差相加和 RMSNorm 合成一个算子 |
+| vLLM 的通用实现 `forward_native` | 没有替代类的算子，用纯 PyTorch 跑 |
 
-1. CANN 已有算子；
-2. `torch_npu` 提供的 PyTorch NPU 算子；
-3. vLLM 通用实现（`forward_native`）；
-4. 昇腾自定义算子（`vllm_ascend_C`）；
-5. 针对特定模型或数据类型优化的专用 kernel。
+Table: 昇腾上基础算子的三个来源
+
+#### 5.2 怎样换进模型
 
 vllm-ascend 在 Worker 初始化时调用 `register_ascend_customop()`，把一张表里的替代类逐个注册：
 
@@ -1006,36 +1083,29 @@ class AscendSiluAndMul(SiluAndMul):
 
 这正是第五章第 3 节的两种介入方式合在一起：`register_oot` 让模型里的 `SiluAndMul()` 构造出 `AscendSiluAndMul`，`dispatch_forward()` 看到平台是 OOT，绑定 `forward_oot`。310P 等型号还会用另一组类覆盖表中的几项。
 
-适配时不能只追求“能运行”，还需要确认：
+> [!NOTE] 线性层和 MoE 只能换整个类
+>
+> 表里的 `ColumnParallelLinear`、`MoERunner` 等不是 `CustomOp`，而是继承 `PluggableLayer`。它们里面还有子层和权重，没有 `forward_oot` 这一说，只支持在构造时换掉整个类。
 
-- 算子是否支持目标数据类型；
-- 输入输出布局是否一致；
-- 是否产生隐式数据类型转换；
-- 是否存在 CPU 回退；
-- 是否引入不必要的设备同步；
-- 是否支持动态 shape；
-- 是否适合 decode 阶段的小 batch 场景。
+#### 5.3 能运行之后还要验什么
 
-例如，一个算子即使功能正确，但每次执行都触发设备同步，也可能严重拖慢 token 生成速度。因此，算子适配需要同时验证五件事：
+算子返回了结果，不代表换对了。要逐项确认：
 
-1. 数值正确；
-2. 形状正确；
-3. 设备放置正确；
-4. 异步执行正确；
-5. 性能可接受。
+| 要验证的 | 容易出的问题 |
+|---|---|
+| 数值正确 | 不支持目标数据类型，中间悄悄做了类型转换 |
+| 形状正确 | 输入输出布局和 vLLM 约定的不一致；不支持动态 shape |
+| 设备放置正确 | 某一步回退到 CPU 上算 |
+| 异步执行正确 | 多了不必要的设备同步 |
+| 性能可接受 | 大 batch 快，decode 阶段的小 batch 却很慢 |
+
+Table: 算子适配要验证的五件事
+
+例如，一个算子功能正确，但每次执行都触发设备同步，每个 token 都要多等一次，生成速度就会明显变慢。
 
 ### 6. 量化支持
 
-量化是硬件适配中非常容易产生差异的部分。同一种量化名称，在不同硬件平台上可能对应不同实现：
-
-- 权重存储格式
-- 激活量化格式
-- 缩放因子布局
-- 反量化位置
-- 矩阵乘法 kernel
-- KV Cache 数据类型
-
-因此，平台需要明确支持哪些量化方式，以及每一种量化方式对应什么实现。vLLM 用一个类属性加一个检查方法：
+同一种量化名称，在不同硬件上的实现可能不同：权重和激活用什么格式存，缩放因子怎样排，在哪一步反量化，用哪个矩阵乘法 kernel。所以平台要写明自己支持哪几种。vLLM 用一个类属性加一个检查方法：
 
 ```python title="vllm/platforms/interface.py：Platform.verify_quantization"
 supported_quantization: list[str] = []
@@ -1049,12 +1119,9 @@ def verify_quantization(cls, quant: str) -> None:
         )
 ```
 
-`ModelConfig` 解析出模型的量化方法后调用它。昇腾的列表有 6 项：`ascend`（昇腾自己的 ModelSlim 格式）、`compressed-tensors`、`fp8`、`deepseek_v4_fp8`、`modelopt_mxfp8`、`mxfp8`；每一项由插件用 `register_quantization_config` 注册一个昇腾版的配置类。流程是：
+`ModelConfig` 解析出模型的量化方法后调用它。昇腾的列表有 6 项：`ascend`（昇腾自己的 ModelSlim 格式）、`compressed-tensors`、`fp8`、`deepseek_v4_fp8`、`modelopt_mxfp8`、`mxfp8`；每一项由插件用 `register_quantization_config` 注册一个昇腾版的配置类。
 
-1. 模型要求某种量化格式
-2. 平台能力检查：`verify_quantization()`
-3. 支持 → 选择对应的量化方法和 kernel
-4. 不支持 → 启动时报错
+例如模型用的是 AWQ：`"awq"` 不在这 6 项里，`verify_quantization("awq")` 在启动时就抛 `ValueError`，不会等到某个 kernel 读不懂权重才出错。
 
 这也是硬件抽象的重要价值：
 
@@ -1062,78 +1129,46 @@ def verify_quantization(cls, quant: str) -> None:
 
 ### 7. 分布式通信与并行策略
 
-单卡推理只是硬件适配的一部分。大模型部署经常需要：
+#### 7.1 换掉的是两处
 
-- Tensor Parallel；
-- Pipeline Parallel；
-- Data Parallel；
-- Expert Parallel；
-- 多进程多卡执行；
-- 节点间通信。
+Tensor Parallel、Pipeline Parallel、Data Parallel、Expert Parallel 和多机部署，都要在卡之间传数据。NVIDIA 上常用 NCCL，昇腾上换成 HCCL。要换的有两处：
 
-在 NVIDIA 环境中，常见通信组件是 NCCL；在昇腾环境中，则需要对接 HCCL。昇腾插件需要处理：
+| 换什么 | 昇腾怎样换 |
+|---|---|
+| 进程组：哪些卡在一组、用哪个通信库 | `NPUWorker` 调 `init_distributed_environment(..., "hccl")` |
+| 组内的操作：all-reduce、all-gather、reduce-scatter 等 | `get_device_communicator_cls()` 返回 `NPUCommunicator` |
 
-- 通信后端初始化：`NPUWorker` 调 `init_distributed_environment(..., "hccl")`；
-- rank 和 world size；
-- NPU 卡号与进程绑定；
-- 集合通信算子；
-- 通信拓扑；
-- 多机环境变量；
-- 通信异常和超时；
-- Tensor Parallel 所需的 AllReduce、AllGather、ReduceScatter 等操作。
+Table: 昇腾换掉的两处通信
 
-逻辑上，Serving 核心只需要表达：
+Serving 核心和模型层不变，仍然只写 `tensor_model_parallel_all_reduce(x)`。它最后走到 `NPUCommunicator`，再走到 HCCL。
 
-```python title="Serving 核心只表达 all_reduce"
-communicator.all_reduce(tensor)
-```
+#### 7.2 NPUCommunicator 重写了什么
 
-而具体实现由平台提供：
+`NPUCommunicator` 继承 `DeviceCommunicatorBase`，大部分操作沿用基类：基类经 `torch.distributed` 发起通信，进程组是 `"hccl"`，自然就走 HCCL。它自己只重写一部分：
 
-- CudaPlatform → CudaCommunicator → NCCL
-- NPUPlatform → NPUCommunicator → HCCL
+- **all-reduce 支持量化通信**：打开后，先把数据压成 INT8 或 MXFP8 再传。
+- **MoE 的 all-to-all** 由 `_NpuAll2AllManager` 管理。
 
-`NPUCommunicator` 继承 `DeviceCommunicatorBase`，大部分操作沿用基类经 `torch.distributed` 调 HCCL，自己只重写一部分，例如 all-reduce 支持量化通信，MoE 的 all-to-all 由 `_NpuAll2AllManager` 管理。
+#### 7.3 为什么单卡和多卡都要验
 
-如果通信层没有正确适配，模型可能单卡正常、多卡却出现：
-
-- 初始化失败；
-- rank 卡死；
-- 输出不一致；
-- 通信性能异常；
-- 进程无法正常退出。
-
-所以，硬件适配的验证范围必须覆盖单卡和多卡。
+单卡时 `all_reduce()` 发现 `world_size` 是 1，直接返回，通信的代码一行也没跑到。所以单卡正常说明不了通信没问题，多卡时仍可能初始化失败、某个 rank 卡死、输出不一致、通信很慢，或者进程无法正常退出。
 
 ## 八、插件的边界：给主仓库打的补丁
 
-“Out-of-Tree”经常被简化成一句话：
+「安装插件就可以支持新硬件，主仓库一行代码都不用改」，这是 Out-of-Tree 的目标，但有一个前提：插件要换的地方，主仓库都留了扩展点。前几章讲过的 Platform 接口、Worker 基类、Attention Backend、Device Communicator、`CustomOp`、配置检查，都是这样的扩展点。
 
-> 安装插件就可以支持新硬件，主仓库一行代码都不用改。
+某一处还没有扩展点时，插件有四种办法：
 
-这句话表达了 OOT 的目标，但从工程角度看需要更谨慎。OOT 能否做到真正独立，取决于主仓库是否已经提供足够稳定的扩展点，包括：
+1. 给主仓库提 PR，加一个扩展点。
+2. 等上游版本提供接口。
+3. 自己加一层兼容代码，在运行时把主仓库里的类或函数换成自己的版本，也就是**打补丁**。
+4. 针对不同的 vLLM 版本维护不同的分支。
 
-- Platform 接口；
-- 平台注册机制；
-- Attention Backend 接口；
-- Worker 基类；
-- Device Communicator 接口；
-- kernel 导入约定；
-- 配置检查入口；
-- 模型执行接口；
-- KV Cache 和内存管理边界。
-
-如果某项能力还没有抽象出来，插件就可能需要：
-
-- 提交主仓库补丁；
-- 扩展新的注册点；
-- 临时使用兼容层；
-- 等待上游版本提供接口；
-- 针对不同 vLLM 版本维护不同分支。
-
-vllm-ascend 用的是第三种：在运行时把主仓库里的类或函数换成自己的版本。
+vllm-ascend 主要用第三种，同时给主仓库提 PR。
 
 ### 1. 补丁打在哪里
+
+#### 1.1 两组补丁，打的时机不同
 
 补丁都放在 `vllm_ascend/patch/` 下，分两组，打的时机不同：
 
@@ -1143,6 +1178,8 @@ vllm-ascend 用的是第三种：在运行时把主仓库里的类或函数换�
 | `patch/worker/` | 27 | 每个 Worker 进程初始化时 | `NPUWorker.__init__` 调用 `adapt_patch()` |
 
 Table: vllm-ascend v0.35.0rc1 的两组补丁
+
+#### 1.2 为什么打，什么时候能删
 
 `patch/__init__.py` 给每个补丁写了四项：替换了什么（Target）、为什么（Why）、怎么做（How）、什么时候删（Future Plan），还附上对应的上游 PR。按「为什么」归类，几个有代表性的：
 
@@ -1155,7 +1192,9 @@ Table: vllm-ascend v0.35.0rc1 的两组补丁
 
 Table: vllm-ascend 补丁举例：替换了什么、为什么、什么时候能删
 
-除了补丁文件，还有一种更隐蔽的办法。`NPUModelRunner` 继承 `GPUModelRunner`，而后者内部直接写了 `torch.cuda.Stream`、`torch.cuda.graph` 等（第一章第 3 节的前提 ①）。插件在构造父类时套一层上下文：
+#### 1.3 把 torch.cuda 整个指向 torch.npu
+
+除了补丁文件，还有一种更隐蔽的办法。`NPUModelRunner` 继承 `GPUModelRunner`，而后者内部直接写了 `torch.cuda.Stream`、`torch.cuda.graph` 等（第一章第 3 节的前提 ①）。这些名字写死在父类里，子类没法重写。插件的办法是在构造父类时，先把 `torch.cuda` 下的这些名字换掉：
 
 ```python title="vllm_ascend/worker/v2/utils.py：torch_cuda_wrapper（节选）"
 @contextmanager
@@ -1176,6 +1215,8 @@ with torch_cuda_wrapper():
     super().__init__(vllm_config, device)
 ```
 
+换完之后，父类里的 `torch.cuda.Stream(...)` 建出来的就是 NPU 的 stream。`torch_cuda_wrapper` 退出时并不还原，所以这个 Worker 进程后面再用到这些名字，拿到的也都是 `torch.npu` 的版本。
+
 `platform.py` 开头还有一行 `os.environ["VLLM_DISABLE_SHARED_EXPERTS_STREAM"] = "1"`，注释是 `todo: please remove it when solve cuda hard code in vllm`。这几处都说明同一件事：前提 ① 还没有完全收进 `Platform`，主仓库的 GPU 代码里写死的 CUDA 调用，插件只能在外面替换。
 
 ### 2. 补丁会随接口出现而消失
@@ -1186,17 +1227,9 @@ with torch_cuda_wrapper():
 
 > **OOT 把硬件实现从主仓库中隔离出来，但它仍然依赖主仓库提供稳定的扩展契约。**
 
-这也是为什么平台适配不只是“写一个 `NPUPlatform` 类”。它还需要持续跟踪：
+所以平台适配不是写完一个 `NPUPlatform` 就结束了。主仓库的 Worker 生命周期、attention metadata、KV Cache 布局、分布式接口一变，继承和补丁都要跟着改；PyTorch、CANN 和新的硬件型号也在变。
 
-- vLLM 内部接口变化；
-- attention metadata 变化；
-- Worker 生命周期变化；
-- KV Cache 布局变化；
-- 分布式接口变化；
-- PyTorch 和 CANN 版本兼容性；
-- 不同硬件型号的能力差异。
-
-vllm-ascend 的做法是跟着 vLLM 的版本发布：每个 vLLM 版本对应一个 vllm-ascend 版本（v0.35.0rc1 对应 vLLM v0.35.0），版本表里同时写明要求的 CANN、torch、torch_npu 版本。一个成熟的 OOT 插件，实际上是一个独立的适配层和发行生态。
+vllm-ascend 的做法是跟着 vLLM 的版本发布：每个 vLLM 版本对应一个 vllm-ascend 版本，版本表里同时写明要求的 CANN、torch、torch_npu 版本。一个成熟的 OOT 插件，实际上是一个独立的适配层和发行生态。
 
 ## 九、验收：五条检查
 
@@ -1206,8 +1239,8 @@ vllm-ascend 的做法是跟着 vLLM 的版本发布：每个 vLLM 版本对应�
 
 | 目录 | 匹配行数 | 说明 |
 |---|---:|---|
-| `v1/core/`（Scheduler、KVCacheManager） | 2 | `AsyncScheduler` 里 XPU 可以关掉 PP 的 decode 微批 |
-| `v1/engine/`（EngineCore、进程管理） | 5 | 启动进程时的环境设置 |
+| `v1/core/`（Scheduler、KVCacheManager） | 2 | 一处是 `AsyncScheduler` 里 XPU 可以关掉 PP 的 decode 微批；一处是日志里显示的设备名 |
+| `v1/engine/`（EngineCore、进程管理） | 5 | 启动和退出进程时的设置 |
 | `v1/executor/` | 5 | Ray 和多进程启动时的设备环境变量 |
 | `v1/worker/`、`v1/attention/`、`v1/sample/` | 142 | Worker 层，本来就与设备有关 |
 | `model_executor/`、`models/` | 659 | 算子和模型的平台实现 |
@@ -1218,7 +1251,7 @@ Table: vLLM v0.35.0 平台判断的分布（不含 vllm/platforms/）
 
 **说明**：
 
-- **Serving 核心几乎干净**：Scheduler 和 KVCacheManager 所在的 `v1/core/` 只有 2 行，都在 `AsyncScheduler.__init__` 里，而且是一个开关的默认值，不是两套逻辑。
+- **Serving 核心几乎干净**：Scheduler 和 KVCacheManager 所在的 `v1/core/` 只有 2 行，都不是两套逻辑。一行在 `AsyncScheduler.__init__` 里，是一个开关的默认值；一行在 `kv_cache_utils.py` 里，决定日志里写 `GPU` 还是别的设备名。
 - **六成多落在算子和模型里**：这一层本来就按平台实现，第五章的 `CustomOp`、模型目录都在这里。
 - 这些判断如果大量出现在 Scheduler、请求状态机和 KV Cache 逻辑中，说明硬件边界已经被突破。
 
@@ -1239,19 +1272,7 @@ current_platform.supports_fp8()
 
 ### 3. 检查三：不支持的配置是否能提前失败？
 
-> [!NOTE] Java 经验参照：fail-fast 只能盖住一半
->
-> 「不支持的组合在启动时就报错，而不是跑到一半才炸」是熟悉的 fail-fast：构造时校验完参数，之后的调用就不用再防。这里只能做到一半，因为**这一类系统里的「不支持」有两种**。一种是真的不支持：某个 attention 后端在这块芯片上没有实现，启动时查一下能力就能挡住，这正是本节要求的那种检查。另一种是支持但很慢：算子有一份通用实现能跑出正确结果，只是比特化实现慢一个量级；这种情况下没有任何异常可抛，启动检查也不该拦它（拦了就没法先跑通再优化）。所以这套机制的验收必须分成两条：本章前四条查「能不能挡住真的不支持」，最后一条查「跑起来之后是不是只是能跑」。后一条没有自动化办法，只能跑基准。
-
-理想情况是：
-
-1. 启动阶段发现不支持
-2. 给出明确错误信息
-
-而不是：
-
-1. 服务启动成功
-2. 请求执行到某个深层 kernel 时崩溃
+要的是启动阶段就发现，并给出明确的错误信息；不要服务启动成功，等请求跑到某个深层 kernel 时才崩溃。
 
 v0.35.0 和 vllm-ascend 里的例子：
 
@@ -1259,29 +1280,19 @@ v0.35.0 和 vllm-ascend 里的例子：
 - **attention**：CUDA 平台没有合法的后端时，把每个候选被拒的原因一起报出来；昇腾在选定后端后再检查 `kv_cache_dtype`。
 - **GPU 专用选项**：`NPUPlatform.check_and_update_config()` 里的 `_fix_incompatible_config()` 把 `disable_cascade_attn`、`cpu_kvcache_space_bytes` 等 GPU 专用参数重置为安全值，并打一条 warning。这是另一种处理：不报错，改掉，但让用户看见。
 
+> [!NOTE] Java 经验参照：fail-fast 只能盖住一半
+>
+> 「不支持的组合在启动时就报错，而不是跑到一半才炸」是熟悉的 fail-fast：构造时校验完参数，之后的调用就不用再防。这里只能做到一半，因为**这一类系统里的「不支持」有两种**。一种是真的不支持：某个 attention 后端在这块芯片上没有实现，启动时查一下能力就能挡住，这正是上面说的那种检查。另一种是支持但很慢：算子有一份通用实现能跑出正确结果，只是比特化实现慢一个量级；这种情况下没有任何异常可抛，启动检查也不该拦它（拦了就没法先跑通再优化）。所以这套机制的验收必须分成两条：本章前四条查「能不能挡住真的不支持」，最后一条查「跑起来之后是不是只是能跑」。后一条没有自动化办法，只能跑基准。
+
 ### 4. 检查四：插件是否能独立演进？
 
-一个好的 OOT 适配应该能够：
+一个好的 OOT 适配，能独立发布和测试，能自己跟进硬件驱动和算子库的版本，对主仓库侵入少，在主仓库升级时有清晰的兼容边界。
 
-- 独立发布；
-- 独立测试；
-- 独立适配硬件驱动和算子库版本；
-- 尽量减少对主仓库的侵入；
-- 在主仓库升级时有清晰的兼容边界。
-
-最后一条的现状：vLLM 的插件文档只保证写进文档的接口（例如 `ModelRegistry.register_model`）一直可用，和所用 vLLM 版本的兼容由插件作者负责。所以 vllm-ascend 按 vLLM 的每个版本发一个配套版本；第八章的 52 个补丁文件，就是「尽量减少侵入」还没做到的部分。
+最后两条目前只做到一部分：vLLM 的插件文档只保证写进文档的接口（例如 `ModelRegistry.register_model`）一直可用，和所用 vLLM 版本的兼容由插件作者负责。所以 vllm-ascend 按 vLLM 的每个版本发一个配套版本；第八章的 52 个补丁文件，就是「尽量减少侵入」还没做到的部分。
 
 ### 5. 检查五：是否只完成了“能跑”，还是同时完成了“跑得好”？
 
-硬件适配至少要验证：
-
-- 功能正确
-- 数值正确
-- 数据类型正确
-- KV Cache 正确
-- 多卡通信正确
-- 性能达到预期
-- 异常处理可用
+前面几项都是「跑得对」：功能、数值、数据类型、KV Cache、多卡通信、异常处理。最后还要看性能是否达到预期。
 
 能在 NPU 上返回结果，只能说明适配链路打通了；能在真实模型、真实 batch 和真实上下文长度下稳定达到目标吞吐，才算完成了工程适配。
 
@@ -1293,7 +1304,7 @@ v0.35.0 和 vllm-ascend 里的例子：
 
 > **Serving 核心应该依赖抽象能力，而不是依赖具体芯片。**
 
-一次请求经过的模块里，Engine、Scheduler、KV Cache Manager 都不关心设备；v0.35.0 的 `v1/core/` 只剩 2 行平台判断。
+一次请求经过的模块里，Engine、Scheduler、KV Cache Manager 都不关心设备；v0.35.0 的 `v1/core/` 只剩 2 行平台判断，都不涉及调度和分配的逻辑。
 
 第二：
 

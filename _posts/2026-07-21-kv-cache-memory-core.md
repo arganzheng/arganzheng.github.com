@@ -4,7 +4,7 @@ series: deep-dive-into-vllm
 title: 大模型推理系统揭秘（06）：KV Cache：LLM Serving 的第一号内存问题
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-26
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-26**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0（2026-12-07）发布于本文日期之后。
@@ -150,6 +150,8 @@ PagedAttention 论文（SOSP'23）测得当时的 SOTA 系统中，**真正存�
 
 ### 2. 页表思想的映射：操作系统虚拟内存在推理系统中的重现
 
+#### 2.1 逻辑上连续，物理上分散
+
 PagedAttention 的灵感直接来自操作系统的虚拟内存管理。核心思想是将连续的逻辑地址空间映射到不连续的物理页框：
 
 | | 操作系统虚拟内存 | PagedAttention |
@@ -161,10 +163,6 @@ PagedAttention 的灵感直接来自操作系统的虚拟内存管理。核心�
 | 好处 | 进程看到连续内存，实际零散存放 | 请求看到连续序列，KV 实际零散存放 |
 
 Table: 操作系统虚拟内存与 PagedAttention 的对应
-
-> [!NOTE] Java 经验参照：分块的堆，但永不移动
->
-> 「把一大块内存切成固定大小的小块、按需分配」这件事，在 JVM 里也做过——G1 把堆切成大小相同的 region，分配和回收都以 region 为单位。差别在最关键的一步：G1 会**移动对象**，靠复制存活对象来消除碎片，所以应用必须容忍停顿和引用更新。这里的 block 一旦分出去就永不移动——block_id 直接是显存大张量的下标，kernel 按 block_id 寻址，移动一个 block 等于改掉所有引用它的 block table，收益为零。代价是碎片不能被整理，只能被避免：所以 block 切得小（默认 64 个 token），浪费被限制在「每个请求最后一个 block 没写满」这一处，与请求长度无关。换句话说，这里不是「可整理的分块的堆」，而是「页大小选得足够小、因此不需要整理的分页」。
 
 映射关系如下图，物理 block_id 完全不需要连续：
 
@@ -188,7 +186,13 @@ graph LR
     T --> P7 & P13 & P21
 ```
 
-在 vLLM 中，每个物理 block（Physical Block）存储固定数量 token 的 K 和 V 张量：
+> [!NOTE] Java 经验参照：分块的堆，但永不移动
+>
+> 「把一大块内存切成固定大小的小块、按需分配」这件事，在 JVM 里也做过——G1 把堆切成大小相同的 region，分配和回收都以 region 为单位。差别在最关键的一步：G1 会**移动对象**，靠复制存活对象来消除碎片，所以应用必须容忍停顿和引用更新。这里的 block 一旦分出去就永不移动——block_id 直接是显存大张量的下标，kernel 按 block_id 寻址，移动一个 block 等于改掉所有引用它的 block table，收益为零。代价是碎片不能被整理，只能被避免：所以 block 切得小（默认 64 个 token），浪费被限制在「每个请求最后一个 block 没写满」这一处，与请求长度无关。换句话说，这里不是「可整理的分块的堆」，而是「页大小选得足够小、因此不需要整理的分页」。
+
+#### 2.2 一个物理 block 在显存里是什么样
+
+每个物理 block（Physical Block）存储固定数量 token 的 K 和 V 张量：
 
 ```python title="KV Cache 物理 block 的张量布局（单层，FlashAttention 后端，简化）"
 # vllm/v1/worker/utils.py → allocate_kv_cache()：先分配一整段显存，再给每层切出自己的视图
@@ -204,6 +208,8 @@ key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
 所有层共用一段连续显存，各看各的一段；`block_id` 是第一维的下标，同一个 `block_id` 在每一层里都指向同一个位置。
 
 ### 3. 源码解密：核心数据结构
+
+#### 3.1 有哪些对象，谁引用谁
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
@@ -232,19 +238,36 @@ flowchart TB
     class KCB,BP,BLK data
 ```
 
-Request 是逻辑层，只记 token 和进度，不直接碰显存。Scheduler 通过 KVCacheManager 给它分配 block：KVCacheManager 内部经 KVCacheCoordinator，为每个 KV Cache Group 维护一个 SingleTypeKVCacheManager，用 `req_to_blocks` 记下每个请求持有哪些 block（Group 是 KV 形状相同的一组层；普通模型只有一个 Group，混合了滑窗注意力或 Mamba 层的模型才有多个）。分配结果以 KVCacheBlocks 交给 Scheduler，`blocks[i][j]` 是第 i 个 Group 的第 j 个 block。
+**说明**：
 
-所有 KVCacheBlock 对象由全局唯一的 BlockPool 持有，它们只是元数据：`block_id`、`ref_cnt`、写满并缓存之后才有的 `block_hash`，以及一对前后指针。block 被持有时（`ref_cnt > 0`）只出现在请求的 block 序列里；`ref_cnt` 归零后靠这对指针串进 `free_block_queue`，等着被重新分配或被 Prefix Cache 命中（第三章第 4 节）。
+- **Request 是逻辑层**，只记 token 和进度，不直接碰显存。Scheduler 通过 KVCacheManager 给它分配 block。
+- **SingleTypeKVCacheManager 记着每个请求持有哪些 block**，记在 `req_to_blocks` 里。KVCacheManager 内部经 KVCacheCoordinator，为每个 KV Cache Group 配一个。Group 是 KV 形状相同的一组层：普通模型只有一个，混合了滑窗注意力或 Mamba 层的模型才有多个，第五章讲。
+- **KVCacheBlocks 是一次分配的结果**，交给 Scheduler。`blocks[i][j]` 是第 i 个 Group 的第 j 个 block。
+- **BlockPool 全局只有一份，持有全部 KVCacheBlock 对象**。
+- **KVCacheBlock 只是元数据**，任一时刻只在一个地方：
+  - 有请求在用（`ref_cnt > 0`）时，在请求的 block 序列里；
+  - 没有请求在用（`ref_cnt` 为 0）时，靠前后两个指针串进 `free_block_queue`，等着重新分配，或者被 Prefix Cache 命中（[第三章第 4 节](#4-归还与复用)）。
 
-block 和显存的关系：
+#### 3.2 `block_id` 怎样对上显存
 
 ![block_id 直接当 kv_cache 的下标](/img/in-post/kv-cache-memory-core-block-id-to-hbm.svg)
 
-`block_id` 直接当下标，索引到 GPU HBM 上 `kv_cache` 的一格，每格放一整个 block，也就是 `block_size` 个 token 的 K 和 V。block 0 例外：`BlockPool` 初始化时把它从空闲队列里摘出来当 `null_block`，永远不分配，block table 里需要占位而不需要真实数据的位置（第五章的滑窗层）都指向它，所以可分配的 block 是 1 到 `num_gpu_blocks − 1`，`get_usage()` 算占用率时也把它扣掉。逻辑上相邻的 block，物理上可以相隔很远。请求 → block 序列、`block_id` → 显存，这两层映射是后面 Prefix Cache 复用和 Preemption 释放的基础。
+**说明**：
 
-**代入前面的例子**：2050 个 prompt token，`block_size` 是 64，需要 `⌈2050/64⌉ = 33` 个 block：前 32 个装满 2048 个 token，第 33 个只装 2 个。生成完 300 个 token 后序列长 2350，共占 **37 个 block**。每个 block 在每张卡上占 64 × 40 KiB = 2.5 MiB，50 GiB 的 KV 池有 20,480 个 block，扣掉 block 0，能同时放 `20479 // 37 = 553` 个这样的请求。
+- **`block_id` 直接当下标**，索引到 GPU HBM 上 `kv_cache` 的一格，每格放一整个 block，也就是 `block_size` 个 token 的 K 和 V。逻辑上相邻的 block，物理上可以相隔很远。
+- **block 0 不分给请求**。`BlockPool` 初始化时把它从空闲队列里摘出来，当 `null_block`：block table 里有的位置只要占位、不需要真实数据（第五章的滑窗层），就指向它。所以可分配的 block 是 1 到 `num_gpu_blocks − 1`，`get_usage()` 算占用率时也把它扣掉。
+- **一共两层映射**：请求 → block 序列，`block_id` → 显存。后面的 Prefix Cache 复用和 Preemption 释放，改的都是第一层，显存里的数据不动。
 
-**2000 个 token 的 system prompt 是 31 个写满的 block，再多 16 个 token**。只有写满的 block 才会被缓存，所以能复用的是前 31 个 block、1984 个 token，剩下的 16 个和用户输入挤在同一个 block 里，每次都要重算。第四章用这一点算账。
+#### 3.3 代入例子：一个请求要几个 block，一张卡放得下几个
+
+还是 Llama-3-70B、8 张 H100，请求是 2050 个 token 的 prompt 加 300 个输出：
+
+1. 刚读完 prompt：`⌈2050 / 64⌉ = 33` 个 block，前 32 个装满 2048 个 token，第 33 个只装 2 个。
+2. 生成完 300 个：序列长 2350，`⌈2350 / 64⌉ = 37` 个 block。
+3. 一个 block 在每张卡上占 64 × 40 KiB = 2.5 MiB，50 GiB 的 KV 池有 50 × 1024 ÷ 2.5 = 20,480 个。
+4. 扣掉 block 0，能同时放 `20479 // 37 = 553` 个这样的请求。
+
+如果 prompt 开头是一段 2000 个 token 的 system prompt，它占 31 个写满的 block（31 × 64 = 1984 个 token），再多 16 个 token。**只有写满的 block 才会被缓存**，所以别的请求能复用的是前 1984 个 token；剩下的 16 个和用户输入挤在同一个 block 里，每次都要重算。第四章用这一点算账。
 
 ## 三、一个 KV block 的完整生命周期：分配、写入、读取、归还
 
@@ -253,6 +276,8 @@ block 和显存的关系：
 ![KV Cache 生命周期全景](/img/in-post/kv-cache-memory-core-kv-cache-lifecycle.svg)
 
 ### 1. 分配：BlockPool 与 `allocate_slots()`
+
+#### 1.1 BlockPool：空闲的 block 都在一条队列里
 
 `BlockPool`（`vllm/v1/core/block_pool.py`）管理所有物理 block 的分配和回收，**没有单独的"缓存 block"集合**。所有 `ref_cnt == 0` 的 block——无论是从未用过的空 block，还是刚被请求释放、但仍带着 block hash 的"缓存 block"——都挂在同一条 `free_block_queue` 双向链表上，按释放时间排序。带 hash 的 block 同时还被 `cached_block_hash_to_block` 索引着，供 Prefix Cache 查找。
 
@@ -287,15 +312,19 @@ class BlockPool:
         ...
 ```
 
-block 分配的布局（引自 `allocate_slots()` 注释）：
+#### 1.2 `allocate_slots()`：把一个请求的 token 分成五段
+
+Scheduler 排到一个请求时，调 `allocate_slots()` 给它要 block。它先把这个请求的 token 从左到右分成五段（引自源码注释）：
 
 ![allocate_slots() 的 block 布局](/img/in-post/kv-cache-memory-core-allocate-slots-layout.svg)
 
-- `computed`：之前已缓存在 KV Cache 中的 tokens（Prefix Cache 命中）
-- `new_computed`：本轮新计算但已完成的 tokens
-- `external`：从远端传输的 KV block（PD 分离场景）
-- `new`：需要本轮计算的新 tokens
-- `lookahead`：为 Speculative Decoding 预留的额外 tokens
+- `computed`：这个请求前几步已经算过的，KV 就在它自己的 block 里。
+- `new_computed`：这一步刚查到的 Prefix Cache 命中，block 是现成的，只要把 `ref_cnt` 加 1。
+- `external`：KV 在外部，由 connector 传过来（例如 PD 分离），要分 block 来接。
+- `new`：这一步要算的，要分 block 来写。投机解码时，待验证的 draft token 也算在里面。
+- `lookahead`：排在 `new` 后面、留给 draft 模型写 KV 的位置，提前占好。只有 EAGLE 这类自己也有 KV 的 draft 模型才需要。
+
+#### 1.3 五种场景各有哪几段
 
 这五段不会同时出现。仍用 2000 token 的 system prompt + 50 token 用户输入，看五种常见场景下各段是多少：
 
@@ -306,12 +335,12 @@ block 分配的布局（引自 `allocate_slots()` 注释）：
 | 1 首个请求，前缀无命中 | `new` = 2050 | 2050 | 33 个 block | 所有 token 都是新的，`computed` 为 0 |
 | 2 第二个请求，前缀命中 31 个 block | `new_computed` = 1984，`new` = 66 | 66 | 2 个 block | 31 个 block 复用，`ref_cnt++`；它们算 `new_computed` 而不是 `computed`，因为是本轮刚查出来的命中 |
 | 3 长 Prompt 的第二个 chunk | `computed` = 2048，`new` = 2048 | 2048 | 32 个 block | 上一轮算完的 2048 已经在请求自己的 block 里，这才是 `computed` |
-| 4 Decode + 投机解码（K=3） | `computed` = 2050+t，`new` = 1，`lookahead` = 3 | 1 + 3 个候选 | 最多 1 个 block | 候选 token 要先占 slot 才能验证，所以预留 `lookahead` |
+| 4 Decode + 投机解码（EAGLE，K=3） | `computed` = 2050+t，`new` = 4，`lookahead` = 3 | 1 + 3 个候选 | 最多 1 个 block | 上一步猜的 3 个候选要验证，算在 `new` 里；draft 模型接着猜下 3 个，它自己也要写 KV，位置就是 `lookahead` |
 | 5 PD 分离的 Decode 实例首轮 | `external` = 2049，`new` = 1 | 1 | 33 个 block | KV 由 Prefill 实例传来，最后一个 token 由 Decode 端自己算以产生 logits |
 
 Table: allocate_slots() 五种场景下各段的取值
 
-这个布局也揭示了 Scheduler 为什么不能按请求类型硬分类。一轮迭代中一个请求可能同时覆盖 computed（prefix cache 命中）、new（需要新计算）和 lookahead（spec decode 预留），不同请求在这个轴上的位置各不相同。token 预算模型统一处理这些区间，而不是按"prefill 请求"和"decode 请求"分开。
+所以 `allocate_slots()` 不需要知道来的是「prefill 请求」还是「decode 请求」。五种场景用的是同一套分段，只是各段的长短不同，这和 [Scheduler 只看差几个 token](/scheduler-batch-and-fairness.html#3-每个请求有多少-token-还没算)是一致的。
 
 ### 2. 写入：Prefill 批量写、Decode 逐 slot 追加
 
@@ -346,39 +375,52 @@ for each query position:
 
 ### 4. 归还与复用
 
-> [!NOTE] Java 经验参照：引用归零不等于被回收
->
-> block 的引用计数归零时，它并没有被清空或交还给谁，而是进入空闲队列继续留着内容——如果之后有请求的前缀哈希命中它，引用计数加一就「复活」了，里面的 KV 一个字节都不用重算。对着 JVM 的经验，这像是软引用缓存：强引用没了但对象还在，内存吃紧时才真被丢掉。两处不一样。第一，**复活是确定的**：命中由 block 内容的哈希决定，查到就一定能复用，不像软引用那样「GC 说了算」。第二，**没有后台回收线程**：驱逐是在别人申请新 block、从空闲队列头部取 block 时顺手做的，所以「什么时候真的丢掉」完全由分配压力决定，不由时间决定。这两点合起来解释了一个容易看错的指标：线上的 KV 用量是「1 − 空闲队列长度 ÷ 总 block 数」，而空闲队列里有一大半 block 其实还装着有用的缓存。所以「用量 70%、空闲 30%」不等于「30% 是浪费」——接纳一个新请求会从空闲队列头部取 block，取走的正是这些仍有缓存价值的 block，于是显存没省下、别人的前缀命中率先掉了。
+#### 4.1 归还时排到队列的哪一头
 
-这一步决定了 block 能不能被别人复用：
+请求完成或被抢占时，`KVCacheManager.free(request)` 把它的每个 block 的 `ref_cnt` 减 1。减到 0 的才真正回到 `free_block_queue`，排在哪一头，看它有没有 hash：
 
-| 触发 | 动作 | 关键后果 |
+| block | 排到哪 | 后果 |
 |---|---|---|
-| 请求完成 | `KVCacheManager.free(request)`：所有 block `ref_cnt--` | `ref_cnt == 0` 才真正归还 `free_block_queue` |
-| ↳ block 有 `block_hash` | 进入 LRU 缓存 | **留给 Prefix Cache 复用** |
-| ↳ block 无 hash（未写满） | 插到 `free_block_queue` 头部 | 无法复用，最先被分走 |
-| 被抢占 | 释放所有 block + `num_computed_tokens = 0` | 需重算，但 Prefix Cache 命中可跳过大部分 |
+| 写满过，有 `block_hash` | 追加到队尾 | hash 保留，还能被 Prefix Cache 命中 |
+| 没写满，没有 hash | 插到队首 | 不可能被命中，最先被分走 |
+| `ref_cnt` 减完还大于 0 | 不进队列 | 别的请求还在用 |
 
-Table: KV block 归还的触发与后果
+Table: 归还时 block 的三种去向
 
-注意倒数第二行：**block 只有"写满"才会被缓存**。这解释了为什么 Prefix Cache 的命中粒度是 `block_size`，而不是单个 token。
+- **只有写满的 block 才会被缓存**，所以 Prefix Cache 的命中粒度是 `block_size`，不是单个 token。
+- **被抢占也走同一条路**：归还全部 block，再把 `num_computed_tokens` 置为 0。之后要重算，但命中的部分可以跳过。
 
-LRU 驱逐也不是一个显式步骤，而是分配的副作用：空闲链表头部的 block 就是最久没被访问的 block，把它分出去时顺手摘掉它的 hash，这个 block 缓存就"被驱逐"了。反过来，Prefix Cache 命中一个 `ref_cnt == 0` 的 block 时，`touch()` 把它从链表中摘出——命中即续命。这套设计让"空闲 block"和"缓存 block"共享同一份容量：缓存永远填满所有当前没在用的显存，且不需要任何后台淘汰线程。
+#### 4.2 驱逐：分配时顺手做
+
+LRU 驱逐不是一个单独的步骤，也没有后台线程：
+
+- **驱逐**：队首的 block 就是最久没被用过的。`get_new_blocks()` 把它分出去时，顺手摘掉它的 hash，它的缓存就没有了。
+- **命中**：命中一个 `ref_cnt` 为 0 的 block 时，`touch()` 把它从队列里摘出来，它就不会被驱逐。
+
+所以「空闲 block」和「缓存 block」用的是同一份容量：当前没人用的显存，都能当缓存。
 
 下图用一个只有 6 个 block 的小池子，把四个动作在链表上走一遍（`get_new_blocks` / `free_blocks` / 驱逐 / `touch`），可以看到"空闲"和"缓存"怎样共享同一条队列：
 
 ![6 个 block 小池子上的 free_block_queue 演变](/img/in-post/kv-cache-memory-core-free-block-queue.svg)
 
-T2 里 `KVCacheManager.free()` 是把请求的 block**反序**交给 `free_blocks()` 的，于是同一个请求里越靠后的 block 越靠近 head、越先被淘汰，而前缀 block 尽量留到最后——这和 Prefix Cache "命中总是从前缀开始"的访问模式是配套的。block 3 也排在 head，原因却不同：它没写满、没有 hash，`free_blocks()` 把这类 block 直接插到 head，让它们最先被分走。
+**说明**：
 
-T4 则说明「命中」不等于「能用」：命中的 block 1 还躺在空闲队列里，把它摘走和分配一个新 block 一样要占用空闲容量，容量不够时整个请求等待，block 1 不会被 touch，下一轮可能已经被别人驱逐（第四章第 2 节）。
+**1、T2：同一个请求里，靠后的 block 先被淘汰。**
 
-归还表里的 `ref_cnt--` 之所以要"归零才真正归还"，是因为一个物理 block 可能同时被多个请求持有。沿着贯穿全文的例子，跟踪那 31 个 system prompt block 的引用计数怎样随事件变化：
+`KVCacheManager.free()` 把请求的 block**反序**交给 `free_blocks()`，于是同一个请求里越靠后的 block 越靠近 head、越先被淘汰，而前缀 block 尽量留到最后——这和 Prefix Cache "命中总是从前缀开始"的访问模式是配套的。block 3 也排在 head，原因却不同：它没写满、没有 hash，`free_blocks()` 把这类 block 直接插到 head，让它们最先被分走。
+
+**2、T4：命中了，不一定能用上。**
+
+命中的 block 1 还躺在空闲队列里，把它摘走和分配一个新 block 一样要占用空闲容量，容量不够时整个请求等待，block 1 不会被 touch，下一轮可能已经被别人驱逐（第四章第 2 节）。
+
+#### 4.3 `ref_cnt`：一个 block 正被几个请求用
+
+「减到 0 才归还」，是因为一个物理 block 可能同时被多个请求持有。沿着贯穿全文的例子，跟踪那 31 个 system prompt block 的引用计数怎样随事件变化：
 
 | 时刻 | 事件 | 31 个前缀 block 的 `ref_cnt` | block 此刻在哪 |
 |---|---|---|---|
 | ① | Req A 到达，`allocate_slots()` → `get_new_blocks()` | 0 → **1** | 从 `free_block_queue` 头部弹出，归 A |
-| ② | A 的 Prefill 写满这些 block → `cache_full_blocks()` | 1 | hash 注册进 `cached_block_hash_to_block` |
+| ② | 同一次 `allocate_slots()` 的末尾，这一步会写满这些 block → `cache_full_blocks()` | 1 | hash 注册进 `cached_block_hash_to_block` |
 | ③ | Req B 到达，`get_computed_blocks()` 命中 → `touch()` | 1 → **2** | 同一份物理 block 被 A、B 共享，不复制 |
 | ④ | A 完成（或被抢占），`free()` | 2 → **1** | **不归还**——B 还在用 |
 | ⑤ | B 完成，`free()` | 1 → **0** | 追加到 `free_block_queue` 尾部，hash 保留，仍可命中 |
@@ -387,7 +429,15 @@ T4 则说明「命中」不等于「能用」：命中的 block 1 还躺在空�
 
 Table: 31 个前缀 block 引用计数的变化
 
-也就是说 `ref_cnt` 只回答"有几个请求正在用"，block 是否可复用由 hash 是否还在决定；两者独立，这是第四章的前提。
+所以两件事互相独立：`ref_cnt` 只回答「有几个请求正在用」；能不能复用，看 hash 还在不在。第四章就建立在这一点上。
+
+> [!NOTE] KV 用量 70%，不等于有 30% 白白空着
+>
+> 线上的 KV 用量是「1 − 空闲队列长度 ÷ 总 block 数」，而空闲队列里的 block 可能大多还装着有用的缓存。这时接纳一个新请求，从队首取走的可能正是这些 block，别人的前缀命中率就会下降。
+
+> [!NOTE] Java 经验参照：引用归零不等于被回收
+>
+> block 的引用计数归零时，内容还留着，之后有请求命中它，引用计数加一就又能用了。对着 JVM 的经验，这像是软引用缓存：强引用没了但对象还在，内存吃紧时才真被丢掉。两处不一样。第一，**能不能复用是确定的**：命中由 block 内容的哈希决定，查到就一定能复用，不像软引用那样「GC 说了算」。第二，**没有后台回收线程**：什么时候真的丢掉，由分配压力决定，不由时间决定。
 
 ## 四、Prefix Cache：命中怎么找、谁先被驱逐
 
@@ -397,7 +447,11 @@ Table: 31 个前缀 block 引用计数的变化
 
 ### 1. block hash：链式哈希与 `extra_keys`
 
-vLLM 使用链式哈希确保前缀匹配的正确性——每个 block 的哈希值依赖其前驱 block 的哈希，因此只有完全相同的前缀序列才会产生相同的哈希链。同样的 64 个 token 放在不同的前文之后，算出来的 K、V 不同（attention 依赖全部前文），所以键必须编码整个前缀，而不只是本 block 的 token。下图把三种情况摆在一起：B 与 A 共享前缀（命中 + 分叉），C 只在第一个 token 上与 A 不同（全部未命中）：
+#### 1.1 为什么要把前面的 block 也算进 hash
+
+同样的 64 个 token 放在不同的前文之后，算出来的 K、V 不同，因为 attention 依赖全部前文。所以查表用的键必须代表**整个前缀**，不能只看本 block 的 token。
+
+vLLM 的做法是链式哈希：算一个 block 的 hash 时，把前一个 block 的 hash 也放进去。前面任何一个 token 不同，后面所有 block 的 hash 就都不同。下图把三种情况摆在一起：B 与 A 共享前缀（命中 + 分叉），C 只在第一个 token 上与 A 不同（全部未命中）：
 
 ![链式哈希：三个请求的命中与分叉](/img/in-post/kv-cache-memory-core-chained-hash-fork.svg)
 
@@ -409,6 +463,8 @@ vLLM 使用链式哈希确保前缀匹配的正确性——每个 block 的哈�
 4. **C 只有第一个 token 不同**，后面再像也没用：链头变了，整条链都变了。
 
 所以命中不是单个 block 的比对，而是从链头开始的一段连续匹配。
+
+#### 1.2 hash 由三样东西算出
 
 ```python title="kv_cache_utils.py：hash_block_tokens 签名"
 # vllm/v1/core/kv_cache_utils.py (签名照抄, 函数体简化)
@@ -426,15 +482,41 @@ def hash_block_tokens(
     )
 ```
 
-**说明**：
+1. **前一个 block 的 hash**。第一个 block 没有前一个，用固定的起点 `NONE_HASH`。
+2. **本 block 的 token id**。
+3. **`extra_keys`**。有时 token 完全相同，KV 也不能共用，例如用了不同的 LoRA adapter。这些差别不在 token id 里，要另外放进来，由 `generate_block_hash_extra_keys()` 收集：
 
-1. **哈希函数是注入进来的，不是 Python 内建的 `hash()`**，返回值也是 bytes 而非 int。`CacheConfig.prefix_caching_hash_algo` 默认 `sha256`（pickle 序列化后取 SHA-256），可选 `sha256_cbor`、`xxhash`、`xxhash_cbor`；CBOR 两种是可跨进程、跨语言复现的序列化，xxhash 更快但不是密码学哈希，在多租户场景下碰撞的风险要自己权衡。block hash 要在多个 worker、甚至跨节点（PD 分离、LMCache）之间对得上，必须可控且可复现。
-2. **链条起点 `NONE_HASH` 默认是固定值。** 用 `sha256`、`sha256_cbor` 时，它由固定的种子 `"vllm-none-hash"` 算出，所以不同进程、不同实例算出的 block hash 天然能对上，PD 分离和外部 KV 缓存不用额外配置。`xxhash`、`xxhash_cbor` 不抗碰撞，默认每个进程随机取一个起点，要跨进程对上就得设置相同的 `PYTHONHASHSEED`。
-3. **`extra_keys` 是隔离用的。** 同一串 token 在不同 LoRA adapter、不同多模态输入、不同 `cache_salt`、不同 prompt embeds 下不能复用同一份 KV，这些维度都由 `generate_block_hash_extra_keys()` 收集进 `extra_keys`：LoRA 是 adapter 名，多模态是「图片等输入的哈希 + 它在本 block 里的起始偏移」，prompt embeds 是本 block embedding 的 SHA-256。`cache_salt` 只进**第一个 block**的 `extra_keys`——链式哈希会把它带到后面每个 block，所以加一次就够把整条链和别的租户隔开。起点既然是固定值，多租户之间要防止互相探测缓存，靠的就是 `cache_salt`。也就是说，"前缀相同"的判定比"token 序列相同"严格——这是 prefix cache 的正确性边界。
+| 差别来自 | 放进 `extra_keys` 的内容 | 放进哪些 block |
+|---|---|---|
+| LoRA | adapter 的名字和路径 | 每个 block |
+| 图片等多模态输入 | 输入内容的哈希，加上它在本 block 里的起始偏移 | 含有这份输入的 block |
+| prompt embeds | 本 block embedding 的 SHA-256 | 每个 block |
+| `cache_salt` | 请求带来的 salt | 只有第一个 block |
 
-哈希在请求侧算好：`get_request_block_hasher()` 返回的函数在请求创建和每次追加 token 时被调用，只为**写满**的 block 追加哈希到 `request.block_hashes`。真正把 block 登记进 hash 表的是 `allocate_slots()` 末尾的 `cache_blocks()`：它在**调度时**就把本轮算完后会写满的 block 登记进 `cached_block_hash_to_block`（数量截到 `request.num_tokens`，未验证的 draft token 不登记），所以后到的请求不必等 A 跑完就能命中。登记时不去重：同一个 hash 已经有 block 了，新写满的 block 照样登记，`BlockHashToBlockMap` 的一个键可以挂多个 block——源码注释给的理由是要保证已分配的 block_id 不变、block table 只追加。
+Table: extra_keys 里放什么
+
+`cache_salt` 用来隔开不同的租户，不让他们互相命中，也就没法靠响应快慢去猜别人发过什么 prompt。它只放进第一个 block 就够了：链式哈希会把它带到后面每个 block。
+
+> [!NOTE] hash 函数和起点怎样选
+>
+> - **hash 函数**由 `CacheConfig.prefix_caching_hash_algo` 指定，不是 Python 内建的 `hash()`。默认 `sha256`（pickle 序列化后取 SHA-256），可选 `sha256_cbor`、`xxhash`、`xxhash_cbor`。CBOR 两种的序列化结果可以跨进程、跨语言复现；xxhash 更快，但不是密码学哈希，多租户场景下碰撞的风险要自己权衡。
+> - **起点 `NONE_HASH`**：用 `sha256`、`sha256_cbor` 时，由固定的种子 `"vllm-none-hash"` 算出，不同实例算出的 block hash 天然能对上，PD 分离和外部 KV 缓存不用额外配置。用 `xxhash`、`xxhash_cbor` 时，默认每个进程随机取一个，要跨进程对上，得设置相同的 `PYTHONHASHSEED`。
+> - 起点默认是固定值，所以它起不到隔离租户的作用，隔离要靠上面的 `cache_salt`。
+
+#### 1.3 什么时候算，什么时候登记
+
+1. **请求创建时、每次追加 token 时，算 hash**。`get_request_block_hasher()` 返回的函数只为**写满**的 block 算，追加到 `request.block_hashes`。
+2. **调度时，登记进 hash 表**。`allocate_slots()` 末尾的 `cache_blocks()` 把这一步算完后会写满的 block 登记进 `cached_block_hash_to_block`。没验证的 draft token 可能被拒绝，不登记。
+
+登记的时候 KV 还没有算出来，后到的请求却已经能命中。这样不会读到空的 block：B 最早也是和 A 在同一次 forward 里，而每一层都是先把整个 batch 的 K、V 写进 cache，再算 attention。
+
+> [!NOTE] 同一个 hash 可以挂多个 block
+>
+> 登记时不去重。同一个 hash 已经有 block 了，新写满的 block 照样登记，`BlockHashToBlockMap` 的一个键可以挂多个 block。源码注释给的理由是，已经分配的 block_id 不能变，block table 只追加。
 
 ### 2. 查找：`find_longest_cache_hit` 与两条容易忽略的规则
+
+#### 2.1 从链头往后查，第一个没命中就停
 
 请求第一次被调度时，Scheduler 调 `KVCacheManager.get_computed_blocks()`，经 Coordinator 落到 `FullAttentionManager.find_longest_cache_hit()`（单一注意力类型的模型由 `UnitaryKVCacheCoordinator` 直接转发）：
 
@@ -451,13 +533,29 @@ for block_hash in block_hashes[: max_length // block_size]:
 hit_length = len(computed_blocks) * block_size
 ```
 
-从链头往后逐 block 查 hash 表，[第一个 block 未命中就停](#stop)——链式哈希保证后面的 block 不可能再命中，所以这是 O(命中 block 数) 的扫描。[扫描上限](#scan) `max_length` 来自调用方，下面第一条规则就是它的取值：
+从链头往后逐 block 查 hash 表，[第一个 block 未命中就停](#stop)——链式哈希保证后面的 block 不可能再命中，所以这是 O(命中 block 数) 的扫描。[扫描上限](#scan) `max_length` 来自调用方，取值见下一小节。
 
-**1、命中最多到 `num_tokens - 1`。** `get_computed_blocks()` 传入的上限是 `request.num_tokens - 1`：哪怕整个 prompt 都在缓存里，最后一个 token 也必须重新算一遍，因为采样下一个 token 要它的 logits。又因为命中长度必须对齐到 block，实际要重算的是最后一整个 block。2048 token 的 prompt 和缓存完全一致时，上限是 2047，只能命中 `2047 // 64 = 31` 个 block，最后一个 block 的 64 个 token 重算。
+#### 2.2 规则一：最后一个 token 一定要重算
 
-**2、命中的 block 如果还在空闲队列里，也要算进本次分配的容量。** 命中只是查表，`touch()`（把 block 从空闲队列摘出、`ref_cnt += 1`）发生在 `allocate_slots()` 确认容量够之后。`SingleTypeKVCacheManager.get_num_blocks_to_allocate()` 返回的是「新 block 数 + 命中 block 里 `ref_cnt == 0` 的 block 数」：后者此刻还算空闲 block，摘走它们和分配新 block 一样会让空闲数减少。容量不够时 `allocate_slots()` 返回 `None`，请求留在 waiting 队列，命中的 block 一个都不 touch，继续留在空闲队列里——下一轮可能已经被别人驱逐。
+`get_computed_blocks()` 传入的上限是 `request.num_tokens - 1`。哪怕整个 prompt 都在缓存里，最后一个 token 也要重新算一遍，因为采样下一个 token 要用它的 logits。
 
-第三章那张 6 个 block 小池子图里的 T4 就是这种情况。
+命中长度又必须对齐到 block，所以实际要重算的是最后一整个 block。例如 2048 个 token 的 prompt 和缓存完全一致：
+
+1. 上限是 2048 − 1 = 2047。
+2. 能命中 `2047 // 64 = 31` 个 block，1984 个 token。
+3. 剩下 2048 − 1984 = 64 个 token 重算。
+
+#### 2.3 规则二：命中的 block 也可能占用空闲容量
+
+命中只是查表，还没有真正拿到 block。真正拿到，是在 `allocate_slots()` 确认容量够、调用 `touch()` 之后。
+
+命中的 block 分两种：`ref_cnt > 0` 的有别的请求在用，加 1 就行；`ref_cnt` 为 0 的还躺在空闲队列里，把它摘走，空闲的 block 就少一个，和分配一个新 block 一样。所以要的容量是：
+
+$$
+\text{要的空闲 block} = \text{新 block 数} + \text{命中的 block 里 ref\_cnt 为 0 的个数}
+$$
+
+第三章那张 6 个 block 的图里，T4 就是这种情况：B 要 2 个新 block，命中的 block 1 也在空闲队列里，一共要 2 + 1 = 3 个，而空闲只有 1 个。这时 `allocate_slots()` 返回 `None`，请求留在 waiting 队列，命中的 block 一个都不 touch，下一轮可能已经被别人驱逐。
 
 ### 3. 一个走完的例子：五个请求与一段 system prompt
 
@@ -523,15 +621,40 @@ Table: 2000 token 的 system prompt 命中后省下的计算和显存
 
 Prefix Cache 的收益完全取决于负载。vLLM 用 `vllm:prefix_cache_queries` / `vllm:prefix_cache_hits` 两个计数器统计命中的 token 数（被抢占后重新调度的请求单独计），再配合 `vllm:kv_cache_usage_perc` 看 KV 池的占用。命中率往下掉，常见的是下面五种原因。
 
-**1、前缀本身不稳定。** 链式哈希只认从第一个 token 开始的完全一致。把当前时间、请求 ID、用户名放在 system prompt 的开头，第一个 block 就各不相同，后面再长的公共部分也全部失效。把会变的内容挪到 prompt 末尾，命中长度就从 0 变成「变化点之前的整个 block 数」。`cache_salt`、LoRA adapter 也会把同一段 token 分成互不命中的几份，这是有意的隔离，但会按租户数或 adapter 数摊薄命中率。
+#### 6.1 前缀的开头有会变的内容
 
-**2、工作集比 KV 池大，LRU 退化成零命中。** [《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)的 Llama-3-70B / 8×H100 例子里，按每卡约 50 GiB 留给 KV 估算，每卡每 token 40 KiB，KV 池约 20,480 个 block、131 万 token。RAG 服务如果轮流引用 64 份各 32K token 的文档做前缀，工作集是 210 万 token。按顺序轮转访问时，LRU 正好在每份文档再次被用到之前把它驱逐——命中率接近 0，而不是「装得下的那 60% 命中」。
+链式哈希只认从第一个 token 开始的完全一致。把当前时间、请求 ID、用户名放在 system prompt 的开头，第一个 block 就各不相同，后面再长的公共部分也全部失效。拿 2000 个 token 的 system prompt 来说，时间写在第一行，31 个 block 一个也命不中；挪到末尾，31 个全中。
 
-**3、负载越高，留给缓存的 block 越少。** 缓存只能占用 `ref_cnt == 0` 的 block。正在跑的请求持有的 block 越多，空闲队列越短，缓存 block 被新分配挤掉得越快。`kv_cache_usage_perc` 在 90% 时，能当缓存的只剩 10% 的 block——恰恰在最需要省 prefill 的高峰期，命中率最低。
+`cache_salt`、LoRA adapter 也会把同一段 token 分成互不命中的几份。这是有意的隔离，但会按租户数或 adapter 数摊薄命中率。
 
-**4、抢占和多实例。** 被抢占的请求 `num_computed_tokens` 归零、block 全部归还，恢复时能省多少完全看那些 block 是否还没被驱逐。多实例部署时，路由层不感知前缀（轮询、随机），同一段前缀的请求被打散到 N 个实例上，每个实例都要各自 prefill 一遍。怎样按前缀路由、怎样跨实例共享，见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
+#### 6.2 轮流用的前缀比 KV 池大
 
-**5、命中粒度是整个 block。** 只有写满的 block 才进缓存，2000 token 的 system prompt 最后 16 个 token 落在未满的 block 里，每次都要重算；再加上前面的 `num_tokens - 1` 规则，prompt 完全相同时最后一整个 block 也要重算。`block_size` 越大，这部分损失越大；短于 64 个 token 的公共前缀一个 block 都命中不了。
+LRU 遇到「按顺序轮流用」的负载，只要装不下，哪怕只差一份，也会一次都不命中：
+
+![LRU 遇到轮转访问：装得下时第二轮起全部命中，多一份就一次也不命中](/img/in-post/kv-cache-memory-core-lru-cycle.svg)
+
+下半张里，第 4 次放进 D，挤掉的是最久没用过的 A，而第 5 次要用的正是 A。
+
+换成真实的大小。[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)的 Llama-3-70B / 8×H100，每卡的 KV 池有 20,480 个 block。一个 RAG 服务轮流引用 64 份文档做前缀，每份 32K 个 token：
+
+1. 一份文档要 32,768 ÷ 64 = 512 个 block。
+2. KV 池装得下 20,480 ÷ 512 = 40 份。
+3. 要轮流用 64 份，装不下。命中率接近 0，而不是 40 ÷ 64 ≈ 60%。
+
+#### 6.3 负载越高，留给缓存的 block 越少
+
+缓存只能占用 `ref_cnt` 为 0 的 block。正在跑的请求持有的 block 越多，空闲队列越短，缓存 block 被新分配挤掉得越快。`kv_cache_usage_perc` 在 90% 时，能当缓存的只剩 10% 的 block。所以在最需要省 prefill 的高峰期，命中率反而最低。
+
+#### 6.4 抢占，和不看前缀的多实例路由
+
+- **抢占**：被抢占的请求 `num_computed_tokens` 归零、block 全部归还，恢复时能省多少，看那些 block 是否还没被驱逐。
+- **多实例**：路由层按轮询或随机分请求时，同一段前缀的请求被打散到 N 个实例上，每个实例都要各自 prefill 一遍。怎样按前缀路由、怎样跨实例共享，见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
+
+#### 6.5 只能按整个 block 命中
+
+- **没写满的 block 不进缓存**：2000 个 token 的 system prompt，最后 16 个每次都要重算。
+- **最后一个 token 一定重算**：prompt 完全相同时，最后一整个 block 也要重算（[本章第 2 节](#2-查找find_longest_cache_hit-与两条容易忽略的规则)的规则一）。
+- **太短的前缀命不中**：短于 64 个 token 的公共前缀，一个 block 都凑不满。`block_size` 越大，这几种损失越大。
 
 ## 五、混合 KV：一个模型里有几种注意力
 
@@ -540,6 +663,8 @@ Prefix Cache 的收益完全取决于负载。vLLM 用 `vllm:prefix_cache_querie
 > **一个模型里各层要存的 KV 形状不同、存活时间也不同时，怎样在同一个 KV 池里管理它们，又能省下多少？[^q2]**
 
 ### 1. 各类层的 KV：形状与寿命
+
+#### 1.1 六类层各存什么、留多少
 
 | 层的类型 | 例子 | 每个 token 存什么 | 一个请求要留多少 | 由谁管理 |
 |---|---|---|---|---|
@@ -552,6 +677,8 @@ Prefix Cache 的收益完全取决于负载。vLLM 用 `vllm:prefix_cache_querie
 
 Table: 各类注意力层的 KV 形状、寿命与 v0.35.0 的管理器
 
+#### 1.2 spec 管一个 block 多大，manager 管留多久
+
 vLLM 把「一个 block 有多大」和「一个 block 留多久」分成两件事，每一层各有一份（`vllm/v1/kv_cache_interface.py`）：
 
 - **多大，由 spec 回答**。`AttentionSpec` 记着 `num_kv_heads`、`head_size`、`dtype`、`kv_quant_mode`，一层里一个 block 占一页，页大小是 `block_size × num_kv_heads × 2 × head_size × dtype 字节`（量化时公式略有变化，见第六章）。MLA 用 `MLAAttentionSpec`，没有那个 2；Mamba 用 `MambaSpec`，页大小由状态张量的形状决定，和 `block_size` 无关。
@@ -562,18 +689,22 @@ vLLM 把「一个 block 有多大」和「一个 block 留多久」分成两件�
 - 全注意力：`⌈max_model_len / block_size⌉` 个。
 - 滑窗：`⌈(w − 1 + 在途 token 数) / block_size⌉ + 1` 个，与 `max_model_len` 无关。「+1」是因为窗口不一定从 block 边界开始。源码注释的例子是 `block_size` 为 4 时，4 个 token 的 `[CDEF]` 要占两个 block：`[XXCD][EF]`。
 
-跨层共享的层不产生 spec，KV cache 管理完全看不到它；之后 `add_kv_sharing_layers_to_kv_cache_groups()`（`vllm/v1/worker/utils.py`）把它挂进目标层所在的组，attention 计算时读目标层的 KV。省下的就是这些层的全部 KV。
+> [!NOTE] 跨层共享的层怎样处理
+>
+> 它们不产生 spec，KV cache 管理完全看不到；之后 `add_kv_sharing_layers_to_kv_cache_groups()`（`vllm/v1/worker/utils.py`）把它挂进目标层所在的组，attention 计算时读目标层的 KV。省下的就是这些层的全部 KV。
 
 ### 2. 分组：KV cache group 与页大小统一
+
+#### 2.1 什么时候要分组，为什么每组层数要相同
 
 各层留的 block 不同，一张 block table 就不够用了。`get_kv_cache_groups()`（`vllm/v1/core/kv_cache_planning.py`）把层分成若干个 KV cache group，每组一张 block table：
 
 1. **所有层的管理方式相同**（Llama）：一个组。各层 KV head 数不同也不要紧，大小按层分别算。
 2. **不同**（Gemma-3 的全注意力 + 滑窗）：先把每层的页大小统一，再由 `_get_kv_cache_groups_uniform_page_size()` 按「每组层数相同」切组。
 
-为什么非要每组层数相同？因为所有组共用一个 `BlockPool`、一套 `block_id`。同一个 block 这会儿归全注意力组，过一会儿可能归滑窗组，所以它在每个组里占的字节数必须一样，也就是**每组层数相同、每层页大小相同**。
+每组的层数要相同，是因为所有组共用一个 `BlockPool`、一套 `block_id`。同一个 block 这会儿归全注意力组，过一会儿可能归滑窗组，所以它在每个组里占的字节数必须一样，也就是**每组层数相同、每层页大小相同**。
 
-以 Gemma-3-27B 为例，62 层分成 7 组：
+#### 2.2 Gemma-3-27B：62 层分成 7 组
 
 ![Gemma-3-27B 的 62 层分成 7 个 KV cache group，共用一个 KV 池](/img/in-post/kv-cache-memory-core-gemma-groups.svg)
 
@@ -592,60 +723,102 @@ vLLM 把「一个 block 有多大」和「一个 block 留多久」分成两件�
 
 Table: Gemma-3-27B 的 7 个 KV cache group 与各自用到的显存段
 
-**页大小不同怎么办**，由 `unify_kv_cache_spec_page_size()` 处理：
+#### 2.3 各层页大小不同时，怎样统一
+
+Gemma-3 的两种层 `num_kv_heads`、`head_dim`、`block_size` 都相同，页大小天然相等。不相等的模型，由 `unify_kv_cache_spec_page_size()` 处理：
 
 - 页小的层，如果能整除最大的页，就把它的 `block_size` 放大到同样的字节数。页小一半的层，每个 block 装两倍的 token。
 - 不能整除的注意力层，把页填充到最大（`page_size_padded`）。
 - Mamba 层的页大小由状态形状决定，没法靠 `block_size` 调，就反过来：启动时 `Platform.update_block_size_for_backend()` 把注意力层的 `block_size` 调大到「注意力页 ≥ Mamba 页」，再把 Mamba 页填充到一样大，日志里会打印 「Setting attention block size to N tokens」。所以 Mamba 混合模型的 `block_size` 往往是几百甚至上千，而不是 64。
 
-Gemma-3 的两种层 `num_kv_heads`、`head_dim`、`block_size` 都相同，页大小天然相等，不需要统一。
-
 ### 3. 一个请求在各组里怎么分 block
 
 分好组之后，`HybridKVCacheCoordinator`（`vllm/v1/core/kv_cache_coordinator.py`）给每个组配一个 `SingleTypeKVCacheManager` 子类：全注意力和 MLA 用 `FullAttentionManager`，滑窗用 `SlidingWindowManager`，Mamba 用 `MambaManager`。`allocate_slots()` 的每一步对各组分别算要几个 block、分别分配，block 都从同一个 `BlockPool` 取。
 
-各组的差别在 `allocate_slots()` 一开头调用的 `remove_skipped_blocks()`：它问每个管理器「已算的 token 里，有多少以后不会再被 attention 读到」（`get_num_skipped_tokens()`），把这些 token 所在的整个 block 从 block table 里换成 `null_block`、归还 KV 池。全注意力返回 0，什么都不释放；滑窗返回 `num_computed_tokens − (w − 1)`。源码注释的例子：`w = 4`、已算 7 个 token 时，下一个 token 的窗口是第 4–7 个，第 0–3 个 token 被跳过。
+各组的差别，在于 `allocate_slots()` 里调用的 `remove_skipped_blocks()`。它做两件事：
+
+1. **问管理器，有多少个 token 以后不会再被 attention 读到**（`get_num_skipped_tokens()`）。全注意力返回 0，什么都不释放；滑窗返回 `num_computed_tokens − (w − 1)`。
+2. **整个 block 都不会再被读到的，归还 KV 池**，block table 里的那一项换成 `null_block`。
 
 ![同一个请求在全注意力组和滑窗组里的 block table 随时间的变化](/img/in-post/kv-cache-memory-core-hybrid-block-tables.svg)
 
-图里用 256 token 的窗口示意（Gemma-3 是 1024）。全注意力组的 block table 随序列一直变长；滑窗组前面的位置换成了 `null_block`（block 0），实际只持有窗口里的约 5 个 block。被换下来的 block 走 `free_blocks()`，按第三章的规则排队：登记过 hash 的接到队尾，还能被命中；没登记的插到队首，最先被重新分走。哪些会登记，见下一节。
+图里用 256 个 token 的窗口示意（Gemma-3 是 1024）。拿 T2 算一遍：
+
+1. 已算 512 个 token，跳过 512 − (256 − 1) = 257 个。
+2. 257 ÷ 64 = 4 余 1，整个被跳过的是前 4 个 block，也就是 5–8，换成 `null_block`。
+3. 本步要写第 513 个 token，block table 一共 `⌈513 / 64⌉ = 9` 项，减去 4 个，实际持有 5 个。
+
+所以全注意力组的 block table 随序列一直变长；滑窗组始终只持有窗口里的约 5 个 block。
+
+被换下来的 block 走 `free_blocks()`，按第三章的规则排队：登记过 hash 的接到队尾，还能被命中；没登记的插到队首，最先被重新分走。哪些会登记，见下一节。
 
 block table 本身的长度不变，第 i 项永远对应第 i 个 64 token，所以 Worker 照常按位置索引，`null_block` 不会被读到。
 
-释放时只看 `total_computed_tokens − num_in_flight_tokens`，也就是只按**已经算完并确认**的 token 释放：异步调度时上一步还在 GPU 上跑，它的窗口还要读这些 block；投机解码被拒的 token 也可能让位置回退。
+> [!NOTE] 在途的 token 不算「已算」
+>
+> 释放时看的是 `total_computed_tokens − num_in_flight_tokens`，也就是只按已经算完并确认的 token 释放。异步调度时上一步还在 GPU 上跑，它的窗口还要读这些 block；投机解码被拒的 token 也可能让位置回退。
 
 ### 4. 混合模型的 Prefix Cache 命中
 
-**先看命中的规则。** 要从位置 L 接着算：
+#### 4.1 三类组各要哪些 block 在缓存里
+
+要从位置 L 接着算：
 
 - 全注意力组要 `[0, L)` 的每一个 block 都在缓存里，从左往右查，第一个未命中就停。
 - 滑窗组只要 L 之前一个窗口的 block，即连续 `⌈(w − 1) / block_size⌉` 个，Gemma-3 是 `⌈1023 / 64⌉ = 16` 个。更早的用 `null_block` 占位。所以它**从右往左**查，找到第一段连续 16 个就停。
 - Mamba 组只要 L 处的那一份状态，也从右往左找。
 
-`HybridKVCacheCoordinator.find_longest_cache_hit()` 把各组对齐成一个共同的长度：全注意力组先查，得到一个上界；其他组在上界以内查；谁把长度缩短了，就用新长度再查一遍其他组，直到不再变化。
+#### 4.2 各组怎样对齐到同一个长度
 
-**再看滑窗组留哪些 block。** 每个位置都可能是后来请求的 L，但全留下来太占地方，而且大多数位置不会有人从那里接着算。默认（`prefix_cache_retention_interval` 为 0）只登记两处：
+一个请求只能从一个位置接着算，所以各组要取一个都满足的 L。`HybridKVCacheCoordinator.find_longest_cache_hit()` 这样找：
+
+1. 全注意力组先查，得到一个上界。
+2. 其他组在上界以内查。
+3. 谁把长度缩短了，就用新长度再查一遍其他组，直到不再变化。
+
+#### 4.3 滑窗组只留两处的 block
+
+每个位置都可能是后来请求的 L，但全留下来太占地方，而且大多数位置不会有人从那里接着算。默认（`prefix_cache_retention_interval` 为 0）只登记两处：
 
 1. **prompt 的末尾**：再发一遍同样的 prompt，或者对话的下一轮，都从这里接着算。
 2. **公共前缀的末尾**：发现有别的请求和自己在这里分叉，才补登记。
 
-三个请求共用一段 system prompt 时，是这样的：
+`prefix_cache_retention_interval` 可以改：设成正整数（`block_size` 的倍数），除了上面两处，每隔这么多 token 再留一个窗口；设成 `None`，每个写满的 block 都登记。留得越密，能接上的位置越多，占的缓存也越多。
+
+#### 4.4 例子：公共前缀到第三个请求才命中
+
+三个请求共用一段 2000 个 token 的 system prompt：
 
 ![滑窗组只留少数位置时，三个请求各命中多少](/img/in-post/kv-cache-memory-core-sliding-window-hit.svg)
 
 **说明**：
 
-- **B 的全注意力组命中 1984 个 token，合起来却是 0**：滑窗组差一个 block 15，在 1984 这个位置凑不满一个窗口。
+- **A 只留下 prompt 末尾的一个窗口**：滑窗组登记 block 16–31，共 16 个。
+- **B 的全注意力组命中 1984 个 token，合起来却是 0**：
+  1. 全注意力组从左往右查，0–30 命中，31 不同，上界是 31 × 64 = 1984；
+  2. 滑窗组在 1984 以内从右往左查，30、29、…、16 命中，连续 15 个，再往左的 15 没有登记，凑不满 16 个；
+  3. 更左边也没有，滑窗组是 0，合起来就是 0。
 - **B 没有白算**：查找时两组的结果不一样长，`get_computed_blocks()` 就把较长的那个位置记进 `shared_prefix_boundary`；B 算完后，`SlidingWindowManager.reachable_block_mask()` 会把这个位置之前的一个窗口也登记上。
 - **从 C 开始，后面的请求都能命中**。所以混合模型的公共前缀要到第三个请求才见效，看命中率时要留意。
 
-`prefix_cache_retention_interval` 可以改：设成正整数（`block_size` 的倍数），除了上面两处，每隔这么多 token 再留一个窗口；设成 `None`，每个写满的 block 都登记。留得越密，能接上的位置越多，占的缓存也越多。
+#### 4.5 滑窗组的缓存先被驱逐
 
 滑窗组登记过的 block 还有一个弱点：请求还在跑，它们滑出窗口就先归还了，在 LRU 队列里排在全注意力组前面，显存紧张时先被驱逐。连续 16 个里只要缺一个，这个位置就接不上，尽管全注意力组的 31 个一个都没丢。
 
 ### 5. 算账：Gemma-3-27B 的一个 32K 请求
 
-Gemma-3-27B：62 层，16 个 KV 头，`head_dim = 128`，BF16。每 token 每层的 KV 是 `2 × 16 × 128 × 2 B = 8 KiB`，`block_size` 为 64 时每层一页 512 KiB。一个 32K（32,768 token）上下文、正在 decode 的请求：
+Gemma-3-27B 有 62 层：10 层全注意力，52 层滑窗，窗口 1024。每层 16 个 KV 头，`head_dim` 是 128，BF16。
+
+#### 5.1 decode 时：3.0 GiB，不区分窗口要 15.5 GiB
+
+请求的上下文有 32,768 个 token，正在写第 32,769 个。
+
+1. **一页多大**：每个 token 每层 `2 × 16 × 128 × 2 B = 8 KiB`，一个 block 64 个 token，一页 512 KiB。
+2. **全注意力组几个 block**：`⌈32769 / 64⌉ = 513` 个。
+3. **滑窗组几个 block**：跳过的 token 有 32768 − (1024 − 1) = 31745 个，`31745 // 64 = 496`，前 496 个 block 已经归还，剩 513 − 496 = 17 个。
+4. **一个 block 几页**：分组以后，每个 block 都是 10 页，也就是 5 MiB。如果不区分窗口（`--disable-hybrid-kv-cache-manager`），`unify_hybrid_kv_cache_specs()` 把滑窗层也按全注意力管理，62 层合成一个组，每个 block 62 页，也就是 31 MiB。滑窗层的**计算**仍只看窗口，但**显存**按全长分配。
+
+两种管理方式放在一起：
 
 | 量 | 不区分窗口<br/>（`--disable-hybrid-kv-cache-manager`） | 窗口感知（默认） |
 |---|---:|---:|
@@ -658,17 +831,22 @@ Gemma-3-27B：62 层，16 个 KV 头，`head_dim = 128`，BF16。每 token 每�
 
 Table: Gemma-3-27B 一个 32K 请求的 KV 占用，不区分窗口与窗口感知两种管理方式
 
-几个数怎么来的：
+- **省下来的几乎全是滑窗层**：52 层只为最近 1024 个 token 存 KV，这个请求的 KV 缩到 1/5.2。上下文越长，省得越多，4K 上下文时约 2.4 倍。
+- **15 GiB 的 KV 池**按单张 80 GB 的 H100 估：BF16 权重约 55 GB，再去掉激活和 CUDA Graph。实际大小由 vLLM 预热后实测，以启动日志为准。不区分窗口时一个 32K 请求都放不下，启动时的显存检查会直接报错，要求调小 `max_model_len`。
 
-1. **滑窗组 17 个 block**：写第 32,769 个 token 时，block table 有 `⌈32769 / 64⌉ = 513` 项。跳过的 token 是 `32768 − 1023 = 31745` 个，也就是前 496 个 block，剩 17 个。
-2. **不区分窗口时**：`unify_hybrid_kv_cache_specs()` 把滑窗层也按全注意力管理，62 层合成一个组，每个 block 62 页 = 31 MiB。滑窗层的**计算**仍只看窗口，但**显存**按全长分配。
-3. **15 GiB 的 KV 池**：按单张 80 GB 的 H100 估，BF16 权重约 55 GB，再去掉激活和 CUDA Graph。实际大小由 vLLM 预热后实测，以启动日志为准。不区分窗口时一个 32K 请求都放不下，启动时的显存检查会直接报错，要求调小 `max_model_len`。
+> [!NOTE] gpt-oss-120b：全注意力和滑窗各一半
+>
+> 36 层里 18 层全注意力、18 层滑窗，窗口只有 128，每 token 每层 `2 × 8 × 64 × 2 B = 2 KiB`。长上下文下滑窗层几乎不占显存，每 token 的 KV 从 36 × 2 = 72 KiB 降到约 18 × 2 = 36 KiB，正好一半。
 
-窗口感知把这个请求的 KV 缩到 1/5.2。省下来的几乎全是滑窗层：52 层只为最近 1024 个 token 存 KV，上下文越长，省得越多（4K 上下文时约 2.4 倍）。
+#### 5.2 读长 prompt 时：滑窗组要 273 个 block
 
-上面是 decode 的稳态，读长 prompt 时占得更多。滑窗组要同时持有「上一个窗口」和「已经排进去、还没算完的 token」。在线服务每步最多 8192 个 token，async scheduling 默认打开，最多有两步在途，准入时就按 `⌈(1023 + 2 × 8192) / 64⌉ + 1 = 273` 个 block 检查，是稳态 17 个的 16 倍。所以长 prompt 的准入门槛比它 decode 时的实际占用高得多。
+读 prompt 时占得更多：滑窗组要同时持有「上一个窗口」和「已经排进去、还没算完的 token」。
 
-gpt-oss-120b 是另一种比例：36 层里 18 层全注意力、18 层滑窗，窗口只有 128，每 token 每层 `2 × 8 × 64 × 2 B = 2 KiB`。长上下文下滑窗层几乎不占显存，每 token 的 KV 从 72 KiB 降到约 36 KiB，正好一半。
+1. 上一个窗口：1024 − 1 = 1023 个 token。
+2. 在途的 token：在线服务每步最多 8192 个，async scheduling 默认打开，最多有两步在途，2 × 8192 = 16384 个。
+3. 准入时按 `⌈(1023 + 16384) / 64⌉ + 1 = 273` 个 block 检查，是 decode 时 17 个的 16 倍。
+
+所以长 prompt 的准入门槛，比它 decode 时的实际占用高得多。
 
 ### 6. 代价与开关
 
@@ -709,7 +887,7 @@ Table: MHA、GQA 与 MQA 的 KV 大小
 
 ![MHA / GQA / MQA 的 Q 与 K/V 头对应](/img/in-post/kv-cache-memory-core-mha-gqa-mqa-heads.svg)
 
-代价是表达能力：K/V head 越少，KV Cache 越小，但模型区分不同注意力模式的自由度也越低。GQA 是目前公认的甜点区——这也是为什么 Llama 3 全系都用 GQA。
+代价是表达能力：K/V head 越少，KV Cache 越小，但模型区分不同注意力模式的自由度也越低。GQA 是两者之间的折中，Llama 3 全系都用它。
 
 | 模型 | 注意力类型 | num_heads | num_kv_heads | KV Cache 比例 |
 |------|-----------|-----------|-------------|--------------|
@@ -723,6 +901,8 @@ Table: 主流模型的注意力类型与 KV Cache 比例
 
 ### 2. MLA：从 KV Cache 到 Latent Cache
 
+#### 2.1 存一个 576 维的 latent，不存 K 和 V
+
 DeepSeek V2/V3 提出的 Multi-head Latent Attention (MLA) 是一种更激进的 KV Cache 压缩方案。它不存储完整的 K、V 张量，而是存储一个低维的 latent 向量：
 
 | | 传统 MHA / GQA | MLA（DeepSeek） |
@@ -733,7 +913,16 @@ DeepSeek V2/V3 提出的 Multi-head Latent Attention (MLA) 是一种更激进的
 
 Table: MHA / GQA 与 MLA 的对比
 
-MLA 的运作分两步——**存的时候压缩，用的时候还原**：
+表里的 576 维分两部分：
+
+- **`c_kv`，512 维**：由 hidden 压缩出来，K 和 V 的内容都从它还原。
+- **`k_pe`，64 维**：带位置信息的一小段 K，所有头共用，不压缩，单独存。
+
+> [!NOTE] 位置信息为什么要单独存
+>
+> RoPE 按 token 的位置旋转 K。如果旋转夹在 query 和还原矩阵之间，下一小节的两个矩阵就没法预先乘到一起。所以 DeepSeek-V2 把 K 拆成两段，只让 `k_pe` 这一小段带 RoPE，`c_kv` 不带（论文 2.1.3 节，Decoupled RoPE）。算分数时，两段各自点积，再加起来。
+
+最直接的用法分两步——**存的时候压缩，用的时候还原**：
 
 ```mermaid
 %% 图：MLA 的两步：Prefill 时经 kv_a_proj 压成低维 latent 存进 KV Cache，Decode 时经 kv_b_proj 还原全维 K、V
@@ -749,13 +938,44 @@ graph LR
     KV -.->|读取/复用| KV2
 ```
 
-但朴素做法有个致命问题：**每一步 Decode 都要把全部历史 token 的 latent 解压回全维 K/V**，那省下的显存又变成了带宽开销。真正的关键优化叫 **"吸收"（Absorbing）**——把解压矩阵 `W_uk` 预先融合进 `W_q`，于是可以**直接在 latent 空间做 Attention，完全不解压**。原理是矩阵乘法的结合律：注意力分数 $$q^\top k = (W_q h_t)^\top (W_{uk} c_s) = h_t^\top (W_q^\top W_{uk})\, c_s$$，所以把 $$W_q^\top W_{uk}$$ 预先乘成一个矩阵，query 直接投影到 latent 维度，和缓存里的 $$c_s$$ 做点积；V 侧同理，把 $$W_{uv}$$ 并进输出投影 $$W_o$$。这样 Decode 时读的和算的都是 576 维的 latent，不再还原 K、V（见 [DeepSeek-V2 论文](https://arxiv.org/abs/2405.04434) 2.1.2 节）。
+#### 2.2 吸收：不还原，也能算出一样的分数
 
-压缩效果：相比同规模 MHA 可缩减一个数量级以上；相比 Llama 式 GQA-8（每 token 每层 4 KiB）约缩减 3~4x。
+朴素做法的问题是：**每一步 Decode 都要把全部历史 token 的 latent 还原成全维的 K、V**。显存是省了，每步要算、要读写的反而更多。
 
-以[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)的 Llama-3-70B 为参照，三层叠起来是：MHA 64 头 BF16 每 token `2 × 64 × 128 × 2 B × 80 层 = 2.5 MiB`，GQA-8 是 320 KiB，再存成 FP8 是 160 KiB，一共缩小 16 倍。
+DeepSeek 的办法叫「吸收」（Absorbing）：把还原矩阵 $$W_{uk}$$ 乘到 query 这一边。分三步看：
 
-vLLM 里 MLA 层是 `MLAAttention`（`vllm/model_executor/layers/attention/mla_attention.py`，模型侧经 `vllm/model_executor/layers/mla.py` 的 `MultiHeadLatentAttentionWrapper` 接入）。它的 `get_kv_cache_config()` 给出的规格是 `MLAAttentionSpec(num_kv_heads=1, head_size=576)`：把 latent 当成「只有 1 个头、576 维、K 和 V 不分开」的 KV，页大小是 `block_size × 576 × dtype 字节`，没有全注意力公式里那个 2。这一层由 `FullAttentionManager` 管理，所以分页、Prefix Cache、驱逐都和普通模型完全一样——变的只是每页的字节数。
+1. 分数是 query 和 key 的点积，$$q_t = W_q h_t$$，$$k_s = W_{uk} c_s$$。
+2. 代进去，用矩阵乘法的结合律换一个先后顺序：
+
+   $$
+   q_t^\top k_s = q_t^\top (W_{uk}\, c_s) = (W_{uk}^\top q_t)^\top c_s
+   $$
+
+3. 左边是先还原 $$c_s$$，每个历史 token 都要做；右边是先算 $$q_{\text{latent}} = W_{uk}^\top q_t$$，只有新 token 要做，然后直接和缓存里的 $$c_s$$ 点积。
+
+![MLA 的朴素做法与吸收：还原矩阵乘在历史 token 上，还是乘在新 token 的 query 上](/img/in-post/kv-cache-memory-core-mla-absorb.svg)
+
+V 这一侧同理。V 要按权重 $$a_s$$ 加权求和，还原矩阵可以提到求和外面：$$\sum_s a_s\, W_{uv} c_s = W_{uv} \sum_s a_s\, c_s$$。先在 512 维上求和，最后只还原一次，而且 $$W_{uv}$$ 可以并进输出投影 $$W_o$$。
+
+这样 Decode 时从 KV Cache 读的只有 latent，不再还原历史 token 的 K、V（见 [DeepSeek-V2 论文](https://arxiv.org/abs/2405.04434) 2.1.2 节）。
+
+#### 2.3 压缩了多少
+
+每个 token 每层，BF16：
+
+| | 算式 | 大小 |
+|---|---|---:|
+| 同样 128 个头的 MHA | `2 × 128 × 128 × 2 B` | 64 KiB |
+| Llama 式的 GQA-8 | `2 × 8 × 128 × 2 B` | 4 KiB |
+| MLA | `(512 + 64) × 2 B` | 1.1 KiB |
+
+Table: DeepSeek V3 的 MLA 与 MHA、GQA-8 的每 token 每层 KV 大小
+
+MLA 是 GQA-8 的约 1/3.6，是同规模 MHA 的约 1/57。
+
+> [!NOTE] vLLM 把 latent 当成一种特殊的 KV
+>
+> vLLM 里 MLA 层是 `MLAAttention`（`vllm/model_executor/layers/attention/mla_attention.py`，模型侧经 `vllm/model_executor/layers/mla.py` 的 `MultiHeadLatentAttentionWrapper` 接入）。它的 `get_kv_cache_config()` 给出的规格是 `MLAAttentionSpec(num_kv_heads=1, head_size=576)`：只有 1 个头、576 维、K 和 V 不分开，页大小是 `block_size × 576 × dtype 字节`，没有全注意力公式里那个 2。这一层由 `FullAttentionManager` 管理，所以分页、Prefix Cache、驱逐都和普通模型完全一样，变的只是每页的字节数。
 
 ### 3. KV 量化：每个元素占几个字节
 
@@ -781,30 +1001,42 @@ Table: v0.35.0 的 kv_cache_dtype 取值、每元素字节与 scale 来源
 
 CUDA 上 `fp8` 就是 `fp8_e4m3`。E4M3 有 3 位尾数、最大值 448，E5M2 只有 2 位尾数但范围大得多；KV 的数值范围不大，精度更要紧，所以默认用 E4M3。硬件厂商还可以用 `register_kv_cache_dtype()` 注册自己的格式。所有 FP8 格式在张量层面都存成 `torch.uint8`（`STR_DTYPE_TO_TORCH_DTYPE`），kernel 读的时候再按 FP8 解释。
 
-#### 3.2 scale 起什么作用、存在哪
+#### 3.2 scale 起什么作用
 
-E4M3 只有 8 位，能表示的最小非零数约 0.002，最大 448。写入时先除以 scale，读取时再乘回来，为的是把这一层的数挪进这个范围。拿 5 个数走一遍（数值为示意）：
+E4M3 只有 8 位，能表示的最小非零数约 0.002，最大 448。写入时先除以 scale，取最近的 E4M3 存下来；读取时再乘回 scale。为的是把这一层的数挪进能表示的范围。拿 5 个数走一遍（数值为示意）：
 
 ![5 个 BF16 数存成 E4M3 再读回来，scale 为 1.0 与 0.02 的对比](/img/in-post/kv-cache-memory-core-fp8-values.svg)
 
 **说明**：
 
 - **范围以内的数，误差和 scale 关系不大**：3 位尾数决定了单个数最多差约 6%，两种 scale 下都是百分之几。
-- **范围以外的数，全看 scale**：0.0007 太小，scale 为 1.0 时存成了 0；除以 0.02 变成 0.035，就保住了。反过来，超过 448 的数会被截到 448。
+- **范围以外的数，全看 scale**：0.0007 太小，scale 为 1.0 时存成了 0。scale 为 0.02 时，0.0007 ÷ 0.02 = 0.035，存成最近的 0.03516，读回来 0.03516 × 0.02 ≈ 0.0007，就保住了。反过来，超过 448 的数会被截到 448。
 
-scale 有两种存法。
+#### 3.3 scale 从哪来、存在哪
 
-**按张量（`fp8*`）**：`vllm/model_executor/layers/quantization/kv_cache.py` 的 `BaseKVCacheMethod` 给每个 attention 层建 `k_scale`、`v_scale`（还有 `q_scale`、`prob_scale`），初值 −1 表示「没加载到」。`process_weights_after_loading()` 的规则：
+| | 按张量（`fp8*`） | 按 token × 头（`*_per_token_head`） |
+|---|---|---|
+| 几个 scale | 每层一对标量，K、V 各一个 | 每个 token 的每个 KV 头一对 |
+| 从哪来 | checkpoint，没有就是 1.0 | 写 cache 时由 kernel 现算 |
+| 存在哪 | 跟着模型权重走，不占 KV 池 | 放在 KV 旁边，占 KV 池 |
+
+Table: 两种 scale 的来源与存放位置
+
+**1、按张量。**
+
+`vllm/model_executor/layers/quantization/kv_cache.py` 的 `BaseKVCacheMethod` 给每个 attention 层建 `k_scale`、`v_scale`（还有 `q_scale`、`prob_scale`），初值 −1 表示「没加载到」。`process_weights_after_loading()` 的规则：
 
 1. checkpoint 里有 `k_scale`、`v_scale`：直接用；只有一个合并的 `kv_scale` 时，K、V 用同一个值。
 2. 都没有：用 1.0，并打警告 「Using KV cache scaling factor 1.0 for fp8_e4m3」。scale 为 1 就是把 BF16 的值直接舍入成 E4M3：KV 的值通常远小于 448，不会被截断，但很小的数会变成 0。
 3. scale 必须是标量，否则报错 「Only support per-tensor scaling factor for fp8 KV cache」。
 
-写入时 `reshape_and_cache_flash()` 拿 `layer._k_scale` / `_v_scale` 把 K、V 除以 scale 再存；读取时 FlashAttention 把它们作为 `k_descale` / `v_descale` 传进 kernel，在 kernel 内反量化，显存里从头到尾都是 1 字节。scale 是每层一个标量，跟着模型权重走，**不占 KV block 的空间**。
+写入时 `reshape_and_cache_flash()` 拿 `layer._k_scale` / `_v_scale` 把 K、V 除以 scale 再存；读取时 FlashAttention 把它们作为 `k_descale` / `v_descale` 传进 kernel，在 kernel 内反量化，显存里从头到尾都是 1 字节。
 
-**按 token × 头（`*_per_token_head`）**：scale 在写 cache 时由 kernel 对每个 (token, head) 动态计算，checkpoint 里的 scale 一律不用。scale 就放在 KV 旁边：每个 token 的每个 KV 头，K 后面跟一个 float32 的 scale，V 后面也跟一个，所以显存从 KV 池里出。Llama-3-70B TP8 每卡 1 个 KV 头：每 token 每层数据 `2 × 128 × 1 B = 256 B`，scale `2 × 4 B = 8 B`，多 3%。
+**2、按 token × 头。**
 
-#### 3.3 哪些后端支持
+scale 在写 cache 时动态计算，checkpoint 里的 scale 一律不用。每个 token 的每个 KV 头，K 后面跟一个 float32 的 scale，V 后面也跟一个，所以显存从 KV 池里出。Llama-3-70B TP8 每卡 1 个 KV 头：每 token 每层数据 `2 × 128 × 1 B = 256 B`，scale `2 × 4 B = 8 B`，多 3%。
+
+#### 3.4 哪些后端支持
 
 | 后端 | 支持的量化 KV | 条件 |
 |---|---|---|
@@ -817,7 +1049,7 @@ Table: v0.35.0 主要 attention 后端的 supported_kv_cache_dtypes
 
 每个后端类的 `supported_kv_cache_dtypes` 列出它接受的取值，后端选择时不匹配的直接排除。所以 per-token-head 量化只能走 Triton 后端；在 H100 上用默认的 FlashAttention 时，能选的只有 E4M3 按张量量化。FlashAttention 的 FP8 路径连 query 也一起量化（没有 `q_scale` 时用 `k_scale` 代替，会打警告），attention 的乘法在 FP8 上做。
 
-#### 3.4 算账：Llama-3-70B / 8×H100 能多装多少
+#### 3.5 算账：Llama-3-70B / 8×H100 能多装多少
 
 沿用[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)的例子。每卡留给 KV 多少由 vLLM 实测：装好权重、跑完预热和 CUDA Graph 捕获以后，量一下还剩多少显存，其余都给 KV 池（`gpu_memory_utilization` 在 CUDA 上通常默认就是 1.0）。实际大小看启动日志，这里仍按约 50 GiB 算。TP8 下每卡只有 1 个 KV 头，每 token 每卡 40 KiB（BF16）或 20 KiB（FP8），每个 block 64 个 token，即 2.5 MiB 或 1.25 MiB：
 
@@ -830,11 +1062,20 @@ Table: v0.35.0 主要 attention 后端的 supported_kv_cache_dtypes
 
 Table: Llama-3-70B / 8×H100 每卡 50 GiB KV 池在 BF16 与 FP8 下的并发上限
 
-（8K、32K 两行按 KV 池的 block 总数直接整除，没有扣掉 null_block 和生成部分。`max_num_seqs` 在 80 GB 级、非 A100 的卡上默认 1,024，见 `vllm/engine/arg_utils.py` 的 `get_batch_defaults()`。）
+- 8K、32K 两行按 KV 池的 block 总数直接整除，没有扣掉 null_block 和生成部分。
+- `max_num_seqs` 在 80 GB 级、非 A100 的卡上默认 1,024，见 `vllm/engine/arg_utils.py` 的 `get_batch_defaults()`。
 
 容量翻倍只是一半收益。Decode 受带宽限制，[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)算过 Batch=256 时每步要读 24 GB 的 KV、已经超过权重本身；KV 减半，这部分读取也减半，长上下文、大 batch 的 decode 每步时间跟着下降。
 
-#### 3.5 代价与相互影响
+把这一章的两种手段叠起来，Llama-3-70B 每个 token 的 KV（80 层、8 张卡合计）是：
+
+1. 64 个头的 MHA、BF16：`2 × 64 × 128 × 2 B × 80 = 2.5 MiB`。
+2. 换成 GQA-8，头数是 1/8：320 KiB。
+3. 再存成 FP8，每个元素减半：160 KiB。
+
+一共缩小 16 倍。
+
+#### 3.6 代价与相互影响
 
 1. **精度**：K 的误差直接进入 $$q^\top k$$，softmax 的指数会放大 logit 之间的差，长上下文时被加权平均的 token 越多，误差越难预料；V 的误差只是线性地混进输出。按张量的 FP8 用一个标量覆盖整层所有 token 和头，某些头的离群值会挤占其他头的精度。scale 为 1.0 时（checkpoint 没给）风险最大，上线前要在自己的评测集上对比。`--kv-cache-dtype-skip-layers` 可以让指定层（按层号，或 `sliding_window` 这类注意力类型）保持原精度，代价是混合精度的 KV 池：页大小要对齐、新 block 要清零（`KVCacheConfig.has_mixed_precision_kv_cache`）。
 2. **Prefix Cache**：block hash 不包含 dtype，因为一个实例里所有 block 的 dtype 相同，命中的 block 直接可用；量化只是让同样的显存能多缓存一倍的前缀。但改了 `kv_cache_dtype` 的实例之间不能共享缓存的 KV。

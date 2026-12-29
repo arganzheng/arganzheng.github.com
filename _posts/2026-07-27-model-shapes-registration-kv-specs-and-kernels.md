@@ -4,7 +4,7 @@ series: deep-dive-into-vllm
 title: 大模型推理系统揭秘（14）：模型形态的扩展：模型注册、KV 规格与 kernel
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-26
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-26**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0（2026-12-07）发布于本文日期之后。
@@ -196,7 +196,7 @@ flowchart LR
 
 ### 1. 找到模型类
 
-**1、`ModelConfig`：先弄清这是什么模型、准备怎样运行。**
+#### 1.1 读配置：ModelConfig
 
 `ModelConfig`（`vllm/config/model.py`）把 `config.json` 和命令行参数合成一份统一的配置[^q1]：
 
@@ -207,7 +207,7 @@ flowchart LR
 
 模型支持哪些能力也从这里读。`ModelConfig` 向注册表要一份 `_ModelInfo`，`is_hybrid`、`has_inner_state` 等属性都来自它。之后所有模块只看 `ModelConfig`，不再各自解释 `config.json`。
 
-**2、注册表：从架构名找到实现类。**
+#### 1.2 按架构名查注册表
 
 架构名就是 `config.json` 里 `architectures` 字段的值，例如 `Qwen3ForCausalLM`。注册表（`vllm/model_executor/models/registry.py`）按架构名记一对（模块名，类名）[^q2]：
 
@@ -237,7 +237,14 @@ _TRANSFORMERS_SUPPORTED_MODELS = {
 
 Table: 模型实现的三种来源
 
-不在表里的模型也有两条路：用插件调用 `ModelRegistry.register_model("XxxForCausalLM", "my_pkg.xxx:XxxForCausalLM")` 登记自己的实现；或者什么都不做，让 vLLM 自动尝试 Transformers backend。完整的查找过程：
+不在表里的模型也有两条路：
+
+- **自己登记**：在插件里调用 `ModelRegistry.register_model("XxxForCausalLM", "my_pkg.xxx:XxxForCausalLM")`。
+- **什么都不做**：vLLM 自动尝试 Transformers backend。
+
+#### 1.3 查能力和拿到类是两步
+
+注册表里只有模块名和类名，查表时还没有 import 模型文件。什么时候 import，要看是谁在查：
 
 ```mermaid
 %% 图：从架构名到模型类：能力检查在子进程里做，真正建模型时才 import
@@ -261,14 +268,15 @@ flowchart TB
 
 **说明**：
 
-- **查能力和拿到类是两步**。主进程只需要知道「支不支持 PP、是不是 hybrid」，走左边；Worker 要真正建模型，走右边。
+- **主进程查能力**。它只需要知道「支不支持 PP、是不是 hybrid」，拿到 `_ModelInfo` 就够了。
+- **Worker 拿到类**。它要真正建模型，这时才 import 模型文件。
 - **检查放在子进程里**，因为 import 模型文件可能顺带初始化 CUDA。结果按源码 hash 缓存在磁盘上，下次启动不用重做。
 
 > [!NOTE] Java 经验参照：探测要放到子进程里
 >
 > 按名字查一张注册表、惰性加载实现，和 ServiceLoader / SPI 是同一个做法：扫描时只读元数据，用到才实例化。这里多了一条 JVM 世界没有的约束：主进程一旦初始化过 CUDA，再 fork 出的子进程就不能用 CUDA，会报 `Cannot re-initialize CUDA in forked subprocess`。主进程只想知道「支不支持」，不值得冒这个险，所以把 import 放进一个用完就退出的子进程，只把结论传回来。
 
-**3、Transformers backend：不写模型文件，把现成模型的部件换掉。**
+#### 1.4 Transformers backend：换掉现成模型的部件
 
 Transformers 库里已经有几乎所有开源模型的 PyTorch 实现，但它们直接拿来服务很慢：q、k、v 各乘一次，不会切到多张卡，也不认识 paged KV。Transformers backend 的做法是**保留原来的模型代码，把里面慢的部件逐个换成 vLLM 的**。v0.35.0 里 Llama、Qwen2、Phi3、OLMo 等 46 个架构登记的就是这条路。
 
@@ -280,7 +288,7 @@ Transformers 库里已经有几乎所有开源模型的 PyTorch 实现，但它�
 
 1. **建一个空壳**：在 meta device 上用 `AutoModel.from_config` 建出原来的模型。meta device 上的张量只有形状、没有数据，不占显存。
 2. **逐个模块替换**：`recursive_replace` 走遍所有子模块。词表 embedding、`nn.Linear` 这类按类型直接换；q、k、v 合并这类要看计算关系，由一组 **Fuser** 识别。
-3. **Fuser 看的是计算图，不是名字**。例如 `QKVFuser` 先用 `torch.fx` 把模块的 `forward` 记成一张图，再找「同一个输入恰好进了三个 Linear」。三个里输出更宽的是 q，另外两个是 k、v。找到以后，它把 `forward` 里的三次调用改写成一次 `qkv_proj(x)` 再切开。
+3. **Fuser 看的是计算图，不是名字**。例如 `QKVFuser` 先用 `torch.fx` 把模块的 `forward` 记成一张图，再找「同一个输入恰好进了三个 Linear」。三个里输出更宽的是 q，另外两个是 k、v；三个一样宽时，按先后顺序当作 q、k、v。找到以后，它把 `forward` 里的三次调用改写成一次 `qkv_proj(x)` 再切开。
 4. **接上 attention**：把配置里的 `_attn_implementation` 设成 `"vllm"`。Transformers 的模型代码会按这个名字查 attention 函数，查到的是 vLLM 注册的 `vllm_attention_forward`，它转手调用 vLLM 的 `Attention` 层。
 5. **生成改名规则**：每合并一组权重，就登记一条「`q_proj` 装到 `qkv_proj` 的 q 段」这样的规则，加载权重时用（见[第 2 节](#2-装进权重)）。
 
@@ -291,7 +299,7 @@ Transformers 库里已经有几乎所有开源模型的 PyTorch 实现，但它�
 - **对模型代码的要求**：attention 必须通过 Transformers 的 attention 接口（`ALL_ATTENTION_FUNCTIONS`）调用，每层要有唯一的 `layer_idx`。自己手写 softmax 的模型换不了。
 - **认不出来的后果**：没有声明 TP 切分计划、Fuser 又没认出的 `nn.Linear`，会换成每张卡都存一整份的 `ReplicatedLinear`，能跑，但不省显存。
 
-**4、能力协议：模型声明支持什么，引擎据此决定开什么。**
+#### 1.5 能力协议：模型声明支持哪些功能
 
 找到类以后，引擎还要知道它支持哪些功能[^q3]。vLLM 没有让所有模型继承一个大基类，而是用一组小接口（Python 的 `Protocol`）。`Qwen3ForCausalLM` 的类头就是它的能力清单：
 
@@ -342,7 +350,7 @@ Table: 主要的能力协议
 
 ### 2. 装进权重
 
-**1、加载的五步。**
+#### 2.1 加载的五步
 
 Worker 按 `load_format` 取一个加载器，默认是 `DefaultModelLoader`，然后调用基类的 `load_model`：
 
@@ -372,9 +380,15 @@ model = model.eval()
 4. [转成 kernel 要的格式](#load-post)：逐个模块调用量化方法的同名钩子，做重排、打包、预先算好 scale。
 5. [切到推理模式](#load-eval)。
 
-中间的第 2 步最容易出错。checkpoint 是训练框架存的，vLLM 的参数为推理重新组织过，两边有三处对不上：**名字不同、几个张量要合成一个、每张卡只要其中一片**。
+第 2 步最容易出错。checkpoint 是训练框架存的，vLLM 的参数为推理重新组织过，两边有三处对不上：
 
-**2、改名与合并：一条规则写在模型类上。**
+- 名字不同
+- 几个张量要合成一个
+- 每张卡只要其中一片
+
+前两处靠改名规则，第三处靠切片。
+
+#### 2.2 改名与合并：规则写在模型类上
 
 ```python title="vllm/model_executor/models/qwen3.py（节选）"
 class Qwen3Model(nn.Module, EagleModelMixin):
@@ -394,16 +408,25 @@ class Qwen3Model(nn.Module, EagleModelMixin):
 
 `qkv_proj` 把三个投影合成一次矩阵乘，`gate_up_proj` 把 MLP 的两个投影合成一次，都是为了少提交几个 kernel。
 
-**3、切片：每个 rank 只取自己的那几行。**
+#### 2.3 切片：每个 rank 只取自己的那几行
 
-以 TP 为例，每张卡上的 `qkv_proj` 由三段拼成，每段取自对应权重里属于本 rank 的行。先看一个小例子，4 个 Q 头、2 个 KV 头、每个头 2 维，切给 2 张卡：
+每张卡上的 `qkv_proj` 由 q、k、v 三段拼成，每段取自对应权重里属于本 rank 的行。装一段要算三个数：
+
+- **每段行数** = 每张卡分到的头数 × 每个头的维数
+- **装到哪** = 前面几段的行数之和，由标签 `shard_id` 决定
+- **从哪一行开始取** = rank × 每段行数
+
+先看一个小例子：4 个 Q 头、2 个 KV 头、每个头 2 维，切给 2 张卡。
 
 ![权重切片：q_proj 的 8 行、k_proj 和 v_proj 的 4 行，各取一半装进两个 rank 的 qkv_proj](/img/in-post/model-shapes-weight-slices.svg)
 
 **说明**：
 
-- **装到哪**由标签决定：`"q"` 从第 0 行开始，`"k"` 接在 q 的后面，`"v"` 接在 k 的后面。
-- **取哪几行**由 rank 决定：第 `r` 个 rank 从第 `r × 每段行数` 行开始取。rank 1 的 q 段取第 4 到 7 行，k 段取第 2、3 行。
+- **每段行数**：每张卡 2 个 Q 头、1 个 KV 头，q 段是 2 × 2 = 4 行，k、v 段各是 1 × 2 = 2 行。
+- **装到哪**：q 段从第 0 行开始，k 段从第 4 行，v 段从第 4 + 2 = 6 行。两张卡一样。
+- **rank 1 取哪几行**：q 段从 1 × 4 = 4 开始，取第 4 到 7 行；k、v 段从 1 × 2 = 2 开始，取第 2、3 行。
+
+#### 2.4 代入 Qwen3-8B
 
 换成真实的 Qwen3-8B（hidden 4096，32 个 Q 头，8 个 KV 头，每个头 128 维，MLP 中间维度 12288），TP = 2：
 
@@ -419,14 +442,28 @@ Table: Qwen3-8B：checkpoint 权重到融合参数的映射（省去 `model.laye
 
 ![Qwen3-8B、TP = 2：一个 rank 上 qkv_proj 与 gate_up_proj 的行布局](/img/in-post/model-shapes-fused-weight-layout.svg)
 
-k、v 段用的是 `tp_rank // num_kv_head_replicas`，不是 `tp_rank`。卡数多于 KV 头数时，一个 KV 头要在几张卡上各存一份：8 个 KV 头跑 TP = 16，`num_kv_head_replicas` = 2，rank 0 和 rank 1 取的是同一个头。
+rank 1 的五段逐个算出来：
 
-**4、谁来执行：`AutoWeightsLoader`。**
+| 段 | 每段行数 | 装到哪 | 取原权重的哪几行 |
+|---|---|---|---|
+| q | 32 ÷ 2 × 128 = 2048 | 0 | 1 × 2048 起，第 2048～4095 行 |
+| k | 8 ÷ 2 × 128 = 512 | 2048 | 1 × 512 起，第 512～1023 行 |
+| v | 512 | 2048 + 512 = 2560 | 第 512～1023 行 |
+| gate | 12288 ÷ 2 = 6144 | 0 | 1 × 6144 起，第 6144～12287 行 |
+| up | 6144 | 6144 | 第 6144～12287 行 |
+
+Table: Qwen3-8B、TP = 2：rank 1 的五段怎样装
+
+> [!NOTE] 卡数比 KV 头多时怎样切
+>
+> 8 个 KV 头跑 TP = 16，一张卡分不到一个完整的 KV 头，于是每个头在两张卡上各存一份，`num_kv_head_replicas` = 2。k、v 段算起点时，用的不是 `tp_rank`，而是 `tp_rank // num_kv_head_replicas`：rank 0 和 rank 1 都得 0，取的是同一个头。q 段不受影响。
+
+#### 2.5 谁来执行：AutoWeightsLoader
 
 `Qwen3ForCausalLM.load_weights` 只有一句，把活交给 `AutoWeightsLoader`（`vllm/model_executor/models/utils.py`）。它先按映射改名、贴标签，再按名字逐级找到参数：
 
 - 这一层不在本 PP stage（`PPMissingLayer`）：跳过
-- 子模块自己有 `load_weights`：交给它，由融合层完成上图的偏移与切片
+- 子模块自己有 `load_weights`：交给它，由融合层完成上面的偏移与切片
 - 普通参数：调用参数上的 `weight_loader`，没有就整块拷贝
 - 找不到对应的模块或参数：抛 `ValueError`，说明哪个名字对不上
 
@@ -437,6 +474,8 @@ k、v 段用的是 `tp_rank // num_kv_head_replicas`，不是 `tp_rank`。卡数
 模型在步与步之间要保留的数据叫**推理状态**。最常见的是 KV Cache，MLA 的 latent、Mamba 类层的定长状态也是。模型文件自己不分配、也不保存状态，它和运行时之间只有两处接触：启动时声明要什么，每一步由 attention 层取来用。
 
 ### 1. 状态怎样声明：每层给出自己的 KV 规格
+
+#### 1.1 声明两件事：长什么样、归谁管
 
 每个带状态的层实现一个方法 `get_kv_cache_config(vllm_config)`，返回一个 `KVCacheLayerConfig`。它说清两件事：
 
@@ -459,7 +498,11 @@ spec = AttentionSpec(
 return FullAttentionManager.layer_config(spec)
 ```
 
-[形状](#spec-attn)和[管理方式](#spec-mgr)是分开的两件事，可以各自组合。滑动窗口层的 `spec` 也是 `AttentionSpec`，只是换成 `SlidingWindowManager`：
+[形状](#spec-attn)和[管理方式](#spec-mgr)分开写，可以各自组合。
+
+#### 1.2 四种层的规格
+
+滑动窗口层的 `spec` 和普通 attention 一样，只换了 manager；MLA 反过来，manager 一样，只换了 `spec`：
 
 | 层 | `spec` | manager | 一页放什么 |
 |---|---|---|---|
@@ -470,12 +513,33 @@ return FullAttentionManager.layer_config(spec)
 
 Table: 几种状态的规格与管理方式
 
-默认 `block_size` 是 64，dtype 取 bf16，一层一块占多少：
+同一个请求在四种层里各占多少、哪些已经释放：
 
-- Qwen3-8B（8 个 KV 头，每个头 K、V 各 128 维）：64 × 8 × (128 + 128) × 2 字节 = 262,144 字节（256 KiB）
-- DeepSeek V3（MLA，1 个「头」，576 维，没有单独的 V）：64 × 1 × 576 × 2 字节 = 73,728 字节（72 KiB）
+![四种层的一页放什么、什么时候释放](/img/in-post/model-shapes-registration-kv-specs-and-kernels-pages.svg)
 
-声明之后的事不用模型管：
+滑动窗口层算下一个 token（第 12 个）时，窗口 6 只看得到 token 7 到 12。第 1 个 block 里是 token 0 到 3，全部用不到，可以释放；第 2 个 block 里还有 token 7，要留着。
+
+#### 1.3 一页多少字节，能放多少块
+
+一层里一块的字节数：
+
+> `block_size` × KV 头数 × (K 的维数 + V 的维数) × 每个数的字节数
+
+默认 `block_size` 是 64，bf16 每个数 2 字节：
+
+| | Qwen3-8B | DeepSeek V3（MLA） |
+|---|---|---|
+| KV 头数 | 8 | 1 |
+| K 的维数 + V 的维数 | 128 + 128 | 576 + 0 |
+| 一层一块 | 64 × 8 × 256 × 2 = 262,144 字节（256 KiB） | 64 × 1 × 576 × 2 = 73,728 字节（72 KiB） |
+
+Table: 一层里一个 block 占多少显存
+
+调度器再用它算能放多少块。Qwen3-8B 有 36 层，一个 block 在每层各占一页，共 36 × 256 KiB = 9 MiB。假设单卡留给 KV Cache 的显存是 18 GiB，就能放 18 GiB ÷ 9 MiB = 2048 块，也就是 2048 × 64 = 131,072 个 token。
+
+调度器按这份规格算块数，Worker 按同一份规格分配张量。新模型换了规格，两边的数一起变，模型文件里不用再写别的。
+
+#### 1.4 声明之后：分组和分配由运行时完成
 
 ```mermaid
 %% 图：KV 规格从模型层到调度器：层只声明，分组、算块数和分配都由运行时完成
@@ -499,7 +563,9 @@ flowchart TB
 
 ### 2. 状态怎样传进来：forward context
 
-模型 `forward` 的参数里没有 KV Cache。`Qwen3Attention.forward` 的全部内容：
+#### 2.1 模型的 forward 里没有 KV Cache
+
+`Qwen3Attention.forward` 的全部内容：
 
 ```python title="vllm/model_executor/models/qwen3.py：Qwen3Attention"
 def forward(
@@ -524,7 +590,11 @@ def forward(
     return output
 ```
 
-[一次投影再切开](#attn-qkv)，[给 q、k 按头做归一化](#attn-norm)（Qwen3 特有），[加上 RoPE](#attn-rope)，最后[把 q、k、v 交给 `self.attn`](#attn-call)。这里没有 block table，也没有每条序列的长度。它们走的是另一条路：
+[一次投影再切开](#attn-qkv)，[给 q、k 按头做归一化](#attn-norm)（Qwen3 特有），[加上 RoPE](#attn-rope)，最后[把 q、k、v 交给 `self.attn`](#attn-call)。这里没有 block table，也没有每条序列的长度。
+
+#### 2.2 另一条路：forward context
+
+ModelRunner 每一步把这些信息放进 **forward context**，attention 层要用时自己去取：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 360}}}%%
@@ -552,9 +622,32 @@ flowchart TB
 
 **说明**：
 
-- **forward context** 是一个全局的上下文对象。ModelRunner 在每步 forward 之前放进去，里面有这一步的 `attn_metadata`：每条序列多长、block table、每个 token 写到哪个槽位。
+- **forward context** 是一个全局的上下文对象，只在这一步 forward 期间有效。
 - **`layer_name`** 是取数据的钥匙。每个 `Attention` 层构造时记下自己的名字，forward 时用名字取出本层的 KV 张量。
 - **分工**：模型文件描述 attention 的语义（几个头、多宽、是否滑窗），公共 `Attention` 层负责读写 KV、调用 kernel。换调度策略、换 kernel，模型文件都不用改。
+
+#### 2.3 例子：一步里两边各看到什么
+
+`block_size` = 4，这一步有两个请求：
+
+- **R1** 在 Decode：已经算过 6 个 token，这一步算位置 6，占 block 3 和 1。
+- **R0** 在 Prefill：prompt 有 3 个 token，占 block 2。
+
+| 数据 | 这一步的值 | 走哪条路 |
+|---|---|---|
+| `input_ids` | 4 个 token：R1 的 1 个，R0 的 3 个 | `forward` 的参数 |
+| `positions` | [6, 0, 1, 2] | `forward` 的参数 |
+| `seq_lens` | [7, 3] | forward context |
+| `block_table` | R1：[3, 1]；R0：[2] | forward context |
+| `slot_mapping` | [6, 8, 9, 10] | forward context |
+
+Table: 一步里的数据走哪条路
+
+**说明**：
+
+- **模型只看到一条 4 个 token 的序列**，不知道它们属于两个请求。RoPE 只要 `positions` 就能算。
+- **attention 要分清两个请求**，靠的是 `seq_lens` 和 `block_table`：R1 的 q 读 block 3 和 1 里的 7 个位置，R0 的 q 只读 block 2 里的 3 个。
+- **`slot_mapping` 是新 K、V 写到哪一格**，等于 block 编号 × 4 + 块内偏移。R1 的位置 6 在第 2 个 block、偏移 2，写到 1 × 4 + 2 = 6；R0 写到 2 × 4 + 0、1、2，也就是 8、9、10。
 
 ModelRunner 怎样把 `SchedulerOutput` 变成这些张量，见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 
@@ -572,11 +665,11 @@ ModelRunner 怎样把 `SchedulerOutput` 变成这些张量，见[《GPU 执行�
 
 Table: 算子层的三个入口
 
-**1、Attention 后端。**
+#### 1.1 Attention 后端：整个 attention 换一份实现
 
 `Attention.__init__` 把本层的条件交给 `get_attn_backend`：每个头多宽、什么 dtype、KV 用什么 dtype、是不是 MLA、有没有滑动窗口。它从当前平台的候选里选出第一个都支持的，之后不再变。各个后端用什么 kernel、怎样分块，见[《GPU 执行》第五章](/gpu-execution-kernels-and-graphs.html#五减少-hbm-读写flashattention线性注意力层与算子融合)。
 
-**2、`CustomOp`。**
+#### 1.2 CustomOp：一个算子换一份实现
 
 一个 `CustomOp` 有一个名字和几份实现：`forward_native` 是纯 PyTorch 的参考实现，`forward_cuda`、`forward_hip`（ROCm）、`forward_xpu`、`forward_cpu` 等是各平台的手写 kernel。用哪一份在构造时决定：
 
@@ -592,16 +685,31 @@ flowchart LR
     T -->|"树外平台"| O["forward_oot"]
 ```
 
+#### 1.3 默认用哪一份：看有没有编译器
+
 开关是 `CompilationConfig.custom_ops`：先定一个基调 `"all"` 或 `"none"`，再用 `"+名字"`、`"-名字"` 单独调整。用户不写时，vLLM 按有没有编译器来定：
 
 - **用 Inductor 编译（默认）**：基调是 `"none"`，用 PyTorch 实现，让编译器把相邻的算子融合成一个 kernel。
 - **不编译（例如 `--enforce-eager`）**：基调是 `"all"`，没有编译器帮忙，手写 kernel 更快。
 
+以 CUDA 上的 `SiluAndMul`（登记的名字是 `silu_and_mul`）为例：
+
+| `custom_ops` | `SiluAndMul` 用哪份 |
+|---|---|
+| `["none"]` | `forward_native`：`F.silu(x[..., :d]) * x[..., d:]` |
+| `["none", "+silu_and_mul"]` | `forward_cuda`：调用 `torch.ops._C.silu_and_mul` |
+| `["all"]` | `forward_cuda` |
+| `["all", "-silu_and_mul"]` | `forward_native` |
+
+Table: 四种 custom_ops 写法下 SiluAndMul 的选择
+
 个别算子 vLLM 会自己打开。例如权重按块量化的 FP8 模型会自动启用 `quant_fp8`，因为手写的量化 kernel 在 H100 上更快。
 
-比算子更大的替换是 **`PluggableLayer`**：整层换掉，包括里面的参数和子模块。线性层、`LogitsProcessor`、MLA 层都是可插拔的，树外的硬件插件用 `register_oot` 登记自己的版本。没有这些入口的地方，外部代码只能用 monkey patch，也就是运行时直接改掉别人模块里的属性。它依赖内部细节，版本一变就可能失效，只适合临时验证。
+> [!NOTE] 比算子更大的替换：PluggableLayer
+>
+> `PluggableLayer` 把整层换掉，包括里面的参数和子模块。线性层、`LogitsProcessor`、MLA 层都是可插拔的，树外的硬件插件用 `register_oot` 登记自己的版本。没有这些入口的地方，外部代码只能用 monkey patch，也就是运行时直接改掉别人模块里的属性。它依赖内部细节，版本一变就可能失效，只适合临时验证。
 
-**3、量化方法。**
+#### 1.4 量化方法：线性层换一种权重格式
 
 线性层自己不保存权重格式，而是把三件事交给 `LinearMethodBase` 的子类：
 
@@ -609,13 +717,23 @@ flowchart LR
 - `process_weights_after_loading`：加载完转成 kernel 要的排列
 - `apply`：前向时调用对应的 kernel
 
-`QuantizationConfig` 读 checkpoint 里的量化配置，决定每一层用哪个方法。它按**层名**匹配，所以模型文件给每一层都要传对 `prefix`。checkpoint 里写的是 `q_proj`、`k_proj`、`v_proj`，vLLM 里只有 `qkv_proj`，中间靠 `packed_modules_mapping` 对上。各种量化格式怎样算，见[《GPU 执行》第六章](/gpu-execution-kernels-and-graphs.html#六低精度让每个数更小)。
+`QuantizationConfig` 读 checkpoint 里的量化配置，决定每一层用哪个方法。它按**层名**匹配，所以模型文件给每一层都要传对 `prefix`。
+
+checkpoint 里写的是 `q_proj`、`k_proj`、`v_proj`，vLLM 里只有 `qkv_proj`，中间靠 `packed_modules_mapping` 对上。例如量化配置说「第 0 层的这三个投影不量化」，vLLM 建第 0 层的 `qkv_proj` 时：
+
+1. 拿到 `prefix`：`model.layers.0.self_attn.qkv_proj`。
+2. 按 `packed_modules_mapping` 拆回三个原始名字：`…self_attn.q_proj`、`…k_proj`、`…v_proj`。
+3. 逐个查量化配置：三个都写着不量化，这一层就不量化。
+
+三个里只有一部分不量化时，vLLM 抛 `ValueError`（`Detected some but not all shards of … are quantized`）：它们已经合成一个参数，只能用同一种格式。
+
+各种量化格式怎样算，见[《GPU 执行》第六章](/gpu-execution-kernels-and-graphs.html#六低精度让每个数更小)。
 
 ### 2. 编译的边界
 
-`torch.compile` 要求图是固定的，服务时每一步的 token 数、KV 位置却都在变。vLLM 在两处划清边界，新模型要照着写。
+`torch.compile` 要求图是固定的，服务时每一步的 token 数、KV 位置却都在变。vLLM 在两处划清边界。
 
-**第一处写在模型类上**，说明哪些输入的哪一维会变：
+#### 2.1 模型类上：哪些输入的哪一维会变
 
 ```python title="vllm/model_executor/models/qwen3.py（节选）"
 @support_torch_compile(
@@ -632,9 +750,13 @@ class Qwen3Model(nn.Module, EagleModelMixin):
 
 `"input_ids": 0` 的意思是第 0 维（这一步的 token 数）会变，其余都固定。`positions` 写 `-1`，因为 M-RoPE 的位置有三行，会变的是最后一维。
 
-**第二处写在编译配置里**：`CompilationConfig._attention_ops` 列出要把图切开的算子，例如 `vllm::unified_attention_with_output`、`vllm::unified_mla_attention_with_output`、`vllm::mamba_mixer2`。它们依赖每步都变的 metadata，切出来单独执行；切点之间的部分整段编译、融合。
+#### 2.2 编译配置里：在哪些算子处切图
 
-所以新模型想用上编译和 CUDA Graph，要做到两点：
+`CompilationConfig._attention_ops` 列出要把图切开的算子，例如 `vllm::unified_attention_with_output`、`vllm::unified_mla_attention_with_output`、`vllm::mamba_mixer2`。它们依赖每步都变的 metadata，切出来单独执行；切点之间的部分整段编译、融合。
+
+#### 2.3 新模型要做到的两点
+
+想用上编译和 CUDA Graph：
 
 1. `forward` 里不按张量的**值**走 Python 分支，否则编译器追踪不下去。
 2. 新写的 attention 类算子要注册成自定义算子，并加进切图的列表。
@@ -824,17 +946,26 @@ DeepSeek V3 同时改了三处：缓存的内容（MLA）、MLP 的执行方式�
 
 ### 1. MLA：缓存里存的东西变了
 
+#### 1.1 每个 token 少存多少
+
 普通 attention 为每个 token 缓存完整的 K 和 V。MLA 只缓存一个压缩后的向量（latent），用的时候再还原：
 
 ![传统 KV Cache 与 MLA latent cache](/img/in-post/model-shapes-kv-vs-latent.svg)
 
-DeepSeek V3 每层每 token 存 512 维 latent 加 64 维带位置信息的 key，共 576 维，bf16 下是 1,152 字节。如果 128 个头都按 128 维存完整的 K 和 V，是 65,536 字节，MLA 只有它的 1.8%。推导见[《KV Cache》的 MLA 一节](/kv-cache-memory-core.html#2-mla从-kv-cache-到-latent-cache)。
+DeepSeek V3 有 128 个头，每个头 128 维。每层每个 token 用 bf16 存：
 
-它落在三层：
+- **MLA**：512 维 latent + 64 维带位置信息的 key = 576 维，576 × 2 = 1,152 字节
+- **完整的 K 和 V**：128 × (128 + 128) × 2 = 65,536 字节
 
-**1、模型层：一个 MLA 层。** `DeepseekV2MLAAttention` 准备好各个投影，交给公共的 `MultiHeadLatentAttentionWrapper`。这是一个 `PluggableLayer`，硬件插件可以整层替换。
+1,152 ÷ 65,536 ≈ 1.8%。推导见[《KV Cache》的 MLA 一节](/kv-cache-memory-core.html#2-mla从-kv-cache-到-latent-cache)。
 
-**2、运行时层：一种新的规格。** 层自己声明缓存长什么样：
+#### 1.2 模型层：一个 MLA 层
+
+`DeepseekV2MLAAttention` 准备好各个投影，交给公共的 `MultiHeadLatentAttentionWrapper`。这是一个 `PluggableLayer`，硬件插件可以整层替换。
+
+#### 1.3 运行时层：一种新的规格
+
+层自己声明缓存长什么样：
 
 ```python title="vllm/model_executor/layers/attention/mla_attention.py：MLAAttention.get_kv_cache_config（节选）"
 common_kwargs = dict(
@@ -859,7 +990,12 @@ return FullAttentionManager.layer_config(spec)
 
 需要关心格式的是跨实例搬 KV：PD 分离时，MLA 的 latent 每个 TP rank 都有完整的一份，不用像 GQA 那样按头切开再拼（[《PD 分离》](/prefill-decode-disaggregation.html)）。
 
-**3、算子层：一组 MLA 后端。** `vllm/v1/attention/backends/mla/` 下有 FlashMLA、FlashInfer MLA、CUTLASS MLA、Triton MLA 等。它们把 Prefill 和 Decode 分开算：Prefill 时把 latent 还原成完整的 K、V；Decode 时把还原用的矩阵先乘进 query，直接在 latent 上算，不用还原。
+#### 1.4 算子层：一组 MLA 后端
+
+`vllm/v1/attention/backends/mla/` 下有 FlashMLA、FlashInfer MLA、CUTLASS MLA、Triton MLA 等。它们把 Prefill 和 Decode 分开算：
+
+- **Prefill**：把 latent 还原成完整的 K、V，再按普通 attention 算。
+- **Decode**：把还原用的矩阵先乘进 query，直接在 latent 上算，不用还原。
 
 ### 2. MoE：每个 token 走不同的专家
 
@@ -875,7 +1011,7 @@ MoE 把一个大 MLP 换成很多小 MLP（专家），路由器为每个 token 
 
 DeepSeek V3 的 checkpoint 里多带了一层，训练时就用来预测再下一个 token。用它当投机解码的 draft，不需要另外找小模型。投机解码的原理（draft 猜几个，target 一次验证）见[《GPU 执行》第七章](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)，这里只看怎样接进来。
 
-**1、模型层：改写架构名，再查一次注册表。**
+#### 3.1 模型层：改写架构名，再查一次注册表
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
@@ -893,7 +1029,9 @@ flowchart TB
     D --> P
 ```
 
-每次 draft 的计算很短：
+#### 3.2 一次 draft 算什么
+
+输入有两个：刚生成的 token，和上一次计算的 hidden states。
 
 ```python title="vllm/model_executor/models/deepseek_mtp.py：DeepSeekMultiTokenPredictorLayer.forward（节选）"
 # !ref mtp-mask
@@ -914,14 +1052,31 @@ hidden_states = residual + hidden_states
 return hidden_states, self.shared_head(hidden_states)
 ```
 
-- 输入有两个：刚生成的 token 的 embedding，和上一次计算的 hidden states。[两者拼起来，投影回原来的宽度](#mtp-concat)。
+- token 先变成 embedding，和 hidden states [拼起来，再投影回原来的宽度](#mtp-concat)。
 - 然后过[一个完整的 decoder 层](#mtp-block)，里面同样有 MLA 和 MoE，所以前两节的适配在这里直接复用。
 - [位置 0 没有前一个 token](#mtp-mask)，embedding 置零。
-- 要猜的个数 K 大于 MTP 的层数时，同一层循环使用。DeepSeek V3 只有 1 层，K = 3 就连跑 3 次，每次用上一次的输出。
+- 返回两份 hidden states：前一份用来算 logits，得到这次猜的 token；后一份多过了一次归一化，留给下一次 draft 当输入。
 
-**2、运行时层：先占位置，再按接受数回退。** draft token 要占 token 预算，KV 要预留位置；验证后只前进被接受的个数，被拒的位置下一步直接覆盖，见[《GPU 执行》的调度器与 KV 一节](/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退)。这套机制由所有投机解码方法共用，不是为 MTP 单独写的。
+#### 3.3 例子：一层 MTP 猜 3 个 token
 
-**3、算子层**：验证用公共的 `RejectionSampler`。
+要猜的个数 K 大于 MTP 的层数时，同一层循环使用。DeepSeek V3 只有 1 层 MTP，K = 3 就连跑 3 次：
+
+![DeepSeek V3 的 MTP 层连猜 3 个 token](/img/in-post/model-shapes-registration-kv-specs-and-kernels-mtp-steps.svg)
+
+**说明**：
+
+- **蓝色的 t 是 target 算出的 token**，橙色的 d 是猜的，紫色的 h 是 hidden states，数字是位置。
+- **第 1 次 draft** 用 target 刚采样的 t7，和 target 最后一层在位置 6 的 h6，猜出 d8。
+- **后两次**用上一次自己的输出，所以越往后越容易猜错。
+- **下一步**把 t7 和三个候选一起交给 target，一次 forward 验证。
+
+#### 3.4 运行时层和算子层：复用投机解码的机制
+
+**运行时层先占位置，再按接受数回退。** draft token 要占 token 预算，KV 要预留位置；验证后只前进被接受的个数，被拒的位置下一步直接覆盖，见[《GPU 执行》的调度器与 KV 一节](/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退)。
+
+**算子层**的验证用公共的 `RejectionSampler`。
+
+这两处由所有投机解码方法共用，不是为 MTP 单独写的。
 
 ### 4. 三个特性对照
 

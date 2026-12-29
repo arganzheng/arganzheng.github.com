@@ -1,0 +1,28 @@
+# 改前 / 改后 for /versions/why-llm-serving-is-hard/2026-12-26/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 2 节：真实的请求有多少步"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "拆成两小节：「模型、硬件和请求」交代贯穿全系列的设定，「步数为什么没法提前知道」只讲结论。"
+    why: "原来一节先列设定、再讲步数不可知，读者要自己分出哪些是后面要反复用的数。"
+  - title: "第三章第 2 节：最多放多少个请求"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "「最多同时放约 550 个」前补上算式 50 × 1024 ÷ 92 ≈ 556。"
+    why: "550 这个数后面要用，原文没写怎么来的。"
+  - title: "第四章第 1 节：每一步的时间花在哪"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "拆成「怎样估算一步的时间」和「三种步骤各要多久」；先给公式，再代数；每行补上算式（0.02 ms、7.1 ms 怎么来）；算术强度挪进提示块，三种步骤各给一行算式。"
+    why: "原来直接给出 5.3 ms、7.1 ms，读者不知道是按什么算的；算术强度夹在正文里，打断了「三种步骤」的对比。"
+  - title: "第五章第 1 节：一步里放多少个请求"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "表后补一段：拿 64 个请求那一行算一遍 KV、总字节、步时间和每秒 token 数。"
+    why: "表里每行的数字是怎么来的，原文没有示范。"
+  - title: "第五章第 2 节：上限由延迟和显存决定"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "「最多放约 160 个请求」前补上算式：10 ms 读 33.5 GB，扣掉权重剩 15.9 GB，除以 96 MB。"
+    why: "原文只说「按上面的公式」，没有代入。"
+removed: []

@@ -4,14 +4,14 @@ series: deep-dive-into-vllm
 title: 大模型推理系统揭秘（13）：输出形态的扩展：采样参数与结构化输出
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-26
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-26**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0（2026-12-07）发布于本文日期之后。
 
 > **NOTE** 本文基于 vLLM v0.35.0（tag `4cc0dd4`, 2026-12-07）源码剖析。文中文件路径、类名和函数名均以该版本为准；vLLM 迭代很快，阅读时请以你手上的版本对照。
 
-一个推理引擎要承受四种外部变化：输入、输出、模型、硬件。上一篇[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)讲输入：同一个 batch 里的请求各带不同的 LoRA、各带几张图。这一篇讲输出，它和输入一样是**请求级**的变化。后面两种是部署级的变化，分别在[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)和[《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html)里讲。
+引擎要承受四种外部变化：输入、输出、模型、硬件。上一篇[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)讲输入，这一篇讲输出，两者都是**请求级**的变化：同一个 batch 里每个请求都可能不同。部署级的两种变化在[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)和[《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html)里讲。
 
 引擎对输出的默认约定很简单：每一步，每个请求在 logits 里占一行，从这一行采出一个 token。真实服务里，请求会对这一步提出各种要求：
 
@@ -24,17 +24,16 @@ updated: 2026-12-26
 
 > **当每个请求都对输出提出自己的要求时，vLLM 在哪几层处理这些要求？[^q0] 代价分别落在哪里？[^q1]**
 
-这两问的答案：
+先给结论：
 
-- **采样参数**：每个请求占一个固定的状态槽位，参数写进槽位；整批 logits 走同一条流水线，每一行按「行 → 槽位」的映射去取自己的参数。
-- **依赖历史输出的处理**（penalties、`min_tokens`、thinking budget）：历史和计数也按槽位常驻 GPU，每采出一个 token 更新一次。
-- **结构化输出**：调度器进程把 schema 编译成 grammar，每一步在 CPU 上算出一张掩码，Worker 在采样之前把不合法的 token 置为 `-inf`。
-- **代价**：采样参数几乎免费；penalties 的计数表固定占显存；结构化输出花的是 CPU 时间和 TTFT。
+- **采样参数**几乎免费：参数写进每个请求固定的槽位，整批 logits 走同一条流水线。
+- **依赖历史输出的处理**花的是显存：历史和计数按槽位常驻 GPU，其中 penalties 的计数表最大。
+- **结构化输出**花的是 CPU 时间和 TTFT：调度器进程编译 grammar，每一步算一张掩码，Worker 在采样之前把不合法的 token 置为 `-inf`。
 
-有两件相关的事不在本篇：
-
-- **投机解码的原理**：它不改变输出分布，只改变一次 forward 产出几个 token，在[《GPU 执行》第七章](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)里讲。它会让一个请求占多行 logits，由此产生的影响在第五章讲。
-- **输出解析**：token 采出来之后，API Server 还要把它切成 `content`、`reasoning`、`tool_calls` 交给客户端。那一步不改变任何 token，见[《从 token 到响应》](/tokens-to-response-output-parsing.html)。
+> [!NOTE] 两件相关的事在别的文章里
+>
+> - **投机解码的原理**：它不改变输出分布，只改变一次 forward 产出几个 token，见[《GPU 执行》第七章](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)。它会让一个请求占多行 logits，由此产生的影响在本文第五章讲。
+> - **输出解析**：token 采出来之后，API Server 还要把它切成 `content`、`reasoning`、`tool_calls` 交给客户端。那一步不改变任何 token，见[《从 token 到响应》](/tokens-to-response-output-parsing.html)。
 
 ## 一、总览：输出的三个默认约定
 
@@ -198,7 +197,9 @@ Table: 本文的章节安排
 
 ### 2. Sampler 的流水线
 
-`Sampler`（`vllm/v1/worker/gpu/sample/sampler.py`）对整张 logits 依次做这几步：
+#### 2.1 处理的先后顺序
+
+`Sampler`（`vllm/v1/worker/gpu/sample/sampler.py`）对整张 logits 依次做几步：
 
 ```python title="sampler.py：Sampler.apply_sampling_params() 的顺序（简化）"
 def apply_sampling_params(self, logits, expanded_idx_mapping, idx_mapping_np, ...):
@@ -255,13 +256,27 @@ flowchart TB
 - **没有请求用到的步骤整步跳过**：每一步先在 CPU 上看一眼这批请求有没有人设了这个参数，没有就不发 kernel。
 - **greedy 和随机采样走同一条路**：温度为 0 的行不缩放，也不加噪声，取最大值就是 greedy。
 
-用两个请求走一遍：r0 是 greedy，带 `logit_bias`；r1 设了温度、top-k、top-p 和 `presence_penalty`。
+#### 2.2 例子：两个参数完全不同的请求
+
+r0 是 greedy，带 `logit_bias`；r1 设了 `temperature=0.8, top_k=3, top_p=0.9, presence_penalty=0.5`，t2 已经在它的输出里出现过：
 
 {% include anim.html name="output-shapes-sampling-and-structured-output-sampler-steps" title="Sampler 流水线的逐步演示（缩小为 batch 2 行、词表 6 个 token）" %}
 
-r0 不加 bias 时 greedy 会选 t1，加了 1.5 之后 t3 反超；r1 的 t2 被扣掉 0.5，仍然靠噪声抽中。两行参数完全不同，走的是同一批 kernel。
+**r0 只有一步起作用。** t3 的 logit 是 1，加上 bias 1.5 变成 2.5，超过原来最大的 t1（2）。温度为 0，不缩放、不加噪声，取最大得到 t3。
+
+**r1 每一步都有变化**：
+
+1. **penalties**：t2 出现过，`2.4 − 0.5 = 1.9`；
+2. **温度**：整行除以 0.8，t0 是 `2.2 ÷ 0.8 = 2.75`，t2 是 `1.9 ÷ 0.8 ≈ 2.38`，t3 是 `0.6 ÷ 0.8 = 0.75`；
+3. **top-k = 3**：只留最大的三个 t0、t2、t3；
+4. **top-p = 0.9**：三个的概率是 0.549、0.377、0.074。前两个累加到 0.926，已经超过 0.9，t3 被截掉；
+5. **加噪声取最大**：剩 t0 和 t2，抽中 t2，算法在第 4 节。
+
+两行参数完全不同，走的是同一批 kernel。
 
 ### 3. 一次 kernel 处理不同参数的多行
+
+#### 3.1 每一行自己查参数
 
 流水线里没有「for req in batch」。以温度为例，kernel 的每个计算单元负责一行里的一段，做的事是：
 
@@ -269,9 +284,15 @@ r0 不加 bias 时 greedy 会选 t1，加了 1.5 之后 t3 反超；r1 的 t2 �
 2. 按槽位读温度；
 3. 温度是 0 或 1 就直接返回，否则把这一段 logits 除以它。
 
+下图是 4 个请求，槽位分别是 5、3、1、0。槽位 2、4 里是已经结束的请求留下的旧值，没有行指向它们：
+
+![4 行 logits 各自查到槽位，用自己的温度缩放，一次 kernel 处理完](/img/in-post/output-shapes-temperature-rows.svg)
+
 其余步骤也是这个写法。每行多做一次查表，换来整批只发一次 kernel。
 
-**top-k / top-p** 有两条实现，每一步选一条：
+#### 3.2 top-k / top-p 有两条实现
+
+每一步按这批请求的情况选一条：
 
 - **自带的 Triton kernel**（`topk_topp_triton.py`）：只做过滤，过滤完再用下面的加噪声取最大来抽样；
 - **FlashInfer 的融合 kernel**：过滤和抽样一次做完，更快，但用的是它自己的随机数，也不交出过滤后的 logits。
@@ -287,6 +308,8 @@ r0 不加 bias 时 greedy 会选 t1，加了 1.5 之后 t3 反超；r1 的 t2 �
 
 ### 4. 抽样：加噪声取最大
 
+#### 4.1 为什么不按概率直接抽
+
 随机抽样按字面做，要先对整行求和、算出概率，再看随机数落在哪一段。vLLM 用的办法只需要扫一遍：**给每个 token 的 logit 加一个随机数，取最大的那个**。这个随机数按下面的式子算，叫 Gumbel 噪声：
 
 $$
@@ -295,16 +318,20 @@ $$
 
 $$u_i$$ 是 0 到 1 之间的均匀随机数，每个 token 各取一个；$$z_i$$ 是处理之后的 logit。这样抽到每个 token 的概率，正好等于 softmax 给它的概率，推导见[《解码策略》](/decoding-strategies-sampling-and-constrained-generation.html#7-抽样按概率抽一个-token)。
 
-代入动画里的 r1，过滤后只剩 t0 和 t2：
+#### 4.2 例子：r1 在 t0 和 t2 之间抽
 
-| token | 处理后的 logit | 均匀随机数 u | Gumbel 噪声 | 相加 |
-|---|---|---|---|---|
-| t0 | 2.75 | 0.35 | −0.05 | 2.70 |
-| t2 | 2.38 | 0.62 | 0.74 | **3.11**，被抽中 |
+代入 2.2 里的 r1，过滤后只剩 t0 和 t2。每个 token 先取一个均匀随机数，再按上面的式子逐步算：
+
+| token | 处理后的 logit z | 均匀随机数 u | −ln u | 噪声 g = −ln(−ln u) | z + g |
+|---|---:|---:|---:|---:|---:|
+| t0 | 2.75 | 0.35 | 1.05 | −0.05 | 2.70 |
+| t2 | 2.38 | 0.62 | 0.48 | 0.74 | **3.11**，被抽中 |
 
 Table: r1 用加噪声取最大的办法抽样
 
-这个写法带来两个好处：
+t0 的 logit 更大，但 t2 这次的噪声也更大，反超了。换一组随机数，结果就可能是 t0：按 softmax 算，两者的概率是 0.59 和 0.41。
+
+#### 4.3 这个写法带来的好处
 
 - **greedy 不用单独处理**：温度为 0 的行不加噪声，取最大就是 greedy；
 - **随机数可以现算**：$$u_i$$ 由「seed、token 在序列里的位置、token id」三个数哈希得到（`murmur3_uniform32()`），不需要为每个请求保存随机数发生器。
@@ -330,12 +357,16 @@ Table: r1 用加噪声取最大的办法抽样
 
 ### 1. 固定槽位：状态不跟着 batch 的行走
 
+#### 1.1 哪些状态按槽位存
+
 每个请求进入 Worker 时领一个槽位编号，用到结束再还回去。槽位总数等于 `max_num_seqs`。按槽位索引的状态有：
 
 - 采样参数：`temperature`、`top_p`、`seeds` 等，每个槽位一个数；
 - 历史 token：`all_token_ids`，每个槽位一行，存 prompt 和已经输出的 token；
 - penalties 的计数：`output_bin_counts`，每个槽位一行，长度是词表大小；
 - 自定义处理器自己的状态。
+
+#### 1.2 请求增删时，槽位不动
 
 batch 里的行则每步重排：`sort_batch_req_ids()` 把带 draft 的请求排在最前，然后是普通 decode，prefill 在最后。行和槽位之间用 `idx_mapping` 对应：
 
@@ -357,12 +388,14 @@ batch 里的行则每步重排：`sort_batch_req_ids()` 把带 draft 的请求�
 
 ### 2. penalties 的计数表与显存占用
 
+#### 2.1 两张表：prompt 出现过哪些，输出各几次
+
 三种 penalty 都从「出现过几次」算出来，公式见[《解码策略》](/decoding-strategies-sampling-and-constrained-generation.html#四重复惩罚)。`PenaltiesState`（`vllm/v1/worker/gpu/sample/penalties.py`）为此保存两张表：
 
 - **`prompt_bin_mask`**：prompt 里出现过哪些 token，每个 token 1 bit，只有 repetition penalty 用；
 - **`output_bin_counts`**：输出里每个 token 出现了几次，每个 token 一个 int32。
 
-一个请求的计数怎样变化、怎样用到 logits 上：
+#### 2.2 计数怎样变化，怎样用到 logits 上
 
 ![penalties 的计数表：采出一个 token 就加 1，下一步按计数改 logits](/img/in-post/output-shapes-penalties-counts.svg)
 
@@ -370,7 +403,9 @@ batch 里的行则每步重排：`sort_batch_req_ids()` 把带 draft 的请求�
 
 - **进来时算一次**：带 penalty 的请求拿到槽位后，`bincount()` 扫一遍它的 prompt，填好 `prompt_bin_mask`。如果是抢占后重新进来的，已经输出的部分也在这时补进计数；
 - **之后每步加 1**：采样结束后，`post_update()` 在 GPU 上把抽中的 token 对应的格子加 1，不经过 CPU；
-- **用的时候三步连做**：先按 repetition penalty 乘除，再减 `frequency × 次数`，最后减 `presence`。没有设 penalty 的行直接返回，不读 logits。
+- **用的时候三步连做**：先按 repetition penalty 乘除，再减 `frequency × 次数`，最后减 `presence`。以 t2 为例，它出现过 2 次：`2.4 ÷ 1.25 = 1.92`，`1.92 − 0.2 × 2 = 1.52`，`1.52 − 0.5 = 1.02`。没有设 penalty 的行直接返回，不读 logits。
+
+#### 2.3 计数表占多少显存
 
 计算本身很便宜，贵的是表：
 
@@ -395,6 +430,8 @@ Table: penalties 两张表占的显存（V = 128256，每个采样的 rank 各�
 
 ### 4. LogitsProcessor 接口与自定义处理器
 
+#### 4.1 接口：五个方法
+
 `logit_bias`、penalties、`bad_words` 实现的是同一个接口，你自己写的处理器也一样。接口在 `vllm/v1/worker/gpu/sample/logits_processor/interface.py`：
 
 ```python title="interface.py：LogitsProcessor 的五个方法"
@@ -413,13 +450,15 @@ class LogitsProcessor(ABC):
     def apply(self, logits, ctx) -> torch.Tensor: ...         # 每步对整张 logits 调用一次
 ```
 
-**数据流**：
+#### 4.2 数据从哪里拿
 
 - **不变的东西在 `add_request()` 里写**，按槽位存；
 - **每步变的东西从 `ctx` 拿**：`expanded_idx_mapping`（第 i 行属于哪个槽位）、`input_ids`（这一行输入的 token）、`pos`（这一行在序列里的位置）、`expanded_local_pos`（这是该请求的第几行）；
 - **历史从 `req_states` 读**：`all_token_ids` 和 `total_len` 已经在 GPU 上，处理器只读不写。
 
-例子：每个请求可以指定一个不许出现的 token。参数走 `SamplingParams.extra_args`，不用改 vLLM。
+#### 4.3 例子：按请求禁用一个 token
+
+每个请求可以指定一个不许出现的 token。参数走 `SamplingParams.extra_args`，不用改 vLLM。
 
 ```python title="自定义处理器：按请求禁用一个 token"
 class BanTokenProcessor(LogitsProcessor):
@@ -451,12 +490,17 @@ class BanTokenProcessor(LogitsProcessor):
 - `add_request()` 在参数没设时也要写默认值，原因就是上面说的槽位会被回收；
 - `apply()` 收到的是整批的行，包括没用这个处理器的请求，要自己按槽位筛出来。
 
-**注册**有两种方式，都在引擎启动时加载一次，不能随请求传入：
+#### 4.4 注册
+
+注册有两种方式，都在引擎启动时加载一次，不能随请求传入：
 
 - 引擎参数 `--logits-processors x.y.z:BanTokenProcessor`；
 - Python entry point 组 `vllm.logits_processors`，安装了就自动发现。
 
-旧版本有另一套接口，处理器靠 `update_state(batch_update)` 跟踪行的变动。按那套接口写的插件在 v0.35.0 加载时就会报错，要按上面的接口改写。pooling 模型不采样，也拒绝自定义处理器。
+> [!NOTE] v0.35.0 不接受的两种情况
+>
+> - vLLM 早先有另一套接口，处理器靠 `update_state(batch_update)` 跟踪行的变动。按那套接口写的插件加载时就会报错，要按上面的接口改写。
+> - pooling 模型不采样，拒绝自定义处理器。
 
 ### 5. 各参数的成本
 
@@ -479,11 +523,15 @@ Table: 不同采样参数的成本
 
 ### 1. 约束在哪里生效：四个位置
 
+#### 1.1 从进门到推进状态机
+
 结构化输出用 `SamplingParams.structured_outputs` 指定，支持 `json` / `json_object` / `regex` / `choice` / `grammar` / `structural_tag`。它在请求生命周期上分布在四个位置：
 
 ![结构化输出生效的四个位置](/img/in-post/decoding-extensions-structured-output-positions.svg)
 
-第 ② 步的**异步**是关键设计。JSON schema 编译成 grammar 可能要几十到几百毫秒，甚至更久，如果在调度循环里同步做，整个引擎会为一个请求停摆。所以：
+#### 1.2 编译是异步的：请求先挂起，不挡别人
+
+JSON schema 编译成 grammar 可能要几十到几百毫秒，甚至更久，如果在调度循环里同步做，整个引擎会为一个请求停摆。所以：
 
 - 编译进线程池，请求进入一个专门的等待状态 `WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR`（[《Scheduler》第六章第 7 节](/scheduler-batch-and-fairness.html#7-等待中的三个子状态)）；
 - 调度器每步在 `_handle_blocked_waiting_request()` 里看一眼编译好了没有，不等待。好了就把请求放回 `WAITING`；
@@ -491,7 +539,9 @@ Table: 不同采样参数的成本
 
 代价是这个请求的 TTFT 多了一段编译时间；收益是其他请求完全不受影响。`external_launcher` 模式是例外，要退回同步编译（见第六章第 3 节）。
 
-第 ③ 步里有一个时序细节，见 `EngineCore.step()`（`vllm/v1/engine/core.py`）：
+#### 1.3 填 bitmask 与 forward 重叠
+
+掩码只要在采样之前就绪，不需要在 forward 之前就绪。所以第 ③ 步里先把 forward 发出去，再填掩码，见 `EngineCore.step()`（`vllm/v1/engine/core.py`）：
 
 ```python title="EngineCore.step()：forward 与 bitmask 重叠（简化）"
 scheduler_output = self.scheduler.schedule(...)
@@ -502,7 +552,7 @@ if model_output is None:
     model_output = self.model_executor.sample_tokens(grammar_output)            # 掩码在采样前才送到 worker
 ```
 
-**bitmask 的生成与 forward 是重叠的**。这是 `execute_model` 和 `sample_tokens` 拆成两个 RPC 的原因之一：掩码不需要在 forward 之前就绪，只需要在采样之前就绪。
+这是 `execute_model` 和 `sample_tokens` 拆成两个 RPC 的原因之一。
 
 ![GPU worker 与 CPU 调度器的两条时间线](/img/in-post/decoding-extensions-bitmask-timelines.svg)
 
@@ -542,22 +592,35 @@ class StructuredOutputGrammar(ABC):                 # 请求级，一个请求�
 
 ### 3. bitmask 的生成与应用
 
+#### 3.1 掩码的形状：每个 token 一个 bit
+
+一行掩码对应一行 logits，词表里每个 token 占 1 bit，1 是允许，0 是不允许：
+
+![一行掩码的头 8 个 bit：不合法的 token 对应的 logits 置为负无穷，最大值从右花括号变成 4](/img/in-post/output-shapes-bitmask-bits.svg)
+
+**说明**：
+
+- **一行多大**：每 32 个 token 合成一个 int32，`128256 / 32 = 4008` 个 int32，**每行 16 KB**；
+- **一个请求几行**：不开投机时占 1 行；开了投机、每步最多 K 个 draft，每个请求固定占 `K + 1` 行，这个行数叫 `mask_stride`。
+
 > [!NOTE] Java 经验参照：预编译只省了一半
 >
 > 「把 schema 编译成状态机，再逐步用它判断下一个字符合不合法」对着正则预编译的经验很好理解：编译一次、之后反复用，所以编译贵一点没关系。这里只有前半句成立。差别在于**每一步都要把判断结果铺开成一张词表大小的位图**：正则是「拿一个字符来问一次」，这里是「在十几万个候选里标出哪些还合法」，而且 batch 里每个请求各要一张、每步重算一次。所以预编译省掉的是编译，省不掉这份每步的 CPU 工作，它也就成了结构化输出的主要代价。
 >
 > 另一处差别是编译的位置：它发生在调度器进程里，而且是异步的，期间请求挂在一个等待状态上。相当于第一次调用某个接口时要先在另一个线程里生成一遍代理类，这段时间请求只能等着，全部落在它的 TTFT 上。
 
-**形状**：每个 token 1 bit，每 32 个 token 一个 int32，`128256 / 32 = 4008` 个 int32，**每行 16 KB**。不开投机时每个请求占 1 行；开了投机、每步最多 K 个 draft，每个请求固定占 `K + 1` 行，这个行数叫 `mask_stride`。
+#### 3.2 生成：CPU 上逐个请求填
 
-**生成**（CPU，调度器进程，`StructuredOutputManager.grammar_bitmask()`）：
+由调度器进程里的 `StructuredOutputManager.grammar_bitmask()` 做：
 
 - 只为本步要采样的结构化请求填。prefill 还没读完的请求不采样，跳过；
 - 每个请求调一次 `grammar.fill_bitmask(bitmask, index)`。不需要约束的行（还在思考、grammar 已终止）填全 `-1`，即全部允许；
 - 请求数超过 128 且没开投机时，按 16 个一组投进线程池并行填；
 - 填完转成 `np.ndarray` 再发给 Worker，跨进程序列化更快。
 
-**应用**（GPU，`StructuredOutputsWorker.apply_grammar_bitmask()`，`vllm/v1/worker/gpu/structured_outputs.py`）：掩码按「调度器填的顺序」排，logits 按「这一步 batch 的顺序」排，两边行数也不同。Worker 不重排掩码，只另外算一份映射：
+#### 3.3 应用：掩码的行怎样找到 logits 的行
+
+Worker 里由 `StructuredOutputsWorker.apply_grammar_bitmask()`（`vllm/v1/worker/gpu/structured_outputs.py`）做。掩码按「调度器填的顺序」排，logits 按「这一步 batch 的顺序」排，两边行数也不同。Worker 不重排掩码，只另外算一份映射：
 
 1. 把 bitmask 原样拷到 GPU；
 2. 为每一行掩码算一个数 `请求在 batch 里的位置 × mask_stride + 第几行`，也拷到 GPU；
@@ -573,9 +636,12 @@ class StructuredOutputGrammar(ABC):                 # 请求级，一个请求�
 - B 没有 draft，只用 3 行里的第 1 行，后两行超出它的 logits 行数，kernel 跳过；
 - A 没有掩码，它的 logits 不会被碰到。
 
-掩码作用在**进 Sampler 之前的 logits** 上，而且是原地改。所以 `raw_logprobs` 模式下返回的 logprobs 是打掩码之后、其他处理之前的分布。
+> [!NOTE] 掩码对 logprobs 的影响
+> 掩码作用在**进 Sampler 之前的 logits** 上，而且是原地改。所以 `raw_logprobs` 模式下返回的 logprobs 是打掩码之后、其他处理之前的分布。
 
-**代入 64 个请求**，全部开 JSON 约束、不开投机：每步 CPU 填 64 行，传 `64 × 16 KB ≈ 1 MB` 到 GPU，再用一个 kernel 扫 33 MB 的 logits。
+#### 3.4 每步的开销
+
+64 个请求，全部开 JSON 约束、不开投机：每步 CPU 填 64 行，传 `64 × 16 KB ≈ 1 MB` 到 GPU，再用一个 kernel 扫 33 MB 的 logits。
 
 ### 4. reasoning 模式下的跳过
 
@@ -587,9 +653,10 @@ class StructuredOutputGrammar(ABC):                 # 请求级，一个请求�
 
 起点由 `_get_constraint_bounds()` 算出。例如这一步输出了 `[嗯, </think>, {]`，起点就是下标 2，grammar 只吃进 `{`。想让思考部分也受约束，设 `enable_in_reasoning=True`。
 
-有些模型没有专门的结束标记，输出 tool call 的开头就算思考结束。这个 token 同时是正文的第一个 token，如果 grammar 不允许以它开头，思考阶段就会先把它屏蔽掉，避免输出到这里才发现不合法。
-
-这里的 `ReasoningParser` 和 API Server 用来把思考内容切进 `reasoning` 字段的是同一个类、同一个启动参数，但在两个进程里各有一个实例；「推理是否已结束」的初值由 API Server 从 prompt 算出、随请求带进来，见[《从 token 到响应》第四章](/tokens-to-response-output-parsing.html#四切出思考过程)。
+> [!NOTE] 没有专门结束标记的模型，以及解析器的两个实例
+>
+> - 有些模型没有专门的结束标记，输出 tool call 的开头就算思考结束。这个 token 同时是正文的第一个 token，如果 grammar 不允许以它开头，思考阶段就会先把它屏蔽掉，避免输出到这里才发现不合法。
+> - 这里的 `ReasoningParser` 和 API Server 用来把思考内容切进 `reasoning` 字段的是同一个类、同一个启动参数，但在两个进程里各有一个实例；「推理是否已结束」的初值由 API Server 从 prompt 算出、随请求带进来，见[《从 token 到响应》第四章](/tokens-to-response-output-parsing.html#四切出思考过程)。
 
 ### 5. 同时设置 `min_tokens`
 
@@ -638,13 +705,18 @@ Table: 结构化输出的代价
 
 ### 2. bitmask 每个位置一行
 
-每个位置的合法 token 集合取决于前面的 draft，所以掩码也要一个位置一行。这需要两层配合：
+每个位置的合法 token 集合取决于前面的 draft，所以掩码也要一个位置一行。先过滤 draft，再沿着 draft 逐行填。
 
-**① draft 先过一遍 grammar。** 同步调度时，`Scheduler.update_draft_token_ids()` 拿到 draft 后，对结构化请求调 `trim_spec_tokens()`：用 `grammar.validate_tokens()` 找出合法的最长前缀，**只看不推进**，把前缀之后的截掉，只多留一个不合法的。留这一个是安全的，它在 GPU 上会被掩码挡住，必定被拒绝，那个位置再按掩码后的分布重采一个合法的（recovered token）。
+#### 2.1 draft 先过一遍 grammar
 
-异步调度时，draft 的个数在调度时已经定下，不能截，只能原样保留；不够的位置补 `-1`。
+两种调度方式做法不同：
 
-**② 一边假设 draft 被接受，一边填掩码。** `grammar_bitmask()` 对每个请求做：
+- **同步调度时截短**：`Scheduler.update_draft_token_ids()` 拿到 draft 后，对结构化请求调 `trim_spec_tokens()`：用 `grammar.validate_tokens()` 找出合法的最长前缀，**只看不推进**，把前缀之后的截掉，只多留一个不合法的。留这一个是安全的，它在 GPU 上会被掩码挡住，必定被拒绝，那个位置再按掩码后的分布重采一个合法的（recovered token）。
+- **异步调度时不能截**：draft 的个数在调度时已经定下，只能原样保留；不够的位置补 `-1`。
+
+#### 2.2 一边假设 draft 被接受，一边填掩码
+
+`grammar_bitmask()` 对每个请求做：
 
 1. 按当前状态填第 0 行；
 2. `accept_tokens([d1])` 推进，填第 1 行；
@@ -655,19 +727,35 @@ Table: 结构化输出的代价
 
 于是 FSM 每步最多被推进 K 次再回退 K 次，CPU 成本随 K 增长。推进和回退是有状态的，不好切成独立任务，所以开投机时不走并行填充。
 
-**例子**：grammar 是 `{"n": <整数>}`，请求已经输出了 `{"n":`，draft 是 `[4, 2, }]`（K=3）：
+#### 2.3 例子：K = 3 的四行掩码
+
+grammar 是 `{"n": <整数>}`，请求已经输出了 `{"n":`，draft 是 `[4, 2, }]`（K=3）：
 
 ![FSM 状态与掩码行的对应（K=3）](/img/in-post/decoding-extensions-fsm-bitmask-rows.svg)
 
 四行掩码分别对应四个不同的 FSM 状态，这就是「每个位置一行」的含义。这一路推进全是**假设** draft 会被接受得出的，所以最后必须 `rollback` 回 S0，等拒绝采样给出真正接受了几个，再由调度器推进一次。
 
-如果 draft 换成 `[4, x, }]`，x 不合法：第 0、1 行照常按 S0、S1 约束，x 在第 1 行被掩码挡住；第 2、3 行全部放开；只推进了 1 次，`rollback(1)`。
-
 {% include anim.html name="output-shapes-sampling-and-structured-output-spec-bitmask-steps" title="沿 draft 逐行填 bitmask、rollback、再按实际输出推进的逐步演示（一个请求、K = 3，只画 6 个 token 列）" %}
+
+如果 draft 换成 `[4, x, }]`，x 不合法，两种调度方式填的行数不同：
+
+| 行 | 同步调度：截成 `[4, x]` | 异步调度：保留 `[4, x, }]` |
+|---|---|---|
+| 第 0 行 | 按 S0 约束，4 合法 | 按 S0 约束，4 合法 |
+| 第 1 行 | 按 S1 约束，x 被挡住 | 按 S1 约束，x 被挡住 |
+| 第 2 行 | bonus 行，放开 | `}` 的行，放开 |
+| 第 3 行 | 没有这一行 logits，kernel 跳过 | bonus 行，放开 |
+
+Table: 第 2 个 draft 不合法时的四行掩码
+
+两种情况都只推进了 1 次，所以 `rollback(1)`；x 必定被拒绝，放开的行不会产生输出。
+
+#### 2.4 为什么输出一定合法
 
 掩码打在所有行上，拒绝采样看到的已经是去掉非法 token 的分布，所以**接受的 draft 与 recovered token 都一定合法**。如果 `accept_tokens()` 仍然返回 False，说明出了不该发生的错，vLLM 会记一条 error 并把请求置为 `FINISHED_ERROR`。
 
-**和 reasoning 模式叠加**时，一个 draft 窗口可能刚好跨过思考结束标记。`_get_constraint_bounds()` 会在这几个 draft 里找到结束的位置，只对它之后的行加约束。
+> [!NOTE] 和 reasoning 模式叠加
+> 一个 draft 窗口可能刚好跨过思考结束标记。`_get_constraint_bounds()` 会在这几个 draft 里找到结束的位置，只对它之后的行加约束。
 
 ### 3. 一步之内的顺序
 
@@ -697,19 +785,23 @@ TP 下 `lm_head` 按词表切，每张卡只算出 `[num_tokens, V / tp]` 的一
 
 ![TP 下的两种采样方式：每个 rank 采全部请求，或每个 rank 采一部分请求](/img/in-post/output-shapes-tp-sampling.svg)
 
-**默认：每个 rank 都采全部请求。**
+#### 1.1 默认：每个 rank 都采全部请求
 
 1. `tensor_model_parallel_all_gather` 让每个 rank 都得到完整的 `[num_tokens, V]`（`Platform.use_all_gather()` 默认为真，CUDA 平台没有覆盖它）；
 2. 每个 rank 打同一张掩码、跑同一个 Sampler，采出同样的 token，只有 `output_rank` 把结果发回调度器。
 
 为什么不让一个 rank 采样、再广播结果？因为下一步的输入 token 每个 rank 都要用，异步调度下采出的 token 直接留在 GPU 上作为下一步的输入，各 rank 自己采就省掉了一次广播。
 
-前提是 8 个 rank 采出同一个 token。logits 相同、处理步骤相同，剩下的是随机数：
+#### 1.2 各 rank 为什么采出同一个 token
+
+前提是 8 个 rank 采出同一个 token，否则下一步的输入就对不上。logits 相同、处理步骤相同，剩下的是随机数：
 
 - **自带的 kernel**：噪声由 seed 和位置算出，seed 相同结果就相同。没带 `seed` 的请求，seed 由各 rank 自己用 `np.random` 取，而 `GPUWorker` 初始化时各 rank 用同一个种子设过随机状态，所以取到的也相同；
 - **FlashInfer 的 kernel**：用 PyTorch 的随机状态，同样靠初始化时对齐。
 
-**可选：按请求分给各 rank。** 设 `enable_batch_sharded_sampling=True`：
+#### 1.3 可选：按请求分给各 rank
+
+设 `enable_batch_sharded_sampling=True`：
 
 1. 请求按「batch 位置 mod TP 数」分给各 rank；
 2. 用 all-to-all 代替 all-gather：每个 rank 只收自己那几个请求的完整 logits；
@@ -717,7 +809,9 @@ TP 下 `lm_head` 按词表切，每张卡只算出 `[num_tokens, V / tp]` 的一
 
 它省的是通信量和重复的采样计算，多出来的是最后一次很小的 all-gather。要求 `max_num_seqs` 不小于 TP 数、`max_logprobs` 不为 `-1`，而且模型实现了 `compute_logits_local()`；不满足时启动就报错。
 
-**代入例子**：64 个请求、TP=8，bf16 的完整 logits 是 `64 × 128256 × 2 B ≈ 16.4 MB`，每卡算出其中 2.05 MB。
+#### 1.4 两种方式的通信量
+
+64 个请求、TP=8，bf16 的完整 logits 是 `64 × 128256 × 2 B ≈ 16.4 MB`，每卡算出其中 2.05 MB。
 
 | | 每个 rank 收到 | 每个 rank 采样 |
 |---|---|---|
@@ -726,7 +820,9 @@ TP 下 `lm_head` 按词表切，每张卡只算出 `[num_tokens, V / tp]` 的一
 
 Table: 两种采样方式每步的通信量与工作量
 
-**掩码怎么送**：`GrammarOutput` 是 `sample_tokens` 这次 RPC 的参数，写进共享内存一次，所有 worker 读到同一份，就是[《Multi-GPU》第七章](/multi-gpu-scaling-strategies.html#3-一步怎样发下去收回来)里 `execute_model` 走的那条路。按请求分的时候，每个 rank 再从里面挑出自己那几个请求的行。
+#### 1.5 掩码怎样送到各 rank
+
+`GrammarOutput` 是 `sample_tokens` 这次 RPC 的参数，写进共享内存一次，所有 worker 读到同一份，就是[《Multi-GPU》第七章](/multi-gpu-scaling-strategies.html#3-一步怎样发下去收回来)里 `execute_model` 走的那条路。按请求分的时候，每个 rank 再从里面挑出自己那几个请求的行。
 
 ### 2. PP：末 stage 采样，再广播给其他 stage
 
@@ -746,20 +842,35 @@ PP 下 logits 只在最后一个 stage 产生（[《Multi-GPU》第四章](/mult
 
 ### 4. PD 分离：grammar 在两侧各编译一次
 
+#### 4.1 采样参数随请求走，grammar 要重新编译
+
 [《PD 分离》的交接契约](/prefill-decode-disaggregation.html#1-一次请求的交接契约传什么何时可用何时释放)里有一行「请求执行可接续：采样和停止参数、输出预算」。采样参数是请求字段，随请求本身到达 D，不需要额外交接；grammar 不一样，它是**每个实例自己编译、自己推进的状态**。
 
-以 vLLM 自带的 NIXL toy proxy（`tests/v1/kv_connector/nixl_integration/toy_proxy_server.py`）为例：它把原请求改成 `max_tokens=1`、`stream=False` 发给 P，P 返回后再把原请求加上 P 给的 `kv_transfer_params` 发给 D。proxy 已经为采样参数做了一处适配：发往 P 之前去掉 `min_tokens`，因为它和 `max_tokens=1` 矛盾。结构化输出参数没有去掉，两边都带着，于是：
+以 vLLM 自带的 NIXL toy proxy（`tests/v1/kv_connector/nixl_integration/toy_proxy_server.py`）为例：
 
-1. **P 侧也编译 grammar。** 请求在 P 上同样先进 `WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR`，grammar 就绪之前不会被调度，prefill 被推迟。P 用掩码采出那 1 个 token，而这个 token 不会返回给客户端。
-2. **D 侧再编译一次，并且排在 KV 拉取之前。** D 收到请求时提交编译；发起 KV 拉取要等调度器把请求从 waiting 队列取出，而 grammar 未就绪的请求走不到这一步。所以 D 上的编译和 KV 传输是串行的。
-3. **TTFT 多两段编译时间。** P 上的编译落在 P 的排队时间里，D 上的编译排在 KV 交接之前。首 token 由 D 产生、受 D 的掩码约束，P 上那次编译只是为了让 P 能调度这个请求。
+1. 它把原请求改成 `max_tokens=1`、`stream=False` 发给 P；
+2. P 返回后，再把原请求加上 P 给的 `kv_transfer_params` 发给 D。
 
-两点缓解：
+发往 P 之前，它会去掉 `min_tokens`，因为和 `max_tokens=1` 矛盾；结构化输出参数没有去掉，所以 P 和 D 都会编译一次。
+
+#### 4.2 两次编译都加在 TTFT 上
+
+![PD 分离下带 JSON schema 的请求：P 上编译完才能 prefill，D 上再编译一次才能拉取 KV](/img/in-post/output-shapes-pd-grammar-ttft.svg)
+
+**说明**：
+
+- **P 上推迟 prefill**：请求先进 `WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR`，grammar 就绪之前不会被调度。P 用掩码采出的那 1 个 token 不会返回给客户端；
+- **D 上推迟拉取 KV**：D 收到请求时提交编译；发起 KV 拉取要等调度器把请求从 waiting 队列取出，而 grammar 未就绪的请求走不到这一步。所以 D 上的编译和 KV 传输是串行的；
+- **首 token 由 D 产生**、受 D 的掩码约束，P 上那次编译只是为了让 P 能调度这个请求。
+
+#### 4.3 怎样少编译一次
 
 1. 重复的 schema 在各实例的 xgrammar 缓存里命中，第二次之后编译几乎免费；
 2. P 那次编译可以由 proxy 省掉：像处理 `min_tokens` 一样，在发往 P 的请求里去掉结构化输出参数，P 采出的那个 token 反正会被丢弃。
 
-**penalties 的历史**：toy proxy 丢弃 P 的输出 token，D 从空的输出历史开始生成，计数与不分离时一致。若改成 P 流式返回首 token，`min_tokens`、penalties、grammar 都要把这个 token 计入。故障恢复时同理：[流式续接](/prefill-decode-disaggregation.html#5-失败与状态恢复交接失败节点故障与流式续接)换一个实例，意味着用已提交的输出把 grammar 重新推进一遍。
+#### 4.4 penalties 的历史从哪里开始算
+
+toy proxy 丢弃 P 的输出 token，D 从空的输出历史开始生成，计数与不分离时一致。若改成 P 流式返回首 token，`min_tokens`、penalties、grammar 都要把这个 token 计入。故障恢复时同理：[流式续接](/prefill-decode-disaggregation.html#5-失败与状态恢复交接失败节点故障与流式续接)换一个实例，意味着用已提交的输出把 grammar 重新推进一遍。
 
 ## 七、本文小结
 

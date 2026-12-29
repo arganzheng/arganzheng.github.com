@@ -300,10 +300,10 @@ flowchart TB
 
 ### request_id 怎样变成显存里的一格
 
-![R1 的请求编号怎样变成 KV 张量里的第 6 格](/img/in-post/vllm-request-lifecycle-request-to-slot.svg){: style="max-height: 500px"}
+![R1 的 request_id 怎样变成 KV 张量里的第 6 格：EngineCore 里的 block 元数据、Worker 的 slot 表、这一步的批次](/img/in-post/gpu-execution-kernels-and-graphs-request-to-slot.svg){: style="max-height: 500px"}
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#代入一个例子从-request_id-到显存里的一格](/gpu-execution-kernels-and-graphs.html#代入一个例子从-request_id-到显存里的一格)。R1 占块 3 和块 1，已经算过 6 个 token。位置 6 落在它的第 2 块（块 1），偏移 2：1 × 4 + 2 = 6。槽位在请求第一次被调度时领取，结束或被抢占时归还；这一步的批次每步现拼，用完就丢。
+原文：[/gpu-execution-kernels-and-graphs.html#代入一个例子从-request_id-到显存里的一格](/gpu-execution-kernels-and-graphs.html#代入一个例子从-request_id-到显存里的一格)。R1 占块 3 和块 1，已经算过 6 个 token。位置 6 落在它的第 2 块（块 1），偏移 2：1 × 4 + 2 = 6。Worker 的 slot 在请求第一次被调度时领取，结束或被抢占时归还；这一步的批次每步现拼，用完就丢。
 </aside>
 
 <!-- v -->
@@ -1092,6 +1092,16 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文：[/tiered-and-shared-kv-cache.html#3-找从左往右一块一块查](/tiered-and-shared-kv-cache.html#3-找从左往右一块一块查)。块写满就异步拷到 CPU，默认只存 prompt 的块。b5 只在磁盘上，要先搬到 CPU，这期间查找返回 `None`，请求留在等待队列；从 CPU 往显存搬时请求处于 `WAITING_FOR_REMOTE_KVS`，GPU 照常算别的请求。
+</aside>
+
+<!-- v -->
+
+### 同一个请求查了三次
+
+![同一个请求的三次查找：每次各块的结果，以及两次之间后台在做什么](/img/in-post/tiered-and-shared-kv-cache-three-lookups.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文：[/tiered-and-shared-kv-cache.html#42-例子8-块前缀查了三次](/tiered-and-shared-kv-cache.html#42-例子8-块前缀查了三次)。第 1 次：b5 到 b7 要去磁盘查，还没有答案，返回 `None`；第 2 次：查到 b5 有文件，开始往 CPU 搬，b6 没有，b5 没搬完仍返回 `None`；第 3 次：b2 到 b5 都在 CPU，返回 4 块，请求进入 `WAITING_FOR_REMOTE_KVS`。
 </aside>
 
 <!-- v -->

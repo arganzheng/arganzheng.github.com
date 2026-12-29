@@ -161,13 +161,17 @@ For each function call, return a json object with function name and arguments wi
 
 `<|im_end|>` 还有第二个用处：模型写完自己这一轮，也会输出它，引擎看到就停止生成。
 
-`<tool_call>`（151657）和 `</tool_call>`（151658）在词表里也各是一个 token，但**不是**特殊 token。区别在输出侧：还原文本时默认会删掉特殊 token，这两个标记不会被删，所以 tool parser 能找到它们。
-
 这套格式每个模型都不一样，写在模型作者随权重发布的一段 Jinja 模板里，这就是 **chat template**。它通常在 `tokenizer_config.json` 的 `chat_template` 字段，或者单独的 `chat_template.jinja` 文件里。vLLM 不理解这个格式，只负责找到模板、把消息和工具填进去、拿回文本。
+
+> [!NOTE] 工具调用的标记是一个 token，但不是特殊 token
+>
+> `<tool_call>`（151657）和 `</tool_call>`（151658）在 Qwen2.5 的词表里也各是一个 token，但没有标成特殊 token。区别在输出侧：把 token 还原成文本时，默认会删掉特殊 token；这两个标记不会被删，所以 tool parser 能在文本里找到它们。
 
 ## 三、从请求到 token 要走几步
 
 ### 1. 渲染流水线
+
+#### 1.1 七步各做什么
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -191,7 +195,7 @@ flowchart TB
 
 方框里是每一步做什么，箭头上是例子里的请求走到这里变成了什么。
 
-**说明**：
+#### 1.2 每一步容易出错的地方
 
 1. **校验**。会直接返回 400 的有两种请求：
    - 带了工具，服务端却没有开工具解析。`auto` 需要 `--enable-auto-tool-choice` 加 `--tool-call-parser`，`required` 和点名函数需要 `--tool-call-parser`；
@@ -203,7 +207,9 @@ flowchart TB
 6. **写约束**：`required` 或点名函数会在这里变成一条结构化输出约束，影响的是输出，见[《从 token 到响应》第六章](/tokens-to-response-output-parsing.html#2-在采样时加约束)。
 7. **组装**：停止 token 有两个来源，tokenizer 的 `eos_token` 和模型的 `generation_config.json`，这里并成一个停止集合。Qwen2.5 合起来是 151645（`<|im_end|>`）和 151643。
 
-①到⑥由 `vllm/renderers/` 完成。模板和分词放在线程池里跑，`--renderer-num-workers` 决定线程数。一个 API Server 进程忙不过来时，用 `--api-server-count` 多开几个。
+> [!NOTE] 七步跑在哪里，忙不过来怎么办
+>
+> ①到⑥由 `vllm/renderers/` 完成。套模板和分词放在线程池里跑，不会挡住别的请求收发，`--renderer-num-workers` 决定线程数。一个 API Server 进程忙不过来时，用 `--api-server-count` 多开几个。
 
 ### 2. 工具调用的参数：字符串 → 对象 → 文本
 
@@ -249,7 +255,9 @@ Table: vLLM 找 chat template 的顺序
 
 五处都没有，请求就报错。
 
-第 3 行的条件是因为 processor 模板往往只管图片、不支持工具。带工具的请求跳过它，去用 tokenizer 的模板。但这不保证工具一定能写进去：Qwen2.5-VL-7B-Instruct 的两份模板都没有处理工具的部分，这时要用 `--chat-template` 换一份支持工具的。
+> [!NOTE] 为什么带了工具就跳过 processor 模板
+>
+> processor 模板往往只管图片、不支持工具，所以带工具的请求跳过它，去用 tokenizer 的模板。但这不保证工具一定能写进去：Qwen2.5-VL-7B-Instruct 的两份模板都没有处理工具的部分，这时要用 `--chat-template` 换一份支持工具的。
 
 ### 2. content format 与图片占位
 
@@ -285,9 +293,9 @@ vLLM 默认分析模板的 Jinja 语法来判断：有遍历 `message['content']
 
 **说明**：
 
-- **第一次**：prompt 166 个 token，全部要算。模型接着生成 20 个，总共 186 个，写满 2 块；
-- **第二次**：前 186 个 token 和上次完全相同，但只有 2 个写满的块能用，所以复用 128 个，再算 83 个；
-- **第三次**：上一次结束时一共 219 个，写满 3 块，所以复用 192 个，232 个里只需要再算 40 个。
+- **第一次**：prompt 166 个 token，全部要算。模型接着生成 20 个，总共 186 个，186 ÷ 64 = 2 余 58，写满 2 块；
+- **第二次**：前 186 个 token 和上次完全相同，但只有 2 个写满的块能用，所以复用 2 × 64 = 128 个，再算 211 − 128 = 83 个；
+- **第三次**：上一次又生成了 8 个，结束时一共 219 个，219 ÷ 64 = 3 余 27，写满 3 块。所以复用 3 × 64 = 192 个，再算 232 − 192 = 40 个。
 
 模型上一轮**生成**的 token 也能复用。前提是模板把它重新拼出来时一个 token 都不差，这也是上一章的参数要先解析成对象的原因之一。
 
@@ -324,9 +332,12 @@ Table: 模板相关的常见故障
 
 除了第一行，其余都返回 200，所以从状态码看不出问题。
 
-`--generation-config vllm` 不会造成上面的「不停」：它只是不用模型自带的采样默认值，`eos_token_id` 照样会读。换成自己的目录（`--generation-config <路径>`）时，停止 token 才改从那个目录里读，漏写 `eos_token_id` 就会少掉一部分。
-
 启动时能查出来的只有一部分：例如给 Qwen2.5 配 `--reasoning-parser deepseek_r1`，它的词表里没有 `<think>` 这个 token，服务会直接启动失败。
+
+> [!NOTE] 换了 generation config，停止 token 从哪里读
+>
+> - `--generation-config vllm`：只是不用模型自带的采样默认值，`eos_token_id` 照样会读，不会造成表里的「不停」。
+> - `--generation-config <路径>`：停止 token 改从这个目录里读，漏写 `eos_token_id` 就会少掉一部分。
 
 ### 2. 例子：把 Llama 3 的模板用在 Qwen2.5 上
 

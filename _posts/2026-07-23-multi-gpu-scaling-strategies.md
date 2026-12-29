@@ -4,7 +4,7 @@ series: deep-dive-into-vllm
 title: 大模型推理系统揭秘（09）：Multi-GPU：一张卡不够时如何扩展？
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-25
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-25**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0（2026-12-07）发布于本文日期之后。
@@ -211,17 +211,26 @@ Table: Column Parallel 与 Row Parallel 的区别
 
 ### 3. 为什么两种切法总是成对用
 
-单独用任何一种都要通信：按列切完要拼，按行切之前要先把输入分开。把它们接在一起，中间这一次就省掉了。
+#### 3.1 单独用，每次都要通信
 
-看两个连着的矩阵乘法，$$Y = XW_1$$，$$Z = YW_2$$，用 4 张卡。$$W_1$$ 按列切，切的是 Y 的 8 个数；$$W_2$$ 按行切，切的也是 Y 的 8 个数：
+看两个连着的矩阵乘法，$$Y = XW_1$$，$$Z = YW_2$$。每次都单独处理，一共要通信两次：
+
+1. 算 $$Y$$：$$W_1$$ 按列切，每张卡得到 $$Y$$ 的一段，要通信一次，拼成完整的 $$Y$$。
+2. 算 $$Z$$：$$W_2$$ 按行切，每张卡只用 $$Y$$ 的一段，得到部分和，要再通信一次，把它们加起来。
+
+第 1 步刚把 $$Y$$ 拼完整，第 2 步又只取其中一段。如果每张卡手里那一段，正好就是它下一步要用的那一段，第一次通信就可以省掉。
+
+#### 3.2 一个按列切，一个按行切，中间不用传
+
+它们确实是同一段。矩阵乘法里，$$Y$$ 的第 j 个数只和 $$W_2$$ 的第 j 行相乘。所以按列切 $$W_1$$、按行切 $$W_2$$，切的都是 $$Y$$ 的那 8 个数。用 4 张卡，每张卡 2 个：
 
 ![W₁ 按列切、W₂ 按行切的形状](/img/in-post/multi-gpu-scaling-strategies-tp-split-shapes.svg)
 
-所以每张卡刚算出的 $$Y_i$$，正好就是它下一步要用的输入：
+每张卡刚算出的 $$Y_i$$ 留在本卡，直接乘自己的 $$W_{2i}$$，只在最后做一次 All-Reduce：
 
 ![Linear 1 列切、Linear 2 行切（TP=4）](/img/in-post/multi-gpu-scaling-strategies-two-linears-column-row.svg)
 
-写成式子，就是把一次矩阵乘拆成四段再相加：
+写成式子，就是把一次矩阵乘拆成四段再相加，每张卡算其中一段：
 
 $$
 Z = YW_2 = [Y_0 \mid Y_1 \mid Y_2 \mid Y_3]
@@ -273,6 +282,8 @@ Table: Transformer 各部分的 TP 方式
 
 ### 6. 每步要传多少
 
+#### 6.1 要合并多少数据
+
 一次 All-Reduce 合并的，是这一层输出的 `hidden_states`：
 
 $$
@@ -281,7 +292,13 @@ $$
 
 一步要合并 2 × 层数 次，合计就是 2 × 层数 × V。它和卡数无关，和 token 数成正比，所以 prefill 比 decode 大得多。
 
-代入 Llama-3-70B：H = 8192，每个数 2 字节，一个 token 就是 16 KiB，一步 160 次：
+代入 Llama-3-70B，H = 8192，每个数 2 字节，80 层：
+
+- 一个 token：8192 × 2 字节 = 16 KiB；
+- 一步合并：2 × 80 = 160 次；
+- 一个请求 decode 一步：16 KiB × 160 = 2.5 MiB。
+
+其他情况只要乘上 token 数：
 
 | 这一步在算什么 | 一次 All-Reduce | 每步 160 次合计 |
 |---|---:|---:|
@@ -292,13 +309,22 @@ $$
 
 Table: Llama-3-70B 每步 All-Reduce 的数据量（BF16）
 
-这是要合并的数据量，链路上实际传的要多一些。常用的做法分两个阶段：先让每张卡负责加好其中一段（Reduce-Scatter），再把各段互相取回来（All-Gather）。下面把它缩小成 4 张卡、每卡 4 个数：
+#### 6.2 每张卡实际要收多少
+
+上面是要合并的数据量，链路上实际传的要多一些。常用的做法分两个阶段：
+
+1. **Reduce-Scatter**：每张卡负责其中一段，从别的卡读来这一段的部分和，加好；
+2. **All-Gather**：各卡把加好的那一段互相取回来，每张卡都有了完整结果。
+
+下面把它缩小成 4 张卡、每卡 4 个数：
 
 {% include anim.html name="multi-gpu-scaling-strategies-two-stage-allreduce-steps" title="两阶段 All-Reduce 的逐步演示（缩小为 TP = 4、每卡 4 段、每段 1 个数）" %}
 
-N 张卡时，每张卡两个阶段各要从别人那里读 $$\frac{N-1}{N}$$ 份，合计 $$2\frac{N-1}{N}$$ 份，TP = 8 时是 1.75 份。
+N 张卡时数据切成 N 段，每个阶段每张卡都要从另外 N − 1 张卡各读一段，也就是 $$\frac{N-1}{N}$$ 份。两个阶段合计 $$2\frac{N-1}{N}$$ 份：TP = 4 是 1.5 份，TP = 8 是 1.75 份。
 
 ### 7. vLLM 用谁来做 All-Reduce
+
+#### 7.1 按数据大小挑一种实现
 
 小数据和大数据的瓶颈不一样。16 KiB 在 NVLink 上不到 0.1 µs 就传完了，时间全花在启动和互相等待上；32 MiB 才真正受带宽限制。所以 vLLM 准备了几种实现，每次按大小挑一个。H100、TP = 8 时：
 
@@ -310,17 +336,23 @@ N 张卡时，每张卡两个阶段各要从别人那里读 $$\frac{N-1}{N}$$ �
 
 Table: H100、TP = 8 时按大小选择 All-Reduce 实现（v0.35.0 默认配置）
 
-模型代码不关心最后是谁来做。中间隔了三层：
+平时不用管这些选择。分界会随显卡和卡数变化，例如 TP = 4 时 `CustomAllreduce` 能管到 32 MiB。它们各自怎样实现，见[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)。
+
+#### 7.2 从模型代码到具体实现
+
+模型代码不关心最后是谁来做。从上到下有三层：
 
 - **模型代码**只调用 `tensor_model_parallel_all_reduce()`，表示「这里要合并」。
 - **`GroupCoordinator`** 管理一个通信组，知道该和哪几张卡合并。
 - **`CudaCommunicator`** 按上表挑一种实现。换成别的芯片，换掉的是这一层。
 
-NCCL 自己也要再选一次：把卡连成环（Ring）、连成树（Tree），或者让 NVSwitch 做加法（NVLS），取决于消息大小和卡的连接方式，见[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)。
-
-平时不用管这些选择。分界会随显卡和卡数变化，例如 TP = 4 时 `CustomAllreduce` 能管到 32 MiB。它们各自怎样实现，见[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)。
+> [!NOTE] NCCL 自己也要再选一次
+>
+> 同样是 NCCL，它可以把卡连成环（Ring）、连成树（Tree），或者让 NVSwitch 做加法（NVLS），取决于消息大小和卡的连接方式，见[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)。
 
 ### 8. 为什么 TP 要留在一台机器里
+
+#### 8.1 每一次都直接加到这一步的时间上
 
 All-Reduce 做完之前，后面的计算不能开始，所以它的时间会直接加到每一步上：
 
@@ -332,7 +364,11 @@ $$
 t \approx \text{固定的启动和等待} + \frac{\text{数据量}}{\text{带宽}}
 $$
 
-数据小时前一项占大头，数据大时后一项占大头。TP 每步要付 160 次，两项都躲不开。代入 256 个请求同时 decode，先只算传输：
+数据小时前一项占大头，数据大时后一项占大头。TP 每步要付 160 次，两项都躲不开。
+
+#### 8.2 走机内和走网卡差多少
+
+代入 256 个请求同时 decode，先只算传输。一次要合并 4 MiB，TP = 8 时每张卡实际收 1.75 份（[第 6 节](#6-每步要传多少)），约 7.3 MB，再除以带宽：
 
 | 走哪里 | 每张卡的单向带宽 | 一次 4 MiB | 每步 160 次 |
 |---|---:|---:|---:|
@@ -341,7 +377,12 @@ $$
 
 Table: 同一次 All-Reduce 走机内和跨机的传输时间下限（TP = 8 的数据量）
 
-这一步的计算下限是 12.6 ms。走机内，通信是计算的一小部分；走跨机，通信比计算还长。小数据也躲不过去：每次跨机至少要多等几微秒到几十微秒，160 次加起来就是几毫秒。
+拿它和这一步的计算比。每张卡至少要把 17.6 GB 权重和 256 个请求的 KV（每个请求 2350 个 token，合计约 24.6 GB）读一遍，42.2 GB ÷ 3.35 TB/s ≈ 12.6 ms：
+
+- **走机内**，通信 2.6 ms，是计算的一小部分；
+- **走跨机**，通信 23.5 ms，比计算还长。
+
+小数据也躲不过去：每次跨机至少要多等几微秒到几十微秒，160 次加起来就是几毫秒。
 
 > [!NOTE] Java 经验参照：热循环里的屏障
 >
@@ -392,6 +433,8 @@ Table: prefill 与 decode 在 PP 里的差别
 
 ### 3. 流水线气泡
 
+#### 3.1 气泡出现在开头和结尾
+
 一个 Stage 在等数据、没有活干的时间，叫**流水线气泡**。先看 3 个 Stage、4 个 microbatch 的一般情形：
 
 ![PP 的流水线气泡：Fill、Steady、Drain（3 stage × 4 microbatch）](/img/in-post/multi-gpu-scaling-strategies-pp-fill-steady-drain.svg)
@@ -400,15 +443,22 @@ Table: prefill 与 decode 在 PP 里的差别
 - **Steady**：所有 Stage 都在并行工作。
 - **Drain**：流水线逐渐排空。前面的 Stage 已经没有新的活。
 
-P 个 Stage 走完 M 个 microbatch，一共要 P + M − 1 格时间，每个 Stage 真正干活的只有 M 格：
+#### 3.2 microbatch 越多，气泡占得越少
+
+第一个 microbatch 走完 P 个 Stage 要 P 格，后面的 M − 1 个每格出来一个，所以一共 P + M − 1 格。每个 Stage 真正干活的只有 M 格：
 
 $$
 \text{利用率} = \frac{M}{P + M - 1}
 $$
 
-图中 P = 3、M = 4，利用率是 4/6，约 67%。连续来 40 个 microbatch 就有 40/42，约 95%。**microbatch 越多、来得越连续，气泡占得越少。**
+- 图中 P = 3、M = 4，一共 3 + 4 − 1 = 6 格，利用率是 4/6，约 67%；
+- 连续来 40 个 microbatch，一共 42 格，利用率是 40/42，约 95%。
 
-decode 比这个更难填满，因为前后有依赖：同一个 microbatch 的下一步，要等这一步的 token 从最后一个 Stage 出来才能开始。所以只有一个 microbatch 时，它走到哪个 Stage，哪个 Stage 在干活，其他三个都空着，利用率只有 1/4。vLLM 的办法是同时放 P 个不同的 microbatch 出去。PP = 4 时：
+#### 3.3 decode 要同时放 P 个 microbatch
+
+decode 更难填满，因为前后有依赖：同一个 microbatch 的下一步，要等这一步的 token 从最后一个 Stage 出来才能开始。PP = 4 时，如果只有一个 microbatch，它走到哪个 Stage，哪个 Stage 在干活，其他三个都空着，利用率只有 1/4。
+
+vLLM 的办法是同时放 P 个不同的 microbatch 出去：
 
 ![PP 同时在路上的 microbatch：只有一个时三个 Stage 空闲，四个错开后全部填满](/img/in-post/multi-gpu-scaling-strategies-pp-batches-in-flight.svg)
 
@@ -424,6 +474,8 @@ v0.35.0 默认开着异步调度，会再多排一个 batch 在后面，让 GPU 
 
 ### 4. 最慢的 Stage 决定节拍
 
+#### 4.1 多久出来一个 microbatch
+
 上面假设每个 Stage 一样快。只要有一个慢，后面的 Stage 都要等它，前面的算得再快也没用：
 
 - **第一个 microbatch 出来的时间** = 各个 Stage 用时之和。
@@ -433,13 +485,22 @@ v0.35.0 默认开着异步调度，会再多排一个 batch 在后面，让 GPU 
 
 ![最慢的 Stage 决定节拍：四个 Stage 用时 10、10、15、10 ms](/img/in-post/multi-gpu-scaling-strategies-pp-slowest-stage.svg)
 
-如果同样的 45 ms 平均分到四个 Stage，每 11.25 ms 就能出来一个，现在要 15 ms。所以切分的目标不是层数相等，而是让各个 Stage 的这几项都接近：
+- A 出来的时间：10 + 10 + 15 + 10 = 45 ms；
+- B 到了 Stage 2，要等 A 算完才能开始，自己又要 15 ms，所以比 A 晚 15 ms，在 60 ms 出来。C、D 也一样，在 75、90 ms 出来。
+
+同样的 45 ms 如果平均分到四个 Stage，每个 45 ÷ 4 = 11.25 ms，之后每 11.25 ms 就能出来一个。
+
+#### 4.2 怎样切才均衡
+
+所以切分的目标不是层数相等，而是让各个 Stage 的这几项都接近：
 
 - 计算时间；
 - 权重和 KV cache 占的显存；
 - Embedding 和 LM Head 的额外开销，它们只在头尾两个 Stage 上。
 
-vLLM 默认按层数平均分。除不尽时，多出来的层放在中间几个 Stage，因为头尾还要放 Embedding 和 LM Head：61 层分 4 个 Stage 是 15、15、16、15。想自己定，可以用环境变量 `VLLM_PP_LAYER_PARTITION="15,15,16,15"`。
+vLLM 默认按层数平均分。除不尽时，多出来的层从倒数第二个 Stage 开始往前加，每个 Stage 加一层；最后一个 Stage 不加，因为它还要放最后的 Norm 和 LM Head。例如 61 层分 4 个 Stage，61 = 15 × 4 + 1，多出的一层给 Stage 2，得到 15、15、16、15。
+
+想自己定，可以用环境变量 `VLLM_PP_LAYER_PARTITION="15,15,16,15"`。
 
 ### 5. 单个请求不会变快
 
@@ -493,6 +554,8 @@ graph LR
 
 ### 1. MoE 的一层在算什么
 
+#### 1.1 每个 Token 只用几个 Expert
+
 MoE（Mixture of Experts）模型把一层的 FFN 换成很多个小的 FFN，每个叫一个 **Expert**。每个 Token 先过一个很小的 **Router**（也叫 Gate），选出 Top-K 个 Expert，只由它们来算，再按路由权重加起来。例如一个 Token 选了 E3（权重 0.7）和 E17（权重 0.3）：
 
 $$
@@ -504,7 +567,9 @@ $$
 
 打分的公式和一个 Expert 的完整计算见[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html#2-moe-层的结构)。
 
-所以 MoE 的权重很大，每个 Token 用到的却很少。DeepSeek-V3 每层 256 个 Expert，每个 Token 只用 8 个；全部权重约 671 GB，一台 8 卡 H100 放不下。
+#### 1.2 为什么按 Expert 分到各张卡
+
+MoE 的权重很大，每个 Token 用到的却很少。DeepSeek-V3 每层 256 个 Expert，每个 Token 只用 8 个；全部权重约 671 GB，一台 8 卡 H100 放不下。
 
 TP 也能切 Expert，把每个 Expert 都切成几份。但 Expert 本来就小，切完以后矩阵太窄，GPU 算起来效率低。更自然的办法是**每张卡放几个完整的 Expert**，这就是 EP。新的问题是：Token 在这张卡上，它选的 Expert 可能在另一张卡上。
 
@@ -524,17 +589,32 @@ TP 切的是同一个线性层的权重，EP 分的是不同的 Expert：
 
 ### 3. 默认做法：All-Gather 加 Reduce-Scatter
 
-用 2 张卡、4 个 Expert、4 个 Token 走一遍。为了能口算，每个 Token 只有一个数，Expert 也只做一次乘法：
+#### 3.1 用 4 个 Token 走一遍
+
+用 2 张卡、4 个 Expert、4 个 Token 走一遍。为了能口算，每个 Token 只有一个数，Expert 也只做一次乘法。要算的还是第 1 节的式子：输出 = 路由权重 × Expert 的结果，几个 Expert 加起来。
 
 ![EP 的默认做法：All-Gather 收齐全部 Token，各算各的 Expert，再 Reduce-Scatter](/img/in-post/multi-gpu-scaling-strategies-ep-allgather.svg)
 
 1. **All-Gather**：每张卡把自己的 Token 和路由结果发给所有卡，于是每张卡都有全部 4 个 Token。
-2. **本地 Expert 计算**：每张卡只算选中了自己 Expert 的那些。t0 选了 E0 和 E2，GPU 0 算出 1，GPU 1 算出 3，都是部分和。
-3. **Reduce-Scatter**：对应位置相加，每张卡只拿回自己原来的 Token。t0 得到 1 + 3 = 4。
+2. **本地 Expert 计算**：每张卡只算选中了自己 Expert 的那些，得到的是部分和。没有选中的记 0。
+3. **Reduce-Scatter**：对应位置相加，每张卡只拿回自己原来的 Token。
+
+四个 Token 逐个算：
+
+| Token | 选中的 Expert 和路由权重 | GPU 0 算出（E0 ×2，E1 ×4） | GPU 1 算出（E2 ×6，E3 ×8） | 相加 |
+|---|---|---|---|---:|
+| t0 = 1 | E0：0.5，E2：0.5 | 0.5 × 2 × 1 = 1 | 0.5 × 6 × 1 = 3 | 4 |
+| t1 = 2 | E0：0.5，E1：0.5 | 0.5 × 2 × 2 + 0.5 × 4 × 2 = 6 | 0 | 6 |
+| t2 = 3 | E2：0.5，E3：0.5 | 0 | 0.5 × 6 × 3 + 0.5 × 8 × 3 = 21 | 21 |
+| t3 = 4 | E1：0.25，E3：0.75 | 0.25 × 4 × 4 = 4 | 0.75 × 8 × 4 = 24 | 28 |
+
+Table: 四个 Token 在两张卡上的部分和与最终结果
 
 这和 TP 是同一个思路：各卡出部分和，最后加起来。它不关心哪个 Token 选了谁，做法简单，消息大小也固定。H100 上 vLLM 默认就是这样做的（`--all2all-backend auto` 会选中 `allgather_reducescatter`）。
 
-**本地 Expert 计算**还有一步整理。一张卡通常同时放着几十个 Expert，每个收到的 Token 数还不一样，所以先按 Expert ID 给 Token 分组：
+#### 3.2 一张卡上的多个 Expert 怎样一起算
+
+一张卡通常同时放着几十个 Expert，每个收到的 Token 数还不一样，所以先按 Expert ID 给 Token 分组：
 
 ![GPU 0 本地分组的数据流](/img/in-post/multi-gpu-scaling-strategies-local-expert-grouping.svg)
 
@@ -544,9 +624,13 @@ TP 切的是同一个线性层的权重，EP 分的是不同的 Expert：
 
 Grouped GEMM 省的是一次次启动的开销，省不掉另一个问题：**每个 Expert 分到的 Token 太少时，GPU 填不满**。GPU 一次按 128 行左右的小块来算，某个 Expert 只收到 1 个 Token，这一块也要占满一次。decode 时尤其明显，要靠更多的并发来填，见[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html#2-为什么-moe-的-gemm-天然低效)。
 
-vLLM 还把分组、计算和加权放进同一个 kernel，叫 Fused MoE，省掉中间结果在显存里的来回读写。现成的实现有三类：基于 CUTLASS 的、FlashInfer 的，以及用 Triton 写的后备实现，vLLM 按显卡和量化格式挑一个。
+> [!NOTE] Fused MoE：分组、计算、加权放进一个 kernel
+>
+> vLLM 实际用的 kernel 还要更进一步，把分组、计算和加权合成一个，叫 Fused MoE，省掉中间结果在显存里的来回读写。现成的实现有三类：基于 CUTLASS 的、FlashInfer 的，以及用 Triton 写的后备实现，vLLM 按显卡和量化格式挑一个。
 
 ### 4. 卡多了以后：All-to-All
+
+#### 4.1 只发给目标 Expert 所在的卡
 
 All-Gather 有浪费。上面的例子里，t1 的两个 Expert 都在 GPU 0 上，根本不用发给 GPU 1。另一种做法是只发给目标 Expert 所在的 GPU。每张卡都给其他卡发不同的内容，这种通信叫 **All-to-All**。下面以 4 张卡、64 个 Expert 为例，GPU 0 的 6 个 Token 按目标 GPU 分头发出去：
 
@@ -558,17 +642,30 @@ All-Gather 有浪费。上面的例子里，t1 的两个 Expert 都在 GPU 0 上
 
 $$t_0$$ 选了 $$E_3$$ 和 $$E_{17}$$，一个在本卡，一个在 GPU 1，所以两张卡上都算了 $$t_0$$，最后回到 GPU 0 加权求和。
 
+#### 4.2 用同样 4 个 Token 走一遍
+
 代入上一节的 4 个 Token，All-Gather 要发 4 份，All-to-All 只要发 2 份，结果一样：
 
 ![EP 的 All-to-All 做法：只把 Token 发给目标 Expert 所在的 GPU](/img/in-post/multi-gpu-scaling-strategies-ep-alltoall.svg)
 
-划不划算取决于卡数。All-Gather 时，每个 Token 要发给其余 N − 1 张卡；All-to-All 时，最多发 k 份，k 是每个 Token 选的 Expert 数。如果 Expert 是随机选的，某张卡一个都没被选中的概率约是 $$(1 - 1/N)^k$$，所以平均要发：
+#### 4.3 卡越多，All-to-All 省得越多
+
+比较一个 Token 要跨卡发几份：
+
+- **All-Gather**：发给其余 N − 1 张卡，和选了谁无关。
+- **All-to-All**：选中的 k 个 Expert 在哪几张卡上，就发给哪几张，最多 k 份。
+
+All-to-All 平均发几份，可以这样估。假设 Expert 是随机选的，分三步：
+
+1. 一个 Expert 不在某张卡上的概率是 $$1 - 1/N$$；
+2. k 个都不在这张卡上，概率约是 $$(1 - 1/N)^k$$，这张卡就不用发；
+3. 其余 N − 1 张卡，每张要发的概率都是 $$1 - (1 - 1/N)^k$$，加起来就是平均份数：
 
 $$
 (N - 1) \times \left[1 - \left(1 - \frac{1}{N}\right)^k\right] \text{ 份}
 $$
 
-代入 k = 8：
+代入 k = 8、N = 8：$$(7/8)^8 \approx 0.34$$，所以是 7 × (1 − 0.34) ≈ 4.6 份。其他卡数同样算：
 
 | Expert 分在几张卡上 | All-Gather：每个 Token 发几份 | All-to-All：平均发几份 |
 |---:|---:|---:|
@@ -579,6 +676,8 @@ $$
 Table: 两种做法下每个 Token 要跨卡发送的份数
 
 每一份是一个 Token 的 `hidden_states`。DeepSeek-V3 的 H = 7168，用 BF16 约 14 KiB；Combine 时 Expert 的输出也是这么大。各种精度下的字节数见[《MoE 的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#1-每个-token-多少字节)。
+
+#### 4.4 什么时候换后端
 
 All-Gather 的份数随卡数一直涨，All-to-All 最多 8 份。8 张卡时差不到一倍，简单的做法就够了；几十张卡以上就要换成 All-to-All 的后端，例如 DeepSeek 开源的 DeepEP：
 
@@ -594,13 +693,15 @@ DeepEP 怎样实现，见[《MoE 的通信》](/moe-communication-all-to-all-dee
 
 ### 5. Expert 分在多少张卡上
 
+#### 5.1 一个副本：Attention 用 TP，Expert 用 EP
+
 EP 只管 Expert，Attention 仍然由 TP 来切。一层里两种切法各管一半，以 4 张卡、64 个 Expert 为例：
 
 ![Attention 用 TP、MoE 用 EP 的 Transformer Block](/img/in-post/multi-gpu-scaling-strategies-attention-tp-moe-ep-block.svg)
 
-这是只有一个副本的情形。Attention 之后的 All-Reduce 已经让每张卡都有了全部 Token，不用再 All-Gather，各卡算完自己的 Expert，All-Reduce 一次就行。
+只有一个副本时，Attention 之后的 All-Reduce 已经让每张卡都有了全部 Token，不用再 All-Gather，各卡算完自己的 Expert，All-Reduce 一次就行。
 
-有多个副本时，Expert 可以分得更开。
+#### 5.2 多个副本：Expert 分到所有副本的卡上
 
 vLLM 没有「EP = 多少」这个参数，只有一个开关 `--enable-expert-parallel`，默认关闭。打开以后，**Expert 分到所有副本的所有卡上**：DP = 2、TP = 4 就是 8 张。
 
@@ -611,7 +712,19 @@ Attention 不受影响，每个副本仍按 TP 切 Head，各管各的请求和 
 - **关闭时**，每个副本各有一套 Expert，按 TP 切开，副本之间不通信。
 - **打开时**，全部副本共用一套 Expert，每卡放 8 个完整的。Expert 占的显存省下一半，副本之间从此要在每个 MoE 层交换 Token。
 
-大型 MoE 常用很多个单卡副本：DeepSeek-V3 用两台机器、16 张卡，写 `--data-parallel-size 16 --enable-expert-parallel`。每张卡一个副本，放一份完整的 Attention 等权重约 17 GB，加上每层 256 ÷ 16 = 16 个 Expert 约 41 GB，合计约 58 GB，80 GB 的卡放得下。
+#### 5.3 例子：DeepSeek-V3 用 16 张卡
+
+大型 MoE 常用很多个单卡副本。DeepSeek-V3 用两台机器、16 张卡，写 `--data-parallel-size 16 --enable-expert-parallel`，每张卡一个副本：
+
+| 每张卡放什么 | 怎样算 | 显存 |
+|---|---|---:|
+| 一份完整的 Attention 等权重 | 每个副本都要有，不切 | 约 17 GB |
+| 每层 256 ÷ 16 = 16 个 Expert | 全部 Expert 约 654 GB ÷ 16 张卡 | 约 41 GB |
+| 合计 | 17 + 41 | 约 58 GB |
+
+Table: DeepSeek-V3 分到 16 张卡，每张卡的权重
+
+80 GB 的 H100 放得下，剩下的留给 KV。
 
 ### 6. MoE 的副本要一起走每一步
 
@@ -623,7 +736,10 @@ Attention 不受影响，每个副本仍按 TP 切 Head，各管各的请求和 
 - **进行中**：每步开始前，各副本先对一下这一步各有多少 Token，好知道要收多大的数据。
 - **停下**：每 16 步（`dp_sync_interval`）大家互问一次「还有谁没做完」，都做完了才一起停。所以图中 step 11 到 16 是白跑的。
 
-由此带来两个后果。**负载不均更伤**：每一步的时间由最忙的副本决定，某个副本在算长 prompt，其他副本的 decode 也要等它。**副本不能单独重启**：少了一张卡，就少了一部分 Expert。
+由此带来两个后果：
+
+- **负载不均影响更大**：每一步的时间由最忙的副本决定，某个副本在算长 prompt，其他副本的 decode 也要等它。
+- **副本不能单独重启**：少了一张卡，就少了一部分 Expert。
 
 ### 7. 热门 Expert：多放几份
 
@@ -669,17 +785,32 @@ prefill 时 Q 很多，K、V 反正也要存下来，适合搬 K、V，这就是
 
 ### 3. PCP：几张卡分着读一条 prompt
 
-PCP（Prefill Context Parallelism）把 prompt 的 token 分给 N 张卡，每张卡只算自己那些。直接切成 N 个 chunk 会不均：chunk j（从 0 数）要看自己和前面的所有 chunk，工作量大致和 2j + 1 成正比，最后一个最累。
+PCP（Prefill Context Parallelism）把 prompt 的 token 分给 N 张卡，每张卡只算自己那些。
 
-所以 vLLM 切成 2N 个 chunk，第 j 个和倒数第 j 个配成一对，两个的工作量相加总是 4N，每张卡就一样多。用 16 个 token、2 张卡走一遍：
+#### 3.1 一头一尾配对，工作量才平均
+
+后面的 token 要看前面所有的 token，越靠后算得越多。以 16 个 token、2 张卡为例，token i（从 0 数）要看 i + 1 个 token。如果前半给 GPU 0、后半给 GPU 1：
+
+- GPU 0：1 + 2 + … + 8 = 36 次；
+- GPU 1：9 + 10 + … + 16 = 100 次。
+
+所以 vLLM 切成 2N 个 chunk，第 j 个和倒数第 j 个配成一对，给同一张卡。2 张卡就是 4 个 chunk，第一个和最后一个给 GPU 0，中间两个给 GPU 1，两边都是 68 次：
 
 ![PCP 把一条 16 个 token 的 prompt 分给两张卡](/img/in-post/multi-gpu-scaling-strategies-pcp-two-cards.svg)
 
-1. **一头一尾配对**。后面的 token 要看前面所有的 token，越靠后算得越多。如果前半给 GPU 0、后半给 GPU 1，GPU 1 要算 100 次，GPU 0 只有 36 次。把第一个 chunk 和最后一个配在一起，两边就都是 68 次。
-2. **每一层 All-Gather K、V**。token 14 要看全部 15 个 token 的 KV，其中 8 个在对面卡上，所以算 Attention 之前先互相发一遍。
-3. **两张卡都留下完整的 KV**。之后生成新 token 时，任何一张卡都能算，decode 的请求也就平均分给两张卡。
+> [!NOTE] 为什么配对以后总是一样多
+>
+> chunk j（从 0 数）要看自己和前面的所有 chunk，工作量大致和 2j + 1 成正比。和它配对的是 chunk 2N − 1 − j，工作量是 2(2N − 1 − j) + 1。两个相加正好是 4N，和 j 无关，所以每张卡一样多。
 
-所以 PCP **省的是时间，不省显存**。它会增加卡数：TP = 4、PCP = 2 要 8 张卡。v0.35.0 里只支持 MLA 模型：
+#### 3.2 每一层先 All-Gather K、V
+
+token 14 要看全部 15 个 token 的 KV，其中 8 个在对面卡上，所以每一层算 Attention 之前，两张卡先互相发一遍 K、V。
+
+发完以后，两张卡都留下完整的 KV。之后生成新 token 时，任何一张卡都能算，decode 的请求也就平均分给两张卡。
+
+#### 3.3 省时间，不省显存
+
+每张卡都有完整的 KV，所以 PCP 缩短的是 prefill，显存一点没省。它还会增加卡数：TP = 4、PCP = 2 要 8 张卡。v0.35.0 里只支持 MLA 模型：
 
 ```bash title="用 PCP 加速长 prompt"
 vllm serve deepseek-ai/DeepSeek-V3.2 --tensor-parallel-size 4 \
@@ -690,21 +821,35 @@ vllm serve deepseek-ai/DeepSeek-V3.2 --tensor-parallel-size 4 \
 
 DCP（Decode Context Parallelism）把 KV 按 token 分到几张卡，不再各存一份。新 token 的 Q 每张卡都有，各自只查本卡的 KV，再把结果合起来。
 
-难点在 softmax：它要除以**所有** token 的分数之和，每张卡却只看到一部分。办法是把本卡的和也交出来。第 i 张卡算出自己的部分结果 $$o_i$$，以及自己那些 token 的 $$e^s$$ 之和 $$S_i$$，合并时按占比加权：
+#### 4.1 部分结果怎样合并
+
+难点在 softmax。对一个新 token，Attention 的输出是各个 V 按 $$e^s$$ 加权平均，s 是 Q 和每个 K 的分数：
+
+$$
+o = \frac{\sum e^{s}\, V}{S}, \qquad S = \sum e^{s}
+$$
+
+分母 S 要加上**所有** token，每张卡却只看到一部分。第 i 张卡只能用自己那些 token 的和 $$S_i$$ 当分母，算出部分结果 $$o_i$$，分母偏小。
+
+补救的办法是把 $$S_i$$ 也交出来：$$o_i$$ 乘回 $$S_i$$ 就是本卡的分子，各卡的分子相加，再除以总和 S：
 
 $$
 o = \sum_i \frac{S_i}{S}\, o_i, \qquad S = \sum_i S_i
 $$
 
-用两张卡、4 个 token 走一遍：
+#### 4.2 例子：两张卡、4 个 token
 
 ![DCP 怎样合并两张卡的 Attention 输出](/img/in-post/multi-gpu-scaling-strategies-dcp-merge.svg)
 
-1. GPU 0 只看 token 0 和 2，$$e^s$$ 之和是 2，算出结果 20；GPU 1 的和是 6，结果是 30。
-2. 两张卡交换这个和，都知道了总数是 8。
-3. 各自按占比缩放：20 × 2/8 = 5，30 × 6/8 = 22.5，加起来 27.5，和一张卡从头算完全一样。
+1. **各算各的**。GPU 0 有 token 0 和 2：$$S_0$$ = 1 + 1 = 2，$$o_0$$ = (1 × 10 + 1 × 30) ÷ 2 = 20。GPU 1 有 token 1 和 3：$$S_1$$ = 3 + 3 = 6，$$o_1$$ = (3 × 20 + 3 × 40) ÷ 6 = 30。
+2. **交换 $$S_i$$**，两张卡都知道了总数 S = 2 + 6 = 8。
+3. **按占比缩放再相加**：20 × 2/8 = 5，30 × 6/8 = 22.5，加起来 27.5，和一张卡从头算完全一样。
 
-实际传的是和的对数（LSE，log-sum-exp），避免数太大。同样的合并技巧在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)的 FlashAttention 里也用到，那里合并的是一张卡上先后算的几块。
+> [!NOTE] 实际传的是和的对数
+>
+> 各个 $$e^s$$ 加起来可能很大，所以传的是它的对数（LSE，log-sum-exp）。同样的合并技巧在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)的 FlashAttention 里也用到，那里合并的是一张卡上先后算的几块。
+
+#### 4.3 能省多少，什么时候有用
 
 **DCP 不增加卡数**，它复用 TP 的卡，只是不再存重复的 KV。DeepSeek-V3 每个 token 的 KV 约 68.6 KiB，一条 128K 的 prompt 有 8.6 GiB：
 
@@ -801,6 +946,8 @@ Table: 三种链路的带宽与用途
 
 ### 3. 一步怎样发下去、收回来
 
+#### 3.1 用共享内存广播，只有一张卡回结果
+
 TP 的几张卡要算同一批请求，必须拿到完全一样的输入。这部分不走 GPU 之间的通信，而是走 CPU 上的共享内存。以 TP = 2 为例：
 
 ```mermaid
@@ -833,6 +980,8 @@ sequenceDiagram
 - **PP 的 `hidden_states` 不经过这个队列**：后面的 Stage 先用 `irecv_tensor_dict()` 从上一个 Stage 的卡上收，再开始算；前面的 Stage 算完用 `isend_tensor_dict()` 发出去，不等对方收完。
 - **每个副本都有自己的一套**：一个 EngineCore 加 TP × PP 个 worker。上面 8 张卡的例子里，两台机器各有一套。
 
+#### 3.2 多卡部署多出来的对象
+
 和单卡相比，多卡部署多出来的就是下面这些对象。它们活多久、谁能看见，决定了通信发生在哪里：
 
 | 对象 | 在哪里 | 活多久 | 谁能看见 |
@@ -851,22 +1000,40 @@ Table: 多卡部署里的几个对象
 
 ### 4. 通信的时候算点别的
 
+#### 4.1 把一个 batch 拆成两半，交替着来
+
 一层算完才能通信，通信完才能算下一层。同一批数据上，这两件事有先后，每层的时间就是「计算 + 通信」。
 
-要重叠，就得有另一份不相干的数据可以算。办法是把一个 batch 拆成两半，交替着来，理想情况下时间从「计算 + 通信」降到两者中较长的那个：
+要重叠，就得有另一份不相干的数据可以算。vLLM 的办法是把一个 batch 拆成 A、B 两半，A 半在通信时，GPU 正好算 B 半。这叫 DBO（Dual Batch Overlap）：
 
 ![不重叠与 DBO 的时间对照：一个 batch 拆成两半，互相填空](/img/in-post/multi-gpu-scaling-strategies-dbo-two-halves.svg)
 
-A 半在通信时，GPU 正好算 B 半。通信时间没有变短，只是藏到了计算后面。这在 vLLM 里叫 DBO（Dual Batch Overlap），用 `--enable-dbo` 打开，默认关闭。
+图里假设每层计算 2 格、通信 1 格，一共 3 层：
 
-不是什么时候都划算。拆开以后每半的 token 更少，矩阵乘的效率会下降。所以 vLLM 设了门槛：decode 至少 32 个 token、prefill 至少 512 个 token 才拆。通信占比高的场景收益最大，典型的就是跨机的 MoE。
+- **不重叠**：3 × (2 + 1) = 9 格。
+- **DBO**：计算一直不停，3 × 2 = 6 格；只有最后半个 batch 的通信露在外面，0.5 格，合计 6.5 格。
 
-拆 batch 是 vLLM 的办法，还有两种思路也很常见：
+通信时间没有变短，只是藏到了计算后面。
 
-- **分块流水**：把 MoE 层的 Token 分成几个 chunk，chunk 0 在算 Expert 时，chunk 1 正在 Dispatch。时间从三段相加，降到接近通信和计算中较长的那个，见[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html#5-分块流水把-all-to-all-藏进专家计算)。
-- **拆开 All-Reduce**：先做 Reduce-Scatter，每张卡先拿到自己那一段的完整结果；矩阵乘算完一段就能先发一段，不用等全部算完。
+#### 4.2 什么时候打开
 
-无论哪一种，要让两件事真的同时发生，都要把通信放到另一条 CUDA stream 上，并避开各种隐式的等待，见[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html#六async_optrue-与计算通信重叠)。
+DBO 用 `--enable-dbo` 打开，默认关闭。藏的是哪一种通信，由 `dbo_schedule` 决定，不设时自动选：
+
+| 部署方式 | 默认的 `dbo_schedule` | 藏的是什么 |
+|---|---|---|
+| 只有 TP，没有开 EP，DP = 1 | `all-reduce-overlap` | TP 的 All-Reduce |
+| 其他情况，典型的是开了 EP 的 MoE | `dispatch-combine-overlap` | EP 的 Dispatch 和 Combine |
+
+Table: DBO 重叠哪一种通信（v0.35.0）
+
+它不是什么时候都划算。拆开以后每半的 token 更少，矩阵乘的效率会下降，所以 vLLM 设了门槛：decode 至少 32 个 token、prefill 至少 512 个 token 才拆。通信占比高的场景收益最大，典型的就是跨机的 MoE。
+
+> [!NOTE] 不拆 batch 的两种重叠办法
+>
+> - **分块流水**：把 MoE 层的 Token 分成几个 chunk，chunk 0 在算 Expert 时，chunk 1 正在 Dispatch。时间从三段相加，降到接近通信和计算中较长的那个，见[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html#5-分块流水把-all-to-all-藏进专家计算)。
+> - **拆开 All-Reduce**：先做 Reduce-Scatter，每张卡先拿到自己那一段的完整结果；矩阵乘算完一段就能先发一段，不用等全部算完。
+>
+> 无论哪一种，要让两件事真的同时发生，都要把通信放到另一条 CUDA stream 上，并避开各种隐式的等待，见[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html#六async_optrue-与计算通信重叠)。
 
 ### 5. 觉得通信慢，按什么顺序查
 

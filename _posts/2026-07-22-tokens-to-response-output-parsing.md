@@ -5,7 +5,7 @@ title: 大模型推理系统揭秘（08）：从 token 到响应：流式还原�
 date: 2026-07-22 12:00:00
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-28
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-25**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0（2026-12-07）发布于本文日期之后。
@@ -74,16 +74,20 @@ Table: 本文的章节安排
 
 ### 1. 两类协程的分工
 
-先看全程：GPU 采样出一个 token 以后，它怎样一站一站回到客户端：
+#### 1.1 从 GPU 到客户端经过哪几站
+
+GPU 采样出一个 token 以后，一站一站回到客户端：
 
 ![一个 token 的回程：ModelRunner 采样后，EngineCore 主线程立刻回到 schedule()；序列化在输出线程，detokenize 与 stop 检查在 API Server 进程](/img/in-post/vllm-request-lifecycle-token-return.svg)
 
 **说明**：
 
 - **EngineCore 的主线程不等人**。它把 `EngineCoreOutputs` 放进 `output_queue`，立刻回去排下一步；序列化和发送由输出线程做。所以 detokenize 再慢，也拖不住 GPU。
-- **代价是 stop 字符串晚一步才停**。文本到了 API Server 才还原出来，命中以后再发 ABORT 回去，这时 GPU 可能已经为这个请求多算了一步。停止 token 不受影响，主线程在 `update_from_output()` 里就能判断。
+- **代价是 stop 字符串晚一步才停**。它要在还原出的文本里找，EngineCore 看不到，见[第三章](#2-stop-字符串要提前扣住)。停止 token 不受影响，主线程在 `update_from_output()` 里就能判断。
 
-图的右边两列在 API Server 进程里，是两类常驻的协程。把这一段放大，看一步里有好几个请求时它们怎样接力：
+#### 1.2 API Server 里的两类协程
+
+图的右边两列在 API Server 进程里，是两类协程。把这一段放大，看一步里有好几个请求时它们怎样接力：
 
 ![一步的输出在 API Server 进程里怎样经过 output_handler() 和各请求的 generate()](/img/in-post/tokens-to-response-output-parsing-runtime.svg)
 
@@ -92,11 +96,17 @@ Table: 本文的章节安排
 - **`output_handler()` 全局只有一个**。它接收每一步的 `EngineCoreOutputs`，由 `OutputProcessor` 把每个请求的新 token 还原成文本，检查有没有命中 `stop` 字符串，然后放进这个请求自己的 `RequestOutputCollector`；
 - **`AsyncLLM.generate()` 每个请求一个**。它等自己的 `RequestOutputCollector` 里有东西，取出来交给 `OpenAIServingChat` 解析，再写成一个 chunk 发给客户端。流式响应用的是 SSE（Server-Sent Events，服务器持续推送的文本流），发一次叫一个 chunk。客户端断开，这个协程就被取消，并通知引擎停止生成。
 
-两类协程都跑在同一个线程的事件循环里，轮流执行。一步里请求很多时，`output_handler()` 每处理 128 个请求就让一次，免得别的协程一直等。还原和解析都是 CPU 上的工作，不占 GPU，也不占引擎的调度循环；忙不过来时，用 `--api-server-count` 多开几个 API Server 进程。
+> [!NOTE] 请求很多时，协程怎样不互相拖慢
+>
+> 两类协程都跑在同一个线程的事件循环里，轮流执行。一步里请求很多时，`output_handler()` 每处理 128 个请求就让一次，免得别的协程一直等。
+>
+> 还原和解析都是 CPU 上的工作，不占 GPU，也不占引擎的调度循环。忙不过来时，用 `--api-server-count` 多开几个 API Server 进程。
 
 ### 2. 一个 delta 怎样流过 parser
 
-一步新增的文本和 token id 叫一个 **delta**。它要先后经过两个 parser，才能变成响应里的字段：
+一步新增的文本和 token id 叫一个 **delta**。它要先后经过两个 parser，才能变成响应里的字段。
+
+#### 2.1 先推理阶段，后工具阶段
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -123,13 +133,36 @@ flowchart TB
 
 **说明**：
 
-- **先推理阶段（模型在写思考过程），后工具阶段**。入口是 `Parser.parse_delta()`。推理没结束时，delta 交给 reasoning parser；结束标记一到，`reasoning_ended` 置真，从此都交给 tool parser。
-- **切换时重新开始累计**。tool parser 看到的文本从结束标记之后算起，所以模型在思考里写的 `<tool_call>` 不会被当成调用。
+- **两个阶段由一个标志区分**。入口是 `Parser.parse_delta()`，它看 `reasoning_ended`。推理阶段（模型在写思考过程）里它是假，delta 交给 reasoning parser；结束标记一到就置真，从此都交给 tool parser。
 - **没配的 parser 直接跳过**。没配 reasoning parser，从第一个 token 起就在工具阶段；两个都没配，delta 原样作为 `content`。
-- **一个 delta 可以有好几个 token**。投机解码一步接受几个，`delta_text` 就是它们拼起来的文本。
-- **流结束时收尾**。最后一个 delta 里有工具调用时，已经解析出来、还没发出去的参数在这里补齐。思考还没写完就被 `max_tokens` 截断时，少数 reasoning parser 会把已有文本补发为 `content`；`deepseek_r1` 不补，这时只有 `reasoning`，没有 `content`。
 - **每个请求一份状态**。`StreamState` 跟着 parser 实例走，请求之间互不影响。
-- **非流式请求不走这条路**。生成结束后对全文调用一次 `Parser.parse()`，同样是先切推理、再找工具调用。
+
+#### 2.2 切换的那一步：一个 delta 分给两个 parser
+
+一个 delta 可以有好几个 token：投机解码一步接受几个，`delta_text` 就是它们拼起来的文本。这时结束标记可能夹在中间。例如 DeepSeek-R1-Distill 配 `deepseek_r1` 和 `hermes`，先思考，再说一句话，然后调用工具：
+
+| 步 | delta_text | reasoning_ended | reasoning parser 切出 | 交给 tool parser | 发给客户端 |
+|---:|---|---|---|---|---|
+| 1 | 先查实时数据 | 假 | 全部是 reasoning | — | `reasoning`：先查实时数据 |
+| 2 | 。`</think>`我 | 假 → 真 | 「。」是 reasoning，「我」留下 | 我 | `reasoning`：。<br/>`content`：我 |
+| 3 | 查一下。 | 真 | — | 查一下。 | `content`：查一下。 |
+| 4 | `<tool_call>` | 真 | — | `<tool_call>` | 不发 |
+
+Table: 结束标记夹在一个 delta 中间时的处理（按 v0.35.0 的 `parse_delta()` 推演）
+
+第 2 步把标记前后的文字分开，一个 chunk 里同时带两个字段。从这一步起，tool parser 的累计文本从「我」算起，看不到前面的思考。
+
+#### 2.3 流结束时补发剩下的内容
+
+最后一个 delta 里有工具调用时，已经解析出来、还没发出去的参数在这里补齐。
+
+> [!NOTE] 思考没写完就被截断
+>
+> 思考还没写完就到了 `max_tokens`，少数 reasoning parser 会把已有的文本补发为 `content`。`deepseek_r1` 不补，这时只有 `reasoning`，没有 `content`。
+
+#### 2.4 非流式请求：对全文解析一次
+
+非流式请求不走 `parse_delta()`。生成结束后对全文调用一次 `Parser.parse()`，同样是先切推理、再找工具调用。
 
 ### 3. 一个 chunk 不一定是一个 token
 
@@ -154,6 +187,8 @@ tokenizer 切的是字节，不是字。常用字一般有自己的 token，少�
 
 ### 2. `stop` 字符串要提前扣住
 
+#### 2.1 什么时候要用它
+
 请求可以用 `stop` 指定几个字符串，例如 `"stop": ["观察："]`，模型写到这里就停，这个字符串本身不返回。它用在模型不会自己停在想要的位置时：
 
 | 场景 | 例子 | 不设会怎样 |
@@ -165,7 +200,11 @@ tokenizer 切的是字节，不是字。常用字一般有自己的 token，少�
 
 Table: 什么时候会用 stop 字符串
 
-对话模型说完会自己输出结束符，工具调用也有专门的格式，所以日常聊天基本不用设。三种停止条件容易混在一起：
+对话模型说完会自己输出结束符，工具调用也有专门的格式，所以日常聊天基本不用设。
+
+#### 2.2 和另外两种停止条件的区别
+
+三种停止条件容易混在一起：
 
 | 停止条件 | 谁定的 | 怎样判断 | 在哪判断 |
 |---|---|---|---|
@@ -177,9 +216,22 @@ Table: 三种停止条件
 
 `stop` 字符串不能也按 token id 比较，因为同一段文字可能有不同的切法，还可能和前后的字切在一起，没有固定的 token id。
 
+#### 2.3 扣住多少字：最长的长度减 1
+
 检查文本带来一个问题：「观察」两个字先到，这时还不知道后面是不是「：」。已经发出去的文字收不回来，所以只能先扣住。
 
-扣多少字由最长的 `stop` 字符串决定：**长度减 1**。「观察：」长 3 个字，末尾就始终扣住 2 个字，图中下半部分是完整过程。`stop` 字符串设得很长，每个 chunk 里的文字就会晚到相应的长度；生成结束时扣住的文字会一起发出。
+扣多少字由最长的 `stop` 字符串决定：**长度减 1**。如果整个字符串都到齐了，马上就能判断命中；还没到齐时，末尾最多有「长度减 1」个字可能是它的开头。
+
+「观察：」长 3 个字，末尾就始终扣住 2 个字。看图中下半部分的后四步：
+
+1. 「广州」到，已还原「先查广州」，扣住末尾的「广州」，发出「先查」；
+2. 「。」到，扣住「州。」，发出「广」；
+3. 「观察」到，扣住「观察」，发出「州。」；
+4. 「：」到，凑成「观察：」，命中，这 3 个字丢掉，不发。
+
+`stop` 字符串设得很长，每个 chunk 里的文字就会晚到相应的长度；生成结束时扣住的文字会一起发出。
+
+#### 2.4 命中之后，通知引擎停止
 
 `stop` 字符串的检查在 API Server 里做，引擎不知道。命中之后，API Server 要反过来发 ABORT 通知引擎停止，不然引擎会一直算到结束符或 `max_tokens`。ABORT 到达之前，GPU 可能已经多算了一步，多出来的 token 会被丢掉。
 
@@ -199,6 +251,8 @@ Table: 三种停止条件
 
 ### 2. 为什么还要看 prompt
 
+#### 2.1 输出里都没有 `<think>`，结果却相反
+
 只看输出不能确定开头那一段是不是思考。下面两个模型，输出里都没有 `<think>`，结果却相反：
 
 ![两个模型的 prompt 末尾与输出各进哪个字段](/img/in-post/tokens-to-response-output-parsing-reasoning-boundary.svg)
@@ -208,14 +262,25 @@ Table: 三种停止条件
 - **DeepSeek-R1-Distill**：模板已经在 prompt 末尾写了 `<think>`，模型接着写思考内容，输出里只会出现 `</think>`；
 - **Qwen3 关闭思考**：模板在 prompt 末尾写了一对空的 `<think></think>`，思考已经结束，输出从第一个 token 起就是正式回答。
 
-所以生成开始之前，vLLM 先从 prompt 末尾往前找：先遇到 `<think>`，说明思考还没结束；先遇到 `</think>`，说明已经结束。
+#### 2.2 从 prompt 末尾往前找
 
-**同一个 `--reasoning-parser`，两个进程各有一份实例**，看的是同一串 token：
+所以在解析第一个 delta 之前，vLLM 先从 prompt 末尾往前找这两个标记，看先遇到哪一个：
 
-- API Server 里的那份决定文本进哪个字段；
-- EngineCore 里的那份决定这一步加不加输出约束。思考阶段通常不加，见[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html#4-reasoning-模式下的跳过)。
+| 先遇到 | 说明 | 图中的例子 | 从哪个阶段开始 |
+|---|---|---|---|
+| `<think>` | 思考还没结束 | DeepSeek-R1-Distill | 推理阶段 |
+| `</think>` | 思考已经结束 | Qwen3 关闭思考 | 工具阶段，输出直接是正文 |
 
-上面从 prompt 判断出的初始状态会随请求发给 EngineCore，两边又用同一个 `is_reasoning_end_streaming()` 找结束标记。所以约束开始生效的位置，和 `content` 开始的位置是同一个 token。
+Table: 从 prompt 末尾判断初始阶段
+
+> [!NOTE] EngineCore 里也有一份 reasoning parser
+>
+> 同一个 `--reasoning-parser`，两个进程各有一份实例，看的是同一串 token：
+>
+> - API Server 里的那份决定文本进哪个字段；
+> - EngineCore 里的那份决定这一步加不加输出约束。思考阶段通常不加，见[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html#4-reasoning-模式下的跳过)。
+>
+> 从 prompt 判断出的初始状态会随请求发给 EngineCore，两边又用同一个 `is_reasoning_end_streaming()` 找结束标记。所以约束开始生效的位置，和 `content` 开始的位置是同一个 token。
 
 ### 3. 流式切分：以 `deepseek_r1` 为例
 
@@ -266,9 +331,13 @@ vllm serve Qwen/Qwen2.5-7B-Instruct \
 
 Table: 输出解析相关的启动参数和请求字段
 
-`include_reasoning: false` 只是不返回，模型照样会思考，token 照样要算。有一个例外：请求同时带了输出约束时，约束会从第一个 token 就开始生效，不再等思考结束，模型也就写不出正常的思考过程。不想让模型思考，要用[模板的开关](/messages-to-tokens-chat-template.html#3-请求里哪些字段会影响结果)。
+> [!NOTE] 不返回思考，不等于不思考
+>
+> `include_reasoning: false` 只是不返回，模型照样会思考，token 照样要算。有一个例外：请求同时带了输出约束时，约束会从第一个 token 就开始生效，不再等思考结束，模型也就写不出正常的思考过程。不想让模型思考，要用[模板的开关](/messages-to-tokens-chat-template.html#3-请求里哪些字段会影响结果)。
 
 ### 2. 20 个 token 逐个看
+
+#### 2.1 模型这一轮写了什么
 
 假设模型对「那广州呢？」的回答是：
 
@@ -278,20 +347,29 @@ Table: 输出解析相关的启动参数和请求字段
 </tool_call><|im_end|>
 ```
 
-请求加了 `"stream": true`，每步来一个 token。`hermes` 每一步都看一遍 `<tool_call>` 之后累计的 JSON，决定这一步能发什么：
+#### 2.2 每一步发什么
+
+请求加了 `"stream": true`，每步来一个 token。`hermes` 每一步都重新看一遍 `<tool_call>` 之后累计的 JSON，做两件事：
+
+- **找函数名**：`"name"` 的右引号到了没有，到了就发，只发一次；
+- **找参数**：把 `"arguments":` 后面到目前为止的文字取出来，减去已经发过的，剩下的就是这一步要发的。
 
 ![hermes 逐个 token 处理一次工具调用](/img/in-post/tokens-to-response-output-parsing-tool-call-steps.svg)
 
 **说明**：
 
 1. **函数名（橙色）等完整了才发**。第 7 步只有 `get`，发出去客户端就会拿到一个错的名字。第 9 步右引号到了，名字确定，才一次发出；
-2. **参数（蓝色）来多少发多少**。参数可能很长，例如一整段代码，等它写完再发就失去了流式的意义。代价是每一段都不是合法的 JSON，客户端要自己拼接，拼完再解析；
-3. **第 18 步要去掉一个括号**。这个 token 是 `"}}`，前一个 `}` 结束参数，后一个 `}` 结束外层，只有前一个属于参数；
-4. **第 20 步发一个空 delta，带上 `finish_reason`**。模型本来是正常停下的（`stop`），因为出现过工具调用，改写成 `tool_calls`。点名一个函数时例外，仍然是 `stop`，见[第六章](#2-在采样时加约束)。
+2. **参数（蓝色）来多少发多少**。第 17 步取出的参数是 `{"city": "广州`，已经发过 `{"city": "`，所以这一步发「广州」。参数可能很长，例如一整段代码，等它写完再发就失去了流式的意义；
+3. **代价是每一段都不是合法的 JSON**，客户端要自己拼接，拼完再解析；
+4. **第 18 步要去掉一个括号**。这个 token 是 `"}}` 加一个换行，前一个 `}` 结束参数，后一个 `}` 结束外层，只有前一个属于参数。
+
+#### 2.3 结束时的 `finish_reason`
+
+第 20 步是停止 token，发一个空 delta，带上 `finish_reason`。模型本来是正常停下的（`stop`），因为出现过工具调用，改写成 `tool_calls`。点名一个函数时例外，仍然是 `stop`，见[第六章](#2-在采样时加约束)。
+
+#### 2.4 调用之前先说了一句话
 
 如果模型先说一句「我查一下。」再调用工具，这句话会先作为 `content` 发出。末尾可能是 `<tool_call>` 开头的部分同样要扣住，道理和 `stop` 字符串一样。
-
-非流式请求没有这些中间状态：生成结束后，对完整文本解析一次。
 
 ### 3. tool parser 要和模板配对
 
@@ -323,11 +401,13 @@ v0.35.0 里很多新模型的 parser 换成了一套统一的引擎（`vllm/pars
 
 解析出 `tool_calls`，vLLM 的工作就结束了。执行工具是客户端（通常是 Agent）的事：它拿到函数名和参数，自己去调用，再把结果作为一条 `tool` 消息，连同前面的对话发一次新请求。
 
-v0.35.0 有一个例外：用 Responses API，并且启动时加了 `--tool-server <host:port>`。这时 API Server 自己通过 MCP 调用工具，把结果接到对话后面，再向引擎发下一次生成，直到模型不再要求调用工具。使用时注意：
-
-- **默认不开**。不加这个参数，工具一律交回客户端。
-- **目前主要用于 gpt-oss**（Harmony 格式）。其他模型走这条路的代码还在开发中，要用环境变量 `VLLM_USE_EXPERIMENTAL_PARSER_CONTEXT` 打开。
-- **调用工具的是 API Server 进程**。对 EngineCore 来说，每一轮都是一个普通的新请求。
+> [!NOTE] 例外：Responses API 可以让 vLLM 自己调工具
+>
+> 用 Responses API，并且启动时加了 `--tool-server <host:port>`，API Server 就自己通过 MCP 调用工具，把结果接到对话后面，再向引擎发下一次生成，直到模型不再要求调用工具。使用时注意：
+>
+> - **默认不开**。不加这个参数，工具一律交回客户端。
+> - **目前主要用于 gpt-oss**（Harmony 格式）。其他模型走这条路的代码还在开发中，要用环境变量 `VLLM_USE_EXPERIMENTAL_PARSER_CONTEXT` 打开。
+> - **调用工具的是 API Server 进程**。对 EngineCore 来说，每一轮都是一个普通的新请求。
 
 ## 六、格式写坏了怎么办
 
@@ -354,23 +434,29 @@ Table: 少一个右括号时两种请求的结果
 
 ### 2. 在采样时加约束
 
-要从根上避免写坏，就要在模型**选 token 的时候**限制它：每一步只允许选符合格式的 token。这叫**约束解码**，怎样实现、花多少代价在[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html#四结构化输出每步一张掩码)里讲。
+#### 2.1 约束是什么，由谁加上
 
-vLLM 在请求进引擎之前，由 `Parser.adjust_request()` 根据 `tool_choice` 和工具上的 `strict` 字段决定加不加约束。`strict: true` 写在工具的 `function` 里。约束有两种写法：
+要从根上避免写坏，就要在模型**选 token 的时候**限制它：每一步只允许选符合格式的 token。这叫**约束解码**。
 
-| 写法 | 约束成什么样 | 什么时候用 |
-|---|---|---|
-| **structural tag** | 模型原来的格式。`hermes` 是以 `<tool_call>\n{"name": "get_weather", "arguments": ` 开头，中间按参数约束，以 `}\n</tool_call>` 结尾 | tool parser 支持时默认用它，例如 `hermes`、`llama3_json`、`deepseek_v3` |
-| **JSON schema** | 通用格式，和模板教的无关。`required` 是一个数组，每个元素是 `{"name": …, "parameters": …}`；点名函数时只有参数那个对象 | tool parser 不支持 structural tag，例如 `pythonic`；或者设了环境变量 `VLLM_ENFORCE_STRICT_TOOL_CALLING=0` |
+加不加约束，由 `Parser.adjust_request()` 在请求进引擎之前决定。它看两样东西：请求的 `tool_choice`，还有工具上的 `strict` 字段（`strict: true` 写在工具的 `function` 里）。引擎收到约束后，把它编译成 grammar，每一步算出一张 bitmask，盖掉不合法的 token。怎样实现、花多少代价，见[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html#四结构化输出每步一张掩码)。
 
-Table: 把工具调用写成输出约束的两种写法
+#### 2.2 约束的两种写法
+
+- **structural tag**：约束成模型原来的格式。tool parser 支持时默认用它，例如 `hermes`、`llama3_json`、`deepseek_v3`。
+- **JSON schema**：约束成一种通用格式，和模板教的无关。tool parser 不支持 structural tag 时用它，例如 `pythonic`；或者设了环境变量 `VLLM_ENFORCE_STRICT_TOOL_CALLING=0`。
+
+同一次 `get_weather` 调用，两种写法分别要求模型写成这样：
+
+![structural tag 与 JSON schema 两种写法各约束哪一段：灰色是固定的文字，蓝色是参数，白色可以自由写](/img/in-post/tokens-to-response-output-parsing-constraint-forms.svg)
 
 **说明**：
 
 - **structural tag 更贴近模型学过的格式**，而且支持 `auto`：前面的文字自由写，一旦写出 `<tool_call>`，后面就必须是合法的调用。
 - **JSON schema 只用于 `required` 和点名函数**。用这种写法时 `auto` 加不了约束，标了 `strict` 也没有用。
+- **蓝色的参数约束到什么程度，两种写法不同**。structural tag 要看工具标没标 `strict`：标了，按工具的参数 schema 约束；没标，只要是合法的 JSON。JSON schema 总是按工具的参数 schema 约束。
+- **灰色的固定部分，`hermes` 允许两种**：`<tool_call>` 后面换行，或者不换行。图中画的是换行的。
 
-两种写法之后走的是同一条路：编译成 grammar，每一步算出一张 bitmask，盖掉不合法的 token。这一段在[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html#四结构化输出每步一张掩码)里讲。
+#### 2.3 各种 `tool_choice` 能保证什么
 
 以 `hermes` 为例，各种 `tool_choice` 能保证什么，结束时 `finish_reason` 是什么：
 
@@ -392,9 +478,11 @@ Table: `tool_choice` 与 `strict` 各能保证什么，以及 `finish_reason`
 - **保证只对写完的输出成立**。到了 `max_tokens` 被截断，仍然会得到半截 JSON，这时 `finish_reason` 是 `length`；
 - **约束管格式，不管内容**。城市写成「广洲」，它一样放行。
 
+#### 2.4 在服务端统一加约束，以及代价
+
 改不了客户端时，可以在服务端统一加：`--tool-strict-level function` 保证所有带工具的请求格式正确，`parameter` 再加上参数符合 schema。
 
-代价是约束解码的开销：第一次遇到一组新工具要先编译 grammar，首个 token 会晚一些；之后每一步也要在 CPU 上算一张 bitmask。
+约束不是免费的：第一次遇到一组新工具要先编译 grammar，首个 token 会晚一些；之后每一步也要在 CPU 上算一张 bitmask。
 
 ### 3. 和 JSON 输出格式一起用
 

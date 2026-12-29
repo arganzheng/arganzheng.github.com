@@ -1,0 +1,28 @@
+# 改前 / 改后 for /versions/how-to-measure-llm-serving/2026-12-26/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 1 节：把 3658 ms 拆开"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "加提示块「读 prompt 为什么是 92 ms，上一篇算的是 37 ms」：理想下限按用上四成算力换算，生成一步 7.1 ms 加约 3 ms 开销。"
+    why: "上一篇算出 37 ms 和 7.1 ms，这里变成 92 ms 和 10 ms，读者会以为前后矛盾。"
+  - title: "第三章第 1 节：尾部为什么会变长"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "四个原因从一句话改成列表，每条写一句它怎样拖慢请求。"
+    why: "一句话里挤了四个原因，没说各自怎样影响尾部。"
+  - title: "第四章第 3 节：吞吐还在涨，Goodput 可能已经掉了"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "补 256 个请求的算式：42.2 GB ÷ 3.35 TB/s ≈ 12.6 ms，再加 3 ms 是 15.6 ms，每秒约 16.4k 个。"
+    why: "曲线上的点没有一个代入示范。"
+  - title: "第五章第 1 节：三个「利用率」"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "加一张表，写出读 prompt 和生成两种情况的 MFU 怎么算（需要的运算 ÷ 这段时间最多能做的运算）。"
+    why: "约 40%、约 11% 两个数原文没有算法。"
+  - title: "第六章第 3 节：固定四个条件"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "和别的压测工具比较时的口径差异挪进提示块，TPOT 和 ITL 各一条。"
+    why: "这段是旁支，原来夹在四个条件中间。"
+removed: []

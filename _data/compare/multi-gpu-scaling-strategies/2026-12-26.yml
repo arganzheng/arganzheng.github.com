@@ -1,0 +1,57 @@
+# 改前 / 改后 for /versions/multi-gpu-scaling-strategies/2026-12-26/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第三章第 3 节：两种切法为什么成对用"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "拆成「单独用，每次都要通信」和「一个按列切、一个按行切，中间不用传」；补上「Y 的第 j 个数只和 W₂ 的第 j 行相乘」。"
+    why: "原文直接说切的都是 Y 的 8 个数，没有说为什么；省掉的是哪一次通信也不清楚。"
+  - title: "第三章第 6 节：每步要传多少"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "拆成「要合并多少数据」和「每张卡实际要收多少」；16 KiB → 160 次 → 2.5 MiB 逐步算出；两阶段做法改成列表。"
+    why: "要合并的量和链路上实际传的量混在一节里，表里的数看不出怎么来。"
+  - title: "第三章第 8 节：走机内和走网卡差多少"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "补上 4 MiB × 1.75 份 ≈ 7.3 MB 再除以带宽；补上 12.6 ms 的来历（17.6 GB 权重 + 24.6 GB KV）。"
+    why: "用 4 MiB ÷ 450 GB/s 算不出 16 µs；12.6 ms 没有来历。"
+  - title: "第四章第 3 节：流水线气泡"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "拆成三小节：气泡在哪、利用率公式、decode 为什么要同时放 P 个 microbatch；补 P + M − 1 的推导。"
+    why: "连着十几段，一般情形和 decode 的特殊情形混在一起。"
+  - title: "第四章第 4 节：最慢的 Stage"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "拆成「多久出来一个」和「怎样切才均衡」，补上 45、60、75、90 ms 的算法；更正多余层的分法（vllm/distributed/utils.py:247-249）。"
+    why: "原文说多出来的层放在中间几个 Stage，层数余得多时并不成立。"
+  - title: "第五章第 3 节：All-Gather 加 Reduce-Scatter"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "拆成两小节；四个 Token 的部分和列成表，每格写出算式；Fused MoE 放进提示块。"
+    why: "原文只解释了 t0，另外三个的 6、21、28 要自己猜路由权重。"
+  - title: "第五章第 4 节：All-to-All"
+    old: c7-old.webp
+    new: c7-new.webp
+    what: "拆成四小节；平均份数的公式分三步推出，代入 N = 8 算到 4.6。"
+    why: "概率公式一步给出，表里的数没有代入过程。"
+  - title: "第六章第 3 节：PCP"
+    old: c8-old.webp
+    new: c8-new.webp
+    what: "先用 36 次对 100 次说明为什么不均，再讲一头一尾配对；一般情形的证明放进提示块；「省时间，不省显存」单独成小节。"
+    why: "原文先给 2j + 1 和 4N，再给例子，初学者第一段就卡住。"
+  - title: "第六章第 4 节：DCP"
+    old: c9-old.webp
+    new: c9-new.webp
+    what: "拆成三小节；补上 Attention 输出的公式、为什么乘回 Sᵢ；例子写出 20 和 30 的算式；LSE 放进提示块。"
+    why: "从「难点在 softmax」直接跳到加权公式，部分结果 20、30 没有算式。"
+  - title: "第七章第 4 节：通信时算点别的"
+    old: c10-old.webp
+    new: c10-new.webp
+    what: "写出 9 格和 6.5 格的算法；补上 dbo_schedule 的两种取值（vllm/config/parallel.py:415-420、1403-1411）；另外两种重叠放进提示块。"
+    why: "原文没说 DBO 藏的是哪种通信，图里是 All-Reduce，文字却说主要给 MoE 用。"
+removed:
+  - item: "NCCL 的 Ring / Tree / NVLS、Fused MoE、DCP 的 LSE、PCP 配对的一般证明、另外两种重叠办法"
+    status: "挪走"
+    to: "各自小节的提示块"
+    why: "删掉主线也通"

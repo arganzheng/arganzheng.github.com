@@ -1,0 +1,81 @@
+# 改前 / 改后 for /versions/hardware-shapes-platform-and-plugins/2026-12-27/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章：Serving 核心不认芯片"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "整章 46 段、没有分节，拆成三节：反例、每个模块只管自己的事、依赖方向。新增「模块 × 芯片」对比图；五组一行一句的列表合成两张表。"
+    why: "读者原来要读完四五组列表才知道问题出在哪，看不到加一种芯片到底要改几处。"
+  - title: "第三章第 1 节：候选全部探测一遍，再选一个"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "拆成什么时候解析、怎样选、四台机器的结果三小节；内置五个平台的判断依据改成表；延迟解析的原因挪到第一小节。"
+    why: "何时解析、怎样探测、选择规则、机器例子混在一起，延迟解析的原因要到下一节末尾才讲。"
+  - title: "第五章第 1 节：Attention Backend 怎样选"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "拆成三小节。条件列表改成「来自哪里」的表；新增四次选择的图（H100 / fp8_e5m2 / 多模态双向 / B200）。"
+    why: "原来十条条件平铺，和 AttentionSelectorConfig 的字段对不上；优先级表怎样落选、怎样换下一个，只有一句话。"
+  - title: "第五章第 3 节：CustomOp"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "拆成「只在构造时选一次」和「SiluAndMul 在五个平台上」两小节，新增分派表；算子禁用放进提示块。"
+    why: "各平台走哪条路径挤在说明的一个长句里，要自己拼。"
+  - title: "第五章第 6 节：各平台在扩展点上的实现（从第四章挪来）"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "六列的对照大表从第四章「换 Worker」挪到第五章末尾。"
+    why: "表里的 Attention Backend、import_kernels 在第四章还没讲，读者看不懂后几列。"
+  - title: "第七章第 2 节：Worker 与设备生命周期"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "26 段拆成三小节：各阶段做什么（表）、多个 DP 组怎样绑卡（新图）、异步与报错（表，每行都有源码里的做法）。更正 DP 绑卡的说法：默认由主进程分好 assigned_physical_gpu_ids，没有这个列表时 Worker 才自己加偏移（vLLM v1/engine/utils.py:328-339、428-453；vllm-ascend worker/worker.py:628-645）。"
+    why: "两组泛泛的清单没有说 NPUWorker 实际怎样做；DP 绑卡只有一个公式，没有例子。"
+  - title: "第七章第 3 节：昇腾的 Attention Backend"
+    old: c7-old.webp
+    new: c7-new.webp
+    what: "25 段拆成三小节：选后端、一步里做两件事、新后端要回答的问题。新增 prefill / decode 两步的格子图和 attn_state 表。更正：默认用 npu_fused_infer_attention_score，_npu_paged_attention 只在特定条件下用（attention/attention_v1.py:1444-1453、attention/utils.py:335-353）。"
+    why: "两个编号清单只有名词，看不出 KV 写到哪、从哪读、prefill 和 decode 差在哪。"
+  - title: "第七章第 5 节：基础算子与自定义 kernel"
+    old: c8-old.webp
+    new: c8-new.webp
+    what: "34 段拆成三小节：算子从哪来、怎样换进模型、还要验什么；四组列表合成两张表，来源举真实算子名。"
+    why: "四组一行一词的列表，看不出哪个算子由谁实现。"
+  - title: "第七章第 7 节：分布式通信与并行策略"
+    old: c9-old.webp
+    new: c9-new.webp
+    what: "28 段拆成三小节：换掉哪两处、重写了什么、为什么多卡也要验。"
+    why: "进程组和 Device Communicator 是两件事，原来混在一个八项清单里。"
+  - title: "第八章第 1 节：补丁打在哪里"
+    old: c10-old.webp
+    new: c10-new.webp
+    what: "拆三小节；补上 torch_cuda_wrapper 退出时不还原、以及为什么子类没法重写（worker/v2/utils.py:134-157）。"
+    why: "一节里讲了两组补丁、补丁理由和换 torch.cuda 三件事，最后一件没说换完之后的效果。"
+removed:
+  - item: "图「current_platform 的多路派发」（hardware-abstraction-platform-dispatch.svg）"
+    status: "删了"
+    to: ""
+    why: "和上面的 Mermaid「current_platform 的五条路径」内容重复，信息更少。文件保留，讲义第 1315 行还在用"
+  - item: "内置平台与 vllm-ascend 在各扩展点的实现（表和说明）"
+    status: "挪走"
+    to: "第五章第 6 节"
+    why: "第四章还没讲到 Attention Backend 和 CustomOp"
+  - item: "H100 上四种情况选哪个后端的列表"
+    status: "合并"
+    to: "第五章 1.2 的图和说明"
+    why: "重复"
+  - item: "「性能关键路径上的动态决策机制」「平台级实现的加载和绑定机制」两句引用"
+    status: "合并"
+    to: "第五章第 5 节的对比表"
+    why: "表里说得更具体"
+  - item: "接入昇腾不是加一个 if 的代码块"
+    status: "合并"
+    to: "第六章第 3 节末尾一句话"
+    why: "代码块没有信息"
+  - item: "昇腾 Worker / Attention / 算子 / 通信 / 插件边界各处的泛列清单"
+    status: "合并"
+    to: "对应小节的表"
+    why: "一行一词，和后文重复；能对上源码的都写成了具体做法"
+  - item: "RCCL、HCCL 的括号全称"
+    status: "合并"
+    to: "第二章第 3 节的 tip"
+    why: "旁支名词"

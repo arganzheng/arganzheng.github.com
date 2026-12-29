@@ -216,11 +216,6 @@
   zh: 高带宽显存
   say: 逐字母 H-B-M
   desc: GPU 上的高带宽显存
-- term: D2H
-  full: device to host
-  zh: 设备到主机
-  say: 逐字母 D-2-H
-  desc: 显存拷回主机内存
 - term: HCCL
   full: Huawei Collective Communication Library
   zh: 华为集合通信库

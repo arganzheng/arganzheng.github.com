@@ -1,0 +1,65 @@
+# 改前 / 改后 for /versions/output-shapes-sampling-and-structured-output/2026-12-26/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 2 节：Sampler 的流水线"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "拆成「先后顺序」和「例子」两小节。例子把 r1 的五步逐步算出来：2.4 − 0.5 = 1.9，÷ 0.8 ≈ 2.38，top-p 累加到 0.926 截掉 t3。"
+    why: "原来只有一句结论，动画之外看不到每一步的数是怎样来的。"
+  - title: "第二章第 3 节：一次 kernel 处理多行（新图）"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "新增格子图：4 行 logits 各自查到槽位，读自己的温度，得到不同的结果。top-k / top-p 的两条实现单独成小节。"
+    why: "「行 → 槽位 → 参数」是后面几章都要用的机制，原来只有三行文字。"
+  - title: "第二章第 4 节：加噪声取最大"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "拆成原因、例子、好处三小节。表里补上中间值 −ln u，并说明换一组随机数结果会变，概率是 0.59 和 0.41。"
+    why: "从 u 直接跳到噪声，读者没法照公式验算；也容易以为总是 t2 被抽中。"
+  - title: "第三章第 2 节：penalties 的计数表"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "拆成两张表、怎样变化和使用、占多少显存三小节；三步连做补上 t2 的算式 2.4 → 1.92 → 1.52 → 1.02。"
+    why: "一节里既讲数据结构又讲算法又算显存。"
+  - title: "第三章第 4 节：LogitsProcessor 接口"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "拆成接口、数据从哪里拿、例子、注册四小节；不接受的两种情况放进提示块。"
+    why: "想照着写处理器的读者，要在十几段里自己找步骤。"
+  - title: "第四章第 1 节：约束生效的四个位置"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "拆成三小节：四个位置、异步编译、填 bitmask 与 forward 重叠。第三小节先说原因（采样前就绪即可），再给代码。"
+    why: "四个位置、等待状态、时序三件事混在一起，重叠的原因放在代码后面。"
+  - title: "第四章 3.1：掩码的形状（新图）"
+    old: c7-old.webp
+    new: c7-new.webp
+    what: "新增格子图：一个 int32 的头 8 位对应 8 个 token，bit 为 0 的 logits 置负无穷，最大值从 } 变成 4。"
+    why: "原来只有「每 32 个 token 一个 int32」，看不到位和 logits 怎样对上。"
+  - title: "第五章 2.3：K = 3 的四行掩码"
+    old: c8-old.webp
+    new: c8-new.webp
+    what: "事实更正：draft 是 [4, x, }] 时，「第 2、3 行全部放开」只在异步调度下成立；同步调度会先截成 [4, x]，只有 3 行。改成两种调度方式对照的表。依据 vllm/v1/structured_output/__init__.py 的 trim_spec_tokens()、grammar_bitmask()，scheduler.py:3157、3182-3186。"
+    why: "例子和前面「同步调度会截短」的说法对不上。"
+  - title: "第六章第 1 节：TP 下的采样"
+    old: c9-old.webp
+    new: c9-new.webp
+    what: "拆成五小节：默认做法、为什么采出同一个 token、按请求分、通信量、掩码怎样送。"
+    why: "一节答了五个问题，靠加粗的半句话分段。"
+  - title: "第六章第 4 节：PD 下编译两次（新图）"
+    old: c10-old.webp
+    new: c10-new.webp
+    what: "新增时间线图：P 编译完才能 prefill，D 再编译一次才能拉取 KV，两段都在 TTFT 里。文字拆成四小节。"
+    why: "先后关系全靠长句描述，看不出两次编译是串行的。"
+removed:
+  - item: "开头「这两问的答案」四条"
+    status: "合并"
+    to: "开头三条结论；细节在本文小结和引导问题答案里"
+    why: "和小结重复"
+  - item: "「有两件相关的事不在本篇」"
+    status: "挪走"
+    to: "开头的提示块"
+    why: "旁支，删掉后主线仍通"
+  - item: "掩码对 raw_logprobs 的影响；没有专门结束标记的模型；ReasoningParser 的两个实例；draft 窗口跨过思考结束标记"
+    status: "挪走"
+    to: "同一节的提示块"
+    why: "旁支"

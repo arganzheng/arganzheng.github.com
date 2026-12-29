@@ -5,4 +5,29 @@ changes:
     new: c-intro-new.webp
     what: "「模型就读不懂」改成「模型的表现就会变差」；后面加一个提示块，分三点解释原因，并链接到第三章第 2 节和第六章第 2 节的例子。"
     why: "读者评论：这里要不要补充为什么。原文只有结论，没有原因；而且格式错了，文字内容多半还看得懂，不可靠的是会不会调工具、会不会停。"
+  - title: "第二章第 3 节：特殊 token 和 chat template"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "`<tool_call>` 不是特殊 token 的说明挪进提示块，写明是 Qwen2.5 的词表、为什么输出侧不会被删。"
+    why: "这是旁支，原来混在特殊 token 的正文里。"
+  - title: "第三章第 1 节：渲染流水线"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "拆成「七步各做什么」和「每一步容易出错的地方」；线程池和 `--api-server-count` 挪进提示块，补一句线程池不挡别的请求。"
+    why: "一节先讲七步、再讲每步的坑、再讲并发，三件事连在一起。"
+  - title: "第四章第 1 节：找模板的顺序"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "「带工具就跳过 processor 模板」的原因挪进提示块。"
+    why: "这是第 3 行条件的解释，放在正文里打断了查找顺序。"
+  - title: "第五章第 1 节：一段对话，三次请求"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "三次请求每一步写出算式：186 ÷ 64 = 2 余 58、211 − 128 = 83、219 ÷ 64 = 3 余 27 等；补上第三次之前又生成了 8 个。"
+    why: "原文只给结果，219 从哪来、为什么复用 192 个要读者自己算。"
+  - title: "第六章第 1 节：故障对照表"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "`--generation-config` 的两种取值改成提示块里的两条列表。"
+    why: "原来一段话讲两种情况，容易看混。"
 removed: []

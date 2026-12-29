@@ -1,0 +1,88 @@
+# 改前 / 改后 for /versions/prefill-decode-disaggregation/2026-12-27/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 3 节：Chunked Prefill 能解决什么、不能解决什么"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "拆成 3.1～3.4 四个小节；三种做法的 ITL 与 TTFT 改成一张带算式的表。"
+    why: "时间线图、公式、三组数字连着讲，102、33、142、116 ms 是怎么来的要自己推。"
+  - title: "第四章第 1 节：一次请求的交接契约"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "拆成 1.1～1.5。t0～t6 的长表并入步进动画和它的说明。新增按真实毫秒画的占用图：源块在 P 上占到约 106 ms，目标块在 D 上从 92 ms 开始占。"
+    why: "动画和表把同一件事讲了两遍；两边同时占显存的那 13 ms 只有文字，看不出有多长。"
+  - title: "第四章第 4 节：传输代价"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "拆成「一个 prompt 的 KV 有多大」「实际要传多少」「TP 不同怎样重组」。新增 P 命中 / D 命中四种情况的格子图。"
+    why: "「P 命中不省网络」只有一句话，读者容易把 P 的命中率算进传输量。"
+  - title: "第四章第 5 节：传输优化"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "先给交接时间的组成表，再算搬字节的时间，再讲粒度和重叠；粒度的取舍从列表改成表。"
+    why: "公式放在算例中间，五个项各指什么没有逐个说明。"
+  - title: "第五章第 1 节：请求路由"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "拆成「比较的是组合」「例子」「路由器的状态滞后」；公式的五项列成表。"
+    why: "公式、约束、例子、惊群混在一起，公式符号没有解释。"
+  - title: "第五章第 3 节：容量配比"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "每秒 20 个请求，一步步算出 P 要 1.85 个、D 要 0.94 个；新增三种配比的利用率图，和四种负载下配比怎样变的表。自测加了一道对应的计算题。"
+    why: "原来只有不等式和符号，没有一个能照着算的例子，读完不知道自己的负载该配几比几。"
+  - title: "第六章第 2 节：KV Transfer 的三层抽象"
+    old: c7-old.webp
+    new: c7-new.webp
+    what: "先讲为什么要加一层，再用一张表讲三层各管什么、不管什么，再讲第一层在 vLLM 里是什么；旁支进提示块。"
+    why: "二十多段抽象描述，三层的定义在表和三个小节里重复，读者抓不住主线。"
+  - title: "第六章第 3 节：Connector 的两侧"
+    old: c8-old.webp
+    new: c8-new.webp
+    what: "拆成 3.1～3.4，新增「D 的一步里先后调用哪些方法、在哪个进程」的图。事实更正：异步加载（NIXL）在前向之后由 post_forward() 启动，不是前向之前；只有同步加载在前向之前（vllm/v1/worker/gpu/kv_connector.py 的 pre_forward / post_forward）。"
+    why: "两侧各有哪些方法分散在三节里，不知道一步之内谁先谁后。"
+  - title: "第六章第 4 节：D 怎样匹配、分配、等待"
+    old: c9-old.webp
+    new: c9-new.webp
+    what: "拆成入口、七步、等待时的状态。事实更正：等远端 KV 的请求不占 running 名额，占的是目标块（vllm/v1/core/sched/scheduler.py 的异步加载分支）；补 max_num_inflight_kv_loads（vllm/config/scheduler.py:78）。"
+    why: "七步和前后几段文字重复；第四章的对象表说它「占着一个请求名额」，与源码不符。"
+  - title: "第六章第 5 节：握手、READ 与完成反馈"
+    old: c10-old.webp
+    new: c10-new.webp
+    what: "拆成 5.1～5.6，新增三类通信的进程图；握手比对的因素改成列表。事实更正：Worker 取完成信息的入口是 get_transfer_results()（vllm/distributed/kv_transfer/kv_connector/v1/nixl/base_worker.py:3511、3656，get_finished() 只是兼容包装）；代码片段按源码写成 elif（vllm/v1/core/sched/scheduler.py:3853）。"
+    why: "握手、心跳、读完通知分别走哪条路、连到哪个进程，只看文字分不清。"
+  - title: "第六章第 6 节：源块租约与加载失败"
+    old: c11-old.webp
+    new: c11-new.webp
+    what: "拆成 6.1～6.5，新增三种情况的租约时间线：D 排队 38 秒、第 12 秒崩溃、Proxy 压了 33 秒。补充：NIXL 按整个请求上报失败，recompute 时远端读的部分全部重算（vllm/distributed/kv_transfer/kv_connector/v1/nixl/base_worker.py 约 3595 行）。"
+    why: "初始租约、续期、安全余量几个数字同时出现，想象不出源块到底保留多久。"
+  - title: "第七章第 3 节：如何与共置方案公平比较"
+    old: c12-old.webp
+    new: c12-new.webp
+    what: "拆成「比哪几套方案」「哪些条件要固定」「实验按什么顺序做」，内容不变。"
+    why: "三个问题连在一起，要用时不好找。"
+  - title: "第五章第 2.1 节：新增 llm-d 的做法"
+    old: c13-old.webp
+    new: c13-new.webp
+    what: "新增提示块：llm-d-router v1.1.0 先选 D，再看 D 上缺的 token 是否不少于 `nonCachedTokens`，才去选 P；另有 `promptTokens` 门槛，prompt 太短的请求直接留在 D 上。"
+    why: "正文说「D 上已有大部分前缀时可以直接在 D 上算」，给一个真实系统的做法。按 llm-d-router v1.1.0 的源码和文档核对，版本和 18 篇用的 llm-d v1.1.0 一致。"
+removed:
+  - item: "第四章第 1 节的 t0～t6 三列时刻表"
+    status: "合并"
+    to: "1.4 步进动画的说明、1.5 占用图"
+    why: "和动画讲同一件事"
+  - item: "第六章第 2 节里三层各自的分节描述"
+    status: "合并"
+    to: "2.2 的表和提示块、2.3"
+    why: "与表格重复"
+  - item: "第四章第 5 节的传输粒度列表"
+    status: "合并"
+    to: "5.3 的表"
+    why: "并列取舍用表更清楚"
+  - item: "「传几百个 token 可能还不如本地重算」"
+    status: "合并"
+    to: "第五章 2.4：改成「很短时固定开销可能超过重算」"
+    why: "原句没有依据，几百个 token 的传输本身只要几毫秒以内"
+  - item: "「不能按输入 token 比输出 token 多几倍决定卡数」"
+    status: "合并"
+    to: "第五章 3.3 的四种负载表"
+    why: "由算例代替"
