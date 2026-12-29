@@ -245,7 +245,7 @@ flowchart TB
 ![FineWeb 图 3、4：全局 MinHash 去重（蓝）比只做基础过滤（粉）几乎没有提升甚至更差，按快照内去重才有效；教育质量分类器 ≥ 3 分留 8.7%（版权归原作者，教学评述引用）](/img/in-post/pretrain-paper-fineweb-fig3-4.webp){: style="max-height: 330px"}
 
 <aside class="notes" markdown="1">
-原文 /pretraining-data-pipeline-dedup-filtering-and-mixture.html。管线成本按文档数增长，贵在最上游的抽取（约 70 万核·小时）≫ 去重 ≈ tokenize；训练读带宽只要 9–46 MB/s。
+原文 /pretraining-data-pipeline-dedup-filtering-and-mixture.html。管线成本按文档数增长，贵在最上游的抽取（约 347 万核·小时）≫ 去重 ≈ tokenize；训练读带宽只要 9–46 MB/s。
 结论原文：DCLM 240T → 3.8T（1.6%）；FineWeb 15T → 模型打分后 5.4T（36%）/ 1.3T（8.7%），两支分母不同；启发式规则零成本只清明显垃圾，**模型打分要两级**（大模型标几十万篇、小分类器跑全量）；**跨快照全局去重反而更差**——重复是控制分布，不是消灭。
 </aside>
 

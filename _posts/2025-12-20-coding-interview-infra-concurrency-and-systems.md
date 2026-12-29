@@ -5,7 +5,7 @@ title: "面试手撕代码（19）：Infra 岗手撕——并发与系统"
 subtitle: "Infra Interviews: Thread-Safe LRU, Bounded Queues, Thread Pools, Memory Pools, Blocked GEMM, Ring Allreduce, Paged KV and Token Buckets"
 tags: [Interview, 高并发, Thread Pool, Memory Pool, GEMM, Allreduce, KV Cache, Rate Limiting, Python, C++, AI-Infra]
 catalog: true
-updated: 2026-09-15
+updated: 2026-12-29
 ---
 
 AI-Infra 岗的手撕题和算法岗不同：不考 DP，考**系统**——一把锁保护什么、条件变量为什么要 `while`、线程池的异常怎么传回、内存池的空闲链表放在哪、矩阵乘为什么换个循环顺序快十倍、ring allreduce 每个 rank 发多少字节、paged KV cache 的引用计数和 copy-on-write、令牌桶怎样用一个时间戳懒补充。这些题的代码都不长，但每一道背后都有一个"为什么这样设计"的追问，答得出来才算过。这一篇 Python 与 C++ 各自负责擅长的部分：并发原语、模拟与协议用 Python 讲清逻辑，内存池、GEMM、线程安全容器用 C++ 落到底。
@@ -289,7 +289,7 @@ flowchart TB
 
 **为什么这样设计**：beam search / 一个 prompt 采 $$n$$ 个回答时，所有分支共享同一段 prompt 的 KV——fork 时复制会让显存乘 $$n$$；只加引用计数是 $$O(\text{块数})$$ 的元数据操作，KV 数据一字节不动。**写时复制**保证共享块不被某个分支的追加破坏：只有最后一个未满的块可能被写，也只复制它一块。这就是 vLLM PagedAttention 的核心：逻辑块 → 物理块的映射表 + 引用计数 + COW，让 KV 显存像操作系统的虚拟内存一样按需分配、无外部碎片（内部碎片最多一个块）。
 
-**追问**：*前缀缓存*——把 prompt 的块按内容哈希登记，相同前缀的新请求直接 `share`。*显存不够*——抢占：换出（swap 到 CPU）或重算（丢掉块、之后重新 prefill）低优先级序列。*块大小怎么选*——大块碎片多、小块映射表大且 attention kernel 访存零散；vLLM 默认 16 token。
+**追问**：*前缀缓存*——把 prompt 的块按内容哈希登记，相同前缀的新请求直接 `share`。*显存不够*——抢占：换出（swap 到 CPU）或重算（丢掉块、之后重新 prefill）低优先级序列。*块大小怎么选*——大块碎片多、小块映射表大且 attention kernel 访存零散；vLLM 默认 64 token（v0.34.0 起，更早是 16）。
 
 ### 3. 令牌桶限流
 

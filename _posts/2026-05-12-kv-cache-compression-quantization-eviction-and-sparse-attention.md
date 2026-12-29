@@ -5,7 +5,7 @@ title: "高效推理与压缩（05）：KV cache 压缩：量化、驱逐与稀�
 subtitle: "KV Cache Compression: Quantization, Eviction and Sparse Attention"
 tags: [AI, LLM, Inference, KV Cache, Long Context]
 catalog: true
-updated: 2026-10-18
+updated: 2026-12-29
 ---
 
 《现代 LLM 结构》的[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)算过 KV cache 的账：Llama-3.1-70B 在 128K 上下文下每个请求的 KV 是 40 GiB，约为 141 GB 权重体积的三成，也超过 80 GB 显存的一半。decode 每步都要读取上下文里的 KV；batch 到 4 时，KV 读取量已接近权重读取。长上下文和并发会让 KV 成为 decode 的主要流量。GQA 将 KV head 数降到八分之一；MLA 每层每 token 只存 576 个数。这些是训练时确定的结构，训好之后不能改。
@@ -150,7 +150,7 @@ INT2 只有 4 个级别，即使 per-channel，key 的量化误差也很大。KI
 
 ### 4. 与 PagedAttention 的配合
 
-量化 KV 在系统侧要与分页存储配合：每个 block（16 个 token）存量化值加 scale（per-token 的 value scale 每 token 一个；per-channel 的 key scale 每 group 一个——group 大小要与 block 对齐）。attention kernel 在读 block 时 dequant。FlashInfer 与 vLLM 的 FP8 KV 路径已经成熟；INT4 KV 的 kernel 支持在 2025 年逐步进入主流引擎。
+量化 KV 在系统侧要与分页存储配合：每个 block（vLLM 默认 64 个 token）存量化值加 scale（per-token 的 value scale 每 token 一个；per-channel 的 key scale 每 group 一个——group 大小要与 block 对齐）。attention kernel 在读 block 时 dequant。FlashInfer 与 vLLM 的 FP8 KV 路径已经成熟；INT4 KV 的 kernel 支持在 2025 年逐步进入主流引擎。
 
 ## 四、驱逐与合并
 

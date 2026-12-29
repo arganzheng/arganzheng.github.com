@@ -27,12 +27,12 @@ date: 2026-10-19
 
 前面的系列各自碰到过数据，但都只看到自己那一端：
 
-- [《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)讲清了漏斗每一级留下多少、去重和过滤的数学、配比换算成 epoch，并算过一笔 CPU 账：15T token 的正文抽取约 69 万核·小时。它没有讲这些步骤在集群上怎样调度、哪些搬上 GPU。
+- [《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)讲清了漏斗每一级留下多少、去重和过滤的数学、配比换算成 epoch，并算过一笔 CPU 账：15T token 的正文抽取约 347 万核·小时。它没有讲这些步骤在集群上怎样调度、哪些搬上 GPU。
 - [《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)讲训练任务一侧：Megatron 的 `.bin` / `.idx`、三个索引、按权重混合、断点续训的数据位置。它从「数据已经是 `.bin` 了」开始。
 - [《多模态训练的数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)讲 WebDataset、Energon 与解码放在 CPU 还是 GPU，对象是图像和视频。
 - 《大模型推理系统揭秘》讲 vLLM 怎样服务在线请求，离线批量推理只用一句话带过。
 
-中间缺的一段是：一份几十 TiB 的原始语料，在一个既有 CPU 节点又有 GPU 节点的集群上，怎样被加工成训练任务能直接读的分片。这一段的计算量不小（FineWeb 的完整管线、FinePhrase 的合成数据各要上万 GPU 小时或几十万核·小时），而且 2024 年以后有两处变化让它和 GPU 绑在一起：模型打分和语义去重要跑模型；合成数据本身就是推理任务。
+中间缺的一段是：一份几十 TiB 的原始语料，在一个既有 CPU 节点又有 GPU 节点的集群上，怎样被加工成训练任务能直接读的分片。这一段的计算量不小（FineWeb 的完整管线、FinePhrase 的合成数据各要上万 GPU 小时或几百万核·小时），而且 2024 年以后有两处变化让它和 GPU 绑在一起：模型打分和语义去重要跑模型；合成数据本身就是推理任务。
 
 ## 系列的整体主线
 

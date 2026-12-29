@@ -5,7 +5,7 @@ title: "现代 LLM 结构（04）：Attention 变体与 KV cache"
 subtitle: "Attention Variants and the KV Cache: Deriving MHA, GQA, MQA and MLA"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
-updated: 2026-12-08
+updated: 2026-12-29
 date: 2026-04-04
 ---
 
@@ -849,7 +849,7 @@ $$
 
 ### 1. 分页：碎片率
 
-早期实现按每条序列的最大长度预分配连续 KV 显存，一条 8K 上限、实际只用 500 token 的请求浪费 94%。PagedAttention（Kwon 等 2023，vLLM）把每条序列的 KV 切成固定大小的 block（默认 16 个 token），按需分配，逻辑块到物理块的映射表由 kernel 在读 KV 时查。
+早期实现按每条序列的最大长度预分配连续 KV 显存，一条 8K 上限、实际只用 500 token 的请求浪费 94%。PagedAttention（Kwon 等 2023，vLLM）把每条序列的 KV 切成固定大小的 block（vLLM 从 v0.34.0 起默认 64 个 token，下图为了好画取 16），按需分配，逻辑块到物理块的映射表由 kernel 在读 KV 时查。
 
 下图是两条请求的块表。A、B 的前 32 个 token 是同一段 system prompt，各自的块表前两项指向同一批物理块（下一节的 prefix 共享），后面的块各用各的：
 
@@ -875,7 +875,7 @@ flowchart LR
     B2 --> P4
 ```
 
-分页对上面公式的影响只有一项：**内部碎片率**。每条序列只有最后一个 block 不满，平均浪费半个 block；Llama-3-8B、block 16 时约 $$8 \times 128 \text{ KiB} = 1$$ MiB 每序列，相对于一条 8K 序列 1 GiB 的 KV 可以忽略。每 token 的字节数不变，变的是"能用上的比例"从几成提到接近 100%，第二章算的"约 52 万 token"这个容量才真的能被填满。
+分页对上面公式的影响只有一项：**内部碎片率**。每条序列只有最后一个 block 不满，平均浪费半个 block；Llama-3-8B、block 64 时约 $$32 \times 128 \text{ KiB} = 4$$ MiB 每序列，相对于一条 8K 序列 1 GiB 的 KV 是 0.4%，可以忽略。每 token 的字节数不变，变的是"能用上的比例"从几成提到接近 100%，第二章算的"约 52 万 token"这个容量才真的能被填满。
 
 ### 2. prefix 共享
 
@@ -1057,7 +1057,7 @@ DeepSeek-V3      16    671GB    4231    2115     528     132
 
 **说明**：
 
-- 并发数是**只算权重与 KV cache 的上界**。实际引擎还要留激活（prefill 一个 chunk 的中间张量）、CUDA graph、框架自身的显存，vLLM 默认 `gpu_memory_utilization=0.9` 一类的预留会再压掉 10% 左右，可以用 `reserve_frac` 模拟；
+- 并发数是**只算权重与 KV cache 的上界**。实际引擎还要留激活（prefill 一个 chunk 的中间张量）、CUDA graph、框架自身的显存，可以用 `reserve_frac` 模拟。vLLM 用 `gpu_memory_utilization` 控制留多少；v0.36.0 里不设它时，CUDA 与 ROCm 上按实测占用把剩下的显存都给 KV cache，其他情况取 0.92，即留 8%；
 - Llama-3-8B 在一张 H100 上 128K 上下文只能放 3 条序列，这就是"长上下文 = 低并发"的定量版本；8K 上下文 59 条对应第二章"64 条 8K 序列"的估算（差别来自 16.06 GB 权重与 64 GiB 预算的取整）；
 - DeepSeek-V3 的 FP8 权重 671 GB 放不进 8 张 H100（640 GB），表里用了 16 卡；即便如此每卡分到的 KV 预算只有约 38 GB，但因为每 token 只有 68.6 KiB，128K 上下文仍能放 66 条——这就是 MLA 对服务成本的意义。注意这一行假设 KV 在 16 卡间**完美分片**、权重均匀切分，是容量上界；真实部署（DeepSeek-V3 技术报告 3.4 节：attention TP4 × DP、专家 EP（expert parallel，专家并行）、冗余专家）里每卡的权重与 KV 预算都不同，并发要按实际布局重算，见[《MoE 的路由、激活参数量与通信形态》的「大规模 EP 的动机」一节](/moe-compute-and-communication.html#4-大规模-ep-的动机)；
 - FP8 KV 让每一格翻倍，且不改变模型结构，是所有优化中性价比最高的一项——前提是质量可接受。
