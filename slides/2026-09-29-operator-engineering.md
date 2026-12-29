@@ -26,7 +26,7 @@ transition: slide
 总纲：/operator-engineering-from-kernel-to-library-ecosystem.html。
 已有系列回答「一个算子怎么做出来」，本系列回答「几百个算子作为一个整体怎么组织、怎么管」。前置是《算子开发》系列：它把一个算子拆成一份契约、多个实现和一层选择，讲实现路线、多实现的选择与回退、运行与排障，本讲义直接用这些词。
 训练那边：Megatron-LM 的优化器在 Transformer Engine、Apex、PyTorch 三个库之间回退。
-基线：vLLM v0.35.0、PyTorch v2.14.0、torchtitan v0.3.0、Megatron-LM core_v0.18.0、TE v2.18、SGLang v1.0.0、FlashInfer 0.7.6.post1，硬件默认 H100 SXM。讲历史的例子保留当时的版本。
+基线：vLLM v0.35.0、PyTorch v2.14.0、torchtitan v0.5.0、Megatron-LM core_v0.21.0、TE v2.22.0、SGLang v1.0.0、FlashInfer 0.7.6.post1，硬件默认 H100 SXM。讲历史的例子保留当时的版本。
 </aside>
 
 ---
@@ -191,8 +191,8 @@ decode 还要读 KV：64 个请求各 2048 token 时 17.2 GB，比读权重的 1
 - 绿色两格：前向算出的 `h` 就是 `w` 的梯度，得有人替反向留着；橙色的两个矩留到下一步
 
 <aside class="notes" markdown="1">
-原文 /training-side-operators.html。主线用 PyTorch 原生的写法（torchtitan v0.3.0，bf16），最后换成 Megatron-LM + TE 看哪几行变了；大规模预训练里更常见的是后者。例子是 Llama 3 8B、seq 8192。
-torchtitan 自己没有一个 CUDA kernel：归一化是 `_fused_rms_norm`，attention 是 FlexAttention 加编译器，激活是两个 ATen 算子，优化器是 fused AdamW，矩阵乘和通信落到 cuBLAS 与 NCCL。
+原文 /training-side-operators.html。主线用 PyTorch 原生的写法（torchtitan v0.5.0，bf16），最后换成 Megatron-LM + TE 看哪几行变了；大规模预训练里更常见的是后者。例子是 Llama 3 8B、seq 8192。
+torchtitan 的默认路径上没有自己写的 kernel：归一化是 `_fused_rms_norm`，attention 是 `varlen_attn`（先试 cuDNN，再试 FlashAttention），激活由编译器融合，优化器是 fused AdamW，矩阵乘和通信落到 cuBLAS 与 NCCL。
 怎样写反向、怎样写融合优化器、FP8 的 scale 怎样定，在《算子开发》的 /operators-with-backward.html、/fused-optimizer-operators.html、/fp8-training-operators.html。
 </aside>
 
@@ -234,24 +234,24 @@ FP8 缩放状态每层约 80 KiB，32 层约 2.5 MiB；它不是参数也不是 
 
 ![torchtitan 一步训练中 SwiGLU 一段为反向保存的字节数](/img/in-post/training-side-operators-titan-memory.svg){: style="max-height: 420px"}
 
-**峰值在前向刚结束时：不重计算 21 GiB，SelectiveAC 7 GiB**
+**峰值在前向刚结束时：逐算子 21 GiB，编译这一段后 14 GiB**
 
 <aside class="notes" markdown="1">
-原文 /training-side-operators.html 第四章。逐元素写法一层存三个 [8192, 14336] 的 bf16：`w1(x)`、`silu(w1(x))`、`w3(x)`，共 672 MiB。
+原文 /training-side-operators.html 第四章。逐算子执行一层存三个 [8192, 14336] 的 bf16：`gate`、`silu(gate)`、`up`，共 672 MiB。torchtitan 默认编译这一段，`silu(gate)` 改在反向里重算，剩 448 MiB。
 省法只有三类：不存、用时重算；搬到 CPU；换成低精度副本。搬到 CPU 走 PCIe，32 层 235 ms，前向的投影 GEMM 只有约 116 ms，藏不进去；换格式要自己写反向，见 Megatron-LM 那一页。
 </aside>
 
 <!-- v -->
 
-### torchtitan SelectiveAC：每层存 5 个里的 4 个大输出
+### torchtitan 的重计算：按区域决定存还是重算
 
-![torchtitan SelectiveAC 对 Llama 3 8B 一层中每个算子的决定](/img/in-post/training-side-operators-selective-ac.svg){: style="max-height: 400px"}
+![torchtitan 默认重计算配置对 Llama 3 8B 一层中每段计算的决定](/img/in-post/training-side-operators-remat-regions.svg){: style="max-height: 400px"}
 
-**矩阵乘隔一个重算，逐元素全部重算：一层约 512 MiB**
+**GEMM 和 attention 都存，其余重算：一层约 736 MiB，一次 GEMM 都不多算**
 
 <aside class="notes" markdown="1">
-原文 /training-side-operators.html 第五章。计数器每层重建，第 1、3、5 个矩阵乘（wqkv、w1、w2）保存，wo、w3 重算；flex_attention 保存。32 层约 16 GiB，反向前一层多算 1.24 TFLOP 的投影 GEMM；`FullAC` 只存层输入，一层 64 MiB、32 层 2 GiB，多算整层前向 3.57 TFLOP。
-多算的部分约占一层前向加反向的 12%，`FullAC` 约 33%。micro-batch 加到 4：`SelectiveAC` 68.7 + 16.1 = 84.8 GB，80 GB 放不下；`FullAC` 24.7 GB。
+原文 /training-side-operators.html 第五章。模型代码把四个线性层的 GEMM 和一次 attention 各声明成一个区域，配置写哪些区域存；不在区域里的 RMSNorm、RoPE、SwiGLU 一律重算。四档（按规则推算，没有实测）：不重算约 1088 MiB；默认约 736 MiB，32 层约 23 GiB；再重算 w13 约 288 MiB，多算约 18%；整层重算 64 MiB，多算约 33%。
+micro-batch 加到 4 条序列：默认 98.8 + 16.1 = 114.9 GB，80 GB 放不下；再重算 w13 是 54.8 GB；整层重算 24.7 GB。
 不恢复 RNG 的反例在《算子开发》的 /operators-with-backward.html 第七章：checkpoint 一段 dropout，不恢复时掩码换了一批，梯度最大差 6.44，程序正常结束。
 </aside>
 
@@ -264,9 +264,9 @@ FP8 缩放状态每层约 80 KiB，32 层约 2.5 MiB；它不是参数也不是 
 **Adam 更新约等于学习率，bf16 在 1.0 附近一格 0.0078**
 
 <aside class="notes" markdown="1">
-原文 /training-side-operators.html 第六章。第一步偏差修正后更新量就是学习率；bf16 的 1.0 减 0.0003 连续 100 次仍是 1.0，float32 是 0.9700。每卡模型状态 16 字节 / 参数（参数、梯度各 4 字节，两个矩 8 字节），torchtitan 8 卡约 16.1 GB。for-loop 实现每步启动 8 × 227 = 1816 次 kernel、读写约 80 GB，fused 约 28 GB。
+原文 /training-side-operators.html 第六章。第一步偏差修正后更新量就是学习率；bf16 的 1.0 减 0.0003 连续 100 次仍是 1.0，float32 是 0.9700。每卡模型状态 16 字节 / 参数（参数、梯度各 4 字节，两个矩 8 字节），torchtitan 8 卡约 16.1 GB。for-loop 实现每步启动 8 × 195 = 1560 次 kernel、读写约 80 GB，fused 约 28 GB。
 Megatron 示例 `--grad-reduce-in-bf16`：16 个 micro-batch 在 bf16 里累加，误差 0.53%（float32 缓冲区 7.7e-8）。
-`_extra_state` 加载时的检查（TE v2.18 默认拒绝 pickle、空的 `_extra_state` 被静默跳过）在《算子开发》的 /fp8-training-operators.html。
+`_extra_state` 加载时的检查（TE v2.22.0 默认拒绝 pickle、空的 `_extra_state` 被静默跳过）在《算子开发》的 /fp8-training-operators.html。
 </aside>
 
 <!-- v -->
@@ -276,9 +276,9 @@ Megatron 示例 `--grad-reduce-in-bf16`：16 个 micro-batch 在 bf16 里累加�
 | | torchtitan | Megatron-LM + TE |
 |---|---|---|
 | 归一化 + 投影 | `_fused_rms_norm`、cuBLAS | `TELayerNormColumnParallelLinear` |
-| attention | FlexAttention + 编译器 | TE 的三后端之一 |
-| SwiGLU、交叉熵 | ATen | Megatron 自己的融合算子 |
-| 重计算 | 按算子决定 | 按模块切 |
+| attention | `varlen_attn`（cuDNN 或 FlashAttention） | TE 的三后端之一 |
+| SwiGLU、交叉熵 | 编译器融合 | Megatron 自己的融合算子 |
+| 重计算 | 按区域决定 | 按模块切 |
 | 优化器 | fused AdamW，28 B / 参数 | TE → Apex → PyTorch（foreach 80 B） |
 | FP8 状态 | 无（bf16） | 每个线性层的 `scale`、`amax_history` |
 
@@ -294,13 +294,13 @@ TE delayed scaling 的状态每个线性层前向 [1024, 3]、反向 [1024, 2]�
 
 ### Megatron-LM 的 SwiGLU：自己写反向，换来保存格式
 
-![Megatron SwiGLUFunction 打开 fp8_input_store 时 ctx 保存的张量与反向的取用](/img/in-post/training-side-operators-swiglu-ctx.svg){: style="max-height: 420px"}
+![Megatron TritonSwiGLUFunction 打开 fp8_input_store 时 ctx 保存的张量与反向的取用](/img/in-post/training-side-operators-swiglu-ctx.svg){: style="max-height: 420px"}
 
-**一层 672 → 448 → 224 MiB**
+**一层：逐算子 672 MiB，只存输入 448 MiB，再存成 FP8 是 224 MiB**
 
 <aside class="notes" markdown="1">
 原文 /training-side-operators.html 七.3。只存输入 `y` 一个张量，silu 在反向里重算；打开 `fp8_input_store` 再减半，32 层 21 / 14 / 7 GiB。
-FP8 保存的代价：转换不带 scale，绝对值超过 448 饱和、很小的值变 0，梯度带误差（前向输出不受影响）；前向、反向各多一次约 0.21 ms 的转换；反向转回 bf16 时临时多出 448 MiB。
+FP8 保存的代价：转换不带 scale，绝对值超过 448 饱和、很小的值变 0，梯度带误差（前向输出不受影响）；前向多一次约 0.21 ms 的转换。装了 Triton 时反向 kernel 直接读 FP8 副本；没装时退回 `SwiGLUFunction`，反向要先转回 bf16，临时多出 448 MiB。
 反向的正确性由框架自己保证，要靠 float64 小形状上的 `gradcheck` 查。
 </aside>
 
@@ -308,7 +308,7 @@ FP8 保存的代价：转换不带 scale，绝对值超过 448 饱和、很小�
 
 ### 常见误区
 
-- 「Megatron 的 SwiGLU 用 `torch.compile` 生成，属于框架层」——定义由 Megatron 维护、随它发版，属于引擎专属层
+- 「Megatron 的 SwiGLU 没装 Triton 时用 `torch.compile` 生成，所以属于框架层」——定义由 Megatron 维护、随它发版，属于引擎专属层
 - 「FP8 保存只省显存、没有代价」——没有 scale，饱和与下溢会进梯度
 - 「参数用 bf16 存就够了」——约 0.0003 的 Adam 更新在 1.0 附近被舍入掉，参数不动
 - 「重计算不恢复 RNG 只是有点噪声」——掩码换了，梯度对应另一个网络，不报错
@@ -367,7 +367,7 @@ decode 攒到 256 仍是 238.9，带宽受限；4 bit 权重把交叉点降到�
 
 | | 训练 | decode |
 |---|---|---|
-| CUDA Graph | torchtitan 前向 + 反向录一张，形状变了抛 `ValueError` | 按 51 个 token 数各录一张并补齐 |
+| CUDA Graph | torchtitan 一次更新的前向 + 反向录一张，形状不许变 | 按 51 个 token 数各录一张并补齐 |
 | 确定性 | 两次运行相同，难在反向 | 批不变，难在 split-K、split-KV、随 token 数变的线程块 |
 
 <aside class="notes" markdown="1">
@@ -414,7 +414,7 @@ decode 攒到 256 仍是 238.9，带宽受限；4 bit 权重把交叉点降到�
 <aside class="notes" markdown="1">
 NCCL 2.30.7（2026-06-04）经 PyTorch 2.14.0（隔 83 天）、vLLM v0.33.0（再隔 66 天）；v0.35.0 仍是这一版，已发布 186 天。
 归属按调用点和配置说：同一个 RMSNorm，TP=2 时，融合 pass 启用且编译区间上界不超过融合上限，匹配点才走 FlashInfer；未融合时由 Inductor 生成，`--enforce-eager` 是 vLLM 自己的 kernel。
-层间契约四种形式：精确 wheel 版本、版本范围加运行时探测、C ABI（pynccl）、算子 schema 与 Python API。Megatron-LM 120 处 `is_te_min_version`。
+层间契约四种形式：精确 wheel 版本、版本范围加运行时探测、C ABI（pynccl）、算子 schema 与 Python API。Megatron-LM 142 处 `is_te_min_version`。
 `bench_ir_ops.py` 把登记的各实现放在 189 组形状上计时、算相对 native 的倍数，但不规定硬件、没有阈值、不进 CI，还不是承诺。验收流程：CI 触发 → 固定硬件 → 按 tolerances.py 比数值 → 189 组形状计时 → 与基线比，超阈值打回；现在只有中间两步。
 </aside>
 
@@ -459,7 +459,7 @@ Megatron 的优化器在 import 时按装了哪个包三选一：TE → Apex →
 
 <aside class="notes" markdown="1">
 torchtitan：算子几乎全在框架层。换来一个依赖、随意改模型、跨硬件；付出融合靠编译器、FP8 另装 torchao 且只管线性层、改进等 PyTorch 约 8 周一版。
-Megatron-LM + TE：重算子交给领域库。换来归一化与投影一次调用、线性层和 attention 都有 FP8；付出三个库版本互相匹配（120 处 is_te_min_version）、只面向 NVIDIA GPU、融合边界由 TE 定、checkpoint 多一份 _extra_state。
+Megatron-LM + TE：重算子交给领域库。换来归一化与投影一次调用、线性层和 attention 都有 FP8；付出三个库版本互相匹配（142 处 is_te_min_version）、只面向 NVIDIA GPU、融合边界由 TE 定、checkpoint 多一份 _extra_state。
 </aside>
 
 <!-- v -->

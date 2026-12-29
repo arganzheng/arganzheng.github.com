@@ -487,7 +487,7 @@ Only what the repo does not show. Series are named by key.
 ## 《算子工程》
 
 - One baseline for the whole series: vLLM v0.35.0, SGLang v1.0.0, FlashInfer 0.7.6.post1, PyTorch v2.14.0, torchtitan
-  v0.3.0, Megatron-LM core_v0.18.0, TE v2.18. Examples about a migration, deprecation or upgrade keep the versions of the event.
+  v0.5.0, Megatron-LM core_v0.21.0, TE v2.22.0, Megatron-Bridge v0.8.0 (《算子开发》 uses the same set). Examples about a migration, deprecation or upgrade keep the versions of the event.
 - vLLM IR is being deprecated: use it only as a deprecation example, never as "how to add an operator".
 - 01 (inference) and 02 (training) stay separate posts, 03 compares them. Some redundancy is fine; each post must read on its
   own, so avoid forward links.
