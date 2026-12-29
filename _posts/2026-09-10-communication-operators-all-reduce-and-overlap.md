@@ -97,7 +97,7 @@ flowchart TB
 
 表：本文的章节安排
 
-版本：vLLM v0.35.0（依赖 PyTorch 2.14.0、FlashInfer 0.7.6.post1），第十章和附录另外对着 PyTorch v2.14.0、Megatron-LM core_v0.18.0、Transformer Engine v2.18 的源码。
+版本：vLLM v0.35.0（依赖 PyTorch 2.14.0、FlashInfer 0.7.6.post1），第十章和附录另外对着 PyTorch v2.14.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0 的源码。
 
 ## 二、all-reduce 算什么
 
@@ -1307,7 +1307,7 @@ def replacement(
 
 native 就是第十章的方案三，分解是方案一，multimem 不重叠：token 很少时，一次多播就拿齐了，切块反而更慢。
 
-也可以让编译器来改写。[Inductor](# "tip: torch.compile 默认的编译后端，把 FX 图改写、融合后生成 Triton 或 C++ 代码。") 的 `micro_pipeline_tp_pass` 在 `torch._inductor.config._micro_pipeline_tp` 为真时，把图上的「all-gather → mm」和「mm → reduce-scatter」换成 PyTorch 的两个融合算子。[torchtitan](# "tip: PyTorch 官方的大模型预训练参考实现，用原生的 FSDP、TP、PP 和 torch.compile 组装。") 的 async TP 打开的就是它，见[《千卡配置实战》的「TP 通信与 GEMM 的重叠」一节](/thousand-gpu-configuration-and-mfu-tuning.html#2-tp-通信与-gemm-的重叠)。
+也可以让编译器来改写。[Inductor](# "tip: torch.compile 默认的编译后端，把 FX 图改写、融合后生成 Triton 或 C++ 代码。") 的 `micro_pipeline_tp_pass` 在 `torch._inductor.config._micro_pipeline_tp` 为真时，把图上的「all-gather → mm」和「mm → reduce-scatter」换成 PyTorch 的两个融合算子。[torchtitan](# "tip: PyTorch 官方的大模型预训练参考实现，用原生的 FSDP、TP、PP 和 torch.compile 组装。") 的 async TP 不靠编译器改写：它把 TP 的线性层换成 `AsyncColumnParallelLinear`、`AsyncRowParallelLinear`（v0.5.0 的 `torchtitan/models/common/linear/async_linear.py`），前向和反向里直接调这两个融合算子。训练时怎样打开，见[《千卡配置实战》的「TP 通信与 GEMM 的重叠」一节](/thousand-gpu-configuration-and-mfu-tuning.html#2-tp-通信与-gemm-的重叠)。
 
 ### 10. vLLM 的序列并行函数
 
@@ -1392,7 +1392,7 @@ return None
 
 ### 12. 训练侧：Megatron-LM 与 Transformer Engine
 
-Megatron-LM（core_v0.18.0）用 `--sequence-parallel --tp-comm-overlap` 打开，它要求先开序列并行。Transformer Engine（v2.18）给一层里的每个 GEMM 定一种方法：
+Megatron-LM（core_v0.21.0）用 `--sequence-parallel --tp-comm-overlap` 打开，它要求先开序列并行。Transformer Engine（v2.22.0）给一层里的每个 GEMM 定一种方法：
 
 | 方法 | 默认用在 | 怎样重叠 | 默认参数 |
 |---|---|---|---|
@@ -1401,7 +1401,7 @@ Megatron-LM（core_v0.18.0）用 `--sequence-parallel --tp-comm-overlap` 打开�
 | `bulk` | 反向里 `qkv`、`fc1` 的 dgrad、wgrad | 一次整块的集合通信和一个与它无依赖的 GEMM 同时跑 | `num_sm` = 16 |
 | `external` | `proj_wgrad`、`fc2_wgrad` | 和对应的 dgrad 那次重叠共用 | |
 
-表：Transformer Engine v2.18 的四种 GEMM 与通信重叠方法
+表：Transformer Engine v2.22.0 的四种 GEMM 与通信重叠方法
 
 训练每一步的 token 数固定，缓冲区按这个形状建一次，所有 GEMM 都开着重叠；推理每步的 token 数都在变，才需要每次再看。参数怎样调，见[《千卡配置实战》的「TP 通信与 GEMM 的重叠」一节](/thousand-gpu-configuration-and-mfu-tuning.html#2-tp-通信与-gemm-的重叠)。
 

@@ -82,7 +82,7 @@ flowchart TB
 
 表：本文的章节安排
 
-训练侧的例子对着 PyTorch v2.14.0、Megatron-LM core_v0.18.0 和 Transformer Engine v2.18。
+训练侧的例子对着 PyTorch v2.14.0、Megatron-LM core_v0.21.0 和 Transformer Engine v2.22.0。
 
 ## 二、一次选择
 
@@ -631,7 +631,7 @@ Table: 编译期或每步才定的选择（vLLM v0.35.0）
 | 优化器实现（Megatron-LM） | 不绑；按环境里装了哪些库探测 | 导入 `megatron.core.optimizer` 时 | 模块里 `Adam` 这个名字指向的类；模块变量 `USING_PYTORCH_OPTIMIZER`<br/>不改写数据 | 进程内不换：导入只执行一次 |
 | FP8 训练的 recipe（Transformer Engine） | delayed scaling 绑跨步状态：每个模块的 scale 与 amax 历史<br/>其余几种不绑：scale 取自这一步 | 进入 `te.autocast` 时：用传入的 recipe，不传时 `get_default_fp8_recipe` 按算力选<br/>Megatron-LM：`--fp8-recipe` 经 `get_fp8_recipe` 构造 | 模块的 `fp8_meta["recipe"]`<br/>delayed scaling 另在 `fp8_meta` 里建状态，经 `_extra_state` 进 checkpoint | 能：换传给 `autocast` 的对象，模块不用改<br/>delayed scaling 的状态换走后用不上 |
 
-Table: 训练侧选实现的机制（PyTorch v2.14.0、Megatron-LM core_v0.18.0、Transformer Engine v2.18）
+Table: 训练侧选实现的机制（PyTorch v2.14.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0）
 
 ### 2. 各套机制对照四个条件
 
@@ -652,7 +652,7 @@ Table: 训练侧选实现的机制（PyTorch v2.14.0、Megatron-LM core_v0.18.0�
 | 优化器实现（Megatron-LM） | 顺序写死在 `try` 里；只能装或不装库 | 只有「导入成没成功」 | 满足：`torch.optim.AdamW` | 只有模块变量；TE 换成 Apex 时没有输出 |
 | FP8 训练的 recipe | 没有表：默认按算力取一个；只能指定一个 | 只查硬件：每种 recipe 一个检查函数，不看参数 | 没有：硬件不支持就报错 | 要读模块的 `fp8_meta` 或张量类型；报错带硬件条件 |
 
-Table: 各套选择机制对照四个条件（vLLM v0.35.0；训练侧三行对着 PyTorch v2.14.0、Megatron-LM core_v0.18.0、Transformer Engine v2.18）
+Table: 各套选择机制对照四个条件（vLLM v0.35.0；训练侧三行对着 PyTorch v2.14.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0）
 
 ### 3. 候选登记在哪，部署者能改什么
 
@@ -674,7 +674,7 @@ Table: 各套选择机制对照四个条件（vLLM v0.35.0；训练侧三行对�
 | 优化器实现（Megatron-LM） | 写死的三级 `try` / `except ImportError` | `try` 的先后 | 装或不装 Transformer Engine、Apex |
 | FP8 训练的 recipe | TE 的 recipe 类：`DelayedScaling`、`Float8CurrentScaling`、`Float8BlockScaling`、`MXFP8BlockScaling`、`NVFP4BlockScaling` | `get_default_fp8_recipe`，按算力；Megatron-LM 的默认是 `delayed` | 指定一个：传给 `te.autocast` 的 `recipe`；Megatron-LM 的 `--fp8-recipe` |
 
-Table: 各套机制里候选在哪登记、顺序由谁决定、部署者能覆盖到什么程度（vLLM v0.35.0；训练侧三行对着 PyTorch v2.14.0、Megatron-LM core_v0.18.0、Transformer Engine v2.18）
+Table: 各套机制里候选在哪登记、顺序由谁决定、部署者能覆盖到什么程度（vLLM v0.35.0；训练侧三行对着 PyTorch v2.14.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0）
 
 ### 4. 选不到时怎样
 
@@ -696,7 +696,7 @@ Table: 各套机制里候选在哪登记、顺序由谁决定、部署者能覆�
 | MoE 专家实现 | 没有：表尾的模拟实现也要自己通过 `is_supported_config` | 多数 oracle 抛 `NotImplementedError` |
 | FP8 训练的 recipe | 没有 | `check_recipe_support` 抛 `RuntimeError`，消息写明要求的算力或 CUDA 版本 |
 
-Table: 各套机制的表尾有没有必定成功的实现、选不到时怎样（vLLM v0.35.0；训练侧三行对着 PyTorch v2.14.0、Megatron-LM core_v0.18.0、Transformer Engine v2.18）
+Table: 各套机制的表尾有没有必定成功的实现、选不到时怎样（vLLM v0.35.0；训练侧三行对着 PyTorch v2.14.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0）
 
 ### 5. 执行方式怎样改变「每步选」
 

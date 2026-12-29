@@ -1257,7 +1257,7 @@ def dispatch_forward(self, compile_native: bool):
 
 表：H100 上 SiluAndMul 在三种配置下选中的方法（vLLM v0.35.0）
 
-**SGLang 的同类做法**：SGLang v0.5.18 的 `RMSNorm` 继承 `BaseFusedOp`，也是按平台分方法，外层多了几样：环境变量 `SGLANG_FORCE_FUSED_OP_BACKEND` 可以全模型强制走某个后端（比如 `native`，用来排查数值），可以按 `priority` 挑后端，`enable_fused_op_trace` 能记下每次调用走了哪条路径。`RMSNorm` 在 CUDA 上仍落到 `forward_cuda`，方法体里用 `if` 在 `sgl_kernel` 的 `rmsnorm`、`fused_add_rmsnorm`、批不变 kernel 和 `forward_native` 之间挑，外层看不到这一层的选择。ROCm 上没开 AITER 时，它直接调 vLLM 的 `torch.ops._C.rms_norm`：PyTorch 算子这一层确实与引擎无关。
+**SGLang 的同类做法**：SGLang v1.0.0 的 `RMSNorm` 继承 `BaseFusedOp`，也是按平台分方法，外层多了几样：环境变量 `SGLANG_FORCE_FUSED_OP_BACKEND` 可以全模型强制走某个后端（比如 `native`，用来排查数值），可以按 `priority` 挑后端，`enable_fused_op_trace` 能记下每次调用走了哪条路径。`RMSNorm` 在 CUDA 上仍落到 `forward_cuda`，方法体里用 `if` 在 `sgl_kernel` 的 `rmsnorm`、`fused_add_rmsnorm`、运行时编译的同名 kernel（只为 Blackwell 调过，别的卡不走）、批不变 kernel 和 `forward_native` 之间挑，外层看不到这一层的选择。ROCm 上没开 AITER 时，它从 `vllm._custom_ops` 导入 `rms_norm`，调的就是 vLLM 的 `torch.ops._C.rms_norm`，没装 vLLM 才退到 `forward_native`：PyTorch 算子这一层确实与引擎无关。
 
 ### 3. `RMSNorm` 的几个方法各写了什么
 
