@@ -5,12 +5,10 @@ title: "大规模训练工程（06）：三个框架对比——Megatron-LM、De
 subtitle: "Megatron-LM, DeepSpeed and torchtitan Compared"
 tags: [Megatron, DeepSpeed, torchtitan, Distributed Training, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 torchtitan v0.3.0（2026-09-02）发布于本文日期之后。
-
-> **更新 @2026-10-27**：本篇拆成四篇。源码导读分别移到 [《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html)，本篇只留三者的对比。
+> **更新 @2026-12-29**：版本换到 Megatron Core 0.21.0、DeepSpeed 0.20.4、torchtitan v0.5.0、PyTorch 2.16.0（原为 0.18.0、0.19.2、v0.3.0、2.13.0）。变了的结论：DeepSpeed 自带的 AutoTP 能与 ZeRO-3 组合，流水线多了 DualPipeV 调度；torchtitan 的 `ShardingConfig` 只声明布局，TP 的通信写在模块里；Megatron 的进程组改为显式传递，FSDP 以 v2 为主线。
 
 三个框架各有一篇源码导读，三份结论分别是：
 
@@ -22,7 +20,7 @@ updated: 2026-12-11
 
 > **一个 bf16 参数在这三个框架里各自存在哪里、什么时候被 all-gather、什么时候被释放、它的 fp32 主副本在哪张卡上？[^q0] 把这条链追清楚，三个框架的架构差异就全部显现了。**
 
-依照系列惯例，通信原语只用语义和通信量；版本基线是 Megatron Core 0.18.0、DeepSpeed 0.19.2、torchtitan v0.3.0、PyTorch 2.13.0。
+依照系列惯例，通信原语只用语义和通信量；版本基线是 Megatron Core 0.21.0、DeepSpeed 0.20.4、torchtitan v0.5.0、PyTorch 2.16.0。
 
 ## 一、总览：同一个 $$W_k$$，三种住法
 
@@ -94,7 +92,7 @@ flowchart TB
 
     MS["<b>Megatron：切字节区间（第五章）</b><br/>• 参数先拍进一段连续 buffer<br/>• 切点按字节落，可落在参数内部<br/>• 容器：_ParamAndGradBuffer"]
     DS["<b>DeepSpeed：切每个参数（第五章）</b><br/>• 每个参数各自 pad 后均分<br/>• 分片是带 ds_* 属性的张量<br/>• 容器：ds_tensor"]
-    TS["<b>torchtitan：切每个参数（第五章）</b><br/>• 每个参数沿第 0 维 Shard(0)<br/>• 分片自带 mesh 与全局形状<br/>• 容器：DTensor"]
+    TS["<b>torchtitan：切每个参数（第五章）</b><br/>• 每个参数沿一维切，多数是 Shard(0)<br/>• 分片自带 mesh 与全局形状<br/>• 容器：DTensor"]
 
     MS --> MC["<b>通信由优化器与 DDP 发起（第四章）</b><br/>• 反向末尾一次 reduce-scatter<br/>• step 之后一次 all-gather<br/>• 每 step 两大块，总量 2N"]
     DS --> HK
@@ -115,7 +113,7 @@ flowchart TB
 - **DeepSpeed：切每个参数**（[第五章](#五分片在内存里长什么样)）：每个参数各自补齐后均分，分片是普通张量加一组 `ds_*` 属性。
 - **torchtitan：切每个参数**（[第五章](#五分片在内存里长什么样)）：同样按参数切，但分片是 `DTensor`，自带 mesh 与 placement。
 - **通信由优化器与 DDP 发起**（[第四章](#四通信两大块和每层三小块)）：参数常驻完整，一个 step 只有反向末尾的 reduce-scatter 和 step 之后的 all-gather 两大块。
-- **通信由每层的 hook 发起**（[第三章](#三显存一条平线和两条锯齿)、[第四章](#四通信两大块和每层三小块)）：DeepSpeed 与 torchtitan 在这一层是同一条路——每层取回、用完释放，显存是锯齿、通信是每层三小块；Megatron Core 0.18.0 的 Megatron-FSDP 打开 `optim_grads_params` 后也走这条路（[第二章](#二来龙去脉三条线怎么走到今天)）。
+- **通信由每层的 hook 发起**（[第三章](#三显存一条平线和两条锯齿)、[第四章](#四通信两大块和每层三小块)）：DeepSpeed 与 torchtitan 在这一层是同一条路——每层取回、用完释放，显存是锯齿、通信是每层三小块；Megatron-FSDP（v1 与 v2 都是）打开 `optim_grads_params` 后也走这条路（[第二章](#二来龙去脉三条线怎么走到今天)）。
 - **三种 checkpoint 格式**（[第八章](#八怎么选)）：容器决定格式。字节区间要靠偏移重建参数，`ds_tensor` 是私有约定所以要先转换，`DTensor` 自描述所以[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html#五重分片加载)能直接按参数名重分片。
 
 ![三框架每卡参数相关常驻显存](/img/in-post/compare-f1-resident-memory.svg){: .clickable alt="三根横向堆叠条，每段上方标出该段的 dtype 与名称：Megatron TP2×PP2×DP2 ZeRO-1 分五段（bf16 参数 0.75、fp32 梯度 1.50、fp32 主参数 0.75、Adam m 0.75、Adam v 0.75）合计 4.50 GB；DeepSpeed ZeRO-3 DP8 五段（bf16 参数、bf16 梯度、fp32 主参数、Adam m、Adam v）合计 3.00 GB；torchtitan FSDP4×TP2 四段（fp32 参数＝主参数、fp32 梯度、Adam m、Adam v 各 0.618）合计 2.47 GB（括注不绑定为 3.00）。"}
@@ -142,7 +140,7 @@ Table: 三种取向的三行浓缩版
 |---|---|---|---|
 | 出发点 | 模型结构：TP 切矩阵、PP 切层 | 优化器状态：ZeRO 逐级切 O → G → P | 参数的表示：DTensor 的 placement |
 | 对模型代码 | 模型必须用它的层写 | 包裹任意 nn.Module，零侵入 | 模型用它的 Module 协议写，但层是普通 PyTorch |
-| 状态容器 | 连续 buffer（参数一段、梯度一段） | 每参数一个 ds_tensor 碎片 + 扁平分区 | 每参数一个 Shard(0) 的 DTensor |
+| 状态容器 | 连续 buffer（参数一段、梯度一段） | 每参数一个 ds_tensor 碎片 + 扁平分区 | 每参数一个 DTensor，多数是 Shard(0) |
 | 默认 DP 策略 | DDP + 分布式优化器（ZeRO-1） | ZeRO-1/2/3 由 JSON 选 | FSDP2 fully_shard（ZeRO-3） |
 | bf16 参数常驻？ | 是，每张 DP 卡一份完整 N_local | Stage 3 否，只剩 1/N_d 碎片 | 否，常驻的是 fp32 分片 |
 | fp32 主参数 | 优化器内部的 1/N_d 切片拷贝 | 扁平 fp32 分区（可放 CPU） | 就是那个 fp32 分片本身，不另存 |
@@ -176,7 +174,7 @@ Table: 本篇用到的符号
 | torch.distributed 层次 | Megatron | DeepSpeed | torchtitan |
 |---|---|---|---|
 | ProcessGroup（new_group / all_reduce / all_gather_into_tensor …） | ✓ 直接用 | ✓ 经 deepspeed.comm 封装 | 经 DeviceMesh |
-| DeviceMesh（torch/distributed/device_mesh.py） | FSDP 路径 | autoTP 路径 | ✓ 全部并行维度 |
+| DeviceMesh（torch/distributed/device_mesh.py） | FSDP 路径 | AutoTP 路径 | ✓ 全部并行维度 |
 | DTensor（torch/distributed/tensor/）与 placement | FSDP 路径 | — | ✓ 参数与激活 |
 | fully_shard / FSDP2（torch/distributed/fsdp/_fully_shard/） | 可选后端 | — | ✓ 默认 DP |
 | pipelining（torch/distributed/pipelining/{stage,schedules}.py） | —（自写） | —（自写） | ✓ |
@@ -185,9 +183,9 @@ Table: 三框架用到的 torch.distributed 层次
 
 </details>
 
-Megatron 与 DeepSpeed 诞生于 DeviceMesh 和 DTensor 之前，各自手写了进程组管理、集合通信调用和流水线调度；torchtitan 诞生于之后，是这些原生 API 的参考用法。[《torchtitan》](/torchtitan-architecture-and-source-guide.html)讲过，这条路在 v0.3.0 又往前走了一步：参数的切分方式不再由 `ColwiseParallel` 这类 API 逐个 module 指定，而是由一份声明式的 `ShardingConfig` 描述。
+Megatron 与 DeepSpeed 诞生于 DeviceMesh 和 DTensor 之前，各自手写了进程组管理、集合通信调用和流水线调度；torchtitan 诞生于之后，是这些原生 API 的参考用法。[《torchtitan》](/torchtitan-architecture-and-source-guide.html)讲过，它把布局和通信分成两处写：每个 module 带一份 `ShardingConfig`，声明参数怎么切、输入输出应该是什么布局，并可以按它检查；TP 的 all-gather、reduce-scatter 则由 `ColumnParallelLinear`、`RowParallelLinear` 的 `forward` 显式发出。
 
-源码引用版本：Megatron Core core_v0.18.0、DeepSpeed v0.19.2、torchtitan v0.3.0、PyTorch v2.13.0。各框架的目录地图与逐文件导读在[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#六源码导读)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#六源码导读按优化器状态切)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html#六源码导读用原生原语组合)各自的「源码导读」一章；torchtitan 一处与旧版用法不同：v0.2.x 用 TOML 文件配置一次运行，v0.3.0 已经不是——`torchtitan/config/README.md` 明确说一次运行由一个返回 `Trainer.Config` 的 Python 函数描述，本篇引用的配置写法都是 v0.3.0 的。
+源码引用版本：Megatron Core core_v0.21.0、DeepSpeed v0.20.4、torchtitan v0.5.0、PyTorch v2.16.0。各框架的目录地图与逐文件导读在[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#六源码导读)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#六源码导读按优化器状态切)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html#六源码导读用原生原语组合)各自的「源码导读」一章。
 
 | 章 | 主题 | 内容 |
 |---|---|---|
@@ -195,7 +193,7 @@ Megatron 与 DeepSpeed 诞生于 DeviceMesh 和 DTensor 之前，各自手写了
 | 三 | 显存 | 一条平线和两条锯齿<br/>完整 bf16 参数什么时候占、占多少 |
 | 四 | 通信 | 两大块（2N）与每层三小块（3N） |
 | 五 | 分片在内存里长什么样 | 字节区间、`ds_tensor`、`DTensor` |
-| 六 | 进程组 | 全局注册表、委托、DeviceMesh 视图 |
+| 六 | 进程组 | 从全局注册表到显式传递、委托、DeviceMesh 视图 |
 | 七 | 1F1B | 三段循环、指令流、动作表 |
 | 八 | 怎么选 | 能不能改写成框架的层<br/>极限 MFU 还是可组合性 |
 | 九 | train-ledger：三框架的常驻显存与通信对账 | 用到的文件<br/>先算再跑的预期<br/>三个 run 的配置<br/>`probe_memory.py`<br/>对账的三项 |
@@ -210,7 +208,11 @@ Table: 本文的章节安排
 
 ![三条线的演进时间线](/img/in-post/compare-f2-timeline.svg){: .clickable alt="三条泳道 2019 到 2026：Megatron 线 2019 TP、2021 1F1B、2022 SP、2023 Core、2024 EP/分布式优化器、2026 Megatron-FSDP；DeepSpeed 线 2019 ZeRO、2020 Stage 1-3、2021 Offload、2022 MoE、2023 ZeRO++、2025 AutoTP；PyTorch+torchtitan 线 2022 DTensor RFC、2023 DTensor、2024 DeviceMesh 与 FSDP2、2024 TorchTitan 论文、2026 v0.3 ShardingConfig。"}
 
-三条线最后都在往同一个方向靠，方向是**分片成为数据的属性**：Megatron Core 0.18.0 把 FSDP 引进来（`ShardingStrategy` 四级：`no_shard` / `optim` / `optim_grads` / `optim_grads_params`），DeepSpeed 用 DeviceMesh 表达 autoTP，torchtitan 用 `ShardingConfig` 把切分方式写成声明。各自从不同的起点出发，终点却越来越像。
+三条线最后都在往同一个方向靠，方向是**分片成为数据的属性**：Megatron 把 FSDP 引进来（四级策略 `no_shard` / `optim` / `optim_grads` / `optim_grads_params`），DeepSpeed 用 DeviceMesh 表达 AutoTP，torchtitan 用 `ShardingConfig` 把布局写成可以检查的声明。各自从不同的起点出发，终点却越来越像。
+
+> [!NOTE] Megatron 的 FSDP 现状（0.21.0）
+>
+> `--use-megatron-fsdp` 默认仍是 v1，`--megatron-fsdp-version 2` 换成 v2。v2 的接口与 PyTorch 的 `fully_shard` 很像：逐个 module 调用，参数、梯度、优化器状态各写一个 placement。官方计划弃用 v1 和 `--use-torch-fsdp2`；v2 的代码还在 `experimental/` 目录下，而且要求 TP=1。三条路径各自的限制见[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#7-megatron-fsdp趋势)。
 
 ## 三、显存：一条平线和两条锯齿
 
@@ -323,7 +325,7 @@ toy 为了能在 23 个元素上画图，只保留了每家的基本规则，真
 | DeepSpeed 的 `ds_tensor` | `zero.Init` 的 `_partition_param`，module 的 `__init__` 一返回就切（`deepspeed/runtime/zero/partition_parameters.py`） | 默认 GPU；`remote_device` 取 cpu / nvme 时在主机内存或 SSD | 整个训练 | 各 rank 只有自己那一段<br/>要读完整参数得进 `GatheredParameters` | 三、五 |
 | DeepSpeed 的扁平 fp32 分区（`fp32_partitioned_groups_flat`） | `DeepSpeedZeroOptimizer_Stage3._create_fp32_partitions`（`deepspeed/runtime/zero/stage3.py`） | GPU 显存；`offload_optimizer` 时在 CPU | 整个训练 | 只有本 rank 自己那一段 | 三 |
 | DeepSpeed 临时取回的完整参数 | 参数协调器的 `fetch_sub_module` → `all_gather_coalesced`（`deepspeed/runtime/zero/partitioned_param_coordinator.py`） | GPU 显存 | 这一层前向 / 反向期间，`release_sub_module` 释放；`ds_persist` 的小参数除外 | 同一 DP 组各 rank 同时持有同样的内容 | 三 |
-| torchtitan 的 fp32 分片（`FSDPParam._sharded_param_data`，即 `DTensor(Shard(0))`） | `fully_shard` 包住每层时建（`torchtitan/distributed/fsdp.py` 调用，实现在 `torch/distributed/fsdp/_fully_shard/_fsdp_param.py`） | GPU 显存 | 整个训练 | `to_local()` 看本 rank 分片<br/>`full_tensor()` 触发一次 all-gather | 三、五 |
+| torchtitan 的 fp32 分片（`FSDPParam._sharded_param_data`，即一个 `DTensor`，多数是 `Shard(0)`） | `fully_shard` 包住每层时建（`torchtitan/distributed/fsdp.py` 调用，实现在 `torch/distributed/fsdp/_fully_shard/_fsdp_param.py`） | GPU 显存 | 整个训练 | `to_local()` 看本 rank 分片<br/>`full_tensor()` 触发一次 all-gather | 三、五 |
 | torchtitan unshard 出的完整 bf16 参数（`FSDPParam.all_gather_outputs`） | `FSDPParamGroup.unshard()` → `foreach_all_gather`（`torch/distributed/fsdp/_fully_shard/_fsdp_collectives.py`） | GPU 显存 | 这一层前向 / 反向期间，`reshard()` 释放 | 同一分片组各 rank 同时持有同样的内容 | 三、四 |
 
 Table: 三个框架的分片容器：谁创建、活在哪一侧、活多久、谁看得见
@@ -336,16 +338,16 @@ Table: 三个框架的分片容器：谁创建、活在哪一侧、活多久、�
 
 |   | DeepSpeed Stage 3 | FSDP1（FlatParameter） | FSDP2（fully_shard） |
 |---|---|---|---|
-| 分片单位 | 每个参数各自切成 1/N_d（ds_tensor） | 一个 wrap 单元的所有参数拍平成一个 FlatParameter 再切 | 每个参数各自沿第 0 维切（FSDPParam），组成 FSDPParamGroup |
+| 分片单位 | 每个参数各自切成 1/N_d（ds_tensor） | 一个 wrap 单元的所有参数拍平成一个 FlatParameter 再切 | 每个参数各自沿一维切（FSDPParam，默认第 0 维），组成 FSDPParamGroup |
 | 触发点 | 每个子 module 的 forward pre-hook<br/>parameter_offload.py _pre_forward_module_hook | wrap 单元的 forward pre-hook<br/>_runtime_utils.py _pre_forward → _pre_forward_unshard | fully_shard 单元的 forward pre-hook<br/>_fsdp_state.py _pre_forward → FSDPParamGroup.pre_forward |
 | all-gather 调用 | fetch_sub_module → all_gather_coalesced<br/>一个 module 的多个参数拼成一次通信 | _unshard → FlatParamHandle.unshard → _all_gather_flat_param<br/>一次通信（本来就是一个张量） | unshard → foreach_all_gather（拷进连续 buffer、一次 all_gather_into_tensor）<br/>一次通信 |
 | 完整参数如何出现 | param.data 指向拼好的张量 | _use_unsharded_flat_param → _use_unsharded_views：原参数变成 FlatParameter 的视图 | foreach_all_gather_copy_out → FSDPParam.to_unsharded：各参数恢复原形状 |
 | dtype 转换 | all-gather 前 get_allgather_dtype | MixedPrecision：拷进低精度 FlatParameter 再 gather | all_gather_inputs 按 mp_policy.param_dtype 转 |
 | 预取 | trace 驱动（stage3_prefetch_bucket_size） | forward_prefetch / backward_prefetch（_prefetch_handle） | set_modules_to_forward_prefetch / _backward_prefetch（默认按前向逆序） |
 | 前向后释放 | release_sub_module → partition<br/>除 ds_persist | _post_forward_reshard → FlatParamHandle.reshard<br/>除 reshard_after_forward=False | post_forward → reshard → to_sharded<br/>除 reshard_after_forward=False；可重分片到更小组（SHARDED_POST_FORWARD） |
-| 分片的类型 | 普通 Tensor + ds_* 属性 | FlatParameter（nn.Parameter 子类）+ 元数据 | DTensor(Shard(0)) |
+| 分片的类型 | 普通 Tensor + ds_* 属性 | FlatParameter（nn.Parameter 子类）+ 元数据 | DTensor，默认 Shard(0) |
 | 参数身份 | 保留（每参数一个 ds_tensor） | 抹掉（同一 dtype、同时冻结、checkpoint 是一维段） | 保留（每参数一个 DTensor） |
-| 与 TP 组合 | 要靠外部框架 | 需专门适配 | 天然（二维 DTensor） |
+| 与 TP 组合 | 自带的 AutoTP，或外部框架 | 需专门适配 | 天然（二维 DTensor） |
 
 Table: 前向前 all-gather 分片参数：Stage 3 vs FSDP1 vs FSDP2
 
@@ -363,9 +365,9 @@ Table: 前向前 all-gather 分片参数：Stage 3 vs FSDP1 vs FSDP2
 
 并行策略落到代码里的第一件事是进程组：每张卡属于哪一个 TP 组、哪一个 DP 组、哪一个 PP 组。三个框架用三种方式回答这个问题（三个实现分别在[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#五进程组)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#五进程组groupspy-的委托与自建)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html#五进程组parallelismcontext-与-devicemesh)的「进程组」一章）：
 
-- **Megatron**：`parallel_state` 是一张由模块级全局变量组成的注册表，`RankGenerator` 按 `order="tp-cp-ep-dp-pp"` 枚举 rank 填进去。
+- **Megatron**：`RankGenerator` 按 `order="tp-cp-ep-dp-pp"` 枚举 rank 建组。`initialize_model_parallel()` 把建好的组装进一个 `ProcessGroupCollection` 返回，由调用方显式往下传；同时也填进 `parallel_state` 的模块级全局变量，那批 `get_*_group()` 读取函数已标为弃用。
 - **DeepSpeed**：`groups.py` 是委托优先，`mpu` 在就转发给外部，不在就克隆整个世界。
-- **torchtitan**：`ParallelDims` 持有几张 `DeviceMesh` 视图，`build_mesh()` 把一维 world mesh `_unflatten` 成按名索引的多维网格。
+- **torchtitan**：`ParallelismContext` 持有几张 `DeviceMesh` 视图，`build_mesh()` 把一维 world mesh `_unflatten` 成按名索引的多维网格。
 
 ![8 张卡的三种分组](/img/in-post/compare-f6-process-groups.svg){: .clickable alt="三行各 8 个 rank 小卡片，卡内色条含义标在每行右侧：Megatron TP2×PP2×DP2 色条＝TP 组（TP [0,1][2,3][4,5][6,7]、DP [0,2][1,3][4,6][5,7]、PP [0,4][1,5][2,6][3,7]）；DeepSpeed ZeRO-3 色条＝同一 DP 组（DP [0..7]）；torchtitan dp_shard4×TP2 色条＝dp_shard 组（TP [0,1][2,3][4,5][6,7]、dp_shard [0,2,4,6][1,3,5,7]）。"}
 
@@ -377,18 +379,18 @@ Table: 前向前 all-gather 分片参数：Stage 3 vs FSDP1 vs FSDP2
 
 <details markdown="1"><summary>三框架进程组管理的完整对照表</summary>
 
-|   | Megatron Core 0.18.0 | DeepSpeed 0.19.2 | torchtitan v0.3.0 |
+|   | Megatron Core 0.21.0 | DeepSpeed 0.20.4 | torchtitan v0.5.0 |
 |---|---|---|---|
-| 数据结构 | 模块级全局变量 + get_*_group() | 模块级 mpu 委托 + 字典 | ParallelDims 持有的 DeviceMesh 视图 |
+| 数据结构 | ProcessGroupCollection<br/>模块级全局变量 + get_*_group()（弃用中） | 模块级 mpu 委托 + 字典 | ParallelismContext 持有的 DeviceMesh 视图 |
 | rank 排布 | RankGenerator(order="tp-cp-ep-dp-pp") | 外部 mpu 决定；pipe 用 ProcessTopology | _unflatten 的维度顺序 (pp, dp_replicate, dp_shard, cp, tp) |
-| DP 组 | dp / dp-cp / expt-dp / intra-inter 两层 | world 克隆 或 mpu.get_data_parallel_group() | dp_shard / dp_replicate / loss（batch×cp） |
-| TP 组 | tp；expert-tp 可与 dense-tp 不同 | mpu 或 autoTP 的 mesh | tp |
+| DP 组 | dp / dp-cp / expt-dp / intra-inter 两层 | world 克隆 或 mpu.get_data_parallel_group() | dp_shard / dp_replicate / loss（dp×cp） |
+| TP 组 | tp；expert-tp 可与 dense-tp 不同 | mpu 或 AutoTP 的 mesh | tp |
 | PP 组 | pp + embedding / position-embedding 组 | PipelineParallelGrid | pp（stage 之间由 PipelineStage 自己 send/recv） |
 | CP 组 | cp；梯度在 dp-cp 上归约 | sequence-parallel 组（Ulysses） | cp；fully_shard 把 dp_shard×cp 合成 shard 维 |
-| EP 组 | ep / tp-ep / tp-ep-pp / expt-dp | ep 与 expt-dp，按 ep_size 命名 | ep / efsdp |
+| EP 组 | ep / tp-ep / tp-ep-pp / expt-dp | ep 与 expt-dp，按 ep_size 命名 | ep / edp_shard |
 | ZeRO/FSDP 分片组 | intra_distributed_optimizer_instance | dp（Stage 3 另有 hpZ 二级组） | dp_shard（+cp） |
 | gloo 孪生 | 每组一个 | — | — |
-| 显式传递 | pg_collection 可选 | mpu 参数 | parallel_dims 到处传 |
+| 显式传递 | pg_collection，新代码的要求 | mpu 参数 | parallelism_context 到处传 |
 
 Table: 三框架进程组管理的对照表
 
@@ -398,7 +400,7 @@ Table: 三框架进程组管理的对照表
 
 ## 七、1F1B：调度写死在哪一层
 
-同一个 1F1B 调度（[《并行策略全景》的「流水线并行」](/parallelism-strategies-which-state-to-shard.html#五流水线并行)），三个框架各写了一遍，"调度在哪一层被写死"分别是什么？labs toy 拿 PP=2、每 stage m=4 个 micro-batch，三种表示各打一遍（DeepSpeed 那段直接取 v0.19.2 `TrainSchedule.steps()` 的输出）：
+同一个 1F1B 调度（[《并行策略全景》的「流水线并行」](/parallelism-strategies-which-state-to-shard.html#五流水线并行)），三个框架各写了一遍，"调度在哪一层被写死"分别是什么？labs toy 拿 PP=2、每 stage m=4 个 micro-batch，三种表示各打一遍（DeepSpeed 那段直接取 v0.20.4 `TrainSchedule.steps()` 的输出）：
 
 ```text title="PP = 2、m = 4 的三种调度表示"
 -- Megatron：过程式三段循环产生的序列
@@ -419,23 +421,24 @@ Table: 三框架进程组管理的对照表
    step 9: RecvGrad(buffer_id=1) BackwardPass(buffer_id=1)
            ReduceTiedGrads() ReduceGrads() OptimizerStep()
 -- PyTorch：真实 Schedule1F1B._get_pipeline_order + _format_pipeline_order（CPU 可生成）
-        Rank 0       Rank 1
-Step 0: 0F0          1F1
-Step 1: 0F1          1B0
-Step 2: 0B0          1F2
-Step 3: 0F2          1B1
-Step 4: 0B1          1F3
-Step 5: 0F3          1B2
-Step 6: 0B2          1F4
-Step 7: 0B3          1B3
-Step 8: 0REDUCE_GRAD 1REDUCE_GRAD
+        Rank 0            Rank 1
+Step 0: 0F0               1F1
+Step 1: 0F1               1B0
+Step 2: 0B0               1F2
+Step 3: 0F2               1B1
+Step 4: 0B1               1F3
+Step 5: 0F3               1B2
+Step 6: 0B2               1F4
+Step 7: 0B3               1B3
+Step 8: 0REDUCE_GRAD      1REDUCE_GRAD
+Step 9: 0WAIT_REDUCE_GRAD 1WAIT_REDUCE_GRAD
 ```
 
 三份输出是同一个调度的三种写法：
 
 - **Megatron**：`forward_backward_pipelining_without_interleaving()` 是过程式三段循环，收发由 `P2PCommunicator` 合成一次 `batch_isend_irecv`。
 - **DeepSpeed**：`TrainSchedule.steps()` 是生成器，每步 yield 一组 `PipeInstruction`，由 `PipelineEngine._exec_schedule` 查表执行。指令的参数是 `buffer_id`，不是 micro-batch 编号：stage 0 的 `num_pipe_buffers()` 是 2，micro-batch 0–3 按 `micro_batch_id % 2` 轮流用缓冲 0、1；stage 0 没有上游，所以没有 `RecvActivation` 和 `SendGrad`；step 8 是空的，stage 0 在等最后一个 micro-batch 的梯度。
-- **PyTorch**：`Schedule1F1B` 的过程结构与 Megatron 几乎逐行对应，但调度可以翻译成一张 `_Action` 动作表、由 `_PipelineScheduleRuntime` 解释执行——上面那段是 2.13.0 的 `Schedule1F1B._get_pipeline_order()` 在 CPU 上生成的表，末行 `REDUCE_GRAD` 是 `_add_reduce_grad` 自动附加的梯度归约。`_add_reduce_grad` 同时丢掉了表示空等的 `None`，所以 Step 是每个 rank 自己的动作序号，不是两个 rank 对齐的时隙。rank 1 的前向编号 `1F1`…`1F4` 错了一位：最后一个 rank 没有 warmup 前向，稳态循环先 `forward_mb += 1` 再写入，而 m = 4 时并没有 micro-batch 4。这只是这张表的编号，`Schedule1F1B` 真正执行走 `_step_microbatches()`，用自己的 `fwd_mb_index` 从 0 数起，不受影响。
+- **PyTorch**：`Schedule1F1B` 的过程结构与 Megatron 几乎逐行对应，但调度可以翻译成一张 `_Action` 动作表、由 `_PipelineScheduleRuntime` 解释执行——上面那段是 2.16.0 的 `Schedule1F1B._get_pipeline_order()` 在 CPU 上生成的表，末两行由 `_add_reduce_grad` 自动附加：`REDUCE_GRAD` 发起梯度归约，`WAIT_REDUCE_GRAD` 等它完成。`_add_reduce_grad` 同时丢掉了表示空等的 `None`，所以 Step 是每个 rank 自己的动作序号，不是两个 rank 对齐的时隙。rank 1 的前向编号 `1F1`…`1F4` 错了一位：最后一个 rank 没有 warmup 前向，稳态循环先 `forward_mb += 1` 再写入，而 m = 4 时并没有 micro-batch 4。这只是这张表的编号，`Schedule1F1B` 真正执行走 `_step_microbatches()`，用自己的 `fwd_mb_index` 从 0 数起，不受影响。
 
 两处代码展开分别在[《Megatron-LM》的「1F1B：Megatron 的过程式写法」](/megatron-lm-architecture-and-source-guide.html#七1f1bmegatron-的过程式写法)和[《torchtitan》的「1F1B：PyTorch 的动作表写法」](/torchtitan-architecture-and-source-guide.html#七1f1bpytorch-的动作表写法)。
 
@@ -444,7 +447,7 @@ Step 8: 0REDUCE_GRAD 1REDUCE_GRAD
 | 调度长什么样 | `forward_backward_pipelining_without_interleaving()` 的 warmup / steady / cooldown 三段循环 | `TrainSchedule.steps()` 生成器，每步 yield 一组 `PipeInstruction` | `_Action` 表（或由 `_load_csv` 载入手写表） |
 | 谁执行它 | 函数本身 | `PipelineEngine._exec_schedule` 按 `_INSTRUCTION_MAP` 查表调 `_exec_*` | `_PipelineScheduleRuntime` 逐 `_Action` 解释执行 |
 | 通信在哪发出 | `P2PCommunicator._communicate()`，四类收发打包成一次 `batch_isend_irecv` | `_exec_send_activations` 等，走 `pipe/p2p.py` | `PipelineStage.get_fwd_recv_ops()` 等生成 `P2POp`，`_batch_p2p` 合并 |
-| 改调度要动什么 | 改代码（interleaved 版本另写了一千行） | 改生成器；只有一种调度 | 换一张表；PP × FSDP、zero-bubble 都是表变换（`_add_send_recv` / `_add_unshard_reshard` / `_merge_bw`） |
+| 改调度要动什么 | 改代码（interleaved 版本另写了一千行） | 另写一个生成器：`DualPipeVSchedule` 就是新增的一个类，还多加了一条 `CommitP2P` 指令 | 换一张表；PP × FSDP、zero-bubble 都是表变换（`_add_send_recv` / `_add_unshard_reshard` / `_merge_bw`） |
 
 Table: 1F1B 在三个框架里的写法
 
@@ -452,7 +455,7 @@ Table: 1F1B 在三个框架里的写法
 
 - **Megatron 的过程式快**。每一步做什么在代码里写死，没有解释开销，与自己的 DDP、分布式优化器、interleaved 调度的 `overlap_p2p_comm` 深度耦合（`forward_backward_pipelining_with_interleaving()` 有一千行）。
 - **PyTorch 的动作表通用**。新调度只是一张新表，PP 与 FSDP、与 zero-bubble 的组合是表变换，代价是每步的解释与 `_batch_p2p` 的开销。
-- **DeepSpeed 的 `TrainSchedule` 在两者之间**。指令序列是声明的，但只有一种调度。
+- **DeepSpeed 的 `TrainSchedule` 在两者之间**。指令序列是声明的，执行器不用重写；但每种调度要各写一个生成器，自带的训练调度只有两种：1F1B 的 `TrainSchedule` 和 DeepSeek-V3 那种双向流水的 `DualPipeVSchedule`（每张卡放首尾对称的两个 stage，用一个方向的计算填另一个方向的气泡）。
 
 > [!NOTE] Java 经验参照：三种调度写法
 >
@@ -470,19 +473,19 @@ Table: 1F1B 在三个框架里的写法
 三个框架各自适合的场景，只从上面讲过的机制推：
 
 - **追求极限 MFU 的千卡级 dense / MoE 预训练 → Megatron**。它的 bf16 参数全程常驻、通信两大块与计算重叠，手写重叠和 TE / FP8、MoE 全套是三个框架里最深的；代价是模型必须用它的层写，外部模型要转换。
-- **已有训练脚本要放大、显存不够、小集群 → DeepSpeed**。它包裹任意 `nn.Module`，零侵入就能把 ZeRO-3 + offload 打开，让几卡训动十几 B；代价是参数经常"不在"（`GatheredParameters`、Stage 3 的六个阈值靠经验调），与 PP 组合受限。
-- **新项目、研究、需要改并行策略 → torchtitan**。代码量最小，并行方案是 placement 的声明，改一个 `ShardingConfig` 就换一种切法；DTensor 让它与 DCP、TP、`torch.compile` 天然组合。代价是依赖 PyTorch 侧的实现是否到位，ZeRO-1/2 这类"省事"档没有。
+- **已有训练脚本要放大、显存不够、小集群 → DeepSpeed**。它包裹任意 `nn.Module`，零侵入就能把 ZeRO-3 + offload 打开，让几卡训动十几 B；代价是参数经常"不在"（`GatheredParameters`、Stage 3 的六个阈值靠经验调），Stage 2/3 不能与流水线并行组合。
+- **新项目、研究、需要改并行策略 → torchtitan**。代码量最小，并行度是配置里的几个数，参数布局是 `ShardingConfig` 里的声明，通信就写在模块的 `forward` 里、读得到也改得动；DTensor 让它与 DCP、TP、`torch.compile` 天然组合。代价是依赖 PyTorch 侧的实现是否到位，ZeRO-1/2 这类"省事"档没有。
 
 <details markdown="1"><summary>三框架取舍的完整对照表（10 行）</summary>
 
-|   | Megatron Core 0.18.0 | DeepSpeed 0.19.2 | torchtitan v0.3.0 |
+|   | Megatron Core 0.21.0 | DeepSpeed 0.20.4 | torchtitan v0.5.0 |
 |---|---|---|---|
 | 强项 | 极致性能：TE / FP8、手写重叠、MoE 全套 | 对模型零侵入；ZeRO-3 + offload 让小集群训大模型 | 可读、可组合；PyTorch 原生功能的参考实现 |
-| 模型代码约束 | 必须用 megatron/core/transformer 的层写<br/>外部模型需转换 | 任意 nn.Module<br/>PP 要改写成 LayerSpec 列表 | 用它的 Module 协议 + ShardingConfig<br/>层是普通 PyTorch |
-| DP 系覆盖 | ZeRO-1（分布式优化器）+ Megatron-FSDP（ZeRO-1/2/3） | ZeRO-1/2/3、offload、hpZ、MiCS | FSDP2（ZeRO-3）、HSDP；无 ZeRO-1/2 |
-| 模型并行覆盖 | TP+SP、PP（1F1B / interleaved）、CP、EP 全套 | 依赖外部 mpu 的 TP<br/>自带 PP<br/>Ulysses CP<br/>EP | TP+SP、PP（pipelining 全部调度）、CP（实验 API）、EP |
+| 模型代码约束 | 必须用 megatron/core/transformer 的层写<br/>外部模型需转换 | 任意 nn.Module<br/>PP 要改写成 LayerSpec 列表 | 用它的 Module 协议 + ShardingConfig<br/>TP 层是显式发通信的 PyTorch 模块 |
+| DP 系覆盖 | ZeRO-1（分布式优化器）<br/>Megatron-FSDP（ZeRO-1/2/3）：v2 为主线，v1 与 Torch FSDP 计划弃用 | ZeRO-1/2/3、offload、hpZ | FSDP2（ZeRO-3）、HSDP；无 ZeRO-1/2 |
+| 模型并行覆盖 | TP+SP、PP（1F1B / interleaved）、CP、EP 全套 | TP 用 AutoTP 或外部 mpu<br/>自带 PP（1F1B / DualPipeV）<br/>Ulysses CP<br/>EP | TP+SP、PP（pipelining 全部调度）、CP（all-gather K/V 或 Ulysses）、EP |
 | 配置 | 几百个 argparse flag，validate_args 做约束检查 | JSON，约束隐式 | Python 函数返回 Trainer.Config，类型检查 |
-| 调试 | param.data 随时可读<br/>buffer 布局要懂 | 参数常为空张量<br/>GatheredParameters<br/>日志靠 see_memory_usage | DTensor 自描述<br/>但通信藏在 hook 里 |
+| 调试 | param.data 随时可读<br/>buffer 布局要懂 | 参数常为空张量<br/>GatheredParameters<br/>日志靠 see_memory_usage | DTensor 自描述<br/>TP 通信在模块代码里能看到<br/>FSDP 通信藏在 hook 里 |
 | checkpoint | dist_checkpointing（ShardedTensor）+ torch_dist / fsdp_dtensor 格式 | ZeRO checkpoint 按 rank；universal checkpoint 转换 | DCP（DTensor 原生重分片） |
 | 可观测 | timers、log_memory_to_tensorboard、straggler 检测 | wall_clock_breakdown、flops_profiler | MetricsProcessor、DeviceMemoryMonitor、Profiler、Flight Recorder 配置 |
 | 代码量与耦合 | 大；DDP ↔ 优化器 ↔ 调度通过回调耦合 | 大；engine ↔ ZeRO 优化器强耦合 | 小；耦合在 PyTorch 侧 |
@@ -496,13 +499,13 @@ Table: 三框架取舍表
 
 - **Megatron 从模型结构出发**，所以要求模型用它的层写、并行的每一步都手写，能做到最紧的重叠。
 - **DeepSpeed 从优化器状态出发**，所以只需要接管优化器和 hook、对模型零侵入，但"参数不在"成为常态。
-- **torchtitan 从参数的表示出发**，所以一切并行都是 placement 的变换、代码最少，但依赖 PyTorch 侧的实现是否到位。
+- **torchtitan 从参数的表示出发**，所以每种并行都落成参数的一个 placement、代码最少，但依赖 PyTorch 侧的实现是否到位。
 
 三者都在往同一个方向走：分片正在成为数据的属性，而不是框架的秘密。
 
 ## 九、train-ledger：三框架的常驻显存与通信对账
 
-在 8 张卡上用三个框架各跑一次同一个 Llama 风格的小模型（取 Llama 3.2 1B 的形状：16 层、$$h = 2048$$、32 头 / 8 个 K/V 头、FFN 8192、词表 128256、$$s = 8192$$），每个框架用它最自然的 8 卡配置，然后用 `probe_memory.py` 读每卡的 `torch.cuda.memory_stats()`、用 `torch.profiler` 数每 step 各类集合通信的次数与时间，和[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)的 `ledger.parallel.place()` 的预测对账。一处口径要说明：Megatron、DeepSpeed 两份配置不绑定 embedding 与输出层（$$N = 1{,}498{,}482{,}688$$），torchtitan 沿用 v0.3.0 `_1b()` 的默认 `enable_weight_tying=True`（$$N = 1{,}235{,}814{,}400$$，见[《torchtitan》](/torchtitan-architecture-and-source-guide.html#6-一个-bf16-参数的一生torchtitan)），对比时注明。
+在 8 张卡上用三个框架各跑一次同一个 Llama 风格的小模型（取 Llama 3.2 1B 的形状：16 层、$$h = 2048$$、32 头 / 8 个 K/V 头、FFN 8192、词表 128256、$$s = 8192$$），每个框架用它最自然的 8 卡配置，然后用 `probe_memory.py` 读每卡的 `torch.cuda.memory_stats()`、用 `torch.profiler` 数每 step 各类集合通信的次数与时间，和[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)的 `ledger.parallel.place()` 的预测对账。一处口径要说明：Megatron、DeepSpeed 两份配置不绑定 embedding 与输出层（$$N = 1{,}498{,}482{,}688$$），torchtitan 沿用 v0.5.0 `_1b()` 的默认 `enable_weight_tying=True`（$$N = 1{,}235{,}814{,}400$$，见[《torchtitan》](/torchtitan-architecture-and-source-guide.html#6-一个-bf16-参数的一生torchtitan)），对比时注明。
 
 ### 1. 用到的文件
 
@@ -540,13 +543,13 @@ torchtitan 行的常驻拆开是：fp32 参数分片 4N/8 = 0.618 GB（它本身
 
 Table: torchtitan FSDP4×TP2 每 step 的 DP 通信逐项
 
-第二行减掉的 0.263 GB 是 tied 的 tok_embeddings + norm + lm_head 这个单元：它的 `reshard_after_forward=False`（`torchtitan/distributed/fsdp.py` 的 `enable_weight_tying` 分支；policy 为 `"default"` 且无 PP 时 Transformer 层仍然 reshard），前向后不释放，反向就不必再取回，省下 128256 × 2048 × 2 B 的一半。第三行用 fp32 是因为 `TrainingConfig.mixed_precision_reduce` 在 v0.3.0 只接受 `"float32"`（`torchtitan/config/configs.py`）。
+第二行减掉的 0.263 GB 是 tied 的 tok_embeddings + norm + lm_head 这个单元：它的 `reshard_after_forward=False`（`torchtitan/distributed/fsdp.py` 的 `enable_weight_tying` 分支；policy 为 `"default"` 且无 PP 时 Transformer 层仍然 reshard），前向后不释放，反向就不必再取回，省下 128256 × 2048 × 2 B 的一半。第三行用 fp32，是因为 `PrecisionConfig.reduce_dtype` 默认 `"float32"`（`torchtitan/config/configs.py`）；它也接受 `"bfloat16"`，那样这一行减半，梯度分片也要另算精度。
 
-（Megatron 的 TP 通信按 $$m = 8$$、每 stage 8 层、SP 下每层 all-gather + reduce-scatter 各两次算；torchtitan 无 PP，一次前向就是 `local_batch_size = 2` 的整批，TP 通信按 16 层算。）跑出来的 `allocated_bytes.all.peak` 会比常驻合计大很多——差额是激活、临时 all-gather 的完整层、NCCL buffer 与 allocator 碎片，本篇只要求**常驻部分对得上**（用 step 之间的 `allocated_bytes.all.current` 读，此时激活已释放），激活与峰值的对账留给[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)。
+（Megatron 的 TP 通信按 $$m = 8$$、每 stage 8 层、SP 下每层 all-gather + reduce-scatter 各两次算；torchtitan 无 PP，每个 DP rank 一次前向就是 2 条序列、16384 个 token 的整批，TP 通信按 16 层算。）跑出来的 `allocated_bytes.all.peak` 会比常驻合计大很多——差额是激活、临时 all-gather 的完整层、NCCL buffer 与 allocator 碎片，本篇只要求**常驻部分对得上**（用 step 之间的 `allocated_bytes.all.current` 读，此时激活已释放），激活与峰值的对账留给[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)。
 
 ### 3. 三个 run 的配置
 
-**Megatron 配置**（`runs/megatron/run.sh`，参数名以 0.18.0 `arguments.py` 与 `training/config/` 为准）：
+**Megatron 配置**（`runs/megatron/run.sh`，参数名以 0.21.0 `arguments.py` 与 `training/config/` 为准）：
 
 ```bash title="runs/megatron/run.sh"
 #!/bin/bash
@@ -570,9 +573,9 @@ torchrun --nproc_per_node 8 pretrain_gpt.py \
   --distributed-timeout-minutes 30
 ```
 
-`--global-batch-size 16` 与 `--micro-batch-size 1`、DP 2 意味着每个 DP 副本每 step 8 个 micro-batch（$$m = 8$$，PP 2 的气泡 $$1/(8+1) = 11\%$$）。`--log-memory-to-tensorboard` 让 `training_log()` 每步写 `mem-reserved-bytes`、`mem-allocated-bytes`、`mem-max-allocated-bytes`；`--use-pytorch-profiler` 让 `train()` 在第 20–22 步用 `torch.profiler.profile` 记录，trace 写到 tensorboard 目录。要用 `--use-megatron-fsdp --data-parallel-sharding-strategy optim_grads_params` 换成 ZeRO-3 对比，只需去掉 PP 并改 `--ckpt-format fsdp_dtensor`。
+`--global-batch-size 16` 与 `--micro-batch-size 1`、DP 2 意味着每个 DP 副本每 step 8 个 micro-batch（$$m = 8$$，PP 2 的气泡 $$1/(8+1) = 11\%$$）。`--log-memory-to-tensorboard` 让 `training_log()` 每步写 `mem-reserved-bytes`、`mem-allocated-bytes`、`mem-max-allocated-bytes`；`--use-pytorch-profiler` 让 `train()` 在第 20–22 步用 `torch.profiler.profile` 记录，trace 写到 tensorboard 目录。要用 `--use-megatron-fsdp --data-parallel-sharding-strategy optim_grads_params` 换成 ZeRO-3 对比，只需去掉 PP 并改 `--ckpt-format fsdp_dtensor`；这样跑的是 v1。再加 `--megatron-fsdp-version 2` 换到 v2 时，还要把 TP 降为 1，并去掉 `--use-distributed-optimizer`。
 
-**DeepSpeed 配置**（`runs/deepspeed/ds_config.json`，键名以 0.19.2 `runtime/constants.py` 与 `zero/config.py` 为准）：
+**DeepSpeed 配置**（`runs/deepspeed/ds_config.json`，键名以 0.20.4 `runtime/constants.py` 与 `zero/config.py` 为准）：
 
 ```json title="runs/deepspeed/ds_config.json"
 {
@@ -631,7 +634,7 @@ def main():
 
 模型实现不限（任何一份纯 PyTorch 的 Llama 都可以），这正是 DeepSpeed 的卖点；`build_llama_1b()` 与 `mock_batches()` 不在本篇给出。
 
-**torchtitan 配置**（`runs/titan/ledger_llama3_1b.py`，v0.3.0 的配置是 Python 函数）：
+**torchtitan 配置**（`runs/titan/ledger_llama3_1b.py`，一次运行由一个返回 `Trainer.Config` 的 Python 函数描述）：
 
 ```python title="runs/titan/ledger_llama3_1b.py"
 """train-ledger / runs/titan/ledger_llama3_1b.py -- Llama 3.2 1B shape, 8 GPUs: FSDP 4 x TP 2.
@@ -639,50 +642,66 @@ def main():
 Run from the torchtitan repo root:
     NGPU=8 MODULE=runs.titan.ledger_llama3_1b CONFIG=llama3_1b_fsdp4_tp2 ./run_train.sh
 """
+from torchtitan.components.data import ConcatThenSplitPackingConfig, GrainDataLoader
+from torchtitan.components.data.text_datasets import DATASETS
 from torchtitan.components.loss import ChunkedLossWrapper, CrossEntropyLoss
-from torchtitan.components.metrics import MetricsProcessor
-from torchtitan.components.optimizer import default_adamw, LRSchedulersContainer
-from torchtitan.config import ParallelismConfig, TrainingConfig
-from torchtitan.distributed.activation_checkpoint import SelectiveAC
-from torchtitan.hf_datasets.text_datasets import HuggingFaceTextDataLoader
+from torchtitan.components.optim import AdamW, LRSchedulersContainer, Optim, OptimizersContainer
+from torchtitan.config import PrecisionConfig, TrainingConfig
+from torchtitan.config.parallelism import ParallelismConfig
+from torchtitan.distributed.activation_remat import DefaultActivationRematConfig
 from torchtitan.models.common.config_utils import decoder_vocab_size
-from torchtitan.models.llama3 import model_registry
-from torchtitan.tools.profiler import Profiler
+from torchtitan.models.llama3 import build_model_config
+from torchtitan.observability.metrics import MetricsProcessor, TensorBoardLogger
+from torchtitan.observability.profiler import KinetoTraceProfiler, Profiler
 from torchtitan.trainer import Trainer
+from torchtitan_recipes.data import c4_document_capacity
 
 
 def llama3_1b_fsdp4_tp2() -> Trainer.Config:
-    model_spec = model_registry("1B")            # 16 layers, dim 2048, 32/8 heads, ffn 8192, vocab 128256
+    parallelism = ParallelismConfig(
+        data_parallel_shard_degree=4,
+        tensor_parallel_degree=2,
+        enable_sequence_parallel=True,
+        fsdp_reshard_after_forward="default",    # no PP -> reshard after forward -> 3N
+    )
+    # 16 layers, dim 2048, 32/8 heads, ffn 8192, vocab 128256; layouts depend on parallelism
+    model = build_model_config("1B", seq_len=8192, parallelism=parallelism)
+    num_tokens = 2 * model.max_context_length    # x FSDP 4 = 8 sequences of 8192 tokens per step
     return Trainer.Config(
-        model_spec=model_spec,
+        model=model,
+        parallelism=parallelism,
         loss=ChunkedLossWrapper.Config(
-            loss_fn=CrossEntropyLoss.Config(global_vocab_size=decoder_vocab_size(model_spec)),
+            loss_fn=CrossEntropyLoss.Config(global_vocab_size=decoder_vocab_size(model)),
         ),
         hf_assets_path="./tests/assets/tokenizer",
-        optimizer=default_adamw(lr=3e-4, weight_decay=0.1),
-        lr_scheduler=LRSchedulersContainer.Config(warmup_steps=10, decay_type="cosine", min_lr_factor=0.1),
-        training=TrainingConfig(
-            local_batch_size=2,                  # x FSDP 4 = global batch 8 sequences of 8192 tokens
-            seq_len=8192,
-            steps=50,
+        precision=PrecisionConfig(
             dtype="float32",                     # sharded params stay fp32 = master copy
-            mixed_precision_param="bfloat16",    # all-gather / compute in bf16
-            mixed_precision_reduce="float32",    # reduce-scatter in fp32
+            param_dtype="bfloat16",              # all-gather / compute in bf16
+            reduce_dtype="float32",              # reduce-scatter in fp32
         ),
-        parallelism=ParallelismConfig(
-            data_parallel_shard_degree=4,
-            tensor_parallel_degree=2,
-            enable_sequence_parallel=True,
-            fsdp_reshard_after_forward="default",   # no PP -> reshard after forward -> 3N
+        optim=Optim.Config(
+            optimizer=OptimizersContainer.Config(
+                optimizers=[AdamW.Config(pattern=r".*", lr=3e-4, weight_decay=0.1)],
+            ),
+            lr_scheduler=LRSchedulersContainer.Config(
+                warmup_steps=10, decay_type="cosine", min_lr_factor=0.1,
+            ),
         ),
-        dataloader=HuggingFaceTextDataLoader.Config(dataset="c4_test"),
-        activation_checkpoint=SelectiveAC.Config(),
-        metrics=MetricsProcessor.Config(log_freq=1, enable_tensorboard=True, save_tb_folder="tb/titan"),
-        profiler=Profiler.Config(enable_profiling=True, profile_freq=20, profiler_warmup=1, profiler_active=2),
+        training=TrainingConfig(num_tokens_per_microbatch_per_dp_rank=num_tokens, steps=50),
+        dataloader=GrainDataLoader.Config(
+            max_num_documents=c4_document_capacity(num_tokens),
+            dataset=ConcatThenSplitPackingConfig(dataset=DATASETS["c4_test"]),
+        ),
+        checkpointer=None,
+        activation_remat=DefaultActivationRematConfig(),
+        metrics=MetricsProcessor.Config(
+            log_freq=1, loggers=[TensorBoardLogger.Config()], save_tb_folder="tb/titan",
+        ),
+        profiler=Profiler.Config(trace=KinetoTraceProfiler.Config(freq=20, warmup=1, active=2)),
     )
 ```
 
-`MetricsProcessor` 每次 `log()` 都调用 `DeviceMemoryMonitor.get_peak_stats()` 输出 `max_active_gib`、`max_reserved_gib` 与 `num_alloc_retries`；`Profiler` 在第 20 步附近写 chrome trace。要对比 HSDP，加 `data_parallel_replicate_degree=2, data_parallel_shard_degree=2`。
+`MetricsProcessor.log_async()` 每次都调用 `DeviceMemoryMonitor.get_peak_stats()`，下一步 `flush()` 时才输出（日志因此晚一步） `max_active_gib`、`max_reserved_gib` 与 `num_alloc_retries`；`Profiler` 在第 20 步附近写 chrome trace。要对比 HSDP，加 `data_parallel_replicate_degree=2, data_parallel_shard_degree=2`。
 
 ### 4. 探针：`probe_memory.py`
 
@@ -814,7 +833,7 @@ def compare_with_ledger(probe_json: str, model, cfg, precision="bf16", optimizer
   - Megatron：RS + AG = 2N，AG 与下一步前向重叠
   - DeepSpeed / torchtitan：AG + AG + RS = 3N，不 reshard 则回到 2N
 - **进程组**
-  - Megatron：RankGenerator(order) 填模块级全局变量
+  - Megatron：RankGenerator(order) 建组，装进 ProcessGroupCollection 显式传递
   - DeepSpeed：委托 mpu，没有就克隆整个世界
   - torchtitan：DeviceMesh `_unflatten` 成几张视图
 - **Megatron 的四件事**
@@ -829,7 +848,7 @@ def compare_with_ledger(probe_json: str, model, cfg, precision="bf16", optimizer
   - Stage 3 ds_tensor + 四个 module hook + 参数协调器（trace 预取）
 - **torchtitan 的三件事**
   - meta 构造 → parallelize → to_empty
-  - ShardingConfig 声明 TP，distribute_tensor + redistribute 实现
+  - ShardingConfig 声明布局，TP 通信写在 forward 里
   - fully_shard 每层一个单元，MixedPrecisionPolicy 决定 bf16
 - **all-gather 的三种实现**：通信量相同，表示决定可组合性
   - Stage 3：每参数 ds_tensor + coalesced
@@ -839,7 +858,7 @@ def compare_with_ledger(probe_json: str, model, cfg, precision="bf16", optimizer
   - Megatron：过程式三段循环
   - DeepSpeed：TrainSchedule 指令生成器
   - PyTorch：_Action 表
-- **趋势**：Megatron-FSDP（ShardingStrategy 四级）、DeepSpeed 的 DeviceMesh、torchtitan 的 ShardingConfig——分片正在成为数据的属性
+- **趋势**：Megatron-FSDP v2 的逐轴 placement、DeepSpeed 的 DeviceMesh、torchtitan 的 ShardingConfig——分片正在成为数据的属性
 
 ### 2. 本篇涉及的源码位置
 
@@ -871,7 +890,7 @@ train-ledger 三框架对账用到的配置、探针与预期数字见[第九章
 
    <details markdown="1"><summary>答案</summary>
 
-   Megatron 写在代码里（interleaved 是另写的一千行）；DeepSpeed 写在 `TrainSchedule` 指令生成器里，只有一种调度；PyTorch 写在 `_Action` 表里——新调度只是一张新表，PP×FSDP、zero-bubble 都是表变换。
+   Megatron 写在代码里（interleaved 是另写的一千行）；DeepSpeed 写在指令生成器里，换调度要另写一个生成器（自带 `TrainSchedule` 和 `DualPipeVSchedule` 两种）；PyTorch 写在 `_Action` 表里——新调度只是一张新表，PP×FSDP、zero-bubble 都是表变换。
 
    </details>
 
@@ -879,7 +898,7 @@ train-ledger 三框架对账用到的配置、探针与预期数字见[第九章
 
    <details markdown="1"><summary>答案</summary>
 
-   前者 DeepSpeed：零侵入包上就能用 ZeRO-3 + offload。后者 torchtitan：并行是 placement 的声明，改配置就换策略，与 PyTorch 原生组件组合最好。
+   前者 DeepSpeed：零侵入包上就能用 ZeRO-3 + offload。后者 torchtitan：改配置里的并行度就换策略，布局声明和 TP 通信都在模块代码里能读到，与 PyTorch 原生组件组合最好。
 
    </details>
 
@@ -887,9 +906,9 @@ train-ledger 三框架对账用到的配置、探针与预期数字见[第九章
 
    <details markdown="1"><summary>答案</summary>
 
-   因为 v0.3.0 `_1b()` 默认 `enable_weight_tying=True`，tied 的 tok_embeddings/lm_head 只计一份，$$N = 1{,}235{,}814{,}400$$ 而非 1,498,482,688；常驻四项各 N/2（fp32 参数 0.618 + fp32 梯度 0.618 + m+v 1.236）合计 16N/8 ≈ 2.47 GB。同时 tied 单元 reshard_after_forward=False，反向 all-gather 也少 0.263 GB。
+   因为 v0.5.0 `_1b()` 默认 `enable_weight_tying=True`，tied 的 tok_embeddings/lm_head 只计一份，$$N = 1{,}235{,}814{,}400$$ 而非 1,498,482,688；常驻四项各 N/2（fp32 参数 0.618 + fp32 梯度 0.618 + m+v 1.236）合计 16N/8 ≈ 2.47 GB。同时 tied 单元 reshard_after_forward=False，反向 all-gather 也少 0.263 GB。
 
    </details>
 
 
-[^q0]: **Megatron**：bf16 参数常驻完整，是 `_ParamAndGradBuffer` 连续内存里的一个视图，从不被释放；梯度经 DDP hook 累加进 `main_grad`（默认 fp32），bucket 满了就 reduce-scatter；`DistributedOptimizer` 按字节区间把优化器状态与 fp32 主参数切成 $$1/N_d$$（[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)）。**DeepSpeed ZeRO-3**：bf16 参数常驻 $$1/N_d$$ 碎片（`ds_tensor`），前向到某个 module 时 hook 触发参数协调器 all-gather 完整参数、用完立即释放回碎片；fp32 主参数是优化器里的扁平 fp32 分区（[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)）。**torchtitan（FSDP2）**：bf16 参数不常驻——`fully_shard` 让每层参数成为 `Shard(0)` 的 fp32 DTensor 分片，前向前 unshard，fp32 主参数就是那个分片本身（[《torchtitan》](/torchtitan-architecture-and-source-guide.html)）。三者通信量相同（$$2N$$ 或 $$3N$$）、表示与可组合性不同；进程组一个用 `RankGenerator` 填全局变量、一个委托 mpu、一个用 `DeviceMesh` 切视图（[第六章](#六进程组同样-8-张卡三种分组)、[第七章](#七1f1b调度写死在哪一层)）。
+[^q0]: **Megatron**：bf16 参数常驻完整，是 `_ParamAndGradBuffer` 连续内存里的一个视图，从不被释放；梯度经 DDP hook 累加进 `main_grad`（默认 fp32），bucket 满了就 reduce-scatter；`DistributedOptimizer` 按字节区间把优化器状态与 fp32 主参数切成 $$1/N_d$$（[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)）。**DeepSpeed ZeRO-3**：bf16 参数常驻 $$1/N_d$$ 碎片（`ds_tensor`），前向到某个 module 时 hook 触发参数协调器 all-gather 完整参数、用完立即释放回碎片；fp32 主参数是优化器里的扁平 fp32 分区（[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)）。**torchtitan（FSDP2）**：bf16 参数不常驻——`fully_shard` 让每层参数成为 fp32 的 DTensor 分片（多数沿第 0 维切），前向前 unshard，fp32 主参数就是那个分片本身（[《torchtitan》](/torchtitan-architecture-and-source-guide.html)）。三者通信量相同（$$2N$$ 或 $$3N$$）、表示与可组合性不同；进程组一个用 `RankGenerator` 建组后显式传递、一个委托 mpu、一个用 `DeviceMesh` 切视图（[第六章](#六进程组同样-8-张卡三种分组)、[第七章](#七1f1b调度写死在哪一层)）。
