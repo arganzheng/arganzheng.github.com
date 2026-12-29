@@ -646,7 +646,7 @@ $$
 \text{algbw} = \frac{S}{T}
 $$
 
-"用户看到的带宽"——传了 $$S$$ 字节的数据、花了 $$T$$ 秒。**busbw**（bus bandwidth）把 algbw 乘上第三章那张表里的系数，换算成"每个 rank 的链路上实际流过的字节速率"。以 nccl-tests 2.18.3 的 `src/all_reduce.cu` 的 `AllReduceGetBw` 为准：
+"用户看到的带宽"——传了 $$S$$ 字节的数据、花了 $$T$$ 秒。**busbw**（bus bandwidth）把 algbw 乘上第三章那张表里的系数，换算成"每个 rank 的链路上实际流过的字节速率"。以 nccl-tests 2.22.0 的 `src/all_reduce.cu` 的 `AllReduceGetBw` 为准：
 
 ```cpp title='nccl-tests 的 AllReduceGetBw：algbw 与 busbw'
 // nccl-tests src/all_reduce.cu
