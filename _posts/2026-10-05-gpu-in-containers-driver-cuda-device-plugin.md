@@ -1,11 +1,12 @@
 ---
 layout: post
-series: ai-platform-engineering
-title: "AI 平台工程（02）：容器里的 GPU——驱动、CUDA、device plugin 与镜像"
+series: gpu-cluster-and-resources
+title: "集群与资源（02）：容器里的 GPU——驱动、CUDA、device plugin 与镜像"
 subtitle: "GPUs in Containers: Driver, CUDA, Device Plugin, DRA and Images"
 tags: [Kubernetes, GPU, CUDA, DRA, AI, AI-Infra]
 catalog: true
 updated: 2026-12-04
+date: 2026-10-05
 ---
 
 [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)结束在一个 Pending 的 Pod 上：`resources.limits` 里写了 `nvidia.com/gpu: 1`，`kubectl describe` 里是 `0/4 nodes are available: 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }, 3 Insufficient nvidia.com/gpu`。原因很直接——没有任何组件告诉 [kubelet](# "tip: 每台节点上一个的 K8s 代理进程：发现调度到本节点的 Pod，让容器运行时把容器建起来，并把节点有多少资源上报给 API server。") 这台机器上有 GPU。但把 device plugin 装上、Pod 调度成功之后，故障并没有结束，只是换了地方，变成三种：
@@ -1142,7 +1143,7 @@ Table: 让容器用上 GPU 之后，节点上多出来的东西
 
 **说明**：
 
-**1、这张表只有三段寿命，而故障都发生在段的边界。**内核段（驱动）、节点段（CDI spec、插件进程、节点标签）、容器段（CUDA Runtime、注入结果、分配记录）。本篇的几个机制正好各管一条边界：三条兼容规则（第四、五章）是内核段与容器段之间的版本契约，Toolkit / CDI（第四章）是内核段的东西怎么进容器段，device plugin（第二章）是节点段怎么把内核段的卡数告诉 K8s。放到[《AI 平台工程：资源层与交付层》](/ai-platform-engineering.html#一个作业跑起来时集群里多了哪些东西各活多久)全系列的寿命五档里，内核段和节点段都属于"节点"档，容器段属于"Pod"档；本篇把节点档再拆成两段，是因为驱动和 CDI spec 虽然都随节点，却不会一起更新。
+**1、这张表只有三段寿命，而故障都发生在段的边界。**内核段（驱动）、节点段（CDI spec、插件进程、节点标签）、容器段（CUDA Runtime、注入结果、分配记录）。本篇的几个机制正好各管一条边界：三条兼容规则（第四、五章）是内核段与容器段之间的版本契约，Toolkit / CDI（第四章）是内核段的东西怎么进容器段，device plugin（第二章）是节点段怎么把内核段的卡数告诉 K8s。放到[《AI 平台工程：资源层与交付层》](/gpu-cluster-and-resources.html#一个作业跑起来时集群里多了哪些东西各活多久)全系列的寿命五档里，内核段和节点段都属于"节点"档，容器段属于"Pod"档；本篇把节点档再拆成两段，是因为驱动和 CDI spec 虽然都随节点，却不会一起更新。
 
 **2、唯一会"过期"的是 CDI spec。**它是驱动状态的一份快照，驱动升级了它不知道，于是容器里挂进去的还是旧库的路径。v1.20.0 默认的 `jit-cdi` 正是针对这一点：不读磁盘上的文件，每次创建容器时即时算一份等价的编辑——等于把这份 spec 的寿命从"节点段"缩到"容器段"，整类"驱动升完没重新 generate"的故障就不存在了。
 

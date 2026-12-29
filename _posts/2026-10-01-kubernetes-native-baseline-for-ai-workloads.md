@@ -1,7 +1,7 @@
 ---
 layout: post
-series: ai-platform-engineering
-title: "AI 平台工程（00·上）：读本系列需要的 Kubernetes 最小集"
+series: gpu-cluster-and-resources
+title: "集群与资源（00·上）：读本系列需要的 Kubernetes 最小集"
 subtitle: "Kubernetes for AI Workloads: Objects, Pods, Workloads, Services, Scheduling, Storage and Configuration"
 tags: [Kubernetes, AI-Infra]
 catalog: true

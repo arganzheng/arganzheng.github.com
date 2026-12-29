@@ -1,12 +1,12 @@
 ---
 layout: post
-series: ai-platform-engineering
-title: "AI 平台工程（06）：存储与 checkpoint I/O——三类需求、写入带宽与权重分发"
+series: gpu-cluster-and-resources
+title: "集群与资源（06）：存储与 checkpoint I/O——三类需求、写入带宽与权重分发"
 subtitle: "Storage and Checkpoint I/O: Three Workloads, Write Bandwidth and Weight Distribution"
 tags: [Kubernetes, GPU, 存储, AI, AI-Infra]
 catalog: true
-date: 2026-10-09
 updated: 2026-12-04
+date: 2026-10-09
 ---
 
 训练任务每半小时写一次 checkpoint，在单机 NVMe 上几十秒写完；上了集群改写共享文件系统，一次 checkpoint 十几分钟，训练在这十几分钟里停着。没有报错，只是慢。推理服务扩容一个副本要拉 140 GB 权重，"扩容"这个动作的大部分时间花在了 I/O 上。

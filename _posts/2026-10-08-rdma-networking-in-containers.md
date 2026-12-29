@@ -1,11 +1,12 @@
 ---
 layout: post
-series: ai-platform-engineering
-title: "AI 平台工程（05）：RDMA 进容器——第二张网卡、设备注入与 NCCL 验证"
+series: gpu-cluster-and-resources
+title: "集群与资源（05）：RDMA 进容器——第二张网卡、设备注入与 NCCL 验证"
 subtitle: "RDMA in Containers: The Second NIC, Device Injection and Verifying NCCL's Path"
 tags: [Kubernetes, GPU, RDMA, AI, AI-Infra]
 catalog: true
 updated: 2026-12-04
+date: 2026-10-08
 ---
 
 一个 8 节点 64 卡的训练任务在裸机上跑通了，`all_reduce_perf` 的大消息 busbw 接近网卡的标称值。同一个镜像、同一套 NCCL 环境变量搬到 Kubernetes 上，Pod 全部 Running，任务也在正常推进，只是 step time 慢了两倍多。再跑一次 `all_reduce_perf`，busbw 只剩裸机的三分之一。日志里没有报错，`nvidia-smi` 显示八张卡都在，`ibstat` 在宿主机上也一切正常。

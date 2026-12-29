@@ -908,7 +908,7 @@ Prometheus 规则的形式（完整文件见[第八章](#八train-ledger指标�
   labels: {severity: page}
 
 - alert: GpuXidError
-  expr: increase(DCGM_FI_DEV_XID_ERRORS[10m]) > 0
+  expr: DCGM_FI_DEV_XID_ERRORS > 0 != 13 != 31 != 43 != 63 != 94   # 值是最近一次的编号，不是次数；去掉不必隔离的几种
   labels: {severity: page}
   annotations:
     summary: "XID on {{ $labels.Hostname }} gpu {{ $labels.gpu }}: code {{ $value }}"
@@ -1041,7 +1041,7 @@ runbook 的形式是"症状 → 五分钟内的检查 → 处置 → 升级条�
   2. 看是否已有超时：grep -l "Watchdog caught collective operation timeout" <log_dir>/*/*/stderr
      有 → 等 dump 完成（约 60–75 s），收集 comm_traces/，跑 torchfrtrace（第三章第 6 节）
      无 → 训练还没超时（在 100 s 内）或卡在 NCCL 之外：py-spy dump 全部 rank（第三章第 7 节）
-  3. 硬件：过去 15 分钟 increase(DCGM_FI_DEV_XID_ERRORS[15m]) > 0 的卡；dmesg -T | grep Xid
+  3. 硬件：DCGM_FI_DEV_XID_ERRORS > 0 的卡（值是最近一次的编号）；dmesg -T | grep Xid
   4. 处置：
      - FR 指出某 rank 缺席且 dmesg 有该节点 XID → 把节点加入排除列表，触发重启，从最近 checkpoint 恢复
      - FR 指出代码问题（missing ranks 无硬件异常）→ 记录序号与栈，重启；白天修代码
@@ -1273,7 +1273,7 @@ groups:
       summary: "{{ $labels.job }}: MFU {{ $value | printf \"%.1f\" }}% is >15% below baseline for 30m"
       runbook: "runbook.md#mfu-degraded"
   - alert: GpuXidError
-    expr: increase(DCGM_FI_DEV_XID_ERRORS[10m]) > 0
+    expr: DCGM_FI_DEV_XID_ERRORS > 0 != 13 != 31 != 43 != 63 != 94   # 值是最近一次的编号，不是次数；去掉不必隔离的几种
     labels: {severity: page}
     annotations:
       summary: "XID on {{ $labels.Hostname }} gpu{{ $labels.gpu }}"
@@ -1337,7 +1337,7 @@ groups:
 | 硬件层（按 Hostname, gpu） | SM 时钟 | DCGM_FI_DEV_SM_CLOCK；阈值线 1500 MHz | 单位 MHz |
 | 硬件层（按 Hostname, gpu） | 温度 / 功耗 | DCGM_FI_DEV_GPU_TEMP · DCGM_FI_DEV_POWER_USAGE |  |
 | 硬件层（按 Hostname, gpu） | Tensor core 活跃 | DCGM_FI_PROF_PIPE_TENSOR_ACTIVE | 与 MFU 同趋势；某卡显著低标红 |
-| 硬件层（按 Hostname, gpu） | 错误计数 | increase(DCGM_FI_DEV_XID_ERRORS[1h]) · ECC_DBE · ROW_REMAP_PENDING · NVLINK_\*_ERROR · PCIE_REPLAY_COUNTER | 表格，非 0 标红 |
+| 硬件层（按 Hostname, gpu） | 错误计数 | DCGM_FI_DEV_XID_ERRORS（最近一次的编号） · ECC_DBE · ROW_REMAP_PENDING · NVLINK_\*_ERROR · PCIE_REPLAY_COUNTER | 表格，非 0 标红 |
 | 硬件层（按 Hostname, gpu） | NVLink 流量 | DCGM_FI_PROF_NVLINK_TX_BYTES by gpu | 同一节点 8 卡应对称 |
 | 事件 | 重启 / checkpoint / 告警 | 注解（annotations）叠在任务层（行 1）的所有图上 | 用 Loki 或 Alertmanager 作注解源 |
 

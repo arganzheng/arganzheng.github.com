@@ -1,7 +1,7 @@
 ---
 layout: post
-series: ai-platform-engineering
-title: "AI 平台工程（00·下）：Kubernetes 实战——五个平台场景，从原生写法到扩展组件"
+series: gpu-cluster-and-resources
+title: "集群与资源（00·下）：Kubernetes 实战——五个平台场景，从原生写法到扩展组件"
 subtitle: "Kubernetes in Practice: Five Platform Scenarios, from Native Objects to Extensions"
 tags: [Kubernetes, AI-Infra]
 catalog: true

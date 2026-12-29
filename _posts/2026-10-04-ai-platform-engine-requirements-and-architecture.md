@@ -1,11 +1,12 @@
 ---
 layout: post
-series: ai-platform-engineering
-title: "AI 平台工程（01）：引擎的需求清单与平台的整体架构"
+series: gpu-cluster-and-resources
+title: "集群与资源（01）：引擎的需求清单与平台的整体架构"
 subtitle: "What Engines Demand from the Platform, and the Platform's Two Layers"
 tags: [Kubernetes, GPU, MLOps, AI, AI-Infra]
 catalog: true
 updated: 2026-12-04
+date: 2026-10-04
 ---
 
 一个刚装好的 Kubernetes 集群，三台 worker 每台插着一张 GPU。提交一个只有十几行的 Pod，`resources.limits` 里写 `nvidia.com/gpu: 1`，它一直 Pending。`kubectl describe pod` 的 Events 里只有一行：`0/4 nodes are available: 3 Insufficient nvidia.com/gpu`。三张卡明明在那里，`nvidia-smi` 在宿主机上能看到，调度器却说"不够"。
@@ -521,7 +522,7 @@ Table: 原生 Kubernetes 的三种空缺
 - **交付层的组件都在集群级。**它们不碰节点：Serving 的控制器生成推理 Pod，网关把请求转发给推理 Pod。推理 Pod 和训练 Pod 一样，要先经过资源层的调度才能起来。
 - **可观测与成本读两层的数。**两条虚线是指标的来源：左边是队列与分配状态，右边是网关的 token 计数和 [DCGM Exporter](# "tip: DCGM（Data Center GPU Manager）是 NVIDIA 的数据中心 GPU 管理工具；DCGM Exporter 把它采到的 GPU 指标暴露给 Prometheus。") 的硬件指标；`vllm:*` 指标由推理 Pod 自己暴露。
 
-这张图回答组件在哪；一个训练作业和一个推理请求依次经过哪些组件，见[总纲的两条路径图](/ai-platform-engineering.html#系列的整体主线)。本章后面几节展开这张图：每一层的输入输出（第 2–4 节）、组件为什么落在这一层（第 5 节）、Slurm 与 [Ray](/ray-actors-placement-groups-and-kuberay.html) 为什么是"同位替代"而不是"另一层"（第 6 节）。
+这张图回答组件在哪；一个训练作业和一个推理请求依次经过哪些组件，见[总纲的两条路径图](/gpu-cluster-and-resources.html#系列的整体主线)。本章后面几节展开这张图：每一层的输入输出（第 2–4 节）、组件为什么落在这一层（第 5 节）、Slurm 与 [Ray](/ray-actors-placement-groups-and-kuberay.html) 为什么是"同位替代"而不是"另一层"（第 6 节）。
 
 ### 2. 资源层：输入与输出
 
@@ -883,7 +884,7 @@ kubectl delete -f probes/pending-gpu-pod.yaml
 
 ## 十一、附录：全系列术语表
 
-后续八篇会反复使用下面这些平台对象和度量的名字，各篇的总览会复述用到的部分。TP、NCCL、RDMA、DCGM 这类缩写的全称与读法在[总纲的缩写表](/ai-platform-engineering.html#glossary)里：
+后续八篇会反复使用下面这些平台对象和度量的名字，各篇的总览会复述用到的部分。TP、NCCL、RDMA、DCGM 这类缩写的全称与读法在[总纲的缩写表](/gpu-cluster-and-resources.html#glossary)里：
 
 | 术语 | 含义 | 首次展开 |
 | --- | --- | --- |

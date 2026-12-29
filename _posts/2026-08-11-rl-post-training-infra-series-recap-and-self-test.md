@@ -627,7 +627,7 @@ Ray 前置篇之后，主线讲的是在线 RL 后训练的**系统**：生成�
 - **训练引擎内部**：并行策略、FSDP / Megatron 的实现、分布式 checkpoint 的格式、容错与弹性。它们在[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)；本系列把训练器当作"一个能按给定并行配置跑一步、能导出分片权重"的黑盒。
 - **推理引擎内部**：调度、KV cache 管理、连续批处理、PagedAttention、投机解码、<span class="inline-tip" data-tip="prefill–decode，prefill 与 decode 放在不同实例">PD</span> 分离。它们在[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)；本系列只使用推理引擎的三个接口——批量生成、让渡显存、加载权重——与它的吞吐特性。
 - **集合通信的实现**：NCCL 的算法与调优、RDMA。本系列只用广播、all-gather、点对点的语义与带宽。
-- **集群资源层**：Kubernetes / Ray 的调度、gang scheduling、容器运行时、沙箱平台的实现，在[《AI 平台工程》](/ai-platform-engineering.html)；[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)与[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)给出 RL 任务对它们的要求，不讨论它们自身。
+- **集群资源层**：Kubernetes / Ray 的调度、gang scheduling、容器运行时、沙箱平台的实现，在[《AI 平台工程》](/gpu-cluster-and-resources.html)；[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)与[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)给出 RL 任务对它们的要求，不讨论它们自身。
 - **SFT 与离线方法**：SFT、DPO 一族在系统上与预训练同构（读数据、训练），没有 rollout；蒸馏里的 on-policy 蒸馏与在线 RL 同构，《异步与 off-policy》会提及。
 - **多模态与 VLA（vision-language-action，视觉-语言-动作模型）的 RL**：图像输入让 rollout 多一个 vision encoder、环境多一类观测，系统形态不变；正文在涉及处标注，不单列。
 - 本系列在 Infra 学习路径里的位置，以及训练与推理两条主线为什么在这里会合，见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)。地图上与它相邻的下一块是扩散模型的推理基础设施——没有 KV cache、每步全量前向，是另一张完全不同的账。

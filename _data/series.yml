@@ -8,8 +8,7 @@
 # roadmap     which learning map the series belongs to: ai-algorithm | ai-infra |
 #             ai-application (absent = not on any map)
 # number      the series' ordinal inside that map (reading order; the Infra map's
-#             posts call them 01 … 19; `ai-platform-engineering` covers 14–16 until
-#             it is split, 17 and 18 are planned)
+#             posts call them 01 … 19)
 # shared_with other maps that read the same series (listed there too, unnumbered)
 # slides      the series' deck (slides/<key>.md → /slides/<key>.html), when there
 #             is one: linked from series-nav.html and the /series.html tree
@@ -85,17 +84,32 @@ deep-dive-into-vllm:
   slides: /slides/deep-dive-into-vllm.html
   roadmap: ai-infra
   number: 8
-ai-platform-engineering:
+gpu-cluster-and-resources:
   level: 2
-  name: AI 平台工程：资源层与交付层
-  overview: /ai-platform-engineering.html
-  slides: /slides/ai-platform-engineering.html
+  name: 集群与资源：把一组 GPU 节点变成可调度、可维修的资源池
+  overview: /gpu-cluster-and-resources.html
+  slides: /slides/gpu-cluster-and-resources.html
   roadmap: ai-infra
   number: 14
+model-serving-platform:
+  level: 2
+  name: 模型服务：从引擎副本到按量计费的 API
+  overview: /model-serving-platform.html
+  slides: /slides/model-serving-platform.html
+  roadmap: ai-infra
+  number: 15
+model-release-and-operations:
+  level: 2
+  name: 模型上线与运维：从 checkpoint 到线上版本和账单
+  overview: /model-release-and-operations.html
+  slides: /slides/model-release-and-operations.html
+  roadmap: ai-infra
+  number: 16
 training-data-engineering:
   level: 3
   name: 训练数据工程：从一份网页快照到训练读到的样本
   overview: /training-data-engineering.html
+  slides: /slides/training-data-engineering.html
   roadmap: ai-infra
   number: 17
 contributing-to-ai-infra-open-source:
@@ -268,5 +282,6 @@ performance-diagnosis:
   level: 3
   name: 全栈性能诊断：从现象追到根因
   overview: /full-stack-performance-diagnosis.html
+  slides: /slides/performance-diagnosis.html
   roadmap: ai-infra
   number: 18

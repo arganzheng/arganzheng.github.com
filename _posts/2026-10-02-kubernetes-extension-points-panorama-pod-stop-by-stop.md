@@ -1,7 +1,7 @@
 ---
 layout: post
-series: ai-platform-engineering
-title: "AI 平台工程（00·中）：Kubernetes 扩展机制全景——顺着一个 Pod 从提交到运行逐站拆解"
+series: gpu-cluster-and-resources
+title: "集群与资源（00·中）：Kubernetes 扩展机制全景——顺着一个 Pod 从提交到运行逐站拆解"
 subtitle: "Kubernetes Extension Points: Tracing a Pod Stop-by-Stop from Submission to Running"
 tags: [Kubernetes, MLOps, AI-Infra]
 catalog: true
