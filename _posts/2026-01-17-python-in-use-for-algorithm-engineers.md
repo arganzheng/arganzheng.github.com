@@ -102,7 +102,7 @@ Python 解释器启动时，从几个固定目录（`sys.path`）里找 `import`
 
 ```bash title='建环境、装 GPU 版 torch、查包的四条命令'
 uv venv && source .venv/bin/activate              # 或 python -m venv .venv / conda create -n proj python=3.12
-uv pip install torch --index-url https://download.pytorch.org/whl/cu124   # GPU 版 torch 要指定 CUDA 版本的源
+uv pip install torch --index-url https://download.pytorch.org/whl/cu126   # GPU 版 torch 要指定 CUDA 版本的源
 uv pip install -r requirements.txt                # numpy pandas transformers ...
 python -m pip list | grep -i torch                # python -m：用"当前这个 python"的 pip，不会装错环境
 ```

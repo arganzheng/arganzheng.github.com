@@ -266,11 +266,13 @@ Only what the repo does not show. Series are named by key.
   deck group the posts into seven 部分. A practice post is never a stand-alone topic between two
   feature posts: it is the last part (下) of the feature it applies.
 - Python 10–12 share one example (a gateway at 200 requests/s, p99 8 s, GPU 30%). 10 owns threads and
-  processes, 11 owns asyncio, 12 owns batching, limits, worker count, probes and shutdown; 17
+  processes, 11 owns asyncio, 12 owns batching, limits, worker count, probes and shutdown; 18
   (engineering) keeps one paragraph + link for the last three.
 - Python 13 owns reflection, class-creation hooks and the four registration styles; 14 owns the plugin system
   (registry, discovery, contract, failure, versions, trust) with one example: torch works, tensorrt is not
   installed, npu misspells `infer`.
+- Python 16–17 share one small service with an unbounded retry queue: 16 (上) catches it with a test, 17 (下)
+  finds it in the running process. 18 uses one project, `inference-service`, from declaration to image.
 - C++: post 1 is split into 「01 上 / 01 下」; 讲 numbering is otherwise unchanged and the
   recap still says 第一篇 and links both parts.
 
