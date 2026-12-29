@@ -193,7 +193,7 @@ Table: 稀疏特征 embedding 与 token embedding 的对比
 
 ### 2. 输出端：对全词表做内积
 
-模型最后要给出「下一个 token 是词表里每个词」的分数。做法是拿最后一个位置的向量，与词表里每个 token 的向量做内积，50257 个内积就是 50257 个分数，再过 softmax 变成概率。GPT-2 输出端用的就是输入端那张 embedding 表（[「lm_head：把向量变成词表上的分数」](/transformer-architecture-from-a-sentence-to-the-next-token.html#九lm_head把向量变成词表上的分数)）。
+模型最后要给出「下一个 token 是词表里每个词」的分数。做法是拿最后一个位置的向量，与词表里每个 token 的向量做内积，50257 个内积就是 50257 个分数，再过 softmax 变成概率。GPT-2 输出端用的就是输入端那张 embedding 表（[「lm_head：把向量变成词表上的分数」](/transformer-architecture-from-a-sentence-to-the-next-token.html#七lm_head把向量变成词表上的分数)）。
 
 这和双塔召回是同一个形状：
 
@@ -227,7 +227,7 @@ slot 的作用是说明一个值在样本里的身份。同样是字符串「高
 
 ### 2. （slot，值）与（位置，token）
 
-attention 本身分不出次序：把输入的 token 换个顺序，每个 token 得到的结果只是跟着换位置（[「位置 embedding：告诉模型这是第几个 token」](/transformer-architecture-from-a-sentence-to-the-next-token.html#五位置-embedding告诉模型这是第几个-token)里有换序实验）。所以要另外告诉模型每个 token 在第几位。GPT-2 的做法是再查一张位置表，把位置向量加到 token 向量上。
+attention 本身分不出次序：把输入的 token 换个顺序，每个 token 得到的结果只是跟着换位置（[「位置 embedding：告诉模型这是第几个 token」](/transformer-architecture-from-a-sentence-to-the-next-token.html#四位置-embedding告诉模型这是第几个-token)里有换序实验）。所以要另外告诉模型每个 token 在第几位。GPT-2 的做法是再查一张位置表，把位置向量加到 token 向量上。
 
 两边的输入因此是同一种结构：
 
@@ -316,7 +316,7 @@ Table: 行为序列池化的三种做法与对应的模型
 - $$W_Q$$ 和 $$W_K$$ 是两个不同的矩阵，这一点可以对照双塔：用户塔和物品塔是两座不同的塔，因为「查询方」和「被查方」的身份不对称。
 - 自注意力后来也直接用进了推荐，SASRec[^sasrec] 和阿里的 BST[^bst] 都是用 Transformer 层对行为序列建模。
 
-attention 一层的完整计算是 $$\text{softmax}(QK^\top/\sqrt{d_k})\,V$$，六步手算见[「Attention 子层：让 token 互相看」](/transformer-architecture-from-a-sentence-to-the-next-token.html#六attention-子层让-token-互相看)。
+attention 一层的完整计算是 $$\text{softmax}(QK^\top/\sqrt{d_k})\,V$$，六步手算见[「Attention 子层：让 token 互相看」](/transformer-architecture-from-a-sentence-to-the-next-token.html#三attention-子层让-token-互相看)。
 
 ### 3. 自注意力比 DIN 多出的三件事
 
@@ -450,7 +450,7 @@ Table: 特征系统的查询与 FFN 的三步
 3. **一条知识不住在一个单元里。** 例子里一个单元存一条事实，是为了手算。真实模型里一个事实由很多单元、很多层共同写入，一个单元也会参与很多互不相干的事实（[第八章](#八叠加没有-schema-的特征空间)）。
 4. **「拉哪些字段」是学出来的，而且偏向多拉。** 决定匹配什么的是 $$W_1$$ 里的 key，激活函数只是一道阈值。下一章会看到，FFN 倾向于把一个实体的很多属性一起写进残差流，挑哪一个用是后面 attention 的事。
 
-FFN 占 GPT-2 small 一层参数的三分之二，知识主要存在这里，推导见[「FFN 子层：让每个 token 自己想一想」](/transformer-architecture-from-a-sentence-to-the-next-token.html#七ffn-子层让每个-token-自己想一想)。
+FFN 占 GPT-2 small 一层参数的三分之二，知识主要存在这里，推导见[「FFN 子层：让每个 token 自己想一想」](/transformer-architecture-from-a-sentence-to-the-next-token.html#五ffn-子层让每个-token-自己想一想)。
 
 ## 七、attention 与 FFN 配合：一个事实怎样被取出来
 

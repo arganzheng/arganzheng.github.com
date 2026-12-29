@@ -4,7 +4,7 @@ title: Transformer 原理与实现：从论文到手搓 GPT-2（总纲）
 subtitle: "Transformer Principles and Implementation: From the Paper to GPT-2"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
-updated: 2026-11-18
+updated: 2026-12-29
 ---
 
 > **系列总览。** 从 Transformer 的静态结构开始，沿着一个 token 的旅程，再亲手写出并训练 GPT-2 风格的小模型。本系列由四篇正文与一篇系列总结组成。
@@ -81,15 +81,15 @@ flowchart TB
 
 ### 01. Transformer 长什么样：从一句话到下一个 token
 
-先从 GPT-2 small 的 decoder-only 总览看起，再回到[《Attention Is All You Need》](https://arxiv.org/html/1706.03762v4)的机器翻译 encoder-decoder 结构，对照 encoder-only、decoder-only、encoder-decoder 三条路线，解释 GPT-2 这条路线的来历。之后从 embedding、位置、attention、FFN、残差与 LayerNorm、lm_head 出发，逐个解释部件的作用；用 $$d = 4$$、3 个 token 的例子手算 attention 六步并与 PyTorch 对拍，再看 GPT-2 small 的数字、attention 头热力图、换序实验与参数量。
+逐个打开 GPT-2 的六种部件：embedding、attention、位置、FFN、残差与 LayerNorm、lm_head，每个部件都从「前一个部件还缺什么」讲起。全篇跟着 The cat sat 三个词，用每个向量只有 4 个数的玩具模型手算，最后从编号一路算到下一个词的概率，再数出 GPT-2 small 的 1.24 亿参数。部件都讲完之后，回到[《Attention Is All You Need》](https://arxiv.org/html/1706.03762v4)的 encoder-decoder，看 GPT-2 这条路线从哪里来。
 
-> **原始 Transformer 的 encoder-decoder 如何变成 GPT-2 的 decoder-only？一个 token 的编号进入 GPT-2，到词表上的概率分布出来，又经过哪些运算？**
+> **GPT-2 里，一个 token 的编号要经过哪些运算，才变成下一个 token 的概率分布？少了其中任何一个部件会怎样？**
 
 实践：用 `attention_by_hand.py` 手算 attention 并与 PyTorch 对拍。
 
 ### 02. 一个 token 的旅程：训练线与推理线
 
-沿着一个 token 走过训练、prefill 与 decode：为什么一次训练前向能得到 $$T$$ 个训练信号，反向需要保存哪些激活值，推理时 KV cache 又省了什么、花了什么。用带 cache 的极小 GPT 验证有无 cache 的输出逐 token 一致，并测量生成速度。
+先看训练：为什么一次前向能得到 $$T$$ 个训练信号，反向需要保存哪些激活值，参数怎样更新。再看推理：生成是一个每次抽 1 个 token 的循环，朴素做法重算了什么，KV cache 省了什么、花了什么。用带 cache 的极小 GPT 验证有无 cache 的输出逐 token 一致，并测量生成速度。
 
 > **训练时一句话的 $$T$$ 个 token 进入模型，为什么一次前向就能得到 $$T$$ 个训练信号？推理时为什么前面的 token 不用重算？**
 
@@ -97,15 +97,15 @@ flowchart TB
 
 ### 03. 手搓 GPT（上）：nanoGPT model.py 逐行解析
 
-把《Transformer 长什么样》的结构与《一个 token 的旅程》的数据流落到 Karpathy 的 nanoGPT `model.py`：拆解 Q/K/V 合并投影、多头变形、mask、残差、初始化、生成与权重加载，并对照 HuggingFace GPT-2。
+先建一个 332 个参数的小模型，把训练、推理和生成都跑一遍，再逐行读 Karpathy 的 nanoGPT `model.py`，看《Transformer 长什么样》的结构与《一个 token 的旅程》的数据流各落在哪几行：拆解 Q/K/V 合并投影、多头变形、mask、残差、初始化、生成与权重加载，并对照 HuggingFace GPT-2。
 
 > **一个能加载 GPT-2 权重、能训练、能生成的 Transformer，最少需要写哪些东西？**
 
-实践：运行 `nanogpt_walkthrough.py`，逐项对拍 vendored nanoGPT 与 HuggingFace 的输出。
+实践：先照第二章建模型、训练 300 步，再运行 `nanogpt_walkthrough.py`，逐项对拍 vendored nanoGPT 与 HuggingFace 的输出。
 
 ### 04. 手搓 GPT（下）：nanoGPT train.py 与训一个会续写的模型
 
-从文本预处理、随机窗口采样一路读到训练循环、梯度累积、优化器、checkpoint 与 DDP。用莎士比亚文本训练小模型，观察 loss 与生成结果，再改变层数，比较参数量、速度和验证 loss。
+先用三条命令在莎士比亚剧本上训出一个会续写的小模型，再写一个 31 行的最小训练循环，然后逐块读 `train.py` 在它上面加了什么：数据、取 batch、学习率、梯度累积、checkpoint 与 DDP。最后改变层数，比较参数量、速度和验证 loss。
 
 > **从一个 1.1 MB 的文本文件到一个能续写它的模型，中间每一步的代码在哪、为什么那样写？把层数从 4 改到 2 或 8，loss 和速度各会怎样？**
 
@@ -120,7 +120,7 @@ flowchart TB
 - 了解矩阵乘法的形状规则、内积、softmax 与交叉熵；相关概念会在文中用到。
 - 会读基本 Python 与 PyTorch 代码，能看懂 `nn.Linear`、`torch.matmul` 和 `softmax` 的调用。
 
-不要求见过 Transformer 结构图、训练过模型、了解具体的位置编码或 attention 方法、写过 CUDA，也不需要 GPU。正文中的代码可以在 CPU 上运行；[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)的训练实验在一台 MacBook 上约需 7 分钟。
+不要求见过 Transformer 结构图、训练过模型、了解具体的位置编码或 attention 方法、写过 CUDA，也不需要 GPU。正文中的代码可以在 CPU 上运行；[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)的训练实验也可以在笔记本上跑。
 
 ## 章节目录
 

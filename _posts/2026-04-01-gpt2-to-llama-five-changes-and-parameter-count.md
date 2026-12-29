@@ -116,7 +116,7 @@ Table: 本文的章节安排
 
 ## 二、五处改动，每一处为什么
 
-decoder-only 的整体结构、残差流为什么把所有子层锁在宽度 $$d$$、pre-norm 为什么比 post-norm 好训，《Transformer 原理与实现》的[《Transformer 长什么样》在「残差连接与 LayerNorm」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#八残差连接与-layernorm让几十层能训)已经讲过，GPT-2 就是 pre-norm，这些在 Llama 里都没变。下面只讲变了的五处，每一处回答三个问题：GPT-2 的做法有什么问题、新做法怎么解决、代价（参数、算量、工程）是什么。
+decoder-only 的整体结构、残差流为什么把所有子层锁在宽度 $$d$$、pre-norm 为什么比 post-norm 好训，《Transformer 原理与实现》的[《Transformer 长什么样》在「残差连接与 LayerNorm」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#六残差连接与-layernorm让几十层能训)已经讲过，GPT-2 就是 pre-norm，这些在 Llama 里都没变。下面只讲变了的五处，每一处回答三个问题：GPT-2 的做法有什么问题、新做法怎么解决、代价（参数、算量、工程）是什么。
 
 GPT-2 small 和 Llama-3-8B 的一层并排放，五处改动标在各自落到的部件上：
 
@@ -192,7 +192,7 @@ $$
 
 ### 2. 位置表 → RoPE
 
-**GPT-2 的问题。** GPT-2 的位置信息来自一张学出来的表 `wpe`，形状 $$[1024, 768]$$：第 $$i$$ 个位置查第 $$i$$ 行加到 token 向量上（[《Transformer 长什么样》的「位置 embedding」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#五位置-embedding告诉模型这是第几个-token)）。表有几行，模型就最多能处理多长的上下文；第 1025 个位置没有对应的行，想加长只能扩表再训。而且它给的是**绝对**位置，「猫追狗」出现在第 3 个词还是第 300 个词，模型看到的是两组不同的向量，"相隔 2 个词"这种相对关系要靠模型自己从数据里学。
+**GPT-2 的问题。** GPT-2 的位置信息来自一张学出来的表 `wpe`，形状 $$[1024, 768]$$：第 $$i$$ 个位置查第 $$i$$ 行加到 token 向量上（[《Transformer 长什么样》的「位置 embedding」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#四位置-embedding告诉模型这是第几个-token)）。表有几行，模型就最多能处理多长的上下文；第 1025 个位置没有对应的行，想加长只能扩表再训。而且它给的是**绝对**位置，「猫追狗」出现在第 3 个词还是第 300 个词，模型看到的是两组不同的向量，"相隔 2 个词"这种相对关系要靠模型自己从数据里学。
 
 **RoPE 怎么做。** 对照本章开头的结构图：GPT-2 的位置在最下面的输入处加进来，Llama 的位置在每层 attention 里、Q 和 K 投影出来之后才进来。RoPE（Su 等 2021）不再往输入上加位置向量，而是在每层 attention 里，把 Q、K 向量的每两维看成一个平面上的点，按位置 $$i$$ 旋转角度 $$i\theta_j$$（不同的两维用不同的频率 $$\theta_j$$）。两个旋转过的向量做点积时，结果只和角度差 $$(i - j)\theta$$ 有关——**相对位置直接出现在 attention 分数里**，不需要模型去学。
 
@@ -250,7 +250,54 @@ $$
 
 Table: SwiGLU 一个中间通道的手算：gate 分支决定 up 分支放行多少
 
-同一个 `up` 值 3，放行多少由 `gate` 分支说了算：这就是「两条投影相乘」。两种 FFN 的矩阵个数与形状对照如下，左边是 GPT-2 small，右边是 Llama-3-8B：
+同一个 `up` 值 3，放行多少由 `gate` 分支说了算：这就是「两条投影相乘」。
+
+再把两种写法放在同一个输入上完整算一遍。取 $$d = 2$$、中间层 4 维，输入 $$x = (1, -1)$$，两边共用 $$W_{up}$$、$$W_{down}$$，SwiGLU 多一个 $$W_{gate}$$：
+
+$$
+W_{up} = \begin{pmatrix} 1 & -1 & 1 & 0 \\ 0 & 1 & 1 & -1 \end{pmatrix},\quad
+W_{gate} = \begin{pmatrix} 2 & 0 & 1 & -1 \\ 0 & 1 & 1 & 1 \end{pmatrix},\quad
+W_{down} = \begin{pmatrix} 1 & 0 \\ 0 & 1 \\ 1 & 1 \\ 0 & -1 \end{pmatrix}
+$$
+
+```mermaid
+%% 图：同一个输入 x = (1, −1) 走两种 FFN：每个方框算出的数
+flowchart LR
+    subgraph OLD["GPT-2 的写法"]
+        direction TB
+        A0["x = (1, −1)"] --> A1["<b>乘 $$W_{\text{up}}$$</b><br/>u = (1, −2, 0, 1)"]
+        A1 --> A2["<b>GELU</b><br/>(0.84, −0.05, 0, 0.84)"]
+        A2 --> A3["<b>乘 $$W_{\text{down}}$$</b><br/>(0.84, −0.89)"]
+    end
+    subgraph NEW["Llama 的写法"]
+        direction TB
+        B0["x = (1, −1)"] --> B1["<b>乘 $$W_{\text{gate}}$$</b><br/>g = (2, −1, 0, −2)"]
+        B0 --> B2["<b>乘 $$W_{\text{up}}$$</b><br/>u = (1, −2, 0, 1)"]
+        B1 --> B5["<b>SiLU</b><br/>(1.76, −0.27, 0, −0.24)"]
+        B5 --> B3["<b>逐元素相乘</b><br/>(1.76, 0.54, 0, −0.24)"]
+        B2 --> B3
+        B3 --> B4["<b>乘 $$W_{\text{down}}$$</b><br/>(1.76, 0.78)"]
+    end
+    OLD ~~~ NEW
+```
+
+中间那几个方框的输出都是 4 个数，每个数对应一个中间单元：
+
+| 中间单元 | 「乘 $$W_{\text{up}}$$」的输出 $$u$$ | GPT-2「GELU」的输出 | 「乘 $$W_{\text{gate}}$$」的输出 $$g$$ | 「SiLU」的输出 | Llama「逐元素相乘」的输出 |
+|---|---:|---:|---:|---:|---:|
+| 第 1 个 | 1 | 0.84 | 2 | 1.76 | 1.76 × 1 = 1.76 |
+| 第 2 个 | −2 | −0.05 | −1 | −0.27 | −0.27 × (−2) = 0.54 |
+| 第 3 个 | 0 | 0 | 0 | 0 | 0 |
+| 第 4 个 | 1 | 0.84 | −2 | −0.24 | −0.24 × 1 = −0.24 |
+
+Table: 四个中间单元在两种写法下的值：第 1、4 个单元的 u 相同，GPT-2 的输出相同，Llama 的输出不同
+
+**说明**：
+
+- **GELU 和 SiLU 是同一类东西**：逐元素的激活函数，没有参数。$$W_{\text{gate}}$$ 不是激活函数，是多出来的第三个矩阵。
+- **差别在一个单元的输出由几个数决定**。GPT-2 只看 $$u$$：第 1、4 个单元的 $$u$$ 都是 1，输出都是 0.84。Llama 看 $$u$$ 和 $$g$$ 两个数：这两个单元的 $$u$$ 相同，$$g$$ 一个是 2、一个是 −2，输出一个是 1.76、一个是 −0.24。$$g$$ 由另一个矩阵 $$W_{\text{gate}}$$ 算出，$$u$$ 通过多少、变不变号，由 $$g$$ 决定。
+
+两种 FFN 的矩阵个数与形状对照如下，左边是 GPT-2 small，右边是 Llama-3-8B：
 
 ```mermaid
 %% 图：GELU 两矩阵 FFN（GPT-2 small）与 SwiGLU 三矩阵 FFN（Llama-3-8B）的矩阵形状对照
@@ -624,6 +671,19 @@ for i in range(s):                              # 第 i 个 token 在看
 
 大多数模型满足 $$n_h \cdot d_{head} = d$$，即 head 是把 $$d$$ 均分。Llama-3-8B：$$32 \times 128 = 4096 = d$$；70B：$$64 \times 128 = 8192 = d$$。但这不是必然的，DeepSeek-V3 的 $$n_h \cdot d_{head} = 128 \times 128 = 16384 \ne 7168$$，所以正式的公式要用 $$n_h d_{head}$$ 而不是 $$d$$。
 
+把四个模型的取法放在一起看：
+
+| 模型 | $$d$$ | Q 的头数 × 每头维度 | K、V 的头数 | $$W_Q$$ | $$W_K, W_V$$ | $$W_O$$ |
+|---|---:|---|---:|---|---|---|
+| 原论文 base | 512 | 8 × 64 = 512 | 8 | 512 × 512 | 512 × 512 | 512 × 512 |
+| GPT-2 small | 768 | 12 × 64 = 768 | 12 | 768 × 768 | 768 × 768 | 768 × 768 |
+| Llama-3-8B | 4096 | 32 × 128 = 4096 | 8 | 4096 × 4096 | 4096 × 1024 | 4096 × 4096 |
+| Gemma 7B | 3072 | 16 × 256 = 4096 | 16 | 3072 × 4096 | 3072 × 4096 | 4096 × 3072 |
+
+Table: 四个模型里 attention 四个矩阵的形状（按各模型公开的 config.json 计算）
+
+Gemma 7B 的每头维度是 256，16 个头合起来 4096 维，比 $$d = 3072$$ 宽，四个矩阵都不是方阵。
+
 `config.json` 里通常没有 `head_dim` 字段，`transformers` 的默认是 $$d_{head} = d / n_h$$。近期模型有的显式写出 `head_dim`，读 config 时要检查。
 
 为什么 $$d_{head}$$ 几乎总是 128（Llama 2/3、Mistral、Qwen2.5、DeepSeek-V3 的 V 均如此，少数模型用 64 或 256）？从模型侧看，$$d_{head}$$ 是每个 head 做点积的维度，太小则单个 head 的表达能力不够，太大则 head 数太少。从系统侧看，attention kernel 把一个 head 的 Q、K、V 分块装进 SM 的共享内存，$$d_{head}$$ 决定了每个 tile 的宽度：128 个 BF16 恰好是 256 字节，与 Tensor Core 的 MMA（matrix multiply-accumulate，矩阵乘加） 指令形状和共享内存的 bank 宽度对齐得很好；FlashAttention 一类 kernel 对 64 和 128 做了专门调优，$$d_{head} = 256$$ 时共享内存压力翻倍、可用的分块策略变少。这是模型超参数与 kernel 实现互相迁就的一个典型例子：一旦主流 kernel 围绕 128 优化，新模型就倾向于沿用 128。
@@ -714,7 +774,6 @@ Table: 各模型 embedding + lm_head 的参数占比
 **词表越大，每个 token 编码的文本越多。** 128K 词表的 tokenizer 平均每个 token 对应的字符数比 32K 词表多约 15%（Llama 3 报告的数字），同一段文本的 token 数减少，prefill 和 decode 的总步数随之减少。对以 token 计价的推理服务而言，这是一个"隐形"的效率提升。
 
 训练时 lm_head 输出的 logits 是 `[batch, seq, V]` 的 FP32 张量，$$V = 128256$$ 时每个 token 512 KB，8K 序列、batch 1 就是 4 GB——这是训练显存里经常被忽视的一块，也是很多框架把 lm_head 与 cross-entropy 融合、分块计算的原因。
-
 
 ### 5. 公式
 
@@ -1014,7 +1073,7 @@ class LlamaDecoderLayer(nn.Module):
         return hidden_states
 ```
 
-这是 pre-norm 结构（[《Transformer 长什么样》的「残差连接与 LayerNorm」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#八残差连接与-layernorm让几十层能训)）的逐字翻译：两个 RMSNorm（`input_layernorm`、`post_attention_layernorm`，名字里的 "layernorm" 是历史遗留，实际是 RMSNorm），两条残差。
+这是 pre-norm 结构（[《Transformer 长什么样》的「残差连接与 LayerNorm」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#六残差连接与-layernorm让几十层能训)）的逐字翻译：两个 RMSNorm（`input_layernorm`、`post_attention_layernorm`，名字里的 "layernorm" 是历史遗留，实际是 RMSNorm），两条残差。
 
 ```python title="LlamaModel 与 LlamaForCausalLM"
 class LlamaModel(LlamaPreTrainedModel):
@@ -1061,7 +1120,6 @@ import json
 import sys
 from dataclasses import dataclass
 
-
 @dataclass
 class ModelConfig:
     name: str
@@ -1074,10 +1132,8 @@ class ModelConfig:
     vocab: int
     tie_embeddings: bool = False
 
-
 LLAMA3_8B = ModelConfig("Llama-3-8B", 4096, 32, 32, 8, 128, 14336, 128256)
 LLAMA3_70B = ModelConfig("Llama-3-70B", 8192, 80, 64, 8, 128, 28672, 128256)
-
 
 @dataclass
 class GPU:
@@ -1086,10 +1142,8 @@ class GPU:
     bandwidth: float   # bytes/s
     bf16_flops: float  # FLOP/s
 
-
 H100 = GPU("H100 SXM", 80e9, 3.35e12, 989e12)
 A100 = GPU("A100 80GB", 80e9, 2.0e12, 312e12)
-
 
 def param_count(cfg: ModelConfig) -> dict:
     """返回逐组件参数量（单位：个）。键的顺序即打印顺序。"""
@@ -1125,14 +1179,12 @@ def param_count(cfg: ModelConfig) -> dict:
         "total": total,
     }
 
-
 def fmt(n: int) -> str:
     if n >= 1e9:
         return f"{n / 1e9:.3f}B"
     if n >= 1e6:
         return f"{n / 1e6:.2f}M"
     return f"{n:,}"
-
 
 def print_table(cfg: ModelConfig) -> None:
     p = param_count(cfg)
@@ -1147,7 +1199,6 @@ def print_table(cfg: ModelConfig) -> None:
             share = ""  # 单个投影矩阵不算全局占比，避免表格噪音
         print(f"{k:<18}{fmt(v):>14}{v:>18,}{share:>9}")
     print()
-
 
 def from_config_json(path: str) -> ModelConfig:
     with open(path) as f:
@@ -1164,7 +1215,6 @@ def from_config_json(path: str) -> ModelConfig:
         vocab=c["vocab_size"],
         tie_embeddings=c.get("tie_word_embeddings", False),
     )
-
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
@@ -1349,7 +1399,6 @@ DeepSeek-V3 一列里 MLA 的 187M 由[《Attention 变体与 KV cache》](/atte
    prefill：$$m = 4096$$，$$[4096, 4096] \times [4096, 4096]$$；decode：$$m = B = 32$$，$$[32, 4096] \times [4096, 4096]$$。同一个矩阵，$$m$$ 差 128 倍——[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)的 Roofline 上两种完全不同的工作点。
 
    </details>
-
 
 [^q0]: **变了五处，每一处都能从 `config.json` 的字段认出来。** ① 归一化从 LayerNorm 换成 RMSNorm（`rms_norm_eps`），去掉减均值和 $$\beta$$，省一次均值统计。② 位置从 1024 行的位置表换成 RoPE（`rope_theta`），相对位置直接进入 attention 分数，位置不再占参数，也没有行数上限。③ FFN 从 GELU 两矩阵换成 SwiGLU 三矩阵（`hidden_act: silu`、`intermediate_size: 14336`），门控在等参数比较里损失更低，中间宽度按三矩阵重定为 $$3.5d$$。④ attention 从 MHA 换成 GQA（`num_key_value_heads: 8`），32 个 Q 头共用 8 组 K/V，每 token 的 KV 数值个数降到四分之一。⑤ 所有投影去掉 bias（`attention_bias: false`），GEMM 更简单，PaLM 报告训练更稳。同一套读法适用于别的模型：Qwen3-235B-A22B 的 `num_key_value_heads: 4` 对 `num_attention_heads: 64` 是 GQA，`num_experts: 128`、`num_experts_per_tok: 8` 是 MoE，`rope_theta: 1000000` 是调大 base 的 RoPE。详见[第二章](#二五处改动每一处为什么)与[第三章](#三读配置把路线图落到-configjson-上)。
 [^q1]: **逐项对应，能算到个位。** 从 `config.json` 读七个数——$$L$$、$$d$$、$$d_{ff}$$、$$n_h$$、$$n_{kv}$$、$$d_{head}$$、$$V$$——代入 $$N = L[d(2d + 2d_{kv}) + 3 d \cdot d_{ff} + 2d] + 2Vd + d$$（$$d_{kv} = n_{kv} d_{head}$$；lm_head 与 embedding 不共享时是 $$2Vd$$），Llama-3-8B 算出 8,030,261,248、Llama-3-70B 算出 70,553,706,496（[第四章](#四参数量从-configjson-到-803b)）。五处改动在这条公式里各有位置：RMSNorm 是每层的 $$2d$$，可忽略；RoPE 让位置表那一项消失；SwiGLU 是 $$3 d \cdot d_{ff}$$，占层内约 80%；GQA 把 K/V 投影从 $$2d^2$$ 降到 $$2 d \cdot d_{kv}$$，Llama-3-8B 全模型少 805M；去 bias 少掉的是每层 43,008 个、全模型约 1.4M，不到万分之二。embedding + lm_head 的 $$2Vd$$ 在 8B 上占 13%、70B 上占 3%。这些矩阵在源码里的名字见[第五章](#五对照-transformers-的-modeling_llamapy)。

@@ -6,10 +6,10 @@ subtitle: "Transformer Principles and Implementation: Series Recap and Self-Test
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
 date: 2026-03-30 20:00:00
-updated: 2026-11-23
+updated: 2026-12-29
 ---
 
-四篇正文沿着一条线，从静态结构走到一个训得出来的 GPT：[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)把 GPT-2 small 的每个方框打开，用 $$d = 4$$、3 个 token 的例子手算 attention；[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)让一个 token 在训练、prefill 与 decode 三种形态里流过这些方框，解释一次前向的 $$T$$ 个训练信号和 KV cache；[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)把这两篇的图落到 nanoGPT `model.py` 的 330 行，并与 HuggingFace GPT-2 对拍；[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)读 `train.py`，在一台 MacBook 上把 0.8M 参数的模型训到能续写莎士比亚，再改层数看后果。四篇合起来，是[《Transformer 原理与实现：从论文到手搓 GPT-2》](/transformer-and-llm-structure-implementation-and-evolution.html)总纲里那条「图 → 数据流 → 代码 → 训练」的路径。
+四篇正文沿着一条线，从静态结构走到一个训得出来的 GPT：[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)把 GPT-2 small 的每个方框打开，用 $$d = 4$$、3 个 token 的例子手算 attention；[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)让一个 token 在训练、prefill 与 decode 三种形态里流过这些方框，解释一次前向的 $$T$$ 个训练信号和 KV cache；[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)把这两篇的图落到 nanoGPT `model.py` 的 330 行，并与 HuggingFace GPT-2 对拍；[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)先用三条命令把 0.8M 参数的模型训到能续写莎士比亚，再写一个 31 行的最小训练循环，逐块读 `train.py` 在它上面加了什么，最后改层数看后果。四篇合起来，是[《Transformer 原理与实现：从论文到手搓 GPT-2》](/transformer-and-llm-structure-implementation-and-evolution.html)总纲里那条「图 → 数据流 → 代码 → 训练」的路径。
 
 本文不讲新内容，做三件事：把四篇压成一张表与四段回顾，把贯穿四篇的几条线拎出来，再给一套通关自测。各篇末尾的自测检验的是「这一篇读懂了没有」，这里检验的是「四篇能不能连起来用」：拿到一个 `config.json` 能不能数出参数、画出形状；拿到一段公式能不能指出它在 `model.py` 的哪一行；拿到一份训练日志能不能判断它正不正常。
 
@@ -21,10 +21,10 @@ updated: 2026-11-23
 
 | 篇 | 回答的问题 | 一句话结论 | 必记 |
 |---|---|---|---|
-| [01 Transformer 长什么样](/transformer-architecture-from-a-sentence-to-the-next-token.html) | 原始 Transformer 的 encoder-decoder 如何变成 GPT-2 的 decoder-only？编号到词表上的概率分布经过哪些运算？ | 六种部件，只有 attention 让 token 交流；GPT 去掉 encoder 与 cross-attention，参考内容拼进输入 | $$\text{softmax}(QK^\top/\sqrt d + M)V$$<br/>打分沿特征维求和、加权沿 token 维求和<br/>FFN 占一层 2/3（4.72M 对 2.36M）<br/>GPT-2 small 124,439,808 个参数 |
+| [01 Transformer 长什么样](/transformer-architecture-from-a-sentence-to-the-next-token.html) | 编号要经过哪些运算才变成下一个 token 的概率分布？少了其中一个部件会怎样？ | 六种部件，只有 attention 让 token 交流，知识主要从 FFN 的参数里取；GPT 去掉 encoder 与 cross-attention，参考内容拼进输入 | $$\text{softmax}(QK^\top/\sqrt d + M)V$$<br/>打分沿特征维求和、加权沿 token 维求和<br/>FFN 占一层 2/3（4.72M 对 2.36M）<br/>GPT-2 small 124,439,808 个参数 |
 | [02 一个 token 的旅程](/transformer-token-journey-training-and-inference.html) | 为什么一次前向有 $$T$$ 个训练信号？推理时为什么前面的 token 不用重算？ | causal mask + teacher forcing；旧 token 的 K、V 不随新 token 变，算一次存进 KV cache | 随机初始化 loss ≈ $$\ln V$$<br/>decode 一步读权重 0.12 ms、计算 0.0008 ms（GPT-2 small、A100，峰值粗算）<br/>步末 1,024 token 时，KV 读写：B=1 约 0.019 ms，B=32 约 0.604 ms<br/>Llama-3-8B 8K 训练激活约 41 GiB（不含 $$[h, T, T]$$ 表）<br/>KV cache 128 KiB / token |
 | [03 手搓 GPT（上）](/nanogpt-model-py-line-by-line.html) | 能加载 GPT-2 权重、能训能生成的 Transformer 最少写哪些东西？ | 结构不到 90 行；`GPT` 类其余部分是周边；与 HF 对拍相对差 $$9 \times 10^{-5}$$ | `c_attn` 一次算 QKV<br/>`c_proj` 初始化除 $$\sqrt{2L}$$（$$L = 12$$ 时 0.0041）<br/>推理只算最后位置的 lm_head（省 99.9%）<br/>每 token 855M FLOPs（前向 + 反向） |
-| [04 手搓 GPT（下）](/nanogpt-train-py-and-training-a-model-that-writes.html) | 1.1 MB 文本到会续写的模型，每一步代码在哪、为什么那样写？层数从 4 改到 2 或 8，loss 和速度怎样？ | 参数与每步耗时随层数线性增长，loss 收益递减 | 每次迭代 491,520 token<br/>val loss 4.17 → 1.66（0.8M 参数、2000 步、7 分钟）<br/>2 / 4 / 8 层 val 1.82 / 1.66 / 1.59 |
+| [04 手搓 GPT（下）](/nanogpt-train-py-and-training-a-model-that-writes.html) | 1.1 MB 文本到会续写的模型，每一步代码在哪、为什么那样写？层数从 4 改到 2 或 8，loss 和速度怎样？ | 参数与每步耗时随层数线性增长；训练量不够时，加层几乎不降 loss | 每次迭代 491,520 token<br/>val loss 4.17 → 1.92（0.8M 参数、2000 步）<br/>2 / 4 / 8 层 val 1.926 / 1.919 / 1.910 |
 
 Table: 四篇正文的问题、结论与必记
 
@@ -44,18 +44,18 @@ Table: 本文的章节安排
 
 ### 1. 第一篇：Transformer 长什么样：从一句话到下一个 token
 
-**核心问题**：原始 Transformer 的 encoder-decoder 如何变成 GPT-2 的 decoder-only？一个 token 的编号进入 GPT-2，到词表上的概率分布出来，又经过哪些运算？
+**核心问题**：GPT-2 里，一个 token 的编号要经过哪些运算，才变成下一个 token 的概率分布？少了其中任何一个部件会怎样？
 
-**结论**：[原始 Transformer](https://arxiv.org/html/1706.03762v4) 是为机器翻译设计的 encoder-decoder（base 配置各 6 层、$$d_{\text{model}} = 512$$、8 头、$$d_{\text{ff}} = 2048$$）：encoder 用不加 mask 的双向 self-attention 读源句，decoder 用 causal self-attention 生成目标句，并通过 cross-attention（Q 来自 decoder，K、V 来自 encoder 输出）读源句。GPT-2 去掉 encoder，cross-attention 随之消失，要参考的内容直接拼进输入，由 causal self-attention 读取；LayerNorm 也从子层之后挪到子层之前（pre-norm）。
-
-进入 GPT-2 后经过六种部件：
+**结论**：编号经过六种部件：
 
 1. token embedding 查表，把编号变成 768 维向量（等价于 one-hot 乘矩阵，不算矩阵乘的 FLOPs）。
-2. 位置 embedding：attention 是集合运算，打乱输入顺序只会让输出跟着换位置，所以位置必须显式给——GPT-2 加一张 1024 行的位置表，Llama 用 RoPE 在打分前按位置旋转 $$q$$、$$k$$，分数只依赖位置差。
-3. attention：query 与所有 key 打分、除 $$\sqrt{d}$$ 防 softmax 饱和、causal mask 禁止看未来、softmax 得权重、加权求和 value；它是**唯一让 token 之间交流的地方**。多头是把投影结果切成 $$h$$ 段、每段单独做 softmax，换成了一个不同的函数，但打分与加权的 FLOPs 不变，只多一个 $$W_O$$。
-4. FFN：逐 token「放大到 $$4d$$ → GELU → 压回」，提供非线性，占一层参数的 2/3。
+2. attention：query 与所有 key 打分、除 $$\sqrt{d}$$ 防 softmax 饱和、causal mask 禁止看未来、softmax 得权重、加权求和 value；它是**唯一让 token 之间交流的地方**。多头是把投影结果切成 $$h$$ 段、每段单独做 softmax，换成了一个不同的函数，但打分与加权的 FLOPs 不变，只多一个 $$W_O$$。
+3. 位置 embedding：attention 是集合运算，打乱输入顺序只会让输出跟着换位置，所以位置必须显式给——GPT-2 加一张 1024 行的位置表，Llama 用 RoPE 在打分前按位置旋转 $$q$$、$$k$$，分数只依赖位置差。
+4. FFN：token 的向量取得知识的主要地方。attention 只能搬运输入里已有的信息，训练时学到的知识主要存在 FFN 的参数里，向量与 key（$$W_1$$ 的列）对上时，value（$$W_2$$ 的行）就加进向量。做法是逐 token「放大到 $$4d$$ → GELU → 压回」，同时提供非线性，占一层参数的 2/3。
 5. 残差 + LayerNorm：残差流让 24 次修正训得动，LayerNorm 让每个子层看到同一尺度的输入；pre-norm 的主干只有一连串「+」，代价是末尾多一次 `ln_f`。
 6. lm_head：与 embedding 表共享权重，第 $$v$$ 个词的 logit 就是最后的向量与 embedding 表第 $$v$$ 行的内积。
+
+这个结构的来历：[原始 Transformer](https://arxiv.org/html/1706.03762v4) 是为机器翻译设计的 encoder-decoder（base 配置各 6 层、$$d_{\text{model}} = 512$$、8 头、$$d_{\text{ff}} = 2048$$）：encoder 用不加 mask 的双向 self-attention 读源句，decoder 用 causal self-attention 生成目标句，并通过 cross-attention（Q 来自 decoder，K、V 来自 encoder 输出）读源句。GPT-2 去掉 encoder，cross-attention 随之消失，要参考的内容直接拼进输入，由 causal self-attention 读取；LayerNorm 也从子层之后挪到子层之前（pre-norm）。
 
 encoder-only（BERT）、decoder-only（GPT）、encoder-decoder（T5 / BART）是三条路线；decoder-only 成为主流有几种常见解释（训练目标与生成方式一致、所有任务共用一个输入接口），不是定论。
 
@@ -76,7 +76,7 @@ encoder-only（BERT）、decoder-only（GPT）、encoder-decoder（T5 / BART）�
 
 **结论**：训练线：$$T + 1$$ 个连续 token → 输入与右移一位的目标 → 一次前向 $$[B, T, V]$$ → $$B \times T$$ 个交叉熵取平均 → 反向沿原路 → AdamW。**causal mask** 让位置 $$i$$ 只用前文（与推理时只有前文的情形一致），**teacher forcing** 让每个位置的输入用真实文本、不用模型自己上一步的预测（位置之间不互相等待，可并行），所以一段 $$T$$ 个 token = $$T$$ 个样本，成本只是一次前向；代价是模型训练时没见过自己的错误（exposure bias）。反向过 attention 时，梯度沿注意力权重回传到被关注的 token：正向被关注得多，反向拿到的梯度就多。反向要用前向的中间量，所以激活值必须保存到反向结束，大小与 $$B \times T$$ 成正比。
 
-推理线：prefill 同训练前向、只用最后位置（决定 TTFT），decode 每步一个 token（决定 TPOT）。decode 读一遍全部权重只算 1 个 token，所以是访存密集；prefill 读同样多的权重算 $$T$$ 个 token，是计算密集。causal 结构下旧 token 的 K、V 不随新 token 改变——追加一个 token 后，有 mask 时前三行输出一个数都不变，无 mask 时全变——所以算一次存进 KV cache，每步只算新 token 的 Q、K、V 并追加。省的是计算，花的是显存。
+推理线：生成是一个循环，每圈抽 1 个 token、接到末尾；聊天也是这个循环，模型在补全一份对话剧本。朴素做法每圈重算整段，旧 token 的 K、V 却不变，KV cache 省的就是这一部分。prefill 同训练前向、只用最后位置（决定 TTFT），decode 每步一个 token（决定 TPOT）。decode 读一遍全部权重只算 1 个 token，所以是访存密集；prefill 读同样多的权重算 $$T$$ 个 token，是计算密集。causal 结构下旧 token 的 K、V 不随新 token 改变——追加一个 token 后，有 mask 时前三行输出一个数都不变，无 mask 时全变——所以算一次存进 KV cache，每步只算新 token 的 Q、K、V 并追加。省的是计算，花的是显存。
 
 **必记**：
 
@@ -93,7 +93,7 @@ encoder-only（BERT）、decoder-only（GPT）、encoder-decoder（T5 / BART）�
 
 **核心问题**：一个能加载 GPT-2 权重、能训练、能生成的 Transformer，最少需要写哪些东西？nanoGPT 的每一行分别在实现《Transformer 长什么样》《一个 token 的旅程》里的哪个方框、哪一步？
 
-**结论**：330 行、6 个类，结构本身（`LayerNorm` + `CausalSelfAttention` + `MLP` + `Block`）不到 90 行。
+**结论**：330 行、6 个类，结构本身（`LayerNorm` + `CausalSelfAttention` + `MLP` + `Block`）不到 90 行。一个 332 个参数的小模型就能把两种前向和生成都跑一遍，训练 300 步后能背出 The cat sat on a mat；把[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)手算用的玩具权重装进去，算出的 on 同样是 0.47。
 
 1. `CausalSelfAttention`：Q、K、V 合成一个 $$d \to 3d$$ 的 `c_attn` 一次算完再 `split`；`view` + `transpose` 把头换到第 1 维以便批量矩阵乘（`view` 只换读法，不动数据）；有 SDPA 走融合 kernel，否则手写五行（打分缩放、mask、softmax、dropout、加权）；拼回去要 `contiguous()`；mask 叫 `bias` 是为了和 checkpoint 键名一致。
 2. `GPT.__init__`：`ModuleDict` 让键名与 HF 一致；`wte.weight = lm_head.weight` 共享省 31% 参数；所有权重 $$\mathcal N(0, 0.02^2)$$，写回残差流的 `c_proj` 再除 $$\sqrt{2L}$$，让 $$2L$$ 次相加后方差不涨。
@@ -108,7 +108,7 @@ encoder-only（BERT）、decoder-only（GPT）、encoder-decoder（T5 / BART）�
 - `get_num_params()` 默认扣 `wpe`：123.65M；加回 124.44M。`vocab_size = 50304` 是 50257 向上取到 64 的倍数。
 - $$L = 12$$ 时 `c_proj` 标准差 $$0.02 / \sqrt{24} = 0.0041$$；不缩放，24 份写回后残差流标准差是一份的 4.9 倍。
 - lm_head 对 1024 个位置全算要 79 GFLOPs，推理只算最后一个位置省 99.9%。
-- logits $$(2.0, 1.0, 0.5, 0.0, -1.0)$$：$$\tau = 1$$ 时最大者 0.56、$$\tau = 0.5$$ 时 0.83、$$\tau = 2$$ 时 0.38，top-k = 2 时 0.73。
+- logits $$(2.0, 1.0, 0.5, 0.0, -1.0)$$：$$\tau = 1$$ 时最大者 0.56、$$\tau = 0.5$$ 时 0.83、$$\tau = 2$$ 时 0.37，top-k = 2 时 0.73。
 - 每 token FLOPs：$$6N = 742$$M + attention 打分与加权 113M = 855M；默认配置一次迭代 $$4.2 \times 10^{14}$$ FLOPs，一张 A100 跑满要 1.35 s，实测 3.4 s 即 MFU 40%。
 - Llama 相对 GPT-2 只改五处：RMSNorm、RoPE、SwiGLU、GQA、去 bias（lm_head 不共享）。
 
@@ -122,22 +122,22 @@ encoder-only（BERT）、decoder-only（GPT）、encoder-decoder（T5 / BART）�
 
 1. 数据：`prepare.py` 字符级分词成 `uint16` 的 `train.bin` / `val.bin`（9 : 1）+ `meta.pkl`，词表大小 65 由数据决定。
 2. 配置：`train.py` 的 33 个全局变量默认是 GPT-2 small 的复现配方，`configurator.py` 用 `exec` 让每个变量都能 `--name=value` 覆盖。
-3. 取数：`get_batch` 用 `memmap` + 随机窗口 + `stack`（连续）造 `x` 与右移一位的 `y`，没有 epoch。
+3. 取数：`get_batch` 用 `memmap` + 随机窗口 + `stack`（连续）造 `x` 与右移一位的 `y`，没有 epoch；另一种取法是顺序切段，每个 token 恰好用一次。微调的样本长短不一，要补 padding，补的位置不算 loss。
 4. 模型：三种来源（从零 / 续训强制结构一致 / GPT-2 权重），再包 GradScaler（仅 fp16）、优化器、`compile`、DDP 四层。
 5. 循环每步：设 lr（warmup + cosine）→ 到点评估、存 checkpoint 六样 → $$k$$ 个 micro-batch 累积（loss ÷ $$k$$、预取下一批、DDP 只在最后一步同步）→ unscale + 裁剪 → step → zero_grad → 日志与 MFU。
 
-实跑 0.8M 参数 2000 步 7 分钟，loss $$\ln 65 = 4.17 \to 1.66$$（最后一次评估在 step 1750），输出有莎士比亚格式；train / val 从 1000 步起拉开。改层数：参数与每步耗时线性增长，loss 收益递减。
+实跑 0.8M 参数 2000 步，val loss 从 $$\ln 65 = 4.17$$ 降到 1.92，在 8 核 CPU 上用时 75 秒；输出有剧本的格式，单词对一半，意思不通。改层数：参数与每步耗时大致线性增长，val loss 几乎不变，因为 2000 步只把训练集看了 1.5 遍，限制 loss 的是训练量。
 
 **必记**：
 
 - 默认配置每次迭代 $$40 \times 12 \times 1024 = 491{,}520$$ token；8 卡时每卡累积 5 次，总量不变。
-- `get_lr` 默认取值：`it = 0` 时 $$3.0 \times 10^{-7}$$、999 时 $$3.0 \times 10^{-4}$$、2000 时峰值 $$6.0 \times 10^{-4}$$、301000 时 $$3.3 \times 10^{-4}$$、600000 时 $$6.0 \times 10^{-5}$$。实跑只覆盖了 `max_iters` 和 `lr_decay_iters`，`warmup_iters` 仍是 2000，所以那 2000 步全部在 warmup 里。
+- `get_lr` 默认取值：`it = 0` 时 $$3.0 \times 10^{-7}$$、999 时 $$3.0 \times 10^{-4}$$、2000 时峰值 $$6.0 \times 10^{-4}$$、301000 时 $$3.3 \times 10^{-4}$$、600000 时 $$6.0 \times 10^{-5}$$。实跑加载了 `config/train_shakespeare_char.py`：`warmup_iters = 100`、峰值 $$10^{-3}$$、最低 $$10^{-4}$$，2000 步里前 100 步升、后 1900 步按 cosine 降。漏掉这个配置文件，2000 步会全部落在默认的 warmup 里。
 - fp16 最小正数约 $$6 \times 10^{-8}$$；GradScaler 默认乘 $$2^{16}$$，$$10^{-8}$$ 的梯度变成 $$6.6 \times 10^{-4}$$ 才存得下。
-- 2 / 4 / 8 层：参数 0.40 / 0.80 / 1.58M，step 1750 的 val loss 1.82 / 1.66 / 1.59，每步耗时约 0.5× / 1× / 2×；每加一层多 0.20M。
+- 2 / 4 / 8 层：参数 0.40 / 0.80 / 1.58M，每加一层多 0.20M；step 2000 的 val loss 1.926 / 1.919 / 1.910，每步耗时 0.54× / 1× / 1.80×。
 - checkpoint 六样：model、optimizer、model_args、iter_num、best_val_loss、config。
-- MFU：实跑每次迭代 40 个 768 token 的 micro-batch，共 30,720 token，按公式 0.14%（日志平滑后 0.20%）；分母仍按 A100 的 312 TFLOP/s 算，主因是小 micro-batch 让 MPS 上 launch-bound。
+- 实跑每次迭代只有 1 个 micro-batch，$$12 \times 64 = 768$$ 个 token。日志里的 MFU 以 A100 的 312 TFLOP/s 为分母，换成别的机器，这个百分比不代表那台机器的利用率。
 
-**常见误解**：「不除累积步数只是 loss 尺度不同」（等价于学习率放大 $$k$$ 倍）；「续训不需要优化器状态」（动量从零重估，前几百步抖）；「更深总是更好」（同样 7 分钟，2 层能跑 4000 步、8 层只能跑 1000 步）；「梯度裁剪是每个张量各自裁到 1」（裁的是全部梯度合起来的范数，方向不变）。
+**常见误解**：「不除累积步数等于学习率放大 $$k$$ 倍」（只对 SGD 成立；AdamW 的改动量几乎不变，但梯度总范数大了 $$k$$ 倍，会被误裁）；「续训不需要优化器状态」（动量从零重估，前几百步抖）；「更深总是更好」（训练量没跟上时加层几乎没有用：参数多 4 倍，val loss 只低 0.016，每步慢 3.3 倍）；「梯度裁剪是每个张量各自裁到 1」（裁的是全部梯度合起来的范数，方向不变）。
 
 ## 三、贯穿全系列的几条线
 
@@ -150,7 +150,7 @@ encoder-only（BERT）、decoder-only（GPT）、encoder-decoder（T5 / BART）�
 | 01 | `attention_by_hand.py` | 一个 attention 头的六步 | `F.scaled_dot_product_attention`，差 $$6 \times 10^{-8}$$ |
 | 02 | `token_journey.py` | 极小 GPT（16 词、8 维、2 层）+ KV cache | 有 / 无 cache 逐 token 一致；loss ≈ $$\ln 16$$ |
 | 03 | nanoGPT `model.py` | 真实尺寸的结构、权重加载、生成 | HF GPT-2 logits，相对差 $$9 \times 10^{-5}$$ |
-| 04 | nanoGPT `train.py` | 数据、训练循环、checkpoint、DDP | 一次真实训练：4.17 → 1.66，2 / 4 / 8 层对比 |
+| 04 | nanoGPT `train.py` | 数据、训练循环、checkpoint、DDP | 一次真实训练：4.17 → 1.92，2 / 4 / 8 层对比 |
 
 Table: 四篇的代码线：每一站加了什么、用什么验证
 
@@ -186,7 +186,7 @@ Table: 训练与推理两条线在四篇里的落点
 
 1. **参数**：每层 $$12d^2 + 13d$$（attention $$4d^2 + 4d$$、FFN $$8d^2 + 5d$$、两个 LayerNorm $$4d$$），加 `wte`、`wpe`、`ln_f`；GPT-2 small 124,439,808，莎士比亚模型每层 0.20M。
 2. **算量**：每 token $$6N + 12LHQT$$，GPT-2 small 855M；乘每次迭代的 token 数、除以时间与峰值，就是 MFU。
-3. **显存**：训练是激活值，与 $$B \times T$$ 成正比（Llama-3-8B 8K 41 GiB）；推理是 KV cache，与 token 数成正比（128 KiB / token）。
+3. **显存**：训练里随数据增长的是激活值，与 $$B \times T$$ 成正比（Llama-3-8B 8K 41 GiB）；推理是 KV cache，与 token 数成正比（128 KiB / token）。
 
 ## 四、常见误区
 
@@ -197,11 +197,11 @@ Table: 训练与推理两条线在四篇里的落点
 | 多头比单头多算很多 | $$h \times 2T^2 d_h = 2T^2 d$$ | 只多一个 $$W_O$$ 和 $$h$$ 倍的权重表 | [《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html) |
 | 推理就是训练时的前向 | decode 的输入是 $$[B, 1]$$，靠 cache 而不是重算 | 训练、prefill、decode 是三种形态，decode 瓶颈在访存 | [《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html) |
 | KV cache 也要存 Q | 旧 token 的 Q 之后没人再用 | 只存 K、V，每层每 token 一份 | [《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html) |
-| 训练显存的大头是参数 | 反向要用的激活值与 $$B \times T$$ 成正比 | Llama-3-8B 8K：激活 41 GiB、朴素权重表再 128 GiB，参数 16 GB | [《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html) |
+| 训练显存主要是参数 | 优化器状态、激活值、梯度都比参数大，其中激活值随 $$B \times T$$ 增长 | Llama-3-8B、8K、$$B = 1$$：优化器状态 96 GB、激活值 41 GiB、梯度 32 GB，参数只有 16 GB | [《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html) |
 | 三个独立的 Q/K/V Linear 与 `c_attn` 不等价 | 宽矩阵横着切开就是三个矩阵 | 合并只为一次 GEMM 更快 | [《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html) |
 | 推理时 lm_head 也要算全部位置 | 下一个 token 只要最后一个分布 | 只算 `x[:, [-1], :]`，1024 个位置时省 79 GFLOPs 的 99.9% | [《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html) |
-| 梯度累积不除步数只是 loss 尺度不同 | `.grad` 在 $$k$$ 个 micro-batch 上累加 | 不除等价于学习率放大 $$k$$ 倍 | [《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html) |
-| 加深模型总是更好 | 层串行，每步耗时随层数线性增长 | 同样时间内深模型步数更少，loss 收益递减、更易过拟合小数据 | [《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html) |
+| 梯度累积时 loss 不除步数，等于学习率放大 $$k$$ 倍 | 只对 SGD 成立。AdamW 会除以梯度自己的大小，改动量几乎不变 | AdamW 下受影响的是梯度裁剪：总范数大了 $$k$$ 倍，本来不用裁的梯度也被裁 | [《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html) |
+| 加深模型总是更好 | 层串行，每步耗时随层数线性增长 | 模型大小和训练量要一起加：只训 2000 步时，2、4、8 层的 val loss 只差 0.016，每步耗时却差 3.3 倍 | [《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html) |
 
 Table: 常见误区与正确说法
 
@@ -237,7 +237,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   无 cache：第 $$k$$ 步算 $$500 + k$$ 个位置，$$\sum_{k=1}^{500}(500 + k) = 250{,}000 + 125{,}250 = 375{,}250$$。有 cache：prefill 500 + decode 500 = 1000。差 375 倍；只比 decode 阶段则是 375,250 对 500。[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)实测用的是 prompt 256、生成 256，位置数相差 192 倍，只快 7.9 倍：模型很小，一次前向的耗时大部分是每次调用的固定开销。
+   无 cache：第 $$k$$ 步算 $$500 + k$$ 个位置，$$\sum_{k=1}^{500}(500 + k) = 250{,}000 + 125{,}250 = 375{,}250$$。有 cache：prefill 500 + decode 500 = 1000。差 375 倍；只比 decode 阶段则是 375,250 对 500。[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)实测用的是 prompt 256、生成 256，位置数相差 192 倍，只快 4.2 倍：模型很小，一次前向的耗时大部分是每次调用的固定开销。
 
    </details>
 
@@ -265,11 +265,11 @@ Table: 常见误区与正确说法
 
    </details>
 
-8. [《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)的默认学习率配置下，`it = 151500` 时学习率是多少？《手搓 GPT（下）》的莎士比亚实跑（`max_iters = lr_decay_iters = 2000`，其余默认）第 1000 步的学习率又是多少，为什么？
+8. [《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)的默认学习率配置下，`it = 151500` 时学习率是多少？《手搓 GPT（下）》的莎士比亚实跑（`warmup_iters = 100`、`lr_decay_iters = 2000`、峰值 $$10^{-3}$$、最低 $$10^{-4}$$）第 1000 步的学习率又是多少？
 
    <details markdown="1"><summary>答案</summary>
 
-   `decay_ratio` $$= (151500 - 2000) / (600000 - 2000) = 0.25$$，`coeff` $$= 0.5 \times (1 + \cos(\pi/4)) = 0.854$$，学习率 $$= 6 \times 10^{-5} + 0.854 \times 5.4 \times 10^{-4} \approx 5.2 \times 10^{-4}$$。实跑的 `warmup_iters` 仍是默认 2000，2000 步全在 warmup：第 1000 步是 $$6 \times 10^{-4} \times 1001 / 2001 \approx 3.0 \times 10^{-4}$$，cosine 那段没有出现。
+   `decay_ratio` $$= (151500 - 2000) / (600000 - 2000) = 0.25$$，`coeff` $$= 0.5 \times (1 + \cos(\pi/4)) = 0.854$$，学习率 $$= 6 \times 10^{-5} + 0.854 \times 5.4 \times 10^{-4} \approx 5.2 \times 10^{-4}$$。实跑的第 1000 步已经过了 warmup：`decay_ratio` $$= (1000 - 100) / (2000 - 100) = 0.474$$，`coeff` $$= 0.541$$，学习率 $$= 10^{-4} + 0.541 \times 9 \times 10^{-4} \approx 5.9 \times 10^{-4}$$。
 
    </details>
 
@@ -347,7 +347,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 存每层每个 token 的 K、V，形状 $$[B, h_{kv}, T, d_h]$$，不存 Q；(2) 成立的前提是 causal：旧 token 的 $$x$$ 只依赖前文，新 token 不改变它们的 K、V，一层层往上都成立；(3) 省的是 decode 每步重算整段，500 + 500 的例子里前向位置从 375,250 降到 1000，实测 256 + 256 快 7.9 倍；(4) 花的是显存，Llama-3-8B 128 KiB / token，8K 上下文 1 GiB；(5) 有 / 无 cache 输出必须逐 token 一致，这是验证实现的方法。
+   **答案要点**：(1) 存每层每个 token 的 K、V，形状 $$[B, h_{kv}, T, d_h]$$，不存 Q；(2) 成立的前提是 causal：旧 token 的 $$x$$ 只依赖前文，新 token 不改变它们的 K、V，一层层往上都成立；(3) 省的是 decode 每步重算整段，500 + 500 的例子里前向位置从 375,250 降到 1000，实测 256 + 256 快 4.2 倍；(4) 花的是显存，Llama-3-8B 128 KiB / token，8K 上下文 1 GiB；(5) 有 / 无 cache 输出必须逐 token 一致，这是验证实现的方法。
    **追问方向**：双向模型为什么不能用；GQA 怎样把 KV 头从 32 减到 8 省 4 倍；decode 为什么访存密集（读一遍权重只算一个 token）。
    **好答案与一般答案的区别**：一般答案说「缓存之前算过的结果」；好答案说清为什么只有 causal 模型能缓存、为什么不存 Q，并能按层数 × 2 × KV 头 × 维度 × 字节当场算出大小。
 
@@ -387,8 +387,8 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) step 0 loss ≈ $$\ln V$$（65 字符 4.17、GPT-2 词表 10.8），偏离说明初始化或 loss 实现有问题；(2) 学习率曲线符合 warmup + cosine——注意 `warmup_iters` 比 `max_iters` 还长时整段都在 warmup；(3) train / val 的差距：莎士比亚模型从 1000 步起拉开（1.50 / 1.66），是过拟合的信号；(4) 梯度累积时 loss 除以步数、梯度裁剪到总范数 1.0；(5) 每次迭代的 token 数与 MFU：GPT-2 small 在 A100 上 40% 正常，MPS 上小 micro-batch 只有 0.2% 是 launch-bound；(6) 生成样本：格式先对，词义后来。
-   **追问方向**：val loss 1.66 对应多少候选（$$e^{1.66} \approx 5.3$$）；续训时为什么要读回优化器状态；loss spike 怎么处理。
+   **答案要点**：(1) step 0 loss ≈ $$\ln V$$（65 字符 4.17、GPT-2 词表 10.8），偏离说明初始化或 loss 实现有问题；(2) 学习率曲线符合 warmup + cosine——`warmup_iters` 比 `max_iters` 还长时整段都在 warmup；(3) train / val 的差距：val 停住不降、train 还在降，是过拟合的信号；莎士比亚实跑 2000 步时差 0.12，但 val 还在降，不算；(4) 梯度累积时 loss 除以步数、梯度裁剪到总范数 1.0；(5) 每次迭代的 token 数与 MFU：nanoGPT 的分母是 A100 的峰值，换了机器要先换分母；(6) 生成样本：格式先对，词义后来。
+   **追问方向**：val loss 1.92 对应多少候选（$$e^{1.92} \approx 6.8$$）；续训时为什么要读回优化器状态；loss spike 怎么处理。
    **好答案与一般答案的区别**：一般答案说「看 loss 降不降」；好答案给出每个数字的期望值，并能说出偏离时先查哪一行代码。
 
    </details>
@@ -409,7 +409,7 @@ Table: 常见误区与正确说法
 |---|---|
 | 读过 | 能说出四篇各讲什么<br/>知道六种部件、teacher forcing、KV cache、prefill / decode、`c_attn`、梯度累积这些名词 |
 | 掌握 | A 组能不翻书算出 8 题以上<br/>B 组能说出每题用了哪几篇的什么<br/>拿到一个 `config.json` 能数出参数、报出每一站的形状；能在 `model.py` / `train.py` 里指出每个公式在哪一行 |
-| 能教人 | C 组每题能给出全部要点并预判追问<br/>能解释几个反直觉结论为什么成立：参数主要在 FFN、mask 不给位置、多头不增加 FLOPs、KV cache 只对 causal 模型成立、训练显存的大头是激活、更深不一定更好 |
+| 能教人 | C 组每题能给出全部要点并预判追问<br/>能解释几个反直觉结论为什么成立：参数主要在 FFN、mask 不给位置、多头不增加 FLOPs、KV cache 只对 causal 模型成立、训练时参数反而是显存里最小的一项、更深不一定更好 |
 
 Table: 掌握程度的判据
 
@@ -430,8 +430,8 @@ Table: 掌握程度的判据
 
 回到总纲：[《Transformer 原理与实现：从论文到手搓 GPT-2》](/transformer-and-llm-structure-implementation-and-evolution.html)。
 
-[^q0]: 四篇各一个核心问题，即总纲分章导读里的四问：GPT-2 的 decoder-only 结构从原始 encoder-decoder 怎么来、一个编号经过哪六种部件变成词表上的分布（[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)）；为什么一次前向有 $$T$$ 个训练信号、为什么推理时旧 token 不用重算（[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)：causal mask + teacher forcing，KV cache）；能加载 GPT-2 权重、能训能生成的 Transformer 最少写哪些东西（[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)：四个类不到 90 行，加 `GPT` 的周边）；从 1.1 MB 文本到会续写的模型每一步代码在哪、改层数会怎样（[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)：参数与耗时线性、loss 收益递减）。详见[第二章](#二逐篇回顾)。
+[^q0]: 四篇各一个核心问题，即总纲分章导读里的四问：一个编号经过哪六种部件变成词表上的分布、少了哪个会怎样（[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)）；为什么一次前向有 $$T$$ 个训练信号、为什么推理时旧 token 不用重算（[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)：causal mask + teacher forcing，KV cache）；能加载 GPT-2 权重、能训能生成的 Transformer 最少写哪些东西（[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)：四个类不到 90 行，加 `GPT` 的周边）；从 1.1 MB 文本到会续写的模型每一步代码在哪、改层数会怎样（[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)：参数与耗时线性增长，训练量不够时 loss 几乎不变）。详见[第二章](#二逐篇回顾)。
 
-[^q1]: $$\text{softmax}(QK^\top/\sqrt d + M)V$$，打分沿特征维、加权沿 token 维求和；$$d = 4$$ 手算 t2 权重 $$(0.27, 0.27, 0.45)$$；FFN 占一层 2/3；GPT-2 small 124,439,808（nanoGPT 报 123.65M）；随机初始化 loss ≈ $$\ln V$$（2.78 / 10.8 / 4.17）；decode 一步读权重 0.12 ms、算 0.0008 ms（B=1）；步末长度 1,024 时 KV 读写 0.019 ms（B=1）或 0.604 ms（B=32），均为峰值粗算；KV cache Llama-3-8B 128 KiB / token、快 7.9 倍；Llama-3-8B 8K 训练激活 41 GiB + 朴素权重表 128 GiB；HF 对拍 $$9 \times 10^{-5}$$；`c_proj` 除 $$\sqrt{2L}$$（0.0041）；每 token 855M FLOPs；每次迭代 491,520 token；val loss 4.17 → 1.66；2 / 4 / 8 层 1.82 / 1.66 / 1.59。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
+[^q1]: $$\text{softmax}(QK^\top/\sqrt d + M)V$$，打分沿特征维、加权沿 token 维求和；$$d = 4$$ 手算 t2 权重 $$(0.27, 0.27, 0.45)$$；FFN 占一层 2/3；GPT-2 small 124,439,808（nanoGPT 报 123.65M）；随机初始化 loss ≈ $$\ln V$$（2.78 / 10.8 / 4.17）；decode 一步读权重 0.12 ms、算 0.0008 ms（B=1）；步末长度 1,024 时 KV 读写 0.019 ms（B=1）或 0.604 ms（B=32），均为峰值粗算；KV cache Llama-3-8B 128 KiB / token、快 4.2 倍；Llama-3-8B 8K 训练激活 41 GiB + 朴素权重表 128 GiB；HF 对拍 $$9 \times 10^{-5}$$；`c_proj` 除 $$\sqrt{2L}$$（0.0041）；每 token 855M FLOPs；每次迭代 491,520 token；莎士比亚实跑的 val loss 从 4.17 降到 1.92；2 / 4 / 8 层几乎一样。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
 
 [^q2]: 用第五章的自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 7 道面试题（每题说出一半以上要点）；D 组的表给出「读过 / 掌握 / 能教人」三级的表现。详见[第五章](#五通关自测)。

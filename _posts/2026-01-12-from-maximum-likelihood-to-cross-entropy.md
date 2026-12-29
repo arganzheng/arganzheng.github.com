@@ -5,7 +5,7 @@ title: "算法工程师的数学（05）：从最大似然到交叉熵——第�
 subtitle: "From Maximum Likelihood to Cross-Entropy: The First Loss You Should Be Able to Derive"
 tags: [AI, LLM, Math]
 catalog: true
-updated: 2026-09-30
+updated: 2026-12-29
 ---
 
 训练日志里跳动的那个数字——loss 从 11 降到 2 点几——是什么？它从哪来？为什么是那个公式？这一篇给出完整的答案：从[《概率入门》](/probability-basics-language-model-as-conditional-distribution.html)"语言模型是条件分布"的定义出发，用一个自然的原则（**让训练数据出现的概率最大**），三步推出它。这三步是后面所有 loss 的模板：SFT、奖励模型、DPO 都是同一个式子换一个概率。然后讲模型是怎么把一堆实数变成概率的（softmax），以及温度、top-k、top-p 在这个分布上做了什么。
@@ -291,7 +291,7 @@ loss 是 mask 为 1 的 3 个位置的 $$-\log p$$ 之和**除以 3**——不�
 
 Table: 几个模型的词表大小与初始 loss
 
-所以 Llama-3 的训练曲线应该从 **11.8 附近**开始往下走。这不是理论上的说法：《Transformer 原理与实现》的《手搓 GPT（下）》在 MacBook 上训过一个字符级的莎士比亚模型，词表 65 个字符，$$\ln 65 = 4.174$$——它的日志第一行是 `step 0: train loss 4.1676, val loss 4.1649`：
+所以 Llama-3 的训练曲线应该从 **11.8 附近**开始往下走。这不是理论上的说法：《Transformer 原理与实现》的《手搓 GPT（下）》训过一个字符级的莎士比亚模型，词表 65 个字符，$$\ln 65 = 4.174$$——它的日志第一行是 `step 0: train loss 4.1697, val loss 4.1662`：
 
 ![左：nanoGPT 莎士比亚的真实训练曲线，从 ln 65 = 4.17 开始；右：同一个小模型的四种情况——正常、输出层权重放大 20 倍、输入泄漏了目标、一半目标是 pad 且算进 loss](/img/in-post/math-05-lnv-and-bugs.svg)
 
@@ -449,30 +449,33 @@ $$\tau < 1$$ 保守、重复；$$\tau > 1$$ 多样、易出错（1.5 时已经�
 下面是《Transformer 原理与实现》的《手搓 GPT（下）》那次训练的原始输出（nanoGPT，字符级莎士比亚，$$V = 65$$，0.8M 参数）：
 
 ```text title="nanoGPT 字符级莎士比亚的原始训练日志"
-step 0: train loss 4.1676, val loss 4.1649
-step 250: train loss 2.8491, val loss 2.8662
-step 500: train loss 2.3961, val loss 2.4026
-  ...
-step 1500: train loss 1.5555, val loss 1.7179
-step 1750: train loss 1.4989, val loss 1.6616
+step 0: train loss 4.1697, val loss 4.1662
+step 250: train loss 2.4388, val loss 2.4442
+step 500: train loss 2.3078, val loss 2.3220
+step 750: train loss 2.1494, val loss 2.1700
+step 1000: train loss 2.0254, val loss 2.0919
+step 1250: train loss 1.9426, val loss 2.0193
+step 1500: train loss 1.8771, val loss 1.9706
+step 1750: train loss 1.8292, val loss 1.9374
+step 2000: train loss 1.7959, val loss 1.9189
 ```
 
 **说明**：
 
 | step | val loss | 困惑度 $$e^{\text{loss}}$$ | bits/char | 含义 |
 |---:|---:|---:|---:|---|
-| 0 | 4.165 | 64.4 | 6.01 | $$\approx \ln 65 = 4.17$$：均匀乱猜，"65 选 1"。初始化正常、loss 没算错 |
-| 750 | 2.166 | 8.7 | 3.12 | 像是在 8.7 个等可能的字符里猜；每个字符约 3 bit |
-| 1750 | 1.662 | 5.3 | 2.40 | 像是在 5.3 个字符里猜；train 1.499 < val 1.662，差 0.16——开始轻微过拟合 |
+| 0 | 4.166 | 64.5 | 6.01 | $$\approx \ln 65 = 4.17$$：均匀乱猜，"65 选 1"。初始化正常、loss 没算错 |
+| 750 | 2.170 | 8.8 | 3.13 | 像是在 8.8 个等可能的字符里猜；每个字符约 3 bit |
+| 2000 | 1.919 | 6.8 | 2.77 | 像是在 6.8 个字符里猜；train 1.796 < val 1.919，差 0.12，但 val 还在降 |
 
 Table: 一条 nanoGPT 训练日志的三行与它们的含义
 
 **四个读法**：
 
-1. **困惑度**（perplexity，PPL）$$= e^{\text{loss}}$$，读作"模型在每个位置像是在 PPL 个等可能的选项里猜"。从 64 猜到 5，是这次训练做的全部事情。《熵、交叉熵与 KL》给它信息论的定义。
-2. **bits/char** $$= \text{loss} / \ln 2$$。2.4 bit/字符——作为对比，英文文本用 gzip 压缩约 2–2.5 bit/字符，好的大模型能到 1 bit 以下。**语言模型就是压缩器**，loss 就是压缩率。
-3. **train 与 val 的差距**：前 500 步两条线重合（模型还没能力记住训练集），之后 train 持续低于 val 且差距拉大——模型开始记住训练集特有的东西。这个规模的数据（1M 字符）配 0.8M 参数，继续训会过拟合；《LLM 时代的经典机器学习》的[《什么是学习》](/what-is-learning-splits-generalization-and-bias-variance.html)讲划分与泛化的判据。
-4. **下降速度**：前 250 步从 4.17 掉到 2.85（每步 0.005），后 250 步从 1.72 掉到 1.66（每步 0.0002）——loss 曲线几乎总是这个形状：先快后慢，双对数坐标上近似直线（[《统计推断与拟合》](/statistical-inference-and-fitting-scaling-laws.html)的幂律）。
+1. **困惑度**（perplexity，PPL）$$= e^{\text{loss}}$$，读作"模型在每个位置像是在 PPL 个等可能的选项里猜"。从 64 猜到 7，是这次训练做的全部事情。《熵、交叉熵与 KL》给它信息论的定义。
+2. **bits/char** $$= \text{loss} / \ln 2$$。2.8 bit/字符——作为对比，英文文本用 gzip 压缩约 2–2.5 bit/字符，好的大模型能到 1 bit 以下。**语言模型就是压缩器**，loss 就是压缩率。
+3. **train 与 val 的差距**：前 750 步两条线几乎重合，之后 train 持续低于 val 且差距慢慢拉大：模型开始学到一些训练集特有的东西。这时 val 也还在降，不算过拟合；哪天 val 停住甚至回升、train 还在降，才是过拟合。《LLM 时代的经典机器学习》的[《什么是学习》](/what-is-learning-splits-generalization-and-bias-variance.html)讲划分与泛化的判据。
+4. **下降速度**：前 250 步从 4.17 掉到 2.44（每步 0.007），最后 250 步从 1.94 掉到 1.92（每步 0.0001）——loss 曲线几乎总是这个形状：先快后慢，双对数坐标上近似直线（[《统计推断与拟合》](/statistical-inference-and-fitting-scaling-laws.html)的幂律）。
 
 拿到任何一条训练日志，先问这四个问题：首步是不是 $$\ln V$$ 上下？降到了几个"等可能选项"？train 与 val 差多少？下降是不是在放缓？
 
@@ -482,7 +485,7 @@ Table: 一条 nanoGPT 训练日志的三行与它们的含义
 - **语言模型是会看上下文的骰子**：一句话的概率 = 逐位置"真实下一个 token 的概率"相乘（链式法则）。3 个 token 的玩具模型上，$$\theta_1$$ 让训练句出现的概率是 $$\theta_2$$ 的 11 倍，就选 $$\theta_1$$。
 - **三步推出 loss**：取对数 → 取负 → 除以 token 数，得到**每 token 负对数似然** $$-\frac{1}{T}\sum_t \log p_\theta(x_t \mid x_{<t})$$；它就是**交叉熵**（真实分布 one-hot 时交叉熵只剩这一项）；$$-\log p$$ 是"被真实答案惊到多少"；单位 nat，1 nat = 1.44 bit，bit 是"猜数字要问几个问题"。
 - **同一个模板**：SFT 只对回答部分求和（26 个 token 里只有 3 个算 loss，分母是 3）；奖励模型把概率换成 $$\sigma(r_w - r_l)$$，分不出好坏时 loss 是 $$\ln 2$$；DPO 再换一次；分类换成真实类别的概率。读新 loss 先问"什么概率进了 $$-\log$$"。
-- **从头训的初始 loss ≈ $$\ln V$$**（莎士比亚 65 字符是 4.17，nanoGPT 实测 4.1676；Llama-3 是 11.8）。远大于它是初始化太大（×20 后首步 25）；很快远低于应有水平是数据泄漏（输入 = 目标，loss → 0.06）或 loss 算错（pad 算进 loss，被拉低一半）。微调不适用这条检查。
+- **从头训的初始 loss ≈ $$\ln V$$**（莎士比亚 65 字符是 4.17，nanoGPT 实测 4.1697；Llama-3 是 11.8）。远大于它是初始化太大（×20 后首步 25）；很快远低于应有水平是数据泄漏（输入 = 目标，loss → 0.06）或 loss 算错（pad 算进 loss，被拉低一半）。微调不适用这条检查。
 - **softmax** $$p_j = e^{z_j} / \sum_k e^{z_k}$$：指数让一切为正并放大差距；保序、差值决定比值、平移不变；实现上减最大值防溢出（$$(1000, 1001, 999)$$ 直接算是 NaN）；FlashAttention 的在线 softmax 靠的就是平移不变。GPT-2 在确定位置把 96.6% 押在一个 token 上，在开放位置第一名只有 8.5%。
 - **温度**缩放 logits 的差：$$\tau \to 0$$ 是 greedy，$$\tau = 1.5$$ 时 GPT-2 已不成句；**top-p** 自适应（开放位置留 1503 个、确定位置留 1 个），**top-k** 不看分布形状。同一个模型不同采样设置是不同的分布——评测必须固定它们。
 - **读日志**：PPL $$= e^{\text{loss}}$$ 是"在几个等可能选项里猜"；bits/char 是压缩率；train–val 差距是过拟合的信号；下降先快后慢。
@@ -550,4 +553,4 @@ Table: 一条 nanoGPT 训练日志的三行与它们的含义
 配套代码：[`math-for-ai/05_mle_to_cross_entropy.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/math-for-ai/05_mle_to_cross_entropy.py)——硬币似然曲线、玩具语言模型、下溢演示、softmax 对拍与溢出、nanoGPT 首步 loss 与三种 bug、GPT-2 上的温度 / top-k / top-p、Qwen2.5 chat 模板的 loss mask、奖励模型曲线、读日志；本文全部图与数字由它生成，输出在 `expected/`。
 
 [^q0]: 能。最大似然要让训练集出现的概率 $$\prod_t p_\theta(x_t \mid x_{<t})$$ 最大；取对数变乘为加；取负、除以 token 数，得到每 token 负对数似然 $$-\frac{1}{T}\sum_t \log p_\theta(x_t \mid x_{<t})$$——真实分布是 one-hot 时它就是交叉熵。详见[第二章](#二先从一个硬币说起)到[第四章](#四三步推出-loss)。
-[^q1]: $$\approx \ln V$$：随机初始化的模型对词表近似均匀，每个 token 的概率约 $$1/V$$，负对数就是 $$\ln V$$——Llama-3 的 128 K 词表是 11.8，本系列的 65 字符莎士比亚小模型是 4.17（nanoGPT 实测首步 4.1676）。远大于它是初始化尺度太大，远小于它是数据泄漏或 loss 算错。详见[第六章](#六一个立刻能用的数字)。
+[^q1]: $$\approx \ln V$$：随机初始化的模型对词表近似均匀，每个 token 的概率约 $$1/V$$，负对数就是 $$\ln V$$——Llama-3 的 128 K 词表是 11.8，本系列的 65 字符莎士比亚小模型是 4.17（nanoGPT 实测首步 4.1697）。远大于它是初始化尺度太大，远小于它是数据泄漏或 loss 算错。详见[第六章](#六一个立刻能用的数字)。

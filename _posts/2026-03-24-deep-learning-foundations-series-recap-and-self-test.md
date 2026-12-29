@@ -6,7 +6,7 @@ subtitle: "Deep Learning Foundations: Series Recap and Final Self-Test"
 tags: [AI, Deep Learning, LLM]
 catalog: true
 date: 2026-03-24 20:00:00
-updated: 2026-11-23
+updated: 2026-12-29
 ---
 
 十篇正文回答了一个问题：**一个几十层甚至上百层的网络，为什么能训、什么时候不能训、训不动的时候该看哪个数字**。[《深度模型演进史》](/evolution-of-deep-models-from-perceptron-to-transformer.html)用三起两落的时间线串起阈值单元、感知机、反向传播、CNN、Embedding、RNN、attention 与 Transformer，也用 XOR 区分“能表示”与“能学会”；[《损失函数》](/loss-functions-from-mse-to-dpo.html)把「好」写成一个可求导的数，第三至第七篇是训练动力学——反向传播写出梯度，激活函数改变梯度，初始化 / 归一化 / 残差稳定深层，优化器定步长，正则化讨论泛化；后三篇分别讲视觉、表示与序列结构。十篇合起来，是 Transformer 组件的来历，也是读预训练技术报告中训练配方的公式出处。
@@ -81,7 +81,7 @@ Table: 十篇的核心问题、结论与必记公式
 | 篇 | 案例 | 记住的一个数 | 原论文图 |
 |---|---|---|---|
 | 一 | XOR：感知机、ADALINE 与两层 MLP | AND 第 6 轮零误分<br/>XOR 最少 3 次误分，权重状态自第 2 轮起周期 1（输出 `(2, 1)`）<br/>H=4 20/20 | 时间线与 XOR 决策边界 / 训练曲线 |
-| 二 | MNIST 三个对照：MSE vs CE、focal vs CE、label smoothing 校准 | CE 94.50% 对 MSE 91.40%<br/>少数类召回 7.4% → 21.6%<br/>ECE 0.96% → 13.00% | — |
+| 二 | MNIST 四个实验：MSE vs CE、focal vs CE、label smoothing 校准、噪声图上的概率 | CE 94.50% 对 MSE 91.40%<br/>少数类召回 7.4% → 21.6%<br/>ECE 0.96% → 13.00%<br/>噪声图最大概率平均约 0.7 | — |
 | 三 | MNIST，120 行 NumPy 从零 | 15 个 epoch 97.6%，错 239 张 | — |
 | 四 | 20 层 MLP 六种激活函数，三 seed | sigmoid 10.64%，SiLU 92.88%<br/>多数结果区间重叠 | 六种激活函数与导数曲线 |
 | 五 | 64 层 MLP 的七种接法 | 只有 Pre-Norm 在 lr 0.05 / 0.005 下都能训 | Xiong 2020 Post-LN vs Pre-LN |
@@ -89,7 +89,7 @@ Table: 十篇的核心问题、结论与必记公式
 | 七 | 1,000 张图的过拟合<br/>宽度扫描 | 测试 loss 0.40 → 0.55 而准确率不动<br/>double descent 尖峰在宽度 8–16 | Srivastava 2014 dropout<br/>Nakkiran 2019 |
 | 八 | 复现 LeNet-5 | 61,706 个参数、5 个 epoch、0.82% | LeNet-5、AlexNet、VGG 表、ResNet 残差块 / bottleneck、ViT |
 | 九 | 完整 text8 上的 skip-gram negative sampling | 17,005,207 词、71,290 词表、subsampling 后 5,597,324 词<br/>100 维、3 epochs、CPU 310 秒 | Word2Vec / negative sampling |
-| 十 | 字符级 LSTM 写莎士比亚 | 与 nanoGPT 同预算 val 1.71 vs 1.66 | Graves 2013 展开 RNN / LSTM 细胞<br/>Sutskever 2014<br/>Bahdanau 2015 结构与对齐 |
+| 十 | 字符级 LSTM 写莎士比亚 | 与 nanoGPT 用同样多的数据，val 1.71 vs 1.92，LSTM 更好 | Graves 2013 展开 RNN / LSTM 细胞<br/>Sutskever 2014<br/>Bahdanau 2015 结构与对齐 |
 
 Table: 十个案例与原论文图一览
 

@@ -5,7 +5,7 @@ title: "算法工程师的数学（07）：导数、梯度与链式法则——s
 subtitle: "Derivatives, Gradients and the Chain Rule: The Softmax Gradient and the Policy Gradient"
 tags: [AI, LLM, Math]
 catalog: true
-updated: 2026-09-30
+updated: 2026-12-29
 ---
 
 前两篇给了目标：交叉熵、KL、DPO 的 loss。这一篇讲**怎么让参数朝着目标变好**——求导，然后往导数的反方向走一小步。全部工具只有三件：导数（一个数变一点，函数变多少）、梯度（很多个数一起变时的导数）、链式法则（复合函数的导数是局部导数的乘积）。用它们推两个后面反复出现的结果：softmax + 交叉熵的梯度是 $$p - y$$（简洁到令人怀疑），以及目标是期望时的梯度——策略梯度，RL 的全部算法都建立在它上面。两个结果之间讲用梯度更新参数的最简单方法与学习率，以及求带约束的极值用的拉格朗日乘子。
@@ -516,7 +516,7 @@ Table: REINFORCE、PPO、GRPO 的 baseline 来源与更新限制
 
 | | 取值 |
 |---|---|
-| 策略 $$\pi_\theta$$ | 《Transformer 原理与实现》的《手搓 GPT（下）》在 MacBook 上训好的字符级莎士比亚 nanoGPT，0.8M 参数，val loss 1.72 |
+| 策略 $$\pi_\theta$$ | 字符级莎士比亚 nanoGPT，0.8M 参数，结构与《Transformer 原理与实现》的《手搓 GPT（下）》里训的那个相同，但每步读的字符是它的 40 倍，所以起点更低：val loss 1.72 |
 | 一条回答 | 从换行符开始自由生成 63 个字符 |
 | 奖励 $$R$$ | 生成文本里**元音（a e i o u）占字母的比例**——一个可验证、不需要人标注的分数。莎士比亚原文约 0.39 |
 | 算法 | 每步采 $$G = 16$$ 条，优势 = 组内标准化 $$(R_i - \text{mean}) / \text{std}$$（GRPO 的骨架，没有裁剪），loss $$= -\frac{1}{G}\sum_i A_i \sum_t \log\pi_\theta(y_{i,t})$$ |

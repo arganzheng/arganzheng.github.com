@@ -1,0 +1,118 @@
+# 改前 / 改后 for /versions/nanogpt-train-py-and-training-a-model-that-writes/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：先跑通，再写最小循环，然后逐块看 train.py 加了什么"
+    old: main-old.webp
+    new: main-new.webp
+    what: "实跑从第十章提到第二章；新增第三章「最小的训练循环」；读代码的七章按「最小脚本缺什么」重排；DDP、GradScaler、compile、续训集中到第十章。"
+    why: "原来要读完七章工程代码才开始跑，前面看不到训练是什么样；多卡和低精度插在主线中间，单机初学者用不上。"
+  - title: "新增第三章：三十行的最小训练脚本"
+    new: min-new.webp
+    what: "一段可以照抄运行的脚本，后面贴实际输出：训练前的乱码、每 100 步的 loss、训练后的续写。"
+    why: "先看清训练只有五步，再读 336 行的 train.py。输出在本地 CPU 上实跑得到，约 10 秒，重复运行结果相同。"
+  - title: "新增：train.py 的一次迭代，蓝色是五步，橙色是加进去的"
+    new: loopmap-new.webp
+    what: "一张循环图加一张对照表：最小脚本的写法、换大之后的问题、train.py 的做法、行号、哪章展开。"
+    why: "后面每章都从「最小脚本缺什么」讲起，这张图和表是索引。"
+  - title: "改正：准备环境的命令"
+    old: cmd-old.webp
+    new: cmd-new.webp
+    what: "补上 pip install，写明 requests 和 tiktoken。"
+    why: "prepare.py 开头 import requests，sample.py 开头 import tiktoken，少装会直接报错。"
+  - title: "新增图：10 个字符怎样存进 train.bin"
+    new: bin-new.webp
+    what: "字符、编号、文件里的两个字节逐格画出，橙色的 C 从头跟到尾。"
+    why: "原文只有一行编号，看不出 uint16 数组在文件里是什么样。"
+  - title: "从 02 移来：随机起点与顺序切段"
+    new: two-new.webp
+    what: "图、最小代码、对比表都移到 get_batch 一章；补了一句：第二章的 2000 步共取 154 万个 token，约为训练集的 1.5 倍。"
+    why: "这是 get_batch 的取法，放在讲它的一章。"
+  - title: "从 02 移来：微调时的 padding"
+    new: pad-new.webp
+    what: "表、代码、说明移到 get_batch 一章；先讲微调和 padding 是什么；补充 nanoGPT 自己用的是 ignore_index=-1。"
+    why: "原文说补 −100，照着用 nanoGPT 微调会出错：model.py 传的是 −1。"
+  - title: "配置：一段长文改成表和两张列表"
+    old: cfg-old.webp
+    new: cfg-new.webp
+    what: "主要变量的含义、默认值、第二章的取值、在哪章用到列成一张表；覆盖顺序（默认值 → 配置文件 → 命令行）用 block_size 走一遍。"
+    why: "原文把十来个数字和多个外链写在一段里。「六个优化器参数与 GPT-3 论文一致」不准确，max_iters 不是，改为列出一致的四个。"
+  - title: "get_lr：补曲线图，先讲为什么先升后降"
+    old: lr-old.webp
+    new: lr-new.webp
+    what: "新增第二章配置的学习率曲线；原来默认配置的取值表保留在图后面。"
+    why: "原文只写「画过的那条曲线」，要去别的文章看。"
+  - title: "estimate_loss：用实测数字说明为什么要平均"
+    old: jitter-old.webp
+    new: jitter-new.webp
+    what: "同一个模型连取 10 个 batch 的 loss，与 200 个 batch 求平均重复 3 次的结果。"
+    why: "原文只说「抖得厉害」。"
+  - title: "梯度累积与裁剪：补数值图"
+    old: accum-old.webp
+    new: accum-new.webp
+    what: "两个 micro-batch 的梯度逐格画出：除以 2、累加、算总范数、缩小。数字与后面的步进动画相同。"
+    why: "原文用两段文字、两组不同的数。"
+  - title: "改正：「不除相当于学习率翻倍」对 AdamW 不成立"
+    old: adamw-old.webp
+    new: adamw-new.webp
+    what: "改为分开讲：SGD 相当于学习率大 k 倍；AdamW 的改动量几乎不变，受影响的是裁剪。自测第 3 题同步改。"
+    why: "nanoGPT 用的是 AdamW，梯度整体放大会在分子分母里抵消。用小脚本核对过。"
+  - title: "训练循环：先给单机版，多卡和低精度放到第十章"
+    old: loop-old.webp
+    new: loop-new.webp
+    what: "第九章的代码删去 wandb、DDP、MFU 的行；补全的后半段连同步进动画放在第十章第 7 节。checkpoint 的六样内容列成表。"
+    why: "原来一段 95 行代码里夹着多卡和 fp16 的分支，十条说明里有四条与单机无关。"
+  - title: "第十章：GPU、多卡、续训的代码集中讲"
+    old: gpu-old.webp
+    new: gpu-new.webp
+    what: "三种模型来源、续训状态表、autocast 与 GradScaler、compile、pinned memory、DDP 各一节，先讲概念再看代码。解释了第二章开头那条 GradScaler 警告。"
+    why: "原文「机制都在别处讲过」，术语直接用；部分链接指向更靠后的系列。"
+  - title: "离真实模型还差什么：去掉指向更靠后系列的链接"
+    old: gap-old.webp
+    new: gap-new.webp
+    what: "「去哪读」一列换成「为什么要变」，每个环节用一句话讲明。"
+    why: "系列之间只链接更靠前的；没有链接也要让读者知道差在哪、为什么。"
+removed:
+  - item: "训练日志、续写样本、2 / 4 / 8 层的 loss 与耗时，以及由它们得出的结论（MFU 0.2%、1000 步起过拟合、每层 loss 降多少）"
+    status: 合并
+    to: "[第二章](/nanogpt-train-py-and-training-a-model-that-writes.html#二先跑通三条命令训出一个会续写的模型)与[第十一章](/nanogpt-train-py-and-training-a-model-that-writes.html#十一改结构2-层4-层8-层)"
+    why: "原来的命令漏了配置文件：梯度累积是 40、2000 步全在 warmup 里，最后还会报错退出。按改正后的命令重跑，日志、样本、表都换成新的；新结论是这个训练量下加层几乎不降 loss。"
+  - item: "图：2 / 4 / 8 层的 loss 曲线"
+    status: 合并
+    to: "[第十一章](/nanogpt-train-py-and-training-a-model-that-writes.html#十一改结构2-层4-层8-层)"
+    why: "同上，用新数据重画：左边是全程，右边放大后 1000 步。"
+  - item: "总览里的「产物与状态」表（12 行）"
+    status: 挪走
+    to: "[第十章第 2 节](/nanogpt-train-py-and-training-a-model-that-writes.html#2-断点续训能接上什么)"
+    why: "它回答的是续训能接上什么，放在讲续训的地方；读完循环再看才看得懂。"
+  - item: "「train.py 从上到下九块」与行号的对应表"
+    status: 合并
+    to: "[第三章第 3 节](/nanogpt-train-py-and-training-a-model-that-writes.html#3-trainpy-在它上面加了什么)"
+    why: "行号并入「最小脚本缺什么、train.py 怎么做」的表。"
+  - item: "「初始化与 I/O」一章：DDP 判定、随机种子、autocast、TF32"
+    status: 挪走
+    to: "[第十章](/nanogpt-train-py-and-training-a-model-that-writes.html#十为-gpu多卡和续训准备的代码)"
+    why: "单机初学者用不上。"
+  - item: "「四层包装」一章"
+    status: 合并
+    to: "优化器在[第八章](/nanogpt-train-py-and-training-a-model-that-writes.html#1-优化器)，其余三样在[第十章](/nanogpt-train-py-and-training-a-model-that-writes.html#十为-gpu多卡和续训准备的代码)"
+    why: "优化器是每次训练都要的，GradScaler、compile、DDP 不是。"
+  - item: "训练循环里 DDP 与 MFU 的行、步进动画"
+    status: 挪走
+    to: "[第十章第 7 节](/nanogpt-train-py-and-training-a-model-that-writes.html#7-这些代码在循环里的位置)"
+    why: "第九章先看单机版的循环。"
+  - item: "梯度累积的 0.6 / 0.2 数字例子"
+    status: 合并
+    to: "[第八章第 2 节](/nanogpt-train-py-and-training-a-model-that-writes.html#2-梯度累积小-batch-凑成大-batch)"
+    why: "改用与裁剪、动画相同的一组数。"
+  - item: "改层数的三个通用结论"
+    status: 合并
+    to: "[第十一章](/nanogpt-train-py-and-training-a-model-that-writes.html#十一改结构2-层4-层8-层)"
+    why: "与表后的三条说明重复，合成一处。"
+  - item: "最后一表的「去哪读」一列，以及文中指向《现代 LLM 结构》《预训练》《后训练》《大规模训练工程》的链接"
+    status: 删了
+    why: "这些系列排在本系列之后；需要的内容在原处用一两句讲明。"
+  - item: "结尾对《现代 LLM 结构》系列的介绍"
+    status: 删了
+    why: "下一个系列的入口由页面底部的导航给出。"
+  - item: "A100 上 torch.compile 提速 1.3–1.5 倍"
+    status: 删了
+    why: "没有出处，换成 nanoGPT README 给出的 250 ms → 135 ms。"

@@ -1,0 +1,107 @@
+# 改前 / 改后 for /versions/transformer-token-journey-training-and-inference/2026-12-28/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图：三步各自回答一个问题"
+    old: main-old.webp
+    new: main-new.webp
+    what: "箭头改写成「为什么要走下一步」；推理线按新顺序列出生成循环、重算的浪费、KV cache、prefill 与 decode。"
+    why: "原图按名词排列，还没讲 KV cache 就出现 prefill 和 decode，初学者看不出先后关系。"
+  - title: "开头：从上一篇没讲的两件事说起"
+    old: intro-old.webp
+    new: intro-new.webp
+    what: "开头改成两个问题：参数从哪里来，一整句话怎么来。"
+    why: "原来的开头一句话里连着出现 teacher forcing、prefill、KV cache，这时一个都还没有解释。"
+  - title: "第一章：新增玩具模型的名字对照表"
+    new: names-new.webp
+    what: "列出 `wte`、`c_attn`、`c_proj` 等名字各是上一篇的哪个部件、形状是什么。"
+    why: "第二章的输出里直接出现这些名字，原文没有说明它们对应什么。"
+  - title: "训练的一步：先看图，再算 loss"
+    old: tf-old.webp
+    new: tf-new.webp
+    what: "这张图移到第二章第 4 节开头，后面再用玩具模型的真实数字算一个 loss。图里的说明改成「每个位置的输入都用真实文本」。"
+    why: "改正错误：原图写「目标直接取真实 token（teacher forcing）」。teacher forcing 说的是输入用真实文本，不是目标。"
+  - title: "推理线：换成一步接一步的顺序"
+    old: order-old.webp
+    new: order-new.webp
+    what: "新顺序：生成循环 → 采样 → 朴素做法的浪费 → KV cache → prefill / decode → 快慢与显存 → 上下文长度。"
+    why: "原来先讲 prefill 和 decode 的快慢，两节之后才讲 KV cache，而没有 KV cache 就没有这两个阶段。"
+  - title: "新增：聊天就是补全一份对话剧本"
+    new: chat-new.webp
+    what: "「生成是一个循环」末尾加一个例子：把系统说明和用户的话排成剧本，模型补完「助手：」后面的话，直到结束符。并说明基座模型为什么还要用对话数据再训练。"
+    why: "读者每天用的是聊天，原文只讲续写，没有说两者是同一个循环。视角来自 3Blue1Brown，文末已注明。"
+  - title: "新增图：朴素做法重算了什么"
+    new: naive-new.webp
+    what: "上半边：5 步一共算 25 个位置，18 个是重算的。下半边：前两步算出的 K，旧的三行数值完全相同。"
+    why: "原文只用文字和一段代码讲浪费。看到重算出来的数没有变，才明白为什么可以存下来。"
+  - title: "KV cache：先说存什么，再说怎样读写"
+    new: cache-new.webp
+    what: "先讲 cache 是什么、形状、何时创建和释放、为什么不存 Q，再由它分出第 1 步和之后每一步。"
+    why: "原文直接从 prefill 写入、decode 追加讲起，没有先说 cache 里装的是什么。"
+  - title: "prefill 与 decode 图：说明与每一行对齐"
+    old: pd-old.webp
+    new: pd-new.webp
+    what: "右侧说明移到对应的行，改成「Q 看 6 个 K：cache 5 个 + 自己」。"
+    why: "改正错误：原图的说明错开了位置，也漏算了新 token 自己的那行 K。"
+  - title: "decode 一步：空格子填上真实数值"
+    old: dec-old.webp
+    new: dec-new.webp
+    what: "q、k、v、K、V 和输出都填上实际跑出的数，token 3、7、1 的 K 与前面那张图里的完全相同。"
+    why: "原图只有空格子，看不出 cache 里的 K 就是之前算过的那几行。"
+  - title: "prefill 与 decode 的快慢：先列出要用的数"
+    old: a100-old.webp
+    new: a100-new.webp
+    what: "先解释计算和访存两种时间，再列出算账用的 4 个数，表题缩短。"
+    why: "原表的标题里塞了一整段条件。A100 的带宽原来写成「单向」，实际是读写共用，已改正。"
+  - title: "上下文长度：Llama-3-8B 的 8K 是什么上限"
+    old: ctx-old.webp
+    new: ctx-new.webp
+    what: "GPT-2 和 Llama-3-8B 分开写。"
+    why: "改正错误：Llama 用 RoPE，没有位置表这道上限，8K 指训练覆盖到的长度。上一篇也是这么说的。"
+  - title: "六种状态的大表：从第一章移到第四章"
+    old: six-old.webp
+    new: six-new.webp
+    what: "内容保留，放到显存一节里，紧接着就是各占多少的图。"
+    why: "原来放在第一章，激活值、梯度、优化器状态、KV cache 都还没有讲，读者看不懂。"
+removed:
+  - item: "微调时怎么补 padding（表「两条长短不一的样本补成一个 batch」、`ignore_index` 的代码和说明）"
+    status: 挪走
+    to: "[《手搓 GPT（下）》的「get_batch」一章](/nanogpt-train-py-and-training-a-model-that-writes.html#五get_batch穷人的-dataloader)"
+    why: "它只在微调时出现，插在预训练的主线中间会打断读者。由《手搓 GPT（下）》同一批改写接收。"
+  - item: "「从哪里切：随机起点与顺序切段」一节（图、两段代码、对比表）"
+    status: 挪走
+    to: "[《手搓 GPT（下）》的「get_batch」一章](/nanogpt-train-py-and-training-a-model-that-writes.html#五get_batch穷人的-dataloader)"
+    why: "两种取法不影响后面的计算，和 `get_batch` 的源码放在一起更好懂。本篇留一句话和链接。"
+  - item: "「B 和 T 取多大」"
+    status: 合并
+    to: "本篇第二章第 7 节"
+    why: "要用到激活值和梯度累积，移到两者讲完之后。"
+  - item: "「生成的前两步：送进什么、抽出什么」"
+    status: 合并
+    to: "本篇第三章第 1 节与第 5.1 小节"
+    why: "第 1 节只讲循环，送进什么、抽出什么放到讲 prefill 与 decode 时再说。"
+  - item: "六种状态的大表"
+    status: 合并
+    to: "本篇第四章第 4.1 小节"
+    why: "放在第一章时，表里的名词都还没有讲。"
+  - item: "「更新前后的 loss 与一步的完整清单」"
+    status: 合并
+    to: "本篇第二章第 6.3 小节与第 8 节"
+    why: "拆成两件事：更新之后 loss 怎样变，以及整章小结。"
+  - item: "`positions_with_cache` 函数"
+    status: 合并
+    to: "本篇第三章第 6.2 小节"
+    why: "结果就是 T + k，一句话能说清。"
+  - item: "`view` 与 `reshape` 的提示框"
+    status: 合并
+    to: "本篇第二章第 5.1 小节的说明"
+    why: "只留一条，不打断交叉熵的讲解。"
+  - item: "AdamW 的权重衰减作用在哪些参数上"
+    status: 删了
+    to: "[《手搓 GPT（上）》的「configure_optimizers」一章](/nanogpt-model-py-line-by-line.html#十一configure_optimizers-与-estimate_mfu)"
+    why: "那一章已经逐行讲过。"
+  - item: "指向后训练、大规模训练、现代 LLM 结构、高效推理、vLLM 各系列的链接"
+    status: 删了
+    why: "这些系列排在本系列之后，初学者读到这里还没有学过。"
+  - item: "MLA、PagedAttention、调度器的几句，vLLM 源码的文件名和参数"
+    status: 删了
+    to: "vLLM 与 LLM 结构两个系列"
+    why: "本篇只需要知道 cache 存什么、占多少。continuous batching 留了一句解释。"

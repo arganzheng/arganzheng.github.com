@@ -321,7 +321,7 @@ Table: MTP 草稿的接受率与每步前进的 token 数
 
 ## 五、实验：给 nanoGPT 挂一个 MTP 模块
 
-在《Transformer 原理与实现》的[《手搓 GPT（下）》的「实跑：0.8M 参数、2000 步、7 分钟」一节](/nanogpt-train-py-and-training-a-model-that-writes.html#十实跑08m-参数2000-步7-分钟)的设置上做（4 层 4 头 128 维、shakespeare_char、2000 步、CPU），加一个 $$D = 1$$ 的 MTP 模块，$$\lambda = 0.3$$。模块的实现 40 行，直接复用 nanoGPT 的 `Block` 与 `LayerNorm`：
+在《Transformer 原理与实现》的[《手搓 GPT（下）》的「先跑通：三条命令训出一个会续写的模型」一章](/nanogpt-train-py-and-training-a-model-that-writes.html#二先跑通三条命令训出一个会续写的模型)的设置上做（4 层 4 头 128 维、shakespeare_char、2000 步、CPU），加一个 $$D = 1$$ 的 MTP 模块，$$\lambda = 0.3$$。模块的实现 40 行，直接复用 nanoGPT 的 `Block` 与 `LayerNorm`：
 
 ```python title="MTPModule：复用 nanoGPT 的 Block 与 LayerNorm"
 class MTPModule(nn.Module):

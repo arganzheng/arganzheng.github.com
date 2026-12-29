@@ -5,7 +5,7 @@ subtitle: "系列精华 · 四篇正文，按 ↓ 看推导、代码与数字"
 permalink: /slides/transformer-and-llm.html
 series: transformer-and-llm
 date: 2026-03-30 23:30:00 +0800
-updated: 2026-11-18
+updated: 2026-12-29
 author: arganzheng
 description: "《Transformer 原理与实现：从论文到手搓 GPT-2》系列的分享用幻灯片：六种部件、训练与推理两种形态、nanoGPT 逐行、模型训练与验证。"
 theme: white
@@ -55,26 +55,12 @@ flowchart TB
 
 ## 01 · GPT-2 的 decoder-only 总览
 
-先看本系列要拆解的 GPT-2 small 总览；接着回到 2017 年的论文，解释 encoder-decoder、三条路线与 GPT-2 的来历。
-
-**GPT-2 走 decoder-only；attention 不知道顺序，位置必须显式给**
+**六种部件，只有 attention 让 token 之间交流**
 
 ![GPT-2 small 的 decoder-only 栈：embedding + 位置表 → 12 个 block（causal attention + FFN）→ lm_head](/img/in-post/transformer-01-decoder-only-stack.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
 原文 /transformer-architecture-from-a-sentence-to-the-next-token.html。GPT-2 small：12 × 7.09M + embedding 38.6M + 位置表 0.79M = 124,439,808；FFN 占一层 66.6%。原始 Transformer 是 encoder-decoder，GPT 去掉 encoder 与 cross-attention。
-</aside>
-
-<!-- v -->
-
-## 01 · 回到原始 Transformer：encoder-decoder 的两半
-
-encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder 输出；GPT-2 走 decoder-only。
-
-![encoder-decoder 与 decoder-only 的两条路线对比](/img/in-post/transformer-01-encoder-decoder-vs-decoder-only.svg){: style="max-height: 340px"}
-
-<aside class="notes" markdown="1">
-原文 /transformer-architecture-from-a-sentence-to-the-next-token.html。原始论文 base 配置：encoder、decoder 各 6 层，d_model = 512、8 heads、d_ff = 2048（[来源](https://arxiv.org/html/1706.03762v4)）。
 </aside>
 
 <!-- v -->
@@ -90,7 +76,7 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 ![一个 causal attention 头按 query 行逐行算的终态（d = 4、T = 3）](/img/in-post/transformer-architecture-from-a-sentence-to-the-next-token-causal-rows-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第六章第 3 节，原文里这张图可以逐步播放。按循环代码一行一行走：q_i 与三个 k_j 点积除以 2，S/2 = [[2, 0, 1.5], [0, 2, 1.5], [0.5, 0.5, 1]]；j > i 的三格先算出 0、1.5、1.5 再盖成 −∞；softmax 得 (1, 0, 0)、(0.119, 0.881, 0)、(0.274, 0.274, 0.452)；out 只混入 v_0..v_i：(1, 0, 1, 0)、(0.12, 0.88, 0.12, 0.88)、(0.73, 0.73, 0.27, 0.27)。打分沿特征维求和，加权求和沿 token 维求和。真实规模 GPT-2 small 每头 d_h = 64、T 最长 1024、12 层 × 12 头。
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第三章第 3 节，原文里这张图可以逐步播放。按循环代码一行一行走：q_i 与三个 k_j 点积除以 2，S/2 = [[2, 0, 1.5], [0, 2, 1.5], [0.5, 0.5, 1]]；j > i 的三格先算出 0、1.5、1.5 再盖成 −∞；softmax 得 (1, 0, 0)、(0.119, 0.881, 0)、(0.274, 0.274, 0.452)；out 只混入 v_0..v_i：(1, 0, 1, 0)、(0.12, 0.88, 0.12, 0.88)、(0.73, 0.73, 0.27, 0.27)。打分沿特征维求和，加权求和沿 token 维求和。真实规模 GPT-2 small 每头 d_h = 64、T 最长 1024、12 层 × 12 头。
 </aside>
 
 <!-- v -->
@@ -117,6 +103,37 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 
 <!-- v -->
 
+### FFN：从参数里取出知识
+
+```mermaid
+%% 图：输入里没有 Seattle，模型怎样取到它
+flowchart LR
+    A["<b>前几层 attention</b><br/>• 凑齐主语<br/>• Needle 取来 Space"] --> F["<b>中间层 FFN</b><br/>• 向量与 key 对上<br/>• 加进 Seattle 的信息"] --> B["<b>后几层 attention</b><br/>• 搬到最后的 token"] --> H["<b>lm_head</b><br/>• Seattle 分数最高"]
+```
+
+- The Space Needle is in downtown → **Seattle**：输入里没有这个词，知识存在参数里
+- $$W_1$$ 的列是 key，$$W_2$$ 的行是 value；GELU 只留下对上的
+
+**attention 搬运已有的信息，FFN 加进训练时学到的知识**
+
+<aside class="notes" markdown="1">
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第五章第 3 节。FFN 同时提供非线性变换，占一层参数的三分之二。Geva 等 2021 观察到 key-value 结构；Meng 等 2022 在 GPT-2 XL 上只改一层 FFN 的 W_2，模型就改口说 Space Needle 在 Paris。知识主要在 FFN，不是全部在 FFN。
+</aside>
+
+<!-- v -->
+
+### FFN 的一个单元：两个条件都满足才触发
+
+![FFN 的一个中间单元：key (1, 1, 0, 0)、偏置 −1、value (0, 0, 1, 0)，只有 Space 和 Needle 都在的向量触发，加进 Seattle](/img/in-post/transformer-01-ffn-unit-space-needle.svg){: style="max-height: 400px"}
+
+**key 提问，偏置定门槛，ReLU / GELU 关掉没过门槛的，value 写回**
+
+<aside class="notes" markdown="1">
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第五章第 3 节。只有 Space 或只有 needle：1 − 1 = 0；都有：2 − 1 = 1。没有非线性，banana 会带着 −1 去减一份 Seattle。真实模型里一条知识由许多单元一起写入，一个单元存一条只是为了手算。GPT-2 small 每层 3072 个单元。
+</aside>
+
+<!-- v -->
+
 ### 残差流：attention 跨列读，FFN 只读本列
 
 ![三个 token 各占一列残差流（只画 2 个 block）：attention 那一行有从左指向右的跨列箭头，FFN 那一行每列只读自己，最右一列含全部三个 token 的信息](/img/in-post/transformer-01-residual-stream-reads.svg){: style="max-height: 440px"}
@@ -124,7 +141,7 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 **attention 加别的 token 的信息，FFN 加参数里存的信息**
 
 <aside class="notes" markdown="1">
-原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第八章第 1 节。两种子层的参数都是训练出来的，差别在读什么：attention 读本列和左边的列，FFN 只读本列。block 2 的 attention 读到的是各列过完 block 1 之后的向量，所以左边的列也要一层一层往上算。
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第六章第 1 节。两种子层的参数都是训练出来的，差别在读什么：attention 读本列和左边的列，FFN 只读本列。block 2 的 attention 读到的是各列过完 block 1 之后的向量，所以左边的列也要一层一层往上算。
 </aside>
 
 <!-- v -->
@@ -136,7 +153,31 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 **训练用全部 T 行，推理只取最后一行；前面的位置通过 attention 被读到**
 
 <aside class="notes" markdown="1">
-原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第九章第 2 节。第 i 行是读完前 i + 1 个 token 之后给下一个 token 打的分。推理时前 T − 1 行预测的 token 已经在 prompt 里；nanoGPT 推理分支只算 `self.lm_head(x[:, [-1], :])`。用了 KV cache 之后每步只送 1 个 token，前向形状是 [1, 768]。
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第七章第 2 节。第 i 行是读完前 i + 1 个 token 之后给下一个 token 打的分。推理时前 T − 1 行预测的 token 已经在 prompt 里；nanoGPT 推理分支只算 `self.lm_head(x[:, [-1], :])`。用了 KV cache 之后每步只送 1 个 token，前向形状是 [1, 768]。
+</aside>
+
+<!-- v -->
+
+### The cat sat：从编号算到概率
+
+![三个 token 从编号走到概率的每一步数值，sat 一列全程橙色，最后 on 的概率最高，是 0.47](/img/in-post/transformer-01-toy-forward-trace.svg){: style="max-height: 480px"}
+
+**读完 The 预测 cat，读完 The cat 预测 sat，读完三个词预测 on**
+
+<aside class="notes" markdown="1">
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第八章第 2 节。玩具模型 V = 12、d = 4、1 个 block、1 个头，参数是手挑的。跟着 sat 走：查表 (1, 1, 0, 0)，加位置 (1, 1, 0, 0) 得 (2, 2, 0, 0)；LayerNorm 得 (1, 1, 0, 0)，attention 输出 (0.73, 0.73, 0.27, 1.00)，加回得 (2.73, 2.73, 0.27, 1.00)；FFN 输出 (0.84, −2.87, 0.98, 3.21)，加回得 (3.57, −0.15, 1.25, 4.21)；最后 LayerNorm 得 h，与 on 那一行内积 3.25，softmax 后 0.47。
+</aside>
+
+<!-- v -->
+
+## 01 · 这个结构从哪来：encoder-decoder
+
+encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder 输出；GPT-2 走 decoder-only。
+
+![encoder-decoder 与 decoder-only 的两条路线对比](/img/in-post/transformer-01-encoder-decoder-vs-decoder-only.svg){: style="max-height: 340px"}
+
+<aside class="notes" markdown="1">
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html。原始论文 base 配置：encoder、decoder 各 6 层，d_model = 512、8 heads、d_ff = 2048（[来源](https://arxiv.org/html/1706.03762v4)）。
 </aside>
 
 ---
@@ -150,13 +191,22 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 <aside class="notes" markdown="1">
 原文 /transformer-token-journey-training-and-inference.html。随机初始化 loss ≈ ln V：16 词 2.78、GPT-2 词表 10.8、65 字符 4.17。反向要用前向中间量，激活与 B × T 成正比。
 取 batch：切 B 段、每段 T + 1 个连续 token，前 T 个是输入、后 T 个是目标，共 B × T 个预测，前文长度 1～T 都有。T 不超过上下文长度上限；nanoGPT 两者同为 block_size。
-取法两种：随机起点（nanoGPT，每步独立抽 B 个起点，段可重叠，没有 epoch）和顺序切段（不重叠，约 N / (B × T) 步一遍，通常切好后打乱）；段相不相邻对模型的计算没有区别。
 上下文长度：上限是硬限制（wpe 只有 block_size 行），训练用过的最大 T 是软限制。玩具实验（上限 8）：可训练位置表、T = 5 训练，位置 5 只猜对 39.6%；同样结构 T = 8 训练全对；固定正弦位置、T = 5 训练在这个任务上也全对——超过训练长度是「没有保证」，不是「一定不行」。
 teacher forcing 指的是每个位置的输入用真实文本，不用模型自己上一步的预测。
-算交叉熵前把 logits 拍平成 [B·T, V]、targets 拍平成 [B·T]：F.cross_entropy 按一行一个样本收输入，各位置的 loss 互不相干。微调的样本长短不一：右边补 pad，目标写 −100，不算 loss；预训练每段切满，不用补。
+算交叉熵前把 logits 拍平成 [B·T, V]、targets 拍平成 [B·T]：F.cross_entropy 按一行一个样本收输入，各位置的 loss 互不相干。
 训练不需要 KV cache：一段数据只前向一次，K、V 当场用完；下一步换了 batch、参数也变了，存下来也对不上。
 AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 步修正后改动 = lr × g / 绝对值 g，大小都约等于 lr = 0.01，梯度 0.14 和 0.00017 的参数都改 0.01；backward 是往 .grad 上累加，所以每步要 zero_grad。
 结论原文：causal mask + teacher forcing 让一段 T 个 token = T 个训练样本；推理时旧 token 的 K、V 不变，**算一次存下来就是 KV cache**——训练 / prefill / decode 是三种形态。
+</aside>
+
+<!-- v -->
+
+### 朴素做法：25 个位置里有 18 个是重算
+
+![没有 KV cache 的生成：每一步都把整段序列重新前向一遍，旧 token 的位置反复重算](/img/in-post/transformer-token-journey-training-and-inference-naive-recompute.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /transformer-token-journey-training-and-inference.html 第三章第 3 节。生成是一个循环：整段序列过一次前向，从最后一个位置的分布里抽 1 个 token，接到末尾，再来一圈。聊天也是这个循环，模型在补全一份对话剧本。causal 结构下旧 token 的 K、V 不随新 token 改变，所以重算它们没有用处。
 </aside>
 
 <!-- v -->
@@ -178,7 +228,7 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 ![d = 4 单头玩具：prefill 把 t0–t2 的 K、V 写进 cache（3 行），decode 只算 t3 一行并追加成第 4 行，q3 与 4 行 K 打分得到 out3](/img/in-post/transformer-token-journey-training-and-inference-kv-append-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /transformer-token-journey-training-and-inference.html 第三章 5.3，原文里这张图可以逐步播放。d = 4 单头、W_V = I：prefill 送入 t0–t2，K 行 (1, 0, 2, 0)、(0, 1, 0, 2)、(1, 1, 1, 1)，V = x 写进 cache（3 × 4），3 × 3 打分表遮 3 格，输出 (1, 0, 1, 0)、(0.12, 0.88, 0.12, 0.88)、(0.73, 0.73, 0.27, 0.27)。decode 送入 t3 = (0, 0, 1, 1)：q3 = (1, 1, 1, 1)，k3 = v3 = (0, 0, 1, 1)，torch.cat 追加成第 4 行（4 × 4），旧行不动；q3 · K = (3, 3, 4, 2)，除以 2 后 softmax 得 (0.235, 0.235, 0.387, 0.143)，out3 = (0.62, 0.62, 0.38, 0.38)。不用 cache 要算 4 × 4 表、遮 6 格，其中 3 行 prefill 已算过。真实形状：玩具模型每层 [1, 2, 3, 4] → [1, 2, 4, 4]；GPT-2 small 12 层 × 12 头 × 64 维。
+原文 /transformer-token-journey-training-and-inference.html 第三章第 4.2 小节，原文里这张图可以逐步播放。d = 4 单头、W_V = I：prefill 送入 t0–t2，K 行 (1, 0, 2, 0)、(0, 1, 0, 2)、(1, 1, 1, 1)，V = x 写进 cache（3 × 4），3 × 3 打分表遮 3 格，输出 (1, 0, 1, 0)、(0.12, 0.88, 0.12, 0.88)、(0.73, 0.73, 0.27, 0.27)。decode 送入 t3 = (0, 0, 1, 1)：q3 = (1, 1, 1, 1)，k3 = v3 = (0, 0, 1, 1)，torch.cat 追加成第 4 行（4 × 4），旧行不动；q3 · K = (3, 3, 4, 2)，除以 2 后 softmax 得 (0.235, 0.235, 0.387, 0.143)，out3 = (0.62, 0.62, 0.38, 0.38)。不用 cache 要算 4 × 4 表、遮 6 格，其中 3 行 prefill 已算过。真实形状：玩具模型每层 [1, 2, 3, 4] → [1, 2, 4, 4]；GPT-2 small 12 层 × 12 头 × 64 维。
 </aside>
 
 <!-- v -->
@@ -276,7 +326,7 @@ y = y.transpose(1, 2).contiguous().view(B, T, C)              # 拼回去
 ![nanoGPT generate 自回归循环的终态（block_size = 4、prompt 3 个 token、生成 3 个）](/img/in-post/nanogpt-model-py-line-by-line-generate-loop-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /nanogpt-model-py-line-by-line.html 第八章，原文里这张图可以逐步播放。缩小为 block_size = 4（GPT-2 是 1024）、prompt 3 个 token、生成 3 个。每轮：idx_cond 超过 4 个只留最后 4 个（第 3 轮 idx 长 5，裁掉最早的一个，窗口里的位置从 pos 0 重新编号）；self(idx_cond) 对整个窗口重新前向，三轮算 3 + 4 + 4 = 11 个位置（没有 KV cache）；只取最后位置的 logits，τ = 1、top-k = 2 → (0.73, 0.27, 0, 0, 0)，multinomial 抽一个；torch.cat 接到末尾。logits 是示意值，三轮相同，抽中哪个也是示意。源码 nanoGPT 93a43d9a5c model.py 第 305–330 行。
+原文 /nanogpt-model-py-line-by-line.html 第九章，原文里这张图可以逐步播放。缩小为 block_size = 4（GPT-2 是 1024）、prompt 3 个 token、生成 3 个。每轮：idx_cond 超过 4 个只留最后 4 个（第 3 轮 idx 长 5，裁掉最早的一个，窗口里的位置从 pos 0 重新编号）；self(idx_cond) 对整个窗口重新前向，三轮算 3 + 4 + 4 = 11 个位置（没有 KV cache）；只取最后位置的 logits，τ = 1、top-k = 2 → (0.73, 0.27, 0, 0, 0)，multinomial 抽一个；torch.cat 接到末尾。logits 是示意值，三轮相同，抽中哪个也是示意。源码 nanoGPT 93a43d9a5c model.py 第 305–330 行。
 </aside>
 
 <!-- v -->
@@ -291,13 +341,27 @@ y = y.transpose(1, 2).contiguous().view(B, T, C)              # 拼回去
 
 ## 04 · 手搓 GPT（下）：train.py 与训一个会续写的模型
 
-**0.8M 参数 2000 步 7 分钟，loss 4.17 → 1.66（step 1750 评估）**
+**0.8M 参数、2000 步，val loss 从 4.17 降到 1.92；加层几乎没有用，因为训练量不够**
 
-![只改层数在 shakespeare_char 上训 2000 步的 loss（最后一次评估在 step 1750）：2 / 4 / 8 层 val 1.82 / 1.66 / 1.59，每步耗时约 0.5× / 1× / 2×](/img/in-post/transformer-04-shakespeare-loss-by-depth.svg){: style="max-height: 400px"}
+![只改层数在 shakespeare_char 上训 2000 步的 loss：2、4、8 层的曲线几乎重合，step 2000 的 val loss 是 1.926、1.919、1.910](/img/in-post/transformer-04-shakespeare-loss-by-depth.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文 /nanogpt-train-py-and-training-a-model-that-writes.html。默认配置每次迭代 40 × 12 × 1024 = 491,520 token；8 卡时每卡累积 5 次。MFU 0.2%：每次迭代 40 个 768 token 的 micro-batch，在 MPS 上 launch-bound，分母还按 A100 算。
-结论原文：1.1 MB 莎士比亚、0.8M 参数、2000 步 7 分钟，loss 从 **ln 65 = 4.17 → 1.66**（最后一次评估在 step 1750：get_lr(2000) 在 warmup_iters 等于 lr_decay_iters 时除以零退出）；层是串行的——参数与耗时线性、loss 收益递减。
+原文 /nanogpt-train-py-and-training-a-model-that-writes.html。默认配置每次迭代 40 × 12 × 1024 = 491,520 token；8 卡时每卡累积 5 次。莎士比亚实跑用 config/train_shakespeare_char.py：每次迭代 1 个 micro-batch，768 token，warmup 100 步。
+结论原文：1.1 MB 莎士比亚、0.8M 参数、2000 步，val loss 从 **ln 65 = 4.17** 降到 1.92，8 核 CPU 上 75 秒。每步耗时 13.6 / 25.1 / 45.3 ms：层是串行的，耗时大致线性。2000 步只把训练集看了 1.5 遍，限制 loss 的是训练量，不是模型大小；每种层数只训了一次，0.016 的差距不能说明 8 层更好。
+</aside>
+
+<!-- v -->
+
+### 最小的训练循环：五步
+
+1. 取一个 batch：`x`，和右移一位的 `y`
+2. 前向，算 loss
+3. 反向：算出每个参数的梯度，加进 `.grad`
+4. 更新：优化器按 `.grad` 改参数
+5. 清零：`zero_grad`，否则下一步的梯度会混进来
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-train-py-and-training-a-model-that-writes.html 第三章，完整脚本 31 行，CPU 上约 10 秒，loss 4.16 → 2.40。train.py 的其余代码都是在这五步上加东西：学习率、评估、梯度累积与裁剪、checkpoint、低精度、compile、DDP。
 </aside>
 
 <!-- v -->
@@ -318,6 +382,8 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /nanogpt-train-py-and-training-a-model-that-writes.html 第五章，原文里这张图可以逐步播放。First Citi = [18, 47, 56, 57, 58, 1, 15, 47, 58, 47]，block_size = 4，randint 上限 10 − 4 = 6（不含）：起点 2 得 x = [56, 57, 58, 1]（rst␣）、y = [57, 58, 1, 15]（st␣C）；起点 5（示意的边界）得 x = [1, 15, 47, 58]、y = [15, 47, 58, 47]，y 正好用到最后一个元素。stack 成两个 [2, 4] 连续张量，8 个位置各有一个目标。真实规模：batch 12、block 64，train.bin 1,003,854 个 token。
+取法两种：随机起点（nanoGPT，每步独立抽 B 个起点，段可重叠，没有 epoch）和顺序切段（不重叠，约 N / (B × T) 步一遍，通常切好后打乱）；段相不相邻对模型的计算没有区别。
+微调的样本长短不一：右边补 pad，目标写 F.cross_entropy 的 ignore_index（默认 −100，nanoGPT 的 model.py 用 −1），不算 loss；预训练每段切满，不用补。
 </aside>
 
 <!-- v -->
@@ -327,7 +393,7 @@ flowchart LR
 ![一次迭代里梯度累积、预取、DDP 同步、裁剪与更新（缩小为 2 个 micro-batch、两个参数张量）](/img/in-post/nanogpt-train-py-and-training-a-model-that-writes-grad-accum-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /nanogpt-train-py-and-training-a-model-that-writes.html 第九章，原文里这张图可以逐步播放。gradient_accumulation_steps 缩小为 2，iter_num 999 的 lr = 6e-4 × 1000 / 2001 = 3.0e-4。micro 0：同步标志 False，前向 X0、loss ÷ 2，预取 X1 在 backward 之前，.grad 得 (2, 0)、(0, 3)，不 all-reduce；micro 1：标志 True，预取 X2，.grad 累加成 (3, 0)、(0, 4)，DDP 只在这里 all-reduce。unscale_ 在 fp32 / bf16 下空操作，总范数 5 > 1，乘 0.2 得 (0.6, 0)、(0, 0.8)；step / update 后 zero_grad(set_to_none=True)，iter_num 变 1000。真实默认 40 个 micro-batch × 12 × 1024 ≈ 49 万 token，第十章实跑 40 × 768 = 30,720 token。
+原文 /nanogpt-train-py-and-training-a-model-that-writes.html 第十章第 7 节，原文里这张图可以逐步播放。gradient_accumulation_steps 缩小为 2，iter_num 999 的 lr = 6e-4 × 1000 / 2001 = 3.0e-4。micro 0：同步标志 False，前向 X0、loss ÷ 2，预取 X1 在 backward 之前，.grad 得 (2, 0)、(0, 3)，不 all-reduce；micro 1：标志 True，预取 X2，.grad 累加成 (3, 0)、(0, 4)，DDP 只在这里 all-reduce。unscale_ 在 fp32 / bf16 下空操作，总范数 5 > 1，乘 0.2 得 (0.6, 0)、(0, 0.8)；step / update 后 zero_grad(set_to_none=True)，iter_num 变 1000。真实默认 40 个 micro-batch × 12 × 1024 ≈ 49 万 token，第二章的训练只有 1 个 micro-batch，768 token。
 </aside>
 
 <!-- v -->
@@ -336,7 +402,7 @@ flowchart LR
 ### 要点
 
 - `get_batch`：`memmap` + 随机窗口 + `stack`，`y` 是 `x` 右移一位，没有 epoch
-- 不除累积步数 ≠ 只是尺度不同：等价于学习率放大 k 倍；DDP 只在最后一个 micro-batch 同步
+- 累积时 loss 要除以 k：不除，SGD 下等于学习率放大 k 倍，AdamW 下总范数大 k 倍、会被误裁；DDP 只在最后一个 micro-batch 同步
 - checkpoint 六样：`model`、`optimizer`、`model_args`、`iter_num`、`best_val_loss`、`config`；续训若不读回优化器状态，前几百步会抖
 
 ---

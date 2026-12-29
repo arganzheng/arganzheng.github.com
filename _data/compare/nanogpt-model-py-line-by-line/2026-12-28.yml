@@ -1,0 +1,91 @@
+# 改前 / 改后 for /versions/nanogpt-model-py-line-by-line/2026-12-28/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图：先跑起来，超参数提前"
+    old: c-main-old.webp
+    new: c-main-new.webp
+    what: "新增第二章「先跑起来」；GPTConfig 从第五章提到第三章；GPT 类拆成两组：建模型、前向、生成是主线，装权重、优化器、MFU 归到后面。箭头写明为什么要读下一章。"
+    why: "原来要读完三个类才知道 config 是什么，也一直看不到这个文件能做什么。"
+  - title: "总览：四处重复合成一张表"
+    old: c-over-old.webp
+    new: c-over-new.webp
+    what: "只留主线图和一张表。表里有每段代码的行数、参数形状、输出形状、对应《Transformer 长什么样》的哪一节。组合图和「五种对象」表移到第七章，没有删。"
+    why: "六个类在主线图、组合图、类表、章节表里讲了四遍，迟迟看不到代码。"
+  - title: "新增第二章：建一个小模型，跑一次前向"
+    new: c-demo-new.webp
+    what: "24 行代码可以照抄运行，约 2 秒。输出是真的：332 个参数、训练 [1, 3, 12]、loss 2.45、推理 [1, 1, 12]、随机生成 3 个词。"
+    why: "读者先看到结果，再读代码。"
+  - title: "第一次遇到 wte、c_attn、c_proj 就解释"
+    new: c-names-new.webp
+    what: "打印出来的每个参数名，当场说明是哪个部件、公式里的形状、打印出来的形状。并说明 nn.Linear 存的是 [输出, 输入]。"
+    why: "《Transformer 长什么样》已经去掉这些键名，不能等到最后的「名字对照」才讲。"
+  - title: "新增：训练 300 步，写出一句话"
+    new: c-train-new.webp
+    what: "同一个模型用 The cat sat on a mat 训练 300 步，loss 从 2.46 降到 0.0001，只给 The 就能写出整句。"
+    why: "让读者看到这个文件真的能训练、能生成，后面讲优化器分组时也用它的输出。"
+  - title: "GPTConfig：七个字段逐个说明"
+    old: c-cfg-old.webp
+    new: c-cfg-new.webp
+    what: "新增表：每个字段的含义、默认值、玩具模型的取值。去掉指向《GPU Kernel 工程》的链接，用一句话说明为什么取 64 的倍数。"
+    why: "后面每个类都从 config 取尺寸，要先讲清。"
+  - title: "新增图：c_attn 一次算出 q、k、v，再拆成两个头"
+    old: c-cattn-old.webp
+    new: c-cattn-new.webp
+    what: "用《Transformer 长什么样》六步手算的真实数值，sat 一行全程橙色。"
+    why: "原来只有一段文字和符号 q0…q3。现在能看到拼矩阵、切三段、拆头各改变了什么，结果和前一篇两头手算的表对得上。"
+  - title: "为什么要 contiguous()：8 个数的例子"
+    old: c-contig-old.webp
+    new: c-contig-new.webp
+    what: "原来只说「view 会报错」，现在给出能跑的例子和真实报错。"
+    why: "看到 1 和 4 在内存里不相邻，就明白为什么要拷贝一次。"
+  - title: "forward：每一步的形状"
+    old: c-fwd-old.webp
+    new: c-fwd-new.webp
+    what: "新增表：玩具模型和 GPT-2 small 在每一步之后的形状。长段改成要点。"
+    why: "和第二章打印的 [1, 3, 12]、[1, 1, 12] 接上。"
+  - title: "改正：温度 2 时第一个词的概率"
+    old: c-temp-old.webp
+    new: c-temp-new.webp
+    what: "0.38 改为 0.37。"
+    why: "算出来是 0.3745。"
+  - title: "新增：先装玩具模型的权重，再读 from_pretrained"
+    new: c-toy-new.webp
+    what: "把《Transformer 长什么样》手写的矩阵装进 nanoGPT，得到同样的 on 0.47、mat 0.15、under 0.12。"
+    why: "用小例子讲清按名字拷、为什么转置，也证明两篇讲的是同一个结构。"
+  - title: "weight decay：两组参数列成表"
+    old: c-decay-old.webp
+    new: c-decay-new.webp
+    what: "用第二章真实打印的 6 个张量 272 个数、10 个张量 60 个数对上。"
+    why: "原来是一整段文字。"
+  - title: "MFU：去掉没有出处的说法"
+    old: c-mfu-old.webp
+    new: c-mfu-new.webp
+    what: "删去「在 A100 上训到 40% 左右算正常」，保留 40% 的算例；用一句话说明为什么到不了 100%，去掉指向《大规模训练工程》的链接。"
+    why: "那个数没有来源，算例里的 3.4 秒是假设。"
+  - title: "Llama 的五处改动：本篇说清，不往后链"
+    old: c-llama-old.webp
+    new: c-llama-new.webp
+    what: "每处用一句话讲明，只链接更靠前的文章。"
+    why: "原来四处链接指向更靠后的《现代 LLM 结构》。"
+removed:
+  - item: "「1. 六个类」一节和它的表"
+    status: 合并
+    to: "「一、总览」的表"
+    why: "行数留在总览；「做什么」一列的内容在各章开头。"
+  - item: "「2. 本文的章节安排」一节和它的表"
+    status: 合并
+    to: "「一、总览」的表"
+    why: "和六个类的表讲的是同一件事，合成一张。"
+  - item: "六个类的组合关系图"
+    status: 挪走
+    to: "「七、GPT.__init__」"
+    why: "到那一章，读者已经认识图里的全部类。"
+  - item: "五种运行时对象的表"
+    status: 挪走
+    to: "「七、GPT.__init__」第 4 节"
+    why: "模型建好以后，才讲它有哪些对象。"
+  - item: "GPT-2 small 在 A100 上训到 MFU 约 40% 算正常"
+    status: 删了
+    why: "这个数没有来源。40% 的算例保留，3.4 秒写明是假设。"
+  - item: "指向《现代 LLM 结构》《GPU Kernel 工程》《大规模训练工程》的链接"
+    status: 删了
+    why: "这些系列排在本篇之后。要用到的那一两句，改成在本篇讲明。"

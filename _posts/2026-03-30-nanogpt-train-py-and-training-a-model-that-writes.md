@@ -5,150 +5,364 @@ title: "Transformer 原理与实现（04）：手搓 GPT（下）——nanoGPT t
 subtitle: "Building GPT by Hand, Part 2: train.py Line by Line, Then Train One on Shakespeare"
 tags: [Transformer, LLM, AI, AI-Infra, PyTorch]
 catalog: true
-updated: 2026-11-18
+updated: 2026-12-29
 ---
 
-> **本篇在系列中的位置。** 《Transformer 原理与实现》系列的最后一篇。[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)写好了模型，本篇写训练循环并在笔记本上训出会续写的模型；本系列到此回答完「GPT-2 怎么工作、怎么写」。接下来读[《现代 LLM 结构：从 GPT-2 到今天的演进》](/llm-architecture-evolution-roadmap-from-gpt2.html)，从今天的模型改了哪些结构开始。
+> **本篇在系列中的位置。** 《Transformer 原理与实现》系列的最后一篇正文。[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)写好了模型，本篇把它训练到会续写。读完之后，用[《系列总结与通关自测》](/transformer-principles-series-recap-and-self-test.html)检查四篇学到的内容。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
 
-[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)逐行读过的 `model.py` 定义了一个 GPT，但它的权重是随机数，输出是乱码。让它变成一个"会写东西"的模型，还差三样：**数据**（一段文本怎么变成模型能吃的整数数组）、**训练循环**（[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)里那一步"取 batch → 前向 → loss → 反向 → 更新"怎么写成能跑几十万步、能断点续训、能多卡的代码）、**一次实际的训练**（看着 loss 从 4.17 掉到 1.66、输出从乱码变成像莎士比亚台词的东西）。nanoGPT 的 `train.py`（336 行）加 `prepare.py`（68 行）就是这三样。
+[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)逐行读过的 `model.py` 定义了一个 GPT，但它的参数是随机数，输出是乱码。这一篇用莎士比亚剧本训练它，让它写出像台词的文字。
 
-这一篇把 `train.py` 按块过完，然后在一台 MacBook 上用莎士比亚全集训 2000 步（7 分钟），再把层数改成 2 和 8 各训一次，看**改模型结构的后果**。训练循环里的每个机制（混合精度、梯度累积、学习率调度、DDP）本身在[《算法工程师的工具箱》](/tooling-for-ai-algorithm-engineers.html)与[《PyTorch 深度实践》](/deep-dive-into-pytorch.html)两个系列里都讲过，这里只讲**它们在这个脚本里的位置和为什么在那里**。
+先跑三条命令看结果，再写一个三十行的最小训练脚本，看清训练的五个步骤。nanoGPT 的 `train.py` 有 336 行，核心也是这五步，其余的代码都是为了解决最小脚本里的某个问题。后面几章按问题逐块读它，最后改模型的层数再训练两次，看结果怎样变。
+
+读这一篇需要知道 loss、反向传播和优化器各做什么，[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)的训练线讲过。
 
 本篇要回答的核心问题是：
 
 > **从一个 1.1 MB 的文本文件到一个能续写它的模型，中间每一步的代码在哪、为什么那样写？把层数从 4 改到 2 或 8，loss 和速度各会怎样？[^q0]**
 
-## 一、总览：三个文件、一条流水线
+## 一、总览：先跑起来，再看每一块加了什么
 
-本文先读代码、再动手：第二章是只运行一次的 `prepare.py`；第三到九章按 `train.py` 从上到下的块走，从配置、初始化一直读到训练循环；代码读完，第十章在一台 MacBook 上实跑一次并用 `sample.py` 续写，第十一章只改层数再跑，第十二章列出从 nanoGPT 到真实预训练还差什么。
+本文先动手，后读代码。第二章跑通训练和续写；第三章把训练压缩成五步；第四至九章是单机训练要用到的代码，每一章补上最小脚本缺的一样东西；第十章集中讲 GPU、多卡和续训才用得上的代码，第一遍可以跳过；第十一章改层数再训练；第十二章看它离真实的大模型还差什么。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：prepare.py → train.py 从上到下的七块 → 实跑、改结构、与真实模型的差距
+%% 图：本篇主线：先跑通，再写最小训练循环，然后逐块看 train.py 在上面加了什么，最后改层数、看差距
 flowchart TB
-    C2["<b>数据：prepare.py（第二章）</b><br/>• 字符级分词<br/>• 文本 → uint16 数组<br/>• train.bin、val.bin、meta.pkl"]
-    subgraph TRAIN["train.py 从上到下（第三至九章）"]
+    subgraph RUN["先动手（第二、三章）"]
         direction TB
-        C3["<b>配置（第三章）</b><br/>• 33 个配置全局变量<br/>• configurator.py 的 exec 技巧"]
-        C4["<b>初始化与 I/O（第四章）</b><br/>• DDP 判定<br/>• 随机种子<br/>• autocast 上下文"]
-        C5["<b>get_batch（第五章）</b><br/>• 随机窗口<br/>• memmap<br/>• pinned memory"]
-        C6["<b>模型初始化（第六章）</b><br/>• 从零、续训、GPT-2 权重三种来源<br/>• 词表大小从数据来"]
-        C7["<b>四层包装（第七章）</b><br/>• GradScaler<br/>• 优化器<br/>• torch.compile<br/>• DDP"]
-        C8["<b>estimate_loss 与 get_lr（第八章）</b><br/>• 评估<br/>• warmup + cosine"]
-        C9["<b>训练循环（第九章）</b><br/>• 学习率、评估与 checkpoint<br/>• 梯度累积<br/>• clip、step、日志"]
-        C3 -- "配置定下，设好运行环境" --> C4
-        C4 -- "从磁盘上的数组取 batch" --> C5
-        C5 -- "batch 有了，建模型" --> C6
-        C6 -- "给模型套上训练要用的几层" --> C7
-        C7 -- "循环要调用的两个函数" --> C8
-        C8 -- "把各块串进循环" --> C9
+        C2["<b>先跑通（第二章）</b><br/>• 准备数据、训练、续写<br/>• 三个脚本与它们读写的文件"]
+        C3["<b>最小的训练循环（第三章）</b><br/>• 三十行，可以照抄运行<br/>• 取 batch → 前向 → backward → step → zero_grad"]
+        C2 -->|"再看训练的核心几步"| C3
     end
-    subgraph RUN["动手跑（第十、十一章）"]
+    subgraph ONE["单机训练用到的代码（第四至九章）"]
         direction TB
-        C10["<b>实跑（第十章）</b><br/>• 0.8M 参数、2000 步、7 分钟<br/>• loss 曲线与续写样本"]
-        C11["<b>改结构（第十一章）</b><br/>• 只改 n_layer<br/>• 2、4、8 层对比"]
-        C10 -- "改一个结构参数再跑" --> C11
+        C4["<b>prepare.py（第四章）</b><br/>• 字符 → 编号 → uint16 数组<br/>• 词表大小由数据决定"]
+        C5["<b>get_batch（第五章）</b><br/>• 随机窗口，右移一位<br/>• 随机起点与顺序切段<br/>• 微调时的 padding"]
+        C6["<b>配置（第六章）</b><br/>• 33 个全局变量<br/>• configurator.py 的 exec"]
+        C7["<b>get_lr 与 estimate_loss（第七章）</b><br/>• warmup + cosine<br/>• 多取几个 batch 求平均"]
+        C8["<b>优化器、梯度累积与裁剪（第八章）</b><br/>• 小 batch 凑成大 batch<br/>• 限制一步能走多远"]
+        C9["<b>训练循环（第九章）</b><br/>• 各块在循环里的位置<br/>• checkpoint 存哪六样"]
+        C4 -->|"数组有了，每步取一小块"| C5
+        C5 -->|"段长、段数要能改"| C6
+        C6 -->|"学习率不该一直固定"| C7
+        C7 -->|"batch 小、梯度大怎么办"| C8
+        C8 -->|"各块齐了，串成循环"| C9
     end
-    C12["<b>与真实模型的差距（第十二章）</b><br/>• 规模带来的新问题<br/>• 每个环节去哪读"]
-    C2 -- "数据备好，读训练脚本" --> C3
-    C9 -- "代码读完，跑一次" --> C10
-    C11 -- "放大到真实规模缺什么" --> C12
-    classDef data fill:#e8f5e9,stroke:#2e7d32,color:#222
-    classDef code fill:#eef4fb,stroke:#5b8dc9,color:#222
+    C10["<b>为 GPU、多卡和续训准备的代码（第十章）</b><br/>• 模型的三种来源、断点续训<br/>• autocast、GradScaler、compile<br/>• pinned memory、DDP"]
+    C11["<b>改结构（第十一章）</b><br/>• 只改 n_layer：2、4、8 层<br/>• 参数量、loss、耗时"]
+    C12["<b>离真实模型还差什么（第十二章）</b><br/>• 九个环节逐项对照"]
+    C3 -->|"缺的东西逐样补上"| C4
+    C9 -->|"换到 GPU 和多卡"| C10
+    C10 -->|"改一个参数再训练"| C11
+    C11 -->|"放大到真实规模"| C12
     classDef run fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef code fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef gpu fill:#f3e5f5,stroke:#7b1fa2,color:#222
     classDef gap fill:#f4f4f4,stroke:#888,color:#222
-    class C2 data
-    class C3,C4,C5,C6,C7,C8,C9 code
-    class C10,C11 run
+    class C2,C3,C11 run
+    class C4,C5,C6,C7,C8,C9 code
+    class C10 gpu
     class C12 gap
 ```
 
 **说明**：
 
-- **数据**：`prepare.py` 建 65 个字符的词表，把莎士比亚全集编成 `uint16` 数组，按 9 : 1 切成训练集和验证集（[第二章](#二数据preparepy-把文本变成整数)）。
-- **配置**：`train.py` 顶层 33 个全局变量给出默认值，`configurator.py` 用 `exec` 让命令行和配置文件覆盖它们（[第三章](#三配置33-个全局变量与一个-exec)）。
-- **初始化与 I/O**：判断是否在 DDP 下运行，设随机种子，准备混合精度的 `autocast` 上下文（[第四章](#四初始化与-io)）。
-- **`get_batch`**：每次把 `.bin` 文件映射进内存，随机切出 `batch_size` 个窗口，得到输入和右移一位的目标（[第五章](#五get_batch穷人的-dataloader)）。
-- **模型初始化**：按 `init_from` 从零建模型、从 `ckpt.pt` 续训或加载 GPT-2 权重；词表大小取自数据目录里的 `meta.pkl`（[第六章](#六模型初始化三种来源)）。
-- **四层包装**：GradScaler、AdamW 优化器、`torch.compile`、DDP 依次套在模型外面（[第七章](#七四层包装gradscaler优化器compileddp)）。
-- **`estimate_loss` 与 `get_lr`**：在训练集和验证集上各取若干 batch 估计 loss；学习率按 warmup 加 cosine 衰减，是 `iter_num` 的纯函数（[第八章](#八estimate_loss-与-get_lr)）。
-- **训练循环**：每轮设学习率、到点评估并写 checkpoint、累积若干个 micro-batch 的梯度、裁剪后更新参数（[第九章](#九训练循环逐行)）。
-- **实跑**：在 MacBook 上用小配置训 2000 步，看 loss 怎么降、续写从乱码变成像样的台词（[第十章](#十实跑08m-参数2000-步7-分钟)）。
-- **改结构**：其他不动，只把层数改成 2、4、8 各跑一次，比较参数量、loss 和耗时（[第十一章](#十一改结构2-层4-层8-层)）。
-- **与真实模型的差距**：nanoGPT 各环节都有，真实预训练的差别在规模带来的新问题，表里列出每个环节去哪读（[第十二章](#十二从-nanogpt-到真实模型差什么)）。
+- **先跑通**：下载代码和数据，训练一个 0.80M 参数的小模型，再让它续写（[第二章](#二先跑通三条命令训出一个会续写的模型)）。
+- **最小的训练循环**：同一个模型类、同一份数据，三十行代码训练一个更小的模型（[第三章](#三最小的训练循环)）。
+- **`prepare.py`**：把莎士比亚剧本编成 `uint16` 数组，按 9 : 1 切成训练集和验证集（[第四章](#四数据preparepy-把文本变成整数)）。
+- **`get_batch`**：每次随机切出 `batch_size` 个窗口，得到输入和右移一位的目标（[第五章](#五get_batch穷人的-dataloader)）。
+- **配置**：33 个全局变量给出默认值，配置文件和命令行可以覆盖它们（[第六章](#六配置33-个全局变量与一个-exec)）。
+- **`get_lr` 与 `estimate_loss`**：学习率先升后降；评估时在训练集和验证集上各取很多个 batch 求平均（[第七章](#七学习率与评估get_lr-与-estimate_loss)）。
+- **优化器、梯度累积与裁剪**：一次更新由几个小 batch 的梯度合成，梯度太大时按比例缩小（[第八章](#八一次更新优化器梯度累积与裁剪)）。
+- **训练循环**：前面各块放进一个 `while True`，并把训练状态存成 checkpoint（[第九章](#九训练循环逐行)）。
+- **为 GPU、多卡和续训准备的代码**：在 CPU 上从零训练时这些代码不起作用（[第十章](#十为-gpu多卡和续训准备的代码)）。
+- **改结构**：其他不动，只把层数改成 2、4、8 各训练一次（[第十一章](#十一改结构2-层4-层8-层)）。
+- **离真实模型还差什么**：nanoGPT 各环节都有，差别在规模带来的新问题（[第十二章](#十二从-nanogpt-到真实模型差什么)）。
 
-从文本到续写要过三个脚本：`prepare.py` 运行一次，把文本编码成磁盘上的整数数组；`train.py` 反复从数组里切 batch、更新模型，并定期把训练状态写成 `ckpt.pt`；`sample.py` 读回 `ckpt.pt` 生成文本。下图是这条流水线上的脚本、文件和进程内的状态，括号里是展开它的章：
+| 章 | 主题 | 内容 |
+|---|---|---|
+| 二 | 先跑通 | 准备环境与数据<br/>训练、续写<br/>三个脚本与它们读写的文件 |
+| 三 | 最小的训练循环 | 完整代码与输出<br/>循环里的五步<br/>`train.py` 在它上面加了什么 |
+| 四 | `prepare.py` | 字符 → 编号 → 字节<br/>词表大小由数据决定 |
+| 五 | `get_batch` | 随机窗口，右移一位<br/>`memmap`<br/>随机起点与顺序切段<br/>微调时的 padding |
+| 六 | 配置 | 33 个全局变量<br/>覆盖的先后顺序 |
+| 七 | 学习率与评估 | `get_lr` 的几个取值<br/>一个 batch 的 loss 有多抖 |
+| 八 | 一次更新 | 优化器<br/>梯度累积的手算与验证<br/>梯度裁剪 |
+| 九 | 训练循环 | 逐行<br/>checkpoint 的六样内容 |
+| 十 | GPU、多卡和续训 | 模型的三种来源<br/>断点续训能接上什么<br/>低精度、编译、pinned memory、DDP |
+| 十一 | 改结构 | 2、4、8 层对比 |
+| 十二 | 离真实模型还差什么 | 九个环节逐项对照 |
+| 十三、十四 | 小结、自测 | 九道题 |
+
+Table: 本文的章节安排
+
+## 二、先跑通：三条命令训出一个会续写的模型
+
+训练用的是莎士比亚剧本，一个 1.1 MB 的纯文本文件。模型每次读一段文字，预测下一个**字符**；训练好之后，从一个字符开始反复预测，就能写出一段新的文字。
+
+### 1. 准备环境与数据
+
+```bash title='准备环境与数据'
+git clone https://github.com/karpathy/nanoGPT && cd nanoGPT
+git checkout 93a43d9a
+pip install torch numpy requests tiktoken
+python data/shakespeare_char/prepare.py    # 生成 train.bin、val.bin、meta.pkl
+```
+
+`prepare.py` 第一次运行时下载文本（用到 `requests`），再把每个字符换成一个 0～64 的编号。它打印：
+
+```text title='prepare.py 的输出：65 个字符、100 万个 token'
+length of dataset in characters: 1,115,394
+all the unique characters:
+ !$&',-.3:;?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz
+vocab size: 65
+train has 1,003,854 tokens
+val has 111,540 tokens
+```
+
+数据分成两份：**训练集**（train）用来更新参数，**验证集**（val）不参与更新，只用来检查模型在没见过的文字上预测得怎样。
+
+### 2. 训练
+
+下面用 nanoGPT README 给没有 GPU 的机器准备的小配置：4 层、4 个头、每个向量 128 个数，一次最多看 64 个字符，每步取 12 段，共 2000 步。
+
+```bash title='训练小模型的命令'
+python train.py config/train_shakespeare_char.py --device=cpu --compile=False \
+  --eval_iters=200 --log_interval=50 --block_size=64 --batch_size=12 \
+  --n_layer=4 --n_head=4 --n_embd=128 --max_iters=2000 --lr_decay_iters=2000 --dropout=0.0
+```
+
+**说明**：
+
+- **第一个参数是配置文件**，它先把默认值改成适合这份数据的一套，后面的 `--name=value` 再逐个覆盖（[第六章](#六配置33-个全局变量与一个-exec)）。漏掉它，训练的就不是这份数据，而是脚本默认的另一份数据，`train.bin` 找不到，程序直接报错。
+- **命令行没写、由配置文件给出的值**：`gradient_accumulation_steps = 1`、`learning_rate = 1e-3`、`warmup_iters = 100`、`beta2 = 0.99`、`eval_interval = 250`、`out_dir = out-shakespeare-char`。它们各管什么，后面用到时再讲。
+- **`--device`**：没有显卡用 `cpu`，Apple 芯片可以改成 `mps`，NVIDIA 显卡改成 `cuda`。
+- **`--eval_iters`**：README 用 20，这里取 200，让每次评估的 loss 更稳定。
+- 开头会有一条 `GradScaler is enabled, but CUDA is not available` 的警告，不影响训练，原因见[第十章第 3 节](#3-低精度autocast-与-gradscaler)。
+
+```text title='训练日志：每 250 步评估一次（8 核 Xeon，PyTorch 2.10.0 CPU 版）'
+step 0: train loss 4.1697, val loss 4.1662
+step 250: train loss 2.4388, val loss 2.4442
+step 500: train loss 2.3078, val loss 2.3220
+step 750: train loss 2.1494, val loss 2.1700
+step 1000: train loss 2.0254, val loss 2.0919
+step 1250: train loss 1.9426, val loss 2.0193
+step 1500: train loss 1.8771, val loss 1.9706
+step 1750: train loss 1.8292, val loss 1.9374
+step 2000: train loss 1.7959, val loss 1.9189
+```
+
+**怎么看这份日志**：
+
+- **loss 是模型给正确答案的概率取负对数，再对所有位置求平均**，越小越好。
+- **step 0 的 loss 应当接近 $$\ln 65 = 4.17$$**：模型还没有训练，在 65 个字符里均匀乱猜，每个字符的概率是 $$1/65$$（[《一个 token 的旅程》的「前向：batch → logits」一节](/transformer-token-journey-training-and-inference.html#3-前向batch--logits)）。
+- **step 2000 的 val loss 是 1.92**：换算成困惑度 PPL = $$e^{1.92} \approx 6.8$$，可以理解为模型在每个位置上从乱猜 65 个字符，缩小到在约 7 个字符之间犹豫。
+- **先快后慢**：前 250 步 loss 降了 1.72，最后 250 步只降了 0.02。
+- **train 与 val 的差距**：前 750 步两者几乎相等，1000 步差 0.07，2000 步差 0.12。模型在训练集上预测得更准一些，但 val loss 也还在降，离过拟合还远。
+- **耗时**：整个过程 75 秒。训练每步约 25 ms，2000 步约 50 秒；其余大部分是 9 次评估，每次要做 400 次前向，约 2.7 秒。
+- 作为参照，nanoGPT 的 [README](https://github.com/karpathy/nanoGPT/tree/93a43d9a) 说这套小配置在 CPU 上约 3 分钟训完，loss 到 1.88（评估用 20 个 batch）。
+- **每步处理的 token 数**：$$12 \times 64 = 768$$ 个。`train.py` 的默认配置是复现 GPT-2 small，每步约 49 万个，是它的 640 倍，所以这个实验能在笔记本上跑完。
+
+### 3. 续写
+
+每隔 250 步评估一次，val loss 创新低时，脚本把参数存进 `out-shakespeare-char/ckpt.pt`。这样存下来的文件叫 **checkpoint**。`sample.py` 读回它，从一个换行符开始续写：
+
+```bash title='用 sample.py 续写'
+python sample.py --out_dir=out-shakespeare-char --device=cpu --compile=False \
+  --num_samples=1 --max_new_tokens=300
+```
+
+`sample.py` 默认温度 0.8、top-k 200（这里词表只有 65，相当于不截断）：
+
+```text title='sample.py 的续写：300 个字符'
+MENGALLUS:
+And witth not shall apoud all thee tare and and sorbe
+Hath will his thou coust a moptes, and with
+Cill asing both farse down wath near up,
+I would and murs's conter that martinges op.
+
+DUKE VER OF ORK:
+Ay, soodon une, so in appaiten the
+Wat Peor fior nour a son's tall no pornight.
+
+SAUME
+```
+
+**说明**：
+
+- **学到了格式**：角色名全大写、后面跟冒号，换行再写台词，每行的长度也像诗行。
+- **学到了一部分拼写**：And、shall、thou、with 是对的，apoud、sorbe、appaiten 是照着英文的样子拼出来的，字典里没有。
+- **没有学到意思**：没有一句读得通。这个模型一次只看 64 个字符，也只训练了一分钟左右。
+
+### 4. 三个脚本与它们读写的文件
+
+刚才跑了三个脚本：`prepare.py` 运行一次，把文本编码成磁盘上的整数数组；`train.py` 反复从数组里切 batch、更新模型，并定期写出 `ckpt.pt`；`sample.py` 读回 `ckpt.pt` 生成文本。下图是它们和各自读写的文件，括号里是展开它的章：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 540}}}%%
 %% 图：nanoGPT 从文本到续写的流水线：三个脚本与它们读写的文件
 flowchart TB
-    TXT["<b>input.txt</b><br/>莎士比亚全集，1.1 MB 文本"] --> PREP["<b>prepare.py（第二章）</b><br/>字符 → 整数，65 个字符的词表"]
-    PREP --> BIN["<b>train.bin / val.bin、meta.pkl（第二章）</b><br/>• uint16 数组，1.0M / 0.11M 个 token<br/>• 字符表"]
-    CFG["<b>配置全局变量（第三、四章）</b><br/>默认值，再由 configurator.py 覆盖"]
+    TXT["<b>input.txt</b><br/>莎士比亚剧本，1.1 MB 文本"] --> PREP["<b>prepare.py（第四章）</b><br/>字符 → 整数，65 个字符的词表"]
+    PREP --> BIN["<b>train.bin / val.bin、meta.pkl（第四章）</b><br/>• uint16 数组，1.0M / 0.11M 个 token<br/>• 字符表"]
+    CFG["<b>配置全局变量（第六章）</b><br/>默认值，再由 configurator.py 覆盖"]
     MODEL["<b>model.py</b><br/>GPTConfig / GPT 的类定义"]
     BIN --> GB["<b>train.py · get_batch（第五章）</b><br/>随机切 batch_size 个长 block_size 的窗口"]
-    BIN -- "meta.pkl 里的 vocab_size" --> INIT["<b>train.py · 模型初始化与四层包装（第六、七章）</b><br/>• scratch / resume / gpt2*<br/>• GradScaler、优化器、compile、DDP"]
+    BIN -- "meta.pkl 里的 vocab_size" --> INIT["<b>train.py · 建模型与优化器（第四、八、十章）</b><br/>• 从零、续训、GPT-2 权重三种来源<br/>• 优化器、GradScaler、compile、DDP"]
     MODEL --> INIT
     CFG --> INIT
-    GB --> LOOP["<b>train.py · 训练循环（第八、九章）</b><br/>lr → 评估 → 梯度累积 × 前向 / 反向 → clip → step"]
+    GB --> LOOP["<b>train.py · 训练循环（第七至九章）</b><br/>lr → 评估 → 梯度累积 × 前向 / 反向 → clip → step"]
     INIT --> LOOP
-    LOOP --> CKPT["<b>out_dir/ckpt.pt（第九章）</b><br/>• model、optimizer、model_args、iter_num、best_val_loss、config<br/>• 续训时由模型初始化读回（第六章）"]
-    CKPT --> SAMPLE["<b>sample.py（第十章）</b><br/>加载 ckpt.pt，model.generate() 续写"]
+    LOOP --> CKPT["<b>out_dir/ckpt.pt（第九章）</b><br/>• model、optimizer、model_args、iter_num、best_val_loss、config<br/>• 续训时读回（第十章）"]
+    CKPT --> SAMPLE["<b>sample.py（第二章）</b><br/>加载 ckpt.pt，model.generate() 续写"]
 ```
 
 - **input.txt**：原始文本，`prepare.py` 第一次运行时下载到 `data/shakespeare_char/`；训练脚本不读它。
 - **prepare.py**：只运行一次的预处理脚本，建字符表、把每个字符换成编号、按 9 : 1 切成训练集和验证集。
 - **train.bin / val.bin、meta.pkl**：`prepare.py` 写在数据目录里的三个文件。两个 `.bin` 是没有文件头的 `uint16` 数组，`meta.pkl` 存字符表和词表大小。
-- **配置全局变量**：`train.py` 模块顶层的 33 个赋值，启动时先取默认值，再被命令行参数或配置文件覆盖；之后的每一块代码直接按名字读它们。
-- **get_batch**：每次调用把 `.bin` 文件映射进内存，随机切出 `batch_size` 个窗口，得到形状 `[B, T]` 的输入 `x` 和右移一位的目标 `y`。
-- **模型初始化与四层包装**：按 `init_from` 从零建模型、从 `ckpt.pt` 恢复或加载 GPT-2 权重，再建 GradScaler 和优化器，按需套上 `torch.compile` 与 DDP。模型类来自 `model.py`，词表大小来自 `meta.pkl`。
-- **训练循环**：一个 `while True`，每轮设学习率、到点评估、累积若干个 micro-batch 的梯度后更新一次参数。`estimate_loss` 与 `get_lr` 是它调用的两个函数。
+- **配置全局变量**：`train.py` 顶层的 33 个赋值，启动时先取默认值，再被配置文件和命令行参数覆盖；之后的每一块代码直接按名字读它们。
+- **get_batch**：每次调用随机切出 `batch_size` 个窗口，得到形状 `[B, T]` 的输入 `x` 和右移一位的 `y`。
+- **建模型与优化器**：模型类来自 `model.py`，词表大小来自 `meta.pkl`。从零训练只用到建模型和建优化器两步，其余在第十章。
+- **训练循环**：一个 `while True`，每轮设学习率、到点评估、算梯度、更新一次参数。
 - **ckpt.pt**：训练循环在评估点写到 `out_dir` 的一个字典，每次覆盖同一个文件；续训和采样都从它开始。
 - **sample.py**：独立的推理脚本，按 `ckpt.pt` 里的 `model_args` 重建模型、载入参数，再用 `meta.pkl` 把生成的编号翻回字符。
 
-这条流水线上有的东西是磁盘文件，有的只活在训练进程里；断点续训（`--init_from=resume`）能接上多少，取决于哪些被写进了 `ckpt.pt`：
+## 三、最小的训练循环
 
-| 产物 / 状态 | 谁在什么时候产生 | 保存在哪里 | 续训时从哪来 |
-|---|---|---|---|
-| `input.txt` | `prepare.py` 首次运行时下载，已存在就跳过 | 磁盘，`data/shakespeare_char/` | 不需要，训练不读它 |
-| `train.bin` / `val.bin` | `prepare.py` 编码后用 `tofile` 写出，运行一次 | 磁盘；训练时由 `get_batch` 每次调用重新 `np.memmap`，只有切到的页进内存 | 磁盘上的原文件，不进 `ckpt.pt` |
-| `meta.pkl` | `prepare.py` 结尾 `pickle.dump` | 磁盘；`train.py` 启动时读 `vocab_size`，`sample.py` 读 `stoi` / `itos` | 文件仍被读，但词表大小改用 `ckpt.pt` 里 `model_args` 的值 |
-| 配置全局变量 | `train.py` 顶层赋默认值，随后 `configurator.py` 用命令行覆盖 | 进程内存（模块的全局名）；另有一份快照在 `config` 字典里 | 不恢复：每次启动重新由默认值加命令行得到，`ckpt.pt` 里的 `config` 只作记录 |
-| `model_args`（结构超参） | 模型初始化时由配置组出 | 进程内存里的字典，随 `ckpt.pt` 落盘 | 层数、头数、宽度、上下文长度、`bias`、词表大小六项强制取 `ckpt.pt` 的值，`dropout` 取命令行 |
-| 模型参数 | `GPT(gptconf)` 构造时随机初始化，此后每次 `optimizer.step` 原地更新 | `model.to(device)` 之后在 `device` 上（CUDA 即显存） | 恢复：`checkpoint['model']` 经 `load_state_dict` 写回 |
-| 梯度 `.grad` | 每次 `backward` 累加到参数的 `.grad` | 与参数同一设备；`zero_grad(set_to_none=True)` 后释放 | 不存，下一步重新算 |
-| 优化器状态 | `configure_optimizers` 建出 AdamW；第一次 `step` 起为每个参数维护两个动量张量和步数 | 优化器对象里，张量与参数同一设备 | 恢复：`checkpoint['optimizer']` 经 `optimizer.load_state_dict` 写回 |
-| GradScaler 状态（放大倍数） | 建 `scaler` 时取初值 65536，每次 `scaler.update()` 调整；只在 fp16 下启用 | `scaler` 对象里 | 不恢复：`ckpt.pt` 里没有它，从初值重新调整 |
-| `iter_num` / `best_val_loss` | 初值 0 与 1e9；前者每次迭代末尾加 1，后者在评估时更新 | 进程内存（两个全局变量） | 恢复：从 `ckpt.pt` 读回，学习率随 `iter_num` 接着原来的位置算 |
-| `ckpt.pt` | 训练循环每 `eval_interval` 步评估后由 rank 0 写出（第 0 步不写） | 磁盘，`out_dir/ckpt.pt`，每次覆盖 | 它就是恢复的来源：`torch.load` 读成字典，取完各项后置 `None` 释放 |
+`train.py` 有 336 行，其中让模型学到东西的只有几行。这一章把它们单独写成一个脚本，用的还是上一章的 `train.bin` 和 nanoGPT 的 `model.py`。
 
-Table: nanoGPT 训练流水线上的产物与状态：产生时机、保存位置与续训来源
+### 1. 完整代码与输出
 
-表里没有的两样也影响续训。学习率不用存，它是 `iter_num` 的纯函数（第八章的 `get_lr`）。随机数发生器的状态没有存，续训的进程重新从种子 1337 开始抽窗口，抽到的起点序列与第一次启动时相同。
+在 nanoGPT 目录里新建 `min_train.py`（也可以直接下载 [`min_train.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/nanogpt/min_train.py)）。模型缩小到 2 层、2 个头、每个向量 64 个数，每步取 16 段、每段 32 个字符，训练 501 步：
 
-`train.py` 从上到下分九块。本文的章节安排就按这九块走：
+```python title='min_train.py：最小的训练脚本'
+import pickle
+import numpy as np
+import torch
+from model import GPTConfig, GPT
 
-| 章 | `train.py` 的块 | 行号 | 内容 |
-|---|---|---|---|
-| 二 | （`prepare.py`） | — | 字符级分词：文本 → `uint16` 数组 |
-| 三 | 配置 | 32–78 | 33 个配置全局变量；`configurator.py` 的 `exec` 技巧 |
-| 四 | 初始化与 I/O | 81–112 | DDP 判定、随机种子、`autocast` 上下文 |
-| 五 | `get_batch` | 114–131 | 穷人的 DataLoader：随机窗口（一个窗口的手算）、`memmap`、pinned memory |
-| 六 | 模型初始化 | 133–193 | 三种来源：从零、续训、GPT-2 权重；词表大小从数据来 |
-| 七 | GradScaler、优化器、compile、DDP | 195–212 | 四层包装 |
-| 八 | `estimate_loss` 与 `get_lr` | 214–242 | 评估；warmup + cosine 与它的几个取值 |
-| 九 | 训练循环 | 249–336 | 逐行：学习率、评估与 checkpoint、梯度累积、clip、step、日志；累积与裁剪的手算 |
-| 十 | 实跑 | — | 0.8M 参数、2000 步、7 分钟：loss 与样本 |
-| 十一 | 改结构 | — | 2 / 4 / 8 层对比 |
-| 十二 | 从 nanoGPT 到真实模型 | — | 差什么、去哪读 |
-| 十三、十四 | 小结、自测 | | |
+torch.manual_seed(1337)
+folder = 'data/shakespeare_char/'
+data = np.fromfile(folder + 'train.bin', dtype=np.uint16)
+data = torch.from_numpy(data.astype(np.int64))         # 1,003,854 个编号
+itos = pickle.load(open(folder + 'meta.pkl', 'rb'))['itos']
 
-Table: 本文的章节安排与 train.py 的对应
+B, T = 16, 32
+model = GPT(GPTConfig(vocab_size=65, block_size=T, n_layer=2, n_head=2, n_embd=64))
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
 
-## 二、数据：`prepare.py` 把文本变成整数
+def sample(n):                                         # 从换行符（编号 0）开始续写 n 个字符
+    ids = model.generate(torch.zeros((1, 1), dtype=torch.long), n)
+    return ''.join(itos[i] for i in ids[0].tolist())
 
-模型吃的是 token 编号（[《Transformer 长什么样》的「token embedding」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#四token-embedding把编号变成向量)）。莎士比亚这个例子用**字符级**分词：每个不同的字符就是一个 token，词表只有 65 个（大小写字母各 26 个、10 个标点、数字 3、空格、换行）：
+print("训练前：" + sample(100))
+for step in range(501):
+    # !ref ml-batch +2
+    ix = torch.randint(len(data) - T, (B,))
+    x = torch.stack([data[i : i+T] for i in ix])
+    y = torch.stack([data[i+1 : i+1+T] for i in ix])
+    # !ref ml-fwd
+    logits, loss = model(x, y)
+    # !ref ml-bwd
+    loss.backward()
+    # !ref ml-step
+    optimizer.step()
+    # !ref ml-zero
+    optimizer.zero_grad()
+    if step % 100 == 0:
+        print(f"step {step}: loss {loss.item():.4f}")
+print("训练后：" + sample(100))
+```
+
+```text title='min_train.py 的输出（PyTorch 2.2.2，CPU，约 10 秒）'
+number of parameters: 0.10M
+训练前：
+B,zgv
+RZge$VrGpwcZxh.gW&
+dMBvHACE&zJi!y!QQ$FFRDuiZgF;XFnRffNk Ulc S&G?Dl zyEY3gahfAgCspcf
+Exf
+S!VyWL
+step 0: loss 4.1594
+step 100: loss 2.6241
+step 200: loss 2.5387
+step 300: loss 2.4033
+step 400: loss 2.4235
+step 500: loss 2.3995
+训练后：
+ARES:
+Wearslis'I thow was, pritht? Venoy:
+Bot; whatha thallt is!
+Me the andurt std leantieae re:
+Wof
+```
+
+**说明**：
+
+- **训练前**写出来的是 65 个字符的随机组合。第一个 loss 4.16 接近 $$\ln 65 = 4.17$$，也就是均匀乱猜。
+- **训练后** loss 降到 2.40，$$e^{2.40} \approx 11$$：每个位置大约还在 11 个字符之间犹豫。
+- 501 步学到的是最表面的规律：空格隔出长短合适的词、角色名大写后面跟冒号、常见的字母组合。单词大多还拼不对。
+- 在别的机器或别的 PyTorch 版本上，小数会略有不同，走势相同。
+
+### 2. 循环里的五步
+
+`for` 循环里的每一步做五件事，任何神经网络的训练都是这五步：
+
+1. **[取 batch](#ml-batch)**：从 100 万个编号里随机挑 16 个起点，每个起点切 32 个编号当输入 `x`，右移一位再切 32 个当答案 `y`。两个张量的形状都是 `[16, 32]`。
+2. **[前向](#ml-fwd)**：模型给每个位置算出 65 个字符的分数（`logits`，形状 `[16, 32, 65]`），与 `y` 对比，得到 $$16 \times 32 = 512$$ 个位置的平均 loss，一个数。
+3. **[反向](#ml-bwd)**：`loss.backward()` 算出 loss 对每个参数的梯度，写进参数的 `.grad`。参数本身还没有变。
+4. **[更新](#ml-step)**：`optimizer.step()` 按 `.grad` 改动每个参数，让 loss 往小的方向走。
+5. **[清零](#ml-zero)**：`backward` 是往 `.grad` 里**加**，不是覆盖，所以用完要清掉，否则下一步的梯度会混进这一步的。
+
+一个参数在第 3～5 步里具体怎样变，[《一个 token 的旅程》的「更新：.grad → 新的参数」一节](/transformer-token-journey-training-and-inference.html#6-更新grad--新的参数)用真实数值走过一遍。
+
+### 3. train.py 在它上面加了什么
+
+这个脚本能训练，但换成大一点的数据和模型就不够用了。`train.py` 保留了同样的五步（图里蓝色），在周围加了几样东西（橙色）：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：train.py 的一次迭代：蓝色是最小循环的五步，橙色是加进去的
+flowchart TB
+    LR["按步数设学习率（第七章）"] --> EV["到了评估点：评估 loss，存 checkpoint（第七、九章）"]
+    EV --> FW
+    subgraph ACC["重复 gradient_accumulation_steps 次（第八章）"]
+        direction TB
+        FW["前向，算 loss"] --> DIV["loss 除以累积次数"]
+        DIV --> GB["取下一个 batch"]
+        GB --> BW["backward，梯度加进 .grad"]
+    end
+    BW --> CL["梯度太大就按比例缩小（第八章）"]
+    CL --> ST["optimizer.step"]
+    ST --> ZG["zero_grad"]
+    ZG --> LG["打印 loss 和耗时（第九章）"]
+    LG -. "iter_num 加 1" .-> LR
+    classDef base fill:#e3f2fd,stroke:#1565c0,color:#222
+    classDef add fill:#fff3e0,stroke:#e65100,color:#222
+    class FW,GB,BW,ST,ZG base
+    class LR,EV,DIV,CL,LG add
+```
+
+每一样都对应最小脚本的一个问题：
+
+| 最小脚本的写法 | 换大之后的问题 | `train.py` 的做法 | 行号 | 章节 |
+|---|---|---|---|---|
+| 整份数据读进内存 | 复现 GPT-2 的数据有 17 GB，内存放不下 | `get_batch` 用 `memmap` 按需读文件 | 114–131 | [第五章](#五get_batch穷人的-dataloader) |
+| 层数、步数写死在代码里 | 换一组就要改代码 | 顶层 33 个变量，命令行可以覆盖 | 32–78 | [第六章](#六配置33-个全局变量与一个-exec) |
+| 学习率固定 | 开头太大不稳，末尾太大降不下去 | `get_lr` 先升后降 | 230–242 | [第七章](#七学习率与评估get_lr-与-estimate_loss) |
+| 打印一个 batch 的 loss | 数字抖动，也看不出有没有过拟合 | `estimate_loss` 在训练集和验证集上各取多个 batch 求平均 | 214–228 | [第七章](#七学习率与评估get_lr-与-estimate_loss) |
+| 每个 batch 更新一次 | 显存放不下想要的大 batch | 累积几个小 batch 的梯度再更新 | 292–305 | [第八章](#八一次更新优化器梯度累积与裁剪) |
+| 梯度多大就用多大 | 偶尔一个很大的梯度会把参数带偏 | 更新前裁剪梯度 | 307–309 | [第八章](#八一次更新优化器梯度累积与裁剪) |
+| 程序结束，参数就没了 | 不能续写，断了要从头来 | 定期存 `ckpt.pt`，可以从它续训 | 262–286 | [第九章](#九训练循环逐行) |
+| 一个设备，默认精度 | 大模型要训练很久 | 低精度、编译、多卡 | 81–112、195–212 | [第十章](#十为-gpu多卡和续训准备的代码) |
+
+Table: 最小脚本的写法、遇到的问题与 train.py 的做法
+
+## 四、数据：`prepare.py` 把文本变成整数
+
+最小脚本开头直接读了 `train.bin`。这个文件由 `prepare.py` 生成，它只需要运行一次。
+
+### 1. 字符 → 编号 → 字节
+
+模型读的是 token 的编号（[《Transformer 长什么样》的「token embedding」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#二token-embedding把编号变成向量)）。莎士比亚这个例子用**字符级**分词：每个不同的字符就是一个 token，词表只有 65 个（大小写字母各 26 个、10 个标点、数字 3、空格、换行）：
 
 ```python title='prepare.py 节选：字符级分词与 train.bin / val.bin'
 # data/shakespeare_char/prepare.py（节选：略去下载、打印与 encode / decode 两个函数的包装）
@@ -179,25 +393,196 @@ with open(os.path.join(os.path.dirname(__file__), 'meta.pkl'), 'wb') as f:
     pickle.dump(meta, f)
 ```
 
-```text title='prepare.py 的输出：65 个字符、100 万 token'
-length of dataset in characters: 1,115,394
-all the unique characters:  !$&',-.3:;?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz
-vocab size: 65
-train has 1,003,854 tokens
-val has 111,540 tokens
-```
+`chars` 是排好序的 65 个字符，编号就是它在这个列表里的下标：换行是 0、空格是 1、`C` 是 15、`F` 是 18、`i` 是 47、`r` 是 56、`s` 是 57、`t` 是 58。文本开头是 `First Citizen`，前 10 个字符这样存进文件：
 
-`chars` 是排好序的 65 个字符，编号就是它在这个列表里的下标：换行是 0、空格是 1、`C` 是 15、`F` 是 18、`i` 是 47、`r` 是 56、`s` 是 57、`t` 是 58。全文开头的 `First Citi` 这 10 个字符因此存成 `[18, 47, 56, 57, 58, 1, 15, 47, 58, 47]`。
+![文本开头 10 个字符 First Citi 怎样存进 train.bin：每个字符查 stoi 表得到编号，每个编号写成两个字节；橙色的 C 编号是 15，在文件里是 0f 00](/img/in-post/nanogpt-train-py-and-training-a-model-that-writes-text-to-bin.svg)
 
-**说明**：这段脚本做了三个决定。
+**说明**：
 
-1. **`uint16`**：词表小于 65536，每个 token 两字节就够，文件是文本的两倍大而不是 8 倍。
-2. **训练 / 验证按 9 : 1 切开**：验证集要是模型没见过的数据（《[LLM 时代的经典机器学习（01）：什么是学习——划分、泛化、过拟合与偏差-方差](/what-is-learning-splits-generalization-and-bias-variance.html)》）。
+1. **`uint16`**：两个字节能表示 0～65535，词表小于 65536 就够用。文件是文本的两倍大；用 PyTorch 默认的 `int64` 存，会是 8 倍。
+2. **训练 / 验证按 9 : 1 切开**：验证集要是模型没见过的数据，才能看出模型是学会了规律还是只背下了训练集（[《LLM 时代的经典机器学习（01）：什么是学习》](/what-is-learning-splits-generalization-and-bias-variance.html)）。
 3. **`meta.pkl` 存字符表**：训练脚本从它读词表大小，采样脚本用它把编号翻回字符。
 
-真实预训练用 BPE 分词、词表几万到十几万（[《预训练（02）：分词与词表》](/tokenizer-vocabulary-and-token-efficiency.html)），但"文本 → 整数数组 → 随机切窗口"这条流水线完全一样——nanoGPT 的 OpenWebText 版本只是把 65 换成 50257、把 1 MB 换成 17 GB。
+真实的大模型不按字符切，用 BPE（把常见的字符组合并成一个 token），词表几万到十几万，但「文本 → 整数数组 → 切窗口」这条流水线一样。nanoGPT 复现 GPT-2 时用 OpenWebText（GPT-2 训练数据的开源仿制版），词表从 65 换成 50257，训练集文件从 2 MB 变成 17 GB。
 
-## 三、配置：33 个全局变量与一个 `exec`
+### 2. 词表大小由数据决定
+
+最小脚本把 `vocab_size=65` 写死了。`train.py` 的配置里没有这一项，它从数据目录的 `meta.pkl` 里读：
+
+```python title='从 meta.pkl 读词表大小，从零建模型'
+# attempt to derive vocab_size from the dataset
+
+# !ref mi-meta +6
+meta_path = os.path.join(data_dir, 'meta.pkl')
+meta_vocab_size = None
+if os.path.exists(meta_path):
+    with open(meta_path, 'rb') as f:
+        meta = pickle.load(f)
+    meta_vocab_size = meta['vocab_size']
+    print(f"found vocab_size = {meta_vocab_size} (inside {meta_path})")
+
+# model init
+model_args = dict(n_layer=n_layer, n_head=n_head, n_embd=n_embd, block_size=block_size,
+                  bias=bias, vocab_size=None, dropout=dropout) # start with model_args from command line
+if init_from == 'scratch':
+    # init a new model from scratch
+    print("Initializing a new model from scratch")
+    # determine the vocab size we'll use for from-scratch training
+    if meta_vocab_size is None:
+        print("defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)")
+    # !ref mi-scratch +2
+    model_args['vocab_size'] = meta_vocab_size if meta_vocab_size is not None else 50304
+    gptconf = GPTConfig(**model_args)
+    model = GPT(gptconf)
+```
+
+**说明**：
+
+- [读到 `meta.pkl`](#mi-meta) 就用里面的 65；embedding 表 `wte` 和 `lm_head` 的行数随之确定。
+- 没有 `meta.pkl` 就用 50304。OpenWebText 用 GPT-2 的分词器，数据目录里没有这个文件；50304 是 50257 向上取到 64 的倍数（[《手搓 GPT（上）》的「GPTConfig」一章](/nanogpt-model-py-line-by-line.html#三gptconfig为什么-vocab_size-是-50304)）。
+- [`GPT(gptconf)`](#mi-scratch) 建出一个参数全是随机数的模型。`init_from` 还有另外两个取值，见[第十章第 1 节](#1-模型的三种来源scratchresumegpt2)。
+
+## 五、`get_batch`：穷人的 DataLoader
+
+最小脚本取 batch 用了三行。`get_batch` 是同样的三行，另外解决两件事：数据太大时不全部读进内存，以及同一个函数既能取训练集也能取验证集。
+
+```python title='get_batch：memmap 上随机切窗口'
+# poor man's data loader
+data_dir = os.path.join('data', dataset)
+def get_batch(split):
+    # We recreate np.memmap every batch to avoid a memory leak, as per
+    # https://stackoverflow.com/questions/45132940/numpy-memmap-memory-usage-want-to-iterate-once/61472122#61472122
+    # !ref gb-memmap +3
+    if split == 'train':
+        data = np.memmap(os.path.join(data_dir, 'train.bin'), dtype=np.uint16, mode='r')
+    else:
+        data = np.memmap(os.path.join(data_dir, 'val.bin'), dtype=np.uint16, mode='r')
+    # !ref gb-window +2
+    ix = torch.randint(len(data) - block_size, (batch_size,))
+    x = torch.stack([torch.from_numpy((data[i:i+block_size]).astype(np.int64)) for i in ix])
+    y = torch.stack([torch.from_numpy((data[i+1:i+1+block_size]).astype(np.int64)) for i in ix])
+    # !ref gb-pin +4
+    if device_type == 'cuda':
+        # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
+        x, y = x.pin_memory().to(device, non_blocking=True), y.pin_memory().to(device, non_blocking=True)
+    else:
+        x, y = x.to(device), y.to(device)
+    return x, y
+```
+
+PyTorch 自带的做法是 `Dataset` + `DataLoader` 两个类（[《算法工程师的工具箱（03）：PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)）；作者用一个函数代替，注释里自称「穷人的 DataLoader」。
+
+### 1. 随机窗口，右移一位
+
+[中间三行](#gb-window)随机挑 `batch_size` 个起点，每个起点切 `block_size` 个 token 当 `x`，右移一位再切当 `y`。拿上一章那 10 个编号、`block_size = 4` 走一遍，若随机到起点 `i = 2`：
+
+| 窗口里的位置 | 0 | 1 | 2 | 3 |
+|---|---:|---:|---:|---:|
+| `x = data[2:6]` | 56（r） | 57（s） | 58（t） | 1（空格） |
+| `y = data[3:7]` | 57（s） | 58（t） | 1（空格） | 15（C） |
+
+Table: 起点 i = 2、block_size = 4 时切出的 x 与 y
+
+每一列是一道题：读到 `r` 要预测 `s`，读到 `rs` 要预测 `t`，读到 `rst` 要预测空格，读到 `rst` 加空格要预测 `C`。一个窗口里 4 个位置各有一个答案（[《一个 token 的旅程》的「Teacher forcing」一节](/transformer-token-journey-training-and-inference.html#4-teacher-forcinglogits--t-个-loss)）。
+
+{% include anim.html name="nanogpt-train-py-and-training-a-model-that-writes-get-batch-steps" title="get_batch 随机切窗口、右移一位造 y、stack 成 [B, T] 的逐步演示（缩小为 10 个 token、block_size = 4、batch_size = 2）" %}
+
+**说明**：
+
+- 起点的上限是 `len(data) - block_size`，因为 `y` 要往后多取一位。
+- `torch.stack` 把 `batch_size` 个一维张量叠成 `[B, T]`，叠出来的是**连续**张量，所以[《手搓 GPT（上）》的「forward」一章](/nanogpt-model-py-line-by-line.html#八forward训练分支与推理分支)里的 `targets.view(-1)` 才不报错。
+
+### 2. memmap：文件不用全部读进内存
+
+最小脚本用 `np.fromfile` 把 2 MB 的 `train.bin` 整个读进来。OpenWebText 的 `train.bin` 有 17 GB，很多机器的内存放不下。[`np.memmap`](#gb-memmap) 把文件当成一个数组来用：`data[i:i+64]` 只让操作系统从磁盘读进这 64 个数所在的那一小块（一页，通常 4 KB 或 16 KB），其余部分留在磁盘上。每次调用都重新 memmap 一次，是为了绕开一个已知的内存泄漏。
+
+最后的 [`if device_type == 'cuda'`](#gb-pin) 把 `x`、`y` 搬到训练用的设备上；CUDA 分支多了一步 `pin_memory`，见[第十章第 5 节](#5-pinned-memory-与预取)。
+
+> [!NOTE] Java 经验参照：memmap 与 MappedByteBuffer
+> `np.memmap` 相当于 `FileChannel.map()` 得到的 `MappedByteBuffer`：文件内容按需由操作系统换页进来，不占 Java 堆（这里是不占 Python 进程自己分配的内存）。两点不同：单个 `MappedByteBuffer` 最多映射 2 GB，17 GB 的文件要自己分段，`np.memmap` 一个数组就能盖住；切片后的 `.astype(np.int64)` 会把这一小段**复制**成普通数组，所以 `x`、`y` 不再依赖映射，下一次调用重新映射也不影响它们。
+
+### 3. 从哪里切：随机起点与顺序切段
+
+`get_batch` 每次随机挑起点，这是两种常见取法里的一种。下图用同一份 25 个 token 的语料，$$B = 2$$、$$T = 4$$（$$B$$ 就是 `batch_size`，$$T$$ 就是 `block_size`），两种方式各走 3 步，每个条是一段送进模型的 4 个输入位置：
+
+![取 batch 的两种方式（B = 2、T = 4，语料 25 个 token，各走 3 步）：随机起点每步独立抽 2 个起点，各步的段互相重叠，也有位置一直没取到；顺序切段每步接着上一步往后取 8 个，每个位置恰好当一次输入，3 步走完一遍语料](/img/in-post/nanogpt-train-py-and-training-a-model-that-writes-batch-sampling-two-ways.svg)
+
+**随机起点**：每步独立抽 $$B$$ 个起点，从每个起点往后取一段。
+
+- 任何一个位置都可以当起点。图里语料有 25 个 token，起点可以是 0～20，共 21 个。
+- 每次抽取互相独立，所以同一步的两段、不同步的段都可能重叠，也可能有位置很久取不到。图里 3 步之后，位置 5、6、12、14、15 已经取到 2 次，位置 0～2、18、23 还没当过输入。
+- 没有「走完一遍语料」这回事，训练多久按步数算，由 `max_iters` 决定。
+- 不用记任何状态，三行代码。
+
+**顺序切段**：把语料从头到尾切成互不重叠的段，每步取接下来的 $$B$$ 段，取到末尾回到开头。Karpathy 另一个复现 GPT-2 的项目 build-nanogpt 用的是这种取法（`DataLoaderLite`），最小的写法是：
+
+```python title="顺序切段的最小写法"
+buf = data[pos : pos + B * T + 1]
+x = buf[:-1].view(B, T)
+y = buf[1:].view(B, T)
+pos += B * T
+if pos + B * T + 1 > len(data):
+    pos = 0
+```
+
+- 每步读 $$B \times T + 1$$ 个连续 token，前 $$B \times T$$ 个切成 $$B$$ 行当输入，整体右移一位再切成 $$B$$ 行当目标。每行最后一个位置的答案是下一段的第一个 token。
+- 每个 token 恰好当一次输入，走完一遍叫一个 **epoch**。图里 3 步走完一遍。
+- 段的边界是固定的。图里位置 8 每一遍都是一段的第一个 token，位置 11 的前文每一遍都只有 8、9、10 三个。随机起点下，同一个 token 每次落在段里的不同位置，前文有长有短。
+- 同一步的 $$B$$ 段在语料里相邻，往往来自同一篇文档，内容相近。所以更常见的做法是先切好段，再把段的顺序打乱后组 batch。Hugging Face 的 `run_clm.py` 就是这样：`group_texts` 切段，DataLoader 每个 epoch 打乱一次。
+
+一个 batch 里的段相邻还是不相邻，对模型的计算没有区别。$$B$$ 段各算各的：attention 只在同一段的 $$T$$ 个位置之间进行，第 0 段的任何位置都看不到第 1 段。把两段取成相邻的，第 1 段也不会把第 0 段当成前文。
+
+| 对比项 | 随机起点 | 顺序切段 |
+|---|---|---|
+| 起点怎么定 | 每步随机抽 $$B$$ 个 | 接着上一步结束的位置，每段往后挪 $$T$$ |
+| 段与段是否重叠 | 可能重叠 | 不重叠 |
+| 能切出多少种不同的段（语料 $$N$$ 个 token） | 约 $$N$$ 种，每个位置都能当起点 | 约 $$N / T$$ 种 |
+| 走完一遍语料 | 没有这个概念，按步数算 | 约 $$N / (B \times T)$$ 步一遍 |
+| 同一个 token 的前文长度 | 每次取到时不同 | 每一遍都相同 |
+| 同一步里的 $$B$$ 段 | 来自语料各处 | 相邻；切好后打乱则来自各处 |
+| 要记的状态 | 无 | 当前位置 `pos` |
+| 例子 | nanoGPT | build-nanogpt、Hugging Face `run_clm.py` |
+
+Table: 取 batch 的两种方式对比
+
+语料小、要反复训练很多遍时，随机起点写起来最省事，每次切出的段也不一样。第二章的训练就是这样：2000 步共取 $$2000 \times 768 \approx 154$$ 万个 token，相当于训练集的 1.5 倍。语料大到只过一遍左右时，顺序切段能保证每个 token 都用到一次、不重复。
+
+### 4. 微调时的 padding
+
+`get_batch` 切出的每段都一样长。**微调**（在训练好的模型上，用自己的少量数据继续训练）时，数据常常是一条一条的问答，长短不一；而一个 batch 是一个矩形的张量，每一行必须一样长，所以要把短的样本补到和这个 batch 里最长的一样长，补上去的部分叫 **padding**。
+
+下面两条样本，一条是 6 个 token `[5, 3, 8, 10, 14, 12]`，一条是 4 个 token `[7, 2, 9, 15]`，输入和目标仍然错开一位：
+
+| 样本的输入与目标 | 位置 0 | 位置 1 | 位置 2 | 位置 3 | 位置 4 |
+|---|---:|---:|---:|---:|---:|
+| 样本 0 的输入 | 5 | 3 | 8 | 10 | 14 |
+| 样本 0 的目标 | 3 | 8 | 10 | 14 | 12 |
+| 样本 1 的输入 | 7 | 2 | 9 | pad | pad |
+| 样本 1 的目标 | 2 | 9 | 15 | −100 | −100 |
+
+Table: 两条长短不一的样本补成一个 batch：输入补 pad，目标补 −100
+
+```python title='补过 padding 的 batch 怎么算 loss'
+x = torch.tensor([[5, 3, 8, 10, 14],
+                  [7, 2, 9,  0,  0]])        # 样本 1 只有 3 个输入，补 2 个 pad（这里用编号 0）
+y = torch.tensor([[3, 8, 10, 14, 12],
+                  [2, 9, 15, -100, -100]])   # 补出来的位置没有答案，目标写成 -100
+# logits 是模型对 x 的前向输出，形状 [2, 5, V]
+loss = F.cross_entropy(logits.view(-1, V), y.view(-1), ignore_index=-100)
+```
+
+**说明**：
+
+- 输入里补的是一个专门的 pad token 的编号。GPT-2 的词表里没有 pad token，常见做法是拿结束符当 pad 用。
+- 目标里补的是 −100，它是 `F.cross_entropy` 的 `ignore_index` 参数的默认值。目标等于这个值的位置不算 loss，取平均时也不进分母：这个 batch 的 loss 是 8 个位置的平均，不是 10 个。
+- nanoGPT 的 `model.py` 传的是 `ignore_index=-1`，用它做微调时，目标里要补 −1。
+- pad 补在右边。causal mask 让每个位置只读自己和左边的 token，样本 1 的位置 0～2 读不到右边的 pad，它们的输出和不补时一样。
+- pad 的位置照样参与前向，算出的 logits 不用。一个 batch 里样本长短差得越多，白算的位置越多，所以微调时常把长度相近的样本放进同一个 batch。
+- 从零训练（预训练）没有这一步：每段都切满，本来就一样长。
+
+## 六、配置：33 个全局变量与一个 `exec`
+
+最小脚本的 `B, T = 16, 32` 和层数写死在代码里，换一组就要改代码。`train.py` 把这类数字全部放在文件开头，每个是一个全局变量：
 
 ```python title='train.py 的配置段：33 个全局变量（贴出 29 个）'
 # -----------------------------------------------------------------------------
@@ -252,127 +637,305 @@ exec(open('configurator.py').read()) # overrides from command line or config fil
 config = {k: globals()[k] for k in config_keys} # will be useful for logging
 ```
 
-（为省篇幅删去了 wandb 的三个变量和 DDP 的 `backend = 'nccl'` 一个变量，源码里共 33 个。）默认值是 **GPT-2 small 在 OpenWebText 上的复现配方**：12 层 768 维、上下文 1024、每次迭代 [`5 × 8` 次梯度累积](#cfg-accum) × 12 × 1024 ≈ 49 万 token（8 卡各 5 次）、60 万步、峰值学习率 6e-4、warmup 2000 步后 cosine 衰减到 6e-5、weight decay 0.1、梯度裁剪 1.0——这组数字就是[《预训练（05）：训练配方与稳定性》](/pretraining-recipe-and-training-stability.html)讨论的"训练配方"，[六个优化器参数](#cfg-opt)与 GPT-3 论文一致（$$\beta_2 = 0.95$$ 而不是 Adam 默认的 0.999，《[深度学习基础（06）：优化器——从 SGD 到 AdamW 与学习率调度](/optimizers-from-sgd-to-adamw.html)》讲为什么）。
+（为省篇幅删去了 wandb 的三个变量和 DDP 的 `backend = 'nccl'` 一个变量，源码里共 33 个。）
 
-[`dtype`](#cfg-dtype)：有 CUDA 且支持 bf16 就用 bf16，否则 fp16（要配 GradScaler，第七章）；CPU / MPS 上这一行会选 fp16，但第四章会看到 CPU 实际不用 autocast。
+**默认值是复现 GPT-2 small 的配方**，数据是 OpenWebText。与第二章的小模型对照：
 
-[配置怎么改](#cfg-exec)：`configurator.py` 是作者自称"糟糕主意"的 47 行——把命令行 `--key=value` 解析后 `exec` 进 `globals()`，覆盖上面的默认值；配置文件（`config/train_shakespeare_char.py`）也是一段被 `exec` 的 Python。好处是每个变量就是一个普通全局名，代码里不用写 `config.xxx`；代价是没有类型检查、IDE 不认识、`exec` 一般被认为不安全（[《Python 在 AI-Infra（01）：代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)讲 `exec` 与作用域）。[《算法工程师的工具箱（01）：Python 使用层》](/python-in-use-for-algorithm-engineers.html)用 `dataclass` 做配置是更常规的选择；理解 nanoGPT 时只要记住：**`train.py` 里出现的每个小写全局变量都可以在命令行上 `--name=value` 改**。`config_keys` 把所有基础类型的全局名收集起来，之后一起存进 checkpoint 和 wandb。
+| 变量 | 管什么 | 默认值（GPT-2 small） | 第二章的取值 | 哪章用到 |
+|---|---|---:|---:|---|
+| `n_layer` / `n_head` / `n_embd` | 层数、头数、向量长度 | 12 / 12 / 768 | 4 / 4 / 128 | [第四章](#2-词表大小由数据决定) |
+| `block_size` | 一段多少个 token | 1024 | 64 | [第五章](#1-随机窗口右移一位) |
+| `batch_size` | 一个 batch 多少段 | 12 | 12 | [第五章](#1-随机窗口右移一位) |
+| [`gradient_accumulation_steps`](#cfg-accum) | 几个 batch 更新一次 | 40 | 1 | [第八章](#2-梯度累积小-batch-凑成大-batch) |
+| `learning_rate` | 学习率的峰值 | 6e-4 | 1e-3 | [第七章](#1-get_lr学习率先升后降) |
+| `warmup_iters` / `lr_decay_iters` | 升到峰值、降到最低各在第几步 | 2000 / 600000 | 100 / 2000 | [第七章](#1-get_lr学习率先升后降) |
+| `max_iters` | 训练多少步 | 600000 | 2000 | [第九章](#九训练循环逐行) |
+| `eval_interval` / `eval_iters` | 多久评估一次、每次取几个 batch | 2000 / 200 | 250 / 200 | [第七章](#2-estimate_loss多取几个-batch-求平均) |
 
-## 四、初始化与 I/O
+Table: 主要配置变量：默认值与第二章小模型的取值
 
-```python title='初始化与 I/O：DDP 判断、种子、dtype'
-# various inits, derived attributes, I/O setup
+**说明**：
 
-# !ref init-ddp +13
-ddp = int(os.environ.get('RANK', -1)) != -1 # is this a ddp run?
-if ddp:
-    init_process_group(backend=backend)
-    ddp_rank = int(os.environ['RANK'])
-    ddp_local_rank = int(os.environ['LOCAL_RANK'])
-    ddp_world_size = int(os.environ['WORLD_SIZE'])
-    device = f'cuda:{ddp_local_rank}'
-    torch.cuda.set_device(device)
-    master_process = ddp_rank == 0 # this process will do logging, checkpointing etc.
-    seed_offset = ddp_rank # each process gets a different seed
-    # world_size number of processes will be training simultaneously, so we can scale
-    # down the desired gradient accumulation iterations per process proportionally
-    assert gradient_accumulation_steps % ddp_world_size == 0
-    gradient_accumulation_steps //= ddp_world_size
-else:
-    # if not ddp, we are running on a single gpu, and one process
-    master_process = True
-    seed_offset = 0
-    ddp_world_size = 1
-# !ref init-tokens
-tokens_per_iter = gradient_accumulation_steps * ddp_world_size * batch_size * block_size
-print(f"tokens per iteration will be: {tokens_per_iter:,}")
+- 默认配置每次更新用 $$40 \times 12 \times 1024 = 491{,}520$$ 个 token，约 49 万。
+- [优化器的几个数](#cfg-opt)里，$$\beta_1 = 0.9$$、$$\beta_2 = 0.95$$、weight decay 0.1、梯度裁剪 1.0 与 GPT-3 论文一致。Adam 默认的 $$\beta_2$$ 是 0.999，为什么改小见[《深度学习基础（06）：优化器》](/optimizers-from-sgd-to-adamw.html)。
+- `dropout` 是训练时随机把一部分数置 0 的比例，用来减轻过拟合；默认 0，也就是不用。
+- [`dtype`](#cfg-dtype) 和 `compile` 主要为 GPU 准备，见[第十章](#十为-gpu多卡和续训准备的代码)。
 
-if master_process:
-    os.makedirs(out_dir, exist_ok=True)
-# !ref init-seed
-torch.manual_seed(1337 + seed_offset)
-torch.backends.cuda.matmul.allow_tf32 = True # allow tf32 on matmul
-torch.backends.cudnn.allow_tf32 = True # allow tf32 on cudnn
-device_type = 'cuda' if 'cuda' in device else 'cpu' # for later use in torch.autocast
-# note: float16 data type will automatically use a GradScaler
-ptdtype = {'float32': torch.float32, 'bfloat16': torch.bfloat16, 'float16': torch.float16}[dtype]
-# !ref init-ctx
-ctx = nullcontext() if device_type == 'cpu' else torch.amp.autocast(device_type=device_type, dtype=ptdtype)
+**怎样覆盖。** 关键是[最后三行](#cfg-exec)里的 `exec`，它把一段文本当作 Python 代码在当前文件里执行。`configurator.py` 只有 47 行，按顺序处理命令行的每个参数：
+
+1. 不带 `=` 的参数当作配置文件，整个文件 `exec` 一遍。`config/train_shakespeare_char.py` 里就是一行行的 `变量 = 值`。
+2. 带 `=` 的参数拆成名字和值，名字必须已经存在、类型必须一致，然后写进全局变量。
+
+所以生效的顺序是：默认值 → 配置文件 → 命令行里写在它后面的参数。以 `block_size` 为例，默认 1024，配置文件改成 256，第二章的命令行又写了 `--block_size=64`，最后是 64。
+
+好处是每个配置就是一个普通变量名，代码里不用写 `config.xxx`；代价是没有类型声明，编辑器查不到变量被谁改过，`exec` 任意文件也不安全（[《Python 在 AI-Infra（01）：代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)讲 `exec` 与作用域）。作者在注释里自称这是「糟糕的主意」。更常规的写法是 `dataclass`（[《算法工程师的工具箱（01）：Python 使用层》](/python-in-use-for-algorithm-engineers.html)）。读 `train.py` 时记住一条：**开头这些小写的全局变量，都可以在命令行上用 `--name=value` 改**。
+
+`config_keys` 收集所有基础类型的变量名，`config` 是它们的最终取值，之后随 checkpoint 一起存盘，留作记录。
+
+## 七、学习率与评估：`get_lr` 与 `estimate_loss`
+
+最小脚本的学习率一直是 1e-3，打印的 loss 只来自一个 batch。这两处各由一个小函数改进：
+
+```python title='estimate_loss 与 get_lr'
+# helps estimate an arbitrarily accurate loss over either split using many batches
+@torch.no_grad()
+# !ref el-fn +12
+def estimate_loss():
+    out = {}
+    model.eval()
+    for split in ['train', 'val']:
+        losses = torch.zeros(eval_iters)
+        for k in range(eval_iters):
+            X, Y = get_batch(split)
+            with ctx:
+                logits, loss = model(X, Y)
+            losses[k] = loss.item()
+        out[split] = losses.mean()
+    model.train()
+    return out
+
+# learning rate decay scheduler (cosine with warmup)
+
+# !ref lr-fn +11
+def get_lr(it):
+    # 1) linear warmup for warmup_iters steps
+    if it < warmup_iters:
+        return learning_rate * (it + 1) / (warmup_iters + 1)
+    # 2) if it > lr_decay_iters, return min learning rate
+    if it > lr_decay_iters:
+        return min_lr
+    # 3) in between, use cosine decay down to min learning rate
+    decay_ratio = (it - warmup_iters) / (lr_decay_iters - warmup_iters)
+    assert 0 <= decay_ratio <= 1
+    coeff = 0.5 * (1.0 + math.cos(math.pi * decay_ratio)) # coeff ranges 0..1
+    return min_lr + coeff * (learning_rate - min_lr)
 ```
 
-[DDP 判定](#init-ddp)：`torchrun` 启动时会给每个进程设 `RANK` / `LOCAL_RANK` / `WORLD_SIZE` 环境变量（[《PyTorch 深度实践（10）：分布式 PyTorch》](/pytorch-distributed-training.html)），有就是多卡。每个进程绑到自己的 GPU、用不同的随机种子（否则 8 张卡取到同样的 batch）、只有 rank 0 打日志存 checkpoint；**梯度累积步数按卡数分摊**——8 卡时每卡 5 次，合起来还是 40 个 micro-batch，保证不管几张卡，[每次迭代的 token 数](#init-tokens)不变。这就是"改卡数不改配方"的实现。
+### 1. get_lr：学习率先升后降
 
-[随机种子](#init-seed) 1337 固定，实验可复现（[《算法工程师的工具箱（06）：GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)）；TF32 让 A100 上 fp32 矩阵乘走 Tensor Core（[《现代 LLM 结构（10）：浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)）。[`ctx`](#init-ctx) 是之后每次前向都要包一层的 `autocast` 上下文：CUDA 上用低精度（[《算法工程师的工具箱（04）：PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)的混合精度），CPU 上是 `nullcontext()`——什么都不做。注意 `device_type` 只认 `cuda`，MPS 也走 CPU 分支，所以本文的 MacBook 实跑其实是 fp32。
+学习率决定每次更新改动参数的幅度。训练刚开始时参数是随机的，梯度方向变化很快，步子太大容易越走越偏；训练快结束时要做细微调整，步子太大会在低点附近来回跳。所以 [`get_lr`](#lr-fn) 分三段：
 
-## 五、`get_batch`：穷人的 DataLoader
+1. **warmup（预热）**：前 `warmup_iters` 步从接近 0 线性升到 `learning_rate`。
+2. **cosine 衰减**：之后沿余弦曲线平滑地降到 `min_lr`。
+3. **超过 `lr_decay_iters`**：保持 `min_lr`。
 
-```python title='get_batch：memmap 上随机切窗口'
-# poor man's data loader
-data_dir = os.path.join('data', dataset)
-def get_batch(split):
-    # We recreate np.memmap every batch to avoid a memory leak, as per
-    # https://stackoverflow.com/questions/45132940/numpy-memmap-memory-usage-want-to-iterate-once/61472122#61472122
-    # !ref gb-memmap +3
-    if split == 'train':
-        data = np.memmap(os.path.join(data_dir, 'train.bin'), dtype=np.uint16, mode='r')
-    else:
-        data = np.memmap(os.path.join(data_dir, 'val.bin'), dtype=np.uint16, mode='r')
-    # !ref gb-window +2
-    ix = torch.randint(len(data) - block_size, (batch_size,))
-    x = torch.stack([torch.from_numpy((data[i:i+block_size]).astype(np.int64)) for i in ix])
-    y = torch.stack([torch.from_numpy((data[i+1:i+1+block_size]).astype(np.int64)) for i in ix])
-    # !ref gb-pin +4
-    if device_type == 'cuda':
-        # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
-        x, y = x.pin_memory().to(device, non_blocking=True), y.pin_memory().to(device, non_blocking=True)
-    else:
-        x, y = x.to(device), y.to(device)
-    return x, y
+![第二章的训练用的学习率曲线：前 100 步从接近 0 升到峰值 1e-3，之后按 cosine 下降，第 1050 步是 5.5e-4，第 2000 步降到 1e-4](/img/in-post/nanogpt-train-py-and-training-a-model-that-writes-lr-schedule.svg)
+
+cosine 段先算走了几成，`decay_ratio` 从 0 到 1；再算系数 `coeff = 0.5 × (1 + cos(π × decay_ratio))`，它从 1 平滑地降到 0。第 1050 步正好走了一半：$$(1050 - 100) / (2000 - 100) = 0.5$$，系数是 0.5，学习率是 $$10^{-4} + 0.5 \times (10^{-3} - 10^{-4}) = 5.5 \times 10^{-4}$$。
+
+代入复现 GPT-2 的默认配置（`learning_rate = 6e-4`、`warmup_iters = 2000`、`lr_decay_iters = 600000`、`min_lr = 6e-5`）：
+
+| `it` | 所在阶段 | 学习率 |
+|---:|---|---:|
+| 0 | warmup：$$6 \times 10^{-4} \times 1 / 2001$$ | $$3.0 \times 10^{-7}$$ |
+| 999 | warmup：$$6 \times 10^{-4} \times 1000 / 2001$$ | $$3.0 \times 10^{-4}$$ |
+| 2000 | cosine 起点，`decay_ratio = 0`，`coeff = 1` | $$6.0 \times 10^{-4}$$ |
+| 301000 | 走到一半，`decay_ratio = 0.5`，`coeff = 0.5` | $$3.3 \times 10^{-4}$$ |
+| 600000 | 终点，`coeff = 0` | $$6.0 \times 10^{-5}$$ |
+
+Table: get_lr 在默认配置下的几个取值
+
+**说明**：
+
+- 它是一个纯函数：给出步数就能算出学习率，不用记任何状态。每步算一个数，写进优化器（第九章）。PyTorch 自带的 `LRScheduler` 效果一样，要多维护一个对象。
+- `warmup_iters` 要小于 `lr_decay_iters`：两者相等时 `decay_ratio` 的分母是 0，走到那一步会抛 `ZeroDivisionError`。
+
+### 2. estimate_loss：多取几个 batch 求平均
+
+一个 batch 只有几百个字符，碰上好猜的段 loss 就低，碰上难猜的就高。拿[第三章](#三最小的训练循环)训练好的小模型，参数不动，连取 10 个 batch，loss 是：
+
+- **每次 1 个 batch**（训练集）：2.28、2.36、2.42、2.34、2.33、2.38、2.27、2.33、2.29、2.32。
+- **每次 200 个 batch 求平均**，训练集上重复 3 次：2.334、2.324、2.329；验证集上重复 3 次：2.335、2.338、2.328。
+
+单个 batch 的 loss 在 2.27～2.42 之间跳，这种抖动会盖过模型每 100 步的进步；200 个取平均，三次相差不到 0.01。[`estimate_loss`](#el-fn) 做的就是这件事，在训练集和验证集上各取 `eval_iters` 个 batch 求平均。
+
+**说明**：
+
+- **train loss 与 val loss 的差**是过拟合的信号：train 继续降而 val 不再降，说明模型开始背训练集（[《LLM 时代的经典机器学习（01）：什么是学习》](/what-is-learning-splits-generalization-and-bias-variance.html)）。上面的小模型两边几乎相等，还没有过拟合。
+- `model.eval()` / `model.train()` 关掉再打开 dropout，评估时不随机丢弃（[《一个 token 的旅程》的「同一张结构图的三种走法」一章](/transformer-token-journey-training-and-inference.html#四同一张结构图的三种走法)）。
+- `@torch.no_grad()` 告诉 PyTorch 不用为反向传播保存中间结果，省内存。
+- 评估也要花时间：第二章每次评估要做 $$2 \times 200 = 400$$ 次前向，所以每 250 步才做一次。
+
+## 八、一次更新：优化器、梯度累积与裁剪
+
+最小脚本每算完一个 batch 就更新一次。这一章在 `backward` 和 `step` 之间加两样东西：把几个 batch 的梯度合起来再更新，以及限制梯度的大小。先看更新由谁来做。
+
+### 1. 优化器
+
+```python title='创建优化器'
+optimizer = model.configure_optimizers(weight_decay, learning_rate, (beta1, beta2), device_type)
 ```
 
-[《算法工程师的工具箱（03）：PyTorch 使用层（上）——五个对象与二十行训练循环》](/pytorch-in-use-five-objects-and-a-training-loop.html)用 `Dataset` + `DataLoader`，nanoGPT 用 18 行自己写：
+用的还是 AdamW，与最小脚本相同。`configure_optimizers` 是 `model.py` 里的方法，它把参数分成两组：矩阵和 embedding 表做 weight decay（每步往 0 缩一点，防止数值过大），LayerNorm 的参数和偏置不做（[《手搓 GPT（上）》的「configure_optimizers 与 estimate_mfu」一章](/nanogpt-model-py-line-by-line.html#十一configure_optimizers-与-estimate_mfu)）。
 
-1. [`np.memmap`](#gb-memmap)：把 `train.bin` 映射进内存而不是读进来——OpenWebText 的 `train.bin` 有 17 GB，读不进 RAM；memmap 把文件当成一个数组来读：`data[i:i+64]` 只会让操作系统从磁盘读进这 64 个数所在的那一页，其余部分不进内存。每次调用重新 memmap 是绕一个已知的内存泄漏。
-2. [随机窗口](#gb-window)：从数据里随机挑 `batch_size` 个起点，每个起点切 `block_size` 个 token 当 `x`，**右移一位**再切当 `y`——[《一个 token 的旅程》第二章「Teacher forcing」](/transformer-token-journey-training-and-inference.html#4-teacher-forcinglogits--t-个-loss)的"目标 = 输入右移一位"就在这两行。`torch.stack` 把 `batch_size` 个一维张量叠成 `[B, T]`，叠出来的是**连续**张量，所以[《手搓 GPT（上）》的「forward」一章](/nanogpt-model-py-line-by-line.html#七forward训练分支与推理分支)里的 `targets.view(-1)` 才不报错。拿第二章那 10 个编号、`block_size = 4` 走一遍：若随机到起点 `i = 2`，`x = data[2:6] = [56, 57, 58, 1]`（`rst `），`y = data[3:7] = [57, 58, 1, 15]`（`st C`）。`x` 的第 0 位 `r` 要预测 `y` 的第 0 位 `s`，第 3 位空格要预测 `C`——一个窗口里 4 个位置各有一个目标。没有 epoch 的概念：每步随机采样，训练多久由 `max_iters` 决定——预训练的数据量大到看不完一遍时，这是常见做法。
-3. [pinned memory + `non_blocking`](#gb-pin)：CUDA 上先把 `x`、`y` 放进页锁定内存再异步搬到 GPU，让下一批数据的传输和当前批的计算重叠（[《PyTorch 深度实践》的《训练系统》的「从主机内存到 GPU」一节](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html#4-从主机内存到-gpu)）。第九章会看到它怎么被用上。
+### 2. 梯度累积：小 batch 凑成大 batch
 
-{% include anim.html name="nanogpt-train-py-and-training-a-model-that-writes-get-batch-steps" title="get_batch 随机切窗口、右移一位造 y、stack 成 [B, T] 的逐步演示（缩小为 10 个 token、block_size = 4、batch_size = 2）" %}
+batch 越大，梯度的随机波动越小，但占的显存也越多。复现 GPT-2 small 每次更新要用 49 万个 token，一张卡放不下。办法是分成 $$k$$ 个小 batch（叫 **micro-batch**），每个都前向、反向，但先不更新。`backward` 本来就是把梯度加进 `.grad`，不清零就会自己累加；$$k$$ 个都算完再更新一次。
 
-> [!NOTE] Java 经验参照：memmap 与 MappedByteBuffer
-> `np.memmap` 相当于 `FileChannel.map()` 得到的 `MappedByteBuffer`：文件内容按需由操作系统换页进来，不占 Java 堆（这里是不占 Python 进程自己分配的内存）。两点不同：单个 `MappedByteBuffer` 最多映射 2 GB，17 GB 的文件要自己分段，`np.memmap` 一个数组就能盖住；切片后的 `.astype(np.int64)` 会把这一小段**复制**成普通数组，所以 `x`、`y` 不再依赖映射，下一次调用重新映射也不影响它们。
+这里 $$k$$ 就是配置里的 `gradient_accumulation_steps`。下图取 $$k = 2$$，模型只有两个参数张量 p1、p2，上半部分是累积，下半部分是下一节的裁剪：
 
-## 六、模型初始化：三种来源
+![两个 micro-batch 累积成一次更新：micro-batch 0 的梯度 p1 (4, 0)、p2 (0, 6) 除以 2 后写进 .grad，micro-batch 1 的梯度 (2, 0)、(0, 2) 除以 2 后加进去，得到 (3, 0)、(0, 4)；总范数 5 大于 1，全部乘 1/5 得到 (0.6, 0)、(0, 0.8)](/img/in-post/nanogpt-train-py-and-training-a-model-that-writes-accum-clip-values.svg)
 
-```python title='模型初始化的三种来源：scratch、resume、gpt2*'
-# init these up here, can override if init_from='resume' (i.e. from a checkpoint)
-iter_num = 0
-best_val_loss = 1e9
+**为什么 loss 要除以 $$k$$。** 一个大 batch 的 loss 是所有位置的平均，梯度也是平均。上图里 p1 的两份梯度是 (4, 0) 和 (2, 0)，平均是 (3, 0)。每份先除以 2 再相加，结果就是 (3, 0)；不除，得到的是总和 (6, 0)，大了一倍。代码把除法写在 loss 上，loss 除以 $$k$$，它的梯度也就除以 $$k$$。
 
-# attempt to derive vocab_size from the dataset
+用第三章训练好的小模型检查一次。取 16 段，一种算法是一次算完，另一种是分成 4 个 micro-batch、每个 4 段：
 
-# !ref mi-meta +6
-meta_path = os.path.join(data_dir, 'meta.pkl')
-meta_vocab_size = None
-if os.path.exists(meta_path):
-    with open(meta_path, 'rb') as f:
-        meta = pickle.load(f)
-    meta_vocab_size = meta['vocab_size']
-    print(f"found vocab_size = {meta_vocab_size} (inside {meta_path})")
+| 算法 | 全部梯度的总范数 |
+|---|---:|
+| 16 段一次算完 | 1.337 |
+| 4 个 micro-batch，loss 除以 4 | 1.337 |
+| 4 个 micro-batch，loss 不除 | 5.348 |
 
-# model init
-model_args = dict(n_layer=n_layer, n_head=n_head, n_embd=n_embd, block_size=block_size,
-                  bias=bias, vocab_size=None, dropout=dropout) # start with model_args from command line
+Table: 梯度累积与大 batch 的梯度对比
 
-# !ref mi-scratch +8
-if init_from == 'scratch':
-    # init a new model from scratch
-    print("Initializing a new model from scratch")
-    # determine the vocab size we'll use for from-scratch training
-    if meta_vocab_size is None:
-        print("defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)")
-    model_args['vocab_size'] = meta_vocab_size if meta_vocab_size is not None else 50304
-    gptconf = GPTConfig(**model_args)
-    model = GPT(gptconf)
+前两行的梯度逐个元素相比，最大相差 $$6 \times 10^{-8}$$，是浮点舍入。
+
+**忘了除会怎样**，取决于优化器：
+
+- **SGD**：改动量等于学习率乘梯度，梯度大 $$k$$ 倍，相当于学习率大 $$k$$ 倍。
+- **AdamW**：改动量是梯度的平均除以梯度大小的估计，分子分母同时大 $$k$$ 倍，会抵消，改动量几乎不变。受影响的是下一步的裁剪：范数大了 $$k$$ 倍，阈值仍是 1，本来不该裁的也被裁了。
+
+### 3. 梯度裁剪：限制一次更新的大小
+
+偶尔有一个 batch 很反常，梯度比平时大很多倍，照着它更新，参数会被带到很差的地方，loss 突然跳高。裁剪给梯度的大小设一个上限 `grad_clip`：
+
+```python title='梯度裁剪：unscale_ 只在 fp16 下起作用'
+if grad_clip != 0.0:
+    scaler.unscale_(optimizer)
+    torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+```
+
+大小用**总范数**衡量：把所有参数的梯度看成一个长向量，各数平方相加再开方。上图累加之后，p1 是 (3, 0)、p2 是 (0, 4)，总范数是 $$\sqrt{3^2 + 4^2} = 5$$，超过上限 1，于是所有梯度乘 $$1/5$$，变成 (0.6, 0) 和 (0, 0.8)，总范数正好是 1。
+
+**说明**：
+
+- 看的是所有参数合起来的范数，不是每个参数各裁各的。各梯度乘同一个系数，相互比例不变，梯度整体的方向也就不变。
+- 总范数本来不到上限时，什么都不做。
+- `scaler.unscale_` 只在 fp16 训练时起作用（[第十章第 3 节](#3-低精度autocast-与-gradscaler)）。
+
+## 九、训练循环：逐行
+
+前面几章的零件都齐了，这一章把它们放进循环。下面的代码删去了 wandb、DDP 和 MFU 的部分（日志行末尾的 `mfu` 一项也去掉了），它们只在多卡或看硬件利用率时用到，补全的写法在[第十章第 7 节](#7-这些代码在循环里的位置)：
+
+```python title='训练循环（删去 wandb、DDP 与 MFU 的行）'
+# training loop
+
+# !ref loop-first
+X, Y = get_batch('train') # fetch the very first batch
+t0 = time.time()
+while True:
+
+    # determine and set the learning rate for this iteration
+    # !ref loop-lr +2
+    lr = get_lr(iter_num) if decay_lr else learning_rate
+    for param_group in optimizer.param_groups:
+        param_group['lr'] = lr
+
+    # evaluate the loss on train/val sets and write checkpoints
+    # !ref loop-eval +2
+    if iter_num % eval_interval == 0 and master_process:
+        losses = estimate_loss()
+        print(f"step {iter_num}: train loss {losses['train']:.4f}, val loss {losses['val']:.4f}")
+        # !ref loop-ckpt +12
+        if losses['val'] < best_val_loss or always_save_checkpoint:
+            best_val_loss = losses['val']
+            if iter_num > 0:
+                checkpoint = {
+                    'model': raw_model.state_dict(),
+                    'optimizer': optimizer.state_dict(),
+                    'model_args': model_args,
+                    'iter_num': iter_num,
+                    'best_val_loss': best_val_loss,
+                    'config': config,
+                }
+                print(f"saving checkpoint to {out_dir}")
+                torch.save(checkpoint, os.path.join(out_dir, 'ckpt.pt'))
+    if iter_num == 0 and eval_only:
+        break
+
+    # forward backward update, with optional gradient accumulation to simulate larger batch size
+    # and using the GradScaler if data type is float16
+    # !ref loop-accum
+    for micro_step in range(gradient_accumulation_steps):
+        # !ref loop-fwd +2
+        with ctx:
+            logits, loss = model(X, Y)
+            loss = loss / gradient_accumulation_steps # scale the loss to account for gradient accumulation
+        # immediately async prefetch next batch while model is doing the forward pass on the GPU
+        # !ref loop-prefetch
+        X, Y = get_batch('train')
+        # backward pass, with gradient scaling if training in fp16
+        # !ref loop-bwd
+        scaler.scale(loss).backward()
+    # clip the gradient
+    # !ref loop-clip +2
+    if grad_clip != 0.0:
+        scaler.unscale_(optimizer)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+    # step the optimizer and scaler if training in fp16
+    # !ref loop-step +1
+    scaler.step(optimizer)
+    scaler.update()
+    # flush the gradients as soon as we can, no need for this memory anymore
+    # !ref loop-zero
+    optimizer.zero_grad(set_to_none=True)
+
+    # timing and logging
+    t1 = time.time()
+    dt = t1 - t0
+    t0 = t1
+    # !ref loop-log +4
+    if iter_num % log_interval == 0 and master_process:
+        # get loss as float. note: this is a CPU-GPU sync point
+        # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
+        lossf = loss.item() * gradient_accumulation_steps
+        print(f"iter {iter_num}: loss {lossf:.4f}, time {dt*1000:.2f}ms")
+    # !ref loop-end +4
+    iter_num += 1
+
+    # termination conditions
+    if iter_num > max_iters:
+        break
+```
+
+`ctx` 和 `scaler` 是给低精度训练用的，在 CPU 上什么都不做；`master_process` 在单机训练时恒为 True，`raw_model` 就是 `model`。第一遍读可以把 `scaler.scale(loss).backward()` 当成 `loss.backward()`，把 `scaler.step(optimizer)` 当成 `optimizer.step()`。
+
+按执行顺序：
+
+1. **[取第一个 batch](#loop-first)**，之后在循环内部取下一个（第 5 步）。
+2. **[设学习率](#loop-lr)**：每步算 `get_lr(iter_num)`，写进优化器的每个参数组。
+3. **[评估](#loop-eval)**：每 `eval_interval` 步跑一次 `estimate_loss`，打印的就是第二章日志里的 `step … train loss … val loss` 行。验证 loss 创新低时[存一份 checkpoint](#loop-ckpt)；`always_save_checkpoint` 为 True 时每次评估都存。第 0 步只评估，不存。
+4. **[累积循环](#loop-accum)**：重复 `gradient_accumulation_steps` 次，每次[前向，loss 除以累积次数](#loop-fwd)。第二章的配置里这个数是 1，只走一遍。
+5. **[取下一个 batch](#loop-prefetch)**：写在 `backward` 之前，是为了在 GPU 上让取数据和计算同时进行（[第十章第 5 节](#5-pinned-memory-与预取)）。
+6. **[反向](#loop-bwd)**：梯度加进 `.grad`。
+7. **[裁剪](#loop-clip)**、**[更新](#loop-step)**、**[清零](#loop-zero)**。`set_to_none=True` 把 `.grad` 设成 `None`，这块内存就空出来了。
+8. **[日志](#loop-log)**：每 `log_interval` 步打印一行。前面除过累积次数，这里乘回来。这个 loss 只来自一个 batch，会抖，看进展要看第 3 步的评估。
+9. **[计数与退出](#loop-end)**：`iter_num` 数的是参数更新了几次，不是算了几个 micro-batch。`max_iters = 2000` 时，`iter_num` 走到 2000 还会再评估、更新一次，然后退出，所以日志里有 `step 2000` 这一行。
+
+**checkpoint 里存的六样**：
+
+| 键 | 内容 | 用来做什么 |
+|---|---|---|
+| `model` | 全部参数 | 续写、续训 |
+| `optimizer` | AdamW 为每个参数记的两个动量和步数 | 续训 |
+| `model_args` | 层数、头数、向量长度、上下文长度等 | 重建同样结构的模型 |
+| `iter_num` | 更新到第几步 | 续训时学习率接着原来的位置 |
+| `best_val_loss` | 目前最低的 val loss | 续训后判断有没有创新低 |
+| `config` | 全部配置的快照 | 留作记录；`sample.py` 从中读数据集的名字 |
+
+Table: ckpt.pt 里的六样内容
+
+第二章的模型有 80 万个参数，每个 4 字节，约 3.2 MB。`ckpt.pt` 约 9.7 MB，是它的三倍，因为优化器的两个动量各和参数一样大。
+
+## 十、为 GPU、多卡和续训准备的代码
+
+在 CPU 上从零训练一个小模型，前面九章已经够了。这一章是 `train.py` 剩下的部分，第一遍可以跳过。它们解决四个问题：从已有的参数接着训练（第 1、2 节）、在 GPU 上算得更快（第 3～5 节）、用多张卡（第 6 节），以及这些代码放在循环的哪里（第 7 节）。
+
+### 1. 模型的三种来源：scratch、resume、gpt2*
+
+[第四章第 2 节](#2-词表大小由数据决定)讲了从零建模型。[`init_from`](#cfg-init) 还可以取另外两种值：
+
+```python title='模型的另外两种来源：resume 与 gpt2*'
 # !ref mi-resume +22
 elif init_from == 'resume':
     print(f"Resuming training from {out_dir}")
@@ -415,42 +978,128 @@ if block_size < model.config.block_size:
 model.to(device)
 ```
 
-[词表大小从数据来](#mi-meta)：`prepare.py` 写的 `meta.pkl` 里有 `vocab_size = 65`，脚本读到就用它——模型的 `wte` 和 `lm_head` 大小由数据决定，不是配置项。没有 `meta.pkl`（OpenWebText 用 GPT-2 的 BPE）就用 50304（[《手搓 GPT（上）》的「GPTConfig」一章](/nanogpt-model-py-line-by-line.html#五gptconfig为什么-vocab_size-是-50304)）。
-
-三种来源对应 [`init_from`](#cfg-init) 的三个取值、三种场景：
-
-- [`scratch`](#mi-scratch)：从零训（预训练）。
-- [`resume`](#mi-resume)：断点续训——从 `ckpt.pt` 里读回模型参数、`iter_num`、`best_val_loss`，结构超参**强制**用 checkpoint 里的（层数对不上就加载不了），第七章再读回优化器状态。那个 `_orig_mod.` 前缀是 `torch.compile` 包装模型后 `state_dict` 键名多出来的（[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)），存之前没剥干净这里就剥。真实的大规模训练里 checkpoint 与恢复是一门大学问（[《大规模训练工程（08）：分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)），这 22 行是它的最小形态。
-- [`gpt2*`](#mi-gpt2)：从 OpenAI 权重出发**微调**，调用的是 `model.py` 里的 `GPT.from_pretrained`。
-
-[`crop_block_size`](#mi-crop)：加载的 GPT-2 上下文是 1024，想用更短的就切位置表（[《手搓 GPT（上）》第九章「from_pretrained」](/nanogpt-model-py-line-by-line.html#九from_pretrained把-openai-的权重搬进来)）。最后 `model.to(device)` 把参数搬到 GPU。
+- [`resume`](#mi-resume)：断点续训。从 `ckpt.pt` 读回参数、`iter_num`、`best_val_loss`；层数等六项**强制**用 checkpoint 里的，对不上就装不进去。`_orig_mod.` 这个前缀是 `torch.compile` 包装模型之后，参数名前面多出来的（[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)），这里把它去掉。
+- [`gpt2*`](#mi-gpt2)：从 OpenAI 公开的权重出发**微调**，调用 `model.py` 里的 `GPT.from_pretrained`。
+- [`crop_block_size`](#mi-crop)：GPT-2 的上下文是 1024，想用更短的，就把位置表多出来的行切掉（[《手搓 GPT（上）》的「from_pretrained」一章](/nanogpt-model-py-line-by-line.html#十from_pretrained把-openai-的权重搬进来)）。
+- 最后 `model.to(device)` 把参数搬到训练用的设备上。
 
 > [!NOTE] Java 经验参照：checkpoint 不是对象序列化
 > Java 的 `ObjectOutputStream` 把对象连同类名一起写出，读回来就是那个对象。`ckpt.pt` 里没有 `GPT` 对象，只有一个字典：参数名到张量的有序 Map（`state_dict`）加几个数字和超参。恢复时必须先用代码按 `model_args` 把模型构造出来，再按名字把张量填进去——所以层数等六项结构超参对不上就加载失败，而 `model.py` 里只改 `forward` 的实现不影响已有的 checkpoint。
 
-## 七、四层包装：GradScaler、优化器、compile、DDP
+### 2. 断点续训能接上什么
 
-```python title='四层包装：GradScaler、优化器、compile、DDP'
+训练过程中，有的东西是磁盘文件，有的只活在进程里。续训（`--init_from=resume`）能接上多少，取决于哪些写进了 `ckpt.pt`：
+
+| 产物 / 状态 | 谁在什么时候产生 | 保存在哪里 | 续训时从哪来 |
+|---|---|---|---|
+| `input.txt` | `prepare.py` 首次运行时下载，已存在就跳过 | 磁盘，`data/shakespeare_char/` | 不需要，训练不读它 |
+| `train.bin` / `val.bin` | `prepare.py` 编码后用 `tofile` 写出，运行一次 | 磁盘；训练时由 `get_batch` 每次调用重新 `np.memmap`，只有切到的页进内存 | 磁盘上的原文件，不进 `ckpt.pt` |
+| `meta.pkl` | `prepare.py` 结尾 `pickle.dump` | 磁盘；`train.py` 启动时读 `vocab_size`，`sample.py` 读 `stoi` / `itos` | 文件仍被读，但词表大小改用 `ckpt.pt` 里 `model_args` 的值 |
+| 配置全局变量 | `train.py` 顶层赋默认值，随后 `configurator.py` 用配置文件和命令行覆盖 | 进程内存（模块的全局名）；另有一份快照在 `config` 字典里 | 不恢复：每次启动重新由默认值、配置文件、命令行得到，`ckpt.pt` 里的 `config` 只作记录 |
+| `model_args`（结构超参） | 建模型时由配置组出 | 进程内存里的字典，随 `ckpt.pt` 落盘 | 层数、头数、宽度、上下文长度、`bias`、词表大小六项强制取 `ckpt.pt` 的值，`dropout` 取命令行 |
+| 模型参数 | `GPT(gptconf)` 构造时随机初始化，此后每次 `optimizer.step` 原地更新 | `model.to(device)` 之后在 `device` 上（CUDA 即显存） | 恢复：`checkpoint['model']` 经 `load_state_dict` 写回 |
+| 梯度 `.grad` | 每次 `backward` 累加到参数的 `.grad` | 与参数同一设备；`zero_grad(set_to_none=True)` 后释放 | 不存，下一步重新算 |
+| 优化器状态 | `configure_optimizers` 建出 AdamW；第一次 `step` 起为每个参数维护两个动量张量和步数 | 优化器对象里，张量与参数同一设备 | 恢复：`checkpoint['optimizer']` 经 `optimizer.load_state_dict` 写回 |
+| GradScaler 状态（放大倍数） | 建 `scaler` 时取初值 65536，每次 `scaler.update()` 调整；只在 fp16 下启用（本章第 3 节） | `scaler` 对象里 | 不恢复：`ckpt.pt` 里没有它，从初值重新调整 |
+| `iter_num` / `best_val_loss` | 初值 0 与 1e9；前者每次迭代末尾加 1，后者在评估时更新 | 进程内存（两个全局变量） | 恢复：从 `ckpt.pt` 读回，学习率随 `iter_num` 接着原来的位置算 |
+| `ckpt.pt` | 每 `eval_interval` 步评估后，val loss 创新低（或 `always_save_checkpoint` 为 True）时写出，第 0 步不写 | 磁盘，`out_dir/ckpt.pt`，每次覆盖 | 它就是恢复的来源：`torch.load` 读成字典，取完各项后置 `None` 释放 |
+
+Table: nanoGPT 训练流水线上的产物与状态：产生时机、保存位置与续训来源
+
+**说明**：
+
+- 优化器状态在建好优化器之后读回：`optimizer.load_state_dict(checkpoint['optimizer'])`。不读回来也能继续训练，但两个动量要从零重新估计，恢复后前几百步的更新会抖。
+- 学习率不用存，它是 `iter_num` 的纯函数。
+- 随机数发生器的状态没有存，续训的进程重新从种子 1337 开始抽窗口，抽到的起点序列与第一次启动时相同。
+
+### 3. 低精度：autocast 与 GradScaler
+
+参数和中间结果默认用 fp32 存，每个数 4 字节。GPU 用 2 字节的 fp16 或 bf16 计算，速度更快，显存也省。两种 2 字节格式的区别在能表示多小的数：
+
+| 格式 | 每个数 | 能表示的最小正数 | 训练时的问题 |
+|---|---:|---:|---|
+| fp32 | 4 字节 | 约 $$10^{-45}$$ | 慢，占显存 |
+| fp16 | 2 字节 | 约 $$6 \times 10^{-8}$$ | 很小的梯度直接变成 0 |
+| bf16 | 2 字节 | 约 $$10^{-40}$$ | 有效数字更少，但小梯度不会变成 0 |
+
+Table: 三种浮点格式：大小、最小正数与训练时的问题
+
+`train.py` 里相关的代码是这几行：
+
+```python title='低精度训练的准备：dtype、autocast 上下文与 GradScaler'
+# !ref prec-type +3
+device_type = 'cuda' if 'cuda' in device else 'cpu' # for later use in torch.autocast
+# note: float16 data type will automatically use a GradScaler
+ptdtype = {'float32': torch.float32, 'bfloat16': torch.bfloat16, 'float16': torch.float16}[dtype]
+ctx = nullcontext() if device_type == 'cpu' else torch.amp.autocast(device_type=device_type, dtype=ptdtype)
+
 # initialize a GradScaler. If enabled=False scaler is a no-op
 
 # !ref wrap-scaler
 scaler = torch.cuda.amp.GradScaler(enabled=(dtype == 'float16'))
+```
 
-# optimizer
+- **选格式**：配置里的 [`dtype`](#cfg-dtype) 自动选，CUDA 且支持 bf16 就用 bf16，否则 fp16。
+- **[`ctx`](#prec-type)**：`torch.autocast` 是一个上下文，包在 `with ctx:` 里的矩阵乘法自动用低精度算，参数本身仍存成 fp32。CPU 上是 `nullcontext()`，什么都不做。
+- **[`GradScaler`](#wrap-scaler)**：只给 fp16 用。一个 $$10^{-8}$$ 的梯度存进 fp16 会变成 0；GradScaler 先把 loss 乘 $$2^{16} = 65536$$，这个梯度变成 $$6.6 \times 10^{-4}$$，存得下，更新之前再除回来。bf16 能表示的数和 fp32 一样小，不需要它。`enabled=False` 时它的每个方法都是空操作，所以循环里不用写两套代码。
 
-# !ref wrap-opt +3
-optimizer = model.configure_optimizers(weight_decay, learning_rate, (beta1, beta2), device_type)
-if init_from == 'resume':
-    optimizer.load_state_dict(checkpoint['optimizer'])
-checkpoint = None # free up memory
+**在 CPU 和 MPS 上**：`device_type` 只认 `cuda`，Apple 芯片的 `mps` 也走 CPU 分支，所以第二章的训练是 fp32。但没有 CUDA 时 `dtype` 会选成 `float16`，GradScaler 因此以为要启用，发现没有 CUDA 又自己关掉，这就是第二章开头那条警告的来历。
 
-# compile the model
+混合精度的完整做法见[《算法工程师的工具箱》的《PyTorch 使用层（下）》第二章「混合精度」](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html#二混合精度)。
 
-# !ref wrap-compile +3
+另有两行 `torch.backends.cuda.matmul.allow_tf32 = True` 和 `torch.backends.cudnn.allow_tf32 = True`，让 A100 这一代起的 GPU 用一种精度略低的格式做 fp32 矩阵乘法，速度快得多。
+
+### 4. torch.compile：把模型编译成更快的版本
+
+```python title='torch.compile'
 if compile:
     print("compiling the model... (takes a ~minute)")
     unoptimized_model = model
     model = torch.compile(model) # requires PyTorch 2.0
+```
+
+PyTorch 平时逐个执行算子；`torch.compile` 先把模型的计算过程整理成一张图，把能合并的算子合并，再执行。代价是启动时要多花约一分钟编译（[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）。nanoGPT 的 README 给出的数字是，每次迭代从约 250 ms 降到 135 ms。第二章的小模型训练时间短，用 `--compile=False` 关掉了。
+
+### 5. pinned memory 与预取
+
+GPU 训练时，数据在 CPU 这边准备，计算在 GPU 上做。如果取数据时 GPU 停着等，就浪费了。两处代码让它们同时进行：
+
+- **[pinned memory](#gb-pin)**：普通内存可能被操作系统换到磁盘上，GPU 不能直接从里面搬数据。`pin_memory()` 把数据放进一块不会被换走的内存（页锁定内存），配合 `non_blocking=True`，搬运在后台进行，CPU 不用等（[《PyTorch 深度实践》的《训练系统》的「从主机内存到 GPU」一节](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html#4-从主机内存到-gpu)）。
+- **[预取](#loop-prefetch)**：GPU 的计算是异步的，`model(X, Y)` 把任务提交出去就返回，不等算完。CPU 趁这段时间取下一个 batch。所以 `get_batch` 写在前向之后、`backward` 之前。
+
+### 6. DDP：多卡各算一份梯度
+
+DDP（DistributedDataParallel）是 PyTorch 自带的多卡训练方式：每张卡一个进程，各有一份完整的模型，各取不同的 batch 算梯度，再把所有卡的梯度求平均（这个通信操作叫 all-reduce），然后各自更新。因为用的是同一份平均梯度，各卡的参数始终相同。
+
+```python title='DDP 判断、种子与每次迭代的 token 数'
+# !ref init-ddp +13
+ddp = int(os.environ.get('RANK', -1)) != -1 # is this a ddp run?
+if ddp:
+    init_process_group(backend=backend)
+    ddp_rank = int(os.environ['RANK'])
+    ddp_local_rank = int(os.environ['LOCAL_RANK'])
+    ddp_world_size = int(os.environ['WORLD_SIZE'])
+    device = f'cuda:{ddp_local_rank}'
+    torch.cuda.set_device(device)
+    master_process = ddp_rank == 0 # this process will do logging, checkpointing etc.
+    seed_offset = ddp_rank # each process gets a different seed
+    # world_size number of processes will be training simultaneously, so we can scale
+    # down the desired gradient accumulation iterations per process proportionally
+    assert gradient_accumulation_steps % ddp_world_size == 0
+    gradient_accumulation_steps //= ddp_world_size
+else:
+    # if not ddp, we are running on a single gpu, and one process
+    master_process = True
+    seed_offset = 0
+    ddp_world_size = 1
+# !ref init-tokens
+tokens_per_iter = gradient_accumulation_steps * ddp_world_size * batch_size * block_size
+print(f"tokens per iteration will be: {tokens_per_iter:,}")
+
+if master_process:
+    os.makedirs(out_dir, exist_ok=True)
+# !ref init-seed
+torch.manual_seed(1337 + seed_offset)
 
 # wrap model into DDP container
 
@@ -459,111 +1108,18 @@ if ddp:
     model = DDP(model, device_ids=[ddp_local_rank])
 ```
 
-四层包装的机制都在别处讲过：
+- **[怎么知道是多卡](#init-ddp)**：用 `torchrun` 启动时，它给每个进程设三个环境变量：`RANK`（全局第几个进程）、`LOCAL_RANK`（这台机器上第几个）、`WORLD_SIZE`（一共几个）。有 `RANK` 就是多卡。
+- **分工**：每个进程用自己的那张卡；只有 rank 0 打日志、存 checkpoint。
+- **[随机种子](#init-seed)**：种子固定为 1337，实验可以复现（[《算法工程师的工具箱（06）：GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)）。每个进程再加上自己的 rank，否则 8 张卡会抽到同样的 batch。
+- **累积次数按卡数分摊**：默认累积 40 次，8 张卡时每卡 5 次，合起来还是 40 个 micro-batch，[每次迭代的 token 数](#init-tokens)不变。改卡数不用改配方。
+- **[包装模型](#wrap-ddp)**：`DDP(model)` 在 `backward` 时自动做 all-reduce（[《PyTorch 深度实践》的《分布式 PyTorch》第三章「DDP」](/pytorch-distributed-training.html#三并行策略1ddp复制模型切分数据同步梯度)）。
 
-- [`GradScaler`](#wrap-scaler)：只在 fp16 下启用。fp16 的指数位只有 5 位，小梯度会下溢成 0；scaler 先把 loss 乘一个大数再反向、更新前再除回来。fp16 能表示的最小正数约 $$6 \times 10^{-8}$$，一个 $$10^{-8}$$ 的梯度存进 fp16 直接变成 0；GradScaler 默认先乘 $$2^{16} = 65536$$，它变成 $$6.6 \times 10^{-4}$$，fp16 存得下（[《算法工程师的工具箱》的《PyTorch 使用层（下）》第二章「混合精度」](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html#二混合精度)；bf16 为什么不需要见[《现代 LLM 结构》的《浮点格式、数值稳定性与混合精度》第六章「混合精度训练」](/floating-point-formats-and-mixed-precision.html#六混合精度训练)）。`enabled=False` 时它的每个方法都是空操作，所以后面的代码不用写两套。
-- [优化器](#wrap-opt)：[《手搓 GPT（上）》第十章](/nanogpt-model-py-line-by-line.html#十configure_optimizers-与-estimate_mfu)的 `configure_optimizers`（二维参数才 decay）；续训时把优化器状态（Adam 的两个动量）也读回来——不读回来，恢复后前几百步会因为动量从零重新估计而抖动。读完把 `checkpoint` 置 `None` 释放那份内存。
-- [`torch.compile`](#wrap-compile)：[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)；A100 上给 GPT-2 提速约 1.3–1.5 倍，代价是启动多花一分钟。MacBook 上关掉（`--compile=False`）。
-- [DDP](#wrap-ddp)：多卡时把模型包进 `DistributedDataParallel`，反向时自动 all-reduce 梯度（[《PyTorch 深度实践》的《分布式 PyTorch》第三章「DDP」](/pytorch-distributed-training.html#三并行策略1ddp复制模型切分数据同步梯度)）；下面训练循环里有一处专门为它写的优化。
+### 7. 这些代码在循环里的位置
 
-## 八、`estimate_loss` 与 `get_lr`
+[第九章](#九训练循环逐行)的循环删去了几行。补全之后，从累积到日志是这样：
 
-```python title='estimate_loss 与 get_lr'
-# helps estimate an arbitrarily accurate loss over either split using many batches
-@torch.no_grad()
-# !ref el-fn +12
-def estimate_loss():
-    out = {}
-    model.eval()
-    for split in ['train', 'val']:
-        losses = torch.zeros(eval_iters)
-        for k in range(eval_iters):
-            X, Y = get_batch(split)
-            with ctx:
-                logits, loss = model(X, Y)
-            losses[k] = loss.item()
-        out[split] = losses.mean()
-    model.train()
-    return out
-
-# learning rate decay scheduler (cosine with warmup)
-
-# !ref lr-fn +11
-def get_lr(it):
-    # 1) linear warmup for warmup_iters steps
-    if it < warmup_iters:
-        return learning_rate * (it + 1) / (warmup_iters + 1)
-    # 2) if it > lr_decay_iters, return min learning rate
-    if it > lr_decay_iters:
-        return min_lr
-    # 3) in between, use cosine decay down to min learning rate
-    decay_ratio = (it - warmup_iters) / (lr_decay_iters - warmup_iters)
-    assert 0 <= decay_ratio <= 1
-    coeff = 0.5 * (1.0 + math.cos(math.pi * decay_ratio)) # coeff ranges 0..1
-    return min_lr + coeff * (learning_rate - min_lr)
-```
-
-[`estimate_loss`](#el-fn)：训练日志里每步的 loss 只来自一个 batch，抖得厉害；评估时在训练集和验证集上各取 `eval_iters` 个 batch 求平均，得到一个稳定的数。`model.eval()` / `model.train()` 切换 dropout（[《一个 token 的旅程》的「同一张结构图的三种走法」一章](/transformer-token-journey-training-and-inference.html#四同一张结构图的三种走法)里的对照表）；`@torch.no_grad()` 不建图。**train loss 与 val loss 的差**就是过拟合的信号（《[LLM 时代的经典机器学习（01）：什么是学习——划分、泛化、过拟合与偏差-方差](/what-is-learning-splits-generalization-and-bias-variance.html)》）——第十章的实跑里能看到它逐渐拉开。
-
-[`get_lr`](#lr-fn)：[《工具箱（03）》](/pytorch-in-use-five-objects-and-a-training-loop.html)画过的那条曲线——前 `warmup_iters` 步从 0 线性升到 `learning_rate`，之后 cosine 衰减到 `min_lr`，超过 `lr_decay_iters` 后保持 `min_lr`。注意它是一个纯函数，每步算一个数再写进 `optimizer.param_groups`（下一章第一行），没有用 PyTorch 的 `LRScheduler`——效果一样，代码更直白。
-
-代入默认配置（`learning_rate = 6e-4`、`warmup_iters = 2000`、`lr_decay_iters = 600000`、`min_lr = 6e-5`）：
-
-| `it` | 所在阶段 | 学习率 |
-|---:|---|---:|
-| 0 | warmup：$$6 \times 10^{-4} \times 1 / 2001$$ | $$3.0 \times 10^{-7}$$ |
-| 999 | warmup：$$6 \times 10^{-4} \times 1000 / 2001$$ | $$3.0 \times 10^{-4}$$ |
-| 2000 | cosine 起点，`decay_ratio = 0`，`coeff = 1` | $$6.0 \times 10^{-4}$$ |
-| 301000 | 走到一半，`decay_ratio = 0.5`，`coeff = 0.5` | $$3.3 \times 10^{-4}$$ |
-| 600000 | 终点，`coeff = 0` | $$6.0 \times 10^{-5}$$ |
-
-Table: get_lr 在默认配置下的几个取值
-
-cosine 段的系数 `coeff = 0.5 × (1 + cos(π × decay_ratio))` 从 1 平滑地降到 0，学习率从峰值降到 `min_lr`。第十章那条命令没有加载 `config/train_shakespeare_char.py`，只覆盖了 `max_iters` 和 `lr_decay_iters`（都是 2000），`warmup_iters` 仍是默认的 2000：照这段代码，那次训练的 2000 步全部在 warmup 里，学习率从 0 线性升到 $$6 \times 10^{-4}$$，cosine 那段没有出现。2000 次更新做完后，循环开头算 `get_lr(2000)`：前两个分支都不成立（2000 不小于 `warmup_iters`，也不大于 `lr_decay_iters`），`decay_ratio` 的分母 `lr_decay_iters - warmup_iters` 是 0，抛 `ZeroDivisionError` 退出，所以 step 2000 那次评估没有跑，日志里最后一次评估是 step 1750。
-
-## 九、训练循环：逐行
-
-```python title='训练循环全文'
-# training loop
-
-# !ref loop-first
-X, Y = get_batch('train') # fetch the very first batch
-t0 = time.time()
-local_iter_num = 0 # number of iterations in the lifetime of this process
-raw_model = model.module if ddp else model # unwrap DDP container if needed
-running_mfu = -1.0
-while True:
-
-    # determine and set the learning rate for this iteration
-    # !ref loop-lr +2
-    lr = get_lr(iter_num) if decay_lr else learning_rate
-    for param_group in optimizer.param_groups:
-        param_group['lr'] = lr
-
-    # evaluate the loss on train/val sets and write checkpoints
-    # !ref loop-eval +15
-    if iter_num % eval_interval == 0 and master_process:
-        losses = estimate_loss()
-        print(f"step {iter_num}: train loss {losses['train']:.4f}, val loss {losses['val']:.4f}")
-        if losses['val'] < best_val_loss or always_save_checkpoint:
-            best_val_loss = losses['val']
-            if iter_num > 0:
-                checkpoint = {
-                    'model': raw_model.state_dict(),
-                    'optimizer': optimizer.state_dict(),
-                    'model_args': model_args,
-                    'iter_num': iter_num,
-                    'best_val_loss': best_val_loss,
-                    'config': config,
-                }
-                print(f"saving checkpoint to {out_dir}")
-                torch.save(checkpoint, os.path.join(out_dir, 'ckpt.pt'))
-    if iter_num == 0 and eval_only:
-        break
-
-    # forward backward update, with optional gradient accumulation to simulate larger batch size
-    # and using the GradScaler if data type is float16
-    # !ref loop-accum
+```python title='训练循环的后半段：补全 DDP 与 MFU 的行'
+    # !ref full-accum
     for micro_step in range(gradient_accumulation_steps):
         if ddp:
             # in DDP training we only need to sync gradients at the last micro step.
@@ -572,34 +1128,31 @@ while True:
             # looking at the source of that context manager, it just toggles this variable
             # !ref loop-sync
             model.require_backward_grad_sync = (micro_step == gradient_accumulation_steps - 1)
-        # !ref loop-fwd +2
         with ctx:
             logits, loss = model(X, Y)
             loss = loss / gradient_accumulation_steps # scale the loss to account for gradient accumulation
         # immediately async prefetch next batch while model is doing the forward pass on the GPU
-        # !ref loop-prefetch
         X, Y = get_batch('train')
         # backward pass, with gradient scaling if training in fp16
-        # !ref loop-bwd
+        # !ref full-bwd
         scaler.scale(loss).backward()
     # clip the gradient
-    # !ref loop-clip +2
     if grad_clip != 0.0:
+        # !ref full-unscale
         scaler.unscale_(optimizer)
         torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
     # step the optimizer and scaler if training in fp16
-    # !ref loop-step +1
+    # !ref full-step +1
     scaler.step(optimizer)
     scaler.update()
     # flush the gradients as soon as we can, no need for this memory anymore
-    # !ref loop-zero
     optimizer.zero_grad(set_to_none=True)
 
     # timing and logging
     t1 = time.time()
     dt = t1 - t0
     t0 = t1
-    # !ref loop-log +7
+    # !ref full-log +7
     if iter_num % log_interval == 0 and master_process:
         # get loss as float. note: this is a CPU-GPU sync point
         # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
@@ -608,200 +1161,144 @@ while True:
             mfu = raw_model.estimate_mfu(batch_size * gradient_accumulation_steps, dt)
             running_mfu = mfu if running_mfu == -1.0 else 0.9*running_mfu + 0.1*mfu
         print(f"iter {iter_num}: loss {lossf:.4f}, time {dt*1000:.2f}ms, mfu {running_mfu*100:.2f}%")
-    iter_num += 1
-    local_iter_num += 1
-
-    # termination conditions
-    if iter_num > max_iters:
-        break
-
-if ddp:
-    destroy_process_group()
 ```
 
-（删去了 wandb 的几行。）这就是[《工具箱（03）》](/pytorch-in-use-five-objects-and-a-training-loop.html)那二十行的"生产版"。按执行顺序：
+1. **[DDP 少通信几次](#loop-sync)**：默认每次 `backward` 都 all-reduce 一次。[累积](#full-accum) 5 次就通信 5 次，而前 4 次的梯度还没攒完，不需要同步。这个标志让它只在**最后一个** micro-step 通信。官方写法是 `model.no_sync()` 上下文，作者直接改了它内部的标志。
+2. **[反向](#full-bwd)**：fp16 下先把 loss 放大再 `backward`。
+3. **[裁剪之前先还原](#full-unscale)**：`unscale_` 把放大过的梯度除回来，否则裁剪量的是放大后的范数。
+4. **[更新](#full-step)**：`scaler.step` 在 fp16 下先查梯度里有没有 inf 或 NaN（放大倍数太大时会溢出），有就跳过这一步；`scaler.update` 再调整放大倍数。
+5. **[日志](#full-log)**：`loss.item()` 要等 GPU 算完才能拿到数，会打断异步执行，所以每 `log_interval` 步才做一次（[《PyTorch 深度实践》的《性能优化与调试》第七章「Sync-bound」](/pytorch-performance-optimization-and-debugging.html#七时间维度3两侧之间sync-bound)）。MFU（model FLOPs utilization）是实际算力占硬件峰值的比例，以 A100 的峰值为准（[《手搓 GPT（上）》的「MFU」一节](/nanogpt-model-py-line-by-line.html#2-mfu用了硬件几成算力)）；前 5 步还没稳定，不算，之后做滑动平均。在笔记本上这个数接近 0，不用管它。
 
-1. [取第一个 batch](#loop-first)，之后每次迭代内部预取下一个（第 5 步）。`raw_model` 是剥掉 DDP 包装的原始模型——`estimate_mfu`、`state_dict` 都要在它上面调。
-2. [设学习率](#loop-lr)：每步算 `get_lr(iter_num)`，写进每个参数组——[《一个 token 的旅程》的「更新：.grad → 新的参数」一节](/transformer-token-journey-training-and-inference.html#6-更新grad--新的参数)里的 $$\eta$$ 就是它。
-3. [评估与 checkpoint](#loop-eval)：每 `eval_interval` 步在 rank 0 上跑 `estimate_loss`；验证 loss 创新低（或 `always_save_checkpoint`）就存一份 checkpoint（第 0 步只评估不存）——**模型、优化器状态、结构超参、步数、当时的最低验证 loss、配置**六样。续训要读回前五样；`config` 是留作记录的配置快照。第六章的 `resume` 读的就是这个字典。
-4. [梯度累积](#loop-accum)：想要每步 49 万 token 但显存放不下那么大的 batch，就分 `gradient_accumulation_steps` 个 micro-batch，每个[前向 + 反向](#loop-fwd)但**不更新**，梯度在 `.grad` 里累加（`.grad` 默认累加而不是覆盖，正是为此），最后一起 `step`。[loss 除以累积步数](#loop-fwd)让累加后的梯度等于大 batch 的平均梯度。`with ctx` 是第四章的 autocast。
-5. [预取](#loop-prefetch)：前向刚提交给 GPU（异步，[《PyTorch 深度实践（09）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)），CPU 立刻去取下一个 batch——两件事重叠。第五章的 pinned memory 在这里派上用场。
-6. [DDP 的小优化](#loop-sync)：默认 DDP 每次 `backward` 都 all-reduce 梯度；累积 40 个 micro-batch 就通信 40 次，浪费。只在**最后一个** micro-step 同步——官方写法是 `model.no_sync()` 上下文，作者直接改那个内部标志。
-7. [反向](#loop-bwd)：`scaler.scale(loss)` 在 fp16 下放大 loss 再 `backward`；bf16 / fp32 下 scaler 是空操作。
-8. [梯度裁剪](#loop-clip)：先 `unscale_` 把梯度除回真实尺度，再把全部梯度的总范数裁到 1.0——[《工具箱（03）》](/pytorch-in-use-five-objects-and-a-training-loop.html)说的"少一样迟早出事"的那一样，[《预训练（05）：训练配方与稳定性》](/pretraining-recipe-and-training-stability.html)讲它防的 loss spike。
-9. [更新](#loop-step)：`scaler.step` 在 fp16 下检查有没有 inf / NaN（有就跳过这步）再调 `optimizer.step`；`scaler.update` 调整放大倍数。然后 [`zero_grad(set_to_none=True)`](#loop-zero) 释放梯度显存。
-10. [日志](#loop-log)：`loss.item()` 是一次 CPU–GPU 同步（[《PyTorch 深度实践》的《性能优化与调试》第七章「Sync-bound」](/pytorch-performance-optimization-and-debugging.html#七时间维度3两侧之间sync-bound)），所以只每 `log_interval` 步做一次；MFU 用[《手搓 GPT（上）》第十章的「MFU」](/nanogpt-model-py-line-by-line.html#2-mfu用了硬件几成算力)那个公式，前 5 步不算（还没稳定），之后做指数平滑。
-
-第 4–9 步合起来是一次"参数更新"；`iter_num` 数的是更新次数，不是 micro-batch 数。
-
-第 4 步和第 8 步各用两个数验证一下：
-
-1. **为什么 loss 要除以累积步数**：两个 micro-batch 对某个参数的梯度分别是 0.6 和 0.2，大 batch 的平均梯度是 0.4。每个 loss 先除以 2 再 `backward`，`.grad` 依次累加 0.3、0.1，结果 0.4，与大 batch 相同；不除就是 0.8，相当于学习率翻倍。
-2. **梯度裁剪裁的是所有参数合起来的范数**：设只有两个参数张量，梯度分别是 $$(3, 0)$$ 和 $$(0, 4)$$。总范数是 $$\sqrt{3^2 + 4^2} = 5 > 1$$，`clip_grad_norm_` 把所有梯度乘 $$1/5$$，得 $$(0.6, 0)$$ 和 $$(0, 0.8)$$，总范数正好 1。方向不变，只缩短长度；总范数本来就不到 1 时什么都不做。
+把累积、预取、DDP 同步、裁剪放在一起，一次迭代的先后是这样，数字与[第八章](#八一次更新优化器梯度累积与裁剪)的图相同：
 
 {% include anim.html name="nanogpt-train-py-and-training-a-model-that-writes-grad-accum-steps" title="一次迭代里梯度累积、预取、DDP 同步、裁剪与更新的逐步演示（缩小为 2 个 micro-batch、两个参数张量）" %}
 
-## 十、实跑：0.8M 参数、2000 步、7 分钟
-
-MacBook（Apple 芯片，`--device=mps`）上跑 nanoGPT README 给的小配置：4 层 4 头 128 维、上下文 64、batch 12、2000 步：
-
-```bash title='MacBook 上跑 nanoGPT 小配置的命令'
-python data/shakespeare_char/prepare.py
-python train.py --dataset=shakespeare_char --out_dir=out-shakespeare-char-base --device=mps --compile=False \
-  --eval_interval=250 --eval_iters=20 --log_interval=50 --block_size=64 --batch_size=12 \
-  --n_layer=4 --n_head=4 --n_embd=128 --max_iters=2000 --lr_decay_iters=2000 --dropout=0.0
-```
-
-```text title='训练日志：0.8M 参数，val loss 从 4.17 到 1.66（最后一次评估在 step 1750）'
-number of parameters: 0.80M
-step 0:    train loss 4.1676, val loss 4.1649
-step 250:  train loss 2.8491, val loss 2.8662
-step 500:  train loss 2.3961, val loss 2.4026
-step 750:  train loss 2.1386, val loss 2.1655
-step 1000: train loss 1.8985, val loss 1.9509
-step 1250: train loss 1.6965, val loss 1.8532
-step 1500: train loss 1.5555, val loss 1.7179
-step 1750: train loss 1.4989, val loss 1.6616
-iter 1500: loss 1.5963, time 364.55ms, mfu 0.20%
-real 7m34s
-```
-
-**说明**：
-
-- **step 0 的 4.17 ≈ $$\ln 65 = 4.17$$**——[《一个 token 的旅程》的「前向：batch → logits」一节](/transformer-token-journey-training-and-inference.html#3-前向batch--logits)说的"随机初始化在词表上均匀乱猜"，这里词表是 65 个字符。
-- **最后一次评估（step 1750）val loss 1.66**：每个字符平均 $$e^{1.66} \approx 5.3$$ 个候选里犹豫（困惑度 PPL = $$e^{\text{loss}}$$，[《工具箱（03）》](/pytorch-in-use-five-objects-and-a-training-loop.html)讲过）；从 65 到 5.3，它学到了英语拼写和莎士比亚的格式。
-- **train 与 val 从 step 1000 起拉开**（1.90 / 1.95 → 1.50 / 1.66）：1 MB 数据、0.8M 参数，开始过拟合；再训下去 val 会停在 1.6 左右而 train 继续降——《[LLM 时代的经典机器学习（01）：什么是学习——划分、泛化、过拟合与偏差-方差](/what-is-learning-splits-generalization-and-bias-variance.html)》的曲线。真实预训练数据远大于参数，几乎不会过拟合。
-- **MFU 0.2%**：命令没有改 `gradient_accumulation_steps`，它仍是默认的 40，所以每次迭代是 40 个 micro-batch，每个 $$12 \times 64 = 768$$ 个 token，共 30,720 个 token。按[《手搓 GPT（上）》第十章的公式](/nanogpt-model-py-line-by-line.html#2-mfu用了硬件几成算力)：$$N = 0.80$$M，每 token $$6N + 12LHQT = 4.78\text{M} + 0.39\text{M} = 5.17$$M FLOPs，一次迭代 $$5.17\text{M} \times 30{,}720 = 1.6 \times 10^{11}$$ FLOPs；日志里那一步用了 0.365 s，每秒 $$4.4 \times 10^{11}$$ FLOPs，除以 A100 的 312 TFLOP/s 是 0.14%（日志打印的是指数平滑后的 0.20%）。分母按 A100 算，在 MPS 上本来就偏低；但更主要的是 768 个 token 的 micro-batch 太小，每个 kernel 的计算量很少，时间大部分花在 kernel 启动上——[《PyTorch 深度实践（09）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)里的 launch-bound。这个配置是为了几分钟看到结果，不是为了效率。
-
-用 `sample.py` 读回 checkpoint（step 1750 评估后存的那份）续写（贪心以外的采样，温度 0.8、top-k 200）：
-
-```text title='sample.py 读回 checkpoint 的续写'
-DUKE:
-How that the thee when tyrants, do loge,
-And in you to let this games, knee,
-I bet some mee to state, he within's the you love to count
-For yet cousin shakes a bid such of England's fie,
-What I can a won the doof did so live!
-```
-
-单词一半是拼出来的，但**格式**全对：大写的角色名加冒号、换行、诗行的长度、莎士比亚的用词（thee、cousin、England）。这就是 0.8M 参数、7 分钟、字符级模型能做到的程度——它学的是"下一个字符是什么"，语法和词义要在更大的模型和更多数据上才会出现（[《预训练（03）：Scaling law》](/scaling-laws-and-compute-optimal-training.html)）。
-
 ## 十一、改结构：2 层、4 层、8 层
 
-其他全部不动，只改 `--n_layer`：
+代码读完了，现在动模型。其他全部不动，只把第二章命令里的 `--n_layer` 改成 2 和 8，并用 `--out_dir` 把三次的 checkpoint 分开：
 
-| `n_layer` | 参数量 | step 1000 val loss | 最终 val loss（step 1750） | 每步耗时 |
-|---:|---:|---:|---:|---:|
-| 2 | 0.40M | 2.108 | 1.822 | ≈ 0.5× |
-| 4（基线） | 0.80M | 1.951 | 1.662 | 1×（约 350 ms） |
-| 8 | 1.58M | 1.882 | 1.592 | ≈ 2× |
+| `n_layer` | 参数量 | step 1000 val loss | step 2000 train loss | step 2000 val loss | 每步耗时 |
+|---:|---:|---:|---:|---:|---:|
+| 2 | 0.40M | 2.079 | 1.794 | 1.926 | 13.6 ms（0.54×） |
+| 4（基线） | 0.80M | 2.092 | 1.796 | 1.919 | 25.1 ms（1×） |
+| 8 | 1.58M | 2.053 | 1.763 | 1.910 | 45.3 ms（1.80×） |
 
-Table: 只改层数：参数量、loss 与每步耗时（耗时按 mps 上单独运行时的相对值给出；MPS 上小 batch 的绝对毫秒数受系统负载影响很大，不宜直接比较）
+Table: 只改层数：参数量、loss 与每步耗时
 
-![只改层数在 shakespeare_char 上训 2000 步的 loss 曲线（最后一次评估在 step 1750）：2 层 0.40M 参数 val loss 到 1.82，4 层 0.80M 到 1.66，8 层 1.58M 到 1.59；实线 val、虚线 train，三条虚线在 1000 步后都跑到实线下面](/img/in-post/transformer-04-shakespeare-loss-by-depth.svg)
+每步耗时取日志里各步的中位数，三次在同一台 8 核 CPU 的机器上跑。
+
+![只改层数，在 shakespeare_char 上训 2000 步的 loss：左边是全程，2、4、8 层的曲线几乎重合；右边放大第 1000～2000 步，step 2000 的 val loss 依次是 1.926、1.919、1.910，曲线都还在下降](/img/in-post/transformer-04-shakespeare-loss-by-depth.svg)
 
 **说明**：
 
-- **参数量**：每加一层多 0.20M（一层 = attention 4 个 $$128 \times 128$$ + FFN 两个 $$128 \times 512$$ ≈ 0.197M），embedding 那 $$65 \times 128 + 64 \times 128$$ 不随层数变——[《Transformer 长什么样》第十章的参数表](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-gpt-2-small-的-124-亿参数)在另一个模型上又对了一次。
-- **loss**：2 → 4 层降了 0.16，4 → 8 层只降了 0.07。翻倍的参数换来的收益在递减；而且 8 层的 train / val 差距（1.41 / 1.59）比 2 层（1.71 / 1.82）大——模型越大越容易把 1 MB 的数据背下来。
-- **每步耗时**：层是串行的（第 $$l$$ 层的输入是第 $$l-1$$ 层的输出），8 层的一步大约是 4 层的两倍。同样 7 分钟，2 层能跑 4000 步、8 层只能跑 1000 步——"更深"不是免费的。
+- **参数量随层数线性增长**。每加一层多 0.20M：attention 有 4 个 $$128 \times 128$$ 的矩阵，FFN 有两个 $$128 \times 512$$ 的矩阵，合计约 0.197M。embedding 表那 $$65 \times 128 + 64 \times 128$$ 个参数不随层数变。算法和[《Transformer 长什么样》第八章的参数表](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-gpt-2-small-的-124-亿参数)相同。
+- **每步耗时大约也随层数线性增长**。层是串行的，第 $$l$$ 层的输入是第 $$l-1$$ 层的输出，不能同时算。每加一层多 5～6 ms；embedding、lm_head 和取数据的时间与层数无关，所以层数翻倍，耗时不到两倍。
+- **loss 几乎没有变**。8 层的参数是 2 层的 4 倍，每步慢 3.3 倍，step 2000 的 val loss 只低 0.016；step 1000 时 4 层还不如 2 层。每种层数只训了一次，换一个随机种子，这么小的差距可能就会反过来，不能据此说 8 层更好。
 
-这个小实验有三个通用结论：
+为什么加了层却没有用？2000 步一共只读了约 154 万个字符，相当于把训练集看了 1.5 遍，三条 val 曲线到最后都还在降。这时限制 loss 的是**训练量**，不是模型大小，多出来的参数还没有练好。
 
-1. **参数量随层数线性增长**（每层 0.20M，embedding 不变），但 loss 不是——[《现代 LLM 结构（01）》](/gpt2-to-llama-five-changes-and-parameter-count.html)用参数量公式解释每层多少、[《现代 LLM 结构（02）》](/transformer-flops-bytes-and-roofline.html)算每层多少 FLOPs；
-2. **每步耗时随层数线性增长**——层是串行的，深了就慢，这是[《现代 LLM 结构（06）：MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html)想绕开的约束（加参数不加每 token 的计算）；
-3. **同样的步数下更大的模型更好，但差距在缩小**——"训多久、多大的模型"这个权衡就是[《预训练（03）：Scaling law》](/scaling-laws-and-compute-optimal-training.html)的全部内容。
+要让大模型发挥作用，训练量和上下文长度得一起加。nanoGPT 的 README 用同一份数据训过一个更大的：6 层、每个向量 384 个数、上下文 256 个字符，每步 64 段，共 5000 步，每步读的字符是这里的 21 倍，val loss 降到 1.47。**模型多大、训练多久要一起定**，只加层数，换来的只是每一步更慢。
 
 ## 十二、从 nanoGPT 到真实模型差什么
 
-nanoGPT 是完整的：数据、模型、训练、续训、多卡、混合精度、生成都有。真实的预训练与它的差别不在"有没有"，在**规模带来的新问题**：
+nanoGPT 是完整的：数据、模型、训练、续训、多卡、低精度、生成都有。真实的预训练与它的差别不在「有没有」，在**规模带来的新问题**。以 Llama 3 量级的训练为例：
 
-| 环节 | nanoGPT | 真实预训练（Llama 3 量级） | 去哪读 |
+| 环节 | nanoGPT | 真实预训练 | 为什么要变 |
 |---|---|---|---|
-| 数据 | 1 MB 文本，`prepare.py` 一次编码 | 15T token，抓取 / 去重 / 过滤 / 配比是一门工程 | [《预训练（04）：预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html) |
-| 分词 | 65 个字符 | BPE，词表 128K | [《预训练（02）》](/tokenizer-vocabulary-and-token-efficiency.html) |
-| 结构 | GPT-2：LayerNorm、位置表、GELU、MHA | RMSNorm、RoPE、SwiGLU、GQA、MoE、MTP | [《现代 LLM 结构》](/llm-architecture-evolution-roadmap-from-gpt2.html)系列 |
-| 并行 | DDP：每卡一份完整模型 | 模型放不进一张卡：张量 / 流水 / 序列 / 专家并行，ZeRO | [《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)系列 |
-| 精度 | bf16 autocast | bf16 主流，FP8 训练开始出现 | [《现代 LLM 结构（10）》](/floating-point-formats-and-mixed-precision.html) |
-| 稳定性 | 梯度裁剪 | loss spike 的诊断与恢复、z-loss、QK-norm | [《预训练（05）：训练配方与稳定性》](/pretraining-recipe-and-training-stability.html) |
-| 容错 | `resume` 从单个 ckpt.pt | 万卡训练每几小时坏一张卡：分片 checkpoint、自动重启 | [《大规模训练工程（08）》](/distributed-checkpoint-format-async-save-and-resharding.html)、[《大规模训练工程（09）：容错与弹性》](/fault-tolerance-and-elastic-training.html) |
-| 配方 | 默认值抄 GPT-3 | 用小模型消融 + scaling law 外推 | [《预训练（03）：Scaling law》](/scaling-laws-and-compute-optimal-training.html)、[《预训练（05）：训练配方与稳定性》](/pretraining-recipe-and-training-stability.html) |
-| 之后 | 生成 | 后训练：SFT、RLHF / RLVR | [《后训练：从 SFT 到可验证奖励》](/post-training-from-sft-to-verifiable-rewards.html)系列 |
+| 数据 | 1 MB 文本，`prepare.py` 一次编码 | 约 15 万亿个 token，来自网页、代码、书籍 | 网页里大量重复和低质内容，要去重、过滤、定各类数据的比例 |
+| 分词 | 65 个字符 | BPE，词表 12.8 万 | 一个 token 覆盖好几个字符，同样的上下文长度能装下更多文字 |
+| 结构 | GPT-2：LayerNorm、位置表、GELU、多头 attention | RMSNorm：简化的 LayerNorm<br/>RoPE：旋转 Q、K 来表示位置<br/>SwiGLU：带门控的 FFN<br/>GQA：几个头共用一组 K、V<br/>MoE：多个 FFN，每个 token 只走其中几个 | 算得更快、支持更长的上下文、推理时少占显存 |
+| 并行 | DDP：每卡一份完整模型 | 把一个模型拆到多张卡上：按矩阵拆、按层拆 | 模型和优化器状态一张卡放不下 |
+| 精度 | bf16 autocast | bf16 为主，FP8 训练开始出现 | 每个数越小，算得越快，但舍入误差要另外控制 |
+| 稳定性 | 梯度裁剪 | 监控 loss 突然跳高，必要时退回之前的 checkpoint 重来 | 训练几十天，一次发散就损失很多卡时 |
+| 容错 | `resume` 从单个 `ckpt.pt` | 每张卡各存一片 checkpoint，坏了自动换机器重启 | 上万张卡同时工作，每几小时就会坏一张 |
+| 配方 | 默认值照搬 GPT-3 | 先训练一批小模型，由它们的结果推算大模型该用多少数据、多大学习率 | 大模型只训得起一次，不能逐个试 |
+| 训练之后 | 直接续写 | 后训练：用问答数据和人的偏好继续训练 | 只会续写的模型不会按要求回答问题 |
 
-Table: nanoGPT 有的与真实预训练多出来的
+Table: nanoGPT 的各环节与真实预训练的对照
 
-每一行 nanoGPT 都给了一个可读的最小版本；真实系统是在同一个骨架上把每一格换成能扛规模的实现。读那些系统的代码时，先在这张表里找到它对应 nanoGPT 的哪几行。
+每一行 nanoGPT 都给了一个可读的最小版本；真实系统是在同一个骨架上，把每一格换成能扛规模的实现。读那些系统的代码时，先在这张表里找到它对应 nanoGPT 的哪几行。
 
 ## 十三、本文小结
 
-- `prepare.py`：文本 → 字符级整数 → `uint16` 的 `train.bin` / `val.bin`（9 : 1）+ `meta.pkl`；模型的词表大小由数据决定。
-- `train.py` 的配置是 33 个全局变量，默认值就是 GPT-2 small 的复现配方；`configurator.py` 用 `exec` 让每个变量都能 `--name=value` 覆盖。
-- `get_batch` 用 `memmap` + 随机窗口 + `torch.stack` 造 `[B, T]` 的 `x` 与右移一位的 `y`，CUDA 上 pinned memory 异步搬运；没有 epoch。
-- 模型三种来源：从零（词表大小从 `meta.pkl`）、续训（读回参数 / 优化器 / 步数，结构超参强制一致）、GPT-2 权重；然后 GradScaler（仅 fp16）、优化器、`torch.compile`、DDP 四层包装。
-- 训练循环每步：设学习率 → 到点评估并存 checkpoint（六样） → 梯度累积 $$k$$ 个 micro-batch（loss ÷ $$k$$，预取下一批，DDP 只在最后一步同步）→ unscale + 裁剪 → step / update → zero_grad → 日志与 MFU。
-- 实跑：0.8M 参数、2000 步、7 分钟，val loss 4.17（$$= \ln 65$$）→ 1.66（最后一次评估在 step 1750），输出有莎士比亚的格式；train / val 从 1000 步起拉开——过拟合的开始。
-- 改层数：参数量与每步耗时随层数线性增长，loss 收益递减——这三条是后面结构篇与 scaling law 的起点。
+- **训练的核心是五步**：取 batch → 前向算 loss → `backward` → `step` → `zero_grad`。`train.py` 的其余代码都是在这五步周围解决具体问题。
+- **`prepare.py`**：文本 → 字符编号 → `uint16` 的 `train.bin` / `val.bin`（9 : 1）+ `meta.pkl`；模型的词表大小由数据决定。
+- **`get_batch`**：`memmap` + 随机窗口，得到 `[B, T]` 的 `x` 与右移一位的 `y`。随机起点没有 epoch；顺序切段每个 token 恰好用一次。微调的样本长短不一，要补 padding，补的位置不算 loss。
+- **配置**：33 个全局变量，按「默认值 → 配置文件 → 命令行」依次覆盖。
+- **学习率与评估**：`get_lr` 先线性升、再 cosine 降；`estimate_loss` 取多个 batch 求平均，train 与 val 的差看过拟合。
+- **一次更新**：$$k$$ 个 micro-batch 的梯度累加，loss 除以 $$k$$；所有参数的总范数超过上限就按比例缩小。
+- **checkpoint** 存六样：参数、优化器状态、结构超参、步数、最低 val loss、配置。
+- **GPU、多卡和续训**：三种模型来源；autocast 与 GradScaler（仅 fp16）；`torch.compile`；pinned memory 与预取；DDP 只在最后一个 micro-step 同步。
+- **实跑**：0.80M 参数、2000 步，val loss 从约 4.17（$$= \ln 65$$）降到 1.92，能写出剧本的格式和一部分单词，写不出意思。
+- **改层数**：参数量与每步耗时大致随层数线性增长；训练量只有 2000 步时，2、4、8 层的 val loss 只差 0.016。模型多大、训练多久要一起定。
 
-配套：`nanogpt/`（nanoGPT 提交 `93a43d9a`（2024-12-09）原样 vendored 的 `train.py`、`configurator.py`、`sample.py`、`data/shakespeare_char/prepare.py`）、`expected/train_shakespeare_char_{base,L2,L8}.txt`、`expected/sample_shakespeare_char_base.txt`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）。
+配套代码：`nanogpt/`（nanoGPT 提交 `93a43d9a`（2024-12-09）原样的 `train.py`、`configurator.py`、`sample.py`、`data/shakespeare_char/prepare.py`）、`expected/train_shakespeare_char_{base,L2,L8}.txt`、`expected/sample_shakespeare_char_base.txt`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）。
 
-到这里，一个 GPT-2 结构的模型从零到能续写走完了。但今天的 Llama、Qwen、DeepSeek 已经不是 GPT-2 的样子。[《现代 LLM 结构：从 GPT-2 到今天的演进》的总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)先把这个 GPT-2 看成一组可替换的槽位，按时间线和四条演进线排出 2019–2025 年的主要改动；随后的[《现代 LLM 结构（01）：从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)再从[《手搓 GPT（上）》的「名字对照」一章](/nanogpt-model-py-line-by-line.html#十一名字对照nanogpthuggingface-gpt-2llama)列出的那五处改动出发——RMSNorm、RoPE、SwiGLU、GQA、去 bias——讲每一处为什么改、改了之后参数怎么数，把 `config.json` 里的六个数字算成 8.03B。
+到这里，一个 GPT-2 结构的模型从零到能续写走完了：[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)画结构，[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)讲训练和推理时数据怎样流动，[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)写成代码，本篇把它训练出来。今天的 Llama、Qwen、DeepSeek 沿用同一个骨架，把其中的部件逐个换掉。
 
 ## 十四、自测
 
-1. 默认配置下一次迭代处理多少 token？8 卡 DDP 时每卡的 `gradient_accumulation_steps` 是多少，一次迭代的 token 数变不变？
+1. 默认配置下一次更新用多少 token？8 卡 DDP 时每卡的 `gradient_accumulation_steps` 是多少，一次更新的 token 数变不变？
 
    <details markdown="1"><summary>答案</summary>
 
-   $$40 \times 12 \times 1024 = 491{,}520$$。8 卡时每卡 $$40 / 8 = 5$$ 次累积，总 token 数不变——脚本按卡数分摊累积步数正是为了让"配方"与卡数无关。见[第四章](#四初始化与-io)。
+   $$40 \times 12 \times 1024 = 491{,}520$$。8 卡时每卡 $$40 / 8 = 5$$ 次累积，总 token 数不变，所以改卡数不用改配方。见[第十章第 6 节](#6-ddp多卡各算一份梯度)。
    </details>
 
 2. `get_batch` 里 `y` 为什么是 `data[i+1 : i+1+block_size]`？用 `torch.stack` 而不是切片拼接对 `model.py` 的 `forward` 有什么意义？
 
    <details markdown="1"><summary>答案</summary>
 
-   目标是输入右移一位（[《一个 token 的旅程》第二章「Teacher forcing」](/transformer-token-journey-training-and-inference.html#4-teacher-forcinglogits--t-个-loss)）。`stack` 造出的是连续张量，`forward` 里 `targets.view(-1)` 才不会因不连续报错。见[第五章](#五get_batch穷人的-dataloader)。
+   每个位置要预测的是它的下一个 token，所以目标是输入右移一位。`stack` 造出的是连续张量，`forward` 里 `targets.view(-1)` 才不会因不连续报错。见[第五章第 1 节](#1-随机窗口右移一位)。
    </details>
 
-3. 梯度累积时为什么要 `loss = loss / gradient_accumulation_steps`？如果不除会怎样？
+3. 梯度累积时为什么要 `loss = loss / gradient_accumulation_steps`？用 AdamW 时忘了除，影响在哪里？
 
    <details markdown="1"><summary>答案</summary>
 
-   `.grad` 在 $$k$$ 个 micro-batch 上累加；除以 $$k$$ 后累加结果等于大 batch 的**平均**梯度。不除，梯度是 $$k$$ 倍，等价于学习率放大 $$k$$ 倍，配方就不对了。见[第九章第 4 点](#九训练循环逐行)。
+   `.grad` 在 $$k$$ 个 micro-batch 上累加；除以 $$k$$ 后，累加结果等于大 batch 的**平均**梯度。不除，梯度是 $$k$$ 倍。AdamW 的改动量对梯度的整体倍数几乎不敏感，受影响的是裁剪：总范数大了 $$k$$ 倍，更容易超过上限被裁。换成 SGD，则相当于学习率大 $$k$$ 倍。见[第八章第 2 节](#2-梯度累积小-batch-凑成大-batch)。
    </details>
 
 4. checkpoint 里存了哪六样？少了 `optimizer` 会怎样？
 
    <details markdown="1"><summary>答案</summary>
 
-   `model`（参数）、`optimizer`（Adam 的两个动量）、`model_args`（结构超参）、`iter_num`、`best_val_loss`、`config`。没有优化器状态也能续训，但动量从零重新估计，恢复后前几百步的更新方向会抖。见[第九章第 3 点](#九训练循环逐行)、[第七章](#七四层包装gradscaler优化器compileddp)。
+   `model`（参数）、`optimizer`（AdamW 的两个动量和步数）、`model_args`（结构超参）、`iter_num`、`best_val_loss`、`config`。没有优化器状态也能续训，但动量从零重新估计，恢复后前几百步的更新会抖。见[第九章](#九训练循环逐行)、[第十章第 2 节](#2-断点续训能接上什么)。
    </details>
 
-5. 实跑里 step 0 的 loss 为什么恰好是 4.17？如果换成 GPT-2 的 BPE 分词，这个数会是多少？
+5. 训练之前，字符级模型的 loss 为什么接近 4.17？如果换成 GPT-2 的 BPE 分词，这个数会是多少？
 
    <details markdown="1"><summary>答案</summary>
 
-   $$\ln 65 = 4.17$$：随机模型在 65 个字符上均匀乱猜。BPE 词表 50257 时是 $$\ln 50257 = 10.8$$。见[第十章](#十实跑08m-参数2000-步7-分钟)。
+   $$\ln 65 = 4.17$$：没训练的模型在 65 个字符上均匀乱猜。BPE 词表 50257 时是 $$\ln 50257 = 10.8$$。见[第三章第 1 节](#1-完整代码与输出)。
    </details>
 
 6. 只把 `n_layer` 从 4 改成 8，参数量、每步耗时、loss 各怎么变？为什么每步耗时随层数线性增长而不能并行？
 
    <details markdown="1"><summary>答案</summary>
 
-   参数量约翻倍（embedding 部分不变）、每步耗时约翻倍、loss 更低但收益递减。层是串行的——第 $$l$$ 层的输入是第 $$l-1$$ 层的输出（残差流），不能同时算；流水线并行也只是让**不同 batch** 的不同层同时算。见[第十一章](#十一改结构2-层4-层8-层)。
+   参数量约翻倍（embedding 部分不变），每步耗时是 1.8 倍，2000 步时的 val loss 几乎不变（1.919 对 1.910），因为训练量不够，多出来的参数还没有练好。层是串行的，第 $$l$$ 层的输入是第 $$l-1$$ 层的输出，不能同时算。见[第十一章](#十一改结构2-层4-层8-层)。
    </details>
 
 7. 两个参数张量的梯度是 $$(6, 8)$$ 和 $$(0, 0)$$，`grad_clip = 1.0`。`clip_grad_norm_` 之后梯度是多少？如果梯度是 $$(0.3, 0.4)$$ 呢？
 
    <details markdown="1"><summary>答案</summary>
 
-   总范数 $$\sqrt{36 + 64} = 10$$，全部乘 $$1/10$$：$$(0.6, 0.8)$$ 和 $$(0, 0)$$。$$(0.3, 0.4)$$ 的总范数 0.5 不到 1，原样不动。见[第九章](#九训练循环逐行)。
+   总范数 $$\sqrt{36 + 64} = 10$$，全部乘 $$1/10$$：$$(0.6, 0.8)$$ 和 $$(0, 0)$$。$$(0.3, 0.4)$$ 的总范数 0.5 不到 1，原样不动。见[第八章第 3 节](#3-梯度裁剪限制一次更新的大小)。
    </details>
 
 8. 数据开头是 `First Citi`，编号 `[18, 47, 56, 57, 58, 1, 15, 47, 58, 47]`。`block_size = 3`、随机起点 `i = 5` 时，`get_batch` 切出的 `x`、`y` 各是什么？
 
    <details markdown="1"><summary>答案</summary>
 
-   `x = data[5:8] = [1, 15, 47]`（` Ci`），`y = data[6:9] = [15, 47, 58]`（`Cit`）：`y` 是 `x` 右移一位，空格要预测 `C`、`C` 要预测 `i`、`i` 要预测 `t`。见[第五章](#五get_batch穷人的-dataloader)。
+   `x = data[5:8] = [1, 15, 47]`（` Ci`），`y = data[6:9] = [15, 47, 58]`（`Cit`）：空格要预测 `C`、`C` 要预测 `i`、`i` 要预测 `t`。见[第五章第 1 节](#1-随机窗口右移一位)。
    </details>
 
-[^q0]: **数据**：`prepare.py` 把字符映射成 0–64 的整数存成 `uint16` 的 `train.bin`；`get_batch` 随机切 `batch_size` 个长 `block_size` 的窗口，目标是窗口右移一位。**模型**：按 `meta.pkl` 的词表大小建 `GPT`（或从 checkpoint / GPT-2 权重恢复），包上 GradScaler、优化器、`compile`、DDP。**循环**：每步设学习率（warmup + cosine）→ 到点评估并存 checkpoint → $$k$$ 个 micro-batch 各前向 + 反向累积梯度（loss ÷ $$k$$，同时预取下一批）→ 裁剪 → step → zero_grad。**改层数**：参数量和每步耗时随层数线性增长（层是串行的），loss 的收益递减。详见[第五](#五get_batch穷人的-dataloader)、[九](#九训练循环逐行)、[十一章](#十一改结构2-层4-层8-层)。
+9. 微调时一个 batch 有两条样本，长度分别是 6 个和 4 个 token。补成矩形之后形状是多少，loss 对几个位置取平均？
+
+   <details markdown="1"><summary>答案</summary>
+
+   输入和目标错开一位，长的那条有 5 个输入位置，所以形状是 `[2, 5]`。短的那条只有 3 个位置有答案，其余 2 个的目标写成 `ignore_index`，不算 loss，平均的分母是 $$5 + 3 = 8$$。见[第五章第 4 节](#4-微调时的-padding)。
+   </details>
+
+[^q0]: **数据**：`prepare.py` 把字符映射成 0～64 的整数，存成 `uint16` 的 `train.bin`；`get_batch` 随机切 `batch_size` 个长 `block_size` 的窗口，目标是窗口右移一位。**模型**：按 `meta.pkl` 的词表大小建 `GPT`，也可以从 checkpoint 或 GPT-2 权重恢复。**循环**：设学习率（warmup + cosine）→ 到点评估并存 checkpoint → $$k$$ 个 micro-batch 各前向、反向，累加梯度（loss 除以 $$k$$）→ 裁剪 → step → zero_grad。核心是「取 batch → 前向 → backward → step → zero_grad」五步，其余代码是为了应付大数据、小显存、学习率、过拟合、断点和多卡。**改层数**：参数量和每步耗时随层数线性增长（层是串行的）；2000 步的训练量下，2、4、8 层的 val loss 几乎一样。详见[第三](#三最小的训练循环)、[九](#九训练循环逐行)、[十一章](#十一改结构2-层4-层8-层)。

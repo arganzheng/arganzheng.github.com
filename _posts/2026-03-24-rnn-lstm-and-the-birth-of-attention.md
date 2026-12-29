@@ -5,7 +5,7 @@ title: "深度学习基础（10）：RNN——从 LSTM 到 attention 的诞生"
 subtitle: "RNN: Backpropagation Through Time, the LSTM Gate as a Residual Path, and How Attention Was Born from the seq2seq Bottleneck"
 tags: [AI, Deep Learning, LLM]
 catalog: true
-updated: 2026-10-13
+updated: 2026-12-29
 ---
 
 Attention 不是为 Transformer 发明的。2014 年它被加到一个循环神经网络的翻译模型上，目的很具体：encoder 把整句话压进一个固定长度的向量，句子长了向量装不下，翻译质量随句长下降——attention 让 decoder 每生成一个词都回头看 encoder 的全部隐状态，绕过这个瓶颈。三年后 Vaswani 等发现，有了 attention 之后循环本身可以不要了。
@@ -36,7 +36,7 @@ flowchart TB
         C5 -->|"让 decoder 每步回头看 encoder"| C6
     end
     C7["<b>RNN 的两个缺点与 Transformer（第七章）</b><br/>• 串行：同一颗 CPU 算力差 4.5 倍<br/>• 路径长度 n → 1<br/>• 代价：平方级算量与 KV cache"]
-    C8["<b>字符级 LSTM 写莎士比亚（第八章）</b><br/>• 与 nanoGPT 同语料、同预算<br/>• 对齐矩阵热力图与其余实验的代码"]
+    C8["<b>字符级 LSTM 写莎士比亚（第八章）</b><br/>• 与 nanoGPT 同语料、同样多的训练数据<br/>• 对齐矩阵热力图与其余实验的代码"]
     C3 -->|"20 步外的梯度消失了"| C4
     C4 -->|"能记远了，输入输出不等长怎么办"| C5
     C6 -->|"有了 attention，循环还要吗"| C7
@@ -61,7 +61,7 @@ flowchart TB
 - **seq2seq 与它的瓶颈**：encoder 把整句压成一个向量，句子一长就装不下（[第五章](#五seq2seq-与它的瓶颈)）。
 - **attention 的诞生**：decoder 每一步按相关性对 encoder 的全部隐状态加权，路径长度从 $$T$$ 变成 1（[第六章](#六attention-的诞生)）。
 - **RNN 的两个缺点与 Transformer**：串行喂不饱硬件、路径长度随距离增长；Transformer 去掉循环，代价是平方级算量与 KV cache（[第七章](#七rnn-的两个致命缺点与-transformer-的回答)）。
-- **字符级 LSTM 写莎士比亚**：与 nanoGPT 同一份语料、同一预算对照 val loss，并给出各章实验的代码与结果（[第八章](#八案例字符级-lstm-写莎士比亚)）。
+- **字符级 LSTM 写莎士比亚**：与 nanoGPT 同一份语料、同样多的训练数据对照 val loss，并给出各章实验的代码与结果（[第八章](#八案例字符级-lstm-写莎士比亚)）。
 
 ### 1. 从循环到 attention
 
@@ -84,7 +84,7 @@ Table: 从 RNN 到 attention 的四个节点
 | 五 | seq2seq 与它的瓶颈 | encoder-decoder、固定向量、翻译质量随句长下降的实测（8 → 32 步） |
 | 六 | attention 的诞生 | Bahdanau 的公式、对齐矩阵、它与 softmax(QK^T)V 的对应 |
 | 七 | RNN 的两个致命缺点与 Transformer 的回答 | 串行 vs 并行（实测硬件利用率差 4.5 倍）、路径长度、`O(n²)` 的代价、RNN 的回声 |
-| 八 | 案例：字符级 LSTM 写莎士比亚 | 与《Transformer 原理与实现》的[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)的 nanoGPT 同一份语料、同一预算：val loss 1.71 vs 1.66<br/>生成样例<br/>seq2seq + attention 的对齐矩阵热力图<br/>其余实验的代码与结果 |
+| 八 | 案例：字符级 LSTM 写莎士比亚 | 与《Transformer 原理与实现》的[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)的 nanoGPT 同一份语料、同样多的训练数据：val loss 1.71 vs 1.92<br/>生成样例<br/>seq2seq + attention 的对齐矩阵热力图<br/>其余实验的代码与结果 |
 | 九 | 本文小结 |  |
 | 十 | 自测 | 6 道题 |
 
@@ -392,9 +392,9 @@ RNN 的推理成本是 $$O(1)$$ / token、状态大小固定——这两点 Tran
 
 ## 八、案例：字符级 LSTM 写莎士比亚
 
-### 0. 与 nanoGPT 同一份语料、同一预算
+### 0. 与 nanoGPT 同一份语料、同样多的训练数据
 
-**问题与数据**：《Transformer 原理与实现》的[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)用 nanoGPT 在 1 MB 的莎士比亚剧本上训了一个字符级 GPT（4 层、128 维、0.80M 参数，batch 12 × 64 字符 × 2000 步，val loss 4.17 → 1.66）。这一节用**同一份语料、同样的 batch / 上下文 / 步数**训一个 2 层 LSTM（256 维，1.09M 参数），看 2013 年 Graves、2015 年 Karpathy char-rnn 那一代模型和小 Transformer 比在哪、差在哪。这是 RNN 最有名的应用之一——它让"神经网络能写出像人话的东西"第一次进入大众视野。
+**问题与数据**：《Transformer 原理与实现》的[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)用 nanoGPT 在 1 MB 的莎士比亚剧本上训了一个字符级 GPT（4 层、128 维、0.80M 参数，batch 12 × 64 字符 × 2000 步，val loss 4.17 → 1.92）。这一节用**同一份语料、同样的 batch / 上下文 / 步数**训一个 2 层 LSTM（256 维，1.09M 参数），看 2013 年 Graves、2015 年 Karpathy char-rnn 那一代模型和小 Transformer 比在哪、差在哪。这是 RNN 最有名的应用之一——它让"神经网络能写出像人话的东西"第一次进入大众视野。
 
 **思路**：字符级语言模型——输入 64 个字符，每个位置预测下一个字符，loss 是交叉熵（每字符的 nats）。LSTM 一次读一个字符、状态 $$(h, c)$$ 各 256 维；nanoGPT 一次看全部 64 个。
 
@@ -416,18 +416,18 @@ for s in range(2000):
 
 **效果**（[`case_06_char_lstm_and_alignment.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_06_char_lstm_and_alignment.py)，MPS 上 27 秒）：
 
-| 步 | LSTM train | LSTM val | nanoGPT val（Transformer 04） |
-|---:|---:|---:|---:|
-| 0 | 4.17 | 4.17 | 4.16 |
-| 250 | 2.08 | 2.12 | 2.87 |
-| 500 | 1.85 | 1.94 | 2.40 |
-| 1000 | 1.67 | 1.80 | 1.95 |
-| 1500 | 1.61 | 1.74 | 1.72 |
-| 2000 | 1.58 | **1.71** | **1.66**（step 1750） |
+| 步 | LSTM train | LSTM val | nanoGPT train | nanoGPT val |
+|---:|---:|---:|---:|---:|
+| 0 | 4.17 | 4.17 | 4.17 | 4.17 |
+| 250 | 2.08 | 2.12 | 2.44 | 2.44 |
+| 500 | 1.85 | 1.94 | 2.31 | 2.32 |
+| 1000 | 1.67 | 1.80 | 2.03 | 2.09 |
+| 1500 | 1.61 | 1.74 | 1.88 | 1.97 |
+| 2000 | 1.58 | **1.71** | 1.80 | **1.92** |
 
-Table: 同一份莎士比亚、同一预算：LSTM 与 nanoGPT 的 loss
+Table: 同一份莎士比亚、每步同样 768 个字符：LSTM 与 nanoGPT 的 loss
 
-![LSTM 的 train / val loss 与 nanoGPT val loss 随步数：LSTM 前 500 步降得快得多，两条 val 曲线在 1250–1500 步之间交叉；nanoGPT 最后一次评估在 1750 步（1.66），LSTM 到 2000 步为 1.71](/img/in-post/dl-case-06-char-lstm.svg)
+![LSTM 与 nanoGPT 的 train / val loss 随步数的变化：从第 250 步起 LSTM 一直更低，step 2000 的 val loss 是 1.71 对 1.92](/img/in-post/dl-case-06-char-lstm.svg)
 
 生成 400 个字符（temperature 0.8）：
 
@@ -446,9 +446,10 @@ Then you do hath the destion and stri
 
 **说明**：
 
-1. **同一量级**：LSTM val 1.71 vs nanoGPT 1.66。1 MB 的莎士比亚、0.8–1.1M 参数上，2015 年的模型和 2017 年的模型几乎一样好，生成的样子也一样——单词一半是拼出来的，但角色名、冒号、换行、诗行长度、thee / hath 全对。**Transformer 的优势不在这个规模上**。
-2. **LSTM 前期快得多**（500 步 1.94 vs 2.40）：循环结构自带"下一个字符和上一个字符相关"的偏置，Transformer 要从数据里学出这个偏置——《[深度学习基础（08）：CNN——从 LeNet 到 ResNet，再到 ViT](/cnn-from-lenet-to-resnet-and-vit.html)》「归纳偏置与数据量」一节的序列版。
-3. **快 15 倍**（27 秒 vs 7 分钟）——但这是 nanoGPT 小 batch 在 MPS 上 kernel 启动瓶颈的假象，不是 LSTM 算得少。真正的差别在第七章：LSTM 的 64 步是**顺序**的，序列长到几千、batch 大到几百时 GPU 喂不饱；Transformer 的 64 个位置是并行的一次矩阵乘。这个规模上看不出来，规模上去就是全部。
+1. **这个规模上 LSTM 更好**：同样 2000 步、每步 768 个字符，LSTM 的 val loss 是 1.71，nanoGPT 是 1.92，从第 250 步起 LSTM 一直领先。两边的参数量相近（1.09M 对 0.80M），学习率也都是先升后按 cosine 降、峰值 $$10^{-3}$$。
+2. **一种常见的解释是归纳偏置**：LSTM 的结构规定了按顺序一个一个读，离得近的字符天然影响更大；Transformer 要从数据里学出「近处的字符更重要」。数据少、训练短的时候，结构里自带的这点知识很值钱。这和[《深度学习基础（08）：CNN——从 LeNet 到 ResNet，再到 ViT](/cnn-from-lenet-to-resnet-and-vit.html)》「归纳偏置与数据量」一节是同一个道理。
+3. **nanoGPT 还远没有训够**：2000 步只把语料看了 1.5 遍。同一份语料，nanoGPT 的 [README](https://github.com/karpathy/nanoGPT/tree/93a43d9a) 把模型加到 6 层 384 维、上下文加到 256、训练 5000 步，val loss 降到 1.47。
+4. **LSTM 学到的东西**：单词一半是拼出来的，但角色名、冒号、换行、诗行长度、thee / hath 全对。
 
 **落地还差什么**：把 LSTM 做大（Graves 2013 是 3 层 × 700；2016 年 Google 翻译的 GNMT 是 8 层 LSTM + attention）在 2017 年之前就是最强的序列模型；之后所有资源都转向了 Transformer，不是因为 LSTM 在小数据上更差，而是因为它在大数据、长序列、大 batch 上**训不快**——第七章讲的那两个致命缺点。下面第 1–2 节是本篇其余实验（梯度衰减、记忆长度、遗忘门偏置、seq2seq、计时）的代码与结果。
 
@@ -490,7 +491,7 @@ for t in range(T, 0, -1):
 - Bahdanau 的 $$s$$、$$h_j$$、加权和，就是 query、key / value、$$\text{softmax}(QK^T)V$$；Transformer 换了打分函数与用法（self-attention），然后去掉了循环。
 - RNN 的两个致命缺点：串行（实测同一 CPU 上 attention 达到的算力是它的 4.5 倍）与 $$O(n)$$ 的路径长度。Transformer 用 $$O(n^2)$$ 的算量与 $$O(n)$$ 的 KV cache 换掉了两者——现代 LLM 结构系列全在算这笔账。SSM / 线性 attention 在找回 RNN 的 $$O(1)$$ 推理成本。
 
-- **案例**：与 nanoGPT 同一份莎士比亚、同一预算，2 层 LSTM val loss 1.71 vs 1.66——这个规模上看不出 Transformer 的优势，差别在顺序 vs 并行；倒序任务的对齐矩阵是一条反对角线（偏一格），从数据里学出来的。
+- **案例**：与 nanoGPT 同一份莎士比亚、同样多的训练数据，2 层 LSTM 的 val loss 是 1.71，nanoGPT 是 1.92——数据少、训练短时 LSTM 更好，Transformer 的优势在能并行、能一直做大；倒序任务的对齐矩阵是一条反对角线（偏一格），从数据里学出来的。
 
 配套代码：[`deep-learning-foundations/06_rnn_attention.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/06_rnn_attention.py)（`bptt` / `memory` / `forget` / `seq2seq` / `timing` 五个子实验）、[`case_10_rnn_toys.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_10_rnn_toys.py)（`bptt-decay` / `lstm-gate` 两个玩具与本文插图）与 [`case_06_char_lstm_and_alignment.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_06_char_lstm_and_alignment.py)（第八章案例，MPS 上半分钟）。
 

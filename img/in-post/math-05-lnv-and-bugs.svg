@@ -198,26 +198,10 @@ L -3.5 0
     </g>
    </g>
    <g id="line2d_15">
-    <path d="M 51.068298 29.509907
-L 82.054062 103.716919
-L 113.039826 129.212388
-L 144.025589 143.704846
-L 175.011353 157.218007
-L 205.997116 168.586848
-L 236.98288 176.522524
-L 267.968643 179.70805
-" clip-path="url(#p0a11e79825)" style="fill: none; stroke: #3b6fb6; stroke-width: 1.5; stroke-linecap: square"/>
+    <path d="M 51.068298 29.391716 L 82.054062 126.809172 L 113.039826 134.182034 L 144.025589 143.097006 L 175.011353 150.075899 L 205.997116 154.735998 L 236.98288 158.422429 L 267.968643 161.118307" clip-path="url(#p0a11e79825)" style="fill: none; stroke: #3b6fb6; stroke-width: 1.5; stroke-linecap: square"/>
    </g>
    <g id="line2d_16">
-    <path d="M 51.068298 29.661867
-L 82.054062 102.754507
-L 113.039826 128.846559
-L 144.025589 142.190876
-L 175.011353 154.268862
-L 205.997116 159.767554
-L 236.98288 167.382426
-L 267.968643 170.551068
-" clip-path="url(#p0a11e79825)" style="fill: none; stroke: #e0812c; stroke-width: 1.5; stroke-linecap: square"/>
+    <path d="M 51.068298 29.588701 L 82.054062 126.505253 L 113.039826 133.382839 L 144.025589 141.937610 L 175.011353 146.333186 L 205.997116 150.419215 L 236.98288 153.160119 L 267.968643 155.028661" clip-path="url(#p0a11e79825)" style="fill: none; stroke: #e0812c; stroke-width: 1.5; stroke-linecap: square"/>
    </g>
    <g id="line2d_17">
     <path d="M 40.223281 29.12791
@@ -244,7 +228,7 @@ L 57.547752 28.818932
 " style="fill: none; stroke: #8a8a8a; stroke-linecap: round"/>
    </g>
    <g id="text_17">
-    <text style="font-size: 8px; font-family: 'Noto Sans SC'; text-anchor: start" x="113.039826" y="44.570807" transform="rotate(-0 113.039826 44.570807)">step 0: 4.1676</text>
+    <text style="font-size: 8px; font-family: 'Noto Sans SC'; text-anchor: start" x="113.039826" y="44.570807" transform="rotate(-0 113.039826 44.570807)">step 0: 4.1697</text>
    </g>
    <g id="text_18">
     <text style="font-size: 10px; font-family: 'Noto Sans SC'; text-anchor: middle" x="159.518471" y="16" transform="rotate(-0 159.518471 16)">nanoGPT 莎士比亚：从 ln V 开始往下走</text>

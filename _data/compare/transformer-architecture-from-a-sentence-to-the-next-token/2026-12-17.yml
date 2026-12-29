@@ -1,0 +1,94 @@
+# 改前 / 改后 for /versions/transformer-architecture-from-a-sentence-to-the-next-token/2026-12-17/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "的主线：先部件，后历史；先 attention，后位置"
+    old: main-old.webp
+    new: main-new.webp
+    what: "原第二、三章（论文与三条路线）移到第九章；attention 从第六章提到第三章，位置改为第四章；箭头上写明前一个部件还缺什么。"
+    why: "原来第二、三章要用 Q/K/V、mask、pre-norm，这些到第六、八章才讲；位置一章也要用下一章的公式和手算结果。"
+  - title: "总览：部件表只去掉「参数存在哪」"
+    old: parts-old.webp
+    new: parts-new.webp
+    what: "参数的形状、每次前向的输出形状都保留，只删「参数存在哪」一列；新增「看不看别的 token」。FFN 一行写明：从参数里取出训练时学到的知识，同时提供非线性变换。键名缩写表移到 03 的「名字对照」。"
+    why: "形状是读结构图的线索，要留。transformer.h.{i}.attn.c_attn 这样的键名在学部件之前没有用处。"
+  - title: "第八章新增：同一组小数字从编号走到概率"
+    new: trace-new.webp
+    what: "玩具词表 12 个词，按字母顺序编号，The cat sat 是 [10, 1, 9]。每一步都写出真实数值，sat 一列全程橙色；最后两步列出 12 个词各自的分数和概率。图后有可以直接运行的代码和真实输出。"
+    why: "原来开头说全篇用一个玩具例子，实际只有 attention 和换序实验用它，看不到一个 token 从头走到尾。LayerNorm 之后正好是原来手算 attention 的三个向量，原图和动画原样保留。"
+  - title: "第二章新增：玩具模型的 embedding 表"
+    new: emb-new.webp
+    what: "给出 12 个词的表，编号按字母顺序，和句子里的先后无关；意思相近的词（cat 与 dog、sat 与 ran、mat 与 rug）数值也相近。位置一章也补了玩具模型的位置表。"
+    why: "后面几章用的数字从这里开始，每一步都能接上。"
+  - title: "方向也有含义"
+    new: b4-new.webp
+    what: "第二章新增一节，用 GPT-2 真实权重算性别、单复数两组差。同组 0.4～0.6，跨组接近 0。"
+    why: "后面说「加一个修正量就是往某个方向推」，要先知道方向有含义。king − man + woman 第一名其实还是 king，也照实写了。"
+  - title: "同一个词，语境不同，意思不同"
+    new: b2-new.webp
+    what: "第三章开头加 tower / Eiffel tower / miniature Eiffel tower 的例子，说明 attention 要算的是修正量。"
+    why: "正好接上第二章「查表只取决于编号」；原来直接从 it 指 cat 讲起。真实热力图保留。"
+  - title: "改正：it 与 cat 的例子"
+    old: tired-old.webp
+    new: tired-new.webp
+    what: "由「预测 tired 后面的词」改为「读到 was 时预测 tired」。"
+    why: "原文说 cat 在 7 个 token 之前，这个距离是从 was 往回数的，和「tired 后面」对不上。"
+  - title: "各头的修正量相加"
+    new: b3-new.webp
+    what: "第三章第 6 节补等价的看法：拼接再乘 W_O，就是每个头各用自己那几行算出修正量再相加，用原来的两头手算验证。"
+    why: "只讲拼接，看不出 W_O 在做什么。"
+  - title: "第五章：attention 之后为什么还要 FFN"
+    old: ffn-old.webp
+    new: ffn-new.webp
+    what: "先讲输入里没写的知识要从 FFN 的参数里取，再讲非线性变换；删去「到这一步为止整个模型都是线性的」。"
+    why: "FFN 不只是提供非线性，它是 token 的向量取得知识的主要地方。原来那句也不对：attention 里的 softmax 是非线性的。"
+  - title: "第五章第 3 节：知识怎样从 FFN 里取出来"
+    old: ffnkv-old.webp
+    new: ffnkv-new.webp
+    what: "标题改为「知识主要存在 FFN 里」，新增一张图：attention 凑齐主语 Space Needle，FFN 取出 Seattle，后面的 attention 再搬到最后一个 token。"
+    why: "原来只引一篇论文，没有例子。补了 Meng 等 2022 的实验：只改一层 FFN 的参数，模型就改口说 Space Needle 在 Paris。"
+  - title: "FFN 的单元像在提问，两个条件都满足才触发"
+    new: b1-new.webp
+    what: "第五章第 3 节用 Space Needle 算一个单元：两个词都在得 2 − 1 = 1，触发；只有一个得 0。替换原来抽象的 (−1, 1) 小表，表里的结论留成一句话。"
+    why: "原来没讲怎样才算「对上」，也没讲偏置的用处。现在知识和非线性用同一个例子讲通。"
+  - title: "最后一个向量要装下全部线索"
+    new: b5-new.webp
+    what: "第七章第 2 节加「凶手是」的例子。"
+    why: "解释为什么只取最后一行就够用。"
+  - title: "第九章：回头看原始 Transformer"
+    old: cross-old.webp
+    new: cross-new.webp
+    what: "cross-attention 改用「和第三章的六步相同，只是 Q 和 K、V 来自两个序列」来讲。d2l 对照一节删去，没有新内容。"
+    why: "放到最后，读者已经会算 self-attention，一句话就能说清差别。"
+removed:
+  - item: "「从论文出发」「三条路线」两章"
+    status: 合并
+    to: "本篇第九章"
+    why: "要用到 Q/K/V、mask、pre-norm，放在讲完这些部件之后。"
+  - item: "d2l 10.7 的 encoder-decoder 对照"
+    status: 删了
+    why: "与第九章讲的是同一个结构，没有新内容。"
+  - item: "nanoGPT 参数名各段的全称、四个矩阵与权重文件里两个线性层的对应、六种部件与七个权重矩阵的对应"
+    status: 挪走
+    to: "[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)"
+    why: "学部件之前用不上，放到读代码的地方。"
+  - item: "四个模型里 attention 四个矩阵的形状"
+    status: 挪走
+    to: "[《从 GPT-2 到 Llama》](/gpt2-to-llama-five-changes-and-parameter-count.html)"
+    why: "要先知道 Llama 改了什么才看得懂。"
+  - item: "「GPT-2 与 Llama 的两种写法」：SwiGLU 的图、对照表和小数字例子"
+    status: 挪走
+    to: "[《从 GPT-2 到 Llama》](/gpt2-to-llama-five-changes-and-parameter-count.html)"
+    why: "本篇只讲 GPT-2，两种 FFN 的对照放在讲改动的那一篇。"
+  - item: "RMSNorm 一段"
+    status: 合并
+    to: "[《从 GPT-2 到 Llama》](/gpt2-to-llama-five-changes-and-parameter-count.html)"
+    why: "那一篇已经讲全。"
+  - item: "部件表的「参数存在哪」一列"
+    status: 删了
+    why: "`transformer.h.{i}.attn.c_attn` 这样的键名在学部件之前没有用处。"
+  - item: "小 FFN 的 (−1, 1) 单元表"
+    status: 合并
+    to: "本篇第五章第 3 节"
+    why: "换成 Space Needle 的例子，结论留在正文里。"
+  - item: "「残差让网络能到 100 层以上，而 RNN 不行」"
+    status: 删了
+    why: "没有依据。"

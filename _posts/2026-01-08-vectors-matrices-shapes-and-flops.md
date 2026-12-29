@@ -406,7 +406,7 @@ Table: 一个 token 过一层的六步：玩具尺寸 d = 4、d_ff = 8 下每一
 | $$W_V$$ | 投影成 value——"被选中后提供什么" | 让"怎么匹配"（Q、K）与"传什么内容"（V）解耦：匹配上的 token 传出去的可以和它的 key 完全不同 |
 | $$W_O$$ | **输出投影**（output projection）：把 ② 的加权和投影回残差流 | 32 个头各自算出的 128 维只是**拼接**在一起、各占一段；$$W_O$$ 把每个头的 128 维映到残差流的全部 4096 维，再把各头的贡献相加（第 3 节有图和数字） |
 | $$W_{\text{gate}}$$ | MLP 的**门**：$$g = h W_{\text{gate}}$$，过 SiLU 后逐元素乘到另一路上 | 门控让每个中间通道按输入决定"放行多少"，而不是 ReLU 那种只会把负数关掉；同样参数量下比"两个矩阵夹一个激活"效果更好（SwiGLU，Shazeer 2020）。它**不是必需的**：只有 GLU 一族的 MLP 才有，GPT-2 的 MLP 只有两个矩阵（见表后） |
-| $$W_{\text{up}}$$ | 把 $$h$$ 放大到 $$d_{ff} = 14336$$ 维 | 更宽的中间层 = 更多可以被门选中的通道，FFN 存"知识"的容量主要在这里（《[Transformer 原理与实现（01）：Transformer 长什么样——从一句话到下一个 token](/transformer-architecture-from-a-sentence-to-the-next-token.html)》「八、FFN 子层：让每个 token 自己想一想」把 FFN 看成键值记忆） |
+| $$W_{\text{up}}$$ | 把 $$h$$ 放大到 $$d_{ff} = 14336$$ 维 | 更宽的中间层 = 更多可以被门选中的通道，FFN 存"知识"的容量主要在这里（《[Transformer 原理与实现（01）：Transformer 长什么样——从一句话到下一个 token](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-知识主要存在-ffn-里)》把 FFN 看成键值记忆） |
 | $$W_{\text{down}}$$ | 把 14336 维压回 4096 维，加回残差流 | 中间层的结果要回到残差流才能被下一层和输出层用到；它与 $$W_{\text{up}}$$ 一起构成"先展开再压回"的瓶颈 |
 
 Table: 七个矩阵各是什么、为什么少不了：attention 的四个管 token 之间怎么交流，MLP 的三个管每个 token 自己怎么变换
@@ -439,7 +439,7 @@ Table: Llama-3-8B 一层的七个权重矩阵：形状、参数量与 FLOPs
 - **一个 token 过整个模型约 $$2N$$ FLOPs**——每个参数用一次乘一次加，与第四章的观察一致；
 - 上图 ② 里的两步——算分数 $$q K^\top$$ 与加权求和 $$a V$$，整句 $$T$$ 个 token 一起写就是 $$QK^T$$ 与 $$\text{softmax}(QK^T / \sqrt{d_h})\,V$$——这两个矩阵乘**不在七个矩阵里**——它们乘的是数据和数据（Q 乘 K、分数乘 V），没有参数，所以表的主体没有它们，单列在表外一行：一个 token 在每层要与全部 $$T$$ 个 token 各算一次内积再各加权一次，FLOPs 是每层 $$4Td$$、与参数量无关，随 $$T$$ 线性增长（整句话一起算就是 $$T^2$$）。$$T = 512$$ 时只占一层权重 FLOPs 的 2%，可以忽略；$$T = 128$$K 时是权重的 5 倍，成了大头——这就是长上下文贵在哪里。
 
-这七个矩阵只是**一层 block 里带参数的部分**。整台 decoder-only Transformer 还有几样不在这七个里的部件——两张 embedding 表、LayerNorm 的缩放与偏置、lm_head——它们和这七个矩阵怎么对应，以及同一套矩阵在 GPT-2 small 里叫什么、形状多大，见《[Transformer 原理与实现（01）：Transformer 长什么样——从一句话到下一个 token](/transformer-architecture-from-a-sentence-to-the-next-token.html)》第一章「六种部件」后面的对应表。
+这七个矩阵只是**一层 block 里带参数的部分**。整台 decoder-only Transformer 还有几样不在这七个里的部件——两张 embedding 表、LayerNorm 的缩放与偏置、lm_head。
 
 ### 2. 打分前为什么要先投影：W_Q 与 W_K
 

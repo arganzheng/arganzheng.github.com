@@ -226,7 +226,7 @@ flowchart LR
 
 ### 一个立刻能用的数字：初始 loss ≈ ln V
 
-![nanoGPT 莎士比亚：首步 loss 4.1676 vs ln 65 = 4.174，以及三种 bug 的曲线](/img/in-post/math-05-lnv-and-bugs.svg){: style="max-height: 450px"}
+![nanoGPT 莎士比亚：首步 loss 4.1697 vs ln 65 = 4.174，以及三种 bug 的曲线](/img/in-post/math-05-lnv-and-bugs.svg){: style="max-height: 450px"}
 
 <!-- v -->
 

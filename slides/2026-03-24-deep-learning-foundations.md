@@ -118,6 +118,18 @@ flowchart LR
 原文：[/loss-functions-from-mse-to-dpo.html](/loss-functions-from-mse-to-dpo.html)。GPT-2 的 V=50,257，实测均匀 logits CE=10.826，ln V=10.825。
 </aside>
 
+<!-- v -->
+
+### 噪声图：概率也只能分给 0～9
+
+![同一张噪声图喂给三个网络，10 个概率几乎全部分给 3 和 8](/img/in-post/dl-loss-noise-image-probs.svg){: style="max-height: 400px"}
+
+**softmax 没有「都不是」这一格；1000 张噪声图，最大概率平均约 0.7**
+
+<aside class="notes" markdown="1">
+原文：[/loss-functions-from-mse-to-dpo.html](/loss-functions-from-mse-to-dpo.html) 九.4。784-256-10 MLP，10 个 epoch，三个种子：噪声图最大概率平均 0.72 / 0.71 / 0.69，超过 0.9 的占 14.4% / 9.5% / 10.1%；测试集平均约 0.96。交叉熵只在数字图上训练，从没要求看不懂时输出均匀概率。
+</aside>
+
 ---
 
 ## 03 · 反向传播：逐算子计算 VJP
@@ -132,6 +144,14 @@ flowchart LR
 
 <!-- v -->
 
+### 一个神经元在找一种图案
+
+![一个神经元找横条：正权重放在该亮的地方，负权重放在该暗的地方，偏置 −4 是门槛，四个输入里只有横条通过](/img/in-post/backprop-neuron-finds-pattern.svg){: style="max-height: 420px"}
+
+**权重是图案，偏置是门槛**
+
+<!-- v -->
+
 ### 迷你网络：逐层手算每个梯度
 
 ![2→2→2 的迷你 MLP 逐节点前向、逐节点反向：前向值、主链梯度、两层参数梯度与中心差分核对](/img/in-post/backpropagation-by-hand-mini-net-steps.svg){: style="max-height: 460px"}
@@ -141,6 +161,14 @@ flowchart LR
 <aside class="notes" markdown="1">
 原文：[/backpropagation-by-hand.html](/backpropagation-by-hand.html) 五.1，原文里这张图可以逐步播放。x = (0.6, −1.2)，h = (0.34, −0.66)，a = (0.34, 0)，z = (0.288, −0.27)，p = (0.63599, 0.36401)，loss = 0.452573；gz = (−0.36401, 0.36401)，ga = gz·W2ᵀ = (−0.436812, 0.145604)，ReLU mask (1, 0) 把 gh 截成 (−0.436812, 0)，dW1 第二列、dW2 第二行全为 0。第一层 batch 128 的完整 Jacobian 约 3.3×10⁹ 个 fp32 元素、13 GB；输入梯度为 392 KiB，W1 为 784 KiB。
 </aside>
+
+<!-- v -->
+
+### 每个输出各提要求，相加再往前传
+
+![两个输出对 a1 的要求一致，合计 −0.4368；对 a2 的要求相反，抵消后剩 +0.1456](/img/in-post/backprop-outputs-requests.svg){: style="max-height: 340px"}
+
+**写成矩阵就是 $$G_A=G_ZW_2^T$$；梯度为负表示想让它升高**
 
 <!-- v -->
 
@@ -290,6 +318,18 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文：[/cnn-from-lenet-to-resnet-and-vit.html](/cnn-from-lenet-to-resnet-and-vit.html)。ViT 将图像切成 patch，再投影为 token。
+</aside>
+
+<!-- v -->
+
+### 对照：MLP 第一层学到的图案
+
+![两层 MLP 第一层 8 个神经元的权重：训练前是噪声，训练后中间出现正负条纹](/img/in-post/cnn-mlp-first-layer-weights.svg){: style="max-height: 400px"}
+
+**MLP 的图案钉死在一个位置，每个 785 个参数；5×5 卷积核在整张图上共享，只要 26 个**
+
+<aside class="notes" markdown="1">
+原文：[/cnn-from-lenet-to-resnet-and-vit.html](/cnn-from-lenet-to-resnet-and-vit.html) 七.0。取训练后范数最大的 8 个神经元，上下两行颜色范围不同（±0.036 与 ±0.23）。四周仍是噪声：训练集里 67 个像素始终为 0，对应权重的梯度也始终为 0。
 </aside>
 
 ---

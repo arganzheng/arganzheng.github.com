@@ -210,7 +210,7 @@ Table: 贯穿十篇的三条线索
 - 不均衡与过度自信的两种修法：weighted CE 与 focal 的 $$(1-p_t)^\gamma$$、label smoothing 的有限最优点；
 - 语言模型的初始 loss $$\approx \ln V$$ 与 z-loss，对比学习的 InfoNCE，偏好学习的 Bradley–Terry 与 DPO。
 
-案例在同一份 MNIST 上跑三个对照实验（784-256-10 两层 MLP、SGD、一个 epoch）：CE 94.50% 对 MSE 91.40%，前 50 步梯度范数差 3 倍；类 9 砍到 0.2% 时 focal 把少数类召回从 7.4% 拉到 21.6%；label smoothing 把平均置信度 93.6% 压到 81.4%。
+案例在同一份 MNIST 上跑三个对照实验（784-256-10 两层 MLP、SGD、一个 epoch）：CE 94.50% 对 MSE 91.40%，前 50 步梯度范数差 3 倍；类 9 砍到 0.2% 时 focal 把少数类召回从 7.4% 拉到 21.6%；label smoothing 把平均置信度 93.6% 压到 81.4%。最后把随机噪声图喂给训练好的网络：softmax 没有「都不是」这个选项，概率几乎全部分给 3 和 8，最大概率平均约 0.7。
 
 ### 3. 反向传播：手推一个两层网络
 
@@ -395,7 +395,7 @@ Table: 各篇在 NumPy 小框架里加的东西
 | 篇 | 案例 | 数字 |
 |---|---|---|
 | 第一篇 | XOR：感知机、ADALINE 与两层 MLP | AND 第 6 轮零误分<br/>XOR 感知机最少 3 次误分<br/>ADALINE MSE 0.25<br/>H=4 为 20/20
-| 第二篇 | MNIST 三个对照：MSE vs CE、focal vs CE、label smoothing 校准 | CE 94.50% 对 MSE 91.40%<br/>少数类召回 7.4% → 21.6%<br/>平滑 ECE 0.96% → 13.00% |
+| 第二篇 | MNIST 四个实验：MSE vs CE、focal vs CE、label smoothing 校准、噪声图上的概率 | CE 94.50% 对 MSE 91.40%<br/>少数类召回 7.4% → 21.6%<br/>平滑 ECE 0.96% → 13.00%<br/>噪声图最大概率平均约 0.7 |
 | 第三篇 | MNIST 手写数字，120 行 NumPy 从零 | 15 个 epoch 97.6%<br/>与 KNN 2.95% / SVM 1.43% 同一份数据 |
 | 第四篇 | 20 层 MLP 对比六种激活函数，三个随机种子 | sigmoid 准确率 10.64%<br/>tanh 90.48%<br/>ReLU 91.88%<br/>SiLU 92.88%<br/>ReLU 死亡单元 12.26% |
 | 第五篇 | 把 MLP 加深到 64 层，七种接法 | 只有 Pre-Norm 在两个学习率下都能训<br/>逐层激活 std / 梯度范数曲线 |
@@ -403,7 +403,7 @@ Table: 各篇在 NumPy 小框架里加的东西
 | 第七篇 | 1,000 张图的过拟合与三种解药<br/>宽度扫描 | 训练 loss 归零、测试 loss 掉头<br/>double descent 的尖峰在宽度 8–16 |
 | 第八篇 | 复现 LeNet-5 | 61,706 个参数、5 个 epoch、0.82%——MLP 参数的 1/3、错误率的 1/3<br/>第一层学出边缘检测器 |
 | 第九篇 | 完整 text8 的 skip-gram negative sampling | 17,005,207 个词<br/>`min_count=5` 后词表 71,290，subsampling 后 5,597,324 个词<br/>100 维、3 epochs、CPU 310 秒 |
-| 第十篇 | 字符级 LSTM 写莎士比亚，与 nanoGPT 同预算 | val 1.71 vs 1.66<br/>倒序任务的对齐矩阵 |
+| 第十篇 | 字符级 LSTM 写莎士比亚，与 nanoGPT 用同样多的数据 | val 1.71 vs 1.92，LSTM 更好<br/>倒序任务的对齐矩阵 |
 
 Table: 各篇的案例
 
