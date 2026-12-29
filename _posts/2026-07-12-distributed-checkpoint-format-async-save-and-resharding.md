@@ -10,9 +10,9 @@ updated: 2026-12-29
 
 > **更新 @2026-12-29**：源码升到 PyTorch 2.13.0 → 2.16.0、Megatron Core 0.18.0 → 0.21.0（异步保存用 NVRx 0.7.1）、DeepSpeed 0.19.2 → 0.20.4、torchtitan v0.3.0 → v0.5.0。变了的结论：Megatron 不再写 `common.pt`，异步保存只剩 NVRx 的常驻 worker；DCP 元数据多了 `strides`，PyTorch 2.14 及更早版本读不了新 checkpoint；DeepSpeed 删掉了 Nebula 引擎；torchtitan 换 DP 度时数据加载器状态不能直接恢复。
 
-前四篇解决的是"怎么配、怎么跑满"。配置定了、MFU 到了预期，任务开始按一个月的日程往前跑。这时候训练引擎面对的第一个可靠性问题不是故障本身，而是一个更朴素的问题：**这一千多 GB 到几 TB 的状态，怎么写到磁盘上，写多久一次，写的时候要不要停**。
+前七篇解决的是"怎么配、怎么跑满"。配置定了、MFU 到了预期，任务开始按一个月的日程往前跑。这时候训练引擎面对的第一个可靠性问题不是故障本身，而是一个更朴素的问题：**这一千多 GB 到几 TB 的状态，怎么写到磁盘上，写多久一次，写的时候要不要停**。
 
-Llama 3 论文（Dubey et al. 2024）给出的数字是：16K 张 H100、54 天预训练、466 次任务中断，其中 419 次是意外的。折算下来集群平均每三小时出一次事。每一次事故后，任务从上一个 checkpoint 重来，checkpoint 之后算的那部分全部作废。checkpoint 存得越勤，作废的越少；但每存一次都要花时间。一个 405B 模型的完整训练状态接近 6 TB，如果同步写要停几分钟，那么"每小时存一次"和"每十分钟存一次"之间差的不是几个百分点，而是训练任务能不能按时结束。
+Llama 3 论文（Dubey et al. 2024）给出的数字是：16K 张 H100、54 天预训练、466 次任务中断，其中 419 次是意外的。折算下来集群平均每三小时出一次事。每一次事故后，任务从上一个 checkpoint 重来，checkpoint 之后算的那部分全部作废。checkpoint 存得越勤，作废的越少；但每存一次都要花时间。一个 405B 模型的完整训练状态接近 6 TB，同步写要停多久取决于存储的聚合带宽：500 GB/s 时 11 秒，20 GB/s 时近 5 分钟。如果要停几分钟，那么"每小时存一次"和"每十分钟存一次"之间差的不是几个百分点，而是训练任务能不能按时结束。
 
 所以 checkpoint 有两个核心指标。第一个是**保存开销**——存一次训练要停多久，它决定能存多频繁；第二个是**恢复的灵活性**——故障后卡数变了、并行配置变了，还能不能加载。前者靠分片写与异步写解决，后者靠把每个张量的全局形状与每个分片的位置写进元数据、加载时按交集读取来解决。两者加起来就是"分布式 checkpoint"这个词的全部含义，PyTorch 把它做成了 `torch.distributed.checkpoint`（DCP），Megatron 与 torchtitan 都建在它上面，DeepSpeed 走了另一条路。
 
@@ -164,14 +164,14 @@ Table: 本文的章节安排
 |---|---|---|---|
 | 模型参数 | 2（bf16）或 4 | 前向的输入 | 没有模型 |
 | 优化器状态 + fp32 主参数 | 8（Adam m, v）+ 4 | Adam 的更新量 = lr · m / (sqrt(v) + ε)，m、v 是历史梯度的指数平均<br/>fp32 主参数是 bf16 参数无法表示的小更新的累积处 | 从零开始的 m、v 会让前几百步的更新量偏大，loss 明显上翘<br/>bf16 参数上直接累加小更新会被舍掉，训练"停滞" |
-| 学习率调度器 | —（几个标量） | 当前 lr、warmup 进度、衰减阶段 | lr 从 warmup 起点重来，等价于一次大 lr 冲击 |
+| 学习率调度器 | —（几个标量） | 当前 lr、warmup 进度、衰减阶段 | lr 先掉到接近 0，再按 warmup 爬回峰值；续训点已经衰减过的话，峰值比当时该用的 lr 大，等于一次大 lr 冲击 |
 | 数据加载器位置 | —（几 KB 到 MB） | 下一个要读的 sample 是谁<br/>shuffle 的 epoch 与 offset | 重复看一遍已训过的数据（过拟合）或跳过一段（欠训练），且不可复现 |
 | RNG 状态 | —（每 rank 几 KB） | dropout mask、数据 shuffle、MoE 的随机路由<br/>Megatron 还有 TP 组内的 CUDA RNG tracker | loss 曲线在重启处出现一个小台阶<br/>跨 TP 的 dropout 不一致会直接算错 |
 | 迭代计数与累计量 | —（几个标量） | step、已见 token 数、累计 FLOP<br/>决定调度器与数据位置的重建 | 退出条件错<br/>日志与曲线断裂 |
 
 Table: 精确恢复必需的六类内容
 
-前两行是字节的大头：Adam 的两个矩加 fp32 主参数是参数本身的 6 倍（若参数按 bf16 算）。后四行几乎不占空间，但缺了任何一样都不再是"精确恢复"，只是"从一个不错的初始化重新开始"。总纲里说"优化器状态是参数的两到三倍"，就是 12 字节比 2 到 4 字节。
+前两行是字节的大头：Adam 的两个矩加 fp32 主参数是参数本身的 6 倍（若参数按 bf16 算）。后四行几乎不占空间，但缺了任何一样都不再是"精确恢复"，只是"从一个不错的初始化重新开始"。换成和 fp32 参数（4 字节）比，12 字节是 3 倍。
 
 对照[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)里的[「四种状态与一张卡」](/training-state-anatomy-memory-and-mfu.html#1-四种状态与一张卡)，要存的恰好是其中两种**常驻状态**：
 
@@ -196,9 +196,20 @@ Table: 落盘字节的分布：8B 与 405B
 
 为什么 m、v 不能省？Adam 的更新量是 $$\text{lr} \cdot \hat{m} / (\sqrt{\hat{v}} + \epsilon)$$，其中 $$\hat{m}$$、$$\hat{v}$$ 是做过偏差修正的 m、v。如果重启时 m、v 和步数都从零开始，第一步的偏差修正会让 $$\hat{m} = g$$、$$\hat{v} = g^2$$，更新量就成了 $$\text{lr} \cdot \text{sign}(g)$$：
 
-- 每个参数都按满 lr 走一步，不管它过去的梯度多小、多稳定。
-- 正常训练里，v 记着很长一段历史，梯度一直很小的参数，更新量也小；重置之后这些参数会被突然推一大步。
-- 这就是表里"loss 明显上翘"的来源，要几百步 m、v 重新积累起来才会恢复。
+- 每个参数都按满 lr 走一步，不管它过去的梯度方向稳不稳定。
+- 正常训练里，$$\hat{m} / \sqrt{\hat{v}}$$ 看的是梯度的**方向是否一致**，不是梯度大小。训练后期多数参数的梯度以噪声为主，正负来回变，m 里互相抵消，比值远小于 1；重置之后没有历史可抵消，这些参数会被突然推一大步。
+- 这就是表里"loss 明显上翘"的来源，要等 m、v 重新积累起来才会恢复。
+
+用两个参数算一遍（$$\beta_1 = 0.9$$、$$\beta_2 = 0.999$$，忽略 $$\epsilon$$）：
+
+| 参数 | 历史梯度 | 跑稳之后的 m̂ / √v̂ | 重置后第一步的 m̂ / √v̂ |
+|---|---|---:|---:|
+| A | 每步都是 0.001 | 0.001 / 0.001 = 1 | 1 |
+| B | +1、−1 交替 | ±0.053 / 1 ≈ ±0.05 | ±1 |
+
+Table: 重置 m、v 对两种参数的影响
+
+A 的梯度虽小但方向稳定，更新量本来就是满 lr，重置没有影响；B 的更新量从 0.05 倍 lr 变成 1 倍，大了约 19 倍。
 
 一个常被忽略的第七项是**训练配置本身**。Megatron 把整个 `args` 存进 checkpoint（`megatron/training/checkpointing.py` 的 `generate_state_dict()` 写 `state_dict['args']`），加载时 `check_checkpoint_args()` 对比关键字段，`--use-checkpoint-args` 可以直接用 checkpoint 里的模型结构参数覆盖命令行。不存配置的后果是三个月后没人知道这份 checkpoint 是用什么 `--num-layers` 训的。
 
@@ -295,7 +306,7 @@ Llama 3 405B 在 16384 张 H100 上的训练配置是 TP=8、PP=16、DP=128（$$
 
 Table: rank-0 汇总的三个瓶颈
 
-第三行是决定性的。即使前两个问题用流式与多网卡绕过去，**单个写入者的带宽**决定了同步写至少要停十几分钟到一个多小时。把这个 δ 代入第九章的 Young 公式：δ = 10 min、M = 3 h 时最优间隔约 1 小时，训练时间的三分之一花在存 checkpoint 和回退重算上。这就是"单文件 checkpoint 为什么不可行"的完整回答——不是格式不优雅，是算术不允许。
+第三行是决定性的。即使前两个问题用流式与多网卡绕过去，**单个写入者的带宽**决定了同步写至少要停十几分钟到一个多小时。把这个 δ 代入第九章的 Young 公式：δ = 19 min、M ≈ 3.09 h 时最优间隔约 84 分钟，训练时间的 45% 左右花在存 checkpoint 和回退重算上。这就是"单文件 checkpoint 为什么不可行"的完整回答——不是格式不优雅，是算术不允许。
 
 ### 3. 分片写的账
 
@@ -406,8 +417,8 @@ state_dict_metadata["model.layers.0.attention.wq.weight"] =
     size       = torch.Size([4096, 4096]),
     chunks     = [ChunkStorageMetadata(offsets=[0, 0],    sizes=[2048, 4096]),
                   ChunkStorageMetadata(offsets=[2048, 0], sizes=[2048, 4096])])
-storage_data[MetadataIndex(fqn, offset=[0, 0])]    = _StorageInfo("__0_0.distcp", offset=…, length=16777216)
-storage_data[MetadataIndex(fqn, offset=[2048, 0])] = _StorageInfo("__1_0.distcp", offset=…, length=16777216)
+storage_data[MetadataIndex(fqn, offset=[0, 0])]    = _StorageInfo("__0_0.distcp", offset=…, length=…)
+storage_data[MetadataIndex(fqn, offset=[2048, 0])] = _StorageInfo("__1_0.distcp", offset=…, length=…)
 ```
 
 `.metadata` 里没有任何"rank"、"TP"、"PP" 的概念，只有全局形状与块坐标。这就是加载时可以换并行配置的原因——加载器不需要知道保存时用了什么并行，只需要知道每块在哪。
@@ -546,7 +557,7 @@ DeepSpeed 的 ZeRO checkpoint 不满足上面的条件——它的 `zero_pp_rank
 
 假设原配置 16 节点 128 卡、TP=8、PP=1、FSDP=16。坏了一个节点、只剩 15 个，能不能直接加载？
 
-分两层看。**checkpoint 层**：可以。FSDP 从 16 变 15，每个参数的 DTensor 分片从 16 块变 15 块，`create_read_items_for_chunk_list()` 为每个新块算出与旧块的交集——大多数新块跨两个旧块，各发两个读请求；优化器状态跟随参数，同样处理；`train_state`、`lr_scheduler` 是标量，任何 rank 都能读。**训练层**：global batch 是 $$d \times b \times m$$，DP 从 16 变 15 时要么 $$m$$ 或 $$b$$ 跟着变（Megatron 会因 global batch 不能被 $$d \times b$$ 整除而报错），要么接受 global batch 变成原来的 15/16 并相应改 lr。torchtitan 按 token 数算：`gradient_accumulation_steps` = `num_tokens_per_train_step` / (`num_tokens_per_dp_rank` × DP 度)。每个 DP rank 一次前向吃 4 条 8192 token 的序列（32768 token）、每步 4194304 token 时，16 个 DP rank 累积 8 次；变成 15 个后 $$4194304 / (32768 \times 15) \approx 8.53$$ 不是整数，抛 `ValueError`。所以答案是：**DCP 层面直接加载没有问题，需要人为决定的是训练配方在 15/16 规模下怎么办**——这是[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的起点（torchft 的副本组模型允许 DP 副本数动态变化）。
+分两层看。**checkpoint 层**：可以。FSDP 从 16 变 15，每个参数的 DTensor 分片从 16 块变 15 块，`create_read_items_for_chunk_list()` 为每个新块算出与旧块的交集——每个新块都恰好跨两个旧块（新块长 1/15，比旧块的 1/16 长，又不到两个旧块），各发两个读请求；优化器状态跟随参数，同样处理；`train_state`、`lr_scheduler` 是标量，任何 rank 都能读。**训练层**：global batch 是 $$d \times b \times m$$，DP 从 16 变 15 时要么 $$m$$ 或 $$b$$ 跟着变（Megatron 会因 global batch 不能被 $$d \times b$$ 整除而报错），要么接受 global batch 变成原来的 15/16 并相应改 lr。torchtitan 按 token 数算：`gradient_accumulation_steps` = `num_tokens_per_train_step` / (`num_tokens_per_dp_rank` × DP 度)。每个 DP rank 一次前向吃 4 条 8192 token 的序列（32768 token）、每步 4194304 token 时，16 个 DP rank 累积 8 次；变成 15 个后 $$4194304 / (32768 \times 15) \approx 8.53$$ 不是整数，抛 `ValueError`。所以答案是：**DCP 层面直接加载没有问题，需要人为决定的是训练配方在 15/16 规模下怎么办**——这是[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的起点（torchft 的副本组模型允许 DP 副本数动态变化）。
 
 重分片本身可以用一个 4 → 3 的缩小例看清（toy `reshard` 实测的块表）：
 
@@ -600,7 +611,7 @@ DeepSpeed 的 ZeRO checkpoint 不满足上面的条件——它的 `zero_pp_rank
 
 ![异步保存的三段时间线](/img/in-post/distributed-checkpoint-async-save-three-segments.svg)
 
-δ 从"全部写入时间"变成"staging 时间"，后者只由 PCIe 带宽与要拷的字节数决定。每卡 350 MB（405B/16K 卡）或 1 GB（70B/1024 卡）在标称 64 GB/s 的 PCIe 5.0 上是几十毫秒；即便按实际的 25–30 GB/s 算也在 0.1 s 以内。写入本身在后台进行，只要它在下一次保存开始前完成即可。
+δ 从"全部写入时间"变成"staging 时间"，后者只由 PCIe 带宽与要拷的字节数决定。每卡 350 MB（405B/16K 卡）或 1 GB（70B/1024 卡）在标称 64 GB/s 的 PCIe 5.0 上约 5 ms、16 ms；按实际的 25 GB/s 算约 14 ms、40 ms。写入本身在后台进行，只要它在下一次保存开始前完成即可。
 
 ### 2. `dcp.async_save` 的实现
 
@@ -797,7 +808,7 @@ Megatron 的 CLI 参数由 dataclass 生成（[《千卡配置实战》](/thousa
 | `dist_ckpt_strictness` | 加载时 key 不匹配的处理（`StrictHandling`） |
 | `ckpt_load_validate_sharding_integrity` | 加载时校验每块恰被一个 main replica 访问 |
 | `non_persistent_save_interval` / `non_persistent_ckpt_type`（`global` \| `local`；`in_memory` 还没实现，选了断言失败）/ `non_persistent_local_ckpt_dir` / `non_persistent_local_ckpt_algo`（`fully_parallel` \| `atomic`） | 第九章的本地 checkpoint |
-| `replication` / `replication_jump` / `replication_factor` | 本地 checkpoint 的跨节点副本（借 NVRx）；要求类型为 `local`，`replication_jump` 必填，`replication_factor` 默认 2 |
+| `replication` / `replication_jump` / `replication_factor` | 本地 checkpoint 的跨节点副本（借 NVRx）；要求类型为 `local`，`replication_jump` 必填，`replication_factor` 默认 2；rank 总数要能被两者的乘积整除 |
 | `verify_integrity` | 保存时对文件做哈希清单、加载时校验；只支持 `torch_dist` |
 | `use_checkpoint_args` / `use_mp_args_from_checkpoint_args` | 从 checkpoint 里恢复模型 / 并行参数 |
 | `no_load_optim` / `no_load_rng` / `finetune` | 部分加载 |
@@ -863,11 +874,13 @@ torchtitan 把 checkpoint 放在 `torchtitan/components/checkpointer/`：`base.p
 
 Table: 两级 checkpoint 存储的分工
 
-一级 checkpoint 的问题是"节点坏了它的分片就没了"，解法是**副本**：每个 rank 的本地分片同时发一份给另外一个或几个节点（走 NCCL / RDMA，带宽远高于 PFS）。恢复时坏节点的替代者从持有副本的邻居节点拿数据，其余节点从自己的本地盘读——整个恢复不碰 PFS。Megatron 的 `non_persistent_ckpt_type="local"` 加 `--replication --replication-jump J --replication-factor F` 就是这个模型：`megatron/training/training.py` 从 NVRx 导入 `LocalCheckpointManager` 与 `CliqueReplicationStrategy`，rank $$n$$ 的副本放在 $$n + J, n + 2J, \ldots$$；`non_persistent_local_ckpt_algo` 的 `fully_parallel` / `atomic` 决定本地写法。以 8 个节点、J=2、F=3 为例，副本的放置是：
+一级 checkpoint 的问题是"节点坏了它的分片就没了"，解法是**副本**：每个 rank 的本地分片同时发一份给另外一个或几个节点（走 NCCL / RDMA，带宽远高于 PFS）。恢复时坏节点的替代者从持有副本的邻居节点拿数据，其余节点从自己的本地盘读——整个恢复不碰 PFS。Megatron 的 `non_persistent_ckpt_type="local"` 加 `--replication --replication-jump J --replication-factor F` 就是这个模型：`megatron/training/training.py` 从 NVRx 导入 `LocalCheckpointManager` 与 `CliqueReplicationStrategy`，J、F 按 **rank** 计，不按节点计；`non_persistent_local_ckpt_algo` 的 `fully_parallel` / `atomic` 决定本地写法。
 
-![本地 checkpoint 的副本放置（8 节点，replication_jump J=2，replication_factor F=3）](/img/in-post/distributed-checkpoint-local-checkpoint-replica-placement.svg)
+NVRx 把全部 rank 分成互不重叠的**复制组**：每组 F 个 rank，相邻两个相差 J，组内每个 rank 都存一份全组的分片。所以 rank 总数必须能被 $$J \times F$$ 整除（`parse_group_sequence()` 里的断言）。J 取每节点的卡数，同组的 rank 就落在不同节点上。以 4 个节点、每节点 8 卡、J=8、F=2 为例：
 
-恢复路径：节点 3 故障 → 替代节点上线 → 从节点 5（+J）或节点 7（+2J）拉回 S3；其余节点从本机 NVMe 读自己的 S_n。整个恢复不碰 PFS。
+![本地 checkpoint 的副本放置（4 节点 × 8 卡，replication_jump J=8，replication_factor F=2）](/img/in-post/distributed-checkpoint-local-checkpoint-replica-placement.svg)
+
+恢复路径：节点 1 故障 → 替代节点上线 → 从节点 0 拉回 S8–S15；其余节点从本机 NVMe 读自己的分片。节点 0 和节点 1 同时坏，S0–S15 就一份都不剩，只能回到 PFS 上那个更早的 checkpoint；F 取 3 能多扛一个节点，代价是每个节点存三份。
 
 DCP 侧 `staging.py` 的 `_ReplicationStager` 与 `_pg_transport.py` 的 `PGTransport`（通过进程组直接传 state_dict）是同一思路的构件，仍是内部 API，torchft 用后者做副本组之间的状态同步（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的[「恢复：从邻居拉参数而不是从存储读」](/fault-tolerance-and-elastic-training.html#4-恢复从邻居拉参数而不是从存储读)）。
 
@@ -875,7 +888,7 @@ DCP 侧 `staging.py` 的 `_ReplicationStager` 与 `_pg_transport.py` 的 `PGTran
 
 ### 2. Young 公式的推导
 
-**例子**：取 δ = 60 s（分片同步写的量级）、M = 11135 s（≈ 3.09 h，下一节 Llama 3 的数字），试几个保存间隔，把"存 checkpoint 占掉的比例"和"故障后回退重算占掉的比例"分开算：
+**例子**：取 δ = 60 s（5.7 TB 写到聚合 100 GB/s 的存储约 57 s，取整）、M = 11135 s（≈ 3.09 h，下一节 Llama 3 的数字），试几个保存间隔，把"存 checkpoint 占掉的比例"和"故障后回退重算占掉的比例"分开算：
 
 | 间隔 τ | 存的开销 δ/τ | 回退的开销 τ/(2M) | 合计浪费 |
 |---:|---:|---:|---:|
@@ -904,29 +917,31 @@ $$
 -\frac{\delta}{\tau^2} + \frac{1}{2M} = 0 \quad\Longrightarrow\quad \tau_{opt} = \sqrt{2\delta M}
 $$
 
-代回去，最小浪费是两项相等时的 $$f_{min} = 2 \cdot \frac{\delta}{\tau_{opt}} = \sqrt{\frac{2\delta}{M}}$$。这个式子的含义是：**最优情况下浪费比例只与 δ/M 的平方根成正比**。δ 缩小 100 倍，浪费缩小 10 倍。Daly 2006 的高阶修正是 $$\tau = \sqrt{2\delta(M + R)} - \delta$$，在 δ ≪ M 时与 Young 几乎一致。
+代回去，最小浪费是两项相等时的 $$f_{min} = 2 \cdot \frac{\delta}{\tau_{opt}} = \sqrt{\frac{2\delta}{M}}$$。这个式子的含义是：**最优情况下浪费比例只与 δ/M 的平方根成正比**。δ 缩小 100 倍，浪费缩小 10 倍。Daly 2006 把重启时间 R 和 δ 也算进来，一阶式是 $$\tau = \sqrt{2\delta(M + R)} - \delta$$，在 δ、R ≪ M 时与 Young 几乎一致（论文另有一个带 $$\delta/2M$$ 级数项的高阶式）。
 
 ### 3. 代入 Llama 3
 
 Llama 3 论文的 54 天、419 次意外中断给出 $$M \approx 54 \times 24 / 419 \approx 3.09$$ 小时。用[第十章](#十train-ledger算保存间隔测异步保存与重分片加载)的 `ledger/checkpoint_interval.py` 算几个 δ：
 
-| δ | τ_opt | 最小浪费 | 每次故障期望损失 | 每天保存次数 | 对应的实现 |
+| δ | τ_opt | 最小浪费 | 每次故障平均回退 τ/2 | 每天保存次数 | δ 是怎么来的 |
 |---|---|---|---|---|---|
-| 600 s（同步、单写入者量级） | 61 min | 32.8% | 40 min | 24 | 第三章第 2 节的 rank-0 汇总 |
-| 120 s（同步、分片写、慢 PFS） | 27 min | 14.7% | 16 min | 53 | `dcp.save` 到聚合带宽不足的存储 |
-| 60 s（同步、分片写） | 19 min | 10.4% | 11 min | 75 | `dcp.save` 到 100 GB/s 量级的 PFS |
-| 10 s（异步、阻塞 staging） | 8 min | 4.2% | 4 min | 183 | `async_save`，默认 stager（不 pin、同步拷贝） |
-| 2 s（异步、pinned + 重叠） | 3.5 min | 1.9% | 2 min | 409 | `async_with_pinned_mem`；staging 与前向反向重叠 |
+| 1140 s（同步、单写入者） | 84 min | 约 45% | 42 min | 17 | rank-0 汇总，5.7 TB / 5 GB/s |
+| 120 s（同步、分片写） | 27 min | 14.7% | 14 min | 53 | `dcp.save` 到聚合约 50 GB/s 的 PFS |
+| 57 s（同步、分片写） | 19 min | 10.1% | 9 min | 77 | `dcp.save` 到聚合 100 GB/s 的 PFS |
+| 11 s（同步、分片写） | 8.2 min | 4.4% | 4 min | 175 | `dcp.save` 到聚合 500 GB/s 的 PFS |
+| 6 s（同步、分片写） | 6.1 min | 3.3% | 3 min | 236 | `dcp.save` 到聚合 1 TB/s 的 PFS |
+| 2 s（异步） | 3.5 min | 1.9% | 2 min | 409 | 假设值：staging 加计划通信，写入在后台 |
 
 Table: 代入 Llama 3：几个 δ 下的 τ_opt 与浪费
 
-这张表就是 toy `young` 打印的（δ 那列是 §三.2–3 的每个写入者时间，「每天保存次数」是 24h / τ_opt）。
+同步那几行的 δ 只算了写数据，没算计划阶段的通信和 fsync，是下限；「每天保存次数」是 24 h / τ_opt。第一行的 τ_opt 已经接近 M 的一半，公式的前提 M ≫ τ 不成立，只看量级。
 
 **说明**：
 
-1. 同步保存在 3 小时 MTBF 下**无论如何调间隔**都要浪费 10% 以上，这是"异步保存为什么是必需的"的定量回答——Llama 3 论文报告的 >90% 有效训练时间，在同步保存下算不出来。
-2. 异步保存把最优间隔压到几分钟，此时约束变成第六章第 5 节的"后台写入时间 < 间隔"：5.7 TB 在 3.5 分钟内写完需要 27 GB/s 的聚合带宽，PFS 做得到；每天 400 次、每次 5.7 TB 是 2.3 PB/天的写入量，**保留策略**必须跟上（下一节）。
-3. δ 之外还有 R——检测、重启、加载——[《容错与弹性》](/fault-tolerance-and-elastic-training.html)会看到它在 Llama 3 的规模上是分钟级，与 δ 同量级甚至更大，所以把 δ 压到秒级之后，下一个要压的是 R。
+1. **同步保存亏不亏，看聚合带宽**。写入只要 6–11 s（500 GB/s 到 1 TB/s）时，同步保存也只浪费 3.3%–4.4%，改成异步还能再省 1.4–2.5 个百分点；聚合带宽低于约 100 GB/s 时，无论怎么调间隔都要浪费 10% 以上。
+2. **下面几种情况才非异步不可**：存储慢，或者和别的任务共用、写入时间没有保证；计划通信要好几秒，写得再快也降不下来；想存得比 τ_opt 更密（比如为了 loss spike 回退）；规模更大、M 更短。
+3. 异步保存把最优间隔压到几分钟，此时约束变成第六章第 5 节的"后台写入时间 < 间隔"：5.7 TB 在 3.5 分钟内写完需要 27 GB/s 的聚合带宽，PFS 做得到；每天 400 次、每次 5.7 TB 是 2.3 PB/天的写入量，**保留策略**必须跟上（下一节）。
+4. δ 之外还有 R——检测、重启、加载——[《容错与弹性》](/fault-tolerance-and-elastic-training.html)会看到它在 Llama 3 的规模上是分钟级，与 δ 同量级甚至更大，所以把 δ 压到秒级之后，下一个要压的是 R。
 
 ![Young 公式曲线：保存开销 δ/τ 与回退损失 τ/(2M) 的和，最低点 τ_opt = 根号下 2δM](/img/in-post/distributed-checkpoint-young-formula.svg)
 
@@ -970,7 +985,7 @@ Megatron 的持久 checkpoint 用 `--save-retain-interval` 对应第 2 层：只
 ```text title="train-ledger/ckpt/ 目录"
 train-ledger/
   ledger/
-    checkpoint_interval.py   Young 公式、每次故障的期望损失、集群 MTBF（无 torch 依赖）
+    checkpoint_interval.py   Young 公式、每次故障的平均回退、集群 MTBF（无 torch 依赖）
   ckpt/
     async_dcp.py             torchrun：FSDP2 小模型 + AdamW，dcp.async_save；测阻塞时间 vs 总时间、保存期间的 step 时间
     reshard_check.py         用另一套 DP×TP 布局加载同一份 checkpoint；比对参数、比对同一 batch 的 loss
@@ -981,7 +996,7 @@ train-ledger/
 `ledger/checkpoint_interval.py` 是第九章那张表的来源，无 torch 依赖，`python3 ledger/checkpoint_interval.py` 直接跑：
 
 ```python title="ledger/checkpoint_interval.py"
-# train-ledger/ledger/checkpoint_interval.py — Young 公式与每次故障的期望损失（无 torch 依赖）
+# train-ledger/ledger/checkpoint_interval.py — Young 公式与每次故障的平均回退（无 torch 依赖）
 from __future__ import annotations
 
 import math
@@ -1001,8 +1016,8 @@ class CheckpointPlan:
 
     @property
     def expected_lost_work_s(self) -> float:
-        """每次故障平均丢掉的已完成工作：均匀落在区间内，期望为 τ/2（再加一次 δ）。"""
-        return self.interval_s / 2 + self.delta_s
+        """每次故障平均丢掉的已完成工作：故障均匀落在区间内，期望为 τ/2。"""
+        return self.interval_s / 2
 
 
 def young_interval(delta_s: float, mtbf_s: float) -> float:
@@ -1011,7 +1026,7 @@ def young_interval(delta_s: float, mtbf_s: float) -> float:
 
 
 def daly_interval(delta_s: float, mtbf_s: float) -> float:
-    """Daly (2006) 的高阶修正：τ_opt = sqrt(2 δ M) - δ（δ ≪ M 时与 Young 几乎一致）。"""
+    """Daly (2006) 的一阶式，取重启时间 R = 0：τ_opt = sqrt(2 δ M) - δ（δ ≪ M 时与 Young 几乎一致）。"""
     return math.sqrt(2.0 * delta_s * mtbf_s) - delta_s
 
 
@@ -1026,7 +1041,7 @@ def llama3_mtbf_s() -> float:
 
 
 def table(mtbf_s: float, deltas_s: list[float]) -> str:
-    rows = ["δ(s)     τ_opt      开销    每次故障期望损失   每天 checkpoint 次数"]
+    rows = ["δ(s)     τ_opt      开销    每次故障平均回退   每天 checkpoint 次数"]
     for d in deltas_s:
         tau = young_interval(d, mtbf_s)
         plan = CheckpointPlan(d, mtbf_s, tau)
@@ -1040,29 +1055,30 @@ def table(mtbf_s: float, deltas_s: list[float]) -> str:
 if __name__ == "__main__":
     m = llama3_mtbf_s()
     print(f"Llama 3 集群 MTBF ≈ {m/3600:.2f} h")
-    print(table(m, [600, 120, 60, 10, 2]))
+    print(table(m, [1140, 120, 57, 11, 6, 2]))
     print()
-    fixed = CheckpointPlan(600, m, 3600)
-    print(f"同步 10 min、每小时一次：开销 {fixed.overhead*100:.1f}%")
-    print(f"1024 卡、单卡 MTBF 2 年：集群 MTBF {cluster_mtbf_s(2*365*24, 1024)/3600:.1f} h")
+    fixed = CheckpointPlan(1140, m, 3600)
+    print(f"δ = 19 min、每小时一次：开销 {fixed.overhead*100:.1f}%")
+    print(f"单卡 MTBF 5 万小时：16384 卡 {cluster_mtbf_s(50_000, 16384)/3600:.1f} h，1024 卡 {cluster_mtbf_s(50_000, 1024)/3600:.1f} h")
 ```
 
 输出：
 
 ```text title="checkpoint_interval.py 的输出"
 Llama 3 集群 MTBF ≈ 3.09 h
-δ(s)     τ_opt      开销    每次故障期望损失   每天 checkpoint 次数
-    600     60.9 min   32.8%      40.5 min              24
-    120     27.2 min   14.7%      15.6 min              53
-     60     19.3 min   10.4%      10.6 min              75
-     10      7.9 min    4.2%       4.1 min             183
+δ(s)     τ_opt      开销    每次故障平均回退   每天 checkpoint 次数
+   1140     84.0 min   45.3%      42.0 min              17
+    120     27.2 min   14.7%      13.6 min              53
+     57     18.8 min   10.1%       9.4 min              77
+     11      8.2 min    4.4%       4.1 min             175
+      6      6.1 min    3.3%       3.0 min             236
       2      3.5 min    1.9%       1.8 min             409
 
-同步 10 min、每小时一次：开销 32.8%
-1024 卡、单卡 MTBF 2 年：集群 MTBF 17.1 h
+δ = 19 min、每小时一次：开销 47.8%
+单卡 MTBF 5 万小时：16384 卡 3.1 h，1024 卡 48.8 h
 ```
 
-输出与第九章第 3 节的表逐行对应：表里的 τ_opt 与每次故障期望损失是这里取整到分钟（60.9 → 61 min、40.5 → 40 min），开销与每天保存次数相同。
+输出与第九章第 3 节的表逐行对应，表里只是取整。最后一行说明规模的影响：1024 卡的 M 是 48.8 小时，70B 模型的状态约 0.98 TB，写到 100 GB/s 的存储约 10 s，同步保存的最小浪费 $$\sqrt{2 \times 10 / 175781} \approx 1.1\%$$，用不着异步。
 
 [《容错与弹性》](/fault-tolerance-and-elastic-training.html)的 `ledger/availability.py` 会 import 这里的 `CheckpointPlan`，把检测、重启、加载时间 R 加进去得到完整的有效训练时间。
 
@@ -1223,7 +1239,7 @@ def main():
             torch.save(digest, ref_path)              # 第一次运行（任意布局）写下参考
             print(f"tp={args.tp} wrote reference digest for {len(digest)} tensors")
 
-    # 2) loss 衔接：同一个固定 batch 上前向，loss 应与保存前最后一步的 loss 在数值噪声内相同
+    # 2) 同一个固定 batch 上前向：不同 --tp 之间的 loss 应在数值噪声内相同（checkpoint 是更新参数之后存的，别拿训练日志里的 loss 比）
     torch.manual_seed(0)
     x = torch.randint(0, 32000, (4, 1024), device="cuda")
     with torch.no_grad():
@@ -1236,7 +1252,7 @@ if __name__ == "__main__":
     main()
 ```
 
-`--tp 1`、`--tp 2`、`--tp 4` 三次运行打印的 `loss_on_fixed_batch` 应在 bf16 噪声内相同（TP 改变 GEMM 的归约顺序，最后几位会不同），`mismatched` 应为空；`--nproc_per_node 6 --tp 1` 走的是本文[「交集是怎么算的」](#2-交集是怎么算的)那种"一个本地块跨两个磁盘块"的路径。想看 `ReadItem` 长什么样，给 `dcp.load` 传一个继承 `DefaultLoadPlanner`、在 `create_local_plan()` 里打印 `plan.items` 的 planner 即可。做完这两步，读者手上有：一个能量化"异步保存到底省了多少、代价在哪"的脚本，和一个能证明"换布局加载后模型没变"的脚本——[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的 chaos 演练（kill 一个 rank 后用少一个节点的配置重启）直接复用它们。
+`--tp 1`、`--tp 2`、`--tp 4` 三次运行打印的 `loss_on_fixed_batch` 应在 fp32 噪声内相同（TP 改变 GEMM 的归约顺序，最后几位会不同），`mismatched` 应为空；`--nproc_per_node 6 --tp 1` 走的是本文[「交集是怎么算的」](#2-交集是怎么算的)那种"一个本地块跨两个磁盘块"的路径。想看 `ReadItem` 长什么样，给 `dcp.load` 传一个继承 `DefaultLoadPlanner`、在 `create_local_plan()` 里打印 `plan.items` 的 planner 即可。做完这两步，读者手上有：一个能量化"异步保存到底省了多少、代价在哪"的脚本，和一个能证明"换布局加载后模型没变"的脚本——[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的 chaos 演练（kill 一个 rank 后用少一个节点的配置重启）直接复用它们。
 
 ## 十一、本文小结
 
@@ -1244,7 +1260,7 @@ if __name__ == "__main__":
 
 - **内容**：参数 + 优化器（m, v, fp32 主参数 = 参数的 6 倍）+ 调度器 + 数据位置 + RNG + 步数（+ 配置）；缺一样就不是精确恢复。优化器状态必须按参数 FQN 重编址（`get_optimizer_state_dict` / `get_flat_optim_state_dict` / `make_sharded_optimizer_tensor`）。
 - **字节**：训练态 16 B/参数，落盘 14（Megatron）或 12（FSDP2）；405B → 5.7 TB；与并行配置无关。
-- **单文件**：rank-0 汇总撞三堵墙：主机内存放不下、单网卡 114 s、单写入者 19–95 min → δ 十分钟量级 → 浪费 1/3。
+- **单文件**：rank-0 汇总撞三堵墙：主机内存放不下、单网卡 114 s、单写入者 19–95 min → 按 19 min 算也要浪费约 45%。
 - **分片写**：每卡 350 MB（405B/16K）；由 PFS 聚合带宽决定，秒级；DP 副本去重；计划阶段的集合通信要缓存。
 - **DCP**：save = `local_step` → `reduce_scatter` → `write_data` → `all_reduce`；Planner 决定谁写什么、Storage 写文件、Metadata 记全局形状与块坐标。`.metadata` 最后原子写入 = 提交标记；磁盘上没有 rank / TP / PP，只有全局坐标。
 - **重分片**：load 时每个本地块 ∩ 磁盘块 → `ReadItem`；`resharding.py` 逐维算交集，`planner_helpers` 扫描线；零通信。条件：同 FQN、同全局形状、块带全局坐标；PP 变需展平 key；Megatron 分布式优化器默认只能变 DP（bucket 划分要相同），换 TP / PP 需 `fully_reshardable`；DeepSpeed 需 universal。
@@ -1252,8 +1268,8 @@ if __name__ == "__main__":
 - **Megatron**：`ShardedTensor` 手写全局坐标；`torch_dist` = DCP 文件 + `metadata.json`，公共状态是其中的 `common_state`；FullyParallelSave 分摊写；异步只有 NVRx 的常驻 worker，主线程等它拷完显存，`.metadata` 由训练进程在 finalize 里写。
 - **DeepSpeed**：CheckpointEngine（Torch / Fast / Decoupled / DataStates），默认的 Torch 引擎不 fsync 数据文件，Decoupled 到下一个累积边界就等写完；ZeRO 文件绑 DP 度；`ds_to_universal` 离线合并成全局再切。
 - **torchtitan**：`CheckpointManager` 包 `dcp.async_save`；`async_with_pinned_mem` = PROCESS executor + 全 True 的 `StagingOptions`；gloo 组；`keep_latest_k`；换 DP 度要排除 `dataloader`；最后一步默认只存模型。
-- **Young**：τ_opt = sqrt(2δM)，最小浪费 sqrt(2δ/M)；M ≈ 3.1 h 时 δ = 10 min → 33%，δ = 2 s → 1.9%；异步不是优化是必需。
-- **多级**：本地 NVMe + 邻居副本（`replication_jump`）秒级、PFS 持久；校验靠提交标记 + fsync + 加载验证；保留三层；版本三层，PyTorch 2.14 及更早读不了 2.15 之后的 checkpoint。
+- **Young**：τ_opt = sqrt(2δM)，最小浪费 sqrt(2δ/M)；M ≈ 3.1 h 时 δ = 19 min → 约 45%，57 s → 10%，6–11 s → 3.3%–4.4%，2 s → 1.9%。存储够快时同步保存也够用；存储慢或被共用、要存得更密、规模更大时才非异步不可。
+- **多级**：本地 NVMe + 邻居副本（NVRx 复制组，rank 总数能被 J × F 整除）秒级、PFS 持久；校验靠提交标记 + fsync + 加载验证；保留三层；版本三层，PyTorch 2.14 及更早读不了 2.15 之后的 checkpoint。
 
 ### 2. 本篇涉及的源码位置
 
@@ -1324,9 +1340,9 @@ Table: 本篇涉及的源码位置
 
 train-ledger 的 `ledger/checkpoint_interval.py` 与 `ckpt/async_dcp.py`、`ckpt/reshard_check.py`：保存间隔的账与 8 卡上的两个验证脚本，见[第十章](#十train-ledger算保存间隔测异步保存与重分片加载)。
 
-checkpoint 解决的是"状态怎么安全落盘、怎么灵活装回"。但 Young 公式里的 M 是给定的，δ 之外的 R——从故障发生到训练恢复的检测、重启、加载时间——本篇一直放在括号里。[《容错与弹性》](/fault-tolerance-and-elastic-training.html)把它们拿出来：一千张卡平均几小时坏一张，每次从发现到恢复要多久，哪一段最该缩短。
+checkpoint 解决的是"状态怎么安全落盘、怎么灵活装回"。但 Young 公式里的 M 是给定的，δ 之外的 R——从故障发生到训练恢复的检测、重启、加载时间——本篇一直放在括号里。[《容错与弹性》](/fault-tolerance-and-elastic-training.html)把它们拿出来：16K 张卡平均约三小时坏一张，每次从发现到恢复要多久，哪一段最该缩短。
 
-> **一千张卡平均每几小时坏一张。每次故障从发现到恢复训练要多久？其中检测、重启、加载 checkpoint、回退重算各占多少？把有效训练时间从 85% 提到 95%，最该缩短的是哪一段？**
+> **16K 张卡平均约 3 小时坏一张（1024 卡约两天一次）。每次故障从发现到恢复训练要多久？其中检测、重启、加载 checkpoint、回退重算各占多少？把有效训练时间从 85% 提到 95%，最该缩短的是哪一段？**
 
 ## 十二、自测
 
@@ -1334,15 +1350,15 @@ checkpoint 解决的是"状态怎么安全落盘、怎么灵活装回"。但 You
 
    <details markdown="1"><summary>答案</summary>
 
-   约 5.7 TB（14 B / 参数）；单文件：单网卡 114 s 起、单写入者 19–95 分钟、且主机内存放不下；分片：每卡 350 MB，PFS 聚合带宽下秒级。
+   约 5.7 TB（14 B / 参数）；单文件：单网卡 114 s 起、单写入者 19–95 分钟、且主机内存放不下；分片：每卡 350 MB，聚合 500 GB/s–1 TB/s 时 6–11 s，100 GB/s 时约 57 s。
 
    </details>
 
-2. Young 公式 $$\tau_{opt} = \sqrt{2\delta M}$$ 里 $$\delta$$、$$M$$ 是什么？$$M = 3.1$$ h 时 $$\delta = 10$$ min 与 $$\delta = 2$$ s 的最小浪费各多少？
+2. Young 公式 $$\tau_{opt} = \sqrt{2\delta M}$$ 里 $$\delta$$、$$M$$ 是什么？$$M = 3.1$$ h 时 $$\delta = 57$$ s、$$11$$ s、$$2$$ s 的最小浪费各多少？什么时候非异步不可？
 
    <details markdown="1"><summary>答案</summary>
 
-   $$\delta$$ 一次 checkpoint 的开销时间、$$M$$ 集群 MTBF；最小浪费 $$\sqrt{2\delta/M}$$：10 min → 33%，2 s → 1.9%。异步 checkpoint 就是把 $$\delta$$ 从分钟压到秒。
+   $$\delta$$ 一次 checkpoint 的开销时间、$$M$$ 集群 MTBF；最小浪费 $$\sqrt{2\delta/M}$$：57 s → 10.1%，11 s → 4.4%，2 s → 1.9%。同步分片写能做到 11 s 时异步只多省 2.5 个百分点；存储聚合带宽低于约 100 GB/s、与别的任务共用、计划通信慢、或者要存得比 $$\tau_{opt}$$ 更密时才非异步不可。
 
    </details>
 
@@ -1370,6 +1386,6 @@ checkpoint 解决的是"状态怎么安全落盘、怎么灵活装回"。但 You
 
    </details>
 
-[^q0]: 训练态 16 B / 参数、落盘 14（Megatron）或 12（FSDP2）B / 参数，405B 约 5.7 TB。rank-0 汇总写单文件撞三堵墙——主机内存放不下、单网卡 114 s、单写入者 **19–95 分钟**；分片写每卡约 350 MB（16K 卡），由并行文件系统的聚合带宽决定，秒级——但同步写期间训练停着，$$\delta$$ 十分钟量级时按 Young 公式 $$\tau_{opt} = \sqrt{2\delta M}$$、$$M \approx 3.1$$ h 会浪费 33% 的算力。详见[第二章](#二checkpoint-里有什么为什么缺一样都不行)、[第三章](#三为什么不能写成一个文件405b-的算术)。
-[^q1]: $$\delta$$ 从写入时间变成 staging 时间（把状态拷到主机内存的时间），$$\delta = 2$$ s 时浪费降到 1.9%——异步不是优化是必需。代价是 staging 内存：每卡唯一字节 ×（1–2），8B 模型 8 卡每卡 12 GB、千卡反而轻；线程 staging 受 GIL 影响、进程 staging 要 `/dev/shm`；等 staging 完成的点要放在 `optimizer.step` 之前，否则写出去的是被改过的状态。详见[第六章](#六异步保存)。
+[^q0]: 训练态 16 B / 参数、落盘 14（Megatron）或 12（FSDP2）B / 参数，405B 约 5.7 TB。rank-0 汇总写单文件撞三堵墙——主机内存放不下、单网卡 114 s、单写入者 **19–95 分钟**；分片写每卡约 350 MB（16K 卡），由并行文件系统的聚合带宽决定：500 GB/s–1 TB/s 时 **6–11 秒**，100 GB/s 时约一分钟。同步写期间训练停着，按 Young 公式 $$\tau_{opt} = \sqrt{2\delta M}$$、$$M \approx 3.1$$ h，单文件（19 分钟）要浪费约 45%，分片写到 100 GB/s 的存储约 10%，写到 500 GB/s 以上不到 5%。详见[第二章](#二checkpoint-里有什么为什么缺一样都不行)、[第三章](#三为什么不能写成一个文件405b-的算术)。
+[^q1]: $$\delta$$ 从写入时间变成 staging 时间（把状态拷到主机内存的时间），按 $$\delta = 2$$ s 算浪费 1.9%；同步分片写若只要 6–11 s，本来也只浪费 3.3%–4.4%，所以存储慢、被共用或要存得更密时异步才是必需。代价是 staging 内存：每卡唯一字节 ×（1–2），8B 模型 8 卡每卡 12 GB、千卡反而轻；线程 staging 受 GIL 影响、进程 staging 要 `/dev/shm`；等 staging 完成的点要放在 `optimizer.step` 之前，否则写出去的是被改过的状态。详见[第六章](#六异步保存)。
 [^q2]: **能**，前提是 checkpoint 格式与并行配置无关。DCP 的 `.metadata` 记每个张量的全局形状与每个块的全局坐标——磁盘上没有 rank / TP / PP；加载时每个本地块与磁盘块逐维算交集生成 `ReadItem`，零通信完成重分片。条件：同 FQN、同全局形状、块带全局坐标；PP 变了要展平 key；Megatron 分布式优化器的默认格式能变 DP 度，换 TP / PP 才需 `fully_reshardable`，DeepSpeed 需先 `ds_to_universal` 合并成全局再切。详见[第四章](#四dcp-的对象模型)、[第五章](#五重分片加载)、[第七章](#七megatron-的-dist_checkpointing)、[第八章](#八deepspeed-与-torchtitan)。
