@@ -1,0 +1,33 @@
+# 改前 / 改后 for /versions/generative-model-evaluation-and-in-training-sampling/2026-12-14/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "验证配置：换成一个完整的配方函数"
+    old: cfg-old.webp
+    new: cfg-new.webp
+    what: "原来贴 `flux_dev` 自带的 validator 配置。现在给出完整的 `flux_dev_val()`，并说明 `freq`、`save_img_count` 的默认值不能直接用。"
+    why: "v0.5.0 的 `flux_dev` 里 validator 与 checkpointer 都是 `None`，命令行也不能改这些字段。"
+  - title: "容易忽略的细节：六条变七条"
+    old: detail-old.webp
+    new: detail-new.webp
+    what: "删掉「图片互相覆盖」与 `enable`，加上「配方不带」「默认每 10 步一次」「不用 EMA 权重」。"
+    why: "v0.5.0 的文件名带序号，400 张图都会留下；`enable` 字段已删除。"
+  - title: "异步评测的脚本"
+    old: async-old.webp
+    new: async-new.webp
+    what: "原来全靠命令行参数。现在训练与评测各写一个配方，脚本只传输出目录和恢复步数，并补上最后一步的 checkpoint 位置和保留数量两处提醒。"
+    why: "`run_infer.sh` 与 `--checkpoint.*`、`--inference.*` 参数都不存在了。没有实跑。"
+removed:
+  - item: "「每个 rank 生成 50 张、只存下 1 张」及「49/50 的算力不落盘」"
+    status: 删了
+    why: "v0.5.0 的文件名带序号，不再覆盖。"
+  - item: "`enable` 默认关、要加 `--validator.enable`"
+    status: 合并
+    to: "三、1 与三、5：配方不带 validator，要自己写进去"
+    why: "字段已删除，验证与否看配方里有没有 validator。"
+  - item: "`itertools.cycle` 的时间步轮转"
+    status: 合并
+    to: "三、3：按样本序号取 `_VALIDATION_TIMESTEPS[index % 8]`，结果相同"
+    why: "v0.5.0 换了写法。"
+  - item: "`run_infer.sh`"
+    status: 合并
+    to: "六、2 与八、2：直接用 `infer.py` 作入口"
+    why: "脚本已删除。"
