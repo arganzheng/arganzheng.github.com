@@ -606,7 +606,7 @@ flowchart LR
 | straggler | Timers minmax（哪个 rank 最慢、是否每步换） |
 | 数据 | `data_loading(%)` |
 | 通信 | 通信等待 + IB 端口计数器 |
-| 降频 | `SM_CLOCK` |
+| 降频 | `SM_CLOCK_HERTZ` |
 
 <aside class="notes" markdown="1">
 原文 /long-running-training-observability-and-operations.html。

@@ -20,7 +20,7 @@ date: 2026-10-18 20:00:00
 |---|---|---|---|
 | [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html) | 能启动、能聊天，怎样确认就是训练出来的那个模型？ | 引擎加载时只核对名字和形状，内容错了照样返回 200，要靠四级检查去查 | 四级：文件、装载、输入输出、数值<br/>量化模型默认不查漏装<br/>FP8 目录 1283 个张量、72.67 GB |
 | [《评测与发布》](/model-evaluation-and-release.html) | 差 0.8 个点算不算退化？卡占满时怎样换？换坏了多久能退？ | 先测自己的噪声再逐题比；换掉的个数决定回滚是秒级还是十分钟级 | 2000 题的区间 −0.3 到 +1.9<br/>$$k \le M - m$$<br/>高峰最多换 2 个，低峰 10 个 |
-| [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) | 分配率 85%、`SM_ACTIVE` 35%，50 个点去了哪里？ | `GPU_UTIL` 只表示有 kernel 在跑；按分配计费，闲置才有主 | $$E \approx A \times U$$<br/>利用率从 100% 到 40%，每百万 token 贵 2.5 倍（1.39 → 3.47 美元） |
+| [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) | 分配率 85%、`SM_UTIL_RATIO` 35%，50 个点去了哪里？ | `GPU_UTIL_RATIO` 只表示有 kernel 在跑；按分配计费，闲置才有主 | $$E \approx A \times U$$<br/>利用率从 100% 到 40%，每百万 token 贵 2.5 倍（1.39 → 3.47 美元） |
 
 Table: 三篇的问题、结论和必记
 
@@ -82,25 +82,25 @@ Table: 本文的章节安排
 
 ### 3. 可观测、成本与 FinOps
 
-**核心问题**：一个 64 卡集群上月账单 X 元，平均分配率 85%、平均 `SM_ACTIVE` 35%。这 50 个百分点的差距分别来自哪里？每一项对应哪个机制？
+**核心问题**：一个 64 卡集群上月账单 X 元，平均分配率 85%、平均 `SM_UTIL_RATIO` 35%。这 50 个百分点的差距分别来自哪里？每一项对应哪个机制？
 
 **结论**：
 
 - **四层指标**：硬件（DCGM）、容器与 Pod（kube-state-metrics、Kueue）、引擎（`vllm:*` 和训练的约定指标）、请求（EPP 的 `llm_d_epp_*`，按 `fairness_id`）。前三层靠 `pod` / `namespace` 接起来，请求层靠 `model_name` 接到引擎层。
 - **三个数字**：分配率 A、使用率 U、有效利用率 $$E \approx A \times U$$。`1 − A` 是没有给出去的，`A − E` 是给出去没有算的。
 - **账单**：成本 = 单价 × 分配时长，按分配计费，使用率作展示列。
-- **回路**：队列使用率低就改配额，显存和 `SM_ACTIVE` 都低就改切分，有日夜周期就改扩缩容，每月走一圈。
+- **回路**：队列使用率低就改配额，显存和 `SM_UTIL_RATIO` 都低就改切分，有日夜周期就改扩缩容，每月走一圈。
 
 **必记**：
 
 - 50 个点：推理低峰约 15、开发环境约 10、通信与数据等待约 10、排队占位约 5、checkpoint 约 3、冷启动约 2、测量上限约 5（不可回收）。`1 − A` 的 15 个点：碎片约 6、坏节点约 3、配额过紧约 6。
-- 训练任务 `SM_ACTIVE` 四成多不能直接算浪费，要看时间线的形状：全体均匀偏低，多半是通信 / 计算比高；一两行偏暗是 straggler；周期性变暗是 checkpoint 写入。
-- $$C_{1M} = \frac{P_{\text{GPU}} \times N_{\text{GPU}}}{T \times 3600 \times U} \times 10^6$$：2.5 美元/卡时、4 张卡、2000 token/s，满载 1.39 美元，负载四成时 3.47 美元。这里的 $$U$$ 是负载占满载的比例，不是 `SM_ACTIVE`。
-- OpenCost v1.121.2 按请求的卡数 × 小时计费，使用率用 `GR_ENGINE_ACTIVE`，它的闲置只算 `1 − A`；没有队列和 token 维度。
-- DCGM Exporter 默认 30 秒采样一次；成本数据至少留 13 个月；`fairness_id` 超过 1000 个就折叠成 `other`。
-- `DCGM_FI_DEV_XID_ERRORS` 的值是最近一次 XID 的编号，不是次数。13、31、43、63、94 只记录，不 page。
+- 训练任务 `SM_UTIL_RATIO` 四成多不能直接算浪费，要看时间线的形状：全体均匀偏低，多半是通信 / 计算比高；一两行偏暗是 straggler；周期性变暗是 checkpoint 写入。
+- $$C_{1M} = \frac{P_{\text{GPU}} \times N_{\text{GPU}}}{T \times 3600 \times U} \times 10^6$$：2.5 美元/卡时、4 张卡、2000 token/s，满载 1.39 美元，负载四成时 3.47 美元。这里的 $$U$$ 是负载占满载的比例，不是 `SM_UTIL_RATIO`。
+- OpenCost v1.122.0 按请求的卡数 × 小时计费，它的闲置只算 `1 − A`；没有队列和 token 维度。使用率按旧名 `DCGM_FI_PROF_GR_ENGINE_ACTIVE` 查，DCGM Exporter 4.10.0 的默认字段表不输出这个名字，要在字段表里写旧名才取得到。
+- DCGM Exporter 默认 30 秒采样一次；成本数据至少留 13 个月；`fairness_id` 默认超过 1000 个就折叠成 `other`，`llm_d_epp_fairness_id_overflow_total` 会跟着涨。
+- `DCGM_FI_DEV_XID_ERROR` 的值是最近一次 XID 的编号，不是次数。13、31、43、63、94 只记录，不 page。
 
-**常见误解**：「DCGM 报的 GPU 利用率就是卡用了多少」。`GPU_UTIL` 只表示有 kernel 在跑，NCCL 自旋等待也算；同一个集群它报 50%，换成 `SM_ACTIVE` 只有 35%。
+**常见误解**：「DCGM 报的 GPU 利用率就是卡用了多少」。`GPU_UTIL_RATIO` 只表示有 kernel 在跑，NCCL 自旋等待也算；同一个集群它报 50%，换成 `SM_UTIL_RATIO` 只有 35%。
 
 ## 三、贯穿全系列的几条线
 
@@ -112,7 +112,7 @@ Table: 本文的章节安排
 |---|---|---|---|
 | [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html) | 服务启动了，返回 200 | 缺 scale、旧模板、导错了步数 | 四级检查 |
 | [《评测与发布》](/model-evaluation-and-release.html) | 错误率没变，总分差不多 | 工具调用这一类明显退化，被其他题盖住 | 分类的逐题比较，按版本分开的指标 |
-| [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) | `GPU_UTIL` 接近 100% | 在等通信，或只用了几个 SM | `SM_ACTIVE`，decode 再看 `DRAM_ACTIVE` |
+| [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) | `GPU_UTIL_RATIO` 接近 100% | 在等通信，或只用了几个 SM | `SM_UTIL_RATIO`，decode 再看 `DRAM_UTIL_RATIO` |
 
 Table: 三个「看起来正常」的信号
 
@@ -192,7 +192,7 @@ Table: 同一个概念在三篇里各管什么
 | 区间包含 0，说明没有退化 | 只说明分不出来 | 事先定好区间上限，或加题 | ^^ |
 | 新副本 TTFT 高，新模型就慢 | 前缀缓存是冷的 | 和同时重启的旧版本副本比 | ^^ |
 | 把 LWS 的 `partition` 调大就能回滚 | 它只管哪些编号可以更新 | 把模板改回旧版本 | ^^ |
-| GPU 利用率高，卡就用满了 | `GPU_UTIL` 只表示有 kernel 在跑 | 看 `SM_ACTIVE`，A、U、E 分开算 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
+| GPU 利用率高，卡就用满了 | `GPU_UTIL_RATIO` 只表示有 kernel 在跑 | 看 `SM_UTIL_RATIO`，A、U、E 分开算 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
 | 出现 XID 就该 page | 13、31、43 多为程序错误 | 按编号分级 | ^^ |
 | 按使用率计费更公平 | 闲置变成公共成本，没人处理 | 按分配计费，使用率作展示列 | ^^ |
 
@@ -258,7 +258,7 @@ Table: 常见误区
 
    </details>
 
-8. 集群分配率 90%、全部卡的 `SM_ACTIVE` 平均 45%。已分配卡上的使用率 U 是多少？「没给出去」和「给出去没算」各多少个点？
+8. 集群分配率 90%、全部卡的 `SM_UTIL_RATIO` 平均 45%。已分配卡上的使用率 U 是多少？「没给出去」和「给出去没算」各多少个点？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -274,7 +274,7 @@ Table: 常见误区
 
    </details>
 
-10. 一张卡的 `DCGM_FI_DEV_XID_ERRORS` 从 13 变成 79。这表示又发生了 66 次错误吗？该不该 page？
+10. 一张卡的 `DCGM_FI_DEV_XID_ERROR` 从 13 变成 79。这表示又发生了 66 次错误吗？该不该 page？
 
     <details markdown="1"><summary>答案</summary>
 
@@ -296,7 +296,7 @@ Table: 常见误区
 
    <details markdown="1"><summary>答案</summary>
 
-   先和同时重启的旧版本副本比（《评测与发布》）：两者相近，是缓存没热，看前缀缓存命中率还在不在上升。对照副本正常而新副本慢，再分两种情况。一是请求在排队：看 `vllm:num_requests_waiting` 和流量比例是否高于副本比例。二是这台机器的问题：看 `DCGM_FI_DEV_SM_CLOCK` 是否降频、有没有 XID（《可观测、成本与 FinOps》）。都不是，才查版本本身，例如 `cache_prefix` 设错、每次都不命中（《从 checkpoint 到可上线的模型》）。
+   先和同时重启的旧版本副本比（《评测与发布》）：两者相近，是缓存没热，看前缀缓存命中率还在不在上升。对照副本正常而新副本慢，再分两种情况。一是请求在排队：看 `vllm:num_requests_waiting` 和流量比例是否高于副本比例。二是这台机器的问题：看 `DCGM_FI_DEV_SM_CLOCK_HERTZ` 是否降频、有没有 XID（《可观测、成本与 FinOps》）。都不是，才查版本本身，例如 `cache_prefix` 设错、每次都不命中（《从 checkpoint 到可上线的模型》）。
 
    </details>
 
@@ -376,11 +376,11 @@ Table: 常见误区
 
    </details>
 
-6. 集群分配率 85%、`SM_ACTIVE` 35%，老板问钱花到哪去了、下个月怎么改。你怎么回答？
+6. 集群分配率 85%、`SM_UTIL_RATIO` 35%，老板问钱花到哪去了、下个月怎么改。你怎么回答？
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 先纠正尺度：`GPU_UTIL` 把通信等待报成 100%，`SM_ACTIVE` 才接近负载，而且它低估受显存带宽限制的 decode；(2) 三个数字：$$E \approx A \times U$$，U ≈ 41%，15 个点没给出去，50 个点给出去没算；(3) 分解到原因，每一项都有能测的指标和能改的机制：推理低峰约 15（扩缩容）、开发环境约 10（时间片、空闲回收）、通信等待约 10（RDMA 是否生效）、排队占位约 5（gang）、checkpoint 约 3、冷启动约 2、测量上限约 5 不可回收；(4) 按分配计费让每一项有主，例子里开发环境 4% 的使用率对着 12,500 美元的账单；(5) 月初出账单和分解表，月中改配额、切分、扩缩容，月末用同一组算式复核。
+   **答案要点**：(1) 先纠正尺度：`GPU_UTIL_RATIO` 把通信等待报成 100%，`SM_UTIL_RATIO` 才接近负载，而且它低估受显存带宽限制的 decode；(2) 三个数字：$$E \approx A \times U$$，U ≈ 41%，15 个点没给出去，50 个点给出去没算；(3) 分解到原因，每一项都有能测的指标和能改的机制：推理低峰约 15（扩缩容）、开发环境约 10（时间片、空闲回收）、通信等待约 10（RDMA 是否生效）、排队占位约 5（gang）、checkpoint 约 3、冷启动约 2、测量上限约 5 不可回收；(4) 按分配计费让每一项有主，例子里开发环境 4% 的使用率对着 12,500 美元的账单；(5) 月初出账单和分解表，月中改配额、切分、扩缩容，月末用同一组算式复核。
    **追问方向**：DCGM 的指标怎样归到 Pod，共卡时为什么不准；OpenCost 缺什么；每百万 token 的成本为什么和 API 报价只能比量级。
    **好答案与一般答案的区别**：一般答案报一个利用率；好答案把差距拆成能测量、有负责人的几项，并且标明哪部分收不回来。
 
@@ -390,7 +390,7 @@ Table: 常见误区
 
 | 水平 | 表现 |
 |---|---|
-| 读过 | 说得出三篇各讲什么；知道 safetensors、`weight_scale`、翻转、对照副本、`partition`、`SM_ACTIVE`、按分配计费这些名词 |
+| 读过 | 说得出三篇各讲什么；知道 safetensors、`weight_scale`、翻转、对照副本、`partition`、`SM_UTIL_RATIO`、按分配计费这些名词 |
 | 掌握 | A 组不翻书能算出 8 题以上<br/>B 组说得出每题用了哪几篇的什么<br/>面对一个新版本、一次变慢、一份账单，知道先查哪个数、改哪个配置 |
 | 能教人 | C 组每题能给出全部要点，并预判追问<br/>能解释几个反直觉的结论：量化模型缺 scale 不报错，区间包含 0 不等于没有退化，低峰能退不等于高峰能退，每百万 token 变便宜不等于省了钱 |
 

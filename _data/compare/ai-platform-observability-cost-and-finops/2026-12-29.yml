@@ -1,0 +1,54 @@
+# 改前 / 改后 for /versions/ai-platform-observability-cost-and-finops/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "指标名和单位：换到 dcgm-exporter 4.10.0"
+    old: names-old.webp
+    new: names-new.webp
+    what: "所有 DCGM 指标改用新名；使用率是 0–1，显存是字节，时钟是 Hz，能耗是 J。看板里的「除以 100」去掉了，降频阈值写成 1.5e9。"
+    why: "4.9.0 起 exporter 默认只输出这套名字，照旧名写的看板和告警取不到数。"
+  - title: "分配率：改用显存指标来数"
+    old: alloc-old.webp
+    new: alloc-new.webp
+    what: "count(GPU_UTIL) 换成 count(FB_USED_BYTES)，记录规则、按团队 / 队列的卡数和 allocate.py 都跟着换；第二章新增一张表，说明 MIG 卡上哪些字段按实例报、哪些整卡只报一次。"
+    why: "MIG 卡的 GPU_UTIL 整张卡只有一条，还不带 pod 标签，用它数会漏掉全部 MIG 实例。"
+  - title: "OpenCost：说明为什么取不到使用率、怎样供数"
+    old: opencost-old.webp
+    new: opencost-new.webp
+    what: "边界第 3 条换成「按旧指标名查 DCGM」，后面新增两种供数办法的对比表。"
+    why: "OpenCost v1.122.0 仍查旧名，exporter 默认字段表不输出它。读 exporter 源码确认：输出名就是配置里写的名字；同一个字段新旧两名都写，exporter 不启动。"
+  - title: "dcgm-values.yaml：按 4.10.0 的 chart 重写"
+    old: values-old.webp
+    new: values-new.webp
+    what: "customMetrics 换成 config.metrics[].fields，Pod label 换成 config.sources.kubernetes.pod_labels，抓取超时随间隔一起设，最后两行是给 OpenCost 的旧名。"
+    why: "旧的 kubernetes.enablePodLabels 一类的键已经移除，写了就渲染失败。新片段用 helm template 渲染通过。"
+  - title: "PodMapper 的三路 join：方框不再折行"
+    old: join-old.webp
+    new: join-new.webp
+    what: "长句拆成短的列表项，参数名换成新的配置键。socket 的完整路径在图前的正文里。"
+    why: "原图几个方框里的文字换了行，不好读。"
+  - title: "成本分摊链路：方框不再折行"
+    old: split-old.webp
+    new: split-new.webp
+    what: "每个方框改成标题加短列表，内容没有减少。"
+    why: "同上。"
+  - title: "allocate.py：同一服务有多个副本时，成本不再重复加"
+    old: script-old.webp
+    new: script-new.webp
+    what: "先记下每个模型由哪些工作负载提供，再把每个工作负载的成本加一次；MIG 实例的键里加上 GPU_I_ID。"
+    why: "用正文账单表的数造了一份示意数据跑脚本：原来的写法把 17 个副本的服务算成 51 万美元，改后是 3 万美元、每百万 token 3.47 美元，和正文一致。"
+removed:
+  - item: "OpenCost 边界第 3 条：自己导出的指标不规范化资源名，导致匹配不上"
+    status: 删了
+    why: "v1.122.0 的查询已经同时认 nvidia_com_gpu 和 nvidia.com/gpu，这条不再成立。"
+  - item: "inference_objective_* / inference_pool_* 这套旧前缀的来历"
+    status: 合并
+    to: "第二章第 1 节说明 3"
+    why: "llm-d-router v1.1.0 已删除这套指标，只留一句提醒。"
+  - item: "命令行参数和环境变量的写法（--kubernetes、DCGM_EXPORTER_INTERVAL 等）、--use-old-namespace 的旧标签名"
+    status: 删了
+    why: "4.10.0 用配置文件，正文统一写配置键。"
+  - item: "Ampere 及之前的卡要另装 proprietary 包"
+    status: 删了
+    why: "4.10.0 的 README 里没有这个说法了，查不到依据。"
+  - item: "EPP 基数保护的函数名（boundFairnessID、boundModels）"
+    status: 删了
+    why: "上限的定义挪了位置，正文只留两个常量名和调整它的参数。"

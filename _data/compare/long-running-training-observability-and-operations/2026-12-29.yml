@@ -1,0 +1,22 @@
+# 改前 / 改后 for /versions/long-running-training-observability-and-operations/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "DCGM 字段表：新名、新单位，多一列「默认表里开着吗」"
+    old: fields-old.webp
+    new: fields-new.webp
+    what: "字段换到 dcgm-exporter 4.10.0 的名字；标出哪些字段要自己打开；NVLink 错误计数换成 Hopper（H100）用的那两个。"
+    why: "第五章和第八章的告警用到 ECC、行重映射待处理、NVLink 错误，它们都不在默认启用的字段里，不开的话告警永远不响。"
+  - title: "降频原因：不再看位图"
+    old: notes-old.webp
+    new: notes-new.webp
+    what: "改看按原因分开的累计秒数（功耗、温度、同步 boost 各一个）。"
+    why: "4.10.0 拒绝导出位图字段。"
+  - title: "告警规则：换名换单位，修两处错误"
+    old: alerts-old.webp
+    new: alerts-new.webp
+    what: "时钟阈值写成 1.5e9；RankStepTimeOutlier 的表达式改成合法的 PromQL；行重映射待处理单独成一条，从 page 改为 record。"
+    why: "原来那条表达式 Prometheus 解析不了，整个规则文件都加载不进去；行重映射待处理在第五章的分级表里本来就是 record。改后的文件用 promtool 检查并跑过示意数据。"
+removed:
+  - item: "降频原因位图字段 CLOCK_THROTTLE_REASONS / CLOCKS_EVENT_REASONS"
+    status: 合并
+    to: "第二章第 4 节的说明第 3 条"
+    why: "不能直接导出了，留一句说明为什么、改用什么。"

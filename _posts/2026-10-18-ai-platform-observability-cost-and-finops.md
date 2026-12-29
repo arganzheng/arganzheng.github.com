@@ -5,23 +5,26 @@ title: "模型上线与运维（03）：可观测、成本与 FinOps"
 subtitle: "Observability, Cost and FinOps: from DCGM to the Token Bill"
 tags: [Kubernetes, GPU, Observability, FinOps, AI, AI-Infra]
 catalog: true
-updated: 2026-12-04
+updated: 2026-12-29
 date: 2026-10-18
 ---
 
-月初，财务把上个月的 GPU 账单转给平台组：64 张 H100，按每卡每小时 2.5 美元折下来是 115,200 美元。附带一个问题：这些钱花得值不值？平台组打开 Grafana，能给出的数字是两个——DCGM 报的平均"GPU 利用率"50%，节点上 `nvidia.com/gpu` 的平均分配率 85%。再换一个指标，`DCGM_FI_PROF_SM_ACTIVE` 的集群平均只有 35%。三个数字之间差了几十个百分点，而没有一张看板能说清这几十个点分别去了哪里、归哪个团队、由哪个机制造成。
+> **更新 @2026-12-29**：DCGM Exporter 从 4.6.0-4.8.3 换到 4.10.0，OpenCost 到 v1.122.0，vLLM 到 v0.36.0，Kueue 到 v0.21.2，llm-d-router 到 v1.1.0，Kubernetes 到 v1.38.0。指标名、单位、Helm values、记录规则、告警阈值和 `allocate.py` 都按新版重写。
+> 结论有变的三处：OpenCost 仍按旧指标名查 GPU 使用率，默认字段表下取不到（第七章第 3 节）；MIG 下分配率改用显存指标来数（第三章第 2 节）；EPP 的租户折叠有了专门的计数器（第四章第 2 节）。
+
+月初，财务把上个月的 GPU 账单转给平台组：64 张 H100，按每卡每小时 2.5 美元折下来是 115,200 美元。附带一个问题：这些钱花得值不值？平台组打开 Grafana，能给出的数字是两个——DCGM 报的平均"GPU 利用率"50%，节点上 `nvidia.com/gpu` 的平均分配率 85%。再换一个指标，`DCGM_FI_PROF_SM_UTIL_RATIO` 的集群平均只有 35%。三个数字之间差了几十个百分点，而没有一张看板能说清这几十个点分别去了哪里、归哪个团队、由哪个机制造成。
 
 集群和服务平台上的组件——GPU Operator、Kueue、MIG 与 HAMi、RDMA 与 checkpoint 存储、Serving 平台、推理网关——每一个都在做一个取舍：隔离换利用率、排队换碎片、冷启动换常驻成本。取舍做得对不对，只有两种办法知道：看运行状态，算成本。看不见就无法改进，算不清就无法说服任何人改配额、改切分、改扩缩容参数。可观测与 FinOps 是平台的反馈回路，没有它，这些机制只是一次性的配置。
 
-这一层的难点不在于工具——Prometheus、Grafana、OpenTelemetry 都是现成的——而在于 AI 负载把每一个环节都扭曲了。"利用率"这个词在 GPU 上至少有三个互不相等的定义；一张卡的指标要归到一个 Pod、一个队列、一个租户，需要穿过 kubelet 的设备分配记录；推理请求的成本按 token 计而不是按次计，成本模型要从 GPU 小时换算到每百万 token；训练任务的"空转"藏在通信等待里，DCGM 的 `GPU_UTIL` 把它报成 100%。通用的云成本工具对 GPU 的支持还很薄——OpenCost v1.121.2 有 `GPUAllocation` 结构，但使用率用的是 `GR_ENGINE_ACTIVE` 而不是 `SM_ACTIVE`。
+这一层的难点不在于工具——Prometheus、Grafana、OpenTelemetry 都是现成的——而在于 AI 负载把每一个环节都扭曲了。"利用率"这个词在 GPU 上至少有三个互不相等的定义；一张卡的指标要归到一个 Pod、一个队列、一个租户，需要穿过 kubelet 的设备分配记录；推理请求的成本按 token 计而不是按次计，成本模型要从 GPU 小时换算到每百万 token；训练任务的"空转"藏在通信等待里，DCGM 的 `GPU_UTIL_RATIO` 把它报成 100%。通用的云成本工具对 GPU 的支持还很薄——OpenCost v1.122.0 有 `GPUAllocation` 结构，但使用率用的是 `GR_ENGINE_UTIL_RATIO` 而不是 `SM_UTIL_RATIO`，而且查的还是这个指标的旧名字。
 
 所以本篇分三段走。先把从硬件到请求的**四层指标**串成一条线，说清每一层从哪采、叫什么名字、哪些名字会骗人；再用这些指标定义**分配率、使用率、有效利用率**三个数，把它们之间的差距分解到具体原因；最后把指标变成**账单**——GPU 小时怎么分摊到团队、每百万 token 的成本怎么算、成本数据怎么回流到配额、切分与扩缩容的参数。
 
 本篇要回答的核心问题：
 
-> **一个 64 卡集群上月账单 X 元，监控显示平均分配率 85%、平均 `SM_ACTIVE` 35%。这 50 个百分点的差距分别来自哪里——排队等 gang、训练的通信等待、推理的低峰空转、开发环境的长期占用？[^q0] 每一项对应哪个机制，由哪一篇讲？[^q1]**
+> **一个 64 卡集群上月账单 X 元，监控显示平均分配率 85%、平均 `SM_UTIL_RATIO` 35%。这 50 个百分点的差距分别来自哪里——排队等 gang、训练的通信等待、推理的低峰空转、开发环境的长期占用？[^q0] 每一项对应哪个机制，由哪一篇讲？[^q1]**
 
-版本以 NVIDIA DCGM Exporter 4.6.0-4.8.3、vLLM v0.28.0（只用指标名）、Kueue v0.19.4、OpenCost v1.121.2、llm-d-router v0.10.0（Endpoint Picker 的指标）、Kubernetes v1.37.0 为准。kube-state-metrics、cAdvisor、Prometheus 与 OpenTelemetry 只用通行的指标名与概念，不引用其源码。GPU 单价与吞吐数字全部是标注为假设的算例，不是任何供应商的报价或实测。集群和服务平台的机制由[《集群与资源》](/gpu-cluster-and-resources.html)和[《模型服务》](/model-serving-platform.html)两个系列讲，本篇只读它们的指标、算它们的账，用到时链到具体的一篇；训练框架与推理引擎的内部只作为指标来源，不展开。
+版本以 NVIDIA DCGM Exporter 4.10.0、vLLM v0.36.0（只用指标名）、Kueue v0.21.2、OpenCost v1.122.0、llm-d-router v1.1.0（Endpoint Picker 的指标）、Kubernetes v1.38.0 为准。kube-state-metrics、cAdvisor、Prometheus 与 OpenTelemetry 只用通行的指标名与概念，不引用其源码。GPU 单价与吞吐数字全部是标注为假设的算例，不是任何供应商的报价或实测。集群和服务平台的机制由[《集群与资源》](/gpu-cluster-and-resources.html)和[《模型服务》](/model-serving-platform.html)两个系列讲，本篇只读它们的指标、算它们的账，用到时链到具体的一篇；训练框架与推理引擎的内部只作为指标来源，不展开。
 
 ## 一、总览
 
@@ -33,7 +36,7 @@ date: 2026-10-18
 flowchart TB
     subgraph GM["看见：指标与管线（第二至四章）"]
         direction TB
-        C2["<b>四层指标（第二章）</b><br/>• 硬件、容器、引擎、请求<br/>• 为什么 GPU_UTIL 不是利用率"]
+        C2["<b>四层指标（第二章）</b><br/>• 硬件、容器、引擎、请求<br/>• 为什么 GPU_UTIL_RATIO 不是利用率"]
         C3["<b>三个数字（第三章）</b><br/>• 分配率、使用率、有效利用率<br/>• PromQL 与差距的含义"]
         C4["<b>指标管线（第四章）</b><br/>• agent 模式与高基数<br/>• OpenTelemetry trace、NCCL 与 XID 告警"]
         C2 -->|"用四层指标定义三个数"| C3
@@ -68,7 +71,7 @@ flowchart TB
 
 **说明**：
 
-- **看见 ① 四层指标**：硬件、容器、引擎、请求四层各由谁采、叫什么名字、怎样归到 Pod 和团队；`GPU_UTIL` 为什么会骗人（[第二章](#二四层指标从-dcgm-到网关)）。
+- **看见 ① 四层指标**：硬件、容器、引擎、请求四层各由谁采、叫什么名字、怎样归到 Pod 和团队；`GPU_UTIL_RATIO` 为什么会骗人（[第二章](#二四层指标从-dcgm-到网关)）。
 - **看见 ② 三个数字**：分配率、使用率、有效利用率的定义和 PromQL，三者之间的差距各意味着什么（[第三章](#三三个数字分配率使用率有效利用率)）。
 - **看见 ③ 指标管线**：采集与联邦、高基数的控制、用 OpenTelemetry 把一个请求串起来、从日志里抓 NCCL 与 XID（[第四章](#四指标管线)）。
 - **两类负载 ① 训练**：任务级的 GPU 时间线、每个 rank 的 step 时间、checkpoint 耗时和通信 / 计算比，以及引擎作为黑盒的边界（[第五章](#五训练任务的可观测)）。
@@ -76,7 +79,7 @@ flowchart TB
 - **算账 ① 成本模型**：GPU 小时乘单价，按团队、队列、租户分摊；OpenCost 对 GPU 的支持；闲置、排队、冷启动三种隐性成本（[第七章](#七成本模型)）。
 - **算账 ② 每百万 token**：推理成本换算成每百万 token，量化、PD 分离、批大小三个杠杆，和 API 定价比量级（[第八章](#八每百万-token-的成本)）。
 - **算账 ③ FinOps 回路**：成本数据回流到配额、切分和扩缩容参数，再从历史曲线做容量规划（[第九章](#九finops-回路与容量规划)）。
-- **核心问题**：分配率 85% 与 `SM_ACTIVE` 35% 之间的 50 个百分点分解到排队、通信等待、低峰空转、开发环境占用，各由哪一篇的机制负责（[第十章](#十核心问题50-个百分点去了哪里)）。
+- **核心问题**：分配率 85% 与 `SM_UTIL_RATIO` 35% 之间的 50 个百分点分解到排队、通信等待、低峰空转、开发环境占用，各由哪一篇的机制负责（[第十章](#十核心问题50-个百分点去了哪里)）。
 - **代价与边界**：采集开销、基数、归因的误差、成本模型的假设（[第十一章](#十一代价与边界)）。
 - **实践**：`mini-platform/` 的 `obs/` 与 `cost/`（[第十二章](#十二实践mini-platformobs-与-cost)）。
 
@@ -110,11 +113,11 @@ Kubernetes 自带的可观测面对 GPU 几乎是空白：
 
 | 层 | 采集器 / 来源 | 指标前缀 / 名字 | 归属标签怎么来 |
 |---|---|---|---|
-| 硬件 | DCGM Exporter（DaemonSet，每节点一个）；读驱动 / NVML / 硬件性能计数器 | `DCGM_FI_DEV_*` · `DCGM_FI_PROF_*` | `--kubernetes`：查 kubelet pod-resources socket，把 `gpu` / `UUID` 映射到 `pod` / `namespace` / `container` |
+| 硬件 | DCGM Exporter（DaemonSet，每节点一个）；读驱动 / NVML / 硬件性能计数器 | `DCGM_FI_DEV_*` · `DCGM_FI_PROF_*` | `enrichment.kubernetes`（在 K8s 里默认开）：查 kubelet pod-resources socket，把 `gpu` / `UUID` 映射到 `pod` / `namespace` / `container` |
 | 容器 Pod | kube-state-metrics · cAdvisor（kubelet 内置） | `kube_pod_*` · `kube_node_*` · `container_*` | K8s 对象自带 `namespace` / `pod` / label |
 | | Kueue / Volcano 控制器的 `/metrics` | `kueue_pending_workloads` 等 | `cluster_queue` 标签；LocalQueue 级的 `kueue_local_queue_*` 用 `name` / `namespace` |
 | 引擎 | vLLM `/metrics`（每副本）· 训练进程或 sidecar | `vllm:*` · 训练框架自定义（`step_time` 等） | Prometheus 服务发现给 `pod` / `namespace`；训练侧自带 `rank` / `job` 标签 |
-| 请求 | Endpoint Picker（llm-d-router）· 网关的访问日志 | `llm_d_epp_*` · `inference_objective_*` | `model_name` / `target_model_name` / `fairness_id`（租户）/ `priority` |
+| 请求 | Endpoint Picker（llm-d-router）· 网关的访问日志 | `llm_d_epp_*` | `model_name` / `target_model_name` / `fairness_id`（租户）/ `priority` |
 
 Table: 填补空缺的采集组件与数据流
 
@@ -138,7 +141,7 @@ flowchart TB
     O --> G
 ```
 
-四层的边界是**谁能采**：硬件层只有 DCGM 能采（它读驱动），容器层只有 kubelet 与 kube-state-metrics 能采（它们读 K8s 对象），引擎层只有引擎自己能采（队列长度、KV cache 在进程内），请求层只有网关能采（租户身份在 HTTP 头里）。任何一层都替代不了另一层。前三层在 Prometheus 里靠 `pod` / `namespace` 这组公共标签 join 起来——这是 DCGM Exporter 的 `--kubernetes` 映射为什么是整条链的关键一环；请求层的指标不带业务 Pod 的 `pod` 标签，靠 `model_name` 接到引擎层，再按租户的 token 占比二次分摊。
+四层的边界是**谁能采**：硬件层只有 DCGM 能采（它读驱动），容器层只有 kubelet 与 kube-state-metrics 能采（它们读 K8s 对象），引擎层只有引擎自己能采（队列长度、KV cache 在进程内），请求层只有网关能采（租户身份在 HTTP 头里）。任何一层都替代不了另一层。前三层在 Prometheus 里靠 `pod` / `namespace` 这组公共标签 join 起来——这是 DCGM Exporter 的 Pod 映射为什么是整条链的关键一环；请求层的指标不带业务 Pod 的 `pod` 标签，靠 `model_name` 接到引擎层，再按租户的 token 占比二次分摊。
 
 ### 4. 哪些数只有当时才有
 
@@ -146,7 +149,7 @@ flowchart TB
 
 | 信号 | 从哪采 | 频率与保留 | 事后还能不能补 |
 |---|---|---|---|
-| `SM_ACTIVE`、`FB_USED` 等硬件指标 | DCGM Exporter | 默认 30 秒一个点 | 不能——没抓到的那一刻不会再来 |
+| `SM_UTIL_RATIO`、`FB_USED_BYTES` 等硬件指标 | DCGM Exporter | 默认 30 秒一个点 | 不能——没抓到的那一刻不会再来 |
 | 分摊维度（`team`、`project`、队列名） | kube-state-metrics 与 DCGM 的 PodMapper | 随 Pod 存在期间 | 不能——Pod 删了而 label 没进指标，这段 GPU 小时就归不了队 |
 | 排队时长（`kueue_admission_wait_time_seconds`） | Kueue 控制器 | 直方图 | 不能 |
 | 引擎指标（TTFT、KV 使用率、抢占数） | 引擎的 `/metrics` | 抓取间隔；**Pod 重启后计数器归零** | 不能 |
@@ -163,7 +166,7 @@ Table: 这一层的信号，按事后能不能补排
 
 **1、整张表只有最后两行是事后能算的，其余全是"当时不记就没有"。**所以这一层的建设顺序不是先做看板——是先确认这些短命的数有没有被收下来，再谈怎么画。看板随时能补，数据补不回来。
 
-**2、分摊维度是最容易悄悄丢的一行。**label 不在 `podLabelAllowlistRegex` 里、Pod 已经删了、租户数超过 1000 被折叠成 `other`——每一种都让一笔 GPU 小时归不了队，而**看板上完全看不出来**：总数还是对的，只是多了一个没人认领的 `other`。要发现它，得主动对账"各团队之和"与"集群总量"。
+**2、分摊维度是最容易悄悄丢的一行。**label 不在 `pod_labels.allow` 里、Pod 已经删了、租户数超过 1000 被折叠成 `other`——每一种都让一笔 GPU 小时归不了队，而**看板上完全看不出来**：总数还是对的，只是多了一个没人认领的 `other`。租户折叠有计数器可以告警（第四章第 2 节），另外两种要主动对账"各团队之和"与"集群总量"才能发现。
 
 **3、开篇那 50 个百分点的差距，每一段的证据来自寿命完全不同的信号。**排队来自控制面的直方图，通信等待来自硬件指标加日志，低峰空转来自引擎进程的指标，开发环境长期占用来自容器层的分配记录。缺任何一类，那一段就只能猜——这也是第二章要把四层指标串成一条线的原因。
 
@@ -173,7 +176,7 @@ Table: 这一层的信号，按事后能不能补排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 四层指标 | 四层指标表 · DCGM 的字段与标签 · 为什么 `GPU_UTIL` 不是利用率 · 容器层 · `vllm:*` · 训练框架 · EPP 的请求层指标 |
+| 二 | 四层指标 | 四层指标表 · DCGM 的字段与标签 · 为什么 `GPU_UTIL_RATIO` 不是利用率 · 容器层 · `vllm:*` · 训练框架 · EPP 的请求层指标 |
 | 三 | 三个数字 | 分配率 / 使用率 / 有效利用率的定义 · PromQL · 三者差距的含义 |
 | 四 | 指标管线 | 采集与 agent 模式 · 高基数 · OpenTelemetry trace · 日志告警（NCCL / XID） |
 | 五 | 训练任务的可观测 | 任务级 GPU 时间线 · 每 rank step 时间 · checkpoint 耗时 · 通信 / 计算比 · 引擎作为黑盒 |
@@ -195,27 +198,27 @@ Table: 本文的章节安排
 
 | 层 | 指标（精确名） | 来源 | 用途 |
 |---|---|---|---|
-| 硬件 | `DCGM_FI_DEV_GPU_UTIL` | DCGM Exporter 默认表 | "有 kernel 在跑"的时间比例；**不是利用率**（第 3 节） |
-| ^^ | `DCGM_FI_PROF_GR_ENGINE_ACTIVE` | 默认表 | 图形引擎活跃比例；OpenCost 用它当 GPU 使用率 |
-| ^^ | `DCGM_FI_PROF_SM_ACTIVE` · `DCGM_FI_PROF_SM_OCCUPANCY` | 默认表中**被注释**，需自行开启 | SM 至少有一个 warp / 驻留 warp 比例；本篇的"使用率" |
-| ^^ | `DCGM_FI_PROF_PIPE_TENSOR_ACTIVE` | 默认表 | Tensor core 活跃比例；与 MFU 同趋势 |
-| ^^ | `DCGM_FI_PROF_DRAM_ACTIVE` | 默认表 | HBM 接口活跃比例；decode 阶段的主指标 |
-| ^^ | `DCGM_FI_DEV_FB_USED` · `DCGM_FI_DEV_FB_FREE` · `FB_RESERVED` | 默认表 | 显存占用（MiB），驱动视角 |
-| ^^ | `DCGM_FI_DEV_GPU_TEMP` · `DCGM_FI_DEV_MEMORY_TEMP` | 默认表 | 温度 |
-| ^^ | `DCGM_FI_DEV_POWER_USAGE` · `DCGM_FI_DEV_TOTAL_ENERGY_CONSUMPTION` | 默认表 | 功耗（W）与累计能耗（mJ） |
-| ^^ | `DCGM_FI_DEV_SM_CLOCK` · `DCGM_FI_DEV_MEM_CLOCK` | 默认表 | 时钟；降频的直接证据 |
-| ^^ | `DCGM_FI_DEV_XID_ERRORS` | 默认表 | 最近一次 XID 的编号，不是次数；按编号分级告警（第四章第 4 节） |
-| ^^ | `DCGM_FI_DEV_PCIE_REPLAY_COUNTER` · `DCGM_FI_PROF_PCIE_TX/RX_BYTES` | 默认表 | PCIe 重放与流量 |
-| ^^ | `DCGM_FI_DEV_NVLINK_BANDWIDTH_TOTAL` | 默认表 | NVLink 总带宽计数；CRC / REPLAY 错误计数在表中被注释 |
-| ^^ | `DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS` · `ROW_REMAP_FAILURE` | 默认表 | HBM 行重映射；ECC 字段在表中被注释 |
+| 硬件 | `DCGM_FI_DEV_GPU_UTIL_RATIO` | DCGM Exporter 默认表 | "有 kernel 在跑"的时间比例（0–1）；**不是利用率**（第 3 节） |
+| ^^ | `DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO` | 默认表 | 图形引擎活跃比例；OpenCost 拿它当 GPU 使用率，但按旧名查（第七章第 3 节） |
+| ^^ | `DCGM_FI_PROF_SM_UTIL_RATIO` · `DCGM_FI_PROF_SM_OCCUPANCY_RATIO` | 默认表中**被注释**，需自行开启 | SM 至少有一个 warp / 驻留 warp 比例；本篇的"使用率" |
+| ^^ | `DCGM_FI_PROF_TENSOR_UTIL_RATIO` | 默认表 | Tensor core 活跃比例；与 MFU 同趋势 |
+| ^^ | `DCGM_FI_PROF_DRAM_UTIL_RATIO` | 默认表 | HBM 接口活跃比例；decode 阶段的主指标 |
+| ^^ | `DCGM_FI_DEV_FB_USED_BYTES` · `DCGM_FI_DEV_FB_FREE_BYTES` · `FB_RESERVED_BYTES` | 默认表 | 显存占用（字节），驱动视角 |
+| ^^ | `DCGM_FI_DEV_GPU_TEMP_CELSIUS` · `DCGM_FI_DEV_MEMORY_TEMP_CELSIUS` | 默认表 | 温度（℃） |
+| ^^ | `DCGM_FI_DEV_BOARD_POWER_WATTS` · `DCGM_FI_DEV_GPU_ENERGY_JOULES_TOTAL` | 默认表 | 整板功耗（W）与累计能耗（J） |
+| ^^ | `DCGM_FI_DEV_SM_CLOCK_HERTZ` · `DCGM_FI_DEV_MEMORY_CLOCK_HERTZ` | 默认表 | 时钟（Hz）；降频的直接证据 |
+| ^^ | `DCGM_FI_DEV_XID_ERROR` | 默认表 | 最近一次 XID 的编号，不是次数；按编号分级告警（第四章第 4 节） |
+| ^^ | `DCGM_FI_DEV_PCIE_REPLAY_TOTAL` · `DCGM_FI_PROF_PCIE_TX/RX_BYTES_PER_SECOND` | 默认表 | PCIe 重放次数与流量（字节/秒） |
+| ^^ | `DCGM_FI_DEV_NVLINK_THROUGHPUT_BYTES_PER_SECOND` | 默认表 | 整卡 NVLink 流量（字节/秒）；CRC / REPLAY 错误计数在表中被注释 |
+| ^^ | `DCGM_FI_DEV_ROW_REMAP_UNCORRECTABLE_TOTAL` · `ROW_REMAP_FAILED` | 默认表 | HBM 行重映射；ECC 字段在表中被注释 |
 | 容器 / Pod | `kube_pod_container_resource_requests{resource="nvidia_com_gpu"}` | kube-state-metrics | 请求了几张卡（分配率的分子） |
 | ^^ | `kube_node_status_allocatable{resource="nvidia_com_gpu"}` | kube-state-metrics | 节点可分配卡数（分配率的分母） |
 | ^^ | `kube_pod_status_phase` · `kube_pod_labels` | kube-state-metrics | 只算 Running 的；label 作为分摊维度 |
 | ^^ | `container_cpu_usage_seconds_total` · `container_memory_working_set_bytes` | cAdvisor | dataloader 的 CPU、主机内存（异步 checkpoint 的暂存） |
-| ^^ | `kueue_pending_workloads{cluster_queue,status}` | Kueue v0.19.4 | 排队深度；`status=active / inadmissible` |
+| ^^ | `kueue_pending_workloads{cluster_queue,status}` | Kueue v0.21.2 | 排队深度；`status=active / inadmissible` |
 | ^^ | `kueue_admitted_active_workloads` · `kueue_admission_wait_time_seconds` | Kueue | 在跑的任务数；从提交到准入的等待 |
 | ^^ | `kueue_cluster_queue_resource_usage` / `_nominal_quota` / `_resource_reservation` | Kueue | 队列用量 / 名义配额 / 预留，按 flavor 与 resource |
-| 引擎 | `vllm:num_requests_running` · `vllm:num_requests_waiting` | vLLM v0.28.0 | 在跑 / 排队的请求数（gauge） |
+| 引擎 | `vllm:num_requests_running` · `vllm:num_requests_waiting` | vLLM v0.36.0 | 在跑 / 排队的请求数（gauge） |
 | ^^ | `vllm:kv_cache_usage_perc` | vLLM | KV cache 占用（0–1） |
 | ^^ | `vllm:time_to_first_token_seconds`（histogram） | vLLM | TTFT |
 | ^^ | `vllm:inter_token_latency_seconds` · `vllm:request_time_per_output_token_seconds` | vLLM | ITL（逐 token）与每请求 TPOT |
@@ -231,18 +234,51 @@ Table: 本文的章节安排
 
 Table: 四层指标表
 
-表里的名字全部在对应版本检出中 grep 到；DCGM 的"默认表"指 `dcgm-exporter etc/default-counters.csv`（与 `etc/dcp-metrics-included.csv` 的启用项相同）。**说明**：
+DCGM 的"默认表"指 `dcgm-exporter etc/default-counters.csv`。**说明**：
 
-1. **vLLM 的 Counter 在 Prometheus 暴露时带 `_total` 后缀**（源码里 `name="vllm:prompt_tokens"`，抓到的是 `vllm:prompt_tokens_total`，`docs/design/metrics.md` 里两种写法并存）；
-2. **llm-d-router v0.10.0 的 EPP 指标有两套前缀**：`llm_d_epp_*`（`llm_d_router_metrics.go`），以及 `pkg/epp/metrics/metrics.go` 里标着 Deprecated、注释指向前者的 `inference_objective_*` 与 `inference_pool_*`。本篇用 `llm_d_epp_*`。
+1. **DCGM 的名字自带单位**：`_RATIO` 是 0–1，`_BYTES`、`_HERTZ`、`_JOULES_TOTAL` 就是字节、赫兹、焦耳，查询里不用再除 100 或换算 MiB。exporter 4.9.0 起（GPU Operator v26.7.3 起自带）用这套名字，更早版本的名字和单位都不同，拿来看板或告警先核对名字。正文里省掉 `DCGM_FI_DEV_` / `DCGM_FI_PROF_` 前缀，写成 `SM_UTIL_RATIO`、`GPU_UTIL_RATIO` 这样。
+2. **vLLM 的 Counter 在 Prometheus 暴露时带 `_total` 后缀**（源码里 `name="vllm:prompt_tokens"`，抓到的是 `vllm:prompt_tokens_total`，`docs/design/metrics.md` 里两种写法并存）；
+3. **llm-d-router v1.1.0 的 EPP 指标只有 `llm_d_epp_*` 一套前缀**，`inference_objective_*` 与 `inference_pool_*` 已经删除。网上的看板还在查这两个前缀的，面板会是空的。
 
 ### 2. 硬件层：DCGM Exporter 的字段与标签
 
-DCGM Exporter 以 DaemonSet 跑在每个 GPU 节点上，通过 DCGM host engine 读 NVML 与硬件性能计数器，按 `--collectors`（环境变量 `DCGM_EXPORTER_COLLECTORS`，`pkg/cmd/app.go` 的 `CLIFieldsFile`）指定的 CSV 决定暴露哪些字段，默认 `/etc/dcgm-exporter/default-counters.csv`（`internal/pkg/appconfig/types.go` 的 `DefaultCollectorsFile`）。CSV 每行是"DCGM 字段名, Prometheus 类型, 帮助文本"，以 `#` 开头的行是注释。**默认表里 `DCGM_FI_PROF_SM_ACTIVE` 与 `DCGM_FI_PROF_SM_OCCUPANCY` 是被注释掉的**，ECC 与 NVLink 错误计数也是；要用它们，Helm 的 `customMetrics` 值要给出**完整**的 CSV（values.yaml 注释明确说"Must be the complete list and is not additive"）。第十二章的 `dcgm-values.yaml` 就是这么做的。
+DCGM Exporter 以 DaemonSet 跑在每个 GPU 节点上，通过 DCGM host engine 读 NVML 与硬件性能计数器。暴露哪些字段由配置文件的 `metrics[]` 决定，每一组二选一：
 
-每条指标的标签由 `internal/pkg/rendermetrics/render_metrics.go` 的实体组分支决定。GPU 实体（`FE_GPU`）固定带 `gpu`（索引）、`UUID`、`pci_bus_id`、`device`（`nvidia0` 一类）、`modelName`、`hostname`；MIG 实例额外带 `GPU_I_PROFILE` 与 `GPU_I_ID`。**Kubernetes 归属标签**由 `--kubernetes`（`DCGM_EXPORTER_KUBERNETES`，Helm 的 DaemonSet 模板固定设为 `true`）开启：`internal/pkg/transformation/kubernetes.go` 的 `PodMapper` 通过挂载在 `/var/lib/kubelet/pod-resources` 的 socket（values 的 `kubeletPath`）调用 kubelet pod-resources API 的 `PodResourcesListerClient.List`，拿到每个 Pod 每个容器分到的设备 ID 列表，再按 `--kubernetes-gpu-id-type`（`uid` 或 `device-name`）与 DCGM 看到的 GPU 对上，给指标加上 `pod`、`namespace`、`container` 三个属性（`internal/pkg/transformation/const.go` 的 `podAttribute` 等；`--use-old-namespace` 时是 `pod_name` / `pod_namespace` / `container_name`）。kubelet 侧这份记录来自 device manager 的分配状态（`kubernetes pkg/kubelet/cm/devicemanager/manager.go` 的 `ManagerImpl.GetDevices(podUID, containerName)`）。
+- `file`：指向一份 CSV，每行是"DCGM 字段名, Prometheus 类型, 帮助文本"，以 `#` 开头的行是注释。默认是镜像里的 `/etc/dcgm-exporter/default-counters.csv`。
+- `fields`：直接在 YAML 里逐条写 `name` / `prometheus_type` / `help`。
 
-再往上一层是 **Pod label**：`--kubernetes-enable-pod-labels`（Helm `kubernetes.enablePodLabels: true`，会一并创建读 Pod 的 ClusterRole）让 PodMapper 用 kube client 读 Pod 对象的 labels，经 `utils.SanitizeLabelName` 把 `.` `/` `-` 换成 `_` 后直接作为指标标签（`team` → `team`，`app.kubernetes.io/name` → `app_kubernetes_io_name`）；只有与保留名冲突时（如 Pod 上有一个叫 `gpu` 的 label）才加 `pod_label_` 前缀（`availablePodLabelName`）。`kubernetes.podLabelAllowlistRegex` 限定哪些 label 进指标——不限定的话每个 Pod 的全部 label 都变成时序标签，第四章会算这笔基数账。`--kubernetes-enable-pod-uid` 加 `pod_uid`；`kubernetesDRA.enabled` 让它同时识别 DRA 分配的设备（`dra.go`，标签 `dra_claim_name` 等），对应[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)的 `ResourceClaim` 路线。
+**默认表里 `DCGM_FI_PROF_SM_UTIL_RATIO` 与 `DCGM_FI_PROF_SM_OCCUPANCY_RATIO` 是被注释掉的**，ECC 与 NVLink 错误计数也是。要用它们，在 Helm 的 `config.metrics[].fields` 里自己列。`metrics` 是列表，Helm 会整个替换，所以要给出**完整**的字段表，不能只写新增的几行。第十二章的 `dcgm-values.yaml` 就是这么做的。
+
+> [!NOTE] 指标名就是你在配置里写的那个字符串
+>
+> Exporter 先把名字解析成 DCGM 的字段编号去取数，输出时用的仍是配置里的原文。旧名字还能解析，所以同一个字段写旧名就输出旧名，写新名就输出新名。
+>
+> - **只改了名字的字段**，新旧两名是同一个编号，例如 `PROF` 系列。两个名字都写上，exporter 会报 `conflicting definitions for DCGM field ID …` 并拒绝启动，只能二选一。
+> - **换了单位的字段**，新旧两名是两个编号，例如 `DCGM_FI_DEV_DEC_UTIL_RATIO`（0–1）和 `DCGM_FI_DEV_DEC_UTIL`（百分比）。两个可以同时写，各按各的单位输出。
+>
+> 第七章第 3 节给 OpenCost 供数时，这两条都要用到。
+
+每条指标的标签由 `internal/pkg/rendermetrics/render_metrics.go` 的实体组分支决定。GPU 实体（`FE_GPU`）固定带 `gpu`（索引）、`UUID`、`pci_bus_id`、`device`（`nvidia0` 一类）、`modelName`、`hostname`；MIG 实例额外带 `GPU_I_PROFILE` 与 `GPU_I_ID`。
+
+开了 MIG 的卡，字段按层级分成两类，后面算分配率和分摊功耗都受它影响：
+
+| 层级 | 字段 | 每张物理卡报几条 | `GPU_I_*` 标签 |
+|---|---|---|---|
+| 实例级 | `FB_USED_BYTES`、`FB_FREE_BYTES`、`SM_UTIL_RATIO`、`TENSOR_UTIL_RATIO`、`DRAM_UTIL_RATIO`、`GR_ENGINE_UTIL_RATIO` | 每个 MIG 实例一条 | 有 |
+| 整卡级 | `GPU_UTIL_RATIO`、`MEMORY_UTIL_RATIO`、时钟、温度、功耗、能耗、PCIe | 整张卡只有一条 | 没有 |
+
+Table: 开了 MIG 的卡上，实例级字段与整卡级字段
+
+整卡级的那一条说不清属于哪个实例，只有整张卡都归同一个 Pod 时才带 `pod` 标签。所以 **MIG 卡上不能用 `GPU_UTIL_RATIO` 数有几份分出去了，也不能把整卡功耗直接记到某个实例头上**。
+
+**Kubernetes 归属标签**由 `enrichment.kubernetes` 控制，默认 `auto`，在集群里跑就开启：`internal/pkg/transformation/kubernetes.go` 的 `PodMapper` 通过挂载在 `/var/lib/kubelet/pod-resources` 的 socket（values 的 `kubeletPath`）调用 kubelet pod-resources API 的 `PodResourcesListerClient.List`，拿到每个 Pod 每个容器分到的设备 ID 列表，再按 `sources.kubernetes.gpu_id_type`（`uid` 或 `device-name`，默认 `uid`）与 DCGM 看到的 GPU 对上，给指标加上 `pod`、`namespace`、`container` 三个标签（`internal/pkg/transformation/const.go` 的 `podAttribute` 等）。kubelet 侧这份记录来自 device manager 的分配状态（`kubernetes pkg/kubelet/cm/devicemanager/manager.go` 的 `ManagerImpl.GetDevices(podUID, containerName)`）。
+
+再往上一层是 **Pod label**：`sources.kubernetes.pod_labels.enabled: true` 让 PodMapper 用 kube client 读 Pod 对象的 labels，经 `utils.SanitizeLabelName` 把 `.` `/` `-` 换成 `_` 后直接作为指标标签（`team` → `team`，`app.kubernetes.io/name` → `app_kubernetes_io_name`）；只有与内置标签冲突时（如 Pod 上有一个叫 `gpu` 的 label）才加 `pod_label_` 前缀（`availablePodLabelName`）。几个相关的键：
+
+- **`pod_labels.allow`**：一组正则，限定哪些 label 进指标。开了 `enabled` 就必须非空，留空 exporter 不启动；真要全部放行得明写 `".*"`。每多放一个 label 就多一份时序，第四章会算这笔基数账。
+- **`pod_uid: true`**：加 `pod_uid` 标签。
+- **`kubernetes.rbac.create`**：Helm 顶层的键，不在 `config` 里。上面两项任一打开，chart 就建一个只读 Pod 的 ClusterRole，并给 Pod 挂上 token。
+- **`metrics[].enrichment.dra: true`**：同时识别 DRA 分配的设备（`dra.go`，标签 `dra_claim_name` 等），对应[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)的 `ResourceClaim` 路线。
 
 把上面两段合起来，PodMapper 做的是一个三路 join——设备指标、设备到 Pod 的分配记录、Pod 的 label 分别来自三个只有各自才知道的地方：
 
@@ -251,16 +287,16 @@ DCGM Exporter 以 DaemonSet 跑在每个 GPU 节点上，通过 DCGM host engine
 %% 图：PodMapper 的三路 join：DCGM 的设备指标、kubelet pod-resources 的设备到 Pod 分配、API server 的 Pod label
 flowchart TB
     subgraph src["同一节点上的三个数据源"]
-        DCGM["<b>DCGM host engine</b><br/>• gpu=3<br/>• UUID=GPU-…<br/>• SM_ACTIVE=0.41<br/>• 只知道卡，不知道给了谁"]
-        KUBELET["<b>kubelet pod-resources API</b><br/>• /var/lib/kubelet/pod-resources 的 socket<br/>• List(): pod → container → 设备 ID 列表"]
-        API["<b>kube-apiserver</b><br/>Pod 对象的 labels：team=a、queue-name=…"]
+        DCGM["<b>DCGM host engine</b><br/>• gpu=3<br/>• UUID=GPU-…<br/>• SM_UTIL_RATIO=0.41<br/>• 只知道卡，不知道给了谁"]
+        KUBELET["<b>kubelet pod-resources API</b><br/>• 节点本地的 socket<br/>• List()：pod → container → 设备 ID"]
+        API["<b>kube-apiserver</b><br/>• Pod 对象的 labels<br/>• team=a、queue-name=…"]
     end
-    PM["<b>PodMapper（--kubernetes）</b><br/>按 --kubernetes-gpu-id-type（uid / device-name）把 DCGM 的设备与 kubelet 的设备 ID 对上"]
+    PM["<b>PodMapper</b><br/>• 按 gpu_id_type 对上设备 ID<br/>• uid（默认）或 device-name"]
     DCGM --> PM
     KUBELET -->|"设备 ID → pod / namespace / container"| PM
-    API -->|"--kubernetes-enable-pod-labels<br/>经 podLabelAllowlistRegex 过滤、SanitizeLabelName 改名"| PM
-    OUT["DCGM_FI_PROF_SM_ACTIVE#123;gpu=3, UUID=…, hostname=node-7,<br/>pod=train-ddp-0, namespace=team-a,<br/>container=pytorch, team=a#125; 0.41"]
-    NOPOD["<b>pod-resources 里没有这张卡</b><br/>→ 指标不带 pod 标签（PromQL 里按空值匹配）：未分配（第三章分配率的分母 − 分子）"]
+    API -->|"pod_labels.allow 过滤<br/>SanitizeLabelName 改名"| PM
+    OUT["<b>SM_UTIL_RATIO = 0.41</b><br/>• gpu=3, UUID=GPU-…<br/>• hostname=node-7<br/>• pod=train-ddp-0, namespace=team-a<br/>• container=pytorch, team=a"]
+    NOPOD["<b>pod-resources 里没有这张卡</b><br/>• 指标不带 pod 标签<br/>• 即未分配（第三章的 1 − A）"]
     PM --> OUT
     PM -.-> NOPOD
     classDef srcs fill:#eef5ff,stroke:#4a78b5;
@@ -269,43 +305,43 @@ flowchart TB
     class OUT,NOPOD outp;
 ```
 
-这一步的产物是本篇全部归因的基础：一条 `DCGM_FI_PROF_SM_ACTIVE{gpu="3",UUID="GPU-…",hostname="node-7",pod="train-ddp-0",namespace="team-a",container="pytorch",team="a"} 0.41` 同时回答了"哪张卡、在哪个节点、给了谁、属于哪个团队、此刻算得多满"。
+这一步的产物是本篇全部归因的基础：一条 `DCGM_FI_PROF_SM_UTIL_RATIO{gpu="3",UUID="GPU-…",hostname="node-7",pod="train-ddp-0",namespace="team-a",container="pytorch",team="a"} 0.41` 同时回答了"哪张卡、在哪个节点、给了谁、属于哪个团队、此刻算得多满"。
 
-### 3. 为什么 GPU_UTIL 不是利用率
+### 3. 为什么 GPU_UTIL_RATIO 不是利用率
 
-`DCGM_FI_DEV_GPU_UTIL` 的帮助文本是"GPU utilization (in %)"，它的定义（以 NVIDIA 文档为准）是**过去采样周期内有至少一个 kernel 在 GPU 上执行的时间比例**。一个只用一个 SM 跑 kernel 的进程和一个用满 132 个 SM 的进程，在这个指标上都是 100%；一个在 NCCL all_reduce 上自旋等对端的 rank，也是 100%。它回答的是"GPU 是否空闲"，不是"GPU 用了多少"。对推理服务尤其误导：decode 阶段 kernel 连续发射但每个 kernel 只做很小的矩阵乘，`GPU_UTIL` 接近 100% 而 Tensor core 活跃度可能不到 20%。
+`DCGM_FI_DEV_GPU_UTIL_RATIO` 的帮助文本是"GPU utilization as a ratio."，它的定义（以 NVIDIA 文档为准）是**过去采样周期内有至少一个 kernel 在 GPU 上执行的时间比例**。一个只用一个 SM 跑 kernel 的进程和一个用满 132 个 SM 的进程，在这个指标上都是 1（100%）；一个在 NCCL all_reduce 上自旋等对端的 rank，也是 100%。它回答的是"GPU 是否空闲"，不是"GPU 用了多少"。对推理服务尤其误导：decode 阶段 kernel 连续发射但每个 kernel 只做很小的矩阵乘，`GPU_UTIL_RATIO` 接近 100% 而 Tensor core 活跃度可能不到 20%。
 
 > [!NOTE] Java 经验参照：CPU 跑满就是在干活
 >
-> `top` 里 CPU 95%，意思很明确：这台机器的算力基本被用掉了，要么优化要么加机器。`DCGM_FI_DEV_GPU_UTIL` 长得像它，语义却差一层——它量的是"有没有 kernel 在跑"，不是"跑得有多满"。换算成 Java 的说法：这相当于把**线程处于 RUNNABLE 的时间比例**当成 CPU 利用率。一个线程在自旋等锁，它是 RUNNABLE；一个 rank 在 `all_reduce` 上自旋等对端，`GPU_UTIL` 也是 100%。
+> `top` 里 CPU 95%，意思很明确：这台机器的算力基本被用掉了，要么优化要么加机器。`DCGM_FI_DEV_GPU_UTIL_RATIO` 长得像它，语义却差一层——它量的是"有没有 kernel 在跑"，不是"跑得有多满"。换算成 Java 的说法：这相当于把**线程处于 RUNNABLE 的时间比例**当成 CPU 利用率。一个线程在自旋等锁，它是 RUNNABLE；一个 rank 在 `all_reduce` 上自旋等对端，`GPU_UTIL_RATIO` 也是 100%。
 >
-> 真正对应 `top` 那个语义的是 `DCGM_FI_PROF_SM_ACTIVE`（有多少 SM 在工作）与 `PIPE_TENSOR_ACTIVE`（Tensor core 的活跃度）。开篇那组 50% 与 35% 的差距，就来自把前者当成了后者。
+> 真正对应 `top` 那个语义的是 `DCGM_FI_PROF_SM_UTIL_RATIO`（有多少 SM 在工作）与 `TENSOR_UTIL_RATIO`（Tensor core 的活跃度）。开篇那组 50% 与 35% 的差距，就来自把前者当成了后者。
 
-`DCGM_FI_PROF_*` 系列来自硬件性能计数器（DCGM 的 profiling 模块，Ampere 及之前的卡依赖额外的 proprietary 包，见 dcgm-exporter README），是按周期统计的比例：
+`DCGM_FI_PROF_*` 系列来自硬件性能计数器（DCGM 的 profiling 模块），是按周期统计的比例：
 
 | 字段 | 含义 |
 |---|---|
-| `DCGM_FI_PROF_GR_ENGINE_ACTIVE` | 图形 / 计算引擎有工作的周期比例；比 `GPU_UTIL` 精细一档，但仍不区分"用了几个 SM" |
-| `DCGM_FI_PROF_SM_ACTIVE` | 所有 SM 上"至少有一个 warp 驻留"的周期比例的平均；一个 kernel 只占一半 SM 时约 50% |
-| `DCGM_FI_PROF_SM_OCCUPANCY` | 驻留 warp 数 / 最大 warp 数；`SM_ACTIVE` 高而 `OCCUPANCY` 低 = kernel 很多但每个都小 |
-| `DCGM_FI_PROF_PIPE_TENSOR_ACTIVE` | Tensor core 管线活跃周期比例；训练与 prefill 的主指标，直接对应 MFU 的趋势 |
-| `DCGM_FI_PROF_DRAM_ACTIVE` | HBM 接口收发数据的周期比例；decode 是 memory-bound，这个指标才反映它是否吃满带宽 |
+| `DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO` | 图形 / 计算引擎有工作的周期比例；比 `GPU_UTIL_RATIO` 精细一档，但仍不区分"用了几个 SM" |
+| `DCGM_FI_PROF_SM_UTIL_RATIO` | 所有 SM 上"至少有一个 warp 驻留"的周期比例的平均；一个 kernel 只占一半 SM 时约 50% |
+| `DCGM_FI_PROF_SM_OCCUPANCY_RATIO` | 驻留 warp 数 / 最大 warp 数；`SM_UTIL_RATIO` 高而 `SM_OCCUPANCY_RATIO` 低 = kernel 很多但每个都小 |
+| `DCGM_FI_PROF_TENSOR_UTIL_RATIO` | Tensor core 管线活跃周期比例；训练与 prefill 的主指标，直接对应 MFU 的趋势 |
+| `DCGM_FI_PROF_DRAM_UTIL_RATIO` | HBM 接口收发数据的周期比例；decode 是 memory-bound，这个指标才反映它是否吃满带宽 |
 
 Table: DCGM_FI_PROF_* 字段的含义
 
-三个"活跃"指标在同一张卡上是逐级包含的：有 Tensor core 在算就一定有 SM 有 warp，有 SM 有 warp 就一定有 kernel 在跑，反过来都不成立。把开头那个集群的 85%（分配率）、50%（`GPU_UTIL`）与 35%（`SM_ACTIVE`）画成逐级变短的条，每一级的差距各有一类来源：
+三个"活跃"指标在同一张卡上是逐级包含的：有 Tensor core 在算就一定有 SM 有 warp，有 SM 有 warp 就一定有 kernel 在跑，反过来都不成立。把开头那个集群的 85%（分配率）、50%（`GPU_UTIL_RATIO`）与 35%（`SM_UTIL_RATIO`）画成逐级变短的条，每一级的差距各有一类来源：
 
-![分配率、GPU_UTIL、SM_ACTIVE、TENSOR_ACTIVE 的逐级差距](/img/in-post/ai-platform-observability-cost-and-finops-utilization-levels.svg)
+![分配率、GPU_UTIL_RATIO、SM_UTIL_RATIO、TENSOR_UTIL_RATIO 的逐级差距](/img/in-post/ai-platform-observability-cost-and-finops-utilization-levels.svg)
 
-第一段差距（分配率到 100）是没分配出去的卡，第三章的分配率量的就是它；第二段差距（`GPU_UTIL` 到分配率）是"分配了但卡上什么都没跑"，第十章的低峰空转、开发环境占用都落在这里，任务在跑时 kernel 之间等 CPU 的空隙（launch 开销、dataloader 供不上数据）也在这一段，第十章把它和通信等待合计为 10 个点，图上记在下一级；第三段差距是本篇最关心的——**卡看起来在忙（`GPU_UTIL` 高）但 SM 大多空着**，训练的通信等待与推理的小批量 decode 都藏在这一段，kernel 末尾最后一波 CTA 填不满全部 SM 也算在这里；第四段差距对训练是正常开销，对 decode 则要换 `DRAM_ACTIVE` 来看（memory-bound 负载吃满 HBM 带宽时 `TENSOR_ACTIVE` 本来就低，不是浪费）。
+第一段差距（分配率到 100）是没分配出去的卡，第三章的分配率量的就是它；第二段差距（`GPU_UTIL_RATIO` 到分配率）是"分配了但卡上什么都没跑"，第十章的低峰空转、开发环境占用都落在这里，任务在跑时 kernel 之间等 CPU 的空隙（launch 开销、dataloader 供不上数据）也在这一段，第十章把它和通信等待合计为 10 个点，图上记在下一级；第三段差距是本篇最关心的——**卡看起来在忙（`GPU_UTIL_RATIO` 高）但 SM 大多空着**，训练的通信等待与推理的小批量 decode 都藏在这一段，kernel 末尾最后一波 CTA 填不满全部 SM 也算在这里；第四段差距对训练是正常开销，对 decode 则要换 `DRAM_UTIL_RATIO` 来看（memory-bound 负载吃满 HBM 带宽时 `TENSOR_UTIL_RATIO` 本来就低，不是浪费）。
 
-哪一个是"利用率"取决于负载：训练与 prefill 看 `TENSOR_ACTIVE`，decode 看 `DRAM_ACTIVE`，跨负载比较用 `SM_ACTIVE`——它对两类负载都有意义，也是本篇核心问题里用的那个。本篇第三章的三个数字用 `SM_ACTIVE`；OpenCost 用的是 `GR_ENGINE_ACTIVE`（第七章），两者数值不同，做对账时要知道各自看的是什么。经验上，**`GPU_UTIL` 高而 `SM_ACTIVE` 低，是"分配了但没算满"的最直接证据**，多数情况下是通信等待（训练）或小批量 decode（推理）。
+哪一个是"利用率"取决于负载：训练与 prefill 看 `TENSOR_UTIL_RATIO`，decode 看 `DRAM_UTIL_RATIO`，跨负载比较用 `SM_UTIL_RATIO`——它对两类负载都有意义，也是本篇核心问题里用的那个。本篇第三章的三个数字用 `SM_UTIL_RATIO`；OpenCost 用的是 `GR_ENGINE_UTIL_RATIO`（第七章），两者数值不同，做对账时要知道各自看的是什么。经验上，**`GPU_UTIL_RATIO` 高而 `SM_UTIL_RATIO` 低，是"分配了但没算满"的最直接证据**，多数情况下是通信等待（训练）或小批量 decode（推理）。
 
 ### 4. 容器与 Pod 层
 
-容器层不采 GPU 的运行数据，但它是分配率的来源与所有分摊维度的来源。kube-state-metrics 把 Pod 的 `resources.requests` 展开为 `kube_pod_container_resource_requests{namespace,pod,container,node,resource,unit}`，`nvidia.com/gpu` 被规范化为 `resource="nvidia_com_gpu"`（斜杠与点换成下划线，这是 kube-state-metrics 的通行做法，OpenCost 的查询 `queryFmtGPUsRequested` 也这么写）；节点侧是 `kube_node_status_allocatable{resource="nvidia_com_gpu"}` 与 `kube_node_status_capacity`。MIG 的 `mixed` 策略（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）会让资源名变成 `nvidia_com_mig_1g_5gb` 一类，分配率要按 MIG 实例数而不是物理卡数算，或者换用第三章基于 DCGM 的算法。HAMi 的 `nvidia.com/gpumem` / `gpucores` 则要按显存或算力份额折算，本篇的 PromQL 只处理整卡与 MIG 两种。
+容器层不采 GPU 的运行数据，但它是分配率的来源与所有分摊维度的来源。kube-state-metrics 把 Pod 的 `resources.requests` 展开为 `kube_pod_container_resource_requests{namespace,pod,container,node,resource,unit}`，`nvidia.com/gpu` 被规范化为 `resource="nvidia_com_gpu"`（斜杠与点换成下划线，这是 kube-state-metrics 的通行做法，OpenCost 的查询 `queryFmtGPUsRequested` 也这么写）；节点侧是 `kube_node_status_allocatable{resource="nvidia_com_gpu"}` 与 `kube_node_status_capacity`。MIG 的 `mixed` 策略（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）会让资源名变成 `nvidia_com_mig_1g_5gb` 一类，分配率要按 MIG 实例数而不是物理卡数算，或者换用第三章基于 DCGM 的算法（数实例级字段）。HAMi 的 `nvidia.com/gpumem` / `gpucores` 则要按显存或算力份额折算，本篇的 PromQL 只处理整卡与 MIG 两种。
 
-Kueue 的控制器指标（`pkg/metrics/metrics.go`，Subsystem 为 `kueue`）是排队成本的来源。`kueue_pending_workloads{cluster_queue,status}` 的 `status` 有 `active`（在准入队列里）与 `inadmissible`（尝试过准入失败、等集群条件变化再试）两个值；`kueue_admission_wait_time_seconds{cluster_queue,priority_class}` 是从创建或重新入队到准入的直方图；`kueue_cluster_queue_resource_usage{cohort,cluster_queue,flavor,resource}` 与 `kueue_cluster_queue_nominal_quota` 之比就是**队列级的配额使用率**——第九章"哪个队列长期闲置"看的是它；`kueue_cluster_queue_resource_reservation` 与 `kueue_cluster_queue_resource_pending`（后者是尚未分配到 flavor 的待处理请求量）区分了"已预留"与"在排队"。这些指标全部带 `cluster_queue` 标签，是把成本按队列分摊的第二条维度（第一条是 Pod label）。
+Kueue 的控制器指标（`pkg/metrics/metrics.go`，Subsystem 为 `kueue`）是排队成本的来源。`kueue_pending_workloads{cluster_queue,status}` 的 `status` 有 `active`（在准入队列里）与 `inadmissible`（尝试过准入失败、等集群条件变化再试）两个值；`kueue_admission_wait_time_seconds{cluster_queue,priority_class}` 是从创建或重新入队到准入的直方图；`kueue_cluster_queue_resource_usage{cohort,cluster_queue,flavor,resource}` 与 `kueue_cluster_queue_nominal_quota` 之比就是**队列级的配额使用率**——第九章"哪个队列长期闲置"看的是它；`kueue_cluster_queue_resource_reservation` 与 `kueue_cluster_queue_resource_pending`（后者是尚未分配到 flavor 的待处理请求量）区分了"已预留"与"在排队"。这些指标全部带 `cluster_queue` 标签，是把成本按队列分摊的第二条维度（第一条是 Pod label）。它们还带 `replica_role`（`leader` / `follower` / `standalone`）：Kueue 控制器开多副本时，求和前要去掉 `follower`，免得同一个队列被加两遍。
 
 ### 5. 引擎层：vllm:* 与训练框架
 
@@ -318,7 +354,7 @@ vLLM 的指标在 `vllm/v1/metrics/loggers.py` 的 `PrometheusStatLogger` 里定
 | | `vllm:kv_cache_usage_perc` | Gauge，0–1；"KV-cache usage. 1 means 100 percent usage." |
 | | `vllm:engine_sleep_state{sleep_state}` | Gauge；缩容到"睡眠"而非零的形态 |
 | 延迟 | `vllm:time_to_first_token_seconds` | Histogram；TTFT |
-| | `vllm:inter_token_latency_seconds` | Histogram；逐 token 的间隔（docs 称之为 TPOT） |
+| | `vllm:inter_token_latency_seconds` | Histogram；相邻两次输出的间隔。每次恰好吐一个 token 时才约等于 TPOT，开了投机解码就不等 |
 | | `vllm:request_time_per_output_token_seconds` | Histogram；每请求平均 TPOT |
 | | `vllm:e2e_request_latency_seconds` | Histogram；端到端 |
 | | `vllm:request_queue_time_seconds` · `request_prefill_time_seconds` · `request_decode_time_seconds` · `request_inference_time_seconds` | Histogram；一个请求的时间分解 |
@@ -329,7 +365,7 @@ Table: vllm:* 指标分组
 
 使用时注意三点：
 
-1. **分位数从 `_bucket` 算**：`histogram_quantile(0.95, sum(rate(vllm:time_to_first_token_seconds_bucket[5m])) by (le, model_name))`，桶边界在 `loggers.py` 里硬编码（TTFT 从 0.001 s 起），超出最大桶的值会被截到最大桶，长上下文 prefill 的 p99 可能因此失真。
+1. **分位数从 `_bucket` 算**：`histogram_quantile(0.95, sum(rate(vllm:time_to_first_token_seconds_bucket[5m])) by (le, model_name))`，结果的精度取决于桶边界。TTFT 的默认桶从 0.001 s 到 2560 s，但 SLO 附近的桶可能很宽，算出来的 p95 是在桶里插值的。用 `--custom-histogram-buckets '{"time_to_first_token": [0.5, 1, 1.5, 2, 2.5, 5, 10]}'` 可以按指标族换桶：给出的列表整个替换默认值，SLO 本身（例中 2 s）要是一个桶边界；每多一个桶，每副本就多一条时序。
 2. **`_sum / _count` 给平均值**，对 SLO 没用但对成本有用——`rate(vllm:request_generation_tokens_sum[1h]) / rate(vllm:request_generation_tokens_count[1h])` 是平均输出长度。
 3. **`engine` 标签在单引擎时恒为 `0`**，聚合时记得 `sum by (model_name)`。
 
@@ -337,7 +373,7 @@ Table: vllm:* 指标分组
 
 ### 6. 请求层：EPP 与网关
 
-请求层的指标出自 Endpoint Picker。llm-d-router v0.10.0 的 `pkg/epp/metrics/llm_d_router_metrics.go` 以 `llm_d_epp` 为 Subsystem 定义了一组带租户维度的指标：`llm_d_epp_request_total`、`llm_d_epp_request_error_total`、`llm_d_epp_request_duration_seconds`、`llm_d_epp_request_input_tokens`、`llm_d_epp_request_output_tokens`、`llm_d_epp_request_cached_tokens`、`llm_d_epp_request_ttft_seconds`、`llm_d_epp_request_streaming_tpot_seconds`、`llm_d_epp_request_streaming_itl_seconds`，标签为 `model_name`、`target_model_name`、`fairness_id`、`priority`（部分加 `streaming`）。`fairness_id` 来自请求头 `x-llm-d-inference-fairness-id`（`pkg/epp/metadata/consts.go` 的 `FlowFairnessIDKey`；别名 `x-gateway-inference-fairness-id` 也接受，标为 deprecated），是[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)多租户里的租户标识——**按租户计 token 的数据源就是 `llm_d_epp_request_input_tokens_sum` 与 `llm_d_epp_request_output_tokens_sum` 按 `fairness_id` 求和**。池级视图是 `llm_d_epp_average_kv_cache_utilization`、`llm_d_epp_average_queue_size`、`llm_d_epp_average_running_requests`、`llm_d_epp_ready_endpoints`，它们是 EPP 从各副本的 `vllm:*` 拉来再聚合的，是引擎层指标在请求层的投影。
+请求层的指标出自 Endpoint Picker。llm-d-router v1.1.0 的 `pkg/epp/metrics/llm_d_router_metrics.go` 以 `llm_d_epp` 为 Subsystem 定义了一组带租户维度的指标：`llm_d_epp_request_total`、`llm_d_epp_request_error_total`、`llm_d_epp_request_duration_seconds`、`llm_d_epp_request_input_tokens`、`llm_d_epp_request_output_tokens`、`llm_d_epp_request_cached_tokens`、`llm_d_epp_request_ttft_seconds`、`llm_d_epp_request_streaming_tpot_seconds`、`llm_d_epp_request_streaming_itl_seconds`，标签为 `model_name`、`target_model_name`、`fairness_id`、`priority`、`api_surface`（请求走的是哪种 API；部分指标再加 `streaming`）。`fairness_id` 来自请求头 `x-llm-d-inference-fairness-id`（`pkg/epp/metadata/consts.go` 的 `FlowFairnessIDKey`；别名 `x-gateway-inference-fairness-id` 也接受，标为 deprecated），是[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)多租户里的租户标识——**按租户计 token 的数据源就是 `llm_d_epp_request_input_tokens_sum` 与 `llm_d_epp_request_output_tokens_sum` 按 `fairness_id` 求和**。池级视图是 `llm_d_epp_average_kv_cache_utilization`、`llm_d_epp_average_queue_size`、`llm_d_epp_average_running_requests`、`llm_d_epp_ready_endpoints`，它们是 EPP 从各副本的 `vllm:*` 拉来再聚合的，是引擎层指标在请求层的投影。
 
 网关（Envoy / Istio / kgateway）自身的访问日志与 `envoy_cluster_upstream_rq_*` 一类指标补充了 EPP 看不到的部分：被限流拒绝的请求（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)的配额）不会到 EPP，只在网关有记录；流式响应中途断开的请求，EPP 记录的 `output_tokens` 是断开前已生成的数。**租户账单以网关侧为准、引擎侧为对账**：两边的 token 总数差不应超过几个百分点，差得多说明有请求绕过网关直连了引擎——这本身就是一个要告警的事。
 
@@ -348,8 +384,8 @@ Table: vllm:* 指标分组
 | 数字 | 定义 | 视角 |
 |---|---|---|
 | 分配率 A | 已分配的 GPU 数 / 集群可分配的 GPU 数 | 调度视角："给出去了多少" |
-| 使用率 U | 已分配 GPU 上 `SM_ACTIVE` 的平均 | 引擎视角："给出去的算得多满" |
-| 有效利用率 E | 全部 GPU 上 `SM_ACTIVE` 的平均 ≈ A × U | 平台视角："买来的算了多少" |
+| 使用率 U | 已分配 GPU 上 `SM_UTIL_RATIO` 的平均 | 引擎视角："给出去的算得多满" |
+| 有效利用率 E | 全部 GPU 上 `SM_UTIL_RATIO` 的平均 ≈ A × U | 平台视角："买来的算了多少" |
 
 Table: 分配率、利用率与效率的定义
 
@@ -374,21 +410,21 @@ platform:gpu_allocatable:count = sum(kube_node_status_allocatable{resource="nvid
 platform:gpu_allocated_ratio   = platform:gpu_allocated:count / platform:gpu_allocatable:count
 ```
 
-基于 DCGM 的 Pod 映射（不依赖 kube-state-metrics，MIG 下按实例计）：
+基于 DCGM 的 Pod 映射（不依赖 kube-state-metrics，MIG 下按实例计）。数的是 `FB_USED_BYTES`，因为它是实例级字段，整卡和 MIG 实例都恰好一条；换成 `GPU_UTIL_RATIO`，切成 7 份的卡只剩一条、还不带 `pod`：
 
 ```text title="分配率：基于 DCGM Pod 映射的 PromQL"
 platform:gpu_allocated_ratio:dcgm =
-  count(DCGM_FI_DEV_GPU_UTIL{pod!=""}) / count(DCGM_FI_DEV_GPU_UTIL)
+  count(DCGM_FI_DEV_FB_USED_BYTES{pod!=""}) / count(DCGM_FI_DEV_FB_USED_BYTES)
 ```
 
-后者的逻辑是"一张卡的指标带了 `pod` 标签就是分配了"，它与前者的差在于：一个 Pending 或 Terminating 的 Pod 不会出现在 pod-resources 里，但 `requests` 已经记在 kube-state-metrics 上；两者相减就是**调度中的卡**。使用率与有效利用率：
+后者的逻辑是"一张卡的指标带了 `pod` 标签就是分配了"，它与前者的差在于：一个 Pending 或 Terminating 的 Pod 不会出现在 pod-resources 里，但 `requests` 已经记在 kube-state-metrics 上；两者相减就是**调度中的卡**。整卡与 MIG 混布时，这个比值把一个 `1g` 实例和一张整卡都算一份，要按算力折算就先乘 profile 的份额再求和。使用率与有效利用率：
 
 ```text title="使用率与有效利用率的 PromQL"
-platform:gpu_sm_active:avg_allocated = avg(DCGM_FI_PROF_SM_ACTIVE{pod!=""})         # U
-platform:gpu_sm_active:avg_all       = avg(DCGM_FI_PROF_SM_ACTIVE)                   # E
+platform:gpu_sm_util:avg_allocated = avg(DCGM_FI_PROF_SM_UTIL_RATIO{pod!=""})   # U
+platform:gpu_sm_util:avg_all       = avg(DCGM_FI_PROF_SM_UTIL_RATIO)             # E
 ```
 
-按团队切分，在 `avg by (team)` 或 `count by (namespace)` 上做同样的事；按队列切分，要把 Pod 的 `kueue.x-k8s.io/queue-name` label（Kueue 用它把 Job 送进 `LocalQueue`）放进 DCGM 的 `podLabelAllowlistRegex`，它会以 `kueue_x_k8s_io_queue_name` 的名字出现在 DCGM 指标上。第十二章的 `prometheus-rules.yaml` 把这些做成 recording rules，`grafana-dashboard.json` 把 A、U、E 三条线画在同一张图上。
+按团队切分，在 `avg by (team)` 或 `count by (namespace)` 上做同样的事；按队列切分，要把 Pod 的 `kueue.x-k8s.io/queue-name` label（Kueue 用它把 Job 送进 `LocalQueue`）放进 DCGM Exporter 的 `pod_labels.allow`，它会以 `kueue_x_k8s_io_queue_name` 的名字出现在 DCGM 指标上。第十二章的 `prometheus-rules.yaml` 把这些做成 recording rules，`grafana-dashboard.json` 把 A、U、E 三条线画在同一张图上。
 
 ### 3. 差距的含义
 
@@ -406,7 +442,7 @@ platform:gpu_sm_active:avg_all       = avg(DCGM_FI_PROF_SM_ACTIVE)              
 
 ### 1. 采集、联邦与 agent 模式
 
-一个 64 卡的集群，DCGM Exporter 默认每 30 秒（`DCGM_EXPORTER_INTERVAL` 默认 30000 ms）暴露每张卡二三十个字段，加上每个 vLLM 副本上百条时序（直方图每个桶一条）、kube-state-metrics 与 Kueue，总量在几万条时序的量级，单个 Prometheus 轻松承受。规模上去以后（几百节点、几千副本）两条路：**联邦**——每个集群或每个区一个 Prometheus，中心 Prometheus 通过 `/federate` 只拉聚合过的 recording rules（三个数字、按团队的 GPU 小时），原始时序留在边缘；**agent 模式**——边缘 Prometheus 以 `--agent` 运行，不存储、只抓取并通过 remote write 推到中心的长期存储（Thanos、Mimir、VictoriaMetrics 一类）。成本核算需要**至少 13 个月**的保留期（同比对账），这是长期存储的理由；而告警只需要几小时的窗口，放在边缘就近评估。
+一个 64 卡的集群，DCGM Exporter 默认每 30 秒（配置里的 `metrics[].every`）暴露每张卡二三十个字段，加上每个 vLLM 副本上百条时序（直方图每个桶一条）、kube-state-metrics 与 Kueue，总量在几万条时序的量级，单个 Prometheus 轻松承受。规模上去以后（几百节点、几千副本）两条路：**联邦**——每个集群或每个区一个 Prometheus，中心 Prometheus 通过 `/federate` 只拉聚合过的 recording rules（三个数字、按团队的 GPU 小时），原始时序留在边缘；**agent 模式**——边缘 Prometheus 以 `--agent` 运行，不存储、只抓取并通过 remote write 推到中心的长期存储（Thanos、Mimir、VictoriaMetrics 一类）。成本核算需要**至少 13 个月**的保留期（同比对账），这是长期存储的理由；而告警只需要几小时的窗口，放在边缘就近评估。
 
 ![采集器的位置：一台 GPU 节点内、集群级组件、Prometheus agent 与中心存储](/img/in-post/ai-platform-observability-cost-and-finops-collector-locations.svg)
 
@@ -422,8 +458,8 @@ Prometheus 的 ServiceMonitor（dcgm-exporter Helm 的 `serviceMonitor.enabled`�
 
 时序数 = 指标数 × 标签值组合数。AI 负载在三处容易失控：
 
-- **Pod label 全量进 DCGM 指标**。Pod 上常有十几个 label（`app`、`pod-template-hash`、`controller-revision-hash`、`batch.kubernetes.io/job-name`……），其中 `pod-template-hash` 与 `job-name` 每次部署都变。不设 `podLabelAllowlistRegex`，每张卡每次调度到新 Pod 就产生一组新时序，旧的变成"陈旧但仍在索引里"的时序。**只放分摊需要的 label**（`team`、`project`、`kueue.x-k8s.io/queue-name`），`pod` 本身已经是唯一标识，不需要更多。
-- **请求级标签**。给 `llm_d_epp_request_total` 加 `request_id`、`user_id` 或完整的 `model` 字符串，每个请求一条时序，时序库在小时级内被撑爆。llm-d-router v0.10.0 的 `pkg/epp/metrics/cardinality.go` 对此有内建的保护：`maxModelLabelValues` 与 `maxFairnessLabelValues` 都是 1000，超过上限的 `model_name` / `fairness_id` 值统一折叠为 `other`（`overflowValue`），`boundFairnessID` / `boundModels` 在每次记录时调用。这意味着**租户数超过 1000 时账单里会出现一个 `other`**——做多租户计费的平台要么把租户 ID 映射到更粗的计费单元，要么把按租户计费移到日志管线（第 4 节）。
+- **Pod label 全量进 DCGM 指标**。Pod 上常有十几个 label（`app`、`pod-template-hash`、`controller-revision-hash`、`batch.kubernetes.io/job-name`……），其中 `pod-template-hash` 与 `job-name` 每次部署都变。把 `pod_labels.allow` 写成 `".*"`，每张卡每次调度到新 Pod 就产生一组新时序，旧的变成"陈旧但仍在索引里"的时序。**只放分摊需要的 label**（`team`、`project`、`kueue.x-k8s.io/queue-name`），`pod` 本身已经是唯一标识，不需要更多。
+- **请求级标签**。给 `llm_d_epp_request_total` 加 `request_id`、`user_id` 或完整的 `model` 字符串，每个请求一条时序，时序库在小时级内被撑爆。llm-d-router v1.1.0 对此有内建的保护：`model_name` 与 `fairness_id` 各自最多记 1000 个不同的值（`pkg/epp/metrics/cardinality.go` 的 `maxModelLabelValues`、`pkg/common/observability/metrics/cardinality.go` 的 `DefaultFairnessIDLabelLimit`），超过的统一折叠为 `other`。租户这一侧的上限可以用 `--fairness-id-metric-label-limit` 调，每折叠一次 `llm_d_epp_fairness_id_overflow_total` 加一。这意味着**租户数超过 1000 时账单里会出现一个 `other`**——做多租户计费的平台要么把租户 ID 映射到更粗的计费单元，要么把按租户计费移到日志管线（第 4 节）；对 `llm_d_epp_fairness_id_overflow_total` 配一条大于 0 的告警，就不必等到对账才发现。
 
 > [!NOTE] Java 经验参照：指标加个 label 几乎是免费的
 >
@@ -437,7 +473,7 @@ Prometheus 的 ServiceMonitor（dcgm-exporter Helm 的 `serviceMonitor.enabled`�
 
 ### 3. OpenTelemetry：把一个请求串起来
 
-指标回答"总体怎样"，trace 回答"这一个请求为什么慢"。一个推理请求的路径是网关（Envoy）→ `ext_proc` 调 EPP → EPP 选副本 → Envoy 转发到引擎 → 引擎排队、prefill、decode、流式返回。每一跳都可能是延迟的来源：网关限流排队、EPP 的调度插件耗时（`llm_d_epp_plugin_duration_seconds{extension_point,plugin_type,plugin_name}` 与 `llm_d_epp_scheduler_e2e_duration_seconds` 是它的指标面）、引擎的 `request_queue_time_seconds`。把它们对齐需要一个跨进程的 trace context：Envoy 与 EPP 支持 W3C `traceparent` 头的传播，vLLM 有 OpenTelemetry 导出（以 v0.28.0 文档为准，启动参数决定是否开启）。OpenTelemetry Collector 收三方的 span，送到 Tempo / Jaeger 一类后端，一个请求的瓦片图上就能看到三跳各占多少。
+指标回答"总体怎样"，trace 回答"这一个请求为什么慢"。一个推理请求的路径是网关（Envoy）→ `ext_proc` 调 EPP → EPP 选副本 → Envoy 转发到引擎 → 引擎排队、prefill、decode、流式返回。每一跳都可能是延迟的来源：网关限流排队、EPP 的调度插件耗时（`llm_d_epp_plugin_duration_seconds{extension_point,plugin_type,plugin_name}` 与 `llm_d_epp_scheduler_e2e_duration_seconds` 是它的指标面）、引擎的 `request_queue_time_seconds`。把它们对齐需要一个跨进程的 trace context：Envoy 与 EPP 支持 W3C `traceparent` 头的传播，vLLM 用 `--otlp-traces-endpoint` 打开 OpenTelemetry 导出。OpenTelemetry Collector 收三方的 span，送到 Tempo / Jaeger 一类后端，一个请求的瓦片图上就能看到三跳各占多少。
 
 ```mermaid
 %% 图：一个推理请求的三跳：traceparent 把 Envoy、EPP、vLLM 的 span 串起来，每一段由哪个指标量
@@ -473,7 +509,7 @@ trace 的采样率要低（1%–5%）——每个请求一个 span 树的存储�
 
 两类故障只在日志里出现，指标是它们的滞后信号。
 
-**XID** 是驱动报告的 GPU 错误码，权威来源是内核日志（`dmesg` / `journalctl -k` 里的 `NVRM: Xid (PCI:…): 79, …`）。DCGM 的 `DCGM_FI_DEV_XID_ERRORS` 的值是最近一次 XID 的编号，不是发生了几次。用它触发告警够用，但不能写成 `> 0` 就 page：程序写越界也会报 XID，要先把只需记录的编号排除掉。用它复盘不够，因为前面的编号会被后面的覆盖。做法是节点上一个日志采集器（Fluent Bit、Vector、OTel Collector 的 filelog receiver）对 `NVRM: Xid` 做正则匹配，产出一条带 `node`、`pci_bus_id`、`xid` 的事件；再由 Alertmanager 或一个小控制器执行**隔离动作**——给节点打 `cordon`、在 Kueue 的 `ResourceFlavor` 上通过 taint 把它摘出资源池（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)），让正在跑的 gang 任务按[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)的 checkpoint 恢复路径重启到别的节点。XID 的不同码含义不同（以 NVIDIA 文档为准），要在告警规则里分级（完整的对照表见[《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html)）：
+**XID** 是驱动报告的 GPU 错误码，权威来源是内核日志（`dmesg` / `journalctl -k` 里的 `NVRM: Xid (PCI:…): 79, …`）。DCGM 的 `DCGM_FI_DEV_XID_ERROR` 的值是最近一次 XID 的编号，不是发生了几次。用它触发告警够用，但不能写成 `> 0` 就 page：程序写越界也会报 XID，要先把只需记录的编号排除掉。用它复盘不够，因为前面的编号会被后面的覆盖。做法是节点上一个日志采集器（Fluent Bit、Vector、OTel Collector 的 filelog receiver）对 `NVRM: Xid` 做正则匹配，产出一条带 `node`、`pci_bus_id`、`xid` 的事件；再由 Alertmanager 或一个小控制器执行**隔离动作**——给节点打 `cordon`、在 Kueue 的 `ResourceFlavor` 上通过 taint 把它摘出资源池（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)），让正在跑的 gang 任务按[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)的 checkpoint 恢复路径重启到别的节点。XID 的不同码含义不同（以 NVIDIA 文档为准），要在告警规则里分级（完整的对照表见[《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html)）：
 
 - **page 并隔离**：79（GPU 掉线）、48 / 64 / 95（无法纠正的显存错误、行重映射失败）；没有列进「只记录」的编号也先 page，由人判断。
 - **只记录，方便时重置 GPU**：63（登记了一次行重映射）、94（显存错误，影响限制在一个程序内）。
@@ -489,7 +525,7 @@ trace 的采样率要低（1%–5%）——每个请求一个 span 树的存储�
 
 ### 1. 任务级的 GPU 时间线
 
-训练任务是一组 Pod，平台看它的第一张图是**这个 job 的全部卡在时间轴上的 `SM_ACTIVE` / `TENSOR_ACTIVE` 热力图**：横轴时间、纵轴 rank（或 `pod` + `gpu`），颜色是活跃度。用 `job` label（Kubeflow Trainer 的 `TrainJob` 会给 Pod 打 `jobset.sigs.k8s.io/jobset-name` 一类的 label，进 DCGM 的 allowlist）过滤 DCGM 指标即可。它一眼能看出四种形态：
+训练任务是一组 Pod，平台看它的第一张图是**这个 job 的全部卡在时间轴上的 `SM_UTIL_RATIO` / `TENSOR_UTIL_RATIO` 热力图**：横轴时间、纵轴 rank（或 `pod` + `gpu`），颜色是活跃度。用 `job` label（Kubeflow Trainer 的 `TrainJob` 会给 Pod 打 `jobset.sigs.k8s.io/jobset-name` 一类的 label，进 DCGM 的 allowlist）过滤 DCGM 指标即可。它一眼能看出四种形态：
 
 | 形态 | 含义 | 对应 |
 |---|---|---|
@@ -500,7 +536,7 @@ trace 的采样率要低（1%–5%）——每个请求一个 span 树的存储�
 
 Table: 任务级 GPU 时间线的几种形态
 
-![任务级 GPU 时间线的四种形态：rank × 时间的 SM_ACTIVE 热力图示意](/img/in-post/ai-platform-observability-cost-and-finops-timeline-shapes.svg)
+![任务级 GPU 时间线的四种形态：rank × 时间的 SM_UTIL_RATIO 热力图示意](/img/in-post/ai-platform-observability-cost-and-finops-timeline-shapes.svg)
 
 **说明**：
 
@@ -512,7 +548,7 @@ Table: 任务级 GPU 时间线的几种形态
 
 ### 2. 每 rank 的 step 时间
 
-同步训练里每一步的时间由最慢的 rank 决定，所以要看的不是平均 step 时间而是**各 rank step 时间的分布**：`histogram_quantile(0.95, …)` 与 p50 的比值超过 1.2 就有 rank 在拖。训练进程按第二章第 5 节的约定暴露 `train_step_seconds{job,rank}`，`topk(3, train_step_seconds{job="x"})` 直接给出嫌疑 rank；再用 `rank → pod → hostname / gpu` 的映射（DCGM 的 `pod` 标签反查）落到具体的卡，看它的 `DCGM_FI_DEV_SM_CLOCK`（降频）、`DCGM_FI_DEV_PCIE_REPLAY_COUNTER`（PCIe 重放）、`DCGM_FI_DEV_XID_ERRORS`。straggler 的平台侧根因通常就是这三个之一，或者是该节点的 RDMA 网卡（[《RDMA 进容器》](/rdma-networking-in-containers.html)的 IB 计数器，不在 DCGM 里）。
+同步训练里每一步的时间由最慢的 rank 决定，所以要看的不是平均 step 时间而是**各 rank step 时间的分布**：`histogram_quantile(0.95, …)` 与 p50 的比值超过 1.2 就有 rank 在拖。训练进程按第二章第 5 节的约定暴露 `train_step_seconds{job,rank}`，`topk(3, train_step_seconds{job="x"})` 直接给出嫌疑 rank；再用 `rank → pod → hostname / gpu` 的映射（DCGM 的 `pod` 标签反查）落到具体的卡，看它的 `DCGM_FI_DEV_SM_CLOCK_HERTZ`（降频）、`DCGM_FI_DEV_PCIE_REPLAY_TOTAL`（PCIe 重放）、`DCGM_FI_DEV_XID_ERROR`。straggler 的平台侧根因通常就是这三个之一，或者是该节点的 RDMA 网卡（[《RDMA 进容器》](/rdma-networking-in-containers.html)的 IB 计数器，不在 DCGM 里）。
 
 平台不解释 step 时间为什么是 4.8 秒而不是 4.5 秒——那是引擎内部；平台负责的是"为什么 rank 17 是 6 秒而其他是 4.8 秒"。
 
@@ -520,7 +556,7 @@ Table: 任务级 GPU 时间线的几种形态
 
 `train_ckpt_seconds{job,phase="save"}` 每次保存记一个值，与[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)的算术对照：70B 模型约 1 TB 的状态、要求 1 分钟写完，对应约 17 GB/s 的聚合写带宽；如果实测是 4 分钟，要么存储带宽不够，要么没做分布式 / 异步保存。它在 GPU 时间线上就是"全体周期性变暗"的那些竖条，宽度乘以频率乘以卡数就是 checkpoint 的 GPU 小时成本（第七章）。
 
-通信 / 计算比平台层没有直接指标——NCCL kernel 与计算 kernel 都计入 `SM_ACTIVE`，只是通信 kernel 小、等对端时只占少数 SM，数值低但不为零，单看 `SM_ACTIVE` 分不出两者。间接的办法有两个：`DCGM_FI_PROF_PIPE_TENSOR_ACTIVE` 与 `SM_ACTIVE` 的比值（通信 kernel 不用 Tensor core，比值越低通信占比越高）；`DCGM_FI_DEV_NVLINK_BANDWIDTH_TOTAL` 与 `DCGM_FI_PROF_PCIE_TX_BYTES` 的流量形状（通信阶段有流量、计算阶段没有）。精确的分解要靠训练框架的 timer 输出——那是引擎侧的事，平台只要求它把"通信等待时间占比"作为一个指标暴露出来（约定名 `train_comm_wait_ratio{job}`），然后在第十章的分解表里用它。
+通信 / 计算比平台层没有直接指标——NCCL kernel 与计算 kernel 都计入 `SM_UTIL_RATIO`，只是通信 kernel 小、等对端时只占少数 SM，数值低但不为零，单看 `SM_UTIL_RATIO` 分不出两者。间接的办法有两个：`DCGM_FI_PROF_TENSOR_UTIL_RATIO` 与 `SM_UTIL_RATIO` 的比值（通信 kernel 不用 Tensor core，比值越低通信占比越高）；`DCGM_FI_DEV_NVLINK_THROUGHPUT_BYTES_PER_SECOND` 与 `DCGM_FI_PROF_PCIE_TX_BYTES_PER_SECOND` 的流量形状（通信阶段有流量、计算阶段没有）。精确的分解要靠训练框架的 timer 输出——那是引擎侧的事，平台只要求它把"通信等待时间占比"作为一个指标暴露出来（约定名 `train_comm_wait_ratio{job}`），然后在第十章的分解表里用它。
 
 ### 4. 引擎作为黑盒的边界
 
@@ -555,7 +591,7 @@ $$
 \text{GPU 成本} = \sum_{\text{卡},\ \text{时间}} \text{单价}(\text{卡型},\ \text{计费方式}) \times \text{分配时长}
 $$
 
-分配时长按 Pod 的 `requests` 与生命周期算，不按使用率算——**一张卡分给了你就是你的成本，不管你算了没算**。这是 FinOps 里最重要的一条约定，因为只有这样闲置才会出现在某个团队的账上、才有人去处理它；按使用率计费会让闲置成为"公共成本"，没人负责。使用率作为第二列展示（"你花了 1000 GPU 小时，平均 SM_ACTIVE 30%"），用来施加压力，不用来定价。
+分配时长按 Pod 的 `requests` 与生命周期算，不按使用率算——**一张卡分给了你就是你的成本，不管你算了没算**。这是 FinOps 里最重要的一条约定，因为只有这样闲置才会出现在某个团队的账上、才有人去处理它；按使用率计费会让闲置成为"公共成本"，没人负责。使用率作为第二列展示（"你花了 1000 GPU 小时，平均 SM_UTIL_RATIO 30%"），用来施加压力，不用来定价。
 
 单价是分层的：整卡按卡型（H100 / A100 / L4）每小时一个价；MIG 实例按 profile 折算（`1g.10gb` 大约是整卡的 1/7，是否严格按比例由平台决定）；HAMi 的显存 / 算力份额按比例；节点级的 CPU、内存、本地盘要么摊进 GPU 单价，要么单列。计费方式（按需 / 预留 / 自建折旧）让同一种卡有几个价——OpenCost 的定价模型里 `GPU` 与 `SpotGPU` 是两个键（`pkg/cloud/models/models.go` 的 `CustomPricing`），自建集群按折旧摊到小时。
 
@@ -566,7 +602,7 @@ $$
 | 维度 | 来源 | 说明 |
 |---|---|---|
 | namespace | Pod 所在的 namespace | 最粗但最可靠；很多平台一个团队一个 namespace |
-| Pod label | `team` / `project` / `cost-center` 一类的 label | 要进 DCGM 的 `podLabelAllowlistRegex` 与 `kube_pod_labels` |
+| Pod label | `team` / `project` / `cost-center` 一类的 label | 要进 DCGM Exporter 的 `pod_labels.allow` 与 `kube_pod_labels` |
 | 队列 | `kueue.x-k8s.io/queue-name` label；Volcano 的 queue | 训练侧的天然维度；配额与账单用同一个键 |
 | 模型 | vLLM 的 `model_name`；InferencePool 名 | 推理侧的天然维度；同一模型多版本时加 `target_model_name` |
 | 租户 | EPP 的 `fairness_id` | 请求层；只有 token 数，没有 GPU 小时——要靠第八章的换算 |
@@ -579,17 +615,17 @@ Table: 成本分摊的维度
 %%{init: {"flowchart": {"wrappingWidth": 270}}}%%
 %% 图：GPU 成本的分摊链路：资产成本分成已分配与未分配，已分配按 Pod label 归到团队或模型，模型再按 token 占比二次分摊到租户
 flowchart TB
-    ASSET["<b>集群全部 GPU 小时 × 单价 = 资产成本</b><br/>（64 卡 × 720 h，按卡型 / MIG profile 取价）"]
-    ASSET --> ALLOC["<b>已分配：DCGM 指标带 pod 标签</b><br/>按 UUID + pod 积分 → 每段分配的 GPU 小时"]
-    ASSET --> UNALLOC["<b>未分配：pod 标签为空</b><br/>1 − A：碎片 · 坏节点 · 配额过紧"]
-    UNALLOC --> IDLE["<b>平台闲置成本</b><br/>• OpenCost 的 gpuIdleCost<br/>• shareIdle 时按 GPU 小时比例摊给各团队"]
+    ASSET["<b>资产成本</b><br/>• 全部 GPU 小时 × 单价<br/>• 64 卡 × 720 h<br/>• 按卡型 / MIG profile 取价"]
+    ASSET --> ALLOC["<b>已分配：带 pod 标签</b><br/>• 按 UUID + pod 积分<br/>• 得到每段分配的 GPU 小时"]
+    ASSET --> UNALLOC["<b>未分配：pod 标签为空</b><br/>• 1 − A<br/>• 碎片、坏节点、配额过紧"]
+    UNALLOC --> IDLE["<b>平台闲置成本</b><br/>• OpenCost 的 gpuIdleCost<br/>• 可用 shareIdle 摊给各团队"]
     ALLOC --> TRAINPOD["<b>训练 Pod</b><br/>• label: team<br/>• label: kueue queue-name"]
     ALLOC --> SERVEPOD["<b>推理副本 Pod</b><br/>• label: app<br/>• label: model_name"]
-    ALLOC --> SHAREDPOD["<b>平台自身的 GPU Pod</b><br/>（若有）"]
+    ALLOC --> SHAREDPOD["<b>平台自身的 GPU Pod</b><br/>• 不一定有"]
     TRAINPOD --> TEAM["<b>团队 / 队列账单</b><br/>• 按分配计费<br/>• 闲置 (1 − U) 只作展示列"]
-    SERVEPOD --> MODEL["<b>模型账单</b><br/>GPU 小时 → 每百万 token 成本（第八章）"]
-    MODEL -->|"按 fairness_id 的 token 占比二次分摊<br/>数据源：EPP 指标或网关日志"| TENANT["<b>租户账单</b><br/>只有 token 数，没有 GPU 小时"]
-    SHAREDPOD --> SHARED["<b>共享成本 SharedCost</b><br/>按各团队 GPU 小时比例摊，或单列"]
+    SERVEPOD --> MODEL["<b>模型账单</b><br/>• 由 GPU 小时算出<br/>• 每百万 token 成本（第八章）"]
+    MODEL -->|"按 fairness_id 的<br/>token 占比二次分摊<br/>数据：EPP 或网关日志"| TENANT["<b>租户账单</b><br/>• 只有 token 数<br/>• 没有 GPU 小时"]
+    SHAREDPOD --> SHARED["<b>共享成本 SharedCost</b><br/>• 按各团队 GPU 小时比例摊<br/>• 或者单列"]
     SHARED -.-> TEAM
     IDLE -.-> TEAM
     classDef money fill:#fff4e0,stroke:#c98a1a;
@@ -600,35 +636,50 @@ flowchart TB
 
 ### 3. OpenCost 的 GPU 支持
 
-OpenCost v1.121.2 的分配模型（`core/pkg/opencost/allocation.go` 的 `Allocation`）对 GPU 有这几个字段：`GPUHours`、`GPUCost`、`GPUCostAdjustment`、`GPUCostIdle`，以及 `GPUAllocation` 结构（`GPUDevice`、`GPUModel`、`GPUUUID`、`IsGPUShared`、`GPUUsageAverage`、`GPURequestAverage`）。计算链路在 `pkg/costmodel/allocation_helpers.go`：
+OpenCost v1.122.0 的分配模型（`core/pkg/opencost/allocation.go` 的 `Allocation`）对 GPU 有这几个字段：`GPUHours`、`GPUCost`、`GPUCostAdjustment`、`GPUCostIdle`，以及 `GPUAllocation` 结构（`GPUDevice`、`GPUModel`、`GPUUUID`、`IsGPUShared`、`GPUUsageAverage`、`GPURequestAverage`）。计算链路在 `pkg/costmodel/allocation_helpers.go`：
 
 - **分配**：`applyGPUsAllocated` 用 kube-state-metrics 的 `kube_pod_container_resource_requests{resource="nvidia_com_gpu"}`（`modules/prometheus-source/pkg/prom/metricsquerier.go` 的 `queryFmtGPUsRequested`）或 OpenCost 自己导出的 `container_gpu_allocation`（`queryFmtGPUsAllocated`），`GPUHours = 请求数 × 小时`——注释写明"GPUHours reflects the full reserved GPU allocation (request × hours)"，即按分配不按使用；
 - **定价**：`applyNodeCostPerGPUHr` 读 `node_gpu_hourly_cost{node,instance_type,provider_id}`（OpenCost 自己从云厂商定价 API 或 `configs/*.json` 的自定义价生成，`default.json` 里 `"GPU": "0.95"`），然后 `GPUCost = GPUHours × CostPerGPUHr`；
-- **使用**：`applyGPUUsageAvg` / `applyGPUUsageMax` 从 `DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!=""}` 按 `container, pod, namespace, pod_uid` 聚合（`queryFmtGPUsUsageAvg`），填进 `GPUUsageAverage`；它依赖 DCGM Exporter 开了 `--kubernetes` 映射，结果按 `namespace` / `pod` 对到分配（`newResultPodKey`），`pod_uid` 只是聚合维度之一，`--kubernetes-enable-pod-uid` 不开也能对上（v1.121.2 的内置 collector 数据源还会在 DCGM 样本缺 `pod_uid` 时按 `namespace` / `pod` 从集群缓存回填，`modules/collector-source/pkg/scrape/dcgm.go` 的 `podUIDEnricher`）；
-- **共享**：`applyGPUUsageShared` 识别 `nvidia_com_gpu_shared` 资源名（GFD `renameByDefault=true` 时时间片副本的名字，[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）置 `IsGPUShared`；节点侧 `costmodel.go` 读 `nvidia.com/gpu.count` 标签与 `nvidia.com/gpu.shared` 容量区分物理卡数与副本数；
+- **使用**：`applyGPUUsageAvg` / `applyGPUUsageMax` 从 `DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!=""}` 按 `container, pod, namespace, pod_uid` 聚合（`queryFmtGPUsUsageAvg`），填进 `GPUUsageAverage`。这是 `DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO` 的旧名字，exporter 默认字段表不输出它，怎样供数见下文。结果按 `namespace` / `pod` 对到分配（`newResultPodKey`），所以依赖 Pod 映射；`pod_uid` 只是聚合维度之一，不开也能对上（内置 collector 数据源还会在 DCGM 样本缺 `pod_uid` 时按 `namespace` / `pod` 从集群缓存回填，`modules/collector-source/pkg/scrape/dcgm.go` 的 `podUIDEnricher`）；
+- **共享**：`applyGPUUsageShared` 识别 `nvidia.com/gpu.shared` 资源名（GFD `renameByDefault=true` 时时间片副本的名字，[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）置 `IsGPUShared`；节点侧 `costmodel.go` 读 `nvidia.com/gpu.count` 标签与 `nvidia.com/gpu.shared` 容量区分物理卡数与副本数；
 - **闲置**：`costmodel.go` 里 `gpuIdleCost = assetTotal.TotalGPUCost() − allocTotal.TotalGPUCost()`，即节点上 GPU 的总成本减去分配出去的，就是"没给出去"的那部分（`1 − A`）；分配出去但没算的那部分（`A(1 − U)`）不在 OpenCost 的闲置定义里，要用 `GPUUsageAverage` 自己算。
 
 查询接口是 `/allocation/compute`（`pkg/costmodel/router.go`），参数 `window`、`aggregate`（支持 `namespace`、`label:team` 这样的形式，`core/pkg/opencost/allocationprops.go`）、`includeIdle`、`shareIdle`、`idleByNode`。它的**边界**有五条：
 
-1. GPU 使用率用的是 `GR_ENGINE_ACTIVE` 而非 `SM_ACTIVE`。
-2. MIG 实例按 `nvidia_com_mig_*` 资源名，不会被 `queryFmtGPUsRequested` 的 `resource="nvidia_com_gpu"` 过滤器匹配到（以 v1.121.2 源码为准），MIG 集群要么改资源名要么自己算。
-3. 资源名规范化只有 kube-state-metrics 在做。v1.121.2 里 OpenCost 自己导出的 `kube_pod_container_resource_requests`（`pkg/metrics/kubemetrics.go` 与 collector 数据源 `modules/collector-source/pkg/scrape/clustercache.go` 里的 `toResourceUnitValue`）不规范化资源名，`resource` 标签是原样的 `nvidia.com/gpu`；而 `queryFmtGPUsRequested`、collector 的 `NewGPUsRequestedMetricCollector` 与 `applyGPUUsageShared` 仍按 `nvidia_com_gpu` / `nvidia_com_gpu_shared` 精确匹配。用内置 collector 数据源，或 Prometheus 里这个指标只来自 OpenCost 自己时，`IsGPUShared` 不会被置上，`GPUHours` 只剩 `container_gpu_allocation` 一个来源（`applyGPUsAllocated` 优先用它，该序列缺失时为 0）；指标来自 kube-state-metrics 时不受影响。
+1. GPU 使用率用的是 `GR_ENGINE_UTIL_RATIO` 而非 `SM_UTIL_RATIO`。
+2. MIG 实例按 `nvidia_com_mig_*` 资源名，不会被 `queryFmtGPUsRequested` 的过滤器（只认 `nvidia_com_gpu` 与 `nvidia.com/gpu`）匹配到，MIG 集群要么改资源名要么自己算。
+3. 它按旧指标名查 DCGM：使用率查 `DCGM_FI_PROF_GR_ENGINE_ACTIVE`，设备信息查 `DCGM_FI_DEV_DEC_UTIL`。exporter 用默认字段表时两个都没有，`GPUUsageAverage` 就没有值。
 4. 没有队列维度（它不认识 Kueue）。
 5. 没有 token 维度。
 
 第十二章的 `allocate.py` 补上第 1、4、5 条，其余照搬 OpenCost 的思路。
 
+**给 OpenCost 供数**有两种办法，差别在谁管字段表：
+
+| 办法 | 怎么做 | 对哪种数据源有效 |
+|---|---|---|
+| 在 exporter 的字段表里写旧名 | 把 `GR_ENGINE` 那一行的名字写成 `DCGM_FI_PROF_GR_ENGINE_ACTIVE`，并加一行 `DCGM_FI_DEV_DEC_UTIL` | Prometheus 与内置 collector 都有效 |
+| 在 Prometheus 里用记录规则起别名 | `record: DCGM_FI_PROF_GR_ENGINE_ACTIVE`，`expr: DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO`；`DCGM_FI_DEV_DEC_UTIL` 同理，表达式再乘 100 | 只对 Prometheus 有效，内置 collector 直接抓 exporter，看不到记录规则 |
+
+Table: 让 OpenCost 取到 GPU 使用率的两种办法
+
+**说明**：
+
+- 能改字段表就用第一种，第十二章的 `dcgm-values.yaml` 就是这样写的。`GR_ENGINE` 的新旧两名是同一个字段编号，只能写其中一个；`DEC_UTIL` 是两个编号，新旧可以都留。
+- 写了旧名，自己的看板和规则也要按旧名查这一个指标。它的取值没有变，仍是 0–1。
+- 字段表归别的团队管、改不动时用第二种。ServiceMonitor 的 `metricRelabelings` 不行：它只能改名，不能多复制一份，改完按新名查的看板就断了。
+
 ### 4. 三种隐性成本
 
 账单上不会单列、但三个数字里能算出来的成本：
 
-- **闲置成本**：`Σ 单价 × 分配时长 × (1 − SM_ACTIVE)`，按团队算。它是 `A − E` 那 50 个点的货币化，第十章分解它。
+- **闲置成本**：`Σ 单价 × 分配时长 × (1 − SM_UTIL_RATIO)`，按团队算。它是 `A − E` 那 50 个点的货币化，第十章分解它。
 - **排队成本**：任务等资源的时间不占 GPU，但占人的时间与项目进度。度量是 `kueue_admission_wait_time_seconds` 的和乘以任务请求的卡数——"如果配额够，这些 GPU 小时本来可以在这段时间里产出"。它与闲置成本是同一枚硬币的两面：闲置在 A 团队的卡，就是 B 团队在排的队。两者同时高，说明配额（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）切得不对或 cohort 借用没开。
 - **冷启动成本**：推理副本从调度到就绪的时间里卡已分配但没服务；训练任务启动期同理。`(就绪时间 − 调度时间) × 卡数 × 单价 × 次数`。缩容到零省的是常驻成本，付的是每次冷启动——两者的比值决定该不该缩零（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）。
 
 把"按分配计费"与"闲置作展示列"放到开篇那个 64 卡集群的一个月账上，`allocate.py`（第十二章）输出的形状大致如下。**全部数字为假设**：单价取第八章的 2.5 美元/卡时，A = 85%、E = 35% 与第十章一致，四个团队的构成是编出来凑这两个数的：
 
-| 归属 | 分配 GPU 小时 | 账单（按分配） | U（SM_ACTIVE） | 忙的 GPU 小时 | 闲置成本（展示列，不计费） | 闲置主要去向（第十章） |
+| 归属 | 分配 GPU 小时 | 账单（按分配） | U（SM_UTIL_RATIO） | 忙的 GPU 小时 | 闲置成本（展示列，不计费） | 闲置主要去向（第十章） |
 |---|---|---|---|---|---|---|
 | team-a（训练） | 20,000 | $50,000 | 55% | 11,000 | $22,500 | 通信 / 数据等待、checkpoint 停顿、排队占位 |
 | serving（推理） | 12,000 | $30,000 | 30% | 3,600 | $21,000 | 低峰空转、扩容冷启动、decode 的测量上限 |
@@ -644,13 +695,13 @@ Table: 64 卡集群一个月的分配账单与闲置成本
 
 1. 账单一列的合计是 97,920 而不是 115,200：未分配的 17,280 美元没有主，要么按 `shareIdle` 摊回各团队，要么作为平台成本单列——两种做法都会让某个人对这 15 个点负责。
 2. 闲置成本一列合计 74,948 美元，是全部账单的 65%，正是 `1 − E`；其中 dev 的 12,000 美元几乎全是闲置，用 4% 的 U 对着 12,500 美元的账单，比任何说教都有效。
-3. serving 一行还能往下算：12,000 GPU 小时是 3,000 个 TP=4 副本小时，若副本平均负载为满载的 40%（第八章的 $$U$$，注意它不是 `SM_ACTIVE`），输出约 8,640 M token，每百万 token 3.47 美元——就是第八章算例里那个数。
+3. serving 一行还能往下算：12,000 GPU 小时是 3,000 个 TP=4 副本小时，若副本平均负载为满载的 40%（第八章的 $$U$$，注意它不是 `SM_UTIL_RATIO`），输出约 8,640 M token，每百万 token 3.47 美元——就是第八章算例里那个数。
 
 ![allocate.py 的输入记录与账单行的对应](/img/in-post/ai-platform-observability-cost-and-finops-allocate-records.svg)
 
 **说明**：
 
-- ① 和 ② 是两组时序，键都是 `(UUID, namespace, pod)`：一张卡先后给两个 Pod 时是两条时序，各算各的那一段。① 的值是 1 或 0，积分得分配 GPU 小时；② 的值是 `SM_ACTIVE`，积分得忙的 GPU 小时。
+- ① 和 ② 是两组时序，键都是 `(UUID, namespace, pod)`（MIG 实例再加 `GPU_I_ID`）：一张卡先后给两个 Pod 时是两条时序，各算各的那一段。① 的值是 1 或 0，积分得分配 GPU 小时；② 的值是 `SM_UTIL_RATIO`，积分得忙的 GPU 小时。
 - 团队、队列这些归属维度是 ① 上的标签（`team`、`kueue_x_k8s_io_queue_name`），按标签求和就得到表里的一行；Pod 上没有这个 label，这段卡时就进 `unlabeled`。
 - ③ 的单价按 ① 的 `modelName` 取，带 `GPU_I_PROFILE` 的 MIG 实例按 profile 取；账单 = 分配 GPU 小时 × 单价，与 ② 无关。
 - ④ 是集群全部卡的卡时，减去已分配合计就是没有主的那 6,912 卡时。
@@ -665,7 +716,7 @@ $$
 C_{1M} = \frac{P_{\text{GPU}} \times N_{\text{GPU}}}{T \times 3600 \times U} \times 10^{6}
 $$
 
-$$P_{\text{GPU}}$$ 是每卡每小时单价，$$N_{\text{GPU}}$$ 是一个副本的卡数，$$T$$ 是该副本满载时的输出吞吐（token/s），$$U$$ 是实际负载相对满载的比例（即副本的平均"忙"程度，不是 `SM_ACTIVE`）。三个因子分别由采购（价）、引擎（吞吐）、平台（利用率）决定——**平台能动的只有 $$U$$**，但它常常是三个里最差的那个。
+$$P_{\text{GPU}}$$ 是每卡每小时单价，$$N_{\text{GPU}}$$ 是一个副本的卡数，$$T$$ 是该副本满载时的输出吞吐（token/s），$$U$$ 是实际负载相对满载的比例（即副本的平均"忙"程度，不是 `SM_UTIL_RATIO`）。三个因子分别由采购（价）、引擎（吞吐）、平台（利用率）决定——**平台能动的只有 $$U$$**，但它常常是三个里最差的那个。
 
 用第六章的算例（全部为假设）：H100 每卡每小时 2.5 美元，TP=4 的 70B 服务一个副本 10 美元/小时；满载输出吞吐 2,000 token/s（假设值，随模型、量化、批大小变化很大）；则满载时 $$C_{1M} = 10 / (2000 \times 3600) \times 10^6 \approx 1.39$$ 美元。$$U = 40\%$$（按峰值常驻、平均负载四成）时 $$C_{1M} \approx 3.47$$ 美元。**同一套硬件、同一个引擎，利用率从 100% 掉到 40%，每百万 token 贵 2.5 倍**。输入 token 通常另计一个更低的价（prefill 吞吐远高于 decode），公式同构。
 
@@ -673,7 +724,7 @@ $$P_{\text{GPU}}$$ 是每卡每小时单价，$$N_{\text{GPU}}$$ 是一个副本
 
 - **量化**：FP8 / INT8 权重让同一张卡的权重占用减半、KV cache 空间增加、decode 的带宽需求下降，$$T$$ 上升（幅度以引擎实测为准，通常在 1.3–2 倍之间）；代价是一次精度评测和一次灰度（[《评测与发布》](/model-evaluation-and-release.html)）。$$C_{1M}$$ 按 $$T$$ 的倍数下降。
 - **PD 分离**：prefill 与 decode 放在不同的 Pod 组（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)的 `DisaggregatedSet` 形态），各自按自己的饱和点扩缩。它不一定降低单副本的 $$T$$，但**把 goodput 提上去**——decode 不再被突发的长 prefill 打断，TPOT 稳定，同样的卡数能承诺更严的 SLO；也让两侧可以用不同的卡型（prefill 用算力强的、decode 用带宽大的），改变 $$P_{\text{GPU}}$$ 的构成。
-- **批大小**：并发上限（vLLM 的 `--max-num-seqs`、`--max-num-batched-tokens`，以 v0.28.0 文档为准）越大 $$T$$ 越高，但 TPOT 随之上升；在 SLO 内取最大批就是第六章的饱和点。`vllm:iteration_tokens_total` 直方图显示实际每步的 token 数，与配置的上限比就知道批有没有填满——填不满是负载不够（$$U$$ 的问题），不是引擎的问题。
+- **批大小**：并发上限（vLLM 的 `--max-num-seqs`、`--max-num-batched-tokens`，以 v0.36.0 文档为准）越大 $$T$$ 越高，但 TPOT 随之上升；在 SLO 内取最大批就是第六章的饱和点。`vllm:iteration_tokens_total` 直方图显示实际每步的 token 数，与配置的上限比就知道批有没有填满——填不满是负载不够（$$U$$ 的问题），不是引擎的问题。
 
 ### 3. 与 API 定价的量级对比
 
@@ -688,7 +739,7 @@ FinOps 的"回路"指成本数据改变集群和服务的参数，而不是只�
 | 观察（第三、七章的数字） | 动作 | 改的是哪篇的机制 |
 |---|---|---|
 | 某 ClusterQueue 的 `resource_usage / nominal_quota` 长期 < 30%，且其他队列 `pending_workloads` 持续非零 | 缩它的 `nominalQuota`<br/>开 cohort 借用<br/>或把 `borrowingLimit` 放开 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)：ClusterQueue 配额与 cohort |
-| 某推理服务 `FB_USED` 长期 < 30 GB、`SM_ACTIVE` < 25% | 迁到 MIG 3g.40gb 或 HAMi 按显存切；整卡让给训练 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)：切分与隔离 |
+| 某推理服务 `FB_USED_BYTES` 长期 < 30 GB（`3e10`）、`SM_UTIL_RATIO` < 25% | 迁到 MIG 3g.40gb 或 HAMi 按显存切；整卡让给训练 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)：切分与隔离 |
 | 某服务 E 有明显日夜周期、低峰 U < 15% | KEDA 阈值下调、`minReplicaCount` 降到 1 或 0；缩零前算冷启动成本 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)：扩缩容与冷启动 |
 | 某 namespace 全天 A 不变、E ≈ 0 | 开发环境改时间片；notebook 加空闲超时回收 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)时间片；[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)配额与超时 |
 | 训练 job 的 checkpoint 竖条宽度 × 频率 > 5% 时间 | 异步 checkpoint<br/>存储带宽扩容<br/>间隔拉长 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
@@ -734,12 +785,12 @@ flowchart TB
 |---|---|---|---|
 | **A − E = 50 个点（分配了但没算）** |  |  |  |
 | 推理低峰空转 | ~15 | 推理 namespace 的 (A − E) 在夜间 / 周末的积分；`vllm:num_requests_running` 接近 0 而 Pod 仍 Running | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)：KEDA 阈值 · minReplica · 缩零；[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)：低峰改切分 |
-| 开发环境与 notebook 长期占用 | ~10 | dev namespace 的 A 全天恒定、`SM_ACTIVE` < 5%；`FB_USED` 只有 CUDA context 的几 GB | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)：时间片；[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)：配额 + 空闲超时 |
-| 训练的通信与数据等待 | ~10 | 训练 job 的 `TENSOR_ACTIVE / SM_ACTIVE` 比值低<br/>`train_comm_wait_ratio`<br/>NVLINK / PCIE 流量呈周期性 | [《RDMA 进容器》](/rdma-networking-in-containers.html)：RDMA 是否生效 · NCCL 走了哪条路；引擎内部的并行策略（不归平台管） |
-| 排队占位（部分调度的 gang） | ~5 | 没有 gang 时：job 的部分 Pod Running 而其余 Pending，Running 的 `SM_ACTIVE` = 0；有 Kueue 时应为 0，否则查 AdmissionCheck 与 Pod 启动失败 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)：gang scheduling · Kueue 准入 |
+| 开发环境与 notebook 长期占用 | ~10 | dev namespace 的 A 全天恒定、`SM_UTIL_RATIO` < 5%；`FB_USED_BYTES` 只有 CUDA context 的几 GB | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)：时间片；[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)：配额 + 空闲超时 |
+| 训练的通信与数据等待 | ~10 | 训练 job 的 `TENSOR_UTIL_RATIO / SM_UTIL_RATIO` 比值低<br/>`train_comm_wait_ratio`<br/>NVLINK / PCIE 流量呈周期性 | [《RDMA 进容器》](/rdma-networking-in-containers.html)：RDMA 是否生效 · NCCL 走了哪条路；引擎内部的并行策略（不归平台管） |
+| 排队占位（部分调度的 gang） | ~5 | 没有 gang 时：job 的部分 Pod Running 而其余 Pending，Running 的 `SM_UTIL_RATIO` = 0；有 Kueue 时应为 0，否则查 AdmissionCheck 与 Pod 启动失败 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)：gang scheduling · Kueue 准入 |
 | checkpoint 写入停顿 | ~3 | `train_ckpt_seconds` × 频率 × 卡数；GPU 时间线上的周期性竖条 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)：异步 DCP · 存储写带宽 |
 | 启动与冷启动 | ~2 | Pod 从 Scheduled 到 Ready 的时间 × 卡数（`kube_pod_status_ready` 与 scheduled 时间差）；推理副本扩容期间 `vllm:*` 尚无数据 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)：镜像体积 · 预热<br/>[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)：权重加载<br/>[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)：扩容时间分解 |
-| 测量上限（不可回收） | ~5 | memory-bound 的 decode 与小 batch 下 `SM_ACTIVE` 本来到不了 100%；`DRAM_ACTIVE` 高而 `SM_ACTIVE` 低 | 不属于任何一篇：换 `DRAM_ACTIVE` 看 decode，这部分不是浪费 |
+| 测量上限（不可回收） | ~5 | memory-bound 的 decode 与小 batch 下 `SM_UTIL_RATIO` 本来到不了 100%；`DRAM_UTIL_RATIO` 高而 `SM_UTIL_RATIO` 低 | 不属于任何一篇：换 `DRAM_UTIL_RATIO` 看 decode，这部分不是浪费 |
 | **1 − A = 15 个点（没分配出去）** |  |  |  |
 | 碎片 | ~6 | 节点上 allocatable − requests 的余量之和，且这些余量凑不出任何 pending 任务的需求 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)：binpack · 拓扑感知 · 队列的 flavor 划分 |
 | 隔离的坏节点 | ~3 | cordoned / tainted 节点上的 GPU 数；XID 告警后未恢复的节点 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)：驱动；本篇[第四章第 4 节](#4-日志nccl-与-xid-的告警)的隔离动作 |
@@ -753,9 +804,9 @@ Table: 50 个百分点的去向与测法
 
 **1、推理低峰与开发环境合起来占了一半。**它们也是最容易回收的——参数级的改动（KEDA 阈值、时间片、空闲超时），不需要改架构。
 
-**2、训练的通信等待是平台与引擎共同的责任。**平台保证 RDMA 生效、拓扑对齐（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)、[《RDMA 进容器》](/rdma-networking-in-containers.html)），剩下的比例由并行策略决定，平台看板上要把这两部分分开：RDMA 没生效时 `NVLINK_BANDWIDTH_TOTAL` 低而 PCIe 流量高，是平台的问题，这部分可以回收；RDMA 生效仍然在等，是引擎的问题，平台回收不了。
+**2、训练的通信等待是平台与引擎共同的责任。**平台保证 RDMA 生效、拓扑对齐（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)、[《RDMA 进容器》](/rdma-networking-in-containers.html)），剩下的比例由并行策略决定，平台看板上要把这两部分分开：RDMA 没生效时 `NVLINK_THROUGHPUT_BYTES_PER_SECOND` 低而 PCIe 流量高，是平台的问题，这部分可以回收；RDMA 生效仍然在等，是引擎的问题，平台回收不了。
 
-**3、有 5 个点不是浪费。**用 `SM_ACTIVE` 做统一尺度的代价是它低估 memory-bound 负载，decode 服务要用 `DRAM_ACTIVE` 复核。把"不可回收"的部分明确标出来，团队才不会追一个到不了的目标。
+**3、有 5 个点不是浪费。**用 `SM_UTIL_RATIO` 做统一尺度的代价是它低估 memory-bound 负载，decode 服务要用 `DRAM_UTIL_RATIO` 复核。把"不可回收"的部分明确标出来，团队才不会追一个到不了的目标。
 
 **4、`1 − A` 那 15 个点里有 6 个是配额设置，不是硬件。**配额过紧的队列在账单上表现为"闲置"，在 Kueue 上表现为别的队列在排队——这两个信号要放在同一张看板上，才会被同时看到。
 
@@ -769,7 +820,7 @@ Table: 50 个百分点的去向与测法
 
 **基数与保留**。第四章的三条基数陷阱每一条都有真实的事故记录。分摊维度越细、保留越长，存储越贵；13 个月的原始 DCGM 时序在几百节点的集群上是 TB 级，必须靠 recording rules 降采样后再长期保留，而降采样后就查不到当时某张卡的抖动了。**告警用原始、账单用聚合**，两边的数字要能对上，对不上时以原始为准。
 
-**归因的误差**。DCGM 的 `pod` 标签来自 kubelet 的 pod-resources API，一张卡在两个 Pod 之间切换的那几十秒里可能归错；时间片与 HAMi 共卡时（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）一张卡的 `SM_ACTIVE` 归到多个 Pod，DCGM Exporter 4.x 开 `--kubernetes-virtual-gpus` 时用 `vgpu` 属性区分副本，并只对 `GPU_UTIL` 与 `FB_USED` 按进程拆分（`process_metrics.go` 的 `isPerProcessMetric`），`SM_ACTIVE` 等 `PROF_*` 字段**没有按进程拆分的能力**——共卡的使用率只能按份额平摊或按 `FB_USED` 比例估。MIG 实例有独立的 `GPU_I_ID`，归因是准确的；这也是 MIG 在多租户计费上比软件切分更受欢迎的原因之一。EPP 的 `fairness_id` 超过 1000 个折叠为 `other`。OpenCost 用 `GR_ENGINE_ACTIVE`，与本篇的 `SM_ACTIVE` 数值不同。
+**归因的误差**。DCGM 的 `pod` 标签来自 kubelet 的 pod-resources API，一张卡在两个 Pod 之间切换的那几十秒里可能归错；时间片与 HAMi 共卡时（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）一张卡的 `SM_UTIL_RATIO` 归到多个 Pod，DCGM Exporter 开 `sources.kubernetes.virtual_gpus` 时用 `vgpu` 属性区分副本，并只对 `GPU_UTIL_RATIO` 与 `FB_USED_BYTES` 按进程拆分（`process_metrics.go` 的 `isPerProcessMetric`），`SM_UTIL_RATIO` 等 `PROF_*` 字段**没有按进程拆分的能力**——共卡的使用率只能按份额平摊或按 `FB_USED_BYTES` 比例估。MIG 实例有独立的 `GPU_I_ID`，显存和 `PROF` 系列的归因是准确的，温度、功耗、时钟仍是整卡一条，按实例分摊电费只能靠 profile 的份额估；这也是 MIG 在多租户计费上比软件切分更受欢迎的原因之一。EPP 的 `fairness_id` 默认超过 1000 个就折叠为 `other`。OpenCost 用 `GR_ENGINE_UTIL_RATIO`，与本篇的 `SM_UTIL_RATIO` 数值不同。
 
 **成本模型的假设**。单价是输入不是输出——自建集群的折旧口径、电费、机房、网络分摊都是财务的约定，换一种口径每百万 token 成本可以差一倍；"按分配计费"是一个政策选择，它让闲置有主，但也让被平台调度到坏节点上等了两小时的任务替平台买单——这类情况要靠 `GPUCostAdjustment` 一类的人工冲销。每百万 token 成本里的 $$T$$ 依赖压测条件（输入 / 输出长度分布），真实流量与压测分布不同时它就不准。
 
@@ -779,60 +830,71 @@ Table: 50 个百分点的去向与测法
 
 `mini-platform/` 是[《集群与资源》](/gpu-cluster-and-resources.html)和[《模型服务》](/model-serving-platform.html)两个系列逐篇搭起来的练手平台，本篇给它加两个目录。没有跟着搭也能做：集群里有 GPU 节点，跑着 Kueue 和 vLLM 就行；MIG 相关的分配率算法需要 MIG 卡。
 
-**`obs/dcgm-values.yaml`**——dcgm-exporter Helm chart（与 4.6.0-4.8.3 镜像同版本）的 values 片段，开 Pod label 映射并把 `SM_ACTIVE` / `SM_OCCUPANCY` 从注释里放出来。`customMetrics` 必须是完整表，这里只列本篇用到的字段（省略号处按 `etc/default-counters.csv` 补齐其余需要的行）：
+**`obs/dcgm-values.yaml`**——dcgm-exporter 4.10.0 Helm chart 的 values 片段，开 Pod label 映射，把 `SM_UTIL_RATIO` / `SM_OCCUPANCY_RATIO` 放出来，并给 OpenCost 留好它要的旧名。`fields` 会整个替换默认字段表，这里只列本篇用到的字段，其余需要的从 `etc/default-counters.csv` 抄过来：
 
 ```yaml title="obs/dcgm-values.yaml"
 # mini-platform/obs/dcgm-values.yaml —— helm upgrade -i dcgm-exporter gpu-helm-charts/dcgm-exporter -n gpu-operator -f obs/dcgm-values.yaml
 image:
-  tag: 4.6.0-4.8.3-distroless
-arguments:
-  - "--kubernetes-gpu-id-type"
-  - "uid"
+  tag: 4.10.0
+config:
+  sources:
+    kubernetes:
+      pod_uid: true                 # OpenCost 的 DCGM 查询按 pod_uid 聚合
+      pod_labels:
+        enabled: true
+        allow:                      # 开了 enabled 就不能留空
+          - "^team$"
+          - "^project$"
+          - "^kueue\\.x-k8s\\.io/queue-name$"
+          - "^jobset\\.sigs\\.k8s\\.io/jobset-name$"
+          - "^app\\.kubernetes\\.io/name$"
+  metrics:                          # 列表整个替换：写了 fields 就不再读默认表
+    - name: default
+      every: 15s
+      enrichment: {kubernetes: auto}
+      fields:
+        - {name: DCGM_FI_DEV_SM_CLOCK_HERTZ,          prometheus_type: gauge,   help: "SM clock frequency in hertz."}
+        - {name: DCGM_FI_DEV_MEMORY_CLOCK_HERTZ,      prometheus_type: gauge,   help: "Memory clock frequency in hertz."}
+        - {name: DCGM_FI_DEV_GPU_TEMP_CELSIUS,        prometheus_type: gauge,   help: "GPU temperature (in C)."}
+        - {name: DCGM_FI_DEV_MEMORY_TEMP_CELSIUS,     prometheus_type: gauge,   help: "Memory temperature (in C)."}
+        - {name: DCGM_FI_DEV_BOARD_POWER_WATTS,       prometheus_type: gauge,   help: "Power draw (in W)."}
+        - {name: DCGM_FI_DEV_GPU_ENERGY_JOULES_TOTAL, prometheus_type: counter, help: "GPU energy consumed since the driver was reloaded in joules."}
+        - {name: DCGM_FI_DEV_PCIE_REPLAY_TOTAL,       prometheus_type: counter, help: "Total number of PCIe retries."}
+        - {name: DCGM_FI_DEV_GPU_UTIL_RATIO,          prometheus_type: gauge,   help: "GPU utilization as a ratio."}
+        - {name: DCGM_FI_DEV_MEMORY_UTIL_RATIO,       prometheus_type: gauge,   help: "Memory utilization as a ratio."}
+        - {name: DCGM_FI_DEV_XID_ERROR,               prometheus_type: gauge,   help: "Value of the last XID error encountered."}
+        - {name: DCGM_FI_DEV_FB_FREE_BYTES,           prometheus_type: gauge,   help: "Free framebuffer memory in bytes."}
+        - {name: DCGM_FI_DEV_FB_USED_BYTES,           prometheus_type: gauge,   help: "Used framebuffer memory in bytes."}
+        - {name: DCGM_FI_DEV_NVLINK_THROUGHPUT_BYTES_PER_SECOND, prometheus_type: gauge, help: "Total NVLink throughput across all lanes in bytes per second."}
+        - {name: DCGM_FI_DEV_ROW_REMAP_UNCORRECTABLE_TOTAL, prometheus_type: counter, help: "Number of remapped rows for uncorrectable errors"}
+        - {name: DCGM_FI_DEV_ROW_REMAP_FAILED,        prometheus_type: gauge,   help: "Whether remapping of rows has failed"}
+        - {name: DCGM_FI_PROF_SM_UTIL_RATIO,          prometheus_type: gauge,   help: "The ratio of cycles an SM has at least 1 warp assigned."}
+        - {name: DCGM_FI_PROF_SM_OCCUPANCY_RATIO,     prometheus_type: gauge,   help: "The ratio of number of warps resident on an SM."}
+        - {name: DCGM_FI_PROF_TENSOR_UTIL_RATIO,      prometheus_type: gauge,   help: "Ratio of cycles the tensor pipe is active."}
+        - {name: DCGM_FI_PROF_DRAM_UTIL_RATIO,        prometheus_type: gauge,   help: "Ratio of cycles the device memory interface is active."}
+        - {name: DCGM_FI_PROF_PCIE_TX_BYTES_PER_SECOND, prometheus_type: gauge, help: "PCIe transmit throughput in bytes per second."}
+        - {name: DCGM_FI_PROF_PCIE_RX_BYTES_PER_SECOND, prometheus_type: gauge, help: "PCIe receive throughput in bytes per second."}
+        # 下面两行是给 OpenCost 的旧名：GR_ENGINE 不能再写新名，否则编号冲突、exporter 不启动
+        - {name: DCGM_FI_PROF_GR_ENGINE_ACTIVE,       prometheus_type: gauge,   help: "Ratio of time the graphics engine is active."}
+        - {name: DCGM_FI_DEV_DEC_UTIL,            prometheus_type: gauge,   help: "Decoder utilization (in %)."}
 kubernetes:
-  enablePodLabels: true
-  enablePodUID: true              # OpenCost 的 DCGM 查询按 pod_uid 聚合
-  podLabelAllowlistRegex:
-    - "^team$"
-    - "^project$"
-    - "^kueue\\.x-k8s\\.io/queue-name$"
-    - "^jobset\\.sigs\\.k8s\\.io/jobset-name$"
-    - "^app\\.kubernetes\\.io/name$"
   rbac:
-    create: true
+    create: true                    # 读 Pod 的 label 与 UID 需要
 serviceMonitor:
   enabled: true
   interval: 15s
+  scrapeTimeout: 10s                # chart 默认 25s，不能大于 interval
   relabelings:
     - sourceLabels: [__meta_kubernetes_pod_node_name]
       targetLabel: nodename
       action: replace
-customMetrics: |
-  # 完整表（非增量）。以下为本篇用到的字段；其余按 etc/default-counters.csv 补齐
-  DCGM_FI_DEV_SM_CLOCK,  gauge, SM clock frequency (in MHz).
-  DCGM_FI_DEV_MEM_CLOCK, gauge, Memory clock frequency (in MHz).
-  DCGM_FI_DEV_GPU_TEMP,    gauge, GPU temperature (in C).
-  DCGM_FI_DEV_MEMORY_TEMP, gauge, Memory temperature (in C).
-  DCGM_FI_DEV_POWER_USAGE, gauge, Power draw (in W).
-  DCGM_FI_DEV_TOTAL_ENERGY_CONSUMPTION, counter, Total energy consumption since boot (in mJ).
-  DCGM_FI_DEV_PCIE_REPLAY_COUNTER, counter, Total number of PCIe retries.
-  DCGM_FI_DEV_GPU_UTIL,      gauge, GPU utilization (in %).
-  DCGM_FI_DEV_MEM_COPY_UTIL, gauge, Memory utilization (in %).
-  DCGM_FI_DEV_XID_ERRORS,    gauge, Value of the last XID error encountered.
-  DCGM_FI_DEV_FB_FREE, gauge, Framebuffer memory free (in MiB).
-  DCGM_FI_DEV_FB_USED, gauge, Framebuffer memory used (in MiB).
-  DCGM_FI_DEV_NVLINK_BANDWIDTH_TOTAL, gauge, Total number of NVLink bandwidth counters for all lanes.
-  DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS, counter, Number of remapped rows for uncorrectable errors
-  DCGM_FI_DEV_ROW_REMAP_FAILURE, gauge, Whether remapping of rows has failed
-  DCGM_FI_PROF_GR_ENGINE_ACTIVE,   gauge, Ratio of time the graphics engine is active.
-  DCGM_FI_PROF_SM_ACTIVE,          gauge, The ratio of cycles an SM has at least 1 warp assigned.
-  DCGM_FI_PROF_SM_OCCUPANCY,       gauge, The ratio of number of warps resident on an SM.
-  DCGM_FI_PROF_PIPE_TENSOR_ACTIVE, gauge, Ratio of cycles the tensor (HMMA) pipe is active.
-  DCGM_FI_PROF_DRAM_ACTIVE,        gauge, Ratio of cycles the device memory interface is active sending or receiving data.
-  DCGM_FI_PROF_PCIE_TX_BYTES, gauge, The rate of data transmitted over the PCIe bus in bytes per second.
-  DCGM_FI_PROF_PCIE_RX_BYTES, gauge, The rate of data received over the PCIe bus in bytes per second.
 ```
 
-装完后 `curl` 任一 DCGM Pod 的 `:9400/metrics`，应当看到 `DCGM_FI_PROF_SM_ACTIVE{gpu="0",UUID="GPU-…",…,pod="…",namespace="…",container="…",team="…"}`——`team` 只在 Pod 打了这个 label 时出现，没有 GPU Pod 的卡上不带 `pod` 标签（PromQL 里等价于 `pod=""`）。GPU Operator 管理的 DCGM Exporter 用 `ClusterPolicy.spec.dcgmExporter` 的对应字段（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)），机制相同。
+**说明**：
+
+- **先离线查一遍再装**：`helm template` 能查出已经移除的键（例如把 label 开关写在 `kubernetes.enablePodLabels`，渲染直接失败）；字段名和编号冲突要进镜像里跑 `dcgm-exporter config validate` 才查得出来。
+- **装完看一条样本**：`curl` 任一 DCGM Pod 的 `:9400/metrics`，应当看到 `DCGM_FI_PROF_SM_UTIL_RATIO{gpu="0",UUID="GPU-…",…,pod="…",namespace="…",container="…",team="…"}`。`team` 只在 Pod 打了这个 label 时出现，没有 GPU Pod 的卡上不带 `pod` 标签（PromQL 里等价于 `pod=""`）。
+- **GPU Operator 管理的 exporter 写法不同**：v26.7.3 自带的是 4.9.0，Pod label 用 `ClusterPolicy.spec.dcgmExporter` 的 `enablePodLabels` 与 `podLabelAllowlistRegex`，字段表放进一个 ConfigMap（键名 `dcgm-metrics.csv`），由 `config.name` 引用。CSV 里写哪个名字就输出哪个名字，这一点相同（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)）。
 
 **`obs/prometheus-rules.yaml`**——三个数字的 recording rules 与四条告警（`monitoring.coreos.com/v1` 的 `PrometheusRule`，Prometheus Operator 通行 CRD）：
 
@@ -862,21 +924,22 @@ spec:
             )
         - record: platform:gpu_allocated_ratio
           expr: platform:gpu_allocated:count / platform:gpu_allocatable:count
+        # 数 FB_USED_BYTES：它是实例级字段，整卡与 MIG 实例都恰好一条
         - record: platform:gpu_allocated_ratio:dcgm
-          expr: count(DCGM_FI_DEV_GPU_UTIL{pod!=""}) / count(DCGM_FI_DEV_GPU_UTIL)
-        - record: platform:gpu_sm_active:avg_allocated
-          expr: avg(DCGM_FI_PROF_SM_ACTIVE{pod!=""})
-        - record: platform:gpu_sm_active:avg_all
-          expr: avg(DCGM_FI_PROF_SM_ACTIVE)
-        # 按团队与队列：分配卡数与已分配卡的 SM_ACTIVE
+          expr: count(DCGM_FI_DEV_FB_USED_BYTES{pod!=""}) / count(DCGM_FI_DEV_FB_USED_BYTES)
+        - record: platform:gpu_sm_util:avg_allocated
+          expr: avg(DCGM_FI_PROF_SM_UTIL_RATIO{pod!=""})
+        - record: platform:gpu_sm_util:avg_all
+          expr: avg(DCGM_FI_PROF_SM_UTIL_RATIO)
+        # 按团队与队列：分配卡数与已分配卡的 SM_UTIL_RATIO
         - record: platform:gpu_allocated:count_by_team
-          expr: count by (team) (DCGM_FI_DEV_GPU_UTIL{pod!=""})
-        - record: platform:gpu_sm_active:avg_by_team
-          expr: avg by (team) (DCGM_FI_PROF_SM_ACTIVE{pod!=""})
+          expr: count by (team) (DCGM_FI_DEV_FB_USED_BYTES{pod!=""})
+        - record: platform:gpu_sm_util:avg_by_team
+          expr: avg by (team) (DCGM_FI_PROF_SM_UTIL_RATIO{pod!=""})
         - record: platform:gpu_allocated:count_by_queue
-          expr: count by (kueue_x_k8s_io_queue_name) (DCGM_FI_DEV_GPU_UTIL{pod!="", kueue_x_k8s_io_queue_name!=""})
-        - record: platform:gpu_sm_active:avg_by_queue
-          expr: avg by (kueue_x_k8s_io_queue_name) (DCGM_FI_PROF_SM_ACTIVE{pod!="", kueue_x_k8s_io_queue_name!=""})
+          expr: count by (kueue_x_k8s_io_queue_name) (DCGM_FI_DEV_FB_USED_BYTES{pod!="", kueue_x_k8s_io_queue_name!=""})
+        - record: platform:gpu_sm_util:avg_by_queue
+          expr: avg by (kueue_x_k8s_io_queue_name) (DCGM_FI_PROF_SM_UTIL_RATIO{pod!="", kueue_x_k8s_io_queue_name!=""})
         # 队列配额使用率（Kueue）
         - record: platform:kueue_quota_usage_ratio
           expr: |
@@ -891,7 +954,7 @@ spec:
       rules:
         - alert: GpuXidError
           # 值是最近一次 XID 的编号；排除只需记录的 13、31、43、63、94
-          expr: DCGM_FI_DEV_XID_ERRORS > 0 != 13 != 31 != 43 != 63 != 94
+          expr: DCGM_FI_DEV_XID_ERROR > 0 != 13 != 31 != 43 != 63 != 94
           for: 0m
           labels:
             severity: page
@@ -899,7 +962,7 @@ spec:
             summary: "XID {{ $value }} on {{ $labels.hostname }} gpu {{ $labels.gpu }} (pod {{ $labels.namespace }}/{{ $labels.pod }})"
             runbook: "cordon 节点；dmesg 确认 XID；通知该 pod 所属 job 重启"
         - alert: KueueQueueDepthHigh
-          expr: sum by (cluster_queue) (kueue_pending_workloads{status="active"}) > 3
+          expr: sum by (cluster_queue) (kueue_pending_workloads{status="active", replica_role!="follower"}) > 3
           for: 30m
           labels:
             severity: record
@@ -914,13 +977,13 @@ spec:
             summary: "{{ $labels.model_name }} TTFT p95 = {{ $value }}s，超过 SLO 2s"
         - alert: GpuAllocatedButIdle
           expr: |
-            (avg by (namespace, pod) (DCGM_FI_PROF_SM_ACTIVE{pod!=""}) < 0.02)
+            (avg by (namespace, pod) (DCGM_FI_PROF_SM_UTIL_RATIO{pod!=""}) < 0.02)
             and on (namespace, pod) (kube_pod_status_phase{phase="Running"} == 1)
           for: 2h
           labels:
             severity: record
           annotations:
-            summary: "{{ $labels.namespace }}/{{ $labels.pod }} 占卡 2 小时而 SM_ACTIVE < 2%"
+            summary: "{{ $labels.namespace }}/{{ $labels.pod }} 占卡 2 小时而 SM_UTIL_RATIO < 2%"
 ```
 {% endraw %}
 
@@ -934,24 +997,24 @@ spec:
     {"title": "分配率 A / 使用率 U / 有效利用率 E", "type": "timeseries",
      "targets": [
        {"expr": "platform:gpu_allocated_ratio", "legendFormat": "A 分配率"},
-       {"expr": "platform:gpu_sm_active:avg_allocated", "legendFormat": "U 已分配卡 SM_ACTIVE"},
-       {"expr": "platform:gpu_sm_active:avg_all", "legendFormat": "E 全部卡 SM_ACTIVE"}]},
-    {"title": "GPU_UTIL vs SM_ACTIVE vs TENSOR_ACTIVE（集群均值）", "type": "timeseries",
+       {"expr": "platform:gpu_sm_util:avg_allocated", "legendFormat": "U 已分配卡 SM_UTIL_RATIO"},
+       {"expr": "platform:gpu_sm_util:avg_all", "legendFormat": "E 全部卡 SM_UTIL_RATIO"}]},
+    {"title": "GPU_UTIL_RATIO vs SM_UTIL_RATIO vs TENSOR_UTIL_RATIO（集群均值）", "type": "timeseries",
      "targets": [
-       {"expr": "avg(DCGM_FI_DEV_GPU_UTIL) / 100", "legendFormat": "GPU_UTIL"},
-       {"expr": "avg(DCGM_FI_PROF_SM_ACTIVE)", "legendFormat": "SM_ACTIVE"},
-       {"expr": "avg(DCGM_FI_PROF_PIPE_TENSOR_ACTIVE)", "legendFormat": "TENSOR_ACTIVE"},
-       {"expr": "avg(DCGM_FI_PROF_DRAM_ACTIVE)", "legendFormat": "DRAM_ACTIVE"}]},
+       {"expr": "avg(DCGM_FI_DEV_GPU_UTIL_RATIO)", "legendFormat": "GPU_UTIL_RATIO"},
+       {"expr": "avg(DCGM_FI_PROF_SM_UTIL_RATIO)", "legendFormat": "SM_UTIL_RATIO"},
+       {"expr": "avg(DCGM_FI_PROF_TENSOR_UTIL_RATIO)", "legendFormat": "TENSOR_UTIL_RATIO"},
+       {"expr": "avg(DCGM_FI_PROF_DRAM_UTIL_RATIO)", "legendFormat": "DRAM_UTIL_RATIO"}]},
     {"title": "按团队：分配卡数", "type": "timeseries",
      "targets": [{"expr": "platform:gpu_allocated:count_by_team", "legendFormat": "{{team}}"}]},
-    {"title": "按团队：已分配卡的 SM_ACTIVE", "type": "timeseries",
-     "targets": [{"expr": "platform:gpu_sm_active:avg_by_team", "legendFormat": "{{team}}"}]},
-    {"title": "训练 job 的 GPU 时间线（SM_ACTIVE 热力图）", "type": "heatmap",
-     "targets": [{"expr": "DCGM_FI_PROF_SM_ACTIVE{jobset_sigs_k8s_io_jobset_name=\"$job\"}",
+    {"title": "按团队：已分配卡的 SM_UTIL_RATIO", "type": "timeseries",
+     "targets": [{"expr": "platform:gpu_sm_util:avg_by_team", "legendFormat": "{{team}}"}]},
+    {"title": "训练 job 的 GPU 时间线（SM_UTIL_RATIO 热力图）", "type": "heatmap",
+     "targets": [{"expr": "DCGM_FI_PROF_SM_UTIL_RATIO{jobset_sigs_k8s_io_jobset_name=\"$job\"}",
                   "legendFormat": "{{pod}}/{{gpu}}"}]},
     {"title": "Kueue：排队与配额使用率", "type": "timeseries",
      "targets": [
-       {"expr": "sum by (cluster_queue) (kueue_pending_workloads{status=\"active\"})", "legendFormat": "pending {{cluster_queue}}"},
+       {"expr": "sum by (cluster_queue) (kueue_pending_workloads{status=\"active\", replica_role!=\"follower\"})", "legendFormat": "pending {{cluster_queue}}"},
        {"expr": "platform:kueue_quota_usage_ratio{resource=\"nvidia.com/gpu\"}", "legendFormat": "usage/quota {{cluster_queue}}"}]},
     {"title": "推理：TTFT p95 / TPOT p95", "type": "timeseries",
      "targets": [
@@ -971,19 +1034,19 @@ spec:
      "targets": [{"expr": "sum by (fairness_id) (rate(llm_d_epp_request_output_tokens_sum[5m]))", "legendFormat": "{{fairness_id}}"}]},
     {"title": "硬件：XID / 降频 / 温度", "type": "table",
      "targets": [
-       {"expr": "DCGM_FI_DEV_XID_ERRORS > 0", "legendFormat": "xid"},
-       {"expr": "DCGM_FI_DEV_SM_CLOCK < 1300", "legendFormat": "clock"},
-       {"expr": "DCGM_FI_DEV_GPU_TEMP > 85", "legendFormat": "temp"}]}
+       {"expr": "DCGM_FI_DEV_XID_ERROR > 0", "legendFormat": "xid"},
+       {"expr": "DCGM_FI_DEV_SM_CLOCK_HERTZ < 1.5e9", "legendFormat": "clock"},
+       {"expr": "DCGM_FI_DEV_GPU_TEMP_CELSIUS > 85", "legendFormat": "temp"}]}
   ],
   "templating": {"list": [{"name": "job", "type": "query",
-    "query": "label_values(DCGM_FI_PROF_SM_ACTIVE, jobset_sigs_k8s_io_jobset_name)"}]}
+    "query": "label_values(DCGM_FI_PROF_SM_UTIL_RATIO, jobset_sigs_k8s_io_jobset_name)"}]}
 }
 ```
 {% endraw %}
 
 看板上先看第一块：三条线之间的两段空隙就是第十章要分解的东西。把训练任务（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的 DDP）与推理服务（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) 里的 vLLM 加网关）跑起来，第一块会出现明显的形状——训练任务启动的几分钟里 A 上升而 E 不动，推理服务在压测停止后 A 不变而 E 落到接近零。
 
-**`cost/allocate.py`**——从 Prometheus 拉一个时间窗内按 label 的分配时序与 token 计数，配一张单价表，输出每团队的 GPU 小时、成本、闲置比例，以及每模型 / 每租户的每百万 token 成本。它做的是 OpenCost 分配模型的一个子集（按分配计费、按 label 聚合），加上 OpenCost 没有的三样：`SM_ACTIVE` 作为使用率、队列维度、token 维度。
+**`cost/allocate.py`**——从 Prometheus 拉一个时间窗内按 label 的分配时序与 token 计数，配一张单价表，输出每团队的 GPU 小时、成本、闲置比例，以及每模型 / 每租户的每百万 token 成本。它做的是 OpenCost 分配模型的一个子集（按分配计费、按 label 聚合），加上 OpenCost 没有的三样：`SM_UTIL_RATIO` 作为使用率、队列维度、token 维度。
 
 {% raw %}
 ```python title="cost/allocate.py：按 label 分摊 GPU 成本"
@@ -997,7 +1060,7 @@ spec:
 prices.json（单价是假设值，不是报价）：
   {"default": 2.5, "NVIDIA H100 80GB HBM3": 2.5, "NVIDIA A100-SXM4-80GB": 1.4,
    "mig": {"1g.10gb": 0.36, "3g.40gb": 1.07}}
-数据源：DCGM Exporter（--kubernetes 与 pod label 已开）、vLLM /metrics、EPP /metrics，均已被 Prometheus 抓取。
+数据源：DCGM Exporter（Pod 映射与 pod label 已开）、vLLM /metrics、EPP /metrics，均已被 Prometheus 抓取。
 """
 import argparse
 import json
@@ -1027,6 +1090,15 @@ def integrate(values, step_s):
     return total
 
 
+def series_key(labels):
+    return tuple(labels.get(k, "") for k in ("UUID", "GPU_I_ID", "namespace", "pod"))
+
+
+def workload(labels):
+    """namespace/去掉末段随机后缀的 Pod 名"""
+    return labels.get("namespace", "") + "/" + labels.get("pod", "").rsplit("-", 1)[0]
+
+
 def price_for(series_labels, prices):
     profile = series_labels.get("GPU_I_PROFILE", "")
     if profile:
@@ -1049,33 +1121,32 @@ def main():
     prices = json.load(open(a.prices))
     tl = a.team_label
 
-    # 1. 每张已分配的卡：是否分配（1/0）、SM_ACTIVE、归属。按 UUID + pod 保留一条时序，
-    #    这样一张卡先后给两个 Pod 时各自只算自己那段。
+    # 1. 每张已分配的卡：是否分配（1/0）、SM_UTIL_RATIO、归属。按 UUID + pod 保留一条时序，
+    #    这样一张卡先后给两个 Pod 时各自只算自己那段。FB_USED_BYTES 是实例级字段，MIG 实例各有一条；
+    #    MIG 实例共用物理卡的 UUID，所以键里要带 GPU_I_ID。
     alloc = query_range(
         a.prom,
-        f'max by (UUID, GPU_I_PROFILE, modelName, namespace, pod, {tl}, kueue_x_k8s_io_queue_name) '
-        f'(DCGM_FI_DEV_GPU_UTIL{{pod!=""}} >= bool 0)',
+        f'max by (UUID, GPU_I_ID, GPU_I_PROFILE, modelName, namespace, pod, {tl}, kueue_x_k8s_io_queue_name) '
+        f'(DCGM_FI_DEV_FB_USED_BYTES{{pod!=""}} >= bool 0)',
         a.start, a.end, a.step)
     active = query_range(
         a.prom,
-        f'avg by (UUID, namespace, pod) (DCGM_FI_PROF_SM_ACTIVE{{pod!=""}})',
+        f'avg by (UUID, GPU_I_ID, namespace, pod) (DCGM_FI_PROF_SM_UTIL_RATIO{{pod!=""}})',
         a.start, a.end, a.step)
-    active_by_key = {(s["metric"].get("UUID"), s["metric"].get("namespace"), s["metric"].get("pod")): s["values"]
-                     for s in active}
-    total_gpus = query_range(a.prom, "count(DCGM_FI_DEV_GPU_UTIL)", a.start, a.end, a.step)
+    active_by_key = {series_key(s["metric"]): s["values"] for s in active}
+    total_gpus = query_range(a.prom, "count(DCGM_FI_DEV_FB_USED_BYTES)", a.start, a.end, a.step)
     cluster_gpu_hours = integrate(total_gpus[0]["values"], step_s) if total_gpus else 0.0
 
     team = defaultdict(lambda: {"gpu_hours": 0.0, "cost": 0.0, "busy_gpu_hours": 0.0})
     queue = defaultdict(lambda: {"gpu_hours": 0.0, "cost": 0.0})
-    model_cost = defaultdict(float)  # 推理服务按 app.kubernetes.io/name 视为模型；按需改成自己的 label
+    workload_cost = defaultdict(float)  # 同一个 Deployment 的副本归成一个工作负载，下一步再对到模型
     for s in alloc:
         m = s["metric"]
         hours = integrate(s["values"], step_s)
         if hours == 0:
             continue
         cost = hours * price_for(m, prices)
-        key = (m.get("UUID"), m.get("namespace"), m.get("pod"))
-        busy = integrate(active_by_key.get(key, []), step_s)  # Σ SM_ACTIVE × Δt：'忙的 GPU 小时'
+        busy = integrate(active_by_key.get(series_key(m), []), step_s)  # Σ SM_UTIL_RATIO × Δt：'忙的 GPU 小时'
         t = m.get(tl, "unlabeled")
         team[t]["gpu_hours"] += hours
         team[t]["cost"] += cost
@@ -1084,18 +1155,19 @@ def main():
         if q:
             queue[q]["gpu_hours"] += hours
             queue[q]["cost"] += cost
-        model_cost[m.get("namespace", "") + "/" + m.get("pod", "").rsplit("-", 1)[0]] += cost
+        workload_cost[workload(m)] += cost
 
     # 2. 每模型的 token 数（引擎侧），用于每百万 token 成本
     gen = query_range(a.prom, "sum by (namespace, pod, model_name) (increase(vllm:generation_tokens_total[%s]))" % a.step,
                       a.start, a.end, a.step)
     tokens_by_model = defaultdict(float)
-    cost_by_model = defaultdict(float)
+    workloads_by_model = defaultdict(set)  # 用集合：一个工作负载有几个副本，成本也只加一次
     for s in gen:
         m = s["metric"]
         tok = sum(float(v) for _, v in s["values"] if v not in ("NaN", "+Inf"))
         tokens_by_model[m.get("model_name", "?")] += tok
-        cost_by_model[m.get("model_name", "?")] += model_cost.get(m.get("namespace", "") + "/" + m.get("pod", "").rsplit("-", 1)[0], 0.0)
+        workloads_by_model[m.get("model_name", "?")].add(workload(m))
+    cost_by_model = {name: sum(workload_cost.get(w, 0.0) for w in ws) for name, ws in workloads_by_model.items()}
 
     # 3. 每租户的 token 占比（网关侧），把模型成本二次分摊到租户
     tenant_tokens = defaultdict(float)
@@ -1115,7 +1187,7 @@ def main():
     print(f"# window {a.start} .. {a.end}; cluster GPU-hours {cluster_gpu_hours:.1f}; "
           f"allocated {allocated_hours:.1f} (A={allocated_hours / cluster_gpu_hours:.1%})"
           if cluster_gpu_hours else "# no DCGM data")
-    print(f"{'team':<16}{'gpu_hours':>12}{'cost':>12}{'U(sm_active)':>14}{'idle_share':>12}")
+    print(f"{'team':<16}{'gpu_hours':>12}{'cost':>12}{'U(sm_util)':>14}{'idle_share':>12}")
     for t, v in sorted(team.items(), key=lambda kv: -kv[1]["cost"]):
         u = v["busy_gpu_hours"] / v["gpu_hours"] if v["gpu_hours"] else 0.0
         print(f"{t:<16}{v['gpu_hours']:>12.1f}{v['cost']:>12.2f}{u:>14.1%}{1 - u:>12.1%}")
@@ -1136,7 +1208,7 @@ def main():
             by_model_total[mname] += tok
         for (tenant, mname), tok in sorted(tenant_tokens.items()):
             share = tok / by_model_total[mname] if by_model_total[mname] else 0.0
-            print(f"{tenant:<24}{mname:<32}{tok / 1e6:>10.2f}{share:>8.1%}{share * cost_by_model[mname]:>10.2f}")
+            print(f"{tenant:<24}{mname:<32}{tok / 1e6:>10.2f}{share:>8.1%}{share * cost_by_model.get(mname, 0.0):>10.2f}")
 
 
 if __name__ == "__main__":
@@ -1146,9 +1218,9 @@ if __name__ == "__main__":
 
 脚本的四步对应第七、八章的模型：
 
-1. 按 `UUID + pod` 积分，得到每段分配的 GPU 小时（按分配计费）；
+1. 按 `UUID + pod` 积分（MIG 实例再加 `GPU_I_ID`），得到每段分配的 GPU 小时（按分配计费）；
 2. 按卡型与 MIG profile 取单价；
-3. 用 `SM_ACTIVE` 的积分算每团队"忙的 GPU 小时"与闲置比例；
+3. 用 `SM_UTIL_RATIO` 的积分算每团队"忙的 GPU 小时"与闲置比例；
 4. 用 `vllm:generation_tokens_total` 的增量算每模型的每百万 token 成本，再用 EPP 的 `fairness_id` 把模型成本按 token 占比分到租户。
 
 跑在这样的集群上，结果的形状（不给假测量，读者代入自己的数字）应当是：训练团队 GPU 小时多、U 在 40%–60%；推理服务 U 随负载变化大，压测时段每百万 token 成本比空闲时段低一个数量级；`unlabeled` 一行如果不为零，说明有 GPU Pod 没打 `team` label——这是准入策略（ValidatingAdmissionPolicy 或网关的 webhook）该拦下的。
@@ -1169,15 +1241,15 @@ if __name__ == "__main__":
 
 | 主题 | 要点 |
 |---|---|
-| 四层指标 | 硬件（`DCGM_FI_DEV_*` / `PROF_*`，每卡一份）· 容器 Pod（`kube_pod_*` / `kueue_*`）· 引擎（`vllm:*` / 训练约定集）· 请求（`llm_d_epp_*`，按 `fairness_id`）。前三层靠 `pod` / `namespace` 标签 join，DCGM 的 `--kubernetes` 映射（kubelet pod-resources）是链条的关键一环；请求层靠 `model_name` 接到引擎层 |
-| `GPU_UTIL` | 只表示"有 kernel 在跑"；`SM_ACTIVE`（通用）· `TENSOR_ACTIVE`（训练 / prefill）· `DRAM_ACTIVE`（decode）才接近负载。`SM_ACTIVE` / `SM_OCCUPANCY` 在默认 CSV 中被注释，要用 `customMetrics` 全量覆盖 |
-| 三个数字 | A 分配率（kube-state-metrics 或 `count(DCGM{pod!=""})`）· U 已分配卡的 `SM_ACTIVE` 均值 · E 全部卡的均值 ≈ A × U。1 − A 是没给出去的，A − E 是给出去没算的；日夜周期 / 阶梯 / 恒定各指向一篇 |
-| 管线 | agent 模式 + 中心长期存储（成本要 13 个月）<br/>基数：Pod label allowlist、请求级标签禁止、EPP 的 1000 上限折叠为 `other`<br/>OTel trace 网关 → EPP → 引擎，tail-based 保留慢请求<br/>XID / NCCL 走日志正则 → 告警 → 自动隔离 |
-| 训练 | job 级 `SM_ACTIVE` 热力图的四种形状<br/>每 rank step 时间 topk 找 straggler → 落到 `SM_CLOCK` / `PCIE_REPLAY` / `XID`<br/>checkpoint 竖条 = GPU 小时<br/>通信比用 TENSOR/SM 比值与链路流量间接看<br/>引擎是黑盒，只约定最小指标集 |
+| 四层指标 | 硬件（`DCGM_FI_DEV_*` / `PROF_*`，每卡一份）· 容器 Pod（`kube_pod_*` / `kueue_*`）· 引擎（`vllm:*` / 训练约定集）· 请求（`llm_d_epp_*`，按 `fairness_id`）。前三层靠 `pod` / `namespace` 标签 join，DCGM Exporter 的 Pod 映射（kubelet pod-resources）是链条的关键一环；请求层靠 `model_name` 接到引擎层 |
+| `GPU_UTIL_RATIO` | 只表示"有 kernel 在跑"；`SM_UTIL_RATIO`（通用）· `TENSOR_UTIL_RATIO`（训练 / prefill）· `DRAM_UTIL_RATIO`（decode）才接近负载。`SM_UTIL_RATIO` / `SM_OCCUPANCY_RATIO` 在默认字段表中被注释，要用 `config.metrics[].fields` 给出完整字段表 |
+| 三个数字 | A 分配率（kube-state-metrics 或 `count(DCGM{pod!=""})`）· U 已分配卡的 `SM_UTIL_RATIO` 均值 · E 全部卡的均值 ≈ A × U。1 − A 是没给出去的，A − E 是给出去没算的；日夜周期 / 阶梯 / 恒定各指向一篇 |
+| 管线 | agent 模式 + 中心长期存储（成本要 13 个月）<br/>基数：Pod label allowlist、请求级标签禁止、EPP 默认 1000 上限，超出折叠为 `other`<br/>OTel trace 网关 → EPP → 引擎，tail-based 保留慢请求<br/>XID / NCCL 走日志正则 → 告警 → 自动隔离 |
+| 训练 | job 级 `SM_UTIL_RATIO` 热力图的四种形状<br/>每 rank step 时间 topk 找 straggler → 落到 `SM_CLOCK_HERTZ` / `PCIE_REPLAY_TOTAL` / `XID_ERROR`<br/>checkpoint 竖条 = GPU 小时<br/>通信比用 `TENSOR_UTIL_RATIO / SM_UTIL_RATIO`与链路流量间接看<br/>引擎是黑盒，只约定最小指标集 |
 | 推理 | SLO = TTFT p95 + TPOT p95<br/>goodput 以 EPP 侧为准<br/>饱和点压测一次，决定 KEDA 阈值与副本数<br/>量化 / PD 分离 / 命中率变了要重测 |
-| 成本 | 按分配计费（闲置有主）<br/>维度 namespace / label / 队列 / 模型 / 租户<br/>OpenCost：GPUHours = request × hours，GPUCost = GPUHours × `node_gpu_hourly_cost`，使用率用 `GR_ENGINE_ACTIVE`，闲置 = 资产 − 分配<br/>无队列、无 token、MIG 需自算 |
+| 成本 | 按分配计费（闲置有主）<br/>维度 namespace / label / 队列 / 模型 / 租户<br/>OpenCost：GPUHours = request × hours，GPUCost = GPUHours × `node_gpu_hourly_cost`，使用率用 `GR_ENGINE_UTIL_RATIO`（按旧名查，要在字段表里写旧名），闲置 = 资产 − 分配<br/>无队列、无 token、MIG 需自算 |
 | 每百万 token | C = P × N / (T × 3600 × U) × 1e6<br/>平台只能动 U<br/>U 从 100% 到 40% 贵 2.5 倍<br/>与 API 只比量级 |
-| 回路 | 队列使用率 → 配额<br/>`FB_USED` / `SM_ACTIVE` 双低 → 切分<br/>日夜周期 → KEDA / 缩零<br/>dev 恒定 → 时间片 + 超时<br/>按月闭环 |
+| 回路 | 队列使用率 → 配额<br/>`FB_USED_BYTES` / `SM_UTIL_RATIO` 双低 → 切分<br/>日夜周期 → KEDA / 缩零<br/>dev 恒定 → 时间片 + 超时<br/>按月闭环 |
 | 50 个点 | 推理低峰 ~15 · dev ~10 · 通信等待 ~10 · 排队占位 ~5 · checkpoint ~3 · 冷启动 ~2 · 测量上限 ~5（不可回收）；1 − A 的 15：碎片 ~6 · 坏节点 ~3 · 配额过紧 ~6 |
 
 Table: 要点回顾
@@ -1186,10 +1258,10 @@ Table: 要点回顾
 
 | 引擎的需求 | K8s 的空缺 | 平台的机制 | 代价 |
 |---|---|---|---|
-| 硬件状态能归到任务 | 扩展资源是不透明整数；cAdvisor 无 GPU | DCGM Exporter `--kubernetes` 查 pod-resources；Pod label allowlist 进指标 | 共卡时归因不准<br/>Pod 切换窗口误差<br/>label 基数 |
-| "在算还是在等"可区分 | `GPU_UTIL` 语义只是"非空闲" | `PROF_*` 字段（`SM` / `TENSOR` / `DRAM_ACTIVE`） | 占用性能计数器，与 profiler 互斥；memory-bound 负载被 `SM_ACTIVE` 低估 |
-| 按引擎指标决策与定 SLO | HPA 只认 CPU / 内存 | `vllm:*` 直方图 + KEDA / Prometheus Adapter；EPP 的 `llm_d_epp_*` 作为用户视角 | 直方图桶固定；每副本几百条时序 |
-| 按租户计 token | 无请求级观测 | EPP `fairness_id`；网关访问日志对账 | 基数上限 1000 折叠；日志管线另建 |
+| 硬件状态能归到任务 | 扩展资源是不透明整数；cAdvisor 无 GPU | DCGM Exporter 的 `PodMapper` 查 pod-resources；Pod label allowlist 进指标 | 共卡时归因不准<br/>Pod 切换窗口误差<br/>label 基数 |
+| "在算还是在等"可区分 | `GPU_UTIL_RATIO` 语义只是"非空闲" | `PROF_*` 字段（`SM_UTIL_RATIO` / `TENSOR_UTIL_RATIO` / `DRAM_UTIL_RATIO`） | 占用性能计数器，与 profiler 互斥；memory-bound 负载被 `SM_UTIL_RATIO` 低估 |
+| 按引擎指标决策与定 SLO | HPA 只认 CPU / 内存 | `vllm:*` 直方图 + KEDA / Prometheus Adapter；EPP 的 `llm_d_epp_*` 作为用户视角 | 默认桶不一定贴着 SLO，要按 SLO 换桶；每副本几百条时序 |
+| 按租户计 token | 无请求级观测 | EPP `fairness_id`；网关访问日志对账 | 默认超过 1000 个租户就折叠；日志管线另建 |
 | 一个请求跨三跳可追踪 | 无 | OTel trace + tail-based sampling | 存储成本高，只能低采样 |
 | 训练 hang / straggler 可定位 | 无 | 约定的 `train_*` 指标 + 每 rank 标签 + 日志正则 | 千 rank 千目标或 sidecar；引擎需配合暴露 |
 | GPU 有价、闲置有主 | 无成本概念 | 按分配计费 × 分层单价；OpenCost 或自建分摊 | 单价是约定<br/>被动闲置需人工冲销<br/>OpenCost 缺队列 / token / MIG |
@@ -1201,25 +1273,25 @@ Table: 引擎需求、K8s 空缺、平台机制与代价
 
 | 项目 | 路径 | 关键符号 / 内容 |
 |---|---|---|
-| DCGM Exporter 4.6.0-4.8.3 | `etc/default-counters.csv` · `etc/dcp-metrics-included.csv` | 默认字段表；`SM_ACTIVE` / `SM_OCCUPANCY` / ECC / NVLINK 错误计数为注释行 |
-| ^^ | `pkg/cmd/app.go` | `CLIFieldsFile`（`collectors`）· `CLIKubernetes` · `CLIKubernetesEnablePodLabels` · `CLIKubernetesEnablePodUID` · `CLIKubernetesGPUIDType` · `CLIKubernetesPodLabelAllowlistRegex`；环境变量 `DCGM_EXPORTER_KUBERNETES` / `_ENABLE_POD_LABELS` / `_INTERVAL` / `_COLLECTORS` |
-| ^^ | `internal/pkg/appconfig/types.go` · `const.go` | `DefaultCollectorsFile`；`KubernetesGPUIDType` 的 `uid` / `device-name` |
-| ^^ | `internal/pkg/transformation/kubernetes.go` | `PodMapper` · `listPods`（`PodResourcesListerClient.List`）· `availablePodLabelName` · `toDeviceToPodsDRA` |
+| DCGM Exporter 4.10.0 | `etc/default-counters.csv` | 默认字段表；`SM_UTIL_RATIO` / `SM_OCCUPANCY_RATIO` / ECC / NVLINK 错误计数为注释行 |
+| ^^ | `internal/pkg/counters/counter_config.go` · `duplicate_definitions.go` | `appendDCGMCounter`：输出名取自配置里写的名字；同一字段编号写两个名字时报 `conflicting definitions` |
+| ^^ | `internal/pkg/appconfig/settings.go` · `const.go` | 命令行参数与配置键的对应；`KubernetesGPUIDType` 的 `uid` / `device-name` |
+| ^^ | `internal/pkg/transformation/kubernetes.go` · `types.go` | `PodMapper` · `listPods`（`PodResourcesListerClient.List`）· `availablePodLabelName` · `toDeviceToPodsDRA` |
 | ^^ | `internal/pkg/transformation/const.go` | `podAttribute` / `namespaceAttribute` / `containerAttribute` / `uidAttribute` / `vgpuAttribute` / `podLabelPrefix` / `dra_*` |
+| ^^ | `internal/pkg/transformation/process_metrics.go` | `isPerProcessMetric`：只有 `GPU_UTIL_RATIO` 与 `FB_USED_BYTES` 按进程拆 |
 | ^^ | `internal/pkg/rendermetrics/render_metrics.go` | `FE_GPU` 标签：`gpu` · `UUID` · `pci_bus_id` · `device` · `modelName` · `GPU_I_PROFILE` · `GPU_I_ID` · `hostname` |
 | ^^ | `internal/pkg/utils/utils.go` | `SanitizeLabelName` |
-| ^^ | `deployment/values.yaml` · `templates/daemonset.yaml` | `kubernetes.enablePodLabels` / `podLabelAllowlistRegex` / `rbac` · `kubeletPath` · `customMetrics` · `serviceMonitor` · `arguments` |
-| Kubernetes v1.37.0 | `pkg/kubelet/cm/devicemanager/manager.go` | `ManagerImpl.GetDevices(podUID, containerName)`（pod-resources List 的设备来源） |
-| vLLM v0.28.0 | `vllm/v1/metrics/loggers.py` · `metrics/utils.py` | `PrometheusStatLogger`：全部 `vllm:*` 名字与桶<br/>`labelnames = [model_name, engine]`<br/>`create_metric_per_engine` |
+| ^^ | `deployment/values.yaml` · `templates/_helpers.tpl` | `config.metrics` / `config.sources.kubernetes` / `kubernetes.rbac` · `kubeletPath` · `serviceMonitor`；已移除的键在模板里报错 |
+| Kubernetes v1.38.0 | `pkg/kubelet/cm/devicemanager/manager.go` | `ManagerImpl.GetDevices(podUID, containerName)`（pod-resources List 的设备来源） |
+| vLLM v0.36.0 | `vllm/v1/metrics/loggers.py` · `buckets.py` · `utils.py` | `PrometheusStatLogger`：全部 `vllm:*` 名字；`buckets.py` 是各指标族的默认桶<br/>`labelnames = [model_name, engine]`<br/>`create_metric_per_engine` |
 | ^^ | `vllm/v1/metrics/perf.py` | `vllm:estimated_flops_per_gpu_total` 等估算指标（本篇未用） |
-| ^^ | `docs/design/metrics.md` | Counter 的 `_total` 后缀；ITL 即 TPOT 的说明 |
-| Kueue v0.19.4 | `pkg/metrics/metrics.go` | `kueue_pending_workloads{cluster_queue,status}` · `admitted_active_workloads` · `admission_wait_time_seconds` · `cluster_queue_resource_usage` / `_nominal_quota` / `_resource_reservation` / `_resource_pending` |
+| ^^ | `docs/design/metrics.md` | Counter 的 `_total` 后缀；ITL 与每请求 TPOT 的区别 |
+| Kueue v0.21.2 | `pkg/metrics/metrics.go` | `kueue_pending_workloads{cluster_queue,status}` · `admitted_active_workloads` · `admission_wait_time_seconds` · `cluster_queue_resource_usage` / `_nominal_quota` / `_resource_reservation` / `_resource_pending` |
 | ^^ | `pkg/constants/constants.go` | `KueueName = "kueue"`（Subsystem） |
-| llm-d-router v0.10.0 | `pkg/epp/metrics/llm_d_router_metrics.go` | `LLMDRouterEndpointPickerSubsystem = "llm_d_epp"`；`request_total` · `request_input/output_tokens` · `request_ttft_seconds` · `request_streaming_tpot_seconds` · `average_kv_cache_utilization` · `ready_endpoints` · `plugin_duration_seconds` |
-| ^^ | `pkg/epp/metrics/metrics.go` | `inference_objective_*` / `inference_pool_*`（Deprecated 注释） |
-| ^^ | `pkg/epp/metrics/cardinality.go` | `maxModelLabelValues` / `maxFairnessLabelValues = 1000` · `overflowValue = "other"` · `boundFairnessID` |
+| llm-d-router v1.1.0 | `pkg/epp/metrics/llm_d_router_metrics.go` | `LLMDRouterEndpointPickerSubsystem = "llm_d_epp"`；`request_total` · `request_input/output_tokens` · `request_ttft_seconds` · `request_streaming_tpot_seconds` · `average_kv_cache_utilization` · `ready_endpoints` · `plugin_duration_seconds` |
+| ^^ | `pkg/epp/metrics/cardinality.go` · `pkg/common/observability/metrics/cardinality.go` | `maxModelLabelValues` / `DefaultFairnessIDLabelLimit = 1000` · `OverflowValue = "other"` |
 | ^^ | `pkg/epp/metadata/consts.go` | `FlowFairnessIDKey` · `TTFTSLOHeaderKey` |
-| OpenCost v1.121.2 | `core/pkg/opencost/allocation.go` | `Allocation`：`GPUHours` · `GPUCost` · `GPUCostAdjustment` · `GPUCostIdle` · `GPUAllocation{IsGPUShared, GPUUsageAverage, GPURequestAverage}` |
+| OpenCost v1.122.0 | `core/pkg/opencost/allocation.go` | `Allocation`：`GPUHours` · `GPUCost` · `GPUCostAdjustment` · `GPUCostIdle` · `GPUAllocation{IsGPUShared, GPUUsageAverage, GPURequestAverage}` |
 | ^^ | `core/pkg/opencost/allocationprops.go` | `AllocationLabelProp`（`"label:"`） |
 | ^^ | `pkg/costmodel/allocation_helpers.go` | `applyGPUsAllocated`（GPUHours = request × hours）· `applyGPUUsageAvg` / `Max` · `applyGPUUsageShared` · `applyNodeCostPerGPUHr`（GPUCost） |
 | ^^ | `pkg/costmodel/costmodel.go` | `nvidia.com/gpu.count` / `gpu.shared` 的节点解析；`gpuIdleCost` = 资产 − 分配 |
@@ -1231,11 +1303,11 @@ Table: 本篇涉及的源码位置
 
 ## 十四、自测
 
-1. 分配率 85% 与 `SM_ACTIVE` 35% 各量什么？训练任务 `SM_ACTIVE` 45% 算浪费吗？
+1. 分配率 85% 与 `SM_UTIL_RATIO` 35% 各量什么？训练任务 `SM_UTIL_RATIO` 45% 算浪费吗？
 
    <details markdown="1"><summary>答案</summary>
 
-   分配率：卡被 Pod 申请的比例（调度层）；`SM_ACTIVE`：SM 有 warp 在执行的时间比例（负载层）。不能直接算浪费，要看形状（第五章第 1 节）：全体亮度均匀但只有四成多，多半是通信 / 计算比高，其中 RDMA 没生效的部分归平台、可以回收，RDMA 生效后剩下的由并行策略决定，平台回收不了（第十章说明 2）；一两行持续偏暗是 straggler，全体周期性变暗是 checkpoint 写入，这两种才是平台要查的。
+   分配率：卡被 Pod 申请的比例（调度层）；`SM_UTIL_RATIO`：SM 有 warp 在执行的时间比例（负载层）。不能直接算浪费，要看形状（第五章第 1 节）：全体亮度均匀但只有四成多，多半是通信 / 计算比高，其中 RDMA 没生效的部分归平台、可以回收，RDMA 生效后剩下的由并行策略决定，平台回收不了（第十章说明 2）；一两行持续偏暗是 straggler，全体周期性变暗是 checkpoint 写入，这两种才是平台要查的。
 
    </details>
 
@@ -1243,19 +1315,19 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   分配率 100%、`SM_ACTIVE` 接近 0、持续数天；治：放进 HAMi / 时间片共享池、空闲超时自动回收、按分配时间计费。
+   分配率 100%、`SM_UTIL_RATIO` 接近 0、持续数天；治：放进 HAMi / 时间片共享池、空闲超时自动回收、按分配时间计费。
 
    </details>
 
-3. dcgm-exporter 的哪个开关让 OpenCost 能把使用率对到 Pod？看板按团队切分还要开什么？`SM_ACTIVE` 默认为什么看不到？
+3. OpenCost 要拿到每个 Pod 的 GPU 使用率，dcgm-exporter 要满足哪两个条件？看板按团队切分还要开什么？`SM_UTIL_RATIO` 默认为什么看不到？
 
    <details markdown="1"><summary>答案</summary>
 
-   `--kubernetes` 映射：它查 kubelet 的 pod-resources，给指标加上 `namespace` / `pod` / `container`，OpenCost 靠这两个标签把使用率对到分配；`pod_uid` 只是聚合维度之一，`--kubernetes-enable-pod-uid` 不开也能对上。按团队切分要 `kubernetes.enablePodLabels`，并用 `podLabelAllowlistRegex` 只放 `team` 一类的 label 进指标。`SM_ACTIVE` / `SM_OCCUPANCY` 是 `PROF_*` 系指标，默认 counters CSV 里注释掉了，要在 `customMetrics` 里放出来（且必须给完整表）。
+   一是 Pod 映射（`enrichment.kubernetes`，在集群里默认开）：它查 kubelet 的 pod-resources，给指标加上 `namespace` / `pod` / `container`，OpenCost 靠前两个标签把使用率对到分配。二是名字：OpenCost v1.122.0 查的是旧名 `DCGM_FI_PROF_GR_ENGINE_ACTIVE`，字段表里要把这一行写成旧名，或者在 Prometheus 里用记录规则起别名。按团队切分要开 `sources.kubernetes.pod_labels`，并在 `allow` 里只放 `team` 一类的 label。`SM_UTIL_RATIO` / `SM_OCCUPANCY_RATIO` 在默认字段表里被注释掉了，要在 `config.metrics[].fields` 里列出来（且必须给完整表）。
 
    </details>
 
-4. 推理服务夜间 KV 占用 10%、`SM_ACTIVE` 20%，但 6 个副本（24 张卡）一直分着——这类浪费归哪篇的机制？改什么？
+4. 推理服务夜间 KV 占用 10%、`SM_UTIL_RATIO` 20%，但 6 个副本（24 张卡）一直分着——这类浪费归哪篇的机制？改什么？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -1271,5 +1343,5 @@ Table: 本篇涉及的源码位置
 
    </details>
 
-[^q0]: 分两段拆。**`A − E` 的 50 个点**（分配了但没算）的一种典型构成：推理低峰空转约 15、开发环境与 notebook 长期占用约 10、训练的通信与数据等待约 10、排队占位（gang 只起了一部分 Pod）约 5、checkpoint 写入停顿约 3、启动与冷启动约 2；另有约 5 个点是测量上限，memory-bound 的 decode `DRAM_ACTIVE` 高而 `SM_ACTIVE` 低，这部分不是浪费。通信等待里，RDMA 没生效的部分平台可以回收，RDMA 生效后剩下的由并行策略决定。**`1 − A` 的 15 个点**（没分配出去）不在这 50 个点里：碎片约 6、隔离的坏节点约 3、预留与配额过紧约 6。每一项都有可测的指标：按 Pod label 把 DCGM 的 `SM_ACTIVE` 归到任务类型，再配 `vllm:num_requests_running`、`train_comm_wait_ratio`、`train_ckpt_seconds` 与 Kueue 的队列指标。详见[第三章](#三三个数字分配率使用率有效利用率)、[第七章](#七成本模型)、[第十章](#十核心问题50-个百分点去了哪里)。
-[^q1]: 推理低峰空转 → [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)（KEDA 阈值、minReplica、缩零）与[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)（低峰改切分）；开发环境长期占用 → [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)（时间片）与[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)（配额加空闲超时）；训练的通信等待 → [《RDMA 进容器》](/rdma-networking-in-containers.html)（RDMA 是否生效、NCCL 走了哪条路），其余是引擎内部的并行策略，不归平台管；排队占位 → [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)（gang scheduling、Kueue 准入）；checkpoint 写入停顿 → [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)（异步保存、存储写带宽）；启动与冷启动 → [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)（镜像体积与预热）、[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)（权重加载）、[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)（扩容时间分解）；测量上限不归任何一篇。成本归因与激励 → 本篇（[第七](#七成本模型)至[九章](#九finops-回路与容量规划)）：按分配计费让人释放，按 `SM_ACTIVE` 出报告让人优化。
+[^q0]: 分两段拆。**`A − E` 的 50 个点**（分配了但没算）的一种典型构成：推理低峰空转约 15、开发环境与 notebook 长期占用约 10、训练的通信与数据等待约 10、排队占位（gang 只起了一部分 Pod）约 5、checkpoint 写入停顿约 3、启动与冷启动约 2；另有约 5 个点是测量上限，memory-bound 的 decode `DRAM_UTIL_RATIO` 高而 `SM_UTIL_RATIO` 低，这部分不是浪费。通信等待里，RDMA 没生效的部分平台可以回收，RDMA 生效后剩下的由并行策略决定。**`1 − A` 的 15 个点**（没分配出去）不在这 50 个点里：碎片约 6、隔离的坏节点约 3、预留与配额过紧约 6。每一项都有可测的指标：按 Pod label 把 DCGM 的 `SM_UTIL_RATIO` 归到任务类型，再配 `vllm:num_requests_running`、`train_comm_wait_ratio`、`train_ckpt_seconds` 与 Kueue 的队列指标。详见[第三章](#三三个数字分配率使用率有效利用率)、[第七章](#七成本模型)、[第十章](#十核心问题50-个百分点去了哪里)。
+[^q1]: 推理低峰空转 → [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)（KEDA 阈值、minReplica、缩零）与[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)（低峰改切分）；开发环境长期占用 → [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)（时间片）与[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)（配额加空闲超时）；训练的通信等待 → [《RDMA 进容器》](/rdma-networking-in-containers.html)（RDMA 是否生效、NCCL 走了哪条路），其余是引擎内部的并行策略，不归平台管；排队占位 → [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)（gang scheduling、Kueue 准入）；checkpoint 写入停顿 → [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)（异步保存、存储写带宽）；启动与冷启动 → [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)（镜像体积与预热）、[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)（权重加载）、[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)（扩容时间分解）；测量上限不归任何一篇。成本归因与激励 → 本篇（[第七](#七成本模型)至[九章](#九finops-回路与容量规划)）：按分配计费让人释放，按 `SM_UTIL_RATIO` 出报告让人优化。

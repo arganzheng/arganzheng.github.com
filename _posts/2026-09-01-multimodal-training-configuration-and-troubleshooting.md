@@ -496,10 +496,10 @@ flowchart LR
 
 ### 1. GPU 利用率周期性掉底：数据加载还是负载不均
 
-先问是哪个「利用率」。`nvidia-smi` 与 [DCGM](# "tip: NVIDIA Data Center GPU Manager，从驱动读 GPU 指标的守护进程") 的 GPU 利用率（`DCGM_FI_DEV_GPU_UTIL`）是「有 kernel 在跑的时间比例」。[NCCL](# "tip: NVIDIA Collective Communications Library，GPU 集合通信库") 的集合通信 kernel 在等对端时一直占着 GPU，所以：
+先问是哪个「利用率」。`nvidia-smi` 与 [DCGM](# "tip: NVIDIA Data Center GPU Manager，从驱动读 GPU 指标的守护进程") 的 GPU 利用率（`DCGM_FI_DEV_GPU_UTIL_RATIO`）是「有 kernel 在跑的时间比例」。[NCCL](# "tip: NVIDIA Collective Communications Library，GPU 集合通信库") 的集合通信 kernel 在等对端时一直占着 GPU，所以：
 
 - **等数据时没有 kernel**，GPU 利用率真的掉下来，而且各 rank 同时掉；
-- **等最慢的 rank 时 kernel 在自旋**，GPU 利用率仍是 100%，掉的是 Tensor Core 的活跃度（`DCGM_FI_PROF_PIPE_TENSOR_ACTIVE`）与 MFU。
+- **等最慢的 rank 时 kernel 在自旋**，GPU 利用率仍是 100%，掉的是 Tensor Core 的活跃度（`DCGM_FI_PROF_TENSOR_UTIL_RATIO`）与 MFU。
 
 所以「GPU 利用率在 40% 到 90% 之间来回跳」先指向主机侧：数据、CPU、GC。如果跳的是 MFU 或 Tensor Core 活跃度、GPU 利用率却一直很高，嫌疑换成负载不均与慢卡。两种情况都要再看按 rank 的计时才能定案：
 
