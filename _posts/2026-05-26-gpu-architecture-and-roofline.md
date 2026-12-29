@@ -151,7 +151,7 @@ flowchart TB
         end
         P0 ~~~ P2
         P1 ~~~ P3
-        L1["<b>SM 的其他部件</b><br/>• L1 数据缓存 / shared memory：192 KB SRAM，4 个 partition 共享<br/>• load/store 单元<br/>• SFU（exp、rsqrt …）"]:::mem
+        L1["<b>SM 的其他部件</b><br/>• L1 / shared memory：192 KB，4 个 partition 共享<br/>• load/store 单元<br/>• SFU（exp、rsqrt …）"]:::mem
         P2 --- L1
         P3 --- L1
     end

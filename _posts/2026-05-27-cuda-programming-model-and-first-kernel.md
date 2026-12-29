@@ -93,7 +93,7 @@ Table: 本文的章节安排
 控制流始终在 host 上。CPU 负责分配显存、拷贝数据、发起 GPU 上的计算、等待结果。GPU 上的计算从 **kernel** 开始：kernel 是用 `__global__` 标记、由 CPU 发射（launch）出去的函数（kernel 也能由 GPU 上的另一个 kernel 发射，即动态并行，本系列不用）；kernel 里调用的 `__device__` 函数也在 GPU 上运行，但不能单独发射：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 180}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 240}}}%%
 %% 图：两个处理器、两个地址空间：host 内存与显存之间只有显式拷贝，CPU 只传 device 指针发射 kernel
 flowchart LR
     classDef h fill:#fef3c7,stroke:#b45309
@@ -121,9 +121,9 @@ CUDA C++ 用三个限定符标记一个函数在哪里运行、从哪里调用�
 
 | 限定符 | 运行在 | 只能从哪里调用 | 备注 |
 |---|---|---|---|
-| __global__ | device | host（或 device 端动态并行） | 这就是 kernel；返回类型必须是 void |
-| __device__ | device | device | kernel 内部调用的辅助函数 |
-| __host__ | host | host | 默认值，通常省略 |
+| `__global__` | device | host（或 device 端动态并行） | 这就是 kernel；返回类型必须是 void |
+| `__device__` | device | device | kernel 内部调用的辅助函数 |
+| `__host__` | host | host | 默认值，通常省略 |
 
 Table: 三个函数限定符
 
@@ -1209,7 +1209,7 @@ nvcc -O3 -arch=sm_80 -lineinfo --ptxas-options=-v -o vector_add vector_add.cu
 到这里已经用过 `nvcc`、`ptxas` 和 `-Xptxas -v`。把它们和后面要用的工具放到源码 → 机器码 → 执行这条路径上：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 %% 图：工具链地图：nvcc、PTX、SASS、Nsight Systems、Nsight Compute 各看什么
 flowchart TB
     classDef tool fill:#f3f4f6,stroke:#6b7280,stroke-dasharray:4 3
