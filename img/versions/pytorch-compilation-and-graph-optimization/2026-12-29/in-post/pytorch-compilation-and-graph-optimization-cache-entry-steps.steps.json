@@ -1,0 +1,150 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "第 1 次调用，x 是 [128, 32]。帧钩子从 f.__code__ 的 extra 槽取出 cache_entry_list，链表是空的，lookup 返回 None：要编译。",
+   "code": "*maybe_cached_code = py::none().ptr();",
+   "show": [
+    "call1",
+    "chk1-0"
+   ]
+  },
+  {
+   "caption": "冷编译，走完 Dynamo、AOTAutograd、Inductor，得到条目 A（compile id 0/0）：relu 版，128、64、8192 烧成常量，Guard 是 size[0] == 128。create_cache_entry 把它插到表头，链表 [A]，1 / 8。",
+   "code": "extra_state->cache_entry_list.emplace_front(guarded_code, backend);",
+   "show": [
+    "res1",
+    "L1-A",
+    "leg-A"
+   ]
+  },
+  {
+   "caption": "第 2 次调用，x2 还是 [128, 32]。从表头查 A：128 == 128，通过。",
+   "code": "for (CacheEntry& cache_entry : extra_state->cache_entry_list) {",
+   "show": [
+    "call2",
+    "chk2-A"
+   ],
+   "move": {
+    "chk2-A": "L1-A"
+   }
+  },
+  {
+   "caption": "命中 A：move_to_front（A 本来就在表头），换成 A 改写后的字节码执行，零次编译。",
+   "code": "extra_state->move_to_front(found);",
+   "show": [
+    "res2",
+    "L2-A"
+   ],
+   "move": {
+    "L2-A": "L1-A"
+   },
+   "merge": {
+    "res2": [
+     "chk2-A"
+    ]
+   }
+  },
+  {
+   "caption": "第 3 次调用，x3 是 [256, 32]。查 A：256 ≠ 128，失败；链表走完，没有命中。",
+   "code": "*maybe_cached_code = py::none().ptr();",
+   "show": [
+    "call3",
+    "chk3-A"
+   ],
+   "move": {
+    "chk3-A": "L2-A"
+   }
+  },
+  {
+   "caption": "重编译。第 0 维上次是 128、这次是 256，自动动态把它标成符号 s0；if s0 > 64 用 256 判成 True，走 relu。条目 B（0/1）的 Guard 是 s0 > 64，插到表头：[B, A]，2 / 8。",
+   "code": "extra_state->cache_entry_list.emplace_front(guarded_code, backend);",
+   "show": [
+    "res3",
+    "L3-B",
+    "L3-A",
+    "leg-B"
+   ],
+   "move": {
+    "L3-A": "L2-A"
+   }
+  },
+  {
+   "caption": "第 4 次调用，x4 是 [32, 32]。先查表头的 B：32 > 64 不成立，失败。",
+   "code": "for (CacheEntry& cache_entry : extra_state->cache_entry_list) {",
+   "show": [
+    "call4",
+    "chk4-B"
+   ],
+   "move": {
+    "chk4-B": "L3-B"
+   }
+  },
+  {
+   "caption": "再查 A：32 ≠ 128，失败。两个条目都不中。",
+   "code": "*maybe_cached_code = py::none().ptr();",
+   "show": [
+    "chk4-A"
+   ],
+   "move": {
+    "chk4-A": "L3-A"
+   }
+  },
+  {
+   "caption": "重编译：if s0 > 64 用 32 判成 False，走 tanh。条目 C（0/2）的 Guard 是 s0 ≤ 64，插到表头：[C, B, A]，3 / 8。",
+   "code": "extra_state->cache_entry_list.emplace_front(guarded_code, backend);",
+   "show": [
+    "res4",
+    "L4-C",
+    "L4-B",
+    "L4-A",
+    "leg-C"
+   ],
+   "move": {
+    "L4-B": "L3-B",
+    "L4-A": "L3-A"
+   }
+  },
+  {
+   "caption": "第 5 次调用，又是 [128, 32]。先查表头的 C：128 ≤ 64 不成立，失败。",
+   "code": "for (CacheEntry& cache_entry : extra_state->cache_entry_list) {",
+   "show": [
+    "call5",
+    "chk5-C"
+   ],
+   "move": {
+    "chk5-C": "L4-C"
+   }
+  },
+  {
+   "caption": "再查 B：128 > 64，通过，找到就停，不再往后查 A。",
+   "code": "found = &cache_entry;",
+   "show": [
+    "chk5-B"
+   ],
+   "move": {
+    "chk5-B": "L4-B"
+   }
+  },
+  {
+   "caption": "命中 B，move_to_front 把它移回表头：[B, C, A]。A 排在表尾：size[0] == 128 的输入都先过 B，A 不会再被命中。",
+   "code": "extra_state->move_to_front(found);",
+   "show": [
+    "res5",
+    "L5-B",
+    "L5-C",
+    "L5-A"
+   ],
+   "move": {
+    "L5-B": "L4-B",
+    "L5-C": "L4-C",
+    "L5-A": "L4-A"
+   },
+   "merge": {
+    "res5": [
+     "chk5-B"
+    ]
+   }
+  }
+ ]
+}
