@@ -1037,7 +1037,7 @@ model.to(device)
 - 最后 `model.to(device)` 把参数搬到训练用的设备上。
 
 > [!NOTE] 代码里的 _orig_mod. 前缀从哪来
-> `torch.compile` 包装模型之后，参数名前面会多出 `_orig_mod.`（[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）。没编译过的模型里没有这个前缀，名字对不上，所以读回来时先把它去掉。
+> `torch.compile` 包装模型之后，参数名前面会多出 `_orig_mod.`（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）。没编译过的模型里没有这个前缀，名字对不上，所以读回来时先把它去掉。
 
 > [!NOTE] Java 经验参照：checkpoint 不是对象序列化
 > Java 的 `ObjectOutputStream` 把对象连同类名一起写出，读回来就是那个对象。`ckpt.pt` 里没有 `GPT` 对象，只有一个字典：参数名到张量的有序 Map（`state_dict`）加几个数字和超参。恢复时必须先用代码按 `model_args` 把模型构造出来，再按名字把张量填进去——所以层数等六项结构超参对不上就加载失败，而 `model.py` 里只改 `forward` 的实现不影响已有的 checkpoint。
@@ -1127,7 +1127,7 @@ if compile:
     model = torch.compile(model) # requires PyTorch 2.0
 ```
 
-PyTorch 平时逐个执行算子；`torch.compile` 先把模型的计算过程整理成一张图，把能合并的算子合并，再执行。代价是启动时要多花约一分钟编译（[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）。nanoGPT 的 README 给出的数字是，每次迭代从约 250 ms 降到 135 ms。第二章的小模型训练时间短，用 `--compile=False` 关掉了。
+PyTorch 平时逐个执行算子；`torch.compile` 先把模型的计算过程整理成一张图，把能合并的算子合并，再执行。代价是启动时要多花约一分钟编译（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）。nanoGPT 的 README 给出的数字是，每次迭代从约 250 ms 降到 135 ms。第二章的小模型训练时间短，用 `--compile=False` 关掉了。
 
 ### 5. pinned memory 与预取
 
@@ -1189,7 +1189,7 @@ if ddp:
 - **分工**：每个进程用自己的那张卡；只有 rank 0 打日志、存 checkpoint。
 - **[随机种子](#init-seed)**：种子固定为 1337，实验可以复现（[《算法工程师的工具箱（06）：GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)）。每个进程再加上自己的 rank，否则 8 张卡会抽到同样的 batch。
 - **累积次数按卡数分摊**：默认累积 40 次，8 张卡时每卡 5 次，合起来还是 40 个 micro-batch，[每次迭代的 token 数](#init-tokens)不变。改卡数不用改配方。
-- **[包装模型](#wrap-ddp)**：`DDP(model)` 在 `backward` 时自动做 all-reduce（[《PyTorch 深度实践》的《分布式 PyTorch》第三章「DDP」](/pytorch-distributed-ddp-and-fsdp2.html#三并行策略1ddp复制模型切分数据同步梯度)）。
+- **[包装模型](#wrap-ddp)**：`DDP(model)` 在 `backward` 时自动做 all-reduce（[《PyTorch 深度实践》的《分布式 PyTorch（上）》第三章「DDP」](/pytorch-distributed-ddp-and-fsdp2.html#三并行策略1ddp复制模型切分数据同步梯度)）。
 
 ### 7. 这些代码在循环里的位置
 

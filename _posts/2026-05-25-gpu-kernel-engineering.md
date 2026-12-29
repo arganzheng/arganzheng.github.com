@@ -153,7 +153,7 @@ Triton 让写一个融合 kernel 的成本从几百行 CUDA 变成几十行 Pyth
 
 ### 理解 PyTorch 运行时、想继续向下的工程师
 
-你已经理解 Tensor 的 stride（《PyTorch 深度实践》的[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)）、Dispatcher 如何找到 CUDA kernel（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)）、Profiler 如何显示 kernel 时间线（[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)），也许还写过一个简单的 CUDA 扩展（[《C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)）。你想知道的是：**那个 kernel 内部为什么是那个速度，如何让它更快**。
+你已经理解 Tensor 的 stride（《PyTorch 深度实践》的[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)）、Dispatcher 如何找到 CUDA kernel（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)）、Profiler 如何显示 kernel 时间线（[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)），也许还写过一个简单的 CUDA 扩展（[《扩展 PyTorch（上）——C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)）。你想知道的是：**那个 kernel 内部为什么是那个速度，如何让它更快**。
 
 ### 准备给 vLLM / SGLang / FlashInfer / PyTorch 贡献 kernel 的开发者
 

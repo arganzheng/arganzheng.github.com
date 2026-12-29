@@ -626,7 +626,7 @@ TE 存 checkpoint 之前，会把低精度的状态都转回 float32。这样换
 
 torchtitan 的参数是 [DTensor](# "tip: PyTorch 的分布式张量：一个逻辑张量加上它在各卡上的切分方式。")。对它调用一个算子，PyTorch 要先知道「各卡能不能只算自己那片」。`_foreach_*` 和 `_fused_adamw_` 都登记过了；**自己写的算子没有登记，第一次调用就报错**：`Operator ... does not have a sharding strategy registered.`。
 
-登记用实验性的 `torch.distributed.tensor.experimental.register_sharding`。背景见[《PyTorch 深度实践（10）：分布式 PyTorch》](/pytorch-distributed-ddp-and-fsdp2.html)。
+登记用实验性的 `torch.distributed.tensor.experimental.register_sharding`。背景见[《分布式 PyTorch（上）——DDP 与 FSDP2：计算不切开》](/pytorch-distributed-ddp-and-fsdp2.html)。
 
 ### 5. 什么时候选哪种
 
@@ -866,7 +866,7 @@ PyTorch 自己的测试怎样写，见附录第 3 节。
   autogen: _fused_adamw, _fused_adamw.out
 ```
 
-梯度也带 `!`：配合 `GradScaler` 时，除过的梯度要写回去。`max_exp_avg_sqs` 是 AMSGrad 变体用的第三份状态。schema 的写法见[《PyTorch 深度实践（06）：Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html#1-operator-schema)。
+梯度也带 `!`：配合 `GradScaler` 时，除过的梯度要写回去。`max_exp_avg_sqs` 是 AMSGrad 变体用的第三份状态。schema 的写法见[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html#1-operator-schema)。
 
 ### 2. `fused=True` 的限制
 

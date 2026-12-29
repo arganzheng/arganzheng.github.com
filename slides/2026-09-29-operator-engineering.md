@@ -1562,6 +1562,6 @@ H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`：`CutlassW4A8LinearKernel` 拒绝
 - [《系列总结与通关自测》：RMSNorm 通关任务](/operator-engineering-series-recap-and-self-test.html#rmsnorm-capstone)
 
 <aside class="notes" markdown="1">
-本系列在地图上的位置：AI-Infra 学习地图计算栈的「框架与算子库」，排在《算子开发》之后。先做[《C++ 扩展与自定义算子》中的 Python 实现](/extending-pytorch-cpp-extensions-and-custom-operators.html#五阶段一python-实现建立契约)，再用 CPU 跑 RMSNorm 通关任务。
+本系列在地图上的位置：AI-Infra 学习地图计算栈的「框架与算子库」，排在《算子开发》之后。先做[《扩展 PyTorch（上）——C++ 扩展与自定义算子》中的 Python 实现](/extending-pytorch-cpp-extensions-and-custom-operators.html#三阶段一python-实现)，再用 CPU 跑 RMSNorm 通关任务。
 四份验收产物：参考实现、两个 provider 与反例；热路径覆盖表与可失败的性能门禁；两个消费方共享的契约检查与支持矩阵；改默认、回滚验证和删除条件。CPU 只验机制，真实性能另在目标卡上测；生态案例以推理为主。
 </aside>

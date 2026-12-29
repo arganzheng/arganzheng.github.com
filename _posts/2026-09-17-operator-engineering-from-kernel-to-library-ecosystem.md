@@ -12,7 +12,7 @@ updated: 2026-12-29
 
 ## 内容简介
 
-**动手入口**：先做[《C++ 扩展与自定义算子》中的 Python 实现](/extending-pytorch-cpp-extensions-and-custom-operators.html#五阶段一python-实现建立契约)，把一个算子注册并跑起来；再做[《系列总结与通关自测》中的 RMSNorm 任务](/operator-engineering-series-recap-and-self-test.html#rmsnorm-capstone)，在 CPU 上验收两个实现怎样共存、迁移和回滚。真实性能另在目标卡上验收，跨库与跨硬件的例子以推理为主。
+**动手入口**：先做[《扩展 PyTorch（上）——C++ 扩展与自定义算子》中的 Python 实现](/extending-pytorch-cpp-extensions-and-custom-operators.html#三阶段一python-实现)，把一个算子注册并跑起来；再做[《系列总结与通关自测》中的 RMSNorm 任务](/operator-engineering-series-recap-and-self-test.html#rmsnorm-capstone)，在 CPU 上验收两个实现怎样共存、迁移和回滚。真实性能另在目标卡上验收，跨库与跨硬件的例子以推理为主。
 
 《算子工程：从一个 kernel 到算子库生态》是一组系列文章，面向**负责训练框架或推理引擎的架构师**，以及带算子团队的技术负责人。它排在 [AI-Infra 学习地图](/ai-infra-learning-roadmap.html)引擎层的最后，系统讲解一个框架里的算子从哪里来、由谁维护、怎样共存、怎样保持正确和快，以及算子库之间怎样协作和演进。
 
@@ -564,8 +564,8 @@ flowchart TB
 
 - 读过[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)，至少是其中的[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)与[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)：知道契约、参考实现、容忍度、按平台选实现和回退各指什么；
 - 会用 Roofline 判断一个 kernel 是算力受限还是带宽受限（[《GPU Kernel 工程（01）：GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)；本系列在用到 GEMM 算术强度的地方会复述所需的最小集）；
-- 理解 PyTorch 的算子系统：schema、DispatchKey、自定义算子、Meta 与 Fake 实现（[《PyTorch 深度实践（06）：Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)、[《PyTorch 深度实践（07）：C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)）；
-- 知道 `torch.compile` 的三段与融合的收益来源（[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）；
+- 理解 PyTorch 的算子系统：schema、DispatchKey、自定义算子、Meta 与 Fake 实现（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)、[《扩展 PyTorch（上）——C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)）；
+- 知道 `torch.compile` 的三段与融合的收益来源（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）；
 - 见过推理引擎里的算子：融合、量化 GEMM、attention 后端、CUDA Graph（[《大模型推理系统揭秘（07）：GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《GPU Kernel 工程（09）：量化与融合 kernel》](/quantization-and-fused-kernels.html)）；
 - 见过训练引擎的显存账与重计算（[《大规模训练工程（01）：训练任务的状态解剖——显存账与 MFU》](/training-state-anatomy-memory-and-mfu.html)）。
 
