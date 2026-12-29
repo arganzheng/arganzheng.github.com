@@ -160,7 +160,7 @@ Table: GPT-2 的槽位、今天的填法与展开它们的篇目——现代 LLM
 > 这张表没写出来的三点：
 >
 > - **最后两行到 2026 年才有模型换填法**：从 GPT-2 到 DeepSeek-V3，残差一直是一条，查表的参数一直只有 token embedding。
-> - **规模不在表里**：从 124M 到 8B、70B、1T，$$d$$、$$L$$、$$V$$ 的放大不换任何槽位，但它决定每一处改动值不值得——GQA 在 124M 的模型上省不出什么，在 70B 上省的是几十 GB 的 KV。规模怎么选是[预训练系列](/pretraining-from-tokenizer-to-training-recipe.html)的 scaling law，规模带来的算量与字节在[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)。
+> - **规模不在表里**：从 124M 到 8B、70B、1T，$$d$$、$$L$$、$$V$$ 的放大不换任何槽位，但它决定每一处改动值不值得——GQA 在 124M 的模型上省不出什么，在 70B 上省的是几十 GB 的 KV。规模怎么选由 scaling law（损失随参数量与数据量按幂律下降的经验规律）回答，不在本系列；规模带来的算量与字节在[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)。
 > - **一处改动可以同时服务两个问题**：GQA 既省 10% 的参数也省 4 倍的 KV，MLA 既是 attention 变体也是长上下文手段。本系列把每处改动放在它**主要回答的问题**所在的线上，并在展开它的那一篇里说明次要收益；读者不必纠结一处改动"属于"哪条线。
 
 ## 时间线：这些改动是什么时候、为什么出现的
@@ -301,7 +301,7 @@ flowchart TB
 |---|---|---|
 | 位置方案 | 训练长度之外的相位没见过，远处的信息取不准 | [《位置编码与外推》](/positional-encoding-and-long-context.html) |
 | softmax 的注意力预算固定 | 无关 token 越多，每个相关 token 分到的权重越小；中间位置的信息更容易丢 | [《长上下文的成本与结构手段》的「本文的思路」一节](/long-context-cost-and-structural-remedies.html#1-本文的思路) |
-| 训练数据里长样本很少 | 长上下文能力要靠继续预训练阶段的长度课程专门训出来 | 预训练系列[《训练配方与稳定性》的「长上下文继续预训练」一章](/pretraining-recipe-and-training-stability.html#七长上下文继续预训练) |
+| 训练数据里长样本很少 | 长上下文能力要靠继续预训练阶段的长度课程专门训出来 | 属于训练方法，本系列不展开：主体训练用较短的序列，最后再用少量步数逐段加长序列继续训 |
 
 Table: 长上下文效果下降的三个来源
 
@@ -333,7 +333,7 @@ DeepSeek-V4 标称 1M 上下文，它的技术报告在 MRCR 检索任务上的�
 1. LayerNorm → RMSNorm、GELU → SwiGLU、去掉 bias：部件简化，等参数等算量下更低的 loss，并讲清怎样从 config 数参数——[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)；
 2. MHA → GQA → MLA：省 K/V 投影的参数和 KV cache——[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)；
 3. dense FFN → MoE：总参数与每 token 激活参数解耦、计算与权重驻留分离。DeepSeek-V3 之后专家数从 256 个到 896 个，每 token 的激活比例降到 2% 上下，另有哈希路由与 LatentMoE——[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html)；
-4. FP32 → BF16 → FP8 → 4 位浮点：每个数占几个字节、误差在哪积累。4 位浮点从 gpt-oss 的发布格式（MXFP4）走到 Nemotron 3 Super 的预训练（NVFP4）和 DeepSeek-V4 的专家权重——[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)；训练后量化的方法在算法地图的[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html)；
+4. FP32 → BF16 → FP8 → 4 位浮点：每个数占几个字节、误差在哪积累。4 位浮点从 gpt-oss 的发布格式（MXFP4）走到 Nemotron 3 Super 的预训练（NVFP4）和 DeepSeek-V4 的专家权重——[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)；训练后量化（模型训完再压低权重位数）改的是部署时的表示，不在本系列；
 5. n-gram 查表参数：DeepSeek-V4.1-Flash 的 196B 参数放在两张按 n-gram 查的表里，每 token 只读 48 行，算量与表的大小无关——[《从 GPT-2 到 Llama——五处改动与参数量》的「2026 年：残差流的条数与查表参数」一节](/gpt2-to-llama-five-changes-and-parameter-count.html#4-2026-年残差流的条数与查表参数)。
 
 **对应的 config 字段**：
@@ -394,8 +394,8 @@ DeepSeek-V4 标称 1M 上下文，它的技术报告在 MRCR 检索任务上的�
 
 **演进路径**：
 
-1. 输入侧：vision encoder 加 connector 把图片变成 decoder 能处理的向量，再选一种注入方式——当作 token 拼进序列，或在 decoder 里插 cross-attention 层去读；并核算 image token 的 KV。2025 年之后发布的 Llama 4、Qwen3.5、DeepSeek-V4.1-Flash 都把 image token 直接拼进序列——[《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)；更细的视觉架构与训练设计见[《多模态：从视觉编码器到扩散模型》](/multimodal-from-vision-encoders-to-diffusion.html)；
-2. 输出侧：离散图像 token 的自回归步数与 KV、LM 内或旁路的 diffusion、解耦的理解 / 生成路径——[《自回归图像生成与统一模型》](/autoregressive-image-generation-and-unified-models.html)与[《多模态：从视觉编码器到扩散模型》](/multimodal-from-vision-encoders-to-diffusion.html)；语音 token 的生成成本——[《语音理解、语音生成与全双工》](/speech-understanding-generation-and-full-duplex.html)。
+1. 输入侧：vision encoder 加 connector 把图片变成 decoder 能处理的向量，再选一种注入方式——当作 token 拼进序列，或在 decoder 里插 cross-attention 层去读；并核算 image token 的 KV。2025 年之后发布的 Llama 4、Qwen3.5、DeepSeek-V4.1-Flash 都把 image token 直接拼进序列——[《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)；
+2. 输出侧：离散图像 token 的自回归步数与 KV、LM 内或旁路的 diffusion、解耦的理解 / 生成路径；语音 token 的生成成本。同一篇的输出侧一章给出各条路线的账。
 
 **对应的 config 字段**：
 
@@ -410,12 +410,12 @@ DeepSeek-V4 标称 1M 上下文，它的技术报告在 MRCR 检索任务上的�
 - QK-norm：[Qwen3 技术报告](https://arxiv.org/html/2505.09388)讨论其训练稳定作用，它怎样给 attention logit 设上界见[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)；
 - auxiliary-loss-free 负载均衡：出自 [DeepSeek-V3 技术报告](https://arxiv.org/html/2412.19437)，做法见[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html)；
 - 带约束的多条残差流（mHC）：[DeepSeek-V4 技术报告](https://arxiv.org/html/2606.19348v1)用它增强建模能力，对混合矩阵的约束是为了让信号跨层传播保持稳定，见[《从 GPT-2 到 Llama——五处改动与参数量》的「2026 年：残差流的条数与查表参数」一节](/gpt2-to-llama-five-changes-and-parameter-count.html#4-2026-年残差流的条数与查表参数)；
-- MuonClip：出自 [Kimi K2 技术报告](https://arxiv.org/html/2507.20534)，见预训练系列的[《训练配方与稳定性》](/pretraining-recipe-and-training-stability.html)；
+- MuonClip：出自 [Kimi K2 技术报告](https://arxiv.org/html/2507.20534)；
 - 浮点格式与低精度下的数值稳定性：见[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)。
 
-它们不都改变前向结构，但会影响训练与推理能否稳定运行；训练配方整体见预训练系列的[《训练配方与稳定性》](/pretraining-recipe-and-training-stability.html)。
+它们不都改变前向结构，但会影响训练与推理能否稳定运行。
 
-推理模型与 RL 后训练主要改变训练或后训练过程，不是本系列讨论的结构改动；详见[RL 后训练基础设施系列](/rl-post-training-infrastructure.html)与[后训练系列](/post-training-from-sft-to-verifiable-rewards.html)。
+推理模型与 RL 后训练主要改变训练或后训练过程，不是本系列讨论的结构改动。
 
 ## 六个数字：从结构到成本
 
@@ -466,7 +466,7 @@ flowchart TB
 - 每个 token 的 KV cache 占 128 KiB；如果它没有用 GQA，会是 512 KiB；
 - 在一张 H100 上，batch 为 1 的 decode 每步至少要 4.5–4.8 ms，因为要把约 15–16 GB 权重从 HBM 读一遍；要让 Tensor Core 忙起来，batch 得接近三百。
 
-这些推导在[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)与[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)里，方法是：给出公式、代入公开模型的真实超参数、得到数字，再解释这个数字对系统设计意味着什么。之后每个专项都只算自己相对这条基线的增量。一个 LLM 的成本由四组变量决定，多模态加第五组（训练侧的第六组在[预训练系列](/pretraining-from-tokenizer-to-training-recipe.html)）：
+这些推导在[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)与[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)里，方法是：给出公式、代入公开模型的真实超参数、得到数字，再解释这个数字对系统设计意味着什么。之后每个专项都只算自己相对这条基线的增量。一个 LLM 的成本由四组变量决定，多模态加第五组（训练侧还有第六组：数据量、步数与学习率等训练配方，不在本系列）：
 
 | 变量组 | 包括 | 在哪几篇 |
 |---|---|---|
@@ -599,7 +599,7 @@ Llama-3-8B / 70B、DeepSeek-V3、Mixtral 8x7B 与多模态模型贯穿其中。2
 
 ### 09. 多模态：vision encoder 的算量与 image token 的 KV 代价
 
-[《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)先算输入侧：图片经 vision encoder 与 connector 变成 token 后，encoder FLOPs、token 数与 decoder KV 各占多少；再看 cross-attention、M-RoPE、视频 / 音频输入与训练侧成本；2025 年之后 image token 直接拼进序列成为默认，1,024 个 image token 的 KV 在 DeepSeek-V4.1-Flash 里约 0.87 MiB。输出侧一章对照离散图像 token 自回归、diffusion、理解 / 生成路径解耦与语音生成，并只在论文或技术报告给出依据时量化每幅图的 decode steps 或每秒音频 token。完整机制见多模态系列的总纲[《多模态：从视觉编码器到扩散模型》](/multimodal-from-vision-encoders-to-diffusion.html)、[《语音理解、语音生成与全双工》](/speech-understanding-generation-and-full-duplex.html)和[《自回归图像生成与统一模型》](/autoregressive-image-generation-and-unified-models.html)。
+[《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)先算输入侧：图片经 vision encoder 与 connector 变成 token 后，encoder FLOPs、token 数与 decoder KV 各占多少；再看 cross-attention、M-RoPE、视频 / 音频输入与训练侧成本；2025 年之后 image token 直接拼进序列成为默认，1,024 个 image token 的 KV 在 DeepSeek-V4.1-Flash 里约 0.87 MiB。输出侧一章对照离散图像 token 自回归、diffusion、理解 / 生成路径解耦与语音生成，并只在论文或技术报告给出依据时量化每幅图的 decode steps 或每秒音频 token。各条路线的训练方法不在本系列。
 
 > **一张 1024×1024 的图片在 Qwen2-VL 里等于多少个 token？[^q13] 为什么"encoder 输出只有 21 MB"与"这张图在 decoder 里占 400 多 MB 显存"两句话同时成立？[^q14]**
 
@@ -617,7 +617,7 @@ Llama-3-8B / 70B、DeepSeek-V3、Mixtral 8x7B 与多模态模型贯穿其中。2
 - **4 位浮点**：E2M1 只能表示 0、0.5、1、1.5、2、3、4、6 这 8 个非负值，必须配分块缩放；MXFP4 每 32 个数一个缩放因子，平均 4.25 位，NVFP4 每 16 个数一个，平均 4.5 位。gpt-oss 用它发布权重，Nemotron 3 Super 用它预训练，DeepSeek-V4 对专家权重做量化感知训练。
 - **推理中的数值**：QK-norm、RMSNorm 的 $$\epsilon$$、两个 kernel 的差异该多大、非确定性。
 
-它是两条线的交接处：训练状态接到[预训练系列](/pretraining-from-tokenizer-to-training-recipe.html)与大规模训练系列，低比特表示接到[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html)系列的量化篇。
+它是两条线的交接处：训练状态的字节数决定训练时的显存，低比特表示决定推理时每步要读的字节。
 
 > **BF16 的相对精度只有 FP16 的 1/8，为什么它反而成了训练的默认格式？[^q15] 把它同时用在权重更新上会出什么问题？[^q16]**
 

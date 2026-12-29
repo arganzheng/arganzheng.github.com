@@ -11,7 +11,7 @@ date: 2026-04-08
 
 > **更新 @2026-12-08**：「草稿从哪里来」一节补上随检查点发布的专用草稿模块（DeepSeek 的 DSpark）。新增内容依据 DeepSeek-V4.1-Flash 论文（2026 年 9 月）与官方仓库，其余内容仍以发文时的版本为准。
 
-> **本篇在系列中的位置。** 现代 LLM 结构系列的第八篇。[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)算出 batch 小时 decode 受带宽限制、Tensor Core 大多空闲；[《MTP——改训练目标而不改主干的多 token 预测》](/multi-token-prediction-mtp.html)的 MTP 模块给了一个现成的草稿来源。本篇不改结构、不改数值格式，改的是解码流程：先猜几个 token，再用一次前向验证，输出分布严格不变。LoRA 不在本系列：参数高效微调的账在[《LoRA 专题》](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)。完整地图见[总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
+> **本篇在系列中的位置。** 现代 LLM 结构系列的第八篇。[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)算出 batch 小时 decode 受带宽限制、Tensor Core 大多空闲；[《MTP——改训练目标而不改主干的多 token 预测》](/multi-token-prediction-mtp.html)的 MTP 模块给了一个现成的草稿来源。本篇不改结构、不改数值格式，改的是解码流程：先猜几个 token，再用一次前向验证，输出分布严格不变。完整地图见[总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
 
 [《前向的算量与访存量》的「核心问题：batch 多大 decode 才 compute-bound」一章](/transformer-flops-bytes-and-roofline.html#七核心问题batch-多大-decode-才-compute-bound)算过 decode 的账：batch 为 $$B$$ 时权重 [GEMM](# "tip: general matrix multiply，通用矩阵乘法；这里指一层线性变换对应的那次矩阵乘")的算术强度约等于 $$B$$，距 H100 的 [ridge point](# "tip: Roofline 图上平台与斜线的交点：算术强度低于它时时间由访存带宽决定，高于它时由算力决定。H100 的 BF16 ridge point 是 989 TFLOPS ÷ 3.35 TB/s ≈ 295 FLOP/byte") 295 差两个数量级，每步时间被"把权重读一遍"钉在 4.8 ms 上，Tensor Core 几乎空转。[《MTP》的「当投机解码的 draft」一节](/multi-token-prediction-mtp.html#2-当投机解码的-draft)里，MTP 模块在训练时多预测一个 token，推理时可以丢掉——也可以留下来当"草稿"。本篇把这两件事接起来：**既然多算几行几乎不花时间，能不能先猜几个 token，再用一次前向把它们全部验证掉？**
 
@@ -258,7 +258,7 @@ Table: γ = 4、第 3 个草稿被拒绝时一轮验证的输入、判定与 KV 
 
 {% include anim.html name="speculative-decoding-draft-verify-and-payoff-reject-steps" title="γ = 4 一轮里逐个判定、x₃ 被拒后从残差分布重采样、KV 保留到位置 101 的逐步演示（词表缩小为 A、B、C 三个词）" %}
 
-服务框架里 KV 回退是移动游标、下一步覆盖作废的槽位，见[《大模型推理系统揭秘（07）：GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html)的「能不能少跑几轮模型？—— 投机解码」一章。
+服务框架里 KV 回退是移动游标、下一步覆盖作废的槽位，不需要真的清空显存。
 
 > [!NOTE] Java 经验参照：乐观锁的"先做、提交时校验、失败回退"
 > 用版本号做乐观锁时，线程先不加锁把活干完，提交时比对版本号，对不上就丢掉这次结果重来。投机解码对得上的有三处：先做便宜的假设性工作（起草），在一个提交点统一校验（一次验证前向），失败只回退到最后一个有效状态（KV 截断到被接受的前缀）；冲突率高时乐观锁反而更慢，对应接受率 $$\alpha$$ 低时草稿白做。对不上的有两处。其一，乐观锁的校验是确定性的相等比较，这里采样解码时是以概率 $$\min(1, p/q)$$ 接受，保证的是**输出分布**与不投机时相同，而不是与"不投机时本来会抽到的那个 token"相同（只有 greedy 解码才退化成相等比较）。其二，失败不是整体重做：被拒位置之前的草稿照常保留，被拒的位置由残差分布直接给出替代 token，每轮至少前进 1 个。
@@ -357,7 +357,7 @@ Table: 投机解码加速比随 batch 的变化
 
 最后一列按 60% [MFU](# "tip: Model FLOPs Utilization，模型算力利用率：实际用于模型计算的 FLOP/s 占硬件峰值算力的比例")折算实际可达算力（593 TFLOPS，有效 ridge 约 177，转折 batch 约 35；这一列的 $$T(B)$$、$$T(5B)$$ 也按 593 TFLOPS 重算，表中未列出）：$$B = 64$$ 时验证前向已进入计算区，加速比掉到 1.6；$$B = 128$$ 时低于 1。再算上真实系统里草稿模型在大 batch 下的开销、每轮调度与采样的固定成本、以及 $$\alpha$$ 在不同位置并不独立同分布，**"batch 64 时没有收益"** 是这条曲线的工程表述——精确的转折位置随模型、硬件、$$\gamma$$ 移动，但它的量级由 $$\text{ridge}/(\gamma + 1)$$ 决定。
 
-另一种常见的 decode 加速——weight-only 量化（把 BF16 权重压成 INT4，字节数降到四分之一；原理与方法在算法地图的[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html)）——与本章的数字画在同一条 $$T(m)$$ 曲线上（对数坐标）：量化把 memory-bound 的平台**向下**移，投机解码把工作点**向右**推，两者的收益都止于平台与斜线的交点：
+另一种常见的 decode 加速——weight-only 量化（把 BF16 权重压成 INT4，字节数降到四分之一）——与本章的数字画在同一条 $$T(m)$$ 曲线上（对数坐标）：量化把 memory-bound 的平台**向下**移，投机解码把工作点**向右**推，两者的收益都止于平台与斜线的交点：
 
 ![Llama-3-8B 在 H100 上的 T(m) 曲线：BF16 与 W4A16 两条平台、共同的 compute 斜线，量化下移平台、投机右移工作点](/img/in-post/quantization-speculative-decoding-and-lora-time-model.svg)
 
@@ -415,7 +415,7 @@ flowchart TB
 
 ### 1. 脚本新增的函数
 
-延续贯穿全系列的 `llm_cost.py`，本篇新增 `roofline_step_time`（第二章的时间模型）与 `speculative_speedup`。配套仓库里这一版脚本（`llm_cost_07_quant_specdec_lora.py`）还带着 weight-only 量化字节数与 LoRA 参数量两组函数——它们原来与投机解码同在一篇，现在分别归入算法地图的[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html)与[《LoRA 专题》](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)；脚本原样保留以便独立运行与对照输出，下面只讲投机解码那一组。前几篇用到的 `param_count`、`forward_flops_per_token`、`kv_bytes_per_token` 同样重给 dense 版本（MLA 的版本在[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html#八实践给-llm_costpy-加上-kv-cache)，MoE 的版本在[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html#九实践llm_costpy-的-moe-支持)）。
+延续贯穿全系列的 `llm_cost.py`，本篇新增 `roofline_step_time`（第二章的时间模型）与 `speculative_speedup`。配套仓库里这一版脚本（`llm_cost_07_quant_specdec_lora.py`）还带着 weight-only 量化字节数与 LoRA 参数量两组函数，与本篇无关；下面只讲投机解码那一组。前几篇用到的 `param_count`、`forward_flops_per_token`、`kv_bytes_per_token` 同样重给 dense 版本（MLA 的版本在[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html#八实践给-llm_costpy-加上-kv-cache)，MoE 的版本在[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html#九实践llm_costpy-的-moe-支持)）。
 
 ```python title="llm_cost.py：时间模型与投机解码（脚本里同时带量化与 LoRA 两组函数）"
 from dataclasses import dataclass
@@ -587,7 +587,7 @@ Table: 投机解码的正确性、收益与边界
 
 Table: 本篇的数字：投机解码在三个模型上的账
 
-本篇只算了投机解码的账。怎么把接受率提上去（草稿的训练目标是蒸馏）、Medusa / EAGLE 的草稿各看到了什么、树状草稿怎么一次验证多条路径、何时投机反而变慢，在《高效推理与压缩》系列的[《投机解码：草稿、接受率与树》](/speculative-decoding-drafters-acceptance-and-trees.html)展开。[《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)把输入从 token 换成图片：vision encoder 与 connector 加在哪里、一张图变成多少 token、这些 token 在 decoder 里占多少 KV。
+本篇只算了投机解码的账，草稿模型怎样训练、怎样把接受率提上去属于算法侧，不在本系列。[《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)把输入从 token 换成图片：vision encoder 与 connector 加在哪里、一张图变成多少 token、这些 token 在 decoder 里占多少 KV。
 
 配套代码：[`transformer-and-llm/llm_cost_07_quant_specdec_lora.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/llm_cost_07_quant_specdec_lora.py)。
 

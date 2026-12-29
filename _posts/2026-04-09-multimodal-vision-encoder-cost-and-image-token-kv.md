@@ -11,7 +11,7 @@ date: 2026-04-09
 
 > **更新 @2026-12-08**：第五章新增「2025 年之后：image token 直接进序列成为默认」一节。新增内容依据 Llama 4（2025 年 4 月）、Qwen3.5（2026 年 2 月）与 DeepSeek-V4.1-Flash（2026 年 9 月）的官方配置与论文，其余内容仍以发文时的版本为准。
 
-> **本篇在系列中的位置。** 现代 LLM 结构系列的第九篇。前面讲的都是文本模型的部件与成本，本篇先算输入侧的 vision encoder、connector、image token 与 KV，再看输出侧的离散图像自回归、diffusion、解耦生成和语音 token 成本。本篇只算账；视觉编码、语音、扩散模型与自回归图像生成的完整机制，见算法地图的[《多模态》系列](/multimodal-from-vision-encoders-to-diffusion.html)。完整地图见[总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
+> **本篇在系列中的位置。** 现代 LLM 结构系列的第九篇。前面讲的都是文本模型的部件与成本，本篇先算输入侧的 vision encoder、connector、image token 与 KV，再看输出侧的离散图像自回归、diffusion、解耦生成和语音 token 成本。本篇只算账，用到的机制就地讲最小集。完整地图见[总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
 
 前八篇讨论的模型只有一种输入：token id。它查一张 embedding 表得到向量，然后进入 decoder。这个前提决定了前面所有的账——参数量、FLOPs、KV cache——都只与 token 数有关，而 token 数由 tokenizer 决定。
 
@@ -103,7 +103,7 @@ flowchart TB
 - **image token 的 KV**：每个 image token 在每一层留下一份 K、V，decode 的每一步都要读，请求结束才释放——图片长期占用的显存在这里。见[第四章](#四image-token-在-decoder-里真正的账)。
 - **另一条路线（虚线）**：不把图片塞进序列，而是在 decoder 的部分层里加 cross-attention，让文字 token 去「查」图片特征——图片不占序列位置、不占主 KV，代价是多出一组 cross-attention 参数。见[第五章](#五另一条路线cross-attention-注入)。
 
-VLM 的结构选择（connector 有几种、注入方式怎么选、动态分辨率怎么做）与训练配方，在《多模态》系列的[《VLM 的结构（下）：connector、注入方式与分辨率策略》](/vlm-architecture-connectors-injection-and-dynamic-resolution.html)、[《VLM 的训练：数据、阶段与评测》](/vlm-training-recipe-data-stages-and-evaluation.html)展开；本篇只在上面这条链路上**算账**——因为对 Infra 来说，"图片贵在哪"决定了显存怎么分、批怎么组。
+VLM 的结构选择（connector 有几种、注入方式怎么选、动态分辨率怎么做）与训练配方决定效果，本篇不讨论；本篇只在上面这条链路上**算账**——因为对 Infra 来说，"图片贵在哪"决定了显存怎么分、批怎么组。
 
 ### 1. 一张 1024² 的图在 LLM 里值多少 token、占多少显存
 
@@ -225,7 +225,7 @@ Table: 四个 vision encoder 的参数量与 FLOPs
 
 Table: 四个模型的分辨率策略与 patch 数范围
 
-固定分辨率简单但浪费：一张 4K 截图缩到 336² 什么字都看不清。tile 方案让 encoder 每次只处理固定形状（对 kernel 和 batch 友好），代价是 tile 之间在 encoder 里通常没有 attention（InternVL 各 tile 独立过 ViT；Llama-3.2 例外，它把 4 个 tile 拼成一个 6404 长的序列，局部层和全局层都在整个序列上做 attention），tile 边界上的物体要靠 decoder 自己拼回去。原生动态分辨率最灵活，但 $$n_p$$ 可以相差三个数量级，encoder 的 FLOPs 与后面 decoder 的账都随之剧烈变化——系统必须按图片尺寸而不是"图片张数"来预算。三种策略各在什么任务上效果如何、怎么选，是《多模态》系列[《VLM 的结构（下）：connector、注入方式与分辨率策略》](/vlm-architecture-connectors-injection-and-dynamic-resolution.html)的内容；本篇只取它们决定的 $$n_p$$。
+固定分辨率简单但浪费：一张 4K 截图缩到 336² 什么字都看不清。tile 方案让 encoder 每次只处理固定形状（对 kernel 和 batch 友好），代价是 tile 之间在 encoder 里通常没有 attention（InternVL 各 tile 独立过 ViT；Llama-3.2 例外，它把 4 个 tile 拼成一个 6404 长的序列，局部层和全局层都在整个序列上做 attention），tile 边界上的物体要靠 decoder 自己拼回去。原生动态分辨率最灵活，但 $$n_p$$ 可以相差三个数量级，encoder 的 FLOPs 与后面 decoder 的账都随之剧烈变化——系统必须按图片尺寸而不是"图片张数"来预算。三种策略各在什么任务上效果更好是算法侧的选择，本篇只取它们决定的 $$n_p$$。
 
 ## 三、connector：谁决定 image token 数
 
@@ -241,7 +241,7 @@ encoder 输出 $$n_p$$ 个 $$d_{vit}$$ 维向量，decoder 需要 $$n_{img}$$ �
 
 Table: 三类 connector 的做法、token 数与参数量
 
-第一类把 token 数的决定权完全交给 encoder；第二类给一个固定的压缩比；第三类把 token 数固定下来，与图片分辨率脱钩。压缩比与效果的关系（4× 几乎无损、16× 在 OCR 上开始掉）同样在《VLM 的结构（下）》的[「connector：从编码器空间到 LLM 空间」一章](/vlm-architecture-connectors-injection-and-dynamic-resolution.html#二connector从编码器空间到-llm-空间)；这里只算每类给出的 $$n_{img}$$ 与参数量。
+第一类把 token 数的决定权完全交给 encoder；第二类给一个固定的压缩比；第三类把 token 数固定下来，与图片分辨率脱钩。压缩比越大效果损失越大：4× 几乎无损，16× 在 OCR 上开始掉。这里只算每类给出的 $$n_{img}$$ 与参数量。
 
 ### 2. 2×2 merge 的精确布局
 
@@ -528,8 +528,6 @@ $$
 ### 3. 语音生成：Thinker、Talker 与声码器
 
 [Qwen2.5-Omni 技术报告](https://arxiv.org/html/2503.20215v1)的 Thinker-Talker 架构由 Thinker 生成文本与高层表示，Talker 以自回归方式生成语音 token，再由滑窗 [DiT](# "tip: Diffusion Transformer，用 Transformer 做去噪网络的扩散模型") 解码为音频波形。生成侧至少包含文本 / 语音 token 的自回归步，以及把 token 转成波形的声学模型计算；报告未提供可用于所有音频长度的统一 tokens-per-second 或 forward-passes-per-second 数字，因此这里不报固定秒级成本。具体服务应以实际 Talker token 序列、声码器窗口与实时率测量。
-
-更完整的输入、输出与训练路线见[《多模态：从视觉编码器到扩散模型》](/multimodal-from-vision-encoders-to-diffusion.html)、[《语音理解、生成与全双工》](/speech-understanding-generation-and-full-duplex.html)和[《自回归图像生成与统一模型》](/autoregressive-image-generation-and-unified-models.html)。
 
 ## 九、训练侧的账
 

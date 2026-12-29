@@ -883,7 +883,7 @@ flowchart LR
 
 ### 3. 量化：字节数减半
 
-KV cache 公式还留有一个与结构正交的变量 `bytes/elem`：从 BF16 的 2 字节降到 FP8 / INT8 的 1 字节，数据部分减半，另加 scale 等元数据。这里把它当容量因子；K / V 的量化粒度、误差与 kernel 配合，在算法地图[《高效推理与压缩（05）：KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html)集中讨论。
+KV cache 公式还留有一个与结构正交的变量 `bytes/elem`：从 BF16 的 2 字节降到 FP8 / INT8 的 1 字节，数据部分减半，另加 scale 等元数据。这里只把它当容量因子；K / V 按什么粒度量化、误差多大、kernel 怎样配合，属于推理侧的压缩方法，本系列不展开。
 
 2026 年的模型把这个变量从部署时的选择变成了结构的一部分：DeepSeek-V4 训练和发布时 KV 就是 FP8（RoPE 的 64 维保留 BF16），DeepSeek-V4.1-Flash 进一步用 4 位浮点存全局 KV，并在训练时做量化感知（[第五章](#五沿序列方向压缩deepseek-v4-的-csa-与-hca)）。
 

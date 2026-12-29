@@ -11,7 +11,7 @@ date: 2026-04-10
 
 > **更新 @2026-12-08**：第七章新增「从 FP8 到 4 位浮点：E2M1、MXFP4 与 NVFP4」一节，格式表补 E2M1。新增内容依据 OCP Microscaling 规范、gpt-oss 模型卡（2025 年 8 月）、NVFP4 预训练论文（2025 年 9 月）与 DeepSeek-V4 技术报告（2026 年 4 月），其余内容仍以发文时的版本为准。
 
-> **本篇在系列中的位置。** 现代 LLM 结构系列的最后一篇。前面所有的字节数都默认每个数 2 字节，本篇讲这 2 字节里存了什么、换成 FP16 / FP8 会在哪里出数值问题、混合精度训练为什么能工作。它是两条线的交接处：训练状态的字节数接到[《预训练》](/pretraining-from-tokenizer-to-training-recipe.html)与[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)；把权重、激活与 KV 压到更少的位（量化）从算法地图《高效推理与压缩》的[《训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)讲起。完整地图见[总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
+> **本篇在系列中的位置。** 现代 LLM 结构系列的最后一篇。前面所有的字节数都默认每个数 2 字节，本篇讲这 2 字节里存了什么、换成 FP16 / FP8 会在哪里出数值问题、混合精度训练为什么能工作。它是两条线的交接处：训练状态的字节数决定训练时的显存，把权重、激活与 KV 压到更少的位（量化）决定推理时每步要读的字节；本篇讲前者，后者只讲到格式为止。完整地图见[总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
 
 《Transformer 原理与实现》的[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)里的 `train.py` 有两行一直没解释：`torch.amp.autocast(dtype=bfloat16)` 与 `GradScaler(enabled=(dtype == "float16"))`——为什么训练要用两种精度、为什么 fp16 需要一个放大器而 bf16 不需要。前面几篇又算了大量的字节数：Llama-3-8B 的权重 16.06 GB、KV cache 每 token 128 KiB、decode 一步至少搬 16 GB，全都默认"每个数占 2 字节"，也就是 BF16。这一篇把镜头再推近一层，从"每个数占几个字节"进入"这几个字节里到底存了什么"，回答一个在训练和推理系统里都绕不开的问题：
 
@@ -213,7 +213,7 @@ Table: 常见浮点与整数格式的位分配、范围与精度
 - **TF32** 不是一种内存格式。它是 Ampere 起 Tensor Core 接受 FP32 输入时在**乘法器入口**做的截断：把 23 位尾数截成 10 位（与 FP16 同精度），指数保留 8 位（与 FP32 同范围），乘积再用 FP32 累加。张量在显存里仍然是 32 位、4 字节，`torch.float32` 的 dtype 不变；开关是 `torch.backends.cuda.matmul.allow_tf32` 或 `torch.set_float32_matmul_precision("high")`。这意味着"FP32 [GEMM](# "tip: general matrix multiply，通用矩阵乘，C = A × B；线性层、attention 的投影都是它")"在默认开启 TF32 的框架里，输入精度其实只有 $$2^{-10}$$。
 - **E4M3** 是 FP8 的"精度型"变体，但它偏离了 IEEE 惯例：指数全 1 不再保留给 inf，$$S.1111.110$$ 是合法的最大数 $$1.75 \times 2^{8} = 448$$，只有 $$S.1111.111$$ 一个编码（两个符号）留给 NaN。没有 inf 意味着溢出会被饱和（saturate）成 448 或直接变 NaN，取决于转换指令的模式。PyTorch 中的 dtype 名 `float8_e4m3fn` 里的 "fn" 就是 finite + NaN-only 的意思。
 - **E5M2** 是 FP8 的"范围型"变体，与 FP16 共享指数结构（bias 15），可以看作 FP16 砍掉 8 位尾数，保留 IEEE 的 inf/NaN 约定：最大值 $$1.75 \times 2^{15} = 57344$$，最小正规数与 FP16 同为 $$6.1 \times 10^{-5}$$。它只有 3 位有效数字（含隐含位），$$\varepsilon = 0.25$$。
-- **INT8 / INT4** 不是浮点，没有指数，所有可表示数等距分布。它们必须搭配一个（通常是 FP16/FP32 的）缩放因子 scale 才能表示实数，这个 scale 的粒度问题在[第七章](#七fp8-训练)和算法地图《高效推理与压缩》的[《训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)里展开。
+- **INT8 / INT4** 不是浮点，没有指数，所有可表示数等距分布。它们必须搭配一个（通常是 FP16/FP32 的）缩放因子 scale 才能表示实数，这个 scale 的粒度问题在[第七章](#七fp8-训练)展开。
 
 ### 3. 一个直观的比较
 
@@ -560,7 +560,7 @@ flowchart TB
 
 DeepSeek-V3 对激活使用 $$1 \times 128$$、对权重使用 $$128 \times 128$$ 的 scale 粒度，并每 128 个归约元素把部分和提升到 FP32。这里关注的是[第五章](#五累加精度为什么-tensor-core-用-fp32-累加器)解释的**累加误差控制**：块内有限精度的部分和不能一直累加下去，必须及时转入 FP32。
 
-“为何缩小 scale 的作用范围、如何隔离离群值、沿 k 变化的 scale 为何要在累加中途乘回”属于量化问题，完整推导和对齐表在算法地图《高效推理与压缩》的[《训练后量化：误差模型、GPTQ、AWQ 与旋转》的「激活量化与离群值」一章](/post-training-quantization-gptq-awq-and-rotation.html#七激活量化与离群值)。分块量化同样可以服务训练，并非量化只发生在训练完成之后。
+“为何缩小 scale 的作用范围、如何隔离离群值、沿 k 变化的 scale 为何要在累加中途乘回”属于量化问题：一个 scale 管的数越多，一个离群值就会拖低越多数的精度，所以要把作用范围缩小；scale 沿 k 变化后不能再提到累加外面，只能逐块乘回。分块量化同样可以服务训练，并非量化只发生在训练完成之后。
 
 ### 4. 从 FP8 到 4 位浮点：E2M1、MXFP4 与 NVFP4
 
@@ -1091,7 +1091,7 @@ Table: 本篇数字汇总：三个模型的权重与训练状态
 - BF16 累加 $$k = 4096$$ 的相对噪声：估计 $$2^{-8} \times \sqrt{4096} = 0.25$$，高斯输入实测 $$7.2 \times 10^{-2}$$；4096 个 1.0 同号相加得 256。不可用；
 - FP32 累加 $$k = 4096$$ 的相对噪声：估计 $$2^{-24} \times 64 \approx 4 \times 10^{-6}$$，可忽略。
 
-正文到此结束。往下有两条路：把权重、激活与 KV 压到比 BF16 更少的位——scale 的粒度、校准、GPTQ（逐层用二阶信息补偿误差的训练后权重量化方法） / AWQ 与 FP8 推理量化——从算法地图《高效推理与压缩》的[《训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)讲起；本篇的训练状态字节数接到[《预训练：从 tokenizer 到训练配方》](/pretraining-from-tokenizer-to-training-recipe.html)与[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)。[《系列总结与通关自测》](/transformer-and-llm-series-recap-and-self-test.html)把十篇压成一张「问题 → 结论 → 必记数字」的表。
+正文到此结束。[《系列总结与通关自测》](/transformer-and-llm-series-recap-and-self-test.html)把十篇压成一张「问题 → 结论 → 必记数字」的表。
 
 配套代码：第九章的四段实验分别是 [`fp_formats.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/fp_formats.py)、[`bf16_update_swallowed.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/bf16_update_swallowed.py)、[`gemm_error_vs_k.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/gemm_error_vs_k.py) 与 [`llm_cost_06_dtype_state.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/llm_cost_06_dtype_state.py)。
 

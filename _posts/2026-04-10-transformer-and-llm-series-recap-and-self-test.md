@@ -11,7 +11,7 @@ updated: 2026-12-08
 
 > **更新 @2026-12-08**：总览表与逐篇回顾补上各篇新增的 2025–2026 年内容（DSA、CSA / HCA、NoPE 交错、DeepSeek-V3 之后的 MoE、4 位浮点、多条残差流与 n-gram 查表参数），「下一步」一章改写了线性 attention 与 SSM 那一条。
 
-十篇正文从 GPT-2 到今天的模型，回答现代 LLM 改了什么、为什么、花了什么：[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)先读 Llama / DeepSeek / VLM 的真实配置并数出参数量，[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)把参数量换成算量、字节与时间（后面所有专项共用的尺子），其余八篇再逐项展开位置外推、attention 与 KV、长上下文结构、MoE、MTP、投机解码、多模态与浮点格式。量化与 LoRA 不在本系列，分别见算法地图的[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html)与[《LoRA 专题》](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)。完整路线见[系列总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
+十篇正文从 GPT-2 到今天的模型，回答现代 LLM 改了什么、为什么、花了什么：[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)先读 Llama / DeepSeek / VLM 的真实配置并数出参数量，[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)把参数量换成算量、字节与时间（后面所有专项共用的尺子），其余八篇再逐项展开位置外推、attention 与 KV、长上下文结构、MoE、MTP、投机解码、多模态与浮点格式。量化与 LoRA 不在本系列。完整路线见[系列总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
 
 本文不讲新内容，做三件事：把十篇正文压成一张表并逐篇回顾，把贯穿全系列的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十篇能不能连起来用"。
 
@@ -368,7 +368,7 @@ Table: 本文的章节安排
 4. [《位置编码与外推》](/positional-encoding-and-long-context.html)决定 $$s$$ 能不能变大，成本决定它该不该变大。
 5. 《多模态：vision encoder 的算量与 image token 的 KV 代价》说明多模态请求的 KV 由分辨率而非文本长度决定：一张图等于 1369 个 token 的 KV，比 encoder 输出大 20 倍，且方差远大于文本。
 
-KV 量化把 bytes/elem 从 2 减到 1，属于《高效推理与压缩》的[《KV cache 压缩：量化、驱逐与稀疏 attention》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html)。
+KV 量化把 bytes/elem 从 2 减到 1，它与结构正交，不在本系列。
 
 这条线的落点是容量规划：$$B \times s \le$$ 显存预算 / 每 token KV，显存填满时吞吐与上下文长度成反比，长上下文贵的原因不在调度，在 HBM 字节数。
 
@@ -394,7 +394,7 @@ Table: "参数量"在各篇里被拆成的几个数
 - 《Attention 变体与 KV cache》里 V3 的 KV 可用 FP8 存成 34.3 KiB。
 - 《MoE 的路由、激活参数量与通信形态》的 dispatch 用 FP8、combine 用 BF16。
 
-《浮点格式、数值稳定性与混合精度》解释这些选择：指数位定范围、尾数位定精度；常见分工是 E4M3 存权重与激活、E5M2 存梯度，V3 全部用 E4M3；V3 的 128 分块与每 128 项提升 FP32 累加是同一个设计。scale 的粒度怎样决定一个离群值拖累多少邻居、FP8 为什么比 INT8 对离群值宽容，属于推理量化，在《高效推理与压缩》的[《训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)。
+《浮点格式、数值稳定性与混合精度》解释这些选择：指数位定范围、尾数位定精度；常见分工是 E4M3 存权重与激活、E5M2 存梯度，V3 全部用 E4M3；V3 的 128 分块与每 128 项提升 FP32 累加是同一个设计。一个 scale 管的数越多，一个离群值拖累的邻居就越多；FP8 有指数位，可表示数在 0 附近更密，所以比等距的 INT8 对离群值宽容。
 
 "数值决定结构细节"的例子有三个：QK-norm 给 attention logit 加上界、《位置编码与外推》里 YaRN 的 attention 温度、《Attention 变体与 KV cache》里 MLA 的 nope / rope 两段数值范围不同、KV 量化时要分开处理。
 
@@ -435,9 +435,9 @@ flowchart TB
 |---|---|---|
 | 算术强度与 Roofline | 《前向的算量与访存量》<br/>《Attention 变体与 KV cache》<br/>《长上下文的成本与结构手段》<br/>《MoE 的路由、激活参数量与通信形态》<br/>《投机解码——草稿、验证与收益条件》<br/>《多模态：vision encoder 的算量与 image token 的 KV 代价》 | 《前向的算量与访存量》建通用模型，其余分别改变 KV、长度、专家、算法或图像变量 |
 | KV cache | 《Attention 变体与 KV cache》<br/>《长上下文的成本与结构手段》<br/>《多模态：vision encoder 的算量与 image token 的 KV 代价》<br/>《浮点格式、数值稳定性与混合精度》 | 表示宽度、保留长度、image token、存储位宽是不同变量 |
-| 参数量 | 《从 GPT-2 到 Llama——五处改动与参数量》<br/>《前向的算量与访存量》<br/>《MoE 的路由、激活参数量与通信形态》 | 总参数、激活参数、GEMM 参数不是一个数（可训练参数见《LoRA 专题》） |
-| 数值与量化 | 《浮点格式、数值稳定性与混合精度》<br/>→《高效推理与压缩》的《训练后量化：误差模型、GPTQ、AWQ 与旋转》 | 先范围 / 精度 / 累加，再 scale 粒度 / 校准 / 压缩 |
-| 训练状态 | 《浮点格式、数值稳定性与混合精度》<br/>→《LoRA 专题》的[《低秩假设：为什么两个瘦矩阵够用，以及它省了哪几本账》](/lora-low-rank-hypothesis-gradients-and-accounts.html) | 前者算全量 16 B/参数，后者区分冻结底座与可训练低秩参数 |
+| 参数量 | 《从 GPT-2 到 Llama——五处改动与参数量》<br/>《前向的算量与访存量》<br/>《MoE 的路由、激活参数量与通信形态》 | 总参数、激活参数、GEMM 参数不是一个数 |
+| 数值与量化 | 《浮点格式、数值稳定性与混合精度》 | 先看范围与精度，再看累加误差与 scale 粒度 |
+| 训练状态 | 《浮点格式、数值稳定性与混合精度》 | 全量训练 16 B/参数；冻结底座时，只有可训练的低秩参数付这 16 B |
 | 位置与长度 | 《位置编码与外推》<br/>《Attention 变体与 KV cache》<br/>《长上下文的成本与结构手段》<br/>《多模态：vision encoder 的算量与 image token 的 KV 代价》 | 依次是位置外推、MLA 解耦 RoPE、长度的成本、扩展到 M-RoPE |
 
 Table: 跨篇概念的正确阅读入口
@@ -459,7 +459,7 @@ Table: 跨篇概念的正确阅读入口
 | 投机解码总是加速 | 验证 γ+1 个 token 只在 $$B(\gamma+1) \lesssim \text{ridge}$$ 时免费 | 转折 batch ≈ ridge/(γ+1) ≈ 60，之后加速比下降、大 batch 下低于 1 | [《投机解码——草稿、验证与收益条件》](/speculative-decoding-draft-verify-and-payoff.html) |
 | 多模态的成本在 vision encoder | encoder 一次性 12 ms、输出用完即弃 | 贵的是 image token 的 KV，是 encoder 输出的 20 倍且活到请求结束 | [《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html) |
 | BF16 精度低，训练应该用 FP16 | FP16 范围窄，小梯度下溢，要 loss scaling | 深度学习选范围不选精度；BF16 + FP32 master weights | [《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html) |
-| 权重量化让模型全面加速 | prefill 是 compute-bound，反量化是纯开销 | W4A16 只在 decode 且 $$B \lesssim \text{ridge}/4$$ 时兑现；W8A8 才对 prefill 有效 | 《高效推理与压缩》的[《训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html) |
+| 权重量化让模型全面加速 | prefill 是 compute-bound，反量化是纯开销 | W4A16 只在 decode 且 $$B \lesssim \text{ridge}/4$$ 时兑现；W8A8 才对 prefill 有效 | 《前向的算量与访存量》 |
 
 Table: 常见误区与正确说法
 
@@ -578,7 +578,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   - 《高效推理与压缩》的[《训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)：INT4 g128 实为 4.25 bit，权重 4.27 GB，剩约 75.7 GB。若 embedding 与 lm_head 保留 BF16，是层内 6.98B × 4.25 bit ≈ 3.7 GB 加两张表 2.1 GB，约 5.8 GB。
+   - 权重量化：INT4 g128 实为 4.25 bit，权重 4.27 GB，剩约 75.7 GB。若 embedding 与 lm_head 保留 BF16，是层内 6.98B × 4.25 bit ≈ 3.7 GB 加两张表 2.1 GB，约 5.8 GB。
    - [《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)：BF16 KV 128 KiB/token，75.7 GB 约放 58 万 token，128K 可放 4 条；FP8 KV 64 KiB，约 115 万 token，8 条。
    - 对照[《长上下文的成本与结构手段》](/long-context-cost-and-structural-remedies.html)里 BF16 权重下剩的约 64 GB（8K 放 59 条，约 48 万 token；128K 放 3 条）：量化权重只把 KV 容量提高不到两成，量化 KV 才是翻倍。
 
@@ -598,7 +598,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   - 《高效推理与压缩》的[《训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)：INT4（4.25 bit）让每次前向的下界降到 1.27 ms。
+   - 权重量化：INT4（4.25 bit）让每次前向的下界降到 1.27 ms。
    - [《投机解码——草稿、验证与收益条件》](/speculative-decoding-draft-verify-and-payoff.html)：一轮产出 3.36 个 token、成本 1.4 次前向。两者相乘，每 token 约 $$1.27 \times 1.4 / 3.36 \approx 0.53$$ ms、约 1900 token/s。
    - [《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)的 Roofline：验证的 $$\gamma + 1 = 5$$ 行乘 INT4 的 4 倍强度，权重 GEMM 过 ridge 的 batch 是 $$295 / (4 \times 5) \approx 15$$。两个方法兑现的是同一份空转算力，叠加后收益区间缩得更窄。
 
@@ -620,7 +620,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   - 《LoRA 专题》的[《低秩假设：为什么两个瘦矩阵够用，以及它省了哪几本账》](/lora-low-rank-hypothesis-gradients-and-accounts.html)：冻结 BF16 底座 15.2 GB + LoRA 状态（16 B/参数只作用在几十 M 上）不到 1 GB。
+   - LoRA：冻结 BF16 底座 15.2 GB + LoRA 状态（16 B/参数只作用在几十 M 上）不到 1 GB。
    - [《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)：冻结 ViT 只省 9 GB 状态，主要省的是 ViT 前向 5476 个 patch × 32 层约 10 GB 的激活值，反向到 connector 就停。
    - [《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)：全量 16 B/参数是 122 GB 的对照。
    - 这张图变成 1369 个 token，进入 decoder 后与文本同价——激活值随序列长度线性增长，且同一 batch 里 144 与 5476 并存，打包要按 token 数装箱。

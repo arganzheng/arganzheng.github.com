@@ -1083,7 +1083,7 @@ if __name__ == "__main__":
 - 期望激活专家数 $$B = 32$$ 时 163.3、$$B = 128$$ 时 251.6，与[第四章](#四decode-的访存形态稀疏收益随-batch-减弱)的表一致；
 - all-to-all 每 token 每层 168 KiB（DeepSeek-V3）、32 KiB（Mixtral，top-2、$$d = 4096$$、dispatch 与 combine 都按 BF16）。
 
-[《投机解码——草稿、验证与收益条件》](/speculative-decoding-draft-verify-and-payoff.html)会在这个脚本上加投机解码的期望加速比，[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)加 dtype 字节表与训练状态显存；量化与 LoRA 的列在算法地图的[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html)与[《LoRA 专题》](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)。
+[《投机解码——草稿、验证与收益条件》](/speculative-decoding-draft-verify-and-payoff.html)会在这个脚本上加投机解码的期望加速比，[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)加 dtype 字节表与训练状态显存。
 
 ## 十、本文小结
 
