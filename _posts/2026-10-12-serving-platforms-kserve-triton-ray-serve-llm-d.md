@@ -11,7 +11,7 @@ date: 2026-10-12
 
 一个常见的事故是这样的：某个 70B 模型的推理服务用 Deployment 部署了 2 个副本，每个副本 TP=4 占一台 4 卡机器，HPA 按 CPU 利用率 70% 扩容。晚高峰到来，用户侧 TTFT 从 1 秒涨到 20 秒，`kubectl get hpa` 却显示 CPU 只有 12%——vLLM 的 CPU 几乎全在等 GPU，KV cache 早已占满、几百个请求在引擎内部的等待队列里排队，而 K8s 对此一无所知。值班同学手动把副本改成 6，新 Pod 调度、拉镜像、从对象存储拉 140 GB 权重、加载到显存、做 CUDA graph 捕获，8 分钟后第一个新副本才开始接流量，此时高峰已经过去一半。第二天有人把副本常驻改成 6，于是 16 张 H100 在高峰之外的 20 多个小时里几乎空转。
 
-这个故事里的每一个环节都是 Serving 平台要解决的问题：一个副本是几个 Pod、副本的就绪要等多久、用什么指标判断"满了"、多久之前触发扩容、扩多少、空闲时缩到几个。资源层把 GPU、网络、存储组织成了可调度的池子，从本篇起进入交付层——把一个能跑的引擎进程包装成一个有形态、能扩缩、能升级的**服务**。
+这个故事里的每一个环节都是 Serving 平台要解决的问题：一个副本是几个 Pod、副本的就绪要等多久、用什么指标判断"满了"、多久之前触发扩容、扩多少、空闲时缩到几个。前一个系列[《集群与资源》](/gpu-cluster-and-resources.html)把 GPU、网络、存储组织成了可调度的池子，本篇在它上面做下一步：把一个能跑的引擎进程包装成一个有形态、能扩缩、能升级的**服务**。
 
 这一层的开源组件很多，定位各不相同：
 
@@ -108,7 +108,7 @@ flowchart TB
 
 ### 3. 平台的机制
 
-![交付层的控制面、副本形态与扩缩容回路](/img/in-post/serving-platforms-delivery-layer.svg)
+![Serving 平台的控制面、副本形态与扩缩容回路](/img/in-post/serving-platforms-delivery-layer.svg)
 
 **说明**：
 
@@ -144,7 +144,7 @@ Table: Serving 平台组件按层次的定位
 
 ### 4. 一个副本从部署到接流量，各处出现了什么
 
-进入交付层，要先把"副本"这个词拆开。一个推理副本不是一个 Pod，也不只是"显存里的一份权重"——它是下面这十样东西同时就位的状态，而它们的寿命决定了扩缩容能做到多快。
+讲扩缩容之前，要先把"副本"这个词拆开。一个推理副本不是一个 Pod，也不只是"显存里的一份权重"——它是下面这十样东西同时就位的状态，而它们的寿命决定了扩缩容能做到多快。
 
 | 对象 | 谁创建 | 住在哪里 | 活多久 |
 |---|---|---|---|
@@ -820,7 +820,7 @@ RayService 适合的场景：Python 逻辑重、多阶段、需要在阶段之�
 | 类别 | 内容 |
 |---|---|
 | CRD | InferencePool（GIE）；InferenceObjective、InferenceModelRewrite（llm-d-router） |
-| Router Helm | `oci://ghcr.io/llm-d/charts/llm-d-router-standalone`：InferencePool + EPP + 同 Pod 的 Envoy sidecar，不需要 K8s Gateway<br/>`oci://ghcr.io/llm-d/charts/llm-d-router-gateway`：EPP + InferencePool，接已有 Gateway（Istio、AgentGateway、Envoy AI Gateway、GKE 等）<br/>（chart 当前由 GIE 仓库发布，未来迁到 llm-d） |
+| Router Helm | `oci://ghcr.io/llm-d/charts/llm-d-router-standalone`：InferencePool + EPP + 同 Pod 的 Envoy sidecar，不需要 K8s Gateway<br/>`oci://ghcr.io/llm-d/charts/llm-d-router-gateway`：EPP + InferencePool，接已有 Gateway（Istio、AgentGateway、Envoy AI Gateway（现名 Agent Router）、GKE 等）<br/>（chart 当前由 GIE 仓库发布，未来迁到 llm-d） |
 | 镜像 | `ghcr.io/llm-d/llm-d-router-endpoint-picker`（EPP）、`llm-d-router-disagg-sidecar`、`latency-training/prediction-server` |
 | Model Server | 推荐上游镜像 `vllm/vllm-openai`；llm-d 自建 `llm-d-cuda` / `llm-d-aws` / `llm-d-rocm` 等含未合入补丁（EFA、DeepEP…） |
 | 部署方式 | Kustomize：`guides/recipes/modelserver/` 的 base（single-host/default、pd、e-pd）+ components（镜像、sidecar）<br/>+ 各 guide 的 overlay（`patch-decode.yaml` / `patch-prefill.yaml`） |
@@ -853,7 +853,7 @@ Table: llm-d 的 well-lit paths
 
 ### 1. 为什么 CPU 利用率没有意义
 
-vLLM 进程的 CPU 做三件事：HTTP 与 tokenizer、调度器每步的簿记、向 GPU 提交 kernel 并等待。GPU 满载时 CPU 可能只有百分之十几；GPU 空转时 CPU 也差不多——CPU 与负载几乎解耦。内存同理：KV cache 在显存里，host 内存基本不随并发变化。`nvidia.com/gpu` 是整数资源，K8s 没有"GPU 利用率"这个指标；DCGM 的 `DCGM_FI_DEV_GPU_UTIL` 只表示"有 kernel 在跑"，一个请求就能让它到 100%（[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)）。
+vLLM 进程的 CPU 做三件事：HTTP 与 tokenizer、调度器每步的簿记、向 GPU 提交 kernel 并等待。GPU 满载时 CPU 可能只有百分之十几；GPU 空转时 CPU 也差不多——CPU 与负载几乎解耦。内存同理：KV cache 在显存里，host 内存基本不随并发变化。`nvidia.com/gpu` 是整数资源，K8s 没有"GPU 利用率"这个指标；DCGM 的 `DCGM_FI_DEV_GPU_UTIL` 只表示"有 kernel 在跑"，一个请求就能让它到 100%。
 
 真正的负载在引擎内部，vLLM v0.28.0 在 `vllm/v1/metrics/loggers.py` 里注册（标签是 `model_name` 与 `engine`）：
 
@@ -1051,7 +1051,7 @@ Table: 一个 70B TP=4 副本扩容时间的分解
 - 第二、三条把平台能缩短的两段压掉：镜像预拉、权重放并行文件系统或节点本地缓存，就绪时间降到 4.5 和 4 分钟。
 - 加载到显存和预热共 4 分钟由引擎决定，平台再怎么优化也是这个下限。
 
-五段加起来正是题设的 8 分钟量级。前三段是平台能优化的（本系列前几篇的内容），后两段是引擎的。**扩缩容策略的所有"提前多久"都是这个总时间加上信号链路的延迟**：Prometheus 抓取间隔（15–30 秒）+ KEDA `pollingInterval`（15 秒）+ HPA 同步周期（15 秒），约 1 分钟。
+五段加起来正是题设的 8 分钟量级。前三段是平台能优化的（调度、镜像和权重分发，机制在[《集群与资源》](/gpu-cluster-and-resources.html)里），后两段是引擎的。**扩缩容策略的所有"提前多久"都是这个总时间加上信号链路的延迟**：Prometheus 抓取间隔（15–30 秒）+ KEDA `pollingInterval`（15 秒）+ HPA 同步周期（15 秒），约 1 分钟。
 
 ## 八、核心问题的数值推演
 
@@ -1118,7 +1118,7 @@ Table: 三种扩缩容策略的卡时账（每天一个 3.5 小时的高峰）
 - 反应式一行：▲ 是 20:06 的第一次扩容决策，之后每 7 分钟左右加一个，到 8 个停住；回落段按 HPA 默认的 5 分钟缩容稳定窗口画。
 - 组合方案一行：19:48 的 ▲ 是 cron 触发，19:57 就绪；23:53 的 ▼ 是第一档缩容，之后 00:00、00:07、00:14 各缩一个。
 
-组合方案的两项合计每天约 13 卡时的额外开销（抬高的 running 阈值在预期高峰内不增加副本），对比纯反应式的 112 卡时与常驻的 329 卡时。剩下的不确定性在预测本身：高峰提前、周末形态不同、营销活动——这些由[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的容量规划回路去修正 cron 的时间与 `desiredReplicas`。
+组合方案的两项合计每天约 13 卡时的额外开销（抬高的 running 阈值在预期高峰内不增加副本），对比纯反应式的 112 卡时与常驻的 329 卡时。剩下的不确定性在预测本身：高峰提前、周末形态不同、营销活动——这些要靠日常的容量规划，用最近的流量曲线去修正 cron 的时间与 `desiredReplicas`。
 
 ### 5. 结论
 
@@ -1131,7 +1131,7 @@ Table: 三种扩缩容策略的卡时账（每天一个 3.5 小时的高峰）
 
 Table: 扩缩容结论：指标、阈值、提前多久
 
-这个推演里最不该被跳过的一步是**测出 C 与 r**：C 来自对单副本的压测（[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的 goodput 与饱和点），r 来自历史流量曲线。没有这两个数，任何阈值都是猜的。
+这个推演里最不该被跳过的一步是**测出 C 与 r**：C 来自对单副本的压测（怎样压测、怎样找拐点见[《如何衡量一个 LLM Serving 系统？》](/how-to-measure-llm-serving.html)），r 来自历史流量曲线。没有这两个数，任何阈值都是猜的。
 
 ## 九、代价与边界
 

@@ -14,6 +14,7 @@ date: 2026-10-13
 - 4 个副本的 `vllm:kv_cache_usage_perc` 长期不齐——一个在 95% 上下抖、两个在 60%、一个 30%；
 - TTFT 的均值在 400 ms 上下，p99 却到了 6 s；
 - `nvidia-smi` 看总算力只用了一半。
+
 请求没有多到需要扩容，但排队真实地发生了，发生在那个 95% 的副本上，因为轮询不看它满不满。
 
 第二周的问题来自另一头。两个团队共用这 4 个副本：A 是对外产品，B 是内部评测脚本。B 的脚本晚上跑批，一次发 2000 个并发，A 的用户在同一时刻打开对话框，等了 8 秒才看到第一个字。平台侧能拿出来的手段只有 Ingress 的按 IP 限速——按请求数限，B 的每个请求带着 30k token 的上下文，A 的每个请求只有 500 token，"每分钟 600 个请求"对两者的含义相差 60 倍。月底算账时同样的问题再来一遍：账单要按 token 计，但网关只记了请求数和字节数，流式响应中途被客户端掐断的那部分谁也说不清生成了多少。
@@ -157,7 +158,7 @@ Table: 一个请求走一遍网关，沿途留下的东西
 
 **2、"选哪个副本"只活一个请求，而且不可撤销。**KV cache 在副本本地，把请求迁到另一个副本的代价与重新 prefill 相当。所以路由质量没有重试这条后路，全靠选的那一刻手上有什么信息——这就是为什么值得每 50 毫秒去抓一遍每个副本的指标，也是为什么值得额外维护一份前缀索引。
 
-**3、"按 token 计费"在实现上是三个不同寿命的数拼起来的。**到达时估出来的（跑 tokenizer，有 CPU 成本）、结束时从 `usage` 数出来的、客户端中途断开时只能认的近似值。再加上令牌桶在内存里、进程一重启配额就回满——要做到精确到分的账单，得把这几个数落到一个比进程活得长的地方，GIE 和 llm-d 都不提供；LiteLLM 会把每次请求的用量写进数据库，可以接在前面做这件事。[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的"租户账单以网关侧为准、引擎侧只做对账"就是从这里来的。
+**3、"按 token 计费"在实现上是三个不同寿命的数拼起来的。**到达时估出来的（跑 tokenizer，有 CPU 成本）、结束时从 `usage` 数出来的、客户端中途断开时只能认的近似值。再加上令牌桶在内存里、进程一重启配额就回满——要做到精确到分的账单，得把这几个数落到一个比进程活得长的地方，GIE 和 llm-d 都不提供；LiteLLM 会把每次请求的用量写进数据库，可以接在前面做这件事。所以租户账单要以网关侧为准，引擎侧的指标只用来对账。
 
 **4、精确前缀索引是表里唯一一个"每副本各算一份、却能收敛到同一答案"的状态。**所以它是 HA 安全的，而近似索引不是。这给了一条可以推广的判据：**一个进程档的状态能不能多副本，看它是"自己记的账"还是"订阅同一个事实流"**——前者各副本会分叉，后者会收敛。
 
@@ -648,7 +649,7 @@ EPP 是有状态的：近似前缀索引、在途负载、flow control 的队列
 
 ### 2. 协议归一
 
-EPP 的 `requestHandler.parsers` 默认开三个：`openai-parser`、`anthropic-parser`、`vllmhttp-parser`（`framework/plugins/requesthandling/parsers/`）。parser 的职责是从各自协议的 body 里取出 `model`、prompt / messages、`max_tokens` 类字段供调度使用（`openai.go` 的 `MaxOutputTokensFromPayload(bodyMap, "max_completion_tokens", "max_tokens")`），实现 `ModelNameRewriter` 以便改写模型名，并从响应里解析 `usage`。这一层做的是**理解**协议而不是**转换**协议：EPP 不把 Anthropic 请求翻成 OpenAI 请求再发给 vLLM。真正的协议转换（对客户端统一暴露 OpenAI、对上游可能是 OpenAI、Anthropic 或第三方 API）是 AI 网关（Envoy AI Gateway、agentgateway 这类）的工作，在 `HTTPRoute` 之前。平台内部的建议是**只对引擎暴露 OpenAI 协议**，把多协议留给最外层。
+EPP 的 `requestHandler.parsers` 默认开三个：`openai-parser`、`anthropic-parser`、`vllmhttp-parser`（`framework/plugins/requesthandling/parsers/`）。parser 的职责是从各自协议的 body 里取出 `model`、prompt / messages、`max_tokens` 类字段供调度使用（`openai.go` 的 `MaxOutputTokensFromPayload(bodyMap, "max_completion_tokens", "max_tokens")`），实现 `ModelNameRewriter` 以便改写模型名，并从响应里解析 `usage`。这一层做的是**理解**协议而不是**转换**协议：EPP 不把 Anthropic 请求翻成 OpenAI 请求再发给 vLLM。真正的协议转换（对客户端统一暴露 OpenAI、对上游可能是 OpenAI、Anthropic 或第三方 API）是 AI 网关（Agent Router、agentgateway 这类）的工作，在 `HTTPRoute` 之前。平台内部的建议是**只对引擎暴露 OpenAI 协议**，把多协议留给最外层。
 
 ### 3. 租户识别与信任边界
 
@@ -816,7 +817,7 @@ spec:
 
 "三倍"落在 `tpm` 与 `concurrency` 上；"谁先服务"落在 `objective` 上。如果两个租户应当**同等优先、只是额度不同**，就让两者都用 `standard-traffic`，靠 `round-robin-fairness-policy` 在饱和时轮转两条流，而三倍的差别只由外层的 TPM 体现。
 
-这些限制是**每租户每模型**的，而不是每租户总量的。两个模型的池是两组 GPU，一个租户在 7B 池上的用量不应吃掉它在 70B 池上的额度；反过来，总量配额（一个租户一个月花多少钱）是 FinOps 的事，在[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)讨论。
+这些限制是**每租户每模型**的，而不是每租户总量的。两个模型的池是两组 GPU，一个租户在 7B 池上的用量不应吃掉它在 70B 池上的额度；反过来，总量配额（一个租户一个月花多少钱）是预算管理的事，本篇不展开。
 
 ## 六、token 记账：预扣、结算与流式
 
@@ -888,7 +889,7 @@ t=2 与 t=6 是两种不同的拒绝：前者余量足够但 KV 占用（并发�
 |---|---|---|
 | 排队中断开 | 请求还在 EPP 的 flow control 队列里，未到引擎 | EPP 返回 `rejected-context-cancelled`；不计费、退还全部预扣 |
 | 生成中客户端断开 | 网关关闭上游连接，vLLM 收到断开后中止该请求（释放 KV）；已生成的 token 已经花了 GPU | 按已生成计费：`continuous_usage_stats` 下用最后一个 usage<br/>否则按已转发的 SSE chunk 数（vLLM 默认每 chunk 一个 token 的增量，近似）<br/>输入按 prompt 全额 |
-| 生成中上游断开（Pod 重启） | 引擎没了，客户端收到半截流 | 输入是否计费是策略问题；建议只记不扣，并对这类事件告警——它对应[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的 goodput |
+| 生成中上游断开（Pod 重启） | 引擎没了，客户端收到半截流 | 输入是否计费是策略问题；建议只记不扣，并对这类事件告警：GPU 花了，用户却没拿到完整结果，不能算进 goodput |
 
 Table: 流式断开的三种情形与记账
 
@@ -932,7 +933,7 @@ spec:
 
 1. 按会话 / 租户定向（下一节），让分流的粒度是"用户"而不是"请求"；
 2. 灰度期间接受命中率下降，用 `cached_tokens` 指标量化损失；
-3. 或者在池内做灰度（`InferenceModelRewrite`），让两个版本共享同一个 EPP 的前缀索引——但那要求两个版本能被同一个 EPP 视作一个池，即同一 `selector`、同一引擎进程能同时服务两个 `model` 名（LoRA 场景成立，BF16 / FP8 两套权重通常不成立）。
+3. 或者在池内做灰度（`InferenceModelRewrite`，下一节）：请求不换池、不换 EPP。它要求同一引擎进程能同时服务两个 `model` 名（LoRA 场景成立，BF16 / FP8 两套权重通常不成立），而且同样要让一个会话固定在一个版本上，因为前缀缓存按 adapter 分开。
 
 ### 2. 池内灰度：`InferenceModelRewrite`
 
@@ -1300,7 +1301,7 @@ python3 mini-platform/gateway/ttft-compare.py \
 
 **两租户 TPM 配额的验证**（依赖认证层已按 `tenants/*.yaml` 配置）：用 `--api-key sk-tenant-b` 再跑一遍，把 `--max-tokens` 调大让每分钟 token 数超过 B 的 `tpm: 1000000`，应看到 B 侧出现 429 而 A 侧同样负载不出现；同时在 EPP 的 `/metrics` 上 `llm_d_epp_request_input_tokens_count{fairness_id="tenant-b"}` 的增速在 429 出现后趋平。这一步验证的是外层配额；再把两侧同时打满、A 用 `premium-traffic`、B 用 `standard-traffic`，看 `llm_d_epp_flow_control_request_queue_duration_seconds` 按 `priority` 标签分开的分布——B 的排队时长应明显长于 A，这是内层优先级。
 
-到这里 mini-platform 有了一个能按模型路由、按副本状态选目标、按租户限额和排队的入口。它记下的每一个 token 数、每一次 429、每一个 `cached_tokens`，都是[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)要变成账单和看板的原料。
+到这里 mini-platform 有了一个能按模型路由、按副本状态选目标、按租户限额和排队的入口。它记下的每一个 token 数、每一次 429、每一个 `cached_tokens`，都是做账单和看板要用的原始数据。
 
 ## 十二、本文小结
 
@@ -1324,7 +1325,7 @@ python3 mini-platform/gateway/ttft-compare.py \
   - 能否进：TPM 桶（A 三倍）
   - 先服务谁：priority band → round-robin
   - 哪个副本：与租户无关，看前缀与负载
-  - 配额 = token（区分输入/输出/命中）+ 并发 + RPM；GPU 时间只做内部成本
+  - 配额 = token（一个 TPM 桶，输入 + 输出合计，计价时再分单价）+ 并发 + RPM；GPU 时间只做内部成本
 - **灰度**：池间 HTTPRoute weight / header 定向（打散缓存）；池内 InferenceModelRewrite（LoRA 版本：不动 Pod，但换版本的会话要重新 prefill）
 - **多集群**：InferencePoolImport alpha、status-only、提案 Draft；尚无稳定 API
 - **容量**：Envoy CPU ∝ req/s；EPP 内存 ∝ 在途 × 输出长度；EPP 空闲 CPU ∝ Pod 数；EPP 单活为主
@@ -1399,4 +1400,4 @@ Table: 本篇涉及的源码与 CRD 位置
    </details>
 
 [^q0]: 分两层。**外层**（API 网关 / 认证）按 API key / JWT 识别租户，剥掉客户端伪造的 `x-llm-d-*` 头，注入 `fairness-id` 与 `objective`，对每租户每模型做 RPM / TPM / 并发限流——超配额的直接 429，不进队列；A 的「三倍」只能靠这一层的配额体现。**内层**（llm-d-router 的 EPP，endpoint picker）对通过限流的请求做流控与路由：`InferenceObjective` 给 priority，flow control 按 priority 严格优先、同 priority 内按 `fairness-id` round-robin——llm-d-router v0.10 没有按权重（3 : 1）的公平。**排在哪个副本**：EPP 的流水线 parse → 模型名重写 → priority → fairness → Admit → filter → 加权打分 → picker：`prefix-cache-scorer`（同一会话去 KV 已在的副本——64 会话 × 8K 的例子里 TTFT 从 0.5 s 级降到几十 ms）、`queue-scorer`、`kv-cache-utilization-scorer`、`lora-affinity-scorer`，`max-score-picker` 选最高分。轮询为什么不够：它不看 KV 满不满、不看缓存在哪。详见[第二](#二为什么轮询是错的)至[五章](#五协议与租户openai-协议模型名与身份)。
-[^q1]: 网关层面是**请求数**（RPM）、**token 数**（TPM，输入 + 输出合计）与**并发数**三种，按租户 × 模型配置——不是 GPU 时间，因为网关看不见 GPU；GPU 时间是平台层用 DCGM 与 pod label 事后归因的账（[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)）。token 记账要预扣（按 `max_completion_tokens` 或缺省值）、结算（按实际用量）、流式时随 chunk 更新。详见[第五章](#五协议与租户openai-协议模型名与身份)、[第六章](#六token-记账预扣结算与流式)。
+[^q1]: 网关层面是**请求数**（RPM）、**token 数**（TPM，输入 + 输出合计）与**并发数**三种，按租户 × 模型配置——不是 GPU 时间，因为网关看不见 GPU；GPU 时间是平台层用 DCGM 与 pod label 事后归因的账。token 记账要预扣（按 `max_completion_tokens` 或缺省值）、结算（按实际用量）、流式时随 chunk 更新。详见[第五章](#五协议与租户openai-协议模型名与身份)、[第六章](#六token-记账预扣结算与流式)。
