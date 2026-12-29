@@ -6,7 +6,7 @@ subtitle: "Stateless Small Operators: RMSNorm, Activations and RoPE, from Formul
 date: 2026-09-04 08:00:00 +0800
 tags: [Operator, Kernel, PyTorch, vLLM, Architecture, AI-Infra]
 catalog: true
-updated: 2026-12-19
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。vLLM IR 在 v0.35.0 里仍在使用，但上游已标为弃用，本文只讲它的思想。

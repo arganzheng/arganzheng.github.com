@@ -5,7 +5,7 @@ title: "算子开发（11）：带反向的算子"
 subtitle: "Operators with a Backward: Derivative Rules, Saved Tensors and Recomputation"
 tags: [Operator, Kernel, PyTorch, Autograd, Training, AI-Infra]
 catalog: true
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-29**：文中的框架源码引用基于 PyTorch v2.14.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0 和 torchtitan v0.5.0，都晚于本文日期。第五章 Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写，3.9.0 晚于本文日期）。

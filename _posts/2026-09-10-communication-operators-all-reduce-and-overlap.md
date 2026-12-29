@@ -5,7 +5,7 @@ title: "算子开发（09）：通信算子——all-reduce 及其与计算的�
 subtitle: "Communication Operators: All-Reduce, Reduce-Scatter and Overlapping Them with GEMM"
 tags: [Operator, Kernel, vLLM, All-Reduce, Sequence Parallelism, AI-Infra]
 catalog: true
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。

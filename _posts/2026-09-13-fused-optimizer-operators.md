@@ -5,7 +5,7 @@ title: "算子开发（12）：融合优化器"
 subtitle: "Fused Optimizers: Three Implementations of AdamW, How Frameworks Choose, and Optimizer State"
 tags: [Operator, Kernel, PyTorch, Optimizer, Training, AI-Infra]
 catalog: true
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-29**：框架源码引用基于 PyTorch v2.14.0、Transformer Engine v2.22.0、Megatron-LM core_v0.21.0 和 torchtitan v0.5.0，都晚于本文日期。第四章自己写的 Triton kernel，输出取自 Triton 3.9.0、PyTorch 2.16.0 的解释器运行，两者都晚于本文日期。

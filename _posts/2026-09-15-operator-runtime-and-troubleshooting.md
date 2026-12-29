@@ -4,7 +4,7 @@ series: operator-development
 title: "算子开发（14）：算子的运行与排障"
 subtitle: "Operators at Runtime: Selection, the Compiler Interface and Troubleshooting by Symptom"
 date: 2026-09-15 08:00:00 +0800
-updated: 2026-12-24
+updated: 2026-12-29
 tags: [Operator, Kernel, PyTorch, vLLM, Dispatcher, Debugging, AI-Infra]
 catalog: true
 ---

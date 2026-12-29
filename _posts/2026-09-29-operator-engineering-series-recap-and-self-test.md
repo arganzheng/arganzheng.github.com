@@ -6,6 +6,7 @@ subtitle: "Operator Engineering: Series Recap and Final Self-Test"
 tags: [Operator, Kernel, PyTorch, vLLM, SGLang, Megatron-LM, FlashInfer, AI, AI-Infra]
 catalog: true
 date: 2026-09-29 20:00:00
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-29**：本系列的源码引用基于 vLLM v0.35.0，训练侧是 torchtitan v0.5.0、Megatron-LM core_v0.21.0、TE v2.22.0，都晚于本文日期；讲迁移、弃用、升级的例子保留事件当时的版本。

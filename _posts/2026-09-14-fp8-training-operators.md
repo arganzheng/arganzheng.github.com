@@ -5,7 +5,7 @@ title: "算子开发（13）：FP8 训练算子：缩放系数从哪来"
 subtitle: "FP8 Training Operators: Where the Scaling Factors Come From — Delayed, Current, Block and MXFP8"
 tags: [Operator, Kernel, PyTorch, FP8, Training, Quantization, AI-Infra]
 catalog: true
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-29**：框架源码引用基于 Transformer Engine v2.22.0 和 Megatron-LM core_v0.21.0，都晚于本文日期。第七章自己写的 Triton kernel，输出取自 Triton 3.9.0、PyTorch 2.16.0 的解释器运行，两者都晚于本文日期。

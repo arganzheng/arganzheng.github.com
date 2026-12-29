@@ -5,7 +5,7 @@ title: "算子开发（07）：MoE 层（上）：算什么、怎样分段、现
 subtitle: "The MoE Layer, Part 1: What It Computes, How It Is Split into Stages, and the Existing Expert Implementations"
 tags: [Operator, Kernel, vLLM, MoE, Quantization, AI-Infra]
 catalog: true
-updated: 2026-12-20
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。

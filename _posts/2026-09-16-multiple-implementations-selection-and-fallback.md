@@ -5,7 +5,7 @@ title: "算子开发（15）：多实现的选择与回退"
 subtitle: "Multiple Implementations: Selection, Fallback and Operator Granularity"
 tags: [Operator, Kernel, vLLM, Quantization, Architecture, AI-Infra]
 catalog: true
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
