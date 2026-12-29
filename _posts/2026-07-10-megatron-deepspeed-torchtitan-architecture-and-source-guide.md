@@ -361,7 +361,7 @@ Table: 前向前 all-gather 分片参数：Stage 3 vs FSDP1 vs FSDP2
 
 ## 六、进程组：同样 8 张卡，三种分组
 
-并行策略落到代码里的第一件事是进程组：每张卡属于哪一个 TP 组、哪一个 DP 组、哪一个 PP 组。三个框架用三种方式回答这个问题（三个实现分别在[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#五进程组)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#五进程组groupspy-的委托与自建)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html#五进程组paralleldims-与-devicemesh)的「进程组」一章）：
+并行策略落到代码里的第一件事是进程组：每张卡属于哪一个 TP 组、哪一个 DP 组、哪一个 PP 组。三个框架用三种方式回答这个问题（三个实现分别在[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#五进程组)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#五进程组groupspy-的委托与自建)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html#五进程组parallelismcontext-与-devicemesh)的「进程组」一章）：
 
 - **Megatron**：`parallel_state` 是一张由模块级全局变量组成的注册表，`RankGenerator` 按 `order="tp-cp-ep-dp-pp"` 枚举 rank 填进去。
 - **DeepSpeed**：`groups.py` 是委托优先，`mpu` 在就转发给外部，不在就克隆整个世界。
