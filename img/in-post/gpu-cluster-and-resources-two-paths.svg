@@ -92,7 +92,7 @@
 <text class="it" x="536" y="648">• vLLM：API Server + 引擎进程</text>
 <text class="it" x="536" y="668">• /metrics 暴露 vllm:* 指标</text>
 <text class="sub" x="40" y="305">训练节点（4 台，每台 8 卡）</text>
-<text class="sub" x="524" y="305">推理节点</text>
+<text class="sub" x="552" y="305">推理节点</text>
 <path class="arr" d="M296.0,154 L296.0,316" marker-end="url(#ar)" />
 <circle cx="312.0" cy="171" r="9" fill="#40566f" />
 <text class="num" x="312.0" y="175" text-anchor="middle">2</text>
