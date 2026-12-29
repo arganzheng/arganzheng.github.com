@@ -1,0 +1,44 @@
+# 改前 / 改后 for /versions/ai-job-scheduling-gang-queue-topology/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "Kubernetes 原生能做到哪一步"
+    old: c-was-old.webp
+    new: c-was-new.webp
+    what: "一段话改成三条：同时性能做、拓扑能写一条硬约束、队列与配额没有；写明两个开关和 API 版本都默认关。"
+    why: "v1.38 里 `TopologyAwareWorkloadScheduling` 升到 Beta，原文说原生只管同时性，不再准确。"
+  - title: "新增一节：原生 PodGroup 的拓扑约束"
+    new: c-native-new.webp
+    what: "一份 YAML、kube-scheduler 处理它的流程图，以及和 Kueue TAS、Volcano HyperNode 的对比表。原来的「标签从哪里来」顺延为第 5 节。"
+    why: "读者需要知道什么时候可以不装 Kueue / Volcano，什么时候还得装。"
+  - title: "TAS 在每一级都逐节点检查 taint"
+    old: c-host-old.webp
+    new: c-host-new.webp
+    what: "「只有最细一级是 hostname 才考虑 taint」改成一张对比表，说明写不写 hostname 真正的差别。"
+    why: "Kueue v0.20 起 `TASNodeFeasibilityForAllLevels` 默认打开，原文的说法不再成立。"
+  - title: "新增：作业运行中节点坏了会换节点"
+    new: c-swap-new.webp
+    what: "什么算坏、怎样换、换不到会怎样。"
+    why: "Kueue 默认打开 `TASFailedNodeReplacement`，原文没有讲。"
+  - title: "「拓扑保证只在准入时有效」加上例外"
+    old: c-repair-old.webp
+    new: c-repair-new.webp
+    what: "原文说节点下线后不会重算，改成：作业自己占的节点坏了会换一个，其余变化不重算。"
+    why: "原文与上一条矛盾。"
+  - title: "Topology 只剩 v1beta2"
+    old: c-crd-old.webp
+    new: c-crd-new.webp
+    what: "删掉 v1beta1 的说法，补上升级前要跑的迁移脚本。"
+    why: "Kueue v0.20 停止提供 v1beta1，v0.21 从 CRD 和 Go 包里删除。"
+  - title: "waitForPodsReady 默认就开着"
+    old: c-ready-old.webp
+    new: c-ready-new.webp
+    what: "补上默认打开、超时 30 分钟。"
+    why: "读者需要知道不配置时会发生什么。"
+  - title: "开自动扩缩容的 RayJob 可以交给 Kueue"
+    old: c-ray-old.webp
+    new: c-ray-new.webp
+    what: "一整段拆成两条接口和三条要求，补上 `kueue.x-k8s.io/elastic-job` 注解。"
+    why: "Kueue 的弹性作业支持默认打开，原文的限制已经没有了。"
+removed:
+  - item: "KubeRay `validation.go` 里关于 Kueue 限制的注释引用"
+    status: 删了
+    why: "KubeRay v1.8.0 里没有这段注释，限制本身也已放开。"

@@ -402,15 +402,15 @@ Only what the repo does not show. Series are named by key.
 - `communication-and-interconnect` (MoE post): `../DeepEP` (v1.2.1). `deep-dive-into-vllm`: `../vllm-v0.27.1`, `../vllm-v0.35.0`.
 - The three platform series and `contributing-to-ai-infra-open-source`: `../vllm-v0.28.0`; the platform series uses it only for CLI flags /
   metric names / OpenAI protocol fields. The contributing series also uses `../pytorch-v2.14.0`.
-- Platform-series components (stated once in the 14 overview's 组件与版本基线; newer posts state their own): Kubernetes v1.37.0, GPU Operator v26.7.0, k8s-device-plugin
-  v0.20.0, Container Toolkit v1.20.0, DCGM Exporter 4.6.0-4.8.3, k8s-dra-driver-gpu v0.5.0,
-  mig-parted v0.15.0, Network Operator v26.7.0, k8s-rdma-shared-dev-plugin v1.5.4, Multus
-  v4.3.1, Kueue v0.19.4, Volcano v1.15.2, Kubeflow Trainer v2.3.0, KubeRay v1.7.0, Slinky
-  slurm-operator v1.2.2, JobSet v0.12.0, HAMi v2.10.0, KServe v0.20.0, LWS v0.10.0, GIE v1.6.1,
+- Platform-series components (stated once in the 14 overview's 组件与版本基线; newer posts state their own): Kubernetes v1.38.0, GPU Operator v26.7.3, k8s-device-plugin
+  v0.20.2, Container Toolkit v1.20.2, DCGM Exporter 4.10.0, dra-driver-nvidia-gpu v0.5.1,
+  mig-parted v0.15.2, Network Operator v26.7.0, k8s-rdma-shared-dev-plugin v1.5.4, Multus
+  v4.3.1, Kueue v0.21.2, Volcano v1.16.1, Kubeflow Trainer v2.3.0, KubeRay v1.8.0, Slinky
+  slurm-operator v1.2.2, JobSet v0.12.0, HAMi v2.11.1, KServe v0.20.0, LWS v0.10.0, GIE v1.6.1,
   llm-d v0.9.0, llm-d-router v0.10.0, Triton v2.72.0, KEDA v2.20.2, OpenCost v1.121.2,
   containerd v2.3.5, CNI spec v1.3.1, CNI plugins v1.9.1, flannel v0.28.9 (+ its CNI plugin
   v1.9.1-flannel3). Shallow
-  clones at `~/Code/<repo>-<tag>` (e.g. `~/Code/kueue-v0.19.4`, `~/Code/triton-server-v2.72.0`).
+  clones at `~/Code/<repo>-<tag>` (e.g. `~/Code/kueue-v0.21.2`, `~/Code/triton-server-v2.72.0`).
 - `rl-post-training-infra`: will pin verl v0.9.0; reuses `../vllm-v0.27.1` /
   `../pytorch-v2.13.0` / `../Megatron-LM`.
 - `cpp-for-ai-infra` pins PyTorch v2.10.0 / vLLM v0.15.0, `gpu-kernel-engineering` pins vLLM v0.20.0; neither has a local

@@ -1,0 +1,49 @@
+# 改前 / 改后 for /versions/gpu-sharing-and-partitioning-mig-mps-hami/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "HAMi 的资源名换了键，旧键装不上"
+    old: c-values-old.webp
+    new: c-values-new.webp
+    what: "五个资源的键改成 `devices.nvidia` 下的 `resourceCountName`、`resourceMemoryName` 等，加一条提示：旧键会让 chart 渲染失败。"
+    why: "HAMi v2.11.1 的 chart 模板检查到旧键就报错退出（`_helpers.tpl` 的 `hami-vgpu.validateValues`）。"
+  - title: "实践里的 values.yaml 跟着换"
+    old: c-yaml-old.webp
+    new: c-yaml-new.webp
+    what: "`deviceSplitCount`、`deviceMemoryScaling` 从 `devicePlugin` 挪到 `devices.nvidia`，版本改成 2.11.1。"
+    why: "照原文的写法装 v2.11.1 会直接失败。"
+  - title: "分到整卡的容器默认不装拦截库"
+    old: c-inject-old.webp
+    new: c-inject-new.webp
+    what: "写清 `ld.so.preload` 不挂的两种情况；补上限文件 `/overrideEnv`；显存拦截补上 `cuMemCreate`，说明显存查询怎样改写。"
+    why: "v2.11.1 的 `disableHAMiCoreForWholeGPU` 默认打开。vLLM 的 KV cache 现在走 `cuMemCreate`，要说清它同样受配额限制（按 HAMi-core 源码核对）。"
+  - title: "动态 MIG：Pod 结束后实例留着复用"
+    old: c-mig-old.webp
+    new: c-mig-new.webp
+    what: "「Pod 结束时销毁」改成四步：选位置、复用或创建、留作缓存、让位时销毁。"
+    why: "v2.11.1 里 Pod 结束只把实例标为空闲，新 Pod 的位置被它挡住时才销毁（`migmgr.go`）。"
+  - title: "vLLM 默认用满整卡"
+    old: c-vllm-old.webp
+    new: c-vllm-new.webp
+    what: "默认 0.92 改成两种情况：启用可扩展 KV cache 时按 1.0，否则按 0.92；新增一张表，列出四种共享方式下不设参数的结果。"
+    why: "vLLM v0.36.0 的 `gpu_memory_utilization` 默认是 `None`，CUDA 上默认启用可扩展 KV cache。时间片和 MPS 下不显式设值，后果比原来更重。"
+  - title: "vGPUmonitor 的判断代码换成新版"
+    old: c-monitor-old.webp
+    new: c-monitor-new.webp
+    what: "`CheckPriority` 换成 v2.11.1 的写法，按优先级做键而不是下标。"
+    why: "源码改了；行为不变，下面的说明没有动。"
+  - title: "DRA 的切分与按容量共享已 GA"
+    old: c-dra-old.webp
+    new: c-dra-new.webp
+    what: "演进表加 Kubernetes v1.38 一行，两个原语标为 GA。"
+    why: "v1.38.0 的 `kube_features.go` 里 `DRAPartitionableDevices` 与 `DRAConsumableCapacity` 都是 GA。"
+  - title: "DCGM 指标换成新名和新单位"
+    old: c-dcgm-old.webp
+    new: c-dcgm-new.webp
+    what: "全篇的指标名换新，SM 忙碌占比从百分数改成 0–1；第一次出现的地方说明从哪个版本起用这套名字。"
+    why: "dcgm-exporter 4.9.0 起改名，GPU Operator v26.7.3 自带的就是这一版。"
+removed:
+  - item: "HAMi README 的两句英文引文（与 vLLM、GPU Operator 的配合）"
+    status: 删了
+    why: "v2.11.1 的 README 里已经没有这两句。意思保留：显存按配额计算、Operator 管驱动而 HAMi 管调度。"
+  - item: "「拦截的具体函数以 HAMi-core 文档为准」等说明"
+    status: 删了
+    why: "这次按 HAMi-core 源码核对过显存分配和显存查询两处，不再需要。"

@@ -9,6 +9,8 @@ updated: 2026-12-04
 date: 2026-10-07
 ---
 
+> **更新 @2026-12-29**：Kubernetes v1.37.0 → v1.38.0，Kueue v0.19.4 → v0.21.2，Volcano v1.15.2 → v1.16.1，KubeRay v1.7.0 → v1.8.0。变了的结论：Kubernetes 原生 `PodGroup` 能写一条拓扑约束（v1.38 Beta，默认关）；Kueue 只剩 `v1beta2` API；TAS 不论最细一级是什么都逐节点检查 taint，作业跑起来后坏了一个节点会换节点；开自动扩缩容的 RayJob 可以交给 Kueue。
+
 周一早上，集群里有 40 张空闲的 GPU。算法团队提交了一个 4 节点 32 卡的预训练任务，每节点一个 Pod、每个 Pod 8 张卡，`kubectl get pods` 显示 3 个 Pod `Running`、1 个 `Pending`。`describe` 那个 Pending 的 Pod，事件是 `0/12 nodes are available: 12 Insufficient nvidia.com/gpu`——剩下的 16 张卡分散在八台机器上，每台两张，而这个任务的每个 Pod 要 8 张。3 个已经起来的 Pod 在 `torchrun` 的 rendezvous 里等那个永远不会来的同伴，占着 24 张卡什么也不算。另一个团队的 8 卡任务也在 Pending：它要的整台空机本来有，现在被这 3 个 Pod 占了。集群分配率 83%，这个任务占着的 24 张卡利用率为零，而且没有任何一方会自己退让。
 
 这不是配置错误，是默认 kube-scheduler 的工作方式与训练任务的形态之间的根本不匹配：调度器一个 Pod 一个 Pod 地决定，训练任务却是要么全部起来、要么全部没用。[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)把这条需求列进了"原生 Kubernetes 满足不了"的那一栏，[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)讲了单个容器怎样拿到 GPU；本篇讲**一组容器怎样一起拿到一组 GPU**——这是 AI 平台资源层里最核心、也最容易被低估的一层。
@@ -25,7 +27,7 @@ date: 2026-10-07
 2. 为一个多团队 GPU 集群选出 Volcano 或 Kueue 并写出配额定义。
 3. 把一个 `torchrun` 任务用 Kubeflow Trainer 的 `TrainJob` 表达出来并接到队列上。
 
-源码与 API 以下列版本为准：Volcano v1.15.2（`scheduling.volcano.sh/v1beta1`、`batch.volcano.sh/v1alpha1`、`topology.volcano.sh/v1alpha1`）、Kueue v0.19.4（`kueue.x-k8s.io/v1beta2`）、Kubeflow Trainer v2.3.0（`trainer.kubeflow.org/v1alpha1`）、KubeRay v1.7.0（`ray.io/v1`）、Slinky slurm-operator v1.2.2（`slinky.slurm.net/v1beta1`，仅对照）、Kubernetes v1.37.0。引用格式为"仓库 路径 的 类型/字段/函数"，不给行号。
+源码与 API 以下列版本为准：Volcano v1.16.1（`scheduling.volcano.sh/v1beta1`、`batch.volcano.sh/v1alpha1`、`topology.volcano.sh/v1alpha1`）、Kueue v0.21.2（`kueue.x-k8s.io/v1beta2`）、Kubeflow Trainer v2.3.0（`trainer.kubeflow.org/v1alpha1`）、KubeRay v1.8.0（`ray.io/v1`）、Slinky slurm-operator v1.2.2（`slinky.slurm.net/v1beta1`，仅对照）、Kubernetes v1.38.0。引用格式为"仓库 路径 的 类型/字段/函数"，不给行号。
 
 ## 一、总览：从一个 Pod 到一组 Pod
 
@@ -39,7 +41,7 @@ flowchart TB
     GR["<b>gang 与配额的两条路线（第三、四章）</b><br/>• Volcano（第三章）<br/>◦ Job → PodGroup → Queue<br/>◦ Session、action 与 plugin 流水线<br/>• Kueue（第四章）<br/>◦ Workload → LocalQueue → ClusterQueue<br/>◦ cohort 借用、suspend、抢占策略"]
     C5["<b>两种哲学的对比（第五章）</b><br/>• 拦在 Pod 存在之后 vs 之前<br/>• 什么场景选哪个"]
     GR -->|"两条路线放在一起比"| C5
-    GN["<b>另两条需求（第六、七章）</b><br/>• 拓扑感知调度（第六章）<br/>◦ Kueue TAS、Volcano HyperNode<br/>◦ 标签从哪里来<br/>• 抢占、优先级与 checkpoint（第七章）<br/>◦ 抢占的代价模型<br/>◦ 三层优先级的交互"]
+    GN["<b>另两条需求（第六、七章）</b><br/>• 拓扑感知调度（第六章）<br/>◦ Kueue TAS、Volcano HyperNode<br/>◦ 原生 PodGroup 的拓扑约束<br/>◦ 标签从哪里来<br/>• 抢占、优先级与 checkpoint（第七章）<br/>◦ 抢占的代价模型<br/>◦ 三层优先级的交互"]
     subgraph GT["任务表达与对照（第八、九章）"]
         direction TB
         C8["<b>Kubeflow Trainer（第八章）</b><br/>• TrainJob、TrainingRuntime、JobSet<br/>• 与 Volcano、Kueue 的对接"]
@@ -73,7 +75,7 @@ flowchart TB
 - **路线 ① Volcano**：换一个更懂批处理的调度器，在每个周期的快照里凑齐 `minMember` 才一起绑定；Queue 有三种配额语义（[第三章](#三volcano一个更懂批处理的调度器)）。
 - **路线 ② Kueue**：不换调度器，在 Pod 存在之前用 `suspend` 把作业挡在配额闸门外；cohort 让队列互相借用空闲配额（[第四章](#四kueue调度器之前的配额闸门)）。
 - **路线对比**：两者的差别在介入的时机，对比表和选型建议（[第五章](#五两种哲学的对比)）。
-- **另两条需求 ① 拓扑**：凑齐之后还要放在同一 NVLink 域、同一机柜；Kueue 的 TAS 与 Volcano 的 HyperNode 都只认节点标签（[第六章](#六拓扑感知调度)）。
+- **另两条需求 ① 拓扑**：凑齐之后还要放在同一 NVLink 域、同一机柜；Kueue 的 TAS、Volcano 的 HyperNode 和 Kubernetes 原生的 `PodGroup` 都只认节点标签（[第六章](#六拓扑感知调度)）。
 - **另两条需求 ② 抢占**：被抢占等于丢掉上次 checkpoint 之后的进度；三层优先级怎样交互，一组可用的默认值（[第七章](#七抢占优先级与-checkpoint)）。
 - **任务表达**：Kubeflow Trainer 把 `torchrun` 的参数翻成 JobSet，并按 `podGroupPolicy` 交给 Volcano 或 Kueue（[第八章](#八训练任务的-k8s-表达kubeflow-trainer)）。
 - **对照**：Slurm 里这些能力都是内建的，Slinky 把它搬进 K8s；Ray 在 KubeRay 之上又有一层调度（[第九章](#九对照slurm-与-ray)）。
@@ -100,11 +102,17 @@ Table: 引擎的需求
 
 ### 2. K8s 的空缺
 
-kube-scheduler 的调度单元是 Pod。它从队列里取出一个 Pod，跑一遍 PreFilter → Filter → PostFilter → PreScore → Score → Reserve → Permit → PreBind → Bind 的周期，为**这一个** Pod 选一个节点，然后取下一个。它不知道这个 Pod 属于一个 4 个 Pod 的任务，不知道那个任务只有凑齐 4 个才有意义，也不知道其他 3 个 Pod 是否能被放下。在 v1.37.0 的稀疏检出里能看到这个框架里两个与 GPU 有关的插件：`pkg/scheduler/framework/plugins/noderesources/fit.go` 的 `Fit.Filter` 负责"这个节点上 `nvidia.com/gpu` 够不够"，`pkg/scheduler/framework/plugins/dynamicresources/dynamicresources.go` 的 `DynamicResources.Filter` / `Reserve` / `PreBind` 负责 DRA 的 ResourceClaim 分配。两者都是逐 Pod 的。
+kube-scheduler 的调度单元是 Pod。它从队列里取出一个 Pod，跑一遍 PreFilter → Filter → PostFilter → PreScore → Score → Reserve → Permit → PreBind → Bind 的周期，为**这一个** Pod 选一个节点，然后取下一个。它不知道这个 Pod 属于一个 4 个 Pod 的任务，不知道那个任务只有凑齐 4 个才有意义，也不知道其他 3 个 Pod 是否能被放下。这个框架里有两个插件与 GPU 有关：`pkg/scheduler/framework/plugins/noderesources/fit.go` 的 `Fit.Filter` 负责"这个节点上 `nvidia.com/gpu` 够不够"，`pkg/scheduler/framework/plugins/dynamicresources/dynamicresources.go` 的 `DynamicResources.Filter` / `Reserve` / `PreBind` 负责 DRA 的 ResourceClaim 分配。两者都是逐 Pod 的。
 
-上游有一个原生的入口：Kubernetes v1.37.0 里 Workload-Aware Scheduling（WAS）的 `Workload` 与 `PodGroup` 是 `scheduling.k8s.io/v1beta1`，由 `GenericWorkload` feature gate 控制，`CHANGELOG/CHANGELOG-1.37.md` 里能看到 `PodGroupPostFilter`、`PlacementFeasible` 这类给 PodGroup 用的扩展点，`noderesources/fit.go` 里有 `Fit.ScorePlacement`——对一组 Pod 的放置整体打分。这是原生 gang scheduling 的雏形。但它解决的只是"同时性"；队列、配额、借用、拓扑这几层在 v1.37 的原生 API 里没有，也不是 WAS 的目标。它在 v1.37 是 beta，`GenericWorkload` 默认关闭（`pkg/features/kube_features.go`），生产集群里的 AI 任务调度仍然由下面两条扩展路线承担。
+上游正在补这一块，叫 Workload-Aware Scheduling（WAS）：`scheduling.k8s.io/v1beta1` 里有 `Workload` 与 `PodGroup` 两个对象，kube-scheduler 可以把一个 `PodGroup` 当成一个整体来调度。v1.38.0 里它能做到的和做不到的是：
 
-除了同时性，原生 K8s 在另外三处也是空的：
+- **同时性**：能。`PodGroup` 写 `schedulingPolicy.gang.minCount`，凑不齐就一个都不绑定。由 `GenericWorkload` 控制，Beta，默认关。
+- **拓扑**：能写一条硬约束，"整组 Pod 落在某个节点标签的同一个值里"。由 `TopologyAwareWorkloadScheduling` 控制，v1.36 Alpha、v1.38 Beta，默认关。和 Kueue、Volcano 的差别见[第六章第 4 节](#4-kubernetes-原生的-podgroup-拓扑约束)。
+- **队列、配额、借用**：没有。`PodGroup` 与 `Workload` 的字段里没有这些概念。
+
+两个 feature gate 都默认关，`scheduling.k8s.io/v1beta1` 这个 API 版本也默认不提供（`pkg/controlplane/instance.go` 的 `betaAPIGroupVersionsDisabledByDefault`），多团队的配额又不在它的范围内，所以生产集群里的 AI 任务调度仍然由下面两条扩展路线承担。
+
+不打开这两个 feature gate 时，原生 K8s 在另外三处也是空的：
 
 - **配额只有 `ResourceQuota`**，它是命名空间级的硬上限，不能表达"保底 16 卡、闲时最多 32 卡、别人要用时还回来"这种弹性语义，也没有排队——超了配额的 Pod 直接被 API server 拒绝，而不是排队等；
 - **拓扑只有 node affinity 和 topology spread**，它们是每个 Pod 的偏好，不能表达"这 4 个 Pod 要落在同一个 rack 标签值下，具体哪个 rack 由调度器选"；
@@ -170,7 +178,7 @@ Table: 一个作业排队到跑起来，控制面里先后出现的对象
 
 **2、最短的两行寿命是一秒。**Volcano 的 Session 和它里面做出的抢占决定，每个周期重新来过：重新快照、重新排序、重新决定。调度是一个**无记忆**的循环，"上一秒能调上、这一秒不行"不是 bug 而是模型。要让行为稳定，只能靠写进对象里的约束（gang 的 `minMember`、TAS 的注解、优先级），不能指望调度器记得上次。
 
-**3、拓扑保证是准入时的保证，不是运行时的保证。**`TopologyAssignment` 在准入那一刻按当时的空闲容量算出，而作业要跑几个小时。中间节点被别的 Pod 占了、下线了，这张快照不会重算。所以拓扑感知解决的是"别一开始就散开"，不解决"跑着跑着邻居变了"。
+**3、拓扑保证是准入时的保证，不是运行时的保证。**`TopologyAssignment` 在准入那一刻按当时的空闲容量算出，而作业要跑几个小时。中间旁边的机器被别的作业占满、同一条链路变挤，都不会触发重算。唯一的例外是作业自己占着的节点坏了：Kueue 会在同样的约束下换一个节点，换不到就驱逐整个作业、重新排队（见[第六章第 2 节](#2-kueue-的-tas)）。所以拓扑感知解决的是"别一开始就散开"，不解决"跑着跑着邻居变了"。
 
 **4、配额的借用是表里唯一一个寿命跨作业的运行时数。**它在 cohort 这个集合里随别人的准入与结束实时加减，所以一个队列的"可用额度"不是一个静态数字——同一个作业先后提交两次，可以一次准入、一次等待，而队列的配置一个字都没改。
 
@@ -182,7 +190,7 @@ Table: 一个作业排队到跑起来，控制面里先后出现的对象
 | 三 | Volcano | 对象模型 Job → PodGroup → Queue<br/>Session 与 action/plugin 流水线<br/>gang 插件<br/>capability/deserved/guarantee |
 | 四 | Kueue | Workload → LocalQueue → ClusterQueue<br/>ResourceFlavor<br/>cohort 借用与 lendingLimit<br/>suspend<br/>抢占策略<br/>AdmissionCheck |
 | 五 | 两种哲学 | 对比表<br/>选型<br/>能否叠加 |
-| 六 | 拓扑感知 | 为什么<br/>Kueue TAS 的 Topology 与三个注解<br/>Volcano 的 HyperNode 与 tier<br/>标签从哪里来 |
+| 六 | 拓扑感知 | 为什么<br/>Kueue TAS 的 Topology 与三个注解<br/>Volcano 的 HyperNode 与 tier<br/>原生 PodGroup 的拓扑约束<br/>标签从哪里来 |
 | 七 | 抢占与 checkpoint | 抢占的代价模型<br/>PriorityClass / WorkloadPriorityClass / Queue priority 的交互<br/>配置建议 |
 | 八 | Kubeflow Trainer | TrainJob / TrainingRuntime / JobSet<br/>torch 插件注入的 `PET_*`<br/>rendezvous 如何落地<br/>与 Volcano / Kueue 的对接 |
 | 九 | Slurm 与 Ray | sbatch / partition / GRES / backfill<br/>Slinky 的 slurm-operator 与 slurm-bridge<br/>Ray placement group 与 KubeRay 的两层自动扩缩 |
@@ -225,7 +233,7 @@ t3 时刻，逐 Pod 调度与 gang 调度的差别不在于"放了几个 Pod"，
 gang scheduling 的定义是：**一组 Pod 要么全部（或至少 `minMember` 个）被调度，要么一个都不调度**。它有三个推论：
 
 - 调度决定是**对整组做的**：调度器需要先在"模拟"里为所有成员找到位置，确认可行后再一次性提交绑定；找不到就全部放弃，不留下任何部分绑定；
-- 需要一个**表达"组"的对象**：原生 Pod 上没有这个信息，所以 Volcano 有 `PodGroup`、Kueue 有 `Workload.spec.podSets`、K8s v1.37 的 WAS 有 `scheduling.k8s.io/v1beta1` 的 `PodGroup`；
+- 需要一个**表达"组"的对象**：原生 Pod 上没有这个信息，所以 Volcano 有 `PodGroup`、Kueue 有 `Workload.spec.podSets`、K8s 的 WAS 有 `scheduling.k8s.io/v1beta1` 的 `PodGroup`；
 - 需要一个**阈值**：不是所有任务都要求 100% 成员。`minMember` 让弹性训练（比如 torchrun 的 `--nnodes=2:4`）表达"最少 2 个节点就能开始"。
 
 `minMember` 在 Volcano 里是 `PodGroupSpec.MinMember`（`volcano staging/src/volcano.sh/apis/pkg/apis/scheduling/v1beta1/types.go`），字段注释就是这个定义："if there's not enough resources to start all tasks, the scheduler will not start anyone"。同一个 struct 里还有更细的 `MinTaskMember`（每个 task 角色的最少数目，比如 master 1 + worker 至少 3）和 `SubGroupPolicy`（把一个 PodGroup 再分成若干子组，每个子组内部要求同时性和拓扑一致，`MinSubGroups` 是子组级别的 gang 阈值）。
@@ -515,8 +523,8 @@ Kueue 只按 Pod 请求里的资源名做加法，不关心这个资源在节点
 `kueue pkg/scheduler/scheduler.go` 的 `Scheduler.schedule` 每轮做四件事：
 
 1. 对缓存做快照（`cache.Snapshot`）；
-2. 取每个 ClusterQueue 的队头 Workload，调用 `nominate` 为每个候选算 flavor 分配（`kueue pkg/scheduler/flavorassigner/flavorassigner.go` 的 `FlavorAssigner.Assign`）——这一步决定"用哪个 flavor、要不要借用、要不要抢占"；
-3. 按 cohort 内的顺序对候选逐个 `processEntry`，需要抢占的调用 `kueue pkg/scheduler/preemption/preemption.go` 的 `Preemptor.GetTargets` 选受害者、`IssuePreemptions` 发出驱逐；
+2. 取每个 ClusterQueue 的队头 Workload，调用 `nominate` 为每个候选算 flavor 分配（`kueue pkg/scheduler/flavorassigner/flavorassigner.go` 的 `FlavorAssigner.AssignFlavors`）——这一步决定"用哪个 flavor、要不要借用、要不要抢占"；
+3. 按 cohort 内的顺序对候选逐个 `processEntry`；需要抢占的，受害者由 `kueue pkg/scheduler/preemption/preemption.go` 的 `Preemptor.GetTargetsWithStrategy` 选出，`IssuePreemptions` 发出驱逐；
 4. 对可以准入的 Workload 写 `status.admission` 并设置 `QuotaReserved` condition。
 
 Workload 的 `status.conditions` 里有一串 reason 常量（`workload_types.go`）能告诉你它卡在哪：`WaitingForQuota`（配额不够）、`NoMatchingFlavor`（没有 flavor 能覆盖它请求的资源）、`ExceedsMaxQuota`（比 `nominalQuota + borrowingLimit` 还大，永远进不去）、`TopologyPlacementFailed`（TAS 找不到满足拓扑约束的域）、`WaitingForPreemptedWorkloads`（已选好受害者，等它们退出）、`UnsatisfiedAdmissionChecks`（配额有了，但 AdmissionCheck 没过）。`flavorassigner.go` 生成的消息形如 `couldn't assign flavors to pod set node: insufficient unused quota for nvidia.com/gpu in flavor h100, 16 more needed`——这是 `kubectl describe workload` 里最有用的一行。
@@ -536,10 +544,10 @@ Table: ClusterQueuePreemption 的三个开关
 三个开关分别管三种"放不下"的情形，判断顺序是先看待准入的 Workload 加上本队列已用量是否超出 `nominalQuota`，再看放不下的原因是别人借走了还是自己就不够：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 255}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
 %% 图：Kueue 抢占策略的决策树：先看是否在 nominalQuota 内，再看放不下是被借走还是自己占满，借用要看 cohort 有没有空闲
 flowchart TB
-    Start["<b>待准入 Workload W 在 ClusterQueue 里放不下</b><br/>（flavorassigner 判定需要抢占）"] --> Q1{"CQ 已用 + W 请求<br/>≤ nominalQuota？"}
+    Start["<b>W 在 ClusterQueue 里放不下</b><br/>（W：待准入的 Workload；flavorassigner 判定需要抢占）"] --> Q1{"CQ 已用 + W 请求<br/>≤ nominalQuota？"}
     Q1 -->|"是：在自己的配额内"| Q2{"cohort 里有别的 CQ<br/>借走了我的配额？"}
     Q2 -->|"是"| R["<b>reclaimWithinCohort</b><br/>Never / LowerPriority / Any"]
     Q2 -->|"否：被本 CQ 已准入的 Workload 占着"| Wq["<b>withinClusterQueue</b><br/>• Never / LowerPriority<br/>• LowerOrNewerEqualPriority"]
@@ -569,13 +577,13 @@ Kueue 内置的检查器是 `kueue.x-k8s.io/provisioning-request`（`kueue apis/
 
 ### 6. 准入之后：waitForPodsReady
 
-Kueue 准入是按配额做的加法，不保证 kube-scheduler 真能把每个 Pod 放下——碎片、taint、别的非 Kueue 管理的 Pod 都可能让某个 Pod Pending。`Configuration.WaitForPodsReady`（`configuration_types.go`）是补救：`timeout` 内 Workload 的 Pod 没有全部 Ready，就驱逐它、按 `requeuingStrategy` 退避重排，`blockAdmission: true` 时还会阻止其他 Workload 在此期间准入（避免它们也去抢碎片）。这是一个"时间维度上的 all-or-nothing"：Kueue 不能阻止部分启动，但能保证它不持续。真正阻止部分启动要靠 TAS——第六章。
+Kueue 准入是按配额做的加法，不保证 kube-scheduler 真能把每个 Pod 放下——碎片、taint、别的非 Kueue 管理的 Pod 都可能让某个 Pod Pending。`Configuration.WaitForPodsReady`（`configuration_types.go`）是补救，默认就开着：`timeout`（默认 30 分钟）内 Workload 的 Pod 没有全部 Ready，就驱逐它、按 `requeuingStrategy` 退避重排，`blockAdmission: true` 时还会阻止其他 Workload 在此期间准入（避免它们也去抢碎片）。这是一个"时间维度上的 all-or-nothing"：Kueue 不能阻止部分启动，但能保证它不持续。真正阻止部分启动要靠 TAS——第六章。
 
 ## 五、两种哲学的对比
 
 ### 1. 对比表
 
-| 维度 | Volcano v1.15.2 | Kueue v0.19.4 |
+| 维度 | Volcano v1.16.1 | Kueue v0.21.2 |
 |---|---|---|
 | 定位 | 替换 kube-scheduler 的批处理调度器 | kube-scheduler 之前的准入控制器 |
 | 介入时机 | Pod 创建后（vcjob 的 Pod 在 PodGroup Inqueue 后创建） | Pod 创建前（suspend=true 直到 admitted） |
@@ -592,7 +600,7 @@ Kueue 准入是按配额做的加法，不保证 kube-scheduler 真能把每个 
 | 多集群 | Job forwarding（volcano.sh/job-forwarding 注解） | MultiKueue（managedBy: kueue.x-k8s.io/multikueue） |
 | 运维面 | 换调度器：所有 Pod 走 volcano，或按 schedulerName 分流 | 加一个 controller + webhook；不改调度器 |
 
-Table: Volcano v1.15.2 与 Kueue v0.19.4 对比
+Table: Volcano v1.16.1 与 Kueue v0.21.2 对比
 
 ### 2. 什么场景选哪个
 
@@ -645,7 +653,7 @@ Table: 云厂商与两个项目用户列表里的选择（截至 2026 年 9 月�
 
 Kueue 的 TAS 是 beta（`kueue site/content/en/docs/concepts/topology_aware_scheduling.md` 开头的 feature-state 标注，`TopologyAwareScheduling` feature gate 默认开启）。三个对象：
 
-**`Topology` CRD** 定义层级。它在 v0.19.4 里同时存在于 `kueue apis/kueue/v1beta1/topology_types.go` 和 `apis/kueue/v1beta2/topology_types.go`，v1beta2 是存储版本。`TopologySpec.Levels[]` 是从粗到细的一组 `TopologyLevel{NodeLabel}`：
+**`Topology` CRD** 定义层级，类型在 `kueue apis/kueue/v1beta2/topology_types.go`。Kueue 的 CRD 只有 `v1beta2` 这一个 beta 版本：`v1beta1` 从 v0.20 起不再提供，v0.21 从 CRD 和 Go 包里删掉，集群里还存着 `v1beta1` 对象时要先跑仓库里的 `hack/migrate-to-v1beta2.sh`，否则升级 CRD 会被拒绝。`TopologySpec.Levels[]` 是从粗到细的一组 `TopologyLevel{NodeLabel}`：
 
 ```yaml title="Topology CRD 定义层级"
 apiVersion: kueue.x-k8s.io/v1beta2
@@ -659,7 +667,18 @@ spec:
   - nodeLabel: kubernetes.io/hostname
 ```
 
-（标签名照抄 Kueue 文档的示例，`cloud.provider.com/...` 不是任何真实云的标签，见下面第 4 节。）最细一级通常是 `kubernetes.io/hostname`，这样 TAS 能把 Pod 精确到节点，也只有在这一级上节点的 taint 才会被考虑——文档示例里的注释专门写了这一点。
+（标签名照抄 Kueue 文档的示例，`cloud.provider.com/...` 不是任何真实云的标签，见下面第 5 节。）
+
+最细一级通常写 `kubernetes.io/hostname`。写不写它，差别在 TAS 把 Pod 定到哪一级：
+
+| 最细一级 | 准入时按什么检查 | 写进 Pod 的 `nodeSelector` | 节点坏了 |
+|---|---|---|---|
+| `kubernetes.io/hostname` | 逐节点：空闲容量、taint、node selector、node affinity | 精确到节点名，kube-scheduler 只剩一个节点可选 | Kueue 换一个节点（见本节末尾） |
+| `topology-rack` 这样的上级 | 同样逐节点检查 | 只到 rack，rack 里具体哪台由 kube-scheduler 选 | kube-scheduler 在同一个 rack 里重新选 |
+
+Table: Topology 最细一级写不写 hostname 的差别
+
+逐节点检查不依赖最细一级写什么：Topology 没有声明 `kubernetes.io/hostname` 时，Kueue 在内部自己补上这一级（`kueue pkg/cache/scheduler/tas_topology_tree.go` 的 `newTopologyTree`）。例如一个 rack 有 4 台机器、每台剩 4 张卡，加起来 16 张，一个要 8 卡的 Pod 仍然放不下，Kueue 不会准入；其中一台带着作业不容忍的 taint，它的 4 张卡也不算数。这个行为由 `TASNodeFeasibilityForAllLevels` 控制（v0.20 起 Beta，默认开）；关掉它，只有最细一级是 hostname 时才逐节点看，其他情况按整个域的总量算。
 
 **`ResourceFlavor.spec.topologyName`** 把 flavor 和 Topology 绑起来。只有通过带 `topologyName` 的 flavor 准入的 Workload 才走 TAS。
 
@@ -672,6 +691,12 @@ spec:
 - **kueue.x-k8s.io/podset-group-name**：多个 PodSet 作为一组做 flavor 与域的分配
 
 TAS 的工作方式和普通 Kueue 准入有一个本质区别：**它做节点级的容量计算**。`kueue pkg/cache/scheduler/tas_flavor_snapshot.go` 维护每个拓扑域的空闲容量（节点 `status.allocatable` 减去所有已准入 TAS Workload 的用量、再减去所有非 Kueue 管理的 Pod 的用量），`kueue pkg/scheduler/flavorassigner/tas_flavorassigner.go` 在准入时按层级找一个能放下整个 PodSet 的域，找到后把结果写进 `PodSetAssignment.TopologyAssignment`（`workload_types.go`：`Levels` + `Slices[].ValuesPerLevel` / `PodCounts`）。准入后 Kueue 给每个 Pod 加 `kueue.x-k8s.io/topology` scheduling gate（`TopologySchedulingGate` 常量），Pod 创建时被挡在调度器外，Kueue 的 `topologyUngater` 控制器（`kueue pkg/controller/tas/topology_ungater.go`）按 TopologyAssignment 给每个 Pod 写上精确到 `kubernetes.io/hostname` 的 `nodeSelector`，再解开 gate。**到这一步 Kueue 实际上替 kube-scheduler 做了放置决定**，kube-scheduler 只是执行。这也是为什么 TAS 能提供节点层面的 gang 保证——它在准入时就确认了每个 Pod 有位置。代价文档也写了：Kueue 要开始跟踪集群里所有 Pod 和所有节点，内存和调度延迟都会上升。
+
+Pod 钉死在节点名上，节点坏了它就没有别处可去，所以 Kueue 在作业运行期间还要管**换节点**（`TASFailedNodeReplacement`，Beta，默认开）：
+
+1. **什么算坏**：节点被删除；节点 `NotReady`，且作业在上面的 Pod 已经终止或正在终止；节点被打上作业不容忍的 `NoExecute` / `NoSchedule` taint，且 Pod 已经不在上面跑。Pod 还活着时，节点 `NotReady` 多久都不动它。
+2. **怎样换**：只替换坏掉的那一个节点，其余 Pod 的位置不变；新节点仍要满足原来的拓扑约束，要求同一个 rack 就只在这个 rack 里找。
+3. **换不到**：把整个 Workload 驱逐、重新排队。同时坏了多个节点也走这一步。一个作业占满整个 rack 时，rack 里没有空节点可换，结果就是重新排队。
 
 ![TAS 的域树、TopologyAssignment 与每个 Pod 的 nodeSelector](/img/in-post/ai-job-scheduling-tas-domain-tree.svg)
 
@@ -692,12 +717,90 @@ Volcano 用一个专门的 CRD 描述网络拓扑：`topology.volcano.sh/v1alpha
 
 一个限制在 `volcano pkg/scheduler/actions/preempt/preempt.go` 的 `Action.Execute` 里明写了：带 `networkTopology` 的 Job 目前不支持发起抢占（注释引了 issue 4374）。
 
-### 4. 标签从哪里来
+### 4. Kubernetes 原生的 PodGroup 拓扑约束
 
-两边的拓扑感知都依赖节点上有正确的层级标签，而 Kubernetes 自己不产生这些标签。来源有三类：
+前两节都要多装一个组件。Kubernetes v1.38 自己的 `PodGroup` 也能写拓扑约束，由 kube-scheduler 直接执行。开头那个 4 节点作业，要求 4 个 Pod 落在同一个 rack，写成这样：
+
+```yaml title="原生 PodGroup：4 个 Pod 要么一起上，要么都不上，并且在同一个 rack"
+apiVersion: scheduling.k8s.io/v1beta1
+kind: PodGroup
+metadata:
+  name: pretrain-j
+spec:
+  schedulingPolicy:
+    gang:
+      minCount: 4
+  schedulingConstraints:
+    topology:                                   # 目前最多写一条
+    - key: cloud.provider.com/topology-rack     # 节点标签的键
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pretrain-j-0                            # 另外 3 个 Pod 相同
+spec:
+  schedulingGroup:
+    podGroupName: pretrain-j
+  containers:
+  - name: node
+    image: pytorch/pytorch:2.13.0-cuda13.0-cudnn9-runtime
+    resources:
+      limits:
+        nvidia.com/gpu: "8"
+```
+
+要在 kube-apiserver 和 kube-scheduler 上同时打开 `GenericWorkload` 与 `TopologyAwareWorkloadScheduling`，再给 kube-apiserver 加 `--runtime-config=scheduling.k8s.io/v1beta1=true`。不想自己建 `PodGroup`，可以在 `batch/v1` Job 的 `spec.scheduling` 里写同样的策略和约束，由 Job 控制器生成，这要再打开 `WorkloadWithJob`（v1.38 Beta，默认关）。
+
+kube-scheduler 处理这个 `PodGroup` 的过程：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
+%% 图：kube-scheduler 处理一个带拓扑约束的 PodGroup：按标签值分候选域，逐个域模拟整组，打分选一个再绑定
+flowchart TB
+    Q["<b>等人到齐</b><br/>• GangScheduling 的 PreEnqueue<br/>• 不到 minCount 个 Pod 不进队列"]
+    G["<b>分候选域</b><br/>• TopologyPlacementGenerator<br/>• rack 标签每个值一个候选域<br/>• 没有这个标签的节点不参与"]
+    S["<b>逐个域模拟整组</b><br/>• 域内逐 Pod 做 Filter 与 Score<br/>• 结果只记在快照上"]
+    F{"PlacementFeasible：<br/>放得下 minCount 个？"}
+    P["<b>给可行的域打分</b><br/>• PodGroupPodsCount：放下的 Pod 数<br/>• NodeResourcesFit：资源占用比例"]
+    B["<b>绑定</b><br/>选中的域里整组 Pod 一起绑定"]
+    X["<b>整组不可调度</b><br/>• 一个 Pod 都不绑定<br/>• 可触发 PodGroup 级抢占"]
+    Q --> G --> S --> F
+    F -->|"至少一个域放得下"| P --> B
+    F -->|"所有域都放不下"| X
+    classDef good fill:#e3f5e1,stroke:#2e7d32;
+    classDef bad fill:#fde2e2,stroke:#c0392b;
+    class B good;
+    class X bad;
+```
+
+**说明**：
+
+- 候选域多的时候不会全部模拟：默认按节点总数自动取一个比例，用调度器配置的 `percentageOfPlacementsToScore` 可以改成 100。
+- 组里已经有 Pod 在跑时，候选域只剩它们所在的那一个。所以重建的 Pod 只能回到原来的 rack，那里没有空位就一直 Pending。
+- 源码在 `pkg/scheduler/framework/plugins/topologyaware/topology_placement.go` 和 `pkg/scheduler/algorithm_podgroup.go`。
+
+它和前两节的区别：
+
+| 对比项 | 原生 PodGroup（v1.38.0） | Kueue TAS（v0.21.2） | Volcano HyperNode（v1.16.1） |
+|---|---|---|---|
+| 状态 | Beta，默认关 | Beta，默认开 | 默认配置里没有启用这个插件 |
+| 约束强度 | 只有硬约束 | 必须（`required`）、尽量（`preferred`）、不要求（`unconstrained`） | `hard` / `soft` |
+| 层级 | 一个 `PodGroup` 一条约束；多级要用 `CompositePodGroup` 嵌套（另一个 gate，Beta，默认关） | `Topology` 最多写 16 级；`preferred` 放不下会自动上移一级 | HyperNode 树，`highestTierAllowed` 限定最高到哪一层 |
+| 谁选节点 | kube-scheduler | Kueue 在准入时选好，kube-scheduler 照着绑定 | volcano-scheduler |
+| 队列、配额、借用 | 没有 | ClusterQueue 与 cohort | Queue |
+| 放不下时 | Pod 已经建出来，整组 Pending | 作业保持 `suspend`，没有 Pod | PodGroup 停在 `Inqueue`，Pod 已建但不绑定 |
+| 节点坏了 | 不处理，重建的 Pod 留在原来的域里等 | 换一个节点，换不到就重新排队 | 由 Job 的 `policies` 决定重启单个 Pod 还是整个 Job |
+
+Table: 三种拓扑感知调度的对比
+
+集群只跑一个团队的训练、只需要"凑齐"和"同一个 rack"两条时，原生 `PodGroup` 不用多装组件，可以在测试集群里试。要让多个团队共用配额，或者需要"尽量同 rack、放不下就放宽"，还得用 Kueue 或 Volcano。
+
+### 5. 标签从哪里来
+
+三种做法都依赖节点上有正确的层级标签，而 Kubernetes 自己不产生这些标签。来源有三类：
 
 - **云厂商**：托管 K8s 的 GPU 节点池通常带有 placement group / zone 级别的标签（`topology.kubernetes.io/zone` 是 K8s 的 well-known label；更细的机柜级标签各云名字不同——Kueue 文档用 `cloud.provider.com/topology-block` / `-rack` 作占位，本文沿用，**实际名字以所用云的文档为准**）；
-- **NVIDIA 侧**：GPU Feature Discovery 打的是 GPU 属性标签（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)的 `nvidia.com/gpu.product` 等），不是机柜标签；k8s-device-plugin v0.20.0 的 `internal/lm/imex.go` 会为 NVLink 多机域（GB200 NVL72 这类 IMEX 系统）打 `nvidia.com/gpu.clique` 标签——这是一个真实的"哪些节点在同一个 NVLink 域"的拓扑标签，可以直接作为 Topology 的一级；
+- **NVIDIA 侧**：GPU Feature Discovery 打的是 GPU 属性标签（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)的 `nvidia.com/gpu.product` 等），不是机柜标签；k8s-device-plugin v0.20.2 的 `internal/lm/imex.go` 会为 NVLink 多机域（GB200 NVL72 这类 IMEX 系统）打 `nvidia.com/gpu.clique` 标签——这是一个真实的"哪些节点在同一个 NVLink 域"的拓扑标签，可以直接作为 Topology 的一级，也可以直接写进原生 `PodGroup` 的 `topology[].key`；
 - **自建集群**：从 InfiniBand 子网管理器（UFM）或交换机的 LLDP 信息生成，Volcano 的 HyperNode 发现器就是做这件事的；否则只能由管理员按机柜手工打标签。
 
 没有正确的标签，拓扑感知等于没有；标签打错（两台不同 rack 的机器标了同一个值）比没有更糟——调度器会自信地把任务放到一个"假"域里。
@@ -846,7 +949,16 @@ KubeRay 负责 Ray 集群本身（`kuberay ray-operator/apis/ray/v1/`）：`RayC
 
 自动扩缩容也是两层：`RayClusterSpec.EnableInTreeAutoscaling` 启用 Ray autoscaler，它按 Ray 内部的资源需求（比如一个 placement group 等不到 bundle）在 `MinReplicas` ~ `MaxReplicas` 之间改 worker group 的 `Replicas`（`AutoscalerOptions.UpscalingMode` / `IdleTimeoutSeconds` 调节激进程度）；新增的 worker Pod 如果 Pending，再由 Cluster Autoscaler 扩 K8s 节点。两层的延迟叠加是 Ray 任务"扩容慢"的来源。
 
-KubeRay 和本篇两条路线的接口：`--batch-scheduler` 启动参数（`kuberay ray-operator/main.go`，白名单在 `controllers/ray/batchscheduler/schedulermanager.go`）支持 `volcano`、`yunikorn`、`kai-scheduler`、`scheduler-plugins`（K8s 原生 WAS 走单独的 `KubernetesWAS` feature gate），`volcano` 模式下 `kuberay ray-operator/controllers/ray/batchscheduler/volcano/volcano_scheduler.go` 为 RayCluster / RayJob 创建 PodGroup（`minMember` 为 head + 所有 worker group 的副本数：未开 autoscaling 时按 `Replicas`，开了按 `MinReplicas`；RayJob 的 submitter Pod 故意不算进去以免死锁），队列用 `volcano.sh/queue-name` 标签。Kueue 侧 `ray.io/rayjob` / `ray.io/raycluster` / `ray.io/rayservice` 是 Kueue 的内置 integration，靠 `RayJobSpec.Suspend` / `RayClusterSpec.Suspend` 工作——`ray-operator/controllers/ray/utils/validation.go` 里注明了 Kueue 对 RayJob 的限制（比如带 autoscaling 的 RayJob 不能被 suspend）。`ManagedBy` 字段接受 `kueue.x-k8s.io/multikueue`，交给 Kueue 的多集群调度。
+KubeRay 和本篇两条路线的接口：
+
+- **接 Volcano 这类批调度器**：`--batch-scheduler` 启动参数（`kuberay ray-operator/main.go`，白名单在 `controllers/ray/batchscheduler/schedulermanager.go`）支持 `volcano`、`yunikorn`、`kai-scheduler`、`scheduler-plugins`（K8s 原生 WAS 走单独的 `KubernetesWAS` feature gate）。`volcano` 模式下 `kuberay ray-operator/controllers/ray/batchscheduler/volcano/volcano_scheduler.go` 为 RayCluster / RayJob 创建 PodGroup（`minMember` 为 head + 所有 worker group 的副本数：未开 autoscaling 时按 `Replicas`，开了按 `MinReplicas`；RayJob 的 submitter Pod 故意不算进去以免死锁），队列用 `volcano.sh/queue-name` 标签。
+- **接 Kueue**：`ray.io/rayjob` / `ray.io/raycluster` / `ray.io/rayservice` 是 Kueue 的内置 integration，靠 `RayJobSpec.Suspend` / `RayClusterSpec.Suspend` 工作。`ManagedBy` 字段接受 `kueue.x-k8s.io/multikueue`，交给 Kueue 的多集群调度。
+
+交给 Kueue 的 RayJob 有三条要求：
+
+1. `shutdownAfterJobFinishes` 必须是 `true`；
+2. 不能用 `clusterSelector` 指向已有的 RayCluster；
+3. 开了 `enableInTreeAutoscaling` 的，要加注解 `kueue.x-k8s.io/elastic-job: "true"`（对应的 `ElasticJobsViaWorkloadSlices` 是 Beta，默认开）：Ray 每次扩容，新增的 worker 都要重新过一次配额，配额不够时新 Pod 停在调度门控上。
 
 ## 十、回答核心问题：借用、抢占、等待
 
@@ -861,7 +973,7 @@ KubeRay 和本篇两条路线的接口：`--batch-scheduler` 启动参数（`kub
 - 打开回收后，T 是整个被驱逐而不是只让出 16 卡：T 的 4 个 Pod 是一组，少一个就跑不了。
 - 每个结果由哪些字段决定，见下表。
 
-| | Volcano v1.15.2（capacity 插件） | Kueue v0.19.4 | Slurm |
+| | Volcano v1.16.1（capacity 插件） | Kueue v0.21.2 | Slurm |
 |---|---|---|---|
 | **借用**：T 能否用 B 的 16 卡 | Queue A: deserved 16, capability ≥ 32<br/>Queue B: deserved 16（reclaimable 默认 true）<br/>enqueue: minResources(32) ≤ A 的 realCapability → Inqueue；allocate 用到 B 的空闲 → T 运行 | CQ A: nominalQuota 16, borrowingLimit ≥ 16（或 null）<br/>CQ B: nominalQuota 16, lendingLimit ≥ 16（或 null）<br/>两者 cohortName 相同<br/>调度周期：A 的 nominal 16 + 从 B 借 16 → admitted | A、B 在同一 partition，各自 association 的 GrpTRES=gres/gpu=16 → T 超出 A 的 GrpTRES，永远 Pending（AssocGrpGRES）<br/>要允许借用，须不设 GrpTRES 而只靠 fairshare 排序，或用 QOS 的 GrpTRES 做软限（MaxTRESPerJob 仍是硬的） |
 | **不借**：T 永远等 | Queue A: capability 16（或 B: guarantee 16）<br/>T 停在 Pending，PodGroup Unschedulable | CQ A: borrowingLimit 0 或 B: lendingLimit 0，或不设 cohortName<br/>Workload 停在 Pending，reason ExceedsMaxQuota（32 > 16 + 0） | GrpTRES=gres/gpu=16（默认行为）<br/>squeue 显示 AssocGrpGRES |
@@ -884,12 +996,12 @@ Table: 借用、抢占、等待在三个系统里的配置
 
 | 引擎需求 | K8s 空缺 | 平台机制 | 代价 |
 |---|---|---|---|
-| 一组进程同时起（all-or-nothing） | 逐 Pod 调度，无"组"的概念（v1.37 WAS 的 PodGroup 为 beta） | Volcano PodGroup.minMember + allocate 的模拟/提交 | 等待时间：大任务要凑齐才能开始，集群空转等它 |
+| 一组进程同时起（all-or-nothing） | 逐 Pod 调度，无"组"的概念（WAS 的 PodGroup 在 v1.38 是 Beta，默认关） | Volcano PodGroup.minMember + allocate 的模拟/提交 | 等待时间：大任务要凑齐才能开始，集群空转等它 |
 | ^^ | ^^ | Kueue Workload.podSets + suspend 准入 | Kueue 只保证配额，不保证节点放得下（需 TAS / waitForPodsReady） |
 | 多团队共用、保底可借可收 | ResourceQuota 是命名空间硬上限，无排队 | Volcano Queue capability/deserved/guarantee + reclaim | 借出的资源收回等于抢占，被抢者丢 checkpoint 间隔的进度 |
 | ^^ | ^^ | Kueue ClusterQueue nominal/borrowing/lendingLimit + cohort | 两套优先级（Pod 级 / Workload 级）要对齐 |
 | ^^ | ^^ | Volcano 默认不 reclaim；Kueue 默认不 reclaimWithinCohort | 默认值下"借了不还" |
-| 同机 8 卡、同 rack 32 卡 | node affinity 只能指定值，不能"同一个" | Volcano HyperNode + network-topology-aware | 等待更久：满足拓扑的域比满足数量的节点少得多 |
+| 同机 8 卡、同 rack 32 卡 | node affinity 只能指定值，不能"同一个"；原生 PodGroup 的拓扑约束默认关 | Volcano HyperNode + network-topology-aware | 等待更久：满足拓扑的域比满足数量的节点少得多 |
 | ^^ | ^^ | Kueue Topology + TAS 注解 → 精确 nodeSelector | Kueue 要跟踪全部 Pod/节点，内存与延迟上升；标签必须正确 |
 | 抢占要以任务为单位、留存盘时间 | PriorityClass 抢占是 Pod 级的 | Volcano gang 插件禁止打到 minMember 以下；gangpreempt | task 级抢占形同禁用；整任务抢占代价大 |
 | ^^ | ^^ | Kueue Workload 级抢占 + WorkloadPriorityClass | Pod PriorityClass 仍可绕过 Kueue 在节点上抢占 |
@@ -928,7 +1040,7 @@ mini-platform/sched/
 
 ### 1. Kueue：flavor、两个 ClusterQueue、LocalQueue
 
-安装 Kueue v0.19.4 后（Helm 或 manifests，以官方安装文档为准），在 Kueue 的 ConfigMap 配置里确认 `integrations.frameworks` 包含 `trainer.kubeflow.org/trainjob` 和 `jobset.x-k8s.io/jobset`。
+安装 Kueue v0.21.2 后（Helm 或 manifests，以官方安装文档为准），在 Kueue 的 ConfigMap 配置里确认 `integrations.frameworks` 包含 `trainer.kubeflow.org/trainjob` 和 `jobset.x-k8s.io/jobset`。
 
 `sched/kueue/flavor.yaml`：
 
@@ -1260,7 +1372,7 @@ Running
 ### 1. 要点回顾
 
 - **死锁**：kube-scheduler 逐 Pod 决定；32 卡任务凑不齐 → 已起的 Pod 空转等 rendezvous 超时 → 重建 → 活锁；两个大任务互相卡死
-- **gang**：一组 Pod 要么 ≥ minMember 个同时调度，要么都不；必须在调度器/准入层做，应用重试无效；K8s v1.37 的 WAS（`scheduling.k8s.io/v1beta1` PodGroup）是原生雏形
+- **gang**：一组 Pod 要么 ≥ minMember 个同时调度，要么都不；必须在调度器/准入层做，应用重试无效；K8s 原生的 WAS（`scheduling.k8s.io/v1beta1` PodGroup）在 v1.38 是 Beta，默认关，没有队列和配额
 - **Volcano**
   - Job → PodGroup(minMember) → Queue；周期 Session，actions enqueue/allocate/preempt/reclaim/backfill + tiers of plugins
   - allocate 在 Statement 上逐个模拟 task，JobReady 才 Commit；gang 插件禁止把 Job 抢到 minMember 以下（→ gangpreempt/gangreclaim）
@@ -1273,6 +1385,7 @@ Running
 - **拓扑**
   - Kueue `Topology(levels[].nodeLabel)` + `ResourceFlavor.topologyName` + `podset-required/preferred/unconstrained-topology` 注解
   - Volcano `HyperNode(tier, members)` + `PodGroup.networkTopology(hard/soft, highestTierAllowed)` + network-topology-aware 插件
+  - 原生 `PodGroup.schedulingConstraints.topology`：一条硬约束，放不下整组等；v1.38 Beta，默认关
   - 标签来自云厂商 / GFD 的 `nvidia.com/gpu.clique` / UFM 发现 / 手工；没有正确标签拓扑感知等于零
 - **抢占**：代价 = `N_gpu` × (距上次 checkpoint 时间 + 重启时间)；以整任务为单位；grace period 覆盖一次 checkpoint；优先级只在 Workload 层表达
 - **Trainer**
@@ -1292,7 +1405,7 @@ Running
 
 | 项目（版本） | 路径 | 类型 / 字段 / 函数 |
 |---|---|---|
-| Volcano v1.15.2 | `staging/src/volcano.sh/apis/pkg/apis/scheduling/v1beta1/types.go` | `PodGroupSpec.MinMember` / `MinTaskMember` / `Queue` / `PriorityClassName` / `MinResources` / `NetworkTopology` / `SubGroupPolicy`<br/>`NetworkTopologySpec.Mode` / `HighestTierAllowed` / `HighestTierName`<br/>`PodGroupPhase`（`Pending` / `Inqueue` / `Running` / `Unknown` / `Completed`）<br/>`QueueSpec.Weight` / `Capability` / `Reclaimable` / `Guarantee` / `Deserved` / `Priority` / `Parent` / `DequeueStrategy` |
+| Volcano v1.16.1 | `staging/src/volcano.sh/apis/pkg/apis/scheduling/v1beta1/types.go` | `PodGroupSpec.MinMember` / `MinTaskMember` / `Queue` / `PriorityClassName` / `MinResources` / `NetworkTopology` / `SubGroupPolicy`<br/>`NetworkTopologySpec.Mode` / `HighestTierAllowed` / `HighestTierName`<br/>`PodGroupPhase`（`Pending` / `Inqueue` / `Running` / `Unknown` / `Completed`）<br/>`QueueSpec.Weight` / `Capability` / `Reclaimable` / `Guarantee` / `Deserved` / `Priority` / `Parent` / `DequeueStrategy` |
 |  | `scheduling/v1beta1/labels.go` | `KubeGroupNameAnnotationKey`（`scheduling.k8s.io/group-name`）、`QueueNameAnnotationKey`（`scheduling.volcano.sh/queue-name`）、`PodPreemptable`（`volcano.sh/preemptable`） |
 |  | `batch/v1alpha1/job.go`、`register.go` | `JobSpec.SchedulerName` / `MinAvailable` / `Tasks` / `Plugins` / `Policies` / `Queue` / `PriorityClassName` / `NetworkTopology`<br/>`TaskSpec.Replicas` / `MinAvailable` / `Template`<br/>`GroupName = batch.volcano.sh` |
 |  | `topology/v1alpha1/hypernode_types.go`、`labels.go` | `HyperNodeSpec.Tier` / `TierName` / `Members`<br/>`MemberSpec.Type` / `Selector`（`ExactMatch` / `RegexMatch` / `LabelMatch`）<br/>`volcano.sh/network-topology-mode` |
@@ -1306,37 +1419,37 @@ Running
 |  | `pkg/controllers/job/job_controller_actions.go`；`pkg/controllers/podgroup/pg_controller_handler.go` | `createOrUpdatePodGroup`；Pod 无 group-name 注解时自动建 PodGroup |
 |  | `pkg/controllers/job/plugins/` | `factory.go`（`ssh` / `env` / `svc` / `pytorch`）<br/>`distributed-framework/pytorch/pytorch.go`（`MASTER_ADDR` / `MASTER_PORT` / `WORLD_SIZE` / `RANK`，`DefaultPort = 23456`）<br/>`svc/svc.go`（headless Service、`Hostname` / `Subdomain`） |
 |  | `installer/helm/chart/volcano/config/volcano-scheduler.conf`；`docs/design/capacity-scheduling.md`、`Network Topology Aware Scheduling.md`、`hyperNode-auto-discovery.md` | 默认 actions / tiers<br/>三个配额语义的定义<br/>HyperNode / tier 定义<br/>拓扑发现 |
-| Kueue v0.19.4 | `apis/kueue/v1beta2/clusterqueue_types.go` | `ClusterQueueSpec.ResourceGroups` / `CohortName` / `QueueingStrategy` / `NamespaceSelector` / `FlavorFungibility` / `Preemption` / `AdmissionChecksStrategy` / `StopPolicy` / `FairSharing`<br/>`ResourceQuota.NominalQuota` / `BorrowingLimit` / `LendingLimit`<br/>`ClusterQueuePreemption.ReclaimWithinCohort` / `BorrowWithinCohort` / `WithinClusterQueue`<br/>`StrictFIFO` / `BestEffortFIFO` |
+| Kueue v0.21.2 | `apis/kueue/v1beta2/clusterqueue_types.go` | `ClusterQueueSpec.ResourceGroups` / `CohortName` / `QueueingStrategy` / `NamespaceSelector` / `FlavorFungibility` / `Preemption` / `AdmissionChecksStrategy` / `StopPolicy` / `FairSharing`<br/>`ResourceQuota.NominalQuota` / `BorrowingLimit` / `LendingLimit`<br/>`ClusterQueuePreemption.ReclaimWithinCohort` / `BorrowWithinCohort` / `WithinClusterQueue`<br/>`StrictFIFO` / `BestEffortFIFO` |
 |  | `apis/kueue/v1beta2/{resourceflavor,localqueue,cohort,workload,workloadpriorityclass,admissioncheck,provisioningrequestconfig,fairsharing}_types.go` | `ResourceFlavorSpec.NodeLabels` / `NodeTaints` / `Tolerations` / `TopologyName`<br/>`LocalQueueSpec.ClusterQueue`<br/>`CohortSpec.ParentName` / `ResourceGroups`<br/>`WorkloadSpec.PodSets` / `QueueName` / `PriorityClassRef`<br/>`PodSet.Count` / `MinCount` / `TopologyRequest`<br/>`Admission.PodSetAssignments[].Flavors` / `TopologyAssignment`<br/>condition `QuotaReserved` / `Admitted` / `Evicted` / `Preempted` 与 reason `WaitingForQuota` / `NoMatchingFlavor` / `ExceedsMaxQuota` / `TopologyPlacementFailed` / `InCohortReclamation` / `InCohortReclaimWhileBorrowing`<br/>`WorkloadPriorityClass.Value`<br/>`AdmissionCheckSpec.ControllerName`<br/>`ProvisioningRequestControllerName`<br/>`ProvisioningRequestConfigSpec.ProvisioningClassName` / `ManagedResources` / `RetryStrategy`<br/>`FairSharing.Weight` |
-|  | `apis/kueue/v1beta2/topology_types.go`（存储版本）、`v1beta1/topology_types.go` | `TopologySpec.Levels[].NodeLabel`<br/>`PodSetRequiredTopologyAnnotation` / `PodSetPreferredTopologyAnnotation` / `PodSetUnconstrainedTopologyAnnotation` / `PodSetSliceRequiredTopologyAnnotation` / `PodSetSliceSizeAnnotation` / `PodSetGroupName`<br/>`TopologySchedulingGate`（`kueue.x-k8s.io/topology`） |
+|  | `apis/kueue/v1beta2/topology_types.go` | `TopologySpec.Levels[].NodeLabel`<br/>`PodSetRequiredTopologyAnnotation` / `PodSetPreferredTopologyAnnotation` / `PodSetUnconstrainedTopologyAnnotation` / `PodSetSliceRequiredTopologyAnnotation` / `PodSetSliceSizeAnnotation` / `PodSetGroupName`<br/>`TopologySchedulingGate`（`kueue.x-k8s.io/topology`） |
 |  | `apis/config/v1beta2/configuration_types.go` | `Configuration.WaitForPodsReady`（`Timeout` / `BlockAdmission` / `RequeuingStrategy`）、`FairSharing.PreemptionStrategies`（`LessThanOrEqualToFinalShare` / `LessThanInitialShare`）、`Integrations.Frameworks`、`ManageJobsWithoutQueueName` |
 |  | `pkg/controller/constants/constants.go` | `QueueLabel`（`kueue.x-k8s.io/queue-name`）、`WorkloadPriorityClassLabel`（`kueue.x-k8s.io/priority-class`） |
 |  | `pkg/controller/jobframework/{interface,reconciler,workload_names}.go` | `GenericJob.IsSuspended` / `Suspend` / `PodSets` / `RunWithPodSetsInfo`<br/>`JobReconciler.ReconcileGenericJob` / `startJob` / `stopJob`<br/>`GenerateWorkloadNamePrefix`、`hashLength` |
 |  | `pkg/controller/jobs/trainjob/trainjob_controller.go`；`pkg/controller/jobs/{rayjob,raycluster}/` | `FrameworkName = trainer.kubeflow.org/trainjob`<br/>`TrainJob.PodSets`（渲染 JobSet）、`RunWithPodSetsInfo`（`runtimePatches`，`kueue.x-k8s.io/manager`）<br/>`ray.io/rayjob` / `ray.io/raycluster` |
-|  | `pkg/scheduler/scheduler.go`、`flavorassigner/{flavorassigner,tas_flavorassigner}.go`、`preemption/preemption.go`、`pkg/cache/scheduler/tas_flavor_snapshot.go` | `Scheduler.schedule` / `nominate` / `processEntry`<br/>`FlavorAssigner.Assign`<br/>`Preemptor.GetTargets` / `IssuePreemptions`<br/>TAS 域容量快照 |
+|  | `pkg/scheduler/scheduler.go`、`flavorassigner/{flavorassigner,tas_flavorassigner}.go`、`preemption/preemption.go`、`pkg/cache/scheduler/{tas_flavor_snapshot,tas_topology_tree}.go` | `Scheduler.schedule` / `nominate` / `processEntry`<br/>`FlavorAssigner.AssignFlavors` / `AssignTopology`<br/>`Preemptor.GetTargetsWithStrategy` / `IssuePreemptions`<br/>TAS 域容量快照、`newTopologyTree`（补 hostname 一级） |
 |  | `site/content/en/docs/concepts/topology_aware_scheduling.md`、`site/static/examples/tas/sample-gpu-queues.yaml`、`docs/tasks/run/trainjobs.md` | TAS 定义、示例标签名、TrainJob 用法 |
 | Kubeflow Trainer v2.3.0 | `pkg/apis/trainer/v1alpha1/trainjob_types.go` | `TrainJobSpec.RuntimeRef` / `Trainer` / `Initializer` / `RuntimePatches` / `Suspend` / `ManagedBy`<br/>`Trainer.Image` / `Command` / `Args` / `NumNodes` / `NumProcPerNode` / `ResourcesPerNode`<br/>`RuntimePatch.Manager`<br/>`PodSpecPatch.NodeSelector` / `Tolerations` / `SchedulingGates` |
 |  | `pkg/apis/trainer/v1alpha1/trainingruntime_types.go` | `TrainingRuntimeSpec.MLPolicy` / `PodGroupPolicy` / `Template`（`JobSetTemplateSpec.Spec` = `jobsetv1alpha2.JobSetSpec`）<br/>`PodGroupPolicySource.Coscheduling` / `Volcano`<br/>`VolcanoPodGroupPolicySource.NetworkTopology`<br/>`TorchMLPolicySource.EnvInjection` |
 |  | `pkg/constants/constants.go` | `PET_NNODES` / `PET_NPROC_PER_NODE` / `PET_NODE_RANK` / `PET_MASTER_ADDR` / `PET_MASTER_PORT`<br/>`ContainerTrainerPort = 29500`<br/>`Node`<br/>`LabelTrainJobAncestor` |
 |  | `pkg/runtime/framework/plugins/torch/torch.go`、`jobset/jobset.go`、`volcano/volcano.go`、`coscheduling/coscheduling.go`；`pkg/runtime/core/trainingruntime.go` | `Torch.EnforceMLPolicy`<br/>`JobSet.IdentifyPodNetwork`<br/>`Volcano.Build` / `EnforcePodGroupPolicy`<br/>`TrainingRuntime.newRuntimeInfo`（注解传播） |
 |  | `manifests/base/runtimes/torch_distributed.yaml` | `torch-distributed` ClusterTrainingRuntime |
-| KubeRay v1.7.0 | `ray-operator/apis/ray/v1/{raycluster,rayjob}_types.go` | `RayClusterSpec.HeadGroupSpec` / `WorkerGroupSpecs` / `EnableInTreeAutoscaling` / `AutoscalerOptions` / `Suspend` / `ManagedBy`<br/>`WorkerGroupSpec.Replicas` / `MinReplicas` / `MaxReplicas`<br/>`RayJobSpec.RayClusterSpec` / `Entrypoint` / `SubmissionMode` / `Suspend` / `ShutdownAfterJobFinishes` |
-|  | `ray-operator/main.go`<br/>`controllers/ray/batchscheduler/volcano/volcano_scheduler.go`<br/>`controllers/ray/utils/validation.go` | `--batch-scheduler`（`volcano` / `yunikorn` / `kai-scheduler` / `scheduler-plugins`）<br/>`QueueNameLabelKey`（`volcano.sh/queue-name`）、PodGroup `MinMember` 计算<br/>`ValidateRayJobSpec` 的 Kueue 限制 |
+| KubeRay v1.8.0 | `ray-operator/apis/ray/v1/{raycluster,rayjob}_types.go` | `RayClusterSpec.HeadGroupSpec` / `WorkerGroupSpecs` / `EnableInTreeAutoscaling` / `AutoscalerOptions` / `Suspend` / `ManagedBy`<br/>`WorkerGroupSpec.Replicas` / `MinReplicas` / `MaxReplicas`<br/>`RayJobSpec.RayClusterSpec` / `Entrypoint` / `SubmissionMode` / `Suspend` / `ShutdownAfterJobFinishes` |
+|  | `ray-operator/main.go`<br/>`controllers/ray/batchscheduler/volcano/volcano_scheduler.go` | `--batch-scheduler`（`volcano` / `yunikorn` / `kai-scheduler` / `scheduler-plugins`）<br/>`QueueNameLabelKey`（`volcano.sh/queue-name`）、PodGroup `MinMember` 计算 |
 | Slinky slurm-operator v1.2.2 | `api/v1beta1/groupversion_info.go`、`{controller,nodeset,loginset,accounting,restapi,token}_types.go` | `slinky.slurm.net/v1beta1`；`NodeSetSpec.Replicas` / `ScalingMode` / `Partition.Enabled` / `Partition.Config` |
 |  | `docs/concepts/architecture.md`、`docs/usage/{tutorial-pytorch,topology,autoscaling}.md`、`docs/versioning.md` | 架构<br/>`sbatch` 用法<br/>`topology.slinky.slurm.net/spec` 注解<br/>KEDA 扩缩<br/>`slurm-bridge` 的存在 |
-| Kubernetes v1.37.0 | `pkg/scheduler/framework/plugins/noderesources/fit.go`<br/>`dynamicresources/dynamicresources.go`<br/>`CHANGELOG/CHANGELOG-1.37.md` | `Fit.Filter` / `Score` / `ScorePlacement`<br/>`DynamicResources.Filter` / `Reserve` / `PreBind`<br/>WAS：`scheduling.k8s.io/v1beta1` `Workload` / `PodGroup`、`GenericWorkload` gate、`PodGroupPostFilter` / `PlacementFeasible` |
+| Kubernetes v1.38.0 | `pkg/scheduler/framework/plugins/noderesources/fit.go`<br/>`dynamicresources/dynamicresources.go`<br/>`gangscheduling/gangscheduling.go`、`topologyaware/topology_placement.go`<br/>`staging/src/k8s.io/api/scheduling/v1beta1/types.go` | `Fit.Filter` / `Score` / `ScorePlacement`<br/>`DynamicResources.Filter` / `Reserve` / `PreBind`<br/>`GangScheduling.PreEnqueue` / `PlacementFeasible`<br/>`TopologyPlacement.GeneratePlacements`<br/>`PodGroupSpec.SchedulingPolicy` / `SchedulingConstraints`、`TopologyConstraint.Key`<br/>feature gate `GenericWorkload` / `TopologyAwareWorkloadScheduling` |
 | PyTorch v2.13.0 | `torch/distributed/argparse_util.py`、`run.py` | `PET_<dest>` 环境变量作为 torchrun 参数默认值 |
-| k8s-device-plugin v0.20.0 | `internal/lm/imex.go` | `nvidia.com/gpu.clique` 标签 |
+| k8s-device-plugin v0.20.2 | `internal/lm/imex.go` | `nvidia.com/gpu.clique` 标签 |
 
 Table: 本篇涉及的源码与 CRD 位置
 
 ## 十四、自测
 
-1. 为什么 gang 调度必须在调度器 / 准入层做，应用层重试无效？K8s 原生有雏形吗？
+1. 为什么 gang 调度必须在调度器 / 准入层做，应用层重试无效？K8s 原生能做吗？
 
    <details markdown="1"><summary>答案</summary>
 
-   逐 Pod 决策下，已起的 Pod 占着卡等同伴，重试只是反复占卡、释放、再占，两个大任务互相卡成活锁；只有在“一组 Pod 要么 ≥ minMember 同时调度要么都不”的层面决策才能避免。K8s v1.37 的 Workload-Aware Scheduling（`scheduling.k8s.io/v1beta1 PodGroup`）是原生雏形。
+   逐 Pod 决策下，已起的 Pod 占着卡等同伴，重试只是反复占卡、释放、再占，两个大任务互相卡成活锁；只有在“一组 Pod 要么 ≥ minMember 同时调度要么都不”的层面决策才能避免。原生有一个：Workload-Aware Scheduling 的 `PodGroup`（`scheduling.k8s.io/v1beta1`）能写 `minCount` 和一条拓扑硬约束，v1.38 是 Beta、默认关，没有队列和配额。
 
    </details>
 

@@ -8,13 +8,15 @@ catalog: true
 date: 2026-10-02
 ---
 
+> **更新 @2026-12-29**：Kubernetes v1.37.0 → v1.38.0，Kueue v0.19.4 → v0.21.2，HAMi v2.10.0 → v2.11.1，GPU Operator v26.7.0 → v26.7.3，KServe v0.20.0 → v0.21.0。变了的结论：内置的 `GangScheduling` 插件不再挂在 Permit 上，改用 PreEnqueue 加新的 `PlacementFeasible` 扩展点。
+
 [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲了原生对象怎么用。本系列后面的组件，Kubeflow Trainer、Kueue、Volcano、HAMi、GPU Operator、Multus，都不改 Kubernetes 的代码，而是挂在它留出来的**扩展点**上。本文先用一张全景图把所有扩展点画在一个 Pod 走的路上，再沿这条路逐站讲：每个扩展点是什么、怎么工作、本系列的哪个组件用了它。Pod 停在某一站时怎么查，见[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)。
 
 > **一个 Pod 从提交到容器跑起来，要经过哪几个组件，各写了 Pod 的哪些字段？[^q0] 这条路上有哪些扩展点，本系列的组件各挂在哪一处？[^q1]**
 
 全文用同一个例子：团队 `team-a` 要在 4 台 8 卡节点上用 `torchrun` 做一次 SFT，作业叫 `llama-sft`。它用 Kubeflow Trainer 的 `TrainJob` 提交，在 Kueue 的队列 `team-a` 里排队，每个 Pod 要 8 张卡、一张 RDMA 网卡和一个共享的 checkpoint 卷。每一章讲 `llama-sft` 走到这一站时，是哪个扩展点在起作用。
 
-源码以 Kubernetes v1.37.0 为准；例子里的组件版本与总纲一致：Kubeflow Trainer v2.3.0、Kueue v0.19.4、HAMi v2.10.0、NVIDIA GPU Operator v26.7.0、KServe v0.20.0。
+源码以 Kubernetes v1.38.0 为准；例子里的组件版本与总纲一致：Kubeflow Trainer v2.3.0、Kueue v0.21.2、HAMi v2.11.1、NVIDIA GPU Operator v26.7.3、KServe v0.21.0。
 
 ## 一、全景图：扩展点挂在哪一站
 
@@ -180,7 +182,7 @@ kube-scheduler 也 watch 所有 Pod：`nodeName` 为空、`schedulerName` 是 `d
 
 **说明**：
 
-- **kube-apiserver 在一次原子更新里检查并改写 Pod。**[`setPodNodeAndMetadata`](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/registry/core/pod/storage/storage.go) 依次检查：Pod 没在删除、`nodeName` 还是空的、`schedulingGates` 为空；都满足才写入 `nodeName`，并把 `PodScheduled` 设为 True。
+- **kube-apiserver 在一次原子更新里检查并改写 Pod。**[`setPodNodeAndMetadata`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/registry/core/pod/storage/storage.go) 依次检查：Pod 没在删除、`nodeName` 还是空的、`schedulingGates` 为空；都满足才写入 `nodeName`，并把 `PodScheduled` 设为 True。
 - **`nodeName` 写一次就不能改。**一个 Pod 一旦绑定，只能删了重建，不能"迁移"到别的节点。两个调度器先后绑定同一个 Pod，后到的会被拒绝。
 - **"已绑定"等于"`nodeName` 已写入"。**后面讲 Volcano、Kueue 时说"Pod 还没绑定"，就是停在这一步之前。
 - **过滤和打分的每一步都是扩展点。**第五章讲调度框架。
@@ -597,7 +599,7 @@ Table: 本系列用到的 Operator
 %% 图：一个写请求在 API server 里的处理顺序，以及两类准入扩展点的位置
 flowchart TB
     R["<b>写请求</b><br/>• kubectl apply 一个 TrainJob"] --> AU["<b>认证与鉴权</b><br/>• 你是谁、有没有权限建这种对象"]
-    AU --> M["<b>变更准入（mutating）</b><br/>• 内置插件，如补默认的 ServiceAccount<br/>• MutatingAdmissionPolicy（CEL）<br/>• mutating webhook：Kueue 改 suspend、HAMi 改 schedulerName"]
+    AU --> M["<b>变更准入（mutating）</b><br/>• 内置插件，如补默认的 ServiceAccount<br/>• MutatingAdmissionPolicy（CEL）<br/>• mutating webhook<br/>◦ Kueue 改 suspend<br/>◦ HAMi 改 schedulerName"]
     M --> SC["<b>schema 校验</b><br/>• 按内置类型或 CRD 的 schema 检查字段"]
     SC --> V["<b>校验准入（validating）</b><br/>• 内置插件，如 ResourceQuota<br/>• ValidatingAdmissionPolicy（CEL）<br/>• validating webhook：只能放行或拒绝"]
     V --> E["<b>写进 etcd</b><br/>• 之后控制器经 watch 看到它"]
@@ -615,7 +617,7 @@ flowchart TB
 
 Kueue 安装时会建一个 `MutatingWebhookConfiguration`，里面有一项专管 `TrainJob`：
 
-```yaml title="Kueue 为 TrainJob 注册的 mutating webhook（Kueue v0.19.4，节选）"
+```yaml title="Kueue 为 TrainJob 注册的 mutating webhook（Kueue v0.21.2，节选）"
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingWebhookConfiguration
 metadata:
@@ -747,7 +749,7 @@ Table: llama-sft 放行时 4 台 GPU 节点的剩余卡数
 ### 2. 调度框架：一个 Pod 经过的扩展点
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：kube-scheduler 调度一个 Pod 时经过的扩展点，以及本系列用到的插件挂在哪一步
 flowchart TB
     Q["<b>调度队列</b><br/>• PreEnqueue：条件不满足就不进队列（SchedulingGates）<br/>• QueueSort：决定先调谁"]
@@ -771,7 +773,10 @@ flowchart TB
 **说明**：
 
 - **每一步都是一个接口。**插件实现某个接口，就在那一步被调用；内置的 `NodeResourcesFit`、`DynamicResources` 也是这样挂上去的。
-- **Permit 是"一组一起上"的入口。**插件在 Permit 让 Pod 等着，达到成组条件才放行，超时则全部退回。v1.37 内置的 `GangScheduling` 插件就挂在 PreEnqueue 和 Permit 上，但它属于 Workload-Aware Scheduling，在 v1.37 是 Beta、默认关闭（`GenericWorkload` 特性门），生产集群仍靠下面两条路（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）。
+- **"一组一起上"有两种挂法。**
+  - 第三方插件用 Permit：让先到的 Pod 在这里等着，达到成组条件才放行，超时则全部退回。
+  - v1.38 内置的 `GangScheduling` 插件用 PreEnqueue 和 `PlacementFeasible`：Pod 数没到齐，整组不进调度队列；到齐后调度器把一组 Pod 放在同一轮里逐个试放，每试一个就调一次 `PlacementFeasible`，问这组还凑不凑得齐，凑不齐就提前结束，一个都不绑定。
+- **内置的成组调度默认是关的。**它属于 Workload-Aware Scheduling，在 v1.38 是 Beta、默认关闭（`GenericWorkload` 特性门），生产集群仍靠下面两条路（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）。
 - **加插件要重新编译 kube-scheduler。**插件是 Go 代码，编进调度器的二进制；能调的只有已编进去的插件的开关和参数（`KubeSchedulerConfiguration`）。
 
 不重新编译时能改的是配置。比如想让调度器把 GPU 尽量往已经在用的节点上堆，给多机作业留出整台空节点，可以把 `NodeResourcesFit` 的打分策略改成 `MostAllocated`：
@@ -797,7 +802,7 @@ profiles:
 
 | 做法 | 改了什么 | 本系列的例子 | 代价 |
 |---|---|---|---|
-| 调度器插件 | kube-scheduler 的二进制和配置 | `DynamicResources`（DRA）<br/>`GangScheduling`（v1.37 Beta） | 要自己编译、随 K8s 版本升级 |
+| 调度器插件 | kube-scheduler 的二进制和配置 | `DynamicResources`（DRA）<br/>`GangScheduling`（v1.38 Beta，默认关闭） | 要自己编译、随 K8s 版本升级 |
 | 第二调度器 | Pod 的 `schedulerName` | Volcano<br/>HAMi 的调度器 | 和默认调度器争同一批节点 |
 | 调度前排队 | 作业的 `suspend`，或 Pod 的 `schedulingGates` | Kueue | 放行之后仍可能放不下（碎片、污点） |
 
@@ -845,7 +850,7 @@ spec:
 
 ### 6. 小结
 
-- 调度框架把调度拆成队列、调度周期、绑定周期，每一步都是插件接口；Permit 是让一组 Pod 等齐的入口。
+- 调度框架把调度拆成队列、调度周期、绑定周期，每一步都是插件接口；第三方插件靠 Permit 让一组 Pod 等齐，内置的 `GangScheduling` 用 PreEnqueue 和 `PlacementFeasible`。
 - `schedulerName` 让 Pod 换一个调度器；两个调度器各记一本账，最好不要共用同一批节点。
 - `suspend` 和调度门让 Pod 在调度之前排队，但放行后能不能放下仍由调度器决定。
 
@@ -993,7 +998,7 @@ flowchart TB
 **说明**：
 
 - **网络在沙箱里配，不在容器里配。**一个 Pod 的几个容器共享一个沙箱（一个网络命名空间），所以 CNI 只在建沙箱时调一次；CNI 由 containerd 调用，kubelet 并不直接接触网络插件。
-- **设备在建容器时进去。**挂卷就绪后，[kubelet 的容器运行时 `SyncPod`](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/kubelet/kuberuntime/kuberuntime_manager.go) 在建沙箱前准备 DRA 设备；device plugin 路径不是这里的同一个 RPC。设备的注入配置最终随 `CreateContainer` 交给 containerd。
+- **设备在建容器时进去。**挂卷就绪后，[kubelet 的容器运行时 `SyncPod`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/kuberuntime/kuberuntime_manager.go) 在建沙箱前准备 DRA 设备；device plugin 路径不是这里的同一个 RPC。设备的注入配置最终随 `CreateContainer` 交给 containerd。
 - **RuntimeClass 选底层运行时。**Pod 写 `runtimeClassName: nvidia`，containerd 就用名为 `nvidia` 的运行时配置，通常指向 NVIDIA 的容器运行时包装器；走 CDI 时不再需要它（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)的[「容器起不来」](/gpu-in-containers-driver-cuda-device-plugin.html#四容器起不来四层栈与-container-toolkit)一章）。
 
 ### 3. llama-sft 的 Pod 怎样把卷、网卡和卡要进来
