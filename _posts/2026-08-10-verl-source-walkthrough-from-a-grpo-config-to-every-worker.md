@@ -103,7 +103,7 @@ Table: 一条样本的一程：从 agent loop 到 update_actor
 | 2 | driver（单控制器） | <code>PPOTrainerSync.<wbr>on_step_end</code> → <code>CheckpointEngineManager.<wbr>update_weights</code> | `backend == "naive"` → 直接调 `actor_wg.update_weights(mode="naive")` |
 | 3 | driver → 8 个 hybrid worker | `RayWorkerGroup` 的 `update_weights`（`@register(ONE_TO_ALL)`） | 同一调用广播给全组，每个 worker 并行执行 4–9 |
 | 4 | hybrid worker | <code>ActorRolloutRefWorker.<wbr>update_weights</code> | `set_expandable_segments(False)`; `empty_cache()` |
-| 5 | hybrid worker → vLLM server | `rollout.resume(tags=["weights"])` → <code>vLLMHttpServer.<wbr>wake_up</code> → `engine.wake_up(["weights"])` | CuMemAllocator 把权重区域挂回（空的） |
+| 5 | hybrid worker → vLLM server | `rollout.resume(tags=["weights"])` → <code>vLLMHttpServer.<wbr>wake_up</code> → `engine.wake_up(["weights"])` | CuMemAllocator 把权重区域挂回（空的）；KV 池另归 `ExtensibleKVCache`，等 #9 |
 | 6 | hybrid worker | <code>FSDPEngine.<wbr>get_per_tensor_param</code> → `module.state_dict()` → `convert_weight_keys` → `param.full_tensor()` | 分片名 → HF 名；8 卡 all-gather 成完整 [h, h] 张量（懒生成器） |
 | 7 | hybrid worker → vLLM server | <code>ServerAdapter.<wbr>update_weights</code>（`vllm_rollout.py`）→ <code>BucketedWeightSender.<wbr>async_send_weights</code> → `server.clear_kv_cache` ; <code>server.<wbr>set_global_steps(t)</code> | 完整张量拷进 bucket（`update_weights_bucket_megabytes`，默认 2048 MB，上面的脚本设成 4096）；满了 → ZMQ 发 IPC handle + meta；发完清 prefix / mm / encoder cache，版本号推进到 t |
 | 8 | vLLM worker（同一张卡的另一进程） | <code>vLLMColocateWorkerExtension.<wbr>update_weights_from_ipc</code> → `start_reload` → `BucketedWeightReceiver` → `rebuild_ipc` → `model.load_weights` → `finish_reload` | 和 #7 同时跑（#7 先非阻塞地发起这次 `collective_rpc`）：`start_reload` 把活的参数张量看回 checkpoint 布局；打开 handle，按 meta 切出 q_proj，Qwen3 的 `hf_to_vllm_mapper` 把它写进 qkv_proj 里 q 那一段（输出维；TP=2 取自己的一半）；最后一个桶写完，`finish_reload` 收尾 |
@@ -474,13 +474,14 @@ PPOTrainerSync.on_sample_end → CheckpointEngineManager.sleep_replicas()
   → 每个 replica.sleep()（先等在飞请求排空）→ server_handle.sleep.remote() → vLLMHttpServer.sleep()
       → rollout_mode == HYBRID → _sleep_hybrid() → engine.sleep(level=2)（LoRA / MTP / NPU 时 level=1）→ engine.reset_encoder_cache()
           → EngineCore.sleep → pause_scheduler(mode="abort", clear_cache=True) → Worker.sleep(level)
+              → ExtensibleKVCache.release_physical()    # KV 池不在 CuMem 池里：放掉物理页，保留地址
               → CuMemBackend.suspend(discardable) → CuMemAllocator.sleep(("weights", "runtime", "cudagraph"), discardable)
                 # level=2 时 discardable 是全部可重写参数的地址：直接丢，不备份到 CPU；level=1 时为空
 
 PPOTrainerSync.on_step_end → CheckpointEngineManager.update_weights(global_steps)
   → backend == "naive" → actor_wg.update_weights(global_steps, mode="naive")（ONE_TO_ALL，8 个 worker 并行）
       → ActorRolloutRefWorker.update_weights → 第一章表 #4–#9
-          其中 rollout.resume(tags) → server_handle.wake_up.remote(tags) → engine.wake_up(tags) → Worker.wake_up → CuMemBackend.resume(tags) → CuMemAllocator.wake_up(tags) → reset_prefix_cache
+          其中 rollout.resume(tags) → server_handle.wake_up.remote(tags) → engine.wake_up(tags) → Worker.wake_up → CuMemBackend.resume(tags) → CuMemAllocator.wake_up(tags)（含 kv_cache 时再 ExtensibleKVCache.recommit()）→ reset_prefix_cache
 ```
 
 [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)讲的每个动作都在这条链上：`_sleep_hybrid` 选 level、`_get_wake_up_tags` 默认 `["kv_cache", "weights"]` 但 `update_weights` 里分两次各传一个、`clear_kv_cache` 顺带清 mm / encoder cache。
