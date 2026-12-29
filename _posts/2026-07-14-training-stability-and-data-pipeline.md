@@ -710,7 +710,7 @@ Table: GPTDataset 的三个索引数组
 
 **3、epoch 的处理。** `num_samples` 由 `train_iters × global_batch_size`（或 `train_samples`）决定，可能超过一个 epoch。`_get_num_epochs()` 算出需要几个 epoch，`_build_document_index()` 把 `[0..D)` 重复这么多份，**放在一起打乱**。所以多 epoch 时没有「第一遍看完再看第二遍」的保证：同一篇文档的两次出现可能挨得很近。
 
-例外只有最后一个 epoch。它若用到的样本不足一个 epoch 的 80%（`threshold = 0.80`），就取 `separate_final_epoch = True`：前面的 epoch 一起打乱，最后一个单独打乱、接在末尾。否则最后只需要一小部分样本，却把整整一遍文档混进前面，各篇文档的出现次数就不均匀了。
+例外只有最后一个 epoch。它若用到的样本不足一个 epoch 的 80%（`threshold = 0.80`），就取 `separate_final_epoch = True`：前面的 epoch 一起打乱，最后一个单独打乱、接在末尾。若不分开，最后只需要一小部分样本，却把整整一遍文档混进前面，各篇文档的出现次数就不均匀了。
 
 **例子**：15T token、平均文档 1000 token、$$s = 8192$$ 的预训练，文档数 $$D \approx 1.5 \times 10^{10}$$，样本数 $$\approx 1.8 \times 10^9$$。`document_index`（int32）约 60 GB，`sample_index`（2 × int32）约 15 GB，`shuffle_index`（样本数不到 $$2^{32}$$ 时用 uint32）约 7 GB，`.idx` 里的 `sequence_pointers`（int64）与 `sequence_lengths`（int32）合计约 180 GB——这些全部是**每个 rank 都要打开**的文件。它们靠 `numpy.load(mmap_mode="r")` 与 `memmap` 只把访问到的页读进来，所以实际驻留远小于文件大小；但构建它们是 rank 0 上的单机任务（`helpers.cpp` 的 C++ 循环），15T 规模下要几十分钟到几小时。这就是为什么有 `--per-dataset-sequences-path`（`tools/build_sequences_per_dataset.py` 预先统计每个数据集的序列数与文档数，让 `__len__` 不必打开 `.idx`）、`--dataloader-fast-cache-load` 与 `--dataloader-defer-npy-index-mmap`：千卡任务的启动时间里，数据集构建往往是最大的一项，而每次故障重启都要再付一次。
 
