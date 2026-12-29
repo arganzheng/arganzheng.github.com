@@ -44,7 +44,7 @@ Table: 本系列处理的四个假设、AI 负载怎样违背，以及因此多�
 | [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html) | 一份 YAML 怎样变成节点上的进程？Pod 之间怎样互通？Running 为什么还不接流量？两个编号是否保证一起启动？改了 ConfigMap 为什么还是旧值？ | 组件只通过 API server 里的对象接力；每个 Pod 一个 IP，由 CNI 分配；Service 选就绪后端；Indexed Job 只编号，调度器逐个放 Pod；环境变量建容器时取一次，卷原地更新 | Pod 状态三层：phase、conditions、容器状态<br/>配额、落位与就绪是三关<br/>Kubernetes 只认 eth0 的地址<br/>Secret 只是 base64，能建 Pod 就能读 |
 | [《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html) | 一个 4 节点训练作业从 `kubectl apply` 到容器跑起来，经过哪几处扩展点、各由谁接管？ | 五个组件接力：API server（CRD、准入）→ 控制器 → 调度器（Binding 写 `nodeName`）→ kubelet → containerd，加上每台节点的 DaemonSet<br/>Operator 在 Controller 中自动化领域运维；Controller 靠 informer 缓存和只存键的工作队列做水平触发的 Reconcile<br/>改变调度有三条路：加插件、换调度器、调度前排队（`suspend`、调度门） | 准入先改后验，写 etcd 之前<br/>绑定前检查：没在删除、`nodeName` 为空、调度门为空<br/>扩展资源只是名字 + 整数，不能超卖<br/>kubelet 建 Pod：CSI 挂卷 → DRA 准备（如有 Claim）→ RunPodSandbox（CNI）→ PullImage → CreateContainer（CDI）→ StartContainer |
 | [《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html) | 用原生 Kubernetes 跑多机训练、上线推理服务、让几个团队共用 GPU，各配哪些对象？Pod 不正常时信息存在哪几处？怎样从 `STATUS` 判断它停在哪一站？ | 训练是 headless Service + Indexed Job，推理是 Deployment + 三种 probe + Service，多团队靠配额、优先级和 RBAC<br/>`STATUS` 指出 Pod 停在哪个组件，去那一站的事件里找原因；看不到 Pod 就看上一层对象的 `FailedCreate` | 事件默认留 1 小时<br/>FailedScheduling 里的数字是节点数<br/>退出码 137 = SIGKILL，`OOMKilled` 不是显存<br/>节点失联后 Pod 默认再留 300 秒<br/>GPU 服务滚动更新用 `maxSurge: 0` |
-| [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html) | 32 卡训练任务与 TP=2 推理服务各列一张需求表，哪几条原生 Kubernetes 满足不了？ | 空缺分缺插件、缺概念、缺信号三种<br/>训练卡在调度与网络，推理卡在扩缩容与路由；共同的空缺有三组：GPU 是不透明整数、存储只有接口、交付与成本信号<br/>平台分资源层与交付层，分界线是"Pod 能跑了" | 训练 15 条原生满足 1 条、推理 15 条满足 2 条<br/>80 GB 卡 × 0.92：7B 权重 14 GB → KV 约 60 GB，30B 权重 60 GB → KV 约 14 GB<br/>扩容一个副本 5–10 分钟 |
+| [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html) | 32 卡训练任务与 TP=2 推理服务各列一张需求表，哪几条原生 Kubernetes 满足不了？ | 空缺分缺插件、缺概念、缺信号三种<br/>训练卡在调度与网络，推理卡在扩缩容与路由；共同的空缺有三组：GPU 是不透明整数、存储只有接口、交付与成本信号<br/>平台分资源层与交付层，分界线是"Pod 能跑了" | 训练 15 条原生满足 1 条、推理 15 条满足 2 条<br/>80 GB 卡显式设 0.92：7B 权重 14 GB → KV 约 60 GB，30B 权重 60 GB → KV 约 14 GB<br/>扩容一个副本 5–10 分钟 |
 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) | 驱动 580 + CUDA 13.1 镜像 + 调用 13.1 新 API 能跑吗？驱动 570 呢？ | 四层栈、三条规则：向后兼容无条件<br/>minor version 同大版本内旧驱动跑新 Toolkit（新驱动 API 与 PTX JIT 除外）<br/>forward 跨大版本只有数据中心 GPU + cuda-compat 包 | 基线 12.x ≥ 525.60.13、13.x ≥ 580.65.06<br/>错误码 35 / 36 / 222<br/>device plugin 只计数、无属性、不跨 Pod 共享<br/>DRA `resource.k8s.io/v1` 是 GA<br/>10 GB 镜像冷拉 1–2 分钟 |
 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) | 同一张 A100 40 GB 跑三个小模型：MIG `3g.20gb × 2`、HAMi 切三份、时间片三副本——隔离、吞吐、故障域各怎样？ | 四层共享（不隔离、时间片、MPS、MIG）加 HAMi，K8s 侧都是让一张卡上报成 N 个逻辑设备<br/>时间片无隔离、HAMi 软件隔离但故障域整卡、MIG 连 Xid 都隔离但几何刚性<br/>训练不切 | A100 7 个计算 slice、8 个显存 slice，`3g.20gb × 2` 只能放两个服务<br/>`3g.20gb` = 3/7 算力 + 4/8 带宽<br/>HAMi `deviceSplitCount` 默认 10<br/>时间片下 OOM 会蔓延 |
 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) | A、B 各 16 卡配额，A 提交 32 卡任务，B 空闲——Volcano、Kueue、Slurm 里各会怎样？ | Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang；默认值下 Volcano 与 Kueue 借了不还、Slurm 不借 | `guarantee ≤ deserved ≤ capability`<br/>`nominalQuota` / `borrowingLimit` / `lendingLimit` + 三个抢占开关<br/>抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$<br/>4 个 Pod 起了 3 个就占着 24 张卡等同伴，两个这样的任务就是死锁 |
@@ -151,26 +151,26 @@ Table: 本文的章节安排
 **必记**：
 
 - 训练 15 条需求原生完全满足 1 条（任务结束整体释放）；推理 15 条满足 2 条（整卡时显存独占、readinessProbe）。
-- 80 GB 卡按 0.92 预留 73.6 GB：7B bf16 权重 14 GB → KV 约 60 GB；30B 权重 60 GB → KV 约 14 GB。
+- 80 GB 卡显式设 `--gpu-memory-utilization=0.92` 时能用 73.6 GB：7B bf16 权重 14 GB → KV 约 60 GB；30B 权重 60 GB → KV 约 14 GB。vLLM v0.36.0 不设这个参数时默认用满整卡。
 - 扩容一个 70B 副本 5–10 分钟：调度 + 拉镜像（10 GB 级）+ 加载权重（140 GB）+ 初始化 + 预热。
 - 三对矛盾：独占 vs 共享、拓扑 vs 弹性、批处理 vs 长驻；三个共同点：多 Pod 一个单位、GPU 要有属性、成本落到 GPU 时间。
 - 每叠一层的代价：版本契约的层数、对象模型翻倍（一个 `TrainJob` 背后是 JobSet、Job、Pod）、信号延迟叠加。
 
-**常见误解**："`Insufficient nvidia.com/gpu` 说明卡不够"——对调度器来说 `allocatable` 里没有这个键与等于 0 是同一回事，三张卡在那里但没人上报。另一个："HPA 看 GPU 利用率就行"——`DCGM_FI_DEV_GPU_UTIL` 一个 decode 请求就能推到接近 100%，与还能接多少请求无关。
+**常见误解**："`Insufficient nvidia.com/gpu` 说明卡不够"——对调度器来说 `allocatable` 里没有这个键与等于 0 是同一回事，三张卡在那里但没人上报。另一个："HPA 看 GPU 利用率就行"——`DCGM_FI_DEV_GPU_UTIL_RATIO` 一个 decode 请求就能推到接近 1，与还能接多少请求无关。
 
 ### （02）容器里的 GPU：驱动、CUDA、device plugin 与镜像
 
 **核心问题**：宿主机驱动 580（原生 CUDA 13.0）、镜像里 CUDA 13.1 编译的 PyTorch、代码调用了 13.1 新增的 API——能跑吗？宿主机驱动是 570 呢？
 
-**结论**：四层软件要互相接受：内核驱动与用户态驱动库在宿主机同版本、由 Container Toolkit 挂进容器，CUDA Runtime 与上层库随镜像或 wheel——`nvidia-smi` 显示的是驱动支持的上限，`torch.version.cuda` 是 Toolkit 版本，两者不同是常态。三条规则：向后兼容无条件；minor version 同大版本内旧驱动跑新 Toolkit，新增驱动 API 返回 36、PTX JIT 报 222；forward 跨大版本需 cuda-compat 包，仅数据中心 GPU，否则容器起不来或 35。580 + 13.1 能跑，只有那一处新 API 报 36；570 + 13.x 只有数据中心卡装 compat 包才行。device plugin 用 `ListAndWatch` / `Allocate` 把 GPU 变成一个整数——只计数、无属性、不跨 Pod 共享；GPU Operator 用 `ClusterPolicy` 装成一套；DRA 用 `ResourceSlice` 发布属性、`ResourceClaim` 加 CEL 按属性选设备，但 NVIDIA 的 DRA driver 在 GPU Operator v26.7.0 中仍是实验性。镜像是第五个参与者：PyTorch / vLLM 镜像 3–12 GB，绝大部分是 CUDA 库。
+**结论**：四层软件要互相接受：内核驱动与用户态驱动库在宿主机同版本、由 Container Toolkit 挂进容器，CUDA Runtime 与上层库随镜像或 wheel——`nvidia-smi` 显示的是驱动支持的上限，`torch.version.cuda` 是 Toolkit 版本，两者不同是常态。三条规则：向后兼容无条件；minor version 同大版本内旧驱动跑新 Toolkit，新增驱动 API 返回 36、PTX JIT 报 222；forward 跨大版本需 cuda-compat 包，仅数据中心 GPU，否则容器起不来或 35。580 + 13.1 能跑，只有那一处新 API 报 36；570 + 13.x 只有数据中心卡装 compat 包才行。device plugin 用 `ListAndWatch` / `Allocate` 把 GPU 变成一个整数——只计数、无属性、不跨 Pod 共享；GPU Operator 用 `ClusterPolicy` 装成一套；DRA 用 `ResourceSlice` 发布属性、`ResourceClaim` 加 CEL 按属性选设备，但 NVIDIA 的 DRA driver 在 GPU Operator v26.7.3 中仍是实验性。镜像是第五个参与者：PyTorch / vLLM 镜像 3–12 GB，绝大部分是 CUDA 库。
 
 **必记**：
 
 - minor version 基线：11.x ≥ 450.80.02、12.x ≥ 525.60.13、13.x ≥ 580.65.06；错误码 35 `InsufficientDriver`、36 `CallRequiresNewerDriver`、222 PTX 工具链不支持。
-- Toolkit v1.20.0 默认 `auto` → jit-cdi；`deviceListStrategy` 四种：`envvar` / `volume-mounts` / `cdi-annotations` / `cdi-cri`。
+- Toolkit v1.20.2 默认 `auto` → jit-cdi；`deviceListStrategy` 四种：`envvar` / `volume-mounts` / `cdi-annotations` / `cdi-cri`。
 - 节点标签三个来源：NFD `pci-10de.present` → Operator `gpu.present` / `gpu.deploy.*` → GFD `gpu.product` / `gpu.memory` / `cuda.driver.major`；标签是字符串，只能 `In` 枚举不能比大小。
 - 10 GB 镜像冷拉 1–2 分钟，registry 带宽被几十个同时扩容的 Pod 分摊时十分钟也不罕见；对策是统一基底、多阶段构建（devel 编译、base 运行）、预热、P2P 分发。
-- v1.37 的 `DRAExtendedResource` GA 让 `nvidia.com/gpu: 1` 可由 DRA 满足；同节点 device plugin 与 DRA driver 同时上报会重复计数。
+- DRA 的切分（可分区设备）与按容量共享在 v1.38 GA；`DRAExtendedResource`（v1.37 GA）让 `nvidia.com/gpu: 1` 可由 DRA 满足；同节点 device plugin 与 DRA driver 同时上报会重复计数。
 
 **常见误解**："镜像里带上 `libcuda.so` 就不用管节点驱动了"——用户态驱动库必须与内核驱动同版本，`nvidia/cuda` 的 base / runtime / devel 都不含它。另一个："驱动升级是节点级小事"——它要卸载内核模块，节点上所有 GPU 进程先停，对 30 天的训练任务是一次 checkpoint 恢复。
 
@@ -185,8 +185,8 @@ Table: 本文的章节安排
 - A100 7 个计算 slice、8 个显存 slice；`3g.20gb × 2` 用 6 个计算 + 8 个显存 slice，浪费 1 个计算 slice；`3g.20gb` = 3/7 算力 + 4/8 带宽；`1g.5gb` 拿到 1/7 SM、1/8 显存与带宽。
 - 7B FP16 权重 14 GB 在 A100 40 GB 上至少 `3g.20gb`；INT4 约 4 GB 可勉强进 `1g.5gb` 但 KV 几乎没空间。
 - `migStrategy: single` 全部上报 `nvidia.com/gpu` 且要求全节点几何一致；`mixed` 每种 profile 一个资源名 `nvidia.com/mig-<profile>`。
-- 时间片与 MPS 互斥、节点级生效、`replicas ≥ 2`、`.shared` 后缀；HAMi 与官方 device plugin 互斥，`deviceSplitCount` 默认 10，三个服务各约 13000 MB。
-- vLLM 的 `--gpu-memory-utilization` 在 MIG 与 HAMi 下自动相对配额，在时间片与 MPS 下要手动压到约 1/N。
+- 时间片与 MPS 互斥、节点级生效、`replicas ≥ 2`、`.shared` 后缀；HAMi 与官方 device plugin 互斥，`deviceSplitCount` 默认 10，三个服务各约 13000 MB；配置键都在 `devices.nvidia` 下，分到整卡的容器默认不装拦截库。
+- vLLM 的 `--gpu-memory-utilization` 在 MIG 与 HAMi 下自动相对配额，在时间片与 MPS 下要手动压到约 1/N（不设就按整卡划）。
 
 **常见误解**："1/7 的 MIG 实例就是 1/7 的吞吐"——小 batch 下整卡也没用满带宽，7 个 `1g` 实例各跑一个小 batch 服务总吞吐可以接近甚至高于整卡，代价是每请求延迟高得多。另一个："HAMi 有显存隔离所以两个服务互不影响"——它防"邻居多分了显存"，不防"邻居把 GPU 弄挂了"。
 
@@ -202,7 +202,7 @@ Table: 本文的章节安排
 - Kueue 三个抢占开关：`withinClusterQueue`、`reclaimWithinCohort`、`borrowWithinCohort`；不借是 `borrowingLimit: 0` 或不设 cohort，Workload 停在 `ExceedsMaxQuota`。
 - 抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$：30 分钟间隔平均丢 15 分钟，256 卡任务被抢一次平均损失 64 卡时；grace period 至少覆盖一次 checkpoint 写入。
 - 三层优先级：Pod 级 `PriorityClass`、Workload 级 `WorkloadPriorityClass`、队列级；训练 Pod 一律同一个 `PriorityClass`，差异只在 Workload 层表达。
-- Kubeflow Trainer：`TrainJob` → JobSet，注入 `PET_*`，`MASTER_ADDR = <job>-node-0-0.<job>`；K8s v1.37 的 WAS（`scheduling.k8s.io/v1beta1` PodGroup，`GenericWorkload` 特性门 beta 但默认关闭）是原生 gang 雏形，只解决同时性。
+- Kubeflow Trainer：`TrainJob` → JobSet，注入 `PET_*`，`MASTER_ADDR = <job>-node-0-0.<job>`；K8s v1.38 的 WAS（`scheduling.k8s.io/v1beta1` PodGroup，`GenericWorkload` 特性门 Beta 但默认关闭）是原生 gang 的雏形，能管同时性和一条拓扑约束，没有队列与配额。
 
 **常见误解**："配额就是硬上限"——配额系统能表达保底、可借、可收回，把它当硬上限用是最常见的浪费来源；32 卡任务是常态时"两个 16 卡队列"本身就是错的设计。另一个："Kueue 准入了就一定能跑"——准入是配额加法，节点实况可能放不下（碎片、taint、非 Kueue 的 Pod），要 TAS 或 `waitForPodsReady`。
 
@@ -475,7 +475,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 训练或需要 NCCL 一律不切；(2) 三条隔离各做到什么程度——时间片无隔离、OOM 蔓延；HAMi 显存与算力软隔离、不切带宽与 L2、故障域整卡；MIG 硬件分区连 Xid 都隔离；(3) 有 SLA 用 MIG，但几何是枚举——A100 7 个计算 slice、8 个显存 slice，`3g.20gb × 2` 只能放两个，改几何要清空 GPU；`3g.20gb` 是 3/7 算力 + 4/8 带宽，对 decode 密集更划算；(4) 模型大小参差、要弹性用 HAMi，接受故障域整卡；(5) 开发 / notebook 用时间片；一个节点池一种策略，用 `ResourceFlavor` 分派；(6) 切分前先用 `SM_ACTIVE` 与 `FB_USED` 确认负载互补，账单按 GI 或 `gpumem` 算。
+   **答案要点**：(1) 训练或需要 NCCL 一律不切；(2) 三条隔离各做到什么程度——时间片无隔离、OOM 蔓延；HAMi 显存与算力软隔离、不切带宽与 L2、故障域整卡；MIG 硬件分区连 Xid 都隔离；(3) 有 SLA 用 MIG，但几何是枚举——A100 7 个计算 slice、8 个显存 slice，`3g.20gb × 2` 只能放两个，改几何要清空 GPU；`3g.20gb` 是 3/7 算力 + 4/8 带宽，对 decode 密集更划算；(4) 模型大小参差、要弹性用 HAMi，接受故障域整卡；(5) 开发 / notebook 用时间片；一个节点池一种策略，用 `ResourceFlavor` 分派；(6) 切分前先用 `SM_UTIL_RATIO` 与 `FB_USED_BYTES` 确认负载互补，账单按 GI 或 `gpumem` 算。
    **追问方向**：vLLM 的 `--gpu-memory-utilization` 在各方案下怎么设；MPS 什么时候比 HAMi 合适；HAMi 与官方 device plugin 为什么互斥。
    **好答案与一般答案的区别**：一般答案说"MIG 隔离好、HAMi 灵活"；好答案把三种隔离拆开、给出几何的具体数字，并说明切分决定了计费粒度。
 

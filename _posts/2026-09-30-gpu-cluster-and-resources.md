@@ -301,7 +301,7 @@ GPU、调度、RDMA 与存储，先从引擎对平台的需求清单讲起。
 - NVIDIA Container Toolkit：`nvidia-container-runtime` 作为 OCI runtime hook 把驱动库和设备文件注入容器；`NVIDIA_VISIBLE_DEVICES` 与 `NVIDIA_DRIVER_CAPABILITIES`；CDI（Container Device Interface）把注入写成一份声明；
 - Kubernetes device plugin 机制：`ListAndWatch` 与 `Allocate` 等 gRPC 接口，节点上报 `nvidia.com/gpu` 扩展资源，Pod 用 `resources.limits` 请求；这套机制的局限——只能计数、不能表达属性、不能跨 Pod 共享；
 - NVIDIA GPU Operator：用 `ClusterPolicy` CRD 统一管理驱动容器、Container Toolkit、device plugin、GPU Feature Discovery、DCGM Exporter、MIG Manager，节点标签（`nvidia.com/gpu.product` 等）从哪里来；
-- Dynamic Resource Allocation（DRA）：Kubernetes 1.34 GA 的 `resource.k8s.io/v1` API——`DeviceClass`、`ResourceSlice`、`ResourceClaim`、`ResourceClaimTemplate`，用 CEL 表达式按属性选设备；它相对 device plugin 解决了什么、NVIDIA 的 DRA driver 处于什么阶段；
+- Dynamic Resource Allocation（DRA）：Kubernetes 1.34 GA 的 `resource.k8s.io/v1` API（切分与按容量共享在 1.38 GA）——`DeviceClass`、`ResourceSlice`、`ResourceClaim`、`ResourceClaimTemplate`，用 CEL 表达式按属性选设备；它相对 device plugin 解决了什么、NVIDIA 的 DRA driver 处于什么阶段；
 - 镜像：官方 `nvidia/cuda` 基础镜像的 `base` / `runtime` / `devel` 三种变体；PyTorch、vLLM 官方镜像的层结构；多阶段构建把 devel 基底换成 base，通常能去掉 5 GB 以上；镜像拉取时间对训练启动和推理扩容的影响，以及镜像预热和 P2P 分发。
 
 核心问题是：
@@ -471,13 +471,13 @@ Table: 与实践线平行的源码与文档阅读线
 
 正文所有 CRD 字段、资源名、指标名与配置项均按以下版本核对：
 
-- Kubernetes **v1.37.0**（DRA 的 `resource.k8s.io/v1` 自 1.34 GA）；device plugin 路径对更早版本同样适用，随文标注；
-- NVIDIA 侧：GPU Operator **v26.7.0**、k8s-device-plugin **v0.20.0**、Container Toolkit **v1.20.0**、DCGM Exporter **4.6.0-4.8.3**、Network Operator **v26.7.0**、k8s-rdma-shared-dev-plugin **v1.5.4**、DRA driver k8s-dra-driver-gpu **v0.5.0**、mig-parted / k8s-mig-manager **v0.15.0**；CUDA 12.x 为默认基线，CUDA 13.x 的驱动要求随文标注；
-- 调度：Kueue **v0.19.4**（主 API `kueue.x-k8s.io/v1beta2`，Topology-Aware Scheduling 的 `Topology` CRD 同样以 `v1beta2` 为存储版本）、Volcano **v1.15.2**、Kubeflow Trainer **v2.3.0**（`TrainJob` API）、JobSet **v0.12.0**（`TrainJob` 底下的多 Job 编排）、KubeRay **v1.7.0**、Slinky slurm-operator **v1.2.2**、Multus CNI **v4.3.1**；
+- Kubernetes **v1.38.0**（DRA 的 `resource.k8s.io/v1` 自 1.34 GA）；device plugin 路径对更早版本同样适用，随文标注；
+- NVIDIA 侧：GPU Operator **v26.7.3**、k8s-device-plugin **v0.20.2**、Container Toolkit **v1.20.2**、DCGM Exporter **4.10.0**、Network Operator **v26.7.0**、k8s-rdma-shared-dev-plugin **v1.5.4**、DRA driver dra-driver-nvidia-gpu **v0.5.1**、mig-parted / k8s-mig-manager **v0.15.2**；CUDA 12.x 为默认基线，CUDA 13.x 的驱动要求随文标注；
+- 调度：Kueue **v0.21.2**（API 只有 `kueue.x-k8s.io/v1beta2`，Topology-Aware Scheduling 的 `Topology` CRD 也是）、Volcano **v1.16.1**、Kubeflow Trainer **v2.3.0**（`TrainJob` API）、JobSet **v0.12.0**（`TrainJob` 底下的多 Job 编排）、KubeRay **v1.8.0**、Slinky slurm-operator **v1.2.2**、Multus CNI **v4.3.1**；
 - 节点与网络基础：containerd **v2.3.5**、CNI 规范 **v1.3.1**、CNI plugins **v1.9.1**、flannel **v0.28.9**（Pod 网络的例子）；
-- 切分：HAMi **v2.10.0**；
+- 切分：HAMi **v2.11.1**；
 - 可靠性：NVSentinel **v1.38.0**、DCGM **4.7.0**；
-- 引擎作为被服务对象：PyTorch **v2.13.0**、vLLM **v0.28.0**，正文只使用它们对外暴露的接口，不依赖内部实现。
+- 引擎作为被服务对象：PyTorch **v2.13.0**、vLLM **v0.36.0**，正文只使用它们对外暴露的接口，不依赖内部实现。
 
 这一层的组件版本变化比引擎更快，尤其是 DRA，仍在快速演进。正文的原则是：**先讲机制和取舍，再讲当前的 API 形态**，API 变化时机制部分仍然成立。版本敏感处随文标注。
 

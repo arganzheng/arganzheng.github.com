@@ -14,7 +14,7 @@ date: 2026-10-10
 
 Xid 是 NVIDIA 驱动给 GPU 错误编的号，写在内核日志里。Xid 95 的意思是显存出现了无法纠正的错误，而且没能把影响限制在一个程序之内。
 
-文中的机制以 NVIDIA NVSentinel v1.38.0、DCGM 4.7.0 和 Kubernetes v1.37.0 为准，Xid 的处理动作以 NVSentinel v1.38.0 内嵌的 NVIDIA Xid 目录为准。故障率来自公开论文，自己推算的数会写明假设。
+文中的机制以 NVIDIA NVSentinel v1.38.0、DCGM 4.7.0 和 Kubernetes v1.38.0 为准，Xid 的处理动作以 NVSentinel v1.38.0 内嵌的 NVIDIA Xid 目录为准。故障率来自公开论文，自己推算的数会写明假设。
 
 ## 一、总览
 
