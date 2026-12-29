@@ -2,21 +2,21 @@
  "version": 1,
  "steps": [
   {
-   "caption": "链接 hello（-L. -lminic10）：链接器在 libminic10.so 的动态符号表里查到 _ZN7minic1014version_stringEv，类型 T。函数的机器码留在库里，不拷进 hello。",
+   "caption": "链接 app2（-L. -ladd）：链接器在 libadd.so 的动态符号表里查到 _Z3addii，类型 T。函数的机器码留在库里，不拷进 app2。",
    "show": [
     "dynsym",
     "sotext"
    ]
   },
   {
-   "caption": "链接器在 hello 里记两件事：.dynamic 里一条 DT_NEEDED: libminic10.so（库名，不是路径）；.rela.plt 里第 k 条重定位，类型 R_X86_64_JUMP_SLOT，目标是 GOT[k+3]，符号名 _ZN7minic1014version_stringEv。",
+   "caption": "链接器在 app2 里记两件事：.dynamic 里一条 DT_NEEDED: libadd.so（库名，不是路径）；.rela.plt 里第 k 条重定位，类型 R_X86_64_JUMP_SLOT，目标是 GOT[k+3]，符号名 _Z3addii。",
    "show": [
     "need",
     "rela"
    ]
   },
   {
-   "caption": "再生成桩：call 写成 call version_string@plt；PLT[k+1] 三条指令；GOT[k+3] 的初值是 PLT[k+1] 里 push $k 那条的地址，GOT[1]、GOT[2] 先填 0。文中说的「地址留空」就是这一格。",
+   "caption": "再生成桩：call 写成 call add@plt；PLT[k+1] 三条指令；GOT[k+3] 的初值是 PLT[k+1] 里 push $k 那条的地址，GOT[1]、GOT[2] 先填 0。正文说的「地址空着」就是这一格。",
    "show": [
     "callsite",
     "plt",
@@ -27,14 +27,14 @@
    ]
   },
   {
-   "caption": "运行 ./hello：内核先把控制权交给 ld.so。ld.so 读 DT_NEEDED，按下一小节的搜索规则找到 libminic10.so，连同它的依赖一起映射进进程；B 到这时才确定。",
+   "caption": "运行 ./app2：内核先把控制权交给 ld.so。ld.so 读 DT_NEEDED，按下一小节的搜索规则找到 libadd.so，连同它的依赖一起映射进进程；B 到这时才确定。",
    "show": [
     "mapped",
     "ldso"
    ]
   },
   {
-   "caption": "② ld.so 按惰性模式重定位 hello：GOT[1] 填 hello 的 link_map，GOT[2] 填解析入口；GOT[k+3] 只加上 hello 的基址 A（非 PIE 时 A = 0），仍指向 push $k，没有查 version_string。",
+   "caption": "② ld.so 按惰性模式重定位 app2：GOT[1] 填 app2 的 link_map，GOT[2] 填解析入口；GOT[k+3] 只加上 app2 的基址 A（非 PIE 时 A = 0），仍指向 push $k，没有查 add。",
    "code": "*(ElfW(Addr) *) (got + 1) = (ElfW(Addr)) l;",
    "show": [
     "g2-1",
@@ -69,7 +69,7 @@
    ]
   },
   {
-   "caption": "PLT0 把 GOT[1]（hello 的 link_map）压栈，jmp *GOT[2] 进 ld.so 的解析入口；它保存参数寄存器，带着 link_map 和 k 调 _dl_fixup。",
+   "caption": "PLT0 把 GOT[1]（app2 的 link_map）压栈，jmp *GOT[2] 进 ld.so 的解析入口；它保存参数寄存器，带着 link_map 和 k 调 _dl_fixup。",
    "code": "call _dl_fixup\t\t# Call resolver.",
    "show": [
     "c1a3",
@@ -90,7 +90,7 @@
    ]
   },
   {
-   "caption": "_dl_fixup 用 k 取出 .rela.plt[k] 和符号名 _ZN7minic1014version_stringEv，按全局作用域依次查 hello、libminic10.so……在 libminic10.so 找到，值 = B + st_value。只按名字查，不核对类型。",
+   "caption": "_dl_fixup 用 k 取出 .rela.plt[k] 和符号名 _Z3addii，按全局作用域依次查 app2、libadd.so……在 libadd.so 找到，值 = B + st_value。只按名字查，不核对类型。",
    "code": "result = _dl_lookup_symbol_x (strtab + sym->st_name, l, &sym, l->l_scope,",
    "show": [
     "lookup",
@@ -109,7 +109,7 @@
    ]
   },
   {
-   "caption": "③ 把值写回 GOT[k+3]，解析入口恢复寄存器后 jmp *%r11 跳到 version_string；函数返回时回到 main 里 call 的下一条，就像直接调用了一样。",
+   "caption": "③ 把值写回 GOT[k+3]，解析入口恢复寄存器后 jmp *%r11 跳到 add；函数返回时回到 main 里 call 的下一条，就像直接调用了一样。",
    "code": "return *reloc_addr = value;",
    "show": [
     "g3-3",
@@ -132,7 +132,7 @@
    ]
   },
   {
-   "caption": "第二次调用（假如 main 里再调一次）：jmp *GOT[k+3] 直接到 version_string。链接时加 -z now 或运行时设 LD_BIND_NOW=1，第 9 步的写槽在启动时（第 5 步）就做完。",
+   "caption": "第二次调用（假如 main 里再调一次）：jmp *GOT[k+3] 直接到 add。链接时加 -z now 或运行时设 LD_BIND_NOW=1，第 9 步的写槽在启动时（第 5 步）就做完。",
    "show": [
     "s-call",
     "c3a0",

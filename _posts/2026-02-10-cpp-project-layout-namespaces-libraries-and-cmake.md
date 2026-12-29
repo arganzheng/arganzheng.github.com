@@ -642,7 +642,7 @@ $ nm -C _C.cpython-312-darwin.so | grep -E 'PyInit|initModule'
 
 Table: PyTorch wheel 与小工程 layers 的依赖表对照
 
-`_C` 的符号表里只有一个定义 `PyInit__C` 和一个引用 `initModule`，就是 `stub.c` 那 15 行。`@loader_path/lib` 是 macOS 上的 `$ORIGIN/lib`（[上篇「搜索路径」一节](/cpp-compilation-model-from-cpp-to-shared-object.html#2-搜索路径ld_library_pathrpathrunpathorigin)）。CUDA wheel 会多出 `libtorch_cuda.so`、`libc10_cuda.so`，以及指向独立的 `nvidia-*-cu12` 包的 `libcudart.so.12` 等条目。
+`_C` 的符号表里只有一个定义 `PyInit__C` 和一个引用 `initModule`，就是 `stub.c` 那 15 行。`@loader_path/lib` 是 macOS 上的 `$ORIGIN/lib`（[上篇「搜索路径」一节](/cpp-compilation-model-from-cpp-to-shared-object.html#2-链接成功运行时却找不到库)）。CUDA wheel 会多出 `libtorch_cuda.so`、`libc10_cuda.so`，以及指向独立的 `nvidia-*-cu12` 包的 `libcudart.so.12` 等条目。
 
 ### 5. 自定义扩展链接到哪一个
 
@@ -705,7 +705,7 @@ Table: 小工程 layers 的每条命令在 PyTorch 里的写法
 
 1. **源文件清单不是手写的。** `c10` 用 `file(GLOB C10_SRCS *.cpp core/*.cpp util/*.cpp …)` 按通配符收集，`c10/cuda/` 不在通配符里，所以它是另一个库。`torch_cpu` 与 `torch_python` 的清单来自 `build_variables.bzl` 里的 `libtorch_cmake_sources` 和 `libtorch_python_core_sources`，再加上 ATen 的源文件和 torchgen 生成的代码。
 2. **头文件路径是源码树根。** 表里最后一行的 `/../` 指向 `c10/` 的父目录，所以 PyTorch 所有 `#include` 都从仓库根写起：`#include <c10/core/Device.h>`。
-3. **只导出标了宏的符号。** 每个库编译自己的源文件时加 `-fvisibility=hidden` 和一个 `PRIVATE` 的宏定义（`c10` 是 `-DC10_BUILD_MAIN_LIB`，`torch_cpu` 是 `CAFFE2_BUILD_MAIN_LIB`，`torch_python` 是 `THP_BUILD_MAIN_LIB`），让 `C10_API` / `TORCH_API` / `TORCH_PYTHON_API` 在库内展开成导出（[上篇「符号可见性」一节](/cpp-compilation-model-from-cpp-to-shared-object.html#4-符号可见性so-导出了什么)）。
+3. **只导出标了宏的符号。** 每个库编译自己的源文件时加 `-fvisibility=hidden` 和一个 `PRIVATE` 的宏定义（`c10` 是 `-DC10_BUILD_MAIN_LIB`，`torch_cpu` 是 `CAFFE2_BUILD_MAIN_LIB`，`torch_python` 是 `THP_BUILD_MAIN_LIB`），让 `C10_API` / `TORCH_API` / `TORCH_PYTHON_API` 在库内展开成导出（[上篇「符号可见性」一节](/cpp-compilation-model-from-cpp-to-shared-object.html#4-符号可见性动态库对外提供什么)）。
 4. **语言标准写死 C++17。** `c10/CMakeLists.txt` 与顶层 `CMakeLists.txt` 都是 `set(CMAKE_CXX_STANDARD 17 ...)`，`torch/utils/cpp_extension.py` 给扩展传的也是 `-std=c++17`，vLLM v0.15.0 同样。编译扩展时的 `-std=` 要跟 PyTorch 保持一致。
 
 把三个文件里的 `target_link_libraries` 画在一张图上（CUDA build；箭头从依赖者指向被依赖者）：
@@ -829,7 +829,7 @@ flowchart TB
 2. **CMake 的 `install` 命令决定三个目录里有什么。** 以 `c10` 为例：`install(TARGETS c10 EXPORT Caffe2Targets DESTINATION lib)` 把库装进 `lib/`，同时把 `c10` 这个 target 登记进导出集合 `Caffe2Targets`；`install(DIRECTORY ... FILES_MATCHING PATTERN "*.h")` 把头文件拷进 `include/c10/`。
 3. **下游有两个入口。** `cpp_extension` 直接用 `include/` 和 `lib/` 拼编译命令；CMake 项目读 `share/cmake/`，`TorchConfig.cmake` 经 `Caffe2Targets.cmake` 把 `c10`、`torch_cpu`、`torch` 这些 target 原样交给 vLLM 的 `find_package(Torch)`。
 
-所以 `site-packages/torch/` 是一份自带 `include/`、`lib/`、`share/cmake/` 的完整 C++ SDK。任何扩展——不管用 `torch.utils.cpp_extension`、vLLM 那样的 CMake，还是[上篇第七章](/cpp-compilation-model-from-cpp-to-shared-object.html#七实践一手写编译命令链接一个-libtorch-程序)手写的 `g++`——找的都是这三个目录。
+所以 `site-packages/torch/` 是一份自带 `include/`、`lib/`、`share/cmake/` 的完整 C++ SDK。任何扩展——不管用 `torch.utils.cpp_extension`、vLLM 那样的 CMake，还是[上篇第七章](/cpp-compilation-model-from-cpp-to-shared-object.html#七手写命令链接一个-libtorch-程序)手写的 `g++`——找的都是这三个目录。
 
 **补充**：
 
@@ -1204,4 +1204,4 @@ Java 工程师需要放弃的第三个直觉：**"一个包就是一个 jar"**�
 
 [^q0]: `import torch` 先由 `_load_global_deps()` 以 `RTLD_GLOBAL` `dlopen` `libtorch_global_deps.so`（把 CUDA runtime、cuDNN、NCCL 的符号放进全局命名空间），再导入扩展模块 `torch/_C.*.so`，它的 `DT_NEEDED` 链上是 `libtorch_python.so` → `libtorch.so` → `libtorch_cpu.so` / `libtorch_cuda.so` → `libc10.so` / `libc10_cuda.so`。详见[第三章](#三pytorch-的源码布局与库布局)、[第四章](#四回到源码)。
 [^q1]: `c10` 是最底层（Tensor 元数据、Device、Allocator、Dispatcher 核心），`torch_cpu` / `torch_cuda` 是算子与 kernel，`torch` 是把两者拼起来的空壳，`torch_python` 是 Python 绑定；每一层只导出标了 `C10_API` / `TORCH_API` 的符号，其余在 `-fvisibility=hidden` 下不可见。详见[第二章](#二命名空间c10attorch-的分工)、[第三章](#三pytorch-的源码布局与库布局)。
-[^q2]: 用 `torch.utils.cpp_extension` 构建的扩展链接 `libc10.so`、`libtorch.so`、`libtorch_cpu.so`（CUDA 扩展再加 `libc10_cuda.so`、`libtorch_cuda.so`），用了 pybind11 / Python API 时再加 `libtorch_python.so`，并用 `-Wl,-rpath` 把搜索路径烧进去。符号在加载期由动态链接器解析，所以扩展的 ABI（`_GLIBCXX_USE_CXX11_ABI`、编译器版本）必须与这些库一致。详见[第四章](#四回到源码)、[上篇第七章](/cpp-compilation-model-from-cpp-to-shared-object.html#七实践一手写编译命令链接一个-libtorch-程序)。
+[^q2]: 用 `torch.utils.cpp_extension` 构建的扩展链接 `libc10.so`、`libtorch.so`、`libtorch_cpu.so`（CUDA 扩展再加 `libc10_cuda.so`、`libtorch_cuda.so`），用了 pybind11 / Python API 时再加 `libtorch_python.so`，并用 `-Wl,-rpath` 把搜索路径烧进去。符号在加载期由动态链接器解析，所以扩展的 ABI（`_GLIBCXX_USE_CXX11_ABI`、编译器版本）必须与这些库一致。详见[第四章](#四回到源码)、[上篇第七章](/cpp-compilation-model-from-cpp-to-shared-object.html#七手写命令链接一个-libtorch-程序)。

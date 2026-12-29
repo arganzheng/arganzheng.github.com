@@ -1,0 +1,154 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "链接 hello（-L. -lminic10）：链接器在 libminic10.so 的动态符号表里查到 _ZN7minic1014version_stringEv，类型 T。函数的机器码留在库里，不拷进 hello。",
+   "show": [
+    "dynsym",
+    "sotext"
+   ]
+  },
+  {
+   "caption": "链接器在 hello 里记两件事：.dynamic 里一条 DT_NEEDED: libminic10.so（库名，不是路径）；.rela.plt 里第 k 条重定位，类型 R_X86_64_JUMP_SLOT，目标是 GOT[k+3]，符号名 _ZN7minic1014version_stringEv。",
+   "show": [
+    "need",
+    "rela"
+   ]
+  },
+  {
+   "caption": "再生成桩：call 写成 call version_string@plt；PLT[k+1] 三条指令；GOT[k+3] 的初值是 PLT[k+1] 里 push $k 那条的地址，GOT[1]、GOT[2] 先填 0。文中说的「地址留空」就是这一格。",
+   "show": [
+    "callsite",
+    "plt",
+    "g1-0",
+    "g1-1",
+    "g1-2",
+    "g1-3"
+   ]
+  },
+  {
+   "caption": "运行 ./hello：内核先把控制权交给 ld.so。ld.so 读 DT_NEEDED，按下一小节的搜索规则找到 libminic10.so，连同它的依赖一起映射进进程；B 到这时才确定。",
+   "show": [
+    "mapped",
+    "ldso"
+   ]
+  },
+  {
+   "caption": "② ld.so 按惰性模式重定位 hello：GOT[1] 填 hello 的 link_map，GOT[2] 填解析入口；GOT[k+3] 只加上 hello 的基址 A（非 PIE 时 A = 0），仍指向 push $k，没有查 version_string。",
+   "code": "*(ElfW(Addr) *) (got + 1) = (ElfW(Addr)) l;",
+   "show": [
+    "g2-1",
+    "g2-2",
+    "g2-3"
+   ],
+   "move": {
+    "g2-3": "g1-3"
+   }
+  },
+  {
+   "caption": "第一次调用：call 跳进 PLT[k+1]，jmp *GOT[k+3] 读到的还是 push $k 的地址，于是落到下一条：把序号 k 压栈，再跳到公共的 PLT0。",
+   "show": [
+    "f-call",
+    "c1a0",
+    "f-jgot",
+    "c1a1",
+    "f-push",
+    "c1a2",
+    "f-jp0"
+   ],
+   "move": {
+    "f-call": "callsite",
+    "f-jgot": "pka",
+    "f-push": "pkb",
+    "f-jp0": "pkc"
+   },
+   "fx": [
+    "c1a0",
+    "c1a1",
+    "c1a2"
+   ]
+  },
+  {
+   "caption": "PLT0 把 GOT[1]（hello 的 link_map）压栈，jmp *GOT[2] 进 ld.so 的解析入口；它保存参数寄存器，带着 link_map 和 k 调 _dl_fixup。",
+   "code": "call _dl_fixup\t\t# Call resolver.",
+   "show": [
+    "c1a3",
+    "f-pg1",
+    "f-jg2",
+    "c2a0",
+    "f-res",
+    "c1wrap"
+   ],
+   "move": {
+    "f-pg1": "p0a",
+    "f-jg2": "p0b"
+   },
+   "fx": [
+    "c1a3",
+    "c2a0",
+    "c1wrap"
+   ]
+  },
+  {
+   "caption": "_dl_fixup 用 k 取出 .rela.plt[k] 和符号名 _ZN7minic1014version_stringEv，按全局作用域依次查 hello、libminic10.so……在 libminic10.so 找到，值 = B + st_value。只按名字查，不核对类型。",
+   "code": "result = _dl_lookup_symbol_x (strtab + sym->st_name, l, &sym, l->l_scope,",
+   "show": [
+    "lookup",
+    "c2a1",
+    "f-fix"
+   ],
+   "merge": {
+    "lookup": [
+     "rela",
+     "dynsym",
+     "mapped"
+    ]
+   },
+   "fx": [
+    "c2a1"
+   ]
+  },
+  {
+   "caption": "③ 把值写回 GOT[k+3]，解析入口恢复寄存器后 jmp *%r11 跳到 version_string；函数返回时回到 main 里 call 的下一条，就像直接调用了一样。",
+   "code": "return *reloc_addr = value;",
+   "show": [
+    "g3-3",
+    "c2a2",
+    "f-wr",
+    "c2a3",
+    "f-vs"
+   ],
+   "move": {
+    "f-vs": "sotext"
+   },
+   "merge": {
+    "g3-3": [
+     "lookup"
+    ]
+   },
+   "fx": [
+    "c2a2",
+    "c2a3"
+   ]
+  },
+  {
+   "caption": "第二次调用（假如 main 里再调一次）：jmp *GOT[k+3] 直接到 version_string。链接时加 -z now 或运行时设 LD_BIND_NOW=1，第 9 步的写槽在启动时（第 5 步）就做完。",
+   "show": [
+    "s-call",
+    "c3a0",
+    "s-jgot",
+    "c3a1",
+    "s-vs"
+   ],
+   "move": {
+    "s-call": "callsite",
+    "s-jgot": "g3-3",
+    "s-vs": "sotext"
+   },
+   "fx": [
+    "c3a0",
+    "c3a1"
+   ]
+  }
+ ]
+}
