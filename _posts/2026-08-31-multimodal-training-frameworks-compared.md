@@ -227,7 +227,7 @@ flowchart TB
 
 - 灰色是 LLM 与 FLUX 共用的代码，橙色是 `torchtitan/models/flux/` 里的；FLUX 的模型怎样切由 `ModelSpec` 里的 `parallelize_fn=parallelize_flux` 决定，训练器只管调用；
 - DiT 先在 meta 设备上建好结构、包好 FSDP，再 `to_empty` 分配显存并初始化，`flux_dev` 是从随机初始化开始的预训练；要从 FLUX.1-dev 的权重开始，打开 `checkpoint.initial_load_in_hf`，第六章再讲；
-- 三个冻结编码器不经过 meta 设备：`from_pretrained` 整份读到卡上，再由 `parallelize_encoders` 分片，是[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html#四torchtitan-的-parallelize_encoderst5-分片clip-不分片)第四章讲的那段代码。
+- 三个冻结编码器不经过 meta 设备：`from_pretrained` 整份读到卡上，再由 `parallelize_encoders` 分片，是[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html#四torchtitan-怎样放编码器t5-分片clip-不分片)第四章讲的那段代码。
 
 ### 2. forward_backward_step：编码、加噪、前向、loss 在一个函数里
 
