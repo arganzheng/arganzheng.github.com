@@ -369,7 +369,7 @@ v1.6.2 的 `site-src/implementations/gateways.md` 列出的 conformant 实现是
 
 llm-d 还提供一个 **Standalone 模式**（`docs/architecture/router/proxy.md`）：Envoy 作为 sidecar 与 EPP 跑在同一个 Pod 里，ext_proc 走 localhost，不需要 `Gateway` / `HTTPRoute` 与网关控制器。适合批处理、RL rollout、还在用 Ingress 的集群；生产多租户场景仍应走 Gateway 模式，因为灰度、TLS、多集群都依赖 Gateway API 的对象。
 
-KServe v0.21.0 的对照：`pkg/apis/serving/v1alpha1/llm_inference_service_types.go` 的 `LLMInferenceServiceSpec.Router` 有 `Route.HTTP`（`Spec` 字段内嵌 `gwapiv1.HTTPRouteSpec`）、`Gateway.Refs` 和 `Scheduler`（`Pool.Spec` 是 KServe 自带的 v1alpha2 形态 `InferencePoolSpec`——`pkg/apis/gie/v1alpha2pool`，字段为 `selector` / `targetPortNumber` / `extensionRef`，由 `ConvertTo` 转成 GIE v1 的 `InferencePool`；`Config.Inline` / `Config.Ref` 放 `EndpointPickerConfig`、`Template` 是 EPP 的 PodSpec、`Replicas`）——它把本章的 `InferencePool` + `HTTPRoute` + EPP Deployment 三样东西折叠进一个 CR，生成的对象与本章手写的一致。
+KServe v0.21.0 的对照：`pkg/apis/serving/v1alpha2/llm_inference_service_types.go` 的 `LLMInferenceServiceSpec.Router` 有 `Route.HTTP`（`Spec` 字段内嵌 `gwapiv1.HTTPRouteSpec`）、`Gateway.Refs` 和 `Scheduler`（`Pool.Spec` 直接就是 GIE v1 的 `InferencePoolSpec`；`Config.Inline` / `Config.Ref` 放 `EndpointPickerConfig`、`Template` 是 EPP 的 PodSpec、`Replicas`）——它把本章的 `InferencePool` + `HTTPRoute` + EPP Deployment 三样东西折叠进一个 CR，生成的对象与本章手写的一致。
 
 ## 四、EPP：llm-d-router 的调度框架
 
@@ -482,7 +482,7 @@ Table: EPP 插件类型与实名清单
 
 ### 3. `EndpointPickerConfig` 与加权打分
 
-EPP 的配置是一个 YAML 文件（`--config-file`）或内联文本（`--config-text`），schema 是 `apix/config/v1/endpointpickerconfig_types.go` 的 `EndpointPickerConfig`：`plugins[]`（`name` / `type` / `parameters`）实例化插件，`schedulingProfiles[]`（`name` / `plugins[].pluginRef` / `weight`）把实例装进 profile；另有 `featureGates`、`dataLayer`、`flowControl`、`requestHandler` 几段。下面是 `mini-platform/gateway/epp-config.yaml`，它把 llm-d v1.1.0 的 `guides/flow-control/router/flow-control.values.yaml` 与 `optimized-baseline` 的配置合成一份，装进 ConfigMap 由 EPP Deployment 挂载。其中 `utilization-filter` 是 Alpha 插件，所以 EPP 要带 `--allow-experimental-plugins` 启动；改完配置可以先用 `--validate-config` 离线检查一遍：
+EPP 的配置是一个 YAML 文件（`--config-file`）或内联文本（`--config-text`），schema 是 `apix/config/v1/endpointpickerconfig_types.go` 的 `EndpointPickerConfig`：`plugins[]`（`name` / `type` / `parameters`）实例化插件，`schedulingProfiles[]`（`name` / `plugins[].pluginRef` / `weight`）把实例装进 profile；另有 `featureGates`、`dataLayer`、`flowControl`、`requestHandler` 几段。下面是 `mini-platform/gateway/epp-config.yaml`，它以 llm-d v1.1.0 的 `guides/flow-control/router/flow-control.values.yaml` 为底，选副本的部分换成一个过载 filter 加四个 scorer，装进 ConfigMap 由 EPP Deployment 挂载。这样每个因素各占几分都写在明面上，便于讲清打分的算术；llm-d 自己推荐的是另一种组合，见本节末尾。其中 `utilization-filter` 是 Alpha 插件，所以 EPP 要带 `--allow-experimental-plugins` 启动；改完配置可以先用 `--validate-config` 离线检查一遍：
 
 ```yaml title="gateway/epp-config.yaml：EndpointPickerConfig"
 apiVersion: v1
@@ -505,7 +505,6 @@ data:
           lruCapacityPerServer: 31250
       - type: inflight-load-producer
       # 副本选择
-      - type: prefix-cache-affinity-filter
       - type: utilization-filter
         name: drop-overloaded
         parameters:
@@ -535,7 +534,6 @@ data:
     schedulingProfiles:
       - name: default
         plugins:
-          - pluginRef: prefix-cache-affinity-filter
           - pluginRef: drop-overloaded
           - pluginRef: prefix-cache-scorer
             weight: 3
@@ -573,9 +571,9 @@ $$
 S(e) = \sum_i w_i \cdot \operatorname{clamp}_{[0,1]}\big(s_i(e)\big)
 $$
 
-上面的配置里前缀命中满分 3、队列与 KV 各 2、LoRA 1，总分 8。一个前缀完全命中但队列最长的副本得 3 + 0 + kv，一个无命中但完全空闲的副本得 0 + 2 + 2 = 4——**只有当前缀命中省下的 prefill 值得付出更长的排队时**（这由 `prefix-cache-scorer` 的 `matchLengthWeight` 与 `queue-scorer` 的权重比决定），请求才会去热副本。`prefix-cache-affinity-filter` 在 scorer 之前先做了一层：命中率高于阈值的 sticky 副本存在且没有明显过载时，候选集只剩它们，scorer 只在 sticky 集内分负载；sticky 副本的 TTFT 比其他副本高出 `maxTTFTPenaltyMs` 以上时它打破亲和，候选集回到全集。这个 filter 的 README 解释了它为什么存在：`prefix-cache-scorer` + `max-score-picker` 会把相似前缀的并发请求全部堆到一个副本（hot-spotting），换 `weighted-random-picker` 又会稀释亲和；filter 把"亲和"与"分负载"拆成两步。
+上面的配置里前缀命中满分 3、队列与 KV 各 2、LoRA 1，总分 8。一个前缀完全命中但队列最长的副本得 3 + 0 + kv，一个无命中但完全空闲的副本得 0 + 2 + 2 = 4——**只有当前缀命中省下的 prefill 值得付出更长的排队时**（这由 `prefix-cache-scorer` 的 `matchLengthWeight` 与 `queue-scorer` 的权重比决定），请求才会去热副本。
 
-**例子**：用上面的配置对 4 个副本算一遍（假设 `prefix-cache-affinity-filter` 没有形成 sticky 子集，或已因 TTFT 惩罚打破亲和；`prefix-cache-scorer` 只按命中比例，忽略 `matchLengthWeight`；`queue-scorer` 在过滤后的候选内按最短 1 / 最长 0 线性）：
+**例子**：用上面的配置对 4 个副本算一遍（假设 `prefix-cache-scorer` 只按命中比例，忽略 `matchLengthWeight`；`queue-scorer` 在过滤后的候选内按最短 1 / 最长 0 线性）：
 
 请求是 8k token 前缀，`model=support-v1`；权重 prefix 3 / queue 2 / kv 2 / lora 1。p / q / k / l 是四个 scorer 各自的原始分：
 
@@ -591,7 +589,21 @@ Table: 4 个副本的 filter 与 scorer 打分过程
 - r2 = 3×0.75 + 2×0 + 2×0.30 + 1×1.0 = 3.85
 - r3 = 3×0 + 2×1.0 + 2×0.80 + 1×0.8 = 4.40 ← `max-score-picker` 选它
 
-r1 的前缀全命中、adapter 也已加载，但 KV 0.95 与队列 6 让它在 scorer 之前就被 `drop-overloaded` 淘汰——filter 是硬约束，分数再高也救不回来。剩下三个里 r2 有 75% 命中，却因为队列最长（queue 得 0）、KV 较高而输给完全空闲的 r3：3 分的前缀权重不足以抵消 2 + 2 分的负载差。要让 r2 赢，要么把 `prefix-cache-scorer` 的权重从 3 提到 4（r2 = 4×0.75 + 1.6 = 4.60 > 4.40），要么靠 `prefix-cache-affinity-filter` 在 scorer 之前把候选缩到 {r2}——这正是它存在的意义。
+r1 的前缀全命中、adapter 也已加载，但 KV 0.95 与队列 6 让它在 scorer 之前就被 `drop-overloaded` 淘汰——filter 是硬约束，分数再高也救不回来。剩下三个里 r2 有 75% 命中，却因为队列最长（queue 得 0）、KV 较高而输给完全空闲的 r3：3 分的前缀权重不足以抵消 2 + 2 分的负载差。要让 r2 赢，可以把 `prefix-cache-scorer` 的权重从 3 提到 4：r2 = 4×0.75 + 1.6 = 4.60 > 4.40。
+
+**另一种组合：先用亲和 filter 缩小候选，再只按负载打分。**加权前缀分有个毛病：配 `max-score-picker` 时，相似前缀的并发请求会全部堆到同一个副本（hot-spotting）。llm-d v1.1.0 的 `optimized-baseline` 因此把"亲和"与"分负载"拆成两步：
+
+```yaml title="optimized-baseline 选副本的部分"
+schedulingProfiles:
+  - name: default
+    plugins:
+      - pluginRef: prefix-cache-affinity-filter   # 命中率 ≥ 0.80 的副本存在时，候选只剩它们
+      - pluginRef: token-load-scorer              # 在剩下的候选里挑待处理 token 最少的
+```
+
+- **什么时候留在热副本**：只要热副本预计的 TTFT 比其他副本高不过 `maxTTFTPenaltyMs`（默认 18 秒），候选就只有热副本；超过了，filter 放开全部副本。TTFT 按"在途 token ÷ `peakPrefillThroughput`"估。
+- **同一个例子的结果不同**：r1 是唯一命中率过 0.80 的副本。假设它排着 6 个 8k 的请求，在途约 48k token，约 3 秒，远不到 18 秒，请求会留在 r1；上面的加权打分则把它送去 r3。
+- **两种组合不能混用。**亲和 filter 后面再放加权的 `prefix-cache-scorer`，filter 因过载放开候选时，前缀分又会把请求拉回热副本，等于没放开。这是该插件 README 写明的限制。
 
 `docs/architecture.md` 的 "Default plugins" 一节列了不写也会注入的东西：单 profile 时自动加 `single-profile-handler`，没有 picker 时加 `max-score-picker`，scorer 的 weight 默认 1.0，parser 默认开五个，flow control 的默认策略与 `utilization-detector`，数据层的 `metrics-data-source` + `core-metrics-extractor`（这是 50 ms 一次的 `/metrics` 抓取，`--refresh-metrics-interval`）。
 
@@ -750,7 +762,7 @@ spec:
 
 flow control（`pkg/epp/flowcontrol/`，`featureGates: ["flowControl"]` 打开，默认关）在 `Admit` 处生效：饱和检测器（`concurrency-detector` 按在途请求数，`utilization-detector` 按抓到的 KV / 队列指标；后者受指标滞后影响，`guides/flow-control/README.md` 建议生产用前者）判断池是否饱和；未饱和直接放行（work-conserving，不会在 GPU 有余量时人为限流）；饱和时请求进入按 `priority` 分的 band，band 内按 `fairnessPolicyRef` 在流之间选（`round-robin-fairness-policy` 轮转各 fairness ID；`global-strict-fairness-policy` 忽略流、全局排序；`weighted-fair-share-fairness-policy` 按权重分，见本章第 6 节），流内按 `orderingPolicyRef` 选（`fcfs-ordering-policy` 先到先服务；`edf` / `slo-deadline` 按截止时间）。每个 band 有 `maxRequests` / `maxBytes` 上限，排队也有时限 `defaultRequestTTL`（默认 60 s）。`enableEviction: true` 时，高优先级请求被饱和挡住，可以把在途的负优先级请求杀掉腾位。
 
-被拒的响应都带 `x-llm-d-request-dropped-reason` 头。状态码只有 400、429、500、503 几种，要知道为什么被拒得看这个头：
+被拒的响应大多带 `x-llm-d-request-dropped-reason` 头（没有归类的内部错误不带）。状态码只有 400、429、500、503 几种，要知道为什么被拒得看这个头：
 
 | 原因 | 状态码 | 什么时候 | 客户端怎么办 |
 |---|---|---|---|
@@ -948,7 +960,7 @@ Table: 请求大小相差 32 倍时，两种公平策略各把工作量分给谁
 |---|---|---|---|
 | 回答什么 | 这个租户是谁，每分钟最多用多少 | 超出约定的请求，降档还是拒绝 | 都在排队时，下一个服务谁 |
 | 限的是 | 绝对速率：RPM、TPM、并发 | 并发、单请求大小、日预算 | 相对比例 |
-| 池空闲时 | 仍然限 | 仍然限 | 不起作用 |
+| 池空闲时 | 仍然限 | 仍会判定；降了档的请求照样立即服务，已在最低档的才拒 | 不起作用 |
 | 多副本 | 限流器状态放 Redis 就能共享 | 每副本一份，限额除以 N | 每副本一份 |
 | 认证与计费 | 做 | 不做 | 不做 |
 | 稳定性 | 由所选的网关决定 | Alpha，默认只记录 | Alpha |
@@ -1243,7 +1255,7 @@ Table: 网关与 EPP 的容量参考
 | 这个请求能不能进 | 认证层（外层配额） | 每租户每模型的 RPM / TPM 令牌桶 + 并发上限<br/>TPM 按输入估算 + 输出预扣扣减<br/>超则 429，不进 EPP | A 的桶是 B 的三倍：同样打满时 B 先撞到 429 |
 | 进了之后先服务谁 | EPP flow control | 按 `InferenceObjective.spec.priority` 分 band，高 band 严格优先；同 band 内由公平策略在 fairness ID 之间选：轮转，或按权重（Alpha） | 若 A=premium(100)、B=standard(0)：饱和时 A 的队列先清空 B 才动；若两者同优先级、用 round-robin：各服务一个，A 的三倍只体现在桶更大；若两者同优先级、用按权重公平（权重 3 和 1）：按 3 : 1 分工作量 |
 | 等多久放弃 | EPP flow control | `defaultRequestTTL`（60 s）到了 429；band 的 `maxRequests` / `maxBytes` 满了立即 429；客户端先断开记 503 | 负优先级 band 给小 `maxRequests`，让 best-effort 快速失败而不是排长队 |
-| 排在哪个副本 | EPP scheduling profile | 与租户无关：`prefix-cache-affinity-filter` 缩到有前缀命中的副本 → `utilization-filter` 丢掉 KV > 0.9 或队列 > 4 的 → 加权分（前缀 3、队列 2、KV 2、LoRA 1）→ 最高分 | 4 个副本对两个租户是一个池；租户隔离在时间（排队顺序）上而不在空间（副本）上 |
+| 排在哪个副本 | EPP scheduling profile | 与租户无关：`utilization-filter` 丢掉 KV > 0.9 或队列 > 4 的 → 加权分（前缀 3、队列 2、KV 2、LoRA 1）→ 最高分 | 4 个副本对两个租户是一个池；租户隔离在时间（排队顺序）上而不在空间（副本）上 |
 | "配额"是什么 | 平台设计 | 对租户：输入 / 输出 token（TPM）+ 并发数 + RPM；对平台：GPU 时间用于成本核算 | 请求数量纲错误；GPU 时间到达时不可知 |
 | 断开怎么算 | 认证层 + EPP | 排队中断开退全部预扣<br/>生成中断开按已生成结算（`continuous_usage_stats` 或 chunk 数）<br/>`usage` 靠网关强制 `include_usage` | 见第六章第 3 节 |
 
@@ -1284,7 +1296,7 @@ Table: 引擎需求、K8s 空缺、平台机制与代价
 mini-platform/gateway/
 ├── inferencepool.yaml        第三章 3 节：InferencePool llama-70b-bf16（selector app=vllm-llama-70b,variant=bf16；EPP Service 9002；FailClose）
 ├── httproute.yaml            第三章 3 节：HTTPRoute 按 X-Gateway-Base-Model-Name 匹配 → InferencePool；timeouts.request: 0s
-├── epp-config.yaml           第四章 3 节：ConfigMap 里的 EndpointPickerConfig（flowControl 特性门、近似前缀 + 亲和 filter + 四个 scorer、三档 priority band）
+├── epp-config.yaml           第四章 3 节：ConfigMap 里的 EndpointPickerConfig（flowControl 特性门、近似前缀索引、过载 filter + 四个 scorer、三档 priority band）
 ├── objectives.yaml           第五章 4 节：三个 InferenceObjective（premium 100 / standard 0 / best-effort -10）
 ├── tenants/
 │   ├── quota-a.yaml          第五章 5 节：mini-platform 自定 TenantQuota（tpm 3M、并发 600、premium）
@@ -1292,7 +1304,7 @@ mini-platform/gateway/
 └── ttft-compare.py           下面
 ```
 
-前置条件是[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html#3-完整的-scaledobject)里那个由 KEDA 扩缩的 70B 服务 `vllm-70b`（命名空间 `serve`；Pod 模板带 `app: vllm-llama-70b`、`variant: bf16` 两个标签，下面 `InferencePool` 的 selector 用它们；`--enable-prefix-caching`；端口 8000）、一个支持 GIE 的 Gateway 实现（按 llm-d `docs/infrastructure/gateway/` 任选一家）、GIE 的 CRD（`kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.6.2/manifests.yaml`）、llm-d-router 的 CRD（`InferenceObjective` 等，`https://github.com/llm-d/llm-d-router/releases/download/v1.1.0/manifests.yaml`）、llm-d-router 的 EPP Deployment 与 Service（用 llm-d 的 router Helm chart 或手写，挂载 `epp-config.yaml`，`--config-file` 指向它，`--pool-name llama-70b-bf16`，配置里有 Alpha 插件所以加 `--allow-experimental-plugins`）。为了做对照，同时保留一个普通的 `Service` 指向同一组 Pod，通过网关的另一条 `HTTPRoute`（path `/rr/v1`，`backendRefs` 指向该 `Service`）暴露——这就是"轮询"那一侧。
+前置条件是[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html#3-完整的-scaledobject)里那个由 KEDA 扩缩的 70B 服务 `vllm-70b`（命名空间 `serve`；Pod 模板带 `app: vllm-llama-70b`、`variant: bf16` 两个标签，下面 `InferencePool` 的 selector 用它们；`--enable-prefix-caching`；端口 8000）、一个支持 GIE 的 Gateway 实现（按 llm-d `docs/infrastructure/gateway/` 任选一家）、能把请求体里的 `model` 提成 `X-Gateway-Base-Model-Name` 头的 IPP（[第三章第 3 节](#3-完整的-inferencepool--httproute)的 `HTTPRoute` 按这个头匹配；只有一个模型时，可以不装 IPP，删掉那条 `headers` 匹配）、GIE 的 CRD（`kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.6.2/manifests.yaml`）、llm-d-router 的 CRD（`InferenceObjective` 等，`https://github.com/llm-d/llm-d-router/releases/download/v1.1.0/manifests.yaml`）、llm-d-router 的 EPP Deployment 与 Service（用 llm-d 的 router Helm chart 或手写，挂载 `epp-config.yaml`，`--config-file` 指向它，`--pool-name llama-70b-bf16`，配置里有 Alpha 插件所以加 `--allow-experimental-plugins`）。为了做对照，同时保留一个普通的 `Service` 指向同一组 Pod，通过网关的另一条 `HTTPRoute`（path `/rr/v1`，`backendRefs` 指向该 `Service`，加一条 `URLRewrite` filter 用 `ReplacePrefixMatch: /v1` 把前缀改回来，否则 vLLM 收到 `/rr/v1/…` 返回 404）暴露——这就是"轮询"那一侧。
 
 **`ttft-compare.py` 做什么。** 模拟 N 个多轮对话（每个对话一个固定的长 system prompt + 逐轮追加的历史），把同样的请求序列分别打到轮询入口和 InferencePool 入口，流式接收，记录每个请求的 TTFT（发出请求到收到第一个带 `content` 的 SSE chunk），输出两侧的 p50 / p90 / p99 与均值；同时从 `usage` 里读 `prompt_tokens_details.cached_tokens` 算命中率。只用标准库。
 
@@ -1520,7 +1532,7 @@ python3 mini-platform/gateway/ttft-compare.py \
 | 运维 | llm-d-router `docs/operations.md`、`docs/architecture.md` | Active-Active / Active-Passive<br/>Default plugins<br/>`--config-file` / `--config-text` / `--refresh-metrics-interval` / `--allow-experimental-plugins` |
 | llm-d guides | llm-d `guides/optimized-baseline/router/*.values.yaml`、`guides/flow-control/{objectives.yaml,router/*.values.yaml,README.md}`、`guides/precise-prefix-cache-routing/`、`guides/multi-model-routing/manifests/`、`guides/rollouts/{blue-green-update,adapter-rollout}.md`、`docs/infrastructure/gateway/README.md`、`docs/architecture/router/proxy.md`、`docs/api-reference/epp-http-headers.md` | `peakPrefillThroughput`<br/>`X-Gateway-Base-Model-Name`、`inference.llm-d.ai/ipp-managed`<br/>`x-llm-d-request-dropped-reason` 取值<br/>Standalone / Gateway 模式 |
 | vLLM v0.36.0 | `vllm/entrypoints/openai/chat_completion/protocol.py`、`entrypoints/generate/base/protocol.py`、`entrypoints/serve/engine/protocol.py`、`entrypoints/common/cli_args.py`、`entrypoints/openai/models/protocol.py`、`entrypoints/serve/lora/api_router.py`、`vllm/envs.py`、`vllm/engine/arg_utils.py`、`vllm/v1/metrics/loggers.py` | `ChatCompletionRequest.model` / `stream` / `stream_options` / `max_completion_tokens`<br/>`StreamOptions.include_usage` / `continuous_usage_stats`<br/>`UsageInfo.prompt_tokens` / `completion_tokens` / `total_tokens` / `prompt_tokens_details`<br/>`PromptTokenUsageInfo.cached_tokens`<br/>`--lora-modules`、`LoRAModulePath`<br/>`/v1/load_lora_adapter` / `/v1/unload_lora_adapter`<br/>`VLLM_ALLOW_RUNTIME_LORA_UPDATING`、`VLLM_LORA_RESOLVER_CACHE_DIR`<br/>`--enable-lora` / `--max-loras` / `--enable-prefix-caching` / `--kv-events-config`<br/>`vllm:num_requests_waiting` / `num_requests_running` / `kv_cache_usage_perc` / `prefix_cache_hits` / `lora_requests_info` / `cache_config_info` |
-| KServe v0.21.0 对照 | `pkg/apis/serving/v1alpha1/llm_inference_service_types.go` | `LLMInferenceServiceSpec.Router`<br/>`RouterSpec.Route` / `Gateway` / `Scheduler`<br/>`SchedulerSpec.Pool` / `Config` / `Template` / `Replicas`<br/>`SchedulerConfigSpec.Inline` / `Ref` |
+| KServe v0.21.0 对照 | `pkg/apis/serving/v1alpha2/llm_inference_service_types.go` | `LLMInferenceServiceSpec.Router`<br/>`RouterSpec.Route` / `Gateway` / `Scheduler`<br/>`SchedulerSpec.Pool` / `Config` / `Template` / `Replicas`<br/>`SchedulerConfigSpec.Inline` / `Ref` |
 
 Table: 本篇涉及的源码与 CRD 位置
 

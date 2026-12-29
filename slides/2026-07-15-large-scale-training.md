@@ -525,7 +525,7 @@ flowchart LR
 | 学习率 | 与调度拐点对齐；param norm 加速 |
 | bf16 精度 | grad norm 平台后跳变 |
 | attention logit | max logit 单调升过约 100 |
-| 坏数据 | 换 seed / 跳 batch 后不复现 |
+| 坏数据 | 按原顺序重跑在同一步再现；跳过那个 batch 后消失 |
 | 优化器状态 | 恢复 checkpoint 后仍在同一步附近 |
 
 <aside class="notes" markdown="1">

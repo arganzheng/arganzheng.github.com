@@ -197,7 +197,7 @@ Table: 本文的章节安排
 
 **核心问题**：第 137,000 步 loss 从 2.1 跳到 4.8。是数据、学习率、还是数值精度？要回答这个问题，需要哪些信号在事前就被记录下来，需要哪些状态能被精确回放？
 
-**结论**：spike 的排查靠事前而不是事后。先看形态：瞬时（下一步就回来：坏 batch 或 bf16 偶发）、可恢复（几百步爬回：学习率或优化器状态）、发散（一路上去：logit 增长或精度链断裂）。五种成因各有指纹：学习率——param norm 增速在事前变快；bf16——无前兆单步跳；logit 增长——max attention logit 单调升过约 100，是唯一能在事前几百步看到的；坏数据——换 seed 回放同一 batch 可复现；优化器状态——grad norm 在低平台后放大。预防按"必开"到"按需"：全局梯度范数裁剪（范数平方可加，但必须在正确的组上归约，算错会安静地过度裁剪）、warmup、QK-LayerNorm、z-loss、weight decay 例外、精度纪律、fp16 loss scale。处理是 PaLM 的回退约 100 步 + 跳过 200–500 个 batch，Megatron 用 `--iterations-to-skip` 执行 `dummy_train_step`，consumed 与 skipped 同步加。这个动作把数据管线牵进来：离线 tokenize 的 `.bin/.idx`、`GPTDataset` 由 seed 确定的三个索引、`BlendedDataset` 的确定性贪心混合、数据位置进 checkpoint——管线必须确定性、可回放、可跳过。
+**结论**：spike 的排查靠事前而不是事后。先看形态：瞬时（下一步就回来：坏 batch 或 bf16 偶发）、可恢复（几百步爬回：学习率或优化器状态）、发散（一路上去：logit 增长或精度链断裂）。五种成因各有指纹：学习率——param norm 增速在事前变快；bf16——无前兆单步跳；logit 增长——max attention logit 单调升过约 100，是唯一能在事前几百步看到的；坏数据——从同一 checkpoint 按原顺序重跑，在同一步再现；优化器状态——grad norm 在低平台后放大。预防按"必开"到"按需"：全局梯度范数裁剪（范数平方可加，但必须在正确的组上归约，算错会安静地过度裁剪）、warmup、QK-LayerNorm、z-loss、weight decay 例外、精度纪律、fp16 loss scale。处理是 PaLM 的回退约 100 步 + 跳过 200–500 个 batch，Megatron 用 `--iterations-to-skip` 执行 `dummy_train_step`，consumed 与 skipped 同步加。这个动作把数据管线牵进来：离线 tokenize 的 `.bin/.idx`、`GPTDataset` 由 seed 确定的三个索引、`BlendedDataset` 的确定性贪心混合、数据位置进 checkpoint——管线必须确定性、可回放、可跳过。
 
 **必记**：
 
@@ -554,7 +554,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 先看形态：瞬时 / 可恢复 / 发散，缩小到两三种成因；(2) 对照事前记录的信号指纹：param norm 增速（LR）、无前兆单步跳（bf16）、max attention logit 单调升过 100（logit 增长）、grad norm 低平台后放大（优化器状态）、换 seed 回放可复现（坏数据）；(3) 处理：回退约 100 步 + 跳过 200–500 个 batch（`--iterations-to-skip`），代价约 150–250 步（均值约 200）；(4) 事前准备：十个信号每步记原始值（clip 前的 grad norm）、随 checkpoint 留档、按 rank 可查；(5) 数据管线确定性可回放：离线 tokenize、seed 决定的索引、位置进 checkpoint；(6) 预防开关：全局范数裁剪在正确的组上归约、warmup、QK-LayerNorm、z-loss、WD 例外、精度纪律。
+   **答案要点**：(1) 先看形态：瞬时 / 可恢复 / 发散，缩小到两三种成因；(2) 对照事前记录的信号指纹：param norm 增速（LR）、无前兆单步跳（bf16）、max attention logit 单调升过 100（logit 增长）、grad norm 低平台后放大（优化器状态）、按原顺序重跑在同一步再现（坏数据）；(3) 处理：回退约 100 步 + 跳过 200–500 个 batch（`--iterations-to-skip`），代价约 150–250 步（均值约 200）；(4) 事前准备：十个信号每步记原始值（clip 前的 grad norm）、随 checkpoint 留档、按 rank 可查；(5) 数据管线确定性可回放：离线 tokenize、seed 决定的索引、位置进 checkpoint；(6) 预防开关：全局范数裁剪在正确的组上归约、warmup、QK-LayerNorm、z-loss、WD 例外、精度纪律。
    **追问方向**：为什么全局范数算错会"安静地"过度裁剪；`qk_clip` 与 QK-LayerNorm 的区别；恢复时换 DP 度数据位置对不对得上。
    **好答案与一般答案的区别**：一般答案说"降 lr、跳过坏数据"；好答案把五种成因与五个信号一一对应，并指出便宜的是处置、贵的是信号与基础设施。
 
