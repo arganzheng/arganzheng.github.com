@@ -231,6 +231,26 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 
 <!-- v -->
 
+### 梯度穿过 attention：按同一组权重往回分
+
+![前向 out2 是三个 value 按 0.27、0.27、0.45 相加，反向时三个 value 按同样的权重分到梯度；三个位置一起回传时是权重表的一列之和](/img/in-post/transformer-02-attention-gradient.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文 /transformer-token-journey-training-and-inference.html 第二章第 5.4 小节。v_j 的梯度 = 各位置的权重 P_ij × 那个位置输出收到的梯度，再相加。三个位置都收到 (1, 0, 0, 0) 时，第一维是 1.39、1.15、0.45。
+</aside>
+
+<!-- v -->
+
+### 采样：同一组分数，五种做法
+
+![同一组 16 个分数上的贪心、温度 1、温度 0.5、温度 2、top-k = 3：token 3 的概率依次是选中、0.244、0.548、0.131、0.545](/img/in-post/transformer-02-sampling-five-ways.svg){: style="max-height: 500px"}
+
+<aside class="notes" markdown="1">
+原文第三章第 2 节。温度除在 softmax 之前的分数上：小于 1 拉大差距，大于 1 缩小差距，趋近 0 就是贪心。top-k 把第 k 名之后的分数改成 −∞。
+</aside>
+
+<!-- v -->
+
 ### 朴素做法：25 个位置里有 18 个是重算
 
 ![没有 KV cache 的生成：每一步都把整段序列重新前向一遍，旧 token 的位置反复重算](/img/in-post/transformer-token-journey-training-and-inference-naive-recompute.svg){: style="max-height: 460px"}
@@ -258,7 +278,17 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 ![d = 4 单头玩具：prefill 把 t0–t2 的 K、V 写进 cache（3 行），decode 只算 t3 一行并追加成第 4 行，q3 与 4 行 K 打分得到 out3](/img/in-post/transformer-token-journey-training-and-inference-kv-append-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /transformer-token-journey-training-and-inference.html 第三章第 4.2 小节，原文里这张图可以逐步播放。d = 4 单头、W_V = I：prefill 送入 t0–t2，K 行 (1, 0, 2, 0)、(0, 1, 0, 2)、(1, 1, 1, 1)，V = x 写进 cache（3 × 4），3 × 3 打分表遮 3 格，输出 (1, 0, 1, 0)、(0.12, 0.88, 0.12, 0.88)、(0.73, 0.73, 0.27, 0.27)。decode 送入 t3 = (0, 0, 1, 1)：q3 = (1, 1, 1, 1)，k3 = v3 = (0, 0, 1, 1)，torch.cat 追加成第 4 行（4 × 4），旧行不动；q3 · K = (3, 3, 4, 2)，除以 2 后 softmax 得 (0.235, 0.235, 0.387, 0.143)，out3 = (0.62, 0.62, 0.38, 0.38)。不用 cache 要算 4 × 4 表、遮 6 格，其中 3 行 prefill 已算过。真实形状：玩具模型每层 [1, 2, 3, 4] → [1, 2, 4, 4]；GPT-2 small 12 层 × 12 头 × 64 维。
+原文 /transformer-token-journey-training-and-inference.html 第三章第 4.3 小节，原文里这张图可以逐步播放。d = 4 单头、W_V = I：prefill 送入 t0–t2，K 行 (1, 0, 2, 0)、(0, 1, 0, 2)、(1, 1, 1, 1)，V = x 写进 cache（3 × 4），3 × 3 打分表遮 3 格，输出 (1, 0, 1, 0)、(0.12, 0.88, 0.12, 0.88)、(0.73, 0.73, 0.27, 0.27)。decode 送入 t3 = (0, 0, 1, 1)：q3 = (1, 1, 1, 1)，k3 = v3 = (0, 0, 1, 1)，torch.cat 追加成第 4 行（4 × 4），旧行不动；q3 · K = (3, 3, 4, 2)，除以 2 后 softmax 得 (0.235, 0.235, 0.387, 0.143)，out3 = (0.62, 0.62, 0.38, 0.38)。不用 cache 要算 4 × 4 表、遮 6 格，其中 3 行 prefill 已算过。真实形状：玩具模型每层 [1, 2, 3, 4] → [1, 2, 4, 4]；GPT-2 small 12 层 × 12 头 × 64 维。
+</aside>
+
+<!-- v -->
+
+### 时间花在哪：prefill 算得多，decode 读得多
+
+![GPT-2 small 在 A100 上按峰值粗算：decode 1 个请求计算 0.0008 ms、读权重 0.12 ms；32 个请求拼在一起读写 KV 0.604 ms；prefill 1,024 个 token 计算 0.82 ms](/img/in-post/transformer-02-decode-time-breakdown.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文第三章第 6.2、6.3 小节。权重不管算几个 token 都要全部读一遍。拼 batch 能摊薄读权重，不能摊薄 KV：每个请求读自己的 cache。按峰值粗算，不是实测延迟。
 </aside>
 
 <!-- v -->
