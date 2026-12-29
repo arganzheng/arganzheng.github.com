@@ -304,7 +304,7 @@ Table: DCGM 的字段分组与用途
 
 **说明**：
 
-- **名字自带单位**：`_RATIO` 是 0–1，`_HERTZ`、`_BYTES`、`_WATTS` 就是赫兹、字节、瓦。exporter 4.9.0 起用这套名字，更早版本的名字和单位都不同，抄别处的告警规则时两样都要核对。
+- **名字自带单位**：`_RATIO` 是 0–1，`_HERTZ`、`_BYTES`、`_WATTS` 就是赫兹、字节、瓦。exporter 4.9.0 起用这套名字，更早版本的名字和单位都不同，抄别处的告警规则时两样都要核对；`PROF` 系列里 PCIe 与 NVLink 收发的 `_PER_SECOND` 后缀到 4.10.0 才加。
 - **默认关着的字段要自己开**：第五章与[第八章](#八train-ledger指标导出告警规则与一次-hang-演练)的告警用到 ECC、`ROW_REMAP_PENDING` 和 NVLink 错误计数，它们都不在默认启用的字段里。在 exporter 配置文件的 `metrics[].fields` 里列出来，注意这个列表会整个替换默认表，要给全。漏了也不会报错，只是告警永远不响。
 - **降频原因不能直接导出位图**：DCGM 里有一个按位表示原因的字段 `DCGM_FI_DEV_CLOCKS_EVENT_REASONS`，4.10.0 会拒绝导出它，因为位图当数值画图和求平均都没有意义。用上表按原因分开的累计秒数，或者 `DCGM_EXP_CLOCK_EVENTS_TOTAL`（按原因计次数）。
 - **`PROF_*` 系列需要 DCGM 的 profiling 模块**，与 Nsight 同时使用会冲突（同一时刻只能有一个 profiler 占用硬件计数器），做 Nsight 采样的那几张卡上要临时关掉。
@@ -333,8 +333,8 @@ flowchart TB
   end
   MR["<b>metrics rank（全任务一个）</b><br/>print_rank_last / _get_metrics_rank"]
   TBW["<b>TensorBoard / W&B</b><br/>• 按 step 的曲线<br/>• loss、grad norm、MFU<br/>• 算法与训练工程师看"]
-  PROM["<b>Prometheus</b><br/>• 每 15–60 s 抓取<br/>• 标签 job / rank / host / gpu<br/>• 一个节点一个抓取目标"]
-  AM["<b>Alertmanager</b><br/>• group_by job<br/>• inhibit_rules"]
+  PROM["<b>Prometheus</b><br/>• 每 15–60 s 抓取<br/>• 标签 run / rank / host / gpu<br/>• 一个节点一个抓取目标"]
+  AM["<b>Alertmanager</b><br/>• group_by run<br/>• inhibit_rules"]
   PAGE["page → 值班的人"]
   GF["Grafana 面板（dash/panels.md）"]
   RK -.->|"loss 跨 DP 归约后<br/>仅一个 rank 写"| MR --> TBW
@@ -906,13 +906,13 @@ Prometheus 规则的形式（完整文件见[第八章](#八train-ledger指标�
 ```yaml title="三条 page 规则的核心表达式"
 # 三条 page 规则的核心表达式；train_* 指标由 dash/jsonl_exporter.py 从每 step JSONL 暴露
 - alert: TrainingStepStalled
-  expr: (time() - max by (job) (train_last_step_completed_timestamp_seconds)) > 3 * max by (job) (train_step_time_seconds_p50)
-        and (time() - max by (job) (train_last_step_completed_timestamp_seconds)) > 90
+  expr: (time() - max by (run) (train_last_step_completed_timestamp_seconds)) > 3 * max by (run) (train_step_time_seconds_p50)
+        and (time() - max by (run) (train_last_step_completed_timestamp_seconds)) > 90
   for: 0m
   labels: {severity: page}
   annotations:
-    summary: "{{ $labels.job }}: no step completed for {{ $value | humanizeDuration }}"
-    runbook: "runbook.md#hang"
+    summary: "{{ $labels.run }}: no step completed for {{ $value | humanizeDuration }}"
+    runbook: "runbook.md#step-stalled"
 
 - alert: TrainingLossNotFinite
   expr: train_loss_is_finite == 0
@@ -935,8 +935,8 @@ Prometheus 规则的形式（完整文件见[第八章](#八train-ledger指标�
 千卡任务的告警会**成串**来：一张卡 XID → 该 rank 崩溃 → 其他 1023 个 rank 超时 → 1023 条 "step stalled"（如果按 rank 告警）→ torchrun 重启 → 1024 条 "process restarted"。三条纪律：
 
 1. 任务级指标（step 计数、loss）**按 job 聚合后告警**，不按 rank。
-2. 硬件级告警按卡，但用 Alertmanager 的 `group_by: [job]` 把同一任务 5 分钟内的告警合成一条通知。
-3. 设 `inhibit_rules`——`TrainingRestarting` 活跃时抑制同一 job 的 `TrainingStepStalled`，`GpuXidError` 活跃时抑制同一节点的 `GpuClockLow`。
+2. 硬件级告警按卡，但用 Alertmanager 的 `group_by: [run]` 把同一任务 5 分钟内的告警合成一条通知。
+3. 设 `inhibit_rules`——`TrainingRestarting` 活跃时抑制同一 run 的 `TrainingStepStalled`，`GpuXidError` 活跃时抑制同一节点的 `GpuClockLow`。
 
 目标是值班的人在凌晨三点收到**一条**消息："run42 的 step 停在 51,300，node037 gpu 5 在 02:58 报 XID 79，自动重启进行中（第 1 次）"——而不是一千条。
 
@@ -964,7 +964,7 @@ Prometheus 规则的形式（完整文件见[第八章](#八train-ledger指标�
 
 </details>
 
-`for:` 的作用在这张图上很清楚：5 分钟的 -20% dip 让 `MfuDegraded` 进了 pending 但没熬到 `for: 30m`，所以一次短波动不会 page 人；`StepStalled` 是 `for: 0m` 立即 firing，但落在重启窗口里被抑制——值班的人只收到重启那一条，这就是"凌晨三点一条消息"的来源。
+`for:` 的作用在这张图上很清楚：5 分钟的 -20% dip 让 `MfuDegraded` 进了 pending 但没熬到 `for: 30m`，所以一次短波动不会 page 人；`StepStalled` 是 `for: 0m` 立即 firing，但落在重启窗口里被抑制，不会因为重启再叫一次人——这就是"凌晨三点一条消息"的来源。
 
 ### 4. 任务状态与告警的对应
 
@@ -978,7 +978,7 @@ flowchart TB
     STALL["<b>停滞</b><br/>• TrainingStepStalled<br/>• page<br/>• 等 Watchdog 超时<br/>• 超时后 FR dump"]
     NAN["<b>数值异常</b><br/>• TrainingLossNotFinite<br/>• page<br/>• 框架内建停止或人工停"]
     XID["<b>单卡硬件异常</b><br/>• GpuXidError（page）<br/>• 任务可能仍在跑"]
-    RESTART["<b>自动重启中</b><br/>• TrainingRestarting 活跃<br/>• 抑制同 job 的 StepStalled"]
+    RESTART["<b>自动重启中</b><br/>• TrainingRestarting 活跃<br/>• 抑制同 run 的 StepStalled"]
     RESUME["<b>从 checkpoint 恢复</b><br/>• 加载 + 回退重算<br/>• 数据位置校验"]
     ESC["<b>升级到二线</b><br/>人工介入：排除节点 / 修代码 / 回退数据"]
     STOP["<b>停任务</b><br/>连续 K 次重启失败（page）<br/>或 checkpoint 无法保存"]
@@ -1090,18 +1090,18 @@ runbook 的形式是"症状 → 五分钟内的检查 → 处置 → 升级条�
 每一次 page 级事件都写一份复盘，结构固定，半页到一页：
 
 - **标题：<日期> run42 hang 于 step 51,300（node037 gpu5 XID 79）**
-- **影响：训练停止 02:58–03:41（43 min）；回退到 step 51,000 的 checkpoint，重算 300 步（24 min）；合计损失 67 min × 1024 卡 ≈ 1,143 GPU 小时**
+- **影响：训练停止 02:58–03:26（27 min）；回退到 step 51,000 的 checkpoint，重算 300 步（24 min）；合计损失 51 min × 1024 卡 ≈ 870 GPU 小时**
 - **时间线（UTC）**
   - **02:58:12**：node037 dmesg: NVRM Xid 79（GPU has fallen off the bus）
   - **02:58:40**：rank 293 最后一次 step 完成（step 51,300）
-  - **03:00:20**：TrainingStepStalled page（阈值 100 s）
+  - **03:00:20**：TrainingStepStalled page（90 s 下限 + 抓取与评估的间隔，停止后约 100 s）
   - **03:00:22**：rank 12 watchdog 超时；FR 广播 dump 信号；03:01:35 全部 1024 rank dump 完成
   - **03:07**：值班收集 dump，torchfrtrace：seq 2,183,441 missing ranks {293}；结合 XID 判定硬件
-  - **03:09**：node037 加入排除列表；触发重启
-  - **03:17**：rendezvous 完成（1016 卡 + 1 备用节点）；03:24 checkpoint 加载完成；03:41 step 时间回到基准
+  - **03:11**：node037 加入排除列表；触发重启
+  - **03:19**：rendezvous 完成（1016 卡 + 1 备用节点）；03:26 checkpoint 加载完成，从 step 51,000 继续；03:50 重新到达 step 51,300
 - **根因：GPU 硬件故障（XID 79），非软件**
 - **检测：page 在 hang 后 100 s 发出——符合预期**
-- **恢复：43 min 里 9 min 是人工决策，17 min 是重启 + 加载，剩下是 dump 等待与 rendezvous**
+- **恢复：停机 27 min 里 9 min 是人工决策，15 min 是重启（含 rendezvous）+ 加载，剩下约 3 min 是检测与 dump 等待**
 - **做得好：FR dump 全部收到；runbook 的 hang 路径直接可用**
 - **待改进**
   - 1. XID 79 出现到 hang 有 30 s，若 GpuXidError 直接触发自动排除 + 重启，可省下 9 min 人工决策 → 加自动化
@@ -1121,7 +1121,7 @@ $$
 
 **一个 MFU 百分点**：设计目标 42%，一个点是吞吐的 $$1/42 \approx 2.4\%$$。一个跑 30 天的任务，1 个 MFU 点等于 0.71 天，约 44,000 美元；[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)那 10 个点就是 44 万美元，或者一周的训练时间。这解释了为什么《千卡配置实战》说"MFU 从 32% 到 42% 不是锦上添花"。
 
-**一次 hang**：从停止到 step 时间恢复基准，第六章复盘那个例子是 67 分钟（含回退重算），约 1,143 GPU 小时、2,860 美元。其中 43 分钟的停机可以拆成：检测 100 秒（有告警）或 10 分钟（只靠 NCCL 默认超时）、dump 与等待 1–2 分钟、人工决策 9 分钟（有 runbook）或 30 分钟以上（没有）、重启与 rendezvous 8 分钟、加载 7 分钟、回退重算 24 分钟。**告警与 runbook 两项合起来省下的时间（约 30 分钟 = 512 GPU 小时 = 1,280 美元）每次事故都在发生**——以每三小时一次的频率，一天 8 次，一个月就是 30 万美元。这就是本篇讨论的东西的价格。把两种情形的时间线并排（每格约 2 分钟），省下的正是最前面和中间那两段——检测靠告警、决策靠 runbook，其余四段（dump、重启、加载、回退重算）与监控无关：
+**一次 hang**：从停止到重新跑到原来的 step，第六章复盘那个例子是 51 分钟（停机 27 分钟，回退重算 24 分钟），约 870 GPU 小时、2,180 美元。拆开是：检测 100 秒（有告警）或 10 分钟（只靠 NCCL 默认超时）、dump 与等待 1–2 分钟、人工决策 9 分钟（有 runbook）或 30 分钟以上（没有）、重启与 rendezvous 8 分钟、加载 7 分钟、回退重算 24 分钟。**告警与 runbook 两项合起来省下的时间（约 30 分钟 = 512 GPU 小时 = 1,280 美元）每次事故都在发生**——以每三小时一次的频率，一天 8 次，一个月就是 30 万美元。这就是本篇讨论的东西的价格。把两种情形的时间线并排（每格约 2 分钟），省下的正是最前面和中间那两段——检测靠告警、决策靠 runbook，其余四段（dump、重启、加载、回退重算）与监控无关（图里每段按整分钟向上取整，合计略大于 51 分钟）：
 
 ![有无告警与 runbook 的两条事故时间线](/img/in-post/long-running-training-observability-incident-timelines.svg)
 
@@ -1169,45 +1169,46 @@ train-ledger/
 """train-ledger/dash/jsonl_exporter.py — 把每 rank 的每 step JSONL 暴露为 Prometheus 指标。
 
 用法：python jsonl_exporter.py --dir /work/run42/signals --port 9400 [--dir /work/run42/structured_logs]
-每个节点跑一个；Prometheus 抓 <node>:9400/metrics。数值字段一律变成 train_<字段> gauge（label: rank, job）。
+每个节点跑一个；Prometheus 抓 <node>:9400/metrics。数值字段一律变成 train_<字段> gauge（label: rank, run）。
+标签叫 run 而不叫 job：Prometheus 会给每个抓取目标加自己的 job 标签，重名时样本里的会被改成 exported_job。
 额外维护：
   train_last_step_completed_timestamp_seconds{rank}   最近一行的 ts（hang 告警依据）
   train_loss_is_finite{rank}                          loss 是否有限（NaN 告警依据）
-  train_step_time_seconds_p50{job}                    该节点各 rank 最近 20 步 step_time_s 的中位数（阈值基准）
+  train_step_time_seconds_p50{run}                    该节点各 rank 最近 20 步 step_time_s 的中位数（阈值基准）
 torchtitan structured_logs 的 *_start/*_end 记录会被配成 train_span_<name>_seconds{rank}。
 """
 import argparse, glob, json, math, os, statistics, time
 from collections import defaultdict, deque
 from prometheus_client import Gauge, start_http_server
 
-JOB = os.environ.get("TRAIN_JOB", "train")
+RUN = os.environ.get("TRAIN_RUN", "train")
 gauges: dict[str, Gauge] = {}
-last_ts = Gauge("train_last_step_completed_timestamp_seconds", "unix ts of last completed step", ["rank", "job"])
-finite = Gauge("train_loss_is_finite", "1 if loss finite", ["rank", "job"])
-p50 = Gauge("train_step_time_seconds_p50", "median step time over last 20 steps, this node", ["job"])
-span = Gauge("train_span_seconds", "duration of a torchtitan structured_logger span", ["rank", "job", "name"])
+last_ts = Gauge("train_last_step_completed_timestamp_seconds", "unix ts of last completed step", ["rank", "run"])
+finite = Gauge("train_loss_is_finite", "1 if loss finite", ["rank", "run"])
+p50 = Gauge("train_step_time_seconds_p50", "median step time over last 20 steps, this node", ["run"])
+span = Gauge("train_span_seconds", "duration of a torchtitan structured_logger span", ["rank", "run", "name"])
 recent: dict[str, deque] = defaultdict(lambda: deque(maxlen=20))
 open_spans: dict[tuple, int] = {}
 
 def g(name):
     if name not in gauges:
-        gauges[name] = Gauge(f"train_{name}", f"per-step signal {name}", ["rank", "job"])
+        gauges[name] = Gauge(f"train_{name}", f"per-step signal {name}", ["rank", "run"])
     return gauges[name]
 
 def handle_signal_line(rec):
     rank = str(rec.get("rank", "?"))
     for k, v in rec.items():
         if isinstance(v, (int, float)) and k not in ("rank",):
-            g(k).labels(rank=rank, job=JOB).set(v if math.isfinite(v) else float("nan"))
+            g(k).labels(rank=rank, run=RUN).set(v if math.isfinite(v) else float("nan"))
     if "t" in rec:
-        last_ts.labels(rank=rank, job=JOB).set(rec["t"])
+        last_ts.labels(rank=rank, run=RUN).set(rec["t"])
     if "loss" in rec:
-        finite.labels(rank=rank, job=JOB).set(1 if math.isfinite(rec["loss"]) else 0)
+        finite.labels(rank=rank, run=RUN).set(1 if math.isfinite(rec["loss"]) else 0)
     if "step_time_s" in rec:
         recent[rank].append(rec["step_time_s"])
         allv = [x for d in recent.values() for x in d]
         if allv:
-            p50.labels(job=JOB).set(statistics.median(allv))
+            p50.labels(run=RUN).set(statistics.median(allv))
 
 def handle_titan_line(rec):
     # torchtitan structured_logger: {"rank":..,"step":..,"time_us":..,"log_type_name":"fwd_bwd_start"|"fwd_bwd_end"|...}
@@ -1216,9 +1217,9 @@ def handle_titan_line(rec):
         open_spans[(rank, name[:-6])] = rec["time_us"]
     elif name.endswith("_end") and (rank, name[:-4]) in open_spans:
         dur = (rec["time_us"] - open_spans.pop((rank, name[:-4]))) / 1e6
-        span.labels(rank=rank, job=JOB, name=name[:-4]).set(dur)
+        span.labels(rank=rank, run=RUN, name=name[:-4]).set(dur)
         if name == "step_end":
-            last_ts.labels(rank=rank, job=JOB).set(rec["time_us"] / 1e6)
+            last_ts.labels(rank=rank, run=RUN).set(rec["time_us"] / 1e6)
 
 def tail(dirs, interval=2.0):
     pos: dict[str, int] = {}
@@ -1245,7 +1246,7 @@ if __name__ == "__main__":
     tail(a.dir)
 ```
 
-它有意不做聚合：Prometheus 端用 `max by (job)`、`topk`、`quantile` 做。一个节点 8 个 rank、每 step 十几个字段，指标量很小。
+它有意不做聚合：Prometheus 端用 `max by (run)`、`topk`、`quantile` 做。一个节点 8 个 rank、每 step 十几个字段，指标量很小。
 
 ### 3. 告警规则与面板：`dash/alerts.yml` 与 `panels.md`
 
@@ -1259,30 +1260,34 @@ groups:
   rules:
   - alert: TrainingStepStalled
     expr: |
-      (time() - max by (job) (train_last_step_completed_timestamp_seconds)) > 3 * max by (job) (train_step_time_seconds_p50)
-      and (time() - max by (job) (train_last_step_completed_timestamp_seconds)) > 90
+      (time() - max by (run) (train_last_step_completed_timestamp_seconds)) > 3 * max by (run) (train_step_time_seconds_p50)
+      and (time() - max by (run) (train_last_step_completed_timestamp_seconds)) > 90
     labels: {severity: page}
     annotations:
-      summary: "{{ $labels.job }}: no step completed for {{ $value | humanizeDuration }} (hang or restart in progress)"
+      summary: "{{ $labels.run }}: no step completed for {{ $value | humanizeDuration }} (hang or restart in progress)"
       runbook: "runbook.md#step-stalled"
   - alert: TrainingLossNotFinite
-    expr: min by (job) (train_loss_is_finite) == 0
+    expr: min by (run) (train_loss_is_finite) == 0
     labels: {severity: page}
-    annotations: {summary: "{{ $labels.job }}: loss is NaN/Inf", runbook: "runbook.md#loss-nan"}
+    annotations: {summary: "{{ $labels.run }}: loss is NaN/Inf", runbook: "runbook.md#loss-nan"}
+  - alert: TrainingRestarting     # 不叫醒人，用来抑制重启期间的 TrainingStepStalled；20m 盖住重启加加载的约 15 分钟
+    expr: increase(train_restart_total[20m]) > 0
+    labels: {severity: record}
+    annotations: {summary: "{{ $labels.run }}: restarting, {{ $value }} restart(s) in 20m"}
   - alert: TrainingRestartLoop
     expr: increase(train_restart_total[30m]) >= 3
     labels: {severity: page}
-    annotations: {summary: "{{ $labels.job }}: {{ $value }} restarts in 30m", runbook: "runbook.md#restart-loop"}
+    annotations: {summary: "{{ $labels.run }}: {{ $value }} restarts in 30m", runbook: "runbook.md#restart-loop"}
   - alert: CheckpointSaveFailed
     expr: increase(train_ckpt_failed_total[1h]) > 0
     labels: {severity: page}
     annotations: {runbook: "runbook.md#ckpt-failed"}
   - alert: TrainingMfuDegraded
-    expr: avg by (job) (train_mfu) < 0.85 * avg by (job) (train_mfu_baseline)
+    expr: avg by (run) (train_mfu) < 0.85 * avg by (run) (train_mfu_baseline)
     for: 30m
     labels: {severity: page}
     annotations:
-      summary: "{{ $labels.job }}: MFU {{ $value | printf \"%.1f\" }}% is >15% below baseline for 30m"
+      summary: "{{ $labels.run }}: MFU {{ $value | printf \"%.1f\" }}% is >15% below baseline for 30m"
       runbook: "runbook.md#mfu-degraded"
   - alert: GpuXidError
     expr: DCGM_FI_DEV_XID_ERROR > 0 != 13 != 31 != 43 != 63 != 94   # 值是最近一次的编号，不是次数；去掉不必隔离的几种
@@ -1297,12 +1302,12 @@ groups:
   - alert: EffectiveTrainingTimeLow
     expr: avg_over_time(train_effective_fraction[24h]) < 0.85
     labels: {severity: page}
-    annotations: {summary: "{{ $labels.job }}: effective training time {{ $value | printf \"%.2f\" }} over 24h"}
+    annotations: {summary: "{{ $labels.run }}: effective training time {{ $value | printf \"%.2f\" }} over 24h"}
 
 - name: train-record
   rules:
   - alert: RankStepTimeOutlier
-    expr: train_step_time_s > on (job) group_left () (1.2 * max by (job) (train_step_time_seconds_p50))
+    expr: train_step_time_s > on (run) group_left () (1.2 * max by (run) (train_step_time_seconds_p50))
     for: 10m
     labels: {severity: record}
     annotations: {summary: "rank {{ $labels.rank }} step time {{ $value | printf \"%.2f\" }}s vs p50 (straggler candidate)"}
@@ -1315,7 +1320,7 @@ groups:
     expr: deriv(train_mem_inactive_split[1h]) > 0 and increase(train_num_alloc_retries[1h]) > 0
     labels: {severity: record}
   - alert: DataLoadingWait
-    expr: avg by (job) (train_data_wait_s / train_step_time_s) > 0.05
+    expr: avg by (run) (train_data_wait_s / train_step_time_s) > 0.05
     for: 15m
     labels: {severity: record}
   - alert: GpuEccSbeGrowing
@@ -1330,18 +1335,18 @@ groups:
 ```
 {% endraw %}
 
-`train_restart_total`、`train_ckpt_failed_total`、`train_effective_fraction`、`train_mfu_baseline` 四个指标由[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)与[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的组件（checkpoint、`ledger/availability.py`）与启动脚本写进 JSONL——基准 MFU 是开训清单里"MFU 基准"那一步的输出，作为常量写入。Alertmanager 侧配 `group_by: [job]`、`group_wait: 30s`，并加两条 inhibit：`TrainingRestartLoop` 抑制 `TrainingStepStalled`，`GpuXidError` 抑制同一 `hostname` 的 `GpuClockLow`。
+`train_restart_total`、`train_ckpt_failed_total`、`train_effective_fraction`、`train_mfu_baseline` 四个指标由[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)与[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的组件（checkpoint、`ledger/availability.py`）与启动脚本写进 JSONL——基准 MFU 是开训清单里"MFU 基准"那一步的输出，作为常量写入。Alertmanager 侧配 `group_by: [run]`、`group_wait: 30s`，并加两条 inhibit：`TrainingRestarting` 抑制同一 `run` 的 `TrainingStepStalled`，`GpuXidError` 抑制同一 `hostname` 的 `GpuClockLow`。
 
 `dash/panels.md` 是 Grafana 面板清单，一行一块，按三层排。不给 JSON dashboard（太长且与 Grafana 版本耦合），给查询：
 
 | 层 | 面板 | 查询 | 显示 |
 |---|---|---|---|
-| 任务层（按 job） | step 进度 | max by (job)(train_step) | 单位 none；右轴 time() - train_last_step_completed_timestamp_seconds |
-| 任务层（按 job） | loss | avg by (job)(train_loss)；min/max 作阴影 | 对数轴可选 |
-| 任务层（按 job） | grad norm | avg by (job)(train_grad_norm)；阈值线 = 裁剪阈值 1.0 |  |
-| 任务层（按 job） | MFU / TFLOPS | avg by (job)(train_mfu)；阈值线 = 基准 × 0.85 与 × 0.95 | 单位 percent |
-| 任务层（按 job） | step 时间 | quantile by (job)(0.5, train_step_time_s) 与 0.95；p95/p50 比值 | 单位 s；比值 > 1.2 标红 |
-| 任务层（按 job） | token/s | sum by (job)(train_tps) |  |
+| 任务层（按 job） | step 进度 | max by (run)(train_step) | 单位 none；右轴 time() - train_last_step_completed_timestamp_seconds |
+| 任务层（按 job） | loss | avg by (run)(train_loss)；min/max 作阴影 | 对数轴可选 |
+| 任务层（按 job） | grad norm | avg by (run)(train_grad_norm)；阈值线 = 裁剪阈值 1.0 |  |
+| 任务层（按 job） | MFU / TFLOPS | avg by (run)(train_mfu)；阈值线 = 基准 × 0.85 与 × 0.95 | 单位 percent |
+| 任务层（按 job） | step 时间 | quantile by (run)(0.5, train_step_time_s) 与 0.95；p95/p50 比值 | 单位 s；比值 > 1.2 标红 |
+| 任务层（按 job） | token/s | sum by (run)(train_tps) |  |
 | 任务层（按 job） | checkpoint | train_ckpt_duration_s（柱）；increase(train_ckpt_failed_total) | 单位 s |
 | 任务层（按 job） | 有效训练时间 | avg_over_time(train_effective_fraction[24h]) | 单位 percent；阈值线 0.85 / 0.90 |
 | 进程层（按 rank，热力图或 topk） | step 时间热力图 | train_step_time_s | rank 为 y 轴；颜色 = 相对 p50 |

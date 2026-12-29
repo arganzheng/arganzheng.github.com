@@ -236,7 +236,7 @@ Table: 四层指标表
 
 DCGM 的"默认表"指 `dcgm-exporter etc/default-counters.csv`。**说明**：
 
-1. **DCGM 的名字自带单位**：`_RATIO` 是 0–1，`_BYTES`、`_HERTZ`、`_JOULES_TOTAL` 就是字节、赫兹、焦耳，查询里不用再除 100 或换算 MiB。exporter 4.9.0 起（GPU Operator v26.7.3 起自带）用这套名字，更早版本的名字和单位都不同，拿来看板或告警先核对名字。正文里省掉 `DCGM_FI_DEV_` / `DCGM_FI_PROF_` 前缀，写成 `SM_UTIL_RATIO`、`GPU_UTIL_RATIO` 这样。
+1. **DCGM 的名字自带单位**：`_RATIO` 是 0–1，`_BYTES`、`_HERTZ`、`_JOULES_TOTAL` 就是字节、赫兹、焦耳，查询里不用再除 100 或换算 MiB。exporter 4.9.0 起（GPU Operator v26.7.3 起自带）用这套名字，更早版本的名字和单位都不同，拿来看板或告警先核对名字；`PROF` 系列里 PCIe 与 NVLink 收发的 `_PER_SECOND` 后缀到 4.10.0 才加。正文里省掉 `DCGM_FI_DEV_` / `DCGM_FI_PROF_` 前缀，写成 `SM_UTIL_RATIO`、`GPU_UTIL_RATIO` 这样。
 2. **vLLM 的 Counter 在 Prometheus 暴露时带 `_total` 后缀**（源码里 `name="vllm:prompt_tokens"`，抓到的是 `vllm:prompt_tokens_total`，`docs/design/metrics.md` 里两种写法并存）；
 3. **llm-d-router v1.1.0 的 EPP 指标只有 `llm_d_epp_*` 一套前缀**，`inference_objective_*` 与 `inference_pool_*` 已经删除。网上的看板还在查这两个前缀的，面板会是空的。
 
@@ -269,7 +269,7 @@ DCGM Exporter 以 DaemonSet 跑在每个 GPU 节点上，通过 DCGM host engine
 
 Table: 开了 MIG 的卡上，实例级字段与整卡级字段
 
-整卡级的那一条说不清属于哪个实例，只有整张卡都归同一个 Pod 时才带 `pod` 标签。所以 **MIG 卡上不能用 `GPU_UTIL_RATIO` 数有几份分出去了，也不能把整卡功耗直接记到某个实例头上**。
+整卡级的那一条对不到某个实例，也就没有 `pod` 标签。所以 **MIG 卡上不能用 `GPU_UTIL_RATIO` 数有几份分出去了，也不能把整卡功耗直接记到某个实例头上**。
 
 **Kubernetes 归属标签**由 `enrichment.kubernetes` 控制，默认 `auto`，在集群里跑就开启：`internal/pkg/transformation/kubernetes.go` 的 `PodMapper` 通过挂载在 `/var/lib/kubelet/pod-resources` 的 socket（values 的 `kubeletPath`）调用 kubelet pod-resources API 的 `PodResourcesListerClient.List`，拿到每个 Pod 每个容器分到的设备 ID 列表，再按 `sources.kubernetes.gpu_id_type`（`uid` 或 `device-name`，默认 `uid`）与 DCGM 看到的 GPU 对上，给指标加上 `pod`、`namespace`、`container` 三个标签（`internal/pkg/transformation/const.go` 的 `podAttribute` 等）。kubelet 侧这份记录来自 device manager 的分配状态（`kubernetes pkg/kubelet/cm/devicemanager/manager.go` 的 `ManagerImpl.GetDevices(podUID, containerName)`）。
 
@@ -847,6 +847,7 @@ config:
           - "^project$"
           - "^kueue\\.x-k8s\\.io/queue-name$"
           - "^jobset\\.sigs\\.k8s\\.io/jobset-name$"
+          - "^leaderworkerset\\.sigs\\.k8s\\.io/name$"
           - "^app\\.kubernetes\\.io/name$"
   metrics:                          # 列表整个替换：写了 fields 就不再读默认表
     - name: default
@@ -882,19 +883,25 @@ kubernetes:
     create: true                    # 读 Pod 的 label 与 UID 需要
 serviceMonitor:
   enabled: true
+  additionalLabels:
+    release: kube-prometheus-stack  # kube-prometheus-stack 默认只认带这个 label 的 ServiceMonitor
   interval: 15s
   scrapeTimeout: 10s                # chart 默认 25s，不能大于 interval
   relabelings:
     - sourceLabels: [__meta_kubernetes_pod_node_name]
       targetLabel: nodename
       action: replace
+    # 去掉 Prometheus Operator 给抓取目标加的这三个标签，它们指的是 exporter 自己的 Pod
+    - regex: ^(pod|namespace|container)$
+      action: labeldrop
 ```
 
 **说明**：
 
 - **先离线查一遍再装**：`helm template` 能查出已经移除的键（例如把 label 开关写在 `kubernetes.enablePodLabels`，渲染直接失败）；字段名和编号冲突要进镜像里跑 `dcgm-exporter config validate` 才查得出来。
 - **装完看一条样本**：`curl` 任一 DCGM Pod 的 `:9400/metrics`，应当看到 `DCGM_FI_PROF_SM_UTIL_RATIO{gpu="0",UUID="GPU-…",…,pod="…",namespace="…",container="…",team="…"}`。`team` 只在 Pod 打了这个 label 时出现，没有 GPU Pod 的卡上不带 `pod` 标签（PromQL 里等价于 `pod=""`）。
-- **GPU Operator 管理的 exporter 写法不同**：v26.7.3 自带的是 4.9.0，Pod label 用 `ClusterPolicy.spec.dcgmExporter` 的 `enablePodLabels` 与 `podLabelAllowlistRegex`，字段表放进一个 ConfigMap（键名 `dcgm-metrics.csv`），由 `config.name` 引用。CSV 里写哪个名字就输出哪个名字，这一点相同（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)）。
+- **再到 Prometheus 里查一次 `count by (pod) (DCGM_FI_DEV_FB_USED_BYTES)`**：`pod` 应当是占卡的业务 Pod，外加一条不带 `pod` 的空闲卡。如果全是 `dcgm-exporter-…`，说明上面那条 `labeldrop` 没生效。Prometheus 会给抓到的每条样本补上抓取目标的 `pod` / `namespace` / `container`，和样本自带的重名时，默认把自带的改名为 `exported_pod` 等。只设 `honorLabels: true` 也不够：空闲卡的样本自己没有 `pod`，仍会补上 exporter 的 Pod 名，分配率就恒为 100%。
+- **GPU Operator 管理的 exporter 写法不同**：v26.7.3 自带的是 4.9.0，Pod label 用 `ClusterPolicy.spec.dcgmExporter` 的 `enablePodLabels` 与 `podLabelAllowlistRegex`，字段表放进一个 ConfigMap（键名 `dcgm-metrics.csv`），由 `config.name` 引用，抓取配置写在 `serviceMonitor` 下，`labeldrop` 同样要加。CSV 里写哪个名字就输出哪个名字，这一点相同；只有 PCIe 那两行在 4.9.0 里要写成 `DCGM_FI_PROF_PCIE_TX_BYTES` / `…_RX_BYTES`（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)）。
 
 **`obs/prometheus-rules.yaml`**——三个数字的 recording rules 与四条告警（`monitoring.coreos.com/v1` 的 `PrometheusRule`，Prometheus Operator 通行 CRD）：
 
@@ -943,8 +950,8 @@ spec:
         # 队列配额使用率（Kueue）
         - record: platform:kueue_quota_usage_ratio
           expr: |
-            sum by (cluster_queue, resource) (kueue_cluster_queue_resource_usage)
-            / sum by (cluster_queue, resource) (kueue_cluster_queue_nominal_quota)
+            sum by (cluster_queue, resource) (kueue_cluster_queue_resource_usage{replica_role!="follower"})
+            / sum by (cluster_queue, resource) (kueue_cluster_queue_nominal_quota{replica_role!="follower"})
         # 推理：TTFT p95 与 token 速率
         - record: platform:vllm_ttft_seconds:p95
           expr: histogram_quantile(0.95, sum by (le, model_name) (rate(vllm:time_to_first_token_seconds_bucket[5m])))
@@ -1035,7 +1042,7 @@ spec:
     {"title": "硬件：XID / 降频 / 温度", "type": "table",
      "targets": [
        {"expr": "DCGM_FI_DEV_XID_ERROR > 0", "legendFormat": "xid"},
-       {"expr": "DCGM_FI_DEV_SM_CLOCK_HERTZ < 1.5e9", "legendFormat": "clock"},
+       {"expr": "DCGM_FI_DEV_SM_CLOCK_HERTZ < 1.5e9 and DCGM_FI_DEV_BOARD_POWER_WATTS > 300", "legendFormat": "clock"},
        {"expr": "DCGM_FI_DEV_GPU_TEMP_CELSIUS > 85", "legendFormat": "temp"}]}
   ],
   "templating": {"list": [{"name": "job", "type": "query",
@@ -1095,8 +1102,9 @@ def series_key(labels):
 
 
 def workload(labels):
-    """namespace/去掉末段随机后缀的 Pod 名"""
-    return labels.get("namespace", "") + "/" + labels.get("pod", "").rsplit("-", 1)[0]
+    """namespace/工作负载名：LWS 的 Pod 取它的名字 label，其余去掉 Pod 名末段的后缀"""
+    name = labels.get("leaderworkerset_sigs_k8s_io_name") or labels.get("pod", "").rsplit("-", 1)[0]
+    return labels.get("namespace", "") + "/" + name
 
 
 def price_for(series_labels, prices):
@@ -1126,7 +1134,8 @@ def main():
     #    MIG 实例共用物理卡的 UUID，所以键里要带 GPU_I_ID。
     alloc = query_range(
         a.prom,
-        f'max by (UUID, GPU_I_ID, GPU_I_PROFILE, modelName, namespace, pod, {tl}, kueue_x_k8s_io_queue_name) '
+        f'max by (UUID, GPU_I_ID, GPU_I_PROFILE, modelName, namespace, pod, {tl}, '
+        f'kueue_x_k8s_io_queue_name, leaderworkerset_sigs_k8s_io_name) '
         f'(DCGM_FI_DEV_FB_USED_BYTES{{pod!=""}} >= bool 0)',
         a.start, a.end, a.step)
     active = query_range(
@@ -1139,7 +1148,8 @@ def main():
 
     team = defaultdict(lambda: {"gpu_hours": 0.0, "cost": 0.0, "busy_gpu_hours": 0.0})
     queue = defaultdict(lambda: {"gpu_hours": 0.0, "cost": 0.0})
-    workload_cost = defaultdict(float)  # 同一个 Deployment 的副本归成一个工作负载，下一步再对到模型
+    workload_cost = defaultdict(float)  # 同一个 Deployment / LWS 的 Pod 归成一个工作负载，下一步再对到模型
+    workload_of = {}  # (namespace, pod) → 工作负载；LWS 的 label 只在 DCGM 样本上有，vLLM 的样本靠它对过来
     for s in alloc:
         m = s["metric"]
         hours = integrate(s["values"], step_s)
@@ -1155,7 +1165,8 @@ def main():
         if q:
             queue[q]["gpu_hours"] += hours
             queue[q]["cost"] += cost
-        workload_cost[workload(m)] += cost
+        w = workload_of[(m.get("namespace"), m.get("pod"))] = workload(m)
+        workload_cost[w] += cost
 
     # 2. 每模型的 token 数（引擎侧），用于每百万 token 成本
     gen = query_range(a.prom, "sum by (namespace, pod, model_name) (increase(vllm:generation_tokens_total[%s]))" % a.step,
@@ -1166,7 +1177,8 @@ def main():
         m = s["metric"]
         tok = sum(float(v) for _, v in s["values"] if v not in ("NaN", "+Inf"))
         tokens_by_model[m.get("model_name", "?")] += tok
-        workloads_by_model[m.get("model_name", "?")].add(workload(m))
+        w = workload_of.get((m.get("namespace"), m.get("pod")), workload(m))
+        workloads_by_model[m.get("model_name", "?")].add(w)
     cost_by_model = {name: sum(workload_cost.get(w, 0.0) for w in ws) for name, ws in workloads_by_model.items()}
 
     # 3. 每租户的 token 占比（网关侧），把模型成本二次分摊到租户

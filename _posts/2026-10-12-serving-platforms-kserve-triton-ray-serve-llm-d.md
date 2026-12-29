@@ -348,7 +348,7 @@ spec:
           command: ["sh", "-c"]
           args:
           - >-
-            vllm serve /models/Llama-3.1-405B-Instruct
+            exec vllm serve /models/Llama-3.1-405B-Instruct
             --served-model-name llama-405b --port 8000
             --tensor-parallel-size 8 --pipeline-parallel-size 2
             --nnodes $(LWS_GROUP_SIZE) --node-rank 0 --master-addr $(LWS_LEADER_ADDRESS)
@@ -391,7 +391,7 @@ spec:
           command: ["sh", "-c"]
           args:
           - >-
-            vllm serve /models/Llama-3.1-405B-Instruct
+            exec vllm serve /models/Llama-3.1-405B-Instruct
             --tensor-parallel-size 8 --pipeline-parallel-size 2
             --nnodes $(LWS_GROUP_SIZE) --node-rank $(LWS_WORKER_INDEX) --master-addr $(LWS_LEADER_ADDRESS)
             --headless
@@ -515,7 +515,7 @@ llm-d 的 PD 分离与 wide-EP 两条配方直接用 DisaggregatedSet 部署（`
         - name: vllm
           args:
           - >-
-            vllm serve /models/Llama-3.1-405B-Instruct
+            exec vllm serve /models/Llama-3.1-405B-Instruct
             ...
             --shutdown-timeout 150
           lifecycle:
