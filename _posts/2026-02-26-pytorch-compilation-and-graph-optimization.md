@@ -5,8 +5,10 @@ title: "PyTorch 深度实践（08）：编译执行与图优化"
 subtitle: "Compilation and Graph Optimization in PyTorch"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-11-28
+updated: 2026-12-29
 ---
+
+> **更新 @2026-12-29**：本文的 PyTorch 源码引用与行为以 v2.16.0 为准。
 
 前两篇讨论的是**单个算子**：[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)解释一次 `torch.add` 调用如何经过入口、分发、执行；[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)把一个自定义算子接入了同样的路径。无论原生还是自定义，每个算子都是独立走完这条路的。
 
@@ -28,7 +30,7 @@ compiled_f = torch.compile(f)
 
 > **`torch.compile` 解决的不是"让 Python 变快"，而是"在保留 Eager 编程模型的前提下，把一段 Tensor 程序的执行方式从逐算子分发切换到整图优化"。**
 
-本文示例输出基于 PyTorch 2.x 删减整理，用于说明结构；具体节点名、Kernel 名和日志格式随小版本变化，属于版本敏感的实现，阅读时以对应版本为准。
+本文的示例输出经过删减整理，用于说明结构；具体节点名、Kernel 名和日志格式随小版本变化。
 
 ## 一、总览：一个编译器、一种中间表示、一层运行时
 
@@ -196,19 +198,22 @@ FX Graph 的设计非常克制：它只规定"程序是一串对 Tensor 的操�
 ```python title="包装、首次调用、命中缓存、重编译：三个事件"
 x1 = torch.randn(128, 32)
 x2 = torch.randn(128, 32)          # 与 x1 同 shape
-x3 = torch.randn(32, 32)           # batch 从 128 变成 32
+x3 = torch.randn(256, 32)          # batch 从 128 变成 256
+x4 = torch.randn(32, 32)           # batch 变成 32
 
 compiled_f = torch.compile(f)      # 事件 A：包装。什么都不发生，不是"编译"
 y = compiled_f(x1, weight, bias)   # 事件 B：调用。第一次 → 运行编译器流水线，然后执行
 y = compiled_f(x2, weight, bias)   # 事件 B：调用。假设仍成立 → 直接执行，流水线不运行
 y = compiled_f(x3, weight, bias)   # 事件 B：调用。假设被打破 → 再次运行流水线，然后执行
+y = compiled_f(x4, weight, bias)   # 事件 B：调用。假设又被打破 → 再运行一次，这次走 tanh
 ```
 
 **说明**：「假设」是编译时从那一次调用的输入里记下的条件，也就是总览里的 Guard。
 
 - 第一次调用时 `x1.shape[0]` 是 128，`if x.shape[0] > 64` 在编译时就被算成 `True`，产物里只有 `relu` 这一支。所以这份产物带着一条假设：`x.shape[0] == 128`。
 - `x2` 的 shape 与 `x1` 相同，假设成立，直接执行。
-- `x3` 的 batch 是 32，假设不成立：按原程序它该走 `tanh`，已有产物算的却是 `relu`，不能用，只能重新编译一份。
+- `x3` 的 batch 是 256，假设不成立。按原程序它走的仍是 `relu`，但已有产物里的 128 是写死的常量，只能重新编译一份。
+- `x4` 的 batch 是 32，假设也不成立：按原程序它该走 `tanh`，已有的产物算的都是 `relu`，还要再编译一份。这四次调用在[第七章](#七串起来f-的四次调用)逐步走一遍。
 
 dtype、device 变了，或者函数里读到的 Python 全局变量被改了，也会打破假设（[第六章 §2](#2-guard编译产物的有效条件)）。
 
@@ -240,12 +245,12 @@ Table: 编译器与运行时两个维度
 **"backend"**。`torch.compile` 有一个 `backend` 参数：
 
 ```python title="torch.compile 的 backend 参数"
-torch.compile(f)                         # 等价于 backend="inductor"
+torch.compile(f)                         # 没有改过全局默认时，等价于 backend="inductor"
 torch.compile(f, backend="eager")
 torch.compile(f, backend="aot_eager")
 ```
 
-这里的"backend"指的**不是**编译器术语里的后端，而是"**Dynamo 之后的一切**"——前端捕获完图，把图交给谁。三个内置选项对应把流水线截断在不同位置：
+这里的"backend"指的**不是**编译器术语里的后端，而是"**Dynamo 之后的一切**"——前端捕获完图，把图交给谁。不传时用全局默认值，初始是 `inductor`，可以用 `torch.compiler.set_default_backend(...)` 改。三个内置选项对应把流水线截断在不同位置：
 
 | `backend=` | Dynamo 之后做什么 | 对应编译器阶段 | 用途 |
 |---|---|---|---|
@@ -593,12 +598,15 @@ flowchart TB
 >
 > ```python
 > def compile(model=None, *, fullgraph=False, dynamic=None,
->             backend: str | Callable = "inductor",
->             mode=None, options=None, disable=False): ...
+>             backend: str | Callable | None = None,
+>             mode=None, options=None, name=None, disable=False,
+>             recompile_limit=None, isolate_recompiles=False,
+>             dynamic_shapes=None): ...
 > ```
 >
 > 函数体在运行时判断 `backend` 的类型：
 >
+> - 是 `None`：换成全局默认的 backend，初始是 `"inductor"`。
 > - 是字符串：按名字找到对应的函数。`"inductor"` 有专门的包装类，其余名字到 backend 注册表里查（`torch/_dynamo/backends/registry.py` 的 `lookup_backend`）。
 > - 本来就是函数：直接使用。
 >
@@ -735,7 +743,7 @@ flowchart TB
 
 **说明**：
 
-1. joint graph 是一张普通的 FX Graph。每个方框是一个 `Node`，方框里第一行是节点名，第二行是它调用的算子；箭头从产生值的节点指向使用这个值的节点。灰色方框是 `placeholder`，即图的输入。
+1. joint graph 是一张普通的 FX Graph。每个方框是一个 `Node`，方框里第一行是节点名，第二行是它调用的算子；箭头从产生值的节点指向使用这个值的节点。灰色方框是 `placeholder`，即图的输入。图里用的是分解之前的算子名，默认 backend 会把 `threshold_backward` 和 `t` 再拆开（§5）。
 2. 切分就是在这张图上画一条割线，把节点分成两组：左边的节点进前向图，右边的节点进反向图。
 3. 穿过割线的边有三条：`primals_1` → `t_1`、`primals_2` → `t`、`relu` → `threshold_backward`。这三条边上的值就是 saved tensors：在前向图里它们是额外的输出，在反向图里它们是额外的输入。
 4. `add` 的输出只被 `relu` 使用，没有边穿到右边，所以不保存。
@@ -769,8 +777,11 @@ AOTAutograd 同时完成两件事，让图对后端更友好：
 编译栈的每一段都可以通过环境变量 `TORCH_LOGS` 打开日志，值是逗号分隔的日志类别名。本文后面会多次用到它，各段对应的类别在小结里汇总。查看 AOTAutograd 产出的两张图：
 
 ```bash title="TORCH_LOGS=aot_graphs 查看 AOTAutograd 的图"
+# demo.py 里写 torch.compile(f, backend="aot_eager")
 TORCH_LOGS="aot_graphs" python demo.py
 ```
+
+这里用 `aot_eager`，是因为它不带分解表，图里的算子和 Eager 的一一对应，便于对照链式法则。默认的 `inductor` 会多拆一步，差别列在本节末尾。
 
 前向图（简化）：
 
@@ -798,10 +809,11 @@ def forward(self, primals_1, primals_2, relu, tangents_1):
     # !ref bw-gw +1
     t_1 = torch.ops.aten.t.default(primals_1)
     mm_2 = torch.ops.aten.mm.default(t_1, threshold_backward)
-    # !ref bw-gb
-    sum_1 = torch.ops.aten.sum.dim_IntList(threshold_backward, [0])
+    # !ref bw-gb +1
+    sum_1 = torch.ops.aten.sum.dim_IntList(threshold_backward, [0], True)
+    view = torch.ops.aten.view.default(sum_1, [64])
     # !ref bw-ret
-    return (mm_1, mm_2, sum_1)
+    return (mm_1, mm_2, view)
 ```
 
 **说明**：
@@ -810,10 +822,25 @@ def forward(self, primals_1, primals_2, relu, tangents_1):
 2. [`threshold_backward`](#bw-thb) 是 `relu` 的反向：`relu` 大于 0 的位置，梯度原样通过；其余位置置 0。结果的 shape 仍是 `(128, 64)`。
 3. [`t` 和 `mm_1`](#bw-gx) 算 `x` 的梯度：上一步的结果乘以 `weight` 的转置，`(128, 64) @ (64, 32)` 得到 `(128, 32)`。
 4. [`t_1` 和 `mm_2`](#bw-gw) 算 `weight` 的梯度：`x` 的转置乘以第 2 步的结果，`(32, 128) @ (128, 64)` 得到 `(32, 64)`。
-5. [`sum_1`](#bw-gb) 算 `bias` 的梯度：前向里 `bias` 被广播到 128 行，反向就沿第 0 维把 128 行加起来，得到 `(64,)`。
+5. [`sum_1` 和 `view`](#bw-gb) 算 `bias` 的梯度：前向里 `bias` 被广播到 128 行，反向就沿第 0 维把 128 行加起来，得到 `(1, 64)`，再改形状成 `(64,)`。
 6. [`return`](#bw-ret) 按 `x`、`weight`、`bias` 的顺序返回三个梯度。
 
 这六步就是[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)手推的链式法则。两张图的节点都已是 `torch.ops.aten.*`，与[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)的 Schema 一一对应。
+
+换回默认的 `backend="inductor"`，§4 说的分解就会起作用，反向图里有两个算子换了写法：
+
+| `aot_eager`：不带分解表 | `inductor`：带分解表 |
+|---|---|
+| `threshold_backward(tangents_1, relu, 0)` | `le = le.Scalar(relu, 0)`，再 `where(le, 0, tangents_1)` |
+| `t(primals_2)`、`t(primals_1)` | `permute(…, [1, 0])` |
+| `mm`、`sum`、`view` | 不变 |
+
+Table: 同一张反向图在两种 backend 下的算子
+
+保存的值也会跟着变：
+
+- 反向只用到 `le` 的结果，所以前向图可以多算一步 `le`，保存这个 bool 掩码（每个元素 1 字节），不再保存 `relu`（每个元素 4 字节）；
+- 日志里保存的可能不是 `primals_1`、`primals_2`，而是它们的转置。转置是 view，和原来的 Tensor 共用存储，不多占显存。
 
 ### 6. 输出如何接回 Eager
 
@@ -951,6 +978,18 @@ Table: Inductor 的融合规则
 
 Table: Eager 与 Inductor 对同一段代码的 Kernel 序列
 
+**`mm` 后面的 `add` 归谁，要看情况。** BLAS 的矩阵乘接口可以顺带加上一个矩阵，对应的 ATen 算子是 `addmm(bias, x, weight)`。Inductor 有一个 post-grad pass（§8 讲这类 pass）专门把 `mm + bias` 合成一次 `addmm`，它也是 Extern Kernel。只有在 GPU 上，加上去的又是 `bias` 这种小 Tensor，并且 `add` 的结果只交给逐元素算子时，才不合成，把 `add` 留给融合：
+
+| 代码 | 设备 | `add` 的结果交给谁 | 得到的 Kernel |
+|---|---|---|---|
+| `relu(x @ w + b)`，即 `f` | GPU | `relu`，逐元素 | `mm`，加一个融合了 `add`、`relu` 的 Kernel |
+| `relu(x @ w + b)`，即 `f` | CPU | `relu`，逐元素 | `addmm`，加一个只做 `relu` 的 Kernel |
+| `x.relu() @ w + b` | GPU、CPU | 直接作为输出 | 一个只做 `relu` 的 Kernel，加 `addmm` |
+
+Table: mm 后面的 add 并进 addmm，还是和逐元素算子融合
+
+两种结果都是两次 Kernel 调用。本文除特别说明外，都按 GPU 上的结果讲。
+
 **自定义算子在 Inductor 里是一个外部调用。** 用 `torch.library` 注册、实现挂在后端 Key 上的算子（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html#7-自定义算子torchlibrary)），如果分解表里没有它、AOTAutograd 也没有把它展开，就会以一个节点留到 Inductor。Inductor 只知道它的 Schema 和 FakeTensor 推出的输出形状，看不见函数体，处理方式是（`torch/_inductor/graph.py` 的 `GraphLowering.call_function`）：
 
 1. 在 lowering 表里找不到这个算子，配置项 `implicit_fallbacks`（默认 `True`）打开时，调 `make_fallback` 给它登记一个回退；
@@ -1005,13 +1044,16 @@ def triton_poi_fused_add_relu_0(in_out_ptr0, in_ptr0, xnumel, XBLOCK: tl.constex
 def call(args):
     primals_1, primals_2, primals_3 = args
     args.clear()
+    stream0 = get_raw_stream(0)                                   # 当前的 CUDA stream
     buf0 = empty_strided_cuda((128, 64), (64, 1), torch.float32)
     extern_kernels.mm(primals_1, primals_2, out=buf0)             # cuBLAS
     buf1 = buf0; del buf0                                         # 复用
-    triton_poi_fused_add_relu_0[grid(8192)](buf1, primals_3, 8192, XBLOCK=256)
+    triton_poi_fused_add_relu_0.run(buf1, primals_3, 8192, stream=stream0)
     del primals_3
     return (buf1, primals_1, primals_2, buf1)
 ```
+
+`.run(...)` 的最后一个位置参数 8192 是元素个数，即 Kernel 里的 `xnumel`。每块处理多少个元素（`XBLOCK`）、一共启动多少块不写在这一行：Kernel 定义上还有一个启发式装饰器（上面省略了），第一次运行时由它选定。
 
 这个文件不是[图「Dynamo 的三样产物存放在哪里」](#3-产出三样东西)里的 ③，也不存放在 `CacheEntry` 里。③ 是 Dynamo 改写的 `f` 的字节码，它和 `call()` 之间还隔着两层：
 
@@ -1071,15 +1113,15 @@ Guard 里比较的 DispatchKeySet，就是 Eager 下 Dispatcher 用来查表的�
 
 1. 上半是 Eager。Operator Table 每个算子一行、每个 DispatchKey 一列，由各后端的注册代码在 `import torch` 时填好。`f` 的一次前向有三个算子，每个算子各查一次，取 `[CUDA]` 那一列的 Kernel。
 2. 下半是编译后。`f` 的缓存条目不是事先填好的：某一种输入第一次出现时，Dynamo 编译出一个条目追加进去。条目里有一组 Guard 和一份产物，哪个设备的 Kernel 已经写死在产物的 `call()` 里。
-3. `call()` 里有两类调用。融合 Kernel（Triton 的 `triton_poi_fused_add_relu_0`、C++ 的 `cpp_fused_add_relu_0`）不查表，直接执行。`extern_kernels.mm` 仍然查表：它就是 `torch.mm`，按 Tensor 的 DispatchKeySet 分发到 cuBLAS 或 CPU 的 BLAS。
+3. `call()` 里有两类调用。Inductor 自己生成的 Kernel（Triton 的 `triton_poi_fused_add_relu_0`、C++ 的 `cpp_fused_relu_0`）不查表，直接执行。Extern Kernel 仍然查表：`extern_kernels.mm`、`extern_kernels.addmm` 就是 `torch.mm`、`torch.addmm`，按 Tensor 的 DispatchKeySet 分发到 cuBLAS 或 CPU 的 BLAS。CPU 版里 `add` 已经并进 `addmm`，所以 C++ Kernel 只剩 `relu`（第 3 节）。
 
 `call()` 里的调用是否经过 Dispatcher，按种类分：
 
 | `call()` 里的调用 | 例子 | 是否经过 Dispatcher |
 |---|---|---|
-| 融合 Kernel | `triton_poi_fused_add_relu_0`、`cpp_fused_add_relu_0` | 不经过，直接执行 |
-| Extern Kernel | `extern_kernels.mm`，即 `torch.mm` | 经过，一次。此时梯度模式是关闭的，经过 Autograd 那一层时不记录反向节点 |
-| Inductor 没有 lowering 的算子 | `aten.sort`：生成的代码里就是对 `torch.ops.aten.sort` 的调用 | 经过，与 Eager 相同 |
+| 融合 Kernel | `triton_poi_fused_add_relu_0`、`cpp_fused_relu_0` | 不经过，直接执行 |
+| Extern Kernel | `extern_kernels.mm`、`extern_kernels.addmm`，即 `torch.mm`、`torch.addmm` | 经过，一次。此时梯度模式是关闭的，经过 Autograd 那一层时不记录反向节点 |
+| Inductor 没有 lowering 的算子 | `aten.histc`：生成的代码里就是对 `torch.ops.aten.histc` 的调用 | 经过，与 Eager 相同 |
 | 分配 buffer | `empty_strided_cuda` | 不经过，直接调用 C++ 的分配函数 |
 
 Table: call() 里的四类调用是否经过 Dispatcher
@@ -1152,11 +1194,11 @@ Inductor 在 lowering 之前，自己会在 FX Graph 上跑一串 pass：去掉�
 
 | 钩子 | 在哪一步跑 | 看到的图 |
 |---|---|---|
-| `pre_grad_custom_pass` | AOTAutograd 之前：`compile_fx` 开头的 `_recursive_pre_grad_passes`，排在 Inductor 自己的 pre-grad pass 之后 | Dynamo 产出的 torch 级图，没有函数化。`config.py` 的注释说这一级的图没有规范化、容易随版本变，建议优先用 post-grad 钩子 |
+| `pre_grad_custom_pass` | AOTAutograd 追踪之前：`compile_fx.py` 的 `_recursive_pre_grad_passes` 里，排在 Inductor 自己的 pre-grad pass 之后 | Dynamo 产出的 torch 级图，没有函数化。`config.py` 的注释说这一级的图没有规范化、容易随版本变，建议优先用 post-grad 钩子 |
 | `post_grad_custom_pre_pass` | AOTAutograd 之后：`fx_passes/post_grad.py` 的 `post_grad_passes` 里，排在 Inductor 内置的模式匹配 pass 之前 | ATen 级、函数化之后的图；前向图、反向图各跑一次 |
 | `post_grad_custom_post_pass` | 同一个函数里，排在内置的模式匹配 pass 之后，之后就是 lowering 成 Inductor IR | 同上，已经被 Inductor 自己的 pass 改过一遍 |
 
-Table: Inductor 留给外部的三个图 pass 钩子（PyTorch v2.10.0）
+Table: Inductor 留给外部的三个图 pass 钩子（PyTorch v2.16.0）
 
 另有 `joint_custom_pre_pass` / `joint_custom_post_pass`，作用在训练时前向、反向还没切开的联合图上。
 
@@ -1164,7 +1206,9 @@ Table: Inductor 留给外部的三个图 pass 钩子（PyTorch v2.10.0）
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：三个自定义 pass 钩子在编译流水线上的位置
 flowchart TB
-    DY["<b>Dynamo</b><br/>产出 torch 级 FX Graph"] --> PRE["<b>pre_grad_custom_pass</b><br/>• torch 级图<br/>• 没有函数化"]
+    DY["<b>Dynamo</b><br/>产出 torch 级 FX Graph"] --> C0{"<b>AOTAutograd 缓存</b><br/>key 里含 pre-grad pass 的 uuid"}
+    C0 -->|"命中"| HIT
+    C0 -->|"未命中"| PRE["<b>pre_grad_custom_pass</b><br/>• torch 级图<br/>• 没有函数化"]
     PRE --> AOT["<b>AOTAutograd</b><br/>• 下降到 ATen、分解、函数化<br/>• 切出前向图与反向图"]
     AOT --> CACHE{"<b>FX Graph 缓存</b><br/>key 里含 post-grad pass 的 uuid"}
     CACHE -->|"命中"| HIT["<b>直接加载生成的源码</b>"]
@@ -1174,29 +1218,30 @@ flowchart TB
     P2 --> LOW["<b>lowering → 调度 → 代码生成</b><br/>本章第 2 节的四步"]
 ```
 
-**post-grad 钩子上的 pass 要实现 `CustomGraphPass`**（`torch/_inductor/custom_graph_pass.py`）。它是一个抽象类，要写两个方法：
+**钩子上的 pass 要实现 `CustomGraphPass`**（`torch/_inductor/custom_graph_pass.py`）。它和它的基类都是抽象类，要写两个方法：
 
-```python title="torch/_inductor/custom_graph_pass.py：CustomGraphPass（v2.10.0，节选，去掉注释）"
-class CustomGraphPass(ABC):
+```python title="torch/_inductor/custom_graph_pass.py：CustomGraphPass（v2.16.0，节选，去掉注释）"
+class CustomPassBase(ABC):
+    @abstractmethod
+    def uuid(self) -> Any | None: ...
+
+class CustomGraphPass(CustomPassBase):
     @abstractmethod
     def __call__(self, graph: torch.fx.graph.Graph) -> None: ...
-
-    @abstractmethod
-    def uuid(self) -> Optional[Any]: ...
 ```
 
 **说明**：
 
 - `__call__` 就地改写传进来的图，不返回新图；
 - `uuid()` 返回一个能标识这个 pass 实现的值。原因在缓存：Inductor 的 FX Graph 缓存（第六章第 4 节）在这些 pass 运行**之前**查找，key 是按进入 Inductor 的图算的。pass 的代码改了而 key 没变，就会加载到旧 pass 生成的代码。所以 `codecache.py` 的 `FxGraphHashDetails` 把两个 post-grad 钩子（以及两个 joint 钩子）上 pass 的 `uuid()` 放进 key；
-- 钩子上放的不是 `CustomGraphPass`，或者 `uuid()` 返回 `None`，`FxGraphCache._check_can_cache` 抛 `BypassFxGraphCache`，这张图不进缓存，每次启动都重新生成。源码注释建议用同文件里的 `get_hash_for_files((__file__,))` 对实现 pass 的源文件取哈希，文件一改，uuid 就变；
-- `pre_grad_custom_pass` 不需要 uuid：它跑在 AOTAutograd 之前，改动已经体现在进入 Inductor 的图里，被一起哈希了。
+- post-grad 或 joint 钩子上放的不是 `CustomGraphPass`，或者 `uuid()` 返回 `None`，`FxGraphCache` 就绕过缓存，这张图不存盘，每次启动都重新生成。源码注释建议用同文件里的 `get_hash_for_files((__file__,))` 对实现 pass 的源文件取哈希，文件一改，uuid 就变；
+- `pre_grad_custom_pass` 的 uuid 决定它什么时候跑。它前面还有一层缓存，存的是 AOTAutograd 的结果（第六章第 4 节）。有 uuid，就把 uuid 放进这层缓存的 key，pass 只在没命中时跑；没有 uuid，PyTorch 发出告警，改成每次编译都先跑 pass、再拿改写后的图去查缓存，结果仍然正确，只是每次启动都要多跑一遍。
 
-**例子**：vLLM 用 `post_grad_custom_post_pass` 这一个钩子挂上自己的整套融合 pass（vLLM v0.15.0，`vllm/compilation/`）：
+**例子**：vLLM 用 `post_grad_custom_post_pass` 这一个钩子挂上自己的整套融合 pass（vLLM v0.35.0，`vllm/compilation/`）：
 
 - `VllmBackend.configure_post_pass()` 把一个 `PostGradPassManager` 放进 Inductor 配置的 `post_grad_custom_post_pass`（键名来自 `Platform.pass_key`）；
-- `PostGradPassManager` 继承 `CustomGraphPass`，`__call__` 按顺序调用它管理的 pass 列表（消除空操作、RMSNorm + 量化融合、all-reduce + RMSNorm 融合等，由 `PassConfig` 的开关决定加不加），最后跑一个 `FixFunctionalizationPass`；
-- 它的 `uuid()` 把 `PassConfig` 的哈希、每个 pass 的 `uuid()`、当前编译的 batch 区间放进一个字典再取 SHA-256；每个 pass 的 `uuid()` 默认是它所在类源码的 SHA-256（`InductorPass.hash_source`）。改了任何一个 pass 的代码或开关，key 就变，旧的编译产物不会被误用。
+- `PostGradPassManager` 继承 `CustomGraphPass`，`__call__` 按顺序调用它管理的 pass 列表（消除空操作、RMSNorm + 量化融合、all-reduce + RMSNorm 融合等，由 `PassConfig` 的开关决定加不加），再做几步固定的收尾（清理死代码、把 vLLM 自己的中间算子换成具体实现），最后跑一个 `FixFunctionalizationPass`；
+- 它的 `uuid()` 把 `PassConfig` 的哈希、每个 pass 的 `uuid()`、当前编译的 batch 区间放进一个字典再取 SHA-256；每个 pass 的 `uuid()` 来自它的源码：对类的源码、连同它登记的匹配模式的源码取 SHA-256（`InductorPass.hash_source`）。改了任何一个 pass 的代码或开关，key 就变，旧的编译产物不会被误用。
 
 ### 9. Inductor 不做什么
 
@@ -1276,7 +1321,7 @@ flowchart TB
 | 原因 | 例子 | 为什么无法捕获 |
 |---|---|---|
 | 依赖 Tensor 值的 Python 控制流 | `if x.sum() > 0:` | 编译期不知道值，无法决定分支 |
-| 把 Tensor 转成 Python 标量 | `x.item()`、`int(x.shape[0])` 在某些情形 | 值在编译期不存在 |
+| 把 Tensor 转成 Python 标量 | `x.item()` | 值在编译期不存在 |
 | 副作用调用 | `print(x)`、日志、写文件 | 无法放进图 |
 | 未注册的 Python 自定义算子 | 直接调用一个 C 扩展函数 | 不是按[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)的方式注册的 `torch.library` 算子，Dynamo 看不进去 |
 | 不支持的 Python 特性 | 部分生成器、动态 `__getattr__`、某些第三方库调用 | 符号求值器不支持 |
@@ -1296,7 +1341,7 @@ for reason in explanation.break_reasons:
 TORCH_LOGS="graph_breaks" python demo.py
 ```
 
-如果希望 graph break 直接报错而非静默降级——例如在性能敏感的推理路径上——用 `torch.compile(f, fullgraph=True)`。
+如果希望 graph break 直接报错而非静默降级——例如在性能敏感的推理路径上——用 `torch.compile(f, fullgraph=True)`。它同时改变 `.item()` 和 `torch.nonzero` 这类算子的处理方式：默认配置下它们断图；`fullgraph=True` 时把结果当作一个值未知的符号留在图里，只有后面的代码必须知道具体值时才报错。
 
 修复思路是把“Python 侧的动态”改成“Tensor 侧的动态”：`if cond: a else: b` 改为 `torch.where(cond, a, b)`（两个分支都算，按掩码选结果）或 `torch.cond`（把两个分支作为子图放进图中，运行时选择）；`.item()` 尽量后移到编译区域之外；自定义算子按[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)的方式注册。
 
@@ -1323,7 +1368,7 @@ torch.relu   仍然是同一个函数对象（没有被 monkey patch）
 
 缓存条目排成一条链表，挂在函数的 code 对象上。每次调用从表头开始逐条查 Guard，第一个全部通过的条目就被采用；新条目插到表头，命中的条目也移到表头。
 
-一个函数可以积累多个缓存条目（默认上限 8，配置项 `torch._dynamo.config.recompile_limit`）。超过上限，Dynamo 放弃对这个函数的编译，回退 Eager。
+一个函数可以积累多个缓存条目（默认上限 8，全局配置项是 `torch._dynamo.config.recompile_limit`，单个函数用 `torch.compile` 的 `recompile_limit=` 参数）。超过上限，Dynamo 放弃对这个函数的编译，回退 Eager；设了 `fullgraph=True` 则抛 `FailOnRecompileLimitHit`。
 
 ```bash title="TORCH_LOGS=recompiles 查看重编译"
 TORCH_LOGS="recompiles" python demo.py
@@ -1397,7 +1442,7 @@ flowchart TB
 
 Table: dynamic 参数的三种取值
 
-只想让某一维是符号，用 `torch._dynamo.mark_dynamic(x, 0)`；`mark_static` 反之。`TORCH_LOGS=dynamic` 可以看到哪一维被特化成了常量。
+只想让某一维是符号，用 `torch._dynamo.mark_dynamic(x, 0)`；`mark_static` 反之。也可以在包装时就写清楚：`torch.compile` 的 `dynamic_shapes=` 参数按参数名逐维声明哪些是符号，用到的类型在 `torch.fx.experimental.dynamic_spec` 里，还是实验性接口。`TORCH_LOGS=dynamic` 可以看到哪一维被特化成了常量。
 
 所以“换一个 batch size 就慢一次”有两种情形。默认配置下只慢一次，那是把这一维改成符号的重编译。每次都慢，说明这一维一直是常量：要么设了 `dynamic=False`，要么它被某个算子特化了。
 
@@ -1408,7 +1453,7 @@ Table: dynamic 参数的三种取值
 
 Dynamic Shape 的实现基础是 **SymInt**：一种可以是具体整数、也可以是符号表达式的整数类型。Tensor 的 `shape` 在编译期以 SymInt 表示，算子的 Meta 实现在 SymInt 上推断输出 shape，产生的约束（如 `s0 * 32 == s1`）成为 Guard。这是[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里 Meta 实现的又一个用途。
 
-真正困难的是**数据依赖的 shape**：`torch.nonzero(x)` 的输出长度取决于 `x` 的值，编译期无法推断（unbacked SymInt）。这类算子往往导致 graph break，或需要 `torch._check` 显式提供约束。
+真正困难的是**数据依赖的 shape**：`torch.nonzero(x)` 的输出长度取决于 `x` 的值，编译期无法推断（unbacked SymInt）。这类算子在默认配置下导致 graph break；`fullgraph=True` 时可以进图，但后面的代码如果要用到这个长度的性质，需要 `torch._check` 显式提供约束。
 
 ### 4. 编译缓存：把编译成本摊掉
 
@@ -1419,6 +1464,7 @@ Dynamic Shape 的实现基础是 **SymInt**：一种可以是具体整数、也�
 | 层 | 内容 | 作用范围 |
 |---|---|---|
 | Dynamo 缓存条目 | 改写后的字节码 + Guard，挂在函数的 code 对象上 | 进程内 |
+| AOTAutograd 缓存 | 以 Dynamo 捕获的图和输入元数据为 key，缓存切分好的前向图、反向图及其编译结果；命中则跳过追踪与切分 | 磁盘（同一目录的 `aotautograd/`），跨进程 |
 | Inductor FX Graph 缓存 | 以图结构、输入元数据、配置为 key，缓存生成的源码 | 磁盘（默认 `/tmp/torchinductor_<user>`），跨进程 |
 | Triton Kernel 缓存 | Triton 源码到 GPU 机器码（PTX / cubin）的编译结果 | 磁盘，跨进程 |
 | Autotune 缓存 | `max-autotune` 选出的最优配置 | 磁盘，跨进程 |
@@ -1428,7 +1474,22 @@ Table: 编译缓存的几层
 
 Inductor FX Graph 缓存的 key 里还有挂在 post-grad 钩子上的自定义 pass 的 `uuid()`；钩子上的 pass 给不出 uuid，这张图就不进缓存（[第五章第 8 节](#8-自定义图-passpre-grad-与-post-grad-两个钩子)）。
 
-新版本还在推进把整套产物打包保存、下次启动整体加载的机制，这部分 API 变化较快，此处不展开。
+磁盘上的缓存只在本机有效。要带到另一台机器，或者跳过捕获，有两个接口：
+
+```python title="把编译结果带到另一个进程或另一台机器"
+# 方法一：打包这次编译产生的各层磁盘缓存
+artifacts = torch.compiler.save_cache_artifacts()     # (bytes, CacheInfo)，没有内容时是 None
+torch.compiler.load_cache_artifacts(artifacts[0])     # 在新进程里，第一次调用之前执行
+
+# 方法二：直接保存整份编译产物（实验性）
+compiled = torch.compile(f, fullgraph=True).aot_compile(((x, weight, bias), {}))
+compiled.save_compiled_function("f.pt")
+with open("f.pt", "rb") as file:                      # 在新进程里
+    loaded_f = torch.compiler.load_compiled_function(file)
+```
+
+- 方法一加载后，第一次调用照常捕获、照常走流水线，只是查各层缓存时都能命中；
+- 方法二在调用 `aot_compile` 时就编译完，保存的是改写后的字节码、Guard 和 Kernel，加载后不再捕获。它要求整个函数没有 graph break，支持反向，产物仍要在 Python 里运行。
 
 缓存的失效条件与 Guard 同源：PyTorch 版本、Inductor 配置、输入元数据的任何变化都会导致 key 不同。在 AI-Infra 场景中，**编译缓存的命中率直接决定训练任务的启动时间**，是集群侧值得管理的资源。
 
@@ -1469,7 +1530,7 @@ flowchart TB
     C --> G["<b>Guard 列表</b><br/>• size#91;0#93; == 128<br/>• dtype、device 等"]
     D --> E["<b>AOTAutograd</b><br/>用 FakeTensor 执行前向加反向"]
     E --> F1["<b>ATen 级前向图</b><br/>mm → add → relu"]
-    E --> F2["<b>ATen 级反向图</b><br/>threshold_backward → mm × 2 → sum"]
+    E --> F2["<b>ATen 级反向图</b><br/>le、where → mm × 2 → sum"]
     F1 --> H1["<b>Inductor 生成前向代码</b><br/>• extern mm<br/>• 融合 Kernel add_relu"]
     F2 --> H2["<b>反向图先保存</b><br/>第一次 backward() 时才交给 Inductor"]
     H1 --> T[Triton 编译 → cubin]
@@ -1493,7 +1554,7 @@ y = compiled_f(x2, weight, bias)      # x2: [128, 32]，同 shape
 -  → triton_poi_fused_add_relu_0
 -  → 返回 y，grad_fn 指向 CompiledFunctionBackward
 
-Dynamo、AOTAutograd、Inductor 都不再参与。相比 Eager 的三次分发、三次 launch，这里是零次分发、两次 launch。
+Dynamo、AOTAutograd、Inductor 都不再参与。相比 Eager 的三次分发、三次 launch，这里是一次分发（`extern_kernels.mm`）、两次 launch。
 
 ### 3. 反向
 
@@ -1592,17 +1653,24 @@ Table: Eager 与 torch.compile 热路径的对照
 | `backend="aot_eager"` | Dynamo | AOTAutograd | 两张图逐算子执行 | 排查中端：反向图、函数化是否正确 |
 | `backend="inductor"`（默认） | Dynamo | AOTAutograd | Inductor | 正常使用 |
 | `mode="reduce-overhead"` | 同默认 | 同默认 | Inductor + CUDA Graphs | 小 batch、launch 开销占主导的推理 |
-| `mode="max-autotune"` | 同默认 | 同默认 | Inductor + Triton 矩阵乘模板与调优 | 追求峰值性能、可接受更长编译时间 |
-| `torch.export` | Dynamo，不允许 graph break | AOTAutograd 的一部分（函数化、分解） | 不生成代码，产出 `ExportedProgram` | 序列化模型、脱离 Python 部署 |
+| `mode="max-autotune"` | 同默认 | 同默认 | Inductor + Triton 矩阵乘模板与调优 + CUDA Graphs（不要 CUDA Graphs 用 `max-autotune-no-cudagraphs`） | 追求峰值性能、可接受更长编译时间 |
+| `torch.export` | 默认直接执行 Python 函数来追踪，不经过 Dynamo；`strict=True` 才用 Dynamo | AOTAutograd 的一部分（函数化、分解） | 不生成代码，产出 `ExportedProgram` | 序列化模型、脱离 Python 部署 |
 | AOTInductor | 同 `torch.export` | 同 `torch.export` | Inductor 生成 C++ 与 Kernel → 共享库 | C++ 推理服务，无 Python 运行时 |
 
 Table: 同一套组件可以组成的其他路径
 
 `mode` 与 `backend` 的关系：`backend` 选择 Dynamo 之后接哪段流水线，`mode` 在 `inductor` 后端内部调整策略。两者可以同时指定。
 
-`torch.compile` 与 `torch.export` 的区别：前者是**带回退的 JIT**——捕获不了就切断，保证程序能跑；后者是**无回退的 AOT**——必须捕获整图，否则报错，换来的是产物不依赖原始 Python 代码。两者共享 Dynamo 和 FX Graph，分歧在对 graph break 的态度。
+`torch.compile` 与 `torch.export` 的区别：前者是**带回退的 JIT**——捕获不了就切断，保证程序能跑；后者是**无回退的 AOT**——必须捕获整图，否则报错，换来的是产物不依赖原始 Python 代码。
 
-更早的 TorchScript（`torch.jit.trace` / `torch.jit.script`）是 1.x 时代的图捕获方案，用一套独立的 IR 和解释器。它已不再是主要发展方向，本系列不展开。
+两者的捕获方式也不同。`torch.export.export` 默认（`strict=False`）不分析字节码：它用 FakeTensor 把函数照常执行一遍，记下经过的算子。所以同一个 `if` 有不同的结果：
+
+- `if x.shape[0] > 64`：示例输入走哪一支，图里就只有哪一支。没有第二份产物可换，拿不满足条件的 shape 去调用会报错，不会重新编译；
+- `if x.sum() > 0`：FakeTensor 没有数值，追踪到这里报错，不会切断图。
+
+传 `strict=True` 时改用 Dynamo 捕获，遇到断图同样报错。得到 FX Graph 以后，两边用的是同一套中端和后端组件。
+
+更早的 TorchScript（`torch.jit.trace` / `torch.jit.script`）是 1.x 时代的图捕获方案，用一套独立的 IR 和解释器。v2.16.0 已经移除 `torch.jit` 里的这两个 Python 接口，由 `torch.compile` 和 `torch.export` 取代，本系列不展开。
 
 ## 八、本文小结
 
@@ -1669,7 +1737,7 @@ Table: 四个运行时机制小结
 - **前端**：`if` 用 FakeTensor 的 shape 特化掉。
   - 图里只剩 `matmul → add → relu`，Guard 记下 `size[0] == 128`。
 - **中端**：降到 `aten.mm` / `aten.add` / `aten.relu`。
-  - `threshold_backward` 的结果分别送给两次 `mm` 和一次 `sum`；整体包成一个 `grad_fn`。
+  - `relu` 的反向（拆成 `le` 和 `where`）的结果分别送给两次 `mm` 和一次 `sum`；整体包成一个 `grad_fn`。
 - **后端**：`mm` 交给 cuBLAS，`add + relu` 融合成一个 Triton Kernel。
   - 中间 Buffer 原地复用，shape 烧成常量。
 - **运行时**：第二次同 shape 命中。
@@ -1689,13 +1757,13 @@ Table: 四个运行时机制小结
 | Meta Tensor vs FakeTensor | FakeTensor 建立在 Meta 之上，额外记录“假装的”device；Dynamo 与 AOTAutograd 用它推断元数据 |
 | Graph Break vs Guard 失败 | 前者是捕获时的边界，决定图有多大；后者是调用时的失效，决定是否重编译 |
 | Inductor vs Triton | Inductor 是 PyTorch 的代码生成器，产出 Triton 源码；Triton 是独立的 GPU 语言与编译器，产出 PTX |
-| `torch.compile` vs `torch.export` | 带回退的 JIT vs 无回退的 AOT；共享 Dynamo 与 FX Graph |
+| `torch.compile` vs `torch.export` | 带回退的 JIT vs 无回退的 AOT；都产出 FX Graph，后者默认不经过 Dynamo |
 
 Table: 几个容易混淆的名字
 
 ### 4. 同一条流水线的两个出口
 
-本文沿着 `torch.compile` 走完了训练场景下的 JIT 路径。第七章 §7 的表已经说明，同样的 Dynamo → FX → AOTAutograd → Inductor 组件还能组成另一条 AOT 路径：
+本文沿着 `torch.compile` 走完了训练场景下的 JIT 路径。第七章 §7 的表已经说明，捕获方式换一种，后面同样的 FX → AOTAutograd → Inductor 组件还能组成另一条 AOT 路径：
 
 | 场景 | 入口 | 特点 |
 |---|---|---|
@@ -1705,7 +1773,7 @@ Table: 几个容易混淆的名字
 
 Table: 训练/研究与部署/推理两条路径的入口与特点
 
-两条路径的分歧只在对 graph break 的态度，共享的部分远多于不同的部分。推理引擎通常会在这套组件上做更多事：vLLM 用 `torch.compile` 配合 CUDA Graphs 消除 decode 阶段的 launch 开销，并用自定义 Inductor pass 融合注意力周边的算子——这些属于 Serving 系统的话题，本系列不展开。
+两条路径的分歧在怎样捕获、捕获不了时怎么办；拿到 FX Graph 之后，用的是同一套中端和后端组件。推理引擎通常会在这套组件上做更多事：vLLM 用 `torch.compile` 配合 CUDA Graphs 消除 decode 阶段的 launch 开销，并用自定义 Inductor pass 融合注意力周边的算子——这些属于 Serving 系统的话题，本系列不展开。
 
 ### 5. 排查问题的顺序
 
@@ -1786,7 +1854,7 @@ Table: 本篇涉及的源码位置
 
    访存从 7N 降到 3N，launch 从 3 次降到 1 次。逐元素算子的时间由搬运的字节数决定，所以耗时大致按这个比例下降。
 
-   如果中间换成矩阵乘法（`x.relu() @ w + b`），就融合不成一个 Kernel：`mm` 是 ExternKernel，默认交给 cuBLAS，不参与融合，前面的 `relu` 和后面的 `add` 被它隔开，各自成为一个 Kernel，一共三个（[第五章「融合决策」](#3-融合决策)）。
+   如果中间换成矩阵乘法（`x.relu() @ w + b`），就融合不成一个 Kernel：`mm` 是 ExternKernel，默认交给 cuBLAS，不参与融合，前面的 `relu` 单独成为一个 Kernel；后面的 `+ b` 并进矩阵乘，变成一次 `addmm`。一共两个（[第五章「融合决策」](#3-融合决策)）。
 
    </details>
 

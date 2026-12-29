@@ -34,12 +34,12 @@ transition: slide
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 190}}}%%
 flowchart LR
-    M["<b>04 nn.Module</b><br/>与训练循环"] --> OP["<b>一次算子调用</b><br/>输入是 02 Tensor"] --> D["<b>05 Dispatcher</b><br/>查 kernel 表"] --> A["<b>03 Autograd</b><br/>记录 grad_fn"] --> K["<b>06 后端 kernel</b><br/>CPU / CUDA"]
-    C["<b>07 torch.compile</b><br/>把这一段整体编译"] -.-> OP
-    R["<b>09 分布式</b><br/>每个进程跑一份"] -.-> M
+    M["<b>04 nn.Module</b><br/><b>05 训练系统</b>"] --> OP["<b>一次算子调用</b><br/>输入是 02 Tensor"] --> D["<b>06 Dispatcher</b><br/>查 kernel 表"] --> A["<b>03 Autograd</b><br/>记录 grad_fn"] --> K["<b>07 后端 kernel</b><br/>CPU / CUDA"]
+    C["<b>08 torch.compile</b><br/>把这一段整体编译"] -.-> OP
+    R["<b>10 分布式</b><br/>每个进程跑一份"] -.-> M
 ```
 
-横切的三篇：**01** 把这张图展开成三张地图 · **08** 测量这条路径上的时间和显存 · **10** 让一次改动安全到达用户
+横切的三篇：**01** 把这张图展开成三张地图 · **09** 测量这条路径上的时间和显存 · **11** 让一次改动安全到达用户
 
 ---
 
@@ -56,7 +56,7 @@ flowchart TB
 <aside class="notes" markdown="1">
 原文 /pytorch-overall-introduction.html。PyTorch 2.0 于 2023 年 3 月 15 日发布。
 结论原文：五个职责层、一条动态调用路径、四层源码；**Autograd 只是 Operator Table 上优先级更高的一个 Key**。
-各篇关键词：01 三层运行时链路；02 Storage / shape / stride；05 一切能力建立在算子系统上；07 torch.compile；08 profiler / Roofline；09 DDP / FSDP / 并行；10 一次改动怎么到达用户。
+各篇关键词：01 三层运行时链路；02 Storage / shape / stride；03 反向图；04 三张登记表；05 训练循环与 checkpoint；06 一切能力建立在算子系统上；07 自定义算子；08 torch.compile；09 profiler / Roofline；10 DDP / FSDP / 并行；11 一次改动怎么到达用户。
 </aside>
 
 <!-- v -->
@@ -103,7 +103,7 @@ flowchart TB
 
 ## 03 · Autograd：链式法则变成一次沿图的反向遍历
 
-**保存一个输出等于保存整张图**
+**`backward()` 之前，保存一个输出等于保存整张图**
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 200}}}%%
@@ -120,15 +120,15 @@ flowchart TB
 ```
 
 <aside class="notes" markdown="1">
-原文 /pytorch-autograd-and-dynamic-computation-graph.html。「把 loss 存进 list 只是保存一个数」——loss 通过 grad_fn 持有整张图与所有激活；用 .item() 或 .detach()。
-结论原文：前向就地建图，每个 `Node.apply` 算一次 **VJP**（不物化 Jacobian），梯度 `+=` 到叶子的 `.grad`；**保存一个输出等于保存整张图**。
+原文 /pytorch-autograd-and-dynamic-computation-graph.html。「把 loss 存进 list 只是保存一个数」——backward 之前，loss 通过 grad_fn 持有整张图与所有激活，没有 backward 的验证循环会一直占着；用 .item() 或 .detach()。
+结论原文：前向就地建图，每个 `Node.apply` 算一次 **VJP**（不物化 Jacobian），梯度 `+=` 到叶子的 `.grad`；**`backward()` 之前，保存一个输出等于保存整张图**。
 </aside>
 
 <!-- v -->
 
 ## 要点
 
-**VJP 只算 \(v^\top J\)——不物化 Jacobian**
+**VJP 只算 $$v^\top J$$——不物化 Jacobian**
 
 | 要点 | 细节 |
 |---|---|
@@ -177,7 +177,7 @@ flowchart TB
 ![net(x) 里嵌套的模块调用与 hook 日志：blocks[0] 的 pre-hook、fc 的 forward hook、blocks[0] 的 forward hook 依次记下；直接调 blk.forward 只剩 fc 那一条](/img/in-post/pytorch-nn-module-registration-traversal-and-call-hook-stack-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /pytorch-nn-module-registration-traversal-and-call.html 六.2，原文里这张图可以逐步播放。x 形状 (16, 4)；hook 登记在 blocks[0]（pre 与 post）和 blocks[0].fc（post）上。Net、embed、bn、blocks[1]、drop、head 没有 hook，走快速路径直接 forward；log 依次是 ('pre ', 'Block', (16, 8))、('post', 'Linear', (16, 8))、('post', 'Block', (16, 8))。直接调 blk.forward(net.embed(x)) 时栈上没有 blocks[0] 的 _call_impl，只剩 ('post', 'Linear', (16, 8))。全局 hook 先于实例 hook 执行。源码 torch/nn/modules/module.py `_call_impl`（v2.10.0）。
+原文 /pytorch-nn-module-registration-traversal-and-call.html 六.2，原文里这张图可以逐步播放。x 形状 (16, 4)；hook 登记在 blocks[0]（pre 与 post）和 blocks[0].fc（post）上。Net、embed、bn、blocks[1]、drop、head 没有 hook，走快速路径直接 forward；log 依次是 ('pre ', 'Block', (16, 8))、('post', 'Linear', (16, 8))、('post', 'Block', (16, 8))。直接调 blk.forward(net.embed(x)) 时栈上没有 blocks[0] 的 _call_impl，只剩 ('post', 'Linear', (16, 8))。全局 hook 先于实例 hook 执行。源码 torch/nn/modules/module.py `_call_impl`（v2.16.0）。
 </aside>
 
 ---
@@ -214,7 +214,7 @@ flowchart LR
 ![两个 worker 时的派发、乱序到达、按序交出与补派：b1 先到暂存在 _task_info，b0 到了才按序交出并补派 b4](/img/in-post/pytorch-training-system-optimizer-dataloader-and-checkpoint-worker-queue-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /pytorch-training-system-optimizer-dataloader-and-checkpoint.html 三.3，原文里这张图可以逐步播放。Toy(10)、batch_size=2、num_workers=2、prefetch_factor=2：5 个 batch，_reset 先派 2 × 2 = 4 个（b0、b2 给 w0，b1、b3 给 w1）。假设 w1 先交回 b1：1 ≠ rcvd_idx 0，暂存进 _task_info[1]；b0 到了才交出，_process_data 先补派 b4 给 w0 再返回；下一次 next 直接从 _task_info 取 b1。rcvd_idx 走到 5 = send_idx 时抛 StopIteration。源码 torch/utils/data/dataloader.py `_next_data`、`_try_put_index`（v2.10.0）。
+原文 /pytorch-training-system-optimizer-dataloader-and-checkpoint.html 三.3，原文里这张图可以逐步播放。Toy(10)、batch_size=2、num_workers=2、prefetch_factor=2：5 个 batch，_reset 先派 2 × 2 = 4 个（b0、b2 给 w0，b1、b3 给 w1）。假设 w1 先交回 b1：1 ≠ rcvd_idx 0，暂存进 _task_info[1]；b0 到了才交出，_process_data 先补派 b4 给 w0 再返回；下一次 next 直接从 _task_info 取 b1。rcvd_idx 走到 5 = send_idx 时抛 StopIteration。源码 torch/utils/data/dataloader.py `_next_data`、`_try_put_index`（v2.16.0）。
 </aside>
 
 ---
@@ -223,7 +223,7 @@ flowchart LR
 
 **一次 `add` 两次经过 Dispatcher：功能 Key 做完事再次分发**
 
-![一次 add 调用两次经过 Dispatcher：先命中 AutogradCUDA 包装，去掉 Autograd 后再分发到 CUDA kernel](/img/in-post/pytorch-dispatcher-add-two-dispatches.svg){: style="max-height: 380px}
+![一次 add 调用两次经过 Dispatcher：先命中 AutogradCUDA 包装，去掉 Autograd 后再分发到 CUDA kernel](/img/in-post/pytorch-dispatcher-add-two-dispatches.svg){: style="max-height: 380px"}
 
 <aside class="notes" markdown="1">
 原文 /pytorch-dispatcher-and-operator-system.html。DispatchKeySet = 各输入 OR + TLS include − exclude，取最高优先级。
@@ -236,7 +236,7 @@ flowchart LR
 ![z = x + y 的 DispatchKeySet 三步位运算、两次查表与再次分发，最后对比 inference_mode](/img/in-post/pytorch-dispatcher-and-operator-system-add-dispatch-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /pytorch-dispatcher-and-operator-system.html 七.2–4，原文里这张图可以逐步播放。x、y 是 CUDA Tensor，KeySet 都是第 48、37、35、16、1 位（AutocastCUDA、Autograd、ADInplaceOrView、Dense、CUDABit）。① OR 不变；② 加 TLS included（35、26）减 excluded（48）；③ 与 add 的非 fallthrough 掩码做 AND，剩 37、16、1 = {AutogradCUDA, CUDA}。第一次查表：功能下标 37 − 16 + 1 = 22，offset 97，后端下标 1，dispatchTable_[98] = AutogradCUDA。包装建 AddBackward0，用 ks & after_autograd_keyset 去掉第 37 位，剩 {CUDA}；第二次查表：功能下标 1，offset 1，[2] = CUDA。inference_mode 下 excluded 多了 Autograd 一族，③ 直接是 {CUDA}，不进包装。dispatchTable_ 共 138 格。
+原文 /pytorch-dispatcher-and-operator-system.html 七.2–4，原文里这张图可以逐步播放。x、y 是 CUDA Tensor，KeySet 都是第 47、36、34、16、1 位（AutocastCUDA、Autograd、ADInplaceOrView、Dense、CUDABit）。① OR 不变；② 加 TLS included（34、26）减 excluded（47）；③ 与 add 的非 fallthrough 掩码做 AND，剩 36、16、1 = {AutogradCUDA, CUDA}。第一次查表：功能下标 36 − 16 + 1 = 21，offset 96，后端下标 1，dispatchTable_[97] = AutogradCUDA。包装建 AddBackward0，用 ks & after_autograd_keyset 去掉第 36 位，剩 {CUDA}；第二次查表：功能下标 1，offset 1，[2] = CUDA。inference_mode 下 excluded 多了 Autograd 一族，③ 直接是 {CUDA}，不进包装。dispatchTable_ 共 137 格。
 </aside>
 
 <!-- v -->
@@ -286,12 +286,12 @@ flowchart TB
 
 ### 新硬件：填 PrivateUse1 一列，缺的退回 CPU
 
-**设备扩展只写 12 个管内存的算子，其余先靠 `cpu_fallback`**
+**设备扩展只写 13 个管内存的算子，其余先靠 `cpu_fallback`**
 
 ![加载 torch_openreg 之后各登记表里 PrivateUse1 那一格：c10 的 Guard 与分配器数组、钩子与设备名，Dispatcher 里各算子的 PrivateUse1 槽位与 backendFallbackKernels_](/img/in-post/pytorch-dispatcher-privateuse1-registries.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /pytorch-dispatcher-and-operator-system.html 第十章。ROCm 借用 CUDA 的 Key，XPU 是树内 Key，源码里没有的卡共用预留的 PrivateUse1（16 个后端位里的第 12 号）。设备扩展经 entry point 组 torch.backends 在 import torch 时自动加载，登记 Guard、Allocator、钩子，给 empty、view、as_strided、_copy_from 等 12 个最小算子注册 kernel。其余算子的 PrivateUse1 槽位依次取直接注册、Composite 实现、backend fallback。cpu_fallback 把参数拷到 CPU、跑 CPU kernel、再拷回：x + y 多两次设备到主机、一次主机到设备的拷贝，视图算子不能回退。torch.compile 还要登记 Dynamo 的 DeviceInterface 和 Inductor 的 register_backend_for_device。参考实现：PyTorch v2.10.0 源码树里的 OpenReg。
+原文 /pytorch-dispatcher-and-operator-system.html 第十章。ROCm 借用 CUDA 的 Key，XPU 是树内 Key，源码里没有的卡共用预留的 PrivateUse1（16 个后端位里的第 12 号）。设备扩展经 entry point 组 torch.backends 在 import torch 时自动加载，登记 Guard、Allocator、钩子，给 empty、view、as_strided、_copy_from 等 13 个最小算子注册 kernel。其余算子的 PrivateUse1 槽位依次取直接注册、Composite 实现、backend fallback。cpu_fallback 把参数拷到 CPU、跑 CPU kernel、再拷回：x + y 先走自动生成的默认实现，到 add.out 才回退，多三次设备到主机、一次主机到设备的拷贝；视图算子不能回退。torch.compile 还要登记 Dynamo 的 DeviceInterface 和 Inductor 的 register_backend_for_device。参考实现：PyTorch v2.16.0 源码树里的 OpenReg。
 </aside>
 
 ---
@@ -310,7 +310,7 @@ flowchart TB
 <aside class="notes" markdown="1">
 原文 /pytorch-cpp-extension-and-custom-operators.html。「自定义 Kernel 处理连续 float32 就够了」——dtype、device、stride、空 Tensor、生命周期、backward 都要处理。
 结论原文：定义 / 注册 / 实现三步；`torch.library` 或 `TORCH_LIBRARY` 接入；Python → C++ CPU → CUDA → Autograd 与 Meta 四阶段；实现层必须处理 **device、dtype、stride、生命周期**四件事。
-补充要点：stride 2 访问带宽利用 50%，最坏多搬 8 倍；ABI：`_GLIBCXX_USE_CXX11_ABI` 与 torch 一致，否则符号找不到
+补充要点：stride 2 访问带宽利用 50%，最坏多搬 8 倍；ABI：官方包固定按 cxx11 ABI 编译，扩展别把 `_GLIBCXX_USE_CXX11_ABI` 设成 0，否则符号找不到
 </aside>
 
 <!-- v -->
@@ -378,7 +378,7 @@ add 和 relu 都是按下标算一个元素的函数，复合成一个循环体 
 ![按设备选实现：Eager 查 Operator Table，编译后比 Guard 选缓存条目](/img/in-post/pytorch-compilation-and-graph-optimization-dispatch-vs-guard.svg){: style="max-height: 540px"}
 
 <aside class="notes" markdown="1">
-融合 Kernel 没有 Schema，Operator Table 里没有它的行。按 device、dtype 选实现在编译时做完：Inductor 按 Tensor 的 device 选 Triton 或 C++。运行时 Guard 在入口比较每个 Tensor 的 DispatchKeySet、dtype、device 编号、requires_grad、shape；换成 CPU Tensor 则 Guard 不通过，重新编译出 CPU 版，作为第二个缓存条目。extern_kernels.mm 就是 torch.mm，仍走一次 Dispatcher；没有 lowering 的算子（如 aten.sort）也照常走。自定义算子没有分解、没有 lowering 时变成 FallbackKernel（ExternKernel 的子类），Scheduler 不让它和前后融合。外部的图改写经 torch._inductor.config 的钩子插入：pre_grad_custom_pass 在 AOTAutograd 之前，post_grad_custom_pre_pass / post_grad_custom_post_pass 在之后、lowering 之前；post-grad 的 pass 要实现 CustomGraphPass.uuid()，它进 FX Graph 缓存的 key（vLLM 的 PostGradPassManager 就挂在 post_grad_custom_post_pass 上）。
+融合 Kernel 没有 Schema，Operator Table 里没有它的行。按 device、dtype 选实现在编译时做完：Inductor 按 Tensor 的 device 选 Triton 或 C++。运行时 Guard 在入口比较每个 Tensor 的 DispatchKeySet、dtype、device 编号、requires_grad、shape；换成 CPU Tensor 则 Guard 不通过，重新编译出 CPU 版，作为第二个缓存条目。extern_kernels.mm 就是 torch.mm，仍走一次 Dispatcher；没有 lowering 的算子（如 aten.histc）也照常走。自定义算子没有分解、没有 lowering 时变成 FallbackKernel（ExternKernel 的子类），Scheduler 不让它和前后融合。外部的图改写经 torch._inductor.config 的钩子插入：pre_grad_custom_pass 在 AOTAutograd 之前（有 uuid 时只在缓存没命中才跑），post_grad_custom_pre_pass / post_grad_custom_post_pass 在之后、lowering 之前；post-grad 的 pass 要实现 CustomGraphPass.uuid()，它进 FX Graph 缓存的 key（vLLM 的 PostGradPassManager 就挂在 post_grad_custom_post_pass 上）。
 </aside>
 
 <!-- v -->
@@ -398,7 +398,7 @@ add 和 relu 都是按下标算一个元素的函数，复合成一个循环体 
 ![f 的五次调用里缓存条目链表与 Guard 的逐条检查](/img/in-post/pytorch-compilation-and-graph-optimization-cache-entry-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /pytorch-compilation-and-graph-optimization.html 七.5，原文里这张图可以逐步播放。PyTorch v2.10.0 默认 LRU（extra_state.cpp：新条目 emplace_front，命中 move_to_front）。[128, 32] 冷编译出 A（0/0，size[0] == 128）→ [A]；再来 [128, 32] 命中 A；[256, 32] 查 A 失败，自动动态编译出 B（0/1，s0 > 64）→ [B, A]；[32, 32] 先查 B 再查 A 都失败，编译出 tanh 版 C（0/2，s0 ≤ 64）→ [C, B, A]；再来 [128, 32] 查 C 失败、查 B 通过，B 移回表头 → [B, C, A]。A 排在表尾，不会再被命中。上限 recompile_limit = 8。
+原文 /pytorch-compilation-and-graph-optimization.html 七.5，原文里这张图可以逐步播放。PyTorch v2.16.0 默认 LRU（extra_state.cpp：新条目 emplace_front，命中 move_to_front）。[128, 32] 冷编译出 A（0/0，size[0] == 128）→ [A]；再来 [128, 32] 命中 A；[256, 32] 查 A 失败，自动动态编译出 B（0/1，s0 > 64）→ [B, A]；[32, 32] 先查 B 再查 A 都失败，编译出 tanh 版 C（0/2，s0 ≤ 64）→ [C, B, A]；再来 [128, 32] 查 C 失败、查 B 通过，B 移回表头 → [B, C, A]。A 排在表尾，不会再被命中。上限 recompile_limit = 8。
 </aside>
 
 <!-- v -->
@@ -424,7 +424,7 @@ add 和 relu 都是按下标算一个元素的函数，复合成一个循环体 
 
 ### Inductor 的内存规划：三个逻辑值共用一次分配
 
-![call() 里 buffer 的生命周期：三个逻辑值共用一次分配](/img/in-post/pytorch-compilation-and-graph-optimization-buffer-lifetime.svg){: style="max-height: 380px}
+![call() 里 buffer 的生命周期：三个逻辑值共用一次分配](/img/in-post/pytorch-compilation-and-graph-optimization-buffer-lifetime.svg){: style="max-height: 380px"}
 
 ---
 
@@ -469,7 +469,7 @@ flowchart LR
 
 ### 案例：五步 166 → 2207 samples/s（13 倍）
 
-![案例五步的 step 时间（柱）与峰值显存（折线）：基线 48.2 ms / 3.1 GB → batch=64 118 ms / 19.6 GB → bf16 → 融合 / compile → 数据加载](/img/in-post/pytorch-performance-optimization-and-debugging-case-steps.svg){: style="max-height: 380px"}
+![案例五步的 step 时间（柱）与峰值显存（折线）：基线 48.2 ms / 3.1 GB → batch=64 118 ms / 19.6 GB → bf16 → torch.compile → SDPA 29 ms / 8.4 GB](/img/in-post/pytorch-performance-optimization-and-debugging-case-steps.svg){: style="max-height: 380px"}
 
 <!-- v -->
 
@@ -485,7 +485,7 @@ flowchart LR
 ![A100 Roofline：横轴算术强度，纵轴可达算力，斜线是 HBM 2.0 TB/s，两条水平线分别是 FP32 19.5 TFLOPS 与 BF16 312 TFLOPS；逐元素算子在斜线上，GEMM 在平台上](/img/in-post/pytorch-performance-optimization-and-debugging-roofline.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-补充要点：融合把 5N 访存变 2N；ridge FP32 ≈ 10、BF16 ≈ 156 FLOP/Byte
+补充要点：融合把两个 N 元输入的 5N 访存变 3N，bias 广播时 4N 变 2N；ridge FP32 ≈ 10、BF16 ≈ 156 FLOP/Byte
 </aside>
 
 <!-- v -->
@@ -495,7 +495,7 @@ flowchart LR
 ![copy_stream 上 3 个 batch 的显存块：wait_stream、record_stream、Event 回收，以及漏写 record_stream 时被提前复用](/img/in-post/pytorch-performance-optimization-and-debugging-record-stream-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /pytorch-performance-optimization-and-debugging.html 七.5，原文里这张图可以逐步播放。3 个 batch 各 4 MiB，落在 copy_stream 的同一个 20 MiB Segment：X0 [0,4)、X1 [4,8)、X2 [8,12)。record_stream 只把 compute 记进 stream_uses；free(X0) 时在 compute_stream 上 record E0，memory_allocated 先减 4 MiB，块不回 pool；分配 b2 时 E0 未完成，切新块 X2；之后的 malloc 查到 E0、E1 完成，X0、X1 合并成 [0,8)。漏写 record_stream：X0 立即回 pool，b2 的 best-fit 拿到 X0，H2D b2 覆盖 model(b0) 正在读的数据。源码 PyTorch v2.10.0 CUDACachingAllocator.cpp free / recordStream / insert_events / process_events。
+原文 /pytorch-performance-optimization-and-debugging.html 七.5，原文里这张图可以逐步播放。3 个 batch 各 4 MiB，落在 copy_stream 的同一个 20 MiB Segment：X0 [0,4)、X1 [4,8)、X2 [8,12)。record_stream 只把 compute 记进 stream_uses；free(X0) 时在 compute_stream 上 record E0，memory_allocated 先减 4 MiB，块不回 pool；分配 b2 时 E0 未完成，切新块 X2；之后的 malloc 查到 E0、E1 完成，X0、X1 合并成 [0,8)。漏写 record_stream：X0 立即回 pool，b2 的 best-fit 拿到 X0，H2D b2 覆盖 model(b0) 正在读的数据。源码 PyTorch v2.16.0 CUDACachingAllocator.cpp free / recordStream / insert_events / process_events。
 </aside>
 
 <!-- v -->
@@ -505,7 +505,7 @@ flowchart LR
 ![20 MiB Segment 依次切出 A4、B3、C5、D3、E2，E 释放合并，G2 再切，B、D 释放后剩三块不相邻的 3 MiB，请求 5 MiB 失败；expandable segments 在尾部映射 20 MiB](/img/in-post/pytorch-performance-optimization-and-debugging-allocator-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /pytorch-performance-optimization-and-debugging.html 八.4，原文里这张图可以逐步播放。请求 4 MiB：> 1 MiB 走大池，< 10 MiB 时 cudaMalloc 20 MiB；best-fit 取够大的最小块，大池剩余 > 1 MiB 才切（expandable 下 ≥ 512 B）；释放时与相邻空闲块合并。终态 allocated 11、reserved 20、三块空闲各 3 MiB，请求 5 MiB 只能再 cudaMalloc 20 MiB（reserved 40、allocated 16），驱动不够就 OOM。expandable：尾部 3 MiB 后映射 20 MiB 合并成 23，从偏移 17 切出 5 MiB，空闲 24 MiB。源码 PyTorch v2.10.0 CUDACachingAllocator.cpp should_split / get_allocation_size / get_free_block / free_block / map_block。
+原文 /pytorch-performance-optimization-and-debugging.html 八.4，原文里这张图可以逐步播放。请求 4 MiB：> 1 MiB 走大池，< 10 MiB 时 cudaMalloc 20 MiB；best-fit 取够大的最小块，大池剩余 > 1 MiB 才切（expandable 下 ≥ 512 B）；释放时与相邻空闲块合并。终态 allocated 11、reserved 20、三块空闲各 3 MiB，请求 5 MiB 只能再 cudaMalloc 20 MiB（reserved 40、allocated 16），驱动不够就 OOM。expandable：尾部 3 MiB 后映射 20 MiB 合并成 23，从偏移 17 切出 5 MiB，空闲 24 MiB。源码 PyTorch v2.16.0 CUDACachingAllocator.cpp should_split / get_allocation_size / get_free_block / free_block / map_block。
 </aside>
 
 ---
@@ -516,15 +516,15 @@ flowchart LR
 
 | 策略 | 计算 | 每 rank 静态显存 | 每步通信 | 范围 |
 |---|---|---|---|---|
-| DDP | 不切 | \(16P\) | \(2P\)（梯度 all_reduce，按桶与反向重叠） | 任意 |
-| FSDP | 不切，用前凑齐 | **\(16P/N\)** | \(3P\)（all_gather 参数 ×2 + reduce_scatter 梯度） | 任意 |
+| DDP | 不切 | $$16P$$ | $$2P$$（梯度 all_reduce，按桶与反向重叠） | 任意 |
+| FSDP | 不切，用前凑齐 | $$16P/N$$ | $$3P$$（all_gather 参数 ×2 + reduce_scatter 梯度） | 任意 |
 | TP | 切层内 | 参数 / N | 每层 4 次 all_reduce | 节点内 |
 | PP | 切层间 | 参数 / K | 层间激活 | 气泡 $$(K-1)/(M+K-1)$$ |
 
 <aside class="notes" markdown="1">
 原文 /pytorch-distributed-training.html。DDP Reducer 第一次迭代默认只有一个桶，之后按梯度就位顺序重建，每桶 25 MiB（不传 bucket_cap_mb 时首桶上限 1 MiB）；compute stream 与 NCCL stream 两条 stream 重叠。
 结论原文：参数、梯度、优化器状态、激活、数据——各选**复制还是分片**，每个决定对应一种集合通信原语与一个时机；ring all_reduce 每 rank 收发 $$2(N-1)/N \cdot n \to 2n$$。
-「计算」列：DDP、FSDP 是数据并行，每个 rank 算完整的一层；TP、PP 是模型并行，一条样本的前向要多个 rank 合作。SPMD 的 Single 指程序一份，进程有 N 个；MASTER_ADDR 指向启动时互相发现用的 TCPStore，不是调度进程。NCCL 的集合通信在 GPU 上是通信 Kernel（ncclDevKernel_ 开头），和算子提交的计算 Kernel 排在不同的 Stream 上。
+「计算」列：DDP、FSDP 是数据并行，每个 rank 算完整的一层；TP、PP 是模型并行，一条样本的前向要多个 rank 合作。SPMD 的 Single 指程序一份，进程有 N 个；MASTER_ADDR 指向启动时互相发现用的 TCPStore，不是调度进程。NCCL 的集合通信在 GPU 上是通信 Kernel（ncclDevKernel_ 开头），异步发起（DDP、FSDP 都是）时和计算 Kernel 排在不同的 Stream 上；async_op=False 时排进当前 Stream。
 </aside>
 
 <!-- v -->
@@ -564,7 +564,7 @@ FSDP 分片的是存储，仍是**数据并行**；TP / PP / CP / EP 切开计�
 
 ### 常见误区
 
-- 「FSDP 比 DDP 省显存也省通信」——通信 3P 对 2P 多 50%；省的是 16P → 16P/N
+- 「FSDP 比 DDP 省显存也省通信」——按元素数 3P 对 2P 多 50%，bf16 参数 + fp32 梯度时按字节相同；省的是 16P → 16P/N
 - 「参数分片了就是模型并行」——FSDP 计算前把一层凑齐，仍是数据并行；计算也切开的才是
 - 「加卡就该线性加速」——带宽项通信量不随 N 减少，per-rank 计算随 N 缩小；藏不住就换策略
 
@@ -579,8 +579,8 @@ FSDP 分片的是存储，仍是**数据并行**；TP / PP / CP / EP 切开计�
 | ① 本地构建能跑 | Codegen 是构建的一步；改 Schema 比改实现贵 |
 | ② 结果正确 | OpInfo 一处声明、万处生成；五种 oracle |
 | ③ 没有变慢 | 指令数守 CPU 开销，TorchBench 守端到端 |
-| ④ 审查与 CI | `pull` 约两小时 → `trunk` → `periodic`；flaky 自动隔离 |
-| ⑤ 发布 | 小版本每三到四个月；wheel 按 Python × 后端 × 平台分格 |
+| ④ 审查与 CI | 每个 PR 跑 `pull` → 合入前跑 `trunk` → `periodic`；flaky 自动隔离 |
+| ⑤ 发布 | 小版本约两个月一个；wheel 按 Python × 后端 × 平台分格 |
 | ⑥ 用户升级不坏 | 弃用保留至少一个小版本；Schema 有 BC / FC 检查 |
 | ⑦ 使用者跟随 | pin 具体版本、弃用警告当 CI 错误、nightly / RC 冒烟 |
 
@@ -598,9 +598,9 @@ FSDP 分片的是存储，仍是**数据并行**；TP / PP / CP / EP 切开计�
 |---|---|
 | **一切建立在算子系统上** | Autograd 是一个 Key；autocast 是一个 Key；compile 捕获的是算子；自定义算子填的是同一张表 |
 | **元数据 vs 数据** | view / stride / expand 只改元数据；state_dict 是元数据到 Tensor 的映射；Guard 检查的是元数据 |
-| **异步与同步点** | CUDA stream 异步；`.item()` / `.cpu()` 是同步点；NCCL 走另一条 stream；DDP 桶与反向重叠 |
-| **每参数多少字节** | 16 B（4 + 4 + 4 + 4）→ 7B 112 GB → DDP 16P、FSDP 16P/N → 混合精度改这个数 |
-| **代价** | CPU 每算子 10–30 µs；VJP 不物化 Jacobian；FSDP 多 50% 通信；compile 缓存上限 8 |
+| **异步与同步点** | CUDA stream 异步；`.item()` / `.cpu()` 是同步点；`async_op=True` 的 NCCL 通信走另一条 stream；DDP 桶与反向重叠 |
+| **每参数多少字节** | 16 B（4 + 4 + 4 + 4）→ 7B 112 GB → DDP 16P、FSDP 16P/N → 混合精度不改这个数，省的是激活值 |
+| **代价** | CPU 每算子 10–30 µs；VJP 不物化 Jacobian；FSDP 按元素数多 50% 通信；compile 缓存上限 8 |
 
 ---
 
@@ -609,7 +609,7 @@ FSDP 分片的是存储，仍是**数据并行**；TP / PP / CP / EP 切开计�
 - 「PyTorch 是一个 Python 库」——三层分工，Python 只是表达层
 - 「`reshape` 总是零拷贝」——不连续时先复制
 - 「`del x` 后显存就释放了」——view 共享 Storage；`reserved` 不降是缓存
-- 「把 `loss` 存进 list 只是保存一个数」——它持有整张图与所有激活
+- 「把 `loss` 存进 list 只是保存一个数」——`backward()` 之前它持有整张图与所有激活
 - 「`model.eval()` 关闭了梯度」——只切换 dropout / BN
 {: .fragments}
 
@@ -620,26 +620,27 @@ FSDP 分片的是存储，仍是**数据并行**；TP / PP / CP / EP 切开计�
 - 「Dispatcher 是按 device 的 if/else」——多维、可多次的运行时分发
 - 「`torch.compile` 把 Python 翻译成 CUDA」——只捕获可分析的 Tensor 计算，其余变 Guard
 - 「GPU 利用率低就优化 Kernel」——先看 GPU 泳道：在等 CPU 还是同步点
-- 「FSDP 省显存也省通信」——通信多 50%
+- 「FSDP 省显存也省通信」——按元素数通信多 50%，按字节在常见配置下相同
 - 「加卡就该线性加速」——通信、同步等待、计算效率、算法效率四组原因
 {: .fragments}
 
 ---
 
-## 十个出口
+## 十一个出口
 
 | 篇 | 一个公式 / 一个数 |
 |---|---|
 | 01 | 源码四层 torch/ → csrc/ → ATen/ → c10/，依赖只向下 |
 | 02 | $$\text{offset} = \text{storage\_offset} + \sum i_k\,\text{stride}_k$$；expand 的 stride = 0 |
 | 03 | VJP 不物化 Jacobian；`.grad` 累加；gradcheck float64 |
-| 04 | 16 B / 参数；GradScaler 65536、÷2、2000 步 ×2 |
-| 05 | KeySet = 输入 OR + TLS include − exclude；一次 add 两次分发 |
-| 06 | blocks = (n + 255) / 256；stride 2 带宽 50% |
-| 07 | Dynamo → AOTAutograd → Inductor；Guard；缓存 8 |
-| 08 | CPU 每算子 10–30 µs；ridge A100 BF16 ≈ 156；13 倍 |
-| 09 | ring all_reduce \(2n\)；DDP \(2P\) / FSDP \(3P\)；PP 气泡 \((K-1)/(M+K-1)\) |
-| 10 | 2000+ 算子 × 15 dtype × …；cut 距发布 6 周 |
+| 04 | 三张登记表：参数、buffer、子模块；`eval()` 不关梯度 |
+| 05 | 16 B / 参数；GradScaler 65536、÷2、2000 步 ×2 |
+| 06 | KeySet = 输入 OR + TLS include − exclude；一次 add 两次分发 |
+| 07 | blocks = (n + 255) / 256；stride 2 带宽 50% |
+| 08 | Dynamo → AOTAutograd → Inductor；Guard；缓存 8 |
+| 09 | CPU 每算子 10–30 µs；ridge A100 BF16 ≈ 156；13 倍 |
+| 10 | ring all_reduce $$2n$$；DDP $$2P$$ / FSDP $$3P$$；PP 气泡 $$(K-1)/(M+K-1)$$ |
+| 11 | 2000+ 算子 × 15 dtype × …；cut 距发布约 3～4 周 |
 
 ---
 

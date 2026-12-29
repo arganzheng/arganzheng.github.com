@@ -5,8 +5,10 @@ title: "PyTorch 深度实践（06）：Dispatcher 与算子系统"
 subtitle: "The Dispatcher and Operator System in PyTorch"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
+
+> **更新 @2026-12-29**：本文的 PyTorch 源码引用与行为以 v2.16.0 为准。
 
 [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)和[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)讨论了模型对象与训练系统：Module 如何组织子模块、Parameter 和 Buffer，Optimizer 如何更新参数，DataLoader 如何把数据送入训练循环。
 
@@ -216,7 +218,7 @@ PyTorch 的原生算子集中声明在 `aten/src/ATen/native/native_functions.ya
 ```
 
 > [!NOTE] dispatch 两行是简化写法
-> `func` 和 `variants` 两行与 v2.10.0 的真实文件一致。`dispatch` 下的两行是为了讲清结构而简化的，`add`、`add_meta` 是示意的函数名；真实声明怎么写、对应哪些代码，见[第四章「实现入口」](#1-实现入口被注册的那个函数)。
+> `func` 和 `variants` 两行与 v2.16.0 的真实文件一致。`dispatch` 下的两行是为了讲清结构而简化的，`add`、`add_meta` 是示意的函数名；真实声明怎么写、对应哪些代码，见[第四章「实现入口」](#1-实现入口被注册的那个函数)。
 
 一条声明至少包含三类信息：`func` 是 Schema 本身（本章），`variants` 决定入口层生成什么（第五章），`dispatch` 是各 DispatchKey 对应的实现函数名（下一章：注册）。把这条声明逐段拆开，可以看到每一段各自决定了系统的哪一部分：
 
@@ -264,7 +266,7 @@ Table: Tensor 加法的三种形式：functional、in-place、out
 
 `add.Tensor`、`add.out` 点号前面是**算子名**，点号后面是**重载名**（overload name）。同一个算子名下 Schema 不同的几个版本叫这个算子的几个**重载**。每个重载是 Operator Table 里独立的一行（一个 `OperatorEntry`），各自注册实现；Dispatcher 只认「算子名 + 重载名」这一整个名字，不会在几行之间挑。
 
-v2.10.0 的 `native_functions.yaml` 里，`add` 名下有四个重载：
+v2.16.0 的 `native_functions.yaml` 里，`add` 名下有四个重载：
 
 | 重载 | Schema | 与 `add.Tensor` 的区别 |
 |---|---|---|
@@ -273,7 +275,7 @@ v2.10.0 的 `native_functions.yaml` 里，`add` 名下有四个重载：
 | `add.out` | `(Tensor self, Tensor other, *, Scalar alpha=1, Tensor(a!) out) -> Tensor(a!)` | 结果写进调用者给的 `out` |
 | `add.Scalar_out` | `(Tensor self, Scalar other, Scalar alpha=1, *, Tensor(a!) out) -> Tensor(a!)` | 不手写，由 `add_.Scalar` 那一条的 `autogen: add.Scalar_out` 让 Codegen 补出 |
 
-Table: native_functions.yaml 里 add 名下的四个重载（PyTorch v2.10.0）
+Table: native_functions.yaml 里 add 名下的四个重载（PyTorch v2.16.0）
 
 **说明**：
 
@@ -460,7 +462,7 @@ class OperatorEntry {
   // ...
   const KernelFunction& lookup(DispatchKeySet ks) const {
     const auto idx = ks.getDispatchTableIndexForDispatchKeySet();   // 取最高优先级 key 对应的下标
-    if (C10_UNLIKELY(idx == -1)) reportError(ks.highestPriorityTypeId());
+    if (idx == -1) [[unlikely]] { reportError(ks.highestPriorityTypeId()); }
     const auto& kernel = dispatchTable_[idx];                          // O(1) 数组下标，不是哈希查找
     // ...
     return kernel;
@@ -487,21 +489,22 @@ class OperatorEntry {
 
 | 别名 Key | 展开到哪些 Key | 源码里的集合 | 谁往上注册 |
 |---|---|---|---|
+| `CompositeExplicitAutogradNonFunctional` | 后端 Key，但不含 XLA、Lazy 这类只接受函数式算子的后端 | `non_functional_backend_dispatch_keyset` | Codegen：写了 `structured_delegate:` 的算子（v2.16.0 有 391 个，`add.Tensor`、`mm` 都是）自动得到一份，函数体是「推导输出，需要时分配，再调对应的 `.out` 算子」 |
 | `CompositeExplicitAutograd` | 所有后端 Key：CPU、CUDA、Meta、PrivateUse1 等 | `backend_dispatch_keyset` | `native_functions.yaml` 里写了 `CompositeExplicitAutograd:` 的算子 |
 | `CompositeImplicitAutograd` | 所有后端 Key，加上所有 Autograd Key（AutogradCPU、AutogradCUDA 等） | `math_dispatch_keyset` = `backend_dispatch_keyset` ∪ `autograd_dispatch_keyset` | 写了 `CompositeImplicitAutograd:` 的算子，以及**没写 `dispatch`** 的算子 |
 | `Autograd` | 所有 Autograd Key | `autograd_dispatch_keyset` | Codegen：按 `derivatives.yaml` 生成的 Autograd 包装注册在这里，不是逐个 AutogradCPU、AutogradCUDA 注册 |
 
-Table: 三个别名 Key 各展开到哪些 Key（PyTorch v2.10.0）
+Table: 四个别名 Key 各展开到哪些 Key（PyTorch v2.16.0）
 
 一个槽位可能同时被几处覆盖到，取哪一个由 `OperatorEntry::computeDispatchTableEntryWithDebug`（`aten/src/ATen/core/dispatch/OperatorEntry.cpp`）按固定顺序决定：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：一个运行态槽位取哪个实现：自己注册的优先，再依次看三个别名 Key，最后是 fallback
+%% 图：一个运行态槽位取哪个实现：自己注册的优先，再依次看别名 Key，最后是 fallback
 flowchart TB
     S["<b>槽位 K</b><br/>例如 CUDA 或 AutogradCUDA"] --> D1{"K 上自己注册了实现？"}
     D1 -->|"有"| R1["<b>用它</b><br/>别名 Key 不覆盖"]
-    D1 -->|"没有"| D2{"K 是后端 Key，且注册了 CompositeExplicitAutograd？"}
+    D1 -->|"没有"| D2{"K 是后端 Key，且注册了 Explicit（先看 NonFunctional，再看 CompositeExplicitAutograd）？"}
     D2 -->|"是"| R2["<b>用 Explicit 的实现</b>"]
     D2 -->|"否"| D3{"注册了 CompositeImplicitAutograd？"}
     D3 -->|"是，K 是后端 Key"| R3["<b>用 Implicit 的实现</b>"]
@@ -518,7 +521,8 @@ flowchart TB
 - 第一条保证**后端单独注册的格不被覆盖**：一个算子既有 CUDA 专用 Kernel、又挂了 Composite 实现，CUDA 格里仍是专用 Kernel，别名 Key 只填空着的格；
 - 注册了 `CompositeImplicitAutograd` 的算子，Autograd 格也被它填上：调用直接进 Composite 的函数体，函数体里的子算子各自经过 Autograd 记录反向，所以不用另写反向公式。但如果对应的后端格有专用 Kernel，Autograd 格就不能再用 Composite 的函数体，否则专用 Kernel 永远不会被走到，这时退到 Codegen 注册在 `Autograd` 上的包装；
 - `CompositeExplicitAutograd` 不碰 Autograd 格，所以这类算子要在 `derivatives.yaml` 里写反向公式（[第四章「Composite」一节](#6-composite用组合代替重写)的 `embedding` 就是）；
-- 图里略去了三个少用的别名 Key：`CompositeExplicitAutogradNonFunctional`（排在 Explicit 前面，不展开到 XLA、Lazy 这类只接受函数式算子的后端）、`CompositeImplicitAutogradNestedTensor`、`FuncTorchBatchedDecomposition`。
+- `CompositeExplicitAutogradNonFunctional` 排在 `CompositeExplicitAutograd` 前面，图里合成了一格。树内后端在 `add.Tensor` 上有自己注册的 Kernel，用不到它；一块什么都没注册的新硬件，`add.Tensor` 的格子里填的就是它（[第十章](#5-缺的算子privateuse1-槽位怎样填回退-cpu-的代价)）；
+- 图里略去了两个少用的别名 Key：`CompositeImplicitAutogradNestedTensor`、`FuncTorchBatchedDecomposition`。
 
 **例子**：三个算子在 `native_functions.yaml` 里的 `dispatch` 写法不同，展开后的四个槽位是：
 
@@ -526,9 +530,9 @@ flowchart TB
 |---|---|---|---|---|---|
 | `add.Scalar` | `CompositeExplicitAutograd: add` | `add`（Explicit 展开） | `add`（Explicit 展开） | Autograd 包装（`derivatives.yaml` 里有 `add.Scalar`） | Autograd 包装 |
 | `softmax.int` | 不写 | `softmax`（Implicit 展开） | `softmax`（Implicit 展开） | `softmax`（Implicit 展开） | `softmax`（Implicit 展开） |
-| `_fused_rms_norm` | `CUDA: _fused_rms_norm_cuda`<br/>`MPS: _fused_rms_norm_mps`<br/>`CompositeImplicitAutograd: rms_norm_composite` | `rms_norm_composite`（Implicit 展开） | `_fused_rms_norm_cuda`（自己注册的，不被覆盖） | `rms_norm_composite`（CPU 格没有自己的实现） | Autograd 包装（CUDA 格有专用 Kernel） |
+| `_fused_rms_norm` | `CUDA: _fused_rms_norm_cuda`<br/>`MPS: _fused_rms_norm_mps`<br/>`XPU: _fused_rms_norm_xpu`<br/>`CompositeImplicitAutograd: rms_norm_composite` | `rms_norm_composite`（Implicit 展开） | `_fused_rms_norm_cuda`（自己注册的，不被覆盖） | `rms_norm_composite`（CPU 格没有自己的实现） | Autograd 包装（CUDA 格有专用 Kernel） |
 
-Table: 三个算子展开后的 Operator Table（PyTorch v2.10.0，节选四列）
+Table: 三个算子展开后的 Operator Table（PyTorch v2.16.0，节选四列）
 
 **说明**：
 
@@ -562,7 +566,7 @@ Table: 实现入口函数的三种来源
 
 “Native Functions”有两重身份：**声明**在 `native_functions.yaml`（第二章，定义），**函数主体**在 `aten/src/ATen/native/`（本章，实现）。二者由第三章的注册代码连接。
 
-下面是前两种来源在 v2.10.0 里的真实代码。
+下面是前两种来源在 v2.16.0 里的真实代码。
 
 **1、Native Function：`dot` 是一个手写的完整函数。** `native_functions.yaml` 里 `dot` 的 `dispatch` 写着 `CPU: dot`，对应的函数就是 `at::native::dot`，参数和返回值与 Schema `dot(Tensor self, Tensor tensor) -> Tensor` 一一对应：
 
@@ -599,6 +603,8 @@ Tensor dot(const Tensor& self, const Tensor& other) {
 - func: add.Tensor(Tensor self, Tensor other, *, Scalar alpha=1) -> Tensor
   structured_delegate: add.out
   variants: function, method
+  dispatch:
+    Meta: add_Tensor_meta
 
 - func: add.out(Tensor self, Tensor other, *, Scalar alpha=1, Tensor(a!) out) -> Tensor(a!)
   structured: True
@@ -628,7 +634,7 @@ T add(T self, T other, T alpha) {
 
 - **meta 函数**不碰数据。`build_borrowing_binary_op` 按两个输入的 shape、dtype 算出广播后的输出 shape 和提升后的 dtype，并把遍历方案配置好（[下文的 TensorIterator](#3-tensoriterator为什么把它单独抽出来)）。
 - **`ufunc::add`** 只描述一个元素的计算。Codegen 读到 `add.out` 声明里的 `ufunc_inner_loop` 字段，为 CPU 和 CUDA 各生成一个 impl 函数：在 meta 函数配置好的遍历方案上，对每个元素调一次 `ufunc::add`。
-- 注册时，CPU / CUDA 槽位填的是「meta + impl」拼成的函数，Meta 槽位填的是只跑 meta 的函数。本文用 `at::native::add` 和 `add_meta` 这两个示意名指代它们，源码里搜不到这两个名字；表的结构、注册和分发的过程与真实情况相同。
+- 注册时，CPU / CUDA 槽位填的是「meta + impl」拼成的函数。Meta 槽位在多数 Structured Kernel 上由 Codegen 填一个只跑 meta 的函数；`add.Tensor` 自己写了 `Meta: add_Tensor_meta`（`BinaryOps.cpp`），填的是这个手写函数，它同样只推导 shape 和 dtype，多出来的是对符号 shape（编译器追踪时用）的快速路径。本文用 `at::native::add` 和 `add_meta` 这两个示意名指代 CPU / CUDA 槽位和 Meta 槽位上的函数，源码里搜不到这两个名字；表的结构、注册和分发的过程与真实情况相同。
 
 ### 2. 实现函数的五种写法
 
@@ -742,7 +748,7 @@ Tensor host_softmax(const Tensor & input_, const int64_t dim_,
 - [`block`](#sm-block)：每个 block 开多少线程，由 `SoftMaxForward_getBlockSize` 按 `dim_size` 决定（warp 大小的整数倍，不超过上限）。
 - [`<<<…>>>`](#sm-launch)：CUDA 的 Kernel launch。尖括号里依次是 grid、block、每个 block 的共享内存字节数、Stream。
 
-`host_softmax` 里这样的 launch 有十几处：`dim_size` 很小时走 `dispatch_softmax_forward`，行能放进共享内存时用 `cunn_SoftMaxForwardSmem`，`dim` 不是最后一维（`inner_size` 不为 1）时用 `cunn_SpatialSoftMaxForward`。它们算的是同一件事，上面留的是最一般的一个。Kernel 本身也在这个文件里：
+`host_softmax` 里这样的 launch 有十几处：`dim_size` 很小时走 `dispatch_softmax_forward`，一行的元素分到每个线程只有几个时用 `cunn_SoftMaxForwardReg`（全放在寄存器里），行能放进共享内存时用 `cunn_SoftMaxForwardSmem`，`dim` 不是最后一维（`inner_size` 不为 1）时用 `cunn_SpatialSoftMaxForward`。它们算的是同一件事，上面留的是最一般的一个。Kernel 本身也在这个文件里：
 
 ```cpp title='aten/src/ATen/native/cuda/SoftMax.cu 里的 Kernel cunn_SoftMaxForward（节选并折行）'
 __global__ void
@@ -758,9 +764,9 @@ cunn_SoftMaxForward(outscalar_t *output, const scalar_t *input, int classes)
   // !ref smk-max +4
   accscalar_t threadMax = ilpReduce<MaxFloat, ILP, scalar_t, accscalar_t>(
     shift, input, classes, MaxFloat<scalar_t, accscalar_t>(),
-    -at::numeric_limits<accscalar_t>::max());
+    std::numeric_limits<accscalar_t>::lowest());
   accscalar_t max_k = blockReduceWarp<Max, accscalar_t>(sdata, threadMax,
-    Max<accscalar_t>(), -at::numeric_limits<accscalar_t>::max());
+    Max<accscalar_t>(), std::numeric_limits<accscalar_t>::lowest());
 
   // !ref smk-sum +4
   accscalar_t threadExp = ilpReduce<SumExpFloat, ILP, scalar_t, accscalar_t>(
@@ -824,6 +830,7 @@ c = torch.mm(a, b)
 ```cpp title='从 PyTorch 到 cuBLAS 的最后两层（aten/src/ATen/native/cuda/Blas.cpp、aten/src/ATen/cuda/CUDABlas.cpp，节选）'
 // Blas.cpp
 bool launchGemmCublas(cublasCommonArgs& args, const Scalar& alpha, const Scalar& beta) {
+  // ...
   at::cuda::blas::gemm<scalar_t, res_scalar_t>(
     args.transa,
     args.transb,
@@ -844,18 +851,23 @@ bool launchGemmCublas(cublasCommonArgs& args, const Scalar& alpha, const Scalar&
 
 // CUDABlas.cpp：float 的特化
 void gemm_internal_cublas<float>(CUDABLAS_GEMM_ARGTYPES(float)) {
-  cublasHandle_t handle = at::cuda::getCurrentCUDABlasHandle();
-  cublasOperation_t opa = _cublasOpFromChar(transa);
-  cublasOperation_t opb = _cublasOpFromChar(transb);
-  _cublasAdjustLdLevel3(transa, transb, m, n, k, &lda, &ldb, &ldc);
+  auto handle = at::cuda::getCurrentCUDABlasHandleWithWorkspace();
+  // ...
+  cublasOperation_t opa = detail::cublasOpFromChar(transa);
+  cublasOperation_t opb = detail::cublasOpFromChar(transb);
+  detail::cublasAdjustLdLevel3(transa, transb, m, n, k, &lda, &ldb, &ldc);
   GEMM_CHECK_ARGVALUES(float);
-  // !ref mm-sgemm +1
-  TORCH_CUDABLAS_CHECK(cublasSgemm(
-      handle, opa, opb, m, n, k, &alpha, a, lda, b, ldb, &beta, c, ldc));
+  auto compute_type = CUBLAS_COMPUTE_32F;
+  // ...
+  // !ref mm-gemmex +3
+  TORCH_CUDABLAS_CHECK(cublasGemmEx(
+      handle, opa, opb, m, n, k, &alpha, a, CUDA_R_32F, lda,
+      b, CUDA_R_32F, ldb, &beta, c, CUDA_R_32F, ldc,
+      compute_type, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
 }
 ```
 
-PyTorch 的源码到 [`cublasSgemm`](#mm-sgemm) 为止。矩阵乘的 Kernel 在 `libcublas` 里，由库自己 launch，PyTorch 源码里搜不到。例子里三个 Tensor 都是连续布局，传给它的 `a`、`b`、`c` 就是它们的数据指针，没有经过拷贝。
+PyTorch 的源码到 [`cublasGemmEx`](#mm-gemmex) 为止：输入、输出和中间计算的类型各由一个参数指定，这里都是 32 位浮点。矩阵乘的 Kernel 在 `libcublas` 里，由库自己 launch，PyTorch 源码里搜不到。例子里三个 Tensor 都是连续布局，传给它的 `a`、`b`、`c` 就是它们的数据指针，没有经过拷贝。
 
 `x @ w` 和 `torch.matmul` 最后也到这里：`matmul` 是 Composite 实现，两个输入都是二维时它调的就是 `tensor1.mm(tensor2)`（`aten/src/ATen/native/LinearAlgebra.cpp` 的 `_matmul_impl`）。
 
@@ -869,9 +881,8 @@ Composite 实现用已有算子表达新算子的语义。它的收益是所有�
 Tensor softmax(const Tensor& input_, const int64_t dim_,
                std::optional<ScalarType> dtype) {
   auto result = [&]() {
-    NoNamesGuard guard;
-    if (input_.is_cuda() && input_.scalar_type() == ScalarType::Half
-        && dtype == ScalarType::Float){
+    if ((input_.is_cuda() || input_.is_xpu())
+        && input_.scalar_type() == ScalarType::Half && dtype == ScalarType::Float){
         return at::_softmax(input_, dim_, true);
     } else {
         Tensor converted = dtype.has_value() ? input_.toType(dtype.value()) : input_;
@@ -879,7 +890,6 @@ Tensor softmax(const Tensor& input_, const int64_t dim_,
         return at::_softmax(converted, dim_, false);
     }
   }();
-  namedinference::propagate_names(result, input_);
   return result;
 }
 ```
@@ -1039,9 +1049,9 @@ ADInplaceOrView 里的 AD 是 automatic differentiation（自动微分）的缩�
 
 ### 2. 合并 DispatchKeySet
 
-Dispatcher 收集所有输入 Tensor 的 DispatchKey，并合并当前线程的全局状态（是否在 tracing、是否有 Python Dispatch 模式、是否在 `inference_mode` 中），得到本次调用的 **DispatchKeySet**。它由四个集合经三步位运算得到（`DispatchKeyExtractor.h` 的 `computeDispatchKeySet`）：
+Dispatcher 收集所有输入 Tensor 的 DispatchKey，并合并当前线程的全局状态（是否在 tracing、是否有 Python Dispatch 模式、是否在 `inference_mode` 中），得到本次调用的 **DispatchKeySet**。它由四个集合经三步位运算得到（`DispatchKeyExtractor.h` 的 `getDispatchKeySetFromRawDispatchKeySet`）：
 
-```text title='computeDispatchKeySet 的三步'
+```text title='DispatchKeySet 的三步合并'
 本次调用的 DispatchKeySet
     = ((各输入 KeySet 的 OR  |  TLS included)  -  TLS excluded)  &  这个算子的非 fallthrough 掩码
 ```
@@ -1140,10 +1150,10 @@ flowchart TB
 at::Tensor add_Tensor(c10::DispatchKeySet ks, const at::Tensor& self,
                       const at::Tensor& other, const at::Scalar& alpha) {
   // !ref wrap-local
-  std::shared_ptr<AddBackward0> grad_fn;
+  c10::intrusive_ptr<AddBackward0> grad_fn;
   if (compute_requires_grad(self, other)) {
     // !ref wrap-new +2
-    grad_fn = std::shared_ptr<AddBackward0>(new AddBackward0(), deleteNode);
+    grad_fn = c10::make_intrusive<AddBackward0>();
     grad_fn->set_next_edges(collect_next_edges(self, other));
     grad_fn->alpha = alpha;
   }
@@ -1274,7 +1284,7 @@ return std::move(op.outputs_[0]);
 - [`op.impl`](#be-impl)：在 meta 配置好的遍历方案上启动 Kernel，把结果写进 `op.outputs_[0]`。
 - [`return`](#be-ret)：把输出 Tensor 移出来返回。
 
-Meta 槽位上登记的函数没有 `op.impl` 这一句，其余相同。
+Codegen 给 Meta 槽位生成的函数没有 `op.impl` 这一句，其余相同（`add.Tensor` 的 Meta 槽位是手写的 `add_Tensor_meta`，见[第四章](#1-实现入口被注册的那个函数)）。
 
 ### 2. meta：TensorIterator 定出遍历方案
 
@@ -1360,7 +1370,7 @@ Table: add 的 impl 函数在 CPU 与 CUDA 上启动 Kernel 的方式
 | 直接 Kernel | 自己划分 grid 和 block，手写 launch；同样是排进 Stream 后返回 | 不会 | [第四章「直接 Kernel」](#4-直接-kernel_softmax-在-cuda-上) |
 | 厂商库 | 准备好参数调库函数，Kernel 由库 launch | 不会 | [第四章「厂商库」](#5-厂商库mm-调用-cublas) |
 | Composite | 调用子算子 | 会，每个子算子至少一次 | [第四章「Composite」](#6-composite用组合代替重写) |
-| Meta | 只跑 meta 函数，返回只有元数据的 Tensor | 不会 | [第四章「Meta 实现」](#7-meta-实现为什么也要写) |
+| Meta | 只推导元数据，返回没有数据的 Tensor | 不会 | [第四章「Meta 实现」](#7-meta-实现为什么也要写) |
 
 Table: 另外四种写法的实现在运行时的行为
 
@@ -1405,7 +1415,7 @@ with torch.device("meta"):
 print(z.shape)         # torch.Size([2, 3])
 ```
 
-这次调用最后落到 Meta 槽位。`add.Tensor` 在这一格登记的是只跑 meta 函数的实现（[第四章「实现入口」](#1-实现入口被注册的那个函数)的 `TORCH_META_FUNC2(add, Tensor)`）：它按两个输入的 shape 和 dtype 算出广播后的输出 shape `(2, 3)` 和 dtype，构造一个只有元数据、没有数据的 Tensor 返回。不进入 TensorIterator 的遍历，不 launch Kernel。
+这次调用最后落到 Meta 槽位。`add.Tensor` 在这一格登记的是手写的 `add_Tensor_meta`（[第四章「实现入口」](#1-实现入口被注册的那个函数)）：它按两个输入的 shape 和 dtype 算出广播后的输出 shape `(2, 3)` 和 dtype，构造一个只有元数据、没有数据的 Tensor 返回。没有遍历，不 launch Kernel。
 
 这是大模型结构分析和编译器图捕获能在没有 GPU 的机器上进行的原因：几十 GB 的模型在 meta device 上只占元数据的内存，每个算子仍然走完整的分发路径，shape 推断的结果和真实执行一致。
 
@@ -1465,7 +1475,7 @@ flowchart TB
 | CUDA + `inference_mode` | `{CUDA}` | Autograd Key 被 TLS excluded 剔除，直接 `at::native::add` → TensorIterator → CUDA Kernel |
 | CPU，输入都不需梯度 | `{AutogradCPU, CPU}` | Autograd 包装发现没有输入 `requires_grad`，不记录，再分发 → TensorIterator → 向量化 CPU Kernel |
 | Meta | `{AutogradMeta, Meta}` | Autograd 包装不记录，再分发 → `add_meta` → 只推断元数据，无 Kernel |
-| 自定义后端未注册 `add` | `{AutogradPrivateUse1, PrivateUse1}` | Autograd 包装后再分发到 PrivateUse1 → fallback 或 `NotImplementedError`（第十章） |
+| 自定义后端未注册 `add` | `{AutogradPrivateUse1, PrivateUse1}` | Autograd 包装后再分发到 PrivateUse1 → 自动生成的默认实现 → 再调 `add.out`，在它的 PrivateUse1 上 fallback 或 `NotImplementedError`（第十章） |
 
 Table: 不同上下文下的 DispatchKeySet 与路径
 
@@ -1481,11 +1491,11 @@ Table: 不同上下文下的 DispatchKeySet 与路径
 
 ## 十、新硬件怎样接进算子系统：PrivateUse1
 
-[第九章「换一个上下文」](#3-换一个上下文)的最后一行是一块自定义后端：`x`、`y` 的 KeySet 是 `{AutogradPrivateUse1, PrivateUse1}`，`add` 在 PrivateUse1 上没有注册，结果是 fallback 或 `NotImplementedError`。这一章把这一行展开：同一行 `z = x + y`，`x`、`y` 放在一块 PyTorch 源码里没有的加速卡上。
+[第九章「换一个上下文」](#3-换一个上下文)的最后一行是一块自定义后端：`x`、`y` 的 KeySet 是 `{AutogradPrivateUse1, PrivateUse1}`，`add` 在 PrivateUse1 上没有注册 kernel，走到 `add.out` 时回退或报 `NotImplementedError`。这一章把这一行展开：同一行 `z = x + y`，`x`、`y` 放在一块 PyTorch 源码里没有的加速卡上。
 
 > **一块 PyTorch 源码里没有的加速卡，要往哪些表里登记什么，`x + y` 才能在它上面跑？缺的算子又怎么办？[^q1]**
 
-贯穿本章的例子是 PyTorch v2.10.0 源码树里的参考后端 OpenReg（`test/cpp_extensions/open_registration_extension/torch_openreg/`）。它自带一个用 CPU 内存模拟「像 CUDA 一样的设备」的小运行时库 `libopenreg`，目的不是算得快，而是按真实加速卡的方式把接入的每条路径都走一遍，并在 PyTorch 的 CI 里测住。装好它之后：
+贯穿本章的例子是 PyTorch v2.16.0 源码树里的参考后端 OpenReg（`test/cpp_extensions/open_registration_extension/torch_openreg/`）。它自带一个用 CPU 内存模拟「像 CUDA 一样的设备」的小运行时库 `libopenreg`，目的不是算得快，而是按真实加速卡的方式把接入的每条路径都走一遍，并在 PyTorch 的 CI 里测住。装好它之后：
 
 ```python title="本章的例子：x + y 放到 OpenReg 设备上"
 import torch                         # 装了 torch_openreg 包，import torch 时自动加载它
@@ -1502,10 +1512,10 @@ z = x + y
 |---|---|---|---|
 | NVIDIA GPU | `cuda` | CUDA | 树内 `aten/src/ATen/native/cuda/` 等，编进 `libtorch_cuda` |
 | AMD GPU（[ROCm](# "tip: Radeon Open Compute，AMD 的 GPU 软件栈，对应 NVIDIA 的 CUDA") 构建） | `cuda` | CUDA | 同一份 CUDA 源码经 hipify 改写成 [HIP](# "tip: AMD 的类 CUDA 编程接口，ROCm 用它") 后编译，注册在 CUDA Key 上 |
-| Intel GPU | `xpu` | XPU | 树内 Key：`native_functions.yaml` 里有 21 条 `XPU:` 条目（如 `mm.out` 的 `XPU: mm_out_xpu`），其余 kernel 在 torch-xpu-ops 仓库，构建时按 `third_party/xpu.txt` 记的 commit 拉下来一起编译 |
+| Intel GPU | `xpu` | XPU | 树内 Key：`native_functions.yaml` 里约 800 条声明写了 XPU 的实现。`mm` 这类调 oneDNN 的在树内 `aten/src/ATen/native/mkldnn/xpu/`，其余 kernel 在 torch-xpu-ops 仓库，构建时按 `third_party/xpu.txt` 记的版本（v2.16.0 是分支 `release/2.16`）拉下来一起编译 |
 | 新加速卡 | 改名后的名字，如 `openreg` | PrivateUse1 | 设备扩展包里，`import` 时注册 |
 
-Table: 几种硬件拿到后端 Key 的方式（PyTorch v2.10.0）
+Table: 几种硬件拿到后端 Key 的方式（PyTorch v2.16.0）
 
 **说明**：
 
@@ -1531,15 +1541,18 @@ Table: 几种硬件拿到后端 Key 的方式（PyTorch v2.10.0）
 | ^^ | 按 [stub](# "tip: DispatchStub：ATen 里按设备类型存函数指针的小表。abs 这类 TensorIterator 算子的通用实现最后调 abs_stub(device_type, iter)，设备扩展只填这一个指针就能复用外层的类型提升和输出分配") 写的内置算子 | `REGISTER_PRIVATEUSE1_DISPATCH(abs_stub, &wrapper_abs_stub)` | `abs_stub` 里 PrivateUse1 的函数指针 |
 | Python 前端 | `torch.openreg` 模块 | `torch._register_device_module("openreg", torch_openreg.openreg)` | `torch` 模块的属性 |
 | ^^ | `Tensor.openreg()`、`Tensor.is_openreg`、`Module.openreg()` 等 | `torch.utils.generate_methods_for_privateuse1_backend(for_storage=True)` | 打到 `torch.Tensor`、`nn.Module`、`TypedStorage` 等类上 |
+| 分布式 | 通信后端 `occl` | `torch.distributed.Backend.register_backend("occl", …, devices=["openreg"])` | `Backend` 类的登记表 |
+| 编译 | Dynamo 的设备接口与一个只整理图的编译后端（[第 6 节](#6-与-torchcompile-的设备接口)） | `torch_openreg/compiler.py` 里的 `register_interface_for_device`、`register_backend` | `torch._dynamo` 的登记表 |
 | 自动加载 | `import torch` 时导入扩展 | `setup.py` 里 entry point 组 `torch.backends` | 包的安装元数据 |
 
-Table: OpenReg 在 import 时登记的内容（PyTorch v2.10.0）
+Table: OpenReg 在 import 时登记的内容（PyTorch v2.16.0）
 
-Python 侧的三行在 `torch_openreg/__init__.py`：
+Python 侧的登记在 `torch_openreg/__init__.py`：
 
-```python title="torch_openreg/__init__.py：Python 侧的登记（v2.10.0，节选）"
+```python title="torch_openreg/__init__.py：Python 侧的登记（v2.16.0，节选）"
 # !ref pu1-so
 import torch_openreg._C
+import torch_openreg.compiler
 import torch_openreg.openreg
 
 # !ref pu1-rename
@@ -1547,6 +1560,7 @@ torch.utils.rename_privateuse1_backend("openreg")
 torch._register_device_module("openreg", torch_openreg.openreg)
 # !ref pu1-methods
 torch.utils.generate_methods_for_privateuse1_backend(for_storage=True)
+# ...（torch.distributed 可用时登记通信后端 occl）
 
 
 def _autoload():
@@ -1560,13 +1574,13 @@ def _autoload():
 - [改名与注册模块](#pu1-rename)之后，`torch.openreg.device_count()`、`torch.openreg.set_device()` 这类调用转到 `torch_openreg.openreg` 里的同名函数，autocast、随机数种子等通用代码也按名字到这个模块里找函数；
 - [生成便捷方法](#pu1-methods)是给 `torch.Tensor`、`nn.Module` 等类打上 `openreg()`、`is_openreg` 这些属性，本质是 `self.to(device="openreg:N")` 的包装；`for_storage` 默认是 `False`，OpenReg 显式打开。
 
-最后一行的 `_autoload` 是空函数，作用是让 `setup.py` 能把它登记成 entry point。`import torch` 的末尾（`torch/__init__.py`）会遍历 `torch.backends` 组里的所有 entry point，逐个 `load()` 并调用；`load()` 导入 `torch_openreg` 包，上面的登记就全部发生了。所以用户代码里不用写 `import torch_openreg`。环境变量 `TORCH_DEVICE_BACKEND_AUTOLOAD` 默认是 `"1"`；某个扩展加载失败时抛 `RuntimeError`，整个 `import torch` 跟着失败，错误信息里提示用 `TORCH_DEVICE_BACKEND_AUTOLOAD=0` 关掉自动加载。
+最后一行的 `_autoload` 是空函数，作用是让 `setup.py` 能把它登记成 entry point。`import torch` 接近末尾处（`torch/__init__.py`）会遍历 `torch.backends` 组里的所有 entry point，逐个 `load()` 并调用；`load()` 导入 `torch_openreg` 包，上面的登记就全部发生了。所以用户代码里不用写 `import torch_openreg`。环境变量 `TORCH_DEVICE_BACKEND_AUTOLOAD` 默认是 `"1"`；某个扩展加载失败时抛 `RuntimeError`，整个 `import torch` 跟着失败，错误信息里提示用 `TORCH_DEVICE_BACKEND_AUTOLOAD=0` 关掉自动加载。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 540}}}%%
 %% 图：import torch 时设备扩展的加载顺序：entry point 导入扩展包，静态初始化写 c10 与 Dispatcher 的登记表，Python 代码再改名、注册模块
 flowchart TB
-    IT["<b>import torch</b><br/>• 加载 libtorch，树内算子填好 CPU / CUDA 等列<br/>• 末尾调 _import_device_backends()"]
+    IT["<b>import torch</b><br/>• 加载 libtorch，树内算子填好 CPU / CUDA 等列<br/>• 接近末尾处调 _import_device_backends()"]
     EP["<b>遍历 entry point 组 torch.backends</b><br/>torch_openreg = torch_openreg:_autoload"]
     SO["<b>导入 torch_openreg._C：静态初始化</b><br/>• C10_REGISTER_GUARD_IMPL → Guard 登记表<br/>• REGISTER_ALLOCATOR → 分配器登记表<br/>• RegisterPrivateUse1HooksInterface → 钩子<br/>• TORCH_LIBRARY_IMPL(aten, PrivateUse1) → 各算子的 PrivateUse1 槽位<br/>• TORCH_LIBRARY_IMPL(_, PrivateUse1) → backend fallback"]
     PY["<b>执行 torch_openreg/__init__.py</b><br/>• rename_privateuse1_backend(&quot;openreg&quot;)<br/>• _register_device_module<br/>• generate_methods_for_privateuse1_backend"]
@@ -1584,7 +1598,7 @@ flowchart TB
 **说明**：
 
 - **两个数组的下标是 `DeviceType`，不是 DispatchKey**：`DeviceType::PrivateUse1` 的值是 20，CPU 是 0、CUDA 是 1、XPU 是 12。ROCm 构建里 `HIPGuardImplMasqueradingAsCUDA` 写进的是下标 1 那一格，这就是「借用 CUDA」在数据结构上的样子。
-- **槽位里的东西有三种来源**：`empty.memory_format`、`view`、`_copy_from` 是 OpenReg 直接注册的 kernel；`_to_copy` 在树内有 `CompositeExplicitAutograd` 实现，别名 Key 展开时就把 PrivateUse1 这一格填上了，设备扩展什么也不用做；`add.Tensor` 两样都没有，这一格复制的是 `backendFallbackKernels_` 里的 `wrapper_cpu_fallback`。
+- **槽位里的东西有三种来源**：`empty.memory_format`、`view`、`_copy_from` 是 OpenReg 直接注册的 kernel；`_to_copy`、`add.Tensor` 的格子是别名 Key 展开时填上的，设备扩展什么也不用做：前者是树内写的 `CompositeExplicitAutograd` 实现，后者是 Codegen 自动生成的 `CompositeExplicitAutogradNonFunctional` 实现，它不算数值，只负责分配输出、再调 `add.out`；`add.out` 两样都没有，这一格复制的是 `backendFallbackKernels_` 里的 `wrapper_cpu_fallback`。
 - **`sub.Tensor` 是单个算子的回退**：OpenReg 用 `m.impl("sub.Tensor", ...)` 把同一个回退函数注册成 `sub.Tensor` 自己的 kernel，效果相同，来源算「直接注册」。
 
 > [!NOTE] Java 经验参照：JDBC 驱动的自动加载
@@ -1594,7 +1608,7 @@ flowchart TB
 
 算子 kernel 之外，PyTorch 的通用代码还要能在这块卡上切换当前设备、分配内存、管理 stream 和 event。这些操作 PyTorch 不知道怎么做，只知道去 `device_guard_impl_registry[DeviceType]` 和 `allocator_array[DeviceType]` 里取一个实现来调用。最小算子集合里的 `empty.memory_format` 把这两张表都用上了：
 
-```cpp title="torch_openreg/csrc/aten/native/Minimal.cpp：empty_memory_format（v2.10.0，节选）"
+```cpp title="torch_openreg/csrc/aten/native/Minimal.cpp：empty_memory_format（v2.16.0，节选）"
 at::Tensor empty_memory_format(
     c10::IntArrayRef size,
     std::optional<c10::ScalarType> dtype_opt,
@@ -1629,9 +1643,9 @@ at::Tensor empty_memory_format(
 
 ### 4. 最小算子集合：只管内存，不做计算
 
-PyTorch v2.10.0 的接入文档（`docs/source/accelerator/operators.md`）说内置算子「超过 3500 个（含变体）」，建议新设备先实现一个最小集合，其余的先靠回退。OpenReg 的 `OpenRegMinimal.cpp` 注册的正是这个集合：
+PyTorch v2.16.0 的接入文档（`docs/source/accelerator/operators.md`）说内置算子「超过 3500 个（含变体）」，建议新设备先实现一个最小集合，其余的先靠回退。OpenReg 的 `OpenRegMinimal.cpp` 注册的正是这个集合：
 
-```cpp title="torch_openreg/csrc/aten/OpenRegMinimal.cpp：最小算子集合与全局回退（v2.10.0，节选）"
+```cpp title="torch_openreg/csrc/aten/OpenRegMinimal.cpp：最小算子集合与全局回退（v2.16.0，节选）"
 TORCH_LIBRARY_IMPL(aten, PrivateUse1, m) {
   m.impl("empty.memory_format", wrapper_empty_memory_format);
   m.impl("empty_strided", wrapper_empty_strided);
@@ -1641,6 +1655,8 @@ TORCH_LIBRARY_IMPL(aten, PrivateUse1, m) {
   m.impl("_copy_from", wrapper__copy_from);
   m.impl("_copy_from_and_resize", wrapper__copy_from_and_resize);
   m.impl("_local_scalar_dense", wrapper__local_scalar_densor);
+  m.impl("_has_compatible_shallow_copy_type",
+         wrapper_has_compatible_shallow_copy_type);
   m.impl("set_.source_Tensor", wrapper_set_source_Tensor_);
   m.impl("set_.source_Storage", wrapper_set_source_Storage_);
   m.impl("set_.source_Storage_storage_offset",
@@ -1661,11 +1677,12 @@ TORCH_LIBRARY_IMPL(_, PrivateUse1, m) {
 | `resize_` | 原地改形状，容量不够时重新分配 |
 | `_copy_from`、`_copy_from_and_resize` | 跨设备拷贝，`Tensor.copy_` 与 `.to()` 的底层 |
 | `_local_scalar_dense` | `.item()` 的底层，把一个元素取回 CPU |
+| `_has_compatible_shallow_copy_type` | 回答「能不能让一个张量直接换用另一个张量的元数据和存储」，给 `x.data = y` 这类赋值用；OpenReg 固定返回 `true` |
 | `set_.source_Tensor`、`set_.source_Storage`、`set_.source_Storage_storage_offset` | 让张量改指另一块存储 |
 
-Table: PrivateUse1 设备的最小算子集合（PyTorch v2.10.0）
+Table: PrivateUse1 设备的最小算子集合（PyTorch v2.16.0）
 
-**这 12 个算子管的都是「内存在哪、怎么搬、怎么看」，没有一个做计算；计算全部交给最后那个回退。**
+**这 13 个算子管的都是「内存在哪、怎么搬、怎么看」，没有一个做计算；计算全部交给最后那个回退。**
 
 拿例子的第一行 `torch.randn(2, 3).to("openreg")` 看它们怎样被用到：
 
@@ -1686,13 +1703,13 @@ Table: PrivateUse1 设备的最小算子集合（PyTorch v2.10.0）
 flowchart TB
     S["<b>算子 X 的 PrivateUse1 槽位</b><br/>每次有库注册或注销时重算"]
     A{"X 在 PrivateUse1 上<br/>有直接注册吗"}
-    B{"X 有 CompositeExplicitAutograd<br/>实现吗"}
+    B{"X 有 CompositeExplicitAutograd<br/>（含 NonFunctional）实现吗"}
     C{"X 有 CompositeImplicitAutograd<br/>实现吗"}
     F{"PrivateUse1 有<br/>backend fallback 吗"}
     K["<b>设备 kernel</b><br/>• 如 empty.memory_format、view<br/>• 在卡上算"]
-    E["<b>树内的组合实现</b><br/>• 如 _to_copy、copy_<br/>• 内部调更小的 ATen 算子，各自再分发"]
-    D["<b>拆成更小的算子</b><br/>• 如 rms_norm<br/>• 在 Autograd 那一格就已经展开"]
-    P["<b>回退函数</b><br/>• OpenReg：wrapper_cpu_fallback<br/>• 如 add.Tensor"]
+    E["<b>树内的默认实现</b><br/>• 手写的，如 _to_copy、copy_<br/>• Codegen 自动生成的，如 add.Tensor：分配输出，再调 add.out<br/>• 内部调的 ATen 算子各自再分发"]
+    D["<b>拆成更小的算子</b><br/>• 如 rms_norm<br/>• 普通状态下在 Autograd 那一格就已经展开"]
+    P["<b>回退函数</b><br/>• OpenReg：wrapper_cpu_fallback<br/>• 如 add.out"]
     N["<b>报错</b><br/>NotImplementedError：Could not run … with arguments from the 'openreg' backend"]
     S --> A
     A -- "有" --> K
@@ -1708,12 +1725,12 @@ flowchart TB
 **说明**：
 
 - **顺序来自 `OperatorEntry::computeDispatchTableEntryWithDebug`**：直接注册 → `CompositeExplicitAutogradNonFunctional` / `CompositeExplicitAutograd` → `CompositeImplicitAutograd` → backend fallback → 报错。图里把前两种别名 Key 合成了一格。
-- **`CompositeImplicitAutograd` 的算子到不了 PrivateUse1 这一格**：它的实现同时填进 Autograd 各槽位，在 AutogradPrivateUse1 那一格就展开了。以 `rms_norm` 为例：它展开后调 `_fused_rms_norm`；`_fused_rms_norm` 在 CUDA、MPS 上有专用 kernel，在 PrivateUse1 上没有，于是按自己的 `CompositeImplicitAutograd: rms_norm_composite` 再展开成 `pow`、`mean`、`add_`、`rsqrt`、`mul`，这些小算子在 OpenReg 上又各自落到回退。
-- **`add.Tensor` 走回退**：它在 `native_functions.yaml` 里只有 `structured_delegate: add.out`，Codegen 只为 CPU、CUDA、MPS、Meta 等树内后端生成 kernel，没有别名 Key 的实现，所以 PrivateUse1 那一格复制的是 backend fallback。
+- **`CompositeImplicitAutograd` 的算子在普通状态和 `no_grad` 下走不到 PrivateUse1 这一格**：它的实现同时填进 Autograd 各槽位，在 AutogradPrivateUse1 那一格就展开了。`inference_mode` 下 Autograd Key 被排除，直接取 PrivateUse1 这一格，里面填的是同一个函数，结果一样。以 `rms_norm` 为例：它展开后调 `_fused_rms_norm`；`_fused_rms_norm` 在 CUDA、MPS、XPU 上有专用 kernel，在 PrivateUse1 上没有，于是按自己的 `CompositeImplicitAutograd: rms_norm_composite` 再展开成 `pow`、`mean`、`add_`、`rsqrt`、`mul`，这些小算子在 OpenReg 上又各自落到回退。
+- **`add.Tensor` 不直接走回退，回退的是 `add.out`**：`add.Tensor` 在 `native_functions.yaml` 里写着 `structured_delegate: add.out`，Codegen 除了给 CPU、CUDA 等树内后端生成 kernel，还给它生成一份注册在 `CompositeExplicitAutogradNonFunctional` 上的默认实现（`torchgen/dest/register_dispatch_key.py`），展开时填进了 PrivateUse1 这一格。默认实现先跑 meta 函数定出 shape 和 dtype，用 `empty` 在设备上分配输出 `out`，再调 `at::add_outf(x, y, 1, out)`。Codegen 不为 `add.out` 生成默认实现，它的 PrivateUse1 格子里才是 backend fallback。所有带 `structured_delegate` 的算子（`mul.Tensor`、`mm` 等）都是这样。
 
 OpenReg 的回退函数先查一张黑名单，名单里的算子直接报错，其余的交给 PyTorch 提供的 `at::native::cpu_fallback`（`aten/src/ATen/native/CPUFallback.cpp`）：
 
-```cpp title="torch_openreg/csrc/aten/native/Minimal.cpp：带黑名单的回退（v2.10.0）"
+```cpp title="torch_openreg/csrc/aten/native/Minimal.cpp：带黑名单的回退（v2.16.0）"
 void cpu_fallback(const c10::OperatorHandle& op, torch::jit::Stack* stack) {
   static const std::unordered_set<c10::OperatorName> cpu_fallback_blocklist = {
       c10::OperatorName("aten::abs", ""),
@@ -1735,7 +1752,7 @@ void cpu_fallback(const c10::OperatorHandle& op, torch::jit::Stack* stack) {
 
 回退函数的签名是 `(const OperatorHandle&, Stack*)`，正是[第七章](#5-boxed--unboxed-调用约定)的 boxed 约定：它不知道自己会被哪个算子调用，参数都在一个 `IValue` 栈上，靠 `op.schema()` 知道每个位置是什么类型。`at::native::cpu_fallback` 对这个栈做四步：
 
-```cpp title="aten/src/ATen/native/CPUFallback.cpp：cpu_fallback 的四步（v2.10.0，节选）"
+```cpp title="aten/src/ATen/native/CPUFallback.cpp：cpu_fallback 的四步（v2.16.0，节选）"
 void cpu_fallback(const c10::OperatorHandle& op, torch::jit::Stack* stack,
                   bool error_on_views, c10::DispatchKey cpu_dispatch_key) {
   auto& schema_args = op.schema().arguments();
@@ -1767,7 +1784,8 @@ void cpu_fallback(const c10::OperatorHandle& op, torch::jit::Stack* stack,
 
   // !ref fb-step4
   // Step 4: Convert any CPU output tensors back to the original input device.
-  //   (*stack)[returns_begin + idx] = returns[idx].toTensor().to(*tgt_device);
+  //   返回值是 Tensor(a!)：(*stack)[returns_begin + idx] = c10::IValue(tensor_args[i]);
+  //   否则：(*stack)[returns_begin + idx] = returns[idx].toTensor().to(*tgt_device);
 }
 ```
 
@@ -1775,21 +1793,22 @@ void cpu_fallback(const c10::OperatorHandle& op, torch::jit::Stack* stack,
 
 - [第一步](#fb-step1)把栈上每个张量参数[拷到 CPU](#fb-tocpu)，换下栈上原来的设备张量；参数里有 `Device` 的，记下目标设备、把它改成 CPU。结果的设备默认取第一个张量参数的设备；
 - [第二步](#fb-step2)用只含 CPU Key 的 KeySet 对同一个算子再分发一次，跑的是 CPU kernel，结果留在栈上；
-- [第三步](#fb-step3)处理会改输入的算子（Schema 里带 `Tensor(a!)` 的，如 `add_`）：CPU 上的副本被改了，要用 `_copy_from_and_resize` 写回原来的设备张量；
-- [第四步](#fb-step4)把 CPU 结果用 `.to(tgt_device)` 拷回设备，换下栈上的返回值。
+- [第三步](#fb-step3)处理会改输入的算子（Schema 里带 `Tensor(a!)` 的，如 `add.out` 的 `out`、`add_` 的 `self`）：CPU 上的副本被改了，要用 `_copy_from_and_resize` 写回原来的设备张量；
+- [第四步](#fb-step4)换下栈上的返回值。返回值就是某个 `Tensor(a!)` 参数时，第三步已经写回，直接把原来的设备张量放回栈，不再拷贝；否则把 CPU 结果用 `.to(tgt_device)` 拷回设备。
 
-下图是 `z = x + y` 在回退前后栈上的样子，`x_cpu`、`y_cpu` 指两个输入在 CPU 上的副本：
+`z = x + y` 进到回退函数的是 `add.out`，栈上有四项：`x`、`y`、`alpha`，和默认实现刚在设备上分配好的 `out`。下图是这个栈在回退前后的样子，`x_cpu`、`y_cpu`、`out_cpu` 指三个张量在 CPU 上的副本：
 
-![cpu_fallback 前后的 IValue 栈：设备上的 x、y 拷到 CPU，CPU kernel 算出结果，再拷回设备](/img/in-post/pytorch-dispatcher-cpu-fallback-stack.svg)
+![cpu_fallback 前后的 IValue 栈：设备上的 x、y、out 拷到 CPU，CPU kernel 写进 out 的副本，再写回设备上的 out](/img/in-post/pytorch-dispatcher-cpu-fallback-stack.svg)
 
 **说明**：
 
-- **一次 `add` 多出三次跨设备拷贝**：两次设备 → 主机（`x`、`y` 各 24 字节，2×3 个 float32），一次主机 → 设备（结果），外加 CPU 上三个临时张量的分配。这三次拷贝走的都是最小集合里的 `_copy_from`；
+- **一次 `add` 多出四次跨设备拷贝**：三次设备 → 主机（`x`、`y`、`out` 各 24 字节，2×3 个 float32），一次主机 → 设备（结果 24 字节），外加 CPU 上三个临时张量的分配。`out` 这时还没写入，拷下来的内容没有用，但回退函数不知道这一点，张量参数一律先拷。下行走最小集合里的 `_copy_from`，写回走 `_copy_from_and_resize`；
+- **`x - y` 是三次**：OpenReg 把回退直接注册在 `sub.Tensor` 上，进回退时栈上没有 `out`，只有两次下行，结果在第四步用 `.to()` 拷回；
 - **拷贝打断异步**：设备上的算子通常只是排进 stream 就返回，拷回 CPU 却要等 `x`、`y` 真的算完，设备和主机在这里同步一次；
-- **代价随数据量放大**：如果回退的是 16 个 token 的输入（16×4096）乘一个 4096×4096 bf16 权重的 `mm`，每次调用光权重就要拷 32 MiB 回主机，按 PCIe 4.0 x16 单向理论带宽 32 GB/s 约 1 ms；在卡上算，这个 `mm` 主要花在把权重从显存读一遍，按 2 TB/s 的显存带宽约 17 µs（两个数都是按带宽的估算，不含 CPU 计算）；
+- **代价随数据量放大**：如果回退的是 16 个 token 的输入（16×4096）乘一个 4096×4096 bf16 权重的 `mm`，每次调用光权重就要拷 32 MiB 回主机，按 PCIe 4.0 x16 单向理论带宽 32 GB/s 约 1 ms；在卡上算，这个 `mm` 主要花在把权重从显存读一遍，按 2 TB/s 的显存带宽约 17 µs（两个数都是按带宽的估算，不含 CPU 计算）。`mm` 回退的也是 `mm.out`，输出同样多拷一趟，16×4096 个 bf16 只有 128 KiB，相对权重可以忽略；
 - **视图算子不能回退**：视图要和原张量共用同一块存储，CPU 上建出来的结果做不到。`cpu_fallback` 遇到 Schema 里返回 `Tensor(a)` 的视图算子时，按参数 `error_on_views` 报错或告警（`TORCH_WARN`），然后照常拷回，得到的是一份拷贝而不是视图。这就是最小集合里必须有 `view`、`as_strided`、`_reshape_alias` 的原因。
 
-**回退让一块新卡在只写了 12 个算子时就能把整个模型跑通，代价是每个回退算子多出一来一回的拷贝和一次同步；它是先跑通、再按 Profiler 里回退的热点逐个补 kernel 的起点，不是终点。** 回退要不要静默发生，PyTorch 交给设备扩展决定：
+**回退让一块新卡在只写了 13 个算子时就能把整个模型跑通，代价是每个回退算子多出一来一回的拷贝和一次同步；它是先跑通、再按 Profiler 里回退的热点逐个补 kernel 的起点，不是终点。** 回退要不要静默发生，PyTorch 交给设备扩展决定：
 
 | 写法 | 注册方式 | 效果 |
 |---|---|---|
@@ -1800,15 +1819,16 @@ void cpu_fallback(const c10::OperatorHandle& op, torch::jit::Stack* stack,
 Table: PrivateUse1 设备的三种回退写法
 
 > [!TIP] 练习：看 PrivateUse1 槽位里填的是什么
-> 在装好 PyTorch v2.10.0 的环境里进入 `test/cpp_extensions/open_registration_extension/torch_openreg/`，执行 `python -m pip install --no-build-isolation -e .`，然后运行下面的脚本。`_dispatch_dump_table` 打印 `computeDispatchTableEntryWithDebug` 对每个 Key 的计算结果，方括号里是来源：`kernel` 是直接注册，`default backend kernel` 是 `CompositeExplicitAutograd` 一类展开来的，`backend fallback` 是回退。对照上面的流程图，看 `PrivateUse1` 一行在三个算子上各是哪种来源。
+> 在装好 PyTorch v2.16.0 的环境里进入 `test/cpp_extensions/open_registration_extension/torch_openreg/`，执行 `python -m pip install --no-build-isolation -e .`，然后运行下面的脚本。`_dispatch_dump_table` 打印 `computeDispatchTableEntryWithDebug` 对每个 Key 的计算结果，方括号里是来源：`kernel` 是直接注册，`default backend kernel` 是 `CompositeExplicitAutograd`、`CompositeExplicitAutogradNonFunctional` 展开来的，`backend fallback` 是回退。对照上面的流程图，看 `PrivateUse1` 一行在四个算子上各是哪种来源，尤其是 `add.Tensor` 和 `add.out` 的差别。
 
-```python title="练习：打印三个算子的 PrivateUse1 槽位来源"
+```python title="练习：打印四个算子的 PrivateUse1 槽位来源"
 import torch
 
-for name in ["aten::empty.memory_format", "aten::_to_copy", "aten::add.Tensor"]:
+for name in ["aten::empty.memory_format", "aten::_to_copy",
+             "aten::add.Tensor", "aten::add.out"]:
     print(name)
     for line in torch._C._dispatch_dump_table(name).splitlines():
-        if "PrivateUse1" in line:
+        if line.startswith("PrivateUse1:"):
             print("   ", line)
 
 x = torch.randn(2, 3).to("openreg")
@@ -1826,9 +1846,13 @@ print((x + y).device)
 | Dynamo | `torch._dynamo.device_interface.register_interface_for_device(device, DeviceInterface 子类)` | 追踪和生成的代码在运行时查询、切换当前设备和 stream，同步设备，读设备属性 |
 | Inductor | `torch._inductor.codegen.common.register_backend_for_device(device, Scheduling, PythonWrapperCodegen, CppWrapperCodegen, …)` | 这块卡上的 kernel 怎样生成（Scheduling），以及调用这些 kernel 的外层代码怎样生成（wrapper codegen） |
 
-Table: 新设备接入 torch.compile 的两处登记（PyTorch v2.10.0）
+Table: 新设备接入 torch.compile 的两处登记（PyTorch v2.16.0）
 
-对 PrivateUse1 设备，Inductor 初始化后端时（`init_backend_registration`）还会尝试从 `torch.<设备名>` 模块里取名为 `Scheduling`、`PythonWrapperCodegen`、`CppWrapperCodegen` 的属性，三个都有就自动注册。v2.10.0 的 OpenReg 只覆盖 Eager 路径，编译接入的例子在 `test/inductor/test_extension_backend.py`：它把 PrivateUse1 改名为 `extension_device`，用 `register_backend_for_device` 注册一套基于 C++ 代码生成的 Scheduling 和 wrapper，再对 `a * b + c` 调 `torch.compile`。没有这两处登记，`torch.compile` 在这块卡上走不通，模型只能以 Eager 方式运行。
+**说明**：
+
+- **Inductor 的登记可以推迟到第一次编译**：Inductor 初始化后端时（`init_backend_registration`）先看 `torch.<设备名>` 模块里有没有 `_inductor_backend_init` 函数，有就调它，由它自己调 `register_backend_for_device`，这样不编译的用户在 `import torch` 时不用付加载代码生成器的时间；没有这个函数，再取名为 `Scheduling`、`PythonWrapperCodegen`、`CppWrapperCodegen` 的三个属性，都有就自动注册；
+- **OpenReg 只做了 Dynamo 这一半**：`torch_openreg/compiler.py` 登记了 `DeviceInterface`，另外用 `register_backend` 注册了名为 `openreg` 的编译后端。`torch.compile(model, backend="openreg")` 能捕获图，但这个后端只清理死代码、把图原样交回去，图里的算子仍然逐个走 Dispatcher，缺的照样回退 CPU；
+- **Inductor 那一半的例子在 `test/inductor/test_extension_backend.py`**：它把 PrivateUse1 改名为 `extension_device`，用 `register_backend_for_device` 注册一套基于 C++ 代码生成的 Scheduling 和 wrapper，再对 `a * b + c` 调 `torch.compile`。没有这一处登记，默认的 `backend="inductor"` 不会为这块卡生成 kernel。
 
 ## 十一、本文小结
 
@@ -1926,9 +1950,9 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   三次：`x`、`y` 各 4096 字节从设备拷到主机，CPU kernel 算出结果后再把 4096 字节拷回设备（`add.Tensor` 的 PrivateUse1 槽位既没有直接注册也没有 Composite 实现，复制的是 backend fallback）。视图要和原张量共用同一块设备存储，回退在 CPU 上建出的结果只能拷回去，成了一份拷贝而不是视图，所以 `view`、`as_strided` 必须由设备扩展自己实现。
+   四次：三次下行、一次上行，每次 4096 字节。`add.Tensor` 的 PrivateUse1 槽位是 Codegen 自动生成的默认实现，它在设备上分配好 `out`，再调 `add.out`；`add.out` 既没有直接注册也没有别名 Key 的实现，槽位里复制的是 backend fallback。回退把 `x`、`y`、`out` 三个张量参数都拷到主机，CPU kernel 把结果写进 `out` 的副本，再写回设备上的 `out`。视图要和原张量共用同一块设备存储，回退在 CPU 上建出的结果只能拷回去，成了一份拷贝而不是视图，所以 `view`、`as_strided` 必须由设备扩展自己实现。
 
    </details>
 
 [^q0]: 是 **Dispatcher**，依据一张按算子组织的注册表（Operator Table）。开发态：`native_functions.yaml` 定义算子的 Schema 与 `dispatch` 字段，实现写在 `ATen/native/`，Codegen 生成注册代码、C++ 入口与 Python 绑定，全部登进 Operator Table——每个算子一个 `OperatorEntry`，按 DispatchKey 存 `KernelFunction`（[第二](#二开发态1定义算子)至[五章](#五开发态横向机制codegen)）。运行态：`torch.add(x, y)` → Python 绑定解析参数 → `at::add` → `Dispatcher::call` 从参数 Tensor 的 `DispatchKeySet`（后端 key 加 Autograd、ADInplaceOrView 等功能 key，和 `requires_grad` 无关）加上 TLS 里的 include / exclude、掩掉 fallthrough 后取最高优先级的 key 查表——Autograd 先命中，记录 `grad_fn` 后把自己排除再重新分发，落到 CPU / CUDA 上的实现；autocast、Functionalize、Python 子类拦截都是这条链上的一个 key（[第六](#六运行态1入口)至[九章](#九串起来add-的完整路径)）。所以一次算子调用实际经过一串按优先级排列的层，每层做完自己的事再交给下一层。
-[^q1]: 新卡用预留的后端 Key PrivateUse1，设备扩展包（OpenReg 就是 PyTorch v2.10.0 里的参考实现）经 entry point 组 `torch.backends` 在 `import torch` 时被自动加载，往几张进程级登记表里写东西：`rename_privateuse1_backend` 给 PrivateUse1 起设备名；`C10_REGISTER_GUARD_IMPL` 和 `REGISTER_ALLOCATOR` 把设备切换、stream / event 与内存分配器写进按 `DeviceType` 下标的数组（PrivateUse1 是 20）；`TORCH_LIBRARY_IMPL(aten, PrivateUse1, m)` 填 12 个只管内存的最小算子（`empty.memory_format`、`empty_strided`、`as_strided`、`view`、`_reshape_alias`、`resize_`、`_copy_from`、`_copy_from_and_resize`、`_local_scalar_dense` 与三个 `set_`）；`TORCH_LIBRARY_IMPL(_, PrivateUse1, m)` 的 `m.fallback` 注册回退。缺的算子：槽位依次取直接注册、Composite 实现、backend fallback；`cpu_fallback` 把张量参数拷到 CPU、跑 CPU kernel、把结果拷回，`x + y` 因此多出三次跨设备拷贝和一次同步；视图算子不能回退。`torch.compile` 还要另行登记 Dynamo 的 `DeviceInterface` 与 Inductor 的 `register_backend_for_device`。详见[第十章](#十新硬件怎样接进算子系统privateuse1)。
+[^q1]: 新卡用预留的后端 Key PrivateUse1，设备扩展包（OpenReg 就是 PyTorch v2.16.0 里的参考实现）经 entry point 组 `torch.backends` 在 `import torch` 时被自动加载，往几张进程级登记表里写东西：`rename_privateuse1_backend` 给 PrivateUse1 起设备名；`C10_REGISTER_GUARD_IMPL` 和 `REGISTER_ALLOCATOR` 把设备切换、stream / event 与内存分配器写进按 `DeviceType` 下标的数组（PrivateUse1 是 20）；`TORCH_LIBRARY_IMPL(aten, PrivateUse1, m)` 填 13 个只管内存的最小算子（`empty.memory_format`、`empty_strided`、`as_strided`、`view`、`_reshape_alias`、`resize_`、`_copy_from`、`_copy_from_and_resize`、`_local_scalar_dense`、`_has_compatible_shallow_copy_type` 与三个 `set_`）；`TORCH_LIBRARY_IMPL(_, PrivateUse1, m)` 的 `m.fallback` 注册回退。缺的算子：槽位依次取直接注册、别名 Key 的实现、backend fallback；`x + y` 先走 `add.Tensor` 自动生成的默认实现，到 `add.out` 才回退。`cpu_fallback` 把张量参数（连同 `out`）拷到 CPU、跑 CPU kernel、把结果拷回，因此多出三次下行、一次上行共四次跨设备拷贝和一次同步；视图算子不能回退。`torch.compile` 还要另行登记 Dynamo 的 `DeviceInterface` 与 Inductor 的 `register_backend_for_device`。详见[第十章](#十新硬件怎样接进算子系统privateuse1)。

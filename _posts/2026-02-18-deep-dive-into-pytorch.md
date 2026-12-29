@@ -4,9 +4,10 @@ title: PyTorch 深度实践：从 Tensor 到深度学习运行时（总纲）
 subtitle: Deep Dive into PyTorch, from Tensor to Deep Learning Runtime
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-11-17
+updated: 2026-12-29
 ---
 
+> **更新 @2026-12-29**：本系列的 PyTorch 源码引用与行为以 v2.16.0 为准。
 
 ## 总览：PyTorch 在系统里负责哪一段
 
@@ -107,10 +108,10 @@ PyTorch 的用户入口主要是 Python，但它的执行能力来自多个层�
 %% 图：PyTorch 从 Python API 到硬件的层次
 flowchart TB
     A["Python API"] --> B["Python Binding"]
-    B --> C["Operator Schema"]
+    B --> C["ATen 算子接口"]
     C --> D["Dispatcher"]
-    D --> E["ATen"]
-    E --> F["CPU / CUDA / Meta Kernel"]
+    D -->|"第一次查表"| E["Autograd 包装：记录求导关系"]
+    E -->|"再次分发"| F["CPU / CUDA / Meta Kernel"]
     F --> G["底层数学库与硬件"]
 ```
 
@@ -198,7 +199,7 @@ flowchart TB
 
 Table: 三条相互交织的线索：抽象线、执行线、工程线
 
-这条主线按**职责层**推进，而不是按源码目录。PyTorch 的源码按库分层是 `torch/`（Python）→ `torch/csrc/`（绑定、Autograd 引擎、c10d）→ `aten/src/ATen/`（Dispatcher、算子）→ `c10/`（TensorImpl、Device、Allocator），两种分层并不重合：[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)讲的 Tensor 元数据在源码上住在最底层的 c10，却是用户最先接触、其余一切所依赖的抽象，所以放在最前面。[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)会给出一张"组件 → 源码位置 → 职责层 → 展开篇"的对照表；从《Tensor 与内存布局》到《分布式 PyTorch》的八篇，小结各附一张"本篇涉及的源码位置"表，把该篇讨论的机制落到具体文件；[《PyTorch 的工程体系》](/pytorch-engineering-system.html)的仓库地图则给出完整目录。读者可以随时在职责层和源码层两个坐标系之间切换。
+这条主线按**职责层**推进，而不是按源码目录。PyTorch 的源码按库分层是 `torch/`（Python）→ `torch/csrc/`（绑定、Autograd 引擎、c10d）→ `aten/src/ATen/`（Dispatcher、算子）→ `c10/`（TensorImpl、Device、Allocator），两种分层并不重合：[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)讲的 Tensor 元数据在源码上住在最底层的 c10，却是用户最先接触、其余一切所依赖的抽象，所以放在最前面。[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)会给出一张"组件 → 源码位置 → 职责层 → 展开篇"的对照表；从《Tensor 与内存布局》到《分布式 PyTorch》的九篇，小结各附一张"本篇涉及的源码位置"表，把该篇讨论的机制落到具体文件；[《PyTorch 的工程体系》](/pytorch-engineering-system.html)的仓库地图则给出完整目录。读者可以随时在职责层和源码层两个坐标系之间切换。
 
 把上面几条线索、源码坐标和后文"贯穿全系列的实践线"合在一起，十一篇文章可以汇总成一张表：
 
@@ -214,7 +215,7 @@ Table: 三条相互交织的线索：抽象线、执行线、工程线
 | 8 | [编译执行与图优化](/pytorch-compilation-and-graph-optimization.html) | 抽象线：Compiler | `torch/_dynamo/` `torch/_functorch/` `torch/_inductor/` `torch/fx/` | 一个带 shape 分支的小函数，跟踪其四次调用 |
 | 9 | [性能优化与调试](/pytorch-performance-optimization-and-debugging.html) | 工程线：Profiling；执行线：Kernel → Hardware | `torch/profiler/` `c10/cuda/` `torch/cuda/` | 一个 Transformer block 的训练 step：基线 → 采集 → 归类 → 处方 → 优化报告 |
 | 10 | [分布式 PyTorch](/pytorch-distributed-training.html) | 工程线：Distributed | `torch/csrc/distributed/` `torch/distributed/` | 同一个 Transformer block 从 8 卡扩到 4 机 32 卡，算清显存与通信账 |
-| 11 | [PyTorch 的工程体系](/pytorch-engineering-system.html) | 工程线：Testing → Build | `test/` `torch/testing/` `tools/` `.github/` | 把 `myops` 项目走完构建、正确性、性能、CI、发布、兼容七关 |
+| 11 | [PyTorch 的工程体系](/pytorch-engineering-system.html) | 工程线：Testing → Build | `test/` `torch/testing/` `tools/` `.github/` | 把 `myops` 项目走完构建、正确性、性能、CI、发布、兼容、跟随演进七关 |
 
 Table: 十一篇的标题、线索、源码目录与实践落点
 
@@ -254,12 +255,14 @@ Table: 十一篇的标题、线索、源码目录与实践落点
 %% 图：torch.add 的典型调用路径
 flowchart TB
     A["Python API"] --> B["Python Binding"]
-    B --> C["Operator Schema"]
+    B --> C["ATen 算子接口：at::add"]
     C --> D["Dispatcher"]
-    D --> E["ATen Operator"]
-    E --> F["CPU / CUDA Kernel"]
+    D -->|"第一次查表"| E["Autograd 包装：记录求导关系"]
+    E -->|"再次分发"| F["CPU / CUDA Kernel"]
     F --> G["Hardware"]
 ```
+
+图里没有 Operator Schema：它是 `at::add` 这个接口的契约（参数、默认值、返回值），不是调用要经过的一站。ATen 在这条路径上出现两次：调用入口 `at::add` 在 Dispatcher 之前，CPU / CUDA 的实现在 Dispatcher 之后。
 
 这是一条概念路径，不意味着所有算子、所有版本都经过完全相同的源码调用栈。后续文章会分别展开其中的关键层次。
 
@@ -545,10 +548,10 @@ def f(x, weight, bias):
 
 内部结构为：
 
-- 8.1 度量与工具地图：异步执行模型、Benchmark 方法、Profiler 与 Nsight
-- 8.2 时间维度：五类瓶颈及各自的判断依据与处方
-- 8.3 空间维度：显存的构成、Caching Allocator、碎片、峰值、泄漏与时空互换
-- 8.4 完整案例：一个 Transformer block 的训练 step
+- 第二至四章，度量：异步执行模型、Benchmark 方法、Profiler 与 Nsight
+- 第五至七章，时间维度：五类瓶颈及各自的判断依据与处方
+- 第八章，空间维度：显存的构成、Caching Allocator、碎片、峰值、泄漏与时空互换
+- 第九章，完整案例：一个 Transformer block 的训练 step
 
 这一篇会覆盖：
 
@@ -618,13 +621,13 @@ Table: 《分布式 PyTorch》的三层结构
 
 - 为什么需要通信？通信发生在 step 的哪个时刻？
 - 每种策略的显存和通信量怎么自己算出来？
-- 为什么 FSDP 比 DDP 多 50% 通信量？为什么 TP 只能在节点内做？
+- 为什么按元素数算 FSDP 比 DDP 多 50% 通信量？为什么 TP 只能在节点内做？
 - 什么时候该从数据并行换到模型并行，多种并行怎么组合？
 - 为什么增加 GPU 数量不一定带来线性加速？
 
 ### 11. PyTorch 的工程体系：一次改动如何安全地到达用户
 
-前九篇描述的都是一个已经存在、并且正确运行的系统。这一篇换一个问题：**它是怎么做到一直正确、一直可用的？**
+前十篇描述的都是一个已经存在、并且正确运行的系统。这一篇换一个问题：**它是怎么做到一直正确、一直可用的？**
 
 > **一个框架的工程体系，就是一次改动从写下到进入用户生产环境所经过的全部关卡，以及每个关卡守住什么。**
 
@@ -655,7 +658,7 @@ Table: 一次改动的生命周期与关卡
 
 ## 贯穿全系列的实践线
 
-为了避免每一篇都停留在孤立的 `Foo`、`Bar` 和玩具代码上，系列用两条实践线把机制落到代码上。它们不追求重新实现 PyTorch，而是通过受控的简化实验和一个持续演进的例子，理解 PyTorch 的关键机制。
+为了避免每一篇都停留在孤立的 `Foo`、`Bar` 和玩具代码上，系列用两条实践线把机制落到代码上。它们不追求重新实现 PyTorch，而是通过受控的简化实验和几个贯穿的例子，理解 PyTorch 的关键机制。
 
 ### 第一条：用简化实现理解机制
 
@@ -668,11 +671,11 @@ Table: 一次改动的生命周期与关卡
 
 Table: 前半段的两个最小实现
 
-### 第二条：贯穿后半段的两个例子
+### 第二条：贯穿后半段的三个例子
 
-后半段用两个持续演进的例子代替零散的代码片段。
+后半段用三个例子代替零散的代码片段。
 
-一个是刻意简单的自定义算子：
+第一个是刻意简单的自定义算子：
 
 ```text title="scale_shift 算子的定义"
 scale_shift(x, alpha, beta) = alpha * x + beta
@@ -681,19 +684,19 @@ scale_shift(x, alpha, beta) = alpha * x + beta
 | 篇 | 任务 | 内容 |
 |---|---|---|
 | [《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html) | 实现它 | Python 契约 → C++ CPU → CUDA → Autograd 与 Meta，接入 Dispatcher |
-| [《PyTorch 的工程体系》](/pytorch-engineering-system.html) | 发布它 | 把它所在的 myops 项目走完构建、正确性、性能、CI、发布、兼容七关 |
+| [《PyTorch 的工程体系》](/pytorch-engineering-system.html) | 发布它 | 把它所在的 myops 项目走完构建、正确性、性能、CI、发布、兼容、跟随演进七关 |
 
 Table: 围绕 scale_shift 算子的两篇：实现它与发布它
 
-另一个是一段真实的训练负载：
+第二个是一个带 shape 分支的小函数 `f`，只在《编译执行与图优化》里用；第三个是一段真实的训练负载——一个 Transformer block 的训练 step，从单卡优化一直扩到多机：
 
 | 篇 | 对象 | 做什么 |
 |---|---|---|
-| [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html) | 一个带 shape 分支的小函数 | 跟踪它的四次调用，看编译器前端、中端、后端和运行时各做了什么 |
+| [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html) | 带 shape 分支的小函数 `f` | 跟踪它的四次调用，看编译器前端、中端、后端和运行时各做了什么 |
 | [《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html) | 一个 Transformer block | 以它的训练 step 为对象，走完基线 → 采集 → 归类 → 处方 → 优化报告 |
 | [《分布式 PyTorch》](/pytorch-distributed-training.html) | 同一个 Transformer block | 从 8 卡扩到 4 机 32 卡，逐步换并行策略，算清每一步的显存与通信账 |
 
-Table: 后半段以真实训练负载为对象的三篇
+Table: 小函数 f 与 Transformer block 各用在哪一篇
 
 [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)、[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)和[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)没有独立的实践项目：前两篇用同一个小模型，逐项看它的登记表、训练循环和中断恢复，后者以原生算子 `add` 的完整路径作为源码阅读的样例。
 
@@ -749,7 +752,14 @@ Table: 各 PyTorch 主题同步补充的数学
 
 ### 版本基线
 
-正文以 **PyTorch 2.x（2.4 及之后）** 为基线。系列的重点是机制而不是可复现的基准数据，所以不逐篇给出实验环境；正文中涉及某个版本才引入或行为发生变化的 API（例如 `torch.library.custom_op`、FSDP2 的 `fully_shard`、`torch.load` 的 `weights_only` 默认值）时，会在使用处随文标注版本。文中出现的延迟、带宽、利用率等数字除明确标注硬件规格外均为示意，用于说明数量级与比例关系。
+正文的源码链接、源码摘录和对行为的描述（默认值、签名、报错文字等）以 **PyTorch v2.16.0** 为准。正文中涉及某个版本才引入或行为发生变化的 API（例如 `torch.library.custom_op`、FSDP2 的 `fully_shard`、`torch.load` 的 `weights_only` 默认值）时，会在使用处随文标注版本。
+
+vLLM 等推理类系列用的是 PyTorch v2.14.0，因为 vLLM v0.35.0 搭配的就是这一版；本系列讲 PyTorch 本身，用最新的稳定版。
+
+文中的数字和输出分两类：
+
+- **程序输出**（Tensor 的值、shape、stride、报错文字等）是实际运行的结果。运行时用的 PyTorch 不全是 v2.16.0，涉及的行为对照 v2.16.0 源码核对过；
+- **延迟、吞吐、利用率**是示意：[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)和[《分布式 PyTorch》](/pytorch-distributed-training.html)的案例用它们说明数量级与比例关系，不是某台机器上的实测，读者应在自己的硬件上重新测量。明确标注为硬件规格的带宽、算力等不在此列。
 
 PyTorch 的以下部分变化较快：
 
@@ -825,5 +835,5 @@ loss.backward()
 这正是从后端工程师走向 AI-Infra 工程师时，PyTorch 最值得深入学习的部分。
 
 [^q0]: 靠分层：**Tensor**（数据 + 形状 / 步幅 / dtype / 设备 / 生命周期，Python 对象是 C++ `TensorImpl` 的句柄）表达数据；每个算子经 **Dispatcher** 按 Tensor 的 DispatchKeySet 选实现——Autograd key 上先记录 `grad_fn` 建图（**可求导**），再落到 CPU / CUDA / 第三方后端的 kernel（**可扩展**：新算子注册到同一张表，新硬件走 PrivateUse1）；**编译**（Dynamo 捕获整图 → AOTAutograd 拆前后向 → Inductor 生成融合 kernel）把逐算子分发整体换掉（**可优化**）；**分布式**对参数、梯度、优化器状态、激活、数据五类状态各做复制或分片，用集合通信在 stream 上与计算重叠（**可分布式**）。四种能力能叠加，因为都建立在同一个算子系统之上。
-[^q1]: Python 的 `torch.add` 是 codegen 生成的 C++ 绑定（`torch/csrc/autograd/generated/python_torch_functions*.cpp`）：解析参数 → 调 `at::add` → 进入 **Dispatcher**，用两个输入 Tensor 的 DispatchKeySet 取最高优先级的 key：先到 Autograd key 的包装（`VariableType::add`），若需要求导就创建 `AddBackward0` 节点、记录输入 → 重新分发到后端 key（CPU / CUDA）→ `TensorIterator` 处理广播、类型提升、内存布局 → 调用对应 kernel（CPU 向量化循环或 CUDA `elementwise_kernel`）→ 结果 Tensor 带着 `grad_fn` 返回 Python。[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)沿这条路径逐层读源码。
+[^q1]: Python 的 `torch.add` 是 codegen 生成的 C++ 绑定（`torch/csrc/autograd/generated/python_torch_functions*.cpp`）：解析参数 → 调 `at::add` → 进入 **Dispatcher**，用两个输入 Tensor 的 DispatchKeySet 取最高优先级的 key：先到 Autograd key 的包装（codegen 生成的 `VariableType::add_Tensor`），若需要求导就创建 `AddBackward0` 节点、记下梯度要传给两个输入各自的哪个反向节点 → 重新分发到后端 key（CPU / CUDA）→ `TensorIterator` 处理广播、类型提升、内存布局 → 调用对应 kernel（CPU 向量化循环，或由 `gpu_kernel` 提交的 CUDA 逐元素 kernel）→ 结果 Tensor 带着 `grad_fn` 返回 Python。[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)沿这条路径逐层读源码。
 [^q2]: 前向时每个需要求导的算子在 Dispatcher 的 Autograd 层记录一个 `Node`（`grad_fn`），保存反向需要的输入 / 输出，节点之间通过 `next_functions` 连成一张以输出为根的有向无环图；`loss.backward()` 从根节点出发，按拓扑序（引擎维护每个节点的依赖计数，就绪的入队、多设备多线程执行）对每个节点调用它的 `apply`——把上游传来的梯度乘上本算子的局部 Jacobian（链式法则的一步）——再把结果分发给下游节点，叶子 Tensor 的梯度累加进 `.grad`。因为图是在前向执行时**动态**记录的，每次 forward 建一张新图，Python 的 `if` / `for` 直接决定图长什么样，用完即释放。

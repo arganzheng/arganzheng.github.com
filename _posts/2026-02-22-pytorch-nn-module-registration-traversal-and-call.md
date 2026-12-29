@@ -5,8 +5,10 @@ title: "PyTorch 深度实践（04）：nn.Module——登记、遍历与调用"
 subtitle: "nn.Module: Registration, Traversal and the Call Protocol"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-02
+updated: 2026-12-29
 ---
+
+> **更新 @2026-12-29**：本文的 PyTorch 源码引用与行为以 v2.16.0 为准。
 
 [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)讲的是一次前向怎样记成计算图、`backward()` 怎样把梯度写回 leaf Tensor。真实的模型有成百上千个这样的 leaf Tensor，分散在层层嵌套的对象里。写模型的人只是把它们赋成属性，之后却可以用一行代码把它们全部交给优化器、全部搬到 GPU、全部存成文件。
 
@@ -117,7 +119,7 @@ Optimizer、DataLoader、训练循环、混合精度和 checkpoint 在[《训练
 
 ### 1. `Module.__init__` 建了什么
 
-`Net.__init__` 的第一行是 `super().__init__()`。它在实例上建了一批空的容器，其中三个字典是后面所有机制的基础（源码：[`Module.__init__`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L482)）：
+`Net.__init__` 的第一行是 `super().__init__()`。它在实例上建了一批空的容器，其中三个字典是后面所有机制的基础（源码：[`Module.__init__`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/module.py#L482)）：
 
 ```python title='Module.__init__ 的核心几行'
 super().__setattr__("training", True)
@@ -245,7 +247,7 @@ Table: Net 对象的组成部分和它们放在哪里
 
 **说明**：
 
-- **结构是静态的，数据流是动态的**。前六行是 `__init__` 执行完就定下来的，存在实例里，可以遍历、保存、迁移。最后一行是代码：数据按什么顺序经过哪些子模块，要到 `forward` 被调用时才决定，每次调用可以不同。
+- **结构是静态的，数据流是动态的**。前四行是 `__init__` 执行完就定下来的，存在实例里，可以遍历、保存、迁移；`training` 和 hook 也存在实例里，但随时可以改（`eval()` 改前者，`register_*_hook` 改后者）。最后一行是代码：数据按什么顺序经过哪些子模块，要到 `forward` 被调用时才决定，每次调用可以不同。
 - **`forward` 里用到的不全在 Module 树上**。`Block.forward` 里的 `torch.relu` 和残差的 `x + ...` 是直接调用的 Tensor 运算，没有参数，也不是子模块，树上没有它们。`print(net)` 和 `named_modules()` 列出的是结构，看不出这条旁路。
 - **Module 树不是计算图**。梯度记录开着时，每次前向 Autograd 另外记一张计算图，记的是这一次实际执行了哪些运算；它在 `backward()` 之后释放，下一次前向重新建（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)）。Module 树从构造到销毁一直在。
 - **device 和 dtype 不是 Module 的属性**。它们是每个 Tensor 自己的属性，Module 上没有一个字段记着「我在哪个设备上」。`.to()` 是把树上登记过的每个 Tensor 逐个转过去（[第四章第 3 节](#3-tohalfdouble_apply-对两张表的不同做法)）。
@@ -256,7 +258,7 @@ Table: Net 对象的组成部分和它们放在哪里
 
 ### 1. 赋值时：`__setattr__` 的判断顺序
 
-Python 里 `self.fc = value` 会调用 `type(self).__setattr__(self, "fc", value)`。`nn.Module` 重写了这个方法，按值的类型决定把它放到哪里（源码：[`Module.__setattr__`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L1969)）：
+Python 里 `self.fc = value` 会调用 `type(self).__setattr__(self, "fc", value)`。`nn.Module` 重写了这个方法，按值的类型决定把它放到哪里（源码：[`Module.__setattr__`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/module.py#L1981)）：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -309,7 +311,7 @@ flowchart TB
 
 ### 2. 取值时：`__getattr__` 去哪里找
 
-`embed` 不在 `__dict__` 里，`net.embed` 却能取到。Python 读属性时先做普通查找（实例的 `__dict__`、类和父类），找不到才调用 `__getattr__`。`nn.Module` 的 `__getattr__` 依次查三张表（源码：[`Module.__getattr__`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L1952)）：
+`embed` 不在 `__dict__` 里，`net.embed` 却能取到。Python 读属性时先做普通查找（实例的 `__dict__`、类和父类），找不到才调用 `__getattr__`。`nn.Module` 的 `__getattr__` 依次查三张表（源码：[`Module.__getattr__`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/module.py#L1964)）：
 
 ```python title='Module.__getattr__（省略了表不存在时的判断）'
 def __getattr__(self, name):
@@ -420,7 +422,7 @@ def named_modules(self, memo=None, prefix=""):
             yield from module.named_modules(memo, submodule_prefix)
 ```
 
-（源码：[`Module.named_modules`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L2829)）
+（源码：[`Module.named_modules`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/module.py#L2850)）
 
 它先交出自己，再按 `_modules` 里的顺序对每个子模块递归，是一次先序深度优先遍历。`Net` 走出来的顺序：
 
@@ -459,7 +461,7 @@ flowchart TB
 
 ### 2. `parameters()`：每个节点的 `_parameters` 加上路径前缀
 
-`named_parameters` 调用 `_named_members`，对 `named_modules` 交出的每个节点，取它自己的 `_parameters`，把节点的名字加在前面（源码：[`Module._named_members`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L2642)）：
+`named_parameters` 调用 `_named_members`，对 `named_modules` 交出的每个节点，取它自己的 `_parameters`，把节点的名字加在前面（源码：[`Module._named_members`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/module.py#L2655)）：
 
 ```python title='Module._named_members 的核心'
 memo = set()
@@ -502,7 +504,7 @@ head.bias (3,)
 
 ### 3. `.to()`、`.half()`、`.double()`：`_apply` 对两张表的不同做法
 
-`.to(device)`、`.cuda()`、`.half()`、`.double()` 都是把一个「Tensor → Tensor」的函数 `fn` 交给 `_apply`。`_apply` 先对子模块递归，再处理自己的两张表（源码：[`Module._apply`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L930)）：
+`.to(device)`、`.cuda()`、`.half()`、`.double()` 都是把一个「Tensor → Tensor」的函数 `fn` 交给 `_apply`。`_apply` 先对子模块递归，再处理自己的两张表（源码：[`Module._apply`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/module.py#L930)）：
 
 ```python title='Module._apply 的骨架（默认配置下走到的分支）'
 def _apply(self, fn):
@@ -544,7 +546,7 @@ True
 - **普通 Tensor 属性不在两张表里，`_apply` 碰不到它**。这就是第二章里 `scale` 停在 `float32` 的原因。
 - 「Parameter 对象不换」是默认行为。`torch.__future__.set_overwrite_module_params_on_conversion(True)` 之后，`_apply` 会新建 Parameter 放回表里，先建的优化器手里就是旧对象了。习惯上先 `model.to(device)` 再构造优化器，两种配置下都不会出问题。
 - `fn` 改的是 dtype 或 device，不改形状和数值含义。`net.half()` 之后 243 个参数占的字节数减半，名字和结构都不变。
-- **改 dtype 时只动浮点 Tensor**。`.half()`、`.to(torch.float16)` 交给 `_apply` 的函数里有一个判断：只有浮点或复数 Tensor 才转 dtype，整数 Tensor 只跟着换设备（源码：[`Module.to` 里的 `convert`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L1358-L1371)）。`BatchNorm1d` 的计数器 `num_batches_tracked` 是 int64，`net.half()` 之后仍是 int64：
+- **改 dtype 时只动浮点 Tensor**。`.half()`、`.to(torch.float16)` 交给 `_apply` 的函数里有一个判断：只有浮点或复数 Tensor 才转 dtype，整数 Tensor 只跟着换设备（源码：[`Module.to` 里的 `convert`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/module.py#L1366-L1379)）。`BatchNorm1d` 的计数器 `num_batches_tracked` 是 int64，`net.half()` 之后仍是 int64：
 
   ```python title='half() 不改整数 Buffer'
   bn = Net().half().blocks[0].bn
@@ -570,7 +572,7 @@ def eval(self):
     return self.train(False)
 ```
 
-（源码：[`Module.train`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L2878)）
+（源码：[`Module.train`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/module.py#L2899)）
 
 它做的事只有一件：把树上每个节点的 `training` 改成同一个值。真正改变行为的是读这个值的模块：
 
@@ -599,8 +601,8 @@ flowchart TB
 
 | 模块 | 读 `self.training` 的地方 | `training=True` | `training=False` |
 |---|---|---|---|
-| `Dropout` | [`F.dropout(input, self.p, self.training, self.inplace)`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/dropout.py#L73) | 每个元素以概率 p 置 0，其余除以 1 − p | 原样返回 |
-| `BatchNorm1d` | [`_BatchNorm.forward`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/batchnorm.py#L160) | 用这个 batch 的均值方差归一化<br/>更新 `running_mean`、`running_var`<br/>`num_batches_tracked` 加 1 | 用 `running_mean`、`running_var` 归一化<br/>三个 Buffer 都不变 |
+| `Dropout` | [`F.dropout(input, self.p, self.training, self.inplace)`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/dropout.py#L73) | 每个元素以概率 p 置 0，其余除以 1 − p | 原样返回 |
+| `BatchNorm1d` | [`_BatchNorm.forward`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/batchnorm.py#L176) | 用这个 batch 的均值方差归一化<br/>更新 `running_mean`、`running_var`<br/>`num_batches_tracked` 加 1 | 用 `running_mean`、`running_var` 归一化<br/>三个 Buffer 都不变 |
 
 Table: Net 里读 training 标志的两个模块
 
@@ -620,6 +622,7 @@ tensor([1., 1., 1., 1., 1., 1., 1., 1.])
 对整个 `Net`，同一个输入连续算两次：
 
 ```python title='train 与 eval 下各算两次'
+net = Net()                   # 上一节把 net 转成了 float64，这里新建一个
 x = torch.randn(16, 4)
 bn = net.blocks[0].bn
 net.train(); a = net(x); b = net(x)
@@ -654,7 +657,7 @@ Table: train / eval 与梯度模式的六种组合
 
 ### 1. 怎样拍平
 
-`state_dict()` 也是一次遍历。每个节点把自己的 `_parameters` 和 `_buffers` 写进同一个字典，键是「节点的路径 + 表里的名字」（源码：[`Module._save_to_state_dict`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L2141)）：
+`state_dict()` 也是一次遍历。每个节点把自己的 `_parameters` 和 `_buffers` 写进同一个字典，键是「节点的路径 + 表里的名字」（源码：[`Module._save_to_state_dict`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/module.py#L2153)）：
 
 ```python title='Module._save_to_state_dict 的核心'
 for name, param in self._parameters.items():
@@ -665,7 +668,7 @@ for name, buf in self._buffers.items():
         destination[prefix + name] = buf.detach()
 ```
 
-`state_dict()` 对每个子模块递归调用自己，调用时把「到这个子模块为止的路径」作为 `prefix` 传下去（源码：[`Module.state_dict`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L2192)）。以第一个 `Block` 里 BatchNorm 的 `running_mean` 为例，它的键是这样一层层拼出来的：
+`state_dict()` 对每个子模块递归调用自己，调用时把「到这个子模块为止的路径」作为 `prefix` 传下去（源码：[`Module.state_dict`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/module.py#L2204)）。以第一个 `Block` 里 BatchNorm 的 `running_mean` 为例，它的键是这样一层层拼出来的：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -765,6 +768,8 @@ False True False
 加载是反过来的过程：先用代码构造出一个结构相同的模型，再把字典里的值按键拷进它的参数和 Buffer。`strict=True`（默认）要求键完全一致。用 `Net` 的字典加载到层数不同的模型上：
 
 ```python title='键不一致时'
+from pprint import pprint
+
 sd = Net(n_blocks=2).state_dict()
 r = Net(n_blocks=1).load_state_dict(sd, strict=False)
 pprint(r.unexpected_keys, width=80, compact=True)
@@ -786,7 +791,7 @@ RuntimeError: Error(s) in loading state_dict for Net:
 **说明**：
 
 - **`unexpected_keys`**：字典里有、模型里没有的键。这些值被丢掉。
-- **`missing_keys`**：模型里有、字典里没有的键。这些参数保持构造时的随机初始值。
+- **`missing_keys`**：模型里有、字典里没有的键。这些参数保持构造时的随机初始值。上面 `blocks.2.bn` 只列出两个 Buffer，没有 `num_batches_tracked`，不是漏了：字典里没有 `blocks.2.bn` 的版本记录，`BatchNorm` 就按没有这一项的旧格式处理，加载前自己补上（源码：[`_NormBase._load_from_state_dict`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/batchnorm.py#L127-L138)）。
 - `strict=False` 时两种情况都不报错，只在返回值里列出来。「加载了 checkpoint，效果却像没训练过」多半是这样来的：键名对不上（比如多了一层 `module.` 前缀），所有键都成了 missing，模型其实还是随机初始化的。
 - `strict=False` 只该用在有意只加载一部分的时候，比如换了分类头。用的时候要看返回值。
 - **形状不一致总是报错**，`strict=False` 也不放过：
@@ -795,7 +800,7 @@ RuntimeError: Error(s) in loading state_dict for Net:
   size mismatch for embed.weight: copying a param with shape torch.Size([8, 4]) from checkpoint, the shape in current model is torch.Size([16, 4]).
   ```
 
-键和形状都对上之后，加载做的是**把值拷进模型已有的 Tensor**，不是用字典里的 Tensor 把它们换掉。源码里是 `torch.no_grad()` 下的 `param.copy_(input_param)`（[`Module._load_from_state_dict`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L2343)）：
+键和形状都对上之后，默认（`assign=False`）做的是**把值拷进模型已有的 Tensor**，不是用字典里的 Tensor 把它们换掉。源码里是 `torch.no_grad()` 下的 `param.copy_(input_param)`（[`Module._load_from_state_dict`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/module.py#L2355)）：
 
 ```python title='加载之后 Parameter 还是原来那个对象'
 src, dst = Net(), Net()
@@ -816,6 +821,7 @@ True False
 - 第一行：加载之后 `dst.embed.weight` 还是原来的对象，加载之前建的优化器仍然指向它。
 - 第二行：值与 `src` 的相同，但两边各有各的存储。加载之后继续训练 `dst`，不会改到 `src` 或那个字典。
 - 值是拷进去的，所以**参数留在它原来的设备和 dtype 上**。模型在 GPU 上，字典是 `torch.load(..., map_location="cpu")` 读出来的，加载之后参数仍在 GPU 上。
+- `load_state_dict(sd, assign=True)` 则相反：用字典里的 Tensor 换掉模型里的 Parameter 和 Buffer，设备和 dtype 都跟字典走。Parameter 对象换了，所以优化器要在加载之后再建。
 
 `torch.load` 读文件用的是 pickle，反序列化时可以执行任意代码。PyTorch 2.6 起 `weights_only=True` 是默认值，只允许还原 Tensor、基本容器和明确列入白名单的类型。文件里只有 `state_dict` 时天然满足这个限制。
 
@@ -838,7 +844,7 @@ True False
 
 ### 1. `__call__` 做了什么
 
-`net(x)` 调用的是 `Module.__call__`，它最终调到 `_call_impl`。实例上没有登记任何 hook 时，`_call_impl` 直接调 `self.forward` 并返回；有 hook 时，按下面的顺序执行（源码：[`Module._call_impl`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L1780)）：
+`net(x)` 调用的是 `Module.__call__`，它最终调到 `_call_impl`。实例上没有登记任何 hook 时，`_call_impl` 直接调 `self.forward` 并返回；有 hook 时，按下面的顺序执行（源码：[`Module._call_impl`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/module.py#L1792)）：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -930,7 +936,7 @@ print(len(blk._forward_pre_hooks), len(blk._forward_hooks))
 - 每次调用多一次 Python 函数调用。登记在每一层上的 hook，一次前向就是几十到几百次回调。
 - hook 里把输出存进列表，就多了一个对这个 Tensor 的引用。它如果挂在计算图上，整张图和图里的中间结果都不会释放，显存越积越多。存之前先 `detach()`，不需要留在 GPU 上的再 `.cpu()`。
 - 忘了 `remove()` 的 hook 会一直留在表里，每次前向都执行。
-- `torch.compile` 遇到 hook 可能要中断编译出的图。[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)讲 graph break。
+- 和 `torch.compile` 一起用时：编译前装好、之后不再改的 forward hook 会被一起追踪，不会因此中断编译出的图；backward hook 和装在常用层（如卷积）上的 hook 目前会造成中断（graph break）。编译之后再加或删 hook，默认不会被发现，执行的仍是编译时的版本；要让它重新编译，得设 `torch._dynamo.config.skip_nnmodule_hook_guards = False`，每次调用多一次检查（[官方说明](https://github.com/pytorch/pytorch/blob/v2.16.0/docs/source/user_guide/torch_compiler/torch.compiler_nn_module.md)）。[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)讲 graph break。
 
 ## 七、本文小结
 
@@ -944,12 +950,12 @@ print(len(blk._forward_pre_hooks), len(blk._forward_hooks))
 
 | 路径 | 内容 |
 |---|---|
-| [`torch/nn/modules/module.py`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py) | `Module`：`__init__`、`__setattr__`、`__getattr__`、`register_buffer`、`named_modules`、`_named_members`、`_apply`、`train`、`state_dict`、`load_state_dict`、`_call_impl` |
-| [`torch/nn/parameter.py`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/parameter.py) | `Parameter`、`Buffer` |
-| [`torch/nn/modules/container.py`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/container.py) | `Sequential`、`ModuleList`、`ModuleDict` |
-| [`torch/nn/modules/dropout.py`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/dropout.py)<br/>[`torch/nn/modules/batchnorm.py`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/batchnorm.py) | 读 `self.training` 的两个模块 |
-| [`torch/utils/hooks.py`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/utils/hooks.py) | `RemovableHandle`：`register_*_hook` 返回的句柄 |
-| [`torch/serialization.py`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/serialization.py) | `torch.save` / `torch.load`、`weights_only` 的受限 unpickler |
+| [`torch/nn/modules/module.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/module.py) | `Module`：`__init__`、`__setattr__`、`__getattr__`、`register_buffer`、`named_modules`、`_named_members`、`_apply`、`train`、`state_dict`、`load_state_dict`、`_call_impl` |
+| [`torch/nn/parameter.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/parameter.py) | `Parameter`、`Buffer` |
+| [`torch/nn/modules/container.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/container.py) | `Sequential`、`ModuleList`、`ModuleDict` |
+| [`torch/nn/modules/dropout.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/dropout.py)<br/>[`torch/nn/modules/batchnorm.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/batchnorm.py) | 读 `self.training` 的两个模块 |
+| [`torch/utils/hooks.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/hooks.py) | `RemovableHandle`：`register_*_hook` 返回的句柄 |
+| [`torch/serialization.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/serialization.py) | `torch.save` / `torch.load`、`weights_only` 的受限 unpickler |
 
 Table: 本篇涉及的源码位置
 

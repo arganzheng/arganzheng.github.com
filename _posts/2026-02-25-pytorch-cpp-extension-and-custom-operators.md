@@ -5,10 +5,12 @@ title: "PyTorch 深度实践（07）：C++ 扩展与自定义算子"
 subtitle: "C++ Extensions and Custom Operators in PyTorch"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-11-27
+updated: 2026-12-29
 ---
 
-[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)把算子系统拆成两个维度：开发者在构建时**定义 → 注册 → 实现**，用户在运行时**入口 → 分发 → 执行**，两者通过 Operator Table 交汇。那一篇站在使用者的角度观察原生算子 `add`。
+> **更新 @2026-12-29**：本文的 PyTorch 源码引用与行为以 v2.16.0 为准。
+
+[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)把算子系统拆成两个维度：开发者在构建时**定义 → 注册 → 实现**，用户在运行时**入口 → 分发 → 执行**，两者通过 Operator Table 交汇。那一篇看的是 PyTorch 自带的算子怎样填表、怎样查表，例子是 `add`。
 
 这一篇换到开发者的位置：**自己写一个算子，把它接入 PyTorch 的算子系统**[^q0] 。
 
@@ -115,7 +117,7 @@ flowchart TB
 
 ### 3. 按什么顺序练？——四个阶段
 
-从纯 Python 实现开始，逐步下沉到 C++ CPU、CUDA，最后补上 Autograd 和 Meta。每个阶段都是完整的三步，只是实现所在的层次不同。第五至八章是四个阶段的实践。
+从纯 Python 实现开始，逐步下沉到 C++ CPU、CUDA，最后补上 Autograd 和 Meta。每个阶段往 Operator Table 的同一行里多填几格：阶段一用 Python 定义 Schema 并给出实现；阶段二把定义和 CPU 实现换成 C++；阶段三只加 CUDA 的注册和实现；阶段四补 Autograd 和 Fake。第五至八章是四个阶段的实践。
 
 ### 4. 本文的章节安排
 
@@ -167,7 +169,7 @@ Table: Schema 字符串 `myops::scale_shift(Tensor x, float alpha, float beta) -
 
 **Schema 类型系统**
 
-Schema 有自己的类型名，与 Python 和 C++ 类型是三套不同的写法。写实现函数时必须按这张表对应，否则注册时报错：
+Schema 有自己的类型名，与 Python 和 C++ 类型是三套不同的写法。写实现函数时必须按这张表对应。写错时在两个时机报错：C++ 参数用了不支持的类型（如 `float`、`int`），编译期就失败；类型本身合法但与 Schema 对不上（如 Schema 写 `int`、C++ 写 `double`），加载扩展、执行注册时报错。
 
 | Schema 类型 | Python 侧类型 | C++ 侧类型 | 说明 |
 |---|---|---|---|
@@ -177,7 +179,7 @@ Schema 有自己的类型名，与 Python 和 C++ 类型是三套不同的写法
 | `int` | `int` | `int64_t` | 注意不是 `int` |
 | `float` | `float` | `double` | 注意不是 `float` |
 | `bool` | `bool` | `bool` | |
-| `str` | `str` | `c10::string_view` | |
+| `str` | `str` | `std::string_view` | |
 | `Scalar` | `int` / `float` / `bool` | `const c10::Scalar&` | 可接受多种标量 |
 | `int[]` / `int[2]` | `List[int]` / `Tuple[int, int]` | `at::IntArrayRef` | 固定长度可写 `int[2]` |
 | `ScalarType` | `torch.dtype` | `at::ScalarType` | |
@@ -244,8 +246,8 @@ Table: 自定义算子常用的 DispatchKey
 选错 Key 的典型后果：
 
 - 只注册 CPU：→ 传 CUDA Tensor 时 NotImplementedError
-- 只注册 CompositeExplicitAutograd → 能算，但 backward 报错“没有导数”
-- 注册 CompositeImplicitAutograd 却手写了 Autograd → 两套反向冲突
+- 只注册 CompositeExplicitAutograd → 能算，`backward()` 也不报错，只给一条 UserWarning。实现由可导算子组成时，梯度会沿子算子传回去；实现直接读写内存时，`x.grad` 是 `None`
+- 注册 CompositeImplicitAutograd 却手写了 Autograd → 手写的反向不会被调用，用的仍是子算子的反向
 
 **注册就是往 Operator Table 填槽位**
 
@@ -537,8 +539,8 @@ Table: c10、at、torch 三个命名空间的分工
              -L /usr/local/cuda/lib64
 链接的库     -lc10 -ltorch -ltorch_cpu -ltorch_python
              -lc10_cuda -ltorch_cuda -lcudart
-编译标志     -std=c++17
-             -D_GLIBCXX_USE_CXX11_ABI=<必须与 PyTorch 一致>
+编译标志     -std=c++20
+             -D_GLIBCXX_USE_CXX11_ABI=1  （官方包固定为 1；Linux 上 GCC 的默认值通常也是 1）
              -DTORCH_EXTENSION_NAME=myops
 CUDA 标志    -gencode arch=compute_80,code=sm_80  （目标 GPU 架构）
 ```
@@ -549,7 +551,7 @@ CUDA 标志    -gencode arch=compute_80,code=sm_80  （目标 GPU 架构）
 
 **JIT 编译：`load` 与 `load_inline`**
 
-最适合实验和本文演示的方式。在 Python 中直接指定源文件，首次调用时编译，结果缓存在 `~/.cache/torch_extensions/`：
+最适合实验和本文演示的方式。在 Python 中直接指定源文件，首次调用时编译，结果缓存在 `~/.cache/torch_extensions/`。它用 ninja 驱动编译，没装会报 `RuntimeError: Ninja is required to load C++ extensions`，先执行 `pip install ninja`：
 
 ```python title='JIT 编译：torch.utils.cpp_extension.load'
 from torch.utils.cpp_extension import load
@@ -602,16 +604,19 @@ setup(
 )
 ```
 
-配合一个 Python 包：
+配合这样的目录，`csrc/` 与 `setup.py` 同级：
 
-- **myops/**
-  - __init__.py        import myops._C 触发注册；补 register_autograd / register_fake
-  - _C.so              编译产物
+- **项目根目录**
+  - setup.py
+  - myops/
+    - __init__.py        检查 torch 版本；import myops._C 触发注册；补 register_autograd / register_fake
+    - _autograd.py       反向与 Fake 的三个 Python 函数
+    - _C.*.so            编译产物，安装后才出现
   - csrc/
     - scale_shift.cpp
     - scale_shift_cuda.cu
 
-`pip install .` 或 `python setup.py develop` 完成构建与安装。
+在项目根目录执行 `pip install --no-build-isolation .` 完成构建与安装。`--no-build-isolation` 不能省：pip 默认在一个新建的隔离环境里执行 `setup.py`，那里没有 torch，第一步 `import torch` 就会失败。关掉隔离后用的是当前环境，所以当前环境里要先装好 torch 和 setuptools。
 
 **CMake**
 
@@ -626,10 +631,10 @@ find_package(Python REQUIRED COMPONENTS Development)
 
 add_library(myops SHARED csrc/scale_shift.cpp csrc/scale_shift_cuda.cu)
 target_link_libraries(myops PRIVATE ${TORCH_LIBRARIES} Python::Python)
-target_compile_features(myops PRIVATE cxx_std_17)
+target_compile_features(myops PRIVATE cxx_std_20)
 ```
 
-`find_package(Torch)` 会导入 PyTorch 的头文件路径、库和 ABI 标志。`CMAKE_PREFIX_PATH` 可以通过 `python -c "import torch; print(torch.utils.cmake_prefix_path)"` 获取。
+`find_package(Torch)` 会导入 PyTorch 的头文件路径、库和 C++20 这项标准要求。`CMAKE_PREFIX_PATH` 可以通过 `python -c "import torch; print(torch.utils.cmake_prefix_path)"` 获取。
 
 **三种方式对比**
 
@@ -760,11 +765,12 @@ print(torch.ops.myops.scale_shift(x, 2.0, 1.0))
 | 现象 | 常见原因 | 处理 |
 |---|---|---|
 | `fatal error: torch/library.h: No such file` | 没有通过 `cpp_extension` 构建，头文件路径缺失 | 用 `load` / `CppExtension`，不要手写编译命令 |
-| `undefined symbol: _ZN3c10...` | C++ ABI 不一致，或链接的 PyTorch 版本与运行时不同 | 确认 `_GLIBCXX_USE_CXX11_ABI` 与 `torch._C._GLIBCXX_USE_CXX11_ABI` 一致；重新编译 |
+| `undefined symbol: _ZN3c10...` | 编译时的 PyTorch 版本与运行时不同，或扩展、它依赖的 C++ 库把 `_GLIBCXX_USE_CXX11_ABI` 设成了 0 | 针对当前 PyTorch 重新编译；去掉 `_GLIBCXX_USE_CXX11_ABI=0`，官方包固定按 1 编译 |
 | `nvcc fatal: Unsupported gpu architecture` | CUDA Toolkit 版本与 GPU 架构或 PyTorch 期望不匹配 | 对齐 CUDA 版本；设置 `TORCH_CUDA_ARCH_LIST` |
 | `no kernel image is available for execution` | 编译时没有包含目标 GPU 的 compute capability | 设置 `TORCH_CUDA_ARCH_LIST="8.0;9.0"` 重新编译 |
-| `RuntimeError: Only a single TORCH_LIBRARY can be used to register the namespace myops ...` | 同一命名空间 `TORCH_LIBRARY` 出现两次，或重复 `import` 了不同构建 | 改用 `TORCH_LIBRARY_FRAGMENT`；重启进程 |
-| Schema 与函数签名不匹配的注册错误 | Schema 写 `float` 但 C++ 用了 `float` 而不是 `double` | 按第二章类型表修正 |
+| `RuntimeError: Only a single TORCH_LIBRARY can be used to register the namespace myops ...` | 同一命名空间被定义两次：两处 `TORCH_LIBRARY`，同一进程加载了两个构建，或先用 `custom_op` / `Library("DEF")` 定义过 | 每次重新编译后重开 Python 进程；第二处定义改用 `TORCH_LIBRARY_FRAGMENT`。macOS 上由 `load` 触发时整个 Python 进程直接终止，`try` / `except` 接不住 |
+| 编译失败：`You tried to register a kernel with an unsupported input type: float. Please use double instead` | C++ 参数写了 `float`（应为 `double`）或 `int`（应为 `int64_t`） | 按第二章类型表修正 |
+| 加载失败：`Inferred operator schema for a C++ kernel function doesn't match the expected function schema` | C++ 类型合法，但与 Schema 不一致，如 Schema 写 `int`、C++ 写 `double` | 看报错里的 `reason:` 一行，改 Schema 或改签名 |
 | `import` 成功但 `torch.ops.myops` 没有属性 | 用了 pybind11 而不是 `TORCH_LIBRARY` | 检查是否写了 `m.def` Schema |
 
 Table: 常见编译与加载错误速查
@@ -773,7 +779,7 @@ Table: 常见编译与加载错误速查
 
 ## 五、阶段一：Python 实现，建立契约
 
-从这一章开始进入四阶段实践。每个阶段都完成一次完整的三步，实现所在的层次逐步下沉。
+从这一章开始进入四阶段实践。四个阶段填的是同一行 Operator Table，实现所在的层次逐步下沉。
 
 ### 1. 先定义，再实现
 
@@ -816,7 +822,7 @@ y = torch.ops.myops.scale_shift(x, 2.0, 1.0)
 torch.testing.assert_close(y, 2.0 * x + 1.0)
 ```
 
-阶段一结束时已有了一条 Schema 和一个对所有后端可用的 Python 实现。接下来把实现下沉到 C++，并切换到第三章的“C++ 定义 + Python 补 Autograd/Fake”组合——因此从第六章起，Schema 改由 C++ 的 `TORCH_LIBRARY` 定义，上面的 `custom_op` 版本不再使用。
+阶段一结束时已有了一条 Schema 和一个对所有后端可用的 Python 实现。接下来把实现下沉到 C++，并切换到第三章的“C++ 定义 + Python 补 Autograd/Fake”组合——因此从第六章起，Schema 改由 C++ 的 `TORCH_LIBRARY` 定义，上面的 `custom_op` 版本不再使用。`myops` 在一个进程里只能定义一次，所以进入第六章前要重开一个 Python 进程；之后每次改完 C++ 重新 `load`，也要重开。
 
 ## 六、阶段二：C++ CPU 实现
 
@@ -1062,7 +1068,7 @@ Table: n=1024、每 block 256 线程时的元素分配
 
 Table: 三种访存模式触发的扇区数与有效带宽
 
-stride 越大，同一 warp 触碰的扇区越多；极端情况下 32 个线程落在 32 个不同扇区，取回 1024B 只用 128B——比合并访问多搬 **8 倍**数据（不是常见说法里的 32 倍：那是把 128B cache line 当成了最小取数单位）。扇区数是 L1 层面的请求账；实际到显存的流量还受 L2 命中、相邻 warp 复用同一扇区等影响，[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)用 profiler 数据展开。
+stride 越大，同一 warp 触碰的扇区越多；极端情况下 32 个线程落在 32 个不同扇区，取回 1024B 只用 128B——搬运量是合并访问的 **8 倍**。扇区数是 L1 层面的请求账；实际到显存的流量还受 L2 命中、相邻 warp 复用同一扇区等影响。
 
 **SM、Occupancy 与内存层次**。GPU 由几十到上百个 **SM**（Streaming Multiprocessor）组成，每个 block 被整体分配到一个 SM 上执行，一个 SM 同时驻留多个 block。SM 上活跃 warp 数与最大可驻留 warp 数之比叫 **occupancy**：占用率高，SM 才能在某些 warp 等待访存时切换到其他 warp，把延迟藏起来。每个线程用的寄存器数和每个 block 用的 **shared memory**（block 内线程共享的片上高速缓存，`__shared__` 声明）决定一个 SM 能容纳多少 block，因此也决定 occupancy。本文的 Kernel 不用 shared memory，寄存器也很少，occupancy 不是问题；reduction、矩阵乘这类需要线程间协作的 Kernel 才会用到它。内存层次从快到慢是：寄存器 → shared memory → L2 → 显存（global memory）。`__restrict__` 是对编译器的承诺——指针之间不别名——允许它更激进地缓存和重排访存。
 
@@ -1165,11 +1171,19 @@ load(name="myops", sources=["scale_shift.cpp", "scale_shift_cuda.cu"], verbose=T
 
 ### 1. 现在还缺什么
 
-```python title='此时 backward 失败：没有反向规则'
+```python title='此时 backward 不报错，但 x.grad 是 None'
 x = torch.randn(4, 3, requires_grad=True)
 y = torch.ops.myops.scale_shift(x, 2.0, 1.0)
-y.sum().backward()      # 失败：没有人告诉 Autograd 反向规则
+y.sum().backward()      # 不报错，只有一条 UserWarning
+print(x.grad)           # None：没有人告诉 Autograd 反向规则
 ```
+
+```text title='没注册反向时的 UserWarning（节选）'
+UserWarning: myops::scale_shift: an autograd kernel was not registered to the Autograd key(s)
+but we are trying to backprop through it. This may lead to silently incorrect behavior.
+```
+
+训练脚本会照常跑完，只是 `x` 和它上游的参数得不到这条路径上的梯度。
 
 [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)讲过 Autograd 需要每个算子提供 backward；[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)讲过 Autograd 是一个功能 Key。同样，`torch.compile` 需要在不运行真实 Kernel 的情况下推断输出 shape，这需要 Meta / Fake 实现。
 
@@ -1374,7 +1388,7 @@ flowchart TB
 
 ### 2. `torch.library.opcheck`
 
-一站式检查：Schema 与实现是否一致（`test_schema`）、Fake 的输出元数据与真实实现是否一致（`test_faketensor`）、Autograd 注册是否合法（`test_autograd_registration`）、算子在 AOTAutograd 下能否被静态与动态 shape 追踪（`test_aot_dispatch_*`）。它**不**做有限差分——梯度数值对不对是下一节 `gradcheck` 的事，`opcheck` 只检查"注册得对不对"。
+一站式检查：Schema 与实现是否一致（`test_schema`）、Fake 的输出元数据与真实实现是否一致（`test_faketensor`）、Autograd 注册是否合法（`test_autograd_registration`）、用动态 shape 经 AOTAutograd 编译后，输出和梯度与直接执行是否相同（`test_aot_dispatch_dynamic`）。默认就跑这四项。它**不**做有限差分——梯度数值对不对是下一节 `gradcheck` 的事，`opcheck` 只检查"注册得对不对"。
 
 ```python title='用 opcheck 检查各设备、dtype 与非连续输入的注册'
 from torch.library import opcheck
@@ -1421,17 +1435,40 @@ print(t_native.timeit(100))
 
 ### 1. 从 JIT `load` 到 `setup.py`
 
-发布时改为第四章 §4 的 setuptools 方式，并在 Python 包的 `__init__.py` 中完成加载与 Python 侧注册：
+发布时改为第四章 §4 的 setuptools 方式，目录也按那里的结构放。`csrc/` 里的两个文件就是第六、七章的源码，只在 `scale_shift.cpp` 末尾加一个模块入口：
 
 ```cpp title='给 setuptools 产物加一个空的 PYBIND11_MODULE 入口'
 // csrc/scale_shift.cpp 末尾追加：给 setuptools 产物一个 Python 模块入口
 // （没有它，`import myops._C` 会因找不到 PyInit__C 而失败；模块本身可以是空的）
+#include <torch/extension.h>          // PYBIND11_MODULE 来自这里；放在文件开头也可以
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {}
 ```
+
+`_autograd.py` 放第八章的三个函数，只有函数体。那里的 `register_autograd(...)` 语句和 `@register_fake` 装饰器不带过来，注册统一放在 `__init__.py`：
+
+```python title='myops/_autograd.py：反向与 Fake 的三个函数'
+# myops/_autograd.py
+import torch
+
+def _setup_context(ctx, inputs, output):
+    x, alpha, beta = inputs
+    ctx.alpha = alpha
+
+def _backward(ctx, grad_out):
+    return grad_out * ctx.alpha, None, None
+
+def _fake(x, alpha, beta):
+    return torch.empty_like(x, memory_format=torch.contiguous_format)
+```
+
+`__init__.py` 完成加载与 Python 侧注册：
 
 ```python title='myops/__init__.py：import _C 并完成 Python 侧注册'
 # myops/__init__.py
 import torch
+
+# 第 4 节的版本检查放在这里，必须在 import _C 之前
+
 from . import _C                     # import 触发 TORCH_LIBRARY 静态初始化
 
 from ._autograd import _backward, _setup_context, _fake
@@ -1439,6 +1476,17 @@ torch.library.register_autograd("myops::scale_shift", _backward, setup_context=_
 torch.library.register_fake("myops::scale_shift")(_fake)
 
 scale_shift = torch.ops.myops.scale_shift   # 提供一个友好的别名
+```
+
+机器上没有 CUDA Toolkit 时，把 `setup.py` 里的 `CUDAExtension` 换成 `CppExtension`，并从 `sources` 里去掉 `.cu` 文件，其余不变。
+
+安装后换一个目录验证。留在项目根目录里，`import myops` 找到的是源码目录 `myops/`，里面没有 `_C`：
+
+```bash title='安装并验证：import、opcheck'
+pip install --no-build-isolation .
+cd /tmp
+python -c "import torch, myops; print(myops.scale_shift(torch.ones(3), 2.0, 1.0))"   # tensor([3., 3., 3.])
+python -c "import torch, myops; from torch.library import opcheck; opcheck(torch.ops.myops.scale_shift, (torch.randn(4, 3, requires_grad=True), 2.0, 1.0))"
 ```
 
 ### 2. ABI：为什么“在开发机上能跑”经常不成立
@@ -1449,7 +1497,7 @@ C++ 扩展与 PyTorch 之间是二进制接口。以下任何一项不一致，�
 |---|---|
 | PyTorch 版本 | ATen / c10 的 C++ API 和内部结构在小版本间也可能变化；扩展通常要针对特定版本编译 |
 | CUDA 版本 | 扩展编译用的 CUDA Toolkit 要与 PyTorch wheel 对应的 CUDA 版本一致 |
-| C++ ABI | `_GLIBCXX_USE_CXX11_ABI` 必须与 PyTorch 编译时一致；`cpp_extension` 会自动读取并传递 |
+| C++ ABI | 官方包固定按 `_GLIBCXX_USE_CXX11_ABI=1` 编译；扩展和它链接的 C++ 库都不能设成 0 |
 | 编译器 | GCC 主版本差异可能导致 ABI 不兼容 |
 | GPU 架构 | `nvcc` 的 `-gencode` 要覆盖目标 GPU 的 compute capability，否则“no kernel image” |
 
@@ -1459,6 +1507,8 @@ Table: 影响 ABI 兼容的因素
 
 > [!NOTE] Java 经验参照：JNI 库与 JDK 版本
 > JNI 库同样有平台和编译器的绑定（操作系统、CPU 架构、libc），这一点两边一样。但 JNI 库面对 JVM 的那一面是 `jni.h` 定义的 C 接口，按规范向后兼容，同一个 `.so` 通常可以跨多个 JDK 大版本使用。PyTorch 扩展链接的是 ATen / c10 的 C++ 接口，类的内存布局和符号名随版本变化，没有同等的稳定承诺，所以默认要针对每个 PyTorch 版本重新编译。
+
+例外是 **LibTorch Stable ABI**：扩展只用 `torch/csrc/stable/` 下的头文件，用 `STABLE_TORCH_LIBRARY` 代替 `TORCH_LIBRARY`、用 `torch::stable::Tensor` 代替 `at::Tensor`，底下走一层保持兼容的 C 接口，编译一次就能在多个 PyTorch 版本上加载。代价是能调用的 API 少，`TensorIterator`、`AT_DISPATCH_*` 这类 ATen 内部设施不在其中，本文的 CPU 实现要改写才能用。它的原理见[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html#3-libtorch-stable-abipytorch-torchcsrcstable-的现状vllm-015-尚未使用)里「libtorch stable ABI」一节。
 
 ### 3. 分发策略
 
@@ -1474,13 +1524,15 @@ Table: 三种分发策略的做法与代价
 
 ### 4. 运行时检查
 
-在 `__init__.py` 中做一次版本检查，把模糊的符号错误变成明确的提示：
+在 `__init__.py` 中做一次版本检查，把模糊的符号错误变成明确的提示。它必须写在 `from . import _C` **之前**，否则符号错误先一步抛出，检查执行不到：
 
 ```python title='__init__.py 里的 torch 版本检查'
-_BUILT_AGAINST = "2.4"
-if not torch.__version__.startswith(_BUILT_AGAINST):
+_BUILT_AGAINST = (2, 16)
+if tuple(int(p) for p in torch.__version__.split(".")[:2]) != _BUILT_AGAINST:
     raise ImportError(f"myops was built against torch {_BUILT_AGAINST}, got {torch.__version__}")
 ```
+
+比较的是主版本和次版本两个整数。用字符串前缀判断会出错：`"2.10.0".startswith("2.1")` 也是真。
 
 ## 十一、本文小结
 
@@ -1488,7 +1540,7 @@ if not torch.__version__.startswith(_BUILT_AGAINST):
 
 - **三步**：定义 Schema → 注册到 DispatchKey → 编写实现。
 - **两种接入方式**：`torch.library`（Python）/ `TORCH_LIBRARY`（C++），操作同一张 Operator Table。
-- **四个阶段**：Python → C++ CPU → CUDA → Autograd + Meta，每阶段都是完整三步。
+- **四个阶段**：Python → C++ CPU → CUDA → Autograd + Meta，每个阶段往同一行 Operator Table 里多填几格。
 
 ### 2. 自定义算子与原生算子的对应
 
@@ -1538,7 +1590,7 @@ flowchart TB
     S4["<b>4. Fake / abstract impl</b><br/>register_fake，供 FakeTensor 与 torch.compile"]
     S5["<b>5. 校验</b><br/>opcheck + gradcheck（float64）"]
     S6["<b>6. Benchmark 对比 native</b><br/>2.0 * x + 1.0 两个 Kernel vs 一个融合 Kernel"]
-    S7["<b>7. 构建 / ABI 检查</b><br/>• _GLIBCXX_USE_CXX11_ABI 一致<br/>• torch 版本 pin，TORCH_CUDA_ARCH_LIST 覆盖目标 GPU"]
+    S7["<b>7. 构建 / ABI 检查</b><br/>• 扩展与依赖库都不设 _GLIBCXX_USE_CXX11_ABI=0<br/>• torch 版本 pin，TORCH_CUDA_ARCH_LIST 覆盖目标 GPU"]
     R["重新评估是否值得维护一份 C++/CUDA 代码"]
     S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7
     S5 -->|失败，回头修实现或 Fake| S2
@@ -1553,7 +1605,7 @@ flowchart TB
 
 ### 6. 本篇涉及的源码位置
 
-本篇的注册、Autograd 与 Fake 分发按 [PyTorch v2.10.0](https://github.com/pytorch/pytorch/tree/v2.10.0) 核对。源码位置如下（对应[《PyTorch 整体介绍》第七章「代码视角——源码目录与库的分层」](/pytorch-overall-introduction.html#七第三张地图代码视角源码目录与库的分层)的代码地图）：
+本篇的注册、Autograd 与 Fake 分发按 [PyTorch v2.16.0](https://github.com/pytorch/pytorch/tree/v2.16.0) 核对。源码位置如下（对应[《PyTorch 整体介绍》第七章「代码视角——源码目录与库的分层」](/pytorch-overall-introduction.html#七第三张地图代码视角源码目录与库的分层)的代码地图）：
 
 | 路径 | 内容 |
 |---|---|
@@ -1578,7 +1630,7 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   Dynamo / AOTAutograd 用 FakeTensor 推断输出形状时找不到 Meta 实现，要么 graph break 退回 eager，要么报错 “no fake impl”；`register_fake` 提供一个只算形状与 dtype、不碰数据的实现。
+   Dynamo 用 FakeTensor 推断输出形状时找不到 Fake 实现，在这个算子处 graph break（原因是 “Operator does not support running with fake tensors”），这个算子退回 eager 执行；设了 `fullgraph=True` 时直接报错。`register_fake` 提供一个只算形状与 dtype、不碰数据的实现。
 
    </details>
 
@@ -1602,7 +1654,7 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   Schema 与实际行为一致（别名、可变性）；Autograd 公式是否通过 `register_autograd` 或 Autograd Key 注册（不做有限差分，梯度数值由 `gradcheck` 检查）；FakeTensor / Meta 实现与真实实现的形状、dtype 一致；`torch.compile` 下 AOTAutograd 能处理。它把原生算子靠 Codegen 保证的东西变成对自定义算子的测试。
+   Schema 与实际行为一致（别名、可变性）；Autograd 公式是否通过 `register_autograd` 或 Autograd Key 注册（不做有限差分，梯度数值由 `gradcheck` 检查）；FakeTensor / Meta 实现与真实实现的形状、dtype 一致；动态 shape 下经 AOTAutograd 编译后，输出和梯度与直接执行相同。它把原生算子靠 Codegen 保证的东西变成对自定义算子的测试。
 
    </details>
 

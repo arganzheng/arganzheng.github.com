@@ -5,14 +5,16 @@ title: "PyTorch 深度实践（11）：PyTorch 的工程体系——一次改动
 subtitle: "The Engineering System of PyTorch: How a Change Travels Safely from Commit to Production"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-11-28
+updated: 2026-12-29
 ---
 
-前九篇讲的是 PyTorch **是什么、怎么运行**：Tensor 怎么存、Autograd 怎么记、算子怎么分发、Kernel 怎么写、编译器怎么融合、性能怎么测、多卡怎么通信。每一篇都在描述一个已经存在、并且正确运行的系统。
+> **更新 @2026-12-29**：本文的 PyTorch 源码引用与行为以 v2.16.0 为准。
+
+前十篇讲的是 PyTorch **是什么、怎么运行**：Tensor 怎么存、Autograd 怎么记、算子怎么分发、Kernel 怎么写、编译器怎么融合、性能怎么测、多卡怎么通信。每一篇都在描述一个已经存在、并且正确运行的系统。
 
 这一篇换一个问题：**它是怎么做到一直正确、一直可用的？[^q0]**
 
-PyTorch 有两千多个算子、每个算子有十几种 dtype、两个以上后端、无数种 shape 和 stride 组合，还要在 eager、`torch.compile`、Meta、Autograd、分布式等模式下行为一致。每天有几十个 PR 合入主干，每个 PR 都可能碰到其中任何一层；每三四个月发一个版本，几百万用户的代码、几十个硬件后端、无数已保存的 checkpoint 都要在新版本上继续工作。
+PyTorch 的 `native_functions.yaml` 里有两千多条算子声明（含重载），每个算子最多有十几种 dtype、两个以上后端、无数种 shape 和 stride 组合，还要在 eager、`torch.compile`、Meta、Autograd、分布式等模式下行为一致。每天有几十个 PR 合入主干，每个 PR 都可能碰到其中任何一层；大约每两个月发一个小版本，几百万用户的代码、几十个硬件后端、无数已保存的 checkpoint 都要在新版本上继续工作。
 
 > **一个框架的工程体系，就是一次改动从写下到进入用户生产环境所经过的全部关卡，以及每个关卡守住什么。**
 
@@ -59,7 +61,7 @@ flowchart TB
 - **第一关：本地构建能跑**：改一个 `.cu` 之后，torchgen 生成代码、Ninja 编译链接出 `libtorch_*.so`，再调试到 C++；后面每一关验证的都是它的产物（[第二章](#二第一关本地构建能跑)）。
 - **第二关：结果正确**：标准答案来自五种 oracle，测试由 `op_db` 里的 `OpInfo` 与测试模板、设备、dtype 相乘生成（[第三章](#三第二关结果正确)）。
 - **第三关：没有变慢**：CPU 侧开销用指令数衡量，GPU 侧与整模型看 TorchBench 等基准的逐日曲线；难点在噪声、阈值与归因（[第四章](#四第三关没有变慢)）。
-- **第四关：审查、CI 与合入**：PR 过了 `pull` 层 CI 和按路径指定的审批后由机器人合入，更慢的 `trunk` / `periodic` 层在主干上继续跑，红了回滚（[第五章](#五第四关审查ci-与合入)）。
+- **第四关：审查、CI 与合入**：PR 过了 `pull` 层 CI 和按路径指定的审批后，评论 `merge` 会再触发一遍 `trunk` 层，通过才由机器人合入；更慢的 `periodic` 等层在主干上继续跑，红了回滚（[第五章](#五第四关审查ci-与合入)）。
 - **第五关：发布**：主干每天出 nightly，定期 cut release 分支、经 RC 发成正式版；每个版本是一组按 Python × 加速后端 × 平台分格的 wheel（[第六章](#六第五关发布)）。
 - **第六关：用户升级不坏**：兼容承诺按接口面分级：Python API 有弃用周期，算子 Schema 有自动化的 BC / FC 检查，C++ API 没有保证，序列化格式有版本机制（[第七章](#七第六关用户升级不坏)）。
 - **第七关：使用者如何跟随演进**：使用者把驱动、CUDA、PyTorch、扩展和上层框架的版本写成一组，按 playbook 升级，坏了按组回退（[第八章](#八第七关使用者如何跟随演进)）。
@@ -77,7 +79,7 @@ flowchart TB
         SO["<b>① 本地构建产物（第二章）</b><br/>• torchgen 生成代码 → Ninja 编译链接<br/>• libtorch_cpu.so、libtorch_cuda.so、libtorch_python.so"]
         TEST["<b>② 测试实例（第三章）</b><br/>• op_db 里的 OpInfo × 测试模板 × 设备 × dtype<br/>• 五种 oracle 提供标准答案"]
         BENCH["<b>③ 性能数字（第四章）</b><br/>微基准与指令数、TorchBench 与编译器看板"]
-        MAIN["<b>④ 主干上的提交（第五章）</b><br/>• pull 层 CI 全绿、按 merge_rules.yaml 审批后由机器人合入<br/>• 合入后 trunk / periodic 层继续跑，红了回滚"]
+        MAIN["<b>④ 主干上的提交（第五章）</b><br/>• pull 层全绿、按 merge_rules.yaml 审批<br/>• 评论 merge 后再过 trunk 层，由机器人合入<br/>• 合入后 trunk / periodic 层继续跑，红了回滚"]
         WHEEL["<b>⑤ 发布制品（第六章）</b><br/>• nightly → release 分支 → RC → 正式版<br/>• Python × 加速后端 × 平台的 wheel 矩阵"]
         SRC --> SO --> TEST --> BENCH --> MAIN --> WHEEL
     end
@@ -104,8 +106,8 @@ flowchart TB
 - **本地构建产物**：开发者机器上的一组共享库。torchgen 先从 `native_functions.yaml` 等声明文件生成注册代码与 Python 绑定，Ninja 再把上万个 `.cpp` / `.cu` 编译链接成 `libtorch_*.so`；后面每一关验证的都是它。
 - **测试实例**：不是手写的用例，而是运行测试时由 `op_db`（每个算子一个 `OpInfo`）与几十个测试模板、设备、dtype 相乘生成的，共几十万个；判断对错的标准答案来自五种 oracle。
 - **性能数字**：CPU 侧开销用确定的指令数衡量，GPU 侧与整模型用 TorchBench 等基准的逐日曲线衡量；大部分在合入之后才产生。
-- **主干上的提交**：PR 通过 `pull` 层 CI 和按路径指定的审批人之后，由机器人合入；更慢更全的 `trunk` / `periodic` 层在主干上继续跑，出问题靠回滚处理。
-- **发布制品**：主干每天构建 nightly；每三到四个月从主干 cut 一个 release 分支，经 RC 发成正式版。每个版本是一组 wheel，一个 wheel 对应 Python 版本 × 加速后端 × 平台的一个组合。
+- **主干上的提交**：PR 通过 `pull` 层 CI 和按路径指定的审批人之后，再过一遍 `trunk` 层，由机器人合入；`trunk` 和更慢的 `periodic` 层在主干上继续跑，出问题靠回滚处理。
+- **发布制品**：主干每天构建 nightly；大约每两个月从主干 cut 一个 release 分支，经 RC 发成正式版。每个版本是一组 wheel，一个 wheel 对应 Python 版本 × 加速后端 × 平台的一个组合。
 - **兼容承诺**：wheel 到用户手里时附带的保证，按接口面分级——Python API 有弃用周期，算子 Schema 有自动化检查，C++ API 没有保证，序列化格式有版本机制，平台支持是滑动窗口。
 - **版本化的镜像**：使用者一侧的产物。驱动、CUDA、PyTorch、C++ 扩展、上层框架五个版本写成一组，一组对应一个镜像 tag；升级和回退都以它为单位。
 - **myops**：[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)写出的树外扩展。它对 PyTorch 是使用者，对自己的用户是维护者，所以第九章让它把七关都走一遍。
@@ -119,7 +121,7 @@ flowchart TB
 | ① 本地构建能跑 | 改一个 .cu 文件后多久能重新编译、加载、跑通一个测试？ | 第二章 |
 | ② 结果正确 | 新 Kernel 与旧实现、与 CPU、与 fp64 参考、与 compile 后一致吗？ | 第三章 |
 | ③ 没有变慢 | 它快了，有没有让别的 shape 慢？CPU 侧开销有没有变化？ | 第四章 |
-| ④ 审查与 CI 合入 | 谁有权批准？几十万个测试怎么在两小时内跑完？红了怎么办？ | 第五章 |
+| ④ 审查与 CI 合入 | 谁有权批准？几十万个测试怎么在有限时间内跑完？红了怎么办？ | 第五章 |
 | ⑤ 随版本发布 | 进 nightly 还是等下个小版本？编成多少个 wheel？ | 第六章 |
 | ⑥ 用户升级不坏 | 用户的代码、C++ 扩展、保存的 checkpoint 在新版本上还能用吗？ | 第七章 |
 | ⑦ 使用者跟随演进 | 用户侧：什么时候升级、怎么升级、升级坏了怎么回退？ | 第八章 |
@@ -149,7 +151,7 @@ Table: 工程系统要守住的三件事与对应的机制
 
 应用代码的测试是**枚举**：一个函数有几个分支，写几个用例覆盖。框架代码面对的是**组合爆炸**：
 
-- **测试空间 = 算子（2000+）**
+- **测试空间 = 算子（2000+，含重载）**
   - × dtype（float16 / bfloat16 / float32 / float64 / complex / int8 ... 约 15 种）
   - × 设备（CPU / CUDA / MPS / XPU ...）
   - × shape（标量 / 空 Tensor / 一维 / 高维 / 广播）
@@ -196,7 +198,7 @@ Table: 本文的章节安排
   - torch/                   Python 包
     - csrc/                C++ 侧的 Python 绑定与运行时
       - autograd/        Autograd 引擎（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)）、generated/（Codegen 产物）
-      - jit/             TorchScript、序列化的 upgraders（第七章 §3）
+      - jit/             TorchScript 的 C++ 运行时、算子 upgraders（第七章 §3）
       - distributed/     c10d：ProcessGroup、NCCL 后端、Reducer（[《分布式 PyTorch》](/pytorch-distributed-training.html)）
       - dynamo/          Dynamo 的 C 扩展（帧求值 hook，[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）
       - inductor/        AOTInductor 运行时、C shim（第七章 §4）
@@ -209,19 +211,19 @@ Table: 本文的章节安排
   - tools/                   构建脚本、autograd/derivatives.yaml、linter、测试基础设施
   - test/                    测试（第三章 §7）
   - benchmarks/              基准（第四章）
-  - third_party/             子模块：pybind11、fmt、cutlass、cudnn-frontend、gloo、oneDNN、XNNPACK、kineto、tensorpipe、protobuf...
+  - third_party/             子模块：pybind11、fmt、cutlass、cudnn-frontend、gloo、oneDNN、XNNPACK、tensorpipe、protobuf...
   - cmake/  CMakeLists.txt   构建定义
-  - setup.py                 Python 包入口，驱动 CMake
+  - pyproject.toml           Python 包的构建入口：scikit-build-core 驱动 CMake（setup.py 只剩转发和弃用提示）
   - .github/                 CI workflows、merge_rules.yaml、pytorchbot 脚本（第五章）
   - .ci/                     Docker 镜像定义、CI 内的构建与测试脚本
   - docs/                    Sphinx 文档源
 
-前九篇的每一个概念都能在这张图上找到位置。读源码时的路径通常是：Python API（`torch/`）→ 绑定（`torch/csrc/`）→ 算子声明（`native_functions.yaml`）→ 实现（`aten/src/ATen/native/`）→ 基础类型（`c10/`）。
+前十篇的每一个概念都能在这张图上找到位置。读源码时的路径通常是：Python API（`torch/`）→ 绑定（`torch/csrc/`）→ 算子声明（`native_functions.yaml`）→ 实现（`aten/src/ATen/native/`）→ 基础类型（`c10/`）。
 
 ### 2. 构建流程与 Codegen 的位置
 
-1. `python setup.py develop`（或 `pip install -e . --no-build-isolation`）
-2. `tools/build_pytorch_libs.py`：整理环境变量 → 调用 CMake configure
+1. `python -m pip install --no-build-isolation -v -e .`
+2. pip 按 `pyproject.toml` 调用 scikit-build-core：把 `DEBUG` 等环境变量换成 CMake 的构建类型 → 执行 CMake configure
 3. CMake 生成 `build.ninja`；其中包含一条 custom command：运行 torchgen
 4. torchgen 读 `native_functions.yaml`、`derivatives.yaml`、`tags.yaml` → 生成
    - `build/aten/src/ATen/*.cpp`（算子注册、`at::` API、`RegisterCPU.cpp` / `RegisterCUDA.cpp`）
@@ -233,18 +235,18 @@ Table: 本文的章节安排
    - `libtorch_cpu.so`、`libtorch_cuda.so`、`libtorch.so`（伞形库）
    - `libtorch_python.so`：Python 绑定层
    - `torch/_C.cpython-*.so`：很薄的入口模块，动态链接到 `libtorch_python.so`（[《C++ 在 AI-Infra（01 上）：编译模型》的「动态链接与加载」一章](/cpp-compilation-model-from-cpp-to-shared-object.html#六动态链接与加载)拆过这层）
-6. develop 模式下 Python 源码原地使用；只有 C++ 改动需要重新构建
+6. 可编辑安装（`-e`）下 Python 源码原地使用；只有 C++ 改动需要重新构建
 
 [《Dispatcher 与算子系统》的「Codegen」一章](/pytorch-dispatcher-and-operator-system.html#五开发态横向机制codegen)讲了 Codegen **生成什么**；这里的重点是它**何时运行**——它是构建的一步，`native_functions.yaml` 改一行，会触发大量生成文件重新编译。这就是为什么改一个算子的 Schema 比改它的实现要慢得多，也是第七章 §3 中"Schema 是契约、轻易不动"的工程侧理由。
 
 > [!NOTE] Java 经验参照：构建定义与代码生成
-> `CMakeLists.txt` 加 `setup.py` 的位置相当于 `pom.xml` / `build.gradle`：前者描述 C++ 目标怎么编，后者把结果装成 Python 包。torchgen 相当于 Maven `generate-sources` 阶段的 protoc、ANTLR 这类插件——输入是独立的声明文件，输出是参与编译的源码；它不像 annotation processor 那样读源码里的注解。差别在下游的代价：`native_functions.yaml` 改一行，生成的头文件随之变化，包含它们的大量 C++ 文件都要重新编译。
+> `CMakeLists.txt` 加 `pyproject.toml` 的位置相当于 `pom.xml` / `build.gradle`：前者描述 C++ 目标怎么编，后者把结果装成 Python 包。torchgen 相当于 Maven `generate-sources` 阶段的 protoc、ANTLR 这类插件——输入是独立的声明文件，输出是参与编译的源码；它不像 annotation processor 那样读源码里的注解。差别在下游的代价：`native_functions.yaml` 改一行，生成的头文件随之变化，包含它们的大量 C++ 文件都要重新编译。
 
 ### 3. 从源码构建
 
 ```bash title="从源码构建 PyTorch：常用开关"
 git clone --recursive https://github.com/pytorch/pytorch && cd pytorch
-pip install -r requirements.txt && pip install cmake ninja
+pip install --group dev                                # 构建与开发依赖，写在 pyproject.toml 里
 export CMAKE_PREFIX_PATH=$(python -c "import sysconfig; print(sysconfig.get_paths()['data'])")
 
 # 常用开关
@@ -254,7 +256,7 @@ export BUILD_TEST=0                                    # 不编 C++ gtest，省�
 export MAX_JOBS=32                                     # 并行度；内存不足时降低（CUDA 文件每个编译进程可能占几 GB）
 export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache CMAKE_CUDA_COMPILER_LAUNCHER=ccache
 
-python setup.py develop
+python -m pip install --no-build-isolation -v -e .
 ```
 
 三种构建类型：
@@ -263,7 +265,7 @@ python setup.py develop
 - **REL_WITH_DEB_INFO=1**：-O2 -g；有符号可以用 gdb 看栈，优化后变量可能看不到；日常调试的选择
 - **DEBUG=1**：-O0 -g；变量全部可见，断言全开；慢 5～10 倍，二进制大数倍，某些测试会超时
 
-首次完整 CUDA 构建在 32 核机器上约 1～2 小时；之后增量构建只编译改动的文件及依赖它的文件——改一个 `.cu` 几分钟，改 `c10/` 里的头文件可能触发半数文件重编。`ccache` 让切分支后的重建命中缓存。只改 Python 代码不需要构建（develop 模式）。
+首次完整 CUDA 构建最慢；之后增量构建只编译改动的文件及依赖它的文件——改一个 `.cu` 只重编这一个文件再重新链接，改 `c10/` 里的头文件则会触发大量文件重编。`ccache` 让切分支后的重建命中缓存。只改 Python 代码不需要构建（可编辑安装）。
 
 > [!NOTE] Java 经验参照：增量编译
 > Maven / Gradle 的增量编译以类为单位：改一个方法体，通常只重编这个类，签名变了才波及依赖它的类。C++ 的头文件是按文本包含进每个翻译单元的，`c10/` 里一个头文件改任何一行，所有直接或间接 `#include` 它的 `.cpp` 都要重编。Ninja 负责只编这些文件，ccache 负责在预处理后的内容没变时复用旧的目标文件。
@@ -308,32 +310,34 @@ Table: PyTorch 测试用的五种 oracle
 
 第一章 §3 的组合爆炸怎么解？把"算子是什么"声明一次，把"要检查什么"写成模板，让框架做笛卡尔积。
 
-`torch/testing/_internal/common_methods_invocations.py` 里有一个几千行的列表 `op_db`，每个元素是一个 `OpInfo`，描述一个算子的**测试相关元数据**：
+`torch/testing/_internal/common_methods_invocations.py` 里有一个列表 `op_db`，约 700 个条目，光这一个文件就有两万七千行。每个元素是一个 `OpInfo`（或它的子类），描述一个算子的**测试相关元数据**。`add` 的条目节选如下：
 
 ```python title="op_db 里一个 OpInfo 的样子"
-OpInfo(
-    "add",
-    dtypes=all_types_and_complex_and(torch.bool, torch.half, torch.bfloat16),   # CPU 支持哪些 dtype
-    dtypesIfCUDA=...,                                                            # CUDA 支持哪些
-    sample_inputs_func=sample_inputs_add_sub,        # 生成一组有代表性的输入：标量、广播、空 Tensor、alpha 参数...
-    reference_inputs_func=...,                       # 更大更全的输入集，慢测试用
-    error_inputs_func=...,                           # 应当报错的输入及期望的错误信息
-    ref=np.add,                                      # NumPy 参考实现
-    supports_forward_ad=True,                        # 支持 forward-mode AD
+BinaryUfuncInfo('add',                               # OpInfo 的子类，专门描述二元逐元素算子
+    ref=lambda input, other, *, alpha=1: (           # NumPy 参考实现：np.add 没有 alpha，这里补上
+        np.add(input, other) if alpha == 1
+        else np.add(input, np.multiply(alpha, other))),
+    dtypes=all_types_and_complex_and(torch.bool, torch.bfloat16,
+                                     torch.float16, torch.chalf),   # 支持哪些 dtype
+    sample_inputs_func=sample_inputs_add_sub,        # 生成一组有代表性的输入
     supports_fwgrad_bwgrad=True,                     # 支持 forward-over-backward（二阶）
-    supports_out=True,                               # 有 out= 变体
+    supports_forward_ad=True,                        # 支持 forward-mode AD
     skips=(
-        DecorateInfo(unittest.skip("Skipped!"), "TestBinaryUfuncs", "test_reference_numerics_extremal",
-                     dtypes=(torch.complex64,)),     # 精确到 测试类 × 测试函数 × dtype × 设备 的跳过
+        DecorateInfo(unittest.skip("Skipped!"),      # 精确到 测试类 × 测试函数 × dtype × 设备 的跳过
+                     'TestCommon', 'test_numpy_refs',
+                     dtypes=(torch.complex128,)),
+        ...
     ),
 )
 ```
 
-另一边，`test/test_ops.py` 等文件里的测试是**模板**，用 `@ops(op_db)` 装饰，表示"对 `op_db` 里每一个算子都生成一个实例"：
+其他常用字段：`dtypesIfCUDA`（CUDA 上不同的 dtype 集）、`supports_out`（有没有 `out=` 变体，默认有）、`reference_inputs_func`（更大更全的输入集）、`error_inputs_func`（应当报错的输入及期望的错误信息）。
+
+另一边，`test/test_ops.py` 等文件里的测试是**模板**，用 `@ops(op_db)` 装饰，表示"对 `op_db` 里每一个算子都生成一个实例"。每个模板还可以用 `allowed_dtypes` / `dtypes` 限定只跑哪些 dtype（函数体有简化）：
 
 ```python title="@ops(op_db) 装饰的测试模板"
 class TestCommon(TestCase):
-    @ops(op_db)
+    @ops(op_db, allowed_dtypes=(torch.float32, torch.long, torch.complex64))
     def test_noncontiguous_samples(self, device, dtype, op):
         for sample in op.sample_inputs(device, dtype):
             expected = op(sample.input, *sample.args, **sample.kwargs)
@@ -341,17 +345,17 @@ class TestCommon(TestCase):
             actual = op(nc_sample.input, *nc_sample.args, **nc_sample.kwargs)
             self.assertEqual(actual, expected)
 
-    @ops(op_db)
-    def test_numpy_ref(self, device, dtype, op): ...              # 与 op.ref 比对
-    @ops(op_db)
-    def test_variant_consistency_eager(self, device, dtype, op): ... # 函数 / 方法 / inplace / out= 变体一致
-    @ops(op_db)
-    def test_dtypes(self, device, dtype, op): ...                  # 声明支持的 dtype 真的支持，声明不支持的真的报错
-    @ops(op_db)
-    def test_out(self, device, dtype, op): ...                     # out= 变体的 shape / dtype / 别名语义
+    @ops(_ref_test_ops, allowed_dtypes=(torch.float64, torch.long, torch.complex128))
+    def test_numpy_ref(self, device, dtype, op): ...               # 只跑有 ref 的算子，与 op.ref 比对
+    @_variant_ops(op_db)
+    def test_variant_consistency_eager(self, device, dtype, op): ... # 函数 / 方法 / inplace 变体一致
+    @ops(ops_and_refs, dtypes=OpDTypes.none)
+    def test_dtypes(self, device, op): ...                         # 没有 dtype 参数：在函数里逐个试，核对声明与实际
+    @ops(ops_and_refs, dtypes=OpDTypes.any_one)
+    def test_out(self, device, dtype, op): ...                     # out= 变体的 shape / dtype / 别名语义，任选一种 dtype
 ```
 
-`@ops(op_db)` × `instantiate_device_type_tests`（下一节）把每个模板展开成 `test_noncontiguous_samples_add_cpu_float32`、`test_noncontiguous_samples_add_cuda_bfloat16`……几十个模板 × 两千个算子 × 十几个 dtype × 两个设备，生成几十万个测试实例。**添加一个算子的测试，就是往 `op_db` 加一个 `OpInfo`**——所有模板自动覆盖它。
+`@ops(op_db)` × `instantiate_device_type_tests`（下一节）把每个模板展开成 `test_noncontiguous_samples_add_cpu_float32`、`test_noncontiguous_samples_add_cuda_complex64`……几十个模板 × 约 700 个条目 × 每个模板选取的 dtype × 设备，再加上各专项测试，就是几十万个测试实例的来源。**添加一个算子的测试，就是往 `op_db` 加一个 `OpInfo`**——所有模板自动覆盖它。
 
 OpInfo 的每个字段都是一个"声明"，而模板负责验证声明属实：声明 `supports_forward_ad=True`，就会有模板去检查 forward AD；声明某个 dtype，就会有模板去跑那个 dtype。声明与实际不符时测试失败——所以 `op_db` 同时是**算子能力的权威清单**，新后端（第七章 §4）用它衡量自己覆盖了多少。
 
@@ -396,7 +400,7 @@ instantiate_device_type_tests(TestFoo, globals())        # 生成 TestFooCPU、T
 
 Table: torch.testing.assert_close 各 dtype 的默认容差
 
-它还检查 dtype、device、shape 是否相同（可关闭），处理 NaN（`equal_nan`）、复数、稀疏与量化 Tensor。[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)讨论过混合精度的容差需要"有依据"；这张表就是依据的起点——bf16 只有 8 位尾数，1.6e-2 的相对误差是它本身的精度。
+它还检查 dtype、device、shape 是否相同（可关闭），处理 NaN（`equal_nan`）、复数、稀疏与量化 Tensor。[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)讨论过混合精度的容差需要"有依据"；这张表就是依据的起点——bf16 的有效精度只有 8 位二进制（含隐含位），相邻两数的相对间隔（eps）是 2⁻⁷ ≈ 7.8e-3，1.6e-2 约为它的两倍。
 
 **构造输入**。`torch.testing.make_tensor(shape, device=, dtype=, low=, high=, noncontiguous=True, requires_grad=True)` 是 OpInfo 的 `sample_inputs_func` 大量使用的工具：对整数 dtype 给整数、对 bool 给 bool、可以要求非连续、可以排除零（测除法）、可以在指定区间取值。
 
@@ -448,7 +452,7 @@ Table: gradcheck 比较的两个 Jacobian
 
 **慢模式**的代价是 O(输入元素数) 次前向 + O(输出元素数) 次反向，大 Tensor 不可行。**快模式**（`fast_mode=True`）用随机向量投影：取随机向量 $$u$$、$$v$$，比较 $$v^\top J u$$ 的数值与解析结果——只需 O(1) 次前向和反向。理论上可能漏掉恰好与 $$u$$、$$v$$ 正交的错误，实践中概率可忽略。PyTorch 自己的测试默认用快模式。
 
-`gradcheck` 还检查几件容易忽略的事：
+`gradcheck` 还能检查几件容易忽略的事。`check_undefined_grad` 和非确定性检测默认开启，其余三项要显式打开：
 
 - **`check_undefined_grad`**：某些输出的 grad_output 为 None（未使用）时反向不崩；
 - **`check_batched_grad`**：反向对 vmap 友好（批量 grad_output）；
@@ -476,7 +480,7 @@ Table: gradcheck 比较的两个 Jacobian
 
 ### 6. 编译器与分布式的测试
 
-**编译器**的 oracle 是 eager：同一函数 `torch.compile` 后结果应与不编译一致。`test/inductor/test_torchinductor_opinfo.py` 把整个 `op_db` 在 Inductor 下跑一遍，与 eager 比对，容差放宽（融合改变了浮点运算顺序）；`inductor_expected_failures` 列出已知不支持的算子。Dynamo 测试关心捕获行为：`torch._dynamo.testing.CompileCounter` 统计触发了几次编译、几个 graph break，`fullgraph=True` 断言没有 break。[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)讨论的 Guard、动态 shape、重编译都有对应的测试类。
+**编译器**的 oracle 是 eager：同一函数 `torch.compile` 后结果应与不编译一致。`test/inductor/test_torchinductor_opinfo.py` 把整个 `op_db` 在 Inductor 下跑一遍，与 eager 比对，容差放宽（融合改变了浮点运算顺序）；`inductor_expected_failures_single_sample` 列出已知不支持的算子。Dynamo 测试关心捕获行为：`torch._dynamo.testing.CompileCounter` 统计触发了几次编译、几个 graph break，`fullgraph=True` 断言没有 break。[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)讨论的 Guard、动态 shape、重编译都有对应的测试类。
 
 **分布式**的困难是每个测试需要多个进程。`torch.testing._internal.common_distributed.MultiProcessTestCase` 为每个测试方法 spawn `world_size` 个进程，每个进程跑同一个测试函数，rank 从 `self.rank` 取；`@skip_if_lt_x_gpu(2)` 在 GPU 不够时跳过。它慢（每个测试重新初始化进程组），所以有两个轻量替代：`MultiThreadedTestCase` 用线程模拟 rank（共享一个进程，快，但只能测逻辑不能测 NCCL）；`FakeProcessGroup`（`FakeStore` 后端）让集合通信直接返回而不真正通信，用于单进程验证 DTensor 的 shape 推导和 FSDP 的分片逻辑。[《分布式 PyTorch》](/pytorch-distributed-training.html)讨论的 DTensor 有专门的 `DTensorTestBase` 和 `@with_comms` 装饰器。
 
@@ -499,7 +503,7 @@ Table: gradcheck 比较的两个 Jacobian
   - inductor/                     Inductor：codegen、融合、OpInfo 全量、CUDA Graphs
   - distributed/                  进程组、DDP、FSDP、TP、PP、DTensor、checkpoint
   - cpp_extensions/               C++ 扩展的构建与加载
-  - cpp/                          C++ 单元测试（gtest）：c10、ATen、api、jit
+  - cpp/                          C++ 单元测试（gtest）：api、jit、c10d、profiler 等（c10 与 ATen 的在各自目录的 test/ 下）
   - forward_backward_compatibility/    算子 Schema 的 BC/FC 检查（第七章 §3）
   - run_test.py                   统一入口：分片、超时、重跑、禁用列表
 
@@ -522,25 +526,15 @@ for n in [1 << 10, 1 << 16, 1 << 22]:
         x = torch.randn(n, device="cuda")
         results.append(Timer(stmt, globals={"x": x, "myops": myops}, label="scale_shift", sub_label=f"n={n}",
                              description=label).blocked_autorange(min_run_time=1))
-Compare(results).print()
+Compare(results).print()      # 每行一个 sub_label（n），每列一个 description（native / fused）
 ```
 
-```text title="Compare 输出的表"
-[----------- scale_shift -----------]
-                 |  native  |  fused
-1 threads: --------------------------
-      n=1024     |   14.2   |   8.1
-      n=65536    |   15.0   |   8.3
-      n=4194304  |   61.7   |   33.9
-Times are in microseconds (us).
-```
-
-GPU 时间有噪声（时钟、温度、其他进程），CPU 侧的框架开销更是如此。对 CPU 开销，`Timer.collect_callgrind()` 用 Valgrind 统计**指令数**而不是时间——完全确定，两次运行结果逐位相同，可以检测 0.1% 的变化。PyTorch 用它守护 Dispatcher 和 Python 绑定层的开销（`benchmarks/instruction_counts/`）：[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)讨论的"每个算子在 CPU 上的固定成本"就是这样被盯住的。
+GPU 时间有噪声（时钟、温度、其他进程），CPU 侧的框架开销更是如此。对 CPU 开销，`Timer.collect_callgrind()` 用 Valgrind 统计**指令数**而不是时间。指令数不受时钟和其他进程影响，除了程序自身的不确定性和 Python 解释器带来的少量抖动，结果是确定的，很小的变化也能看出来。PyTorch 用它衡量 Dispatcher 和 Python 绑定层的开销（`benchmarks/instruction_counts/`）：[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)讨论的"每个算子在 CPU 上的固定成本"就是这样被盯住的。
 
 `benchmarks/operator_benchmark/` 是算子级的基准集合：每个算子按几种典型 shape 和 dtype 定义配置，输出可比较的 JSON。
 
 > [!NOTE] Java 经验参照：JMH 与指令数
-> `torch.utils.benchmark.Timer` 的位置相当于 JMH：自动确定迭代次数、多轮测量、报告中位数与离散程度，在 GPU 上还替调用者在计时边界做同步。`collect_callgrind` 的指令数回归在 JVM 上难以照搬：同一段 Java 代码执行多少条指令取决于 JIT 编译到了哪一级、GC 何时介入，逐次运行不同，JMH 因此靠多个 fork、多轮预热后的时间分布下结论。PyTorch 的 C++ 分发路径是提前编译好的，同一输入的指令数固定，才能用它检测 0.1% 的变化。
+> `torch.utils.benchmark.Timer` 的位置相当于 JMH：自动确定迭代次数、多轮测量、报告中位数与离散程度，在 GPU 上还替调用者在计时边界做同步。`collect_callgrind` 的指令数回归在 JVM 上难以照搬：同一段 Java 代码执行多少条指令取决于 JIT 编译到了哪一级、GC 何时介入，逐次运行不同，JMH 因此靠多个 fork、多轮预热后的时间分布下结论。PyTorch 的 C++ 分发路径是提前编译好的，同一输入的指令数基本固定，才能用它检测很小的变化。
 
 ### 2. 端到端：TorchBench 与编译器看板
 
@@ -553,7 +547,7 @@ python benchmarks/dynamo/huggingface.py --accuracy --inference --bfloat16 --back
 
 `--performance` 报告相对 eager 的加速比、编译时间、显存压缩比；`--accuracy` 用放宽容差的 `torch._dynamo.utils.same` 比对结果——这是编译器的正确性测试，与第三章 §6 互补：OpInfo 测单算子，这里测整模型。
 
-结果每晚在固定的 A100 / H100 机器上跑，汇总到 HUD（hud.pytorch.org）的 TorchInductor Performance Dashboard：几何平均加速比、通过率、编译时间的逐日曲线。**回归的定义是曲线上的拐点**：某天加速比从 1.8× 掉到 1.6×，在那天合入的 PR 里 bisect。
+这些基准每晚在固定的 A100 / H100 / B200 机器上跑，结果汇总到 HUD（hud.pytorch.org）的 TorchInductor Performance Dashboard：几何平均加速比、通过率、编译时间的逐日曲线。**回归的定义是曲线上的拐点**：假设某天加速比从 1.8× 掉到 1.6×，就在那天合入的 PR 里 bisect。
 
 ### 3. 性能守门的三个难题
 
@@ -571,37 +565,43 @@ python benchmarks/dynamo/huggingface.py --accuracy --inference --bfloat16 --back
 
 第一章 §3 说过，每个 PR 跑全部几十万测试不可能。PyTorch 的 CI 分成几层：
 
-- **pull**：每个 PR 触发。几个 Linux 构建 + 分片后的测试子集，约两小时。目标：拦住大多数错误
-- **trunk**：合入后（或 PR 上加 ciflow/trunk 标签）触发。更多平台（macOS、Windows）、多 GPU、更慢的测试
-- **periodic**：每晚。慢测试、ROCm、多机分布式、Debug 构建
-- **inductor**：编译器的正确性与性能基准（第四章 §2），部分每 PR、部分每晚
+- **pull**：每个 PR 的每次提交触发。Linux CPU 上的构建和分片后的测试；CUDA、ROCm、XPU 只编译不测试。目标：拦住大多数错误
+- **trunk**：在 PR 下评论 `@pytorchbot merge` 时，机器人自动加上 `ciflow/trunk` 标签触发，通过才合入（也可以提前手动加标签）；合入后在主干的提交上再跑。CUDA 测试（含多 GPU）、macOS、Windows、ROCm 都在这一层
+- **periodic**：主干上定时，工作日每天六次、周末每天两次。单机多卡、Debug 构建、慢模式的 gradcheck、更新的 CUDA 版本
+- **slow**：标记为慢的测试单独一个 workflow，在主干上跑
+- **inductor**：编译器的正确性与基准（第四章 §2）。改到编译器相关文件的 PR 会自动带上 `ciflow/inductor` 标签，主干上每个提交也跑；完整的性能基准每晚跑
 
 在 `pull` 层内部，**目标确定**（Target Determination）按改动的文件排序测试：改了 `aten/native/cuda/Reduce.cu` 就先跑 reduction 相关的测试文件，历史上被这个文件的改动弄红过的测试排在前面。测试文件再被**分片**到多台机器并行。这是在"不能全跑"的前提下把漏网概率压到可接受的折中。
 
-把几层和合入、回滚（§3）放在一张图里，能看到验证是分两段的：合入**前**只有 `pull` 层挡着，合入**后**更慢更全的层在主干上继续跑，红了就回滚：
+把几层和合入、回滚（§3）放在一张图里，能看到验证是分两段的：合入**前**先过 `pull`，评论 `merge` 后再过 `trunk`；合入**后**更慢更全的层在主干上继续跑，红了就回滚：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：CI 分层与合入、回滚：合入前只有 pull 层拦截，合入后 trunk / periodic / inductor 在主干上继续跑，红了就回滚
+%% 图：CI 分层与合入、回滚：合入前过 pull 和 trunk 两层，合入后 trunk / periodic / slow / inductor 在主干上继续跑，红了就回滚
 flowchart TB
     PR["PR 提交 / 更新"]
     TD["<b>Target Determination</b><br/>• 按改动文件给测试文件排序<br/>• 历史上被它弄红过的排前面，再分片到多机"]
-    PULL["<b>pull 层：每个 PR</b><br/>几个 Linux 构建 + 测试子集，约两小时"]
+    PULL["<b>pull 层：PR 的每次提交</b><br/>• Linux CPU 构建 + 测试<br/>• CUDA / ROCm / XPU 只编译"]
     FIX["回到 PR 修复"]
     REVIEW["<b>审批</b><br/>merge_rules.yaml 按路径指定批准人"]
-    BOT["<b>@pytorchbot merge</b><br/>机器人等所需 CI 全绿后合入主干"]
-    TRUNK["<b>trunk 层：合入后</b><br/>• 或 PR 加 ciflow/trunk 标签<br/>• macOS、Windows、多 GPU、更慢的测试"]
-    PERIODIC["<b>periodic 层：每晚</b><br/>• 慢测试<br/>• ROCm<br/>• 多机分布式<br/>• Debug 构建"]
-    IND["<b>inductor 专项</b><br/>编译器正确性 + 性能基准，部分每 PR、部分每晚"]
+    BOT["<b>评论 @pytorchbot merge</b><br/>机器人自动加 ciflow/trunk 标签"]
+    TRUNK["<b>trunk 层：合入前</b><br/>• CUDA 测试（含多 GPU）<br/>• macOS、Windows、ROCm"]
+    MERGE["<b>合入主干</b><br/>所需 CI 全绿后由机器人执行"]
+    TRUNK2["<b>trunk 层：主干上再跑</b><br/>对每个合入后的提交"]
+    PERIODIC["<b>periodic / slow：在主干上跑</b><br/>• 单机多卡<br/>• Debug 构建<br/>• 慢模式 gradcheck<br/>• 慢测试"]
+    IND["<b>inductor 专项</b><br/>编译器正确性在提交上跑，完整性能基准每晚跑"]
     REVERT["<b>@pytorchbot revert -m 原因</b><br/>先恢复主干再讨论"]
     NIGHTLY["主干保持绿色 → 每晚构建 nightly"]
 
     PR --> TD --> PULL
     PULL -->|"红"| FIX --> PR
-    PULL -->|"绿"| REVIEW --> BOT
-    BOT --> TRUNK --> PERIODIC --> NIGHTLY
-    BOT --> IND
-    TRUNK -.->|"红"| REVERT
+    PULL -->|"绿"| REVIEW --> BOT --> TRUNK
+    TRUNK -->|"红"| FIX
+    TRUNK -->|"绿"| MERGE
+    MERGE --> TRUNK2 --> NIGHTLY
+    MERGE --> PERIODIC
+    MERGE --> IND
+    TRUNK2 -.->|"红"| REVERT
     PERIODIC -.->|"红"| REVERT
     IND -.->|"看板出现拐点，bisect 到 PR"| REVERT
     REVERT -.-> FIX
@@ -610,16 +610,16 @@ flowchart TB
     classDef post fill:#e8f5e9,stroke:#2e7d32;
     classDef bad fill:#ffebee,stroke:#c62828;
     classDef bot fill:#fff8e1,stroke:#f9a825;
-    class TD,PULL pre;
-    class TRUNK,PERIODIC,IND,NIGHTLY post;
+    class TD,PULL,TRUNK pre;
+    class TRUNK2,PERIODIC,IND,NIGHTLY post;
     class FIX,REVERT bad;
-    class REVIEW,BOT bot;
+    class REVIEW,BOT,MERGE bot;
 ```
 
 蓝色是合入前的验证，绿色是合入后的验证：越慢、越依赖特殊硬件的测试越靠后，代价是它们发现的问题要靠回滚而不是靠拦截来处理。
 
 > [!NOTE] Java 经验参照：CI 分层与选测试
-> `pull` / `trunk` / `periodic` 三层对应 Java 项目里常见的 PR 检查 / 合入后构建 / nightly 构建。目标确定在 Java 这边没有同等的默认机制：Gradle 默认只在输入没变时整体跳过一个模块的 `test` 任务，粒度是模块。PyTorch 的测试集中在一个仓库的 `test/` 目录下，没有模块边界可用，所以按改动的文件和历史失败记录给测试文件排序。
+> `pull` / `trunk` / `periodic` 三层大致对应 Java 项目里常见的 PR 检查 / 合并队列里的检查 / 定时构建。目标确定在 Java 这边没有同等的默认机制：Gradle 默认只在输入没变时整体跳过一个模块的 `test` 任务，粒度是模块。PyTorch 的测试集中在一个仓库的 `test/` 目录下，没有模块边界可用，所以按改动的文件和历史失败记录给测试文件排序。
 
 ### 2. flaky 的流程化处理
 
@@ -640,11 +640,11 @@ flowchart TB
 
 **审批规则**在 `.github/merge_rules.yaml` 中按路径定义：改 `aten/src/ATen/native/cuda/` 需要哪些人批准，改 `torch/distributed/` 需要哪些人，改 `native_functions.yaml`（第七章 §3 的契约）有额外的审批要求。这是把"谁对哪块代码负责"写成机器可执行的规则。
 
-**合入**由机器人执行：审批通过后在 PR 下评论 `@pytorchbot merge`，机器人等待所需的 CI 通过后合入；`-f "原因"` 可以在紧急情况下跳过部分 CI，但会被记录。人不直接点合并按钮，是为了让"CI 必须绿"成为不可绕过的规则。
+**合入**由机器人执行：审批通过后在 PR 下评论 `@pytorchbot merge`，机器人触发 `trunk` 层，等所需的 CI 通过后合入；`-f "原因"` 可以在紧急情况下跳过这些检查，但必须写明原因。人不直接点合并按钮，是为了让"CI 必须绿"成为默认规则，例外都留下记录。
 
 **回滚**同样机器化：主干红了，任何维护者评论 `@pytorchbot revert -m "原因" -c nosignal`，先恢复主干再讨论——主干保持绿色的优先级高于任何单个改动。
 
-**lint** 统一由 `lintrunner` 运行：ruff、clang-format、clang-tidy、mypy 以及几十个自定义规则（比如禁止在某些目录 `#include` 某些头文件），本地 `lintrunner -a` 自动修复，CI 用同一配置——本地过了 CI 就不会因格式变红。
+**lint** 统一由 `lintrunner` 运行：ruff、clang-format、clang-tidy、Pyrefly（类型检查）以及几十个自定义规则（比如禁止在某些目录 `#include` 某些头文件），本地 `lintrunner -a` 自动修复，CI 用同一配置——本地过了 CI 就不会因格式变红。
 
 改动合入了。它现在在主干上，每晚随 nightly 构建。但到用户手里还要等下一个版本。
 
@@ -652,10 +652,10 @@ flowchart TB
 
 ### 1. 节奏与分支
 
-小版本大约每三到四个月一个（2.0 于 2023 年 3 月，之后 2.1、2.2 …），每个版本有若干补丁版本。流程：
+2.10（2026 年 1 月）及以前，小版本大约三个月一个；2026 年起缩短到大约两个月：2.11 在 3 月，之后依次是 5 月、7 月、9 月、10 月，2.16 在 12 月。补丁版本不是每个小版本都有，近几个小版本最多出一个。流程：
 
-1. 主干持续合入 → 每天构建 nightly（pip install --pre torch --index-url .../nightly/cu124）（距发布约 6 周）
-2. cut 出 release/2.x 分支 → 发布候选 RC1、RC2 …（分支只接受 cherry-pick：在 "release tracker" issue 里申请，限于回归修复、关键 bug、文档）
+1. 主干持续合入 → 每天构建 nightly（pip install --pre torch --index-url .../nightly/cu132）
+2. 发布前约 3～4 周 cut 出 release/2.x 分支 → 发布候选 RC1、RC2 …（分支只接受 cherry-pick：在 "release tracker" issue 里申请，限于回归修复、关键 bug、文档）
 3. 正式发布 2.x.0
 4. 补丁 2.x.1、2.x.2：同样走 cherry-pick 流程
 
@@ -668,7 +668,7 @@ gitGraph TB:
     commit id: "更多 PR 合入"
     branch release/2.x
     checkout release/2.x
-    commit id: "cut：距发布约 6 周"
+    commit id: "cut：距发布约 3～4 周"
     commit id: "RC1" tag: "v2.x.0-rc1"
     checkout main
     commit id: "新特性 A（进下个版本）"
@@ -690,29 +690,29 @@ gitGraph TB:
 一个改动合入主干后，落在哪个版本取决于它相对 cut 日期的位置。想让用户尽早用到、或想让用户尽早暴露问题，就是 nightly 存在的理由——第八章会讲使用者怎样利用它。
 
 > [!NOTE] Java 经验参照：发布节奏与 LTS
-> JDK 每六个月一个特性版本，每两年有一个由各厂商长期维护的 LTS，团队可以在一个 LTS 上停几年，只收安全补丁。PyTorch 三到四个月一个小版本，没有 LTS，补丁版本通常只出给最近的小版本。所以第八章的跟随策略对使用者是必需的，不是可选的。
+> JDK 每六个月一个特性版本，每两年有一个由各厂商长期维护的 LTS，团队可以在一个 LTS 上停几年，只收安全补丁。PyTorch 大约两个月一个小版本，没有 LTS，补丁版本通常只出给最近的小版本。所以第八章的跟随策略对使用者是必需的，不是可选的。
 
 ### 2. 制品：wheel 矩阵与 ABI
 
-用户装的是预编译 wheel。每次发布构建的矩阵：
+用户装的是预编译 wheel。2.16 发布的矩阵：
 
-- **Python 版本**：× 3.9 ~ 3.13
-- **加速后端**：× CPU / CUDA 11.8 / CUDA 12.x（通常同时支持两三个）/ ROCm / XPU
-- **平台**：× Linux x86_64 / Linux aarch64 / Windows / macOS arm64
+- **Python 版本**：× 3.11 ~ 3.15，3.14 和 3.15 另有自由线程版（3.14t、3.15t）
+- **加速后端**：× CPU / CUDA 13.2（PyPI 默认）/ CUDA 13.4 / CUDA 13.5 / ROCm 10.1 / ROCm 10.2 / XPU
+- **平台**：× Linux x86_64 / Linux aarch64 / Windows / macOS arm64，不是每种后端都有全部平台
 
 三个维度各自绑定一部分 ABI，[《C++ 扩展与自定义算子》「构建、ABI 与分发」一章](/pytorch-cpp-extension-and-custom-operators.html#十构建abi-与分发)列出的因素可以逐一归到某一维上：
 
-| 维度 | 取值（以 2.x 系列的发布为例） | 落在这一维上的 ABI 约束 |
+| 维度 | 取值（2.16） | 落在这一维上的 ABI 约束 |
 |---|---|---|
-| Python 版本 | 3.9 / 3.10 / 3.11 / 3.12 / 3.13 | CPython 扩展 ABI：wheel 文件名里的 `cp312-cp312` 标签，`torch/_C.cpython-*.so` 只能被同一小版本的解释器加载 |
-| 加速后端 | CPU / CUDA 11.8 / CUDA 12.x（如 12.4、12.6，通常同时支持两三个）/ ROCm / XPU | `+cu124` 本地版本标识<br/>CUDA minor version compatibility——12.x 编出的 wheel 可以在任何 12.y 的驱动上运行，但 C++ 扩展仍要用与 wheel 相同的 CUDA 版本编译<br/>`nvidia-*` PyPI 包（cuBLAS、cuDNN、NCCL）的版本随之固定 |
-| 平台 | Linux x86_64 / Linux aarch64 / Windows / macOS arm64 | manylinux 标签规定 glibc 最低版本<br/>libstdc++ 的 CXX11 ABI（Linux 官方 wheel 2.6 起部分、2.7 起全部切到 cxx11 ABI，`_GLIBCXX_USE_CXX11_ABI=1`；扩展要读 `torch._C._GLIBCXX_USE_CXX11_ABI` 跟随，而不是记版本号）<br/>Windows 绑定 MSVC 运行时<br/>macOS 绑定最低系统版本 |
+| Python 版本 | 3.11 / 3.12 / 3.13 / 3.14 / 3.15 | CPython 扩展 ABI：wheel 文件名里的 `cp312-cp312` 标签，`torch/_C.cpython-*.so` 只能被同一小版本的解释器加载 |
+| 加速后端 | CPU / CUDA 13.2、13.4、13.5 / ROCm 10.1、10.2 / XPU | `+cu132` 本地版本标识<br/>CUDA minor version compatibility——13.x 编出的 wheel 可以在任何 13.y 的驱动上运行，但 C++ 扩展仍要用与 wheel 相同的 CUDA 版本编译<br/>`nvidia-*` PyPI 包（cuBLAS、cuDNN、NCCL）的版本随之固定 |
+| 平台 | Linux x86_64 / Linux aarch64 / Windows / macOS arm64 | manylinux 标签规定 glibc 最低版本（`manylinux_2_28` 即 glibc 2.28）<br/>libstdc++ 的 CXX11 ABI（Linux 官方 wheel 2.6 起部分、2.7 起全部切到 cxx11 ABI；v2.16.0 里 `torch._C._GLIBCXX_USE_CXX11_ABI` 恒为 `True`）<br/>C++ 标准：2.12 起是 C++20，扩展也要用支持 C++20 的编译器<br/>Windows 绑定 MSVC 运行时<br/>macOS 绑定最低系统版本 |
 
 Table: wheel 矩阵的三个维度与 ABI 约束
 
-每个组合一个 wheel，`torch==2.x.y+cu124` 的 `+cu124` 是本地版本标识（[《Python 在 AI-Infra（17）：项目工程化与生产交付》的「AI-Infra 的依赖难题」一章](/python-engineering-and-production-delivery.html#五ai-infra-的依赖难题)讨论过）。CUDA wheel 不再打包整个 CUDA Toolkit，而是依赖 `nvidia-*` 的 PyPI 包（cuBLAS、cuDNN、NCCL 各自是一个 wheel），`libtorch_cuda.so` 在加载时通过 rpath 找到它们。`libtorch` 压缩包提供纯 C++ 使用（CMake 的 `find_package(Torch)`）。
+每个组合一个 wheel，`torch==2.16.0+cu132` 的 `+cu132` 是本地版本标识（[《Python 在 AI-Infra（17）：项目工程化与生产交付》的「AI-Infra 的依赖难题」一章](/python-engineering-and-production-delivery.html#五ai-infra-的依赖难题)讨论过）。CUDA wheel 不再打包整个 CUDA Toolkit，而是依赖 NVIDIA 发布在 PyPI 上的包（`cuda-toolkit`、`nvidia-cublas`、`nvidia-cudnn-cu13`、`nvidia-nccl-cu13` 等），Linux 上 `libtorch_cuda.so` 在加载时通过 rpath 找到它们；Windows 的 CUDA wheel 从 2.16 起也改成这样。`libtorch` 压缩包提供纯 C++ 使用（CMake 的 `find_package(Torch)`）。
 
-《C++ 扩展与自定义算子》列出的五个因素在这里有了全貌：wheel 的每个维度都是 ABI 的一部分，C++ 扩展必须与其中一个具体组合匹配。Linux wheel 从 2.6 起分批、到 2.7 全部切到 cxx11 ABI（此前长期是旧 ABI），这是一次典型的"制品层面的破坏性变更"，扩展作者需要重新编译——第七章 §4 的话题。
+《C++ 扩展与自定义算子》列出的五个因素在这里有了全貌：wheel 的每个维度都是 ABI 的一部分，C++ 扩展必须与其中一个具体组合匹配。Linux wheel 从 2.6 起分批、到 2.7 全部切到 cxx11 ABI（此前长期是旧 ABI），这是一次典型的"制品层面的破坏性变更"，扩展作者需要重新编译。2.12 把 C++ 标准从 C++17 提到 C++20 是另一次：头文件里用到 C++20，仍用 `-std=c++17` 编译的扩展会编不过。这是第七章 §4 的话题。
 
 > [!NOTE] Java 经验参照：jar 与 wheel
 > Maven Central 上的一个 jar 装的是字节码，同一个文件可以在任何平台、任何不低于其目标版本的 JVM 上运行。一个 torch wheel 装的是机器码，只在矩阵的一个格子里能用：换 Python 小版本、换 CUDA 大版本、换操作系统，都要换一个文件。Java 里最接近的是带 JNI 本地库的 jar（例如按 `linux-x86_64` 这类 classifier 分发的 netty-tcnative），但它绑定的只有操作系统和 CPU 架构；这里编译器的标准库 ABI、CUDA 版本、GPU 架构也都是二进制兼容性的一部分。
@@ -721,16 +721,16 @@ Table: wheel 矩阵的三个维度与 ABI 约束
 
 每个版本支持的 CUDA、Python、操作系统和 GPU 架构是一个滑动窗口，在 cut 分支时决定：
 
-- **CUDA**：通常同时支持两到三个版本（例如 11.8 + 12.4 + 12.6），新版本加入时最老的退出
-- **Python**：新 Python 发布后几个月加入；到 EOL 前后移除
-- **GPU 架构**：Maxwell、Pascal、Volta 等老架构陆续从默认 wheel 的 TORCH_CUDA_ARCH_LIST 中移除，需要时自行从源码构建（第二章 §3）
-- **操作系统**：macOS x86_64 wheel 在 2.3 后停止
+- **CUDA**：通常同时支持两到三个版本，新版本加入时最老的退出：2.14 有 12.6、13.0、13.2，2.15 有 13.2、13.4，2.16 有 13.2、13.4、13.5。CUDA 12 的 wheel 到 2.14 为止，驱动还停在 CUDA 12 的集群要先规划驱动升级
+- **Python**：新 Python 先以实验状态加入，再转为正式支持；到 EOL 前后移除，2.15 起不再支持 3.10
+- **GPU 架构**：老架构陆续从默认 wheel 的 TORCH_CUDA_ARCH_LIST 中移除，需要时自行从源码构建（第二章 §3）。现在的 x86_64 wheel 从 Turing（7.5）起，Maxwell、Pascal、Volta 都已不在内
+- **操作系统**：macOS x86_64 wheel 最后一个版本是 2.2，2.3 起只有 arm64
 
 具体窗口以每个版本的发布说明为准。对 AI-Infra 工程师的含义是：**集群的驱动版本、容器镜像的 CUDA 版本和 PyTorch 版本是一个需要一起规划的矩阵**，[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)优化报告里"版本"一栏、第八章的兼容矩阵管理都是这个原因。
 
 ### 4. 治理
 
-PyTorch 于 2022 年进入 Linux Foundation 下的 PyTorch Foundation。技术决策由核心维护者与各模块维护者（`docs/source/community/persons_of_interest.rst`）负责，第五章 §3 的 `merge_rules.yaml` 是这份名单的机器可读版本；大的设计变更先在 `pytorch/rfcs` 仓库提 RFC 讨论。对使用者的意义是：一个功能的走向可以在 RFC 和 issue 里提前看到，而不是等发布说明。
+PyTorch 于 2022 年进入 Linux Foundation 下的 PyTorch Foundation。技术决策由核心维护者与各模块维护者（`docs/source/community/persons_of_interest.md`）负责，第五章 §3 的 `merge_rules.yaml` 是这份名单的机器可读版本；大的设计变更先在 `pytorch/rfcs` 仓库提 RFC 讨论。对使用者的意义是：一个功能的走向可以在 RFC 和 issue 里提前看到，而不是等发布说明。
 
 > [!NOTE] Java 经验参照：设计提案与治理
 > `pytorch/rfcs` 里的 RFC 相当于 OpenJDK 的 JEP：大的设计变更先写成公开文档讨论，再进入实现。PyTorch Foundation 加各模块维护者的结构，对应 OpenJDK 的治理章程加各 Project 的 lead 与 reviewer。差别是 Java 另有一份独立于实现的语言与虚拟机规范（经 JCP 的 JSR 定稿），PyTorch 没有规范文档，"正确行为"由主干实现和它的测试定义。
@@ -753,24 +753,23 @@ Table: 五个接口面的稳定程度与兼容机制
 
 ### 1. 特性阶段
 
-新特性按成熟度分三级，发布说明中标注：
+PyTorch 文档把特性按成熟度分两级：
 
-- **prototype**：可能随时改变或删除，通常不在默认构建中或需要显式 opt-in
-- **beta**：API 基本稳定，性能和覆盖度仍在完善；可能有不兼容改动但会尽量避免
-- **stable**：保证向后兼容；改动走弃用流程
+- **API-Stable**：长期维护，一般没有大的性能限制和文档缺口，预期保持向后兼容；确要破坏时，提前一个版本通知
+- **API-Unstable**：仍在开发，API 和性能特征都可能随反馈、性能需要或算子覆盖情况改变
 
-`torch.compile` 在 2.0 是 beta，DTensor 和 FSDP2 经历了 prototype → beta，`torch.distributed.pipelining` 在 2.4 以 prototype 进入。使用者读发布说明时，这个标签决定了"能不能在生产里用"。
+没有标 Unstable 的不等于都稳定，具体模块的文档开头常另有一行说明：DTensor（`torch.distributed.tensor`）和 `torch.distributed.pipelining` 都写着处于 alpha、仍在开发，`torch.compiler.precompile` 写的是 prototype。上生产之前先看这一行，它决定了升级时要不要预留改代码的时间。
 
 ### 2. Python API：弃用周期
 
-stable API 的弃用流程：先在一个版本中发出警告（`FutureWarning` 或 `DeprecationWarning`，说明替代方案和删除时间），保留至少一个小版本（通常两个），然后删除。例如 `torch.symeig` 在 1.9 弃用、1.13 移除；`torch.load` 的 `weights_only` 默认值从 False 改为 True，在 2.4 开始警告、2.6 切换。**用户看到 `FutureWarning` 就应当改代码——它不是噪音，是倒计时**（第八章 §2 会把它变成 CI 规则）。
+stable API 的弃用流程：先在一个版本中发出警告（`FutureWarning` 或 `DeprecationWarning`，说明替代方案和删除时间），保留至少一个小版本（通常两个），然后删除。例如 `torch.symeig` 在 1.9 弃用、2.0 移除；`torch.jit.script` / `trace` / `load` 等 TorchScript 前端在 2.5 标为弃用、2.16 移除，调用直接报 `AttributeError`；`torch.load` 的 `weights_only` 默认值从 False 改为 True，在 2.4 开始警告、2.6 切换。**用户看到 `FutureWarning` 就应当改代码——它不是噪音，是倒计时**（第八章 §2 会把它变成 CI 规则）。
 
 > [!NOTE] Java 经验参照：弃用标记
 > `FutureWarning` 的作用相当于 `@Deprecated(since = "…", forRemoval = true)`：告诉调用者这个接口将被删除、该改用什么。区别在发现的时机：Java 的弃用在编译期由 `javac` 报出，没被执行到的调用点也看得见；Python 的警告在运行到那一行时才发出，测试没覆盖的调用路径要到接口被删除的那个版本才报错。
 
 ### 3. 算子 Schema：BC 与 FC
 
-[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html#二开发态1定义算子)说 Schema 是算子的契约。它被序列化进 TorchScript 模型和导出的图，所以改 Schema 会影响已保存的模型。两个方向：
+[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html#二开发态1定义算子)说 Schema 是算子的契约。它被写进 `torch.export` 保存的图（`.pt2`）和过去保存的 TorchScript 模型，所以改 Schema 会影响已保存的模型。两个方向：
 
 - **BC（向后兼容）**：新版本 PyTorch 能加载旧版本保存的模型 → 旧 Schema 的调用在新版本上仍能解析；
 - **FC（向前兼容）**：旧版本 PyTorch 能加载新版本保存的模型 → 新 Schema 的调用在旧版本上仍能解析。
@@ -786,9 +785,9 @@ stable API 的弃用流程：先在一个版本中发出警告（`FutureWarning`
 
 Table: 算子 Schema 改动的 BC 与 FC
 
-CI 里的 `test/forward_backward_compatibility/check_forward_backward_compatibility.py` 把当前构建的所有 Schema 与最近一次 nightly 的 Schema 快照比较，任何 BC 破坏都会失败；确有必要的改动加进 `ALLOW_LIST`，附带过期日期——防止列表无限增长。这就是第五章 §3 说 `native_functions.yaml` 有额外审批要求的原因。
+CI 里的 `test/forward_backward_compatibility/check_forward_backward_compatibility.py` 把当前构建的所有 Schema 与基线比较，任何 BC 破坏都会失败。PR 上的基线是**合并基点**（merge base）：CI 在那个提交上另编一份 PyTorch，导出它的全部 Schema（文件名仍叫 `nightly_schemas.txt`）；确有必要的改动加进 `ALLOW_LIST`，附带过期日期——防止列表无限增长。这就是第五章 §3 说 `native_functions.yaml` 有额外审批要求的原因。
 
-语义变更走 **upgrader**：1.6 把 `torch.div` 从整数截断改为真除法，旧模型里的 `div` 节点在加载时被 `torch/csrc/jit/operator_upgraders/` 中的规则替换成 `div(rounding_mode="trunc")`，行为不变。模型文件里记录了保存时的算子版本号，加载时按版本号决定要应用哪些 upgrader。
+语义变更走 **upgrader**：1.6 把 `torch.div` 从整数截断改为真除法，旧 TorchScript 模型里的 `div` 节点在加载时被 `torch/csrc/jit/operator_upgraders/` 中的规则替换：输入有浮点就用 `true_divide`，都是整数就用 `divide(rounding_mode="trunc")`，行为不变。模型文件里记录了保存时的算子版本号，加载时按版本号决定要应用哪些 upgrader。2.16 移除了 Python 侧的 `torch.jit.load`，这套规则只在 C++ 的 `torch::jit::load` 里还用得到；要在 Python 里读旧模型，得用 2.15 或更早的版本。
 
 > [!NOTE] Java 经验参照：class 文件版本
 > Schema 的 BC / FC 与 class 文件主版本号是同一种不对称：新 JVM 能加载旧版本编译出的 class（BC），旧 JVM 遇到更高主版本的 class 直接抛 `UnsupportedClassVersionError`（没有 FC）。不同在语义变更的处理：JVM 不改写旧字节码，靠的是已有指令的语义不变；PyTorch 允许算子语义变化，所以要在模型文件里记下算子版本号，加载时由 upgrader 把旧节点改写成等价的新调用。
@@ -799,9 +798,9 @@ CI 里的 `test/forward_backward_compatibility/check_forward_backward_compatibil
 
 两个缓解措施：
 
-**稳定 ABI 子集**。近期版本开始在 `torch/csrc/stable/` 提供一小组有 ABI 稳定承诺的接口（`STABLE_TORCH_LIBRARY`、`torch::stable::Tensor`），底层通过 C 接口（`torch/csrc/inductor/aoti_torch/c/shim.h`，AOTInductor 也用它）与 libtorch 交互，隔开了 C++ 类布局。用它写的扩展一次编译可以跨多个 PyTorch 版本加载。覆盖的功能还有限，但方向明确。
+**稳定 ABI 子集**。`torch/csrc/stable/` 提供一组有 ABI 稳定承诺的接口（`STABLE_TORCH_LIBRARY`、`torch::stable::Tensor`），底层通过 C 接口（`torch/csrc/inductor/aoti_torch/c/shim.h`，AOTInductor 也用它）与 libtorch 交互，隔开了 C++ 类布局。用它写的扩展一次编译可以跨多个 PyTorch 版本加载：编译时用宏 `TORCH_TARGET_VERSION` 指定要兼容的最低版本，用到比它更新的接口会编译失败。C 接口承诺至少两年不变。它只覆盖一部分功能，目的不是取代完整的 C++ API；源码层面也仍可能要改，例如目标版本设到 2.16 及以上时，Schema 里有 `SymInt` 的 Kernel 必须改用 `torch::stable::SymInt`。
 
-**PrivateUse1**。[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)的 DispatchKey 列表里预留了 `PrivateUse1` 等几个 Key 给树外后端。一个新硬件厂商不需要把代码合进 PyTorch 主干，而是在自己的包里向 `PrivateUse1` 注册全部算子实现、用 `torch.utils.rename_privateuse1_backend("npu")` 起名、注册设备模块和 Allocator，用户就能写 `x.to("npu")`。Ascend NPU（`torch_npu`）等就是这样接入的。它把硬件后端的发布周期与 PyTorch 解耦，代价是后端要自己跟上每个版本的 C++ API 变化——而 OpInfo（第三章 §2）给了它们衡量算子覆盖度的标尺。
+**PrivateUse1**。[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)的 DispatchKey 列表里预留了 `PrivateUse1` 等几个 Key 给树外后端。一个新硬件厂商不需要把代码合进 PyTorch 主干，而是在自己的包里向 `PrivateUse1` 注册算子实现（十几个管内存的算子必须有，其余缺的先靠默认实现或退回 CPU）、用 `torch.utils.rename_privateuse1_backend("npu")` 起名、注册设备模块和 Allocator，用户就能写 `x.to("npu")`。Ascend NPU（`torch_npu`）等就是这样接入的。它把硬件后端的发布周期与 PyTorch 解耦，代价是后端要自己跟上每个版本的 C++ API 变化——而 OpInfo（第三章 §2）给了它们衡量算子覆盖度的标尺。
 
 ### 5. 序列化：`torch.save` 与 `state_dict` 的版本
 
@@ -829,7 +828,7 @@ model.pt（zip 包，所有记录都在顶层目录 model/ 下，目录名取自
 
 `data.pkl` 里只有对象图和 Tensor 的"引用"，真正的字节在 `data/<key>` 里，因此 `mmap=True` 才能按需读取；`_metadata` 挂在 `state_dict` 上，每个子模块前缀一条，`version` 就来自下面要说的 `_version`。
 
-pickle 带来的问题是安全：反序列化可以执行任意代码。`torch.load(weights_only=True)` 使用受限的 unpickler，只允许 Tensor、基本容器和显式加入白名单（`torch.serialization.add_safe_globals`）的类型；2.6 起它是默认值。这是 §2 弃用流程的一个实例，也是为什么很多旧代码在 2.6 上报 `UnpicklingError`。`mmap=True` 让大 checkpoint 按需读取而不是一次载入内存。
+pickle 带来的问题是安全：反序列化可以执行任意代码。`torch.load(weights_only=True)` 使用受限的 unpickler，只允许 Tensor、基本容器和显式加入白名单（`torch.serialization.add_safe_globals`）的类型；2.6 起它是默认值；2.16 起这个模式还拒绝 1.6 之前的非 zip 格式，可信的旧文件要用 `weights_only=False` 读一次再重新保存。这是 §2 弃用流程的一个实例，也是为什么很多旧代码在 2.6 上报 `UnpicklingError`。`mmap=True` 让大 checkpoint 按需读取而不是一次载入内存。
 
 > [!NOTE] Java 经验参照：反序列化过滤
 > pickle 与 Java 原生序列化有同一个问题：反序列化时由数据决定实例化哪些类型，构造恶意数据就能执行代码。`weights_only=True` 对应 Java 的 `ObjectInputFilter`（JEP 290）：用白名单限定允许出现的类型。两边的默认值不同：Java 的过滤器要应用自己配置才生效；`torch.load` 从 2.6 起默认就是受限模式，要放宽的类型由调用者显式加入白名单。
@@ -843,7 +842,9 @@ class _BatchNorm(nn.Module):
         version = local_metadata.get("version", None)
         if (version is None or version < 2) and self.track_running_stats:
             # 版本 2 新增了 num_batches_tracked；旧 checkpoint 没有，补一个默认值
-            state_dict[prefix + "num_batches_tracked"] = torch.tensor(0, dtype=torch.long)
+            key = prefix + "num_batches_tracked"
+            if key not in state_dict:
+                state_dict[key] = torch.tensor(0, dtype=torch.long)      # 有简化：源码优先用模块自己的初值
         super()._load_from_state_dict(...)
 ```
 
@@ -888,13 +889,13 @@ flowchart TB
 
 | 场景 | 版本策略 |
 |---|---|
-| 生产训练 / 推理 | pin 到具体版本（torch==2.6.0+cu124），连同 CUDA、驱动、扩展一起进镜像；只在计划内升级 |
+| 生产训练 / 推理 | pin 到具体版本（torch==2.16.0+cu132），连同 CUDA、驱动、扩展一起进镜像；只在计划内升级 |
 | 开发与实验 | 跟最近的稳定小版本；每个小版本发布后一到两周内评估 |
 | 关注中的新特性 | 用 nightly 或 RC 单独起环境试跑，不进主开发环境 |
 
 Table: 三种场景的 PyTorch 版本策略
 
-跟得太紧，每次小版本都在处理 FutureWarning 和扩展重编译；跟得太松，一次跨两三个版本的升级会同时撞上所有弃用，且性能改进（第四章看板上那些曲线）拿不到。多数团队的节奏是**每个小版本评估、每两个小版本升级一次**。
+跟得太紧，每次小版本都在处理 FutureWarning 和扩展重编译；跟得太松，一次跨两三个版本的升级会同时撞上所有弃用，且性能改进（第四章看板上那些曲线）拿不到。可以采用的节奏是**每个小版本评估、每两个小版本升级一次**，按现在的发布节奏大约四个月一次。
 
 ### 2. 把弃用警告变成 CI 错误
 
@@ -914,7 +915,7 @@ python -W error::FutureWarning -W error::DeprecationWarning -m pytest tests/
 一次升级按风险从低到高分层验证，每层都有明确的通过标准：
 
 - **1. 读发布说明**：先看 "Backwards Incompatible Changes" 和 "Deprecations"，再看与自己相关的模块；核对第六章 §3 的平台窗口
-- **2. 重编译扩展**：所有 C++ / CUDA 扩展针对新版本重编译（第七章 §4：C++ 无 BC 保证）；扩展自己的测试全过
+- **2. 重编译扩展**：所有 C++ / CUDA 扩展针对新版本重编译（第七章 §4：C++ 无 BC 保证），同时核对编译器够不够新（2.12 起要 C++20）；扩展自己的测试全过
 - **3. CPU 单元测试**：自己项目的测试套件在新版本上跑一遍；FutureWarning 当错误
 - **4. 单卡功能测试**：小模型跑几十步，loss 曲线与旧版本在容差内一致（[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)的正确性测试）
 - **5. checkpoint 兼容**：用旧版本保存的 checkpoint 在新版本加载并继续训练；注意 weights_only 之类的默认值变化（第七章 §5）
@@ -1164,9 +1165,9 @@ jobs:
     needs: lint
     strategy:
       matrix:
-        torch: ["2.5.1", "2.6.0"]            # 支持窗口内的版本；与第六章 §3 的平台窗口对齐
-        cuda:  ["12.4"]
-        python: ["3.10", "3.12"]
+        torch: ["2.15.0", "2.16.0"]          # 支持窗口内的版本；与第六章 §3 的平台窗口对齐
+        cuda:  ["13.2"]
+        python: ["3.11", "3.13"]
     runs-on: [self-hosted, gpu]
     container: pytorch/pytorch:${{ matrix.torch }}-cuda${{ matrix.cuda }}-cudnn9-devel   # 镜像只决定 torch/CUDA
     steps:
@@ -1179,8 +1180,8 @@ jobs:
     needs: test
     if: startsWith(github.ref, 'refs/tags/v')                              # 打 tag 才构建制品
     runs-on: [self-hosted, gpu]
-    strategy: { matrix: { torch: ["2.5.1", "2.6.0"], python: ["3.10", "3.12"] } }
-    steps: [build wheel, 上传到内部 index；文件名带 +torch2.6cu124 本地版本标识]
+    strategy: { matrix: { torch: ["2.15.0", "2.16.0"], python: ["3.11", "3.13"] } }
+    steps: [build wheel, 上传到内部 index；文件名带 +torch2.16cu132 本地版本标识]
 ```
 {% endraw %}
 
@@ -1212,7 +1213,7 @@ myops::scale_shift(Tensor x, float alpha, float beta, Tensor? mask=None) -> Tens
 
 ### 6. 第七关：作为使用者
 
-`myops` 依赖 PyTorch，所以它也要走第八章：`setup.py` 里声明 `torch>=2.5,<2.7`，每个 PyTorch 小版本发布后把 CI 矩阵加一列、跑一遍、必要时重编译并发新 tag；`__init__.py` 里的运行时版本检查（[《C++ 扩展与自定义算子》「构建、ABI 与分发」一章的「运行时检查」](/pytorch-cpp-extension-and-custom-operators.html#4-运行时检查)）把 ABI 不匹配变成明确的 `ImportError`。
+`myops` 依赖 PyTorch，所以它也要走第八章：`setup.py` 里声明 `torch>=2.15,<2.17`，每个 PyTorch 小版本发布后把 CI 矩阵加一列、跑一遍、必要时重编译并发新 tag；`__init__.py` 里的运行时版本检查（[《C++ 扩展与自定义算子》「构建、ABI 与分发」一章的「运行时检查」](/pytorch-cpp-extension-and-custom-operators.html#4-运行时检查)）把 ABI 不匹配变成明确的 `ImportError`。
 
 ### 7. 检查清单
 
@@ -1230,7 +1231,7 @@ myops::scale_shift(Tensor x, float alpha, float beta, Tensor? mask=None) -> Tens
 
 Table: 自定义算子项目的正确性覆盖与工程质量两张清单
 
-"支持 CPU、CUDA、Autograd、Meta，并具有完整测试和 Benchmark 的自定义算子"到这里在**结构上**完成——本章给的是骨架与关键片段（`test_autograd.py`、`test_compile.py` 只有节选，没有完整 `__main__` 与注册），CI 文件是结构示意；照抄需要补齐这些文件并在有 CUDA 的机器上实际跑过，本文没有替你跑。它把前九篇串成了一条线：Schema（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)）→ stride 与 dtype 处理（[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)、[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)）→ 反向（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)）→ Fake 与 compile（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）→ Benchmark（[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）→ DDP 一致性（[《分布式 PyTorch》](/pytorch-distributed-training.html)）→ 七个关卡（本篇）。
+"支持 CPU、CUDA、Autograd、Meta，并具有完整测试和 Benchmark 的自定义算子"到这里在**结构上**完成——本章给的是骨架与关键片段（`test_autograd.py`、`test_compile.py` 只有节选，没有完整 `__main__` 与注册），CI 文件是结构示意；这些片段没有编译运行过，使用前要补齐文件，并在有 CUDA 的机器上跑通。它把前十篇串成了一条线：Schema（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)）→ stride 与 dtype 处理（[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)、[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)）→ 反向（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)）→ Fake 与 compile（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）→ Benchmark（[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）→ DDP 一致性（[《分布式 PyTorch》](/pytorch-distributed-training.html)）→ 七个关卡（本篇）。
 
 ## 十、本文小结
 
@@ -1252,7 +1253,7 @@ Table: 自定义算子项目的正确性覆盖与工程质量两张清单
 
    <details markdown="1"><summary>答案</summary>
 
-   Codegen 重跑（C++ 入口、Python 绑定、注册代码全部重新生成，几乎整个 `aten` 重编）；BC / FC 检查（旧 TorchScript 模型、旧 Schema 的序列化文件还能不能加载）；`derivatives.yaml` 与 OpInfo 的同步更新；文档。改实现只重编一个 `.cpp` 并跑相关测试。
+   Codegen 重跑（C++ 入口、Python 绑定、注册代码全部重新生成，几乎整个 `aten` 重编）；BC / FC 检查（按旧 Schema 保存的模型文件还能不能加载）；`derivatives.yaml` 与 OpInfo 的同步更新；文档。改实现只重编一个 `.cpp` 并跑相关测试。
 
    </details>
 
@@ -1284,8 +1285,8 @@ Table: 自定义算子项目的正确性覆盖与工程质量两张清单
 
    <details markdown="1"><summary>答案</summary>
 
-   生产环境 pin 到具体版本（如 `torch==2.6.0+cu124`），连同 CUDA、驱动、扩展一起写进一张版本化的兼容矩阵；把 `FutureWarning` 和 `DeprecationWarning` 在 CI 里变成错误（`-W error::FutureWarning -W error::DeprecationWarning`）以便在弃用周期内修，而不是在删除时崩；用 nightly / RC 跑一组冒烟测试提前发现破坏。
+   生产环境 pin 到具体版本（如 `torch==2.16.0+cu132`），连同 CUDA、驱动、扩展一起写进一张版本化的兼容矩阵；把 `FutureWarning` 和 `DeprecationWarning` 在 CI 里变成错误（`-W error::FutureWarning -W error::DeprecationWarning`）以便在弃用周期内修，而不是在删除时崩；用 nightly / RC 跑一组冒烟测试提前发现破坏。
 
    </details>
 
-[^q0]: 一次改动要过七道关，每道关守住一类事故。**本地构建能跑**：仓库分层与 Codegen 是构建的一步，改 Schema 比改实现代价高得多（[第二章](#二第一关本地构建能跑)）。**结果正确**：五种 oracle 定义「对」（参考实现、数学恒等式、跨后端一致、跨模式一致、元数据一致），OpInfo 用「一处声明、万处生成」化解设备 × dtype × 布局的组合爆炸（[第三章](#三第二关结果正确)）。**没有变慢**：微基准与指令数守 CPU 侧开销，TorchBench 守端到端（[第四章](#四第三关没有变慢)）。**审查、CI 与合入**：CI 分层（pull → trunk → periodic，另有 inductor 专项）与目标确定让几十万测试在有限时间内跑完，flaky 靠自动禁用与定期重跑的流程，回滚由机器执行（[第五章](#五第四关审查ci-与合入)）。**发布**：固定节奏与 release 分支，wheel 矩阵的每个维度（Python、CUDA、平台、ABI）都是 ABI 的一部分（[第六章](#六第五关发布)）。**用户升级不坏**：接口面按稳定程度分级——Python API 有弃用周期，算子 Schema 有自动化 BC / FC 检查，C++ API 无保证但有稳定子集（[第七章](#七第六关用户升级不坏)）。**使用者跟随演进**：pin 什么、跟多紧，把弃用警告变成 CI 错误，用 nightly / RC 提前暴露问题（[第八章](#八第七关使用者如何跟随演进)）。
+[^q0]: 一次改动要过七道关，每道关守住一类事故。**本地构建能跑**：仓库分层与 Codegen 是构建的一步，改 Schema 比改实现代价高得多（[第二章](#二第一关本地构建能跑)）。**结果正确**：五种 oracle 定义「对」（参考实现、数学恒等式、跨后端一致、跨模式一致、元数据一致），OpInfo 用「一处声明、万处生成」化解设备 × dtype × 布局的组合爆炸（[第三章](#三第二关结果正确)）。**没有变慢**：微基准与指令数守 CPU 侧开销，TorchBench 守端到端（[第四章](#四第三关没有变慢)）。**审查、CI 与合入**：CI 分层（合入前过 pull 和 trunk，合入后再跑 periodic 等，另有 inductor 专项）与目标确定让几十万测试在有限时间内跑完，flaky 靠自动禁用与定期重跑的流程，回滚由机器执行（[第五章](#五第四关审查ci-与合入)）。**发布**：固定节奏与 release 分支，wheel 矩阵的每个维度（Python、CUDA、平台、ABI）都是 ABI 的一部分（[第六章](#六第五关发布)）。**用户升级不坏**：接口面按稳定程度分级——Python API 有弃用周期，算子 Schema 有自动化 BC / FC 检查，C++ API 无保证但有稳定子集（[第七章](#七第六关用户升级不坏)）。**使用者跟随演进**：pin 什么、跟多紧，把弃用警告变成 CI 错误，用 nightly / RC 提前暴露问题（[第八章](#八第七关使用者如何跟随演进)）。

@@ -5,10 +5,12 @@ title: "PyTorch 深度实践（09）：性能优化与调试"
 subtitle: "Performance Optimization and Debugging in PyTorch"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-11-17
+updated: 2026-12-29
 ---
 
-前面七篇建立了 PyTorch 的执行模型：Tensor 如何存储（[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)），Autograd 如何记录反向（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)），算子如何分发到 Kernel（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)），编译器如何把多个算子融合成更少的 Kernel（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）。每一篇都在某处留下一句"性能问题后面单独讨论"。
+> **更新 @2026-12-29**：本文的 PyTorch 源码引用与行为以 v2.16.0 为准。
+
+前面八篇建立了 PyTorch 的执行模型：Tensor 如何存储（[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)），Autograd 如何记录反向（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)），算子如何分发到 Kernel（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)），编译器如何把多个算子融合成更少的 Kernel（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）。每一篇都在某处留下一句"性能问题后面单独讨论"。
 
 这一篇集中讨论性能，回答一个问题：
 
@@ -336,7 +338,7 @@ m = t.blocked_autorange(min_run_time=1.0)
 print(m)
 ```
 
-```text title="benchmark 的输出：Median 与 IQR"
+```text title="benchmark 的输出（示意）：Median 与 IQR"
 matmul 4096: fp32
   Median: 8.21 ms
   IQR:    0.03 ms (8.20 to 8.23)
@@ -450,24 +452,26 @@ print(prof.key_averages().table(sort_by="cuda_time_total", row_limit=15))
 
 `key_averages().table()` 输出类似：
 
-```text title="key_averages().table() 的输出"
+```text title="key_averages().table() 的输出（示意数字，列有删减）"
 Name                          Self CPU %  Self CPU   CPU total  Self CUDA   CUDA total  # of Calls
-aten::mm                           2.1%    1.2 ms     1.8 ms     42.3 ms     42.3 ms        96
-aten::add_                         1.5%    0.9 ms     0.9 ms      8.1 ms      8.1 ms       384
-aten::layer_norm                   0.8%    0.5 ms     2.1 ms      6.4 ms      6.4 ms        48
-aten::gelu                         0.4%    0.2 ms     0.2 ms      4.9 ms      4.9 ms        24
-cudaLaunchKernel                  38.2%   22.6 ms    22.6 ms      0.0 ms      0.0 ms      1840
+aten::mm                           8.5%    3.5 ms     5.8 ms      4.3 ms      4.3 ms       288
+aten::add_                         8.5%    3.5 ms     6.6 ms      1.5 ms      1.5 ms       384
+aten::layer_norm                   0.5%    0.2 ms     1.3 ms      0.0 ms      0.4 ms        48
+aten::native_layer_norm            1.7%    0.7 ms     1.1 ms      0.4 ms      0.4 ms        48
+aten::gelu                         0.5%    0.2 ms     0.4 ms      0.1 ms      0.1 ms        24
+cudaLaunchKernel                  35.5%   14.7 ms    14.7 ms      0.0 ms      0.0 ms      1840
 ...
-Self CPU time total: 59.1 ms
-Self CUDA time total: 71.5 ms
+Self CPU time total: 41.4 ms
+Self CUDA time total: 12.9 ms
 ```
 
 **说明**：
 
-- **`Self CUDA time total` vs 墙钟时间**：如果 3 个 step 墙钟 210 ms、CUDA 总时间 71.5 ms，GPU 只忙了三分之一——瓶颈在 CPU 侧或同步。
-- **`cudaLaunchKernel` 的 Self CPU**：1840 次 launch 花了 22.6 ms，平均 12 µs 一次，占 CPU 时间 38%——典型的 launch-bound 信号。
-- **`# of Calls` 大、`Self CUDA` 小的算子**：`aten::add_` 384 次共 8.1 ms，每次 21 µs——小 Kernel，融合的候选。
-- **`CPU total` 远大于 `Self CPU`**：说明这个算子内部调用了别的算子（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里的 Composite 路径），例如 `layer_norm`。
+- **先和墙钟时间比**：设这 3 个 step 的墙钟时间是 45 ms。`Self CUDA time total` 是 12.9 ms，GPU 只忙了 29%；`Self CPU time total` 是 41.4 ms，CPU 忙了 92%。CPU 一直在忙、GPU 在等，瓶颈在 CPU 侧。
+- **再看 CPU 忙的是不是提交**：1840 次 `cudaLaunchKernel` 自己花了 14.7 ms，占 CPU 时间 35.5%，是最大的一项。把算子的分发等开销也算上，平均每个 Kernel 用掉 CPU 41.4 ms ÷ 1840 ≈ 22.5 µs，而它在 GPU 上平均只跑 12.9 ms ÷ 1840 ≈ 7 µs。提交比执行慢，这是 launch-bound。
+- **如果两个合计都远小于墙钟时间**：时间花在没有被记录的地方，可能是 Python 代码，也可能是在等数据或等同步，要看时间线（§3）。
+- **`# of Calls` 大、`Self CUDA` 小的算子**：`aten::add_` 384 次共 1.5 ms，每次约 4 µs——小 Kernel，融合的候选。
+- **Self 与 total 的区别**：Self 只算这个算子自己，total 还包括它内部调用的算子。`aten::layer_norm` 的 Self CUDA 是 0、CUDA total 是 0.4 ms：它自己不提交 Kernel，只调用 `aten::native_layer_norm`，Kernel 记在后者名下（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里的 Composite 路径）。
 
 ### 3. 时间线怎么读
 
@@ -492,8 +496,9 @@ triton_<类别的前三个字母>_fused_<算子名…>_<序号>
 | `triton_per_` | persistent_reduction | 也是规约，但规约维度短，整行一次装进一个 block，不循环。是否这样生成看 `choices.py` 的 `should_use_persistent_reduction`：规约在最内维时，长度不超过 1024 |
 | `triton_tem_` | template | `max-autotune` 下用 Triton 模板生成的矩阵乘等，后面的逐元素算子作为收尾计算融进去 |
 | `triton_for_` | foreach | 一批张量做同一种运算（例如编译后的优化器里的 `_foreach_*` 算子）合成一个 Kernel |
+| `triton_spl_` | split_scan | 沿较长的一维做前缀累积（如 `cumsum`），分块计算再接起来 |
 
-Table: Triton Kernel 名字的前缀与融合类别（PyTorch v2.10.0）
+Table: Triton Kernel 名字的前缀与融合类别（PyTorch v2.16.0）
 
 **说明**：
 
@@ -574,7 +579,7 @@ CPU 侧的两类瓶颈有同一个症状——**GPU 在等 CPU**——但原因�
 
 回到[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)：一次 `torch.add(x, y)` 在 CPU 上要经过 Python Binding 解析参数、Dispatcher 合并 DispatchKeySet 并查表、Autograd 包装记录反向节点、TensorIterator 构造、最后 `cudaLaunchKernel`。这一串在现代 CPU 上大约需要**10～30 µs**，与 Tensor 大小无关。
 
-对比 GPU 侧：对 `[128, 64]` 的 fp32 Tensor 做一次 `add`，Kernel 执行时间约 3～5 µs。CPU 提交它的时间是执行时间的几倍。此时 GPU 大部分时间空转，等下一个 Kernel 到达。
+对比 GPU 侧：对 `[128, 64]` 的 fp32 Tensor 做一次 `add`，Kernel 执行时间约 3～5 µs，其中搬 98 KB 数据只要约 0.05 µs（按 2 TB/s 算），其余是 Kernel 启动、结束的固定开销。CPU 提交它的时间是执行时间的几倍。此时 GPU 大部分时间空转，等下一个 Kernel 到达。
 
 ![Launch-bound 的提交成本与 GPU 空档](/img/in-post/pytorch-performance-optimization-and-debugging-launch-bound.svg)
 
@@ -609,11 +614,11 @@ Profiler 里的信号是：CPU 泳道密集，但顶部的耗时项不是 `aten:
 
 ### 4. 处方一：增大 batch，让 Kernel 变大
 
-Launch-bound 的本质是 Kernel 的 GPU 时间低于 CPU 提交时间。最直接的解法是让每个 Kernel 处理更多数据：batch 从 8 到 64，`add` Kernel 的执行时间从 4 µs 变成 30 µs，超过了提交它的 20 µs，GPU 不再空转。
+Launch-bound 的本质是 Kernel 的 GPU 时间低于 CPU 提交时间。最直接的解法是让每个 Kernel 处理更多数据。以 `[8, 128, 512]` 的 fp32 Tensor 为例，两个同形状的输入相加要搬 6.3 MB，按 2 TB/s 算约 3 µs；batch 从 8 到 64，搬的数据是 8 倍，约 25 µs，超过了提交它的 20 µs，GPU 不再空转。`relu` 少读一个输入，从约 2 µs 变成 17 µs。
 
 ![增大 batch 后 GPU 成为长边](/img/in-post/pytorch-performance-optimization-and-debugging-larger-batch.svg)
 
-图中 `add` 从 20 µs 执行到 50 µs，`relu` 已在 40 µs 提交，等 `add` 结束后执行到 75 µs。被隐藏的是后续提交，不是最初的启动成本。
+图中 `add` 从 20 µs 执行到 45 µs，`relu` 已在 40 µs 提交，等 `add` 结束后执行到 62 µs。被隐藏的是后续提交，不是最初的启动成本。
 
 这一步不减少 Kernel 数量，只是让 GPU 时间线变长直到超过 CPU 时间线。前提是显存允许（第八章）。推理场景 batch 由请求决定，对应的手段是**动态 batching**——把时间窗口内到达的多个请求合并成一个 batch 执行。
 
@@ -641,7 +646,7 @@ PyTorch 提供两级合并：
 
 ```python title="foreach 与 fused 两级合并"
 torch.optim.AdamW(params, foreach=True)    # 默认：把同一操作对所有参数的调用合并成一次多 Tensor Kernel
-torch.optim.AdamW(params, fused=True)      # 更进一步：整个 Adam 更新一个 Kernel，只支持 CUDA 上的浮点参数
+torch.optim.AdamW(params, fused=True)      # 更进一步：整个 Adam 更新一个 Kernel；要求浮点参数，CUDA、CPU、MPS 等设备都支持
 ```
 
 `foreach` 把 1000 次 launch 降到约 10 次（每个操作一次，内部遍历所有参数）；`fused` 降到个位数。对参数 Tensor 多而小的模型，优化器从 step 时间的 20% 降到 2% 是常见的。
@@ -760,10 +765,12 @@ Kernel 的 AI 低于 ridge point → memory-bound，能达到的算力 = AI × �
 | 算子 | 运算量 | 数据量 | AI | 类别 |
 |---|---|---|---|---|
 | `mm` | 2 × 128 × 32 × 64 = 524k FLOPs | (128×32 + 32×64 + 128×64) × 4 B ≈ 57 KB | ≈ 9 | 接近 ridge point，但规模太小，实际为 launch-bound（第五章） |
-| `add` | 128 × 64 = 8k FLOPs | 3 × 128 × 64 × 4 B ≈ 98 KB | ≈ 0.08 | 严重 memory-bound |
+| `add`（加 `bias`） | 128 × 64 = 8k FLOPs | (2 × 128 × 64 + 64) × 4 B ≈ 66 KB | ≈ 0.12 | 严重 memory-bound |
 | `relu` | 8k 次比较 | 2 × 128 × 64 × 4 B ≈ 65 KB | ≈ 0.12 | 严重 memory-bound |
 
 Table: mm、add、relu 三个算子的算术强度归类
+
+这里的 `bias` 只有 64 个数，靠广播加到每一行，读它几乎不花带宽。如果两个输入都是完整的 `[128, 64]`，`add` 的数据量是 98 KB，AI ≈ 0.08，上面 Roofline 图里的 `add` 画的是这种情形。
 
 换成大模型尺度，`mm` 为 `[4096, 4096] × [4096, 4096]` fp16：
 
@@ -790,10 +797,10 @@ Table: 4096³ fp16 矩阵乘的运算量、数据量与算术强度
 
 对 memory-bound 算子，融合的收益是精确可算的。对 `N` 个元素的 `add` + `relu`：
 
-| | 访存 |
-|---|---|
-| 分开 | add：读 2N、写 N；relu：读 N、写 N —— 合计 5N 次 |
-| 融合 | 读 N + bias、写 N —— 合计约 2N 次 |
+| `add` 的两个输入 | 分开执行 | 融合执行 |
+|---|---|---|
+| 都是 N 个元素 | add 读 2N、写 N；relu 读 N、写 N：共 5N | 读 2N、写 N：共 3N |
+| 一个是广播的 `bias` | add 读约 N、写 N；relu 读 N、写 N：共约 4N | 读约 N、写 N：共约 2N |
 
 Table: 分开执行与融合执行的访存次数
 
@@ -851,7 +858,7 @@ Table: autocast 对三类算子的处理
 
 **溢出**。Attention score `q @ k.T / sqrt(d)` 在长序列、大 hidden 下容易超过 fp16 范围。softmax 前减去最大值是标准做法，PyTorch 的 `softmax` 内部已经这样做，但手写的 `exp(x) / exp(x).sum()` 没有。
 
-**下溢与精度丢失**。fp16 梯度小于 6.1e-5 就落进非正规数区间开始丢有效位，深层网络的早期层梯度容易落入此区间。bf16 的相邻可表示数在 $$[1, 2)$$ 区间内相距 $$2^{-7}$$，加法按最近舍入，所以 `x + delta` 当 `delta` 小于半个 ulp（约 `x / 256`，且与 `x` 在二进制区间里的位置有关）时直接等于 `x`——优化器更新 `lr × grad` 相对参数值极小，用 bf16 存参数会导致更新丢失，这是 fp32 主参数这份 recipe 的由来（另一条路是随机舍入，见[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)）。
+**下溢与精度丢失**。fp16 梯度小于 6.1e-5 就落进非正规数区间开始丢有效位，深层网络的早期层梯度容易落入此区间。bf16 的相邻可表示数在 $$[1, 2)$$ 区间内相距 $$2^{-7}$$，加法按最近舍入，所以 `x + delta` 当 `delta` 小于半个 ulp（约 `x / 256`，且与 `x` 在二进制区间里的位置有关）时直接等于 `x`——优化器更新 `lr × grad` 相对参数值极小，用 bf16 存参数会导致更新丢失，这是 fp32 主参数这份 recipe 的由来（另一条路是随机舍入：`x + delta` 落在两个可表示数之间时，按离两边的远近以相应的概率取其中一个，多步平均下来更新不会丢）。
 
 **累加误差**。对 N 个 bf16 数求和，如果累加器也是 bf16，误差随 N 增长。PyTorch 的 CUDA 归约 Kernel 内部用 fp32 累加，矩阵乘的 Tensor Core 同样以 fp32 累加，但用户手写的循环累加不会。
 
@@ -992,7 +999,7 @@ current.record_stream(compute_stream)
 y = model(current)
 ```
 
-这里要先 `wait_stream`，再提交第 $$i+1$$ 个拷贝。[v2.10.0 的 `Stream.wait_stream`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/cuda/streams.py) 只覆盖调用时已经提交的工作：它在 copy_stream 上记录 Event，再让 compute_stream 等这个 Event。这样计算第 $$i$$ 个 batch 不会被第 $$i+1$$ 个拷贝挡住。
+这里要先 `wait_stream`，再提交第 $$i+1$$ 个拷贝。[v2.16.0 的 `Stream.wait_stream`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/cuda/streams.py) 只覆盖调用时已经提交的工作：它在 copy_stream 上记录 Event，再让 compute_stream 等这个 Event。这样计算第 $$i$$ 个 batch 不会被第 $$i+1$$ 个拷贝挡住。
 
 这段代码里四个角色的交互如下图，两条 Stream 上哪些部分并发、哪些依赖必须串行：
 
@@ -1030,11 +1037,11 @@ loss = torch.where(mask, x.pow(2), 0.0).sum() / mask.sum()
 前四条处方针对已知的同步点。未知的同步点用调试模式找：
 
 ```python title="set_sync_debug_mode 找出隐式同步"
-torch.cuda.set_sync_debug_mode("warn")     # 每次隐式同步打印警告和 Python 调用栈
-# 或 "error"：直接抛异常，用于 CI 中确保热路径无同步
+torch.cuda.set_sync_debug_mode("warn")     # 检测到隐式同步时发出警告，带触发它的代码行
+# 或 "error"：直接抛异常，用于 CI 中检查热路径
 ```
 
-在训练循环上跑几步，警告列表就是完整的同步点清单。逐条判断：是必要的（如每百步的日志），还是意外的（如某个工具函数里的 `.item()`）。
+在训练循环上跑几步，警告列表能给出大部分同步点。它是实验性功能，不是每种同步操作都会报，`torch.distributed` 和 `torch.sparse` 里的就不覆盖；漏掉的在时间线上找 `cudaStreamSynchronize`。逐条判断：是必要的（如每百步的日志），还是意外的（如某个工具函数里的 `.item()`）。
 
 ### 8. 特例：数据加载
 
@@ -1066,8 +1073,8 @@ torch.cuda.set_sync_debug_mode("warn")     # 每次隐式同步打印警告和 P
 第六章把低精度作为时间维度的处方。它对空间的影响不是单向的：
 
 - **激活值**：bf16 减半——主要收益，∝ batch；
-- **参数与梯度**：bf16 减半；
-- **主参数**：必须保留 fp32 副本（第六章 §6：bf16 存不住小的更新量）——额外开销；
+- **参数与梯度**：只有把参数本身存成 bf16 的写法才减半；原生 autocast 的参数和 `.grad` 仍是 fp32，不变；
+- **主参数**：参数存成 bf16 时，必须另留一份 fp32 副本（第六章 §6：bf16 存不住小的更新量）——额外开销；
 - **优化器状态**：保持 fp32。
 
 以 Adam 为例，每个参数的静态占用，取三种常见 recipe：
@@ -1076,11 +1083,11 @@ torch.cuda.set_sync_debug_mode("warn")     # 每次隐式同步打印警告和 P
 |---|---|---|
 | 纯 fp32 | fp32 参数 4 + fp32 梯度 4 + m 4 + v 4 | 16 B/参数 |
 | PyTorch 原生 autocast | fp32 参数 4 + fp32 梯度 4 + m 4 + v 4<br/>参数 leaf 仍是 fp32，autocast 只在算子内部临时转 bf16；`.grad` 也是 fp32 | 16 B/参数 |
-| Megatron 式 bf16 主流程 | bf16 参数 2 + bf16 梯度 2 + fp32 主参数 4 + m 4 + v 4 | 16 B/参数 |
+| DeepSpeed / Megatron 式 bf16 参数 | bf16 参数 2 + bf16 梯度 2 + fp32 主参数 4 + m 4 + v 4 | 16 B/参数 |
 
 Table: Adam 下每个参数的静态占用：三种 recipe
 
-三种写法的静态部分都是 16 B/参数，**没有减少**，收益全在激活值上（原生 autocast 连参数副本都没省，只是省了算子内部的临时 Tensor）。7B 参数的模型仅静态部分就是 112 GB，单卡放不下——这是[《分布式 PyTorch》](/pytorch-distributed-training.html)的起点。要把静态部分真正压下去，得换 recipe：bf16 参数 + bf16 的 m/v（DeepSeek-V3 的做法，见[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)）、8-bit 优化器、或把 optimizer 状态分片到多卡（ZeRO）。
+三种写法的静态部分都是 16 B/参数，**没有减少**，收益全在激活值上。7B 参数的模型仅静态部分就是 112 GB，单卡放不下——这是[《分布式 PyTorch》](/pytorch-distributed-training.html)的起点。要把静态部分真正压下去，得换 recipe：bf16 参数 + bf16 的 m/v（DeepSeek-V3 的做法）、8-bit 优化器、或把 optimizer 状态分片到多卡（ZeRO）。
 
 ### 3. Caching Allocator：`allocated` 与 `reserved`
 
@@ -1106,11 +1113,15 @@ torch.cuda.reset_peak_memory_stats()
 
 OOM 报错信息里能直接看到这个状态：
 
-- CUDA out of memory. Tried to allocate 5.00 GiB. GPU 0 has a total capacity of 79.15 GiB
-- of which 2.31 GiB is free. Process has 76.84 GiB memory in use. Of the allocated memory
-- 68.12 GiB is allocated by PyTorch, and 7.91 GiB is reserved by PyTorch but unallocated.
+```text title="CUDA OOM 的报错信息（数字为示意，末尾的文档链接略去）"
+CUDA out of memory. Tried to allocate 5.00 GiB. GPU 0 has a total capacity of 79.15 GiB
+of which 2.31 GiB is free. Including non-PyTorch memory, this process has 76.84 GiB
+memory in use. Of the allocated memory 68.12 GiB is allocated by PyTorch, and 7.91 GiB
+is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try
+setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.
+```
 
-"reserved but unallocated" 接近 8 GB 是碎片的**线索**而不是证明：这个数还包含刚释放、等着下一步复用的正常缓存，以及峰值过后留下的空闲块。判断办法是看它在稳态里是否持续偏大、且 OOM 时请求的大小小于空闲总量——那才是"有空间但不连续"。下面把一个 Segment 内部按大小比例画出来，并标出两种常见"处方"各自作用在哪一层。这里按 [PyTorch v2.10.0 的 native allocator](https://github.com/pytorch/pytorch/blob/v2.10.0/c10/cuda/CUDACachingAllocator.cpp) 核对，单位用 MiB，对齐源码的大池映射粒度：
+"reserved but unallocated" 接近 8 GB 是碎片的**线索**而不是证明：这个数还包含刚释放、等着下一步复用的正常缓存，以及峰值过后留下的空闲块。判断办法是看它在稳态里是否持续偏大、且 OOM 时请求的大小小于空闲总量——那才是"有空间但不连续"。下面把一个 Segment 内部按大小比例画出来，并标出两种常见"处方"各自作用在哪一层。这里按 [PyTorch v2.16.0 的 native allocator](https://github.com/pytorch/pytorch/blob/v2.16.0/c10/cuda/CUDACachingAllocator.cpp) 核对，单位用 MiB，对齐源码的大池映射粒度：
 
 ![20 MiB Segment 的碎片、尾部扩展与 empty_cache 的边界](/img/in-post/pytorch-performance-optimization-and-debugging-expandable-segments.svg)
 
@@ -1121,7 +1132,7 @@ OOM 报错信息里能直接看到这个状态：
 
 缓解手段：
 
-- `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`：让 Segment 可以扩展而不是新申请，显著减少碎片（2.x 引入）；
+- `PYTORCH_ALLOC_CONF=expandable_segments:True`（报错里的 `PYTORCH_CUDA_ALLOC_CONF` 是旧名字，仍然有效）：让 Segment 可以扩展而不是新申请，显著减少碎片（2.x 引入）；
 - 让 shape 稳定：动态 shape 是碎片的主要来源，因为每种 shape 的 Block 大小不同；
 - `torch.cuda.empty_cache()` 归还缓存给驱动——普通 Segment 要整块全空才可归还，对上图这种"块内碎片"无能为力；expandable Segment 可以解映射完整的空闲物理页。它不会整理活跃块，只在多进程共享 GPU、或想让驱动重新分出一整块大 Segment 时有用（官方文档措辞是"某些情况下可能有帮助"），且会引入同步（第七章）。
 
@@ -1202,7 +1213,7 @@ flowchart TB
     class c_re recompute;
 ```
 
-上图按每层激活大小相同的模型估算。保存的 block 入口是 O(L/k)，反向重算一个 block 还需要 O(k) 临时激活，所以峰值是 O(L/k + k)，取 k ≈ √L 时为 O(√L)。时间按完整重算估算为约 2 次前向 + 1 次反向，比默认约多 30%；这里用的 `use_reentrant=False` 会在所需激活重建后提前停止，不一定把整个 block 重跑完（[v2.10.0 checkpoint 源码](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/utils/checkpoint.py)）。[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)提过，AOTAutograd 的切分器在编译时自动做局部版本的这个权衡。
+上图按每层激活大小相同的模型估算。保存的 block 入口是 O(L/k)，反向重算一个 block 还需要 O(k) 临时激活，所以峰值是 O(L/k + k)，取 k ≈ √L 时为 O(√L)。时间按完整重算估算为约 2 次前向 + 1 次反向，比默认约多 30%；这里用的 `use_reentrant=False` 会在所需激活重建后提前停止，不一定把整个 block 重跑完（[v2.16.0 checkpoint 源码](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/checkpoint.py)）。[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)提过，AOTAutograd 的切分器在编译时自动做局部版本的这个权衡。
 
 它是否值得取决于：省下的显存能否换来更大的 batch，更大的 batch 是否让 Kernel 从 launch-bound 变成 compute-bound（第五章）——如果能，总吞吐反而上升；如果 GPU 已经饱和，就是纯损失。第九章的案例会给出一个"不值得"的实例。
 
@@ -1228,7 +1239,7 @@ flowchart TB
 
 ## 九、一个完整案例：Transformer block 的训练 step
 
-把前面的工具和模型串起来，走一遍第一章 §5 的流程。数字为示意，比例关系反映真实规律。
+把前面的工具和模型串起来，走一遍第一章 §5 的流程。耗时、吞吐和显存数字是示意，用来演示流程和记录方式，没有按第六章 §1 的时间下界校准，不要当作这个模型的真实性能。
 
 ### 1. 对象
 
@@ -1355,7 +1366,12 @@ batch=64  bf16   compile      step: 38 ms        吞吐: 1684 samples/s    峰�
 
 ### 7. 修改四：算法级融合（第六章处方一）
 
-Profiler 里 `softmax` 及其反向仍占 8 ms，且 memory snapshot 显示峰值处最大的 Tensor 是 `att`：`64 × 8 × 512 × 512 × 2 B = 268 MB` 每层，12 层前向保存 3.2 GB。手写的 attention 把 score 矩阵完整写到显存再读回来做 softmax，是典型的 memory-bound 模式。
+Profiler 里 `softmax` 及其反向仍占 8 ms，且 memory snapshot 显示峰值处最大的 Tensor 是 `att`，有 `64 × 8 × 512 × 512 ≈ 1.34 亿`个元素。autocast 让 `softmax` 在 fp32 下算（第六章 §5），反向要用的有两份：
+
+- `softmax` 的 fp32 输出：1.34 亿 × 4 B ≈ 537 MB，`softmax` 自己的反向要用；
+- 转成 bf16、交给 `att @ v` 的那份：1.34 亿 × 2 B ≈ 268 MB，矩阵乘的反向要用。
+
+Eager 下每层约 805 MB，12 层约 9.7 GB；`torch.compile` 之后保存哪几份由切分器决定，可能更少。手写的 attention 把 score 矩阵完整写到显存再读回来做 softmax，是典型的 memory-bound 模式。
 
 换成融合的 `scaled_dot_product_attention`：
 
@@ -1500,11 +1516,11 @@ Table: 本篇涉及的源码位置
 
    </details>
 
-2. Profiler 时间线上 GPU 大部分时间空闲、CPU 一直忙、每个 kernel 只有几十微秒——是哪类瓶颈？三个处方？
+2. Profiler 时间线上 GPU 大部分时间空闲、CPU 一直忙、每个 kernel 只有几微秒——是哪类瓶颈？三个处方？
 
    <details markdown="1"><summary>答案</summary>
 
-   launch-bound：每个 kernel 太小，CPU 提交的速度跟不上 GPU 执行；增大 batch（让每个 kernel 更大）、算子融合 / `torch.compile`（减少 kernel 数）、CUDA Graphs（一次提交整段）；优化器用 `fused=True` / `foreach`。
+   launch-bound：每个 kernel 太小，CPU 提交一个的时间比 GPU 执行一个还长；增大 batch（让每个 kernel 更大）、算子融合 / `torch.compile`（减少 kernel 数）、CUDA Graphs（一次提交整段）；优化器用 `fused=True` / `foreach`。
 
    </details>
 
@@ -1512,7 +1528,7 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   碎片化：caching allocator 缓存的块被切成不连续的小段，新的大请求放不进任何一段；`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` 让段可增长，或让每步的 shape 稳定。
+   碎片化：caching allocator 缓存的块被切成不连续的小段，新的大请求放不进任何一段；`PYTORCH_ALLOC_CONF=expandable_segments:True` 让段可增长，或让每步的 shape 稳定。
 
    </details>
 
@@ -1520,7 +1536,7 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   sync-bound：循环里有 `.item()`、`print(loss)`、`tensor.tolist()` 或依赖数据的 shape（`nonzero`、`masked_select`）强制 CPU 等 GPU；`torch.cuda.set_sync_debug_mode("warn")` 在每次隐式同步处打印栈。
+   sync-bound：循环里有 `.item()`、`print(loss)`、`tensor.tolist()` 或依赖数据的 shape（`nonzero`、`masked_select`）强制 CPU 等 GPU；`torch.cuda.set_sync_debug_mode("warn")` 能抓到其中大部分，在触发的代码行发出警告。
 
    </details>
 
@@ -1532,4 +1548,4 @@ Table: 本篇涉及的源码位置
 
    </details>
 
-[^q0]: **判断慢**：先量而不是猜——用 `torch.utils.benchmark.Timer` 处理预热、同步与统计，与一个理论下界比（FLOPs / 峰值算力、字节数 / 带宽），离下界几倍才叫慢（[第二章](#二度量1异步执行模型正确计时的前提)、[第三章](#三度量2benchmark-方法怎么得到可信的数字)）。**定位为什么慢**：用 `torch.profiler` 的时间线把症状归到六类——GPU 空闲、CPU 忙、kernel 多而小是 **launch-bound**（融合、CUDA Graphs）；CPU 时间不在算子上是 **Python-bound**（`with_stack` 找到、向量化或 compile）；GPU 忙且逐元素算子占比高是 **memory-bound**（融合、bf16、布局）；GPU 忙且 GEMM 占比高是 **compute-bound**（Tensor Core、减算量）；时间线两侧交替空洞是 **sync-bound**（`.item()`、`nonzero`，用 `set_sync_debug_mode` 抓）；GPU 大段空白、CPU 停在 DataLoader 是数据加载（[第四](#四度量3profiler-与-nsight怎么看出瓶颈属于哪一类)至[七章](#七时间维度3两侧之间sync-bound)）。显存另一张表：`reserved ≫ allocated` 是碎片、`allocated` 单调涨是泄漏（memory snapshot 找持有 `grad_fn` 的引用）、平均不高但 OOM 是峰值（[第八章](#八空间维度显存)）。原则：先分层再动手，改完再量。[第九章](#九一个完整案例transformer-block-的训练-step)在一个 Transformer block 上完整走一遍。
+[^q0]: **判断慢**：先量而不是猜——用 `torch.utils.benchmark.Timer` 处理预热、同步与统计，与一个理论下界比（FLOPs / 峰值算力、字节数 / 带宽），离下界几倍才叫慢（[第二章](#二度量1异步执行模型正确计时的前提)、[第三章](#三度量2benchmark-方法怎么得到可信的数字)）。**定位为什么慢**：用 `torch.profiler` 的时间线把症状归到五类——GPU 空闲、CPU 忙、kernel 多而小是 **launch-bound**（融合、CUDA Graphs）；CPU 时间不在算子上是 **Python-bound**（`with_stack` 找到、向量化或 compile）；GPU 忙且逐元素算子占比高是 **memory-bound**（融合、bf16、布局）；GPU 忙且 GEMM 占比高是 **compute-bound**（Tensor Core、减算量）；时间线两侧交替空洞是 **sync-bound**（`.item()`、`nonzero`，用 `set_sync_debug_mode` 抓），GPU 大段空白、CPU 停在 DataLoader 是它的特例（[第四](#四度量3profiler-与-nsight怎么看出瓶颈属于哪一类)至[七章](#七时间维度3两侧之间sync-bound)）。显存另一张表：`reserved ≫ allocated` 是碎片、`allocated` 单调涨是泄漏（memory snapshot 找持有 `grad_fn` 的引用）、平均不高但 OOM 是峰值（[第八章](#八空间维度显存)）。原则：先分层再动手，改完再量。[第九章](#九一个完整案例transformer-block-的训练-step)在一个 Transformer block 上完整走一遍。

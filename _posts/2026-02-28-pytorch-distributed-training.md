@@ -5,8 +5,10 @@ title: "PyTorch 深度实践（10）：分布式 PyTorch"
 subtitle: "Distributed Training in PyTorch: Collectives, DDP, FSDP, TP, PP, CP and EP"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-11-28
+updated: 2026-12-29
 ---
+
+> **更新 @2026-12-29**：本文的 PyTorch 源码引用与行为以 v2.16.0 为准。
 
 本系列前面各篇都在一张卡上。[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)末尾算过一笔账：Adam 训练下每个参数的静态显存是 16 字节，7B 参数的模型仅参数、梯度和优化器状态就要 112 GB，激活值还没算。一张 80 GB 的卡放不下。即使放得下，那一篇案例里的 38M 参数小模型在单卡上跑到 2207 samples/s 之后，GPU 已经饱和——再要快，只能加卡。
 
@@ -80,7 +82,7 @@ flowchart TB
         ACT["<b>TP / PP / CP / EP（第五至八章）</b><br/>• 切层内、层间、序列、expert<br/>• 计算也切开，通信的是激活值"]
         DDP ~~~ FSDP ~~~ ACT
     end
-    PG["<b>ProcessGroupNCCL（第二章）</b><br/>• 集合通信原语变成 NCCL 的通信 Kernel<br/>• 在通信 Stream 上执行，返回 Work 句柄"]
+    PG["<b>ProcessGroupNCCL（第二章）</b><br/>• 集合通信原语变成 NCCL 的通信 Kernel<br/>• 异步发起时在通信 Stream 上执行，返回 Work 句柄"]
     WIRE["<b>链路：NVLink / InfiniBand（第九、十章）</b><br/>• 带宽决定通信能否藏进计算<br/>• 也决定哪个维度放节点内"]
     OPS["<b>运行时（第十章）</b><br/>• DistributedSampler 切数据<br/>• DCP 存分片 checkpoint<br/>• Flight Recorder 查 hang"]
     LAUNCH --> RANKS --> MESH --> STRAT
@@ -97,7 +99,7 @@ flowchart TB
 - **rank 进程**：同一份脚本被启动 N 次，得到 N 个进程，每个进程有一个编号（rank），各绑一张 GPU。这种执行模型叫 SPMD（Single Program, Multiple Data）：Single 说的是程序只有一份，进程有 N 个。进程之间没有主从，谁也不调度谁；训练的五类状态（数据、参数、梯度、优化器状态、激活值）就存在这些进程各自的 GPU 上。
 - **进程组与 DeviceMesh**：集合通信的参与者名单。默认组含全部 rank，`DeviceMesh` 把 rank 排成多维网格，每一维是一组子进程组，供 FSDP2、TP、CP 使用。
 - **并行策略**：对每类状态做「复制还是分片」的决定。DDP 只分片数据；FSDP2 再分片参数、梯度和优化器状态，计算时把一层的参数凑齐；TP / PP / CP / EP 连计算本身也切开，各 rank 之间传的是激活值（[「分片之后：计算切不切」](#3-分片之后计算切不切)一节）。
-- **ProcessGroupNCCL**：通信后端。策略发出的 `all_reduce`、`all_gather`、`reduce_scatter` 等在这里变成 GPU 上的 NCCL Kernel，跑在独立的通信 Stream 上，调用方拿到 `Work` 句柄。
+- **ProcessGroupNCCL**：通信后端。策略发出的 `all_reduce`、`all_gather`、`reduce_scatter` 等在这里变成 GPU 上的 NCCL Kernel；异步发起时跑在独立的通信 Stream 上，调用方拿到 `Work` 句柄。
 - **链路**：节点内 NVLink、节点间 InfiniBand，带宽差一个量级；通信量除以带宽与计算时间的比较，决定一种配置能否接近线性扩展。
 - **运行时**：`DistributedSampler` 让各 rank 看到互不重叠的数据，DCP 保存分片状态及其布局，Flight Recorder 记录每次集合通信，用于排查 hang。
 
@@ -333,10 +335,10 @@ DeviceMesh 是 FSDP2、TP、CP API 的共同输入，第三至九章会反复用
 
 ![集合通信原语：4 个 rank 的数据流](/img/in-post/pytorch-distributed-training-collectives.svg)
 
-另外两个不搬数据的原语：
+图里没有画的还有两种：
 
-- `barrier`：所有人到齐后才继续。
-- `send` / `recv`：点对点，一个 rank 发给另一个。
+- `barrier`：只同步、不搬数据，所有人到齐后才继续。
+- `send` / `recv`：点对点搬数据，一个 rank 发给另一个，不需要全组参与。
 
 > [!NOTE] Java 经验参照：barrier 与 CyclicBarrier
 > `dist.barrier()` 的语义与 `java.util.concurrent.CyclicBarrier.await()` 相同：所有参与者到齐才放行。区别是参与者是跨机器的进程而不是同一个 JVM 里的线程，所以「有人没来」时没有 `BrokenBarrierException` 通知其他人，只能靠超时发现。
@@ -346,12 +348,14 @@ DeviceMesh 是 FSDP2、TP、CP API 的共同输入，第三至九章会反复用
 ```python title="对应的 torch.distributed API"
 dist.broadcast(t, src=0)
 dist.all_reduce(t, op=dist.ReduceOp.SUM)                  # 原地，op 可为 SUM / AVG / MAX / MIN / PRODUCT
-dist.all_gather_into_tensor(out, t)                       # out.shape[0] == N * t.shape[0]
-dist.reduce_scatter_tensor(out, t)                        # t.shape[0] == N * out.shape[0]
+dist.all_gather_single(out, t)                            # out.shape[0] == N * t.shape[0]
+dist.reduce_scatter_single(out, t)                        # t.shape[0] == N * out.shape[0]
 dist.all_to_all_single(out, t)
 dist.barrier()
 dist.send(t, dst=1);  dist.recv(t, src=0)
 ```
+
+很多代码里写的是 `all_gather_into_tensor` 和 `reduce_scatter_tensor`：它们是 `all_gather_single`、`reduce_scatter_single` 的别名，参数相同，为兼容保留，新代码用 `_single` 结尾的名字。
 
 对照上图，每个原语在并行策略中的用途：
 
@@ -440,10 +444,10 @@ NCCL 还按消息大小选择**协议**：`LL`（8 字节数据 + 标志位一�
 
 β 由链路决定，层级差异巨大：
 
-- **NVLink（节点内 GPU 间，H100）**：约 900 GB/s 双向，实际 all_reduce 总线带宽 300～450 GB/s
+- **NVLink（节点内 GPU 间，H100）**：约 900 GB/s 双向合计，即单向 450 GB/s；all_reduce 的总线带宽（单向口径）按 300～450 GB/s 估
 - **PCIe Gen5 x16**：约 64 GB/s 单向；GPU 与 CPU、或没有 NVLink 的 GPU 之间
-- **InfiniBand NDR（节点间，每网卡）**：400 Gb/s ≈ 50 GB/s；一台 8 卡机器通常配 8 张网卡，每 GPU 一张
-- **以太网 100 GbE**：约 12 GB/s
+- **InfiniBand NDR（节点间，每网卡）**：400 Gb/s ≈ 50 GB/s 单向；一台 8 卡机器通常配 8 张网卡，每 GPU 一张
+- **以太网 100 GbE**：约 12 GB/s 单向
 
 **节点内和节点间的带宽差近一个数量级**。这一个事实决定了第三至九章中"TP 只在节点内做"、"PP 用于跨节点"和 HSDP 的设计。
 
@@ -457,21 +461,22 @@ NCCL 还按消息大小选择**协议**：`LL`（8 字节数据 + 标志位一�
 |---|---|---|
 | 谁提交 | ATen 算子：矩阵乘、逐元素运算、归一化等 | NCCL：`dist.all_reduce` 等集合通信被调用时 |
 | 做什么 | 读写本卡显存里的 Tensor，算出结果 | 把本卡 Tensor 的数据送给其他 rank，接收对方送来的数据<br/>归约类原语边收边做加法 |
-| 排在哪条 Stream | 计算 Stream | PyTorch 为通信另建的 Stream |
+| 排在哪条 Stream | 计算 Stream | 异步发起（`async_op=True`）：PyTorch 为通信另建的 Stream<br/>同步发起：当前 Stream |
 | Profiler 里的名字 | 各算子自己的 Kernel 名 | `ncclDevKernel_` 开头 |
 
 Table: 计算 Kernel 与通信 Kernel
 
-所以 [《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)建立的异步模型在这里延伸：**NCCL 的集合通信也是 GPU 上的 Kernel**，运行在 PyTorch 为通信专门创建的 CUDA Stream 上，与计算 Stream 并行。
+所以 [《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)建立的异步模型在这里延伸：**NCCL 的集合通信也是 GPU 上的 Kernel**，异步发起时运行在 PyTorch 为通信专门创建的 CUDA Stream 上，与计算 Stream 并行。
 
-通信 Kernel 和集合通信原语不是一一对应。以 NCCL 2.28.9 为例（`src/device/generate.py`）：
+通信 Kernel 和集合通信原语不是一一对应。以 PyTorch v2.16.0 的 CUDA wheel 所依赖的 NCCL 2.32.3 为例（`src/device/generate.py`）：
 
-- **归约类**（all_reduce、reduce_scatter）：按原语、归约运算、数据类型、算法各生成一个，名字如 `ncclDevKernel_AllReduce_Sum_f32_RING_LL`，即对 fp32 求和的 all_reduce。
-- **不归约的**（all_gather、broadcast）：只搬数据，名字里没有运算和类型，如 `ncclDevKernel_AllGather_RING_LL`。
-- **send / recv**：共用 `ncclDevKernel_SendRecv`。`all_to_all` 在 NCCL 里没有自己的原语，PyTorch 用一组 `ncclSend` / `ncclRecv` 实现，Profiler 里看到的也是这个 Kernel。
+- **归约类**（all_reduce、reduce_scatter）：按原语、数据类型、算法（Ring 或 Tree）各生成一个，名字如 `ncclDevKernel_AllReduce_f32_RING`，即 fp32 的 all_reduce。求和、求最大值等归约运算不分开生成，用的是同一个 Kernel。
+- **不归约的**（all_gather、broadcast）：只搬数据，名字里没有运算和类型，如 `ncclDevKernel_AllGather_RING`。
+- **send / recv**：共用 `ncclDevKernel_SendRecv`。
+- **all_to_all**：没有专门生成的 Kernel。各 rank 等长切分时，PyTorch 调 `ncclAlltoAll`（NCCL 2.28 起提供）；切分不等长时，PyTorch 自己发一组 `ncclSend` / `ncclRecv`，Profiler 里看到的是 `ncclDevKernel_SendRecv`。
 - **其余组合**：走通用的 `ncclDevKernel_Generic`。
 
-名字末尾的算法和协议（`RING_LL`）表示这个 Kernel 为哪种组合做了特化，实际走哪种算法由 NCCL 按拓扑和消息大小选（上一节）。
+名字末尾的 `RING` 只说明这个 Kernel 为哪种算法做了特化：除了 Tree，其余算法都借用 `RING` 的 Kernel，所以不能单凭名字判断这次通信走的算法和协议。实际走哪种由 NCCL 按拓扑和消息大小选（上一节）。
 
 ```python title="async_op=True：通信在后台进行"
 work = dist.all_reduce(t, async_op=True)     # 立即返回 Work 句柄，通信在后台进行
@@ -489,7 +494,7 @@ work.wait()                                  # 让当前 Stream 等待通信完�
 4. CPU 调 `work.wait()`，同样立即返回。它只是让 compute stream 等 NCCL stream 上的一个事件。
 5. CPU 提交依赖 t 的后续 kernel。它排在等待之后，事件完成、t 可用时才开始执行。
 
-`async_op=False`（默认）等价于调用后立刻 `wait()`——注意即使如此 CPU 也**不**阻塞，只是让计算 Stream 排在通信之后。真正的 CPU 阻塞只发生在 `.item()`、`synchronize()` 这类[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)讨论过的同步点。
+`async_op=False`（默认）时，NCCL 后端不用通信 Stream，直接把通信 Kernel 排进当前 Stream（`nccl2/ProcessGroupNCCLUtils.cpp` 的 `getOperationStream`）。效果与异步发起后立刻 `wait()` 相同：后面的计算排在通信之后，通信与计算没有重叠，但 CPU 仍然**不**阻塞。真正的 CPU 阻塞只发生在 `.item()`、`synchronize()` 这类[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)讨论过的同步点。
 
 > [!NOTE] Java 经验参照：Work 与 CompletableFuture
 > `Work` 的角色像 `CompletableFuture`：发起异步操作时拿到句柄，之后再要求「完成后才继续」。但 `CompletableFuture.join()` 阻塞的是调用它的 Java 线程；NCCL 后端的 `work.wait()` 默认只在 GPU 上登记「计算 Stream 等通信 Stream 的一个事件」，Python 线程立即往下走。所以在 `wait()` 前后用 `time.time()` 计时量不出通信耗时，要看 Profiler 的 GPU 时间线。
@@ -517,7 +522,13 @@ work.wait()                                  # 让当前 Stream 等待通信完�
 
 Table: DDP 对五类状态的决定
 
-数学上，N 个 rank 各算 batch/N 个样本的梯度再取平均，与单卡算整个 batch 的梯度完全等价。所以 DDP 训练在数值上等同于用 N 倍 batch 的单卡训练（浮点归约顺序的差异除外），学习率等超参数应按大 batch 调整。
+数学上，N 个 rank 各算 batch/N 个样本的梯度再取平均，与单卡算整个 batch 的梯度等价，条件有三个：
+
+- loss 对样本取平均；
+- 各 rank 的样本数相同；
+- 模型里没有 BatchNorm 这类跨样本计算的层。
+
+满足时，DDP 训练等同于用 N 倍 batch 的单卡训练（浮点归约顺序的差异除外），学习率等超参数应按大 batch 调整。
 
 ```python title="DDP 的用法"
 from torch.nn.parallel import DistributedDataParallel as DDP
@@ -624,15 +635,22 @@ model.register_comm_hook(state, powerSGD_hook.powerSGD_hook)
 **梯度累积**：如果每次 `backward()` 都同步，累积 4 次就通信 4 次。`no_sync()` 关闭中间几次的同步：
 
 ```python title="no_sync 做梯度累积"
+import contextlib
+
 for i, x in enumerate(loader):
     ctx = model.no_sync() if (i + 1) % 4 != 0 else contextlib.nullcontext()
     with ctx:
-        model(x).pow(2).mean().backward()             # 前 3 次只累积，不通信
+        (model(x).pow(2).mean() / 4).backward()       # 除以 4：累积的是平均；前 3 次只累积，不通信
     if (i + 1) % 4 == 0:
         optimizer.step(); optimizer.zero_grad()      # 第 4 次 backward 同步累积后的梯度
 ```
 
-**未使用的参数**：Reducer 等待桶内所有参数的梯度就位。如果某次前向有参数没参与计算（条件分支跳过了某个子模块），它的梯度永远不会来，桶永远不就位，`backward()` 挂起。`find_unused_parameters=True` 让 DDP 在每次前向后遍历计算图找出未使用的参数并标记为就位，代价是每步多一次图遍历。更好的做法是让模型结构静态。
+**未使用的参数**：Reducer 等待桶内所有参数的梯度就位。如果某次前向有参数没参与计算（条件分支跳过了某个子模块），它的梯度不会来，所在的桶就不会发起 all_reduce。后果分两种：
+
+- **所有 rank 跳过同一个参数**：这次 `backward()` 正常返回，但没发起的桶没有归约；下一次前向抛 `RuntimeError: Expected to have finished reduction in the prior iteration before starting a new one.`。
+- **各 rank 跳过的参数不同**：有的 rank 发起了归约，有的没有，发起的一方等不到对方，可能互相等待而挂起。
+
+`find_unused_parameters=True` 让 DDP 在每次前向后遍历计算图找出未使用的参数并标记为就位，代价是每步多一次图遍历。更好的做法是让模型结构静态。
 
 **不等长的输入**：各 rank 的数据量不同时，先跑完的 rank 退出循环，其他 rank 的 all_reduce 永远等不到它。`Join` 上下文让先结束的 rank 继续参与"影子"集合通信直到所有人结束：
 
@@ -644,7 +662,7 @@ with Join([model]):
 
 生产中更常见的做法是让 `DistributedSampler` 保证等长（第十章 §2）。
 
-**BatchNorm**：每个 rank 只看到 batch/N 的样本，统计量是局部的。`nn.SyncBatchNorm.convert_sync_batchnorm(model)` 让 BN 在 all_reduce 统计量之后归一化。LayerNorm 按样本归一化，没有这个问题。
+**BatchNorm**：每个 rank 只看到 batch/N 的样本，统计量是局部的。`nn.SyncBatchNorm.convert_sync_batchnorm(model)` 让 BN 在前向时用 all_gather 收集各 rank 的均值、标准差倒数和样本数，合成全局统计量后再归一化。LayerNorm 按样本归一化，没有这个问题。
 
 **随机性**：Dropout 等操作在各 rank 上应使用**不同**的随机数（否则相当于没有增加样本多样性），而参数初始化应**相同**（DDP 构造时的 broadcast 保证了这一点，即使各 rank 初始化不同）。
 
@@ -669,7 +687,16 @@ DDP 中的冗余显而易见：N 个 rank 持有 N 份完全相同的参数、�
 
 Table: DDP 与 ZeRO 三级分片的显存与通信量
 
-（16P 的构成：bf16 参数 2 + bf16 梯度 2 + fp32 主参数 4 + Adam 的 m、v 各 4 = 16 字节/参数。优化器状态这里指 fp32 主参数 + m + v 共 12P。）
+同样是 16 字节/参数，两种实现的拆法不同：
+
+| 实现 | 参数 | 梯度 | fp32 主参数 | Adam 的 m、v | 合计（字节/参数） |
+|---|---:|---:|---:|---:|---:|
+| DeepSpeed / Megatron 式 | 2（bf16） | 2（bf16） | 4 | 8 | 16 |
+| FSDP2（fp32 分片） | 4（fp32，本身就是主参数） | 4（fp32） | 无 | 8 | 16 |
+
+Table: 16 字节/参数的两种拆法
+
+上面 ZeRO 三级的显存按第一种拆法算，优化器状态指 fp32 主参数 + m + v 共 12P。
 
 每级的逻辑：
 
@@ -689,7 +716,7 @@ PyTorch 中 ZeRO-1 对应 `ZeroRedundancyOptimizer`（配合 DDP 使用），ZeR
 
 - **前向**：layer 1：all_gather(参数₁) → 计算 → 释放完整参数₁（保留分片）；layer 2：all_gather(参数₂) → 计算 → 释放；layer 3、4 同理。
 - **反向**：layer 4：all_gather(参数₄) → 计算梯度 → 释放参数₄ → reduce_scatter(梯度₄) → 只保留自己的 1/N；layer 3、2、1 同理。
-- **优化器**：每个 rank 更新自己持有的 1/N 参数（fp32 主参数和 m、v 也只有这 1/N）。
+- **优化器**：每个 rank 更新自己持有的 1/N 参数（fp32 分片，m、v 也只有这 1/N）。
 
 任何时刻，显存中只有**一层**（或 prefetch 时两层）的完整参数，其余都是分片。峰值静态显存 ≈ 16P/N + 最大一层的完整参数。这就是 FSDP 能训练超过单卡容量的模型的原因。
 
@@ -697,7 +724,14 @@ PyTorch 中 ZeRO-1 对应 `ZeroRedundancyOptimizer`（配合 DDP 使用），ZeR
 
 ![分片单元在 step 中的状态循环](/img/in-post/pytorch-distributed-training-fsdp-unit-state-cycle.svg)
 
-FSDP2 用两条专用 Stream 驱动这个循环：一条 all-gather Stream，一条 reduce-scatter Stream；all_gather 的输出先落到一块连续的通信缓冲区，再按参数切成视图交给模块。梯度的 reduce_scatter 完成后，本地分片梯度累加到 DTensor 参数的 `.grad` 上——优化器看到的就是普通的分片参数和分片梯度。
+FSDP2 用几条专用 Stream 驱动这个循环（`_fsdp_param_group.py` 的 `FSDPCommContext`）：
+
+- **all-gather copy-in Stream**：把本地分片拷进发送缓冲区；
+- **all-gather Stream**：执行 all_gather；
+- **reduce-scatter Stream**：执行 reduce_scatter；
+- **all-reduce Stream**：只有 HSDP（§7）用，做节点间的 all_reduce。
+
+all_gather 的输出先落到一块连续的通信缓冲区，再按参数切成视图交给模块。梯度的 reduce_scatter 完成后，本地分片梯度累加到 DTensor 参数的 `.grad` 上——优化器看到的就是普通的分片参数和分片梯度。
 
 ### 3. FSDP2：`fully_shard`
 
@@ -729,7 +763,7 @@ meta 设备初始化是大模型的必要步骤：7B 模型 fp32 参数 28 GB，
 - `module` 的每个参数被替换为 `DTensor`，在 mesh 的 dp 维上按 dim 0 分片：`param.to_local()` 拿到本地分片，`param.full_tensor()` 触发 all_gather 得到完整参数；
 - 前向 hook 负责 all_gather 和释放，反向 hook 负责 all_gather、释放和 reduce_scatter。
 
-**DTensor** 是 PyTorch 2.x 的分布式 Tensor 抽象：一个逻辑上完整的 Tensor，附带一个 **Placement** 描述它在 DeviceMesh 每一维上是 `Shard(dim)`、`Replicate()` 还是 `Partial()`（各 rank 持有待归约的部分和）。FSDP2 的参数是 `Shard(0)`；TP 的参数按列或按行 `Shard`；两者组合就是 2D 的 Placement。DTensor 上的算子会根据输入的 Placement 自动插入需要的通信（例如两个 `Partial` 相加不需要通信，`Partial` 转 `Replicate` 需要 all_reduce），并推导输出的 Placement。DTensor 让"复制还是分片"从策略的隐含约定变成了 Tensor 元数据的一部分，§3 的 TP 和第十章 §3 的 Checkpoint 都建立在它上面。
+**DTensor** 是 PyTorch 2.x 的分布式 Tensor 抽象：一个逻辑上完整的 Tensor，附带一个 **Placement** 描述它在 DeviceMesh 每一维上是 `Shard(dim)`、`Replicate()` 还是 `Partial()`（各 rank 持有待归约的部分和）。FSDP2 的参数是 `Shard(0)`；TP 的参数按列或按行 `Shard`；两者组合就是 2D 的 Placement。DTensor 上的算子会根据输入的 Placement 自动插入需要的通信（例如两个 `Partial` 相加不需要通信，`Partial` 转 `Replicate` 需要 all_reduce），并推导输出的 Placement。DTensor 让"复制还是分片"从策略的隐含约定变成了 Tensor 元数据的一部分，第五章的 TP 和第十章 §3 的 Checkpoint 都建立在它上面。
 
 FSDP2 相对 FSDP1 的实际差别：
 
@@ -761,11 +795,12 @@ Table: 分片单元粒度的三种选择
 
 | `reshard_after_forward` | 行为 | 对应 |
 |---|---|---|
-| `True`（默认） | 前向后释放，反向再 all_gather 一次 | ZeRO-3，通信 3P，显存最省 |
+| `None`（默认） | 非根模块按 `True`，根模块按 `False`：根模块的参数在反向一开始就要用，释放了马上又得收回来 | 见下两行 |
+| `True` | 前向后释放，反向再 all_gather 一次 | ZeRO-3，通信 3P，显存最省 |
 | `False` | 前向后保留到反向 | ZeRO-2，通信 2P，显存多 2P（bf16 完整参数） |
 | 整数 k | 前向后重新分片到 k 个 rank（而非 N） | 节点内保留、节点间释放的折中 |
 
-Table: reshard_after_forward 的三种取值
+Table: reshard_after_forward 的取值
 
 ### 5. 重叠：prefetch
 
@@ -794,12 +829,12 @@ FSDP2 的梯度累积用 `set_requires_gradient_sync`：
 ```python title="set_requires_gradient_sync 做梯度累积"
 for i, x in enumerate(loader):
     model.set_requires_gradient_sync((i + 1) % 4 == 0)      # False：反向后不 reduce_scatter，梯度以完整形态累积在本地
-    model(x).pow(2).mean().backward()
+    (model(x).pow(2).mean() / 4).backward()
     if (i + 1) % 4 == 0:
         optimizer.step(); optimizer.zero_grad()
 ```
 
-不同步的那几步，梯度必须以**未分片**的形态保留（因为还没归约），显存多出 2P/N × (N−1) 量级；`set_reshard_after_backward(False)` 可以进一步在累积期间保留完整参数，省掉重复的 all_gather，用显存换通信。
+不同步的那几步，梯度必须以**未分片**的形态保留（因为还没归约），并按 `reduce_dtype` 存放。本文的配置是 fp32，每卡多出 4P × (N−1)/N 字节：7B、8 卡时约 24.5 GB。`set_reshard_after_backward(False)` 可以进一步在累积期间保留完整参数，省掉重复的 all_gather，用显存换通信。
 
 与 `torch.compile` 组合的推荐方式是**先编译每个 block，再 `fully_shard`**：FSDP2 的 hook 在模块边界，天然是 graph break 的位置；编译的图在 block 内部，不跨越通信。
 
@@ -811,15 +846,15 @@ FSDP 每 step 通信 3P，其中 2P 是 all_gather 参数（bf16，`param_dtype`
 |---|---|
 | all_gather × 2 | 2 × 7e9 × 2 B = 28 GB |
 | reduce_scatter | 7e9 × 4 B = 28 GB（fp32 归约） |
-| 每 rank 每 step | 56 GB 逻辑量；ring 实际每 rank 发送 (N-1)/N × 56 ≈ 49 GB（N=8），接收同量 |
-| NVLink 300 GB/s | ≈ 190 ms（按 56 GB 粗算；这里的 300 GB/s 是 all_reduce 的总线带宽口径，已含 ring 的倍数） |
-| IB 50 GB/s/GPU | ≈ 1.1 s |
+| 每 rank 每 step | 56 GB 逻辑量；ring 实际每 rank 发送 (N-1)/N × 56 = 49 GB（N=8），接收同量 |
+| NVLink 300 GB/s（单向） | 49 / 300 ≈ 163 ms |
+| IB 50 GB/s/GPU（单向） | 49 / 50 ≈ 1.0 s |
 
 Table: 7B 模型 8 卡 FSDP 每 step 的通信量与传输时间
 
-（同一个 7B 模型用 DDP：fp32 梯度 all_reduce = 7e9 × 4 B × 2 = 56 GB——与上面 FSDP 的字节数一样多。§3 说的"3P 对 2P"是元素数，字节账取决于 dtype 配置。）
+（同一个 7B 模型用 DDP：fp32 梯度 all_reduce = 7e9 × 4 B × 2 = 56 GB——与上面 FSDP 的字节数一样多。§1 说的"3P 对 2P"是元素数，字节账取决于 dtype 配置。）
 
-节点内 190 ms 可以藏在几秒的计算里；跨节点 1.1 s 就很难藏。**HSDP**（Hybrid Sharded Data Parallel）用一个 2D mesh 折中：
+节点内 163 ms 可以藏在几秒的计算里；跨节点约 1 s 就很难藏。**HSDP**（Hybrid Sharded Data Parallel）用一个 2D mesh 折中：
 
 ```python title="HSDP：2D mesh 分片加复制"
 mesh = init_device_mesh("cuda", (num_nodes, gpus_per_node), mesh_dim_names=("replicate", "shard"))
@@ -847,7 +882,7 @@ from torch.distributed.fsdp import CPUOffloadPolicy
 fully_shard(block, mesh=mesh, offload_policy=CPUOffloadPolicy())
 ```
 
-这是[《性能优化与调试》第八章的「内存：CPU 侧的空间什么时候重要」](/pytorch-performance-optimization-and-debugging.html#9-内存cpu-侧的空间什么时候重要)提到的 ZeRO-Offload：GPU 显存降到只剩激活值和当前层参数，代价是每层参数经过 PCIe 往返，PCIe 带宽（64 GB/s）比 NVLink 低一个数量级，通常只在显存实在不够、又不能加卡时使用。
+这是[《性能优化与调试》第八章的「内存：CPU 侧的空间什么时候重要」](/pytorch-performance-optimization-and-debugging.html#9-内存cpu-侧的空间什么时候重要)提到的 ZeRO-Offload：GPU 显存降到只剩激活值和当前层参数，代价是每层参数经过 PCIe 往返，PCIe 带宽（单向 64 GB/s）比 NVLink 低一个数量级，通常只在显存实在不够、又不能加卡时使用。
 
 ### 9. 混合精度策略
 
@@ -907,7 +942,13 @@ f 和 g 互为**共轭**：一个前向通信、反向不通信，另一个反�
 
 **Embedding 按 vocab 切**（行并行的变体）：每个 rank 持有词表的 1/N 行，查表时不在自己范围内的 token 输出 0，然后 all_reduce——只有一个 rank 贡献非零值，求和等于查表结果。
 
-**输出层与 loss**：输出投影 H → V 列并行，logits 按 vocab 维分片为 [B, S, V/N]。logits 是训练中最大的单个激活（V 通常 32k～256k），all_gather 它代价很高。`loss_parallel` 直接在分片的 logits 上算 cross-entropy：每个 rank 算本地 vocab 段的 exp 和，all_reduce 一个 [B, S] 的标量场得到 softmax 分母，再各自算自己那段的 loss。通信量从 B·S·V 降到 B·S。
+**输出层与 loss**：输出投影 H → V 列并行，logits 按 vocab 维分片为 [B, S, V/N]。logits 是训练中最大的单个激活（V 通常 32k～256k），all_gather 它代价很高。`loss_parallel` 直接在分片的 logits 上算 cross-entropy：
+
+1. 每个 rank 求本地 vocab 段的最大值，all_reduce（MAX）得到每个位置的全局最大值，减掉它以防 exp 溢出；
+2. 每个 rank 求本地段的 exp 之和，all_reduce（SUM）得到 softmax 分母；
+3. 目标 token 落在哪个 rank 的段里，就由哪个 rank 取出它的 log 概率，其余 rank 填 0，再 all_reduce 一次得到 loss。
+
+三次 all_reduce 的数据都是 [B, S] 大小，通信量从 B·S·V 降到 B·S 量级。
 
 ### 4. PyTorch 的 TP API
 
@@ -950,7 +991,7 @@ TP 每次 all_reduce 的数据是一层的输入/输出激活 [B, S, H]：
 
 例：B=8, S=4096, H=4096, L=32 → 每次 all_reduce 268 MB，每 step 逻辑通信量 32 × 4 × 268 MB ≈ 34 GB。
 
-与 FSDP 的关键区别：**FSDP 通信参数（∝ P），TP 通信激活（∝ B·S·H·L）**。更要紧的是时机：TP 的 all_reduce 在计算的**关键路径**上——下一个算子的输入依赖它，无法用 Stream 重叠（第二章 §5 的第二个限制）。34 GB 在 NVLink 300 GB/s 下是 110 ms 的纯暴露时间；在 IB 上是 700 ms 且加上 4L 次跨节点延迟。所以：
+与 FSDP 的关键区别：**FSDP 通信参数（∝ P），TP 通信激活（∝ B·S·H·L）**。更要紧的是时机：TP 的 all_reduce 在计算的**关键路径**上——下一个算子的输入依赖它，无法用 Stream 重叠（第二章 §5 的第二个限制）。34 GB 是逻辑量，ring 上每个 rank 实际收发 2 × 7/8 × 34 ≈ 60 GB（N=8）：NVLink 单向 300 GB/s 下是 200 ms 的纯暴露时间；IB 单向 50 GB/s 下是 1.2 s，还要加上 4L 次跨节点延迟。所以：
 
 - TP 只在 NVLink 范围内做，TP 度 ≤ 节点内 GPU 数（8）
 - TP 度越大，每卡的 GEMM 越小（[tokens, H] × [H, 4H/N]），GPU 利用率下降——N=8 通常已是效率下限
@@ -1019,18 +1060,18 @@ parallelize_module(block, tp_mesh, {
 
 ![异步 TP：all_gather 与 matmul 分块流水](/img/in-post/pytorch-distributed-training-async-tp-all-gather-matmul.svg)
 
-拆成 4 块之后，第 0 块是本 rank 自己的分片，不用等远端传输，matmul 先开算；算它的同时去拿第 1 块，之后每块的传输都藏在上一块的 matmul 后面。PyTorch 的实现（v2.10.0 `torch/distributed/_symmetric_memory/__init__.py` 的 `_pipelined_multi_all_gather_and_consume`）的顺序是：各 rank 先把本地分片拷进对称内存里自己的缓冲区，过一道 `barrier`，再 `shard_consumer(shard, rank)` 算本地分片，然后按 `(step + rank) % group_size` 依次拷贝远端分片并计算。奇数步放在 backend stream、偶数步放在当前 stream：同一条流上拷贝和 matmul 是串行的，重叠来自两条流交替。
+拆成 4 块之后，第 0 块是本 rank 自己的分片，不用等远端传输，matmul 先开算；算它的同时去拿第 1 块，之后每块的传输都藏在上一块的 matmul 后面。PyTorch 的实现（v2.16.0 `torch/distributed/_symmetric_memory/__init__.py` 的 `_pipelined_multi_all_gather_and_consume`）的顺序是：各 rank 先把本地分片拷进对称内存里自己的缓冲区，过一道 `barrier`，再 `shard_consumer(shard, rank)` 算本地分片，然后按 `(step + rank) % group_size` 依次拷贝远端分片并计算。奇数步放在 backend stream、偶数步放在当前 stream：同一条流上拷贝和 matmul 是串行的，重叠来自两条流交替。
 
 {% include anim.html name="pytorch-distributed-training-async-tp-steps" title="异步 TP 中 rank 1 在两条流上交替拷贝远端分片、计算 matmul 的逐步演示（缩小为 TP = 4、每个分片 1 × 2）" %}
 
 PyTorch 通过 **对称内存**（`torch.distributed._symmetric_memory`，节点内 GPU 直接读写彼此显存）实现块间的细粒度传输，Inductor 在编译时识别 SP 的 all_gather → matmul 和 matmul → reduce_scatter 模式并做替换：
 
-```python title="启用对称内存与 micro-pipeline TP"
-from torch.distributed._symmetric_memory import enable_symm_mem_for_group
-enable_symm_mem_for_group(tp_mesh.get_group().group_name)
-torch._inductor.config._micro_pipeline_tp = True
+```python title="启用 micro-pipeline TP"
+torch._inductor.config._micro_pipeline_tp = True      # 默认 False；下划线开头，是私有开关
 model = torch.compile(model)
 ```
+
+对称内存不需要另外启用，进程组建好即可用；整个模块在 v2.16.0 的文档里标为 alpha，接口可能变化。
 
 这是[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)里的编译器与本篇通信的交汇点：图优化的对象不再只是算子，也包括通信。推理引擎在前向图上做的是同一件事。
 
@@ -1088,7 +1129,7 @@ Table: 四种流水线调度的气泡、激活显存与通信
 
 ### 3. PyTorch 的 PP API
 
-`torch.distributed.pipelining`（2.4 起以 prototype 状态进入主库）提供 stage 抽象和上述调度。手工切分是最可控的方式：
+`torch.distributed.pipelining`（2.4 起进入主库，v2.16.0 的文档仍标为 alpha）提供 stage 抽象和上述调度。手工切分是最可控的方式：
 
 ```python title="torch.distributed.pipelining 手工切分"
 from torch.distributed.pipelining import PipelineStage, Schedule1F1B, ScheduleInterleaved1F1B
@@ -1168,7 +1209,7 @@ Table: Ring Attention：每步各 rank 持有的 K/V 块
 
 通信量：每层前向每 rank 收发 (N−1)/N × 2 × B·(S/N)·H × 2 字节 × N 块 ≈ 4·B·S·H·(N−1)/N 字节（K 和 V 各一份），反向再传一次 K、V 加上它们的梯度。与 TP 同一量级，但**可以重叠**，且 GQA 下 K、V 的 head 数少，通信量随之减少。
 
-因果掩码带来负载不均：序列后段的 token 要 attend 的 key 更多，按顺序切块时最后一个 rank 的计算量是第一个的近 N 倍。解决办法是**zigzag 切分**：把序列切成 2N 块，rank i 拿第 i 块和第 2N−1−i 块，每个 rank 的因果计算量相等。
+因果掩码带来负载不均：序列后段的 token 要 attend 的 key 更多，按顺序切块时最后一个 rank 的计算量是第一个的 2N−1 倍：第一个 rank 只算半个块（自己那块的下三角），最后一个 rank 算 N−1 个整块加半个块，N=8 时差 15 倍。解决办法是**zigzag 切分**：把序列切成 2N 块，rank i 拿第 i 块和第 2N−1−i 块，每个 rank 的因果计算量相等。
 
 另一条路线是 **Ulysses**（DeepSpeed）：在 attention 前用 all_to_all 把"序列分片"转成"head 分片"，attention 按 head 本地算完，再 all_to_all 转回序列分片。通信量更少但 CP 度受 head 数限制。两者可以叠加。
 
@@ -1179,14 +1220,19 @@ from torch.distributed.tensor.experimental import context_parallel
 from torch.distributed.tensor.experimental._attention import set_rotate_method
 
 cp_mesh = mesh["cp"]
-set_rotate_method("alltoall")          # 或 "allgather"：K/V 块在 ring 上的传递方式
+set_rotate_method("alltoall")          # 每步把 K/V 块传给右邻；不调用时默认是 "allgather"
 
 with context_parallel(cp_mesh, buffers=[x, position_ids], buffer_seq_dims=[1, 1], no_restore_buffers={x, position_ids}):
     loss = model(x, position_ids).pow(2).mean()      # 上下文内 SDPA 被替换为 ring attention；输入按序列维自动切分
     loss.backward()
 ```
 
-`context_parallel` 是一个上下文管理器：进入时把 `buffers` 沿指定维切成本地分片，并把 `F.scaled_dot_product_attention` 替换成 ring 版本；模型代码不用改。API 在 `experimental` 命名空间，接口可能变化；生产训练框架（torchtitan）用的就是它。
+`context_parallel` 是一个上下文管理器：进入时把 `buffers` 沿指定维切成本地分片，并把 `F.scaled_dot_product_attention` 替换成 ring 版本；模型代码不用改。API 在 `experimental` 命名空间，文档标为 prototype，接口可能变化。
+
+两种传递方式的差别在显存：
+
+- **`allgather`（默认）**：第一块 attention 算完后，用一次 all_gather 把其余 K、V 全部收齐，之后各步从收好的缓冲区里取。每个 rank 要放下全部 K、V，省不了这部分显存。
+- **`alltoall`**：每步只收一块、发一块，就是上一小节的 ring，手里始终只有当前块和正在接收的下一块。
 
 CP 组内参数是复制的，所以 CP 通常与 FSDP 共用一个 mesh 维：FSDP 在 dp × cp 展平后的维度上分片参数，梯度归约自然覆盖了 CP 组。
 
@@ -1194,7 +1240,7 @@ CP 组内参数是复制的，所以 CP 通常与 FSDP 共用一个 mesh 维：F
 
 ## 八、并行策略（6）：EP——切分 Expert
 
-MoE（Mixture of Experts）模型的 MLP 由 E 个 expert 组成，每个 token 由 router 选 top-k 个 expert 计算。参数量 ∝ E，但每个 token 的计算量只 ∝ k。E=64、k=2 时参数是稠密模型的 32 倍而计算只有 2 倍——这正是 MoE 的价值，也是它的分布式难点：**参数太多放不下，但每个 expert 的计算又太小不值得 TP**。
+MoE（Mixture of Experts）模型的 MLP 由 E 个 expert 组成，每个 token 由 router 选 top-k 个 expert 计算。参数量 ∝ E，但每个 token 的计算量只 ∝ k。E=64、k=2、每个 expert 与稠密 FFN 同大时，FFN 部分的参数是稠密模型的 64 倍，计算只有 2 倍——这正是 MoE 的价值，也是它的分布式难点：**参数太多放不下，但每个 expert 的计算又太小不值得 TP**。
 
 **专家并行**（Expert Parallel，EP）把 E 个 expert 分到 N 个 rank，每个 rank 持有 E/N 个 expert 的完整参数：
 
@@ -1238,7 +1284,7 @@ flowchart TB
     class BOTTLE remark;
 ```
 
-这是第二章 §3 中 all_to_all 的主要用途。通信量：每个 token 发 k 份 hidden 出去再收 k 份回来，每层 2 × k × B·S·H × 2 字节，与 TP 同一量级，且与 TP 一样在关键路径上——所以 EP 也偏好 NVLink，跨节点时要靠分块流水（先到的 token 先算）重叠。
+这是第二章 §3 中 all_to_all 的主要用途。通信量：每个 token 发 k 份 hidden 出去再收 k 份回来，每层前向 2 × k × B·S·H × 2 字节，反向把梯度沿原路再传一遍，合计 8·k·B·S·H 字节，与 TP 同一量级，且与 TP 一样在关键路径上——所以 EP 也偏好 NVLink，跨节点时要靠分块流水（先到的 token 先算）重叠。
 
 训练特有的两个问题：
 
@@ -1349,19 +1395,19 @@ fully_shard(model, mesh=mesh["dp"])
 
 ### 4. 统一表
 
-下表汇总第三至八章的所有策略。P 为参数量，N 为该并行维度的度，通信量以状态大小为单位：
+下表汇总第三至八章的所有策略。P 为参数量，N 为该并行维度的度。最后一列分两种单位：DDP 到 HSDP 是元素数（乘各自的 dtype 才是字节），TP 到 EP 是 bf16 激活的字节数，都包含前向和反向：
 
-| 策略 | 计算 | 数据 | 参数 | 梯度 | 优化器状态 | 激活 | 通信原语 | 通信时机 | 每 rank 静态显存 | 通信量 / step |
+| 策略 | 计算 | 数据 | 参数 | 梯度 | 优化器状态 | 激活 | 通信原语 | 通信时机 | 每 rank 静态显存（字节） | 通信量 / step（前向 + 反向） |
 |---|---|---|---|---|---|---|---|---|---|---|
 | DDP | 不切 | 分片 | 复制 | 复制→归约 | 复制 | 各自 | all_reduce | 反向中，按桶 | 16P | 2P |
 | ZeRO-1 | 不切 | 分片 | 复制 | 复制→归约 | 分片 | 各自 | reduce_scatter + all_gather | 反向末、更新后 | 4P + 12P/N | 2P |
-| ZeRO-2 / FSDP `reshard_after_forward=False` | 不切 | 分片 | 复制（前向后保留） | 分片 | 分片 | 各自 | all_gather + reduce_scatter | 前向前、反向后 | 2P + 14P/N | 2P |
+| ZeRO-2 / FSDP `reshard_after_forward=False` | 不切 | 分片 | 复制（前向后保留） | 分片 | 分片 | 各自 | all_gather + reduce_scatter | 前向前、反向后 | ZeRO-2：2P + 14P/N<br/>FSDP：2P + 16P/N | 2P |
 | ZeRO-3 / FSDP | 不切，用前凑齐 | 分片 | 分片 | 分片 | 分片 | 各自 | all_gather ×2 + reduce_scatter | 每层前向前、反向前后 | 16P/N | 3P |
 | HSDP | 不切，用前凑齐 | 分片 | 节点内分片、节点间复制 | 同上 + 节点间归约 | 节点内分片 | 各自 | 节点内 AG/RS，节点间 AR（对分片） | 同上 | 16P/N_shard | 3P 节点内 + 2P/N_shard 节点间 |
 | TP (+SP) | 切层内 | 复制 | 层内分片 | 层内分片 | 层内分片 | 中间分片；边界复制（SP：序列分片） | all_reduce（SP：RS + AG） | 每层前向 2 次、反向 2 次，关键路径 | 16P/N | 8·B·S·H·L |
 | PP | 切层间 | micro-batch | 按层分片 | 按层分片 | 按层分片 | 按层分片 | send/recv | stage 边界 | 16P/N | 4·B·S·H·(K−1)，最小 |
-| CP | 切序列 | 序列分段 | 复制 | 复制→归约 | 复制 | 序列分片 | send/recv（ring）或 all_to_all | 每层 attention 内，可重叠 | 16P（与 FSDP 共用维度时 16P/N） | ≈ 4·B·S·H·L（K、V） |
-| EP | 切 expert | 分片 | expert 分片、稠密部分复制 | expert 在 EP 内无冗余 | 同参数 | token 路由到 expert | all_to_all ×2 | 每个 MoE 层，关键路径 | expert 部分 /N | 4·k·B·S·H·L_moe |
+| CP | 切序列 | 序列分段 | 复制 | 复制→归约 | 复制 | 序列分片 | send/recv（ring）或 all_to_all | 每层 attention 内，可重叠 | 16P（与 FSDP 共用维度时 16P/N） | ≈ 12·B·S·H·L（前向 K、V；反向 K、V 及其梯度） |
+| EP | 切 expert | 分片 | expert 分片、稠密部分复制 | expert 在 EP 内无冗余 | 同参数 | token 路由到 expert | all_to_all ×2 | 每个 MoE 层，关键路径 | expert 部分 /N | 8·k·B·S·H·L_moe |
 
 Table: 各并行策略的统一表
 
@@ -1377,10 +1423,12 @@ SPMD 需要有人把同一脚本启动 N 次、告诉每个进程它的 rank、�
 # 单机 8 卡
 torchrun --nproc_per_node=8 train.py
 
-# 2 机 16 卡：每台机器各执行一次，node_rank 不同
-torchrun --nnodes=2 --nproc_per_node=8 --node_rank=0 \
+# 2 机 16 卡：两台机器执行同一条命令
+torchrun --nnodes=2 --nproc_per_node=8 --rdzv_id=job1 \
          --rdzv_backend=c10d --rdzv_endpoint=node0:29400 train.py
 ```
+
+`--rdzv_id` 是作业编号，同一作业的机器要一致。`c10d` 方式下节点编号由各机器会合时协商得出，不用传 `--node_rank`（它只对 `--rdzv_backend=static` 有效）。
 
 `torchrun` 在每台机器上 fork 出 `nproc_per_node` 个进程，为每个进程设置环境变量：
 
@@ -1452,7 +1500,7 @@ set_state_dict(model, optimizer, model_state_dict=model_sd, optim_state_dict=opt
 
 `dcp.async_save` 先把分片拷到 CPU 再在后台线程写盘，训练只停顿拷贝的时间。`dcp_to_torch_save` 可以把 DCP 格式转成单文件的 `torch.save` 格式供非分布式加载。
 
-优化器状态是 checkpoint 中最大的部分（12P 中的 8P 是 Adam 的 m、v）。7B 模型完整 checkpoint 约 100 GB，写盘时间和存储带宽是大规模训练中真实的工程约束。
+优化器状态是 checkpoint 中最大的部分（12P 中的 8P 是 Adam 的 m、v）。7B 模型的完整 checkpoint 是 fp32 参数 + m + v，即 12 × 7e9 = 84 GB，写盘时间和存储带宽是大规模训练中真实的工程约束。
 
 > [!NOTE] Java 经验参照：checkpoint 与 Flink 的 savepoint
 > DCP「按新的并行度重新切分」的能力，对应 Flink 从 savepoint 恢复时改并行度：两者保存的都是带布局元数据的分片状态，而不是「第 k 个进程的内存」。容错方式也相近，失败后回到上一个 checkpoint。不同的是训练没有可重放的输入日志和 exactly-once 语义：回滚之后把丢掉的那些 step 重新算一遍即可，所以 checkpoint 间隔只是「失败时重算多少」与「平时写盘多少」之间的权衡。
@@ -1464,13 +1512,16 @@ set_state_dict(model, optimizer, model_state_dict=model_sd, optim_state_dict=opt
 - **节点内**：8 张 GPU 通过 NVSwitch 全互联（DGX / HGX），任意两卡间 NVLink 带宽相同；没有 NVSwitch 的机器，部分卡对之间 NVLink 直连、其余走 PCIe，带宽不均匀。`nvidia-smi topo -m` 查看矩阵：`NV#` 表示 NVLink 链路数，`PIX` / `PXB` / `PHB` / `SYS` 表示经过 PCIe 的不同层级；
 - **节点间**：每 GPU 一张 IB 网卡，GPU 与网卡在同一 PCIe switch 下时可以 GPUDirect RDMA（数据不经 CPU 内存）。
 
-NCCL 启动时探测拓扑，据此构建 ring 和 tree。`NCCL_DEBUG=INFO` 打印它的决定：
+NCCL 启动时探测拓扑，据此构建 ring 和 tree。`NCCL_DEBUG=INFO` 打印它的决定，先看这几行（格式取自 NCCL 2.32.3 源码）：
 
-```text title="NCCL_DEBUG=INFO 打印的 ring 与网卡"
-NCCL INFO Channel 00/08 :  0  1  2  3  4  5  6  7          ← 一条 ring 的顺序
-NCCL INFO NET/IB : Using [0]mlx5_0:1/IB ...                  ← 用了哪张网卡
-NCCL INFO Connected all rings, Connected all trees
-```
+| 日志行的开头 | 后面跟的内容 | 用来确认什么 |
+|---|---|---|
+| `Channel 00/08 :` | 一串 rank 编号 | 第 0 条 ring（共 8 条）的顺序，同一节点的 rank 应当相邻 |
+| `NET/IB : Using` | 每张网卡的 `[编号]设备名:端口/IB` | 用了哪些 IB 网卡；没有这一行说明没用上 NCCL 内置的 IB 传输 |
+| `Connected all rings` | `use ring PXN … GDR …` | ring 已建好；`GDR 1` 表示开了 GPUDirect RDMA |
+| `Connected all trees` | 无 | tree 已建好 |
+
+Table: NCCL_DEBUG=INFO 日志里要看的几行
 
 常用环境变量：
 
@@ -1486,7 +1537,7 @@ NCCL INFO Connected all rings, Connected all trees
 
 [《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)的工具在分布式下继续可用，多了几个要看的东西。
 
-**Profiler 时间线**中 NCCL Kernel 出现在独立的 Stream 泳道上，名字形如 `ncclDevKernel_AllGather_RING_LL` 或 `ncclDevKernel_ReduceScatter_Sum_bf16_RING_LL`。判断重叠：
+**Profiler 时间线**中 NCCL Kernel 出现在独立的 Stream 泳道上，名字形如 `ncclDevKernel_AllGather_RING` 或 `ncclDevKernel_ReduceScatter_f32_RING`。判断重叠：
 
 - **重叠成功**：通信泳道上的 NCCL Kernel 与计算泳道上的 Kernel 在时间上并排；
 - **重叠失败**：NCCL Kernel 期间计算泳道空白 → 计算在等通信，或 NCCL Kernel 与计算 Kernel 交替而不重叠。
@@ -1512,7 +1563,7 @@ NCCL 自带 `nccl-tests`（`all_reduce_perf` 等）可以在不跑模型的情�
 分布式训练的主要故障形态不是报错，而是**所有进程静止不动**——某些 rank 在等一个永远不会到来的集合通信。三类成因：
 
 - **集合通信不匹配**：某个 rank 多调或少调了一次集合通信；或调用顺序不同；或 Tensor 形状不同。常见来源：条件分支、数据量不等（§2）、只在 rank 0 做的 logging 里含集合通信、异常在某个 rank 被吞掉；
-- **计算图不一致**：DDP 中某个 rank 有参数未使用（第三章 §5）；
+- **计算图不一致**：DDP 中各 rank 用到的参数不同（第三章 §5）；
 - **硬件 / 网络**：某张卡挂了、IB 链路断了、NCCL 内部错误。
 
 排查顺序如下面的决策树，从"是不是所有 rank 都卡住了"开始：
@@ -1526,11 +1577,11 @@ flowchart TB
     ONE["<b>部分 rank 没卡：看它们在干什么</b><br/>• 提前 return<br/>• 异常被吞<br/>• 已进入下一个 epoch 或退出"]
     Q2{"py-spy dump 各 rank 的栈：<br/>都停在同一处集合通信？"}
     Q3{"集合通信的调用次数 / 顺序 / shape<br/>各 rank 是否一致？"}
-    FIX1["<b>找不一致的来源</b><br/>• if 分支<br/>• 只在 rank 0 的 logging 里做通信<br/>• DDP 未使用参数（find_unused_parameters）"]
+    FIX1["<b>找不一致的来源</b><br/>• if 分支<br/>• 只在 rank 0 的 logging 里做通信<br/>• DDP 各 rank 用到的参数不同（find_unused_parameters）"]
     Q4{"各 rank 数据量相等？"}
     FIX2["<b>某 rank 多跑一步 backward</b><br/>• DistributedSampler 补齐<br/>• drop_last<br/>• Join"]
     NET["<b>网络或 NCCL 环境</b><br/>• NCCL_DEBUG=INFO 看 ring 是否建立、走的是否 IB<br/>• nvidia-smi 看卡是否掉了<br/>• nccl-tests 测裸带宽"]
-    FR["<b>工具</b><br/>• TORCH_DISTRIBUTED_DEBUG=DETAIL 逐次校验<br/>• Flight Recorder：设 TORCH_NCCL_TRACE_BUFFER_SIZE<br/>• 超时自动转储：设 TORCH_NCCL_DUMP_ON_TIMEOUT<br/>• torchfrtrace 直接指出谁缺席"]
+    FR["<b>工具</b><br/>• TORCH_DISTRIBUTED_DEBUG=DETAIL 逐次校验<br/>• Flight Recorder：默认开启，超时自动转储<br/>• torchfrtrace 直接指出谁缺席"]
     S --> Q1
     Q1 -- "否" --> ONE
     Q1 -- "是" --> Q2
@@ -1550,7 +1601,7 @@ flowchart TB
 排查工具：
 
 ```python title="init_process_group 设超时"
-dist.init_process_group(backend="nccl", timeout=timedelta(minutes=10))   # 默认 10 分钟后抛异常而非永远等待
+dist.init_process_group(backend="nccl", timeout=timedelta(minutes=10))   # 默认就是 10 分钟；超时后 watchdog 中止进程，不会永远等待
 ```
 
 ```bash title="hang 排查的三个工具"
@@ -1559,14 +1610,15 @@ NCCL_DEBUG=WARN                       # NCCL 层面的错误
 py-spy dump --pid <pid>               # 对每个 rank 打印 Python 栈，比较各 rank 停在哪一行
 ```
 
-**Flight Recorder** 是 2.x 新增的工具：NCCL 后端记录最近若干次集合通信的元信息（哪个 rank、哪个原语、什么形状、是否完成），超时时 dump 出来：
+**Flight Recorder** 记录每个 rank 最近若干次集合通信的元信息（哪个原语、什么形状、是否完成）。v2.16.0 默认就开着：缓冲区存最近 2000 条（`TORCH_FR_BUFFER_SIZE`），集合通信超时或出错时自动写盘（`TORCH_FR_DUMP_ON_TIMEOUT`），文件默认在 `~/.cache/torch/` 下。通常只需要改写盘位置，再用 `torchfrtrace` 分析：
 
 ```bash title="Flight Recorder：dump 与分析"
-TORCH_NCCL_TRACE_BUFFER_SIZE=2000 TORCH_NCCL_DUMP_ON_TIMEOUT=1 TORCH_NCCL_DEBUG_INFO_TEMP_FILE=/tmp/nccl_trace_rank_ torchrun ...
-torchfrtrace --prefix /tmp/nccl_trace_rank_          # 分析：哪个 rank 缺了哪次调用，或形状不匹配
+mkdir -p /tmp/fr
+TORCH_FR_DUMP_TEMP_FILE=/tmp/fr/trace_rank_ torchrun ...   # 文件名是这个前缀加 rank 编号
+torchfrtrace --prefix trace_rank_ /tmp/fr                   # 哪个 rank 缺了哪次调用，或形状不匹配
 ```
 
-它直接回答"谁没来"，比对着 N 个 rank 的日志猜要快得多。
+多机时先把各台机器的文件收到同一个目录，`torchfrtrace` 默认要求所有 rank 的文件齐全。它直接回答"谁没来"，比对着 N 个 rank 的日志猜要快得多。
 
 > [!NOTE] Java 经验参照：hang 与死锁
 > Java 的死锁是线程之间循环等待对方持有的锁，`jstack` 能直接报出环。集合通信的 hang 没有环，是 N 个参与者里有人**缺席**（没调用、调用顺序不同、已经退出），其余的人一直等。诊断动作相同：拿到所有参与者的栈再比较，`py-spy dump` 相当于 `jstack`，只是要对每个 rank 各做一次。`TORCH_DISTRIBUTED_DEBUG=DETAIL` 类似 `-ea`、`-Xcheck:jni`，开了很慢但能在出错的那次调用上报错。另外，这里的 Flight Recorder 与 JDK Flight Recorder（JFR）只是同名：它不采样 CPU 和内存，只记录最近若干次集合通信的元信息。
@@ -1587,7 +1639,9 @@ torchfrtrace --prefix /tmp/nccl_trace_rank_          # 分析：哪个 rank 缺�
 
 ## 十一、完整案例：从 8 卡到 4 机
 
-接着[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)的案例。终点是：12 层 Transformer block，H=512，约 38M 参数，B=64，bf16 + compile + SDPA，单卡 29 ms/step，2207 samples/s，峰值显存 8.4 GB。GPU 已饱和。数字为示意，比例关系反映真实规律。
+接着[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)的案例。终点是：12 层 Transformer block，H=512，约 38M 参数，B=64，bf16 + compile + SDPA，单卡 29 ms/step，2207 samples/s，峰值显存 8.4 GB。GPU 已饱和。
+
+下面多卡的数字都不是实测，是在写明的假设下按本文公式推算的示意值，用来看清每一步由什么决定。通信时间统一按 NVLink 单向 300 GB/s、IB 单向 50 GB/s 每 GPU 计算。
 
 ### 1. 第一步：DDP，8 卡
 
@@ -1597,13 +1651,18 @@ torchfrtrace --prefix /tmp/nccl_trace_rank_          # 分析：哪个 rank 缺�
 model = torch.compile(DDP(model, device_ids=[local_rank], gradient_as_bucket_view=True))
 ```
 
-每卡 B=64，总 batch 512：
+每卡 B=64，总 batch 512。假设通信给每步多带来 1.5 ms：
 
-```text title="8 卡 DDP 的结果：扩展效率 95%"
-8 卡 DDP    step: 30.5 ms    吞吐: 16800 samples/s    扩展效率: 95%    每卡峰值显存: 8.6 GB
-```
+| 指标 | 推算值 | 怎么算的 |
+|---|---:|---|
+| step 时间 | 30.5 ms | 单卡 29 ms + 假设的 1.5 ms |
+| 吞吐 | 16800 samples/s | 512 / 30.5 ms |
+| 扩展效率 | 95% | 16800 / (8 × 2207) |
+| 每卡峰值显存 | 8.6 GB | 单卡 8.4 GB + 桶缓冲约 0.2 GB |
 
-通信账：fp32 梯度 38M × 4 B = 151 MB，ring all_reduce 每卡收发 2 × 7/8 × 151 ≈ 264 MB，NVLink 下约 0.8 ms，全部藏在约 19 ms 的反向里。多出的 1.5 ms 来自最后一个桶无法重叠、以及 NCCL Kernel 占用的少量 SM。Profiler 确认：NCCL Kernel 与反向 Kernel 并排，只有末尾 0.3 ms 的通信暴露。
+Table: 8 卡 DDP 的推算（示意）
+
+通信账：fp32 梯度 38M × 4 B = 151 MB，ring all_reduce 每卡收发 2 × 7/8 × 151 ≈ 264 MB，NVLink 下约 0.9 ms，远短于约 19 ms 的反向，除最后一个桶外都能重叠。1.5 ms 是留给最后一个桶和 NCCL Kernel 占用少量 SM 的余量；实际运行时要在 Profiler 时间线里看 NCCL Kernel 是否与反向 Kernel 并排。
 
 显存只多了桶缓冲（`gradient_as_bucket_view=True` 时 `.grad` 就是桶的视图，几乎不额外占用），静态部分不变——DDP 不省显存（第三章 §3）。
 
@@ -1622,27 +1681,37 @@ fully_shard(model, mesh=mesh, mp_policy=mp)
 model.to_empty(device="cuda"); model.init_weights()
 ```
 
-先算显存。静态 16P/8 = 14 GB，prefetch 时两层完整 bf16 参数 0.8 GB。激活值：不做 checkpointing 时 Transformer 每层每 token 约 34 × H 字节（bf16，SDPA 不物化 score 矩阵），H=4096 时 136 KB；每卡 B=8、S=4096 共 32k token，32 层 → **143 GB**，远超显存。[《性能优化与调试》第八章的「用时间换空间：Activation Checkpointing」](/pytorch-performance-optimization-and-debugging.html#7-用时间换空间activation-checkpointing)说 checkpointing 在那个案例里"不值得"，这里结论反过来：每个 block 做 checkpointing，只保存 block 输入（每层每 token 2H = 8 KB），激活值降到约 8.6 GB，加上重算时一层的完整激活 4.5 GB，共约 13 GB。代价是前向多算一遍，约增加 33% 计算。
+先算显存。静态 16P/8 = 14 GB，prefetch 时两层完整 bf16 参数 0.8 GB。激活值：不做 checkpointing 时 Transformer 每层每 token 约 34 × H 字节（bf16，SDPA 不物化 score 矩阵），H=4096 时 139 KB；每卡 B=8、S=4096 共 32768 个 token，32 层 → **146 GB**，远超显存。[《性能优化与调试》第八章的「用时间换空间：Activation Checkpointing」](/pytorch-performance-optimization-and-debugging.html#7-用时间换空间activation-checkpointing)说 checkpointing 在那个案例里"不值得"，这里结论反过来：每个 block 做 checkpointing，只保存 block 输入（每层每 token 2H = 8 KB），激活值降到约 8.6 GB，加上重算时一层的完整激活 4.6 GB，共约 13 GB。代价是前向多算一遍，约增加 33% 计算。
 
-```text title="8 卡 FSDP 的结果：每卡峰值显存 31 GB"
-8 卡 FSDP   每卡 B=8    总 token 8 × 8 × 4096 = 262k / step
-            step: 4.2 s     吞吐: 62k tokens/s     每卡峰值显存: 31 GB
-            静态 14 GB + prefetch 0.8 GB + 激活 13 GB + workspace 与碎片约 3 GB
-```
+| 指标 | 推算值 | 怎么算的 |
+|---|---:|---|
+| 每卡计算量 | 1.8 × 10¹⁵ FLOP | 6 × 7e9 × 32768 个 token，再加重算的一次前向 2 × 7e9 × 32768 |
+| step 时间 | 4.2 s | 假设每卡有效算力 437 TFLOP/s（约为 H100 bf16 峰值 989 的 44%） |
+| 吞吐 | 62k tokens/s | 8 × 8 × 4096 = 262k token / 4.2 s |
+| 每卡峰值显存 | 31 GB | 静态 14 GB + prefetch 0.8 GB + 激活 13 GB + workspace 与碎片假设 3 GB |
 
-通信账：all_gather 2 × 14 GB（bf16 参数）+ reduce_scatter 28 GB（fp32 梯度）= 56 GB / rank / step，NVLink 下约 190 ms，占 4.2 s 的 4.5%。Profiler 时间线中 NCCL Kernel 与计算并排，暴露的只有第一层前向的 all_gather 和最后一层反向的 reduce_scatter，合计不到 40 ms。**通信已隐藏，瓶颈回到计算**：`aten::mm` 占 78%，Tensor Core 利用率接近上限。
+Table: 8 卡 FSDP 的推算（示意）
 
-对照单卡：单卡放不下，扩展效率无法定义；但 8 卡的 GPU 利用率与《性能优化与调试》单卡饱和时相当，FSDP 的 3P 通信没有成为代价。
+通信账：all_gather 2 × 14 GB（bf16 参数）+ reduce_scatter 28 GB（fp32 梯度）= 56 GB / rank / step，ring 上实际收发 49 GB，NVLink 下约 163 ms，占 4.2 s 的 3.9%。prefetch 生效时，无法重叠的只有第一层前向的 all_gather 和反向最后算的那一层的 reduce_scatter；按每层占 1/32 估算，两者合计约 4 ms。**通信能被隐藏，瓶颈回到计算**。
+
+对照单卡：单卡放不下，扩展效率无法定义；但通信几乎不占额外时间，FSDP 的 3P 通信在节点内没有成为代价。
 
 ### 3. 第三步：4 机 32 卡
 
 再加 3 台机器。总 batch 保持 64 个序列不变（第十章 §7 的算法约束：总 batch 不能无限加大），每卡 B 从 8 降到 2。直接把 mesh 扩到 32：
 
-```text title="32 卡 FSDP 直接扩：扩展效率掉到 62%"
-32 卡 FSDP   每卡 B=2   step: 1.7 s    吞吐: 154k tokens/s    扩展效率（对 8 卡）: 62%    每卡峰值显存: 10 GB
-```
+| 指标 | 推算值 | 怎么算的 |
+|---|---:|---|
+| 计算时间 | 1.05 s | 每卡 B 缩到 1/4：4.2 s / 4 |
+| 通信时间 | 1.1 s | 31/32 × 56 GB ≈ 54 GB，走 IB |
+| step 时间 | 1.7 s | 假设通信有四成与计算重叠：1.05 + 0.6 × 1.1 |
+| 吞吐 | 154k tokens/s | 262k token / 1.7 s |
+| 扩展效率（对 8 卡） | 62% | 4.2 / (4 × 1.7) |
+| 每卡峰值显存 | 11 GB | 静态 3.5 GB + prefetch 0.8 GB + 激活 3.3 GB + 假设 3 GB |
 
-效率掉了近四成。通信账：每卡收发的 56 GB **不随卡数减少**（第二章 §4 的带宽项），但每卡的计算随 B 缩到 1/4，只剩约 1.05 s；而 ring 现在跨节点，最慢一段是 IB，每 GPU 50 GB/s，56 GB 要 1.1 s——**通信时间超过了计算时间，无论怎么重叠都藏不住**。Profiler 确认：计算泳道有大段空白在等 all_gather 和 reduce_scatter。
+Table: 32 卡 FSDP 直接扩展的推算（示意）
+
+效率掉了近四成。通信账：每卡收发的 56 GB **不随卡数减少**（第二章 §4 的带宽项），但每卡的计算随 B 缩到 1/4，只剩约 1.05 s；而 ring 现在跨节点，最慢一段是 IB，每 GPU 单向 50 GB/s，要 1.1 s——**通信时间超过了计算时间，无论怎么重叠都藏不住**。在 Profiler 里，这种情况表现为计算泳道有大段空白在等 all_gather 和 reduce_scatter。
 
 用 HSDP：节点内分片，节点间复制：
 
@@ -1651,29 +1720,37 @@ mesh = init_device_mesh("cuda", (4, 8), mesh_dim_names=("replicate", "shard"))
 fully_shard(block, mesh=mesh, mp_policy=mp)
 ```
 
-```text title="32 卡 HSDP 的结果：扩展效率 94%"
-32 卡 HSDP   每卡 B=2   step: 1.12 s    吞吐: 234k tokens/s    扩展效率: 94%    每卡峰值显存: 21 GB
-```
+| 指标 | 推算值 | 怎么算的 |
+|---|---:|---|
+| 通信时间 | 0.27 s | 节点内 163 ms + 跨节点 105 ms，见下 |
+| step 时间 | 1.12 s | 计算 1.05 s + 假设约四分之一的通信（0.07 s）露在外面 |
+| 吞吐 | 234k tokens/s | 262k token / 1.12 s |
+| 扩展效率（对 8 卡） | 94% | 4.2 / (4 × 1.12) |
+| 每卡峰值显存 | 21 GB | 静态 14 GB + prefetch 0.8 GB + 激活 3.3 GB + 假设 3 GB |
 
-通信账重算：节点内 all_gather 2 × 7/8 × 14 GB + reduce_scatter 7/8 × 28 GB ≈ 49 GB，走 NVLink 约 160 ms；跨节点 all_reduce 的是每卡持有的 1/8 梯度分片，3.5 GB × 2 × 3/4 ≈ 5.3 GB，走 IB 约 0.1 s。两者合计 0.26 s，远小于 1.05 s 的计算，可以完全重叠。代价：每个节点持有完整的一份状态，静态显存从 3.5 GB 回到 14 GB——这里 21 GB 有余量，可以接受。
+Table: 32 卡 HSDP 的推算（示意）
+
+通信账重算：节点内 all_gather 2 × 7/8 × 14 GB + reduce_scatter 7/8 × 28 GB ≈ 49 GB，走 NVLink 约 163 ms；跨节点 all_reduce 的是每卡持有的 1/8 梯度分片，3.5 GB × 2 × 3/4 ≈ 5.3 GB，走 IB 约 0.1 s。两者合计 0.27 s，远小于 1.05 s 的计算，大部分可以重叠。代价：每个节点持有完整的一份状态，静态显存从 3.5 GB 回到 14 GB——这里 21 GB 有余量，可以接受。
 
 ### 4. 再往后：TP 与 CP 何时进场
 
-如果模型再大一倍（14B，静态 224 GB，节点内 8 卡分片后每卡 28 GB，加激活约 45 GB），HSDP 仍可行；到 70B（静态 1.1 TB，节点内分片后每卡 140 GB）就放不下了，这时引入 TP=8 让节点内 8 卡切分每一层：每卡参数 2P/8，FSDP 再在跨节点的 dp 维上分片——mesh 变成 `("dp", "tp")`，参数是 2D DTensor（第九章 §3）。TP 的代价是每层 4 次关键路径上的 all_reduce，B=2、S=4096、H=8192 时每次 134 MB，NVLink 下 0.4 ms，80 层共 130 ms，占 step 的几个百分点，可以接受；换成跨节点则不可接受。
+如果模型再大一倍（14B，静态 224 GB，节点内 8 卡分片后每卡 28 GB，加激活约 45 GB），HSDP 仍可行；到 70B（静态 1.1 TB，节点内分片后每卡 140 GB）就放不下了，这时引入 TP=8 让节点内 8 卡切分每一层：每卡参数 2P/8，FSDP 再在跨节点的 dp 维上分片——mesh 变成 `("dp", "tp")`，参数是 2D DTensor（第九章 §3）。TP 的代价是每层 4 次关键路径上的 all_reduce，B=2、S=4096、H=8192 时每次 134 MB，ring 上收发 1.75 倍，NVLink 下 0.78 ms，80 层 × 4 次约 250 ms。计算时间按第三步外推：70B 的计算量是 7B 的 10 倍，由 8 张卡分担，约 1.05 × 10 / 8 ≈ 1.3 s，所以 TP 通信约占计算的两成，而且不能重叠。这是单节点放不下时要付的代价；换成跨节点，同样的通信走 IB 要 1.5 s，比计算还长，不可接受。
 
 如果序列从 4k 拉到 128k，激活值（即使 checkpointing 后）∝ S 增长 32 倍，attention 计算 ∝ S² 增长 1000 倍，单卡放不下一个序列——CP 进场，把序列切到 8 卡，与 FSDP 共用 mesh 维度（第七章 §2）。
 
 ### 5. 优化报告
 
+单卡一行沿用《性能优化与调试》的数字，其余各行是上面的推算值：
+
 | 改动 | 吞吐 | 每卡显存 | 通信/step/rank | 暴露的通信 | 代价 |
 |---|---|---|---|---|---|
 | 单卡（[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)的终点） | 2207 samples/s | 8.4 GB | 0 | 0 | — |
-| 8 卡 DDP | 16800 samples/s（95%） | 8.6 GB | 264 MB | 0.3 ms | 总 batch 变 512，需调学习率 |
-| 放大到 7B：8 卡 FSDP + checkpointing | 62k tokens/s | 31 GB | 56 GB | 40 ms | 通信 3P 全部隐藏；重算 +33% 计算 |
-| 32 卡 FSDP | 154k tokens/s（62%） | 10 GB | 56 GB（跨 IB） | 0.6 s | 通信不随卡数减少，计算随 batch 减少 |
-| 32 卡 HSDP | 234k tokens/s（94%） | 21 GB | 49 GB 内 + 5.3 GB 间 | 0.05 s | 显存不随节点数下降 |
+| 8 卡 DDP | 16800 samples/s（95%） | 8.6 GB | 264 MB | 最后一个桶 | 总 batch 变 512，需调学习率 |
+| 放大到 7B：8 卡 FSDP + checkpointing | 62k tokens/s | 31 GB | 49 GB | 约 4 ms | 通信 3P 几乎全部隐藏；重算 +33% 计算 |
+| 32 卡 FSDP | 154k tokens/s（62%） | 11 GB | 54 GB（跨 IB） | 0.65 s | 通信不随卡数减少，计算随 batch 减少 |
+| 32 卡 HSDP | 234k tokens/s（94%） | 21 GB | 49 GB 内 + 5.3 GB 间 | 0.07 s | 显存不随节点数下降 |
 
-Table: 多卡优化报告：每项改动的吞吐、显存与通信
+Table: 多卡优化报告：每项改动的吞吐、显存与通信（多卡各行为推算）
 
 每一步的决策依据都是第九章 §4 那张表的两列：**先看每卡显存放不放得下，再看通信时间能不能被计算隐藏**。第三步还展示了第十章 §7 的第一组和第三组原因同时发生：卡数翻四倍，通信量不变而计算量缩到四分之一，两条曲线交叉，扩展效率断崖式下跌。
 
@@ -1720,12 +1797,12 @@ DDP 全复制只分数据；ZeRO 三级逐个把优化器状态、梯度、参�
 | 路径 | 内容 |
 |---|---|
 | `torch/distributed/distributed_c10d.py` | `init_process_group`、集合通信的 Python API、进程组管理 |
-| `torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp`、`ProcessGroupGloo.cpp`、`Work.hpp` | NCCL / Gloo 后端；异步通信的 `Work` 句柄 |
+| `torch/csrc/distributed/c10d/nccl2/`、`ProcessGroupGloo.cpp`、`Work.hpp`（后两个在 `c10d/` 下） | NCCL / Gloo 后端；异步通信的 `Work` 句柄 |
 | `torch/csrc/distributed/c10d/reducer.cpp`、`torch/nn/parallel/distributed.py` | DDP：Reducer 的梯度桶与 all-reduce 触发；Python 包装 |
 | `torch/distributed/fsdp/_fully_shard/` | FSDP2：`fully_shard`、分片单元、预取、all-gather / reduce-scatter 的调度 |
 | `torch/distributed/tensor/`、`torch/distributed/device_mesh.py` | DTensor 与 `DeviceMesh` |
 | `torch/distributed/tensor/parallel/` | TP：`ColwiseParallel`、`RowwiseParallel`、`SequenceParallel`、`loss_parallel` |
-| `torch/distributed/pipelining/`、`torch/distributed/tensor/experimental/_attention.py` | PP 的 stage 与调度；CP 的 `context_parallel` |
+| `torch/distributed/pipelining/`、`torch/distributed/tensor/experimental/_context_parallel/` | PP 的 stage 与调度；CP 的 `context_parallel` |
 | `torch/distributed/checkpoint/`、`torch/distributed/run.py`、`torch/distributed/elastic/` | 分布式 Checkpoint；`torchrun` 与弹性启动 |
 
 Table: 本篇涉及的源码位置
@@ -1748,7 +1825,7 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   前向：all-gather 第 $$l$$ 层的完整参数，算完释放（只留自己的 1/8 分片）；反向：再 all-gather 一次算梯度，然后 reduce-scatter 梯度让每卡只留自己分片的梯度，优化器只更新自己那 1/8。通信量约是 DDP 的 1.5 倍，换来显存 1/8。
+   前向：all-gather 第 $$l$$ 层的完整参数，算完释放（只留自己的 1/8 分片）；反向：再 all-gather 一次算梯度，然后 reduce-scatter 梯度让每卡只留自己分片的梯度，优化器只更新自己那 1/8。通信量按元素数是 DDP 的 1.5 倍（3P 对 2P）；参数 bf16、梯度 fp32 时按字节数与 DDP 相同。静态显存降到 1/8。
 
    </details>
 
@@ -1772,7 +1849,7 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   同步版本安全——ProcessGroupNCCL 在返回前让计算 stream 等待通信 stream 的 event；`async_op=True` 返回 `Work`，必须 `work.wait()` 后才能读，否则读到还没 reduce 完的数据（且 `wait()` 只是让当前 stream 等，不阻塞 CPU）。
+   同步版本安全——通信 Kernel 直接排进当前 stream，后面的计算自然排在它之后；`async_op=True` 返回 `Work`，必须 `work.wait()` 后才能读，否则读到还没 reduce 完的数据（且 `wait()` 只是让当前 stream 等，不阻塞 CPU）。
 
    </details>
 

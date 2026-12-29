@@ -406,6 +406,8 @@ Only what the repo does not show. Series are named by key.
   `communication-and-interconnect`: `../nccl-v2.32.3`, `../nccl-tests-v2.22.0`, `../pytorch-v2.16.0`, `../vllm-v0.35.0`,
   `../megatron-core-v0.21.0`, `../DeepEP` (v1.2.1). Two of its posts are still on the old baseline (`../nccl` v2.28.9-1,
   `../nccl-tests` v2.18.3, `../pytorch-v2.12.0`, `../vllm-v0.23.0`): 《NCCL 架构》 and 《推理侧的通信》.
+- `deep-dive-into-pytorch`: `../pytorch-v2.16.0` for the whole series (overview, posts, recap, deck). The overview says why
+  it differs from the inference series.
 - `large-scale-training`: `../pytorch-v2.16.0`, `../megatron-core-v0.21.0`, `../deepspeed-v0.20.4`,
   `../torchtitan-v0.5.0`, `../torchft-v0.3.1`, nvidia-resiliency-ext v0.7.1.
 - `multimodal-training-infra`: `../torchtitan-v0.5.0`, `../Megatron-Bridge-v0.8.0` (Megatron Core 0.21.0), `../diffusers-v0.44.0`,
