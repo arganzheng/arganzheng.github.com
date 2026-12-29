@@ -4,7 +4,7 @@ title: 大规模训练工程：从并行策略到容错恢复（总纲）
 subtitle: Large-Scale Training Engineering, from Parallelism to Fault Tolerance
 tags: [Megatron, DeepSpeed, Distributed Training, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
 
@@ -50,13 +50,13 @@ Table: 三个问题对应的三种工程
 
 ### 训练任务的成本让"跑满"成为硬指标
 
-一千张 H100 每小时的租金以万美元计。同一个任务，MFU（Model FLOPs Utilization）从 35% 提到 45%，意味着同样的预算多训练 30% 的 token，或者提前一周结束。这不是"锦上添花"的优化，而是训练团队每天都在盯的数字。
+一千张 H100 一天的租金约 6 万美元（按 2.5 美元 / 卡时）。同一个任务，MFU（Model FLOPs Utilization）从 35% 提到 45%，意味着同样的预算多训练 30% 的 token，或者提前一周结束。这不是"锦上添花"的优化，而是训练团队每天都在盯的数字。
 
-但 MFU 不是调几个参数就能上去的。它取决于并行维度的搭配、micro-batch 的大小、激活重计算的策略、通信与计算的重叠程度、数据加载是否跟得上、以及有没有一张卡在拖慢所有人。这些因素互相牵制：TP 越大通信越多，PP 越深气泡越大，激活重计算省显存但多算 30% 的前向。要在这个多维空间里找到好的配置，靠试是试不出来的，必须先会算。这套算法由三篇给出：[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)和[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)把显存、通信量与 MFU 变成可以手算的公式，[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)把公式变成一组具体配置，并把算出来和跑出来的差额逐项拆开。
+但 MFU 不是调几个参数就能上去的。它取决于并行维度的搭配、micro-batch 的大小、激活重计算的策略、通信与计算的重叠程度、数据加载是否跟得上、以及有没有一张卡在拖慢所有人。这些因素互相牵制：TP 越大通信越多，PP 越深气泡越大，全量激活重计算省显存但多算约三分之一的 FLOP。要在这个多维空间里找到好的配置，靠试是试不出来的，必须先会算。这套算法由三篇给出：[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)和[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)把显存、通信量与 MFU 变成可以手算的公式，[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)把公式变成一组具体配置，并把算出来和跑出来的差额逐项拆开。
 
 ### 千卡任务的故障是常态，不是异常
 
-一张 GPU 的年故障率也许只有百分之几，但一千张卡放在一起，故障率是它的一千倍。Llama 3 论文给出的数字是：16K 张 H100，54 天，419 次意外中断，其中约 78% 归因于确认或疑似的硬件问题，GPU 本身（含 HBM）占了 58.7%。同一篇论文报告他们仍然维持了超过 90% 的有效训练时间，而且只有 3 次需要显著的人工介入。
+按 Llama 3 的数据反推，一张 GPU 平均约 5 万小时（5.8 年）才坏一次；但一千张卡放在一起，故障率是它的一千倍，约两天坏一次。Llama 3 论文给出的数字是：16K 张 H100，54 天，419 次意外中断，其中约 78% 归因于确认或疑似的硬件问题，GPU 本身（含 HBM）占了 58.7%。同一篇论文报告他们仍然维持了超过 90% 的有效训练时间，而且只有 3 次需要显著的人工介入。
 
 这两组数字之间的差距，就是容错工程的价值：checkpoint 写得够快够频繁、故障能被自动检测、任务能被自动重启、坏卡能被自动隔离、重启后数据顺序和随机状态能精确恢复。每一环都是具体的工程问题，有具体的数学（多久存一次 checkpoint 最优？）和具体的源码（`torch.distributed.checkpoint` 的异步保存是怎么实现的？）。它们分属[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)与[《容错与弹性》](/fault-tolerance-and-elastic-training.html)两篇。
 
@@ -214,7 +214,7 @@ Table: 一次训练任务里的核心状态对象
 - **激活值的估算**
   - Transformer 每层的激活字节数近似为 $$sbh\left(34 + 5\frac{as}{h}\right)$$（序列长 $$s$$、批大小 $$b$$、隐藏维 $$h$$、注意力头数 $$a$$），来自 Megatron 的激活重计算论文
   - 其中随 $$s^2$$ 增长的项来自注意力分数矩阵，使用 FlashAttention 后基本消失
-- **显存之外的开销**：CUDA context、NCCL buffer、PyTorch Caching Allocator 的碎片与保留、临时 buffer——为什么 80 GB 的卡实际可用只有 70 多 GB；
+- **显存之外的开销**：CUDA context、NCCL buffer、PyTorch Caching Allocator 的碎片与保留、临时 buffer——为什么 80 GB 的卡能给张量的只有约 61–72 GiB；
 - **算力账**：每个参数每个 token 前向 2 FLOP、反向 4 FLOP，合计 $$6N$$。三个数的来源是
   - 模型里几乎所有计算是矩阵乘，一个参数在前向里参与一次乘加 $$y \mathrel{+}= w \cdot x$$，乘与加各算 1 FLOP，所以是 2
   - 反向要算两个梯度——对输入的 $$\partial L / \partial x$$（下一层要用）和对权重的 $$\partial L / \partial w$$，每个又是一次乘加，所以是 $$2 \times 2 = 4$$
@@ -241,11 +241,11 @@ Table: 一次训练任务里的核心状态对象
 这一篇会覆盖：
 
 - **数据并行（DP）**：复制全部状态、切数据
-  - 梯度 all-reduce 的通信量为每 step 约 $$2N$$ 字节每卡（$$N$$ 为参数字节数）
+  - 梯度 all-reduce 的通信量为每 step 每卡约 $$2N$$ 个元素（$$N$$ 为参数量，乘以梯度精度的字节数才是字节）
   - 梯度 bucket 与反向计算的重叠
 - **ZeRO 的三级分片**：Stage 1 切优化器状态、Stage 2 再切梯度、Stage 3 再切参数
   - 每卡显存从 $$16N$$ 降到 $$16N/N_d$$
-  - 代价是 Stage 3 的通信量从 $$2N$$ 涨到 $$3N$$（前向 all-gather、反向 all-gather 与 reduce-scatter）
+  - 代价是 Stage 3 的通信量从 $$2N$$ 涨到 $$3N$$ 个元素（前向 all-gather、反向 all-gather 与 reduce-scatter），而且默认每个 micro-batch 都做一遍
 - **FSDP 作为 ZeRO-3 的 PyTorch 原生实现**
   - FSDP1 的 FlatParameter 与 FSDP2（`fully_shard`）的 per-parameter DTensor 分片
   - HSDP（Hybrid Sharded Data Parallel）在节点内分片、节点间复制的动机
@@ -266,7 +266,7 @@ Table: 一次训练任务里的核心状态对象
   - 负载不均衡对通信和计算的双重影响
 - **多维并行的组合顺序**：为什么通常是 TP 最内（NVLink）、CP 次之、PP 再外、DP 最外
   - Llama 3 405B 在 16K 卡上的 TP=8、CP=1、PP=16、DP=128
-  - 以及 128K 长上下文阶段的 TP=8、CP=16、PP=16、DP=4，是这套逻辑的两个实例
+  - 以及同样 16K 卡上 128K 长上下文阶段的 TP=8、CP=16、PP=16、DP=8，是这套逻辑的两个实例
 - **通信原语与各并行的对应表**：all-reduce、all-gather、reduce-scatter、all-to-all、点对点 send/recv 各服务于谁——本系列只用到它们的语义和通信量，不讨论其实现。
 
 核心问题是：
@@ -297,7 +297,7 @@ Table: 一次训练任务里的核心状态对象
 - **DeepSpeed**
   - `deepspeed/runtime/engine.py` 的 `DeepSpeedEngine` 如何包裹用户模型
   - `deepspeed/runtime/zero/stage_1_and_2.py` 与 `stage3.py` 的分片实现
-  - `partition_parameters.py` 如何在 Stage 3 下用 hook 在前向前 all-gather 参数、前向后释放
+  - `partition_parameters.py` 如何在 Stage 3 下用 hook 在前向前 all-gather 参数、近期不再用就释放
   - `deepspeed/runtime/pipe/` 的流水线引擎
   - JSON 配置驱动的设计及其代价
 - **torchtitan**
@@ -334,14 +334,14 @@ Table: 一次训练任务里的核心状态对象
 - **配置的推导顺序**：先定 TP（受限于节点内卡数与显存）→ 再定 PP（把参数与优化器状态放下）→ 再定 DP（用满剩余的卡）→ 再定 CP（序列长度需要时），每一步用前两篇的计算器验证显存与通信；
 - **global batch、micro-batch 与梯度累积**
   - global batch 由算法决定，micro-batch 由显存与 PP 气泡共同决定，梯度累积步数是二者之商
-  - micro-batch 过小导致 GEMM 效率低，过大导致激活放不下或 PP 气泡大
+  - micro-batch 过小导致 kernel 又短又多、CPU 发射开销占比高，过大导致激活放不下或 PP 气泡大
 - **激活重计算**
   - 三种策略：全量重计算（多花约一次前向的算力）、选择性重计算（只重算注意力部分，Megatron 论文的主张）、按层重计算若干层
   - `torch.utils.checkpoint` 与 Megatron `--recompute-*` 参数族
   - 激活 offload 到 CPU 的场景
 - **通信与计算的重叠**
   - DP 梯度 reduce 与反向计算的重叠、TP 通信与 GEMM 的重叠、PP 的点对点与计算的重叠
-  - 重叠失败的常见原因：bucket 太小、stream 同步、CPU 侧发射太慢
+  - 重叠失败的常见原因：开关没开、bucket 太大、多余的 stream 同步、通信与计算争抢 SM、CPU 侧发射太慢
 - **MFU 损失的逐项拆解**：PP 气泡、通信未重叠、重计算、数据加载等待、kernel 效率（GEMM 形状不友好）、CPU 开销、straggler，用 profiler 时间线给每一项标价；
 - **融合与低精度**：Transformer Engine 的 FP8、融合的 LayerNorm/RoPE/交叉熵——它们在 MFU 上的贡献与代价；
 - **`torch.compile` 在训练中的位置**：torchtitan 只编译小函数的 Local Compile，以及与 FSDP2、TP 的兼容性；
@@ -359,7 +359,7 @@ Table: 一次训练任务里的核心状态对象
 
 这一篇会覆盖：
 
-- **checkpoint 里有什么**：模型参数、优化器状态（是参数的两到三倍）、学习率调度器、数据加载器的位置、随机数状态、迭代计数——缺任何一样都无法精确恢复；
+- **checkpoint 里有什么**：模型参数、优化器状态（fp32 主参数加两个矩共 12 字节 / 参数，是 bf16 参数的 6 倍）、学习率调度器、数据加载器的位置、随机数状态、迭代计数——缺任何一样都无法精确恢复；
 - **单文件 checkpoint 为什么不可行**
   - 405B 模型的完整状态约 6 TB，写一次要多久
   - rank 0 汇总的模式在千卡下的瓶颈
@@ -384,14 +384,14 @@ Table: 一次训练任务里的核心状态对象
   - 本地 checkpoint 让重启从邻居节点拿数据而不是从远端存储
 - **存多久一次**
   - Young 公式 $$\tau_{opt} \approx \sqrt{2\delta M}$$（$$\delta$$ 为一次 checkpoint 的开销时间、$$M$$ 为平均故障间隔）
-  - 把 Llama 3 的每三小时一次故障代入，得出异步保存为什么是必需的
+  - 把 Llama 3 的每三小时一次故障代入，得出异步保存什么时候才是必需的
 - **checkpoint 的校验与清理**：写完后的完整性校验、保留策略、与训练框架版本的兼容性。
 
 > [!NOTE] Java 经验参照：异步 checkpoint 与双缓冲落盘
 >
 > DCP 的 `async_save` 和 Java 后端常写的"同步换缓冲、异步刷盘"是同一个结构：`staging.py` 的 `DefaultStager` 把 GPU 上的张量拷进一块主机 pinned 内存，这一段必须等（相当于把对象序列化进 ByteBuffer），拷完就交给后台执行器去写存储，训练线程立刻返回——换成 Java 就是 `CompletableFuture.runAsync` 拿着那块缓冲去写文件，业务线程只付了一次内存拷贝的钱。
 >
-> 不一样的地方有两处，而且都比 Java 侧更贵：这块缓冲的大小等于 checkpoint 本身（几百 GB 到 TB 级，所以主机内存要按它配），而且所有 rank 必须对"快照取在哪一个 iteration"达成一致——它是一次集合操作，不是各线程独立 flush。单机的 `CompletableFuture` 没有这一层约束，所以 Java 里"异步就等于不阻塞"的直觉在这里只对了一半。
+> 不一样的地方有两处，而且都比 Java 侧更贵：这块缓冲要装下本 rank 要写的全部分片（每卡几百 MB 到十几 GB，同一节点 8 张卡加在一起，主机内存要按它配），而且所有 rank 必须对"快照取在哪一个 iteration"达成一致——它是一次集合操作，不是各线程独立 flush。单机的 `CompletableFuture` 没有这一层约束，所以 Java 里"异步就等于不阻塞"的直觉在这里只对了一半。
 
 核心问题是：
 
@@ -445,7 +445,7 @@ Table: 一次训练任务里的核心状态对象
 
 核心问题是：
 
-> **一千张卡平均每几小时坏一张。每次故障从发现到恢复训练要多久？其中检测、重启、加载 checkpoint、回退重算各占多少？把有效训练时间从 85% 提到 95%，最该缩短的是哪一段？**
+> **16K 张卡平均约 3 小时坏一张（1024 卡约两天一次）。每次故障从发现到恢复训练要多久？其中检测、重启、加载 checkpoint、回退重算各占多少？把有效训练时间从 85% 提到 95%，最该缩短的是哪一段？**
 
 实践：在 8 卡训练中注入故障（kill 一个 rank、人为拖慢一个 rank、篡改一个梯度），验证检测与恢复路径，再用 torchrun 的弹性重启和 torchft 的副本组分别演练。
 
@@ -652,4 +652,4 @@ Table: 读完大规模训练系列后应能回答的问题
 
 这是 AI-Infra 引擎层里"训练"这一半的全部：把模型、kernel 与通信组织成一个能跑一个月不倒的系统。
 
-[^q0]: 三个问题是三种工程。**怎么配**（静态资源规划）：先算显存账——每参数 16 字节的训练状态 + 激活，决定 ZeRO / FSDP 分片与 TP / PP / DP / EP 的组合（TP 不出节点、PP 跨节点、DP 最外层），再选框架（Megatron-LM / DeepSpeed / FSDP / verl）。**怎么跑满**（性能工程）：目标是 MFU 40–50%，手段是通信与计算重叠（梯度桶、PP 的 1F1B / interleaved、EP 的 all-to-all 隐藏）、激活重算与 offload 的取舍、数据加载不拖后腿、用 profiler 找 bubble。**怎么跑一个月不倒**（可靠性工程）：千卡 MTBF 以小时计，靠异步 / 分布式 checkpoint（每小时级、写带宽够）、故障检测与自动替换节点、弹性重启、loss spike 的回滚与跳 batch、以及监控（梯度范数、吞吐、NCCL 超时）。系列按这三类分篇。
+[^q0]: 三个问题是三种工程。**怎么配**（静态资源规划）：先算显存账——每参数 16 字节的训练状态 + 激活，决定 ZeRO / FSDP 分片与 TP / PP / DP / EP 的组合（TP 不出节点、PP 跨节点、DP 最外层），再选框架（Megatron-LM / DeepSpeed / torchtitan）。**怎么跑满**（性能工程）：目标是 MFU 40% 以上，手段是通信与计算重叠（梯度桶、PP 的 1F1B / interleaved、EP 的 all-to-all 隐藏）、激活重算与 offload 的取舍、数据加载不拖后腿、用 profiler 找 bubble。**怎么跑一个月不倒**（可靠性工程）：按单卡约 5 万小时坏一次算，1024 卡约两天一次故障、16K 卡约 3 小时一次；靠分布式 checkpoint（间隔由 Young 公式定，存储慢时用异步保存）、故障检测与自动替换节点、弹性重启、loss spike 的回滚与跳 batch、以及监控（梯度范数、吞吐、NCCL 超时）。系列按这三类分篇。

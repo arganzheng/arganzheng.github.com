@@ -378,7 +378,9 @@ b=2 时候选 B：m=4，在途 90 层，总计 96.9 GB
 | 数据等待 | 应为 0；预取够深时 < 0.05 s | ≈ 0 |
 | CPU 发射开销 | 每 step 0.1–0.3 s（b=1 时 kernel 小而多） | ≈ 0.2 s |
 | straggler | 健康集群 < 2% | ≈ 0.1 s |
-| 七项合计 |  | 3.0 + 0.14 + 0.3–0.5 + 0.2 + 0.1 ≈ 3.7–3.9 s（中值 3.84 s）→ MFU 47–50% |\n| 七项之外的余量 | 优化器 step、日志、stage 不均衡、抖动 | 0.59 s（约占 4.43 s 的 13%） |\n| 预期 |  | 4.3–4.5 s → MFU 41–43%；设计目标 4.43 s = 42% |
+| 七项合计 |  | 3.0 + 0.14 + 0.3–0.5 + 0.2 + 0.1 ≈ 3.7–3.9 s（中值 3.84 s）→ MFU 47–50% |
+| 七项之外的余量 | 优化器 step、日志、stage 不均衡、抖动 | 0.59 s（约占 4.43 s 的 13%） |
+| 预期 |  | 4.3–4.5 s → MFU 41–43%；设计目标 4.43 s = 42% |
 
 Table: 预期 step 时间的七项加法
 
@@ -1129,7 +1131,8 @@ for cfg in (ParallelConfig(tp=8, pp=4, dp=32, zero_stage=1, micro_batch=1, num_m
 | ^^ | `torchtitan/models/base/model.py` | `BaseModel.parallelize`：local compile → TP → 重计算 → FSDP |
 | ^^ | `torchtitan_recipes/models/llama3.py` | `llama3_8b` / `llama3_8b_activation_offload` / `llama3_70b` |
 | ^^ | `torchtitan/config/configs.py`、`parallelism.py` | `TrainingConfig`（`num_tokens_per_microbatch_per_dp_rank` / `num_tokens_per_train_step` / `disable_accelerator_graphs`）<br/>`ParallelismConfig`（各 degree、`num_pp_microbatches`、`pipeline_parallel_schedule`、`*_stage_less_layers`、`fsdp_reshard_after_forward`、`fsdp_defer_gradient_reduction`、`fsdp_enable_cpu_offloading`）<br/>`PrecisionConfig.reduce_dtype` |
-| ^^ | `torchtitan/trainer.py` | `gradient_accumulation_steps` 的推导 |\n| ^^ | `torchtitan/training_engine.py` | `_forward_backward_body`：梯度累积期间只在最后一步打开 `set_requires_gradient_sync` / `set_reshard_after_backward`（`fsdp_defer_gradient_reduction`） |
+| ^^ | `torchtitan/trainer.py` | `gradient_accumulation_steps` 的推导 |
+| ^^ | `torchtitan/training_engine.py` | `_forward_backward_body`：梯度累积期间只在最后一步打开 `set_requires_gradient_sync` / `set_reshard_after_backward`（`fsdp_defer_gradient_reduction`） |
 | ^^ | `torchtitan/observability/profiler.py`、`metrics.py` | `Profiler.Config` / `KinetoTraceProfiler`<br/>mfu 的计算与打印 |
 | ^^ | `torchtitan/models/common/flops.py` | `active_parameter_flops_per_token`（$$6N$$）<br/>`quadratic_attention_flops`（因果注意力） |
 | <span style="white-space:nowrap">DeepSpeed 0.20.4</span> | `deepspeed/compile/` | `CompileConfig`<br/>`init_z3`：两轮 pass 的安排<br/>`passes/zero3_compile.py` / `prefetch.py` / `selective_gather.py` |

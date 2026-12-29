@@ -390,11 +390,11 @@ Table: 前向前 all-gather 分片参数：Stage 3 vs FSDP1 vs FSDP2
 
 ![FSDP1 与 FSDP2 的切法](/img/in-post/parallelism-fsdp1-vs-fsdp2.svg)
 
-三者的通信量相同（都是每单元一次 all-gather），差别在**分片的表示**决定了什么能做、什么不能做。Stage 3 的 `ds_tensor` 是最灵活的（每参数独立，可以 offload、可以量化、可以 hpZ 二级分片），但它是 DeepSpeed 私有的约定，PyTorch 的其他组件（DCP、TP、`torch.compile`）都不认识 `ds_*` 属性。FSDP1 的 `FlatParameter` 通信效率最高、实现最简单，但抹掉了参数身份，是它被 FSDP2 取代的原因。FSDP2 的 `DTensor` 是三者中唯一"自描述"的：分片知道自己在哪个 mesh 的哪一维、全局形状多大，所以 DCP 能按参数名重分片（[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html#五重分片加载)）、TP 能在另一维再切、`clip_grad_norm_` 能正确算范数——《并行策略全景》说的"可组合性质变"就在这里。
+同一个单元取回一次，三者搬的字节数相同，差别在**分片的表示**决定了什么能做、什么不能做。Stage 3 的 `ds_tensor` 是最灵活的（每参数独立，可以 offload、可以量化、可以 hpZ 二级分片），但它是 DeepSpeed 私有的约定，PyTorch 的其他组件（DCP、TP、`torch.compile`）都不认识 `ds_*` 属性。FSDP1 的 `FlatParameter` 通信效率最高、实现最简单，但抹掉了参数身份，是它被 FSDP2 取代的原因。FSDP2 的 `DTensor` 是三者中唯一"自描述"的：分片知道自己在哪个 mesh 的哪一维、全局形状多大，所以 DCP 能按参数名重分片（[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html#五重分片加载)）、TP 能在另一维再切、`clip_grad_norm_` 能正确算范数——《并行策略全景》说的"可组合性质变"就在这里。
 
 </details>
 
-三者的通信量相同（都是每单元一次 all-gather），差别在**分片的表示**决定了什么能做、什么不能做。Stage 3 的 `ds_tensor` 最灵活但是私有约定；`FlatParameter` 最省但抹掉身份；`DTensor` 自描述所以最可组合。
+同一个单元取回一次，三者搬的字节数相同，差别在**分片的表示**决定了什么能做、什么不能做。Stage 3 的 `ds_tensor` 最灵活但是私有约定；`FlatParameter` 最省但抹掉身份；`DTensor` 自描述所以最可组合。
 
 ## 六、进程组：同样 8 张卡，三种分组
 
@@ -896,7 +896,7 @@ def compare_with_ledger(probe_json: str, model, cfg, precision="bf16", optimizer
   - meta 构造 → parallelize → to_empty
   - ShardingConfig 声明布局，TP 通信写在 forward 里
   - fully_shard 每层一个单元，MixedPrecisionPolicy 决定 bf16
-- **all-gather 的三种实现**：通信量相同，表示决定可组合性
+- **all-gather 的三种实现**：取回一次搬的字节相同，表示决定可组合性
   - Stage 3：每参数 ds_tensor + coalesced
   - FSDP1：FlatParameter 一次
   - FSDP2：每参数 DTensor 拷进连续 buffer 一次
@@ -928,7 +928,7 @@ train-ledger 三框架的配置、探针与预测数字见[第九章](#九train-
 
    <details markdown="1"><summary>答案</summary>
 
-   分片的表示。`ds_tensor` 最灵活（可 offload、量化、二级分片）但是 DeepSpeed 私有约定；`FlatParameter` 通信效率最高但抹掉参数身份；`DTensor` 自描述——知道自己在哪个 mesh、全局多大，所以 DCP 能重分片、TP 能叠加、范数能算对。通信量相同，表示决定可组合性。
+   分片的表示。`ds_tensor` 最灵活（可 offload、量化、二级分片）但是 DeepSpeed 私有约定；`FlatParameter` 通信效率最高但抹掉参数身份；`DTensor` 自描述——知道自己在哪个 mesh、全局多大，所以 DCP 能重分片、TP 能叠加、范数能算对。取回一次搬的字节相同，表示决定可组合性。
 
    </details>
 
