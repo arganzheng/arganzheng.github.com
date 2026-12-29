@@ -560,7 +560,7 @@ flowchart TB
 
 ![三种情形在 profiler 时间线上的 kernel](/img/in-post/operator-runtime-and-troubleshooting-profiler-names.svg)
 
-用 `torch.profiler` 或 Nsight Systems 录几步就行，读法见[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html#3-时间线怎么读)。
+用 `torch.profiler` 或 Nsight Systems 录几步就行，读法见[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html#4-时间线怎么读)。
 
 ### 2. 各类算子看哪里
 

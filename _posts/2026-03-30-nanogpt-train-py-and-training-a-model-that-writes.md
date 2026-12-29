@@ -1244,7 +1244,7 @@ if ddp:
 2. **[反向](#full-bwd)**：fp16 下先把 loss 放大再 `backward`。
 3. **[裁剪之前先还原](#full-unscale)**：`unscale_` 把放大过的梯度除回来，否则裁剪量的是放大后的范数。
 4. **[更新](#full-step)**：`scaler.step` 在 fp16 下先查梯度里有没有 inf 或 NaN（放大倍数太大时会溢出），有就跳过这一步；`scaler.update` 再调整放大倍数。
-5. **[日志](#full-log)**：`loss.item()` 要等 GPU 算完才能拿到数，会打断异步执行，所以每 `log_interval` 步才做一次（[《PyTorch 深度实践》的《性能优化与调试》第七章「Sync-bound」](/pytorch-performance-optimization-and-debugging.html#七时间维度3两侧之间sync-bound)）。MFU（model FLOPs utilization）是实际算力占硬件峰值的比例，以 A100 的峰值为准（[《手搓 GPT（上）》的「MFU」一节](/nanogpt-model-py-line-by-line.html#2-mfu用了硬件几成算力)）；前 5 步还没稳定，不算，之后做滑动平均。在笔记本上这个数接近 0，不用管它。
+5. **[日志](#full-log)**：`loss.item()` 要等 GPU 算完才能拿到数，会打断异步执行，所以每 `log_interval` 步才做一次（[《PyTorch 深度实践》的《性能优化与调试》第七章「Sync-bound 与 Data-bound」](/pytorch-performance-optimization-and-debugging.html#七时间维度3两侧之间与输入sync-bound-与-data-bound)）。MFU（model FLOPs utilization）是实际算力占硬件峰值的比例，以 A100 的峰值为准（[《手搓 GPT（上）》的「MFU」一节](/nanogpt-model-py-line-by-line.html#2-mfu用了硬件几成算力)）；前 5 步还没稳定，不算，之后做滑动平均。在笔记本上这个数接近 0，不用管它。
 
 把累积、预取、DDP 同步、裁剪放在一起，一次迭代的先后是这样，数字与[第八章](#八一次更新优化器梯度累积与裁剪)的图相同：
 
