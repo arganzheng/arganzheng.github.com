@@ -16,7 +16,7 @@ NCCL 对大多数使用者是一个黑盒：`ncclCommInitRank` 之后它就"能�
 
 本篇要回答总纲提出的核心问题：
 
-> **同一次 8 卡 all_reduce，NCCL 在 NVSwitch 机器上选了 NVLS + Simple，在没有 NVSwitch 的 NVLink 机器上选了 Ring + LL128，在纯 PCIe 机器上只剩 Simple / LL，跨 32 台机器时选了 Tree。它是根据什么做出这三个不同决定的？[^q0] 强行用 `NCCL_ALGO=Ring` 会付出什么？[^q1]**
+> **同一次 8 卡 all_reduce，NCCL 在 NVSwitch 机器上选了 NVLS + Simple，在没有 NVSwitch 的 NVLink 机器上选了 Ring + LL128，在纯 PCIe 机器上只剩 Simple / LL，跨 32 台机器时小消息选了 Tree、大消息选了 NVLSTree。它是根据什么做出这些不同决定的？[^q0] 强行用 `NCCL_ALGO=Ring` 会付出什么？[^q1]**
 
 读完本篇你应该能拿着一份 `NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,GRAPH,TUNING` 的日志，说出每一行是初始化的哪一步打出来的、NCCL 在这台机器上看到了什么拓扑、搜出了几条什么样的 ring、为这次调用选了哪个算法和协议、为什么。本篇的 comm-probe 增量 `nccl_log_reader.py` 就是把这件事自动化。
 
@@ -698,7 +698,7 @@ Ring 01 : 5 -> 0 -> 3                      prev=5 在另一台机器，next=3 �
 
 表：ncclGetBtree 在 8 个节点上的计算（父 = 清掉 b 后的值 + b 左移一位）
 
-两节点时退化为 `0 -> 1` 与 `1 -> 0`，对应第十章日志里 `Tree 0 : -1 -> 0 -> 1/8/-1`（rank 0 是第一棵树的根）和 `Tree 12 : 8 -> 0 -> …`（第二棵树里 hostB 的 8 是 rank 0 的父）。
+两节点时退化为 `0 -> 1` 与 `1 -> 0`，对应第十章日志里 `Tree 0 : -1 -> 0 -> 1/8/-1`（rank 0 是第一棵树的根）和 `Tree 8 : 8 -> 0 -> …`（第二棵树里 hostB 的 8 是 rank 0 的父）。
 
 树的深度记在 `channel->tree.depth = nRanks/nNodes - 1 + log2i(nNodes)`：节点内链的长度加节点间树的高度。8 卡 × 32 节点：$$7 + 5 = 12$$。
 
@@ -708,7 +708,7 @@ Ring 01 : 5 -> 0 -> 3                      prev=5 在另一台机器，next=3 �
 
 ```text title='NCCL_GRAPH_DUMP_FILE 输出样例'
 <graphs version="1">
-  <graph id="0" pattern="4" crossnic="0" nchannels="12" speedintra="20" speedinter="20" latencyinter="0" typeintra="NVL" typeinter="PIX" samechannels="1">
+  <graph id="0" pattern="4" crossnic="0" nchannels="8" speedintra="24" speedinter="24" latencyinter="0" typeintra="NVL" typeinter="PIX" samechannels="1">
     <channel>
       <net dev="0"/>
       <gpu dev="0"/> <gpu dev="1"/> <gpu dev="2"/> <gpu dev="3"/> <gpu dev="4"/> <gpu dev="5"/> <gpu dev="6"/> <gpu dev="7"/>
@@ -832,7 +832,7 @@ send/recv 的连接则一直是按需的：`ncclSend/ncclRecv` 第一次碰到�
 
 1. **图搜索**给出 ring 的 `nChannels`（第五章，由节点内带宽 / 每 channel 速度决定，A100 NVSwitch 是 12）。
 2. **`ncclTopoPostset`** 翻倍（12 → 24），Hopper 多机可能再翻倍，然后被 `NCCL_MAX_NCHANNELS`/`maxCTAs` 截断、`NCCL_MIN_NCHANNELS`/`minCTAs` 补齐。这是 `comm->nChannels`，日志 `%d coll channels, %d collnet channels, %d nvls channels, %d p2p channels, %d p2p channels per peer` 的第一个数。NVLS 的 channel 数另算（`NVLS_NCHANNELS_SM90 = 16`，`NCCL_NVLS_NCHANNELS` 覆盖）；p2p 的 channel 数是 `ncclTopoComputeP2pChannels` 按 NVLink 带宽 / 每 NIC 2 条算出后向上取 2 的幂（`NCCL_MIN_P2P_NCHANNELS`/`NCCL_MAX_P2P_NCHANNELS`）。
-3. **执行期按消息大小缩减**：`topoGetAlgoInfo`（`src/enqueue.cc`）从 `comm->nChannels` 开始，`while (nBytes < nc * nt * threadThreshold) nc--`。`nt` 是该算法×协议的最大线程数（Simple 512 或 256、LL 512、LL128 640，`NCCL_NTHREADS`/`NCCL_LL128_NTHREADS` 覆盖），`threadThreshold` 是每线程至少要分到的字节数（`NCCL_LL_THREAD_THRESHOLD = 8`，LL128 8，Simple 64，ring+LL 再乘 nRanks；`NCCL_THREAD_THRESHOLDS` 覆盖）。Simple 一个 channel 至少要 512 × 64 = 32 KB 才值得开——1 MB 的消息最多用 32 个 channel，64 KB 只用 2 个。channel 数够小之后再减线程数。日志 `AllReduce: 65536 Bytes -> Algo Tree proto LL channel{Lo..Hi}={0..1}` 里的 `channel{Lo..Hi}` 就是这一步的结果。
+3. **执行期按消息大小缩减**：`topoGetAlgoInfo`（`src/enqueue.cc`）从 `comm->nChannels` 开始，`while (nBytes < nc * nt * threadThreshold) nc--`。`nt` 是该算法×协议的最大线程数（Simple 512 或 256、LL 512、LL128 640，`NCCL_NTHREADS`/`NCCL_LL128_NTHREADS` 覆盖），`threadThreshold` 是每线程至少要分到的字节数（`NCCL_LL_THREAD_THRESHOLD = 8`，LL128 8，Simple 64，ring+LL 再乘 nRanks；`NCCL_THREAD_THRESHOLDS` 覆盖）。Simple 一个 channel 至少要 512 × 64 = 32 KB 才值得开——1 MB 的消息最多用 32 个 channel，64 KB 只用 2 个。channel 数够小之后再减线程数。LL 一个 channel 只要 512 × 8 = 4 KB，同样 64 KB 可以用 16 个。日志 `AllReduce: 65536 Bytes -> Algo Tree proto LL channel{Lo..Hi}={0..15}` 里的 `channel{Lo..Hi}` 就是这一步的结果。
 
 以 8 卡 A100 + NVSwitch、Ring + Simple 为例，三层依次是：
 
@@ -933,14 +933,14 @@ do {
 
 16 字节的 store 在 GPU 上是原子的，所以接收方看到 flag 对了，同一行里的 8 字节数据一定也对了——**不需要 fence**，也不需要单独的 `tail` 往返。发送方仍按 `head` 流控：`waitSend` 等到 `head + 8 > step` 才写下一个 slot。flag 就是 step 编号（`NCCL_LL_FLAG(step+1)`），单调递增，接收方不必清零。代价显而易见：每 16 字节只有 8 字节是数据，**带宽效率 50%**。它是**延迟最低**的协议，用于小消息。`ncclLLFifoLine` 的注释还解释了 flag 为什么放在数据**后面**：网络可能不是原子地送达 16 字节，但 IB/RDMA 保证 8 字节原子、socket 保证顺序，flag 在后就不会"flag 到了数据没到"。
 
-**LL128**（`src/device/prims_ll128.h`）。LL 的思路，但把粒度放大到 128 字节：一个 warp 的 8 个线程各持 16 字节组成一个 128 字节的 line，其中 **120 字节数据 + 8 字节 flag**（`NCCL_LL128_LINESIZE 128`、`NCCL_LL128_DATAELEMS 15`，即 15 个 8 字节数据 + 1 个 8 字节 flag；`flagThread = (tid % 8) == 7`，每 8 个线程里第 8 个的高 8 字节存 flag）。接收方只检查 flag 那 8 字节。这依赖一个硬件保证：**128 字节的写在 NVLink 上按顺序、整体可见**——flag 可见时同一 line 的 120 字节一定可见。PCIe 不给这个保证，所以 LL128 只在 NVLink 路径上启用（下一小节）；发送到网络时 proxy 在 sysmem 里要逐 line 检查 flag（`sendProxyProgress` 里对 LL128 的特殊处理）。**带宽效率 120/128 = 93.75%**（调优模型用 0.92），延迟介于 LL 和 Simple 之间。节点内 P2P 时发送方不做 fence、也不写 `tail`，接收方只认 flag；只有连接带 `connFifo`（走 proxy / 网络）时，`postSend` 才在每个 step 末尾做一次 `__threadfence`（Hopper 上 `__threadfence_system`）再推 `tail`，让 proxy 知道这个 slot 可以发。发送方和 LL 一样按 `head` 流控（`waitSend`）。比 Simple 便宜的原因是数据自身带 flag，接收方不用等一次 `tail` 往返。
+**LL128**（`src/device/prims_ll128.h`）。LL 的思路，但把粒度放大到 128 字节：一个 warp 的 8 个线程各持 16 字节组成一个 128 字节的 line，其中 **120 字节数据 + 8 字节 flag**（`NCCL_LL128_LINESIZE 128`、`NCCL_LL128_DATAELEMS 15`，即 15 个 8 字节数据 + 1 个 8 字节 flag；`flagThread = (tid % 8) == 7`，每 8 个线程里第 8 个的高 8 字节存 flag）。接收方只检查 flag 那 8 字节。这依赖一个硬件保证：**128 字节的写在 NVLink 上按顺序、整体可见**——flag 可见时同一 line 的 120 字节一定可见。PCIe 不给这个保证，所以两张 GPU 直接通信时，LL128 只在 NVLink 路径上启用。发送到网络时 GPU 写的是 proxy 的 buffer，要求 GPU 到网卡的路径不经过 CPU（完整条件见[「哪些组合会被禁用」一节](#4-哪些组合会被禁用)），buffer 在 sysmem 时 proxy 要逐 line 检查 flag（`sendProxyProgress` 里对 LL128 的特殊处理）。**带宽效率 120/128 = 93.75%**（调优模型用 0.92），延迟介于 LL 和 Simple 之间。节点内 P2P 时发送方不做 fence、也不写 `tail`，接收方只认 flag；只有连接带 `connFifo`（走 proxy / 网络）时，`postSend` 才在每个 step 末尾做一次 `__threadfence`（Hopper 上 `__threadfence_system`）再推 `tail`，让 proxy 知道这个 slot 可以发。发送方和 LL 一样按 `head` 流控（`waitSend`）。比 Simple 便宜的原因是数据自身带 flag，接收方不用等一次 `tail` 往返。
 
 两种"数据自带 flag"的 line 布局对照如下——效率 50% 与 93.75% 就是从格子数直接读出来的：
 
 ![LL 与 LL128 的 line 布局：LL 一行 16 B 依次是 data1、flag1、data2、flag2，数据占 50%；LL128 一行 128 B 由一个 warp 里 8 个线程各 16 B 拼成，120 B 数据加 t7 高 8 B 的 flag，占 93.75%](/img/in-post/nccl-architecture-ll-lines.svg)
 
 - LL 的接收方：16 B volatile load，直到 flag1 == flag2 == 期望值；flag 在数据之后，网络上 8 B 原子/有序送达也不会出现"flag 到了数据没到"。
-- LL128 的接收方只查 F；依赖 NVLink 上 128 B 写整体按序可见，PCIe 不给这个保证，所以 LL128 只在 NVLink 路径上启用。
+- LL128 的接收方只查 F；依赖 NVLink 上 128 B 写整体按序可见，PCIe 不给这个保证，所以节点内 LL128 只在 NVLink 路径上启用。
 
 ### 3. 效率与延迟排序
 
@@ -1012,7 +1012,7 @@ Table: ncclTopoTuneModel 的常数：基础延迟 `baseLatencies[algo][proto]` �
 
 带宽上限的几个常数：
 
-- `llMaxBws[cpu/gpu][nNodes 档]`（GB/s）：Volta/Intel {39, 39, 20.4}，Ampere/AMD {87.7, 22.5, 19}，Hopper {141, 45, 35}，Blackwell 翻倍
+- `llMaxBws[cpu/gpu][nNodes 档]`（GB/s）：Volta/Intel {39, 39, 20.4}，Ampere/AMD {87.7, 22.5, 19}，Hopper {141, 45, 35}，Blackwell 翻倍。每行三个数对应 1、2、≥ 4 个节点。单机按 GPU 代际选行；多机按 CPU 选行，Intel 用第一行，AMD 用第二行
 - 每 channel 上限：`perChMaxRingLL128Bws` Hopper {36.7, 36.7, 36.7}，`perChMaxTreeBws` Hopper {38.7, 41.4, 36.0}
 - `nvlsEfficiency`：Hopper 0.85，Blackwell 0.74
 
@@ -1051,10 +1051,10 @@ rank 0 在 `NCCL_DEBUG_SUBSYS=TUNING` 下把整张表打出来，格式 `%8.1f/%
   Protocol    |       LL |    LL128 |   Simple |       LL |    LL128 |   Simple |       LL |    LL128 |   Simple |
  Max NThreads |      512 |      640 |      512 |      512 |      640 |      512 |        0 |        0 |      640 |
     Broadcast |     ...（Broadcast/Reduce 只有 Ring 非零；AllGather/ReduceScatter 略）
-    AllReduce |    15.2/ 43.9 |    31.5/186.7 |    64.4/220.8 |    15.0/ 50.1 |    40.6/252.3 |    56.0/274.3 |     0.0/  0.0 |     0.0/  0.0 |     0.0/  0.0 |
+    AllReduce |    15.2/ 29.1 |    31.5/ 85.9 |    64.4/110.4 |    15.0/ 50.1 |    40.6/126.2 |    56.0/137.1 |     0.0/  0.0 |     0.0/  0.0 |     0.0/  0.0 |
 ```
 
-（**示意**，AllReduce 一行是按上面的公式对"8 卡 A100 单机、ring 图 24 channel × 20 GB/s"算出来的：Ring+Simple busBw 480 → algbw 480 × 8/14 = 274.3，lat 8.4 + 14 × 3.4 = 56.0；Tree+Simple busBw min(480 × 0.92, 24 × 24) = 441.6 → × 0.5 = 220.8，lat 8.4 + 2 × 7 × 4.0 = 64.4；Ring+LL 受 llMaxBw 87.7 限制 → 87.7 × 8/14 = 50.1。你的机器上这张表的数字会不同，但格式一样，`nccl_log_reader.py` 会直接解析它。）
+（**示意**，AllReduce 一行是按上面的公式对"8 卡 A100 单机、ring 图 12 channel × 20 GB/s"算出来的。公式里的 nChannels 是图搜索给出的 12，不是 `ncclTopoPostset` 翻倍后的 24：翻倍后的 channel 走的还是同一批链路，总带宽没有变多。Ring+Simple busBw 240 → algbw 240 × 8/14 = 137.1，lat 8.4 + 14 × 3.4 = 56.0；Tree+Simple busBw min(240 × 0.92, 12 × 24) = 220.8 → × 0.5 = 110.4，lat 8.4 + 2 × 7 × 4.0 = 64.4；Ring+LL 受 llMaxBw 87.7 限制 → 87.7 × 8/14 = 50.1。你的机器上这张表的数字会不同，但格式一样，`nccl_log_reader.py` 会直接解析它。）
 
 ### 2. ncclTopoGetAlgoTime 与执行期的选择
 
@@ -1087,27 +1087,32 @@ ncclResult_t ncclTopoGetAlgoTime(struct ncclComm* comm, int coll, int algorithm,
 
 三台机器，同一个 8 卡（或 8 卡×N 节点）all_reduce，用上面的公式走一遍。所有数字都是模型输出（非实测），图的参数写明假设。
 
-**机器一：8 卡 H100 + NVSwitch（单机）。** 可用算法：Ring、Tree、NVLS（有 NVSwitch、Hopper、`nvlsSupport`）。假设 ring 图 nChannels = 16、bwIntra = 24（H100 常见量级）、NVLS 图 nChannels = 8（每 GPU 一个 head）、bwIntra = 60（`sm90SpeedArrayIntra` 首项）。
+**机器一：8 卡 H100 + NVSwitch（单机）。** 可用算法：Ring、Tree、NVLS（有 NVSwitch、Hopper、`nvlsSupport`）。ring 图 nChannels = 12、bwIntra = 30：每张卡的 NVLink 是 18 × 20.6 = 370.8 GB/s，放得下 6 条 60 GB/s 的 ring，再复制成 12 条 30。NVLS 图 nChannels = 8（每 GPU 一个 head）、bwIntra = 40。
 
 | 组合 | busBw（GB/s） | 算法带宽（GB/s） | lat（µs） | 代入 |
 |---|---:|---:|---:|---|
-| Ring+Simple | 384 | 219 | 56.0 | `16×24 = 384`，`384×8/14 = 219`；`8.4 + 14×3.4` |
-| Ring+LL128 | 353 | 202 | 40.6 | `min(384×0.92, 16×36.7) = 353`；`14 + 14×1.9` |
-| Ring+LL | 141 | 80.6 | 15.0 | `min(141, 384×0.5) = 141`（撞上 `llMaxBw`）；`6.6 + 14×0.6` |
-| NVLS+Simple | 714 | 408 | 25 | `intraBw = 60×0.85×7/8×2 = 89.3`，`8×89.3 = 714`，`714×8/14 = 408` |
+| Ring+Simple | 360 | 205.7 | 56.0 | `12×30 = 360`，`360×8/14 = 205.7`；`8.4 + 14×3.4` |
+| Ring+LL128 | 331 | 189.3 | 40.6 | `min(360×0.92, 12×36.7) = 331`；`14 + 14×1.9` |
+| Ring+LL | 141 | 80.6 | 15.0 | `min(141, 360×0.5) = 141`（撞上 `llMaxBw`）；`6.6 + 14×0.6` |
+| NVLS+Simple | 476 | 272.0 | 25 | `intraBw = 40×0.85×7/8×2 = 59.5`，`8×59.5 = 476`，`476×8/14 = 272.0` |
 
 Table: 机器一（8 卡 H100 + NVSwitch）各组合的 busBw、算法带宽与延迟
 
-带宽的账 NVLS 大胜：ring 里每个 GPU 要经 NVLink 收发 $$\frac{2(n-1)}{n}S = 1.75S$$，而且要串行走 $$2(n-1)$$ 步；NVLS 把归约交给 NVSwitch，每个 GPU 只需把自己的份交给多播地址、再收一次结果，NVLink 上每卡的字节量仍约 $$2S$$，但一步完成、没有逐跳等待，链路能持续跑满，模型用 `nvlsEfficiency × 2` 表达这一点。延迟的账 NVLS 也不差：25 µs 是一次多播归约的固定开销，而 Ring+Simple 的 14 步累计 56 µs。所以只有 Ring+LL（15.0 µs）在小消息上能赢：解 $$15.0 + S/80.6\text{e}3 < 25 + S/408\text{e}3$$ 得 $$S \lesssim 1\ \text{MB}$$。**模型结论：1 MB 左右以下 Ring+LL（或 Tree+LL），以上全部 NVLS+Simple。** 这就是总纲说的"NVSwitch 机器上选了 NVLS + Simple"。
+带宽的账 NVLS 占优：ring 里每张卡每个方向要走 $$\frac{2(n-1)}{n}S = 1.75S$$，而且要串行走 $$2(n-1)$$ 步；NVLS 把归约交给 NVSwitch，每张卡把自己的 $$S$$ 字节交给交换机，再加上自己负责的那 $$S/8$$ 归约结果，每个方向约 $$1.125S$$，一步完成、没有逐跳等待。算法带宽因此是 272 对 206 GB/s。延迟的账 NVLS 也不差：25 µs 是一次多播归约的固定开销，而 Ring+Simple 的 14 步累计 56 µs。所以只有 Ring+LL（15.0 µs）在小消息上能赢：解 $$15.0 + S/80.6\text{e}3 < 25 + S/272\text{e}3$$ 得 $$S \lesssim 1.15\ \text{MB}$$。**模型结论：约 1.15 MB 以下 Ring+LL，以上全部 NVLS+Simple。** 这就是总纲说的"NVSwitch 机器上选了 NVLS + Simple"。
 
-**机器二："PCIe 机器"。** 要分两种情况，因为 LL128 的启用条件是节点内路径 ≤ NVB：
+**机器二：没有 NVSwitch 的机器。** 要分两种情况，因为 LL128 的启用条件是节点内路径 ≤ NVB：
 
-- 如果是 **NVLink 桥接但没有 NVSwitch**（比如 4 卡两两 NVLink 桥、或 8 卡无 NVSwitch 的 HGX 老拓扑），`typeIntra = NVL/NVB`，NVLS 不可用（没有 NVS 节点），LL128 可用。假设 ring 图 nChannels = 4、bwIntra = 24（部分 GPU 对之间要经 NVB 转一跳，带宽被分摊）：Ring+Simple 96×8/14 = 55 GB/s，lat 56 µs；Ring+LL128 min(96×0.92, 4×20)=80 → 46 GB/s，lat 40.6 µs。Ring+LL128 在 $$40.6 + S/46\text{e}3 < 56 + S/55\text{e}3$$ 即 $$S \lesssim 4.3\ \text{MB}$$ 时赢——DDP 的 25 MB bucket 会落到 Simple，几 MB 以下的 TP all_reduce 落到 LL128。**这是"PCIe 机器上 Ring + LL128"的真实含义：有 NVLink 但没有 NVSwitch。**
+- 如果是 **NVLink 直连但没有 NVSwitch**（比如 8 张卡的 NVLink 各连几个邻居、不是任意两张都直连），`typeIntra = NVL/NVB`，NVLS 不可用（没有 NVS 节点），LL128 可用。假设是 A100 这一代，ring 图 nChannels = 4、bwIntra = 20，路径都是直连（`NVL`）：
+  - Ring+LL：`min(87.7, 80×0.5) = 40`，算法带宽 22.9 GB/s，lat 15.0 µs；
+  - Ring+LL128：`min(80×0.92, 4×20) = 73.6`，算法带宽 42.1 GB/s，lat 40.6 µs；
+  - Ring+Simple：80，算法带宽 45.7 GB/s，lat 56 µs。
+
+  两两求交点：约 1.3 MB 以下是 Ring+LL，1.3 ～ 8.1 MB 是 Ring+LL128，8.1 MB 以上是 Ring+Simple。DDP 的 25 MB bucket 落到 Simple，几 MB 的 TP all_reduce 落到 LL128。**这就是开头说的"没有 NVSwitch 的 NVLink 机器上选了 Ring + LL128"，它只占中间这一段。** 如果有的 GPU 对要经另一张卡转一跳（`NVB`），延迟改查 PCI 那一档，两个分界变成约 1.4 MB 和 21 MB。
 - 如果是**纯 PCIe**（GPU 间只有 PCIe switch 或 CPU），`typeIntra ≥ PIX`，**LL128 被禁用**，`intraHw = PCI`，NVLS 不可用。Ring+Simple（lat 8.4 + 14×5.7 = 88 µs）对大消息，Ring/Tree+LL 对小消息。此时 Tree 的每步延迟（PCI 表 Tree Simple 4.0 < Ring 5.7）和更少的步数让 Tree 在中等消息上更有竞争力。
 
-**机器三：32 节点 × 8 卡 = 256 rank，节点内 NVSwitch，节点间 IB。** 多机时 `bw = bwInter`，假设 ring 图 nChannels = 8（搜出 4 条 × 翻倍）、bwInter = 12（每 NIC 分到的每 channel 带宽），Hopper。CPU 没指明，这里按 Intel 算：多机 ring 的节点内每步延迟至少取 `getNetOverhead` 的 1 µs（AMD 是 2 µs），Simple 再 ×3；LL 的带宽上限取 `llMaxBws` 里 Intel、≥ 4 节点档的 20.4。
+**机器三：32 节点 × 8 卡 = 256 rank，节点内 NVSwitch，节点间 IB。** 多机时 `bw = bwInter`，假设每张卡配一张 100 Gb/s 网卡，ring 图 nChannels = 8、bwInter = 12（一张网卡一条），NVLS 图同样是 8 条 12，Hopper。CPU 没指明，这里按 Intel 算：多机 ring 的节点内每步延迟至少取 `getNetOverhead` 的 1 µs（AMD 是 2 µs），Simple 再 ×3；LL 的带宽上限取 `llMaxBws` 里 Intel、≥ 4 节点档的 20.4。
 
-ring 图的 `busBw = 8 × 12 = 96`；Ring 系的算法带宽乘 `256/510`，Tree 系乘 0.5；ring 的 510 步里 62 步过网络、448 步在节点内。
+ring 图的 `busBw = 8 × 12 = 96`；Ring 系和 NVLSTree 的算法带宽乘 `256/510`，Tree 系乘 0.5；ring 的 510 步里 62 步过网络、448 步在节点内。
 
 | 组合 | busBw 的代入（GB/s） | 算法带宽（GB/s） | lat（µs） | lat 的代入 |
 |---|---|---:|---:|---|
@@ -1117,36 +1122,44 @@ ring 图的 `busBw = 8 × 12 = 96`；Ring 系的算法带宽乘 `256/510`，Tree
 | Tree+Simple | `min(96×0.92, 8×36.0) = 88.3`<br/>再 ×0.85（Hopper 的 `TREE` pattern）= 75.1 | 37.5 | 204 | `8.4 + 2×(7×4.0 + 5×14)` |
 | Tree+LL128 | `min(88.3×120/128, 8×29.0) = 82.8`<br/>再 ×0.85 = 70.4 | 35.2 | 116.5 | `14 + 2×(7×1.25 + 5×8.5)` |
 | Tree+LL | `min(88.3/3.8, 20.4) = 20.4`<br/>再 ×0.85 = 17.3 | 8.7 | 65 | `6.8 + 2×(7×0.6 + 5×5.0)` |
+| NVLSTree+Simple | `8 × min(12×0.85×7/8×2, 12) = 96` | 48.2 | 234 | `0 + 25 + 2×5×20.9` |
 
 Table: 机器三（32 节点 × 8 卡）各组合的 busBw、算法带宽与延迟
 
-延迟的账差了一个数量级：ring 要走 510 步，其中 62 步过网络；tree 只要节点内 7 步 + 节点间 $$\log_2 32 = 5$$ 步、再乘 2。带宽的账 ring 好 30%（Simple 对 Simple）。先各自比协议：Tree 这边 $$116.5 + S/35.2\text{e}3 = 204 + S/37.5\text{e}3$$ 得 $$S \approx 50\ \text{MB}$$，50 MB 以下 Tree+LL128 更快；Ring 这边 LL128 不吃 plateau，$$1113 + S/44.3\text{e}3 = 3360 + S/48.2\text{e}3$$ 得 $$S \approx 1.2\ \text{GB}$$，在这之前都是 Ring+LL128 更快。Tree 与 Ring 的交叉点：$$204 + S/37.5\text{e}3 = 1113 + S/44.3\text{e}3$$ 得 $$S \approx 222\ \text{MB}$$（还没算 `treeCorrectionFactor` 在 100 MB 附近的 0.8 折，算上后交叉点略前移）。**25 MB 的 DDP bucket、几十 MB 的梯度分片都在 Tree 的区间（50 MB 以下是 Tree+LL128），两百多 MB 以上 Ring 才回来。** 这就是"跨 32 台机器时选了 Tree"。
+延迟的账差了一个数量级：ring 要走 510 步，其中 62 步过网络；tree 只要节点内 7 步 + 节点间 $$\log_2 32 = 5$$ 步、再乘 2。带宽的账 ring 比 tree 好 30%（Simple 对 Simple）。NVLSTree 两头都占：节点内一次 NVLS 归约代替 7 步的链，节点间仍是 5 层的树，lat 只有 234 µs；节点内不再占 tree 那份折扣，带宽与 ring 相同，都是 48.2 GB/s。带宽相同、延迟少一个数量级，所以 **Ring 在任何大小上都不是最快的**。
 
-把机器三六个组合的 $$T(S)$$ 画在一张对数坐标图上，每个消息大小上最低的那条线就是 NCCL 的选择：
+剩下的是 Tree 和 NVLSTree 之间的交点：
 
-![机器三（32 节点 × 8 卡）各算法 × 协议的预估时间 T(S) = lat + S / (1000 × bw)，最小值依次落在 Tree+LL、Tree+LL128、Tree+Simple、Ring+LL128 上](/img/in-post/nccl-architecture-tuning-curves.svg)
+- $$65.2 + S/8.7\text{e}3 = 116.5 + S/35.2\text{e}3$$ 得约 0.59 MB，以下 Tree+LL，以上 Tree+LL128；
+- $$116.5 + S/35.2\text{e}3 = 234 + S/48.2\text{e}3$$ 得约 15.3 MB，以上是 NVLSTree+Simple（算上 `treeCorrectionFactor` 对 tree 的折扣，交点前移到约 11 MB）。
+
+**几 MB 以内的消息走 Tree，25 MB 的 DDP bucket 和更大的梯度分片走 NVLSTree。** 这就是"跨 32 台机器时小消息选了 Tree、大消息选了 NVLSTree"。没有 NVSwitch 或关掉 NVLS（`NCCL_NVLS_ENABLE=0`）时，两百多 MB 以下仍是 Tree，再往上 Ring+LL128 的 44.3 GB/s 才追回它多付的 900 µs。
+
+把机器三七个组合的 $$T(S)$$ 画在一张对数坐标图上，每个消息大小上最低的那条线就是 NCCL 的选择：
+
+![机器三（32 节点 × 8 卡）各算法 × 协议的预估时间 T(S) = lat + S / (1000 × bw)，最小值依次落在 Tree+LL、Tree+LL128、NVLSTree+Simple 上](/img/in-post/nccl-architecture-tuning-curves.svg)
 
 
 把三台机器的结果按消息大小摊平，就是一张"区间 → 组合"的表（交叉点都是上面几个方程解出来的模型值）：
 
 | 机器 | 消息区间 | 模型选出的组合 | 赢在哪 |
 |---|---|---|---|
-| 机器一：8 卡 H100 + NVSwitch | < 约 1 MB | Ring+LL | 延迟 15.0 µs 最低，NVLS 那 25 µs 的固定开销还摊不掉 |
-| ^^ | > 约 1 MB | NVLS+Simple | 算法带宽 408 GB/s，是 Ring+Simple 的 1.9 倍 |
-| 机器二：有 NVLink 无 NVSwitch | < 约 4.3 MB | Ring+LL128 | 延迟比 Simple 少 15 µs，带宽只差 9 GB/s |
-| ^^ | > 约 4.3 MB | Ring+Simple | 带宽 55 比 46 GB/s 高 |
-| 机器三：32 节点 × 8 卡 | < 约 0.6 MB | Tree+LL | 65 µs，三种协议里延迟最低 |
-| ^^ | 约 0.6 ～ 50 MB | Tree+LL128 | 延迟 116.5 µs，带宽已是 Tree+LL 的 4 倍 |
-| ^^ | 约 50 ～ 222 MB | Tree+Simple | Tree 这边带宽封顶在 37.5 GB/s |
-| ^^ | > 约 222 MB | Ring+LL128 | ring 的 44.3 GB/s 终于补回它多付的 900 µs 步数延迟 |
+| 机器一：8 卡 H100 + NVSwitch | < 约 1.15 MB | Ring+LL | 延迟 15.0 µs 最低，NVLS 那 25 µs 的固定开销还摊不掉 |
+| ^^ | > 约 1.15 MB | NVLS+Simple | 算法带宽 272 GB/s，是 Ring+Simple 的 1.3 倍 |
+| 机器二：有 NVLink 无 NVSwitch | < 约 1.3 MB | Ring+LL | 延迟 15.0 µs 最低 |
+| ^^ | 约 1.3 ～ 8.1 MB | Ring+LL128 | 延迟比 Simple 少 15 µs，带宽只差 3.6 GB/s |
+| ^^ | > 约 8.1 MB | Ring+Simple | 带宽 45.7 比 42.1 GB/s 高 |
+| 机器三：32 节点 × 8 卡 | < 约 0.6 MB | Tree+LL | 65 µs，延迟最低 |
+| ^^ | 约 0.6 ～ 15 MB | Tree+LL128 | 延迟 116.5 µs，带宽已是 Tree+LL 的 4 倍 |
+| ^^ | > 约 15 MB | NVLSTree+Simple | 带宽 48.2 GB/s 与 ring 相同，延迟只有 234 µs |
 
 Table: 三台机器上模型选出的算法 × 协议随消息大小的变化（简化模型，非实测）
 
-三个决定用的是同一个公式，不同的只是输入：
+几个决定用的是同一个公式，不同的只是输入：
 
 - 机器一的输入里有 NVLS 图且 NVLink 延迟低；
 - 机器二的输入里 `typeIntra` 决定 LL128 开不开、有没有 NVS 决定 NVLS 有没有；
-- 机器三的输入里 `nNodes = 32` 让 ring 的步数项爆掉。
+- 机器三的输入里 `nNodes = 32` 让 ring 的步数项爆掉，有 NVSwitch 又让 NVLSTree 可用。
 
 ### 4. 强行 NCCL_ALGO=Ring 的代价
 
@@ -1154,15 +1167,15 @@ Table: 三台机器上模型选出的算法 × 协议随消息大小的变化（
 
 | 机器 | 消息 | 自动选择 | 强行 Ring | 结果 |
 |---|---|---|---|---|
-| 机器一（H100 NVSwitch） | 1 GB | NVLS+Simple 25 + 2451 = 2476 µs | Ring+Simple 56 + 4566 = 4622 µs | 慢 1.9×（带宽的账：NVLink 流量 1.75S vs ~2S/n） |
+| 机器一（H100 NVSwitch） | 1 GB | NVLS+Simple 25 + 3676 = 3701 µs | Ring+Simple 56 + 4861 = 4917 µs | 慢 1.33×（带宽的账：每方向流量 1.75S 对 1.125S） |
 | ^^ | 64 KB | Ring+LL 15.0 + 0.8 = 15.8 µs | Ring+LL 同上 | 无代价（本来就是 Ring） |
-| 机器三（32 节点） | 25 MB | Tree+LL128 116.5 + 710 = 827 µs | Ring+LL128 1113 + 564 = 1677 µs | 慢 2.0×（延迟的账：510 步） |
+| 机器三（32 节点） | 25 MB | NVLSTree+Simple 234 + 519 = 753 µs | Ring+LL128 1113 + 564 = 1677 µs | 慢 2.2×（延迟的账：510 步） |
 | ^^ | 64 KB | Tree+LL 65 + 7.6 ≈ 73 µs | Ring+LL 622 + 6.4 ≈ 628 µs | 慢 8.6× |
-| ^^ | 1 GB | Ring+LL128 1113 + 22573 = 23686 µs | Ring+LL128 同上 | 无代价（本来就是 Ring，比 Tree+Simple 204 + 26667 = 26871 µs 快 12%） |
+| ^^ | 1 GB | NVLSTree+Simple 234 + 20752 = 20986 µs | Ring+LL128 1113 + 22557 = 23670 µs | 慢 1.13×（消息大到延迟占不到 5%，差距收窄） |
 
 Table: 强行 NCCL_ALGO=Ring 相对自动选择慢多少
 
-结论：`NCCL_ALGO=Ring` 在单机 NVSwitch 上损失的是带宽（放弃了交换机内归约），在大规模多机上损失的是延迟（$$O(n)$$ 步），只有"大规模 + 两百多 MB 以上的消息"这一种情形它是对的。它常被当作"稳定性开关"使用（排除 NVLS/CollNet 的兼容性问题、或让不同 rank 数下的浮点归约顺序一致），这时要知道付的是哪本账。同理，`NCCL_PROTO=Simple` 是在放弃小消息的延迟，`NCCL_PROTO=LL` 是在放弃一半带宽。
+结论：`NCCL_ALGO=Ring` 在单机 NVSwitch 上损失的是带宽（放弃了交换机内归约），在大规模多机上损失的是延迟（$$O(n)$$ 步），在这两台机器上只有单机 1 MB 以下的小消息不受影响。它在没有 NVSwitch 的机器上才没有代价：那里自动选的本来就是 Ring。它常被当作"稳定性开关"使用（排除 NVLS/CollNet 的兼容性问题、或让不同 rank 数下的浮点归约顺序一致），这时要知道付的是哪本账。同理，`NCCL_PROTO=Simple` 是在放弃小消息的延迟，`NCCL_PROTO=LL` 是在放弃一半带宽。
 
 ### 5. NCCL_ALGO / NCCL_PROTO 的语法与 tuner 插件
 
@@ -1263,7 +1276,7 @@ kernel 名形如 `ncclDevKernel_AllReduce_Sum_f32_RING_LL128`（`src/device/gene
 group 里的两个任务：
 
 - A = 1 MB → `Algo Ring proto Simple channel{Lo..Hi}={0..7}`
-- B = 64 KB → `Algo Tree proto LL channel{Lo..Hi}={0..1}`
+- B = 8 KB → `Algo Tree proto LL channel{Lo..Hi}={0..1}`
 
 ![一个 group 里两个 all_reduce 合成一次 cuLaunchKernelEx，grid = 8：work batch 0 里 8 个 block 各处理 A 的 1/8，work batch 1 只有 block 0、1 各处理 B 的 1/2，其余 block 在 batch 0 后 nextBatchIx == -1 结束](/img/in-post/nccl-architecture-group-kernel.svg)
 
@@ -1295,7 +1308,7 @@ Tree 的 all_reduce（`runTreeUpDown` / `runTreeSplit`）是两段：先沿 `dow
 
 ### 5. proxy 线程：GPU 不能驱动网卡
 
-GPU kernel 能直接读写对端显存（P2P）、能读写主机内存（SHM），但**不能提交 RDMA 请求**——verbs 的 `ibv_post_send` 是 CPU 侧的库调用，需要 CPU 写 QP 的 doorbell（[《RDMA 与 GPUDirect》的「Work Request、Completion Queue 与轮询」一节](/rdma-and-gpudirect.html#1-work-requestcompletion-queue-与轮询)）。所以跨机时每张 GPU 需要一个 CPU 线程替它做这件事，这就是 proxy。
+GPU kernel 能直接读写对端显存（P2P）、能读写主机内存（SHM），但**不能提交 RDMA 请求**——verbs 的 `ibv_post_send` 是 CPU 侧的库调用，需要 CPU 写 QP 的 doorbell（[《RDMA 与 GPUDirect》的「Work Request、Completion Queue 与轮询」一节](/rdma-and-gpudirect.html#1-work-requestcompletion-queue-与轮询)）。所以跨机时要有一个 CPU 线程替 GPU 做这件事（每个 communicator 一个），这就是 proxy。
 
 `ncclProxyCreate`（`src/proxy.cc`）在初始化时起 `ncclProxyService` 线程（处理连接建立等控制消息，本地 rank 通过 socket/UDS 与它通话），进度线程 `ncclProxyProgress` 在第一次需要时由 service 线程创建。进度线程的主循环：
 
@@ -1364,7 +1377,7 @@ GPU 侧的等待全部是自旋（`waitPeer`），proxy 侧的等待是 `test` �
 
 为什么它是 hang 和性能问题的常见源头：
 
-- 它是**一个 CPU 线程**在为整张 GPU 的所有 channel 轮询。被抢占（CPU 超卖、绑核不当、`NCCL_PROXY_CPUSET` 没设而落在忙核上）就直接表现为小消息延迟抖动和大消息带宽掉一截。`[Proxy Progress] Device %d CPU core %d` 这行日志告诉你它跑在哪个核。
+- 它是**一个 CPU 线程**在为这个 communicator 的所有 channel 轮询（每个 communicator 一个，不是每张 GPU 一个）。被抢占（CPU 超卖、绑核不当、`NCCL_PROXY_CPUSET` 没设而落在忙核上）就直接表现为小消息延迟抖动和大消息带宽掉一截。`[Proxy Progress] Device %d CPU core %d` 这行日志告诉你它跑在哪个核。
 - GPU 侧 kernel 在 `waitPeer` 里自旋等 `head`/`tail`，proxy 不推进它就永远等。所以"网络断了 / 对端 rank 死了 / QP 出错"在 GPU 上的表现是 kernel 自旋不退出，profiler 里是一条无限长的 `ncclDevKernel_*`——这是[《nccl-tests、调优与排障》的「hang 的分类与定位工具」一节](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)里 `cuda-gdb` 看到"kernel 在自旋"的来源。
 - 出错时 proxy 把 `asyncResult` 置位、打 `[Proxy Progress] … [Progress Thread]`，但 kernel 侧要靠 `abortFlag` 才会退出——`ncclCommAbort` 做的就是置这个 flag。
 - `NCCL_PROXY_DUMP_SIGNAL` 可以指定一个信号，收到时 `ncclDumpProxyState` 把所有活跃 proxyOp 的游标打出来——每个 channel 停在 `posted/transmitted/done` 的哪一步，一看便知是 GPU 没写、网卡没发、还是对端没收。
@@ -1437,7 +1450,7 @@ INFO 行的格式是 `hostname:pid:tid [cudaDev] NCCL INFO <消息>`。看 `tid`
 hostA:12345:12345 [0] NCCL INFO Bootstrap: Using eth0:10.0.0.1<0>
 hostA:12345:12345 [0] NCCL INFO NET/IB : Using [0]mlx5_0:1/IB [1]mlx5_1:1/IB … [7]mlx5_7:1/IB [RO]; OOB eth0:10.0.0.1<0>
 hostA:12345:12345 [0] NCCL INFO Using network IB
-hostA:12345:12345 [0] NCCL INFO ncclCommInitRank comm 0x55d0c0 rank 0 nranks 16 cudaDev 0 nvmlDev 0 busId 7000 commId 0x9a3f… - Init START
+hostA:12345:12345 [0] NCCL INFO ncclCommInitRank comm 0x55d0c0 rank 0 nranks 16 cudaDev 0 nvmlDev 0 busId 47000 commId 0x9a3f… - Init START
 hostA:12345:12345 [0] NCCL INFO === System : maxBw 240.0 totalBw 240.0 ===
 hostA:12345:12345 [0] NCCL INFO CPU/0-0 (1/2/0)
 hostA:12345:12345 [0] NCCL INFO + PCI[24.0] - PCI/0-0-40000
@@ -1448,30 +1461,30 @@ hostA:12345:12345 [0] NCCL INFO                             + NET[25.0] - NET/0-
 hostA:12345:12345 [0] NCCL INFO ==========================================
 hostA:12345:12345 [0] NCCL INFO GPU Direct RDMA Enabled for GPU 0 / HCA 0 (distance 4 <= 5), read 1 mode Default
 hostA:12345:12345 [0] NCCL INFO NVLS multicast support is not available on dev 0 (NVLS_NCHANNELS 0)
-hostA:12345:12345 [0] NCCL INFO Pattern 4, crossNic 0, nChannels 12, bw 20.000000/20.000000, type NVL/PIX, sameChannels 1
+hostA:12345:12345 [0] NCCL INFO Pattern 4, crossNic 0, nChannels 8, bw 24.000000/24.000000, type NVL/PIX, sameChannels 1
 hostA:12345:12345 [0] NCCL INFO  0 : NET/0-0-0 GPU/0-0-47000 GPU/0-0-4e000 GPU/0-0-87000 … GPU/0-0-ce000 NET/0-0-0
-hostA:12345:12345 [0] NCCL INFO Pattern 1, crossNic 0, nChannels 12, bw 20.000000/20.000000, type NVL/PIX, sameChannels 1
+hostA:12345:12345 [0] NCCL INFO Pattern 1, crossNic 0, nChannels 8, bw 24.000000/24.000000, type NVL/PIX, sameChannels 1
 hostA:12345:12345 [0] NCCL INFO comm 0x55d0c0 rank 0 nRanks 16 nNodes 2 localRanks 8 localRank 0 MNNVL 0
-hostA:12345:12345 [0] NCCL INFO Channel 00/24 :    0   1   2   3   4   5   6   7   8   9  10  11  12  13  14  15
-hostA:12345:12345 [0] NCCL INFO Channel 01/24 :    0   3   2   1   5   4   7   6   8  11  10   9  13  12  15  14
+hostA:12345:12345 [0] NCCL INFO Channel 00/16 :    0   1   2   3   4   5   6   7   8   9  10  11  12  13  14  15
+hostA:12345:12345 [0] NCCL INFO Channel 01/16 :    0   3   2   1   5   4   7   6   8  11  10   9  13  12  15  14
 hostA:12345:12345 [0] NCCL INFO Ring 00 : 15 -> 0 -> 1
 hostA:12345:12345 [0] NCCL INFO Tree 0 : -1 -> 0 -> 1/8/-1
-hostA:12345:12345 [0] NCCL INFO Tree 12 : 8 -> 0 -> 1/-1/-1
-hostA:12345:12345 [0] NCCL INFO Trees [0] 1/8/-1->0->-1 [1] 1/8/-1->0->-1 … [12] 1/-1/-1->0->8 …
+hostA:12345:12345 [0] NCCL INFO Tree 8 : 8 -> 0 -> 1/-1/-1
+hostA:12345:12345 [0] NCCL INFO Trees [0] 1/8/-1->0->-1 [1] 1/8/-1->0->-1 … [8] 1/-1/-1->0->8 …
 hostA:12345:12345 [0] NCCL INFO threadThresholds 8/8/64 | 128/8/64 | 512 | 512
 hostA:12345:12345 [0] NCCL INFO   Algorithm   |                    Tree                   |                    Ring                   | …
 hostA:12345:12345 [0] NCCL INFO   Protocol    |       LL |    LL128 |   Simple |       LL |    LL128 |   Simple | …
-hostA:12345:12345 [0] NCCL INFO     AllReduce |    25.2/ 11.3 |    48.5/225.0 |    92.4/220.8 |    68.0/ 12.0 |    78.0/235.5 |   204.4/256.0 | …
-hostA:12345:12345 [0] NCCL INFO 24 coll channels, 24 collnet channels, 0 nvls channels, 32 p2p channels, 32 p2p channels per peer
-hostA:12345:12345 [0] NCCL INFO ncclCommInitRank comm 0x55d0c0 rank 0 nranks 16 cudaDev 0 nvmlDev 0 busId 7000 commId 0x9a3f… - Init COMPLETE
+hostA:12345:12345 [0] NCCL INFO     AllReduce |    25.2/ 11.2 |    48.5/ 80.0 |    92.4/ 88.3 |    68.0/ 12.0 |    78.0/ 85.3 |   204.4/102.4 | …
+hostA:12345:12345 [0] NCCL INFO 16 coll channels, 16 collnet channels, 0 nvls channels, 32 p2p channels, 32 p2p channels per peer
+hostA:12345:12345 [0] NCCL INFO ncclCommInitRank comm 0x55d0c0 rank 0 nranks 16 cudaDev 0 nvmlDev 0 busId 47000 commId 0x9a3f… - Init COMPLETE
 hostA:12345:12401 [0] NCCL INFO Channel 00/0 : 0[0] -> 1[1] via P2P/CUMEM
 hostA:12345:12401 [0] NCCL INFO Channel 00/0 : 15[7] -> 0[0] [receive] via NET/IB/0/GDRDMA
 hostA:12345:12401 [0] NCCL INFO Connected all rings, use ring PXN 0 GDR 1
 hostA:12345:12401 [0] NCCL INFO Channel 00/0 : 0[0] -> 8[0] [send] via NET/IB/0/GDRDMA
 hostA:12345:12401 [0] NCCL INFO Connected all trees
-hostA:12345:12345 [0] NCCL INFO AllReduce: 1073741824 Bytes -> Algo Ring proto Simple channel{Lo..Hi}={0..23}
-hostA:12345:12345 [0] NCCL INFO AllReduce: 26214400 Bytes -> Algo Tree proto LL128 channel{Lo..Hi}={0..23}
-hostA:12345:12345 [0] NCCL INFO AllReduce: 65536 Bytes -> Algo Tree proto LL channel{Lo..Hi}={0..1}
+hostA:12345:12345 [0] NCCL INFO AllReduce: 1073741824 Bytes -> Algo Ring proto Simple channel{Lo..Hi}={0..15}
+hostA:12345:12345 [0] NCCL INFO AllReduce: 26214400 Bytes -> Algo Ring proto LL128 channel{Lo..Hi}={0..15}
+hostA:12345:12345 [0] NCCL INFO AllReduce: 65536 Bytes -> Algo Tree proto LL channel{Lo..Hi}={0..15}
 ```
 
 **说明**：
@@ -1480,13 +1493,13 @@ hostA:12345:12345 [0] NCCL INFO AllReduce: 65536 Bytes -> Algo Tree proto LL cha
 - **拓扑打印**（`ncclTopoPrint`）：`maxBw/totalBw` 是 GPU 出口的最大/总带宽；缩进的树就是第三章的图，`PCI[24.0]` 是 Gen4 x16、`NVL[240.0]` 是 12 link × 20、`NET[25.0]` 是 HDR。GPU 后括号里是 rank，NET 后括号是 `(collSupport/asic/port/bw)`。
 - **GDR 判定**：`distance 4 <= 5` 即 `PIX ≤ PXB`，开了 GPUDirect RDMA；`read 1` 表示发送方向也开。如果这里是 `Disabled … distance 8 > 5`，说明 GPU 与 NIC 跨了 root complex。
 - **NVLS**：A100 上不可用，H100 上会是 `is available … (NVLS_NCHANNELS 16)`。
-- **图搜索结果**：`Pattern 4`（ring）12 条、每条 20/20 GB/s、节点内 NVL、节点间 PIX、各 channel 相同；每行一条 channel 的 GPU 顺序，首尾是进出 NIC（同一个，`crossNic 0`）。`Pattern 1` 是 balanced tree，channel 数被钉成和 ring 一样。
-- **全局 ring**：`Channel 00/24 : 0 1 2 … 15` 是 rank 0 视角的第 0 条 ring 的完整顺序（`dumpLine`），共 24 条（12 × 2）；channel 12 与 channel 0 相同（复制）。`Ring 00 : 15 -> 0 -> 1` 是本 rank 在这条 ring 上的 prev/next——15 在另一台机器上，说明这条 ring 在这里跨机。
-- **全局 tree**：`Tree 0 : -1 -> 0 -> 1/8/-1`：rank 0 是第一棵树的根（up=-1），子节点是本机的 1（节点内链的下一个）和 hostB 的 8（节点间树的子）。`Tree 12 : 8 -> 0 -> 1/-1/-1`：第二棵树里 rank 0 的父是 8——double binary tree 的镜像。`Trees` 一行是所有 channel 的汇总，格式 `[c] down0/down1/down2->me->up`。
-- **channel 与阈值**：`24 coll channels … 32 p2p channels`；`threadThresholds 8/8/64 | 128/8/64 | 512 | 512` 依次是 Tree 的 LL/LL128/Simple、Ring 的 LL/LL128/Simple（Ring+LL 是 8 × 16 rank = 128）、CollNetDirect、CollNetChain。`[Proxy Service] Device 0 CPU core 12`（本例中省略）告诉你 proxy 线程落在哪个核。
-- **调优表**：格式见第八章，这里是两机 16 卡的版本（`hw = NET`，`nNodes ≤ 2` 时带宽仍用 `bwIntra`）。Ring+Simple 的 204.4 µs 是 $$8.4 + (30-2) \times 6 + 2 \times 14$$——30 步里 2 步跨网络（每步 14 µs）；28 步在 NVLink 上，每步本是 3.4 µs，但多机 ring 的节点内每步至少取 netOverhead，这台是 AMD CPU，2 µs，Simple 再 ×3 就是 6 µs。Ring+LL 的 68.0（$$6.6 + 28 \times 2 + 2 \times 2.7$$）、Ring+LL128 的 78.0（$$14 + 28 \times 2 + 2 \times 4.0$$）同理，节点内每步都取 2 µs；带宽 $$480 \times 16/30 = 256$$。Tree+Simple 的 92.4 µs 是 $$8.4 + 2 \times (7 \times 4.0 + 1 \times 14)$$。Ring+LL 的带宽被多机的 `llMaxBw`（AMD CPU、2 节点档 22.5）压到 12.0——这就是为什么多机 LL 只会出现在极小消息上。你的日志里以实际打印为准，`nccl_log_reader.py` 直接用它算预测。
+- **图搜索结果**：`Pattern 4`（ring）8 条、每条 24/24 GB/s、节点内 NVL、节点间 PIX、各 channel 相同。多机时 ring 要进出网卡，每张 HDR 网卡 25 GB/s，正好放一条 24，8 张网卡就是 8 条；单机没有这个限制，才是第五章的 12 条 20；每行一条 channel 的 GPU 顺序，首尾是进出 NIC（同一个，`crossNic 0`）。`Pattern 1` 是 balanced tree，channel 数被钉成和 ring 一样。
+- **全局 ring**：`Channel 00/24 : 0 1 2 … 15` 是 rank 0 视角的第 0 条 ring 的完整顺序（`dumpLine`），共 16 条（8 × 2）；channel 8 与 channel 0 相同（复制）。`Ring 00 : 15 -> 0 -> 1` 是本 rank 在这条 ring 上的 prev/next——15 在另一台机器上，说明这条 ring 在这里跨机。
+- **全局 tree**：`Tree 0 : -1 -> 0 -> 1/8/-1`：rank 0 是第一棵树的根（up=-1），子节点是本机的 1（节点内链的下一个）和 hostB 的 8（节点间树的子）。`Tree 8 : 8 -> 0 -> 1/-1/-1`：第二棵树里 rank 0 的父是 8——double binary tree 的镜像。`Trees` 一行是所有 channel 的汇总，格式 `[c] down0/down1/down2->me->up`。
+- **channel 与阈值**：`16 coll channels … 32 p2p channels`；`threadThresholds 8/8/64 | 128/8/64 | 512 | 512` 依次是 Tree 的 LL/LL128/Simple、Ring 的 LL/LL128/Simple（Ring+LL 是 8 × 16 rank = 128）、CollNetDirect、CollNetChain。`[Proxy Progress] Device 0 CPU core 12`（本例中省略）告诉你推进网络收发的 proxy 线程落在哪个核。
+- **调优表**：格式见第八章，这里是两机 16 卡的版本（`hw = NET`，`nNodes ≤ 2` 时带宽仍用 `bwIntra`）。Ring+Simple 的 204.4 µs 是 $$8.4 + (30-2) \times 6 + 2 \times 14$$——30 步里 2 步跨网络（每步 14 µs）；28 步在 NVLink 上，每步本是 3.4 µs，但多机 ring 的节点内每步至少取 netOverhead，这台是 AMD CPU，2 µs，Simple 再 ×3 就是 6 µs。Ring+LL 的 68.0（$$6.6 + 28 \times 2 + 2 \times 2.7$$）、Ring+LL128 的 78.0（$$14 + 28 \times 2 + 2 \times 4.0$$）同理，节点内每步都取 2 µs；Ring+Simple 的带宽是 $$8 \times 24 \times 16/30 = 102.4$$，这里的 8 是图的 nChannels，不是翻倍后的 16。Tree+Simple 的 92.4 µs 是 $$8.4 + 2 \times (7 \times 4.0 + 1 \times 14)$$。Ring+LL 的带宽被多机的 `llMaxBw`（AMD CPU、2 节点档 22.5）压到 12.0——这就是为什么多机 LL 只会出现在极小消息上。你的日志里以实际打印为准，`nccl_log_reader.py` 直接用它算预测。
 - **连接**（`Init COMPLETE` 之后、另一个 tid）：节点内 `P2P/CUMEM`，跨机 `NET/IB/0/GDRDMA`；`Connected all rings, use ring PXN 0 GDR 1` 说明所有 ring 连接都用上了 GDR、没有用 PXN。
-- **算法选择**（`TUNING` 子系统，rank 0）：1 GB → Ring+Simple 用满 24 channel；25 MB → Tree+LL128（两机时 tree 的延迟优势在几十 MB 还在）；64 KB → Tree+LL 只用 2 个 channel。这三行就是核心问题在这台机器上的答案。
+- **算法选择**（`TUNING` 子系统，rank 0）：1 GB → Ring+Simple 用满 16 个 channel；25 MB → Ring+LL128，预估 385 µs，Tree+LL128 是 413 µs（两机只有 2 步跨网络，ring 的延迟不吃亏）；64 KB → Tree+LL，每个 channel 分到 4 KB，正好用满 16 个。这三行就是核心问题在这台机器上的答案。
 
 ### 3. 改拓扑文件，观察决策变化
 
@@ -1532,17 +1545,17 @@ Table: 改拓扑文件观察 NCCL 决策变化的实验
 - **算法**：Tree Ring CollNetDirect CollNetChain NVLS NVLSTree PAT（`ncclAlgoStr` 顺序）
 - **协议**：
   - LL：8+8 字节原子 store，无 fence，50%
-  - LL128：120/128，依赖 NVLink 写序，~94%，仅 NVLink 路径启用
+  - LL128：120/128，依赖 NVLink 写序，~94%；节点内路径要 ≤ NVB，跨机路径要 ≤ PXB（Hopper 起 PXN）
   - Simple：512 KiB slot + fence，≈100%
 - **调优**：T = lat×latCount + S/(1000×bw)；lat = base + 步数×每步硬件延迟；bw = nCh×每 ch 带宽×协议效率×算法换算；常数在 tuning.cc
 - **核心问题**：
-  - NVSwitch 机：NVLS 交换机内归约，NVLink 流量 ~2S/n vs ring 1.75S，延迟 25 µs 也不高 → NVLS+Simple（1 MB 左右以上）
-  - 有 NVLink 无 NVSwitch：NVLS 不可用、LL128 可用 → Ring+LL128（几 MB 以下）；纯 PCIe：LL128 被禁 → Ring/Tree + Simple/LL
-  - 32 节点：ring 510 步 vs tree 2×(7+5) 步，延迟差一个量级，带宽差 30% → Tree 直到两百多 MB
-- **强行 Ring**：单机 NVSwitch 大消息慢约 2×（带宽账）；32 节点中小消息慢 2～9×（延迟账）；只在大规模 + 两百多 MB 以上的消息上正确
+  - NVSwitch 机：NVLS 交换机内归约，每方向流量 1.125S 对 ring 的 1.75S，延迟 25 µs 也不高 → NVLS+Simple（约 1.15 MB 以上），更小的消息 Ring+LL
+  - 有 NVLink 无 NVSwitch：NVLS 不可用、LL128 可用 → 约 1.3 MB 以下 Ring+LL，到 8 MB 是 Ring+LL128，再往上 Ring+Simple；纯 PCIe：LL128 被禁 → Ring/Tree + Simple/LL
+  - 32 节点：ring 510 步 vs tree 2×(7+5) 步，延迟差一个量级 → 约 15 MB 以下 Tree，以上 NVLSTree+Simple（带宽与 ring 相同，延迟 234 µs）
+- **强行 Ring**：单机 NVSwitch 大消息慢约 1.3×（带宽账）；32 节点 25 MB 慢 2.2×、64 KB 慢 8.6×（延迟账）；没有 NVSwitch 的机器上本来就选 Ring，没有代价
 - **执行期**：group 聚合 → 4 倍以内的任务合并查表 → 一个 kernel nChannels 个 block → 每 block 一条 ring/tree 用 primitives 收发
 - **proxy**：GPU 不能 post RDMA；CPU 线程按 head/tail 与 GPU 同步，替它 isend/irecv/test；单线程、被抢占即抖动；kernel 自旋等它
-- **send/recv**：必须同 group：否则 send kernel 等 recv、recv 在 send 返回后才发起 → 死锁
+- **send/recv**：必须同 group：否则 send kernel 等对端的 recv，而两边的 recv kernel 都排在自己的 send kernel 后面，启动不了 → 死锁
 
 ### 2. 排障检查项 / 决策要点
 
@@ -1700,7 +1713,7 @@ if __name__ == '__main__':
 
    <details markdown="1"><summary>答案</summary>
 
-   LL：8 字节数据 + 8 字节 flag 一起原子 store，无 fence，50% 效率，延迟最低，小消息；LL128：128 字节里 120 字节数据，依赖 NVLink 的写序保证，约 94%，只在 NVLink 路径启用，中等消息；Simple：512 KiB slot + fence 同步，接近 100%，延迟高，大消息。
+   LL：8 字节数据 + 8 字节 flag 一起原子 store，无 fence，50% 效率，延迟最低，小消息；LL128：128 字节里 120 字节数据，依赖 NVLink 的写序保证，约 94%，节点内只在 NVLink 路径启用，跨机要求 GPU 到网卡不经过 CPU，中等消息；Simple：512 KiB slot + fence 同步，接近 100%，延迟高，大消息。
 
    </details>
 
@@ -1708,7 +1721,7 @@ if __name__ == '__main__':
 
    <details markdown="1"><summary>答案</summary>
 
-   都是 `PXB`——同一 root complex 下（经至多一级 PCIe switch）允许 GPU 直连 / GDR，跨 root complex（`PHB`）与跨 socket（`SYS`）不允许，数据改走主机内存（SHM / staging）。
+   都是 `PXB`——路径可以经过一级（`PIX`）或多级（`PXB`）PCIe switch，只要不经过 CPU 就允许 GPU 直连 / GDR；要经过 CPU 的 root complex（`PHB`）或跨 socket（`SYS`）就不允许，数据改走主机内存（SHM / staging）。
 
    </details>
 
@@ -1728,5 +1741,5 @@ if __name__ == '__main__':
 
    </details>
 
-[^q0]: 决策在 `ncclCommInitRank` 里做完、与单次消息无关：探测拓扑（`/sys` 的 PCIe 树 + NVML 的 NVLink + net 插件的 NIC）→ 计算每对设备的路径类型与带宽 → 图搜索出 nChannels 条 ring / tree → 建 transport → 用调优模型 $$T = \text{lat} \times \text{latCount} + S / (1000 \times \text{bw})$$ 为每个（算法, 协议, 消息大小）算预计时间填成表；`ncclAllReduce` 只查表选最小的（[第三](#三拓扑探测从-sys-和-nvml-到-xml-树)至[八章](#八调优模型nccl-如何估算时间)）。三个决定的账：NVSwitch 机器上 NVLS 可用——交换机内做归约，每卡 NVLink 流量约 $$2S/n$$ 而 ring 是 $$1.75S$$，所以 1 MB 左右以上选 NVLS + Simple；有 NVLink 无 NVSwitch 时 LL128 可用（依赖 NVLink 的写序保证，约 94% 效率），几 MB 以下 Ring + LL128 最快；纯 PCIe 上 LL128 被禁（PCIe 不保证写序），只剩 Simple（带宽好、延迟高）与 LL（50% 效率、延迟低）；跨 32 台机器时 ring 要 510 步、tree 只要 $$2 \times (7 + 5)$$ 步，延迟差一个数量级、带宽只差 30%，所以直到两百多 MB 都选 Tree（[第七章](#七算法与协议)、[第八章](#八调优模型nccl-如何估算时间)）。
-[^q1]: 单机 NVSwitch 上大消息慢约 2 倍（带宽账：ring 的 NVLink 流量是 NVLS 的近 4 倍）；32 节点上中小消息慢 2–9 倍（延迟账：步数）；只在大规模 + 两百多 MB 以上的消息上 ring 才是对的。详见[第七章](#七算法与协议)、[第八章](#八调优模型nccl-如何估算时间)。
+[^q0]: 决策在 `ncclCommInitRank` 里做完、与单次消息无关：探测拓扑（`/sys` 的 PCIe 树 + NVML 的 NVLink + net 插件的 NIC）→ 计算每对设备的路径类型与带宽 → 图搜索出 nChannels 条 ring / tree → 建 transport → 用调优模型 $$T = \text{lat} \times \text{latCount} + S / (1000 \times \text{bw})$$ 为每个（算法, 协议, 消息大小）算预计时间填成表；`ncclAllReduce` 只查表选最小的（[第三](#三拓扑探测从-sys-和-nvml-到-xml-树)至[八章](#八调优模型nccl-如何估算时间)）。几个决定的账：NVSwitch 机器上 NVLS 可用——交换机内做归约，每卡每个方向的 NVLink 流量约 $$1.125S$$，ring 是 $$1.75S$$，所以约 1.15 MB 以上选 NVLS + Simple，更小的选 Ring + LL；有 NVLink 无 NVSwitch 时 LL128 可用（依赖 NVLink 的写序保证，约 94% 效率），约 1.3 ～ 8 MB 之间 Ring + LL128 最快；纯 PCIe 上 LL128 被禁（PCIe 不保证写序），只剩 Simple（带宽好、延迟高）与 LL（50% 效率、延迟低）；跨 32 台机器时 ring 要 510 步、tree 只要 $$2 \times (7 + 5)$$ 步，延迟差一个数量级，所以约 15 MB 以下选 Tree；再大就选 NVLSTree + Simple，带宽与 ring 相同，延迟只有 234 µs（[第七章](#七算法与协议)、[第八章](#八调优模型nccl-如何估算时间)）。
+[^q1]: 单机 NVSwitch 上大消息慢约 1.3 倍（带宽账：ring 每个方向的 NVLink 流量是 NVLS 的约 1.6 倍）；32 节点上 25 MB 慢约 2.2 倍、64 KB 慢约 8.6 倍（延迟账：步数），1 GB 也还慢 1.13 倍；没有 NVSwitch 的机器本来就选 Ring，没有代价。详见[第七章](#七算法与协议)、[第八章](#八调优模型nccl-如何估算时间)。

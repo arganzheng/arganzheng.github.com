@@ -219,7 +219,7 @@ Table: 几种链路的 β、α 与拐点 S\*（量级估计）
 
 表里的 α 和 β 各有一个口径，看错了后面几章的数字会对不上。
 
-**1、表里的 α 是每一步（每一跳）的，不是整次集合通信的。** NCCL 自己的调优表就是这样分的：`src/graph/tuning.cc` 的 `hwLatencies` 按「硬件 × 算法 × 协议」给出每步的延迟——NVLink 上 Ring 是 LL 0.6 µs、LL128 1.9 µs、Simple 3.4 µs；PCIe 上 Ring Simple 5.7 µs；跨网卡（NET）上 Ring 是 LL 2.7 µs、LL128 4.0 µs、Simple 14 µs。整次操作在「步数 × 每步 α」之外还要再加一个与步数无关的基础项 `baseLatencies`（Ring 的 LL / LL128 / Simple 分别是 6.6 / 14.0 / 8.4 µs），它包含 kernel 启动路径与一次性的准备开销。所以本篇写「IB 上一步 5–20 µs」时，覆盖的是 NET 档三个协议再摊上基础项的范围；写「NVLink 上一步 2–5 µs」时对的是 Simple 档。
+**1、表里的 α 是每一步（每一跳）的，不是整次集合通信的。** NCCL 自己的调优表就是这样分的：`src/tuning/cost_model.cc` 的 `hwLatencies` 按「硬件 × 算法 × 协议」给出每步的延迟——NVLink 上 Ring 是 LL 0.6 µs、LL128 1.9 µs、Simple 3.4 µs；PCIe 上 Ring Simple 5.7 µs；跨网卡（NET）上 Ring 是 LL 2.7 µs、LL128 4.0 µs、Simple 14 µs。整次操作在「步数 × 每步 α」之外还要再加一个与步数无关的基础项 `baseLatencies`（Ring 的 LL / LL128 / Simple 分别是 6.6 / 14.0 / 8.4 µs），它包含 kernel 启动路径与一次性的准备开销。所以本篇写「IB 上一步 5–20 µs」时，覆盖的是 NET 档三个协议再摊上基础项的范围；写「NVLink 上一步 2–5 µs」时对的是 Simple 档。
 
 **2、表里 NVLink 的 β 是刻意取低的。** 200 GB/s 是 8 卡 ring 里每个 rank 能稳定用到的下限量级，不是上限：NCCL 自己按 `src/graph/topo.h` 的每链路常数估算可用带宽（`SM80_NVLINK_BW 20.0` × 12 链路 = A100 约 240 GB/s，`SM90_NVLINK_BW 20.6` × 18 链路 = H100 约 371 GB/s），而多 channel 并行时实际能用到的比单条 ring 更高，后面「一次训练迭代的通信账」一节给的 300–400 GB/s busbw 区间就在这个水平上。用 200 GB/s 算出来的时间是上界，结论偏保守而不会偏乐观。
 
@@ -377,7 +377,7 @@ Table: 五种并行策略产生的通信：原语、消息大小、参与者、�
 
 **TP 的 all_reduce 在关键路径上**。Megatron 风格的张量并行每一层有两次 all_reduce（attention 输出和 MLP 输出），下一步计算依赖它的结果，没有东西可以和它重叠。所以 TP 一般不出节点：8 卡 NVLink 上一次 32 MB 的 all_reduce 是几百 µs 量级，跨 IB 就是几 ms，乘以每层两次、几十层，差距直接体现在迭代时间上。
 
-**FSDP 把 all_reduce 拆成了 reduce_scatter + all_gather**——正好是第三章的第一条组合等式。它的通信总量与 DP 相同（每个参数被 all_gather 一次、梯度被 reduce_scatter 一次，合起来还是 $$\frac{2(n-1)}{n}S$$），只是把两半分开放在了前向和反向。
+**FSDP 把 all_reduce 拆成了 reduce_scatter + all_gather**——正好是第三章的第一条组合等式。每个参数 all_gather 一次、梯度 reduce_scatter 一次，合起来是 $$\frac{2(n-1)}{n}S$$，与 DP 相同，只是两半分别放在前向和反向。PyTorch 2.16.0 的 FSDP2（`fully_shard`）默认比这多一次：`reshard_after_forward=True`，每层前向算完就把拼出来的参数释放掉，反向前再 all_gather 一遍，总量是 $$\frac{3(n-1)}{n}S$$。多出来的这一半换的是显存：不用把全部层的完整参数留到反向。
 
 **MoE 的 all_to_all** 消息大小取决于路由结果，每次不一样，且 $$n(n-1)$$ 条流同时打满链路；它是目前训练里最考验网络的模式，后面几篇多处会回到它。
 
@@ -387,7 +387,7 @@ Table: 五种并行策略产生的通信：原语、消息大小、参与者、�
 
 **TP all_reduce**。prefill 阶段与训练的 TP 一样是几十 MB 的激活；decode 阶段每一步只处理每个序列一个 token，消息是 batch × hidden × 2 B。batch 8、hidden 8192 是 128 KB；batch 32 是 512 KB。每层两次，一个 80 层的模型每生成一个 token 要做 160 次这样的 all_reduce。这是**延迟账的典型**：按第五章的模型，8 卡 NVLink 上 128 KB 的 ring all_reduce 时间 97% 是 α，带宽多少无关紧要。[《推理侧的通信：custom all-reduce 与 KV 传输》](/inference-communication-custom-all-reduce-and-kv-transfer.html)的 custom all-reduce 就是为这个区间设计的。
 
-**PD 分离的 KV 传输**。prefill 实例算完一个请求的 KV cache 后要把它搬到 decode 实例。每个 token 每层的 KV 大小是 $$2 \times \text{kv\_heads} \times \text{head\_dim} \times \text{bytes}$$，乘以层数再乘以序列长度。以 80 层、8 个 KV head（GQA）、head_dim 128、bf16 为例：每 token $$2 \times 8 \times 128 \times 2 \times 80 = 327{,}680$$ 字节，即 320 KB；一个 4096 token 的 prompt 是 1.28 GB。它是点对点的、目标动态、不需要归约、要与 decode 的计算完全解耦——这些特征让它更适合单边 RDMA WRITE 而不是集合通信（见《推理侧的通信》的[「算一算：PD 分离的 KV 传输」一节](/inference-communication-custom-all-reduce-and-kv-transfer.html#六算一算pd-分离的-kv-传输)）。它是**带宽账的典型**：1.28 GB 在 50 GB/s 的 NDR 上是 26 ms，α 几乎可以忽略。
+**PD 分离的 KV 传输**。prefill 实例算完一个请求的 KV cache 后要把它搬到 decode 实例。每个 token 每层的 KV 大小是 $$2 \times \text{kv\_heads} \times \text{head\_dim} \times \text{bytes}$$，乘以层数再乘以序列长度。以 80 层、8 个 KV head（GQA）、head_dim 128、bf16 为例：每 token $$2 \times 8 \times 128 \times 2 \times 80 = 327{,}680$$ 字节，即 320 KiB；一个 4096 token 的 prompt 是 1.34 GB。它是点对点的、目标动态、不需要归约、要与 decode 的计算完全解耦——这些特征让它更适合单边 RDMA（WRITE 或 READ）而不是集合通信（见《推理侧的通信》的[「算一算：PD 分离的 KV 传输」一节](/inference-communication-custom-all-reduce-and-kv-transfer.html#六算一算pd-分离的-kv-传输)）。它是**带宽账的典型**：1.34 GB 在 50 GB/s 的 NDR 上是 27 ms，α 几乎可以忽略。
 
 那 320 KB 是这样数出来的：
 
@@ -786,7 +786,7 @@ Table: 两级与平坦 ring 的代价对比：16 ms 对 78 ms（N = 4、p = 8、
 
 ### 3. 延迟账上的分层
 
-分层对延迟账同样有效，且更明显。上面的两级算法步数是 $$2(p-1) + 2(N-1) = 14 + 6 = 20$$，平坦 ring 是 62；如果节点间用 tree，步数是 $$2(p-1) + 2\log_2 N = 14 + 4 = 18$$。更重要的是**哪些步付的是小 α、哪些步付的是大 α**：两级算法里 14 步付 $$\alpha_i = 3$$ µs、6 步付 $$\alpha_e = 10$$ µs，合计 102 µs；平坦 ring 的 62 步里虽然只有 8 步真正跨节点，但每一步所有 rank 要同步，实际每步都按最慢的算，合计 620 µs。
+分层对延迟账同样有效，且更明显。上面的两级算法步数是 $$2(p-1) + 2(N-1) = 14 + 6 = 20$$，平坦 ring 是 62；如果节点间用 tree，步数是 $$2(p-1) + 2\log_2 N = 14 + 4 = 18$$。更重要的是**哪些步付的是小 α、哪些步付的是大 α**：两级算法里 14 步付 $$\alpha_i = 3$$ µs、6 步付 $$\alpha_e = 10$$ µs，合计 102 µs；平坦 ring 要走 62 步，每一步都有 4 条边在跨节点、28 条边在节点内。最坏的估法是每一步都等最慢的那条边，62 步全按 $$\alpha_e$$ 算，合计 620 µs。这是上界：一块数据自己走的 62 跳里只有约 8 跳跨节点，NCCL 的调优模型就按这个混合来算。
 
 第六章第 5 节引用的 NCCL tree 延迟公式 $$2\,[(p-1)\,\alpha_i + \log_2 N \cdot \alpha_e]$$ 正是这个结构：节点内一条链（$$p - 1$$ 步）、节点间一棵树（$$\log_2 N$$ 步），reduce 与 broadcast 各一遍。NCCL 的 tree 算法本身就是分层的。
 
@@ -838,7 +838,7 @@ Table: 64 KB 到 1 GB：IB 与 NVLink 8 卡的时间与延迟占比
 
 Table: 7B 模型 64 卡 DDP 一次梯度 all_reduce 的账（8 节点 × 8 卡，节点间 NDR 50 GB/s、节点内 200 GB/s；非实测）
 
-节点内的两段各要在 NVLink 上搬 $$\frac{7}{8} \times 14$$ GB，与节点间的时间相当。真实的 NCCL 用多 channel 让节点内多条 ring 并行，实际 $$\beta_i$$ 能用到更高（H100 NVSwitch 上 all_reduce 的 busbw 通常能到 300–400 GB/s 量级，非实测），节点内的份额会缩小；但"节点内不是免费的"这一点在 FSDP 这种通信量与 DP 相同、却不能完全重叠的场合会体现出来。反向传播如果是 500 ms，183 ms 的通信能否藏进去，取决于[《PyTorch 的通信栈》的「async_op=True 与计算通信重叠」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#六async_optrue-与计算通信重叠)讲的重叠机制。
+节点内的两段各要在 NVLink 上搬 $$\frac{7}{8} \times 14$$ GB，与节点间的时间相当。真实的 NCCL 用多 channel 让节点内多条 ring 并行，实际 $$\beta_i$$ 能用到更高（H100 NVSwitch 上 all_reduce 的 busbw 通常能到 300–400 GB/s 量级，非实测），节点内的份额会缩小；但"节点内不是免费的"这一点在 FSDP 这种通信量不比 DP 少、又不能完全重叠的场合会体现出来。反向传播如果是 500 ms，183 ms 的通信能否藏进去，取决于[《PyTorch 的通信栈》的「async_op=True 与计算通信重叠」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#六async_optrue-与计算通信重叠)讲的重叠机制。
 
 ### 3. 比一比：从一个实测数字反推该查哪一层
 
@@ -1118,7 +1118,7 @@ all_gather     ring   n=8    S=   1G  T=    37651.0 us  lat=  0.2%  algbw=  28.5
 
    <details markdown="1"><summary>答案</summary>
 
-   algbw = $$S/T$$，随 $$n$$ 变，回答“这个张量多久同步完”；busbw = algbw × 系数，链路跑满时等于链路单向带宽、与 $$n$$ 无关。NVLS 让交换机做归约、每卡只发送 $$S/n$$，实际链路流量低于 ring 的假设，按 ring 系数折算出的 busbw 自然超过链路带宽——不是错，是系数不适用。
+   algbw = $$S/T$$，随 $$n$$ 变，回答“这个张量多久同步完”；busbw = algbw × 系数，链路跑满时等于链路单向带宽、与 $$n$$ 无关。NVLS 让交换机做归约，每张卡每个方向只走约 $$S$$ 多一点（自己的数据上去一次、结果下来一次），ring 每个方向要走 $$\frac{2(n-1)}{n}S$$，8 卡是 $$1.75S$$。实际链路流量低于 ring 的假设，按 ring 系数折算出的 busbw 自然超过链路带宽——不是错，是系数不适用。
 
    </details>
 

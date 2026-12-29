@@ -453,7 +453,7 @@ fence 有代价：每一步都要等写操作传到对端再继续。NCCL 的 LL
 
 - **前提**：对齐的 16 字节 store 用一条向量指令（`st.volatile.global.v4.u32`）写下去时，不会被拆成几次、让对方看到一半。接收方用一条 16 字节的读，要么看到整行旧值，要么看到整行新值。
 - **代价**：16 字节里只有 8 字节是数据，带宽利用率 50%，所以 LL 只用于小消息，换的是最低的延迟。
-- **LL128**：把粒度放大到 128 字节，一个 warp 的 8 个线程各写 16 字节组成一行，其中 120 字节数据、8 字节 flag。8 次 16 字节的写之间本来没有顺序保证，LL128 依赖的是 NVLink 对同一个 warp 发出的这 128 字节按顺序整体送达。PCIe 不给这个保证，所以 LL128 只在 NVLink 路径上启用（[《NCCL 架构》第七章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)）。
+- **LL128**：把粒度放大到 128 字节，一个 warp 的 8 个线程各写 16 字节组成一行，其中 120 字节数据、8 字节 flag。8 次 16 字节的写之间本来没有顺序保证，LL128 依赖的是 NVLink 对同一个 warp 发出的这 128 字节按顺序整体送达。PCIe 不给这个保证，所以两张 GPU 之间直接通信时，LL128 只在 NVLink 路径上启用。跨机时 GPU 写的是 proxy 的 buffer，条件另算：GPU 到网卡不能经过 CPU 的 root complex（[《NCCL 架构》第七章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)）。
 - **Simple**：大块数据用 fence 加计数器，数据占满整个 buffer，fence 的代价摊到 512 KB 的 slot 上就可以忽略。
 
 ### 4. 跨 NVLink、PCIe 与网卡的可见性
@@ -465,7 +465,7 @@ fence 有代价：每一步都要等写操作传到对端再继续。NCCL 的 LL
 **说明**：
 
 - **GPU 经 NVLink 写对端**：sys 作用域的 fence 或 release 写能保证对端先看到数据后看到 flag。LL128 还额外利用了 NVLink 对 128 字节的整体送达。
-- **GPU 经 PCIe 写对端或主机内存**：sys 作用域的 fence 加 flag 仍然正确，NCCL 的 Simple 和 LL 协议在 PCIe 上照常工作；但一个 warp 的 128 字节经 PCIe 不保证整体送达，LL128 这类依赖它的协议不能用。DeepEP 的文档提醒 PCIe 连接会有内存序问题，也是这个原因（[《MoE 的通信》第八章](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#八测一测与比一比排障与调优)）。
+- **GPU 经 PCIe 写对端或主机内存**：sys 作用域的 fence 加 flag 仍然正确，NCCL 的 Simple 和 LL 协议在 PCIe 上照常工作；但一个 warp 的 128 字节经 PCIe 不保证整体送达，两张 GPU 之间就不能用 LL128 这类依赖它的协议。DeepEP 的文档提醒 PCIe 连接会有内存序问题，也是这个原因（[《MoE 的通信》第八章](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#八测一测与比一比排障与调优)）。
 - **网卡把数据写进显存**：GPUDirect RDMA 时，网卡经 PCIe 把数据 DMA 进显存，再写完成记录。网卡的写和 GPU 自己的读之间没有 fence 可用。A100 及更早的 GPU，读数据之前要先做一次 flush（对显存发一次读，等前面的写都落地）；H100 起 GPU 的 PCIe 实现保证了这个顺序，NCCL 默认不再 flush，只有数据走 PCIe、flag 走 C2C 的平台等例外。细节在[《RDMA 与 GPUDirect》第八章](/rdma-and-gpudirect.html#八gpudirect-rdma)。
 - **GPU 写网卡的门铃**：DeepEP、NVSHMEM 的 [IBGDA](# "tip: InfiniBand GPUDirect Async：GPU 的 kernel 自己填网卡的描述符、敲门铃，不经 CPU") 让 GPU 自己往网卡的门铃页写，触发网卡发送；描述符和门铃之间同样要 sys 作用域的 fence（[《MoE 的通信》第五章](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#五deepep-的-low-latency-kernel-与-gpu-发起的通信)）。
 
@@ -560,7 +560,7 @@ flowchart TB
 - **和对端交接**
   - 等 flag 要 volatile 读，否则读的是寄存器里的旧值；等不到就一直占着 SM。
   - fence 和原子操作带作用域，跨卡交接要用 sys。
-  - LL 把数据和 flag 放进一次 16 字节写，不需要 fence；LL128 依赖 NVLink 的 128 字节整体送达，只在 NVLink 上用。
+  - LL 把数据和 flag 放进一次 16 字节写，不需要 fence；LL128 依赖 128 字节整体送达，机内只在 NVLink 上用，跨机要求 GPU 到网卡不经过 CPU。
   - 网卡写进显存的数据，A100 及更早的 GPU 读之前要 flush，H100 起一般不需要。
 - **完成、卡住或出错**
   - GPU-Util 只说明有 kernel 在跑，分不出在算还是在自旋。

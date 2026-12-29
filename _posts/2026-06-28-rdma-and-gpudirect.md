@@ -127,7 +127,7 @@ Table: verbs 与 GPUDirect 的关键对象：谁创建、活在哪、活多久�
 **带宽的账**：路径上每一段的带宽取最小值。
 
 - 路径 A 的最小值通常是 CPU 拷贝能力（一个核的 `memcpy` 在 10 GB/s 量级（经验值，随内存代际与是否跨 NUMA 变化，用 `sysbench memory` 或 `mbw` 在本机测），且拷贝在内存总线上是读加写两倍流量）。
-- 路径 B 的最小值是 GPU 的 PCIe 链路，因为同一条链路既要承担 GPU 到主机的拷贝、又要和网卡 DMA 争抢主机内存带宽。
+- 路径 B 的最小值取决于几张卡在发。只有一张卡在发时是 min(网卡, PCIe x16)；整机一起发时，同一个 PCIe switch 下的两张卡分一条到 CPU 的 x16 上行，PCIe 5.0 上每卡最多 32 GB/s，低于 NDR 网卡的 50 GB/s。
 - 路径 C 的最小值是 min(网卡, PCIe x16)——A100 配 PCIe 4.0 x16 单向 32 GB/s，配 HDR 25 GB/s 正好塞得下；H100 配 PCIe 5.0 x16 单向 64 GB/s，配 NDR 50 GB/s 也塞得下。
 
 每一代"GPU + 网卡"的搭配都是按 PCIe 不成为瓶颈来配的。
@@ -181,7 +181,7 @@ Table: TCP 发送 1 GB 显存：每一步的执行者、总线与内存流量
 
 400 Gb/s 是 50 GB/s 单向。只看步骤 2 的拷贝：一个核的 `memcpy` 在 10 GB/s 量级，喂 50 GB/s 要好几个核**只做拷贝**，加上协议处理——开满卸载（TSO/GRO、jumbo frame、packet steering）后一个核约能驱动 **42 Gb/s**，这是 Linux 协议栈在单条长流上的最好情况；长短流混跑时降到约 24 Gb/s（《Understanding Host Network Stack Overheads》，SIGCOMM 2021）——把一张 400 Gb/s 网卡跑满需要 **10–25 个核**。一台 8 卡服务器有 8 张这样的网卡，光通信就要 80–200 个核，两个 CPU socket 合计通常 96–192 个核，全拿来做通信也未必够，而这些核本来该做数据加载和 Python 侧调度。
 
-再看内存带宽。一个 socket 8 通道 DDR5-4800 的理论带宽约 300 GB/s。单张网卡满速收发时，步骤 1 到 4 加起来在主机内存上产生 4 × 50 = 200 GB/s 的流量（收发各 100 GB/s），8 张网卡是 1.6 TB/s——超出两个 socket 内存带宽的两倍以上。结论：**TCP 路径在 400 Gb/s 上不是"慢一点"，而是原理上跑不满**，因为它让主机内存和 CPU 成为每个字节都要经过的中转站。
+再看内存带宽。一个 socket 8 通道 DDR5-4800 的理论带宽约 300 GB/s。单张网卡只发送、跑满 50 GB/s 时，步骤 1 到 4 加起来在主机内存上产生 4 × 50 = 200 GB/s 的流量；接收侧同样是 4 次访问，收发同时满速就是 400 GB/s。8 张网卡只发送是 1.6 TB/s，收发同时是 3.2 TB/s，而两个 socket 合计只有约 600 GB/s。结论：**TCP 路径在 400 Gb/s 上不是"慢一点"，而是原理上跑不满**，因为它让主机内存和 CPU 成为每个字节都要经过的中转站。
 
 延迟的账也一样。TCP 单向延迟里，中断、软中断、拷贝、系统调用、协议处理各占几微秒，一次 RTT 在同机房通常 20–50 µs：机架内的小消息在空载时约 23 µs、改用 busy-polling 能压到 18 µs（Google Snap，SOSP 2019），有负载时中位数回到约 47 µs（Homa，USENIX ATC 2021）。对一次 decode 阶段几十 KB 的 all_reduce，α 项就是全部。
 
@@ -191,7 +191,7 @@ RDMA 通过三个设计把上面每一项成本移走：
 
 - **kernel bypass（内核旁路）**：数据面的所有操作——提交发送、提交接收、轮询完成——由用户态直接写网卡的门铃寄存器和读网卡写回的完成队列完成，不经过系统调用和内核协议栈。内核只在控制面参与：打开设备、分配保护域、注册内存、建立连接。
 - **zero copy（零拷贝）**：网卡的 DMA 引擎直接从应用注册过的 buffer 读数据、直接写到对端应用注册过的 buffer。没有 socket buffer，没有中间拷贝。前提是 buffer 必须**事先注册**（[第四章](#四内存注册mr-与-mr-cache)），网卡要知道它的物理地址且它不能被换出。
-- **CPU offload（CPU 卸载）**：可靠传输——分段、重传、顺序、拥塞控制——全部由网卡硬件完成。CPU 每个**消息**（不是每个包）只做两件事：post 一个 Work Request，poll 一个 Work Completion，所以一个核就能驱动一张 400 Gb/s 网卡。NCCL 里驱动网卡的是 proxy 线程（每个 rank 一个），它不做可靠传输，只做三件事：GPU kernel 把一块数据写进 buffer 后，替它 post RDMA WRITE；轮询 CQ；收完以后更新 GPU 能看到的 flag，需要时先做一次 flush（[第八章](#4-flush为什么收完还要读一次)）。GPU 自己不能驱动网卡，原因见[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html#5-proxy-线程gpu-不能驱动网卡)。
+- **CPU offload（CPU 卸载）**：可靠传输——分段、重传、顺序、拥塞控制——全部由网卡硬件完成。CPU 每个**消息**（不是每个包）只做两件事：post 一个 Work Request，poll 一个 Work Completion，所以一个核就能驱动一张 400 Gb/s 网卡。NCCL 里驱动网卡的是 proxy 线程（每个 communicator 一个，`ncclCommSplit` 时选了共享资源的子 communicator 与父共用），它不做可靠传输，只做三件事：GPU kernel 把一块数据写进 buffer 后，替它 post RDMA WRITE；轮询 CQ；收完以后更新 GPU 能看到的 flag，需要时先做一次 flush（[第八章](#4-flush为什么收完还要读一次)）。GPU 自己不能驱动网卡，原因见[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html#5-proxy-线程gpu-不能驱动网卡)。
 
 三者合起来，路径 A 的四次主机内存访问变成路径 B 的两次（GPU 拷进来、网卡读出去），CPU 从每包参与变成每消息参与。再加上 GPUDirect RDMA，主机内存访问变成零次。
 
@@ -206,19 +206,19 @@ RDMA 通过三个设计把上面每一项成本移走：
 |---|---|---|---|
 | 每端拷贝次数 | 2（PCIe D2H/H2D + CPU memcpy） | 1（PCIe D2H/H2D 到 pinned staging） | 0 |
 | 主机内存在数据面上 | 是，每字节访问 4 次 | 是，每字节访问 2 次 | 否 |
-| 每端经过的 PCIe 链路 | GPU x16 一次 + NIC x16 一次，都上行到 root complex | GPU x16 一次 + NIC x16 一次，都上行到 root complex | GPU x16 与 NIC x16 各一次，在 PCIe switch 内转发，不到 root complex |
+| 每端经过的 PCIe 链路 | 4 段：GPU x16、switch 上行 x16（到 root complex）、switch 上行 x16（回来）、NIC x16 | 同路径 A，4 段 | 2 段：GPU x16、NIC x16，在 PCIe switch 内转发，不到 root complex |
 | CPU 参与 | 每个 MSS：协议栈 + 拷贝 | 每个消息：post / poll | 每个消息：post / poll |
-| 单流带宽上限 | 受单核限制，通常几十 Gb/s | min(NIC 50 GB/s, PCIe 5.0 64 GB/s, 主机内存) ≈ 50 GB/s（A100/PCIe 4.0：32 GB/s 的 PCIe 被 D2H 和 NIC DMA 共享主机内存，实际不到 25 GB/s） | min(NIC 50 GB/s, PCIe 5.0 64 GB/s) = 50 GB/s（A100/HDR：min(25, 32) = 25 GB/s） |
-| 8 卡 8 网卡合计 | 受 CPU 核数与内存带宽限制，很难接近 8 × 50 GB/s | 主机内存流量 8 × 2 × 50 = 800 GB/s 收发合计，接近或超过两 socket 内存带宽 | 8 × 50 = 400 GB/s，主机内存流量 0 |
-| 单向延迟量级 | 20–50 µs（RTT 量级） | 2–5 µs + 一次 PCIe 拷贝 | 1–2 µs（IB 与配置正确的 RoCE v2 相当） |
+| 单流带宽上限 | 受单核限制，通常几十 Gb/s | 只有一张卡在发：min(NIC 50 GB/s, PCIe 5.0 64 GB/s) = 50 GB/s<br/>整机一起发：同 switch 的 2 张卡分一条 x16 上行，每卡 ≤ 32 GB/s<br/>收发同时：每卡 ≤ 16 GB/s<br/>（A100/PCIe 4.0：25、16、8 GB/s） | min(NIC 50 GB/s, PCIe 5.0 64 GB/s) = 50 GB/s（A100/HDR：min(25, 32) = 25 GB/s） |
+| 8 卡 8 网卡合计 | 受 CPU 核数与内存带宽限制，很难接近 8 × 50 GB/s | 先被 4 条 switch 上行卡住：只发送 ≤ 4 × 64 = 256 GB/s<br/>要跑满 8 × 50 GB/s，主机内存流量是只发送 800 GB/s、收发同时 1600 GB/s，也超过两个 socket 的内存带宽 | 8 × 50 = 400 GB/s，主机内存流量 0 |
+| 小消息单向延迟量级 | 10–25 µs（同机房 RTT 20–50 µs 的一半） | 2–5 µs + 一次 PCIe 拷贝 | 1–2 µs（IB 与配置正确的 RoCE v2 相当） |
 
 Table: TCP、RDMA 与 GPUDirect RDMA 三条路径的对照
 
 **说明**：
 
-- **路径 B 在 PCIe 4.0 上是不够的**。A100 的 PCIe 4.0 x16 单向 32 GB/s，如果 GPU 到主机的拷贝与网卡从主机的 DMA 都要走主机内存，两条 PCIe 链路都在用，但主机内存成了汇聚点；再加上 NCCL 非 GDR 路径下是 GPU kernel 直接往主机 buffer 写（[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)会讲 proxy 与 staging buffer），实际能到网线上的带宽通常明显低于 HDR 的 25 GB/s。这就是 GPUDirect RDMA 不是"锦上添花"而是"必需"的原因。
+- **路径 B 卡在 PCIe switch 的上行**。[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html)里那台 8 卡机器，每个 switch 下挂 2 张 GPU 和 2 张网卡，只有一条 x16 连到 CPU。发送时 GPU 把数据写上去，占上行；网卡把数据读下来，占下行。一个 switch 下两张 GPU 同时发，上行这个方向就要两张卡分：PCIe 5.0 每卡 32 GB/s，PCIe 4.0 每卡 16 GB/s，都低于各自的网卡（50 和 25 GB/s）。再同时接收，网卡往内存写也占上行，每卡又减半。只测一张卡看不出来，8 张卡一起跑就慢了。再加上 NCCL 非 GDR 路径下是 GPU kernel 直接往主机 buffer 写（[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)会讲 proxy 与 staging buffer），实际能到网线上的带宽比这个上限还低。这就是 GPUDirect RDMA 不是"锦上添花"而是"必需"的原因。
 - **路径 C 的上限被 PCIe 而不是网卡限制**。H100 + NDR 是 min(50, 64)，PCIe 有 14 GB/s 余量；如果把 NDR 网卡插到 PCIe 4.0 的机器上，上限立刻降到 32 GB/s，网卡浪费三分之一。
-- **路径 C 要求 GPU 和网卡在同一 PCIe switch 下**。跨 root complex 时 DMA 要穿过 CPU 的 PCIe 控制器和 socket 间互联（UPI / Infinity Fabric），带宽可能掉到 1 GB/s 量级甚至更低，有的平台干脆不支持 P2P 事务，NCCL 会因为 `NCCL_NET_GDR_LEVEL` 默认值而拒绝开 GDR（第八章）。
+- **路径 C 要求 GPU 和网卡在同一 PCIe switch 下**。跨 root complex 时 DMA 要穿过 CPU 的 PCIe 控制器和 socket 间互联（UPI / Infinity Fabric），带宽随平台差异很大：NCCL 对跨 socket 这一段按 CPU 型号估 6–40 GB/s，但这是互联本身的估值，root complex 转发 P2P 时实测可能只剩几 GB/s 甚至 1 GB/s 量级；有的平台干脆不支持 P2P 事务，NCCL 会因为 `NCCL_NET_GDR_LEVEL` 默认值而拒绝开 GDR（第八章）。
 
 ## 三、verbs 对象：PD、QP 与 CQ
 
@@ -298,7 +298,7 @@ rkey 是 RDMA 安全模型的全部：拿到 rkey + 地址的人就能读写那�
 
 这就是为什么 RDMA 程序绝不在数据面上做注册：一次 16 MB 的传输在 50 GB/s 下只要 0.3 ms，而注册这 16 MB（4096 页）就要几 ms。**注册必须在初始化时做，且做一次用很多次**。两种策略：
 
-- **预注册的 staging buffer**：申请一大块、注册一次，数据发送前拷进去。多一次拷贝，但注册成本为零。NCCL 的 channel buffer（`NCCL_BUFFSIZE`，默认 4 MB 每 channel 每协议）就是这样：在连接建立时注册一次，后面所有传输都经它中转。
+- **预注册的 staging buffer**：申请一大块、注册一次，数据发送前拷进去。多一次拷贝，但注册成本为零。NCCL 的 channel buffer 就是这样（每个 channel 每种协议一块：Simple 默认 4 MiB，由 `NCCL_BUFFSIZE` 控制；LL 512 KiB、LL128 约 4.7 MiB，各有自己的变量 `NCCL_LL_BUFFSIZE`、`NCCL_LL128_BUFFSIZE`）：在连接建立时注册一次，后面所有传输都经它中转。
 - **注册用户 buffer + 缓存**：直接注册应用的 buffer，避免拷贝，用 cache 避免重复注册。适合同一块 buffer 反复使用的场景（训练的梯度 buffer、推理的 KV pool）。
 
 > [!NOTE] Java 经验参照：直接缓冲区的分配建议与 MR 注册
@@ -712,7 +712,7 @@ if (distance > netGdrLevel) return ncclSuccess;     // 太远：不开，gdrMode
 *gdrMode = ncclTopoGdrModeDefault;
 ```
 
-`distance` 是上一篇[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)里 `nvidia-smi topo -m` 的那套等级（NCCL 的 `src/include/graph.h` 里从近到远是 `LOC` 0 < `NVL` 1 < `NVB` 2 < `C2C` 3 < `PIX` 4 < `PXB` 5 < `P2C` 6 < `PXN` 7 < `PHB` 8 < `SYS` 9，[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 `paths.cc` 怎么算出来），默认阈值在 x86 机器上等于 `PATH_PXB`（`PATH_P2C` 只出现在 Grace 这类 C2C 平台上）：GPU 与网卡在同一 PCIe switch 下（`PIX`）或经过多层 switch 但不经过 CPU（`PXB`）才开 GDR；要经过 CPU root complex（`PHB`）或跨 socket（`SYS`）就不开，退回主机内存 staging。原因是[第二章对照表后的第三条说明](#4-三条路径的对照表)：跨 root complex 的 P2P 事务在很多平台上带宽只有几 GB/s，甚至比走主机内存还慢，或者干脆不工作（IOMMU / ACS 配置）。`NCCL_NET_GDR_LEVEL=SYS` 可以强制开，只应在确认硬件路径可用（用 `ib_write_bw --use_cuda` 测过）后使用。
+`distance` 是上一篇[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)里 `nvidia-smi topo -m` 的那套等级（NCCL 的 `src/include/graph.h` 里从近到远是 `LOC` 0 < `NVL` 1 < `NVB` 2 < `C2C` 3 < `PIX` 4 < `PXB` 5 < `P2C` 6 < `PXN` 7 < `PHB` 8 < `SYS` 9，[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 `paths.cc` 怎么算出来），默认阈值在 x86 机器上等于 `PATH_PXB`（`PATH_P2C` 只出现在 Grace 这类 C2C 平台上）：GPU 与网卡在同一 PCIe switch 下（`PIX`）或经过多层 switch 但不经过 CPU（`PXB`）才开 GDR；要经过 CPU root complex（`PHB`）或跨 socket（`SYS`）就不开，退回主机内存 staging。原因是[第二章对照表后的第三条说明](#4-三条路径的对照表)：跨 root complex 的 P2P 事务在有的平台上带宽只有几 GB/s 甚至更低，比走主机内存还慢，或者干脆不工作（IOMMU / ACS 配置）。`NCCL_NET_GDR_LEVEL=SYS` 可以强制开，只应在确认硬件路径可用（用 `ib_write_bw --use_cuda` 测过）后使用。
 
 判定结果看建连接时的日志：`Channel 00/0 : 0[0] -> 8[0] [send] via NET/IB/0/GDRDMA` 末尾有 `/GDRDMA`，说明这条连接开了 GDR；没有这个后缀，就去看 `nvidia-smi topo -mp` 里这张 GPU 和网卡的距离，再查 peermem / DMA-BUF。这个函数自己的判定日志是 TRACE 级，正式发布的库里不打印。
 
@@ -855,7 +855,7 @@ client$ ib_write_lat -d mlx5_0 -x 3 -F -s 8 <server-ip>
 - **PCIe 4.0 上的上限**：A100 + NDR 会被 PCIe 卡在约 25–28 GB/s，即 200–220 Gb/s。
 - **延迟**：`ib_write_lat` 的 8 字节单向延迟在 IB 上通常 1–2 µs，配置正确的 RoCE v2 在同一量级。
 
-**观察亲和差距**：把 `--use_cuda=0` 换成一张跨 root complex 的 GPU（`nvidia-smi topo -mp` 里与 `mlx5_0` 是 `SYS` 的那张），带宽通常掉到 1 GB/s 量级甚至测试失败——这就是[第二章](#4-三条路径的对照表)说的跨 root complex 可能很慢甚至不可用的实证，也是 `NCCL_NET_GDR_LEVEL` 默认不允许 `SYS` 的理由。
+**观察亲和差距**：把 `--use_cuda=0` 换成一张跨 root complex 的 GPU（`nvidia-smi topo -mp` 里与 `mlx5_0` 是 `SYS` 的那张），带宽会明显下降，差的平台掉到几 GB/s 甚至 1 GB/s 量级，也可能直接测试失败——这就是[第二章](#4-三条路径的对照表)说的跨 root complex 可能很慢甚至不可用的实证，也是 `NCCL_NET_GDR_LEVEL` 默认不允许 `SYS` 的理由。
 
 ### 4. 模块与权限：`lsmod`、`ulimit`
 
@@ -874,7 +874,7 @@ lspci -vv -s <NIC bdf> | grep -E "LnkSta|LnkCap"   # 网卡实际协商的 PCIe 
 理论与实测有差距时，按顺序：
 
 1. **网卡状态**：ibstat：Active？Rate 对？link_layer 是预期的？
-2. **GDR 可用**：`lsmod | grep peermem` 或 NCCL 日志 "DMA-BUF is available"；建连接的日志行末尾有 `/GDRDMA`
+2. **GDR 可用**：`lsmod | grep peermem` 或 NCCL 日志 "DMA-BUF is available"；再看连接行 `via NET/IB/<n>` 后面有没有 `/GDRDMA`，有才说明这条连接真的在用 GDR
 3. **GPU–NIC 亲和**：nvidia-smi topo -mp：每张 GPU 到它的网卡是 PIX/PXB；NCCL 日志里每个 rank 选的 HCA 是近的那张
 4. **PCIe 链路**：lspci LnkSta：GPU 与 NIC 都是预期代际 × x16；ACS 关闭
 5. **RDMA 层带宽**：ib_write_bw 主机内存版 ≈ 线速 90%+；--use_cuda 版 ≈ 主机内存版；否则问题在 RDMA 层以下
@@ -983,7 +983,7 @@ Table: 本篇涉及的源码与工具位置
 |---|---|
 | 编译 | `gcc -O2 rdma_write.c -o rdma_write -libverbs`<br/>显存版：`nvcc -O2 -DUSE_CUDA -x c rdma_write.c -o rdma_write_cuda -libverbs -lcuda` |
 | 运行 | `server$ ./rdma_write -d mlx5_0 -g 3 -s 268435456`<br/>`client$ ./rdma_write -d mlx5_0 -g 3 -s 268435456 <server-ip>`<br/>`-g` 是 GID 索引（RoCE 必填，IB 填 0 或省略），`-s` 是字节数 |
-| 输出 | `[client] wrote 268435456 bytes in 5.6 ms -> 47.9 GB/s (383 Gb/s)`<br/>`[server] got IMM=268435456, verify OK`<br/>数字示意，非实测 |
+| 输出 | `[client] wrote 268435456 bytes in 5.600 ms -> 47.9 GB/s`<br/>`[server] opcode 129 imm 268435456 bytes`<br/>数字示意，非实测；129 是 `IBV_WC_RECV_RDMA_WITH_IMM` |
 | 对照 | `ib_write_bw -d mlx5_0 -x 3 -s 268435456 [--use_cuda=0]`<br/>不同 GPU（`PIX` 与 `SYS`）各跑一遍，记录到 `topo_map.py` 的输出里 |
 
 Table: rdma_write.c 的编译、运行、输出与对照
@@ -1184,5 +1184,5 @@ int main(int argc, char **argv) {
 
    </details>
 
-[^q0]: **TCP**：每端 2 次拷贝（PCIe D2H/H2D + CPU memcpy），主机内存每字节访问 4 次；GPU x16 一次 + NIC x16 一次，都上行到 root complex；每个 MSS 要 CPU 参与。**RDMA 不开 GDR**：每端 1 次拷贝（到 pinned staging），主机内存每字节访问 2 次，PCIe 链路同上；数据面无系统调用，CPU 只在每个消息 post / poll。**RDMA + GPUDirect**：0 次拷贝，主机内存不在数据面上，GPU x16 与 NIC x16 各一次、在 PCIe switch 内转发，不到 root complex。详见[第二章](#二为什么需要-rdma)的三路径对照表与[第八章](#八gpudirect-rdma)。
-[^q1]: TCP 单流受单核限制，通常几十 Gb/s，8 卡 8 网卡也很难接近 8 × 50 GB/s。RDMA 无 GDR 约 min(NIC 50 GB/s, PCIe 5.0 64 GB/s, 主机内存) ≈ 50 GB/s，但 A100 / PCIe 4.0 上 D2H 与 NIC DMA 共享主机内存，实际不到 25 GB/s，8 卡合计的主机内存流量 800 GB/s 会顶到两 socket 的内存带宽。RDMA + GDR 是 min(NIC, PCIe) = 50 GB/s（A100 / HDR：25 GB/s），8 卡 400 GB/s、主机内存流量 0；延迟 1–2 µs（IB 与配置正确的 RoCE v2 相当），TCP 是 20–50 µs。详见[第二章](#二为什么需要-rdma)、[第八章](#八gpudirect-rdma)。
+[^q0]: **TCP**：每端 2 次拷贝（PCIe D2H/H2D + CPU memcpy），主机内存每字节访问 4 次；PCIe 4 段（GPU x16、switch 上行到 root complex、再下行回 switch、NIC x16）；每个 MSS 要 CPU 参与。**RDMA 不开 GDR**：每端 1 次拷贝（到 pinned staging），主机内存每字节访问 2 次，PCIe 链路同上；数据面无系统调用，CPU 只在每个消息 post / poll。**RDMA + GPUDirect**：0 次拷贝，主机内存不在数据面上，GPU x16 与 NIC x16 各一次、在 PCIe switch 内转发，不到 root complex。详见[第二章](#二为什么需要-rdma)的三路径对照表与[第八章](#八gpudirect-rdma)。
+[^q1]: TCP 单流受单核限制，通常几十 Gb/s，8 卡 8 网卡也很难接近 8 × 50 GB/s。RDMA 无 GDR 只有一张卡在发时约 min(NIC 50 GB/s, PCIe 5.0 64 GB/s) = 50 GB/s；整机一起发，同一个 PCIe switch 下的两张卡分一条 x16 上行，每卡最多 32 GB/s，收发同时最多 16 GB/s（A100 / PCIe 4.0 是 16 和 8 GB/s）。RDMA + GDR 是 min(NIC, PCIe) = 50 GB/s（A100 / HDR：25 GB/s），8 卡 400 GB/s、主机内存流量 0；单向延迟 1–2 µs（IB 与配置正确的 RoCE v2 相当），TCP 单向 10–25 µs。详见[第二章](#二为什么需要-rdma)、[第八章](#八gpudirect-rdma)。
