@@ -5,7 +5,7 @@ title: "GPU Kernel 工程（08）：Attention Kernel——FlashAttention 与 Pag
 subtitle: "Attention Kernels: FlashAttention and PagedAttention from Derivation to Code"
 tags: [CUDA, Triton, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-11-18
+updated: 2026-12-29
 ---
 
 前七篇分别处理了 GPU 的硬件结构与 Roofline、CUDA 执行模型、访存合并、shared memory 与 reduction（其中包括 online softmax）、GEMM 的分块、Tensor Core 与 CUTLASS、Triton。这一篇是它们的汇合点：attention 同时包含两个 GEMM（$$QK^T$$ 与 $$PV$$）、一个逐行的 reduction（softmax），以及推理时特有的内存访问模式（分页的 KV cache）。它是 Transformer 推理里最重要、也最难写好的 kernel。
@@ -451,7 +451,7 @@ vLLM unified attention 里 tile 的第 `offs_m` 行对应 `query_pos = offs_m //
 
 ### 1. block table 间接寻址
 
-Kwon 等 2023 的 PagedAttention 把每个序列的 KV cache 切成固定大小的 block（vLLM 默认每 block 16 个 token，也常用 32），按需分配，物理上不连续；一张 block table 记录 "序列 $$s$$ 的第 $$b$$ 个逻辑块在第几个物理块"。kernel 读第 $$t$$ 个 token 的 K 时：
+Kwon 等 2023 的 PagedAttention 把每个序列的 KV cache 切成固定大小的 block（vLLM 从 v0.34.0 起默认每 block 64 个 token，更早是 16；下面的算例取 16，数字小、好算），按需分配，物理上不连续；一张 block table 记录 "序列 $$s$$ 的第 $$b$$ 个逻辑块在第几个物理块"。kernel 读第 $$t$$ 个 token 的 K 时：
 
 $$
 \text{physical} = \text{block\_table}[s][\lfloor t / B \rfloor], \qquad \text{addr} = \text{physical} \times \text{block\_stride} + \text{head} \times \text{head\_stride} + (t \bmod B) \times \ldots
@@ -467,7 +467,7 @@ $$
 
 即多一次查表（一个 int32 读，几乎总在 L1/L2 里），然后按物理块地址读连续的 $$B$$ 个 token。对 kernel 而言，KV 不再是一个 $$[N, d]$$ 的连续矩阵，而是 $$N/B$$ 个通过指针数组间接访问的 $$[B, d]$$ 小矩阵——这也是为什么 block size 不能太小：每个 block 内的读是连续合并的，块间是随机跳转。
 
-block size 的取舍按字节数算：一个 block、一个 KV head 的 K 是 $$B \times d \times 2$$ 字节，$$B = 16$$、$$d = 128$$ 时是 4 KiB（V 同样 4 KiB），正好是 32 条 128 字节 cache line——每次跳转之后至少有 4 KiB 的连续读，DRAM 的页开销与 TLB 开销被摊薄到可以忽略。$$B$$ 再大一些（32、64）对 kernel 更友好（tile 边界与 block 边界更容易对齐，查表次数更少），但调度层的内部碎片会增加：每个序列最后一个块平均浪费 $$B/2$$ 个 token 的空间。16 与 32 是两边都能接受的折中；FlashAttention 与 FlashInfer 的 paged 接口对 block size 的要求也大致在这个范围（FA 要求是 16 的倍数，与其 tile 的 k16 对齐有关）。
+block size 的取舍按字节数算：一个 block、一个 KV head 的 K 是 $$B \times d \times 2$$ 字节，$$B = 16$$、$$d = 128$$ 时是 4 KiB（V 同样 4 KiB），正好是 32 条 128 字节 cache line——每次跳转之后至少有 4 KiB 的连续读，DRAM 的页开销与 TLB 开销被摊薄到可以忽略。$$B$$ 再大一些（32、64）对 kernel 更友好（tile 边界与 block 边界更容易对齐，查表次数更少），但调度层的内部碎片会增加：每个序列最后一个块平均浪费 $$B/2$$ 个 token 的空间。常见取值在 16 到 64 之间，vLLM 从 v0.34.0 起默认 64（每个序列平均浪费 32 个 token 的空间）；FlashAttention 的 paged 接口要求 block size 是 16 的倍数（与其 tile 的 k16 对齐有关）。
 
 ### 2. vLLM 的 CUDA kernel：paged_attention_v1
 

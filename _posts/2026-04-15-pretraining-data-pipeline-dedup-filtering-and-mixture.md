@@ -5,7 +5,7 @@ title: "预训练（04）：预训练数据工程：从 Common Crawl 到 15T tok
 subtitle: "Pretraining Data Engineering: From Common Crawl to 15T Tokens, the Arithmetic of Deduplication, Filtering and Mixing"
 tags: [Transformer, LLM, AI, Pretraining]
 catalog: true
-updated: 2026-09-14
+updated: 2026-12-29
 ---
 
 [《Scaling law》](/scaling-laws-and-compute-optimal-training.html)的结论是：算力固定时模型应该更小、数据应该更多，而且唯一 token 至少要有目标数据量的四分之一。Llama 3 的 15T、Qwen3 的 36T 不是从哪里"下载"来的——DCLM 从网页抽出 240T token，筛成 3.8T 的 DCLM-baseline；另一支 FineWeb 在过滤去重后留下 15T，再按教育价值筛出 1.3T 的高分子集。这是两套管线，不是一条 240T → 15T 的漏斗。中间有几十个步骤：URL 过滤、正文抽取、语言识别、启发式规则、模型打分、四个粒度的去重、配比、多阶段课程、污染检测。
@@ -550,17 +550,24 @@ $$
 
 ### 3. 管线的 CPU 账
 
-把假设写明（每核每秒抽取 100 页、tokenize 25 万 token、1e8 次哈希），15T token 的最终语料对应：
+把假设写明：每核每秒抽取 20 页、tokenize 25 万 token、1e8 次哈希。其中抽取速度影响最大，20 页的依据是两个数：
+
+- 用 trafilatura 在 2013 年的笔记本 CPU（i7-4770HQ）上单核实测，约每秒 8 页，算下界；服务器核更快。
+- FineWeb 公开的配置给一个快照（CC-MAIN-2024-10，31.6 亿页）开 8000 个任务、每个限 10 小时，折算整个作业每核每秒至少 11 页。抽取约占其中 79% 的 CPU 时间，单看抽取就是约 14 页，这是按时限用满算的下界。
+
+两个都是下界，本文取 20 页，换机器或换抽取器要重测。
+
+按此算，15T token 的最终语料对应：
 
 | 步骤 | 工作量 | 核·小时 | 1000 核需要 |
 |---|---|---|---|
-| 正文抽取 | 2500 亿次抓取 | 约 69 万 | 29 天 |
+| 正文抽取 | 2500 亿次抓取 | 约 347 万 | 145 天 |
 | MinHash 签名 | 去重前约 30T token | 约 7 千 | 0.3 天 |
 | tokenize | 15T token | 约 1.7 万 | 0.7 天 |
 
 Table: 15T token 数据管线的 CPU 账
 
-**贵在抽取**：它要处理漏斗最上游的全部页面，而且 HTML 解析本身慢；去重与 tokenize 处理的是已经缩小几十倍的文本。DCLM 选 resiliparse 而不是 trafilatura 的理由就在这一行——抽取器快 8 倍，69 万核·小时就变成 9 万。表里没有的两项是模型打分（fastText 每核每秒几千篇，150 亿篇约 1 千核·小时，可忽略；但 FineWeb-Edu 的 embedding 模型要 GPU，几千 GPU 小时）与去重的分桶归并（I/O 而非 CPU，第四章第 4 节）。对照 Llama 3 8B 的 146 万 GPU 小时，数据管线的成本是另一种货币（CPU 核·小时），量级上不小，但工程上最贵的其实是人：FineWeb 的价值不在那 15T token，在几十次消融告诉你每个决定值多少。
+**贵在抽取**：它要处理漏斗最上游的全部页面，而且 HTML 解析本身慢；去重与 tokenize 处理的是已经缩小几十倍的文本。DCLM 选 resiliparse 而不是 trafilatura 的理由就在这一行——抽取器快 8 倍，347 万核·小时就变成 43 万。表里没有的两项是模型打分（fastText 每核每秒几千篇，150 亿篇约 1 千核·小时，可忽略；但 FineWeb-Edu 的 embedding 模型要 GPU，几千 GPU 小时）与去重的分桶归并（I/O 而非 CPU，第四章第 4 节）。对照 Llama 3 8B 的 146 万 GPU 小时，数据管线的成本是另一种货币（CPU 核·小时）：小时数是它的两倍多，不过一个 CPU 核·小时的价钱比 H100 小时低约两个数量级，折成钱仍然小得多。工程上最贵的其实是人：FineWeb 的价值不在那 15T token，在几十次消融告诉你每个决定值多少。
 
 ### 4. 存储与训练时的带宽
 
@@ -603,7 +610,7 @@ def lsh_candidates(sigs, b=14, r=8): # 签名切段作 key 分桶，同桶即候
 
 ### 3. `llm_cost_11_data.py`：数据的账
 
-漏斗刻度、管线各步的 CPU 小时（假设写在文件顶部，换机器改常数）、存储与训练时读带宽、配比 → epoch 的换算（带 Muennighoff 折算）、LSH 的 S 曲线。改 `mix` 字典就能算自己的配比；把抽取速度从 100 页/秒改成 800 看 resiliparse 对总账的影响。
+漏斗刻度、管线各步的 CPU 小时（假设写在文件顶部，换机器改常数）、存储与训练时读带宽、配比 → epoch 的换算（带 Muennighoff 折算）、LSH 的 S 曲线。改 `mix` 字典就能算自己的配比；把抽取速度从 20 页/秒改成 160 看 resiliparse 对总账的影响。
 
 ## 八、本文小结
 
@@ -619,7 +626,7 @@ def lsh_candidates(sigs, b=14, r=8): # 签名切段作 key 分桶，同桶即候
 | 去重粒度 | URL / 精确 / MinHash / 行 / 子串 / 语义 | 跨快照全局去重反而更差 |
 | 配比 → epoch | $$w_i D / U_i$$ | 数学推理 25% × 15T ÷ 0.5T ≈ 7.5 epoch |
 | 一次消融 | 1.8B × 350B token | 2700 H100 小时；差距常达 3–5 分 |
-| 管线成本 | 抽取 ≫ 去重 ≈ tokenize | 约 70 万 核·小时抽取；训练读带宽 9–46 MB/s |
+| 管线成本 | 抽取 ≫ 去重 ≈ tokenize | 约 347 万核·小时抽取；训练读带宽 9–46 MB/s |
 
 Table: 预训练数据管线的公式与数字小结
 

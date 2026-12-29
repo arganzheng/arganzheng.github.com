@@ -30,7 +30,7 @@ transition: slide
 
 <aside class="notes" markdown="1">
 总纲：/large-scale-training-from-parallelism-to-fault-tolerance.html。配置不是试出来的，是算出来再校准的；checkpoint 间隔是一个平方根；有效训练时间是一个五项公式。
-版本基线（总纲里声明一次）：Megatron Core 0.18.0、DeepSpeed v0.19.2、torchtitan v0.3.0、PyTorch 2.13.0、torchft v0.2.0、NVIDIA Resiliency Extension v0.6.0，硬件默认 H100 SXM。
+版本基线（总纲里声明一次；第 10 篇用 Megatron Core 0.21.0 与 torchtitan v0.5.0）：Megatron Core 0.18.0、DeepSpeed v0.19.2、torchtitan v0.3.0、PyTorch 2.13.0、torchft v0.2.0、NVIDIA Resiliency Extension v0.6.0，硬件默认 H100 SXM。
 </aside>
 
 <!-- v -->
@@ -531,6 +531,20 @@ flowchart LR
 <aside class="notes" markdown="1">
 原文 /training-stability-and-data-pipeline.html。裁剪阈值 1.0。
 处置的算力代价：设 checkpoint 间隔 τ = 100 步、回退 k = 100 步、告警到处置的延迟 w = 50 步，$$T - T_c$$ 落在 [100, 200) 之间，一次处置是 $$w + (T - T_c)$$，即**约 150–250 步、均值约 200 步**；对一个 100 万步的任务是 0.02%，一次训练里 20 次 spike 合计不到 0.5%。这笔账说明回退 + 跳过是便宜的——贵的是发现它所需的信号与响应，以及让它成为可能的 checkpoint 密度与数据可回放性。
+</aside>
+
+<!-- v -->
+
+### 数据位置怎么恢复：一个整数，还是每个 rank 一份状态
+
+**位置记在全局序列上才能换 DP 数**
+
+![一个 DP rank 的迭代器状态：切片、打包后的行、预取队列与存下的状态](/img/in-post/training-stability-and-data-pipeline-iterator-state.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文 /training-stability-and-data-pipeline.html 第七章，源码为 Megatron Core 0.21.0 与 torchtitan v0.5.0。
+Megatron 先拼好全局样本序列再按 rank 分，位置是一个整数 consumed_train_samples，换 DP 数照样能接。torchtitan 的 GrainDataLoader 先按 DP 切片、再由各 rank 自己打包，状态里的下标是本 rank 切片内的，换 DP 数时 load_state_dict 直接抛 ValueError。
+图里第 3、4 步的行已经预取，但没交付，不计入状态，恢复后重新生成。恢复时只校验 version、dp_world_size 和本 rank 的键；seed、混合权重、tokenizer 变了不会报错。图中数字来自一个纯 Python 小模型，不是 Grain 实跑。
 </aside>
 
 <!-- v -->

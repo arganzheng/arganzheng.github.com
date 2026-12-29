@@ -6,7 +6,7 @@ subtitle: "Pretraining: Series Recap and Final Self-Test"
 tags: [Transformer, LLM, AI, Pretraining]
 catalog: true
 date: 2026-04-16 20:00:00
-updated: 2026-11-23
+updated: 2026-12-29
 ---
 
 五篇正文回答了一个问题：**一个基座模型是怎么训出来的，每个训练决定花多少**。[《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)在一台笔记本上把一次预训练从原始网页到模型完整跑一遍，[《分词与词表》](/tokenizer-vocabulary-and-token-efficiency.html)算 tokenizer 的账，[《Scaling law》](/scaling-laws-and-compute-optimal-training.html)算算力怎么分给参数与数据，[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)算 15T token 从哪来、丢掉的是什么，[《训练配方与稳定性》](/pretraining-recipe-and-training-stability.html)算超参表里每个数字的来历与训练为什么会崩。五篇合起来，是[《现代 LLM 结构》](/llm-architecture-evolution-roadmap-from-gpt2.html)那张成本表的训练侧。
@@ -130,7 +130,7 @@ Table: 本文的章节安排
 - 模型打分的账：用 8B 给 15T 打分 $$2.4 \times 10^{23}$$ FLOPs 是训练的 1/3，所以两级——标注只花约 $$7 \times 10^{19}$$。
 - 领域数据靠分类器迭代召回：DeepSeekMath 四轮 14.7B → 120B。
 - 一次配比消融 1.8B × 350B token ≈ 2700 H100 小时，差距常达 3–5 分；预算里预留 1–3% 算力做消融。
-- 抽取约 70 万核·小时 ≫ 去重 ≈ tokenize；存储 60 TB；训练读带宽 9–46 MB/s。
+- 抽取约 347 万核·小时 ≫ 去重 ≈ tokenize；存储 60 TB；训练读带宽 9–46 MB/s。
 
 **常见误解**："去重越彻底越好"——FineWeb 发现跨快照全局去重把被多次转载的高质量内容删成长尾，质量反而下降。另一个："配比表里的 25% 是 25% 的不同数据"——它是重复次数，25% 数学推理意味着有限语料跑 7 个多 epoch。
 
@@ -352,7 +352,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 漏斗刻度：DCLM 240T → 3.8T（1.6%），FineWeb 15T → 5.4T / 1.3T，两支分母不同；(2) 顺序：URL 过滤 → 正文抽取（WARC + trafilatura 远好于 WET）→ 语言识别 → 启发式规则（Gopher / C4）→ 四粒度去重（MinHash 14 × 8 阈值 0.72）→ 模型打分（两级）；(3) 最贵的是抽取（约 70 万核·小时），去重贵在分桶与聚类的 I/O 不在哈希；(4) 每一级的取舍靠消融验证（2700 H100 小时一次）；(5) 训练读带宽只有几十 MB/s，加载器难在掩码、确定性、配比切换。
+   **答案要点**：(1) 漏斗刻度：DCLM 240T → 3.8T（1.6%），FineWeb 15T → 5.4T / 1.3T，两支分母不同；(2) 顺序：URL 过滤 → 正文抽取（WARC + trafilatura 远好于 WET）→ 语言识别 → 启发式规则（Gopher / C4）→ 四粒度去重（MinHash 14 × 8 阈值 0.72）→ 模型打分（两级）；(3) 最贵的是抽取（约 347 万核·小时），去重贵在分桶与聚类的 I/O 不在哈希；(4) 每一级的取舍靠消融验证（2700 H100 小时一次）；(5) 训练读带宽只有几十 MB/s，加载器难在掩码、确定性、配比切换。
    **追问方向**：为什么全局去重更差；模型打分为什么两级；污染检测（8-gram）。
    **好答案与一般答案的区别**：一般答案列步骤；好答案每步给刻度与成本，并说出哪些结论反直觉（全局去重更差、重复是控制分布）。
 
@@ -392,7 +392,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) GPU 小时：$$C = 6ND$$ ÷（峰值 FLOPs × MFU），405B 是 2670 万 H100 小时 @ 40%（实际 3084 万）；(2) 数据侧 CPU：抽取 ≫ 去重 ≈ tokenize，约 70 万核·小时量级，存储 60 TB；(3) 训练读带宽只需 9–46 MB/s；(4) checkpoint：405B 5.7 TB，故障每 3 小时一次，间隔按 $$T_{opt} = \sqrt{2\delta \cdot \text{MTBF}}$$，异步保存到几分钟，写带宽 GB/s 级；(5) spike 回滚与消融预算各留几个百分点；(6) 长上下文阶段 attention 占比 4% → 40%，算力要单独算。
+   **答案要点**：(1) GPU 小时：$$C = 6ND$$ ÷（峰值 FLOPs × MFU），405B 是 2670 万 H100 小时 @ 40%（实际 3084 万）；(2) 数据侧 CPU：抽取 ≫ 去重 ≈ tokenize，约 350 万核·小时量级，存储 60 TB；(3) 训练读带宽只需 9–46 MB/s；(4) checkpoint：405B 5.7 TB，故障每 3 小时一次，间隔按 $$T_{opt} = \sqrt{2\delta \cdot \text{MTBF}}$$，异步保存到几分钟，写带宽 GB/s 级；(5) spike 回滚与消融预算各留几个百分点；(6) 长上下文阶段 attention 占比 4% → 40%，算力要单独算。
    **追问方向**：MFU 取多少、为什么；数据并行副本数决定 batch 下界；异步 checkpoint 怎么做到 $$\delta$$ 很小。
    **好答案与一般答案的区别**：一般答案只算 GPU 小时；好答案把 CPU、存储、带宽、checkpoint 与失败预算一起放上表。
 

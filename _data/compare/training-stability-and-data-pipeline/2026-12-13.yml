@@ -1,0 +1,58 @@
+# 改前 / 改后 for /versions/training-stability-and-data-pipeline/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "torchtitan 的数据位置：按 v0.5.0 重写"
+    old: titan-old.webp
+    new: titan-new.webp
+    what: "原来讲 `StatefulDataLoader` 的快照。现在讲 `GrainDataLoader`：存哪三个键、预取的数据怎么处理、恢复时校验哪三项、改 DP 数为什么直接报错。新增一张迭代器状态图和一段实测输出。"
+    why: "v0.5.0 删掉了 `hf_datasets/` 和 `components/dataloader.py`。「不能换 DP 数」的结论没变，但原因要说清：状态里的下标是本 rank 切片内的。"
+  - title: "流式读取：补上读放大，torchtitan 数据链重写"
+    old: stream-old.webp
+    new: stream-new.webp
+    what: "分开写 `s3://` 与 `msc://` 两种读取器，用 64 张 H100、8B 模型的例子算出 256 MiB 整块读约是需要量的 9.5 万倍。torchtitan 换成 source → 切片 → 混合 → 打包 → 预取的数据链图，并解释多 DP 时为什么必须循环读。"
+    why: "原文只说默认 256 MiB，没说一个样本由多篇打乱的文档拼成、每篇各读一次，读者会以为默认值可以直接用。"
+  - title: "多 epoch 的打乱：改正说法"
+    old: index-old.webp
+    new: index-new.webp
+    what: "原来说每个 epoch 独立打乱、第一遍看完才看第二遍。现在写明：多个 epoch 放在一起打乱，只有最后一个用不到 80% 的 epoch 单独打乱。"
+    why: "核对 `_build_document_index()` 后发现原来的说法不对。"
+  - title: "z-loss 与 QK-norm：torchtitan 已经有了"
+    old: zloss-old.webp
+    new: zloss-new.webp
+    what: "torchtitan 的 `z_loss_weight` 与 `qk_norm` 写进正文和对照表。weight decay 也改成可以按参数名分组。"
+    why: "v0.5.0 加了这些配置，「两个框架都没有输出层 z-loss」不再成立。"
+  - title: "Megatron 的自动跳过：按四环拆开"
+    old: skip-old.webp
+    new: skip-new.webp
+    what: "检测、重跑确认、记录、下次启动跳过各一条；计数器改成 `TrainState`，spiky loss 检查的位置改到 `losses.py`，阈值改成可配置的 `spiky_loss_factor`。"
+    why: "Core 0.21.0 挪了这些代码；原来一整段太长，看不出先后。"
+  - title: "数据等待的处置步骤"
+    old: wait-old.webp
+    new: wait-new.webp
+    what: "torchtitan 没有 worker 进程了，加并行度改成加读线程，预取改成 `num_prefetch_microbatches`；新增一步：查对象存储的读放大。"
+    why: "原来的 `num_workers`、`prefetch_factor` 在 torchtitan v0.5.0 里已经不存在。"
+  - title: "回放校验要验证的组合"
+    old: replay-old.webp
+    new: replay-new.webp
+    what: "改成一张表。删掉「快照间隔没对齐就会失败」，加上「改 seed、权重或打包参数，不报错但序列不同」。"
+    why: "状态跟着交付走，对齐问题没有了；现在最容易出错的是恢复时不校验的那些配置。"
+removed:
+  - item: "`snapshot_every_n_steps` 要与 checkpoint 间隔对齐"
+    status: 删了
+    why: "v0.5.0 没有这个参数，预取深度与 checkpoint 间隔互不影响。"
+  - item: "`HuggingFaceTextDataset` 的三个 token buffer、`ChatDataset` 的 pending 字段"
+    status: 删了
+    why: "类已删除。没用完的 token 不再存进状态，恢复时重读那一篇，见第七章第 4 节。"
+  - item: "`InterleavedDataset` 用 `random.Random(seed).choices()` 随机选来源、保存 RNG 状态"
+    status: 删了
+    why: "换成 `DatasetMixConfig`，确定性交错，没有 RNG 状态，见第六章第 4 节。"
+  - item: "HF datasets 的 streaming 自带 `state_dict()` 与 `set_epoch()`"
+    status: 合并
+    to: "第七章第 1 节"
+    why: "只留 torchtitan 用到的部分：`split_dataset_by_node()` 与窗口打乱。"
+  - item: "torchdata `StatefulDataLoader` 的实测输出"
+    status: 删了
+    why: "torchtitan 不再用 torchdata；换成按 v0.5.0 规则写的小模型的输出。"
+  - item: "EP 开启时走 `_clip_grad_norm_with_ep()`"
+    status: 合并
+    to: "第三章第 1 节"
+    why: "v0.5.0 统一成按 mesh 分组算范数，专家参数不再走单独的函数。"

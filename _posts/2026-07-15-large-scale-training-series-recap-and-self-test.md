@@ -6,7 +6,7 @@ subtitle: "Large-Scale Training Engineering: Series Recap and Final Self-Test"
 tags: [Megatron, DeepSpeed, Distributed Training, AI, AI-Infra]
 catalog: true
 date: 2026-07-15 20:00:00
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 torchtitan v0.3.0（2026-09-02）发布于本文日期之后。
@@ -19,7 +19,7 @@ updated: 2026-12-11
 
 ## 一、总览：系列回答的问题与主线
 
-系列的主张是：**训练引擎围绕状态组织，先算再试**。一个训练任务的全部状态只有四样——参数、梯度、优化器状态、激活；并行策略是决定它们放在哪张卡上，checkpoint 是把其中两样（参数与优化器状态）写到持久存储，容错是在一部分卡消失后重建它们，稳定性是保证它们的数值不跑飞，可观测是让它们的字节数与位置成为指标。每一篇都先给公式、代入 Llama 3 的 8B / 70B / 405B 与 1024 或 16K 张 H100，再到 Megatron Core 0.18.0、DeepSpeed 0.19.2、PyTorch 2.13.0（toy 实测 2.14）与 torchtitan v0.3.0 的源码里把同一个系数找出来。配置不是试出来的，是算出来再用少量实验校准的；checkpoint 间隔不是拍脑袋，是一个平方根；有效训练时间不是运气，是一个五项公式。
+系列的主张是：**训练引擎围绕状态组织，先算再试**。一个训练任务的全部状态只有四样——参数、梯度、优化器状态、激活；并行策略是决定它们放在哪张卡上，checkpoint 是把其中两样（参数与优化器状态）写到持久存储，容错是在一部分卡消失后重建它们，稳定性是保证它们的数值不跑飞，可观测是让它们的字节数与位置成为指标。每一篇都先给公式、代入 Llama 3 的 8B / 70B / 405B 与 1024 或 16K 张 H100，再到 Megatron Core 0.18.0、DeepSpeed 0.19.2、PyTorch 2.13.0（toy 实测 2.14）与 torchtitan v0.3.0 的源码里把同一个系数找出来（《训练稳定性与数据管线》用的是 Megatron Core 0.21.0 与 torchtitan v0.5.0）。配置不是试出来的，是算出来再用少量实验校准的；checkpoint 间隔不是拍脑袋，是一个平方根；有效训练时间不是运气，是一个五项公式。
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
@@ -32,7 +32,7 @@ updated: 2026-12-11
 | [第七篇：千卡配置实战](/thousand-gpu-configuration-and-mfu-tuning.html) | 70B、1024 张 H100、$$s = 8192$$、global batch 4M：TP / PP / DP 各多少？micro-batch？重计算？预期 MFU？只有 32% 时缺的 10 个点在哪？ | 推导顺序 TP → PP → DP → CP<br/>每卡 token 少时选 PP + ZeRO-1 不选 FSDP<br/>MFU 损失拆成七项各自标价，先修配置错误 | 候选 A TP8 / PP4（$$v = 4$$）/ DP32，$$b = 1$$、$$m = 16$$，气泡 4.7%，每卡约 49 GB 不重计算<br/>FSDP128 每卡每 step 175 GB 节点间通信、3.5 s<br/>理论 2.0 s / step，目标 42% ≈ 4.75 s ≈ 88 万 token/s<br/>全量重计算 +33% FLOP 省 94% 激活<br/>FP8 step 时间降 20–25%<br/>缺的 10 个点：配置约 6、硬件约 2、结构约 0.5、管线约 0.5 |
 | [第八篇：分布式 checkpoint](/distributed-checkpoint-format-async-save-and-resharding.html) | 405B、6 TB 状态的 checkpoint 同步写要停几分钟？异步写代价是什么？剩 15 个节点能不能直接加载？ | 磁盘上是"全局张量的一组分片"而不是某个 rank 的内存映像，所以能零通信重分片；$$\delta$$ 从写入时间变成 staging 时间，异步不是优化是必需 | 落盘每参数 14（Megatron）或 12（FSDP2）字节，405B 5.7 TB<br/>单文件 19–95 分钟，分片写每卡 350 MB 秒级<br/>Young 公式 $$\tau_{opt} = \sqrt{2\delta M}$$、最小浪费 $$\sqrt{2\delta/M}$$<br/>$$M \approx 3.1$$ h 时 $$\delta = 10$$ min → 33%、2 s → 1.9%<br/>staging 内存 = 每卡唯一字节 ×（1–2） |
 | [第九篇：容错与弹性](/fault-tolerance-and-elastic-training.html) | 每次故障从发现到恢复要多久？检测、重启、加载、回退各占多少？85% → 95% 最该缩短哪一段？ | 故障是常态：$$M = M_{gpu}/N$$；先 $$\delta$$（同步改异步），再 $$T_d$$（hang 检测 10 分钟 → 1 分钟），再 $$T_r$$（进程重启 → 进程内），$$T_l$$ 最后 | $$G = \dfrac{1 - (T_d + T_r + T_l + \tau/2)/M}{1 + \delta/\tau}$$<br/>Llama 3：16K 卡 54 天 419 次意外中断、$$M \approx 3.1$$ h、单卡约 5 万小时、78% 硬件、58.7% GPU、1.4% SDC、>90% 有效、3 次人工<br/>16K 卡同步 71% → 异步 87% → 压检测与重启 94%<br/>NCCL watchdog 10 min、进程重启 2–5 min |
-| [第十篇：稳定性与数据管线](/training-stability-and-data-pipeline.html) | 第 137,000 步 loss 从 2.1 跳到 4.8——数据、学习率还是精度？哪些信号要事前记、哪些状态要能回放？ | 五种成因各有信号指纹，靠事前记录的原始值归因；处理是回退 + 跳过，前提是 checkpoint 密度与数据管线确定性 | 三种形态（瞬时 / 可恢复 / 发散）× 五种成因（LR / bf16 / logit / 坏数据 / 优化器状态）<br/>max attention logit 单调升过约 100<br/>裁剪阈值 1.0<br/>PaLM 回退约 100 步 + 跳过 200–500 batch，代价约 150–250 步 / 次（均值约 200）<br/>Megatron 位置 = `consumed_train_samples` 可换 DP，torchtitan `StatefulDataLoader` 不可换 |
+| [第十篇：稳定性与数据管线](/training-stability-and-data-pipeline.html) | 第 137,000 步 loss 从 2.1 跳到 4.8——数据、学习率还是精度？哪些信号要事前记、哪些状态要能回放？ | 五种成因各有信号指纹，靠事前记录的原始值归因；处理是回退 + 跳过，前提是 checkpoint 密度与数据管线确定性 | 三种形态（瞬时 / 可恢复 / 发散）× 五种成因（LR / bf16 / logit / 坏数据 / 优化器状态）<br/>max attention logit 单调升过约 100<br/>裁剪阈值 1.0<br/>PaLM 回退约 100 步 + 跳过 200–500 batch，代价约 150–250 步 / 次（均值约 200）<br/>Megatron 位置 = `consumed_train_samples` 可换 DP，torchtitan `GrainDataLoader` 不可换 |
 | [第十一篇：可观测与运维](/long-running-training-observability-and-operations.html) | 凌晨三点 step 时间 12 s → 40 s、没有报错：十分钟内怎么判断是 straggler、数据、通信还是降频？信号在开训前采了吗？ | 三层指标（任务 / 进程 / 硬件）、按 rank 看、以 step 为时钟<br/>"step 是否前进"是 hang 唯一可靠的信号<br/>Flight Recorder 指出哪个 rank 缺席哪次集合通信 | 四个嫌疑各一个决定性指标：Timers minmax / `data_loading(%)` / 通信等待 + IB 计数器 / `SM_CLOCK`<br/>FR 2.13.0 起默认开（buffer 2000、dump on timeout；gloo 的集合通信同样写进这个缓冲），要把 dump 路径接好、缓冲加到 2 万<br/>假设 2.5 美元 / 卡时：1 个 MFU 点 ≈ 30 天任务的 0.71 天 ≈ 4.4 万美元，告警 + runbook 每次事故省约 30 min ≈ 512 GPU 小时 |
 
 Table: 十一篇的核心问题、结论与必记公式
@@ -204,8 +204,8 @@ Table: 本文的章节安排
 - 信号清单：loss avg / max、clip 前的 grad norm、param norm、LR、loss scale、skipped iters、num_zeros、max attention logit、consumed samples、data_loading%——每步记原始值、随 checkpoint 留档、按 rank 可查。
 - 裁剪 $$g \leftarrow g \cdot \min(1, c/(\lVert g \rVert_2 + 10^{-6}))$$，$$c$$ 通常 1.0；clip 后的 grad norm 恒等于阈值、没有信息量。
 - 回退 + 跳过代价约 150–250 步 / 次（均值约 200 步），对 100 万步的任务是 0.02%，一次训练里 20 次 spike 合计不到 0.5%——便宜的是处置，贵的是信号与基础设施。
-- weight decay 例外默认仅 1-D 参数与 bias；Megatron 的 z-loss 只有 MoE 路由的；`qk_clip_threshold` 默认 100。
-- 恢复语义：Megatron 位置 = `consumed_train_samples` 一个整数，可换 DP；torchtitan `StatefulDataLoader` 按 dp_rank 存迭代器状态，不可换 DP；DeepSpeed 仅课程学习有状态。
+- weight decay 例外默认仅 1-D 参数与 bias；输出层 z-loss：torchtitan 有 `z_loss_weight`（默认不加），Megatron 只有 MoE 路由的；`qk_clip_threshold` 默认 100。
+- 恢复语义：Megatron 位置 = `consumed_train_samples` 一个整数，可换 DP；torchtitan `GrainDataLoader` 按 dp_rank 存迭代器状态，换 DP 数直接报错，seed 与混合权重变了却不报错；DeepSpeed 仅课程学习有状态。
 - 数据等待几乎总是并发问题不是带宽问题：看 profiler 空隙 ∩ `__next__`、`data_loading(%)`、队列深度。
 
 **常见误解**："loss spike 是脏数据"——数据只是五种成因之一，两种（bf16、logit 增长）是模型内部数值问题、一种是优化器状态。另一个："换了 DP 度就不能从 checkpoint 恢复数据顺序"——取决于位置的表示：一个样本计数可换，一份迭代器状态不可换。
@@ -258,7 +258,7 @@ Megatron-LM 按模型结构切、DeepSpeed 按优化器状态切、torchtitan �
 | 配置面 | argparse：`--tensor-model-parallel-size`、`recompute_*` 参数族 | 一份 JSON | 返回 `Trainer.Config` 的 Python 函数，TP 由声明式 `ShardingConfig` 描述 | 《千卡配置实战》 |
 | checkpoint 格式 | `ShardedTensor` 手写全局坐标（torch_dist 格式）；优化器分 `dp_reshardable` / `fully_reshardable` | 每 rank 一份 `torch.save`，绑 DP 度，换配置先 `ds_to_universal` | `CheckpointManager` 包 `dcp.async_save` | 《分布式 checkpoint》 |
 | 全局梯度范数在哪个组上归约 | `grad_stats_parallel_group`（分布式优化器时等于整个 world） | `scaled_global_norm` 按参数组算 | DTensor 的 `_NormPartial` 归约后，PP 组再 all-reduce | 《训练稳定性与数据管线》 |
-| 数据位置 | `consumed_train_samples` 一个整数，可换 DP 度 | 仅课程学习有状态 | `StatefulDataLoader` 按 dp_rank 存迭代器状态，不可换 DP 度 | 《训练稳定性与数据管线》 |
+| 数据位置 | `consumed_train_samples` 一个整数，可换 DP 度 | 仅课程学习有状态 | `GrainDataLoader`（v0.5.0）按 dp_rank 存迭代器状态，不可换 DP 度 | 《训练稳定性与数据管线》 |
 | 容错接口 | 与 NVRx 配合，覆盖检测、进程内重启、straggler、SDC、故障注入、预检六件事 | 基本依赖 torchrun | torchft 的集成示范 | 《容错与弹性》 |
 | 可观测入口 | `Timers`（`--timing-log-option max / minmax / all`）与 `StragglerDetector` | `SynchronizedWallClockTimer` 与 monitor 后端 | `MetricsProcessor` 与每 rank 的结构化 JSONL | 《长时训练的可观测与运维》 |
 
@@ -471,7 +471,7 @@ Table: 常见误区与正确说法
    <details markdown="1"><summary>答案</summary>
 
    - [《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)：模型与优化器能直接加载——DCP 的 `.metadata` 只有全局坐标，新的 FSDP 分片与磁盘块算交集、零通信重分片。
-   - [《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)：数据顺序不能——torchtitan 的 `StatefulDataLoader` 按 dp_rank 存迭代器状态，DP 度变了状态对不上（Megatron 的 `consumed_train_samples` 是一个整数，则可以）。
+   - [《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)：数据顺序不能——torchtitan 的 `GrainDataLoader` 按 dp_rank 存迭代器状态，下标是本 rank 切片内的，DP 度变了切片就变，恢复时直接报错（Megatron 的 `consumed_train_samples` 是一个整数，则可以）。
    - [《容错与弹性》](/fault-tolerance-and-elastic-training.html)：替代方案是 torchft 的副本组模型——坏的 DP 副本退出 quorum、其余继续、恢复后从活着的副本拉参数——或者按《千卡配置实战》的推导用同样的卡数换一组能整除的 TP / PP / DP。
 
    </details>
