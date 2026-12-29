@@ -291,7 +291,7 @@ void ThreadPool::run(std::function<void()> func) {
 }
 ```
 
-`lock` 是一个局部变量，函数返回（包括 `TORCH_CHECK` 抛异常）时自动析构、自动解锁——这是[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲过的 RAII 用在锁上。注意 `std::mutex` **不可重入**，同一线程二次 `lock()` 是未定义行为；需要重入用 `std::recursive_mutex`。`c10/cuda/CUDACachingAllocator.cpp` 的设备分配器就用了 `mutable std::recursive_mutex mutex;`，因为它的内部路径会互相调用。
+`lock` 是一个局部变量，函数返回（包括 `TORCH_CHECK` 抛异常）时自动析构、自动解锁——这是[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)讲过的 RAII 用在锁上。注意 `std::mutex` **不可重入**，同一线程二次 `lock()` 是未定义行为；需要重入用 `std::recursive_mutex`。`c10/cuda/CUDACachingAllocator.cpp` 的设备分配器就用了 `mutable std::recursive_mutex mutex;`，因为它的内部路径会互相调用。
 
 > [!NOTE] 与 Java 对照：锁的释放与可重入
 > `lock_guard` 的用法接近 `synchronized (obj) { ... }`，`unique_lock` 接近 `ReentrantLock`（可以中途解锁、可以配条件变量）。释放方式不同：`ReentrantLock` 要手写 `try { ... } finally { lock.unlock(); }`，C++ 由守卫的析构函数完成。可重入性也不同：`synchronized` 和 `ReentrantLock` 都可重入，`std::mutex` 不可重入，一个持锁函数再调到另一个要锁同一个 mutex 的函数是未定义行为（实践中通常表现为死锁）。
@@ -698,7 +698,7 @@ flowchart TB
 
 ### 5. `std::shared_ptr` 的引用计数与构造时的 relaxed 写
 
-`std::shared_ptr` 的控制块维护的也是一个原子计数，只是它把计数放在独立分配的控制块里，`intrusive_ptr` 放在对象内部——[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讨论过这个取舍。两个主流标准库选的内存序并不一样：
+`std::shared_ptr` 的控制块维护的也是一个原子计数，只是它把计数放在独立分配的控制块里，`intrusive_ptr` 放在对象内部——[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)讨论过这个取舍。两个主流标准库选的内存序并不一样：
 
 | 标准库 | +1 | −1 | 源码位置 |
 |---|---|---|---|
@@ -903,7 +903,7 @@ TLS 变量如果需要动态初始化（调构造函数），编译器要在每�
 
 ## 六、守卫模式：RAII 管理的不只是资源，还有"上下文"
 
-[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲 RAII 时，管理的对象是内存、文件句柄、锁——"资源"。本篇要把这个概念推广一步：**任何"进入时设置、退出时恢复"的成对操作，都可以用 RAII 对象的构造/析构来承载**。PyTorch 把这类对象统一叫 guard（守卫）。它们管理的不是资源，而是**线程局部的上下文状态**。
+[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)讲 RAII 时，管理的对象是内存、文件句柄、锁——"资源"。本篇要把这个概念推广一步：**任何"进入时设置、退出时恢复"的成对操作，都可以用 RAII 对象的构造/析构来承载**。PyTorch 把这类对象统一叫 guard（守卫）。它们管理的不是资源，而是**线程局部的上下文状态**。
 
 ### 1. 最简单的守卫：`AutoGradMode` / `NoGradGuard`
 
@@ -927,7 +927,7 @@ struct C10_API AutoGradMode {
 
 结构只有三步：构造函数**先保存旧值**（`prev_mode(GradMode::is_enabled())`，在成员初始化列表里，早于构造函数体），**再设新值**；析构函数**恢复旧值**。这个顺序保证守卫可以嵌套：内层守卫恢复的是外层设定的值，外层恢复的是最初的值，像栈一样对称。
 
-四个 `= delete` 是守卫类的标配。原因：如果允许拷贝，两个守卫对象会在析构时各恢复一次，第二次恢复的值可能是错的；如果允许移动，被移走的那个"空壳"析构时还会恢复一次。[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲过"六大特殊成员函数"，守卫类就是"全部删掉、只留构造和析构"的典型。`c10/core/DeviceGuard.h` 的注释解释了移动为什么也不行：
+四个 `= delete` 是守卫类的标配。原因：如果允许拷贝，两个守卫对象会在析构时各恢复一次，第二次恢复的值可能是错的；如果允许移动，被移走的那个"空壳"析构时还会恢复一次。[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)讲过"六大特殊成员函数"，守卫类就是"全部删掉、只留构造和析构"的典型。`c10/core/DeviceGuard.h` 的注释解释了移动为什么也不行：
 
 ```cpp title="DeviceGuard.h 的注释：为什么不允许移动"
   /// Move is disallowed, as DeviceGuard does not have an uninitialized state,
@@ -2371,7 +2371,7 @@ void add_clamp_kernel(
 
 ## 十三、mini-c10：原子引用计数、`GradMode.h`、`Parallel.h`
 
-本篇给 mini-c10 加三样东西：把[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的 `intrusive_ptr` 引用计数改成原子的；`core/GradMode.h`；`Parallel.h`。然后用两个线程演示 TLS 隔离。以下代码全部用 `clang++ -std=c++17 -Wall -Wextra -pthread` 编译并运行过，也用 `-fsanitize=thread` 跑过一遍无报告。
+本篇给 mini-c10 加三样东西：把[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的 `intrusive_ptr` 引用计数改成原子的；`core/GradMode.h`；`Parallel.h`。然后用两个线程演示 TLS 隔离。以下代码全部用 `clang++ -std=c++17 -Wall -Wextra -pthread` 编译并运行过，也用 `-fsanitize=thread` 跑过一遍无报告。
 
 ### 1. `minic10/util/intrusive_ptr.h`：`refcount_` 改为 `std::atomic<size_t>`
 
@@ -2385,7 +2385,7 @@ void add_clamp_kernel(
 namespace minic10 {
 
 class intrusive_ptr_target {
-  // 《值、引用与所有权》里这里是 size_t refcount_; 本篇改为原子计数。
+  // 《对象与所有权（下）》里这里是 size_t refcount_; 本篇改为原子计数。
   // mutable：const 对象也可以被 intrusive_ptr 持有和释放。
   mutable std::atomic<size_t> refcount_{0};
 
@@ -2491,7 +2491,7 @@ inline bool operator==(const intrusive_ptr<T>& a, const intrusive_ptr<T>& b) noe
 } // namespace minic10
 ```
 
-与[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)版本的差异只有四处：
+与[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)版本的差异只有四处：
 
 1. 字段类型 `size_t` → `std::atomic<size_t>`。
 2. `++refcount_` → `fetch_add(1, relaxed)`。

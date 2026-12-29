@@ -251,7 +251,7 @@ flowchart TB
 
 两个指针的值相同，差别只在类型：解释器按 `PyObject` 只认前两个字段，PyTorch 按 `THPVariable` 才看得到后面的 `cdata`。图里有两个互不相干的计数——头部的 `ob_refcnt` 和 `TensorImpl` 里的 C++ 计数，第六章讲它们怎么联动。
 
-`cdata` 是一个 `at::Tensor`，[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲过它是一个 8 字节的句柄（`intrusive_ptr<TensorImpl>`）。所以一个 `torch.Tensor` Python 对象对 `TensorImpl` 贡献**一个**强引用。`cdata` 什么时候构造、什么时候析构，是第五章的内容。
+`cdata` 是一个 `at::Tensor`，[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)讲过它是一个 8 字节的句柄（`intrusive_ptr<TensorImpl>`）。所以一个 `torch.Tensor` Python 对象对 `TensorImpl` 贡献**一个**强引用。`cdata` 什么时候构造、什么时候析构，是第五章的内容。
 
 ### 2. 引用计数：owned/new reference 与 borrowed reference
 
@@ -328,7 +328,7 @@ class TORCH_PYTHON_API THPPointer {
 };
 ```
 
-它和 `std::unique_ptr` 的形状一模一样：只能移动、析构时释放、`release()` 交出所有权。`python_variable.cpp` 里 `THPVariable_get_names` 的 `THPObjectPtr tuple(PyTuple_New(size)); ... return tuple.release();` 就是"函数内用 RAII 保证异常安全（中途 `throw python_error()` 时自动 `Py_DECREF`），出口处把 new reference 交还给 C API 调用方"的标准写法——和[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里 `intrusive_ptr::release()` 的纪律完全一致。
+它和 `std::unique_ptr` 的形状一模一样：只能移动、析构时释放、`release()` 交出所有权。`python_variable.cpp` 里 `THPVariable_get_names` 的 `THPObjectPtr tuple(PyTuple_New(size)); ... return tuple.release();` 就是"函数内用 RAII 保证异常安全（中途 `throw python_error()` 时自动 `Py_DECREF`），出口处把 new reference 交还给 C API 调用方"的标准写法——和[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)里 `intrusive_ptr::release()` 的纪律完全一致。
 
 > [!NOTE] 与 Java 对照：JNI 的 local / global 引用不等于 borrowed / owned
 > 两边都分"短期拿来用"和"长期持有"两类，但 JNI 的 local reference 是 JVM 登记在册的引用：在 native 方法返回前它一直保证对象存活，返回时由 JVM 统一释放；要跨调用保存则显式 `NewGlobalRef` / `DeleteGlobalRef`。Python 的 borrowed reference 只是一个没有加过计数的裸指针，**不保证对象存活**——持有者一旦放手，指针立刻悬垂；new reference 也没有"函数返回时自动释放"这回事，每一个都要有人 `Py_DECREF`。JNI 这边的代价是 local reference 占用线程的引用表，循环里大量创建时要 `DeleteLocalRef` 或用 `PushLocalFrame` / `PopLocalFrame` 分批释放。
@@ -522,7 +522,7 @@ public:
 };
 ```
 
-这和[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的 `intrusive_ptr`、2.2 节的 `THPPointer` 是同一个模式。从裸 `PyObject*` 构造 `py::object` 时必须说明拿到的是哪种引用：
+这和[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的 `intrusive_ptr`、2.2 节的 `THPPointer` 是同一个模式。从裸 `PyObject*` 构造 `py::object` 时必须说明拿到的是哪种引用：
 
 ```cpp title="reinterpret_borrow 与 reinterpret_steal"
 py::object a = py::reinterpret_borrow<py::object>(p);   // p 是 borrowed：我要 +1
@@ -657,7 +657,7 @@ py::class_<Tensor>(m, "Tensor")
 
 `py::class_<T>` 创建一个新的 Python 类型对象（2.5 节那种 `PyTypeObject`，只是由 pybind11 动态构造），每个实例内部持有一个 **holder**——默认是 `std::unique_ptr<T>`——指向堆上的 C++ 对象。也就是说 pybind11 绑定的类，Python 实例和 C++ 对象是**两块内存**，Python 实例通过 holder 指向 C++ 对象；对比 `THPVariable`，`at::Tensor` 是直接嵌在 Python 对象内存里的。
 
-holder 可以换成 `std::shared_ptr<T>`，也可以换成自定义智能指针。[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)已经引过 `torch/csrc/utils/pybind.h` 的这一行：
+holder 可以换成 `std::shared_ptr<T>`，也可以换成自定义智能指针。[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)已经引过 `torch/csrc/utils/pybind.h` 的这一行：
 
 ```cpp title="PYBIND11_DECLARE_HOLDER_TYPE：让 intrusive_ptr 做 holder"
 PYBIND11_DECLARE_HOLDER_TYPE(T, c10::intrusive_ptr<T>, true)
@@ -863,7 +863,7 @@ sequenceDiagram
   }
 ```
 
-`self->cdata = Variable()` 触发[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里那条析构链（`TensorImpl → StorageImpl → DataPtr → 删除器`），对 mmap 分配的大 tensor 可能是毫秒级的 `munmap`，所以放掉 GIL 再做。
+`self->cdata = Variable()` 触发[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)里那条析构链（`TensorImpl → StorageImpl → DataPtr → 删除器`），对 mmap 分配的大 tensor 可能是毫秒级的 `munmap`，所以放掉 GIL 再做。
 
 pybind11 还提供了声明式写法 `py::call_guard<py::gil_scoped_release>()`：加在 `m.def` 的参数列表里，整个函数体在无 GIL 下运行。`torch/csrc/jit/python/init.cpp` 里多处使用。注意它是在**参数转换完成之后**才释放 GIL——参数转换必须持 GIL。
 
@@ -1098,7 +1098,7 @@ static PyObject* THPVariable_WrapWithType(
 
 **说明**：
 
-- `T&&` 加 `std::forward<T>`：[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里的转发引用。传 `const Tensor&` 进来就拷贝句柄（C++ 计数 +1），传 `Tensor&&` 进来就移动（计数不变）。
+- `T&&` 加 `std::forward<T>`：[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)里的转发引用。传 `const Tensor&` 进来就拷贝句柄（C++ 计数 +1），传 `Tensor&&` 进来就移动（计数不变）。
 - undefined tensor 变成 `None`——`Py_RETURN_NONE` 是 `Py_INCREF(Py_None); return Py_None;`。
 - 先查 `pyobj_slot->load_pyobj()`：**如果这个 `TensorImpl` 已经有 Python 对象，直接 `Py_NewRef` 返回它**。`Py_NewRef(obj)` 等价于 `Py_INCREF(obj); return obj;`——把 slot 里的 borrowed 变成返给调用方的 new reference。这就是"同一个 `TensorImpl` 永远对应同一个 Python 对象"的实现点。
 - 没有就创建：`type->tp_alloc(type, 0)` 让 CPython 分配 `sizeof(THPVariable)` 字节并初始化 `PyObject_HEAD`（计数 = 1），然后 **placement new** 在 `cdata` 那块未初始化的内存上构造一个 `Tensor`。CPython 分配的内存不会调用 C++ 构造函数，必须手工构造。
@@ -1360,14 +1360,14 @@ u.my_tag                          # 期望还是 "hello"
   mutable std::atomic<uint64_t> combined_refcount_;
 ```
 
-`combined_refcount_` 是[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)和[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)讲过的合并计数：低 32 位强计数，高 31 位弱计数，最高位 `kHasPyObject`：
+`combined_refcount_` 是[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)和[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)讲过的合并计数：低 32 位强计数，高 31 位弱计数，最高位 `kHasPyObject`：
 
 ```cpp title="kHasPyObject：combined_refcount_ 的最高位"
 // Indicates whether the object has a PyObject wrapper.
 constexpr uint64_t kHasPyObject = (uint64_t(1) << 63);
 ```
 
-对应的钩子在 `intrusive_ptr` 的 `retain_` 和 `reset_` 里（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)引过，这里只看和 PyObject 有关的分支）：
+对应的钩子在 `intrusive_ptr` 的 `retain_` 和 `reset_` 里（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)引过，这里只看和 PyObject 有关的分支）：
 
 ```cpp title="retain_ 与 reset_ 里 PyObject 联动的分支"
       // retain_ 中：
@@ -1473,7 +1473,7 @@ static int THPVariable_traverse(PyObject* self, visitproc visit, void* arg) {
 ///     visited and cleared as well if they contain any PyObject.
 ```
 
-注释还说明：为了性能不会遍历整个 autograd 图，所以"用户可以制造出无法回收的环"（issue 7343）。这类环的表现是显存不释放，[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)「回答核心问题」一节的四步排查里"autograd 保存"那一项的深层原因之一就在这里。
+注释还说明：为了性能不会遍历整个 autograd 图，所以"用户可以制造出无法回收的环"（issue 7343）。这类环的表现是显存不释放，[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)「`del x` 了，显存为什么没降」一节的四步排查里"autograd 保存"那一项的深层原因之一就在这里。
 
 > [!NOTE] 与 Java 对照：跨边界的环，两边的垃圾回收器都看不穿
 > JVM 的可达性分析能回收 Java 堆内部的任意环，不需要对象配合；但它看不进 C++ 堆。C++ 侧通过 global reference 持有一个 Java 对象时，这个引用就是 GC 根：如果那个 Java 对象又经 `nativeHandle` 持有这个 C++ 对象，这一对就一直活到有人 `DeleteGlobalRef`，JNI 没有让 native 代码"报告自己持有谁"的接口，只能改用 `NewWeakGlobalRef` 或显式释放来打破。CPython 的做法是把这件事交给扩展：`tp_traverse` 报告得对，穿过 C++ 对象的环就能被回收；多报或漏报，换来的是提前释放或泄漏。
@@ -1563,7 +1563,7 @@ struct type_caster<at::Device> {
 };
 ```
 
-`torch.device` 的 C 结构 `THPDevice` 和 `THPVariable` 同一个模式——`PyObject_HEAD` 加一个 `at::Device device` 字段。`load` 就是 2.1 节的前缀 cast 加字段读取。`type_caster()` 构造函数那段注释是一个 C++ 细节：`PYBIND11_TYPE_CASTER` 展开出一个 `at::Device value;` 成员，而 `at::Device` 没有默认构造函数（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)：`= delete` 或根本没提供），所以 caster 自己的默认构造函数必须在初始化列表里给它一个值。`at::ScalarType` 的 caster 同理，`value(at::kFloat)`。
+`torch.device` 的 C 结构 `THPDevice` 和 `THPVariable` 同一个模式——`PyObject_HEAD` 加一个 `at::Device device` 字段。`load` 就是 2.1 节的前缀 cast 加字段读取。`type_caster()` 构造函数那段注释是一个 C++ 细节：`PYBIND11_TYPE_CASTER` 展开出一个 `at::Device value;` 成员，而 `at::Device` 没有默认构造函数（[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)：`= delete` 或根本没提供），所以 caster 自己的默认构造函数必须在初始化列表里给它一个值。`at::ScalarType` 的 caster 同理，`value(at::kFloat)`。
 
 `cast` 用 `THPDevice_New` 每次新建一个 Python 对象；`at::ScalarType` 的 `cast` 则是 `Py_NewRef(torch::getTHPDtype(src))`——`torch.float32` 这些 dtype 对象是全局单例，返回时只需加一个引用。
 
@@ -1769,7 +1769,7 @@ IValue toIValue(py::handle obj, const TypePtr& type, std::optional<int32_t> N) {
   }
 ```
 
-按值接收再 `std::move` 进 payload（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的 sink 参数模式）。`return var;` 里 `var` 是局部变量：C++20 起（P1825，主流编译器也把它当作缺陷修复回溯应用）返回语句会对它做隐式移动，直接搬进 `IValue`；若按 C++17 的旧规则则是拷贝一次（+1）再析构 `var`（-1）。两种情况的净效果相同：这一步结束时 `TensorImpl` 的 C++ 计数是 2。1 → 2 发生在前面的转换 1：`py::cast` 里 caster 执行 `value = THPVariable_Unpack(obj)`，拷贝出这个 `at::Tensor`（随后移进 `var`），这一刻**触发 6.2 节的 1 → 2 钩子，`Py_INCREF(t)`**。`alpha` 那个 `2.0` 走 `toIValue` 的 `FloatType` 分支变成 `IValue(double)`。
+按值接收再 `std::move` 进 payload（[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)的 sink 参数模式）。`return var;` 里 `var` 是局部变量：C++20 起（P1825，主流编译器也把它当作缺陷修复回溯应用）返回语句会对它做隐式移动，直接搬进 `IValue`；若按 C++17 的旧规则则是拷贝一次（+1）再析构 `var`（-1）。两种情况的净效果相同：这一步结束时 `TensorImpl` 的 C++ 计数是 2。1 → 2 发生在前面的转换 1：`py::cast` 里 caster 执行 `value = THPVariable_Unpack(obj)`，拷贝出这个 `at::Tensor`（随后移进 `var`），这一刻**触发 6.2 节的 1 → 2 钩子，`Py_INCREF(t)`**。`alpha` 那个 `2.0` 走 `toIValue` 的 `FloatType` 分支变成 `IValue(double)`。
 
 现在 `stack` 是 `std::vector<IValue>{Tensor, 2.0}`。
 
@@ -2031,7 +2031,7 @@ class Tensor {
 };
 ```
 
-它不再是 `intrusive_ptr<TensorImpl>`——因为 `TensorImpl` 的布局属于不稳定的 C++ ABI——而是一个 `shared_ptr` 包着不透明句柄 `AtenTensorHandle`，删除器调 C 函数 `aoti_torch_delete_tensor_object`。取 `sizes()`、`data_ptr()`、`device()` 都变成一次 C 函数调用。这是[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里 RAII 的又一次应用：用 `shared_ptr` 的自定义删除器把一个 C 句柄变成值语义的 C++ 对象。
+它不再是 `intrusive_ptr<TensorImpl>`——因为 `TensorImpl` 的布局属于不稳定的 C++ ABI——而是一个 `shared_ptr` 包着不透明句柄 `AtenTensorHandle`，删除器调 C 函数 `aoti_torch_delete_tensor_object`。取 `sizes()`、`data_ptr()`、`device()` 都变成一次 C 函数调用。这是[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)里 RAII 的又一次应用：用 `shared_ptr` 的自定义删除器把一个 C 句柄变成值语义的 C++ 对象。
 
 > [!NOTE] 与 Java 对照：JNI 天生就是那层稳定的 C 接口
 > `AtenTensorHandle` 加一组 `aoti_torch_*` 函数，和 `jobject` 加 `JNIEnv` 函数表是同一种设计：调用方只拿不透明句柄，所有访问都经过一张签名不变的 C 函数表，表后面的实现和对象布局可以随版本更换。JVM 从一开始就只给 native 代码这一个入口，所以同一个 JNI 库通常能跨多个 JDK 版本使用；PyTorch 先有的是直接暴露 C++ 类型的 `TORCH_LIBRARY`，stable ABI 是事后在它旁边补的一层，CPython 的 limited API（第十章的 `abi3`）也是同样的补法。
@@ -2464,7 +2464,7 @@ Table: C++ 扩展成功 import 的契约清单
 
 ## 十二、mini-c10：`python/minic10_python.cpp` 与一次 ABI 事故复现
 
-按系列约定，本篇给 mini-c10 加 `python/minic10_python.cpp`：用 pybind11 把[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的 `Tensor`、[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)的 `add`/`mul`、[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)的 `GradMode` 暴露给 Python，并照 `torch/csrc/utils/pybind.h` 的写法给 `Tensor` 写一个自定义 caster。本篇仍是设计骨架：下面的绑定代码假设前面各篇的头文件已存在且接口一致（已知不一致处：《值、引用与所有权》的 `empty` 是三参数形式但只给了声明，《模板与泛型编程》的 `ArrayRef` 没有 pybind11 caster、需要先转 `std::vector`），编译前要先把这些接缝对齐。假设的头文件：`minic10/core/Tensor.h`（`Tensor`、`empty(sizes, dtype, key)`）、`minic10/core/GradMode.h`、`minic10/ops/ops.h`（声明 `Tensor add(const Tensor&, const Tensor&)` 和 `mul`，实现在 `ops/add.cpp`、`ops/mul.cpp`）。
+按系列约定，本篇给 mini-c10 加 `python/minic10_python.cpp`：用 pybind11 把[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的 `Tensor`、[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)的 `add`/`mul`、[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)的 `GradMode` 暴露给 Python，并照 `torch/csrc/utils/pybind.h` 的写法给 `Tensor` 写一个自定义 caster。本篇仍是设计骨架：下面的绑定代码假设前面各篇的头文件已存在且接口一致（已知不一致处：《值、引用与所有权》的 `empty` 是三参数形式但只给了声明，《模板与泛型编程》的 `ArrayRef` 没有 pybind11 caster、需要先转 `std::vector`），编译前要先把这些接缝对齐。假设的头文件：`minic10/core/Tensor.h`（`Tensor`、`empty(sizes, dtype, key)`）、`minic10/core/GradMode.h`、`minic10/ops/ops.h`（声明 `Tensor add(const Tensor&, const Tensor&)` 和 `mul`，实现在 `ops/add.cpp`、`ops/mul.cpp`）。
 
 以下模块在 macOS（Apple clang，venv 里 `pip install pybind11` 装的 pybind11 3.0.1）上**实际编译并运行通过**。
 

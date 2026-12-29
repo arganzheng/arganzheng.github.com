@@ -241,7 +241,7 @@ struct Square : Shape {
 >
 > `@Override` 与 `override` 的作用相同，也都可以省略；省略后签名写错，两边都是静默地多出一个新方法，写上才报错。读 PyTorch 源码时，一个类"没法覆盖某个方法"多半是有意设计成非虚的，不是漏写了 `virtual`。
 
-真实源码里的同一模式，`c10/core/Allocator.h` 的 `Allocator` 接口（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)读过它的所有权部分）：
+真实源码里的同一模式，`c10/core/Allocator.h` 的 `Allocator` 接口（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)读过它的所有权部分）：
 
 ```cpp title="c10::Allocator 接口：虚析构加纯虚 allocate"
 struct C10_API Allocator {
@@ -353,7 +353,7 @@ C++ 里 `delete p` 调用的是 `p` **静态类型**的析构函数——如果 
 
 规则很简单：**只要一个类打算被当作基类通过指针删除，析构函数就必须是 `virtual`**。反过来，有了虚析构，`delete base_ptr` 会先跳到派生类析构，再依次执行基类析构。
 
-[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里 mini-c10 的 `intrusive_ptr_target` 把析构写成 `protected` + `virtual`，真实的 `c10/util/intrusive_ptr.h` 也是：
+[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)里 mini-c10 的 `intrusive_ptr_target` 把析构写成 `protected` + `virtual`，真实的 `c10/util/intrusive_ptr.h` 也是：
 
 ```cpp title="intrusive_ptr_target 的 protected 虚析构"
 class C10_API intrusive_ptr_target {
@@ -383,7 +383,7 @@ struct TORCH_API OperatorKernel : public c10::intrusive_ptr_target {
 
 ### 4. 为什么 `TensorImpl` 有虚函数而 `Tensor` 没有
 
-[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲了 `Tensor` 是句柄、`TensorImpl` 是实体。下面从多态的角度看这个分工。
+[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)讲了 `Tensor` 是句柄、`TensorImpl` 是实体。下面从多态的角度看这个分工。
 
 `at::TensorBase`（`aten/src/ATen/core/TensorBase.h`）和 `at::Tensor`（生成于 `aten/src/ATen/templates/TensorBody.h`）**没有任何虚函数**，析构是 `~TensorBase() noexcept = default;`。原因有三个：
 
@@ -458,7 +458,7 @@ struct TORCH_API NestedTensorImpl : public c10::TensorImpl {
   c10::SymIntArrayRef sym_strides_custom() const override;
 ```
 
-以及 `c10/core/UndefinedTensorImpl.h` 里的 `UndefinedTensorImpl final`（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)「`NullType`：`UndefinedTensorImpl` 作为空值」一节的 Null Object），它覆盖 `strides_custom`、`sym_is_contiguous_custom`、`has_storage` 等，让"未定义 tensor"调 shape 方法时给出明确报错而不是崩溃。
+以及 `c10/core/UndefinedTensorImpl.h` 里的 `UndefinedTensorImpl final`（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)「空的 `Tensor` 指向一个单例」一节的 Null Object），它覆盖 `strides_custom`、`sym_is_contiguous_custom`、`has_storage` 等，让"未定义 tensor"调 shape 方法时给出明确报错而不是崩溃。
 
 另一组重要的虚函数是浅拷贝：
 
@@ -569,7 +569,7 @@ using BoxedKernelFunction = void(const OperatorHandle&, Stack*);   // 注意：�
 BoxedKernelFunction* fn = &my_boxed_kernel;           // 加 * 才是指针
 ```
 
-`c10/core/Allocator.h` 的 `DeleterFnPtr` 在[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里已经见过。`BoxedKernel.h` 里的三个别名都定义成**函数类型**而不是指针类型：
+`c10/core/Allocator.h` 的 `DeleterFnPtr` 在[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)里已经见过。`BoxedKernel.h` 里的三个别名都定义成**函数类型**而不是指针类型：
 
 ```cpp title="BoxedKernel.h 里的三个函数类型别名"
   using InternalBoxedKernelFunction =
@@ -738,7 +738,7 @@ struct C10_API InefficientStdFunctionContext {
 };
 ```
 
-[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲过 `DataPtr` 的删除器是裸函数指针 `DeleterFnPtr`，因为每个 tensor 都有一个 `DataPtr`，不能为它多做一次堆分配。只有 `torch.from_blob` 这类用户传任意闭包做删除器的接口，才退回到 `std::function`，并且把它包进一个显式命名为 "Inefficient" 的上下文对象里。
+[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)讲过 `DataPtr` 的删除器是裸函数指针 `DeleterFnPtr`，因为每个 tensor 都有一个 `DataPtr`，不能为它多做一次堆分配。只有 `torch.from_blob` 这类用户传任意闭包做删除器的接口，才退回到 `std::function`，并且把它包进一个显式命名为 "Inefficient" 的上下文对象里。
 
 > [!NOTE] 与 Java 对照：std::function 与函数式接口
 > `std::function<R(Args...)>` 是 Java 函数式接口（`Runnable`、`Function<T,R>`）最直接的对应物：Java 的 lambda 求值得到一个接口实例（捕获了变量的一般要新建对象，除非被 JIT 的逃逸分析消除），调用是接口调用；`std::function` 的堆分配加间接调用大致就是这个代价模型。差别在于 Java 只有这一种模型，而 C++ 还有下面两节便宜得多的选项，所以在热路径上用 `std::function` 会被 reviewer 打回。
@@ -1593,7 +1593,7 @@ payload 是一个嵌套 union（类定义末尾）：
 - union 的所有成员共享同一块内存，同一时刻只有一个"活着"。哪个活着由 union 自己不知道——这就是 `tag` 存在的理由。
 - C++11 之后 union 可以有**非平凡成员**（这里的 `at::Tensor`，它有析构函数），代价是编译器不再自动生成 union 的构造、拷贝、析构，全部要手写。`~Payload() {}` 故意为空，因为它不知道该不该调 `~Tensor()`；这个决定由 `IValue::destroy()` 按 tag 做。
 - 内层 `TriviallyCopyablePayload` 全是平凡类型，可以按位拷贝。外层只多一个 `as_tensor`。这样"非 Tensor 的拷贝"不用 switch tag，直接 `payload.u = rhs.payload.u`。
-- 所有引用计数类型（`String`、`Tuple`、`GenericList`……）都存成 `intrusive_ptr_target*` 裸指针，用[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲的 `release()`/`reclaim()` 手工管理计数。`Tensor` 单独作为一个成员，是因为它内部就是一个 `intrusive_ptr<TensorImpl, UndefinedTensorImpl>`，和 `as_intrusive_ptr` 布局相同——注释说的 "generate the same code" 就是这个意思。
+- 所有引用计数类型（`String`、`Tuple`、`GenericList`……）都存成 `intrusive_ptr_target*` 裸指针，用[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)讲的 `release()`/`reclaim()` 手工管理计数。`Tensor` 单独作为一个成员，是因为它内部就是一个 `intrusive_ptr<TensorImpl, UndefinedTensorImpl>`，和 `as_intrusive_ptr` 布局相同——注释说的 "generate the same code" 就是这个意思。
 
 一个 `IValue` 是 16 字节：8 字节 payload、4 字节 tag、4 字节对齐填充。没有堆分配（除非装的类型本身在堆上）。
 
@@ -1688,7 +1688,7 @@ inline at::Tensor& IValue::toTensor() & {
   }
 ```
 
-不管装的是 `Tensor` 还是其他 `intrusive_ptr` 类型，都取出裸指针、`reclaim` 成一个临时 `intrusive_ptr`、让临时对象析构去减计数。这就是[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲 `reclaim` 时说的"接回所有权"。`isIntrusivePtr()` 是从 tag 查一个编译期算好的位图。
+不管装的是 `Tensor` 还是其他 `intrusive_ptr` 类型，都取出裸指针、`reclaim` 成一个临时 `intrusive_ptr`、让临时对象析构去减计数。这就是[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)讲 `reclaim` 时说的"接回所有权"。`isIntrusivePtr()` 是从 tag 查一个编译期算好的位图。
 
 > [!NOTE] 与 Java 对照：instanceof / 强转与 isX() / toX()
 > 用法上一一对应：`isTensor()` 相当于 `instanceof`，`toTensor()` 相当于向下转型，失败时一个抛 `c10::Error`，一个抛 `ClassCastException`。实现不同：`instanceof` 要看对象的类和它的继承层次，`isX()` 只比较 `IValue` 自己带的那个整数 tag；`toX()` 也不做任何转换，tag 不符就是错。
@@ -1875,9 +1875,9 @@ void torchCheckFail(
 
 写 C++ 异常代码要记住的几条：
 
-1. **没有 checked exception**。函数签名不声明会抛什么，编译器不检查。`noexcept` 是唯一的标注，意思是"保证不抛"——如果抛了，程序直接 `std::terminate`。析构函数默认是 `noexcept`（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲过 `~TensorBase() noexcept`），所以析构里不要做会抛的事。
+1. **没有 checked exception**。函数签名不声明会抛什么，编译器不检查。`noexcept` 是唯一的标注，意思是"保证不抛"——如果抛了，程序直接 `std::terminate`。析构函数默认是 `noexcept`（[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)讲过 `~TensorBase() noexcept`），所以析构里不要做会抛的事。
 2. **按 `const&` 捕获**。`catch (const c10::Error& e)`，不要按值（会切片，丢掉派生类信息）。
-3. **异常与 RAII 配合是 C++ 错误处理的全部**。没有 `finally`；栈展开时所有局部对象按逆序析构，锁释放、引用计数递减、设备守卫恢复全在析构里发生（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的「异常安全是 RAII 的副产品」一节、[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)的守卫模式一章）。
+3. **异常与 RAII 配合是 C++ 错误处理的全部**。没有 `finally`；栈展开时所有局部对象按逆序析构，锁释放、引用计数递减、设备守卫恢复全在析构里发生（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的「离开作用域就释放」一节、[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)的守卫模式一章）。
 4. **异常不能穿过 C 边界**。通过函数指针回调进 C 代码（比如 CUDA runtime、Python C API）的 C++ 函数，如果向外抛异常，行为是未定义的。这是 8.4 节那些宏存在的原因。
 5. **异常穿过 `.so` 边界需要 ABI 一致**。`libtorch_cpu.so` 抛的 `c10::Error` 要被扩展 `.so` 里的 `catch (const c10::Error&)` 接住，两边对 `c10::Error` 的布局、RTTI、异常处理表的理解必须一致——编译器版本或 `_GLIBCXX_USE_CXX11_ABI` 不同就可能接不住。[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲 ABI 时会回到这里。
 
@@ -2356,7 +2356,7 @@ flowchart TD
 
 ## 十、mini-c10：`DispatchKey`、`KernelFunction`、`OperatorEntry`、`Dispatcher`
 
-按系列约定，本篇实现 `minic10/core/DispatchKey.h`、`minic10/dispatch/KernelFunction.h`、`minic10/dispatch/OperatorEntry.h`、`minic10/dispatch/Dispatcher.h`，给 `add`/`mul` 加 Meta 后端，并把算子入口改成走 Dispatcher。**说明**：mini-c10 是一套**设计骨架**——每篇给出当篇新增的头文件与关键实现，用来对照真实 c10 的结构；各篇之间的接口（`empty_meta` 的参数形式、`IValue` 支持的类型、后续篇引用的 `Dispatcher.cpp` / `RegisterSchema.cpp`）没有在一个统一的仓库里做过整体编译与测试，读者若要真跑起来需要自己把接缝补齐；本篇的 `IValue` 也只装 `Tensor` / `int64_t` / `double` / `bool` 四种。boxed 路径需要一个 `IValue`，本篇额外加一个 `minic10/dispatch/IValue.h`（对应真实源码的 `ivalue.h`，布局表里没有列它，是本篇新增的最小文件）；算子的公开声明放在 `minic10/ops/ops.h`。[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的 `intrusive_ptr.h`、`Allocator.h`、`StorageImpl.h`、`TensorImpl.h`、`Tensor.h` 原样复用，[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)的 `MINI_DISPATCH_FLOATING_TYPES` 按约定用一个最小版本。所有代码用 `clang++ -std=c++17 -Wall -Wextra` 编译验证过，并在 `-fsanitize=address,undefined` 下运行无报告。
+按系列约定，本篇实现 `minic10/core/DispatchKey.h`、`minic10/dispatch/KernelFunction.h`、`minic10/dispatch/OperatorEntry.h`、`minic10/dispatch/Dispatcher.h`，给 `add`/`mul` 加 Meta 后端，并把算子入口改成走 Dispatcher。**说明**：mini-c10 是一套**设计骨架**——每篇给出当篇新增的头文件与关键实现，用来对照真实 c10 的结构；各篇之间的接口（`empty_meta` 的参数形式、`IValue` 支持的类型、后续篇引用的 `Dispatcher.cpp` / `RegisterSchema.cpp`）没有在一个统一的仓库里做过整体编译与测试，读者若要真跑起来需要自己把接缝补齐；本篇的 `IValue` 也只装 `Tensor` / `int64_t` / `double` / `bool` 四种。boxed 路径需要一个 `IValue`，本篇额外加一个 `minic10/dispatch/IValue.h`（对应真实源码的 `ivalue.h`，布局表里没有列它，是本篇新增的最小文件）；算子的公开声明放在 `minic10/ops/ops.h`。[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的 `intrusive_ptr.h`、`Allocator.h`、`StorageImpl.h`、`TensorImpl.h`、`Tensor.h` 原样复用，[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)的 `MINI_DISPATCH_FLOATING_TYPES` 按约定用一个最小版本。所有代码用 `clang++ -std=c++17 -Wall -Wextra` 编译验证过，并在 `-fsanitize=address,undefined` 下运行无报告。
 
 注册暂时由 `main` 手工调用 `register_add_kernels()` / `register_mul_kernels()` 完成，[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)改成静态自注册。
 
@@ -2805,7 +2805,7 @@ Table: mini-c10 的 KernelFunction 与 PyTorch 的对应
 **说明**：
 
 - `template <auto Func>` 是 C++17 的"自动推导类型的非类型模板参数"，`makeFromUnboxedFunction<&add_cpu>()` 里 `Func` 的类型是 `Tensor(*)(const Tensor&, const Tensor&)`，值是函数地址——比 `TORCH_FN` 少一层宏，但要求 C++17。
-- `intrusive_ptr<OperatorKernel>::reclaim(functor.release())` 把派生类 `intrusive_ptr` 转成基类 `intrusive_ptr`（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里 mini-c10 的 `intrusive_ptr` 没有转换构造函数，真实的 `c10::intrusive_ptr` 有）。
+- `intrusive_ptr<OperatorKernel>::reclaim(functor.release())` 把派生类 `intrusive_ptr` 转成基类 `intrusive_ptr`（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)里 mini-c10 的 `intrusive_ptr` 没有转换构造函数，真实的 `c10::intrusive_ptr` 有）。
 - `(stack.emplace_back(std::forward<Args>(args)), ...)` 是 C++17 折叠表达式，对参数包里每个参数执行一次逗号左边的表达式。
 
 ### 4. `dispatch/OperatorEntry.h`
@@ -3240,7 +3240,7 @@ int main() {
 }
 ```
 
-编译运行（为了输出简洁，把[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的 `Allocator.h`/`StorageImpl.h`/`TensorImpl.h` 里的调试 `printf` 注释掉了）：
+编译运行（为了输出简洁，把[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的 `Allocator.h`/`StorageImpl.h`/`TensorImpl.h` 里的调试 `printf` 注释掉了）：
 
 ```bash title="编译运行 demo"
 clang++ -std=c++17 -Wall -Wextra -I. main.cpp minic10/ops/add.cpp minic10/ops/mul.cpp -o demo && ./demo

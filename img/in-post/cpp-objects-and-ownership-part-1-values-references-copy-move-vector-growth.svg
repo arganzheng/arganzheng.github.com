@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 192" width="760" height="192" role="img" aria-labelledby="t d">
+<title id="t">vector 扩容之后，指向旧元素的指针悬垂</title>
+<desc id="d">扩容前 first 指向容量为 3 的旧内存；push_back 第 4 个元素时换到更大的内存，旧内存释放，first 仍指着旧地址</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.r{fill:#c62828;font-weight:700}</style></defs>
+<rect width="760" height="192" fill="#fff" />
+<text class="sub" x="12" y="26">push_back 之前</text>
+<text class="sub" x="396" y="26">push_back(4) 之后</text>
+<text class="mono" x="12" y="75">first</text>
+<rect x="100" y="54" width="52" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="126.0" y="74.96" text-anchor="middle">1</text>
+<rect x="152" y="54" width="52" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="178.0" y="74.96" text-anchor="middle">2</text>
+<rect x="204" y="54" width="52" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="230.0" y="74.96" text-anchor="middle">3</text>
+<path class="arr" d="M56,71 L100,71" marker-end="url(#ar)" />
+<text class="tick" x="100" y="108">容量 3，已经放满</text>
+<rect x="484" y="54" width="52" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="510.0" y="74.96" text-anchor="middle">1</text>
+<rect x="536" y="54" width="52" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="562.0" y="74.96" text-anchor="middle">2</text>
+<rect x="588" y="54" width="52" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="614.0" y="74.96" text-anchor="middle">3</text>
+<text class="mono" x="396" y="75">first</text>
+<path class="arr" d="M440,71 L484,71" marker-end="url(#ar)" />
+<text class="cellt r" x="652" y="75">已释放，悬垂</text>
+<rect x="484" y="122" width="44" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="506.0" y="142.96" text-anchor="middle">1</text>
+<rect x="528" y="122" width="44" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="550.0" y="142.96" text-anchor="middle">2</text>
+<rect x="572" y="122" width="44" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="594.0" y="142.96" text-anchor="middle">3</text>
+<rect x="616" y="122" width="44" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="638.0" y="142.96" text-anchor="middle">4</text>
+<rect x="660" y="122" width="44" height="34" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="704" y="122" width="44" height="34" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="396" y="143">v 的数据</text>
+<text class="tick" x="484" y="176">换到一块更大的内存</text>
+</svg>

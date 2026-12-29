@@ -1131,7 +1131,7 @@ CUDA kernel 的"launch 前"是 host 侧最后一个 C++ 函数——kernel 名�
 $1 = (const at::Tensor &) @0x7ffb118a9c88: {impl_ = {target_ = 0x55629b5cd330}}
 ```
 
-[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲过原因——`Tensor` 是句柄，唯一的成员是 `intrusive_ptr<TensorImpl>`；数据在 `TensorImpl` → `StorageImpl` → `DataPtr` 三层之外。要手工看，得 `p *self.impl_.target_`，再 `p *(float*)self.impl_.target_->storage_.storage_impl_.target_->data_ptr_.ptr_.data_`，还要自己算 stride。PyTorch 的解决方案是 `tools/gdb/pytorch-gdb.py`：一个 gdb Python 扩展，添加三条命令。`CONTRIBUTING.md` 的示例：
+[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)讲过原因——`Tensor` 是句柄，唯一的成员是 `intrusive_ptr<TensorImpl>`；数据在 `TensorImpl` → `StorageImpl` → `DataPtr` 三层之外。要手工看，得 `p *self.impl_.target_`，再 `p *(float*)self.impl_.target_->storage_.storage_impl_.target_->data_ptr_.ptr_.data_`，还要自己算 stride。PyTorch 的解决方案是 `tools/gdb/pytorch-gdb.py`：一个 gdb Python 扩展，添加三条命令。`CONTRIBUTING.md` 的示例：
 
 ```text title="CONTRIBUTING.md 示例：torch-tensor-repr 打印 Tensor 内容"
 (gdb) # the default repr of 'this' is not very useful
@@ -1212,7 +1212,7 @@ Breakpoint 1: where = demo_o2`minic10::(anonymous namespace)::add_cpu(minic10::T
 
 1. **断点落在了内联函数里**：`+ 40 [inlined] intrusive_ptr<TensorImpl>::operator->() const at intrusive_ptr.h:55`。函数入口后的第一条"有源码行"的指令属于被内联进来的 `operator->`，而不是 `add_cpu` 自己的语句。回溯里会显示 `[inlined]` 帧，但你不能在它里面 `finish`。
 2. **参数只在很短的地址范围内可见**：`a` 的位置是寄存器 `W0`，有效范围 `[0xb8c, 0xbd8)`——76 个字节的指令之后，寄存器被复用，`a` 就变成 `<optimized out>`。`b` 更短。
-3. **局部变量 `out` 没有位置**：`location = <empty>`。编译器把 `out` 直接构造在返回值的位置上（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的 RVO），没有一个"叫 out 的栈槽"，调试器无从显示。
+3. **局部变量 `out` 没有位置**：`location = <empty>`。编译器把 `out` 直接构造在返回值的位置上（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的 RVO），没有一个"叫 out 的栈槽"，调试器无从显示。
 
 同一份源码，同一个调试器，唯一的差别是 `-O0` 还是 `-O2`。这就是[系列总纲](/cpp-for-ai-infra.html)那句"JVM 的调试器无需关心优化级别，C++ 在 `-O2` 下变量可能被优化掉、栈帧可能被内联，Debug 构建是必需的"的具体含义。折中方案是 `-Og`（PyTorch 在 aarch64 GCC 的 Debug 构建里用它，为了绕开一个编译器内部错误）或者 3.4 节的"只给几个文件加 `-g` 并去掉优化"。
 
@@ -1324,7 +1324,7 @@ void kernel(...) {
 
 ### 4. 没崩但不对：use-after-free 与越界
 
-这是最难的一类，因为**症状与原因不在同一处**。典型场景（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)反复强调的）：
+这是最难的一类，因为**症状与原因不在同一处**。典型场景（[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)反复强调的）：
 
 ```cpp title="use-after-free 的典型三行"
 const float* p = t.data_ptr<float>();   // 借了裸指针
@@ -1428,7 +1428,7 @@ previously allocated by thread T0 here:
 SUMMARY: AddressSanitizer: heap-use-after-free uaf.cpp:12 in main
 ```
 
-三张栈，正好是排查 use-after-free 需要的全部信息：**在哪里访问的**（`main uaf.cpp:12`）、**谁释放的**（`~TensorImpl` → `~StorageImpl` → `free`，[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲的 RAII 析构链一层不差地出现在栈里）、**谁分配的**（`empty` → `CPUAllocator::allocate` → `malloc`）。把 mini-c10 换成真实的 PyTorch，这三张栈就变成 `at::empty` → `c10::alloc_cpu` 和 `~TensorImpl` → `~StorageImpl` → `c10::free_cpu`，读法完全一样。
+三张栈，正好是排查 use-after-free 需要的全部信息：**在哪里访问的**（`main uaf.cpp:12`）、**谁释放的**（`~TensorImpl` → `~StorageImpl` → `free`，[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)讲的 RAII 析构链一层不差地出现在栈里）、**谁分配的**（`empty` → `CPUAllocator::allocate` → `malloc`）。把 mini-c10 换成真实的 PyTorch，这三张栈就变成 `at::empty` → `c10::alloc_cpu` 和 `~TensorImpl` → `~StorageImpl` → `c10::free_cpu`，读法完全一样。
 
 UBSan 的报告更简短。一个 `numel` 计算里的有符号溢出：
 
@@ -1597,7 +1597,7 @@ flowchart TB
 
 Table: 一个 C++ 改动各阶段应跑的工具
 
-ASan 不是"有空再跑"的东西。从[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)到[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲过的每一个所有权、生命周期、引用计数、GIL 边界的问题，最终都以 ASan 报告的形式被发现——如果你跑了的话。
+ASan 不是"有空再跑"的东西。从[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)到[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲过的每一个所有权、生命周期、引用计数、GIL 边界的问题，最终都以 ASan 报告的形式被发现——如果你跑了的话。
 
 ## 九、gtest：C++ 测试的组织方式
 
@@ -1744,7 +1744,7 @@ PyTorch 的测试绝大部分是 Python（`test/` 下几百个 `test_*.py`，用
 **用 C++ 测的：**
 
 - **没有 Python 接口的东西。** `intrusive_ptr`、`SmallVector`、`ArrayRef`、`DispatchKeySet`、`c10::Error`、allocator、`TensorIterator` 的内部——这些类型 Python 看不到。
-- **只在 C++ 层才能触发的行为。** 移动语义（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)：`std::move` 之后原对象是否 `undefined`）、异常安全、`const` 正确性、模板实例化能不能编过——这些是 C++ 语言层面的契约，Python 测试无法表达。`c10/test/util/intrusive_ptr_test.cpp` 里三百多个测试几乎全是这类（第十二章读它）。
+- **只在 C++ 层才能触发的行为。** 移动语义（[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)：`std::move` 之后原对象是否 `undefined`）、异常安全、`const` 正确性、模板实例化能不能编过——这些是 C++ 语言层面的契约，Python 测试无法表达。`c10/test/util/intrusive_ptr_test.cpp` 里三百多个测试几乎全是这类（第十二章读它）。
 - **C++ 前端 API 本身。** `test/cpp/api` 测 `torch::nn::Linear` 之类的 C++ API——它们的用户就是 C++ 程序。
 - **编译期断言。** `static_assert(std::is_same_v<SomeClass, intrusive_ptr<SomeClass>::element_type>)`——测试文件里的 `static_assert` 在编译时检查，运行时什么都不做，但编不过就是测试失败。
 
@@ -1921,10 +1921,10 @@ CheckOptions:
 
 `Checks` 的写法是"开一整组，再关掉不适用的"。每一组对应本系列的一些主题：
 
-- **`bugprone-*`**：真正的 bug 模式。`bugprone-use-after-move`（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)：`std::move` 之后不能再用）、`bugprone-dangling-handle`（[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)：`ArrayRef`/`string_view` 指向了临时对象）、`bugprone-unchecked-optional-access`（文件头注释专门提到它，"can cause clang-tidy to hang randomly"）。关掉的 `bugprone-macro-parentheses`（宏参数要加括号——PyTorch 的宏太多，很多故意不加）、`bugprone-easily-swappable-parameters`（相邻同类型参数容易传反——`add(a, b)` 这类算子签名到处都是）。
-- **`cppcoreguidelines-*`**：C++ Core Guidelines。关掉的一长串 `pro-type-*`/`pro-bounds-*` 是"禁止裸指针算术、禁止 `reinterpret_cast`、禁止 C 风格数组"——对写 kernel 的代码库不现实（`data_ptr<scalar_t>()[i]` 就是指针算术）。保留的 `cppcoreguidelines-special-member-functions`（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的 Rule of Five：定义了析构就该考虑拷贝/移动）加了两个宽松选项：只有析构函数（`AllowSoleDefaultDtor`）或拷贝/移动被隐式删除（`AllowImplicitlyDeletedCopyOrMove`）时不报。
+- **`bugprone-*`**：真正的 bug 模式。`bugprone-use-after-move`（[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)：`std::move` 之后不能再用）、`bugprone-dangling-handle`（[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)：`ArrayRef`/`string_view` 指向了临时对象）、`bugprone-unchecked-optional-access`（文件头注释专门提到它，"can cause clang-tidy to hang randomly"）。关掉的 `bugprone-macro-parentheses`（宏参数要加括号——PyTorch 的宏太多，很多故意不加）、`bugprone-easily-swappable-parameters`（相邻同类型参数容易传反——`add(a, b)` 这类算子签名到处都是）。
+- **`cppcoreguidelines-*`**：C++ Core Guidelines。关掉的一长串 `pro-type-*`/`pro-bounds-*` 是"禁止裸指针算术、禁止 `reinterpret_cast`、禁止 C 风格数组"——对写 kernel 的代码库不现实（`data_ptr<scalar_t>()[i]` 就是指针算术）。保留的 `cppcoreguidelines-special-member-functions`（[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)的 Rule of Five：定义了析构就该考虑拷贝/移动）加了两个宽松选项：只有析构函数（`AllowSoleDefaultDtor`）或拷贝/移动被隐式删除（`AllowImplicitlyDeletedCopyOrMove`）时不报。
 - **`modernize-*`**：用 C++11/14/17 的写法替代老写法：`nullptr`、`override`、`using` 别名、`emplace_back`、`= default`。关掉 `modernize-use-auto` 和 `modernize-use-trailing-return-type`（风格选择，PyTorch 不强制 `auto`）。
-- **`performance-*`**：不必要的拷贝（`performance-unnecessary-value-param`：按值传了一个大对象但没有移动它——[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的传参规则）、循环里的隐式拷贝（`performance-for-range-copy`：`for (auto x : vec)` 应该是 `const auto&`）、`performance-inefficient-vector-operation`（循环 `push_back` 前没 `reserve`）。
+- **`performance-*`**：不必要的拷贝（`performance-unnecessary-value-param`：按值传了一个大对象但没有移动它——[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)的传参规则）、循环里的隐式拷贝（`performance-for-range-copy`：`for (auto x : vec)` 应该是 `const auto&`）、`performance-inefficient-vector-operation`（循环 `push_back` 前没 `reserve`）。
 - **`readability-*`**：只开了少数几条，不用整组——可读性规则最主观。
 - **`clang-analyzer-*`**：Clang Static Analyzer 的路径敏感分析——空指针解引用、用后释放、死存储。开头 `Module.cpp` 那段代码里的 `NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)` 就是在压制这一组的一条：分析器认为 `x[0]` 读的是未初始化的栈数组（确实是，那是故意的）。
 
@@ -2123,7 +2123,7 @@ Table: 版本不匹配的典型症状
 
 ### 1. `c10/test/util/intrusive_ptr_test.cpp`：一个 C++ 测试文件的解剖
 
-这个文件 3500 多行、325 个 `TEST`，测的是[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的主角 `c10::intrusive_ptr`。它是学习"C++ 测试该测什么"的最好样本，因为被测对象没有任何业务逻辑——全部是语言层面的契约。
+这个文件 3500 多行、325 个 `TEST`，测的是[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的主角 `c10::intrusive_ptr`。它是学习"C++ 测试该测什么"的最好样本，因为被测对象没有任何业务逻辑——全部是语言层面的契约。
 
 **文件头**：
 
@@ -2154,7 +2154,7 @@ using c10::weak_intrusive_ptr;
 // NOLINTBEGIN(clang-analyzer-cplusplus*)
 ```
 
-第一行 include 被测头文件，**在 gtest 之前**——[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)讲的"头文件自包含"检查：如果 `intrusive_ptr.h` 漏了某个 include，靠 gtest 的头文件碰巧带进来会掩盖问题。接下来是一组关掉警告的 `#pragma`：测试要故意做 `a = std::move(a)`（self-move）、`a = a`（self-assign）这类正常代码不该写、编译器会警告的事——因为 `intrusive_ptr` 的赋值运算符**必须**在这些情况下正确（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里 copy-and-swap 的理由）。`-Wpragmas`/`-Wunknown-warning-option` 是为了"关掉一个可能不存在的警告"本身不产生警告——gcc 和 clang 的警告名不完全一样。最后 `NOLINTBEGIN` 关掉 clang-tidy 的静态分析器：它会对 use-after-move 之类的测试报错。这一段是 4.2 节 `-Werror` 策略和 10.3 节 `NOLINT` 机制在一个文件里的交汇。
+第一行 include 被测头文件，**在 gtest 之前**——[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)讲的"头文件自包含"检查：如果 `intrusive_ptr.h` 漏了某个 include，靠 gtest 的头文件碰巧带进来会掩盖问题。接下来是一组关掉警告的 `#pragma`：测试要故意做 `a = std::move(a)`（self-move）、`a = a`（self-assign）这类正常代码不该写、编译器会警告的事——因为 `intrusive_ptr` 的赋值运算符**必须**在这些情况下正确（[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)里 copy-and-swap 的理由）。`-Wpragmas`/`-Wunknown-warning-option` 是为了"关掉一个可能不存在的警告"本身不产生警告——gcc 和 clang 的警告名不完全一样。最后 `NOLINTBEGIN` 关掉 clang-tidy 的静态分析器：它会对 use-after-move 之类的测试报错。这一段是 4.2 节 `-Werror` 策略和 10.3 节 `NOLINT` 机制在一个文件里的交汇。
 
 **测试夹具：几个最小的类**：
 
@@ -2199,7 +2199,7 @@ class DestructableMock : public intrusive_ptr_target {
 } // namespace
 ```
 
-匿名命名空间（[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)：内部链接，不污染别的测试文件）。`DestructableMock` 是这个文件最重要的工具：它通过两个 `bool*` 把"析构发生了没有"写回测试函数的栈变量——C++ 没有 GC，析构时机是确定的，所以可以精确断言"这一行之前没析构，这一行之后析构了"。`release_resources()` 是 `intrusive_ptr_target` 的虚函数，[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲过 `weak_intrusive_ptr` 场景下强引用归零但对象还不能 `delete` 时用它提前释放资源。
+匿名命名空间（[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)：内部链接，不污染别的测试文件）。`DestructableMock` 是这个文件最重要的工具：它通过两个 `bool*` 把"析构发生了没有"写回测试函数的栈变量——C++ 没有 GC，析构时机是确定的，所以可以精确断言"这一行之前没析构，这一行之后析构了"。`release_resources()` 是 `intrusive_ptr_target` 的虚函数，[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)讲过 `weak_intrusive_ptr` 场景下强引用归零但对象还不能 `delete` 时用它提前释放资源。
 
 > [!NOTE] 与 Java 对照：析构时机可以写进断言
 > Java 对象何时被回收由 GC 决定，测试里无法断言"这一行之后对象已被回收"——弱引用加 `System.gc()` 只是尽力而为。C++ 的析构发生在确定的位置（作用域结束、最后一个强引用释放），所以 `DestructableMock` 能逐行断言。
@@ -2246,7 +2246,7 @@ TEST(
 
 `given_when_then` 命名，**每个测试一条断言**——"移动赋值后新指针指向原对象"和"移动赋值后旧指针失效"是两个测试。粒度细到这种程度的好处是失败时测试名就是 bug 描述。注意第三个：`obj1 = std::move(obj1)` 自我移动赋值——标准库对此不做保证，但 `intrusive_ptr` 保证了（因为 copy-and-swap），这个测试锁定了这个保证。`NOLINTNEXTLINE(bugprone-use-after-move)` 精确地压制了 10.3 节那条检查。
 
-**引用计数与析构时序**（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)「验证释放时序」一节里 mini-c10 手工打印的那些事，这里变成了断言）：
+**引用计数与析构时序**（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)「逐行运行」一节里 mini-c10 手工打印的那些事，这里变成了断言）：
 
 ```cpp title="引用计数与析构时序的断言"
 TEST(IntrusivePtrTest, givenNewPtr_thenHasUseCount1) {
@@ -2268,7 +2268,7 @@ TEST(IntrusivePtrTest, givenPtr_whenDestructed_thenDestructsObject) {
 }
 ```
 
-**`release`/`reclaim` 的所有权转移**（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)「与裸指针互转：`release`、`reclaim` 及其变体」一节；[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)的 Python 绑定依赖它）：
+**`release`/`reclaim` 的所有权转移**（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)「`release()` 与 `reclaim()`：把引用交给裸指针」一节；[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)的 Python 绑定依赖它）：
 
 ```cpp title="release/reclaim 所有权转移的测试"
 TEST(
@@ -2317,7 +2317,7 @@ TEST(IntrusivePtrTest, givenStackObject_whenReclaimed_thenCrashes) {
 
 它展示了 4.1 节 `NDEBUG` 在测试里的意义：`reclaim` 一个栈对象在 Debug 构建下应该被 `TORCH_INTERNAL_ASSERT_DEBUG_ONLY` 拦住并抛异常，Release 下这个检查不存在——**同一份测试在两种构建类型下期待相反的结果**。它被注释掉了，但 `WeakIntrusivePtrTest` 里的对应版本还活着。这类"Debug 有检查、Release 没有"的行为在 PyTorch 里很多，写测试时要意识到测试二进制是哪种构建。
 
-这个文件还有一半多（172 个测试）是 `WeakIntrusivePtrTest`，测[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)「`weak_intrusive_ptr`：打破 autograd 图里的环」一节讲的 `weak_intrusive_ptr`：`lock()` 在对象活着/死了时的行为、弱引用不阻止析构、弱引用计数和强引用计数的独立性。结构与上面完全平行。
+这个文件还有一半多（172 个测试）是 `WeakIntrusivePtrTest`，测[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)「`weak_intrusive_ptr`：断开 autograd 里的环」一节讲的 `weak_intrusive_ptr`：`lock()` 在对象活着/死了时的行为、弱引用不阻止析构、弱引用计数和强引用计数的独立性。结构与上面完全平行。
 
 ### 2. `tools/gdb/pytorch-gdb.py`：调试器扩展是怎么写的
 
@@ -2482,7 +2482,7 @@ error:
 
 用 `malloc` 而不是 `new[]` 的理由写在注释里——从 gdb 里调 `free` 比调 `delete[]` 容易（`delete[]` 不是一个可以按名字调用的函数）。`goto error` 加 `NOLINTNEXTLINE(cppcoreguidelines-avoid-goto,hicpp-avoid-goto)` 是 10.3 节 `.clang-tidy` 里 `hicpp-avoid-goto` 检查的一次显式压制——Python C API 风格的错误处理用 goto 是惯例。
 
-那段 `NB` 注释记录了一个真实的 bug：函数签名是 `const at::Tensor&`，理论上 gdb 传的是引用；但 gdb 有时会把用户表达式的地址原样传进来，如果函数内部 `std::move` 了这个 Tensor，用户正在调试的那个变量就被掏空了——调试器改变了程序状态。所以不能 move。[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲的"移动之后原对象处于有效但未指定状态"在调试工具里也是要小心的事。
+那段 `NB` 注释记录了一个真实的 bug：函数签名是 `const at::Tensor&`，理论上 gdb 传的是引用；但 gdb 有时会把用户表达式的地址原样传进来，如果函数内部 `std::move` 了这个 Tensor，用户正在调试的那个变量就被掏空了——调试器改变了程序状态。所以不能 move。[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)讲的"移动之后原对象处于有效但未指定状态"在调试工具里也是要小心的事。
 
 **第三部分：另外两条命令与注册**：
 
@@ -2546,7 +2546,7 @@ PyTorch 保证几百万行 C++ 的质量，靠的是这三个文件代表的三�
 
 按系列约定，本篇给 mini-c10 补上：完整的 `CMakeLists.txt`（库、算子、Python 模块、gtest、ASan 选项、`compile_commands.json`）、`test/intrusive_ptr_test.cpp`、`test/dispatcher_test.cpp`、`.clang-format`，以及一个 lldb 会话。**先说清边界**：这些文件是按前面各篇的接口**设计**出来的骨架，没有在一个仓库里整体配置、编译、跑通过——已知的接缝包括：`CMakeLists.txt` 引用的 `Dispatcher.cpp` / `RegisterSchema.cpp` 前面各篇只给了头文件；[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)的 `IValue` 只装 `Tensor` / `int64` / `double` / `bool`，`dispatcher_test.cpp` 里若对 `int` 做 boxed 调用会因 `to<int>()` 未实例化而编译失败；sanitizer 选项要 `PUBLIC` 才能传给测试目标；导出的 `targets` 文件不是 `find_package` 的 Config 文件，还缺 `Config.cmake.in` 与 `find_dependency(Threads)`。把它当"照着补齐就能编"的清单读，而不是当已交付的可运行工程。
 
-**关于验证的说明。** 验证在 macOS arm64、Apple clang 21 上做。所有 C++ 文件（从[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)到[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)五篇约定的头文件的最小版本 + 本篇的两个测试文件）都用 `clang++ -std=c++17 -Wall -Wextra` 实际编译并运行过；gtest 用一个 40 行的桩头文件（只提供 `TEST`/`EXPECT_*`/`ASSERT_*`/`EXPECT_THROW` 宏和一个最简 `main`）代替，以验证测试文件的语法和逻辑，两个测试文件共 21 个测试全部通过；`CMakeLists.txt` **未经 cmake 实际配置**，它只用了本文第二章和第九章从 `c10/CMakeLists.txt`、`c10/test/CMakeLists.txt` 里读到的命令，逐条对照过；`.clang-format` 内容取自 PyTorch 的同名文件的子集。lldb 会话只执行到设断点这一步（13.4 节）。
+**关于验证的说明。** 验证在 macOS arm64、Apple clang 21 上做。所有 C++ 文件（从[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)到[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)五篇约定的头文件的最小版本 + 本篇的两个测试文件）都用 `clang++ -std=c++17 -Wall -Wextra` 实际编译并运行过；gtest 用一个 40 行的桩头文件（只提供 `TEST`/`EXPECT_*`/`ASSERT_*`/`EXPECT_THROW` 宏和一个最简 `main`）代替，以验证测试文件的语法和逻辑，两个测试文件共 21 个测试全部通过；`CMakeLists.txt` **未经 cmake 实际配置**，它只用了本文第二章和第九章从 `c10/CMakeLists.txt`、`c10/test/CMakeLists.txt` 里读到的命令，逐条对照过；`.clang-format` 内容取自 PyTorch 的同名文件的子集。lldb 会话只执行到设断点这一步（13.4 节）。
 
 ### 1. `CMakeLists.txt`
 
@@ -2707,7 +2707,7 @@ ln -sf build/compile_commands.json .
 
 ### 2. `test/intrusive_ptr_test.cpp`
 
-照 `c10/test/util/intrusive_ptr_test.cpp` 的结构，取其中与 mini-c10 版本（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的接口、[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)的原子计数）相关的子集，加一个多线程测试：
+照 `c10/test/util/intrusive_ptr_test.cpp` 的结构，取其中与 mini-c10 版本（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的接口、[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)的原子计数）相关的子集，加一个多线程测试：
 
 ```cpp title="test/intrusive_ptr_test.cpp：mini-c10 版子集加多线程测试"
 // test/intrusive_ptr_test.cpp

@@ -258,7 +258,7 @@ r = 9;         // x 变成 9
 - **指针可以是空的**，写作 `nullptr`，相当于 Java 的 `null`。引用一定对应着某个对象。
 - **指针可以改指别处**，还能当数组用：`p[i]` 是从 `p` 开始数第 `i` 个元素。开头那段代码里的 `in[i]` 和 `o[i]` 就是这么用的，`in` 是输入数据第一个数的地址。
 
-另外还有 `&&`。跟在类型后面时（`Tensor&& t`），它是右值引用，和移动有关，在[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里讲；在表达式里就是普通的「并且」。
+另外还有 `&&`。跟在类型后面时（`Tensor&& t`），它是右值引用，和移动有关，在[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)里讲；在表达式里就是普通的「并且」。
 
 ### 4. const 限制了什么
 
@@ -378,7 +378,7 @@ Buffer(std::string name, int size) : name_(name), size_(size) { /* 函数体 */ 
 
 所以 `free b` 出现在 `end of main` 之前，`free a` 出现在它之后。Java 的对象由垃圾回收器决定何时回收，C++ 的对象在哪一行销毁，看代码就能确定。
 
-C++ 的类常在析构函数里释放内存、解锁、关文件。使用者只要让变量离开花括号，不会忘记。这种做法叫 RAII，PyTorch 释放显存、恢复 `no_grad` 状态都靠它，在[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里展开。
+C++ 的类常在析构函数里释放内存、解锁、关文件。使用者只要让变量离开花括号，不会忘记。这种做法叫 RAII，PyTorch 释放显存、恢复 `no_grad` 状态都靠它，在[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)里展开。
 
 ### 4. `this`、`.` 与 `->`
 
@@ -451,7 +451,7 @@ Table: 冒号的三种用法
 | 关键字 | 大意 | 在哪展开 |
 |---|---|---|
 | `virtual`、`override` | 子类可以改写这个函数、这里正在改写。Java 的方法默认就能改写，C++ 要写明 | [《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html) |
-| `= default` | 让编译器生成这个函数 | [《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html) |
+| `= default` | 让编译器生成这个函数 | [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html) |
 | `= delete` | 禁止使用这个函数，用了就编译失败 | ^^ |
 | `explicit` | 不允许用这个构造函数悄悄做类型转换 | ^^ |
 | `noexcept` | 承诺不抛异常 | ^^ |
@@ -829,8 +829,8 @@ expected floating point tensor
 
 | 哪一行 | 问题 | 在哪一篇回答 |
 |---|---|---|
-| `return out;` | 按值返回，为什么不会复制整块数据？ | [《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html) |
-| `auto out = …` | `out` 的内存什么时候释放？ | ^^ |
+| `return out;` | 按值返回，为什么不会复制整块数据？ | [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html) |
+| `auto out = …` | `out` 的内存什么时候释放？ | [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html) |
 | `AT_DISPATCH_FLOATING_TYPES` | 函数体抄两份，怎样做到类型各不相同？ | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html) |
 | `at::empty_like(x_c)` | 怎样找到 CPU 或 GPU 的实现？ | [《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html) |
 | `TORCH_CHECK` | 为什么一定要用宏？ | [《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html) |

@@ -655,7 +655,7 @@ C++ 对象按生命周期分三类（[《并发、内存模型、TLS 与守卫�
 
 Table: 三种存储期
 
-[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲的都是前两种。本篇的主角是第三种：**静态存储期对象在程序（或它所在的动态库）开始执行用户代码之前就已经构造好了**，而构造函数里可以跑任意代码。
+[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)讲的都是前两种。本篇的主角是第三种：**静态存储期对象在程序（或它所在的动态库）开始执行用户代码之前就已经构造好了**，而构造函数里可以跑任意代码。
 
 具体来说，静态存储期变量的初始化分两步：
 
@@ -1001,7 +1001,7 @@ Library& Library::_impl(const char* name_str, CppFunction&& f, _RegisterOrVerify
 
 `dispatch_key` 的来源有两个：`f.dispatch_key_`（用户写 `m.impl("x", torch::kCPU, &fn)` 或 `torch::dispatch(kCPU, fn)` 时带在函数上）或 `dispatch_key_`（整个 `TORCH_LIBRARY_IMPL` 块的 key）。`registerImpl` 把 `KernelFunction` 填进这个算子的 `OperatorEntry` 里对应 key 的槽位——[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)读过的那张表。
 
-`registrars_` 是一个 `std::vector<c10::RegistrationHandleRAII>`：每次注册返回一个 RAII 句柄，`Library` 析构时全部析构，注册被撤销。这是[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里 RAII 的又一个应用：`TorchLibraryInit` 是静态对象，进程退出时析构，算子随之注销——顺序正确地清理，而不是泄漏。
+`registrars_` 是一个 `std::vector<c10::RegistrationHandleRAII>`：每次注册返回一个 RAII 句柄，`Library` 析构时全部析构，注册被撤销。这是[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)里 RAII 的又一个应用：`TorchLibraryInit` 是静态对象，进程退出时析构，算子随之注销——顺序正确地清理，而不是泄漏。
 
 ### 4. `TORCH_LIBRARY_IMPL`：按 DispatchKey 注册
 
@@ -2145,7 +2145,7 @@ Table: Macros.h 的整体结构
 
 按系列约定，本篇实现 `minic10/macros/Macros.h` 和 `minic10/library.h`，把 `minic10/ops/add.cpp`、`minic10/ops/mul.cpp` 改成自注册，并复现"静态库里注册消失"。所有片段在 macOS（arm64，Apple clang 21）上用 `clang++ -std=c++17 -Wall -Wextra` 编译验证过，无警告。
 
-本篇依赖[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的 `Tensor`/`TensorImpl`/`StorageImpl`/`intrusive_ptr`、[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)的 `ScalarType`/`MINI_DISPATCH_FLOATING_TYPES`、[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)的 `DispatchKey`/`KernelFunction`/`OperatorEntry`/`Dispatcher`。《多态与类型擦除》的 `Dispatcher` 已有 `singleton()`、`registerOp`/`registerKernel`、`findOp`/`findOpOrThrow`、`call<Return, Args...>(op, args...)`；本篇在它上面加三个带"注册位置"信息的入口 `registerLibrary`/`registerDef`/`registerImpl`（与真实 `c10::Dispatcher` 同名，`registerDef` 相当于 `registerOp` 加 debug 字串，`registerImpl` 相当于 `registerKernel` 加 debug 字串并容忍 impl 先于 def）和一个 `registeredOps()`，其余不变。`Tensor` 沿用《多态与类型擦除》的 `key()` 访问器和 `empty_meta()`。
+本篇依赖[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的 `Tensor`/`TensorImpl`/`StorageImpl`/`intrusive_ptr`、[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)的 `ScalarType`/`MINI_DISPATCH_FLOATING_TYPES`、[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)的 `DispatchKey`/`KernelFunction`/`OperatorEntry`/`Dispatcher`。《多态与类型擦除》的 `Dispatcher` 已有 `singleton()`、`registerOp`/`registerKernel`、`findOp`/`findOpOrThrow`、`call<Return, Args...>(op, args...)`；本篇在它上面加三个带"注册位置"信息的入口 `registerLibrary`/`registerDef`/`registerImpl`（与真实 `c10::Dispatcher` 同名，`registerDef` 相当于 `registerOp` 加 debug 字串，`registerImpl` 相当于 `registerKernel` 加 debug 字串并容忍 impl 先于 def）和一个 `registeredOps()`，其余不变。`Tensor` 沿用《多态与类型擦除》的 `key()` 访问器和 `empty_meta()`。
 
 ### 1. `macros/Macros.h`
 

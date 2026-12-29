@@ -283,12 +283,16 @@ add.o:
 
 编译 `main.cpp` 时不知道 `add` 会在哪里，所以 `main.o` 里那条 `call` 的地址先填 0。链接器给所有函数排好位置以后，再回来填上：
 
-![链接前后的机器码：main.o 里 call 的目标全是 0，链接器把两个 .o 的函数排进 app，再把目标改成 add 的位置](/img/in-post/cpp-linking-symbol-resolution-and-relocation.svg)
+![链接前后：左边两个 .o 的位置都从 0 算起，call 的目标全是 0；右边 app 装进进程的虚拟地址空间，代码段、数据段、堆、动态库映射区、栈各占一段，call 填上了到 add 的距离](/img/in-post/cpp-linking-symbol-resolution-and-relocation.svg)
 
-图里是实际的机器码。`e8` 是 `call` 指令，后面四个字节说明要跳多远：
+右边是 `app` 运行时的**虚拟地址空间**：每个进程看到一份独立的地址，代码、全局变量、堆、动态库、栈各占一段。各段之间实际隔得很远，图没有按比例画。
+
+右边的地址和机器码是用 `gdb` 从运行中的 `app` 读出来的。`e8` 是 `call` 指令，后面四个字节说明要跳多远：
 
 1. 在 `main.o` 里，这四个字节是 `00 00 00 00`，旁边有一条记录：「这里要填 `add` 的位置」。
-2. 在 `app` 里，`add` 排在 `0x11aa`。`call` 的下一条指令在 `0x1198`，两者相差 `0x12`，于是填上 `12 00 00 00`。
+2. 链接器把几个函数排好，`add` 排在 `call` 的下一条指令之后 `0x12` 字节处，于是填上 `12 00 00 00`。
+
+填的是距离，不是绝对地址，所以 `app` 装到哪里都能用。这一次它装在 `0x555555554000`，`add` 在文件里的位置是 `0x11aa`，加起来就是图里的 `0x5555555551aa`。
 
 填地址这件事叫**重定位**（relocation）。函数在 `.o` 里时由链接器填；函数在动态库里时，要到程序运行、库装进内存之后才知道地址，由操作系统的加载器来填，见[第六章](#六动态链接与加载)。
 
@@ -1141,31 +1145,31 @@ Table: 手写命令里少一个参数时，出错的阶段与报错
 
 ## 八、本文小结
 
-`add.cpp` 从源文件到能被调用，中间经过的产物都在这张图上，每条线旁边写着它在哪一章：
+`add.cpp` 从源文件到能被调用，中间经过的产物都在这张图上。①～⑤ 是第二章的五个阶段，括号里是讲它的章：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 360, "rankSpacing": 34}}}%%
 %% 图：从 add.cpp 到进程里可以调用的 add：构建时的产物与运行时的加载
 flowchart TB
-    subgraph BUILD["构建时"]
+    subgraph BUILD["构建时：每个 .cpp 各走一遍 ① ② ③，④ 把结果合起来"]
         SRC["<b>add.cpp</b><br/>包含 add.h"]
         TU["<b>翻译单元</b><br/>头文件已经粘贴进来"]
         OBJ["<b>add.o</b><br/>• 机器码<br/>• 符号表：T _Z3addii"]
         SO["<b>libadd.so</b><br/>• 对外提供 _Z3addii<br/>• 自己需要哪些库"]
-        HOBJ["<b>main.o</b><br/>符号表：U _Z3addii"]
+        HOBJ["<b>main.o</b><br/>• main.cpp 同样经过 ① ② ③<br/>• 符号表：U _Z3addii"]
         EXE["<b>app3</b><br/>• NEEDED：libadd.so<br/>• 没有 add 的代码"]
-        SRC -- "预处理（第二、三章）" --> TU
-        TU -- "编译、汇编（第二章）<br/>能有几份定义（第四章）" --> OBJ
-        OBJ -- "链接成动态库（第五章）" --> SO
-        HOBJ -- "链接（第二章）" --> EXE
-        SO -. "只检查有没有这个函数（第六章）" .-> EXE
+        SRC -- "① 预处理（第二、三章）" --> TU
+        TU -- "② 编译、③ 汇编（第二章）<br/>能有几份定义（第四章）" --> OBJ
+        OBJ -- "④ 链接成动态库（第五章）" --> SO
+        HOBJ -- "④ 链接成程序（第二章）" --> EXE
+        SO -. "④ 只检查有没有这个函数（第六章）" .-> EXE
     end
-    subgraph RUN["运行时"]
+    subgraph RUN["运行时：⑤ 加载"]
         LDSO["<b>动态加载器 ld.so</b><br/>按 LD_LIBRARY_PATH、rpath、系统目录找库"]
         PROC["<b>进程</b><br/>• app3 和 libadd.so 都已装入<br/>• 调用处填上了 add 的地址"]
-        LDSO -- "装入库，填地址（第六章）" --> PROC
+        LDSO -- "⑤ 装入库，填地址（第六章）" --> PROC
     end
-    EXE -- "加载（第六章）" --> LDSO
+    EXE -- "⑤ 启动，找库（第六章）" --> LDSO
     classDef art fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef rt fill:#fde7c8,stroke:#c98a00,color:#222
     class SRC,TU,OBJ,SO,HOBJ,EXE art
