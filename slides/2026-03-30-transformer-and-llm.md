@@ -381,6 +381,56 @@ y = y.transpose(1, 2).contiguous().view(B, T, C)              # 拼回去
 
 <!-- v -->
 
+### 拼回去为什么要 contiguous
+
+![transpose 之后内存为什么不连续：读的顺序变了，内存没有动；contiguous 拷贝一份之后 view 才能读成每个 token 一行](/img/in-post/transformer-03-transpose-contiguous.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-model-py-line-by-line.html 第五章第 4 节。2 个头、2 个 token、每头 2 个数。transpose 不搬数据，token 0 要的 0 1 和 4 5 中间隔着 token 1 的 2 3，view 报错；contiguous 按新顺序拷贝成 0 1 4 5 2 3 6 7。
+</aside>
+
+<!-- v -->
+
+### wte 和 lm_head 是同一张表
+
+![两个名字共用一张权重表：wte 用编号取一行，lm_head 拿最后的向量和 12 行各做一次点积](/img/in-post/transformer-03-tied-weight.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-model-py-line-by-line.html 第七章第 2 节。玩具词表 12 个词。wte 查表：编号 1 → cat 那一行；lm_head 打分：sat 位置最后的向量和每行点积，on 得 3.25 最高。两种用法的梯度加进同一个 .grad，优化器只更新一次。GPT-2 small 省 3860 万参数。
+</aside>
+
+<!-- v -->
+
+### 写回残差流的权重，初始化时再缩小一次
+
+![初始化缩放前后的残差流大小：不缩放时 6、12、24 层最后是 1.05、1.51、2.18，缩放后都在 0.3 附近](/img/in-post/transformer-03-residual-std.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-model-py-line-by-line.html 第七章第 3.2 小节。宽度 768、随机初始化、不训练，量每一层之后残差流的标准差。c_proj 用 0.02 / √(2L)：两种做法里残差流都逐层变大，差别在终点——不缩放时层越多终点越高，缩放后 6、12、24 层都停在 0.3 附近。12 层时 1.51 对 0.29，约 5 倍，和 √24 ≈ 4.9 对得上。
+</aside>
+
+<!-- v -->
+
+### forward 的两个分支：训练算全部，推理算最后一行
+
+![训练和推理各算哪几行分数：训练时三个位置都算，平均 loss 0.70；推理时只算 sat 那一行](/img/in-post/transformer-03-lm-head-rows.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-model-py-line-by-line.html 第八章。输入 The cat sat，用 01 的玩具权重。训练：正确答案 cat、sat、on，loss 0.58、0.78、0.75，平均 0.70。推理：前两行预测的词 prompt 里已经有了。T = 1024 时 lm_head 全算是 79 GFLOPs，只算一行省 99.9%。
+</aside>
+
+<!-- v -->
+
+### generate 一圈：温度与 top-k 手算
+
+![温度与 top-k 手算：分数除以 0.5，第 2 名之后改成负无穷，softmax 得 0.88 和 0.12，按概率抽一个](/img/in-post/transformer-03-generate-temperature-topk.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-model-py-line-by-line.html 第九章第 2 节。(2, 1, 0.5, 0, −1) ÷ 0.5 = (4, 2, 1, 0, −2)；top_k = 2 的门槛是 2；softmax 只在前两个之间分配。温度 1、不截断时第一个词是 0.56。
+</aside>
+
+<!-- v -->
+
 ### generate：裁窗口、整段重算、只取最后位置采样
 
 ![nanoGPT generate 自回归循环的终态（block_size = 4、prompt 3 个 token、生成 3 个）](/img/in-post/nanogpt-model-py-line-by-line-generate-loop-steps.svg){: style="max-height: 460px"}
@@ -448,6 +498,26 @@ flowchart LR
 
 <!-- v -->
 
+### 微调时的 padding：补出来的位置不算 loss
+
+![padding 后哪些位置算 loss：短样本补 2 个 pad，目标补 −100，loss 是 8 个位置的平均](/img/in-post/transformer-04-padding-loss.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-train-py-and-training-a-model-that-writes.html 第五章第 4 节。补在右边，causal mask 让前面的位置读不到 pad。目标写 ignore_index：PyTorch 默认 −100，nanoGPT 的 model.py 用 −1。
+</aside>
+
+<!-- v -->
+
+### 评估为什么要取 200 个 batch
+
+![单个 batch 与 200 个 batch 平均的抖动：单个在 2.27 到 2.42 之间跳，200 个平均相差不超过 0.01](/img/in-post/transformer-04-eval-noise.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-train-py-and-training-a-model-that-writes.html 第七章第 2 节。第三章训练好的小模型，参数不动。单个 batch 的抖动 0.15，会盖过每 100 步的进步；estimate_loss 在训练集和验证集上各取 eval_iters 个求平均。
+</aside>
+
+<!-- v -->
+
 ### 一次迭代：梯度累积、预取、DDP 同步、裁剪、更新
 
 ![一次迭代里梯度累积、预取、DDP 同步、裁剪与更新（缩小为 2 个 micro-batch、两个参数张量）](/img/in-post/nanogpt-train-py-and-training-a-model-that-writes-grad-accum-steps.svg){: style="max-height: 460px"}
@@ -458,6 +528,25 @@ flowchart LR
 
 <!-- v -->
 
+### GradScaler：别让小梯度变成 0
+
+![小梯度在 fp16 里变成 0，放大 65536 倍后保住，更新前再除回来](/img/in-post/transformer-04-gradscaler.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-train-py-and-training-a-model-that-writes.html 第十章第 3.3 小节。fp16 最小正数约 6e-8，1e-8 的梯度变成 0；loss 乘 65536，梯度跟着放大成 6.6e-4；更新前用 fp32 除回来。bf16 和 fp32 能表示的小数差不多小，不需要它。
+</aside>
+
+<!-- v -->
+
+### DDP：两张卡怎样平均梯度
+
+![两张卡怎样平均梯度：梯度不同，all-reduce 后都是平均值，更新后参数仍然相同](/img/in-post/transformer-04-ddp-allreduce.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-train-py-and-training-a-model-that-writes.html 第十章第 6 节。每张卡一份完整模型、不同的 batch；all-reduce 把梯度求平均；同一份梯度更新，各卡参数始终相同。图里用 SGD、学习率 0.1 方便手算。
+</aside>
+
+<!-- v -->
 
 ### 要点
 

@@ -80,7 +80,7 @@ flowchart TB
 | 章 | 读什么 | 行数 | 参数的形状 | 输出的形状 | 对应《Transformer 长什么样》 |
 |---|---|---:|---|---|---|
 | [二](#二先跑起来建一个小模型做一次前向) | 建一个小模型，做一次前向 | | | | [「The cat sat：从编号算到概率」](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-the-cat-sat从编号算到概率) |
-| [三](#三gptconfig为什么-vocab_size-是-50304) | `GPTConfig`：七个超参数 | 9 | 没有参数 | | 全篇的 $$V$$、$$d$$、层数、头数 |
+| [三](#三gptconfig七个超参数) | `GPTConfig`：七个超参数 | 9 | 没有参数 | | 全篇的 $$V$$、$$d$$、层数、头数 |
 | [四](#四layernorm为什么自己写) | `LayerNorm`：每个 token 自己归一化 | 10 | 两个长度为 $$d$$ 的向量 | $$[B, T, d]$$ | [「LayerNorm 做什么」](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-layernorm-做什么) |
 | [五](#五causalselfattention48-行装下一整个-attention-子层) | `CausalSelfAttention`：从左边的 token 取信息 | 48 | $$d \times 3d$$ 与 $$d \times d$$ | $$[B, T, d]$$ | [「Attention 子层」](/transformer-architecture-from-a-sentence-to-the-next-token.html#三attention-子层让-token-互相看) |
 | [六](#六mlp-与-block) | `MLP`：FFN 子层 | 15 | $$d \times 4d$$ 与 $$4d \times d$$ | $$[B, T, d]$$ | [「FFN 子层」](/transformer-architecture-from-a-sentence-to-the-next-token.html#五ffn-子层让每个-token-自己想一想) |
@@ -236,9 +236,9 @@ loss 从 2.46 降到 0.0001，只给一个 The，它就能把整句话写出来�
 
 从下一章开始读 `model.py`，看这些结果是怎么算出来的。
 
-## 三、`GPTConfig`：为什么 vocab_size 是 50304
+## 三、`GPTConfig`：七个超参数
 
-```python title='GPTConfig：vocab_size 填到 50304'
+```python title='GPTConfig：七个超参数'
 @dataclass
 class GPTConfig:
     block_size: int = 1024
@@ -265,9 +265,10 @@ class GPTConfig:
 
 Table: GPTConfig 的七个超参数
 
-默认值就是 GPT-2 small，只有一处不同：[`vocab_size = 50304`](#cfg-vocab) 而不是真实的 50257。50304 是 50257 向上取到 64 的倍数。GPU 做矩阵乘时按固定大小的小块处理，尺寸是 64 的倍数就能整块整块地算，lm_head 那个 $$768 \times V$$ 的矩阵乘法因此更快。多出来的 47 个编号永远不会出现在数据里，模型会学会给它们几乎为 0 的概率。从零训练时用 50304；`from_pretrained` 加载 GPT-2 权重时强制回 50257（[第十章](#2-from_pretrained)）。
+默认值就是 GPT-2 small，只有一处不同：[`vocab_size`](#cfg-vocab) 填的是 50304，GPT-2 真实的词表是 50257。`block_size` 之所以是上限，是因为位置表有几行，就只认几个位置（[《Transformer 长什么样》的「两种给位置的方法」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-两种给位置的方法)）。
 
-`block_size` 为什么是上限，见[《Transformer 长什么样》的「两种给位置的方法」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-两种给位置的方法)：位置表有几行，就只认几个位置。`bias=False` 时整个模型都不带偏置，作者的注释说「稍好一点、快一点」。
+> [!NOTE] 50304 是怎么来的
+> 50304 是 50257 向上取到 64 的倍数。GPU 做矩阵乘时按固定大小的小块处理，尺寸是 64 的倍数就能整块整块地算，lm_head 那个 $$768 \times V$$ 的矩阵乘法因此更快。多出来的 47 个编号永远不会出现在数据里，模型会学会给它们几乎为 0 的概率。从零训练时用 50304；`from_pretrained` 加载 GPT-2 权重时强制回 50257（[第十章](#2-from_pretrained)）。
 
 ## 四、`LayerNorm`：为什么自己写
 
@@ -294,28 +295,34 @@ class LayerNorm(nn.Module):
         return F.layer_norm(input, self.weight.shape, self.weight, self.bias, 1e-5)
 ```
 
-这是文件里最小的类，先用它认一下 PyTorch 模块的写法，后面几个类都是同一个样子：
+### 1. 一个 PyTorch 模块怎么写
+
+这是文件里最小的类，先用它认一下写法，后面几个类都是同一个样子：
 
 - **`nn.Module`** 是所有层的基类。`__init__` 里建参数和子模块，`forward` 里写怎么算；写 `layer(x)` 就会执行 `layer.forward(x)`。
 - **`nn.Parameter`** 是要训练的张量。赋给 `self` 的属性之后，模块会把它登记下来，`named_parameters()` 才列得出它，优化器才更新它（[《PyTorch 深度实践（04）：nn.Module——登记、遍历与调用》](/pytorch-nn-module-registration-traversal-and-call.html)）。
 
-[《Transformer 长什么样》的「LayerNorm 做什么」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-layernorm-做什么)讲过它的计算：减均值、除标准差、乘 $$\gamma$$（这里叫 `weight`，初始化为全 1）、加 $$\beta$$（`bias`，全 0）。PyTorch 自带 `nn.LayerNorm`，为什么要自己写 10 行？因为 [`bias` 可以是 `None`](#ln-init)：`GPTConfig.bias=False` 时整个模型（Linear 和 LayerNorm）都不带偏置，参数少一点、快一点，效果不差，Llama 就是这么做的。nanoGPT 写这段代码时 `nn.LayerNorm` 还不支持 `bias=False`（PyTorch 2.1 起支持了）。
+### 2. 为什么不用 PyTorch 自带的
 
-这个类自己不做归一化的计算。它只保存两组参数 `weight`、`bias`，[`forward`](#ln-fwd) 把输入和参数交给 PyTorch 的函数 `F.layer_norm`，计算在那个函数里完成（PyTorch 内部用 C++ 实现）。调用时传了五个参数：
+PyTorch 有现成的 `nn.LayerNorm`。nanoGPT 自己写 10 行，只为了一件事：[`bias` 可以是 `None`](#ln-init)。`GPTConfig.bias=False` 时整个模型（Linear 和 LayerNorm）都不带偏置，参数少一点、快一点，效果不差，Llama 就是这么做的。写这段代码时 `nn.LayerNorm` 还不支持 `bias=False`，PyTorch 2.1 起支持了。
+
+### 3. `F.layer_norm` 算了什么
+
+这个类只保存两组参数 `weight`、`bias`，[`forward`](#ln-fwd) 把输入和参数交给 PyTorch 的函数 `F.layer_norm`，计算在那个函数里完成。它做的就是[《Transformer 长什么样》的「LayerNorm 做什么」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-layernorm-做什么)讲过的四件事：减均值、除标准差、乘 $$\gamma$$、加 $$\beta$$。调用时传了五个参数：
 
 | 参数 | 传入的值 | 含义 |
 |---|---|---|
 | `input` | `[B, T, d]` 的张量 | 要归一化的数据 |
 | `normalized_shape` | `self.weight.shape`，即 `(ndim,)` | 在最后一维的 `ndim` 个数上求均值和方差 |
-| `weight` | `self.weight` | $$\gamma$$，归一化之后逐元素相乘 |
-| `bias` | `self.bias`，可以是 `None` | $$\beta$$，最后加上；`None` 就不加 |
+| `weight` | `self.weight`，初始为全 1 | $$\gamma$$，归一化之后逐元素相乘 |
+| `bias` | `self.bias`，初始为全 0，可以是 `None` | $$\beta$$，最后加上；`None` 就不加 |
 | `eps` | `1e-5` | $$\epsilon$$，加在方差上防止除零 |
 
 Table: forward 传给 F.layer_norm 的五个参数
 
 归一化是**每个 token 自己**做的：输入 `[B, T, d]`，沿 `d` 那一维算均值和方差，`B × T` 个 token 各算各的。
 
-`F.layer_norm` 里面做的计算，用 PyTorch 写出来是三行。下面用《Transformer 长什么样》手算过的 $$x = (2, 4, 4, 6)$$ 对照：
+写成 PyTorch 是三行。用《Transformer 长什么样》手算过的 $$x = (2, 4, 4, 6)$$ 和它对照：
 
 ```python title="F.layer_norm 做的计算：手写三行与它对照"
 import torch
@@ -416,7 +423,7 @@ class CausalSelfAttention(nn.Module):
 
 [《Transformer 长什么样》的「Q、K、V：三个投影」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-qkv三个投影)里 $$W_Q, W_K, W_V$$ 是三个 $$d \times d$$ 矩阵。这里[只有一个 `c_attn`](#attn-cattn)，形状 $$d \to 3d$$（GPT-2 small：$$768 \to 2304$$）。数学上完全等价：把三个矩阵**横着拼**成一个宽矩阵，$$x$$ 乘一次得到 $$[B, T, 3d]$$，再[沿最后一维切成三段](#attn-split)就是 $$Q, K, V$$。
 
-合并是为了快：GPU 上一次大的矩阵乘，比三次小的少启动两次计算，也少读两遍 $$x$$（[《PyTorch 深度实践（09）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）。名字沿用 OpenAI 原版代码，为了和发布的权重对上，`c_` 前缀的来历见[第十二章](#1-nanogpt-参数名里的缩写)。
+合并是为了快：GPU 上一次大的矩阵乘，比三次小的少启动两次计算，也少读两遍 $$x$$（[《PyTorch 深度实践（09）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）。
 
 ### 2. 拆头：`view` + `transpose`
 
@@ -435,13 +442,19 @@ class CausalSelfAttention(nn.Module):
 2. **切成三段**：前 4 个 (1, 1, 0, 0) 是 q，中间 4 个 (1, 1, 1, 1) 是 k，后 4 个 (1, 1, 0, 0) 是 v，和分别乘三个矩阵的结果相同。
 3. **拆成两个头**：q 的前两个数 (1, 1) 归头 0，后两个数 (0, 0) 归头 1。「多头」一节两头手算的表里，sat 的 query 就是这两组数。
 
-为什么要把头换到第 1 维？接下来的 `q @ k.transpose(-2, -1)` 是**批量矩阵乘**：最后两维做矩阵乘，前面的维度都是批（[《算法工程师的数学（01）》「五、训练代码里的形状操作」](/vectors-matrices-shapes-and-flops.html)）。于是 `B × nh` 个头就成了 `B × nh` 个独立的 $$[T, hs] \times [hs, T]$$，一次调用全算完。
+**为什么要把头换到第 1 维。** 接下来的 `q @ k.transpose(-2, -1)` 是**批量矩阵乘**：最后两维做矩阵乘，前面的维度都是批（[《算法工程师的数学（01）》「五、训练代码里的形状操作」](/vectors-matrices-shapes-and-flops.html)）。于是 `B × nh` 个头就成了 `B × nh` 个独立的 $$[T, hs] \times [hs, T]$$，一次调用全算完。
 
 ### 3. 两条路径：Flash 与手写
 
-[`self.flash`](#attn-flashflag) 检查 PyTorch 有没有 `scaled_dot_product_attention`（2.0 起有）。有就走[一行](#attn-flash)：`is_causal=True` 让它自己加下三角 mask，打分、softmax、加权求和都在这一个函数里完成。在 GPU 上它会用 FlashAttention 一类的实现，把这几步按小块连着算，算完一块就把结果加进输出，**不会造出那张完整的 $$[B, nh, T, T]$$ 分数表**，这一步的显存从 $$O(T^2)$$ 降到 $$O(T)$$。
+[`self.flash`](#attn-flashflag) 检查 PyTorch 有没有 `scaled_dot_product_attention`（2.0 起有）。有就走 Flash 路径，没有就走手写路径，两条路径算的是同一件事。
 
-没有就走[手写的五行](#attn-manual)，它们正是[「六步手算」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-六步手算d--4t--3)的第 ②–⑥ 步：
+#### 3.1 Flash 路径：一行
+
+[这一行](#attn-flash)里，`is_causal=True` 让它自己加下三角 mask，打分、softmax、加权求和都在这一个函数里完成。在 GPU 上它会用 FlashAttention 一类的实现，把这几步按小块连着算，算完一块就把结果加进输出，**不会造出那张完整的 $$[B, nh, T, T]$$ 分数表**，这一步的显存从 $$O(T^2)$$ 降到 $$O(T)$$。
+
+#### 3.2 手写路径：五行
+
+[这五行](#attn-manual)正是[「六步手算」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-六步手算d--4t--3)的第 ②–⑥ 步：
 
 | 行 | 六步手算的步骤 | 说明 |
 |---|---|---|
@@ -453,13 +466,12 @@ class CausalSelfAttention(nn.Module):
 
 Table: 手写 attention 的五行与六步手算的对应
 
-[`self.bias`](#attn-mask) 是那张 mask，不是偏置。`torch.tril(torch.ones(T, T))` 就是六步手算图里那个下三角的 0/1 矩阵，`view(1, 1, T, T)` 加两个维度是为了能广播到 `[B, nh, T, T]`。
+第二行里的 [`self.bias`](#attn-mask) 是那张 mask，不是偏置。`torch.tril(torch.ones(T, T))` 就是六步手算图里那个下三角的 0/1 矩阵，`view(1, 1, T, T)` 加两个维度是为了能广播到 `[B, nh, T, T]`。
 
-**说明**：
-
-- **为什么叫 `bias`**：为了和 OpenAI / HuggingFace 的权重文件一致，它们把 mask 存成了 `attn.bias`。
-- **为什么用 `register_buffer`**：buffer 是跟着模型走、但不训练的张量。它随模型 `.to(device)`，也会存进 `state_dict`（模型的「名字 → 张量」字典，存盘和加载都用它），但没有梯度，不进优化器（[《PyTorch 深度实践（04）》](/pytorch-nn-module-registration-traversal-and-call.html)）。
-- **PyTorch 2.0 及以后没有它**：只在 `self.flash` 为假时才注册，所以第二章打印的参数和 `state_dict` 里都没有 `attn.bias`。
+> [!NOTE] mask 为什么叫 bias，又为什么用 register_buffer
+> - **名字**：为了和 OpenAI / HuggingFace 的权重文件一致，它们把 mask 存成了 `attn.bias`。
+> - **`register_buffer`**：buffer 是跟着模型走、但不训练的张量。它随模型 `.to(device)`，也会存进 `state_dict`（模型的「名字 → 张量」字典，存盘和加载都用它），但没有梯度，不进优化器（[《PyTorch 深度实践（04）》](/pytorch-nn-module-registration-traversal-and-call.html)）。
+> - **PyTorch 2.0 及以后没有它**：只在 `self.flash` 为假时才注册，所以第二章打印的参数和 `state_dict` 里都没有 `attn.bias`。
 
 ### 4. 拼回去
 
@@ -485,8 +497,12 @@ tensor([[[0, 1, 4, 5],
 
 **说明**：
 
-- token 0 要的是两个头各自的第 0 行：0、1 和 4、5。`transpose` 只改读的顺序，不搬数据，内存里仍是 0 到 7 顺着排，1 和 4 不相邻。
-- `view` 要求一行里的数在内存中是连着的，所以报错。`contiguous()` 按新的顺序真正拷贝一份，之后就能 `view`（[《PyTorch 深度实践》的《Tensor 与内存布局》第五章「Transpose、Permute 与 View」](/pytorch-tensor-and-memory-layout.html#五transposepermute-与-view)）。
+- **`transpose` 不搬数据**，只改读的顺序，内存里仍是 0 到 7 顺着排。token 0 要的 0、1 和 4、5 中间隔着 token 1 的 2、3。
+- **`view` 要求一行里的数在内存中是连着的**，所以报错。`contiguous()` 按新的顺序真正拷贝一份，之后就能 `view`（[《PyTorch 深度实践》的《Tensor 与内存布局》第五章「Transpose、Permute 与 View」](/pytorch-tensor-and-memory-layout.html#五transposepermute-与-view)）。
+
+同样的 8 个数画出来，蓝色是 token 0，橙色是 token 1：
+
+![transpose 之后内存为什么不连续：两个头、两个 token 共 8 个数，transpose 之后读的顺序变了，内存仍是 0 到 7，token 0 要的 0 1 4 5 不相邻；contiguous 拷贝成 0 1 4 5 2 3 6 7，view 才能读成每个 token 一行](/img/in-post/transformer-03-transpose-contiguous.svg)
 
 然后[过 `c_proj`（$$W_O$$）再 dropout](#attn-out)，输出 `[B, T, d]`，和输入同形状，可以加回残差流。
 
@@ -513,6 +529,8 @@ Table: CausalSelfAttention.forward 每一行之后的形状（GPT-2 small）
 形状只在中间一段变成四维：进来是 `[B, T, 768]`，出去还是 `[B, T, 768]`。$$T = 1024$$ 时那张 `[B, 12, T, T]` 的分数表每个序列有 1260 万个数，手写路径要把它真的造出来，Flash 路径不造。
 
 ### 6. Dropout：三处，默认关闭
+
+#### 6.1 Dropout 做什么
 
 `__init__` 里 `# regularization` 下面的两行建了两个 `nn.Dropout`。Dropout 是一种正则化手段：训练时把输入里的每个数以概率 $$p$$ 置成 0，没被置 0 的乘以 $$1 / (1 - p)$$；`eval()` 模式下输入原样通过。
 
@@ -542,7 +560,9 @@ tensor([1., 1., 1., 1., 1., 1., 1., 1.])
 - 每次前向置 0 的位置都重新随机抽。模型不能依赖某几个固定的数，过拟合因此减轻（[《深度学习基础（07）：正则化与泛化——为什么参数比样本多却不过拟合》](/regularization-and-generalization.html)）。
 - `eval()` 模式下输出和输入相同，所以推理时 dropout 不起作用。
 
-`model.py` 里 dropout 一共出现在三处，用的是同一个概率 `config.dropout`：
+#### 6.2 `model.py` 里的三处
+
+dropout 一共出现在三处，用的是同一个概率 `config.dropout`：
 
 | 位置 | 代码 | 被随机置 0 的是什么 |
 |---|---|---|
@@ -552,15 +572,21 @@ tensor([1., 1., 1., 1., 1., 1., 1., 1.])
 
 Table: model.py 里 dropout 出现的三处
 
-Dropout 不是必须的：
+#### 6.3 什么时候用
 
-- `GPTConfig.dropout` 的默认值是 0.0。$$p = 0$$ 时 `nn.Dropout` 原样返回输入，上面三处都不起作用。
-- `train.py` 里这个配置项的注释是 `for pretraining 0 is good, for finetuning try 0.1+`。预训练的语料很大，每段数据只见到一两遍，不容易过拟合；语料小、同一批数据反复训练很多遍时才需要它。`config/train_shakespeare_char.py` 训练的语料只有约 100 万个字符，用的是 0.2。
-- GPT-2 原版在这三处用的都是 0.1。Llama 系列预训练不用 dropout，Hugging Face 的 `LlamaConfig` 里 `attention_dropout` 默认是 0.0。
+看语料会被反复训练多少遍：
+
+- **预训练不用**。语料很大，每段数据只见到一两遍，不容易过拟合。`GPTConfig.dropout` 默认 0.0，这时三处都原样返回输入。Llama 系列预训练也不用。
+- **语料小、反复训练很多遍时用**。`config/train_shakespeare_char.py` 的语料只有约 100 万个字符，用的是 0.2；`train.py` 的注释建议微调时用 0.1 以上。
+- GPT-2 原版在这三处用的都是 0.1。
 
 ## 六、`MLP` 与 `Block`
 
-```python title='MLP 与 Block 全文'
+一层里还差 FFN 子层，再加一个把两个子层拼起来的类。
+
+### 1. `MLP`：FFN 子层
+
+```python title='MLP 全文'
 class MLP(nn.Module):
 
     # !ref mlp-init +5
@@ -578,7 +604,24 @@ class MLP(nn.Module):
         x = self.c_proj(x)
         x = self.dropout(x)
         return x
+```
 
+[三个部件](#mlp-init)就是[《Transformer 长什么样》的「FFN 子层」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#五ffn-子层让每个-token-自己想一想)的公式，[`forward`](#mlp-fwd) 按顺序过一遍：
+
+| 代码 | 公式里的 | 形状（GPT-2 small） | 做什么 |
+|---|---|---|---|
+| `self.c_fc(x)` | $$W_1$$ | 768 → 3072 | 拿 token 的向量去对 3072 个 key |
+| `self.gelu(x)` | GELU | 不变 | 只留下对上的 |
+| `self.c_proj(x)` | $$W_2$$ | 3072 → 768 | 把对应的 value 加起来，作为输出 |
+
+Table: MLP.forward 的三步
+
+- `c_fc` 的 fc 是 fully connected（全连接）。模型训练时学到的知识主要存在这两个矩阵里（[「知识主要存在 FFN 里」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-知识主要存在-ffn-里)）。
+- **token 之间不交流**：`nn.Linear` 作用于最后一维，前面的 `[B, T]` 都是批，每个 token 各自过一遍。
+
+### 2. `Block`：两个子层拼成一层
+
+```python title='Block 全文'
 class Block(nn.Module):
 
     # !ref block-init +5
@@ -596,12 +639,7 @@ class Block(nn.Module):
         return x
 ```
 
-[`MLP`](#mlp-init) 是[《Transformer 长什么样》的「FFN 子层」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#五ffn-子层让每个-token-自己想一想)的公式原样：`c_fc`（fc 是 fully connected，全连接）是 $$W_1$$，放大到 $$4d$$（$$768 \to 3072$$）；GELU；`c_proj` 是 $$W_2$$，压回 $$d$$。
-
-- **它做的事**：[`forward`](#mlp-fwd) 的前两行拿 token 的向量去对 `c_fc` 里存的 key，GELU 只留下对上的；第三行把 `c_proj` 里对应的 value 加起来，作为输出。模型训练时学到的知识主要存在这两个矩阵里（[「知识主要存在 FFN 里」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-知识主要存在-ffn-里)）。
-- **token 之间不交流**：`nn.Linear` 作用于最后一维，前面的 `[B, T]` 都是批，每个 token 各自过一遍。
-
-[`Block`](#block-init) 把四个部件装在一起，[`forward` 两行](#block-fwd)就是[「一个 block」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#1-一个-block)那张数据流图：
+[`__init__`](#block-init) 建好四个部件，[`forward` 两行](#block-fwd)就是[「一个 block」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#1-一个-block)那张数据流图：
 
 - **第一行** `x + attn(ln_1(x))`：先归一化、过 attention，再加回原来的 `x`。
 - **第二行** `x + mlp(ln_2(x))`：对 FFN 再做一遍。
@@ -702,7 +740,13 @@ flowchart TB
 
 ### 2. 权重共享
 
-[`self.transformer.wte.weight = self.lm_head.weight`](#gpt-tie)：把 embedding 表的 `weight` **指向** lm_head 的 `weight`，之后两者是同一个 `Parameter` 对象，一处更新两处生效。在第二章的玩具模型上看：
+[`self.transformer.wte.weight = self.lm_head.weight`](#gpt-tie)：把 embedding 表的 `weight` **指向** lm_head 的 `weight`，之后两者是同一个 `Parameter` 对象，一处更新两处生效。
+
+**为什么可以共享**：查表是「编号 → 向量」，lm_head 是「向量 → 每个编号的分数」，同一张表做两件事（[「与 embedding 表共享权重」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-与-embedding-表共享权重)）。下面是《Transformer 长什么样》那张 12 个词的表：
+
+![两个名字共用一张权重表：内存里只有一张 12 × 4 的表，wte 用编号取出 cat 那一行，lm_head 拿 sat 位置最后的向量和 12 行各做一次点积，on 得 3.25 最高](/img/in-post/transformer-03-tied-weight.svg)
+
+在第二章的玩具模型上检查：
 
 ```python title='wte 与 lm_head 是同一个对象'
 print(model.transformer.wte.weight is model.lm_head.weight)
@@ -718,7 +762,7 @@ True
 
 - `named_parameters()` 对同一个对象只列一次，所以是 16 个，没有 `lm_head.weight`。参数量只数一次，优化器也只更新它一次。
 - `state_dict()` 里 `transformer.wte.weight` 与 `lm_head.weight` 两个键都在，所以是 17 个，这两个键指向同一块存储。
-- **为什么可以共享**：查表是「编号 → 向量」，lm_head 是「向量 → 每个编号的分数」，同一张表做两件事（[「与 embedding 表共享权重」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-与-embedding-表共享权重)）。GPT-2 small 省下 $$V \times d = 3860$$ 万参数；不共享的话，参数会比现在多 31%。
+- **省多少**：GPT-2 small 省下 $$V \times d = 3860$$ 万参数；不共享的话，参数会比现在多 31%。
 - **形状对得上**：`nn.Embedding(V, d).weight` 是 `[V, d]`，`nn.Linear(d, V).weight` 存成 `[输出, 输入]`，也是 `[V, d]`，可以直接赋值，不用转置。
 
 > [!NOTE] Java 经验参照：两个字段引用同一个对象
@@ -726,17 +770,30 @@ True
 
 ### 3. 两种初始化
 
-[`self.apply(self._init_weights)`](#gpt-init) 对每个子模块调一次 [`_init_weights`](#initweights)：所有 `Linear` 与 `Embedding` 的权重从 $$\mathcal{N}(0, 0.02^2)$$ 采样，bias 置 0。0.02 是 GPT-2 用的数（$$1/\sqrt{d}$$ 量级，[《深度学习基础（05）：训练为什么不稳定——初始化、归一化与残差》](/initialization-normalization-and-residual.html)讲初始化的方差怎么定）。权重小，lm_head 给每个词的分数就都不大，各个词的概率差不多，所以随机初始化的 loss 约等于 $$\ln V$$，第二章的 2.45 就是这么来的；初始化太大，分数会很极端，一开始的 loss 就会高很多。
+参数在训练之前要先填上随机数。填得多大，分两步定。
+
+#### 3.1 所有权重：标准差 0.02
+
+[`self.apply(self._init_weights)`](#gpt-init) 对每个子模块调一次 [`_init_weights`](#initweights)：所有 `Linear` 与 `Embedding` 的权重从 $$\mathcal{N}(0, 0.02^2)$$ 采样，bias 置 0。0.02 是 GPT-2 用的数（$$1/\sqrt{d}$$ 量级，[《深度学习基础（05）：训练为什么不稳定——初始化、归一化与残差》](/initialization-normalization-and-residual.html)讲初始化的方差怎么定）。
+
+权重小 → lm_head 给每个词的分数都不大 → 各个词的概率差不多 → loss 约等于 $$\ln V$$，第二章的 2.45 就是这么来的。初始化太大，分数会很极端，一开始的 loss 就会高很多。
+
+#### 3.2 写回残差流的权重：再缩小一次
 
 然后[对所有 `c_proj.weight` 再来一次](#gpt-scaled)，标准差改成 $$0.02 / \sqrt{2L}$$。`c_proj` 是每个子层**写回残差流**的那个矩阵（attention 的 $$W_O$$ 与 FFN 的 $$W_2$$），$$L$$ 层有 $$2L$$ 个子层往残差流里加东西：
 
-1. **不缩放时**：独立的随机量相加，方差相加。每份写回的量方差都是 $$\sigma^2$$，$$2L$$ 份加完方差是 $$2L\sigma^2$$，标准差放大 $$\sqrt{2L}$$ 倍。
-2. **缩放之后**：每份的标准差除以 $$\sqrt{2L}$$，方差变成 $$\sigma^2 / 2L$$，$$2L$$ 份加起来回到 $$\sigma^2$$，与只加一份时相同。
-3. **代入 GPT-2 small**：$$L = 12$$，$$2L = 24$$，`c_proj` 的标准差是 $$0.02 / \sqrt{24} = 0.0041$$。不缩放的话，24 份加完残差流的标准差会是一份的 $$\sqrt{24} \approx 4.9$$ 倍。
+1. **不缩放时**：独立的随机量相加，方差相加。每份写回的量方差都是 $$\sigma^2$$，$$2L$$ 份加完方差是 $$2L\sigma^2$$，标准差是一份的 $$\sqrt{2L}$$ 倍。层越多，残差流越大。
+2. **缩放之后**：每份的标准差除以 $$\sqrt{2L}$$，方差变成 $$\sigma^2 / 2L$$，$$2L$$ 份加起来回到 $$\sigma^2$$，和层数无关。
+3. **代入 GPT-2 small**：$$L = 12$$，$$2L = 24$$，`c_proj` 的标准差是 $$0.02 / \sqrt{24} = 0.0041$$。不缩放的话，24 份加完的标准差是一份的 $$\sqrt{24} \approx 4.9$$ 倍。
 
-这样初始化，模型再深，刚开始训练时残差流也不会随层数越加越大（[「残差流」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#1-残差流)）。做法来自 GPT-2 论文。
+拿宽度 768、层数不同的三个模型，随机初始化之后不训练，直接量残差流经过每一层之后的标准差：
 
-[`get_num_params`](#numparams) 默认扣掉 `wpe` 的参数，所以 `vocab_size = 50257` 的 GPT-2 small 打印 123.65M；加回来是 124.44M，与[「GPT-2 small 的 1.24 亿参数」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-gpt-2-small-的-124-亿参数)的表一致。`wte` 没有扣，因为它兼任 lm_head。
+![初始化缩放前后的残差流大小：c_proj 不缩放时，6、12、24 层的模型走到最后，残差流标准差是 1.05、1.51、2.18；除以根号 2L 之后是 0.30、0.29、0.30](/img/in-post/transformer-03-residual-std.svg)
+
+残差流在两种做法里都会逐层变大，差别在终点：不缩放，层越多终点越高；缩放之后，6、12、24 层都停在 0.3 附近。12 层时两者是 1.51 与 0.29，相差约 5 倍，和上面的 4.9 对得上。这样换个层数，刚开始训练时残差流的大小也不变（[「残差流」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#1-残差流)）。做法来自 GPT-2 论文。
+
+> [!NOTE] GPT-2 small 为什么打印 123.65M，不是 124.44M
+> [`get_num_params`](#numparams) 默认扣掉 `wpe` 的参数，所以 `vocab_size = 50257` 的 GPT-2 small 打印 123.65M；加回来是 124.44M，与[「GPT-2 small 的 1.24 亿参数」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-gpt-2-small-的-124-亿参数)的表一致。`wte` 没有扣，因为它兼任 lm_head。
 
 ### 4. 五种对象：存在哪里、会不会被保存和训练
 
@@ -786,7 +843,9 @@ Table: model.py 里五种运行时对象的创建时机、存放位置与去向
         return logits, loss
 ```
 
-第二章的 `model(x, y)` 和 `model(x)` 执行的都是这 24 行。参数 `idx` 是一批 token 编号，`targets` 是每个位置的正确答案。它把[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)的训练线和推理线写在了一起，前半段共用，最后按有没有 `targets` 分开：
+第二章的 `model(x, y)` 和 `model(x)` 执行的都是这 24 行。参数 `idx` 是一批 token 编号，`targets` 是每个位置的正确答案。它把[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)的训练线和推理线写在了一起，前半段共用，最后按有没有 `targets` 分开。
+
+### 1. 每一步的形状
 
 | 代码 | 玩具模型输入 The cat sat | GPT-2 small（$$B$$ 句、每句 $$T$$ 个 token） | 这一步做了什么 |
 |---|---|---|---|
@@ -802,17 +861,28 @@ Table: model.py 里五种运行时对象的创建时机、存放位置与去向
 
 Table: GPT.forward 每一步之后的形状
 
-**共同部分**（[6 行](#fwd-emb)）：
+### 2. 两个分支共用的部分
+
+[这 6 行](#fwd-emb)把编号变成最后的向量：查 token 表、查位置表、相加、过全部 block、最后一次 LayerNorm。
 
 - [`pos = arange(t)`](#fwd-pos) 是 `[0, 1, ..., t-1]`。`wpe(pos)` 是 `[t, d]`，比 `tok_emb` 少一维，相加时**广播**到每句话（[《算法工程师的数学（01）》的「广播」一节](/vectors-matrices-shapes-and-flops.html#3-广播)）。
 - [`assert t <= block_size`](#fwd-assert)：位置表只有 `block_size` 行，更长的序列没有位置向量可查。
 
-**训练分支**（传了 `targets`，[2 行](#fwd-loss)）：对**全部** $$t$$ 个位置算 lm_head 得 `[b, t, V]`，拍平成 `[b·t, V]`，与 `[b·t]` 的目标算交叉熵（[「交叉熵」一节](/transformer-token-journey-training-and-inference.html#51-交叉熵)）。两个细节：
+接下来是 lm_head，两个分支在这里分开。同一个输入 The cat sat，用《Transformer 长什么样》的玩具权重（怎样装进来见[第十章](#1-先装玩具模型的权重)），各算哪几行：
 
-- `ignore_index=-1`：目标里标成 $$-1$$ 的位置不算 loss。补齐长短不一的句子时用得上，nanoGPT 自己没用到。
-- `targets.view(-1)` 要求张量在内存里连续（[第五章第 4 节](#4-拼回去)）。传 `idx[:, 1:]` 这样的切片，一批有两句以上时会报同一个错，加 `.contiguous()` 就行。`train.py` 的 `get_batch` 用 `torch.stack` 造出的 `y` 本来就是连续的。
+![训练和推理各算哪几行分数：训练时 The、cat、sat 三个位置都算 12 个分数，正确答案 cat、sat、on 的 loss 是 0.58、0.78、0.75，平均 0.70；推理时只算 sat 那一行](/img/in-post/transformer-03-lm-head-rows.svg)
 
-**推理分支**（没传 `targets`，[1 行](#fwd-last)）：只对**最后一个位置** `x[:, [-1], :]` 算 lm_head。
+### 3. 训练分支：全部位置算分数，再算 loss
+
+传了 `targets` 就走[这 2 行](#fwd-loss)：对**全部** $$t$$ 个位置算 lm_head 得 `[b, t, V]`，拍平成 `[b·t, V]`，与 `[b·t]` 的目标算交叉熵，得到所有位置 loss 的平均（[「交叉熵」一节](/transformer-token-journey-training-and-inference.html#51-交叉熵)）。
+
+> [!NOTE] 两个写代码时会碰到的细节
+> - `ignore_index=-1`：目标里标成 $$-1$$ 的位置不算 loss。补齐长短不一的句子时用得上，nanoGPT 自己没用到。
+> - `targets.view(-1)` 要求张量在内存里连续（[第五章第 4 节](#4-拼回去)）。传 `idx[:, 1:]` 这样的切片，一批有两句以上时会报同一个错，加 `.contiguous()` 就行。`train.py` 的 `get_batch` 用 `torch.stack` 造出的 `y` 本来就是连续的。
+
+### 4. 推理分支：只算最后一个位置
+
+没传 `targets` 就走[这 1 行](#fwd-last)：只对**最后一个位置** `x[:, [-1], :]` 算 lm_head。
 
 - **为什么够用**：生成下一个 token，只需要最后一个位置的分布（[「推理线：从 prompt 到逐个 token」一章](/transformer-token-journey-training-and-inference.html#三推理线从-prompt-到逐个-token)）。
 - **省了多少**：lm_head 是 $$768 \times 50257$$ 的大矩阵，对 1024 个位置全算一遍要 $$2 \times 1024 \times 768 \times 50257 \approx 79$$ GFLOPs，只算一个位置省掉 99.9%。
@@ -855,18 +925,34 @@ Table: GPT.forward 每一步之后的形状
         return idx
 ```
 
-一次前向只给出下一个 token 的分数，要写出一段话就得反复做：前向、选一个、接到末尾、再前向。[《一个 token 的旅程》的「生成是一个循环」一节](/transformer-token-journey-training-and-inference.html#1-生成是一个循环)讲的循环，在这里是循环体里的 9 行有效代码（`generate` 在文件里排在最后，它紧接着 `forward` 的推理分支用，所以提到这里讲）：
+### 1. 循环里的六步
 
-1. [`idx_cond`](#gen-crop)：序列超过 `block_size` 就只保留最后 `block_size` 个，位置表只有那么多行。
-2. [`self(idx_cond)`](#gen-fwd)：整段前向。**每一步都重新前向整段序列**：nanoGPT 没有 KV cache，用的是[「朴素做法在浪费什么」一节](/transformer-token-journey-training-and-inference.html#3-朴素做法在浪费什么)说的朴素做法，换来的是代码简单；代价是生成 $$n$$ 个 token 要前向的位置总数随 $$n^2$$ 增长。
-3. [`/ temperature`](#gen-temp)：取最后一个位置的 logits，除以温度。温度 < 1 让分布更尖（更保守），> 1 更平（更随机），趋近 0 就是贪心，总选分数最高的（[《算法工程师的数学（05）：从最大似然到交叉熵》](/from-maximum-likelihood-to-cross-entropy.html)画过温度对分布的影响）。
-4. [top-k](#gen-topk)：`torch.topk` 取前 $$k$$ 大的 logits，比第 $$k$$ 大还小的全部设成 $$-\infty$$（softmax 后为 0），避免抽到那些概率很低的词。
-5. [`multinomial`](#gen-sample)：按概率抽一个（[《算法工程师的数学（04）：概率入门》](/probability-basics-language-model-as-conditional-distribution.html)的类别分布采样）。
-6. [`cat`](#gen-cat)：接到序列末尾，下一轮继续。
+一次前向只给出下一个 token 的分数，要写出一段话就得反复做：前向、选一个、接到末尾、再前向（[《一个 token 的旅程》的「生成是一个循环」一节](/transformer-token-journey-training-and-inference.html#1-生成是一个循环)）。循环体里是 9 行有效代码，分六步：
+
+| 步骤 | 做什么 |
+|---|---|
+| ① [裁窗口](#gen-crop) | 序列超过 `block_size` 就只保留最后 `block_size` 个，位置表只有那么多行 |
+| ② [前向](#gen-fwd) | 整个窗口过一遍模型 |
+| ③ [除以温度](#gen-temp) | 取最后一个位置的分数，除以 `temperature` |
+| ④ [top-k](#gen-topk) | 比第 $$k$$ 大还小的分数改成 $$-\infty$$，这些词不会被抽到 |
+| ⑤ [抽样](#gen-sample) | softmax 变成概率，`multinomial` 按概率抽一个（[《算法工程师的数学（04）：概率入门》](/probability-basics-language-model-as-conditional-distribution.html)的类别分布采样） |
+| ⑥ [接上](#gen-cat) | 接到序列末尾，下一轮继续 |
+
+Table: generate 循环体的六步
 
 {% include anim.html name="nanogpt-model-py-line-by-line-generate-loop-steps" title="generate 自回归循环的逐步演示（缩小为 block_size = 4、prompt 3 个 token、生成 3 个）：裁窗口、整段重算、只取最后位置采样、接到末尾" %}
 
-用 5 个词的 logits $$(2.0, 1.0, 0.5, 0.0, -1.0)$$ 把温度和 top-k 手算一遍。除以温度 $$\tau$$ 再 softmax，第一个词的概率是 $$e^{2/\tau} / \sum_j e^{z_j/\tau}$$：
+`@torch.no_grad()` 让整个循环不建计算图，因为推理没有反向。
+
+**没有 KV cache**：第 ② 步每一轮都重新前向整段序列，用的是[「朴素做法在浪费什么」一节](/transformer-token-journey-training-and-inference.html#3-朴素做法在浪费什么)说的朴素做法。换来的是代码简单；代价是生成 $$n$$ 个 token 要前向的位置总数随 $$n^2$$ 增长。
+
+### 2. 温度与 top-k 手算
+
+第 ③～⑤ 步是同一行分数上的几次改写。取 5 个词，`temperature = 0.5`、`top_k = 2`，左边是代码，右边是这一行执行之后的数：
+
+![温度与 top-k 手算：分数 (2, 1, 0.5, 0, −1) 除以 0.5 得 (4, 2, 1, 0, −2)，第 2 大是 2，更小的三个改成负无穷，softmax 得 (0.88, 0.12, 0, 0, 0)，按概率抽一个](/img/in-post/transformer-03-generate-temperature-topk.svg)
+
+`torch.topk` 返回前 2 大的值 (4, 2)，代码里的 `v[:, [-1]]` 是其中最小的那个，也就是门槛 2。换几组设置，用的还是这 5 个分数：
 
 | 设置 | 5 个词的概率 | 最可能的词的概率 |
 |---|---|---:|
@@ -874,15 +960,18 @@ Table: GPT.forward 每一步之后的形状
 | $$\tau = 0.5$$ | (0.83, 0.11, 0.04, 0.02, 0.00) | 0.83 |
 | $$\tau = 2$$ | (0.37, 0.23, 0.18, 0.14, 0.08) | 0.37 |
 | $$\tau = 1$$，top-k = 2 | (0.73, 0.27, 0, 0, 0) | 0.73 |
+| $$\tau = 0.5$$，top-k = 2（上图） | (0.88, 0.12, 0, 0, 0) | 0.88 |
 
 Table: 温度与 top-k 对同一组 logits 的影响
 
 **说明**：
 
-- **温度**：$$\tau = 0.5$$ 等于把 logits 之间的差距放大一倍（$$2.0 - 1.0 = 1$$ 变成 $$4 - 2 = 2$$），概率向最大的那个集中；$$\tau = 2$$ 把差距缩小一半，分布变平。
-- **top-k = 2**：`v[:, [-1]]` 是前 2 大里最小的那个值，这里是 1.0。[那一行](#gen-topk)把比它小的第 3–5 个 logit 设成 $$-\infty$$，softmax 只在剩下两个之间分配：$$e^2 / (e^2 + e^1) = 0.73$$。
+- **温度 $$\tau$$**：小于 1，分数之间的差距放大，概率向最大的那个集中，写出来更保守；大于 1，差距缩小，更随机；趋近 0 就是贪心，总选分数最高的（[《算法工程师的数学（05）：从最大似然到交叉熵》](/from-maximum-likelihood-to-cross-entropy.html)画过温度对分布的影响）。
+- **top-k = 2**：第 3～5 个词的概率变成 0，softmax 只在剩下两个之间分配：$$e^2 / (e^2 + e^1) = 0.73$$。
 
-`@torch.no_grad()` 让整个循环不建计算图（推理没有反向）。装入真实的 GPT-2 权重（怎么装见[第十章](#十from_pretrained把-openai-的权重搬进来)），同一个 prompt 用三种设置各生成 12 个 token：
+### 3. 换成真实的 GPT-2 权重
+
+装入真实的 GPT-2 权重（怎么装见[第十章](#十from_pretrained把-openai-的权重搬进来)），同一个 prompt 用三种设置各生成 12 个 token：
 
 ```python title='真实 GPT-2 权重，三种温度 / top-k（需要 transformers，首次运行会下载约 500 MB 权重）'
 import torch
@@ -1150,11 +1239,16 @@ Table: configure_optimizers 按维度分的两组参数
 
 第二章训练时打印的 `6, with 272 parameters` 和 `10, with 60 parameters` 就是这两组，加起来正好 332。
 
-[fused AdamW](#opt-fused)：PyTorch 2.0 起的 `AdamW(fused=True)` 把几十个参数张量的更新合成一次 GPU 计算，省掉逐个张量启动的开销（[《PyTorch 深度实践（09）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）。这里只在 CUDA 上启用，所以先检查。
+> [!NOTE] 代码里的 fused 是什么
+> [这几行](#opt-fused)检查能不能用 fused AdamW。PyTorch 2.0 起的 `AdamW(fused=True)` 把几十个参数张量的更新合成一次 GPU 计算，省掉逐个张量启动的开销（[《PyTorch 深度实践（09）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）。这里只在 CUDA 上启用；用不用它，更新的结果是一样的。
 
 ### 2. MFU：用了硬件几成算力
 
-MFU（model FLOPs utilization，模型算力利用率）= 实际达到的 FLOP/s ÷ 硬件峰值，FLOP 是一次浮点加法或乘法。[每 token 的 FLOPs](#mfu-flops) 是 $$6N + 12 L H Q T$$，$$N$$ 是参数量，$$L$$ 是层数，$$H$$ 是头数，$$Q$$ 是每头的维度，$$T$$ 是上下文长度：
+MFU（model FLOPs utilization，模型算力利用率）= 实际达到的 FLOP/s ÷ 硬件峰值，FLOP 是一次浮点加法或乘法。先算每个 token 要多少次计算，再和一次迭代的耗时对比。
+
+#### 2.1 每个 token 要算多少
+
+[每 token 的 FLOPs](#mfu-flops) 是 $$6N + 12 L H Q T$$，$$N$$ 是参数量，$$L$$ 是层数，$$H$$ 是头数，$$Q$$ 是每头的维度，$$T$$ 是上下文长度：
 
 - $$6N$$：每个参数在前向做一次乘加（$$2N$$，[《算法工程师的数学（01）：向量、矩阵与形状》](/vectors-matrices-shapes-and-flops.html)的「一个 token 过整个模型 ≈ $$2N$$」），反向约两倍（$$4N$$），合计 $$6N$$；
 - $$12 L H Q T$$：attention 里 $$QK^T$$ 与 $$PV$$ 两个矩阵乘**与参数无关**、与上下文长度 $$T$$ 成正比（同一篇「六、一层 Transformer 有哪些矩阵」表末那一行）：每层每头前向 $$2 \times 2 \times Q \times T$$ FLOPs，乘 3（含反向）、乘 $$L H$$。
@@ -1168,6 +1262,8 @@ MFU（model FLOPs utilization，模型算力利用率）= 实际达到的 FLOP/s
 | 合计 | | 855M |
 
 Table: GPT-2 small 每个 token 一次前向加反向的 FLOPs
+
+#### 2.2 和 A100 的峰值比
 
 乘上每次迭代处理的 token 数，除以一次迭代的时间，再[除以 A100 的 312 TFLOP/s](#mfu-ratio)，就是 MFU。`train.py` 的默认配置每次迭代处理 491,520 个 token：
 
@@ -1192,7 +1288,7 @@ Table: GPT-2 small 每个 token 一次前向加反向的 FLOPs
 | `attn` | attention | block 里的 attention 子层 |
 | `mlp` | multi-layer perceptron，多层感知机 | block 里的 FFN 子层 |
 | `ln_1`、`ln_2`、`ln_f` | layer norm 1、2、final | attention 子层之前、FFN 子层之前、12 个 block 之后的 LayerNorm |
-| `c_attn` | `c_` 见表下说明；attn 是 attention | $$W_Q, W_K, W_V$$ 拼成的一个 768 × 2304 的线性层 |
+| `c_attn` | attn 是 attention；`c_` 见表下提示 | $$W_Q, W_K, W_V$$ 拼成的一个 768 × 2304 的线性层 |
 | `c_fc` | fc 是 fully connected，全连接 | FFN 的第一个线性层，768 → 3072 |
 | `c_proj` | proj 是 projection，投影 | 子层的最后一个线性层，把结果变回 768 维再加回残差流。attention 子层和 FFN 子层各有一个，靠前面的 `attn.`、`mlp.` 区分 |
 | `lm_head` | language model head，语言模型头 | 把最后的向量变成词表上分数的那一层（[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html#七lm_head把向量变成词表上的分数)解释为什么叫 head） |
@@ -1200,9 +1296,9 @@ Table: GPT-2 small 每个 token 一次前向加反向的 FLOPs
 
 Table: nanoGPT 参数名里各段的全称与含义
 
-`c_` 这个前缀来自 GPT-2 的原始 TensorFlow 代码：那份代码里的线性层是用一个叫 `conv1d` 的函数写的（卷积核宽度为 1 的一维卷积，计算上等于全连接层），层的名字都以 `c_` 开头。nanoGPT 用的是 `nn.Linear`，名字保留下来，是为了能直接加载 OpenAI 发布的 GPT-2 权重。
-
-`c_proj` 的 proj 是 projection（投影），这里指「乘一个矩阵，把向量变到另一组坐标里」。[原论文](https://arxiv.org/abs/1706.03762)把 $$W_Q, W_K, W_V, W_O$$ 都叫 projection，$$W_O$$ 的 O 是 output。GPT-2 的代码只把每个子层的最后一个线性层叫 `c_proj`，它的输出直接加回残差流：attention 子层的 `c_proj` 是 768 → 768，FFN 子层的 `c_proj` 是 3072 → 768。
+> [!NOTE] c_ 前缀和 proj 的来历
+> - **`c_`** 来自 GPT-2 的原始 TensorFlow 代码：那份代码里的线性层是用一个叫 `conv1d` 的函数写的（卷积核宽度为 1 的一维卷积，计算上等于全连接层），层的名字都以 `c_` 开头。nanoGPT 用的是 `nn.Linear`，名字保留下来，是为了能直接加载 OpenAI 发布的 GPT-2 权重。
+> - **proj** 是 projection（投影），这里指「乘一个矩阵，把向量变到另一组坐标里」。[原论文](https://arxiv.org/abs/1706.03762)把 $$W_Q, W_K, W_V, W_O$$ 都叫 projection。GPT-2 的代码只把每个子层的最后一个线性层叫 `c_proj`，它的输出直接加回残差流。
 
 ### 2. 同一结构在三套代码里的名字
 
@@ -1257,7 +1353,7 @@ Table: 模型的六种部件与「七个权重矩阵」的对应：七个矩阵�
   - `view` + `transpose` 把头换到第 1 维以便批量矩阵乘，拼回去要 `contiguous()`；
   - 有 `scaled_dot_product_attention` 就走一行，否则手写五行（打分与缩放、mask、softmax、dropout、加权）；
   - mask 叫 `bias` 是为了和权重文件的键名一致。
-- **`GPT.__init__`** 用 `ModuleDict` 让键名与 HF 一致；`wte.weight = lm_head.weight` 共享权重，省 3860 万参数；所有权重 $$\mathcal N(0, 0.02^2)$$，写回残差流的 `c_proj` 再除 $$\sqrt{2L}$$ 让 $$2L$$ 次相加后方差不涨。
+- **`GPT.__init__`** 用 `ModuleDict` 让键名与 HF 一致；`wte.weight = lm_head.weight` 共享权重，省 3860 万参数；所有权重 $$\mathcal N(0, 0.02^2)$$，写回残差流的 `c_proj` 再除 $$\sqrt{2L}$$，残差流走到最后的大小就不随层数变。
 - **`forward`** 传 `targets` 时对全部位置算 lm_head 与交叉熵（训练），不传时只算最后一个位置（推理，省 99.9% 的 lm_head 计算）。
 - **`generate`**：裁到 `block_size` → 前向 → 除温度 → top-k 砍长尾 → 按概率抽 → 接上；每步重算整段，**没有 KV cache**。
 - **`from_pretrained`** 按名字逐键拷贝 HF 权重，四个来自 `Conv1D` 的矩阵要转置；装入手算用的玩具权重得到同样的 0.47，装入 GPT-2 权重与 HuggingFace 相对差 $$9 \times 10^{-5}$$。
@@ -1288,14 +1384,14 @@ Table: 模型的六种部件与「七个权重矩阵」的对应：七个矩阵�
 
    <details markdown="1"><summary>答案</summary>
 
-   `c_proj` 是每个子层写回残差流的矩阵；$$L$$ 层共 $$2L$$ 个子层往残差流里加东西，若每份方差相同，残差流方差随 $$2L$$ 线性增长；每份标准差除以 $$\sqrt{2L}$$ 后总方差不涨。见[第七章第 3 节](#3-两种初始化)。
+   `c_proj` 是每个子层写回残差流的矩阵；$$L$$ 层共 $$2L$$ 个子层往残差流里加东西，若每份方差相同，残差流最后的方差随 $$2L$$ 线性增长；每份标准差除以 $$\sqrt{2L}$$ 后，最后的方差和层数无关。实测 6、12、24 层都停在 0.3 附近。见[第七章第 3 节](#32-写回残差流的权重再缩小一次)。
    </details>
 
 4. 推理时 `forward` 为什么只对 `x[:, [-1], :]` 算 lm_head？省了多少？
 
    <details markdown="1"><summary>答案</summary>
 
-   生成下一个 token 只需要最后一个位置的分布；lm_head 是 $$d \times V$$ 的大矩阵，$$T = 1024$$ 时全算是 79 GFLOPs，只算一个位置是 1/1024。见[第八章](#八forward训练分支与推理分支)。
+   生成下一个 token 只需要最后一个位置的分布；lm_head 是 $$d \times V$$ 的大矩阵，$$T = 1024$$ 时全算是 79 GFLOPs，只算一个位置是 1/1024。见[第八章第 4 节](#4-推理分支只算最后一个位置)。
    </details>
 
 5. `from_pretrained` 里哪四个权重要转置？为什么 LayerNorm 和 embedding 不用？
@@ -1309,14 +1405,14 @@ Table: 模型的六种部件与「七个权重矩阵」的对应：七个矩阵�
 
    <details markdown="1"><summary>答案</summary>
 
-   prompt 长度 + 499 个——每步重算整段（[《一个 token 的旅程》的「朴素做法在浪费什么」一节](/transformer-token-journey-training-and-inference.html#3-朴素做法在浪费什么)）；有 cache 只算 1 个。nanoGPT 省掉 cache 换取代码简单。见[第九章](#九generate温度top-k采样)。
+   prompt 长度 + 499 个——每步重算整段（[《一个 token 的旅程》的「朴素做法在浪费什么」一节](/transformer-token-journey-training-and-inference.html#3-朴素做法在浪费什么)）；有 cache 只算 1 个。nanoGPT 省掉 cache 换取代码简单。见[第九章第 1 节](#1-循环里的六步)。
    </details>
 
 7. 两个词的 logits 是 $$(1, 0)$$。温度 1 与温度 0.5 时，第一个词被抽中的概率各是多少？
 
    <details markdown="1"><summary>答案</summary>
 
-   温度 1：$$e^1 / (e^1 + e^0) = 2.72 / 3.72 = 0.73$$。温度 0.5：logits 变成 $$(2, 0)$$，$$e^2 / (e^2 + 1) = 7.39 / 8.39 = 0.88$$。温度越低，差距越被放大。见[第九章](#九generate温度top-k采样)。
+   温度 1：$$e^1 / (e^1 + e^0) = 2.72 / 3.72 = 0.73$$。温度 0.5：logits 变成 $$(2, 0)$$，$$e^2 / (e^2 + 1) = 7.39 / 8.39 = 0.88$$。温度越低，差距越被放大。见[第九章第 2 节](#2-温度与-top-k-手算)。
    </details>
 
 8. 把 GPT-2 small 加深到 $$L = 24$$ 层，`c_proj.weight` 初始化的标准差是多少？不做这一步缩放，残差流上 $$2L$$ 份写回加完，标准差是一份的几倍？

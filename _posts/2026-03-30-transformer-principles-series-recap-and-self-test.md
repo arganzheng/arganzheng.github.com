@@ -96,7 +96,7 @@ encoder-only（BERT）、decoder-only（GPT）、encoder-decoder（T5 / BART）�
 **结论**：330 行、6 个类，结构本身（`LayerNorm` + `CausalSelfAttention` + `MLP` + `Block`）不到 90 行。一个 332 个参数的小模型就能把两种前向和生成都跑一遍，训练 300 步后能背出 The cat sat on a mat；把[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)手算用的玩具权重装进去，算出的 on 同样是 0.47。
 
 1. `CausalSelfAttention`：Q、K、V 合成一个 $$d \to 3d$$ 的 `c_attn` 一次算完再 `split`；`view` + `transpose` 把头换到第 1 维以便批量矩阵乘（`view` 只换读法，不动数据）；有 SDPA 走融合 kernel，否则手写五行（打分缩放、mask、softmax、dropout、加权）；拼回去要 `contiguous()`；mask 叫 `bias` 是为了和 checkpoint 键名一致。
-2. `GPT.__init__`：`ModuleDict` 让键名与 HF 一致；`wte.weight = lm_head.weight` 共享省 31% 参数；所有权重 $$\mathcal N(0, 0.02^2)$$，写回残差流的 `c_proj` 再除 $$\sqrt{2L}$$，让 $$2L$$ 次相加后方差不涨。
+2. `GPT.__init__`：`ModuleDict` 让键名与 HF 一致；`wte.weight = lm_head.weight` 共享省 31% 参数；所有权重 $$\mathcal N(0, 0.02^2)$$，写回残差流的 `c_proj` 再除 $$\sqrt{2L}$$，残差流走到最后的大小就不随层数变。
 3. `forward`：传 `targets` 算全部位置的 lm_head 与交叉熵（训练），不传只算最后一个位置（推理）。
 4. `generate`：裁到 `block_size` → 前向 → 除温度 → top-k → 按概率抽 → 接上；每步重算整段，没有 KV cache（教学取舍）。
 5. `from_pretrained` 按键名拷 HF 权重，四个来自 `Conv1D` 的矩阵要转置；`configure_optimizers` 只对二维参数 decay；`estimate_mfu` 用 $$6N + 12LHQT$$。
@@ -112,7 +112,7 @@ encoder-only（BERT）、decoder-only（GPT）、encoder-decoder（T5 / BART）�
 - 每 token FLOPs：$$6N = 742$$M + attention 打分与加权 113M = 855M；默认配置一次迭代 $$4.2 \times 10^{14}$$ FLOPs，一张 A100 跑满要 1.35 s，实测 3.4 s 即 MFU 40%。
 - Llama 相对 GPT-2 只改五处：RMSNorm、RoPE、SwiGLU、GQA、去 bias（lm_head 不共享）。
 
-**常见误解**：「三个独立的 Linear 与一个 `c_attn` 数学上不同」（等价，合并只为一次 GEMM）；「推理时 lm_head 也要算全部位置」（只算最后一个）；「`c_proj` 的特殊初始化是玄学」（$$2L$$ 次相加后方差不涨）；「`transpose` 之后直接 `view` 就行」（不连续，要先 `contiguous()`）。
+**常见误解**：「三个独立的 Linear 与一个 `c_attn` 数学上不同」（等价，合并只为一次 GEMM）；「推理时 lm_head 也要算全部位置」（只算最后一个）；「`c_proj` 的特殊初始化是玄学」（$$2L$$ 个子层写完，残差流最后的大小不随层数变）；「`transpose` 之后直接 `view` 就行」（不连续，要先 `contiguous()`）。
 
 ### 4. 第四篇：手搓 GPT（下）：nanoGPT train.py 与训一个会续写的模型
 
