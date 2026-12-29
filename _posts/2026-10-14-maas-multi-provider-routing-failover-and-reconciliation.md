@@ -12,7 +12,7 @@ MaaS（Model as a Service，模型即服务）把模型包装成按用量计费�
 
 > **`kimi-k3.1-pro` 在 OpenRouter 上有 47 个端点可选，输入标价从每百万 token 0.3 美元到 5 美元。一个 6 万 token 输入的流式请求该发给谁？[^q0] 输出到第 700 个 token 时上游断了，能不能换一家接着写，这 700 个 token 由谁付钱？[^q1] 月底各家的账单来了，怎样知道没有多收？[^q2]**
 
-本文用到的软件版本：LiteLLM v1.115.1、vLLM v0.36.0、Kimi Vendor Verifier（提交 `2839935`）。各家的价格和规则按北京时间 2026-12-29 的官方文档和接口。
+本文用到的软件版本：LiteLLM v1.115.1、vLLM v0.35.0、Kimi Vendor Verifier（提交 `2839935`）。各家的价格和规则按北京时间 2026-12-29 的官方文档和接口。
 
 ## 一、总览
 
@@ -523,7 +523,7 @@ Table: 例一从头重来的两种选择
 |---|---|---|
 | DeepSeek 官方 | 最后一条消息加 `prefix: true` | Beta 功能，要用 `https://api.deepseek.com/beta` |
 | Moonshot 官方 | 最后一条消息加 `partial: true` | 思考模式要带回 `reasoning_content` |
-| vLLM v0.36.0 | 请求里加 `continue_final_message: true`，并把 `add_generation_prompt` 设为 `false` | 是整个请求的参数，不在消息里 |
+| vLLM v0.35.0 | 请求里加 `continue_final_message: true`，并把 `add_generation_prompt` 设为 `false` | 是整个请求的参数，不在消息里 |
 | Claude 4.5 及更早 | 最后一条消息直接用 `assistant` 角色 | |
 | Claude 4.6 及以后 | 不支持预填；加一条用户消息，让模型从断点继续 | 模型可能重复或改写开头 |
 

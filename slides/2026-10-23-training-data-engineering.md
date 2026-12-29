@@ -186,7 +186,7 @@ shuffle 与连通分量要一组固定的 GPU Actor 直接通信（UCXX、RAFT�
 
 - SmolLM2-1.7B 每 token 的 KV 192 KiB，一卡同时约 245 条
 - `max_num_seqs=2048` 只是让调度器不先卡住
-- Ray 2.61.0 里不写 `max_num_seqs`，vLLM v0.36.0 只给 128
+- Ray 2.61.0 里不写 `max_num_seqs`，vLLM v0.35.0 只给 128
 - prefill 约占总时间五分之一（50% 利用率假设）
 
 <aside class="notes" markdown="1">

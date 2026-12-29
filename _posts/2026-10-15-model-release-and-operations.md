@@ -169,8 +169,8 @@ Table: 三篇的练手内容和硬件要求
 
 ### 版本基线
 
-- **《从 checkpoint 到可上线的模型》与《评测与发布》**：vLLM v0.36.0、llm-compressor 0.16.0、Megatron-Bridge v0.8.0、torchtitan v0.5.0、LeaderWorkerSet v1.1.0、KServe v0.21.0、llm-d v1.1.0；
-- **《可观测、成本与 FinOps》**：DCGM Exporter 4.10.0、vLLM v0.36.0（只用指标名）、Kueue v0.21.2、OpenCost v1.122.0、llm-d-router v1.1.0、Kubernetes v1.38.0。
+- **《从 checkpoint 到可上线的模型》与《评测与发布》**：vLLM v0.35.0、llm-compressor 0.16.0、Megatron-Bridge v0.8.0、torchtitan v0.5.0、LeaderWorkerSet v1.1.0、KServe v0.21.0、llm-d v1.1.0；
+- **《可观测、成本与 FinOps》**：DCGM Exporter 4.10.0、vLLM v0.35.0（只用指标名）、Kueue v0.21.2、OpenCost v1.122.0、llm-d-router v1.1.0、Kubernetes v1.38.0。
 
 ### 数字从哪里来
 

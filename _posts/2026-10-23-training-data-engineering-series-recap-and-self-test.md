@@ -99,7 +99,7 @@ Table: 本文的章节安排
 
 **核心问题**：把 1998 万篇文档用 SmolLM2-1.7B 改写成四种格式，要生成多少 token、多少 H100 小时，32 张卡跑多久？一个引擎实例怎样配才满载？几十个引擎实例由 Ray Data 编排时，一条长输出怎样不拖住整批？跑到一半坏了，已经生成的不重来，又不重复写出，怎样做到？生成出来的东西怎样筛？
 
-**结论**：19.98M 篇 × 4 种格式 × 平均 360 token ≈ 288 亿 token；按 FinePhrase 公开的每卡每秒约 9200 token（vLLM 0.8.4 加 suffix 投机解码，不是本系列测的）约 869 H100 小时，32 张卡约 27 小时。小模型一卡一个实例；同时跑多少条由 KV cache 决定：SmolLM2-1.7B 没有用 GQA，每 token 的 KV 是 192 KiB，一卡同时约 245 条，`max_num_seqs=2048` 只是让调度器不先卡住。Ray 2.61.0 建引擎配置时不传使用场景，不写 `max_num_seqs` 时 vLLM v0.36.0 只给 128。长输出靠一个引擎 Actor 同时处理几个 batch 来消化，`batch_size × max_concurrent_batches` 不小于 `max_num_seqs`。坏法有三种：单行失败继续、引擎死掉换 Actor、作业停了按 id 跳过。生成之后按截断、过短、开头雷同过滤，再过一遍去重与打分。
+**结论**：19.98M 篇 × 4 种格式 × 平均 360 token ≈ 288 亿 token；按 FinePhrase 公开的每卡每秒约 9200 token（vLLM 0.8.4 加 suffix 投机解码，不是本系列测的）约 869 H100 小时，32 张卡约 27 小时。小模型一卡一个实例；同时跑多少条由 KV cache 决定：SmolLM2-1.7B 没有用 GQA，每 token 的 KV 是 192 KiB，一卡同时约 245 条，`max_num_seqs=2048` 只是让调度器不先卡住。Ray 2.61.0 建引擎配置时不传使用场景，不写 `max_num_seqs` 时 vLLM v0.35.0 只给 128。长输出靠一个引擎 Actor 同时处理几个 batch 来消化，`batch_size × max_concurrent_batches` 不小于 `max_num_seqs`。坏法有三种：单行失败继续、引擎死掉换 Actor、作业停了按 id 跳过。生成之后按截断、过短、开头雷同过滤，再过一遍去重与打分。
 
 **必记**：
 

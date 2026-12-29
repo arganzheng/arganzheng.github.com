@@ -94,7 +94,9 @@ export TORCH_NCCL_WAIT_TIMEOUT_DUMP_MILSEC=120000                 # 超时后等
 export TORCH_FR_WAIT_TIMEOUT_DUMP_MILSEC=60000                    # 写一份记录最多用 60 s
 ```
 
-**2、没有超时的 rank 也要能留下记录。** 这一点在 PyTorch 2.16.0 上尤其要注意。从源码看，新的默认后端 `nccl` 在哪个 rank 上发现超时，就只在哪个 rank 上写文件；旧后端 `nccl-legacy` 那种「一个 rank 超时、通知全部 rank 一起写」的机制，它没有。而最先停下的那个 rank 根本没有发起通信，自然不会超时，它的那份记录正好缺掉。
+**2、没有超时的 rank 也要能留下记录。** 这一点在 PyTorch 2.16.0 上尤其要注意。从源码看，`nccl` 后端的新实现在哪个 rank 上发现超时，就只在哪个 rank 上写文件；旧实现那种「一个 rank 超时、通知全部 rank 一起写」的机制，它没有。而最先停下的那个 rank 根本没有发起通信，自然不会超时，它的那份记录正好缺掉。
+
+先看清自己用的是哪个版本：新实现从 2.15 起是默认，2.16 移除了旧实现。vLLM v0.35.0 固定的是 PyTorch 2.14.0，默认仍是旧实现，会通知全部 rank 一起写。
 
 补上的办法是打开调试服务，让它定期检查，发现有 rank 不健康就让所有 rank 都写：
 
@@ -243,7 +245,7 @@ srun --jobid=$JOB_ID --overlap --ntasks-per-node=1 bash /shared/collect.sh $JOB_
 kubectl get pods -l job-name=<任务名> -o name | xargs -P 32 -I{} kubectl exec {} -- bash /shared/collect.sh <任务名> train.py
 ```
 
-通信记录从调试服务取。打开 `http://<rank 0 的主机>:25999/fr_trace?backend=nccl2` 能看到所有 rank 还没完成的通信（默认的 `nccl` 后端在这里叫 `nccl2`；`/fr_trace_nccl` 读的是 `nccl-legacy` 的记录）；要拿完整的文件，就让每个 rank 写一份：
+通信记录从调试服务取。打开 `http://<rank 0 的主机>:25999/fr_trace?backend=nccl2` 能看到所有 rank 还没完成的通信（默认的 `nccl` 后端在这里叫 `nccl2`；`/fr_trace_nccl` 读的是旧实现的记录，2.16 里是空的）；要拿完整的文件，就让每个 rank 写一份：
 
 ```bash title="不结束进程，让一个 rank 立刻写通信记录"
 curl -X POST "http://<主机>:<worker 端口>/handler/fr_dump_file?backend=nccl2"

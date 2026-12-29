@@ -67,7 +67,7 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /from-checkpoint-to-servable-model.html。
-例子：Llama-3.3-70B-Instruct 上做 SFT，换了工具调用模板，第 3000 步的 checkpoint 量化成 FP8，用 vLLM v0.36.0 上线。
+例子：Llama-3.3-70B-Instruct 上做 SFT，换了工具调用模板，第 3000 步的 checkpoint 量化成 FP8，用 vLLM v0.35.0 上线。
 蓝色的几项写错了，多半加载时就报错；橙色的几项引擎没有第二份资料可以对照，只能照着用。训练后最容易变的恰好是橙色这几项。
 </aside>
 

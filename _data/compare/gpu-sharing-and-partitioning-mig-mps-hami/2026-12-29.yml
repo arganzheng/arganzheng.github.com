@@ -24,7 +24,7 @@ changes:
     old: c-vllm-old.webp
     new: c-vllm-new.webp
     what: "默认 0.92 改成两种情况：启用可扩展 KV cache 时按 1.0，否则按 0.92；新增一张表，列出四种共享方式下不设参数的结果。"
-    why: "vLLM v0.36.0 的 `gpu_memory_utilization` 默认是 `None`，CUDA 上默认启用可扩展 KV cache。时间片和 MPS 下不显式设值，后果比原来更重。"
+    why: "vLLM v0.35.0 的 `gpu_memory_utilization` 默认是 `None`，CUDA 上默认启用可扩展 KV cache。时间片和 MPS 下不显式设值，后果比原来更重。"
   - title: "vGPUmonitor 的判断代码换成新版"
     old: c-monitor-old.webp
     new: c-monitor-new.webp

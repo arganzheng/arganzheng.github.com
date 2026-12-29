@@ -113,7 +113,7 @@ Table: 四类改动各自要查的东西
 
 Table: P/D 混合版本的四种组合
 
-后两种会不会报错，要看改了什么。vLLM v0.36.0 的 NIXL 连接器在两边第一次握手时比较一个兼容哈希，里面有 vLLM 版本、模型路径、dtype、层数、KV 头数、attention 后端等。
+后两种会不会报错，要看改了什么。vLLM v0.35.0 的 NIXL 连接器在两边第一次握手时比较一个兼容哈希，里面有 vLLM 版本、模型路径、dtype、层数、KV 头数、attention 后端等。
 
 - **升级了引擎**：版本号不同，握手失败，请求报错，能发现。
 - **只换了权重，模型路径也变了**：路径不同，握手失败，能发现。
@@ -193,7 +193,7 @@ vllm run-batch -i eval.jsonl -o new-run1.jsonl \
   --tensor-parallel-size 2
 ```
 
-带工具的题不能这样跑：vLLM v0.36.0 的 `run-batch` 不加载 `--tool-parser-plugin` 指定的解析器。用同样的 2 张卡，按上线的完整参数（含 `--tool-parser-plugin` 和 `--enable-auto-tool-choice`）执行 `vllm serve`，再把这些题发给 `/v1/chat/completions`。
+带工具的题不能这样跑：vLLM v0.35.0 的 `run-batch` 不加载 `--tool-parser-plugin` 指定的解析器。用同样的 2 张卡，按上线的完整参数（含 `--tool-parser-plugin` 和 `--enable-auto-tool-choice`）执行 `vllm serve`，再把这些题发给 `/v1/chat/completions`。
 
 - 优点：不影响线上请求，时间好估计。
 - 缺点：要腾出一个副本。
@@ -211,7 +211,7 @@ vllm run-batch -i eval.jsonl -o new-run1.jsonl \
 例子用方案一：离线评测在低峰腾出的 2 张卡上跑。上线之后，再用方案三跑一个 200 题的小子集。
 
 > [!NOTE] 用评测框架时，引擎可以单独部署
-> lm-evaluation-harness v0.4.13 可以在自己的进程里启动 vLLM，也可以用 `local-chat-completions` 访问一个已经启动的服务。它的依赖里写的是 `vllm>=0.18`，没有上限，但发布于 2026-08-31，早于 vLLM v0.36.0，两者放在同一个进程里能不能用，本文没有验证。用服务的方式，评测框架和引擎各装各的环境，引擎也就能直接用线上镜像。
+> lm-evaluation-harness v0.4.13 可以在自己的进程里启动 vLLM，也可以用 `local-chat-completions` 访问一个已经启动的服务。它的依赖里写的是 `vllm>=0.18`，没有上限，但发布于 2026-08-31，早于 vLLM v0.35.0，两者放在同一个进程里能不能用，本文没有验证。用服务的方式，评测框架和引擎各装各的环境，引擎也就能直接用线上镜像。
 
 ### 4. 几种不能悄悄丢掉的题
 
@@ -702,7 +702,7 @@ Table: 一次在低峰发现问题并回滚的发布
 
    <details markdown="1"><summary>答案</summary>
 
-   不会。vLLM v0.36.0 的 NIXL 兼容哈希包含模型路径，不包含权重内容，路径没变，握手通过。旧 Prefill 算出的 KV 交给新 Decode，返回 200，内容是错的。
+   不会。vLLM v0.35.0 的 NIXL 兼容哈希包含模型路径，不包含权重内容，路径没变，握手通过。旧 Prefill 算出的 KV 交给新 Decode，返回 200，内容是错的。
 
    </details>
 

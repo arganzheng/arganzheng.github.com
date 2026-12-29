@@ -9,7 +9,7 @@ updated: 2026-12-29
 date: 2026-10-13
 ---
 
-> **更新 @2026-12-29**：llm-d-router v0.10.0 → v1.1.0、llm-d v0.9.0 → v1.1.0、GIE v1.6.1 → v1.6.2、vLLM v0.28.0 → v0.36.0、KServe v0.20.0 → v0.21.0。
+> **更新 @2026-12-29**：llm-d-router v0.10.0 → v1.1.0、llm-d v0.9.0 → v1.1.0、GIE v1.6.1 → v1.6.2、vLLM v0.28.0 → v0.35.0、KServe v0.20.0 → v0.21.0。
 > 变了的结论：EPP 有了按权重分配的公平策略（Alpha），「三倍」在排队时可以由它执行，外层 TPM 仍要保留；排队中客户端断开返回 503，不是 429；精确前缀索引多副本时不安全；`EndpointPickerConfig` 和 `InferenceObjective` 换到 `llm-d.ai/v1`。
 
 [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)里，一个 70B 模型的副本由 KEDA 在 2 到 6 个之间扩缩；本篇取 4 个副本在线的时刻。把它们暴露出去最省事的做法是一个 `Service` 加一个 Ingress：`kube-proxy` 在 4 个 Pod 之间轮询，客户端拿到一个 URL，`POST /v1/chat/completions`，完事。这套东西跑起来没有任何报错，但第一周的监控会出现一组反直觉的图形：
@@ -28,7 +28,7 @@ date: 2026-10-13
 
 > **两个租户共用一个 70B 模型的 4 个副本，A 租户的配额是 B 的三倍。当两者同时打满时，网关应该按什么规则决定哪个请求排队、排在哪个副本上？[^q0] "配额"在这里指的是 GPU 时间、token 数还是请求数？[^q1]**
 
-版本锚点：Gateway API Inference Extension（下称 GIE）v1.6.2（`inference.networking.k8s.io/v1`、`inference.networking.x-k8s.io/v1alpha1`）；llm-d-router v1.1.0（`llm-d.ai/v1` 的 `EndpointPickerConfig` 与 `InferenceObjective`，`llm-d.ai/v1alpha2` 的 `InferenceModelRewrite`）；llm-d v1.1.0 的 guides；vLLM v0.36.0 只用它的 OpenAI 协议字段、启动参数与指标名；KServe v0.21.0 的 `LLMInferenceService` 只做对照；外层网关以 LiteLLM v1.115.1 和 Agent Router v1.3.0 为例。**GIE v1.6.2 的仓库不包含 Endpoint Picker 的实现**——里面只有 `InferencePool` API（`api/v1`）、实验性的 `InferencePoolImport`（`apix/v1alpha1`）、一个只做轮询的轻量参考实现 `pkg/lwepp` 和 conformance 套件；调度插件、`InferenceObjective`、`InferenceModelRewrite` 都在 llm-d 社区的 `llm-d-router` 仓库里。本篇据此分工：**池的定义看 GIE，选副本的逻辑看 llm-d-router**。
+版本锚点：Gateway API Inference Extension（下称 GIE）v1.6.2（`inference.networking.k8s.io/v1`、`inference.networking.x-k8s.io/v1alpha1`）；llm-d-router v1.1.0（`llm-d.ai/v1` 的 `EndpointPickerConfig` 与 `InferenceObjective`，`llm-d.ai/v1alpha2` 的 `InferenceModelRewrite`）；llm-d v1.1.0 的 guides；vLLM v0.35.0 只用它的 OpenAI 协议字段、启动参数与指标名；KServe v0.21.0 的 `LLMInferenceService` 只做对照；外层网关以 LiteLLM v1.115.1 和 Agent Router v1.3.0 为例。**GIE v1.6.2 的仓库不包含 Endpoint Picker 的实现**——里面只有 `InferencePool` API（`api/v1`）、实验性的 `InferencePoolImport`（`apix/v1alpha1`）、一个只做轮询的轻量参考实现 `pkg/lwepp` 和 conformance 套件；调度插件、`InferenceObjective`、`InferenceModelRewrite` 都在 llm-d 社区的 `llm-d-router` 仓库里。本篇据此分工：**池的定义看 GIE，选副本的逻辑看 llm-d-router**。
 
 ## 一、总览
 
@@ -88,7 +88,7 @@ flowchart TB
 
 ### 1. 引擎的需求
 
-推理引擎对网关这一层的要求，可以从它自己暴露出来的东西反推。vLLM v0.36.0 的 OpenAI 兼容服务在 `/metrics` 上给出 `vllm:num_requests_waiting`、`vllm:num_requests_running`、`vllm:kv_cache_usage_perc`、`vllm:lora_requests_info`（`vllm/v1/metrics/loggers.py`），在 `--kv-events-config` 打开时还会通过 ZMQ 发布 KV block 的 stored / removed 事件（`vllm/engine/arg_utils.py` 的 `kv_events_config`）。引擎把这些东西暴露出来，是因为它知道自己的三个事实平台必须知道：
+推理引擎对网关这一层的要求，可以从它自己暴露出来的东西反推。vLLM v0.35.0 的 OpenAI 兼容服务在 `/metrics` 上给出 `vllm:num_requests_waiting`、`vllm:num_requests_running`、`vllm:kv_cache_usage_perc`、`vllm:lora_requests_info`（`vllm/v1/metrics/loggers.py`），在 `--kv-events-config` 打开时还会通过 ZMQ 发布 KV block 的 stored / removed 事件（`vllm/engine/arg_utils.py` 的 `kv_events_config`）。引擎把这些东西暴露出来，是因为它知道自己的三个事实平台必须知道：
 
 - **KV cache 是硬约束，而且是每副本独立的。** 一个副本的 KV cache 用到 95%，新请求就在它的 waiting 队列里等；旁边的副本 30% 空着也帮不上忙。请求一旦被送到某个副本，就不能再迁走（迁移 KV cache 的代价与重新 prefill 相当）。所以**选副本必须在请求到达时一次做对**。
 - **prefill 的代价可以被缓存吃掉，但缓存在副本本地。** 开了 `--enable-prefix-caching` 后，同一前缀的第二个请求命中缓存，prefill 的计算几乎为零；但缓存在哪个副本，只有那个副本知道。同一会话的多轮请求、同一 system prompt 的一批请求，落在同一副本上 TTFT 差好几倍。
@@ -694,7 +694,7 @@ llm-d v1.1.0 的 `guides/precise-prefix-cache-routing` 因此写明精确索引�
 
 ### 1. OpenAI 协议作为路由键
 
-事实标准是 OpenAI 的 `/v1/chat/completions` 与 `/v1/completions`。vLLM v0.36.0 的请求模型在 `vllm/entrypoints/openai/chat_completion/protocol.py` 的 `ChatCompletionRequest`：`model: str | None`、`messages`、`stream: bool | None = False`、`stream_options: StreamOptions | None`（`entrypoints/generate/base/protocol.py`：`include_usage`、`continuous_usage_stats`）、`max_completion_tokens`（`max_tokens` 标为 deprecated）。响应的 `UsageInfo` 有 `prompt_tokens`、`completion_tokens`、`total_tokens`、`prompt_tokens_details.cached_tokens`。
+事实标准是 OpenAI 的 `/v1/chat/completions` 与 `/v1/completions`。vLLM v0.35.0 的请求模型在 `vllm/entrypoints/openai/chat_completion/protocol.py` 的 `ChatCompletionRequest`：`model: str | None`、`messages`、`stream: bool | None = False`、`stream_options: StreamOptions | None`（`entrypoints/generate/base/protocol.py`：`include_usage`、`continuous_usage_stats`）、`max_completion_tokens`（`max_tokens` 标为 deprecated）。响应的 `UsageInfo` 有 `prompt_tokens`、`completion_tokens`、`total_tokens`、`prompt_tokens_details.cached_tokens`。
 
 对网关来说这份协议有三处不便：
 
@@ -1190,7 +1190,7 @@ flowchart TB
 
 ### 4. LoRA：动态加载与按 adapter 路由
 
-vLLM v0.36.0 的 LoRA 有两条加载路径：启动时 `--enable-lora --max-loras N --lora-modules name=path`（`vllm/entrypoints/common/cli_args.py` 的 `lora_modules`，值为 `LoRAModulePath{name, path, base_model_name}`）；运行时 `POST /v1/load_lora_adapter` / `/v1/unload_lora_adapter`（`vllm/entrypoints/serve/lora/api_router.py`，需要环境变量 `VLLM_ALLOW_RUNTIME_LORA_UPDATING=True`），或者更省事的 `VLLM_PLUGINS=lora_filesystem_resolver` + `VLLM_LORA_RESOLVER_CACHE_DIR=/adapters`，让引擎在收到未知 `model` 名时到目录里找同名 adapter 自动加载（llm-d `guides/rollouts/adapter-rollout.md` 用的就是这条）。`--max-loras` 限制同时驻留 GPU 的 adapter 数，超过就要换出。
+vLLM v0.35.0 的 LoRA 有两条加载路径：启动时 `--enable-lora --max-loras N --lora-modules name=path`（`vllm/entrypoints/common/cli_args.py` 的 `lora_modules`，值为 `LoRAModulePath{name, path, base_model_name}`）；运行时 `POST /v1/load_lora_adapter` / `/v1/unload_lora_adapter`（`vllm/entrypoints/serve/lora/api_router.py`，需要环境变量 `VLLM_ALLOW_RUNTIME_LORA_UPDATING=True`），或者更省事的 `VLLM_PLUGINS=lora_filesystem_resolver` + `VLLM_LORA_RESOLVER_CACHE_DIR=/adapters`，让引擎在收到未知 `model` 名时到目录里找同名 adapter 自动加载（llm-d `guides/rollouts/adapter-rollout.md` 用的就是这条）。`--max-loras` 限制同时驻留 GPU 的 adapter 数，超过就要换出。
 
 网关这一层的两件事：**池的选择**由 IPP 的 `adapters` 列表把 adapter 名映射到基础模型的池（5.1）；**副本的选择**由 `lora-affinity-scorer` 按 `vllm:lora_requests_info` 的 `running_lora_adapters` / `waiting_lora_adapters` / `max_lora` 打分：有请求在用这个 adapter 1.0、没有但还有空位 0.8、满了 0.0。（代码里还有一档"等待加载"0.6，用现在的 vLLM 走不到：等待中的 adapter 已经算进正在用的那一档。）llm-d-router `docs/plugin-metric-protocol.md` 承认这个算法"highly biased towards vLLM's current dynamic LoRA implementation"。一个几十个 adapter 的多租户微调场景里，权重可以这样设：`lora-affinity-scorer` 的权重要高于负载类 scorer，因为换入一个 adapter 的代价（从磁盘读几百 MB、占显存）通常大于多排几个请求的代价；但也不能压过 `prefix-cache-scorer`，因为 adapter 亲和与前缀亲和往往指向同一个副本（同一租户的请求既用同一 adapter 又共享 system prompt），冲突时前缀命中省的是 prefill 时间，更直接。
 
@@ -1531,7 +1531,7 @@ python3 mini-platform/gateway/ttft-compare.py \
 | PD sidecar | llm-d-router `pkg/sidecar/proxy/`、`pkg/sidecar/constants/constants.go`、`docs/disaggregation.md` | `KVConnectorNIXLV2` / `KVConnectorSharedStorage` / `KVConnectorSGLang` / `KVConnectorMooncake` / `KVConnectorOffloading`；`x-llm-d-prefiller-host-port`、`llm-d.ai/role` |
 | 运维 | llm-d-router `docs/operations.md`、`docs/architecture.md` | Active-Active / Active-Passive<br/>Default plugins<br/>`--config-file` / `--config-text` / `--refresh-metrics-interval` / `--allow-experimental-plugins` |
 | llm-d guides | llm-d `guides/optimized-baseline/router/*.values.yaml`、`guides/flow-control/{objectives.yaml,router/*.values.yaml,README.md}`、`guides/precise-prefix-cache-routing/`、`guides/multi-model-routing/manifests/`、`guides/rollouts/{blue-green-update,adapter-rollout}.md`、`docs/infrastructure/gateway/README.md`、`docs/architecture/router/proxy.md`、`docs/api-reference/epp-http-headers.md` | `peakPrefillThroughput`<br/>`X-Gateway-Base-Model-Name`、`inference.llm-d.ai/ipp-managed`<br/>`x-llm-d-request-dropped-reason` 取值<br/>Standalone / Gateway 模式 |
-| vLLM v0.36.0 | `vllm/entrypoints/openai/chat_completion/protocol.py`、`entrypoints/generate/base/protocol.py`、`entrypoints/serve/engine/protocol.py`、`entrypoints/common/cli_args.py`、`entrypoints/openai/models/protocol.py`、`entrypoints/serve/lora/api_router.py`、`vllm/envs.py`、`vllm/engine/arg_utils.py`、`vllm/v1/metrics/loggers.py` | `ChatCompletionRequest.model` / `stream` / `stream_options` / `max_completion_tokens`<br/>`StreamOptions.include_usage` / `continuous_usage_stats`<br/>`UsageInfo.prompt_tokens` / `completion_tokens` / `total_tokens` / `prompt_tokens_details`<br/>`PromptTokenUsageInfo.cached_tokens`<br/>`--lora-modules`、`LoRAModulePath`<br/>`/v1/load_lora_adapter` / `/v1/unload_lora_adapter`<br/>`VLLM_ALLOW_RUNTIME_LORA_UPDATING`、`VLLM_LORA_RESOLVER_CACHE_DIR`<br/>`--enable-lora` / `--max-loras` / `--enable-prefix-caching` / `--kv-events-config`<br/>`vllm:num_requests_waiting` / `num_requests_running` / `kv_cache_usage_perc` / `prefix_cache_hits` / `lora_requests_info` / `cache_config_info` |
+| vLLM v0.35.0 | `vllm/entrypoints/openai/chat_completion/protocol.py`、`entrypoints/generate/base/protocol.py`、`entrypoints/serve/engine/protocol.py`、`entrypoints/common/cli_args.py`、`entrypoints/openai/models/protocol.py`、`entrypoints/serve/lora/api_router.py`、`vllm/envs.py`、`vllm/engine/arg_utils.py`、`vllm/v1/metrics/loggers.py` | `ChatCompletionRequest.model` / `stream` / `stream_options` / `max_completion_tokens`<br/>`StreamOptions.include_usage` / `continuous_usage_stats`<br/>`UsageInfo.prompt_tokens` / `completion_tokens` / `total_tokens` / `prompt_tokens_details`<br/>`PromptTokenUsageInfo.cached_tokens`<br/>`--lora-modules`、`LoRAModulePath`<br/>`/v1/load_lora_adapter` / `/v1/unload_lora_adapter`<br/>`VLLM_ALLOW_RUNTIME_LORA_UPDATING`、`VLLM_LORA_RESOLVER_CACHE_DIR`<br/>`--enable-lora` / `--max-loras` / `--enable-prefix-caching` / `--kv-events-config`<br/>`vllm:num_requests_waiting` / `num_requests_running` / `kv_cache_usage_perc` / `prefix_cache_hits` / `lora_requests_info` / `cache_config_info` |
 | KServe v0.21.0 对照 | `pkg/apis/serving/v1alpha2/llm_inference_service_types.go` | `LLMInferenceServiceSpec.Router`<br/>`RouterSpec.Route` / `Gateway` / `Scheduler`<br/>`SchedulerSpec.Pool` / `Config` / `Template` / `Replicas`<br/>`SchedulerConfigSpec.Inline` / `Ref` |
 
 Table: 本篇涉及的源码与 CRD 位置

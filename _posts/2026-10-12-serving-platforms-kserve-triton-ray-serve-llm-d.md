@@ -9,7 +9,7 @@ updated: 2026-12-29
 date: 2026-10-12
 ---
 
-> **更新 @2026-12-29**：KServe 0.20 → 0.21、LWS 0.10 → 1.1、llm-d 0.9 → 1.1、KEDA 2.20 → 2.21、vLLM 0.28 → 0.36，DCGM 指标用 4.9.0 起的新名字。结论变了三处：`LLMInferenceService` 可以直接写 KEDA 触发器（`scaling.keda`），WVA 已被 llm-d 弃用；多机副本用 vLLM 自带的多进程后端启动，不需要 Ray；`minReplicaCount` ≥ 1 时 KEDA 的 `pollingInterval` 不起作用，信号链路只剩抓取和 HPA 同步两段。
+> **更新 @2026-12-29**：KServe 0.20 → 0.21、LWS 0.10 → 1.1、llm-d 0.9 → 1.1、KEDA 2.20 → 2.21、vLLM 0.28 → 0.35，DCGM 指标用 4.9.0 起的新名字。结论变了三处：`LLMInferenceService` 可以直接写 KEDA 触发器（`scaling.keda`），WVA 已被 llm-d 弃用；多机副本用 vLLM 自带的多进程后端启动，不需要 Ray；`minReplicaCount` ≥ 1 时 KEDA 的 `pollingInterval` 不起作用，信号链路只剩抓取和 HPA 同步两段。
 
 一个常见的事故是这样的：某个 70B 模型的推理服务用 Deployment 部署了 2 个副本，每个副本 TP=4 占一台 4 卡机器，HPA 按 CPU 利用率 70% 扩容。晚高峰到来，用户侧 TTFT 从 1 秒涨到 20 秒，`kubectl get hpa` 却显示 CPU 只有 12%——vLLM 的 CPU 几乎全在等 GPU，KV cache 早已占满、几百个请求在引擎内部的等待队列里排队，而 K8s 对此一无所知。值班同学手动把副本改成 6，新 Pod 调度、拉镜像、从对象存储拉 140 GB 权重、加载到显存、做 CUDA graph 捕获，8 分钟后第一个新副本才开始接流量，此时高峰已经过去一半。第二天有人把副本常驻改成 6，于是 16 张 H100 在高峰之外的 20 多个小时里几乎空转。
 
@@ -29,7 +29,7 @@ date: 2026-10-12
 
 > **一个 TP=4 的 70B 模型服务，晚高峰要从 2 副本扩到 6 副本，每个副本从调度到能接流量要 8 分钟。扩缩容指标选什么、阈值定多少、提前多久触发，才能在高峰到来前就绪而不在平时浪费 16 张卡？[^q0]**
 
-本文的 CRD 与源码以 **LeaderWorkerSet v1.1.0、KServe v0.21.0、llm-d v1.1.0（EPP 来自 llm-d-router v1.1.0）、Triton Inference Server v2.76.0、KubeRay v1.8.0、KEDA v2.21.2** 为准，Gateway API Inference Extension 以 v1.6.2 为准，K8s 以 v1.38 为准；被服务的引擎是 vLLM v0.36.0，只使用它的启动参数、指标名与 OpenAI 兼容接口。文中出现的硬件与时间数字是量级估算，标注"非实测"；核心问题里的"8 分钟"是题设。
+本文的 CRD 与源码以 **LeaderWorkerSet v1.1.0、KServe v0.21.0、llm-d v1.1.0（EPP 来自 llm-d-router v1.1.0）、Triton Inference Server v2.76.0、KubeRay v1.8.0、KEDA v2.21.2** 为准，Gateway API Inference Extension 以 v1.6.2 为准，K8s 以 v1.38 为准；被服务的引擎是 vLLM v0.35.0，只使用它的启动参数、指标名与 OpenAI 兼容接口。文中出现的硬件与时间数字是量级估算，标注"非实测"；核心问题里的"8 分钟"是题设。
 
 ## 一、总览
 
@@ -199,7 +199,7 @@ Table: 本文的章节安排
 
 ### 2. 四种形态 × K8s 对象表
 
-| 形态 | 引擎参数（vLLM v0.36.0） | Pod 数 / 副本 | 副本对象 | 稳定网络标识 | 扩缩容目标 | 典型模型 |
+| 形态 | 引擎参数（vLLM v0.35.0） | Pod 数 / 副本 | 副本对象 | 稳定网络标识 | 扩缩容目标 | 典型模型 |
 |---|---|---|---|---|---|---|
 | 单 Pod 单卡 | 默认 | 1 | Deployment | 不需要 | Deployment `/scale` | 7B–14B |
 | 单 Pod 多卡 | `--tensor-parallel-size N`（N ≤ 节点卡数） | 1 | Deployment | 不需要（进程组在 Pod 内） | Deployment `/scale` | 32B–70B（TP=2–8） |
@@ -344,7 +344,7 @@ spec:
       spec:
         containers:
         - name: vllm
-          image: vllm/vllm-openai:v0.36.0
+          image: vllm/vllm-openai:v0.35.0
           command: ["sh", "-c"]
           args:
           - >-
@@ -387,7 +387,7 @@ spec:
       spec:
         containers:
         - name: vllm
-          image: vllm/vllm-openai:v0.36.0
+          image: vllm/vllm-openai:v0.35.0
           command: ["sh", "-c"]
           args:
           - >-
@@ -594,7 +594,7 @@ spec:
 
 > [!WARNING] 这个 runtime 的启动命令和 vLLM 0.37 不兼容
 >
-> 它的 `command` 还是 `python -m vllm.entrypoints.openai.api_server`。vLLM 0.36 会打印弃用警告，并写明 0.37 删除这个入口，改用 `vllm serve`。用新镜像之前，先复制一份 `ClusterServingRuntime`，把 `command` 改成 `["vllm", "serve"]`，`args` 里的 `--model=/mnt/models` 改成位置参数 `/mnt/models`。
+> 它的 `command` 还是 `python -m vllm.entrypoints.openai.api_server`。vLLM 0.35 会打印弃用警告，并写明 0.37 删除这个入口，改用 `vllm serve`。用新镜像之前，先复制一份 `ClusterServingRuntime`，把 `command` 改成 `["vllm", "serve"]`，`args` 里的 `--model=/mnt/models` 改成位置参数 `/mnt/models`。
 
 它能表达单 Pod 的两种形态和一段式的扩缩容，但没有 PD 分离、没有 InferencePool、没有 KV 感知路由——这些是下一个 CRD 的事。
 

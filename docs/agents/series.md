@@ -404,8 +404,9 @@ Only what the repo does not show. Series are named by key.
 - `large-scale-training`: `../pytorch-v2.13.0`, `../Megatron-LM` (core_v0.18.0), `../DeepSpeed` (v0.19.2),
   `../torchtitan` (v0.3.0), `../torchft` (v0.2.0), `../nvidia-resiliency-ext` (v0.6.0).
 - `communication-and-interconnect` (MoE post): `../DeepEP` (v1.2.1). `deep-dive-into-vllm`: `../vllm-v0.27.1`, `../vllm-v0.35.0`.
-- The three platform series and `contributing-to-ai-infra-open-source`: `../vllm-v0.28.0`; the platform series uses it only for CLI flags /
-  metric names / OpenAI protocol fields. The contributing series also uses `../pytorch-v2.14.0`.
+- The platform-side series (`gpu-cluster-and-resources`, `model-serving-platform`, `model-release-and-operations`, `performance-diagnosis`,
+  `training-data-engineering`): `../vllm-v0.35.0`, mostly CLI flags / metric names / OpenAI protocol fields. `performance-diagnosis` uses
+  PyTorch v2.16.0 for training and v2.14.0 (pinned by vLLM v0.35.0) for inference. `contributing-to-ai-infra-open-source`: `../vllm-v0.28.0`. The contributing series also uses `../pytorch-v2.14.0`.
 - Platform-series components (stated once in the 14 overview's 组件与版本基线; newer posts state their own): Kubernetes v1.38.0, GPU Operator v26.7.3, k8s-device-plugin
   v0.20.2, Container Toolkit v1.20.2, DCGM Exporter 4.10.0, dra-driver-nvidia-gpu v0.5.1,
   mig-parted v0.15.2, Network Operator v26.7.0, k8s-rdma-shared-dev-plugin v1.5.4, Multus

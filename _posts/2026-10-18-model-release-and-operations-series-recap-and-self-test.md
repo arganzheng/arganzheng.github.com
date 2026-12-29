@@ -52,7 +52,7 @@ Table: 本文的章节安排
 
 - Llama-3.3-70B：训练 checkpoint 约 847 GB（按每个参数 12 字节算），BF16 目录 141 GB，FP8 目录 72.67 GB。
 - FP8 每个量化的权重多一个 `weight_scale`：723 + 7 × 80 = 1283 个张量。
-- vLLM v0.36.0 默认**不检查量化模型的漏装**，要加 `enable_weights_track`。
+- vLLM v0.35.0 默认**不检查量化模型的漏装**，要加 `enable_weights_track`。
 - RoPE 参数错了，短文本看不出来：相距 100 个 token 时最大角度偏差 0.09 弧度，8000 个时是 7.1 弧度。样本里要有几万 token 的长文本。
 - 前缀块的哈希不包含权重，共用 KV 存储时要把版本编号写进 `cache_prefix`。
 
@@ -202,7 +202,7 @@ Table: 常见误区
 
 ### A. 判断与计算（10 题）
 
-1. Llama-3.3-70B 的 FP8 目录里数出 1276 个张量。对不对？用 vLLM v0.36.0 默认参数启动会怎样？
+1. Llama-3.3-70B 的 FP8 目录里数出 1276 个张量。对不对？用 vLLM v0.35.0 默认参数启动会怎样？
 
    <details markdown="1"><summary>答案</summary>
 

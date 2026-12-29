@@ -10,7 +10,7 @@ date: 2026-10-16
 
 训练任务存下的 checkpoint 是给训练自己恢复用的：几十个分片，名字是训练框架的，里面还有优化器状态。推理引擎要的是另一套东西：一组 safetensors，加上 config、tokenizer、chat template、generation config 和量化配置。从前者到后者，**权重只是其中一项；其余几个文件常常从底座模型原样抄来，抄错了服务照样能启动，也照样返回 200**。
 
-> **一个团队在 Llama-3.3-70B-Instruct 上做 SFT，用 Megatron-Bridge 训练，数据里换了新的工具调用模板。第 3000 步的 checkpoint 要量化成 FP8，用 vLLM v0.36.0 上线，每个副本 2 张 H100。这份分片 checkpoint 要经过哪几步，才变成引擎能读的一套文件？[^q0]服务能启动、能聊天，怎样确认它就是训练出来的那个模型？[^q1]两周后要回滚到它，凭什么确定拿到的还是同一份？[^q2]**
+> **一个团队在 Llama-3.3-70B-Instruct 上做 SFT，用 Megatron-Bridge 训练，数据里换了新的工具调用模板。第 3000 步的 checkpoint 要量化成 FP8，用 vLLM v0.35.0 上线，每个副本 2 张 H100。这份分片 checkpoint 要经过哪几步，才变成引擎能读的一套文件？[^q0]服务能启动、能聊天，怎样确认它就是训练出来的那个模型？[^q1]两周后要回滚到它，凭什么确定拿到的还是同一份？[^q2]**
 
 ## 一、总览
 
@@ -121,7 +121,7 @@ Table: 训练 checkpoint 与发布目录的差别
 
 有些信息在目录里不止一处，改了一处、漏了另一处，两边就矛盾了：
 
-| 信息 | 写在哪里 | vLLM v0.36.0 怎样用 |
+| 信息 | 写在哪里 | vLLM v0.35.0 怎样用 |
 |---|---|---|
 | 结束 token | `tokenizer_config.json` 的 `eos_token`<br/>`generation_config.json` 的 `eos_token_id` | 两处合起来，遇到任何一个都停 |
 | chat template | `chat_template.jinja`<br/>`tokenizer_config.json` 的 `chat_template` | 先后顺序见[《从 messages 到 token：chat template》](/messages-to-tokens-chat-template.html) |
@@ -364,7 +364,7 @@ Table: 发布目录与引擎版本的兼容清单
 
 前面几章可能留下的错误，按出错时的表现分三类。最后一列是下面四级检查里，最早哪一级能查出来。
 
-| 表现 | 哪一项不匹配 | vLLM v0.36.0 的反应 | 哪一级查出 |
+| 表现 | 哪一项不匹配 | vLLM v0.35.0 的反应 | 哪一级查出 |
 |---|---|---|---|
 | 启动报错 | 张量名不认识 | `There is no module or parameter named …` | 二 |
 | ^^ | 没有量化的模型少了张量 | `Following weights were not initialized from checkpoint` | 一 |
@@ -380,7 +380,7 @@ Table: 发布目录与引擎版本的兼容清单
 
 Table: 不匹配对照表
 
-「输出乱码」和「长文本变差」是按计算方式推断的，没有在 70B 上实际制造这些错误来跑。加载时查不查，读的是 vLLM v0.36.0 的 `model_loader/default_loader.py` 和 `models/utils.py`。
+「输出乱码」和「长文本变差」是按计算方式推断的，没有在 70B 上实际制造这些错误来跑。加载时查不查，读的是 vLLM v0.35.0 的 `model_loader/default_loader.py` 和 `models/utils.py`。
 
 四级检查从便宜到贵，前一级不过就不往下跑：
 
@@ -493,9 +493,9 @@ vllm serve /release/sft-tool-v7-3000-fp8 \
   --model-loader-extra-config '{"enable_weights_track": true}'
 ```
 
-为什么要手动加？v0.36.0 的加载代码写得很清楚：
+为什么要手动加？v0.35.0 的加载代码写得很清楚：
 
-```python title="vllm/model_executor/model_loader/default_loader.py（v0.36.0 节选）"
+```python title="vllm/model_executor/model_loader/default_loader.py（v0.35.0 节选）"
 # We only enable strict check for non-quantized models
 # that have loaded weights tracking by default.
 default_enable_weights_track = (
@@ -639,7 +639,7 @@ Table: 从偏差的分布找原因
 
 ### 2. 为什么不能用路径和标签
 
-`/release/latest`、`vllm:v0.36`、HF 仓库的 `main` 都是**名字**，名字指向的内容可以换。公开的 FP8 仓库就是例子：
+`/release/latest`、`vllm:v0.35`、HF 仓库的 `main` 都是**名字**，名字指向的内容可以换。公开的 FP8 仓库就是例子：
 
 | 日期（北京时间） | 提交 | 改了什么 |
 |---|---|---|
@@ -696,7 +696,7 @@ print("release id:", hashlib.sha256(text.encode()).hexdigest()[:16])
 
 多个副本可以共用一个外部的 KV 存储，见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。副本用「前缀 token 的哈希」去找已经算好的 KV。**这个哈希不包含权重**，vLLM 的休眠模式文档也直接写了 `Block hashes do not cover the weights`。
 
-vLLM v0.36.0 的 MooncakeStore 连接器，用这样的键：
+vLLM v0.35.0 的 MooncakeStore 连接器，用这样的键：
 
 ```text
 {cache_prefix}@{模型路径的最后一段}…@{前缀 token 的哈希}
@@ -827,7 +827,7 @@ flowchart TB
 
 - 训练 checkpoint 要变成引擎能读的目录，经过四步：挑出权重、合并分片、改名和拆分、量化。权重以外还要 config、tokenizer、模板、generation config，这些常从底座抄来。
 - 引擎加载时只核对名字和形状。内容放错、模板过期、RoPE 参数不对、解析器不配，都能正常启动、返回 200。
-- vLLM v0.36.0 默认**不检查量化模型有没有漏装的权重**，要加 `enable_weights_track`。
+- vLLM v0.35.0 默认**不检查量化模型有没有漏装的权重**，要加 `enable_weights_track`。
 - 验收分四级：文件、装载、输入输出、数值。数值比较拆成「训练 vs BF16」和「BF16 vs FP8」两次，样本里要有长文本。
 - 版本等于权重目录、引擎镜像和启动参数，都用内容的哈希引用。共享的 KV 缓存也要用版本编号隔开。
 
@@ -840,7 +840,7 @@ flowchart TB
 
 ## 十一、自测
 
-1. 一个 FP8 目录少了第 37 层 `q_proj` 的 `weight_scale`，用 vLLM v0.36.0 的默认参数启动，会报错吗？
+1. 一个 FP8 目录少了第 37 层 `q_proj` 的 `weight_scale`，用 vLLM v0.35.0 的默认参数启动，会报错吗？
 
    <details markdown="1"><summary>答案</summary>
 

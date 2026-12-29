@@ -9,7 +9,7 @@ updated: 2026-12-04
 date: 2026-10-04
 ---
 
-> **更新 @2026-12-29**：Kubernetes v1.37.0 → v1.38.0，vLLM v0.28.0 → v0.36.0，GPU Operator v26.7.0 → v26.7.3，DCGM Exporter 4.8.3 → 4.10.0，调度与 Serving 组件的版本见第七章的组件表。变了的结论：vLLM 不设 `--gpu-memory-utilization` 时默认用满整卡；DCGM 指标换成新名和新单位；LeaderWorkerSet 多了用 Deployment 管 leader 的模式。需求清单和两层架构不变。
+> **更新 @2026-12-29**：Kubernetes v1.37.0 → v1.38.0，vLLM v0.28.0 → v0.35.0，GPU Operator v26.7.0 → v26.7.3，DCGM Exporter 4.8.3 → 4.10.0，调度与 Serving 组件的版本见第七章的组件表。变了的结论：vLLM 不设 `--gpu-memory-utilization` 时默认用满整卡；DCGM 指标换成新名和新单位；LeaderWorkerSet 多了用 Deployment 管 leader 的模式。需求清单和两层架构不变。
 
 一个刚装好的 Kubernetes 集群，三台 worker 每台插着一张 GPU。提交一个只有十几行的 Pod，`resources.limits` 里写 `nvidia.com/gpu: 1`，它一直 Pending。`kubectl describe pod` 的 Events 里只有一行：`0/4 nodes are available: 3 Insufficient nvidia.com/gpu`。三张卡明明在那里，`nvidia-smi` 在宿主机上能看到，调度器却说"不够"。
 
@@ -28,7 +28,7 @@ date: 2026-10-04
 
 > **一个 4 节点 32 卡的训练任务和一个 [TP](# "tip: Tensor Parallelism，张量并行：把每一层的矩阵切到多张卡上一起算，每层都要在卡之间交换中间结果，所以要放在 NVLink 相连的卡上。")=2、副本数动态变化的推理服务，各自对平台提出的需求列成一张表，哪几条是原生 Kubernetes 满足不了的？[^q0]**
 
-全文的版本锚点：Kubernetes v1.38.0；引擎侧只引用 PyTorch 2.13.0 的 `torchrun` 环境变量与 [rendezvous](# "tip: 分布式训练里各进程互相发现、凑齐人数并分配编号的过程，第二章展开。") 语义、vLLM v0.36.0 的指标名、启动参数与进程结构，NCCL 2.28.9 判断两个进程是否同机的逻辑，不进入任何引擎内部实现。平台组件的版本随全景图逐一标注，全部发布于本文日期之前。
+全文的版本锚点：Kubernetes v1.38.0；引擎侧只引用 PyTorch 2.13.0 的 `torchrun` 环境变量与 [rendezvous](# "tip: 分布式训练里各进程互相发现、凑齐人数并分配编号的过程，第二章展开。") 语义、vLLM v0.35.0 的指标名、启动参数与进程结构，NCCL 2.28.9 判断两个进程是否同机的逻辑，不进入任何引擎内部实现。平台组件的版本随全景图逐一标注，全部发布于本文日期之前。
 
 ## 一、总览
 
@@ -272,7 +272,7 @@ flowchart TB
 
 ### 1. 一个副本的三种形态
 
-推理服务的基本单位是**副本**（replica）：一个能独立服务完整请求的引擎实例。副本的物理形态取决于模型放不放得进一张卡。推理也是每个进程一张卡：vLLM v0.36.0 在 TP=N 时由 `vllm/v1/executor/multiproc_executor.py` 的 `MultiprocExecutor` 为每张卡起一个 `WorkerProc` 进程，所以下表按 Pod 与卡的数目划分：
+推理服务的基本单位是**副本**（replica）：一个能独立服务完整请求的引擎实例。副本的物理形态取决于模型放不放得进一张卡。推理也是每个进程一张卡：vLLM v0.35.0 在 TP=N 时由 `vllm/v1/executor/multiproc_executor.py` 的 `MultiprocExecutor` 为每张卡起一个 `WorkerProc` 进程，所以下表按 Pod 与卡的数目划分：
 
 | 形态 | 模型规模（bf16 权重） | K8s 对象 | 备注 |
 | --- | --- | --- | --- |
@@ -292,11 +292,11 @@ Table: 一个副本的三种形态
 
 这个差别对平台有两个后果。第一，同一张卡上 prefill 与 decode 混跑时互相干扰：一个长 prompt 的 prefill 会让正在 decode 的所有请求那一步变慢，用户看到的是输出突然卡一下。第二，两个阶段的最优硬件不同：prefill 要算力，decode 要显存带宽和容量。PD 分离（prefill 与 decode 跑在不同的 Pod 组里，中间传 KV cache）把它们拆开，各自扩缩——这意味着**一个服务有两种副本、两套扩缩容指标、副本之间还要传数据**，《Serving 平台》和《模型网关与多租户》会处理它的部署与路由形态。推理服务的"副本"可能不止一种。
 
-对应两个阶段的两个延迟指标贯穿后两个系列里的 Serving、网关、可观测三篇：**TTFT**（time to first token，prefill 阶段加排队时间）与 **TPOT**（time per output token，decode 每步的时间）。vLLM v0.36.0 在 `vllm/v1/metrics/loggers.py` 的 `PrometheusStatLogger` 里以 `vllm:time_to_first_token_seconds` 和 `vllm:inter_token_latency_seconds` 两个直方图暴露它们。
+对应两个阶段的两个延迟指标贯穿后两个系列里的 Serving、网关、可观测三篇：**TTFT**（time to first token，prefill 阶段加排队时间）与 **TPOT**（time per output token，decode 每步的时间）。vLLM v0.35.0 在 `vllm/v1/metrics/loggers.py` 的 `PrometheusStatLogger` 里以 `vllm:time_to_first_token_seconds` 和 `vllm:inter_token_latency_seconds` 两个直方图暴露它们。
 
 ### 3. 显存是硬约束
 
-一个副本的显存由两部分组成：**权重**（模型大小 × 每参数字节，固定）与 **KV cache**（每个在处理的 token 的 key/value，随并发与上下文长度增长）。引擎启动时按 `--gpu-memory-utilization` 限定自己能用的显存，权重占掉一块，**剩下的全部划给 KV cache**。这个参数（vLLM v0.36.0 `vllm/config/cache.py` 的 `CacheConfig.gpu_memory_utilization`）不设时，CUDA 上按 1.0 算，即用满整卡；只有不能使用可扩展 KV cache 时才按 0.92 算（两种做法见[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）。KV cache 的大小决定同时能服务多少请求；KV cache 满了，新请求进等待队列，`vllm:num_requests_waiting` 上升，TTFT 拉长。
+一个副本的显存由两部分组成：**权重**（模型大小 × 每参数字节，固定）与 **KV cache**（每个在处理的 token 的 key/value，随并发与上下文长度增长）。引擎启动时按 `--gpu-memory-utilization` 限定自己能用的显存，权重占掉一块，**剩下的全部划给 KV cache**。这个参数（vLLM v0.35.0 `vllm/config/cache.py` 的 `CacheConfig.gpu_memory_utilization`）不设时，CUDA 上按 1.0 算，即用满整卡；只有不能使用可扩展 KV cache 时才按 0.92 算（两种做法见[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）。KV cache 的大小决定同时能服务多少请求；KV cache 满了，新请求进等待队列，`vllm:num_requests_waiting` 上升，TTFT 拉长。
 
 同一张 80 GB 卡上，权重占多少直接决定 KV cache 剩多少（图中显式设 `--gpu-memory-utilization=0.92`，给 CUDA context 等留出余量）：
 
@@ -318,7 +318,7 @@ KV cache 决定同时能服务多少 token；两张图的 KV 段差 4 倍多，�
 
 Kubernetes 原生的 HPA 以 CPU 与内存利用率为默认信号。对推理服务这两个信号都无意义：GPU 上的 kernel 在跑时 CPU 几乎空闲，内存（宿主机内存）也与负载无关。GPU 利用率（DCGM 的 `DCGM_FI_DEV_GPU_UTIL_RATIO`，取值 0–1；exporter 4.9.0 起用这套名字，GPU Operator v26.7.3 起自带，更早的版本名字和单位不同）看起来相关，但它只表示"这段时间内有没有 kernel 在跑"，一个 decode 请求就能让它接近 1，与"还能接多少请求"无关（《可观测、成本与 FinOps》）。
 
-真正能说明负载的数字在引擎内部。vLLM v0.36.0 的 `vllm/v1/metrics/loggers.py` 里 `PrometheusStatLogger` 定义的指标中，与扩缩容和路由直接相关的是：
+真正能说明负载的数字在引擎内部。vLLM v0.35.0 的 `vllm/v1/metrics/loggers.py` 里 `PrometheusStatLogger` 定义的指标中，与扩缩容和路由直接相关的是：
 
 | 指标 | 含义 | 与扩缩容 / 路由的关系 |
 |---|---|---|
@@ -943,8 +943,8 @@ Table: 全系列术语表
 | PyTorch 2.13.0 `torch/distributed/run.py` | 模块文档：`--nnodes` / `--nproc-per-node` / `--rdzv-backend` / `--rdzv-endpoint` / `--rdzv-id` / `--max-restarts`<br/>环境变量 `MASTER_ADDR`、`MASTER_PORT`、`WORLD_SIZE`、`RANK`、`LOCAL_RANK`、`LOCAL_WORLD_SIZE`、`TORCHELASTIC_RUN_ID`<br/>"Failure Modes" 与 "Membership Changes" 两节 |
 | PyTorch 2.13.0 `torch/distributed/elastic/agent/server/api.py` | `SimpleElasticAgent._invoke_run()`（监控循环：`SUCCEEDED` → `_exit_barrier()`；`FAILED` / `UNHEALTHY` → `_restart_workers()` 或停止）、`_rendezvous()`、`_monitor_workers()`；`local_elastic_agent.py` 的 `LocalElasticAgent` 是本机实现 |
 | PyTorch 2.13.0 `torch/distributed/elastic/rendezvous/dynamic_rendezvous.py` | `RendezvousSettings.min_nodes` / `max_nodes`、`_DistributedRendezvousOpExecutor`<br/>`rendezvous/api.py` 的 `RendezvousHandler.next_rendezvous()`<br/>`c10d_rendezvous_backend.py` 为默认后端 |
-| vLLM v0.36.0 `vllm/v1/metrics/loggers.py` | `PrometheusStatLogger`：`vllm:num_requests_running`、`vllm:num_requests_waiting`、`vllm:kv_cache_usage_perc`、`vllm:prefix_cache_hits` / `vllm:prefix_cache_queries`、`vllm:num_preemptions`、`vllm:time_to_first_token_seconds`、`vllm:inter_token_latency_seconds`、`vllm:request_queue_time_seconds` |
-| vLLM v0.36.0 `vllm/config/cache.py`、`vllm/config/parallel.py` | `CacheConfig.gpu_memory_utilization`（默认 `None`）与 `resolved_gpu_memory_utilization`（启用可扩展 KV cache 时取 1.0，否则 0.92）；`ParallelConfig.tensor_parallel_size` |
+| vLLM v0.35.0 `vllm/v1/metrics/loggers.py` | `PrometheusStatLogger`：`vllm:num_requests_running`、`vllm:num_requests_waiting`、`vllm:kv_cache_usage_perc`、`vllm:prefix_cache_hits` / `vllm:prefix_cache_queries`、`vllm:num_preemptions`、`vllm:time_to_first_token_seconds`、`vllm:inter_token_latency_seconds`、`vllm:request_queue_time_seconds` |
+| vLLM v0.35.0 `vllm/config/cache.py`、`vllm/config/parallel.py` | `CacheConfig.gpu_memory_utilization`（默认 `None`）与 `resolved_gpu_memory_utilization`（启用可扩展 KV cache 时取 1.0，否则 0.92）；`ParallelConfig.tensor_parallel_size` |
 | Kubernetes v1.38.0 `pkg/scheduler/framework/plugins/helper/resource_fit.go`（`noderesources/fit.go` 调用它） | `Fits()`、`FitsRequest()`、`InsufficientResource`（`Reason` 为 `Insufficient <资源名>`） |
 | Kubernetes v1.38.0 `staging/src/k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1/api.proto` | `ListAndWatch`、`GetPreferredAllocation`、`Allocate` 等 rpc；`pkg/kubelet/cm/devicemanager/manager.go` 的 `ManagerImpl.Allocate()` / `GetCapacity()` |
 | Kubernetes v1.38.0 `staging/src/k8s.io/api/resource/v1/types.go` | DRA 的 `ResourceSlice`、`ResourceClaim`、`ResourceClaimTemplate`、`DeviceClass`（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)展开） |

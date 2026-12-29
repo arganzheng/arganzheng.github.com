@@ -166,7 +166,7 @@ Table: 本系列与已有文章的分工
 
 - Ray 2.61.0（2026-12-05 发布），Ray Data 与 `ray.data.llm`；
 - NeMo Curator v1.4.0（2026-10-09），依赖 RAPIDS 26.8（cuDF、cuML、cuGraph、RapidsMPF）；
-- vLLM v0.36.0（2026-12-25）；
+- vLLM v0.35.0（2026-12-08）；
 - Megatron Core v0.21.0（2026-12-17）、Megatron-Energon 8.0.0（2026-11-27）、torchtitan v0.5.0（2026-12-22）、MosaicML Streaming v0.13.0（2025-07-15）；
 - datatrove v0.11.0（2026-12-10），只作对照；
 - 硬件：H100 SXM 80 GB；集群配置是本系列设定的算例。

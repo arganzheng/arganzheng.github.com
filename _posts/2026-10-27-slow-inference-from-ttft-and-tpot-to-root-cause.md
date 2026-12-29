@@ -58,7 +58,7 @@ flowchart TB
 
 Table: 本文的章节安排
 
-文中的查询里的指标名对照过 vLLM v0.36.0 和 dcgm-exporter 4.10.0 的源码，没有在真实集群上运行过；脚本各自验证到哪一步，写在代码块后面。
+文中的查询里的指标名对照过 vLLM v0.35.0 和 dcgm-exporter 4.10.0 的源码，没有在真实集群上运行过；脚本各自验证到哪一步，写在代码块后面。
 
 这个案例里的信息分三类：指标数字是 issue 给出的；「编译线程用掉了配额」是提交者的判断；「配额周期让间隔变成 68 到 93 ms」是本文的推算。
 
@@ -77,7 +77,7 @@ Table: 本文的章节安排
 
 ![一个请求经过的进程，以及每个指标从哪里量到哪里](/img/in-post/slow-inference-from-ttft-and-tpot-to-root-cause-request-lanes.svg)
 
-四个指标的起止（vLLM v0.36.0）：
+四个指标的起止（vLLM v0.35.0）：
 
 | 指标（省略 `vllm:` 前缀和 `_seconds` 后缀） | 从 | 到 | 谁的时钟 |
 |---|---|---|---|
@@ -282,7 +282,7 @@ API 进程做分词、套对话模板、处理图片，还要把每个 token 转
 
 CPython 会定期扫描所有活着的对象，找出互相引用、已经没人用的。对象越多，扫一遍越久，扫描期间引擎进程的其他 Python 代码都要停。
 
-长上下文让这件事变严重：每个请求的 token 列表和 KV 块列表都是 Python 对象。vLLM 的 PR [#65300](https://github.com/vllm-project/vllm/pull/65300) 量过，256 个请求、每个 128K token 时，一次完整回收要 258 到 459 ms；把这些列表移出回收范围以后是 0.1 ms。v0.36.0 已经包含这个改动。
+长上下文让这件事变严重：每个请求的 token 列表和 KV 块列表都是 Python 对象。vLLM 的 PR [#65300](https://github.com/vllm-project/vllm/pull/65300) 量过，256 个请求、每个 128K token 时，一次完整回收要 258 到 459 ms；把这些列表移出回收范围以后是 0.1 ms。v0.34.0 起已经包含这个改动。
 
 ```bash title="让 vLLM 打印每次垃圾回收用了多久"
 VLLM_GC_DEBUG=1 vllm serve <模型>
@@ -298,7 +298,7 @@ VLLM_GC_DEBUG=1 vllm serve <模型>
 | CPU 配额用完 | 容器里的所有请求 | `nr_throttled` 持续增长 | 临时加大限额；减少线程 |
 | API 进程满了 | 所有请求，引擎指标正常 | API 进程占满一个核 | `--api-server-count` 调大 |
 | 结构化输出的编译 | 带新 schema 的请求 | `deferred` 的等待数上涨 | 复用 schema |
-| 垃圾回收 | 所有请求，偶尔一次 | 日志里 generation 2 的耗时 | 升级到 v0.36.0 以上 |
+| 垃圾回收 | 所有请求，偶尔一次 | 日志里 generation 2 的耗时 | 升级到 v0.34.0 以上 |
 
 Table: 主机侧四种原因的痕迹
 
@@ -370,7 +370,7 @@ Table: #49460 的证据链（数字都来自 issue）
 
 谁用掉了配额？提交者读代码找到了一处：
 
-```python title="vllm/v1/structured_output/__init__.py（v0.36.0，节选）"
+```python title="vllm/v1/structured_output/__init__.py（v0.35.0，节选）"
 # 算掩码的线程池，有上限
 max_workers = max(1, min(multiprocessing.cpu_count() // 2, 8))
 self.executor_for_fillmask = ThreadPoolExecutor(max_workers=max_workers)
@@ -462,7 +462,7 @@ asyncio.run(main())
 
 「不同」那组限流、「相同」那组不限流，就说明触发它的是编译。
 
-**4、只换线程数。** 配额、请求都不变，让程序以为机器只有 6 个核。vLLM v0.36.0 的镜像默认是 Python 3.14，3.13 起可以用环境变量改 `cpu_count()` 的返回值：
+**4、只换线程数。** 配额、请求都不变，让程序以为机器只有 6 个核。vLLM v0.35.0 的镜像默认是 Python 3.14，3.13 起可以用环境变量改 `cpu_count()` 的返回值：
 
 ```bash title="限制线程数，其他不变"
 PYTHON_CPU_COUNT=6 vllm serve <模型>       # 编译线程池变成 (6 + 1) // 2 = 3 个线程
@@ -481,7 +481,7 @@ PYTHON_CPU_COUNT=6 vllm serve <模型>       # 编译线程池变成 (6 + 1) // 
 3. **限制线程数**：线程池和每次编译的线程数都要限，或者等上游修复。
 4. **加大 CPU 限额**，或者给推理 Pod 分配独占的核（CPU 管理策略 `static`）。独占以后不再有「用完配额全体停住」，但按 172 个核开的线程仍会挤在分到的核上，所以第 3 条还是要做。
 
-issue 里提的修法是给线程池加上限、加一个环境变量、读 cgroup 的限额。v0.36.0 里这段代码还没有变。
+issue 里提的修法是给线程池加上限、加一个环境变量、读 cgroup 的限额。v0.35.0 里这段代码还没有变。
 
 ## 八、本文小结
 

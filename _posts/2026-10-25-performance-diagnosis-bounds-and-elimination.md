@@ -250,7 +250,7 @@ for step, batch in enumerate(loader_iter):
 
 ### 3. 推理的一个请求怎样分
 
-推理引擎自己已经分好了段。以 vLLM v0.36.0 为例，每个请求的首 token 时间可以拆成排队、prefill 和剩余三部分，用 Prometheus 查近 5 分钟的平均值：
+推理引擎自己已经分好了段。以 vLLM v0.35.0 为例，每个请求的首 token 时间可以拆成排队、prefill 和剩余三部分，用 Prometheus 查近 5 分钟的平均值：
 
 ```promql title="首 token 时间 = 排队 + prefill + 剩余"
 # 首 token 时间：从 API 进程收到请求算起，分词也在里面

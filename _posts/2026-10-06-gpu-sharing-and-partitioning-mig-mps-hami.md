@@ -9,7 +9,7 @@ updated: 2026-12-04
 date: 2026-10-06
 ---
 
-> **更新 @2026-12-29**：HAMi v2.10.0 → v2.11.1，Kubernetes v1.37.0 → v1.38.0，vLLM v0.28.0 → v0.36.0，device plugin v0.20.0 → v0.20.2，GPU Operator v26.7.0 → v26.7.3。变了的结论：HAMi 的资源名、超卖等配置只能写在 `devices.nvidia` 下，旧键安装时报错；分到整卡的容器默认不装拦截库；动态 MIG 在 Pod 结束后保留实例待复用；vLLM 不设 `--gpu-memory-utilization` 时默认用满整卡；DRA 的切分与按容量共享已 GA；DCGM 指标换成新名和新单位。
+> **更新 @2026-12-29**：HAMi v2.10.0 → v2.11.1，Kubernetes v1.37.0 → v1.38.0，vLLM v0.28.0 → v0.35.0，device plugin v0.20.0 → v0.20.2，GPU Operator v26.7.0 → v26.7.3。变了的结论：HAMi 的资源名、超卖等配置只能写在 `devices.nvidia` 下，旧键安装时报错；分到整卡的容器默认不装拦截库；动态 MIG 在 Pod 结束后保留实例待复用；vLLM 不设 `--gpu-memory-utilization` 时默认用满整卡；DRA 的切分与按容量共享已 GA；DCGM 指标换成新名和新单位。
 
 月底看账单，推理平台上一张 80 GB 的 H100 每小时几美元，一个月跑满是四位数。再看 [DCGM](# "tip: Data Center GPU Manager，NVIDIA 的 GPU 监控与管理组件。dcgm-exporter 把它采到的指标导出给 Prometheus，指标名以 DCGM_FI_ 开头。") 的曲线：这张卡上唯一的服务是一个 7B 模型的 vLLM 副本，`DCGM_FI_DEV_FB_USED_BYTES` 常年 22 GB 左右，`DCGM_FI_PROF_SM_UTIL_RATIO`（[SM](# "tip: Streaming Multiprocessor，流式多处理器：GPU 上执行 kernel 的计算单元。A100 有 108 个，H100 SXM 有 132 个。") 忙碌的时间占比，取值 0–1；dcgm-exporter 4.10.0 默认的 `etc/default-counters.csv` 里这一行是注释掉的，这个集群的监控已经在 counters CSV 里把它打开，做法见《可观测、成本与 FinOps》）白天峰值不到 0.3，夜里几乎是零。也就是说，这张卡四分之三的显存和七成以上的算力在付费但没有产出。集群里这样的卡有几十张：每个团队的每个小模型都要"一张卡"，因为 `nvidia.com/gpu: 1` 是 device plugin 唯一听得懂的请求。（dcgm-exporter 4.9.0 起用这套指标名，GPU Operator v26.7.3 起自带；更早的版本名字和单位不同。）
 
@@ -21,7 +21,7 @@ NVIDIA 与开源社区给出了四层答案：不隔离的裸共享、驱动层�
 
 > **同一张 A100 40 GB 上跑三个小模型的推理服务，用 MIG `3g.20gb` + `3g.20gb`、用 HAMi 按显存切三份、用时间片开三个副本——三种方案在隔离性、总吞吐、故障影响范围上各自怎样？[^q1] 哪种方案下一个服务的 OOM 会拖垮另外两个？[^q2]**
 
-本篇源码与配置以 NVIDIA k8s-device-plugin v0.20.2、NVIDIA GPU Operator v26.7.3、mig-parted / k8s-mig-manager v0.15.2、HAMi v2.11.1（拦截库 HAMi-core 取它引用的提交 `3909484`）、Kubernetes v1.38.0、vLLM v0.36.0（CLI 参数与显存预留逻辑）为准。MIG 的几何约束、MPS 的语义、[NCCL](# "tip: NVIDIA Collective Communications Library，多卡之间做 all_reduce 等集合通信的库，分布式训练和多卡推理都靠它。") 对 MIG 的支持等硬件与驱动层事实，来自 NVIDIA 的 MIG 用户指南与 MPS 文档，正文中标为"以 NVIDIA 文档为准"，不写成实测。
+本篇源码与配置以 NVIDIA k8s-device-plugin v0.20.2、NVIDIA GPU Operator v26.7.3、mig-parted / k8s-mig-manager v0.15.2、HAMi v2.11.1（拦截库 HAMi-core 取它引用的提交 `3909484`）、Kubernetes v1.38.0、vLLM v0.35.0（CLI 参数与显存预留逻辑）为准。MIG 的几何约束、MPS 的语义、[NCCL](# "tip: NVIDIA Collective Communications Library，多卡之间做 all_reduce 等集合通信的库，分布式训练和多卡推理都靠它。") 对 MIG 的支持等硬件与驱动层事实，来自 NVIDIA 的 MIG 用户指南与 MPS 文档，正文中标为"以 NVIDIA 文档为准"，不写成实测。
 
 ## 一、总览：四层共享机制与 HAMi
 
@@ -65,7 +65,7 @@ flowchart TB
 
 推理引擎对一张 GPU 的需求可以拆成三个量：
 
-- **显存**是硬约束。vLLM 启动时把权重之外的显存全部划给 KV cache，划完就不再归还，总量由 `--gpu-memory-utilization` 限定。这个参数不设时，v0.36.0 在 CUDA 上按 1.0 算，也就是整张卡都归自己（原因见第六章第 1 节）。两个 vLLM 进程在同一张卡上都用默认值，后启动的那个必然失败；即使调低到各 45%，任何一个进程的显存越界（CUDA graph 捕获、临时缓冲、碎片）都会撞到对方。引擎需要的是**一个不会被别人侵占、也不会侵占别人的显存上限**。
+- **显存**是硬约束。vLLM 启动时把权重之外的显存全部划给 KV cache，划完就不再归还，总量由 `--gpu-memory-utilization` 限定。这个参数不设时，v0.35.0 在 CUDA 上按 1.0 算，也就是整张卡都归自己（原因见第六章第 1 节）。两个 vLLM 进程在同一张卡上都用默认值，后启动的那个必然失败；即使调低到各 45%，任何一个进程的显存越界（CUDA graph 捕获、临时缓冲、碎片）都会撞到对方。引擎需要的是**一个不会被别人侵占、也不会侵占别人的显存上限**。
 - **算力**是软约束。同一模型在 30% 算力和 100% 算力下都能跑，差别是吞吐和延迟。引擎需要的是**可预期的算力份额**——不是绝对数字，而是"邻居的负载变化不会让 [P99](# "tip: 99 分位延迟：把一段时间内的请求按耗时排序，第 99% 位置的那个耗时。") 翻三倍"。
 - **故障域**是运维约束。一个进程触发的 GPU 错误（[Xid](# "tip: NVIDIA 驱动给 GPU 错误编的号，记在内核日志里（dmesg 里的 NVRM: Xid 一行）。例如 Xid 79 表示 GPU 从总线上掉了。")、非法地址访问、[ECC](# "tip: Error Correcting Code，显存的纠错码。不可纠正的错误会让驱动终止用到那块显存的进程，严重时要重置 GPU。") 错误）是否会让同卡的其他进程一起被杀，决定了两个服务能不能放在一张卡上而不把 [SLA](# "tip: Service Level Agreement，服务等级约定，如 P99 延迟不超过 200 ms、可用性 99.9%。") 绑在一起。
 
@@ -617,7 +617,7 @@ metadata:
 spec:
   containers:
   - name: vllm
-    image: vllm/vllm-openai:v0.36.0
+    image: vllm/vllm-openai:v0.35.0
     args:
     - --model=Qwen/Qwen2.5-7B-Instruct
     - --max-model-len=8192
@@ -888,7 +888,7 @@ Table: 各共享方案的资源份额与两个阶段的延迟
 
 表里 MIG 两行的 SM 与带宽份额**不成比例**（`3g.20gb` 是 3/7 对 4/8），HAMi / MPS 的带宽列是"整卡"——前者决定了同一 profile 对 prefill 密集与 decode 密集的服务划算程度不同，后者是软件切分总吞吐更高、延迟波动也更大的直接原因。
 
-引擎侧的另一个影响是**启动时的显存探测**。vLLM v0.36.0 给 KV cache 定大小有两种做法：
+引擎侧的另一个影响是**启动时的显存探测**。vLLM v0.35.0 给 KV cache 定大小有两种做法：
 
 - **可扩展 KV cache**（CUDA 上默认）：先只保留一段虚拟地址，等预热和 CUDA graph 捕获做完，再按卡上实际剩下的空闲显存提交物理页。大小不靠估计，所以 `--gpu-memory-utilization` 不设时按 1.0 算。
 - **按估计定大小**（驱动不支持虚拟内存管理，或显式关掉前一种时）：启动时按比例预留，不设时按 0.92 算。
@@ -1118,7 +1118,7 @@ metadata:
 spec:
   containers:
   - name: vllm
-    image: vllm/vllm-openai:v0.36.0
+    image: vllm/vllm-openai:v0.35.0
     args:
     - --model=Qwen/Qwen2.5-7B-Instruct
     - --max-model-len=8192
@@ -1143,7 +1143,7 @@ metadata:
 spec:
   containers:
   - name: vllm
-    image: vllm/vllm-openai:v0.36.0
+    image: vllm/vllm-openai:v0.35.0
     args:
     - --model=Qwen/Qwen2.5-7B-Instruct
     - --max-model-len=32768

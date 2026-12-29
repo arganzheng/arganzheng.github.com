@@ -276,7 +276,7 @@ Table: 与实践线平行的源码与文档阅读线
 正文的字段、指标名和配置项按以下版本核对：
 
 - **Serving 平台与网关**：Kubernetes **v1.38.0**、LeaderWorkerSet **v1.1.0**、KServe **v0.21.0**、llm-d **v1.1.0**、llm-d-router **v1.1.0**、Gateway API Inference Extension **v1.6.2**、KEDA **v2.21.2**、Triton Inference Server **v2.76.0**、KubeRay **v1.8.0**；
-- **引擎**：vLLM **v0.36.0**。正文只用它对外的接口：启动参数、指标、OpenAI 兼容 API；
+- **引擎**：vLLM **v0.35.0**。正文只用它对外的接口：启动参数、指标、OpenAI 兼容 API；
 - **多供应商**：LiteLLM **v1.115.1**、Kimi Vendor Verifier 提交 `2839935`。各家的价格和规则按北京时间 2026-12-29 的官方文档和接口。
 
 这一层的组件和价格变得很快，尤其是 Inference Extension、llm-d 和各家的报价。正文先讲机制和取舍，再讲当前的写法；写法变了，机制部分仍然成立。

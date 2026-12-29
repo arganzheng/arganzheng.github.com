@@ -9,7 +9,7 @@ updated: 2026-12-29
 date: 2026-10-18
 ---
 
-> **更新 @2026-12-29**：DCGM Exporter 从 4.6.0-4.8.3 换到 4.10.0，OpenCost 到 v1.122.0，vLLM 到 v0.36.0，Kueue 到 v0.21.2，llm-d-router 到 v1.1.0，Kubernetes 到 v1.38.0。指标名、单位、Helm values、记录规则、告警阈值和 `allocate.py` 都按新版重写。
+> **更新 @2026-12-29**：DCGM Exporter 从 4.6.0-4.8.3 换到 4.10.0，OpenCost 到 v1.122.0，vLLM 到 v0.35.0，Kueue 到 v0.21.2，llm-d-router 到 v1.1.0，Kubernetes 到 v1.38.0。指标名、单位、Helm values、记录规则、告警阈值和 `allocate.py` 都按新版重写。
 > 结论有变的三处：OpenCost 仍按旧指标名查 GPU 使用率，默认字段表下取不到（第七章第 3 节）；MIG 下分配率改用显存指标来数（第三章第 2 节）；EPP 的租户折叠有了专门的计数器（第四章第 2 节）。
 
 月初，财务把上个月的 GPU 账单转给平台组：64 张 H100，按每卡每小时 2.5 美元折下来是 115,200 美元。附带一个问题：这些钱花得值不值？平台组打开 Grafana，能给出的数字是两个——DCGM 报的平均"GPU 利用率"50%，节点上 `nvidia.com/gpu` 的平均分配率 85%。再换一个指标，`DCGM_FI_PROF_SM_UTIL_RATIO` 的集群平均只有 35%。三个数字之间差了几十个百分点，而没有一张看板能说清这几十个点分别去了哪里、归哪个团队、由哪个机制造成。
@@ -24,7 +24,7 @@ date: 2026-10-18
 
 > **一个 64 卡集群上月账单 X 元，监控显示平均分配率 85%、平均 `SM_UTIL_RATIO` 35%。这 50 个百分点的差距分别来自哪里——排队等 gang、训练的通信等待、推理的低峰空转、开发环境的长期占用？[^q0] 每一项对应哪个机制，由哪一篇讲？[^q1]**
 
-版本以 NVIDIA DCGM Exporter 4.10.0、vLLM v0.36.0（只用指标名）、Kueue v0.21.2、OpenCost v1.122.0、llm-d-router v1.1.0（Endpoint Picker 的指标）、Kubernetes v1.38.0 为准。kube-state-metrics、cAdvisor、Prometheus 与 OpenTelemetry 只用通行的指标名与概念，不引用其源码。GPU 单价与吞吐数字全部是标注为假设的算例，不是任何供应商的报价或实测。集群和服务平台的机制由[《集群与资源》](/gpu-cluster-and-resources.html)和[《模型服务》](/model-serving-platform.html)两个系列讲，本篇只读它们的指标、算它们的账，用到时链到具体的一篇；训练框架与推理引擎的内部只作为指标来源，不展开。
+版本以 NVIDIA DCGM Exporter 4.10.0、vLLM v0.35.0（只用指标名）、Kueue v0.21.2、OpenCost v1.122.0、llm-d-router v1.1.0（Endpoint Picker 的指标）、Kubernetes v1.38.0 为准。kube-state-metrics、cAdvisor、Prometheus 与 OpenTelemetry 只用通行的指标名与概念，不引用其源码。GPU 单价与吞吐数字全部是标注为假设的算例，不是任何供应商的报价或实测。集群和服务平台的机制由[《集群与资源》](/gpu-cluster-and-resources.html)和[《模型服务》](/model-serving-platform.html)两个系列讲，本篇只读它们的指标、算它们的账，用到时链到具体的一篇；训练框架与推理引擎的内部只作为指标来源，不展开。
 
 ## 一、总览
 
@@ -218,7 +218,7 @@ Table: 本文的章节安排
 | ^^ | `kueue_pending_workloads{cluster_queue,status}` | Kueue v0.21.2 | 排队深度；`status=active / inadmissible` |
 | ^^ | `kueue_admitted_active_workloads` · `kueue_admission_wait_time_seconds` | Kueue | 在跑的任务数；从提交到准入的等待 |
 | ^^ | `kueue_cluster_queue_resource_usage` / `_nominal_quota` / `_resource_reservation` | Kueue | 队列用量 / 名义配额 / 预留，按 flavor 与 resource |
-| 引擎 | `vllm:num_requests_running` · `vllm:num_requests_waiting` | vLLM v0.36.0 | 在跑 / 排队的请求数（gauge） |
+| 引擎 | `vllm:num_requests_running` · `vllm:num_requests_waiting` | vLLM v0.35.0 | 在跑 / 排队的请求数（gauge） |
 | ^^ | `vllm:kv_cache_usage_perc` | vLLM | KV cache 占用（0–1） |
 | ^^ | `vllm:time_to_first_token_seconds`（histogram） | vLLM | TTFT |
 | ^^ | `vllm:inter_token_latency_seconds` · `vllm:request_time_per_output_token_seconds` | vLLM | ITL（逐 token）与每请求 TPOT |
@@ -724,7 +724,7 @@ $$P_{\text{GPU}}$$ 是每卡每小时单价，$$N_{\text{GPU}}$$ 是一个副本
 
 - **量化**：FP8 / INT8 权重让同一张卡的权重占用减半、KV cache 空间增加、decode 的带宽需求下降，$$T$$ 上升（幅度以引擎实测为准，通常在 1.3–2 倍之间）；代价是一次精度评测和一次灰度（[《评测与发布》](/model-evaluation-and-release.html)）。$$C_{1M}$$ 按 $$T$$ 的倍数下降。
 - **PD 分离**：prefill 与 decode 放在不同的 Pod 组（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)的 `DisaggregatedSet` 形态），各自按自己的饱和点扩缩。它不一定降低单副本的 $$T$$，但**把 goodput 提上去**——decode 不再被突发的长 prefill 打断，TPOT 稳定，同样的卡数能承诺更严的 SLO；也让两侧可以用不同的卡型（prefill 用算力强的、decode 用带宽大的），改变 $$P_{\text{GPU}}$$ 的构成。
-- **批大小**：并发上限（vLLM 的 `--max-num-seqs`、`--max-num-batched-tokens`，以 v0.36.0 文档为准）越大 $$T$$ 越高，但 TPOT 随之上升；在 SLO 内取最大批就是第六章的饱和点。`vllm:iteration_tokens_total` 直方图显示实际每步的 token 数，与配置的上限比就知道批有没有填满——填不满是负载不够（$$U$$ 的问题），不是引擎的问题。
+- **批大小**：并发上限（vLLM 的 `--max-num-seqs`、`--max-num-batched-tokens`，以 v0.35.0 文档为准）越大 $$T$$ 越高，但 TPOT 随之上升；在 SLO 内取最大批就是第六章的饱和点。`vllm:iteration_tokens_total` 直方图显示实际每步的 token 数，与配置的上限比就知道批有没有填满——填不满是负载不够（$$U$$ 的问题），不是引擎的问题。
 
 ### 3. 与 API 定价的量级对比
 
@@ -1295,7 +1295,7 @@ Table: 引擎需求、K8s 空缺、平台机制与代价
 | ^^ | `internal/pkg/utils/utils.go` | `SanitizeLabelName` |
 | ^^ | `deployment/values.yaml` · `templates/_helpers.tpl` | `config.metrics` / `config.sources.kubernetes` / `kubernetes.rbac` · `kubeletPath` · `serviceMonitor`；已移除的键在模板里报错 |
 | Kubernetes v1.38.0 | `pkg/kubelet/cm/devicemanager/manager.go` | `ManagerImpl.GetDevices(podUID, containerName)`（pod-resources List 的设备来源） |
-| vLLM v0.36.0 | `vllm/v1/metrics/loggers.py` · `buckets.py` · `utils.py` | `PrometheusStatLogger`：全部 `vllm:*` 名字；`buckets.py` 是各指标族的默认桶<br/>`labelnames = [model_name, engine]`<br/>`create_metric_per_engine` |
+| vLLM v0.35.0 | `vllm/v1/metrics/loggers.py` · `buckets.py` · `utils.py` | `PrometheusStatLogger`：全部 `vllm:*` 名字；`buckets.py` 是各指标族的默认桶<br/>`labelnames = [model_name, engine]`<br/>`create_metric_per_engine` |
 | ^^ | `vllm/v1/metrics/perf.py` | `vllm:estimated_flops_per_gpu_total` 等估算指标（本篇未用） |
 | ^^ | `docs/design/metrics.md` | Counter 的 `_total` 后缀；ITL 与每请求 TPOT 的区别 |
 | Kueue v0.21.2 | `pkg/metrics/metrics.go` | `kueue_pending_workloads{cluster_queue,status}` · `admitted_active_workloads` · `admission_wait_time_seconds` · `cluster_queue_resource_usage` / `_nominal_quota` / `_resource_reservation` / `_resource_pending` |
