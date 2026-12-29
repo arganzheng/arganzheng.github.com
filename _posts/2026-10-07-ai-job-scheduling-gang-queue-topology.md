@@ -696,7 +696,7 @@ Pod 钉死在节点名上，节点坏了它就没有别处可去，所以 Kueue 
 
 1. **什么算坏**：节点被删除；节点 `NotReady`，且作业在上面的 Pod 已经终止或正在终止；节点被打上作业不容忍的 `NoExecute` / `NoSchedule` taint，且 Pod 已经不在上面跑。Pod 还活着时，节点 `NotReady` 多久都不动它。
 2. **怎样换**：只替换坏掉的那一个节点，其余 Pod 的位置不变；新节点仍要满足原来的拓扑约束，要求同一个 rack 就只在这个 rack 里找。
-3. **换不到**：把整个 Workload 驱逐、重新排队。同时坏了多个节点也走这一步。一个作业占满整个 rack 时，rack 里没有空节点可换，结果就是重新排队。
+3. **换不到**：把整个 Workload 驱逐、重新排队。例外是有别的作业正在被驱逐、腾出的位置够用时，Kueue 会先等它们退完再换（v0.21 起默认开，前提是 `waitForPodsReady.recoveryTimeout` 大于 0）。同时坏了多个节点也走这一步。一个作业占满整个 rack 时，rack 里没有空节点可换，结果就是重新排队。
 
 ![TAS 的域树、TopologyAssignment 与每个 Pod 的 nodeSelector](/img/in-post/ai-job-scheduling-tas-domain-tree.svg)
 
@@ -749,7 +749,7 @@ spec:
         nvidia.com/gpu: "8"
 ```
 
-要在 kube-apiserver 和 kube-scheduler 上同时打开 `GenericWorkload` 与 `TopologyAwareWorkloadScheduling`，再给 kube-apiserver 加 `--runtime-config=scheduling.k8s.io/v1beta1=true`。不想自己建 `PodGroup`，可以在 `batch/v1` Job 的 `spec.scheduling` 里写同样的策略和约束，由 Job 控制器生成，这要再打开 `WorkloadWithJob`（v1.38 Beta，默认关）。
+要在 kube-apiserver 和 kube-scheduler 上同时打开 `GenericWorkload` 与 `TopologyAwareWorkloadScheduling`，再给 kube-apiserver 加 `--runtime-config=scheduling.k8s.io/v1beta1=true`。不想自己建 `PodGroup`，可以在 `batch/v1` Job 的 `spec.scheduling` 里写同样的策略和约束，由 Job 控制器生成。Job 控制器在 kube-controller-manager 里，所以要在 kube-apiserver 和 kube-controller-manager 上再打开 `WorkloadWithJob`（v1.38 Beta，默认关）；它依赖 `GenericWorkload`，kube-controller-manager 上也要一并打开。
 
 kube-scheduler 处理这个 `PodGroup` 的过程：
 
@@ -957,7 +957,7 @@ KubeRay 和本篇两条路线的接口：
 交给 Kueue 的 RayJob 有三条要求：
 
 1. `shutdownAfterJobFinishes` 必须是 `true`；
-2. 不能用 `clusterSelector` 指向已有的 RayCluster；
+2. 不要用 `clusterSelector` 指向已有的 RayCluster：提交不会被拒，但这样的 RayJob 不归 Kueue 管，不占配额也不排队；
 3. 开了 `enableInTreeAutoscaling` 的，要加注解 `kueue.x-k8s.io/elastic-job: "true"`（对应的 `ElasticJobsViaWorkloadSlices` 是 Beta，默认开）：Ray 每次扩容，新增的 worker 都要重新过一次配额，配额不够时新 Pod 停在调度门控上。
 
 ## 十、回答核心问题：借用、抢占、等待
@@ -988,7 +988,7 @@ Table: 借用、抢占、等待在三个系统里的配置
 2. **Volcano 的回收受 gang 保护。** 一个 `minAvailable == replicas` 的任务在 task 级 reclaim 下事实上不可回收。要让"借来的一定会被收回"成立，Volcano 必须用 `gangreclaim`，或者接受 T 把 `minAvailable` 设得比 replicas 小（弹性训练）。
 3. **回收之后 T 的命运不同。** Kueue 和 Slurm（REQUEUE）把 T 放回队列，它重新排队并可能在 B 空闲时再次借到；Volcano 的 gangreclaim 同样让 PodGroup 回到 Pending。三者都不保证 T 的进度——那是 checkpoint 的事。Slurm 的 `SUSPEND` 模式是唯一能保住进程状态的（SIGSTOP 而不是 kill），但 GPU 显存不会释放，对 GPU 任务基本没有意义。
 
-更具体的建议：如果 A 团队的 32 卡任务是常态而不是偶然，"两个 16 卡队列"本身就是错的配额设计。Kueue 里应该让 A、B 各 `nominalQuota: 16` 但 cohort 层持有另一份共享配额，或者用 fair sharing 让借用按份额自动平衡；Volcano 里应该给 A `deserved: 16, guarantee: 8` 而给 B `guarantee: 16`，明确"谁的任务可以被挤"。配额系统能表达的远不止硬上限，把它当硬上限用是最常见的浪费来源。
+更具体的建议：如果 A 团队的 32 卡任务是常态而不是偶然，"两个 16 卡队列"本身就是错的配额设计。Kueue 里应该让 A、B 各 `nominalQuota: 16` 但 cohort 层持有另一份共享配额，或者用 fair sharing 让借用按份额自动平衡；Volcano 里 A、B 都设 `deserved: 16`，B **不要设 `guarantee`**：保底的卡空着也不外借，B 只要留一张，A 最多就只有 31 张，32 卡任务永远起不来。要保护 B，靠的是它来任务时能把借出的卡收回来（`deserved` 加 `reclaim`）。配额系统能表达的远不止硬上限，把它当硬上限用是最常见的浪费来源。
 
 ## 十一、代价与边界
 
@@ -1209,7 +1209,7 @@ spec:
 
 提交后马上看：
 
-```console title="提交后：suspend 为 true、Workload 排队"
+```console title="提交后：suspend 为 true、Workload 排队（示意）"
 $ kubectl apply -f sched/trainjob-ddp.yaml
 $ kubectl -n team-a get trainjob ddp-2node -o jsonpath='{.spec.suspend}{"\n"}'
 true
@@ -1233,7 +1233,7 @@ Status:
 
 配额够时，几秒内：
 
-```console title="配额够时：Workload 已准入、suspend 变 false"
+```console title="配额够时：Workload 已准入、suspend 变 false（示意）"
 $ kubectl -n team-a get workloads
 NAME                      QUEUE   RESERVED IN   ADMITTED   FINISHED   AGE
 trainjob-ddp-2node-7f2c1  gpu     team-a        True                  9s
@@ -1355,7 +1355,7 @@ spec:
 
 对比两份 YAML 能看到两种对象模型的差别：TrainJob 只写 `numNodes: 2`，节点角色、rendezvous、环境变量都由 runtime 决定；vcjob 要自己分 `master` / `worker` 两个 task，用 `pytorch` 插件注入 `MASTER_ADDR` / `MASTER_PORT` / `RANK`（`WORLD_SIZE` 也会注入，但这里让 torchrun 按 `--nnodes` × `--nproc-per-node` 自己算），再手工拼 `--rdzv-endpoint`。gang 的表达是 `minAvailable: 2`；观察方式是：
 
-```console title="观察 PodGroup 与 vcjob 状态"
+```console title="观察 PodGroup 与 vcjob 状态（示意）"
 $ kubectl -n team-a get podgroup
 NAME                 STATUS    MINMEMBER   RUNNINGS   AGE
 ddp-2node-<uid>      Running   2           2          15s

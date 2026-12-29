@@ -657,7 +657,7 @@ HAMi 在容器内强制显存与算力上限的方式是 **CUDA 驱动 API 拦�
 
 Table: HAMi 的 gpuCorePolicy 三种取值
 
-`gpucores` 为 0 或 100 时不限制。`nvidia.com/priority` 也在这里起作用：更高优先级的任务活跃时，低优先级任务会被暂停提交。
+`gpucores` 为 0 或 100 时不限制。`nvidia.com/priority` 也在这里起作用：更高优先级的任务活跃时，低优先级任务会被暂停提交，前提是它的 `gpucores` 在 1–99 之间、限制正在生效。
 
 "邻居活跃"是怎么判断的，在节点上的 vGPUmonitor 里（它是 HAMi device plugin DaemonSet 里的一个容器）。它周期性地调用 `Observe`，分两遍走一遍本节点所有容器：
 
@@ -950,7 +950,7 @@ Table: 三个小模型与一张 A100 的三种方案
 - HAMi 下 OOM 被限制在越界的容器内，但 Xid 级的 GPU 错误仍是整卡故障域；
 - MIG 下无论 OOM 还是 Xid 都限制在单个 GI 内。
 
-题设本身也暴露了一个几何陷阱：`3g.20gb + 3g.20gb` 装不下三个服务。如果三个服务确实都要跑而又要 MIG 的隔离，现实的做法是把其中两个对延迟要求低的服务放到同一个 `3g.20gb` 上再叠时间片（`sharing.timeSlicing.resources[].name: nvidia.com/mig-3g.20gb, replicas: 2`）——这两个之间没有显存隔离，但与第三个服务之间有；或者换 80 GB 卡用 `3g.40gb × 2 + 1g.10gb` 之类的混合几何。
+题设本身也暴露了一个几何陷阱：`3g.20gb + 3g.20gb` 装不下三个服务。如果三个服务确实都要跑而又要 MIG 的隔离，现实的做法是把其中两个对延迟要求低的服务放到同一个 `3g.20gb` 上再叠时间片（`sharing.timeSlicing.resources[].name: nvidia.com/mig-3g.20gb, replicas: 2`）——这两个之间没有显存隔离，但与第三个服务之间有；或者换 80 GB 的卡，切成三个 `2g.20gb`（6 个计算 slice、6 个显存 slice），每个服务各得 20 GB。
 
 ## 八、代价与边界
 
@@ -1076,7 +1076,7 @@ kubectl label node a100-1 nvidia.com/mig.config=two-services --overwrite
 # 观察 MIG Manager 日志与状态标签，直到 nvidia.com/mig.config.state 变为 success
 kubectl get node a100-1 -o jsonpath='{.metadata.labels}' | tr ',' '\n' | grep mig
 kubectl uncordon a100-1
-kubectl describe node a100-1 | grep -A3 Capacity
+kubectl describe node a100-1 | grep nvidia.com/mig
 #   nvidia.com/mig-3g.20gb:  2      ← mixed 策略；single 策略下则是 nvidia.com/gpu: 2
 ```
 
@@ -1113,6 +1113,8 @@ metadata:
   name: svc-a
   labels:
     app: svc-a
+  annotations:
+    hami.io/gpu-scheduler-policy: binpack   # 覆盖默认的 spread，让两个 Pod 落在同一张卡
 spec:
   containers:
   - name: vllm
@@ -1136,6 +1138,8 @@ metadata:
   name: svc-b
   labels:
     app: svc-b
+  annotations:
+    hami.io/gpu-scheduler-policy: binpack   # 覆盖默认的 spread，让两个 Pod 落在同一张卡
 spec:
   containers:
   - name: vllm
@@ -1174,7 +1178,7 @@ spec:
   - port: 8000
 ```
 
-验证两者落在同一张卡上：
+`values.yaml` 里节点内的策略是 `spread`，节点上有多张空闲卡时会把第二个 Pod 放到另一张卡。这里要看的是共卡，所以两个 Pod 都用注解 `hami.io/gpu-scheduler-policy: binpack` 覆盖它。验证两者落在同一张卡上：
 
 ```bash title="验证两者落在同一张卡上"
 kubectl get pod svc-a svc-b -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.hami\.io/vgpu-devices-allocated}{"\n"}{end}'
