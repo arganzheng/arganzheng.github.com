@@ -37,6 +37,13 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   it carries it; a dependent detail becomes a subsection of the chapter it serves.
 - Alternatives are 方案一 / 方案二 / …, each stating what it solves and what it does not; never
   「近似」.
+- One subsection answers one question: a `###` section that answers several, or runs past four or
+  five paragraphs, is split into `#### 3.1 …`, each heading naming what it answers.
+- Side material goes in a `> [!NOTE] 标题` callout, not in the main line: how real code writes it,
+  where a name comes from, a proof, a compute-saving trick, a likely misreading. Test: the main
+  line still reads through without it. A concept the main line uses later never sits in a callout.
+- A worked example names the formula it computes and shows every intermediate value, never only
+  「各算一遍」 plus the result. Template: `2026-03-27-transformer-architecture-from-a-sentence-to-the-next-token`.
 - A chapter's 小结 is its own last subsection (`### N. 小结`), never a bold line inside another.
 - No 「实践建议」 chapter that restates the body: runnable code goes into the chapter it
   implements; take-away steps go at the end of 本文小结 as `**落地顺序**：` + numbered list.

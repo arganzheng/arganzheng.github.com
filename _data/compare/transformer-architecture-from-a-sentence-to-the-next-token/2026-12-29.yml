@@ -1,0 +1,77 @@
+# 改前 / 改后 for /versions/transformer-architecture-from-a-sentence-to-the-next-token/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "部件表去掉「看不看别的 token」（评论 #1）"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "删掉一列，表题同步改；表下那句话保留。"
+    why: "一句话已经讲清，单独一列是重复。"
+  - title: "查表：正文只留主线（评论 #2）"
+    old: c02-old.webp
+    new: c02-new.webp
+    what: "正文只剩两步、一张图、两张表的对照。行号为什么能对上、词前面的空格，两段放进提示块；相似度表移到下一节。"
+    why: "旁支说明太多，把「编号 → 向量」这条主线冲散了。"
+  - title: "方向也有含义：分两小节，加示意图（评论 #2 #11）"
+    old: c02b-old.webp
+    new: c02b-new.webp
+    what: "2.1 相近的词方向接近（从「查表」移来），2.2 两行之差对应一种含义，新增一张方向示意图。"
+    why: "两张表讲的是同一件事的两面，放在一起才看得出来。"
+  - title: "mask：实际代码怎么写（评论 #3）"
+    old: c03-old.webp
+    new: c03-new.webp
+    what: "正文用 The cat sat on 列出每个位置能看到什么、要预测什么；四种写法放进提示块。"
+    why: "评论里贴的那段有用，精简后收进来。改正两处：−1e9 填进 FP16 会直接报错（实测），整行都屏蔽才会得到 nan。"
+  - title: "为什么除以 √d：补上「差值变成倍数」（评论 #4）"
+    old: c04-old.webp
+    new: c04-new.webp
+    what: "分三步：点积有多大 → softmax 把差值变成倍数 → 权重全给一个 token 为什么不好。新增一张图，画出两种情况的每一步和曲线。"
+    why: "原来直接给结果，没说 softmax 的指数把差 10 变成 22026 倍，也没说为什么在训练刚开始时才是问题。"
+  - title: "多头：先看图，再算例子（评论 #5 #6）"
+    old: c05-old.webp
+    new: c05-new.webp
+    what: "整节重写成 5 小节，新增通用图和数值图。代价从长列表改成表；「会不会学成一样」「64 维够不够」放进提示块。"
+    why: "原来 17 段文字连着讲，先说怎么切、再解释容易误会的地方，看不到全貌。"
+  - title: "attention 不知道顺序：写清楚算什么（评论 #7 #8）"
+    old: c07-old.webp
+    new: c07-new.webp
+    what: "分三小节，各答一个问题。写明算的是去掉 mask 的 softmax(QKᵀ/√4)V，新增一张图把 t0 的每一步算两遍；矩阵证明放进提示块。"
+    why: "原来只说「各算一遍」，直接给出向量，看不到计算过程。"
+  - title: "FFN 整章：换例子，重新分节（评论 #9 #10）"
+    old: c09-old.webp
+    new: c09-new.webp
+    what: "例子换成 Michael Jordan：FFN 加进去的是篮球、球员这些信息，不是下一个词。「占三分之二」并入「知识主要存在 FFN 里」，全节拆成 5 小节；GELU 的定义放进提示块。"
+    why: "原来的 Space Needle 例子像是在说 FFN 直接给出下一个词。只有论文证据那一处保留它，因为那是论文自己的实验。"
+  - title: "one-hot：真实实现放进提示块（评论 #11）"
+    old: c11a-old.webp
+    new: c11a-new.webp
+    what: "正文留公式和例子，「真实实现不做这个乘法」放进提示块。"
+    why: "属于旁支。"
+  - title: "六步手算：拆成 4 小节（评论 #11）"
+    old: c11b-old.webp
+    new: c11b-new.webp
+    what: "拆成：公式与矩阵、六步、代码、循环。形状表移到六步后面。内容没有删。"
+    why: "全篇段落最多的一节，原来没有小标题。"
+  - title: "lm_head：两段旁支放进提示块（评论 #11）"
+    old: c11c-old.webp
+    new: c11c-new.webp
+    what: "「为什么叫 head」「前面几行有没有用」「推理时可以省掉的计算」放进提示块；head 的三行对照表压成一句话，去掉目标检测那个例子。"
+    why: "主线是「向量 → 分数」和「每一行预测哪个 token」。"
+removed:
+  - item: "部件表的「看不看别的 token」一列"
+    status: 删了
+    why: "表下一句话已经讲清。"
+  - item: "GELU 在五个输入上的取值表"
+    status: 合并
+    to: "本篇第五章的提示块「GELU 是什么」"
+    why: "四个取值写进提示块；0 处的值没有列。"
+  - item: "三个常用模型类里的主干与 head 对照表"
+    status: 合并
+    to: "本篇第七章的提示块"
+    why: "压成一句话；目标检测的例子要另讲候选框，去掉了。"
+  - item: "FFN 单元的 Space Needle → Seattle 例子和图"
+    status: 合并
+    to: "本篇第五章第 3 节，换成 Michael Jordan"
+    why: "原例子像是在说 FFN 直接给出下一个词。论文自己的实验仍用 Space Needle。"
+  - item: "「FFN 占一层参数的三分之二」单独一节"
+    status: 合并
+    to: "本篇第五章 3.3"
+    why: "它回答的是「能存多少条」，属于知识存在 FFN 里这一节。"
