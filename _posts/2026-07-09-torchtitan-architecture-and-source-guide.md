@@ -26,7 +26,7 @@ flowchart TB
     subgraph WHY["为什么长这样（第二、三章）"]
         direction TB
         C2["<b>来龙去脉（第二章）</b><br/>• DTensor 与 DeviceMesh：张量怎么分、rank 怎么排<br/>• FSDP2 的 fully_shard 与 ShardingConfig 布局契约"]
-        C3["<b>核心抽象（第三章）</b><br/>• 核心对象的创建者、所在侧与生命周期<br/>• 常驻的都是分片，完整形状只在一瞬间出现"]
+        C3["<b>核心抽象（第三章）</b><br/>• 从配置函数到 ProcessGroup 的七层调用关系<br/>• DTensor 的三种放法与它们之间的通信"]
         C2 -->|"这些原语各自落到哪个对象上"| C3
     end
     subgraph CFG["一份 8 卡配置与它的网格（第四、五章）"]
@@ -54,7 +54,7 @@ flowchart TB
 **说明**：
 
 - **来龙去脉**：DTensor 描述张量怎么分、DeviceMesh 描述 rank 怎么排、`fully_shard` 管参数生命周期，torchtitan 把这些原语接进一个训练器（[第二章](#二来龙去脉)）。
-- **核心抽象**：`ParallelismContext`、`DeviceMesh` 视图、`ShardingConfig`、DTensor 参数分片、FSDP 状态对象等各自谁创建、在哪一侧、活多久（[第三章](#三核心抽象)）。
+- **核心抽象**：从配置函数、`Trainer`、模型并行化、FSDP / PP、DTensor、`DeviceMesh` 到 `ProcessGroup` 的七层调用关系，以及 Shard / Replicate / Partial 三种放法怎样互相转换（[第三章](#三核心抽象)）。各对象由谁创建、在哪一侧、活多久，见本章末尾的对象表。
 - **最小任务**：一次运行就是一个返回 `Trainer.Config` 的函数，并行度、精度、批次、数据集都写在里面（[第四章](#四最小任务runstitan)）。
 - **进程组**：先建一维 world mesh，再按不同轴顺序展开成几张视图，后面所有并行模块只按轴名取子网格（[第五章](#五进程组parallelismcontext-与-devicemesh)）。
 - **源码导读**：meta 构造、并行化、`to_empty()`、初始化、建优化器的装配顺序就是架构；TP 的布局是一份声明、通信是 `forward` 里的代码，FSDP2 一层一个单元决定参数何时完整；最后跟一个 bf16 参数走完一个 step（[第六章](#六源码导读用原生原语组合)）。
@@ -116,7 +116,7 @@ train-ledger 的 8 卡配置是 FSDP 4 × TP 2，开启 sequence parallel（SP�
 - Adam 的 $$m,v$$：$$8(N-N_r)/(N_dN_t)$$ 字节。
 - TP 复制、只沿 `dp_shard` 切分的 norm 状态：$$16N_r/N_d$$ 字节。
 
-这里 $$N_r=67,584$$ 是 TP 复制的 norm 参数数。总量为 $$16(N-N_r)/(N_dN_t)+16N_r/N_d$$，约 **2.472 GB（2.303 GiB）/卡**；若把 norm 也近似当成 TP 切分，误差约 0.135 MB/卡。
+这里 $$N_r=67,584$$ 是 TP 复制的 norm 参数数。总量为 $$16(N-N_r)/(N_dN_t)+16N_r/N_d$$，约 **2.472 GB（2.302 GiB）/卡**；若把 norm 也近似当成 TP 切分，误差约 0.135 MB/卡。
 
 公式里只有两个除法，代入数字：TP 切开的参数数是 $$N-N_r=1{,}235{,}746{,}816$$，每卡分到 $$(N-N_r)/(N_dN_t)=1{,}235{,}746{,}816/8=154{,}468{,}352$$ 个元素；norm 不按 TP 切，每卡分到 $$N_r/N_d=67{,}584/4=16{,}896$$ 个元素。
 
@@ -614,7 +614,7 @@ Table: 一个 bf16 参数的一生：torchtitan
 
 Table: 一个 feed_forward.w2.weight 的源码逐时刻
 
-**常驻字节**：主要 TP 切分参数的 fp32 参数、fp32 梯度、Adam m/v 合计 16 字节/参数，再除以 $$N_dN_t$$；TP 复制的 norm 单独按 $$N_d$$ 切。**临时项**：正在计算层的完整 dp_shard bf16 参数（TP 半片约 60.8 MB），以及可能预取的下一层。**通信量**：前向 all-gather、反向 all-gather、梯度 reduce-scatter 合计约 $$3N$$；PP 下 `reshard_after_forward=False` 可复用前向参数，约 $$2N$$。通信量沿用《并行策略全景》的定义，TP 复制 norm 对总数只作微小修正。
+**常驻字节**：主要 TP 切分参数的 fp32 参数、fp32 梯度、Adam m/v 合计 16 字节/参数，再除以 $$N_dN_t$$；TP 复制的 norm 单独按 $$N_d$$ 切。**临时项**：正在计算层的完整 dp_shard bf16 参数（TP 半片约 60.8 MB），以及可能预取的下一层。**通信量**：一次前反向里，前向 all-gather、反向 all-gather、梯度 reduce-scatter 合计约 $$3N$$ 个元素；PP 下 `reshard_after_forward=False` 可复用前向参数，约 $$2N$$。按本篇的精度，两次 all-gather 走 bf16、归约走 fp32，是 $$2+2+4=8$$ 字节 / 参数，比 Megatron 分布式优化器默认的 $$4+2=6$$ 多三分之一；把 `reduce_dtype` 改成 `"bfloat16"` 才降到 6。有梯度累积时每个累积步都来一遍，要再乘累积步数，本篇的配置没有累积。通信量沿用《并行策略全景》的定义，TP 复制 norm 对总数只作微小修正。
 
 torchtitan 的一个取舍是 fp32 分片既是模型参数也是主参数，没有另一份独立 fp32 master copy。`precision.dtype="float32"` 是默认值；代价是未并行化模型占 4 字节/参数，收益是少一次 bf16→fp32 主参数拷贝、少一份状态，checkpoint 保存这份 fp32 权重即可。
 
@@ -682,7 +682,7 @@ Trainer.train_step(data_iterator)
 
 torchtitan 中，一个 bf16 参数的一生是这样的：meta 上先建形状，TP 与 FSDP 决定 DTensor 分片，`to_empty` 才分配 fp32 参数；前向和反向前 unshard 得到临时 bf16 参数，反向梯度 reduce-scatter 回 fp32 分片，AdamW 在这份参数上本地更新。
 
-主要 TP 切分状态的常驻账是 $$16(N-N_r)/(N_dN_t)$$，TP 复制 norm 再加 $$16N_r/N_d$$；通信约 $$3N$$，PP 下不 reshard 可约为 $$2N$$。最重要的差异在表示方式：每个参数都是携带 mesh 和 placement 的 DTensor，DCP、TP、FSDP 与 `clip_grad_norm_` 可组合使用；激活的布局由 `ShardingConfig` 声明，通信由各层 `forward` 显式发出，两者靠类型检查对齐。
+主要 TP 切分状态的常驻账是 $$16(N-N_r)/(N_dN_t)$$，TP 复制 norm 再加 $$16N_r/N_d$$；通信每个累积步约 $$3N$$ 个元素（bf16 取回两次、fp32 归约一次，共 8 字节 / 参数），PP 下不 reshard 可约为 $$2N$$。最重要的差异在表示方式：每个参数都是携带 mesh 和 placement 的 DTensor，DCP、TP、FSDP 与 `clip_grad_norm_` 可组合使用；激活的布局由 `ShardingConfig` 声明，通信由各层 `forward` 显式发出，两者靠类型检查对齐。
 
 本篇涉及的源码位置（torchtitan v0.5.0 与 PyTorch 2.16.0）：
 

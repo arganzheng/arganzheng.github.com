@@ -80,7 +80,7 @@ flowchart TB
 3. TP 组在层内做矩阵乘法与必要的集合通信；每卡只拿该层矩阵的一半。
 4. 反向时，梯度写进 fp32 `main_grad`；DP 梯度在最后一个 micro-batch 的反向逐 bucket 做 reduce-scatter。
 5. 每个 DP rank 用自己的一半梯度更新对应的 fp32 主参数与 Adam 状态。
-6. 更新后的 bf16 参数分片 all-gather 回来，下一轮前向按 bucket 等待参数就绪。
+6. 更新后的 bf16 参数分片留在各 rank 上；下一个 step 的前向按 bucket 发起 all-gather，拼回完整参数再计算。
 
 第三步里「每卡只拿一半」具体是多少，按 Llama 3.2 1B 的形状算：train-ledger 的配置是层数 $$L=16$$、隐藏宽度 $$h=2048$$、FFN 宽度 $$f=8192$$、查询头数 $$n_q=32$$、K/V 头数 $$n_{kv}=8$$、每头宽度 $$d_h=64$$、词表大小 $$v=128256$$；其中 $$n_qd_h=h$$，embedding 和输出层不共享参数。这个练习配置的参数总量因此约 1.50B，不等于模型名里的 1B。
 
@@ -116,11 +116,11 @@ flowchart TB
     C["<b>setup_model_and_optimizer()（第六章 2–4 节）</b><br/>• get_model()：TP 层建分片参数<br/>• DDP 建 param_data、grad_data<br/>• DistributedOptimizer 切 fp32 主参数"]
     D["<b>train()（第六章第 6 节）</b><br/>• 四个回调写进 config<br/>• 按 PP、VP 选调度函数"]
     E["<b>train_step() 清梯度（第六章第 6 节）</b><br/>• zero_grad_buffer() 清 grad_data<br/>• optimizer.zero_grad() 清主参数分片的 .grad"]
-    F["<b>forward_backward_func()：m 个 micro-batch（第七章）</b><br/>• 1F1B 三段循环，P2P 收发激活<br/>• 前向 pre-hook 等参数 all-gather<br/>• 反向 hook 攒 main_grad，bucket 满即 reduce-scatter"]
+    F["<b>forward_backward_func()：m 个 micro-batch（第七章）</b><br/>• 1F1B 三段循环，P2P 收发激活<br/>• 前向 pre-hook 发起并等参数 all-gather<br/>• 反向 hook 攒 main_grad，bucket 满即 reduce-scatter"]
     G["<b>finalize_model_grads()（第六章第 3 节）</b><br/>• 等 reduce-scatter 完成<br/>• embedding 等参数再 all-reduce"]
-    H["<b>optimizer.step()（第六章第 4 节）</b><br/>• Adam 更新 fp32 主参数分片<br/>• 转 bf16 写回 param_data 并 all-gather"]
+    H["<b>optimizer.step()（第六章第 4 节）</b><br/>• Adam 更新 fp32 主参数分片<br/>• 转 bf16 写回 param_data 的本 rank 段"]
     A --> B --> C --> D --> E --> F --> G --> H
-    H -.->|"下一 step 才等这次 all-gather"| F
+    H -.->|"参数 all-gather 由下一 step 的前向发起"| F
 ```
 
 **说明**：
@@ -132,7 +132,7 @@ flowchart TB
 - **`train_step()` 清梯度**（[第六章第 6 节](#6-训练循环pretrain--train--train_step)）：`model_chunk.zero_grad_buffer()` 把 `grad_data` 清零并重置每个 bucket group 的梯度就位计数，`optimizer.zero_grad()` 清掉主参数分片上的 `.grad`。
 - **`forward_backward_func()`**（[第七章](#七1f1bmegatron-的过程式写法)）：一个 global batch 的 $$m$$ 个 micro-batch 在这里按 1F1B 跑完，前向等参数、反向攒梯度都由 hook 完成。
 - **`finalize_model_grads()`**（[第六章第 3 节](#3-ddp-与-paramandgradbuffer两段连续内存)）：梯度通信的汇合点，也是 embedding 这类"同一份参数存在于多个 PP stage"的参数做额外归约的地方。
-- **`optimizer.step()`**（[第六章第 4 节](#4-distributedoptimizerzero-1-的-megatron-写法)）：只更新本 rank 负责的那一段 fp32 主参数，再把更新后的 bf16 分片 all-gather 成完整参数交给下一 step。
+- **`optimizer.step()`**（[第六章第 4 节](#4-distributedoptimizerzero-1-的-megatron-写法)）：只更新本 rank 负责的那一段 fp32 主参数，再转成 bf16 写回 `param_data` 的本 rank 段。本篇的配置开了 `--overlap-param-gather`，参数 all-gather 不在这里发，由下一 step 的前向 pre-hook 发起；不开时才在 `step()` 里同步发起。
 
 本篇只读 Megatron；三框架的异同和取舍放在 [《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)。
 
@@ -357,7 +357,8 @@ Megatron 的 `distributed/distributed_data_parallel.py` 的 `DistributedDataPara
 - `param.data` = `param_data[a:b]` 的视图；`param.main_grad` = `grad_data[a:b]` 的视图（同一偏移，两段独立内存）。
 - 分片边界 ≠ 参数边界：W_L 前 4 个元素归 rank0、后 8 个归 rank1，DistributedOptimizer 只为本 rank 段建 fp32 主参数与 m、v。
 - 反向：bucket 内梯度全部就位 → reduce-scatter(`grad_data[bucket]`)，本 rank 段即归约结果。
-- step：fp32 主参数分片 → `param_data[本 rank 段]`（转 bf16）→ all-gather 拼回完整。
+- step：fp32 主参数分片 → `param_data[本 rank 段]`（转 bf16）。
+- all-gather 拼回完整：开 `overlap_param_gather` 时在下一 step 的前向里发起，不开时在 `step()` 末尾同步完成。
 
 前几个 micro-batch 的反向不触发通信：`no_sync()` 上下文（由调度函数通过 `config.no_sync_func` 调用）把 `is_last_microbatch` 置 False，hook 只累加不发送。这就是 《并行策略全景》[「数据并行与 ZeRO」](/parallelism-strategies-which-state-to-shard.html#二数据并行与-zero切优化器状态梯度参数)一节里"梯度 bucket 与反向计算重叠"的实现。
 
@@ -439,7 +440,7 @@ rank0 all-gather 后 param_data sum=-4.6088
 
 Table: 一个 bf16 参数的一生：Megatron
 
-**常驻**：bf16 参数 $$2N_{\text{local}}$$（完整）、fp32 梯度 $$4N_{\text{local}}$$（完整）、fp32 主参数 + m + v $$12N_{\text{local}}/N_d$$。**通信**：每 step 一次 reduce-scatter（fp32 梯度，与反向重叠）+ 一次 all-gather（bf16 参数，与下一 step 前向重叠）——正是 《并行策略全景》里 ZeRO-1 的 $$2N$$。**从不释放**：bf16 参数与 fp32 梯度 buffer 在整个训练期间常驻，这是 Megatron 显存最"稳"（碎片最少）但也最"贵"的地方。
+**常驻**：bf16 参数 $$2N_{\text{local}}$$（完整）、fp32 梯度 $$4N_{\text{local}}$$（完整）、fp32 主参数 + m + v $$12N_{\text{local}}/N_d$$。**通信**：每 step 一次 reduce-scatter（fp32 梯度，与反向重叠）+ 一次 all-gather（bf16 参数，与下一 step 前向重叠）——正是 《并行策略全景》里 ZeRO-1 的 $$2N$$。这里数的是元素；按本篇的精度折成字节是 $$4+2=6$$ 字节 / 参数，而且不随 micro-batch 数增加。**从不释放**：bf16 参数与 fp32 梯度 buffer 在整个训练期间常驻，这是 Megatron 显存最"稳"（碎片最少）但也最"贵"的地方。
 
 
 
@@ -585,7 +586,8 @@ flowchart TB
 **说明**：
 
 - 加上 Adam 的两个 fp32 状态，每参数常驻 $$(4 + 2 + 2 + 8)/N_d = 16/N_d$$ 字节。$$N_d = 8$$ 时是 2 字节；同样条件下，DDP 加分布式优化器是 $$2 + 4 + 12/8 = 7.5$$ 字节。
-- 少掉的 5.5 字节换来的是每层前后多一次取回和释放：每个 step 的 DP 通信从 $$2N$$ 变成 $$3N$$。
+- 少掉的 5.5 字节，代价是每层前后多出取回和释放。一次前反向里，DP 通信的元素数从 $$2N$$ 变成 $$3N$$，但字节数不变：DDP 加分布式优化器是 fp32 梯度 4 + bf16 参数 2 = 6 字节 / 参数，v2 的梯度默认也是 bf16，是 2 + 2 + 2 = 6 字节 / 参数。
+- 真正多出来的是次数。DDP 加分布式优化器每个 step 只通信一遍；v2 每个 micro-batch 都要取回两次参数、归约一次梯度（`no_sync()` 只推迟组间复制那一层的归约），$$m$$ 个 micro-batch 就是 $$m$$ 遍。
 - 切点按行落，是 DTensor 能描述的最小单位；MXFP8 按 32 行一块量化，切点也跟着按 32 行对齐。Muon 要在完整矩阵上做正交化，v2 另有 `TensorAtomic`，把一个参数整块留在一张卡上。
 
 **3、PyTorch 的 FSDP2 后端。** `distributed/torch_fully_sharded_data_parallel.py` 直接调用 PyTorch 的 `fully_shard`。除了上表的限制，它还要求不绑定 embedding 与输出层、不用 fp16。
@@ -655,7 +657,7 @@ Megatron 把模型结构、进程组和训练时序连成一套实现：TP 切�
 | Megatron Core 0.21.0 `megatron/core/pipeline_parallel/schedules.py`、`p2p_communication.py` | `get_forward_backward_func()`、`forward_backward_no_pipelining()`、`forward_backward_pipelining_without_interleaving()`、`forward_backward_pipelining_with_interleaving()`、`forward_step()`、`backward_step()`、`deallocate_output_tensor()`、`custom_backward()`、`get_tensor_shapes()`；`P2PCommunicator`（`recv_forward()`、`send_forward()`、`send_forward_recv_backward()`、`send_backward_recv_forward()`、`_communicate()`）、`_batched_p2p_ops()`、`_p2p_ops()` |
 | Megatron Core 0.21.0 `megatron/core/distributed/fsdp/` | `mcore_fsdp_adapter.py` 的工厂函数 `FullyShardedDataParallel()`<br/>`mcore_adapter_v1.py`、`mcore_adapter_v2.py` 的 `FullyShardedDataParallelV1` / `V2`<br/>`src/megatron_fsdp/fully_shard.py` 的 `ShardingStrategy`（`NO_SHARD` / `OPTIM` / `OPTIM_GRADS` / `OPTIM_GRADS_PARAMS`）、`fully_shard_model()`、`fully_shard_optimizer()`<br/>`megatron_fsdp.py` 的 `MegatronFSDP` |
 | Megatron Core 0.21.0 `megatron/training/training.py`、`arguments.py`、`config/common_config.py` | `pretrain()`、`setup_model_and_optimizer()`、`get_model()`、`wrap_model_chunks_with_ddp()`、`train()`、`train_step()`、`training_log()`<br/>`validate_args()`（`accumulate_allreduce_grads_in_fp32` 默认）<br/>`use_pytorch_profiler`、`profile_step_start` / `profile_step_end`、`profile_ranks`、`record_memory_history`、`memory_snapshot_path` |
-| train-ledger `runs/megatron/`、`probe_memory.py` | 本篇练手配置与探针，见第二章 |
+| train-ledger `runs/megatron/`、`probe_memory.py` | 本篇练手配置与探针，见第四章 |
 
 Table: 本篇涉及的源码位置
 
@@ -669,7 +671,7 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   反向时 bucket 满了 reduce-scatter 梯度（与后续层的反向重叠）；`step` 后 all-gather 更新过的 bf16 参数回 buffer（与下一步的前向重叠）。合计 $$2N$$。
+   反向时 bucket 满了 reduce-scatter 梯度（与后续层的反向重叠）；更新过的 bf16 参数再 all-gather 回 buffer：开 `--overlap-param-gather`（本篇配置）时由下一 step 的前向 pre-hook 发起，与前向重叠；不开时在 `step()` 里同步完成。合计 $$2N$$ 个元素，按 fp32 梯度、bf16 参数是 6 字节 / 参数。
 
    </details>
 
@@ -705,4 +707,4 @@ Table: 本篇涉及的源码位置
 
    </details>
 
-[^q0]: bf16 参数常驻完整，是 `_ParamAndGradBuffer` 连续内存里的一个视图，从不被释放；梯度经 DDP hook 累加进 `main_grad`（默认 fp32），bucket 满了就 reduce-scatter；`DistributedOptimizer` 按字节区间把优化器状态与 fp32 主参数切成 $$1/N_d$$——主副本在按字节区间分到的那张卡上，每卡只更新自己那段，然后 all-gather 更新后的 bf16 参数回 buffer（[第六章](#六源码导读)）。
+[^q0]: bf16 参数常驻完整，是 `_ParamAndGradBuffer` 连续内存里的一个视图，从不被释放；梯度经 DDP hook 累加进 `main_grad`（默认 fp32），bucket 满了就 reduce-scatter；`DistributedOptimizer` 按字节区间把优化器状态与 fp32 主参数切成 $$1/N_d$$——主副本在按字节区间分到的那张卡上，每卡只更新自己那段；更新后的 bf16 参数在下一 step 的前向里 all-gather 回 buffer（开 `--overlap-param-gather` 时；不开则在 `step()` 里同步完成）（[第六章](#六源码导读)）。
