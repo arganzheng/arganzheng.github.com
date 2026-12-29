@@ -203,13 +203,13 @@ Llama-3.3-70B：BF16 目录 723 个张量，FP8 目录 723 + 7 × 80 = 1283 个�
 
 ## 03 · 可观测、成本与 FinOps
 
-**`GPU_UTIL` 只表示有 kernel 在跑，自旋也算 100%**
+**`GPU_UTIL_RATIO` 只表示有 kernel 在跑，自旋也算 100%**
 
 ![50 个百分点的去向：从有效利用率 35 到 100 的瀑布](/img/in-post/ai-platform-observability-cost-and-finops-fifty-points.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 原文 /ai-platform-observability-cost-and-finops.html。
-分配率 A = 85%，有效利用率 E = 35%，已分配卡上的 SM_ACTIVE U ≈ 41%，$$E \approx A \times U$$。
+分配率 A = 85%，有效利用率 E = 35%，已分配卡上的 SM_UTIL_RATIO U ≈ 41%，$$E \approx A \times U$$。
 前三层指标靠 pod / namespace 接起来，请求层靠 model_name 接到引擎层。按分配计费，闲置才有主。
 </aside>
 
@@ -233,7 +233,7 @@ Llama-3.3-70B：BF16 目录 723 个张量，FP8 目录 723 + 7 × 80 = 1283 个�
 
 ### 几个「利用率」逐级变小
 
-![分配率、GPU_UTIL、SM_ACTIVE、TENSOR_ACTIVE 的逐级差距](/img/in-post/ai-platform-observability-cost-and-finops-utilization-levels.svg){: style="max-height: 440px"}
+![分配率、GPU_UTIL_RATIO、SM_UTIL_RATIO、TENSOR_UTIL_RATIO 的逐级差距](/img/in-post/ai-platform-observability-cost-and-finops-utilization-levels.svg){: style="max-height: 440px"}
 
 <!-- v -->
 
@@ -258,7 +258,7 @@ $$C_{1M} = \frac{P_{\text{GPU}} \times N_{\text{GPU}}}{T \times 3600 \times U} \
 
 ### XID 告警要按编号分级
 
-`DCGM_FI_DEV_XID_ERRORS` 的值是**最近一次的编号**，不是次数
+`DCGM_FI_DEV_XID_ERROR` 的值是**最近一次的编号**，不是次数
 
 | 编号 | 含义 | 动作 |
 |---|---|---|
@@ -326,7 +326,7 @@ flowchart LR
 - 「区间包含 0，就是没有退化」：只是分不出来
 - 「新副本首 token 慢，是新模型慢」：先看缓存
 - 「低峰能秒级回滚，高峰也能」：剩下的副本可能接不住
-- 「GPU 利用率高，就是用满了」：看 `SM_ACTIVE`
+- 「GPU 利用率高，就是用满了」：看 `SM_UTIL_RATIO`
 {: .fragments}
 
 ---

@@ -5,8 +5,11 @@ title: "大规模训练工程（11）：长时训练的可观测与运维——�
 subtitle: Observability and Operations for Long-Running Training
 tags: [PyTorch, Megatron, torchtitan, Observability, Distributed Training, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
+
+> **更新 @2026-12-29**：硬件层的 DCGM 指标换到 dcgm-exporter 4.10.0 的名字和单位（时钟用 Hz、显存用字节、活跃度用 0–1），告警规则和面板随之重写。
+> 结论有变的两处：降频原因的位图字段不能再直接导出，改看按原因分开的累计秒数；行重映射待处理从 page 移到 record，与第五章的分级一致。
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 torchtitan v0.3.0（2026-09-02）发布于本文日期之后。
 
@@ -24,7 +27,7 @@ Llama 3 论文（Dubey et al. 2024）报告的 54 天里 419 次意外中断，�
 
 > **凌晨三点告警：step 时间从 12 秒变成 40 秒，没有报错。十分钟内你要判断是 straggler、数据、通信、还是硬件降频。你需要的每一个信号，在开训前有没有采集？[^q0]**
 
-源码以 PyTorch 2.13.0、Megatron Core 0.18.0 为准，torchtitan 依更新声明以 v0.3.0 为准。文中 DCGM 指标名以 dcgm-exporter 的默认字段表为准，随版本略有增减；GPU 单价是标注为假设的数字，不是任何供应商的报价。本篇不引用其他系列的文章，集合通信只用语义。
+源码以 PyTorch 2.13.0、Megatron Core 0.18.0 为准，torchtitan 依更新声明以 v0.3.0 为准。DCGM 指标名与单位以 dcgm-exporter 4.10.0 为准；GPU 单价是标注为假设的数字，不是任何供应商的报价。本篇不引用其他系列的文章，集合通信只用语义。
 
 ## 一、总览
 
@@ -58,7 +61,7 @@ flowchart TB
   SLOW --> LOC
   LOC --> OPS
   COST -.->|"清单与复盘反过来决定下次采什么"| COL
-  COST -->|"前几章的采集、告警与流程落成文件，先演练一次 hang"| LED["<b>train-ledger：指标导出、告警与 hang 演练（第八章）</b><br/>• jsonl_exporter.py 把每 rank 的 JSONL 变成 Prometheus 指标<br/>• alerts.yml 与 panels.md：第五章的规则与面板<br/>• fr_hang_drill.py 验证 dump 拿得到、读得懂"]
+  COST -->|"前几章的采集、告警与流程落成文件，先演练一次 hang"| LED["<b>train-ledger：指标导出、告警与 hang 演练（第八章）</b><br/>• jsonl_exporter.py：每 rank 的 JSONL → Prometheus<br/>• alerts.yml 与 panels.md：第五章的规则与面板<br/>• fr_hang_drill.py 验证 dump 拿得到、读得懂"]
   classDef collect fill:#e3f2fd,stroke:#1e6bb8;
   classDef judge fill:#fff8e1,stroke:#c58a00;
   classDef tool fill:#e8f5e9,stroke:#2e7d32;
@@ -154,12 +157,12 @@ checkpoint/重启的周期在本篇里的意义是：**检测时间是有效训�
 | ^^ | inactive_split_bytes（碎片） | 同上 | 稳定；上涨 = 碎片化 |
 | ^^ | CPU 利用率 · dataloader 队列深度 | 进程或 node exporter | 队列满；空 = 数据跟不上 |
 | ^^ | 进程存活 · 最后一次日志时间戳 | torchrun 日志目录 | 每 rank 都在写 |
-| 硬件 | 温度 · 功耗 · SM 时钟 · 降频原因 | DCGM_FI_DEV_GPU_TEMP / POWER_USAGE / SM_CLOCK | SM 时钟贴近最大值；掉到 1.3 GHz 以下 = 降频 |
-| ^^ | XID 错误 | DCGM_FI_DEV_XID_ERRORS · dmesg | 0；出现后先按编号分类<br/>79、48、95 等硬件类：隔离节点（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)） |
-| ^^ | ECC 单比特 / 双比特 · 行重映射 | DCGM_FI_DEV_ECC_SBE/DBE_VOL_TOTAL · ROW_REMAP_* | SBE 缓慢增长可接受；DBE / 重映射待处理 = 换卡 |
-| ^^ | NVLink / PCIe 错误与重放 | DCGM_FI_DEV_NVLINK_*_ERROR_COUNT · PCIE_REPLAY | 不增长；增长 = 链路问题 → straggler 的常见根因 |
+| 硬件 | 温度 · 功耗 · SM 时钟 · 降频原因 | DCGM_FI_DEV_GPU_TEMP_CELSIUS / BOARD_POWER_WATTS / SM_CLOCK_HERTZ · *_THROTTLE_SECONDS_TOTAL | SM 时钟贴近最大值；满载时掉到 1.5 GHz 以下 = 降频 |
+| ^^ | XID 错误 | DCGM_FI_DEV_XID_ERROR · dmesg | 0；出现后先按编号分类<br/>79、48、95 等硬件类：隔离节点（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)） |
+| ^^ | ECC 单比特 / 双比特 · 行重映射 | DCGM_FI_DEV_ECC_SBE/DBE_VOL_TOTAL · ROW_REMAP_* | SBE 缓慢增长可接受；DBE = 隔离<br/>重映射待处理 = 任务结束后重置 GPU |
+| ^^ | NVLink / PCIe 错误与重放 | DCGM_FI_DEV_NVLINK_CRC_ERROR_TOTAL / NVLINK_REPLAY_TOTAL · PCIE_REPLAY_TOTAL | 不增长；增长 = 链路问题 → straggler 的常见根因 |
 | ^^ | 网卡错包 · 重传 · 链路降速 | IB 计数器（perfquery / rdma statistics） | 不增长 |
-| ^^ | Tensor core 活跃度 | DCGM_FI_PROF_PIPE_TENSOR_ACTIVE | 与 MFU 同趋势；某卡显著低 = 该卡有问题 |
+| ^^ | Tensor core 活跃度 | DCGM_FI_PROF_TENSOR_UTIL_RATIO | 与 MFU 同趋势；某卡显著低 = 该卡有问题 |
 
 Table: 三层指标表
 
@@ -275,28 +278,37 @@ Table: memory_stats 里本篇用到的键
 
 ### 4. 硬件层：DCGM 的字段
 
-硬件层不经过训练进程。NVIDIA DCGM（Data Center GPU Manager）以守护进程从驱动读计数器，dcgm-exporter 把它们以 Prometheus 格式暴露，每张卡一组标签（`gpu`、`UUID`、`Hostname`，可选注入 Kubernetes 的 pod 标签）。本篇关心的字段分四组：
+硬件层不经过训练进程。NVIDIA DCGM（Data Center GPU Manager）以守护进程从驱动读计数器，dcgm-exporter 把它们以 Prometheus 格式暴露，每张卡一组标签（`gpu`、`UUID`、`hostname`，可选注入 Kubernetes 的 pod 标签）。本篇关心的字段分四组：
 
-| 组 | 字段（dcgm-exporter 默认表中的名字） | 用途 |
-|---|---|---|
-| 状态 | DCGM_FI_DEV_GPU_TEMP · DCGM_FI_DEV_MEMORY_TEMP | 温度；HBM 温度过高会先于 SM 降频 |
-| ^^ | DCGM_FI_DEV_POWER_USAGE | 功耗<br/>训练稳态应贴近 TDP<br/>某卡显著低 = 它没在干活 |
-| ^^ | DCGM_FI_DEV_SM_CLOCK · DCGM_FI_DEV_MEM_CLOCK | 时钟；H100 SXM 满载 SM 时钟约 1.98 GHz（标称最大） |
-| ^^ | DCGM_FI_DEV_CLOCK_THROTTLE_REASONS（新版名 CLOCKS_EVENT_REASONS） | 降频原因位图：功耗墙 / 温度墙 / 同步 boost |
-| 利用率 | DCGM_FI_PROF_GR_ENGINE_ACTIVE · DCGM_FI_PROF_SM_ACTIVE | 粗粒度活跃度；hang 时也可能是 100% |
-| ^^ | DCGM_FI_PROF_PIPE_TENSOR_ACTIVE | Tensor core 活跃比例<br/>与 MFU 同趋势，是"这张卡在算矩阵"的直接证据 |
-| ^^ | DCGM_FI_PROF_DRAM_ACTIVE | HBM 带宽活跃度 |
-| ^^ | DCGM_FI_PROF_NVLINK_TX_BYTES / RX_BYTES · PCIE_TX/RX_BYTES | 链路流量；TP 组内各卡应对称 |
-| 错误 | DCGM_FI_DEV_XID_ERRORS | 最近的 XID 码；非 0 时先看编号<br/>79、48、95 等硬件类 = 该卡不可信<br/>13、31、43 多为程序错误 |
-| ^^ | DCGM_FI_DEV_ECC_SBE_VOL_TOTAL · ECC_DBE_VOL_TOTAL | 单 / 双比特错误累计；DBE = 立即隔离 |
-| ^^ | DCGM_FI_DEV_ROW_REMAP_PENDING · UNCORRECTABLE_REMAPPED_ROWS | HBM 行重映射；pending = 需要重置 GPU |
-| ^^ | DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL · NVLINK_REPLAY_ERROR_COUNT_TOTAL | NVLink 链路错误与重放 |
-| ^^ | DCGM_FI_DEV_PCIE_REPLAY_COUNTER | PCIe 重放 |
-| 显存 | DCGM_FI_DEV_FB_USED · DCGM_FI_DEV_FB_FREE | 驱动视角的显存占用（含 CUDA context、NCCL buffer） |
+| 组 | 字段（dcgm-exporter 4.10.0 的名字） | 默认表里开着吗 | 用途 |
+|---|---|---|---|
+| 状态 | DCGM_FI_DEV_GPU_TEMP_CELSIUS · DCGM_FI_DEV_MEMORY_TEMP_CELSIUS | 是 | 温度（℃）；HBM 温度过高会先于 SM 降频 |
+| ^^ | DCGM_FI_DEV_BOARD_POWER_WATTS | 是 | 整板功耗（W）<br/>训练稳态应贴近 TDP<br/>某卡显著低 = 它没在干活 |
+| ^^ | DCGM_FI_DEV_SM_CLOCK_HERTZ · DCGM_FI_DEV_MEMORY_CLOCK_HERTZ | 是 | 时钟（Hz）；H100 SXM 满载 SM 时钟约 1.98 GHz（标称最大），即 1.98e9 |
+| ^^ | DCGM_FI_DEV_GPU_POWER_THROTTLE_SECONDS_TOTAL · GPU_THERMAL_THROTTLE_SECONDS_TOTAL · GPU_SYNC_BOOST_THROTTLE_SECONDS_TOTAL | 否 | 降频原因：因功耗墙 / 温度墙 / 同步 boost 各累计了多少秒；哪个在涨就是哪个原因 |
+| 利用率 | DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO | 是 | 粗粒度活跃度（0–1）；hang 时也可能是 1 |
+| ^^ | DCGM_FI_PROF_SM_UTIL_RATIO | 否 | 有 warp 驻留的 SM 比例（0–1）；GR_ENGINE 高而它低 = kernel 在跑，但只占了少数 SM |
+| ^^ | DCGM_FI_PROF_TENSOR_UTIL_RATIO | 是 | Tensor core 活跃比例<br/>与 MFU 同趋势，是"这张卡在算矩阵"的直接证据 |
+| ^^ | DCGM_FI_PROF_DRAM_UTIL_RATIO | 是 | HBM 带宽活跃度 |
+| ^^ | DCGM_FI_PROF_PCIE_TX / RX_BYTES_PER_SECOND | 是 | PCIe 流量（字节/秒） |
+| ^^ | DCGM_FI_PROF_NVLINK_TX / RX_BYTES_PER_SECOND | 否 | NVLink 流量（字节/秒）；TP 组内各卡应对称 |
+| 错误 | DCGM_FI_DEV_XID_ERROR | 是 | 最近的 XID 码；非 0 时先看编号<br/>79、48、95 等硬件类 = 该卡不可信<br/>13、31、43 多为程序错误 |
+| ^^ | DCGM_FI_DEV_ECC_SBE_VOL_TOTAL · ECC_DBE_VOL_TOTAL | 否 | 单 / 双比特错误累计；DBE = 立即隔离 |
+| ^^ | DCGM_FI_DEV_ROW_REMAP_UNCORRECTABLE_TOTAL · ROW_REMAP_FAILED | 是 | HBM 行重映射的次数、是否失败 |
+| ^^ | DCGM_FI_DEV_ROW_REMAP_PENDING | 否 | 1 = 有重映射等着生效，需要重置 GPU |
+| ^^ | DCGM_FI_DEV_NVLINK_CRC_ERROR_TOTAL · NVLINK_REPLAY_TOTAL | 否 | NVLink 链路错误与重放（Hopper）<br/>更早的卡用 NVLINK_CRC_FLIT_ERROR_TOTAL · NVLINK_REPLAY_ERROR_TOTAL |
+| ^^ | DCGM_FI_DEV_PCIE_REPLAY_TOTAL | 是 | PCIe 重放 |
+| 显存 | DCGM_FI_DEV_FB_USED_BYTES · DCGM_FI_DEV_FB_FREE_BYTES | 是 | 驱动视角的显存占用（字节；含 CUDA context、NCCL buffer） |
 
 Table: DCGM 的字段分组与用途
 
-字段名随 dcgm-exporter 版本有增删（例如降频原因字段在新版本改名），部署时以 `dcgm-exporter --help` 或其默认 csv 为准。两点经验：**`PROF_*` 系列需要 DCGM 的 profiling 模块**，与 Nsight 同时使用会冲突（同一时刻只能有一个 profiler 占用硬件计数器），做 Nsight 采样的那几张卡上要临时关掉；**XID 的权威来源是内核日志**（`dmesg` / `journalctl -k` 里的 `NVRM: Xid`），DCGM 只报最近一个码，故障复盘时以 dmesg 为准。
+**说明**：
+
+- **名字自带单位**：`_RATIO` 是 0–1，`_HERTZ`、`_BYTES`、`_WATTS` 就是赫兹、字节、瓦。exporter 4.9.0 起用这套名字，更早版本的名字和单位都不同，抄别处的告警规则时两样都要核对。
+- **默认关着的字段要自己开**：第五章与[第八章](#八train-ledger指标导出告警规则与一次-hang-演练)的告警用到 ECC、`ROW_REMAP_PENDING` 和 NVLink 错误计数，它们都不在默认启用的字段里。在 exporter 配置文件的 `metrics[].fields` 里列出来，注意这个列表会整个替换默认表，要给全。漏了也不会报错，只是告警永远不响。
+- **降频原因不能直接导出位图**：DCGM 里有一个按位表示原因的字段 `DCGM_FI_DEV_CLOCKS_EVENT_REASONS`，4.10.0 会拒绝导出它，因为位图当数值画图和求平均都没有意义。用上表按原因分开的累计秒数，或者 `DCGM_EXP_CLOCK_EVENTS_TOTAL`（按原因计次数）。
+- **`PROF_*` 系列需要 DCGM 的 profiling 模块**，与 Nsight 同时使用会冲突（同一时刻只能有一个 profiler 占用硬件计数器），做 Nsight 采样的那几张卡上要临时关掉。
+- **XID 的权威来源是内核日志**（`dmesg` / `journalctl -k` 里的 `NVRM: Xid`），DCGM 只报最近一个码，故障复盘时以 dmesg 为准。
 
 网络侧（InfiniBand）不在 DCGM 里：`perfquery` 或 `/sys/class/infiniband/*/ports/*/counters/` 下的 `port_rcv_errors`、`port_xmit_discards`、`link_downed`、`symbol_error`，以及 `rdma statistics` 的重传计数，用 node exporter 的 infiniband collector 或专门的 exporter 采。straggler 的根因里"某条链路差"是常见的一种，没有这组指标就只能靠排除法。
 
@@ -315,12 +327,12 @@ flowchart TB
   subgraph node1["每个节点上（×128）"]
     RK["<b>rank 0..7 训练进程</b><br/>• 训练循环算任务层指标<br/>• memory_stats 等进程层指标"]
     JS["<b>本地 JSONL</b><br/>• signals/、structured_logs/<br/>• 每 rank 一个文件，追加写"]
-    EXP["<b>jsonl_exporter.py :9400（sidecar）</b><br/>• tail 本节点 8 个文件<br/>• gauge 带 rank 标签"]
+    EXP["<b>jsonl_exporter.py（sidecar）</b><br/>• 监听 :9400<br/>• tail 本节点 8 个文件<br/>• gauge 带 rank 标签"]
     DCGM["<b>dcgm-exporter</b><br/>• 从驱动读 DCGM_FI_*（硬件层）<br/>• 不经过训练进程"]
     RK -->|"每 step 追加一行"| JS --> EXP
   end
   MR["<b>metrics rank（全任务一个）</b><br/>print_rank_last / _get_metrics_rank"]
-  TBW["<b>TensorBoard / W&B</b><br/>• 按 step 的曲线：loss、grad norm、MFU<br/>• 算法与训练工程师看"]
+  TBW["<b>TensorBoard / W&B</b><br/>• 按 step 的曲线<br/>• loss、grad norm、MFU<br/>• 算法与训练工程师看"]
   PROM["<b>Prometheus</b><br/>• 每 15–60 s 抓取<br/>• 标签 job / rank / host / gpu<br/>• 一个节点一个抓取目标"]
   AM["<b>Alertmanager</b><br/>• group_by job<br/>• inhibit_rules"]
   PAGE["page → 值班的人"]
@@ -751,7 +763,7 @@ hang 是阶跃，性能回归是斜坡：跑了三天，step 时间从 4.75 秒�
 | 显存碎片 | Caching Allocator 的块被切碎，大分配找不到连续块 → cudaFree + cudaMalloc 反复（每次是设备同步）→ step 时间上涨 | inactive_split_bytes 持续上涨<br/>num_alloc_retries > 0<br/>num_device_alloc / num_device_free 稳态下仍增长 | `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`<br/>固定形状<br/>避免每 step 变化的临时大张量 |
 | 日志过多 | 每 step 打几十行、或某个 warning 被触发几千次 → 主线程在写 stdout（经常是同步的管道） | stdout 字节数 / step 上涨<br/>py-spy 栈频繁在 logging<br/>data_loading(%) 不变但 end_to_end 涨 | 限流 warning<br/>warning 只在 rank 0<br/>日志 handler 异步 |
 | 数据加载队列 | 数据源变慢（对象存储限流、某个 shard 大文件、在线 tokenize 遇到长文档）→ GPU 等数据 | data_loading(s) 与 data_loading(%) 上涨<br/>GPU 有空隙 | 预取深度<br/>worker 数<br/>离线 tokenize（[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)） |
-| 温度降频 | 机房温度 / 某节点风扇 / 某卡散热片 → SM 时钟从 1.98 GHz 掉到 1.3 GHz → 该卡成为 straggler → 全体等它 | DCGM_FI_DEV_SM_CLOCK 下降<br/>CLOCK_THROTTLE_REASONS 温度位<br/>GPU_TEMP 上升<br/>该 rank 的 fwd_bwd 时间偏长 | 隔离节点（straggler，[《容错与弹性》](/fault-tolerance-and-elastic-training.html)）<br/>报机房 |
+| 温度降频 | 机房温度 / 某节点风扇 / 某卡散热片 → SM 时钟从 1.98 GHz 掉到 1.3 GHz → 该卡成为 straggler → 全体等它 | DCGM_FI_DEV_SM_CLOCK_HERTZ 下降<br/>GPU_THERMAL_THROTTLE_SECONDS_TOTAL 在涨<br/>GPU_TEMP_CELSIUS 上升<br/>该 rank 的 fwd_bwd 时间偏长 | 隔离节点（straggler，[《容错与弹性》](/fault-tolerance-and-elastic-training.html)）<br/>报机房 |
 
 Table: step 时间慢慢变长的四个嫌疑
 
@@ -830,7 +842,7 @@ fi
 [《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)的七项是**空间分解**（一个 step 的时间去了哪里），本章的四个嫌疑是**时间分解**（哪一项随时间变了）。两者用同一份工具（`mfu_breakdown.py` 与 trace），区别只在于本章要两份 trace 做差。straggler 是两者的交点：《千卡配置实战》说它在时间线上表现为"集合通信 kernel 时长远超字节数除以带宽"，本章补上它的**时间性**——一张卡的降频、一条链路的错误计数上涨，都是渐进的，在硬件层指标上比在 MFU 上更早可见。所以"step 时间从 12 秒变成 40 秒"这个核心问题里，先看的不是 profiler，而是四个查询：
 
 1. `topk(3, step_time_seconds)` 是不是集中在某几个 rank。
-2. 那几个 rank 所在卡的 `DCGM_FI_DEV_SM_CLOCK` 与 `NVLINK_*_ERROR_COUNT` 有没有异常。
+2. 那几个 rank 所在卡的 `DCGM_FI_DEV_SM_CLOCK_HERTZ` 与 `NVLINK_CRC_ERROR_TOTAL`、`NVLINK_REPLAY_TOTAL` 有没有异常。
 3. `data_loading(%)` 有没有涨。
 4. `inactive_split_bytes` 有没有涨。
 
@@ -841,7 +853,7 @@ fi
 %% 图：step 变慢的时间分解：先看是否少数 rank 拖全体，再从 DCGM 时钟、温度、链路错误区分 straggler 类型，全体变慢看数据与分配器
 flowchart TB
   S["<b>step 时间变长 / MFU 下滑</b><br/>（无报错）"] --> Q1{"topk(3, step_time) by rank<br/>集中在少数 rank？"}
-  Q1 -->|"是：少数 rank 拖全体"| Q2{"那几张卡的 DCGM<br/>SM_CLOCK 掉 / TEMP 高 /<br/>NVLINK_ERROR 增长？"}
+  Q1 -->|"是：少数 rank 拖全体"| Q2{"那几张卡的 DCGM：<br/>SM 时钟掉 / 温度高 /<br/>NVLink 错误增长？"}
   Q2 -->|"时钟 / 温度"| A1["<b>降频 straggler</b><br/>• 隔离节点<br/>• 报机房"]
   Q2 -->|"链路错误"| A2["<b>链路 straggler</b><br/>• 换端口 / 线缆<br/>• 隔离"]
   Q2 -->|"都正常"| A3["<b>软件侧 straggler</b><br/>该 rank 的 py-spy / Nsight<br/>（日志、GC、锁）"]
@@ -908,10 +920,10 @@ Prometheus 规则的形式（完整文件见[第八章](#八train-ledger指标�
   labels: {severity: page}
 
 - alert: GpuXidError
-  expr: DCGM_FI_DEV_XID_ERRORS > 0 != 13 != 31 != 43 != 63 != 94   # 值是最近一次的编号，不是次数；去掉不必隔离的几种
+  expr: DCGM_FI_DEV_XID_ERROR > 0 != 13 != 31 != 43 != 63 != 94   # 值是最近一次的编号，不是次数；去掉不必隔离的几种
   labels: {severity: page}
   annotations:
-    summary: "XID on {{ $labels.Hostname }} gpu {{ $labels.gpu }}: code {{ $value }}"
+    summary: "XID on {{ $labels.hostname }} gpu {{ $labels.gpu }}: code {{ $value }}"
     runbook: "runbook.md#xid"
 ```
 {% endraw %}
@@ -963,8 +975,8 @@ Prometheus 规则的形式（完整文件见[第八章](#八train-ledger指标�
 %% 图：任务状态与告警的对应：红色会 page，蓝色是自动迁移，黄色必须有人决定
 flowchart TB
     RUN["<b>正常训练</b><br/>step 前进，restarts 计数不变"]
-    STALL["<b>停滞</b><br/>• TrainingStepStalled 触发（page）<br/>• 等 Watchdog 超时 → FR dump"]
-    NAN["<b>数值异常</b><br/>• TrainingLossNotFinite（page）<br/>• 框架内建停止或人工停"]
+    STALL["<b>停滞</b><br/>• TrainingStepStalled<br/>• page<br/>• 等 Watchdog 超时<br/>• 超时后 FR dump"]
+    NAN["<b>数值异常</b><br/>• TrainingLossNotFinite<br/>• page<br/>• 框架内建停止或人工停"]
     XID["<b>单卡硬件异常</b><br/>• GpuXidError（page）<br/>• 任务可能仍在跑"]
     RESTART["<b>自动重启中</b><br/>• TrainingRestarting 活跃<br/>• 抑制同 job 的 StepStalled"]
     RESUME["<b>从 checkpoint 恢复</b><br/>• 加载 + 回退重算<br/>• 数据位置校验"]
@@ -1015,7 +1027,7 @@ flowchart TB
 |---|---|---|---|
 | 硬件自检 | 每张卡跑 gpu_sniff_test 类的自检：显存读写、GEMM 达峰、NVLink 带宽 | 达峰率 > 95% 且节点内一致<br/>无 XID | [《容错与弹性》](/fault-tolerance-and-elastic-training.html) |
 | 节点间带宽 | 每对相邻节点的 all-reduce / all-gather 带宽（当作黑盒测） | 与标称网卡带宽差 < 15%<br/>无异常慢的节点 | [《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)（通信量） |
-| 时钟与降频 | 满载 5 分钟，读 DCGM_FI_DEV_SM_CLOCK 与 THROTTLE_REASONS | 全部卡贴近最大时钟，无温度/功耗墙 | 本篇 |
+| 时钟与降频 | 满载 5 分钟，读 DCGM_FI_DEV_SM_CLOCK_HERTZ 与 *_THROTTLE_SECONDS_TOTAL | 全部卡贴近最大时钟，温度 / 功耗的降频秒数不涨 | 本篇 |
 | 显存账对账 | 用 ledger 算出的每卡显存 vs 小规模 dry-run 的 allocated peak | 实测在计算值 ±10% 内<br/>reserved 留 10% 余量 | [《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)<br/>[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)<br/>[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html) |
 | MFU 基准 | 100 步稳态，记录 step 时间 p50/p95、MFU、trace 一份 | MFU 在预期区间<br/>p95/p50 < 1.15 | [《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html) |
 | checkpoint 保存与恢复演练 | 存一次、kill 全部进程、从 checkpoint 恢复、比对 loss 与数据位置 | loss 精确衔接<br/>数据顺序一致<br/>保存时长 δ 已记录 | [《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)<br/>[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html) |
@@ -1041,7 +1053,7 @@ runbook 的形式是"症状 → 五分钟内的检查 → 处置 → 升级条�
   2. 看是否已有超时：grep -l "Watchdog caught collective operation timeout" <log_dir>/*/*/stderr
      有 → 等 dump 完成（约 60–75 s），收集 comm_traces/，跑 torchfrtrace（第三章第 6 节）
      无 → 训练还没超时（在 100 s 内）或卡在 NCCL 之外：py-spy dump 全部 rank（第三章第 7 节）
-  3. 硬件：DCGM_FI_DEV_XID_ERRORS > 0 的卡（值是最近一次的编号）；dmesg -T | grep Xid
+  3. 硬件：DCGM_FI_DEV_XID_ERROR > 0 的卡（值是最近一次的编号）；dmesg -T | grep Xid
   4. 处置：
      - FR 指出某 rank 缺席且 dmesg 有该节点 XID → 把节点加入排除列表，触发重启，从最近 checkpoint 恢复
      - FR 指出代码问题（missing ranks 无硬件异常）→ 记录序号与栈，重启；白天修代码
@@ -1050,7 +1062,7 @@ runbook 的形式是"症状 → 五分钟内的检查 → 处置 → 升级条�
 
 症状：MFU 下滑 > 15%（TrainingMfuDegraded）
   1. topk(5, train_step_time_seconds) by rank —— 集中在少数 rank？
-     是 → 那些 rank 的 DCGM_FI_DEV_SM_CLOCK / GPU_TEMP / NVLINK_*_ERROR；straggler 路径
+     是 → 那些 rank 的 DCGM_FI_DEV_SM_CLOCK_HERTZ / GPU_TEMP_CELSIUS / NVLINK_CRC_ERROR_TOTAL；straggler 路径
      否 → 全体一致变慢：train_data_loading_pct 涨？→ 数据；train_mem_inactive_split_bytes 涨？→ 碎片；都没涨 → 网络或存储
   2. 处置：straggler → 隔离节点重启；碎片 → 下次重启加 expandable_segments；数据 → 记录，白天处理
   3. 升级：无法归因且持续 > 2 h → 叫二线
@@ -1273,13 +1285,13 @@ groups:
       summary: "{{ $labels.job }}: MFU {{ $value | printf \"%.1f\" }}% is >15% below baseline for 30m"
       runbook: "runbook.md#mfu-degraded"
   - alert: GpuXidError
-    expr: DCGM_FI_DEV_XID_ERRORS > 0 != 13 != 31 != 43 != 63 != 94   # 值是最近一次的编号，不是次数；去掉不必隔离的几种
+    expr: DCGM_FI_DEV_XID_ERROR > 0 != 13 != 31 != 43 != 63 != 94   # 值是最近一次的编号，不是次数；去掉不必隔离的几种
     labels: {severity: page}
     annotations:
-      summary: "XID on {{ $labels.Hostname }} gpu{{ $labels.gpu }}"
+      summary: "XID on {{ $labels.hostname }} gpu{{ $labels.gpu }}"
       runbook: "runbook.md#xid"
-  - alert: GpuEccDbe
-    expr: increase(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL[10m]) > 0 or DCGM_FI_DEV_ROW_REMAP_PENDING > 0
+  - alert: GpuEccDbe            # ECC、ROW_REMAP_PENDING、NVLink 错误计数都不在 exporter 默认启用的字段里，要自己开
+    expr: increase(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL[10m]) > 0
     labels: {severity: page}
     annotations: {runbook: "runbook.md#xid"}
   - alert: EffectiveTrainingTimeLow
@@ -1290,15 +1302,15 @@ groups:
 - name: train-record
   rules:
   - alert: RankStepTimeOutlier
-    expr: train_step_time_s > 1.2 * on (job) group_left train_step_time_seconds_p50
+    expr: train_step_time_s > on (job) group_left () (1.2 * max by (job) (train_step_time_seconds_p50))
     for: 10m
     labels: {severity: record}
     annotations: {summary: "rank {{ $labels.rank }} step time {{ $value | printf \"%.2f\" }}s vs p50 (straggler candidate)"}
   - alert: GpuClockLow
-    expr: DCGM_FI_DEV_SM_CLOCK < 1500 and DCGM_FI_DEV_POWER_USAGE > 300
+    expr: DCGM_FI_DEV_SM_CLOCK_HERTZ < 1.5e9 and DCGM_FI_DEV_BOARD_POWER_WATTS > 300
     for: 5m
     labels: {severity: record}
-    annotations: {summary: "{{ $labels.Hostname }} gpu{{ $labels.gpu }} SM clock {{ $value }} MHz under load (thermal/power throttle?)"}
+    annotations: {summary: "{{ $labels.hostname }} gpu{{ $labels.gpu }} SM clock {{ $value | humanize }}Hz under load (thermal/power throttle?)"}
   - alert: MemoryFragmentation
     expr: deriv(train_mem_inactive_split[1h]) > 0 and increase(train_num_alloc_retries[1h]) > 0
     labels: {severity: record}
@@ -1309,13 +1321,16 @@ groups:
   - alert: GpuEccSbeGrowing
     expr: increase(DCGM_FI_DEV_ECC_SBE_VOL_TOTAL[24h]) > 100
     labels: {severity: record}
+  - alert: GpuRowRemapPending   # 任务结束后重置 GPU 即可生效，不用叫醒人
+    expr: DCGM_FI_DEV_ROW_REMAP_PENDING > 0
+    labels: {severity: record}
   - alert: NvlinkErrors
-    expr: increase(DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL[1h]) > 0 or increase(DCGM_FI_DEV_NVLINK_REPLAY_ERROR_COUNT_TOTAL[1h]) > 0
+    expr: increase(DCGM_FI_DEV_NVLINK_CRC_ERROR_TOTAL[1h]) > 0 or increase(DCGM_FI_DEV_NVLINK_REPLAY_TOTAL[1h]) > 0   # Hopper 的字段名
     labels: {severity: record}
 ```
 {% endraw %}
 
-`train_restart_total`、`train_ckpt_failed_total`、`train_effective_fraction`、`train_mfu_baseline` 四个指标由[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)与[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的组件（checkpoint、`ledger/availability.py`）与启动脚本写进 JSONL——基准 MFU 是开训清单里"MFU 基准"那一步的输出，作为常量写入。Alertmanager 侧配 `group_by: [job]`、`group_wait: 30s`，并加两条 inhibit：`TrainingRestartLoop` 抑制 `TrainingStepStalled`，`GpuXidError` 抑制同一 `Hostname` 的 `GpuClockLow`。
+`train_restart_total`、`train_ckpt_failed_total`、`train_effective_fraction`、`train_mfu_baseline` 四个指标由[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)与[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的组件（checkpoint、`ledger/availability.py`）与启动脚本写进 JSONL——基准 MFU 是开训清单里"MFU 基准"那一步的输出，作为常量写入。Alertmanager 侧配 `group_by: [job]`、`group_wait: 30s`，并加两条 inhibit：`TrainingRestartLoop` 抑制 `TrainingStepStalled`，`GpuXidError` 抑制同一 `hostname` 的 `GpuClockLow`。
 
 `dash/panels.md` 是 Grafana 面板清单，一行一块，按三层排。不给 JSON dashboard（太长且与 Grafana 版本耦合），给查询：
 
@@ -1334,11 +1349,11 @@ groups:
 | 进程层（按 rank，热力图或 topk） | 显存 | train_mem_reserved_peak · train_mem_allocated_peak · train_mem_inactive_split | 单位 bytes；每 rank 一线或 max/min |
 | 进程层（按 rank，热力图或 topk） | 分配器重试 | increase(train_num_alloc_retries[1h]) by rank | > 0 标红 |
 | 进程层（按 rank，热力图或 topk） | 数据等待 | train_data_wait_s / train_step_time_s by rank | 单位 percent |
-| 硬件层（按 Hostname, gpu） | SM 时钟 | DCGM_FI_DEV_SM_CLOCK；阈值线 1500 MHz | 单位 MHz |
-| 硬件层（按 Hostname, gpu） | 温度 / 功耗 | DCGM_FI_DEV_GPU_TEMP · DCGM_FI_DEV_POWER_USAGE |  |
-| 硬件层（按 Hostname, gpu） | Tensor core 活跃 | DCGM_FI_PROF_PIPE_TENSOR_ACTIVE | 与 MFU 同趋势；某卡显著低标红 |
-| 硬件层（按 Hostname, gpu） | 错误计数 | DCGM_FI_DEV_XID_ERRORS（最近一次的编号） · ECC_DBE · ROW_REMAP_PENDING · NVLINK_\*_ERROR · PCIE_REPLAY_COUNTER | 表格，非 0 标红 |
-| 硬件层（按 Hostname, gpu） | NVLink 流量 | DCGM_FI_PROF_NVLINK_TX_BYTES by gpu | 同一节点 8 卡应对称 |
+| 硬件层（按 hostname, gpu） | SM 时钟 | DCGM_FI_DEV_SM_CLOCK_HERTZ；阈值线 1.5e9 | 单位 hertz |
+| 硬件层（按 hostname, gpu） | 温度 / 功耗 | DCGM_FI_DEV_GPU_TEMP_CELSIUS · DCGM_FI_DEV_BOARD_POWER_WATTS | 单位 celsius / watt |
+| 硬件层（按 hostname, gpu） | Tensor core 活跃 | DCGM_FI_PROF_TENSOR_UTIL_RATIO | 单位 percentunit（0–1）；与 MFU 同趋势；某卡显著低标红 |
+| 硬件层（按 hostname, gpu） | 错误计数 | DCGM_FI_DEV_XID_ERROR（最近一次的编号） · ECC_DBE_VOL_TOTAL · ROW_REMAP_PENDING · NVLINK_CRC_ERROR_TOTAL · PCIE_REPLAY_TOTAL | 表格，非 0 标红 |
+| 硬件层（按 hostname, gpu） | NVLink 流量 | DCGM_FI_PROF_NVLINK_TX_BYTES_PER_SECOND by gpu | 单位 bytes/sec；同一节点 8 卡应对称 |
 | 事件 | 重启 / checkpoint / 告警 | 注解（annotations）叠在任务层（行 1）的所有图上 | 用 Loki 或 Alertmanager 作注解源 |
 
 Table: dash/panels.md：Grafana 面板清单（按任务层、进程层、硬件层、事件排）
@@ -1427,7 +1442,7 @@ if __name__ == "__main__":
 - **FR 的边界**：只能发现通信层面的不一致；"No errors found" → 转硬件路径（dmesg XID、DCGM、IB 计数器）。
 - **py-spy**：`py-spy dump --pid --native`，只读无副作用；多数 rank 停在 wait、少数停在别处 → 少数是嫌疑人。
 - **DEBUG=DETAIL**：ProcessGroupWrapper 在发起前校验类型与形状；只用于 8 卡复现，不上生产。
-- **性能回归**：四个嫌疑各一个决定性指标：inactive_split_bytes / stdout 字节数 / data_loading(%) / SM_CLOCK；两份 trace 用 mfu_breakdown 做差。
+- **性能回归**：四个嫌疑各一个决定性指标：inactive_split_bytes / stdout 字节数 / data_loading(%) / SM_CLOCK_HERTZ；两份 trace 用 mfu_breakdown 做差。
 - **告警**：page：step 停止 · NaN · 连续重启失败 · checkpoint 失败 · 有效训练时间跌破 · MFU 掉 15% · XID/DBE；其余 record；按 job 聚合、抑制成串。
 - **流程**：开训清单 13 项（FR 演练与 page 通路测试最常被跳过）；runbook 症状 → 五分钟检查 → 处置 → 升级；复盘写检测时间与恢复分解。
 - **成本**：假设 2.5 $/卡时：1024 卡一天 6.1 万美元；1 MFU 点 ≈ 30 天任务的 0.7 天；告警 + runbook 每次事故省 ~30 min ≈ 512 GPU 小时。
@@ -1497,7 +1512,7 @@ train-ledger 的 `dash/`、`chaos/fr_hang_drill.py` 与 `runbook.md`：指标导
    - **straggler**：各 rank 阶段时间的 minmax（某 rank 远慢）。
    - **数据**：`data_loading(%)`，或 profiler 里 GPU 空隙与 `__next__` 重合。
    - **通信**：通信等待时间上升、IB 计数器增长。
-   - **降频**：DCGM 的 `SM_CLOCK` / 功耗 / 温度。
+   - **降频**：DCGM 的 `SM_CLOCK_HERTZ` / 功耗 / 温度。
 
    再加碎片（`inactive_split_bytes`、`num_alloc_retries`）与日志量（stdout 字节数）。
 
@@ -1527,4 +1542,4 @@ train-ledger 的 `dash/`、`chaos/fr_hang_drill.py` 与 `runbook.md`：指标导
 
    </details>
 
-[^q0]: 靠三层指标在开训前就采集好。**任务层**：loss、grad norm、lr、token/s、MFU、step 时间与抖动、「step 是否前进」——最后一项是 hang 唯一可靠的信号；**进程层**（每 rank）：各阶段时间（前向 / 反向 / 优化器 / 通信等待）、`memory_stats`、数据队列深度；**硬件层**（每卡）：温度、功耗、时钟、XID、ECC、链路错误（DCGM）（[第二章](#二三层指标的采集)）。**四个嫌疑各一个决定性指标**：straggler——Megatron Timers 的 minmax 或每 rank JSONL 里某个 rank 的阶段时间远长于其他；数据——`data_loading(%)` 或 profiler 里 GPU 空隙与 `__next__` 重合；通信——通信等待时间上升而计算时间不变，配合 IB 计数器；硬件降频——DCGM 的 `SM_CLOCK` 掉、温度 / 功耗触顶、或 XID 事件（[第四章](#四性能回归的排查)）。另两个常见嫌疑：显存碎片（`num_alloc_retries` 上升、step 时间锯齿）与日志爆量。如果是 hang 而不是慢：Flight Recorder → `torchfrtrace` 给出 culprit；FR 报无错就转硬件路径（[第三章](#三hang-排查flight-recorder)）。采集分工与告警设计见[第五章](#五告警设计)、[第六章](#六运维流程)。
+[^q0]: 靠三层指标在开训前就采集好。**任务层**：loss、grad norm、lr、token/s、MFU、step 时间与抖动、「step 是否前进」——最后一项是 hang 唯一可靠的信号；**进程层**（每 rank）：各阶段时间（前向 / 反向 / 优化器 / 通信等待）、`memory_stats`、数据队列深度；**硬件层**（每卡）：温度、功耗、时钟、XID、ECC、链路错误（DCGM）（[第二章](#二三层指标的采集)）。**四个嫌疑各一个决定性指标**：straggler——Megatron Timers 的 minmax 或每 rank JSONL 里某个 rank 的阶段时间远长于其他；数据——`data_loading(%)` 或 profiler 里 GPU 空隙与 `__next__` 重合；通信——通信等待时间上升而计算时间不变，配合 IB 计数器；硬件降频——DCGM 的 `SM_CLOCK_HERTZ` 掉、温度 / 功耗触顶、或 XID 事件（[第四章](#四性能回归的排查)）。另两个常见嫌疑：显存碎片（`num_alloc_retries` 上升、step 时间锯齿）与日志爆量。如果是 hang 而不是慢：Flight Recorder → `torchfrtrace` 给出 culprit；FR 报无错就转硬件路径（[第三章](#三hang-排查flight-recorder)）。采集分工与告警设计见[第五章](#五告警设计)、[第六章](#六运维流程)。

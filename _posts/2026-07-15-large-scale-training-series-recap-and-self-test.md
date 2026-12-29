@@ -33,7 +33,7 @@ updated: 2026-12-11
 | [第八篇：分布式 checkpoint](/distributed-checkpoint-format-async-save-and-resharding.html) | 405B、6 TB 状态的 checkpoint 同步写要停几分钟？异步写代价是什么？剩 15 个节点能不能直接加载？ | 磁盘上是"全局张量的一组分片"而不是某个 rank 的内存映像，所以能零通信重分片；$$\delta$$ 从写入时间变成 staging 时间，异步不是优化是必需 | 落盘每参数 14（Megatron）或 12（FSDP2）字节，405B 5.7 TB<br/>单文件 19–95 分钟，分片写每卡 350 MB 秒级<br/>Young 公式 $$\tau_{opt} = \sqrt{2\delta M}$$、最小浪费 $$\sqrt{2\delta/M}$$<br/>$$M \approx 3.1$$ h 时 $$\delta = 10$$ min → 33%、2 s → 1.9%<br/>staging 内存 = 每卡唯一字节 ×（1–2） |
 | [第九篇：容错与弹性](/fault-tolerance-and-elastic-training.html) | 每次故障从发现到恢复要多久？检测、重启、加载、回退各占多少？85% → 95% 最该缩短哪一段？ | 故障是常态：$$M = M_{gpu}/N$$；先 $$\delta$$（同步改异步），再 $$T_d$$（hang 检测 10 分钟 → 1 分钟），再 $$T_r$$（进程重启 → 进程内），$$T_l$$ 最后 | $$G = \dfrac{1 - (T_d + T_r + T_l + \tau/2)/M}{1 + \delta/\tau}$$<br/>Llama 3：16K 卡 54 天 419 次意外中断、$$M \approx 3.1$$ h、单卡约 5 万小时、78% 硬件、58.7% GPU、1.4% SDC、>90% 有效、3 次人工<br/>16K 卡同步 71% → 异步 87% → 压检测与重启 94%<br/>NCCL watchdog 10 min、进程重启 2–5 min |
 | [第十篇：稳定性与数据管线](/training-stability-and-data-pipeline.html) | 第 137,000 步 loss 从 2.1 跳到 4.8——数据、学习率还是精度？哪些信号要事前记、哪些状态要能回放？ | 五种成因各有信号指纹，靠事前记录的原始值归因；处理是回退 + 跳过，前提是 checkpoint 密度与数据管线确定性 | 三种形态（瞬时 / 可恢复 / 发散）× 五种成因（LR / bf16 / logit / 坏数据 / 优化器状态）<br/>max attention logit 单调升过约 100<br/>裁剪阈值 1.0<br/>PaLM 回退约 100 步 + 跳过 200–500 batch，代价约 150–250 步 / 次（均值约 200）<br/>Megatron 位置 = `consumed_train_samples` 可换 DP，torchtitan `StatefulDataLoader` 不可换 |
-| [第十一篇：可观测与运维](/long-running-training-observability-and-operations.html) | 凌晨三点 step 时间 12 s → 40 s、没有报错：十分钟内怎么判断是 straggler、数据、通信还是降频？信号在开训前采了吗？ | 三层指标（任务 / 进程 / 硬件）、按 rank 看、以 step 为时钟<br/>"step 是否前进"是 hang 唯一可靠的信号<br/>Flight Recorder 指出哪个 rank 缺席哪次集合通信 | 四个嫌疑各一个决定性指标：Timers minmax / `data_loading(%)` / 通信等待 + IB 计数器 / `SM_CLOCK`<br/>FR 2.13.0 起默认开（buffer 2000、dump on timeout；gloo 的集合通信同样写进这个缓冲），要把 dump 路径接好、缓冲加到 2 万<br/>假设 2.5 美元 / 卡时：1 个 MFU 点 ≈ 30 天任务的 0.71 天 ≈ 4.4 万美元，告警 + runbook 每次事故省约 30 min ≈ 512 GPU 小时 |
+| [第十一篇：可观测与运维](/long-running-training-observability-and-operations.html) | 凌晨三点 step 时间 12 s → 40 s、没有报错：十分钟内怎么判断是 straggler、数据、通信还是降频？信号在开训前采了吗？ | 三层指标（任务 / 进程 / 硬件）、按 rank 看、以 step 为时钟<br/>"step 是否前进"是 hang 唯一可靠的信号<br/>Flight Recorder 指出哪个 rank 缺席哪次集合通信 | 四个嫌疑各一个决定性指标：Timers minmax / `data_loading(%)` / 通信等待 + IB 计数器 / `SM_CLOCK_HERTZ`<br/>FR 2.13.0 起默认开（buffer 2000、dump on timeout；gloo 的集合通信同样写进这个缓冲），要把 dump 路径接好、缓冲加到 2 万<br/>假设 2.5 美元 / 卡时：1 个 MFU 点 ≈ 30 天任务的 0.71 天 ≈ 4.4 万美元，告警 + runbook 每次事故省约 30 min ≈ 512 GPU 小时 |
 
 Table: 十一篇的核心问题、结论与必记公式
 
@@ -218,7 +218,7 @@ Table: 本文的章节安排
 
 **必记**：
 
-- 四个嫌疑：straggler——Timers minmax 或每 rank 阶段时间；数据——`data_loading(%)` 或 GPU 空隙 ∩ `__next__`；通信——等待上升而计算不变 + IB 计数器；降频——`SM_CLOCK` 掉到 1.3 GHz 以下、温度 / 功耗触顶。另两个：碎片（`inactive_split_bytes`、`num_alloc_retries`）与日志爆量。
+- 四个嫌疑：straggler——Timers minmax 或每 rank 阶段时间；数据——`data_loading(%)` 或 GPU 空隙 ∩ `__next__`；通信——等待上升而计算不变 + IB 计数器；降频——`SM_CLOCK_HERTZ` 在满载时掉到 1.5 GHz 以下、温度 / 功耗触顶。另两个：碎片（`inactive_split_bytes`、`num_alloc_retries`）与日志爆量。
 - 健康形态：step 时间抖动 1–2%，p95 / p50 > 1.2 有 rank 在拖；通信等待 < 2% step 时间。
 - FR 在 2.13.0 默认 `TORCH_FR_BUFFER_SIZE=2000`、`TORCH_NCCL_DUMP_ON_TIMEOUT=true`、`ENABLE_MONITORING=true`；要做的是把 `TORCH_FR_DUMP_TEMP_FILE` 指到可收集的路径、缓冲加到 2 万、`ASYNC_ERROR_HANDLING` 保持 3。
 - 分工：TensorBoard / W&B 按 step 看曲线，Prometheus 按时间与 rank 告警；训练进程写每 rank JSONL、节点 sidecar 暴露，不让 Prometheus 抓一千个目标。
@@ -492,7 +492,7 @@ Table: 常见误区与正确说法
 
    - [《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)：多 rank trace 的计算时长 max − median，确认是 straggler 而非通信。
    - [《容错与弹性》](/fault-tolerance-and-elastic-training.html)：同一 rank 持续慢 → 硬件型（空间集中、时间持续），用 Megatron `StragglerDetector` 的 `elapsed()` 同一行看温度 / 功耗 / 频率，或 NVRx `Detector` 的 relative perf score，再用 `gpu_sniff_test` 跨 rank 找 outlier。
-   - [《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)：对照硬件层 DCGM 的 `SM_CLOCK`（< 1.3 GHz 即降频）、ECC、NVLink / PCIe 重放计数，确认后按《容错与弹性》隔离节点。
+   - [《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)：对照硬件层 DCGM 的 `SM_CLOCK_HERTZ`（满载时 < 1.5 GHz 即降频）、ECC、NVLink / PCIe 重放计数，确认后按《容错与弹性》隔离节点。
    - 若每步换 rank，则不是硬件型，转《训练稳定性与数据管线》查数据 packing 与 PP 布局。
 
    </details>
