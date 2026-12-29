@@ -292,7 +292,7 @@ H100 上对应 4.8 ms 与 1.2 ms。理论上界是 4 倍（更准确是 $$16 / 4
 
 ![W4A16 与 BF16 GEMM 时间随 M 的变化](/img/in-post/quantization-and-fused-kernels-w4a16-roofline.svg)
 
-**交叉点**在哪里？INT4 GEMM 从 memory-bound 变 compute-bound 的 M 满足 $$4M \approx 156$$，即 $$M \approx 40$$；BF16 的交叉点是 $$M \approx 156$$。三个区域：
+**交叉点**在哪里？INT4 GEMM 从 memory-bound 变 compute-bound 的 M 满足 $$4M \approx 156$$，即 $$M \approx 40$$；BF16 的交叉点是 $$M \approx 156$$。图里的红线多算了约 20% 的反量化开销，所以 INT4 的转折点提前到 $$M \approx 33$$。不计这项开销，三个区域是：
 
 - $$M < 40$$：两者都是 memory-bound，收益基本不变，理论上约 3.7–3.9 倍；
 - $$40 < M < 156$$：INT4 的时间由 FLOPs 决定、随 $$M$$ 增长，BF16 的时间仍由权重字节决定、几乎不变，收益从约 3.7 倍一路降到 1 倍；
