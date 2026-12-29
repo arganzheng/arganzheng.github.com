@@ -73,15 +73,15 @@ changes:
 removed:
   - item: "训练日志、续写样本、2 / 4 / 8 层的 loss 与耗时，以及由它们得出的结论（MFU 0.2%、1000 步起过拟合、每层 loss 降多少）"
     status: 合并
-    to: "[第二章](/nanogpt-train-py-and-training-a-model-that-writes.html#二先跑通三条命令训出一个会续写的模型)与[第十一章](/nanogpt-train-py-and-training-a-model-that-writes.html#十一改结构2-层4-层8-层)"
+    to: "[第二章](/nanogpt-train-py-and-training-a-model-that-writes.html#二先跑通三条命令训出一个会续写的模型)与[第十章](/nanogpt-train-py-and-training-a-model-that-writes.html#十改结构2-层4-层8-层)"
     why: "原来的命令漏了配置文件：梯度累积是 40、2000 步全在 warmup 里，最后还会报错退出。按改正后的命令重跑，日志、样本、表都换成新的；新结论是这个训练量下加层几乎不降 loss。"
   - item: "图：2 / 4 / 8 层的 loss 曲线"
     status: 合并
-    to: "[第十一章](/nanogpt-train-py-and-training-a-model-that-writes.html#十一改结构2-层4-层8-层)"
+    to: "[第十章](/nanogpt-train-py-and-training-a-model-that-writes.html#十改结构2-层4-层8-层)"
     why: "同上，用新数据重画：左边是全程，右边放大后 1000 步。"
   - item: "总览里的「产物与状态」表（12 行）"
     status: 挪走
-    to: "[第十章第 2 节](/nanogpt-train-py-and-training-a-model-that-writes.html#2-断点续训能接上什么)"
+    to: "[第十一章第 2 节](/nanogpt-train-py-and-training-a-model-that-writes.html#2-断点续训能接上什么)"
     why: "它回答的是续训能接上什么，放在讲续训的地方；读完循环再看才看得懂。"
   - item: "「train.py 从上到下九块」与行号的对应表"
     status: 合并
@@ -89,15 +89,15 @@ removed:
     why: "行号并入「最小脚本缺什么、train.py 怎么做」的表。"
   - item: "「初始化与 I/O」一章：DDP 判定、随机种子、autocast、TF32"
     status: 挪走
-    to: "[第十章](/nanogpt-train-py-and-training-a-model-that-writes.html#十为-gpu多卡和续训准备的代码)"
+    to: "[第十一章](/nanogpt-train-py-and-training-a-model-that-writes.html#十一为-gpu多卡和续训准备的代码)"
     why: "单机初学者用不上。"
   - item: "「四层包装」一章"
     status: 合并
-    to: "优化器在[第八章](/nanogpt-train-py-and-training-a-model-that-writes.html#1-优化器)，其余三样在[第十章](/nanogpt-train-py-and-training-a-model-that-writes.html#十为-gpu多卡和续训准备的代码)"
+    to: "优化器在[第八章](/nanogpt-train-py-and-training-a-model-that-writes.html#1-优化器)，其余三样在[第十一章](/nanogpt-train-py-and-training-a-model-that-writes.html#十一为-gpu多卡和续训准备的代码)"
     why: "优化器是每次训练都要的，GradScaler、compile、DDP 不是。"
   - item: "训练循环里 DDP 与 MFU 的行、步进动画"
     status: 挪走
-    to: "[第十章第 7 节](/nanogpt-train-py-and-training-a-model-that-writes.html#7-这些代码在循环里的位置)"
+    to: "[第十一章第 7 节](/nanogpt-train-py-and-training-a-model-that-writes.html#7-这些代码在循环里的位置)"
     why: "第九章先看单机版的循环。"
   - item: "梯度累积的 0.6 / 0.2 数字例子"
     status: 合并
@@ -105,7 +105,7 @@ removed:
     why: "改用与裁剪、动画相同的一组数。"
   - item: "改层数的三个通用结论"
     status: 合并
-    to: "[第十一章](/nanogpt-train-py-and-training-a-model-that-writes.html#十一改结构2-层4-层8-层)"
+    to: "[第十章](/nanogpt-train-py-and-training-a-model-that-writes.html#十改结构2-层4-层8-层)"
     why: "与表后的三条说明重复，合成一处。"
   - item: "最后一表的「去哪读」一列，以及文中指向《现代 LLM 结构》《预训练》《后训练》《大规模训练工程》的链接"
     status: 删了

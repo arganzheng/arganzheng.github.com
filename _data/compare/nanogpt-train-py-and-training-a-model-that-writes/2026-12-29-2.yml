@@ -1,0 +1,7 @@
+# 改前 / 改后 for /versions/nanogpt-train-py-and-training-a-model-that-writes/2026-12-29-2/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "05《手搓 GPT（下）》：换两章顺序"
+    old: c09-old.webp
+    new: c09-new.webp
+    what: "「改结构」从第十一章提到第十章，「GPU、多卡、续训」移到第十一章；两章正文只改了一句衔接。"
+    why: "读完训练循环就能动手改模型，不用先读一整章笔记本上用不到的代码。"

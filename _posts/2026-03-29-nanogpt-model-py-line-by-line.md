@@ -1,7 +1,7 @@
 ---
 layout: post
 series: transformer-and-llm
-title: "Transformer 原理与实现（03）：手搓 GPT（上）——nanoGPT model.py 逐行解析"
+title: "Transformer 原理与实现（04）：手搓 GPT（上）——nanoGPT model.py 逐行解析"
 subtitle: "Building GPT by Hand, Part 1: Every Line of nanoGPT's model.py"
 tags: [Transformer, LLM, AI, AI-Infra, PyTorch]
 catalog: true
@@ -9,14 +9,14 @@ date: 2026-03-29
 updated: 2026-12-29
 ---
 
-> **本篇在系列中的位置。** 《Transformer 原理与实现》系列里，[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)的结构图与[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)的两条动态线，在这里落成 nanoGPT `model.py` 的 330 行；[《手搓 GPT（下）：nanoGPT train.py 与训一个会续写的模型》](/nanogpt-train-py-and-training-a-model-that-writes.html)写训练循环并真正训一个模型。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
+> **本篇在系列中的位置。** 《Transformer 原理与实现》系列里，[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)的结构图，与[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)、[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)的训练线和推理线，在这里落成 nanoGPT `model.py` 的 330 行；[《手搓 GPT（下）：nanoGPT train.py 与训一个会续写的模型》](/nanogpt-train-py-and-training-a-model-that-writes.html)写训练循环并真正训一个模型。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
 
 《Transformer 长什么样》把 GPT-2 拆成六种部件，用一个每个 token 只有 4 个数的玩具模型把 The cat sat 从编号算到了概率。这一篇读它的代码：Andrej Karpathy 的 [nanoGPT](https://github.com/karpathy/nanoGPT)。它的 `model.py` 只有一个文件、330 行、6 个类，完整定义了 GPT-2，能加载 OpenAI 的原版权重，并给出和 HuggingFace 一样的输出。
 
 本文先用这个文件建一个小模型，跑一次前向，看清它能做什么；再逐段读代码。每段代码解释三件事：
 
 1. 它对应结构图的哪个部分（《Transformer 长什么样》）；
-2. 它在训练 / 推理的哪一步执行（《一个 token 的旅程》）；
+2. 它在训练 / 推理的哪一步执行（《一个 token 的旅程》上、下两篇）；
 3. 为什么这么写：为什么 Q、K、V 合成一个矩阵、为什么 mask 叫 `bias`、为什么 `c_proj` 的初始化要除 $$\sqrt{2L}$$、为什么推理时只算最后一个位置的 lm_head。
 
 正文里指向代码的链接会高亮对应的行。读完之后你应该能不看原文默写出这个文件的骨架，并且能在《手搓 GPT（下）》里用它训出一个会续写莎士比亚的模型。
@@ -843,7 +843,7 @@ Table: model.py 里五种运行时对象的创建时机、存放位置与去向
         return logits, loss
 ```
 
-第二章的 `model(x, y)` 和 `model(x)` 执行的都是这 24 行。参数 `idx` 是一批 token 编号，`targets` 是每个位置的正确答案。它把[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)的训练线和推理线写在了一起，前半段共用，最后按有没有 `targets` 分开。
+第二章的 `model(x, y)` 和 `model(x)` 执行的都是这 24 行。参数 `idx` 是一批 token 编号，`targets` 是每个位置的正确答案。它把[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)的训练线和[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)的推理线写在了一起，前半段共用，最后按有没有 `targets` 分开。
 
 ### 1. 每一步的形状
 
@@ -874,7 +874,7 @@ Table: GPT.forward 每一步之后的形状
 
 ### 3. 训练分支：全部位置算分数，再算 loss
 
-传了 `targets` 就走[这 2 行](#fwd-loss)：对**全部** $$t$$ 个位置算 lm_head 得 `[b, t, V]`，拍平成 `[b·t, V]`，与 `[b·t]` 的目标算交叉熵，得到所有位置 loss 的平均（[「交叉熵」一节](/transformer-token-journey-training-and-inference.html#51-交叉熵)）。
+传了 `targets` 就走[这 2 行](#fwd-loss)：对**全部** $$t$$ 个位置算 lm_head 得 `[b, t, V]`，拍平成 `[b·t, V]`，与 `[b·t]` 的目标算交叉熵，得到所有位置 loss 的平均（[《一个 token 的旅程（上）》的「交叉熵」一节](/transformer-token-journey-training.html#1-交叉熵)）。
 
 > [!NOTE] 两个写代码时会碰到的细节
 > - `ignore_index=-1`：目标里标成 $$-1$$ 的位置不算 loss。补齐长短不一的句子时用得上，nanoGPT 自己没用到。
@@ -884,7 +884,7 @@ Table: GPT.forward 每一步之后的形状
 
 没传 `targets` 就走[这 1 行](#fwd-last)：只对**最后一个位置** `x[:, [-1], :]` 算 lm_head。
 
-- **为什么够用**：生成下一个 token，只需要最后一个位置的分布（[「推理线：从 prompt 到逐个 token」一章](/transformer-token-journey-training-and-inference.html#三推理线从-prompt-到逐个-token)）。
+- **为什么够用**：生成下一个 token，只需要最后一个位置的分布（[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)）。
 - **省了多少**：lm_head 是 $$768 \times 50257$$ 的大矩阵，对 1024 个位置全算一遍要 $$2 \times 1024 \times 768 \times 50257 \approx 79$$ GFLOPs，只算一个位置省掉 99.9%。
 - **为什么写 `[-1]` 而不是 `-1`**：保留时间维，得到 `[b, 1, d]` 而不是 `[b, d]`，两个分支返回的都是三维。
 
@@ -927,7 +927,7 @@ Table: GPT.forward 每一步之后的形状
 
 ### 1. 循环里的六步
 
-一次前向只给出下一个 token 的分数，要写出一段话就得反复做：前向、选一个、接到末尾、再前向（[《一个 token 的旅程》的「生成是一个循环」一节](/transformer-token-journey-training-and-inference.html#1-生成是一个循环)）。循环体里是 9 行有效代码，分六步：
+一次前向只给出下一个 token 的分数，要写出一段话就得反复做：前向、选一个、接到末尾、再前向（[《一个 token 的旅程（下）》的「生成是一个循环」一章](/transformer-token-journey-inference.html#二生成是一个循环)）。循环体里是 9 行有效代码，分六步：
 
 | 步骤 | 做什么 |
 |---|---|
@@ -944,7 +944,7 @@ Table: generate 循环体的六步
 
 `@torch.no_grad()` 让整个循环不建计算图，因为推理没有反向。
 
-**没有 KV cache**：第 ② 步每一轮都重新前向整段序列，用的是[「朴素做法在浪费什么」一节](/transformer-token-journey-training-and-inference.html#3-朴素做法在浪费什么)说的朴素做法。换来的是代码简单；代价是生成 $$n$$ 个 token 要前向的位置总数随 $$n^2$$ 增长。
+**没有 KV cache**：第 ② 步每一轮都重新前向整段序列，用的是[《一个 token 的旅程（下）》的「朴素做法在浪费什么」一节](/transformer-token-journey-inference.html#1-朴素做法在浪费什么)说的朴素做法。换来的是代码简单；代价是生成 $$n$$ 个 token 要前向的位置总数随 $$n^2$$ 增长。
 
 ### 2. 温度与 top-k 手算
 
@@ -1405,7 +1405,7 @@ Table: 模型的六种部件与「七个权重矩阵」的对应：七个矩阵�
 
    <details markdown="1"><summary>答案</summary>
 
-   prompt 长度 + 499 个——每步重算整段（[《一个 token 的旅程》的「朴素做法在浪费什么」一节](/transformer-token-journey-training-and-inference.html#3-朴素做法在浪费什么)）；有 cache 只算 1 个。nanoGPT 省掉 cache 换取代码简单。见[第九章第 1 节](#1-循环里的六步)。
+   prompt 长度 + 499 个——每步重算整段（[《一个 token 的旅程（下）》的「朴素做法在浪费什么」一节](/transformer-token-journey-inference.html#1-朴素做法在浪费什么)）；有 cache 只算 1 个。nanoGPT 省掉 cache 换取代码简单。见[第九章第 1 节](#1-循环里的六步)。
    </details>
 
 7. 两个词的 logits 是 $$(1, 0)$$。温度 1 与温度 0.5 时，第一个词被抽中的概率各是多少？

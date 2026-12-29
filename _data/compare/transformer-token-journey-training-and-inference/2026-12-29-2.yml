@@ -1,0 +1,58 @@
+# 改前 / 改后 for /versions/transformer-token-journey-training-and-inference/2026-12-29-2/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "02 训练线：主线图"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "原来的第二章自成一篇，八节变成六章：语料与 batch、前向、Teacher forcing、反向、更新、B 和 T。"
+    why: "原来整条训练线挤在一个方框、一章里，看不出每一步在解决什么。"
+  - title: "03 推理线：主线图"
+    old: c02-old.webp
+    new: c02-new.webp
+    what: "原来的第三章自成一篇：先生成出来，再让它快起来，再看长度上限，最后和训练对照。"
+    why: "每个方框之间都写出「前一章留下的问题」，读者知道为什么要读下一章。"
+  - title: "02 开头：只提一个问题"
+    old: c03-old.webp
+    new: c03-new.webp
+    what: "开头只问「参数从哪里来」，核心问题只留训练的那一半，并补上「每个参数往哪边改、改多少」。「一整句话怎么来」移到 03 开头。"
+    why: "原来开头要同时记住训练和推理两个问题。"
+  - title: "「两条动态线」图：左半边放 02"
+    old: c04-old.webp
+    new: c04-new.webp
+    what: "原图从中间分开，内容不变，各自成一张图。"
+    why: "02 还没讲推理，右半边的 prefill、decode 读者看不懂。"
+  - title: "「两条动态线」图：右半边放 03"
+    old: c05-old.webp
+    new: c05-new.webp
+    what: "同上，右半边单独成图。"
+    why: "读到 03 时正好用得上。"
+  - title: "03 章节表"
+    old: c06-old.webp
+    new: c06-new.webp
+    what: "「朴素做法」和「KV cache」合成一章；三种走法的对照放到最后一章。原来「本章各节」和「本文各章」两张表合成一张。"
+    why: "先看浪费在哪，再看怎样省，问题和办法放在一起。"
+  - title: "三种走法的对照：放在 03 末尾"
+    old: c07-old.webp
+    new: c07-new.webp
+    what: "标题改成「训练与推理对照：同一张结构图的三种走法」，指向训练的地方改成到 02 的链接。正文、图、表都没有删。"
+    why: "两篇都读完，才能对照。"
+  - title: "自测：新增 4 题"
+    new: c08-new.webp
+    what: "原来的 12 题分到两篇（02 四题，03 八题），02 新增 4 题：zero_grad、梯度穿过 attention、前文长度、哪些显存随 B 变大。"
+    why: "拆开后 02 只剩 4 题，反向这一章没有考到。"
+removed:
+  - item: "总览里「训练线、推理线、三种走法」三条说明"
+    status: 合并
+    to: "两篇各自的主线图和章节表"
+    why: "拆开后不用再说明两条线的关系。"
+  - item: "第二章、第三章各自的小节顺序表"
+    status: 合并
+    to: "两篇第一章的章节表"
+    why: "小节升成了章，两张表变成一张。"
+  - item: "「两条动态线」左右并排的图"
+    status: 合并
+    to: "[02 第一章](/transformer-token-journey-training.html#一总览训练的一步)放左半边，[03 第一章](/transformer-token-journey-inference.html#一总览从-prompt-到逐个-token)放右半边"
+    why: "每篇只放用得上的那一半。"
+  - item: "第四章「同一张结构图的三种走法」"
+    status: 挪走
+    to: "[03 第八章](/transformer-token-journey-inference.html#八训练与推理对照同一张结构图的三种走法)"
+    why: "两篇都读完才能对照。"

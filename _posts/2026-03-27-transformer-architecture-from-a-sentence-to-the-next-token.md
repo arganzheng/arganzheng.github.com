@@ -9,7 +9,7 @@ date: 2026-03-27
 updated: 2026-12-29
 ---
 
-> **本篇在系列中的位置。** 《Transformer 原理与实现》系列的第一篇，讲静态结构：逐个打开 GPT-2 的部件，再拼成整个模型，最后回头看它从哪里来。[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)让一个 token 在这张图上动起来，[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)再把它写成代码。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
+> **本篇在系列中的位置。** 《Transformer 原理与实现》系列的第一篇，讲静态结构：逐个打开 GPT-2 的部件，再拼成整个模型，最后回头看它从哪里来。[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)和[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)让一个 token 在这张图上动起来，[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)再把它写成代码。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
 
 把 "The cat sat" 三个词交给 GPT-2，它会给出下一个词的概率：on 可能是多少，mat 可能是多少。本文讲中间的计算。
 
@@ -488,7 +488,7 @@ mask 把「看未来的 token」的分数设成 $$-\infty$$，softmax 后权重�
 
 Table: 训练时每个位置能看到什么、要预测什么
 
-训练时这几个位置**同时**各预测自己的下一个 token（[《一个 token 的旅程》的「Teacher forcing」一节](/transformer-token-journey-training-and-inference.html#4-teacher-forcinglogits--t-个-loss)）。有了 mask，每个位置只用左边的信息，和推理时「只有前文」的情形一致。这也是它叫 **causal**（因果）attention 的原因：只往一个方向看。
+训练时这几个位置**同时**各预测自己的下一个 token（[《一个 token 的旅程（上）》的「Teacher forcing」一章](/transformer-token-journey-training.html#四teacher-forcinglogits--t-个-loss)）。有了 mask，每个位置只用左边的信息，和推理时「只有前文」的情形一致。这也是它叫 **causal**（因果）attention 的原因：只往一个方向看。
 
 mask 只规定「谁在左边」，不告诉模型「谁在左边第几个」，这件事要靠下一章的位置 embedding。
 
@@ -564,7 +564,7 @@ $$
 
 Table: 多头和单头相比，多了什么、没多什么
 
-权重表训练时占多少显存，见[《一个 token 的旅程》的「为反向保存的东西」一节](/transformer-token-journey-training-and-inference.html#53-为反向保存的东西激活值)。
+权重表训练时占多少显存，见[《一个 token 的旅程（上）》的「为反向保存的东西」一节](/transformer-token-journey-training.html#3-为反向保存的东西激活值)。
 
 > [!NOTE] 各个头会不会学成一样
 > 没有机制保证它们不一样。12 套投影只是初始的随机数不同，训练时各自更新，「一个看上一个词、一个看主语」是训练出来的分工。分工也常常不充分：GPT-2 里有不少头几乎只看第一个 token；在 BERT 和翻译模型上，剪掉一层里的大部分头，效果只降一点[^heads]。多头给的是同时学多种关系的**容量**，用不用得上由训练决定。
@@ -732,9 +732,9 @@ Table: 两种方法在「猫追狗」「狗追猫」上的数字：方法一改�
 
 位置表只覆盖训练过的行数，RoPE 按位置现算旋转角度，没有表行数这道硬上限。但用 RoPE 的模型上下文也不能无限长，限制来自另外三处：
 
-1. **训练时见过多长。** 训练数据是一段一段送进模型的，每段的 token 数有一个上限，这个上限就是训练长度（[《一个 token 的旅程》的「上下文长度：推理时序列能有多长」一节](/transformer-token-journey-training-and-inference.html#7-上下文长度推理时序列能有多长)）。模型只见过训练长度以内的位置差。Llama-3-8B 用 8K 上下文训练，直接拿去处理 32K 的输入，程序能跑，效果没有保证。模型标称的上下文长度（8K、128K）指的是训练覆盖到的长度。
+1. **训练时见过多长。** 训练数据是一段一段送进模型的，每段的 token 数有一个上限，这个上限就是训练长度（[《一个 token 的旅程（下）》的「上下文长度」一章](/transformer-token-journey-inference.html#七上下文长度推理时序列能有多长)）。模型只见过训练长度以内的位置差。Llama-3-8B 用 8K 上下文训练，直接拿去处理 32K 的输入，程序能跑，效果没有保证。模型标称的上下文长度（8K、128K）指的是训练覆盖到的长度。
 2. **算量。** attention 的算量和 $$T \times T$$ 权重表随 $$T^2$$ 增长（[第三章第 6 节](#6-多头12-个头各看各的)）。
-3. **显存。** 推理时每个处理过的 token 都要留着它的 K、V（[《一个 token 的旅程》的「KV cache」一节](/transformer-token-journey-training-and-inference.html#4-kv-cache为什么旧-token-不用重算)），占用随 $$T$$ 线性增长。
+3. **显存。** 推理时每个处理过的 token 都要留着它的 K、V（[《一个 token 的旅程（下）》的「KV cache」一章](/transformer-token-journey-inference.html#四kv-cache为什么旧-token-不用重算)），占用随 $$T$$ 线性增长。
 
 | 限制 | GPT-2（位置表） | Llama-3-8B（RoPE） |
 |---|---|---|
@@ -1049,7 +1049,7 @@ $$[T, 50257]$$ 的 $$T$$ 行预测的不是同一个 token。输入 The cat sat�
 **说明**：
 
 - **第 $$i$$ 行是「读完前 $$i + 1$$ 个 token 之后，下一个 token 是谁」的分数。** 它由位置 $$i$$ 的最终向量乘 lm_head 得到，causal mask 让这个向量只含 token $$0..i$$ 的信息（[第三章第 5 节](#5-为什么-mask只能看左边)）。
-- **训练时 $$T$$ 行都用。** 每一行的正确答案就是语料里紧跟着的那个 token，一次前向得到 $$T$$ 个 loss（[《一个 token 的旅程》的「Teacher forcing」一节](/transformer-token-journey-training-and-inference.html#4-teacher-forcinglogits--t-个-loss)）。
+- **训练时 $$T$$ 行都用。** 每一行的正确答案就是语料里紧跟着的那个 token，一次前向得到 $$T$$ 个 loss（[《一个 token 的旅程（上）》的「Teacher forcing」一章](/transformer-token-journey-training.html#四teacher-forcinglogits--t-个-loss)）。
 - **推理时只取最后一行。** 前 $$T - 1$$ 行预测的 token 已经写在 prompt 里，不需要再预测；只有最后一行预测的是还没有的那个 token，对它做 softmax 再选出下一个 token。
 - **所以最后一个位置的向量要装下预测所需的全部线索。** 输入侦探小说的最后几页，停在「凶手是」，下一个词只由最后一个 token 的向量算出。这个向量一开始只是「是」这个词查表得到的一行，前文里有用的线索，都要在一层层的 attention 里搬到它上面。
 
@@ -1059,7 +1059,7 @@ $$[T, 50257]$$ 的 $$T$$ 行预测的不是同一个 token。输入 The cat sat�
 
 > [!NOTE] 推理时可以省掉的计算
 > - **可以只对最后一个位置乘 lm_head。** nanoGPT 的推理分支写的是 `self.lm_head(x[:, [-1], :])`，输出 $$[1, 50257]$$，省掉前 $$T - 1$$ 行各一次 $$768 \times 50257$$ 的乘法（[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)）。block 里的计算省不掉，$$T$$ 个位置都要算。
-> - **生成第二个新 token 起，送进模型的可以只有 1 个 token。** 前面位置在每一层的 K、V 已经存进 KV cache，新 token 直接读；这时整条前向的形状是 $$[1, 768]$$，输出只有一行（[《一个 token 的旅程》的「KV cache」一节](/transformer-token-journey-training-and-inference.html#4-kv-cache为什么旧-token-不用重算)）。
+> - **生成第二个新 token 起，送进模型的可以只有 1 个 token。** 前面位置在每一层的 K、V 已经存进 KV cache，新 token 直接读；这时整条前向的形状是 $$[1, 768]$$，输出只有一行（[《一个 token 的旅程（下）》的「KV cache」一章](/transformer-token-journey-inference.html#四kv-cache为什么旧-token-不用重算)）。
 
 ### 3. 与 embedding 表共享权重
 
@@ -1347,7 +1347,7 @@ GPT-2 结构完整，又足够小：
 
 第二、三、五、七章里「方向有含义」「各头的修正量相加」「FFN 的单元像在提问」等几种看法，参考了 3Blue1Brown 的三课：[《Transformers, the tech behind LLMs》](https://www.3blue1brown.com/lessons/gpt/)、[《Attention in transformers, step-by-step》](https://www.3blue1brown.com/lessons/attention/)、[《How might LLMs store facts》](https://www.3blue1brown.com/lessons/mlp/)，那里有很好的动画。
 
-本篇画的是静态的结构。[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)让数据流过这些方框：训练时一句话的 $$T$$ 个位置怎么同时算出 $$T$$ 个 loss、反向传播沿哪条路走回来；推理时怎么一个词一个词地往后写、怎么避免重复计算。
+本篇画的是静态的结构。接下来让数据流过这些方框：[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)讲训练，一句话的 $$T$$ 个位置怎么同时算出 $$T$$ 个 loss、反向传播沿哪条路走回来；[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)讲推理，怎么一个词一个词地往后写、怎么避免重复计算。
 
 ## 十一、自测
 
