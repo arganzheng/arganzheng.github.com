@@ -272,7 +272,7 @@ Megatron 的两个数组第七章还会用到。`build_blending_indices`（`help
 
 ### 2. Megatron：每篇文档取一整块
 
-Megatron 从对象存储读 `.bin` 时（路径以 `s3://` 或 `msc://` 开头），`.idx` 先整个下载到本地，`.bin` 由 `_S3BinReader` 按需读取。它在内存里只缓存一块：
+Megatron 从对象存储读数据时，`.idx` 先整个下载到本地，`.bin` 按需读取。用哪个 reader 由路径前缀决定：`s3://` 用 `_S3BinReader`，`msc://` 用 `_MultiStorageClientBinReader`。`_S3BinReader` 在内存里只缓存一块：
 
 - 要读的字节落在缓存块里，直接从缓存取；
 - 否则把对象按 `bin_chunk_nbytes`（默认 256 MiB）分块，用一次 Range 请求取下包含这段字节的那一块，替换掉旧缓存。
@@ -294,7 +294,8 @@ Megatron 从对象存储读 `.bin` 时（路径以 `s3://` 或 `msc://` 开头�
 
 - **每个样本平均跨 8193 ÷ 771 + 1 ≈ 11.6 篇。**样本的首尾一般落在两篇文档的中间，所以要加 1；这是按平均篇长算的，篇长分布越散，实际篇数越多。
 - **默认值适合顺序读，不适合打乱后的随机读。**web 的一篇平均约 3 KiB，每篇取 256 MiB，一个约 32 KiB 的样本要取约 2.9 GiB。
-- **把 `bin_chunk_nbytes` 调到 64 KiB 左右**，放大降到约 23 倍、47 MiB/s；请求数不随块大小变，仍是每篇一次，每秒约 750 个。每个几十毫秒，同时在途的请求几十个，对象存储承受得住。
+- **把 `bin_chunk_nbytes` 调到 64 KiB 左右**，放大降到约 23 倍、47 MiB/s；请求数不随块大小变，仍是每篇一次，每秒约 750 个。每个几十毫秒，同时在途的请求几十个，对象存储承受得住。Core 0.21.0 没有给它命令行参数，`gpt_dataset.py` 构造 `ObjectStorageConfig` 时用的就是默认值，要调得改代码。
+- **不想改代码，可以走 `msc://`。**`_MultiStorageClientBinReader` 不分块也不缓存，每篇只取需要的那几 KiB，没有放大；请求数一样。
 - **另一条路是先把数据拷到本地。**1.05 TB 在每台机器的 NVMe 上放得下，训练时按本地文件 mmap 读，延迟最低；代价是启动前要拷一遍（8 台机器各拷 1 TB）。存储层的选择见[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)。
 
 这一节是读 `indexed_dataset.py` 的 `_S3BinReader` 和 `gpt_dataset.py` 推出来的，没有在集群上测过。
@@ -371,7 +372,7 @@ Energon 的文档 `repro_scaling.md` 给出可复现的条件：global batch 不
 
 ### 4. torchtitan v0.5.0
 
-torchtitan v0.5.0 把数据加载器换成了基于 Grain 的 `GrainDataLoader`（`torchtitan/components/data/loader.py`），取代[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)讲的 v0.3.0 的 `StatefulDataLoader`；它的 `load_state_dict` 遇到 DP 大小与保存时不同，仍然报错「cannot resume after changing the effective data-parallel degree」。要在 torchtitan 里缩容，只能从头读，或者自己写一个按整数位置切分的数据集。
+torchtitan v0.5.0 把数据加载器换成了基于 Grain 的 `GrainDataLoader`（`torchtitan/components/data/loader.py`），内部结构见[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)；它的 `load_state_dict` 遇到 DP 大小与保存时不同会直接报错「cannot resume after changing the effective data-parallel degree」。要在 torchtitan 里缩容，只能从头读，或者自己写一个按整数位置切分的数据集。
 
 ### 5. 改比例、加数据源
 
@@ -473,7 +474,7 @@ Table: 先写分片与直接从流水线读的取舍
 
 1. 定 tokenizer，把三份产出写成 `.bin` / `.idx`，版本号写进路径，生成清单；
 2. 选 global batch：能被可能用到的几种卡数整除；
-3. 从对象存储读时把 `bin_chunk_nbytes` 调小，或者先拷到本地；
+3. 从对象存储读时改用 `msc://` 路径，或者改代码把 `bin_chunk_nbytes` 调小，或者先拷到本地；
 4. 先用小模型做配比实验，比例尽量在正式训练开始前定下；
 5. 训练中要改比例或加数据，用阶段切换换一批新数据，或者换用按数据集记进度的加载器；
 6. 存 checkpoint 时把清单的校验和一起存下，恢复时比对。
