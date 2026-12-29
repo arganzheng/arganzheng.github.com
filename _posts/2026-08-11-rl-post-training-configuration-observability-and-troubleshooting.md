@@ -5,10 +5,12 @@ title: "RL 后训练基础设施（10）：配置、可观测与排障——从�
 subtitle: "Configuration, Observability and Troubleshooting for RL Post-Training Systems"
 tags: [RL, verl, vLLM, Observability, Distributed Training, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 verl v0.9.0（2026-08-14）发布于本文日期之后。
+> **更新 @2026-12-29**：以 verl v0.10.0（2026-12-02）为准，两处结论与旧版本不同：
+> - 旧 trainer 已删除，两次完整训练的 reward 曲线不再能做到 bitwise 对齐；确定性回归改成「回放同一批轨迹，只比训练侧」。
+> - 异步模式的 checkpoint 连样本缓冲一起存，恢复后只重发在飞的 prompt。
 
 <style>
 .post-container .table-responsive .async-rl-table th,
@@ -34,7 +36,7 @@ updated: 2026-12-11
 
 > **凌晨两点告警：reward 曲线从上升变成平台，步时间没变，没有报错。十分钟内你要判断是 staleness 涨了、是训推不一致、是某个沙箱池挂了导致 reward 全为零、还是权重同步漏了一部分参数。你需要的每一个信号，在开训前有没有采集？[^q0]**
 
-版本：verl v0.9.0（`docs/advance/determinism.md`、`rl_insight.md`、`grafana_prometheus.md`、`checkpoint.rst`；`trainer/ppo/metric_utils.py`）、vLLM v0.27.1。数字沿用前八篇的场景。
+版本：verl v0.10.0（`docs/advance/determinism.md`、`skip_manager.rst`、`rl_insight.md`、`grafana_prometheus.md`、`checkpoint.rst`；`trainer/ppo/metric_utils.py`）、vLLM v0.35.0。数字沿用前八篇的场景。
 
 ## 一、总览
 
@@ -50,7 +52,7 @@ flowchart TB
         C3["<b>引擎对平台的要求（第三章）</b><br/>• 两个 GPU 池、一个沙箱 CPU 池、跨池网络<br/>• 异质 gang scheduling、弹性与故障域"]
         C4["<b>全步 MFU（第四章）</b><br/>• 分母是全部 GPU<br/>• 损失瀑布：decode、长尾、训练、切换"]
         C5["<b>RL 状态的 checkpoint（第五章）</b><br/>• 训练状态之外：缓冲、在飞 prompt、版本、沙箱<br/>• 频率与代价、四种模式的恢复语义"]
-        C6["<b>确定性（第六章）</b><br/>• 随机性的七个来源<br/>• full_determinism：调试与回归测试的模式"]
+        C6["<b>确定性（第六章）</b><br/>• 随机性的七个来源<br/>• 固定样本后对齐训练侧：调试与回归测试的模式"]
         C2 -->|"配置定了，向平台要资源"| C3
         C3 -->|"资源到位，预期能跑多快"| C4
         C4 -->|"跑得久，出事要能接上"| C5
@@ -78,8 +80,8 @@ flowchart TB
 - **配置的推导顺序**：给定模型、卡数、任务形态，按六步推出形态、配比、训练侧与推理侧两套并行配置、同步后端和异步参数，每一步的输出是下一步的输入（[第二章](#二配置的推导顺序)）。
 - **引擎对平台的要求**：RL 任务申请的不是「N 张卡」，而是两个 GPU 池、一个沙箱 CPU 池、跨池网络和一组要同时起的服务（[第三章](#三引擎对平台的要求)）。
 - **全步 MFU**：分母是全部 GPU，理论上限本来就低，要看的是它与预期值的差、差在哪几项（[第四章](#四全步-mfu)）。
-- **RL 状态的 checkpoint**：训练状态之外还有缓冲里的样本、在飞的 prompt、各实例的版本和沙箱状态，verl 存训练状态与元数据、重发在飞（[第五章](#五rl-状态的-checkpoint)）。
-- **确定性**：样本由模型自己采，一步的差异被下一步放大；`full_determinism` 能让两次运行 bitwise 对齐，代价是吞吐和 v1 trainer（[第六章](#六确定性)）。
+- **RL 状态的 checkpoint**：训练状态之外还有缓冲里的样本、在飞的 prompt、各实例的版本和沙箱状态，verl 的异步模式存训练状态与样本缓冲、重发在飞（[第五章](#五rl-状态的-checkpoint)）。
+- **确定性**：样本由模型自己采，一步的差异被下一步放大；`full_determinism` 管住单个请求和训练侧的算子，管不住样本到达的顺序，所以回归测试要回放同一批轨迹（[第六章](#六确定性)）。
 - **开训前的冒烟检查**：在真实部署上验五件事——权重同步没漏参数、训推一致性有基线、确定性回归能跑通、恢复按预期、告警会响；每一项对应后面故障表里的一类故障（[第七章](#七开训前的冒烟检查)）。
 - **可观测**：必采指标按前面各篇分组；其中样本的生成版本号、采样 logprob、staleness 分布、reward 数据源标签四样事后补不上（[第八章](#八可观测)）。
 - **常见故障**：只列 RL 系统特有的十四类故障，以及同步换成异步后 reward 变缓的诊断表（[第九章](#九常见故障)）。
@@ -92,8 +94,8 @@ flowchart TB
 |---|---|
 | 按账推形态与配比 → 两套并行配置 → 同步方式 → 异步参数 | 指标面板：三段时间、rollout 分布、同步、off-policy、MoE、环境 |
 | 全步 MFU 的预期值与损失拆解 | 故障表：信号 → 原因 → 排查 |
-| RL 状态的 checkpoint 方案 | 恢复语义：重发在飞、staleness 断点 |
-| 确定性：要不要、代价多少 | 复现：两次运行对齐 |
+| RL 状态的 checkpoint 方案 | 恢复语义：保留已完成的样本、重发在飞 |
+| 确定性：要不要、代价多少 | 复现：回放同一批轨迹，对齐训练侧 |
 | 冒烟检查：同步校验、一致性基线、确定性回归、恢复与告警演练 | 告警阈值按基线设；恢复断点已知 |
 | 必采指标清单 → 面板 → 告警阈值 | 十分钟决策树 |
 
@@ -107,7 +109,7 @@ Table: 配置（开训前）与运维（开训后）的分工
 | 三 | 引擎对平台的要求：GPU 池、沙箱、网络、gang scheduling、弹性与故障域 |
 | 四 | 全步 MFU：定义、预期值、损失瀑布 |
 | 五 | RL 状态的 checkpoint：训练状态之外还有什么 |
-| 六 | 确定性：来源、verl 的 `full_determinism`、代价 |
+| 六 | 确定性：来源、verl 的 `full_determinism` 与轨迹回放、代价 |
 | 七 | 开训前的冒烟检查：权重同步校验、训推一致性基线、确定性回归、恢复演练、告警演练 |
 | 八 | 可观测：必采指标、哪些数事后补不上、面板与 trace |
 | 九 | 常见故障：信号、原因、排查；同步换成异步后 reward 变缓的诊断表 |
@@ -127,7 +129,7 @@ Table: 本文的章节安排
 | 2 | f · 卡数 · 模型大小 · 是否 Agent | 形态（sync / colocate_async / separate_async）· 配比 n_r : n_t · 沙箱数 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) + [《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
 | 3 | 模型大小 · n_t · 序列长度 | 训练侧：FSDP 或 Megatron<br/>TP / PP / EP / CP<br/>offload<br/>动态 token batch | [《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html) + [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 4 | 模型大小 · n_r · L_max · 并发目标 | 推理侧：TP / EP / DP 实例数<br/>gpu_memory_utilization<br/>max_num_seqs<br/>CUDA graph 尺寸<br/>dtype | [《大模型推理系统揭秘》](/deep-dive-into-vllm.html) + [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
-| 5 | 形态 · 模型大小 · 训练后端 | 同步后端：naive / nccl / nixl / delta_sharded<br/>bucket<br/>量化传输<br/>LoRA 只传 adapter | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
+| 5 | 形态 · 模型大小 · 训练后端 | 同步后端：naive / nccl / nixl / sharded_nixl / delta_sharded<br/>bucket<br/>量化传输<br/>LoRA 只传 adapter | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
 | 6 | 形态 · T_sync · T_mb | 异步参数：parameter_sync_step · max_off_policy_threshold · drop / wait · warmup · gen_batch_size · rollout_correction | [《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) |
 
 Table: 从账推配置的六步：输入、输出与依据
@@ -148,18 +150,19 @@ Table: 从账推配置的六步：输入、输出与依据
 2  形态
    f 38% + 128 卡 + 回答会变长（f 会涨）→ separate_async；配比按 T_thr : (T_fwd + T_train) = 650 : 440 ≈ 3 : 2 → 76 : 52
    预期一步 ≈ 650 × 3/5 ≈ 390 s？—— 不对：配比只是分卡，每侧要用自己的卡数重算：T_gen(76) = 650 × 128/76 ≈ 1095 s，T_train(52) = 440 × 128/52 ≈ 1085 s，重叠后一步 ≈ 1090 s；比共置 1500 s 快 1.38×
+   colocate_async 同样吞长尾，等卡数下差不多快（verl 官方 35B-A3B 三种模式对比：1.55× 对 1.62×）；这里选分离，图的是两侧并行配置独立、可分开扩容
    若 L̄ 涨到 12 K（f → 45%）：共置 ~2100 s，异步 ~1500 s（吞吐部分涨、长尾仍被吞）→ 1.4×，配比往 rollout 侧再挪
 3  训练侧（52 卡按节点凑整取 48 = 6 节点；于是 80 : 48，T_gen(80) ≈ 1040 s、T_train(48) ≈ 1170 s，一步 ≈ 1170 s——凑整让训练侧成了瓶颈，这是可以接受的取舍）
    16N = 525 GB → 每卡 11 GB，不需要 offload；FSDP2 即可（32B dense 不需要 TP / PP）；激活：8 K 序列 + 重计算，每卡放得下
-   use_dynamic_bsz=True，ppo_max_token_len_per_gpu = 16 K–24 K（按显存试）；ppo_mini_batch_size = 128 → 4 个 mini-batch / 步
+   use_dynamic_bsz、use_remove_padding、use_fused_kernels 默认都开，不用改；ppo_max_token_len_per_gpu = 16 K–24 K（按显存试）；ppo_mini_batch_size = 128 → 4 个 mini-batch / 步
    ref：param_offload=True（只前向用；fp32 的 4N = 131 GB，每卡 2.7 GB，前向时逐层 H2D，约 0.1 s）
 4  推理侧（80 卡 = 10 节点）
-   TP = 2（33 GB 权重每卡，KV 池 78 GB）→ 40 实例；gpu_memory_utilization = 0.9（独占）；max_num_seqs = 128；bf16（FP8 可把 KV 池提到 110 GB、c 到 85，值得试）
+   TP = 2（33 GB 权重每卡，KV 池 78 GB）→ 40 实例；gpu_memory_utilization = 0.9（独占）；max_num_seqs = 128；bf16（FP8 可把 KV 池提到 110 GB、c 到 85，值得试：rollout.quantization.linear=FP8_BLOCK，由训练器导出时量化；开之前按第七章的 greedy 对比验一遍）
    cudagraph_capture_sizes 默认（独占不用省）；enable_chunked_prefill 开
 5  同步
    nccl 后端（固定集群），bucket 用默认 2048 MB（双缓冲占 4 GB / 卡）；FSDP 训练侧按 fp32 发，131 GB 全量跨机 ~15 s（verl 在 32B 上实测 14–18 s）；若 T_sync / (k T_mb) 太大再上 delta_sharded（需换 SGLang）
 6  异步
-   T_mb ≈ 1170 / 4 ≈ 290 s；parameter_sync_step = 2 → 同步间隔 580 s，rollout 空转 15 / 595 ≈ 2.5%
+   T_mb ≈ 1170 / 4 ≈ 290 s；parameter_sync_step = 2（verl 要求 data.train_batch_size = 2 × ppo_mini_batch_size，即 256）→ 同步间隔 580 s，rollout 空转 15 / 595 ≈ 2.5%
    max_off_policy_threshold = 4，策略 wait（保长回答）；num_warmup_batches = 1；gen_batch_size 不设（异步下固定为 1）
    rollout_correction：bypass_mode = false（decoupled，3 份 logprob）；rollout_is = token，threshold 2.0；开 rollout_probs_diff 监控
 预期全步 MFU：29 EFLOP / (128 × 989e12 × 1170) ≈ 20%
@@ -174,9 +177,9 @@ DeepSeek-V3 规格，$$B = 512$$、$$G = 16$$、$$P = 1\text{K}$$、$$\bar L = 8
 **这是容量估算，不是跑过 512 张 H100 的配置。** 用它演示配比怎样撞上显存约束。源码能确定分组规则和 KV 的存储口径，不能替这组硬件给出吞吐、KV 池或同步耗时。本例的假设：
 
 - 本例的 K 按 1000、GB 按 $$10^9$$ B 算。推理 PP = 1，prefill / decode context parallel 都取 1；FP8 指权重量化，MLA KV 仍按 BF16 算，不启用 MTP。模型尺寸取 [DeepSeek-V3 的固定配置](https://huggingface.co/deepseek-ai/DeepSeek-V3/blob/e815299b0bcbac849fa540c768ef21845365c9eb/config.json)。
-- **32 卡是一个引擎组，不是 TP 再乘一个独立的 EP 维度**：TP = 8、组内 DP = 4，开启 EP 后专家跨这 32 卡分片，EP = 32；组内有 4 个处理不同请求的 DP 副本。verl v0.9.0 的 [`RolloutConfig.__post_init__`](https://github.com/volcengine/verl/blob/v0.9.0/verl/workers/config/rollout.py) 会校验 `expert_parallel_size = tensor_model_parallel_size × data_parallel_size`，[`RolloutReplica`](https://github.com/volcengine/verl/blob/v0.9.0/verl/workers/rollout/replica.py) 的组规模是 TP × DP × PP。vLLM v0.27.1 的 [`FusedMoEParallelConfig`](https://github.com/vllm-project/vllm/blob/v0.27.1/vllm/model_executor/layers/fused_moe/config.py) 也按 TP / DP 形成专家组，不支持把这里写成 TP = 8、EP = 4。
-- **45 GB KV 池是给每个 rank 留的预算，不是实测值**：先按 `gpu_memory_utilization = 0.9`，名义 80 GB 卡留 72 GB；再用 `671 / 32 ≈ 21 GB` 的理想权重均摊和约 6 GB 其余开销，暂记 `72 − 21 − 6 ≈ 45 GB`。这忽略了非专家权重在 DP 间的复制、未量化参数、scale 和运行时峰值，21 GB 也不等于真实的每卡权重占用。最终必须用 vLLM [`GPUWorker.determine_available_memory`](https://github.com/vllm-project/vllm/blob/v0.27.1/vllm/v1/worker/gpu_worker.py) 的 profiling 结果重算。
-- **这里的 c 按组内的一个 DP 请求副本计，不是整个 32 卡组的并发**。61 层 MLA 的 BF16 KV 原始载荷为 `61 × (512 + 64) × 2 = 70,272 B/token/rank`；平均在飞上下文假设为 `P + L̄/2 = 5 K`，每条约 `0.351 GB/rank`。所以 `c = floor(45 / 0.35136) = 128`，粗略记作 130。vLLM 的 [`ModelConfig.get_num_kv_heads`](https://github.com/vllm-project/vllm/blob/v0.27.1/vllm/config/model.py) 在 MLA 下每 rank 返回 1，[`MLAAttentionSpec.real_page_size_bytes`](https://github.com/vllm-project/vllm/blob/v0.27.1/vllm/v1/kv_cache_interface.py) 按压缩 latent 和 RoPE 部分计字节；这里不能再把 KV 除以 TP 或 EP。该平均上下文假设没有计入 block 取整、长尾和调度限制，也不是承诺能一直维持 128 条在飞序列。
+- **32 卡是一个引擎组，不是 TP 再乘一个独立的 EP 维度**：TP = 8、组内 DP = 4，开启 EP 后专家跨这 32 卡分片，EP = 32；组内有 4 个处理不同请求的 DP 副本。verl v0.10.0 的 [`RolloutConfig.__post_init__`](https://github.com/volcengine/verl/blob/v0.10.0/verl/workers/config/rollout.py) 会校验 `expert_parallel_size = tensor_model_parallel_size × data_parallel_size`，[`RolloutReplica`](https://github.com/volcengine/verl/blob/v0.10.0/verl/workers/rollout/replica.py) 的组规模是 TP × DP × PP。vLLM v0.35.0 的 [`FusedMoEParallelConfig`](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/model_executor/layers/fused_moe/config.py) 也按 TP / DP 形成专家组，不支持把这里写成 TP = 8、EP = 4。
+- **45 GB KV 池是给每个 rank 留的预算，不是实测值**：先按 `gpu_memory_utilization = 0.9`，名义 80 GB 卡留 72 GB；再用 `671 / 32 ≈ 21 GB` 的理想权重均摊和约 6 GB 其余开销，暂记 `72 − 21 − 6 ≈ 45 GB`。这忽略了非专家权重在 DP 间的复制、未量化参数、scale 和运行时峰值，21 GB 也不等于真实的每卡权重占用。最终要用启动后的实际块数重算：vLLM 默认先预留地址空间，预热并捕获 CUDA graph 之后才按实测剩余显存定下 KV 池大小（[`GPUWorker`](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/v1/worker/gpu_worker.py)），`gpu_memory_utilization` 只是上限；启动时显存被别的进程占了一块，也不报错，只是 KV 池变小、c 变低。
+- **这里的 c 按组内的一个 DP 请求副本计，不是整个 32 卡组的并发**。61 层 MLA 的 BF16 KV 原始载荷为 `61 × (512 + 64) × 2 = 70,272 B/token/rank`；平均在飞上下文假设为 `P + L̄/2 = 5 K`，每条约 `0.351 GB/rank`。所以 `c = floor(45 / 0.35136) = 128`，粗略记作 130。vLLM 的 [`ModelConfig.get_num_kv_heads`](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/config/model.py) 在 MLA 下每 rank 返回 1，[`MLAAttentionSpec.real_page_size_bytes`](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/v1/kv_cache_interface.py) 按压缩 latent 和 RoPE 部分计字节；这里不能再把 KV 除以 TP 或 EP。该平均上下文假设没有计入 block 取整、长尾和调度限制，也不是承诺能一直维持 128 条在飞序列。
 - `16N` 是训练状态的粗算口径：BF16 参数与梯度、FP32 主权重及两份 Adam 状态各占 2、2、4、8 B/参数，暂按理想分片均摊。实际还有复制、激活、通信缓冲和量化副本；**FP8 计算不等于 FP8 优化器状态**。以下卡数只是待 profiling 的候选，不能据此保证放得下。
 
 ```text title="算例二：671B MoE，512 × H100（估算 / 示例口径）"
@@ -202,7 +205,7 @@ DeepSeek-V3 规格，$$B = 512$$、$$G = 16$$、$$P = 1\text{K}$$、$$\bar L = 8
    256 卡 = 8 个 32 卡引擎组 = 32 个 DP 请求副本；同一 KV 预算下约 32 × 128 = 4096 并发、约 2 波，仅是容量账
    FP8 权重、BF16 MLA KV；检查 EP 负载均衡与调度上限，再用实测 KV 池和上下文分布回填 c
 5  同步（未实测的带宽模型）
-   Megatron → vLLM FP8：先核量化 scheme、scale 和布局映射；delta_sharded 在该组合不适用，nccl / nixl 路径也需端到端验证
+   Megatron → vLLM FP8：先核量化 scheme、scale 和布局映射；FP8 由训练器导出时量化（rollout.quantization）；delta_sharded 只接 SGLang，sharded_nixl 遇到量化配置启动时就报错，剩下 nccl / nixl，需端到端验证
    假设只传一份 671 GB 权重、聚合有效带宽 8.4–11.2 GB/s → 纯传输约 60–80 s；不含量化、重排、扇出与装载
    用实测 T_sync / (k × T_mb) 决定是否需要重叠与增大 k，不能把 60–80 s 当成这组配置的同步保证
 6  异步（只列待试起点，不宣称已验证）
@@ -210,7 +213,7 @@ DeepSeek-V3 规格，$$B = 512$$、$$G = 16$$、$$P = 1\text{K}$$、$$\bar L = 8
    decoupled 路径；router replay 或 MIS 按路由翻转与后端支持另选
 ```
 
-训练分组口径见 Megatron-Core [core_v0.18.0 的 `initialize_model_parallel`](https://github.com/NVIDIA/Megatron-LM/blob/core_v0.18.0/megatron/core/parallel_state.py)：普通 DP 和专家 EDP 是两套计数，EP 不能在普通 DP 之外再乘一次。verl v0.9.0 的 [`_check_dcp_unsupported_features`](https://github.com/volcengine/verl/blob/v0.9.0/verl/workers/engine/megatron/transformer_impl.py) 明确拒绝 dynamic CP 与 FP8 训练同时启用；[delta sync 的当前支持范围](https://github.com/volcengine/verl/blob/v0.9.0/docs/advance/delta_weight_sync.md) 也不包含 Megatron → vLLM FP8。
+训练分组口径见 Megatron-Core [core_v0.21.0 的 `initialize_model_parallel`](https://github.com/NVIDIA/Megatron-LM/blob/core_v0.21.0/megatron/core/parallel_state.py)：普通 DP 和专家 EDP 是两套计数，EP 不能在普通 DP 之外再乘一次。verl v0.10.0 的 [`_check_dcp_unsupported_features`](https://github.com/volcengine/verl/blob/v0.10.0/verl/workers/engine/megatron/transformer_impl.py) 明确拒绝 dynamic CP 与 FP8 训练同时启用；[delta sync 的当前支持范围](https://github.com/volcengine/verl/blob/v0.10.0/docs/advance/delta_weight_sync.md) 不包含 Megatron → vLLM FP8，[sharded_nixl](https://github.com/volcengine/verl/blob/v0.10.0/docs/advance/sharded_nixl_weight_sync.md) 也不接量化后的 rollout。
 
 **按时间分卡之后，还得用每卡实际显存校验**：384 : 128 的初分在训练卡上放不下。但 256 : 256 只是下一个候选，不是从 `16N / 256` 就能证明可运行的答案。
 
@@ -303,8 +306,8 @@ Table: 8B 推理场景的 MFU 损失分解
 | 训练状态（16N） | 训练器 | 存（引擎的 save_checkpoint） | — |
 | dataloader 位置 | driver | 存 | 重复 / 跳过 prompt |
 | RNG（采样种子、DP 的 shuffle） | driver / worker | 存 | 不可复现（第六章） |
-| 样本缓冲里已完成未训练的样本 | TransferQueue | verl 不存 | 丢弃：那些 rollout 白算（异步下可能是几千条） |
-| 在飞的 prompt（pending / running） | TransferQueue 标签 + 推理引擎 | verl 存标签、恢复时重发 | 重发 = 用新权重重生成 → 这些样本 staleness 归零，reward 曲线出现断点 |
+| 样本缓冲里已完成未训练的样本 | TransferQueue | verl 的异步模式存（`global_step_<N>/transfer_queue`）；sync 模式没有遗留 | 丢弃：那些 rollout 白算（异步下可能是几千条） |
+| 在飞的 prompt（pending / running） | TransferQueue 标签 + 推理引擎 | verl 的异步模式存 prompt 与标签、恢复时重发 | 这些 prompt 已从 dataloader 取出，不存就永远跳过；重发 = 用恢复后的权重从头生成，这些样本 staleness 归零 |
 | 推理引擎里正在生成的请求 | vLLM 调度器 | 不存 | 同上 |
 | 各实例的权重版本 | server | 随重启重同步 | — |
 | 策略版本（每条样本的 `min_global_steps` / `max_global_steps`） | 样本元数据 | 随样本 | — |
@@ -312,7 +315,7 @@ Table: 8B 推理场景的 MFU 损失分解
 
 Table: 训练状态之外
 
-verl 的做法（`_save_checkpoint` / `_load_checkpoint` / `_reissue_inflight_prompts`）是**存训练状态与元数据、丢缓冲内容、重发在飞**——简单、正确、代价是重启后几步的样本分布与重启前不连续（全部 fresh、staleness 为 0、且是新权重的样本）。看 reward 曲线时要知道断点在哪。存缓冲内容（已完成的样本几 GB）是可以做的优化，但要连样本的版本标签一起存，恢复后它们的 staleness 按新的 `global_steps` 算——会比阈值大、被 drop——所以"存了也用不上"，除非策略是 wait。
+verl 的做法（`_save_checkpoint` / `_load_checkpoint` / `_reissue_inflight_prompts`）是**存训练状态、dataloader 位置和整个 TransferQueue，恢复时保留已完成的样本、重发在飞的 prompt**（两种异步模式都这样；sync 模式每步的样本当步用完，不存缓冲）。已完成的样本连版本标签一起回来，恢复后的 `global_steps` 就是存盘时那个值，staleness 照旧，不会因为重启多丢样本。不连续的只剩在飞的那部分：已经生成一半的回答作废，从头用恢复后的权重再生成，staleness 归零。在飞的里面长回答居多，所以重启后几步的样本长度和 staleness 分布仍会偏一下，看 reward 曲线时要知道断点在哪。
 
 ### 2. 频率与代价
 
@@ -324,14 +327,14 @@ verl 的做法（`_save_checkpoint` / `_load_checkpoint` / `_reissue_inflight_pr
 
 Table: 频率与代价
 
-大模型的 checkpoint 要**异步**（先拷到 CPU pinned 内存、后台写盘，训练继续）——verl 的 checkpoint 管理器（YAML 配置）支持；`save_lora_only` 让 LoRA 训练只存 adapter。异步保存与[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)的 offload、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的 decoupled 快照三者都要 pinned 内存，要一起算。
+大模型的 checkpoint 要**异步**（先拷到 CPU pinned 内存、后台写盘，训练继续）——verl 的开关是 `actor.checkpoint.async_save`，默认关、目前只对 Megatron 有效；`save_lora_only` 让 LoRA 训练只存 adapter。异步保存与[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)的 offload、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的 decoupled 快照三者都要 pinned 内存，要一起算。
 
 ### 3. 恢复语义
 
 | 模式 | 恢复语义 |
 |---|---|
 | sync 模式 | 恢复 = 训练状态 + dataloader 位置 → 下一步重新 rollout 整批；无遗留 |
-| colocate_async | 恢复 → _reissue_inflight_prompts 重发 pending / running；缓冲里 finished 的保留（若 TransferQueue 存活） |
+| colocate_async | 恢复 → 从 checkpoint 载入 TransferQueue，finished 的原样保留；_reissue_inflight_prompts 重发 pending / running，它们已有的部分轨迹清掉 |
 | separate_async | 同上 + standalone 实例重新拉起、首次全量同步（on_init_end 的两个 update_weights） |
 | Agent | 同上 + 沙箱：在飞轨迹的容器已回收，重发从头开始；tool.release 要在 abort 路径上也被调（否则泄漏，第九章） |
 
@@ -348,9 +351,9 @@ Table: 四种模式的恢复语义
 | 来源 | 在哪 | 消除办法 | 代价 |
 |---|---|---|---|
 | 采样 | 推理引擎 | 固定 seed（每实例 replica_rank + seed） | 无 |
-| batch 组成 / 完成顺序 | TransferQueue 按完成顺序收 | 按提交顺序收（v0 的 asyncio.gather）；v1 按完成顺序收，做不到 | verl 的 full_determinism 要求 use_v1=false |
+| batch 组成 / 完成顺序 | TransferQueue 按完成顺序收 | verl 的 trainer 只按完成顺序收，消不掉；回放存下来的轨迹可以绕开 | 回放时不再生成，只能查训练侧 |
 | kernel 非确定性（atomics、split-K、reduce 顺序） | 训练器 + 推理引擎 | torch.use_deterministic_algorithms；确定性的 attention / GEMM 选择 | 训练慢 10–30% |
-| batch 不变性（同一序列在不同 batch 里算出不同 logits） | 推理引擎 | vLLM 的 batch-invariant kernel（0.27 覆盖主流模型）；不覆盖的模型 max_num_seqs=1 | 后者吞吐掉一个量级 |
+| batch 不变性（同一序列在不同 batch 里算出不同 logits） | 推理引擎 | vLLM 的 batch-invariant kernel（官方文档列了验证过的模型，仍标 beta）；不覆盖的模型 max_num_seqs=1 | 后者吞吐掉一个量级 |
 | MoE 路由的并列翻转 | 两侧 | 确定性 top-k + 上面两项 | — |
 | 沙箱 / 环境 | 环境 | 固定测试顺序、禁网络、固定时钟 | 取决于环境 |
 | Python 的 dict / set 顺序、多协程调度 | agent loop | 固定种子、有序数据结构 | — |
@@ -359,27 +362,39 @@ Table: 随机性的来源
 
 > [!NOTE] Java 经验参照：固定种子不够
 >
-> 「想复现就把随机种子固定住」——这条经验在 Java 里基本够用：种子定了、并发关了，两次运行给出同一个结果。这里不够，上面那张表里固定种子只消掉了第一行。剩下的随机性来自两处 Java 没有的地方：一是 GPU kernel 的浮点归约顺序（atomics、split-K）本身不保证可重复，二是**同一条序列在不同 batch 里会算出不同的 logits**——于是「两次运行一致」要连 batch 的组成都固定下来，而 RL 的 batch 组成取决于哪些轨迹先写完。所以确定性在这里不是一个开关，而是一笔要付吞吐的交易（训练慢 10–30%，`full_determinism` 还要求 `use_v1=false`）。
+> 「想复现就把随机种子固定住」——这条经验在 Java 里基本够用：种子定了、并发关了，两次运行给出同一个结果。这里不够，上面那张表里固定种子只消掉了第一行。剩下的随机性来自两处 Java 没有的地方：一是 GPU kernel 的浮点归约顺序（atomics、split-K）本身不保证可重复，二是**同一条序列在不同 batch 里会算出不同的 logits**——于是「两次运行一致」要连 batch 的组成都固定下来，而 RL 的 batch 组成取决于哪些轨迹先写完。所以确定性在这里不是一个开关，而是一笔要付吞吐的交易（训练慢 10–30%），而且「哪些轨迹先写完」这一项付了吞吐也固定不住，只能把轨迹存下来回放。
 
 ### 3. verl 的 `full_determinism`
 
-`docs/advance/determinism.md`：
+verl 把确定性拆成几个引擎级开关，每个只管自己那一段：
 
-```yaml title="verl 的 full_determinism 配置"
-actor_rollout_ref.rollout.full_determinism: true    # 推理侧：确定性采样 + batch-invariant；seed 每实例 replica_rank + 42
+```yaml title="verl 的确定性配置"
+actor_rollout_ref.rollout.full_determinism: true    # 推理侧：每个请求固定 seed（replica_rank + seed）+ batch-invariant kernel
 actor_rollout_ref.rollout.seed: 42
-actor_rollout_ref.actor.fsdp_config.full_determinism: true    # 训练侧：确定性算法（Megatron 用 megatron_config.full_determinism）
+actor_rollout_ref.actor.fsdp_config.full_determinism: true    # 训练侧：确定性算法；FSDP / VeOmni / TorchTitan / AutoModel 引擎有，Megatron 引擎没接
 actor_rollout_ref.ref.fsdp_config.full_determinism: true
 reward.reward_model.rollout.full_determinism: true   # 生成式 RM 同理
-trainer.use_v1: false     # 必须：v1 按完成顺序收样本，跨运行不一致
 # 模型不在 vLLM batch-invariance 覆盖内时：actor_rollout_ref.rollout.max_num_seqs: 1
 ```
 
-结果是**两次运行 reward 曲线 bitwise 对齐**（0.9 release note："Full determinism for vLLM rollout and reward-model inference"）。代价：v0 trainer（没有 v1 的异步与 TransferQueue）、确定性 kernel 的吞吐损失、不被覆盖的模型要串行推理。所以它是**调试与回归测试的模式**，不是生产模式：改了代码后用小配置对比两条曲线是否 bitwise 相同——相同则改动无副作用，这比任何 review 都可靠。具体步骤见[第七章第 3 节](#3-小配置确定性回归)。
+**全开也不等于两次训练的 reward 曲线 bitwise 相同。**这些开关保证的是同一个请求采出同样的 token、同一个 batch 算出同样的梯度；而 trainer 从 TransferQueue 里按完成顺序取样本，哪几条先写完取决于每个请求的延迟，两次运行不一样，batch 的组成就不一样。`docs/advance/determinism.md` 写明：现在的 trainer 不保证端到端可复现，一定要整条曲线对齐，只能退回 verl v0.9.1 和它的旧 trainer。
+
+绕开的办法是把样本固定住。`skip.rollout_tq` 把某几步取到的轨迹存盘，再跑时直接注入 TransferQueue，不再生成：
+
+```yaml title="缓存并回放前 3 步的轨迹"
+skip.rollout_tq.enable: true
+skip.rollout_tq.dump_dir: /shared/rollout_cache
+skip.rollout_tq.steps: [1, 2, 3]
+skip.rollout_tq.action: cache     # 有这一步的缓存就回放，没有就正常生成并存下来
+```
+
+于是整条链拆成两半各自验证：生成那一半，用固定 prompt 单独比 token；训练那一半，回放同一批轨迹，比 `pg_loss`、`grad_norm`。代价是确定性 kernel 的吞吐损失、不被覆盖的模型要串行推理。所以它是**调试与回归测试的模式**，不是生产模式。具体步骤见[第七章第 3 节](#3-小配置确定性回归)。
+
+**训推之间的对齐**是另一个开关：`actor.fsdp_config.batch_invariant: true` 让 actor 的前向用上 vLLM 那套 batch-invariant kernel，logprob 也按 vLLM 采样器的公式算（fp32 的 logits 除以温度，再做 fp32 的 `log_softmax`）。它的目标是训推 logprob 逐位相同，用 `training/rollout_logprobs_mismatch_count`（逐 token logprob 不相等的个数）检查。限制有三条：只支持 FSDP；要关掉 `use_fused_kernels`（默认是开的，不关会直接报错）；attention、归一化、MoE 这些算子还得按模型另外对齐，开了这个开关不等于计数归零。
 
 ### 4. 部分确定性
 
-生产上退一步也有价值：固定采样种子 + 确定性训练算法（不管完成顺序）不能 bitwise 对齐，但能让两次运行的差异缩到"只来自 batch 组成"——足以区分"配置的作用"与"运气"的大部分情形。`rollout_probs_diff` 在确定性开启时应只剩纯精度差（它是概率差，不超过逐 token logprob 差的 $$10^{-3}$$ 量级），它同时是训推不一致的基线（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)；怎么测、怎么存见[第七章第 2 节](#2-训推一致性基线)）。
+生产上不回放轨迹，只开固定采样种子 + 确定性训练算法也有价值：不能 bitwise 对齐，但能让两次运行的差异缩到"只来自 batch 组成"——足以区分"配置的作用"与"运气"的大部分情形。`rollout_probs_diff` 在确定性开启时应只剩纯精度差（它是概率差，不超过逐 token logprob 差的 $$10^{-3}$$ 量级），它同时是训推不一致的基线（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)；怎么测、怎么存见[第七章第 2 节](#2-训推一致性基线)）。
 
 ## 七、开训前的冒烟检查
 
@@ -391,7 +406,7 @@ trainer.use_v1: false     # 必须：v1 按完成顺序收样本，跨运行不�
 flowchart TB
     W["<b>① 权重同步校验（第 1 节）</b><br/>• 参数名全覆盖、字节数对账<br/>• 第 0 步逐参数与快照比、固定 prompt greedy 对比"]
     B["<b>② 训推一致性基线（第 2 节）</b><br/>• 同步形态跑几步，记下 rollout_probs_diff"]
-    D["<b>③ 小配置确定性回归（第 3 节）</b><br/>• full_determinism 跑两次，曲线 bitwise 相同"]
+    D["<b>③ 小配置确定性回归（第 3 节）</b><br/>• 回放同一批轨迹，训练侧指标逐步对齐"]
     R["<b>④ 恢复演练（第 4 节）</b><br/>• 杀实例、杀训练 rank、从 checkpoint 恢复"]
     A["<b>⑤ 告警演练（第 5 节）</b><br/>• 人为造出某源 reward 全零、某实例版本落后"]
     GO["<b>开训</b>"]
@@ -409,39 +424,42 @@ flowchart TB
 
 ### 1. 权重同步校验
 
-同步日志里的「成功」只说明字节传完了，不说明名字映射覆盖了全部参数。漏掉的参数在推理侧保持原值，不报错，输出却是错的（第九章故障④）。[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html#2-权重之外的权重)列过最常漏的几样：量化 scale、MTP 草稿头、tied embedding、named_buffers。校验分三层，从便宜到贵：
+同步日志里的「成功」只说明字节传完了，不说明名字映射覆盖了全部参数。漏掉的参数在推理侧保持原值，不报错，输出却是错的（第九章故障④）。[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html#2-权重之外的权重)列过最常漏的几样：量化 scale、MTP 草稿头、tied embedding。校验分三层，从便宜到贵：
 
-**1、名字与字节数对账。**推理侧在 `load_weights` 里记下收到的每个参数名，和推理模型自己的 `named_parameters()` 比，差集就是映射漏掉的；收到的总字节数与桶数，和「推理侧全部参数的元素数 × 每元素字节」比。verl delta 同步里每个 flush 带的校验和（`verl/checkpoint_engine/delta_sync/encode.py` 的 `checksum`）是另一回事：发送端和接收端对同一块字节各算一次，查的是传输中损坏，查不出映射漏了谁。
+**1、名字与字节数对账。**推理侧在 `load_weights` 里记下收到的每个参数名，和推理模型自己的 `named_parameters()` 比，差集就是映射漏掉的；收到的总字节数与桶数，和「推理侧全部参数的元素数 × 每元素字节」比。verl delta 同步里每个 flush 带的校验和（`verl/checkpoint_engine/delta_sync/encode.py` 的 `checksum`）是另一回事：发送端和接收端对同一块字节各算一次，查的是传输中损坏，查不出映射漏了谁；`sharded_nixl` 给每个切片带的哈希也是这个用途。
 
-**2、第 0 步逐参数与快照比。**开训时训练器的权重和推理引擎从磁盘加载的是同一份 checkpoint，这给了一个已知的正确答案。slime v0.3.0 的 `--check-weight-update-equal` 就是这么做的：推理引擎加载完先存快照，再把参数改掉（`reset_tensors`），训练器做一次同步，最后逐个参数与快照比（`slime/ray/placement_group.py`、`train.py`）。漏掉的参数同步后还是改掉的值，一比就出来：
+**2、第 0 步逐参数与快照比。**开训时训练器的权重和推理引擎从磁盘加载的是同一份 checkpoint，这给了一个已知的正确答案。slime v0.4.0 的 `--check-weight-update-equal` 就是这么做的：推理引擎加载完先存快照，再把参数改掉（`reset_tensors`），训练器做一次同步，最后逐个参数与快照比（`slime/ray/placement_group.py`、`train.py`）。漏掉的参数同步后还是改掉的值，一比就出来：
 
 ![开训前的权重同步比对：快照、改掉、同步、与快照比（示意）](/img/in-post/rl-config-weight-sync-check.svg)
 
 **说明**：
 
 - 只能在第 0 步做：第 1 步之后训练器的权重变了，没有现成的正确答案可比。
-- verl v0.9.0 没有内置这一步，要自己在 rollout server 里加一个快照与比对的调用；做法与 slime 相同。
+- verl v0.10.0 没有内置这一步，要自己在 rollout server 里加一个快照与比对的调用；做法与 slime 相同。
 - 改掉的值要和原值明显不同（清零或随机），否则漏掉的参数碰巧还是原值，比对看不出来。
 
-**3、固定 prompt 的 greedy 对比。**前两层查的是参数，这一层查行为：同步后让推理引擎对一组固定 prompt 做 greedy 生成，再把生成的序列送进训练器做一次前向，逐位置比训练器的 argmax 和推理侧选的 token。bf16 下两边的 logits 有精度差，个别位置不一致是正常的；大面积不一致、或输出乱码，就是第九章故障④那类静默错误（sleep / wake 后的 scale、buffer 没恢复）。这一层要在每次改动同步路径（换引擎版本、开 FP8、开 sleep level 2）后重做。
+**3、固定 prompt 的 greedy 对比。**前两层查的是参数，这一层查行为：同步后让推理引擎对一组固定 prompt 做 greedy 生成，再把生成的序列送进训练器做一次前向，逐位置比训练器的 argmax 和推理侧选的 token。bf16 下两边的 logits 有精度差，个别位置不一致是正常的；大面积不一致、或输出乱码，就是第九章故障④那类静默错误（有参数在 sleep level 2 之后没被重写）。这一层要在每次改动同步路径（换引擎版本、开 FP8、开 sleep level 2）后重做。
 
 ### 2. 训推一致性基线
 
-`training/rollout_probs_diff_{mean, max, std}` 是推理侧采样时的逐 token 概率和训练器重算的概率之差的绝对值（`verl/utils/debug/metrics.py` 的 `calculate_debug_metrics`，要求 rollout 返回 logprob，`calculate_log_probs: True`）。它不为零：同一个 token，推理引擎和训练器的 kernel、batch 组成都不同。所以单看一个值说明不了什么，要有基线：
+`training/rollout_probs_diff_{mean, max, std}` 是推理侧采样时的逐 token 概率和训练器重算的概率之差的绝对值（`verl/utils/debug/metrics.py` 的 `calculate_debug_metrics`，要求 rollout 返回 logprob，即 `calculate_log_probs: True`，默认就是）。同一个函数还给出原始 logprob 的差 `training/rollout_logprobs_diff_{mean, max}` 和不相等的个数 `training/rollout_logprobs_mismatch_count`：概率差会盖住低概率 token 上的偏差，logprob 差不会。它不为零：同一个 token，推理引擎和训练器的 kernel、batch 组成都不同。所以单看一个值说明不了什么，要有基线：
 
 1. 用开训的同一套模型、引擎版本、精度（KV dtype、是否 FP8），先在**同步形态**跑几步，没有 staleness 干扰；
-2. 记下每一步的 `rollout_probs_diff_mean` / `max` 和 `rollout_actor_probs_pearson_corr`，连同引擎版本和精度配置一起存档；
+2. 记下每一步的 `rollout_probs_diff_mean` / `max`、`rollout_logprobs_diff_mean` / `max` 和 `rollout_actor_probs_pearson_corr`，连同引擎版本和精度配置一起存档；
 3. 开训后的告警按「相对这条基线的阶跃」设，而不是一个固定阈值（第八章「必采指标」里 off-policy 一组的告警）。
 
 换引擎版本、换精度、开关 batch-invariant kernel，基线都要重测：它刻画的是「这套配置下训推之间的正常差距」。
 
 ### 3. 小配置确定性回归
 
-第六章的 `full_determinism` 是这一项的工具。做法：
+第六章的 `full_determinism` 和 `skip.rollout_tq` 是这一项的工具。做法：
 
-1. 选一个小配置：同架构的小模型、几十条 prompt、十几步，按第六章第 3 节的配置打开 `full_determinism`、`use_v1: false`；
-2. 在改动前的代码上跑两次，逐步比 reward 均值、`pg_loss`、`grad_norm`、`response_length/mean`：必须 bitwise 相同，否则确定性本身没开全（第六章「随机性的来源」表里还有一项没消掉）；
-3. 在改动后的代码上再跑一次，和第 2 步比：相同，说明改动没有改变数值；不同，看第一次出现差异的那一步和那个指标，它指向改动影响到的那一段（生成、打分、`old_log_prob`、更新）。
+1. 选一个小配置：同架构的小模型、几十条 prompt、几步，`trainer_mode: sync`，按第六章第 3 节打开 `full_determinism`；
+2. 在改动前的代码上先跑一次，把这几步的轨迹存下来；再回放两次，逐步比 `pg_loss`、`grad_norm`、`old_log_prob` 相关的指标。两次回放应当相同；不同，说明确定性没开全（第六章「随机性的来源」表里还有一项没消掉），先记下差的量级当噪声线；
+3. 在改动后的代码上再回放一次，和第 2 步比：相同，说明改动没有改变训练侧的数值；超出噪声线，看第一次出现差异的那一步和那个指标，它指向改动影响到的那一段（`old_log_prob`、advantage、更新）；
+4. 改动碰到了生成或打分，回放查不出来，要单独比：同一组固定 prompt、同一份权重，改动前后各生成一次，token 逐个相同。
+
+验证集的生成不走回放，比较时关掉或不看。
 
 改动本来就该改数值（换 loss、换 advantage 估计）时，这一项只用来确认「差异从预期的那一段开始」。
 
@@ -453,7 +471,7 @@ flowchart TB
 |---|---|---|
 | 杀一个 rollout 实例 | 删掉一个推理 server 的 Pod 或进程 | 作业是整体失败重启，还是该实例被重新拉起；拉起后是否先做首次全量同步、版本号追上，它上面的在飞 prompt 是否被重发 |
 | 杀一个训练 rank | 杀掉一个训练 worker 进程 | 其余 rank 卡在 collective 上，要多久（`nccl_timeout`）才变成报错；作业是否按 `resume_mode: auto` 从最近的 checkpoint 接上 |
-| 从 checkpoint 恢复 | 停掉作业再启动 | `global_steps` 接着上次；dataloader 不重复、不跳过 prompt；在飞的 prompt 被重发；reward 曲线在恢复点出现第九章故障⑩那样的断点（staleness 归零） |
+| 从 checkpoint 恢复 | 停掉作业再启动 | `global_steps` 接着上次；dataloader 不重复、不跳过 prompt；异步模式下日志里恢复的 prompt 组数与存盘时相符、在飞的 prompt 被重发；reward 与 staleness 在恢复点的波动像第九章故障⑩那样只有几步 |
 
 Table: 开训前的三个恢复演练
 
@@ -480,7 +498,7 @@ Table: 开训前的三个恢复演练
 | 第 0 步与快照比 | 开训时 | 所有参数与快照相等 | ④ 静默错误 |
 | 固定 prompt greedy 对比 | 改同步路径、换精度或 sleep 级别后 | 只有零星位置不一致 | ④ 静默错误、⑤ 训推差异 |
 | 训推一致性基线 | 换引擎版本或精度后 | 基线已存档，告警按它设 | ⑤ 训推差异 |
-| 确定性回归 | 每次改训练代码 | 改动前两次运行 bitwise 相同，改动后的差异从预期的那一段开始 | 改动引入的数值变化 |
+| 确定性回归 | 每次改训练代码 | 改动前两次回放相同（或差在噪声线内），改动后的差异从预期的那一段开始 | 改动引入的数值变化 |
 | 恢复演练 | 新部署、改容错配置后 | 三个演练都按预期恢复，断点已标注 | ⑨ 版本漂移、⑩ 恢复断点 |
 | 告警演练 | 新部署、改面板或告警后 | 两种故障都触发告警，记下送达时间 | ⑨ 版本漂移、⑪ 某源 reward 全零 |
 
@@ -502,20 +520,20 @@ Table: 开训验收清单
   - 每次同步中断的请求数与已生成 token 数（自加）
   - → 告警：任一实例版本落后 ≥ 1；同步耗时 > 步时间 10%
 - **[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) · 形态与配比**
-  - trainer/idle_ratio · rollouter/idle_ratio（fully_async 的名字；v1 里用 gen 段等待时间 / 步时间近似）
+  - 训练池等样本的比例 = timing_s/gen ÷ perf/time_per_step（异步模式下 gen 段就是在等缓冲）· rollout 池的空闲 = 每实例在飞请求数低于并发上限的时间占比（自算）
   - 每个 rollout 实例的在飞请求数 · 每实例 token/s
-  - → 告警：一侧 idle > 30% 持续 10 步 → 配比漂了
+  - → 告警：一侧空闲 > 30% 持续 10 步 → 配比漂了
 - **[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) · 显存**
   - 每卡 memory_allocated / reserved 在 "Before resume weights / After update_weights / After resume kv_cache" 三点
-  - vLLM 的 kv_cache_usage_perc · num_preemptions（KV 池不够时的抢占）
+  - vLLM 的 kv_cache_usage_perc · num_preemptions（KV 池不够时的抢占；要先设 `rollout.disable_log_stats=False`，默认不出这些指标）
   - → 告警：reserved − allocated 持续增长（碎片）；preemption > 0
 - **[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) · off-policy**
-  - training/off_policy/evicted_samples · evicted_samples_staleness/{mean, max} · trajectory_staleness/{mean, max} · staleness 直方图（自加）
-  - training/rollout_probs_diff_{mean, max, std}（概率差，范围 0–1）· 逐 token logprob 差（自加）
+  - training/off_policy/evicted_samples · evicted_samples_staleness/{mean, max} · trajectory_staleness/{mean, max} · trajectory_spans/{mean, max}（一条轨迹跨了几版权重）· staleness 直方图（自加）
+  - training/rollout_probs_diff_{mean, max, std}（概率差，范围 0–1）· training/rollout_logprobs_diff_{mean, max}（逐 token logprob 差）· rollout_logprobs_mismatch_count
   - actor/pg_clipfrac · actor/ppo_kl · rollout_correction 的 IS 权重统计与 mask 比例
-  - 被训练样本长度 vs 生成样本长度（自加）· 被淘汰组的长度分布（自加）· DAPO filtered 计数 · failure 组计数
+  - 被训练样本长度 vs 生成样本长度（自加）· 被淘汰组的长度分布（自加）· training/filter_groups/evicted_samples（DAPO 过滤）· training/rollout_failure/evicted_samples（失败组）
   - 随每条轨迹存：每段的生成版本 · 推理侧逐 token logprob · 完成时间 · 进缓冲时间 · 被训练版本 · 淘汰原因（若有）
-  - → 告警：rollout_probs_diff_max 相对同步基线阶跃上升；另记的逐 token logprob 差出现 > 1 的尖峰（MoE 路由翻转）；staleness mean 超阈值一半；clipfrac 比基线翻倍
+  - → 告警：rollout_probs_diff_max 相对同步基线阶跃上升；rollout_logprobs_diff_max 出现 > 1 的尖峰（MoE 路由翻转）；staleness mean 超阈值一半；clipfrac 比基线翻倍
 - **[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) · 环境**
   - 每轮环境耗时分布（p50 / p99）· 轨迹轮数分布 · 沙箱队列深度 · 容器启动时间 · 执行超时率 · 失败率 · 活跃容器数 vs 上限
   - 按数据源分组的 reward（自加，最重要的一个）· reward 为 0 的比例按源
@@ -553,13 +571,13 @@ Table: 要看的十一个数：谁产生、在哪一侧、能不能事后补、�
 
 ### 3. 面板
 
-verl 0.9 的两条现成路径：`trainer.logger` 加 `rl_insight` 并设 `RL_INSIGHT_SERVER_URL`，得到统一的 Grafana 面板（训练指标、RL 状态轨迹、rollout / TransferQueue 子系统指标）；或者按 `docs/advance/grafana_prometheus.md` 自己接 Prometheus——vLLM 与 SGLang 本来就暴露 Prometheus 指标（`/metrics`），加上 verl 的训练指标与沙箱平台的指标，三个来源进一个面板。**面板的组织按[第十章](#十reward-变平台的十分钟排查)的四个信号**：一屏能同时看到 reward 按源、每实例版本、probs_diff、staleness + 长度 + 同步耗时——那十分钟就是看这一屏。
+verl 有两条现成路径：`trainer.logger` 加 `rl_insight` 并设 `RL_INSIGHT_SERVER_URL`，得到统一的 Grafana 面板（训练指标、RL 状态轨迹；再设 `rollout.disable_log_stats=False` 和 `transfer_queue.metrics.enabled=True`，才有推理引擎与 TransferQueue 的指标）；或者按 `docs/advance/grafana_prometheus.md` 自己接 Prometheus——vLLM 与 SGLang 本来就暴露 Prometheus 指标（`/metrics`，同样要先设 `disable_log_stats=False`），加上 verl 的训练指标与沙箱平台的指标，三个来源进一个面板。**面板的组织按[第十章](#十reward-变平台的十分钟排查)的四个信号**：一屏能同时看到 reward 按源、每实例版本、probs_diff、staleness + 长度 + 同步耗时——那十分钟就是看这一屏。
 
 ### 4. 日志与 trace
 
 指标之外，三样东西在排障时不可替代：
 
-- **rollout trace**（`docs/advance/rollout_trace.rst`）：每条轨迹的每一轮——请求、响应、工具调用、耗时——落成可检索的记录（verl 支持 wandb weave / mlflow 一类的 trace 后端）。reward 异常时抽几条看轨迹，比任何聚合指标都快。
+- **rollout trace**（`docs/advance/rollout_trace.rst`）：每条轨迹的每一轮——请求、响应、工具调用、耗时——落成可检索的记录（`rollout.trace.backend` 可选 weave / mlflow / trackio）。reward 异常时抽几条看轨迹，比任何聚合指标都快。
 - **`log_gpu_memory_usage`** 打开（`VERL_LOGGING_LEVEL=DEBUG`）：切换路径上每个点的显存。
 - **Ray timeline**（`ray_kwargs.timeline_json_file`）与 torch profiler（`global_profiler.steps`）：一步的时间线对到函数——[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)的实践建议。
 
@@ -572,17 +590,17 @@ verl 0.9 的两条现成路径：`trainer.logger` 加 `rl_insight` 并设 `RL_IN
 | 故障 | 信号 | 原因 | 排查 / 处理 |
 |---|---|---|---|
 | ① 跨引擎 NCCL hang | 一步卡在 update_weights 或 update_actor<br/>GPU 利用率 100% 但无进展<br/>nccl_timeout（默认 600 s）后报错 | 训练器的进程组、推理引擎的 TP 组、同步用的临时组在同一批卡上<br/>某个 rank 没进入 collective（异常退出、abort 时机不对）<br/>异步下推理引擎正在 decode 时收到广播 | py-spy dump 每个 worker 看卡在哪个 collective<br/>NCCL_DEBUG=INFO<br/>确认 abort_replicas 在 build_process_group 之前<br/>分离形态用 nixl 避免建组 |
-| ② 同步中途 OOM | update_weights 期间 OOM，训练与生成单独都不 OOM | 峰值 = 训练器 fp32 分片 + 推理权重区域 + 2 bucket + 一个完整参数（MoE 专家堆叠几 GB）+ caching allocator 保留段；expandable_segments 没关 | 缩 bucket<br/>确认 aggressive_empty_cache 与 set_expandable_segments(False) 在 resume 之前<br/>layered_summon=True（逐层 gather）<br/>MoE 大张量走 split_weight_chunks |
+| ② 同步中途 OOM | update_weights 期间 OOM，训练与生成单独都不 OOM | 峰值 = 训练器 fp32 分片 + 推理权重区域 + 2 bucket + 一个完整参数（MoE 专家堆叠几 GB）+ caching allocator 保留段；expandable_segments 没关 | 缩 bucket<br/>确认 empty_cache 与 set_expandable_segments(False) 在 resume 之前<br/>layered_summon=True（逐层 gather）<br/>MoE 大张量走 split_weight_chunks |
 | ③ 第 N 步才 OOM | 前几十步正常，回答变长后 OOM | dynamic bsz 的 token 上限没随长度调<br/>KV 池碎片<br/>激活峰值随最长序列涨 | ppo_max_token_len_per_gpu 留余量<br/>L_max 设硬上限<br/>response_length/max 告警 |
-| ④ sleep / wake 后静默错误 | reward 骤降到随机水平但无报错；greedy 输出乱码 | fp8 KV 的 scale 没重置、named_buffers 没恢复、MTP 草稿权重 level 2 后丢失、量化 scale 漏传、tied embedding 只更新一处 | 同步后用固定 prompt greedy 生成与训练器前向 argmax 对比；第 0 步逐参数与快照比（第七章第 1 节） |
+| ④ sleep / wake 后静默错误 | reward 骤降到随机水平但无报错；greedy 输出乱码 | level 2 丢掉了全部模型参数，同步漏写的那几个就是坏的：量化 scale 漏传、MTP 草稿权重没有跟着同步、tied embedding 只更新一处；醒后没重置 prefix cache，命中旧权重算出的 KV | 同步后用固定 prompt greedy 生成与训练器前向 argmax 对比；第 0 步逐参数与快照比（第七章第 1 节） |
 | ⑤ 训推差异 → NaN / reward 崩塌 | rollout_probs_diff_max 尖峰 → 几步后 pg_loss NaN 或 reward 掉到 0 | FP8 推理 + bf16 训练<br/>MoE 路由翻转<br/>采样 logprob 取错（温度前 / 后）<br/>chat template 不一致（Agent） | 开 TIS / MIS<br/>MoE 开 router replay<br/>核对 logprob 定义<br/>token 连续性检查（[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)） |
 | ⑥ 沙箱泄漏 | 活跃容器数单调上升<br/>CPU 集群逐渐耗尽<br/>新轨迹排队 | abort / 超时 / 异常路径没调 tool.release<br/>容器的子进程未回收<br/>镜像层堆积 | release 放 finally<br/>沙箱服务侧按轨迹 id 做租约（TTL）<br/>定期 GC 孤儿容器 |
-| ⑦ Ray 对象存储溢出 / spill | driver 内存涨<br/>日志 "object store is full"<br/>步时间逐渐变长 | v0 路径 DataProto 经 driver<br/>validation 的大 batch<br/>日志里存了整批 generations | 用 v1（TransferQueue）<br/>rollout_data_dir 分步落盘<br/>val batch 分块 |
-| ⑧ 缓冲永远填不满 | gen 段一直等<br/>缓冲深度不涨<br/>无报错 | 某些 prompt 卡在 running（一条 session 死在环境里）→ 组不终态<br/>DAPO 过滤淘汰过多、补发跟不上<br/>agent loop worker 协程数不够 | 轨迹级超时<br/>看 TransferQueue 里 running 状态的年龄<br/>filtered 计数<br/>加 agent.num_workers |
+| ⑦ Ray 对象存储溢出 / spill | driver 内存涨<br/>日志 "object store is full"<br/>步时间逐渐变长 | 自定义代码把整批 DataProto 拉回 driver<br/>validation 的大 batch<br/>日志里存了整批 generations | 样本留在 TransferQueue，driver 只传 key<br/>rollout_data_dir 分步落盘<br/>val batch 分块 |
+| ⑧ 缓冲永远填不满 | gen 段一直等<br/>缓冲深度不涨<br/>无报错 | 某些 prompt 卡在 running（一条 session 死在环境里）→ 组不终态<br/>DAPO 过滤淘汰过多、补发跟不上<br/>agent loop worker 协程数不够 | 轨迹级超时<br/>看 TransferQueue 里 running 状态的年龄<br/>filter_groups/evicted_samples<br/>加 agent.num_workers |
 | ⑨ 实例版本漂移 | 某实例 global_steps 落后；该实例的样本 probs_diff 偏大 | 同步对该实例超时 / 失败但版本号推进了；弹性扩容的新实例没走首次全量同步 | 每实例版本告警；同步失败必须回滚版本号或强制重同步 |
-| ⑩ 重启后 reward 断点 | 恢复后几步 reward 跳变、staleness 归零 | _reissue_inflight_prompts 重发 → 全 fresh 样本；缓冲丢弃 | 预期行为，标注即可；要连续就存缓冲 + 用 wait |
+| ⑩ 重启后 reward 断点 | 恢复后几步 reward 跳变、staleness 下降 | _reissue_inflight_prompts 重发在飞的 prompt → 这部分样本从头用恢复后的权重生成；checkpoint 里没有 transfer_queue 目录时缓冲也是空的，全是 fresh 样本 | 前者是预期行为，标注即可；缓冲为空就查 checkpoint 是不是 sync 模式或旧版本存的 |
 | ⑪ reward 全零（某源） | 按源分组的 reward 某一源掉到 0，其他正常 | 该源的沙箱池 / 验证服务挂了<br/>镜像拉取失败<br/>某工具的 API 配额用尽 | 源级告警；reward 服务返回错误码而不是 0（0 是合法 reward，不能当错误用） |
-| ⑫ DAPO 过滤饥饿 | filtered 计数 / 步单调上升<br/>有效 batch 变小<br/>生成负担涨 | 模型变强、全对率升 | 调过滤阈值<br/>课程（换更难的数据）<br/>把过滤比例做成指标 |
+| ⑫ DAPO 过滤饥饿 | filter_groups/evicted_samples 每步单调上升<br/>有效 batch 变小<br/>生成负担涨 | 模型变强、全对率升 | 调过滤阈值<br/>课程（换更难的数据）<br/>把过滤比例做成指标 |
 | ⑬ 长尾突增 | timing_s/gen 单步翻倍；response_length/max 打满 | 模型学到"越长越好"<br/>某实例慢（网卡 / 降频）<br/>L_max 太大 | clip_ratio 告警<br/>每实例 token/s<br/>部分 rollout |
 | ⑭ 显存碎片累积 | reserved 涨、allocated 不涨；几十步后 OOM | 两个 allocator 交替；expandable_segments 开关时机错 | 步末 empty_cache；核对开关顺序（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)） |
 
@@ -594,7 +612,7 @@ Table: RL 系统特有的故障：信号、原因与排查
 
 ### 2. 排查的一般顺序
 
-- **1**：先看是不是"数据的问题"：reward 按源 · 长度分布 · filtered / failure 计数 —— 它们不需要读代码
+- **1**：先看是不是"数据的问题"：reward 按源 · 长度分布 · DAPO 过滤与失败组的计数 —— 它们不需要读代码
 - **2**：再看是不是"版本的问题"：每实例 global_steps · 同步耗时 / 失败 · probs_diff 的阶跃
 - **3**：再看是不是"异步的问题"：staleness 分布 · clipfrac · 被 drop 的长度
 - **4**：最后才是"实现的问题"：py-spy · NCCL 日志 · 显存日志 · rollout trace 抽样
@@ -609,13 +627,13 @@ staleness、训推不一致、缓冲淘汰三处偏离各自的机制在[《异�
 | 顺序 | 信号 | 判读与处理 |
 |---|---|---|
 | 第一步：不一致有没有变？<br/>与异步无关的基线 | `training/rollout_probs_diff_{mean,max}`<br/>同时检查 `rollout_probs_diff_valid = 1` | 这是概率差，不是 logprob 差。先做同权重对照；若比同步基线高，检查是否同时换了 FP8 / 引擎版本 / MoE 路由。 |
-| ^^ | 序列级 $$\sum\lvert\Delta\log\pi\rvert$$ 的分布（另记） | 看长回答的累计差；MoE 看专家命中一致率。确认同权重下不一致涨了，先统一精度、确定性或开 TIS / MIS，再看异步。 |
+| ^^ | `training/rollout_logprobs_diff_{mean,max}`<br/>序列级 $$\sum\lvert\Delta\log\pi\rvert$$ 的分布（另记） | 看长回答的累计差；MoE 看专家命中一致率。确认同权重下不一致涨了，先统一精度、确定性或开 TIS / MIS，再看异步。 |
 | 第二步：staleness 的分布与偏置 | `trajectory_staleness/{mean,max}`（训练样本）<br/>训练样本的 staleness 直方图（另记）<br/>`evicted_samples_staleness/{mean,max}`（仅过期淘汰组，按[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的换算口径） | 训练样本均值 > 2 或最大 > 阈值一半，可先作告警线，具体阈值要用本任务验证。查生成用时、缓冲等待和参数漂移；不要把淘汰组的统计当成训练样本的分布，也不能据此断定同步频率 k 太大。 |
 | ^^ | 被 drop 的组数<br/>被 drop 组的平均长度 vs 全体 | 前者高且后者长：drop 在筛长回答，换 `wait` 或部分 rollout。 |
 | ^^ | 被训练样本的长度分布 vs 生成侧的长度分布 | 两者分离：缓冲在偏置数据，查 drop 或超时。 |
 | ^^ | PPO clip 触发比例<br/>ρ 的分布 | 比同步基线高一倍以上：有效梯度可能在减少；先排除不一致，再结合版本差确认是不是 staleness。 |
-| 第三步：淘汰规则 | DAPO filtered 计数 / 步<br/>失败组计数 / 步 | 随训练上升：过滤损耗、生成负担在涨。补发跟得上时训练 batch 不一定缩小。 |
-| ^^ | 缓冲深度（终态组数）<br/>trainer / rollouter `idle_ratio` | 深度接近 0 且 trainer idle 高：生成跟不上，训练器在等；深度过大：检查等待时间与 staleness 是否同涨。 |
+| 第三步：淘汰规则 | `filter_groups/evicted_samples`<br/>`rollout_failure/evicted_samples` | 随训练上升：过滤损耗、生成负担在涨。补发跟得上时训练 batch 不一定缩小。 |
+| ^^ | 缓冲深度（终态组数）<br/>`timing_s/gen` 占步时间的比例 | 深度接近 0 且 `timing_s/gen` 占比高：生成跟不上，训练器在等；深度过大：检查等待时间与 staleness 是否同涨。 |
 | ^^ | `require_batches` / 取样顺序 | 看流式下先短后长的周期性。 |
 | 第四步：同步本身 | `update_weights` 耗时<br/>每实例的 `global_steps` | 某实例版本落后：同步漏了；耗时占比 > 10%：考虑增量 / 多源。 |
 | ^^ | 续接的重 prefill token 数 | 同步过频时重 prefill 开销会上升。 |
@@ -628,7 +646,7 @@ Table: 诊断表：同步 → 异步后 reward 变缓
 | 模式 | 最像的原因 | 确认方式 |
 |---|---|---|
 | reward 斜率缓、clip 比例翻倍、staleness 均值 3+ | staleness | 缩短生成 / 缓冲等待，或用 `wait` / 部分 rollout 控制过期；固定其它条件对照 reward 斜率，不把频率 k 减半等同于版本差减半 |
-| reward 斜率缓、另记的逐 token logprob 差出现 > 1 的尖峰、MoE | 不一致（路由翻转） | 同权重的同步形态下复现同样的尖峰，结合专家命中一致率确认；再对照 MIS 屏蔽前后效果。`probs_diff_max` 是概率差，不会 > 1 |
+| reward 斜率缓、`rollout_logprobs_diff_max` 出现 > 1 的尖峰、MoE | 不一致（路由翻转） | 同权重的同步形态下复现同样的尖峰，结合专家命中一致率确认；再对照 MIS 屏蔽前后效果。`probs_diff_max` 是概率差，不会 > 1 |
 | reward 斜率缓、训练样本平均长度比生成短 30% | drop 偏置 | 换 wait，长度分布应对齐（训练器会变慢——那是收益的一部分还回去） |
 
 Table: 三个典型模式
@@ -650,7 +668,7 @@ Table: 那十分钟：四个原因、四个信号、四个动作
 
 ③ 的完整指标名是 `training/rollout_probs_diff_mean` / `training/rollout_probs_diff_max`；④ 的 `trajectory_staleness` 在 `training/off_policy/` 下，过期淘汰样本均值是 `training/off_policy/evicted_samples_staleness/mean`。
 
-② 要和该实例应到达的同步版本比，不是直接和仍在更新的训练器比。版本号正常也不能证明参数完整：第九章故障④的静默错误还要靠同步校验或固定 prompt 对比排除。④ 的整体分布与淘汰样本指标也要分开看，`wait` 不会产生过期淘汰指标；口径见 verl v0.9.0 的 [`ReplayBuffer._evict_terminal_groups` 与 `ReplayBufferAsync._stale_terminal_keys`](https://github.com/volcengine/verl/blob/v0.9.0/verl/trainer/ppo/v1/replay_buffer.py)。
+② 要和该实例应到达的同步版本比，不是直接和仍在更新的训练器比。版本号正常也不能证明参数完整：第九章故障④的静默错误还要靠同步校验或固定 prompt 对比排除。④ 的整体分布与淘汰样本指标也要分开看，`wait` 不会产生过期淘汰指标；口径见 verl v0.10.0 的 [`ReplayBuffer._evict_terminal_groups` 与 `ReplayBufferAsync._stale_terminal_keys`](https://github.com/volcengine/verl/blob/v0.10.0/verl/trainer/ppo/v1/replay_buffer.py)。
 
 四条都要在**开训前**接进面板：
 
@@ -698,8 +716,8 @@ flowchart TB
 1. 配置按六步推：账 → 形态与配比 → 训练侧并行 → 推理侧并行 → 同步后端 → 异步参数。配比算完要用每侧自己的卡数重算两侧时间，算出的训练卡数还要用显存再校验（[第二章](#二配置的推导顺序)）。
 2. 形态和配比定了，向平台申请的是一组异质资源加几个服务：训练池、rollout 池、沙箱 CPU 池、跨池的同步网络，而且要作为一个 gang 同时起（[第三章](#三引擎对平台的要求)）。
 3. 全步 MFU 的分母是全部 GPU。8B 共置同步的场景模型上限约 13%，实测常在 8–10%；优化顺序是先砍长尾，再看 decode 的并发，最后才是训练 MFU（[第四章](#四全步-mfu)）。
-4. RL 的 checkpoint 要考虑缓冲、在飞 prompt、版本和沙箱。verl 丢缓冲、重发在飞，代价是重启后 reward 曲线出现断点；671B 的训练状态写一次 18 分钟，必须异步保存（[第五章](#五rl-状态的-checkpoint)）。
-5. `full_determinism` 让两次运行 bitwise 对齐，但要 `use_v1=false`、训练慢 10–30%，是调试与回归测试的模式，不是生产模式（[第六章](#六确定性)）。
+4. RL 的 checkpoint 要考虑缓冲、在飞 prompt、版本和沙箱。verl 的异步模式连缓冲一起存、只重发在飞，重启后的断点只来自重发的那部分；671B 的训练状态写一次 18 分钟，必须异步保存（[第五章](#五rl-状态的-checkpoint)）。
+5. `full_determinism` 固定单个请求的采样和训练侧的算子，固定不住样本到达的顺序，所以两次完整训练的曲线对不齐；要对齐就回放同一批轨迹、只比训练侧。训练慢 10–30%，是调试与回归测试的模式，不是生产模式（[第六章](#六确定性)）。
 6. 开训前在真实部署上做五项冒烟检查：权重同步校验（名字与字节对账、第 0 步与快照比、固定 prompt greedy 对比）、训推一致性基线、小配置确定性回归、恢复演练、告警演练；告警送达要多久由演练量出来（[第七章](#七开训前的冒烟检查)）。
 
 开训后：
