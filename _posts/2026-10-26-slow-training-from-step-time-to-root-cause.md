@@ -56,6 +56,8 @@ flowchart TB
 
 Table: 本文的章节安排
 
+文中的命令和指标名对照过各自版本的源码或文档，没有在真实集群上运行过；脚本各自验证到哪一步，写在代码块后面。
+
 预期的一步时间是推算：全局 batch 约 2.36M token（192 × 3 × 4096），384 张卡每张每秒 14,000 token，2.36M ÷ (384 × 14,000) ≈ 0.44 s。Playbook 没有写明 14,000 是不是每张卡的数；按每张卡算出来的 MFU 约 31%，和文中给的「约 30%」一致，所以按每张卡理解。
 
 ### 2. 本篇接在哪里
@@ -125,6 +127,8 @@ for step in range(start, total):
     t0 = t1
 ```
 
+用空的训练函数跑通过，没有在真实集群上运行过。
+
 这里不需要 `synchronize`。CPU 虽然是异步提交的，但每一步总有一处要等 GPU（取 loss、梯度裁剪判断），稳定以后 CPU 走一步的时间就等于 GPU 走一步的时间。单独某一步的数会有少许错位，形状不受影响。
 
 ## 三、全体慢还是少数卡慢
@@ -158,6 +162,8 @@ def compare_ranks(step, t_data, t_fwd):
                   [(int(i), f"{v / med:.3f}x") for v, i in zip(top.values, top.indices)])
 ```
 
+用 4 个 CPU 进程、其中一个故意慢 25% 跑通过，能指出是哪个 rank；没有在真实集群上运行过。
+
 `t_fwd` 用 `torch.cuda.Event(enable_timing=True)` 在前向的两头各记一次，过几步再读 `elapsed_time`，这样不用同步。张量并行的前向里有通信，要改成比单个 kernel 的耗时。Megatron 自带的检测器和 torchft 的做法，见[《容错与弹性》](/fault-tolerance-and-elastic-training.html#八straggler没有故障但有人拖慢所有人)。
 
 结果有三种：
@@ -174,7 +180,7 @@ Table: 比较各 rank 的计算时间，三种结果
 
 一张卡慢 7%，换掉它，整体最多快 7%。实际常常更少，因为换掉最慢的，还有第二慢的。
 
-字节跳动的 [MegaScale](https://arxiv.org/abs/2402.15627) 给了一个实测的参照：约 0.5% 的机器明显偏慢，同样的前向计算多花约 10% 的时间；把它们隔离以后，MFU 提高了约 0.7%。原文没有给出前向占一步的比例，所以不能从 10% 推出 0.7%；但它说明，慢卡慢了多少，不能直接当成换掉它的收益。
+字节跳动的 [MegaScale](https://arxiv.org/abs/2402.15627) 给了一个实测的参照：约 0.5% 的机器明显偏慢，同样的前向计算多花约 10% 的时间；把它们隔离以后，MFU 提高了约 0.7%。原文没有给出前向占一步的比例，所以不能从 10% 推出 0.7%；但它说明，慢卡慢了多少，不能直接当成换掉它的收益。隔离和放回一台节点的流程，见[《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html)。
 
 ### 4. 没有逐 rank 的计时，就分组重跑
 
@@ -197,6 +203,8 @@ for g in $(seq 0 5); do
        bash run_small.sh > "row_$g.log" 2>&1 &
 done; wait
 ```
+
+用假的 `scontrol` 和 `srun` 检查过分组是对的，没有在真实集群上运行过。
 
 ### 5. 四个方向在 GPU 时间线上的样子
 
@@ -224,6 +232,8 @@ it = iter(loader)
 batch = next(it)
 print("已经准备好的 batch 数", it._data_queue.qsize())   # 长期是 0：加载器跟不上
 ```
+
+这段只做过语法检查，没有在真实集群上运行过。
 
 `_data_queue` 是内部属性，只适合临时排查。`pin_memory=True` 时它是固定内存线程的输出队列，含义不变。
 
@@ -265,6 +275,8 @@ t = time.perf_counter()
 for _ in range(200): next(it)
 print("每秒 batch 数", 200 / (time.perf_counter() - t))
 ```
+
+用假的加载器跑通过，没有在真实集群上运行过。
 
 结果要高于训练每秒消耗的 batch 数。注释里那一句是重点：配置改小了，问题也就跟着消失。
 
@@ -312,8 +324,10 @@ prof = torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,
 with prof:
     train_step()
 print(prof.key_averages(group_by_input_shape=True)
-          .table(sort_by="self_cuda_time_total", row_limit=15))
+          .table(sort_by="self_device_time_total", row_limit=15))
 ```
+
+这段只做过语法检查，没有在真实集群上运行过。
 
 ### 3. 说「卡坏了」之前，先单独测 GPU
 
@@ -456,6 +470,8 @@ for step in range(start, total):
     if step % 200 == 0:
         gc.collect()
 ```
+
+用空的训练函数跑通过，没有在真实集群上运行过。
 
 EROICA 在一个 3,072 张卡的任务里用的就是这个间隔。间隔要按内存增长定：两次回收之间，主机内存不能涨到上限。FLARE 统计的几个任务里，垃圾回收造成的 MFU 下降从 10%（2,048 卡的语言模型）到 60%（280 卡的多模态模型）不等。
 
