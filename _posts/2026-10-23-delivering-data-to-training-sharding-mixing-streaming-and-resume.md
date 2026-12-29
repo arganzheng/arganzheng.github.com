@@ -32,7 +32,7 @@ flowchart TB
         C3 -->|"写成哪种格式"| C4
     end
     C5["<b>比例在哪一层（第五章）</b><br/>• 离线混成一份<br/>• 训练时按权重读<br/>• 按篇数配比与按 token 配比"]
-    C6["<b>从对象存储读（第六章）</b><br/>• 64 张卡只要 2.1 MB/s<br/>• Megatron 每个样本取一整块 256 MiB<br/>• 按分片读与本地缓存"]
+    C6["<b>从对象存储读（第六章）</b><br/>• 64 张卡只要 2.1 MB/s<br/>• Megatron 每篇文档取一整块 256 MiB<br/>• 按分片读与本地缓存"]
     C7["<b>接着读（第七章）</b><br/>• DP 64 → 56：四个框架各怎样<br/>• 改比例、加数据源<br/>• 数据被换掉"]
     C8["<b>不写分片，直接从流水线读（第八章）</b><br/>• Ray Data 接 Ray Train<br/>• 按行 id 记位置"]
     C2 -->|"交接内容定了，产出分片"| C3
@@ -54,7 +54,7 @@ flowchart TB
 - **tokenize 与写出**：本例 tokenize 只要约 187 核·小时，一台 128 核的机器 1.5 小时；`.bin` 合计 1.05 TB。一片多大对 Megatron 无所谓，对按分片读的 Streaming 与 Energon 有影响（第三章）。
 - **分片格式**：Megatron 的 `.bin` / `.idx`、MosaicML 的 MDS、Energon 8.0.0 的几种数据集，比较数据位置能否写成一个整数（第四章）。
 - **比例在哪一层**：离线混成一份最简单，但改一次比例要重写 1 TB；训练时按权重读能随时改，代价在恢复时（第五章、第七章）。
-- **从对象存储读**：64 张 H100 训练 8B 模型只需 2.1 MB/s；Megatron 的对象存储读取默认每个样本取 256 MiB，放大 8192 倍（第六章）。
+- **从对象存储读**：64 张 H100 训练 8B 模型只需 2.1 MB/s；Megatron 的对象存储读取默认每篇文档取一整块 256 MiB，放大约 9.5 万倍（推算，第六章）。
 - **接着读**：DP 从 64 降到 56 时 Megatron 靠一个整数可以接上，Streaming 靠 `num_canonical_nodes`，Energon 8.0.0 要把按 worker 存的状态重新分配，torchtitan v0.5.0 拒绝；改了比例以后，Megatron 的那个整数会指向别处（第七章）。
 - **不写分片，直接从流水线读**：Ray Data 的 `streaming_split` 接 Ray Train，按行 id 记位置（第八章）。
 
@@ -116,7 +116,7 @@ Table: 产出清单的字段
 
 ### 1. tokenize 的账
 
-tokenize 的速度在本机实测：GPT-2 tokenizer（Hugging Face 的 Rust 实现），单线程，[《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html)留下的 77 篇文档重复 10 遍，逐篇编码、不截断。配套脚本 `04_delivery.py` 的输出：
+tokenize 的速度是在一颗 2013 年的笔记本 CPU（Intel i7-4770HQ）上单核实测的：GPT-2 tokenizer（Hugging Face 的 Rust 实现），单线程，[《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html)留下的 77 篇文档重复 10 遍，逐篇编码、不截断。配套脚本 `04_delivery.py` 的输出：
 
 ```text
 == 1. tokenize 吞吐 ==
@@ -270,29 +270,34 @@ Megatron 的两个数组第七章还会用到。`build_blending_indices`（`help
 
 每秒 52.7 万个 token，每个 4 字节，合计 2.1 MB/s。和[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)第六章的结论一样：文本预训练读数据的平均带宽很低，卡数多 100 倍也只要两百多 MB/s。对象存储的难处不在带宽，而在每次请求的首字节延迟（几十毫秒量级）、请求数，以及读取方式造成的放大。
 
-### 2. Megatron：每个样本取一整块
+### 2. Megatron：每篇文档取一整块
 
 Megatron 从对象存储读 `.bin` 时（路径以 `s3://` 或 `msc://` 开头），`.idx` 先整个下载到本地，`.bin` 由 `_S3BinReader` 按需读取。它在内存里只缓存一块：
 
 - 要读的字节落在缓存块里，直接从缓存取；
 - 否则把对象按 `bin_chunk_nbytes`（默认 256 MiB）分块，用一次 Range 请求取下包含这段字节的那一块，替换掉旧缓存。
 
-样本顺序已经被 `shuffle_index` 全局打乱，相邻两次读几乎总在不同的块里，于是几乎每个样本都要取一整块：
+读的单位不是样本，而是文档。一个 8193 token 的样本由几篇文档拼成，`gpt_dataset.py` 对其中每一篇各调一次 `dataset.get`；拼样本用的 `document_index` 在建索引时打乱过（`_build_document_index` 里的 `shuffle`），同一个样本里的几篇在 `.bin` 里互不相邻，一个 1.05 TB 的文件又有几千块，所以几乎每读一篇都换一块：
 
 ```text
-  Megatron 对象存储读取：每个 reader 只缓存一块 256 MiB；样本顺序打乱后几乎每个样本都落在另一块，
-  每个样本取一整块：64.4 × 256 MiB = 16.1 GiB/s，是需要量的 8,192 倍
-  bin_chunk_nbytes =  1 MiB：  64.4 MiB/s，每秒约 64 个请求，是需要量的 32 倍
-  bin_chunk_nbytes = 64 KiB：   4.0 MiB/s，每秒约 64 个请求，是需要量的 2 倍
+  Megatron 对象存储读取：一个样本里每篇文档各发一次 Range 请求（每个 reader 只缓存一块，文档顺序已打乱）
+    web   每篇平均 771 token → 每个样本约 11.6 篇
+    edu   每篇平均 1,045 token → 每个样本约 8.8 篇
+    synth 每篇平均 360 token → 每个样本约 23.7 篇
+  以 web 为例：每秒 64.4 个样本 × 11.6 篇 = 749 次请求
+  bin_chunk_nbytes = 256 MiB：187 GiB/s，是需要量的 95,300 倍
+  bin_chunk_nbytes =   1 MiB：749 MiB/s，是需要量的 372 倍
+  bin_chunk_nbytes =  64 KiB： 47 MiB/s，是需要量的 23 倍
 ```
 
 **说明**：
 
-- **默认值适合顺序读，不适合打乱后的随机读。**一个样本 8193 个 token 约 32 KiB，取 256 MiB 只用到其中 1/8192。
-- **把 `bin_chunk_nbytes` 调到 64 KiB 左右**，放大降到 2 倍，请求数不变（每个样本一次）。每秒 64 个请求、每个几十毫秒，同时在途的请求只有几个，对象存储毫无压力。
-- **另一条路是先把数据拷到本地。**1.05 TB 在每台机器的 NVMe 上放得下，训练时按本地文件 mmap 读，延迟最低；代价是启动前要拷一遍（8 台机器各拷 1 TB）。存储层的选择见 [/storage-and-checkpoint-io.html](/storage-and-checkpoint-io.html)。
+- **每个样本平均跨 8193 ÷ 771 + 1 ≈ 11.6 篇。**样本的首尾一般落在两篇文档的中间，所以要加 1；这是按平均篇长算的，篇长分布越散，实际篇数越多。
+- **默认值适合顺序读，不适合打乱后的随机读。**web 的一篇平均约 3 KiB，每篇取 256 MiB，一个约 32 KiB 的样本要取约 2.9 GiB。
+- **把 `bin_chunk_nbytes` 调到 64 KiB 左右**，放大降到约 23 倍、47 MiB/s；请求数不随块大小变，仍是每篇一次，每秒约 750 个。每个几十毫秒，同时在途的请求几十个，对象存储承受得住。
+- **另一条路是先把数据拷到本地。**1.05 TB 在每台机器的 NVMe 上放得下，训练时按本地文件 mmap 读，延迟最低；代价是启动前要拷一遍（8 台机器各拷 1 TB）。存储层的选择见[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)。
 
-这一节是读 `indexed_dataset.py` 的 `_S3BinReader` 推出来的，没有在集群上测过。
+这一节是读 `indexed_dataset.py` 的 `_S3BinReader` 和 `gpt_dataset.py` 推出来的，没有在集群上测过。
 
 ### 3. Streaming 与 Energon：按分片读、本地缓存
 
@@ -415,7 +420,8 @@ import ray.train
 from ray.train import DataConfig, DatasetCheckpointConfig, ScalingConfig
 from ray.train.torch import TorchTrainer
 
-ds = ray.data.read_parquet("s3://corpus/v3/edu/").map_batches(Tokenize, concurrency=32)
+ds = ray.data.read_parquet("s3://corpus/v3/edu/").map_batches(
+    Tokenize, compute=ray.data.ActorPoolStrategy(size=32))
 
 def train_loop(config):
     ckpt = ray.train.get_checkpoint()
@@ -439,7 +445,7 @@ trainer = TorchTrainer(
 
 - **`DataConfig` 默认对数据集调用 `streaming_split(64, equal=True)`**，每个训练 worker 拿到一个迭代器，数据边生成边分发。
 - **位置按行 id 记**（`RowIDBasedDataIteratorCheckpointer`）：每个 rank 把已经交给训练的行的 id 异步写成 Parquet，路径是 `{checkpoint_path}/rank={r}/epoch={x}/checkpoint={y}/chunk_{z}.parquet`；`it.state_dict()` 只存 epoch、checkpoint 序号、根路径和 id 列名。恢复时读回所有 rank 写下的 id，在读入时把它们过滤掉。
-- **所以它与 DP 大小无关**，改比例、加数据源也不会读错已读的行。代价是要存下每一行的 id，一个 epoch 2.76 亿行就是 2.76 亿个 id；恢复后剩下的行的顺序也不再与不中断时相同。
+- **所以它与 DP 大小无关**，改比例、加数据源也不会读错已读的行。代价是要存下每一行的 id，示例读的是 edu，一个 epoch 1998 万行就是 1998 万个 id，换成 web 是 2.76 亿个；恢复后剩下的行的顺序也不再与不中断时相同。
 - **这是实验性的接口**：`DatasetCheckpointConfig` 标为 alpha，只在 Ray Train V2 里支持，只支持切分过的数据集；`id_column` 的值要全局唯一。`mix` 与这套 checkpoint 能否同时用，本文没有核实。
 
 什么样的训练值得这样做：
@@ -459,7 +465,7 @@ Table: 先写分片与直接从流水线读的取舍
 - **交付时附一份清单。**文件、行数、校验和、产出作业的版本、tokenizer；版本号写进路径，同一路径下不换内容。
 - **一片多大看读法。**Megatron 按字节偏移读，一份来源一对大文件即可；Streaming 与 Energon 按分片读，几十到几百 MiB 一片。
 - **比例在训练时定更灵活，代价在恢复。**按篇配比的框架要换算成 token 比例：按篇 0.60 / 0.25 / 0.15，按 token 是 0.594 / 0.336 / 0.069。
-- **读带宽不是问题，放大才是。**64 张卡只要 2.1 MB/s；Megatron 默认 `bin_chunk_nbytes` 下每个样本取 256 MiB，放大 8192 倍，调到 64 KiB 只放大 2 倍。
+- **读带宽不是问题，放大才是。**64 张卡只要 2.1 MB/s；Megatron 默认 `bin_chunk_nbytes` 下每篇文档取 256 MiB，放大约 9.5 万倍（推算），调到 64 KiB 约 23 倍。
 - **位置是整数，缩容就容易。**Megatron 只要求 global batch 能被 `micro_batch × DP` 整除；Streaming 要固定 `num_canonical_nodes`；Energon 要把 worker 状态重新分配；torchtitan v0.5.0 不支持。
 - **一个整数记不住「每份读到哪」。**Megatron 改了权重或加了数据源，同一个整数会让一些样本重读、一些被跳过，而且不报错；Energon 按数据集存进度，Ray Data 按行 id 记。
 
@@ -488,9 +494,9 @@ Table: 先写分片与直接从流水线读的取舍
    <details markdown="1"><summary>答案</summary>
    合成数据每篇平均 360 token，web 771、edu 1045。token 比例是 0.60 × 771 : 0.25 × 1045 : 0.15 × 360，归一化后约 0.594 / 0.336 / 0.069。
    </details>
-4. 64 张卡训练 8B 模型只要 2.1 MB/s，为什么从对象存储读会变成 16 GiB/s？
+4. 64 张卡训练 8B 模型只要 2.1 MB/s，为什么从对象存储读会变成约 187 GiB/s？
    <details markdown="1"><summary>答案</summary>
-   Megatron 的 `_S3BinReader` 只缓存一块，块大小默认 256 MiB；样本顺序被全局打乱，几乎每个样本都落在另一块，每读一个约 32 KiB 的样本就取一整块。把 `bin_chunk_nbytes` 调到 64 KiB 左右，放大降到 2 倍。
+   Megatron 的 `_S3BinReader` 只缓存一块，块大小默认 256 MiB；一个样本里的每篇文档各读一次，`document_index` 打乱过，几篇互不相邻，几乎每篇都取一整块。web 一个样本约 11.6 篇，每秒 64.4 个样本就是约 750 次请求、187 GiB/s（推算）。把 `bin_chunk_nbytes` 调到 64 KiB 左右，放大降到约 23 倍，请求数不变。
    </details>
 5. global batch 896、micro batch 2，DP 从 64 降到 56，Megatron 能接着读吗？global batch 1024 呢？
    <details markdown="1"><summary>答案</summary>
@@ -509,8 +515,8 @@ Table: 先写分片与直接从流水线读的取舍
    不会。缓存描述里只有路径、样本数、种子和配置，与文件内容无关。防法：版本写进路径，同一路径不换内容；checkpoint 里存清单的校验和，恢复时比对。
    </details>
 
-[^q0]: 2623 亿 token 的 tokenize 约 187 核·小时（本机单核每秒约 39 万 GPT-2 token），一台 128 核的机器 1.5 小时。按 4 字节一个 token，`.bin` 合计 1.05 TB。Megatron 按字节偏移读，一份来源写一对大文件即可；Streaming 与 Energon 按分片读，默认 64 MiB 一片时约 1.56 万片。详见[第三章](#三tokenize-与写出)。
+[^q0]: 2623 亿 token 的 tokenize 约 187 核·小时（在 2013 年的 i7-4770HQ 上单核实测每秒约 39 万 GPT-2 token），一台 128 核的机器 1.5 小时。按 4 字节一个 token，`.bin` 合计 1.05 TB。Megatron 按字节偏移读，一份来源写一对大文件即可；Streaming 与 Energon 按分片读，默认 64 MiB 一片时约 1.56 万片。详见[第三章](#三tokenize-与写出)。
 [^q1]: 离线混成一份最简单，但改一次比例要重写 1 TB；训练时按权重读（Megatron 的混合索引、Energon 的 blend、Streaming 的 stream、Ray Data 的 `mix`）能随时改，代价在恢复时。按篇数配比的框架里，按篇 0.60 / 0.25 / 0.15 对应 token 比例 0.594 / 0.336 / 0.069。详见[第五章](#五比例在哪一层)。
-[^q2]: 8B 模型、64 张 H100、MFU 40%（假设）时每秒约 52.7 万 token，只要 2.1 MB/s。贵的是放大：Megatron 的对象存储读取默认每个样本取一整块 256 MiB，16.1 GiB/s，是需要量的 8192 倍；`bin_chunk_nbytes` 调到 64 KiB 时只放大 2 倍。详见[第六章](#六从对象存储读)。
+[^q2]: 8B 模型、64 张 H100、MFU 40%（假设）时每秒约 52.7 万 token，只要 2.1 MB/s。贵的是放大：Megatron 的对象存储读取对样本里的每篇文档各发一次请求，默认每次取一整块 256 MiB；web 一个样本约 11.6 篇，合计约 187 GiB/s，是需要量的约 9.5 万倍（读源码推算）；`bin_chunk_nbytes` 调到 64 KiB 时约 23 倍，每秒约 750 个请求。详见[第六章](#六从对象存储读)。
 [^q3]: Megatron 能：位置是一个整数，global batch 896 能被 2 × 56 整除，这一步的 896 个样本不变。Streaming 固定 `num_canonical_nodes` 能；Energon 8.0.0 要求 worker 总数能被新的 rank 数整除，或者事先固定逻辑 worker 数；torchtitan v0.5.0 报错拒绝。详见[第七章](#七接着读)。
 [^q4]: Megatron 的整数只记总数，改权重后混合索引重建：本例在第 200,000 个样本处，web 和 edu 各重读 1 万个，新数据的前 2 万个被跳过，不报错。阶段切换适合换一批新数据。Energon 的 `migrate_dataloader_state()` 按数据集保留进度，新数据集要加在末尾；Ray Data 按行 id 记位置，不受影响。详见[第七章](#七接着读)。

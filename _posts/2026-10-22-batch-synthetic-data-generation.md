@@ -159,9 +159,9 @@ prefill 在总时间里占多少，也没有公开的分解。按 $$2 \times \te
 
 在线服务里投机解码主要降低延迟；离线批量生成只看吞吐，要看的是每一步多验证的那些 token 值不值：
 
-- 每条序列每步多验证 32 个 token，验证的算量也多 32 倍。并发低时 GPU 算力有富余，多验证几乎是白送的；并发高到算力吃紧时，猜错的那部分就是浪费，吞吐可能反而下降。
+- 每条序列每步多验证 32 个 token，验证的算量是不开时的 33 倍。并发低时 GPU 算力有富余，多验证几乎是白送的；并发高到算力吃紧时，猜错的那部分就是浪费，吞吐可能反而下降。
 - v0.36.0 的 GPU suffix 方法每步总是提出 `num_speculative_tokens` 个候选（`suffix_decoding_max_spec_factor` 和 `suffix_decoding_min_token_prob` 在 v0.36.0 已标为不再生效），猜的长度不会随命中率自动缩短。
-- 本例同时只跑约 245 条，每步要读 65 GB 的 KV，带宽是瓶颈，算力有富余，正是投机解码划算的情况。FinePhrase 量到的 1.75 倍也在这个条件下。换模型、换并发都要重新量。
+- 本例按 KV cache 同时跑约 245 条，每条每步验证 33 个 token，一步约 8085 个 token，按 $$2 \times 1.7 \times 10^9 \times 8085$$ 约 $$2.7 \times 10^{13}$$ FLOP，H100 满峰值（989 TFLOPS）也要约 28 ms；读 65 GB 的 KV 按 3.35 TB/s 约 19 ms。验证 32 个候选时已经是算力受限，猜错的部分实打实占了算力。FinePhrase 量到的 1.75 倍说明改写任务的命中率高到足以抵过这部分浪费；换模型、换并发、换任务，或者调 `num_speculative_tokens`，都要重新量。
 
 ## 四、几十个引擎实例
 
@@ -254,9 +254,9 @@ datatrove 的推理流水线做法不同：每个任务把结果按 `records_per
 1. **截断。**写到 `max_tokens=2048` 还没停的输出（`finish_reason` 是 `length`），通常是在重复同一段话。上面 2000 条样本里有 17 条，约 0.85%。直接丢掉。
 2. **过短或答非所问。**同一批样本里，61 条输出不到 20 个 token，例如只有一句 `Question: Can light accelerate to the speed of light?`，或者「No table / No question-answer pair」。按格式检查：math 要有数字，table 要有 Markdown 表格的分隔行，faq 要有问答对。论文附录 E.3 统计过：SmolLM2 的 math 输出里有 23% 一个数字都没有。
 3. **开头雷同（模板坍缩）。**论文附录 E.3 对每个 1B 级模型的 1 万条 math 输出数了前 10 个字符：Qwen3 只有 40 种不同的开头，7619 条都以 `Problem:` 开头；SmolLM2 有 1897 种。论文的结论是，格式越统一，训练出来的模型反而越差（语义多样性与下游分数负相关）。过滤时可以按开头前缀计数，同一前缀超过一定比例就降采样。
-4. **再过一遍去重和打分。**同一篇文档的四种改写之间、不同文档改写出的同一道题之间都可能重复。生成结果按[《用 GPU 去重》](/gpu-deduplication-exact-fuzzy-and-semantic.html)的流程再做一遍精确和模糊去重，再用第一篇的分类器打一次分，作业形状和前面完全一样。
+4. **再过一遍去重和打分。**同一篇文档的四种改写之间、不同文档改写出的同一道题之间都可能重复。生成结果按[《用 GPU 去重》](/gpu-deduplication-exact-fuzzy-and-semantic.html)的流程再做一遍精确和模糊去重，再用[《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html)里的 FineWeb-Edu 分类器打一次分，作业形状和前面完全一样。
 
-可验证的内容（数学题的答案、代码能不能跑）还可以加一个执行校验段，在 CPU 上的沙箱里算一遍答案。这是又一个 CPU 段，和第一篇的流水线一样，按吞吐配核数。
+可验证的内容（数学题的答案、代码能不能跑）还可以加一个执行校验段，在 CPU 上的沙箱里算一遍答案。这是又一个 CPU 段，和[《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html)里一样，按吞吐配核数。
 
 ## 七、另外两种组织方式
 
@@ -340,7 +340,7 @@ Table: 批量生成的三种组织方式
    </details>
 
 [^q0]: 约 288 亿补全 token：19.98M 篇 × 4 种格式 × 平均 360 token（FinePhrase 全量 4860 亿 token ÷ 13.5 亿条）。按 FinePhrase 公开的约 9200 补全 token/秒/卡（100 张 H100、SmolLM2-1.7B、suffix-32 投机解码；论文写 vLLM v0.8.4，datatrove 示例要求 vLLM ≥ 0.10.0，版本对不上）约 869 H100 小时，32 张卡约 27 小时，约 1.1 天。详见[第二章](#二一次生成的账)。
-[^q1]: 一张卡一个实例（数据并行）。瓶颈是 KV cache：SmolLM2-1.7B 每 token 的 KV 是 192 KiB，`gpu_memory_utilization=0.90` 时 KV cache 约 64.6 GB（激活留 4 GB 是假设），每条在跑的序列平均约 1339 token，同时约 245 条，远低于 `max_num_seqs=2048`。前缀缓存在 FinePhrase「模板在前」的写法下只省一两个 64 token 的块；文档在前可让一篇文档的四条请求少算 64% 的 prefill。投机解码在带宽受限、算力有富余时划算。详见[第三章](#三一个引擎实例)。
+[^q1]: 一张卡一个实例（数据并行）。瓶颈是 KV cache：SmolLM2-1.7B 每 token 的 KV 是 192 KiB，`gpu_memory_utilization=0.90` 时 KV cache 约 64.6 GB（激活留 4 GB 是假设），每条在跑的序列平均约 1339 token，同时约 245 条，远低于 `max_num_seqs=2048`。前缀缓存在 FinePhrase「模板在前」的写法下只省一两个 64 token 的块；文档在前可让一篇文档的四条请求少算 64% 的 prefill。本例 245 条并发、每步验证 32 个候选时已经是算力受限，投机解码划算与否取决于命中率，FinePhrase 在改写任务上量到 1.75 倍。详见[第三章](#三一个引擎实例)。
 [^q2]: 让一个引擎 Actor 同时处理几个 batch（`max_concurrent_batches`，默认 8），并保证 `batch_size × max_concurrent_batches` 不小于引擎的 `max_num_seqs`。一个 batch 的任务要等最长那条写完才结束；只处理一个 batch 时其余槽空等，同时处理几个时空槽马上被别的 batch 补上。32 条 FinePhrase 真实长度在 8 个槽里的例子：利用率从 42% 升到 81%。另外要显式写 `max_num_seqs`，Ray 2.61.0 下不写时 vLLM v0.36.0 只给 128。详见[第四章](#四几十个引擎实例)。
 [^q3]: 作业停了时，`CheckpointConfig(id_column="id")` 每写出一个 block 记下它的 id，重启时跳过；它要求一行进一行出、id 在读入时就有，所以四种格式各跑一个作业，或事先把每篇展开成四行。checkpoint 是至少一次，block 写出与 checkpoint 之间挂掉会重复写出，下游按 id 去重。单行失败用 `should_continue_on_error` 继续；引擎进程死掉时 Actor 自己退出，Ray 换新 Actor 重试。详见[第五章](#五坏了以后)。
 [^q4]: 丢掉写到 `max_tokens` 被截断的（样本里约 0.85%）；按格式检查过短和答非所问的（样本里 3% 不到 20 token）；按开头前缀计数，压低模板坍缩（Qwen3 的 1 万条里 7619 条以 `Problem:` 开头）；最后再做一遍精确与模糊去重和质量打分。详见[第六章](#六生成之后的过滤)。
