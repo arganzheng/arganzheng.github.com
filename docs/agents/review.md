@@ -30,6 +30,8 @@ review of a content change.
   Useful content that is nowhere any more is 漏了: put it back or ask. Give the user
   `/versions/<slug>/<date>/compare.html` with the report.
 - Figures edited or deleted: `tools/versions.py sync`, same commit.
+- `version_commit` must be on GitHub, or CI's `versions.py check` fails: save with
+  `--ref origin/master`, or after a rebase point it at the rebased commit.
 - Bring one back: `tools/versions.py restore <slug>/<date>` (today's text is saved first). For one
   passage or figure, copy it from `_versions/<slug>/<date>.md`.
 
