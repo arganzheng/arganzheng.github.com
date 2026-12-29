@@ -1,0 +1,34 @@
+# 改前 / 改后 for /versions/diffusion-training-objective-system-costs/2026-12-14/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "加噪代码：从训练器搬到模型"
+    old: step-old.webp
+    new: step-new.webp
+    what: "贴码换成 `FluxModel.preprocess_inputs`，再补一段训练引擎里的前向、loss 与反向。分母的名字改成 `global_loss_token_counts`。"
+    why: "v0.5.0 删掉了 `FluxTrainer.forward_backward_step`，加噪归模型，前向与反向是和 LLM 共用的代码。"
+  - title: "随机数：torchtitan 也有一处不对"
+    old: rng-old.webp
+    new: rng-new.webp
+    what: "原来说 torchtitan 与 Megatron-Bridge 做法相反、torchtitan 默认就对。现在写明：torchtitan 的各 CP rank 也抽到不同的时间步与噪声，打开 CP 会让同一张图的几段按不同的 t 加噪。"
+    why: "种子偏移的维度里有 `cp`，而切分在抽随机数之后。v0.3.0 也是这样，是旧文的错误。由源码推出，没有运行。"
+  - title: "EMA：torchtitan 有了内置实现"
+    old: ema-old.webp
+    new: ema-new.webp
+    what: "删掉「torchtitan 没有 EMA」，新增第七章第 5 节：配方怎样写、状态图、更新代码、三种衰减设置的窗口对照表，以及中途打开、最后一步、导出、验证四处容易出错的地方。"
+    why: "v0.5.0 新增 `optim.ema`，与 FSDP 参数同样分片，正好是文中的方案一。"
+  - title: "三个框架的对照表"
+    old: table-old.webp
+    new: table-new.webp
+    what: "更新版本号、随机数、置空的位置与 EMA 三行。"
+    why: "与正文的新结论一致。"
+removed:
+  - item: "`FluxTrainer.forward_backward_step` 的贴码"
+    status: 合并
+    to: "二、2，换成 `preprocess_inputs` 加训练引擎"
+    why: "v0.5.0 删掉了这个方法。"
+  - item: "「置空要求各 DP rank 的种子不同，否则所有 rank 置空同样位置的样本」"
+    status: 删了
+    why: "v0.5.0 的置空用 Grain 按样本给的随机数，与 torch 的种子无关。"
+  - item: "练习「自己给 torchtitan 加分片 EMA」"
+    status: 合并
+    to: "九、3，换成打开 `optim.ema` 并量开销"
+    why: "v0.5.0 已经内置，练习改成打开它。"
