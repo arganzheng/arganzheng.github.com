@@ -541,7 +541,7 @@ Table: 任务级 GPU 时间线的几种形态
 - **扩缩容阈值**（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）：让 KEDA 按 `vllm:num_requests_running`（长上下文流量再挂 `kv_cache_usage_perc`）扩容，`vllm:num_requests_waiting` 只做兜底；每副本阈值由副本就绪时间内的并发涨幅倒推，例中纯反应式平时 3 个副本、阈值取饱和点 64 的 64%（41），有定时触发时抬到约九成（56）；
 - **容量规划**：需要的副本数 = 峰值 goodput 需求 / 单副本饱和点 goodput，向上取整再加冗余。
 
-饱和点随三件事变：量化（FP8 的 KV cache 更小、饱和点更高）、PD 分离（prefill 与 decode 各自的饱和点独立，第八章）、prefix cache 命中率（`vllm:prefix_cache_hits_total / queries_total` 高时 prefill 负担轻）。任何一项变了都要重测。换模型版本时，饱和点即使没变，回答变长也会让需要的副本变多，算法见[《评测与发布》](/model-evaluation-and-release.html)的「新版本要多少卡」一章。
+饱和点随三件事变：量化（FP8 权重占的显存少，留给 KV cache 的空间更多，饱和点更高）、PD 分离（prefill 与 decode 各自的饱和点独立，第八章）、prefix cache 命中率（`vllm:prefix_cache_hits_total / queries_total` 高时 prefill 负担轻）。任何一项变了都要重测。换模型版本时，饱和点即使没变，回答变长也会让需要的副本变多，算法见[《评测与发布》](/model-evaluation-and-release.html)的「新版本要多少卡」一章。
 
 ### 3. 从 SLO 反推容量
 
