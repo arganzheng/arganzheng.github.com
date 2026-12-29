@@ -1,0 +1,56 @@
+---
+- term: DP
+  full: data parallelism
+  zh: 数据并行
+  say: 逐字母 D-P
+  desc: 数据并行，每张卡一份完整模型；本系列里指读数据的 rank 数
+- term: TP
+  full: tensor parallelism
+  zh: 张量并行
+  say: 逐字母 T-P
+  desc: 张量并行，把一层的矩阵切到多张卡上
+- term: PP
+  full: pipeline parallelism
+  zh: 流水线并行
+  say: 逐字母 P-P
+  desc: 流水线并行，按层切到不同卡上
+- term: LSH
+  full: locality-sensitive hashing
+  zh: 局部敏感哈希
+  say: L-S-H
+  desc: 局部敏感哈希，让相似的文本落进同一个桶
+- term: GQA
+  full: grouped-query attention
+  zh: 分组查询注意力
+  say: 逐字母 G-Q-A
+  desc: 多个 q 头共用一组 k、v 头，KV cache 更小
+- term: MFU
+  full: model FLOPs utilization
+  zh: 模型算力利用率
+  say: 逐字母 M-F-U
+  desc: 模型算力利用率：实际吞吐 ÷ 理论峰值，本系列用它推训练每秒读多少 token
+- term: TFLOPS
+  full: tera floating point operations per second
+  zh: 每秒万亿次浮点运算
+  say: "「T-FLOPS」"
+  desc: 每秒 10^12 次浮点运算，卡的峰值算力单位
+- term: UCX
+  full: Unified Communication X
+  zh: 统一封装 RDMA、共享内存等传输的通信框架
+  say: U-C-X
+  desc: 统一封装 RDMA、共享内存等传输的通信框架；NeMo Curator 的 GPU shuffle 用它的 Python 绑定 UCXX
+- term: RMM
+  full: RAPIDS Memory Manager
+  zh: RAPIDS 显存管理器
+  say: R-M-M
+  desc: cuDF 等 RAPIDS 库共用的显存池分配器，Curator 让它预先占下空闲显存的九成
+- term: UDF
+  full: user-defined function
+  zh: 用户定义函数
+  say: U-D-F
+  desc: 交给 Ray Data 的 map_batches 等算子执行的用户函数或类
+- term: MDS
+  full: Mosaic Data Shard
+  zh: Mosaic 数据分片格式
+  say: M-D-S
+  desc: MosaicML Streaming 的分片格式：index.json 加若干带样本偏移表的分片文件

@@ -81,8 +81,8 @@ Table: 本文的章节安排
 
 | 产出 | 来自 | 文档数 | token 数 | 每篇平均 token |
 |---|---|---|---|---|
-| web：网页主体 | 去重之后的全部文档 | 2.76 亿 | 2126 亿 | 770 |
-| edu：高分子集 | 打分 ≥ 3 的文档 | 1998 万 | 209 亿 | 1046 |
+| web：网页主体 | 去重之后的全部文档 | 2.76 亿 | 2126 亿 | 771 |
+| edu：高分子集 | 打分 ≥ 3 的文档 | 1998 万 | 209 亿 | 1045 |
 | synth：合成改写 | edu 每篇改写成四种格式 | 7992 万 | 288 亿 | 360 |
 
 Table: 三份产出的文档数与 token 数
@@ -251,8 +251,8 @@ Megatron 的两个数组第七章还会用到。`build_blending_indices`（`help
 0.60 / 0.25 / 0.15 是什么的比例？Megatron 的样本是定长 8192 token，按样本数配比就是按 token 配比。Energon 读 `.bin` / `.idx` 时一篇文档是一个样本，Ray Data 的 `mix` 按行配比，Streaming 的 `proportion` 按样本配比；样本是一篇文档时，篇数比例和 token 比例不一样：
 
 ```text
-每篇平均 token：web 770，edu 1046，synth 360
-按篇数配 0.60 / 0.25 / 0.15 时，token 比例是 0.594 / 0.336 / 0.070
+每篇平均 token：web 771，edu 1045，synth 360
+按篇数配 0.60 / 0.25 / 0.15 时，token 比例是 0.594 / 0.336 / 0.069
 ```
 
 合成数据每篇只有 360 个 token，按篇数配 15%，按 token 只占 7%；edu 每篇长，从 25% 涨到 34%。配比实验报的数字通常是 token 比例，在按篇配比的框架里要先换算：要 token 比例 $$t_i$$，篇数权重取 $$w_i \propto t_i / \bar{L}_i$$（$$\bar{L}_i$$ 是该份数据的每篇平均 token 数），或者先打包成定长样本再配比。
@@ -458,7 +458,7 @@ Table: 先写分片与直接从流水线读的取舍
 - **tokenize 很便宜。**2623 亿 token 约 187 核·小时，一台 128 核的机器 1.5 小时；`.bin` 合计 1.05 TB（每 token 4 字节）。
 - **交付时附一份清单。**文件、行数、校验和、产出作业的版本、tokenizer；版本号写进路径，同一路径下不换内容。
 - **一片多大看读法。**Megatron 按字节偏移读，一份来源一对大文件即可；Streaming 与 Energon 按分片读，几十到几百 MiB 一片。
-- **比例在训练时定更灵活，代价在恢复。**按篇配比的框架要换算成 token 比例：按篇 0.60 / 0.25 / 0.15，按 token 是 0.594 / 0.336 / 0.070。
+- **比例在训练时定更灵活，代价在恢复。**按篇配比的框架要换算成 token 比例：按篇 0.60 / 0.25 / 0.15，按 token 是 0.594 / 0.336 / 0.069。
 - **读带宽不是问题，放大才是。**64 张卡只要 2.1 MB/s；Megatron 默认 `bin_chunk_nbytes` 下每个样本取 256 MiB，放大 8192 倍，调到 64 KiB 只放大 2 倍。
 - **位置是整数，缩容就容易。**Megatron 只要求 global batch 能被 `micro_batch × DP` 整除；Streaming 要固定 `num_canonical_nodes`；Energon 要把 worker 状态重新分配；torchtitan v0.5.0 不支持。
 - **一个整数记不住「每份读到哪」。**Megatron 改了权重或加了数据源，同一个整数会让一些样本重读、一些被跳过，而且不报错；Energon 按数据集存进度，Ray Data 按行 id 记。
@@ -486,7 +486,7 @@ Table: 先写分片与直接从流水线读的取舍
    </details>
 3. 按篇数配比 0.60 / 0.25 / 0.15，为什么合成数据只占 7% 的 token？
    <details markdown="1"><summary>答案</summary>
-   合成数据每篇平均 360 token，web 770、edu 1046。token 比例是 0.60 × 770 : 0.25 × 1046 : 0.15 × 360，归一化后约 0.594 / 0.336 / 0.070。
+   合成数据每篇平均 360 token，web 771、edu 1045。token 比例是 0.60 × 771 : 0.25 × 1045 : 0.15 × 360，归一化后约 0.594 / 0.336 / 0.069。
    </details>
 4. 64 张卡训练 8B 模型只要 2.1 MB/s，为什么从对象存储读会变成 16 GiB/s？
    <details markdown="1"><summary>答案</summary>
@@ -510,7 +510,7 @@ Table: 先写分片与直接从流水线读的取舍
    </details>
 
 [^q0]: 2623 亿 token 的 tokenize 约 187 核·小时（本机单核每秒约 39 万 GPT-2 token），一台 128 核的机器 1.5 小时。按 4 字节一个 token，`.bin` 合计 1.05 TB。Megatron 按字节偏移读，一份来源写一对大文件即可；Streaming 与 Energon 按分片读，默认 64 MiB 一片时约 1.56 万片。详见[第三章](#三tokenize-与写出)。
-[^q1]: 离线混成一份最简单，但改一次比例要重写 1 TB；训练时按权重读（Megatron 的混合索引、Energon 的 blend、Streaming 的 stream、Ray Data 的 `mix`）能随时改，代价在恢复时。按篇数配比的框架里，按篇 0.60 / 0.25 / 0.15 对应 token 比例 0.594 / 0.336 / 0.070。详见[第五章](#五比例在哪一层)。
+[^q1]: 离线混成一份最简单，但改一次比例要重写 1 TB；训练时按权重读（Megatron 的混合索引、Energon 的 blend、Streaming 的 stream、Ray Data 的 `mix`）能随时改，代价在恢复时。按篇数配比的框架里，按篇 0.60 / 0.25 / 0.15 对应 token 比例 0.594 / 0.336 / 0.069。详见[第五章](#五比例在哪一层)。
 [^q2]: 8B 模型、64 张 H100、MFU 40%（假设）时每秒约 52.7 万 token，只要 2.1 MB/s。贵的是放大：Megatron 的对象存储读取默认每个样本取一整块 256 MiB，16.1 GiB/s，是需要量的 8192 倍；`bin_chunk_nbytes` 调到 64 KiB 时只放大 2 倍。详见[第六章](#六从对象存储读)。
 [^q3]: Megatron 能：位置是一个整数，global batch 896 能被 2 × 56 整除，这一步的 896 个样本不变。Streaming 固定 `num_canonical_nodes` 能；Energon 8.0.0 要求 worker 总数能被新的 rank 数整除，或者事先固定逻辑 worker 数；torchtitan v0.5.0 报错拒绝。详见[第七章](#七接着读)。
 [^q4]: Megatron 的整数只记总数，改权重后混合索引重建：本例在第 200,000 个样本处，web 和 edu 各重读 1 万个，新数据的前 2 万个被跳过，不报错。阶段切换适合换一批新数据。Energon 的 `migrate_dataloader_state()` 按数据集保留进度，新数据集要加在末尾；Ray Data 按行 id 记位置，不受影响。详见[第七章](#七接着读)。
