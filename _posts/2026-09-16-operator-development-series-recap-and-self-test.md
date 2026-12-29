@@ -6,12 +6,12 @@ subtitle: "Operator Development: Series Recap and Self-Test"
 date: 2026-09-16 20:00:00
 tags: [Operator, Kernel, PyTorch, vLLM, Quantization, Attention, MoE, AI, AI-Infra]
 catalog: true
-updated: 2026-12-20
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-19**：本系列的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。vLLM IR 在 v0.35.0 里仍在使用，但上游已标为弃用，本系列只讲它的思想。
+> **更新 @2026-12-29**：本系列的源码引用基于 vLLM v0.35.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0 和 torchtitan v0.5.0（都晚于本文日期）。vLLM IR 在 v0.35.0 里仍在使用，但上游已标为弃用，本系列只讲它的思想。
 
-本系列的正文回答了[总纲](/operator-development-from-kernel-to-engine.html)提出的一个问题：**手里有一个算得又对又快的 kernel，离「模型跑起来时真的调到它」还差哪些东西**。第一部分先讲实现路线，再把后面各篇共用的六块骨架用在什么都不绑的一类算子上（[《算子的实现路线》](/operator-implementation-routes.html)、[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)）；之后按算子绑的东西由少到多排开：第二部分是绑权重布局或请求的线性层（[《低比特线性层》](/low-bit-linear-layer-operators.html)、[《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html)），第三部分是绑跨步状态的序列算子（[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)、[《线性注意力与 SSM：带定长递推状态的算子》](/linear-attention-and-ssm-operators.html)），第四部分是几样都绑的 MoE 层（[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)、[《MoE 层（下）：选择、调参与接入》](/moe-layer-operators-selection-and-integration.html)），第五部分是每步才定的算子（[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)、[《采样算子——每步按请求选实现》](/sampling-operators.html)），第六部分是训练侧（[《带反向的算子》](/operators-with-backward.html)、[《融合优化器》](/fused-optimizer-operators.html)、[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html)）；第七部分把多个实现放在一起（[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)、[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)）。源码基线是 vLLM v0.35.0、PyTorch v2.14.0、Megatron-LM core_v0.18.0、Transformer Engine v2.18、torchtitan v0.3.0，例子默认是 Llama 3 8B 和 H100，线性注意力一篇用 Qwen3-Next。
+本系列的正文回答了[总纲](/operator-development-from-kernel-to-engine.html)提出的一个问题：**手里有一个算得又对又快的 kernel，离「模型跑起来时真的调到它」还差哪些东西**。第一部分先讲实现路线，再把后面各篇共用的六块骨架用在什么都不绑的一类算子上（[《算子的实现路线》](/operator-implementation-routes.html)、[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)）；之后按算子绑的东西由少到多排开：第二部分是绑权重布局或请求的线性层（[《低比特线性层》](/low-bit-linear-layer-operators.html)、[《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html)），第三部分是绑跨步状态的序列算子（[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)、[《线性注意力与 SSM：带定长递推状态的算子》](/linear-attention-and-ssm-operators.html)），第四部分是几样都绑的 MoE 层（[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)、[《MoE 层（下）：选择、调参与接入》](/moe-layer-operators-selection-and-integration.html)），第五部分是每步才定的算子（[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)、[《采样算子——每步按请求选实现》](/sampling-operators.html)），第六部分是训练侧（[《带反向的算子》](/operators-with-backward.html)、[《融合优化器》](/fused-optimizer-operators.html)、[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html)）；第七部分把多个实现放在一起（[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)、[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)）。源码基线是 vLLM v0.35.0、PyTorch v2.14.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0、torchtitan v0.5.0，例子默认是 Llama 3 8B 和 H100，线性注意力一篇用 Qwen3-Next。
 
 各篇自测考核单篇的机制，这里把各篇连起来：先用题目练计算、归类和取舍，再用一份[动手任务清单](#d-掌握判据)验收「拿到一类算子的需求能不能下手」。
 
@@ -34,7 +34,7 @@ updated: 2026-12-20
 | [09 通信算子——all-reduce 及其与计算的重叠](/communication-operators-all-reduce-and-overlap.html) | 每次调用才能定的选择写在哪里、代价是什么？通信怎样和 GEMM 重叠？ | 候选启动时建好常驻，每次调用按固定顺序逐个问 `should_*`<br/>拆成 reduce-scatter 与 all-gather 后，GEMM 按同样的边界分块，算完一块传一块<br/>重叠的门槛是 token 数够多才融合 | 每步 65 次 all-reduce，消息 8 KiB 到 64 MiB<br/>`CudaCommunicator` 8 个候选加一个兜底<br/>H100、TP = 4 时融合 all-reduce + RMSNorm 的上限是 256 个 token<br/>四项代价<br/>`GemmRsAr` 的 `should_run` 要至少 128 个 token，MiniMax-M3 再加 1024 的门槛<br/>`sp_all_gather_matmul` 要每卡至少 1024 个 token |
 | [10 采样算子——每步按请求选实现](/sampling-operators.html) | 按这一批请求的参数每步选实现，logits 改写和投机解码各在哪一步？ | 融合采样还是分步采样，每步按整批定，判断只读元信息<br/>bitmask、logit bias、惩罚等改写在选择之前做完，不影响选择<br/>有草稿 token 时整批走拒绝采样，输出分布不变 | 融合采样四个排除条件<br/>Gumbel 噪声由（seed，位置，token 编号）散列得到<br/>`Sampler` 里的改写顺序：logit bias、惩罚、屏蔽词、自定义 processor、思考预算、温度、min-p<br/>接受概率 min(1, p/q)，被拒的位置从 (p − q)+ 归一化后重采样<br/>拒绝采样四个 Triton kernel，不用融合采样 |
 | [11 带反向的算子](/operators-with-backward.html) | 推理算子变成训练算子要多交什么？反向有哪几种写法？ | 多三样：反向、从前向留到反向的张量、能被原样重放<br/>写反向五种方式 | RMSNorm 原语写法建六个节点，多存一份和输入一样大的中间结果<br/>SwiGLU 三种写法每层 672、448、224 MiB，32 层 21、14、7 GiB<br/>重计算三条要求，前两条违反时不报错<br/>`gradcheck` 用 float64<br/>Triton 反向的 `dw` 两步归约，逐位可复现 |
-| [12 融合优化器](/fused-optimizer-operators.html) | AdamW 的几种实现差在哪，优化器状态存在哪里、怎样进 checkpoint？ | 三种实现读写同一份状态，差在一步拆成几次算子调用<br/>状态经 `optimizer.state_dict()` 进 checkpoint，丢了不报错 | 优化器状态是参数的两倍，Llama 3 8B 是 64.2 GB<br/>for-loop 9N 次运算，foreach 9 次调用，fused 2 次<br/>每个参数读写 80 字节对 28 字节<br/>默认不是 fused<br/>torchtitan 默认 `"fused"`，Megatron-LM 退到 PyTorch 时走 foreach |
+| [12 融合优化器](/fused-optimizer-operators.html) | AdamW 的几种实现差在哪，优化器状态存在哪里、怎样进 checkpoint？ | 三种实现读写同一份状态，差在一步拆成几次算子调用<br/>状态经 `optimizer.state_dict()` 进 checkpoint，丢了不报错 | 优化器状态是参数的两倍，Llama 3 8B 是 64.2 GB<br/>for-loop 9N 次运算，foreach 9 次调用，fused 2 次<br/>每个参数读写 80 字节对 28 字节<br/>默认不是 fused<br/>torchtitan 默认 `fused=True`，Megatron-LM 退到 PyTorch 时走 foreach |
 | [13 FP8 训练算子：缩放系数从哪来](/fp8-training-operators.html) | 缩放系数有几种定法，跨步的状态带来哪些约束，什么时候选哪种 recipe？ | delayed scaling 用历史的 amax，带跨步状态；current、按块、MXFP8 的 scale 取自这一步，不带<br/>跨步状态带来重计算、多卡、CUDA Graph 三条约束<br/>按 SM、CUDA 版本和数据的量级分布选 recipe | `Linear` 前向 `scale` [3]、`amax_history` [L, 3]，反向 [2]、[L, 2]<br/>状态经 `get_extra_state` 进 checkpoint，加载要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`<br/>按块默认激活 1×128、权重 128×128；MXFP8 每 32 个一块，scale 是 E8M0<br/>比最大的一行小 $$10^5$$ 倍的那一行，整个张量一个 scale 时 44% 的元素变成 0<br/>不传 recipe：SM 10.x 用 MXFP8，SM 12.0 及以上用 current，其余用 delayed<br/>Megatron-LM 的 `--fp8-recipe` 默认 `delayed` |
 | [14 算子的运行与排障](/operator-runtime-and-troubleshooting.html) | 一次调用实际落到哪个实现？出问题先查什么？ | 不开编译每次调用都选，开编译在编译时选一次<br/>排障先确认实际跑的是哪个实现 | 不开编译时 RMSNorm 一次调用经过六站，四个选择点<br/>CUDA 上 44 个模型架构默认不开编译<br/>13 个文件、18 个融合 pass 类<br/>不透明算子四项代价<br/>H100 默认 51 个捕获档位，超过 512 个 token 不用 CUDA Graph<br/>线性层、attention、MoE 选中了谁的日志都在 debug 级 |
 | [15 多实现的选择与回退](/multiple-implementations-selection-and-fallback.html) | 各套选择机制为什么并存？评判一个选择层看什么？ | 绑的东西决定最早、最晚什么时候能定；执行方式再改写「每步定」<br/>四个条件：有序候选、能力自声明、必定成功的兜底、可解释 | 一次选择里的五个问题<br/>选择机制按什么时候定分三类：启动时、编译时、每次调用；另有两套不选 kernel 的机制单列<br/>三个问题决定悄悄换、告警还是报错<br/>`RDNAHybridW4A16LinearKernel`、`TritonOrDeepGemmExperts`：候选内部共用一份权重，能在运行中切换<br/>没有一套机制四条全满足<br/>解量化兜底让 decode 的权重访存从约 1.07 ms 变成约 9.4 ms，约 8.8 倍<br/>`FusedMoEFactory` 56 个参数 |
@@ -135,7 +135,7 @@ Table: 本文的章节安排
 - 最小 Triton kernel 的分工与难点：shrink、expand 各一次启动算完所有组；难点是每组行数每步都变，grid 却要在启动前定。把排序索引表（按槽位排好的行号、每组的槽位号、起点、行数）交给 kernel，grid 按（组内 M 块，第二维，组）开满，槽位号是 −1 或行数不够的 program 直接返回，不用把行数读回主机；按行号间接取 `x`、按槽位号直接读 A、B，都不复制；四种掩码管组尾、`in`、rank、`out` 不整除块长；shrink 的第二维做 split-K。
 - vLLM 在 CUDA、ROCm 上用两个 Triton kernel：稳定排序得到按槽位排好的行号表，grid 第三维遍历组，每个线程块按行号从原矩阵取行，`x` 不搬动；shrink 沿 `in` 做 split-K、原子加进 float32 缓冲区，expand 要等 shrink 全部加完，所以分两次启动。CPU 用 PyTorch 原语，XPU 用外部包的 BGMV kernel，整批一个 adapter 且 token 数 × rank 不小于 8192 时改用 dense GEMM。
 - 槽位显存在启动时一次分配：Llama 3 8B、rank 16、bf16，一层每个槽位 2.5 MiB，32 层 80 MiB；`max_loras` 设成 8 是 640 MiB，和实际加载了几个 adapter 无关，KV cache 只能用剩下的。
-- S-LoRA（arXiv 2311.03285）走另一条路：adapter 平时放在主机内存，GPU 上 adapter 与 KV cache 共用一个页池，一页是一个长 H 的向量，rank r 的 A 占 r 页，按真实 rank 分、不补 0，kernel（MBGMM、MBGMV）按页表取权重。`max_lora_rank = 64`、8 个槽位时槽位区 2.5 GiB，实际多是 rank 8 时只要 320 MiB。adapter 成千上万、rank 差别大、显存是瓶颈时选统一分页；adapter 少、rank 相近、要 CUDA Graph 时选固定槽位，vLLM v0.35.0 和 SGLang v0.5.19 都是固定槽位，SGLang 的 `csgmv` 按真实 rank 屏蔽补 0 的列，省计算不省显存。
+- S-LoRA（arXiv 2311.03285）走另一条路：adapter 平时放在主机内存，GPU 上 adapter 与 KV cache 共用一个页池，一页是一个长 H 的向量，rank r 的 A 占 r 页，按真实 rank 分、不补 0，kernel（MBGMM、MBGMV）按页表取权重。`max_lora_rank = 64`、8 个槽位时槽位区 2.5 GiB，实际多是 rank 8 时只要 320 MiB。adapter 成千上万、rank 差别大、显存是瓶颈时选统一分页；adapter 少、rank 相近、要 CUDA Graph 时选固定槽位，vLLM v0.35.0 和 SGLang v1.0.0 都是固定槽位，SGLang 的 `csgmv` 按真实 rank 屏蔽补 0 的列，省计算不省显存。
 - `from_layer` 在基座权重处理完之后把层换成 23 个 `*WithLoRA` 之一，所以 LoRA 层包住的是已经按选中 kernel 重排好的低比特层。LoRA 一侧要原始 bf16 激活，`requires_unquantized_input = True` 让前一个算子不提前量化。
 - CUDA Graph：编号表和槽位预分配、原地写；grid 第三维默认固定为 `max_loras + 1`，按 0 和 `max_loras + 1` 两档捕获。
 - 测试和逐 adapter 循环的参考比：kernel 测试 bf16 `rtol = atol = 6e-2`，层测试 bf16 `rtol = 3e-2`、`atol = 2e-2`；「不挂」的行要单独验和基座一致。
@@ -277,7 +277,7 @@ Table: 本文的章节安排
 
 - 在 `x = [1, 2, 3, 4]`、`w = [1, 0.5, 1.7, 1]`、`g = [1, 0, -1, 2]` 上，对 `x` 的梯度是 `[0.317679, -0.094938, -0.763159, 0.540419]`，有限差分给出同样的数。
 - autograd 图：前向每调一次可求导的算子建一个节点，`_saved_*` 是保存的张量，反向走过节点后释放。峰值在前向刚结束、反向刚开始的那一刻。
-- Llama 3 8B、8192 个 token：一个 [8192, 14336] 的 bf16 张量是 224 MiB；SwiGLU 的原语写法存三个，`SwiGLUFunction` 只存输入，再打开 `fp8_input_store` 减半。
+- Llama 3 8B、8192 个 token：一个 [8192, 14336] 的 bf16 张量是 224 MiB；SwiGLU 的原语写法存三个，Megatron-LM 的 SwiGLU 只存输入，再打开 `fp8_input_store` 减半。它没有 bias、装了 Triton 时走 `TritonSwiGLUFunction`，前向、反向各一个 Triton kernel，反向直接读 FP8 副本；没装时退到 `SwiGLUFunction`，由 `torch.compile` 融合。
 - 省法四种：只存输入、存低精度（动了反向的数值）、卸载到 CPU（要和计算重叠）、整段重计算（这一段必须能重放）。
 - `torch.utils.checkpoint` 默认只恢复 CPU 和当前设备的默认 RNG 状态，只比两遍张量的形状；Megatron-LM 为命名的 RNG 状态自己写了 `CheckpointFunction`，Transformer Engine 为 FP8 的 scale 在重算前换回旧值。
 - 最小 Triton kernel 的分工与难点：前向一个 program 算一行，留下每行的 `rstd`；反向 `dx` 也按行算，难点是 `dw` 要把所有行加起来，而 program 之间不能互等。原子加、分组加锁的结果随调度变；固定分组两步归约（每个 program 加完固定的一组行写一行部分和，第二步按列相加）逐位可复现，TE 的 `rmsnorm_bwd` 也这样做。两个 kernel 照 custom_op 版接成算子，Fake 实现按累加精度报 `rstd` 的类型。
@@ -297,7 +297,7 @@ Table: 本文的章节安排
 
 - Llama 3 8B 有 291 个参数张量、8,030,261,248 个参数；参数、梯度、$$m$$、$$v$$ 四份 float32 共 128 GB，其中优化器状态 64.2 GB。
 - `_fused_adamw_` 是张量列表上的原地算子，schema 里 `Tensor(a!)[]` 标出会被写的列表；一次调用在 CUDA 上按块分批成多次 kernel 启动。
-- torchtitan 的配置项默认 `"fused"`；Megatron-LM 按 `import` 是否成功在 Transformer Engine、Apex、PyTorch 之间回退，退到 PyTorch 时没有传 `fused`，走的是 foreach。
+- torchtitan 的配置默认 `fused=True`；Megatron-LM 按 `import` 是否成功在 Transformer Engine、Apex、PyTorch 之间回退，退到 PyTorch 时没有传 `fused`，走的是 foreach。
 - 自己写一个融合优化器交四样：kernel、标好 `!` 的张量列表 schema、把状态放在 `self.state[p]` 里的 `Optimizer` 子类、和单张量循环版逐步比对的测试。
 - 约束：优化器状态不受重计算和多卡归约牵扯，跟着参数切分；录进 CUDA Graph 时步数必须在 GPU 上、参数组要设 `capturable`；验收必须有「存、读、再走一步」的对照。
 
@@ -309,7 +309,7 @@ Table: 本文的章节安排
 
 **核心问题**：delayed scaling 的缩放系数，状态存在哪里，怎样进 checkpoint？TE 的另外三种 FP8 recipe（current scaling、按块缩放、MXFP8），scale 各从哪来、粒度多大，换用它们以后哪些约束不再成立，什么时候该选哪一种？
 
-**结论**：delayed scaling 的状态是每个 TE 模块的 `scale` 和 `amax_history`（`Linear` 前向 [3] 与 [L, 3]，反向 [2] 与 [L, 2]，L 默认 1024），存在模块的 `fp8_meta` 字典里，同时被 `FP8GlobalStateManager` 的全局缓冲引用；第一次在 FP8 上下文里前向时才按配方创建，所以不能登记成 buffer。它经 `get_extra_state()` 连同配方一起 pickle 成一个 `uint8` 张量，以 `<模块路径>._extra_state` 为键进 `state_dict`；TE v2.18 加载时默认拒绝这份 pickle，要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`。另外三种的 scale 都取自这一步：`Float8CurrentScaling` 整个张量一个 FP32 scale，scale = 448 / amax；`Float8BlockScaling` 每块一个，块是 1×128（默认用于激活和梯度）或 128×128（默认用于权重），scale 默认取 2 的整数次幂；`MXFP8BlockScaling` 每 32 个一块，scale 以 E8M0（1 字节，只存指数）保存。三者的状态类里没有张量，于是重计算不用换回状态，`_extra_state` 是空张量，CUDA Graph 下没有要放在回放之外的更新，`torch.compile` 可以用；current 只在序列并行时对要 all-gather 的张量做一次 all-reduce，按块和 MXFP8 不需要同步 scale。代价是 current 每次量化多读一遍输入，1×128、1×32 的块在训练时要从高精度输入量化行、列两份。选择：SM 10.x 上用 MXFP8，SM 12.0 及以上用 current（两者都是 TE 在这类 GPU 上的默认）；SM 9.0、CUDA ≥ 12.9 且张量里有量级差很多的部分时用按块；激活有尖峰或要 `torch.compile` 时不选 delayed。
+**结论**：delayed scaling 的状态是每个 TE 模块的 `scale` 和 `amax_history`（`Linear` 前向 [3] 与 [L, 3]，反向 [2] 与 [L, 2]，L 默认 1024），存在模块的 `fp8_meta` 字典里，同时被 `FP8GlobalStateManager` 的全局缓冲引用；第一次在 FP8 上下文里前向时才按配方创建，所以不能登记成 buffer。它经 `get_extra_state()` 连同配方一起 pickle 成一个 `uint8` 张量，以 `<模块路径>._extra_state` 为键进 `state_dict`；TE v2.22.0 加载时默认拒绝这份 pickle，要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`。另外三种的 scale 都取自这一步：`Float8CurrentScaling` 整个张量一个 FP32 scale，scale = 448 / amax；`Float8BlockScaling` 每块一个，块是 1×128（默认用于激活和梯度）或 128×128（默认用于权重），scale 默认取 2 的整数次幂；`MXFP8BlockScaling` 每 32 个一块，scale 以 E8M0（1 字节，只存指数）保存。三者的状态类里没有张量，于是重计算不用换回状态，`_extra_state` 是空张量，CUDA Graph 下没有要放在回放之外的更新，`torch.compile` 可以用；current 只在序列并行时对要 all-gather 的张量做一次 all-reduce，按块和 MXFP8 不需要同步 scale。代价是 current 每次量化多读一遍输入，1×128、1×32 的块在训练时要从高精度输入量化行、列两份。选择：SM 10.x 上用 MXFP8，SM 12.0 及以上用 current（两者都是 TE 在这类 GPU 上的默认）；SM 9.0、CUDA ≥ 12.9 且张量里有量级差很多的部分时用按块；激活有尖峰或要 `torch.compile` 时不选 delayed。
 
 **必记**：
 
@@ -427,7 +427,7 @@ Table: 各类算子绑什么、什么时候定，以及定了之后的后果
 | 线性注意力与 SSM | 测试里的逐 token 递推 | 拷进 vLLM 的 FLA 分块 GDN、Mamba2 SSD、`selective_state_update`、`causal_conv1d`（Triton）<br/>CuTe DSL 的 GDN prefill<br/>CPU 的 C++ 实现 | FlashInfer 的 GDN prefill 与 SSD<br/>AITER FlyDSL | 无 | 无 |
 | MoE 专家计算 | 测试里逐专家循环的 `torch_experts` | Triton 的 `fused_moe_kernel`<br/>vLLM 的 CUTLASS 分组矩阵乘<br/>Marlin | DeepGEMM<br/>FlashInfer TRT-LLM<br/>AITER | 无 | 无 |
 | all-reduce | 无 | vLLM custom all-reduce | NCCL（pynccl）<br/>PyTorch 对称内存<br/>FlashInfer<br/>AITER | 无 | 开编译时 all-reduce + RMSNorm 换成 FlashInfer 的融合 kernel |
-| 通信与 GEMM 的重叠 | 无 | vLLM 的 `GemmRsAr`（CuTe DSL） | PyTorch 的 `fused_all_gather_matmul`、`fused_matmul_reduce_scatter`<br/>Transformer Engine 的 userbuffers | 无 | Inductor 的 `micro_pipeline_tp_pass` 把「all-gather → mm」「mm → reduce-scatter」改写成对称内存算子（训练侧 torchtitan 用） |
+| 通信与 GEMM 的重叠 | 无 | vLLM 的 `GemmRsAr`（CuTe DSL） | PyTorch 的 `fused_all_gather_matmul`、`fused_matmul_reduce_scatter`（torchtitan 的 async TP 直接调它们）<br/>Transformer Engine 的 userbuffers | 无 | Inductor 的 `micro_pipeline_tp_pass` 把「all-gather → mm」「mm → reduce-scatter」改写成对称内存算子 |
 | 采样 | 无 | Triton 过滤 + Gumbel kernel<br/>拒绝采样的四个 Triton kernel<br/>CPU 的采样 kernel | `flashinfer_sample` | 无 | 无 |
 | 带反向的算子 | 什么都不写，原语自动求导 | `torch.autograd.Function` 或 `custom_op`，再套前向反向各一个融合 kernel | Transformer Engine 的 `nvte_rmsnorm_fwd`、`nvte_rmsnorm_bwd` | 开 `torch.compile`，前向反向一起被融合 | 无 |
 | AdamW | for-loop、foreach | PyTorch 的 `_fused_adamw_` | Transformer Engine 的 `FusedAdam`、Apex | 无 | 无 |
@@ -681,11 +681,11 @@ Table: 常见误区与事实
 
    </details>
 
-9. 计算：Llama 3 8B、8192 个 token、bf16。SwiGLU 一段用原语写法每层为反向保存多少？换成 `SwiGLUFunction` 再打开 `fp8_input_store` 呢？32 层一共省多少？
+9. 计算：Llama 3 8B、8192 个 token、bf16。SwiGLU 一段用原语写法每层为反向保存多少？换成 Megatron-LM 只存输入的 SwiGLU，再打开 `fp8_input_store` 呢？32 层一共省多少？
 
    <details markdown="1"><summary>答案</summary>
 
-   一个 [8192, 14336] 的 bf16 张量是 224 MiB。原语写法存三个，672 MiB。`SwiGLUFunction` 只存 [8192, 28672] 的输入，FP8 下每个元素 1 字节，224 MiB。每层省 448 MiB，32 层省 14 GiB。依据：[《带反向的算子》的「SwiGLU 三种写法各存多少」](/operators-with-backward.html#2-swiglu-三种写法各存多少)。
+   一个 [8192, 14336] 的 bf16 张量是 224 MiB。原语写法存三个，672 MiB。Megatron-LM 的 SwiGLU 只存 [8192, 28672] 的输入，FP8 下每个元素 1 字节，224 MiB。每层省 448 MiB，32 层省 14 GiB。依据：[《带反向的算子》的「SwiGLU 三种写法各存多少」](/operators-with-backward.html#2-swiglu-三种写法各存多少)。
 
    </details>
 
