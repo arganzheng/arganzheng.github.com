@@ -12,16 +12,16 @@ updated: 2026-12-29
 
 [《PyTorch 整体介绍》](/pytorch-overall-introduction.html)从整体上介绍了 PyTorch：它不是只有 Python API 的库，而是连接模型代码、Tensor 编程模型、算子运行时、设备后端、Kernel 和硬件的一套计算平台。
 
-这一次进入这张地图的核心数据抽象：
+Tensor 是这套平台里最核心的数据抽象，后面的 Autograd、Dispatcher、Kernel 和性能分析都建立在它之上。本文回答的问题是：
 
 > **Tensor 到底是什么？**[^q0]
 
 初学 PyTorch 时，Tensor 很容易被理解成“支持 GPU 的 NumPy 数组”。这个理解可以帮助开始使用，但不足以解释真实工程中的许多现象：
 
-- 为什么 `transpose()` 通常不会复制数据？[^q1]
+- 为什么 `transpose()` 不复制数据？[^q1]
 - 为什么 `view()` 有时成功，有时会报错？[^q2]
 - 为什么 `reshape()` 有时是零拷贝，有时会产生一份新数据？[^q3]
-- 为什么一个 Tensor 的 `shape` 相同，性能却可能完全不同？[^q4]
+- 为什么两个 Tensor 的 `shape` 相同，性能却可能完全不同？[^q4]
 - 为什么把模型移动到 GPU 后，输入数据还需要单独移动？[^q5]
 - 为什么 `float16` 不只是把每个数字占用的字节数减半？[^q6]
 - 为什么一个看似普通的 in-place 操作会和 Autograd 冲突？[^q7]
@@ -33,74 +33,71 @@ updated: 2026-12-29
 
 ## 一、总览：一个 Tensor 由哪些部分组成
 
-本文按 **Tensor 的字段**组织：第二章先立起「逻辑视图 + 物理存储」的整体模型；第三到第七章讲决定「下标落在内存哪里」的 shape、stride、storage offset，以及由它们引出的 view 和 contiguous；第八、九章讲每个元素怎么解释（dtype）、数据放在哪（device）。字段讲完，第十、十一章辨析几组容易混淆的操作，第十二章用这套模型解释显存问题，第十三章用 Python 实现一个简化版 Tensor 来验证它。
+本文按 **Tensor 的字段**组织。第二章先立起「逻辑视图 + 物理存储」的模型。第三到第七章只围绕一件事：下标落在内存的哪一格。先讲格子怎么找（shape、stride、storage offset），再讲怎样换个找法（切片、转置），然后讲找法换不成时只能抄一份（view、contiguous、reshape），最后是 stride 为 0 的广播。第八、九章讲每一格怎么解释（dtype）、放在哪里（device）。第十、十一章讲使用时的两个后果：谁和谁共享数据，数据什么时候释放。第十二章用 Python 写一个简化版 Tensor 来验证整套模型。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：从整体模型出发，逐个讲 Tensor 的字段，再辨析操作、解释内存、动手实现
+%% 图：本篇主线：从整体模型出发，先讲下标落到哪一格，再讲元素怎么解释、数据被谁共享、何时释放
 flowchart TB
-    C2["<b>整体模型（第二章）</b><br/>• 逻辑视图与物理存储<br/>• 核心字段<br/>• 元素数量与占用空间"]
-    subgraph ADDR["下标落在内存哪里（第三至七章）"]
+    C2["<b>整体模型（第二章）</b><br/>• 逻辑视图与物理存储<br/>• TensorImpl 与 StorageImpl"]
+    subgraph ADDR["下标落到哪一格（第三至七章）"]
         direction TB
-        C3["<b>Shape（第三章）</b><br/>• 维度与元素数量<br/>• view()、reshape() 与 flatten()<br/>• 增加和删除维度"]
-        C4["<b>Stride（第四章）</b><br/>• 逻辑下标到内存偏移<br/>• 二维、三维 Tensor 的 stride<br/>• stride 让 view 成为可能"]
-        C5["<b>Transpose、Permute 与 View（第五章）</b><br/>• transpose、permute 只改 metadata<br/>• 转置后 view() 为何失败<br/>• view 与原 Tensor 共享数据"]
-        C6["<b>Contiguous（第六章）</b><br/>• 什么是 contiguous<br/>• contiguous() 何时拷贝<br/>• Kernel 为何关心连续布局"]
-        C7["<b>Storage 与 Storage Offset（第七章）</b><br/>• 切片也可能只是 view<br/>• view 让原 Storage 继续存活"]
-        C3 -- "形状变了，元素在内存里怎么找" --> C4
-        C4 -- "只改 stride 的变换" --> C5
-        C5 -- "变换后不连续，要连续就得拷贝" --> C6
-        C6 -- "这些 view 共享的那块存储" --> C7
+        C3["<b>Shape（第三章）</b><br/>• 每一维的长度与元素数量<br/>• reshape、flatten、unsqueeze"]
+        C4["<b>Stride 与 Storage Offset（第四章）</b><br/>• 下标到存储位置的公式<br/>• 切片从中间开始读"]
+        C5["<b>只改元数据的操作（第五章）</b><br/>• transpose 与 permute<br/>• 写 view 会改到原 Tensor"]
+        C6["<b>view、contiguous 与 reshape（第六章）</b><br/>• 哪些相邻维度能并成一块<br/>• contiguous() 抄了什么<br/>• 不连续是否一定慢"]
+        C7["<b>Broadcasting（第七章）</b><br/>• 从最后一维对齐<br/>• expand() 与 repeat()"]
+        C3 -- "下标怎样变成存储位置" --> C4
+        C4 -- "换一组 stride 来找" --> C5
+        C5 -- "没有合适的 stride 就抄" --> C6
+        C6 -- "stride 还可以是 0" --> C7
     end
-    subgraph ELEM["元素怎么解释、放在哪（第八、九章）"]
+    subgraph ELEM["一格怎么解释、放在哪（第八、九章）"]
         direction TB
-        C8["<b>dtype（第八章）</b><br/>• FP16 与 BF16<br/>• dtype promotion<br/>• 转换产生真实拷贝"]
-        C9["<b>Device（第九章）</b><br/>• .to() 的两个维度<br/>• CPU 到 GPU 的搬运<br/>• device mismatch 与 Meta device"]
-        C8 -- "这块数据放在哪个设备" --> C9
+        C8["<b>dtype（第八章）</b><br/>• FP16 与 BF16<br/>• dtype promotion"]
+        C9["<b>Device（第九章）</b><br/>• 模型和输入分别搬<br/>• Meta device"]
+        C8 -- "解释好的数据放在哪个设备" --> C9
     end
-    subgraph OPS["容易混淆的操作（第十、十一章）"]
+    subgraph OWN["谁共享、何时释放（第十、十一章）"]
         direction TB
-        C10["<b>View、Clone、Detach 与 In-place（第十章）</b><br/>• 共享存储还是复制<br/>• 连着计算图还是切断<br/>• in-place 与 Autograd"]
-        C11["<b>Broadcasting（第十一章）</b><br/>• expand() 与 repeat()<br/>• 广播不等于真实复制<br/>• 广播错误的排查"]
-        C10 -- "另一种不复制数据的操作" --> C11
+        C10["<b>Clone、Detach 与 In-place（第十章）</b><br/>• 共享存储还是复制<br/>• 连着计算图还是切断<br/>• 原地修改的两种报错"]
+        C11["<b>Storage 的释放（第十一章）</b><br/>• 小 view 拖住大 storage<br/>• del 之后显存去了哪"]
+        C10 -- "共享的数据活多久" --> C11
     end
-    C12["<b>内存问题（第十二章）</b><br/>• 数据、缓存与计算图内存<br/>• 删了 Tensor 显存仍在<br/>• 复制、迁移和视图的成本"]
-    C13["<b>简化版 Tensor（第十三章）</b><br/>• 下标算物理位置<br/>• transpose 与 contiguous copy"]
-    C2 -- "模型里描述形状与位置的字段" --> C3
-    C7 -- "存储里的每个元素怎么解释" --> C8
-    C9 -- "字段讲完，辨析操作" --> C10
-    C11 -- "这些操作各让多少内存存活" --> C12
-    C12 -- "动手实现，验证这套模型" --> C13
+    C12["<b>简化版 Tensor（第十二章）</b><br/>• 下标算存储位置<br/>• transpose、contiguous 与 view"]
+    C2 -- "先看描述形状与位置的字段" --> C3
+    C7 -- "找到之后怎么解释" --> C8
+    C9 -- "多个 Tensor 之间的关系" --> C10
+    C11 -- "动手实现，验证这套模型" --> C12
     classDef model fill:#f4f4f4,stroke:#888,color:#222
     classDef addr fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef elem fill:#fde7c8,stroke:#c98a00,color:#222
-    classDef ops fill:#f3e5f5,stroke:#8e24aa,color:#222
-    classDef mem fill:#fdecea,stroke:#c62828,color:#222
+    classDef own fill:#fdecea,stroke:#c62828,color:#222
     classDef impl fill:#e8f5e9,stroke:#2e7d32,color:#222
     class C2 model
     class C3,C4,C5,C6,C7 addr
     class C8,C9 elem
-    class C10,C11 ops
-    class C12 mem
-    class C13 impl
+    class C10,C11 own
+    class C12 impl
 ```
 
 **说明**：
 
 - **整体模型**：Tensor 是「逻辑视图 + 物理存储」，元数据和数据分开存放（[第二章](#二tensor-的整体模型)）。
-- **Shape**：shape 决定逻辑形状和元素数量；`view()`、`reshape()`、增删维度只改形状，不一定复制数据（[第三章](#三shapetensor-的逻辑形状)）。
-- **Stride**：stride 决定每个维度走一步跨多少个元素，和 shape 一起把逻辑下标映射到内存位置（[第四章](#四stride逻辑索引如何映射到内存)）。
-- **Transpose、Permute 与 View**：转置、换维只改 stride，结果与原 Tensor 共享数据，但往往不连续，`view()` 因此可能失败（[第五章](#五transposepermute-与-view)）。
-- **Contiguous**：要连续就得 `contiguous()` 拷一份；连续布局利于顺序访存和向量化，拷贝本身也有成本（[第六章](#六contiguous连续布局与数据拷贝)）。
-- **Storage 与 Storage Offset**：多个 view 共享一个 Storage，切片靠 offset 指到中间；只要有一个 view 活着，整块存储就不释放（[第七章](#七storagestorage-offset-与共享内存)）。
-- **dtype**：决定每个元素占几个字节、怎么解释；混合 dtype 运算按 promotion 规则提升，转换会产生拷贝（[第八章](#八dtype如何解释每个元素)）。
-- **Device**：决定数据在哪；CPU 与 GPU 之间的搬运、设备不一致的报错、只算元数据的 Meta device（[第九章](#九device数据到底在哪里执行)）。
-- **View、Clone、Detach 与 In-place**：四种操作各自是否共享存储、是否连着计算图（[第十章](#十viewclonedetach-与-in-place)）。
-- **Broadcasting**：广播靠 stride 为 0 做逻辑扩展，`expand()` 不复制数据，`repeat()` 复制（[第十一章](#十一broadcasting不复制数据的逻辑扩展)）。
-- **内存问题**：训练进程的内存分成数据、缓存和计算图几类，Tensor 的生命周期比变量名更决定内存何时释放（[第十二章](#十二从-tensor-视角理解内存问题)）。
-- **简化版 Tensor**：用 Python 和 NumPy 实现 stride 寻址、transpose 和 contiguous copy（[第十三章](#十三实现一个简化版-tensor)）。
+- **Shape**：shape 决定逻辑形状和元素数量，与数据在内存里怎样排列无关（[第三章](#三shape逻辑形状)）。
+- **Stride 与 Storage Offset**：stride 决定每个维度走一步跨多少个元素，offset 决定从哪一格开始，两者把逻辑下标映射到存储位置（[第四章](#四stride-与-storage-offset下标落到哪一格)）。
+- **只改元数据的操作**：切片、transpose、permute 换掉的是 sizes、strides 和 offset，结果与原 Tensor 共享数据（[第五章](#五只改元数据的操作)）。
+- **view、contiguous 与 reshape**：目标形状能用一组 stride 表达就不必拷贝，表达不了就得抄一份；判断规则只看相邻维度能否并成一块（[第六章](#六viewcontiguous-与-reshape什么时候必须拷贝)）。
+- **Broadcasting**：stride 为 0 时，多个逻辑位置读同一格，不复制就能把形状变大（[第七章](#七broadcastingstride-为-0)）。
+- **dtype**：决定每个元素占几个字节、能表示多大的范围和多细的精度；混合 dtype 运算按 promotion 规则提升（[第八章](#八dtype如何解释每个元素)）。
+- **Device**：决定数据在哪；CPU 与 GPU 之间的搬运、设备不一致的报错、只有元数据的 Meta device（[第九章](#九device数据到底在哪里执行)）。
+- **Clone、Detach 与 In-place**：各种操作是否共享存储、是否连着计算图，以及原地修改为什么会报错（[第十章](#十clonedetach-与-in-place)）。
+- **Storage 的释放**：只要还有一个 view 活着，整块存储就不释放；释放之后显存先回到缓存分配器（[第十一章](#十一storage-什么时候真正释放)）。
+- **简化版 Tensor**：用 Python 实现 stride 寻址、transpose、contiguous 和 view（[第十二章](#十二简化版-tensor)）。
 
-先看全篇涉及的对象怎样连在一起：Python 里的一个 Tensor 往下是哪几层，哪些操作只在上层多建一个对象，哪些操作要在下层多分配一块数据。
+### 1. 两类操作：只改元数据与产生新数据
+
+Python 里的一个 Tensor 往下有几层对象。有的操作只在上层多建一个对象，有的操作要在下层多分配一块数据：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 540}}}%%
@@ -109,10 +106,10 @@ flowchart TB
     PY["<b>Python 的 torch.Tensor 对象</b><br/>名字 x、y 各绑定一个，本身只是句柄"]
     TA["<b>TensorImpl（x）</b><br/>• sizes、strides、storage_offset（第三、四章）<br/>• dtype（第八章）、device（第九章）<br/>• Autograd 元数据与版本计数（第十章）"]
     TV["<b>TensorImpl（y = x.t()）</b><br/>自己的一套 sizes、strides、storage_offset"]
-    ST["<b>StorageImpl（第七章）</b><br/>• 数据指针、字节数、Allocator<br/>• x 与 y 共同持有"]
-    MEM["<b>设备内存（第九、十二章）</b><br/>CPU 内存，或缓存分配器管理的显存"]
-    OPV["<b>只改元数据的操作（第三、五、十一章）</b><br/>• view<br/>• transpose<br/>• permute<br/>• 切片<br/>• expand"]
-    OPC["<b>产生新数据的操作（第六、八、九章）</b><br/>• clone<br/>• 不连续时的 contiguous<br/>• 改 dtype 或 device 的 .to()"]
+    ST["<b>StorageImpl（第二、十一章）</b><br/>• 数据指针、字节数、Allocator<br/>• x 与 y 共同持有"]
+    MEM["<b>设备内存（第九、十一章）</b><br/>CPU 内存，或缓存分配器管理的显存"]
+    OPV["<b>只改元数据的操作（第五至七章）</b><br/>• view<br/>• transpose<br/>• permute<br/>• 切片<br/>• expand"]
+    OPC["<b>产生新数据的操作（第六、八至十章）</b><br/>• clone<br/>• 不连续时的 contiguous<br/>• 改 dtype 或 device 的 .to()"]
 
     PY --> TA
     PY --> TV
@@ -135,28 +132,23 @@ flowchart TB
 - **只改元数据的操作**：新建一个 `TensorImpl`，填上新的 `sizes` / `strides` / `storage_offset`，继续指向原来的 `StorageImpl`；不分配数据、不拷贝，代价是结果可能不连续，并让原 Storage 继续存活。
 - **产生新数据的操作**：新建一个 `StorageImpl`，把元素按新的顺序、新的 dtype 或在新的设备上写一遍；耗时和内存都与数据量成正比。
 
-### 1. 本文的主线
-
-本文会从一个简化的 Tensor 模型开始，逐步解释 Storage、Shape、Stride、Storage Offset、dtype、device、view、拷贝和 contiguous：先建立“逻辑视图 + 物理存储”的整体模型，再逐个展开描述 Tensor 的各个字段，然后讨论 view / clone / detach / in-place 与广播这几组容易混淆的操作，最后从 Tensor 视角解释显存问题，并动手实现一个简化版 Tensor 来验证这套模型。后面 Autograd、Dispatcher、Kernel 和性能分析文章，都会以本文建立的 Tensor 心智模型为基础。
-
 ### 2. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | Tensor 的整体模型 | 逻辑视图与物理存储、核心字段、元素数量与占用空间 |
-| 三 | Shape：Tensor 的逻辑形状 | view / reshape / flatten、增删维度 |
-| 四 | Stride：逻辑索引如何映射到内存 | stride 的定义、二维与三维例子、view 为何可能 |
-| 五 | Transpose、Permute 与 View | 只改 metadata 的变换、转置后 view 为何失败 |
-| 六 | Contiguous：连续布局与数据拷贝 | contiguous 的定义、Kernel 为何关心它、其他 layout |
-| 七 | Storage、Storage Offset 与共享内存 | Storage、offset、切片 view、view 的生命周期影响 |
+| 二 | Tensor 的整体模型 | 逻辑视图与物理存储、两个 C++ 对象、元素数量与占用空间 |
+| 三 | Shape：逻辑形状 | reshape 与 flatten 怎样重新分行、增删维度 |
+| 四 | Stride 与 Storage Offset：下标落到哪一格 | 寻址公式、二维与三维例子、切片的起点和步长 |
+| 五 | 只改元数据的操作 | transpose、permute、写 view 的影响 |
+| 六 | view、contiguous 与 reshape：什么时候必须拷贝 | 维度合并规则、contiguous 的定义、不连续的访存代价、layout 的三个层次 |
+| 七 | Broadcasting：stride 为 0 | 对齐规则、expand 与 repeat、报错排查 |
 | 八 | dtype：如何解释每个元素 | FP16 与 BF16、dtype promotion、转换的拷贝成本 |
-| 九 | Device：数据到底在哪里执行 | .to() 的两个维度、<span class="inline-tip" data-tip="host to device / device to host，主机内存到显存 / 显存回主机内存的拷贝">H2D</span> 搬运、device mismatch、Meta device |
-| 十 | View、Clone、Detach 与 In-place | 四组操作的语义边界及其与 Autograd 的关系 |
-| 十一 | Broadcasting | expand 与 repeat、广播不等于复制、排查方式 |
-| 十二 | 从 Tensor 视角理解内存问题 | 数据 / 缓存 / 计算图内存、生命周期、成本模型 |
-| 十三 | 实现一个简化版 Tensor | 用 Python 复现 stride、transpose 与 contiguous copy |
-| 十四 | 本文小结 |  |
-| 十五 | 自测 | 5 道题 |
+| 九 | Device：数据到底在哪里执行 | `.to()` 的行为、<span class="inline-tip" data-tip="host to device / device to host，主机内存到显存 / 显存回主机内存的拷贝">H2D</span> 搬运、device mismatch、Meta device |
+| 十 | Clone、Detach 与 In-place | 共享还是复制、是否连着计算图、两种报错 |
+| 十一 | Storage 什么时候真正释放 | 引用计数、小 view 拖住大 storage、缓存分配器 |
+| 十二 | 简化版 Tensor | 用 Python 实现 stride、transpose、contiguous 与 view |
+| 十三 | 本文小结 |  |
+| 十四 | 自测 | 9 道题 |
 
 Table: 本文的章节安排
 
@@ -165,87 +157,29 @@ Table: 本文的章节安排
 
 ### 1. Tensor 不只是一个多维数组
 
-假设有一个二维 Tensor：
+本文从头到尾用同一个小矩阵：
 
-```python title='一个 2×3 的二维 Tensor'
+```python title='贯穿全文的 2×3 矩阵'
 import torch
 
-x = torch.tensor([
-    [1, 2, 3],
-    [4, 5, 6],
-])
+x = torch.arange(6).reshape(2, 3)
+print(x)
+# tensor([[0, 1, 2],
+#         [3, 4, 5]])
 ```
 
-从数学上看，它是一个 `2 × 3` 的矩阵：
+它的六个数是 0 到 5，在内存里也按 0 到 5 的顺序放，所以**每个数恰好等于它所在的存储位置**，后面看到数字就知道它在第几格。
 
-```text title='它对应的数学矩阵'
-[[1, 2, 3],
- [4, 5, 6]]
-```
-
-但 PyTorch 还需要知道：
+从数学上看它是一个 `2 × 3` 的矩阵，但 PyTorch 还需要知道：
 
 - 数据存储在哪里？
-- 每个元素是什么类型？
 - 逻辑上有几行几列？
 - 从一个元素移动到下一个元素，需要跨过多少个存储位置？
-- 这个 Tensor 是否与另一个 Tensor 共享底层数据？
+- 第一个元素在存储的什么位置？
+- 每个元素是什么类型？
 - 数据位于 CPU 还是 GPU？
-- 是否需要参与 Autograd？
 
-因此可以把一个 Tensor 粗略表示为：
-
-- **Tensor**
-  - Storage：底层数据存储
-  - sizes：每个维度的长度
-  - strides：每个维度的步长
-  - storage_offset：相对于 Storage 的起始偏移
-  - dtype：元素类型
-  - device：数据所在设备
-  - layout：布局信息
-
-这组信息共同决定了“如何解释一段内存”。
-
-> [!NOTE] Java 经验参照：嵌套集合
-> `List<List<Float>>` 描述的是对象之间的嵌套引用：外层列表存内层列表的引用，每个 `Float` 又是一个单独的装箱对象，元素分散在堆上。Tensor 的元素是一段连续存储里的原始数值，行和列只是 sizes、strides 对这段存储的解释。把 Tensor 想成嵌套集合，会漏掉后面要讲的零拷贝视图、连续性和设备这些性能与内存语义。
-
-### 2. Tensor 的逻辑视图与物理存储
-
-Tensor 有两个需要分开的层次：
-
-- **逻辑层**
-  - shape / sizes
-  - 例如：2 行 3 列
-- **物理层**
-  - storage / offset / stride
-  - 例如：数据如何放在一段连续内存中
-
-逻辑形状相同的两个 Tensor，物理布局可以不同：
-
-```python title='逻辑形状相同、物理布局不同：x 与转置得到的 y'
-x = torch.tensor([[1, 2, 3], [4, 5, 6]])
-y = torch.tensor([[1, 4], [2, 5], [3, 6]]).t()   # 先建一个 3×2，再转置
-
-print(x.shape, y.shape)          # torch.Size([2, 3]) torch.Size([2, 3])
-print(torch.equal(x, y))         # True：逐元素完全相同
-print(x.stride(), y.stride())    # (3, 1) (1, 2)
-print(x.is_contiguous(), y.is_contiguous())   # True False
-```
-
-两者的形状、打印出来的数字一模一样，但底层的六个格子排得不一样——把逻辑视图和底层存储并排画出来：
-
-![逻辑形状相同（都是 2×3）、物理布局不同：x 的存储是 1 2 3 4 5 6、stride (3, 1)；y 的存储是 1 4 2 5 3 6、stride (1, 2)，每个逻辑下标 [i, j] 用 i·stride₀ + j·stride₁ 算出存储位置](/img/in-post/pytorch-tensor-same-shape-different-stride.svg)
-
-`x` 的存储顺序就是行优先的 `1 2 3 4 5 6`，读 `x[i, j]` 去第 `i*3 + j` 格；`y` 的存储顺序是 `1 4 2 5 3 6`（它是那个 `3×2` 矩阵按行存的），读 `y[i, j]` 去第 `i*1 + j*2` 格。**同一个逻辑下标，两个 Tensor 走到的存储位置不同，靠的就是各自的 stride。** 转置 `.t()` 没有搬动任何数据，只是把 stride 从 `(2, 1)` 换成了 `(1, 2)`——这就是第四、五章要展开的机制。
-
-> [!NOTE] Java 经验参照：多维数组
-> Java 的 `float[][]` 是数组的数组：外层数组存每一行的引用，每一行是独立的 `float[]` 对象，各行长度可以不同，转置只能新建数组逐个抄。Tensor 的“多维”只存在于元数据里，数据是一段一维存储，所以转置可以只换 stride。Java 里最接近的写法是自己用一个 `float[]` 加下标公式 `i * cols + j`——stride 相当于把公式里的系数存成了每个 Tensor 自己的字段。
-
-反过来的情况也成立：`x.t()` 形状变成 `3×2`、却和 `x` 用同一份存储。两件事合起来才是 Tensor 与普通二维数组的差异：
-
-> Tensor 的逻辑维度和底层内存布局是两层独立的信息：形状相同不代表存储相同，形状不同也不代表存储不同。连接它们的是 stride。
-
-### 3. Tensor 的核心字段
+每个问题对应一个字段，合起来决定“如何解释一段内存”：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -265,18 +199,58 @@ flowchart LR
     D --> V
 ```
 
-**说明**：
+**说明**，括号里是 `x` 的值：
 
-- `Storage` 提供真实的数据存储；
-- `storage_offset` 决定 Tensor 从 Storage 的哪个位置开始；
-- `sizes` 决定逻辑上有多少个元素；
-- `strides` 决定多维索引如何映射到 Storage；
-- `dtype` 决定如何解释每个元素的二进制内容；
-- `device` 决定 Storage 位于 CPU、CUDA 还是其他设备。
+- `Storage` 是一段一维的底层数据（`0 1 2 3 4 5`）；
+- `storage_offset` 是第一个元素在 Storage 里的位置（0）；
+- `sizes` 是每个维度的长度，也就是 `shape`（`(2, 3)`）；
+- `strides` 是每个维度的下标加 1 时，要在 Storage 里前进几个元素（`(3, 1)`：换行进 3 格，换列进 1 格）；
+- `dtype` 决定如何解释每个元素的二进制内容（`int64`，每个 8 字节）；
+- `device` 决定 Storage 位于 CPU、CUDA 还是其他设备（`cpu`）。
 
-这些字段在源码里对应两个 C++ 对象，都位于[《PyTorch 整体介绍》代码地图](/pytorch-overall-introduction.html#七第三张地图代码视角源码目录与库的分层)最底层的 `c10/core/`：Python 的 `torch.Tensor` 持有一个 `c10::TensorImpl`，`sizes`、`strides`、`storage_offset`、`dtype`、`device` 以及 Autograd 元数据都是它的成员；`TensorImpl` 再持有一个 `c10::StorageImpl`，里面只有数据指针、字节数和分配器。多个 `TensorImpl` 可以指向同一个 `StorageImpl`——这就是后文 view 的实现基础。
+> [!NOTE] Java 经验参照：嵌套集合
+> `List<List<Float>>` 描述的是对象之间的嵌套引用：外层列表存内层列表的引用，每个 `Float` 又是一个单独的装箱对象，元素分散在堆上。Tensor 的元素是一段连续存储里的原始数值，行和列只是 sizes、strides 对这段存储的解释。把 Tensor 想成嵌套集合，会漏掉后面要讲的零拷贝视图、连续性和设备这些性能与内存语义。
 
-以 `x = torch.arange(6).reshape(2, 3)` 和它的转置 `y = x.t()` 为例，两个 Python 变量背后各有一个 `TensorImpl`，各自记着自己的 shape 和 stride，但两者的 `storage_` 指向同一个 `StorageImpl`，6 个 int64 只存了一份：
+### 2. Tensor 的逻辑视图与物理存储
+
+Tensor 有两个需要分开的层次：
+
+- **逻辑层**：shape，例如 2 行 3 列；
+- **物理层**：storage、offset、stride，也就是数据在一段连续内存中怎样放、怎样找。
+
+逻辑形状相同的两个 Tensor，物理布局可以不同：
+
+```python title='逻辑形状相同、物理布局不同：x 与转置得到的 y'
+x = torch.tensor([[0, 1, 2], [3, 4, 5]])
+y = torch.tensor([[0, 3], [1, 4], [2, 5]]).t()   # 先建一个 3×2，再转置
+
+print(x.shape, y.shape)          # torch.Size([2, 3]) torch.Size([2, 3])
+print(torch.equal(x, y))         # True：逐元素完全相同
+print(x.stride(), y.stride())    # (3, 1) (1, 2)
+print(x.is_contiguous(), y.is_contiguous())   # True False
+```
+
+两者的形状、打印出来的数字一模一样，但底层的六个格子排得不一样：
+
+![形状相同（都是 2×3）、数值相同的两个 Tensor：x 的 storage 是 0 1 2 3 4 5、stride (3, 1)，x[1, 0] 在第 3 格；y 的 storage 是 0 3 1 4 2 5、stride (1, 2)，y[1, 0] 在第 1 格](/img/in-post/pytorch-tensor-and-memory-layout-same-shape-two-layouts.svg)
+
+`x` 的存储顺序就是一行接一行的 `0 1 2 3 4 5`，读 `x[i, j]` 去第 `i × 3 + j × 1` 格；`y` 的存储顺序是 `0 3 1 4 2 5`（它是那个 `3×2` 矩阵按行存的），读 `y[i, j]` 去第 `i × 1 + j × 2` 格。**同一个逻辑下标，两个 Tensor 走到的存储位置不同，靠的就是各自的 stride。** `is_contiguous()` 问的是逻辑顺序和存储顺序是否一致，`x` 一致，`y` 不一致，第六章会用到它。
+
+> [!NOTE] Java 经验参照：多维数组
+> Java 的 `float[][]` 是数组的数组：外层数组存每一行的引用，每一行是独立的 `float[]` 对象，各行长度可以不同，转置只能新建数组逐个抄。Tensor 的“多维”只存在于元数据里，数据是一段一维存储，所以转置可以只换 stride。Java 里最接近的写法是自己用一个 `float[]` 加下标公式 `i * cols + j`——stride 相当于把公式里的系数存成了每个 Tensor 自己的字段。
+
+反过来的情况也成立：`x.t()` 形状变成 `3×2`、却和 `x` 用同一份存储。两件事合起来才是 Tensor 与普通二维数组的差异：
+
+> Tensor 的逻辑维度和底层内存布局是两层独立的信息：形状相同不代表存储相同，形状不同也不代表存储不同。连接它们的是 stride。
+
+### 3. 源码里的两个对象：TensorImpl 与 StorageImpl
+
+这些字段分在两个 C++ 对象里，都位于[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)代码地图最底层的 `c10/core/`：
+
+- `c10::TensorImpl` 存元数据，每个 Python 的 `torch.Tensor` 持有一个；
+- `c10::StorageImpl` 只有数据指针、字节数和分配器，多个 `TensorImpl` 可以指向同一个。
+
+取 `x = torch.arange(6).reshape(2, 3)` 和它的转置 `y = x.t()`，两个 Python 变量背后各有一个 `TensorImpl`，但两者的 `storage_` 指向同一个 `StorageImpl`，6 个 int64 只存了一份：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -298,140 +272,83 @@ flowchart TB
 
 `x` 和 `y` 的区别全部在各自的 `TensorImpl` 里，`StorageImpl` 不知道有几个 Tensor 在用它，也不知道数据被解释成什么形状——它只管这 48 个字节在哪里、由谁分配和释放。
 
-`autograd_meta_` 不为空，是因为 `x` 和 `y` 都是 view：`x` 由 `arange(6)` 那个一维 Tensor `reshape` 得来，`y` 由 `x` 转置得来。view 即使不求导也要记住自己的 base，两者记的是同一个：`y._base is x._base` 为 `True`，就是那个一维 Tensor。
-
-本篇讨论的是源码上最底层的抽象，之所以放在系列最前面，是因为 Autograd、算子分发、Kernel 和显存分析都建立在这几个字段之上。
+> [!NOTE] autograd_meta_ 为什么不为空
+> `x` 和 `y` 都是 view：`x` 由 `arange(6)` 那个一维 Tensor `reshape` 得来，`y` 由 `x` 转置得来。view 即使不求导也要记住自己的 base（最初那个 Tensor），两者记的是同一个：`y._base is x._base` 为 `True`。
 
 ### 4. Tensor 的元素数量与占用空间
 
-逻辑元素数量可以通过 `numel()` 获得：
+数据区的大小是 `numel × itemsize`，即元素数量乘每个元素的字节数：
 
-```python title='用 numel() 看逻辑元素数量'
-x = torch.empty(2, 3, 4)
-
-print(x.shape)  # torch.Size([2, 3, 4])
-print(x.numel())  # 24
+```python title='数据区大小 = numel × itemsize'
+print(x.numel(), x.itemsize)            # 6 8
+print(x.untyped_storage().nbytes())     # 48
 ```
 
-如果忽略对齐、Allocator 和额外元数据，数据区大小可以粗略估算为 `numel × dtype.itemsize`：一百万个元素在 float32 下约 4 MB，在 float16 或 bfloat16 下约 2 MB。
+`x` 有 6 个 int64，占 6 × 8 = 48 字节。同样的算法，一百万个元素在 float32 下是 4 MB，在 float16 或 bfloat16 下是 2 MB。
 
-但真实显存占用还可能包括：
-
-- Tensor 对象本身；
-- Storage 和分配器元数据；
-- Autograd 保存的中间结果；
-- 梯度；
-- Optimizer state；
-- CUDA caching allocator 保留的内存；
-- 临时 workspace。
-
-因此，`numel × itemsize` 只能估算数据本体，不能直接等同于进程的完整内存占用。
+这只是数据本体。训练进程的显存里还有梯度、Optimizer state、Autograd 保存的中间结果和分配器的缓存，各占多少、怎样查看见[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)。
 
 
-## 三、Shape：Tensor 的逻辑形状
+## 三、Shape：逻辑形状
 
-### 1. Shape、维度和元素数量
+本章只看逻辑形状怎么变，不管数据在内存里怎么放：同样的六个数，可以分成几行几列。变换时要不要复制数据，要等讲完 stride 之后在[第六章](#六viewcontiguous-与-reshape什么时候必须拷贝)判断。
+
+### 1. 维度数、长度与元素数量
 
 ```python title='shape、dim()、numel() 三个值'
-x = torch.empty(2, 3, 4)
+x = torch.arange(6).reshape(2, 3)
 
-print(x.shape)  # torch.Size([2, 3, 4])
-print(x.dim())  # 3
-print(x.numel())  # 24
+print(x.shape)    # torch.Size([2, 3])
+print(x.dim())    # 2
+print(x.numel())  # 6
 ```
 
-这里 `dim()` 是维度数 3，`shape` 是每一维的长度 `(2, 3, 4)`，`numel` 是三者的乘积 2 × 3 × 4 = 24。`shape` 描述的是逻辑结构，不直接说明数据在内存中如何排列。
+`dim()` 是维度数 2，`shape` 是每一维的长度 `(2, 3)`，`numel()` 是它们的乘积 2 × 3 = 6。
 
-### 2. Shape 变换不一定复制数据
+### 2. `reshape()` 重新分行，不交换行列
 
-下面的操作通常只需要修改 Tensor 的元数据：
+`reshape(*shape)` 的参数是目标 shape，元素总数必须和原来相等。其中一个位置可以写 `-1`，由 PyTorch 按总数推算：`x.reshape(3, -1)` 里 6 ÷ 3 = 2，等价于 `x.reshape(3, 2)`。
 
-```python title='reshape 只改元数据'
-x = torch.arange(6)
-y = x.reshape(2, 3)
-```
+它保持元素的先后顺序不变，只改在哪里换行。`x` 按行读是 0 1 2 3 4 5，`x.reshape(3, 2)` 按行读仍是 0 1 2 3 4 5，每两个切成一行，原来的行被拆散。要让行变成列，应该用 `transpose()`，不能把 `reshape()` 当成转置，虽然两者都得到 3 × 2：
 
-如果底层布局满足条件，`y` 可以和 `x` 共享 Storage。`reshape(2, 3)` 的参数就是目标 shape，元素总数必须和原来相等（2 × 3 = 6）；其中一个位置可以写 `-1`，由 PyTorch 按总数推算，例如 `x.reshape(2, -1)` 等价于 `x.reshape(2, 3)`。
+![x.reshape(3, 2) 与 x.transpose(0, 1) 的结果对比：reshape 按 0 1 2 3 4 5 的顺序重新分行，transpose 把行变成列得到 0 3 1 4 2 5](/img/in-post/pytorch-tensor-reshape-vs-transpose.svg)
 
-![x 与 y = x.reshape(2, 3) 共享同一份 storage：x 按 stride (1,) 读成一行六个，y 按 stride (3, 1) 读成两行三列](/img/in-post/pytorch-tensor-reshape-shared-storage.svg)
+### 3. `flatten()` 合并相邻维度
 
-可以直接验证两者指向同一块 Storage：
-
-```python title='验证 reshape 后共享 Storage'
-print(x.untyped_storage().data_ptr() == y.untyped_storage().data_ptr())   # 比较 Storage，而不是 data_ptr()
-```
-
-（`x.data_ptr() == y.data_ptr()` 只在两者 `storage_offset` 相同时才等价——`x[1:]` 与 `x` 共享 Storage，但 `data_ptr()` 差一个元素。）但这不是 `reshape()` 的永久保证。它会尝试返回 view；如果现有布局不允许，就可能创建拷贝。
-
-### 3. `view()`、`reshape()` 与 `flatten()`
-
-**`view()`**
-
-`view(*shape)` 的参数和 `reshape()` 一样是目标 shape，同样支持一个 `-1`。它只改 metadata、从不拷贝，因此要求现有 stride 能够支持目标形状：
-
-```python title='view 要求 stride 支持目标形状'
-x = torch.arange(6)
-y = x.view(2, 3)
-```
-
-这个例子的结果和上一节的图完全一样：`y` 的 shape 是 `(2, 3)`、stride 是 `(3, 1)`，与 `x` 共用一份 storage。
-
-如果布局不满足要求，`view()` 直接报错，不会自动复制。**contiguous**（连续）指 Tensor 的元素在底层存储里的顺序，和按行优先一个个数过去的逻辑顺序完全一致——上一章 `x` 是，`y` 不是。`view()` 能不能成功，本质上是在问"目标形状能不能用一组 stride 描述当前存储"；对 contiguous 的 Tensor 永远可以。第六章专门讲它。
-
-**`reshape()`**
-
-`reshape()` 更宽松：
-
-```python title='reshape：能 view 就 view，否则拷贝'
-y = x.reshape(2, 3)
-```
-
-它会在可能时返回 view，在不可能时创建拷贝。因此不能仅凭 `reshape()` 这个名字判断是否发生了内存复制。下图左边是连续的 `x`，`reshape(6)` 只换了一套 metadata；右边是转置得到的 `y`（转置见[第五章](#五transposepermute-与-view)），它的逻辑顺序 `0 3 1 4 2 5` 和 storage 里的顺序不一致，`reshape(6)` 只能新分配一块 storage 把元素按逻辑顺序抄过去：
-
-![reshape(6) 的两种结果：连续的 x 返回共享 storage 的 view；转置得到的 y 不连续，按逻辑顺序 0 3 1 4 2 5 拷贝进新 storage](/img/in-post/pytorch-tensor-reshape-view-or-copy.svg)
-
-**`flatten()`**
+需要三维的例子时，用 24 个数排成的 `(2, 3, 4)`：
 
 ```python title='flatten(1)：把后两维展平'
-x = torch.randn(2, 3, 4)
-y = x.flatten(1) 
-
-print(y.shape)  # torch.Size([2, 12])
+x3 = torch.arange(24).reshape(2, 3, 4)
+print(x3.flatten(1).shape)  # torch.Size([2, 12])
 ```
 
 完整签名是 `flatten(start_dim=0, end_dim=-1)`：把第 `start_dim` 维到第 `end_dim` 维（两端都包含）合并成一个维度，其余维度不动。两个参数都省略时，整个 Tensor 被拉平成一维；`end_dim=-1` 表示最后一维。
 
 这里 `flatten(1)` 即 `start_dim=1`：第 0 维（大小为 2）被保留，第 1 维和第 2 维（大小分别为 3 和 4）被合并，合并后的新维度大小是它们的乘积 $$3 \times 4 = 12$$。
 
-![x.flatten(1)：shape (2, 3, 4) 的两个 3×4 平面各自按行接成 12 个元素，得到 shape (2, 12)；storage 仍是 0 到 23 一条直线](/img/in-post/pytorch-tensor-flatten-start-dim.svg)
+![flatten(1)：shape (2, 3, 4) 的两个 3×4 平面各自按行接成 12 个元素，得到 shape (2, 12)；storage 仍是 0 到 23 一条直线](/img/in-post/pytorch-tensor-flatten-start-dim.svg)
 
 | 调用 | 合并的维度 | 结果 shape |
 |---|---|---|
-| `x.flatten()` | 第 0、1、2 维 | `(24,)` |
-| `x.flatten(1)` | 第 1、2 维 | `(2, 12)` |
-| `x.flatten(0, 1)` | 第 0、1 维 | `(6, 4)` |
+| `x3.flatten()` | 第 0、1、2 维 | `(24,)` |
+| `x3.flatten(1)` | 第 1、2 维 | `(2, 12)` |
+| `x3.flatten(0, 1)` | 第 0、1 维 | `(6, 4)` |
 
-Table: shape 为 (2, 3, 4) 的 x 用不同参数 flatten 的结果
+Table: shape 为 (2, 3, 4) 的 Tensor 用不同参数 flatten 的结果
 
-这种 flatten(1) 的操作在深度学习中非常常见，通常用于卷积层（Convolutional Layer）到全连接层（Linear Layer）的过渡，目的是保留样本数量（Batch Size，即第 0 维），同时将特征图的所有像素和通道展平为一维特征向量。
+`flatten(1)` 常用在卷积层和全连接层之间：保留第 0 维的样本数，把每个样本的通道和像素展成一个特征向量。
 
-`flatten()` 也可能返回 view，也可能创建新的 Tensor，取决于原始布局。
-
-### 4. 增加和删除维度
+### 4. `unsqueeze()` 与 `squeeze()`：加减长度为 1 的维度
 
 ```python title='unsqueeze 与 squeeze：加减长度为 1 的维度'
-x = torch.randn(3, 4)
-
 x1 = x.unsqueeze(0)
-print(x1.shape)  # torch.Size([1, 3, 4])
-
-x2 = x1.squeeze(0)
-print(x2.shape)  # torch.Size([3, 4])
+print(x1.shape)             # torch.Size([1, 2, 3])
+print(x1.squeeze(0).shape)  # torch.Size([2, 3])
 ```
 
-`unsqueeze(dim)` 在新 shape 的第 `dim` 个位置插入一个长度为 1 的维度，原来从这个位置起的维度依次后移。`x` 的 shape 是 `(3, 4)`，`unsqueeze(0)` 把 1 插在最前面，得到 `(1, 3, 4)`。`squeeze(dim)` 是反向操作：第 `dim` 维的长度是 1 就把它删掉，不是 1 则原样返回。
+`unsqueeze(dim)` 在新 shape 的第 `dim` 个位置插入一个长度为 1 的维度，原来从这个位置起的维度依次后移。`x` 的 shape 是 `(2, 3)`，`unsqueeze(0)` 把 1 插在最前面，得到 `(1, 2, 3)`。`squeeze(dim)` 是反向操作：第 `dim` 维的长度是 1 就把它删掉，不是 1 则原样返回。
 
-长度为 1 的维度不增加元素，只是多套了一层：原来用两个下标 `x[i, j]` 取到的元素，现在要用三个下标，其中新维度上的下标只能是 0。换成更小的 `x = torch.arange(6).reshape(2, 3)`，把 1 插在三个不同位置，相当于在三个不同层次上套一层括号：
+长度为 1 的维度不增加元素，只是多套了一层：原来用两个下标 `x[i, j]` 取到的元素，现在要用三个下标，其中新维度上的下标只能是 0。把 1 插在三个不同位置，相当于在三个不同层次上套一层括号：
 
 ![unsqueeze 把长度为 1 的维度插在不同位置：unsqueeze(0) 把整个 2×3 套成一组，unsqueeze(1) 把每一行各自套成一组，unsqueeze(2) 把每个元素各自套成一组](/img/in-post/pytorch-tensor-unsqueeze-squeeze.svg)
 
@@ -443,7 +360,7 @@ print(x2.shape)  # torch.Size([3, 4])
 
 Table: shape 为 (2, 3) 的 x 在三个位置 unsqueeze 的结果
 
-`unsqueeze()` 和 `squeeze()` 都只改 sizes 和 strides，不复制数据。常见用途是凑出算子要求的维数：给单张图片补上 batch 维（`(C, H, W)` → `(1, C, H, W)`），或者给向量补一维以便广播。
+常见用途是凑出算子要求的维数：给单张图片补上 batch 维（`(C, H, W)` → `(1, C, H, W)`），或者给向量补一维以便广播。
 
 `squeeze()` 不带参数时会删除**所有**长度为 1 的维度，结果的维数因此取决于输入 shape：
 
@@ -457,28 +374,8 @@ Table: shape 为 (1, 3, 1) 的 x 调用 squeeze 的结果
 
 典型的问题是 batch 维：模型输出的 shape 是 `(batch, 1)`，`squeeze()` 平时得到 `(batch,)`，batch 恰好为 1 时却得到零维的 `()`，下游代码就会出错。写 `squeeze(1)` 明确指定要删的维度可以避免这种情况。
 
-### 5. `reshape` 不改变元素语义
 
-```python title='arange(6) reshape 成 2×3'
-x = torch.arange(6)
-y = x.reshape(2, 3)
-```
-
-`reshape()` 改变的是如何组织元素，而不是元素顺序本身：
-
-```text title='reshape 前后的元素顺序不变'
-x: [0, 1, 2, 3, 4, 5]
-
-y: [[0, 1, 2],
-    [3, 4, 5]]
-```
-
-如果业务语义要求交换维度，应该使用 `transpose()` 或 `permute()`，而不是把 `reshape()` 当成转置。同样把 2 × 3 变成 3 × 2，两者的结果并不相同：`reshape(3, 2)` 保持元素顺序、每两个切成一行，原来的行被拆散；`transpose(0, 1)` 让原来的行变成列。
-
-![x.reshape(3, 2) 与 x.transpose(0, 1) 的结果对比：reshape 按 0 1 2 3 4 5 的顺序重新分行，transpose 把行变成列得到 0 3 1 4 2 5](/img/in-post/pytorch-tensor-reshape-vs-transpose.svg)
-
-
-## 四、Stride：逻辑索引如何映射到内存
+## 四、Stride 与 Storage Offset：下标落到哪一格
 
 ### 1. 什么是 stride？
 
@@ -489,15 +386,17 @@ y: [[0, 1, 2],
 ```python title='一个 2×3 Tensor 的 shape 与 stride'
 x = torch.arange(6).reshape(2, 3)
 
-print(x)
-# tensor([[0, 1, 2],
-#         [3, 4, 5]])
-
-print(x.shape)   # torch.Size([2, 3])
+print(x.shape)    # torch.Size([2, 3])
 print(x.stride()) # (3, 1)
 ```
 
-对于 `x[i, j]`，底层位置可以粗略计算为 `offset(i, j) = storage_offset + i × stride[0] + j × stride[1]`。这个例子里 `storage_offset = 0`、`stride = (3, 1)`，所以读 `x[1, 2]` 时，从 storage 的第 0 格出发，行下标 1 走 1 × 3 格，列下标 2 再走 2 × 1 格，落在第 5 格：
+`x[i, j]` 的存储位置是：
+
+$$
+\text{offset}(i, j) = \text{storage\_offset} + i \times \text{stride}[0] + j \times \text{stride}[1]
+$$
+
+`storage_offset` 是起点，也就是第一个元素在第几格，`x` 的起点是 0。读 `x[1, 2]` 时，从第 0 格出发，行下标 1 走 1 × 3 格，列下标 2 再走 2 × 1 格，落在第 5 格：
 
 ![读 x[1, 2] 的过程：从 storage_offset = 0 出发，i = 1 沿第 0 维走 1 × 3 格到第 3 格，j = 2 沿第 1 维走 2 × 1 格到第 5 格](/img/in-post/pytorch-tensor-stride-offset-walk.svg)
 
@@ -514,9 +413,9 @@ print(x.stride()) # (3, 1)
 
 Table: 六个元素各自落在的底层位置
 
-### 2. 二维连续 Tensor 的 stride
+### 2. 连续排列的 stride 怎样算出来
 
-一个 `2 × 3` 的行优先连续 Tensor：
+行优先指一行接一行地放。一个 `2 × 3` 的行优先连续 Tensor：
 
 ```text title='一个 2×3 行优先连续 Tensor'
 [[a, b, c],
@@ -532,67 +431,79 @@ Table: 六个元素各自落在的底层位置
 
 ![x：shape=(2, 3)、stride=(3, 1)：storage 是一维的 a..f，逻辑视图 x[i, j] 用 i·3 + j 算出物理位置；j 增 1 物理位置 +1，i 增 1 物理位置 +3](/img/in-post/pytorch-tensor-stride-2d.svg)
 
-### 3. 三维 Tensor 的 stride
+三维时多一层平面：
 
 ```python title='看三维 Tensor 的 stride'
-x = torch.empty(2, 3, 4)
-print(x.stride())
+x3 = torch.arange(24).reshape(2, 3, 4)
+print(x3.stride())   # (12, 4, 1)
 ```
 
-典型结果是 `(12, 4, 1)`：从最后一维往前累乘，`stride[2] = 1`，`stride[1] = 4`，`stride[0] = 3 × 4 = 12`。对于索引 `x[i, j, k]`：
+规则是从最后一维往前累乘。最后一维相邻的元素挨着放，stride 是 1；再往前，走一步要跨过后面各维的全部元素：
 
-```text title='三维索引到底层位置的公式'
-offset(i, j, k)
-    = storage_offset
-    + i × 12
-    + j × 4
-    + k × 1
-```
+- `stride[2] = 1`
+- `stride[1] = 4 × 1 = 4`，跨过一行 4 个数
+- `stride[0] = 3 × 4 = 12`，跨过一个平面 12 个数
 
-把 24 个 storage 下标按 `i` 切成两个 `3 × 4` 平面，就能直观看到三个 stride 各自“跨过”多少元素：
+写成通式就是 `stride[i] = sizes[i+1] × stride[i+1]`。这个等式第六章判断能不能 `view` 时还会用到。读 `x3[1, 2, 3]` 时，1 × 12 + 2 × 4 + 3 × 1 = 23，是最后一格：
 
 ![x：shape=(2, 3, 4)、stride=(12, 4, 1)：i 选平面（+12）、j 选行（+4）、k 选列（+1），底层存储仍是 0..23 一条直线](/img/in-post/pytorch-tensor-stride-3d.svg)
 
-### 4. stride 让 view 成为可能
+### 3. 切片：换一个起点和步长
 
-一个 view 不需要复制数据的关键，是新的 Tensor 能否通过新的 `sizes` 和 `strides` 正确解释原来的 Storage。
+起点不一定是 0。从 `x` 里取一行、一列或一块，都不需要抄数据，只要从另一格开始、按另一种步长走：
 
-- **同一份 Storage**
-    - Tensor A：sizes=(2,3), strides=(3,1)
-    - Tensor B：sizes=(3,2), strides=(1,3)
-
-A 和 B 可以具有不同的逻辑形状，但共享同一份底层数据。
-
-这就是为什么一个 Tensor 的 `shape` 不能单独说明它的性能和存储行为，必须同时观察：
-
-```python title='看一个 Tensor 必须同时打印的三样东西：shape、stride、is_contiguous'
-print(x.shape)
-print(x.stride())
-print(x.is_contiguous())
+```python title='四个切片的 shape、stride 与 storage_offset'
+for s in (x[1], x[:, 1], x[:, 1:], x[:, ::2]):
+    print(tuple(s.shape), s.stride(), s.storage_offset())
 ```
 
+```text title='输出'
+(3,) (1,) 3
+(2,) (3,) 1
+(2, 2) (3, 1) 1
+(2, 2) (3, 2) 0
+```
 
-## 五、Transpose、Permute 与 View
+![四个切片都读 x 的 storage：x[1] 从第 3 格开始步长 1；x[:, 1] 从第 1 格开始步长 3，取第 1、4 格；x[:, 1:] 从第 1 格开始，取第 1、2、4、5 格；x[:, ::2] 从第 0 格开始，取第 0、2、3、5 格](/img/in-post/pytorch-tensor-and-memory-layout-slices-on-storage.svg)
 
-### 1. `transpose()` 通常只改变 metadata
+**说明**：
+
+- `x[1]` 固定了行，只剩列这一维：起点是 1 × 3 = 3，stride 只留列的 `(1,)`。
+- `x[:, 1]` 固定了列，只剩行这一维：起点是 1 × 1 = 1，stride 只留行的 `(3,)`，所以两个数隔着 3 格。
+- `x[:, 1:]` 两维都在，起点右移 1 格，stride 不变。
+- `x[:, ::2]` 每隔一列取一个，列的 stride 从 1 变成 1 × 2 = 2。
+
+这四个切片都没有自己的数据，它们是 `x` 的 **view**：共享同一个 Storage，只有 sizes、strides、storage_offset 是自己的。`shape` 因此不能单独说明一个 Tensor，要一起看 `x.shape`、`x.stride()` 和 `x.storage_offset()`。
+
+
+## 五、只改元数据的操作
+
+换一组 sizes、strides、storage_offset，就是换一种在同一块 Storage 上找格子的方法。以 `x` 为例，几个操作各改了什么：
+
+| 操作 | sizes | strides | storage_offset | 做法 |
+|---|---|---|---:|---|
+| `x` 自己 | `(2, 3)` | `(3, 1)` | 0 | |
+| `x[:, 1:]` | `(2, 2)` | `(3, 1)` | 1 | 起点右移，长度减 1 |
+| `x.unsqueeze(0)` | `(1, 2, 3)` | `(6, 3, 1)` | 0 | 前面插入一个长度 1 |
+| `x.transpose(0, 1)` | `(3, 2)` | `(1, 3)` | 0 | 两维对调 |
+
+Table: 只改元数据的操作改了哪几个字段
+
+这些操作新建一个 `TensorImpl` 就结束，耗时与元素数量无关。切片和加减维度前面已经讲过，本章讲换维。
+
+### 1. `transpose()` 交换两个维度的 size 和 stride
 
 ```python title='transpose 只改 metadata：x 与 y 打印结果与 stride'
 x = torch.arange(6).reshape(2, 3)
 y = x.transpose(0, 1)
-
-print(x)
-# tensor([[0, 1, 2],
-#         [3, 4, 5]])
 
 print(y)
 # tensor([[0, 3],
 #         [1, 4],
 #         [2, 5]])
 
-print(x.shape)    # torch.Size([2, 3])
-print(y.shape)    # torch.Size([3, 2])
-print(x.stride()) # (3, 1)
-print(y.stride()) # (1, 3)
+print(x.shape, x.stride())    # torch.Size([2, 3]) (3, 1)
+print(y.shape, y.stride())    # torch.Size([3, 2]) (1, 3)
 ```
 
 `transpose(dim0, dim1)` 的两个参数是要互换的两个维度的编号（从 0 开始，也可以用负数从后往前数，`-1` 是最后一维），顺序无关，`transpose(0, 1)` 和 `transpose(1, 0)` 相同。这里 `x` 只有两个维度，第 0 维是行、第 1 维是列，`transpose(0, 1)` 就是行列互换：`y[j, i]` 和 `x[i, j]` 是同一个元素，shape 从 `(2, 3)` 变成 `(3, 2)`。二维 Tensor 上它等价于 `x.t()` 和 `x.T`。
@@ -603,178 +514,273 @@ print(y.stride()) # (1, 3)
 
 ![x 与 y = x.t() 共享同一份 storage：x 的 stride (3, 1) 按逻辑顺序访问 0 1 2 3 4 5 连续；y 的 stride (1, 3) 访问 0 3 1 4 2 5 跳跃](/img/in-post/pytorch-tensor-transpose-shared-storage.svg)
 
-这是一种典型的 zero-copy view。
-
-### 2. `permute()` 可以重新排列多个维度
+### 2. `permute()` 重新排列多个维度
 
 ```python title='permute(2, 0, 1)：一次重排多个维度'
-x = torch.empty(2, 3, 4)
-y = x.permute(2, 0, 1)
+x3 = torch.arange(24).reshape(2, 3, 4)
+y3 = x3.permute(2, 0, 1)
 
-print(x.shape)  # (2, 3, 4)
-print(y.shape)  # (4, 2, 3)
+print(y3.shape)     # torch.Size([4, 2, 3])
+print(y3.stride())  # (1, 12, 4)
 ```
 
 `permute(*dims)` 的参数是一份完整的新维度顺序：有几个维度就要写几个参数，每个维度编号恰好出现一次；**第 i 个参数写的是新的第 i 维取自旧的哪一维**。`permute(2, 0, 1)` 读作：新的第 0 维是原来的第 2 维（长度 4），新的第 1 维是原来的第 0 维（长度 2），新的第 2 维是原来的第 1 维（长度 3），所以 shape 从 `(2, 3, 4)` 变成 `(4, 2, 3)`。
 
-![x.permute(2, 0, 1) 的维度对应：y 的第 0、1、2 维分别取自 x 的第 2、0、1 维，每个维度的长度和 stride 跟着一起搬，shape 从 (2, 3, 4) 变成 (4, 2, 3)，stride 从 (12, 4, 1) 变成 (1, 12, 4)](/img/in-post/pytorch-tensor-permute-dims.svg)
+![permute(2, 0, 1) 的维度对应：y 的第 0、1、2 维分别取自 x 的第 2、0、1 维，每个维度的长度和 stride 跟着一起搬，shape 从 (2, 3, 4) 变成 (4, 2, 3)，stride 从 (12, 4, 1) 变成 (1, 12, 4)](/img/in-post/pytorch-tensor-permute-dims.svg)
 
-和 `transpose` 一样，`permute()` 只是按这个顺序重新排列 sizes 和 strides，storage 不动。元素的对应关系是 `y[k, i, j] = x[i, j, k]`。`transpose(0, 1)` 是 `permute` 的特例，三维时等价于 `permute(1, 0, 2)`。
+和 `transpose` 一样，`permute()` 只是按这个顺序重新排列 sizes 和 strides，storage 不动。图里的 x、y 就是代码里的 `x3`、`y3`，元素的对应关系是 `y3[k, i, j] = x3[i, j, k]`。`transpose(0, 1)` 是 `permute` 的特例，三维时等价于 `permute(1, 0, 2)`。
 
-这对图像、序列和批处理数据非常常见。例如不同模型可能采用：
+图像数据常要在 NCHW（batch、channel、height、width）和 NHWC 之间换维，写法是 `x.permute(0, 2, 3, 1)`：N 留在第 0 维，H、W 前移，C 挪到最后。这只改下标的写法，像素在内存里的顺序没有变；要让内存里的顺序也变成 NHWC，见第六章讲 [`channels_last`](#7-layout的三个层次) 的一节。
 
-- NCHW：batch, channel, height, width
-- NHWC：batch, height, width, channel
+### 3. 写 view 会改到原 Tensor
 
-把 NCHW 的图像批转成 NHWC 就是 `x.permute(0, 2, 3, 1)`：N 留在第 0 维，H、W 前移，C 挪到最后。
-
-改变布局的逻辑解释不等于立刻复制数据，但后续算子可能更偏好某种物理布局。
-
-### 3. 为什么转置后 `view()` 可能失败？
-
-```python title='转置后 view(6) 报错'
-x = torch.arange(6).reshape(2, 3)
-y = x.transpose(0, 1)
-
-z = y.view(6)
-```
-
-这段代码会报错，因为 `y` 的 stride 已经不符合把它直接解释成一个连续的一维序列的条件。
-
-`view(6)` 只允许改 metadata，因此它需要一个单一的 stride 就能从 `z[k]` 走到 `z[k+1]`。把 `y` 的逻辑顺序和实际 storage 下标对齐写出来，就能看到这个条件为什么不满足：
-
-`view(6)` 要求：逻辑上相邻的元素，在 storage 中以同一个 stride 相邻。
-
-| z 的下标 k | 0 | 1 | 2 | 3 | 4 | 5 |
-|---|---|---|---|---|---|---|
-| 对应 y 元素 | y[0,0] | y[0,1] | y[1,0] | y[1,1] | y[2,0] | y[2,1] |
-| storage 下标 | 0 | 3 | 1 | 4 | 2 | 5 |
-| 与前一个的差 | — | +3 | −2 | +3 | −2 | +3 |
-
-Table: 转置后的 y 按逻辑顺序读，storage 下标的步长不是常数
-
-相邻差值 +3、−2 交替，不是常数，无法用一个 `(stride,)` 表达，所以 `view` 报错。换句话说，`y` 需要的"连续顺序"是 storage 依次为 `0 3 1 4 2 5`，而 storage 的实际顺序是 `0 1 2 3 4 5`——两者不一致。
-
-通常可以这样处理：
-
-```python title='先 contiguous 再 view'
-z = y.contiguous().view(6)
-```
-
-**说明**：
-
-1. y：非连续 view
-2. contiguous()：创建连续副本
-3. view(6)：在新布局上创建一维 view
-
-如果不希望显式拆开，也可以使用：
-
-```python title='直接 reshape(6)'
-z = y.reshape(6)
-```
-
-但 `reshape()` 是否复制，应根据实际布局判断，而不是假设。
-
-### 4. View 和原始 Tensor 共享数据
+view 和原 Tensor 是同一块数据的两种读法，从一边写进去，另一边就能读到：
 
 ```python title='改 view 会改到原 Tensor'
-x = torch.arange(6)
-y = x.view(2, 3)
+x = torch.arange(6).reshape(2, 3)
+y = x.t()           # x.transpose(0, 1) 的简写，共享 storage
+z = x.clone()       # 抄一份，有自己的 storage
 
-y[0, 0] = 100
+y[0, 1] = 100
 print(x)
-# tensor([100, 1, 2, 3, 4, 5])
+# tensor([[  0,   1,   2],
+#         [100,   4,   5]])
+print(z[1, 0])      # tensor(3)
 ```
 
-这说明 `y` 和 `x` 共享底层数据。
+`y[0, 1]` 的位置是 0 × 1 + 1 × 3 = 3，`x[1, 0]` 的位置是 1 × 3 + 0 × 1 = 3，是同一格。`z` 的 storage 是 `clone()` 时新分配的，不受影响：
 
-如果需要完全独立的数据副本，应明确使用：
-
-```python title='clone 得到独立副本'
-z = x.clone()
-z[0] = 200
-
-print(x[0])  # 100
-print(z[0])  # 200
-```
-
-把三个 Tensor 和它们的 storage 画在一起：`x` 和 `y` 指向同一份 storage，对 `y[0, 0]` 的写入落在第 0 格，`x[0]` 读到的也是这一格；`z` 的 storage 是 `clone()` 时新分配的，之后的修改互不影响。
-
-![对 view 写入与对 clone 写入的区别：y[0, 0] = 100 写在 x 和 y 共享的 storage 第 0 格，x[0] 随之变成 100；z = x.clone() 有自己的 storage，z[0] = 200 不影响 x](/img/in-post/pytorch-tensor-view-write-through.svg)
+![通过转置视图写入：y[0, 1] = 100 写在 x 和 y 共享的 storage 第 3 格，x[1, 0] 随之变成 100；z = x.clone() 有自己的 storage，仍是 3](/img/in-post/pytorch-tensor-and-memory-layout-write-through-transposed-view.svg)
 
 > [!NOTE] Java 经验参照：视图
 > Java 数组本身没有视图：`Arrays.copyOfRange()` 是拷贝，要共享底层数据得另用一层抽象，例如 `ByteBuffer.slice()` / `duplicate()` 或 `List.subList()`，对它们写入同样会透到原数据。PyTorch 里视图是默认行为——切片、`view()`、`transpose()` 返回的都是共享 Storage 的 Tensor，返回值的类型也看不出它是不是视图，要独立副本必须显式 `clone()`。
 
 
-## 六、Contiguous：连续布局与数据拷贝
+## 六、view、contiguous 与 reshape：什么时候必须拷贝
 
-### 1. 什么是 contiguous？
+transpose 是换一种找法，找法总能换成。改形状不一定：有些目标形状在现有的 storage 上找不出对应的 stride，只能把数据重新抄一遍。本章回答什么时候能换、什么时候必须抄。
 
-对于默认的行优先布局，Tensor 的逻辑索引顺序与底层存储顺序一致时，可以称为 contiguous：
+### 1. `view()` 只换 sizes 和 strides
 
-```python title='arange(6).reshape(2, 3) 是 contiguous 的'
-x = torch.arange(6).reshape(2, 3)
-print(x.is_contiguous())  # True
+`view(*shape)` 的参数和 `reshape()` 一样是目标 shape，同样支持一个 `-1`。它从不拷贝，只为新形状算出一组 strides，继续用原来的 Storage 和 offset：
+
+```python title='view 成功：同一块 storage，换一组 strides'
+flat = torch.arange(6)
+x = flat.view(2, 3)
+
+print(flat.stride(), x.stride())   # (1,) (3, 1)
 ```
 
-转置通常会产生 non-contiguous view：
+![flat 与 x = flat.view(2, 3) 共享同一块 storage：flat 按 stride (1,) 读成一行六个，x 按 stride (3, 1) 读成两行三列](/img/in-post/pytorch-tensor-and-memory-layout-flat-and-matrix-share-storage.svg)
 
-```python title='转置后不再 contiguous'
+反过来把 `x` 压平，`x.view(6)` 也成功。对转置后的 `y` 做同一件事就报错：
+
+```python title='转置后 view(6) 报错'
 y = x.transpose(0, 1)
-print(y.is_contiguous())  # False
+y.view(6)
 ```
 
-### 2. `contiguous()` 做了什么？
+```text title='报错'
+RuntimeError: view size is not compatible with input tensor's size and stride (at least one dimension spans across two contiguous subspaces). Use .reshape(...) instead.
+```
+
+`y.view(6)` 的结果只有一个维度，也就只有一个 stride：从第 k 个元素到第 k+1 个，每次必须跨同样多格。把 `y` 按逻辑顺序读一遍，看看实际跨了多少：
+
+| 结果的下标 k | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|
+| 对应的 y 元素 | y[0,0] | y[0,1] | y[1,0] | y[1,1] | y[2,0] | y[2,1] |
+| storage 位置 | 0 | 3 | 1 | 4 | 2 | 5 |
+| 与前一个的差 | — | +3 | −2 | +3 | −2 | +3 |
+
+Table: 转置后的 y 按逻辑顺序读，storage 位置的步长不是常数
+
++3 和 −2 交替出现，没有哪一个 stride 能表达，所以 `view` 报错。
+
+### 2. 哪些相邻维度能并成一块
+
+维度多了之后，不用逐个元素列表，看 sizes 和 strides 就能判断。
+
+#### 2.1 判断规则
+
+改形状可以拆成两种动作：
+
+- **拆一个维度**：总能做到。长度 4、stride 为 s 的一维拆成 `(2, 2)`，stride 写成 `(2s, s)`，读的还是那四格。
+- **并两个相邻维度**：要看条件。并完只剩一个 stride，所以内层走完一轮、进到下一轮的那一步，必须和内层自己的步长一样。
+
+内层有 `sizes[i+1]` 个元素，步长是 `strides[i+1]`。第 `i` 维加 1，相当于内层从头走满 `sizes[i+1]` 步，于是条件是：
+
+$$
+\text{strides}[i] = \text{sizes}[i+1] \times \text{strides}[i+1]
+$$
+
+![相邻两维能不能并成一维的通用规则：strides[i] 等于 sizes[i+1] 乘 strides[i+1] 时，内层走完到下一轮的跨度仍是 s，能并；不相等时跨度变了，不能并](/img/in-post/pytorch-tensor-and-memory-layout-merge-rule-principle.svg)
+
+从最后一维往前逐对检查，能并的并到一起，整个 Tensor 就分成了几**块**。`view` 能不能成功只看一条：**新形状的每一维都落在某一块之内，可以把一块随意拆开，但不能横跨两块**。报错信息里的 “spans across two contiguous subspaces” 说的就是横跨两块。长度为 1 的维度不影响寻址，检查时跳过。
+
+#### 2.2 二维：四个例子
+
+| Tensor | sizes | strides | 检查 | 块数 | `view(-1)` |
+|---|---|---|---|---:|---|
+| `x` | `(2, 3)` | `(3, 1)` | 3 = 3 × 1 | 1 | 成功，stride `(1,)` |
+| `y = x.t()` | `(3, 2)` | `(1, 3)` | 1 ≠ 2 × 3 | 2 | 报错 |
+| `x[:, 1:]` | `(2, 2)` | `(3, 1)` | 3 ≠ 2 × 1 | 2 | 报错 |
+| `torch.arange(12).view(2, 6)[:, ::2]` | `(2, 3)` | `(6, 2)` | 6 = 3 × 2 | 1 | 成功，stride `(2,)` |
+
+Table: 四个二维 Tensor 的两维能否并成一块
+
+第三行中间缺了一列，读完 1、2 之后要跳过第 3 格才到 4，步长从 1 变成 2。第四行也缺列，但缺得均匀，读到的位置是 0 2 4 6 8 10，步长处处是 2，所以仍是一块。
+
+`y` 虽然有两块，`view` 也不是全都失败：`y.view(3, 1, 2)` 没有横跨两块，得到 stride `(1, 6, 3)`。
+
+#### 2.3 三维：两个失败，一个成功
+
+```python title='转置后的三维 Tensor：三次 view 与一次 reshape'
+t = torch.arange(24).reshape(2, 3, 4).transpose(0, 1)
+print(t.shape, t.stride())       # torch.Size([3, 2, 4]) (4, 12, 1)
+
+for shape in [(3, 8), (6, 4), (3, 2, 2, 2)]:
+    try:
+        print(shape, t.view(*shape).stride())
+    except RuntimeError:
+        print(shape, "view 失败")
+
+print(t.reshape(3, 8).stride())  # 能得到结果，但抄了一份
+```
+
+```text title='输出'
+torch.Size([3, 2, 4]) (4, 12, 1)
+(3, 8) view 失败
+(6, 4) view 失败
+(3, 2, 2, 2) (4, 12, 2, 1)
+(8, 1)
+```
+
+先分块：第 1、2 维，12 ≠ 4 × 1，不能并；第 0、1 维，4 ≠ 2 × 12，不能并。三个维度各自成一块，元素数从后往前是 4、2、3。
+
+![t 的 shape 是 (3, 2, 4)、stride 是 (4, 12, 1)：view(3, 8) 要并第 1、2 维，从 3 到 12 跨了 9 格，失败；view(6, 4) 要并第 0、1 维，步长在 +12 和 −8 之间变，失败；view(3, 2, 2, 2) 只拆第 2 维，成功](/img/in-post/pytorch-tensor-and-memory-layout-merge-rule-three-dims.svg)
+
+PyTorch 从最后一块开始，用新形状从后往前的维度去凑满它，凑满了再凑前一块：
+
+| 目标形状 | 第一块：4 个元素，stride 1 | 第二块：2 个元素，stride 12 | 第三块：3 个元素，stride 4 | 结果 |
+|---|---|---|---|---|
+| `(3, 8)` | 取 8，超过 4 | | | 失败 |
+| `(6, 4)` | 取 4，凑满，stride 1 | 取 6，超过 2 | | 失败 |
+| `(3, 2, 2, 2)` | 取 2、再取 2，凑满，stride 依次为 1、2 | 取 2，凑满，stride 12 | 取 3，凑满，stride 4 | 成功，`(4, 12, 2, 1)` |
+
+Table: 三个目标形状逐块凑数的过程
+
+> [!NOTE] 多头注意力里的 transpose、contiguous、view
+> 把 `t` 的三维看成 token、头、头内特征：3 个 token，2 个头，每头 4 个特征。算完注意力后要把每个 token 的两个头拼回 8 个特征，正是 `t` → `(3, 8)`。这两维不能并，所以代码写成 `.transpose(1, 2).contiguous().view(B, T, C)`（多一个 batch 维 B）：先抄成连续的，再改形状。
+
+### 3. 什么是 contiguous？
+
+**contiguous**（连续）指按逻辑顺序逐个读元素，读到的 storage 位置是一格挨一格的。用上一节的话说：所有维度并成一块，而且最内层的步长是 1。也就是 strides 恰好等于第四章从最后一维往前累乘出来的那一组。
+
+| Tensor | 按逻辑顺序读到的位置 | `is_contiguous()` | `view(-1)` |
+|---|---|---|---|
+| `x` | 0 1 2 3 4 5 | True | 成功 |
+| `x[1]` | 3 4 5 | True | 成功 |
+| `torch.arange(12).view(2, 6)[:, ::2]` | 0 2 4 6 8 10 | False | 成功 |
+| `y = x.t()` | 0 3 1 4 2 5 | False | 报错 |
+
+Table: 连续与能否 view(-1) 的关系
+
+**说明**：
+
+- 起点不影响连续性：`x[1]` 从第 3 格开始，仍是连续的。
+- 连续的 Tensor 只有一块，元素总数对得上的任何形状都能 `view`。
+- 不连续不等于一定不能 `view`，第三行就是例子。`view` 看的是分块，不是 `is_contiguous()`。
+
+### 4. `contiguous()` 抄了什么
 
 ```python title='contiguous() 得到连续副本'
+y = x.t()
 z = y.contiguous()
 
-print(z.is_contiguous())  # True
-print(z.shape)            # torch.Size([3, 2])
+print(z.shape, z.stride())   # torch.Size([3, 2]) (2, 1)
+print(z.is_contiguous())     # True
+print(z.view(6))             # tensor([0, 3, 1, 4, 2, 5])
 ```
 
-如果原 Tensor 已经连续，`contiguous()` 直接返回自身；如果不连续，它会分配新的 Storage，并按照逻辑顺序复制数据。
-
-以上一章的转置视图 `y` 为例，`contiguous()` 前后的两条 storage 如下：
+如果原 Tensor 已经连续，`contiguous()` 直接返回自身；如果不连续，它会分配新的 Storage，并按照逻辑顺序复制数据：
 
 ![y.contiguous()：按 y 的逻辑顺序 0 → 3 → 1 → 4 → 2 → 5 逐个读出，抄进一块新 storage，新 Tensor 的 stride 变成 (2, 1)、逻辑顺序等于物理顺序](/img/in-post/pytorch-tensor-contiguous-copy.svg)
 
-因此：
+抄完之后 `z` 只有一块，`view(6)` 就能成功。它不是给 Tensor 设置一个标志，每次调用都可能是一次完整的数据拷贝。
 
-- **contiguous()**
-  - 不是简单的“设置一个标志”
-  - 而可能是真实的数据拷贝
+> [!NOTE] clone() 不保证结果连续
+> `clone()` 默认保留原来的排列：`x.t().clone()` 有自己的 storage，stride 仍是 `(1, 3)`，仍然不连续。需要连续的副本时用 `contiguous()`。
 
-### 3. 为什么 Kernel 关心 contiguous？
+### 5. `reshape()`：先试 view，不行再抄一份
 
-一个 Kernel 可以处理任意 stride，但通用 stride 访问通常更复杂：
+`reshape()` 把前两节的判断合在一起。去掉稀疏等分支，源码（[`reshape`](https://github.com/pytorch/pytorch/blob/v2.16.0/aten/src/ATen/native/TensorShape.cpp#L2035-L2072)）是这样：
 
-1. 逻辑索引
-2. 根据 stride 计算地址
-3. 访问非连续内存
+```cpp title='reshape 的主要步骤（节选）'
+// 推出 -1
+DimVector shape = infer_size_dv(proposed_shape, self.numel());
+// 按分块规则算新 strides
+auto stride = at::detail::computeStride(self.sizes(), self.strides(), shape);
+if (stride.has_value()) {
+  // 算得出：返回共享数据的 view
+  return self._reshape_alias(shape, stride.value());
+}
+// 算不出：抄成连续的一份，再改形状
+return at::_unsafe_view(self.clone(at::MemoryFormat::Contiguous), shape);
+```
 
-连续布局往往更有利于：
+`view()` 用的是同一个 `computeStride`，区别只在算不出时报错。下图左边是连续的 `x`，`reshape(6)` 只换了一套 metadata；右边是 `y`，只能新分配一块 storage，按逻辑顺序抄过去：
 
-- 顺序访存；
-- Cache 命中；
-- GPU 合并访存；
-- 向量化加载；
-- 简化 Kernel 实现。
+![reshape(6) 的两种结果：连续的 x 返回共享 storage 的 view；转置得到的 y 不连续，按逻辑顺序 0 3 1 4 2 5 拷贝进新 storage](/img/in-post/pytorch-tensor-reshape-view-or-copy.svg)
 
-但把所有 Tensor 都提前 `contiguous()` 也不一定正确，因为这会增加：
+是否共享，比较两者的 Storage 就知道：
 
-- 内存分配；
-- 数据拷贝；
-- GPU 带宽消耗；
-- 临时显存峰值。
+```python title='验证 reshape 是否共享 Storage'
+def same_storage(a, b):
+    return a.untyped_storage().data_ptr() == b.untyped_storage().data_ptr()
 
-正确的原则是：
+print(same_storage(x, x.reshape(6)))   # True
+print(same_storage(y, y.reshape(6)))   # False
+```
 
-> 不要为了“看起来整齐”无条件调用 `contiguous()`，要根据后续算子是否需要以及拷贝成本决定。
+比较的是 Storage 的首地址，不是 `x.data_ptr()`：后者指向 Tensor 的第一个元素，`x[1]` 与 `x` 共享 Storage，但 `data_ptr()` 差 3 个元素。
 
-### 4. "layout" 到底指什么
+`flatten()` 内部调用 `reshape()`，所以同样是能共享就共享，不能就复制。需要保证不发生拷贝时写 `view()`，做不到会立刻报错。
 
-前文几处出现的"布局 / layout"其实是三个不同层次的词，读源码和报错信息时要分清：
+### 6. 连续与不连续的访存差别
+
+形状相同的两个 Tensor，stride 不同，读内存的顺序就不同，这是性能差别的一个来源。
+
+#### 6.1 连续为什么省
+
+CPU 从内存取数不是一次取一个，而是一次取一条**缓存行**（cache line），常见大小是 64 字节，正好装 64 ÷ 4 = 16 个 float32。取来的 16 个数用上几个，就看下一步要读的数在不在里面：
+
+![读 (1024, 1024) 的 float32 矩阵：按行读时步长 4 字节，1 条缓存行的 16 个数全部用上；按列读时步长 4096 字节，每条缓存行只用 1 个数](/img/in-post/pytorch-tensor-and-memory-layout-cache-line-row-vs-column.svg)
+
+按行读，每 16 个数取一条缓存行；按列读，每个数都落在不同的缓存行里。读完一列要碰 1024 条缓存行，共 64 KB，超过了常见的 32 KB 或 48 KB 一级缓存，回头读下一列时，前面取来的多半已经被换出，又得重取。
+
+连续布局还便于一条向量指令加载一整段数据；GPU 上也是相邻线程访问相邻地址时，多次访存才能合并。
+
+#### 6.2 不连续不一定慢
+
+上面的损失来自跳着读，而不是来自 `is_contiguous()` 为 False。`y = x.t()` 不连续，但它的六个数仍然占满连续的六格，只要按存储顺序读就不跳。PyTorch 的逐元素算子就是这样做的：它们共用一个遍历工具 TensorIterator，先按 stride 从小到大排好维度，再开始遍历，结果也按同样的顺序存放：
+
+```python title='对转置 view 做逐元素运算，结果沿用它的 stride'
+print((y + 1).stride())   # (1, 3)
+```
+
+真正吃亏的是没法不跳的情形：
+
+- 切片留下了空洞，例如从很宽的矩阵里只取一列；
+- 两个输入的排列方向相反，例如 `y + z`（`y` 的 stride 是 `(1, 3)`，`z` 是 `(2, 1)`），按谁的顺序走，另一个都要跳着读；
+- 算子本身要求按逻辑顺序逐行读。
+
+#### 6.3 要不要先 `contiguous()`
+
+`contiguous()` 自己就要把数据完整地读一遍、写一遍，还多占一份内存。判断的依据是后面要用几次：只用一次，直接算；后面要反复按逻辑顺序读，或者要 `view`，先抄一次才划算。怎样测量见[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)。
+
+### 7. 「layout」的三个层次
+
+“布局 / layout”这个词有三种用法，读源码和报错信息时要分清：
 
 | 层次 | 在 PyTorch 里的名字 | 取值 | 回答什么问题 |
 |---|---|---|---|
@@ -784,135 +790,174 @@ print(z.shape)            # torch.Size([3, 2])
 
 Table: "layout" 一词的三个层次：口语的物理布局、memory format、torch.layout
 
-本文讨论的一切（stride、view、contiguous）都发生在第一、二层，也就是 `layout == torch.strided` 的前提下。所以工程中不应把 layout 简化成一个布尔值：`is_contiguous()` 只是在默认 strided 布局、默认 memory format 下回答一个具体问题，不代表 Tensor 的所有存储属性。
+memory format 和 `permute` 容易混淆。取一张 3 通道、2 × 2 像素的图片，`img.to(memory_format=torch.channels_last)` 与 `img.permute(0, 2, 3, 1)` 都和 NHWC 有关，做的事正好相反：
+
+![同一张图片的三种写法：默认布局 stride (12, 4, 2, 1)；channels_last 的 shape 不变、stride 为 (12, 1, 6, 3)，storage 重排成 0 4 8 1 5 9 2 6 10 3 7 11；permute 的 shape 变成 (1, 2, 2, 3)、stride 为 (12, 2, 1, 4)，storage 不变](/img/in-post/pytorch-tensor-and-memory-layout-channels-last-vs-permute.svg)
+
+- `channels_last`：shape 仍是 `(N, C, H, W)`，下标写法不变，数据在内存里抄成一个像素的三个通道挨在一起。
+- `permute(0, 2, 3, 1)`：shape 变成 `(N, H, W, C)`，下标写法变了，内存里的数据没有动。
+
+本文讨论的 stride、view、contiguous 都以 `layout == torch.strided` 为前提。
 
 
-## 七、Storage、Storage Offset 与共享内存
+## 七、Broadcasting：stride 为 0
 
-### 1. Storage 是什么？
+前面几章里 stride 都不是 0。stride 为 0 时，下标增加而位置不动，几个逻辑位置读的是同一格，形状就能在不复制数据的情况下变大。
 
-从概念上说，Storage 是一段承载实际元素数据的底层存储，而 Tensor 是对这段存储的一个带元数据解释。
+### 1. 为什么需要广播
 
-多个 Tensor 可以共享同一个 Storage：
+```python title='(2, 3) 与 (3,) 相加：广播'
+x = torch.arange(6).reshape(2, 3)
+b = torch.tensor([10, 20, 30])
 
-- **Storage**：`[0, 1, 2, 3, 4, 5]`
-- **Tensor A**：`sizes=(2,3), strides=(3,1), offset=0`
-- **Tensor B**：`sizes=(3,2), strides=(1,3), offset=0`
-
-现代 PyTorch 的具体 Storage API 和底层实现会随版本变化。本文使用 Storage 这个概念，是为了说明“数据本体”和“Tensor 视图”之间的关系，不建议把某个内部类的当前细节当成稳定公共 API。
-
-### 2. `storage_offset()`
-
-一个 view 不一定从 Storage 的第 0 个元素开始：
-
-```python title='切片 x[2:8] 的 storage_offset'
-x = torch.arange(10)
-y = x[2:8]
-
-print(y.storage_offset())   # 2
+print(x + b)
+# tensor([[10, 21, 32],
+#         [13, 24, 35]])
 ```
 
-`y` 逻辑上有六个元素，但它从原始 Storage 的位置 2 开始解释：
+逐元素相加要求两边每个位置一一对应，`(2, 3)` 有 6 个位置、`(3,)` 只有 3 个，不能直接对。最直白的办法是把 `b` 抄两份拼成 `(2, 3)` 再加，多占一份内存、多一次拷贝。广播不抄数据：让第 0 行和第 1 行都去读 `b` 的那 3 格。
 
-![y = x[2:8]：同一份 storage，只是 storage_offset = 2、shape=(6,)，六个逻辑元素直接落在 idx 2..7 上](/img/in-post/pytorch-tensor-slice-storage-offset.svg)
+![x + b 的逐格计算：b 按 shape (2, 3)、stride (0, 1) 读取，两行都读到 10 20 30，结果是 10 21 32 和 13 24 35；b 的 storage 只有 3 格](/img/in-post/pytorch-tensor-and-memory-layout-broadcast-add-values.svg)
 
-对于一维 Tensor，可以粗略写成 `y[i] = Storage[storage_offset + i × stride]`，这里就是 `Storage[2 + i]`。
+### 2. 对齐规则
 
-### 3. 切片也可能只是 view
+两个 shape 从最后一维开始向前对齐，每一对长度满足下面一条就兼容：
 
-```python title='带步长的切片 x[2:8:2]：stride 与 storage_offset'
-x = torch.arange(10)
-y = x[2:8:2]
+- 两者相等；
+- 其中一个为 1；
+- 其中一个 Tensor 没有这一维（当作 1）。
 
-print(y)       # tensor([2, 4, 6])
-print(y.stride())          # (2,)
-print(y.storage_offset())  # 2
+结果取两者中不为 1 的那个长度。
+
+| 左边 | 右边 | 从后往前比较 | 结果 |
+|---|---|---|---|
+| `(2, 3)` | `(3,)` | 3 与 3 相等；2 与缺失 | `(2, 3)` |
+| `(2, 3)` | `(2, 1)` | 3 与 1；2 与 2 相等 | `(2, 3)` |
+| `(2, 1)` | `(3,)` | 1 与 3；2 与缺失 | `(2, 3)` |
+| `(2, 3)` | `(2,)` | 3 与 2，不兼容 | 报错 |
+
+Table: 广播对齐的四个例子
+
+缺的维度只会补在**前面**：`(3,)` 是一维的，对齐时当作 `(1, 3)`，即一行三列。想把它当成三行一列，要自己写 `b.unsqueeze(1)` 得到 `(3, 1)`。
+
+### 3. 广播等于 `unsqueeze` 加 `expand`
+
+`x + b` 这次广播可以手写成两个操作，都只改元数据：
+
+```python title='广播 = unsqueeze 补维 + expand 扩展'
+b1 = b.unsqueeze(0)      # 第一步补维：shape (3,) → (1, 3)，stride (1,) → (3, 1)
+b2 = b1.expand(2, 3)     # 第二步扩展：shape (1, 3) → (2, 3)，stride (3, 1) → (0, 1)
+
+print(torch.equal(x + b, x + b2))   # True：与自动广播结果相同
+print(same_storage(b, b2))          # True：仍是 b 那 3 格
 ```
 
-`y` 没有独立数据，它通过 offset 和 stride 指向原始 Storage。
+`expand(*shape)` 的参数是目标 shape，只能把长度为 1 的维度变长（或在最前面添新维度），做法是让这一维的 stride 为 0；不想改的维度可以写 `-1`。通用的过程如下，图里的 y 就是代码里的 `b`：
 
-因此，长期保存一个小切片，会让一整块大 Storage 继续存活。这是理解内存生命周期时需要注意的边界。
+![y.expand(2, 3)：第一步右对齐把 (3,) 补成 (1, 3)，等于 y.unsqueeze(0)；第二步造一个 shape=(2, 3)、stride=(0, 1) 的视图，两行都指向 y 的三个元素，不分配新 storage](/img/in-post/pytorch-tensor-expand-stride-zero.svg)
 
-### 4. View 的生命周期影响
+> [!NOTE] x + b 内部没有调用 unsqueeze 和 expand
+> 上面是等价写法。自动广播在遍历元素之前直接算出同样的 shape 和 stride，不创建新的 Tensor：
+>
+> - 结果的 shape 由 [`infer_size_impl`](https://github.com/pytorch/pytorch/blob/v2.16.0/aten/src/ATen/ExpandUtils.cpp#L16-L45) 从最后一维往前逐维比较得到，缺的维度当作长度 1；
+> - 每个输入的 stride 由 [`TensorIteratorBase::compute_strides`](https://github.com/pytorch/pytorch/blob/v2.16.0/aten/src/ATen/TensorIterator.cpp#L1258-L1279) 填写，缺的维度、长度为 1 而结果不为 1 的维度都填 0。
+>
+> 手写的 `expand` 走 [`inferExpandGeometryImpl`](https://github.com/pytorch/pytorch/blob/v2.16.0/aten/src/ATen/ExpandUtils.cpp#L64-L117)，同样把缺的维度当作长度 1，所以 `b.expand(2, 3)` 不必先 `unsqueeze`。
 
-```python title='从 1024³ 的大 Tensor 切出 10 个元素的小 view'
-large = torch.empty(1024, 1024, 1024)
-small = large[0, 0, :10]
+### 4. `expand()` 与 `repeat()`
+
+```python title='expand 与 repeat 的对比'
+c = torch.tensor([[1], [2]])
+
+e = c.expand(2, 3)    # 参数是目标 shape
+r = c.repeat(1, 3)    # 参数是每一维重复几次
+
+print(torch.equal(e, r))         # True：都是 [[1, 1, 1], [2, 2, 2]]
+print(e.stride(), r.stride())    # (1, 0) (3, 1)
 ```
 
-即使 `small` 只包含 10 个元素，它仍然持有对 `large` Storage 的引用。只要 `small` 还在，底层大块存储就不会释放。
+| 操作 | storage | 语义 |
+|---|---|---|
+| `expand()` | 仍是原来的 2 格 | 扩展的维度 stride 为 0，重复读同一格 |
+| `repeat()` | 新的 6 格 | 把数据真的抄了几遍 |
 
-如果确实需要让小结果独立，可以显式复制：
+Table: expand() 与 repeat() 的存储语义
 
-```python title='clone 让小结果不再持有大 Storage'
-small = large[0, 0, :10].clone()
+`expand()` 的结果适合读，不适合原地写，因为几个逻辑位置对应同一格：
+
+```python title='对 expand 的结果原地写'
+torch.ones(3).expand(2, 3).add_(1)
 ```
 
-这不是说所有切片都应该 clone，而是要根据对象生命周期和内存成本做决定。
+```text title='报错'
+RuntimeError: unsupported operation: more than one element of the written-to tensor refers to a single memory location. Please clone() the tensor before performing the operation.
+```
 
-> [!NOTE] Java 经验参照：小视图持有大块存储
-> 这和 `List.subList()` 让整个父列表保持可达是同一类问题：视图还活着，整块底层数组就不回收。Tensor 这边靠引用计数，结论相同——只要还有一个 `TensorImpl` 指向这个 Storage，它就不释放；区别是这里滞留的常常是以 GB 计的显存。
+### 5. 广播报错怎么查
+
+```python title='(2, 3) 与 (2,) 不能广播'
+w = torch.tensor([100, 200])   # 想给每一行加一个数
+x + w
+```
+
+```text title='报错'
+RuntimeError: The size of tensor a (3) must match the size of tensor b (2) at non-singleton dimension 1
+```
+
+报错指出了比较失败的那一维：第 1 维上，a 的长度是 3，b 的长度是 2。`w` 有两个数，本意是每行一个，但对齐从最后一维开始，拿它去对了列。把它变成两行一列就对上了：
+
+```python title='补一维之后按行广播'
+print(x + w.unsqueeze(1))
+# tensor([[100, 101, 102],
+#         [203, 204, 205]])
+```
+
+排查时把两边的 `shape` 都打印出来，从右往左逐维比较。更难发现的是不报错的情形：`(3, 1)` 与 `(3,)` 相加得到 `(3, 3)`，而不是 3 个数；算 loss 时预测值和标签各多一维、少一维，就会这样。
 
 
 ## 八、dtype：如何解释每个元素
 
-### 1. dtype 不只是精度选项
+### 1. dtype 决定字节数、范围和精度
 
-`dtype` 决定了底层数据如何被解释，也直接影响：
+找到一格之后，还要知道怎样把里面的二进制读成一个数。浮点数由三部分组成：符号位、指数位（决定能表示多大、多小）、尾数位（决定能分辨多细）。
 
-- 单个元素占用的字节数；
-- 可表示的数值范围；
-- 有效精度；
-- 算子支持情况；
-- 内存带宽需求；
-- 计算吞吐；
-- 梯度和数值稳定性。
+| dtype | 字节数 | 指数位 + 尾数位 | 最大值 | 1 附近的间隔 |
+|---|---:|---|---:|---:|
+| `float64` | 8 | 11 + 52 | 1.8 × 10³⁰⁸ | 2.2 × 10⁻¹⁶ |
+| `float32`（默认） | 4 | 8 + 23 | 3.4 × 10³⁸ | 1.2 × 10⁻⁷ |
+| `bfloat16` | 2 | 8 + 7 | 3.4 × 10³⁸ | 0.0078 |
+| `float16` | 2 | 5 + 10 | 65504 | 0.00098 |
 
-常见 dtype 包括：
+Table: 四种浮点 dtype 的范围与精度，数值来自 torch.finfo 的 max 与 eps
 
-- float32
-- float16
-- bfloat16
-- float64
-- int32
-- int64
-- bool
+常用的还有 `int64`（整数的默认类型，8 字节）、`int32`（4 字节）和 `bool`（1 字节）。dtype 不只影响数值，也影响显存、内存带宽，以及算子会选到哪个 Kernel。
 
 ### 2. FP16 与 BF16
 
-FP16 和 BF16 都通常占用 16 bit，但位分配不同：
-
-- FP16：更多位用于尾数，指数范围较小
-- BF16：指数范围接近 FP32，尾数精度较低
-
-把三种格式的位域画在一起：
+两者都是 16 bit，位分配不同：
 
 ![FP32 / FP16 / BF16 的位布局：FP32 是 1 + 8 + 23，FP16 是 1 + 5 + 10，BF16 是 1 + 8 + 7；BF16 的 16 位就是 FP32 的高 16 位，转换时按低 16 位舍入](/img/in-post/pytorch-tensor-float-bit-layouts.svg)
 
-位域重合不等于"转换就是砍掉低 16 位"：`x.to(torch.bfloat16)` 按**最近偶数舍入**，低 16 位大于一半时会向上进位。例：`1.005` 的 FP32 尾数低 16 位超过一半，转 BF16 得 `1.0078125`（`1 + 2^-7`），而直接截断会得到 `1.0`；两者都离 1.005 一个 ulp 以内，但方向不同，累加起来偏差不一样。
+同样的 16 位，FP16 多给尾数，BF16 多给指数。取两个数试一下，一个考范围，一个考精度：
 
-因此二者的工程特性不同：
+| 计算 | FP16 | BF16 | 说明 |
+|---|---|---|---|
+| 300 × 300，真值 90000 | `inf` | 90112 | FP16 最大只到 65504，溢出；BF16 装得下，但只能取到附近的 90112 |
+| 把 1.001 存进去 | 1.0009765625 | 1.0 | FP16 在 1 附近的间隔是 0.00098，分得清；BF16 的间隔是 0.0078，存成了 1 |
 
-- FP16 可能更容易出现溢出或下溢；
-- BF16 数值范围更接近 FP32，训练中通常更稳；
-- 不同 GPU 对 FP16、BF16 的吞吐支持不同；
-- 某些算子可能自动使用更高精度的累加。
+Table: 同一个数在 FP16 与 BF16 里的结果
 
-不能只因为二者都是 16 bit，就认为它们可以无条件互换。
+所以字节数减半的代价有两种：FP16 容易溢出或下溢，BF16 容易把小的差别抹掉。训练时激活值和梯度的大小跨度很大，BF16 通常更稳；FP16 训练要配合 loss scaling（把 loss 放大再求梯度，避免小梯度变成 0），见[《训练系统（下）》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html)。
+
+> [!NOTE] FP32 转 BF16 不是砍掉低 16 位
+> `x.to(torch.bfloat16)` 按**最近偶数舍入**，低 16 位大于一半时会向上进位。例：`1.005` 的 FP32 尾数低 16 位超过一半，转 BF16 得 `1.0078125`（`1 + 2^-7`），直接截断则会得到 `1.0`。
+
+> [!NOTE] 存储用的 dtype 与计算用的 dtype
+> 输入和输出是 FP16 / BF16 时，矩阵乘法内部仍可能用更高精度累加乘积，最后才舍入成输出的 dtype。分析数值误差时，输入、累加、输出三处的精度要分开看。
 
 ### 3. dtype promotion
 
-当不同 dtype 的 Tensor 参与计算时，PyTorch 需要决定结果类型：
-
-```python title='float32 加 float64 的结果 dtype'
-x = torch.ones(3, dtype=torch.float32)
-y = torch.ones(3, dtype=torch.float64)
-z = x + y
-
-print(z.dtype)   # torch.float64
-```
-
-结果由参与者的 dtype 和它们的**类别**决定：
+不同 dtype 的 Tensor 一起运算时，结果的类型由参与者的 dtype 和它们的**类别**决定：
 
 1. 参与者分三类，优先级从高到低：有维度的 Tensor、零维 Tensor、Python 标量。每一类内部先取能同时容纳各输入的 dtype，例如两个都有维度的 `float32` 与 `float64` 得 `float64`，`float16` 与 `bfloat16` 谁也容不下谁，得 `float32`。
 2. 低优先级的一类只有在“大类”更高时才改变结果，大类的顺序是布尔 < 整数 < 浮点 < 复数。
@@ -927,47 +972,40 @@ print((i64 + 1.5).dtype)   # torch.float32：整数遇到浮点标量，取默�
 print((i64 + 1).dtype)     # torch.int64：大类相同，标量不改变结果
 ```
 
-device 不参与这个规则；autocast 是另一套机制，它在算子执行之前转换输入的 dtype。也不是每个算子都做提升：`float32` 矩阵与 `float64` 矩阵做 `@` 会直接报错。工程中拿不准时，用上面这种小例子打印出来确认。
+更多组合：
+
+| 表达式 | 结果 dtype | 原因 |
+|---|---|---|
+| `float32` 有维度 + `float64` 有维度 | `float64` | 同一类，取两者中更高的 |
+| `float32` 有维度 + `float64` 零维 | `float32` | 零维优先级低，大类又相同 |
+| `int64` 有维度 + `1.5` | `float32` | 大类从整数升到浮点，取默认浮点类型 |
+| `int64` 有维度 + `float16` 有维度 | `float16` | 大类取浮点，不看 int64 有 8 字节 |
+| `float16` 有维度 + `bfloat16` 有维度 | `float32` | 谁也容不下谁 |
+| `float32` 矩阵 `@` `float64` 矩阵 | 报错 | 矩阵乘法不做提升 |
+
+Table: dtype promotion 的六种组合
+
+device 不参与这个规则；autocast 是另一套机制，它在算子执行之前转换输入的 dtype。工程中拿不准时，用上面这种小例子打印出来确认。
 
 > [!NOTE] Java 经验参照：类型不匹配在什么时候暴露
 > 写 Java 时，`float[]` 和 `double[]` 是两个类型，`float + double` 提升为 `double` 由编译器按语言规范确定，传错类型在编译期就报出来。Tensor 的静态类型都是 `torch.Tensor`，dtype 是运行时属性，类型提升在每次算子调用时才计算；dtype 不一致的代码要到运行时才表现出来——结果的 dtype 变了、数据区大小跟着变，或者算子直接报错。习惯了靠编译器把关的读者，需要在关键位置自己断言 dtype。
 
-### 4. dtype 转换可能产生真实拷贝
+### 4. dtype 转换写进新的 Storage
 
-```python title='float32 转 float16'
-x = torch.randn(1024, 1024, device="cuda", dtype=torch.float32)
-y = x.to(torch.float16)
+```python title='int64 转 float32：新的一份数据'
+x = torch.arange(6).reshape(2, 3)
+f = x.to(torch.float32)
+
+print(same_storage(x, f))                                          # False
+print(x.untyped_storage().nbytes(), f.untyped_storage().nbytes())  # 48 24
 ```
 
-`y` 需要一份新的数据，因为每个元素的二进制表示发生了变化。这与 `view()` 只改变 metadata 的情况不同。
-
-可以用下面的方式检查：
-
-```python title='验证 dtype 转换后 data_ptr 不同'
-print(x.dtype)
-print(y.dtype)
-print(x.data_ptr() == y.data_ptr())
-```
-
-### 5. 计算 dtype 与存储 dtype
-
-某些硬件和算子会使用低精度存储，但采用更高精度累加。例如矩阵乘法可能：
-
-- 输入：FP16 / BF16
-- 累加：FP32 或硬件支持的内部精度
-- 输出：FP16 / BF16
-
-具体行为取决于算子、硬件和配置。分析数值问题时，要区分：
-
-- Tensor 的存储 dtype
-- Kernel 的计算 dtype
-- 累加使用的内部精度
-- 输出 Tensor 的 dtype
+每个元素的二进制表示都变了，字节数从 6 × 8 变成 6 × 4，所以必须写一份新的。这与 `view()` 只改 metadata 不同。
 
 
 ## 九、Device：数据到底在哪里执行
 
-### 1. CPU Tensor 与 CUDA Tensor
+### 1. 模型和输入要分别搬
 
 ```python title='CPU Tensor 用 .to("cuda") 搬到 GPU'
 cpu_x = torch.randn(2, 3)
@@ -977,7 +1015,7 @@ print(cpu_x.device)  # cpu
 print(gpu_x.device)  # cuda:0
 ```
 
-模型和输入必须位于兼容的设备上：
+算子要求所有输入在同一个设备上，所以模型和输入都要搬：
 
 ```python title='模型与输入都搬到 cuda'
 model = model.to("cuda")
@@ -985,7 +1023,10 @@ inputs = inputs.to("cuda")
 outputs = model(inputs)
 ```
 
-“模型在 GPU 上”不会自动把之后传入的所有输入都移动到 GPU；“输入在 GPU 上”也不会自动移动模型参数。
+`device` 是每个 Tensor 自己的字段。`model.to("cuda")` 只处理模型登记过的参数和 buffer，之后传入的输入是另一个 Tensor，没有人替它搬。
+
+> [!NOTE] Module.to() 改自己，Tensor.to() 返回新的
+> `model.to("cuda")` 原地更换模型里的参数，不接返回值也生效；`inputs.to("cuda")` 返回一个新 Tensor，原来的 `inputs` 仍在 CPU 上，只写这一句而不接返回值等于没搬。`Module.to()` 怎样遍历参数见[《nn.Module——登记、遍历与调用》](/pytorch-nn-module-registration-traversal-and-call.html)。
 
 > [!NOTE] Java 经验参照：设备与堆外内存
 > Java 数组在 JVM 堆上；`ByteBuffer.allocateDirect()` 分配的堆外内存不在 GC 堆里，但仍是主机内存，CPU 可以直接读写。CUDA Tensor 的 Storage 在显存里，CPU 上的代码不能直接解引用它的数据指针，读一个值也要先做一次设备到主机的拷贝。所以 `device` 是每个 Tensor 自带的属性，不同设备的 Tensor 一起运算时 PyTorch 不会替你搬运，而是报错。
@@ -1007,17 +1048,7 @@ x = x.to(device="cuda", dtype=torch.float16)
 
 ### 3. CPU 到 GPU 的数据搬运
 
-训练中的典型路径是：
-
-1. 磁盘
-2. CPU 内存
-3. Pinned CPU Memory
-4. GPU Memory
-5. Kernel 执行
-
-如果数据搬运跟不上 GPU 计算，GPU 就会等待输入。
-
-把这条路径按 `pin_memory` 和 `non_blocking` 两个开关展开，可以看清哪一步 CPU 必须等、哪一步 CPU 可以立即返回：
+训练数据从磁盘读进 CPU 内存，再拷到显存（H2D），然后才能被 Kernel 使用。CPU 内存分两种：普通的 pageable 内存可能被操作系统换出，pinned（页锁定）内存不会，GPU 可以直接从里面取数。`pin_memory` 和 `non_blocking` 两个开关决定哪一步 CPU 必须等、哪一步可以立即返回：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -1050,30 +1081,7 @@ flowchart TB
     class PAGE,PIN,GPU mem;
 ```
 
-DataLoader 常见配置包括：
-
-```python title='DataLoader 的 num_workers 与 pin_memory 配置'
-loader = DataLoader(
-    dataset,
-    batch_size=64,
-    num_workers=4,
-    pin_memory=True,
-)
-```
-
-配合：
-
-```python title='配合 non_blocking=True 的搬运'
-batch = batch.to("cuda", non_blocking=True)
-```
-
-拷贝会排进当前 CUDA stream，CPU 立即返回，可以接着准备后面的工作。省下的是 CPU 的等待：这次拷贝和同一条 stream 上的计算仍然先后执行，要让两者同时进行，需要另开一条 stream。打开这两个参数也不必然加速，实际收益取决于：
-
-- CPU 内存是否 pinned；
-- 数据预处理是否成为瓶颈；
-- GPU 计算时间是否足够长；
-- 是否存在隐式同步；
-- 主机内存和 PCIe/NVLink 带宽。
+来源是 pinned 内存、又写了 `non_blocking=True` 时，拷贝排进当前 CUDA stream（一条按提交顺序执行的任务队列），CPU 立即返回。省下的是 CPU 的等待：这次拷贝和同一条 stream 上的计算仍然先后执行。DataLoader 怎样产生 pinned 内存见[《训练系统（上）》](/pytorch-training-system-dataloader-how-a-batch-is-made.html)，怎样让拷贝与计算同时进行见[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)。
 
 ### 4. Device mismatch
 
@@ -1129,86 +1137,72 @@ x.sum().item()                                   # 报错：没有数据可读
 
 Table: 普通 Tensor 与 Meta Tensor：元数据和 StorageImpl 都有，差的只是 data_ptr_ 指向的数据区
 
-它适合：
-
-- 大模型结构分析；
-- 参数量估算；
-- shape 推断；
-- 初始化前的图变换；
-- 编译和测试中的抽象执行。
-
-Meta Tensor 不能像普通 CPU/CUDA Tensor 一样直接读取数值。它说明了“Tensor 的数据”和“Tensor 的元数据”可以在一定程度上分离。
+它适合大模型的结构分析、参数量估算、shape 推断，以及编译和测试中的抽象执行。
 
 
-## 十、View、Clone、Detach 与 In-place
+## 十、Clone、Detach 与 In-place
 
-### 1. View 与 Clone
+### 1. 共享还是复制
 
-```python title='view 与 clone 各建一个'
-x = torch.arange(6)
-view = x.view(2, 3)
-copy = x.clone()
+拿到一个操作，先问三个问题：有没有新的 Storage，结果会不会拖住原来的 Storage，结果还连不连着计算图（参与求导）。
+
+| 操作 | 新 Storage | 拖住原 Storage | 连着计算图 |
+|---|---|---|---|
+| 切片、`view()`、`transpose()`、`permute()`、`unsqueeze()`、`expand()` | 否 | 是 | 是 |
+| `detach()` | 否 | 是 | **否** |
+| `reshape()`、`flatten()` | 能 view 时否，否则是 | 能 view 时是，否则否 | 是 |
+| `contiguous()` | 已连续时返回自身，否则是 | 已连续时是，否则否 | 是 |
+| `clone()` | 是 | 否 | 是 |
+| `.to()` 改 dtype 或 device | 是 | 否 | 是 |
+| `.to()` 目标与当前一致 | 否，返回自身 | 是 | 是 |
+
+Table: 常见操作是否共享 Storage、是否连着计算图
+
+有新 Storage 就有一次数据复制，耗时和内存都与元素数量成正比。「连着计算图」以输入需要梯度为前提。这张表针对 `layout == torch.strided` 的 Tensor，稀疏、nested 等 layout 另有规则。
+
+### 2. `clone()` 与 `detach()` 解决两个不同的问题
+
+`clone()` 管数据：抄一份，互不影响，但仍在计算图里。`detach()` 管计算图：断开求导关系，但数据还是同一份。
+
+```python title='clone 与 detach：共享数据和连着计算图是两回事'
+p = torch.ones(3, requires_grad=True)
+h = p * 2
+
+results = {
+    "clone": h.clone(),
+    "detach": h.detach(),
+    "detach + clone": h.detach().clone(),
+}
+for name, r in results.items():
+    print(name, same_storage(h, r), r.requires_grad)
 ```
 
-二者的语义不同：
-
-| 操作 | 是否共享底层数据 | 主要用途 |
-|---|---|---|
-| `view()` | 共享，做不到就报错 | 改变解释方式 |
-| `reshape()` | 能 view 时共享，否则复制 | 更宽松地改变形状 |
-| `transpose()` | 共享 | 交换两个维度 |
-| `permute()` | 共享 | 重排多个维度 |
-| `clone()` | 不共享 | 创建独立副本 |
-| `contiguous()` | 已连续时返回自身，不连续时复制 | 获得连续布局 |
-
-Table: strided Tensor 上 view 与 clone 的语义
-
-### 2. View 与 Detach 是两个维度的问题
-
-`view()` 解决的是存储解释方式：
-
-- 是否共享 Storage？
-- shape 和 stride 如何变化？
-
-`detach()` 解决的是 Autograd 关系：
-
-- 是否继续连接当前计算图？
-
-```python title='detach() 的用法'
-x = torch.randn(3, requires_grad=True)
-y = x * 2
-z = y.detach()
+```text title='输出：是否共享 Storage、是否需要梯度'
+clone False True
+detach True False
+detach + clone False False
 ```
 
-`z` 与 `y` 共享数据，但不再沿原来的 Autograd 关系传播梯度。
+要一份既独立又不参与求导的数据，写 `h.detach().clone()`。只写 `detach()` 再原地修改，会改到 `h`。
 
-因此不能把“view = 不需要梯度”或“detach = 创建数据副本”作为一般规律。两者处理的是不同层次。
+### 3. In-place 会改到所有共享的 view
 
-### 3. In-place 操作
+带下划线的方法是 in-place 操作，例如 `x.add_(1)`、`x.zero_()`、`x.copy_(other)`。它们直接改写已有的 Storage，不返回新的结果数据，省掉一次分配，也降低峰值内存。
 
-带下划线的方法通常表示 in-place 操作：
+代价是所有共享这块 Storage 的 Tensor 都会变：
 
-```python title='带下划线的 in-place 方法'
-x.add_(1)
-x.zero_()
-x.copy_(other)
+```python title='改 x，转置视图 y 跟着变'
+x = torch.arange(6).reshape(2, 3)
+y = x.t()
+
+x.add_(10)
+print(y)
+# tensor([[10, 13],
+#         [11, 14],
+#         [12, 15]])
 ```
 
-它们会直接修改已有 Storage，而不是返回一份新的结果数据。
-
-优点可能是：
-
-- 减少内存分配；
-- 减少临时 Tensor；
-- 降低峰值内存。
-
-代价可能是：
-
-- 破坏其他 view 看到的数据；
-- 让代码的数据流不明显；
-- 与 Autograd 保存的中间值冲突；
-- 限制编译器优化；
-- 让调试和并发访问更复杂。
+第五章是写 `y` 改到 `x`，这里反过来，道理相同。函数收到一个 Tensor 参数时，看不出它是不是别人的 view，原地修改之前要确认没有别人在用，或者先 `clone()`。
 
 ### 4. In-place 与 Autograd
 
@@ -1248,254 +1242,78 @@ RuntimeError: one of the variables needed for gradient computation has been modi
 > 在需要梯度的计算中，只有明确理解数据依赖和 Autograd 保存关系后，才使用 in-place 优化。
 
 
-## 十一、Broadcasting：不复制数据的逻辑扩展
+## 十一、Storage 什么时候真正释放
 
-### 1. 广播解决什么问题？
+### 1. 小 view 拖住大 Storage
 
-```python title='(2, 3) 与 (3,) 相加：广播'
-x = torch.ones(2, 3)
-y = torch.ones(3)
-z = x + y
+`StorageImpl` 靠引用计数管理：每个指向它的 `TensorImpl` 算一个引用，最后一个消失时才释放。view 也算一个，不管它多小：
+
+```python title='从 1024³ 的大 Tensor 切出 10 个元素的小 view'
+x = torch.empty(1024, 1024, 1024)            # 1024³ × 4 字节 = 4 GiB
+small = x[0, 0, :10]
+
+print(small.numel() * small.itemsize)        # 40：自己只用 40 字节
+print(small.untyped_storage().nbytes())      # 4294967296：指向的 Storage 是 4 GiB
 ```
 
-`y` 的逻辑形状可以扩展为 `(2, 3)`，从而与 `x` 逐元素相加。
+此时 `del x`，4 GiB 不会释放，因为 `small` 还指着它。需要让小结果独立时，抄一份出来，换掉原来的 view：
 
-广播通常遵循从最后一个维度开始对齐的规则：
-
-```text title='广播从最后一维开始对齐'
-(2, 3)
-(   3)
-------
-(2, 3)
+```python title='clone 让小结果不再持有大 Storage'
+small = small.clone()
 ```
 
-两个维度兼容的条件通常是：
+也不必给所有切片都加 `clone()`。小结果要长期保存、而大 Tensor 马上不用了，才需要。
 
-- 两者相等；
-- 其中一个为 1；
-- 某个维度不存在。
+> [!NOTE] Java 经验参照：小视图持有大块存储
+> 这和 `List.subList()` 让整个父列表保持可达是同一类问题：视图还活着，整块底层数组就不回收。Tensor 这边靠引用计数，结论相同——只要还有一个 `TensorImpl` 指向这个 Storage，它就不释放；区别是这里滞留的常常是以 GB 计的显存。
 
-先说为什么要有这一步：逐元素相加要求两边每个位置一一对应，`(2, 3)` 有 6 个位置、`(3,)` 只有 3 个，不能直接对。最直白的办法是把 `y` 抄两份拼成 `(2, 3)` 再加——多占一份内存、多一次拷贝。`expand` 做的是同一件事的零成本版本：**不抄数据，只造一个看起来是 `(2, 3)` 的视图**，让第 0 行和第 1 行都指向 `y` 那 3 个格子。对 `(2, 3) + (3,)` 这个例子，效果相当于先把 `y` 右对齐补成 `(1, 3)`（顺带说明写法：`(3,)` 里的逗号表示"一元组"，它是一维的、缺的是**前面**的维度，所以补成一行三列而不是三行一列），再用 `expand` 得到一个 `shape=(2,3)`、`stride=(0,1)` 的视图，物理上不多占一个字节。
+### 2. `del` 之后显存去了哪
 
-第一步“在前面补一个长度为 1 的维度”，结果和[前面介绍的 `unsqueeze`](#4-增加和删除维度)一样：`(3,)` 补成 `(1, 3)` 等于 `y.unsqueeze(0)`。所以这次广播可以手写成两个已经学过的操作，都只改元数据、不拷贝：
+在 GPU 上还多一层：Storage 释放后，显存先回到 PyTorch 的缓存分配器，留给后面的 Tensor 用，不立即还给驱动。所以有两个数字：
 
-```python title='广播 = unsqueeze 补维 + expand 扩展'
-y = torch.ones(3)
+- `torch.cuda.memory_allocated()`：正被 Tensor 占用的显存；
+- `torch.cuda.memory_reserved()`：分配器从驱动申请来、还拿在手里的显存，包括空闲的缓存。
 
-y1 = y.unsqueeze(0)      # 第一步补维：shape (3,) → (1, 3)，stride (1,) → (3, 1)
-y2 = y1.expand(2, 3)     # 第二步扩展：shape (1, 3) → (2, 3)，stride (3, 1) → (0, 1)
+假设进程里只有 `x` 和 `small`，两者都在 GPU 上，按顺序做四步：
 
-torch.equal(x + y, x + y2)                      # True：与自动广播结果相同
-y2.untyped_storage().data_ptr() == y.untyped_storage().data_ptr()   # True：仍是 y 那 3 个格子
-```
+![四步里大 storage 的引用、allocated 与 reserved：切出 small 后两者都是 4 GiB；del x 后不变，small 还指着；small 换成 clone 后 allocated 降到 512 B，reserved 是 4 GiB + 2 MiB；empty_cache 后 reserved 降到 2 MiB](/img/in-post/pytorch-tensor-and-memory-layout-storage-lifetime.svg)
 
-反过来，如果想让 `(3,)` 当成“三行一列”去广播，自动规则帮不上忙（它只会在前面补维），要自己写 `y.unsqueeze(1)` 得到 `(3, 1)`。
+**说明**：
 
-上面是**等价写法**，不是 PyTorch 内部真的调用了这两个函数。查源码可以看到，`x + y` 既不调用 `unsqueeze`，也不生成 `expand` 视图，而是在遍历元素之前直接算出同样的 shape 和 stride：
+1. 切片不分配显存，`x` 和 `small` 都指向 4 GiB 的 Storage。
+2. `del x` 只去掉一个引用，两个数字都不变。
+3. `small` 换成副本，大 Storage 的最后一个引用消失，allocated 降下来。副本只有 40 字节，分配器最小给 512 字节；这类小块从一个单独申请的 2 MiB 段里切，所以 reserved 反而多了 2 MiB。
+4. `empty_cache()` 把空闲的 4 GiB 还给驱动，reserved 才下降。那个 2 MiB 段还有 `small` 在用，留着。
 
-| 场景 | 源码位置 | 怎么处理前面缺的维度 |
+图中的数字按 v2.16.0 默认配置的分配规则推算（[最小块 512 字节、小块段 2 MiB](https://github.com/pytorch/pytorch/blob/v2.16.0/c10/core/AllocatorConfig.h#L14-L23)）。在自己的机器上，每一步之后打印这两个函数的返回值就能核对。`nvidia-smi` 看到的是 reserved 加上 CUDA 自身的开销，所以前三步它都不会下降。
+
+### 3. 显存没降时逐项检查
+
+`del x` 之后显存仍然被占用，可能的原因有：
+
+| 哪个数字没降 | 可能的原因 | 怎么处理 |
 |---|---|---|
-| `x + y` 自动广播：算结果 shape | [`infer_size_impl`](https://github.com/pytorch/pytorch/blob/v2.16.0/aten/src/ATen/ExpandUtils.cpp#L16-L45) | 从最后一维往前逐维比较，缺的维度当作长度 1：`sizeB = (dimB >= 0) ? b[dimB] : 1` |
-| `x + y` 自动广播：算每个输入的 stride | [`TensorIteratorBase::compute_strides`](https://github.com/pytorch/pytorch/blob/v2.16.0/aten/src/ATen/TensorIterator.cpp#L1258-L1279) | 前面缺的维度 stride 直接填 0；长度为 1 而结果不为 1 的维度 stride 也填 0。不创建任何新 Tensor |
-| 手写 `y.expand(2, 3)` | [`inferExpandGeometryImpl`](https://github.com/pytorch/pytorch/blob/v2.16.0/aten/src/ATen/ExpandUtils.cpp#L64-L117) | 同样把缺的维度当作长度 1，再把被扩展的维度 stride 置 0。所以 `y.expand(2, 3)` 不必先 `unsqueeze` 也能用 |
+| allocated | 还有别的 Python 变量指向同一个 Tensor | 找出并删除 |
+| allocated | 还有 view 指向同一个 Storage | 对要保留的 view 做 `clone()` |
+| allocated | 计算图保存了它，或者列表里存着带计算图的输出 | 只留数值：`detach().cpu()` 或 `item()` |
+| allocated 已降，reserved 没降 | 缓存分配器留着备用 | 正常现象，后续分配会复用 |
 
-Table: 广播在源码里的实现：三处都把缺的维度当作长度 1、stride 置 0，没有调用 unsqueeze
+Table: del 之后显存没有下降的四种原因
 
-三处得到的结果一致：`y` 按 `shape = (2, 3)`、`stride = (0, 1)` 被读取。`unsqueeze(0)` + `expand` 是理解这个结果最省事的方式，自动广播则连视图对象都省掉了。
+计算图怎样保存中间结果，见[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)；显存由哪几部分构成、碎片和泄漏怎样排查，见[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)。
 
-
-![y.expand(2, 3)：第一步右对齐把 (3,) 补成 (1, 3)，等于 y.unsqueeze(0)；第二步造一个 shape=(2, 3)、stride=(0, 1) 的视图，两行都指向 y 的三个元素，不分配新 storage](/img/in-post/pytorch-tensor-expand-stride-zero.svg)
-
-### 2. `expand()` 与 `repeat()`
-
-```python title='expand 与 repeat 的对比'
-x = torch.tensor([[1], [2]])
-
-a = x.expand(2, 3)
-b = x.repeat(1, 3)
-```
-
-二者表面结果相似，但存储语义不同：
-
-| 操作 | 是否通常复制数据 | 语义 |
-|---|---|---|
-| `expand()` | 否 | 通过 stride 为 0 的 view 表示重复访问 |
-| `repeat()` | 是 | 创建实际重复的数据 |
-
-Table: expand() 与 repeat() 的存储语义
-
-`expand()` 可以节省内存，但它产生的 view 不能简单当作普通连续 Tensor；某些 in-place 操作也会受到限制，因为多个逻辑位置可能对应同一个物理位置。
-
-### 3. 广播不等于真实复制
-
-- 逻辑上：`y` 看起来扩展成了更大的形状，运算时按 `(2, 3)` 的每个位置取值；
-- 物理上：底层数据仍然只有一份，第 0 行和第 1 行读的是同一段内存。
-
-所以"扩展"改的是**怎么读**（shape 和 stride），不是**存了什么**——目的只有一个：让两个形状不同的操作数能逐元素对应起来，而不为此复制数据。
-
-这也是 stride 重要的原因：一个维度的 stride 为 0 时，索引增加并不一定导致物理地址增加。
-
-### 4. 广播错误的排查方式
-
-遇到：
-
-```text title='广播失败的典型报错'
-The size of tensor a must match the size of tensor b
-```
-
-不要只看 Tensor 的元素数量，要打印完整信息：
-
-```python title='排查时打印每个 Tensor 的 shape、stride、dtype、device'
-for name, value in {
-    "x": x,
-    "y": y,
-}.items():
-    print(name, value.shape, value.stride(), value.dtype, value.device)
-```
-
-shape 相乘相等，不代表两个 Tensor 可以逐元素广播。
-
-
-## 十二、从 Tensor 视角理解内存问题
-
-### 1. 数据内存、缓存内存和计算图内存
-
-一个训练进程中的内存，至少可以分为：
-
-1. Tensor 数据
-2. 梯度
-3. Optimizer State
-4. Autograd 保存的中间结果
-5. Kernel 临时 workspace
-6. Allocator 缓存
-
-把这几类放进同一块 GPU 显存里看，并标出 `memory_allocated()` 与 `memory_reserved()` 各自覆盖的范围：
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：GPU 显存的分层：memory_allocated() 是活跃 Tensor 占用的部分，memory_reserved() 还包括分配器缓存的块
-flowchart TB
-    subgraph RESERVED["memory_reserved()：Caching Allocator 向 CUDA 申请并持有的显存"]
-        direction TB
-        subgraph ALLOCATED["memory_allocated()：当前被活跃 Tensor 占用的部分"]
-            direction TB
-            PARAM["<b>模型参数</b><br/>numel × itemsize，训练全程存活"]
-            GRAD["<b>梯度 .grad</b><br/>与参数同形状，backward 后出现"]
-            OPT["<b>Optimizer state</b><br/>Adam：每个参数额外 2 份 FP32 状态"]
-            ACT["<b>前向保存的激活</b><br/>Autograd 为 backward 保留，随 batch / 序列长度增长"]
-            WS["<b>Kernel 临时 workspace</b><br/>cuBLAS / cuDNN 的中间缓冲，用完即还给分配器"]
-        end
-        CACHE["<b>已释放、仍被缓存的块</b><br/>• reserved 但未 allocated<br/>• del / 出作用域后 allocated 下降，reserved 不降<br/>• 供后续分配直接复用，empty_cache() 才归还 CUDA"]
-    end
-    OUTSIDE["<b>不在 reserved 之内</b><br/>• CUDA context、cuBLAS handle、NCCL 缓冲<br/>• nvidia-smi 能看到，torch.cuda.memory_* 看不到"]
-
-    PARAM ~~~ GRAD ~~~ OPT ~~~ ACT ~~~ WS
-    ALLOCATED ~~~ CACHE
-    RESERVED ~~~ OUTSIDE
-
-    classDef live fill:#e3f4e1,stroke:#2e7d32;
-    classDef cache fill:#fff3cd,stroke:#b8860b;
-    classDef ext fill:#eeeeee,stroke:#777777;
-    class PARAM,GRAD,OPT,ACT,WS live;
-    class CACHE cache;
-    class OUTSIDE ext;
-```
-
-因此，下面两个数字不是同一个概念：
-
-```python title='memory_allocated 与 memory_reserved 是两个概念'
-torch.cuda.memory_allocated()
-torch.cuda.memory_reserved()
-```
-
-- `allocated`：当前 Tensor 等对象实际使用的显存；
-- `reserved`：PyTorch 分配器向 CUDA 申请并保留的显存。
-
-释放一个 Tensor 后，`allocated` 可能下降，但 `reserved` 不一定立即下降，因为缓存分配器可能保留内存供后续复用。
-
-### 2. 为什么删除 Tensor 后显存仍然存在？
-
-可能原因包括：
-
-- 还有其他 Python 引用；
-- 某个 view 仍然持有底层 Storage；
-- Autograd 图仍然被保存；
-- CUDA caching allocator 仍然保留内存；
-- 这块显存用 `record_stream()` 登记过别的 stream，要等那条 stream 上的 event 完成才能复用；
-- 其他 Tensor、梯度或 Optimizer state 仍在使用。
-
-Kernel 还没执行完不是原因之一：没有登记过别的 stream 的块，最后一个引用消失时立即回到缓存池，不等 GPU。同一条 stream 上的任务按提交顺序执行，后来的 Tensor 复用这块显存是安全的。
-
-因此，`del x` 只删除一个 Python 名称，不代表底层数据一定立即归还操作系统或 GPU 驱动。
+> [!NOTE] 释放显存不等 GPU 执行完
+> Kernel 是异步执行的，`del` 时 GPU 可能还在用这块显存，但它仍会立即回到缓存池。同一条 stream 上的任务按提交顺序执行，后来的 Tensor 复用这块显存时，前面的 Kernel 必然已经用完。只有用 `record_stream()` 登记过别的 stream 的块，才要等那条 stream 上的 event 完成。
 
 > [!NOTE] Java 经验参照：内存何时释放
 > Java 把引用置为 `null` 之后，对象何时回收由 GC 决定，时机不确定。`del x` 同样只是去掉一个引用，但 CPython 对象和 `TensorImpl` / `StorageImpl` 都用引用计数：最后一个引用消失时 Storage 立即释放（对象陷在引用环里时才要等 Python 的循环垃圾回收）。释放出来的显存回到 PyTorch 的缓存分配器而不是驱动——这一层类似 JVM 回收对象后，堆空间不一定还给操作系统——所以 `nvidia-smi` 看到的占用不降。
 
-### 3. Tensor 生命周期比变量名更重要
 
-```python title='把 model(batch) 直接存进列表'
-outputs.append(model(batch))
-```
+## 十二、简化版 Tensor
 
-如果 `model(batch)` 参与 Autograd，这个列表可能不只是保存输出值，还会间接保留计算图和中间 Tensor。
+### 1. 要实现什么
 
-如果只需要记录数值，可以考虑：
-
-```python title='只留数值：detach().cpu()'
-outputs.append(model(batch).detach().cpu())
-```
-
-如果只需要日志指标：
-
-```python title='只留日志指标：detach().item()'
-loss_value = loss.detach().item()
-```
-
-具体做法要根据是否需要梯度和后续设备访问来决定。
-
-### 4. 复制、迁移和视图的成本模型
-
-分析一个 Tensor 操作时，可以先问四个问题：
-
-- 是否创建新的 Storage？
-- 是否复制了数据？
-- 是否发生了设备迁移？
-- 是否延长了原始 Storage 的生命周期？
-
-例如：
-
-| 操作 | 新 Storage | 数据复制 | 可能影响生命周期 |
-|---|---:|---:|---:|
-| `view()` | 否 | 否 | 是，共享原 Storage |
-| `transpose()` | 否 | 否 | 是，共享原 Storage |
-| `clone()` | 是 | 是 | 否，数据独立 |
-| `contiguous()` | 视布局而定 | 视布局而定 | 可能 |
-| `.to("cuda")` | 是，已在该设备上则否 | 是，已在该设备上则否 | 否；已在该设备上时返回自身 |
-| `detach()` | 否 | 否 | 是，共享原 Storage |
-
-Table: 复制、迁移和视图的成本模型
-
-这张表针对 `layout == torch.strided` 的 Tensor，稀疏、nested 等 layout 另有规则。
-
-
-## 十三、实现一个简化版 Tensor
-
-### 1. 实践目标
-
-为了把前面的概念串起来，可以使用 Python 和 NumPy 实现一个只支持 CPU 的简化版 Tensor。
-
-它不需要实现完整的数学运算，只需要支持：
-
-- 一维 Storage；
-- sizes；
-- strides；
-- storage offset；
-- `view()`；
-- `transpose()`；
-- 索引访问；
-- contiguous 检查。
-
-目标数据结构：
+用 Python 实现一个只支持 CPU 的 `MiniTensor`，把前面讲的寻址、换维、抄一份和改形状都写出来。它只有四个字段：
 
 ```python title='MiniTensor 的数据结构：storage、sizes、strides、storage_offset'
 class MiniTensor:
@@ -1511,6 +1329,8 @@ class MiniTensor:
         self.strides = tuple(strides)
         self.storage_offset = storage_offset
 ```
+
+CUDA、Autograd、dtype、广播、稀疏 layout 和内存分配器都不实现。
 
 ### 2. 从多维索引计算物理位置
 
@@ -1547,7 +1367,7 @@ def transpose(self, dim0, dim1):
     )
 ```
 
-这个实现没有复制 Storage，只是交换了 sizes 和 strides。这正是 PyTorch view 操作的核心思想之一。
+这个实现没有复制 Storage，只是交换了 sizes 和 strides。
 
 ### 4. 实现 contiguous copy
 
@@ -1605,18 +1425,9 @@ print(z.storage, z.strides, z.is_contiguous())
 
 `y` 与 `x` 共享 Storage `[0, 1, 2, 3, 4, 5]`，只是 stride 换成了 `(1, 3)`；`z` 是一段新 Storage，元素按 `y` 的逻辑顺序排好，stride 回到行优先的 `(2, 1)`。
 
-这个实现刻意把非连续 Tensor 按逻辑顺序重新写入一段新的连续 Storage，从而体现：
-
-1. non-contiguous view
-2. 按逻辑顺序读取
-3. 创建新的连续 Storage
-4. 返回 contiguous Tensor
-
 ### 5. 实现 view
 
-`view` 不碰 Storage：新 Tensor 与原 Tensor 共用同一个 Storage 和 `storage_offset`，只需要为新形状算出一组 strides；算不出来就报错，不复制。PyTorch 的 [`view_impl`](https://github.com/pytorch/pytorch/blob/v2.16.0/aten/src/ATen/native/TensorShape.cpp#L4008-L4018) 分三步：`infer_size_dv` 推出 `-1`，`computeStride`（实现在 [`computeStride_impl`](https://github.com/pytorch/pytorch/blob/v2.16.0/aten/src/ATen/TensorUtils.cpp#L326-L407)）算新 strides，算不出就抛错。下面照这三步写，`view_strides` 是 `computeStride` 去掉元素数为 0 这一特殊情形后的 Python 版。
-
-`computeStride` 的判断条件：从最后一维往前，把满足 `strides[i] == sizes[i+1] × strides[i+1]` 的相邻维度并成一块，块内元素在 Storage 里等距排列；新形状也要能从后往前切成同样多块，每块元素数与原来的块相等，块内 strides 按行优先从该块原来最内层的 stride 往外推。连续 Tensor 整体是一块，任何元素数相同的形状都能 view；转置后的 `(3, 2)`、strides `(1, 3)` 是两块，`view(6)` 要求一个维度横跨这两块，于是失败。
+`view` 与原 Tensor 共用同一个 Storage 和 `storage_offset`，只需要为新形状算出一组 strides，算不出来就报错。PyTorch 的 [`view_impl`](https://github.com/pytorch/pytorch/blob/v2.16.0/aten/src/ATen/native/TensorShape.cpp#L4008-L4018) 分三步：推出 `-1`，算新 strides（[`computeStride_impl`](https://github.com/pytorch/pytorch/blob/v2.16.0/aten/src/ATen/TensorUtils.cpp#L326-L407)），算不出就抛错。下面照这三步写，`view_strides` 就是第六章「逐块凑数」的过程，去掉了元素数为 0 这一特殊情形。
 
 ```python title='MiniTensor.view：推出 -1、算新 strides、共享 Storage'
 import math
@@ -1665,12 +1476,12 @@ def view(self, *shape):                  # ③ 同一个 Storage、同一个 off
     return MiniTensor(self.storage, sizes, strides, self.storage_offset)
 ```
 
-`infer_size`、`view_strides` 放在类外，`view` 放进 `class MiniTensor`。对连续 Tensor 改形状、转置后 view、先 contiguous 再 view，以及一个等步长切片：
+`infer_size`、`view_strides` 放在类外，`view` 放进 `class MiniTensor`。用第六章的几个例子验证：
 
-```python title='MiniTensor.view：连续、转置后、contiguous 后、等步长切片'
+```python title='MiniTensor.view：连续、转置后、contiguous 后、等步长切片、三维'
 x = MiniTensor.from_flat(range(6), (2, 3))
 v = x.view(3, -1)
-print(v.sizes, v.strides, v.storage_offset, v.storage is x.storage)
+print(v.sizes, v.strides, v.storage is x.storage)
 
 y = x.transpose(0, 1)
 try:
@@ -1682,60 +1493,27 @@ z = y.contiguous().view(6)
 print(z.sizes, z.strides, z.storage)
 
 s = MiniTensor(list(range(12)), (2, 3), (6, 2))  # 即 arange(12).view(2, 6)[:, ::2]
-f = s.view(-1)
-print(s.is_contiguous(), f.strides, [f[(i,)] for i in range(6)])
+print(s.is_contiguous(), s.view(-1).strides)
+
+t = MiniTensor.from_flat(range(24), (2, 3, 4)).transpose(0, 1)
+for shape in [(3, 8), (6, 4), (3, 2, 2, 2)]:
+    print(shape, view_strides(t.sizes, t.strides, shape))
 ```
 
 ```text title='Python 3.9 上的输出'
-(3, 2) (2, 1) 0 True
+(3, 2) (2, 1) True
 RuntimeError: view size is not compatible with input tensor's size and stride (at least one dimension spans across two contiguous subspaces). Use .reshape(...) instead.
 (6,) (1,) [0, 3, 1, 4, 2, 5]
-False (2,) [0, 2, 4, 6, 8, 10]
+False (2,)
+(3, 8) None
+(6, 4) None
+(3, 2, 2, 2) [4, 12, 2, 1]
 ```
 
-**说明**：
-
-- `x.view(3, -1)` 推出 `-1 = 2`，strides 变成 `(2, 1)`，`storage is x.storage` 为 `True`，`storage_offset` 仍是 0，写 `v` 的元素就是写 `x` 的元素。
-- `y` 的两块各只有一维，`view(6)` 要把 6 个元素放进一个维度，需要横跨两块，报错信息与 PyTorch 相同。
-- `y.contiguous()` 已经是一段新的连续 Storage，再 `view(6)` 只改 metadata。PyTorch 的 `reshape` 就是这两步的合并：能 view 时直接 view，不能时先复制成连续再 view，所以它的返回值不一定与原 Tensor 共享 Storage。
-- `s` 不连续，但两维之间满足 `6 == 3 × 2`，是一整块，`view(-1)` 得到 stride `(2,)`，不需要复制。
-
-### 6. 这个项目不实现什么？
-
-为了控制范围，MiniTensor 不实现：
-
-- CUDA；
-- Autograd；
-- dtype promotion；
-- broadcasting 的全部规则；
-- sparse layout；
-- 内存分配器；
-- 并行 Kernel。
-
-它的意义不是替代 PyTorch，而是把一个真实框架中的关键数据结构缩小到可以观察的范围。
+结果与第六章 PyTorch 的输出一致：`t` 的前两个形状算不出 strides，第三个得到 `(4, 12, 2, 1)`。`reshape` 就是在 `view_strides` 返回 `None` 时，先 `contiguous()` 再 `view`。
 
 
-## 十四、本文小结
-
-Tensor 是 PyTorch 编程模型的核心数据抽象。理解它，不能只停留在：
-
-```python title='只看 shape、dtype、device 是不够的'
-x.shape
-x.dtype
-x.device
-```
-
-还要同时关注：
-
-- Storage
-- sizes
-- strides
-- storage_offset
-- dtype
-- device
-- layout
-
-### 1. Tensor 的基本模型
+## 十三、本文小结
 
 分析工程问题时，可以把 Tensor 近似成一个“带布局的设备内存视图”：
 
@@ -1748,33 +1526,16 @@ Tensor
     + 可选的 Autograd 关系
 ```
 
-这不是 Tensor 的完整定义，但足以回答：
+### 1. 拿到一个 Tensor 操作先问什么
 
-- 一个操作是否复制数据；
-- 为什么转置可以很便宜；
-- 为什么某些 Kernel 需要 contiguous；
-- 为什么设备迁移成本很高；
-- 为什么保存一个小 view 可能持有大块内存。
-
-### 2. View 与拷贝
-
-- **view / transpose / permute**：只改变 metadata，不复制
-- **clone / dtype conversion / device transfer**：需要新的数据存储（dtype 和 device 都没变的 `.to()` 返回自身）
-- **reshape / contiguous**：是否复制取决于当前布局和目标要求
-
-### 3. 性能分析的第一组问题
-
-遇到一个 Tensor 操作时，先问：
-
-1. 是否创建了新的 Storage？
-2. 是否复制了数据？
+1. 是否创建了新的 Storage？有新 Storage 就有一次完整的数据复制。
+2. 是否改变了 stride 和 contiguous 状态？后面的 `view()` 可能失败，访存可能变慢。
 3. 是否改变了 device 或 dtype？
-4. 是否改变了 stride 和 contiguous 状态？
-5. 是否与其他 Tensor 共享底层数据？
-6. 是否延长了某块内存的生命周期？
-7. 是否影响 Autograd 或后续 Kernel？
+4. 是否与其他 Tensor 共享数据？原地修改会互相影响。
+5. 是否拖住了一块大 Storage？
+6. 是否还连着计算图？
 
-### 4. 一张 Tensor 地图
+### 2. 一张 Tensor 地图
 
 把全文的字段放回一张图：上面是读者看到的逻辑层，下面是内存里的物理层，两层由 stride / offset 连接，算子执行时要同时看两层。
 
@@ -1797,14 +1558,16 @@ flowchart TB
     PHYS --> F
 ```
 
-### 5. 本篇涉及的源码位置
+### 3. 本篇涉及的源码位置
 
-本篇讨论的机制在源码中的位置（对应[《PyTorch 整体介绍》第七章「代码视角——源码目录与库的分层」](/pytorch-overall-introduction.html#七第三张地图代码视角源码目录与库的分层)的代码地图）：
+本篇讨论的机制在源码中的位置（对应[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)的代码地图）：
 
 | 路径 | 内容 |
 |---|---|
 | `c10/core/TensorImpl.h` | Tensor 元数据：`sizes_and_strides_`、`storage_offset_`、`data_type_`、`device_opt_`、`key_set_` |
 | `c10/core/StorageImpl.h` | 底层存储：数据指针、字节数、所属 Allocator |
+| `c10/core/Contiguity.h` | `is_contiguous()` 的判断 |
+| `aten/src/ATen/TensorUtils.cpp` | `computeStride`：新形状能否用一组 stride 表达 |
 | `aten/src/ATen/native/TensorShape.cpp` | `view`、`reshape`、`transpose`、`permute`、`squeeze` 等只改 metadata 的操作 |
 | `aten/src/ATen/native/TensorProperties.cpp`、`TensorConversions.cpp` | `contiguous()`、`.to()`：何时拷贝、何时只改 metadata |
 | `aten/src/ATen/ExpandUtils.h` | 广播规则 `infer_size` 与 `expand` |
@@ -1818,7 +1581,7 @@ Table: 本篇涉及的源码位置
 
 > **Autograd 如何把一次次 Tensor 运算连接成动态计算图，并在 backward 阶段沿图传播梯度？**
 
-## 十五、自测
+## 十四、自测
 
 1. 形状 `[2, 3, 4]` 的连续 Tensor，strides 是什么？`x.transpose(0, 2)` 之后 shape 与 strides 是什么、连续吗？
 
@@ -1836,15 +1599,39 @@ Table: 本篇涉及的源码位置
 
    </details>
 
-3. `x[0]`（第一行）与 `x[:, 0]`（第一列）各创建了什么？两者哪个连续？
+3. `t = torch.arange(24).reshape(2, 3, 4).permute(1, 2, 0)` 的 shape 和 stride 是什么？`t.view(12, 2)` 和 `t.view(3, 8)` 哪个成功？
 
    <details markdown="1"><summary>答案</summary>
 
-   都是 view：新 `TensorImpl`、共享 `Storage`；`x[0]` 是 `storage_offset = 0`、strides 去掉第一维，连续；`x[:, 0]` 的 stride 是原第一维的 stride，不连续。两者都让整个 `x` 的 Storage 活着。
+   shape `(3, 4, 2)`，stride `(4, 1, 12)`。第 1、2 维：1 ≠ 2 × 12，不能并；第 0、1 维：4 = 4 × 1，能并。所以分成两块：前两维 12 个元素，最后一维 2 个。`view(12, 2)` 正好每块一维，成功，stride `(1, 12)`；`view(3, 8)` 的 8 横跨两块，报错。
 
    </details>
 
-4. `x.to("cuda")`、`x.to(torch.float16)`、`x.to(x.device)` 各复制吗？返回的是新 Tensor 还是自己？
+4. `x = torch.arange(6).reshape(2, 3)`，`x[1]` 与 `x[:, 1]` 的 stride 和 storage_offset 各是多少？哪个连续？
+
+   <details markdown="1"><summary>答案</summary>
+
+   `x[1]`：stride `(1,)`，offset 3，读第 3、4、5 格，连续。`x[:, 1]`：stride `(3,)`，offset 1，读第 1、4 格，不连续。两者都是 view，都让整个 `x` 的 Storage 活着。
+
+   </details>
+
+5. `(4, 1, 3)` 与 `(2, 1)` 能广播吗？结果 shape 是什么？第二个 Tensor 按怎样的 stride 读？
+
+   <details markdown="1"><summary>答案</summary>
+
+   能。从后往前：3 与 1，得 3；1 与 2，得 2；4 与缺失，得 4，结果是 `(4, 2, 3)`。第二个 Tensor 原来的 stride 是 `(1, 1)`，扩展后是 `(0, 1, 0)`：缺的第 0 维和长度为 1 的最后一维填 0。
+
+   </details>
+
+6. `torch.ones(3, dtype=torch.int64) + torch.tensor(1.0, dtype=torch.float64)` 的 dtype 是什么？
+
+   <details markdown="1"><summary>答案</summary>
+
+   `float64`。零维 Tensor 优先级低，但它的大类（浮点）高于整数，所以改变结果，并带上自己的 dtype。换成 Python 标量 `1.0` 则得到默认浮点类型 `float32`。
+
+   </details>
+
+7. `x.to("cuda")`、`x.to(torch.float16)`、`x.to(x.device)` 各复制吗？返回的是新 Tensor 还是自己？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -1852,20 +1639,28 @@ Table: 本篇涉及的源码位置
 
    </details>
 
-5. 一个 10 GB 的 Tensor 取了 `y = x[0, 0]`（单元素 view）后 `del x`，显存释放了吗？怎么真正释放？
+8. `h` 是需要梯度的中间结果，想在日志里保存它当前的值，之后 `h` 还会被原地修改。`h.clone()`、`h.detach()`、`h.detach().clone()` 该用哪个？
 
    <details markdown="1"><summary>答案</summary>
 
-   没有——`y` 的 `TensorImpl` 持有同一个 `StorageImpl`，10 GB 活着；`y = x[0, 0].clone()`（或 `.item()` 取标量）再 `del x` 才释放。这是“是否延长某块内存的生命周期”那一问。
+   `h.detach().clone()`。`h.clone()` 仍连着计算图，存进列表会让整张图活着；`h.detach()` 与 `h` 共享 Storage，之后的原地修改会改到它。
 
    </details>
 
-[^q0]: Tensor 是六样东西的组合：数据（`StorageImpl` 里的字节缓冲区，可被多个 Tensor 共享）、形状（`sizes`）、布局（`strides` + `storage_offset`）、类型（`dtype`）、设备（`device`）与生命周期（`TensorImpl` / `StorageImpl` 的引用计数）。Python 的 `torch.Tensor` 是句柄，指向 C++ 的 `TensorImpl`，后者持有 `Storage`。详见[第二章](#二tensor-的整体模型)。
-[^q1]: `transpose()` 只交换两维的 `size` 与 `stride`，产生一个新的 `TensorImpl`，与原 Tensor 共享同一个 `Storage`；数据一个字节都没动，代价是结果不再连续。详见[第五章](#五transposepermute-与-view)。
-[^q2]: `view()` 要求新形状能用一组 stride 在**现有内存排列**上直接解释出来（不复制）；对连续 Tensor 总能做到，对 `transpose` 之后这类维度顺序被打乱的不连续 Tensor 往往做不到，于是报错（但不连续不等于必报错：等步长的切片 `x[:, ::2]` 就能 `view(-1)`）。详见[第五章](#五transposepermute-与-view)。
-[^q3]: `reshape()` = "能 `view` 就 `view`，不能就先 `contiguous()` 复制一份再 `view`"，所以它的返回值是否与原 Tensor 共享内存，取决于目标形状能否用一组 stride 在现有存储上表达：连续的 Tensor 总能；不连续的不一定不能，`torch.arange(12).view(2, 6)[:, ::2]` 不连续，`reshape(-1)` 仍然共享。详见[第五章](#五transposepermute-与-view)与[第六章](#六contiguous连续布局与数据拷贝)。
-[^q4]: `shape` 只是逻辑形状，性能由 stride（是否连续、内存访问模式）、`dtype`（字节数与能否走 Tensor Core）和 `device` 决定；同一 shape 的连续与非连续 Tensor 会走不同的 kernel 路径。详见[第四章](#四stride逻辑索引如何映射到内存)与[第六章](#六contiguous连续布局与数据拷贝)。
-[^q5]: `device` 是每个 Tensor 自己的属性，`model.to("cuda")` 只搬模块注册的参数与 buffer；输入是另一个 Tensor，没人替它搬，算子要求所有输入在同一设备上。详见[第九章](#九device数据到底在哪里执行)。
-[^q6]: `dtype` 决定每个元素的解释方式：位宽只是其一，还有能表示的范围与精度（fp16 最大 65504、bf16 尾数只有 7 位，FP32→BF16 按最近舍入而非截断）、混合运算时的类型提升规则，以及能选到哪些 kernel。详见[第八章](#八dtype如何解释每个元素)。
-[^q7]: Autograd 在前向时会保存某些中间 Tensor 供反向使用，in-place 操作改写了这些被保存的数据，PyTorch 用版本计数器在 backward 时检测到并报错；需要梯度的叶子则一被原地修改就报错，与保存值无关。原则：只在明确数据依赖时才用 in-place。详见[第十章](#十viewclonedetach-与-in-place)。
-[^q8]: 两个原因：某个小 view 仍持有同一个 `Storage`，整块数据就活着；`del` 之后释放的块也只是回到 CUDA caching allocator 的缓存（`memory_reserved` 不降），`empty_cache()` 才归还驱动。详见[第十二章](#十二从-tensor-视角理解内存问题)。
+9. 一个 10 GB 的 Tensor 取了 `y = x[0, 0]`（单元素 view）后 `del x`，显存释放了吗？怎么真正释放？
+
+   <details markdown="1"><summary>答案</summary>
+
+   没有。`y` 的 `TensorImpl` 持有同一个 `StorageImpl`，10 GB 活着；改成 `y = x[0, 0].clone()`（或 `.item()` 取标量）再 `del x`，allocated 才下降。reserved 要等 `empty_cache()` 才下降。
+
+   </details>
+
+[^q0]: Tensor 是六样东西的组合：数据（`StorageImpl` 管理的一段内存，可被多个 Tensor 共享）、形状（`sizes`）、布局（`strides` + `storage_offset`）、类型（`dtype`）、设备（`device`）与生命周期（`TensorImpl` / `StorageImpl` 的引用计数）。Python 的 `torch.Tensor` 是句柄，指向 C++ 的 `TensorImpl`，后者持有 `StorageImpl`。详见[第二章](#二tensor-的整体模型)。
+[^q1]: `transpose()` 只交换两维的 size 与 stride，产生一个新的 `TensorImpl`，与原 Tensor 共享同一个 Storage；数据一个字节都没动，代价是结果通常不再连续。详见[第五章](#五只改元数据的操作)。
+[^q2]: `view()` 从不复制，只为新形状算一组 strides。把满足 `strides[i] == sizes[i+1] × strides[i+1]` 的相邻维度并成一块，新形状的每一维都落在某一块之内就成功，横跨两块就报错。连续的 Tensor 只有一块，总能成功；转置后的 `(3, 2)`、stride `(1, 3)` 是两块，`view(6)` 报错；等步长的切片不连续，但仍是一块，能 `view(-1)`。详见[第六章](#六viewcontiguous-与-reshape什么时候必须拷贝)。
+[^q3]: `reshape()` 先用与 `view()` 相同的规则算 strides：算得出就返回共享数据的 view，算不出就先复制成连续的一份再改形状。所以是否拷贝取决于目标形状能否用一组 stride 在现有存储上表达，而不是只看输入是否连续。详见[第六章](#六viewcontiguous-与-reshape什么时候必须拷贝)。
+[^q4]: stride 不同，读内存的顺序就不同：按行读 `(1024, 1024)` 的 float32 矩阵，一条 64 字节的缓存行 16 个数全用上；按列读，每条只用 1 个。但不连续不一定慢：对转置 view 做逐元素运算，PyTorch 会按存储顺序遍历。shape 相同而 dtype 或 device 不同，也会用不同的 Kernel、搬不同的字节数。详见[第六章](#六viewcontiguous-与-reshape什么时候必须拷贝)与[第八章](#八dtype如何解释每个元素)。
+[^q5]: `device` 是每个 Tensor 自己的字段，`model.to("cuda")` 只搬模块登记的参数与 buffer；输入是另一个 Tensor，没有人替它搬，而算子要求所有输入在同一设备上。`inputs.to("cuda")` 返回新 Tensor，要接住返回值。详见[第九章](#九device数据到底在哪里执行)。
+[^q6]: 减少的 16 位是从指数和尾数里省出来的，范围和精度都变了：`float16` 最大只到 65504，300 × 300 就溢出成 `inf`；1 附近的间隔是 0.00098，比 `float32` 的 1.2 × 10⁻⁷ 粗得多。同为 16 位的 `bfloat16` 范围与 `float32` 相当，精度更低。详见[第八章](#八dtype如何解释每个元素)。
+[^q7]: 两种冲突。需要梯度的叶子一被原地修改就当场报错。中间结果被 Autograd 保存下来供反向使用，原地修改改掉了保存的值，backward 时发现版本号对不上而报错。详见[第十章](#十clonedetach-与-in-place)。
+[^q8]: 两个原因。一是还有引用：某个小 view 仍指向同一个 Storage，整块数据就活着，allocated 不降。二是缓存：Storage 释放后显存回到 PyTorch 的缓存分配器，allocated 下降而 reserved 不降，`empty_cache()` 才归还驱动。详见[第十一章](#十一storage-什么时候真正释放)。

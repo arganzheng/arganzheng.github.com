@@ -498,7 +498,7 @@ tensor([[[0, 1, 4, 5],
 **说明**：
 
 - **`transpose` 不搬数据**，只改读的顺序，内存里仍是 0 到 7 顺着排。token 0 要的 0、1 和 4、5 中间隔着 token 1 的 2、3。
-- **`view` 要求一行里的数在内存中是连着的**，所以报错。`contiguous()` 按新的顺序真正拷贝一份，之后就能 `view`（[《PyTorch 深度实践》的《Tensor 与内存布局》第五章「Transpose、Permute 与 View」](/pytorch-tensor-and-memory-layout.html#五transposepermute-与-view)）。
+- **`view` 只能换一组步长去读原来的数据**，转置之后没有哪一组步长能读出要的形状，所以报错。`contiguous()` 按新的顺序真正拷贝一份，之后就能 `view`（[《PyTorch 深度实践》的《Tensor 与内存布局》第六章「view、contiguous 与 reshape」](/pytorch-tensor-and-memory-layout.html#六viewcontiguous-与-reshape什么时候必须拷贝)）。
 
 同样的 8 个数画出来，蓝色是 token 0，橙色是 token 1：
 
@@ -1377,7 +1377,7 @@ Table: 模型的六种部件与「七个权重矩阵」的对应：七个矩阵�
 
    <details markdown="1"><summary>答案</summary>
 
-   `transpose` 只交换 stride、不搬数据，之后的张量在内存里不连续；`view` 要求能用一组 stride 描述目标形状，不连续时做不到。`contiguous()` 按逻辑顺序拷贝一份连续的。[《PyTorch 深度实践》的《Tensor 与内存布局》第五章「Transpose、Permute 与 View」](/pytorch-tensor-and-memory-layout.html#五transposepermute-与-view)有同样的例子。见[第五章第 4 节](#4-拼回去)。
+   `transpose` 只交换 stride、不搬数据，之后的张量在内存里不连续；`view` 要求能用一组 stride 描述目标形状，这里做不到。`contiguous()` 按逻辑顺序拷贝一份连续的。[《PyTorch 深度实践》的《Tensor 与内存布局》第六章「view、contiguous 与 reshape」](/pytorch-tensor-and-memory-layout.html#六viewcontiguous-与-reshape什么时候必须拷贝)有同样的例子。见[第五章第 4 节](#4-拼回去)。
    </details>
 
 3. `_init_weights` 已经把所有 Linear 初始化为 $$\mathcal N(0, 0.02^2)$$，为什么还要对 `c_proj.weight` 单独用 $$0.02/\sqrt{2L}$$？
