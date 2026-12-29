@@ -6,17 +6,17 @@ subtitle: "Megatron-LM: Architecture and Source Guide"
 tags: [Megatron, Distributed Training, AI, AI-Infra]
 catalog: true
 date: 2026-07-07
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 PyTorch 2.13.0（2026-07-08）发布于本文日期之后。
+> **更新 @2026-12-29**：版本从 Megatron Core 0.18.0 换到 0.21.0，PyTorch 从 2.13.0 换到 2.16.0。变了的结论：`initialize_model_parallel()` 返回 `ProcessGroupCollection`，`parallel_state` 的全局读取函数已弃用；FSDP 有 v1、v2 和 PyTorch FSDP2 三条路径，官方计划弃用 v1 和 PyTorch FSDP2。DDP 缓冲区、分布式优化器和 1F1B 的机制没有变。
 
 > [!NOTE]
-> 本文源码引用以 Megatron Core core_v0.18.0、PyTorch 2.13.0 为准。
+> 本文源码引用以 Megatron Core core_v0.21.0、PyTorch 2.16.0 为准。
 
 
 
-[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)给的是公式：每参数 16 字节、ZeRO-1 的 2N 通信、TP/PP/DP 的组合代价。本篇沿同一条 bf16 参数的生命线往下走，进 Megatron Core 0.18.0 的源码：那段 bf16 参数在显存里是一段连续 buffer 的视图，fp32 主参数是优化器按字节区间切出的私有拷贝，梯度在另一段连续 buffer 里走 reduce-scatter。三个框架并排的对照在 [《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)，本篇只读 Megatron。
+[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)给的是公式：每参数 16 字节、ZeRO-1 的 2N 通信、TP/PP/DP 的组合代价。本篇沿同一条 bf16 参数的生命线往下走，进 Megatron Core 0.21.0 的源码：那段 bf16 参数在显存里是一段连续 buffer 的视图，fp32 主参数是优化器按字节区间切出的私有拷贝，梯度在另一段连续 buffer 里走 reduce-scatter。三个框架并排的对照在 [《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)，本篇只读 Megatron。
 
 > **一个 bf16 参数在 Megatron 里存在哪里、什么时候被 all-gather、什么时候被释放、它的 fp32 主副本在哪张卡上？[^q0]**
 
@@ -126,7 +126,7 @@ flowchart TB
 **说明**：
 
 - **`pretrain()`**（[第四章](#四最小任务怎么跑起来)）：`megatron/training/training.py` 的入口函数，依次做环境初始化、建模型与优化器、建数据迭代器、进 `train()`。
-- **`initialize_model_parallel()`**（[第五章](#五进程组)）：`megatron/core/parallel_state.py` 里把世界大小按 `order` 拆成多维网格，建出 TP / DP / PP 等几十个进程组并存进模块级全局变量。
+- **`initialize_model_parallel()`**（[第五章](#五进程组)）：`megatron/core/parallel_state.py` 里把世界大小按 `order` 拆成多维网格，建出 TP / DP / PP 等几十个进程组，装进一个 `ProcessGroupCollection` 返回，同时也存进模块级全局变量。
 - **`setup_model_and_optimizer()`**（[第六章第 2 节](#2-tp-层与-mappings通信是手写的)、[第 3 节](#3-ddp-与-paramandgradbuffer两段连续内存)、[第 4 节](#4-distributedoptimizerzero-1-的-megatron-写法)）：模型层的参数在这里被切成 TP 分片、被搬进连续 buffer、再被优化器按字节区间切成 DP 分片——本篇三个核心对象都在这一步诞生。
 - **`train()`**（[第六章第 6 节](#6-训练循环pretrain--train--train_step)）：把 DDP 的 `no_sync` / `start_grad_sync` / `start_param_sync` 和 `finalize_model_grads` 挂到 `config` 上，调度函数只认这四个回调。
 - **`train_step()` 清梯度**（[第六章第 6 节](#6-训练循环pretrain--train--train_step)）：`model_chunk.zero_grad_buffer()` 把 `grad_data` 清零并重置每个 bucket group 的梯度就位计数，`optimizer.zero_grad()` 清掉主参数分片上的 `.grad`。
@@ -149,6 +149,7 @@ flowchart TB
 | 2024 | NVIDIA，Megatron Core v0.5 | MoE 专家参数和 token 路由需要额外并行维度 | [v0.5 release](https://github.com/NVIDIA/Megatron-LM/releases/tag/core_v0.5.0)记录 MoE 和 EP；NVIDIA [172B 模型说明](https://developer.nvidia.com/blog/developing-a-172b-llm-with-strong-japanese-capabilities-using-nvidia-megatron-lm/)也列出 context parallel | EP 能与 TP、DP、SP、PP 组合；CP 支持长上下文 | dense 和 expert 参数走不同进程组 |
 | 2024 | NVIDIA，Megatron Core v0.6 | DP 梯度归约与每卡保留完整优化器状态的开销 | [NVIDIA 技术博客](https://developer.nvidia.com/blog/train-generative-ai-models-more-efficiently-with-new-nvidia-megatron-core-functionalities/)介绍 distributed optimizer：reduce-scatter 梯度、分片更新，再 all-gather 参数，并与反向 / 前向重叠 | 降低优化器状态占用；大 DP 下可用 bucket 重叠通信 | 参数与梯度 buffer 的切分边界不一定与参数边界对齐 |
 | 2026 | NVIDIA，Megatron Core 0.18.0 | 仅切优化器状态不足以覆盖模型状态都要分片的用法 | [0.18.0 release](https://github.com/NVIDIA/Megatron-LM/releases/tag/core_v0.18.0)的源码包含 [`megatron/core/distributed/fsdp/`](https://github.com/NVIDIA/Megatron-LM/tree/core_v0.18.0/megatron/core/distributed/fsdp/) | Megatron-FSDP 与 DDP 并列，支持更完整的状态分片 | FSDP、TP、PP 各自的限制与组合仍需按配置核对 |
+| 2026 | NVIDIA，Megatron Core 0.21.0 | v1 的分片策略按整个模型选，难以逐个 module 控制<br/>Muon 这类优化器要求一个参数整块留在一张卡上<br/>全局进程组只能描述一张网格 | [0.21.0 release](https://github.com/NVIDIA/Megatron-LM/releases/tag/core_v0.21.0)的 Megatron-FSDP v2：逐 module 调用 `fully_shard`，参数、梯度、优化器状态各写 placement<br/>建组函数返回 `ProcessGroupCollection` | 官方实测：576 张 GB300 上比 PyTorch FSDP 后端快 10%<br/>256 张 GB300 上与 v1 持平 | v2 还在 `experimental/` 目录，要求 TP=1<br/>v1 与 PyTorch FSDP 后端计划弃用 |
 
 Table: Megatron 的来龙去脉
 
@@ -156,11 +157,11 @@ Table: Megatron 的来龙去脉
 
 ## 三、核心抽象
 
-Megatron Core 的对象可以按从下到上的依赖关系读。下面这张依赖关系图把六个对象叠成一层一层：最下面是 `parallel_state`，所有对象都向它要进程组；往上是模型层的 TP 模块、DDP 和它的参数 / 梯度 buffer、`DistributedOptimizer`；最上面是驱动训练的 `schedules.py`。箭头一律指向下方，含义是「上层调用 / 依赖下层」。下面逐项说明每个对象管什么。
+Megatron Core 的对象可以按从下到上的依赖关系读。下面这张依赖关系图把六个对象叠成一层一层：最下面是 `parallel_state`，它建出的进程组供上面所有对象使用；往上是模型层的 TP 模块、DDP 和它的参数 / 梯度 buffer、`DistributedOptimizer`；最上面是驱动训练的 `schedules.py`。箭头一律指向下方，含义是「上层调用 / 依赖下层」。下面逐项说明每个对象管什么。
 
 ![Megatron Core 六个核心抽象的依赖关系](/img/in-post/megatron-f2-abstractions.svg)
 
-- `parallel_state` 提供各个 TP / DP / PP / EP / CP 组，详见第五章。
+- `parallel_state` 建出各个 TP / DP / PP / EP / CP 组；上层对象从 `pg_collection` 参数拿到它们，不传才回头读全局变量，详见第五章。
 - `tensor_parallel` 把 Transformer 线性层切开，详见第六章第 2 节。
 - `_ParamAndGradBuffer` / `_ParamAndGradBucketGroup` 管连续内存与通信 bucket，详见第六章第 3 节。
 - `DistributedDataParallel` 建这些 buffer、注册 hooks 并驱动梯度归约，详见第六章第 3 节。
@@ -171,7 +172,7 @@ Megatron Core 的对象可以按从下到上的依赖关系读。下面这张依
 
 | 对象 | 谁创建 | 活在哪一侧 | 生命周期 | 哪些 rank 能看见 |
 |---|---|---|---|---|
-| `parallel_state` 里的 TP / DP / PP 等进程组 | `initialize_model_parallel()` | CPU 侧的模块级全局变量，底下是 NCCL 通信器（`create_gloo_process_groups=True` 时每个还配一个 gloo 孪生） | 整个任务，不随 step 变化 | 每个 rank 只拿到自己所属的那个组对象，同组 rank 的通信器彼此匹配 |
+| `parallel_state` 里的 TP / DP / PP 等进程组 | `initialize_model_parallel()` | CPU 侧的模块级全局变量（读取函数已弃用），底下是 NCCL 通信器（`create_gloo_process_groups=True` 时每个还配一个 gloo 孪生） | 整个任务，不随 step 变化 | 每个 rank 只拿到自己所属的那个组对象，同组 rank 的通信器彼此匹配 |
 | `_ParamAndGradBuffer.param_data`（bf16 参数） | `DistributedDataParallel.__init__()`，经 `wrap_model_chunks_with_ddp()` 调用（这段单独分配只发生在分布式优化器下） | GPU 显存，一段连续内存 | 整个训练常驻，从不释放 | 本 rank 私有；每次参数 all-gather 之后，DP 组内各 rank 的内容相同 |
 | `_ParamAndGradBuffer.grad_data`（默认 fp32 梯度） | 同上 | GPU 显存，与 `param_data` 相互独立的另一段 | 常驻；每 step 开头被 `zero_grad_buffer()` → `_ParamAndGradBuffer.reset()` 清零 | 本 rank 私有；reduce-scatter 之后只有本 rank 那一段是归约结果 |
 | `param.grad`（autograd 产出的 bf16 梯度） | autograd 引擎，每个 micro-batch 的反向（打开梯度累积融合的权重直接写 `main_grad`，没有这一步） | GPU 显存，由缓存分配器临时给出 | 表里最短的：反向 post-hook 把它加进 `main_grad` 后立刻 `param.grad = None` | 本 rank 私有，从不参与通信 |
@@ -179,7 +180,7 @@ Megatron Core 的对象可以按从下到上的依赖关系读。下面这张依
 | fp32 主参数分片 `shard_fp32_from_float16_groups` | `DistributedOptimizer._build_model_and_main_param_groups()` | GPU 显存，优化器私有的独立拷贝 | 常驻 | 只有本 DP rank 有自己那一段，其余各段在别的 rank 上 |
 | Adam 的 `exp_avg`、`exp_avg_sq` | 内层优化器在首次 `step()` 时按主参数分片的形状分配（从 checkpoint 加载时由 `get_megatron_optimizer()` 提供的 `init_state_fn` 提前置零） | GPU 显存 | 常驻 | 同主参数分片，每 rank 只有 $$1/N_d$$ |
 | `input_tensors` / `output_tensors`（micro-batch 的激活队列） | `forward_backward_pipelining_without_interleaving()` 的局部变量 | CPU 侧的 Python list，元素是 GPU 上的激活张量 | 从某个 micro-batch 的前向排到它的反向，弹出即可释放；`forward_only` 时根本不建 | 只在本 PP stage 的 rank 上 |
-| `ProcessGroupCollection` | 调用方显式构造并传入（不传则退回 `parallel_state` 的全局变量） | CPU 侧的对象 | 与持有它的模块同寿 | 只有被显式传进去的 DDP、buffer、调度函数看得见 |
+| `ProcessGroupCollection` | `initialize_model_parallel()` 返回，或调用方自己构造；由调用方传入（不传则退回 `parallel_state` 的全局变量） | CPU 侧的对象 | 与持有它的模块同寿 | 只有被显式传进去的 DDP、buffer、调度函数看得见 |
 
 Table: Megatron 核心对象的创建者、所在侧、生命周期与可见范围
 
@@ -197,6 +198,10 @@ Table: Megatron 核心对象的创建者、所在侧、生命周期与可见范�
 ## 四、最小任务怎么跑起来
 
 训练账本里的入口在 `runs/megatron/run.sh`。8 张卡按 TP=2、PP=2、DP=2 排布，打开 sequence parallel 和 ZeRO-1 分布式优化器。模型形状用第一章算过的那组数字。
+
+> [!NOTE] `GPTModel` 已公告弃用
+>
+> 这条命令走的是 `GPTModel`。Megatron Core 0.21.0 里它仍可运行，但只修严重错误，构造时会打印弃用警告；新模型用 `HybridModel` 写。两者共用本文讲的 TP 层、DDP、分布式优化器和调度，本文的结论不受影响。
 
 ```bash title="runs/megatron/run.sh"
 #!/bin/bash
@@ -243,7 +248,7 @@ DP: [[0, 2], [1, 3], [4, 6], [5, 7]]
 PP: [[0, 4], [1, 5], [2, 6], [3, 7]]
 ```
 
-这正是第一章那张进程组网格图里的三类连线。`groups` 子命令把 Megatron Core 0.18.0 的 `generate_masked_orthogonal_rank_groups()` 翻译成小段纯 Python；同一结果也可从本文已有的 rank-generator 图看出来：
+这正是第一章那张进程组网格图里的三类连线。`groups` 子命令把 Megatron Core 0.21.0 的 `generate_masked_orthogonal_rank_groups()` 翻译成小段纯 Python；同一结果也可从本文已有的 rank-generator 图看出来：
 
 ![RankGenerator 的掩码：8 卡 TP2 × DP2 × PP2](/img/in-post/megatron-deepspeed-torchtitan-rank-generator-mask.svg)
 
@@ -251,17 +256,17 @@ PP: [[0, 4], [1, 5], [2, 6], [3, 7]]
 
 <details markdown="1"><summary>源码细节：RankGenerator 怎样建组</summary>
 
-`megatron/core/parallel_state.py` 是一个由模块级全局变量组成的注册表：`_TENSOR_MODEL_PARALLEL_GROUP`、`_DATA_PARALLEL_GROUP`、`_DATA_PARALLEL_GROUP_WITH_CP` 等几十个变量，各配一个 `get_*_group()` 读取函数。填这些变量的是 `initialize_model_parallel()`，它的签名里有 TP、PP、VP、CP、EP 各维度的大小，以及决定 rank 排布的 `order`，默认 `"tp-cp-ep-dp-pp"`。
+`megatron/core/parallel_state.py` 负责建组，也保留了一份由模块级全局变量组成的注册表：`_TENSOR_MODEL_PARALLEL_GROUP`、`_DATA_PARALLEL_GROUP`、`_DATA_PARALLEL_GROUP_WITH_CP` 等几十个变量，各配一个 `get_*_group()` 读取函数。填这些变量的是 `initialize_model_parallel()`，它的签名里有 TP、PP、VP、CP、EP 各维度的大小，以及决定 rank 排布的 `order`，默认 `"tp-cp-ep-dp-pp"`。
 
 排布由 `RankGenerator` 类完成。它接收各维度大小与 `order` 字符串，`get_ranks(token)` 对一个形如 `"tp"`、`"dp-cp"`、`"tp-ep-pp"` 的 token 调用 `generate_masked_orthogonal_rank_groups()`：把世界大小按 `order` 拆成一个多维网格，token 里出现的维度是"变化的"、其余维度是"固定的"，枚举固定维度的每一种取值，就得到一个进程组的 rank 列表。所以 `"tp-cp-ep-dp-pp"` 的含义是 TP 变化最快（相邻 rank、同节点）、PP 变化最慢——《并行策略全景》的[「组合：多维并行与 Llama 3 405B」](/parallelism-strategies-which-state-to-shard.html#七组合多维并行与-llama-3-405b)一节解释过这个顺序：TP 的通信不可重叠、必须走 NVLink，PP 的通信量最小、可以放在最慢的链路上。
 
 同一张 8 卡网格，token 里出现的维度"变化"、其余"固定"，一次枚举就得到一组进程组；[05 的进程组](/torchtitan-architecture-and-source-guide.html#五进程组parallelismcontext-与-devicemesh)里的 `DeviceMesh` 视图 `("pp", "dp_shard", "tp")` 给出的正是同一张网格，只是"哪些卡在一组"改由 mesh 的索引语义回答。
 
-这里 $$N_d$$、$$N_c$$、$$N_e$$ 分别表示 DP、CP、EP 的并行度。`initialize_model_parallel()` 里有两个 `RankGenerator`：`decoder_rank_generator`（tp/cp/dp/pp，ep 固定为 1）和 `expert_decoder_rank_generator`（tp/ep/dp/pp，cp 固定为 1）。这是因为 EP 与 CP 在 Megatron 里被视为互斥的维度（`RankGenerator.__init__` 有 `ep == 1 or cp == 1` 的断言）：专家层的 DP 组 `expt-dp` 大小是 $$N_d N_c / N_e$$，与非专家层的 `dp-cp` 组不同。两套生成器分别为 dense 部分和 MoE 部分建组，而 PP 组必须一致（函数里有对应断言）。
+这里 $$N_d$$、$$N_c$$、$$N_e$$ 分别表示 DP、CP、EP 的并行度。`initialize_model_parallel()` 里有两个 `RankGenerator`：`token_rank_generator`（tp/cp/dp/pp，ep 固定为 1）和 `expert_decoder_rank_generator`（tp/ep/dp/pp，cp 固定为 1）。这是因为 EP 与 CP 在 Megatron 里被视为互斥的维度（`RankGenerator.__init__` 有 `ep == 1 or cp == 1` 的断言）：专家层的 DP 组 `expt-dp` 大小是 $$N_d N_c / N_e$$，与非专家层的 `dp-cp` 组不同。两套生成器分别为 dense 部分和 MoE 部分建组，而 PP 组必须一致（函数里有对应断言）。
 
 建组的顺序有讲究：`dp-cp` 组最先建，注释说明是为了 SHARP（`sharp_enabled_group="dp"` 时设置 `NCCL_COLLNET_ENABLE`，只有最先创建的通信器能用交换机内归约）。每个 NCCL 组还有一个 gloo 孪生（`create_gloo_process_groups=True` 时），供 CPU 侧的集合操作（如分布式优化器保存 checkpoint 时的 gather）使用。`num_distributed_optimizer_instances > 1` 时再切出 `intra_distributed_optimizer_instance` 与 `inter_distributed_optimizer_instance` 两层——这是 Megatron 版的 HSDP：优化器状态只在 intra 组内分片，inter 组之间做 all-reduce。
 
-0.18.0 里还有一条新路径：`process_groups_config.py` 的 `ProcessGroupCollection` 把这些进程组打包成一个对象，`DistributedDataParallel`、`_ParamAndGradBuffer`、调度函数都接受可选的 `pg_collection` 参数，不传则退回 `parallel_state` 的全局变量。`hyper_comm_grid.py` 的 `HyperCommGrid` 则是一个不依赖全局状态的多维网格实现。这是在往"进程组是显式传递的对象而不是全局单例"的方向走——也就是 DeviceMesh 的方向。
+`initialize_model_parallel()` 的返回值是 `process_groups_config.py` 的 `ProcessGroupCollection`：一个把这些进程组打包起来的对象。`DistributedDataParallel`、`_ParamAndGradBuffer`、调度函数都接受 `pg_collection` 参数，不传才退回 `parallel_state` 的全局变量。`parallel_state.py` 的文件头写明这个模块正在弃用，各个 `get_*_group()` 都标了 Deprecated，新功能必须显式传进程组；建组函数 `initialize_model_parallel()` 本身不在弃用之列。原因是全局变量只能描述一张网格：视觉编码器和语言模型并行度不同时，读全局变量会拿到另一张网格的组。`hyper_comm_grid.py` 的 `HyperCommGrid` 是不依赖全局状态的多维网格实现，可以给每个模型各建一张。进程组成为显式传递的对象，这也是 DeviceMesh 的做法。
 
 
 
@@ -285,7 +290,7 @@ PP: [[0, 4], [1, 5], [2, 6], [3, 7]]
 | `megatron/core/optimizer/distrib_optimizer.py` | `DistributedOptimizer` | 第 4 小节 |
 | `megatron/core/optimizer/optimizer.py` | `MixedPrecisionOptimizer`、`Float16OptimizerWithFloat16Params`、`ChainedOptimizer` | 第 4 小节 |
 | `megatron/training/training.py` | `pretrain()`、`setup_model_and_optimizer()`、`train()`、`train_step()`、`training_log()` | 第 6 小节 |
-| `megatron/core/distributed/fsdp/` | Megatron 自带的 FSDP 实现 | 第 7 小节 |
+| `megatron/core/distributed/fsdp/` | Megatron 自带的 FSDP 实现：v1 与 v2 | 第 7 小节 |
 | `megatron/core/pipeline_parallel/schedules.py` | `get_forward_backward_func()`<br/>`forward_backward_no_pipelining()`<br/>`forward_backward_pipelining_without_interleaving()`<br/>`forward_backward_pipelining_with_interleaving()` | 第七章 |
 | `megatron/core/pipeline_parallel/p2p_communication.py` | `P2PCommunicator`：`recv_forward()`、`send_forward_recv_backward()` 等 | 第七章 |
 | `megatron/training/arguments.py` | `parse_args()`、`validate_args()`<br/>大量参数由 `megatron/training/config/` 下的 dataclass 生成 | 第四章 |
@@ -394,7 +399,7 @@ DistributedOptimizer 一个 step 的优化器部分，按先后是四步：
 3. `_copy_main_params_to_model_params()`：fp32 主参数分片 → param_data 里本 rank 那一段（转 bf16）。
 4. 不开 `overlap_param_gather` 时，`step_with_ready_grads()` → `start_param_sync_for_bucket_group_subset()` → 每个 bucket group 的 `start_param_sync()`：同步 all-gather bucket 的 param_data，各 rank 的 1/N_d 段拼成完整 bf16 参数。开了 `overlap_param_gather` 时 step 里不发 all-gather，见下一段。
 
-`overlap_param_gather=True` 时，`step_with_ready_grads()` 里的 `should_sync_params` 为 False，step 只把主参数分片拷回 param_data，不发 all-gather（源码注释说第一个 all-gather 在下一次 `zero_grad()` 里发，但 0.18.0 的 `zero_grad()` 并不发）。all-gather 推迟到下一 step 的前向：`DistributedDataParallel._make_forward_pre_hook()` 在一个 module 前向前对它的每个参数调用 `finish_param_sync()`。第一个 module 的参数所在 bucket 还没发（`param_gather_dispatched` 在上一 step 的 `finish_grad_sync()` 里清成 False），`finish_param_sync()` 就当场调 `start_param_sync()` 并等它完成；等完再异步发出 `next_param_gather_bucket_group` 的 all-gather。DDP 构造时按 bucket 倒序链接这条链（buffer 按反向顺序排，末尾的 bucket 放的是前几层），之后每个 bucket 的 all-gather 都在前一个等完时接力发出。于是前向可以边算边收：算第一层时第二层的参数还在路上。交错调度（VP）下默认 `align_param_gather`，由调度函数一开始对整个 model chunk 调 `start_param_sync()`；再加 `--overlap-param-gather-with-optimizer-step` 时，由 `ChainedOptimizer._step()` 在第一个优化器 step 完后发出。
+`overlap_param_gather=True` 时，`step_with_ready_grads()` 里的 `should_sync_params` 为 False，step 只把主参数分片拷回 param_data，不发 all-gather（源码注释说第一个 all-gather 在下一次 `zero_grad()` 里发，但 0.21.0 的 `zero_grad()` 并不发）。all-gather 推迟到下一 step 的前向：`DistributedDataParallel._make_forward_pre_hook()` 在一个 module 前向前对它的每个参数调用 `finish_param_sync()`。第一个 module 的参数所在 bucket 还没发（`param_gather_dispatched` 在上一 step 的 `finish_grad_sync()` 里清成 False），`finish_param_sync()` 就当场调 `start_param_sync()` 并等它完成；等完再异步发出 `next_param_gather_bucket_group` 的 all-gather。DDP 构造时按 bucket 倒序链接这条链（buffer 按反向顺序排，末尾的 bucket 放的是前几层），之后每个 bucket 的 all-gather 都在前一个等完时接力发出。于是前向可以边算边收：算第一层时第二层的参数还在路上。交错调度（VP）下默认 `align_param_gather`，由调度函数一开始对整个 model chunk 调 `start_param_sync()`；再加 `--overlap-param-gather-with-optimizer-step` 时，由 `ChainedOptimizer._step()` 在第一个优化器 step 完后发出。
 
 {% include anim.html name="megatron-lm-architecture-and-source-guide-bucket-relay-steps" title="最后一个 micro-batch 反向里逐 bucket 发 reduce-scatter、下一 step 前向里逐 bucket 接力 all-gather 的逐步演示（缩小为 22 个元素、3 个 bucket、DP = 2）" %}
 
@@ -518,18 +523,74 @@ sequenceDiagram
 
 **问题**：Megatron 的 ZeRO-1 路径会不会是唯一的数据并行选择？
 
-**直觉**：0.18.0 里有 Megatron 自己的 FSDP 实现，也能接 PyTorch FSDP2。两条路径的并行限制不同，配置前要看清楚适用范围。
+**直觉**：不是。0.21.0 里除了 DDP 加分布式优化器，还有三条把参数也切开的路径：Megatron-FSDP v1、Megatron-FSDP v2 和 PyTorch 的 FSDP2。官方的方向是收敛到 v2，但它还没有稳定，默认版本也还是 v1。
 
+| | Megatron-FSDP v1 | Megatron-FSDP v2 | PyTorch FSDP2 后端 |
+|---|---|---|---|
+| 打开方式 | `--use-megatron-fsdp` | 再加 `--megatron-fsdp-version 2` | `--use-torch-fsdp2` |
+| 现状 | 默认版本，已进入维护模式，计划弃用 | 主线，代码在 `experimental/` 目录 | 没有积极维护，计划弃用 |
+| 优化器 | 必须走 `DistributedOptimizer`（没写会自动打开） | 不能开 `--use-distributed-optimizer` | 不用 `DistributedOptimizer` |
+| checkpoint 格式 | `fsdp_dtensor` | `fsdp_dtensor` | `torch_dist` 或 `torch_dcp` |
+| TP | 可以 | 只能是 1 | 可以 |
+| PP、EP | 可以 | 可以 | 都不支持 |
+| 梯度累积融合 | 可以，要 TransformerEngine 支持 | 不支持 | 不支持 |
 
-0.18.0 里有两条 FSDP 路径。
+Table: Megatron Core 0.21.0 的三条 FSDP 路径
 
-**1、Megatron 自己的 FSDP，`--use-megatron-fsdp` 打开。** 实现在 `megatron/core/distributed/fsdp/`。`fsdp/src/megatron_fsdp/fully_shard.py` 的 `ShardingStrategy` 枚举把四级写得很直白：`NO_SHARD`、`OPTIM`（ZeRO-1）、`OPTIM_GRADS`（ZeRO-2）、`OPTIM_GRADS_PARAMS`（ZeRO-3），由 `--data-parallel-sharding-strategy` 选。`megatron_fsdp.py` 的 `MegatronFSDP` 是模块包装类，`mcore_fsdp_adapter.py` 的 `FullyShardedDataParallel` 把它接进 Megatron 的 `_BaseDataParallel` 接口，与 `DistributedDataParallel` 平级。它保留了 Megatron 的 buffer 思路（`fsdp/src/megatron_fsdp/param_and_grad_buffer.py`）但把参数也切了，并且用 DTensor 表达分片（`uneven_dtensor.py`），checkpoint 格式是 `--ckpt-format fsdp_dtensor`。`DistributedOptimizer.step_with_ready_grads()` 里有一个 `use_megatron_fsdp` 分支，调用 `model_chunk.start_param_sync()` 提前 all-gather 主参数。
+三条路径都要求 `CUDA_DEVICE_MAX_CONNECTIONS` 不等于 1（`arguments.py` 里有断言），all-gather、reduce-scatter 才能与计算并行提交。在 Hopper 及更早的 GPU 上，TP 或 CP 却希望它等于 1，与 FSDP 同开时 Megatron 会打印警告；Blackwell 起没有这个冲突。
 
-**2、PyTorch 的 FSDP2，`--use-torch-fsdp2` 打开。** `distributed/torch_fully_sharded_data_parallel.py` 直接用 PyTorch 的 `fully_shard`，但 `arguments.py` 里列了一串不兼容项：不支持 PP、EP、分布式优化器、梯度累积融合。
+**1、v1：在 buffer 思路上再把参数切开。** `mcore_adapter_v1.py` 的 `FullyShardedDataParallelV1` 把 `megatron_fsdp.py` 的 `MegatronFSDP` 接进 Megatron 的 `_BaseDataParallel` 接口，与 `DistributedDataParallel` 平级。整个模型选一个 `ShardingStrategy`：`NO_SHARD`、`OPTIM`（ZeRO-1）、`OPTIM_GRADS`（ZeRO-2）、`OPTIM_GRADS_PARAMS`（ZeRO-3），由 `--data-parallel-sharding-strategy` 指定，默认是最后一个。它自己有一份 `param_and_grad_buffer.py`，分片用 DTensor 表达（`uneven_dtensor.py`），更新仍由 `DistributedOptimizer` 完成，`step_with_ready_grads()` 里专门留了 `use_megatron_fsdp` 分支。
 
-两条路径合起来说明：Megatron 长期"只做 ZeRO-1，其余靠 TP/PP"的立场在松动——当模型能用 FSDP 放下时，FSDP 比 PP 少一个气泡问题、比 TP 少一个 NVLink 约束，Megatron 也需要这个选项。这与 torchtitan 从 FSDP2 出发是同一个方向的两端。
+**2、v2：每个 module 一组 buffer，三种状态各写一个 placement。** 接口与 PyTorch 的 `fully_shard` 相近：每个 Transformer 层调用一次，不再有整个模型共用的分片策略。`Placements` 对每个数据并行轴分别写参数、梯度、优化器状态怎么放，ZeRO 的四级就成了下面四种组合：
 
+| `--data-parallel-sharding-strategy` | 参数 | 梯度 | 优化器状态 |
+|---|---|---|---|
+| `no_shard`（DDP） | `Replicate()` | `Partial("avg")` | `Replicate()` |
+| `optim`（ZeRO-1） | `Replicate()` | `Partial("avg")` | `Shard(0)` |
+| `optim_grads`（ZeRO-2） | `Replicate()` | `Shard(0)` | `Shard(0)` |
+| `optim_grads_params`（ZeRO-3） | `Shard(0)` | `Shard(0)` | `Shard(0)` |
 
+Table: v2 把 ZeRO 四级写成三种状态的 placement
+
+`Partial("avg")` 的意思是每张卡只有自己那份梯度，还没有求平均。数据并行分两层（组内分片、组间复制）时，每层各写一个 placement，混合分片不需要另写一条代码路径。
+
+每次 `fully_shard` 会给这个 module 的参数建三段 `DBuffer`。`DBuffer` 是一段连续内存，里面依次放着这一组参数，切点只落在行与行之间，所以既能整块通信，又能按参数取出 DTensor。下图是 ZeRO-3 下这三段内存在一个 step 里的变化：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：Megatron-FSDP v2 一个 FSDP 单元的三段常驻内存与两份临时内存
+flowchart TB
+    subgraph KEEP["常驻：每张卡只有 1/N_d"]
+        direction TB
+        MW["<b>main_weight</b><br/>• fp32，优化器更新的就是它<br/>• 每参数 4 / N_d 字节"]
+        CW["<b>model_weight</b><br/>• bf16，计算用的那一份<br/>• 每参数 2 / N_d 字节"]
+        MG["<b>main_grad</b><br/>• 默认与参数同为 bf16<br/>• 每参数 2 / N_d 字节"]
+    end
+    subgraph TEMP["临时：只在这一层计算期间存在"]
+        direction TB
+        FP["<b>完整的 bf16 参数</b><br/>• 前向、反向各取回一次<br/>• 这一层算完就释放"]
+        FG["<b>完整的 bf16 梯度</b><br/>• autograd 写出<br/>• 归约后就释放"]
+    end
+    MW -->|"① 上一次 step 之后转成 bf16"| CW
+    CW -->|"② pre-hook：all-gather"| FP
+    FP -->|"③ 前向、反向计算"| FG
+    FG -->|"④ post-hook：reduce-scatter 并累加"| MG
+    MG -->|"⑤ optimizer.step() 用它更新"| MW
+    classDef keep fill:#e3f2fd,stroke:#1565c0
+    classDef temp fill:#fff3e0,stroke:#b45309
+    class MW,CW,MG keep
+    class FP,FG temp
+```
+
+**说明**：
+
+- 加上 Adam 的两个 fp32 状态，每参数常驻 $$(4 + 2 + 2 + 8)/N_d = 16/N_d$$ 字节。$$N_d = 8$$ 时是 2 字节；同样条件下，DDP 加分布式优化器是 $$2 + 4 + 12/8 = 7.5$$ 字节。
+- 少掉的 5.5 字节换来的是每层前后多一次取回和释放：每个 step 的 DP 通信从 $$2N$$ 变成 $$3N$$。
+- 切点按行落，是 DTensor 能描述的最小单位；MXFP8 按 32 行一块量化，切点也跟着按 32 行对齐。Muon 要在完整矩阵上做正交化，v2 另有 `TensorAtomic`，把一个参数整块留在一张卡上。
+
+**3、PyTorch 的 FSDP2 后端。** `distributed/torch_fully_sharded_data_parallel.py` 直接调用 PyTorch 的 `fully_shard`。除了上表的限制，它还要求不绑定 embedding 与输出层、不用 fp16。
+
+三条路径合起来说明：Megatron 长期"只做 ZeRO-1，其余靠 TP/PP"的立场在松动——当模型能用 FSDP 放下时，FSDP 比 PP 少一个气泡问题、比 TP 少一个 NVLink 约束，Megatron 也需要这个选项。v2 的逐 module 调用、每种状态带 placement，与 torchtitan 从 FSDP2 出发是同一个方向的两端。现在选型可以这样定：要和 TP 一起用，走 v1 或仍用 DDP 加分布式优化器；不用 TP、又需要 Muon 或 MXFP8 参数分片，可以试 v2，并留意它的接口还会变。
 
 
 ## 七、1F1B：Megatron 的过程式写法
@@ -580,20 +641,20 @@ Megatron 把模型结构、进程组和训练时序连成一套实现：TP 切�
 
 三框架的机制对照、取舍表和 train-ledger 对账在 [《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)。
 
-本篇涉及的源码位置（Megatron Core 0.18.0，另见各节目录地图）：
+本篇涉及的源码位置（Megatron Core 0.21.0，另见各节目录地图）：
 
 
 | 路径 | 内容 |
 |---|---|
-| Megatron Core 0.18.0 `megatron/core/parallel_state.py` | `initialize_model_parallel()`（`order="tp-cp-ep-dp-pp"`、`num_distributed_optimizer_instances`、`create_gloo_process_groups`）、`RankGenerator`、`generate_masked_orthogonal_rank_groups()`、`get_tensor_model_parallel_group()` / `get_data_parallel_group(with_context_parallel=)` / `get_expert_data_parallel_group()` / `get_intra_distributed_optimizer_instance_group()` 等 |
-| Megatron Core 0.18.0 `megatron/core/process_groups_config.py`、`hyper_comm_grid.py` | `ProcessGroupCollection`、`HyperCommGrid`：显式传递的进程组 |
-| Megatron Core 0.18.0 `megatron/core/tensor_parallel/layers.py`、`mappings.py` | `ColumnParallelLinear`、`RowParallelLinear`、`VocabParallelEmbedding`、`LinearWithGradAccumulationAndAsyncCommunication`、`set_tensor_model_parallel_attributes()`、`param_is_not_tensor_parallel_duplicate()`；`_CopyToModelParallelRegion` 等 |
-| Megatron Core 0.18.0 `megatron/core/distributed/distributed_data_parallel.py`、`distributed_data_parallel_config.py` | `DistributedDataParallel`：`_make_forward_pre_hook()`、`_make_backward_post_hook()`、`no_sync()`、`start_grad_sync()` / `finish_grad_sync()`、`start_param_sync()`、`zero_grad_buffer()`；`DistributedDataParallelConfig`（`overlap_grad_reduce`、`overlap_param_gather`、`bucket_size`、`grad_reduce_in_fp32`、`use_megatron_fsdp`、`data_parallel_sharding_strategy`） |
-| Megatron Core 0.18.0 `megatron/core/distributed/param_and_grad_buffer.py`、`finalize_model_grads.py` | `_ParamAndGradBuffer`、`_ParamAndGradBucket`、`_ParamAndGradBucketGroup`（`start_param_sync()`、`finish_param_sync()`、`start_grad_sync()`、`register_grad_ready()`）、`shard_buffer()`、`group_params_for_buffers()`；`finalize_model_grads()` |
-| Megatron Core 0.18.0 `megatron/core/optimizer/distrib_optimizer.py`、`optimizer.py` | `DistributedOptimizer`：`_build_gbuf_range_map()`、`_build_model_gbuf_param_range_map()`、`_build_model_and_main_param_groups()`（`shard_fp32_from_float16_groups`）、`_copy_model_grads_to_main_grads()`、`_copy_main_params_to_model_params()`、`step_with_ready_grads()`；`MixedPrecisionOptimizer`、`Float16OptimizerWithFloat16Params`、`ChainedOptimizer` |
-| Megatron Core 0.18.0 `megatron/core/pipeline_parallel/schedules.py`、`p2p_communication.py` | `get_forward_backward_func()`、`forward_backward_no_pipelining()`、`forward_backward_pipelining_without_interleaving()`、`forward_backward_pipelining_with_interleaving()`、`forward_step()`、`backward_step()`、`deallocate_output_tensor()`、`custom_backward()`、`get_tensor_shapes()`；`P2PCommunicator`（`recv_forward()`、`send_forward()`、`send_forward_recv_backward()`、`send_backward_recv_forward()`、`_communicate()`）、`_batched_p2p_ops()`、`_p2p_ops()` |
-| Megatron Core 0.18.0 `megatron/core/distributed/fsdp/` | `mcore_fsdp_adapter.py` 的 `FullyShardedDataParallel`<br/>`src/megatron_fsdp/fully_shard.py` 的 `ShardingStrategy`（`NO_SHARD` / `OPTIM` / `OPTIM_GRADS` / `OPTIM_GRADS_PARAMS`）、`fully_shard_model()`、`fully_shard_optimizer()`<br/>`megatron_fsdp.py` 的 `MegatronFSDP` |
-| Megatron Core 0.18.0 `megatron/training/training.py`、`arguments.py`、`config/common_config.py` | `pretrain()`、`setup_model_and_optimizer()`、`get_model()`、`wrap_model_chunks_with_ddp()`、`train()`、`train_step()`、`training_log()`<br/>`validate_args()`（`accumulate_allreduce_grads_in_fp32` 默认）<br/>`use_pytorch_profiler`、`profile_step_start` / `profile_step_end`、`profile_ranks`、`record_memory_history`、`memory_snapshot_path` |
+| Megatron Core 0.21.0 `megatron/core/parallel_state.py` | `initialize_model_parallel()`（`order="tp-cp-ep-dp-pp"`、`num_distributed_optimizer_instances`、`create_gloo_process_groups`）、`RankGenerator`、`generate_masked_orthogonal_rank_groups()`、`get_tensor_model_parallel_group()` / `get_data_parallel_group(with_context_parallel=)` / `get_expert_data_parallel_group()` / `get_intra_distributed_optimizer_instance_group()` 等 |
+| Megatron Core 0.21.0 `megatron/core/process_groups_config.py`、`hyper_comm_grid.py` | `ProcessGroupCollection`、`HyperCommGrid`：显式传递的进程组 |
+| Megatron Core 0.21.0 `megatron/core/tensor_parallel/layers.py`、`mappings.py` | `ColumnParallelLinear`、`RowParallelLinear`、`VocabParallelEmbedding`、`LinearWithGradAccumulationAndAsyncCommunication`、`set_tensor_model_parallel_attributes()`、`param_is_not_tensor_parallel_duplicate()`；`_CopyToModelParallelRegion` 等 |
+| Megatron Core 0.21.0 `megatron/core/distributed/distributed_data_parallel.py`、`distributed_data_parallel_config.py` | `DistributedDataParallel`：`_make_forward_pre_hook()`、`_make_backward_post_hook()`、`no_sync()`、`start_grad_sync()` / `finish_grad_sync()`、`start_param_sync()`、`zero_grad_buffer()`；`DistributedDataParallelConfig`（`overlap_grad_reduce`、`overlap_param_gather`、`bucket_size`、`grad_reduce_in_fp32`、`use_megatron_fsdp`、`data_parallel_sharding_strategy`） |
+| Megatron Core 0.21.0 `megatron/core/distributed/param_and_grad_buffer.py`、`finalize_model_grads.py` | `_ParamAndGradBuffer`、`_ParamAndGradBucket`、`_ParamAndGradBucketGroup`（`start_param_sync()`、`finish_param_sync()`、`start_grad_sync()`、`register_grad_ready()`）、`shard_buffer()`、`group_params_for_buffers()`；`finalize_model_grads()` |
+| Megatron Core 0.21.0 `megatron/core/optimizer/distrib_optimizer.py`、`optimizer.py` | `DistributedOptimizer`：`_build_gbuf_range_map()`、`_build_model_gbuf_param_range_map()`、`_build_model_and_main_param_groups()`（`shard_fp32_from_float16_groups`）、`_copy_model_grads_to_main_grads()`、`_copy_main_params_to_model_params()`、`step_with_ready_grads()`；`MixedPrecisionOptimizer`、`Float16OptimizerWithFloat16Params`、`ChainedOptimizer` |
+| Megatron Core 0.21.0 `megatron/core/pipeline_parallel/schedules.py`、`p2p_communication.py` | `get_forward_backward_func()`、`forward_backward_no_pipelining()`、`forward_backward_pipelining_without_interleaving()`、`forward_backward_pipelining_with_interleaving()`、`forward_step()`、`backward_step()`、`deallocate_output_tensor()`、`custom_backward()`、`get_tensor_shapes()`；`P2PCommunicator`（`recv_forward()`、`send_forward()`、`send_forward_recv_backward()`、`send_backward_recv_forward()`、`_communicate()`）、`_batched_p2p_ops()`、`_p2p_ops()` |
+| Megatron Core 0.21.0 `megatron/core/distributed/fsdp/` | `mcore_fsdp_adapter.py` 的工厂函数 `FullyShardedDataParallel()`<br/>`mcore_adapter_v1.py`、`mcore_adapter_v2.py` 的 `FullyShardedDataParallelV1` / `V2`<br/>`src/megatron_fsdp/fully_shard.py` 的 `ShardingStrategy`（`NO_SHARD` / `OPTIM` / `OPTIM_GRADS` / `OPTIM_GRADS_PARAMS`）、`fully_shard_model()`、`fully_shard_optimizer()`<br/>`megatron_fsdp.py` 的 `MegatronFSDP` |
+| Megatron Core 0.21.0 `megatron/training/training.py`、`arguments.py`、`config/common_config.py` | `pretrain()`、`setup_model_and_optimizer()`、`get_model()`、`wrap_model_chunks_with_ddp()`、`train()`、`train_step()`、`training_log()`<br/>`validate_args()`（`accumulate_allreduce_grads_in_fp32` 默认）<br/>`use_pytorch_profiler`、`profile_step_start` / `profile_step_end`、`profile_ranks`、`record_memory_history`、`memory_snapshot_path` |
 | train-ledger `runs/megatron/`、`probe_memory.py` | 本篇练手配置与探针，见第二章 |
 
 Table: 本篇涉及的源码位置
