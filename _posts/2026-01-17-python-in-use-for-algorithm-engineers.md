@@ -423,7 +423,7 @@ Table: 三类最常见的错误与第一反应
 | 三 | 生成器、迭代协议、`with open` | [《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html)、[《对象模型与协议》](/python-object-model-and-protocols.html)、[《代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)：生成器怎么暂停恢复、迭代协议、名字绑定 |
 | 四 | `dataclass`、类型标注 | [《类型表达与 typing 工具箱》](/python-type-expression-and-the-typing-toolbox.html)：类型系统、`Protocol`、pydantic 与数据契约 |
 | 六 | `Pool`、GIL、`chunksize` | [《并发、异步与任务协作（上）》](/python-concurrency-threads-and-processes.html)：GIL、线程、进程、`DataLoader` worker；[《并发、异步与任务协作（中）》](/python-concurrency-asyncio.html)：`asyncio` |
-| 五 | 装饰器、`__call__`、`__getitem__` | [《Python 的动态机制及工程实践》](/python-reflection-metaprogramming-and-plugin-architecture.html)：描述符、元类、算子注册表怎么用装饰器实现 |
+| 五 | 装饰器、`__call__`、`__getitem__` | [《动态机制（上）》](/python-dynamic-mechanisms-reflection-and-class-creation.html)：类创建时的钩子、元类、四种注册写法 |
 | 三 | 峰值内存、对象开销 | [《内存管理与优化》](/python-memory-management-and-optimization.html)：引用计数、对象头、为什么一个 dict 比它的 JSON 大 5 倍 |
 | 七 | traceback、`assert`、`breakpoint()` | [《单元测试、问题定位与调试实践》](/python-unit-testing-troubleshooting-and-debugging.html)：pytest、性能剖析、线上排障 |
 | 二 | venv、`requirements` | [《项目工程化与生产交付》](/python-engineering-and-production-delivery.html)：打包、`pyproject`、镜像与交付 |

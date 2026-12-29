@@ -1,12 +1,12 @@
 ---
 layout: slides
 title: "Python 在 AI-Infra：从语言机制到生产交付"
-subtitle: "系列精华 · 七篇正文每篇一页，按 ↓ 看机制、数字与误区"
+subtitle: "系列精华 · 七个部分逐篇一页，按 ↓ 看机制、数字与误区"
 permalink: /slides/python-for-ai-infra.html
 series: python-for-ai-infra
 date: 2026-02-07 23:30:00 +0800
 author: arganzheng
-description: "《Python 在 AI-Infra》系列的分享用幻灯片：import 是运行时动作、属性查找算法、类型注解由谁消费、GIL 与线程 / 进程 / asyncio 的选择、插件系统的侵入性阶梯、三块内存的边界、按症状选调试工具、锁文件与 GPU 服务的 worker 数。"
+description: "《Python 在 AI-Infra》系列的分享用幻灯片：import 是运行时动作、属性查找算法、类型注解由谁消费、GIL 与线程 / 进程 / asyncio 的选择、插件系统怎样隔离坏插件、三块内存的边界、按症状选调试工具、锁文件与 GPU 服务的 worker 数。"
 theme: white
 transition: slide
 ---
@@ -20,10 +20,10 @@ transition: slide
 | 代码怎么运转 | 01–06 语言机制与运行时 |
 | 怎么写得健壮 | 07–09 类型系统与数据契约 |
 | 怎么协作 | 10–12 并发、异步与任务协作 |
-| 怎么扩展 | 13 动态机制与插件 |
-| 内存怎么优化 | 14 内存管理 |
-| 怎么确认没问题 | 15 测试、定位与调试 |
-| 怎么交付 | 16 工程化与生产交付 |
+| 怎么扩展 | 13–14 动态机制 |
+| 内存怎么优化 | 15 内存管理 |
+| 怎么确认没问题 | 16 测试、定位与调试 |
+| 怎么交付 | 17 工程化与生产交付 |
 
 参照系是 Java；例子取自 PyTorch、vLLM、FastAPI、Pydantic。
 
@@ -40,10 +40,10 @@ transition: slide
 flowchart TB
     P1["01–06 语言机制"] --> P2["07–09 类型系统"]
     P1 --> P3["10–12 并发与异步"]
-    P1 --> P4["13 动态机制"]
-    P1 --> P5["14 内存管理"]
-    P3 & P4 & P5 --> P6["15 测试与调试"]
-    P2 --> P7["16 工程化交付"]
+    P1 --> P4["13–14 动态机制"]
+    P1 --> P5["15 内存管理"]
+    P3 & P4 & P5 --> P6["16 测试与调试"]
+    P2 --> P7["17 工程化交付"]
     P3 --> P7
     P6 --> P7
 ```
@@ -424,38 +424,57 @@ flowchart TB
 
 ---
 
-## 13 · 动态机制与插件：只在启动时「选择」，热路径必须静态
+## 13 · 动态机制（上）：启动时读懂函数和类，请求来了只查表
 
-**插件化 = 注册表 + 发现 + 契约 + 边界**
+**函数对象带着自己的签名；`class` 语句分步执行，每一步都能插手**
 
-| 操作 | 耗时 | 相对 |
-|---|---|---|
-| `obj.attr` | ≈ 10 ns | 1× |
-| `getattr(obj, name)` | ≈ 23 ns | 2.3× |
-| `inspect.signature` | ≈ 3700 ns | **约 370×** |
+| 一条 `class` 语句的顺序 | 能做什么 |
+|---|---|
+| 元类 `__prepare__` → 执行类体 | 类还不存在，只有命名空间 |
+| 创建类对象 → 描述符 `__set_name__` → 父类 `__init_subclass__` | 登记子类、检查子类 |
+| 类装饰器 | 拿到完整的类，还可以换成别的对象 |
 
 <aside class="notes" markdown="1">
-原文 /python-reflection-metaprogramming-and-plugin-architecture.html。
-结论原文：反射观察、元编程改造、动态加载导入；**插件化 = 注册表 + 发现 + 契约 + 边界**；侵入性递增：显式注册 → 装饰器 → 描述符 → `__init_subclass__` → 元类——**元类几乎总是最后的选择**。
+原文 /python-dynamic-mechanisms-reflection-and-class-creation.html。
+FastAPI 知道接口要什么参数，是因为 `inspect.signature` 能读出参数名、种类、注解和默认值。启动时读一次，生成绑定函数存进路由表。注册写法从轻到重：显式函数 → 类装饰器 → `__init_subclass__` → 元类。
 </aside>
 
 <!-- v -->
 
-## 要点
+### 常见误区
 
-**三种发现机制：越灵活失败定位越难**
+- 「读属性没有代价」——`property` 会执行函数体；只看结构用 `inspect.getattr_static`
+- 「加了 `wraps`，traceback 就不会显示 `wrapper`」——它改的是函数对象，不是代码对象
+- 「普通装饰器能给 `async def` 计时」——只量到创建协程对象的时间
 
-| 要点 | 细节 |
-|---|---|
-| 注册表为空 ⇔ 模块未被导入 | 《模块与导入系统》的 import 副作用在这里兑现 |
-| 用户输入能**选**名字、不能**造**名字（`getattr(module, user_input)` 是漏洞） | |
-
-<aside class="notes" markdown="1">
-补充要点：三种发现机制——显式导入（默认）→ 包扫描（多到难维护）→ 入口点（要让别人扩展）。
-</aside>
 ---
 
-## 14 · 内存管理：多数不是「泄漏」，是「被意外长期持有」
+## 14 · 动态机制（下）：插件系统是一张表，加上启动时的检查
+
+**表里存「模块:类」字符串：缺一个依赖，不会让所有后端都起不来**
+
+| 问题 | 做法 |
+|---|---|
+| 谁来填表 | 内置的显式列出；自己仓库里很多小插件用包扫描；外部的包用入口点 |
+| 填进来的能不能用 | 启动时检查 `api_version`、方法、是否异步、参数 |
+| 坏了怎么办 | 必需的拒绝启动；可选的进降级清单，要看得见 |
+| 怎么升级 | 先启动新实例，再切换，等旧请求处理完才释放 |
+| 谁有权加载 | 用户输入能**选**名字、不能**拼**名字；入口点配允许名单 |
+
+<aside class="notes" markdown="1">
+原文 /python-dynamic-mechanisms-building-a-plugin-system.html。
+例子：三个后端，torch 正常，tensorrt 没安装，npu 把 infer 拼成了 inferr。启动后可用的只有 torch，另外两个进降级清单。vLLM 骨架相同：入口点 vllm.general_plugins 指向一个函数，函数里 `ModelRegistry.register_model(名字, "模块:类")`；每个进程各执行一次。
+</aside>
+
+<!-- v -->
+
+### 加载三个后端时，两张表怎样变化
+
+![加载三个后端时两张表的变化](/img/in-post/python-dynamic-mechanisms-building-a-plugin-system-load-steps.svg)
+
+---
+
+## 15 · 内存管理：多数不是「泄漏」，是「被意外长期持有」
 
 **对象释放 ≠ RSS 下降——arena 要等整个 pool 空**
 
@@ -511,7 +530,7 @@ flowchart TB
 
 ---
 
-## 15 · 测试、定位与调试：按症状选工具
+## 16 · 测试、定位与调试：按症状选工具
 
 **难在按症状选工具；`raise from` 与上下文日志是前提**
 
@@ -557,7 +576,7 @@ flowchart TB
 
 ---
 
-## 16 · 工程化与生产交付：Java 里框架强制的事交还给你
+## 17 · 工程化与生产交付：Java 里框架强制的事交还给你
 
 **锁文件进 CI；GPU 服务每 GPU 一个 worker**
 
@@ -590,13 +609,13 @@ flowchart TB
 %%{init: {"flowchart": {"wrappingWidth": 220}}}%%
 flowchart TB
     A["import 是运行时动作（03）"] --> B["顶层副作用：注册 · CUDA 初始化（03）"]
-    B --> C["注册表为空 ⇔ 模块未导入（13）"]
-    C --> D["发现：显式导入 / 包扫描 / 入口点（13）"]
+    B --> C["注册表为空，先查模块有没有导入（13）"]
+    C --> D["发现：显式导入 / 包扫描 / 入口点（14）"]
     A --> H["spawn 重导主模块 → __main__（10）"]
     E["GIL：同一刻一个线程跑字节码（10）"] --> F["多进程是唯一绕开（10）"]
     F --> H
-    F --> G["每进程各自 sys.modules（10、14）"]
-    G --> I["每 GPU 一个 worker（16）"]
+    F --> G["每进程各自 sys.modules（10、15）"]
+    G --> I["每 GPU 一个 worker（17）"]
 ```
 
 ---
@@ -617,17 +636,17 @@ flowchart TB
 
 ---
 
-## 七个出口
+## 每一部分的出口
 
 | 篇 | 一个判据 / 一个数 |
 |---|---|
 | 01–06 | 属性查找四步；`super()` = MRO 下一个；`sys.modules` 每进程一份 |
 | 07–09 | 解释器只存 `__annotations__`；边界校验一次、内部零开销 |
-| 10 | 线程池 min(32, cpu + 4)；线程 8 MB / 协程几 KB；`/dev/shm` 64 MB |
-| 11 | `inspect.signature` 370×；能选名字不能造名字 |
-| 12 | GC 阈值 (700, 10, 10)；pymalloc ≤ 512 B、arena 256 KB |
-| 13 | `AsyncMock`；`-X faulthandler`；`PYTHONTRACEMALLOC=25` |
-| 14 | `uv sync --locked`；`--index-url`；每 GPU 一个 worker |
+| 10–12 | 线程池 min(32, cpu + 4)；线程 8 MB / 协程几 KB；`/dev/shm` 64 MB |
+| 13–14 | 反射只放在启动时；表里存「模块:类」；能选名字不能拼名字 |
+| 15 | GC 阈值 (700, 10, 10)；pymalloc ≤ 512 B、arena 1 MiB（3.10+，64 位） |
+| 16 | `AsyncMock`；`-X faulthandler`；`PYTHONTRACEMALLOC=25` |
+| 17 | `uv sync --locked`；`--index-url`；每 GPU 一个 worker |
 
 ---
 

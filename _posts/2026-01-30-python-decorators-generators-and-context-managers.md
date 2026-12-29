@@ -670,7 +670,7 @@ Table: 开头三行代码背后的机制
 - 一个用类实现的装饰器为什么用在方法上就报 `missing self`——它不是描述符，绑定不会发生；
 - 一个生成器持有的文件为什么一直没关——消费方 `break` 了但没 `close()`。
 
-前六篇到这里讲完了语言的运行时机制。后面八篇分别讨论类型系统（三篇）、并发与异步、动态机制与插件架构、内存管理、测试与调试、工程化与交付，每一篇都会用到前六篇的某一组机制。
+前六篇到这里讲完了语言的运行时机制。后面十一篇分别讨论类型系统（三篇）、并发与异步（三篇）、动态机制（两篇）、内存管理、测试与调试、工程化与交付，每一篇都会用到前六篇的某一组机制。
 
 配套代码：本文验证各个结论用的小脚本（生成器与上下文管理器、装饰器顺序）在 [ai-learning-labs/python-for-ai-infra/01-language-mechanisms](https://github.com/arganzheng/ai-learning-labs/tree/main/python-for-ai-infra/01-language-mechanisms)，只依赖标准库。
 

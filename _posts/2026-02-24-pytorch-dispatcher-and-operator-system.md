@@ -165,7 +165,7 @@ Table: 分发与实现在两个维度里的含义
 
 两个维度通过同一个数据结构连接：**Operator Table**——Dispatcher 内部为每个算子维护的一张 `DispatchKey → 实现` 表。开发者往里填，用户调用时从里查，也就是本章开头总览图中间的那一格。它的逻辑结构和内存布局在[第三章「Operator Table 长什么样」](#4-operator-table-长什么样)展开。
 
-这与[《Python的动态机制及工程实践》第七章「应用一：组件注册与插件化管理」](/python-reflection-metaprogramming-and-plugin-architecture.html#七应用一组件注册与插件化管理)里的**注册表模式**是同一个骨架：稳定的接口契约，动态注册的实现，运行时按 key 查找。区别在 key 的维度：
+这与[《动态机制（下）》的「注册表」一章](/python-dynamic-mechanisms-building-a-plugin-system.html#二注册表用一张表代替-ifelif)里的**注册表模式**是同一个骨架：稳定的接口契约，动态注册的实现，运行时按 key 查找。区别在 key 的维度：
 
 - 业务注册表：key 是一个字符串（`"torch"` / `"tensorrt"`），启动时选定一个实现；
 - Operator Table：key 是「算子 × DispatchKey」，其中 DispatchKey 要从多个 Tensor 的元数据和执行上下文合并出的 DispatchKeySet 里现取。

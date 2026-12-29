@@ -1,7 +1,7 @@
 ---
 layout: post
 series: python-for-ai-infra
-title: Python 在 AI-Infra（15）：单元测试、问题定位与调试实践
+title: Python 在 AI-Infra（16）：单元测试、问题定位与调试实践
 subtitle: Python Unit Testing, Troubleshooting, and Debugging
 tags: [Python]
 catalog: true
@@ -1171,7 +1171,7 @@ if not inspect.iscoroutinefunction(plugin.predict):
 - 运行环境使用了旧版本代码；
 - 子类继承关系不符合预期。
 
-> 关于反射、`__init_subclass__` 注册和插件发现机制的详细讨论，参见[《Python 的动态机制及工程实践》](/python-reflection-metaprogramming-and-plugin-architecture.html)。
+> 反射与 `__init_subclass__` 注册见[《动态机制（上）》](/python-dynamic-mechanisms-reflection-and-class-creation.html)，插件的发现与契约检查见[《动态机制（下）》](/python-dynamic-mechanisms-building-a-plugin-system.html)。
 
 ## 十一、使用 tracemalloc 定位 Python 内存增长
 

@@ -1,0 +1,117 @@
+# 改前 / 改后 for /versions/python-reflection-metaprogramming-and-plugin-architecture/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：一篇拆成两篇，（上）反射与类的创建"
+    old: main-old.webp
+    new: main1-new.webp
+    what: "（上）只讲语言机制：读结构、在类定义时插手、四种注册写法、参数绑定器、代价。"
+    why: "原文两千四百多行，前一半是工具箱，后一半是两个应用，两边的例子互不相干。"
+  - title: "主线：（下）用动态机制搭插件系统"
+    old: main-old.webp
+    new: main2-new.webp
+    what: "从一张注册表开始，按启动顺序一次解决一个问题，全文只用一个例子：三个后端，一个正常、一个缺依赖、一个方法名拼错。"
+    why: "原文的后端协议定义了三次，注册表写了五版，没有一个能从头跑到尾的程序。"
+  - title: "（上）一条 class 语句的执行顺序"
+    old: order-old.webp
+    new: order-new.webp
+    what: "在每个可以插手的位置打印一行，给出实际输出，再用表格图画出每一步能看到什么。"
+    why: "原文先讲元类的写法和优缺点，执行顺序放在最后；读者先要知道顺序，才明白元类管的是哪一步。"
+  - title: "（上）四种注册写法怎么选"
+    old: pick-old.webp
+    new: pick-new.webp
+    what: "同一个需求写四遍，再列取舍；描述符移出列表，用提示块说明原因。"
+    why: "改正错误：描述符管的是属性读写，不能用来登记子类，原文把它排在五种写法中间。"
+  - title: "（上）从函数签名绑定请求参数"
+    old: bind-old.webp
+    new: bind-new.webp
+    what: "不认识的字段改为报错；加一张图，用三个请求逐个对字段。"
+    why: "原文的绑定器会悄悄丢掉多余字段，客户端把 max_tokens 错写成 max_token 也不会知道。"
+  - title: "（上）为什么不用 getattr 拼方法名"
+    old: getattr-old.webp
+    new: getattr-new.webp
+    what: "反例换成传 admin_reset，调用到只打算内部使用的方法。"
+    why: "改正错误：原文的 chat.__globals__ 走不到任何地方，getattr 不解析点号，只会报 AttributeError。"
+  - title: "（上）装饰器让调用栈怎样变"
+    old: stack-old.webp
+    new: stack-new.webp
+    what: "两层装饰器实际运行一次，画出每一步和 traceback 的对应关系。"
+    why: "改正错误：原文说栈里有三个 wrapper，实际上同步的那一层已经返回，不在栈里；wraps 也改不了栈里的名字。"
+  - title: "（下）存类还是存字符串：新增"
+    new: reg-new.webp
+    what: "说明存类为什么会让缺依赖的机器起不来，存「模块:类」字符串为什么可以。"
+    why: "这正是开头那次事故的原因，也是 vLLM 的做法，原文没有讲。"
+  - title: "（下）启动时检查契约"
+    old: contract-old.webp
+    new: contract-new.webp
+    what: "检查代码只留一版，加一张表格图：插件的每一部分在哪一步被读到，没通过会怎样。"
+    why: "原文先给只查 hasattr 的一版，再给完整的一版；流式后端会被误判为不是异步函数。"
+  - title: "（下）加载失败怎么办"
+    old: fail-old.webp
+    new: fail-new.webp
+    what: "三个后端依次加载，画出可用和失败两张表怎样填起来。"
+    why: "原文用四条文字说明注意事项，看不出一个插件失败之后其他插件的状态。"
+  - title: "（下）新旧实例怎样切换"
+    old: swap-old.webp
+    new: swap-new.webp
+    what: "写出可以运行的 Slot，用时间轴画出请求 A 用 v1、请求 B 用 v2，v1 什么时候释放。"
+    why: "原文只列了七个步骤，没有代码，也没有说明怎样知道旧请求处理完了。"
+  - title: "（下）信任边界"
+    old: trust-old.webp
+    new: trust-new.webp
+    what: "按来源分成三行：用户的请求、配置文件、已安装的包，各能决定什么；补上入口点允许名单。"
+    why: "原文只列了几种危险写法，没有说环境里任何一个包都能往入口点里登记。"
+  - title: "（下）完整的程序：新增"
+    new: full-new.webp
+    what: "三个后端加一个 plugins.py，可以直接运行，附实际输出。"
+    why: "前面每一章只给一段代码，需要合起来看它们怎样配合。"
+  - title: "（下）与 vLLM 对照"
+    old: vllm-old.webp
+    new: vllm-new.webp
+    what: "按 v0.35.0 源码写出模型表、外部模型的接入步骤和加载过程。"
+    why: "改正错误：原文开头说 vLLM 的模型类用装饰器登记，实际上是一张字符串表；用装饰器的是自定义量化配置。"
+removed:
+  - item: "AI-Infra 为什么需要动态机制（整章）"
+    status: 合并
+    to: "《动态机制（下）》开头和第二章第 1 节"
+    why: "用一次具体的事故说明，不再分三个角度论述。"
+  - item: "描述符：属性访问背后的机制"
+    status: 挪走
+    to: "《对象模型与协议》"
+    why: "那一篇已经讲过。这里只留它的 `__set_name__` 在类创建的哪一步被调用。"
+  - item: "装饰器：注入横切逻辑"
+    status: 挪走
+    to: "《装饰器、生成器与上下文管理器》"
+    why: "基本写法那一篇已经讲过，这里只讲它对调用栈和计时的影响。"
+  - item: "`__dict__` 与类的内部结构"
+    status: 挪走
+    to: "《对象模型与协议》"
+    why: "同样已经讲过。"
+  - item: "动态加载：错误延迟到运行时、任意导入"
+    status: 合并
+    to: "《动态机制（下）》第二章第 4 节、第七章"
+    why: "放到用到它的地方讲。"
+  - item: "如何避免滥用动态机制；工程决策指南"
+    status: 合并
+    to: "《动态机制（上）》第四章、第六章；《动态机制（下）》第五章、第七章"
+    why: "两章的内容有一半重复，拆到对应的小节里。"
+  - item: "声明式收集与能力声明"
+    status: 合并
+    to: "《动态机制（下）》第四章第 3 节"
+    why: "只留能力声明，并补上启动时的核对。"
+  - item: "插件系统的正式边界：身份、接口、配置、生命周期"
+    status: 合并
+    to: "《动态机制（下）》第四章第 1 节"
+    why: "合进一个 Backend 协议里。"
+  - item: "可观测性：动态系统必须能够被审计"
+    status: 合并
+    to: "《动态机制（下）》第五章第 2 节"
+    why: "和「降级要看得见」是同一件事，改成启动清单、查询接口、指标三项。"
+  - item: "其他综合应用案例的表"
+    status: 删了
+    why: "表里有几项说得不对，例如 PyTorch 的 hook 不是按名字查表，`JSONEncoder.default` 也不是注册表。"
+  - item: "反射各操作的耗时数字"
+    status: 删了
+    why: "数字来自 CPython 3.9，没有附测试脚本，不能复现。结论保留：读签名放在启动时。"
+  - item: "Java 与 Python 动态机制对照表"
+    status: 合并
+    to: "两篇各节的提示块"
+    why: "只留行为不同、容易误解的几处：getattr 会触发 property、钩子在运行时执行、入口点不检查类型。"

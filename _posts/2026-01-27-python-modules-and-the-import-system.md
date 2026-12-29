@@ -676,8 +676,8 @@ print(j2 is json, sys.modules["json"] is first)     # True True
 这条规则是**所有基于导入的注册机制的前提**。第一章的 `@registered("runner")` 在模块顶层执行，意味着：
 
 - 模块被导入 → 注册发生一次；
-- 模块没被任何人导入 → 注册表是空的。"写了装饰器却找不到后端"，原因永远是这一条；
-- 模块被以两个名字导入（第五章的 `__main__`/`app`）→ 注册两次，后者覆盖前者；
+- 模块没被任何人导入 → 注册表是空的。"写了装饰器却找不到后端"，先查这一条；
+- 模块被以两个名字导入（第五章的 `__main__`/`app`）→ 注册两次：写进同一张表时，后者覆盖前者或报重名；连表本身也执行了两遍时，会得到两张表，查的那张可能是空的；
 - `importlib.reload(module)` → 顶层代码重新执行，注册表被再写一遍；
 - 多进程 → 每个进程有自己的 `sys.modules`，注册表在 `fork` 之后是各自的副本，主进程后来的注册子进程看不到。
 
@@ -738,7 +738,7 @@ def load_backend(name):
     return module.create_backend()
 ```
 
-它走的是第三章的同一条流程，只是名字来自字符串。代价是依赖关系对静态工具不可见、拼写错误延迟到运行时、字符串来自不可信输入时会变成任意代码执行。按配置加载后端、`pkgutil.iter_modules` 扫描插件包、`importlib.metadata.entry_points` 发现第三方插件——这三种插件发现方式的对比与选型，在[《Python 的动态机制及工程实践》](/python-reflection-metaprogramming-and-plugin-architecture.html)中展开。
+它走的是第三章的同一条流程，只是名字来自字符串。代价是依赖关系对静态工具不可见、拼写错误延迟到运行时、字符串来自不可信输入时会变成任意代码执行。按配置加载后端、`pkgutil.iter_modules` 扫描插件包、`importlib.metadata.entry_points` 发现第三方插件——这三种插件发现方式的对比与选型，见[《动态机制（下）》的「发现」一章](/python-dynamic-mechanisms-building-a-plugin-system.html#三发现谁来把实现填进表里)。
 
 ## 十、导入语法与名称绑定
 

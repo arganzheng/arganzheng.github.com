@@ -1,7 +1,7 @@
 ---
 layout: post
 series: python-for-ai-infra
-title: "Python 在 AI-Infra（17）：系列总结与通关自测"
+title: "Python 在 AI-Infra（18）：系列总结与通关自测"
 subtitle: "Python for AI-Infra: Series Recap and Final Self-Test"
 tags: [Python, AI-Infra]
 catalog: true
@@ -9,9 +9,9 @@ date: 2026-02-07 20:00:00
 updated: 2026-12-29
 ---
 
-十六篇正文（分七个部分：语言机制六篇、类型系统三篇、并发三篇，其余各一篇）回答了一个问题：**在 AI-Infra 系统里，Python 不承担最重的计算，那它到底承担什么，为此需要掌握它的哪些机制**。答案是组织、调度、扩展、观测和交付——Python 是控制平面和胶水层。语言机制六篇讲代码是怎么运转的，类型系统三篇讲类型如何被表达与消费，后面七篇依次讲任务如何协作、系统如何扩展而不失控、内存如何被占用与回收、怎么确认它真的对和出了问题怎么查、怎么把它可复现地交付出去。前十五篇解决"写对"，最后一篇解决"交付"。
+十七篇正文（分七个部分：语言机制六篇、类型系统三篇、并发三篇、动态机制两篇，其余各一篇）回答了一个问题：**在 AI-Infra 系统里，Python 不承担最重的计算，那它到底承担什么，为此需要掌握它的哪些机制**。答案是组织、调度、扩展、观测和交付——Python 是控制平面和胶水层。语言机制六篇讲代码是怎么运转的，类型系统三篇讲类型如何被表达与消费，后面八篇依次讲任务如何协作、系统如何扩展而不失控、内存如何被占用与回收、怎么确认它真的对和出了问题怎么查、怎么把它可复现地交付出去。前十六篇解决"写对"，最后一篇解决"交付"。
 
-本文不讲新内容，做三件事：把十六篇压成一张表与十六段回顾，把贯穿七个部分的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"七个部分能不能连起来用"。
+本文不讲新内容，做三件事：把十七篇压成一张表与十七段回顾，把贯穿七个部分的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"七个部分能不能连起来用"。
 
 > **读完这七个部分，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
@@ -27,10 +27,10 @@ updated: 2026-12-29
 flowchart TB
     P1["<b>01–06 语言机制与运行时</b><br/>• 执行模型<br/>• 作用域<br/>• import<br/>• 对象模型<br/>• 协议"] --> P2["<b>07–09 类型系统与数据契约</b><br/>• typing<br/>• 存根<br/>• 静态 / 动态消费"]
     P1 --> P3["<b>10–12 并发、异步与任务协作</b><br/>• GIL<br/>• 线程 / 进程 / asyncio"]
-    P1 -- "import 的副作用" --> P4["<b>13 动态机制与插件</b><br/>• 反射<br/>• 元编程<br/>• 注册表"]
-    P1 --> P5["<b>14 内存管理与优化</b><br/>• 对象开销<br/>• 缓冲区<br/>• 三块内存的边界"]
-    P3 & P4 & P5 --> P6["15 单元测试、定位与调试"]
-    P2 -- "注解被 Pydantic 消费" --> P7["16 工程化与生产交付"]
+    P1 -- "import 的副作用" --> P4["<b>13–14 动态机制</b><br/>• 反射<br/>• 类创建时的钩子<br/>• 插件系统"]
+    P1 --> P5["<b>15 内存管理与优化</b><br/>• 对象开销<br/>• 缓冲区<br/>• 三块内存的边界"]
+    P3 & P4 & P5 --> P6["16 单元测试、定位与调试"]
+    P2 -- "注解被 Pydantic 消费" --> P7["17 工程化与生产交付"]
     P3 -- "GIL 决定起几个 worker" --> P7
     P6 --> P7
 ```
@@ -49,12 +49,13 @@ flowchart TB
 | [第十篇：并发、异步与任务协作（上）——线程与进程](/python-concurrency-threads-and-processes.html) | 多开线程为什么没变快？换成多进程要付出什么代价？ | GIL 让纯 Python 计算只能轮流跑，线程只适合等待型任务；进程用上多核，代价是内存各一份、数据要序列化、上下文不传播 | 线程池默认 $$\min(32, \text{cpu} + 4)$$<br/>GIL 约每 5 ms 交接一次<br/>`queue.Queue` 默认无界<br/>`fork` 只复制调用线程，3.14 起 Linux 默认 `forkserver`<br/>`/dev/shm` 默认 64 MB |
 | [第十一篇：并发、异步与任务协作（中）——asyncio](/python-concurrency-asyncio.html) | 一个线程怎么照看几千个请求？为什么一个同步调用会让所有请求停住？ | 协程在未完成的 `Future` 上暂停，由事件循环唤醒；阻塞 I/O 放线程池，计算放进程池；一组任务用 `TaskGroup` 收场 | `await` 一个协程对象不让出，等未完成的 `Future` 才让出<br/>`asyncio.Lock` 不可重入<br/>`CancelledError` 是 `BaseException`<br/>`cancel()` 之后要 `await` |
 | [第十二篇：并发、异步与任务协作（下）——把三种模型组合成推理服务](/python-concurrency-combining-models-into-an-inference-service.html) | 每一段用哪种模型？装不下时怎么办？瓶颈怎么找？ | asyncio 收发请求并攒批，进程池做纯 Python 预处理，专用线程提交推理；队列、并发数、超时都设上限 | 队列长度 = 每秒处理量 × 允许排队的秒数，满了返回 429<br/>自己加载模型的服务先用 1 个 worker（4 × 14 GB = 56 GB）<br/>GPU 利用率 30% 即七成时间没有 kernel 在跑<br/>FastAPI `def` 端点线程池 40 |
-| [第十三篇：Python 的动态机制及工程实践](/python-reflection-metaprogramming-and-plugin-architecture.html) | 运行时怎么访问和改造程序结构？怎么用它做插件系统与路由，又不失控？ | 反射观察、元编程改造、动态加载导入<br/>插件化 = 注册表 + 发现 + 契约 + 边界<br/>动态机制只在启动时"选择"，热路径避免重复反射与校验 | 侵入性递增：显式注册 → 装饰器 → 描述符 → `__init_subclass__` → 元类<br/>`getattr` ≈ 23 ns（2.3×）、`inspect.signature` ≈ 3700 ns（约 370×）<br/>三种发现机制<br/>用户输入能选名字、不能造名字 |
-| [第十四篇：内存管理与优化](/python-memory-management-and-optimization.html) | 哪些内存归 Python、哪些在原生缓冲区或设备上？哪些操作复制或延长生命周期？增长怎么定位？ | 内存问题多数不是"泄漏"而是"被意外长期持有"；Python 归还内存是分层的，对象释放不等于 RSS 下降 | CPython 引用计数归零立即释放，循环靠分代 GC，3.12 及之前阈值 `(700, 10, 10)`（3.13 起默认值与分代方式有变）<br/>pymalloc 管 ≤ 512 字节，3.10+ 64 位 arena 1 MiB / pool 16 KiB（更早 256 KiB / 4 KiB）<br/>小整数 −5 到 256 缓存<br/>`memory_reserved` ≥ `memory_allocated`<br/>先分三类再找源 |
-| [第十五篇：单元测试、问题定位与调试实践](/python-unit-testing-troubleshooting-and-debugging.html) | 怎么验证行为符合预期？异步时序、Mock、动态调用、内存、卡死各用哪个工具？ | 工具不难，难在按症状选工具<br/>日志要分调试期与生产期<br/>`raise ... from` 与带上下文的日志是所有工具的前提 | `Mock` 不能 `await`、要用 `AsyncMock`<br/>替换"被测模块里实际用的名字"<br/>logger 与 handler 两道级别关卡<br/>库只建 logger 不配输出<br/>`python -X faulthandler`、`PYTHONTRACEMALLOC=25`、`pytest -W error::RuntimeWarning`<br/>没预埋时 `py-spy dump --pid` 从进程外读栈 |
-| [第十六篇：项目工程化与生产交付](/python-engineering-and-production-delivery.html) | 依赖怎么声明和锁定、环境怎么隔离、质量怎么把关、制品怎么打包、镜像怎么分层？ | Python 把 Java 里由框架和编译器强制的事交还给你：锁文件进 CI、torch 由项目锁或受控基础镜像管理、静态检查是编译器的替代品 | `pip install torch` 2 GB+、环境 5–8 GB、镜像 8–12 GB<br/>装 torch 用 `--index-url` 不用 `--extra-index-url`<br/>CUDA 三层、同大版本向前兼容<br/>GPU 服务每 GPU 一个 worker（4 × 14 GB = 56 GB）<br/>CI 用 `uv sync --locked`，镜像里 `--frozen`<br/>tag 不能是 `latest` |
+| [第十三篇：动态机制（上）——反射与类的创建](/python-dynamic-mechanisms-reflection-and-class-creation.html) | 框架怎样读懂一个函数？怎样在类定义的那一刻插手？ | 函数对象带着自己的签名，启动时读一次、生成绑定函数；`class` 语句分步执行，`__init_subclass__`、类装饰器、元类各在固定的一步被调用 | 读 `property` 会执行代码<br/>注册写法从轻到重：显式函数 → 类装饰器 → `__init_subclass__` → 元类<br/>`wraps` 改不了 traceback 里的 `wrapper`<br/>异步函数的装饰器，`wrapper` 也要是异步的 |
+| [第十四篇：动态机制（下）——用动态机制搭插件系统](/python-dynamic-mechanisms-building-a-plugin-system.html) | 不改核心代码，怎么接入新后端？插件坏了，怎么不拖垮服务？ | 核心按名字查表，表里存「模块:类」字符串；启动时逐个导入、检查契约，必需的失败就拒绝启动，可选的记入降级清单 | 发现：显式列出、包扫描、入口点<br/>读入口点不导入，`load()` 才导入<br/>只有 `api_version` 决定能否一起用<br/>`reload` 不更新已有的实例和引用<br/>用户输入能选名字、不能拼名字 |
+| [第十五篇：内存管理与优化](/python-memory-management-and-optimization.html) | 哪些内存归 Python、哪些在原生缓冲区或设备上？哪些操作复制或延长生命周期？增长怎么定位？ | 内存问题多数不是"泄漏"而是"被意外长期持有"；Python 归还内存是分层的，对象释放不等于 RSS 下降 | CPython 引用计数归零立即释放，循环靠分代 GC，3.12 及之前阈值 `(700, 10, 10)`（3.13 起默认值与分代方式有变）<br/>pymalloc 管 ≤ 512 字节，3.10+ 64 位 arena 1 MiB / pool 16 KiB（更早 256 KiB / 4 KiB）<br/>小整数 −5 到 256 缓存<br/>`memory_reserved` ≥ `memory_allocated`<br/>先分三类再找源 |
+| [第十六篇：单元测试、问题定位与调试实践](/python-unit-testing-troubleshooting-and-debugging.html) | 怎么验证行为符合预期？异步时序、Mock、动态调用、内存、卡死各用哪个工具？ | 工具不难，难在按症状选工具<br/>日志要分调试期与生产期<br/>`raise ... from` 与带上下文的日志是所有工具的前提 | `Mock` 不能 `await`、要用 `AsyncMock`<br/>替换"被测模块里实际用的名字"<br/>logger 与 handler 两道级别关卡<br/>库只建 logger 不配输出<br/>`python -X faulthandler`、`PYTHONTRACEMALLOC=25`、`pytest -W error::RuntimeWarning`<br/>没预埋时 `py-spy dump --pid` 从进程外读栈 |
+| [第十七篇：项目工程化与生产交付](/python-engineering-and-production-delivery.html) | 依赖怎么声明和锁定、环境怎么隔离、质量怎么把关、制品怎么打包、镜像怎么分层？ | Python 把 Java 里由框架和编译器强制的事交还给你：锁文件进 CI、torch 由项目锁或受控基础镜像管理、静态检查是编译器的替代品 | `pip install torch` 2 GB+、环境 5–8 GB、镜像 8–12 GB<br/>装 torch 用 `--index-url` 不用 `--extra-index-url`<br/>CUDA 三层、同大版本向前兼容<br/>GPU 服务每 GPU 一个 worker（4 × 14 GB = 56 GB）<br/>CI 用 `uv sync --locked`，镜像里 `--frozen`<br/>tag 不能是 `latest` |
 
-Table: 十六篇的核心问题、结论与必记判据
+Table: 十七篇的核心问题、结论与必记判据
 
 ### 1. 本文的章节安排
 
@@ -271,24 +272,40 @@ Table: 本文的章节安排
 
 **常见误解**：「GPU 利用率低就是请求不够」——请求在排队而 GPU 空着，多半是前面的 CPU 预处理供不上。
 
-### 13. Python 的动态机制及工程实践
+### 13. 动态机制（上）——反射与类的创建
 
-**核心问题**：Python 在运行时如何访问和操作已有的程序结构？如何在程序定义、创建或执行过程中介入？这些能力如何应用到 AI-Infra 的插件系统与路由分发，又怎么不把系统弄成"什么都能做、什么都看不懂"？
+**核心问题**：框架怎样只看函数签名就知道要取哪些参数？一个类为什么刚定义完就已经登记好了？
 
-**结论**：先纠正一个层次混淆——反射（`getattr`、`inspect`、`__dict__`：观察）、元编程（装饰器、描述符、`__init_subclass__`、元类：改造）、动态加载（`importlib`、入口点：导入）是语言机制，插件化是叠加导入系统与注册发现能力构建出的架构模式。AI-Infra 需要它们，是因为核心逻辑不能写成一串 `if backend == "cuda"`，必须建立一层"名字 → 实现"的映射，围绕它有四个语言不替你回答的问题：名字从哪来、映射到什么、实现何时进内存、映射到的可信吗。插件系统的构建顺序是注册表 → 发现机制 → 契约校验 → 正式边界（身份、接口、配置、生命周期、能力声明）→ 版本与热加载。注册代码必须被执行，而"被执行"等价于"所属模块被导入过"，所以发现机制回答的是"谁负责导入插件模块"：显式导入（可控、可审计）、包扫描（`pkgutil.iter_modules`，顺序不确定、失败面大）、入口点（`importlib.metadata.entry_points`，第三方 pip 包接入，vLLM 的 platform plugin 用它）——默认显式，多到难维护再扫描，要让别人扩展才上入口点。路由分发与插件化骨架完全一样，区别只在 key 的空间（插件名 vs `(method, path)`）和热度，所以要把 `inspect.signature()` 压缩到启动时的"路由编译期"。全文最核心的一条原则：**初始化可以动态，热路径避免重复反射与校验；系统边界可以动态，核心算法必须显式**。代价分三类——性能、可维护性（栈里三个都叫 `wrapper` 的帧、注册表返回 `Any` 让 pyright 抓不到拼错的方法名、元类注入的属性 IDE 补全为空）、安全（任意导入、任意属性访问、`eval`）。
+**结论**：函数对象带着自己的签名，`inspect.signature` 能读出参数名、可以怎么传、注解和默认值。框架在启动时读一次，生成绑定函数存进路由表，请求来了只查表。`class` 是一条分步执行的语句：准备命名空间 → 执行类体 → 创建类对象 → 描述符的 `__set_name__` → 父类的 `__init_subclass__` → 类装饰器。登记子类就发生在其中某一步；元类能管到类创建之前，也能改变类本身的行为。
 
 **必记**：
 
-- 侵入性递增：显式注册函数 → 装饰器 / 类装饰器 → 描述符 → `__init_subclass__` → 元类；只有上一层做不到才下沉。写元类只为"在类定义时做点什么"，几乎总该换成 `__init_subclass__` 或类装饰器；元类不可替代的场景是控制类本身的行为。
-- 热路径开销（CPython 3.9 实测，数量级参考）：`obj.x` ≈ 10 ns、`getattr(obj, "x")` ≈ 23 ns（2.3×）、`hasattr` ≈ 30 ns、`inspect.signature(f)` ≈ 3700 ns（约 370×）；`importlib.import_module` 首次导入毫秒级。修法是启动时解析一次、固化成普通引用。
-- 契约要静态 + 运行时两手：`Protocol` 在开发阶段约束，`inspect` 在加载阶段确认；`hasattr` 不够，还要看 `callable` 和签名参数。`cast()` 编译期无成本、运行时无校验，只能紧跟一次真实校验之后。
-- 三种版本要分开：插件版本、核心框架版本、插件 API 版本。热加载是蓝绿发布不是 `importlib.reload()`——`reload` 只重跑模块代码，不处理已创建对象、后台线程、GPU 资源、其他模块持有的引用。
-- 插件失败要分级：`REQUIRED` 失败拒绝启动并 `raise ... from exc`，`OPTIONAL` 失败记录并降级，降级状态要进健康检查与指标；故障隔离只处理"加载失败"，运行时异常靠超时、熔断、资源限额。
-- 用户输入可以决定"选哪个名字"（在白名单里查表），不能决定"名字长什么样"（不能拿用户字串去 `import_module`、`getattr`、`eval`）。
+- 遍历 `dir(obj)` 再逐个 `getattr`，会执行 `property` 的函数体。只看结构用 `inspect.getattr_static`。
+- 注册写法从轻到重：显式函数 → 类装饰器 → `__init_subclass__` → 元类。只有要让类本身支持 `in`、遍历这类操作，才需要元类；两个没有继承关系的元类放在一起会报 `metaclass conflict`。
+- 绑定请求参数时先看 `kind`，否则 `**kwargs` 会被当成必填参数；不认识的字段要报错，不能悄悄忽略。
+- `functools.wraps` 保住函数名、文档和签名，但 traceback 里仍然显示 `wrapper`。
+- 用普通函数写的计时装饰器套在 `async def` 上，只量到创建协程对象的时间。
 
-**常见误解**："反射很慢所以不能用"——单次几十纳秒，放在启动阶段无论多大都不值得优化；问题只在它被放进每请求、每 token 的路径。另一个："`@property` 与 `nn.Parameter` 的登记都是描述符"——`property` 是数据描述符，`nn.Module` 登记参数走的是 `__setattr__` 拦截；一个在描述符层、一个在实例层。
+**常见误解**：「反射很慢，所以不能用」——放在启动时没有关系。要避免的是每个请求都重新分析签名，更要避免顺带把后端实例又创建一遍。
 
-### 14. 内存管理与优化
+### 14. 动态机制（下）——用动态机制搭插件系统
+
+**核心问题**：不改核心代码，怎么接入一个新后端？接入的代码坏了，怎么不拖垮整个服务？
+
+**结论**：核心是一张从名字到实现的表。表里存「模块:类」字符串，用到时才导入，缺一个依赖就不会让所有后端都起不来。内置实现写在名单里，外部的包在自己的 `pyproject.toml` 里登记入口点。启动时逐个导入并检查契约，通过的放进可用的表，请求只能从里面选。vLLM 的骨架相同，取舍不同：重名时覆盖并留日志，用 `VLLM_PLUGINS` 限定加载哪些插件。
+
+**必记**：
+
+- `entry_points(group=…)` 只读安装时写下的文本，`load()` 才会执行插件的代码。
+- 启动检查三件事：`api_version`、方法是否存在且为异步、参数能不能对上。它只能查形状，查不出结果对不对。流式方法是异步生成器，要用 `inspect.isasyncgenfunction` 检查。
+- 必需的插件失败，用 `raise … from exc` 拒绝启动；可选的记进降级清单，并从日志、查询接口和指标里都能看到。
+- 核心版本、插件版本、约定的版本（`api_version`）要分开，只有最后一个决定能不能一起用。
+- 进程内换实例：先启动新的，再切换，等旧实例上的请求处理完才释放。
+- 用户输入可以从表里选一个名字，不能用来拼模块名或属性名。环境里任何一个包都能登记入口点，生产环境要有允许名单。
+
+**常见误解**：「`importlib.reload()` 就是热更新」——它创建一个新类，注册表和已有实例仍指向旧类，显存和后台线程也不会处理。
+
+### 15. 内存管理与优化
 
 **核心问题**：在 AI-Infra 服务里，哪些内存由 Python 管理、哪些在原生缓冲区或设备上，哪些操作会创建副本或延长对象生命周期，内存持续增长时又该如何定位来源？
 
@@ -306,7 +323,7 @@ Table: 本文的章节安排
 
 **常见误解**："对象不可达、`gc.collect()` 也执行了，RSS 却没降，所以有泄漏"——arena 中只要还有存活对象就不归还 OS，这是分配器保留。另一个："`nvidia-smi` 显示 60 GB 但 `memory_allocated()` 只有 30 GB，另外 30 GB 漏了"——那是 caching allocator 缓存的空闲块加 CUDA context，`memory_reserved − memory_allocated` 就是它。
 
-### 15. 单元测试、问题定位与调试实践
+### 16. 单元测试、问题定位与调试实践
 
 **核心问题**：如何验证一段 AI-Infra Python 代码的行为真的符合预期，以及当异步时序、Mock、动态调用、内存增长或进程卡死出问题时，该用哪个工具从哪里下手？
 
@@ -323,7 +340,7 @@ Table: 本文的章节安排
 
 **常见误解**："覆盖率高说明测试质量高"——只跑成功路径的测试分支覆盖仍不足，异常、超时与取消、生命周期清理、插件加载失败路径才是要盯的。另一个："`except Exception: raise RuntimeError('load failed')` 只是换了个异常类型"——它丢了原始 traceback 与异常链，之后无法判断问题在网络、后端还是转换层。
 
-### 16. 项目工程化与生产交付
+### 17. 项目工程化与生产交付
 
 **核心问题**：怎么把一个 AI-Infra Python 项目变成可以复现、可以交付的东西——依赖怎么声明和锁定、环境怎么隔离、质量怎么把关、制品怎么打包、镜像怎么分层？
 
@@ -344,7 +361,7 @@ Table: 本文的章节安排
 
 ### 1. import 是运行时动作
 
-[《模块与导入系统》](/python-modules-and-the-import-system.html)建立的这一条，后面四篇（动态机制、并发、测试与调试、工程化）都用到了。`import` 查 `sys.modules`、找 finder、执行顶层代码，所以注册装饰器、算子注册、CUDA 初始化都是导入副作用，时机由导入顺序决定；`sys.path[0]` 由启动方式决定，同一文件可能以两个名字被执行两次。《Python 的动态机制及工程实践》把它变成插件系统的前提："注册代码必须被执行"等价于"所属模块被导入过"，三种发现机制回答的都是"谁负责导入"，而"写了装饰器却找不到后端"首先要查模块是否真正导入，再查重名、注册表身份与校验失败。
+[《模块与导入系统》](/python-modules-and-the-import-system.html)建立的这一条，后面讲动态机制、并发、测试与调试、工程化时都用到了。`import` 查 `sys.modules`、找 finder、执行顶层代码，所以注册装饰器、算子注册、CUDA 初始化都是导入副作用，时机由导入顺序决定；`sys.path[0]` 由启动方式决定，同一文件可能以两个名字被执行两次。[《动态机制（下）》](/python-dynamic-mechanisms-building-a-plugin-system.html)把它变成插件系统的前提：装饰器要执行，模块就得先被导入；表里改存「模块:类」字符串，才能推迟到用到时再导入。"写了装饰器却找不到后端"首先要查模块是否真正导入，再查重名、注册表身份与校验失败。
 
 《并发、异步与任务协作》在两处遇到它：`spawn` / `forkserver` 会重新导入主模块，所以多进程脚本必须写 `if __name__ == "__main__":`，否则子进程导入主模块时又创建进程池；`fork` 之后每个进程有自己的 `sys.modules`，主进程后来的注册子进程看不到。《单元测试、问题定位与调试实践》的 `monkeypatch` 必须替换"被测模块里实际使用的名字"（`service.download_model` 而不是 `loader.download_model`），因为 `from loader import download_model` 在导入时把名字绑定进了 `service` 的命名空间。《项目工程化与生产交付》的 src 布局与 editable 安装、容器里 `ENV PATH` 而不 `source activate`，都是在控制 `sys.path` 里有什么。
 
@@ -355,14 +372,14 @@ Table: 本文的章节安排
 %% 图：一个推理服务从 CI 到处理请求，四篇各自守的那道边界
 flowchart TB
     CI["<b>CI 门禁（七）</b><br/>• ruff<br/>• mypy<br/>• pytest<br/>• uv lock --check"] -- "通过才产出镜像" --> BOOT
-    BOOT["<b>启动（二、四）</b><br/>• Settings() 校验配置<br/>• 导入插件<br/>• 校验契约<br/>• 预编译路由"] -- "readiness 通过才接流量" --> IN
+    BOOT["<b>启动（二、四）</b><br/>• Settings() 校验配置<br/>• 导入插件<br/>• 校验契约<br/>• 读签名，生成绑定函数"] -- "readiness 通过才接流量" --> IN
     IN["<b>请求入口（二）</b><br/>Pydantic 校验一次"] -- "转换成内部对象" --> HOT
     HOT["<b>热路径（四、五）</b><br/>• dataclass、已绑定的方法<br/>• 不反射<br/>• 不反复转换数据表示"]
     BOOT -. "配置 / 插件错误：拒绝启动" .-> FAIL["尽早失败"]
     IN -. "非法输入：422" .-> FAIL
 ```
 
-[《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)给出原则：外部数据不可信，在系统边界用 Pydantic 校验一次，进门后用不自动校验字段类型的 `@dataclass` 传递，靠 mypy 做静态保障；`BaseSettings` 让配置错误在 `Settings()` 那一瞬间暴露，而不是加载了几十 GB 权重之后。《Python 的动态机制及工程实践》把同一条边界画在时间轴上：初始化阶段可以动态（导入、`inspect` 签名、插件校验、路由预编译），热路径避免重复反射与校验（缓存好的字典、已绑定的方法引用）；插件契约在启动阶段验证，`REQUIRED` 插件失败就拒绝启动。
+[《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)给出原则：外部数据不可信，在系统边界用 Pydantic 校验一次，进门后用不自动校验字段类型的 `@dataclass` 传递，靠 mypy 做静态保障；`BaseSettings` 让配置错误在 `Settings()` 那一瞬间暴露，而不是加载了几十 GB 权重之后。《动态机制》两篇把同一条边界画在时间轴上：读签名、导入插件、检查契约都放在启动时，请求来了只查表、调函数；必需的插件失败就拒绝启动。
 
 《内存管理与优化》从内存侧说同一件事：在明确的边界完成必要的转换（`np.array`、`.tolist()`），不在链路中反复改变数据表示；请求对象只存活在请求范围内。《项目工程化与生产交付》把边界推到进程外：`ruff check` + `mypy src/` + `pytest` + `uv lock --check` 进 CI 门禁，任何一项失败就不产出制品——Python 没有按注解强制检查类型的编译门禁，这道门是自己装的；readiness 探针让模型没加载完时流量不进来。四篇说的是一条纪律：把不确定性挡在入口，让运行期只做确定的事。
 
@@ -387,8 +404,8 @@ flowchart TB
 | 概念 | 出现的篇 | 关系 |
 |---|---|---|
 | `import` 的副作用、`sys.modules`、`sys.path` | 一、三、四、六、七 | 一给机制<br/>四靠它做注册与发现<br/>三的 `spawn` 重新导入、`fork` 各自一份<br/>六的 `monkeypatch` 目标<br/>七的 src 布局与 venv |
-| 描述符、`__getattr__`、`__setattr__` | 一、四 | 一给属性查找算法与 `nn.Module` 的实现；四把描述符放进元编程工具箱并与 `property`、`__init_subclass__`、元类排序 |
-| 装饰器 | 一、二、四、六 | 一给机制（定义时执行、`wraps`、与描述符叠放）<br/>二用 `ParamSpec` 保住签名<br/>四用它做注册并算栈追踪代价<br/>六用 `__wrapped__` 与 `inspect` 排查 |
+| 描述符、`__getattr__`、`__setattr__` | 一、四 | 一给属性查找算法与 `nn.Module` 的实现；四讲描述符的 `__set_name__` 在类创建的哪一步被调用，以及遍历属性会触发 `property` |
+| 装饰器 | 一、二、四、六 | 一给机制（定义时执行、`wraps`、与描述符叠放）<br/>二用 `ParamSpec` 保住签名<br/>四用它做注册，并说明调用栈会怎样变<br/>六用 `__wrapped__` 与 `inspect` 排查 |
 | 注解的消费者 | 二、四、七 | 二给 `@dataclass` / Pydantic 两条路线<br/>四用 `Protocol` 做插件契约、泛型注册表消除 `Any`<br/>七的 FastAPI 消费 Pydantic 做校验与 OpenAPI |
 | GIL、进程、worker | 三、五、七 | 三给三种模型与 GIL 释放时机<br/>五解释 `fork` 的拷贝为什么贵<br/>七定 worker 数与每 GPU 一进程 |
 | 边界与热路径 | 二、四、五、七 | 二校验一次内部 `@dataclass`<br/>四初始化动态热路径静态<br/>五在边界做转换<br/>七 CI 门禁与 readiness |
@@ -424,8 +441,8 @@ flowchart TB
 | 多线程能加速 CPU 计算 | 默认（带 GIL）的 CPython 构建里，同一时刻只有一个线程执行字节码；3.13 起的 free-threaded 构建是另一回事 | 线程只对阻塞 I/O 与释放了 GIL 的 C 扩展有效，纯 Python CPU 用进程 | [《并发、异步与任务协作（上）》](/python-concurrency-threads-and-processes.html) |
 | 在协程里调 `requests.get()` 没问题 | Python 不会替你把阻塞变非阻塞，事件循环整个停摆 | 用异步客户端或 `asyncio.to_thread()`；虚拟线程里这样写才是对的 | [《并发、异步与任务协作（中）》](/python-concurrency-asyncio.html) |
 | `Future.cancel()` 能停掉运行中的线程 | 只对未开始的任务有效，运行中的线程无法取消 | 线程不能取消、进程只能 kill、协程在下一个 `await` 点协作式取消 | [《并发、异步与任务协作（上）》](/python-concurrency-threads-and-processes.html)、[《并发、异步与任务协作（中）》](/python-concurrency-asyncio.html) |
-| 子类自动注册应该用元类 | 元类改变类的类型、语义隐式、让 mypy 失效 | `__init_subclass__` 或类装饰器几乎总是更好；元类只在要控制类本身的行为时用 | [《Python 的动态机制及工程实践》](/python-reflection-metaprogramming-and-plugin-architecture.html) |
-| 插件系统一上来就用入口点 | 最灵活的方式失败定位最难、导入顺序不确定 | 默认显式导入，多到难维护再包扫描，要让别人扩展才上入口点 | [《Python 的动态机制及工程实践》](/python-reflection-metaprogramming-and-plugin-architecture.html) |
+| 子类自动注册应该用元类 | 一个类只能有一个元类，会和插件作者自己的元类冲突 | `__init_subclass__` 或类装饰器通常就够；元类只在要控制类本身的行为时用 | [《动态机制（上）》](/python-dynamic-mechanisms-reflection-and-class-creation.html) |
+| 插件系统一上来就用入口点 | 代码在别的仓库里，出错最难定位，任何已安装的包都能登记 | 内置的显式列出，多到难维护再包扫描，要让别人扩展才用入口点，并配允许名单 | [《动态机制（下）》](/python-dynamic-mechanisms-building-a-plugin-system.html) |
 | RSS 不降就是泄漏 | pymalloc 的 arena 只在全部 pool 释放后才归还 OS | 先分三类：仍被引用、分配器保留、原生或设备持有 | [《内存管理与优化》](/python-memory-management-and-optimization.html) |
 | 用 `__del__` 释放 GPU 句柄 | 调用时机不可控、可能在解释器关闭时才调、对象可能复活 | 用 `with` 或 `weakref.finalize` | [《内存管理与优化》](/python-memory-management-and-optimization.html) |
 | 在库里 `logging.basicConfig()` | 它配置 root logger，篡改了应用的全局配置 | 库只 `getLogger(__name__)`，最多加 `NullHandler`；应用在入口配一次 | [《单元测试、问题定位与调试实践》](/python-unit-testing-troubleshooting-and-debugging.html) |
@@ -495,11 +512,11 @@ Table: 常见误区与正确说法
 
    </details>
 
-8. 一个路由分发函数每次请求都调 `inspect.signature(fn)`，服务 10000 请求/秒。按《Python 的动态机制及工程实践》实测（≈ 3700 ns），这一项每秒花多少 CPU？换成启动时解析一次、运行时只做一次 `getattr` 呢？
+8. 给一个 `async def infer` 套上用普通 `def` 写的计时装饰器，`infer` 内部要等 200 ms，装饰器报出的大约是多少？换成启动时调 `inspect.signature`、每个请求只查表，省掉的又是什么？
 
    <details markdown="1"><summary>答案</summary>
 
-   $$3700 \text{ ns} \times 10000 = 37 \text{ ms}$$，约占一个核的 3.7%，且构造大量临时对象让延迟不可预测；`getattr` ≈ 23 ns，同样次数只要 0.23 ms，而预绑定后连这一次也可省成局部变量读取。原则：动态机制在启动时"选择"，热路径只做直接调用。
+   接近 0：普通函数里调用 `infer()` 只创建了协程对象，函数体要等外面 `await` 时才执行。`wrapper` 也要写成 `async def`，在里面 `await`。省掉的是每个请求重新构造一批参数对象，而签名在运行期间不会变，结果每次都一样。
 
    </details>
 
@@ -525,7 +542,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   语言机制六篇：装饰器在定义时执行、模块被导入才注册——最可能是没有任何模块导入过 `backends.trt`，或它以两个名字被导入（`sys.path[0]` 差异）而注册落到另一份模块对象；《Python 的动态机制及工程实践》：插件系统必须显式回答"谁负责导入"，用显式导入列表（可容忍 `ImportError` 但不放过其他异常）或入口点，并让注册表报错时列出候选集合、启动时打印一次完整清单；《单元测试、问题定位与调试实践》：用 `inspect.getmodule()` / `getsourcefile()` 与 `sys.modules` 确认加载的是哪份代码，用 `pytest -x --pdb` 停在注册处。
+   语言机制六篇：装饰器在定义时执行、模块被导入才注册——最可能是没有任何模块导入过 `backends.trt`，或它以两个名字被导入（`sys.path[0]` 差异）而注册落到另一份模块对象；《动态机制（下）》：用一份「模块:类」名单或入口点明确由谁导入，查不到时列出可用的名字，启动时打印一次可用与降级的清单；《单元测试、问题定位与调试实践》：用 `inspect.getmodule()` / `getsourcefile()` 与 `sys.modules` 确认加载的是哪份代码，用 `pytest -x --pdb` 停在注册处。
 
    </details>
 
@@ -533,7 +550,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   类型系统三篇：边界校验一次、内部避免重复校验——`RequestContext` 用 `@dataclass`，每 token 跑 Pydantic 校验是常见性能事故；《内存管理与优化》：实例数量极大、结构稳定、生命周期短的对象用 `@dataclass(slots=True)`，省掉每实例的 `__dict__`，收益取决于对象数量；《Python 的动态机制及工程实践》：热路径避免重复反射与校验，`__slots__` 同时省内存与属性访问时间，缓存绑定方法把每次属性查找降成局部变量读取。
+   类型系统三篇：边界校验一次、内部避免重复校验——`RequestContext` 用 `@dataclass`，每 token 跑 Pydantic 校验是常见性能事故；《内存管理与优化》：实例数量极大、结构稳定、生命周期短的对象用 `@dataclass(slots=True)`，省掉每实例的 `__dict__`，收益取决于对象数量；《动态机制（上）》：反射和校验放在启动时或入口处做一次，热路径上只做普通的函数调用。
 
    </details>
 
@@ -577,9 +594,9 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 注册表：名字 → 实现，值是类或工厂，重名抛异常而不静默覆盖；(2) 发现：注册要被执行等于模块被导入，内置后端显式导入、第三方走 `entry_points`，不一上来就用最灵活的；(3) 契约：`Protocol` 静态约束 + 加载期 `inspect` 校验签名，注册表泛型化消除 `Any`；(4) 边界：身份、接口、配置、生命周期、能力声明；插件 API 版本与插件版本分开；(5) 失败分级 `REQUIRED` / `OPTIONAL`，`raise ... from exc`，降级状态进健康检查；(6) 启动时"选择"、热路径直接调用，`inspect.signature` 只在启动期；(7) 用户输入只能选白名单里的名字。
-   **追问方向**：元类、`__init_subclass__`、类装饰器选哪个；热加载为什么不是 `importlib.reload()`；可选依赖用 `find_spec` 探测而不 `try: import`。
-   **好答案与一般答案的区别**：一般答案说"写个装饰器往 dict 里注册"；好答案说出"谁负责导入"这个前提、契约的两手、以及启动期与运行期的边界。
+   **答案要点**：(1) 注册表：名字 → 「模块:类」字符串，用到时才导入，缺一个依赖不影响别的后端；重名报错，不静默覆盖；(2) 发现：内置后端写在名单里，第三方走 `entry_points`，不一上来就用最灵活的；(3) 契约：用 `Protocol` 写清楚，加载后再用 `inspect` 检查方法、是否异步、参数，声明的能力要与实现一致；(4) 版本：约定的版本 `api_version` 与插件版本、核心版本分开；(5) 失败分必需与可选，必需的 `raise ... from exc` 拒绝启动，可选的进降级清单和指标；(6) 反射只在启动时用，请求时直接调用；(7) 用户输入只能从可用的表里选名字，入口点配允许名单。
+   **追问方向**：元类、`__init_subclass__`、类装饰器选哪个；热加载为什么不是 `importlib.reload()`；为什么 vLLM 的模型表存字符串，插件函数又为什么会执行多次。
+   **好答案与一般答案的区别**：一般答案说"写个装饰器往 dict 里注册"；好答案说出什么时候导入、契约为什么要在启动时再查一遍、坏插件怎么不影响别的后端。
 
    </details>
 
@@ -655,6 +672,6 @@ Table: 掌握程度的判据
 
 回到总纲：[《Python 在 AI-Infra：从语言机制到生产交付》](/python-for-ai-infra.html)。
 
-[^q0]: 七个：一段代码从加载到释放运行时做了什么（`import` 的三层查找、属性查找算法、`__call__` 与 hooks、生成器与 `with`）；类型信息从哪来被谁消费怎么落成契约（`__annotations__`、`@dataclass` 的 `exec` 与 Pydantic 的元类、边界校验一次）；瓶颈在哪、任务怎么协作、过载怎么稳（GIL、三种模型、背压 / 超时 / 取消 / 批处理）；运行时怎么观察与改造程序结构并做成插件系统而不失控（反射 / 元编程 / 动态加载、注册 → 发现 → 契约 → 边界、启动时选择热路径静态）；哪些内存归 Python、哪些操作复制或延长生命周期、增长怎么定位（引用计数 + 分代 GC + pymalloc、视图与副本、三类增长）；怎么验证行为符合预期、出问题用哪个工具（pytest / Mock / pytest-asyncio、按症状选工具的决策树）；怎么可复现地交付（抽象依赖与锁文件、torch 交给基础镜像、CUDA 三层、镜像分层、CI 门禁）。详见[第二章](#二逐篇回顾)。
+[^q0]: 七个：一段代码从加载到释放运行时做了什么（`import` 的三层查找、属性查找算法、`__call__` 与 hooks、生成器与 `with`）；类型信息从哪来被谁消费怎么落成契约（`__annotations__`、`@dataclass` 的 `exec` 与 Pydantic 的元类、边界校验一次）；瓶颈在哪、任务怎么协作、过载怎么稳（GIL、三种模型、背压 / 超时 / 取消 / 批处理）；运行时怎么观察与改造程序结构并做成插件系统而不失控（反射、类创建时的钩子、注册表 → 发现 → 契约 → 失败分级 → 版本 → 信任边界、只在启动时做选择）；哪些内存归 Python、哪些操作复制或延长生命周期、增长怎么定位（引用计数 + 分代 GC + pymalloc、视图与副本、三类增长）；怎么验证行为符合预期、出问题用哪个工具（pytest / Mock / pytest-asyncio、按症状选工具的决策树）；怎么可复现地交付（抽象依赖与锁文件、torch 交给基础镜像、CUDA 三层、镜像分层、CI 门禁）。详见[第二章](#二逐篇回顾)。
 [^q1]: 属性查找顺序（数据描述符 → 实例字典 → 非数据描述符 → `__getattr__`）；`sys.path[0]` 由启动方式决定、同一文件两个名字执行两次；`@dataclass` 不校验字段值，Pydantic 构建 Schema 并由校验器执行，性能须看数据与配置；线程池默认 $$\min(32, \text{cpu} + 4)$$、OS 线程约 8 MB、协程几 KB；`fork` 只复制调用线程、3.14 起 Linux 默认 `forkserver`、`/dev/shm` 默认 64 MB；队列默认无界、`asyncio.Lock` 不可重入、`CancelledError` 是 `BaseException`；签名分析等昂贵反射应在目标环境测量，并尽量缓存在启动阶段；GC 阈值 `(700, 10, 10)`（CPython 3.12 及之前）、pymalloc ≤ 512 字节、arena 1 MiB / pool 16 KiB（3.10+ 64 位）、小整数 −5 到 256；`memory_reserved` ≥ `memory_allocated`；`pip install torch` 2 GB+、镜像 8–12 GB 里 torch 占 5–7 GB、4 × 14 GB = 56 GB；`--index-url` 不用 `--extra-index-url`；CI 用 `uv sync --locked`（`--frozen` 跳过一致性检查）、tag 不能 `latest`。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
 [^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 7 道面试题（每题说出一半以上要点）；D 组的表给出"读过 / 掌握 / 能教人"三级的表现。详见[第五章](#五通关自测)。

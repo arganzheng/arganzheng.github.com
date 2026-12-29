@@ -160,7 +160,7 @@ Runner = type("Runner", (object,), {"run": lambda self, batch: batch})
 1. **类的 `__dict__` 里存的方法就是普通函数对象**（[第三章「方法绑定」一节](#4-方法绑定classmethodstaticmethodproperty描述符的四种形态)解释它如何变成"方法"）。
 2. **类由 `type` 创建**，所以替换 `type` 为自定义元类就能干预类的创建——`nn.Module` 没有用元类，但许多 ORM、配置框架和 `abc.ABC` 用了。
 
-元类的用法在[《Python 的动态机制及工程实践》](/python-reflection-metaprogramming-and-plugin-architecture.html)展开，这里只需知道它是 `class` 语句的第 2 步。
+元类的用法在[《动态机制（上）》的「类创建时的钩子」一章](/python-dynamic-mechanisms-reflection-and-class-creation.html#三类创建时的钩子)展开，这里只需知道它是 `class` 语句的第 2 步。
 
 > [!NOTE] 与 Java 对照：类对象、函数对象与实例
 > Java 的 `Runner.class` 得到 `Class<Runner>`，`new Runner(...)` 创建实例；Python 的 `Runner` 本身就是可调用的类对象，默认由 `type` 创建。两边都有类的运行时信息，但 Python 的类体是会执行的代码：里面的赋值、`def` 和装饰器会在执行类定义时产生对象，而不是每次创建实例时重做。`def` 产生的函数对象放在类的 `__dict__` 里，可以直接取出、替换；Java 类的方法也有字节码，但不是这种可直接取出、替换的函数对象。
