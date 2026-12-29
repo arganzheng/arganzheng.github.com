@@ -1136,13 +1136,19 @@ Table: 主要的扩展点和替换方式
 
 ### 1. 代码仓的目录组织
 
-![vLLM v0.35.0 代码仓的目录树：vllm/ 下的主要目录、csrc、rust 和构建文件，各放什么，属于 Frontend、Engine、Worker 哪一层](/img/in-post/vllm-architecture-overview-dev-tree.svg)
+![vLLM v0.35.0 代码仓的目录树：主要目录各放什么，对应第四章的哪个模块，属于 Frontend、Engine、Worker 哪一层](/img/in-post/vllm-architecture-overview-dev-tree.svg)
 
 **说明**：
 
 **1、仓库顶层按语言和用途分**。`vllm/` 是 Python 包，`csrc/` 是 CUDA / C++ kernel，`rust/` 是实验性的 Rust 前端。其余的管构建、测试和文档。
 
-**2、`vllm/` 下面按功能分，层和进程不出现在目录名里**。`v1/` 是引擎的主体，但 Frontend 和 Worker 的代码也有一部分在 `v1/` 外面，例如 `entrypoints/` 和 `model_executor/`。
+**2、`vllm/` 下面按功能分，层和进程不出现在目录名里**。`v1/` 是引擎的主体，但 Frontend 和 Worker 的代码也有一部分在 `v1/` 外面，例如 `entrypoints/` 和 `model_executor/`。`engine/` 和 `executor/` 在图里各连到两行，因为一个目录里有两层的代码，下一节细讲。
+
+> [!NOTE] 目录名 v1 是什么意思
+>
+> - **v1 是这一代引擎的代号，不是版本号**。vLLM 的发布版本是 v0.35.0，两个数字没有关系。
+> - **目录名是重写引擎时留下的**。当时新引擎放在 `vllm/v1/`，和旧引擎 V0 并存；V0 在 v0.11.0 删掉以后，目录名没有改。
+> - **类名里的 V1、V2 要分开看**。`KVConnectorBase_V1` 的 V1 指的就是 V1 引擎；`RayExecutorV2`、Model Runner V2 只是这个组件自己的第二版，并没有「V2 引擎」。
 
 **3、变化最多的部分单独放**。每个模型一般一个文件或一个目录，每种 Attention Backend 一般一个文件，每种硬件一个 `platforms/*.py`。加一个新的，主要是加文件，调度和 KV 管理的代码不用跟着改。这就是理念五的「核心稳定，变化留在接口后面」。
 
@@ -1161,10 +1167,26 @@ Table: 主要的扩展点和替换方式
 **2、有三个目录跨两列，要看到文件或类才能确定**。它们管的都是两边之间的通信，所以一头在这个进程，一头在那个进程：
 
 - **`v1/engine/`**：`async_llm.py` 等在 API Server，`core.py` 在 EngineCore。两边之间的消息 `EngineCoreRequest` 也定义在这里。
-- **`v1/executor/`**：`multiproc_executor.py` 一个文件里有两个类。`MultiprocExecutor` 在 EngineCore，负责发；`WorkerProc` 在 Worker，负责收。
+- **`v1/executor/`**：`multiproc_executor.py` 一个文件里有两个类。`MultiprocExecutor` 跑在 EngineCore 进程里，负责发出每一步；`WorkerProc` 跑在 Worker 进程里，负责收。
 - **`distributed/`**：MessageQueue 和 KVConnector 都是两个进程各用一半。
 
-**3、控制面和数据面没有对应的目录名**。这条分界体现在两处：消息的定义，即 `v1/core/sched/output.py` 里的 `SchedulerOutput`；还有依赖的方向，下一节讲。
+**3、`WorkerProc` 和 `Worker` 是两个类，一个包着另一个**。「Worker」这个词在文中指四样东西，看源码时要分清：
+
+| 名字 | 是什么 | 代码在哪 |
+|---|---|---|
+| Worker 层 | 三层架构里的一层 | 多个目录，见上图 |
+| Worker 进程 | 操作系统的进程，一张卡一个 | – |
+| `WorkerProc` | 这个进程的外壳：收调用、跑主循环、交回结果 | `v1/executor/multiproc_executor.py` |
+| `Worker` | 外壳里面的对象：管一张卡，建 ModelRunner，执行一步 | `v1/worker/gpu_worker.py` |
+
+Table: 「Worker」指的四样东西
+
+![Worker 进程里 WorkerProc 包着 Worker，Worker 包着 ModelRunner；单卡时 Worker 直接在 EngineCore 进程里，没有 WorkerProc](/img/in-post/vllm-architecture-overview-worker-nest.svg)
+
+- **`WorkerProc` 放在 `executor/` 而不是 `worker/`**，因为它和 `MultiprocExecutor` 是一对，管的是两个进程怎样收发，不管怎样计算。
+- **单卡时没有 `WorkerProc`**。`UniProcExecutor` 不另起进程，直接调用 `Worker`。`Worker` 里的代码两种情况都一样。
+
+**4、控制面和数据面没有对应的目录名**。这条分界体现在两处：消息的定义，即 `v1/core/sched/output.py` 里的 `SchedulerOutput`；还有依赖的方向，下一节讲。
 
 [第五章](#4-插件化在扩展点上换实现)讲的扩展点也各有自己的目录，下表的路径都在 `vllm/` 下面：
 
