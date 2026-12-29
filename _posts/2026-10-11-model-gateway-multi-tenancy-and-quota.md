@@ -115,7 +115,7 @@ Table: 模型网关需要什么、原生路径缺什么
 **说明**：
 
 - ① 客户端发 `POST /v1/chat/completions`，请求体里有 `"model": "llama-70b"` 与 `"stream": true`。请求先到认证层：由 API key 或 JWT 得到租户身份，剥掉客户端自带的 `x-llm-d-*` 头，注入 `x-llm-d-inference-fairness-id` 与 `x-llm-d-inference-objective`，按租户 × 模型预扣 TPM、RPM、并发（第五、六章的设计部分）。余量不够就在这里返回 429。
-- ② 到 Gateway API 网关（Istio、agentgateway、Envoy AI Gateway、GKE Gateway 等实现）：模型名由 body-based router 从请求体提到 header，`HTTPRoute` 按它匹配，`backendRefs` 指向 InferencePool（`inference.networking.k8s.io/v1`），也可以按 weight 分到两个 InferencePool。
+- ② 到 Gateway API 网关（Istio、agentgateway、[Agent Router](https://github.com/theagentrouter/agent-router)、GKE Gateway 等实现；Agent Router 是 Envoy AI Gateway 现在的名字，v1.3.0）：模型名由 body-based router 从请求体提到 header，`HTTPRoute` 按它匹配，`backendRefs` 指向 InferencePool（`inference.networking.k8s.io/v1`），也可以按 weight 分到两个 InferencePool。
 - ③④ Envoy 经 `ext_proc` 把请求头与请求体发给 EPP（llm-d-router）。EPP 解析 OpenAI 请求体、按 `InferenceModelRewrite` 改写模型名、查 `InferenceObjective` 得到优先级，经 flow control 排队或拒绝，再走调度 profile 的 filter → scorer → picker，把选中的 Pod 写进 `x-gateway-destination-endpoint` 返回。EPP 不转发流量。
 - ⑤ Envoy 把请求原样（或改写了 `model` 字段后）转发给选中的 Pod。图里 r1 的 KV 已到 0.95 被淘汰，选中的是 r3。
 - ⑥⑦ 流式响应经 Envoy 返回，EPP 在响应处理路径上从 `usage` 读 `prompt_tokens` 与 `completion_tokens`；认证层按 `usage` 结算，退还多扣的。
@@ -123,7 +123,7 @@ Table: 模型网关需要什么、原生路径缺什么
 
 三层各管一件事：
 
-1. **认证层管"你是谁、还能用多少"**，是本篇的设计讨论部分，因为开源栈里没有一个组件把它做完整。
+1. **认证层管"你是谁、还能用多少"**，是本篇的设计讨论部分：GIE 和 llm-d 不包含这一层，要自己写，或在前面接一个 AI 网关，例如 LiteLLM（API key、TPM 预扣、预算、用量落库）或 Agent Router（按响应里的 token 数限流）。
 2. **Gateway API 管"哪个模型、哪个版本"**，用标准的 `HTTPRoute` 匹配和权重。
 3. **EPP 管"哪个副本、现在还是等一会"**，这是 LLM 特有的部分，也是本篇源码阅读的主体。
 
@@ -156,7 +156,7 @@ Table: 一个请求走一遍网关，沿途留下的东西
 
 **2、"选哪个副本"只活一个请求，而且不可撤销。**KV cache 在副本本地，把请求迁到另一个副本的代价与重新 prefill 相当。所以路由质量没有重试这条后路，全靠选的那一刻手上有什么信息——这就是为什么值得每 50 毫秒去抓一遍每个副本的指标，也是为什么值得额外维护一份前缀索引。
 
-**3、"按 token 计费"在实现上是三个不同寿命的数拼起来的。**到达时估出来的（跑 tokenizer，有 CPU 成本）、结束时从 `usage` 数出来的、客户端中途断开时只能认的近似值。再加上令牌桶在内存里、进程一重启配额就回满——要做到精确到分的账单，得把这几个数落到一个比进程活得长的地方，而开源栈里没有这个组件。[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的"租户账单以网关侧为准、引擎侧只做对账"就是从这里来的。
+**3、"按 token 计费"在实现上是三个不同寿命的数拼起来的。**到达时估出来的（跑 tokenizer，有 CPU 成本）、结束时从 `usage` 数出来的、客户端中途断开时只能认的近似值。再加上令牌桶在内存里、进程一重启配额就回满——要做到精确到分的账单，得把这几个数落到一个比进程活得长的地方，GIE 和 llm-d 都不提供；LiteLLM 会把每次请求的用量写进数据库，可以接在前面做这件事。[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的"租户账单以网关侧为准、引擎侧只做对账"就是从这里来的。
 
 **4、精确前缀索引是表里唯一一个"每副本各算一份、却能收敛到同一答案"的状态。**所以它是 HA 安全的，而近似索引不是。这给了一条可以推广的判据：**一个进程档的状态能不能多副本，看它是"自己记的账"还是"订阅同一个事实流"**——前者各副本会分叉，后者会收敛。
 
@@ -359,7 +359,7 @@ sequenceDiagram
 
 GIE 的 conformance 只有 `Gateway` 一个 profile（`conformance/conformance.go` 注释："Future profiles will cover EPP and ModelServer layers"），测的是网关是否正确地：接受 `InferencePool` 作为后端并写 status、按 EPP 返回的 endpoint 转发（`gateway_following_epp_routing`）、按权重在两个池之间分流（`gateway_weighted_two_pools`：70 / 30）、回传 served endpoint、处理 `FailOpen`、拒绝无效引用、支持 `appProtocol` 与 DP 多端口。`conformance/reports/` 里 v1.5.0 有 istio 与 nginx-gateway-fabric 的报告。
 
-v1.6.1 的 `site-src/implementations/gateways.md` 列出的 conformant 实现是 **Istio、Agentgateway、NGINX Gateway Fabric**。llm-d v0.9.0 的 `docs/infrastructure/gateway/README.md` 给出安装指引的是 **GKE Gateway、Istio、Agentgateway、Envoy AI Gateway** 四家，`guides/optimized-baseline` 的 `GATEWAY_CLASS` 选项是 `epponly | gke | agentgateway | istio`。选型上这些实现的差别在于 ext_proc 之外的东西：是否已有服务网格、是否需要 AI 网关的上游（第三方模型 API）代理、是否用云厂商的 LB。对本篇讨论的 EPP 路由语义来说它们是等价的——协议就是为了这个而定的。
+v1.6.1 的 `site-src/implementations/gateways.md` 列出的 conformant 实现是 **Istio、Agentgateway、NGINX Gateway Fabric**。llm-d v0.9.0 的 `docs/infrastructure/gateway/README.md` 给出安装指引的是 **GKE Gateway、Istio、Agentgateway、Envoy AI Gateway（现名 Agent Router）** 四家，`guides/optimized-baseline` 的 `GATEWAY_CLASS` 选项是 `epponly | gke | agentgateway | istio`。选型上这些实现的差别在于 ext_proc 之外的东西：是否已有服务网格、是否需要 AI 网关的上游（第三方模型 API）代理、是否用云厂商的 LB。对本篇讨论的 EPP 路由语义来说它们是等价的——协议就是为了这个而定的。
 
 llm-d 还提供一个 **Standalone 模式**（`docs/architecture/core/router/proxy.md`）：Envoy 作为 sidecar 与 EPP 跑在同一个 Pod 里，ext_proc 走 localhost，不需要 `Gateway` / `HTTPRoute` 与网关控制器。适合批处理、RL rollout、还在用 Ingress 的集群；生产多租户场景仍应走 Gateway 模式，因为灰度、TLS、多集群都依赖 Gateway API 的对象。
 
@@ -1096,7 +1096,7 @@ Table: 两个租户共用副本的决策规则表
 | 同一前缀去同一副本 | 亲和只有 ClientIP | `approx-prefix-cache-producer`（EPP 记账）或 `precise-prefix-cache-producer`（引擎 KV 事件） | 近似方案会猜错<br/>精确方案要每 Pod 一条 ZMQ 订阅、EPP 内全局索引、与引擎一致的分词、与引擎匹配的 block size<br/>EPP 多副本时近似索引分裂 |
 | 不把请求送到过载副本 | 健康检查只知道活着 | `utilization-filter`、`queue-scorer`、`kv-cache-utilization-scorer`；flow control 的饱和检测 | 依赖 50 ms 一次的指标抓取，有滞后（`utilization-detector` 的问题）；阈值需要按模型与硬件调 |
 | 多租户下高优先级先服务、同级公平 | 没有请求排队的概念 | `InferenceObjective.spec.priority` + flow control 的 band / fairness / ordering | 排队在 EPP 内存里<br/>无按权重的公平<br/>状态每副本独立<br/>打开后改变饱和时的行为，要重新调 TTL 与 band 上限 |
-| 按 token 而不是请求限流与计费 | 限流按请求 / 字节 | 外层认证层的 TPM 令牌桶 + 预扣 / 结算；网关强制 `stream_options.include_usage` | 预扣值不准导致配额抖动<br/>断开时的计数是近似的<br/>需要一个开源栈里没有的组件 |
+| 按 token 而不是请求限流与计费 | 限流按请求 / 字节 | 外层认证层的 TPM 令牌桶 + 预扣 / 结算；网关强制 `stream_options.include_usage` | 预扣值不准导致配额抖动<br/>断开时的计数是近似的<br/>GIE 和 llm-d 不提供，要另接 LiteLLM、Agent Router 一类 AI 网关或自己写 |
 | 同一模型名多版本灰度 | 权重分流不感知会话与缓存 | 池间 `HTTPRoute` 权重 / header 定向；池内 `InferenceModelRewrite` | 池间灰度打散前缀缓存；池内灰度要求同一引擎能服务两个版本（LoRA 成立，量化版本不成立） |
 | 按 adapter 选副本 | — | IPP 的 adapter → 基础模型映射 + `lora-affinity-scorer` | 算法偏向 vLLM 的实现；`--max-loras` 与换入代价要与前缀亲和权衡 |
 | 跨集群容量共享 | MCS alpha 且不知 GPU | `InferencePoolImport`（alpha、status-only、Draft 提案）；`multicluster-*` 插件 | 尚无稳定 API 与参考实现；生产仍靠上层 LB |
