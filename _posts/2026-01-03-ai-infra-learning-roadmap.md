@@ -619,7 +619,7 @@ Table: 主线技术与同位替代品
 
 Table: Infra 地图已有文章的系列：位置、篇数与时长
 
-{% assign infra_map = site.data.series_index.roadmaps | where: "key", "ai-infra" | first %}{% assign infra_main_hours = infra_map.hours | minus: site.data.series['ml-compilers'].hours | round %}时长按每分钟 450 字估算通读一遍的量（含代码，由构建时统计各篇字数得出），表里的系列去掉选修合计约 {{ infra_main_hours }} 小时，加选修约 {{ infra_map.hours | round }} 小时，不含前置知识的两个系列。篇数与时长只计正文；每个系列末尾另有一篇「系列总结与通关自测」（逐篇回顾 + 判断计算 / 跨篇综合 / 面试题三段自测），读完正文再做。这是给贡献者的深度；只想建立系统视角的读者，每个总纲都有一节「第一遍怎么读」，挑出必读的篇与章。
+{% assign infra_map = site.data.series_index.roadmaps | where: "key", "ai-infra" | first %}{% assign infra_main_hours = infra_map.hours | minus: site.data.series['ml-compilers'].hours | round %}时长按每分钟 450 字估算通读一遍的量（含代码，由构建时统计各篇字数得出），表里的系列去掉选修合计约 {{ infra_main_hours }} 小时，加选修约 {{ infra_map.hours | round }} 小时，不含前置知识的两个系列。篇数与时长只计正文；每个系列末尾另有一篇「系列总结与通关自测」（逐篇回顾 + 判断计算 / 跨篇综合 / 面试题三段自测），读完正文再做。这是给贡献者的深度；只想建立系统视角的读者，先读各系列的总纲，再按「按目标选择路径」挑篇。
 
 ### 配套代码
 
@@ -641,7 +641,7 @@ Table: 配套代码按系列的目录与依赖
 
 03、05、06、08、11、13–16、18、19 以源码走读和公开案例为主，04 的 CUDA 主线实验也还没有收录，示例直接给出命令与输出，暂无单独目录（05 的全部 IR 由文中给出的 `triton-opt` / `mlir-opt` / `llc` 命令在本地复现）。
 
-**哪些需要硬件，哪些不需要**：01、02、03、12、两个前置系列与两本账本（09 与 10 的《负载画像》）在笔记本上就能跑——Python、C++ 编译器、CPU 版 PyTorch 足够，03 的 Dispatcher 与 Autograd 走读也可以在 CPU 上打断点单步跟。04 GPU Kernel 与 06 通信必须有 NVIDIA 卡（Mac 的 MPS 不能跑 CUDA，FlashAttention、NCCL 也没有 Mac 实现），按小时租一张卡足以完成 04 的全部实验；07 大规模训练与 09 的 verl 实验要多卡，文中给的是源码走读与可以对照日志验算的账本。08 vLLM 在 CPU 上能装能跑（`VLLM_TARGET_DEVICE=cpu`），足够走读调度与 KV 管理的代码路径，但性能数字要在卡上看。没有卡不妨碍读完这张地图——所有"千卡""H100"的数字都是算出来的，读者可以用同一套公式验算。选修 05 特意全程不用 GPU：Homebrew 的 LLVM（`mlir-opt` / `opt` / `llc`）与 macOS 上从源码构建的 Triton 编译器（`triton-opt`、lit 测试、从 Python 编到 PTX 与 AMD ISA）足够跑出文中每一份 IR，只有最后把 cubin 跑起来那一步需要卡。
+**哪些需要硬件，哪些不需要**：01、02、03、12、17、两个前置系列与两本账本（09 与 10 的《负载画像》）在笔记本上就能跑——Python、C++ 编译器、CPU 版 PyTorch 足够，03 的 Dispatcher 与 Autograd 走读也可以在 CPU 上打断点单步跟。04 GPU Kernel 与 06 通信必须有 NVIDIA 卡（Mac 的 MPS 不能跑 CUDA，FlashAttention、NCCL 也没有 Mac 实现），按小时租一张卡足以完成 04 的全部实验；07 大规模训练与 09 的 verl 实验要多卡，文中给的是源码走读与可以对照日志验算的账本。08 vLLM 在 CPU 上能装能跑（`VLLM_TARGET_DEVICE=cpu`），足够走读调度与 KV 管理的代码路径，但性能数字要在卡上看。没有卡不妨碍读完这张地图——所有"千卡""H100"的数字都是算出来的，读者可以用同一套公式验算。选修 05 特意全程不用 GPU：Homebrew 的 LLVM（`mlir-opt` / `opt` / `llc`）与 macOS 上从源码构建的 Triton 编译器（`triton-opt`、lit 测试、从 Python 编到 PTX 与 AMD ISA）足够跑出文中每一份 IR，只有最后把 cubin 跑起来那一步需要卡。
 
 
 

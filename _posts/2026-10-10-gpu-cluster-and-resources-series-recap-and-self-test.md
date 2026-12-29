@@ -28,7 +28,7 @@ date: 2026-10-10 20:00:00
 
 ## 一、总览：系列回答的问题与主线
 
-系列的一句话主张是：**集群的每一个设计决定都是被引擎的某个需求推出来的，而每个决定都有代价**。每篇同一个骨架——引擎的需求 → K8s 的空缺 → 平台的机制 → 代价与边界；Kubernetes 的四个假设被 AI 负载逐条违背，每违背一条就多出一组扩展：
+系列的一句话主张是：**集群的每一个设计决定都是被引擎的某个需求推出来的，而每个决定都有代价**。每篇同一个骨架——引擎的需求 → K8s 的空缺 → 平台的机制 → 代价与边界；Kubernetes 的假设被 AI 负载逐条违背，每违背一条就多出一组扩展。下表前三条来自《引擎的需求清单与平台的整体架构》（那一篇的第四条讲扩缩容，由《模型服务》系列处理），最后一条来自《集群可靠性》：
 
 | Kubernetes 的假设 | AI 负载的现实 | 于是有了 |
 |---|---|---|
@@ -37,7 +37,7 @@ date: 2026-10-10 20:00:00
 | 一张 overlay 网卡 | NCCL 需要直接打开 RDMA 设备 | Multus、RDMA device plugin、GPUDirect RDMA |
 | 节点心跳正常，节点就可用 | 一张卡出错，节点仍是 `Ready`；整个训练任务却要重来 | 按 Xid 等信号自动隔离、迁走、修复、复验 |
 
-Table: Kubernetes 的四个假设、AI 负载怎样违背，以及因此多出的扩展
+Table: 本系列处理的四个假设、AI 负载怎样违背，以及因此多出的扩展
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
@@ -77,7 +77,7 @@ flowchart TB
 **说明**：
 
 - **箭头是前置依赖，不是阅读顺序。**箭头尾端那篇的结论，被箭头头端那篇当作前提。
-- **02 到 06 都以《容器里的 GPU》为前提。**切分、调度、RDMA 互不为前提；调度对存储有一条数值依赖：被抢占前的 grace period 要覆盖一次 checkpoint 写入，这个时间在《存储与 checkpoint I/O》里算。
+- **03 到 06 都以《容器里的 GPU》为前提。**切分、调度、RDMA 互不为前提；调度对存储有一条数值依赖：被抢占前的 grace period 要覆盖一次 checkpoint 写入，这个时间在《存储与 checkpoint I/O》里算。
 - **《集群可靠性》用到前面四篇。**隔离靠调度换节点，恢复靠 checkpoint，验收要测 GPU 和多机通信，所以排在最后。
 
 ### 1. 本文的章节安排
@@ -152,7 +152,7 @@ Table: 本文的章节安排
 
 - 训练 15 条需求原生完全满足 1 条（任务结束整体释放）；推理 15 条满足 2 条（整卡时显存独占、readinessProbe）。
 - 80 GB 卡按 0.92 预留 73.6 GB：7B bf16 权重 14 GB → KV 约 60 GB；30B 权重 60 GB → KV 约 14 GB。
-- 扩容一个 70B 副本 5–10 分钟（《Serving 平台》的例子取 8 分钟）：调度 + 拉镜像（10 GB 级）+ 加载权重（140 GB）+ 初始化 + 预热。
+- 扩容一个 70B 副本 5–10 分钟：调度 + 拉镜像（10 GB 级）+ 加载权重（140 GB）+ 初始化 + 预热。
 - 三对矛盾：独占 vs 共享、拓扑 vs 弹性、批处理 vs 长驻；三个共同点：多 Pod 一个单位、GPU 要有属性、成本落到 GPU 时间。
 - 每叠一层的代价：版本契约的层数、对象模型翻倍（一个 `TrainJob` 背后是 JobSet、Job、Pod）、信号延迟叠加。
 
@@ -258,7 +258,7 @@ Table: 本文的章节安排
 
 - `torchrun` 等不齐进程就超时 → [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的 gang；
 - NCCL 要直接打开 `/dev/infiniband` 并注册显存 → [《RDMA 进容器》](/rdma-networking-in-containers.html)的 Multus 与 RDMA device plugin；
-- 一个 7B 服务只用整卡的三分之一 → [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)的切分；
+- 一个 7B 服务只用整卡约四分之一的显存 → [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)的切分；
 - 每半小时写一次几百 GB → [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)按突发写带宽选存储；
 - 一张坏卡会让所有进程停下 → [《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html)的自动隔离与复验。
 
@@ -405,7 +405,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   ② 要立即隔离，GPU 已经从总线上消失。④ 要隔离检查，错误跟着卡走，不跟着程序走。① 不用，问题跟着程序走，查代码。③ 不用马上隔离，等任务结束后重置 GPU，让行重映射生效。
+   ② 要立即隔离，GPU 已经从总线上消失。④ 要隔离检查，错误跟着卡走，不跟着程序走。① 不用，问题跟着程序走，查代码。③ 先 cordon，但不驱逐任务，等它结束后重置 GPU，让行重映射生效。
 
    </details>
 
@@ -427,7 +427,7 @@ Table: 常见误区与正确说法
 
    </details>
 
-2. 一个 512 卡任务因为 `gpu-17` 的硬件故障失败，自动重启后又分到 `gpu-17`，再次失败。要用哪几篇的机制，才能让它一次恢复？
+2. 一个 512 卡任务因为 `gpu-17` 的硬件故障失败，自动重启时没有重建 Pod，进程在 `gpu-17` 上原地重启，再次失败。要用哪几篇的机制，才能让它一次恢复？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -435,11 +435,11 @@ Table: 常见误区与正确说法
 
    </details>
 
-3. Kueue 开了 `reclaimWithinCohort: Any`，训练任务每 30 分钟同步 `dcp.save` 一次、64 卡 8 节点、状态 1 TB、存储聚合写 16.7 GB/s。`terminationGracePeriodSeconds` 至少多少？改成 `dcp.async_save` 后呢？看板上怎么看它有没有生效？
+3. Kueue 开了 `reclaimWithinCohort: Any`，训练任务每 30 分钟同步 `dcp.save` 一次、64 卡 8 节点、状态 1 TB、存储聚合写 16.7 GB/s。`terminationGracePeriodSeconds` 至少多少？改成 `dcp.async_save` 后呢？
 
    <details markdown="1"><summary>答案</summary>
 
-   《AI 任务调度》：grace period 要覆盖一次 checkpoint 写入 + 余量，否则被抢占的损失翻倍；[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)：同步写 1 TB / 16.7 GB/s = 60 s，所以至少 60 s 加余量；异步只需等 D2H stage（每 rank 15.6 GB，秒级）就能退出，但 host 内存里的副本随节点一起消失——异步保护的是训练不停顿，不是抢占时的最新一份，grace period 仍要留到 upload 完成或接受回到上一份；《可观测、成本与 FinOps》：checkpoint 竖条宽度 × 频率 > 5% 时间就该改异步，`kueue_admission_wait_time_seconds` × 卡数是排队成本。
+   《AI 任务调度》：grace period 要覆盖一次 checkpoint 写入 + 余量，否则被抢占的损失翻倍；[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)：同步写 1 TB / 16.7 GB/s = 60 s，所以至少 60 s 加余量；异步只需等 D2H stage（每 rank 15.6 GB，秒级）就能退出，但 host 内存里的副本随节点一起消失——异步保护的是训练不停顿，不是抢占时的最新一份，grace period 仍要留到 upload 完成或接受回到上一份。
 
    </details>
 

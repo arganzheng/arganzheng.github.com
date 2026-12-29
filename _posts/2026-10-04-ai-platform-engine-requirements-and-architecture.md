@@ -20,7 +20,7 @@ date: 2026-10-04
 
 每一道缝后面都有一个组件，每个组件的存在都是因为引擎提出了某个原生 Kubernetes 没打算满足的要求。
 
-所以在装任何组件之前，先把这些要求列出来。训练框架要什么？推理引擎要什么？两者要的东西哪些一致、哪些冲突？原生 Kubernetes 能满足哪些、满足不了哪些？满足不了的那些，分别由哪个组件、在哪一层去填？这一篇不装任何东西，只做这份清单，并用它把后面八篇的组件放到一张图上。
+所以在装任何组件之前，先把这些要求列出来。训练框架要什么？推理引擎要什么？两者要的东西哪些一致、哪些冲突？原生 Kubernetes 能满足哪些、满足不了哪些？满足不了的那些，分别由哪个组件、在哪一层去填？这一篇不装任何东西，只做这份清单，并用它把本系列后面几篇，以及《模型服务》《模型上线与运维》两个系列的组件放到一张图上。
 
 本篇的核心问题：
 
@@ -83,7 +83,7 @@ flowchart TB
 - **核心问题：两张需求表**：32 卡训练任务与 TP=2 推理服务各 15 条需求，逐条标出原生能否满足、由哪一篇补（[第八章](#八核心问题两张需求表)）。
 - **代价与边界**：四栏表、每叠一层的代价、什么时候不该上这一层（[第九章](#九代价与边界)）。
 - **实践**：搭起集群，提交一个注定 Pending 的 GPU Pod 并读懂它的事件（[第十章](#十实践mini-platformcluster-与-probes)）。
-- **附录：全系列术语表**：后续八篇反复用到的平台对象和度量的名字，以及首次展开的篇（[第十一章](#十一附录全系列术语表)）。
+- **附录：全系列术语表**：后面各篇和后两个系列反复用到的平台对象和度量的名字，以及首次展开的篇（[第十一章](#十一附录全系列术语表)）。
 
 ### 1. 本文的章节安排
 
@@ -289,7 +289,7 @@ Table: 一个副本的三种形态
 
 这个差别对平台有两个后果。第一，同一张卡上 prefill 与 decode 混跑时互相干扰：一个长 prompt 的 prefill 会让正在 decode 的所有请求那一步变慢，用户看到的是输出突然卡一下。第二，两个阶段的最优硬件不同：prefill 要算力，decode 要显存带宽和容量。PD 分离（prefill 与 decode 跑在不同的 Pod 组里，中间传 KV cache）把它们拆开，各自扩缩——这意味着**一个服务有两种副本、两套扩缩容指标、副本之间还要传数据**，《Serving 平台》和《模型网关与多租户》会处理它的部署与路由形态。推理服务的"副本"可能不止一种。
 
-对应两个阶段的两个延迟指标贯穿 Serving、网关、可观测三篇：**TTFT**（time to first token，prefill 阶段加排队时间）与 **TPOT**（time per output token，decode 每步的时间）。vLLM v0.28.0 在 `vllm/v1/metrics/loggers.py` 的 `PrometheusStatLogger` 里以 `vllm:time_to_first_token_seconds` 和 `vllm:inter_token_latency_seconds` 两个直方图暴露它们。
+对应两个阶段的两个延迟指标贯穿后两个系列里的 Serving、网关、可观测三篇：**TTFT**（time to first token，prefill 阶段加排队时间）与 **TPOT**（time per output token，decode 每步的时间）。vLLM v0.28.0 在 `vllm/v1/metrics/loggers.py` 的 `PrometheusStatLogger` 里以 `vllm:time_to_first_token_seconds` 和 `vllm:inter_token_latency_seconds` 两个直方图暴露它们。
 
 ### 3. 显存是硬约束
 
@@ -330,7 +330,7 @@ Kubernetes 原生的 HPA 以 CPU 与内存利用率为默认信号。对推理�
 
 Table: vLLM 与扩缩容和路由直接相关的 Prometheus 指标
 
-平台要做的是把这些指标从每个副本采出来、聚合、接到扩缩容控制器（[KEDA](# "tip: Kubernetes Event-driven Autoscaling：按外部事件或指标（如 Prometheus 查询）驱动扩缩容，并自己处理 0 和 1 之间的激活。") 的 Prometheus scaler 或 HPA 的 external metrics）和路由器（[Endpoint Picker](# "tip: 简称 EPP：网关的外部处理器，按每个副本的队列长度、KV cache 使用率和已加载的 LoRA 挑选目标 Pod。") 直接抓每个副本的 `/metrics`）。这条链路上每个环节——采集周期、聚合方式、阈值——都会影响扩容延迟和路由质量。指标由引擎定义、由平台消费，是引擎与交付层之间的接口，Serving、网关、可观测三篇（《Serving 平台》、《模型网关与多租户》、《可观测、成本与 FinOps》）反复用到。
+平台要做的是把这些指标从每个副本采出来、聚合、接到扩缩容控制器（[KEDA](# "tip: Kubernetes Event-driven Autoscaling：按外部事件或指标（如 Prometheus 查询）驱动扩缩容，并自己处理 0 和 1 之间的激活。") 的 Prometheus scaler 或 HPA 的 external metrics）和路由器（[Endpoint Picker](# "tip: 简称 EPP：网关的外部处理器，按每个副本的队列长度、KV cache 使用率和已加载的 LoRA 挑选目标 Pod。") 直接抓每个副本的 `/metrics`）。这条链路上每个环节——采集周期、聚合方式、阈值——都会影响扩容延迟和路由质量。指标由引擎定义、由平台消费，是引擎与交付层之间的接口，后两个系列里的三篇（《Serving 平台》、《模型网关与多租户》、《可观测、成本与 FinOps》）反复用到。
 
 ### 6. 推理服务的生命周期
 
@@ -430,7 +430,7 @@ Table: 引擎要的每样东西，以及平台要保证它活多久
 
 **2、第四行和第七行是同一件事的两面。**都是"几百 GB 在几分钟内搬完"，但一个是写、一个是读，一个要聚合带宽、一个要并发分发。[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)把它们当两类需求分别选型，原因就在这里。
 
-**3、"活多久"这一列直接解释了原生接口为什么不够用。**Deployment、Job、HPA 都是按"Pod 的一生"设计的，而这张表里一半的行寿命单位不是 Pod：一次 rendezvous、一次 checkpoint、一个请求、一个采样间隔。单位不对，接口就只能在外面再包一层——这就是后面八篇在做的事。
+**3、"活多久"这一列直接解释了原生接口为什么不够用。**Deployment、Job、HPA 都是按"Pod 的一生"设计的，而这张表里一半的行寿命单位不是 Pod：一次 rendezvous、一次 checkpoint、一个请求、一个采样间隔。单位不对，接口就只能在外面再包一层——这就是后面各篇和后两个系列在做的事。
 
 **4、最后一行是整个交付层的起点。**负载信号只存在于引擎内部，而且只在一个采样间隔内有效。平台拿不到它，就只能退回去看 CPU；拿到了，才谈得上按队列长度扩缩容和按 KV 状态路由。
 
@@ -505,7 +505,7 @@ DRA（`resource.k8s.io/v1`，Kubernetes v1.37.0 的 `staging/src/k8s.io/api/reso
 
 Table: 原生 Kubernetes 的三种空缺
 
-第一类装上就好，第二类要改用新的对象来表达工作负载，第三类要把引擎与平台之间的信息通道建起来。后面八篇大致按这个难度递进。
+第一类装上就好，第二类要改用新的对象来表达工作负载，第三类要把引擎与平台之间的信息通道建起来。后面各篇和后两个系列大致按这个难度递进。
 
 ## 七、平台的两层拆分
 
@@ -884,7 +884,7 @@ kubectl delete -f probes/pending-gpu-pod.yaml
 
 ## 十一、附录：全系列术语表
 
-后续八篇会反复使用下面这些平台对象和度量的名字，各篇的总览会复述用到的部分。TP、NCCL、RDMA、DCGM 这类缩写的全称与读法在[总纲的缩写表](/gpu-cluster-and-resources.html#glossary)里：
+后面各篇和后两个系列会反复使用下面这些平台对象和度量的名字，各篇的总览会复述用到的部分。TP、NCCL、RDMA、DCGM 这类缩写的全称与读法在[总纲的缩写表](/gpu-cluster-and-resources.html#glossary)里：
 
 | 术语 | 含义 | 首次展开 |
 | --- | --- | --- |

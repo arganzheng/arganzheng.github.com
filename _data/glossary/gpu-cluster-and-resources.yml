@@ -25,10 +25,10 @@
   say: "/ˈlɔːrə/「洛拉」"
   desc: 冻结原权重、只训低秩矩阵的微调方法
 - term: OOB
-  full: out-of-bag
-  zh: 袋外
+  full: out-of-band
+  zh: 带外
   say: O-O-B
-  desc: 袋外样本：随机森林里没被某棵树抽中的样本，可当验证集用
+  desc: 建立 RDMA 连接之前，用普通 TCP 连接交换地址和密钥的通道
 - term: DP
   full: data parallelism
   zh: 数据并行
@@ -55,10 +55,10 @@
   say: N-V-M-L
   desc: 查询 GPU 状态与拓扑的管理库
 - term: GID
-  full: local identifier / global identifier
-  zh: InfiniBand 子网内地址 / 跨子网（R…
+  full: global identifier
+  zh: RDMA 端口的全局地址
   say: G-I-D
-  desc: InfiniBand 子网内地址 / 跨子网（RoCE 必用）地址
+  desc: 可以跨子网使用的 RDMA 端口地址，RoCE 必须用它
 - term: TP
   full: tensor parallelism
   zh: 张量并行
@@ -80,10 +80,10 @@
   say: 逐字母 P-D
   desc: PD 分离：prefill 与 decode 放到不同节点上跑
 - term: busbw
-  full: bus bandwidth / algorithm bandwidth
-  zh: 校正后的链路带宽与 S/T
-  say: "「busbw」"
-  desc: nccl-tests 报的两个带宽：校正后的链路带宽与 S/T
+  full: bus bandwidth
+  zh: 校正后的链路带宽
+  say: "「bus B-W」"
+  desc: nccl-tests 按集合通信算法校正后的带宽，可以和链路带宽比较
 - term: RDMA
   full: remote direct memory access
   zh: 远程直接内存访问
@@ -101,7 +101,7 @@
   desc: 先检索资料，再让模型据此回答
 - term: GDS
   full: GPUDirect Storage
-  zh: GPU 显存和存储之间直接传数据的 NVIDIA…
+  zh: GPU 显存和存储之间直接传数据
   say: G-D-S
   desc: GPU 显存和存储之间直接传数据的 NVIDIA 技术
 - term: SASS
@@ -134,3 +134,23 @@
   zh: NVIDIA 的 GPU 监控套件
   say: D-C-G-M
   desc: NVIDIA 的 GPU 监控套件
+- term: Xid
+  full: NVIDIA Xid error
+  zh: 驱动报告的 GPU 错误编号
+  say: X-I-D
+  desc: NVIDIA 驱动写进内核日志的错误编号，不同编号对应不同的处理
+- term: ECC
+  full: Error-Correcting Code
+  zh: 纠错码
+  say: E-C-C
+  desc: 给显存数据加校验位，能纠正 1 位错、发现 2 位错
+- term: SDC
+  full: Silent Data Corruption
+  zh: 静默数据错误
+  say: S-D-C
+  desc: 硬件算错了却不报任何错误
+- term: PDB
+  full: PodDisruptionBudget
+  zh: Pod 中断预算
+  say: P-D-B
+  desc: 规定主动驱逐时一组 Pod 至少要留几个

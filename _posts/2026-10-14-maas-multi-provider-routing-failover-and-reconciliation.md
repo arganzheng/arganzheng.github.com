@@ -209,7 +209,7 @@ OpenRouter 的[默认行为](https://openrouter.ai/docs/guides/routing/provider-
 
 Table: Kimi Vendor Verifier 的 K3.1 Pro 成绩节选（提交 2839935，2026-12-06）
 
-读这张表要注意三点：
+**说明**：
 
 1. **它是门槛，不是排名。** 官方自己的工具调用成绩是 0.972，在 12 家里并列最低。0.98 和 1.0 的差别不能说明谁更好，只要没有明显低于官方就算通过。
 2. **成绩属于供应商，不一定属于每个端点。** 表里只写 Fireworks，没有说测的是标准档位还是 Spot。
@@ -228,7 +228,9 @@ Table: Kimi Vendor Verifier 的 K3.1 Pro 成绩节选（提交 2839935，2026-12
 
 Table: 例子的请求逐条过滤 47 个端点
 
-第二条是本例的选择，代价很清楚：价格最低的 KT 也被去掉了。对质量不敏感的批量任务可以放宽它，换来更低的价格。
+OpenRouter 上的 Azure 端点对应成绩表里的 Microsoft Foundry，按同一家计算。
+
+第二条是本例的选择，代价是价格最低的 KT 也被去掉了。对质量不敏感的批量任务可以放宽它，换来更低的价格。
 
 ## 四、选一个端点
 
@@ -320,7 +322,7 @@ $$n$$ 是各类的 token 数，$$p$$ 是每百万 token 的单价。
 - 官方和 Fireworks 的标价完全相同，这一次却差 3 倍多（0.042 和 0.132），差别全部来自缓存。
 - Fireworks Spot 的标价是官方的一半，这一次仍然更贵。
 - KT 没有缓存也只要 0.0276，是 47 个端点里唯一一个「没有缓存也比官方命中缓存便宜」的。它被去掉是因为第三章的校验条件，不是因为价格。
-- Bedrock 首次要把 50,000 个 token 写进缓存，写入单价比普通输入还高，所以第一次最贵，后面命中时才便宜。
+- Bedrock 首次要把 50,000 个 token 写进缓存，写入单价比普通输入还高，所以第一次最贵；以后命中时降到 0.074 美元，仍比官方的 0.042 贵。
 
 #### 2.3 命中多少才划算
 
@@ -401,7 +403,7 @@ Table: 三类失败的含义和处理
 
 OpenRouter 的[做法](https://openrouter.ai/docs/guides/best-practices/prompt-caching)：
 
-- 默认用第一条 system 消息和第一条非 system 消息算出会话标识，也可以在请求里带 `session_id`。
+- 默认用第一条 system 消息和第一条非 system 消息算出会话标识，观察到一次缓存命中之后才开始粘住。请求里带 `session_id` 时，第一次成功后就粘住，所以多轮会话最好自己带上。
 - 绑定的端点 60 分钟没有请求就失效；每次成功都会重新计时。
 - 绑定的端点出错时换到下一个，不会死守。
 - 只有缓存读比普通输入便宜时才启用。
@@ -717,7 +719,7 @@ Table: 对账差异的常见来源
 
 高峰价有现成的例子：[DeepSeek 官方](https://api-docs.deepseek.com/quick_start/pricing)在北京时间工作日 9:00–12:00 和 14:00–18:00 按高峰价收费，是其他时段的两倍，中国的法定节假日全天算非高峰。单价表里只存一个数字，工作日的账一定对不上。
 
-时区的影响画出来更清楚。下面五个请求是第八章对账脚本的输入：
+下面五个请求是第八章对账脚本的输入，按两种时区切天，结果不同：
 
 ![同一批请求按北京时间和 UTC 切天的结果](/img/in-post/maas-multi-provider-routing-failover-and-reconciliation-day-boundary.svg)
 
@@ -944,7 +946,7 @@ def start(name, port):
 - `fallbacks`：首选的模型组失败后，换到哪个模型组。同一个 `model_name` 下可以放多个部署，它们先互相重试。
 - `num_retries`：同一个模型组内重试几次。不设时默认 2，这里设 0 是为了让结果好读。
 - `stream_ttft_timeout`：首 token 超时。`stream_timeout` 是流的读超时。对应第五章的两个超时。
-- `cooldown_time`：端点被熔断后多少秒不再使用，默认 5。默认的触发条件是：收到 429，或者当前这一分钟里至少 5 个请求、失败超过一半。模型组里只有一个部署时，这两条不触发。
+- `cooldown_time`：端点被熔断后多少秒不再使用，默认 5。默认的触发条件是：收到 429；当前这一分钟里至少 5 个请求、失败超过一半；或者收到 401、404 这类重试也没用的错误。模型组里只有一个部署时，前两条不触发，第三条仍然触发。
 - `optional_pre_call_checks: ["session_affinity"]`：按 `metadata` 里的 `session_id` 做会话粘性。给同一组里的三个部署一共发 30 次、`session_id` 相同：不开时分布是 8、8、14，打开后 30 次都在同一个上。
 - `enable_pre_call_checks`：按 `max_input_tokens` 去掉装不下输入的部署。它**不检查最大输出**：把一个部署的 `max_output_tokens` 设成 32,768，再发 `max_tokens` 为 65,536 的请求，30 次里仍有 18 次选中它。第三章按最大输出过滤的条件要自己加。
 - `enable_mid_stream_fallback_continuation`：打开流中续写，默认关闭，只对异步调用有效。作为网关运行时，同名字段写在 `router_settings` 里。

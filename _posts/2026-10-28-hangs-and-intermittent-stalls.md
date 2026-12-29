@@ -111,7 +111,7 @@ start_debug_server(                     # 每个 rank 都要调用，放在 init
 
 参数对照过 PyTorch 2.16.0 的源码，这段只做过语法检查，没有在真实集群上运行过。
 
-它没有鉴权，只能放在可信的内网里。
+它依赖 `jinja2` 和 `aiohttp`，PyTorch 默认不装，要提前放进镜像。它没有鉴权，只能放在可信的内网里。
 
 **3、每个 rank 自己的日志，带时间。** 只留 rank 0 的日志，就看不到别人停在哪里。
 
@@ -243,7 +243,7 @@ srun --jobid=$JOB_ID --overlap --ntasks-per-node=1 bash /shared/collect.sh $JOB_
 kubectl get pods -l job-name=<任务名> -o name | xargs -P 32 -I{} kubectl exec {} -- bash /shared/collect.sh <任务名> train.py
 ```
 
-通信记录从调试服务取。打开 `http://<rank 0 的主机>:25999/fr_trace_nccl` 能看到所有 rank 还没完成的通信；要拿完整的文件，就让每个 rank 写一份：
+通信记录从调试服务取。打开 `http://<rank 0 的主机>:25999/fr_trace?backend=nccl2` 能看到所有 rank 还没完成的通信（默认的 `nccl` 后端在这里叫 `nccl2`；`/fr_trace_nccl` 读的是 `nccl-legacy` 的记录）；要拿完整的文件，就让每个 rank 写一份：
 
 ```bash title="不结束进程，让一个 rank 立刻写通信记录"
 curl -X POST "http://<主机>:<worker 端口>/handler/fr_dump_file?backend=nccl2"

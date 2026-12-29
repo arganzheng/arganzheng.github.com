@@ -488,7 +488,7 @@ FP8 权重没有 scale：model.layers.37.self_attn.q_proj.weight
 ```bash title="打开漏装检查，启动一个副本"
 vllm serve /release/sft-tool-v7-3000-fp8 \
   --tensor-parallel-size 2 \
-  --tool-call-parser sft_tool_v7 --tool-parser-plugin /release/parsers/sft_tool_v7.py \
+  --tool-call-parser sft_tool_v7 --tool-parser-plugin /release/sft-tool-v7-3000-fp8/sft_tool_v7.py \
   --enable-auto-tool-choice \
   --model-loader-extra-config '{"enable_weights_track": true}'
 ```
@@ -635,7 +635,7 @@ Table: 从偏差的分布找原因
 
 1. **权重目录**：第二章的整套文件，包括模板和 `generation_config.json`。
 2. **引擎镜像**：vLLM、transformers、CUDA 库都在里面。
-3. **启动参数**：并行方式、最大长度、解析器、KV 传输配置。
+3. **启动参数**：并行方式、最大长度、解析器、KV 传输配置。自己写的解析器文件要放进权重目录或镜像，跟着一起算哈希；参数里只有路径，固定不了内容。
 
 ### 2. 为什么不能用路径和标签
 
@@ -721,7 +721,7 @@ flowchart TB
     class B,C bad;
 ```
 
-`cache_prefix` 设成 `auto` 也不够：它由镜像标签、模型路径、revision、量化方式等算出，官方文档写明**不包含权重文件**。把版本编号直接写进去最稳妥：
+`cache_prefix` 设成 `auto` 能隔开上图这种情况，因为它把完整的模型路径、镜像标签、revision、量化方式都算了进去。但官方文档写明它**不包含权重文件**：路径不变、只换了内容（例如都挂在 `/models/current`），前缀还是一样。把版本编号直接写进去最稳妥：
 
 ```bash title="用版本编号隔开 KV 缓存，并写进响应"
 vllm serve /models/3f9a2c71b0d84e55 \
@@ -760,7 +760,9 @@ quantization:
   bf16_baseline: s3://models/8c07d1e2aa4b9f36/
 engine:
   image: registry/vllm@sha256:…         # 摘要，不用标签
-  args: ["--tensor-parallel-size", "2", "--tool-call-parser", "sft_tool_v7"]
+  args: ["--tensor-parallel-size", "2", "--tool-call-parser", "sft_tool_v7",
+         "--tool-parser-plugin", "/models/3f9a2c71b0d84e55/sft_tool_v7.py",
+         "--enable-auto-tool-choice"]
 checks:                                 # 第七章四级检查的结果
   files: {passed: true, report: s3://…}
   load: {passed: true, report: s3://…}
