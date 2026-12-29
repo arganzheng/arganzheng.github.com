@@ -1,0 +1,78 @@
+# 改前 / 改后 for /versions/model-gateway-multi-tenancy-and-quota/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "「三倍」由谁执行：结论"
+    old: c-weight-old.webp
+    new: c-weight-new.webp
+    what: "原来的结论是 EPP 没有按权重的公平，三倍只能靠外层 TPM。现在新增第五章第 6 节：按权重公平怎样记账、怎样配，8 次出队逐步算到 3 : 1，再用一张表说明请求大小相差 32 倍时它和轮转的差别。"
+    why: "llm-d-router v1.1.0 有了 `weighted-fair-share-fairness-policy`（Alpha），原结论不再成立。它只在排队时、同一个优先级、单个 EPP 副本内生效，这些限制写在提示块里。"
+  - title: "外层 TPM、`qos-contract` 与按权重公平怎样分工"
+    new: c-split-new.webp
+    what: "新增 `qos-contract` 的说明和三者的分工表。"
+    why: "两个新插件都不做认证，也不限每分钟 token 数。要说清为什么外层认证和 TPM 仍要保留。"
+  - title: "带数字的例子：四种场景下两个租户各分到多少"
+    new: c-scen-new.webp
+    what: "新增例子：池每分钟能处理 240 万 token，配额 300 万和 100 万，分别算两个都打满、A 空闲、没有外层 TPM、改用轮转。"
+    why: "只讲分工不好懂，代入数字才看得出每一层缺了会怎样。"
+  - title: "核心问题的图：三道关"
+    old: c-two-old.webp
+    new: c-two-new.webp
+    what: "第二道关补上按 3 : 1 分的办法：两个租户放进同一个 band，权重 3 和 1。同时改了第九章的说明和决策表、自测第 4 题、核心问题的答案。"
+    why: "和第五章第 6 节的新结论一致。"
+  - title: "图 5：请求离开流水线的出口"
+    old: c-f5-old.webp
+    new: c-f5-new.webp
+    what: "排队中客户端断开由 429 改为 503；补上 `rejected-flow-limit`、`rejected-no-endpoints`、`qos-contract` 的 429 / 400；429 和 503 用不同颜色；步骤编号按 v1.1.0 的流水线重排；缩短了折行的列表项。"
+    why: "按 `translateFlowControlError` 等源码核对，原图的状态码有错，也缺几种原因。"
+  - title: "拒绝原因与状态码"
+    old: c-reason-old.webp
+    new: c-reason-new.webp
+    what: "原来只在一句话里列了四种原因，都写成 429。改成十种原因的完整对照表，每种写明什么时候出现、客户端怎么办。"
+    why: "客户端断开、没有副本都是 503，和 429 混在一起会让监控误判。"
+  - title: "一个进程档的状态能不能多副本"
+    old: c-state-old.webp
+    new: c-state-new.webp
+    what: "删掉「精确前缀索引是 HA 安全的」和「订阅同一个事实流就会收敛」，改成要同时满足两条：订阅同一个事件流、启动时有完整快照。状态分布图里的一行也改了。"
+    why: "llm-d v1.1.0 的 guide 写明精确索引不是 HA 安全的：晚启动的副本补不回早先的条目。"
+  - title: "EPP 多副本"
+    old: c-ha-old.webp
+    new: c-ha-new.webp
+    what: "一段话改成两种部署方式、一张逐份状态的表、一个晚启动副本缺条目的例子，并补上 `redis-syncer` 和 `p2p-syncer`（Alpha）。"
+    why: "原结论有错；syncer 是新功能，只同步在途负载和近似前缀，不同步排队和公平记账。"
+  - title: "`InferenceObjective` 换到 `llm-d.ai/v1`"
+    old: c-obj-old.webp
+    new: c-obj-new.webp
+    what: "`poolRef` 改成 `poolRefs` 列表，并说明 `poolSelector`；`EndpointPickerConfig` 同时换到 `llm-d.ai/v1`。"
+    why: "`v1alpha2` 和配置文件的 `v1alpha1` 都已弃用。字段按 v1.1.0 的类型定义逐个核对。"
+  - title: "插件清单"
+    old: c-plug-old.webp
+    new: c-plug-new.webp
+    what: "删掉四个已移除的插件，补上 `qos-contract`、按权重公平和两个 syncer，Alpha 的都加了标记；flow control 一行拆成四行。"
+    why: "旧类型名写进 v1.1.0 的配置会直接加载失败；稳定级别现在有三档。"
+  - title: "流式 `usage` 在哪一层补"
+    new: c-usage-new.webp
+    what: "新增一张表，比较外层网关、引擎、EPP 三个地方补 `include_usage` 时，谁能看到 `usage`。"
+    why: "EPP 新增的 `requestStreamUsage` 会在转发前去掉 usage chunk，只开它时外层计费收不到用量。"
+removed:
+  - item: "插件表里的 `by-label`、`precise-prefix-cache-scorer`、`pd-profile-handler`、`data-parallel-profile-handler`"
+    status: 删了
+    why: "llm-d-router 已移除这四个类型。替代者 `label-selector-filter`、`precise-prefix-cache-producer` + `prefix-cache-scorer`、`disagg-profile-handler`、`single-profile-handler` 都在表里。"
+  - item: "判据「自己记的账会分叉，订阅同一个事实流会收敛」"
+    status: 删了
+    why: "后一半不成立。第一章第 4 节换成两条判据。"
+  - item: "`replicas: 1` 的原因是 `token-load-scorer` 的在途记账每进程一份"
+    status: 合并
+    to: "第四章第 6 节的状态表「在途负载」一行"
+    why: "现在还有精确索引本身的原因，两条都在表里。"
+  - item: "`lora-affinity-scorer` 的类型常量定义在哪个文件"
+    status: 删了
+    why: "对理解没有帮助，类型名在插件表里。"
+  - item: "精确索引「在 EPP 里内置 tokenizer」做分词"
+    status: 删了
+    why: "内置的分词方式已从 llm-d-router 移除，只剩调用引擎的 render 端点。"
+  - item: "LoRA 打分的「正在等待加载 0.6」一档"
+    status: 合并
+    to: "第七章第 4 节的括号说明"
+    why: "用现在的 vLLM 走不到这一档。"
+  - item: "「没有按权重的公平，要么接受近似，要么自己写插件」"
+    status: 删了
+    why: "已有现成的插件。第十章第 2 节改成「要求任何时刻都精确拿三倍」时才不适用。"

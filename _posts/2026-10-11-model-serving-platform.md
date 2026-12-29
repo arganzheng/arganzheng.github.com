@@ -166,7 +166,7 @@ Table: 一个请求的七步与对应的篇
 | 候选端点表和单价表 | 维护路由的人 | 聚合层的配置 | 到供应商改价格、改端点为止 | [《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html) |
 | 节点上的镜像层和权重缓存 | 第一次拉取，或 `LocalModelCache` 预热 | 节点磁盘 | 到被清理；决定下次扩容快不快 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 | 显存里的权重、CUDA graph、KV cache | 引擎进程 | 显存 | Pod 的一生，重启即清空 | ^^ |
-| EPP 的前缀索引和排队的请求 | EPP 进程 | 进程内存，每个 EPP 副本各一份 | 进程的一生 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
+| EPP 的前缀索引和排队的请求 | EPP 进程 | 进程内存，每个 EPP 副本各一份，不会自动一致 | 进程的一生 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
 | 会话粘性的绑定 | 聚合层 | 聚合层的状态 | OpenRouter 是 60 分钟没有请求就失效 | [《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html) |
 | 租户的 TPM 令牌桶 | 认证层 | 限流器的状态 | 一个时间窗口 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
 | 一次预扣、一次路由决定 | 认证层；EPP 或聚合层 | 进程内存、HTTP 头 | 一个请求 | ^^ |
@@ -275,7 +275,7 @@ Table: 与实践线平行的源码与文档阅读线
 
 正文的字段、指标名和配置项按以下版本核对：
 
-- **Serving 平台与网关**：Kubernetes **v1.37.0**、LeaderWorkerSet **v0.10.0**、KServe **v0.20.0**、llm-d **v0.9.0**、llm-d-router **v0.10.0**、Gateway API Inference Extension **v1.6.1**、KEDA **v2.20.2**、Triton Inference Server **v2.72.0**、KubeRay **v1.7.0**；
+- **Serving 平台与网关**：Kubernetes **v1.37.0**、LeaderWorkerSet **v0.10.0**、KServe **v0.20.0**、llm-d **v1.1.0**、llm-d-router **v1.1.0**、Gateway API Inference Extension **v1.6.2**、KEDA **v2.20.2**、Triton Inference Server **v2.72.0**、KubeRay **v1.7.0**；
 - **引擎**：前两篇是 vLLM **v0.28.0**，《MaaS》里续写参数的说明是 vLLM **v0.36.0**。正文只用它们对外的接口：启动参数、指标、OpenAI 兼容 API；
 - **多供应商**：LiteLLM **v1.115.1**、Kimi Vendor Verifier 提交 `2839935`。各家的价格和规则按北京时间 2026-12-29 的官方文档和接口。
 
@@ -312,7 +312,7 @@ Table: 从症状到篇目的查法
 
 [^q0]: 在引擎外面包三层。**副本**：把一份权重加服务它的进程组做成一个对象，单 Pod 用 Deployment，跨机器用 LeaderWorkerSet；按引擎的在途请求数和 KV 占用扩缩容，不看 CPU，可预测的高峰用定时触发提前扩。**请求**：入口认出租户，按 token 预扣配额，再由 EPP 按前缀缓存、队列和 KV 占用选副本，结束后按 `usage` 结算。**供应商**：自己没有的模型或装不下的流量发给别家，先过滤再比较这一次的实际花费，断开时按客户收到了什么决定重发、续写还是报错，每次尝试记一条账，再与上游核对。
 [^q1]: **指标**：可预测的晚高峰用定时触发做主，`vllm:num_requests_running` 做辅（它在排队之前就上升），`vllm:num_requests_waiting` 只做兜底（出现排队时已经晚了）。**阈值**：有定时触发时 running 取单副本饱和并发的九成左右（例中 64 的九成，取 56），waiting 取 4；只靠指标反应时，平时要留 3 个副本，running 压到每副本 41，代价是高峰过配到 8 个副本。**提前多久**：信号链路约 1 分钟，加副本就绪 8 分钟，再加余量，约 12 分钟。**不浪费**：缩容用 15 分钟稳定窗口、每 5 分钟减 1 个，低峰保留 2 个副本；组合方案每天多占约 13 卡时，纯反应式约 112，常驻 6 副本约 329。详见[《Serving 平台》第八章](/serving-platforms-kserve-triton-ray-serve-llm-d.html#八核心问题的数值推演)。
-[^q2]: **能不能进**由认证层按每租户每模型的 TPM、RPM 令牌桶和并发上限决定，A 的桶是 B 的三倍，同时打满时 B 先收到 429。**先服务谁**由 EPP 的 flow control 决定：优先级之间严格优先，同一优先级内在租户之间轮转，没有按 3 : 1 分配的办法。**排在哪个副本**与租户无关：按前缀缓存命中、排队长度、KV 占用打分，4 个副本对两个租户是一个池。「配额」对租户是 token 数，加上并发数与 RPM：请求数的量纲不对，GPU 时间在请求到达时还不知道，只用于内部成本核算。详见[《模型网关与多租户》第九章](/model-gateway-multi-tenancy-and-quota.html#九回答核心问题两个租户同时打满)。
+[^q2]: **能不能进**由认证层按每租户每模型的 TPM、RPM 令牌桶和并发上限决定，A 的桶是 B 的三倍，同时打满时 B 先收到 429。**先服务谁**由 EPP 的 flow control 决定：优先级之间严格优先；同一优先级内在租户之间轮转，或用按权重公平的插件按 3 : 1 分工作量（Alpha，只在排队时、单个 EPP 副本内生效）。**排在哪个副本**与租户无关：按前缀缓存命中、排队长度、KV 占用打分，4 个副本对两个租户是一个池。「配额」对租户是 token 数，加上并发数与 RPM：请求数的量纲不对，GPU 时间在请求到达时还不知道，只用于内部成本核算。详见[《模型网关与多租户》第九章](/model-gateway-multi-tenancy-and-quota.html#九回答核心问题两个租户同时打满)。
 [^q3]: 先过滤，再比较这一次的实际花费。47 个端点里，最大输出够用、供应商有公开校验成绩、不是尽力而为档位的有 13 个。上一轮在模型的官方端点，6 万个输入 token 里有 5 万个能命中缓存，这一轮花 0.042 美元；换到标价相同的另一家要 0.132 美元，所以留在官方。详见[《MaaS》第四章](/maas-multi-provider-routing-failover-and-reconciliation.html#四选一个端点)。
 [^q4]: 例子的请求不能接着写，因为断开时输出的都是思考内容，只能从头重来。只有不带思考、不限定格式的纯文本，并且备用端点真的支持预填，才能续写。钱由谁付看是谁中断的：上游出错，OpenRouter 不向客户收 token 费；客户主动断开，要付 0.127 美元，比写完还贵，因为拿不到缓存折扣；自己直接接供应商时，按上游会收来记账，最多 0.037 美元。详见[《MaaS》第五章](/maas-multi-provider-routing-failover-and-reconciliation.html#五失败后切换)和[第六章](/maas-multi-provider-routing-failover-and-reconciliation.html#六统一用量)。
 [^q5]: 每次尝试记一条账，把各家的用量换成未命中、缓存读、缓存写、输出四项，再逐请求核 token 数、按天核金额、按月核账单。两边一致只说明上游前后说法相同；要发现多报，得把同一组固定请求发给官方和各家，比较输入 token 总数。详见[《MaaS》第七章](/maas-multi-provider-routing-failover-and-reconciliation.html#七与上游对账)。
