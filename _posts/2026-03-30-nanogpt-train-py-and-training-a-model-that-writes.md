@@ -1133,7 +1133,7 @@ PyTorch 平时逐个执行算子；`torch.compile` 先把模型的计算过程�
 
 GPU 训练时，数据在 CPU 这边准备，计算在 GPU 上做。如果取数据时 GPU 停着等，就浪费了。两处代码让它们同时进行：
 
-- **[pinned memory](#gb-pin)**：普通内存可能被操作系统换到磁盘上，GPU 不能直接从里面搬数据。`pin_memory()` 把数据放进一块不会被换走的内存（页锁定内存），配合 `non_blocking=True`，搬运在后台进行，CPU 不用等（[《PyTorch 深度实践》的《训练系统》的「从主机内存到 GPU」一节](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html#4-从主机内存到-gpu)）。
+- **[pinned memory](#gb-pin)**：普通内存可能被操作系统换到磁盘上，GPU 不能直接从里面搬数据。`pin_memory()` 把数据放进一块不会被换走的内存（页锁定内存），配合 `non_blocking=True`，搬运在后台进行，CPU 不用等（[《PyTorch 深度实践》的《训练系统（上）》的「从主机内存到 GPU」一章](/pytorch-training-system-dataloader-how-a-batch-is-made.html#五从主机内存到-gpu)）。
 - **[预取](#loop-prefetch)**：GPU 的计算是异步的，`model(X, Y)` 把任务提交出去就返回，不等算完。CPU 趁这段时间取下一个 batch。所以 `get_batch` 写在前向之后、`backward` 之前。
 
 ### 6. DDP：多卡各算一份梯度

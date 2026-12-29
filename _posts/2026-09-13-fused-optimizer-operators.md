@@ -502,7 +502,7 @@ flowchart TB
 
 ### 4. 和 `GradScaler` 的配合
 
-用 float16 训练时，太小的梯度会变成 0，所以先把损失放大，梯度跟着变大，更新前再除回去。放大过头会溢出成 inf，那一步就要跳过。这些由 `torch.amp.GradScaler` 管（原理见[《PyTorch 深度实践（05）：训练系统——Optimizer、DataLoader 与 checkpoint》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html#2-gradscaler给-float16-的梯度留出范围)）。
+用 float16 训练时，太小的梯度会变成 0，所以先把损失放大，梯度跟着变大，更新前再除回去。放大过头会溢出成 inf，那一步就要跳过。这些由 `torch.amp.GradScaler` 管（原理见[《训练系统（下）——Optimizer、混合精度与 checkpoint》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html#2-gradscaler给-float16-的梯度留出范围)）。
 
 fused 优化器把「除回去」和「要不要跳过」都放进自己的 kernel：
 
