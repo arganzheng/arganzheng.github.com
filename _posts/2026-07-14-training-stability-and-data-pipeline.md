@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-12-29
 ---
 
-> **更新 @2026-12-29**：torchtitan 从 v0.3.0 更新到 v0.5.0，Megatron Core 从 0.18.0 更新到 0.21.0，PyTorch 2.13.0 与 DeepSpeed 0.19.2 不变。结论有变的几处：torchtitan 的加载器换成基于 Grain 的 `GrainDataLoader`，预取的数据不再需要对齐快照间隔，来源混合是确定性的；它有了输出层 z-loss 与 QK-norm 的配置。Megatron 的多个 epoch 是放在一起打乱的；从对象存储读 `.bin` 有很大的读放大。
+> **更新 @2026-12-29**：torchtitan 从 v0.3.0 更新到 v0.5.0，Megatron Core 从 0.18.0 更新到 0.21.0，PyTorch 从 2.13.0 到 2.16.0，DeepSpeed 从 0.19.2 到 0.20.4。结论有变的几处：torchtitan 的加载器换成基于 Grain 的 `GrainDataLoader`，预取的数据不再需要对齐快照间隔，来源混合是确定性的；它有了输出层 z-loss 与 QK-norm 的配置。Megatron 的多个 epoch 是放在一起打乱的；从对象存储读 `.bin` 有很大的读放大。DeepSpeed 顶层的 `curriculum_learning` 配置已删除，课程学习只能写在 `data_efficiency` 下面。
 
 前两篇处理的敌人是硬件：卡会坏、网会断、算出来的结果会悄悄错。这一篇的敌人不报错、不掉卡、不超时——任务好好地跑着，第 137,000 步 loss 从 2.1 跳到 4.8，梯度范数从 0.3 蹿到 40，然后要么在几百步后慢慢爬回来，要么再也回不来。PaLM 论文（Chowdhery et al. 2022）报告 540B 模型的训练中出现了大约 20 次这样的 spike；OLMo 2 的技术报告用了整整一节讲他们怎么把它压下去。这是长时训练里发生频率仅次于硬件故障、而排查难度远高于硬件故障的一类事件。
 
@@ -20,7 +20,7 @@ updated: 2026-12-29
 
 > **第 137,000 步 loss 从 2.1 跳到 4.8。是数据、学习率、还是数值精度？[^q0] 要回答这个问题，需要哪些信号在事前就被记录下来，需要哪些状态能被精确回放？[^q1]**
 
-依照系列惯例：本篇不讨论学习率、batch size、数据配比的算法依据，只讨论它们的**工程**处理——什么信号该记、什么阈值该报、回退多远、跳过多少、数据怎么存怎么读怎么恢复。源码以 Megatron Core 0.21.0、DeepSpeed 0.19.2、torchtitan v0.5.0、PyTorch 2.13.0 为准。
+依照系列惯例：本篇不讨论学习率、batch size、数据配比的算法依据，只讨论它们的**工程**处理——什么信号该记、什么阈值该报、回退多远、跳过多少、数据怎么存怎么读怎么恢复。源码以 Megatron Core 0.21.0、DeepSpeed 0.20.4、torchtitan v0.5.0、PyTorch 2.16.0 为准。
 
 ## 一、总览
 
@@ -144,7 +144,7 @@ Table: 本篇用到的记账符号
 
 ### 6. 三框架在"稳定性与数据"面上的对照
 
-| 项目 | Megatron Core 0.21.0 | DeepSpeed 0.19.2 | torchtitan v0.5.0 |
+| 项目 | Megatron Core 0.21.0 | DeepSpeed 0.20.4 | torchtitan v0.5.0 |
 |---|---|---|---|
 | 全局梯度范数 | `optimizer/clip_grads.py` `get_grad_norm_fp32`：先在 DP（若 FSDP）再在 grad_stats_parallel_group 上 all-reduce；分布式优化器时该组 = 整个 world | `zero/stage_1_and_2.py` `scaled_global_norm` → `get_grad_norm_direct`（每参数组）→ `unscale_and_clip_grads` | `distributed/utils.py` `clip_grad_norm_`：参数按 mesh 分组，每组 `get_total_norm` 得 DTensor(`_NormPartial`) → `full_tensor()` 归约 → 各组合并 → PP 组再 all-reduce |
 | loss scale | fp16：DynamicGradScaler（hysteresis/backoff）；bf16 无 scale | fp16：overflow → `skipped_steps += 1`；bf16_optimizer 无 scale | 无 fp16 路径；bf16 无 scale |
@@ -153,7 +153,7 @@ Table: 本篇用到的记账符号
 | 数据格式 | .bin/.idx（IndexedDataset）；`tools/preprocess_data` | `data_pipeline/data_sampling/indexed_dataset` | 三种 source：HF 随机读、HF streaming、本地 JSONL，在线 tokenize；离线 token 可自写 source |
 | 混合 | BlendedDataset + `build_blending_indices` | 无（用户侧） | `components/data/dataset.py` DatasetMixConfig：按权重确定性交错 |
 | 打包 | GPTDataset 连续流 + `reset_attention_mask`；SFTDataset `cu_seqlens` → PackedSeqParams(thd) | 无 | `components/data/packing.py`：首尾相接切行或 first-fit；`positions==0` 标文档边界 → FlexAttention 文档 mask / varlen `cu_seqlens` |
-| 数据位置进 ckpt | `TrainState.consumed_train_samples`（+ skipped）→ MegatronPretrainingSampler 从该位置续 | 仅 curriculum 下保存 `data_sampler.state_dict`（含 consumed_samples、np RNG） | `GrainDataLoader.state_dict()`：每个 dp_rank 一份迭代器状态，存进 DCP |
+| 数据位置进 ckpt | `TrainState.consumed_train_samples`（+ skipped）→ MegatronPretrainingSampler 从该位置续 | 仅 curriculum 下保存 `data_sampler.state_dict`（含 consumed_samples、采样器 RNG） | `GrainDataLoader.state_dict()`：每个 dp_rank 一份迭代器状态，存进 DCP |
 
 Table: 三框架在稳定性与数据面上的对照
 
@@ -382,7 +382,7 @@ clip 后全局范数  1.000  (max_norm=1.0)
 
 调用它的是 `torchtitan/components/optim/optim.py` 的 `Optim`：`_update()` 先裁剪，再检查 loss 与 grad norm 是否有限，然后才更新参数。返回值同样是 clip 之前的全局范数，`trainer.py` 把它交给 `MetricsProcessor.log_async()`。
 
-**DeepSpeed** 在 ZeRO-1/2（`deepspeed/runtime/zero/stage_1_and_2.py`）里是 `scaled_global_norm()` → 对每个参数组调 `get_grad_norm_direct(gradients, params)`（在 DP 组上 all-reduce 平方和，提供了 `mpu` 时再在模型并行组上归约）→ `torch.linalg.vector_norm` 合并各组 → `unscale_and_clip_grads()`；结果存进 `_global_grad_norm`，通过 `engine.get_global_grad_norm()` 读。Stage 3 同名方法在 `stage3.py`。注意 fp16 下 DeepSpeed 的范数是 loss scale 之后的，读数时要除以 scale（源码里 `_global_grad_norm = scaled_global_grad_norm / prev_scale` 已做）。
+**DeepSpeed** 在 ZeRO-1/2（`deepspeed/runtime/zero/stage_1_and_2.py`）里是 `scaled_global_norm()` → 对每个参数组调 `get_grad_norm_direct(gradients, params)`（在 DP 组上 all-reduce 平方和，提供了 `mpu` 时再在模型并行组上归约）→ `combine_grad_norm_groups()` 合并各组（任一组是 inf / NaN，合并结果就是 inf）→ `unscale_and_clip_grads()`；结果存进 `_global_grad_norm`，通过 `engine.get_global_grad_norm()` 读。Stage 3 同名方法在 `stage3.py`。注意 fp16 下 DeepSpeed 的范数是 loss scale 之后的，读数时要除以 scale（源码里 `_global_grad_norm = scaled_global_grad_norm / prev_scale` 已做）。
 
 ### 2. warmup 与学习率调度
 
@@ -584,7 +584,7 @@ Table: 每步都应记录的信号清单
 - **`global_max_loss`** 是 torchtitan 独有的好东西：各 DP rank 本地平均 loss 的最大值，在 `trainer.py` 里用 `dist_utils.dist_max_tensor()` 算出，一眼就能看出 spike 是全局的还是某个 rank 的。
 - **默认每 10 步记一次**（`log_freq`）。要逐步记，把它设成 1。
 
-**DeepSpeed** 的 `engine.py` 在 `steps_per_print` 时打 `step=..., skipped=..., lr=..., mom=...`；`get_global_grad_norm()` 返回最近一步的全局范数，`monitor` 子系统（`deepspeed/monitor/`）可写 TensorBoard / W&B / CSV。信号的种类是三者中最少的，用 DeepSpeed 的任务通常在自己的训练循环里补。
+**DeepSpeed** 的 `engine.py` 在 `steps_per_print` 时打 `step=..., skipped=..., lr=..., mom=...`；`get_global_grad_norm()` 返回最近一步的全局范数，`monitor` 子系统（`deepspeed/monitor/`）把 `train_loss`、`lr`、`loss_scale` 写进 TensorBoard / W&B / Comet / CSV。信号的种类是三者中最少的，用 DeepSpeed 的任务通常在自己的训练循环里补。
 
 ### 3. 记录的纪律
 
@@ -782,11 +782,11 @@ torchtitan 的打包在 `torchtitan/components/data/packing.py`，有两种：
 
 ### 6. DeepSpeed 的 `data_pipeline/`
 
-`deepspeed/runtime/data_pipeline/` 在 0.19.2 里有三样东西，都属于"数据效率"而不是"数据加载"：
+`deepspeed/runtime/data_pipeline/` 里有三样东西，都属于"数据效率"而不是"数据加载"：
 
 **1、课程学习**（`curriculum_scheduler.py` 的 `CurriculumScheduler`，`data_sampling/data_sampler.py` 的 `DeepSpeedDataSampler`）：按 `difficulty`（例如序列长度、词频）给样本分簇，训练时按 `fixed_linear` / `fixed_root` / `fixed_discrete` / `custom` 调度逐步放开难度。分簇所需的指标由 `data_analyzer.py` 的 `DataAnalyzer` / `DistributedDataAnalyzer` 离线算出，写成 `index_to_sample` / `index_to_metric` 文件。
 
-这是 DeepSpeed 里**唯一带 `state_dict()` 的采样器**：保存 `consumed_samples`、`curriculum_step`、`current_difficulties`、`data_cluster_current_position`、`np_rng_state`，`engine.py` 在 `curriculum_learning_enabled()` 时把它以 `data_sampler` 键存进 checkpoint。序列长度课程（旧的 `curriculum_learning` legacy 配置，`curriculum_type = "seqlen"`）在 `engine.py` 里通过 `curriculum_seqlen` 传给模型，由模型截断输入——它改变的是每步的 token 数，MFU 账要跟着变。
+这是 DeepSpeed 里**唯一带 `state_dict()` 的采样器**：保存 `consumed_samples`、`curriculum_step`、`current_difficulties`、`data_cluster_current_position`，以及 numpy 全局的和采样器自己的随机数状态（`np_rng_state`、`sampler_rng_state`），`engine.py` 在 `curriculum_learning_enabled()` 时把它以 `data_sampler` 键存进 checkpoint。0.20.2 之前的 checkpoint 没有后一项，加载时会给一条警告：恢复后抽到的样本与不中断地跑不一样。配置写在 `data_efficiency.data_sampling.curriculum_learning` 下；写成顶层的 `curriculum_learning` 会直接报错。
 
 **2、动态 batch**（`data_sampling/variable_batch_size_and_lr.py`）：`batch_by_seqlens()` 按 `max_tokens` 把变长样本组成 token 数近似相等的 micro-batch，`VariableBatchSizeLR` 按 batch 大小缩放 LR。
 
@@ -996,7 +996,7 @@ Megatron 能换，是因为它的顺序正好相反：先拼好全局的样本�
 
 ### 5. DeepSpeed
 
-上一章已说：只有课程学习的 `DeepSpeedDataSampler` 有状态并进 checkpoint（`data_sampler` 键，含 `consumed_samples` 与 `np_rng_state`）。普通路径下 `engine.save_checkpoint()` 存 `global_steps`、`skipped_steps`、`global_samples`（`engine.py` 的 `client_state` 之外的引擎状态），用户可以用 `global_samples` 自己实现 Megatron 式的整数位置——Megatron-DeepSpeed 就是这么做的。
+上一章已说：只有课程学习的 `DeepSpeedDataSampler` 有状态并进 checkpoint（`data_sampler` 键，含 `consumed_samples` 与随机数状态）。普通路径下 `engine.save_checkpoint()` 存 `global_steps`、`skipped_steps`、`global_samples`（`engine.py` 的 `client_state` 之外的引擎状态），用户可以用 `global_samples` 自己实现 Megatron 式的整数位置——Megatron-DeepSpeed 就是这么做的。
 
 三种方案放在一起，得到一份"可恢复数据加载器"的检查表，自己写加载器或评估第三方加载器时逐条对：
 
@@ -1280,7 +1280,7 @@ Table: replay_check 要验证的组合与预期（按源码推出，没有实跑
 | `megatron/core/packed_seq_params.py` | PackedSeqParams（qkv_format="thd" / cu_seqlens_* / *_padded） |
 | `tools/preprocess_data.py`、`tools/preprocess_data_fast.py`、`tools/merge_datasets.py` | 离线 tokenize 与合并 |
 | `pretrain_gpt.py` | get_batch → PackedSeqParams |
-| **DeepSpeed 0.19.2** | |
+| **DeepSpeed 0.20.4** | |
 | `deepspeed/runtime/zero/stage_1_and_2.py` | scaled_global_norm / get_grad_norm_direct / unscale_and_clip_grads<br/>has_overflow / _has_inf_or_nan |
 | `deepspeed/runtime/engine.py` | skipped_steps<br/>get_global_grad_norm<br/>deepspeed_io<br/>save / load 的 data_sampler 键 |
 | `deepspeed/runtime/data_pipeline/curriculum_scheduler.py` | CurriculumScheduler |
@@ -1303,7 +1303,7 @@ Table: replay_check 要验证的组合与预期（按源码推出，没有实跑
 | `torchtitan/observability/metrics.py` | MetricsProcessor.log_async / flush（全部指标键名） |
 | `torchtitan/components/checkpointer/dcp.py`、`base.py` | DATALOADER / MODEL / OPTIMIZER / LR_SCHEDULER 键 |
 | `torchtitan/models/common/attention/attention.py` | get_document_mask_mod / create_varlen_metadata_for_document<br/>qk_norm |
-| **PyTorch v2.13.0** | |
+| **PyTorch v2.16.0** | |
 | `torch/nn/utils/clip_grad.py` | get_total_norm / clip_grads_with_norm_ / clip_grad_norm_ |
 | `torch/distributed/tensor/_ops/_math_ops.py` | _NormPartial |
 | `torch/distributed/checkpoint/stateful.py` | Stateful 协议 |

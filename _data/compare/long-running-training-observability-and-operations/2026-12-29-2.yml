@@ -1,0 +1,68 @@
+# 改前 / 改后 for /versions/long-running-training-observability-and-operations/2026-12-29-2/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第三章第 4 节：从超时到 dump 的链路"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "调用树和时序图按 PyTorch 2.16 的新 NCCL 后端重写：每个 rank 自己发现超时、自己写 dump，等 15 s 后以 SIGABRT 退出，没有跨 rank 通知。图里多画了一个停在 Python 里、可能没有 dump 的 rank。"
+    why: "旧链路里的 HeartbeatMonitor、TCPStore 广播、多睡 60 s 都已随旧后端删除。"
+  - title: "第三章第 2 节：Entry 与谁指向它"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "WorkNCCL 换成 FlightRecorderHook 的 inflight_；两个 event 指针始终为空；状态只有 scheduled 与 completed。"
+    why: "记录改由挂在进程组上的 hook 完成，WorkNCCL 里不再有 trace_id_。"
+  - title: "第三章第 3 节：环境变量与默认值"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "表只留新后端会读的变量，主名改为 TORCH_FR_*；补 torchrun 会把错误处理模式设成 1；列出已经不起作用的六个变量。"
+    why: "旧变量设了不报错也没有效果，读者会误以为有保护。"
+  - title: "第三章第 7 节：走查里分析器的输出"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "rank 5 在同一序号上发了 all_reduce，输出改为 COLLECTIVE_TYPE_MISMATCH、Culprit rank 5，并标明是示意。"
+    why: "按分析器源码，同一序号上有记录但操作不同，不会报 missing ranks；原来的输出与设定对不上。"
+  - title: "第三章第 5 节（新增）：手动 dump 与调试服务"
+    new: c5-new.webp
+    what: "手动 dump 用 _dump_fr_trace(backend=\"nccl2\")；新增 torch.distributed.debug 调试服务的启动、常用地址和几个坑。"
+    why: "命名管道没有了，_dump_nccl_trace() 读不到新后端的记录。"
+  - title: "第三章第 9 节（新增）：没有 dump 的 rank 怎么排查"
+    new: c6-new.webp
+    what: "五种原因、确认方法与下一步；怎样在进程退出前留住现场；NVRx 0.7.1 的 timeout dump。"
+    why: "没有广播之后，卡在 Python 里的 rank 可能没有 dump，而它往往就是肇事者。"
+  - title: "第三章第 10 节：决策树"
+    old: c7-old.webp
+    new: c7-new.webp
+    what: "先看有没有通信超时，再看是不是重启；加一步「数 dump 齐不齐」；检索的日志文字换成 Operation timed out after。"
+    why: "超时后进程很快自己退出并被拉起，先看重启会把 hang 误判成普通重启。"
+  - title: "第二章第 2 节：torchtitan 的 MetricsProcessor"
+    old: c8-old.webp
+    new: c8-new.webp
+    what: "换成 v0.5.0 的写法：loggers 列表、按实际 batch 数 FLOP 的 MFU、日志晚一步打印、NaN 在更新参数之前拦下。"
+    why: "v0.5.0 里文件位置、MFU 的算法和打印时机都变了。"
+  - title: "第六章第 2 节：值班手册"
+    old: c9-old.webp
+    new: c9-new.webp
+    what: "hang 路径先查超时、数 dump，缺哪个 rank 先查哪个；重启检查挪到第二步。"
+    why: "与第三章的新链路和决策树一致；命令里检索的旧日志文字已不会出现。"
+removed:
+  - item: "图：从超时到 dump 的跨 rank 链路（TCPStore 广播、monitor 线程、多睡 60 s）"
+    status: 合并
+    to: "第三章第 4 节的调用树与时序图"
+    why: "这条链路在 PyTorch 2.16 里不存在。"
+  - item: "图：先排除重启、再等 60–75 s dump 的决策树"
+    status: 合并
+    to: "第三章第 10 节的决策树"
+    why: "判断顺序和等待时间都变了。"
+  - item: "命名管道 dump、DebugInfoWriter::registerWriter() 自定义 writer"
+    status: 删了
+    why: "命名管道已删除，换成第 5 节的两种办法；自定义 writer 正文没有例子，手动 dump 已能写到任意位置。"
+  - item: "HeartbeatMonitor 检查 watchdog 心跳、「watchdog 自己卡死」这一行成因"
+    status: 删了
+    why: "新后端没有这个线程。"
+  - item: "超时日志里的 lastEnqueued / lastStarted / lastCompleted 序号"
+    status: 合并
+    to: "第三章第 2 节末尾：序号在 dump 的 pg_status 里"
+    why: "新后端的超时日志不打印序号。"
+  - item: "开头 12-11、09-06 两条更新说明"
+    status: 合并
+    to: "开头 12-29 的更新说明"
+    why: "其中的版本已经过时。"
