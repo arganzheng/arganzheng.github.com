@@ -635,9 +635,11 @@ with ProcessPoolExecutor(max_workers=1) as pool:
             print(type(e).__name__, e)
 ```
 
-```text title="两个任务都失败"
-BrokenProcessPool A process in the process pool was terminated abruptly while the future was running or pending.
-BrokenProcessPool A process in the process pool was terminated abruptly while the future was running or pending.
+```text title="两个任务都失败（每条报错折成两行）"
+BrokenProcessPool A process in the process pool was terminated abruptly
+                  while the future was running or pending.
+BrokenProcessPool A process in the process pool was terminated abruptly
+                  while the future was running or pending.
 ```
 
 没有问题的第二个任务也失败了，之后再 `submit()` 同样会抛 `BrokenProcessPool`。生产代码要在外层捕获它，重建进程池，再重新提交没完成的任务。重新提交意味着同一个任务可能执行两次，所以任务要能重复执行而不出错。
