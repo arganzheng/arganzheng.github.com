@@ -1,0 +1,181 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "两条 S2R 读特殊寄存器：R2 = threadIdx.x = 37，R5 = blockIdx.x = 3。",
+   "code": "size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x;",
+   "show": [
+    "l-1",
+    "r1-S",
+    "r1-V0",
+    "r1-V1"
+   ]
+  },
+  {
+   "caption": "IMAD.WIDE.U32 做一次 32 × 32 + 64 位的乘加：i = 3 × 256 + 37 = 805，低 32 位进 R2，高 32 位进 R3。",
+   "code": "size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x;",
+   "show": [
+    "l-2",
+    "r2-S",
+    "r2-V"
+   ],
+   "merge": {
+    "r2-V": [
+     "r1-V1",
+     "cb-0",
+     "r1-V0"
+    ]
+   }
+  },
+  {
+   "caption": "n 是 64 位的，所以两条 ISETP 分别比低 32 位和高 32 位。805 小于 2^28，P0 为假，@P0 EXIT 对这个线程不生效。",
+   "code": "if (i < n) c[i] = a[i] + b[i];",
+   "show": [
+    "l-3",
+    "r3-S",
+    "r3-V"
+   ],
+   "merge": {
+    "r3-V": [
+     "r2-V",
+     "cb-178"
+    ]
+   }
+  },
+  {
+   "caption": "偏移 = i × 4 字节，64 位左移 2 位分两条做：R6 = 3220，R0 = 0。",
+   "code": "if (i < n) c[i] = a[i] + b[i];",
+   "show": [
+    "l-4",
+    "r4-S",
+    "r4-V0",
+    "r4-V1"
+   ],
+   "move": {
+    "r4-V0": "r2-V",
+    "r4-V1": "r2-V"
+   }
+  },
+  {
+   "caption": "偏移加上常量 bank 里的指针：&a[805] 放进 R4:R5，&b[805] 放进 R2:R3。64 位加法要两条 IADD3，第二条带进位。",
+   "code": "if (i < n) c[i] = a[i] + b[i];",
+   "show": [
+    "l-5",
+    "r5-S",
+    "r5-V0",
+    "r5-V1"
+   ],
+   "merge": {
+    "r5-V0": [
+     "r4-V0",
+     "r4-V1",
+     "cb-160"
+    ],
+    "r5-V1": [
+     "r4-V0",
+     "r4-V1",
+     "cb-168"
+    ]
+   }
+  },
+  {
+   "caption": "两条 LDG 连着发出，记分板把目标寄存器 R5、R2 标为未就绪。32 个 lane 的地址连续，每条 LDG 合并成 4 个 32 字节 sector；第一次读，L1 未命中。",
+   "code": "if (i < n) c[i] = a[i] + b[i];",
+   "show": [
+    "l-6",
+    "r6-S",
+    "r6-V",
+    "r6-B",
+    "r6-L1"
+   ],
+   "merge": {
+    "r6-L1": [
+     "r5-V0",
+     "r5-V1"
+    ]
+   }
+  },
+  {
+   "caption": "算 &c[805] 不依赖那两条 LDG，所以不用等，接着发出。请求这时到了 L2，也未命中。",
+   "code": "if (i < n) c[i] = a[i] + b[i];",
+   "show": [
+    "l-7",
+    "r7-S",
+    "r7-V",
+    "r7-L2"
+   ],
+   "move": {
+    "r7-L2": "r6-L1"
+   },
+   "merge": {
+    "r7-V": [
+     "r4-V0",
+     "r4-V1",
+     "cb-170"
+    ]
+   }
+  },
+  {
+   "caption": "FADD 要读 R2、R5，发不出。请求到 HBM，约 850 个周期后才回来；这段时间调度器去发其他驻留 warp 的指令。",
+   "code": "if (i < n) c[i] = a[i] + b[i];",
+   "show": [
+    "l-8",
+    "r8-S",
+    "r8-V",
+    "r8-H"
+   ],
+   "move": {
+    "r8-H": "r7-L2"
+   }
+  },
+  {
+   "caption": "数据从 HBM 经 L2、L1 回填，写进 R5 = a[805] = 0.805、R2 = b[805] = 1.0，记分板清掉标记，warp 1 重新可以发射。",
+   "code": "if (i < n) c[i] = a[i] + b[i];",
+   "show": [
+    "l-9",
+    "r9-S",
+    "r9-V0",
+    "r9-V1",
+    "r9-B",
+    "r9-L1",
+    "r9-L2"
+   ],
+   "move": {
+    "r9-V0": "r8-H",
+    "r9-V1": "r8-H",
+    "r9-L1": "r8-H",
+    "r9-L2": "r8-H"
+   }
+  },
+  {
+   "caption": "FADD 读 R2 和 R5：1.0 + 0.805 = 1.805，写进 R9。",
+   "code": "if (i < n) c[i] = a[i] + b[i];",
+   "show": [
+    "l-10",
+    "r10-S",
+    "r10-V"
+   ],
+   "merge": {
+    "r10-V": [
+     "r9-V0",
+     "r9-V1"
+    ]
+   }
+  },
+  {
+   "caption": "STG 把 R9 写到 &c[805]：经 L1 写进 L2，之后由 L2 写回 HBM。最后 EXIT，线程结束。",
+   "code": "if (i < n) c[i] = a[i] + b[i];",
+   "show": [
+    "l-11",
+    "r11-S",
+    "r11-V",
+    "r11-L1",
+    "r11-L2"
+   ],
+   "move": {
+    "r11-L1": "r10-V",
+    "r11-L2": "r10-V"
+   }
+  }
+ ]
+}
