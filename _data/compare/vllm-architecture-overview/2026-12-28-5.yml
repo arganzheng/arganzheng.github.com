@@ -1,0 +1,13 @@
+# 改前 / 改后 for /versions/vllm-architecture-overview/2026-12-28-5/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第七章第 1 节：代码仓的目录组织"
+    old: c-tree-old.webp
+    new: c-tree-new.webp
+    what: "目录树多了一列「对应的模块」，「放什么」只写功能；相邻同一层的目录合成一个色块。v1/engine 和 v1/executor 用括线各连到两行，标出一个目录里有两层的代码；构建、测试和文档挪到图的下方。图后加了一个提示块，解释目录名 v1。"
+    why: "读者评论：模块对应关系看着有点乱；v1 让人困惑。原图功能和类名混写，每行一个色块太碎，executor 的归属和下一张图也不一致。"
+  - title: "第七章第 2 节：逻辑设计怎样落到目录（说明 2、3）"
+    old: c-map-old.webp
+    new: c-map-new.webp
+    what: "新增一条说明，用一张表分清「Worker」指的四样东西，再用一张图画出 WorkerProc、Worker、ModelRunner 一层包一层，以及单卡时没有 WorkerProc。"
+    why: "读者评论：WorkerProc 和下面的 worker 是什么关系，容易混。"
+removed: []
