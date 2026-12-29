@@ -1455,7 +1455,7 @@ C++ 扩展与 PyTorch 之间是二进制接口。以下任何一项不一致，�
 
 Table: 影响 ABI 兼容的因素
 
-根源与[《项目工程化与生产交付》的「AI-Infra 的依赖难题」](/python-engineering-and-production-delivery.html#五ai-infra-的依赖难题)一章讨论的 `torch==2.x+cu12x` 本地版本标识相同：**PyTorch 的二进制制品绑定了平台、CUDA 和 ABI**，扩展随之绑定。
+根源与[《项目工程化与生产交付》的「torch 与 CUDA」](/python-engineering-and-production-delivery.html#五torch-与-cuda)一章讨论的 `torch==2.x+cu12x` 本地版本标识相同：**PyTorch 的二进制制品绑定了平台、CUDA 和 ABI**，扩展随之绑定。
 
 > [!NOTE] Java 经验参照：JNI 库与 JDK 版本
 > JNI 库同样有平台和编译器的绑定（操作系统、CPU 架构、libc），这一点两边一样。但 JNI 库面对 JVM 的那一面是 `jni.h` 定义的 C 接口，按规范向后兼容，同一个 `.so` 通常可以跨多个 JDK 大版本使用。PyTorch 扩展链接的是 ATen / c10 的 C++ 接口，类的内存布局和符号名随版本变化，没有同等的稳定承诺，所以默认要针对每个 PyTorch 版本重新编译。
