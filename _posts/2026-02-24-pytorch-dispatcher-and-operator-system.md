@@ -153,7 +153,7 @@ Table: 本文的章节安排
 
 ## 二、先走一遍：`x + y` 从 Python 到 Kernel
 
-[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)把一次算子调用分成六步，讲过为什么先经过 Autograd 再到后端。这一章换成具体的值，看每一步手里拿着什么、读了表里的哪一格：
+[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)把一次算子调用分成七步，讲过为什么先经过 Autograd 再到后端。这一章换成具体的值，看每一步手里拿着什么、读了表里的哪一格：
 
 ```python title='全文的例子：两个 CUDA Tensor 相加，x 需要梯度'
 x = torch.tensor([[1., 2., 3.], [4., 5., 6.]], device="cuda", requires_grad=True)
