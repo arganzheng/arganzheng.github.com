@@ -49,7 +49,7 @@ transition: slide
 %% 图：各篇之间的依赖
 flowchart LR
     P0["00 K8s 基础"] --> P1["01 需求与架构"]
-    P1 --> P2
+    P1 --> ONE
     subgraph ONE["一张卡"]
         direction TB
         P2["02 容器里的 GPU"] --> P3["03 共享与切分"]
@@ -61,8 +61,8 @@ flowchart LR
         P6["06 存储"]
     end
     P7["07 集群可靠性"]
-    P2 --> P4 & P5 & P6
-    P4 & P5 & P6 --> P7
+    ONE --> MANY
+    MANY --> P7
 ```
 
 ---
