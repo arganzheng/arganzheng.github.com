@@ -177,7 +177,7 @@ DeepSeek-V3 规格，$$B = 512$$、$$G = 16$$、$$P = 1\text{K}$$、$$\bar L = 8
 **这是容量估算，不是跑过 512 张 H100 的配置。** 用它演示配比怎样撞上显存约束。源码能确定分组规则和 KV 的存储口径，不能替这组硬件给出吞吐、KV 池或同步耗时。本例的假设：
 
 - 本例的 K 按 1000、GB 按 $$10^9$$ B 算。推理 PP = 1，prefill / decode context parallel 都取 1；FP8 指权重量化，MLA KV 仍按 BF16 算，不启用 MTP。模型尺寸取 [DeepSeek-V3 的固定配置](https://huggingface.co/deepseek-ai/DeepSeek-V3/blob/e815299b0bcbac849fa540c768ef21845365c9eb/config.json)。
-- **32 卡是一个引擎组，不是 TP 再乘一个独立的 EP 维度**：TP = 8、组内 DP = 4，开启 EP 后专家跨这 32 卡分片，EP = 32；组内有 4 个处理不同请求的 DP 副本。verl v0.10.0 的 [`RolloutConfig.__post_init__`](https://github.com/volcengine/verl/blob/v0.10.0/verl/workers/config/rollout.py) 会校验 `expert_parallel_size = tensor_model_parallel_size × data_parallel_size`，[`RolloutReplica`](https://github.com/volcengine/verl/blob/v0.10.0/verl/workers/rollout/replica.py) 的组规模是 TP × DP × PP。vLLM v0.35.0 的 [`FusedMoEParallelConfig`](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/model_executor/layers/fused_moe/config.py) 也按 TP / DP 形成专家组，不支持把这里写成 TP = 8、EP = 4。
+- **32 卡是一个引擎组，不是 TP 再乘一个独立的 EP 维度**：TP = 8、组内 DP = 4，开启 EP 后专家跨这 32 卡分片，EP = 32；组内有 4 个处理不同请求的 DP 副本。verl v0.10.0 的 [`RolloutConfig.__post_init__`](https://github.com/verl-project/verl/blob/v0.10.0/verl/workers/config/rollout.py) 会校验 `expert_parallel_size = tensor_model_parallel_size × data_parallel_size`，[`RolloutReplica`](https://github.com/verl-project/verl/blob/v0.10.0/verl/workers/rollout/replica.py) 的组规模是 TP × DP × PP。vLLM v0.35.0 的 [`FusedMoEParallelConfig`](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/model_executor/layers/fused_moe/config.py) 也按 TP / DP 形成专家组，不支持把这里写成 TP = 8、EP = 4。
 - **45 GB KV 池是给每个 rank 留的预算，不是实测值**：先按 `gpu_memory_utilization = 0.9`，名义 80 GB 卡留 72 GB；再用 `671 / 32 ≈ 21 GB` 的理想权重均摊和约 6 GB 其余开销，暂记 `72 − 21 − 6 ≈ 45 GB`。这忽略了非专家权重在 DP 间的复制、未量化参数、scale 和运行时峰值，21 GB 也不等于真实的每卡权重占用。最终要用启动后的实际块数重算：vLLM 默认先预留地址空间，预热并捕获 CUDA graph 之后才按实测剩余显存定下 KV 池大小（[`GPUWorker`](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/v1/worker/gpu_worker.py)），`gpu_memory_utilization` 只是上限；启动时显存被别的进程占了一块，也不报错，只是 KV 池变小、c 变低。
 - **这里的 c 按组内的一个 DP 请求副本计，不是整个 32 卡组的并发**。61 层 MLA 的 BF16 KV 原始载荷为 `61 × (512 + 64) × 2 = 70,272 B/token/rank`；平均在飞上下文假设为 `P + L̄/2 = 5 K`，每条约 `0.351 GB/rank`。所以 `c = floor(45 / 0.35136) = 128`，粗略记作 130。vLLM 的 [`ModelConfig.get_num_kv_heads`](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/config/model.py) 在 MLA 下每 rank 返回 1，[`MLAAttentionSpec.real_page_size_bytes`](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/v1/kv_cache_interface.py) 按压缩 latent 和 RoPE 部分计字节；这里不能再把 KV 除以 TP 或 EP。该平均上下文假设没有计入 block 取整、长尾和调度限制，也不是承诺能一直维持 128 条在飞序列。
 - `16N` 是训练状态的粗算口径：BF16 参数与梯度、FP32 主权重及两份 Adam 状态各占 2、2、4、8 B/参数，暂按理想分片均摊。实际还有复制、激活、通信缓冲和量化副本；**FP8 计算不等于 FP8 优化器状态**。以下卡数只是待 profiling 的候选，不能据此保证放得下。
@@ -213,7 +213,7 @@ DeepSeek-V3 规格，$$B = 512$$、$$G = 16$$、$$P = 1\text{K}$$、$$\bar L = 8
    decoupled 路径；router replay 或 MIS 按路由翻转与后端支持另选
 ```
 
-训练分组口径见 Megatron-Core [core_v0.21.0 的 `initialize_model_parallel`](https://github.com/NVIDIA/Megatron-LM/blob/core_v0.21.0/megatron/core/parallel_state.py)：普通 DP 和专家 EDP 是两套计数，EP 不能在普通 DP 之外再乘一次。verl v0.10.0 的 [`_check_dcp_unsupported_features`](https://github.com/volcengine/verl/blob/v0.10.0/verl/workers/engine/megatron/transformer_impl.py) 明确拒绝 dynamic CP 与 FP8 训练同时启用；[delta sync 的当前支持范围](https://github.com/volcengine/verl/blob/v0.10.0/docs/advance/delta_weight_sync.md) 不包含 Megatron → vLLM FP8，[sharded_nixl](https://github.com/volcengine/verl/blob/v0.10.0/docs/advance/sharded_nixl_weight_sync.md) 也不接量化后的 rollout。
+训练分组口径见 Megatron-Core [core_v0.21.0 的 `initialize_model_parallel`](https://github.com/NVIDIA/Megatron-LM/blob/core_v0.21.0/megatron/core/parallel_state.py)：普通 DP 和专家 EDP 是两套计数，EP 不能在普通 DP 之外再乘一次。verl v0.10.0 的 [`_check_dcp_unsupported_features`](https://github.com/verl-project/verl/blob/v0.10.0/verl/workers/engine/megatron/transformer_impl.py) 明确拒绝 dynamic CP 与 FP8 训练同时启用；[delta sync 的当前支持范围](https://github.com/verl-project/verl/blob/v0.10.0/docs/advance/delta_weight_sync.md) 不包含 Megatron → vLLM FP8，[sharded_nixl](https://github.com/verl-project/verl/blob/v0.10.0/docs/advance/sharded_nixl_weight_sync.md) 也不接量化后的 rollout。
 
 **按时间分卡之后，还得用每卡实际显存校验**：384 : 128 的初分在训练卡上放不下。但 256 : 256 只是下一个候选，不是从 `16N / 256` 就能证明可运行的答案。
 
@@ -352,7 +352,7 @@ Table: 四种模式的恢复语义
 |---|---|---|---|
 | 采样 | 推理引擎 | 固定 seed（每实例 replica_rank + seed） | 无 |
 | batch 组成 / 完成顺序 | TransferQueue 按完成顺序收 | verl 的 trainer 只按完成顺序收，消不掉；回放存下来的轨迹可以绕开 | 回放时不再生成，只能查训练侧 |
-| kernel 非确定性（atomics、split-K、reduce 顺序） | 训练器 + 推理引擎 | torch.use_deterministic_algorithms；确定性的 attention / GEMM 选择 | 训练慢 10–30% |
+| kernel 非确定性（atomics、split-K、reduce 顺序） | 训练器 + 推理引擎 | torch.use_deterministic_algorithms；确定性的 attention / GEMM 选择 | 训练变慢，幅度看模型和算子 |
 | batch 不变性（同一序列在不同 batch 里算出不同 logits） | 推理引擎 | vLLM 的 batch-invariant kernel（官方文档列了验证过的模型，仍标 beta）；不覆盖的模型 max_num_seqs=1 | 后者吞吐掉一个量级 |
 | MoE 路由的并列翻转 | 两侧 | 确定性 top-k + 上面两项 | — |
 | 沙箱 / 环境 | 环境 | 固定测试顺序、禁网络、固定时钟 | 取决于环境 |
@@ -362,7 +362,7 @@ Table: 随机性的来源
 
 > [!NOTE] Java 经验参照：固定种子不够
 >
-> 「想复现就把随机种子固定住」——这条经验在 Java 里基本够用：种子定了、并发关了，两次运行给出同一个结果。这里不够，上面那张表里固定种子只消掉了第一行。剩下的随机性来自两处 Java 没有的地方：一是 GPU kernel 的浮点归约顺序（atomics、split-K）本身不保证可重复，二是**同一条序列在不同 batch 里会算出不同的 logits**——于是「两次运行一致」要连 batch 的组成都固定下来，而 RL 的 batch 组成取决于哪些轨迹先写完。所以确定性在这里不是一个开关，而是一笔要付吞吐的交易（训练慢 10–30%），而且「哪些轨迹先写完」这一项付了吞吐也固定不住，只能把轨迹存下来回放。
+> 「想复现就把随机种子固定住」——这条经验在 Java 里基本够用：种子定了、并发关了，两次运行给出同一个结果。这里不够，上面那张表里固定种子只消掉了第一行。剩下的随机性来自两处 Java 没有的地方：一是 GPU kernel 的浮点归约顺序（atomics、split-K）本身不保证可重复，二是**同一条序列在不同 batch 里会算出不同的 logits**——于是「两次运行一致」要连 batch 的组成都固定下来，而 RL 的 batch 组成取决于哪些轨迹先写完。所以确定性在这里不是一个开关，而是一笔要付吞吐的交易（训练会变慢），而且「哪些轨迹先写完」这一项付了吞吐也固定不住，只能把轨迹存下来回放。
 
 ### 3. verl 的 `full_determinism`
 
@@ -668,7 +668,7 @@ Table: 那十分钟：四个原因、四个信号、四个动作
 
 ③ 的完整指标名是 `training/rollout_probs_diff_mean` / `training/rollout_probs_diff_max`；④ 的 `trajectory_staleness` 在 `training/off_policy/` 下，过期淘汰样本均值是 `training/off_policy/evicted_samples_staleness/mean`。
 
-② 要和该实例应到达的同步版本比，不是直接和仍在更新的训练器比。版本号正常也不能证明参数完整：第九章故障④的静默错误还要靠同步校验或固定 prompt 对比排除。④ 的整体分布与淘汰样本指标也要分开看，`wait` 不会产生过期淘汰指标；口径见 verl v0.10.0 的 [`ReplayBuffer._evict_terminal_groups` 与 `ReplayBufferAsync._stale_terminal_keys`](https://github.com/volcengine/verl/blob/v0.10.0/verl/trainer/ppo/v1/replay_buffer.py)。
+② 要和该实例应到达的同步版本比，不是直接和仍在更新的训练器比。版本号正常也不能证明参数完整：第九章故障④的静默错误还要靠同步校验或固定 prompt 对比排除。④ 的整体分布与淘汰样本指标也要分开看，`wait` 不会产生过期淘汰指标；口径见 verl v0.10.0 的 [`ReplayBuffer._evict_terminal_groups` 与 `ReplayBufferAsync._stale_terminal_keys`](https://github.com/verl-project/verl/blob/v0.10.0/verl/trainer/ppo/v1/replay_buffer.py)。
 
 四条都要在**开训前**接进面板：
 
@@ -717,7 +717,7 @@ flowchart TB
 2. 形态和配比定了，向平台申请的是一组异质资源加几个服务：训练池、rollout 池、沙箱 CPU 池、跨池的同步网络，而且要作为一个 gang 同时起（[第三章](#三引擎对平台的要求)）。
 3. 全步 MFU 的分母是全部 GPU。8B 共置同步的场景模型上限约 13%，实测常在 8–10%；优化顺序是先砍长尾，再看 decode 的并发，最后才是训练 MFU（[第四章](#四全步-mfu)）。
 4. RL 的 checkpoint 要考虑缓冲、在飞 prompt、版本和沙箱。verl 的异步模式连缓冲一起存、只重发在飞，重启后的断点只来自重发的那部分；671B 的训练状态写一次 18 分钟，必须异步保存（[第五章](#五rl-状态的-checkpoint)）。
-5. `full_determinism` 固定单个请求的采样和训练侧的算子，固定不住样本到达的顺序，所以两次完整训练的曲线对不齐；要对齐就回放同一批轨迹、只比训练侧。训练慢 10–30%，是调试与回归测试的模式，不是生产模式（[第六章](#六确定性)）。
+5. `full_determinism` 固定单个请求的采样和训练侧的算子，固定不住样本到达的顺序，所以两次完整训练的曲线对不齐；要对齐就回放同一批轨迹、只比训练侧。训练会变慢，是调试与回归测试的模式，不是生产模式（[第六章](#六确定性)）。
 6. 开训前在真实部署上做五项冒烟检查：权重同步校验（名字与字节对账、第 0 步与快照比、固定 prompt greedy 对比）、训推一致性基线、小配置确定性回归、恢复演练、告警演练；告警送达要多久由演练量出来（[第七章](#七开训前的冒烟检查)）。
 
 开训后：

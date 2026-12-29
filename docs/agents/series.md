@@ -325,7 +325,7 @@ Only what the repo does not show. Series are named by key.
   links about samples / TransferQueue / ReplayBuffer to 02 (《样本通路》). Basic symbols (B, G, S, P, L̄)
   and logprob / π_old / π_ref are defined in 01; the full symbol table is in 04. Eviction lives in 07,
   code in 09.
-- RL: in verl v0.9.0 the driver passes only `KVBatchMeta` in calls but reads result columns back
+- RL: in verl v0.10.0 the driver passes only `KVBatchMeta` in calls but reads result columns back
   itself (`_compute_old_log_prob`, `_compute_ref_log_prob`, `_compute_advantage`,
   `_compute_metrics`): never write 「控制器只拿元数据 / 只取两小列」.
 - Diffusion: no single deep-dive framework. Mechanisms first; each post ends with an
@@ -426,8 +426,9 @@ Only what the repo does not show. Series are named by key.
   containerd v2.3.5, CNI spec v1.3.1, CNI plugins v1.9.1, flannel v0.28.9 (+ its CNI plugin
   v1.9.1-flannel3). Shallow
   clones at `~/Code/<repo>-<tag>` (e.g. `~/Code/kueue-v0.21.2`, `~/Code/triton-server-v2.72.0`).
-- `rl-post-training-infra`: will pin verl v0.9.0; reuses `../vllm-v0.27.1` /
-  `../pytorch-v2.13.0` / `../Megatron-LM`.
+- `rl-post-training-infra`: `../verl-v0.10.0`, `../verl-recipe` (commit `fa64d1c`; fully async and one-step-off live there, pinned to verl v0.9.1),
+  `../vllm-v0.35.0`, `../pytorch-v2.14.0`, `../ray-v2.61.0`, `../kuberay-v1.8.0`, `../megatron-core-v0.21.0`; compared with slime v0.4.0,
+  AReaL v2.1.2, OpenRLHF v0.12.0, NeMo RL v0.8.0, TRL v1.21.0. verl ships vLLM 0.34.0 by default; the overview says so once.
 - `cpp-for-ai-infra` pins PyTorch v2.10.0 / vLLM v0.15.0, `gpu-kernel-engineering` pins vLLM v0.20.0; neither has a local
   worktree. Add one before re-verifying source citations:
   `git -C ../vllm worktree add ../vllm-v0.20.0 v0.20.0`.

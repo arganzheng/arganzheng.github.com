@@ -407,7 +407,7 @@ $$\frac{n_r}{n_t} = \frac{T_{gen}^{(64)}}{T_{train}^{(64)}} = \frac{\text{生成
 
 ### 1. 一套控制流
 
-verl v0.10.0 的 v1 trainer（`verl/trainer/ppo/v1/`，`trainer.use_v1` 默认为 `true`）把三种形态做成同一个 `PPOTrainer` 基类的三个子类，`trainer.v1.trainer_mode` 选择：
+verl v0.10.0 的 v1 trainer（`verl/trainer/ppo/v1/`，也是唯一的 trainer）把三种形态做成同一个 `PPOTrainer` 基类的三个子类，`trainer.v1.trainer_mode` 选择：
 
 | 模式 | 形态 | rollout 实例在哪 | 权重同步 | 样本 |
 |---|---|---|---|---|

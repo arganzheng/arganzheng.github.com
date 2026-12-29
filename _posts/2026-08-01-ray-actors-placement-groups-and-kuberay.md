@@ -45,7 +45,7 @@ flowchart TB
 
 > **哪类程序值得引入 Ray，哪类直接用已有的训练或作业工具就够？[^q0] Ray 怎样执行函数、维护状态并传递结果？[^q1] 为什么逐个启动两个 Actor 与先预留两张卡再启动，不是同一件事？[^q2] 在 Kubernetes 上，多一个推理副本为什么有时需要多一个 Pod，甚至多一个节点？[^q3]**
 
-Ray 源码以 [ray-2.61.0](https://github.com/ray-project/ray/tree/ray-2.61.0) 为准，KubeRay API 以 [v1.8.0](https://github.com/ray-project/kuberay/tree/v1.8.0) 为准。vLLM 与 verl 只用来对照它们怎样使用这些接口。
+Ray 源码以 [ray-2.61.0](https://github.com/ray-project/ray/tree/ray-2.61.0) 为准，KubeRay API 以 [v1.8.0](https://github.com/kuberay-project/kuberay/tree/v1.8.0) 为准。vLLM 与 verl 只用来对照它们怎样使用这些接口。
 
 | 章 | 主题 | 用在哪里 |
 |---|---|---|
@@ -385,7 +385,7 @@ Table: Spark、Flink、Ray 怎样把依赖送到远端进程
 - **Dashboard 与作业提交服务**：`ray job submit` 和 KubeRay 的 RayJob 都把作业交到这里，作业的 Driver 默认就在 Head 上运行。
 - **Autoscaler**：看还有哪些资源需求没被满足，决定加减 Worker 节点（见[服务副本、Worker Pod 与节点扩容](#7-服务副本worker-pod-与节点扩容)）。在 KubeRay 里，它是 Head Pod 里的一个 sidecar 容器，名为 `autoscaler`。
 
-因为这些进程只有一份，Head 退出时整个集群随之失效，除非开启 GCS 容错（见[对象和集群元数据的恢复](#2-对象和集群元数据的恢复)）。集群大了以后，常把 Head 的 `num-cpus` 设为 0（KubeRay 的示例 YAML [`ray-cluster.autoscaler.yaml`](https://github.com/ray-project/kuberay/blob/v1.8.0/ray-operator/config/samples/ray-cluster.autoscaler.yaml) 就这么写），让 Ray 不往 Head 上放 Task 和 Actor，免得计算负载拖慢 GCS。
+因为这些进程只有一份，Head 退出时整个集群随之失效，除非开启 GCS 容错（见[对象和集群元数据的恢复](#2-对象和集群元数据的恢复)）。集群大了以后，常把 Head 的 `num-cpus` 设为 0（KubeRay 的示例 YAML [`ray-cluster.autoscaler.yaml`](https://github.com/kuberay-project/kuberay/blob/v1.8.0/ray-operator/config/samples/ray-cluster.autoscaler.yaml) 就这么写），让 Ray 不往 Head 上放 Task 和 Actor，免得计算负载拖慢 GCS。
 
 ![Ray 集群的组成：一个 Head 节点与若干 Worker 节点](/img/in-post/ray-actors-placement-groups-and-kuberay-cluster.svg)
 
@@ -474,7 +474,7 @@ Table: 一个大结果从创建到回收
 
 KubeRay 是 Kubernetes [Operator](# "tip: 一个常驻的控制器程序，监视某类自定义对象，把集群的实际状态调和成对象里声明的样子")。[节点、进程与集群元数据](#1-节点进程与集群元数据)一节里手动执行的几步，它在 Kubernetes 上替你做：你写一份 RayCluster，它建出 Head Pod、Worker Pod 和 Service，在每个 Pod 里执行 `ray start`。Ray 的 Task、Actor 和 placement group 仍由 Ray 自己管理。在云主机上做同样事情的是 VM Cluster Launcher。
 
-下面是 [Ray 是什么：Kubernetes 上的二房东](#1-ray-是什么kubernetes-上的二房东)一节 RL 例子里的集群（RayJob 的 `rayClusterSpec` 里写的就是这些字段），按 KubeRay 的示例 [`ray-cluster.autoscaler.yaml`](https://github.com/ray-project/kuberay/blob/v1.8.0/ray-operator/config/samples/ray-cluster.autoscaler.yaml) 删减：
+下面是 [Ray 是什么：Kubernetes 上的二房东](#1-ray-是什么kubernetes-上的二房东)一节 RL 例子里的集群（RayJob 的 `rayClusterSpec` 里写的就是这些字段），按 KubeRay 的示例 [`ray-cluster.autoscaler.yaml`](https://github.com/kuberay-project/kuberay/blob/v1.8.0/ray-operator/config/samples/ray-cluster.autoscaler.yaml) 删减：
 
 ```yaml title="一个 Head 加一组 8 卡 Worker 的 RayCluster"
 apiVersion: ray.io/v1
@@ -513,7 +513,7 @@ spec:
 
 **说明**：
 
-- **Pod 向 Ray 申报多少资源**：`rayStartParams` 没写的项，KubeRay 按 Ray 容器的 `limits` 补上 `--num-cpus`、`--num-gpus` 和 `--memory`（[`pod.go`](https://github.com/ray-project/kuberay/blob/v1.8.0/ray-operator/controllers/ray/common/pod.go)）。所以每个 Worker Pod 向 Ray 申报 `{"CPU": 64, "GPU": 8}`；Head 显式写了 `num-cpus: "0"`，申报的 CPU 是 0。
+- **Pod 向 Ray 申报多少资源**：`rayStartParams` 没写的项，KubeRay 按 Ray 容器的 `limits` 补上 `--num-cpus`、`--num-gpus` 和 `--memory`（[`pod.go`](https://github.com/kuberay-project/kuberay/blob/v1.8.0/ray-operator/controllers/ray/common/pod.go)）。所以每个 Worker Pod 向 Ray 申报 `{"CPU": 64, "GPU": 8}`；Head 显式写了 `num-cpus: "0"`，申报的 CPU 是 0。
 - **扩缩容**：`enableInTreeAutoscaling`、`minReplicas`／`maxReplicas`、`idleTimeoutSeconds` 三处配合，Ray autoscaler 才会在缺资源时加 Worker Pod、空闲时删掉。它不是作业提交器，也不替程序调节并发；整条链路见[服务副本、Worker Pod 与节点扩容](#7-服务副本worker-pod-与节点扩容)。
 - **认证**：这份 YAML 没有写 `authOptions`，KubeRay v1.8.0 就给每个 Ray 容器加上 `RAY_AUTH_MODE=disabled`，建出来的集群不带 token 认证。要打开，在 `spec` 下写 `authOptions: {mode: token}`：KubeRay 生成 token 存进 Secret，并替各容器设好环境变量。
 - **整组调度**：这份 YAML 没有配。要交给 Kueue 排队，在 `metadata.labels` 里加队列标签；用 Volcano 等批调度器时，Operator 要以 `--batch-scheduler` 启动。见[Kubernetes 层的成组调度与 Placement Group](#4-kubernetes-层的成组调度与-placement-group)。
@@ -523,7 +523,7 @@ spec:
 **这些 Pod 怎样建出来：**
 
 - **角色写在 YAML 里。** RayCluster 分开写 `headGroupSpec` 和 `workerGroupSpecs`，KubeRay 按这两部分分别建 Pod。不是先要来一批 Pod、再从中挑一个当 Head。
-- **启动命令不同。** Head Pod 执行 `ray start --head`；Worker Pod 执行 `ray start`，KubeRay 替它补上 `--address=<Head 的 Service>:6379`（[`pod.go`](https://github.com/ray-project/kuberay/blob/v1.8.0/ray-operator/controllers/ray/common/pod.go)），Worker 启动后去找 Head 报到。Service 名默认是 `<集群名>-head-svc`，这里是 `rl-head-svc`。Worker Pod 里默认还有一个 init 容器 `wait-gcs-ready`，等 Head 上的 GCS 就绪才放行 `ray start`。
+- **启动命令不同。** Head Pod 执行 `ray start --head`；Worker Pod 执行 `ray start`，KubeRay 替它补上 `--address=<Head 的 Service>:6379`（[`pod.go`](https://github.com/kuberay-project/kuberay/blob/v1.8.0/ray-operator/controllers/ray/common/pod.go)），Worker 启动后去找 Head 报到。Service 名默认是 `<集群名>-head-svc`，这里是 `rl-head-svc`。Worker Pod 里默认还有一个 init 容器 `wait-gcs-ready`，等 Head 上的 GCS 就绪才放行 `ray start`。
 - **Pod 逐个建出来，不保证同时到齐**，所以 Kubernetes 层要整组调度，见[Kubernetes 层的成组调度与 Placement Group](#4-kubernetes-层的成组调度与-placement-group)。
 - **集群建好后还会变。** 开了 autoscaler 时，Ray 缺资源就让 KubeRay 加 Worker Pod，Worker 空闲超过 `idleTimeoutSeconds` 就删掉，见[服务副本、Worker Pod 与节点扩容](#7-服务副本worker-pod-与节点扩容)。这样缩到最后还剩一个 Head Pod；要连它一起回收，写 `idleTerminationOptions`：没有 Driver 连接的时间超过 `timeoutSeconds`，整个 RayCluster 就挂起（默认）或删除，它要求 autoscaler v2 和 Ray 2.60.0 以上。用 RayJob 时，提交作业才建集群；设了 `shutdownAfterJobFinishes`，作业结束集群就删掉。
 
@@ -655,7 +655,7 @@ Table: 两个单卡 bundle 的组预留策略
 
 上一节互相等卡的问题，在 Kubernetes 层还有一份：两个作业各要一个 RayCluster（1 个 Head Pod 加 2 个 8 卡 Worker Pod），同时提交后各起来一个 Worker Pod，各占 8 张卡等第二个，谁也凑不齐。Kubernetes 生态用 Volcano、Kueue 这类组件解决这个问题，原理见[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)。KubeRay v1.8.0 和它们的对接方式如下：
 
-- **Volcano**：Operator 用 `--batch-scheduler=volcano` 启动。KubeRay 为每个 RayCluster 或 RayJob 建一个 Volcano PodGroup，`minMember` 是 1 个 Head 加上 Worker 的期望副本数（开了自动扩缩容时取最小副本数），整组 Pod 都放得下，Volcano 才一起调度（[`volcano_scheduler.go`](https://github.com/ray-project/kuberay/blob/v1.8.0/ray-operator/controllers/ray/batchscheduler/volcano/volcano_scheduler.go)）。它还为 Head 和每个 worker group 各写一条 `subGroupPolicy`：某个 group 没到最小副本数时，别的 group 多出来的 Pod 不能替它凑数（要 Volcano v1.14 以上）。
+- **Volcano**：Operator 用 `--batch-scheduler=volcano` 启动。KubeRay 为每个 RayCluster 或 RayJob 建一个 Volcano PodGroup，`minMember` 是 1 个 Head 加上 Worker 的期望副本数（开了自动扩缩容时取最小副本数），整组 Pod 都放得下，Volcano 才一起调度（[`volcano_scheduler.go`](https://github.com/kuberay-project/kuberay/blob/v1.8.0/ray-operator/controllers/ray/batchscheduler/volcano/volcano_scheduler.go)）。它还为 Head 和每个 worker group 各写一条 `subGroupPolicy`：某个 group 没到最小副本数时，别的 group 多出来的 Pod 不能替它凑数（要 Volcano v1.14 以上）。
 - **YuniKorn、scheduler-plugins**：同样用 `--batch-scheduler` 选定，再给 RayCluster 加标签 `ray.io/gang-scheduling-enabled`，才开启整组调度。KubeRay 还支持 KAI Scheduler。
 - **Kueue**（[v0.21.2](https://github.com/kubernetes-sigs/kueue/tree/v0.21.2/pkg/controller/jobs/rayjob)）：给 RayJob 或 RayCluster 加标签 `kueue.x-k8s.io/queue-name`。Kueue 先把对象挂起（`spec.suspend`），按队列配额整体判断 Head 和所有 Worker 的资源够不够，够了才放行，KubeRay 这时才创建 Pod。Kueue 管的是准入和配额，Pod 落到哪台机器仍由 kube-scheduler 决定；要求「Pod 在限定时间内全部就绪，否则退回队列」，需要再开启 Kueue 的 `waitForPodsReady`。
 
@@ -699,7 +699,7 @@ Ray 决定的是这些进程放在哪，不替 vLLM 的 Scheduler 选本轮处�
 
 ### 6. verl：资源池放 Worker，Worker 组分发调用
 
-verl v0.10.0 的 [`RayResourcePool.get_placement_groups`](https://github.com/volcengine/verl/blob/v0.10.0/verl/single_controller/ray/base.py) 用每个节点的进程数构造一组 placement group。例如配置 `[2, 2]` 时有两个组，每组两个单卡 bundle；默认对**组内**使用 `STRICT_PACK`，不是对两个组使用 `STRICT_SPREAD`。这样每组的两个进程一定在同一台机器上，组内通信可以走机内的高速互联。
+verl v0.10.0 的 [`RayResourcePool.get_placement_groups`](https://github.com/verl-project/verl/blob/v0.10.0/verl/single_controller/ray/base.py) 用每个节点的进程数构造一组 placement group。例如配置 `[2, 2]` 时有两个组，每组两个单卡 bundle；默认对**组内**使用 `STRICT_PACK`，不是对两个组使用 `STRICT_SPREAD`。这样每组的两个进程一定在同一台机器上，组内通信可以走机内的高速互联。
 
 RayWorkerGroup 持有一组 Actor 句柄，每个句柄对应一个 rank。控制器调用一次组方法，例如生成一批回答，RayWorkerGroup 就按这个方法声明的分发方式，把输入切开或原样分给各 rank 的 Actor，等它们都返回后合并结果，或者直接返回各 rank 结果的引用。
 
@@ -707,7 +707,7 @@ RayWorkerGroup 持有一组 Actor 句柄，每个句柄对应一个 rank。控�
 
 **说明**：
 
-- 图里的组方法用 `DP_COMPUTE_PROTO` 分发：`dispatch_fn` 按 rank 数把一个 `DataProto` 切成 4 份，`collect_fn` 把 4 份输出 concat 回一个（[`decorator.py`](https://github.com/volcengine/verl/blob/v0.10.0/verl/single_controller/base/decorator.py)）。
+- 图里的组方法用 `DP_COMPUTE_PROTO` 分发：`dispatch_fn` 按 rank 数把一个 `DataProto` 切成 4 份，`collect_fn` 把 4 份输出 concat 回一个（[`decorator.py`](https://github.com/verl-project/verl/blob/v0.10.0/verl/single_controller/base/decorator.py)）。
 - 两个 placement group 各占一台节点，是 `STRICT_PACK` 的结果：同组的两个 bundle 必须落在同一台机器上。两个组之间没有约束，资源够时也可能落在同一台机器上。
 
 共置（colocate）指训练和生成等多个角色共用同一组 GPU，不是给同一个 bundle 再分配一张卡。verl 可以把多个角色放进同一个 Worker 进程，例如同一个进程既持有训练用的模型分片，也持有 vLLM 推理引擎。哪些进程能看到哪张卡，由启动与放置决定；训练状态、推理权重和 KV cache 怎样轮流使用显存，由框架的换手协议决定。placement group 不负责搬权重或腾显存。
@@ -744,7 +744,7 @@ flowchart TB
 **说明**：
 
 - 对训练，扩容需求可以直接来自一个放不下的 placement group，不需要 Ray Serve，从第 2 步开始。
-- 启用 KubeRay 的 [`enableInTreeAutoscaling`](https://github.com/ray-project/kuberay/blob/v1.8.0/ray-operator/apis/ray/v1/raycluster_types.go) 后，第 2、3 步才会自动发生：Ray autoscaler 在 Worker Group 的最小和最大副本数之间申请容量，Operator 再调和 Pod。
+- 启用 KubeRay 的 [`enableInTreeAutoscaling`](https://github.com/kuberay-project/kuberay/blob/v1.8.0/ray-operator/apis/ray/v1/raycluster_types.go) 后，第 2、3 步才会自动发生：Ray autoscaler 在 Worker Group 的最小和最大副本数之间申请容量，Operator 再调和 Pod。
 - 排障时按链路定位：Worker Pod 已经 Pending，就查 Kubernetes 的调度事件和节点池；还没出现新的 Worker Pod，先查 Ray 的资源需求与 Worker Group 的副本上限。
 
 ## 七、故障恢复

@@ -449,7 +449,7 @@ NCCL 与 NIXL 环在 verl 的基准里打平，原因就是都被这一个出口
 
 建一个跨训练和推理的 NCCL 进程组，成员是训练 rank 0、**和它同一节点的其他训练 rank**、所有推理 rank（`build_topology`：world = num_senders + 推理总卡数），由 rank 0 逐 bucket `broadcast`。要点：
 
-- **同节点的训练卡只做转发**：rank 0 仍是唯一的数据源，其余训练 rank 加入进程组（`multi_sender=True`，默认）只是给 NCCL 的广播树多几个分叉点——桶先经 NVLink 到它们，再从各自的网卡发出去。别的节点上的训练 rank 不进组，因为它们要先跨网络收一份完整数据才能转发，得不偿失。引入它的 [PR #7291](https://github.com/volcengine/verl/pull/7291) 在 GH200 节点上测得（训练、推理各 1 节点 4 卡）：Qwen3.5-27B 从 5.03 秒降到 1.79 秒，Qwen3-30B-A3B 从 5.57 秒降到 1.89 秒；
+- **同节点的训练卡只做转发**：rank 0 仍是唯一的数据源，其余训练 rank 加入进程组（`multi_sender=True`，默认）只是给 NCCL 的广播树多几个分叉点——桶先经 NVLink 到它们，再从各自的网卡发出去。别的节点上的训练 rank 不进组，因为它们要先跨网络收一份完整数据才能转发，得不偿失。引入它的 [PR #7291](https://github.com/verl-project/verl/pull/7291) 在 GH200 节点上测得（训练、推理各 1 节点 4 卡）：Qwen3.5-27B 从 5.03 秒降到 1.79 秒，Qwen3-30B-A3B 从 5.57 秒降到 1.89 秒；
 - **进程组默认留着复用**：每次同步都走 `init_process_group` → 广播 → `finalize`，但 `rebuild_group` 默认为 `False`，组已经存在就只核对 rank 与 world size，`finalize` 只释放两块缓冲。推理实例集合变了（弹性、故障）world size 就变，得重建组，NCCL 建组是秒级的固定开销；
 - **与训练 / 推理各自的 NCCL 通信不能撞**：训练器的 FSDP 进程组、推理引擎的 TP 进程组、同步用的广播组，三套通信器共存于同一批卡；同步时训练器空闲（它刚更新完）、推理侧被 abort（第九章），所以不会同时发 collective——但如果异步形态下推理引擎正在 decode（TP all-reduce 在跑）又收到广播，两套通信器在同一张卡上争 SM（streaming multiprocessor，GPU 的流式多处理器） 与网卡，轻则慢、重则死锁（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的 hang 一类）；
 - **元数据走 ZMQ**：bucket 里有哪些张量、各自的 offset / shape / dtype，用 ZMQ pub-sub 单独发（`MasterMetadata`），NCCL 只传字节；

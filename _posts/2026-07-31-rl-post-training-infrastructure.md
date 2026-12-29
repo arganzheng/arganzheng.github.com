@@ -5,13 +5,13 @@ subtitle: "RL Post-Training Infrastructure: How Rollout and Training Share the S
 tags: [RL, verl, vLLM, Megatron, Distributed Training, AI, AI-Infra]
 catalog: true
 date: 2026-07-31
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
 
 ## 内容简介
 
-> **更新 @2026-12-11**：本系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 verl v0.9.0（2026-08-14）、KubeRay v1.7.0（2026-08-19）、vLLM v0.27.1（2026-08-11）、AReaL v2.1.0（2026-08-25）、OpenRLHF v0.11.0（2026-08-13）、TRL v1.10.0（2026-08-13）发布于本文日期之后。
+> **更新 @2026-12-29**：全系列的源码引用以 verl v0.10.0、vLLM v0.35.0、Ray 2.61.0、KubeRay v1.8.0 为准，都发布于本文日期之后。verl 从 v0.10.0 起只有一个 trainer；大 MoE 的权重同步多了分片直写（`sharded_nixl`），235B 从二十多秒降到 6.35 秒；两次完整训练的 reward 曲线不再能做到 bitwise 对齐。
 
 《RL 后训练基础设施：rollout 与训练如何共享一组 GPU》是一组系列文章，面向已经理解大规模训练引擎（并行策略、FSDP / Megatron、checkpoint）和 LLM 推理引擎（vLLM 的调度、KV cache、权重加载）的工程师，系统讲解 RLHF / GRPO 一类**在线强化学习后训练**的系统是如何组织的：一个 RL 训练步里的**生成（rollout）、打分（reward）、更新（train）**三段各花多少算力与显存，训练框架与推理引擎怎样在同一组 GPU 上共存或分离，每一步的新权重怎样从训练器的分片布局搬进推理引擎，异步与 off-policy 怎样把 GPU 的等待压掉，Agent 训练的沙箱集群与长尾轨迹怎样调度，以及 verl 这个当前的事实标准框架怎样把这些机制组织成一个系统。
 
@@ -25,7 +25,7 @@ updated: 2026-12-11
 
 ![一步 RL 的三个作业与两次同步：推理引擎、打分组件、训练器各自的组件和显存](/img/in-post/rl-step-anatomy-three-jobs.svg)
 
-系列以一个框架为源码阅读对象：**verl**（ByteDance Seed 发起、社区维护，HybridFlow 论文的开源实现）。选它不是因为它唯一，而是因为它是当前的事实标准，且**一套代码覆盖了本系列要讲的全部形态**——共置 / 分离 / 异步三种 trainer 模式、FSDP 与 Megatron 两种训练后端、vLLM 与 SGLang 两种推理后端、NCCL / NIXL / 增量三种权重同步方式、agent loop 与沙箱网关。每一篇的机制都能在 verl 里找到对应的实现，8 卡实践也全部用它。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)末尾用一节对照两个取向相反的框架——**slime**（智谱，只绑 Megatron + SGLang、参数原样透传、刻意不做抽象，GLM 系列的 RL 框架）与 **AReaL**（蚂蚁，只有完全异步一种形态，论文把异步的算法修正写得最清楚）——看同一个问题上它们与 verl 的分歧点在哪，以此分清哪些是这类负载的必然，哪些是 verl 的选择。OpenRLHF 只引论文里的数字，不引源码。
+系列以一个框架为源码阅读对象：**verl**（ByteDance Seed 发起、社区维护，HybridFlow 论文的开源实现）。选它不是因为它唯一，而是因为它是当前的事实标准，且**一套代码覆盖了本系列要讲的全部形态**——共置 / 分离 / 异步三种 trainer 模式、FSDP 与 Megatron 两种训练后端、vLLM 与 SGLang 两种推理后端、NCCL / NIXL、分片直写、增量几种权重同步方式、agent loop 与沙箱网关。每一篇的机制都能在 verl 里找到对应的实现，8 卡实践也全部用它。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)末尾用一节对照两个取向相反的框架——**slime**（智谱，只绑 Megatron + SGLang、参数原样透传、刻意不做抽象，GLM 系列的 RL 框架）与 **AReaL**（蚂蚁，只有完全异步一种形态，论文把异步的算法修正写得最清楚）——看同一个问题上它们与 verl 的分歧点在哪，以此分清哪些是这类负载的必然，哪些是 verl 的选择。OpenRLHF 只引论文里的数字，不引源码。
 
 
 ## 缩写
@@ -56,7 +56,7 @@ Table: 把组件放进 RL 循环之后才出现的五个问题
 
 ### 框架的现状：机制稳定，实现仍在变
 
-这个领域的机制是稳定的：verl 的 HybridFlow 编程模型（单控制器 + 多 worker 组）是多数框架的共同形态，各框架正沿着控制面与数据面分离的方向演进；"共置 / 分离 / 异步"三种系统形态都有生产实现，并且可以在同一个框架里切换；权重同步的传输方式（NCCL 广播、CUDA IPC、NIXL / Mooncake、增量同步）与推理引擎的显存让渡接口（vLLM 的 sleep / wake_up、SGLang 的 memory saver）都已定型；异步训练的算法修正（重要性比、staleness 上限、部分 rollout）在 AReaL、verl、slime 里的写法基本一致。机制稳定、实现仍在变，所以正文以机制为主，源码只在必要处引用，版本随文标注。
+这个领域的机制是稳定的：verl 的 HybridFlow 编程模型（单控制器 + 多 worker 组）是多数框架的共同形态，各框架正沿着控制面与数据面分离的方向演进；"共置 / 分离 / 异步"三种系统形态都有生产实现，并且可以在同一个框架里切换；权重同步的传输方式（NCCL 广播、CUDA IPC、NIXL / Mooncake、分片直写、增量同步）与推理引擎的显存让渡接口（vLLM 的 sleep / wake_up、SGLang 的 memory saver）都已定型；异步训练的算法修正（重要性比、staleness 上限、部分 rollout）在 AReaL、verl、slime 里的写法基本一致。机制稳定、实现仍在变，所以正文以机制为主，源码只在必要处引用，版本随文标注。
 
 ### 现有材料的断层
 
@@ -259,7 +259,7 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 这一篇会覆盖：
 
 - 一条样本的字段与字节数：token id、推理引擎算的 $$\log \pi_{old}$$、reward、长度与结束原因，以及训练前几次前向往上添的列，8192 条 × 8K token 合计多少；
-- 旧通路对照：verl 的旧 trainer 把整批张量作为调用的参数和返回值，一步经过 driver 约 14 GB；
+- 对照：样本随调用走时，整批张量是调用的参数和返回值，一步经过 driver 约 14 GB；用 TransferQueue 约 8 GB，只剩 driver 自己要用的结果列；
 - TransferQueue：样本以键值存进存储单元，控制器调用 worker 组时只传键与标签，张量由各 worker 按键自取；一步里谁读写哪一列；
 - ReplayBuffer 按组取样：两种键上存什么，一个组的状态由谁改，同一个 prompt 的 $$G$$ 条回答怎样作为一组进入训练，为什么样本通路不区分形态；
 - rollout 的 server 模式：推理引擎作为独立服务常驻，driver 提交 prompt 后立即返回，agent loop 经负载均衡器以 Ray actor 调用请求推理服务，样本完成一条进一条；driver 的等待挪到取样上；
@@ -278,17 +278,17 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 这一篇会覆盖：
 
 - 问题的两半：**布局**（训练器按 FSDP 的 DTensor 或 Megatron 的 TP / PP / EP 切分，推理引擎按自己的 TP / EP 切分，两边的切法、rank 数、甚至参数名都不同）与**传输**（字节从训练卡到推理卡走哪条链路）；
-- 名字与形状的映射：Hugging Face 的参数名 ↔ Megatron 的融合权重（QKV 合并、gate/up 合并、专家堆叠）；Megatron-Bridge / mbridge 做的就是这层映射；FSDP 一侧 `full_state_dict` 与 sharded state dict 的区别，为什么"先 all-gather 成完整权重再广播"在大模型上不可行；
+- 名字与形状的映射：Hugging Face 的参数名 ↔ Megatron 的融合权重（QKV 合并、gate/up 合并、专家堆叠）；Megatron-Bridge 做的就是这层映射；FSDP 一侧 `full_state_dict` 与 sharded state dict 的区别，为什么"先 all-gather 成完整权重再广播"在大模型上不可行；
 - 传输方式：共置下的 CUDA IPC；分离下的 **NCCL 广播**（训练 rank 0 → 所有推理 rank，或按分片点对点）、**NIXL / Mooncake** 的 RDMA 传输、经磁盘或对象存储的 checkpoint 中转；各自的带宽、对进程组的要求、与训练 / 推理各自 NCCL 通信的冲突；
 - 分桶与流水：权重按 bucket 逐个 gather → 传输 → 加载，让三步重叠、并把峰值显存限制在一个 bucket；bucket 大小的选择；
 - **量化传输**：推理引擎用 FP8 / MXFP4 权重时，同步路径上要做在线量化——scale 怎么算、与推理侧的量化格式怎样对齐；
-- **增量同步**：每步只有一部分权重变化明显（LoRA 时更极端——只传 adapter）；verl 0.9 的 `delta_sharded` checkpoint engine 让每个训练 rank 只对自己的分片做字节 diff、只传变化的位置，报告 7B–72B 上比全量 NCCL 广播快 1.3–2.3 倍；
-- 一次同步多少秒：8B 按 verl 的 FSDP 默认 fp32 发是 32 GB，NVLink 内一秒以内、跨机 InfiniBand 几秒；405B（Megatron，bf16）的 810 GB、DeepSeek-V3 规格的 671B MoE 是分钟级——与步时间相比值不值、异步下同步频率怎么定；
+- **增量同步**：每步只有一部分权重变化明显（LoRA 时更极端——只传 adapter）；verl 的 `delta_sharded` checkpoint engine 让每个训练 rank 只对自己的分片做字节 diff、只传变化的位置，报告 7B–72B 上比全量 NCCL 广播快 1.3–2.3 倍；
+- 一次同步多少秒：8B 按 verl 的 FSDP 默认 fp32 发是 32 GB，NVLink 内一秒以内、跨机 InfiniBand 几秒；405B（Megatron，bf16）的 810 GB、DeepSeek-V3 规格的 671B MoE 经 rank 0 发是几十秒到几分钟，每个训练 rank 直接写给推理 worker 能压到几秒（要求推理侧是 bf16）——与步时间相比值不值、异步下同步频率怎么定；
 - 正确性：同步中途推理引擎不能生成（或必须知道自己在用哪个版本）；MTP 草稿模型、LoRA 合并、量化 scale 这些"权重之外的权重"漏同步的后果。
 
 核心问题是：
 
-> **训练器是 Megatron TP=4、PP=2、EP=8 的 671B MoE，推理引擎是 vLLM TP=8、EP=4 的 FP8 副本，两边在不同机器。一次同步要做哪几步映射、传多少字节、走哪条链路、至少几秒？增量同步能省多少？**
+> **训练器是 Megatron TP=4、PP=2、EP=8 的 671B MoE，推理引擎是 vLLM TP=8、EP=4 的 FP8 副本，两边在不同机器。一次同步要做哪几步映射、传多少字节、走哪条链路、至少几秒？增量同步能省多少，FP8 副本用不用得上？**
 
 实践：不依赖框架，写一个最小的 FSDP2 → vLLM 权重同步：从 DTensor 分片 gather 一个 bucket、按名字映射、经 NCCL 广播、用 `collective_rpc` 加载进 vLLM；测量各段耗时，与账本对照。
 
@@ -399,10 +399,10 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 - **控制流**：`verl/trainer/ppo/` 的单控制器训练循环——v1 统一 trainer 下 `sync` / `colocate_async` / `separate_async` 共享一套控制流、replay buffer 与指标；从 `main_ppo` 的入口读到一步里 generate → reward → old logprob / ref → advantage → update 的每个阶段各由哪个 worker 组执行、数据以什么形态（tensordict）在控制器与 worker 之间搬运；
 - **worker 组织**：`verl/single_controller/` 的 `RayWorkerGroup` 与 `@register` 分发装饰器（单控制器怎样把一次调用广播到一组 SPMD 进程并收回结果）；`verl/workers/` 的角色（actor / rollout / ref / critic / RM）与 model engine 抽象（FSDP、Megatron、VeOmni 后端在同一个 `TrainingWorker` 接口后面）；Ray 的资源池与 placement group 怎样表达共置与分离；
 - **rollout 的接入**：server 模式——vLLM / SGLang 作为独立服务启动，agent loop 经 Ray actor 调用它的 `generate`（OpenAI 兼容的 HTTP 接口也起着）；`sleep` / `wake_up` 在哪里被调用、CUDA graph 与 KV 池的重建发生在哪一步；
-- **权重同步**：checkpoint engine 的三条路（NCCL 广播、NIXL / Mooncake、`delta_sharded`）在代码里怎样被选择、分桶与流水在哪一层、量化传输的 scale 在哪算；Megatron-Bridge 的参数名映射怎样被调用；
+- **权重同步**：checkpoint engine 的几条路（NCCL 广播、NIXL / Mooncake、`sharded_nixl` 分片直写、`delta_sharded`）在代码里怎样被选择、分桶与流水在哪一层、量化传输的 scale 在哪算；Megatron-Bridge 的参数名映射怎样被调用；
 - **样本通路与异步**：replay buffer 的入队 / 淘汰 / 取 batch、staleness 的 `drop` / `wait`、流式 dataloader、异步 checkpoint 恢复——[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的机制各落在哪个类；
 - **agent loop**：多轮 rollout 的循环、工具调用的解析、continuous token 的边界处理、uni-agent 网关的会话；
-- **对照一节**：**slime** 与 verl 的分歧点——不做后端抽象、只绑 Megatron + SGLang 并原样透传参数（`--sglang-*`），训练 / rollout / Data Buffer 三段通路；为什么"少一层抽象"在这类系统里可以是优点，代价是什么。**AReaL** 与 verl 的分歧点——只有完全异步一种形态：rollout controller、样本缓冲、`generate` / `update_weights` 两类请求交错、部分 rollout 与版本管理是核心而不是可选项；它的 decoupled PPO loss 为什么必须与系统一起设计。
+- **对照一节**：**slime** 与 verl 的分歧点——不做后端抽象、只绑 Megatron + SGLang 并原样透传参数（`--sglang-*`），`generate`、`train`、`update_weights` 三次调用；为什么"少一层抽象"在这类系统里可以是优点，代价是什么。**AReaL** 与 verl 的分歧点——只有完全异步一种形态：rollout controller、样本缓冲、`generate` / `update_weights` 两类请求交错、部分 rollout 与版本管理是核心而不是可选项；它的 decoupled PPO loss 为什么必须与系统一起设计。
 
 核心问题是：
 
@@ -419,7 +419,7 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 - 配置的推导顺序：先按[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)算三段的时间 → 按[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)选形态与配比 → 训练侧的并行配置（FSDP / Megatron 的 TP / PP / EP / CP，与预训练相同的逻辑但 batch 形态不同——变长、按 token 数打包）→ 推理侧的并行配置（vLLM 的 TP / EP / DP、KV 池大小、最大并发）→ 权重同步方式；MoE 模型两侧都要 EP，长上下文训练侧要 CP；
 - 全步 MFU：把三段的 FLOPs 除以全部 GPU 的峰值 × 墙钟，得到整个 RL 步的利用率——它才是要优化的数字；逐项拆解损失（rollout 长尾、切换、同步、训练 MFU、环境等待）；
 - **RL 状态的 checkpoint**：除了训练状态，还有样本缓冲、数据集位置、rollout 引擎里正在生成的请求、异步下的策略版本表；恢复时重放还是丢弃进行中的 rollout；异步 trainer 的恢复语义；
-- **确定性**：RL 的 reward 曲线对随机性极敏感，排障的前提是两次运行能对齐——vLLM 的确定性推理、训练侧的确定性算法、采样种子；"bitwise 对齐的 reward 曲线"是可以做到的，代价是什么；
+- **确定性**：RL 的 reward 曲线对随机性极敏感，排障的前提是两次运行能对齐——vLLM 的确定性推理、训练侧的确定性算法、采样种子；开关能固定单个请求和训练侧的算子，固定不住样本到达的顺序，所以回归测试要回放同一批轨迹；
 - **开训前的冒烟检查**：权重同步校验（名字与字节对账、第 0 步逐参数与快照比、固定 prompt greedy 对比）、同步形态下的训推一致性基线、小配置的确定性回归、恢复演练与告警演练；
 - 常见故障：跨引擎的 NCCL 进程组 hang（训练与推理各自的通信在同一批卡上交叉）、权重同步中途的显存峰值 OOM、sleep / wake_up 之后的 CUDA graph 失效、训推 logprob 差异过大导致的 NaN 与 reward 崩塌、沙箱泄漏耗尽 CPU 集群、Ray 的对象存储溢出；每一类的信号与排查路径；
 - 可观测：三段各自的 token/s 与 GPU 时间、每步的切换与同步耗时、off-policy 指标、rollout 长度分布与长尾、MoE 的专家负载均衡、环境的排队与失败率；哪些该告警；
@@ -469,7 +469,7 @@ Table: 各篇末尾「实践」对应的动手内容
 | [《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html) | Ray · KubeRay | Task／Actor 提交接口 · placement group · RayCluster、RayJob、RayService 的类型定义 |
 | [第一篇：一步 RL 的结构](/rl-step-anatomy-rollout-reward-train.html) | verl | `verl/trainer/ppo/` 的一步控制流（只看阶段划分）· `verl/single_controller/base/decorator.py` 的 `@register` |
 | [第二篇：样本通路](/rl-sample-path-transferqueue-and-replay-buffer.html) | verl | `verl/trainer/ppo/v1/replay_buffer.py` · `verl/utils/transferqueue_utils.py` 的 `tqbridge` · 外部包 `transfer_queue` |
-| [第三篇：权重同步](/weight-sync-from-training-shards-to-inference-shards.html) | verl | checkpoint engine（NCCL / NIXL / delta_sharded）· 权重名映射；Megatron-Bridge |
+| [第三篇：权重同步](/weight-sync-from-training-shards-to-inference-shards.html) | verl | checkpoint engine（NCCL / NIXL / sharded_nixl / delta_sharded）· 权重名映射；Megatron-Bridge |
 | [第三篇：权重同步](/weight-sync-from-training-shards-to-inference-shards.html) | vLLM | collective_rpc 与 load_weights 路径 |
 | [第五篇：系统形态](/rl-system-topologies-colocate-disaggregate-async.html) | verl | `verl/trainer/ppo/v1/` 三种 trainer 模式 · Ray 资源池 |
 | [第六篇：共置](/colocated-trainer-and-rollout-engine-memory-handoff.html) | vLLM | `vllm/device_allocator/cumem.py` · sleep / wake_up 路径；SGLang `torch_memory_saver` |
@@ -500,10 +500,10 @@ Table: 与实践线平行的源码阅读线
 
 ### 框架与版本基线
 
-- **Ray 2.55.0**、**KubeRay v1.7.0**：用于前置篇的进程、调度与 Kubernetes API；
-- **verl v0.9.0**（2026-08-14）为全系列的源码对象：统一的 v1 trainer（`sync` / `colocate_async` / `separate_async`）、model engine（FSDP / Megatron / VeOmni）、rollout server 模式、checkpoint engine（含 `delta_sharded`）、agent loop 与 uni-agent；它 pin 的 vLLM 与 SGLang 版本随文标注；
-- 对照框架出现在三处：[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)的编程模型一章按演进对照各框架走到了哪一步，[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)末节对照实现，个别机制处点到为止。版本：**slime v0.3.0**（2026-05-31）；**AReaL v2.1.0**（2026-08-25），异步机制另以其论文（Fu 等 2025，arXiv 2505.24298）为准；**OpenRLHF v0.11.0**（2026-08-13）、**NeMo RL v0.7.0**（2026-07-29）、**TRL v1.10.0**（2026-08-13）、NeMo-Aligner v0.7.0 与 DeepSpeed-Chat（DeepSpeedExamples 2025-07 的提交），只在编程模型一章出现；
-- 推理引擎以 **vLLM v0.27.1** 为主（与《大模型推理系统揭秘》一致），SGLang 作为对照；训练器以 **PyTorch 2.13.0** 的 FSDP2 与 **Megatron Core 0.18.0** 为准（与《大规模训练工程》一致）；
+- **Ray 2.61.0**、**KubeRay v1.8.0**：用于前置篇的进程、调度与 Kubernetes API；
+- **verl v0.10.0**（2026-12-03）为全系列的源码对象：统一的 v1 trainer（`sync` / `colocate_async` / `separate_async`）、model engine（FSDP / Megatron / VeOmni）、rollout server 模式、checkpoint engine（含 `sharded_nixl`、`delta_sharded`）、agent loop 与 uni-agent；移到 verl-recipe 的 `fully_async_policy`、`one_step_off_policy` 引用提交 `fa64d1c`；
+- 对照框架出现在三处：[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)的编程模型一章按演进对照各框架走到了哪一步，[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)末节对照实现，个别机制处点到为止。版本：**slime v0.4.0**（2026-10-09）；**AReaL v2.1.2**（2026-12-05），异步机制另以其论文（Fu 等 2025，arXiv 2505.24298）为准；**OpenRLHF v0.12.0**（2026-11-27）、**NeMo RL v0.8.0**（2026-11-06）、**TRL v1.21.0**（2026-12-29）、NeMo-Aligner v0.7.0 与 DeepSpeed-Chat（DeepSpeedExamples 2025-07 的提交），只在编程模型一章出现；
+- 推理引擎以 **vLLM v0.35.0** 为主（与《大模型推理系统揭秘》一致；verl v0.10.0 发布时默认配的是 0.34.0，两者的组合本系列只核对了源码，没有在 GPU 上跑过），SGLang 作为对照；训练器以 **PyTorch 2.14.0**（vLLM v0.35.0 依赖的版本）的 FSDP2 与 **Megatron Core 0.21.0** 为准；
 - 硬件以 **H100 SXM**（80 GB HBM3，BF16 dense 约 989 TFLOPS）为默认分析对象，节点内 8 卡 NVLink、节点间 InfiniBand；模型以 **Llama-3-8B / Qwen3-32B** 规格的 dense 模型与 **DeepSeek-V3** 规格的 MoE 为主要算例；给出的公开数字均注明来源（HybridFlow、AReaL、DeepSeek-R1、Kimi k1.5、各框架的 release note），实测会因集群与版本而异。
 
 这个领域的框架仍在快速迭代，正文以**机制**为主：显存让渡、布局映射、传输方式、staleness 控制、环境服务化——这些在四个框架里的写法已经趋同，比任何一个框架的配置项稳定。源码引用只到目录与关键函数，不引用行号。
