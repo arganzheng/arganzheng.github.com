@@ -5,9 +5,11 @@ title: "模型服务（01）：Serving 平台——从 InferenceService 到 llm-
 subtitle: "Serving Platforms: KServe, Triton, Ray Serve, LeaderWorkerSet and llm-d"
 tags: [Kubernetes, GPU, KServe, llm-d, vLLM, AI, AI-Infra]
 catalog: true
-updated: 2026-12-04
+updated: 2026-12-29
 date: 2026-10-12
 ---
+
+> **更新 @2026-12-29**：KServe 0.20 → 0.21、LWS 0.10 → 1.1、llm-d 0.9 → 1.1、KEDA 2.20 → 2.21、vLLM 0.28 → 0.36，DCGM 指标用 4.9.0 起的新名字。结论变了三处：`LLMInferenceService` 可以直接写 KEDA 触发器（`scaling.keda`），WVA 已被 llm-d 弃用；多机副本用 vLLM 自带的多进程后端启动，不需要 Ray；`minReplicaCount` ≥ 1 时 KEDA 的 `pollingInterval` 不起作用，信号链路只剩抓取和 HPA 同步两段。
 
 一个常见的事故是这样的：某个 70B 模型的推理服务用 Deployment 部署了 2 个副本，每个副本 TP=4 占一台 4 卡机器，HPA 按 CPU 利用率 70% 扩容。晚高峰到来，用户侧 TTFT 从 1 秒涨到 20 秒，`kubectl get hpa` 却显示 CPU 只有 12%——vLLM 的 CPU 几乎全在等 GPU，KV cache 早已占满、几百个请求在引擎内部的等待队列里排队，而 K8s 对此一无所知。值班同学手动把副本改成 6，新 Pod 调度、拉镜像、从对象存储拉 140 GB 权重、加载到显存、做 CUDA graph 捕获，8 分钟后第一个新副本才开始接流量，此时高峰已经过去一半。第二天有人把副本常驻改成 6，于是 16 张 H100 在高峰之外的 20 多个小时里几乎空转。
 
@@ -27,7 +29,7 @@ date: 2026-10-12
 
 > **一个 TP=4 的 70B 模型服务，晚高峰要从 2 副本扩到 6 副本，每个副本从调度到能接流量要 8 分钟。扩缩容指标选什么、阈值定多少、提前多久触发，才能在高峰到来前就绪而不在平时浪费 16 张卡？[^q0]**
 
-本文的 CRD 与源码以 **LeaderWorkerSet v0.10.0、KServe v0.20.0、llm-d v0.9.0（EPP 来自 llm-d-router v0.10.0）、Triton Inference Server v2.72.0、KubeRay v1.7.0、KEDA v2.20.2** 为准，Gateway API Inference Extension 以 v1.6.1 为准；被服务的引擎是 vLLM v0.28.0，只使用它的启动参数、指标名与 OpenAI 兼容接口。文中出现的硬件与时间数字是量级估算，标注"非实测"；核心问题里的"8 分钟"是题设。
+本文的 CRD 与源码以 **LeaderWorkerSet v1.1.0、KServe v0.21.0、llm-d v1.1.0（EPP 来自 llm-d-router v1.1.0）、Triton Inference Server v2.76.0、KubeRay v1.8.0、KEDA v2.21.2** 为准，Gateway API Inference Extension 以 v1.6.2 为准，K8s 以 v1.38 为准；被服务的引擎是 vLLM v0.36.0，只使用它的启动参数、指标名与 OpenAI 兼容接口。文中出现的硬件与时间数字是量级估算，标注"非实测"；核心问题里的"8 分钟"是题设。
 
 ## 一、总览
 
@@ -79,7 +81,7 @@ flowchart TB
 - **副本形态 ② LeaderWorkerSet**：把「N 个 Pod 是一个副本」写成对象，按组重启、滚动和扩缩，缩容或升级删掉一个组时先排空它的流式请求；PD 分离用 DisaggregatedSet（[第三章](#三leaderworkerset多-pod-一副本)）。
 - **控制面 ① KServe**：用户写一个 `LLMInferenceService`，控制器展开成 LWS 或 Deployment、HTTPRoute、InferencePool，再由 storage-initializer 加载权重（[第四章](#四kserveinferenceservice-与-llminferenceservice)）。
 - **控制面 ② Triton 与 Ray Serve**：Triton 用 model repository 在一个进程里服务多个模型，Ray Serve 用 Python 代码描述服务拓扑（[第五章](#五triton-与-ray-serve另两种组织方式)）。
-- **控制面 ③ llm-d**：Router、InferencePool、Model Server 三个概念和它的配方，KServe 的 `LLMInferenceService` 嵌入的就是这套（[第六章](#六llm-d-v090)）。
+- **控制面 ③ llm-d**：Router、InferencePool、Model Server 三个概念和它的配方，KServe 的 `LLMInferenceService` 嵌入的就是这套（[第六章](#六llm-d)）。
 - **扩缩容 ① 指标与机制**：引擎的负载在队列和 KV cache 里，HPA 自定义指标与 KEDA 怎样接，缩零、PD 独立扩缩和扩容时间的分解（[第七章](#七扩缩容)）。
 - **扩缩容 ② 数值推演**：2 副本扩到 6 副本、每个副本 8 分钟就绪，指标、阈值和提前量怎样定，领先阈值的代价是什么（[第八章](#八核心问题的数值推演)）。
 - **代价与边界**：四栏表与什么时候不该用这些组件（[第九章](#九代价与边界)）。
@@ -101,7 +103,7 @@ flowchart TB
 原生对象逐条对不上：
 
 - Deployment 与 StatefulSet 的单位都是 Pod，没有"N 个 Pod 是一个副本"的概念；StatefulSet 有稳定的名字但没有组的语义，`replicas: 4` 是 4 个 Pod 而不是 2 组 × 2。
-- HPA 默认只认 `metrics.k8s.io` 的 CPU 与内存；接引擎指标要经过 `custom.metrics.k8s.io` / `external.metrics.k8s.io` 的适配器，且 HPA 缩到 0 有前提：v1.37 的 `HPAScaleToZero` 是 beta、默认开启，`minReplicas: 0` 还要求至少一个 Object 或 External 指标；缩到 0 之后第一个请求到来时没有副本，Service 也不替它排队缓冲。
+- HPA 默认只认 `metrics.k8s.io` 的 CPU 与内存；接引擎指标要经过 `custom.metrics.k8s.io` / `external.metrics.k8s.io` 的适配器，且 HPA 缩到 0 有前提：`HPAScaleToZero` 从 v1.37 起是 beta、默认开启，`minReplicas: 0` 还要求至少一个 Object 或 External 指标；缩到 0 之后第一个请求到来时没有副本，Service 也不替它排队缓冲。
 - Pod 的 `readinessProbe` 只有成功与失败，没有"权重加载到 60%"这样的进度；`startupProbe` 能给出足够长的宽限，但平台不知道一个副本还要多久。
 - Service 的 kube-proxy 负载均衡是无状态轮询，不知道哪个副本 KV cache 已满——这是[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)网关的问题，本篇只在"平台生成什么对象"处带过。
 - 模型权重不是镜像的一部分。K8s 没有"把 140 GB 的文件放到 Pod 起来之前"的原生机制，只有 initContainer、PVC 与 image volume 这些积木。
@@ -113,7 +115,7 @@ flowchart TB
 **说明**：
 
 - ①②③ 是创建一个副本：KServe 控制器把 `LLMInferenceService` 展开成 LWS（或 Deployment）与 InferencePool，LWS 控制器按 group 建 Pod，Pod 起来后从存储加载权重。
-- ④⑤⑥ 是扩缩容回路：Prometheus 抓 Pod 的 `/metrics`，KEDA 查询后经它生成的 HPA 改 LWS 的副本数。三段各有延迟，合起来约 1 分钟，就是第八章的 T\_signal。
+- ④⑤⑥ 是扩缩容回路：Prometheus 抓 Pod 的 `/metrics`，HPA 每次同步时经 KEDA 查一次 Prometheus，再改 LWS 的副本数。抓取和同步各有间隔，加上建 Pod 的几秒，合起来约 1 分钟，就是第八章的 T\_signal。
 - 副本 A 是一个 Pod 占 4 张卡。副本 B 的两个 Pod 是一个 group：请求只进 leader，任一 Pod 重启整组重建，扩缩容按 group 计数。
 - 网关在这张图里只是入口，它怎么选副本在[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)。
 - 最下面一行是同位的选项：控制面可以换成 llm-d 的配方或 KubeRay 的 `RayService`，副本形态除了 LWS 还有 Deployment 与 DisaggregatedSet，引擎可以换成 Triton 或 SGLang；HPA 与 KEDA 只要求对象有 `/scale` 子资源，读的是右下角那几个指标。
@@ -135,10 +137,10 @@ flowchart TB
 |---|---|---|---|---|---|---|
 | LeaderWorkerSet / DisaggregatedSet | group（leader + workers）；roles × slices | 自己就是副本形态：一个 group = 一个副本；每个 role 一个 LWS | 无（headless Service，流量自己接到 leader） | 只提供 `/scale`：`hpaPodSelector` 只选 leader；`DisaggregatedSetRoleScaler` 每角色一个 | 无（`volumeClaimTemplates` 可给节点本地缓存） | 无，全在引擎内部 |
 | KServe `InferenceService` | predictor / transformer / explainer / canary | Deployment（Standard）或 Knative Service（Knative）；`workerSpec` 多节点 | Knative 路由或 Ingress；transformer → predictor 串行 | 内置：HPA / KPA / KEDA（`scaleMetric`、`autoScaling.metrics`），不能表达 PD | storage-initializer（`s3://` `hf://`）、`pvc://`、`oci://`、`LocalModelCache` | `batcher`（请求级凑批）；ModelMesh 多模型共享进程 |
-| KServe `LLMInferenceService` | 一个 LLM 服务：`model` + `template`/`worker` + `prefill` + `router` + `scaling` | Deployment（单节点）/ LWS（`worker` 非空）；`prefill` 与 decode 各一组 | 生成 HTTPRoute + InferencePool + EPP（来自 llm-d） | `scaling.wva` → HPA 或 KEDA actuator；prefill / decode 独立 | 同上；`storageInitializer.enabled: false` 可关 | 无，vLLM 内部连续批处理 |
+| KServe `LLMInferenceService` | 一个 LLM 服务：`model` + `template`/`worker` + `prefill` + `router` + `scaling` | Deployment（单节点）/ LWS（`worker` 非空）；`prefill` 与 decode 各一组 | 生成 HTTPRoute + InferencePool + EPP（来自 llm-d） | `scaling.keda`（自己写触发器）或 `scaling.wva`（已弃用的路线），二选一；prefill / decode 独立 | 同上；`storageInitializer.enabled: false` 可关 | 无，vLLM 内部连续批处理 |
 | Triton Inference Server | model repository + `config.pbtxt` | 单进程，K8s 对象自选（通常 Deployment） | 进程内按模型名分发；无跨副本路由 | 无（外部 HPA/KEDA 看 `nv_inference_*`） | repository 路径（本地 / S3 / GCS / Azure） | `dynamic_batching`、`sequence_batching`、`ensemble`；多框架多模型一个进程 |
 | Ray Serve / `RayService` | Python deployment 图 + `serveConfigV2` + `rayClusterConfig` | replica 是 Ray actor，放在 Ray worker Pod 内；K8s 只见 head / worker Pod | Serve HTTP proxy 按 `route_prefix` 到 deployment；deployment 间 handle 调用 | 三层：Serve autoscaler（`target_ongoing_requests`）→ Ray autoscaler（worker Pod）→ cluster autoscaler | 引擎自理（`ray.serve.llm` 的 `model_loading_config`） | `@serve.batch`；多阶段 DAG 在进程间零拷贝传对象 |
-| llm-d v0.9.0 | Router Helm values（EPP 插件链）+ 模型服务器 Kustomize overlay | Deployment / LWS / DisaggregatedSet（recipes 提供） | Router = Proxy + EPP；InferencePool（GIE） | KEDA `ScaledObject`（EPP 汇总指标）/ WVA 路径 | recipes 里 PVC 或 HF 下载；Fast Model Actuation 热启动 | 引擎内部；Batch Serving 属于 workloads 路径 |
+| llm-d | Router Helm values（EPP 插件链）+ 模型服务器 Kustomize overlay | Deployment / LWS / DisaggregatedSet（recipes 提供） | Router = Proxy + EPP；InferencePool（GIE） | KEDA `ScaledObject`，读 EPP 的汇总指标 | recipes 里 PVC 或 HF 下载；Fast Model Actuation 热启动 | 引擎内部；离线批处理有单独的 Batch Serving 配方 |
 
 Table: Serving 平台组件按层次的定位
 
@@ -176,11 +178,11 @@ Table: 一个推理副本就位时，各处出现的东西
 | 章 | 主题 |
 |---|---|
 | 二 | 四种部署形态：单 Pod 单卡 / 单 Pod 多卡 / 多 Pod 一副本 / PD 分离，各用什么 K8s 对象；就绪的定义 |
-| 三 | LeaderWorkerSet：group / leader / worker 模型，size、restartPolicy、rolloutStrategy、subGroupPolicy、networkConfig 逐条<br/>完整的多节点 vLLM YAML<br/>DisaggregatedSet<br/>scale 子资源<br/>按组 drain：缩容与升级时排空在途请求 |
+| 三 | LeaderWorkerSet：group / leader / worker 模型，size、restartPolicy、rolloutStrategy、placementPolicy、groupIdentity 等逐条<br/>完整的多节点 vLLM YAML、不用 Ray 时两台机器怎样组成一个引擎<br/>DisaggregatedSet<br/>scale 子资源<br/>按组 drain：缩容与升级时排空在途请求 |
 | 四 | KServe：InferenceService 三段式与 Knative / Standard 两种模式<br/>LLMInferenceService 字段与完整示例<br/>控制器生成什么、llm-d 如何被嵌入<br/>storage-initializer 与权重加载路径 |
 | 五 | Triton 与 Ray Serve：model repository 与 `config.pbtxt`、dynamic batching、ensemble、vLLM backend；Ray Serve 编程模型与 RayService |
-| 六 | llm-d `v0.9.0`：Router（proxy + EPP）、InferencePool、Model Server 三概念<br/>交付物<br/>well-lit paths<br/>与 KServe 的关系 |
-| 七 | 扩缩容：为什么 CPU 无意义<br/>HPA 自定义指标 vs KEDA ScaledObject（完整 YAML）<br/>缩零与冷启动<br/>PD 独立扩缩<br/>扩容时间分解表 |
+| 六 | llm-d：Router（proxy + EPP）、InferencePool、Model Server 三概念<br/>交付物<br/>well-lit paths<br/>与 KServe 的关系 |
+| 七 | 扩缩容：为什么 CPU 无意义<br/>HPA 自定义指标 vs KEDA ScaledObject（完整 YAML）<br/>同一组触发器写进 `LLMInferenceService`<br/>缩零与冷启动<br/>PD 独立扩缩<br/>扩容时间分解表 |
 | 八 | 核心问题的数值推演：假设、反应式阈值倒推、headroom 的代价、cron + 指标兜底的组合 |
 | 九 | 代价与边界：引擎需求 → K8s 空缺 → 平台机制 → 代价 四栏表；什么场景不该用 |
 | 十 | 实践：mini-platform/serve/ 的四个文件与 `scale-bench.py` |
@@ -197,11 +199,11 @@ Table: 本文的章节安排
 
 ### 2. 四种形态 × K8s 对象表
 
-| 形态 | 引擎参数（vLLM v0.28.0） | Pod 数 / 副本 | 副本对象 | 稳定网络标识 | 扩缩容目标 | 典型模型 |
+| 形态 | 引擎参数（vLLM v0.36.0） | Pod 数 / 副本 | 副本对象 | 稳定网络标识 | 扩缩容目标 | 典型模型 |
 |---|---|---|---|---|---|---|
 | 单 Pod 单卡 | 默认 | 1 | Deployment | 不需要 | Deployment `/scale` | 7B–14B |
 | 单 Pod 多卡 | `--tensor-parallel-size N`（N ≤ 节点卡数） | 1 | Deployment | 不需要（进程组在 Pod 内） | Deployment `/scale` | 32B–70B（TP=2–8） |
-| 多 Pod 一副本 | `--tensor-parallel-size 8 --pipeline-parallel-size 2 --nnodes 2 --node-rank i --master-addr <leader>`；或 `--distributed-executor-backend ray` | `nnodes` | `LeaderWorkerSet`（`leaderworkerset.x-k8s.io/v1`） | headless Service，`LWS_LEADER_ADDRESS` 注入 | LWS `/scale`（按 group 计数） | 405B、DeepSeek-R1 |
+| 多 Pod 一副本 | `--tensor-parallel-size 8 --pipeline-parallel-size 2 --nnodes 2 --node-rank i --master-addr <leader>`，非 0 号节点加 `--headless` | `nnodes` | `LeaderWorkerSet`（`leaderworkerset.x-k8s.io/v1`） | headless Service，`LWS_LEADER_ADDRESS` 注入 | LWS `/scale`（按 group 计数） | 405B、DeepSeek-R1 |
 | PD 分离 | prefill 与 decode 各一组，`--kv-transfer-config '{"kv_connector":"NixlConnector","kv_role":...}'` | 两个独立的副本集合 | 两个 Deployment / 两个 LWS<br/>或 `DisaggregatedSet`（`disaggregatedset.x-k8s.io/v1`）<br/>或 `LLMInferenceService.spec.prefill` | 每组各自的 Service / InferencePool | 两个 `/scale`，指标不同 | 中大模型、长输入 |
 
 Table: 四种部署形态与 K8s 对象
@@ -222,7 +224,7 @@ Table: 四种部署形态与 K8s 对象
 
 ### 1. 对象模型
 
-LWS 的类型定义在 `lws api/leaderworkerset/v1/leaderworkerset_types.go`。`LeaderWorkerSetSpec` 的注释给出全部语义：一个 **group** 由一个 leader 和 M 个 worker 组成，共 `size = M + 1` 个 Pod；`replicas` 是 group 的数量；group 的索引 `leaderIndex` 从 0 到 N−1，leader Pod 名为 `<lws>-<leaderIndex>`，worker 名为 `<lws>-<leaderIndex>-<workerIndex>`（workerIndex 从 1 到 M，leader 自己的 workerIndex 为 0）。控制器为每个 group 建一个 leader Pod 加一个管理 worker 的 StatefulSet，所以 group 内部的名字稳定、顺序可控。
+LWS 的类型定义在 `lws api/leaderworkerset/v1/leaderworkerset_types.go`。`LeaderWorkerSetSpec` 的注释给出全部语义：一个 **group** 由一个 leader 和 M 个 worker 组成，共 `size = M + 1` 个 Pod；`replicas` 是 group 的数量；group 的索引 `leaderIndex` 从 0 到 N−1，leader Pod 名为 `<lws>-<leaderIndex>`，worker 名为 `<lws>-<leaderIndex>-<workerIndex>`（workerIndex 从 1 到 M，leader 自己的 workerIndex 为 0）。控制器为每个 group 建一个 leader Pod 加一个管理 worker 的 StatefulSet，所以 group 内部的名字稳定、顺序可控。这是默认的 `groupIdentity: Ordinal`，本篇的图和例子都按它讲；另一种 `Hash` 见第 2 节。
 
 以 `replicas: 2, size: 3` 为例，控制器实际创建的对象及它们之间的关系如下：leader 由一个 StatefulSet 统一管理（所以 `<lws>-0`、`<lws>-1` 名字稳定），而每个 group 的 worker 各有一个自己的 StatefulSet，HPA 与 Service 都只"看见"leader：
 
@@ -291,21 +293,25 @@ Pod 上注入的标签与环境变量（同文件常量）：
 - **`leaderTemplate` / `workerTemplate`**：两个 `PodTemplateSpec`。leader 可以不写，此时与 worker 相同；典型用法是 leader 多开一个服务端口、多一个 readinessProbe，worker 只跑引擎进程。
 - **`size`**：每组 Pod 数，默认 1；为 1 时只有 leader，worker StatefulSet 副本为 0——也就是说单 Pod 副本也可以用 LWS 表达，只是没有必要。
 - **`restartPolicy`**：枚举 `RecreateGroupOnPodRestart`（默认）、`RecreateGroupAfterStart`、`None`（另有一个标了 deprecated 的 `Default`）。默认值的注释说：组内任一 Pod 被重建、或任一容器（含 init 容器）重启，整组全部重建，"以保证组内所有 Pod/容器同时启动"。这是 TP/PP 进程组需要的语义：一个 rank 死了，其他 rank 会在下一次集合通信上挂住，重建整组比等待超时快。`RecreateGroupAfterStart` 是它的"等首次全部就绪再启用"版本，避免调度阶段一个 Pod Pending 触发无意义的重建。
-- **`subGroupPolicy`**：`subGroupSize` 把一个 group 再切成子组，`subGroupPolicyType` 为 `LeaderWorker`（leader 计入第一个子组）或 `LeaderExcluded`。配合注解 `leaderworkerset.sigs.k8s.io/subgroup-exclusive-topology`，可以表达"一个副本跨两台机器，每台机器内的 Pod 是一个子组、要落在同一拓扑域"。这是 TPU 多 host 与 GPU 跨机 DP/EP 部署用到的字段。
+- **`subGroupPolicy`**：`subGroupSize` 把一个 group 再切成子组，`subGroupPolicyType` 为 `LeaderWorker`（leader 计入第一个子组）或 `LeaderExcluded`。配合下面的 `placementPolicy.subGroup`，可以表达"一个副本跨两台机器，每台机器内的 Pod 是一个子组、要落在同一拓扑域"。这是 TPU 多 host 与 GPU 跨机 DP/EP 部署用到的字段。
 - **`volumeClaimTemplates` / `persistentVolumeClaimRetentionPolicy`**：与 StatefulSet 相同语义，给每个 Pod 一块自己的 PVC，可用于节点本地的权重缓存。
+- **`maxGroupRestarts` / `restartBackoff`**：都是可选。前者限制一个 group 最多重建几次，后者给两次重建之间加指数退避（`baseSeconds` 默认 10、`capSeconds` 默认 300），避免启动参数写错的 group 无休止地重建。
 
 `LeaderWorkerSetSpec` 的其余字段：
 
 - **`rolloutStrategy`**：`type` 目前只有 `RollingUpdate`；`rollingUpdateConfiguration` 有 `partition`（从该序号起的 group 才更新，注释明说用于 canary 与 xPyD 的交互式发布）、`maxUnavailable`（默认 1）、`maxSurge`（默认 0）。滚动的单位是 **group**：注释写的是"replicas 一个一个更新，前一个（leader + workers）就绪后下一个才开始"。这正是引擎需要的"按副本组滚动"。
 - **`startupPolicy`**：`LeaderCreated`（默认，leader 创建后立刻建 worker）或 `LeaderReady`（leader 就绪后再建 worker）。vLLM 的 mp 多节点模式 worker 要连 leader 的 `--master-addr`，用默认值即可——进程会重试；如果 leader 要先起一个 Ray head 再让 worker 加入，`LeaderReady` 更稳。
 - **`networkConfig.subdomainPolicy`**：`Shared`（默认，所有 group 共用一个 headless Service，主机名形如 `my-lws-0.my-lws`、`my-lws-0-1.my-lws`）或 `UniquePerReplica`（每个 group 一个 headless Service，`my-lws-0-1.my-lws-0`）。后者在 group 很多时避免一个 Service 后面挂几百个 endpoint。
-- **注解 `leaderworkerset.sigs.k8s.io/exclusive-topology`**：值是一个节点标签键，控制器为同一 group 注入 pod affinity / anti-affinity，使一个 group 独占一个拓扑域（一台机器、一个机柜）——[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)拓扑感知的推理版。
+- **`placementPolicy`**：`type: ExclusiveTopology` 加 `topology`（一个节点标签键），控制器为同一 group 注入 pod affinity / anti-affinity：一个 group 的 Pod 落在同一个拓扑域里，**一个域也只放一个 group**——[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)拓扑感知的推理版。所以标签选得越大，能放下的 group 越少：选可用区，三个可用区最多放三个 group。改这个字段会触发一次滚动更新。同样含义的注解 `leaderworkerset.sigs.k8s.io/exclusive-topology` 还能用，但已弃用。
+- **`groupIdentity`**：创建后不能改。`Ordinal`（默认）用 StatefulSet 管 leader，缩容只能删序号最大的 group，哪怕它是健康的、坏的是另一个。`Hash` 改用 Deployment 管 leader，group 之间没有序号，缩容优先删还没就绪的 group，适合挂在扩缩容后面的推理服务；代价是不支持 `partition` 与 `volumeClaimTemplates`，group 重建后名字和 DNS 地址都会变。
+- **`podTerminationPolicy`**：创建后不能改。`Sequential`（默认）让 worker 等 leader 删完再终止，`Parallel` 让两者同时终止。推理要用默认值，原因在第 6 节。
+- **`scheduling`**（Alpha）：写 `scheduling: {}`，每个 group 就是一个 gang，Pod 要么一起调度要么都不调度，由 K8s 原生的 `Workload` / `PodGroup` 实现。默认关闭，两边都要打开：K8s 1.37 起在 apiserver、controller-manager、scheduler 上开 `GenericWorkload`，apiserver 再加 `--runtime-config=scheduling.k8s.io/v1beta1=true`；LWS 开 `WorkloadAwareScheduling`，并把 `gangSchedulingManagement.schedulerProvider` 设为 `kubernetes`。它不能和 group 级的 `ExclusiveTopology` 同时用。
 
 状态侧 `LeaderWorkerSetStatus` 有 `replicas`、`readyReplicas`、`updatedReplicas` 与 `hpaPodSelector`，最后一个是本篇扩缩容的接口，见第 5 节。
 
 ### 3. 完整示例：TP=8 × PP=2 的 405B
 
-用 vLLM v0.28.0 的多进程多节点模式（`docs/serving/parallelism_scaling.md` 的 "Running vLLM with MultiProcessing"：head 节点 `--nnodes 2 --node-rank 0 --master-addr`，worker 节点加 `--headless`；参数定义在 `vllm/engine/arg_utils.py` 与 `vllm/entrypoints/openai/cli_args.py`）。权重放在一个 ReadOnlyMany 的 PVC 上，避免每个 group 各自从 HF 下载。
+用 vLLM 自带的多进程（mp）后端跨两台机器，不需要 Ray。LWS 仓库的示例 `docs/examples/leaderworkerset/basic/vllm.yaml` 也是这个写法。权重放在一个 ReadOnlyMany 的 PVC 上，避免每个 group 各自从 HF 下载。
 
 ```yaml title="serve/lws-vllm.yaml：TP=8 × PP=2 的 405B"
 # mini-platform/serve/lws-vllm.yaml —— 一个副本 = 2 台 8 卡机器；replicas 是副本数
@@ -314,10 +320,11 @@ kind: LeaderWorkerSet
 metadata:
   name: vllm-405b
   namespace: serve
-  annotations:
-    leaderworkerset.sigs.k8s.io/exclusive-topology: topology.kubernetes.io/zone   # 一个 group 不跨可用区
 spec:
   replicas: 2
+  placementPolicy:
+    type: ExclusiveTopology            # 一个 group 的两台机器在同一机柜，一个机柜只放一个 group
+    topology: cloud.provider.com/topology-rack   # 换成自己的机柜标签；加上 maxSurge 要 3 个机柜
   startupPolicy: LeaderCreated
   rolloutStrategy:
     type: RollingUpdate
@@ -337,7 +344,7 @@ spec:
       spec:
         containers:
         - name: vllm
-          image: vllm/vllm-openai:v0.28.0
+          image: vllm/vllm-openai:v0.36.0
           command: ["sh", "-c"]
           args:
           - >-
@@ -380,7 +387,7 @@ spec:
       spec:
         containers:
         - name: vllm
-          image: vllm/vllm-openai:v0.28.0
+          image: vllm/vllm-openai:v0.36.0
           command: ["sh", "-c"]
           args:
           - >-
@@ -420,22 +427,64 @@ spec:
 
 **说明**：
 
-1. worker 的 `--node-rank $(LWS_WORKER_INDEX)` 只在 `size: 2` 时恰好等于 1；更多节点时 worker index 从 1 起、node-rank 也从 1 起，仍然一致。
-2. `LWS_LEADER_ADDRESS` 是 DNS 名，vLLM 文档里写的是 `<HEAD_NODE_IP>`，主机名能否被 torch 分布式初始化接受以 v0.28.0 实际行为为准，不行就在启动脚本里先 `getent hosts` 解析成 IP。
-3. `lws docs/examples/vllm/GPU/lws.yaml` 给的是 Ray 后端的写法：leader 用 `multi-node-serving.sh leader --ray_cluster_size=$(LWS_GROUP_SIZE)` 起 Ray head，worker 用 `multi-node-serving.sh worker --ray_address=$(LWS_LEADER_ADDRESS)` 加入，然后在 leader 上启动 API server；示例的启动命令没有写 `--distributed-executor-backend`，而 v0.28.0 在 world size 大于本机卡数、又没给 `--nnodes` 时直接报错，要显式加上 `--distributed-executor-backend ray`；这个脚本在 vLLM v0.28.0 里位于 `examples/ray_serving/multi-node-serving.sh`（示例里写的是旧路径 `examples/online_serving/`）。两种方式的差别只在进程组怎么组建，LWS 层完全相同。
+1. 两个 Pod 跑的是同一条 `vllm serve`，模型和并行参数必须一致，只差 `--node-rank` 和 `--headless`。`LWS_WORKER_INDEX` 从 1 起，正好是 worker 的 node rank。
+2. `--master-addr` 直接用 `LWS_LEADER_ADDRESS` 这个 DNS 名，vLLM 文档的 LWS 部署页就是这样写的；端口用默认的 `--master-port 29501`。
+3. 每台机器的卡数是 `TP × PP / nnodes` = 8 × 2 / 2 = 8，除不尽会直接报错。
+
+不用 Ray，两台机器怎样变成一个引擎：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：vLLM 多进程后端跨两台机器启动：两个 Pod 各起 8 个 WorkerProc，只有 leader 有 API server 和调度器
+flowchart TB
+    REQ["推理请求"]
+    subgraph L["leader Pod：--node-rank 0"]
+        direction TB
+        API["<b>API server</b><br/>• 监听 8000"]
+        EC["<b>EngineCore</b><br/>• 调度器决定每步算哪些 token<br/>• MultiprocExecutor 起本机 8 个进程"]
+        W0["<b>WorkerProc rank 0–7</b><br/>• 8 张卡，PP 第 0 段"]
+        API --> EC
+        EC -->|"调度结果：共享内存"| W0
+    end
+    subgraph K["worker Pod：--node-rank 1 --headless"]
+        direction TB
+        H["<b>run_headless</b><br/>• 没有 API server，没有调度器<br/>• MultiprocExecutor 起本机 8 个进程"]
+        W1["<b>WorkerProc rank 8–15</b><br/>• 8 张卡，PP 第 1 段"]
+        H -->|"起进程并监控"| W1
+    end
+    REQ --> API
+    EC -->|"调度结果：跨机 socket"| W1
+    W0 -->|"hidden states"| W1
+    W1 -->|"采样出的 token"| EC
+    classDef ctl fill:#e3f2fd,stroke:#1565c0;
+    classDef gpu fill:#e8f5e9,stroke:#2e7d32;
+    class API,EC,H ctl;
+    class W0,W1 gpu;
+```
+
+**说明**：
+
+- **各起各的进程**。每个 Pod 只起自己机器上的 8 个 `WorkerProc`，全局 rank = 8 × node rank + 本地序号，所以 worker 上是 8–15（`vllm/v1/executor/multiproc_executor.py`）。Ray 后端里由 Ray 把 actor 放到各台机器上，这里由 LWS 把 Pod 放好，vLLM 不需要再管放置。
+- **在 master 地址会合**。16 个进程都连 `LWS_LEADER_ADDRESS:29501`，组成一个 `torch.distributed` 进程组。先起来的会等，所以 `startupPolicy` 用默认的 `LeaderCreated` 就行，不必等 leader 就绪；反过来，leader 要等 worker 到齐才能就绪，用 `LeaderReady` 会互相等死。
+- **每一步怎么走**。leader 的调度器把这一步要算什么广播给 16 个进程，本机走共享内存，跨机走 socket；PP 第 0 段的 hidden states 经 `torch.distributed` 传给第 1 段，第 1 段算完采样，结果送回 leader。
+- **坏了怎么办**。vLLM 不会把少了一半的引擎补回来。worker 上任何一个 `WorkerProc` 退出，`vllm serve --headless` 跟着退出，容器重启触发 `RecreateGroupOnPodRestart`，整个 group 重建。
+
+> [!NOTE] 还想用 Ray
+>
+> 要显式写 `--distributed-executor-backend ray`，并且不写 `--nnodes`（它不能和 Ray 后端一起用）；镜像里要有 Ray，leader 先起 Ray head、worker 加入，脚本是 vLLM 仓库的 `examples/ray_serving/multi-node-serving.sh`。只写 TP 和 PP、两样都不写，本机卡数又不够时，vLLM 直接报错，不会自动去找 Ray。
 
 ### 4. DisaggregatedSet：P/D 角色作为一个对象
 
-v0.10.0 把 PD 分离抽象成一个独立 API group `disaggregatedset.x-k8s.io/v1`，类型在 `lws api/disaggregatedset/v1/disaggregatedset_types.go`（不在 `leaderworkerset/v1` 下）。`DisaggregatedSetSpec`：
+LWS 把 PD 分离抽象成一个独立 API group `disaggregatedset.x-k8s.io/v1`，类型在 `lws api/disaggregatedset/v1/disaggregatedset_types.go`（不在 `leaderworkerset/v1` 下）。`DisaggregatedSetSpec`：
 
-- **`roles`**：2–10 个 `DisaggregatedRoleSpec`，每个有 `name`（如 `prefill`、`decode`）、可选的 `scaling`，并内联一个 `LeaderWorkerSetTemplateSpec`（即一个完整的 LWS `metadata` + `spec`）。每个角色就是一个 LWS；限制是 `rolloutStrategy.type` 必须为 RollingUpdate 且不能设 `partition`，因为跨角色的滚动由 DisaggregatedSet 统一编排。
+- **`roles`**：1–10 个 `DisaggregatedRoleSpec`，每个有 `name`（如 `prefill`、`decode`）、可选的 `scaling`，并内联一个 `LeaderWorkerSetTemplateSpec`（即一个完整的 LWS `metadata` + `spec`）。每个角色就是一个 LWS；限制是 `rolloutStrategy.type` 必须为 RollingUpdate 且不能设 `partition`，因为跨角色的滚动由 DisaggregatedSet 统一编排。一个角色还可以再拆成几个 `subRoles`：共用这个角色的模板，各有各的副本数。
 - **`slices`**：整套角色拓扑的独立副本数，默认 1。一个 slice 是"8 个 prefill + 2 个 decode"这样一份完整拓扑；改 `slices` 只增减份数、不触发滚动。
 - **`placementPolicy`**：`type` 为 `None` / `ExclusiveSlice`（一个 slice 的所有角色放进同一拓扑域，slice 之间分散）/ `ExclusiveTopology`（再加一个域最多一个 slice），`topology` 是节点标签键。注入方式仍是 pod affinity。
-- 校验规则（类型上的 CEL）：非 External 角色的 `replicas` 要么全为 0、要么全大于 0——不能只留 decode 不留 prefill。
+- 校验规则（类型上的 CEL）：非 External、也没有 `subRoles` 的角色，`replicas` 要么全为 0、要么全大于 0——不能只留 decode 不留 prefill。
 
 `scaling.mode` 为 `External` 时，控制器为该角色自动创建一个 `DisaggregatedSetRoleScaler`（`disaggregatedsetrolescaler_types.go`，名字 `<ds>-<role>`）。它只有一个 `spec.replicas`，带 `/scale` 子资源，`status.selector` 只选每个 group 的 leader（`leaderworkerset.sigs.k8s.io/worker-index=0`）。注释说得很直接：这是为了让 HPA、KEDA 或任何认 `/scale` 的控制器能**分别**驱动 prefill 与 decode 的副本数——第七章"PD 独立扩缩"在对象层的落点就是它。
 
-llm-d v0.9.0 的 PD 分离与 wide-EP 路径都提供了 DisaggregatedSet 版本的 manifest（`llm-d guides/pd-disaggregation/README.ds.md`、`guides/wide-ep-lws/modelserver/gpu/vllm/disaggregatedset/disaggregatedset.yaml`），后者把 DeepSeek-R1 的 prefill / decode 各作为一个 role、每个 role 是 `size: 2` 的 LWS。
+llm-d 的 PD 分离与 wide-EP 两条配方直接用 DisaggregatedSet 部署（`llm-d guides/pd-disaggregation/modelserver/gpu/vllm/base/disaggregatedset.yaml`、`guides/wide-ep/modelserver/gpu/vllm/base/disaggregatedset.yaml`），prefill 与 decode 各是一个 role。
 
 ### 5. 扩缩容接口
 
@@ -451,9 +500,9 @@ llm-d v0.9.0 的 PD 分离与 wide-EP 路径都提供了 DisaggregatedSet 版本
 
 **说明**：
 
-- **请求入口先摘掉 leader。**leader Pod 一有 `deletionTimestamp`，EndpointSlice 就把它的地址标成 `ready: false`、`terminating: true`，Service 不再给它新连接；llm-d-router v0.10.0 的 EPP 判断 Pod 能否接请求时，有 `deletionTimestamp` 的直接算不就绪（`pkg/epp/util/pod/pod.go` 的 `IsPodReady`），不再选它。但摘除和 kubelet 发 SIGTERM 是并行发生的，网关、kube-proxy 看到变化要几秒；`preStop` 里 sleep 几秒，让入口先摘干净再发信号。
-- **vLLM 默认不等在途请求。**v0.28.0 的 `--shutdown-timeout` 默认 0：API server 收到 SIGTERM 后，EngineCore 把所有未完成的请求以 `FINISHED_ABORTED` 结束，流式响应提前结束（`vllm/v1/engine/core.py` 的 `_handle_shutdown`）。设成大于 0 才进入 drain：新到的请求直接拒绝，已在跑的继续 step，没有剩余工作就退出，最多等这么多秒。
-- **worker 比 leader 活得久。**worker StatefulSet 的 `ownerReferences` 指向 leader Pod（LWS `pkg/controllers/pod_controller.go` 的 `setControllerReferenceWithStatefulSet`）。StatefulSet 控制器删 Pod 用默认的后台级联，leader Pod 在优雅终止期间对象还在，垃圾回收器把这条 owner 引用当作有效的，不删 worker StatefulSet；等 leader 的 Pod 对象真正删掉，才回收 worker StatefulSet 和它的 Pod。所以在途请求生成到最后一个 token 时，rank 1 还在。
+- **请求入口先摘掉 leader。**leader Pod 一有 `deletionTimestamp`，EndpointSlice 就把它的地址标成 `ready: false`、`terminating: true`，Service 不再给它新连接；llm-d-router 的 EPP 判断 Pod 能否接请求时，有 `deletionTimestamp` 的直接算不就绪（`pkg/epp/util/pod/pod.go` 的 `IsPodReady`），不再选它。但摘除和 kubelet 发 SIGTERM 是并行发生的，网关、kube-proxy 看到变化要几秒；`preStop` 里 sleep 几秒，让入口先摘干净再发信号。
+- **vLLM 默认不等在途请求。**`--shutdown-timeout` 默认 0：API server 收到 SIGTERM 后，EngineCore 把所有未完成的请求以 `FINISHED_ABORTED` 结束，流式响应提前结束（`vllm/v1/engine/core.py` 的 `_handle_shutdown`）。设成大于 0 才进入 drain：新到的请求直接拒绝，已在跑的继续 step，没有剩余工作就退出，最多等这么多秒。
+- **worker 比 leader 活得久。**worker StatefulSet 的 `ownerReferences` 指向 leader Pod（LWS `pkg/controllers/pod_controller.go` 的 `setControllerReferenceWithStatefulSet`）。StatefulSet 控制器删 Pod 用默认的后台级联，leader Pod 在优雅终止期间对象还在，垃圾回收器把这条 owner 引用当作有效的，不删 worker StatefulSet；等 leader 的 Pod 对象真正删掉，才回收 worker StatefulSet 和它的 Pod。所以在途请求生成到最后一个 token 时，worker 上的 8 个 rank 还在。这就是 `podTerminationPolicy: Sequential` 的行为；设成 `Parallel`，LWS 会在 leader 开始终止时就删掉 worker StatefulSet，在途请求跟着断。
 - **宽限期按最长的流式请求定。**`terminationGracePeriodSeconds` 从删除那一刻算起，`preStop` 的时间也算在里面；到期 kubelet 发 SIGKILL，不管请求写没写完。所以 leader 的宽限期要大于 `preStop` sleep 加 `--shutdown-timeout`，`--shutdown-timeout` 要大于最长的流式请求。worker 收到 SIGTERM 时已经没有请求，用默认的 30 秒就行。
 
 落到第 3 节的 YAML 上，只改 leader 模板的三处（数值示意：假设 `max_tokens` 上限 4096、每个 token 30 ms，最长一条约 2 分钟）：
@@ -474,7 +523,7 @@ llm-d v0.9.0 的 PD 分离与 wide-EP 路径都提供了 DisaggregatedSet 版本
               sleep: {seconds: 10}             # 先让 EndpointSlice / EPP 摘掉这个 leader
 ```
 
-`preStop` 的 `sleep` 动作是 v1.37 里的稳定字段，镜像里不需要有 `sleep` 命令。
+`preStop` 的 `sleep` 动作是 K8s 的稳定字段，镜像里不需要有 `sleep` 命令。
 
 两个容易漏掉的情形：
 
@@ -483,17 +532,17 @@ llm-d v0.9.0 的 PD 分离与 wide-EP 路径都提供了 DisaggregatedSet 版本
 
 ## 四、KServe：InferenceService 与 LLMInferenceService
 
-KServe v0.20.0 有两条并行的 API：`serving.kserve.io/v1beta1` 的 `InferenceService` 面向"一个模型文件 + 一个模型服务器"的传统形态，`serving.kserve.io/v1alpha1`（存储版本已是 `v1alpha2`）的 `LLMInferenceService` 面向 LLM。两者共用 storage-initializer 与 `ClusterServingRuntime` 这些基础设施，但对象模型完全不同。
+KServe 有两条并行的 API：`serving.kserve.io/v1beta1` 的 `InferenceService` 面向"一个模型文件 + 一个模型服务器"的传统形态，`serving.kserve.io/v1alpha2` 的 `LLMInferenceService` 面向 LLM（`v1alpha1` 仍可提交，会转换成 `v1alpha2` 存储）。两者共用 storage-initializer 与 `ClusterServingRuntime` 这些基础设施，但对象模型完全不同。
 
 ### 1. InferenceService：三段式与两种模式
 
 `pkg/apis/serving/v1beta1/inference_service.go` 的 `InferenceServiceSpec` 有四个字段：`predictor`（必填）、`transformer`（请求/响应的前后处理，调用 predictor）、`explainer`（可解释性，调用 predictor 或 transformer）、`canary`（渐进发布条目）。这就是"三段式"：每一段是一个独立的 Deployment 与 Service，请求经 transformer → predictor 串行。
 
-`PredictorSpec`（`predictor.go`）是 "1-of" 语义：`sklearn`、`xgboost`、`tensorflow`、`pytorch`、`triton`、`onnx`、`huggingface`、`pmml`、`lightgbm`、`paddle` 各是一个内置服务器，或者用 `model`（`ModelSpec`，按 `modelFormat` 在 `ClusterServingRuntime` 里匹配运行时），或者直接给完整的 `containers`。`storageUri` 在 `PredictorExtensionSpec` 上；v0.20.0 还有 `storageUris` 列表（多个模型挂到不同路径）与 `workerSpec`（`pipelineParallelSize`、`tensorParallelSize`，多节点 predictor，配套 `config/runtimes/kserve-huggingfaceserver-multinode.yaml`）。
+`PredictorSpec`（`predictor.go`）是 "1-of" 语义：`sklearn`、`xgboost`、`tensorflow`、`pytorch`、`triton`、`onnx`、`huggingface`、`pmml`、`lightgbm`、`paddle` 各是一个内置服务器，或者用 `model`（`ModelSpec`，按 `modelFormat` 在 `ClusterServingRuntime` 里匹配运行时），或者直接给完整的 `containers`。`storageUri` 在 `PredictorExtensionSpec` 上；还有 `storageUris` 列表（多个模型挂到不同路径）与 `workerSpec`（`pipelineParallelSize`、`tensorParallelSize`，多节点 predictor，配套 `config/runtimes/kserve-huggingfaceserver-multinode.yaml`）。
 
 `ComponentExtensionSpec`（`component.go`）是每一段共有的扩缩容与流量字段：`minReplicas` / `maxReplicas`、`scaleTarget` / `scaleMetric`（枚举 `cpu` / `memory` / `concurrency` / `rps`）、`autoScaling.metrics[]`（`type` 为 `Resource` / `External` / `PodMetric`；`External` 的 `metric.backend` 为 `prometheus` / `graphite`，带 `serverAddress` 与 `query`）、`containerConcurrency`、`timeout`、`canaryTrafficPercent`、`logger`、`batcher`。
 
-部署模式由注解 `serving.kserve.io/deploymentMode` 控制。`pkg/constants/constants.go` 的 `DeploymentModeType` 在 v0.20.0 是 `Knative`、`Standard`、`ModelMesh`，`ParseDeploymentMode` 把 `Serverless` 当作 `Knative`、`RawDeployment` 当作 `Standard`，默认 `Standard`。三种模式：
+部署模式由注解 `serving.kserve.io/deploymentMode` 控制。`pkg/constants/constants.go` 的 `DeploymentModeType` 有 `Knative`、`Standard`、`ModelMesh`，`ParseDeploymentMode` 把 `Serverless` 当作 `Knative`、`RawDeployment` 当作 `Standard`，默认 `Standard`。三种模式：
 
 | 模式 | 生成的对象与扩缩 | 依赖 / 特点 |
 |---|---|---|
@@ -507,7 +556,7 @@ Table: KServe 的三种部署模式
 
 ### 2. 一个 vLLM 的 InferenceService
 
-v0.20.0 内置了 `kserve-vllmserver` runtime（`config/runtimes/kserve-vllmserver.yaml`，`modelFormat` 名为 `vLLM`），它用 `python -m vllm.entrypoints.openai.api_server --port=8080 --model=/mnt/models --served-model-name=<isvc 名>` 启动，`/mnt/models` 是 `constants.DefaultModelLocalMountPath`。于是：
+KServe 内置了 `kserve-vllmserver` runtime（`config/runtimes/kserve-vllmserver.yaml`，`modelFormat` 名为 `vLLM`），它启动的是 vLLM 的 OpenAI 兼容服务，监听 8080，模型目录 `/mnt/models`（`constants.DefaultModelLocalMountPath`），`--served-model-name` 取 InferenceService 的名字。于是：
 
 ```yaml title="一个 vLLM 的 InferenceService"
 apiVersion: serving.kserve.io/v1beta1
@@ -543,17 +592,24 @@ spec:
           nvidia.com/gpu: "1"
 ```
 
+> [!WARNING] 这个 runtime 的启动命令和 vLLM 0.37 不兼容
+>
+> 它的 `command` 还是 `python -m vllm.entrypoints.openai.api_server`。vLLM 0.36 会打印弃用警告，并写明 0.37 删除这个入口，改用 `vllm serve`。用新镜像之前，先复制一份 `ClusterServingRuntime`，把 `command` 改成 `["vllm", "serve"]`，`args` 里的 `--model=/mnt/models` 改成位置参数 `/mnt/models`。
+
 它能表达单 Pod 的两种形态和一段式的扩缩容，但没有 PD 分离、没有 InferencePool、没有 KV 感知路由——这些是下一个 CRD 的事。
 
 ### 3. LLMInferenceService：字段
 
-`pkg/apis/serving/v1alpha1/llm_inference_service_types.go` 的 `LLMInferenceServiceSpec`：
+`pkg/apis/serving/v1alpha2/llm_inference_service_types.go` 的 `LLMInferenceServiceSpec`：
 
-- `model`：LLMModelSpec——`uri`（hf:// s3:// pvc:// oci://，storage-initializer 据此下载）、`name`（请求里的 model 字段，默认 `metadata.name`）、`criticality`（Critical/Standard/Sheddable；只在 v1alpha1 类型里，存储版本 v1alpha2 没有这个字段，转换时存进注解，控制器不读它）、`lora`（`adapters[]`、`maxRank` → `--max-lora-rank`、`maxAdapters` → `--max-loras`、`maxCpuAdapters` → `--max-cpu-loras`）
+- `model`：LLMModelSpec——`uri`（hf:// s3:// pvc:// oci://，storage-initializer 据此下载）、`name`（请求里的 model 字段，默认 `metadata.name`）、`lora`（`adapters[]`、`maxRank` → `--max-lora-rank`、`maxAdapters` → `--max-loras`、`maxCpuAdapters` → `--max-cpu-loras`）
 - `storageInitializer`：`enabled`：false 时不注入 init 容器（模型已由别的方式放好）
 - （WorkloadSpec 内联）
   - `replicas`：静态副本数；与 `scaling` 互斥（类型上的 CEL 校验）
-  - `scaling`：ScalingSpec——`minReplicas`、`maxReplicas`、`wva`（Workload Variant Autoscaler，actuator 二选一：`hpa.behavior` 或 `keda.{pollingInterval, cooldownPeriod, idleReplicaCount, fallback, advanced}`；`scalingModifiers` 不允许设）
+  - `scaling`：ScalingSpec——`minReplicas`、`maxReplicas`，再加 `keda` 或 `wva`，必须写一个且只能写一个
+    - `keda`：自己写 `triggers[]`（就是 KEDA 的触发器），以及 `pollingInterval`、`cooldownPeriod`、`idleReplicaCount`、`fallback`、`advanced`；控制器原样写进它生成的 `ScaledObject`
+    - `wva`：由 Workload Variant Autoscaler 算出期望副本数，再经 `hpa` 或 `keda` 执行。llm-d 从 v0.10.0 起把 WVA 的指南标为弃用，v1.1.0 的文档里已经没有它，新服务用 `keda`
+  - `rolloutStrategy`：`maxUnavailable`、`maxSurge`，映射到生成的 Deployment 或 LWS
   - `parallelism`：ParallelismSpec——`tensor`、`pipeline`、`data`、`dataLocal`、`dataRPCPort`、`expert`
   - `template`：PodSpec——单节点时是唯一的 Pod；多节点时是 head/leader；PD 时顶层是 decode
   - `worker`：PodSpec——出现即触发多节点（LWS）部署，控制器负责 head 与 worker 的发现
@@ -570,7 +626,7 @@ spec:
 
 ```yaml title="serve/llmisvc.yaml：PD 分离的 70B 服务"
 # mini-platform/serve/llmisvc.yaml
-apiVersion: serving.kserve.io/v1alpha1
+apiVersion: serving.kserve.io/v1alpha2
 kind: LLMInferenceService
 metadata:
   name: llama-70b
@@ -590,17 +646,13 @@ spec:
     containers:
     - name: main                           # 名字必须是 main，才能与 well-known config 里的容器合并
       env:
-      - name: VLLM_NIXL_SIDE_CHANNEL_HOST
-        valueFrom:
-          fieldRef: { fieldPath: status.podIP }
-      - name: VLLM_ADDITIONAL_ARGS
-        value: "--kv_transfer_config '{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_consumer\"}' --max-model-len 16384"
+      - name: VLLM_ADDITIONAL_ARGS         # 追加到 vllm serve 后面的参数
+        value: "--max-model-len 16384"
       resources:
         limits:
           nvidia.com/gpu: "4"
           rdma/rdma_shared_device_a: 1
-      startupProbe:
-        httpGet: { path: /health, port: 8000 }
+      startupProbe:                        # 只把宽限从 10 分钟放到 30 分钟，路径和端口沿用默认
         periodSeconds: 30
         failureThreshold: 60
   prefill:
@@ -611,18 +663,15 @@ spec:
       containers:
       - name: main
         env:
-        - name: VLLM_NIXL_SIDE_CHANNEL_HOST
-          valueFrom:
-            fieldRef: { fieldPath: status.podIP }
         - name: VLLM_ADDITIONAL_ARGS
-          value: "--kv_transfer_config '{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"kv_producer\"}' --max-model-len 16384"
+          value: "--max-model-len 16384"
         resources:
           limits:
             nvidia.com/gpu: "2"
             rdma/rdma_shared_device_a: 1
 ```
 
-用户没写镜像、没写 `vllm serve` 命令、没写端口与探针——这些来自控制器自动合并的 well-known config。
+用户没写镜像、`vllm serve` 命令和端口，也没写 KV 传输：这些来自控制器自动合并的 well-known config。PD 形态下，启动脚本发现镜像里有 NIXL、用户又没给 `--kv-transfer-config`，就自动加上 `NixlConnector`，prefill 侧 `kv_role` 是 `kv_producer`，decode 侧是 `kv_consumer`。
 
 ### 5. 控制器生成什么
 
@@ -633,27 +682,30 @@ spec:
 | `router.scheduler` 非空且 pool 无 ref | `kserve-config-llm-scheduler` | EPP Deployment + InferencePool 的模板 |
 | `router.route` 非空且无 `http.refs` | `kserve-config-llm-router-route` | HTTPRoute 模板 |
 | `prefill` 为空 且 `worker` 为空 | `kserve-config-llm-template` | 单节点：一个 Deployment |
-| `prefill` 为空 且 `worker` 非空 且 DP | `kserve-config-llm-worker-data-parallel` | 多节点：一个 LWS |
-| `prefill` 非空 | `*-prefill-template` / `*-decode-template` /<br/>`*-prefill-worker-data-parallel` / `*-decode-worker-data-parallel` | prefill 侧 / decode 侧各自按上面的规则选 |
+| `prefill` 为空 且 `worker` 非空 | DP：`kserve-config-llm-worker-data-parallel`<br/>PP：`kserve-config-llm-worker-pipeline-parallel`（要自己建） | 多节点：一个 LWS |
+| `prefill` 非空 | `*-prefill-template` / `*-decode-template` /<br/>`*-prefill-worker-{data,pipeline}-parallel` / `*-decode-worker-{data,pipeline}-parallel` | prefill 侧 / decode 侧各自按上面的规则选 |
 | `tracing` 非空 | `kserve-config-llm-tracing` | |
 
 Table: combineBaseRefsConfig 的合并规则
 
+PP 那几份 config 代码会去找，但 KServe 的安装包里没有带。只写 `parallelism.pipeline` 而不自己建这份 config，服务会停在 `ConfigNotFound`；第三章那种 TP × PP 的跨机副本，直接用 LWS 更省事。
+
 上表选中的 config 先合并，然后追加用户的 `baseRefs`（覆盖 well-known），最后本对象自己的 spec 覆盖一切。
 
-这些 config 的实体在 `config/llmisvcconfig/`。`config-llm-template.yaml` 里的 `main` 容器用 `ghcr.io/llm-d/llm-d-cuda:v0.8.0` 镜像，入口脚本先按 `KSERVE_INFER_ROCE` 探测 RoCE 网卡并设置 `NCCL_IB_HCA` / `UCX_NET_DEVICES`，最后执行：
+这些 config 的实体在 `config/llmisvcconfig/`。`config-llm-template.yaml` 里的 `main` 容器用 `ghcr.io/llm-d/llm-d-cuda:v0.9.0` 镜像（llm-d 已弃用这个镜像、改推上游的 `vllm/vllm-openai`，KServe 0.21 的默认值还没换；要换就在 `template` 的 `main` 容器里写 `image`），入口脚本先按 `KSERVE_INFER_ROCE` 探测 RoCE 网卡并设置 `NCCL_IB_HCA` / `UCX_NET_DEVICES`，最后执行：
 
 {% raw %}
 ```text title="config-llm-template.yaml 的 vllm serve 入口"
 vllm serve /mnt/models
   --served-model-name "{{ .Spec.Model.Name }}" "publishers/{{ .ObjectMeta.Namespace }}/models/{{ .Spec.Model.Name }}"
   --port 8000
+  ${ACCESS_LOG_ARGS} ${SHUTDOWN_TIMEOUT_ARGS} ${KV_TRANSFER_ARGS}
   {{- if and .Spec.Parallelism .Spec.Parallelism.Tensor }} --tensor-parallel-size {{ .Spec.Parallelism.Tensor }}{{- end }}
   ${VLLM_ADDITIONAL_ARGS} $@
 ```
 {% endraw %}
 
-模板变量由 `ReplaceVariables`（同文件）代入。`config-llm-scheduler.yaml` 里 EPP 的镜像是 `ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0`，参数 `--pool-name` / `--pool-namespace` 指向控制器创建的 InferencePool——**这就是 llm-d 被嵌入 KServe 的方式**：KServe 不自己实现调度器，它生成 llm-d Router 的 EPP Deployment、GIE 的 `InferencePool`（`inference.networking.k8s.io`）与 Gateway API 的 `HTTPRoute`，把 Gateway → EPP → Pod 这条链接起来。[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)会从网关的角度再看这条链。
+中间三组参数由脚本按 vLLM 版本决定加不加，其中 `SHUTDOWN_TIMEOUT_ARGS` 就是[第三章第 6 节](#6-按组-drain缩容与升级时排空在途请求)的 `--shutdown-timeout`。模板变量由 `ReplaceVariables`（同文件）代入。`config-llm-scheduler.yaml` 里 EPP 的镜像是 `ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.10.0`，参数 `--pool-name` / `--pool-namespace` 指向控制器创建的 InferencePool——**这就是 llm-d 被嵌入 KServe 的方式**：KServe 不自己实现调度器，它生成 llm-d Router 的 EPP Deployment、GIE 的 `InferencePool`（`inference.networking.k8s.io`）与 Gateway API 的 `HTTPRoute`，把 Gateway → EPP → Pod 这条链接起来。[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)会从网关的角度再看这条链。
 
 多节点走 `workload_multi_node.go`：`expectedMainMultiNodeLWS` / `expectedPrefillMultiNodeLWS` 生成 `LeaderWorkerSet`，`reconcileMultiNodeWorkload` 用 `PreserveLWSReplicas` 选项保留外部扩缩容器改过的副本数。也就是说，LLMInferenceService 多节点形态的底层仍是第三章的 LWS。
 
@@ -701,6 +753,7 @@ flowchart TB
 排障时按这张图找对象：
 
 - `kubectl get httproute,inferencepool,deploy,lws -n serve` 能看到全部生成物；
+- 图里第 3 步的头是 KServe 内置的 EPP v0.10.0 发的；llm-d-router v1.1.0 改叫 `x-llm-d-prefiller-host-port`，旧名暂时一起发，自己换 EPP 镜像后按新名找；
 - 请求 5xx 先看 EPP 日志（是否选到了 Pod），再看 decode Pod 的 vLLM 日志（KV 是否收到）；
 - 改了 `template` 却没生效，多半是 well-known config 与本对象 spec 的合并优先级问题。
 
@@ -778,7 +831,7 @@ ensemble_scheduling {
 
 Triton 的抽象是"张量进、张量出"，调度器（dynamic / sequence / ensemble）与后端（TensorRT、ONNX Runtime、PyTorch、Python、TensorRT-LLM、vLLM）分离，一份进程可以同时服务几十个不同框架的模型，指标是 `nv_inference_request_success`、`nv_inference_queue_duration_us`、`nv_inference_pending_request_count` 这类按模型分的通用计数（`metrics.md`）。vLLM 的抽象是"一个模型的 OpenAI 兼容服务"，调度器就是连续批处理与 KV cache 管理本身，没有多模型、没有 DAG，指标全是 LLM 特有的。
 
-两者可以叠：Triton 有 vLLM backend（v2.72.0 文档 `docs/backend_guide/vllm.rst` 指向 `vllm_backend` 仓库；`docs/introduction/compatibility.md` 列出 `nvcr.io/nvidia/tritonserver:<yy.mm>-vllm-python-py3` 容器及其内置的 vLLM 版本）。这时 vLLM 作为一个 Python 后端在 Triton 进程内运行，模型目录里放一个 `model.json`（vLLM 引擎参数）而不是权重，Triton 负责协议、多模型与指标，vLLM 负责 LLM 调度——具体格式以 vllm_backend 文档为准。什么时候值得这样叠：已经有 Triton 的多模型平台（视觉、语音、排序模型都在上面），LLM 只是其中一种；或者需要 ensemble 把 tokenizer、LLM、后处理串在一个进程里。反之，纯 LLM 平台直接跑 vLLM 更简单，OpenAI 协议、`/metrics`、多节点都是原生的。
+两者可以叠：Triton 有 vLLM backend（文档 `docs/backend_guide/vllm.rst` 指向 `vllm_backend` 仓库；`docs/introduction/compatibility.md` 列出 `nvcr.io/nvidia/tritonserver:<yy.mm>-vllm-python-py3` 容器及其内置的 vLLM 版本）。这时 vLLM 作为一个 Python 后端在 Triton 进程内运行，模型目录里放一个 `model.json`（vLLM 引擎参数）而不是权重，Triton 负责协议、多模型与指标，vLLM 负责 LLM 调度——具体格式以 vllm_backend 文档为准。什么时候值得这样叠：已经有 Triton 的多模型平台（视觉、语音、排序模型都在上面），LLM 只是其中一种；或者需要 ensemble 把 tokenizer、LLM、后处理串在一个进程里。反之，纯 LLM 平台直接跑 vLLM 更简单，OpenAI 协议、`/metrics`、多节点都是原生的。
 
 ### 4. Ray Serve：用代码描述拓扑
 
@@ -792,21 +845,21 @@ KubeRay 的 `RayService`（`ray.io/v1`，`kuberay ray-operator/apis/ray/v1/rayse
 
 - **`serveConfigV2`**：字符串，就是 Ray Serve 的 application 配置 YAML（`applications[].import_path`、`route_prefix`、`args`、`deployments[]`）。
 - **`rayClusterConfig`**：一个完整的 `RayClusterSpec`——`rayVersion`、`headGroupSpec`（`rayStartParams`、Pod 模板）、`workerGroupSpecs[]`（`groupName`、`replicas` / `minReplicas` / `maxReplicas`、`numOfHosts`、`rayStartParams`、Pod 模板）、`enableInTreeAutoscaling` 与 `autoscalerOptions`（`upscalingMode`、`idleTimeoutSeconds`、`version`）。
-- **`upgradeStrategy.type`**：`NewCluster`（起一个新集群，就绪后切流量）、`NewClusterWithIncrementalUpgrade`（新集群按 `clusterUpgradeOptions` 的 `stepSizePercent` / `intervalSeconds` / `maxSurgePercent` 逐步接流量，要求 `gatewayClassName`）、`None`。
-- **`serviceUnhealthySecondThreshold`** / **`deploymentUnhealthySecondThreshold`**、`rayClusterDeletionDelaySeconds`、`excludeHeadPodFromServeSvc`、`suspend`。
+- **`upgradeStrategy.type`**：`NewCluster`（起一个新集群，就绪后切流量）、`NewClusterWithIncrementalUpgrade`（新集群按 `clusterUpgradeOptions` 的 `stepSizePercent` / `intervalSeconds` / `maxSurgePercent` 逐步接流量，Beta、默认开启；流量经 Gateway API 切，`gatewayClassName` 新建一个 Gateway、`gatewayRef` 接已有的，二选一）、`None`。
+- 其余：`rayClusterDeletionDelaySeconds`、`excludeHeadPodFromServeSvc`、`suspend`。
 
 三层扩缩容：Ray Serve autoscaler 按 `target_ongoing_requests` 增减 deployment 副本（Ray actor），Ray autoscaler 在 actor 放不下时增加 worker Pod（`workerGroupSpecs.replicas` 在 `minReplicas` / `maxReplicas` 之间），K8s cluster autoscaler 再在 Pod Pending 时加节点。三层各有自己的延迟，LLM 副本的 8 分钟就绪时间落在第一层与第二层之间。
 
 RayService 适合的场景：Python 逻辑重、多阶段、需要在阶段之间传大对象（Ray 的对象存储在进程间零拷贝）、团队已经用 Ray 做数据处理与训练。不适合：只是一个 vLLM 进程加扩缩容——Ray 的 head、GCS、dashboard 是额外的运维面，升级要整集群切换。
 
-## 六、llm-d v0.9.0
+## 六、llm-d
 
 ### 1. 三个核心概念
 
-`llm-d docs/architecture/README.md` 把架构建立在三个概念上：
+`llm-d docs/architecture/README.md` 把架构分成七块：Router、模型服务器、PD 分离、KV cache 管理、编排、自动扩缩容、批处理。一条请求要经过的核心概念是三个：
 
-- **llm-d Router**：请求的入口，做 LLM 感知的负载均衡、排队与策略执行。它由两部分组成——**Proxy**（`core/router/proxy.md`）是一个符合 GIE 规范的 L7 代理，接收请求后通过 `ext-proc` 协议咨询 EPP；**EPP（Endpoint Picker）**（`core/router/epp/`）是路由引擎，按实时指标、KV cache 亲和与配置的策略给模型服务器 Pod 打分并选出目标。EPP 的代码在 llm-d-router 仓库的 `pkg/epp/` 目录（v0.10.0）。
-- **InferencePool**：来自 GIE 的 API（`inference.networking.k8s.io/v1`，v1.6.1 的 GIE 仓库只保留 InferencePool API、`apix/v1alpha1` 扩展 API、轻量参考 EPP `pkg/lwepp` 与 conformance），用标签选择器把服务同一基础模型的 Pod 归为一组，文档称之为 "LLM-optimized Service"。pool 内可以再按 Pod 标签区分角色（`llm-d.ai/role` 区分 prefill 与 decode）；不同精度或成本档位（如 BF16 与 FP8）则是两个独立的 pool，用 `HTTPRoute` 权重在池间切流（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#1-池间灰度httproute-权重)）。
+- **llm-d Router**：请求的入口，做 LLM 感知的负载均衡、排队与策略执行。它由两部分组成——**Proxy**（`router/proxy.md`）是一个符合 GIE 规范的 L7 代理，接收请求后通过 `ext-proc` 协议咨询 EPP；**EPP（Endpoint Picker）**（`router/epp.md`）是路由引擎，按实时指标、KV cache 亲和与配置的策略给模型服务器 Pod 打分并选出目标。EPP 的代码在 llm-d-router 仓库的 `pkg/epp/` 目录。
+- **InferencePool**：来自 GIE 的 API（`inference.networking.k8s.io/v1`，GIE 仓库只保留 InferencePool API、`apix/v1alpha1` 扩展 API、轻量参考 EPP `pkg/lwepp` 与 conformance），用标签选择器把服务同一基础模型的 Pod 归为一组，文档称之为 "LLM-optimized Service"。pool 内可以再按 Pod 标签区分角色（`llm-d.ai/role` 区分 prefill 与 decode）；不同精度或成本档位（如 BF16 与 FP8）则是两个独立的 pool，用 `HTTPRoute` 权重在池间切流（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#1-池间灰度httproute-权重)）。
 - **Model Server**：vLLM 或 SGLang。引擎要按 model server protocol 暴露排队数、运行数、KV 使用率等指标，EPP 才能打分；这份接口清单与各引擎的指标对应名见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#3-引擎给了什么model-server-protocol)。
 
 三个概念在一条请求上怎样协作——EPP 的请求控制流水线、filter / scorer / picker 的插件链、PD 分离时一次选出 prefill 与 decode 两个 Pod 的时序——属于路由，在[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#四eppllm-d-router-的调度框架)展开。部署这一侧只需要记住一点：**EPP 的所有评分输入都来自 Model Server 的指标约定**——引擎不导出 `vllm:kv_cache_usage_perc` 或不发 KV 事件，对应的打分器就给所有副本同分，选择只由其余打分器决定。
@@ -815,19 +868,19 @@ RayService 适合的场景：Python 逻辑重、多阶段、需要在阶段之�
 
 ### 2. 交付物
 
-`docs/api-reference/artifacts.md` 列出 v0.9.0 的全部产物：
+`docs/api-reference/artifacts.md` 列出发布产物，按 v1.1.0 整理如下：
 
 | 类别 | 内容 |
 |---|---|
 | CRD | InferencePool（GIE）；InferenceObjective、InferenceModelRewrite（llm-d-router） |
-| Router Helm | `oci://ghcr.io/llm-d/charts/llm-d-router-standalone`：InferencePool + EPP + 同 Pod 的 Envoy sidecar，不需要 K8s Gateway<br/>`oci://ghcr.io/llm-d/charts/llm-d-router-gateway`：EPP + InferencePool，接已有 Gateway（Istio、AgentGateway、Envoy AI Gateway（现名 Agent Router）、GKE 等）<br/>（chart 当前由 GIE 仓库发布，未来迁到 llm-d） |
-| 镜像 | `ghcr.io/llm-d/llm-d-router-endpoint-picker`（EPP）、`llm-d-router-disagg-sidecar`、`latency-training/prediction-server` |
-| Model Server | 推荐上游镜像 `vllm/vllm-openai`；llm-d 自建 `llm-d-cuda` / `llm-d-aws` / `llm-d-rocm` 等含未合入补丁（EFA、DeepEP…） |
-| 部署方式 | Kustomize：`guides/recipes/modelserver/` 的 base（single-host/default、pd、e-pd）+ components（镜像、sidecar）<br/>+ 各 guide 的 overlay（`patch-decode.yaml` / `patch-prefill.yaml`） |
+| Router Helm | `oci://ghcr.io/llm-d/charts/llm-d-router-standalone`：InferencePool + EPP + 同 Pod 的 Envoy sidecar，不需要 K8s Gateway<br/>`oci://ghcr.io/llm-d/charts/llm-d-router-gateway`：EPP + InferencePool，接已有 Gateway（Istio、AgentGateway、Envoy AI Gateway（现名 Agent Router）、GKE 等）<br/>chart 源码在 llm-d-router 仓库的 `config/charts/` |
+| 镜像 | `ghcr.io/llm-d/llm-d-router-endpoint-picker`（EPP）、`llm-d-router-disagg-sidecar`（PD 的 sidecar） |
+| Model Server | 用上游镜像 `vllm/vllm-openai`、`lmsysorg/sglang`；llm-d 自建的 `llm-d-cuda` / `llm-d-aws` / `llm-d-rocm` / `llm-d-cpu` 都已弃用，仍在发布的是 `llm-d-xpu`、`llm-d-xpu-sglang` |
+| 部署方式 | Kustomize：`guides/recipes/modelserver/` 的 base（single-host、multi-host）+ components（镜像、模型缓存、监控、优雅退出）<br/>+ 各 guide 的 overlay（`patch-decode.yaml` / `patch-prefill.yaml`） |
 
-Table: llm-d v0.9.0 的交付物
+Table: llm-d 的交付物
 
-**v0.9.0 的模型服务器用 Kustomize（`guides/recipes/`）部署**；`llm-d-modelservice` Helm chart 只用于 helmfile 指南。guide 里的模型服务器就是普通的 `Deployment`（单机形态）或 `LeaderWorkerSet` / `DisaggregatedSet`（多节点、wide-EP），加上 llm-d 需要的标签（`llm-d.ai/model`、`llm-d.ai/role`、`llm-d.ai/inference-serving`）与 vLLM 参数。
+**模型服务器用 Kustomize（`guides/recipes/`）部署**，Router 用 Helm。guide 里的模型服务器就是普通的 `Deployment`（单机形态）或 `DisaggregatedSet`（PD 分离、wide-EP），加上 llm-d 需要的标签（`llm-d.ai/model`、`llm-d.ai/role`、`llm-d.ai/inference-serving`）与 vLLM 参数。
 
 ### 3. well-lit paths
 
@@ -835,27 +888,28 @@ Table: llm-d v0.9.0 的交付物
 
 | 分组 | 路径 |
 |---|---|
-| Intelligent Routing | Optimized Baseline（前缀缓存 + 负载感知路由，即"推理调度"路径）；Predicted Latency-Based Routing |
-| Advanced KV-Cache | Precise Prefix Cache Routing<br/>Tiered Prefix Cache<br/>P2P KV Cache Sharing（实验） |
-| Serving Large Models | Prefill/Decode Disaggregation（gpt-oss-120b：8 × TP=1 prefill + 2 × TP=4 decode）；<br/>Wide Expert-Parallelism（DeepSeek-R1 用 LWS 跨节点 DP/EP） |
-| Operational Excellence | Flow Control<br/>Workload Autoscaling（KEDA + EPP 指标 / WVA）<br/>Fast Model Actuation |
-| Workloads | Agentic Serving<br/>Multimodal<br/>RL rollout<br/>Batch Serving |
+| Intelligent Routing | Optimized Baseline（前缀缓存 + 负载感知路由）<br/>Predicted Latency-Based Routing |
+| Advanced KV-Cache Management | Precise Prefix Cache Routing<br/>Tiered Prefix Cache<br/>P2P KV Cache Sharing（实验）<br/>Hyperconverged CephFS KV-Cache Offloading |
+| Serving Large Models | Prefill/Decode Disaggregation（gpt-oss-120b，默认 1 × TP=1 prefill + 1 × TP=4 decode）<br/>Wide Expert-Parallelism（DeepSeek-R1 跨节点 DP/EP） |
+| Multimodal / Stateful APIs | 多模态与 Omni 模型<br/>Responses API（实验） |
+| Models | 按「模型 + 加速器」调好的整套配方：DeepSeek-V4、GLM-5.2、Kimi-K3.1-Pro、Nemotron 3 Ultra、Qwen3.5-397B |
+| Operations | 自动扩缩容（KEDA + EPP 指标）<br/>加快启动（Fast Model Actuation、Pod Snapshots、ModelExpress P2P）<br/>滚动发布<br/>Flow Control、多池、多模型路由<br/>Batch Serving<br/>RL 等集成 |
 
 Table: llm-d 的 well-lit paths
 
-每条路径两件东西：Router 的 Helm values（EPP 的 `EndpointPickerConfig` 插件链）与模型服务器的 Kustomize overlay。PD 路径的 `router/pd-disaggregation.values.yaml` 用两个 `schedulingProfiles` 分别选出 prefill 与 decode 端点，插件链见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#5-pd-分离的-profile-与-sidecar)。PD 的"最佳实践"一节说得清楚：中大模型、长输入（10k ISL 而不是 200）、稀疏 MoE（mixture of experts，混合专家模型） 才值得分离；prefill 用少并行多副本、decode 用多并行少副本；调 xPyD 比例。
+每条路径两件东西：Router 的 Helm values（EPP 的 `EndpointPickerConfig` 插件链）与模型服务器的 Kustomize overlay。PD 路径的 `router/pd-disaggregation.values.yaml` 用两个 `schedulingProfiles` 分别选出 prefill 与 decode 端点，插件链见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#5-pd-分离的-profile-与-sidecar)。什么时候该用 PD，`docs/architecture/disaggregation/pd-disaggregation.md` 说得清楚：中大模型、长输入（10k ISL 而不是 200）、稀疏 MoE（mixture of experts，混合专家模型） 才值得分离；prefill 用少并行多副本、decode 用多并行少副本；调 xPyD 比例，例如 5k 输入、250 输出的 gpt-oss-120b 用 8 个 TP=1 的 prefill 配 2 个 TP=4 的 decode。
 
 ### 4. 与 KServe 的关系
 
-`artifacts.md` 的提示直接说明了分工："llm-d 遵循模块化部署模式，允许逐步采用功能。寻求单一 CRD 驱动部署模式的用户应考虑 KServe 的 LLMInferenceService。" 反过来看第四章：KServe 的 `LLMInferenceService` 生成的 EPP 镜像是 `llm-d-router-endpoint-picker`，模型服务器镜像默认是 `llm-d-cuda`，PD 分离的注释写 "inspired by the llm-d architecture"。两者的关系是：**llm-d 定义架构与组件（Router/EPP、InferencePool 的用法、模型服务器的标签与参数约定、well-lit paths），KServe 把这套架构包成一个 CRD 加一组可继承的 config**。用 llm-d 原生方式，你直接改 Helm values 与 Kustomize overlay，每个组件都看得见；用 KServe，你写一个 spec，控制器替你生成 Deployment / LWS、InferencePool、EPP、HTTPRoute 并维持一致。前者适合要精细控制路由插件与引擎参数的团队，后者适合要给多个团队提供自助入口的平台。
+`artifacts.md` 的提示直接说明了分工："llm-d 遵循模块化部署模式，允许逐步采用功能。寻求单一 CRD 驱动部署模式的用户应考虑 KServe 的 LLMInferenceService。" 反过来看第四章：KServe 的 `LLMInferenceService` 生成的 EPP 镜像是 `llm-d-router-endpoint-picker`，decode Pod 里的 sidecar 是 `llm-d-router-disagg-sidecar`，PD 分离的注释写 "inspired by the llm-d architecture"。两者的关系是：**llm-d 定义架构与组件（Router/EPP、InferencePool 的用法、模型服务器的标签与参数约定、well-lit paths），KServe 把这套架构包成一个 CRD 加一组可继承的 config**。用 llm-d 原生方式，你直接改 Helm values 与 Kustomize overlay，每个组件都看得见；用 KServe，你写一个 spec，控制器替你生成 Deployment / LWS、InferencePool、EPP、HTTPRoute 并维持一致。前者适合要精细控制路由插件与引擎参数的团队，后者适合要给多个团队提供自助入口的平台。
 
 ## 七、扩缩容
 
 ### 1. 为什么 CPU 利用率没有意义
 
-vLLM 进程的 CPU 做三件事：HTTP 与 tokenizer、调度器每步的簿记、向 GPU 提交 kernel 并等待。GPU 满载时 CPU 可能只有百分之十几；GPU 空转时 CPU 也差不多——CPU 与负载几乎解耦。内存同理：KV cache 在显存里，host 内存基本不随并发变化。`nvidia.com/gpu` 是整数资源，K8s 没有"GPU 利用率"这个指标；DCGM 的 `DCGM_FI_DEV_GPU_UTIL` 只表示"有 kernel 在跑"，一个请求就能让它到 100%。
+vLLM 进程的 CPU 做三件事：HTTP 与 tokenizer、调度器每步的簿记、向 GPU 提交 kernel 并等待。GPU 满载时 CPU 可能只有百分之十几；GPU 空转时 CPU 也差不多——CPU 与负载几乎解耦。内存同理：KV cache 在显存里，host 内存基本不随并发变化。`nvidia.com/gpu` 是整数资源，K8s 没有"GPU 利用率"这个指标；DCGM 的 `DCGM_FI_DEV_GPU_UTIL_RATIO`（0–1）只表示"有 kernel 在跑"，一个请求就能让它到 1。这是 dcgm-exporter 4.9.0 起（GPU Operator v26.7.3 起自带）的名字，更早的版本名字和单位不同。
 
-真正的负载在引擎内部，vLLM v0.28.0 在 `vllm/v1/metrics/loggers.py` 里注册（标签是 `model_name` 与 `engine`）：
+真正的负载在引擎内部，vLLM 在 `vllm/v1/metrics/loggers.py` 里注册（标签是 `model_name` 与 `engine`）：
 
 - **vllm:num_requests_running**：正在被批处理执行的请求数（gauge）
 - **vllm:num_requests_waiting**：等待调度的请求数（gauge）——排队即饱和
@@ -869,22 +923,26 @@ vLLM 进程的 CPU 做三件事：HTTP 与 tokenizer、调度器每步的簿记�
 - **vllm:prefix_cache_queries / vllm:prefix_cache_hits**：前缀缓存命中计数
 - **vllm:num_preemptions**：因 KV 不足被抢占的请求数
 
-选哪个作为扩缩容信号，要看它是**领先**还是**滞后**：`num_requests_waiting` 只在副本已经满了之后才非零，是滞后指标——适合做"必须扩"的兜底；`num_requests_running` 与 `kv_cache_usage_perc` 随负载线性上升，可以在饱和之前触发，是领先指标；TTFT 直方图是用户体验本身，但它是结果而不是原因，并且直方图分位数在低流量时噪声很大。llm-d 的 EPP 在 Router 侧也导出汇总指标 `llm_d_epp_flow_control_queue_size`（Flow Control 队列里等待后端容量的请求数）与 `llm_d_epp_request_running`（`docs/architecture/advanced/autoscaling/hpa-epp.md`），好处是不依赖 Prometheus 逐 Pod 抓取（EPP 自己每 50 ms 读一次各 Pod 的 `/metrics`，见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）。其中 flow control 队列只在开了 flow control、且池已饱和时才有请求，是池级信号，不分 prefill 与 decode。
+选哪个作为扩缩容信号，要看它是**领先**还是**滞后**：`num_requests_waiting` 只在副本已经满了之后才非零，是滞后指标——适合做"必须扩"的兜底；`num_requests_running` 与 `kv_cache_usage_perc` 随负载线性上升，可以在饱和之前触发，是领先指标；TTFT 直方图是用户体验本身，但它是结果而不是原因，并且直方图分位数在低流量时噪声很大。llm-d 的 EPP 在 Router 侧也导出汇总指标，请求都从它这里过，一条序列就是整个池的数，不用逐个 Pod 加总（`docs/architecture/autoscaling/keda-epp.md`）：
+
+- **llm_d_epp_inflight_requests**：池里的在途请求数，llm-d 默认推荐的扩缩容信号，意义和 `num_requests_running` + `num_requests_waiting` 相当，不需要额外打开什么
+- **llm_d_epp_flow_control_queue_size**：Flow Control 队列里等待后端容量的请求数，配 `llm_d_epp_request_running` 一起用；只有开了 Flow Control、且池已饱和时才有请求，和 `num_requests_waiting` 一样偏滞后
+- **llm_d_epp_flow_control_pool_saturation**：池的饱和度，0–1 以上，实验性，也要开 Flow Control
 
 > [!NOTE] Java 经验参照：扩容看 CPU 利用率
 >
-> 后端服务的扩缩容信号几乎总是 CPU：它是瓶颈，而且在进程外就能量到，不需要应用配合。推理副本两条都不成立。CPU 基本是空的——活都在 GPU 上；GPU 的"利用率"也不行——decode 阶段 kernel 连续发射，`DCGM_FI_DEV_GPU_UTIL` 贴着 100%，但离饱和还很远。真正能说明"该扩了"的数只在引擎进程内部：等待队列长度、KV 使用率、抢占次数。
+> 后端服务的扩缩容信号几乎总是 CPU：它是瓶颈，而且在进程外就能量到，不需要应用配合。推理副本两条都不成立。CPU 基本是空的——活都在 GPU 上；GPU 的"利用率"也不行——decode 阶段 kernel 连续发射，`DCGM_FI_DEV_GPU_UTIL_RATIO` 贴着 1，但离饱和还很远。真正能说明"该扩了"的数只在引擎进程内部：等待队列长度、KV 使用率、抢占次数。
 >
-> 换成 Java 的说法：相当于不看机器 CPU，改去读 `ThreadPoolExecutor.getQueue().size()` 然后据此加机器。区别在于这个数要先从引擎的 `/metrics` 出来、进 Prometheus、过 KEDA、再到 HPA，每一跳都有延迟——这条链路总共约 1 分钟，正是本章第 6 节里"提前量"要算进去的那一截。
+> 换成 Java 的说法：相当于不看机器 CPU，改去读 `ThreadPoolExecutor.getQueue().size()` 然后据此加机器。区别在于这个数要先从引擎的 `/metrics` 出来、进 Prometheus，再等 HPA 下一次同步时经 KEDA 查到——这条链路总共约 1 分钟，正是本章第 6 节里"提前量"要算进去的那一截。
 
 ### 2. HPA 自定义指标 vs KEDA
 
-HPA 要用引擎指标，需要一个实现了 `custom.metrics.k8s.io` 或 `external.metrics.k8s.io` 的 API 服务（通常是 prometheus-adapter），在它的配置里把 PromQL 映射成指标名，再在 HPA 的 `metrics[].type: Pods` 或 `External` 里引用。链路是 Prometheus → adapter → HPA，配置分散在三处，adapter 的规则语法与 PromQL 之间还有一层翻译。HPA 本身有两个硬约束：`minReplicas` 通常 ≥ 1（v1.37 的 `HPAScaleToZero` 是 beta、默认开启，允许写 0，但必须带 Object / External 指标），且默认的同步周期 15 秒、scaleDown 稳定窗口 5 分钟等参数在 `behavior` 里调。
+HPA 要用引擎指标，需要一个实现了 `custom.metrics.k8s.io` 或 `external.metrics.k8s.io` 的 API 服务（通常是 prometheus-adapter），在它的配置里把 PromQL 映射成指标名，再在 HPA 的 `metrics[].type: Pods` 或 `External` 里引用。链路是 Prometheus → adapter → HPA，配置分散在三处，adapter 的规则语法与 PromQL 之间还有一层翻译。HPA 本身有两个硬约束：`minReplicas` 通常 ≥ 1（`HPAScaleToZero` 从 v1.37 起是 beta、默认开启，允许写 0，但必须带 Object / External 指标），且默认的同步周期 15 秒、scaleDown 稳定窗口 5 分钟等参数在 `behavior` 里调。
 
 KEDA 把这一层收敛成一个 CRD。`keda apis/keda/v1alpha1/scaledobject_types.go` 的 `ScaledObjectSpec`：
 
 - `scaleTargetRef`：`name`、`apiVersion`、`kind`——任何带 `/scale` 子资源的对象（Deployment、LWS、DisaggregatedSetRoleScaler…）
-- `pollingInterval`：KEDA 查询触发器的间隔（秒）
+- `pollingInterval`：KEDA 自己轮询触发器的间隔（秒，默认 30）。只在 KEDA 要亲自改副本数时有用：`minReplicaCount` 为 0、设了 `idleReplicaCount`，或某个触发器开了 `useCachedMetrics`。其余情况由 HPA 每次同步时经 KEDA 现查，这个字段不起作用
 - `cooldownPeriod`：最后一个触发器变为不活跃后、缩到 0（或 `idleReplicaCount`）前等待的秒数；只管缩零，普通缩容由生成的 HPA 的 behavior 管
 - `initialCooldownPeriod`：对象刚创建后的等待
 - `idleReplicaCount`：所有触发器都不活跃时的副本数（缩零就是 0）；必须 < `minReplicaCount`
@@ -894,37 +952,37 @@ KEDA 把这一层收敛成一个 CRD。`keda apis/keda/v1alpha1/scaledobject_typ
 - `advanced.horizontalPodAutoscalerConfig.name`：生成的 HPA 名
 - `advanced.restoreToOriginalReplicaCount`：删 ScaledObject 时是否恢复原副本数
 - `advanced.scalingModifiers`：`formula` / `target` / `activationTarget` / `metricType`——多个触发器的组合公式
-- `fallback`：`failureThreshold` 次取指标失败后的副本数 `replicas` 与 `behavior`（static / currentReplicas / …）
+- `fallback`：连续取指标失败超过 `failureThreshold` 次后的副本数 `replicas` 与 `behavior`（static / currentReplicas / currentReplicasIfHigher / …）
 
 KEDA 的工作方式是**生成并拥有一个 HPA**：它自己实现 `external.metrics.k8s.io`，把每个 trigger 变成 HPA 的一个 External 指标，HPA 的比例计算（desired = ceil(current × metric / target)）与 behavior 仍是 K8s 的；KEDA 额外做的是 0 ↔ 1 的激活（`activationThreshold`）、多触发器、cron 与 fallback。
 
-两条链路粗看都是"Prometheus → 某个 metrics API → HPA → `/scale`"，差别在谁拥有 HPA、PromQL 写在哪、以及 0 ↔ 1 这一步由谁做；图中括号里是信号延迟的三段来源，第八章的 `T_signal ≈ 1 分钟` 就是它们之和：
+两条链路粗看都是"Prometheus → 某个 metrics API → HPA → `/scale`"，差别在谁拥有 HPA、PromQL 写在哪、以及 0 ↔ 1 这一步由谁做。图中括号里是信号延迟的两段来源：抓取最多 30 秒、同步 15 秒，加上控制器建 Pod 的几秒，第八章取整为 `T_signal ≈ 1 分钟`：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 250}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：HPA + prometheus-adapter 与 KEDA 两条扩缩容链路：差别在谁拥有 HPA、PromQL 写在哪、0 ↔ 1 由谁做
 flowchart TB
-    VLLM["<b>vLLM Pod /metrics</b><br/>vllm:num_requests_running …"]
-    PROM["<b>Prometheus</b><br/>(抓取间隔 15–30 s)"]
+    VLLM["<b>vLLM Pod /metrics</b><br/>• vllm:num_requests_running 等"]
+    PROM["<b>Prometheus</b><br/>• 抓取间隔 15–30 s"]
     VLLM --> PROM
     subgraph hpaPath["路径 A：HPA + prometheus-adapter"]
-        AD["<b>prometheus-adapter</b><br/>• 规则文件把 PromQL 映射成指标名<br/>• 实现 custom / external.metrics.k8s.io"]
-        HPA1["<b>HPA（用户手写）</b><br/>• metrics#91;#93;.type: Pods / External<br/>• minReplicas ≥ 1"]
+        AD["<b>prometheus-adapter</b><br/>• 规则文件：PromQL → 指标名<br/>• 实现 custom.metrics.k8s.io"]
+        HPA1["<b>HPA（用户手写）</b><br/>• type: Pods 或 External<br/>• ceil(cur × metric / target)<br/>• minReplicas ≥ 1"]
         AD --> HPA1
     end
     subgraph kedaPath["路径 B：KEDA ScaledObject"]
-        SO["<b>ScaledObject（用户手写）</b><br/>• triggers#91;#93;: prometheus query / cron<br/>• fallback<br/>• idleReplicaCount"]
-        KM["<b>keda-operator + metrics-apiserver</b><br/>• (pollingInterval 15 s)<br/>• 实现 external.metrics.k8s.io"]
-        HPA2["<b>HPA（KEDA 生成并拥有）</b><br/>• 每个 trigger = 一个 External 指标<br/>• behavior 原样拷入"]
+        SO["<b>ScaledObject（用户手写）</b><br/>• triggers：prometheus、cron<br/>• fallback<br/>• idleReplicaCount"]
+        KM["<b>KEDA</b><br/>• 实现 external.metrics.k8s.io<br/>• HPA 来问时现查 Prometheus"]
+        HPA2["<b>HPA（KEDA 生成并拥有）</b><br/>• 每个 trigger 一个 External 指标<br/>• 多个指标取最大值<br/>• behavior 原样拷入"]
         SO --> KM
         SO -- "生成" --> HPA2
         KM --> HPA2
-        KM -- "0 ↔ minReplicaCount<br/>activationThreshold" --> SCALE
+        KM -- "0 ↔ 1：KEDA 直接改" --> SCALE
     end
     PROM --> AD
     PROM --> KM
-    HPA1 -- "desired = ceil(cur × metric / target)<br/>(同步周期 15 s)" --> SCALE
-    HPA2 -- "多指标取最大值<br/>(同步周期 15 s)" --> SCALE
+    HPA1 -- "同步周期 15 s" --> SCALE
+    HPA2 -- "同步周期 15 s" --> SCALE
     SCALE["<b>/scale 子资源</b><br/>• Deployment<br/>• LWS<br/>• DisaggregatedSetRoleScaler"]
     SCALE --> VLLM
     classDef src fill:#f1f5f9,stroke:#64748b;
@@ -937,7 +995,7 @@ flowchart TB
 
 `SCALE → VLLM` 这条回边是闭环里最慢的一段：改了 `replicas` 之后新副本要 8 分钟才开始上报指标，这期间流量还在涨、`ceil(total / target)` 只会算出更大的 desired。这个控制回路的死区（dead time）约 9 分钟，远大于 HPA 的 15 秒同步周期，所以扩容侧不应再加稳定窗口或分步试探（本章第 3 节的 `scaleUp.stabilizationWindowSeconds: 0`、`Pods: 4` 一步到位），而缩容侧要用 15 分钟窗口把"回落是不是暂时的"这个判断拖到有把握为止。Prometheus scaler 的 metadata 键在 `pkg/scalers/prometheus_scaler.go` 的 `prometheusMetadata`：`serverAddress`、`query`（必须聚合成一个数）、`threshold`、`activationThreshold`（可选，超过它才算"活跃"，用于缩零判断）、`namespace`、`queryParameters`、`customHeaders`、`ignoreNullValues`（默认 true）、`unsafeSsl`、`timeout`。cron scaler（`cron_scaler.go`）的键是 `start`、`end`、`timezone`、`desiredReplicas`。多个触发器同时存在时，HPA 取各指标算出的期望副本数的最大值。
 
-KServe 与 llm-d 都选择了 KEDA 作为 LLM 扩缩容的执行器：KServe `InferenceService` 的 `autoscalerClass: keda` 与 `LLMInferenceService.scaling.wva.keda`（类型直接引用 `kedav1alpha1.Fallback` 与 `kedav1alpha1.AdvancedConfig`），llm-d 的 Workload Autoscaling 路径（`guides/workload-autoscaling/keda-epp-queue/`）给的就是一个 `ScaledObject`。
+KServe 与 llm-d 都选择了 KEDA 作为 LLM 扩缩容的执行器：KServe 有 `InferenceService` 的 `autoscalerClass: keda` 与 `LLMInferenceService` 的 `scaling.keda`；llm-d 的自动扩缩容配方（`guides/workload-autoscaling/keda-epp/`）给的就是一个 `ScaledObject`，读 EPP 的指标，prometheus-adapter 那条路线已被它弃用。
 
 ### 3. 完整的 ScaledObject
 
@@ -955,12 +1013,10 @@ spec:
     apiVersion: leaderworkerset.x-k8s.io/v1
     kind: LeaderWorkerSet
     name: vllm-70b                       # 也可以是 apps/v1 Deployment，或 disaggregatedset.x-k8s.io/v1 DisaggregatedSetRoleScaler
-  pollingInterval: 15
-  cooldownPeriod: 1800                   # 只对缩到 idleReplicaCount 生效
-  minReplicaCount: 2
+  minReplicaCount: 2                     # ≥ 1 又没有 idleReplicaCount：不用写 pollingInterval / cooldownPeriod，写了也不起作用
   maxReplicaCount: 6
   fallback:
-    failureThreshold: 4                  # Prometheus 连续 4 次取不到 → 保持当前副本数（不要因为监控挂了而缩容）
+    failureThreshold: 4                  # 连续失败超过 4 次 → 保持当前副本数（不要因为监控挂了而缩容）
     replicas: 2
     behavior: currentReplicasIfHigher
   advanced:
@@ -1011,11 +1067,55 @@ spec:
 - `metricType: AverageValue` 让阈值是"每副本"的数字，副本数变化时语义不变；
 - `scaleUp.policies` 用 `Pods: 4`：K8s 默认的扩容限速是每 15 秒加 4 个或翻倍、取大者，2 → 6 本身不会被截断；显式写出来是把"每分钟最多加 4 个副本"固定下来，副本多了以后默认的翻倍一次就会加 6 个、8 个；
 - `scaleDown` 的 15 分钟稳定窗口加每 5 分钟缩 1 个，是因为**缩错的代价是 8 分钟**——一个副本缩掉后再需要它，用户要等 8 分钟；
-- `fallback` 用 `currentReplicasIfHigher`，监控故障时宁多勿少。
+- `fallback` 用 `currentReplicasIfHigher`，监控故障时宁多勿少；
+- `scaleUp` 的稳定窗口取 0，而 llm-d 的示例扩容窗口也取 300 秒。它防的是启动期间请求积压、在途总数虚高，多扩出几个副本；本例的阈值留了余量，爬升期不排队，等 5 分钟反而会错过提前量；
+- **扩出来的副本不一定接得到流量**。路由按前缀缓存亲和选副本时，新副本缓存是空的，请求可能继续挤在老副本上。llm-d 文档里的一次实测（Qwen3-30B-A3B，512 个并发共享 8 个前缀，2 扩到 8 个副本），默认路由配置下新副本就绪后一个请求也没分到，换成按预测延迟路由后分到约 74%。扩容后要看每个副本各自的 `num_requests_running`，不能只看副本数。
+
+副本由 KServe 的 `LLMInferenceService` 生成时，不要再手写 `ScaledObject`，把同一组触发器写进 `scaling.keda`，并去掉 `replicas`：
+
+```yaml title="LLMInferenceService 里的 scaling.keda"
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: llama-70b
+  namespace: serve
+spec:
+  # model、router、template、prefill 同第四章第 4 节
+  scaling:                               # 顶层是 decode；prefill 另写 prefill.scaling
+    minReplicas: 2
+    maxReplicas: 6
+    keda:
+      advanced:
+        horizontalPodAutoscalerConfig:
+          behavior:
+            scaleDown:
+              stabilizationWindowSeconds: 900
+              policies:
+              - { type: Pods, value: 1, periodSeconds: 300 }
+      triggers:                          # 和 ScaledObject 的 triggers 同一个类型，原样写进去
+      - type: prometheus
+        name: running
+        metricType: AverageValue
+        metadata:
+          serverAddress: http://prometheus-k8s.monitoring.svc:9090
+          query: >-
+            sum(vllm:num_requests_running{namespace="serve",
+            pod=~"llama-70b-kserve-.*", pod!~"llama-70b-kserve-prefill-.*"})
+          threshold: "56"
+      - type: cron
+        name: evening-peak
+        metadata:
+          timezone: Asia/Shanghai
+          start: "48 19 * * *"
+          end: "30 23 * * *"
+          desiredReplicas: "6"
+```
+
+控制器据此生成名为 `llama-70b-kserve-keda` 的 `ScaledObject`，目标是 decode 的 Deployment `llama-70b-kserve`（有 `worker` 时是 LWS）；prefill 那一侧是 `llama-70b-kserve-prefill-keda`。PD 分离时 prefill 也上报 `num_requests_running`，所以查询里要用 Pod 名把两边分开。
 
 ### 4. 缩零与冷启动
 
-缩到零省的是空闲时段的全部 GPU；代价是第一个请求要等一个完整的冷启动——对 70B 就是 8 分钟，没有用户会等。所以缩零只适合三类服务：内部工具与实验模型（可以等）、小模型（冷启动 30 秒以内）、以及有预热机制的平台。KEDA 的缩零由 `idleReplicaCount: 0` / `minReplicaCount: 0` 加 `activationThreshold` 实现，指标从 0 变为非 0 时 KEDA 直接把副本改成 `minReplicaCount`，再交给 HPA。Knative 模式的 KServe 用 KPA 缩零并由 activator 缓冲请求，同样躲不开权重加载。
+缩到零省的是空闲时段的全部 GPU；代价是第一个请求要等一个完整的冷启动——对 70B 就是 8 分钟，没有用户会等。所以缩零只适合三类服务：内部工具与实验模型（可以等）、小模型（冷启动 30 秒以内）、以及有预热机制的平台。KEDA 的缩零由 `idleReplicaCount: 0` / `minReplicaCount: 0` 加 `activationThreshold` 实现，指标从 0 变为非 0 时 KEDA 直接把副本改成 `minReplicaCount`，再交给 HPA；这一步靠 KEDA 自己轮询，`pollingInterval` 在这里才起作用。`LLMInferenceService` 对应的写法是 `scaling.keda.idleReplicaCount: 0`。副本为 0 时请求要有地方等：llm-d 靠 EPP 的 Flow Control 把请求排在内存里，EPP 重启就丢。Knative 模式的 KServe 用 KPA 缩零并由 activator 缓冲请求，同样躲不开权重加载。
 
 缩短冷启动的三条路：
 
@@ -1025,9 +1125,9 @@ spec:
 
 ### 5. PD 分离下的独立扩缩
 
-prefill 与 decode 的饱和信号不同：prefill 是算力受限，合适的指标是 prefill 副本自己的 `vllm:num_requests_waiting` 与输入 token 到达率（EPP 侧的 `llm_d_epp_flow_control_queue_size` 是池级的，不分角色，只能做整体需求信号）；decode 是并发与 KV 受限，指标是 `vllm:num_requests_running` 或 `vllm:kv_cache_usage_perc`。对象层需要两个独立的 `/scale` 目标：两个 Deployment / LWS 各挂一个 ScaledObject；`DisaggregatedSet` 用 `scaling.mode: External` 为每个角色生成 `DisaggregatedSetRoleScaler`；`LLMInferenceService` 的 `prefill.scaling` 与顶层 `scaling` 各自生成 actuator——类型注释明说"每个工作负载（decode 与 prefill）可以有自己独立的 scaling 配置，产生独立的自动扩缩容资源"。
+prefill 与 decode 的饱和信号不同：prefill 是算力受限，合适的指标是 prefill 副本自己的 `vllm:num_requests_waiting` 与输入 token 到达率（EPP 侧的 `llm_d_epp_inflight_requests`、`llm_d_epp_flow_control_queue_size` 是池级的，不分角色，只能做整体需求信号）；decode 是并发与 KV 受限，指标是 `vllm:num_requests_running` 或 `vllm:kv_cache_usage_perc`。对象层需要两个独立的 `/scale` 目标：两个 Deployment / LWS 各挂一个 ScaledObject；`DisaggregatedSet` 用 `scaling.mode: External` 为每个角色生成 `DisaggregatedSetRoleScaler`；`LLMInferenceService` 的 `prefill.scaling` 与顶层 `scaling` 各自生成一个 `ScaledObject`。
 
-一个约束：xPyD 的比例不是任意的。prefill 副本产生的 KV 要能被 decode 副本吸收，NixlConnector 对 TP 比例方向有已知限制（llm-d PD guide 的警告）。实践中通常固定比例、按同一比例扩缩，或者只让一侧弹性、另一侧按容量上限配死。
+一个约束：xPyD 的比例不是任意的。prefill 副本产生的 KV 要能被 decode 副本吸收，NixlConnector 还要求 decode 的 TP 不小于 prefill 的 TP，反过来多数模型不支持（llm-d `docs/operations/disaggregation/vllm.md`）。实践中通常固定比例、按同一比例扩缩，或者只让一侧弹性、另一侧按容量上限配死。
 
 ### 6. 扩容时间的分解
 
@@ -1051,7 +1151,7 @@ Table: 一个 70B TP=4 副本扩容时间的分解
 - 第二、三条把平台能缩短的两段压掉：镜像预拉、权重放并行文件系统或节点本地缓存，就绪时间降到 4.5 和 4 分钟。
 - 加载到显存和预热共 4 分钟由引擎决定，平台再怎么优化也是这个下限。
 
-五段加起来正是题设的 8 分钟量级。前三段是平台能优化的（调度、镜像和权重分发，机制在[《集群与资源》](/gpu-cluster-and-resources.html)里），后两段是引擎的。**扩缩容策略的所有"提前多久"都是这个总时间加上信号链路的延迟**：Prometheus 抓取间隔（15–30 秒）+ KEDA `pollingInterval`（15 秒）+ HPA 同步周期（15 秒），约 1 分钟。
+五段加起来正是题设的 8 分钟量级。前三段是平台能优化的（调度、镜像和权重分发，机制在[《集群与资源》](/gpu-cluster-and-resources.html)里），后两段是引擎的。**扩缩容策略的所有"提前多久"都是这个总时间加上信号链路的延迟**：Prometheus 抓取间隔（15–30 秒）+ HPA 同步周期（15 秒，同步时经 KEDA 现查 Prometheus）+ 控制器建 Pod 的几秒，取整约 1 分钟。
 
 ## 八、核心问题的数值推演
 
@@ -1065,7 +1165,7 @@ Table: 一个 70B TP=4 副本扩容时间的分解
 | 饱和点 C | 压测得到：并发到 64 时 TPOT p95 触到 SLO（假设，显存够但算力不够）；再往上 waiting 开始增长<br/>→ 一个副本的"容量"是 64 个在途请求 |
 | 高峰 | 20:00 起 40 分钟内并发从 100 线性爬到 350，持续到 23:30，之后 30 分钟内回落<br/>→ 峰值需要 ceil(350 / 64) = 6 个副本；爬升速率 r = (350 − 100) / 40 ≈ 6.25 并发/分钟 |
 | 就绪时间 T\_ready | 8 分钟（题设） |
-| 信号延迟 T\_signal | 抓取 30 s + polling 15 s + HPA 15 s ≈ 1 分钟 |
+| 信号延迟 T\_signal | 抓取 30 s + HPA 同步 15 s + 建 Pod 几秒，取整 1 分钟 |
 
 Table: 扩缩容算例的假设
 
@@ -1139,12 +1239,12 @@ Table: 扩缩容结论：指标、阈值、提前多久
 
 | 引擎需求 | K8s 的空缺 | 平台机制 | 代价 |
 |---|---|---|---|
-| 多 Pod 作为一个副本，同起同停、稳定名字 | Deployment / StatefulSet 单位是 Pod | `LeaderWorkerSet`：group、`size`、`RecreateGroupOnPodRestart`、headless DNS、`LWS_LEADER_ADDRESS` | 一个 Pod 挂整组重建（几分钟）<br/>group 级 gang 需要配合[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的调度器<br/>leader 单点承载 API |
+| 多 Pod 作为一个副本，同起同停、稳定名字 | Deployment / StatefulSet 单位是 Pod | `LeaderWorkerSet`：group、`size`、`RecreateGroupOnPodRestart`、headless DNS、`LWS_LEADER_ADDRESS` | 一个 Pod 挂整组重建（几分钟）<br/>group 级 gang 要配合[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的调度器，或打开 Alpha 的 `spec.scheduling`<br/>leader 单点承载 API |
 | prefill / decode 两组副本、独立生命周期 | 无角色概念 | `DisaggregatedSet` roles + slices + `DisaggregatedSetRoleScaler`；`LLMInferenceService.prefill` | xPyD 比例受 KV 传输约束<br/>两组各自的 8 分钟就绪<br/>需要 RDMA（[《RDMA 进容器》](/rdma-networking-in-containers.html)） |
-| 声明式的"一个模型服务"，含路由与调度器 | 只有 Deployment + Service | KServe `InferenceService` / `LLMInferenceService` + well-known config；生成 LWS、InferencePool、EPP、HTTPRoute | 控制器与模板隐藏细节，排障要读生成物<br/>API 仍是 alpha（v1alpha1 → v1alpha2），升级有迁移成本<br/>依赖 Gateway API 与 GIE |
+| 声明式的"一个模型服务"，含路由与调度器 | 只有 Deployment + Service | KServe `InferenceService` / `LLMInferenceService` + well-known config；生成 LWS、InferencePool、EPP、HTTPRoute | 控制器与模板隐藏细节，排障要读生成物<br/>API 仍是 alpha（v1alpha2），升级有迁移成本<br/>依赖 Gateway API 与 GIE |
 | 多模型、DAG、异构后端一个进程服务 | 无 | Triton model repository、`config.pbtxt`、dynamic batching、ensemble、vLLM backend | 张量协议对 LLM 不自然<br/>vLLM 作为 backend 少一层原生能力（多节点、指标）<br/>ensemble 内阶段不能独立扩缩 |
 | Python 逻辑重、多阶段、进程间传大对象 | 无 | Ray Serve deployment 图 + `RayService`（`serveConfigV2`、`rayClusterConfig`、`upgradeStrategy`） | 多一个 Ray 控制面（head、GCS、autoscaler）<br/>升级是整集群切换<br/>三层扩缩容延迟叠加 |
-| 按引擎内部状态扩缩 | HPA 只认 CPU/内存；缩零在 v1.37 是 beta | KEDA `ScaledObject`：prometheus / cron 触发、`AverageValue`、behavior、fallback；EPP 汇总指标 | 领先阈值 = 峰值过配<br/>滞后阈值 = 排队<br/>缩零 = 冷启动暴露给用户<br/>多一个 KEDA 与 Prometheus 依赖 |
+| 按引擎内部状态扩缩 | HPA 只认 CPU/内存；缩零从 v1.37 起是 beta | KEDA `ScaledObject`：prometheus / cron 触发、`AverageValue`、behavior、fallback；EPP 汇总指标 | 领先阈值 = 峰值过配<br/>滞后阈值 = 排队<br/>缩零 = 冷启动暴露给用户<br/>多一个 KEDA 与 Prometheus 依赖 |
 | 140 GB 权重在 Pod 起来前到位 | 镜像不含权重；无原生预取 | storage-initializer（`s3://` `hf://`）、`pvc://` 直挂、`oci://` modelcar / image volume、`LocalModelCache` | 下载路径每副本重复拉<br/>PVC 依赖并行文件系统<br/>OCI 镜像巨大、版本管理复杂<br/>预热占用节点盘 |
 | 请求是有状态的流，缩容、升级要先排空 | Pod 删除即发 SIGTERM，不知道还有几条流在写；按 Pod 驱逐会拆散一个组 | 一个组的 drain 顺序：`preStop` sleep 等入口摘除，vLLM `--shutdown-timeout` 排空，`terminationGracePeriodSeconds` 兜底；worker StatefulSet 的 owner 引用让 worker 活到 leader 删除之后 | 排空中的组占卡不接请求，缩容要多等几分钟<br/>宽限期按最长请求定，节点维护要先按组迁走、不能直接 drain |
 | 按副本组滚动升级、不中断 | Deployment 滚动按 Pod | LWS `rolloutStrategy`（`partition`、`maxSurge`）<br/>RayService `NewCluster*`<br/>KServe `canary` / `router.route.group+weight` | `maxSurge` 期间双倍 GPU<br/>`partition` 需要人工推进<br/>canary 需要网关分流 |
@@ -1158,7 +1258,7 @@ Table: 引擎需求、K8s 空缺、平台机制与代价
 - **模型小到冷启动 30 秒以内**：不需要本篇大部分的复杂度，缩零是合理的；反过来，70B 以上不要缩零。
 - **Triton 只为了跑一个 vLLM**：多一层协议翻译和一个 Python backend，没有收益。
 - **llm-d 的原生方式 vs KServe**：团队要调 EPP 插件链、试不同引擎参数，用 llm-d 原生的 Helm values + Kustomize；要给十几个团队一个自助的 CRD，用 KServe。两者同时上是重复的。
-- **PD 分离**：短输入短输出（200 ISL / 200 OSL）的流量不会受益，反而多付 KV 传输和两组副本的固定成本；llm-d 的 PD guide 明确把它限定在中大模型、长输入、稀疏 MoE。
+- **PD 分离**：短输入短输出（200 ISL / 200 OSL）的流量不会受益，反而多付 KV 传输和两组副本的固定成本；llm-d 的 PD 文档明确把它限定在中大模型、长输入、稀疏 MoE。
 
 ## 十、实践：mini-platform/serve/
 
@@ -1263,16 +1363,17 @@ if __name__ == "__main__":
 ### 1. 要点回顾
 
 - **四种形态**：单 Pod 单卡 / 单 Pod 多卡 → Deployment；多 Pod 一副本 → LeaderWorkerSet；PD → 两组对象或 DisaggregatedSet
-- **LeaderWorkerSet**：group = leader + workers，size、RecreateGroupOnPodRestart、RollingUpdate 按 group、subGroupPolicy、Shared / UniquePerReplica 子域；注入 `LWS_LEADER_ADDRESS` / `LWS_GROUP_SIZE` / `LWS_WORKER_INDEX`；scale 子资源只看 leader（hpaPodSelector）
+- **LeaderWorkerSet**：group = leader + workers，size、RecreateGroupOnPodRestart、RollingUpdate 按 group、placementPolicy、groupIdentity（Ordinal / Hash）、Shared / UniquePerReplica 子域；注入 `LWS_LEADER_ADDRESS` / `LWS_GROUP_SIZE` / `LWS_WORKER_INDEX`；scale 子资源只看 leader（hpaPodSelector）
+- **多机启动**：两个 Pod 跑同一条 `vllm serve`，`--nnodes` / `--node-rank` / `--master-addr` 取自 LWS 注入的变量，worker 加 `--headless`；每个 Pod 只起本机的进程，不需要 Ray
 - **按组 drain**：删组从删 leader Pod 开始；`preStop` sleep 让 EndpointSlice / EPP 先摘除，vLLM `--shutdown-timeout` 大于 0 才排空（默认 0 是直接中止），`terminationGracePeriodSeconds` 大于两者之和；worker 靠 owner 引用活到 leader 删除之后；节点维护先删 leader、再 drain 节点
 - **DisaggregatedSet**：独立 API group `disaggregatedset.x-k8s.io/v1`；roles（每个是 LWS 模板）、slices、placementPolicy；scaling.mode External → DisaggregatedSetRoleScaler 给 HPA/KEDA 分别驱动
 - **KServe InferenceService**：predictor / transformer / explainer / canary；模式 Knative / Standard / ModelMesh；autoscalerClass hpa / kpa / external / keda；kserve-vllmserver runtime，modelFormat vLLM
-- **KServe LLMInferenceService**：model.uri、parallelism、template / worker、prefill、`router{gateway,route,scheduler}`、scaling.wva、baseRefs；控制器按形状合并 `kserve-config-llm-*` 生成 Deployment / LWS + InferencePool + EPP + HTTPRoute
+- **KServe LLMInferenceService**：model.uri、parallelism、template / worker、prefill、`router{gateway,route,scheduler}`、`scaling.keda`、baseRefs；控制器按形状合并 `kserve-config-llm-*` 生成 Deployment / LWS + InferencePool + EPP + HTTPRoute
 - **权重路径**：pvc:// 直挂；s3:// hf:// → storage-initializer init 容器到 /mnt/models；oci:// modelcar 或 image volume；LocalModelCache 预热
 - **Triton**：model repository 目录树；config.pbtxt：platform/backend、`max_batch_size`、`instance_group`、`dynamic_batching`、`ensemble_scheduling`、`sequence_batching.iterative_sequence`、decoupled；vLLM backend 把引擎放进通用服务器
 - **Ray Serve / RayService**：deployment 图 + `autoscaling_config`；serveConfigV2 + rayClusterConfig；NewCluster / NewClusterWithIncrementalUpgrade
-- **llm-d v0.9.0**：Router = Proxy + EPP（llm-d-router）；InferencePool（GIE）；Model Server 指标约定；模型服务器用 Kustomize recipes 部署；well-lit paths；KServe 把它包成一个 CRD
-- **扩缩容**：CPU 无意义；领先指标 running / `kv_cache_usage_perc`，滞后指标 waiting；KEDA 生成并拥有 HPA；AverageValue 阈值按副本；缩零 = 冷启动暴露；PD 两侧各自 /scale
+- **llm-d**：Router = Proxy + EPP（llm-d-router）；InferencePool（GIE）；Model Server 指标约定；模型服务器用 Kustomize recipes 部署；well-lit paths；KServe 把它包成一个 CRD
+- **扩缩容**：CPU 无意义；领先指标 running / `kv_cache_usage_perc`，滞后指标 waiting；KEDA 生成并拥有 HPA，`minReplicaCount` ≥ 1 时 `pollingInterval` 不起作用；AverageValue 阈值按副本；缩零 = 冷启动暴露；PD 两侧各自 /scale
 - **扩容时间**：调度 + 拉镜像 + 拉权重 + 加载到显存 + 预热 ≈ 8 分钟；再加约 1 分钟信号延迟
 - **核心问题**：纯反应式阈值 41/副本（64%）→ 平时 3 副本、峰值过配到 8 副本；组合方案 cron 提前 12 分钟到 6 + running 56 + waiting 4 + 缩容慢，每天约 13 卡时额外开销 vs 纯反应式的 112 卡时与常驻的 329 卡时
 
@@ -1280,20 +1381,20 @@ if __name__ == "__main__":
 
 | 内容 | 位置 |
 |---|---|
-| LWS 类型 | `lws api/leaderworkerset/v1/leaderworkerset_types.go`：`LeaderWorkerSetSpec`（`Replicas`、`LeaderWorkerTemplate`、`RolloutStrategy`、`StartupPolicy`、`NetworkConfig`）、`LeaderWorkerTemplate`（`Size`、`RestartPolicy`、`SubGroupPolicy`、`VolumeClaimTemplates`）、`RollingUpdateConfiguration`（`Partition`、`MaxUnavailable`、`MaxSurge`）、`RecreateGroupOnPodRestart` / `RecreateGroupAfterStart` / `NoneRestartPolicy`、`SubdomainShared` / `SubdomainUniquePerReplica`、`LeaderWorkerSetStatus.HPAPodSelector`、`LeaderWorkerSetTemplateSpec`<br/>常量 `ExclusiveKeyAnnotationKey`、`LwsLeaderAddress`、`LwsGroupSize`、`LwsWorkerIndex`<br/>`groupversion_info.go`：`leaderworkerset.x-k8s.io/v1` |
+| LWS 类型 | `lws api/leaderworkerset/v1/leaderworkerset_types.go`：`LeaderWorkerSetSpec`（`Replicas`、`LeaderWorkerTemplate`、`RolloutStrategy`、`StartupPolicy`、`NetworkConfig`、`PlacementPolicy`、`GroupIdentity`、`PodTerminationPolicy`、`Scheduling`）、`LeaderWorkerTemplate`（`Size`、`RestartPolicy`、`SubGroupPolicy`、`VolumeClaimTemplates`）、`RollingUpdateConfiguration`（`Partition`、`MaxUnavailable`、`MaxSurge`）、`RecreateGroupOnPodRestart` / `RecreateGroupAfterStart` / `NoneRestartPolicy`、`SubdomainShared` / `SubdomainUniquePerReplica`、`LeaderWorkerSetStatus.HPAPodSelector`、`LeaderWorkerSetTemplateSpec`<br/>常量 `LwsLeaderAddress`、`LwsGroupSize`、`LwsWorkerIndex`<br/>`groupversion_info.go`：`leaderworkerset.x-k8s.io/v1` |
 | DisaggregatedSet | `lws api/disaggregatedset/v1/disaggregatedset_types.go`：`DisaggregatedSetSpec`（`Roles`、`Slices`、`PlacementPolicy`）、`DisaggregatedRoleSpec`（`Name`、`Scaling`、内联 `LeaderWorkerSetTemplateSpec`）、`RoleScalingStatic` / `RoleScalingExternal`、`PlacementNone` / `PlacementExclusiveSlice` / `PlacementExclusiveTopology`<br/>`disaggregatedsetrolescaler_types.go`：`DisaggregatedSetRoleScaler`（scale 子资源）<br/>`groupversion_info.go`：`disaggregatedset.x-k8s.io/v1` |
-| LWS 示例 | `lws docs/examples/vllm/GPU/lws.yaml`（Ray 后端多节点） |
+| LWS 示例 | `lws docs/examples/leaderworkerset/basic/vllm.yaml`（多进程后端，两节点） |
 | KServe InferenceService | `kserve pkg/apis/serving/v1beta1/inference_service.go`：`InferenceServiceSpec`（`Predictor`、`Explainer`、`Transformer`、`Canary`）、`PrometheusBackend`<br/>`predictor.go`：`PredictorSpec`（`Model`、`StorageUris`、`WorkerSpec`）、`WorkerSpec`（`PipelineParallelSize`、`TensorParallelSize`）、`PredictorExtensionSpec.StorageURI`<br/>`component.go`：`ComponentExtensionSpec`（`MinReplicas`、`MaxReplicas`、`ScaleMetric`、`AutoScaling`）、`MetricsSpec`、`ExternalMetricSource`、`ExternalMetrics`（`Backend`、`ServerAddress`、`Query`）、`MetricCPU` / `MetricMemory` / `MetricConcurrency` / `MetricRPS` |
 | KServe 模式与注解 | `kserve pkg/constants/constants.go`：`DeploymentMode`、`DeploymentModeType`（`Knative`、`Standard`、`ModelMeshDeployment`、`LegacyServerless`、`LegacyRawDeployment`）、`ParseDeploymentMode`、`AutoscalerClass`、`AutoscalerClassHPA` / `KPA` / `External` / `Keda` / `None`、`HfURIPrefix` / `OciURIPrefix` / `OciNativeURIPrefix` / `PvcURIPrefix` / `S3URIPrefix`、`PvcSourceMountName`、`StorageInitializerVolumeName`、`StorageInitializerContainerName`、`DefaultModelLocalMountPath` |
-| KServe LLMInferenceService | `kserve pkg/apis/serving/v1alpha1/llm_inference_service_types.go`：`LLMInferenceServiceSpec`（`Model`、`StorageInitializer`、`WorkloadSpec`、`Router`、`Prefill`、`Tracing`、`BaseRefs`）、`WorkloadSpec`（`Replicas`、`Scaling`、`Parallelism`、`Template`、`Worker`）、`LLMModelSpec`（`URI`、`Name`、`Criticality`、`LoRA`）、`RouterSpec`（`Route`、`Gateway`、`Ingress`、`Scheduler`）、`SchedulerSpec`（`Pool`、`Template`、`Config`、`Replicas`）、`ScalingSpec`（`MinReplicas`、`MaxReplicas`、`WVA`）、`ActuatorSpec`（`HPA`、`KEDA`）、`KEDAScalingSpec`、`ParallelismSpec`（`Tensor`、`Pipeline`、`Data`、`DataLocal`、`Expert`）、`LLMInferenceServiceConfig`；`v1alpha2/llm_inference_service_types.go` 为存储版本 |
-| KServe llmisvc 控制器 | `kserve pkg/controller/v1alpha2/llmisvc/config_merge.go`：`combineBaseRefsConfig`、`ReplaceVariables`、`MergeSpecs`、config 名常量（`configTemplateNameSuffix` 等）<br/>`workload_multi_node.go`：`reconcileMultiNodeWorkload`、`expectedMainMultiNodeLWS`、`expectedPrefillMultiNodeLWS`、`PreserveLWSReplicas`<br/>`config/llmisvcconfig/config-llm-template.yaml`、`config-llm-scheduler.yaml`、`config-llm-decode-template.yaml`、`config-llm-prefill-template.yaml`<br/>样例 `docs/samples/llmisvc/single-node-gpu/`、`e2e-gpt-oss/` |
+| KServe LLMInferenceService | `kserve pkg/apis/serving/v1alpha2/llm_inference_service_types.go`：`LLMInferenceServiceSpec`（`Model`、`StorageInitializer`、`WorkloadSpec`、`Router`、`Prefill`、`Tracing`、`BaseRefs`）、`WorkloadSpec`（`Replicas`、`Scaling`、`Parallelism`、`Template`、`Worker`）、`LLMModelSpec`（`URI`、`Name`、`LoRA`）、`RouterSpec`（`Route`、`Gateway`、`Ingress`、`Scheduler`）、`SchedulerSpec`（`Pool`、`Template`、`Config`、`Replicas`）、`ScalingSpec`（`MinReplicas`、`MaxReplicas`、`KEDA`、`WVA`）、`DirectKEDAScalingSpec`（内联 `KEDAScalingSpec`，加 `Triggers`）、`ParallelismSpec`（`Tensor`、`Pipeline`、`Data`、`DataLocal`、`Expert`）、`LLMInferenceServiceConfig` |
+| KServe llmisvc 控制器 | `kserve pkg/controller/v1alpha2/llmisvc/config_merge.go`：`combineBaseRefsConfig`、`ReplaceVariables`、`MergeSpecs`、config 名常量（`configTemplateNameSuffix` 等）<br/>`workload_multi_node.go`：`reconcileMultiNodeWorkload`、`expectedMainMultiNodeLWS`、`expectedPrefillMultiNodeLWS`、`PreserveLWSReplicas`<br/>`scaling.go`：`expectedDirectScaledObject`<br/>`config/llmisvcconfig/config-llm-template.yaml`、`config-llm-scheduler.yaml`、`config-llm-decode-template.yaml`、`config-llm-prefill-template.yaml`<br/>样例 `docs/samples/llmisvc/single-node-gpu/`、`e2e-gpt-oss/` |
 | KServe 权重加载 | `kserve pkg/webhook/admission/pod/storage_initializer_injector.go`：`CommonStorageInitialization`、`InjectStorageInitializer`、`InjectModelcar`（InferenceService）<br/>`pkg/controller/v1alpha2/llmisvc/workload_storage.go`：`attachModelArtifacts`（LLMInferenceService）<br/>`pkg/utils/storage.go`：`ConfigureModelcarToContainer`、`ConfigureOciNativeToContainer`（`ImageVolumeSource`）<br/>`pkg/apis/serving/v1alpha1/storage_container_types.go`（`ClusterStorageContainer`）、`local_model_cache_types.go`（`LocalModelCacheSpec.SourceModelUri` / `ModelSize` / `NodeGroups`）<br/>`config/runtimes/kserve-vllmserver.yaml`、`kserve-huggingfaceserver-multinode.yaml` |
-| llm-d | `llm-d docs/architecture/README.md`<br/>`core/router/README.md`、`proxy.md`、`epp/`<br/>`core/inferencepool.md`<br/>`core/model-servers.md`（指标对应表）<br/>`advanced/autoscaling/README.md`、`hpa-epp.md`（`llm_d_epp_flow_control_queue_size`、`llm_d_epp_request_running`）<br/>`advanced/kv-management/kv-indexer.md`<br/>`docs/api-reference/artifacts.md`<br/>`proposals/modelservice.md`（Superseded）<br/>`guides/README.md`、`guides/env.sh`、`guides/recipes/router/base.values.yaml`、`guides/recipes/modelserver/`、`guides/pd-disaggregation/`（`README.md`、`README.ds.md`、`router/pd-disaggregation.values.yaml`、`modelserver/gpu/vllm/base/`）、`guides/wide-ep-lws/modelserver/gpu/vllm/disaggregatedset/disaggregatedset.yaml`、`guides/workload-autoscaling/keda-epp-queue/optimized-baseline/base/scaledobject.yaml`、`guides/fast-model-actuation/README.md` |
+| llm-d | `llm-d docs/architecture/README.md`<br/>`router/`（`README.md`、`proxy.md`、`epp.md`、`inferencepool.md`、`flow-control.md`）<br/>`model-servers/README.md`<br/>`autoscaling/README.md`、`autoscaling/keda-epp.md`（`llm_d_epp_inflight_requests` 等信号）<br/>`kv-management/kv-indexer.md`<br/>`disaggregation/pd-disaggregation.md`<br/>`docs/operations/disaggregation/vllm.md`（NIXL 的限制）<br/>`docs/api-reference/artifacts.md`<br/>`guides/README.md`、`guides/env.sh`、`guides/recipes/router/base.values.yaml`、`guides/recipes/modelserver/`、`guides/pd-disaggregation/`（`router/pd-disaggregation.values.yaml`、`modelserver/gpu/vllm/base/disaggregatedset.yaml`）、`guides/wide-ep/modelserver/gpu/vllm/base/disaggregatedset.yaml`、`guides/workload-autoscaling/keda-epp/optimized-baseline/overlays/k8s/inflight/scaledobject.yaml`、`guides/fast-model-actuation/README.md` |
 | GIE / llm-d-router | `gateway-api-inference-extension api/v1`（`inference.networking.k8s.io`，`InferencePool`）、`apix/v1alpha1`、`pkg/lwepp`；`llm-d-router pkg/epp/`（EPP）、`pkg/sidecar/`、`cmd/epp`、`cmd/pd-sidecar` |
 | Triton | `triton-server docs/user_guide/model_repository.md`（Repository Layout、`--model-repository`）、`model_configuration.md`（`platform` / `backend`、`max_batch_size`、`input` / `output`、`instance_group`、`model_transaction_policy.decoupled`、Model Warmup）、`batcher.md`（`dynamic_batching`：`preferred_batch_size`、`max_queue_delay_microseconds`、`preserve_ordering`、`priority_levels`；`sequence_batching`、`iterative_sequence`）、`ensemble_models.md`（`ensemble_scheduling.step`、`input_map` / `output_map`）、`metrics.md`（`nv_inference_request_success`、`nv_inference_queue_duration_us`、`nv_inference_pending_request_count`）；`docs/backend_guide/vllm.rst`、`docs/introduction/compatibility.md`（`vllm-python-py3` 容器） |
-| KubeRay | `kuberay ray-operator/apis/ray/v1/rayservice_types.go`：`RayServiceSpec`（`ServeConfigV2`、`RayClusterSpec`、`UpgradeStrategy`、`ServiceUnhealthySecondThreshold`、`DeploymentUnhealthySecondThreshold`、`ExcludeHeadPodFromServeSvc`、`Suspend`）、`RayServiceUpgradeStrategy`、`ClusterUpgradeOptions`、`RayServiceNewCluster` / `RayServiceNewClusterWithIncrementalUpgrade` / `RayServiceUpgradeNone`<br/>`raycluster_types.go`：`EnableInTreeAutoscaling`、`AutoscalerOptions`（`UpscalingMode`、`IdleTimeoutSeconds`）、`WorkerGroupSpec`（`GroupName`、`MinReplicas`、`MaxReplicas`、`NumOfHosts`、`RayStartParams`）<br/>`config/samples/ray-service.llm-serve.yaml` |
-| KEDA | `keda apis/keda/v1alpha1/scaledobject_types.go`：`ScaledObjectSpec`（`ScaleTargetRef`、`PollingInterval`、`CooldownPeriod`、`InitialCooldownPeriod`、`IdleReplicaCount`、`MinReplicaCount`、`MaxReplicaCount`、`Advanced`、`Triggers`、`Fallback`）、`Fallback`（`FailureThreshold`、`Replicas`、`Behavior`）、`AdvancedConfig`（`HorizontalPodAutoscalerConfig`、`RestoreToOriginalReplicaCount`、`ScalingModifiers`）、`ScaleTarget`<br/>`scaletriggers_types.go`：`ScaleTriggers`（`Type`、`Name`、`Metadata`、`AuthenticationRef`、`MetricType`）<br/>`pkg/scalers/prometheus_scaler.go`：`prometheusMetadata`（`serverAddress`、`query`、`threshold`、`activationThreshold`、`namespace`、`ignoreNullValues`）<br/>`cron_scaler.go`（`start`、`end`、`timezone`、`desiredReplicas`）<br/>`pkg/scalers/scaler.go`：`GetMetricTargetType`<br/>`groupversion_info.go`：`keda.sh/v1alpha1` |
-| vLLM（被服务对象） | `vllm/v1/metrics/loggers.py`：`vllm:num_requests_running`、`vllm:num_requests_waiting`、`vllm:kv_cache_usage_perc`、`vllm:time_to_first_token_seconds`、`vllm:inter_token_latency_seconds`、`vllm:request_time_per_output_token_seconds`、`vllm:e2e_request_latency_seconds`、`vllm:request_queue_time_seconds`、`vllm:prefix_cache_hits`、`vllm:num_preemptions`、`vllm:cache_config_info`<br/>`vllm/engine/arg_utils.py`：`--tensor-parallel-size`、`--pipeline-parallel-size`、`--distributed-executor-backend`、`--nnodes`、`--node-rank`、`--master-addr`、`--served-model-name`、`--gpu-memory-utilization`、`--max-model-len`<br/>`vllm/entrypoints/openai/cli_args.py`：`--headless`<br/>`vllm/config/parallel.py`：`DistributedExecutorBackend`<br/>`docs/serving/parallelism_scaling.md`<br/>`examples/ray_serving/multi-node-serving.sh` |
+| KubeRay | `kuberay ray-operator/apis/ray/v1/rayservice_types.go`：`RayServiceSpec`（`ServeConfigV2`、`RayClusterSpec`、`UpgradeStrategy`、`ExcludeHeadPodFromServeSvc`、`Suspend`）、`RayServiceUpgradeStrategy`、`ClusterUpgradeOptions`、`RayServiceNewCluster` / `RayServiceNewClusterWithIncrementalUpgrade` / `RayServiceUpgradeNone`<br/>`raycluster_types.go`：`EnableInTreeAutoscaling`、`AutoscalerOptions`（`UpscalingMode`、`IdleTimeoutSeconds`）、`WorkerGroupSpec`（`GroupName`、`MinReplicas`、`MaxReplicas`、`NumOfHosts`、`RayStartParams`）<br/>`config/samples/ray-service.llm-serve.yaml` |
+| KEDA | `keda apis/keda/v1alpha1/scaledobject_types.go`：`ScaledObjectSpec`（`ScaleTargetRef`、`PollingInterval`、`CooldownPeriod`、`InitialCooldownPeriod`、`IdleReplicaCount`、`MinReplicaCount`、`MaxReplicaCount`、`Advanced`、`Triggers`、`Fallback`）、`IsPollingIntervalRelevant`、`Fallback`（`FailureThreshold`、`Replicas`、`Behavior`）、`AdvancedConfig`（`HorizontalPodAutoscalerConfig`、`RestoreToOriginalReplicaCount`、`ScalingModifiers`）、`ScaleTarget`<br/>`scaletriggers_types.go`：`ScaleTriggers`（`Type`、`Name`、`Metadata`、`AuthenticationRef`、`MetricType`）<br/>`pkg/scalers/prometheus_scaler.go`：`prometheusMetadata`（`serverAddress`、`query`、`threshold`、`activationThreshold`、`namespace`、`ignoreNullValues`）<br/>`cron_scaler.go`（`start`、`end`、`timezone`、`desiredReplicas`）<br/>`pkg/scalers/scaler.go`：`GetMetricTargetType`<br/>`groupversion_info.go`：`keda.sh/v1alpha1` |
+| vLLM（被服务对象） | `vllm/v1/metrics/loggers.py`：`vllm:num_requests_running`、`vllm:num_requests_waiting`、`vllm:kv_cache_usage_perc`、`vllm:time_to_first_token_seconds`、`vllm:inter_token_latency_seconds`、`vllm:request_time_per_output_token_seconds`、`vllm:e2e_request_latency_seconds`、`vllm:request_queue_time_seconds`、`vllm:prefix_cache_hits`、`vllm:num_preemptions`、`vllm:cache_config_info`<br/>`vllm/engine/arg_utils.py`：`--tensor-parallel-size`、`--pipeline-parallel-size`、`--distributed-executor-backend`、`--nnodes`、`--node-rank`、`--master-addr`、`--served-model-name`、`--gpu-memory-utilization`、`--max-model-len`<br/>`vllm/entrypoints/common/cli_args.py`：`--headless`<br/>`vllm/entrypoints/cli/serve.py`：`run_headless`<br/>`vllm/v1/executor/multiproc_executor.py`：`MultiprocExecutor`<br/>`vllm/config/parallel.py`：`DistributedExecutorBackend`<br/>`docs/serving/parallelism_scaling.md`、`docs/deployment/frameworks/lws.md`<br/>`examples/ray_serving/multi-node-serving.sh` |
 
 Table: 本篇涉及的 CRD 与源码位置
 
@@ -1303,7 +1404,7 @@ Table: 本篇涉及的 CRD 与源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   LeaderWorkerSet：一个 group = 1 个 leader Pod + 1 个 worker Pod，`size: 2`，注入 `LWS_LEADER_ADDRESS` / `LWS_GROUP_SIZE` / `LWS_WORKER_INDEX`，`RecreateGroupOnPodRestart` 让一个 Pod 挂了整组重建；Deployment 的副本是单 Pod、互不相知，表达不了“2 个 Pod 是一个副本”。70B TP=4 是一个 Pod 占 4 张卡，Pod 数为 1，用 Deployment 就够（写成 `size: 1` 的 LWS 也可以）。
+   LeaderWorkerSet：一个 group = 1 个 leader Pod + 1 个 worker Pod，`size: 2`，注入 `LWS_LEADER_ADDRESS` / `LWS_GROUP_SIZE` / `LWS_WORKER_INDEX`，`RecreateGroupOnPodRestart` 让一个 Pod 挂了整组重建；两个 Pod 各跑一条 `vllm serve`，worker 加 `--headless`，在 leader 地址上会合成一个引擎，不需要 Ray。Deployment 的副本是单 Pod、互不相知，表达不了“2 个 Pod 是一个副本”。70B TP=4 是一个 Pod 占 4 张卡，Pod 数为 1，用 Deployment 就够（写成 `size: 1` 的 LWS 也可以）。
 
    </details>
 
@@ -1311,7 +1412,7 @@ Table: 本篇涉及的 CRD 与源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   `DCGM_FI_DEV_GPU_UTIL` 只表示有 kernel 在跑，一个请求就能让它到 100%，与容量无关。领先的是 `vllm:num_requests_running` 与 `vllm:kv_cache_usage_perc`，随负载线性上升，可以在饱和前触发；`vllm:num_requests_waiting` 只在副本已经满了之后才非零，是滞后指标，只做兜底。
+   `DCGM_FI_DEV_GPU_UTIL_RATIO` 只表示有 kernel 在跑，一个请求就能让它到 1，与容量无关。领先的是 `vllm:num_requests_running` 与 `vllm:kv_cache_usage_perc`，随负载线性上升，可以在饱和前触发；`vllm:num_requests_waiting` 只在副本已经满了之后才非零，是滞后指标，只做兜底。
 
    </details>
 
@@ -1338,7 +1439,7 @@ Table: 本篇涉及的 CRD 与源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   前者是通用的 predictor / transformer / explainer 模型服务；后者是 LLM 专用：`model.uri`、`parallelism`、`prefill`（PD）、`router{gateway, route, scheduler}`、`scaling.wva`，控制器按形状生成 Deployment 或 LWS + InferencePool + EPP + HTTPRoute，把网关与调度器一起拉起来。
+   前者是通用的 predictor / transformer / explainer 模型服务；后者是 LLM 专用：`model.uri`、`parallelism`、`prefill`（PD）、`router{gateway, route, scheduler}`、`scaling.keda`（直接写 KEDA 触发器），控制器按形状生成 Deployment 或 LWS + InferencePool + EPP + HTTPRoute，把网关与调度器一起拉起来。
 
    </details>
 

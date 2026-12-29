@@ -1,0 +1,70 @@
+# 改前 / 改后 for /versions/serving-platforms-kserve-triton-ray-serve-llm-d/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第四章第 3 节：scaling 可以直接写 KEDA 触发器"
+    old: sc-old.webp
+    new: sc-new.webp
+    what: "原来只有 `wva` 一条路。现在写成 `keda` 与 `wva` 二选一，推荐 `keda`，并说明 WVA 已被 llm-d 弃用；另补 `rolloutStrategy`。选型表、小结、自测第 5 题一起改。"
+    why: "KServe 0.21 新增 `scaling.keda`；llm-d 从 0.10 起弃用 WVA。"
+  - title: "第七章第 3 节：新增 scaling.keda 的示例"
+    new: sk-new.webp
+    what: "同一组触发器写进 `LLMInferenceService`，并说明生成的 `ScaledObject` 叫什么、PD 分离时查询怎样只取 decode。"
+    why: "副本由 KServe 生成时不该再手写 `ScaledObject`，读者需要对应的写法。"
+  - title: "第七章第 2 节：HPA 与 KEDA 的对比图"
+    old: keda-old.webp
+    new: keda-new.webp
+    what: "去掉「pollingInterval 15 s」，改成 HPA 来问时 KEDA 现查 Prometheus；折行的文字改短，公式和「取最大值」移进方框。"
+    why: "KEDA 源码写明：`minReplicaCount` ≥ 1、没有 `idleReplicaCount`、没有缓存指标时，`pollingInterval` 不起作用。原图还有五处折行。"
+  - title: "第七章第 3 节：ScaledObject 去掉两个无效字段"
+    old: so-old.webp
+    new: so-new.webp
+    what: "删掉 `pollingInterval` 和 `cooldownPeriod`；`fallback` 的注释改成「连续失败超过 4 次」。信号链路改为抓取 + HPA 同步 + 建 Pod，仍取整 1 分钟，后面的阈值和卡时不变。"
+    why: "这份配置最少保留 2 个副本，两个字段都不生效；`failureThreshold` 的判断是「大于」。"
+  - title: "第三章第 3 节：不用 Ray，两台机器怎样变成一个引擎"
+    old: mp-old.webp
+    new: mpsec-new.webp
+    what: "删掉 Ray 示例的说明，新增一张启动图和四条说明：各起各的进程、在 master 地址会合、每一步怎么走、坏了怎么办。Ray 写法缩成一个提示块。"
+    why: "LWS 1.1 的 vLLM 示例已改用多进程后端，原文没有讲它怎样启动。"
+  - title: "第三章第 2 节：LWS 的放置、身份、终止与 gang 调度"
+    old: pl-old.webp
+    new: pl-new.webp
+    what: "独占拓扑的注解换成 `spec.placementPolicy`，写明一个域只放一个 group；新增 `groupIdentity`、`podTerminationPolicy`、Alpha 的 `scheduling`。示例里的拓扑从可用区改成机柜。"
+    why: "注解已弃用。按可用区独占时，2 个副本加 `maxSurge: 1` 需要三个可用区，示例照抄会卡住。"
+  - title: "第四章第 4 节：PD 示例改用 v1alpha2，删掉重复配置"
+    old: ll-old.webp
+    new: ll-new.webp
+    what: "不再手写 NIXL 的 `--kv_transfer_config` 和 side channel 地址；`startupProbe` 只改宽限。"
+    why: "KServe 0.21 会自动加这两项。PD 形态下 decode 的 vLLM 听 8001，原来写死的 8000 探到的是 sidecar。"
+  - title: "第七章第 1 节：EPP 的扩缩容信号"
+    old: epp-old.webp
+    new: epp-new.webp
+    what: "三个信号分开列，默认推荐 `llm_d_epp_inflight_requests`，写明哪些要打开 Flow Control。"
+    why: "llm-d 1.1 的默认信号变了，它不需要 Flow Control。"
+  - title: "第七章第 1 节：DCGM 指标换新名"
+    old: dcgm-old.webp
+    new: dcgm-new.webp
+    what: "`DCGM_FI_DEV_GPU_UTIL` 换成 `DCGM_FI_DEV_GPU_UTIL_RATIO`，满载从 100% 写成 1。全文三处。"
+    why: "dcgm-exporter 4.9.0 起改名，单位也从百分数变成 0–1。"
+  - title: "第六章第 2 节：llm-d 的交付物"
+    old: ar-old.webp
+    new: ar-new.webp
+    what: "模型服务器改推上游镜像，标明 `llm-d-cuda` 等已弃用；chart 源码位置改到 llm-d-router。"
+    why: "llm-d 1.1 弃用了自建的 CUDA / AWS / ROCm / CPU 镜像。"
+  - title: "第六章第 3 节：well-lit paths 的分组"
+    old: wl-old.webp
+    new: wl-new.webp
+    what: "按 1.1 的 `guides/README.md` 重排：新增 Models、Operations 等组；PD 默认规模改成 1 + 1，8 + 2 移到正文作调比例的例子。"
+    why: "分组和默认规模都变了。"
+removed:
+  - item: "LWS 的 Ray 后端示例说明"
+    status: 合并
+    to: "第三章第 3 节的提示块「还想用 Ray」"
+    why: "官方示例不再用 Ray，只保留怎样切换。"
+  - item: "`model.criticality` 字段"
+    status: 删了
+    why: "v1alpha2 没有这个字段，控制器也不读。"
+  - item: "RayService 的 `serviceUnhealthySecondThreshold`、`deploymentUnhealthySecondThreshold`"
+    status: 删了
+    why: "KubeRay 1.8 标为弃用，已不使用。"
+  - item: "`llm-d-modelservice` chart 与 latency 镜像"
+    status: 删了
+    why: "llm-d 1.1 的指南和产物清单不再用它们部署。"

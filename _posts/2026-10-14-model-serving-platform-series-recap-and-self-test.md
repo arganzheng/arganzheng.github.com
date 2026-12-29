@@ -51,7 +51,7 @@ Table: 本文的章节安排
 **结论**：
 
 - **副本是什么**：一份完整权重加服务它的进程组。一个 Pod 装得下就用 Deployment；一个副本要多个 Pod，用 LeaderWorkerSet；PD 分离用两组对象或 `DisaggregatedSet`。
-- **谁来生成这些对象**：KServe 的 `LLMInferenceService` 按形状生成 Deployment 或 LeaderWorkerSet，以及 InferencePool、EPP 和 HTTPRoute，相当于把 llm-d 包成一个 CRD。
+- **谁来生成这些对象**：KServe 的 `LLMInferenceService` 按形状生成 Deployment 或 LeaderWorkerSet，以及 InferencePool、EPP 和 HTTPRoute，相当于把 llm-d 包成一个 CRD；KEDA 的触发器也可以直接写在它的 `scaling.keda` 里。
 - **看什么扩容**：`vllm:num_requests_running` 和 `vllm:kv_cache_usage_perc` 在饱和之前就上升，可以当主指标；`vllm:num_requests_waiting` 非零时已经饱和，只能兜底。
 - **提前多久**：扩容的 8 分钟分成调度、拉镜像、拉权重、加载到显存、预热五段，再加约 1 分钟信号延迟。可预测的高峰用定时触发提前 12 分钟。
 
@@ -192,7 +192,7 @@ Table: 五个概念在三篇里的样子
 
 | 误区 | 为什么错 | 正确的说法 | 出处 |
 |---|---|---|---|
-| CPU 或 `GPU_UTIL` 高了就扩容 | 负载在引擎的队列和 KV cache 里，这两个指标反映不出来 | 看在途请求数和 KV 占用 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
+| CPU 或 GPU 利用率高了就扩容 | 负载在引擎的队列和 KV cache 里，这两个指标反映不出来 | 看在途请求数和 KV 占用 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 | 用排队长度当扩容的主指标 | 出现排队时副本已经满了，新副本还要 9 分钟 | 排队长度只做兜底 | ^^ |
 | 阈值调准了就不会过配 | 为就绪时间留的余量在稳态高峰也还在 | 可预测的高峰用定时触发，阈值抬到接近饱和 | ^^ |
 | 节点维护直接 `kubectl drain` | 驱逐的如果是 worker，整组会立刻重建，在途请求全断 | 先 cordon，再删这些组的 leader，最后 drain | ^^ |
