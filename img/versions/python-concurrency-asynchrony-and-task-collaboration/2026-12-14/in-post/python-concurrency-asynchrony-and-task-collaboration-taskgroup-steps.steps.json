@@ -1,0 +1,115 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "main 进入 async with：__aenter__ 记下 _parent_task = main；两次 create_task 把 E、M 排进 _ready、加进 _tasks。块体里没有 await，两个子任务都还没跑。",
+   "code": "self._tasks.add(task)",
+   "show": [
+    "m1",
+    "e1",
+    "x1",
+    "t1"
+   ]
+  },
+  {
+   "caption": "块体结束，__aexit__ → _aexit。先看 _parent_cancel_requested：这时是 False，不调 uncancel()。然后 _tasks 非空，建 _on_completed_fut #1，main 在 await 上挂起。",
+   "code": "if self._parent_cancel_requested:",
+   "show": [
+    "m2",
+    "t2"
+   ]
+  },
+  {
+   "caption": "E 先跑，到 await asyncio.sleep(0) 让出一轮；M 跑到 Event().wait() 挂起，等一个永远不会来的事件。",
+   "code": "await asyncio.Event().wait()",
+   "show": [
+    "e3",
+    "x3"
+   ]
+  },
+  {
+   "caption": "E 恢复，抛出 ValueError，Task E 带异常结束；完成回调 _on_task_done(E) 经 call_soon 排进 _ready。",
+   "code": "raise ValueError(\"bad input\")",
+   "show": [
+    "e4"
+   ]
+  },
+  {
+   "caption": "_on_task_done(E)：把 E 移出 _tasks，剩 {M}；E 不是取消，异常记进 _errors。",
+   "code": "self._errors.append(exc)",
+   "show": [
+    "t5"
+   ],
+   "merge": {
+    "t5": [
+     "e4"
+    ]
+   }
+  },
+  {
+   "caption": "第一次失败：_abort() 置 _aborting = True 并 cancel 还没完成的 M；再置 pcr = True、取消父 Task main：main 正等着的 #1 被取消，cancelling() 变成 1。",
+   "code": "self._parent_task.cancel()",
+   "show": [
+    "t6",
+    "x6",
+    "m6"
+   ],
+   "move": {
+    "x6": "t5",
+    "m6": "t5"
+   }
+  },
+  {
+   "caption": "M 先被唤醒：CancelledError 从 await 处抛出，finally 打印 metadata cleaned，异常继续向外传，M 以取消结束；它的完成回调排进 _ready。",
+   "code": "print(\"metadata cleaned\")",
+   "show": [
+    "x7"
+   ]
+  },
+  {
+   "caption": "main 被唤醒，await #1 抛 CancelledError。_aborting 为真：这是 TaskGroup 自己发起的取消，不当作外部取消传播。M 的完成回调还没跑，_tasks 仍是 {M}，建 #2 接着等。",
+   "code": "except exceptions.CancelledError as ex:",
+   "show": [
+    "m8",
+    "t8"
+   ]
+  },
+  {
+   "caption": "_on_task_done(M)：_tasks 空了，#2.set_result(True) 唤醒 main；M 是被取消的，直接 return，不算失败。",
+   "code": "if task.cancelled():",
+   "show": [
+    "t9",
+    "x9"
+   ],
+   "merge": {
+    "t9": [
+     "x7"
+    ]
+   }
+  },
+  {
+   "caption": "main 恢复，while 循环退出。没有 KeyboardInterrupt 一类的 base error，_errors = [ValueError]：抛 BaseExceptionGroup，成员全是 Exception，构造出来的是 ExceptionGroup。",
+   "code": "'unhandled errors in a TaskGroup',",
+   "show": [
+    "m10"
+   ],
+   "merge": {
+    "m10": [
+     "t5"
+    ]
+   }
+  },
+  {
+   "caption": "except* ValueError 接住，打印 failures: 1。父 Task 那次取消没有撤回：uncancel 的检查在第 2 步就做完了，main.cancelling() 仍为 1；3.13 起移到等待之后才检查。",
+   "code": "if self._parent_task.uncancel() == 0:",
+   "show": [
+    "m11",
+    "t11",
+    "sum"
+   ],
+   "move": {
+    "m11": "m10"
+   }
+  }
+ ]
+}

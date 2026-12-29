@@ -1,7 +1,7 @@
 ---
 layout: post
 series: python-for-ai-infra
-title: Python 在 AI-Infra（13）：单元测试、问题定位与调试实践
+title: Python 在 AI-Infra（15）：单元测试、问题定位与调试实践
 subtitle: Python Unit Testing, Troubleshooting, and Debugging
 tags: [Python]
 catalog: true
@@ -615,7 +615,7 @@ mypy src/
 
 未 await 的协程通常在对象回收时发出 `RuntimeWarning`，不一定归属于创建它的测试。将警告升级为异常后，若发生在析构路径，pytest 可能转报 `PytestUnraisableExceptionWarning`，因此同时检查两类警告。`PYTHONTRACEMALLOC=25` 保存分配栈以帮助定位，不负责让测试失败，也不能保证延迟回收的问题都在本次测试内暴露。静态检查依赖启用的规则和类型信息，不能代替等待行为断言。
 
-> 关于 asyncio 事件循环、超时、取消和 `TaskGroup` 的详细机制，参见[《并发、异步与任务协作》](/python-concurrency-asynchrony-and-task-collaboration.html)。
+> 关于 asyncio 事件循环、超时、取消和 `TaskGroup` 的详细机制，参见[《并发、异步与任务协作（中）》](/python-concurrency-asyncio.html)。
 
 ## 六、使用 monkeypatch 修改运行环境
 
@@ -1045,7 +1045,7 @@ async def add_request_id(request, call_next):
 
 `ContextVar` 的关键性质是它在 asyncio 任务间是隔离的——每个 Task 有自己的上下文副本，并发请求不会互相污染。这一点是它能替代 `threading.local` 用在异步代码里的原因。
 
-> `ContextVars` 的完整机制、与 `threading.local` 的差异、以及在 `TaskGroup` 和线程池中的传播规则，见[《并发、异步与任务协作》](/python-concurrency-asynchrony-and-task-collaboration.html)的 ContextVars 一章。
+> `ContextVars` 的完整机制、与 `threading.local` 的差异、以及在 `TaskGroup` 和线程池中的传播规则，见[《并发、异步与任务协作（中）》的「ContextVar：每个请求一份」一节](/python-concurrency-asyncio.html#1-contextvar每个请求一份)。
 
 ### 7. 与 SLF4J + Logback 对照
 

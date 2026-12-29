@@ -1,17 +1,17 @@
 ---
 layout: post
 series: python-for-ai-infra
-title: "Python 在 AI-Infra（15）：系列总结与通关自测"
+title: "Python 在 AI-Infra（17）：系列总结与通关自测"
 subtitle: "Python for AI-Infra: Series Recap and Final Self-Test"
 tags: [Python, AI-Infra]
 catalog: true
 date: 2026-02-07 20:00:00
-updated: 2026-11-16
+updated: 2026-12-29
 ---
 
-十四篇正文（分七个部分：语言机制六篇、类型系统三篇，其余各一篇）回答了一个问题：**在 AI-Infra 系统里，Python 不承担最重的计算，那它到底承担什么，为此需要掌握它的哪些机制**。答案是组织、调度、扩展、观测和交付——Python 是控制平面和胶水层。语言机制六篇讲代码是怎么运转的，类型系统三篇讲类型如何被表达与消费，后面五篇依次讲任务如何协作、系统如何扩展而不失控、内存如何被占用与回收、怎么确认它真的对和出了问题怎么查、怎么把它可复现地交付出去。前十三篇解决"写对"，最后一篇解决"交付"。
+十六篇正文（分七个部分：语言机制六篇、类型系统三篇、并发三篇，其余各一篇）回答了一个问题：**在 AI-Infra 系统里，Python 不承担最重的计算，那它到底承担什么，为此需要掌握它的哪些机制**。答案是组织、调度、扩展、观测和交付——Python 是控制平面和胶水层。语言机制六篇讲代码是怎么运转的，类型系统三篇讲类型如何被表达与消费，后面七篇依次讲任务如何协作、系统如何扩展而不失控、内存如何被占用与回收、怎么确认它真的对和出了问题怎么查、怎么把它可复现地交付出去。前十五篇解决"写对"，最后一篇解决"交付"。
 
-本文不讲新内容，做三件事：把十四篇压成一张表与十四段回顾，把贯穿七个部分的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"七个部分能不能连起来用"。
+本文不讲新内容，做三件事：把十六篇压成一张表与十六段回顾，把贯穿七个部分的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"七个部分能不能连起来用"。
 
 > **读完这七个部分，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
@@ -26,11 +26,11 @@ updated: 2026-11-16
 %% 图：Python 系列全景：代码怎么运转 → 怎么写得健壮 → 怎么协作 → 怎么扩展 → 内存 → 怎么确认 → 怎么交付
 flowchart TB
     P1["<b>01–06 语言机制与运行时</b><br/>• 执行模型<br/>• 作用域<br/>• import<br/>• 对象模型<br/>• 协议"] --> P2["<b>07–09 类型系统与数据契约</b><br/>• typing<br/>• 存根<br/>• 静态 / 动态消费"]
-    P1 --> P3["<b>10 并发、异步与任务协作</b><br/>• GIL<br/>• 线程 / 进程 / asyncio"]
-    P1 -- "import 的副作用" --> P4["<b>11 动态机制与插件</b><br/>• 反射<br/>• 元编程<br/>• 注册表"]
-    P1 --> P5["<b>12 内存管理与优化</b><br/>• 对象开销<br/>• 缓冲区<br/>• 三块内存的边界"]
-    P3 & P4 & P5 --> P6["13 单元测试、定位与调试"]
-    P2 -- "注解被 Pydantic 消费" --> P7["14 工程化与生产交付"]
+    P1 --> P3["<b>10–12 并发、异步与任务协作</b><br/>• GIL<br/>• 线程 / 进程 / asyncio"]
+    P1 -- "import 的副作用" --> P4["<b>13 动态机制与插件</b><br/>• 反射<br/>• 元编程<br/>• 注册表"]
+    P1 --> P5["<b>14 内存管理与优化</b><br/>• 对象开销<br/>• 缓冲区<br/>• 三块内存的边界"]
+    P3 & P4 & P5 --> P6["15 单元测试、定位与调试"]
+    P2 -- "注解被 Pydantic 消费" --> P7["16 工程化与生产交付"]
     P3 -- "GIL 决定起几个 worker" --> P7
     P6 --> P7
 ```
@@ -46,13 +46,15 @@ flowchart TB
 | [第七篇：类型表达与 typing 工具箱](/python-type-expression-and-the-typing-toolbox.html) | 类型意图怎么写下来——`typing` 工具箱里每个工具表达哪一种意图？ | 注解只是写下的意图，解释器只把它存进 `__annotations__`；`ABC` 是名义子类型、`Protocol` 是结构子类型，`ParamSpec` 让装饰器不吃掉签名 | `Protocol` 3.8、<code>X &#124; Y</code> 3.10、`ParamSpec` 3.10、`Self` 3.11<br/>`@runtime_checkable` 只查方法存在、不查签名<br/>`TypedDict` 的实例仍是普通 `dict` |
 | [第八篇：类型信息的分发与消费](/python-type-information-distribution-and-consumption.html) | 写下的注解怎么随包分发；静态检查器和运行时框架读到的是同一份信息吗，各自能做什么、不能做什么？ | 提供与消费拆成两层：存根与 `py.typed` 负责分发，mypy / pyright 静态消费，`@dataclass` 与 Pydantic 在运行时读注解 | `get_type_hints()` 比 `__annotations__` 多做四件事（补 `Optional` 限 3.10 及之前）<br/>mypy 默认不检查没标注的函数体<br/>`py.typed` 要进 `package-data` |
 | [第九篇：数据契约设计](/python-data-contract-design-dataclass-pydantic-and-settings.html) | 什么时候用 `dataclass`、什么时候上 Pydantic，校验放在系统的哪一层？ | 在系统边界用 Pydantic 校验一次，内部传递不自动校验字段类型的 `@dataclass` | Pydantic 校验默认发生、会转换、错误一次性全部报出<br/>`BaseSettings`：显式传入 > 环境变量 > `.env` > 默认值<br/>`@dataclass(slots=True)` 3.10+ |
-| [第十篇：并发、异步与任务协作](/python-concurrency-asynchrony-and-task-collaboration.html) | 瓶颈在哪？任务怎么协作？下游跟不上时系统怎么稳？ | 按瓶颈选模型不按 API 流行度：线程管阻塞 I/O，进程绕开 GIL，asyncio 管大量 I/O 协作；背压、超时、取消、批处理是过载时的稳定手段 | 线程池默认 $$\min(32, \text{cpu} + 4)$$<br/>OS 线程约 8 MB 栈、协程几 KB<br/>`fork` 只复制调用线程，3.14 起 Linux 默认 `forkserver`<br/>`/dev/shm` 默认 64 MB<br/>队列默认无界、`asyncio.Lock` 不可重入、`CancelledError` 是 `BaseException`<br/>FastAPI `def` 端点线程池 40 |
-| [第十一篇：Python 的动态机制及工程实践](/python-reflection-metaprogramming-and-plugin-architecture.html) | 运行时怎么访问和改造程序结构？怎么用它做插件系统与路由，又不失控？ | 反射观察、元编程改造、动态加载导入<br/>插件化 = 注册表 + 发现 + 契约 + 边界<br/>动态机制只在启动时"选择"，热路径避免重复反射与校验 | 侵入性递增：显式注册 → 装饰器 → 描述符 → `__init_subclass__` → 元类<br/>`getattr` ≈ 23 ns（2.3×）、`inspect.signature` ≈ 3700 ns（约 370×）<br/>三种发现机制<br/>用户输入能选名字、不能造名字 |
-| [第十二篇：内存管理与优化](/python-memory-management-and-optimization.html) | 哪些内存归 Python、哪些在原生缓冲区或设备上？哪些操作复制或延长生命周期？增长怎么定位？ | 内存问题多数不是"泄漏"而是"被意外长期持有"；Python 归还内存是分层的，对象释放不等于 RSS 下降 | CPython 引用计数归零立即释放，循环靠分代 GC，3.12 及之前阈值 `(700, 10, 10)`（3.13 起默认值与分代方式有变）<br/>pymalloc 管 ≤ 512 字节，3.10+ 64 位 arena 1 MiB / pool 16 KiB（更早 256 KiB / 4 KiB）<br/>小整数 −5 到 256 缓存<br/>`memory_reserved` ≥ `memory_allocated`<br/>先分三类再找源 |
-| [第十三篇：单元测试、问题定位与调试实践](/python-unit-testing-troubleshooting-and-debugging.html) | 怎么验证行为符合预期？异步时序、Mock、动态调用、内存、卡死各用哪个工具？ | 工具不难，难在按症状选工具<br/>日志要分调试期与生产期<br/>`raise ... from` 与带上下文的日志是所有工具的前提 | `Mock` 不能 `await`、要用 `AsyncMock`<br/>替换"被测模块里实际用的名字"<br/>logger 与 handler 两道级别关卡<br/>库只建 logger 不配输出<br/>`python -X faulthandler`、`PYTHONTRACEMALLOC=25`、`pytest -W error::RuntimeWarning`<br/>没预埋时 `py-spy dump --pid` 从进程外读栈 |
-| [第十四篇：项目工程化与生产交付](/python-engineering-and-production-delivery.html) | 依赖怎么声明和锁定、环境怎么隔离、质量怎么把关、制品怎么打包、镜像怎么分层？ | Python 把 Java 里由框架和编译器强制的事交还给你：锁文件进 CI、torch 由项目锁或受控基础镜像管理、静态检查是编译器的替代品 | `pip install torch` 2 GB+、环境 5–8 GB、镜像 8–12 GB<br/>装 torch 用 `--index-url` 不用 `--extra-index-url`<br/>CUDA 三层、同大版本向前兼容<br/>GPU 服务每 GPU 一个 worker（4 × 14 GB = 56 GB）<br/>CI 用 `uv sync --locked`，镜像里 `--frozen`<br/>tag 不能是 `latest` |
+| [第十篇：并发、异步与任务协作（上）——线程与进程](/python-concurrency-threads-and-processes.html) | 多开线程为什么没变快？换成多进程要付出什么代价？ | GIL 让纯 Python 计算只能轮流跑，线程只适合等待型任务；进程用上多核，代价是内存各一份、数据要序列化、上下文不传播 | 线程池默认 $$\min(32, \text{cpu} + 4)$$<br/>GIL 约每 5 ms 交接一次<br/>`queue.Queue` 默认无界<br/>`fork` 只复制调用线程，3.14 起 Linux 默认 `forkserver`<br/>`/dev/shm` 默认 64 MB |
+| [第十一篇：并发、异步与任务协作（中）——asyncio](/python-concurrency-asyncio.html) | 一个线程怎么照看几千个请求？为什么一个同步调用会让所有请求停住？ | 协程在未完成的 `Future` 上暂停，由事件循环唤醒；阻塞 I/O 放线程池，计算放进程池；一组任务用 `TaskGroup` 收场 | `await` 一个协程对象不让出，等未完成的 `Future` 才让出<br/>`asyncio.Lock` 不可重入<br/>`CancelledError` 是 `BaseException`<br/>`cancel()` 之后要 `await` |
+| [第十二篇：并发、异步与任务协作（下）——把三种模型组合成推理服务](/python-concurrency-combining-models-into-an-inference-service.html) | 每一段用哪种模型？装不下时怎么办？瓶颈怎么找？ | asyncio 收发请求并攒批，进程池做纯 Python 预处理，专用线程提交推理；队列、并发数、超时都设上限 | 队列长度 = 每秒处理量 × 允许排队的秒数，满了返回 429<br/>自己加载模型的服务先用 1 个 worker（4 × 14 GB = 56 GB）<br/>GPU 利用率 30% 即七成时间没有 kernel 在跑<br/>FastAPI `def` 端点线程池 40 |
+| [第十三篇：Python 的动态机制及工程实践](/python-reflection-metaprogramming-and-plugin-architecture.html) | 运行时怎么访问和改造程序结构？怎么用它做插件系统与路由，又不失控？ | 反射观察、元编程改造、动态加载导入<br/>插件化 = 注册表 + 发现 + 契约 + 边界<br/>动态机制只在启动时"选择"，热路径避免重复反射与校验 | 侵入性递增：显式注册 → 装饰器 → 描述符 → `__init_subclass__` → 元类<br/>`getattr` ≈ 23 ns（2.3×）、`inspect.signature` ≈ 3700 ns（约 370×）<br/>三种发现机制<br/>用户输入能选名字、不能造名字 |
+| [第十四篇：内存管理与优化](/python-memory-management-and-optimization.html) | 哪些内存归 Python、哪些在原生缓冲区或设备上？哪些操作复制或延长生命周期？增长怎么定位？ | 内存问题多数不是"泄漏"而是"被意外长期持有"；Python 归还内存是分层的，对象释放不等于 RSS 下降 | CPython 引用计数归零立即释放，循环靠分代 GC，3.12 及之前阈值 `(700, 10, 10)`（3.13 起默认值与分代方式有变）<br/>pymalloc 管 ≤ 512 字节，3.10+ 64 位 arena 1 MiB / pool 16 KiB（更早 256 KiB / 4 KiB）<br/>小整数 −5 到 256 缓存<br/>`memory_reserved` ≥ `memory_allocated`<br/>先分三类再找源 |
+| [第十五篇：单元测试、问题定位与调试实践](/python-unit-testing-troubleshooting-and-debugging.html) | 怎么验证行为符合预期？异步时序、Mock、动态调用、内存、卡死各用哪个工具？ | 工具不难，难在按症状选工具<br/>日志要分调试期与生产期<br/>`raise ... from` 与带上下文的日志是所有工具的前提 | `Mock` 不能 `await`、要用 `AsyncMock`<br/>替换"被测模块里实际用的名字"<br/>logger 与 handler 两道级别关卡<br/>库只建 logger 不配输出<br/>`python -X faulthandler`、`PYTHONTRACEMALLOC=25`、`pytest -W error::RuntimeWarning`<br/>没预埋时 `py-spy dump --pid` 从进程外读栈 |
+| [第十六篇：项目工程化与生产交付](/python-engineering-and-production-delivery.html) | 依赖怎么声明和锁定、环境怎么隔离、质量怎么把关、制品怎么打包、镜像怎么分层？ | Python 把 Java 里由框架和编译器强制的事交还给你：锁文件进 CI、torch 由项目锁或受控基础镜像管理、静态检查是编译器的替代品 | `pip install torch` 2 GB+、环境 5–8 GB、镜像 8–12 GB<br/>装 torch 用 `--index-url` 不用 `--extra-index-url`<br/>CUDA 三层、同大版本向前兼容<br/>GPU 服务每 GPU 一个 worker（4 × 14 GB = 56 GB）<br/>CI 用 `uv sync --locked`，镜像里 `--frozen`<br/>tag 不能是 `latest` |
 
-Table: 十四篇的核心问题、结论与必记判据
+Table: 十六篇的核心问题、结论与必记判据
 
 ### 1. 本文的章节安排
 
@@ -218,25 +220,58 @@ Table: 本文的章节安排
 
 **常见误解**："`@dataclass` 就是 Lombok"——Lombok 在编译期改 AST，`@dataclass` 在运行时 `exec` 字符串生成方法，而且不校验字段类型。
 
-### 10. 并发、异步与任务协作
+### 10. 并发、异步与任务协作（上）——线程与进程
 
-**核心问题**：当前瓶颈是 CPU、GPU、网络还是外部服务？任务之间应该如何协作？当下游处理速度跟不上上游输入速度时，系统如何保持稳定？
+**核心问题**：多开线程为什么没有变快？换成多进程要付出什么代价？
 
-**结论**：GIL 保证任一时刻只有一个线程执行字节码，所以多线程对纯 Python CPU 计算无效、对阻塞 I/O 有效（等待时释放 GIL）；NumPy、PyTorch 的 C 扩展在长计算前主动释放 GIL，所以多线程能并行推动 GPU。三种执行模型按同一组维度对照：线程由 OS 抢占调度、1:1 映射 OS 线程、运行中不能取消（`Future.cancel()` 只对未开始的任务有效）；进程有独立解释器和独立 GIL、数据要 pickle 或走共享内存、上下文不传播、只能 kill 但也是唯一能打断纯计算的手段、worker 崩溃让 `ProcessPoolExecutor` 整池报废（`BrokenProcessPool`）；asyncio 是一个线程里的事件循环、只在 `await` 处切换、能在下一个 `await` 点协作式取消。Java 21 的虚拟线程与协程同在 M:N 这一层，但让出方式相反——JDK 在阻塞点自动卸载，Python 只在显式 `await` 让出，所以 `requests.get()` 在虚拟线程里是正确的高并发写法、在协程里是卡死整个服务的事故。过载时靠三层：有界队列的背压（异步生成器天然拉取式背压）、超时与取消（`asyncio.timeout()` 是取消作用域，上游真的会停；Java 的 `orTimeout()` 不会）、批处理（`max_batch_size` + `batch_wait_timeout`，vLLM 的 continuous batching 每个 decode step 重新组批）。真实服务三种模型一起用：asyncio 做入口与编排，线程池承载只有同步接口的库和 GPU 推理，进程池做 CPU 预处理，靠 `to_thread` / `run_in_executor` 搭桥——桥只能把阻塞挪出事件循环，不能赋予它可取消性。
+**结论**：执行 Python 字节码必须拿着 GIL，同一时刻只有一个线程拿得到，所以多线程对纯 Python 计算没有加速，对等待型任务有效（等待时释放 GIL）；NumPy、PyTorch 的许多原生计算也会释放 GIL。线程之间用有界队列和锁配合，运行中的线程不能取消。进程各有自己的解释器和 GIL，纯 Python 计算能用上多核，代价是内存各一份、参数和结果要序列化、一个 worker 异常退出整个 `ProcessPoolExecutor` 报废（`BrokenProcessPool`）、`ContextVar` 等上下文不会跟过去。
 
 **必记**：
 
-- 定位瓶颈三步：拆延迟（各段分别计时，所有段一起涨指向事件循环被占住）→ 看资源（py-spy top 的 GIL% 接近 100% 是纯 Python 瓶颈；`utilization.gpu` 是有 kernel 在跑的时间比例，30% 即七成时间 GPU 空着）→ 看栈确认。
-- `ThreadPoolExecutor` 默认 `max_workers = min(32, os.cpu_count() + 4)`；`ProcessPoolExecutor` 默认 `os.cpu_count()`（3.13 起 `os.process_cpu_count()`，尊重 cgroup）。一个 OS 线程约 8 MB 虚拟内存栈、一个协程几 KB，所以大规模并发 I/O 的答案是 asyncio 不是线程池。
-- `fork` 快但只复制调用线程，父进程有多线程或已初始化 CUDA 时可能死锁（`Cannot re-initialize CUDA in forked subprocess`）；`spawn` 重新导入主模块，所以要 `if __name__ == "__main__":`；Python 3.14 把 Linux 默认从 `fork` 改成 `forkserver`。
-- 进程间传 1 GB 数组 = 1 GB 序列化 + 1 GB 管道拷贝 + 1 GB 反序列化；大数据走 `shared_memory`，谁 `create` 谁 `unlink`。DataLoader 的 worker 是主进程的完整拷贝，`fork` 的 copy-on-write 因引用计数写入而失效；容器 `/dev/shm` 默认 64 MB，不够就 `Bus error`。
-- 默认值对不上：三种队列都默认无界（OOM 常见来源）；`asyncio.Lock` 不可重入（无 `RLock`）；`asyncio.Semaphore` FIFO 公平而 Java 默认非公平；`CancelledError` 自 3.8 起是 `BaseException`，不会被 `except Exception` 误吞；`asyncio.Queue` 没有 `timeout=` 参数。
-- `TaskGroup`（3.11 起稳定）：一个子任务失败取消其余、异常以 `ExceptionGroup` 上抛（`except*`）；`gather` 默认一个失败其他继续、只报第一个。`cancel()` 之后必须 `await`，否则清理逻辑没机会执行。
-- FastAPI：`async def` 端点在事件循环上跑，普通 `def` 端点自动进线程池（AnyIO 默认 40 个线程）——处理函数阻塞时改回 `def` 反而更安全。`non_blocking=True` 只在源张量位于 pinned memory 时才真正异步。
+- `ThreadPoolExecutor` 默认 `max_workers = min(32, os.cpu_count() + 4)`；`ProcessPoolExecutor` 默认 `os.cpu_count()`，3.13 起改用 `os.process_cpu_count()`。后者看的是 CPU 亲和性，不看容器的 CPU 配额，容器里要自己设。
+- `future.result(timeout=…)` 超时只是不再等，线程继续跑；`Future.cancel()` 只对还没开始的任务有效。
+- GIL 不保护业务代码：读和写之间隔着一次函数调用，两个线程交错就会丢更新，要用 `Lock`。
+- `fork` 只复制调用它的那个线程，别的线程当时拿着的锁在子进程里永远不会释放；`spawn` 重新导入主模块，所以要写 `if __name__ == "__main__":`；3.14 起 Linux 默认 `forkserver`。
+- 大数组走 `shared_memory`，只传名字和形状；谁 `create` 谁 `unlink`。容器 `/dev/shm` 默认 64 MB，不够就 `Bus error`。
+- `DataLoader` 由主进程限量派任务，每个 worker 手里最多 `prefetch_factor` 个 batch。
 
-**常见误解**："改成 `async` 就更快"——异步改善的是并发组织方式，不消除网络延迟、GPU 排队、模型执行时间；把 CPU 计算写进 `async def` 只会阻塞事件循环。另一个："把 Java 的 `ExecutorService` + CPU 计算翻译成 `ThreadPoolExecutor`"——16 线程和 1 线程一样慢，`ProcessPoolExecutor` 存在的唯一理由就是 GIL。
+**常见误解**：把 Java 的 `ExecutorService` 加 CPU 计算翻译成 `ThreadPoolExecutor`——纯 Python 计算用 16 个线程并不比 1 个线程快，要换 `ProcessPoolExecutor`。
 
-### 11. Python 的动态机制及工程实践
+### 11. 并发、异步与任务协作（中）——asyncio
+
+**核心问题**：一个线程怎么同时照看几千个请求？为什么协程里一个同步调用会让所有请求停住？
+
+**结论**：协程等到一个未完成的 `Future` 时暂停，把「唤醒我」登记到它的等待名单上，之后不占线程；数据到达或定时器到点时，事件循环完成这个 `Future`，下一轮从原处继续。循环只有一个线程，一轮里的回调逐个执行、不能打断，所以同步的 `requests.get()` 会占住整个循环。Java 21 的虚拟线程由 JDK 在阻塞点自动让出，Python 协程只在 `await` 处才可能让出，同样的写法结果相反。
+
+**必记**：
+
+- 一个接一个 `await` 是串行；要同时跑，得先用 `create_task` 或 `TaskGroup` 交给循环。
+- 阻塞 I/O 用 `asyncio.to_thread()`，CPU 计算用 `run_in_executor` 加进程池。
+- `TaskGroup`（3.11 起）：一个失败就取消其余，等它们清理完，以 `ExceptionGroup` 抛出（`except*`）；`gather` 默认立刻抛第一个异常，其余继续跑。
+- `asyncio.timeout()` 到点取消当前 Task，在边界处换成 `TimeoutError`；取消停不下已经在线程、进程或 GPU 上跑的工作。
+- `CancelledError` 自 3.8 起是 `BaseException`，清理后要重新抛出；`cancel()` 之后要 `await`，否则清理代码没机会执行。
+- `asyncio.Queue` 默认无界，也没有 `timeout=` 参数；`asyncio.Lock` 不可重入；`asyncio.Semaphore` 按先来后到，Java 的默认不公平。
+
+**常见误解**：「改成 `async` 就更快」——异步省下的是等待时占用的线程，不缩短网络延迟和模型执行时间；把 CPU 计算写进 `async def` 只会占住事件循环。
+
+### 12. 并发、异步与任务协作（下）——把三种模型组合成推理服务
+
+**核心问题**：服务的每一段用哪种模型，中间怎么连？请求多到处理不完时怎么稳住？p99 变高了，怎么找到是哪一段的问题？
+
+**结论**：asyncio 收发请求、攒批、流式返回，进程池做纯 Python 预处理，只有同步接口的库放线程池，GPU 推理由一个专用线程提交并等待；各段用有界队列和 `Future` 连接。过载时靠上限：队列、并发数、超时都要设，满了立即返回 429。自己加载模型的服务先用 1 个 worker，靠攒批提高吞吐。
+
+**必记**：
+
+- 攒批有两个参数：最多几个、最多等多久。请求少时等待变成延迟，请求多时很快就满。
+- 队列长度 = 每秒处理量 × 允许排队的秒数。每秒处理 200 个、最多排 0.5 秒，就是 100。
+- 超时能让调用方不再等，停不下已经提交的 GPU 计算；客户端断开时要通知引擎 `abort`。
+- `/healthz` 只答进程是否活着，`/readyz` 答能不能接流量；停机顺序是停接新请求 → 等在途请求 → 取消并等待后台任务 → 释放资源。
+- 定位瓶颈三步：拆延迟（所有段一起涨，指向事件循环被占住）→ 看资源（py-spy 的 GIL% 接近 100% 是纯 Python 瓶颈；`utilization.gpu` 是有 kernel 在跑的时间比例）→ 看栈确认。
+- FastAPI 的 `async def` 端点在事件循环上跑，普通 `def` 端点进线程池（默认 40 个线程）。`non_blocking=True` 只在源张量位于 pinned memory 时才真正异步。
+
+**常见误解**：「GPU 利用率低就是请求不够」——请求在排队而 GPU 空着，多半是前面的 CPU 预处理供不上。
+
+### 13. Python 的动态机制及工程实践
 
 **核心问题**：Python 在运行时如何访问和操作已有的程序结构？如何在程序定义、创建或执行过程中介入？这些能力如何应用到 AI-Infra 的插件系统与路由分发，又怎么不把系统弄成"什么都能做、什么都看不懂"？
 
@@ -253,7 +288,7 @@ Table: 本文的章节安排
 
 **常见误解**："反射很慢所以不能用"——单次几十纳秒，放在启动阶段无论多大都不值得优化；问题只在它被放进每请求、每 token 的路径。另一个："`@property` 与 `nn.Parameter` 的登记都是描述符"——`property` 是数据描述符，`nn.Module` 登记参数走的是 `__setattr__` 拦截；一个在描述符层、一个在实例层。
 
-### 12. 内存管理与优化
+### 14. 内存管理与优化
 
 **核心问题**：在 AI-Infra 服务里，哪些内存由 Python 管理、哪些在原生缓冲区或设备上，哪些操作会创建副本或延长对象生命周期，内存持续增长时又该如何定位来源？
 
@@ -271,7 +306,7 @@ Table: 本文的章节安排
 
 **常见误解**："对象不可达、`gc.collect()` 也执行了，RSS 却没降，所以有泄漏"——arena 中只要还有存活对象就不归还 OS，这是分配器保留。另一个："`nvidia-smi` 显示 60 GB 但 `memory_allocated()` 只有 30 GB，另外 30 GB 漏了"——那是 caching allocator 缓存的空闲块加 CUDA context，`memory_reserved − memory_allocated` 就是它。
 
-### 13. 单元测试、问题定位与调试实践
+### 15. 单元测试、问题定位与调试实践
 
 **核心问题**：如何验证一段 AI-Infra Python 代码的行为真的符合预期，以及当异步时序、Mock、动态调用、内存增长或进程卡死出问题时，该用哪个工具从哪里下手？
 
@@ -288,7 +323,7 @@ Table: 本文的章节安排
 
 **常见误解**："覆盖率高说明测试质量高"——只跑成功路径的测试分支覆盖仍不足，异常、超时与取消、生命周期清理、插件加载失败路径才是要盯的。另一个："`except Exception: raise RuntimeError('load failed')` 只是换了个异常类型"——它丢了原始 traceback 与异常链，之后无法判断问题在网络、后端还是转换层。
 
-### 14. 项目工程化与生产交付
+### 16. 项目工程化与生产交付
 
 **核心问题**：怎么把一个 AI-Infra Python 项目变成可以复现、可以交付的东西——依赖怎么声明和锁定、环境怎么隔离、质量怎么把关、制品怎么打包、镜像怎么分层？
 
@@ -335,7 +370,7 @@ flowchart TB
 
 《并发、异步与任务协作》的 GIL 是根：多线程不能让纯 Python CPU 代码并行，多进程是常见绕开方式，释放 GIL 的原生扩展和 free-threaded 构建另论，代价是隔离——数据要 pickle 或走共享内存、上下文不传播、每个 worker 有独立解释器状态，数据是否复制取决于启动方式与共享协议。《内存管理与优化》解释了为什么"完整拷贝"比想象中更贵：Python 读一个对象也要改引用计数，`fork` 的 copy-on-write 因页面写入逐渐失去共享收益，DataLoader worker 的内存因此可能显著增长；`shared_memory` 是让 Tensor 跨进程只传句柄的机制。
 
-《项目工程化与生产交付》把这条线落到部署：`uvicorn --workers N` 的每个 worker 是独立进程、各有 GIL 与事件循环、各自加载一份模型进显存，所以 常见单模型部署以每 GPU 一个模型进程为起点，进程内用单事件循环 + continuous batching（[《并发、异步与任务协作》](/python-concurrency-asynchrony-and-task-collaboration.html)第六章的批处理）提吞吐，横向扩容靠多容器各绑一块 GPU。《单元测试、问题定位与调试实践》的 `faulthandler` 是这条线的诊断工具：事件循环被同步调用阻塞、某个线程卡在锁上，`dump_traceback_later` 能把每个线程的栈打出来。
+《项目工程化与生产交付》把这条线落到部署：`uvicorn --workers N` 的每个 worker 是独立进程、各有 GIL 与事件循环、各自加载一份模型进显存，所以 常见单模型部署以每 GPU 一个模型进程为起点，进程内用单事件循环 + continuous batching（[《并发、异步与任务协作（下）》的批处理](/python-concurrency-combining-models-into-an-inference-service.html#三异步批处理用-queue-和-future-攒批)）提吞吐，横向扩容靠多容器各绑一块 GPU。《单元测试、问题定位与调试实践》的 `faulthandler` 是这条线的诊断工具：事件循环被同步调用阻塞、某个线程卡在锁上，`dump_traceback_later` 能把每个线程的栈打出来。
 
 ### 4. 引用与生命周期
 
@@ -386,9 +421,9 @@ flowchart TB
 | 类型注解在运行时生效 | 解释器保存注解信息（3.14 默认延迟求值），不按注解检查值 | 只有 Pydantic、beartype 这类消费者主动读取时才生效 | [《类型表达与 typing 工具箱》](/python-type-expression-and-the-typing-toolbox.html) |
 | `@dataclass` 会按注解校验 | 它按字段声明生成方法，不按字段类型校验值；`ClassVar`、`InitVar` 等有特殊处理 | `User(id="abc")` 静默通过；要校验用 Pydantic 或 `__post_init__` | [《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html) |
 | 过了 mypy 就是被检查过了 | 默认不检查没标注的函数体 | `check_untyped_defs` 或 `strict` 等配置才会收紧这部分检查 | [《类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html) |
-| 多线程能加速 CPU 计算 | 默认（带 GIL）的 CPython 构建里，同一时刻只有一个线程执行字节码；3.13 起的 free-threaded 构建是另一回事 | 线程只对阻塞 I/O 与释放了 GIL 的 C 扩展有效，纯 Python CPU 用进程 | [《并发、异步与任务协作》](/python-concurrency-asynchrony-and-task-collaboration.html) |
-| 在协程里调 `requests.get()` 没问题 | Python 不会替你把阻塞变非阻塞，事件循环整个停摆 | 用异步客户端或 `asyncio.to_thread()`；虚拟线程里这样写才是对的 | [《并发、异步与任务协作》](/python-concurrency-asynchrony-and-task-collaboration.html) |
-| `Future.cancel()` 能停掉运行中的线程 | 只对未开始的任务有效，运行中的线程无法取消 | 线程不能取消、进程只能 kill、协程在下一个 `await` 点协作式取消 | [《并发、异步与任务协作》](/python-concurrency-asynchrony-and-task-collaboration.html) |
+| 多线程能加速 CPU 计算 | 默认（带 GIL）的 CPython 构建里，同一时刻只有一个线程执行字节码；3.13 起的 free-threaded 构建是另一回事 | 线程只对阻塞 I/O 与释放了 GIL 的 C 扩展有效，纯 Python CPU 用进程 | [《并发、异步与任务协作（上）》](/python-concurrency-threads-and-processes.html) |
+| 在协程里调 `requests.get()` 没问题 | Python 不会替你把阻塞变非阻塞，事件循环整个停摆 | 用异步客户端或 `asyncio.to_thread()`；虚拟线程里这样写才是对的 | [《并发、异步与任务协作（中）》](/python-concurrency-asyncio.html) |
+| `Future.cancel()` 能停掉运行中的线程 | 只对未开始的任务有效，运行中的线程无法取消 | 线程不能取消、进程只能 kill、协程在下一个 `await` 点协作式取消 | [《并发、异步与任务协作（上）》](/python-concurrency-threads-and-processes.html)、[《并发、异步与任务协作（中）》](/python-concurrency-asyncio.html) |
 | 子类自动注册应该用元类 | 元类改变类的类型、语义隐式、让 mypy 失效 | `__init_subclass__` 或类装饰器几乎总是更好；元类只在要控制类本身的行为时用 | [《Python 的动态机制及工程实践》](/python-reflection-metaprogramming-and-plugin-architecture.html) |
 | 插件系统一上来就用入口点 | 最灵活的方式失败定位最难、导入顺序不确定 | 默认显式导入，多到难维护再包扫描，要让别人扩展才上入口点 | [《Python 的动态机制及工程实践》](/python-reflection-metaprogramming-and-plugin-architecture.html) |
 | RSS 不降就是泄漏 | pymalloc 的 arena 只在全部 pool 释放后才归还 OS | 先分三类：仍被引用、分配器保留、原生或设备持有 | [《内存管理与优化》](/python-memory-management-and-optimization.html) |
@@ -440,7 +475,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   线程池 $$\min(32, 8 + 4) = 12$$；进程池 8（3.13 起 `os.process_cpu_count()`，尊重 cgroup）。2000 个 OS 线程按每个约 8 MB 栈是约 16 GB 虚拟内存——大规模并发 I/O 应该用 asyncio，一个协程只有几 KB。
+   线程池 $$\min(32, 8 + 4) = 12$$；进程池 8（3.13 起取 `os.process_cpu_count()`，不看容器的 CPU 配额）。2000 个 OS 线程按每个约 8 MB 栈是约 16 GB 虚拟内存——大规模并发 I/O 应该用 asyncio，一个协程只有几 KB。
 
    </details>
 

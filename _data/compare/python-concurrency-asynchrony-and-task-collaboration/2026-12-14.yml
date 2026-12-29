@@ -1,0 +1,144 @@
+# 改前 / 改后 for /versions/python-concurrency-asynchrony-and-task-collaboration/2026-12-14/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：一篇拆成三篇，（上）线程与进程"
+    old: main-old.webp
+    new: main1-new.webp
+    what: "原来一张图九章，拆成三张。（上）只讲 GIL、线程、进程。"
+    why: "原文三千行，一篇里讲三种模型、组合模式和排错，读到后面已经忘了前面。"
+  - title: "主线：（中）asyncio"
+    old: main-old.webp
+    new: main2-new.webp
+    what: "顺序改成协程 → Task → Future → 事件循环 → 阻塞代码放哪里 → 一组任务 → 上下文与队列。"
+    why: "原文先讲事件循环，再讲协程和 Task，讲循环时要用的概念还没有解释。"
+  - title: "主线：（下）把三种模型组合成推理服务"
+    old: main-old.webp
+    new: main3-new.webp
+    what: "跟着一个请求走：选模型 → 攒批 → 流式 → GPU → 过载 → 启停 → 定位瓶颈。"
+    why: "实践放在（下）里，是并发这个主题的最后一部分，不再单独成篇。"
+  - title: "（上）GIL 保护的是什么"
+    old: gil-old.webp
+    new: gil-new.webp
+    what: "用一张时刻表画出两个线程同时给引用计数加 1，结果少了一次。"
+    why: "原文只说「保护引用计数」，后面直接接 JVM 对照表，没有说明不保护会怎样。"
+  - title: "（上）超时、取消、停止"
+    old: cancel-old.webp
+    new: cancel-new.webp
+    what: "两段实验合成一段，加时间轴：50 ms 调用方先走，任务跑到 300 ms。三小节分别讲超时、取消、停止。"
+    why: "原文两段代码、两段输出，要自己拼出时间关系。"
+  - title: "（上）背压：新增图"
+    new: queue-new.webp
+    what: "1 ms 生产一个、3 ms 处理一个、队列放 2 个，画出生产者从第 5 个起被拖慢。"
+    why: "「背压」原来只有一句定义。"
+  - title: "（上）Lock：能复现的丢数例子"
+    new: lost-new.webp
+    what: "例子写成 counter = add_one(counter)，并给出实际运行的结果；提示块说明为什么 counter += 1 看不到丢数。"
+    why: "在 CPython 3.12 上实测，counter += 1 一次也不丢，只有读和写之间隔着函数调用才会丢。"
+  - title: "（上）fork 为什么会卡死"
+    old: fork-old.webp
+    new: fork-new.webp
+    what: "单独成一节，画出父进程和子进程里锁的状态；CUDA 报错移进提示块。"
+    why: "改正错误：原文把「Cannot re-initialize CUDA」说成同一类锁问题，它其实是 PyTorch 主动报的另一个错。"
+  - title: "（上）数据怎么到另一个进程"
+    old: pickle-old.webp
+    new: pickle-new.webp
+    what: "把「当参数传」和「共享内存」两条路径的每一步画出来。"
+    why: "原文一段话讲三次 1 GB 的复制，看不出共享内存省在哪一步。"
+  - title: "（上）DataLoader 怎样限量"
+    old: loader-old.webp
+    new: loader-new.webp
+    what: "画出主进程派任务、worker 准备、取走一批再补派一个。"
+    why: "补充原文没讲的机制：限量发生在主进程派任务时，结果队列本身没有上限。"
+  - title: "（中）串行与并发"
+    old: serial-old.webp
+    new: serial-new.webp
+    what: "先看一个接一个 await 要 0.5 秒，再建成 Task 变成 0.3 秒，配时间轴。"
+    why: "原文第一个例子就用 gather，没有说明只写 async 不等于并发。"
+  - title: "（中）Future"
+    old: future-old.webp
+    new: future-new.webp
+    what: "画出 Future 里的状态、结果和等待名单，以及 set_result 前后的变化。"
+    why: "原文只说它是「桥梁」，没有讲里面装着什么。"
+  - title: "（中）await 什么时候让出"
+    old: await-old.webp
+    new: await-new.webp
+    what: "加一个可以直接运行的实验：await 普通协程不会让出，等未完成的 Future 才会。"
+    why: "改正错误：原文说「await 是一次协作式调度机会」，容易理解成每个 await 都会切换。"
+  - title: "（中）TaskGroup 与 gather"
+    old: group-old.webp
+    new: group-new.webp
+    what: "用同一组时间对比：TaskGroup 60 ms 收尾完再抛出，gather 50 ms 抛出、另一个任务还在后台跑。"
+    why: "原文列四条优点，看不到两者的实际差别。"
+  - title: "（中）ContextVar：新增图"
+    new: ctx-new.webp
+    what: "逐行画出两个任务轮流执行时两种变量各是什么值。"
+    why: "原文只有代码和输出。"
+  - title: "（下）网关的每一段用哪种模型"
+    new: choose-new.webp
+    what: "新增一张表，把开头的网关逐段对应到执行模型。"
+    why: "原文的决策树是通用的，没有落到这个网关上。"
+  - title: "（下）攒批"
+    old: batch-old.webp
+    new: batch-new.webp
+    what: "先用 7 个请求的时间轴讲清两个参数，再给实现。完成时刻与实际运行一致。"
+    why: "原文先给 Ray Serve 的用法，没有画出等待和推理怎样重叠。"
+  - title: "（下）慢客户端"
+    old: slow-old.webp
+    new: slow-new.webp
+    what: "说明什么时候会自动慢下来、什么时候不会，并画出两种缓冲方式。"
+    why: "改正错误：原文说只要全链路是 async for，背压就自动成立。推理引擎按自己的节奏生成，不会因客户端慢而停下。"
+  - title: "（下）超时停不下 GPU：新增图"
+    new: timeout-new.webp
+    what: "画出 2 秒超时后，推理线程和 GPU 继续占用到 3 秒。"
+    why: "原文只有一句提醒。"
+  - title: "（下）容量上限"
+    old: cap-old.webp
+    new: cap-new.webp
+    what: "从「用户最多等多久」算出队列长度，并给出这个网关每一项的取值和设置位置。"
+    why: "原文只列了要定哪几项，没有说怎么定。"
+  - title: "（下）探针"
+    new: probe-new.webp
+    what: "工程化篇的 worker 数、探针、停机移到这里，三种探针各问一个问题。"
+    why: "它们讲的是服务怎样运行，和并发是同一个话题；工程化篇留一段加链接。"
+  - title: "（下）后台任务"
+    old: metrics-old.webp
+    new: metrics-new.webp
+    what: "sleep 从 finally 移到循环末尾。"
+    why: "改正错误：原写法在采集途中被取消时，finally 会再睡 5 秒，拖慢停机。"
+  - title: "（下）分段耗时：新增图"
+    new: water-new.webp
+    what: "同一个请求在低负载和高负载下的四段耗时对比。"
+    why: "排错从「哪一段在涨」开始，原文没有画出来。"
+removed:
+  - item: "Java 与 Python 并发概念速查表（5 张）"
+    status: 删了
+    why: "近四十行的对照放在第二章，那时大部分概念还没讲。真正容易踩坑的差别留在各节的「与 Java 对照」提示块里。"
+  - item: "各小节里的 Java API 逐行对照表与 Java 代码"
+    status: 删了
+    why: "两边 API 相同的行不影响理解 Python；保留行为不同的部分，例如 interrupt、可重入锁、虚拟线程。"
+  - item: "CPython 与 JVM 的内存管理差异表"
+    status: 合并
+    to: "《并发、异步与任务协作（上）》第二章第 2 节的提示块"
+    why: "只留「JVM 不靠引用计数，所以没有 GIL」这一条。"
+  - item: "与 JavaScript 的三点差别"
+    status: 合并
+    to: "《并发、异步与任务协作（中）》第二章第 2 节的提示块"
+    why: "只留「创建时不会开始执行」这一条。"
+  - item: "常见错误与改进方式（整章）"
+    status: 合并
+    to: "《并发、异步与任务协作（中）》、《并发、异步与任务协作（下）》各节"
+    why: "每个错误放到讲它的那一节。"
+  - item: "并发决策树（整章）"
+    status: 合并
+    to: "《并发、异步与任务协作（下）》第二章、第六章"
+    why: "选模型放到开头，容量上限放到过载那一章。"
+  - item: "pinned memory 与多个 CUDA stream 的完整代码"
+    status: 删了
+    why: "只在拷贝成为瓶颈时才用得到，正文留一个提示块说明条件和注意事项。"
+  - item: "asyncio 的 Event 用法"
+    status: 合并
+    to: "《并发、异步与任务协作（上）》第四章第 3 节；《并发、异步与任务协作（中）》第六章第 3 节"
+    why: "用途与线程版相同，只差一个 await。"
+  - item: "StructuredTaskScope 逐条对照"
+    status: 合并
+    to: "《并发、异步与任务协作（中）》第五章第 1 节的提示块"
+    why: "它到 JDK 27 仍是预览特性，保留思路和差别即可。"

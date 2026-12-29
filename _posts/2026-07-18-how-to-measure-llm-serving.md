@@ -205,7 +205,7 @@ Table: 请求数增加时，吞吐一直在涨，TPOT 先越过了目标
 >
 > CPU 也是这样。程序等内存时，`top` 里显示的是 CPU 忙；IO Wait 指的是等磁盘这类外部设备，这时 CPU 上没有程序可跑。GPU 上和它相近的情形是一个 kernel 都没有，比如在等 CPU 准备下一步，这时利用率才会低。
 >
-> 这个指标的定义，见[《Python 并发》](/python-concurrency-asynchrony-and-task-collaboration.html#5-gpu在算还是在等-cpu)。
+> 这个指标的定义，见[《并发、异步与任务协作（下）》](/python-concurrency-combining-models-into-an-inference-service.html#5-gpu在算还是在等-cpu)。
 
 生成时 MFU 低是正常的，因为瓶颈在读显存（[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html#四读-prompt-和生成瓶颈正好相反)）。这时想提高速度，要减少读取量，或者让更多请求分摊一次读取，而不是换一个算得更快的 kernel。
 
