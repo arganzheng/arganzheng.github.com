@@ -125,7 +125,7 @@ Table: 本系列的总账（推算）
 | WebDataset、Energon 的索引与恢复、解码放 CPU 还是 GPU | [《多模态训练的数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html) 第二至四、八章 | 不再讲图像视频；《交付给训练》只补 Energon 8.0.0 的拓扑迁移 |
 | Ray 的 Task / Actor / 对象存储 / 所有权、KubeRay | RL 系列[《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html) 第三、四章（第二章只用一句话提到 Ray Data） | 《CPU 与 GPU 混合的数据流水线》从 block 和流式执行讲起，对象存储只给链接 |
 | vLLM 的离线入口 `LLM`、调度、调优 | vLLM 系列《架构总览》（离线入口一节）与《线上调优》 | 《合成数据的批量生成》只讲离线吞吐相关的旋钮和外层编排 |
-| 数据集的读路径、缓存层、对象存储 | AI 平台工程[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) 第二章 | 《交付给训练》讲训练读分片时对象存储的请求数、首字节延迟与本地缓存 |
+| 数据集的读路径、缓存层、对象存储 | 《集群与资源》[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) 第二章 | 《交付给训练》讲训练读分片时对象存储的请求数、首字节延迟与本地缓存 |
 
 Table: 本系列与已有文章的分工
 

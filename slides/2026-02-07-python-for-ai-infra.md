@@ -634,5 +634,5 @@ flowchart TB
 ## 下一步
 
 - **往下**：《C++ 在 AI-Infra》——Python 之下的那一层；《PyTorch 深度实践》——这些机制在 PyTorch 里的形态（`__setattr__` 注册、Dispatcher、DataLoader 进程）
-- **往上**：《vLLM 源码》——asyncio 引擎循环、多进程 worker、插件注册表的真实案例；《AI 平台工程》——镜像与交付
+- **往上**：《vLLM 源码》——asyncio 引擎循环、多进程 worker、插件注册表的真实案例；《集群与资源》——镜像与容器里的 GPU
 - 原文总纲：`/python-for-ai-infra.html`；通关自测在系列总结

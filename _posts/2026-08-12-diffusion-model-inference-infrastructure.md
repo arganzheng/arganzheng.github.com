@@ -388,7 +388,7 @@ Table: 一次 FLUX 1024² 生成跑起来时，卡上与它周边的十三样东
 - **三段分离**：文本编码器（小、一次、可以 CPU 或独立）、DiT（主体）、VAE 解码（显存峰值、可以独立 stage 或 Parallel VAE）——vLLM-Omni 的 stage-based 部署与 OmniConnector、SGLang 的 disaggregation；SwiftDiffusion 把 ControlNet 做成独立服务、LoRA 用 bounded async loading（前 $$k$$ 步不加 LoRA、边算边加载）；
 - 多 LoRA 服务：merge 与 unmerged 的代价、按请求切换、Nunchaku 的 4-bit + LoRA；模型级联（DiffServe：先小模型、判别器不过关再上大模型）；
 - 异步任务 API：`/v1/images/generations` 同步返回 vs `/v1/videos` 创建 job + 轮询 + 对象存储，进度与中间预览；
-- 成本：每张图 GPU·秒 → 价格（FLUX 1024² 在 H100 上 4–6 s，按 \$2.5 / 小时约半美分；视频几分钟）；扩缩容（队列长度、冷启动 = 加载几十 GiB 权重）；对平台系列的要求。
+- 成本：每张图 GPU·秒 → 价格（FLUX 1024² 在 H100 上 4–6 s，按 \$2.5 / 小时约半美分；视频几分钟）；扩缩容（队列长度、冷启动 = 加载几十 GiB 权重）；对 serving 平台的要求。
 
 核心问题是：
 
