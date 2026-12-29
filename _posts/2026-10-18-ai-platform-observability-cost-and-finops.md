@@ -9,19 +9,19 @@ updated: 2026-12-04
 date: 2026-10-18
 ---
 
-月初，财务把上个月的 GPU 账单转给平台组：64 张 H100，按每卡每小时 2.5 美元折下来是 115,200 美元。附带一个问题：这些钱花得值不值？平台组打开 Grafana，能给出的数字是两个——DCGM 报的平均"GPU 利用率"50%，节点上 `nvidia.com/gpu` 的平均分配率 85%。再换一个指标，`DCGM_FI_PROF_SM_ACTIVE` 的集群平均只有 35%。三个数字之间差了几十个百分点，而没有一张看板能说清这几十个点分别去了哪里、归哪个团队、对应前面哪一层的哪个机制。
+月初，财务把上个月的 GPU 账单转给平台组：64 张 H100，按每卡每小时 2.5 美元折下来是 115,200 美元。附带一个问题：这些钱花得值不值？平台组打开 Grafana，能给出的数字是两个——DCGM 报的平均"GPU 利用率"50%，节点上 `nvidia.com/gpu` 的平均分配率 85%。再换一个指标，`DCGM_FI_PROF_SM_ACTIVE` 的集群平均只有 35%。三个数字之间差了几十个百分点，而没有一张看板能说清这几十个点分别去了哪里、归哪个团队、由哪个机制造成。
 
-资源层与交付层搭起来的东西——GPU Operator、Kueue、MIG 与 HAMi、RDMA 与 checkpoint 存储、Serving 平台、推理网关——每一层都在做一个取舍：隔离换利用率、排队换碎片、冷启动换常驻成本。取舍做得对不对，只有两种办法知道：看运行状态，算成本。看不见就无法改进，算不清就无法说服任何人改配额、改切分、改扩缩容参数。可观测与 FinOps 是平台的反馈回路，没有它，前面各层的机制只是一次性的配置。
+集群和服务平台上的组件——GPU Operator、Kueue、MIG 与 HAMi、RDMA 与 checkpoint 存储、Serving 平台、推理网关——每一个都在做一个取舍：隔离换利用率、排队换碎片、冷启动换常驻成本。取舍做得对不对，只有两种办法知道：看运行状态，算成本。看不见就无法改进，算不清就无法说服任何人改配额、改切分、改扩缩容参数。可观测与 FinOps 是平台的反馈回路，没有它，这些机制只是一次性的配置。
 
 这一层的难点不在于工具——Prometheus、Grafana、OpenTelemetry 都是现成的——而在于 AI 负载把每一个环节都扭曲了。"利用率"这个词在 GPU 上至少有三个互不相等的定义；一张卡的指标要归到一个 Pod、一个队列、一个租户，需要穿过 kubelet 的设备分配记录；推理请求的成本按 token 计而不是按次计，成本模型要从 GPU 小时换算到每百万 token；训练任务的"空转"藏在通信等待里，DCGM 的 `GPU_UTIL` 把它报成 100%。通用的云成本工具对 GPU 的支持还很薄——OpenCost v1.121.2 有 `GPUAllocation` 结构，但使用率用的是 `GR_ENGINE_ACTIVE` 而不是 `SM_ACTIVE`。
 
 所以本篇分三段走。先把从硬件到请求的**四层指标**串成一条线，说清每一层从哪采、叫什么名字、哪些名字会骗人；再用这些指标定义**分配率、使用率、有效利用率**三个数，把它们之间的差距分解到具体原因；最后把指标变成**账单**——GPU 小时怎么分摊到团队、每百万 token 的成本怎么算、成本数据怎么回流到配额、切分与扩缩容的参数。
 
-本篇要回答总纲提出的核心问题：
+本篇要回答的核心问题：
 
-> **一个 64 卡集群上月账单 X 元，监控显示平均分配率 85%、平均 `SM_ACTIVE` 35%。这 50 个百分点的差距分别来自哪里——排队等 gang、训练的通信等待、推理的低峰空转、开发环境的长期占用？[^q0] 每一项对应本系列哪一篇的机制？[^q1]**
+> **一个 64 卡集群上月账单 X 元，监控显示平均分配率 85%、平均 `SM_ACTIVE` 35%。这 50 个百分点的差距分别来自哪里——排队等 gang、训练的通信等待、推理的低峰空转、开发环境的长期占用？[^q0] 每一项对应哪个机制，由哪一篇讲？[^q1]**
 
-版本以 NVIDIA DCGM Exporter 4.6.0-4.8.3、vLLM v0.28.0（只用指标名）、Kueue v0.19.4、OpenCost v1.121.2、llm-d-router v0.10.0（Endpoint Picker 的指标）、Kubernetes v1.37.0 为准。kube-state-metrics、cAdvisor、Prometheus 与 OpenTelemetry 只用通行的指标名与概念，不引用其源码。GPU 单价与吞吐数字全部是标注为假设的算例，不是任何供应商的报价或实测。本篇不引用其他系列的文章；训练框架与推理引擎的内部只作为指标来源，不展开。
+版本以 NVIDIA DCGM Exporter 4.6.0-4.8.3、vLLM v0.28.0（只用指标名）、Kueue v0.19.4、OpenCost v1.121.2、llm-d-router v0.10.0（Endpoint Picker 的指标）、Kubernetes v1.37.0 为准。kube-state-metrics、cAdvisor、Prometheus 与 OpenTelemetry 只用通行的指标名与概念，不引用其源码。GPU 单价与吞吐数字全部是标注为假设的算例，不是任何供应商的报价或实测。集群和服务平台的机制由[《集群与资源》](/gpu-cluster-and-resources.html)和[《模型服务》](/model-serving-platform.html)两个系列讲，本篇只读它们的指标、算它们的账，用到时链到具体的一篇；训练框架与推理引擎的内部只作为指标来源，不展开。
 
 ## 一、总览
 
@@ -76,13 +76,13 @@ flowchart TB
 - **算账 ① 成本模型**：GPU 小时乘单价，按团队、队列、租户分摊；OpenCost 对 GPU 的支持；闲置、排队、冷启动三种隐性成本（[第七章](#七成本模型)）。
 - **算账 ② 每百万 token**：推理成本换算成每百万 token，量化、PD 分离、批大小三个杠杆，和 API 定价比量级（[第八章](#八每百万-token-的成本)）。
 - **算账 ③ FinOps 回路**：成本数据回流到配额、切分和扩缩容参数，再从历史曲线做容量规划（[第九章](#九finops-回路与容量规划)）。
-- **核心问题**：分配率 85% 与 `SM_ACTIVE` 35% 之间的 50 个百分点分解到排队、通信等待、低峰空转、开发环境占用，各对应本系列哪一篇（[第十章](#十核心问题50-个百分点去了哪里)）。
+- **核心问题**：分配率 85% 与 `SM_ACTIVE` 35% 之间的 50 个百分点分解到排队、通信等待、低峰空转、开发环境占用，各由哪一篇的机制负责（[第十章](#十核心问题50-个百分点去了哪里)）。
 - **代价与边界**：采集开销、基数、归因的误差、成本模型的假设（[第十一章](#十一代价与边界)）。
 - **实践**：`mini-platform/` 的 `obs/` 与 `cost/`（[第十二章](#十二实践mini-platformobs-与-cost)）。
 
 ### 1. 引擎的需求
 
-引擎对可观测层的要求，和它对资源层的要求一样具体：
+引擎对可观测层的要求，和它对 GPU、网络、存储的要求一样具体：
 
 - **训练框架**要求平台知道"这个任务此刻在算还是在等"。它自己知道 step 时间、loss、MFU、每个 rank 的前向 / 反向 / 通信时间，但这些数字只在它的日志与 TensorBoard 里；平台需要它们以指标形式暴露（每 rank 一份、带 rank 与 job 标签），才能回答"这 32 张卡里哪一张在拖后腿"。反过来，训练框架不知道自己所在的卡温度多高、有没有 XID、NVLink 有没有重传——这些只有 DCGM 知道。**两边的数据要在同一个时间轴上对齐**，否则 straggler 的根因永远查不到硬件层。
 - **推理引擎**要求平台按它的指标而不是 CPU 利用率做决策。vLLM 暴露的 `vllm:num_requests_waiting`、`vllm:kv_cache_usage_perc`、TTFT / TPOT 直方图是扩缩容与路由的输入（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)），也是 SLO 的定义域。它还要求平台把 token 数记账：`vllm:prompt_tokens_total` 与 `vllm:generation_tokens_total` 按模型累计，但**按租户**的计数只能在网关做——引擎不知道请求属于谁。
@@ -142,7 +142,7 @@ flowchart TB
 
 ### 4. 哪些数只有当时才有
 
-这一篇和前面各篇有个区别：前面各层留下的是**对象**，可以 `kubectl get` 出来慢慢看；这一层处理的是**数**，而数有保质期。下面这张表按"事后还能不能补"排，它决定了可观测体系的建设顺序。
+可观测和平台的其他部分有个区别：调度、存储、服务这些部分留下的是**对象**，可以 `kubectl get` 出来慢慢看；可观测处理的是**数**，而数有保质期。下面这张表按"事后还能不能补"排，它决定了可观测体系的建设顺序。
 
 | 信号 | 从哪采 | 频率与保留 | 事后还能不能补 |
 |---|---|---|---|
@@ -204,7 +204,7 @@ Table: 本文的章节安排
 | ^^ | `DCGM_FI_DEV_GPU_TEMP` · `DCGM_FI_DEV_MEMORY_TEMP` | 默认表 | 温度 |
 | ^^ | `DCGM_FI_DEV_POWER_USAGE` · `DCGM_FI_DEV_TOTAL_ENERGY_CONSUMPTION` | 默认表 | 功耗（W）与累计能耗（mJ） |
 | ^^ | `DCGM_FI_DEV_SM_CLOCK` · `DCGM_FI_DEV_MEM_CLOCK` | 默认表 | 时钟；降频的直接证据 |
-| ^^ | `DCGM_FI_DEV_XID_ERRORS` | 默认表 | 最近一次 XID 码；非 0 即告警 |
+| ^^ | `DCGM_FI_DEV_XID_ERRORS` | 默认表 | 最近一次 XID 的编号，不是次数；按编号分级告警（第四章第 4 节） |
 | ^^ | `DCGM_FI_DEV_PCIE_REPLAY_COUNTER` · `DCGM_FI_PROF_PCIE_TX/RX_BYTES` | 默认表 | PCIe 重放与流量 |
 | ^^ | `DCGM_FI_DEV_NVLINK_BANDWIDTH_TOTAL` | 默认表 | NVLink 总带宽计数；CRC / REPLAY 错误计数在表中被注释 |
 | ^^ | `DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS` · `ROW_REMAP_FAILURE` | 默认表 | HBM 行重映射；ECC 字段在表中被注释 |
@@ -299,7 +299,7 @@ Table: DCGM_FI_PROF_* 字段的含义
 
 第一段差距（分配率到 100）是没分配出去的卡，第三章的分配率量的就是它；第二段差距（`GPU_UTIL` 到分配率）是"分配了但卡上什么都没跑"，第十章的低峰空转、开发环境占用都落在这里，任务在跑时 kernel 之间等 CPU 的空隙（launch 开销、dataloader 供不上数据）也在这一段，第十章把它和通信等待合计为 10 个点，图上记在下一级；第三段差距是本篇最关心的——**卡看起来在忙（`GPU_UTIL` 高）但 SM 大多空着**，训练的通信等待与推理的小批量 decode 都藏在这一段，kernel 末尾最后一波 CTA 填不满全部 SM 也算在这里；第四段差距对训练是正常开销，对 decode 则要换 `DRAM_ACTIVE` 来看（memory-bound 负载吃满 HBM 带宽时 `TENSOR_ACTIVE` 本来就低，不是浪费）。
 
-哪一个是"利用率"取决于负载：训练与 prefill 看 `TENSOR_ACTIVE`，decode 看 `DRAM_ACTIVE`，跨负载比较用 `SM_ACTIVE`——它对两类负载都有意义，也是总纲核心问题里用的那个。本篇第三章的三个数字用 `SM_ACTIVE`；OpenCost 用的是 `GR_ENGINE_ACTIVE`（第七章），两者数值不同，做对账时要知道各自看的是什么。经验上，**`GPU_UTIL` 高而 `SM_ACTIVE` 低，是"分配了但没算满"的最直接证据**，多数情况下是通信等待（训练）或小批量 decode（推理）。
+哪一个是"利用率"取决于负载：训练与 prefill 看 `TENSOR_ACTIVE`，decode 看 `DRAM_ACTIVE`，跨负载比较用 `SM_ACTIVE`——它对两类负载都有意义，也是本篇核心问题里用的那个。本篇第三章的三个数字用 `SM_ACTIVE`；OpenCost 用的是 `GR_ENGINE_ACTIVE`（第七章），两者数值不同，做对账时要知道各自看的是什么。经验上，**`GPU_UTIL` 高而 `SM_ACTIVE` 低，是"分配了但没算满"的最直接证据**，多数情况下是通信等待（训练）或小批量 decode（推理）。
 
 ### 4. 容器与 Pod 层
 
@@ -333,7 +333,7 @@ Table: vllm:* 指标分组
 2. **`_sum / _count` 给平均值**，对 SLO 没用但对成本有用——`rate(vllm:request_generation_tokens_sum[1h]) / rate(vllm:request_generation_tokens_count[1h])` 是平均输出长度。
 3. **`engine` 标签在单引擎时恒为 `0`**，聚合时记得 `sum by (model_name)`。
 
-训练框架没有统一的指标规范。平台侧的做法是**把训练进程当黑盒，只约定一组它必须暴露的指标名**，由训练脚本用 `prometheus_client` 暴露，或写本地 JSONL 由节点上的 sidecar 转换。本系列练手项目约定的最小集合（名字是本系列自定的，不是任何框架的原生名）：`train_step_seconds{job,rank}`（gauge，最近一步耗时）、`train_step_total{job,rank}`（counter）、`train_last_step_timestamp_seconds{job}`（hang 检测）、`train_loss{job}`、`train_tokens_per_second{job}`、`train_ckpt_seconds{job,phase}`（save / load）。第五章据此讲训练侧的可观测。
+训练框架没有统一的指标规范。平台侧的做法是**把训练进程当黑盒，只约定一组它必须暴露的指标名**，由训练脚本用 `prometheus_client` 暴露，或写本地 JSONL 由节点上的 sidecar 转换。本篇练手项目约定的最小集合（名字是自定的，不是任何框架的原生名）：`train_step_seconds{job,rank}`（gauge，最近一步耗时）、`train_step_total{job,rank}`（counter）、`train_last_step_timestamp_seconds{job}`（hang 检测）、`train_loss{job}`、`train_tokens_per_second{job}`、`train_ckpt_seconds{job,phase}`（save / load）。第五章据此讲训练侧的可观测。
 
 ### 6. 请求层：EPP 与网关
 
@@ -353,11 +353,11 @@ Table: vllm:* 指标分组
 
 Table: 分配率、利用率与效率的定义
 
-`E ≈ A × U` 不只是代数：把横轴画成卡的份额、纵轴画成已分配卡上"在算"的时间份额，E 就是一块矩形的面积，两段差距是围着它的两块空白（数字用总纲核心问题的 85% / 35%）：
+`E ≈ A × U` 不只是代数：把横轴画成卡的份额、纵轴画成已分配卡上"在算"的时间份额，E 就是一块矩形的面积，两段差距是围着它的两块空白（数字用开篇的 85% / 35%）：
 
 ![E ≈ A × U：矩形面积与两块空白](/img/in-post/ai-platform-observability-cost-and-finops-allocation-area.svg)
 
-三个数都按时间平均（一天、一月），也都可以按 namespace、队列、团队切分。它们之间的两段差距是平台可改进空间的两个部分：`1 − A` 是**没给出去的**（碎片、预留、隔离的坏节点、配额设置过紧），`A − E = A(1 − U)` 是**给出去了但没算的**（排队占位、通信等待、低峰空转、开发环境挂着）。总纲核心问题里的 85% 与 35% 就是 A 与 E；由此 U = 35 / 85 ≈ 41%，第十章把 `A − E = 50` 个点分解到原因。
+三个数都按时间平均（一天、一月），也都可以按 namespace、队列、团队切分。它们之间的两段差距是平台可改进空间的两个部分：`1 − A` 是**没给出去的**（碎片、预留、隔离的坏节点、配额设置过紧），`A − E = A(1 − U)` 是**给出去了但没算的**（排队占位、通信等待、低峰空转、开发环境挂着）。开篇的 85% 与 35% 就是 A 与 E；由此 U = 35 / 85 ≈ 41%，第十章把 `A − E = 50` 个点分解到原因。
 
 ### 2. PromQL
 
@@ -473,7 +473,13 @@ trace 的采样率要低（1%–5%）——每个请求一个 span 树的存储�
 
 两类故障只在日志里出现，指标是它们的滞后信号。
 
-**XID** 是驱动报告的 GPU 错误码，权威来源是内核日志（`dmesg` / `journalctl -k` 里的 `NVRM: Xid (PCI:…): 79, …`）。DCGM 的 `DCGM_FI_DEV_XID_ERRORS` 只报最近一个码，作为告警触发足够（`> 0` 即 page），作为复盘不够。做法是节点上一个日志采集器（Fluent Bit、Vector、OTel Collector 的 filelog receiver）对 `NVRM: Xid` 做正则匹配，产出一条带 `node`、`pci_bus_id`、`xid` 的事件；再由 Alertmanager 或一个小控制器执行**隔离动作**——给节点打 `cordon`、在 Kueue 的 `ResourceFlavor` 上通过 taint 把它摘出资源池（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)），让正在跑的 gang 任务按[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)的 checkpoint 恢复路径重启到别的节点。XID 的不同码含义不同（以 NVIDIA 文档为准），要在告警规则里分级：79（GPU 掉线）、48 / 64 / 95（无法纠正的显存错误、行重映射失败）page 并隔离；63（登记了一次行重映射）只 record，等任务结束后重置 GPU；13 / 31 / 43（多为程序错误）只 record。
+**XID** 是驱动报告的 GPU 错误码，权威来源是内核日志（`dmesg` / `journalctl -k` 里的 `NVRM: Xid (PCI:…): 79, …`）。DCGM 的 `DCGM_FI_DEV_XID_ERRORS` 的值是最近一次 XID 的编号，不是发生了几次。用它触发告警够用，但不能写成 `> 0` 就 page：程序写越界也会报 XID，要先把只需记录的编号排除掉。用它复盘不够，因为前面的编号会被后面的覆盖。做法是节点上一个日志采集器（Fluent Bit、Vector、OTel Collector 的 filelog receiver）对 `NVRM: Xid` 做正则匹配，产出一条带 `node`、`pci_bus_id`、`xid` 的事件；再由 Alertmanager 或一个小控制器执行**隔离动作**——给节点打 `cordon`、在 Kueue 的 `ResourceFlavor` 上通过 taint 把它摘出资源池（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)），让正在跑的 gang 任务按[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)的 checkpoint 恢复路径重启到别的节点。XID 的不同码含义不同（以 NVIDIA 文档为准），要在告警规则里分级（完整的对照表见[《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html)）：
+
+- **page 并隔离**：79（GPU 掉线）、48 / 64 / 95（无法纠正的显存错误、行重映射失败）；没有列进「只记录」的编号也先 page，由人判断。
+- **只记录，方便时重置 GPU**：63（登记了一次行重映射）、94（显存错误，影响限制在一个程序内）。
+- **只记录**：13 / 31 / 43（多为程序错误）。同一张卡上反复出现，再怀疑硬件。
+
+第十二章的告警规则按这个分级写。
 
 **NCCL** 的错误在训练进程的 stderr 里：`NCCL WARN` 后接 `Cuda failure` / `unhandled system error` / `Socket ... connect failed`，以及 PyTorch watchdog 的 `Watchdog caught collective operation timeout`。它们在指标上表现为 `train_last_step_timestamp_seconds` 停止前进（hang）或任务重启计数增加，但日志里的那行才说明**哪个 rank、哪条链路**。采集方式同上，正则匹配 `NCCL WARN` 与 `Watchdog caught`，标签带 `job`、`pod`（即 rank 的位置），告警按 job 聚合抑制——一次 hang 会让全部 rank 同时报超时，不要发 32 条。
 
@@ -535,7 +541,7 @@ Table: 任务级 GPU 时间线的几种形态
 - **扩缩容阈值**（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）：让 KEDA 按 `vllm:num_requests_running`（长上下文流量再挂 `kv_cache_usage_perc`）扩容，`vllm:num_requests_waiting` 只做兜底；每副本阈值由副本就绪时间内的并发涨幅倒推，例中纯反应式平时 3 个副本、阈值取饱和点 64 的 64%（41），有定时触发时抬到约九成（56）；
 - **容量规划**：需要的副本数 = 峰值 goodput 需求 / 单副本饱和点 goodput，向上取整再加冗余。
 
-饱和点随三件事变：量化（FP8 的 KV cache 更小、饱和点更高）、PD 分离（prefill 与 decode 各自的饱和点独立，第八章）、prefix cache 命中率（`vllm:prefix_cache_hits_total / queries_total` 高时 prefill 负担轻）。任何一项变了都要重测。
+饱和点随三件事变：量化（FP8 的 KV cache 更小、饱和点更高）、PD 分离（prefill 与 decode 各自的饱和点独立，第八章）、prefix cache 命中率（`vllm:prefix_cache_hits_total / queries_total` 高时 prefill 负担轻）。任何一项变了都要重测。换模型版本时，饱和点即使没变，回答变长也会让需要的副本变多，算法见[《评测与发布》](/model-evaluation-and-release.html)的「新版本要多少卡」一章。
 
 ### 3. 从 SLO 反推容量
 
@@ -620,7 +626,7 @@ OpenCost v1.121.2 的分配模型（`core/pkg/opencost/allocation.go` 的 `Alloc
 - **排队成本**：任务等资源的时间不占 GPU，但占人的时间与项目进度。度量是 `kueue_admission_wait_time_seconds` 的和乘以任务请求的卡数——"如果配额够，这些 GPU 小时本来可以在这段时间里产出"。它与闲置成本是同一枚硬币的两面：闲置在 A 团队的卡，就是 B 团队在排的队。两者同时高，说明配额（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）切得不对或 cohort 借用没开。
 - **冷启动成本**：推理副本从调度到就绪的时间里卡已分配但没服务；训练任务启动期同理。`(就绪时间 − 调度时间) × 卡数 × 单价 × 次数`。缩容到零省的是常驻成本，付的是每次冷启动——两者的比值决定该不该缩零（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）。
 
-把"按分配计费"与"闲置作展示列"放到总纲那个 64 卡集群的一个月账上，`allocate.py`（第十二章）输出的形状大致如下。**全部数字为假设**：单价取第八章的 2.5 美元/卡时，A = 85%、E = 35% 与第十章一致，四个团队的构成是编出来凑这两个数的：
+把"按分配计费"与"闲置作展示列"放到开篇那个 64 卡集群的一个月账上，`allocate.py`（第十二章）输出的形状大致如下。**全部数字为假设**：单价取第八章的 2.5 美元/卡时，A = 85%、E = 35% 与第十章一致，四个团队的构成是编出来凑这两个数的：
 
 | 归属 | 分配 GPU 小时 | 账单（按分配） | U（SM_ACTIVE） | 忙的 GPU 小时 | 闲置成本（展示列，不计费） | 闲置主要去向（第十章） |
 |---|---|---|---|---|---|---|
@@ -665,7 +671,7 @@ $$P_{\text{GPU}}$$ 是每卡每小时单价，$$N_{\text{GPU}}$$ 是一个副本
 
 ### 2. 三个杠杆
 
-- **量化**：FP8 / INT8 权重让同一张卡的权重占用减半、KV cache 空间增加、decode 的带宽需求下降，$$T$$ 上升（幅度以引擎实测为准，通常在 1.3–2 倍之间）；代价是精度评测与两个版本的灰度（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）。$$C_{1M}$$ 按 $$T$$ 的倍数下降。
+- **量化**：FP8 / INT8 权重让同一张卡的权重占用减半、KV cache 空间增加、decode 的带宽需求下降，$$T$$ 上升（幅度以引擎实测为准，通常在 1.3–2 倍之间）；代价是一次精度评测和一次灰度（[《评测与发布》](/model-evaluation-and-release.html)）。$$C_{1M}$$ 按 $$T$$ 的倍数下降。
 - **PD 分离**：prefill 与 decode 放在不同的 Pod 组（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)的 `DisaggregatedSet` 形态），各自按自己的饱和点扩缩。它不一定降低单副本的 $$T$$，但**把 goodput 提上去**——decode 不再被突发的长 prefill 打断，TPOT 稳定，同样的卡数能承诺更严的 SLO；也让两侧可以用不同的卡型（prefill 用算力强的、decode 用带宽大的），改变 $$P_{\text{GPU}}$$ 的构成。
 - **批大小**：并发上限（vLLM 的 `--max-num-seqs`、`--max-num-batched-tokens`，以 v0.28.0 文档为准）越大 $$T$$ 越高，但 TPOT 随之上升；在 SLO 内取最大批就是第六章的饱和点。`vllm:iteration_tokens_total` 直方图显示实际每步的 token 数，与配置的上限比就知道批有没有填满——填不满是负载不够（$$U$$ 的问题），不是引擎的问题。
 
@@ -677,7 +683,7 @@ $$P_{\text{GPU}}$$ 是每卡每小时单价，$$N_{\text{GPU}}$$ 是一个副本
 
 ### 1. 成本回流到配置
 
-FinOps 的"回路"指成本数据改变前面各层的参数，而不是只出一张报表：
+FinOps 的"回路"指成本数据改变集群和服务的参数，而不是只出一张报表：
 
 | 观察（第三、七章的数字） | 动作 | 改的是哪篇的机制 |
 |---|---|---|
@@ -718,18 +724,18 @@ flowchart TB
 
 采购或预留的决策来自历史负载曲线的三个统计量：**A 的 p95**（多少卡在 95% 的时间里是分配出去的——这是"基础容量"，适合预留 / 自建）、**A 的峰值与 p95 的差**（突发部分，适合按需）、**`kueue_pending_workloads` 的积分**（被压抑的需求——容量不够时排队会把真实需求藏起来，规划时要把它加回去）。
 
-训练与推理的错峰是 GPU 平台特有的机会：推理的低峰（夜间）正是训练可以借卡的时段。Kueue 的 cohort 借用与抢占（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）能把推理队列夜间释放的配额借给训练队列，前提是训练任务能被抢占并从 checkpoint 恢复（[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)），且推理的扩缩容真的在夜间缩了副本（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）。做到这一步，E 的日夜周期会被填平，A 与 E 的差距缩小——这是资源层与交付层的机制全部到位后才能出现的形状。
+训练与推理的错峰是 GPU 平台特有的机会：推理的低峰（夜间）正是训练可以借卡的时段。Kueue 的 cohort 借用与抢占（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）能把推理队列夜间释放的配额借给训练队列，前提是训练任务能被抢占并从 checkpoint 恢复（[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)），且推理的扩缩容真的在夜间缩了副本（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）。做到这一步，E 的日夜周期会被填平，A 与 E 的差距缩小——这是调度、checkpoint 和扩缩容三处的机制都到位后才能出现的形状。
 
 ## 十、核心问题：50 个百分点去了哪里
 
-回到总纲的问题：64 卡、A = 85%、E = 35%。15 个点没分配出去（`1 − A`），50 个点分配了但没算（`A − E`）。下面的分解是**一种典型的构成**，每个团队的比例不同，但每一项都有一个可以测量的指标——分解的意义在于每一项都能被单独观察、单独归到一篇：
+回到开篇的问题：64 卡、A = 85%、E = 35%。15 个点没分配出去（`1 − A`），50 个点分配了但没算（`A − E`）。下面的分解是**一种典型的构成**，每个团队的比例不同，但每一项都有一个可以测量的指标——分解的意义在于每一项都能被单独观察、单独归到一篇：
 
 | 去向 | 典型占比 | 怎么测（Prometheus） | 对应篇 / 机制 |
 |---|---|---|---|
 | **A − E = 50 个点（分配了但没算）** |  |  |  |
 | 推理低峰空转 | ~15 | 推理 namespace 的 (A − E) 在夜间 / 周末的积分；`vllm:num_requests_running` 接近 0 而 Pod 仍 Running | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)：KEDA 阈值 · minReplica · 缩零；[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)：低峰改切分 |
 | 开发环境与 notebook 长期占用 | ~10 | dev namespace 的 A 全天恒定、`SM_ACTIVE` < 5%；`FB_USED` 只有 CUDA context 的几 GB | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)：时间片；[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)：配额 + 空闲超时 |
-| 训练的通信与数据等待 | ~10 | 训练 job 的 `TENSOR_ACTIVE / SM_ACTIVE` 比值低<br/>`train_comm_wait_ratio`<br/>NVLINK / PCIE 流量呈周期性 | [《RDMA 进容器》](/rdma-networking-in-containers.html)：RDMA 是否生效 · NCCL 走了哪条路；引擎内部的并行策略（本系列边界外） |
+| 训练的通信与数据等待 | ~10 | 训练 job 的 `TENSOR_ACTIVE / SM_ACTIVE` 比值低<br/>`train_comm_wait_ratio`<br/>NVLINK / PCIE 流量呈周期性 | [《RDMA 进容器》](/rdma-networking-in-containers.html)：RDMA 是否生效 · NCCL 走了哪条路；引擎内部的并行策略（不归平台管） |
 | 排队占位（部分调度的 gang） | ~5 | 没有 gang 时：job 的部分 Pod Running 而其余 Pending，Running 的 `SM_ACTIVE` = 0；有 Kueue 时应为 0，否则查 AdmissionCheck 与 Pod 启动失败 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)：gang scheduling · Kueue 准入 |
 | checkpoint 写入停顿 | ~3 | `train_ckpt_seconds` × 频率 × 卡数；GPU 时间线上的周期性竖条 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)：异步 DCP · 存储写带宽 |
 | 启动与冷启动 | ~2 | Pod 从 Scheduled 到 Ready 的时间 × 卡数（`kube_pod_status_ready` 与 scheduled 时间差）；推理副本扩容期间 `vllm:*` 尚无数据 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)：镜像体积 · 预热<br/>[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)：权重加载<br/>[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)：扩容时间分解 |
@@ -753,7 +759,7 @@ Table: 50 个百分点的去向与测法
 
 **4、`1 − A` 那 15 个点里有 6 个是配额设置，不是硬件。**配额过紧的队列在账单上表现为"闲置"，在 Kueue 上表现为别的队列在排队——这两个信号要放在同一张看板上，才会被同时看到。
 
-分解完之后，每一项都成了前面某一篇的一个待办。这就是可观测层的作用：它自己不省一张卡，但它决定了前面各层的哪个开关该动。
+分解完之后，每一项都成了某个机制的一个待办。这就是可观测层的作用：它自己不省一张卡，但它决定了集群和服务上的哪个开关该动。
 
 ## 十一、代价与边界
 
@@ -771,7 +777,7 @@ Table: 50 个百分点的去向与测法
 
 ## 十二、实践：`mini-platform/obs/` 与 `cost/`
 
-本篇给 `mini-platform/` 加两个目录。硬件要求与前几篇相同（有 GPU 节点即可；MIG 相关的分配率算法需要 MIG 卡）。
+`mini-platform/` 是[《集群与资源》](/gpu-cluster-and-resources.html)和[《模型服务》](/model-serving-platform.html)两个系列逐篇搭起来的练手平台，本篇给它加两个目录。没有跟着搭也能做：集群里有 GPU 节点，跑着 Kueue 和 vLLM 就行；MIG 相关的分配率算法需要 MIG 卡。
 
 **`obs/dcgm-values.yaml`**——dcgm-exporter Helm chart（与 4.6.0-4.8.3 镜像同版本）的 values 片段，开 Pod label 映射并把 `SM_ACTIVE` / `SM_OCCUPANCY` 从注释里放出来。`customMetrics` 必须是完整表，这里只列本篇用到的字段（省略号处按 `etc/default-counters.csv` 补齐其余需要的行）：
 
@@ -884,7 +890,8 @@ spec:
     - name: platform.gpu.alerts
       rules:
         - alert: GpuXidError
-          expr: DCGM_FI_DEV_XID_ERRORS > 0
+          # 值是最近一次 XID 的编号；排除只需记录的 13、31、43、63、94
+          expr: DCGM_FI_DEV_XID_ERRORS > 0 != 13 != 31 != 43 != 63 != 94
           for: 0m
           labels:
             severity: page
@@ -974,7 +981,7 @@ spec:
 ```
 {% endraw %}
 
-看板上先看第一块：三条线之间的两段空隙就是第十章要分解的东西。把前几篇部署的训练任务（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的 DDP）与推理服务（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) 里的 vLLM 加网关）跑起来，第一块会出现明显的形状——训练任务启动的几分钟里 A 上升而 E 不动，推理服务在压测停止后 A 不变而 E 落到接近零。
+看板上先看第一块：三条线之间的两段空隙就是第十章要分解的东西。把训练任务（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的 DDP）与推理服务（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) 里的 vLLM 加网关）跑起来，第一块会出现明显的形状——训练任务启动的几分钟里 A 上升而 E 不动，推理服务在压测停止后 A 不变而 E 落到接近零。
 
 **`cost/allocate.py`**——从 Prometheus 拉一个时间窗内按 label 的分配时序与 token 计数，配一张单价表，输出每团队的 GPU 小时、成本、闲置比例，以及每模型 / 每租户的每百万 token 成本。它做的是 OpenCost 分配模型的一个子集（按分配计费、按 label 聚合），加上 OpenCost 没有的三样：`SM_ACTIVE` 作为使用率、队列维度、token 维度。
 
@@ -1144,9 +1151,9 @@ if __name__ == "__main__":
 3. 用 `SM_ACTIVE` 的积分算每团队"忙的 GPU 小时"与闲置比例；
 4. 用 `vllm:generation_tokens_total` 的增量算每模型的每百万 token 成本，再用 EPP 的 `fairness_id` 把模型成本按 token 占比分到租户。
 
-跑在前几篇的集群上，结果的形状（不给假测量，读者代入自己的数字）应当是：训练团队 GPU 小时多、U 在 40%–60%；推理服务 U 随负载变化大，压测时段每百万 token 成本比空闲时段低一个数量级；`unlabeled` 一行如果不为零，说明有 GPU Pod 没打 `team` label——这是准入策略（ValidatingAdmissionPolicy 或网关的 webhook）该拦下的。
+跑在这样的集群上，结果的形状（不给假测量，读者代入自己的数字）应当是：训练团队 GPU 小时多、U 在 40%–60%；推理服务 U 随负载变化大，压测时段每百万 token 成本比空闲时段低一个数量级；`unlabeled` 一行如果不为零，说明有 GPU Pod 没打 `team` label——这是准入策略（ValidatingAdmissionPolicy 或网关的 webhook）该拦下的。
 
-到这里，`mini-platform/` 各篇的增量合在一起（随文给出、由读者自行保存成对应文件，不是一个已发布的软件包）：
+到这里，`mini-platform/` 从《集群与资源》到本篇的增量合在一起（随文给出、由读者自行保存成对应文件，不是一个已发布的软件包）：
 
 - `cluster/` 与 `probes/` 是裸集群与第一个 Pending 的 GPU Pod；
 - `gpu/` 装上 GPU Operator 与 DRA；
@@ -1265,4 +1272,4 @@ Table: 本篇涉及的源码位置
    </details>
 
 [^q0]: 分两段拆。**`A − E` 的 50 个点**（分配了但没算）的一种典型构成：推理低峰空转约 15、开发环境与 notebook 长期占用约 10、训练的通信与数据等待约 10、排队占位（gang 只起了一部分 Pod）约 5、checkpoint 写入停顿约 3、启动与冷启动约 2；另有约 5 个点是测量上限，memory-bound 的 decode `DRAM_ACTIVE` 高而 `SM_ACTIVE` 低，这部分不是浪费。通信等待里，RDMA 没生效的部分平台可以回收，RDMA 生效后剩下的由并行策略决定。**`1 − A` 的 15 个点**（没分配出去）不在这 50 个点里：碎片约 6、隔离的坏节点约 3、预留与配额过紧约 6。每一项都有可测的指标：按 Pod label 把 DCGM 的 `SM_ACTIVE` 归到任务类型，再配 `vllm:num_requests_running`、`train_comm_wait_ratio`、`train_ckpt_seconds` 与 Kueue 的队列指标。详见[第三章](#三三个数字分配率使用率有效利用率)、[第七章](#七成本模型)、[第十章](#十核心问题50-个百分点去了哪里)。
-[^q1]: 推理低峰空转 → [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)（KEDA 阈值、minReplica、缩零）与[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)（低峰改切分）；开发环境长期占用 → [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)（时间片）与[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)（配额加空闲超时）；训练的通信等待 → [《RDMA 进容器》](/rdma-networking-in-containers.html)（RDMA 是否生效、NCCL 走了哪条路），其余是引擎内部的并行策略，在本系列边界之外；排队占位 → [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)（gang scheduling、Kueue 准入）；checkpoint 写入停顿 → [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)（异步保存、存储写带宽）；启动与冷启动 → [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)（镜像体积与预热）、[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)（权重加载）、[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)（扩容时间分解）；测量上限不归任何一篇。成本归因与激励 → 本篇（[第七](#七成本模型)至[九章](#九finops-回路与容量规划)）：按分配计费让人释放，按 `SM_ACTIVE` 出报告让人优化。
+[^q1]: 推理低峰空转 → [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)（KEDA 阈值、minReplica、缩零）与[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)（低峰改切分）；开发环境长期占用 → [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)（时间片）与[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)（配额加空闲超时）；训练的通信等待 → [《RDMA 进容器》](/rdma-networking-in-containers.html)（RDMA 是否生效、NCCL 走了哪条路），其余是引擎内部的并行策略，不归平台管；排队占位 → [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)（gang scheduling、Kueue 准入）；checkpoint 写入停顿 → [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)（异步保存、存储写带宽）；启动与冷启动 → [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)（镜像体积与预热）、[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)（权重加载）、[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)（扩容时间分解）；测量上限不归任何一篇。成本归因与激励 → 本篇（[第七](#七成本模型)至[九章](#九finops-回路与容量规划)）：按分配计费让人释放，按 `SM_ACTIVE` 出报告让人优化。

@@ -1,14 +1,4 @@
 ---
-- term: NAD
-  full: NetworkAttachmentDefinition
-  zh: 附加网络定义
-  say: N-A-D
-  desc: Multus 用它确定要给 Pod 接入的附加网络
-- term: RBAC
-  full: Role-Based Access Control
-  zh: 基于角色的访问控制
-  say: R-B-A-C
-  desc: 通过角色和绑定规定一个身份可以对哪些 API 对象执行哪些操作
 - term: TTFT
   full: time to first token
   zh: 首 token 时延
@@ -24,31 +14,11 @@
   zh: 低秩适配
   say: "/ˈlɔːrə/「洛拉」"
   desc: 冻结原权重、只训低秩矩阵的微调方法
-- term: OOB
-  full: out-of-bag
-  zh: 袋外
-  say: O-O-B
-  desc: 袋外样本：随机森林里没被某棵树抽中的样本，可当验证集用
-- term: EP
-  full: expert parallelism
-  zh: 专家并行
-  say: 逐字母 E-P
-  desc: 专家并行，把 MoE 的专家分到不同卡上
 - term: DP
   full: data parallelism
   zh: 数据并行
   say: 逐字母 D-P
   desc: 数据并行，每张卡一份完整模型
-- term: PP
-  full: pipeline parallelism
-  zh: 流水线并行
-  say: 逐字母 P-P
-  desc: 流水线并行，按层切到不同卡上
-- term: GDR
-  full: GPUDirect RDMA
-  zh: 网卡直接读写显存的 RDMA
-  say: G-D-R
-  desc: 网卡直接读写显存的 RDMA
 - term: SM
   full: streaming multiprocessor
   zh: GPU 流多处理器
@@ -59,11 +29,6 @@
   zh: 查询 GPU 状态与拓扑的管理库
   say: N-V-M-L
   desc: 查询 GPU 状态与拓扑的管理库
-- term: GID
-  full: local identifier / global identifier
-  zh: InfiniBand 子网内地址 / 跨子网（R…
-  say: G-I-D
-  desc: InfiniBand 子网内地址 / 跨子网（RoCE 必用）地址
 - term: TP
   full: tensor parallelism
   zh: 张量并行
@@ -74,21 +39,11 @@
   zh: InfiniBand
   say: 逐字母 I-B
   desc: InfiniBand 的简称
-- term: RoCE
-  full: RDMA over Converged Ethernet
-  zh: 以太网承载的 RDMA
-  say: "/ˈrɒki/「rocky」"
-  desc: 在以太网上承载 RDMA
 - term: PD
   full: prefill–decode
   zh: prefill–decode 分离
   say: 逐字母 P-D
   desc: PD 分离：prefill 与 decode 放到不同节点上跑
-- term: busbw
-  full: bus bandwidth / algorithm bandwidth
-  zh: 校正后的链路带宽与 S/T
-  say: "「busbw」"
-  desc: nccl-tests 报的两个带宽：校正后的链路带宽与 S/T
 - term: RDMA
   full: remote direct memory access
   zh: 远程直接内存访问
@@ -99,26 +54,6 @@
   zh: NVIDIA 集合通信库
   say: "/ˈnɪkəl/「nickel」"
   desc: NVIDIA 的集合通信库，多卡通信的事实标准
-- term: RAG
-  full: retrieval-augmented generation
-  zh: 检索增强生成
-  say: "/ræɡ/「rag」"
-  desc: 先检索资料，再让模型据此回答
-- term: GDS
-  full: GPUDirect Storage
-  zh: GPU 显存和存储之间直接传数据的 NVIDIA…
-  say: G-D-S
-  desc: GPU 显存和存储之间直接传数据的 NVIDIA 技术
-- term: SASS
-  full: "—（NVIDIA 未给出官方全称）"
-  zh: NVIDIA GPU 真正执行的机器指令
-  say: S-A-S-S
-  desc: NVIDIA GPU 真正执行的机器指令
-- term: PTX
-  full: Parallel Thread Execution
-  zh: NVIDIA 的虚拟 GPU 指令集
-  say: P-T-X
-  desc: NVIDIA 的虚拟 GPU 指令集，由 ptxas 再编译
 - term: MFU
   full: model FLOPs utilization
   zh: 模型算力利用率
@@ -129,11 +64,6 @@
   zh: 高带宽显存
   say: 逐字母 H-B-M
   desc: GPU 上的高带宽显存
-- term: D2H
-  full: device to host
-  zh: 设备到主机
-  say: 逐字母 D-2-H
-  desc: 显存拷回主机内存
 - term: MIG
   full: multi-instance GPU
   zh: 把一张 GPU 切成多个互相隔离的实例
@@ -144,3 +74,88 @@
   zh: NVIDIA 的 GPU 监控套件
   say: D-C-G-M
   desc: NVIDIA 的 GPU 监控套件
+- term: AWQ
+  full: Activation-aware Weight Quantization
+  zh: 激活感知权重量化
+  say: 逐字母 A-W-Q
+  desc: 按激活大小保护关键权重的低比特量化方法
+- term: EMA
+  full: exponential moving average
+  zh: 指数滑动平均
+  say: E-M-A
+  desc: 滑动平均：训练时另存一份平滑过的权重
+- term: FP8
+  full: 8-bit Floating Point
+  zh: 8 位浮点
+  say: F-P-8
+  desc: E4M3 / E5M2 两种 8 位浮点格式，训练与推理都在用
+- term: GPTQ
+  full: GPT post-training quantization
+  zh: GPT 训练后量化
+  say: 逐字母 G-P-T-Q
+  desc: 逐层用二阶信息补偿误差的训练后权重量化方法
+- term: ITL
+  full: inter-token latency
+  zh: token 间延迟
+  say: 逐字母 I-T-L
+  desc: token 间延迟，同 TPOT
+- term: NIXL
+  full: NVIDIA Inference Xfer Library
+  zh: NVIDIA 推理传输库
+  say: "「尼-克瑟」"
+  desc: NVIDIA 的推理数据传输库，用来搬 KV cache
+- term: QKV
+  full: query, key, value
+  zh: 注意力的三个投影
+  say: 逐字母 Q-K-V
+  desc: 注意力的三个投影，常合并成一个矩阵
+- term: RoPE
+  full: rotary position embedding
+  zh: 旋转位置编码
+  say: "/roʊp/「柔普」"
+  desc: 旋转位置编码：按位置把向量转一个角度
+- term: SE
+  full: standard error
+  zh: 标准误
+  say: S-E
+  desc: 标准误，统计量自身的波动大小
+- term: SFT
+  full: supervised fine-tuning
+  zh: 监督微调
+  say: 逐字母 S-F-T
+  desc: 监督微调，用指令和回答对训练模型
+- term: TPOT
+  full: time per output token
+  zh: 每输出 token 耗时
+  say: 逐字母 T-P-O-T
+  desc: 每个输出 token 的耗时，decode 延迟指标
+- term: CTA
+  full: cooperative thread array
+  zh: CUDA 里的线程块
+  say: C-T-A
+  desc: CUDA 里的线程块
+- term: DCP
+  full: distributed checkpoint
+  zh: PyTorch 的分布式 checkpoint …
+  say: D-C-P
+  desc: PyTorch 的分布式 checkpoint 格式
+- term: BF16
+  full: bfloat16
+  zh: 16 位脑浮点
+  say: B-F-16
+  desc: 指数位和 FP32 一样多的 16 位浮点格式，大模型权重最常用的精度
+- term: LWS
+  full: LeaderWorkerSet
+  zh: 多 Pod 副本控制器
+  say: L-W-S
+  desc: Kubernetes 上把一组 Pod 当作一个副本来管理的控制器
+- term: OCI
+  full: Open Container Initiative
+  zh: 开放容器标准
+  say: O-C-I
+  desc: 容器镜像格式的标准，每份镜像都有内容哈希（digest）
+- term: XID
+  full: —（NVIDIA 未给出官方全称）
+  zh: GPU 错误编号
+  say: X-I-D
+  desc: NVIDIA 驱动写在内核日志里的 GPU 错误编号
