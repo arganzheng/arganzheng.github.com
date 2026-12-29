@@ -17,6 +17,10 @@ date: 2026-10-24
 
 读者是要对训练或推理速度负责的工程师：看得懂监控面板，会用一两种 profiler，但遇到「每一层看着都正常」时不知道往哪走。
 
+## 缩写
+
+{% include glossary-table.html series="performance-diagnosis" %}
+
 ## 为什么写这个系列
 
 **工具按层分，问题不按层分。** GPU、网络、CPU、存储各有各的面板和专家。可是一次变慢经常从一层传到另一层，最先显出症状的那层往往不是原因。三个公开的数字：
@@ -93,6 +97,7 @@ Table: 一次跨层排查的记录（案例出自 SysOM-AI 论文 2.2、5.4.2 �
 | [《NCCL 测试、调优与排查 hang》](/nccl-tests-tuning-and-debugging-hangs.html) | 慢、卡、错三棵决策树，都从通信层进入 | 怎样先判断该不该进通信层 |
 | [《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html) | 一份 trace 拆成七项损失 | 七项里的一项变大以后，往下追到哪台机器、哪个进程 |
 | [《容错与弹性》](/fault-tolerance-and-elastic-training.html) | 慢卡的成因和检测器 | 检测器指出 rank 以后怎样找原因 |
+| [《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html) | 坏节点怎样发现、隔离、修复、放回，Xid 怎样分类 | 没有报错的变慢和卡住，怎样落到那一台机器；落到以后交给它 |
 | [《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html) | 渐变慢的四个嫌疑、Flight Recorder、值班手册 | 四个嫌疑都排除以后怎么办；时有时无的问题 |
 | [《线上调优》](/tuning-from-symptoms-to-parameters.html) | 从症状找到该调的参数 | 参数都没碰到上限，仍然慢 |
 | [《RL 后训练的配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)、[《多模态训练的配置与排障》](/multimodal-training-configuration-and-troubleshooting.html) | 两类负载特有的故障表 | 只引用，不重复 |
@@ -143,6 +148,26 @@ Table: 已有文章讲过的内容与本系列的分工
 
 先确认真的变慢，再把一起升级的部件一块一块换回去，只剩一个仓库时二分。最后讲怎样算出基准的门槛，以及它能发现多小的退化。
 
+### 6. [《系列总结与通关自测》](/performance-diagnosis-series-recap-and-self-test.html)
+
+不讲新内容。五篇压成一张「问题、结论、必记的数」的表，再给一套自测。其中三道题只给现象，要自己写出排查记录。读完正文再做。
+
+### 第一遍怎么读
+
+**先读 01，再按手上的问题选一篇**，不用按次序读完：
+
+| 你的情况 | 第一遍读 | 先跳过 |
+|---|---|---|
+| 手上的训练比预期慢 | 01 第二到五章 → 02 | 01 第六章，02 第八章 |
+| 手上的推理服务比预期慢 | 01 第二到五章 → 03 | 03 第六章 |
+| 任务卡住，或者偶尔停一下 | 04 第二、三、四章 → 01 第五章 | 04 第五到七章，等遇到抖动再读 |
+| 升级以后变慢 | 05 第二到四章 → 01 第五章 | 05 第五章的脚本 |
+| 没有急事，想学方法 | 01 → 02 第八章和 03 第七章两个完整的例子 | 各篇的命令和脚本 |
+
+Table: 按手上的问题选第一遍读什么
+
+第一遍不用记命令。每看到一个指标，停下来问一句：**它排除了哪一层？** 能答出来，再往下读。第二遍跟着自己的任务，把 04 第二章的清单先打开，把 05 第七章的基准先存一份。
+
 ## 公开案例
 
 正文只用下表里的公开材料，加上写明假设的推算。引用时分三类写清：
@@ -162,10 +187,10 @@ Table: 已有文章讲过的内容与本系列的分工
 | [EROICA，NSDI 2026](https://arxiv.org/pdf/2506.08528) | 80 个严重问题里 45 个是用户代码；一次改动查了一个月 | 只采 rank 0 会漏；二分的代价 | 02、05 |
 | [Greyhound，ATC 2025](https://www.usenix.org/system/files/atc25-wu-tianyuan.pdf) | 计算变慢平均 10 分钟就恢复；GPU 看着慢，其实是 CPU 被抢 | 先测 GPU 本身，再下结论 | 02、04 |
 | [ROCm 博客，MaxText 诊断](https://rocm.blogs.amd.com/software-tools-optimization/maxtext-slurm-agentic-diagnosis/README.html) | 两次排查：24 台机器里四台 RDMA 重传；192 张卡的任务被心跳误判为崩溃 | 用独立的记录检验日志里的结论 | 02、04 |
-| [vLLM #49460](https://github.com/vllm-project/vllm/issues/49460) | 容器限 6 核，编译线程池开了 86 个线程（提交者的判断） | 排队、KV、抢占都正常，查主机 | 03 |
+| [vLLM #49460](https://github.com/vllm-project/vllm/issues/49460) | 容器限 6 核，编译线程池开了 86 个线程（提交者的判断，截至 2026 年 12 月维护者没有确认） | 排队、KV、抢占都正常，查主机 | 03 |
 | [vLLM #63306](https://github.com/vllm-project/vllm/pull/63306)、[#65300](https://github.com/vllm-project/vllm/pull/65300) | Python 垃圾回收让每个 rank 停几十毫秒 | 抖动的周期和幅度 | 04 |
 | [Flight Recorder 博客，Meta](https://pytorch.org/blog/flight-recorder-a-new-lens-for-understanding-nccl-watchdog-timeouts/) | 超过 60% 的 NCCL 超时来自 CPU 侧 | 报超时的一方往往不是原因 | 04 |
-| [vLLM #52630](https://github.com/vllm-project/vllm/issues/52630) | 升级后吞吐降约 20%；在另一台机器上只换 torch，没有变慢；没有结论 | 一次只换一个变量 | 05 |
+| [vLLM #52630](https://github.com/vllm-project/vllm/issues/52630) | 升级后吞吐降约 20%；在另一台机器上只换 torch，没有变慢；截至 2026 年 12 月没有结论 | 一次只换一个变量 | 05 |
 | [FBDetect，SOSP 2024](https://tangchq74.github.io/FBDetect-SOSP24.pdf) | 线上检出 0.005% 的回归 | 能检出多小的退化取决于样本量 | 05 |
 
 Table: 公开案例与它们支撑的推理
@@ -186,6 +211,8 @@ Table: 公开案例与它们支撑的推理
 4. 在出事之前就把会消失的证据存好；
 5. 升级之后变慢，能把原因缩小到一个部件、一个提交，并让同样的事下次在上线前就被发现；
 6. 写出一份排查记录，别人照着它能重复每一步。
+
+有没有做到，用[《系列总结与通关自测》](/performance-diagnosis-series-recap-and-self-test.html)检验。
 
 [^q0]: 先算出理论上应该多快，知道差多少；再按层分段，知道差在哪一段；然后用对照一次排除一层，每一步写下看到什么、排除什么、下一步看哪里。四种现象用同一套方法，差别在证据从哪里来。详见[系列的整体主线](#系列的整体主线)和[排除一层，要写清三件事](#排除一层要写清三件事)。
 

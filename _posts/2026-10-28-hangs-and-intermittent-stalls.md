@@ -65,6 +65,8 @@ flowchart TB
 
 Table: 本文的章节安排
 
+文中的命令和环境变量对照过 PyTorch 2.16.0 的源码或各工具的文档，没有在真实集群上运行过；脚本各自验证到哪一步，写在代码块后面。
+
 ### 2. 本篇接在哪里
 
 - Flight Recorder 记录什么、怎样分析，见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#三hang-排查flight-recorder)；六类 hang 和决策树，见[《NCCL 测试、调优与排查 hang》](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)。本篇第三、四章讲它们的输入怎样收齐，以及结论怎样用别的记录检验。
@@ -107,6 +109,8 @@ start_debug_server(                     # 每个 rank 都要调用，放在 init
 )
 ```
 
+参数对照过 PyTorch 2.16.0 的源码，这段只做过语法检查，没有在真实集群上运行过。
+
 它没有鉴权，只能放在可信的内网里。
 
 **3、每个 rank 自己的日志，带时间。** 只留 rank 0 的日志，就看不到别人停在哪里。
@@ -125,9 +129,11 @@ f = open(f"/shared/diag/{job_id}/stack/rank_{rank}.txt", "a")
 faulthandler.register(signal.SIGUSR1, file=f, all_threads=True)
 ```
 
+在单个进程里试过，发信号后栈写进了文件；没有在真实集群上运行过。
+
 `py-spy` 更好用，还能看到 C++ 栈，但容器要有 `SYS_PTRACE` 权限。这个权限要写在 Pod 的配置里，出事以后再加就得重建容器，现场也就没了。
 
-**5、内核日志存盘。** GPU 掉卡（Xid）、网卡断开、进程被系统杀掉，都只记在内核日志里：
+**5、内核日志存盘。** GPU 报错（驱动给每种错误编了号，叫 Xid）、网卡断开、进程被系统杀掉，都只记在内核日志里：
 
 ```bash title="确认内核日志会写盘，重启后还能查"
 grep -E '^#?Storage' /etc/systemd/journald.conf     # 应为 persistent
@@ -214,7 +220,7 @@ Table: 一个训练任务身上的几种超时
 ```bash title="collect.sh：在每台机器上收集现场"
 #!/bin/bash
 OUT=/shared/diag/$1/$(hostname); mkdir -p $OUT; exec 2>$OUT/errors.txt
-PIDS=$(pgrep -f "$2")                                  # 例如 train.py
+PIDS=$(pgrep -f "$2" | grep -vx $$)                    # 例如 train.py；去掉这个脚本自己
 stacks() { for p in $PIDS; do timeout 20 py-spy dump --nonblocking --pid $p > $OUT/$1.$p.txt & done; wait; }
 
 date +%s.%N > $OUT/time.txt; chronyc tracking >> $OUT/time.txt
@@ -228,6 +234,8 @@ sleep 10
 stacks py2
 for p in $PIDS; do timeout 60 py-spy dump --native --pid $p > $OUT/native.$p.txt; done   # 会短暂暂停进程，放最后
 ```
+
+用假的 `py-spy`、`nvidia-smi` 走通过流程，每个文件都写出来了；没有在真实集群上运行过，要像本章小结的清单说的那样先演练一次。
 
 ```bash title="同时在所有机器上跑（Slurm 或 Kubernetes）"
 srun --jobid=$JOB_ID --overlap --ntasks-per-node=1 bash /shared/collect.sh $JOB_ID train.py
@@ -380,11 +388,13 @@ torchfrtrace /shared/diag/$JOB_ID/fr -p rank_ --allow-incomplete-ranks
 | 取下一个 batch，例如 `queue.get` | 加载器没有交出数据 | 加载器子进程还在不在；存储的读延迟 |
 | 写或读文件 | 存储卡住了 | `threads.txt` 里这个线程的状态是不是 `D`（不可中断的等待），`wchan` 在哪个函数 |
 | 等一把锁 | 进程内死锁 | 谁拿着这把锁，看同一个进程的其他线程 |
-| `cudaStreamSynchronize` 一类 | CPU 在等 GPU | 是等某个 kernel 做完，还是 GPU 掉了；查内核日志里的 Xid |
+| `cudaStreamSynchronize` 一类 | CPU 在等 GPU | 是等某个 kernel 做完，还是 GPU 出了硬件故障；查内核日志里的 Xid，先按编号分类，见下面 |
 | 另一次通信，而记录里没有 | 这次通信走的不是同一个后端 | gloo 或自己写的 socket 通信 |
 | 两份栈不一样 | 没有停，只是很慢 | 它在做什么费时的事，例如编译、保存 checkpoint |
 
 Table: 最先停下的 rank，按调用栈分
+
+**看到 Xid 不等于卡坏了**。79（GPU 从 PCIe 总线上掉线）、48、95 这类是硬件故障，要隔离那台节点；13、31 多半是程序写错了地址，跟着程序走，去查代码。同一张卡换了程序仍然反复报 13、31，才怀疑硬件。完整的对照表见[《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html#四发现哪台节点坏了)。
 
 Meta 在[介绍 Flight Recorder 的文章](https://pytorch.org/blog/flight-recorder-a-new-lens-for-understanding-nccl-watchdog-timeouts/)里给过一个比例：他们的集群上，超过 60% 的 NCCL 超时，原因在 CPU 侧，要么是某个 rank 卡在取数据、保存 checkpoint 这类操作上，要么是各 rank 走了不同的代码分支。网络和硬件占 20% 到 30%。所以先看调用栈，再查网络。
 
@@ -422,7 +432,7 @@ cuda-gdb -p <pid> -batch -ex "info cuda kernels" -ex "info cuda sms"
 
 然后找一条独立的证据来核对，就像第 1 节那样。这里是内核日志：rank 6 所在的机器，应该有一条 `Killed process`，时间早于所有 rank 停下的时间。找不到这一条，这句话就还是猜测。
 
-最后决定怎样恢复。原因在某台机器上，换掉它再重启；原因在代码里，重启之后还会在差不多的地方停下。重启和恢复本身，见[《容错与弹性》](/fault-tolerance-and-elastic-training.html#四重启torchrunelastic-agent-与-rendezvous)。
+最后决定怎样恢复。原因在某台机器上，先隔离它再重启任务，否则任务可能又调度回去（怎样隔离、修好以后怎样放回，见[《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html#五隔离节点迁走任务)）；原因在代码里，重启之后还会在差不多的地方停下。重启和恢复本身，见[《容错与弹性》](/fault-tolerance-and-elastic-training.html#四重启torchrunelastic-agent-与-rendezvous)。
 
 ## 五、抖动的形状
 
@@ -458,6 +468,8 @@ gaps = [b[0] - a[0] for a, b in zip(slow, slow[1:])]
 print(f"中位 {med:.3f} s，慢步 {len(slow)} 个，多花 {sum(t - med for _, t in slow):.1f} s")
 print("间隔（步）", gaps[:20], "中位", st.median(gaps) if gaps else None)
 ```
+
+用一份每 50 步慢一次的假数据跑过，算出的间隔是 50。
 
 间隔集中在一个数附近，就去找谁按这个间隔运行。注意间隔可能按时间固定，也可能按步数固定：换一个 batch 大小再跑，步数间隔不变的是代码里的定时动作，时间间隔不变的是外面的定时任务。
 
@@ -505,6 +517,8 @@ def _cb(phase, info):
         print(f"{time.time():.3f} gc gen{info['generation']} {ms:.1f} ms", flush=True)
 gc.callbacks.append(_cb)
 ```
+
+在单个进程里试过，没有在真实集群上运行过。
 
 再把打印的时刻和慢步的时刻对一次。对得上就按[《训练变慢》](/slow-training-from-step-time-to-root-cause.html#4-垃圾回收)的办法处理；推理服务用 vLLM 的 `VLLM_GC_DEBUG=1`。
 
@@ -603,6 +617,8 @@ class RingWatch:
             with open(f"{self.out}/step{step}_rank{self.rank}.json", "w") as f:
                 json.dump({"step": step, "seconds": seconds, "ring": list(self.buf)}, f)
 ```
+
+用 4 个 CPU 进程跑通过：让 rank 1 在第 70 步慢下来，4 个 rank 都写出了第 70 步的记录。限流和软中断两项用的是假文件，没有在真实集群上运行过。
 
 三点说明：
 

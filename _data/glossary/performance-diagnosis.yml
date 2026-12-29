@@ -1,0 +1,106 @@
+---
+- term: NCCL
+  full: NVIDIA Collective Communications Library
+  zh: NVIDIA 集合通信库
+  say: "/ˈnɪkəl/「nickel」"
+  desc: NVIDIA 的集合通信库，多卡通信的事实标准
+- term: MFU
+  full: model FLOPs utilization
+  zh: 模型算力利用率
+  say: 逐字母 M-F-U
+  desc: 模型算力利用率：模型本身需要的浮点运算 ÷ 硬件峰值，训练整体快慢看它
+- term: SM
+  full: streaming multiprocessor
+  zh: GPU 流多处理器
+  say: 逐字母 S-M
+  desc: GPU 的计算单元；SM 活跃度低说明 GPU 空着
+- term: TTFT
+  full: time to first token
+  zh: 首 token 时延
+  say: 逐字母 T-T-F-T
+  desc: 从发出请求到收到第一个 token 的时间
+- term: TPOT
+  full: time per output token
+  zh: 每输出 token 耗时
+  say: 逐字母 T-P-O-T
+  desc: 相邻两个输出 token 的平均间隔
+- term: ITL
+  full: inter-token latency
+  zh: token 间延迟
+  say: 逐字母 I-T-L
+  desc: token 间延迟，同 TPOT
+- term: SXM
+  full: Server PCI Express Module
+  zh: NVIDIA 板载模组形态
+  say: 逐字母 S-X-M
+  desc: NVIDIA 的板载模组形态，功耗与带宽高于 PCIe 卡
+- term: RDMA
+  full: remote direct memory access
+  zh: 远程直接内存访问
+  say: 逐字母 R-D-M-A
+  desc: 网卡直接读写远端内存，绕开对端 CPU 和内核
+- term: RoCE
+  full: RDMA over Converged Ethernet
+  zh: 以太网承载的 RDMA
+  say: "/ˈrɒki/「rocky」"
+  desc: 在以太网上承载 RDMA
+- term: DCGM
+  full: Data Center GPU Manager
+  zh: NVIDIA 的 GPU 监控套件
+  say: D-C-G-M
+  desc: NVIDIA 的 GPU 监控套件
+- term: GEMM
+  full: general matrix multiply
+  zh: 通用矩阵乘
+  say: "/dʒɛm/「jem」"
+  desc: 通用矩阵乘
+- term: FFN
+  full: feed-forward network
+  zh: 前馈网络
+  say: 逐字母 F-F-N
+  desc: 前馈网络：Transformer block 里 attention 之后的子层
+- term: MoE
+  full: mixture of experts
+  zh: 混合专家
+  say: 逐字母 M-O-E
+  desc: 混合专家模型，每个 token 只激活少数专家
+- term: FSDP
+  full: Fully Sharded Data Parallel
+  zh: 把参数、梯度、优化器状态切到各卡的数据并行
+  say: F-S-D-P
+  desc: 把参数、梯度、优化器状态切到各卡的数据并行
+- term: FP8
+  full: 8-bit Floating Point
+  zh: 8 位浮点
+  say: F-P-8
+  desc: E4M3 / E5M2 两种 8 位浮点格式，训练与推理都在用
+- term: TFLOPS
+  full: tera floating point operations per second
+  zh: 每秒万亿次浮点运算
+  say: "「T-FLOPS」"
+  desc: 每秒 10^12 次浮点运算，卡的峰值算力单位
+- term: ROCm
+  full: Radeon Open Compute
+  zh: AMD GPU 软件栈
+  say: "/ˈrɒkəm/「若康」"
+  desc: AMD 的 GPU 软件栈
+- term: Xid
+  full: NVIDIA driver error identifier
+  zh: NVIDIA 驱动的 GPU 错误编号
+  say: "「X-I-D」"
+  desc: 驱动给 GPU 错误编的号，写在内核日志里；有的是硬件故障，有的是程序错误
+- term: CFS
+  full: Completely Fair Scheduler
+  zh: 完全公平调度器
+  say: 逐字母 C-F-S
+  desc: Linux 分配 CPU 时间的调度器；容器的 CPU 限额由它的带宽控制执行，每 100 ms 结算一次
+- term: eBPF
+  full: extended Berkeley Packet Filter
+  zh: 扩展的伯克利包过滤器
+  say: "「e-B-P-F」"
+  desc: 在 Linux 内核里运行小段安全程序的机制，可以从进程外面一直采样
+- term: NTP
+  full: Network Time Protocol
+  zh: 网络时间协议
+  say: 逐字母 N-T-P
+  desc: 让各台机器的时钟对齐的协议

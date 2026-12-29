@@ -59,6 +59,8 @@ flowchart TB
 
 Table: 本文的章节安排
 
+文中的命令和参数对照过 vLLM v0.36.0 的源码或文档，没有在真实集群上运行过；脚本各自验证到哪一步，写在代码块后面。
+
 
 
 ### 2. 本篇接在哪里
@@ -150,6 +152,8 @@ for v in old new; do
 done
 ```
 
+用假的 `docker`、`curl` 和 `vllm` 走通过流程，新旧交替的次序是对的；没有在真实集群上运行过。
+
 **说明**：
 
 - 客户端 `vllm bench serve` 固定用一个版本，装在宿主机上。如果客户端也跟着镜像换，就同时变了两样东西；
@@ -210,6 +214,8 @@ diff pkgs-OLD.txt pkgs-NEW.txt
 diff libs-OLD.txt libs-NEW.txt
 ```
 
+这段只做过语法检查，没有真的拉镜像跑过。
+
 这里不用 `pip list`，因为镜像里不一定带 `pip`。`${!v}` 是 bash 的写法，zsh 里不能用。
 
 ### 3. 列出默认值
@@ -229,6 +235,8 @@ for f in sorted(dataclasses.fields(EngineArgs), key=lambda f: f.name):
 done
 diff defaults-OLD.txt defaults-NEW.txt
 ```
+
+这段只做过语法检查，没有真的拉镜像跑过。
 
 它有一个盲区：默认值是 `None` 的参数，真正的值在启动时才根据模型和硬件算出来，这里两边都显示 `None`。#52630 里就有一个：`async_scheduling`。
 
@@ -482,11 +490,14 @@ for i in 1 2 3 4 5 6 7 8 9; do
   v=$(measure "$i") || exit 125
   vals="${vals:+$vals,}$v"
   [ "$i" -lt 3 ] && continue
-  python3 compare.py "$OLD" "$vals"; rc=$?
+  out=$(python3 compare.py "$OLD" "$vals"); rc=$?; echo "$out"
+  [ -z "$out" ] && exit 125                   # compare.py 自己出错时退出码也是 1，不能当成「慢」
   [ $rc -ne 125 ] && exit $rc                 # 已经分得出来，不再加测
 done
 exit 125
 ```
+
+用假的 `uv` 和 `vllm` 走通过流程，快、慢、装不上三种情况的退出码是对的；没有在真实集群上运行过。
 
 ```bash title="启动二分"
 mkdir -p ~/bisect && cp compare.py ~/bisect/
@@ -711,6 +722,8 @@ done
 exit $status
 ```
 
+用 #52630 的数当假结果跑过，没有在真实集群上运行过。
+
 `compare.py` 默认的门槛是 10%，用在这里要改成自己算出来的值。**「分不出来」也算没有通过**：波动突然变大，本身就说明有什么变了。
 
 ### 6. 每次都要存下来的东西
@@ -733,6 +746,8 @@ docker logs "$NAME" > "$D/serve.log" 2>&1
 hostname > "$D/host.txt"
 ```
 {% endraw %}
+
+用假的 `nvidia-smi` 和 `docker` 走通过流程，没有在真实集群上运行过。
 
 ## 八、本文小结
 

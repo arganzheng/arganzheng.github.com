@@ -64,6 +64,8 @@ flowchart TB
 
 Table: 本文的章节安排
 
+文中的命令和指标名对照过各自版本的源码或文档，没有在真实集群上运行过；脚本各自验证到哪一步，写在代码块后面。
+
 例子里有两组数，条件不同，不能相乘：13 ms 是轻负载下的，用在第三章讲理论上限；33%、29%、38% 是压测时的，用在第四章讲分段。两组都来自 2024 年的旧版本，新版本的数字已经不同。
 
 ### 2. 本篇接在哪里
@@ -242,6 +244,8 @@ for step, batch in enumerate(loader_iter):
         model(batch).backward(); optimizer.step(); optimizer.zero_grad()
 ```
 
+用 CPU 上的小模型跑通过流程，没有在真实集群上运行过。
+
 等数据的时间在取下一个 batch 的那一行前后量，不需要同步。为什么会这样异步，见[《PyTorch 性能优化与调试》](/pytorch-performance-optimization-and-debugging.html#四度量3profiler-与-nsight怎么看出瓶颈属于哪一类)。
 
 ### 3. 推理的一个请求怎样分
@@ -352,6 +356,8 @@ for d in range(torch.cuda.device_count()):
     m = statistics.median(ts[50:])        # 前 50 次用来升温、升频
     print(f"cuda:{d} {m*1e3:.2f} ms, {2*n**3/m/1e12:.0f} TFLOPS")
 ```
+
+这段只做过语法检查，没有在真实集群上运行过。
 
 有一点要注意：这个测试通过，只能排除明显的计算故障。字节跳动的 [MegaScale](https://arxiv.org/abs/2402.15627) 里，约 0.5% 的机器训练时偏慢，单独做矩阵乘却看不出差别；过热的卡也要连续跑几分钟才会降频。
 
