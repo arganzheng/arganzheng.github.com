@@ -554,7 +554,7 @@ Table: 原生 Kubernetes 的三种空缺
 - **Serving 层**（《Serving 平台》）：副本的生命周期。LeaderWorkerSet v1.1.0 的 `LeaderWorkerSet`（`api/leaderworkerset/v1/leaderworkerset_types.go` 的 `LeaderWorkerSetSpec.LeaderWorkerTemplate`）表达多 Pod 副本；[KServe](# "tip: K8s 上的模型推理平台：用 InferenceService / LLMInferenceService 对象描述一个推理服务。") v0.21.0 的 `InferenceService`（`serving.kserve.io/v1beta1`）面向传统模型、`LLMInferenceService`（`serving.kserve.io/v1alpha1` 与 `v1alpha2`，后者是存储版本，`pkg/apis/serving/v1alpha2/llm_inference_service_types.go`）面向 LLM 并内置 llm-d 的架构；llm-d v1.1.0 是 vLLM 与 Kubernetes 社区共同推动的 LLM Serving 栈；KubeRay 的 `RayService` 把 Ray Serve 放到 Kubernetes 上；KEDA v2.20.2 的 `ScaledObject`（`apis/keda/v1alpha1/scaledobject_types.go`，`triggers` 字段接 Prometheus scaler）按引擎指标扩缩容。
 - **网关层**（《模型网关与多租户》）：请求的路由与治理。Gateway API Inference Extension v1.6.2 的 `InferencePool`（`inference.networking.k8s.io/v1`，`api/v1/inferencepool_types.go`，`EndpointPickerRef` 字段指向 EPP）替代 Service 作为 `HTTPRoute` 的后端；Endpoint Picker（EPP）的实现在 llm-d-router v1.1.0（`cmd/epp`、`pkg/epp`），按每个副本的队列、KV cache 使用率与已加载的 [LoRA](# "tip: Low-Rank Adaptation：一种轻量微调方法，在基础模型上叠加小的适配权重；一个副本可以同时加载多个 LoRA，服务不同的微调版本。") 选目标；`InferenceObjective`（`llm-d.ai/v1`，定义在 llm-d-router 的 `apix/v1`）表达请求优先级。多租户、配额、灰度建立在这个网关之上。
 
-可观测与成本不属于其中任何一层，它读两层的数（《可观测、成本与 FinOps》）：DCGM Exporter 4.10.0 的硬件指标（`etc/default-counters.csv` 里的 `DCGM_FI_DEV_GPU_UTIL_RATIO`、`DCGM_FI_DEV_FB_USED_BYTES`；`DCGM_FI_PROF_SM_UTIL_RATIO` 在同一文件中默认注释掉，需要打开）、引擎的 `vllm:*` 指标、网关的 token 计数，三处拼成从硬件到请求的链条；OpenCost v1.121.2（`pkg/costmodel` 的 allocation 逻辑含 GPU 字段）按 label 把 GPU 成本分摊到团队与模型。
+可观测与成本不属于其中任何一层，它读两层的数（《可观测、成本与 FinOps》）：DCGM Exporter 4.10.0 的硬件指标（`etc/default-counters.csv` 里的 `DCGM_FI_DEV_GPU_UTIL_RATIO`、`DCGM_FI_DEV_FB_USED_BYTES`；`DCGM_FI_PROF_SM_UTIL_RATIO` 在同一文件中默认注释掉，需要打开）、引擎的 `vllm:*` 指标、网关的 token 计数，三处拼成从硬件到请求的链条；OpenCost v1.122.0（`pkg/costmodel` 的 allocation 逻辑含 GPU 字段）按 label 把 GPU 成本分摊到团队与模型。
 
 ### 4. 两层之间的接口
 
@@ -619,7 +619,7 @@ sequenceDiagram
 | 网关 | Gateway API Inference Extension v1.6.2 | 缺概念：InferencePool | 副本不可互换的后端集合 | 《模型网关与多租户》 |
 | ^^ | llm-d-router v1.1.0（EPP） | 缺信号：按副本状态选后端 | KV cache / 队列 / LoRA 感知路由 | 《模型网关与多租户》 |
 | 可观测 | DCGM Exporter 4.10.0 | 缺信号：硬件指标 | 分配率 vs 使用率 | 《可观测、成本与 FinOps》 |
-| ^^ | OpenCost v1.121.2 | 缺信号：成本分摊 | 每团队、每模型、每百万 token 的成本 | 《可观测、成本与 FinOps》 |
+| ^^ | OpenCost v1.122.0 | 缺信号：成本分摊 | 每团队、每模型、每百万 token 的成本 | 《可观测、成本与 FinOps》 |
 
 Table: 组件全景图按层落位
 
@@ -959,7 +959,7 @@ Table: 全系列术语表
 | Gateway API Inference Extension v1.6.2 `api/v1/inferencepool_types.go` | `InferencePool`（`inference.networking.k8s.io/v1`）、`EndpointPickerRef`<br/>EPP 实现在 llm-d-router v1.1.0 `cmd/epp`、`pkg/epp`<br/>`InferenceObjective` 在 llm-d-router `apix/v1/inferenceobjective_types.go` |
 | KEDA v2.20.2 `apis/keda/v1alpha1/scaledobject_types.go`、`pkg/scalers/prometheus_scaler.go` | `ScaledObjectSpec.Triggers`；Prometheus scaler |
 | DCGM Exporter 4.10.0 `etc/default-counters.csv` | `DCGM_FI_DEV_GPU_UTIL_RATIO`、`DCGM_FI_DEV_FB_USED_BYTES` 默认开启；`DCGM_FI_PROF_SM_UTIL_RATIO` 默认注释 |
-| OpenCost v1.121.2 `pkg/costmodel/allocation.go` | allocation 合并逻辑中的 GPU 字段（《可观测、成本与 FinOps》展开） |
+| OpenCost v1.122.0 `pkg/costmodel/allocation.go` | allocation 合并逻辑中的 GPU 字段（《可观测、成本与 FinOps》展开） |
 
 Table: 本篇涉及的源码与 CRD 位置
 
