@@ -231,6 +231,26 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 
 <!-- v -->
 
+### 梯度穿过 attention：按同一组权重往回分
+
+![前向 out2 是三个 value 按 0.27、0.27、0.45 相加，反向时三个 value 按同样的权重分到梯度；三个位置一起回传时是权重表的一列之和](/img/in-post/transformer-02-attention-gradient.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文 /transformer-token-journey-training-and-inference.html 第二章第 5.4 小节。v_j 的梯度 = 各位置的权重 P_ij × 那个位置输出收到的梯度，再相加。三个位置都收到 (1, 0, 0, 0) 时，第一维是 1.39、1.15、0.45。
+</aside>
+
+<!-- v -->
+
+### 采样：同一组分数，五种做法
+
+![同一组 16 个分数上的贪心、温度 1、温度 0.5、温度 2、top-k = 3：token 3 的概率依次是选中、0.244、0.548、0.131、0.545](/img/in-post/transformer-02-sampling-five-ways.svg){: style="max-height: 500px"}
+
+<aside class="notes" markdown="1">
+原文第三章第 2 节。温度除在 softmax 之前的分数上：小于 1 拉大差距，大于 1 缩小差距，趋近 0 就是贪心。top-k 把第 k 名之后的分数改成 −∞。
+</aside>
+
+<!-- v -->
+
 ### 朴素做法：25 个位置里有 18 个是重算
 
 ![没有 KV cache 的生成：每一步都把整段序列重新前向一遍，旧 token 的位置反复重算](/img/in-post/transformer-token-journey-training-and-inference-naive-recompute.svg){: style="max-height: 460px"}
@@ -258,7 +278,17 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 ![d = 4 单头玩具：prefill 把 t0–t2 的 K、V 写进 cache（3 行），decode 只算 t3 一行并追加成第 4 行，q3 与 4 行 K 打分得到 out3](/img/in-post/transformer-token-journey-training-and-inference-kv-append-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /transformer-token-journey-training-and-inference.html 第三章第 4.2 小节，原文里这张图可以逐步播放。d = 4 单头、W_V = I：prefill 送入 t0–t2，K 行 (1, 0, 2, 0)、(0, 1, 0, 2)、(1, 1, 1, 1)，V = x 写进 cache（3 × 4），3 × 3 打分表遮 3 格，输出 (1, 0, 1, 0)、(0.12, 0.88, 0.12, 0.88)、(0.73, 0.73, 0.27, 0.27)。decode 送入 t3 = (0, 0, 1, 1)：q3 = (1, 1, 1, 1)，k3 = v3 = (0, 0, 1, 1)，torch.cat 追加成第 4 行（4 × 4），旧行不动；q3 · K = (3, 3, 4, 2)，除以 2 后 softmax 得 (0.235, 0.235, 0.387, 0.143)，out3 = (0.62, 0.62, 0.38, 0.38)。不用 cache 要算 4 × 4 表、遮 6 格，其中 3 行 prefill 已算过。真实形状：玩具模型每层 [1, 2, 3, 4] → [1, 2, 4, 4]；GPT-2 small 12 层 × 12 头 × 64 维。
+原文 /transformer-token-journey-training-and-inference.html 第三章第 4.3 小节，原文里这张图可以逐步播放。d = 4 单头、W_V = I：prefill 送入 t0–t2，K 行 (1, 0, 2, 0)、(0, 1, 0, 2)、(1, 1, 1, 1)，V = x 写进 cache（3 × 4），3 × 3 打分表遮 3 格，输出 (1, 0, 1, 0)、(0.12, 0.88, 0.12, 0.88)、(0.73, 0.73, 0.27, 0.27)。decode 送入 t3 = (0, 0, 1, 1)：q3 = (1, 1, 1, 1)，k3 = v3 = (0, 0, 1, 1)，torch.cat 追加成第 4 行（4 × 4），旧行不动；q3 · K = (3, 3, 4, 2)，除以 2 后 softmax 得 (0.235, 0.235, 0.387, 0.143)，out3 = (0.62, 0.62, 0.38, 0.38)。不用 cache 要算 4 × 4 表、遮 6 格，其中 3 行 prefill 已算过。真实形状：玩具模型每层 [1, 2, 3, 4] → [1, 2, 4, 4]；GPT-2 small 12 层 × 12 头 × 64 维。
+</aside>
+
+<!-- v -->
+
+### 时间花在哪：prefill 算得多，decode 读得多
+
+![GPT-2 small 在 A100 上按峰值粗算：decode 1 个请求计算 0.0008 ms、读权重 0.12 ms；32 个请求拼在一起读写 KV 0.604 ms；prefill 1,024 个 token 计算 0.82 ms](/img/in-post/transformer-02-decode-time-breakdown.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文第三章第 6.2、6.3 小节。权重不管算几个 token 都要全部读一遍。拼 batch 能摊薄读权重，不能摊薄 KV：每个请求读自己的 cache。按峰值粗算，不是实测延迟。
 </aside>
 
 <!-- v -->
@@ -351,6 +381,56 @@ y = y.transpose(1, 2).contiguous().view(B, T, C)              # 拼回去
 
 <!-- v -->
 
+### 拼回去为什么要 contiguous
+
+![transpose 之后内存为什么不连续：读的顺序变了，内存没有动；contiguous 拷贝一份之后 view 才能读成每个 token 一行](/img/in-post/transformer-03-transpose-contiguous.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-model-py-line-by-line.html 第五章第 4 节。2 个头、2 个 token、每头 2 个数。transpose 不搬数据，token 0 要的 0 1 和 4 5 中间隔着 token 1 的 2 3，view 报错；contiguous 按新顺序拷贝成 0 1 4 5 2 3 6 7。
+</aside>
+
+<!-- v -->
+
+### wte 和 lm_head 是同一张表
+
+![两个名字共用一张权重表：wte 用编号取一行，lm_head 拿最后的向量和 12 行各做一次点积](/img/in-post/transformer-03-tied-weight.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-model-py-line-by-line.html 第七章第 2 节。玩具词表 12 个词。wte 查表：编号 1 → cat 那一行；lm_head 打分：sat 位置最后的向量和每行点积，on 得 3.25 最高。两种用法的梯度加进同一个 .grad，优化器只更新一次。GPT-2 small 省 3860 万参数。
+</aside>
+
+<!-- v -->
+
+### 写回残差流的权重，初始化时再缩小一次
+
+![初始化缩放前后的残差流大小：不缩放时 6、12、24 层最后是 1.05、1.51、2.18，缩放后都在 0.3 附近](/img/in-post/transformer-03-residual-std.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-model-py-line-by-line.html 第七章第 3.2 小节。宽度 768、随机初始化、不训练，量每一层之后残差流的标准差。c_proj 用 0.02 / √(2L)：两种做法里残差流都逐层变大，差别在终点——不缩放时层越多终点越高，缩放后 6、12、24 层都停在 0.3 附近。12 层时 1.51 对 0.29，约 5 倍，和 √24 ≈ 4.9 对得上。
+</aside>
+
+<!-- v -->
+
+### forward 的两个分支：训练算全部，推理算最后一行
+
+![训练和推理各算哪几行分数：训练时三个位置都算，平均 loss 0.70；推理时只算 sat 那一行](/img/in-post/transformer-03-lm-head-rows.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-model-py-line-by-line.html 第八章。输入 The cat sat，用 01 的玩具权重。训练：正确答案 cat、sat、on，loss 0.58、0.78、0.75，平均 0.70。推理：前两行预测的词 prompt 里已经有了。T = 1024 时 lm_head 全算是 79 GFLOPs，只算一行省 99.9%。
+</aside>
+
+<!-- v -->
+
+### generate 一圈：温度与 top-k 手算
+
+![温度与 top-k 手算：分数除以 0.5，第 2 名之后改成负无穷，softmax 得 0.88 和 0.12，按概率抽一个](/img/in-post/transformer-03-generate-temperature-topk.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-model-py-line-by-line.html 第九章第 2 节。(2, 1, 0.5, 0, −1) ÷ 0.5 = (4, 2, 1, 0, −2)；top_k = 2 的门槛是 2；softmax 只在前两个之间分配。温度 1、不截断时第一个词是 0.56。
+</aside>
+
+<!-- v -->
+
 ### generate：裁窗口、整段重算、只取最后位置采样
 
 ![nanoGPT generate 自回归循环的终态（block_size = 4、prompt 3 个 token、生成 3 个）](/img/in-post/nanogpt-model-py-line-by-line-generate-loop-steps.svg){: style="max-height: 460px"}
@@ -418,6 +498,26 @@ flowchart LR
 
 <!-- v -->
 
+### 微调时的 padding：补出来的位置不算 loss
+
+![padding 后哪些位置算 loss：短样本补 2 个 pad，目标补 −100，loss 是 8 个位置的平均](/img/in-post/transformer-04-padding-loss.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-train-py-and-training-a-model-that-writes.html 第五章第 4 节。补在右边，causal mask 让前面的位置读不到 pad。目标写 ignore_index：PyTorch 默认 −100，nanoGPT 的 model.py 用 −1。
+</aside>
+
+<!-- v -->
+
+### 评估为什么要取 200 个 batch
+
+![单个 batch 与 200 个 batch 平均的抖动：单个在 2.27 到 2.42 之间跳，200 个平均相差不超过 0.01](/img/in-post/transformer-04-eval-noise.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-train-py-and-training-a-model-that-writes.html 第七章第 2 节。第三章训练好的小模型，参数不动。单个 batch 的抖动 0.15，会盖过每 100 步的进步；estimate_loss 在训练集和验证集上各取 eval_iters 个求平均。
+</aside>
+
+<!-- v -->
+
 ### 一次迭代：梯度累积、预取、DDP 同步、裁剪、更新
 
 ![一次迭代里梯度累积、预取、DDP 同步、裁剪与更新（缩小为 2 个 micro-batch、两个参数张量）](/img/in-post/nanogpt-train-py-and-training-a-model-that-writes-grad-accum-steps.svg){: style="max-height: 460px"}
@@ -428,6 +528,25 @@ flowchart LR
 
 <!-- v -->
 
+### GradScaler：别让小梯度变成 0
+
+![小梯度在 fp16 里变成 0，放大 65536 倍后保住，更新前再除回来](/img/in-post/transformer-04-gradscaler.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-train-py-and-training-a-model-that-writes.html 第十章第 3.3 小节。fp16 最小正数约 6e-8，1e-8 的梯度变成 0；loss 乘 65536，梯度跟着放大成 6.6e-4；更新前用 fp32 除回来。bf16 和 fp32 能表示的小数差不多小，不需要它。
+</aside>
+
+<!-- v -->
+
+### DDP：两张卡怎样平均梯度
+
+![两张卡怎样平均梯度：梯度不同，all-reduce 后都是平均值，更新后参数仍然相同](/img/in-post/transformer-04-ddp-allreduce.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-train-py-and-training-a-model-that-writes.html 第十章第 6 节。每张卡一份完整模型、不同的 batch；all-reduce 把梯度求平均；同一份梯度更新，各卡参数始终相同。图里用 SGD、学习率 0.1 方便手算。
+</aside>
+
+<!-- v -->
 
 ### 要点
 

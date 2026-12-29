@@ -1,0 +1,72 @@
+# 改前 / 改后 for /versions/nanogpt-train-py-and-training-a-model-that-writes/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "训练：拆成「命令怎么写」「日志怎么看」"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "日志说明从 8 条减到 5 条，耗时和与 README 的对比进提示块。"
+    why: "第一次看日志，只需要知道 loss 该从哪降到哪。"
+  - title: "三个脚本：图后清单精简"
+    old: c02-old.webp
+    new: c02-new.webp
+    what: "九条减到三条，只留图里看不出来的。"
+    why: "其余六条和图、后面各章重复。"
+  - title: "随机起点与顺序切段：拆 3 小节"
+    old: c03-old.webp
+    new: c03-new.webp
+    what: "随机起点、顺序切段、怎么选；「同一个 batch 里的段互相看不见」进提示块。"
+    why: "两种取法和对比原来靠加粗字分隔。"
+  - title: "微调的 padding：表换成图，拆 2 小节"
+    old: c04-old.webp
+    new: c04-new.webp
+    what: "4.1 补什么、4.2 loss 怎么算。图里标出哪 8 个位置算 loss、哪 2 个不算。"
+    why: "原来六条说明，要自己把表和 loss 的分母对上。"
+  - title: "配置：拆 2 小节，补覆盖过程表"
+    old: c05-old.webp
+    new: c05-new.webp
+    what: "默认值、怎样覆盖。用三个变量列出默认值、配置文件、命令行各给了多少、最后哪个生效。exec 的优缺点进提示块。"
+    why: "覆盖顺序原来只有一句话的例子。"
+  - title: "评估：补抖动图"
+    old: c06-old.webp
+    new: c06-new.webp
+    what: "单个 batch 量 10 次、200 个平均量 3 次，画在同一张图上。数据是原文的 16 个数。"
+    why: "两串数字看不出抖动差多少。"
+  - title: "训练循环：拆 3 小节"
+    old: c07-old.webp
+    new: c07-new.webp
+    what: "代码、按执行顺序走一遍、checkpoint 的六样。"
+    why: "整章不分节，checkpoint 的表不好找。"
+  - title: "断点续训：大表精简"
+    old: c08-old.webp
+    new: c08-new.webp
+    what: "十一行四列改成九行三列，直接标出「恢复 / 不恢复」。"
+    why: "原表每格一大段，重点是哪些能恢复，却要自己找。"
+  - title: "低精度：拆 3 小节，补 GradScaler 图"
+    old: c09-old.webp
+    new: c09-new.webp
+    what: "三种格式、autocast、GradScaler 各一节。新图跟着三个梯度走：不放大时最小的变成 0，放大 65536 倍后保住，更新前再除回来。CPU 上的警告、TF32 进提示块。"
+    why: "10⁻⁸ 乘 65536 原来写在一长句里。"
+  - title: "DDP：补图，拆 2 小节"
+    old: c10-old.webp
+    new: c10-new.webp
+    what: "两张卡、两份梯度，平均之后各自更新，参数仍然相同，每个数都能手算。"
+    why: "「各算各的，再求平均」原来没有例子。"
+  - title: "改层数：拆 3 小节"
+    old: c11-old.webp
+    new: c11-new.webp
+    what: "结果、参数量和耗时、loss 为什么几乎没变；「0.016 说明不了什么」进提示块。"
+    why: "数据、原因、建议原来挤在一起。"
+removed:
+  - item: "两条样本补成一个 batch 的表"
+    status: 合并
+    to: "本篇第五章第 4 节的图"
+    why: "图里直接标出哪些位置算 loss。"
+  - item: "三个脚本图后的六条说明"
+    status: 删了
+    why: "和图、后面各章重复。"
+  - item: "断点续训大表里「谁在什么时候产生」一列"
+    status: 删了
+    why: "这一节只问续训能恢复什么，产生时机在第九章按执行顺序讲。"
+  - item: "评估的两串 loss 数字"
+    status: 合并
+    to: "本篇第七章第 2 节的抖动图"
+    why: "16 个数都画在图里。"

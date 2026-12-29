@@ -1,0 +1,74 @@
+# 改前 / 改后 for /versions/nanogpt-model-py-line-by-line/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "GPTConfig：50304 的来历进提示块"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "标题改成「七个超参数」，正文只留「默认值是 GPT-2 small，只有词表不同」。"
+    why: "这一章的主题是七个数，不是 50304。"
+  - title: "LayerNorm：拆 3 小节"
+    old: c02-old.webp
+    new: c02-new.webp
+    what: "一个模块怎么写、为什么不用自带的、F.layer_norm 算了什么。"
+    why: "十几段连着，三件事混在一起。"
+  - title: "两条路径：分小节，mask 的名字进提示块"
+    old: c03-old.webp
+    new: c03-new.webp
+    what: "3.1 Flash、3.2 手写；mask 为什么叫 bias、为什么用 register_buffer 进提示块。"
+    why: "名字的来历不影响看懂计算。"
+  - title: "拼回去：补内存排列图"
+    old: c04-old.webp
+    new: c04-new.webp
+    what: "同样的 8 个数，画出 transpose 前后怎么读、内存里怎么排、contiguous 之后怎么排。"
+    why: "「内存不连续」只靠文字很难想象。"
+  - title: "Dropout：拆 3 小节"
+    old: c05-old.webp
+    new: c05-new.webp
+    what: "做什么、出现在哪三处、什么时候用；最后一段精简。"
+    why: "同上，一节回答了三个问题。"
+  - title: "MLP 与 Block：分成两小节"
+    old: c06-old.webp
+    new: c06-new.webp
+    what: "两个类各自一段代码、一段说明；MLP 的三步写成表，和公式里的 W₁、W₂ 对上。"
+    why: "两个类贴在一起，说明要来回对。"
+  - title: "权重共享：补图"
+    old: c07-old.webp
+    new: c07-new.webp
+    what: "先讲为什么可以共享，再画一张 12 个词的表：左边查表用一行，右边打分用全部行。"
+    why: "原来「为什么可以共享」夹在输出说明的第三条里。"
+  - title: "两种初始化：拆两节，补实测图，更正一句话"
+    old: c08-old.webp
+    new: c08-new.webp
+    what: "3.1 所有权重用 0.02，3.2 写回残差流的权重再缩小一次。新增一张实测曲线：6、12、24 层三个模型，量残差流每过一层的标准差。参数量打印的说明进提示块。"
+    why: "原文说缩放后「残差流不会随层数越加越大」，不准确：两种做法里它都会逐层变大，缩放保证的是终点（约 0.3）不随层数变。"
+  - title: "forward：拆 4 小节，补图"
+    old: c09-old.webp
+    new: c09-new.webp
+    what: "形状、共用部分、训练分支、推理分支各一节。新图用同一句 The cat sat 对比训练算 3 行、推理算 1 行。ignore_index 和 view 的细节进提示块。"
+    why: "两个分支差在哪，原来只有文字。"
+  - title: "generate：拆 3 小节，补手算图"
+    old: c10-old.webp
+    new: c10-new.webp
+    what: "循环的六步改成表格；温度和 top-k 用一张图逐行写出代码和对应的数；真实 GPT-2 权重的例子单独成节。"
+    why: "原来整章不分节，六步说明里混着温度的含义、KV cache 和外链。"
+  - title: "优化器与 MFU：fused 进提示块，MFU 拆两小节"
+    old: c11-old.webp
+    new: c11-new.webp
+    what: "2.1 每个 token 要算多少，2.2 和 A100 的峰值比。"
+    why: "两步计算分开看更清楚；fused 是 GPU 上的提速细节。"
+  - title: "名字表：c_ 和 proj 的来历进提示块"
+    old: c12-old.webp
+    new: c12-new.webp
+    what: "表后的两段话合并成一个提示块。"
+    why: "查名字时用不到来历。"
+removed:
+  - item: "50304 的来历"
+    status: 挪走
+    to: "本篇第三章的提示块"
+    why: "这一章的主题是七个超参数。"
+  - item: "温度 softmax 的公式与五个词的手算说明"
+    status: 合并
+    to: "本篇第九章第 2 节的手算图与对照表"
+    why: "图里逐行写出了代码和对应的数。"
+  - item: "「残差流不会随层数越加越大」"
+    status: 删了
+    why: "不准确，换成 6、12、24 层三个模型的实测。"
