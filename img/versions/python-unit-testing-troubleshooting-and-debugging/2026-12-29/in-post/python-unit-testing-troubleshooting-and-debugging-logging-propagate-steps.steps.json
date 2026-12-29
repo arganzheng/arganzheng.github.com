@@ -1,0 +1,102 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "第一道关卡在发出日志的 logger 上：torch 自己设了 DEBUG，有效级别 10，DEBUG 记录 10 ≥ 10 放行；Logger.handle 再过 torch 自己的 Filter，然后 callHandlers。",
+   "code": "if self.isEnabledFor(DEBUG):",
+   "show": [
+    "lg-l-1",
+    "lg1-T"
+   ]
+  },
+  {
+   "caption": "callHandlers 从 torch 开始：torch、backends 都没有 Handler，propagate 为 True，换到父 logger。",
+   "code": "c = c.parent",
+   "show": [
+    "lg-l-2",
+    "lg2-T",
+    "lg2-B"
+   ],
+   "move": {
+    "lg2-T": "lg1-T"
+   }
+  },
+  {
+   "caption": "inference 上有 H1：只比较记录级别和 Handler 级别，10 ≥ 0，输出第一遍。inference 自己设的 INFO 在这里不检查。",
+   "code": "if record.levelno >= hdlr.level:",
+   "show": [
+    "lg-l-3",
+    "lg3-I",
+    "lg3-O"
+   ],
+   "move": {
+    "lg3-I": "lg2-B"
+   }
+  },
+  {
+   "caption": "继续到 root：H2 同样放行，同一条记录输出第二遍。root 的 WARNING 也不检查。root 没有父 logger，循环结束；found = 2，不用 lastResort。",
+   "code": "hdlr.handle(record)",
+   "show": [
+    "lg-l-4",
+    "lg4-R",
+    "lg4-O"
+   ],
+   "move": {
+    "lg4-R": "lg3-I"
+   }
+  },
+  {
+   "caption": "场景二：同样的 torch 级别和同一条 DEBUG 记录，第一道关卡照样放行。",
+   "code": "self.callHandlers(record)",
+   "show": [
+    "lg-l-5",
+    "lg5-T"
+   ]
+  },
+  {
+   "caption": "一路走到 root，四个 logger 的 handlers 都是空列表，found 一直是 0。",
+   "code": "for hdlr in c.handlers:",
+   "show": [
+    "lg-l-6",
+    "lg6-T",
+    "lg6-B",
+    "lg6-I",
+    "lg6-R"
+   ],
+   "move": {
+    "lg6-T": "lg5-T"
+   }
+  },
+  {
+   "caption": "found == 0，记录交给 lastResort：模块级的 _StderrHandler(WARNING)。",
+   "code": "if (found == 0):",
+   "show": [
+    "lg-l-7",
+    "lg7-O"
+   ],
+   "move": {
+    "lg7-O": "lg6-R"
+   }
+  },
+  {
+   "caption": "lastResort 的级别是 WARNING = 30，DEBUG 记录 10 < 30，被丢弃。torch 的 setLevel(DEBUG) 已经生效，拦住它的是这个兜底 Handler。",
+   "code": "if record.levelno >= lastResort.level:",
+   "show": [
+    "lg-l-8",
+    "lg8-O"
+   ],
+   "move": {
+    "lg8-O": "lg7-O"
+   }
+  },
+  {
+   "caption": "同一个 logger 发 warning()：30 ≥ 30，lastResort 输出到 stderr，只有消息本身，没有时间和 logger 名。没配置 Handler 时只看得到 WARNING 及以上，原因在这里。",
+   "code": "lastResort.handle(record)",
+   "show": [
+    "lg-l-9",
+    "lg9-T",
+    "lg9-O"
+   ]
+  }
+ ]
+}

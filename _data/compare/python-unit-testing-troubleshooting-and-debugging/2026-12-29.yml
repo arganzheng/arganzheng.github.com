@@ -1,0 +1,117 @@
+# 改前 / 改后 for /versions/python-unit-testing-troubleshooting-and-debugging/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：一篇拆成两篇，（上）让测试跑到真实路径"
+    old: main-old.webp
+    new: main1-new.webp
+    what: "（上）只讲测试：一段被测代码从头用到尾，依次解决准备对象、替换依赖、测超时与取消、检查漏测。"
+    why: "原文十三个工具平铺，测试和排查两条线挤在一篇；例子里的 InferenceService、load_config 都没有定义，读者一个也跑不起来。"
+  - title: "主线：（下）从现象走到一行代码"
+    old: main-old.webp
+    new: main2-new.webp
+    what: "先讲出事前要留下的日志，再讲本地复现，然后按内存在涨、卡住、变慢三种现象各走一遍完整的排查。"
+    why: "原文按工具分章，每章只有命令和要点，没有一次真实的排查。"
+  - title: "（上）替换到哪一层"
+    old: layer-old.webp
+    new: layer-new.webp
+    what: "同样测 100 次超时：替换整个 Client 的测试通过，只替换网络层的失败，报 assert 100 <= 8。配图标出哪些代码真正运行过。"
+    why: "这是引言里那次事故的原因，原文提了问题，正文没有再讲。"
+  - title: "（上）Mock 与 AsyncMock"
+    old: mock-old.webp
+    new: mock-new.webp
+    what: "原图保留，再加一张表，列出写了或漏了 await 时四种组合的实际结果。"
+    why: "原文只说「可能无法发现错误」，没有说是哪种错误、哪种断言能发现。"
+  - title: "（上）测试取消"
+    old: cancel-old.webp
+    new: cancel-new.webp
+    what: "测真实的 Service：取消第一个请求后，第二个请求仍能完成，证明并发名额已经归还。"
+    why: "原文测的是测试函数里自己写的协程，没有碰到被测代码。"
+  - title: "（上）分支覆盖"
+    old: cov-old.webp
+    new: cov-new.webp
+    what: "用重试队列的 if 演示：行覆盖 100%，加上 --cov-branch 才显示 20->22 没有走过。"
+    why: "改正错误：原文六处说命令能看分支覆盖，但命令里没有 --cov-branch，只统计行。"
+  - title: "（下）日志自动带上请求编号"
+    old: log-old.webp
+    new: log-new.webp
+    what: "Filter 改挂在 QueueHandler 上，附正确和错误两种写法的实际输出；补上 listener.stop()。"
+    why: "改正错误：原文把 Filter 挂在输出 Handler 上，又建议用队列写日志，两段合用时编号会全部丢失。"
+  - title: "（下）pdb：调一个真的错误"
+    old: pdb-old.webp
+    new: pdb-new.webp
+    what: "用 split_batches 丢掉最后一批的错误走完整个过程，贴实际会话。"
+    why: "原文是十一条命令和六条「断点应放在」。另外改正：进入 pdb 不需要加 -s。"
+  - title: "（下）内存在涨：找到谁还拿着"
+    old: mem-old.webp
+    new: mem-new.webp
+    what: "接着用重试队列，从 RSS 与 tracemalloc 的对比，到分配行，再到 Client.retry，最后修复再跑一次。"
+    why: "原文只列了注意事项；只设 PYTHONTRACEMALLOC 其实不会有任何输出。"
+  - title: "（下）卡住了：四个 rank"
+    old: hang-old.webp
+    new: hang-new.webp
+    what: "用多进程屏障重现训练卡死，贴 py-spy 0.4.4 的真实输出，画出四个 rank 停在哪里、谁没有来。"
+    why: "原文只有文字步骤，输出是占位格式；还断言等待中的线程一定显示 idle，实测并非如此。"
+  - title: "（下）看见挂起的 Task：新增"
+    new: task-new.webp
+    what: "Python 3.14 的 python -m asyncio pstree，附实际输出：一个请求占着名额，两个在等。"
+    why: "线程栈里看不到停在 await 上的 Task，原文没有给出从进程外查看的办法。"
+  - title: "（下）cProfile：tottime 与 cumtime"
+    old: prof-old.webp
+    new: prof-new.webp
+    what: "给一段程序和它的真实报告，用图说明两列时间分别是什么，再顺着它们找到 lookup。"
+    why: "看懂报告必须先懂这两列，原文没有提。"
+  - title: "（下）选工具的图和表"
+    old: pick-old.webp
+    new: pick-new.webp
+    what: "留下症状表、一张选择图和一张对照表，集中放在第七章。"
+    why: "同样的内容原来出现了四次；小结里的流程图把「Mock 隔离依赖」当成排查步骤，不合适。"
+removed:
+  - item: "图：开发验证、故障定位与运行时诊断的衔接"
+    status: 合并
+    to: "两篇第一章的「两篇的全貌」图"
+    why: "保留「测试 → 上线 → 排查 → 补测试」这个循环，工具清单放到各章。"
+  - item: "图：测试失败的排查流程（小结）"
+    status: 删了
+    why: "和症状表、选择图重复。"
+  - item: "图：请求前后快照到分配行增长量的定位路径"
+    status: 合并
+    to: "《测试与调试（下）》第四章"
+    why: "换成一次真实的排查；读差值的方法写在输出下面。"
+  - item: "使用 fixture 的假后端生命周期测试、测试异步函数、asyncio.wait_for 超时测试"
+    status: 合并
+    to: "《测试与调试（上）》第三章、第六章"
+    why: "原例子测的是假后端和标准库，改成测真实的 Service 和 Client。"
+  - item: "检查异常链和调用栈（整章）"
+    status: 挪走
+    to: "《异常处理与失败传播》；怎样断言 `__cause__` 留在《测试与调试（上）》第六章"
+    why: "那一篇已经讲过 from、from None 和隐式上下文。"
+  - item: "inspect 一章里把同步方法包成异步的代码"
+    status: 删了
+    why: "代码有错：异步方法被普通装饰器包过之后也会被判成同步，再放进 to_thread，得到的是没有等待的协程。"
+  - item: "gc.get_stats 与 weakref 检查对象是否释放"
+    status: 合并
+    to: "《测试与调试（下）》第四章第 3 节的 gc.get_referrers"
+    why: "前者说明不了是谁持有；找到持有者之后，不需要再逐个检查对象。"
+  - item: "用 freezegun 冻结时间"
+    status: 删了
+    why: "默认会把事件循环的时钟一起冻住，超时永远不会触发。把超时参数改小就够了。"
+  - item: "JsonFormatter 的完整代码"
+    status: 删了
+    why: "实际项目用现成的库，正文只留一句建议。"
+  - item: "请求入口设置 request_id 的中间件代码"
+    status: 合并
+    to: "《测试与调试（下）》第二章第 6 节"
+    why: "只留一句说明，ContextVar 的用法链接到并发（中）。"
+  - item: "pstats 读取 profile.out"
+    status: 删了
+    why: "按累计时间排序的命令行输出已经够用。"
+  - item: "logging 与 SLF4J + Logback 对照（十行表）"
+    status: 合并
+    to: "《测试与调试（下）》第二章的四种对象表、第八章的对照表"
+    why: "和四个组件的表重复了四行；惰性格式化和队列写日志移到正文各自的小节。"
+  - item: "py-spy dump 的输出格式（占位）"
+    status: 合并
+    to: "《测试与调试（下）》第五章第 2 节"
+    why: "换成真实输出。"
+  - item: "症状表里的「快速验证单个函数」「静态检查类型和风格」两行"
+    status: 删了
+    why: "它们不是症状。"

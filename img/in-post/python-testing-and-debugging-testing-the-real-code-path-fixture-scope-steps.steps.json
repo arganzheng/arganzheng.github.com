@@ -3,7 +3,7 @@
  "steps": [
   {
    "caption": "SetupState.setup 把 test_1 的节点链 Session → Module(test_a) → Function(test_1) 依次压栈。fixture 按 scope 从高到低排序，先准备 session 级的 model，它的 finish 挂到 Session 节点。",
-   "code": "fixturenames_closure.sort(key=sort_by_scope, reverse=True)",
+   "code": "fixturenames_closure = sorted(…, key=sort_by_scope, reverse=True)",
    "show": [
     "fs-l-1",
     "fs1-E",

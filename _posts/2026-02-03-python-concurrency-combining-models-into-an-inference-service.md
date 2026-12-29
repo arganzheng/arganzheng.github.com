@@ -730,7 +730,7 @@ py-spy top --pid 12345
 
 Table: py-spy top 的 GIL% 与 Active% 的读法
 
-`py-spy dump`、`record` 的用法和容器里需要的权限，见[《单元测试、问题定位与调试实践》的「使用 py-spy 查看运行中的进程」一章](/python-unit-testing-troubleshooting-and-debugging.html#十四使用-py-spy-查看运行中的进程)。
+`py-spy dump`、`record` 的用法和容器里需要的权限，见《测试与调试（下）》的[「卡住了」](/python-testing-and-debugging-from-symptom-to-a-line-of-code.html#五卡住了每个线程停在哪一行)和[「变慢了」](/python-testing-and-debugging-from-symptom-to-a-line-of-code.html#六变慢了时间花在哪里)两章。
 
 ### 4. 事件循环延迟
 
