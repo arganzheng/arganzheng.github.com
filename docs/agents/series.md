@@ -263,7 +263,11 @@ Only what the repo does not show. Series are named by key.
 ### `python-for-ai-infra`, `cpp-for-ai-infra`
 
 - Python: numbered continuously (no 上 / 下 in titles for 01–06, no 「讲」); overview / recap /
-  deck group the posts into seven 部分.
+  deck group the posts into seven 部分. A practice post is never a stand-alone topic between two
+  feature posts: it is the last part (下) of the feature it applies.
+- Python 10–12 share one example (a gateway at 200 requests/s, p99 8 s, GPU 30%). 10 owns threads and
+  processes, 11 owns asyncio, 12 owns batching, limits, worker count, probes and shutdown; 16
+  (engineering) keeps one paragraph + link for the last three.
 - C++: post 1 is split into 「01 上 / 01 下」; 讲 numbering is otherwise unchanged and the
   recap still says 第一篇 and links both parts.
 

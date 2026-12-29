@@ -19,11 +19,11 @@ transition: slide
 |---|---|
 | 代码怎么运转 | 01–06 语言机制与运行时 |
 | 怎么写得健壮 | 07–09 类型系统与数据契约 |
-| 怎么协作 | 10 并发、异步与任务协作 |
-| 怎么扩展 | 11 动态机制与插件 |
-| 内存怎么优化 | 12 内存管理 |
-| 怎么确认没问题 | 13 测试、定位与调试 |
-| 怎么交付 | 14 工程化与生产交付 |
+| 怎么协作 | 10–12 并发、异步与任务协作 |
+| 怎么扩展 | 13 动态机制与插件 |
+| 内存怎么优化 | 14 内存管理 |
+| 怎么确认没问题 | 15 测试、定位与调试 |
+| 怎么交付 | 16 工程化与生产交付 |
 
 参照系是 Java；例子取自 PyTorch、vLLM、FastAPI、Pydantic。
 
@@ -39,11 +39,11 @@ transition: slide
 %%{init: {"flowchart": {"wrappingWidth": 190}}}%%
 flowchart TB
     P1["01–06 语言机制"] --> P2["07–09 类型系统"]
-    P1 --> P3["10 并发与异步"]
-    P1 --> P4["11 动态机制"]
-    P1 --> P5["12 内存管理"]
-    P3 & P4 & P5 --> P6["13 测试与调试"]
-    P2 --> P7["14 工程化交付"]
+    P1 --> P3["10–12 并发与异步"]
+    P1 --> P4["13 动态机制"]
+    P1 --> P5["14 内存管理"]
+    P3 & P4 & P5 --> P6["15 测试与调试"]
+    P2 --> P7["16 工程化交付"]
     P3 --> P7
     P6 --> P7
 ```
@@ -312,7 +312,7 @@ flowchart LR
 
 ---
 
-## 10 · 并发：按瓶颈选模型，不按 API 流行度
+## 10–12 · 并发：按瓶颈选模型，不按 API 流行度
 
 **线程管 I/O、进程绕 GIL、asyncio 管大量协作**
 
@@ -328,7 +328,7 @@ flowchart TB
 ```
 
 <aside class="notes" markdown="1">
-原文 /python-concurrency-asynchrony-and-task-collaboration.html。
+原文分三篇：/python-concurrency-threads-and-processes.html（线程与进程）、/python-concurrency-asyncio.html（asyncio）、/python-concurrency-combining-models-into-an-inference-service.html（组合成推理服务）。
 线程：GIL 等待时释放；asyncio：事件循环；进程：每进程一把 GIL。
 结论原文：**线程管阻塞 I/O**，**进程绕开 GIL**，**asyncio 管大量 I/O 协作**；背压、超时、取消、批处理是过载时的稳定手段。
 </aside>
@@ -348,14 +348,14 @@ flowchart TB
 | 网络 / 下游 | 发送、下游调用 | 本进程都闲，下游延迟高 |
 
 <aside class="notes" markdown="1">
-原文第八章。三步：把请求延迟拆成段看负载上来时哪段在涨 → 看那一段对应资源的读数 → 用 py-spy、asyncio debug 模式看栈确认，再进决策树选模型。CPU、GPU 都闲时也可能是自己的连接池、`Semaphore`、`max_workers` 太小，请求在上限前排队。
+原文 /python-concurrency-combining-models-into-an-inference-service.html 第八章。三步：把请求延迟拆成段看负载上来时哪段在涨 → 看那一段对应资源的读数 → 用 py-spy、asyncio debug 模式看栈确认，再进决策树选模型。CPU、GPU 都闲时也可能是自己的连接池、`Semaphore`、`max_workers` 太小，请求在上限前排队。
 </aside>
 
 <!-- v -->
 
 ### 并发 vs 并行
 
-![并发与并行的时间线示意](/img/in-post/python-concurrency-asynchrony-and-task-collaboration-concurrency-vs-parallelism.svg){: style="max-height: 380px"}
+![并发与并行的时间线示意](/img/in-post/python-concurrency-threads-and-processes-concurrency-vs-parallelism.svg){: style="max-height: 380px"}
 
 **并发是交错推进、并行是同时执行；GIL 让 Python 的并行只在多进程**
 
@@ -363,20 +363,20 @@ flowchart TB
 
 ### GIL 交接：5 ms 超时请求，I/O 主动释放
 
-![T1、T2 两个线程交接 GIL 的 11 个事件](/img/in-post/python-concurrency-asynchrony-and-task-collaboration-gil-handoff-steps.svg){: style="max-height: 460px"}
+![T1、T2 两个线程交接 GIL 的 11 个事件](/img/in-post/python-concurrency-threads-and-processes-gil-handoff-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /python-concurrency-asynchrony-and-task-collaboration.html 二.4，原文里这张图可以逐步播放。32 个 tokenize 线程缩成 T1、T2：T2 在 `take_gil` 里限时等 5000 µs（`sys.getswitchinterval()` = 0.005），超时且 switch_number 没变就 `SET_GIL_DROP_REQUEST`（同时置 eval_breaker）；T1 在循环回跳的 `CHECK_EVAL_BREAKER` 处进 `_Py_HandlePending` → `drop_gil`，FORCE_SWITCHING 下等 T2 接手（n + 1）后才回头 `take_gil`；10 ms 角色互换（n + 2）。12 ms T1 调 `socket.recv`，`Py_BEGIN_ALLOW_THREADS` 主动放 GIL，T2 没等满 5 ms 就接手（n + 3）；20 ms recv 返回，T1 重新排队。源码 CPython v3.12.12 `Python/ceval_gil.c`。
+原文 /python-concurrency-threads-and-processes.html 二.4，原文里这张图可以逐步播放。32 个 tokenize 线程缩成 T1、T2：T2 在 `take_gil` 里限时等 5000 µs（`sys.getswitchinterval()` = 0.005），超时且 switch_number 没变就 `SET_GIL_DROP_REQUEST`（同时置 eval_breaker）；T1 在循环回跳的 `CHECK_EVAL_BREAKER` 处进 `_Py_HandlePending` → `drop_gil`，FORCE_SWITCHING 下等 T2 接手（n + 1）后才回头 `take_gil`；10 ms 角色互换（n + 2）。12 ms T1 调 `socket.recv`，`Py_BEGIN_ALLOW_THREADS` 主动放 GIL，T2 没等满 5 ms 就接手（n + 3）；20 ms recv 返回，T1 重新排队。源码 CPython v3.12.12 `Python/ceval_gil.c`。
 </aside>
 
 <!-- v -->
 
 ### 事件循环一轮：select → 到期定时器 → 执行 _ready
 
-![两个 fetch Task 经过 7 轮 _run_once 的挂起与恢复](/img/in-post/python-concurrency-asynchrony-and-task-collaboration-run-once-steps.svg){: style="max-height: 460px"}
+![两个 fetch Task 经过 7 轮 _run_once 的挂起与恢复](/img/in-post/python-concurrency-asyncio-run-once-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /python-concurrency-asynchrony-and-task-collaboration.html 五.2，原文里这张图可以逐步播放。fetch_all([A, B])，B 30 ms、A 31 ms 响应：第 1 轮 M.__step 建 Task A、B（call_soon 排到下一轮）；第 2 轮 A、B 读未就绪，`Future.__await__` yield，分别挂在 fA、fB 上；第 3 轮 `_ready` 空，select 阻塞到 fd B 可读，读回调完成 fB，B.__wakeup 排到下一轮；第 4 轮 select(0) 拿到 fd A，B 完成、A 的读回调完成 fA；第 5、6 轮 gather 的 `_done_callback` 数到 2，`outer.set_result`；第 7 轮 M 恢复。Future 完成不单独检查，只是 call_soon 一个回调。源码 CPython v3.12.12 `Lib/asyncio/base_events.py` `_run_once`。
+原文 /python-concurrency-asyncio.html 三.3，原文里这张图可以逐步播放。fetch_all([A, B])，B 30 ms、A 31 ms 响应：第 1 轮 M.__step 建 Task A、B（call_soon 排到下一轮）；第 2 轮 A、B 读未就绪，`Future.__await__` yield，分别挂在 fA、fB 上；第 3 轮 `_ready` 空，select 阻塞到 fd B 可读，读回调完成 fB，B.__wakeup 排到下一轮；第 4 轮 select(0) 拿到 fd A，B 完成、A 的读回调完成 fA；第 5、6 轮 gather 的 `_done_callback` 数到 2，`outer.set_result`；第 7 轮 M 恢复。Future 完成不单独检查，只是 call_soon 一个回调。源码 CPython v3.12.12 `Lib/asyncio/base_events.py` `_run_once`。
 </aside>
 
 <!-- v -->
@@ -399,20 +399,20 @@ flowchart TB
 
 ### TaskGroup：一个子任务失败之后
 
-![TaskGroup 子任务失败：取消兄弟任务与父 Task、清理、汇合后抛 ExceptionGroup](/img/in-post/python-concurrency-asynchrony-and-task-collaboration-taskgroup-steps.svg){: style="max-height: 460px"}
+![TaskGroup 子任务失败：取消兄弟任务与父 Task、清理、汇合后抛 ExceptionGroup](/img/in-post/python-concurrency-asyncio-taskgroup-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /python-concurrency-asynchrony-and-task-collaboration.html 五.4，原文里这张图可以逐步播放。encode 让出一轮后抛 ValueError，load_metadata 停在 `Event().wait()`。`_on_task_done(E)` 记下错误，`_abort()` 取消 M，再 `_parent_task.cancel()` 取消父 Task（cancelling() = 1）。M 在 finally 打印 metadata cleaned、以取消结束；父 Task 在 `_on_completed_fut` 上醒来，`_aborting` 为真不传播，等 M 的完成回调把 `_tasks` 清空后抛 `ExceptionGroup([ValueError])`，`except*` 打印 failures: 1。3.12.12 的 uncancel 检查在等待之前，父 Task 退出后 cancelling() 仍为 1；3.13 移到等待之后。源码 Lib/asyncio/taskgroups.py（v3.12.12）。
+原文 /python-concurrency-asyncio.html 五.1，原文里这张图可以逐步播放。encode 让出一轮后抛 ValueError，load_metadata 停在 `Event().wait()`。`_on_task_done(E)` 记下错误，`_abort()` 取消 M，再 `_parent_task.cancel()` 取消父 Task（cancelling() = 1）。M 在 finally 打印 metadata cleaned、以取消结束；父 Task 在 `_on_completed_fut` 上醒来，`_aborting` 为真不传播，等 M 的完成回调把 `_tasks` 清空后抛 `ExceptionGroup([ValueError])`，`except*` 打印 failures: 1。3.12.12 的 uncancel 检查在等待之前，父 Task 退出后 cancelling() 仍为 1；3.13 移到等待之后。源码 Lib/asyncio/taskgroups.py（v3.12.12）。
 </aside>
 
 <!-- v -->
 
 ### 异步批处理：20 个请求攒成 8 / 8 / 4
 
-![@batched(8, 0.1) 下 20 个 predict(i) 攒成 8 / 8 / 4 三批、Future 逐个回填](/img/in-post/python-concurrency-asynchrony-and-task-collaboration-batch-steps.svg){: style="max-height: 460px"}
+![@batched(8, 0.1) 下 20 个 predict(i) 攒成 8 / 8 / 4 三批、Future 逐个回填](/img/in-post/python-concurrency-combining-models-into-an-inference-service-batch-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /python-concurrency-asynchrony-and-task-collaboration.html 六.1，原文里这张图可以逐步播放。`@batched(max_batch_size=8, max_wait_seconds=0.1)`，gather 20 个 predict(i)：20 个 put 都不挂起（maxsize 1024）；worker 取 0、wait_for 连取 1–7 满 8 个，set_result 回填 0–14；再取 8–15 满 8 个，中间不让出。第三批取 16–19 后 get 挂起，调用方 0–15 这时才恢复；0.1 s 后 TimeoutError，[16..19] 回填 32–38。predict.batch 共 3 次，gather 返回 [0, 2, …, 38]。
+原文 /python-concurrency-combining-models-into-an-inference-service.html 三.3，原文里这张图可以逐步播放。`@batched(max_batch_size=8, max_wait_seconds=0.1)`，gather 20 个 predict(i)：20 个 put 都不挂起（maxsize 1024）；worker 取 0、wait_for 连取 1–7 满 8 个，set_result 回填 0–14；再取 8–15 满 8 个，中间不让出。第三批取 16–19 后 get 挂起，调用方 0–15 这时才恢复；0.1 s 后 TimeoutError，[16..19] 回填 32–38。predict.batch 共 3 次，gather 返回 [0, 2, …, 38]。
 </aside>
 
 <!-- v -->
@@ -424,7 +424,7 @@ flowchart TB
 
 ---
 
-## 11 · 动态机制与插件：只在启动时「选择」，热路径必须静态
+## 13 · 动态机制与插件：只在启动时「选择」，热路径必须静态
 
 **插件化 = 注册表 + 发现 + 契约 + 边界**
 
@@ -455,7 +455,7 @@ flowchart TB
 </aside>
 ---
 
-## 12 · 内存管理：多数不是「泄漏」，是「被意外长期持有」
+## 14 · 内存管理：多数不是「泄漏」，是「被意外长期持有」
 
 **对象释放 ≠ RSS 下降——arena 要等整个 pool 空**
 
@@ -511,7 +511,7 @@ flowchart TB
 
 ---
 
-## 13 · 测试、定位与调试：按症状选工具
+## 15 · 测试、定位与调试：按症状选工具
 
 **难在按症状选工具；`raise from` 与上下文日志是前提**
 
@@ -557,7 +557,7 @@ flowchart TB
 
 ---
 
-## 14 · 工程化与生产交付：Java 里框架强制的事交还给你
+## 16 · 工程化与生产交付：Java 里框架强制的事交还给你
 
 **锁文件进 CI；GPU 服务每 GPU 一个 worker**
 
@@ -590,13 +590,13 @@ flowchart TB
 %%{init: {"flowchart": {"wrappingWidth": 220}}}%%
 flowchart TB
     A["import 是运行时动作（03）"] --> B["顶层副作用：注册 · CUDA 初始化（03）"]
-    B --> C["注册表为空 ⇔ 模块未导入（11）"]
-    C --> D["发现：显式导入 / 包扫描 / 入口点（11）"]
+    B --> C["注册表为空 ⇔ 模块未导入（13）"]
+    C --> D["发现：显式导入 / 包扫描 / 入口点（13）"]
     A --> H["spawn 重导主模块 → __main__（10）"]
     E["GIL：同一刻一个线程跑字节码（10）"] --> F["多进程是唯一绕开（10）"]
     F --> H
-    F --> G["每进程各自 sys.modules（10、12）"]
-    G --> I["每 GPU 一个 worker（14）"]
+    F --> G["每进程各自 sys.modules（10、14）"]
+    G --> I["每 GPU 一个 worker（16）"]
 ```
 
 ---

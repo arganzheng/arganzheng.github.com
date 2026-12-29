@@ -1,0 +1,145 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "T1 持有 GIL，执行纯 Python 的 tokenize 循环。切换间隔 interval 默认 5000 µs，即 sys.getswitchinterval() 的 0.005 s。",
+   "code": "#define DEFAULT_INTERVAL 5000",
+   "show": [
+    "seg-0",
+    "l-1",
+    "r1-T1",
+    "r1-G"
+   ]
+  },
+  {
+   "caption": "T2 也要执行字节码，调 take_gil 发现 GIL 被占，在条件变量上限时等待 5 ms。",
+   "code": "COND_TIMED_WAIT(gil->cond, gil->mutex, interval, timed_out);",
+   "show": [
+    "seg-1",
+    "l-2",
+    "r2-T2"
+   ]
+  },
+  {
+   "caption": "5 ms 到了，GIL 仍被占、switch_number 也没变（期间没人交接过），T2 置 gil_drop_request，同时把 eval_breaker 置 1。T2 只能请求，不能抢。",
+   "code": "SET_GIL_DROP_REQUEST(interp);",
+   "show": [
+    "l-3",
+    "r3-T2",
+    "r3-G"
+   ],
+   "merge": {
+    "r3-G": [
+     "r2-T2"
+    ]
+   }
+  },
+  {
+   "caption": "T1 执行到检查点（循环回跳 JUMP_BACKWARD、函数调用等）发现 eval_breaker，进 _Py_HandlePending 处理 drop request，调 drop_gil：locked 置 0，唤醒等待者。",
+   "code": "drop_gil(interp_ceval_state, tstate);",
+   "show": [
+    "l-4",
+    "r4-T1",
+    "r4-G"
+   ],
+   "merge": {
+    "r4-T1": [
+     "r3-G"
+    ],
+    "r4-G": [
+     "r1-G"
+    ]
+   }
+  },
+  {
+   "caption": "FORCE_SWITCHING：T1 放下 GIL 后不马上回头去抢，清掉 drop request，在 switch_cond 上等，直到确实换了线程。",
+   "code": "COND_WAIT(gil->switch_cond, gil->switch_mutex);",
+   "show": [
+    "l-5",
+    "r5-T1",
+    "r5-G"
+   ]
+  },
+  {
+   "caption": "T2 从 take_gil 返回：locked = 1，holder 换成 T2，switch_number 加到 n + 1，再通知 switch_cond。T2 开始执行字节码。",
+   "code": "++gil->switch_number;",
+   "show": [
+    "seg-2",
+    "l-6",
+    "r6-T2",
+    "r6-G"
+   ],
+   "merge": {
+    "r6-T2": [
+     "r4-G"
+    ]
+   }
+  },
+  {
+   "caption": "T1 被唤醒，在 _Py_HandlePending 里紧接着调 take_gil，换它等 5 ms。",
+   "code": "take_gil(tstate);",
+   "show": [
+    "seg-3",
+    "l-7",
+    "r7-T1"
+   ],
+   "merge": {
+    "r7-T1": [
+     "r6-G"
+    ]
+   }
+  },
+  {
+   "caption": "10 ms：T1 超时置 drop request，T2 在下一个循环回跳处 drop_gil，T1 接手（n + 2）。两个线程就这样每 5 ms 左右交接一次，任一时刻只有一个在执行字节码，进程 CPU 约 100%（一个核）。",
+   "code": "CHECK_EVAL_BREAKER();",
+   "show": [
+    "seg-4",
+    "seg-5",
+    "l-8",
+    "r8-T1",
+    "r8-G",
+    "r8-T2"
+   ],
+   "merge": {
+    "r8-G": [
+     "r7-T1"
+    ]
+   }
+  },
+  {
+   "caption": "12 ms：T1 调 socket.recv。C 实现在真正进系统调用前用 Py_BEGIN_ALLOW_THREADS 主动 drop_gil，不等 5 ms，也不需要谁来请求。",
+   "code": "Py_BEGIN_ALLOW_THREADS",
+   "show": [
+    "seg-6",
+    "l-9",
+    "r9-T1",
+    "r9-G"
+   ]
+  },
+  {
+   "caption": "T2 在 take_gil 里被唤醒，没等满 5 ms 就拿到 GIL（n + 3）。T1 在内核里等数据，不持 GIL：等 I/O 的这 8 ms 里 T2 一直在跑，这就是线程能加速 I/O 密集任务的原因。",
+   "code": "_Py_atomic_store_relaxed(&gil->locked, 1);",
+   "show": [
+    "seg-7",
+    "l-10",
+    "r10-T1",
+    "r10-G",
+    "r10-T2"
+   ],
+   "merge": {
+    "r10-T2": [
+     "r9-G"
+    ]
+   }
+  },
+  {
+   "caption": "20 ms：数据到达，recv 返回，Py_END_ALLOW_THREADS 调 take_gil 要回 GIL。T2 正持有，T1 回到第 2 步那样的等待，5 ms 后再置 drop request。",
+   "code": "Py_END_ALLOW_THREADS",
+   "show": [
+    "seg-8",
+    "l-11",
+    "r11-T1"
+   ]
+  }
+ ]
+}

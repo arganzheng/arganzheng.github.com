@@ -311,7 +311,7 @@ raise ExceptionGroup("probe failed", [
     +------------------------------------
 ```
 
-`TaskGroup` 自己的规则：任一子任务抛出 `CancelledError` 以外的异常，就取消其余子任务，等它们全部结束后，把所有非取消的异常装进组里抛出；被取消的子任务不进组。`KeyboardInterrupt` 和 `SystemExit` 例外：它们照样触发取消，但最后原样抛出，不装进组。取消怎么送达子任务、清理代码的执行顺序，见[《并发、异步与任务协作》的「`TaskGroup`：结构化并发」一节](/python-concurrency-asynchrony-and-task-collaboration.html#4-taskgroup结构化并发)，这里只讲拿到组以后怎么处理。
+`TaskGroup` 自己的规则：任一子任务抛出 `CancelledError` 以外的异常，就取消其余子任务，等它们全部结束后，把所有非取消的异常装进组里抛出；被取消的子任务不进组。`KeyboardInterrupt` 和 `SystemExit` 例外：它们照样触发取消，但最后原样抛出，不装进组。取消怎么送达子任务、清理代码的执行顺序，见[《并发、异步与任务协作（中）》的「TaskGroup：一个失败，其余取消」一节](/python-concurrency-asyncio.html#1-taskgroup一个失败其余取消)，这里只讲拿到组以后怎么处理。
 
 ### 2. `except*` 的匹配：按类型拆组，没认领的继续往外抛
 

@@ -1,7 +1,7 @@
 ---
 layout: post
 series: python-for-ai-infra
-title: Python 在 AI-Infra（12）：内存管理与优化
+title: Python 在 AI-Infra（14）：内存管理与优化
 subtitle: Python Memory Management and Optimization
 tags: [Python]
 catalog: true
@@ -1152,7 +1152,7 @@ flowchart TB
 
 因此，任务完成后应及时清理不再需要的引用，避免将任务对象无限保存。
 
-> 关于异步任务、Future 和回调的生命周期管理，参见[《Python 并发、异步与任务协作》](/python-concurrency-asynchrony-and-task-collaboration.html)。
+> 关于异步任务、Future 和回调的生命周期管理，参见[《并发、异步与任务协作（中）》](/python-concurrency-asyncio.html)。
 
 这并不意味着要到处手动调用 `gc.collect()`。频繁强制垃圾回收可能增加延迟，甚至降低吞吐。更重要的是：
 

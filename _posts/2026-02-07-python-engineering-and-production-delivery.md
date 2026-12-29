@@ -1,11 +1,11 @@
 ---
 layout: post
 series: python-for-ai-infra
-title: Python 在 AI-Infra（14）：项目工程化与生产交付
+title: Python 在 AI-Infra（16）：项目工程化与生产交付
 subtitle: Python Project Engineering and Production Delivery
 tags: [Python]
 catalog: true
-updated: 2026-11-16
+updated: 2026-12-29
 ---
 
 前面几篇讨论的都是"代码本身"：语言机制、类型与数据契约、并发、元编程、内存、测试与调试。这一篇讨论一件不同的事——**怎么把这些代码变成一个可以交付的东西**。
@@ -61,7 +61,7 @@ flowchart TB
         direction TB
         C6["<b>代码质量工具链（第六章）</b><br/>• Ruff<br/>• 渐进式引入与 noqa<br/>• pre-commit<br/>• 与类型检查的分工"]
         C7["<b>打包与分发（第七章）</b><br/>• wheel 与 sdist<br/>• 纯 Python 包与带扩展的包<br/>• 类型信息随包分发<br/>• 版本号与发布"]
-        C8["<b>容器化（第八章）</b><br/>• 分层与缓存<br/>• torch 装在哪一层<br/>• 容器里仍然用虚拟环境<br/>• ASGI 部署：uvicorn 与 worker"]
+        C8["<b>容器化（第八章）</b><br/>• 分层与缓存<br/>• torch 装在哪一层<br/>• 容器里仍然用虚拟环境<br/>• 镜像里启动几个 worker"]
         C6 -- "检查通过，打成制品" --> C7
         C7 -- "制品连同运行环境交付" --> C8
     end
@@ -131,7 +131,7 @@ Table: 从项目声明到运行环境的交付对象
 | 五 | AI-Infra 的依赖难题 | +cu121 本地版本、index-url 与 extra-index-url、CUDA 兼容矩阵、锁文件跨平台失效、把 torch 摘出去 |
 | 六 | 代码质量工具链 | Ruff、渐进式引入与 noqa、pre-commit、与类型检查的分工、对照 Checkstyle/SpotBugs |
 | 七 | 打包与分发 | wheel 与 sdist、纯 Python 包 vs 带扩展的包、类型信息随包分发、版本号与发布 |
-| 八 | 容器化：Python 服务的交付形态 | 分层与缓存、torch 装在哪一层、容器里为何仍用 venv、ASGI 部署、FastAPI + uvicorn |
+| 八 | 容器化：Python 服务的交付形态 | 分层与缓存、torch 装在哪一层、容器里为何仍用 venv、镜像里启动几个 worker |
 | 九 | 串起来：一个可复现的项目骨架 | 目录结构、`pyproject.toml`、Dockerfile、Makefile、CI |
 | 十 | 附：Java 与 Python 工程化工具链对照 |  |
 | 十一 | 本文小结 |  |
@@ -952,7 +952,7 @@ ignore = [
 
 对 AI-Infra 项目，`ASYNC` 和 `B` 这两组规则的价值特别高：
 
-- `ASYNC` 能查出在协程里调用阻塞函数（`time.sleep`、同步 `requests`）这类问题——这正是[《并发、异步与任务协作》](/python-concurrency-asynchrony-and-task-collaboration.html)讲的事件循环阻塞陷阱，Ruff 可以在 CI 里自动拦住一部分；
+- `ASYNC` 能查出在协程里调用阻塞函数（`time.sleep`、同步 `requests`）这类问题——这正是[《并发、异步与任务协作（中）》](/python-concurrency-asyncio.html)讲的事件循环阻塞陷阱，Ruff 可以在 CI 里自动拦住一部分；
 - `B008`（函数默认值里调用函数）、`B023`（闭包里的循环变量延迟绑定）都是 Python 特有的陷阱，靠 review 很难每次都发现。
 
 `__init__.py` 那条 per-file-ignore 的原因：`F401` 是"导入了但没使用"，但 `__init__.py` 里的导入往往是故意做**重导出**（对外暴露 API），并非无用。更规范的做法是配合 `__all__` 声明——见[《模块与导入系统》](/python-modules-and-the-import-system.html)的"模块是对象，包是带 `__path__` 的模块"一章。
@@ -1479,101 +1479,11 @@ CMD ["uvicorn", "inference_service.main:app", "--host", "0.0.0.0", "--port", "80
 
 注意 `ENV PATH="/app/.venv/bin:$PATH"` ——这就是第三章说的"激活只是改 PATH"，在 Dockerfile 里直接设 `PATH` 比 `source activate` 可靠，因为每条 `RUN` 都是新 shell，`source` 的效果不会保留。
 
-### 4. ASGI 部署：uvicorn 与 worker 模型
+### 4. 镜像里启动几个 worker
 
-传统 Java servlet 容器常用线程池处理请求。ASGI worker 通常运行事件循环；I/O 并发、Python CPU 工作和释放 GIL 的原生计算，需要分别判断。以下 GIL 说明针对 Python 3.10–3.12 常见的 CPython 构建。
+镜像的启动命令写 `uvicorn inference_service.main:app --workers 1`。每个 worker 是一个独立进程，若应用在启动时自己加载模型，开几个 worker 就有几份权重。一份 14 GB 的模型开 4 个 worker 要 56 GB，一张 24 GB 的卡放不下。
 
-```bash title="uvicorn 单进程与多 worker 启动"
-# 单进程；开发、单副本部署均可使用
-uvicorn inference_service.main:app --host 0.0.0.0 --port 8000
-
-# 多进程
-uvicorn inference_service.main:app --workers 4
-
-# 或安装 gunicorn 与独立的 uvicorn-worker 包（Linux）
-# pip install gunicorn uvicorn-worker
-gunicorn inference_service.main:app \
-    --worker-class uvicorn_worker.UvicornWorker \
-    --workers 4 \
-    --bind 0.0.0.0:8000
-```
-
-**每个 worker 是独立进程，各有自己的 GIL 和事件循环。** 单个 worker 内部靠 asyncio 组织 I/O 等待；同步阻塞调用仍可能卡住事件循环。多进程可以并行执行 Python CPU 工作，但也增加内存开销。旧的 `uvicorn.workers` 模块已弃用，上例采用独立的 `uvicorn-worker` 包。
-
-**worker 数怎么定，取决于瓶颈在哪：**
-
-| 场景 | 建议 | 原因 |
-|---|---|---|
-| 纯 I/O 转发（调用远端模型服务） | worker 数 ≈ 2–4，靠 asyncio 撑并发 | I/O 等待不占 GIL，单 worker 就能扛很高并发 |
-| Python 层 CPU 工作较多 | 按 CPU、内存与压测结果增加 worker | 原生 tokenizer 可能释放 GIL，不能只按操作名判断 |
-| **worker 自己加载本地模型** | **先用 1 个 API worker，单独规划引擎进程与 GPU** | 避免同一张卡意外出现多份模型 |
-
-Table: uvicorn worker 数按瓶颈的建议
-
-**GPU 推理服务的 worker 数是个坑**。若应用的启动逻辑在每个 API worker 内加载同一个 14GB 模型，`--workers 4` 就会尝试建立四份模型副本，仅权重已有 56GB，还没算 KV cache 和临时张量；一张 24GB 卡放不下。
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：API worker 内加载模型与独立推理引擎的副本边界
-flowchart TB
-    START["部署平台启动 API"] --> LOCAL["模式一：每个 worker 自己加载模型"]
-    LOCAL --> W1["<b>worker 1</b><br/>加载 14GB 权重"]
-    LOCAL --> W2["<b>worker 2…4</b><br/>各加载 14GB 权重"]
-    W1 --> GPU["<b>同一张 24GB GPU</b><br/>四份权重已需 56GB，无法容纳"]
-    W2 --> GPU
-    START --> REMOTE["模式二：API worker 只做转发"]
-    REMOTE --> ENGINE["<b>独立推理引擎管理模型</b><br/>• 调度<br/>• 批处理<br/>• KV cache"]
-    ENGINE --> DEVICE["<b>按引擎拓扑分配 GPU</b><br/>单卡副本或多卡张量并行"]
-```
-
-- 简单单卡服务可先用一个加载模型的进程，依靠异步请求组织与批处理提升吞吐；GPU 执行仍由推理引擎调度。
-- API worker 只调用独立引擎时，增加 API worker 不必复制模型，副本数由引擎决定。
-- vLLM、TGI 等还可能使用独立 API / 调度进程和多卡张量并行，不能概括成“每个 GPU 一个完整服务进程”。扩容前先明确进程、模型副本与 GPU 的映射。
-
-> 单 worker 内部如何用 asyncio 组织并发、避免阻塞事件循环，见[《并发、异步与任务协作》](/python-concurrency-asynchrony-and-task-collaboration.html)。
-
-**健康检查**要区分两种探针：
-
-```python title="/healthz 与 /readyz 两种探针"
-# 路由摘录：app、HTTPException 和 model_manager 由应用模块提供
-@app.get("/healthz")          # liveness：进程还活着吗
-async def healthz():
-    return {"status": "ok"}
-
-@app.get("/readyz")           # readiness：模型加载完了吗，能接流量吗
-async def readyz():
-    if not model_manager.is_loaded():
-        raise HTTPException(status_code=503, detail="model loading")
-    return {"status": "ready"}
-```
-
-这个区分对 AI 服务尤其重要——加载权重可能要几分钟。只有事件循环已能响应时，`/healthz` 才能返回；若 ASGI lifespan 还在阻塞加载，HTTP 探针也不可达。部署时应设置足够的 startup probe / 启动宽限期，再用 readiness 控制接流量，避免反复重启。
-
-### 5. 为什么 AI-Infra 服务层收敛到 FastAPI + uvicorn
-
-FastAPI + uvicorn 常用于 Python 推理 API，例如 vLLM 的 OpenAI 兼容服务；Ray Serve 也能集成 FastAPI。TGI 的路由层则主要用 Rust 实现，不能作为 FastAPI 的例子。选型的依据是**部署形态和工作负载的匹配度**：
-
-**其一，生成请求常有长时间等待。** asyncio 适合维持等待中的连接，前提是引擎接口没有同步阻塞事件循环。传统 WSGI worker 通常在响应结束前占着一个执行槽；Django 也支持 ASGI，不能把框架名称直接等同于同步或异步能力。
-
-**其二，流式响应是刚需。** token 逐个返回（SSE 或 chunked），需要框架原生支持异步生成器：
-
-```python title="StreamingResponse 逐 token 返回"
-# 路由摘录：app、CompletionRequest 与异步 engine 由应用提供
-from fastapi.responses import StreamingResponse
-
-@app.post("/v1/completions")
-async def create_completion(request: CompletionRequest):
-    async def token_stream():
-        async for token in engine.generate(request.prompt):
-            yield f"data: {token}\n\n"
-    return StreamingResponse(token_stream(), media_type="text/event-stream")
-```
-
-**其三，Django 的核心价值用不上。** ORM、模板、admin、用户认证、数据迁移——模型服务通常没有关系数据库，不渲染页面，认证在网关层做。带上整套 Django 只是负担。
-
-**其四，与类型系统的协同。** FastAPI 消费 Pydantic 模型做输入校验和 OpenAPI 生成，见[《数据契约设计——dataclass、Pydantic 与配置管理》](/python-data-contract-design-dataclass-pydantic-and-settings.html)。
-
-这个结论**只针对模型服务层**。如果你要做的是带管理后台、用户体系、复杂数据模型的平台类系统（比如训练任务管理平台），Django 依然是合理选择——它的 admin 和 ORM 能省掉大量工作。选型取决于负载特征，不存在普遍更优的框架。
+worker 数怎么定、`/healthz` 与 `/readyz` 两种探针怎么写、收到停机信号后怎么退出，见[《并发、异步与任务协作（下）》的「启动与关闭」一章](/python-concurrency-combining-models-into-an-inference-service.html#七启动与关闭多进程-worker-与-lifespan)。
 
 ## 九、串起来：一个可复现的项目骨架
 
