@@ -241,6 +241,8 @@ DeepSpeed 的计时（`wall_clock_breakdown`）与监控后端（`deepspeed/moni
 - **Megatron 的 loss 是 NaN 时，那一行没有 loss 字段**，要看末尾的 `number of nan iterations`。
 - **torchtitan 的日志晚一步出现**：第 N 步的那一行，要到第 N+1 步的前向反向发出之后才打印。hang 时日志的最后一行可能比真正停住的位置早，要看 JSONL 里的 `step` 记录。
 - **torchtitan 的 step 时间不含存 checkpoint**：计时窗口在保存之后重新开始。checkpoint 拖慢了训练，要看 `checkpoint_save` 那一段。
+- **torchtitan 的指标不一定在 rank 0 上**：不开 PP 时由 rank 0 写；开了 PP，只有最后一个 stage 算 loss，所以由最后一个 stage 的第一个 rank 写。例外是 `ZBVZeroBubble` 与 `DualPipeV` 两种 V 形调度，loss 回到 rank 0，也由 rank 0 写。
+- **千卡下不要开 torchtitan 的 `save_for_all_ranks`**：每个 rank 各写一个 TensorBoard 子目录，会有上千个。要看每个 rank 的数，用上面的 JSONL 或自己加的 Prometheus 指标。
 - **两家的 MFU 不能直接比**：torchtitan 按 mask 里真正可见的位置数算 attention 的 FLOP，文档越短算出来越小；开了 FP8 则显示 `N/A`。
 
 > [!NOTE] NaN 可以不靠告警

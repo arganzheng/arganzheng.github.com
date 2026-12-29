@@ -286,6 +286,14 @@ Table: 样本 61 的输入与标签
 >
 > 它有两种打包：首尾相接再切行（`ConcatThenSplitPackingConfig`，预训练用，一格不浪费）；同时开着几行，放进第一个装得下的（`FirstFitPackingConfig`，不切断样本，适合对话）。
 
+> [!NOTE] DeepSpeed 的 `data_efficiency`：三个可选功能
+>
+> 三项默认都关闭，配置都写在 `data_efficiency` 下面：
+>
+> - **按 token 数组 batch**（`dynamic_batching`）：不拼行，而是让每个 micro-batch 的 token 总数不超过 `max_tokens`，短样本多放几条，长样本少放几条。batch 大小会变，学习率按它缩放（`lr_scaling_method`，默认 `linear`）。只写配置不会生效：引擎不会自己换加载器，要调用 `get_dataloader_and_lr_scheduler_for_variable_batch_size_deepspeed()` 拿到新的加载器和学习率调度器。
+> - **课程学习**（`curriculum_learning`）：先离线给每个样本算一个难度，例如长度，训练时从易到难逐步放开。
+> - **Random-LTD**（`random_ltd`）：训练时让一部分 token 随机跳过某些层，省计算量。
+
 ## 五、分给每个 rank，送上 GPU
 
 ### 1. 采样器：每个 rank 取自己那一段

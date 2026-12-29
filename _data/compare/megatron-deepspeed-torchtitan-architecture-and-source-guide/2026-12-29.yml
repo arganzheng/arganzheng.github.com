@@ -1,0 +1,34 @@
+# 改前 / 改后 for /versions/megatron-deepspeed-torchtitan-architecture-and-source-guide/2026-12-29/compare.html; format: _plugins/versions.rb
+# 改动逐条写在 PR 说明里，这里只记删掉和挪走的内容
+removed:
+  - item: "三条线的演进时间线图与「来龙去脉」一章"
+    status: 删了
+    to: "03–05 的第二章各讲自己用到的几次变化；结论并入[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)六.5"
+    why: "三篇已经讲过。"
+  - item: "架构差异的三行版和完整版两张表"
+    status: 合并
+    to: "[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)一.1 的四行表"
+    why: "两张表重叠。"
+  - item: "torch.distributed 的层次表、符号表"
+    status: 删了
+    to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)七.5、《状态解剖》八.2"
+    why: "重复。"
+  - item: "Stage 3、FSDP1、FSDP2 前向取参对照表与 FSDP 切法图"
+    status: 合并
+    to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)二.5"
+    why: "那一篇讲过同一张图。"
+  - item: "三框架的分片容器表（7 行）"
+    status: 合并
+    to: "[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)二.3，收到 3 行"
+    why: "只留会影响能不能组合的几项。"
+  - item: "三份 8 卡配置（约 130 行）"
+    status: 挪走
+    to: "03 篇三.1、04 篇三.1、05 篇三.1"
+    why: "那三篇有同样的配置。"
+  - item: "对账用到的文件表、探针的落盘与比较函数"
+    status: 挪走
+    to: "配套仓库 `train-ledger/probe_memory.py`"
+    why: "正文只留读数的 26 行。"
+  - item: "DeepSpeed 能让几张卡训动十几 B 的说法"
+    status: 删了
+    why: "没有出处。"

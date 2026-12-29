@@ -291,7 +291,7 @@ Megatron 自己估算激活时乘的系数 $$1 + \frac{p-1}{pv}$$（`megatron/tr
 
 把静态状态、在途激活、8 GB 开销摞起来，就是一张卡的显存：
 
-![一张卡的显存条（GB，十进制）。候选 A（TP8/PP4/DP32）：bf16 参数 4.4、fp32 梯度 8.8、优化器分片 0.8、在途激活 32.5、开销 8，合计 54.6 GB，过线。候选 B（TP8/PP2/DP64）：8.8、17.6、0.8、30.8、8，合计 66.1 GB，过线。候选 C（TP8/PP1/DP128）：17.6、35.3、0.8、27.4、8，合计 89.1 GB，超出 80 GB](/img/in-post/thousand-gpu-configuration-deriving-parallelism-memory-bars.svg)
+![一张卡的显存条（GB，十进制）。候选 A（TP8/PP4/DP32）：bf16 参数 4.4、fp32 梯度 8.8、优化器分片 0.8、在途激活 32.5、开销 8，合计 54.6 GB，放得下。候选 B（TP8/PP2/DP64）：8.8、17.6、0.8、30.8、8，合计 66.1 GB，放得下。候选 C（TP8/PP1/DP128）：17.6、35.3、0.8、27.4、8，合计 89.1 GB，超出 80 GB](/img/in-post/thousand-gpu-configuration-deriving-parallelism-memory-bars.svg)
 
 **说明**：
 
@@ -364,7 +364,7 @@ Table: TP8 + FSDP128 每 step 每卡的通信与显存（m = 4）
 
 ### 6. 候选 A 与 B 的对照
 
-![70B 放进 1024 张 H100 的四步：① TP = 8，层内切权重、锁节点内 NVLink，静态 14.1 GB；② PP = 4，80 层分 4 段、交错 v = 4，激活 32.5 GB；③ DP = 32，补满 1024、ZeRO-1 通信可盖；④ CP = 1，余量留在这里。得到候选 A：8·4·32·1、v4、m16、预期 MFU 41–43%。候选 B（TP8/PP2/DP64）也过线：每卡多 13 GB 静态、DP 通信翻倍、气泡略低](/img/in-post/thousand-gpu-configuration-deriving-parallelism-four-steps.svg)
+![70B 放进 1024 张 H100 的四步：① TP = 8，层内切权重、锁节点内 NVLink，静态 14.1 GB；② PP = 4，80 层分 4 段、交错 v = 4，激活 32.5 GB；③ DP = 32，补满 1024、ZeRO-1 通信可盖；④ CP = 1，余量留在这里。得到候选 A：8·4·32·1、v4、m16、预期 MFU 41–43%。候选 B（TP8/PP2/DP64）也放得下：每卡多 13 GB 静态、DP 通信翻倍、气泡略低](/img/in-post/thousand-gpu-configuration-deriving-parallelism-four-steps.svg)
 
 | 项目 | 候选 A | 候选 B | 备注 |
 |---|---|---|---|
@@ -648,6 +648,8 @@ Table: 一个 step 里的七项损失
 | 合计 | 1.86 s |  | 约 3.0 s |
 
 Table: 候选 A 的实际计算时间
+
+80%、50% 和 0.57 s 都是估计值，不是实测。换成自己用 profiler 量出的数，后面的预算跟着重算。
 
 实际计算约 3.0 s，比理论多 1.14 s，就是 ⑤ 的预算；1.86 / 3.0 ≈ 62%。其余六项：
 

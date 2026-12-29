@@ -1,0 +1,31 @@
+# 改前 / 改后 for /versions/torchtitan-architecture-and-source-guide/2026-12-29/compare.html; format: _plugins/versions.rb
+# 改动逐条写在 PR 说明里，这里只记删掉和挪走的内容
+removed:
+  - item: "来龙去脉表五行（PyTorch 2.0、v0.1–v0.5 的版本行）"
+    status: 合并
+    to: "[《torchtitan》](/torchtitan-architecture-and-source-guide.html)二.1 收成一行"
+    why: "年份正文没有用到。"
+  - item: "DeviceMesh 的几张视图表"
+    status: 合并
+    to: "[《torchtitan》](/torchtitan-architecture-and-source-guide.html)二.2 的提示块"
+    why: "主线只用两条轴。"
+  - item: "apply_fsdp_to_decoder() 七行步骤表"
+    status: 合并
+    to: "[《torchtitan》](/torchtitan-architecture-and-source-guide.html)五.1 的三条设置和提示块"
+    why: "主线只需要三条。"
+  - item: "核心对象表（12 行）"
+    status: 挪走
+    to: "[《torchtitan》](/torchtitan-architecture-and-source-guide.html)六.5，收到 8 行"
+    why: "讲完机制再列。"
+  - item: "一生的两张表"
+    status: 合并
+    to: "[《torchtitan》](/torchtitan-architecture-and-source-guide.html)六.2 的一张三列表"
+    why: "同一参数说了两遍。"
+  - item: "fully_shard toy 的一段输出"
+    status: 删了
+    to: "[《torchtitan》](/torchtitan-architecture-and-source-guide.html)六.1 的格子图；脚本在配套仓库"
+    why: "用 PyTorch 2.14.1 跑的，和本系列版本不一致。"
+  - item: "train_step 与 Megatron 的逐项对照"
+    status: 挪走
+    to: "[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)二.2、五.1"
+    why: "对照归 06 篇。"

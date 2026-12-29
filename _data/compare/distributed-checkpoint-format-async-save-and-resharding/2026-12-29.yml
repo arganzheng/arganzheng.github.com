@@ -1,0 +1,43 @@
+# 改前 / 改后 for /versions/distributed-checkpoint-format-async-save-and-resharding/2026-12-29/compare.html; format: _plugins/versions.rb
+# 改动逐条写在 PR 说明里，这里只记删掉和挪走的内容
+removed:
+  - item: "本篇用到的记账符号"
+    status: 合并
+    to: "用到时定义：二.3、三.1、四.2"
+    why: "总览不放符号。"
+  - item: "5.7 TB 拆成四类状态的图"
+    status: 合并
+    to: "[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)四.2 的 per-gpu-bytes 图"
+    why: "换成逐级算到每张卡。"
+  - item: "三框架组装 state_dict 的函数清单"
+    status: 删了
+    to: "[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)二.6 的 key 对照表"
+    why: "表已经说完。"
+  - item: "Metadata 的 dataclass 结构块"
+    status: 删了
+    to: "[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)五.2、五.4 用例子讲元数据里有什么"
+    why: "字段名盖过了机制。"
+  - item: "4 存 3 读的区间交集图"
+    status: 合并
+    to: "[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)五.2、六.1 的 24 格图"
+    why: "换成有数值的格子。"
+  - item: "DistributedOptimizer 的四种分片（表）"
+    status: 合并
+    to: "[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)八.2.3 的两种格式；另两种旧格式在提示块里"
+    why: "旧的两种已标注将废弃。"
+  - item: "CheckpointConfig 的字段与 CLI（大表）"
+    status: 合并
+    to: "[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)八.2.4，收到 6 行"
+    why: "只留常用的。"
+  - item: "Young 公式曲线图"
+    status: 合并
+    to: "[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)三.3 的新曲线，1024 卡与 16K 卡两组"
+    why: "口径统一。"
+  - item: "`checkpoint_interval.py` 全文与输出"
+    status: 挪走
+    to: "配套仓库 `train-ledger/ledger/`；数值进[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)三.5 的表"
+    why: "代码放进配套仓库，正文只讲机制和用法。"
+  - item: "`async_dcp.py`、`reshard_check.py` 全文"
+    status: 挪走
+    to: "配套仓库 `train-ledger/ckpt/`；[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)七.6、九.3.2 留节选"
+    why: "同上。"

@@ -1,0 +1,51 @@
+# 改前 / 改后 for /versions/long-running-training-observability-and-operations/2026-12-29-3/compare.html; format: _plugins/versions.rb
+# 改动逐条写在 PR 说明里，这里只记删掉和挪走的内容
+removed:
+  - item: "观测对象表、前文结论表"
+    status: 合并
+    to: "[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)二.1、第四章写进正文"
+    why: "总览过重。"
+  - item: "三层指标表（20 行）"
+    status: 合并
+    to: "[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)二.2、二.3、二.4 三张表"
+    why: "按层拆开。"
+  - item: "Flight Recorder 的 Entry 字段表、环形数组图"
+    status: 合并
+    to: "[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)的字段表与环形缓冲图"
+    why: "通信系列已有。"
+  - item: "Flight Recorder 的环境变量与默认值"
+    status: 合并
+    to: "同上；[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)四.6 留要改的三个"
+    why: "通信系列已有。"
+  - item: "torchfrtrace 的参数表、MatchState 表、匹配算法"
+    status: 合并
+    to: "同上；[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)四.2 留四种输出怎样读"
+    why: "通信系列已有。"
+  - item: "手动 dump 的后台线程"
+    status: 挪走
+    to: "配套仓库 `train-ledger/chaos/fr_watch.py`；[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)四.4 讲调试服务"
+    why: "代码放进配套仓库，正文只讲机制和用法。"
+  - item: "memory_stats 的八个键"
+    status: 合并
+    to: "[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)二.3、五.5 留两个诊断用的键"
+    why: "其余没有用到。"
+  - item: "torchtitan 由哪个 rank 写日志（开 PP 时是最后一个 stage 的第一个 rank）"
+    status: 合并
+    to: "[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)二.5"
+    why: "开了 PP 去 rank 0 找日志会找不到，放进「容易误会」的列表。"
+  - item: "py-spy 与 TORCH_DISTRIBUTED_DEBUG"
+    status: 合并
+    to: "[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)四.4、四.5 各一句；用法在[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)"
+    why: "通信系列已有。"
+  - item: "两个 Java 提示块（JFR、jstack）"
+    status: 删了
+    to: "[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)有 jstack 对照"
+    why: "重复。"
+  - item: "导出器、告警规则、面板清单、值班手册全文"
+    status: 挪走
+    to: "配套仓库 `train-ledger/dash/`、`runbook.md`；[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)三.2、六.2 留要点"
+    why: "代码放进配套仓库，正文只讲机制和用法。"
+  - item: "train-ledger 的八个增量"
+    status: 删了
+    to: "各篇「配套代码」一节"
+    why: "属于总结。"

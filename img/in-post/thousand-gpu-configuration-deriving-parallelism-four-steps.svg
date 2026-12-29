@@ -121,7 +121,7 @@
     <text style="font-size: 10px; font-family:'SvgSans', 'Noto Sans SC'; text-anchor: middle; fill: #c94c4c" x="498.789564" y="133.304257" transform="rotate(-0 498.789564 133.304257)">MFU 41–43%</text>
    </g>
    <g id="text_17">
-    <text style="font-size: 10px; font-family:'SvgSans', 'Noto Sans SC'; text-anchor: middle; fill: #111111" x="277.79976" y="178.737096" transform="rotate(-0 277.79976 178.737096)">候选 B（TP8/PP2/DP64）也过线：每卡多 13 GB 静态、DP 通信翻倍、气泡略低——</text>
+    <text style="font-size: 10px; font-family:'SvgSans', 'Noto Sans SC'; text-anchor: middle; fill: #111111" x="277.79976" y="178.737096" transform="rotate(-0 277.79976 178.737096)">候选 B（TP8/PP2/DP64）也放得下：每卡多 13 GB 静态、DP 通信翻倍、气泡略低——</text>
    </g>
    <g id="text_18">
     <text style="font-size: 10px; font-family:'SvgSans', 'Noto Sans SC'; text-anchor: middle; fill: #111111" x="277.79976" y="199.748733" transform="rotate(-0 277.79976 199.748733)">本篇以 A 为主线，它的显存余量允许以后加 CP 或拉长 s 而不必重新设计。</text>
