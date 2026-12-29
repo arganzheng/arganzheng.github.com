@@ -133,7 +133,7 @@ Driver 是执行 python main.py 的进程。两个 lengths Task 各借一个池�
 ![Owner 引用表里 ref1 那一行从创建到删除](/img/in-post/ray-actors-placement-groups-and-kuberay-ownership-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /ray-actors-placement-groups-and-kuberay.html 四.3，原文里这张图可以逐步播放。两台节点：Task 1 在节点一算出大结果 ref1，Counter 在节点二。Driver 是 Owner，引用表里 ref1 那一行：lengths.remote 返回时 pending_creation_ = true、local_ref_count = 1；Task 1 完成后 pending_creation_ = false、locations = {节点一}；提交 add(ref1) 让 submitted_task_ref_count 0 → 1；Object Manager 复制到节点二，locations = {节点一, 节点二}；add 执行完 self.tokens = 3、submitted_task_ref_count 回到 0；del ref1 后 local_ref_count = 0，OutOfScope() 成立；节点一解除钉住并通知其他节点删副本，这一行删除。源码 Ray 2.55.0 src/ray/core_worker/reference_counter.cc。
+原文 /ray-actors-placement-groups-and-kuberay.html 四.3，原文里这张图可以逐步播放。两台节点：Task 1 在节点一算出大结果 ref1，Counter 在节点二。Driver 是 Owner，引用表里 ref1 那一行：lengths.remote 返回时 pending_creation_ = true、local_ref_count = 1；Task 1 完成后 pending_creation_ = false、locations = {节点一}；提交 add(ref1) 让 submitted_task_ref_count 0 → 1；Object Manager 复制到节点二，locations = {节点一, 节点二}；add 执行完 self.tokens = 3、submitted_task_ref_count 回到 0；del ref1 后 local_ref_count = 0，OutOfScope() 成立；Owner 给 locations 里的每台节点直接发释放请求，这一行删除。源码 Ray 2.61.0 src/ray/core_worker/reference_counter.cc。
 </aside>
 
 <!-- v -->
@@ -146,7 +146,7 @@ Driver 是执行 python main.py 的进程。两个 lengths Task 各借一个池�
 ![两个作业抢两张卡：逐个启动与 placement group 整组预留](/img/in-post/ray-actors-placement-groups-and-kuberay-pg-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /ray-actors-placement-groups-and-kuberay.html 六.3，原文里这张图可以逐步播放。两张空卡，作业甲、乙各要两个单卡 Actor。逐个启动：甲1 占 GPU0、乙1 占 GPU1，甲2、乙2 都在等，死锁。换成 placement group：甲的两个 bundle 都找到位置才一起预留；乙剩 0 张卡，整组等待、稍后重试；甲的两个 Actor 用 PlacementGroupSchedulingStrategy 绑到 bundle 0、1；甲移除组后乙整组预留成功（先 prepare 再 commit）。源码 Ray 2.55.0 src/ray/gcs/gcs_placement_group_scheduler.cc。
+原文 /ray-actors-placement-groups-and-kuberay.html 六.3，原文里这张图可以逐步播放。两张空卡，作业甲、乙各要两个单卡 Actor。逐个启动：甲1 占 GPU0、乙1 占 GPU1，甲2、乙2 都在等，死锁。换成 placement group：甲的两个 bundle 都找到位置才一起预留；乙剩 0 张卡，整组等待、稍后重试；甲的两个 Actor 用 PlacementGroupSchedulingStrategy 绑到 bundle 0、1；甲移除组后乙整组预留成功（先 prepare 再 commit）。源码 Ray 2.61.0 src/ray/gcs/gcs_placement_group_scheduler.cc。
 </aside>
 
 ---
@@ -208,7 +208,7 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /rl-step-anatomy-rollout-reward-train.html#三编程模型从多控制器到控制面与数据面分离。
-控制面：谁决定下一步做什么；数据面：张量走哪条路。多控制器里每个 rank 两者兼任。单控制器把控制集中到 driver，但样本仍随调用经过 driver（verl 旧 trainer 一步约 14 GB），每次调用还是一个同步点。之后两步依次拆掉这两个代价。权重从单控制器起就不经过 driver。到 ④ 时 driver 接近控制面，但仍是命令式、按步推进的，不像 SDN、Kubernetes 那样下发一次期望状态就不管。
+控制面：谁决定下一步做什么；数据面：张量走哪条路。多控制器里每个 rank 两者兼任。单控制器把控制集中到 driver，但样本仍随调用经过 driver（一步约 14 GB），每次调用还是一个同步点。之后两步依次拆掉这两个代价。权重从单控制器起就不经过 driver。到 ④ 时 driver 接近控制面，但仍是命令式、按步推进的，不像 SDN、Kubernetes 那样下发一次期望状态就不管。
 </aside>
 
 <!-- v -->
@@ -273,15 +273,15 @@ HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank
 
 |  | 样本 | 生成 |
 |---|---|---|
-| verl v0.9.0 | TransferQueue，只传键 | server 模式；两种异步模式 |
-| slime v0.3.0 | 只传 `ObjectRef` | driver 逐步发起，可提前一步 |
-| AReaL v2.1.0 | 只传 `RTensor` | 默认异步 |
-| OpenRLHF v0.11.0 | 经过控制器 | 同步，或 `PPOTrainerAsync` |
-| NeMo RL v0.7.0 | 经过控制器 | 同步，或 `async_grpo_train` |
+| verl v0.10.0 | TransferQueue，只传键 | server 模式；两种异步模式 |
+| slime v0.4.0 | 只传 `ObjectRef` | 同步，或 `fully_async_rollout` |
+| AReaL v2.1.2 | 只传 `RTensor` | 默认异步 |
+| OpenRLHF v0.12.0 | 经过控制器 | 同步，或 `PPOTrainerAsync` |
+| NeMo RL v0.8.0 | 默认经过控制器，可选 TransferQueue | 同步，或 `async_grpo_train` |
 
 <aside class="notes" markdown="1">
 原文 /rl-step-anatomy-rollout-reward-train.html#5-主流框架走到了哪一步。
-权重各家都在 worker 组之间直连。verl 的时间线：v0.5.0 引入 AgentLoop 与 server 化的异步 rollout，v0.7.0 起 rollout 默认 server 模式，v0.8.0 引入带 TransferQueue 的 sync trainer（发布说明原话 "decouple control flow and data flow in the single controller"），v0.9.0 的 V1 trainer 设为默认。AReaL：v0.5.0 从 SPMD 改为单控制器，v0.5.1 加入 `RTensor`。NVIDIA：NeMo-Aligner（多控制器 actor + PyTriton 服务）停止维护，改用 Ray 上的单控制器 NeMo RL。slime 一步只有 `generate`、`train`、`update_weights` 三次调用，控制器最薄。
+权重各家都在 worker 组之间直连。verl 的时间线：v0.5.0 引入 AgentLoop 与 server 化的异步 rollout，v0.7.0 起 rollout 默认 server 模式，v0.8.0 引入带 TransferQueue 的 sync trainer（发布说明原话 "decouple control flow and data flow in the single controller"），v0.9.0 把 V1 trainer 设为默认，v0.10.0 起只剩它。AReaL：v0.5.0 从 SPMD 改为单控制器，v0.5.1 加入 `RTensor`。NVIDIA：NeMo-Aligner（多控制器 actor + PyTriton 服务）停止维护，改用 Ray 上的单控制器 NeMo RL。slime 一步只有 `generate`、`train`、`update_weights` 三次调用，控制器最薄。
 </aside>
 
 ---
@@ -304,20 +304,20 @@ HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank
 
 <!-- v -->
 
-### 旧通路与 v1：一步经过 driver 的字节
+### 样本随调用走与 TransferQueue：一步经过 driver 的字节
 
-**字节只少一半多，变化在模型输入不经过 driver、生成不必整批收回**
+**字节只少四成多，变化在模型输入不经过 driver、生成不必整批收回**
 
-| | 旧通路（`RayPPOTrainer`） | v1（TransferQueue） |
+| | 样本随调用走 | verl（TransferQueue） |
 |---|---|---|
 | 调用里带什么 | 整批 `TensorDict` | `KVBatchMeta`（键与标签） |
-| 一步经过 driver | 约 14 GB | 约 6 GB，只有结果列 |
+| 一步经过 driver | 约 14 GB | 约 8 GB，只有结果列 |
 | 走哪条路 | Ray 对象存储 | ZMQ 直连存储单元 |
 | 生成 | 整批写完才返回 | 完成一条写一条 |
 
 <aside class="notes" markdown="1">
 原文 /rl-sample-path-transferqueue-and-replay-buffer.html#三张量不随调用走transferqueue。
-8B 推理场景估算：旧通路生成收回整批约 3.1 GB，old logprob、ref、更新三次调用各发出整批约 3 GB 起，再收回结果列；v1 里 driver 只读回、写回 logprob、mask、优势等结果列。存储单元一步的样本写入时约 3.1 GB、步末约 4.7 GB，默认最多 10 万条（约 11 步）。
+8B 推理场景估算：样本随调用走时，生成收回整批约 3.1 GB，old logprob、ref、更新三次调用各发出整批约 3 GB 起，再收回结果列；用 TransferQueue 时 driver 只读回、写回 logprob、mask、优势等结果列。存储单元一步的样本写入时约 3.3 GB、步末约 5.0 GB，默认不限条数。
 </aside>
 
 <!-- v -->
@@ -355,19 +355,19 @@ HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank
 
 ## 03 · 权重同步：从训练分片到推理分片
 
-**「谁持有完整模型」比链路快慢重要——增量同步谁都没有**
+**「谁持有完整模型」比链路快慢重要——分片直写和增量同步都不需要**
 
 | Megatron TP4 / PP2 / EP8 → vLLM TP8 / EP4，671B FP8 | 时间 |
 |---|---|
 | 朴素：全模型经 rank 0 一张网卡并在它上面物化 | 60–80 s（理论下界 13 s） |
-| 多源 | 12–20 s |
-| 235B 全量 vs delta | 246–266 s vs **11–15 s（21×）** |
+| 235B、bf16：经 rank 0 vs 分片直写（`sharded_nixl`） | 21.7 s vs **6.35 s** |
+| 235B、fp32：全量 vs delta | 246–266 s vs **11–15 s（21×）** |
 | 全量线上字节 | verl 的 FSDP / VeOmni 默认 fp32 发 4N（32B 131 GB，14–18 s）；Megatron bf16 2N |
 | 每步变化的参数 | dense 1–3%、MoE 0.02–0.05% |
 
 <aside class="notes" markdown="1">
 原文 /weight-sync-from-training-shards-to-inference-shards.html。
-结论原文：同步 = **布局 + 传输**两半，中间是 HF 名字的 `(name, tensor)` 流；「**谁持有完整模型**」比链路快慢重要；**增量同步让没有人持有完整模型**。
+结论原文：同步 = **布局 + 传输**两半，中间是 HF 名字的 `(name, tensor)` 流；「**谁持有完整模型**」比链路快慢重要；**分片直写和增量同步让没有人持有完整模型**。FP8 的推理副本这两种都用不了，只能走全量。两组 235B 数据的训练后端、精度和机器都不同，不能互相比。
 </aside>
 
 <!-- v -->
@@ -491,7 +491,7 @@ flowchart LR
 
 ### 要点
 
-- 长尾占比 f 从 10% 到 70%：异步 / 共置 1.07× → 2.55×；verl 实验 2.35–2.67×
+- 长尾占比 f 从 10% 到 70%：异步 / 共置 1.07× → 2.55×；verl 实验 1.55–1.62×（35B MoE）、2.35–2.67×（7B、28K 上限）
 - 配比 $$n_r / n_t = T_{gen}^{(n)} / T_{train}^{(n)}$$；FLOP 上训练是生成的 3 倍、时间上生成是训练的 2 倍——且随回答变长而漂
 
 
@@ -574,7 +574,7 @@ fp32 参数、梯度各 16.4 GB，Adam 状态 32.8 GB 只在 update_actor 期间
 
 ### 常见误区
 
-- 「sleep 之后 CUDA graph 要重捕获、块表要重建」——只摘物理页；要补的是 `named_buffers`、fp8 KV scale、prefix cache
+- 「sleep 之后 CUDA graph 要重捕获、块表要重建」——只摘物理页，buffer 由 vLLM 恢复；调用方要重写每个参数、重置 prefix cache
 
 ---
 
@@ -671,7 +671,7 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 ![ToolAgentLoop 跑一条两轮轨迹：状态机与 prompt_ids、response_mask、response_logprobs 一起增长](/img/in-post/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services-tool-agent-loop-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html 二.1，原文里这张图可以逐步播放。缩小示意：prompt 4 个 token，第 1 轮生成 3 个（含 tool_call），工具输出 = turn_separator 1 个 + 3 个，第 2 轮生成 2 个后结束；真实规模 prompt 约 2K、每轮生成约 400、工具输出约 1600、20 轮。PENDING → GENERATING → PROCESSING_TOOLS → GENERATING → TERMINATED；response_mask = 1,1,1,0,0,0,0,1,1，环境 token 的 logprob 补 0.0；第 1 轮负载均衡器选在飞请求最少的实例并记下 request_id，第 2 轮回到同一实例；收尾按 len(response_mask) = 9 切出 4 个 prompt_ids、9 个 response_ids，num_turns = 1 + 2 + 1 = 4，extra_fields 只记 min / max_global_steps。源码 verl v0.9.0 tool_agent_loop.py、llm_server.py。
+原文 /agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html 二.1，原文里这张图可以逐步播放。缩小示意：prompt 4 个 token，第 1 轮生成 3 个（含 tool_call），工具输出 = turn_separator 1 个 + 3 个，第 2 轮生成 2 个后结束；真实规模 prompt 约 2K、每轮生成约 400、工具输出约 1600、20 轮。PENDING → GENERATING → PROCESSING_TOOLS → GENERATING → TERMINATED；response_mask = 1,1,1,0,0,0,0,1,1，环境 token 的 logprob 补 0.0；第 1 轮负载均衡器选在飞请求最少的实例并记下 request_id，第 2 轮回到同一实例；收尾按 len(response_mask) = 9 切出 4 个 prompt_ids、9 个 response_ids，num_turns = 1 + 2 + 1 = 4，extra_fields 只记 min / max_global_steps。源码 verl v0.10.0 tool_agent_loop.py、router.py。
 </aside>
 
 <!-- v -->
@@ -712,7 +712,7 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 | 一步 | ≈ 1170 s，MFU ≈ 20% |
 | MFU 瀑布 | 100 − 48.0（decode）− 24.2（长尾）− 14.5（前向与训练）− 0.1 ≈ 13% |
 | 671B checkpoint | 10.7 TB 写 18 分钟 |
-| 确定性 | `full_determinism` 要求 `use_v1=false` |
+| 确定性 | 端到端对不齐；回放同一批轨迹，只比训练侧 |
 
 <aside class="notes" markdown="1">
 原文 /rl-post-training-configuration-observability-and-troubleshooting.html。
@@ -822,7 +822,7 @@ flowchart TB
 | 00 | 两个单卡 bundle：全局两卡不等于单机两卡 |
 | 01 | 三个作业 + 两次同步；墙 ① 在 t2、墙 ② 在 t3；三份 logprob；单控制器 + worker 组 |
 | 02 | 8192 条 × 8K token；每条 token id 32 KB；调用里只传 `KVBatchMeta` |
-| 03 | 671B FP8 60–80 → 12–20 s；delta 21×；bucket 2048 MB |
+| 03 | 671B FP8 60–80 s；235B 直写 21.7 → 6.35 s；delta 21×；bucket 2048 MB |
 | 04 | 602 + 72 + 136 = 810 s；MFU 13%；每 token 12N_a |
 | 05 | 共置 810 / 分离 1500 / 异步 618 s；配比按时间 2 : 1 |
 | 06 | 换手 164 GB、9 s、< 3%；0.5 → 745 s；16N/n ≤ 70 GB |

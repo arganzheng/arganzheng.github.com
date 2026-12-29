@@ -5,8 +5,10 @@ title: "PyTorch 深度实践（01）：PyTorch 整体介绍"
 subtitle: "PyTorch Overall Introduction" 
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-11-17
+updated: 2026-12-29
 ---
+
+> **更新 @2026-12-29**：本文的 PyTorch 源码引用与行为以 v2.16.0 为准。
 
 PyTorch 经常被介绍成一个“深度学习框架”，也经常被使用成一个 Python 库：导入 `torch`，创建 Tensor，定义 `nn.Module`，然后训练模型。
 
@@ -14,31 +16,28 @@ PyTorch 经常被介绍成一个“深度学习框架”，也经常被使用成
 
 > **PyTorch 如何把 Python 中表达的张量计算，转化为可以自动求导、跨设备执行、编译优化和分布式协作的运行时系统？[^q0]**
 
-一行看起来很普通的代码：
+本文只跟一行代码：
 
-```python title='一行普通的 torch.add'
-z = torch.add(x, y)
+```python title='全文的例子：两个长度为 3 的 Tensor 相加'
+z = torch.add(x, y)      # [1, 2, 3] + [10, 20, 30] = [11, 22, 33]
 ```
 
-背后可能涉及：
+算三个加法只要一个 `for` 循环，PyTorch 却让它依次经过：
 
-1. Python API
-2. Python Binding
-3. Operator Schema
-4. Dispatcher
-5. ATen Operator
-6. CPU / CUDA / Meta Kernel
-7. 底层数学库与硬件
+1. **Python API**：用户调用的函数 `torch.add`；
+2. **Python Binding**：把 Python 的参数转成 C++ 的参数；
+3. **ATen 算子接口**：C++ 里的加法入口 `at::add`；
+4. **Dispatcher**：查一张表，决定接下来由哪个函数处理。这一行要查两次，第一次查到负责求导记录的函数，第二次查到负责计算的函数；
+5. **Kernel**：真正做加法的那段代码，CPU 和 GPU 各有一份；
+6. **底层数学库与硬件**：有些运算（如矩阵乘法）的 Kernel 会再调用它们。
 
-如果这条链路只停留在“PyTorch 会自动处理”，那么遇到下面的问题时就只能依赖试错：
+每一站各解决一件事，下面三个问题的答案就在其中：
 
-- 为什么同一个算子既能运行在 CPU，也能运行在 CUDA 上？[^q1]
-- 为什么某些 Tensor 操作会产生拷贝，另一些操作只是创建 view？[^q2]
-- 为什么 `model(x)` 不等于简单调用 `model.forward(x)`？[^q3]
-- 为什么模型在 eager mode 下运行正常，`torch.compile()` 后却出现 graph break？[^q4]
-- 为什么 GPU 利用率很低，却找不到明显的 Python 瓶颈？[^q5]
-- 为什么增加 GPU 数量后，训练速度没有线性提升？[^q6]
-- 为什么一个看似简单的 C++ 扩展会遇到 ABI、stride、dtype 或生命周期问题？[^q7]
+- 一次 `torch.add(x, y)` 会经过哪些部件，各做什么？[^q1]
+- 为什么同一个算子既能运行在 CPU，也能运行在 CUDA（NVIDIA GPU）上？[^q2]
+- 为什么模型平时运行正常，用 `torch.compile()` 编译后却出现 graph break（编译器读不下去，把计算切成几段）？[^q3]
+
+拷贝与 view、`model(x)` 与 `forward(x)`、GPU 利用率、多卡加速比、C++ 扩展这些问题各有一篇专门回答，列在[第七章的对照表](#6-组件源码位置与系列篇章的对照)里。
 
 ## 一、总览：一张全局地图
 
@@ -50,16 +49,16 @@ z = torch.add(x, y)
 flowchart TB
     subgraph OUTSIDE["从外面定位 PyTorch（第二至四章）"]
         direction TB
-        C2["<b>PyTorch 是什么（第二章）</b><br/>• 基本组成<br/>• 不是什么：不只是 Python API、不等于 CUDA<br/>• 几组容易混淆的概念"]
-        C3["<b>与其他框架的取舍（第三章）</b><br/>• 默认 Eager，按需编译<br/>• 这种设计的优势与成本<br/>• Eager 与编译执行不是二选一"]
-        C4["<b>架构演进（第四章）</b><br/>• 五个阶段：从动态图到编译执行与大模型运行时"]
+        C2["<b>PyTorch 是什么（第二章）</b><br/>• 七个组成部分<br/>• 不只是 Python API、不等于 CUDA、不只是神经网络层"]
+        C3["<b>与其他框架的取舍（第三章）</b><br/>• 默认 Eager，按需编译<br/>• 同一个带 if 的函数：PyTorch 与 JAX<br/>• 优势与成本"]
+        C4["<b>架构演进（第四章）</b><br/>• 五个阶段，各留下了今天的哪些组件"]
         C2 -- "定位清楚了，和别的框架比较" --> C3
         C3 -- "这种取舍是怎样一步步形成的" --> C4
     end
     subgraph MAPS["三张地图（第五至七章）"]
         direction TB
-        C5["<b>第一张地图：静态视角（第五章）</b><br/>• 五个职责层：从编程接口到计算内核"]
-        C6["<b>第二张地图：动态视角（第六章）</b><br/>• 一次 torch.add 穿过的六步<br/>• Python API → Binding → ATen → Dispatcher → Kernel"]
+        C5["<b>第一张地图：静态视角（第五章）</b><br/>• 五个职责层：从编程接口到计算内核<br/>• 每一层为 torch.add 提供了什么"]
+        C6["<b>第二张地图：动态视角（第六章）</b><br/>• 一次 torch.add 的七步，每一步手里有什么<br/>• 几组容易混淆的概念"]
         C7["<b>第三张地图：代码视角（第七章）</b><br/>• torch/、torch/csrc/、aten/、c10/ 四层<br/>• 组件、源码位置与系列篇章的对照"]
         C5 -- "这些层在一次调用里怎样协作" --> C6
         C6 -- "调用经过的组件在源码哪里" --> C7
@@ -77,15 +76,56 @@ flowchart TB
 
 **说明**：
 
-- **PyTorch 是什么**：一个以 Tensor 为中心、默认 Eager 执行的深度学习框架，由编程模型、算子与运行时、设备执行、编译分布式与扩展几部分组成；它不只是 Python API，也不等于 CUDA（[第二章](#二pytorch-到底是什么)）。
-- **与其他框架的取舍**：PyTorch 默认 Eager 执行、按需用 `torch.compile` 编译，换来直接的 Python 编程与调试体验，代价是细粒度算子的分发与启动开销、编译的约束和耗时（[第三章](#三pytorch-与其他深度学习框架)）。
+- **PyTorch 是什么**：一套以 Tensor 为中心的计算框架，由七个部分组成；它不只是 Python API，也不等于 CUDA（[第二章](#二pytorch-到底是什么)）。
+- **与其他框架的取舍**：PyTorch 默认 Eager 执行（执行到哪一行就算哪一行）、按需用 `torch.compile` 编译，换来直接的 Python 编程与调试体验，代价是逐个算子的调用开销，以及编译的约束和耗时（[第三章](#三pytorch-与其他深度学习框架)）。
 - **架构演进**：从动态图、生产化、C++ 运行时与分布式，到编译执行和大模型运行时，五个阶段解释了今天各组件的由来（[第四章](#四pytorch-的架构演进)）。
-- **静态视角**：按职责把 PyTorch 分成五层（[第五章](#五第一张地图静态视角pytorch-的逻辑分层)）。
-- **动态视角**：跟着一次 `torch.add` 看它怎样依次穿过这些层（[第六章](#六第二张地图动态视角一次算子调用发生了什么)）。
+- **静态视角**：按职责把 PyTorch 分成五层，看每一层为 `torch.add(x, y)` 提供了什么（[第五章](#五第一张地图静态视角pytorch-的逻辑分层)）。
+- **动态视角**：跟着这一次调用走七步，每一步都写出手里的对象和值（[第六章](#六第二张地图动态视角一次算子调用发生了什么)）。
 - **代码视角**：同一批组件在源码仓库里分属 `torch/`、`torch/csrc/`、`aten/`、`c10/` 四层，并对照到系列后面的各篇（[第七章](#七第三张地图代码视角源码目录与库的分层)）。
-- **四个边界**：读源码和做取舍时反复遇到的四条分界，每条都给出两侧、工程取舍和展开它的篇目（[第八章](#八pytorch-工程中最重要的几个边界)）。
+- **四个边界**：读源码和做取舍时反复遇到的四条分界，每条配一个例子（[第八章](#八pytorch-工程中最重要的几个边界)）。
 
-以开头那一行 `z = torch.add(x, y)` 为例，下图把本文要讲的组件画在一条调用链上：实线是 Eager 模式下每个算子调用都要走的路径，虚线是 `torch.compile` 提供的另一条路径；每个框的最后一行是它在源码仓库里的位置。
+### 1. 先跑一遍：`torch.add` 的输入和输出
+
+不需要显卡，在 CPU 上就能运行：
+
+```python title='两个 Tensor 相加，再求一次梯度'
+import torch
+
+x = torch.tensor([1., 2., 3.], requires_grad=True)
+y = torch.tensor([10., 20., 30.], requires_grad=True)
+
+# !ref run-add
+z = torch.add(x, y)
+print(z)
+
+# !ref run-backward
+z.sum().backward()
+print(x.grad, y.grad)
+```
+
+```text title='输出'
+tensor([11., 22., 33.], grad_fn=<AddBackward0>)
+tensor([1., 1., 1.]) tensor([1., 1., 1.])
+```
+
+- [`torch.add(x, y)`](#run-add) 逐个元素相加：1 + 10 = 11，2 + 20 = 22，3 + 30 = 33。结果里除了三个数，还多了一个 `grad_fn=<AddBackward0>`，它记着「`z` 是由加法算出来的」。
+- [`z.sum().backward()`](#run-backward) 先把 `z` 加成一个数 66，再倒着求梯度。**梯度**回答的是「这个输入增加一点，最后的结果增加多少」：`x` 的第一个数加 0.1，66 就变成 66.1，也是加 0.1，所以梯度是 1，其余五个数同理。沿着计算过程倒着求出所有梯度，叫**反向传播**。
+
+这一小段代码已经用到了后面反复出现的几个词：
+
+| 名词 | 是什么 | 在这段代码里 |
+|---|---|---|
+| Tensor（张量） | 多维数组，另外带着形状、元素类型（dtype）、所在设备等信息 | `x`、`y`、`z`，形状都是 `(3,)`，类型 `float32`，都在 CPU 上 |
+| 算子（Operator） | 对 Tensor 的一种运算，有固定的名字和参数约定 | 加法 `add`、求和 `sum` |
+| 后端（Backend） | 针对一种设备的一整套实现 | CPU 后端；NVIDIA GPU 上是 CUDA 后端 |
+| Kernel | 一个算子在某个后端上真正做计算的代码 | CPU 上逐个元素相加的那段 C++ 循环 |
+| Autograd | PyTorch 的自动求导系统：前向计算时记下每一步，`backward()` 时倒着求梯度 | 记下 `AddBackward0`，算出 `x.grad`、`y.grad` |
+
+Table: 读本文要先认识的五个词
+
+### 2. 这一行穿过的组件与源码位置
+
+下图把本文要讲的组件画在一条调用链上：实线是 Eager 模式下每个算子调用都要走的路径，虚线是 `torch.compile` 提供的另一条路径；每个框的最后一行是它在源码仓库里的位置。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 540}}}%%
@@ -97,13 +137,13 @@ flowchart TB
     AG["<b>Autograd 包装 Kernel（第六章）</b><br/>• 准备反向节点，Redispatch，返回后给输出挂 grad_fn<br/>• 源码：torch/csrc/autograd/"]
     KERN["<b>后端 Kernel（第五、六章）</b><br/>• CPU / CUDA / Meta 各注册一份实现<br/>• 源码：aten/src/ATen/native/"]
     BASE["<b>Tensor 的实体与设备支撑（第七章）</b><br/>• TensorImpl、StorageImpl、Allocator、Stream<br/>• 源码：c10/"]
-    HW["<b>底层库与硬件（第五章）</b><br/>• cuBLAS / cuDNN<br/>• CUDA Runtime<br/>• GPU"]
-    COMP["<b>编译栈（第三、八章）</b><br/>• TorchDynamo → FX Graph → AOTAutograd → TorchInductor<br/>• 源码：torch/_dynamo/ 等"]
+    HW["<b>底层库与硬件（第五章）</b><br/>• cuBLAS / cuDNN<br/>• CUDA Runtime<br/>• CPU / GPU"]
+    COMP["<b>编译栈（第三、五、八章）</b><br/>• TorchDynamo → FX Graph → AOTAutograd → TorchInductor<br/>• 源码：torch/_dynamo/ 等"]
 
     USER -- "Eager：每个算子调用走一遍" --> BIND
     BIND -- "调用 ATen C++ API" --> DISP
-    DISP -- "第一轮查表" --> AG
-    AG -- "第二轮查表（仍经 Dispatcher）" --> KERN
+    DISP -- "第一次查表" --> AG
+    AG -- "第二次查表（仍经 Dispatcher）" --> KERN
     KERN -- "构造输出 Tensor、分配内存" --> BASE
     KERN -- "提交计算" --> HW
     USER -. "torch.compile：捕获一段计算" .-> COMP
@@ -125,31 +165,23 @@ flowchart TB
 - **Autograd 包装 Kernel**：注册在 Autograd 键上的处理者，代码在 `torch/csrc/autograd/`，却挂在 ATen 的表上。它不做加法，只负责记录求导关系，然后让 Dispatcher 再查一次表，找到真正计算的后端。
 - **后端 Kernel**：同一个算子在 CPU、CUDA、Meta 等键上各有一份实现，「同一行代码能在不同设备上运行」靠的是这一步的选择，而不是 Python 层的分支。
 - **Tensor 的实体与设备支撑**：Python 里的 Tensor 对象是句柄，形状、步幅、dtype、设备等元数据在 `c10/` 的 `TensorImpl` 里，数据在 `StorageImpl` 指向的内存里，内存由 Allocator 分配；CUDA 上的计算提交到 Stream，调用返回时 GPU 不一定已经算完。
-- **编译栈**：`torch.compile` 第一次调用被包住的函数时，把其中能捕获的一段计算变成 FX Graph，优化后生成融合 Kernel；这段计算之后不再逐算子走左边的链路。捕获不了的部分仍然走 Eager。
+- **编译栈**：`torch.compile` 第一次调用被包住的函数时，把其中能捕获的一段计算变成 FX Graph（一张列出运算和先后依赖的图），优化后生成融合 Kernel；这段计算之后不再逐算子走左边的链路。捕获不了的部分仍然走 Eager。
 
-第五、六、七章分别从职责、调用过程和源码目录三个角度展开这张图，第八章讨论图上反复出现的四个边界。
-
-### 1. 本文的定位
-
-本文是《PyTorch 深度实践：从 Tensor 到深度学习运行时》的第一篇。它只负责建立全局地图，不深入某一个模块的全部实现：先回答 PyTorch 是什么、不是什么，把它与其他框架放在一起比较，并按架构演进梳理它为什么长成今天的样子；然后用三张地图组织全文的主体；最后给出 PyTorch 工程中最重要的四个边界。系列后面的文章沿着这张地图逐个展开：[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)、[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)、[《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)、[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)、[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)、[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)、[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)、[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)、[《分布式 PyTorch》](/pytorch-distributed-training.html)、[《PyTorch 的工程体系》](/pytorch-engineering-system.html)。
-
-### 2. 三张地图
-
-本文的主体是三张地图，从三个视角组织：第一张按**职责**说明系统由哪些层组成，第二张说明一次算子调用如何**动态**穿过这些层，第三张按**源码**说明这些东西在仓库里住在哪个目录、哪个库。前两张是本系列后续篇章的推进顺序，第三张是读源码时的坐标。
+图里的名词先有个印象即可，第五到第八章会逐个讲到。
 
 ### 3. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | PyTorch 到底是什么？ | 是什么、不是什么，几组需要分开的概念 |
-| 三 | PyTorch 与其他深度学习框架 | Eager-first、Compiler-ready 的取舍与代价 |
-| 四 | PyTorch 的架构演进 | 从动态图到编译执行的五个阶段 |
-| 五 | 第一张地图：静态视角 | 五个职责层各负责什么 |
-| 六 | 第二张地图：动态视角 | 一次 `torch.add` 如何穿过六个步骤 |
+| 二 | PyTorch 到底是什么？ | 是什么、由哪些部分组成、不是什么 |
+| 三 | PyTorch 与其他深度学习框架 | 默认 Eager、按需编译的取舍；带 `if` 的函数在 PyTorch 与 JAX 里各怎样运行 |
+| 四 | PyTorch 的架构演进 | 从动态图到编译执行的五个阶段，各留下了什么 |
+| 五 | 第一张地图：静态视角 | 五个职责层，各为 `torch.add(x, y)` 提供了什么 |
+| 六 | 第二张地图：动态视角 | 一次 `torch.add(x, y)` 的七步与每一步的值；容易混淆的概念 |
 | 七 | 第三张地图：代码视角 | 源码目录与库的四层分层、与系列篇章的对照 |
 | 八 | PyTorch 工程中最重要的几个边界 | Python/C++、通用/后端、灵活/可分析、可移植/特化 |
-| 九 | 本文小结 |  |
-| 十 | 自测 | 5 道题 |
+| 九 | 本文小结 | 一个定位、三张地图、四个边界 |
+| 十 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
 
@@ -161,35 +193,9 @@ PyTorch 是一个面向 Tensor 计算和深度学习的开源计算框架。
 
 从用户角度看，它提供了表达模型、执行张量运算、自动计算梯度和更新参数的编程接口；从实现角度看，它包含 Python 层逻辑、C++ 运行时、算子库、自动求导系统、算子分发机制以及不同设备的后端支持。
 
-因此，PyTorch 既不是只有 Python API 的工具包，也不是单独的 GPU 算子集合，而是一套连接用户模型代码、Tensor 运算与底层设备执行的计算框架。
-
-从使用者角度看，PyTorch 的主要入口是 Python API：
-
-```python title='PyTorch 的 Python 入口：一层 nn.Linear 的前向'
-import torch
-from torch import nn
-
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-x = torch.randn(32, 128, device=device)
-layer = nn.Linear(128, 256, device=device)
-y = layer(x)
-```
-
-**说明**：
-
-- 创建一个形状为 `(32, 128)` 的 Tensor；
-- 创建一个输入维度为 128、输出维度为 256 的线性层；
-- 将输入和模型参数放到同一个设备上；
-- 执行前向计算，得到形状为 `(32, 256)` 的输出。
-
-用户不需要直接管理底层计算库或编写设备 Kernel，但这些工作仍然会由 PyTorch 及其依赖的后端完成。
-
-**Python API 是 PyTorch 最主要的用户入口，但 Python 层并不只是简单的包装层**。模型组织、训练流程以及部分编译逻辑都可能由 Python 代码承担；C++ 运行时、算子实现和设备后端则承担 Tensor 管理、算子分发与具体执行等关键职责。
+用户主要通过 Python 使用它，但 Python 层并不只是一层薄薄的包装：模型组织、训练流程和编译器的主体都是 Python 代码；C++ 运行时、算子实现和设备后端则承担 Tensor 管理、算子分发与具体计算。
 
 ### 2. PyTorch 的基本组成
-
-理解 PyTorch 时，可以按职责把它划分为几个部分：
 
 | 职责范围 | 代表组件 | 主要解决的问题 |
 | :--- | :--- | :--- |
@@ -201,259 +207,110 @@ y = layer(x)
 | 分布式协作 | `torch.distributed` 及相关组件 | 如何让多个进程和设备协同工作 |
 | 自定义扩展 | 自定义算子、C++/CUDA 扩展、后端接入机制 | 如何扩展算子与硬件支持 |
 
-Table: PyTorch 的职责层次与代表组件
+Table: PyTorch 的职责范围与代表组件
 
-这里的划分是为了帮助理解职责，**不是一张严格的源码目录图，也不是所有程序都会依次经过的调用链**。同一个组件可能参与多个阶段，不同执行模式也可能采用不同路径。
+`z = torch.add(x, y)` 用到了前四行：`x`、`y`、`z` 是数据，`grad_fn` 是自动求导留下的记录，Dispatcher 选出了 CPU 的实现，CPU Kernel 算出 `[11, 22, 33]`。后三行是在这条路径上加东西：编译把几个算子合成一个，分布式让几张卡各算一份再汇总，扩展让自己写的算子和新硬件走同一条路径。
 
-#### 用户编程模型
-
-用户主要通过 Tensor、`nn.Module`、Autograd 和 Optimizer 表达计算与训练过程。
-
-- **Tensor** 表示多维数据及其形状、类型、布局、设备等属性。
-- **`nn.Module`** 组织模型层次，并管理参数、缓冲区和子模块。
-- **Autograd** 在满足梯度记录条件时建立求导关系，并支持反向计算梯度。
-- **Optimizer** 根据参数的梯度和自身维护的状态更新参数。
-
-例如，在前面的代码后继续执行：
-
-```python title='接着做一步 SGD 更新'
-optimizer = torch.optim.SGD(layer.parameters(), lr=0.01)
-
-optimizer.zero_grad()
-loss = y.square().mean()
-loss.backward()
-optimizer.step()
-```
-
-这里，`loss.backward()` 计算梯度，`optimizer.step()` 更新参数。两者职责不同，反向传播本身并不负责更新模型参数。
-
-虽然输入 `x` 没有设置 `requires_grad=True`，线性层的参数默认需要梯度，因此仍然可以计算参数梯度。只有需要对输入本身求导时，才需要为输入开启梯度记录。
-
-这些训练能力并不是所有 Tensor 运算的必经步骤。单纯的数值计算或不记录梯度的推理过程，可以不构建反向传播图，也不使用 Optimizer。
-
-#### 算子接口与运行时
-
-Tensor 运算背后涉及几个需要区分的概念：
-
-- **Operator Schema** 描述算子的签名，包括参数、返回值以及相关别名和修改信息等约定。
-- **Dispatcher** 根据 Tensor 的设备、布局以及当前生效的分发状态等信息，选择相应处理或实现。
-- **ATen** 是 PyTorch 的 C++ Tensor 与算子基础库，提供运算接口，并承载大量算子实现。
-
-它们不是三个完全独立、顺序串联的执行阶段。例如，Schema 主要用于定义和注册算子，并不是每次计算都要经过的一层数值处理。
-
-Dispatcher 的职责也不只是判断“走 CPU 还是 CUDA”。自动求导、函数变换等机制同样可能参与分发过程。
-
-#### 设备执行
-
-具体计算最终由设备后端的实现完成。这些实现可能：
-
-- 执行 PyTorch 自身提供的 Kernel；
-- 调用 cuBLAS、cuDNN 等底层计算库；
-- 组合调用其他算子；
-- 在编译模式下执行生成的代码。
-
-因此，**一次 Python 调用、一个 Operator 和一次设备 Kernel 执行之间，并不总是一一对应**。
-
-一个算子可能触发多个 Kernel；多个算子也可能在编译优化后融合为一个 Kernel。
-
-以常见的 eager 执行为例，可以把整体关系概括为：
-
-    用户模型与 Tensor 运算
-        ↓
-    算子调用与运行时处理
-    （按需涉及自动求导等机制）
-        ↓
-    分发到相应实现
-        ↓
-    后端实现、底层计算库或其他算子
-        ↓
-    具体设备上的计算
-
-这是一张理解执行关系的示意图，不代表所有算子的精确调用栈。
-
-#### 编译、分布式与扩展
-
-编译优化、分布式协作和自定义扩展不是设备执行之后的三个固定步骤，而是作用于不同环节的能力。
-
-例如：
-
-- `torch.compile` 可以捕获并优化部分计算区域，通过后端生成或调用更高效的实现；
-- 分布式训练可以在模型组织、梯度同步、参数切分和设备通信等环节介入；
-- 自定义算子和后端扩展可以接入算子注册、分发、自动求导及设备执行等机制。
-
-因此，理解 PyTorch 时，应同时区分两个问题：
-
-> PyTorch 包含哪些能力？  
-> 一次具体计算实际经过了哪些路径？
-
-前者是组成关系，后者是执行关系，两者不能直接画等号。
+**一次 Python 调用、一个算子和一次 Kernel 执行，并不总是一一对应。** 本例是一对一对一；有的算子会调用好几个别的算子，编译则可能把几个算子合成一个 Kernel。
 
 ### 3. PyTorch 不是什么？
 
-#### PyTorch 不只是 Python API
+- **不只是 Python API。** `torch.add(x, y)` 在 Python 里只有一行，加法却是 C++ 代码做的。只读 `torch/` 目录下的 Python 文件，找不到做加法的那段循环。
+- **不等于 CUDA。** 上一章的例子全程在 CPU 上运行，没有用到 CUDA。CUDA 是 NVIDIA GPU 的编程平台，PyTorch 把它当作若干后端中的一个，此外还支持 CPU、AMD GPU（ROCm）、Apple GPU（MPS）、Intel GPU（XPU）等。
+- **不只是神经网络层的集合。** 例子里没有 `nn.Linear`，也没有任何模型，照样能算、能求导。`nn.Module` 建立在 Tensor 和 Autograd 之上，负责组织参数和计算逻辑。
 
-**例子**：
-
-```python title='两个 CUDA 张量相加'
-import torch
-
-x = torch.randn(2, 3, device="cuda")
-y = torch.randn(2, 3, device="cuda")
-z = x + y
-```
-
-`x + y` 看起来只是一次 Python 加法，但对普通 CUDA Tensor 而言，它会进入 PyTorch 的算子调用与分发机制，由相应实现提交设备计算。
-
-CUDA 操作通常相对于 CPU 异步执行：Python 调用返回，不一定意味着 GPU 已经完成计算。同步行为及其对性能测量的影响，需要在分析具体执行路径时进一步讨论。
-
-因此：
-
-- 阅读源码时，不能只关注 Python API 的实现；
-- 排查性能问题时，不能只检查 Python 函数是否高效；
-- 测量 GPU 执行时间时，不能简单把未经同步处理的 Python 调用耗时当作设备计算耗时。
-
-同时，也不应反过来忽略 Python 层。Python 调度、循环、对象管理和模型组织方式，同样可能影响整体性能。
-
-#### PyTorch 不等于 CUDA
-
-CUDA 是 NVIDIA GPU 的编程平台和软件生态，PyTorch 则是可以使用 CUDA 等平台完成计算的框架。
-
-从硬件支持角度看，PyTorch 可以使用：
-
-- CPU；
-- 基于 CUDA 的 NVIDIA GPU；
-- 基于 ROCm 的 AMD GPU；
-- MPS、XPU 等其他设备后端。
-
-这里的“CUDA 后端”“ROCm 后端”是面向硬件平台的概括，并不意味着它们与 PyTorch 的设备类型名称严格一一对应。例如，ROCm 版本的 PyTorch 通常也使用 `torch.cuda` 接口和 `"cuda"` 设备标识。
-
-此外，PyTorch 还提供 **Meta 设备**。Meta Tensor 不存储实际数据，主要用于在算子支持的范围内推导输出形状、类型等元信息，以及模型构建和程序分析。它不是执行真实数值计算的硬件后端。
-
-即使使用 CUDA，模型组织、自动求导、算子分发和训练流程仍然属于 PyTorch 的职责范围。CUDA 及其相关库提供的是其中一部分底层执行能力，而不是整个框架。
-
-#### PyTorch 不只是神经网络层的集合
-
-`nn.Linear`、`nn.Conv2d` 和 Transformer 相关模块是 PyTorch 的重要组成部分，但 PyTorch 的基础仍然是 Tensor 计算及其相关机制。
-
-`nn.Module` 主要负责组织模型和状态，它本身不是一段固定的设备代码。
-
-一个 Module 可以包含：
-
-- 多个 Tensor 运算；
-- 子模块调用；
-- Python 控制流；
-- 参数、缓冲区和其他状态。
-
-在 eager 模式下，这些运算通常随程序执行逐步发起；在编译模式下，部分计算可以被捕获、重写和融合。因此，同一个 Module 并不必然对应固定数量或固定组合的 Kernel。
-
-### 4. 几组容易混淆的概念
-
-| 概念 | 它是什么 | 何时产生、存在哪里 | 它不是什么 |
-| :--- | :--- | :--- | :--- |
-| Tensor | 表示多维数据及其形状、类型、布局、设备等属性的对象；某些特殊 Tensor 不持有实际数据存储 | 用户创建或算子返回结果时产生；Python 对象是句柄，元数据在 C++ 的 `TensorImpl`，数据在 `StorageImpl` 指向的主机内存或显存 | 不是模型，也不是 Kernel |
-| `nn.Module` | 组织模型层次、参数、缓冲区和计算逻辑的对象 | 用户构造模型时产生；普通 Python 对象，参数、缓冲区、子模块登记在它的 `_parameters`、`_buffers`、`_modules` 字典里 | 不是固定的 GPU 指令序列 |
-| Autograd Graph | 在常见 eager 反向模式下，由需要记录梯度的前向运算建立、用于反向传播的依赖结构 | 前向每执行一个需要记录梯度的算子增加一个节点；由输出 Tensor 的 `grad_fn` 沿边逐级持有，不再被引用时释放 | 不等于完整的模型程序图，也不等于最终设备执行图 |
-| FX Graph | 表示被捕获计算的节点及其依赖关系、用于分析和变换的中间表示 | 符号追踪或 `torch.compile` 捕获一段计算时产生；Python 侧的 `torch.fx.Graph` 对象 | 不自动包含任意 Python 程序的全部行为，也不等于最终 Kernel |
-| Operator | 具有 Schema 和约定语义的操作，可以具有不同实现 | 所在的库加载时注册；Dispatcher 的算子表里每个算子一个条目 | 不等于某个后端上的具体实现 |
-| Kernel | 需要结合语境理解：可指注册到分发系统的算子实现，也可指设备上的具体计算程序 | 分发语境：库加载时注册进算子条目；设备语境：预先编译在动态库里，或由编译栈在运行时生成 | 不一定与一个 Operator 一一对应 |
-| CUDA | NVIDIA GPU 的编程平台和软件生态 | 由 NVIDIA 独立发布；PyTorch 的 CUDA 构建在运行时加载它的运行库以及 cuBLAS、cuDNN 等库 | 不等于 PyTorch 本身 |
-
-Table: 容易混淆的 PyTorch 概念
-
-其中，**Kernel 的含义尤其需要结合上下文判断**。
-
-在 Dispatcher 语境中，注册的 Kernel 可以是一个 C++ 函数，这个函数可能继续调用其他算子或底层库；在 GPU 执行语境中，CUDA Kernel 通常指在 GPU 上启动执行的设备程序。
-
-因此，“Dispatcher 选择了一个 Kernel”不一定意味着“GPU 恰好执行了一次 Kernel”。
-
-同样，Autograd Graph 和 FX Graph 也不能混为一谈：
-
-- Autograd Graph 主要服务于梯度计算；
-- FX Graph 主要服务于被捕获计算的表示、分析与变换；
-- 编译流程可能利用自动求导相关机制生成前向图和反向图，并以 FX 等形式表示，但这些图仍不等同于最终的设备执行计划。
-
-建立这些边界之后，再阅读源码或分析性能，就可以更明确地判断：当前讨论的是用户编程接口、模型组织、算子语义、分发机制、图表示，还是设备上的实际计算。
+> [!NOTE] AMD GPU 上的设备名也叫 cuda
+> 后端名称和 PyTorch 的设备类型名不是严格一一对应的。ROCm 版本的 PyTorch 沿用 `torch.cuda` 接口和 `"cuda"` 设备标识，所以在 AMD GPU 上写的也是 `x.to("cuda")`。
 
 ## 三、PyTorch 与其他深度学习框架
 
-框架比较不能简单归结为“谁更好”。更有意义的比较是：它们如何表达计算、如何执行程序，以及如何将计算交给编译器和硬件。
+框架之间的主要差别是：默认怎样执行、对 Python 程序有什么约束、怎样把计算交给编译器。先认识两种执行方式：
 
-同时，Eager 执行、图表示和编译优化并不是互斥选项。现代框架通常同时具备其中多种能力，差别主要体现在默认体验、程序约束和工具链设计上。
+- **Eager 执行**：Python 执行到哪一行，那一行的算子就立即发起。`z = x + y` 这一行执行完，`z` 就存在了，可以马上 `print`。
+- **编译执行**：先把一段计算整体记录成一张图，优化之后再运行。编译器同时看得到前后几个算子，才有机会把它们合并。
 
 | 框架 | 主要编程抽象 | 典型执行方式 | 理解时的关键区别 |
 | :--- | :--- | :--- | :--- |
 | PyTorch | Tensor、`nn.Module` 与 Python 程序 | 默认 Eager，可通过 `torch.compile` 编译选定计算区域 | 保留直接的 Python 编程体验，并将编译能力接入现有模型代码 |
 | TensorFlow | Tensor、`tf.keras` 层与模型、`tf.function` | Eager 与函数图执行并存，也可结合 XLA 编译 | 通过 `tf.function` 等机制连接直接执行与图执行 |
 | JAX | 数组运算、函数与程序变换 | 支持直接执行，通过 `jit` 等变换组织编译执行 | 强调可组合的程序变换，变换中的状态和副作用需要遵循相应约束 |
-| MXNet（历史参照） | 符号图与 Gluon 命令式接口 | 支持命令式执行及混合化图执行 | 展示了连接动态图编程体验与符号图执行的一种设计路线 |
-| OneFlow | Tensor、模块与全局 Tensor 等分布式抽象 | 支持 Eager 与图执行 | 强调分布式数据表示以及计算和通信的协同 |
 
 Table: 主流深度学习框架的编程模型与执行方式
 
-这张表只概括设计取向，不代表性能或生态排名。实际选型还需要结合模型类型、硬件环境、部署目标和团队经验。
+三个框架都同时具备两种方式，表里概括的是设计取向，不是性能或生态排名。
 
-### 1. PyTorch 的取舍：默认 Eager，按需编译
+### 1. 同一个带 `if` 的函数：PyTorch 与 JAX
 
-PyTorch 的一个重要特点，是默认采用 Eager 执行：Tensor 运算随 Python 程序运行逐步发起，不要求用户预先构建完整计算图。
+差别在遇到 Python 控制流时最明显。给例子加一个判断：和大于 0 就乘 2，否则减 1。
 
-这里的“逐步执行”不意味着每次 Python 调用返回时，设备都已经完成计算。GPU 操作通常仍然是异步提交和执行的。
+<div class="code-tabs" data-labels="PyTorch|JAX" markdown="1">
 
-在这一编程体验之上，PyTorch 提供了编译能力。用户可以通过 `torch.compile` 对模型或函数中的计算区域进行捕获和优化，而不必一开始就把整个程序写成显式的静态图。
+```python title='PyTorch：if 直接写，编译与否都能运行'
+import torch
 
-需要区分三个相互关联、但并不等价的概念：
+def f(x, y):
+    z = x + y
+    if z.sum() > 0:      # 66 > 0，走这一支
+        return z * 2
+    return z - 1
 
-- **Eager 执行**：描述运算如何随程序运行被发起。
-- **Autograd**：在满足梯度记录条件时记录求导依赖，并计算梯度。
-- **编译执行**：捕获和变换计算，通过后端生成或调用优化后的实现。
+x = torch.tensor([1., 2., 3.])
+y = torch.tensor([10., 20., 30.])
+print(f(x, y))           # tensor([22., 44., 66.])
 
-它们不是“先 Eager、再 Autograd、最后 Compiler”的固定流水线。自动求导可以与 Eager 或编译执行结合，编译也可以用于不需要梯度的推理计算。
+g = torch.compile(f)     # 也接受这个函数：在 if 处切开，分段编译
+```
 
-### 2. 这种设计带来的优势与成本
+```python title='JAX：直接执行可以，jit 之后 if 要换写法'
+import jax
+import jax.numpy as jnp
 
-默认 Eager 的编程体验具有几个直接优势：
+def f(x, y):
+    z = x + y
+    if z.sum() > 0:
+        return z * 2
+    return z - 1
 
-- Python 控制流可以直接参与计算；
-- 在 Eager 模式下，可以使用熟悉的 Python 调试工具检查中间状态；
-- 模型结构与训练逻辑便于快速修改；
-- 同一套模型表达可以作为进一步编译优化的起点；
-- 性能优化可以逐步开展，必要时再引入自定义算子和设备实现。
+x = jnp.array([1., 2., 3.])
+y = jnp.array([10., 20., 30.])
+print(f(x, y))           # [22. 44. 66.]
+# jax.jit(f)(x, y)       # 抛出 TracerBoolConversionError
 
-但这些优势并不意味着任意 Python 程序都能无修改地获得编译收益。
+@jax.jit
+def g(x, y):
+    z = x + y
+    return jax.lax.cond(z.sum() > 0, lambda z: z * 2, lambda z: z - 1, z)
 
-相应的成本和约束包括：
+print(g(x, y))           # [22. 44. 66.]
+```
 
-- 对细粒度运算，Python 调度与算子分发开销可能比较明显；
-- 大量短小的 GPU Kernel 可能受到启动开销影响，频繁同步还会进一步增加成本；
-- 数据相关控制流、外部副作用或编译器不支持的操作，可能导致图中断或限制优化范围；
-- 输入形状、类型等条件变化，可能触发新的编译，具体取决于编译配置与动态形状支持；
-- 编译本身需要时间，短任务或变化频繁的工作负载不一定能摊销这部分成本。
+</div>
 
-这些问题并非 PyTorch 独有，但它们是理解其执行机制和性能表现时需要重点关注的因素。
+不编译时，两边都是执行到 `if` 时 `z.sum()` 已经算出 66，判断 66 > 0，得到 `[22, 44, 66]`。编译时就分开了：
 
-### 3. Eager 与编译执行不是二选一
+- **`jax.jit`** 先用没有具体数值的占位对象把函数走一遍，记录出一张图。走到 `if` 时只知道 `z.sum()` 是一个浮点数，不知道它是 66，判断不了真假，于是报错。要用 `jax.lax.cond` 把两个分支都交给编译器。
+- **`torch.compile`** 遇到同样的问题时退一步：`if` 之前的部分编成一段，判断交回给 Python，两个分支各自再编成一段。程序不用改，代价是编译器看不到一张完整的图。这就是 **graph break**，[第八章](#3-灵活性与可分析性的边界)再细看。
 
-PyTorch 的方向不是简单地从“动态图”切换到“静态图”，而是让直接执行与编译优化在同一套编程模型中协作。
+JAX 的结果在 0.4.38 版上运行得到。
 
-| 执行方式 | 主要价值 | 需要关注的问题 |
+### 2. 默认 Eager、按需编译的优势与成本
+
+| 执行方式 | 优势 | 成本 |
 | :--- | :--- | :--- |
-| Eager 执行 | 行为直观，便于探索、调试和动态控制 | Python 调度、算子分发与细粒度执行开销 |
-| 编译执行 | 为融合、减少中间结果和降低调度开销提供机会 | 捕获范围、编译成本、图中断和重新编译 |
+| Eager 执行（默认） | Python 的 `if`、`for` 直接参与计算<br/>中间结果随时可以 `print` 或用调试器查看<br/>改模型就是改 Python 代码 | 每个算子都要付一次 Python 调用和分发的开销<br/>一次只看得到一个算子，不能跨算子优化<br/>小而多的 GPU Kernel，启动开销占比高 |
+| 编译执行（`torch.compile`） | 几个算子可以合成一个 Kernel<br/>少写、少读中间结果<br/>少付逐算子的调用开销 | 编译要花时间，短任务可能收不回来<br/>输入的形状、类型变了，可能要重新编译<br/>依赖数值的分支和不支持的操作会造成 graph break |
 
-Table: Eager 与编译执行的取舍
+Table: Eager 与编译执行的优势与成本
 
-同一个程序可以只编译其中一部分，其余部分继续采用 Eager 执行。编译后的区域也不一定要求所有形状固定不变，具体能力和约束取决于编译后端及程序行为。
-
-因此，理解 PyTorch 与其他框架的差异，重点不是给它贴上“动态图框架”的标签，而是观察它如何连接 **Python 程序、Tensor 运算、自动求导、编译优化和设备执行**。
+两者不是二选一：同一个程序可以只编译其中一部分，其余部分继续 Eager 执行。求导也与两者都能配合，Eager 和编译后的代码都可以调用 `backward()`。
 
 ## 四、PyTorch 的架构演进
 
-这里的“阶段”是为了帮助理解架构演进而做的归纳，不是 PyTorch 官方发布的固定分期。版本号和日期采用公开发布节点作为参照；不同能力往往跨越多个版本逐步成熟，不能简单归因于某一个版本。
-
-整体来看，PyTorch 的架构演进，是在保持**动态编程体验**的同时，逐步增强**生产部署、底层运行时和编译优化能力**的过程。这并不是后一种架构替代前一种架构，而是在 Eager-first 的基础上不断叠加新的执行路径。
+下面的五个阶段是为了理解今天各组件的由来而做的归纳，不是 PyTorch 官方的分期；很多能力跨越多个版本才成熟。
 
 | 阶段 | 代表版本与时间 | 主要变化 | 对今天架构的影响 |
 | :--- | :--- | :--- | :--- |
-| 动态图与研究友好 | 0.1.x，2016 年 9 月起公开 alpha，2017 年初持续迭代 | 以 Python 为中心的 Tensor、动态图和自动求导体验 | 奠定 Eager-first 的编程模型 |
+| 动态图与研究友好 | 0.1.x，2016 年 9 月起公开 alpha，2017 年初持续迭代 | 以 Python 为中心的 Tensor、动态图和自动求导体验 | 奠定默认 Eager 的编程模型 |
 | API 稳定与生产化 | 0.4，2018 年；1.0，2018 年 12 月 | Tensor/Variable 接口整合，API 逐步稳定，TorchScript 和生产能力逐步引入 | 从研究工具走向通用深度学习平台 |
 | C++ 运行时与分布式成熟 | 1.x，2019—2022 年 | ATen、C++ Tensor API、Dispatcher、分布式训练和自定义扩展持续完善 | 持续完善 Python API 之下的运行时与算子系统 |
 | 图表示与编译基础设施 | 1.8—1.13，2021—2022 年 | FX、functorch，以及 TorchDynamo、AOTAutograd、TorchInductor 等相关项目逐步发展 | 为 Eager 程序提供图捕获、变换和优化路径 |
@@ -463,365 +320,175 @@ Table: PyTorch 架构演进阶段
 
 ### 1. 阶段一：动态图与研究友好
 
-PyTorch 0.1.x 于 2016 年 9 月起以 alpha 版本公开发布，并在 2017 年初持续迭代。早期 PyTorch 的核心体验是：**直接用 Python 描述计算，并在执行过程中构建自动求导图。**
-
-用今天的 API 写法，可以概括为：
-
-```python title='早期 PyTorch 的核心体验：边执行边建图'
-x = torch.randn(10, requires_grad=True)
-y = x * 2
-z = y.relu()
-loss = z.sum()
-loss.backward()
-```
-
-在 Eager Mode 下，代码执行到对应操作时，就会触发相应计算，而不需要先构建完整计算图再统一执行。Python 的 `if`、`for` 和函数调用可以直接参与模型逻辑，调试方式也更接近普通 Python 程序。
-
-这个 **Eager-first** 的设计，成为 PyTorch 后续架构一直保留的用户体验基础。后来的图执行和编译能力，主要是在这一基础上增加优化路径，而不是要求所有用户改用另一套模型编程方式。
+留下的是**默认 Eager** 和**边执行边建图**。`z = torch.add(x, y)` 执行完就能看到 `[11, 22, 33]`，同时多了一个 `AddBackward0` 节点；下一行再做一次运算，就再多一个节点。这张反向用的图随着程序的执行长出来，所以叫动态图，Python 的 `if`、`for` 走到哪里，图就建到哪里。
 
 ### 2. 阶段二：API 稳定与生产化
 
-PyTorch 0.4 在 2018 年带来了重要的 Tensor/Variable 接口整合，使 Tensor 本身就能承载自动求导所需的信息。随后 PyTorch 1.0 于 2018 年 12 月发布，API 稳定性、生产使用和图执行能力成为重要方向。
+留下的是**一个 Tensor 同时管数据和求导**。0.4 之前，要求导的 Tensor 得先包一层：`x = Variable(torch.FloatTensor([1, 2, 3]), requires_grad=True)`。0.4 把 Variable 并进 Tensor，才有了今天的 `torch.tensor([1., 2., 3.], requires_grad=True)`。
 
-这一阶段的关键不是“动态图被静态图取代”，而是开始提供从 Eager 模型走向更受约束执行环境的路径，例如 TorchScript。PyTorch 由此同时面对两类需求：
-
-    研究与开发 → 灵活、即时、容易调试
-    生产与部署 → 可保存、可分析、可优化
-
-TorchScript 通过脚本化或追踪，将模型转换为可序列化的程序表示，并支持在不依赖 Python 解释器的环境中执行。
-
-这让 PyTorch 开始连接研究与部署，但也带来了新的约束：脚本化需要遵守受支持的语言规则，追踪则难以完整表达依赖输入数据的动态控制流。**如何降低部署与优化对原有编程方式的影响**，也成为后续架构继续探索的问题。
+1.0 又引入 TorchScript，把模型转成能脱离 Python 运行的程序，用于部署。它只支持 Python 的一个子集，模型常常要改写才能转换。怎样编译和部署而不改写模型，成了后面两个阶段的题目；今天承担这件事的是 `torch.compile` 和 `torch.export`。
 
 ### 3. 阶段三：C++ 运行时、算子系统与分布式成熟
 
-在 1.x 系列中，PyTorch 持续强化：
+留下的是 **Python 之下的那一套运行时**：C++ 的算子库 ATen、选择实现的 Dispatcher、CPU 和 CUDA 的 Kernel，以及多进程、多卡通信和自定义算子的接口。`torch.add(x, y)` 离开 Python 之后走的路，基本都是在这一阶段定型的。
 
-- ATen：提供底层 Tensor 运算及相关基础设施；
-- C++ Tensor API：支持在 C++ 中直接操作 Tensor；
-- Dispatcher：根据设备、自动求导等调度信息选择算子实现；
-- CPU/CUDA Kernel：承载具体计算；
-- C++ 前端：支持在 C++ 中构建和运行模型；
-- 分布式通信：支持多进程、多 GPU 和多机协同；
-- 自定义算子和扩展机制：允许接入新的计算实现。
-
-这些能力并非都在 1.x 才出现，而是在这一时期持续完善，共同带来了一个重要变化：
-
-> PyTorch 不再只是一个 Python 深度学习库，而是逐渐成为具有完整运行时和算子系统的深度学习平台。
-
-Python 仍然是主要入口，但大量真正影响性能和设备行为的逻辑，由 C++、CUDA 和底层库承担。
-
-这种分层让用户接口、算子调度和设备实现能够分别演进，也为自动求导、混合精度、自定义算子及不同硬件后端的组合提供了基础。
+用户接口、分发和设备实现从此分开：给 `add` 增加一种硬件的实现，不需要改 `torch.add` 这个接口，也不需要改用它的模型。
 
 ### 4. 阶段四：从动态图走向编译执行
 
-Eager Mode 灵活，但也存在明显成本：
+留下的是**今天编译栈的各个零件**。Eager 一次只看得到一个算子：计算 `(x + y) * 2` 时，做加法的 Kernel 不知道后面还有一个乘法。要合并它们，得先有一张同时包含两者的图：
 
-- Python 逐算子调用和调度会产生开销；
-- 大量细粒度操作可能产生很多 Kernel Launch；
-- 逐算子执行难以直接利用跨算子的融合与整体优化；
-- 动态控制流和数据依赖会增加图捕获与优化的难度。
+- **FX**：图的表示和改写工具；
+- **TorchDynamo**：从 Python 字节码里把计算捕获成图；
+- **AOTAutograd**：为这张图提前生成反向图；
+- **TorchInductor**：优化图并生成代码，GPU 上生成的是用 **Triton**（一种用 Python 写 GPU Kernel 的语言）写的 Kernel；
+- **functorch**：可组合的函数变换，如自动向量化，后来并入 `torch.func`。
 
-因此，在 1.8—1.13 对应的时期，PyTorch 及相关项目逐步发展出多种图表示和编译基础设施：
-
-- **FX**：提供图捕获、图表示和图变换工具；
-- **functorch**：探索可组合的自动微分、向量化等函数变换；
-- **TorchDynamo**：通过 Python 字节码层面的机制捕获可编译计算区域；
-- **AOTAutograd**：为编译流程生成前向与反向计算图；
-- **TorchInductor**：对计算图进行优化并生成后端代码；
-- **Triton**：为 GPU Kernel 编写与代码生成提供支持，是 TorchInductor 在 GPU 上的重要技术基础。
-
-这些组件的来源、成熟时间和集成进度并不完全一致，也不是在上述版本中一次性正式交付。它们共同形成了后来 PyTorch 2.0 编译路径的重要基础。
-
-这一阶段的变化，可以概括为：
-
-> **不只优化单个算子的实现，还要让编译器看到一段计算，从而进行跨算子的整体优化。**
+这些项目的成熟时间并不一致，也不是在某个版本里一次性交付的。
 
 ### 5. 阶段五：编译执行与大模型运行时
 
-PyTorch 2.0 于 2023 年 3 月 15 日发布，其主要方向是在保持 Eager Mode 开发体验的同时，通过 `torch.compile` 捕获可编译的计算区域，并交给编译器优化。
+留下的是**统一的入口 `torch.compile`**：2.0 把上一阶段的零件串成一条路径，用户只加一行 `torch.compile(model)`，不用改写模型；捕获不了的地方退回 Eager。
 
-在默认的典型训练编译路径中，TorchDynamo 负责图捕获，AOTAutograd 参与前向与反向图的生成，TorchInductor 则负责后续优化与代码生成。
-
-这里的“编译执行”不意味着整个 Python 程序都必须被转换成一张静态图。在默认允许图中断的模式下，编译区域可以与 Eager 执行交替存在；当输入形状或其他运行条件发生变化时，也可能触发重新编译。
-
-因此，`torch.compile` 提供的是一条**与 Eager 协同的优化路径**，而不是对 Eager 的全面替代。实际收益仍取决于模型结构、图中断情况、输入变化和硬件环境。
-
-与此同时，现代 PyTorch 还需要继续处理：
-
-- 多 GPU 训练；
-- 参数、梯度和优化器状态分片；
-- 混合精度；
-- 动态 Shape；
-- Meta Tensor 和 Fake Tensor；
-- CPU、CUDA、ROCm 及其他后端；
-- 大模型检查点；
-- 量化和推理优化。
-
-这些能力并不都属于编译器本身，但需要与算子系统、自动求导、设备后端和编译路径协同工作。它们看起来分散，实际都在回答同一个问题：
-
-> **如何让同一套模型和算子抽象，在不同设备、不同规模和不同执行模式下保持可组合？**
-
-回顾这一过程，PyTorch 始终保留以 Python 和 Eager 为中心的开发入口，同时逐步完善底层运行时，并在其上增加图捕获与编译优化能力。它的架构演进，本质上是让灵活的模型表达与高效的计算执行能够在同一套框架中协同发展。
+大模型同时推动了另一批组件：把参数、梯度和优化器状态分到多张卡上（FSDP、DTensor），不分配数据就能推导形状的 Meta Tensor 与 Fake Tensor，分片保存的 checkpoint。它们和编译栈一样，都建立在阶段三的算子系统上。
 
 ## 五、第一张地图：静态视角——PyTorch 的逻辑分层
 
-这一章先从**静态视角**出发，看看“PyTorch 由哪些职责层组成、每一层负责什么”。
+按职责可以把 PyTorch 分为五层。除了第 ② 层，每一层都为 `z = torch.add(x, y)` 提供了一样东西：
 
-从上到下，可以把 PyTorch 粗略分为以下五层。
+| 层 | 核心组件 | 回答的问题 | 在 `z = torch.add(x, y)` 里 |
+| :--- | :--- | :--- | :--- |
+| ① 编程接口与应用表达 | Tensor、Autograd 接口、`nn.Module`、Optimizer、DataLoader、`state_dict` | 用户用什么抽象表达计算、管理状态 | `torch.add` 这个函数，`x`、`y`、`z` 三个 Tensor 对象 |
+| ② 图表示与编译 | TorchDynamo、FX Graph、AOTAutograd、TorchInductor | 一段计算怎样被捕获、变换和优化 | 没有用到；包上 `torch.compile` 才用到 |
+| ③ 算子与分发运行时 | Operator Schema、Dispatcher、ATen 算子体系、Autograd 包装 | 算子的约定是什么，由谁来处理 | 算子 `aten::add.Tensor`，以及它名下按设备登记的各个实现 |
+| ④ 设备与通信支撑 | 内存分配器、Stream / Event、<span class="inline-tip" data-tip="host to device / device to host，主机内存到显存 / 显存回主机内存的拷贝">H2D / D2H</span> 数据迁移、进程组与通信后端（NCCL / Gloo） | 内存、设备和跨设备通信怎样管理 | 为 `z` 分配 3 × 4 = 12 字节内存 |
+| ⑤ 计算内核与底层库 | 原生 CPU / CUDA Kernel、编译生成的 Kernel、cuBLAS / cuDNN 等计算库 | 数值由哪段代码算出来 | CPU 的加法 Kernel 算出 `[11, 22, 33]` |
 
-- 这里的“层”用于组织**系统组成与主要职责**，不表示一次调用必须依次经过这些层次，也不与源码目录或动态链接库一一对应。同一子系统可能跨越多个层次，各层之间也可以存在交叉协作。
-- 不绘制调用箭头，以避免将逻辑分层误解为执行流水线。
+Table: PyTorch 的五个职责层，以及每一层为 torch.add(x, y) 提供了什么
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：PyTorch 五层逻辑职责地图（只表示职责分层，不表示调用顺序）
-flowchart TB
-    subgraph MAP["PyTorch 五层逻辑职责地图"]
-        direction TB
-
-        L1["<b>① 编程接口与应用表达</b><br/>• Tensor、Autograd 接口、nn.Module<br/>• Optimizer、DataLoader、状态管理"]
-
-        L2["<b>② 图表示与编译</b><br/>• TorchDynamo、FX、AOTAutograd、TorchInductor<br/>• 程序捕获、图变换、优化与代码生成"]
-
-        L3["<b>③ 算子与分发运行时</b><br/>• Operator Schema、Dispatcher、ATen<br/>• 算子契约、实现注册与运行时分发"]
-
-        L4["<b>④ 设备与通信支撑</b><br/>• 设备管理、内存分配、Stream 与 Event<br/>• 同步机制、进程组与通信后端"]
-
-        L5["<b>⑤ 计算内核与底层库</b><br/>• 原生 CPU 与 CUDA 内核、编译生成内核<br/>• cuBLAS、cuDNN 等计算库"]
-
-        L1 ~~~ L2
-        L2 ~~~ L3
-        L3 ~~~ L4
-        L4 ~~~ L5
-    end
-
-    ENV["<b>外部运行基础</b><br/>• 操作系统<br/>• 驱动<br/>• CPU<br/>• GPU 与互连"]
-
-    L5 ~~~ ENV
-```
-
-从逻辑职责的角度，可以将 PyTorch 的主要组成归纳为五个层次：
-
-| 层 | 核心组件 | 回答的问题 |
-| :--- | :--- | :--- |
-| ① 编程接口与应用表达 | Tensor、Autograd 接口、`nn.Module` / Parameter / Buffer、Optimizer、Dataset / DataLoader、`state_dict`；用户基于这些抽象组织模型、训练与推理逻辑 | 用户用什么抽象表达计算、管理状态并组织任务 |
-| ② 图表示与编译 | TorchDynamo、FX Graph、AOTAutograd、TorchInductor、Guard / Graph Break / 编译缓存 | 程序中的计算区域如何被捕获、表示、变换并编译优化 |
-| ③ 算子与分发运行时 | Operator Schema、Dispatcher / DispatchKeySet、ATen 算子体系、后端实现注册、Autograd 包装与 Composite / Meta 实现 | 算子的接口契约是什么，在当前上下文中如何选择处理者 |
-| ④ 设备与通信支撑 | 设备运行时、内存分配器、Stream / Event / 同步、<span class="inline-tip" data-tip="host to device / device to host，主机内存到显存 / 显存回主机内存的拷贝">H2D / D2H</span> 数据迁移、进程组与通信后端（NCCL / Gloo） | 设备资源和数据如何管理，计算如何同步，多设备如何协同 |
-| ⑤ 计算内核与底层库 | 原生 CPU / CUDA Kernel、编译生成的内核（如 Triton Kernel）、cuBLAS / cuDNN 等计算库 | 具体的数值计算由哪些内核或计算库完成 |
-
-Table: PyTorch 逻辑分层与职责
-
-这些层次表示**主要职责区域，而非固定的调用顺序或严格的依赖关系**，同一子系统可能涉及多个层次。用户代码是框架接口的使用方，不属于框架内部实现；外部计算库为 PyTorch 提供计算支撑，而操作系统、驱动与硬件则是这些软件组件运行所依托的基础。
-
-图中同时标出了两个边界：
-
-- 用户模型与训练代码用于展示框架接口如何被使用，并不属于 PyTorch 框架内部实现。
-- 底层计算库可以由外部提供；操作系统、驱动与硬件则是框架运行所依托的基础。
+「层」在这里是按职责归类，不是调用顺序，也不对应源码目录：一次调用不会依次穿过五层（本例就没有经过第 ② 层），一个子系统也可以跨几层。调用顺序是[第六章](#六第二张地图动态视角一次算子调用发生了什么)的内容，源码目录是[第七章](#七第三张地图代码视角源码目录与库的分层)的内容。用户自己的模型和训练代码在这五层之上，操作系统、驱动和硬件在这五层之下，都不属于框架本身。
 
 ### 1. 第一层：编程接口与应用表达
 
-这一层包含 PyTorch 面向用户提供的主要编程抽象，以及用户利用这些抽象组织任务的方式。
+> 用户通过哪些接口表达数据、模型、求导、参数更新和数据加载？[^q4]
 
-它回答的是：
+| 接口 | 用来表达什么 | 展开篇 |
+|---|---|---|
+| Tensor 及其运算 | 数据，以及对数据做的计算 | [《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html) |
+| `requires_grad`、`backward()` | 对谁求梯度、什么时候求 | [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html) |
+| `nn.Module` | 把一组参数和用到它们的计算装进一个对象 | [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html) |
+| Dataset、DataLoader | 怎样读样本、怎样拼成一批 | [《训练系统（上）》](/pytorch-training-system-dataloader-how-a-batch-is-made.html) |
+| Optimizer、`state_dict()`、`torch.save()` | 怎样按梯度更新参数，怎样保存和恢复 | [《训练系统（下）》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html) |
 
-> 用户通过哪些接口表达数据、模型、求导、参数更新和数据加载？[^q8]
+Table: 第一层的编程接口与展开它们的文章
 
-#### 框架提供的编程抽象
+**求梯度和更新参数是两件事**，分别由 Autograd 和 Optimizer 负责。把例子里的 `x`、`y` 当成要训练的参数，让 `x + y` 的总和变小，做一步更新：
 
-- **Tensor 与运算接口**：表示数据及其形状、步幅、数据类型、设备等属性，并提供张量操作。
-- **Autograd 接口**：通过 `requires_grad`、`backward()`、`torch.autograd.grad()` 等表达自动求导需求。
-- **`nn.Module`**：组织模型结构、参数、缓冲区与子模块。
-- **Optimizer**：定义参数更新规则，并管理优化器状态。
-- **Dataset 与 DataLoader**：组织数据访问、批处理与加载。
-- **状态与序列化接口**：通过 `state_dict()`、`torch.save()`、`torch.load()` 等管理状态保存与恢复。
+```python title='一步训练：backward 只求梯度，optimizer.step 才改参数'
+x = torch.tensor([1., 2., 3.], requires_grad=True)
+y = torch.tensor([10., 20., 30.], requires_grad=True)
+optimizer = torch.optim.SGD([x, y], lr=0.1)
 
-#### 用户基于这些抽象表达任务
-
-模型定义与训练循环并不是框架之外另一套完全独立的概念，而是上述抽象的具体使用方式。例如：
-
-```python title='一个最小训练循环：模型、优化器、前向、反向、更新'
-import torch
-from torch import nn
-
-model = nn.Linear(8, 1)
-optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
-
-x = torch.randn(16, 8)
-target = torch.randn(16, 1)
-
-optimizer.zero_grad()
-prediction = model(x)
-loss = nn.functional.mse_loss(prediction, target)
+loss = torch.add(x, y).sum()
+# !ref train-backward
 loss.backward()
+# !ref train-step
 optimizer.step()
 ```
 
-这段代码表达了模型结构、前向计算、损失目标、反向传播与参数更新。用户主要围绕任务编程，而不必直接处理算子注册、设备内核或内存分配。
+- `loss` 是 66。[`loss.backward()`](#train-backward) 之后，`x.grad` 是 `[1, 1, 1]`，`x` 仍然是 `[1, 2, 3]`。
+- [`optimizer.step()`](#train-step) 按「参数 − 学习率 × 梯度」更新：`x` 的第一个数是 1 − 0.1 × 1 = 0.9。`x` 变成 `[0.9, 1.9, 2.9]`，`y` 变成 `[9.9, 19.9, 29.9]`，再算一次总和是 65.4，比 66 小了 0.6。
 
-将框架接口与应用表达放在同一层讨论，是为了说明二者之间的关系，而不是把用户代码视为框架组件。
-
-同时，本层归纳的是这些功能的**用户接口与编程抽象**，不是它们的全部内部实现。例如，Autograd 的求导引擎、反向节点与分发包装机制属于框架内部的运行时设施，不能仅因其用户接口位于第一层，就将整个 Autograd 子系统限定在这一层。
+这一层只有 Autograd 的**接口**。前向时怎样记录、反向时怎样执行，是框架内部的事：前向的记录由第三层的 Autograd 包装完成。
 
 ### 2. 第二层：图表示与编译
 
-这一层包含将程序中的计算表示为图，并对其进行分析、变换和优化的基础设施。
+> 框架通过哪些组件理解和优化一段计算，而不只是逐个处理算子？[^q5]
 
-它回答的是：
+只有一个加法时没有可合并的东西，所以给例子再加一个乘法：`w = (x + y) * 2`。
 
-> 框架通过哪些组件理解和优化一段计算，而不只是逐个处理算子？[^q9]
+![计算 (x + y) * 2 的两种方式：Eager 用两个 Kernel，加法把中间结果 11、22、33 写进内存，乘法再读出来得到 22、44、66；融合成一个 Kernel 后，每个元素一次算完，不写中间结果](/img/in-post/pytorch-overall-introduction-eager-vs-fused.svg)
 
-PyTorch 2.x 中的典型组件包括：
+**说明**：
+
+- **Eager**：两个算子，两个 Kernel。加法把 `[11, 22, 33]` 写进一块新内存，乘法再把它读出来。读 `x`、`y`，写中间结果，读中间结果，写 `w`，一共 5 × 3 = 15 个元素。
+- **融合之后**：一个 Kernel。跟着橙色的数看，2 和 20 读进来，(2 + 20) × 2 = 44 一次写出，中间的 22 只在寄存器里待了一下。读 `x`、`y`，写 `w`，一共 3 × 3 = 9 个元素。
+
+把几个算子合成一个 Kernel 叫**融合**（fusion）。要做到这一点，得先知道加法后面跟着乘法，也就是要有图。`torch.compile` 里有四个组件分工完成这件事：
 
 | 组件 | 主要职责 |
 | :--- | :--- |
-| TorchDynamo | 分析 Python 字节码，在可捕获区域中提取计算图，并建立相关守卫条件 |
-| FX | 提供图表示与图操作设施，支持程序分析、变换和重写 |
-| AOTAutograd | 在相应编译路径中捕获、组织前向与反向计算，为后续优化提供基础 |
-| TorchInductor | 对计算进行进一步优化，生成或组织面向目标后端的执行代码 |
+| TorchDynamo | 读 Python 字节码，把能识别的计算捕获成图；同时记下这张图在什么条件下有效（Guard，如「`x` 的形状是 `(3,)`」） |
+| FX | 图的数据结构，也可以脱离 `torch.compile` 单独用来分析和改写程序 |
+| AOTAutograd | 需要梯度时，提前把反向的计算也生成一张图 |
+| TorchInductor | 决定哪些算子融合，生成代码：GPU 上主要是 Triton，CPU 上是 C++ |
 
 Table: 图表示与编译组件的职责
 
-这些组件共同提供了超出单个算子范围的优化能力，例如算子融合、减少中间结果读写和生成专用计算内核。
-
-但它们不是所有调用都必须依次经过的四个阶段：
-
-- FX 可以独立用于图分析与变换。
-- `torch.compile` 可以选择不同的编译后端。
-- 不同程序、配置和后端会形成不同的编译路径。
-- 未被编译的程序仍可以使用 Eager 执行。
-
-编译也不意味着完全脱离 PyTorch 运行时。编译产物既可能使用生成的内核，也可能调用现有算子实现或底层计算库，并继续依赖内存分配、设备管理与同步设施。
-
-因此，**图表示与编译是系统中的一组能力，而不是全部计算的必经入口。**
+编译是可选的。不调用 `torch.compile`，程序就完全不经过这一层；调用了，生成的代码仍然要用第四层分配内存，遇到矩阵乘法这类运算也仍然会调用已有的计算库。没有 Python 环境的部署另有一条路径：`torch.export` 导出整张图，AOTInductor 把它编译成 C++ 程序能加载的共享库。这些都在[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)里展开。
 
 ### 3. 第三层：算子与分发运行时
 
-这一层包含算子定义、实现注册和运行时分发所需的核心机制。
+> 算子如何形成统一的接口契约，又如何关联到适合当前输入与上下文的处理者？[^q6]
 
-它回答的是：
+| 组成部分 | 主要职责 | 在本例里 |
+| :--- | :--- | :--- |
+| Operator Schema | 算子的约定：名字、参数、返回值，以及会不会修改输入 | `aten::add.Tensor(Tensor self, Tensor other, *, Scalar alpha=1) -> Tensor` |
+| 注册 | 各个实现在加载 PyTorch 时登记到算子名下 | CPU、CUDA、Meta 等各登记一个，Autograd 也登记一个 |
+| Dispatcher | 每次调用时，从登记过的实现里选一个 | 先选 Autograd 的，再选 CPU 的 |
+| ATen | C++ 的 Tensor 与算子库，既提供 `at::add` 这样的入口，也包含大量实现 | `at::add` 和 CPU 的加法代码 |
 
-> 算子如何形成统一的接口契约，又如何关联到适合当前输入与上下文的处理者？[^q10]
+Table: 算子与分发运行时的组成
 
-主要组成包括：
+**同一个算子能在不同设备上运行，靠的是这一层把「约定」和「实现」分开**：约定只有一份，实现按设备各登记一份，调用时按输入 Tensor 所在的设备去选。用户写的始终是 `torch.add(x, y)`，`x`、`y` 换到 GPU 上，选出来的实现就跟着换。
 
-| 组成部分 | 主要职责 |
-| :--- | :--- |
-| Operator Schema | 定义算子名称、重载、参数、返回值，以及适用的别名与修改标注 |
-| Dispatcher | 根据有效的分发键集合与相关上下文选择已注册的处理者 |
-| ATen 算子体系 | 提供核心 Tensor 运算的统一接口与实现组织 |
-| 注册与包装机制 | 将后端实现、自动求导包装、组合实现及扩展实现等纳入算子系统 |
-
-Table: 算子分发运行时的组成
-
-以 `torch.add` 为例，本层关注的是它在算子系统中的组成要素：加法算子的接口如何定义、重载与变体如何区分、有哪些实现，以及这些实现通过什么机制被注册和选择。
-
-这里需要区分三个概念：
-
-- **Schema 是接口契约**，不是独立的执行中转站。
-- **Dispatcher 是实现选择机制**，不是具体的数值计算代码。
-- **ATen 是核心 Tensor 与算子体系**，并非单纯位于 Dispatcher 之后的某一个执行步骤。
-
-本层也包含不执行真实数据计算的算子处理能力。例如，Meta Tensor 使用 Meta 设备，不持有真实数据；相应的 Meta 实现主要推导输出的形状、步幅和数据类型等元信息。它应当在算子与分发体系中理解，而不应被当作真实硬件计算设备。
-
-此外，ATen 同时涉及算子接口和原生实现。本层强调其算子体系与运行时组织职责，其中承担实际计算的代码则与第五层对应。这也说明，逻辑分层并不要求一个子系统只能出现在一个责任领域中。
+登记的实现不一定做数值计算。Autograd 登记的那个只负责求导记录；Meta 登记的那个只推导结果的形状和类型（**Meta** 是一种特殊设备，上面的 Tensor 只有形状和类型，没有数据）。[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)展开这一层。
 
 ### 4. 第四层：设备与通信支撑
 
-这一层包含计算所需的资源管理、执行协调和通信设施。
+> Tensor 存储、设备任务和跨进程通信，依靠哪些基础设施得到管理？[^q7]
 
-它回答的是：
+| 设施 | 做什么 | 用例子说明 |
+|---|---|---|
+| 内存分配器（Allocator） | 为 Tensor 和临时空间分配、缓存、释放内存 | 为 `z` 分配 12 字节；在 GPU 上，释放的显存先留着给下一个 Tensor 用 |
+| Stream | GPU 上的任务队列，同一个 Stream 里的任务按提交顺序执行 | `x`、`y` 在 GPU 上时，加法 Kernel 排进当前 Stream |
+| Event | Stream 上的标记，用来等待或计时 | 另一个 Stream 要用 `z`，先等加法之后的那个 Event |
+| 进程组与通信后端 | 多个进程之间交换 Tensor，GPU 上用 NCCL，CPU 上用 Gloo | 两张卡各算出 `x.grad` 为 `[1, 1, 1]` 和 `[3, 3, 3]`，求平均后都变成 `[2, 2, 2]` |
 
-> Tensor 存储、设备任务和跨进程通信，依靠哪些基础设施得到管理？[^q11]
+Table: 设备与通信支撑的主要设施
 
-主要职责包括：
-
-- **设备管理**：维护设备上下文，提供设备查询、切换与相关运行时能力。
-- **内存管理**：为 Tensor 存储和计算临时空间提供分配、缓存与释放机制。
-- **Stream 与 Event**：在支持这些机制的后端中组织任务顺序，并表达执行依赖。
-- **同步机制**：协调主机与设备、不同执行流之间的必要等待。
-- **进程组与通信后端**：通过 NCCL、Gloo 等设施支持集合通信和点对点通信。
-
-这些设施不是算子调用结束前才进入的“最后一站”，而是贯穿计算过程的支撑条件。Tensor 存储依赖内存管理，设备计算依赖执行与同步设施，分布式任务依赖通信基础设施。
-
-第三层与第四层的区别在于：
-
-> 算子与分发运行时侧重“算子如何定义、实现如何组织与选择”；设备与通信支撑侧重“计算所需的资源与执行环境如何管理”。
-
-同样，分布式能力也跨越多个职责区域：用户使用的训练封装属于上层编程抽象，进程组与通信后端属于本层，而具体通信实现还可能依赖外部库、驱动和互连硬件。
+第三层决定**谁来算**，第四层提供计算要用的**内存、队列和通信**。显存和 Stream 在[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)里展开，多卡通信在[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)和[《分布式 PyTorch（下）》](/pytorch-distributed-tp-pp-cp-and-ep.html)里展开。
 
 ### 5. 第五层：计算内核与底层库
 
-这一层包含真正承担数值计算的实现。
+> 张量运算最终由哪些计算代码完成？[^q8]
 
-它回答的是：
-
-> 张量运算最终由哪些计算代码完成？[^q12]
-
-主要组成包括：
-
-- PyTorch 原生的 CPU、CUDA 等后端计算内核；
-- 编译系统生成的计算内核，例如基于 Triton 生成的内核；
-- cuBLAS、cuDNN 等外部计算库；
-- 其他设备后端或扩展提供的计算实现。
-
-不同运算可以采用不同的实现方式：
-
-| 运算类型 | 可能采用的实现 |
+| 运算 | 常见的实现 |
 | :--- | :--- |
-| 逐元素加法 | 原生逐元素内核，或包含该运算的编译融合内核 |
-| 矩阵乘法 | cuBLAS、cuBLASLt 或其他适用实现 |
-| 卷积 | cuDNN 或其他原生、专用实现 |
-| 多个算子的融合计算 | 编译系统生成的融合内核 |
+| 逐元素加法，如本例 | PyTorch 自己的逐元素 Kernel，CPU 和 CUDA 各一份 |
+| 矩阵乘法 | GPU 上调用 cuBLAS，CPU 上调用 MKL、OpenBLAS 等 |
+| 卷积 | GPU 上调用 cuDNN，CPU 上调用 oneDNN，或用原生实现 |
+| `(x + y) * 2` 经过编译 | TorchInductor 生成的融合 Kernel |
 
-Table: 计算内核与底层库的实现选择
+Table: 几类运算常见的 Kernel 实现
 
-这些对应关系不是固定的一一映射。实际选择还取决于设备、数据类型、形状、布局、编译设置及框架版本等因素。
-
-这里还需要区分**计算软件**与**运行基础**：
-
-- Kernel 和计算库是执行运算的软件实现。
-- CPU、GPU、驱动与互连是这些实现运行所依托的硬件和系统基础。
-
-因此，底层库可以作为 PyTorch 计算体系所使用的组成部分来讨论，但不意味着这些库都由 PyTorch 自身实现或维护。
-
-### 6. 小结：先识别组成，再理解协作
-
-这张静态逻辑地图回答了“PyTorch 由什么组成，以及各部分负责什么”：
-
-| 逻辑层次 | 核心关注点 |
-| :--- | :--- |
-| 编程接口与应用表达 | 用户通过哪些抽象表达任务 |
-| 图表示与编译 | 程序如何被表示、分析和优化 |
-| 算子与分发运行时 | 算子契约与实现如何组织 |
-| 设备与通信支撑 | 资源、执行环境与通信如何管理 |
-| 计算内核与底层库 | 数值计算由哪些实现承担 |
-
-Table: PyTorch 架构的逻辑层次总结
-
-使用这张地图时，需要记住：**逻辑分层不等于执行顺序，也不等于源码分层。** 一个功能可以跨越多个责任领域，一个源码模块也可能承担多种职责。
-
-在此基础上，下一章将切换到动态视角，以一次 `torch.add(x, y)` 调用为例，说明这些部分如何在执行过程中协作；第七章则进一步介绍它们在源码中的组织方式。
+这些对应关系不是固定的，还取决于设备、数据类型、形状和编译设置。cuBLAS、cuDNN 由 NVIDIA 提供，PyTorch 调用它们，但不实现它们。怎样自己写一个 Kernel 接进来，见[《扩展 PyTorch（上）》](/extending-pytorch-cpp-extensions-and-custom-operators.html)。
 
 ## 六、第二张地图：动态视角——一次算子调用发生了什么？
 
-上面的静态地图回答了“系统由什么组成，各部分负责什么”，但还没有回答“代码如何在系统中流动”。下面切换到**动态视角**，以一次 `torch.add(x, y)` 为例，观察这些组成部分如何协作完成计算。
+上一章说明了系统由哪些部分组成，这一章看它们怎样配合完成一次 `z = torch.add(x, y)`。条件与[「先跑一遍」](#1-先跑一遍torchadd-的输入和输出)相同：Eager 模式，`x = [1, 2, 3]`、`y = [10, 20, 30]`，都在 CPU 上，都要求梯度。换成 CUDA 时哪里不同，在第六步说明。
 
-本章选取一条典型主线：**在 Eager 模式和梯度模式开启的情况下，对两个 `requires_grad=True` 的普通浮点 CUDA Tensor 执行加法。**
-
-整个过程可以概括为六步：
-
-**发起调用 → 跨越语言边界 → 进入算子接口 → 分发与梯度处理 → 后端计算 → 返回结果。**
+先看通用的路径，换一个算子、换一种设备，大体都是这个形状：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：动态视角：一次 torch.add(x, y) 从 Python 调用到返回结果的六步
+%% 图：一次 torch.add(x, y) 的通用路径：统一的接口、中间的分发、按设备分开的实现
 flowchart TB
     subgraph UP["统一的上层：与设备无关的调用接口"]
         direction TB
-        A["<b>Python API</b><br/>• torch.add<br/>• x + y<br/>• x.add(y)"]
-        B["<b>Python Binding</b><br/>• 参数解析<br/>• 重载匹配<br/>• Tensor 句柄转换"]
-        C["<b>ATen 算子接口</b><br/>aten::add.Tensor"]
+        A["<b>① Python API</b><br/>• torch.add<br/>• x + y<br/>• x.add(y)"]
+        B["<b>② Python Binding</b><br/>• 参数解析<br/>• 重载匹配<br/>• Tensor 句柄转换"]
+        C["<b>③ ATen 算子接口</b><br/>aten::add.Tensor"]
         S["<b>Operator Schema</b><br/>参数、返回类型与默认值等调用契约"]
 
         A --> B --> C
@@ -832,7 +499,7 @@ flowchart TB
         direction TB
         K["Tensor 分发键"]
         T["线程局部分发状态"]
-        D["<b>Dispatcher</b><br/>按两轮查表选择已注册的处理者"]
+        D["<b>④⑤ Dispatcher</b><br/>• 第一次查表：Autograd 包装<br/>• 第二次查表：后端实现"]
 
         K --> D
         T --> D
@@ -844,9 +511,9 @@ flowchart TB
         CUDA["CUDA 后端实现"]
         META["Meta / 其他后端实现"]
 
-        CK["<b>CPU Kernel</b><br/>原生实现或底层计算库"]
-        GK["<b>CUDA Kernel</b><br/>原生实现或底层计算库"]
-        MK["<b>Meta：推导输出元数据</b><br/>不执行实际数据计算"]
+        CK["<b>⑥ CPU Kernel</b><br/>原生实现或底层计算库"]
+        GK["<b>⑥ CUDA Kernel</b><br/>原生实现或底层计算库"]
+        MK["<b>⑥ Meta：推导输出元数据</b><br/>不执行实际数据计算"]
 
         CPU --> CK
         CUDA --> GK
@@ -854,8 +521,8 @@ flowchart TB
     end
 
     C --> D
-    D -->|继续由 Dispatcher 选择：CPU| CPU
-    D ==>|本例：CUDA| CUDA
+    D ==>|本例：CPU| CPU
+    D -->|x、y 在 GPU 上| CUDA
     D -->|其他路径| META
 
     classDef api fill:#e0f2fe,stroke:#0369a1;
@@ -864,98 +531,118 @@ flowchart TB
     classDef compute fill:#dcfce7,stroke:#15803d;
 
     class A,B,C api;
-    class S,K contract;
+    class S,K,T contract;
     class D dispatch;
     class CPU,CUDA,META,CK,GK,MK compute;
 ```
 
-这张图保留了算子调用的三个区域：上层提供统一的调用接口，中间由 Dispatcher 根据输入与上下文选择处理者，下层由具体后端组织计算或推导元数据。粗箭头标出了本章的 CUDA 主线；CPU、Meta 等分支用于展示不同后端的去向。计算提交后，调用沿调用链返回，Autograd 包装层关联输出的梯度历史，最终在 Python 层得到结果 Tensor。对于 CUDA，调用返回通常不意味着 GPU 计算已经完成。
+**说明**：
+
+- 粗箭头是本例走的路径。最后的第 ⑦ 步是沿原路返回，图上没有画。
+- 换一种设备，只有下层换了，上层和中间都不变。
+
+把本例的值放进去，每一步手里有什么：
+
+![z = torch.add(x, y) 的七步：Python 句柄、Binding 解析出 self、other、alpha，at::add 选定 aten::add.Tensor，第一次查表命中 AutogradCPU 并建立 AddBackward0，第二次查表命中 CPU，Kernel 逐元素算出 11、22、33，返回带 grad_fn 的 z](/img/in-post/pytorch-overall-introduction-seven-steps.svg)
+
+**说明**：
+
+- 跟着橙色的数走一遍：`x` 的第 2 个数 2 和 `y` 的第 2 个数 20，从第 ① 步到第 ⑤ 步都没有动过，也没有被复制，传递的只是指向它们的句柄；到第 ⑥ 步才被读出来，算 2 + 20 = 22，写进 `z` 的内存。
+- 前五步没有算任何一个数，只是定下由谁来算、记下求导关系；真正的加法只在第 ⑥ 步。
 
 ### 1. 第一步：Python API
 
-用户通过 Python 接口表达计算意图：
-
-```python title='一行 torch.add(x, y)'
+```python title='同一个加法的三种写法'
 z = torch.add(x, y)
-```
-
-相同的加法也可以写成运算符或 Tensor 方法：
-
-```python title='同一个加法的运算符与方法写法'
 z = x + y
 z = x.add(y)
 ```
 
-对于本例中的普通 Tensor，这些写法最终会进入对应的 ATen 加法算子。
+三种写法最后调用的是同一个算子。这时手里有两个 Python 对象 `x`、`y`。它们是**句柄**：对象本身很小，只指向 C++ 里的 Tensor，三个 `float32` 的数存在 C++ 那一侧管理的内存里。
 
-这一层负责提供易于使用的编程接口，让用户表达“要做什么”，而不必直接处理后端选择、输出分配或设备内核启动。
+`torch.add` 也不是 Python 函数，`print(torch.add)` 显示 `<built-in method add …>`：它是 C++ 写成、注册给 Python 的函数，所以这一行一执行就进入了下一步。
 
 ### 2. 第二步：Python Binding
 
-调用随后跨越 Python 与 C++ 的边界。绑定层主要完成三项工作：
+**Python Binding** 是连接两种语言的那层 C++ 代码，做三件事：
 
-- **参数解析**：提取输入对象，处理关键字参数和默认参数。
-- **重载匹配**：根据参数类型匹配相应的算子重载，例如区分 Tensor 相加与 Tensor 加标量。
-- **对象转换**：从 Python Tensor 对象中取得 C++ 侧可操作的 Tensor 句柄。
+1. **解析参数**：认出第一个参数是 `self`（即 `x`），第二个是 `other`（即 `y`），没有传的 `alpha` 取默认值 1。
+2. **匹配重载**：同名的加法有几个版本，如返回新 Tensor 的、把结果写进指定 Tensor 的（`out=`），按参数选出一个。这里选中 `add.Tensor`。
+3. **转换对象**：从 Python 对象里取出它指向的 C++ Tensor。
 
-可以将这一过程理解为：
-
-1. Python 调用与参数
-2. 参数解析和重载匹配
-3. C++ Tensor 句柄与其他参数
-
-这里通常不涉及 Tensor 数据复制。绑定层取得的是关联底层 Tensor 的句柄，不需要将 GPU 数据搬到 CPU 后再继续计算。
+数据没有复制。`x` 在 GPU 上时也一样，不会先把数据搬回 CPU。
 
 ### 3. 第三步：ATen 算子接口与 Schema
 
-参数完成解析后，调用进入 ATen 算子接口。本例对应的是 `aten::add.Tensor`，其 Schema 可以表示为：
+Binding 接着调用 C++ 函数 `at::add(self, other, alpha)`。它对应的算子全名是 `aten::add.Tensor`：`aten` 是 PyTorch 自带算子的命名空间，`add` 是算子名，`Tensor` 是重载名。
+
+算子的约定写成一行 **Schema**：
 
 ```text title='aten::add.Tensor 的 Schema'
 aten::add.Tensor(Tensor self, Tensor other, *, Scalar alpha=1) -> Tensor
 ```
 
-这个契约规定：
+- 接受两个 Tensor；
+- `*` 之后的 `alpha` 只能用关键字传入，默认值为 1；
+- 返回一个 Tensor，值是 $$\text{self} + \alpha \times \text{other}$$。
 
-- 接受两个 Tensor 参数；
-- `alpha` 是仅限关键字传入的标量参数，默认值为 1；
-- 返回一个 Tensor。
+本例 $$\alpha = 1$$，第一个数是 1 + 1 × 10 = 11。写成 `torch.add(x, y, alpha=2)`，就是 1 + 2 × 10 = 21。
 
-对应的计算语义是 $$\text{self} + \alpha \times \text{other}$$。
+Schema 是约定，不是一个执行站点。`at::add` 自己也不做加法，它拿着算子名和参数去找 Dispatcher。
 
-**ATen 算子接口提供统一入口，Schema 描述入口的调用契约。** 广播、类型提升等计算规则由算子的语义和实现落实，并不是全部编码在 Schema 签名中。
+### 4. 第四步：第一次查表，选中 Autograd 包装
 
-因此，这一步中的执行入口是算子接口，Schema 是接口遵循的规则，而不是一个独立的执行站点。接口随后通过 Dispatcher 寻找当前上下文中的处理者。
+#### 4.1 Dispatcher 查的是一张什么表
 
-### 4. 第四步：Dispatcher 与 Autograd
+可以把 **Dispatcher** 看成在查一张表：每个算子一行，每个 **DispatchKey**（分发键）一列，格子里是一个函数。`add.Tensor` 这一行里，和本例有关的是两格：
 
-Dispatcher 不直接完成加法，而是依据 Tensor 携带的分发键和线程局部的分发上下文，为当前算子选择已注册的处理者。
+| 算子 | AutogradCPU | CPU |
+|---|---|---|
+| `add.Tensor` | Autograd 包装：记录求导关系，自己不做加法 | CPU 的加法实现 |
 
-在本章选定的主线上，可以用**两轮查表**理解 Autograd 包装与 CUDA 后端之间的协作：先选中 Autograd 处理者，再由它通过 Redispatch 调用 CUDA 后端；后端调用返回后，Autograd 包装层为输出关联梯度历史。
+Table: 算子表里 add.Tensor 一行中，本例用到的两格
 
-为什么要**先**选 Autograd 而不是直接算加法：反向传播需要知道"这个输出是由哪个运算、从哪些输入算出来的"（即 `grad_fn`，[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)展开），这个记录必须在算子执行的**外围**完成——真正做加法的 CUDA kernel 只管算数，不知道也不该知道梯度的事。所以 Autograd 包装层包在真正实现的外面：进去之前记下输入、放行给后端算、出来之后给结果挂上 `grad_fn`。如果先算加法再想起来记图，输入已经可能被后续操作改掉，图就不完整了；`torch.no_grad()` 并不跳过这一层：它只把线程局部的梯度模式关掉，第一轮查表仍然落到 Autograd 包装层，包装层发现不需要记图，就直接放行给后端——省掉的是建图与保存输入，不是这一次分发。真正在线程局部的 exclude 集里排除 Autograd、让第一轮查表直接落到 CUDA 的是 `torch.inference_mode()`（include / exclude 的机制见[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)）。
+查哪一列，由输入 Tensor 决定。每个 Tensor 都带着一组分发键，叫 **DispatchKeySet**。`x` 和 `y` 的是：
 
-> [!NOTE] Java 经验参照：Autograd 包装层与 AOP 环绕通知
-> Autograd 包装层的位置像 Spring AOP 的环绕通知（around advice）：包在真正的实现外面，调用前记下输入，放行给后端计算，返回后给结果挂上 `grad_fn`。不同点有两处。第一，AOP 的代理在创建 bean 时生成，之后对这个对象的调用都经过它；这里没有代理对象，每次算子调用都由 Dispatcher 按 DispatchKeySet 现查，`inference_mode()` 下同一个算子完全不经过这一层。第二，包装层记下的不是日志或事务状态，而是之后反向传播要执行的计算图节点。
+```python title='查看一个 Tensor 携带的分发键（下划线开头的内部接口，只用于观察）'
+print(torch._C._dispatch_keys(x))
+# DispatchKeySet(CPU, ADInplaceOrView, AutogradCPU, AutocastCPU)
+```
+
+当前线程的状态也会增减这个集合，例如 `torch.inference_mode()` 会去掉 Autograd 的键（见 4.4）。Dispatcher 在最后得到的集合里，取优先级最高、又有事可做的一个。本例有事可做的是 AutogradCPU 和 CPU，**Autograd 的优先级高于后端**，所以第一次查到的是 AutogradCPU 一格。
+
+> [!NOTE] 另外两个键为什么没有选中
+> AutocastCPU 管自动混合精度，没有打开 `torch.autocast` 时被排除在外。ADInplaceOrView 管原地修改和 view，对返回新 Tensor 的 `add` 没有事要做，直接跳过。集合怎样合并、怎样跳过，见[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)。
+
+#### 4.2 为什么要查两次表
+
+因为要做的是两件事，而且后一件夹在前一件中间：
+
+1. **记录求导关系**：`backward()` 需要知道 `z` 是由哪个运算、从哪些输入算出来的；
+2. **计算**：算出 `[11, 22, 33]`。
+
+做加法的 Kernel 只管算数，不管求导，这样同一个 Kernel 在训练和推理时都能用。求导的记录就由一个包在外面的函数完成，这就是 **Autograd 包装**：先做准备，再查一次表把计算交出去，拿到结果后收尾。下图是这个过程，换成 CUDA 也一样，只是键的名字变成 AutogradCUDA 和 CUDA：
 
 ```mermaid
-%% 图：x + y 的两轮查表：先选中 AutogradCUDA 包装层，再用面向下层的键集合 redispatch 到 CUDA 实现
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：两次查表的通用流程：先选中 Autograd 包装，再用去掉 Autograd 的键集合重新分发到后端实现
 flowchart TB
     T["输入 Tensor 携带的分发键"]
     L["线程局部的分发上下文"]
     K["确定有效的 DispatchKeySet"]
 
-    D1["<b>第一轮查表</b><br/>选中 AutogradCUDA 处理者"]
-    A["<b>Autograd 包装层：前处理</b><br/>检查梯度需求，准备反向节点"]
-    R["<b>Redispatch：重新分发</b><br/>使用面向下层的分发键集合"]
-    D2["<b>第二轮查表</b><br/>选中 CUDA 后端实现"]
-    C["<b>CUDA 后端实现</b><br/>准备输出，提交 Kernel 到当前 CUDA Stream"]
-    H["<b>Autograd 包装层：后处理</b><br/>为输出关联梯度历史"]
+    D1["<b>第一次查表</b><br/>选中 Autograd 包装"]
+    A["<b>Autograd 包装：前处理</b><br/>检查梯度需求，准备反向节点"]
+    R["<b>Redispatch：重新分发</b><br/>使用去掉 Autograd 的分发键集合"]
+    D2["<b>第二次查表</b><br/>选中后端实现"]
+    C["<b>后端实现</b><br/>• 准备输出<br/>• CPU：当场算完<br/>• CUDA：提交 Kernel 到当前 Stream"]
+    H["<b>Autograd 包装：后处理</b><br/>为输出关联梯度历史"]
     O["向上层返回结果 Tensor"]
 
     T --> K
     L --> K
     K --> D1 --> A --> R --> D2 --> C
-    C -->|"后端调用返回，不必等待 GPU 完成"| H
+    C -->|"后端调用返回，CUDA 上不必等 GPU 完成"| H
     H --> O
 
     classDef input fill:#e0f2fe,stroke:#0369a1;
@@ -969,78 +656,98 @@ flowchart TB
     class C compute;
 ```
 
-**第一轮查表：选中 Autograd 处理者。**
+#### 4.3 包装在 `add` 里记下了什么
 
-Dispatcher 根据有效的 `DispatchKeySet`，按照分发键优先级查找 `aten::add.Tensor` 的分发表。在这条主线上，先选中 `AutogradCUDA` 对应的 Autograd 包装层。
+`x`、`y` 都要求梯度，所以包装新建一个反向节点 `AddBackward0`，并记下梯度算出来以后要传给谁。这份名单叫 `next_functions`，返回之后可以看到：
 
-包装层检查本次操作是否需要记录梯度。本例开启了梯度模式，且输入需要梯度，因此它会准备加法对应的反向节点，并建立与输入梯度历史之间的连接关系。
+```python title='z 的反向节点，以及它要把梯度传给谁'
+print(z.grad_fn)
+# <AddBackward0 object at 0x…>
+print(z.grad_fn.next_functions)
+# ((<AccumulateGrad object at 0x…>, 0), (<AccumulateGrad object at 0x…>, 0))
+```
 
-**第二轮查表：重新分发到 CUDA 实现。**
+两个 `AccumulateGrad` 分别属于 `x` 和 `y`，作用是把传来的梯度累加到 `x.grad`、`y.grad`。`z.sum().backward()` 时，传到 `AddBackward0` 的梯度是 `[1, 1, 1]`；`alpha = 1` 的加法把它原样传给两边，所以 `x.grad` 和 `y.grad` 都是 `[1, 1, 1]`。反向怎样执行，见[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)。
 
-Autograd 包装层随后发起 **Redispatch（重新分发）**，使用排除了当前 Autograd 层的分发键集合，继续寻找前向计算的实现。
+> [!NOTE] 乘法还要保存输入，而且必须在计算之前保存
+> 加法的反向用不到 `x`、`y` 的值，乘法要用：`x * y` 的结果是 `[10, 40, 90]`，`x` 的每个数增加一点，结果增加的倍数就是 `y`，所以 `x.grad` 是 `[10, 20, 30]`。包装得把 `y` 存下来，对 `y` 求梯度时同样需要 `x`。
+>
+> 保存必须在计算之前。原地算子 `h.mul_(y)`（`h` 是某个中间结果）会把结果写回 `h`，算完再存，反向要用的旧值已经没有了。
 
-这次查表选中 CUDA 后端实现，进入具体的计算准备和内核启动过程。后端调用返回后，Autograd 包装层再将输出与反向节点关联起来。
+> [!NOTE] Java 经验参照：Autograd 包装层与 AOP 环绕通知
+> Autograd 包装层的位置像 Spring AOP 的环绕通知（around advice）：包在真正的实现外面，调用前记下梯度要传给谁（需要时保存输入），放行给后端计算，返回后给结果挂上 `grad_fn`。不同点有两处。第一，AOP 的代理在创建 bean 时生成，之后对这个对象的调用都经过它；这里没有代理对象，每次算子调用都由 Dispatcher 按 DispatchKeySet 现查，`inference_mode()` 下同一个算子完全不经过这一层。第二，包装层记下的不是日志或事务状态，而是之后反向传播要执行的计算图节点。
 
-两轮查表的作用可以概括为：
+#### 4.4 `no_grad` 和 `inference_mode` 各省了什么
 
-- **第一轮选中功能包装层**：处理自动求导相关职责。
-- **第二轮选中计算后端**：将前向计算交给 CUDA 实现。
+推理时不需要梯度，有两种关法。同样执行 `torch.add(x, y)`，结果的值都是 `[11, 22, 33]`，差别在查表：
 
-### 5. 第五步：后端实现与 Kernel
+| 写法 | 第一次查到什么 | 查几次表 | `z.grad_fn` | 省掉了什么 |
+|---|---|---:|---|---|
+| 普通状态 | Autograd 包装 | 2 | `AddBackward0` | — |
+| `torch.no_grad()` | Autograd 包装，它发现不用记录，直接再查一次 | 2 | `None` | 建反向节点、保存输入 |
+| `torch.inference_mode()` | CPU 的加法实现 | 1 | `None` | 以上两项，再加上经过包装这一趟 |
 
-进入 CUDA 后端实现后，框架开始组织具体计算：
+Table: 三种状态下 torch.add(x, y) 的查表过程
 
-- 检查输入是否满足算子要求；
-- 根据广播和类型提升规则确定输出的形状、数据类型；
-- 准备输出存储；
-- 组织输入、输出的访问方式；
-- 选择并启动执行加法的 CUDA Kernel。
+### 5. 第五步：第二次查表，选中后端实现
 
-对于本例中的逐元素加法，可以把后端实现理解为**计算的组织者**，把设备 Kernel 理解为**执行数值计算的代码**。
+Autograd 包装把 Autograd 从键集合里去掉，再查同一行，这叫 **Redispatch**（重新分发）。剩下有事可做的只有 CPU，于是取到 CPU 一格的函数。
 
-1. CUDA 后端实现
-2. 准备输出与数据访问方式
-3. 向当前 CUDA Stream 提交 Kernel
-4. GPU 执行逐元素加法
+**用哪种设备的实现，就是在这一步定下来的。** `x`、`y` 在 GPU 上时，它们带的键是 CUDA 和 AutogradCUDA，两次查表依次命中 AutogradCUDA 和 CUDA。Python 代码和 `at::add` 里都没有「如果在 GPU 上就……」这样的判断。
 
-不同算子会采用不同的计算实现。例如，矩阵乘法可能调用 cuBLAS，卷积可能调用 cuDNN，而本例的加法通常由原生逐元素 CUDA Kernel 完成。
+### 6. 第六步：后端实现与 Kernel
 
-### 6. 第六步：结果返回
+后端实现先做准备，再运行 Kernel：
 
-后端调用完成主机侧的提交工作后，结果沿调用链返回：
+1. **定出输出的形状和类型**：`(3,)` 加 `(3,)` 还是 `(3,)`，两边都是 `float32`，结果也是 `float32`。形状不同但可以广播时（如 `(3,)` 加 `(1,)`），也在这里对齐。
+2. **分配输出内存**：3 个数 × 4 字节 = 12 字节。
+3. **运行 Kernel**：逐个元素算 `self + alpha * other`，得到 1 + 10 = 11、2 + 20 = 22、3 + 30 = 33。
 
-1. Autograd 包装层将输出与反向节点关联；
-2. 调用经过 C++ 接口和 Python 绑定层返回；
-3. 用户获得结果 Tensor `z`。
+**CUDA 的不同在第 3 步。** 主机上的代码只把 Kernel **提交**到当前 Stream（GPU 的任务队列）就返回，不等它算完。所以 Python 拿到 `z` 的时候，形状、类型、`grad_fn` 都已经有了，那三个数可能还没有算出来。后面用到 `z` 的 GPU 计算排在同一个队列里，会按顺序执行，不会读到没算完的值。
 
-此时，`z` 已包含相应的形状、数据类型、设备和存储信息，也关联了后续求导所需的 `grad_fn`。
+只有主机需要读结果时才会等待，例如 `print(z)`、对单个数调用 `.item()`，或者显式调用 `torch.cuda.synchronize()`。因此给 GPU 计算计时，要先同步再看时间，否则量到的只是提交的耗时。
 
-但 **Python 调用返回，不等于 GPU 计算已经完成。**
+### 7. 第七步：返回
 
-CUDA 计算通常是异步提交的。Python 得到 `z` 时，加法 Kernel 可能仍在排队或执行。同一 Stream 中后续提交的计算会按顺序执行，因此程序可以继续提交依赖 `z` 的设备操作，而不必在每次算子调用后等待 GPU。
+结果沿原路返回：Autograd 包装给它挂上 `grad_fn`，Python Binding 把 C++ 的 Tensor 包成 Python 对象。用户拿到的 `z` 由三部分组成：
 
-当主机需要读取计算结果，或程序显式要求同步时，才需要等待相关设备工作完成。例如，对 CUDA 标量 Tensor 调用 `.item()`，或调用 `torch.cuda.synchronize()`。
+| 组成 | 内容 | 查看方式 |
+|---|---|---|
+| 元数据 | 形状 `(3,)`，步幅 `(1,)`，类型 `float32`，设备 `cpu` | `z.shape`、`z.stride()`、`z.dtype`、`z.device` |
+| 数据 | 一块 12 字节的新内存，存着 11、22、33 | `z.untyped_storage().nbytes()` |
+| 求导记录 | `AddBackward0` | `z.grad_fn` |
 
-### 7. 这是一条概念路径
+Table: 返回的 z 由哪些部分组成
 
-以上六步展示的是本章选定场景中的典型协作过程，不是所有算子都必须遵循的固定调用栈。
+步幅（stride）是「下标加 1，在内存里跳几个元素」，元数据和内存的关系见[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)。
 
-其中，**“两轮查表”概括的是本例中 Autograd 包装与 CUDA 后端之间的分发关系**，并不意味着每次算子调用都恰好查表两次。其他功能包装、Tensor 类型或算子实现可能增加处理环节，改变具体路径。
+> [!NOTE] 这条路径什么时候会变
+> 七步是本例的路径，不是所有调用的固定流程：
+>
+> - **打开了别的功能**：如 `torch.autocast`，它管的算子（如矩阵乘法 `mm`）在 Autograd 之前还要多查一次表。
+> - **算子由别的算子组合而成**：如 `torch.softmax` 的实现会再调用别的算子，每次调用都重新分发。
+> - **Tensor 子类**：自定义的 Tensor 类型可以先拦下调用，自己处理。
+> - **编译执行**：融合后的 Kernel 直接运行，被合并的算子不再逐个查表。
+>
+> 前三种见[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)，最后一种见[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)。
 
-常见的变化包括：
+### 8. 几组容易混淆的概念
 
-- **梯度模式不同**：`no_grad()` 不记录新的反向图，但不一定绕过 Autograd 包装层；`inference_mode()` 还会进一步改变相关分发和运行时行为。
-- **设备或 Tensor 类型不同**：CPU Tensor 进入 CPU 实现；Meta Tensor 只进行元数据推导，不执行实际数据计算。
-- **算子实现不同**：Composite 实现可能通过调用其他算子完成计算，产生新的分发过程。
-- **扩展机制介入**：Tensor 子类、自定义分发模式或后端可能拦截调用，进入其他处理分支。
-- **编译模式不同**：编译器可能捕获并融合多个算子，减少逐算子的 Python 调用和运行时分发。
-- **跨 Stream 使用结果**：不同 Stream 之间的数据依赖需要适当的同步，不能仅依靠 Python 代码的先后顺序。
+走完一遍之后，再把几个常被混用的词放在一起，看它们在 `z = torch.add(x, y)` 里各是哪一个：
 
-此外，ATen 是一个算子体系，而不是 Dispatcher 之后的单一中转层。它既提供第三步中的算子接口，也包含第五步中的大量后端实现。因此，本章按照调用中的职责展开，而不把“ATen Operator”另外列为后端计算之前的一站。
+| 概念 | 它是什么 | 何时产生、存在哪里 | 在本例里 | 它不是什么 |
+| :--- | :--- | :--- | :--- | :--- |
+| Tensor | 多维数据及其形状、类型、设备等属性 | 用户创建或算子返回时产生；Python 对象是句柄，元数据在 C++ 的 `TensorImpl`，数据在 `StorageImpl` 指向的内存或显存 | `x`、`y`、`z` | 不是模型，也不是 Kernel |
+| `nn.Module` | 组织参数、子模块和计算逻辑的 Python 对象 | 用户构造模型时产生 | 没有用到 | 不是固定的一串 GPU 指令 |
+| Operator | 有 Schema 的运算，可以有多个实现 | 加载 PyTorch 时注册，算子表里一个算子一行 | `aten::add.Tensor` | 不是某个后端上的具体实现 |
+| Kernel | 分发时指格子里登记的函数；说到 GPU 时指在 GPU 上运行的程序 | 前者加载时登记；后者预先编译在动态库里，或由编译栈在运行时生成 | AutogradCPU、CPU 两格里的函数，其中后者做加法 | 不一定与 Operator 一一对应 |
+| Autograd Graph | 反向传播用的依赖图 | 前向每执行一个要记录梯度的算子就增加一个节点，由输出的 `grad_fn` 逐级持有 | `AddBackward0` 和两个 `AccumulateGrad` | 不是完整的程序，也不是编译用的图 |
+| FX Graph | 编译时捕获到的前向计算 | `torch.compile` 或符号追踪时产生的 `torch.fx.Graph` 对象 | 没有；编译之后会有一个加法节点 | 不包含任意 Python 行为，也不是最终的 Kernel |
+| CUDA | NVIDIA GPU 的编程平台 | 由 NVIDIA 独立发布，PyTorch 的 CUDA 版本在运行时加载它的库 | 没有用到 | 不是 PyTorch 本身 |
 
-本章的主线是：**用户发起调用，绑定层连接语言边界，算子接口提供契约，Dispatcher 选择处理者，后端组织计算，结果携带必要的状态返回。**
+Table: 容易混淆的 PyTorch 概念，以及各自在 torch.add(x, y) 里对应什么
 
-这些接口、注册机制和实现代码在源码中如何组织，正是第七章要介绍的第三张地图。
+最容易误会的是 **Kernel**。说「Dispatcher 选了一个 Kernel」，指的是选了一个 C++ 函数。这个函数可能像 Autograd 包装那样不做计算，也可能在 GPU 上启动好几个 CUDA Kernel。
 
 ## 七、第三张地图：代码视角——源码目录与库的分层
 
@@ -1066,20 +773,20 @@ flowchart TB
 | 层 | 源码位置 | 核心组件 | 向上提供 |
 |---|---|---|---|
 | Python 层 | `torch/` | `nn`、`optim`、`utils.data`、`distributed`（Python 侧）、`fx`、`_dynamo`、`_functorch`、`_inductor`、`torch.library`、`torch.testing` | 用户 API |
-| C++ 绑定与运行时引擎 | `torch/csrc/` | Python 绑定、Autograd 引擎（`autograd/`）、c10d（`distributed/`）、Profiler、TorchScript（`jit/`，维护模式）、Dynamo 帧求值 hook、AOTInductor 运行时 | `torch._C` 扩展模块 |
+| C++ 绑定与运行时引擎 | `torch/csrc/` | Python 绑定、Autograd 引擎（`autograd/`）、c10d（`distributed/`）、Profiler、TorchScript 的 C++ 运行时（`jit/`）、Dynamo 帧求值 hook、AOTInductor 运行时 | `torch._C` 扩展模块 |
 | Tensor 算子库 | `aten/src/ATen/` | Dispatcher 与 Operator Table（`core/dispatch/`）、`native_functions.yaml`、CPU / CUDA Kernel（`native/`）、TensorIterator；粘合代码由 `torchgen/` 生成 | `at::Tensor` 与 ATen C++ API |
 | 核心基础库 | `c10/` | TensorImpl、StorageImpl、Device / DeviceGuard / Stream、Allocator / CUDACachingAllocator、DispatchKey / DispatchKeySet、ScalarType / Layout | 所有层共用的基础类型 |
 | 系统库与硬件 | — | CUDA Runtime、cuBLAS / cuDNN / CUTLASS（被 ATen Kernel 调用）、oneDNN / OpenMP、NCCL / Gloo（被 c10d 调用）、Triton（编译器生成的 Kernel） | 设备能力 |
 
 Table: PyTorch 源码目录与库的分层
 
-实线是一次算子调用自上而下的依赖方向，箭头上是层与层之间的接口。虚线是一条反向关系：Autograd 引擎位于 `torch/csrc`，却把自己的 Kernel 注册进 ATen 的 Operator Table，所以 §5 的调用路径会在这两层之间往返一次。厂商库和 NCCL 分别被 ATen 的 Kernel 和 c10d 直接调用，编译栈则绕过 ATen 的 Kernel 自己生成 Triton 代码（见[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）。
+实线是一次算子调用自上而下的依赖方向，箭头上是层与层之间的接口。虚线是一条反向关系：Autograd 引擎位于 `torch/csrc`，却把自己的 Kernel 注册进 ATen 的 Operator Table，所以第六章的调用路径会在这两层之间往返一次。厂商库和 NCCL 分别被 ATen 的 Kernel 和 c10d 直接调用，编译栈则绕过 ATen 的 Kernel 自己生成 Triton 代码（见[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）。
 
-编译之后，这四层对应几个动态库：`libc10`（c10）、`libtorch_cpu` 与 `libtorch_cuda`（ATen 和 `torch/csrc` 中与 Python 无关的部分：Autograd 引擎、c10d 等）、`libtorch_python`（Python 绑定）。`import torch` 时它们被依次加载；[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)里的 C++ 扩展链接的正是这些库，ABI 问题也由此而来。
+编译之后，这四层对应几个动态库：`libc10`（`c10/core/` 等与设备无关的部分）、`libc10_cuda`（`c10/cuda/`，CUDA 缓存分配器在这里）、`libtorch_cpu` 与 `libtorch_cuda`（ATen 和 `torch/csrc` 中与 Python 无关的部分：Autograd 引擎、c10d 等）、`libtorch_python`（Python 绑定）。`import torch` 时它们被依次加载；[《扩展 PyTorch（上）》](/extending-pytorch-cpp-extensions-and-custom-operators.html)里的 C++ 扩展链接的正是这些库，ABI 问题也由此而来。
 
 ### 1. `torch/`：Python 层
 
-用户直接接触的一切都在这里：`torch.nn`、`torch.optim`、`torch.utils.data`、`torch.distributed` 的 Python 侧，以及 `torch.Tensor` 的大部分 Python 方法。**编译栈的主体也在这一层**：Dynamo（`torch/_dynamo`）、AOTAutograd（`torch/_functorch`）、Inductor（`torch/_inductor`）和 FX（`torch/fx`）都是 Python 代码——编译器分析的是 Python 程序，产出的是 Triton / C++ 源码，它自己不必是 C++。
+用户直接接触的一切都在这里：`torch.nn`、`torch.optim`、`torch.utils.data`、`torch.distributed` 的 Python 侧，以及 `torch.Tensor` 这个 Python 类。`torch.Tensor`（`torch/_tensor.py`）只补充 `backward()`、`__repr__()` 等几十个方法，`add`、`view` 这类大多数方法继承自 C++ 绑定的 `torch._C.TensorBase`。**编译栈的主体也在这一层**：Dynamo（`torch/_dynamo`）、AOTAutograd（`torch/_functorch`）、Inductor（`torch/_inductor`）和 FX（`torch/fx`）都是 Python 代码——编译器分析的是 Python 程序，产出的是 Triton / C++ 源码，它自己不必是 C++。
 
 这一层不做 Tensor 计算。所有真正的计算都通过 `torch._C` 这个扩展模块进入下一层。
 
@@ -1089,9 +796,9 @@ Table: PyTorch 源码目录与库的分层
 
 - **Python 绑定**：把 C++ 的 Tensor 和函数暴露成 Python 对象。`torch.add` 在 Python 侧是一个由 Codegen 生成的绑定函数，负责解析参数、把 Python 对象转成 `at::Tensor`，再调用 ATen；
 - **Autograd 引擎**（`autograd/`）：反向传播的执行器，以及为每个算子生成的反向节点（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)）；
-- **c10d**（`distributed/`）：进程组、NCCL / Gloo 后端、DDP 的 Reducer（[《分布式 PyTorch》](/pytorch-distributed-training.html)）；
+- **c10d**（`distributed/`）：进程组、NCCL / Gloo 后端、DDP 的 Reducer（[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)）；
 - **Profiler**（`profiler/`）：与 Kineto 集成，采集 CPU 和 CUDA 时间线（[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）；
-- **TorchScript**（`jit/`）：上一代编译路径，C++ 实现，2.x 已进入维护模式，本系列不讨论；
+- **TorchScript**（`jit/`）：上一代编译路径。2.16 移除了 Python 侧的 `torch.jit.script`、`trace`、`load`、`save`，由 `torch.compile` 和 `torch.export` 取代，C++ 运行时还在。本系列不讨论；
 - **Dynamo 与 Inductor 的少量 C++ 部分**：帧求值 hook（`dynamo/`）和 AOTInductor 运行时（`inductor/`）。
 
 这一层向下依赖 ATen 的 C++ API：一切 Tensor 运算都写成 `at::add(x, y)` 之类的调用。**Dispatcher 不在这一层**——它在 ATen。
@@ -1103,7 +810,7 @@ ATen（"A Tensor library"）是算子的家，包括两部分：
 - **分发**（`core/dispatch/`）：Dispatcher 与 Operator Table。每个算子在这里有一个条目，条目里按 DispatchKey 挂着它的各个实现——CPU、CUDA、Autograd、Meta……`at::add(x, y)` 被调用时，Dispatcher 根据输入 Tensor 的 DispatchKeySet 选一个实现（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)）；
 - **实现**（`native/`）：`native_functions.yaml` 声明每个算子的 Schema 和它在各后端的实现函数名；`native/cpu/` 和 `native/cuda/` 是 Kernel 本身。Kernel 处理 stride 和广播靠 `TensorIterator`，处理矩阵乘、卷积则调用 cuBLAS / cuDNN / oneDNN 等厂商库。
 
-Autograd 的实现也是挂在 Operator Table 上的一个 Key：Autograd Kernel 位于 `torch/csrc/autograd/generated/`，但它被注册进 ATen 的表里，由 Dispatcher 先于设备 Kernel 调用。所以 §2 与 §3 之间是双向的：`torch/csrc` 调用 ATen 的 API，同时把 Autograd 实现注册进 ATen 的表。
+Autograd 的实现也是挂在 Operator Table 上的一个 Key：Autograd Kernel 位于 `torch/csrc/autograd/generated/`，但它被注册进 ATen 的表里，由 Dispatcher 先于设备 Kernel 调用。所以本章第 2 节的 `torch/csrc/` 与第 3 节的 ATen 之间是双向的：`torch/csrc` 调用 ATen 的 API，同时把 Autograd 实现注册进 ATen 的表。
 
 ### 4. `c10/`：核心基础库
 
@@ -1113,99 +820,118 @@ c10（读作 "C-ten"，名字是 Caffe2 与 ATen 的双关）是所有层共同�
 - `Device`、`DeviceGuard`、`Stream`、`Event`：设备抽象，CUDA 的具体实现在 `c10/cuda/`；
 - `Allocator` 与 `CUDACachingAllocator`：内存分配器，[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)里显存分析的对象；
 - `DispatchKey`、`DispatchKeySet`：Dispatcher 用来选实现的键，键的定义在这里，查表的逻辑在 ATen；
-- `ScalarType`、`Scalar`、`Layout`：类型系统。
+- `ScalarType`、`Scalar`、`Layout`：类型系统。`ScalarType`、`Layout`、`DeviceType` 这几个枚举的定义放在只有头文件的 `torch/headeronly/core/`，由 `c10/core/` 的同名头文件引入。
 
 一个常见的误解是 c10 只是"设备抽象和分配器"。实际上它是 Tensor 的定义所在：用户最先接触的抽象，恰恰是源码里最底层的东西。这也是本系列紧接着本文就讲 Tensor、而不是按源码自下而上从 c10 讲起的原因——它是一切的依赖，但理解它不需要先理解其他任何层。
 
 ### 5. 用 `torch.add` 把四层串一遍
 
-第六章的动态路径可以精确落到目录上：
+第六章的七步落到目录上：
 
-1. torch/               Python 调用 torch.add(x, y)，进入 torch._C 中生成的绑定函数
-2. torch/csrc/          绑定函数解析参数，调用 at::add(x, y)
-3. aten/src/ATen/       Dispatcher 查 aten::add 的条目，按 x、y 的 DispatchKeySet 选 Key
-4. torch/csrc/          Autograd Key 命中：记录 AddBackward0 节点（torch/csrc/autograd/generated/），再次分发
-5. aten/src/ATen/       CPU 或 CUDA Key 命中：native/ 下的 add 实现，用 TensorIterator 遍历元素
-6. c10/                 结果 Tensor 的 TensorImpl 与 StorageImpl 在此构造，内存由 Allocator 分配
+| 步骤 | 目录 | 做什么 | 本例的值 |
+|---|---|---|---|
+| ① Python API | `torch/` | 调用从 `torch._C` 导出的 `torch.add` | `x`、`y` 两个句柄 |
+| ② Python Binding | `torch/csrc/` | 解析参数，调用 `at::add` | `self`、`other`、`alpha = 1` |
+| ③ ATen 接口 | `aten/src/ATen/` | 找到算子的条目，交给 Dispatcher | `aten::add.Tensor` |
+| ④ 第一次查表 | `aten/src/ATen/` 查表，`torch/csrc/autograd/` 执行 | 命中 Autograd 包装，新建反向节点，再次分发 | `AddBackward0` |
+| ⑤ 第二次查表 | `aten/src/ATen/` | 命中后端实现 | CPU 一格 |
+| ⑥ Kernel | `aten/src/ATen/native/` 计算，`c10/` 提供内存 | 分配输出，用 `TensorIterator` 遍历元素 | 12 字节，`[11, 22, 33]` |
+| ⑦ 返回 | `torch/csrc/` | 挂上 `grad_fn`，包成 Python 对象 | `z` |
 
-路径在 `torch/csrc` 与 ATen 之间往返一次，正是因为 Autograd 作为一个 Key 挂在 ATen 的表上。[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)会把这条路径的每一步展开。
+Table: torch.add(x, y) 的七步各在哪个目录
+
+第 ④ 步在 ATen 和 `torch/csrc` 之间往返一次：表在 ATen，登记在 Autograd 那一格里的函数在 `torch/csrc`。
 
 ### 6. 组件、源码位置与系列篇章的对照
 
-| 组件 | 源码位置 | 职责层 | 展开篇 |
-|---|---|---|---|
-| TensorImpl、StorageImpl、stride、dtype、device | `c10/core/` | 编程接口与应用表达 | [《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html) |
-| Autograd 引擎、`grad_fn`、saved tensors | `torch/csrc/autograd/` | 编程接口与应用表达| [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html) |
-| `nn.Module`、Optimizer、DataLoader、序列化 | `torch/nn/` `torch/optim/` `torch/utils/data/` | 编程接口与应用表达 | [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)<br/>[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html) |
-| Operator Schema、Dispatcher、native 算子、Codegen | `aten/src/ATen/` `torchgen/` | 算子与分发运行时 | [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html) |
-| pybind11 绑定、`TORCH_LIBRARY`、C++/CUDA 扩展 | `torch/csrc/` `torch/utils/cpp_extension.py` | Python 与 C++ 边界 | [《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html) |
-| Dynamo、AOTAutograd、Inductor、FX | `torch/_dynamo/` `torch/_functorch/` `torch/_inductor/` `torch/fx/` |  图表示与编译 | [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html) |
-| Profiler、Caching Allocator、Stream、CUDA Graphs | `torch/profiler/` `c10/cuda/` `torch/cuda/` | 设备与通信 | [《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html) |
-| c10d、ProcessGroup、DDP、FSDP、DTensor | `torch/csrc/distributed/` `torch/distributed/` | 设备与通信 | [《分布式 PyTorch》](/pytorch-distributed-training.html) |
-| 测试基础设施、构建、CI、发布 | `test/` `torch/testing/` `tools/` `.github/` | 横切 | [《PyTorch 的工程体系》](/pytorch-engineering-system.html) |
+| 组件 | 源码位置 | 职责层 | 展开篇 | 这一篇回答的问题 |
+|---|---|---|---|---|
+| TensorImpl、StorageImpl、stride、dtype、device | `c10/core/` | 所有层共用 | [《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html) | 为什么某些 Tensor 操作会产生拷贝，另一些操作只是创建 view？ |
+| Autograd 引擎、`grad_fn`、saved tensors | `torch/csrc/autograd/` | 横跨编程接口与分发运行时 | [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html) | `loss.backward()` 怎样沿计算图把梯度传到每个参数？ |
+| `nn.Module`、Parameter、Buffer、hook | `torch/nn/` | 编程接口与应用表达 | [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html) | 为什么 `model(x)` 不等于简单调用 `model.forward(x)`？ |
+| Dataset、Sampler、DataLoader | `torch/utils/data/` | 编程接口与应用表达 | [《训练系统（上）》](/pytorch-training-system-dataloader-how-a-batch-is-made.html) | 一个 batch 怎样从一条条样本变成 GPU 上的 Tensor？ |
+| Optimizer、混合精度、checkpoint | `torch/optim/` `torch/amp/` `torch/serialization.py` | 编程接口与应用表达 | [《训练系统（下）》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html) | `optimizer.step()` 怎样改到模型的参数？ |
+| Operator Schema、Dispatcher、native 算子、Codegen | `aten/src/ATen/` `torchgen/` | 算子与分发运行时 | [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html) | Dispatcher 根据什么从一个算子的多份实现里选出一份？ |
+| pybind11 绑定、`TORCH_LIBRARY`、C++/CUDA 扩展 | `torch/csrc/` `torch/utils/cpp_extension.py` | Python 与 C++ 边界 | [《扩展 PyTorch（上）》](/extending-pytorch-cpp-extensions-and-custom-operators.html) | 为什么一个看似简单的 C++ 扩展会遇到 ABI、stride、dtype 或生命周期问题？ |
+| PrivateUse1、设备接入接口 | `c10/core/` `aten/src/ATen/detail/` | 横跨分发运行时与设备支撑 | [《扩展 PyTorch（下）》](/extending-pytorch-new-hardware-with-privateuse1.html) | 不改 PyTorch 源码，怎样让一种新硬件跑起来？ |
+| Dynamo、AOTAutograd、Inductor、FX、`torch.export` | `torch/_dynamo/` `torch/_functorch/` `torch/_inductor/` `torch/fx/` `torch/export/` | 图表示与编译 | [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html) | `torch.compile()` 在哪里切断图，什么时候重新编译？<br/>没有 Python 时怎样运行编译结果？ |
+| Profiler、Caching Allocator、Stream、CUDA Graphs | `torch/profiler/` `c10/cuda/` `torch/cuda/` | 设备与通信支撑 | [《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html) | 为什么 GPU 利用率很低，却找不到明显的 Python 瓶颈？ |
+| c10d、ProcessGroup、DDP、FSDP2 | `torch/csrc/distributed/` `torch/distributed/` | 设备与通信支撑 | [《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html) | 为什么增加 GPU 数量后，训练速度没有线性提升？ |
+| 张量并行（TP）、流水线并行（PP）、上下文并行（CP）、专家并行（EP） | `torch/distributed/` | 设备与通信支撑 | [《分布式 PyTorch（下）》](/pytorch-distributed-tp-pp-cp-and-ep.html) | 一张卡放不下或算不动一层时，怎样把计算本身切开？ |
+| 测试基础设施、构建、CI、发布 | `test/` `torch/testing/` `tools/` `.github/` | 横切 | [《PyTorch 的工程体系》](/pytorch-engineering-system.html) | 一次改动怎样经过测试、CI 和发布到达用户？ |
 
 Table: 组件、源码位置与系列篇章的对照
 
-**本系列有意不覆盖的部分**：TorchScript / `torch.jit`（维护模式）；量化、稀疏 Tensor、复数等专门的 Tensor 子系统；`torch.func`（`vmap`、函数式变换）；MPS、XPU 等非 CUDA 后端的实现细节；`torch.export` 与 AOTInductor 只在[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)里作为编译栈的另一个出口简要提及。模型 Serving、请求调度和 KV Cache 属于推理系统层，不在本系列范围。
+整图导出与部署（`torch.export`、AOTInductor）在[《编译执行与图优化》的「整图导出」一章](/pytorch-compilation-and-graph-optimization.html#八整图导出torchexport-与-aotinductor)里。
+
+**本系列有意不覆盖的部分**：
+
+- TorchScript / `torch.jit`（Python 前端已在 2.16 移除）；
+- 量化、稀疏 Tensor、复数等专门的 Tensor 子系统；
+- `torch.func`（`vmap`、函数式变换）；
+- MPS、XPU 等非 CUDA 后端的实现细节；
+- 模型 Serving、请求调度和 KV Cache，它们属于推理系统层。
 
 ## 八、PyTorch 工程中最重要的几个边界
 
-前面三张地图描述的是"系统由什么组成、代码怎么流动、东西在哪"。读源码和做取舍时，更常遇到的是四个反复出现的边界：
+三张地图回答了系统由什么组成、代码怎么流动、东西在哪。读源码和做取舍时，还会反复遇到四条分界：
 
-| 边界 | 一侧 | 另一侧 | 工程取舍 | 典型例子 | 展开篇 |
-|---|---|---|---|---|---|
-| Python 与 C++ | Python：表达模型结构、组织训练流程、配置与实验逻辑 | C++ / CUDA：运行时、高性能数据结构、设备后端、低层算子 | 不是"Python 慢、C++ 快"，而是按职责分层；性能敏感路径逐步下沉 | `torch._C` 绑定与参数解析；C++ 扩展遇到的 ABI、stride、dtype、生命周期问题 | [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)、[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html) |
-| 通用抽象与后端实现 | 统一的 Tensor API 与算子 Schema | CPU / CUDA / Meta 等后端各自的 Kernel 与能力差异 | 在统一语义之下允许后端保留必要的实现差异 | 同一个 `add` 在 CPU、CUDA、Meta 上分别有实现；某些算子只在部分后端支持、dtype 能力不同 | [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html) |
-| 灵活性与可分析性 | Eager Mode：动态 Python、控制流直接参与计算 | Compiler：需要稳定、可推断的程序 | 更多动态性换表达力，更多静态性换优化机会；`torch.compile()` 在两者间搭桥 | graph break、guard、动态 shape、编译缓存 | [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html) |
-| 可移植性与性能特化 | 通用实现：跨设备、易维护 | 设备特化：专用 Kernel、特定 shape 的优化 | 判断哪些逻辑留在通用层、哪些路径值得写专用 Kernel、哪些差异交给 Dispatcher 隔离 | TensorIterator 的通用逐元素 Kernel vs 调用 cuBLAS / cuDNN 或手写 CUDA Kernel | [《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)、[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html) |
+| 边界 | 一侧 | 另一侧 | 工程取舍 | 展开篇 |
+|---|---|---|---|---|
+| Python 与 C++ | Python：表达模型结构、组织训练流程、配置与实验逻辑 | C++ / CUDA：运行时、高性能数据结构、设备后端、低层算子 | 按职责分层，调用次数多的路径逐步下沉到 C++ | [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)、[《扩展 PyTorch（上）》](/extending-pytorch-cpp-extensions-and-custom-operators.html) |
+| 通用抽象与后端实现 | 统一的 Tensor API 与算子 Schema | CPU / CUDA / Meta 等后端各自的 Kernel 与能力差异 | 语义统一，实现允许不同 | [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)、[《扩展 PyTorch（下）》](/extending-pytorch-new-hardware-with-privateuse1.html) |
+| 灵活性与可分析性 | Eager：动态 Python、控制流直接参与计算 | 编译器：需要稳定、可推断的程序 | 动态性换表达力，静态性换优化机会 | [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html) |
+| 可移植性与性能特化 | 通用实现：跨设备、易维护 | 设备特化：专用 Kernel、特定 shape 的优化 | 判断哪些逻辑留在通用层，哪些路径值得写专用 Kernel | [《扩展 PyTorch（上）》](/extending-pytorch-cpp-extensions-and-custom-operators.html)、[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html) |
 
 Table: PyTorch 工程中的四个边界
 
 ### 1. Python 与 C++ 的边界
 
-Python 适合：
+每调用一次算子，就要从 Python 进 C++，再回到 Python。三个数相加，写法不同，来回的次数差很多：
 
-- 表达模型结构；
-- 组织训练流程；
-- 处理配置和生命周期；
-- 编写实验逻辑。
+```python title='同样三个加法：一次算子调用与十五次算子调用'
+a = torch.tensor([1., 2., 3.])
+b = torch.tensor([10., 20., 30.])
 
-C++ 更适合：
+# !ref one-call
+c = a + b
 
-- 实现运行时；
-- 管理高性能数据结构；
-- 连接设备后端；
-- 实现低层算子；
-- 处理对性能敏感的路径。
+c = torch.empty(3)
+for i in range(3):
+    # !ref many-calls
+    c[i] = a[i] + b[i]
+```
 
-这不是“Python 慢、C++ 快”这么简单，而是不同层次的职责不同：
+- [`a + b`](#one-call) 是 1 次算子调用，三个加法都在 C++ 的循环里做完。
+- [循环写法](#many-calls)里，取 `a[i]`、取 `b[i]`、相加、取 `c[i]` 的位置、写入，每一轮 5 次算子调用，三轮 15 次，结果同样是 `[11, 22, 33]`。
 
-- Python：表达和组织
-- C++：运行时和抽象
-- CUDA：设备执行
+所以这条边界不是「Python 慢、C++ 快」一句话能概括的。模型结构、训练流程、配置这些每步只执行几次的逻辑，放在 Python 里最方便；对每个元素都要做的事，放在 C++ 或 GPU 里。遇到现有算子拼不出来的逐元素循环，就值得写一个 C++ 扩展。
 
 ### 2. 通用抽象与后端实现的边界
 
-PyTorch 希望用户使用统一 Tensor API，但不同设备不可能完全没有差异：
+同一行 `torch.add(x, y)`，设备不同，做的事也不同：
 
-- 某些算子只在部分后端支持；
-- 不同设备的 dtype 能力不同；
-- Kernel 的性能特征不同；
-- 内存和通信模型不同；
-- 编译器后端能力不同。
+| `x`、`y` 所在设备 | 选中的实现 | 返回时 `z` 里有什么 |
+|---|---|---|
+| CPU | CPU 的加法循环，当场算完 | 形状 `(3,)`，数据 `[11, 22, 33]` |
+| CUDA | 把加法 Kernel 提交到 GPU 后立即返回 | 形状 `(3,)`，数据算完后是 `[11, 22, 33]` |
+| Meta | 只推导形状和类型 | 形状 `(3,)`，没有数据；`print` 显示 `tensor(..., device='meta', size=(3,))` |
 
-因此，真正健康的抽象不是假装所有设备完全相同，而是：
+Table: 同一个 add 在三种设备上做什么
 
-> 在统一语义之下，允许后端保留必要的实现差异。
+统一的是接口和语义：参数怎样写、结果是什么形状、数值按什么公式算。允许不同的是实现、性能和支持范围，比如某些算子或数据类型只有部分后端支持。
+
+这条边界也是新硬件的入口。厂商不需要改 `torch.add`，只要在算子表里给自己的设备填上一列：
+
+1. 用 PyTorch 预留给外部设备的分发键 **PrivateUse1** 登记一种设备；
+2. 提供这种设备的内存分配和 Stream 等接口，`x.to(...)` 才有地方放数据；
+3. 在这一列登记各个算子的实现，还没有写的可以先退回 CPU 计算。
+
+Python API、Schema 和 Autograd 包装都不用改。具体做法见[《扩展 PyTorch（下）》](/extending-pytorch-new-hardware-with-privateuse1.html)。
 
 ### 3. 灵活性与可分析性的边界
 
-Eager Mode 鼓励动态 Python，但编译器更喜欢稳定、可推断的程序。
-
-- 更多动态性 → 更好的表达能力
-- 更多静态性 → 更好的分析和优化机会
-
-`torch.compile()` 的工程价值就在于尝试在两者之间建立桥梁。但这座桥不是无条件成立的，graph break、动态 shape 和运行时 guard 都是需要理解的边界。下图是这座桥的骨架：
+编译器想看到一张完整的图，Python 却允许程序根据算出来的数值决定下一步做什么。`torch.compile` 在两者之间的处理方式是：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -1236,63 +962,66 @@ flowchart TB
     class NEXT,MISS warn;
 ```
 
-灵活性保留在 graph break 这条分支上：捕获不了的地方退回 Eager，程序仍然正确；可分析性来自 FX Graph 这条分支：能捕获的部分成为图并被优化，代价是每次调用都要付一次 guard 检查、且 guard 失效会触发重编译。[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)会用一个带 shape 分支的函数把这四条路径各走一遍。
+**说明**：
+
+- **能捕获的部分**编成图并优化，同时记下 **Guard**：这份编译结果在什么条件下有效。以后每次调用先检查 Guard，通过就直接运行；形状、类型等变了，Guard 不通过，重新捕获并编译。
+- **不能捕获的地方**发生 **graph break**：在这里把图切开，这一处退回 Eager 执行。程序的结果仍然正确，只是切口两边的算子不能再合并。
+
+**graph break 出现在两类代码上。** 先看[第三章](#1-同一个带-if-的函数pytorch-与-jax)的函数，`torch.compile(f)(x, y)` 怎样处理它：
+
+| 代码 | 谁来执行 | 本例的值 |
+|---|---|---|
+| `z = x + y`，`z.sum() > 0` | 第一张图 | `z = [11, 22, 33]`，和是 66，比较结果为真 |
+| `if` | Python，读出比较结果，决定走哪一支 | 走 `z * 2` 这一支 |
+| `return z * 2` | 第二张图 | `[22, 44, 66]` |
+| `return z - 1` | 第一次走到时才编译成另一张图 | 本次没有走到 |
+
+Table: torch.compile 怎样处理依赖数值的 if
+
+1. **依赖 Tensor 数值的分支**，就是上面这种。编译时只知道 `z` 的形状和类型，不知道和是 66，没法决定走哪一支，所以在 `if` 处切开。
+2. **要立刻拿到数值，或编译器不支持的调用**，例如 `z.sum().item()`、默认配置下的 `print`。前后各编成一段，中间由 Python 执行。
+
+`if x.shape[0] > 2` 不会切开：形状在编译时就知道，编译器直接选定分支，并把形状写进 Guard。
+
+Eager 模式从来不需要提前知道数值，所以这些代码平时完全正常，编译之后才暴露出来。怎样找到并消除 graph break，见[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)。
 
 ### 4. 可移植性与性能特化的边界
 
-统一代码可以跨设备运行，但高性能通常需要特化：
+加法和矩阵乘法是两个典型的选择：
 
-- 通用实现 → 易移植、易维护
-- 设备特化 → 更高性能、更高维护成本
+| 运算 | PyTorch 的做法 | 原因 |
+|---|---|---|
+| 逐元素加法 `x + y` | 一套通用框架 `TensorIterator` 处理形状、步幅和广播，各个逐元素算子只提供「一个元素怎样算」 | 每个元素各算各的，减法、乘法只需换掉中间那一个式子 |
+| 矩阵乘法 `a @ b` | GPU 上交给 cuBLAS，CPU 上交给 MKL 等 | 快慢取决于怎样分块、怎样利用缓存，厂商为每一代硬件单独优化 |
 
-一个 AI-Infra 工程师需要能够判断：
+Table: 通用实现与专用实现的两个例子
 
-- 哪些逻辑应该留在通用层；
-- 哪些路径值得写专用 Kernel；
-- 哪些优化只适合特定 shape；
-- 哪些设备差异应该通过 Dispatcher 隔离。
+通用实现写一次就能用于很多算子和设备，专用实现更快，但每种硬件都要单独维护。是否值得特化，先看它占总时间的多少，再看形状和类型是否固定：一段只占 1% 时间的计算，优化到不花时间，总共也只省 1%。
 
 ## 九、本文小结
 
 ### 1. 一个定位
 
-PyTorch 不是一个单纯的 Python 库，而是连接模型代码、Tensor 编程模型、算子运行时、设备后端、Kernel 和硬件的一套计算平台。Python 是它的表达层和控制层，C++ 是运行时和抽象层，CUDA 是设备执行层。
+PyTorch 不是一个单纯的 Python 库，而是连接模型代码、Tensor 编程模型、算子运行时、设备后端、Kernel 和硬件的一套计算平台。Python 是它的表达层和控制层，C++ 是运行时和抽象层，CUDA 是其中一种设备执行层。
 
 ### 2. 三张地图
 
-职责地图回答"谁负责什么"：
+| 地图 | 回答的问题 | 内容 |
+|---|---|---|
+| 职责地图（[第五章](#五第一张地图静态视角pytorch-的逻辑分层)） | 谁负责什么 | 编程接口与应用表达<br/>图表示与编译<br/>算子与分发运行时<br/>设备与通信支撑<br/>计算内核与底层库 |
+| 动态地图（[第六章](#六第二张地图动态视角一次算子调用发生了什么)） | 一次调用怎么走 | Python API<br/>Python Binding<br/>ATen 算子接口<br/>第一次查表：Autograd 包装<br/>第二次查表：后端实现<br/>Kernel 计算<br/>返回 |
+| 代码地图（[第七章](#七第三张地图代码视角源码目录与库的分层)） | 东西在哪个目录 | `torch/`：Python 层<br/>`torch/csrc/`：绑定、Autograd 引擎、c10d<br/>`aten/src/ATen/`：Dispatcher、算子<br/>`c10/`：TensorImpl、Device、Allocator |
 
-1. 用户训练代码
-2. 编程接口与应用表达：Tensor / Autograd / nn.Module / Optimizer
-3. 图表示与编译：FX / Dynamo / AOTAutograd / Inductor
-4. 算子与分发运行时：Operator Schema / Dispatcher / ATen
-5. 设备与通信支撑：CPU / CUDA / Meta 后端 · 内存分配 · stream · NCCL / Gloo
-6. 计算内核与底层库： 原生 CPU 与 CUDA 内核、编译生成内核 / cuBLAS、cuDNN 等计算库
-7. 外部运行基础：操作系统、驱动、CPU、GPU 与互连
+Table: 三张地图各回答什么
 
-动态地图回答"一次调用怎么走"：Python API → Python Binding → ATen 算子接口（Schema 是它的契约）→ Dispatcher 与 Autograd 包装层 → 后端实现与 Kernel → 结果返回。
-
-代码地图回答"东西在哪个目录、哪个库"：`torch/`（Python）→ `torch/csrc/`（绑定、Autograd 引擎、c10d）→ `aten/src/ATen/`（Dispatcher、算子）→ `c10/`（TensorImpl、Device、Allocator）。
-
-本系列按前两张地图的顺序推进；第七章 §6 的对照表标出了每一篇在代码地图上的位置。后续每一篇都是这些地图上某一格的放大：
-
-- [《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)放大 Tensor；
-- [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)放大 Autograd；
-- [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)和[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)放大 Module 与训练系统；
-- [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)与[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)放大算子运行时；
-- [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)放大图与编译；
-- [《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)沿动态地图测量时间去了哪里；
-- [《分布式 PyTorch》](/pytorch-distributed-training.html)放大设备与通信层；
-- [《PyTorch 的工程体系》](/pytorch-engineering-system.html)讨论整张图如何被持续维护。
+对 `z = torch.add(x, y)` 来说：前五步决定由谁来算，第六步算出 `[11, 22, 33]`，第七步返回带着 `grad_fn` 的 `z`。后面各篇都是这三张地图上某一格的放大，对应关系见[第七章的对照表](#6-组件源码位置与系列篇章的对照)。
 
 ### 3. 四个边界
 
-- Python 与 C++：表达和组织 vs 运行时和抽象；
-- 通用抽象与后端实现：统一语义之下允许必要的实现差异；
-- 灵活性与可分析性：动态 Python 与编译器之间的桥不是无条件成立的；
-- 可移植性与性能特化：通用实现易维护，设备特化更快但更贵。
-
-读后面各篇时遇到的大多数设计取舍，都可以归到这四个边界之一。
+- **Python 与 C++**：Python 负责表达和组织，对每个元素都要做的事放在 C++ 或 GPU 里；
+- **通用抽象与后端实现**：接口和语义统一，实现按设备各写各的；
+- **灵活性与可分析性**：依赖数值的 Python 代码会让编译器把图切开；
+- **可移植性与性能特化**：通用实现易维护，专用实现更快但要逐个硬件维护。
 
 ## 十、自测
 
@@ -1300,52 +1029,64 @@ PyTorch 不是一个单纯的 Python 库，而是连接模型代码、Tensor 编
 
    <details markdown="1"><summary>答案</summary>
 
-   `c10`：最底层，Tensor 元数据、Device、Allocator、DispatchKey/KeySet 的定义；`aten`：算子与 kernel 实现（`ATen/native`），Dispatcher 本体也在这里（`ATen/core/dispatch/`）；`torch/csrc`：Autograd 引擎、Python 绑定、分布式 C++ 部分；`torch/`：Python API。依赖自下而上：`c10` ← `aten` ← `torch/csrc` ← `torch/`，反向不允许。
+   `c10`：最底层，Tensor 元数据、Device、Allocator、DispatchKey/KeySet 的定义；`aten`：算子与 kernel 实现（`ATen/native`），Dispatcher 本体也在这里（`ATen/core/dispatch/`）；`torch/csrc`：Autograd 引擎、Python 绑定、分布式 C++ 部分；`torch/`：Python API。上层依赖下层：`torch/` → `torch/csrc` → `aten` → `c10`，反向不允许。Autograd 把自己的函数登记进 ATen 的表，靠的是注册，ATen 并不依赖 `torch/csrc`。
 
    </details>
 
-2. “Autograd 是一个 DispatchKey”这句话意味着什么？
+2. `x = [1, 2]`、`y = [5, 6]`，都是 CPU 上的 `float32`，都要求梯度。执行 `z = torch.add(x, y, alpha=3)`，两次查表各命中哪个键？`z` 的值是多少，新分配了多少字节？
 
    <details markdown="1"><summary>答案</summary>
 
-   自动求导的**前向接入点**不是一层特殊通道，而是注册在 Autograd key 上的包装 kernel：Dispatcher 先调它（记录 `grad_fn`、保存反向需要的 Tensor），它再重新分发到后端 key 执行真实计算；autocast、Functionalize、Python 子类的拦截都用同一机制叠加。Autograd 作为子系统还有另外两半——图的数据结构（`Node`/`SavedVariable`）和执行反向的 engine（`torch/csrc/autograd/engine.cpp`）——它们不是 Key，这句话只说前向那一半。
+   第一次命中 AutogradCPU，第二次命中 CPU。1 + 3 × 5 = 16，2 + 3 × 6 = 20，所以 `z = [16, 20]`。新分配 2 × 4 = 8 字节。
 
    </details>
 
-3. Eager 与 `torch.compile` 执行同一段模型代码，执行路径差在哪一步？编程模型变了吗？
+3. 把上一题放进 `with torch.no_grad():` 和 `with torch.inference_mode():`，各查几次表？
 
    <details markdown="1"><summary>答案</summary>
 
-   Eager：每个算子调用各自走一遍 Python → Dispatcher → kernel；compile：Dynamo 在字节码层捕获一段程序成图，Inductor 生成融合 kernel，运行时一次调用替代几百次分发。编程模型不变——还是同一份 Python 代码，只是执行方式从逐算子切换到整图。
+   `no_grad` 仍然是两次：第一次还是查到 Autograd 包装，它发现不用记录，直接再查一次。`inference_mode` 只有一次，直接查到 CPU 的实现。两种情况下 `z.grad_fn` 都是 `None`。
 
    </details>
 
-4. 一个新硬件厂商要让 `x.to("npu")` 工作，需要在 PyTorch 的哪几层接入？
+4. “Autograd 是一个 DispatchKey”这句话意味着什么？
 
    <details markdown="1"><summary>答案</summary>
 
-   注册一个设备类型（PrivateUse1 或树内 key）与 `DeviceGuardImpl`；实现 Allocator；在该 DispatchKey 上注册算子 kernel（可用 fallback 兜底）；提供 `torch.npu` 模块与 stream / event 等运行时 API。算子抽象与 Autograd 不用改——这是“通用抽象 vs 后端实现”那组张力的设计结果。
+   前向时的求导记录不是一条特殊通道，而是登记在 Autograd 键上的一个包装函数：Dispatcher 先调用它，它新建反向节点、需要时保存输入，再重新分发到后端键做真正的计算。这句话只说了前向这一半；执行反向的引擎（`torch/csrc/autograd/`）不是 DispatchKey。
 
    </details>
 
-5. “动态 Python 与编译器之间的桥不是无条件成立的”，什么情况下桥会断？
+5. Eager 与 `torch.compile` 执行 `(x + y) * 2`，路径差在哪里？`x`、`y` 各有 N 个元素时，读写的元素数各是多少？用户的代码变了吗？
 
    <details markdown="1"><summary>答案</summary>
 
-   依赖 Tensor **值**的控制流（`if x.sum() > 0`）、不支持的 Python 特性、副作用（打印、全局状态）会触发 graph break；依赖元数据（shape、dtype）的分支可以特化并记 guard。桥成立的条件是程序对编译器可分析。
+   Eager：加法和乘法各走一遍 Python → Dispatcher → Kernel，读 `x`、`y`，写、读中间结果，写输出，共 5N 个元素。编译并融合之后：一个 Kernel 算完两步，读 `x`、`y`，写输出，共 3N 个。函数本身不用改，只多一句 `torch.compile`。
 
    </details>
 
-[^q0]: 靠一条分层的运行时链路，每层各解决一件事：Python 里的 `y = model(x)` 先落到 **Tensor**（数据 + 形状 + 布局 + dtype + 设备 + 生命周期，Python 对象只是 C++ `TensorImpl` 的句柄）；每个算子调用进入 **Dispatcher**，按 Tensor 的 DispatchKeySet 选实现路径——Autograd key 上的包装先记录 `grad_fn` 建图（自动求导），再落到 CPU / CUDA / 第三方后端的 kernel（跨设备）；**编译**是把这条逐算子分发的路径整体换掉（Dynamo 捕获整图、AOTAutograd 拆前后向、Inductor 生成融合 kernel）；**分布式**对五类状态各做复制或分片的决定，用集合通信在 stream 上与计算重叠。四种能力能叠加，是因为都建立在同一个算子系统之上。详见[第五章](#五第一张地图静态视角pytorch-的逻辑分层)、[第六章](#六第二张地图动态视角一次算子调用发生了什么)；本系列从[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)到[《分布式 PyTorch》](/pytorch-distributed-training.html)逐层展开。
-[^q1]: 因为算子的「定义」与「实现」是分开的：`native_functions.yaml` 定义一个抽象算子，CPU 与 CUDA 各注册一份 kernel 到不同的 DispatchKey；调用时 Dispatcher 从输入 Tensor 的 device 算出 key、查表选实现。新硬件通过 PrivateUse1 与 device plugin 接入同一张表。详见[第五章](#五第一张地图静态视角pytorch-的逻辑分层)、[第六章](#六第二张地图动态视角一次算子调用发生了什么)，展开在[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)。
-[^q2]: Tensor 是「元数据 + 共享的 Storage」：`view` / `transpose` / 切片只创建新的 `TensorImpl`（改 sizes / strides / offset），与原 Tensor 共用 Storage；`contiguous()`、`.to()` 跨设备或改 dtype、`clone()` 才分配新 Storage 并复制。详见[第五章](#五第一张地图静态视角pytorch-的逻辑分层)，展开在[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)。
-[^q3]: `model(x)` 调的是 `nn.Module.__call__`，它在 `forward` 前后执行 forward pre-hooks / forward hooks、处理 backward hooks 的注册，并做一些状态检查；直接调 `forward` 绕过了这一层，hooks 不触发。详见[第五章](#五第一张地图静态视角pytorch-的逻辑分层)，展开在[《nn.Module》的「调用：`net(x)` 到 `forward` 之间」一章](/pytorch-nn-module-registration-traversal-and-call.html#六调用netx-到-forward-之间)。
-[^q4]: Dynamo 在字节码层符号求值，只能把「能用 Tensor 元数据决定」的代码编进图；依赖 Tensor 具体值的分支（`if x.sum() > 0`）、不支持的 Python 特性、`.item()` 这类强制同步的调用都会切开图（graph break），前后各编一段、中间回到 eager。eager 下这些代码毫无问题，所以只有编译时才暴露。详见[第六章](#六第二张地图动态视角一次算子调用发生了什么)、[第八章](#八pytorch-工程中最重要的几个边界)，展开在[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)。
-[^q5]: GPU 是异步执行的：CPU 只负责发 kernel，如果每个 kernel 很小、发得又慢（launch-bound）或 CPU 在等 `.item()` / `nonzero` 这类同步点（sync-bound），GPU 大部分时间在空等——但 Python profiler 看到的每个函数都不慢。要用 `torch.profiler` 看时间线上 CPU 与 GPU 两侧谁在空闲。详见[第六章](#六第二张地图动态视角一次算子调用发生了什么)，展开在[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)。
-[^q6]: 多卡多了通信：DDP 每步 all-reduce 梯度、FSDP 每层 all-gather 参数与 reduce-scatter 梯度，这些通信只有与计算重叠才不占额外时间；再加上数据加载、每卡 batch 变小导致 GEMM 效率下降、慢卡拖住 collective，加速比自然低于卡数。详见[第八章](#八pytorch-工程中最重要的几个边界)，展开在[《分布式 PyTorch》](/pytorch-distributed-training.html)。
-[^q7]: 因为扩展跨过了[第八章](#八pytorch-工程中最重要的几个边界)说的几条边界：Python / C++ 之间的 ABI 与引用计数、Tensor 的逻辑形状与物理布局（stride）、dtype 的类型提升、以及谁持有内存多久（生命周期）。原生算子由 Codegen 与 Dispatcher 统一处理这些，自定义算子要自己补齐。展开在[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)。
-[^q8]: 数据用 **Tensor** 及其运算接口（形状、步幅、dtype、设备）；模型用 **`nn.Module`**（参数、缓冲区、子模块、`forward`、hooks）；求导用 **Autograd 接口**（`requires_grad`、`backward()`、`torch.autograd.grad()`、`torch.autograd.Function`）；参数更新用 **`torch.optim`**（`Optimizer.step()`、参数组、`lr_scheduler`）；数据加载用 **`Dataset` / `DataLoader`**（采样、批处理、多进程预取）。这些接口共同构成用户层的编程抽象，正文此节逐个列出它们的职责。
-[^q9]: PyTorch 2.x 的编译栈：**TorchDynamo** 分析 Python 字节码、在可捕获区域提取 FX 计算图并建立守卫（guard）；**AOTAutograd** 把前向图与自动生成的反向图一起捕获、做函数化（去除原地操作）与分解到核心算子集；**Inductor** 对图做融合、布局与调度决策，生成 Triton（GPU）或 C++ / OpenMP（CPU）kernel；**FX** 是这些组件之间的图中间表示；**TorchScript / `torch.export`** 用于导出与部署。它们让框架看到一段计算的整体，而不是逐个处理算子。
-[^q10]: 契约由 **Operator Schema** 定义——算子名、重载、参数与返回值、别名与修改标注（写在 `native_functions.yaml`，由 codegen 生成 C++ / Python 绑定与 `OperatorHandle`）；关联到处理者靠 **Dispatcher**：每个算子一张以 DispatchKey 为索引的内核表，kernel 通过 `TORCH_LIBRARY` / `TORCH_LIBRARY_IMPL` 注册到某个 key（CPU、CUDA、Autograd、Functionalize、Python 等）；调用时从输入 Tensor 的 DispatchKeySet 与线程局部的包含 / 排除集合算出最高优先级 key、取对应 kernel，kernel 可以处理完再 `redispatch` 到下一个 key——这就是「适合当前输入与上下文」的选择机制。
-[^q11]: 三块基础设施：**设备与内存管理**（`c10` 的设备上下文与 `Allocator`——CUDA 的 CachingAllocator 以 block 池缓存显存、按 stream 记录以避免过早复用，Tensor 的 Storage 就从这里分配与释放）；**Stream 与 Event**（组织设备任务的执行顺序与依赖，kernel 启动是异步的，跨 stream 同步靠 Event 记录与等待）；**通信后端**（`torch.distributed` 的 ProcessGroup 抽象之下是 NCCL / Gloo / MPI，集合通信在专用 stream 上发起，与计算 stream 用 Event 建立依赖）。正文此节列出各自的职责。
-[^q12]: 四类：**PyTorch 原生 kernel**（ATen 的 CPU 实现——`TensorIterator` + 向量化循环——与 CUDA 实现）；**编译系统生成的 kernel**（Inductor 产出的 Triton / C++ 代码，融合多个算子）；**外部计算库**（cuBLAS / cuBLASLt 的 GEMM、cuDNN 的卷积与注意力、oneDNN、FlashAttention 一类的第三方 kernel）；**用户自定义算子 / 扩展**（C++ / CUDA 扩展、`torch.library` 注册的 Python 算子、Triton 自定义 kernel）。Dispatcher 决定一次调用最终落到哪一类。
+6. 一个新硬件厂商要让 `x.to("npu")` 和 `x + y` 工作，需要提供什么？哪些部分不用改？
+
+   <details markdown="1"><summary>答案</summary>
+
+   用 PrivateUse1 登记一种设备，提供内存分配和 Stream 等设备接口，在这个键上登记算子的实现（没写的可以退回 CPU）。Python API、算子的 Schema 和 Autograd 包装不用改。
+
+   </details>
+
+7. 下面三行出现在被 `torch.compile` 包住的函数里，哪些会造成 graph break？`if x.shape[0] > 2:`、`if x.sum() > 0:`、`v = x.sum().item()`
+
+   <details markdown="1"><summary>答案</summary>
+
+   后两行会。`x.sum() > 0` 依赖 Tensor 的数值，`.item()` 要立刻取出数值，编译时都不知道。`x.shape[0] > 2` 只依赖形状，编译时已知，编译器直接选定分支，并把形状写进 Guard。
+
+   </details>
+
+[^q0]: 靠一条分层的运行时链路，每层各解决一件事。Python 里的 **Tensor** 是句柄，形状、类型和数据在 C++ 侧；每个算子调用进入 **Dispatcher** 查表：先查到 Autograd 包装，记下求导关系（自动求导），再查到输入所在设备的 Kernel（跨设备执行）；**编译**把一段计算捕获成图，用融合后的 Kernel 代替逐个算子的分发；**分布式**在这些算子之上，用进程组在多张卡之间交换 Tensor。四种能力能叠加，是因为都建立在同一个算子系统之上。详见[第五章](#五第一张地图静态视角pytorch-的逻辑分层)、[第六章](#六第二张地图动态视角一次算子调用发生了什么)。
+[^q1]: 七步。① **Python API** 发起调用；② **Python Binding** 解析出 `self`、`other`、`alpha = 1`，取出 C++ Tensor，不复制数据；③ **ATen 接口** `at::add` 选定算子 `aten::add.Tensor`；④ **第一次查表**命中 Autograd 包装，新建 `AddBackward0`，记下梯度要传给 `x` 和 `y`；⑤ **第二次查表**命中输入所在设备的实现；⑥ **Kernel** 分配 12 字节，算出 `[11, 22, 33]`，在 CUDA 上则是提交到 Stream 后立即返回；⑦ **返回**，包装给结果挂上 `grad_fn`，Python 拿到新 Tensor。详见[第六章](#六第二张地图动态视角一次算子调用发生了什么)。
+[^q2]: 因为算子的约定和实现是分开的：约定（Schema）只有一份，CPU 与 CUDA 各登记一份实现到自己的 DispatchKey 上。调用时 Dispatcher 从输入 Tensor 携带的键算出该查哪一格，`x`、`y` 在 GPU 上就取到 CUDA 的实现，Python 代码不变。新硬件通过 PrivateUse1 在同一张表里填上自己的一列。详见[第五章「算子与分发运行时」](#3-第三层算子与分发运行时)、[第六章「第二次查表」](#5-第五步第二次查表选中后端实现)。
+[^q3]: 因为 Eager 执行到哪一行就有哪一行的数值，编译时却只知道 Tensor 的形状和类型。两类代码会把图切开：一类是依赖数值的分支（`if z.sum() > 0`），`if` 之前编成一张图，判断由 Python 在运行时做，两个分支各自在第一次走到时编成一张图；另一类是 `.item()`、默认配置下的 `print` 等要立刻取值或不支持的调用，前后各编一段，中间由 Python 执行。结果仍然正确，只是切口两边的算子不能合并。详见[第八章「灵活性与可分析性的边界」](#3-灵活性与可分析性的边界)。
+[^q4]: 数据和计算用 **Tensor** 及其运算；求导用 `requires_grad` 和 `backward()`；模型用 **`nn.Module`**；数据加载用 **Dataset** 和 **DataLoader**；参数更新用 **Optimizer**，保存和恢复用 `state_dict()`、`torch.save()`。`backward()` 只算梯度，`optimizer.step()` 才修改参数。详见[第五章「编程接口与应用表达」](#1-第一层编程接口与应用表达)。
+[^q5]: **TorchDynamo** 从 Python 字节码捕获计算，得到 **FX** 图，并记下有效条件（Guard）；**AOTAutograd** 在需要梯度时提前生成反向图；**TorchInductor** 决定融合哪些算子，生成 Triton（GPU）或 C++（CPU）代码。部署到没有 Python 的环境时，用 **`torch.export`** 导出整张图，再由 **AOTInductor** 编译成 C++ 程序能加载的共享库。例如 `(x + y) * 2` 融合后只用一个 Kernel，读写的元素从 5N 降到 3N。详见[第五章「图表示与编译」](#2-第二层图表示与编译)和[《编译执行与图优化》的「整图导出」一章](/pytorch-compilation-and-graph-optimization.html#八整图导出torchexport-与-aotinductor)。
+[^q6]: 契约由 **Operator Schema** 定义：算子名、重载、参数、返回值，以及是否修改输入。各个实现在加载时登记到算子名下的某个 DispatchKey（CPU、CUDA、Autograd 等）。调用时 **Dispatcher** 用输入 Tensor 携带的键和当前线程的状态算出一个键集合，取其中优先级最高、又有事可做的键对应的函数；这个函数可以在处理完自己的事之后，再分发给下一个键。详见[第五章「算子与分发运行时」](#3-第三层算子与分发运行时)、[第六章「第一次查表」](#4-第四步第一次查表选中-autograd-包装)。
+[^q7]: 存储靠**内存分配器**，它为 Tensor 分配、缓存和释放内存或显存；设备任务靠 **Stream** 排队、靠 **Event** 在队列之间等待；跨进程通信靠**进程组**，底下是 NCCL（GPU）或 Gloo（CPU）。详见[第五章「设备与通信支撑」](#4-第四层设备与通信支撑)。
+[^q8]: 三类：PyTorch 自己的 CPU、CUDA **原生 Kernel**，如逐元素加法；**外部计算库**，如矩阵乘法用的 cuBLAS、卷积用的 cuDNN；编译器**生成的 Kernel**，如 TorchInductor 融合几个算子得到的 Triton 或 C++ 代码。用户也可以登记自己写的 Kernel。Eager 下由 Dispatcher 决定用哪一份；编译得到的融合 Kernel 在编译时就定了，运行时由 Guard 决定能不能复用。详见[第五章「计算内核与底层库」](#5-第五层计算内核与底层库)。

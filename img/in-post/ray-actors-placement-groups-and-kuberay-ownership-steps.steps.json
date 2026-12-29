@@ -96,8 +96,8 @@
    ]
   },
   {
-   "caption": "Owner 调用出域回调，告诉存主副本的节点一可以释放：节点一的 raylet 解除钉住，再通知集群里的其他节点（包括节点二）删除副本。Owner 把这一行从表里删掉。",
-   "code": "callback(it->first);",
+   "caption": "Owner 给 locations 里的每台节点（节点一、节点二）的 raylet 直接发释放请求，两台节点各自删掉副本。Owner 把这一行从表里删掉。",
+   "code": "free_object_on_nodes_async_(it->first, locations_set);",
    "show": [
     "r7-lab",
     "r7-row",

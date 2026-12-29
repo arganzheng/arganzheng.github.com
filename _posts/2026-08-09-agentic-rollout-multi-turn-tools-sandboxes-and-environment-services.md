@@ -5,10 +5,10 @@ title: "RL 后训练基础设施（08）：Agentic rollout——多轮、工具�
 subtitle: "Agentic Rollout: Multi-Turn Trajectories, Tools, Sandboxes and Environment Services"
 tags: [RL, verl, Agent, vLLM, Kubernetes, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 verl v0.9.0（2026-08-14）、vLLM v0.27.1（2026-08-11）发布于本文日期之后。
+> **更新 @2026-12-29**：源码与配置换成 verl v0.10.0、vLLM v0.35.0。与旧版本差别最大的两处：多轮 token 拼接只剩 Continuous Token 一条路径（v0.9.0 里默认关闭），启动时还会对照 chat template 检查一遍；无状态的工具可以直接写成一个 Python 函数，不必继承 `BaseTool`。
 
 前七篇的 rollout 是一件事：推理引擎批量生成。Agent 训练里它变成了一个分布式系统：模型生成一段，解析出工具调用，某个容器里跑一次测试（几十秒），结果追加进上下文，再生成——重复二十轮；同一时刻几千条这样的轨迹在跑，每条占着一个有状态的沙箱；reward 不是一个规则函数，是"测试通过了几个"。500 个代码任务 × $$G = 8$$ × 20 轮是 **8 万次容器执行**，每次 30 秒就是 **670 个 CPU·小时**——与模型侧这一步的十几个 GPU·小时按价格算是同一量级；要在 30 分钟内跑完，需要 **1300 到 1800 个并发沙箱**，取决于沙箱能否在两轮之间释放。
 
@@ -29,7 +29,7 @@ GPU 这一侧在这 30 分钟里，decode 大约 500 秒，其余时间在等环
 
 > **500 个代码任务 × $$G = 8$$ × 20 轮，每轮跑一次几十秒的测试。一步 rollout 要多少次容器执行、多少 CPU·小时、并发多少个沙箱才能在 30 分钟内完成？[^q0] GPU 这一侧在这 30 分钟里做了什么？[^q1]**
 
-版本：verl v0.9.0（`verl/experimental/agent_loop/`、`verl/trainer/ppo/v1/agent_loop_tq.py`、`docs/advance/agent_loop.rst`、`reward_loop.rst`、uni-agent）、vLLM v0.27.1 的前缀缓存与 OpenAI 兼容接口。算法侧（Agent RL 的 mask、奖励、轨迹级优势）在[《后训练》的《Agent RL》](/agentic-rl-tool-use-environments-and-trajectories.html)，本篇只用它的结论：轨迹是样本，环境 token 不进 loss。
+版本：verl v0.10.0（`verl/experimental/agent_loop/`、`verl/trainer/ppo/v1/agent_loop_tq.py`、`docs/advance/agent_loop.rst`、`reward_loop.rst`、uni-agent）、vLLM v0.35.0 的前缀缓存与 OpenAI 兼容接口。算法侧（Agent RL 的 mask、奖励、轨迹级优势）在[《后训练》的《Agent RL》](/agentic-rl-tool-use-environments-and-trajectories.html)，本篇只用它的结论：轨迹是样本，环境 token 不进 loss。
 
 ## 一、总览
 
@@ -207,7 +207,7 @@ reward 在轨迹结束后算：最后一次测试通过的比例 / 是否全部�
 **环境返回的是文本，模型消费的是 token**，这一点不显眼但反复出问题。把工具输出用 chat template 包装成一条 `tool` 消息、再 tokenize 追加进上下文，与"模型在生成时看到的 token 序列"必须一致，否则 $$\log \pi_{old}$$ 对不上位置——训练时的 token 序列与采样时的不是同一个序列。三个具体的坑：
 
 - **重新 tokenize 不幂等**：把已生成的 token 解码成文本、拼上工具输出、再整体 tokenize，边界处的 token 可能合并或拆分（`"...}\n"` 与 `"<|im_end|>"` 之间），得到与原来不同的 id 序列。正确做法是**只 tokenize 新增部分、直接拼接 id**，绝不整体重编。
-- **chat template 的轮边界**：Qwen、GLM、MiniMax 各家的模板在 assistant 输出与 tool 消息之间插入的特殊 token 不同，模型生成到 `<|im_end|>` 就停，模板在它后面的换行不会被生成，增量拼接时要补回（verl 默认路径里的 `turn_separator`）；模板写错一个换行，训练分布就带上一个系统偏移。verl 0.9 的 **Continuous Token** 机制（`continuous_token_wiring`）就是把这层做成可复用的 builder，按模型家族处理边界，默认关闭、需要显式打开。
+- **chat template 的轮边界**：Qwen、GLM、MiniMax 各家的模板在 assistant 输出与 tool 消息之间插入的特殊 token 不同，模型生成到 `<|im_end|>` 就停，模板在它后面的换行不会被生成，增量拼接时要补回；模板写错一个换行，训练分布就带上一个系统偏移。verl 的 **Continuous Token** 就是把这层做成可复用的 builder，内置的 agent loop 只走这条路径：`create_continuous_token_builder` 按 `config.json` 的 `model_type` 选 builder（Qwen 的 `QwenContinuousTokenBuilder` 看到序列停在 `<|im_end|>` 就补一个换行），认不出的 `model_type` 退回通用 builder，不补任何边界 token。退错了训练不会报错，所以每个 worker 在第一次 rollout 之前先用几段固定对话对照 chat template 检查一遍，轮边界对不上就抛错（`rollout.multi_turn.tokenization_sanity_check_mode`，默认 `strict`）。
 - **思考内容的处理**：推理模型的 `<think>` 段在多轮里是保留在上下文还是丢弃（Qwen3 的模板默认只保留最后一轮的思考），决定了上下文长度与训练时看到的序列——要与采样时一致。
 
 这些问题在单轮 RL 里不存在（一次生成、无需拼接），在 Agent RL 里是[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)"训推不一致"的另一个来源：不是数值上的不一致，是**序列本身不一致**。
@@ -245,10 +245,10 @@ Table: 改善 KV 驻留的四个方向与代价
 
 ### 3. 粘性路由
 
-前缀缓存只在**同一个推理实例**上有效——KV 在那张卡的显存里。所以一条轨迹的所有轮次必须路由到同一个实例：verl 的 `LLMServerClient` 第一轮选最空的实例、之后各轮**粘到**同一个实例（sticky session）。三个后果：
+前缀缓存只在**同一个推理实例**上有效——KV 在那张卡的显存里。所以一条轨迹的所有轮次必须路由到同一个实例：verl 的 `LLMServerClient` 第一轮选最空的实例、之后各轮**粘到**同一个实例（sticky session）。实例内部用了 data parallel 时，每个 DP rank 各有一份 KV，同一条轨迹还要固定在同一个 rank 上——verl v0.10.0 的发布说明给的数字是 SWE-bench Pro 上前缀缓存命中率从 0.81 升到 0.86、长会话快 10–15%。粘性有三个后果：
 
 - 负载不均：实例的负载由"落在它上面的轨迹在哪一阶段"决定，等环境的轨迹不占算力但占 KV；实例间的并发差异可达几倍。
-- 与部分 rollout 的冲突：权重同步时 abort 后重提，若路由到别的实例，前缀缓存全丢；verl 的动态调度里 `dynamic_schedule_enable_rebalance` 会清掉粘性缓存、让重提的请求重新分配——那是主动放弃缓存换负载均衡。
+- 与部分 rollout 的冲突：权重同步时 abort 后重提，若路由到别的实例，前缀缓存全丢；verl 的 `separate_async` 打开 `hybrid_rollout.enable_switch` 后，训练卡上的实例加入生成时会清掉粘性表（`clear_sticky_cache`）、让后面的请求重新分配——那是主动放弃缓存换负载均衡。
 - 实例故障：一个实例挂了，它上面几百条轨迹的缓存全丢，重提到别处全部重 prefill——异构弹性 rollout（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)里 NIXL 那条路）的代价之一。
 
 ### 4. 低并发的 decode
@@ -328,13 +328,13 @@ agent loop 需要环境，训练器需要 reward，推理引擎需要都不知�
 
 ### 2. 黑盒 agent 与网关
 
-verl v0.9 的 **uni-agent** 是这样做的：
+verl 的子项目 **uni-agent** 是这样做的：
 
 1. 一个网关（Uni-Agent Gateway）站在推理引擎前面，对外是 OpenAI / Anthropic 兼容的 endpoint；
 2. Claude Code、mini-SWE-agent 或任何说这两种协议的 harness 直接把它当模型用，不用为 RL 改一行；
 3. 网关记录每个会话里每次请求的 token 序列、采样的 logprob、版本号，会话结束后拼成一条训练轨迹进样本缓冲。
 
-release note 的数字是 **1000+ 个并发有状态会话**。
+verl v0.9.0 发布说明给的数字是 **1000+ 个并发有状态会话**。
 
 它解决的是"训练用的 agent 与部署用的 agent 是同一个"——训练时的 prompt 组织、工具定义、重试逻辑与线上一致，训练分布不漂移。代价在网关：
 
@@ -342,7 +342,7 @@ release note 的数字是 **1000+ 个并发有状态会话**。
 - reward 在 harness 之外算（测试结果），要与会话对上；
 - harness 的行为（重试、并行工具调用、子 agent）让"一条轨迹"的定义变模糊——子 agent 的调用是同一条轨迹的分支还是另一条样本？
 
-slime 的 `slime/agent` 模块、AReaL 的 `RolloutWorkflow`（`arun_episode`）是同一方向的不同形态：前者把 agent 逻辑作为 rollout 函数插进 Data Buffer 通路，后者把它作为工作流类。三者共同的结论是：**agent 逻辑不属于训练框架**，框架只提供"给一条轨迹"的接口。
+slime 的 `slime/agent` 模块、AReaL 的 `RolloutWorkflow`（`arun_episode`）是同一方向的不同形态：前者把 agent 逻辑作为 rollout 函数（`--custom-generate-function-path`）插进 Data Buffer 通路，自带 OpenAI / Anthropic 两种协议的适配器和一个最小的 `Sandbox` 接口（执行命令、读写文件）；后者把它作为工作流类。三者共同的结论是：**agent 逻辑不属于训练框架**，框架只提供"给一条轨迹"的接口。
 
 ### 3. 三种 reward，一条通路
 
@@ -354,7 +354,7 @@ slime 的 `slime/agent` 模块、AReaL 的 `RolloutWorkflow`（`arun_episode`）
 
 Table: 三种 reward，一条通路
 
-verl 的 **Reward Loop**（`RewardLoopManager` + 若干 `RewardWorker`）把三种做成同一个接口：轨迹完成 → 分块发给 reward worker 并行算 → 结果写回样本。生成式 RM 的推理实例由 `reward.reward_model.enable_resource_pool` 决定是独立池还是共置——`separate_async` 模式**要求独立池**，因为 standalone rollout 实例从不暂停、没有空闲显存给 RM 用（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)提到的 `PPOTrainerSeparateAsync.__init__` 里的断言）。
+verl 的 **Reward Loop**（`RewardLoopManager` + 若干 `RewardLoopWorker`）把三种做成同一个接口：轨迹完成 → 分块发给 reward worker 并行算 → 结果写回样本。生成式 RM 的推理实例由 `reward.reward_model.enable_resource_pool` 决定是独立池还是共置——`separate_async` 模式**要求独立池**，因为 standalone rollout 实例从不暂停、没有空闲显存给 RM 用（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)提到的 `PPOTrainerSeparateAsync.__init__` 里的断言）。
 
 生成式 RM 是第四个 GPU 负载：它也是 decode（评判要生成理由）或 prefill（打分只要一次前向），也有自己的权重（可能是另一个模型，不需要同步；也可能就是策略自己——self-reward，那就要同步）。规模上它常与 rollout 同量级（每条轨迹评一次、输入是整条轨迹 40K token），在 GPU 配比里要单独算一列。
 
@@ -455,16 +455,17 @@ $$\frac{\text{rollout 卡数}}{\text{训练卡数}} = \frac{T_{gen+prefill}}{T_{
 | AgentLoopBase / run() | verl/experimental/agent_loop/agent_loop.py | 用户实现；返回 AgentLoopOutput(prompt_ids, response_ids, response_mask, …) |
 | 内置 loop | single_turn_agent_loop.py · tool_agent_loop.py | 单轮；多轮工具调用（tool_parser 解析 `<tool_call>`） |
 | AgentLoopManager / Worker | agent_loop.py；v1：trainer/ppo/v1/agent_loop_tq.py | manager 切 batch、worker 起协程；v1 版把输出直接写 TransferQueue |
-| LLMServerClient | workers/rollout/llm_server.py | 首轮最空实例、之后粘性；FullyAsyncLLMServerClient 带重试（abort 后重提） |
-| AsyncLLMServer | vllm_rollout/vllm_async_server.py · sglang_rollout/ | chat_completion（OpenAI）与 generate（token in/out）两个接口 |
-| Continuous Token | utils/tokenizer/continuous_token_wiring.py | 轮边界的 token 连续性 builder，按模型家族；默认关 |
-| RewardLoopManager / Worker | workers/reward_manager/ · docs/advance/reward_loop.rst | 规则 / 沙箱 / 生成式 RM 同一接口<br/>num_workers 并行<br/>RM 独立池或共置 |
+| LLMServerClient | workers/rollout/llm_server.py · router.py | 首轮最空实例、之后粘性（router.py 的 GlobalRequestLoadBalancer）；FullyAsyncLLMServerClient 带重试（abort 后重提） |
+| vLLMHttpServer / SGLangHttpServer | vllm_rollout/vllm_async_server.py · sglang_rollout/async_sglang_server.py | generate（token in/out，Ray 调用）与引擎自带的 OpenAI 兼容 HTTP 接口 |
+| Continuous Token | utils/tokenizer/continuous_token_wiring.py | 轮边界的 token 连续性 builder，按模型家族选；内置 loop 唯一的拼接路径 |
+| RewardLoopManager / RewardLoopWorker | experimental/reward_loop/ · docs/advance/reward_loop.rst | 规则 / 沙箱 / 生成式 RM 同一接口<br/>num_workers 并行<br/>RM 独立池或共置 |
 | uni-agent | 独立仓库 verl-project/uni-agent | 网关 + 会话记录 + 轨迹重建；1000+ 并发会话 |
-| 工具定义 | rollout.multi_turn.tool_config_path | OpenAI function schema；工具实现继承 BaseTool（create / execute / calc_reward / release） |
+| 工具定义（有状态） | rollout.multi_turn.tool_config_path | YAML 里写 OpenAI function schema；工具实现继承 BaseTool（create / execute / calc_reward / release） |
+| 工具定义（无状态） | rollout.multi_turn.function_tool_path | 一个 Python 文件，函数加 `@function_tool`，schema 从类型注解和 docstring 推出；没有 create / release |
 
 Table: Agent rollout 各组件在 verl 源码中的落点
 
-`BaseTool` 的四个方法：`create`（建实例，接口注释写的是「为一条轨迹」）、`execute`（一次调用）、`calc_reward`（工具侧的 reward，如测试通过数）、`release`（回收实例）。v0.9.0 内置的 `ToolAgentLoop` 在每次工具调用里依次调 `create` → `execute` → `release`，实例只活一次调用，也不调 `calc_reward`（`execute` 返回的单步 reward 记进 `tool_rewards`）。所以要跨轮保留沙箱，工具实现得自己按轨迹找回同一个沙箱（`execute` 拿得到整个 `agent_data`，会话数据可以放进它的 `extra_fields`），或者自己写一个 agent loop。
+`BaseTool` 的四个方法：`create`（建实例，接口注释写的是「为一条轨迹」）、`execute`（一次调用）、`calc_reward`（工具侧的 reward，如测试通过数）、`release`（回收实例）。内置的 `ToolAgentLoop` 在每次工具调用里依次调 `create` → `execute` → `release`，实例只活一次调用，也不调 `calc_reward`（`execute` 返回的单步 reward 记进 `tool_rewards`）。所以要跨轮保留沙箱，工具实现得自己按轨迹找回同一个沙箱（`execute` 拿得到整个 `agent_data`，会话数据可以放进它的 `extra_fields`），或者自己写一个 agent loop。两个默认值在代码任务里通常要改：工具输出超过 `max_tool_response_length`（默认 256 个字符）会被截断，一轮里最多执行 `max_parallel_calls`（默认 1）个调用。
 
 ### 2. 一条轨迹在 v1 里的路
 
@@ -476,11 +477,11 @@ flowchart TB
         direction TB
         G["轮 i：llm_client.generate(prompt_ids)"]
         P["tool_parser 解析"]
-        A["追加 token：tool 消息单独编码后拼接（默认），或 continuous token builder"]
+        A["追加 token：continuous token builder 只编码新增的 tool 消息，补上轮边界后拼接"]
         R["<b>结束：AgentLoopOutput</b><br/>• 逐 token 的 response_mask、logprob<br/>• extra_fields：min / max_global_steps、tool_rewards<br/>• reward loop 打分"]
         Q["写 TransferQueue：key {uid}_{session}_{index}，tag status=success"]
     end
-    S["GPU 侧推理实例：AsyncLLMServer → vLLM engine（前缀缓存命中与否）"]
+    S["GPU 侧推理实例：vLLMHttpServer → vLLM engine（前缀缓存命中与否）"]
     X["沙箱 / 工具服务（CPU 集群）：tool.execute 经 HTTP 调用"]
     G -->|粘性| S
     S --> P
@@ -529,7 +530,7 @@ VLM（vision-language model，视觉语言模型） 的 Agent（GUI 操作、网
 
 《verl 源码导读》——从一个 GRPO 配置追到每个 worker。
 
-**实践建议**：不需要 SWE-bench 规模。用 verl 的 `tool_agent_loop` 接一个最小的沙箱工具（一个容器池 + 一个 `execute` 跑 `python -c`），在 8 卡上用小模型跑几十步的多轮 RL；记三条曲线：每步的环境时间分布（各轨迹的墙钟直方图）、推理引擎的前缀缓存命中率（vLLM 日志里周期打印的 prefix cache hit rate，或 Prometheus 的 `vllm:prefix_cache_hits` / `vllm:prefix_cache_queries`）、GPU 的空闲比例（`rollouter/idle_ratio` 或 nvidia-smi 的采样）。然后把在飞轨迹数翻倍，看命中率掉多少、prefill 时间涨多少——那就是本篇第三章第 2 节的账在你的配置下的样子。
+**实践建议**：不需要 SWE-bench 规模。用 verl 的 `tool_agent_loop` 接一个最小的沙箱工具（一个容器池 + 一个 `execute` 跑 `python -c`），在 8 卡上用小模型跑几十步的多轮 RL；记三条曲线：每步的环境时间分布（各轨迹的墙钟直方图）、推理引擎的前缀缓存命中率（先把 `rollout.disable_log_stats` 设成 `False`，再看 vLLM 日志里周期打印的 prefix cache hit rate，或 Prometheus 的 `vllm:prefix_cache_hits` / `vllm:prefix_cache_queries`）、GPU 的空闲比例（nvidia-smi 的采样）。然后把在飞轨迹数翻倍，看命中率掉多少、prefill 时间涨多少——那就是本篇第三章第 2 节的账在你的配置下的样子。
 
 ## 十、自测
 

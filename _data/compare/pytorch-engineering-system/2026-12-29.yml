@@ -1,0 +1,91 @@
+# 改前 / 改后 for /versions/pytorch-engineering-system/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：章节按两类读者收紧"
+    old: main-old.webp
+    new: main-new.webp
+    what: "七关的顺序不变。主线图和各关说明合并成一处，开头写明写给两类人：维护扩展的人、负责升级 PyTorch 的人。"
+    why: "原文先画一张流程图，又用一张表把七关再列一遍，还有不少只对给 PyTorch 提代码的人有用的操作细节。"
+  - title: "OpInfo：画出每个格子生成几个测试"
+    old: opinfo-old.webp
+    new: opinfo-new.webp
+    what: "拿 add、gelu、softmax 三个算子与三个真实模板交叉，写出每格的 dtype，合计 18 个测试。"
+    why: "原文说「做笛卡尔积」，看不出一个算子到底展开成哪几个测试、哪些格子不展开。"
+  - title: "非连续输入怎样抓住忽略 stride 的实现：新增"
+    new: noncontig-new.webp
+    what: "用 [1, 2, 3] 画出换成非连续内存之后，错的实现读到什么、算出什么。"
+    why: "原文只有一句「内存布局不同」，这是自定义算子最常见的错误之一。"
+  - title: "gradcheck 代入 f(x) = x²"
+    old: gradcheck-old.webp
+    new: gradcheck-new.webp
+    what: "保留原理图，后面接实际跑出来的数：写对得 6，漏乘 2 得 3，改用 float32 得 5.72 并误报。"
+    why: "原文只有两个 Jacobian 的公式，没有数值可以跟。"
+  - title: "性能阈值从噪声推出来"
+    old: noise-old.webp
+    new: noise-new.webp
+    what: "假设噪声是 ±3%，画出慢 2% 和慢 20% 的测量范围，推出阈值不能低于 1.06。"
+    why: "原文说阈值不能太严也不能太松，没有说怎样定。"
+  - title: "改 Schema 之后谁能加载谁"
+    old: schema-old.webp
+    new: schema-new.webp
+    what: "先用一张六格图讲清 BC 和 FC，再用 PyTorch 自己的检查方法逐条判断六种改法。"
+    why: "改正错误：原文说末尾加带默认值的参数不满足 FC。实际上没用到新参数的模型，旧版本仍能加载。"
+  - title: "稳定 ABI：从一段话变成一节"
+    old: abi-old.webp
+    new: abi-new.webp
+    what: "对比两种写法的 .so 各引用哪些符号，给出 scale_shift 的稳定 ABI 版本，说明什么时候值得改。"
+    why: "原文只说有这样一套接口，没有说明它为什么能跨版本。"
+  - title: "目标版本决定能在哪些版本上加载：新增"
+    new: target-new.webp
+    what: "两种写法、三个编译版本，对四个 PyTorch 版本列出能否加载。"
+    why: "维护扩展的人最关心的就是要编几份。"
+  - title: "升级八步合成一张表"
+    old: upgrade-old.webp
+    new: upgrade-new.webp
+    what: "每一步写明做什么、怎样算通过、常见的失败，去掉流程图。"
+    why: "八步是一条直线，流程图没有多给信息，查的时候还要图文来回对照。"
+  - title: "兼容矩阵代入一次升级"
+    old: matrix-old.webp
+    new: matrix-new.webp
+    what: "保留约束图，加上从 2.14 升到 2.16 的两列版本和操作顺序。"
+    why: "驱动不够新时要先升驱动，光看约束方向想不到这个顺序。"
+  - title: "myops 的测试改成 OpInfo，并故意改坏来检验"
+    old: tests-old.webp
+    new: tests-new.webp
+    what: "测试改成一条 OpInfo 加四个模板，文件名和《扩展 PyTorch（上）》一致；再把实现改坏两处，列出哪些测试失败。"
+    why: "原文的实践章没有用到前面讲的 OpInfo，也没有说明这些测试能抓住什么。"
+removed:
+  - item: "「一次改动的七个关卡」表"
+    status: 合并
+    to: "一、主线图与说明"
+    why: "与主线图、章节安排表重复。"
+  - item: "源码仓库的目录树"
+    status: 删了
+    why: "总纲已经有源码目录的地图。"
+  - item: "test/ 目录导读"
+    status: 删了
+    why: "只对给 PyTorch 提代码的人有用。"
+  - item: "从源码构建的完整命令、lintrunner"
+    status: 删了
+    why: "维护扩展和升级 PyTorch 都用不到；什么时候需要自己编，留在一个提示块里。"
+  - item: "调试到 C++"
+    status: 合并
+    to: "二、提示块「扩展报错时怎样看到 C++ 那一侧」"
+    why: "是旁支，留下三个常用的办法。"
+  - item: "治理"
+    status: 删了
+    why: "不影响扩展作者和升级者要做的事。"
+  - item: "gradcheck 比较的两个 Jacobian（表）"
+    status: 合并
+    to: "三、第 4 节的原理图"
+    why: "图里已经有两个公式。"
+  - item: "四个 Java 经验参照：发布节奏、选择测试、设计提案、弃用即错误"
+    status: 删了
+    why: "对理解正文没有帮助。"
+  - item: "Java 经验参照：构建定义与代码生成"
+    status: 合并
+    to: "二、提示块「Java 经验参照：增量编译」"
+    why: "讲的是同一件事的两半。"
+  - item: "升级 playbook 流程图"
+    status: 合并
+    to: "八、第 3 节的八步表"
+    why: "内容相同。"

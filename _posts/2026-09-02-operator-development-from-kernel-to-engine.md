@@ -5,10 +5,10 @@ subtitle: "Operator Development: From One Kernel to an Operator Inside Training 
 date: 2026-09-02
 tags: [Operator, Kernel, PyTorch, vLLM, Quantization, Attention, MoE, AI, AI-Infra]
 catalog: true
-updated: 2026-12-20
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-19**：本系列的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）刷新。vLLM IR（`vllm/ir/`）在 v0.35.0 里仍在使用，但上游已在 [PR #63371](https://github.com/vllm-project/vllm/pull/63371) 把它标为弃用，文档写明不要再往里加新算子；本系列只讲它的思想，不讲它的实现细节。
+> **更新 @2026-12-29**：本系列的源码引用基于 vLLM v0.35.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0 和 torchtitan v0.5.0（都晚于本文日期）。vLLM IR（`vllm/ir/`）在 v0.35.0 里仍在使用，但上游已在 [PR #63371](https://github.com/vllm-project/vllm/pull/63371) 把它标为弃用，文档写明不要再往里加新算子；本系列只讲它的思想，不讲它的实现细节。
 
 ## 内容简介
 
@@ -110,7 +110,7 @@ vLLM v0.35.0 和 PyTorch v2.14.0 里的各套选择机制，正好落在这三�
 | 优化器 | 不绑：PyTorch 的三种实现读写同一份状态；Megatron-LM 按装了哪些库探测 | 构造优化器时传参；Megatron-LM 在导入时按装了哪些库定 | `torch.optim.AdamW` 的 for-loop、foreach、fused 三种实现<br/>Megatron-LM 在 Transformer Engine、Apex、PyTorch 之间回退 | [《融合优化器》](/fused-optimizer-operators.html) |
 | FP8 训练的线性层 | delayed scaling：跨步的 amax 历史与 scale<br/>current、按块、MXFP8：不绑跨步状态 | 进 `autocast` 时按传入的 recipe 定；delayed 的状态第一次在 FP8 上下文里前向时创建，每步结束时更新 | Transformer Engine 的 `te.autocast(recipe=…)`，换 recipe 不用改模块；不传时 SM 10.x 上用 MXFP8，SM 12.0 及以上用 current，其余用 delayed<br/>Megatron-LM 的 `--fp8-recipe`（默认 `delayed`）经 `get_fp8_recipe` 变成 TE 的 recipe | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html) |
 
-表：各类算子绑什么、什么时候定、由哪套机制选实现（推理侧 vLLM v0.35.0，训练侧 PyTorch v2.14.0、Transformer Engine v2.18）
+表：各类算子绑什么、什么时候定、由哪套机制选实现（推理侧 vLLM v0.35.0，训练侧 PyTorch v2.14.0、Transformer Engine v2.22.0）
 
 **说明**：
 
@@ -491,7 +491,7 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 - 三种实现算同一个公式，差在循环体拆成几遍：for-loop 每个参数张量 9 次运算；foreach 每个（设备，类型）组 9 次算子调用，每个参数仍读写 80 字节；fused 2 次调用，每个参数读写 28 字节；
 - `_fused_adamw_` 是张量列表上的原地算子，schema 里 `Tensor(a!)[]` 标出会被写的列表；一次调用按 65536 个元素一块、每次启动最多 320 块（CUDA 13 构建时 2240 块）分批；
 - 默认不是 fused：`fused`、`foreach` 都不指定时，参数在 CUDA 上用 foreach，在 CPU 上用 for-loop；
-- 框架怎样选：torchtitan 的配置项默认 `"fused"`，另有把 $$m$$、$$v$$ 存成 bf16 的 `"fused_opt_states_bf16"`；Megatron-LM 按导入是否成功在 Transformer Engine、Apex、PyTorch 之间回退，退到 PyTorch 时走的是 foreach；
+- 框架怎样选：torchtitan 的配置默认 `fused=True`，另有 `moment_dtype="bfloat16"` 把 $$m$$、$$v$$ 存成 bf16；Megatron-LM 按导入是否成功在 Transformer Engine、Apex、PyTorch 之间回退，退到 PyTorch 时走的是 foreach；
 - 自己写一个融合优化器交四样：kernel、标好 `!` 的张量列表 schema、把状态放在 `self.state[p]` 里的 `Optimizer` 子类、和单张量循环版逐步比对的测试；
 - 约束与验收：优化器状态不受重计算和多卡归约牵扯，跟着参数切分；录进 CUDA Graph 时步数必须在 GPU 上、参数组要设 `capturable`；状态丢了不报错，验收必须有「存、读、再走一步」的对照。
 
@@ -511,7 +511,7 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 - 为什么要 scale；delayed scaling 用前面若干步见过的 amax 定这一步的 scale，三步的历史定第四步的手算；
 - 带 amax 历史的假 FP8 线性层：前向与状态更新，状态存成 buffer 和经 `get_extra_state` 进 `state_dict` 两种存法；
-- Transformer Engine 的 delayed scaling：每个 `Linear` 前向 `scale` [3]、`amax_history` [L, 3]，反向 [2]、[L, 2]，经 `get_extra_state` pickle 成 `uint8` 张量进 checkpoint；TE v2.18 默认拒绝加载这份 pickle，要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`；
+- Transformer Engine 的 delayed scaling：每个 `Linear` 前向 `scale` [3]、`amax_history` [L, 3]，反向 [2]、[L, 2]，经 `get_extra_state` pickle 成 `uint8` 张量进 checkpoint；TE v2.22.0 默认拒绝加载这份 pickle，要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`；
 - 跨步状态带来的三条约束：重计算时第二遍前向要换回第一遍之前的状态；多卡时默认把 amax 在组内取最大；CUDA Graph 下状态地址不变、更新放在回放之外；推理侧的 scale 加载时定死，三条都不存在；
 - 不带跨步状态的三种 recipe：`Float8CurrentScaling` 整个张量一个 FP32 scale；`Float8BlockScaling` 默认激活和梯度 1×128、权重 128×128；`MXFP8BlockScaling` 每 32 个一块，scale 是 E8M0；
 - 粒度的作用：E4M3 每个 2 的幂区间只有 8 个值，scale 取 2 的幂时只改指数不改尾数；比最大的一行小 $$10^5$$ 倍的那一行，整个张量一个 scale 时有 44% 的元素被舍成 0，按块时误差不变；一个尖峰大到 40000 时，整个张量一个 scale 会把没有尖峰的行拖进次正规数区，按块时这些行不受影响；行内有一列通道异常值时，块越短被拖累的数越少，这是 MXFP8 把块缩到 32 的理由；反向梯度上 delayed 与 current 默认用 E5M2，误差约是按块与 MXFP8 用的 E4M3 的两倍；1×128、1×32 的块要从高精度输入量化行、列两份；
@@ -621,8 +621,8 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 - vLLM：v0.35.0，它依赖 PyTorch 2.14.0、FlashInfer 0.7.6.post1，CUDA 依赖里钉了 Humming 的 `humming-kernels` 0.1.20（[《低比特线性层》](/low-bit-linear-layer-operators.html)用到）；
 - vLLM 里拷入或改写的第三方 kernel：GDN 的来自 flash-linear-attention（文件头写明），Mamba2 的改写自 state-spaces/mamba v2.2.4（[《线性注意力与 SSM：带定长递推状态的算子》](/linear-attention-and-ssm-operators.html)用到）；
 - PyTorch：v2.14.0（Dispatcher、`derivatives.yaml`、`torch.optim`、`torch.utils.checkpoint`、对称内存上的通信与 GEMM 重叠算子）；
-- 训练侧：Megatron-LM core_v0.18.0、Transformer Engine v2.18（[《带反向的算子》](/operators-with-backward.html)、[《融合优化器》](/fused-optimizer-operators.html)、[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html)，以及[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)里训练侧的重叠），torchtitan v0.3.0（《带反向的算子》《融合优化器》用到）；
-- SGLang、FlashInfer、Megatron-Bridge：只作对照（SGLang 的 `BaseFusedOp` 对着 v0.5.18，MoE 的分段和 LoRA 的 `csgmv` 对着 v0.5.19；LoRA 用到的 FlashInfer `SegmentGEMMWrapper` 对着 v0.6.18，训练侧 LoRA 对着 Megatron-Bridge v0.7.1），版本在该处写明；
+- 训练侧：Megatron-LM core_v0.21.0、Transformer Engine v2.22.0（[《带反向的算子》](/operators-with-backward.html)、[《融合优化器》](/fused-optimizer-operators.html)、[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html)，以及[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)里训练侧的重叠），torchtitan v0.5.0（《带反向的算子》《融合优化器》用到）；
+- SGLang、FlashInfer、Megatron-Bridge：只作对照（SGLang v1.0.0、FlashInfer v0.7.6.post1、Megatron-Bridge v0.8.0），版本在该处写明；
 - Triton：3.8.0（[《低比特线性层》](/low-bit-linear-layer-operators.html)、[《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html)、[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)、[《线性注意力与 SSM：带定长递推状态的算子》](/linear-attention-and-ssm-operators.html)、[《带反向的算子》](/operators-with-backward.html)里自己写的最小 kernel）；
 - 练习代码：在 PyTorch 2.2.2（CPU）上写成；用到 `torch.library.custom_op` 的两个脚本需要 PyTorch 2.4 及以上。
 
@@ -696,7 +696,7 @@ vLLM IR 是 vLLM 在模型层和各家 kernel 之间加的一层函数式算子�
 [^q22]: 五种。前向能用原语拼出来、保存量和 kernel 数都可接受时，什么都不写，反向由每个原语的规则自动得到；算子要进 PyTorch 主仓库时，在 `derivatives.yaml` 里写一条规则；原语版多存了中间结果、或反向 kernel 太多、而编译器又解决不了时，写 `torch.autograd.Function`，自己决定存什么；前向是外部 kernel、并且要让编译器和导出工具把它当成一个有 schema 的算子时，用 `torch.library.custom_op` 加 `register_autograd`，它只接受函数式的算子；反向的几次读写值得合并时，把后两种的 `backward` 换成一个手写的融合 kernel。详见[《带反向的算子》的第六章](/operators-with-backward.html#六现有的几种写法)。
 [^q23]: 优化器的状态是每个参数张量一份 `exp_avg`、`exp_avg_sq`（形状、类型、设备都和参数相同）和一个标量 `step`，存在优化器对象的 `self.state[p]` 字典里，第一次 `step()` 时才创建；Llama 3 8B 用 float32 时占 64.2 GB。它经 `optimizer.state_dict()` 进 checkpoint，键是参数的序号，加载时按构造优化器时的参数顺序对回去。丢了不报错：$$m$$、$$v$$ 从 0 重新累积，步数从 1 开始，头一段更新量和不中断的训练不同。详见[《融合优化器》的第二章](/fused-optimizer-operators.html#二adamw-的一步算什么)和[第七章](/fused-optimizer-operators.html#七优化器的状态)。
 [^q24]: for-loop 对每个参数张量做 9 次运算，N 个张量 9N 次，每个参数读写 80 字节（float32）；foreach 每个（设备，类型）组 9 次 `torch._foreach_*` 算子调用，读写量不变，另有一份和全部参数一样大的临时张量；fused 每组 2 次调用（`_foreach_add_` 加步数，`_fused_adamw_` 做其余全部），每个参数读写 28 字节，配合 `GradScaler` 时 32 字节。`fused`、`foreach` 都不指定时不会选 fused：参数在 `cuda`、`xpu`、`mtia` 等设备上时用 foreach，否则（包括 CPU）用 for-loop。详见[《融合优化器》的第五章](/fused-optimizer-operators.html#五pytorch-里的三种实现)。
-[^q25]: delayed scaling 的状态是每个 TE 模块的 `scale` 和 `amax_history`（`Linear` 前向 [3] 与 [L, 3]，反向 [2] 与 [L, 2]，L 默认 1024），存在模块的 `fp8_meta` 字典里，同时被 `FP8GlobalStateManager` 的全局缓冲引用；第一次在 FP8 上下文里前向时才按配方创建，所以不能登记成 buffer。它经 `get_extra_state()` 连同配方一起 pickle 成一个 `uint8` 张量，以 `<模块路径>._extra_state` 为键进 `state_dict`；TE v2.18 加载时默认拒绝这份 pickle，要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`。丢了不报错：scale 回到 1，小于约 0.0156 的数会变粗，不到约 0.001 的变成 0，和不中断的训练不同。详见[《FP8 训练算子：缩放系数从哪来》的第三章](/fp8-training-operators.html#三用历史定-scaledelayed-scaling)和[第四章](/fp8-training-operators.html#四有记忆带来的麻烦)。
+[^q25]: delayed scaling 的状态是每个 TE 模块的 `scale` 和 `amax_history`（`Linear` 前向 [3] 与 [L, 3]，反向 [2] 与 [L, 2]，L 默认 1024），存在模块的 `fp8_meta` 字典里，同时被 `FP8GlobalStateManager` 的全局缓冲引用；第一次在 FP8 上下文里前向时才按配方创建，所以不能登记成 buffer。它经 `get_extra_state()` 连同配方一起 pickle 成一个 `uint8` 张量，以 `<模块路径>._extra_state` 为键进 `state_dict`；TE v2.22.0 加载时默认拒绝这份 pickle，要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`。丢了不报错：scale 回到 1，小于约 0.0156 的数会变粗，不到约 0.001 的变成 0，和不中断的训练不同。详见[《FP8 训练算子：缩放系数从哪来》的第三章](/fp8-training-operators.html#三用历史定-scaledelayed-scaling)和[第四章](/fp8-training-operators.html#四有记忆带来的麻烦)。
 [^q26]: `Float8CurrentScaling` 用这一步整个张量的 amax，scale = 448 / amax，FP32；`Float8BlockScaling` 用这一步每块的 amax，块是 1×128（默认用于激活和梯度）或 128×128（默认用于权重），FP32 的 scale 默认向下取到 2 的整数次幂；`MXFP8BlockScaling` 每 32 个一块，scale 以 E8M0（1 字节，只存指数）保存。三者的状态类里没有张量，于是重计算不用换回状态，`_extra_state` 是空张量，CUDA Graph 下没有要放在回放之外的更新，`torch.compile` 可以用；current 只在序列并行时对要 all-gather 的张量做一次 all-reduce，按块和 MXFP8 不需要同步 scale。代价是 current 每次量化多读一遍输入，1×128、1×32 的块在训练时要从高精度输入量化行、列两份。选择：SM 10.x 上用 MXFP8，SM 12.0 及以上用 current（两者都是 TE 在这类 GPU 上的默认）；SM 9.0、CUDA ≥ 12.9 且张量里有量级差很多的部分时用按块；激活有尖峰或要 `torch.compile` 时不选 delayed。详见[《FP8 训练算子：缩放系数从哪来》的第五章](/fp8-training-operators.html#五用这一步定-scale)和[第九章](/fp8-training-operators.html#九te-的实现与怎样选)。
 [^q27]: 不开编译时依次经过六站：模型层的 `RMSNorm`（一个 `CustomOp`，构造时在 CUDA 上选定 `forward_cuda`）；`forward_cuda` 里的批不变检查，不开就调 `forward_native`；IR 算子 `ir.ops.rms_norm`；按优先级表 `["vllm_c", "native"]` 从前往后问，选出 `vllm_c`；`vllm_c` 分配输出、调用 `torch.ops._C.rms_norm`，这里才第一次经过 PyTorch 的 Dispatcher，按 CUDA 键查到注册的函数；最后启动 `csrc/layernorm_kernels.cu` 里的 CUDA kernel。开编译（默认）时，`CustomOp` 被关掉，IR 算子被记成图节点，`VllmIRLoweringPass` 查同一张优先级表选中 `native`，把节点替换成一串 PyTorch 原语，由 Inductor 融合生成 Triton kernel。详见[《算子的运行与排障》的第二章](/operator-runtime-and-troubleshooting.html#二一次调用经过哪几站)。
 [^q28]: 起不来先按启动报错的类型定位。在运行的，先确认出问题的算子实际跑的是哪个实现：带 `VLLM_LOGGING_LEVEL=DEBUG` 看各类算子选中了谁的日志，构造时选的读层对象上的属性，每步才选的对照判断条件，最后用 profiler 核对实际启动的 kernel。之后固定输入和优先级，先单关 CUDA Graph，再与 eager 对照，把问题分到捕获回放、编译路径或 kernel 本身。详见[《算子的运行与排障》的第九章](/operator-runtime-and-troubleshooting.html#九按症状查)。

@@ -19,7 +19,7 @@ updated: 2026-12-30
 
 > **一个样本号经过哪几步变成 GPU 上的一行 token？[^q0] 任务中断后，怎样保证接着的那一批一个不多、一个不少？换了卡数呢？[^q1] 数据什么时候会拖慢训练，先查哪里？[^q2]**
 
-语料怎么清洗、去重、定混合比例，见[《预训练数据管线》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)；PyTorch 的 `DataLoader` 本身见[《训练系统：优化器、DataLoader 与 checkpoint》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)。本篇从 tokenize 之后讲起，以 Megatron 为主，它的这条链最完整；torchtitan 的不同做法在对应的小节里对照。
+语料怎么清洗、去重、定混合比例，见[《预训练数据管线》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)；PyTorch 的 `DataLoader` 本身见[《训练系统（上）——DataLoader：一个 batch 是怎么造出来的》](/pytorch-training-system-dataloader-how-a-batch-is-made.html)。本篇从 tokenize 之后讲起，以 Megatron 为主，它的这条链最完整；torchtitan 的不同做法在对应的小节里对照。
 
 ## 一、总览
 

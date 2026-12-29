@@ -6,7 +6,7 @@ subtitle: "Stateless Small Operators: RMSNorm, Activations and RoPE, from Formul
 date: 2026-09-04 08:00:00 +0800
 tags: [Operator, Kernel, PyTorch, vLLM, Architecture, AI-Infra]
 catalog: true
-updated: 2026-12-19
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。vLLM IR 在 v0.35.0 里仍在使用，但上游已标为弃用，本文只讲它的思想。
@@ -974,7 +974,7 @@ flowchart LR
 - **按身份选，不按策略选**：键描述的是「这是什么张量」，不描述「这次用哪个 kernel 更快」。同一个 CUDA 张量，一个算子在 CUDA 键上只有一个实现；
 - **后注册的覆盖先注册的**：一个键上只能挂一个实现，没有「排第几」。
 
-键的优先级顺序、功能键怎样把调用转给下一个键、别名键展开到哪些列，在[《PyTorch 深度实践（06）：Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)的[「按优先级选 Key，查表」](/pytorch-dispatcher-and-operator-system.html#3-按优先级选-key查表)、[「功能 Key 与再次分发」](/pytorch-dispatcher-and-operator-system.html#4-功能-key-与再次分发)和[「别名 Key 怎样展开成格子」](/pytorch-dispatcher-and-operator-system.html#5-别名-key-怎样展开成格子)三节。
+键的优先级顺序、功能键怎样把调用转给下一个键、别名键展开到哪些列，在[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)的[「按优先级选 Key，查表」](/pytorch-dispatcher-and-operator-system.html#3-按优先级选-key查表)、[「功能 Key 与再次分发」](/pytorch-dispatcher-and-operator-system.html#4-功能-key-与再次分发)和[「别名 Key 怎样展开成格子」](/pytorch-dispatcher-and-operator-system.html#5-别名-key-怎样展开成格子)三节。
 
 ### 4. 把 kernel 挂到 CUDA 键上
 
@@ -1033,7 +1033,7 @@ C++ 函数本身在 `csrc/layernorm_kernels.cu`，参数和 schema 一一对应�
 >
 > 表：同一块内存上三种视图的步长
 >
-> `rms_norm` 的 kernel 按行读，要求每行内部紧挨着（最后一维步长为 1），行与行之间的距离从 `input.stride(-2)` 取，所以第二种可以直接算，第三种要先复制成连续的。详见[《PyTorch 深度实践（02）：Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html#1-什么是-stride)和同篇[「什么是 contiguous」](/pytorch-tensor-and-memory-layout.html#1-什么是-contiguous)一节。
+> `rms_norm` 的 kernel 按行读，要求每行内部紧挨着（最后一维步长为 1），行与行之间的距离从 `input.stride(-2)` 取，所以第二种可以直接算，第三种要先复制成连续的。详见[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html#1-什么是-stride)和同篇[「什么是 contiguous」](/pytorch-tensor-and-memory-layout.html#3-什么是-contiguous)一节。
 
 ### 5. Fake 实现：编译时只推形状
 
@@ -1047,7 +1047,7 @@ C++ 函数本身在 `csrc/layernorm_kernels.cu`，参数和 schema 一一对应�
 
 表：真张量与 FakeTensor 遇到同一个算子时的区别（[4, 4096] bf16 的 x）
 
-FakeTensor 的形状还可以是**符号**：把某一维标成动态时，这一维记成一个符号。vLLM 编译模型时调的是 `torch.compile(..., dynamic=False)`，只把 token 数这一维用 `mark_dynamic` / `mark_unbacked` 单独标出来（`vllm/compilation/decorators.py`）：token 数记成符号 `s0`，`x` 的形状是 `[s0, 4096]`，同一份编译结果对 4 行、8 行、256 行都能用，不必每个 batch 大小各编一次。Fake 实现推出的输出形状也带着 `s0`。符号形状怎样建立、什么时候会被特化成具体的数，见[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#3-dynamic-shape不为每个-shape-重编)。
+FakeTensor 的形状还可以是**符号**：把某一维标成动态时，这一维记成一个符号。vLLM 编译模型时调的是 `torch.compile(..., dynamic=False)`，只把 token 数这一维用 `mark_dynamic` / `mark_unbacked` 单独标出来（`vllm/compilation/decorators.py`）：token 数记成符号 `s0`，`x` 的形状是 `[s0, 4096]`，同一份编译结果对 4 行、8 行、256 行都能用，不必每个 batch 大小各编一次。Fake 实现推出的输出形状也带着 `s0`。符号形状怎样建立、什么时候会被特化成具体的数，见[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#3-dynamic-shape不为每个-shape-重编)。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -1257,7 +1257,7 @@ def dispatch_forward(self, compile_native: bool):
 
 表：H100 上 SiluAndMul 在三种配置下选中的方法（vLLM v0.35.0）
 
-**SGLang 的同类做法**：SGLang v0.5.18 的 `RMSNorm` 继承 `BaseFusedOp`，也是按平台分方法，外层多了几样：环境变量 `SGLANG_FORCE_FUSED_OP_BACKEND` 可以全模型强制走某个后端（比如 `native`，用来排查数值），可以按 `priority` 挑后端，`enable_fused_op_trace` 能记下每次调用走了哪条路径。`RMSNorm` 在 CUDA 上仍落到 `forward_cuda`，方法体里用 `if` 在 `sgl_kernel` 的 `rmsnorm`、`fused_add_rmsnorm`、批不变 kernel 和 `forward_native` 之间挑，外层看不到这一层的选择。ROCm 上没开 AITER 时，它直接调 vLLM 的 `torch.ops._C.rms_norm`：PyTorch 算子这一层确实与引擎无关。
+**SGLang 的同类做法**：SGLang v1.0.0 的 `RMSNorm` 继承 `BaseFusedOp`，也是按平台分方法，外层多了几样：环境变量 `SGLANG_FORCE_FUSED_OP_BACKEND` 可以全模型强制走某个后端（比如 `native`，用来排查数值），可以按 `priority` 挑后端，`enable_fused_op_trace` 能记下每次调用走了哪条路径。`RMSNorm` 在 CUDA 上仍落到 `forward_cuda`，方法体里用 `if` 在 `sgl_kernel` 的 `rmsnorm`、`fused_add_rmsnorm`、运行时编译的同名 kernel（只为 Blackwell 调过，别的卡不走）、批不变 kernel 和 `forward_native` 之间挑，外层看不到这一层的选择。ROCm 上没开 AITER 时，它从 `vllm._custom_ops` 导入 `rms_norm`，调的就是 vLLM 的 `torch.ops._C.rms_norm`，没装 vLLM 才退到 `forward_native`：PyTorch 算子这一层确实与引擎无关。
 
 ### 3. `RMSNorm` 的几个方法各写了什么
 
