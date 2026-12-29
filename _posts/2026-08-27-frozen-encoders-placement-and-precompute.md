@@ -6,17 +6,17 @@ subtitle: "Where Frozen Modules Live: Text Encoders, VAEs and Frozen ViTs"
 date: 2026-08-27
 tags: [Multimodal, VLM, Diffusion, DiT, Video Generation, Training, torchtitan, Megatron, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 torchtitan v0.3.0（2026-09-02）、Megatron-Bridge v0.7.1（2026-11-19）、Megatron-LM f95792a（2026-11-03）发布于本文日期之后。
+> **更新 @2026-12-29**：torchtitan 从 v0.3.0 更新到 v0.5.0，Megatron-Bridge 从 v0.7.1 更新到 v0.8.0，Megatron-LM f95792a 更新到 Megatron Core 0.21.0，PyTorch 从 v2.14.0 更新到 v2.16.0，diffusers 从 v0.40.0 更新到 v0.44.0。结论变了一处：VAE 没关梯度时多存的激活只在编码那一刻占显存，不再和 DiT 的激活同时存在，显存账全部重算（第三章第 5 节、第五章第 4 节）。
 
 LLM 训练里，模型的每一个参数都在训练：混合精度加 Adam，每个参数在卡上要 16 到 18 字节，每个 token 过一个参数要 6 次浮点运算（前向 2 次、反向 4 次），[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)的整本显存账都建在这个前提上。多模态与生成模型的训练打破了它：模型里有一大块参数**只做前向、从不更新**。
 
 - 文生图的 FLUX.1-dev：训练的是 11.9B 的 [DiT](# "tip: Diffusion Transformer，用 Transformer 做去噪网络的扩散模型主干。")，[T5-XXL](# "tip: Google 的 T5 v1.1 XXL，这里只用它的编码器部分（24 层、宽 4096），把 prompt 编码成 512 × 4096 的序列。") 文本编码器（4.76B）、[CLIP](# "tip: OpenAI 的 CLIP ViT-L/14，这里只用它的文本编码器（12 层、宽 768），输出一个 768 维的池化向量。") 文本编码器（0.12B）和 [VAE](# "tip: Variational Autoencoder，变分自编码器：训练时用编码器把图像压成 latent，生成时用解码器还原。")（0.08B）都冻结，它们每步只负责把文本和图像变成 DiT 的输入；
 - [VLM](# "tip: Vision-Language Model，视觉语言模型：视觉编码器 + 投影层 + LLM。") 的 Qwen3-VL-8B：第一阶段冻结视觉编码器（0.41B）和语言模型（8.19B），只训连接两者的 merger（0.16B），冻结的部分反而占了 98%。
 
-贯穿全篇的例子是 torchtitan v0.3.0 的 `flux_dev` 默认配置：8 张 H100 用 [FSDP](# "tip: Fully Sharded Data Parallel，完全分片数据并行：参数、梯度、优化器状态都按卡切开，用到某层时再 all-gather 收齐。")（分片度 8）训 FLUX.1-dev，图像 256²，每卡每步 32 个样本，T5 文本 512 个 token，全量激活重算。第六章换成 Megatron-Bridge v0.7.1 的 Qwen3-VL-8B 预训练配方，看冻结发生在训练模块内部时的情形。本文的核心问题是：
+贯穿全篇的例子是 torchtitan v0.5.0 的 `flux_dev` 默认配置：8 张 H100 用 [FSDP](# "tip: Fully Sharded Data Parallel，完全分片数据并行：参数、梯度、优化器状态都按卡切开，用到某层时再 all-gather 收齐。")（分片度 8）训 FLUX.1-dev，图像 256²，每卡每步 32 个样本，T5 文本 512 个 token，全量激活重算。第六章换成 Megatron-Bridge v0.8.0 的 Qwen3-VL-8B 预训练配方，看冻结发生在训练模块内部时的情形。本文的核心问题是：
 
 > **8 张 H100 用 FSDP 训 FLUX，T5-XXL 每卡放一份、FSDP 分片、CPU offload、预先算好，四种放法各占多少显存、每步多花多少时间？[^q0] torchtitan 为什么只分片 T5、不分片 CLIP？[^q1] 冻结一个模块，在源码里改了哪几处？[^q2] 冻结的模块在训练模块之前与之后，反向各走多远、各存不存激活？[^q3] 冻结模块用什么精度编码，推理用的 bf16 或 FP8 权重能不能直接拿来？[^q4]**
 
@@ -65,7 +65,7 @@ flowchart TB
 
 - **冻结模块的账**：冻结参数与训练参数放在同一本账上：每参数字节数、每 token 的 FLOPs，以及 torchtitan 一步里三个冻结模块各占多少（[第二章](#二冻结模块的账只剩权重与前向)）。
 - **四种放法的账**：外面的冻结模块每卡一份、FSDP 分片、CPU offload、预先算好，各自的显存、通信与时间（[第三章](#三四种放法的账)）。
-- **torchtitan 的选择**：为什么只分片 T5、CLIP 不分片（[第四章](#四torchtitan-的-parallelize_encoderst5-分片clip-不分片)）。
+- **torchtitan 的选择**：为什么只分片 T5、CLIP 不分片（[第四章](#四torchtitan-怎样放编码器t5-分片clip-不分片)）。
 - **冻结在源码里改了什么**：里面的冻结模块，`requires_grad` 一个开关在 autograd、DDP、优化器里各改了什么（[第五章](#五冻结在源码里改了什么)）。
 - **反向走多远**：冻结在 merger 之前与之后的反向范围（[第六章](#六冻结在训练模块之前与之后反向走多远)）。
 - **冻结模块的精度**：两种冻结模块都要定编码用什么精度，训练与推理要一致（[第七章](#七冻结模块的精度)）。
@@ -85,8 +85,8 @@ Table: T5-XXL 四种放法的每卡账（torchtitan flux_dev 默认配置）
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 冻结模块的账 | LLM 训练里每个参数都在训练<br/>冻结参数只剩权重和前向<br/>torchtitan 训 FLUX 的一步 |
-| 三 | 四种放法的账 | 每卡一份<br/>FSDP 分片与藏得住的条件<br/>CPU offload<br/>预先算好<br/>四种放法的显存与时间<br/>编码器变大以后 |
-| 四 | torchtitan 的 `parallelize_encoders` | 按 block 分片 T5<br/>CLIP 不分片的账<br/>根不重新分片<br/>offload 开关连着 DiT |
+| 三 | 四种放法的账 | 每卡一份<br/>FSDP 分片与藏得住的条件<br/>CPU offload<br/>预先算好<br/>两个时刻的显存与时间<br/>编码器变大以后 |
+| 四 | torchtitan 怎样放编码器 | 按 block 分片 T5<br/>CLIP 不分片的账<br/>根不重新分片<br/>offload 开关连着 DiT |
 | 五 | 冻结在源码里改了什么 | `requires_grad` 与 autograd<br/>Megatron 的梯度 buffer、优化器参数组、冻结线性层<br/>Qwen3-VL 的 `freeze()`<br/>torchtitan 的 VAE 编码 |
 | 六 | 反向走多远 | Qwen3-VL 的三段与 deepstack<br/>第一阶段的反向范围<br/>四种冻结组合的算量与显存<br/>省不掉的通信 |
 | 七 | 冻结模块的精度 | 三个框架的编码精度<br/>编码误差不会被平均掉<br/>精度的代价随放法变 |
@@ -128,33 +128,33 @@ Table: 训练参数与两种冻结参数的每参数账
 
 ### 3. torchtitan 训 FLUX 的一步：编码器每步现算
 
-torchtitan 的 FLUX 训练把 T5、CLIP、VAE 都放在训练卡上，每一步先编码、再训练。`forward_backward_step` 的前半段：
+torchtitan 的 FLUX 训练把 T5、CLIP、VAE 都放在训练卡上，每一步先编码、再训练。编码与加噪都在 `FluxModel.preprocess_inputs` 里：
 
-```python title="torchtitan/models/flux/trainer.py：FluxTrainer.forward_backward_step 的前半段（v0.3.0，节选）"
-# generate t5 and clip embeddings
-input_dict["image"] = labels
+```python title="torchtitan/models/flux/model.py：FluxModel.preprocess_inputs（v0.5.0，节选）"
+input_dict["image"] = input_dict.pop("labels")
 # !ref encode +7
 input_dict = preprocess_data(
-    device=self.device,
-    dtype=self._dtype,
-    autoencoder=self.autoencoder,
-    clip_encoder=self.clip_encoder,
-    t5_encoder=self.t5_encoder,
+    device=input_dict["image"].device,
+    dtype=dtype,
+    autoencoder=autoencoder,
+    clip_encoder=clip_encoder,
+    t5_encoder=t5_encoder,
     batch=input_dict,
 )
-labels = input_dict["img_encodings"]
+
+image_encodings = input_dict["img_encodings"]
 ...
 # !ref nograd +4
-with torch.no_grad(), torch.device(self.device):
-    noise = torch.randn_like(labels)
-    timesteps = torch.rand((bsz,))
+with torch.no_grad(), torch.device(image_encodings.device):
+    noise = torch.randn_like(image_encodings)
+    timesteps = torch.rand((batch_size,))
     sigmas = timesteps.view(-1, 1, 1, 1)
-    latents = (1 - sigmas) * labels + sigmas * noise
+    latents = (1 - sigmas) * image_encodings + sigmas * noise
 ```
 
 `preprocess_data` 依次调三个冻结模块：
 
-```python title="torchtitan/models/flux/utils.py：preprocess_data（v0.3.0，节选）"
+```python title="torchtitan/models/flux/utils.py：preprocess_data（v0.5.0，节选）"
 clip_tokens = batch["clip"].squeeze(1).to(device=device, dtype=torch.int)
 t5_tokens = batch["t5"].squeeze(1).to(device=device, dtype=torch.int)
 
@@ -169,8 +169,8 @@ if autoencoder is not None:
 
 **说明**：
 
-- [第 3 到 10 行](#encode)每步把一个 batch 的 token 与像素交给三个冻结模块，输出是 CLIP 的池化向量 $$[32, 768]$$、T5 的序列 $$[32, 512, 4096]$$ 与 VAE latent $$[32, 16, 32, 32]$$；
-- [第 13 到 17 行](#nograd)的加噪在 `torch.no_grad()` 里，但上面的编码不在：编码器是否建图，全靠各自参数的 `requires_grad`，第五章会看到这里漏了一个；
+- [编码](#encode)每步把一个 batch 的 token 与像素交给三个冻结模块，输出是 CLIP 的池化向量 $$[32, 768]$$、T5 的序列 $$[32, 512, 4096]$$ 与 VAE latent $$[32, 16, 32, 32]$$；
+- [加噪](#nograd)在 `torch.no_grad()` 里，但上面的编码不在：编码器是否建图，全靠各自参数的 `requires_grad`，第五章会看到这里漏了一个；
 - 编码器每步现算的代价是第三章要算的账；它换来的是数据管线最简单：数据加载只解码、裁剪、分词，随机裁剪与 [CFG](# "tip: Classifier-Free Guidance，无分类器引导：训练时以一定概率把文本条件换成空文本，让模型同时学会有条件与无条件的预测。") 置空每轮都重新抽。
 
 ```mermaid
@@ -232,7 +232,7 @@ Table: torchtitan flux_dev 一步里三个冻结模块与 DiT 的账（每卡，
 - **通信**：无；
 - **时间**：0.39 s 的前向，和其他放法一样。
 
-8.87 GiB 换算成别的东西：在全量重算下，DiT 每个 256² 样本的激活约 0.33 GiB（57 层的输入 8.0 GiB 加一层重算时的工作集 2.4 GiB，除以 32），省下这 8.87 GiB 中的 7.5 GiB 就能每卡多放二十多个样本。**每卡一份的代价全在显存上，而显存在训练里换的是 batch。**
+8.87 GiB 换算成别的东西：在全量重算下，DiT 每个 256² 样本的激活约 0.33 GiB（57 层的输入 8.0 GiB 加一层重算时的工作集 2.4 GiB，除以 32），省下这 8.87 GiB 中的 7.5 GiB，每卡能多放二十多个样本；VAE 没关梯度时，一步的峰值在编码那一刻（本章第 5 节），每样本约 0.49 GiB，能多放约 15 个。**每卡一份的代价全在显存上，而显存在训练里换的是 batch。**
 
 ### 2. FSDP 分片：通信藏不藏得住看每步的 token 数
 
@@ -274,7 +274,7 @@ Table: 搬运藏在计算后面所需的每卡每步 token 数（按公式估算
 
 **算一下 T5**：每卡每步 32 个样本 × 512 个 token，$$T = 16{,}384$$，是 [NVLink](# "tip: NVIDIA 的卡间高速互联；H100 SXM 每卡 NVLink 带宽 900 GB/s（双向合计）。") 门槛的 12 倍。每块参数 1.93 亿、bf16 386 MB，每卡收 7/8 即 338 MB，在 300 GB/s 上 1.1 ms；每块的计算 155 TFLOPs ÷ 24 块 ÷（0.4 × 989 TFLOPS）= 16 ms。一步合计收 8.1 GB，只有第一块的 1.1 ms 露在外面。
 
-- **显存**：分片 4.76B ÷ 8 × 2 字节 = 1.11 GiB，加上第四章要讲的根模块 0.25 GiB，常驻 1.35 GiB；前向时临时多出正在算和正在预取的两块，约 0.7 GiB，但这发生在一步的开头，DiT 的激活还没有产生，不抬高这一步的峰值；
+- **显存**：分片 4.76B ÷ 8 × 2 字节 = 1.11 GiB，加上第四章要讲的根模块 0.25 GiB，常驻 1.35 GiB；前向时临时多出正在算和正在预取的两块，约 0.7 GiB，但这时 VAE 还没有开始编码，DiT 的激活也还没有产生，不抬高这一步的峰值；
 - **通信**：每步每卡经 NVLink 收 8.1 GB；
 - **时间**：几乎不变。
 
@@ -292,23 +292,35 @@ Table: 搬运藏在计算后面所需的每卡每步 token 数（按公式估算
 
 ### 4. 预先算好：卡上为零，账转给存储
 
-第四种放法是不放：离线把整个数据集过一遍 T5、CLIP 与 VAE，把输出存下来，训练时直接读。卡上没有编码器、没有编码的计算，一步少 0.44 s（T5 0.39 s、VAE 0.04 s）。账转到了三个地方（存储与 I/O 的详细账在[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)）：
+第四种放法是不放：离线把整个数据集过一遍 T5、CLIP 与 VAE，把输出存下来，训练时直接读。卡上没有编码器、没有编码的计算，一步少 0.44 s（T5 0.39 s、VAE 0.04 s），编码那一刻的显存尖峰也没有了。账转到了三个地方（存储与 I/O 的详细账在[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)）：
 
 1. **存储**：每样本 T5 嵌入 $$512 \times 4096$$ 个 bf16 = 4 MiB，latent 32 KiB，CLIP 池化向量 1.5 KiB；每卡每步多读 129 MiB，一步 3.34 s 时每卡 39 MiB/s。torchtitan 调 T5 时不传 `attention_mask`，填充位也会注意到有效 token，512 个位置的输出都随样本变，不能只存有效长度；
 2. **每轮都变的数据增强做不了**：随机裁剪在预处理时就固定了；VAE 的 `DiagonalGaussian` 每次编码都重新采样，预先算好要么只存均值、要么存均值与方差（latent 翻倍）训练时再采样；CFG 置空要另存一份空文本的嵌入；
 3. **验证还要编码器**：torchtitan 的 validator 复用训练时的 T5、CLIP 与 VAE，预先算好之后，验证集的 prompt 也得预先编码，VAE 解码器仍要上卡。
 
-### 5. 四种放法的显存与时间
+### 5. 四种放法在两个时刻的显存与时间
 
-把 T5 的四种放法放回一张卡的完整显存里看：
+一步里显存有两个高点：VAE 编码刚结束时，和 DiT 反向刚开始时。把 T5 的四种放法放回一张卡的完整显存里，两个时刻各画一条：
 
-![T5-XXL 四种放法下一张 H100 的显存组成（torchtitan 训 FLUX.1-dev，按公式估算）](/img/in-post/frozen-encoders-placement-and-precompute-per-gpu-memory.svg)
+![T5-XXL 四种放法下，一张 H100 在 VAE 编码时与 DiT 反向开始时的显存（torchtitan 训 FLUX.1-dev，按公式估算）](/img/in-post/frozen-encoders-placement-and-precompute-per-gpu-memory.svg)
+
+| 放法 | VAE 编码时 | DiT 反向开始时 | 一步的峰值 |
+|---|---:|---:|---:|
+| 每卡一份 | 41.4 GiB | 38.3 GiB | 41.4 GiB |
+| FSDP 分片 | 33.9 GiB | 30.8 GiB | 33.9 GiB |
+| FSDP + offload | 32.8 GiB | 29.7 GiB | 32.8 GiB |
+| 预先算好 | 无编码 | 29.0 GiB | 29.0 GiB |
+
+Table: T5-XXL 四种放法在两个时刻的每卡显存（按公式估算）
 
 **说明**：
 
-1. **四种放法共有的部分占了 35 GiB**：DiT 的参数、梯度与 Adam 状态按 FSDP 分到 8 卡后每卡 22.2 GiB（11.9B × 16 字节 ÷ 8），全量重算下的激活约 10.4 GiB，FSDP 临时收齐的 DiT 层与梯度约 2 GiB。图画的是 DiT 反向刚开始的时刻，这是一步的峰值。
-2. **每卡一份比 FSDP 分片多 7.5 GiB**，FSDP 分片再加 offload 又省 1.1 GiB，预先算好再省 0.65 GiB（T5 的根与 CLIP、VAE）。从每卡一份到 FSDP 分片是唯一的大台阶。
-3. **时间上前三种一样**，都是 0.39 s 的 T5 前向加上藏起来的搬运；只有预先算好把编码的 0.44 s 整个拿掉，一步从约 3.78 s 降到约 3.34 s，快 12%。
+1. **两个时刻共有的是 DiT 的参数与 Adam 状态**：按 FSDP 分到 8 卡后每卡 16.6 GiB（11.9B × 12 字节 ÷ 8）。梯度此时还没有：每步开头清成 `None`，反向时才逐层产生，全部到齐要再加 5.5 GiB，那时激活已经放完，合计约 24 GiB，不是峰值。
+2. **VAE 编码时多出 15.5 GiB**：VAE 没有关梯度，autograd 为 32 张图保存了每一层的中间结果（第五章第 4 节）。编码结果交出之后，这部分就释放了。
+3. **DiT 反向开始时多出 12.4 GiB**：全量重算下的激活约 10.4 GiB，FSDP 临时收齐的 DiT 层与梯度约 2 GiB。
+4. **默认配置的峰值在编码那一刻**（33.9 对 30.8 GiB）。给 VAE 关掉梯度之后，编码那一刻降到约 21 GiB，峰值回到反向的 30.8 GiB：释放的是 15 GiB，整步峰值只降约 3 GiB。
+5. **T5 的放法在两个时刻省的一样多**：每卡一份比 FSDP 分片多 7.5 GiB，是唯一的大台阶；分片再加 offload 又省 1.1 GiB；预先算好在反向时再省 0.65 GiB（T5 的根与 CLIP、VAE），还去掉了编码那个高点，峰值比 FSDP + offload 低 3.8 GiB。
+6. **时间上前三种一样**，都是 0.39 s 的 T5 前向加上藏起来的搬运；只有预先算好把编码的 0.44 s 整个拿掉，一步从约 3.78 s 降到约 3.34 s，快 12%。
 
 ### 6. 编码器变大以后
 
@@ -332,8 +344,9 @@ Table: 几个文生图 / 文生视频模型的文本编码器（参数按 config
 ### 7. 小结
 
 1. **藏得住的条件是每卡每步的 token 数 $$T > \eta \cdot \text{峰值} / \text{带宽}$$**：NVLink 上约 1,300，PCIe 上约 7,900。T5 在默认配置下 $$T = 16{,}384$$，分片与 offload 的搬运都几乎免费。
-2. **FSDP 分片是性价比最高的一步**：每卡从 8.87 GiB 降到 1.35 GiB，时间不变；offload 再省 1.1 GiB，代价是主机内存与 batch 变小时暴露的 PCIe 时间。
-3. **预先算好是唯一省时间的放法**，256² 时省一步的 12%，代价是存储、固定下来的数据增强与验证时还要的编码器。
+2. **一步的显存有两个高点**：VAE 编码时与 DiT 反向开始时。默认配置下前者更高（33.9 对 30.8 GiB），因为 VAE 没有关梯度。
+3. **FSDP 分片是性价比最高的一步**：每卡从 8.87 GiB 降到 1.35 GiB，时间不变；offload 再省 1.1 GiB，代价是主机内存与 batch 变小时暴露的 PCIe 时间。
+4. **预先算好是唯一省时间的放法**，256² 时省一步的 12%，代价是存储、固定下来的数据增强与验证时还要的编码器。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -357,62 +370,58 @@ flowchart TB
     Q4 -- "否" --> F
 ```
 
-## 四、torchtitan 的 parallelize_encoders：T5 分片、CLIP 不分片
+## 四、torchtitan 怎样放编码器：T5 分片、CLIP 不分片
 
 ### 1. 源码：按 block 分片 T5
 
-```python title="torchtitan/models/flux/parallelize.py：parallelize_encoders（v0.3.0，节选，略去 spmd_types 与对称内存的分支）"
-def parallelize_encoders(
-    t5_model: FluxEmbedder,
-    clip_model: FluxEmbedder,
-    parallel_dims: ParallelDims,
+```python title="torchtitan/models/flux/trainer.py：FluxTrainer._parallelize_encoders（v0.5.0，节选）"
+def _parallelize_encoders(
+    self,
     *,
-    training: TrainingConfig,
-    enable_symm_mem: bool = False,
+    t5_model,
+    clip_model,
+    parallelism_context,
+    precision,
+    cpu_offload,
+    symm_mem_scope,
 ):
     # !ref mp +3
     mp_policy = MixedPrecisionPolicy(
-        param_dtype=TORCH_DTYPE_MAP[training.mixed_precision_param],
-        reduce_dtype=TORCH_DTYPE_MAP[training.mixed_precision_reduce],
+        param_dtype=TORCH_DTYPE_MAP[precision.param_dtype],
+        reduce_dtype=TORCH_DTYPE_MAP[precision.reduce_dtype],
     )
-    dp_mesh = parallel_dims.get_activated_mesh(["dp_replicate", "fsdp"])
-    fsdp_config: dict[str, Any] = {
-        "mesh": dp_mesh,
-        "mp_policy": mp_policy,
-    }
+    dp_mesh, dp_mesh_dims = resolve_fsdp_mesh(parallelism_context)
+    fsdp_config: dict[str, Any] = {"mesh": dp_mesh, "mp_policy": mp_policy}
+    ...
     # !ref offload +1
-    if training.enable_cpu_offload:
+    if cpu_offload:
         fsdp_config["offload_policy"] = CPUOffloadPolicy()
 
-    # NOTE: only apply FSDP to the T5 encoder, not the CLIP text encoder.
-    # CLIP Text encoder has low computation / communication ratio,
-    # so it's not necessary to apply FSDP to it.
     hf_module = t5_model.hf_module
+    ...
     # !ref blocks +1
     for block in hf_module.encoder.block:
         fully_shard(block, **fsdp_config)
     # !ref root
     fully_shard(hf_module, **fsdp_config)
-
-    # Disable FSDP's automatic gradient division for all FSDP modules
-    disable_fsdp_gradient_division(hf_module)
-
+    ...
+    # !ref ret
     return t5_model, clip_model
 ```
 
 **说明**：
 
-- [第 9 到 12 行](#mp)：编码器用和 DiT 同一个混合精度策略，all-gather 走 bf16；
-- [第 18 到 19 行](#offload)：offload 不是编码器自己的开关，而是训练配置里的 `enable_cpu_offload`，第 4 节再说；
-- [第 25 到 26 行](#blocks)：24 个 `T5Block` 各自 `fully_shard`，每块是一个 `FSDPParamGroup`，一次 all-gather 收一块；
-- [第 27 行](#root)：最后把整个 `T5EncoderModel` 也包一层，它成为根，管理剩下不属于任何 block 的参数：`shared`（词表 embedding，32128 × 4096 = 1.3 亿参数）与 `final_layer_norm`；
-- CLIP 原样返回，不分片。T5 与 CLIP 在 `FluxEmbedder.__init__` 里已经 `eval().requires_grad_(False)`，这里只管放法。
+- [混合精度](#mp)：编码器用和 DiT 同一个策略，all-gather 走 bf16；
+- [offload](#offload)：不是编码器自己的开关，调用时传进来的是 DiT 也在用的那个配置项，第 4 节再说；
+- [按 block 分片](#blocks)：24 个 `T5Block` 各自 `fully_shard`，每块是一个 `FSDPParamGroup`，一次 all-gather 收一块；
+- [根](#root)：最后把整个 `T5EncoderModel` 也包一层，它成为根，管理剩下不属于任何 block 的参数：`shared`（词表 embedding，32128 × 4096 = 1.3 亿参数）与 `final_layer_norm`；
+- [CLIP 原样返回](#ret)，不分片。T5 与 CLIP 在 `FluxEmbedder.__init__` 里已经 `eval().requires_grad_(False)`，这里只管放法。
 
-调用它的是 `FluxTrainer.__init__`：先把 T5 整份 `.to(device, dtype)` 搬上卡，再交给 `parallelize_encoders` 分片。所以初始化时每卡短暂地有一份完整的 T5（8.87 GiB），分片之后才降到 1/8。
+调用它的是 `FluxTrainer.__init__`：先把 T5 整份 `.to(device, dtype)` 搬上卡，再交给 `_parallelize_encoders` 分片。所以初始化时每卡短暂地有一份完整的 T5（8.87 GiB），分片之后才降到 1/8。
 
 ### 2. CLIP 不分片的账
 
-源码注释给的理由是「计算与通信比低」。第三章的公式说这个比就是每卡每步的 token 数 $$T$$，可以直接算：
+分不分片，看两件事：搬运藏不藏得住，省下多少显存。第三章的公式说前者只取决于每卡每步的 token 数 $$T$$，两件事都可以直接算：
 
 | | T5-XXL 编码器 | CLIP-L 文本编码器 |
 |---|---:|---:|
@@ -435,7 +444,7 @@ Table: T5 与 CLIP 分片的账（每卡，按公式估算）
 
 FSDP2 对根模块有一个特殊规则：`reshard_after_forward` 不指定时，非根模块前向后重新分片，**根模块不重新分片**，理由是训练时反向一开始就要用到根的参数，分了马上又要收：
 
-```python title="torch/distributed/fsdp/_fully_shard/_fsdp_state.py：FSDPState._lazy_init（v2.14.0，节选）"
+```python title="torch/distributed/fsdp/_fully_shard/_fsdp_state.py：FSDPState._lazy_init（v2.16.0，节选）"
 # For the root, do not reshard after forward since for training,
 # the parameters would be freed and all-gathered immediately
 if self._auto_reshard_after_forward:
@@ -443,7 +452,7 @@ if self._auto_reshard_after_forward:
         fsdp_param_group.post_forward_mesh_info = None
 ```
 
-```python title="torch/distributed/fsdp/_fully_shard/_fsdp_param_group.py：FSDPParamGroup（v2.14.0，节选）"
+```python title="torch/distributed/fsdp/_fully_shard/_fsdp_param_group.py：FSDPParamGroup（v2.16.0，节选）"
 @property
 def _reshard_after_forward(self) -> bool:
     return self.post_forward_mesh_info is not None
@@ -463,7 +472,7 @@ def _reshard_after_forward(self) -> bool:
 
 ### 4. CPU offload 开关连着 DiT
 
-[第 18 到 19 行](#offload)的 `training.enable_cpu_offload` 同时也是 `apply_fsdp` 给 DiT 用的开关。打开它，DiT 的参数、梯度与 Adam 状态全部搬到主机内存，优化器在 CPU 上跑（`CPUOffloadPolicy` 的文档：the optimizer step runs on CPU with CPU optimizer states）。想只 offload T5，得改 `parallelize_encoders`，给 T5 单独的 `fsdp_config` 加 `CPUOffloadPolicy()`，第八章的练习给出改法。
+传给 [`cpu_offload`](#offload) 的是配置项 `parallelism.fsdp_enable_cpu_offloading`，它同时也是 DiT 的开关。打开它，DiT 的参数、梯度与 Adam 状态全部搬到主机内存，优化器在 CPU 上跑（`CPUOffloadPolicy` 的文档：the optimizer step runs on CPU with CPU optimizer states）。想只 offload T5，得改 `FluxTrainer.__init__`，调用 `_parallelize_encoders` 时单独传 `cpu_offload=True`，第八章的练习给出改法。
 
 ### 5. 小结
 
@@ -482,7 +491,7 @@ PyTorch 里冻结就是把参数的 `requires_grad` 设成 `False`。autograd �
 1. **一个算子的输入里没有任何张量需要梯度，就不建图**：输出没有 `grad_fn`，算子也不为反向保存任何东西；
 2. **建了图，也只保存会用到的输入**：生成的反向代码按 `should_compute_output` 判断，比如矩阵乘 $$Y = XW$$ 里，$$X$$ 只在算 $$dW$$ 时用到，$$W$$ 不需要梯度时就不保存 $$X$$。
 
-```python title="tools/autograd/gen_variable_type.py：guard_for 的注释（PyTorch v2.14.0，节选）"
+```python title="tools/autograd/gen_variable_type.py：guard_for 的注释（PyTorch v2.16.0，节选）"
 # We don't want to save tensors if we know that they will never be used
 # when computing the derivative, so we add guards to those statements
 def guard_for(arg: SavedAttribute) -> str | None:
@@ -514,7 +523,7 @@ z.sum().backward()        # 梯度从 z 穿过 W3 到 W2，停在 h
 
 PyTorch 的规则只管 autograd。Megatron-Core 的 DDP 与优化器在构造时各自再读一遍 `requires_grad`，决定给哪些参数分配状态：
 
-```python title="megatron/core/distributed/distributed_data_parallel.py：DistributedDataParallel.__init__（Megatron-LM f95792a，节选）"
+```python title="megatron/core/distributed/distributed_data_parallel.py：DistributedDataParallel.__init__（Megatron Core 0.21.0，节选）"
 # Collect all trainable parameters.
 param_to_name = {}
 self.params_with_grad = []
@@ -529,7 +538,7 @@ for name, param in self.module.named_parameters():
     all_params.append(param)
 ```
 
-```python title="megatron/core/optimizer/__init__.py：_get_param_groups（Megatron-LM f95792a，节选）"
+```python title="megatron/core/optimizer/__init__.py：_get_param_groups（Megatron Core 0.21.0，节选）"
 for model_chunk in model_chunks:
     for name, param in model_chunk.named_parameters():
         # !ref opt-skip +1
@@ -537,7 +546,7 @@ for model_chunk in model_chunks:
             continue
 ```
 
-```python title="megatron/core/tensor_parallel/layers.py：ColumnParallelLinear._forward_impl 与 LinearWithFrozenWeight（Megatron-LM f95792a，节选）"
+```python title="megatron/core/tensor_parallel/layers.py：ColumnParallelLinear._forward_impl 与 LinearWithFrozenWeight（Megatron Core 0.21.0，节选）"
 def _forward_impl(self, input, weight, *args, **kwargs):
     # !ref frozen-dispatch +1
     if not weight.requires_grad:
@@ -582,7 +591,7 @@ Qwen3-VL 语言模型的 Transformer 层用的是 Transformer Engine 的线性�
 
 Megatron-Bridge 的 Qwen3-VL 把三个冻结开关放在模型的 provider 上，`provide()` 建好模型后立刻调用 `freeze`，之后 `provide_distributed_model` 才包 DDP，顺序正好满足上一节第 4 条：
 
-```python title="src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/model.py：Qwen3VLModel.freeze（v0.7.1，节选）"
+```python title="src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/model.py：Qwen3VLModel.freeze（v0.8.0，节选）"
 modules = []
 if freeze_language_model and self.language_model is not None:
     modules.append(self.language_model)
@@ -615,31 +624,43 @@ if freeze_vision_model and not freeze_vision_projection:
 
 回到第二章的 torchtitan。T5 与 CLIP 在 `FluxEmbedder` 里显式冻结：
 
-```python title="torchtitan/models/flux/model/hf_embedder.py：FluxEmbedder.__init__（v0.3.0，节选）"
+```python title="torchtitan/models/flux/hf_embedder.py：FluxEmbedder.__init__（v0.5.0，节选）"
 self.hf_module = self.hf_module.eval().requires_grad_(False)
 ```
 
-VAE 由 `load_ae` 加载，只做了 `load_state_dict(..., assign=True)` 与 `.to(dtype)`，没有 `requires_grad_(False)`；`preprocess_data` 又不在 `torch.no_grad()` 里。按上面的规则 1，VAE 的参数需要梯度，`autoencoder.encode(images)` 会建图，并为反向保存每个卷积、GroupNorm 与 swish 的输入。这张图永远用不上（latent 进 DiT 之前经过的加噪在 `no_grad` 里，loss 与它不连通），但它挂在 `input_dict["img_encodings"]` 上，而 `input_dict` 一直被 `train_step` 引用到优化器更新之后，**保存的激活要和 DiT 的激活同时活过整个反向**。
+VAE 由 `load_ae` 加载，只做了 `load_state_dict(..., assign=True)` 与 `.to(dtype)`，没有 `requires_grad_(False)`；`preprocess_data` 又不在 `torch.no_grad()` 里。按上面的规则 1，VAE 的参数需要梯度，`autoencoder.encode(images)` 会建图，并为反向保存每个卷积、GroupNorm 与 swish 的输入。
 
-按 FLUX VAE 编码器的结构（通道 128 / 256 / 512 / 512，每级 2 个残差块）逐层累加 autograd 要保存的张量，256² 时每个样本约 0.5 GiB（bf16），每卡 32 个样本约 15 GiB，比第三章 T5 每卡一份的 8.87 GiB 还多。这是读源码得出的结论，按结构估算，没有在 GPU 上实测。修法是两行之一：
+这张图永远用不上：latent 进 DiT 之前经过的加噪在 `no_grad` 里，loss 与它不连通。它只挂在 `preprocess_inputs` 的局部变量 `image_encodings` 上，函数一返回就整个释放。所以多存的激活是一个**瞬时尖峰**：
+
+| 时刻 | VAE 保存的激活 | DiT 的激活 |
+|---|---:|---:|
+| VAE 编码刚结束 | 约 15.5 GiB | 0 |
+| `preprocess_inputs` 返回之后 | 0 | 0 |
+| DiT 反向开始 | 0 | 约 10.4 GiB |
+
+Table: 一步里 VAE 与 DiT 的激活各在什么时候占显存（每卡 32 个 256² 样本，按结构估算）
+
+**15.5 GiB 是怎样算的**：按 FLUX VAE 编码器的结构（通道 128 / 256 / 512 / 512，每级 2 个残差块）逐层累加 autograd 要保存的张量，同一块存储只算一次，256² 时每个样本约 497 MiB（bf16），32 个样本约 15.5 GiB。上游修复 PR 的作者在 CPU 上用 `saved_tensors_hooks` 数过，每张图约 560 MiB，32 张 17.5 GiB，量级一致。
+
+**对整步峰值的影响没有 15 GiB 那么大**。编码那一刻 DiT 只有参数与 Adam 状态，没有激活，两个高点一高一低：33.9 对 30.8 GiB（第三章第 5 节）。给 VAE 关掉梯度，峰值降约 3 GiB。这两个数都是估算，本文没有在 GPU 上实测。修法是两行之一：
 
 ```python title="修法（示意）：给 VAE 关掉梯度，或把编码放进 no_grad"
 self.autoencoder.requires_grad_(False)          # 在 FluxTrainer.__init__ 里 load_ae 之后
 
-with torch.no_grad():                            # 或者在 forward_backward_step 里
+with torch.no_grad():                            # 或者在 FluxModel.preprocess_inputs 里
     input_dict = preprocess_data(...)
 ```
 
-这个问题已报给上游（[pytorch/torchtitan#6730](https://github.com/pytorch/torchtitan/issues/6730)）。torchtitan 主干上的写法已经变了：编码结果在 `preprocess_inputs` 返回时就释放，不再活过整个反向，但每个微批编码时的显存峰值还在。
+上游已经在主干上给 `load_ae` 加了 `requires_grad_(False)`（[pytorch/torchtitan#6759](https://github.com/pytorch/torchtitan/pull/6759)），v0.5.0 里还没有。
 
-这个例子说明的是：**冻结在 PyTorch 里不是模块的属性，而是每个参数的一个布尔值**，漏关一个不报错、不影响 loss，只多占显存。检查办法是在编码之后看输出的 `requires_grad`：冻结编码器的输出应该是 `False`。
+这个例子说明的是：**冻结在 PyTorch 里不是模块的属性，而是每个参数的一个布尔值**，漏关一个不报错、不影响 loss，只多占显存；多占的显存会不会抬高峰值，还要看它在哪个时刻。检查办法是在编码之后看输出的 `requires_grad`：冻结编码器的输出应该是 `False`。
 
 ### 5. 小结
 
 1. **冻结 = `requires_grad=False`**：autograd 据此决定建不建图、保存什么；Megatron 的 DDP 与优化器据此决定分配梯度 buffer 与主参数、Adam 状态，冻结的线性层换成只算 dX 的 `LinearWithFrozenWeight`。
 2. **这些决定在构造时做出**，所以冻结必须在包 DDP 之前，换阶段要重建；Megatron-Bridge 在 `provide()` 里冻结，顺序正确。
 3. **Qwen3-VL「只训投影」训的是 merger 加 3 个 deepstack merger，共 1.6 亿参数**。
-4. **漏关一个参数不报错**：torchtitan 的 VAE 没有关梯度，按结构估算每卡每步多存约 15 GiB 激活。
+4. **漏关一个参数不报错**：torchtitan 的 VAE 没有关梯度，按结构估算每卡在编码那一刻多占约 15 GiB，整步峰值因此高约 3 GiB。
 
 ## 六、冻结在训练模块之前与之后：反向走多远
 
@@ -647,7 +668,7 @@ with torch.no_grad():                            # 或者在 forward_backward_st
 
 Qwen3-VL-8B 由三段组成：ViT（27 块，宽 1152，0.41B）把图像切成 16 × 16 的 patch 编码；merger 把相邻 2 × 2 个 patch 拼成一个 4608 维向量，投影到 4096 维，换入语言模型输入里图像 token 的位置；语言模型（36 层，宽 4096，8.19B）在混合序列上做预测。deepstack 是额外的三条支路：ViT 第 8、16、24 块的输出各经一个 deepstack merger 投影，**加到语言模型第 0、1、2 层的输出上**：
 
-```python title="src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/transformer_block.py：deepstack 特征的注入（v0.7.1，节选）"
+```python title="src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/transformer_block.py：deepstack 特征的注入（v0.8.0，节选）"
 if self.pre_process and deepstack_visual_embeds is not None:
     if l_no in range(len(deepstack_visual_embeds)):
         hidden_states = self._deepstack_process(
@@ -725,16 +746,10 @@ Table: 冻结编码器的精度在三个框架里的取值
 
 torchtitan 的取法写在 `FluxTrainer.__init__` 里：
 
-```python title="torchtitan/models/flux/trainer.py：FluxTrainer.__init__ 里的编码器 dtype（v0.3.0，节选）"
-# NOTE: self._dtype is the data type used for encoders
-# (image encoder, T5 text encoder, CLIP text encoder).
-# We cast the encoders and it's input/output to this dtype.
-# If FSDP with mixed precision training is not used,
-# the dtype for encoders is torch.float32 (default dtype for Flux Model).
-# Otherwise, we use the same dtype as mixed precision training process.
+```python title="torchtitan/models/flux/trainer.py：FluxTrainer.__init__ 里的编码器 dtype（v0.5.0，节选）"
 self._dtype = (
-    TORCH_DTYPE_MAP[config.training.mixed_precision_param]
-    if self.parallel_dims.dp_shard_enabled
+    TORCH_DTYPE_MAP[config.precision.param_dtype]
+    if self.engine.parallelism_context.dp_shard_enabled
     else torch.float32
 )
 ```
@@ -775,12 +790,12 @@ Table: T5-XXL 编码精度在不同放法下的代价与收益（每卡，按公
 
 ### 1. 实现对照
 
-| 机制 | torchtitan v0.3.0（flux） | Megatron-Bridge v0.7.1 | diffusers v0.40.0（训练脚本） |
+| 机制 | torchtitan v0.5.0（flux） | Megatron-Bridge v0.8.0 | diffusers v0.44.0（训练脚本） |
 |---|---|---|---|
-| 文本编码器放法 | 训练卡上每步现算；T5 按 block FSDP 分片，CLIP 每卡一份（`parallelize.py::parallelize_encoders`） | FLUX、Wan 离线预先算好（`examples/models/flux/prepare_energon_dataset_flux.py`、`examples/models/wan/prepare_dataset/`），训练时 Energon 读 | 训练卡上每卡一份；只有一个实例 prompt 时编码一次后删掉编码器（`train_dreambooth_lora_flux.py`） |
+| 文本编码器放法 | 训练卡上每步现算；T5 按 block FSDP 分片，CLIP 每卡一份（`FluxTrainer._parallelize_encoders`） | FLUX、Wan 离线预先算好（`examples/models/flux/prepare_energon_dataset_flux.py`、`examples/models/wan/prepare_dataset/`），训练时 Energon 读 | 训练卡上每卡一份；只有一个实例 prompt 时编码一次后删掉编码器（`train_dreambooth_lora_flux.py`） |
 | VAE 编码 | 每步现算，每卡一份 | 离线预先算好（latent 取均值或采样一次） | 现算，或 `--cache_latents` 缓存 `latent_dist`、每步重新采样 |
-| CPU offload | 全局 `enable_cpu_offload`（DiT 一起 offload） | — | 由 accelerate / DeepSpeed 配置 |
-| 冻结开关 | `FluxEmbedder` 里 `requires_grad_(False)`；VAE 没有 | provider 上 `freeze_language_model` / `freeze_vision_model` / `freeze_vision_projection`，`provide()` 里在包 DDP 之前生效 | 各模块 `requires_grad_(False)` |
+| CPU offload | `parallelism.fsdp_enable_cpu_offloading`（DiT 一起 offload） | — | 由 accelerate / DeepSpeed 配置 |
+| 冻结开关 | `FluxEmbedder` 里 `requires_grad_(False)`；VAE 没有（主干已修） | provider 上 `freeze_language_model` / `freeze_vision_model` / `freeze_vision_projection`，`provide()` 里在包 DDP 之前生效 | 各模块 `requires_grad_(False)` |
 | 冻结参数的状态 | 不进优化器 | 不进 `_ParamAndGradBuffer`、不进参数组；冻结线性层用 `LinearWithFrozenWeight` | 不进优化器 |
 | 编码精度 | FSDP 时 bf16，否则 fp32 | FLUX 预处理 fp32，Wan 预处理 fp16 | `weight_dtype`（fp16 / bf16） |
 
@@ -852,10 +867,10 @@ ledger("CLIP-L", clip_blk, 49408 * 768, 12, clip_flops, gpus=8, batch=32, tokens
 
 有 8 张 H100 的读者，可以在 torchtitan 上量出这张账：
 
-1. **基线**：`MODULE=flux CONFIG=flux_dev NGPU=8 ./run_train.sh`，记录日志里的 `max_reserved_gib` 与每步时间；
-2. **每卡一份**：在 `parallelize_encoders` 里跳过 T5 的两处 `fully_shard`，记录同样两项，与基线的差应接近 7.5 GiB；
-3. **只 offload T5**：给 T5 单独建一份 `fsdp_config`，加 `offload_policy=CPUOffloadPolicy()`，DiT 的配置不动；再把 `local_batch_size` 降到 4，看 PCIe 时间什么时候露出来；
-4. **VAE 的梯度**：在 `load_ae` 之后加 `self.autoencoder.requires_grad_(False)`，看显存峰值降多少，与第五章的 15 GiB 估算对照；
+1. **基线**：`MODULE=torchtitan_recipes.models.flux CONFIG=flux_dev NGPU=8 ./run_train.sh`，记录日志里 `memory:` 一项（指标名 `memory/max_reserved(GiB)`）与每步时间；
+2. **每卡一份**：在 `_parallelize_encoders` 里跳过 T5 的两处 `fully_shard`，记录同样两项，与基线的差应接近 7.5 GiB；
+3. **只 offload T5**：在 `FluxTrainer.__init__` 调用 `_parallelize_encoders` 时传 `cpu_offload=True`，DiT 的配置不动；再把每卡样本数从 32 降到 4，即 `num_tokens_per_microbatch_per_dp_rank` 从 24576 改成 3072（每个样本 768 个 token），看 PCIe 时间什么时候露出来；
+4. **VAE 的梯度**：在 `load_ae` 之后加 `self.autoencoder.requires_grad_(False)`，看显存峰值降多少。按第三章的估算只降约 3 GiB；想看到那 15 GiB，要在 `preprocess_data` 前后各读一次 `torch.cuda.max_memory_allocated()`，读之前先重置峰值；
 5. **预先算好**：按[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)把 T5 嵌入写成分片，训练时跳过 `preprocess_data` 里的 T5 调用，看每步时间少多少。
 
 用 `torch.profiler` 看 T5 前向那一段的 [NCCL](# "tip: NVIDIA Collective Communications Library，GPU 集合通信库。") all-gather 是否和计算重叠，是验证第三章门槛公式最直接的办法。
@@ -864,9 +879,9 @@ ledger("CLIP-L", clip_blk, 49408 * 768, 12, clip_flops, gpus=8, batch=32, tokens
 
 1. **冻结参数每个只占 2 字节、没有梯度与优化器状态**；在训练模块之前只付前向、不存激活，在之后还要付 dX 与激活。
 2. **外面的冻结模块有四种放法**：每卡一份付显存，FSDP 分片付 NVLink 通信，offload 付 PCIe 与主机内存，预先算好付存储与数据增强。**搬运藏得住的条件是每卡每步 token 数 $$T > \eta \cdot \text{峰值} / \text{带宽}$$**，NVLink 约 1,300，PCIe 约 7,900。
-3. **torchtitan 训 FLUX：T5 每卡一份 8.87 GiB，FSDP 分片后 1.35 GiB 且时间不变**；预先算好省掉一步 12% 的时间。
+3. **torchtitan 训 FLUX：T5 每卡一份 8.87 GiB，FSDP 分片后 1.35 GiB 且时间不变**，整步峰值约 34 GiB；预先算好省掉一步 12% 的时间。
 4. **torchtitan 只分片 T5**：CLIP 分片只省 0.2 GiB，计算与通信比是 T5 的 1/6.6。FSDP2 的根在冻结模块上永不重新分片，T5 多 0.25 GiB、umT5 多 2 GiB。
-5. **冻结 = `requires_grad=False`，它在构造时决定 DDP 梯度 buffer 与优化器参数组**；Megatron 的冻结线性层只存权重、只算 dX。漏关一个参数不报错：torchtitan 的 VAE 按结构估算每卡多存约 15 GiB 激活。
+5. **冻结 = `requires_grad=False`，它在构造时决定 DDP 梯度 buffer 与优化器参数组**；Megatron 的冻结线性层只存权重、只算 dX。漏关一个参数不报错：torchtitan 的 VAE 按结构估算每卡在编码时多占约 15 GiB，整步峰值高约 3 GiB。
 6. **冻结在之后的模块省参数侧、不省激活侧**：Qwen3-VL 第一阶段只训 1.6 亿参数，算量仍是全量的 62%，TP 通信一点不少。
 7. **冻结编码器的误差是条件的系统偏移**：训练与推理的编码精度与调用方式要一致；现算时精度每步付显存，预先算好时几乎免费。
 
@@ -890,14 +905,14 @@ ledger("CLIP-L", clip_blk, 49408 * 768, 12, clip_flops, gpus=8, batch=32, tokens
 
    <details markdown="1">
    <summary>答案</summary>
-   CLIP 每样本 77 token，$$T = 2{,}464$$，计算与通信比是 T5（16,384）的 1/6.6；每块计算只有 0.09 ms，12 MB 的 all-gather 受启动延迟支配。分片只省 0.2 GiB（0.12B × 2 字节 × 7/8），不到 80 GB 的 0.3%。详见[第四章](#四torchtitan-的-parallelize_encoderst5-分片clip-不分片)。
+   CLIP 每样本 77 token，$$T = 2{,}464$$，计算与通信比是 T5（16,384）的 1/6.6；每块计算只有 0.09 ms，12 MB 的 all-gather 受启动延迟支配。分片只省 0.2 GiB（0.12B × 2 字节 × 7/8），不到 80 GB 的 0.3%。详见[第四章](#四torchtitan-怎样放编码器t5-分片clip-不分片)。
    </details>
 
 4. 用 FSDP2 分片一个冻结的编码器时，为什么根模块的参数会一直以收齐的状态留在卡上？怎样避免？
 
    <details markdown="1">
    <summary>答案</summary>
-   `reshard_after_forward` 不指定时，FSDP2 对根设 `post_forward_mesh_info = None`，前向后不重新分片，预期反向马上要用；冻结模块没有反向，根就一直收齐。显式给 `fully_shard` 传 `reshard_after_forward=True` 即可。T5 的根是 1.3 亿参数的 embedding，0.25 GiB；umT5 是 1.05B，2 GiB。详见[第四章](#四torchtitan-的-parallelize_encoderst5-分片clip-不分片)。
+   `reshard_after_forward` 不指定时，FSDP2 对根设 `post_forward_mesh_info = None`，前向后不重新分片，预期反向马上要用；冻结模块没有反向，根就一直收齐。显式给 `fully_shard` 传 `reshard_after_forward=True` 即可。T5 的根是 1.3 亿参数的 embedding，0.25 GiB；umT5 是 1.05B，2 GiB。详见[第四章](#四torchtitan-怎样放编码器t5-分片clip-不分片)。
    </details>
 
 5. Megatron 训练中途把一个冻结模块的 `requires_grad` 改回 `True`，它会被更新吗？为什么？
@@ -921,11 +936,11 @@ ledger("CLIP-L", clip_blk, 49408 * 768, 12, clip_flops, gpus=8, batch=32, tokens
    不一致。预处理脚本用 fp32 的 T5 并传 `attention_mask`；`FluxPipeline` 用模型加载的 dtype（通常 bf16），调 T5 时不传 `attention_mask`。不传 mask 时有效 token 也会注意到填充位，所以连有效位置的输出都不同。冻结编码器的误差是系统性的，DiT 学到的是训练时那种编码。详见[第七章](#七冻结模块的精度)。
    </details>
 
-[^q0]: 每卡数字（T5-XXL 编码器 4.76B，bf16 8.87 GiB；每卡每步 32 × 512 = 16,384 个 token，前向 155 TFLOPs，MFU 0.4 时 0.39 s），按公式估算。每卡一份：常驻 8.87 GiB，无通信，0.39 s。FSDP 分片：分片 1.11 GiB 加不重新分片的根 0.25 GiB，常驻 1.35 GiB；每步经 NVLink 收 8.1 GB，每块搬 1.1 ms、算 16 ms，藏在计算后面，时间仍约 0.39 s。CPU offload：FSDP 分片加 offload 时卡上只剩根 0.25 GiB，每卡每步再经 PCIe 搬 1.2 GB，也藏得住；整份 offload 每卡每步搬 9.5 GB，不逐块预取时多 0.19 s，8 卡并发受主机内存带宽限制。预先算好：卡上为零，省掉编码的 0.44 s（一步约 3.78 s 中的 12%），代价是每样本 4 MiB 的存储、固定下来的数据增强与验证时仍要的编码器。藏得住的条件是每卡每步 token 数 $$T > \eta \cdot \text{峰值} / \text{带宽}$$：NVLink 约 1,300，PCIe 约 7,900。详见[第三章](#三四种放法的账)。
+[^q0]: 每卡数字（T5-XXL 编码器 4.76B，bf16 8.87 GiB；每卡每步 32 × 512 = 16,384 个 token，前向 155 TFLOPs，MFU 0.4 时 0.39 s），按公式估算。每卡一份：常驻 8.87 GiB，无通信，0.39 s，整步峰值约 41 GiB。FSDP 分片：分片 1.11 GiB 加不重新分片的根 0.25 GiB，常驻 1.35 GiB；每步经 NVLink 收 8.1 GB，每块搬 1.1 ms、算 16 ms，藏在计算后面，时间仍约 0.39 s，整步峰值约 34 GiB。CPU offload：FSDP 分片加 offload 时卡上只剩根 0.25 GiB，每卡每步再经 PCIe 搬 1.2 GB，也藏得住；整份 offload 每卡每步搬 9.5 GB，不逐块预取时多 0.19 s，8 卡并发受主机内存带宽限制。预先算好：卡上为零，整步峰值约 29 GiB，省掉编码的 0.44 s（一步约 3.78 s 中的 12%），代价是每样本 4 MiB 的存储、固定下来的数据增强与验证时仍要的编码器。藏得住的条件是每卡每步 token 数 $$T > \eta \cdot \text{峰值} / \text{带宽}$$：NVLink 约 1,300，PCIe 约 7,900。详见[第三章](#三四种放法的账)。
 
-[^q1]: 源码注释的理由是 CLIP 的计算与通信比低。这个比就是每卡每步过模块的 token 数：CLIP 每样本 77 token，$$T = 2{,}464$$，是 T5（16,384）的 1/6.6；每块计算 0.09 ms，12 MB 的 all-gather 受启动延迟支配。更关键的是分片只省 0.2 GiB，不到 80 GB 的 0.3%，而 T5 分片省 7.5 GiB。VAE 编码器 34M 参数，同理每卡一份。详见[第四章](#四torchtitan-的-parallelize_encoderst5-分片clip-不分片)。
+[^q1]: CLIP 的计算与通信比低，分片省下的又太少。计算与通信比就是每卡每步过模块的 token 数：CLIP 每样本 77 token，$$T = 2{,}464$$，是 T5（16,384）的 1/6.6；每块计算 0.09 ms，12 MB 的 all-gather 受启动延迟支配。更关键的是分片只省 0.2 GiB，不到 80 GB 的 0.3%，而 T5 分片省 7.5 GiB。VAE 编码器 34M 参数，同理每卡一份。详见[第四章](#四torchtitan-怎样放编码器t5-分片clip-不分片)。
 
-[^q2]: 只改一个布尔值 `requires_grad=False`，其余都由它推出：autograd 在算子的输入都不需要梯度时不建图，建图时按 `should_compute_output` 只保存会用到的输入；Megatron 的 DDP 构造时只为可训练参数分配 `_ParamAndGradBuffer`（fp32 梯度 4 字节 / 参数）并挂梯度 hook，`_get_param_groups` 只把它们放进优化器参数组（fp32 主参数与 Adam 12 字节 / 参数）；`ColumnParallelLinear` / `RowParallelLinear` 遇到冻结权重改用 `LinearWithFrozenWeight`，只保存权重、反向只算 dX。这些在构造时决定，所以冻结要在包 DDP 之前（Megatron-Bridge 在 `provide()` 里调 `freeze`），换阶段要重建。Qwen3-VL 的 `freeze` 在冻结视觉而不冻结投影时，把 merger 与 3 个 deepstack merger（共 1.6 亿参数）设回可训练。漏关一个参数不报错：torchtitan 的 VAE 没有 `requires_grad_(False)`，编码又不在 `no_grad` 里，按结构估算每卡每步多存约 15 GiB 激活。详见[第五章](#五冻结在源码里改了什么)。
+[^q2]: 只改一个布尔值 `requires_grad=False`，其余都由它推出：autograd 在算子的输入都不需要梯度时不建图，建图时按 `should_compute_output` 只保存会用到的输入；Megatron 的 DDP 构造时只为可训练参数分配 `_ParamAndGradBuffer`（fp32 梯度 4 字节 / 参数）并挂梯度 hook，`_get_param_groups` 只把它们放进优化器参数组（fp32 主参数与 Adam 12 字节 / 参数）；`ColumnParallelLinear` / `RowParallelLinear` 遇到冻结权重改用 `LinearWithFrozenWeight`，只保存权重、反向只算 dX。这些在构造时决定，所以冻结要在包 DDP 之前（Megatron-Bridge 在 `provide()` 里调 `freeze`），换阶段要重建。Qwen3-VL 的 `freeze` 在冻结视觉而不冻结投影时，把 merger 与 3 个 deepstack merger（共 1.6 亿参数）设回可训练。漏关一个参数不报错：torchtitan 的 VAE 没有 `requires_grad_(False)`，编码又不在 `no_grad` 里，按结构估算每卡在编码那一刻多占约 15 GiB；这时 DiT 还没有激活，整步峰值只高约 3 GiB。详见[第五章](#五冻结在源码里改了什么)。
 
 [^q3]: 在训练模块之前（Qwen3-VL 第一阶段的 ViT、FLUX 的文本编码器）：参数与输入都不需要梯度，autograd 不建图、不存激活，反向不进入，只付前向。在训练模块之后（第一阶段的语言模型）：输入来自可训练的 merger，要建图、要存激活，反向必须穿过全部 36 层与 `lm_head` 才能把梯度送到 merger 与第 0 到 2 层的 deepstack merger，每层只算 dX、不算 dW；TP 的 dX all-reduce 照做。所以第一阶段只训 1.6 亿参数，每样本算量 16.4（ViT 前向）+ 3.0（merger）+ 138.8（语言模型前向、线性层 dX 与 attention 反向）≈ 158 TFLOPs，仍是全量 253 TFLOPs 的 62%；参数与优化器状态从 147 GiB 降到 18.7 GiB。详见[第六章](#六冻结在训练模块之前与之后反向走多远)。
 

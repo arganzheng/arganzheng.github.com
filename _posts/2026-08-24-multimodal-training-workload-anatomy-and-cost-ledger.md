@@ -6,10 +6,10 @@ subtitle: "Workload Anatomy: Data, Frozen Encoding and Backbone in One Training 
 date: 2026-08-24
 tags: [Multimodal, VLM, Diffusion, DiT, Video Generation, Training, torchtitan, Megatron, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Megatron-Bridge v0.7.1（2026-11-19）发布于本文日期之后。
+> **更新 @2026-12-29**：torchtitan 从 v0.3.0 更新到 v0.5.0，Megatron-Bridge 从 v0.7.1 更新到 v0.8.0。torchtitan 训练 FLUX 的三段分到了两处代码里（第二章），三本账的公式与数字不变。
 
 LLM（Large Language Model，大语言模型）训练的一个样本是一条打包好的 4096-token 序列：磁盘上 16 KiB 的整数，读进来直接进模型，前向加反向约 201 TFLOPs（Tera FLOPs，万亿次浮点运算），整个模型都在训练。本系列的另外三种样本长这样：
 
@@ -134,55 +134,61 @@ LLM 训练的数据在训练开始前就离线分好词，存成整数数组（M
 
 ### 2. torchtitan 训练 FLUX 的一步
 
-换成文生图。torchtitan 的 `FluxTrainer` 把一步训练写在 `forward_backward_step` 里，整个函数就是三段：
+换成文生图。torchtitan 把一步训练分在两处：冻结编码和加噪写在 FLUX 模型自己的 `preprocess_inputs` 里，前向和反向由各个模型共用的训练引擎（`TrainingEngine`）来做。先看 `preprocess_inputs`：
 
-```python title="torchtitan/models/flux/trainer.py：FluxTrainer.forward_backward_step（v0.3.0，节选）"
+```python title="torchtitan/models/flux/model.py：FluxModel.preprocess_inputs（v0.5.0，节选）"
+input_dict["image"] = input_dict.pop("labels")
 # !ref encode +7
 input_dict = preprocess_data(
-    device=self.device,
-    dtype=self._dtype,
-    autoencoder=self.autoencoder,
-    clip_encoder=self.clip_encoder,
-    t5_encoder=self.t5_encoder,
+    device=input_dict["image"].device,
+    dtype=dtype,
+    autoencoder=autoencoder,
+    clip_encoder=clip_encoder,
+    t5_encoder=t5_encoder,
     batch=input_dict,
 )
-labels = input_dict["img_encodings"]
 
-with torch.no_grad(), torch.device(self.device):
-    noise = torch.randn_like(labels)
+image_encodings = input_dict["img_encodings"]
+clip_encodings = input_dict["clip_encodings"]
+t5_encodings = input_dict["t5_encodings"]
+batch_size = image_encodings.shape[0]
+
+with torch.no_grad(), torch.device(image_encodings.device):
+    noise = torch.randn_like(image_encodings)
     # !ref timestep
-    timesteps = torch.rand((bsz,))
+    timesteps = torch.rand((batch_size,))
     sigmas = timesteps.view(-1, 1, 1, 1)
     # !ref mix
-    latents = (1 - sigmas) * labels + sigmas * noise
-
-with torch.no_grad(), torch.device(self.device):
+    latents = (1 - sigmas) * image_encodings + sigmas * noise
+    ...
     latents = pack_latents(latents)
     # !ref target
-    target = pack_latents(noise - labels)
+    target = pack_latents(noise - image_encodings)
+```
 
-with self.train_context():
-    # !ref forward +7
-    latent_noise_pred = model(
-        img=latents,
-        img_ids=latent_pos_enc,
-        txt=t5_encodings,
-        txt_ids=text_pos_enc,
-        y=clip_encodings,
-        timesteps=timesteps,
-    )
-    loss, _ = self.loss_fn(latent_noise_pred, target, global_valid_tokens)
+它返回带噪的 `latents`、目标 `target`，以及文本嵌入、时间步这些模型参数。训练引擎拿到之后做前向和反向：
+
+```python title="torchtitan/training_engine.py：TrainingEngine._non_pp_forward_backward_microbatch（v0.5.0，节选）"
+# !ref forward
+pred = self.model_parts[0](inputs, **model_kwargs)
+loss, self.loss_metrics = self.loss_fn(
+    pred,
+    labels,
+    **loss_kwargs,
+)
+del pred
+with spmd.no_typecheck():
     # !ref backward
     loss.backward()
 ```
 
-节选删掉了位置编码的构造、上下文并行的切分和 token 计数，变量名不变。
+第一段节选删掉了位置编码的构造和上下文并行的切分，变量名不变。第二段里的 `inputs` 就是 `latents`，`labels` 就是 `target`；LLM 训练走的也是这一段。
 
 **说明**：
 
-1. **数据段在这个函数之前就做完了。**传进来的 `input_dict` 已经是解码、缩放、随机裁剪好的图像（数据加载进程在 CPU 上做，`_process_cc12m_image` 把短边缩放到目标分辨率、随机裁成方块、归一化到 $$[-1, 1]$$ 的 fp32 张量），加上 T5 与 CLIP 的 token id。
+1. **数据段在这两个函数之前就做完了。**传进来的 `input_dict` 已经是解码、缩放、随机裁剪好的图像（数据加载器在 CPU 上做，`_process_cc12m_image` 把短边缩放到目标分辨率、随机裁成方块、归一化到 $$[-1, 1]$$ 的 fp32 张量），加上 T5 与 CLIP 的 token id。
 2. **冻结编码段是[`preprocess_data`](#encode)。**它依次调用 CLIP 文本编码器、T5 编码器和 VAE 的 `encode`，得到文本嵌入与图像 latent。三个编码器都不训练，每一步现算一遍。
-3. **主干段是剩下的部分。**先[随机取一个时间步](#timestep)、[把 latent 与噪声按时间步混合](#mix)、[算出目标 `noise - labels`](#target)——这几行都在 `torch.no_grad()` 里，是逐元素运算；然后 DiT [前向一次](#forward)、[反向一次](#backward)。
+3. **主干段是剩下的部分。**先[随机取一个时间步](#timestep)、[把 latent 与噪声按时间步混合](#mix)、[算出目标 `noise - image_encodings`](#target)，这几行都在 `torch.no_grad()` 里，是逐元素运算；然后 DiT [前向一次](#forward)、[反向一次](#backward)。
 
 ### 3. 一个样本在三段里的张量
 
@@ -190,7 +196,7 @@ with self.train_context():
 %%{init: {"flowchart": {"wrappingWidth": 480}}}%%
 %% 图：torchtitan 训练 FLUX 的一步：数据段在 CPU，冻结编码段与主干段在 GPU
 flowchart TB
-    D["<b>① 数据段（CPU，数据加载进程）</b><br/>• 从 WebDataset 分片读 JPEG 与文本<br/>• 解码、缩放、随机裁剪成方块<br/>• 分词：T5 512 个 id、CLIP 77 个 id"]
+    D["<b>① 数据段（CPU，数据加载器）</b><br/>• 从 WebDataset 分片读 JPEG 与文本<br/>• 解码、缩放、随机裁剪成方块<br/>• 分词：T5 512 个 id、CLIP 77 个 id"]
     E["<b>② 冻结编码段（GPU，只前向）</b><br/>• CLIP-L：池化向量 [768]<br/>• T5-XXL：文本嵌入 [512, 4096]<br/>• VAE 编码器：latent [16, 128, 128]"]
     M["<b>加噪（逐元素，no_grad）</b><br/>• t 取自均匀分布，噪声取自高斯分布<br/>• 按 t 混合 latent 与噪声，目标 = 噪声 − latent"]
     B["<b>③ 主干段（GPU，前向 + 反向）</b><br/>• DiT 前向一次：4,608 个 token（图像 4,096、文本 512）<br/>• MSE loss，反向一次<br/>• 优化器更新 11.9B 参数"]
@@ -473,7 +479,7 @@ flowchart TB
 
 VLM 训练的第一阶段通常冻结视觉编码器和语言模型，只训连接两者的投影层，让图像特征先对齐到语言模型的输入空间（算法上的理由见[《VLM 的训练：数据、阶段与评测》](/vlm-training-recipe-data-stages-and-evaluation.html)）。Megatron-Bridge 的 Qwen3-VL-8B 预训练配方就是这样设的：
 
-```python title="megatron/bridge/recipes/qwen_vl/h100/qwen3_vl.py：qwen3_vl_8b_pretrain_4gpu_h100_bf16_mock_config（v0.7.1，节选）"
+```python title="megatron/bridge/recipes/qwen_vl/h100/qwen3_vl.py：qwen3_vl_8b_pretrain_4gpu_h100_bf16_mock_config（v0.8.0，节选）"
 cfg.model.tensor_model_parallel_size = 4
 cfg.model.freeze_language_model = True
 cfg.model.freeze_vision_model = True
@@ -483,7 +489,7 @@ cfg.model.seq_length = 4096
 
 三个开关落到模型的 `freeze` 方法上：
 
-```python title="megatron/bridge/models/qwen_vl/modelling_qwen3_vl/model.py：Qwen3VLModel.freeze（v0.7.1，节选）"
+```python title="megatron/bridge/models/qwen_vl/modelling_qwen3_vl/model.py：Qwen3VLModel.freeze（v0.8.0，节选）"
 modules = []
 if freeze_language_model and self.language_model is not None:
     modules.append(self.language_model)
@@ -594,7 +600,7 @@ Table: 四个算例单样本的显存（不切分）
 2. **冻结参数是新的一项，而且不小。**FLUX 的 T5-XXL 每卡一份就是 9 GiB；8 卡 FSDP 时 DiT 的训练状态每卡约 22 GiB，T5 不分片的话占到它的四成。怎样放它是[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)的主题。
 3. **第一阶段的显存账整个翻过来。**训练状态从 131 GiB 降到 2.4 GiB，冻结权重 16 GiB 成了大头；算量却只降了 38%。
 4. **视频的激活一个样本就放不下。**Wan 的 75,600 个 token 不重算要 415 GiB，全量重算也要 39 GiB，加上训练状态，必须把一条序列切到多卡，Megatron-Bridge 的 Wan 14B 配方开 CP（Context Parallel，上下文并行）4，见[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)。
-5. **低分辨率图像的激活小，但 batch 大。**torchtitan 默认 256²、每卡 32 个样本：一个样本不重算 4.3 GiB，32 个就是 136 GiB，所以它的默认配置开全量重算（`FullAC`），32 个样本降到约 10 GiB。
+5. **低分辨率图像的激活小，但 batch 大。**torchtitan 默认 256²、每卡 32 个样本：一个样本不重算 4.3 GiB，32 个就是 136 GiB，所以它的默认配置开全量重算（`FullActivationRematConfig`），32 个样本降到约 10 GiB。
 
 ### 3. 小结
 

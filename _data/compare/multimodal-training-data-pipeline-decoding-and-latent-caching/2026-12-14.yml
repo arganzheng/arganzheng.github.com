@@ -1,0 +1,40 @@
+# 改前 / 改后 for /versions/multimodal-training-data-pipeline-decoding-and-latent-caching/2026-12-14/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 3 节：torchtitan 的流式读与打乱"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "代码换成 v0.5.0 的两段（`cc12m-wds` 的配置、`_build_iter_dataset`）；「没有 `shuffle`」改为默认按窗口打乱，`flux_dev` 的窗口是 128 个样本；补上窗口只在局部混合、窗口里放的是解码后的图。"
+    why: "`FluxDataset` 已删，数据加载换成了 Grain，默认会打乱。"
+  - title: "第四章第 2 节：取数据的线程"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "「默认 `num_workers=0`，同步执行」改为一个后台线程、预取 2 个微批；补上 GIL 与填窗口成批停顿两件事，用表比较窗口 128 与 1000。"
+    why: "v0.5.0 没有 worker 数可调。窗口太大时，填一次要的时间可能超过 2 个微批能顶住的时间。"
+  - title: "第八章第 2 节：torchtitan 的断点状态"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "代码换成 `GrainDataLoader` 的状态；新增图：窗口缩小到 4 个样本，存下哪四个数、恢复时怎样重放；「裁剪与置空恢复后不同」改为能复现，不能复现的只剩训练卡上的 VAE 采样、噪声与时间步。"
+    why: "Grain 用（种子，样本序号）决定每个样本的随机数，旧结论不再成立。"
+  - title: "第八章第 3 节：两种状态的结构图"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "图的上排换成 Grain 的状态：窗口起点、`window_index`、`pos_in_window`、`index_for_rng`；下排 Energon 不变。引出图的一段说明 Energon 为什么要存样本键，torchtitan 不用。"
+    why: "上排画的是已经删掉的 `StatefulDataLoader` 状态。"
+  - title: "第八章第 4、5 节：换 DP 大小与恢复代价"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "新增一节讲 `energon checkpoint redist` 离线重分（16 个 DP 副本换成 8 个的例子），Energon 8.0.0 的逻辑 worker 放进提示块；恢复代价表按新的状态重写。"
+    why: "「两者都不允许改 DP 大小后恢复」不完整：直接恢复会被拒绝，但 Energon 自带离线重分工具。"
+removed:
+  - item: "`FluxDataset` 与 `ParallelAwareDataloader` 的代码节选"
+    status: "删了"
+    why: "v0.5.0 里这两个类已经没有了，换成 `SingleDatasetConfig` 与 `GrainDataLoader` 的代码。"
+  - item: "第四章：`num_workers=0` 时取数据直接加进步时间约 8%、开一个 worker 就移出关键路径"
+    status: "删了"
+    why: "取数据已在后台线程里，没有这个开关。"
+  - item: "第八章：checkpoint 里没有 RNG 状态，裁剪与置空恢复后不同"
+    status: "删了"
+    why: "裁剪与置空现在能复现；训练卡上的随机量不能复现，这一点保留在第八章第 2 节。"
+  - item: "第三、四章：T5、CLIP 用纯 Python 的慢速分词器"
+    status: "删了"
+    why: "FLUX 要求 transformers 5.10.1 以上，这两个类已由 Rust 的 `tokenizers` 实现。"
