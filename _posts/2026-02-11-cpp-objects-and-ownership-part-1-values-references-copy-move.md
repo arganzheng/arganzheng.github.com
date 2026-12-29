@@ -645,20 +645,29 @@ destroy (empty)
 
 `make()` 只创建了一个对象，没有拷贝，也没有移动：编译器把 `t` 直接建在了 `x` 的位置上。这叫**返回值优化**。`make_moved()` 多写了 `std::move`，反而妨碍了它，多出一次移动和一次析构。编译器也会警告：`moving a local object in a return statement prevents copy elision`。
 
-所以返回局部变量就写 `return t;`：
+所以返回局部变量就写 `return t;`。各种写法的结果是：
 
-| 写法 | 发生什么 |
-|---|---|
-| `return T(…);` | 不拷贝也不移动，这是标准保证的 |
-| `return t;`，`t` 是局部变量 | 通常不拷贝也不移动；编译器做不到时，自动改用移动 |
-| `return std::move(t);` | 一定移动一次，不要这样写 |
-| `return *this;` | 拷贝一次，因为 `*this` 之后还要用 |
+```mermaid
+%% 图：按值返回时 return 表达式的四种去向
+flowchart TB
+    R["return 表达式（函数按值返回 T）"] --> K1{"表达式是什么"}
+    K1 -->|"临时对象：return T(...)、return f()"| RVO["<b>RVO</b><br/>标准保证，没有拷贝也没有移动"]
+    K1 -->|"局部变量的名字：return t"| K2{"编译器能做 NRVO 吗"}
+    K2 -->|"能"| NRVO["<b>NRVO</b><br/>t 直接建在调用方的位置，没有拷贝也没有移动"]
+    K2 -->|"不能：如多个 return 返回不同的局部变量"| IM["<b>自动当作右值</b><br/>一次移动构造"]
+    K1 -->|"return std::move(t)"| PM["<b>NRVO 被阻止</b><br/>一定是一次移动构造"]
+    K1 -->|"不是局部变量：return *this"| CP2["<b>拷贝构造</b><br/>对 Tensor 是引用计数 +1"]
+```
 
-Table: 按值返回的四种写法
+图里的 RVO 和 NRVO 都是返回值优化，后者多出的 N 是 named，指返回的是有名字的局部变量。
 
-`scale_shift_cpu` 最后的 `return out;` 是第二种，不碰数据，连引用计数都不用动。
+- `make()` 走的是 NRVO，`make_moved()` 走的是「NRVO 被阻止」。
+- 返回局部变量，最差也只是移动一次。
+- `return *this;` 不一样：`*this` 在函数返回后还要用，不能搬走，只能拷贝。
 
-`x.contiguous()` 是第四种。已经连续时它返回 `*this`，拷贝的只是句柄，数据没有复制：
+`scale_shift_cpu` 最后的 `return out;` 是返回局部变量，不碰数据，连引用计数都不用动。
+
+`x.contiguous()` 是最后一种。已经连续时它返回 `*this`，拷贝的只是句柄，数据没有复制：
 
 ```cpp title="TensorBase.h：contiguous() 已经连续时返回 *this"
   TensorBase contiguous(MemoryFormat memory_format=MemoryFormat::Contiguous) const {

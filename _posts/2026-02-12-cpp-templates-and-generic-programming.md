@@ -172,10 +172,39 @@ Undefined symbols for architecture x86_64:
 
 所以**模板的定义通常直接放在头文件里**，谁用谁就能看到。
 
-> [!NOTE] 例外：在 .cpp 里点名要生成哪几份
-> 如果用到的类型就那么几种，可以把定义留在 `.cpp`，再写明要哪几份：`template float twice<float>(float);`。这叫**显式实例化**。
->
-> `Tensor::data_ptr<T>()` 就是这样：定义在 `TensorMethods.cpp`，由一个宏为每种 dtype 点名生成一份，编进 `libtorch_cpu.so`。所以对 PyTorch 不支持的类型写 `data_ptr<MyType>()`，得到的是链接错误，而不是编译错误。
+> [!NOTE] 每个 .cpp 都生成一份，不会重复定义吗
+> 不会。模板生成的函数在目标文件里是弱符号，链接器遇到同名的弱符号只留一份。代价是每个 `.cpp` 都要重新编译一遍，这是模板代码编译慢的一个原因。
+
+#### 3.1 例外：在 `.cpp` 里点名要生成哪几份
+
+如果用到的类型就那么几种，可以把定义留在 `.cpp`，再写明要哪几份：`template float twice<float>(float);`。这叫**显式实例化**。
+
+`Tensor::data_ptr<T>()` 就是这样：头文件里只有声明，定义在 `TensorMethods.cpp`，由宏 `DEFINE_CAST` 为每种 dtype 点名生成一份，编进 `libtorch_cpu.so`。
+
+```mermaid
+%% 图：模板实例在哪里生成：定义在头文件时每个翻译单元各生成一份由链接器合并，只给声明时由 libtorch_cpu.so 统一提供
+flowchart TB
+    subgraph HDR["定义在头文件里：intrusive_ptr&lt;TensorImpl&gt;::reset_()"]
+        direction TB
+        A1["<b>a.cpp</b><br/>include 头文件，实例化 reset_()"] --> O1["a.o：reset_() 是弱符号"]
+        A2["<b>b.cpp</b><br/>include 头文件，实例化 reset_()"] --> O2["b.o：reset_() 是弱符号"]
+        O1 --> L1["链接器：同名弱符号只保留一份"]
+        O2 --> L1
+    end
+    subgraph EXP["头文件只有声明：data_ptr&lt;T&gt;()"]
+        direction TB
+        U["<b>my_ext.cpp</b><br/>调 data_ptr&lt;float&gt;() 与 data_ptr&lt;MyStruct&gt;()"] --> UO["my_ext.o：两个未定义引用（U）"]
+        TM["<b>TensorMethods.cpp</b><br/>DEFINE_CAST 对每种 dtype 写一行显式实例化"] --> SO["libtorch_cpu.so：data_ptr&lt;float&gt; 等已定义并导出"]
+        UO --> L2{"链接器解析 U"}
+        SO --> L2
+        L2 -->|"float：找到定义"| OK["链接成功"]
+        L2 -->|"MyStruct：没有任何地方定义过"| ERR["undefined reference"]
+    end
+    HDR ~~~ EXP
+```
+
+- 左边是默认做法：任何 `T` 都能用，但每个 `.cpp` 都要编译一遍。
+- 右边只编译一次，但 `T` 只能是列表里的类型。对别的类型写 `data_ptr<MyStruct>()`，编译能过，链接时才报错。
 
 ## 三、枚举到类型的映射
 
@@ -798,6 +827,35 @@ IntArrayRef sizes(const TensorBase& t) { return t.sizes(); }
 **lambda 被编译了几次？** `AT_DISPATCH_FLOATING_TYPES` 是两次。宏把它的文本贴进两个 `case`，成了两个 lambda，一个的 `scalar_t` 是 `double`，一个是 `float`。换成支持更多 dtype 的宏，就编译更多次。
 
 运行时的 dtype 由 `switch` 选中一个 `case`，之后执行的就是为这个类型专门编译的代码。
+
+把各章连起来，一个 kernel 从源码到运行要经过这些步骤：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
+%% 图：模板从定义到运行期调用的全过程：填实参、实例化、链接合并与入口 switch
+flowchart TB
+    subgraph CT["编译期：每个翻译单元各做一遍"]
+        direction TB
+        DEF["<b>模板定义（头文件）</b><br/>• template &lt;typename T&gt; void kernel(...)<br/>• 本身不生成机器码"]
+        ARG["<b>模板实参</b><br/>• 类型 float<br/>• 值 N = 4<br/>• lambda 的闭包类型"]
+        INST["<b>实例化</b><br/>• 代入实参，选主模板或特化<br/>• if constexpr 去掉不适用的分支"]
+        OBJ["<b>目标文件 a.o、b.o</b><br/>kernel&lt;float&gt;、kernel&lt;double&gt; 各是一个弱符号"]
+        DEF -- "被使用时才触发（第二章）" --> INST
+        ARG -- "从调用实参推导，或显式写 &lt;T&gt;（第二、三章）" --> INST
+        INST -- "每组实参生成一份函数" --> OBJ
+    end
+    LNK["<b>链接</b><br/>各目标文件里的同名弱符号只保留一份"]
+    LIB["<b>libtorch_cpu.so</b><br/>kernel&lt;float&gt; 与 kernel&lt;double&gt;：两份独立的机器码"]
+    OBJ --> LNK
+    LNK --> LIB
+    subgraph RT["运行期：每次调用 kernel 入口执行一次"]
+        direction TB
+        DT["<b>dtype 的值</b><br/>input.scalar_type() 返回 ScalarType::Float"]
+        SW["<b>AT_DISPATCH_FLOATING_TYPES</b><br/>展开成 switch，每个 case 里定义 scalar_t 并调用对应实例"]
+        DT --> SW
+    end
+    SW -- "case Float：调 kernel&lt;float&gt;（第五章）" --> LIB
+```
 
 写 kernel 时照这几条做：
 

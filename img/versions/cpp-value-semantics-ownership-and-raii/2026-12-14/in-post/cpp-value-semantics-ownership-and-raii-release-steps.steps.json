@@ -1,0 +1,181 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "make_and_fill() 里 empty() 先在 StorageImpl 的成员初始化列表里 malloc 24 字节（0x101459c20），再构造 StorageImpl、TensorImpl；按值返回走 NRVO，x 是唯一持有者，TensorImpl 计数 1，StorageImpl 计数 1。",
+   "code": "data_(allocator->allocate(nbytes)), nbytes_(nbytes), allocator_(allocator) {",
+   "show": [
+    "h-ti",
+    "h-si",
+    "h-data",
+    "h-arrows",
+    "r1-n",
+    "r1-stmt",
+    "r1-x",
+    "r1-y",
+    "r1-zw",
+    "r1-ti",
+    "r1-si",
+    "r1-out"
+   ]
+  },
+  {
+   "caption": "Tensor y = x：拷贝句柄 = 复制 TensorImpl 指针 + retain_()，计数 1 → 2。y 和 x 指向同一个 TensorImpl，y[4] 读到 x 写进去的 4，数据没有拷贝。",
+   "code": "intrusive_ptr(const intrusive_ptr& rhs) noexcept : target_(rhs.target_) { retain_(); }",
+   "show": [
+    "r2-n",
+    "r2-stmt",
+    "r2-x",
+    "r2-y",
+    "r2-zw",
+    "r2-ti",
+    "r2-si",
+    "r2-out"
+   ],
+   "move": {
+    "r2-y": "r1-x"
+   },
+   "merge": {
+    "r2-ti": [
+     "r1-ti",
+     "r1-x"
+    ]
+   }
+  },
+  {
+   "caption": "内层作用域 Tensor z = y：又一次拷贝句柄，计数 2 → 3。堆上什么都没发生。",
+   "code": "Tensor z = y;",
+   "show": [
+    "r3-n",
+    "r3-stmt",
+    "r3-x",
+    "r3-y",
+    "r3-zw",
+    "r3-ti",
+    "r3-si",
+    "r3-out"
+   ],
+   "move": {
+    "r3-zw": "r2-y"
+   },
+   "merge": {
+    "r3-ti": [
+     "r2-ti",
+     "r2-y"
+    ]
+   }
+  },
+  {
+   "caption": "z 离开作用域：~Tensor(z) → reset_()，计数 3 → 2。还没到 0，不释放任何东西。",
+   "code": "~intrusive_ptr() noexcept { reset_(); }",
+   "show": [
+    "r4-n",
+    "r4-stmt",
+    "r4-x",
+    "r4-y",
+    "r4-zw",
+    "r4-ti",
+    "r4-si",
+    "r4-out"
+   ],
+   "merge": {
+    "r4-ti": [
+     "r3-ti",
+     "r3-zw"
+    ]
+   }
+  },
+  {
+   "caption": "x = Tensor()：移动赋值做 copy-and-swap，x 换成空指针，x 原来那份引用随临时对象析构释放，计数 2 → 1。y 还持有，数据不能释放。",
+   "code": "intrusive_ptr tmp(std::move(rhs));",
+   "show": [
+    "r5-n",
+    "r5-stmt",
+    "r5-x",
+    "r5-y",
+    "r5-zw",
+    "r5-ti",
+    "r5-si",
+    "r5-out"
+   ],
+   "merge": {
+    "r5-ti": [
+     "r4-ti",
+     "r4-x"
+    ]
+   }
+  },
+  {
+   "caption": "Tensor w = std::move(y)：移动构造只把指针从 y 交给 w，再把 y 置空，计数仍是 1；y.defined() = 0。",
+   "code": "intrusive_ptr(intrusive_ptr&& rhs) noexcept : target_(rhs.target_) { rhs.target_ = nullptr; }",
+   "show": [
+    "r6-n",
+    "r6-stmt",
+    "r6-x",
+    "r6-y",
+    "r6-zw",
+    "r6-ti",
+    "r6-si",
+    "r6-out"
+   ],
+   "move": {
+    "r6-zw": "r5-y",
+    "r6-ti": "r5-ti"
+   }
+  },
+  {
+   "caption": "main 返回，最后一个句柄 w 析构：计数 1 → 0，reset_() 执行 delete TensorImpl，先跑析构函数体，打印 TensorImpl(0x101459a50) dtor。",
+   "code": "if (target_ && --target_->refcount_ == 0) {",
+   "show": [
+    "h-ti-dead",
+    "r7-n",
+    "r7-stmt",
+    "r7-x",
+    "r7-y",
+    "r7-zw",
+    "r7-ti",
+    "r7-si",
+    "r7-out"
+   ],
+   "merge": {
+    "r7-ti": [
+     "r6-ti",
+     "r6-zw"
+    ]
+   }
+  },
+  {
+   "caption": "函数体之后 TensorImpl 的成员逆序析构，轮到 storage_：它是 intrusive_ptr<StorageImpl>，StorageImpl 计数 1 → 0，delete StorageImpl，打印 StorageImpl(0x101459bf0) dtor。",
+   "code": "intrusive_ptr<StorageImpl> storage_;",
+   "show": [
+    "h-si-dead",
+    "r8-n",
+    "r8-stmt",
+    "r8-x",
+    "r8-y",
+    "r8-zw",
+    "r8-ti",
+    "r8-si",
+    "r8-out"
+   ],
+   "move": {
+    "r8-si": "r7-si"
+   }
+  },
+  {
+   "caption": "StorageImpl 的成员 data_ 析构：DataPtr 里的 unique_ptr 调删除器 CPUAllocator::Delete，打印 free 0x101459c20。内存在 main 的最后一条语句之后、进程退出之前归还；换成 cudaFree 其余代码不变。",
+   "code": "std::free(p);",
+   "show": [
+    "h-data-dead",
+    "r9-n",
+    "r9-stmt",
+    "r9-x",
+    "r9-y",
+    "r9-zw",
+    "r9-ti",
+    "r9-si",
+    "r9-out"
+   ]
+  }
+ ]
+}
