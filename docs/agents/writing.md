@@ -344,6 +344,17 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   `/:title.html`; renaming it orphans the post's comments (one discussion per `page.url`).
 - Reading time shown = body without code blocks / 450 chars per minute.
 
+## Every revision: check whether the versions are still current
+
+- Whenever a post is revised, for any reason, first compare its pinned frameworks with the latest
+  stable releases (tags + release notes) and with what is mainstream now.
+- Something the post teaches was removed, replaced, renamed or changed its default: refresh the
+  post to the latest stable version in the same change (large ones: list them and ask first).
+- Nothing the post covers changed: leave the pin, and say in the report which versions were checked.
+- An implementation that is gone is replaced by the current mainstream one, not just deleted.
+- A refresh covers the whole series consistently: body posts, overview pins, recap, deck, and the
+  pins listed in `docs/agents/series.md`.
+
 ## Version rule: update-note exception
 
 - When no usable version predates the post (no tag, or the only tag is months stale), or a
