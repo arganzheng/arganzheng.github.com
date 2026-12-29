@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-pytorch
-title: "PyTorch 深度实践（06）：Dispatcher 与算子系统"
+title: "PyTorch 深度实践（07）：Dispatcher 与算子系统"
 subtitle: "The Dispatcher and Operator System in PyTorch"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true

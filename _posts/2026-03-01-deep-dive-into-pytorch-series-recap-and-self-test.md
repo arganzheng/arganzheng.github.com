@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-pytorch
-title: "PyTorch 深度实践（12）：系列总结与通关自测"
+title: "PyTorch 深度实践（15）：系列总结与通关自测"
 subtitle: "Deep Dive into PyTorch: Series Recap and Final Self-Test"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true

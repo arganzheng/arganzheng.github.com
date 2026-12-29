@@ -1,10 +1,11 @@
 ---
 layout: post
 series: deep-dive-into-pytorch
-title: "PyTorch 深度实践（10）：分布式 PyTorch"
-subtitle: "Distributed Training in PyTorch: Collectives, DDP, FSDP, TP, PP, CP and EP"
+title: "PyTorch 深度实践（13）：分布式 PyTorch（下）——TP、PP、CP 与 EP：把计算也切开"
+subtitle: "Distributed PyTorch, Part 2: TP, PP, CP and EP, Splitting the Computation"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
+date: 2026-02-28 12:00:00
 updated: 2026-12-29
 ---
 
