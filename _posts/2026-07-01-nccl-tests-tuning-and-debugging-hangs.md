@@ -80,7 +80,7 @@ flowchart TB
 两半面对的是同一条路径。一次 `dist.all_reduce` 从 Python 到线路要穿过六层，上一层决定下一层能做什么，而三种现象进入这条路径的位置不同：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：一次 all_reduce 从 Python 到线路的路径，以及三种现象各从哪一头开始查
 flowchart TB
     SYM{"现象：慢 · 卡 · 结果不对"}
@@ -1113,15 +1113,15 @@ grep -H "Out of bounds" check.*.log     # 全部应为 "0 OK"
 先看曲线偏在哪一段，再按这一段往下查：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：「慢」的判别树——先和参考线比出偏在哪一段，跨机再先用 ib_write_bw 把网络本身排除
 flowchart TB
     START["<b>先做基线</b><br/>• nccl-tests 单机、多机各一条曲线<br/>• 与第三章参考线、cost_model 预测比<br/>• 跨机时另测两机之间的 ib_write_bw"]
     START --> Q1{"偏在哪一段？"}
-    Q1 -->|"右端平台低，节点内"| IN["<b>节点内路径或 channel</b><br/>• topo -m：GPU 间是 NV# 还是 PIX / PXB / SYS<br/>• 日志是 via P2P 还是 via SHM<br/>• channel 数是否明显偏少<br/>• H100 上没有 NVLS 那一行：驱动或 Fabric Manager"]
+    Q1 -->|"右端平台低，节点内"| IN["<b>节点内路径或 channel</b><br/>• topo -m：GPU 间是 NV# 还是 PIX / PXB / SYS<br/>• 日志是 via P2P 还是 via SHM<br/>• channel 数是否明显偏少<br/>• H100 没有 NVLS 那行：查驱动、Fabric Manager"]
     Q1 -->|"右端平台低，跨机"| Q2{"ib_write_bw 正常？"}
     Q2 -->|"不正常"| NET["<b>网络本身</b><br/>• 链路速率、PFC / ECN、丢包计数<br/>• 不是 NCCL 的问题"]
-    Q2 -->|"正常"| X["<b>NCCL 没用好网络</b><br/>• Using network Socket：没走 RDMA<br/>• 日志没有 GDRDMA：修 GPU 与网卡的亲和<br/>• 网卡少于 GPU 或混入慢网卡：NCCL_IB_HCA<br/>• 时高时低：QPS_PER_CONNECTION、CROSS_NIC=0"]
+    Q2 -->|"正常"| X["<b>NCCL 没用好网络</b><br/>• Using network Socket：没走 RDMA<br/>• 日志没有 GDRDMA：修 GPU 与网卡的亲和<br/>• 网卡少于 GPU 或混入慢网卡：NCCL_IB_HCA<br/>• 时高时低：QPS_PER_CONNECTION<br/>• 或 CROSS_NIC=0"]
     Q1 -->|"左端整体偏低"| S["<b>小消息延迟</b><br/>• -U 1 的 proto 应为 LL / LL128<br/>• 进程与 GPU、网卡是否同 NUMA<br/>• proxy 线程是否被抢占"]
     Q1 -->|"曲线正常，训练慢"| FW["<b>框架侧</b><br/>• 小消息没合并：bucket、FSDP 策略<br/>• 多个组共享网卡、争 SM"]
     classDef dec fill:#fff8e1,stroke:#f9a825;
@@ -1201,10 +1201,10 @@ flowchart TB
 先分是不是 NaN，再看各 rank 的结果互相一致不一致：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
 %% 图：「错」的判别树——NaN 先找源头 rank；结果一致是归约顺序，不一致再看加同步是否消失、nccl-tests 是否也报错
 flowchart TB
-    START["<b>结果不对</b><br/>• 与预期、与上一版本、或各 rank 之间对不上<br/>• NAN_CHECK 即 TORCH_DIST_NAN_CHECK=1<br/>• 比结果：算校验和再 all_gather<br/>• synchronize：通信前后各加一次 torch.cuda.synchronize()"]
+    START["<b>结果不对</b><br/>• 与预期、与上一版本、或各 rank 之间对不上<br/>• NAN_CHECK 即 TORCH_DIST_NAN_CHECK=1<br/>• 比结果：算校验和再 all_gather<br/>• synchronize：通信前后各同步一次"]
     START --> QN{"是 NaN 吗？"}
     QN -->|"是"| NC{"开 NAN_CHECK 后<br/>有 rank 报错？"}
     NC -->|"有"| SRC["<b>报错的 rank 就是源头</b><br/>• 查它的计算：溢出、除零、坏样本"]

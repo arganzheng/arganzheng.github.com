@@ -230,15 +230,16 @@ auto values = store->multiGet(keys);
 一个组的 communicator 从哪条路来，由两个判断决定，三条路最后收口到同一处：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 325}}}%%
 %% 图：创建 communicator 的三条路：ncclCommSplit、多 root scalable init、单 root 经 Store 分发
 flowchart TB
     Start["<b>_new_process_group_helper</b><br/>建默认组或子组"]
     Q1{"子组，且父组后端相同、<br/>communicator 已建好？"}
-    Split["<b>一、ncclCommSplit</b><br/>• split(store, ranks, opts)<br/>• color 是子组里最小的 rank，key 是组内下标<br/>• 集合调用：父组成员都要参与，不在子组的传 NCCL_SPLIT_NOCOLOR"]
+    Split["<b>一、ncclCommSplit</b><br/>• split(store, ranks, opts)<br/>• color：子组里最小的 rank<br/>• key：组内下标<br/>• 父组成员都要参与<br/>• 不在子组的传 NCCL_SPLIT_NOCOLOR"]
     Q2{"组的大小超过<br/>TORCH_NCCL_RANKS_PER_ROOT（默认 128）？"}
-    Many["<b>二、多 root scalable init</b><br/>• numRoots = ceil(comm_size / ranksPerRoot)<br/>• getRootIndex 挑出哪些 rank 当 root<br/>• 每个 root 各自 ncclGetUniqueId，写 key nccl_storekey_0_r<br/>• 所有 rank 用 multiGet 一次收齐<br/>• ncclCommInitRankScalable"]
-    One["<b>三、单 root 经 Store 分发</b><br/>• rank 0 调 ncclGetUniqueId，写 key nccl_storekey_0<br/>• 所有 rank 等这个 key 出现，超时即报错<br/>• ncclCommInitRankConfig"]
-    Post["<b>三条路共同的收尾 initNcclResources（第三章）</b><br/>• 从 stream pool 取一条作 internal_stream_<br/>• 建一个 dependency_event_<br/>• 起 watchdog 线程"]
+    Many["<b>二、多 root scalable init</b><br/>• 按 ranksPerRoot 算出 root 数<br/>• getRootIndex 挑出哪些 rank 当 root<br/>• 每个 root 各自 ncclGetUniqueId<br/>• 写 key nccl_storekey_0_r<br/>• 所有 rank 用 multiGet 一次收齐<br/>• ncclCommInitRankScalable"]
+    One["<b>三、单 root 经 Store 分发</b><br/>• rank 0 调 ncclGetUniqueId<br/>• 写 key nccl_storekey_0<br/>• 所有 rank 等这个 key 出现，超时即报错<br/>• ncclCommInitRankConfig"]
+    Post["<b>共同的收尾 initNcclResources</b><br/>• 从 stream pool 取一条作 internal_stream_<br/>• 建一个 dependency_event_<br/>• 起 watchdog 线程"]
     Start --> Q1
     Q1 -->|"是"| Split
     Q1 -->|"否"| Q2
@@ -295,6 +296,7 @@ Table: nccl2 目录下各文件的职责
 **send / recv 和集合通信共用同一个 communicator、同一条内部 stream。** 好处是不用为每对 rank 另建两成员的 communicator；代价是它们在同一条队列里排队。`isend` 排在一次没完成的异步 all_reduce 后面，要等它跑完才开始。几个 `isend` / `irecv` 分开发，也是一个接一个执行：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：3 个 rank 沿环各发一次、收一次：分开发会互相等，放进 batch_isend_irecv 就是一个 kernel
 flowchart TB
     subgraph SEP["分开发：每个 rank 先 isend(下一个) 再 irecv(上一个)"]
@@ -308,7 +310,7 @@ flowchart TB
     end
     subgraph BAT["batch_isend_irecv：send 与 recv 进同一个 ncclGroup"]
         direction LR
-        B0["<b>每个 rank 一个 kernel</b><br/>• send 与 recv 在不同 channel 上同时推进"]
+        B0["<b>每个 rank 一个 kernel</b><br/>• send 与 recv 走不同 channel，同时推进"]
         B1["<b>没有先后</b><br/>• 不会成环"]
         B0 --> B1
     end
@@ -363,7 +365,7 @@ try {
 状态只在有人调 `checkStatus()` 时才推进：watchdog 每 1 s 一次，主线程在下一次集合通信和 `wait()` 里也会调。推动它的信号来自三个互不相关的源：GPU 的 event、host 的 steady_clock、NCCL 后台的异步错误。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 255}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：WorkNCCL 的状态机：NOT_STARTED → INPROGRESS → COMPLETED，超时与错误由 checkStatus 轮询发现
 flowchart TB
     Enq["<b>NOT_STARTED</b><br/>• createWork 时 workStartTime = now<br/>• enqueueWork 放进 WorkNCCLQueue"]
@@ -405,7 +407,7 @@ start event 触发只说明本 rank 的 stream 轮到了这次通信，不说明
 两个组在同一进程、同一张卡上，有些东西是共享的，有些是每组一份的：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 245}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：同一进程里两个 ProcessGroupNCCL 实例：TCPStore 共享，communicator、stream、event、work 队列与 watchdog 线程每组一份
 flowchart TB
     Store["<b>TCPStore（进程内唯一，控制面）</b><br/>各组用不同前缀的 PrefixStore 隔离 key"]
@@ -419,7 +421,7 @@ flowchart TB
         T2["<b>internal_stream_ = stream B</b><br/>dependency_event_"]
         T3["<b>WorkNCCLQueue</b><br/>一条 watchdog 线程"]
     end
-    GPU["<b>device 0</b><br/>• stream A 与 stream B 之间没有任何 event 依赖<br/>• 两组的 kernel 可以并发读写同一块显存"]
+    GPU["<b>device 0</b><br/>• 两条 stream 之间没有 event 依赖<br/>• 两组的 kernel 可以并发读写同一块显存"]
     Store -->|"ncclUniqueId（key 前缀 default_pg）"| D1
     D1 -->|"ncclCommSplit"| T1
     D1 ~~~ D2 ~~~ D3
@@ -497,6 +499,7 @@ return sync_stream(internal_stream);
 以 `cuda:0` 上的一次 `dist.all_reduce(t, async_op=True)` 为例，依次碰到的对象：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
 %% 图：all_reduce 一次走完：查旧 work、选 stream、建 Work、入队 kernel、记两个 event、交给 watchdog
 flowchart TB
     S["<b>dist.all_reduce(t, async_op=True)</b><br/>• t 在 cuda:0<br/>• 后端入口先把 sequence_number_ 加一"]
@@ -925,10 +928,10 @@ Table: Inductor 重排通信节点的配置
 communicator 建好之后，`initNcclResources` 起一条 `timeoutWatchdog` 线程，每个 process group 一条（`TORCH_NCCL_BLOCKING_WAIT=1` 时不起）。它和主线程之间没有直接调用关系，靠 `WorkNCCLQueue` 与 communicator 的状态 `comm_state_` 联系：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
 %% 图：主线程与 watchdog 线程：都会检查 WorkNCCLQueue，谁先发现超时或错误，谁就运行 abort hook 并终止进程
 flowchart TB
-    Main["<b>主线程</b><br/>• 每次集合通信开头：checkAndAbortIfTimedOutOrError<br/>• 结尾：enqueueWork"]
+    Main["<b>主线程</b><br/>• 每次集合通信开头先检查一次<br/>• 结尾：enqueueWork"]
     List["<b>WorkNCCLQueue</b><br/>每条 stream 一个队列，mutex 保护"]
     WD["<b>watchdog 线程</b><br/>• 每 1 s 一轮<br/>• 先查队列，再查 ncclCommGetAsyncError"]
     Comm["<b>NCCL communicator</b><br/>proxy 线程、网络的错误记在这里"]
@@ -994,11 +997,12 @@ if (comm_state_ == CommState::NORMAL) {
 一轮里的检查和处置顺序：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
 %% 图：watchdog 的一轮：先看队头的 work，再看 communicator 的异步错误，出错就 dump 后处置
 flowchart TB
     L["<b>timeoutWatchdog</b><br/>• 每 1 s 一轮<br/>• 对每条 stream 的队列，从队头开始看"]
     A{"队头 work 的 checkStatus()"}
-    D["<b>COMPLETED</b><br/>• 出队，shelf 移进 completedInputTensors_<br/>• 发布结果，Flight Recorder 把条目改成 completed<br/>• 接着看下一个"]
+    D["<b>COMPLETED</b><br/>• 出队，shelf 移进 completedInputTensors_<br/>• 发布结果<br/>• Flight Recorder 条目改成 completed<br/>• 接着看下一个"]
     K["<b>NOT_STARTED / INPROGRESS</b><br/>• 留在队里，这条 stream 看到这里为止"]
     M["<b>TIMEDOUT / ERROR</b><br/>• comm_state_ 改成 TIMEOUT 或 ERROR"]
     X{"ncclCommGetAsyncError<br/>有错？"}

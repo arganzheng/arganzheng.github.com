@@ -6,6 +6,7 @@ subtitle: "The Machine: How the Parts of a GPU Server Work Together"
 tags: [PCIe, DMA, Linux, GPU, AI-Infra]
 catalog: true
 date: 2026-06-22
+updated: 2026-12-29
 ---
 
 本系列后面每一篇都在同一台机器上做文章：数据从 GPU 显存出发，经过 PCIe（PCI Express：服务器里 CPU 与 GPU、网卡等设备之间的总线，第四章细讲）到网卡，再由网卡送出机箱；中途可能落在主机内存里，由 CPU 上的一个线程推进。[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html)讲这些链路各有多快，[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)讲网卡怎样绕过内核，[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 [NCCL](# "tip: NVIDIA Collective Communications Library，NVIDIA 的集合通信库：多张 GPU 之间的 all-reduce 等通信都由它完成") 怎样从 `/sys` 读出拓扑。它们都默认读者知道几件更底层的事：CPU 怎样找到一块设备、怎样给它下命令，设备怎样自己读写内存，做完以后怎样告诉 CPU。本文把这几件事讲清楚。
@@ -260,22 +261,23 @@ cat /sys/devices/system/node/node0/cpulist
 
 Linux 默认按 **first touch** 分配物理内存：`malloc`、`mmap` 只是在进程里划出一段虚拟地址，物理页要等某个线程第一次写这一页时才分配，而且分配在这个线程**当时**所在核的 NUMA 节点上。所以一块 buffer 落在哪个节点，取决于谁第一次写它，而不是谁调用了分配函数。锁页的分配（`cudaHostAlloc`）要在调用里就把物理页准备好，物理页落在调用线程当时所在的节点上，道理一样。
 
-看一个例子：一台双路服务器，GPU0 和它旁边的网卡都在节点 0；启动器把 rank 0 的进程绑在了节点 1 的核上（绑错了，或者根本没按 GPU 绑）。NCCL 要在主机内存里放一批 buffer，GPU0 和网卡会反复对它们做 DMA：
+看一个例子：一台双路服务器，GPU0 和它旁边的网卡都在节点 0；启动器没有绑核，rank 0 的进程允许用全部核，初始化时线程恰好跑在节点 1 上。NCCL 要在主机内存里放一批 buffer，GPU0 和网卡会反复对它们做 DMA：
 
 ![NCCL 先把线程切到 GPU 附近的核，再分配主机侧 buffer：buffer 落在哪个 NUMA 节点，取决于分配时线程在哪](/img/in-post/server-hardware-affinity-first-touch.svg)
 
 **说明**：
 
 - **不切亲和**（右上）：分配 buffer 的线程在节点 1，buffer 就落在节点 1 的内存里。之后网卡和 GPU0 每做一次 DMA，都要从节点 0 经 UPI 跨到节点 1。
-- **NCCL 的做法**（左边四步，右下）：初始化时先记下线程原来的亲和，切到 GPU0 所在节点的核上，在这期间分配主机侧的 buffer，最后恢复原来的亲和。buffer 落在节点 0，DMA 不出这颗 CPU。这段时间里创建的线程（比如 proxy 线程）也继承这组核。
+- **NCCL 的做法**（左边四步，右下）：初始化时先记下线程原来的亲和，切到「进程允许的核」和「GPU0 所在节点的核」的交集上，这里就是节点 0 的全部核，在这期间分配主机侧的 buffer，最后恢复原来的亲和。buffer 落在节点 0，DMA 不出这颗 CPU。这段时间里创建的线程（比如 proxy 线程）也继承这组核。
 - **恢复亲和**：第 ④ 步只改线程以后跑在哪里，已经分配的物理页不会搬家。
+- **进程被绑错节点时不管用**：如果启动器把进程绑死在节点 1 的核上，交集为空，NCCL 放弃切换，buffer 仍然落在节点 1，要靠改绑核或 `NCCL_IGNORE_CPU_AFFINITY=1` 解决（[《硬件互联》第六章](/hardware-interconnect-pcie-nvlink-and-topology.html#3-nccl-如何读取并使用亲和nccl_ignore_cpu_affinity)）。
 
-这四步写成代码是这样（示意，NCCL 的实际代码在 [`src/init.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/init.cc)，切亲和在拓扑探测之后，恢复在初始化结束时）：
+这四步写成代码是这样（示意，NCCL 的实际代码在 [`src/init.cc`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/init.cc)，切亲和在拓扑探测之后，恢复在初始化结束时）：
 
 ```c title='先切亲和，再分配（示意）'
 cpu_set_t saved, gpu_cpus;
 sched_getaffinity(0, sizeof(saved), &saved);       // ① 记下原来的亲和
-/* gpu_cpus = GPU0 所在节点的核，可以从 /sys/bus/pci/devices/<BDF>/local_cpulist 读出 */
+/* gpu_cpus = saved 与 GPU0 所在节点的核的交集；后者可以从 /sys/bus/pci/devices/<BDF>/local_cpulist 读出 */
 sched_setaffinity(0, sizeof(gpu_cpus), &gpu_cpus); // ② 切到节点 0 的核
 
 char *buf = malloc(size);    // 只划出虚拟地址，还没有物理页
