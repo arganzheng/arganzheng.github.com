@@ -223,10 +223,20 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 取 batch：切 B 段、每段 T + 1 个连续 token，前 T 个是输入、后 T 个是目标，共 B × T 个预测，前文长度 1～T 都有。T 不超过上下文长度上限；nanoGPT 两者同为 block_size。
 上下文长度：上限是硬限制（wpe 只有 block_size 行；BERT 512、GPT-2 1024、GPT-3 2048），训练用过的最大 T 是软限制。玩具实验（上限 8）：可训练位置表、T = 5 训练，位置 5 只猜对 39.6%；同样结构 T = 8 训练全对；固定正弦位置、T = 5 训练在这个任务上也全对——超过训练长度是「没有保证」，不是「一定不行」。
 teacher forcing 指的是每个位置的输入用真实文本，不用模型自己上一步的预测。
-算交叉熵前把 logits 拍平成 [B·T, V]、targets 拍平成 [B·T]：F.cross_entropy 按一行一个样本收输入，各位置的 loss 互不相干。
+算交叉熵前把 logits 拍平成 [B·T, V]、targets 拍平成 [B·T]：F.cross_entropy 按一行一个样本收输入，各位置的 loss 互不相干。玩具模型的 10 行各算一个 loss（第 0 行：正确答案 3 的概率 0.0677，−ln 得 2.693），平均是 2.7805。
 训练不需要 KV cache：一段数据只前向一次，K、V 当场用完；下一步换了 batch、参数也变了，存下来也对不上。
 AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 步修正后改动 = lr × g / 绝对值 g，大小都约等于 lr = 0.01，梯度 0.14 和 0.00017 的参数都改 0.01；backward 是往 .grad 上累加，所以每步要 zero_grad。
 结论原文：causal mask + teacher forcing 让一段 T 个 token = T 个训练样本；推理时旧 token 的 K、V 不变，**算一次存下来就是 KV cache**——训练 / prefill / decode 是三种形态。
+</aside>
+
+<!-- v -->
+
+### 交叉熵：10 行各算一个 loss，再平均
+
+![F.cross_entropy 把 10 行变成一个 loss：每行取正确答案的分数，经 softmax 得到概率 p，再取 −ln p，10 个 loss 平均成 2.7805](/img/in-post/transformer-02-cross-entropy-rows.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文 /transformer-token-journey-training.html 第五章第 1 节。B = 2、T = 5，logits 拍平成 [10, 16]，targets 拍平成 [10]。前 5 行（第 0 段）平均 2.7583，后 5 行平均 2.8028，合起来 2.7805。传进去的是 logits，softmax 在 F.cross_entropy 里面做。
 </aside>
 
 <!-- v -->
