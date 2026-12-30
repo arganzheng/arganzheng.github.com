@@ -219,15 +219,33 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   question; a checklist item is a hypothesis, not a mandate.
 - "The prose doesn't cover it" is no reason to drop a valuable diagram: if the concept belongs to
   the post's topic, add prose and diagram together. Skip only when out of scope or no gain.
-- Mechanisms get a data-structure figure, not only a flowchart (程序 = 算法 + 数据结构): when a
-  section explains how something works underneath (a cache, a graph transform, fusion, memory
-  reuse, a runtime hook), draw the steps (Mermaid flowchart) and the objects they read / write
-  (hand SVG; how: `docs/agents/figures.md`). Follow the figure with 「**说明**：」
-  (list or numbered paragraphs: see "Lists, paragraphs, tables").
+- Mechanisms get a flowchart and a data-structure figure: next section.
 - Placement figures (MIG slices) also show why an excluded placement is illegal.
 - Series prerequisite posts (00·N) have at least one figure in every `###` section; the only
   exception is a section that is purely a lookup table.
 - Which form (Mermaid / SVG / table / ASCII) and how to draw: `docs/agents/figures.md`.
+
+## Mechanisms: flowchart + data-structure figure
+
+程序 = 算法 + 数据结构。只有流程图，读者知道有哪几步，但不知道每一步具体操作了什么。讲原理时两者搭配：
+
+- **流程图**（Mermaid）讲步骤：先做什么、后做什么、在哪里分支。
+- **数据结构图**（手写 SVG）讲步骤读写的对象：有哪些对象、关键字段和值、谁指向谁、在哪块内存
+  （显存、主机内存、共享内存）、谁写谁读；对象会变时画前 / 后。
+- **两张图对得上**：用同一个例子、同样的名字和数值；放在同一节，图后的「**说明**：」写清哪一步
+  改了哪个字段。
+- **形象好懂**：数组画成带下标的格子，记录画成带字段的行，填真实数值，不画空框，也不把结构体的
+  字段全抄上去。字段名用所钉版本源码里的真名。画法见 `docs/agents/figures.md`。
+
+适用于讲底层怎样工作的小节（缓存、队列、图变换、内存复用、连接与缓冲、线程协作等）。没有状态的
+判断流程、一两句能说清的步骤不用硬配。
+
+改稿、拆篇时：
+
+- 已有的内存 / 数据结构图和它的字段说明默认保留；要合并、挪走或删掉，按「no valuable content is
+  lost」写明去处。原来只有流程图的机制，借这次补上结构图。
+- 动笔前列一张「机制 | 流程图 | 数据结构图」表，空着的格子补上，或写明为什么不需要；汇报时附上。
+- 对比页两边截同一个机制，原有的结构图要截进去，不要让读者以为图丢了。
 
 ## Titles for figures and tables (all posts)
 
