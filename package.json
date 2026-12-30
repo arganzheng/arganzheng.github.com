@@ -10,13 +10,16 @@
     },
     "bugs": "https://github.com/arganzheng/arganzheng.github.com/issues",
     "scripts": {
-        "serve": "bundle exec jekyll serve --future --host localhost --port 4000",
+        "setup": "tools/setup-env.sh",
+        "doctor": "tools/env.sh --check",
+        "serve": "tools/env.sh bundle exec jekyll serve --future --host localhost --port 4000",
         "css": "tools/build-css.sh",
         "js": "tools/build-js.sh",
         "build": "tools/build-css.sh && tools/build-js.sh",
         "check": "tools/check.sh",
+        "check:fast": "tools/check.sh --fast",
         "audit": "tools/audit.py",
-        "review": "tools/review.py",
+        "review": "tools/env.sh tools/review.py",
         "hooks": "git config core.hooksPath .githooks"
     },
     "devDependencies": {

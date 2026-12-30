@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Installed via `npm run hooks` (git config core.hooksPath .githooks).
 # Skip once with: git push --no-verify
-# GUI Git clients (IDE push buttons) run hooks with a bare PATH that lacks
-# Homebrew, so `bundle` / `lychee` / `node` / `rg` are not found and the check
-# fails even though it passes in a terminal. Put Homebrew first, same as ~/.zshrc.
-export PATH="/opt/homebrew/opt/ruby/bin:/opt/homebrew/lib/ruby/gems/4.0.0/bin:/opt/homebrew/bin:$PATH"
-exec tools/check.sh
+# GUI Git clients run hooks with a bare PATH; tools/check.sh loads this machine's
+# toolchain through tools/env.sh, so no path belongs here.
+# Git sets GIT_DIR for hooks; any `git` a test runs in a temp directory would then write to this
+# repository. tools/check.sh finds the repository from its own location, so drop them all.
+unset $(git rev-parse --local-env-vars)
+# Seconds, not minutes: the site build and everything that needs it run in CI (check.yml).
+exec tools/check.sh --fast

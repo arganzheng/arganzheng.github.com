@@ -10,6 +10,7 @@
 # dashboard.js + feedback-brief.js (/admin/).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. tools/env.sh; blog_node_modules || true
 UGLIFY=node_modules/.bin/uglifyjs
 [ -x "$UGLIFY" ] || { echo "run: npm install" >&2; exit 1; }
 

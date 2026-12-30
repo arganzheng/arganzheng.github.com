@@ -33,7 +33,9 @@ New or changed rules go into the matching `docs/agents/` file, as a terse rule w
 
 ```bash
 npm run build        # css + js bundles from less/ and js/*.js
-npm run check        # tools/check.sh: everything CI checks (also the pre-push hook)
+npm run doctor       # are the tools there and the right version (new machine: npm run setup)
+npm run check:fast   # ~15 s, no site build (also the pre-push hook)
+npm run check        # minutes: adds the site build and link check; CI runs all of it on every push
 npm run serve        # jekyll serve --future on http://localhost:4000
 node tools/check-render.cjs <slug>   # headless render check; run for posts with diagrams and for decks
 ```
@@ -43,7 +45,8 @@ node tools/check-render.cjs <slug>   # headless render check; run for posts with
 Workflow:
 
 - Content changes (posts, slides, figures) are committed straight to `master` and pushed; a PR
-  only when the user asks. Run `npm run check` first.
+  only when the user asks. Run `npm run check:fast` first; afterwards check the CI run of the push
+  (`gh run list --workflow check`), deploy does not wait for it.
 - Before a large rewrite, split or removal of a post, save the old one: `tools/versions.py save`
   (`docs/agents/review.md`).
 - If the user's checkout is dirty in a file you need, work in a separate worktree and

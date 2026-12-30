@@ -58,7 +58,8 @@ class WikiLinksTest < Minitest::Test
     end.join
     assert_operator source.bytesize, :>, 190_000
 
-    elapsed = Benchmark.realtime { WikiLinks.tokenize(source) }
+    # best CPU time of three: the suites run in parallel, so wall time depends on the neighbours
+    elapsed = Array.new(3) { Benchmark.measure { WikiLinks.tokenize(source) }.total }.min
 
     assert_operator elapsed, :<, 1.0, "tokenization took #{elapsed.round(3)}s"
   end

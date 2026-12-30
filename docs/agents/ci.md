@@ -5,8 +5,14 @@ bulk, or when a check or deploy fails.
 
 ## Toolchain
 
-- Jekyll 4.4.1 on Homebrew Ruby 4.0 (`/opt/homebrew/opt/ruby/bin:/opt/homebrew/lib/ruby/gems/4.0.0/bin`,
-  set in `~/.zshrc`); CI uses `ruby-version: '4.0'`.
+- Jekyll 4.4.1 on Ruby 4.0. The versions in `.github/workflows/check.yml` are the reference;
+  `tools/env.sh` reads them from there.
+- Where the tools live differs per machine: `~/.config/argan-blog/env` (`BLOG_PATH`, `PYFTSUBSET`;
+  documented in `tools/env.example`), shared by all worktrees. New machine: `npm install`,
+  `npm run setup` (detects and writes it), `npm run doctor` (verifies), `npm run hooks`.
+- No machine-specific path (`/opt/homebrew`, `/Users/…`, `~/.local/…`) in any other script, hook or
+  npm script: a bash script sources `tools/env.sh`, anything else runs as `tools/env.sh <cmd>`.
+  Scripts that need `ws` use `require('./ws.cjs')`.
 - Jekyll 4.4.1 pins `liquid ~> 4`, `rouge < 5`, `json ~> 2.6`: `bundle outdated` lists those three
   until Jekyll 5. Ignore.
 - After changing gems: `bundle lock --add-platform x86_64-linux` (runners need it in `Gemfile.lock`).
@@ -35,33 +41,36 @@ bulk, or when a check or deploy fails.
   `Network.setBypassServiceWorker`): `sw.js` serves `?v=`-fingerprinted CSS cache-first, so a file
   swapped under an unchanged `?v=` keeps rendering the old rules.
 
-## `tools/check.sh` (= `npm run check` = pre-push hook)
+## `tools/check.sh`: two tiers
 
-Mirrors `.github/workflows/check.yml`, ~20 s. Steps:
-
-- `tools/liquid-scan.py`: unescaped `{{` / `{%` inside fenced or inline code in any post / draft /
-  slide.
-- `tools/deck-lint.py --notes-only slides/*.md`: every speaker-note `<aside>` closes on its own
-  slide.
-- `css/` and `js/blog.min.js` up to date with their sources.
-- `jekyll build --future --unpublished --strict_front_matter -d _site-check` must print `done in`
-  (`_site-check/` is gitignored and separate from the `jekyll serve` `_site/`; unpublished posts are
-  built so they cannot hide a Liquid error or dead anchor).
-- `tools/run-tests.sh`: every `tools/*.test.rb` (Minitest suites of the `_plugins/` transforms). A
-  new plugin test only needs to be dropped into `tools/`; CI runs the same script before the build.
-- `tools/fa-subset.py --check`.
-- `tools/versions.py check`: a figure used by an old version was edited or deleted without a copy.
-  Run `tools/versions.py sync` and commit `img/versions/`.
-- lychee offline over `_site-check` (skipped when lychee is missing or `SKIP_LINKS=1`).
-- `git diff --check`.
+- `tools/check.sh --fast` (= `npm run check:fast` = pre-push hook): no site build, ~15 s on the Intel
+  Mac. The list is at the top of the script. A lint belongs here when it takes a few seconds and needs
+  no `_site`; add it with a `lint "<title>" "<fix>" <command>` line. They run in parallel, so none may
+  depend on another or on wall-clock time.
+- `tools/check.sh` (= `npm run check`): the fast tier, then `jekyll build --future --unpublished
+  --strict_front_matter -d _site-check`, the search index and lychee (~4 min on the Intel Mac, which
+  has no YJIT). Run it when changing plugins, layouts, gems or `_config.yml`; for content the CI run
+  is enough.
+- CI (`check.yml`) runs both tiers plus the headless render check on every push, but **deploy does not
+  wait for it**: after pushing to `master`, look at the run (`gh run watch`) and fix a failure at once.
+- `tools/post-lint.rb` stands in for the build in the fast tier: front matter, Liquid syntax, includes,
+  links to missing pages / images. It does not see `#fragment`s.
+- A new plugin test only needs to be dropped into `tools/` as `*.test.rb`.
+- `tools/versions.py check` fails: a figure used by an old version was edited or deleted without a
+  copy. Run `tools/versions.py sync` and commit `img/versions/`.
+- `_site-check/` is gitignored and separate from the `jekyll serve` `_site/`.
+- lychee is skipped when missing or `SKIP_LINKS=1`; the last line then says so.
 
 Notes:
 
 - `tools/check-render.cjs` (headless Chrome) is not part of it: run it by hand for posts with
   diagrams. It reads `SITE` / `CDP` from the environment.
 - Bypass once: `git push --no-verify`.
-- `.githooks/pre-push` prepends Homebrew ruby / gems / bin to `PATH` (GUI Git clients run hooks
-  with a bare PATH). Keep that.
+- Git exports `GIT_DIR` to hooks. The hook unsets it, and a test that runs `git` in a temp directory
+  must clear it too (`GIT_CLEAN` in `tools/versions.test.rb`), or it commits into the real repository.
+- It starts with `tools/env.sh --check` and stops there when a tool is missing or has the wrong
+  version. GUI Git clients run hooks with a bare PATH, so the paths must come from the config, not
+  from `~/.zshrc`.
 - Pushing a change to `check.yml` needs a `gh` token with the `workflow` scope:
   `gh auth refresh -s workflow`.
 
@@ -75,8 +84,9 @@ Notes:
 
 ## Workflows
 
-- `check.yml` (push / PR touching posts, layouts, includes, data, img, js, css):
-  `jekyll build --strict_front_matter`; lychee offline over `_site/**/*.html` (every internal link,
+- `check.yml` (push / PR touching anything but docs): job `lint` = `tools/check.sh --fast`; job
+  `check` = `jekyll build --future --unpublished --strict_front_matter`, search index, lychee offline
+  over `_site/**/*.html` (every internal link,
   image and `#fragment` must resolve); `tools/check-render.cjs` for the posts changed in the push
   (the 15 newest when only infrastructure changed; `published: false` posts are skipped, a non-200
   page fails; `workflow_dispatch` takes explicit slugs).

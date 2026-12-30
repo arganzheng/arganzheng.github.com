@@ -229,7 +229,7 @@ at all, and titles / alt text: `docs/agents/writing.md`.
   named in a caption.
 - The generator writes both files (`~/Desktop/blog-compare/_tools/svg-gen/`); never hand-edit
   ids in one of them only.
-- Checks: `python3 tools/anim-lint.py` (in `npm run check`);
+- Checks: `python3 tools/anim-lint.py` (in `npm run check:fast`);
   `node tools/check-render.cjs <slug>` must print `animErrs=0`; eyeball every step with
   `~/Desktop/blog-compare/_tools/shot-anim.cjs`.
 - The post's deck shows the SVG as a plain image.

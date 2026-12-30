@@ -15,7 +15,8 @@ class GlossaryTest < Minitest::Test
     source = Array.new(10_500) { "<p>#{'中文段落'}</p>" }.join.b
     assert_operator source.bytesize, :>, 190_000
 
-    elapsed = Benchmark.realtime { Glossary.text_segments(source) }
+    # best CPU time of three: the suites run in parallel, so wall time depends on the neighbours
+    elapsed = Array.new(3) { Benchmark.measure { Glossary.text_segments(source) }.total }.min
 
     assert_operator elapsed, :<, 0.5, "text_segments took #{elapsed.round(3)}s"
   end
