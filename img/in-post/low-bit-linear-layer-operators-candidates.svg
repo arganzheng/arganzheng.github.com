@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 374" width="760" height="374" role="img" aria-labelledby="t d">
+<title id="t">H100 上 Humming 在候选表里的位置怎样变</title>
+<desc id="d">W4A16 表里 Humming 从末尾挪到 Marlin 前面；NVFP4 表里它原来排在必定成功的模拟实现之后，挪到 Marlin 前面才选得到。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.big{font-size:13px}.tick{font-size:10.5px;fill:#5b6b7b}.t10{font-family:"DejaVu Sans Mono",monospace;font-size:10px}</style></defs>
+<rect width="760" height="374" fill="#fff" />
+<text class="title" x="16" y="22">W4A16 的候选表</text>
+<text class="cellt" x="108" y="63" text-anchor="end">表里写的</text>
+<rect x="116" y="38" width="86" height="40" fill="#fff" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="159.0" y="62.0" text-anchor="middle">CutlassW4A8</text>
+<rect x="208" y="38" width="72" height="40" fill="#fff" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="244.0" y="62.0" text-anchor="middle">Machete</text>
+<rect x="286" y="38" width="66" height="40" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="319.0" y="62.0" text-anchor="middle">Marlin</text>
+<rect x="358" y="38" width="66" height="40" fill="#fff" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="391.0" y="62.0" text-anchor="middle">Conch</text>
+<rect x="430" y="38" width="72" height="40" fill="#fff" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="466.0" y="62.0" text-anchor="middle">ExLlama</text>
+<rect x="508" y="38" width="66" height="40" fill="#fff" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="541.0" y="62.0" text-anchor="middle">Triton</text>
+<rect x="580" y="38" width="76" height="40" fill="#fff3e0" stroke="#b45309" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="618.0" y="62.0" text-anchor="middle">Humming</text>
+<text class="cellt" x="108" y="143" text-anchor="end">H100 上</text>
+<rect x="116" y="118" width="86" height="40" fill="#fff" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="159.0" y="142.0" text-anchor="middle">CutlassW4A8</text>
+<rect x="208" y="118" width="72" height="40" fill="#fff" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="244.0" y="142.0" text-anchor="middle">Machete</text>
+<rect x="286" y="118" width="76" height="40" fill="#fff3e0" stroke="#b45309" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="324.0" y="142.0" text-anchor="middle">Humming</text>
+<rect x="368" y="118" width="66" height="40" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="401.0" y="142.0" text-anchor="middle">Marlin</text>
+<rect x="440" y="118" width="66" height="40" fill="#fff" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="473.0" y="142.0" text-anchor="middle">Conch</text>
+<rect x="512" y="118" width="72" height="40" fill="#fff" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="548.0" y="142.0" text-anchor="middle">ExLlama</text>
+<rect x="590" y="118" width="66" height="40" fill="#fff" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="623.0" y="142.0" text-anchor="middle">Triton</text>
+<path class="arr" d="M618.0,78 L618.0,98 L324.0,98 L324.0,118" marker-end="url(#ar)" />
+<text class="title" x="16" y="198">NVFP4 的候选表</text>
+<text class="cellt" x="108" y="239" text-anchor="end">表里写的</text>
+<rect x="116" y="214" width="124" height="40" fill="#fff" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="178.0" y="230.5" text-anchor="middle">前 5 个</text>
+<text class="cellt" x="178.0" y="245.5" text-anchor="middle">要 CC 100 起</text>
+<rect x="246" y="214" width="66" height="40" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="279.0" y="238.0" text-anchor="middle">Marlin</text>
+<rect x="318" y="214" width="90" height="40" fill="#fff" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="363.0" y="238.0" text-anchor="middle">中间 6 个</text>
+<rect x="414" y="214" width="100" height="40" fill="#ffebee" stroke="#c62828" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="464.0" y="230.5" text-anchor="middle">模拟实现</text>
+<text class="cellt" x="464.0" y="245.5" text-anchor="middle">必定成功</text>
+<rect x="520" y="214" width="76" height="40" fill="#fff3e0" stroke="#b45309" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="558.0" y="238.0" text-anchor="middle">Humming</text>
+<text class="cellt" x="108" y="319" text-anchor="end">H100 上</text>
+<rect x="116" y="294" width="124" height="40" fill="#fff" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="178.0" y="310.5" text-anchor="middle">前 5 个</text>
+<text class="cellt" x="178.0" y="325.5" text-anchor="middle">要 CC 100 起</text>
+<rect x="246" y="294" width="76" height="40" fill="#fff3e0" stroke="#b45309" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="284.0" y="318.0" text-anchor="middle">Humming</text>
+<rect x="328" y="294" width="66" height="40" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="361.0" y="318.0" text-anchor="middle">Marlin</text>
+<rect x="400" y="294" width="90" height="40" fill="#fff" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="445.0" y="318.0" text-anchor="middle">中间 6 个</text>
+<rect x="496" y="294" width="100" height="40" fill="#ffebee" stroke="#c62828" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="546.0" y="310.5" text-anchor="middle">模拟实现</text>
+<text class="cellt" x="546.0" y="325.5" text-anchor="middle">必定成功</text>
+<path class="arr" d="M558.0,254 L558.0,274 L284.0,274 L284.0,294" marker-end="url(#ar)" />
+<text class="note" x="116" y="354">从左往右问，第一个能用的就返回。排在「必定成功」右边的，自动选择永远走不到。</text>
+</svg>

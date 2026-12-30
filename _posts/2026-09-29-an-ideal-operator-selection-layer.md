@@ -375,7 +375,7 @@ H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`，要从 CUDA 的七个候选里�
 
 Table: H100 上 qkv_proj 的一次选择之后，部署者能查到的东西（vLLM v0.35.0）
 
-出处：[《低比特线性层》的「确认选中了谁」](/low-bit-linear-layer-operators.html#3-确认选中了谁)和[《多实现的选择与回退》的「各套机制一览」](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)。按症状排查时要到几处不同的地方去查，见[《算子的运行与排障》的排障一章](/operator-runtime-and-troubleshooting.html#九按症状查)。
+出处：[《低比特线性层》的「怎样确认每一层选中了哪个 kernel」](/low-bit-linear-layer-operators.html#3-怎样确认每一层选中了哪个-kernel)和[《多实现的选择与回退》的「各套机制一览」](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)。按症状排查时要到几处不同的地方去查，见[《算子的运行与排障》的排障一章](/operator-runtime-and-troubleshooting.html#九按症状查)。
 
 需要的零件 v0.35.0 里都有，只是各在各处：
 
@@ -870,7 +870,7 @@ WoosukKwon 反对保留 IR 优先级参数的理由是：新模型里小算子�
 
 Table: 十一套选择机制在四件事上的写法（vLLM v0.35.0）
 
-第六章第 1 节那张树外入口表的出处：[《低比特线性层》的「登记：树内与树外」](/low-bit-linear-layer-operators.html#3-登记树内与树外)、[《attention 后端与 KV cache》的「登记」](/attention-backends-and-kv-cache-operators.html#5-登记attentionbackendenum-与-register_backend)、[《MoE 层（下）：选择、调参与接入》的「不改 vLLM 仓库：三个插件入口」](/moe-layer-operators-selection-and-integration.html#5-不改-vllm-仓库三个插件入口)、[《通信算子——all-reduce 及其与计算的重叠》的「不改 vLLM 仓库：换掉整个 communicator」](/communication-operators-all-reduce-and-overlap.html#3-不改-vllm-仓库换掉整个-communicator)与[「要改的四处」](/sampling-operators.html#1-要改的四处)、[《LoRA》的「加一种 LoRA kernel」](/lora-operators.html#6-加一种-lora-kernel)、[《线性注意力与 SSM》的「加一种新的这类层要实现什么」](/linear-attention-and-ssm-operators.html#6-加一种新的这类层要实现什么)、[《通信算子》的「打开，以及接一种新的融合 kernel」](/communication-operators-all-reduce-and-overlap.html#5-打开以及接一种新的融合-kernel)、[《多实现的选择与回退》的「PluggableLayer 与按硬件分开的模型目录」](/multiple-implementations-selection-and-fallback.html#6-pluggablelayer-与按硬件分开的模型目录)，其余几行对着 v0.35.0 的 `vllm/platforms/interface.py`、`vllm/model_executor/hw_agnostic/custom_op.py` 和 `docs/design/plugin_system.md`。已弃用的 IR 另有一组入口（`import_ir_kernels`、`register_impl`、`get_default_ir_op_priority`），不计在内。
+第六章第 1 节那张树外入口表的出处：[《低比特线性层》的「登记，并让它被选中」](/low-bit-linear-layer-operators.html#4-登记并让它被选中)、[《attention 后端与 KV cache》的「登记」](/attention-backends-and-kv-cache-operators.html#5-登记attentionbackendenum-与-register_backend)、[《MoE 层（下）：选择、调参与接入》的「不改 vLLM 仓库：三个插件入口」](/moe-layer-operators-selection-and-integration.html#5-不改-vllm-仓库三个插件入口)、[《通信算子——all-reduce 及其与计算的重叠》的「不改 vLLM 仓库：换掉整个 communicator」](/communication-operators-all-reduce-and-overlap.html#3-不改-vllm-仓库换掉整个-communicator)与[「要改的四处」](/sampling-operators.html#1-要改的四处)、[《LoRA》的「加一种 LoRA kernel」](/lora-operators.html#6-加一种-lora-kernel)、[《线性注意力与 SSM》的「加一种新的这类层要实现什么」](/linear-attention-and-ssm-operators.html#6-加一种新的这类层要实现什么)、[《通信算子》的「打开，以及接一种新的融合 kernel」](/communication-operators-all-reduce-and-overlap.html#5-打开以及接一种新的融合-kernel)、[《多实现的选择与回退》的「PluggableLayer 与按硬件分开的模型目录」](/multiple-implementations-selection-and-fallback.html#6-pluggablelayer-与按硬件分开的模型目录)，其余几行对着 v0.35.0 的 `vllm/platforms/interface.py`、`vllm/model_executor/hw_agnostic/custom_op.py` 和 `docs/design/plugin_system.md`。已弃用的 IR 另有一组入口（`import_ir_kernels`、`register_impl`、`get_default_ir_op_priority`），不计在内。
 
 [^q0]: 分两类。必然的差异是做决定的时间点：绑持久布局的（低比特线性层的 kernel、attention 后端、MoE 的专家实现）最晚在构造或加载时定且只定一次，线性注意力与 SSM 的后端随层类型定，绑本步属性的（all-reduce、通信与 GEMM 的重叠、采样、MoE 的分块参数、LoRA 的编号表、SSM 的 decode kernel）最早到调用时才能定，绑图的形状的融合 pass 在编译时定，什么都不绑的（`CustomOp`、vLLM IR、LoRA 的 wrapper）任选；由时间点带出的四项差异也有理由：有没有兜底、能力检查拆不拆开、没选中的候选要不要常驻、用日志还是计数观测。偶然的差异是同一件事的不同写法：候选怎样登记，能力声明的五种形式（SSM 一套里还混着三种），覆盖入口分布在五个配置类、`additional_config` 和环境变量里，三项最重要的选择结果都在 debug 级而一个平台只有一种实现的 LoRA 在 info 级，线性层成功时丢弃拒绝理由而 attention 保留，GDN 指定的 kernel 不满足时告警退回而 Mamba2 报错。详见[第二章](#二现状里的差异必然的与偶然的)。
 

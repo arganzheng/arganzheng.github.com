@@ -1,0 +1,60 @@
+# 改前 / 改后 for /versions/low-bit-linear-layer-operators/2026-12-24/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第七章第 3 节：把第三章的 Triton kernel 接进来"
+    new: l8-new.webp
+    what: "新增：把启动函数注册成算子，写一个包装类 LabW4A16LinearKernel（四个方法都填满），再用 qkv_proj 从构造层、加载权重到前向走一遍。原来四个方法全是空壳的测试类删掉。"
+    why: "第三章写出了 kernel，第七章讲接口，中间差一步：自己的 kernel 怎样接进 vLLM。"
+  - title: "第七章第 4 节：登记，并让它被选中"
+    old: l9-old.webp
+    new: l9-new.webp
+    what: "登记之后补上「在 H100 上仍会被 Machete 抢先」：怎样排到前面、怎样用 VLLM_DISABLED_KERNELS 让它被选中。"
+    why: "登记在表尾的 kernel 默认选不到，原文没有说。"
+  - title: "第二章第 6 节：W8A8 的手算换成图"
+    old: l1-old.webp
+    new: l1-new.webp
+    what: "四对数的量化、相乘、累加、乘 scale 从表格换成画在格子里的图，同一列从头跟到尾。"
+    why: "表格要读者自己对上每一行是从哪几行算出来的。"
+  - title: "第二章第 8.3 节：NVFP4 的两级 scale"
+    new: l2-new.webp
+    what: "新增：16 个数一组的 FP8 scale、整个张量一个 fp32 scale，各乘在哪一步；并说明 swizzle 是什么。"
+    why: "原文只在表里写了两级 scale，没有画出它们怎样配合。"
+  - title: "第四章第 4 节：Machete 的预打包"
+    old: l3-old.webp
+    new: l3-new.webp
+    what: "新增图：权重切成 64 × 128 的块，重排前后各块在显存里的位置，一个线程拿到哪 16 字节。拆成三小节。"
+    why: "原文只有一句「按 64 × 128 的块预打包」和重排函数。"
+  - title: "第四章第 5 节：ExLlama 的交错"
+    old: l4-old.webp
+    new: l4-new.webp
+    what: "新增图：8 个 4 bit 数重排前后的位置（C7F59C3A → CF9375CA），以及解包时为什么能少用指令。"
+    why: "原文说「把 8 个数交错一下」，看不出交错成什么样。"
+  - title: "第四章第 10 节：Humming 怎样收权重"
+    old: l5-old.webp
+    new: l5-new.webp
+    what: "两段源码换成三步说明。"
+    why: "重排的代码在外部包里，贴出来的只是参数转换，读者从中看不到布局。"
+  - title: "第五章第 4 节：格式判断图"
+    old: l6-old.webp
+    new: l6-new.webp
+    what: "加上 Blackwell 分支：什么时候考虑 NVFP4。"
+    why: "原图停在 int8 和 FP8，第二章讲过的 NVFP4 没有出口。"
+  - title: "第六章第 3 节：候选表与排序"
+    old: l7-old.webp
+    new: l7-new.webp
+    what: "新增图：表里写的顺序和 H100 上的实际顺序并排，看 Humming 从哪挪到哪；NVFP4 那一张能看出它为什么在别的 GPU 上选不到。"
+    why: "挪动前后的顺序原来只用文字说。"
+removed:
+  - item: "第七章开头四个方法全是空壳的测试 kernel"
+    status: 删了
+    why: "换成能算出正确结果的包装类，同样是四个方法。"
+  - item: "第四章第 2 节的 kernels/ 目录表"
+    status: 挪走
+    to: "附录第 3 节"
+    why: "正文只需要知道 kernel 有四种来源；逐个文件的清单是查阅用的。"
+  - item: "第四章第 10 节 Humming 的两段参数转换源码"
+    status: 合并
+    to: "第四章第 10 节的三步说明"
+    why: "代码里看不到布局，三步说明已写清它做的事。"
+  - item: "「一个 kernel 的历史包袱也会变成布局的一部分」一句评语"
+    status: 删了
+    why: "前半句已说明 zero point 为什么填偏置减 1。"

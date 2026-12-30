@@ -590,7 +590,7 @@ flowchart TB
 | 算子 | 看哪条日志 | 读哪个对象 |
 |---|---|---|
 | RMSNorm | `Final IR op priority …`<br/>`Selected implementations: …`（debug，开编译）<br/>`Skipping provider …`（debug，不开编译） | `_forward_method`<br/>`ir.ops.rms_norm.get_priority()` |
-| [低比特线性层](/low-bit-linear-layer-operators.html#3-确认选中了谁) | `Using … for mixed-precision linear`（debug） | 每层的 `quant_method.kernel` |
+| [低比特线性层](/low-bit-linear-layer-operators.html#3-怎样确认每一层选中了哪个-kernel) | `Using … for mixed-precision linear`（debug） | 每层的 `quant_method.kernel` |
 | [LoRA](/lora-operators.html#3-确认用的是哪个实现) | `Using PunicaWrapperGPU.` | 层的类型是不是 `…WithLoRA` |
 | [attention 后端](/attention-backends-and-kv-cache-operators.html#4-确认运行时选中了谁) | `Using … attention backend out of potential backends`（debug） | 打印模型，看 `backend=` |
 | [线性注意力与 SSM](/linear-attention-and-ssm-operators.html#3-确认选中了哪个-kernel) | `Using … GDN prefill kernel …`<br/>`Using … Mamba SSU backend.` | 后端由层类型决定 |
