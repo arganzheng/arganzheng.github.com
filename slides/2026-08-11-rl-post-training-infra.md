@@ -6,7 +6,7 @@ permalink: /slides/rl-post-training-infra.html
 series: rl-post-training-infra
 date: 2026-08-11 23:30:00 +0800
 author: arganzheng
-description: "《RL 后训练基础设施》系列的分享用幻灯片：Ray 的任务、进程与组预留，一步 RL 的三个作业、两次同步与单控制器、样本通路、权重同步从训练分片到推理分片、FLOP / 字节 / 秒三本账、共置 / 分离、同步 / 异步各种排法的墙钟与利用率、共置的显存换手、异步的 staleness 与 off-policy 修正、Agentic rollout 的 KV 与 GPU 账、沙箱与环境服务、verl 源码、配置与排障。"
+description: "《RL 后训练基础设施》系列的分享用幻灯片：Ray 的任务、进程与组预留，一步 RL 的三个作业、两次同步与单控制器、样本通路、权重同步从训练分片到推理分片、FLOP / 字节 / 秒三本账、共置 / 分离、同步 / 异步各种排法的墙钟与利用率、共置的显存换手、异步的 staleness 与 off-policy 修正、Agentic rollout 的 KV 与 GPU 账、沙箱与环境服务、verl 源码、配置推导、可观测与排障。"
 theme: white
 transition: slide
 ---
@@ -53,7 +53,7 @@ flowchart LR
     end
     subgraph P4["落地"]
         direction TB
-        R9["11 verl 源码"] --> R10["12 配置与排障"]
+        R9["11 verl 源码"] --> R10["12 配置推导"] --> R11["13 可观测与排障"]
     end
     P1 --> P2
     P2 --> P3
@@ -61,7 +61,7 @@ flowchart LR
 ```
 
 <aside class="notes" markdown="1">
-先用 Ray 的 Task、Actor 与 placement group 解释 worker 组怎样落到卡上。核心模型：一步 RL = 三个作业（生成、打分、训练）+ 两次同步（① 样本从推理引擎进训练器，② 新权重从训练器回推理引擎）。四个部分：01–04 讲一步怎么跑，和选哪种形态无关——01 三个作业与两次同步的时间线、两道墙，02 谁指挥三个作业（单控制器 + worker 组），03 同步 ①（样本通路），04 同步 ②（权重同步）；05–08 讲把这一步放到卡上——05 先算三个作业的账，06 各种排法的时间模型、长尾、配比，07 只有共置才有的显存换手，08 只有异步才有的样本过期；分离不单开一篇，配比在 06、12，跨机同步在 04。09、10 是负载变了，生成作业里多了环境：09 看 GPU 侧（KV 留不住，卡反而不够），10 看环境侧（几千个沙箱怎样建、怎样管），长尾放大到让异步从「可以考虑」变成「必须」。11、12 是源码与运维。
+先用 Ray 的 Task、Actor 与 placement group 解释 worker 组怎样落到卡上。核心模型：一步 RL = 三个作业（生成、打分、训练）+ 两次同步（① 样本从推理引擎进训练器，② 新权重从训练器回推理引擎）。四个部分：01–04 讲一步怎么跑，和选哪种形态无关——01 三个作业与两次同步的时间线、两道墙，02 谁指挥三个作业（单控制器 + worker 组），03 同步 ①（样本通路），04 同步 ②（权重同步）；05–08 讲把这一步放到卡上——05 先算三个作业的账，06 各种排法的时间模型、长尾、配比，07 只有共置才有的显存换手，08 只有异步才有的样本过期；分离不单开一篇，配比在 06、12，跨机同步在 04。09、10 是负载变了，生成作业里多了环境：09 看 GPU 侧（KV 留不住，卡反而不够），10 看环境侧（几千个沙箱怎样建、怎样管），长尾放大到让异步从「可以考虑」变成「必须」。11 是源码，12 从模型和卡数推出一份配置，13 讲出了问题怎样发现、定位和恢复。
 </aside>
 
 ---
@@ -977,60 +977,168 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 
 ## 11 · verl 源码导读：一步在 verl 里走一整圈
 
-**一步走一整圈：样本进训练器、权重回推理引擎，四类进程三条链路**
+**一条样本走一程，一个参数走一程，首尾相接**
 
-| 机制 | 在 verl 的哪里 |
+| 8 张卡，512 个 prompt × 5 条 | 数 |
 |---|---|
-| 角色 → 组方法 | `@register` 只挂属性，`_bind_worker_method` 生成组方法 |
-| 一步的九个阶段 | `_step_once` |
-| 共置 | 训练进程与 vLLM 进程同卡，sleep / wake 换手 |
-| 权重同步（non-naive） | 七步：gather → 重命名 → bucket → 传 → load → 唤醒 |
-| 解耦点 | TransferQueue |
+| 每张卡的进程 | 一个 hybrid worker，一个 vLLM worker |
+| 一次组调用 | 2560 个键切成 8 份，每个 worker 320 个 |
+| 一步 | `_step_once` 九个阶段 |
+| 一个参数 | 十二步，四类进程，三条链路 |
 
 <aside class="notes" markdown="1">
 原文 /verl-source-walkthrough-from-a-grpo-config-to-every-worker.html。
-结论原文：一步在 verl 里走一整圈——样本从推理引擎经 TransferQueue 进训练器，一个参数从优化器更新完成到推理引擎用它生成下一个 token：**十二步、四类进程、三条链路**；共置 = 同一张卡上两个进程轮流用显存；TransferQueue 是同步与异步统一的解耦点；slime 薄、AReaL 异步优先——**三家趋同的四段是必然**。
+全篇跟同一个例子：Qwen3-4B、8 张卡、GRPO。样本跟题目 a1 的 5 条回答，权重跟第 0 层的 q_proj。共置是同一张卡上两个进程轮流用显存；TransferQueue 是同步与异步统一的解耦点；slime 薄、AReaL 异步优先，三家趋同的四段是必然。
+</aside>
+
+<!-- v -->
+
+### 8 张卡上有哪些进程
+
+![8 张卡上的进程：CPU 侧的 Ray actor，每张卡一个 hybrid worker 和一个 vLLM worker](/img/in-post/verl-source-walkthrough-processes.svg){: style="max-height: 450px"}
+
+driver 只发命令；生成走常驻服务；张量走 TransferQueue
+
+<aside class="notes" markdown="1">
+原文 /verl-source-walkthrough-from-a-grpo-config-to-every-worker.html 三。每 2 张卡一个推理实例，各有一个 vLLMHttpServer 和一个 EngineCore 进程。vLLM 的进程不向 Ray 申请 GPU，Ray 的账上看不到它。
+</aside>
+
+<!-- v -->
+
+### 题目 a1 的五行，逐列填满
+
+![TransferQueue 里 a1 的五行：每个阶段多出一列](/img/in-post/verl-source-walkthrough-tq-rows.svg){: style="max-height: 420px"}
+
+reward 1、0、1、0、0 → 优势 1.095、−0.730、1.095、−0.730、−0.730
+
+<aside class="notes" markdown="1">
+原文 /verl-source-walkthrough-from-a-grpo-config-to-every-worker.html 五。均值 0.4，标准差 0.548。a1 的 5 条被分到 5 个 worker 上，所以优势要由 driver 先算好。
+</aside>
+
+<!-- v -->
+
+### `q_proj` 走一圈
+
+![q_proj 从 8 个训练分片到推理分片，形状在每一步怎样变](/img/in-post/verl-source-walkthrough-qproj-journey.svg){: style="max-height: 450px"}
+
+8 份收齐成一整个，再按推理侧的 TP 切开
+
+<aside class="notes" markdown="1">
+原文 /verl-source-walkthrough-from-a-grpo-config-to-every-worker.html 六。训练侧每个 rank [512, 2560]，all-gather 成 [4096, 2560]，推理侧再切成 TP = 2。取一个参数才聚合一个参数。
 </aside>
 
 ---
 
-## 12 · 配置、可观测与排障：全步 MFU 瀑布
+## 12 · 配置推导：从模型与卡数到一组参数
 
-**reward 平台的排查顺序：数据 → 版本 → 异步 → 实现**
+**每一步的输出，是下一步的输入**
 
-| 32B / 128 卡算例 | 数 |
-|---|---|
-| 配比 | 80 : 48 |
-| 一步 | ≈ 1170 s（比共置快 1.28×），MFU ≈ 20% |
-| MFU 瀑布 | 100 − 48.0（decode）− 24.2（长尾）− 14.5（前向与训练）− 0.1 ≈ 13% |
-| 671B checkpoint | 10.7 TB 写 18 分钟 |
-| 确定性 | 端到端对不齐；回放同一批轨迹，只比训练侧 |
+| 要定的 | 32B / 128 卡 | 671B / 512 卡 |
+|---|---|---|
+| 形态与配比 | 异步，80 : 48 | 352 : 160 放不下 → 256 : 256 |
+| 训练侧 | FSDP2，每卡 11 GB | TP 4 × PP 8 × DP 8，每卡 49 GB |
+| 推理侧 | TP 2，每实例 58 条 | TP 8 × DP 4，每组 567 条 |
+| 同步 | 15 s，每 2 个 mini-batch 一次 | 30–80 s，每 4 个一次 |
+| 一步 / 全步 MFU | 1170 s / 20% | 530 s / 12% |
 
 <aside class="notes" markdown="1">
-原文 /rl-post-training-configuration-observability-and-troubleshooting.html。
-结论原文：开训前是六步推导配置、引擎对平台的要求、**全步 MFU 瀑布**、RL 状态的 checkpoint、确定性，最后在真实部署上做五项冒烟检查（同步校验、一致性基线、确定性回归、恢复与告警演练）；开训后是必采指标（四样事后补不上）、故障表、十分钟排查；凌晨两点 reward 平台的排查顺序是**数据 → 版本 → 异步 → 实现**。
+原文 /rl-configuration-from-model-and-gpu-count-to-parameters.html。
+六步：账 → 形态与配比 → 训练侧 → 推理侧 → 同步 → 异步参数。两个算例都是估算。第四章末尾有一份能抄的 YAML，每一项注明来自第几步。
 </aside>
 
 <!-- v -->
 
+### 推理侧为什么是 TP = 2
 
-### 四样东西事后补不上
+![32B 模型用 TP = 1 与 TP = 2 时，每张卡的显存分给权重和 KV 池各多少](/img/in-post/rl-configuration-tp1-tp2-kv.svg){: style="max-height: 400px"}
 
-| 事后能补 | 事后补不上 |
-|---|---|
-| 三段时间、全步 MFU、淘汰计数、沙箱容器数、每实例 token/s、显存 reserved | 样本的生成版本号、采样时的 logprob、staleness 分布、reward 的数据源标签 |
-
-**右边四样正好对应要区分的四个原因——所以「开训前采集」是数据结构设计。**
+权重占得越少，KV 池越大，同时写的回答越多
 
 <aside class="notes" markdown="1">
-左边都是计时器与计数器，加上就有；右边四样只在产生的那一刻存在，而且必须存进数据结构（样本里、数据集里）——样本结构里少一个字段，排障路径就少一条。
-
-另一个误区：「reward 为 0 就是环境出错」——0 是合法 reward；服务应返回错误码，reward 按源分组监控。
+原文 /rl-configuration-from-model-and-gpu-count-to-parameters.html 三、2。每条在飞的回答平均占 1.3 GB。TP = 1 每卡 4 条，TP = 2 每卡 29 条，差 7 倍。
 </aside>
 
 <!-- v -->
 
-### 三个嫌疑在信号上分开
+### 128 张卡：80 + 48
+
+![128 张卡切成 80 张推理和 48 张训练，一步的墙钟从 1500 秒降到 1170 秒](/img/in-post/rl-configuration-split-80-48.svg){: style="max-height: 400px"}
+
+分卡之后，每一侧用自己的卡数重算，一步是较慢的那个
+
+<aside class="notes" markdown="1">
+原文 /rl-configuration-from-model-and-gpu-count-to-parameters.html 四、2。最常见的算错是把总时间按分到的卡的比例缩短：650 × 3/5 = 390 秒。卡变少，时间只会变长。
+</aside>
+
+<!-- v -->
+
+### 按时间配出来的卡数，显存放不下
+
+![四种分法下每张训练卡的状态大小，对照 80 GB 的卡和 70 GB 的经验线](/img/in-post/rl-configuration-671b-train-memory.svg){: style="max-height: 420px"}
+
+专家能均摊，其余参数在 8 个 DP 副本里各存一份
+
+<aside class="notes" markdown="1">
+原文 /rl-configuration-from-model-and-gpu-count-to-parameters.html 五、3。只看均摊 160 张卡是 67 GB，好像放得下；加上复制的 14 GB 是 79 GB。先用 256 : 256 起跑，量出激活峰值再试 288 : 224。共置加异步没有这个约束，也值得作候选，DeepSeek-V4.1 用的就是它。
+</aside>
+
+<!-- v -->
+
+### 全步 MFU：从 100% 到 13%
+
+![8B 共置同步场景的全步 MFU 瀑布：从 100% 逐项扣到 13.2%](/img/in-post/rl-configuration-mfu-waterfall.svg){: style="max-height: 400px"}
+
+先砍长尾，再提并发，最后才是训练的 MFU
+
+<aside class="notes" markdown="1">
+原文 /rl-configuration-from-model-and-gpu-count-to-parameters.html 七。分母是全部 GPU。跟自己的预期值比，不跟别人比。跑起来以后给生成、训练、同步三段计时，每次只改最慢的一段；Nebius 2026-11 用这个办法在 8 个作业上把单步加快 1.42–4.93 倍，厂商自测，对照的是没调过的默认配置。
+</aside>
+
+---
+
+## 13 · 可观测与排障：发现、定位、恢复
+
+**reward 变平台，四种原因在曲线上长得一样**
+
+| 先看什么 | 出事时的样子 | 原因 |
+|---|---|---|
+| 按源的 reward | 某个源掉到 0 | 沙箱池或验证服务挂了 |
+| 每实例的版本 | 有一个落后 | 权重同步漏了 |
+| 训推的概率差 | 突然跳高 | 训推不一致 |
+| staleness | 超过上限的一半 | 样本变旧了 |
+
+<aside class="notes" markdown="1">
+原文 /rl-observability-and-troubleshooting-detect-locate-recover.html。
+排查的一般顺序是数据 → 版本 → 异步 → 实现，前三步看面板，第四步才登机器。四项都正常只说明不在这四类里，不等于系统没有问题。
+</aside>
+
+<!-- v -->
+
+### 三样事后补不上
+
+![一条样本要带的字段：三样只在产生的那一刻存在，各支撑一种诊断](/img/in-post/rl-observability-sample-fields.svg){: style="max-height: 400px"}
+
+「开训前采什么」首先是样本里要有哪几列
+
+<aside class="notes" markdown="1">
+原文 /rl-observability-and-troubleshooting-detect-locate-recover.html 二、2。生成时的权重版本、采样时的 logprob、数据源标签。计时器、显存、沙箱数忘了采，补上再看趋势就行。另一个误区是「reward 为 0 就是环境出错」：0 是合法的 reward，服务应返回错误码，reward 按源分组监控。
+</aside>
+
+<!-- v -->
+
+### 四个信号：正常与出事
+
+![四个信号在正常时与出事时的曲线](/img/in-post/rl-observability-four-signals.svg){: style="max-height: 480px"}
+
+最便宜的先看
+
+<aside class="notes" markdown="1">
+原文 /rl-observability-and-troubleshooting-detect-locate-recover.html 四、1。版本要和它应该到的版本比，不是和正在更新的训练器比。
+</aside>
+
+<!-- v -->
+
+### 同步换成异步，reward 变缓：三种原因
 
 **三者在 reward 曲线上不可分——要事前记录三组信号**
 
@@ -1043,6 +1151,49 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 <aside class="notes" markdown="1">
 异步之后 reward 斜率变缓，staleness、训推不一致、缓冲淘汰三个原因在 reward 曲线上看不出差别，在事前记录的信号上才分得开。十分钟决策树的顺序：reward 按源 → 每实例版本 → `rollout_probs_diff` → staleness + 长度 + 同步耗时，都正常就交给算法。机制见 /async-rl-staleness-partial-rollout-and-off-policy-correction.html。
 </aside>
+
+<!-- v -->
+
+### 卡住时：找出是谁没到
+
+- 集合通信要求每个 rank 都到场，少一个，其余的一直等，GPU 利用率还显示 100%
+- PyTorch 的 Flight Recorder 默认记着每个 rank 最近 2000 次调用
+- 超时后收齐所有 rank 的文件，`torchfrtrace` 逐条对账，第一处对不上的就是答案
+- 它不记 verl `nccl` 同步后端的广播，那里要靠 `py-spy`
+
+<aside class="notes" markdown="1">
+原文 /rl-observability-and-troubleshooting-detect-locate-recover.html 三、1。十四类故障分三组：卡住或变慢、OOM、reward 异常。每组进程要用自己的文件名前缀（TORCH_FR_DUMP_TEMP_FILE），否则训练和推理的 rank 0 会互相覆盖。verl 的 nccl 后端走 Ray 的 collective 加 CuPy，不经过 PyTorch。
+</aside>
+
+<!-- v -->
+
+### 从 checkpoint 接着跑
+
+![从第 400 步的 checkpoint 恢复：目录里存了什么，恢复之后各自变成什么](/img/in-post/rl-observability-checkpoint-restore.svg){: style="max-height: 480px"}
+
+写完的样本照用；写了一半的从头重写，所以曲线会偏几步
+
+<aside class="notes" markdown="1">
+原文 /rl-observability-and-troubleshooting-detect-locate-recover.html 五。671B 的训练状态 10.7 TB，按 10 GB/s 写一次 18 分钟，必须异步保存。要复现问题，回放同一批轨迹、只比训练侧；两次完整训练的曲线对不齐。
+</aside>
+
+<!-- v -->
+
+### 开训前的五项检查
+
+1. 权重同步校验：参数名、字节数，第 0 步逐个参数比
+2. 训推一致性基线：同步形态跑几步，存档
+3. 确定性回归：回放同一批轨迹，比训练侧
+4. 恢复演练：杀实例、杀训练 rank、从 checkpoint 起
+5. 告警演练：造出两种故障，看告警多久到
+
+前一项通过，后一项的结论才可信
+
+<aside class="notes" markdown="1">
+原文 /rl-observability-and-troubleshooting-detect-locate-recover.html 七。同步日志里的「成功」只说明字节传完了，不说明名字映射覆盖了全部参数。
+</aside>
+
+<!-- v -->
 
 ---
 
@@ -1123,7 +1274,8 @@ flowchart TB
 | 09 | 每卡 56 条在跑、530 token/s；prefill 160 vs 1600 s；36–62 张卡 |
 | 10 | 8 万次执行；1300–1800 沙箱；判分换干净沙箱；平台的错不记 0 分 |
 | 11 | 十二步、四类进程、三条链路；TransferQueue |
-| 12 | 瀑布 100 − 48.0 − 24.2 − 14.5 ≈ 13%；数据 → 版本 → 异步 → 实现 |
+| 12 | 32B：80 : 48、1170 s、20%；671B：352 : 160 放不下 → 256 : 256；瀑布 100 − 48.0 − 24.2 − 14.5 ≈ 13% |
+| 13 | 三样事后补不上；数据 → 版本 → 异步 → 实现；671B checkpoint 10.7 TB、18 分钟 |
 
 ---
 

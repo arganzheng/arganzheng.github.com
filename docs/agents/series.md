@@ -344,7 +344,8 @@ Only what the repo does not show. Series are named by key.
   `rl_ledger.py`, 06 系统形态 = two independent choices (同步 / 异步 × 共置 / 分离, 五种排法; never write「异步 = 分离再去掉同步墙」),
   07 共置, 08 异步) → 负载升级 (09 Agentic rollout = GPU 侧:
   token 连续性, 前缀缓存 / KV 逐出, PD 分离, GPU 账; 10 沙箱与环境服务 = 环境侧: 沙箱的一生, 判分, 网关, 失败分类,
-  三个池的配比, 选型) → 11 verl 源码, 12 配置与排障. 分离 has no
+  三个池的配比, 选型) → 11 verl 源码, 12 配置推导 (六步, 32B / 671B 两个算例, 平台要求, 全步 MFU),
+  13 可观测与排障 (信号, 十四类故障, 十分钟排查, checkpoint, 确定性, 开训前检查), 14 总结. 分离 has no
   post of its own. Links about numbers go to 05; links about the step's structure to 01; links about the
   programming model / single controller to 02; links about samples / TransferQueue / ReplayBuffer to 03.
   Links about buckets / NCCL / CUDA IPC go to 04 chapter 四, `sharded_nixl` to 五, FP8 scale / LoRA to 六, delta to 七,

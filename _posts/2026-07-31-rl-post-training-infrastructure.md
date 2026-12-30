@@ -5,13 +5,13 @@ subtitle: "RL Post-Training Infrastructure: How Rollout and Training Share the S
 tags: [RL, verl, vLLM, Megatron, Distributed Training, AI, AI-Infra]
 catalog: true
 date: 2026-07-31
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 
 ## 内容简介
 
-> **更新 @2026-12-29**：全系列的源码引用以 verl v0.10.0、vLLM v0.35.0、Ray 2.61.0、KubeRay v1.8.0 为准，都发布于本文日期之后。verl 从 v0.10.0 起只有一个 trainer；大 MoE 的权重同步多了分片直写（`sharded_nixl`），235B 从二十多秒降到 6.35 秒；两次完整训练的 reward 曲线不再能做到 bitwise 对齐。
+> **更新 @2026-12-30**：全系列的源码引用以 verl v0.10.0、vLLM v0.35.0、Ray 2.61.0、KubeRay v1.8.0 为准，都发布于本文日期之后。verl 从 v0.10.0 起只有一个 trainer；大 MoE 的权重同步多了分片直写（`sharded_nixl`），235B 从二十多秒降到 6.35 秒；两次完整训练的 reward 曲线不再能做到 bitwise 对齐，复现问题要回放同一批轨迹。
 
 《RL 后训练基础设施：rollout 与训练如何共享一组 GPU》是一组系列文章，面向已经理解大规模训练引擎（并行策略、FSDP / Megatron、checkpoint）和 LLM 推理引擎（vLLM 的调度、KV cache、权重加载）的工程师，系统讲解 RLHF / GRPO 一类**在线强化学习后训练**的系统是如何组织的：一个 RL 训练步里的**生成（rollout）、打分（reward）、更新（train）**三段各花多少算力与显存，训练框架与推理引擎怎样在同一组 GPU 上共存或分离，每一步的新权重怎样从训练器的分片布局搬进推理引擎，异步与 off-policy 怎样把 GPU 的等待压掉，Agent 训练的沙箱集群与长尾轨迹怎样调度，以及 verl 这个当前的事实标准框架怎样把这些机制组织成一个系统。
 
@@ -76,7 +76,7 @@ Table: 把组件放进 RL 循环之后才出现的五个问题
 
 ### 训练平台与调度团队
 
-你负责让 RL 任务和预训练、SFT 任务在同一个集群上跑。RL 任务对平台的要求与它们不同：一个任务里有两类形态相反的 GPU 负载、可能还有一个几千容器的沙箱集群、一个 reward 服务、一个 Ray 集群；它的弹性、checkpoint 与故障恢复语义也不同。本系列的[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)与[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)是引擎对平台提出的要求。
+你负责让 RL 任务和预训练、SFT 任务在同一个集群上跑。RL 任务对平台的要求与它们不同：一个任务里有两类形态相反的 GPU 负载、可能还有一个几千容器的沙箱集群、一个 reward 服务、一个 Ray 集群；它的弹性、checkpoint 与故障恢复语义也不同。本系列的[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)与[《配置推导》](/rl-configuration-from-model-and-gpu-count-to-parameters.html)是引擎对平台提出的要求，[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)讲 checkpoint 与故障恢复。
 
 ### 想读懂 verl 源码的开发者
 
@@ -105,16 +105,17 @@ verl 的核心目录是本系列的源码阅读线。读完后你应该能在 `v
 | 三、负载升级 | [《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html) | 生成作业里多了环境，GPU 侧怎样变（一条轨迹怎样生成 · 前缀缓存与 KV 逐出 · PD 分离 · GPU 账） |
 | ^^ | [《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html) | 几千个环境怎样建、怎样管（沙箱的一生 · 隔离、判分与镜像 · 黑盒 agent 与网关 · 失败分类 · 三个池的配比 · 选型） |
 | 四、落地 | [《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html) | 一步在 verl 里走一整圈，经过哪些函数、进程与链路；末尾对照 slime 与 AReaL（单控制器 · worker 组 · rollout server · checkpoint engine · 样本通路 · 两个反例的分歧点） |
-| ^^ | [《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) | 从账推配置，从信号推原因（GPU 配比 · 两套并行配置 · 全步 MFU · RL 状态的 checkpoint · 确定性 · 开训前的冒烟检查 · 常见故障） |
+| ^^ | [《配置推导》](/rl-configuration-from-model-and-gpu-count-to-parameters.html) | 给定模型和卡数，配置怎样算出来，该跑多快（六步推导 · 两套并行 · 32B 与 671B 两个算例 · 向平台要什么 · 全步 MFU） |
+| ^^ | [《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html) | 出了问题怎样发现、定位、恢复（必采信号 · 十四类故障 · 十分钟排查 · checkpoint · 确定性 · 开训前的检查） |
 
 Table: Ray 前置篇与 RL 正文的四个部分
 
 **说明**：
 
 - **第一部分讲一步怎么跑**，和选哪种形态无关：三个作业与两次同步的时间线、谁指挥三个作业，同步 ①、同步 ②。这三篇的内容在共置、分离、异步下都成立。
-- **第二部分讲把这一步放到卡上**：先算三本账，知道每一段多长、占多少显存；再是各种排法的时间模型、长尾与配比，再是只有共置才有的显存换手、只有异步才有的样本过期。分离不单开一篇：它的配比在[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)与[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)，跨机同步在[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)。
+- **第二部分讲把这一步放到卡上**：先算三本账，知道每一段多长、占多少显存；再是各种排法的时间模型、长尾与配比，再是只有共置才有的显存换手、只有异步才有的样本过期。分离不单开一篇：它的配比在[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)与[《配置推导》](/rl-configuration-from-model-and-gpu-count-to-parameters.html)，跨机同步在[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)。
 - **第三部分是负载升级**：Agent 训练让生成作业里多了环境。前一篇看 GPU 侧，后一篇看环境侧。
-- **第四部分是落地**：源码与运维。
+- **第四部分是落地**：先读源码，再推配置，最后是可观测与排障。
 
 三条交织的线索：
 
@@ -144,8 +145,8 @@ flowchart TB
         LEDGER["<b>三本账（《负载画像》）</b><br/>• FLOP：每 token 约 12N，训练占一半、生成占六分之一<br/>• 字节：全部序列的 KV 放不下，rollout 要分波<br/>• 秒：生成占四分之三，全步 MFU 约 13%"]
         LEDGER -- "三段的秒数" --> SHAPE
         SHAPE["<b>两个独立的选择（《系统形态》）</b><br/>• 分不分两个池：共置要换手显存，分离要定配比、跨机同步<br/>• 等不等最长的回答：同步被长尾拖住，异步的样本会过期<br/>• 8B、64 卡：共置同步 810 秒，两种异步都是 610 多秒"]
-        MEM["<b>显存换手（《共置》）</b><br/>• 只有共置才有<br/>• 一步内搬两次：让出 KV 池 → 装入优化器状态 → 再换回来<br/>• 代价是秒级的卸载、重载与 CUDA Graph 重捕获"]
-        DIS["<b>分离不单开一篇</b><br/>• 配比：《系统形态》与《配置、可观测与排障》<br/>• 跨机同步：《权重同步》"]
+        MEM["<b>显存换手（《共置》）</b><br/>• 只有共置才有<br/>• 一步内搬两次：让出 KV 池 → 装入优化器状态 → 再换回来<br/>• 搬运只占约 3%，更大的代价是 KV 池变小"]
+        DIS["<b>分离不单开一篇</b><br/>• 配比：《系统形态》与《配置推导》<br/>• 跨机同步：《权重同步》"]
         OFF["<b>样本过期（《异步与 off-policy》）</b><br/>• 只有异步才有<br/>• staleness 上限、部分 rollout、重要性比<br/>• 代价是多存几份 logprob，和一条不再单调的 reward 曲线"]
         SHAPE -- "共置" --> MEM
         SHAPE -- "分离" --> DIS
@@ -159,8 +160,9 @@ flowchart TB
     subgraph P4["第四部分：落地"]
         direction TB
         CODE["<b>一步在 verl 里走一整圈（《verl 源码导读》）</b><br/>• 一个配置文件怎样变成一组 Ray worker<br/>• 一步数据流的九个阶段，每个机制对应哪个类"]
-        OPS["<b>从账推配置、从信号推原因（《配置、可观测与排障》）</b><br/>• 配比、两套并行配置、同步方式怎么定<br/>• 全步 MFU 差在哪一项，一条 hang 从哪开始查"]
-        CODE --> OPS
+        CFG["<b>从账推配置（《配置推导》）</b><br/>• 配比、两套并行、同步方式怎么定<br/>• 全步 MFU 该是多少，差在哪一项"]
+        OPS["<b>从信号推原因（《可观测与排障》）</b><br/>• 四个信号分开四种原因<br/>• 从哪里接着跑，怎样提前暴露"]
+        CODE --> CFG --> OPS
     end
     RAY -. "worker 组与资源池" .-> JOB
     JOB -- "每段多少 FLOP、字节、秒" --> LEDGER
@@ -179,7 +181,7 @@ flowchart TB
     class SHAPE,DIS pick;
     class MEM,OFF only;
     class ENV load;
-    class CODE,OPS land;
+    class CODE,CFG,OPS land;
 ```
 
 **说明**：
@@ -192,7 +194,7 @@ flowchart TB
 - **显存换手**：只有共置形态需要，分离形态不存在这个问题。搬运只占步时间的 3% 以内，更大的一笔是推理引擎的 KV 池开不满，详见[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)。
 - **样本过期**：只有异步形态需要，而且它是全系列唯一一个**算法上的**代价——别的机制只影响一步要多久，这一个影响训出来的模型，详见[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)。
 - **环境**：Agent 训练不引入新的形态，但它把长尾放大一到两个数量级，于是异步从「可以考虑」变成「必须」，详见[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)与[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)。
-- **落地**：[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)按「配置 → worker → 一步数据流」把前面的机制串回一个系统，[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)反过来从一个异常信号倒推回它出在哪个机制上。
+- **落地**：[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)按「配置 → worker → 一步数据流」把前面的机制串回一个系统，[《配置推导》](/rl-configuration-from-model-and-gpu-count-to-parameters.html)从模型和卡数推出一份配置，[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)反过来从一个异常信号倒推回它出在哪个机制上。
 
 ### 一个 RL 作业跑起来后，这组卡上住着什么
 
@@ -208,7 +210,7 @@ flowchart TB
 | 一波 rollout 的在飞请求与它们的 KV | 推理引擎的调度器 | 推理侧 | 一波生成 | 部分 rollout 会让没写完的轨迹跨步存活（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)） |
 | 一步的训练样本（token、logprob、advantage） | 单控制器与样本队列 | CPU 内存，按 DP 维切给各 worker | 一步；异步下进 replay buffer 后可活 $$k$$ 步 | 不换手，但会跨步滞留——这就是 staleness（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)） |
 | 沙箱容器与它的会话状态 | 沙箱网关 | 集群里的 CPU 节点，几千个容器 | 一条轨迹 | 不在 GPU 上，但它让轨迹的 KV 白占着显存（[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)） |
-| checkpoint（训练状态 + 数据进度 + 样本缓冲 + 版本号） | 训练器与控制器 | 持久存储 | 跨作业 | 恢复语义比预训练多三样东西（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)） |
+| checkpoint（训练状态 + 数据进度 + 样本缓冲 + 版本号） | 训练器与控制器 | 持久存储 | 跨作业 | 恢复语义比预训练多三样东西（[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)） |
 
 Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东西
 
@@ -444,17 +446,15 @@ rollout 不再是「推理引擎批量生成」，而是「模型与环境交替
 
 ### 11. verl 源码导读：从一个 GRPO 配置追到每个 worker
 
-这一篇进入源码。前面各篇的每个机制在 verl 里都有实现，这一篇按"一个配置文件怎样变成一组 Ray worker、一步训练怎样在它们之间流动"的顺序把它们串起来，末尾用一节看两个取向相反的框架在哪里与 verl 分道。
+这一篇进入源码。前面每讲一个机制，都给过它在 verl 里的落点；这一篇把落点连起来，全篇跟同一个例子：8 张卡训练 Qwen3-4B，样本跟一道题的 5 条回答，权重跟第 0 层的 `q_proj`。
 
 这一篇会覆盖：
 
-- **控制流**：`verl/trainer/ppo/` 的单控制器训练循环——v1 统一 trainer 下 `sync` / `colocate_async` / `separate_async` 共享一套控制流、replay buffer 与指标；从 `main_ppo` 的入口读到一步里 generate → reward → old logprob / ref → advantage → update 的每个阶段各由哪个 worker 组执行、数据以什么形态（tensordict）在控制器与 worker 之间搬运；
-- **worker 组织**：`verl/single_controller/` 的 `RayWorkerGroup` 与 `@register` 分发装饰器（单控制器怎样把一次调用广播到一组 SPMD 进程并收回结果）；`verl/workers/` 的角色（actor / rollout / ref / critic / RM）与 model engine 抽象（FSDP、Megatron、VeOmni 后端在同一个 `TrainingWorker` 接口后面）；Ray 的资源池与 placement group 怎样表达共置与分离；
-- **rollout 的接入**：server 模式——vLLM / SGLang 作为独立服务启动，agent loop 经 Ray actor 调用它的 `generate`（OpenAI 兼容的 HTTP 接口也起着）；`sleep` / `wake_up` 在哪里被调用、CUDA graph 与 KV 池的重建发生在哪一步；
-- **权重同步**：checkpoint engine 的几条路（NCCL 广播、NIXL / Mooncake、`sharded_nixl` 分片直写、`delta_sharded`）在代码里怎样被选择、分桶与流水在哪一层、量化传输的 scale 在哪算；Megatron-Bridge 的参数名映射怎样被调用；
-- **样本通路与异步**：replay buffer 的入队 / 淘汰 / 取 batch、staleness 的 `drop` / `wait`、流式 dataloader、异步 checkpoint 恢复——[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的机制各落在哪个类；
-- **agent loop**：多轮 rollout 的循环、工具调用的解析、continuous token 的边界处理、uni-agent 网关的会话；
-- **对照一节**：**slime** 与 verl 的分歧点——不做后端抽象、只绑 Megatron + SGLang 并原样透传参数（`--sglang-*`），`generate`、`train`、`update_weights` 三次调用；为什么"少一层抽象"在这类系统里可以是优点，代价是什么。**AReaL** 与 verl 的分歧点——只有完全异步一种形态：rollout controller、样本缓冲、`generate` / `update_weights` 两类请求交错、部分 rollout 与版本管理是核心而不是可选项；它的 decoupled PPO loss 为什么必须与系统一起设计。
+- **把进程建起来**：一条命令怎样变成 trainer，8 张卡上各有哪几个进程，worker 和推理引擎怎样落到同一张卡上；
+- **driver 怎样指挥一组 worker**：`@register` 把一次方法调用变成切、发、收三步，传的只是键；
+- **一条样本走一圈**：从生成、入库到取样、算优势、更新，`_step_once` 的九个阶段各做什么；
+- **一个参数走一圈**：从 8 个训练分片到推理引擎的分片，形状在每一步怎样变；
+- **对照 slime 与 AReaL**：同一圈上哪几段不同，哪些是这类系统的必然，哪些是取舍。
 
 核心问题是：
 
@@ -462,27 +462,43 @@ rollout 不再是「推理引擎批量生成」，而是「模型与环境交替
 
 实践：在 8 卡上用 verl 跑一个小模型的 GRPO，打开 Ray dashboard 与 profiler，把一步的时间线对到本篇讲的每个函数上；把[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)与[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)量到的切换、同步、等待各落在时间线的哪一段标出来。
 
-### 12. 配置、可观测与排障：从一张卡的比例到一条 hang 的排查
+### 12. 配置推导：从模型与卡数到一组参数
 
-这一篇把前面各篇变成决策与运维：给定模型、GPU 数与任务形态，推出系统形态与配置；跑起来后看什么、坏了怎么查。
+前面各篇把每个配置项背后的账都算过一遍，这一篇把它们连成一个顺序，从模型和卡数一直推到一份能抄的 YAML。
 
 这一篇会覆盖：
 
-- 配置的推导顺序：先按[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)算三段的时间 → 按[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)选形态与配比 → 训练侧的并行配置（FSDP / Megatron 的 TP / PP / EP / CP，与预训练相同的逻辑但 batch 形态不同——变长、按 token 数打包）→ 推理侧的并行配置（vLLM 的 TP / EP / DP、KV 池大小、最大并发）→ 权重同步方式；MoE 模型两侧都要 EP，长上下文训练侧要 CP；
-- 全步 MFU：把三段的 FLOPs 除以全部 GPU 的峰值 × 墙钟，得到整个 RL 步的利用率——它才是要优化的数字；逐项拆解损失（rollout 长尾、切换、同步、训练 MFU、环境等待）；
-- **RL 状态的 checkpoint**：除了训练状态，还有样本缓冲、数据集位置、rollout 引擎里正在生成的请求、异步下的策略版本表；恢复时重放还是丢弃进行中的 rollout；异步 trainer 的恢复语义；
-- **确定性**：RL 的 reward 曲线对随机性极敏感，排障的前提是两次运行能对齐——vLLM 的确定性推理、训练侧的确定性算法、采样种子；开关能固定单个请求和训练侧的算子，固定不住样本到达的顺序，所以回归测试要回放同一批轨迹；
-- **开训前的冒烟检查**：权重同步校验（名字与字节对账、第 0 步逐参数与快照比、固定 prompt greedy 对比）、同步形态下的训推一致性基线、小配置的确定性回归、恢复演练与告警演练；
-- 常见故障：跨引擎的 NCCL 进程组 hang（训练与推理各自的通信在同一批卡上交叉）、权重同步中途的显存峰值 OOM、sleep / wake_up 之后的 CUDA graph 失效、训推 logprob 差异过大导致的 NaN 与 reward 崩塌、沙箱泄漏耗尽 CPU 集群、Ray 的对象存储溢出；每一类的信号与排查路径；
-- 可观测：三段各自的 token/s 与 GPU 时间、每步的切换与同步耗时、off-policy 指标、rollout 长度分布与长尾、MoE 的专家负载均衡、环境的排队与失败率；哪些该告警；
-- 异步的信号与诊断：staleness 分布、$$\rho$$ 的分布、被裁掉的比例、缓冲区深度、两侧的等待时间、训练器与推理引擎两侧 logprob 的差（verl / slime 把它做成了测试项）；换成异步后 reward 曲线的斜率变缓，怎样用这些信号区分 staleness、训推不一致与缓冲区淘汰规则；
-- 与平台的接口：一个 RL 任务向调度器申请的是"两类 GPU 池 + 一个 CPU 池 + 若干服务"，gang scheduling、弹性与抢占的语义与预训练任务不同；本篇只给出引擎侧的要求。
+- 推出配置的六步：账 → 形态与配比 → 训练侧 → 推理侧 → 同步 → 异步参数，每步的输出是下一步的输入；
+- 两套并行：训练侧先放得下状态和激活，推理侧先给 KV 池留够显存；
+- 算例一：32B、128 张 H100，六步顺着走完；
+- 算例二：671B MoE、512 张 H100，按时间配出来的卡数放不下训练状态，要折回来重分；
+- 向平台要什么：两类 GPU 池、一个 CPU 池和若干服务，一起启动、弹性与故障域都和预训练任务不同；
+- 全步 MFU：整个集群该跑多快，损失拆在哪几项，跑起来以后先调哪里。
 
 核心问题是：
 
-> **凌晨两点告警：reward 曲线从上升变成平台，步时间没变，没有报错。十分钟内你要判断是 staleness 涨了、是训推不一致、是某个沙箱池挂了导致 reward 全为零、还是权重同步漏了一部分参数。你需要的每一个信号，在开训前有没有采集？**
+> **给定模型和卡数，形态、卡的配比、两套并行、同步和异步参数怎样一步步算出来？按这份配置，整个集群该跑多快，差得远时先调哪里？**
 
-实践：为练手项目搭起完整的指标面板；人为制造三类故障（拖慢一个推理实例、关掉一半沙箱、跳过一个 bucket 的权重同步）并用面板定位；写出这个任务的配置推导记录与值班手册。
+实践：为练手项目走一遍六步，每一步写下公式和得数；跑起来以后给生成、训练、同步三段计时，拿实测值回填，写成一份配置推导记录。
+
+### 13. 可观测与排障：训练出了问题，怎样发现、定位和恢复
+
+这一篇从一次凌晨的告警开始：reward 变成平台，步时间没变，没有报错。
+
+这一篇会覆盖：
+
+- 必采信号：十五个要告警的数，各对应哪类故障；三样事后补不上，要存进样本；
+- 十四类 RL 特有的故障，分卡住、OOM、reward 异常三组：集合通信卡住（用 Flight Recorder 找出没到的 rank）、同步中途 OOM、sleep / wake 后的静默错误、训推差异、沙箱泄漏、Ray 对象存储溢出……；
+- 十分钟排查：四个信号分开四种原因，以及同步换成异步后 reward 变缓怎样诊断；
+- RL 状态的 checkpoint：训练状态之外还要存样本缓冲和在飞的 prompt，恢复后曲线会怎样偏；
+- 确定性：固定种子为什么不够，怎样回放同一批轨迹来复现问题；
+- 开训前的检查：权重同步校验、训推一致性基线、确定性回归、恢复演练、告警演练。
+
+核心问题是：
+
+> **凌晨告警：reward 变成平台，步时间没变，没有报错。先看什么，怎样在十分钟内分出是哪一种原因？找到原因之后，从哪里接着跑，怎样让它下次在开训前就暴露？**
+
+实践：为练手项目搭起完整的指标面板；人为制造三类故障（拖慢一个推理实例、关掉一半沙箱、跳过一个 bucket 的权重同步）并用面板定位；写出这个任务的值班手册。
 
 ### 14. 系列总结与通关自测
 
@@ -506,11 +522,12 @@ rollout 不再是「推理引擎批量生成」，而是「模型与环境交替
 | [第九篇：Agentic rollout](/agentic-rollout-what-changes-on-the-gpu-side.html) | 多轮 RL 的前缀缓存 | 命中率 · 在跑的轨迹数 · prefill 时间 |
 | [第十篇：沙箱与环境服务](/sandboxes-and-environment-services-building-and-running-thousands.html) | 最小的沙箱服务 | 干净沙箱判分 · 租约回收 · 环境耗时分布 |
 | [第十一篇：verl 源码导读](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html) | verl 一步的时间线对函数 | Ray dashboard · profiler · 切换 / 同步 / 等待各落在哪一段 |
-| [第十二篇：配置、可观测与排障](/rl-post-training-configuration-observability-and-troubleshooting.html) | 面板、故障注入与值班手册 | 全步 MFU · 三类故障定位 · 配置推导记录 |
+| [第十二篇：配置推导](/rl-configuration-from-model-and-gpu-count-to-parameters.html) | 走一遍六步，写配置推导记录 | 公式与得数 · 实测回填 · 全步 MFU |
+| [第十三篇：可观测与排障](/rl-observability-and-troubleshooting-detect-locate-recover.html) | 面板、故障注入与值班手册 | 三类故障定位 · 开训前的五项检查 |
 
 Table: 各篇末尾「实践」对应的动手内容
 
-只有[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的账本有配套脚本（`ai-learning-labs` 的 `rl-post-training-infra/`），其他各篇把新引入的机制直接用公式与表格记进这张账，不再单独给脚本——它们要验证的东西（切换耗时、同步秒数、staleness 曲线）都要在真实 GPU 上量，纸面模型给出的是量之前该期待的数字。读完[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)，读者手上有三样东西：
+只有[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的账本有配套脚本（`ai-learning-labs` 的 `rl-post-training-infra/`），其他各篇把新引入的机制直接用公式与表格记进这张账，不再单独给脚本——它们要验证的东西（切换耗时、同步秒数、staleness 曲线）都要在真实 GPU 上量，纸面模型给出的是量之前该期待的数字。读完[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)，读者手上有三样东西：
 
 1. 一套算法：对任意模型、任务形态与 GPU 数，给出三段时间、利用率上限与推荐的系统形态；
 2. 一份配置：在 8 卡上验证过、有外推依据的 GRPO 配置；
@@ -533,7 +550,8 @@ Table: 各篇末尾「实践」对应的动手内容
 | [第九篇：Agentic rollout](/agentic-rollout-what-changes-on-the-gpu-side.html) | verl | agent loop · continuous token · 粘性路由 · vLLM PD 副本 |
 | [第十篇：沙箱与环境服务](/sandboxes-and-environment-services-building-and-running-thousands.html) | verl、slime | `BaseTool` 与 reward loop · uni-agent 网关 · slime 的 `Sandbox` 接口 |
 | [第十一篇：verl 源码导读](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html) | verl | main_ppo 入口 · `verl/single_controller/` · `verl/workers/` · `verl/trainer/ppo/v1/`；对照 slime 的三段通路与 AReaL 的 rollout controller |
-| [第十二篇：配置、可观测与排障](/rl-post-training-configuration-observability-and-troubleshooting.html) | verl | off-policy 与 MoE 负载指标 · 异步 checkpoint 恢复；vLLM 确定性推理 |
+| [第十二篇：配置推导](/rl-configuration-from-model-and-gpu-count-to-parameters.html) | verl | `verl/trainer/config/` 的默认值 · `RolloutConfig` 的并行度校验 |
+| [第十三篇：可观测与排障](/rl-observability-and-troubleshooting-detect-locate-recover.html) | verl、PyTorch | off-policy 与 MoE 负载指标 · 异步 checkpoint 恢复 · `skip.rollout_tq`；vLLM 确定性推理；PyTorch 的 Flight Recorder |
 
 Table: 与实践线平行的源码阅读线
 
@@ -588,9 +606,10 @@ Table: 与实践线平行的源码阅读线
 | Agent 训练里 GPU 为什么反而不够？ | [《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html) | KV 逐出、低并发 decode 与 GPU 账 |
 | 几千个沙箱怎样建、怎样判分、要配多少台机器？ | [《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html) | 沙箱的一生、失败分类与三个池的配比 |
 | verl 把权重同步、样本通路实现在哪？ | [《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html) | 从一个 GRPO 配置追到每个 worker |
-| 利用率差在哪一项？reward 曲线变缓或任务坏了从哪开始查？ | [《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) | 全步 MFU 的损失分解，异步的诊断信号与三类故障的信号 |
+| 给定模型和卡数，配置怎样算出来？该跑多快，差在哪一项？ | [《配置推导》](/rl-configuration-from-model-and-gpu-count-to-parameters.html) | 六步推导，两个算例，全步 MFU 的损失分解 |
+| reward 曲线变平台或任务坏了，从哪开始查，从哪接着跑？ | [《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html) | 四个信号、十四类故障、checkpoint 与开训前的检查 |
 
-Table: 读者带着的十个问题各去哪一篇
+Table: 读者带着的问题各去哪一篇
 
 最终目标是三种能力：
 

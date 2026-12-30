@@ -465,7 +465,7 @@ Table: 主流框架在控制面与数据面分离上走到了哪一步
 
 Table: 各框架的作业流写在哪
 
-权重同步、异步与后端绑定上的实现差别，见[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html#十对照slime-与-areal-在哪里分道)的对照一章。
+权重同步、异步与后端绑定上的实现差别，见[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html#七同一圈上slime-与-areal-哪几段不同)的对照一章。
 
 ### 2. 调用切多细
 
