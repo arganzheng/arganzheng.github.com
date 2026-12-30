@@ -5,7 +5,7 @@ title: "GPU Kernel 工程（02）：CUDA 编程模型与第一个 kernel"
 subtitle: "The CUDA Programming Model and Your First Kernel, Measured"
 tags: [CUDA, Triton, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-11-18
+updated: 2026-12-30
 ---
 
 [《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)建立了本系列的分析框架，用到的结论可以压缩成三个数字。GPU 的基本执行单位是 **warp**：32 个线程共用一个指令流，一条指令同时作用在 32 个数据上。以 A100 SXM 80GB 为默认分析对象（标称值）：HBM2e 带宽约 **2.0 TB/s**，BF16 Tensor Core 算力 312 TFLOPS，两者相除得到 Roofline 的拐点（ridge point）：
@@ -22,11 +22,11 @@ $$
 
 ## 一、总览
 
-本篇先回答 CUDA 编程模型的六个问题：代码在哪里运行（第二章），线程怎样组织和编号（第三章），数据放在哪里、怎么搬（第四章），kernel 什么时候真正开始执行（第五章），错误什么时候报出来（第六章），编译器把源码变成了什么（第七章）。第八章回到硬件，看一个 warp 怎样执行这些线程的指令。第九章用前面的全部知识测第一个 kernel，回答五行 vector add 跑出了理论带宽的多少。
+本篇先回答 CUDA 编程模型的六个问题：代码在哪里运行（第二章），线程怎样组织和编号（第三章），数据放在哪里、怎么搬（第四章），kernel 什么时候真正开始执行（第五章），错误什么时候报出来（第六章），编译器把源码变成了什么（第七章）。第八章回到硬件，看一个 warp 怎样执行这些线程的指令。第九章讲写错了怎样找：越界、漏了同步、卡住，各用什么工具。第十章用前面的全部知识测第一个 kernel，回答五行 vector add 跑出了理论带宽的多少。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：先回答编程模型的六个问题，再看 warp 怎样执行，最后测第一个 kernel
+%% 图：本篇主线：先回答编程模型的六个问题，再看 warp 怎样执行、写错了怎样找，最后测第一个 kernel
 flowchart TB
     subgraph PM["编程模型的六个问题（第二到七章）"]
         direction TB
@@ -34,7 +34,7 @@ flowchart TB
         C3["<b>线程层级（第三章）</b><br/>• grid、block、thread 与内建变量<br/>• 边界检查为什么不可省<br/>• block 与 grid 大小怎么选<br/>• block 如何切成 warp"]
         C4["<b>设备内存与数据搬运（第四章）</b><br/>• cudaMalloc、cudaMemcpy、cudaFree<br/>• PyTorch 为什么不直接用它们"]
         C5["<b>stream、event 与异步语义（第五章）</b><br/>• kernel launch 立即返回<br/>• stream 内有序，stream 间可并发<br/>• 默认 stream 与其他 stream 互相同步<br/>• event 计时与依赖"]
-        C6["<b>错误处理（第六章）</b><br/>• 同步错误与异步错误<br/>• CUDA_CHECK 宏<br/>• compute-sanitizer"]
+        C6["<b>错误处理（第六章）</b><br/>• 同步错误与异步错误<br/>• 错误是粘性的，只能重启进程<br/>• CUDA_CHECK 宏"]
         C7["<b>编译：nvcc 做了什么（第七章）</b><br/>• host、device 分离编译<br/>• -gencode 与 fatbin<br/>• compute_XX 与 sm_XX，前向兼容"]
         C2 -->|"kernel 只写一个线程，线程怎样编号"| C3
         C3 -->|"线程读写的数据放在哪"| C4
@@ -43,15 +43,17 @@ flowchart TB
         C6 -->|"no kernel image 这类错误要看编译产物"| C7
     end
     C8["<b>warp 的执行方式（第八章）</b><br/>• 一条指令、32 个线程、一个 mask<br/>• 分支发散的代价<br/>• 独立线程调度与部分 warp"]
-    C9["<b>第一个 kernel 的测量（第九章）</b><br/>• 先算理论：3 GiB 至少 1.6 ms<br/>• L2 flush、event 计时与 bench 脚手架<br/>• 估计落在 80–90%，差距的来源"]
+    C9["<b>调试 kernel（第九章）</b><br/>• 从现象到工具：报错、结果不对、卡住<br/>• compute-sanitizer：越界与漏了同步<br/>• cuda-gdb：停在某个线程上，单步以 warp 为单位<br/>• 重现不了时留 GPU core dump"]
+    C10["<b>第一个 kernel 的测量（第十章）</b><br/>• 先算理论：3 GiB 至少 1.6 ms<br/>• L2 flush、event 计时与 bench 脚手架<br/>• 估计落在 80–90%，差距的来源"]
     C7 -->|"SASS 指令由 warp 发射执行"| C8
-    C8 -->|"模型和执行都清楚了，测一个 kernel"| C9
+    C8 -->|"知道线程怎样执行，写错了怎样找"| C9
+    C9 -->|"能确认写对，再测快不快"| C10
     classDef pm fill:#e3f2fd,stroke:#1565c0
     classDef ex fill:#fff3e0,stroke:#b45309
     classDef ms fill:#e8f5e9,stroke:#2e7d32
     class C2,C3,C4,C5,C6,C7 pm
-    class C8 ex
-    class C9 ms
+    class C8,C9 ex
+    class C10 ms
 ```
 
 **说明**：
@@ -60,10 +62,11 @@ flowchart TB
 - **线程层级**：一次 launch 是一个 grid，block 整块落到一个 SM；grid 向上取整所以要边界检查，block 线性化后每 32 个线程切成一个 warp（[第三章](#三线程层级gridblockthread)）。
 - **设备内存与数据搬运**：显存的分配、拷贝、释放三个调用，以及 PyTorch 为什么用 Caching Allocator 代替它们（[第四章](#四设备内存与数据搬运)）。
 - **stream、event 与异步语义**：launch 只是把命令放进 stream；不指定 stream 的工作进入默认 stream，它和其他阻塞式 stream 互相等待；计时要用 event 记下的 GPU 时间戳（[第五章](#五streamevent-与异步语义)）。
-- **错误处理**：越界这类异步错误要到下一个同步点才报出，而且是粘性的；每个调用包一层检查，越界用 compute-sanitizer 定位（[第六章](#六错误处理)）。
+- **错误处理**：越界这类异步错误要到下一个同步点才报出，而且是粘性的；每个调用包一层检查（[第六章](#六错误处理)）。
 - **编译**：nvcc 把 device 代码编成 PTX 和 SASS 打包进 fatbin，运行时 driver 挑匹配的 SASS 或 JIT 编译 PTX（[第七章](#七编译nvcc-做了什么)）。
 - **warp 的执行方式**：每条指令带一个 active mask，warp 内分支两路都走；Volta 之后不能假定 lockstep（[第八章](#八warp-的执行方式)）。
-- **第一个 kernel 的测量**：vector add 时间只由字节数决定，先算下界，再用 L2 flush、warmup、多次取中位数测出等效带宽，解释为什么跑不满（[第九章](#九第一个-kernel-的测量)）。
+- **调试 kernel**：越界和漏了同步大多不会当场报错，用 `compute-sanitizer` 找到线程和行号；要看中间值，用 `cuda-gdb` 停在某个线程上（[第九章](#九调试-kernel)）。
+- **第一个 kernel 的测量**：vector add 时间只由字节数决定，先算下界，再用 L2 flush、warmup、多次取中位数测出等效带宽，解释为什么跑不满（[第十章](#十第一个-kernel-的测量)）。
 
 一个 vector add 从源码到跑完，要经过编译、分配、发射、执行、同步五步。下图按这条路径画出本篇讲的每个机制，并标出它在哪一章展开：
 
@@ -82,7 +85,7 @@ flowchart TB
     STREAM --> GRID["<b>grid → block → thread</b><br/>每个 block 整块落到一个 SM，不迁移（第三章）"]:::d
     NVCC -.->|"加载时 driver 挑匹配的 SASS<br/>没有就 JIT 编译 PTX（第七章）"| GRID
     GRID --> WARP["<b>warp：32 个连续编号的线程</b><br/>• 一条指令 + 一个 active mask<br/>• warp 内分支两路都走（第八章）"]:::d
-    WARP <-->|"每线程读 8 字节、写 4 字节"| HBM["<b>HBM 显存：标称 2.0 TB/s</b><br/>vector add 的瓶颈：3 GiB 至少 1.6 ms（第九章）"]:::bot
+    WARP <-->|"每线程读 8 字节、写 4 字节"| HBM["<b>HBM 显存：标称 2.0 TB/s</b><br/>vector add 的瓶颈：3 GiB 至少 1.6 ms（第十章）"]:::bot
     STREAM -.->|"event 记下 GPU 时间戳"| SYNC["<b>同步点</b><br/>• cudaEventSynchronize、cudaMemcpy 等<br/>• 异步错误在这里才报出（第五、六章）"]:::h
     SYNC -.->|"CPU 拿到时间、结果或错误码"| HOST
 ```
@@ -127,12 +130,13 @@ Table: CUDA 程序里几类对象的创建时机、存放位置、寿命与可�
 | 三 | 线程层级：grid、block、thread | 三层结构与内建变量<br/>边界检查为什么不可省<br/>block 与 grid 大小怎么选<br/>block 如何切成 warp |
 | 四 | 设备内存与数据搬运 | cudaMalloc / cudaMemcpy / cudaFree，以及 PyTorch 为什么不直接用它们 |
 | 五 | stream、event 与异步语义 | kernel launch 是异步的<br/>stream<br/>默认 stream 与其他 stream 的同步<br/>event 的计时与依赖<br/>cudaDeviceSynchronize 的代价 |
-| 六 | 错误处理 | 同步错误与异步错误<br/>一个 `CUDA_CHECK` 宏<br/>compute-sanitizer |
+| 六 | 错误处理 | 同步错误与异步错误<br/>一个 `CUDA_CHECK` 宏 |
 | 七 | 编译：nvcc 做了什么 | host/device 分离编译<br/>-arch / -gencode 与 fatbin<br/>`compute_XX` 与 `sm_XX`<br/>两个必备的编译选项 |
 | 八 | warp 的执行方式 | 一条指令一个 mask<br/>分支发散的代价<br/>独立线程调度<br/>active mask 与部分 warp |
-| 九 | 第一个 kernel 的测量 | 先算理论<br/>L2 flush 为什么必要<br/>完整 C++ 程序与 bench 脚手架<br/>PyTorch 侧等价脚手架<br/>结果应该落在哪里 |
-| 十 | 本文小结 | 要点回顾与速查表 |
-| 十一 | 自测 | 6 道题 |
+| 九 | 调试 kernel | 从现象到工具<br/>`printf` 与 `assert`<br/>compute-sanitizer：越界与漏了同步<br/>cuda-gdb：焦点、单步、异常<br/>attach 与 GPU core dump |
+| 十 | 第一个 kernel 的测量 | 先算理论<br/>L2 flush 为什么必要<br/>完整 C++ 程序与 bench 脚手架<br/>PyTorch 侧等价脚手架<br/>结果应该落在哪里 |
+| 十一 | 本文小结 | 要点回顾与速查表 |
+| 十二 | 自测 | 9 道题 |
 
 Table: 本文的章节安排
 
@@ -605,9 +609,7 @@ launch 后紧跟一个 `cudaGetLastError()` 可以捕获同步的配置错误；
 
 launch 之后的习惯写法是 `CUDA_CHECK(cudaGetLastError());`。PyTorch 里对应的是 `C10_CUDA_KERNEL_LAUNCH_CHECK()`（`c10/cuda/CUDAException.h`，v2.10.0），它展开为 `C10_CUDA_CHECK(cudaGetLastError())`，抛出带文件行号的 C++ 异常而不是 `exit`。
 
-### 3. `compute-sanitizer`
-
-`compute-sanitizer ./vector_add` 会在 kernel 里每次越界访问、未初始化读、竞争条件（`--tool racecheck`，检查 shared memory 上多个线程没有同步的读写）处精确报出线程坐标与源码行（需要 `-lineinfo`，见[「两个必备的编译选项」一节](#4-两个必备的编译选项)）。它比"等到下一次同步点看到一个 illegal address"快一个数量级，写新 kernel 时先过一遍是划算的。
+这一章的办法能告诉你是哪个 kernel 出了错。是哪个线程、哪一行，用 `compute-sanitizer` 和 `cuda-gdb` 找，要用到 warp 的知识，放在[第九章](#九调试-kernel)。
 
 ## 七、编译：nvcc 做了什么
 
@@ -1002,7 +1004,262 @@ if (i < n) v = got;
 
 对本篇的 vector add 这一切都用不上——它没有线程间通信。但[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)的[「warp 级原语与原子操作」一章](/shared-memory-reduction-and-softmax.html#五warp-级原语与原子操作)会立刻用到。
 
-## 九、第一个 kernel 的测量
+## 九、调试 kernel
+
+前面几章说明了 kernel 怎样执行，也留下了几处容易写错的地方：漏掉边界检查（第三章），线程之间没有同步（第八章）。这些错误大多不会当场报错。本章讲怎样把它们找出来。
+
+这一章的工具输出取自 NVIDIA 手册（Compute Sanitizer 2026.4、CUDA-GDB 13.5），例子的源码也来自手册和它配套的示例仓库。
+
+### 1. 从现象到工具
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：从现象到工具：先看是报错、结果不对，还是卡住
+flowchart TB
+    S["<b>kernel 有问题</b>"]
+    S -->|"报错"| A["<b>先定位是哪个 kernel</b><br/>• CUDA_LAUNCH_BLOCKING=1<br/>• 报错停在真正出错的 launch 上"]
+    S -->|"不报错，结果不对或时对时错"| B["<b>查线程之间的配合</b><br/>• 先跑 memcheck，排除越界<br/>• racecheck：漏了同步<br/>• initcheck：读了没写过的显存"]
+    S -->|"卡住不动"| C["<b>接到进程上看</b><br/>• cuda-gdb -p<br/>• 哪个 kernel 在跑，停在哪里"]
+    A --> A2["<b>再定位是哪个线程、哪一行</b><br/>• memcheck：越界、未对齐<br/>• 断言失败的信息里已经写明"]
+    A2 -->|"重现不了"| D["<b>留下 GPU core dump</b><br/>• 出错时把现场写进文件<br/>• 事后用 cuda-gdb 打开"]
+    B -->|"工具都没有报告"| E["<b>看中间值</b><br/>• printf<br/>• cuda-gdb 断点、单步"]
+    classDef s fill:#eceff1,stroke:#607d8b
+    classDef a fill:#e3f2fd,stroke:#1565c0
+    classDef b fill:#fff3e0,stroke:#b45309
+    class S s
+    class A,B,C a
+    class A2,D,E b
+```
+
+第一步总是缩小到一个 kernel。[第六章](#六错误处理)讲过，错误要到下一个同步点才报出来，设 `CUDA_LAUNCH_BLOCKING=1` 之后，每次 launch 都等 kernel 做完，报错就停在出错的那一次。它只告诉你是哪个 kernel，不告诉你是哪个线程、哪一行，后面的工具接着回答这个问题。
+
+### 2. `printf` 与 `assert`
+
+kernel 里可以直接写 `printf`，每个线程各打印一次。grid 往往有几百万个线程，所以要加条件，只让关心的那一个打印：
+
+```cpp title="只让一个线程打印"
+if (blockIdx.x == 3 && threadIdx.x == 231)
+  printf("i=%zu a=%f b=%f\n", i, a[i], b[i]);
+```
+
+输出先写进 GPU 上一块固定大小的缓冲区，到同步点才送回 CPU 显示。缓冲区写满以后会从头覆盖，打印得太多，留下来的只有最后一部分。
+
+`assert` 也能在 kernel 里用。条件不成立时，它打印是哪个线程，然后停掉 kernel：
+
+```text title="断言失败的输出（CUDA C++ Programming Guide 的例子）"
+test.cu:19: void testAssert(): block: [0,0,0], thread: [0,0,0] Assertion `should_be_one` failed.
+```
+
+PyTorch 用它检查下标。拿一个下标 Tensor 去取数时，下标的值在显存里，CPU 不知道有没有越界，只能由 kernel 自己检查：
+
+```cpp title="aten/src/ATen/native/cuda/IndexKernel.cu（v2.10.0，节选）"
+int64_t index = *reinterpret_cast<int64_t*>(index_ptrs[i] + offsets[2]);
+CUDA_KERNEL_ASSERT(-sizes[i] <= index && index < sizes[i] && "index out of bounds");
+```
+
+用 PyTorch 时遇到 `CUDA error: device-side assert triggered`，就是这类断言失败了。报错的 Python 行往往不是出错的那一行，要做两件事：
+
+- **看 stderr 里 `Assertion ... failed` 那一行**：它写明了是哪个文件、违反了什么条件。最常见的原因是标签或 token id 超出了范围。
+- **把同样的输入放到 CPU 上再跑一次**：CPU 版本会当场报错，信息也更完整。
+
+断言失败和越界一样是粘性错误，之后的 CUDA 调用都会失败，要重启进程。
+
+### 3. `compute-sanitizer`：越界的是哪个线程
+
+用一个小一点的 vector add：$$n = 1000$$，每个 block 256 个线程，grid 取 4，一共 1024 个线程。如果漏掉 `if (i < n)`，最后 24 个线程就会越界：
+
+![n = 1000、每个 block 256 个线程，去掉边界检查后，最后一个 block 有 24 个线程越界](/img/in-post/cuda-programming-model-and-first-kernel-debug-out-of-bounds.svg)
+
+不用工具时，这个程序很可能正常结束。硬件按页检查地址，一页比 4000 字节大得多，`c` 后面的几十个字节在同一页里，硬件认为可以访问。被写坏的是旁边的数据，等到有人用它时才会发现不对。CPU 上越界一个字节也不崩溃，是同样的原因（[《工具链（中）》](/cpp-toolchain-part-2-debugging-and-sanitizers.html)）。
+
+`compute-sanitizer` 是 NVIDIA 的检查工具，随 CUDA Toolkit 一起安装。它不用重新编译程序，在加载 kernel 时往每条访存指令前面插入检查代码，同时记下每一次 `cudaMalloc` 的地址和大小。访问的地址不属于任何一次分配，就报告。默认的检查项叫 `memcheck`：
+
+```bash title="用 memcheck 检查越界"
+nvcc -O3 -arch=sm_80 -lineinfo -o vector_add vector_add.cu    # -lineinfo：报告里带上源码行号
+compute-sanitizer ./vector_add
+```
+
+一条报告有五部分内容。下面是手册里的例子，kernel 往一个写死的地址 `0x87654320` 写了 4 个字节：
+
+```text title="memcheck 的报告（Compute Sanitizer 手册，memcheck_demo）"
+========= Invalid __global__ write of size 4 bytes
+=========     at out_of_bounds_function()+0xb0 in memcheck_demo.cu:39
+=========     by thread (0,0,0) in block (0,0,0)
+=========     Address 0x87654320 is out of bounds
+=========     and is 137,179,965,340,896 bytes before the nearest allocation at 0x7cc43a800000 of size 1,024 bytes
+=========         Device Frame: out_of_bounds_kernel()+0x30 in memcheck_demo.cu:44
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========         Host Frame: run_out_of_bounds() [0xadb6] in memcheck_demo
+=========         Host Frame: main [0xae66] in memcheck_demo
+```
+
+- **做了什么**：往 global memory 写 4 个字节，也就是一个 `float` 或 `int`。
+- **在哪一行**：`memcheck_demo.cu:39`。没有 `-lineinfo`，这里只有函数名和指令偏移。
+- **是哪个线程**：block 和 block 内的线程编号。漏了边界检查时，出错的线程都在最后一个 block 里，看编号就能猜到原因。
+- **离最近的分配有多远**：`before` 或 `after` 后面的字节数。差几个字节，多半是下标多算了一两个；差得很远，多半是指针本身不对，例如把 CPU 的地址传了进来。
+- **从哪里调用**：`Device Frame` 是 GPU 上的调用关系，`Host Frame` 是 CPU 上发射这个 kernel 的位置。
+
+默认情况下，查到越界之后，后面的 CUDA 调用都会失败，所以先修第一条，再重新跑。加了检查之后，kernel 会慢很多，数据量要缩小。
+
+**越界了却不报，有两种情况**：
+
+- **正好落进另一块分配**：几块显存的地址可能首尾相接，越过 `a` 的末尾就进了 `b`，对 memcheck 来说是合法的地址。加 `--padding 32`，每块分配后面会多留 32 字节，越界就能被发现。也可以在编译时加 `-fdevice-sanitize=memcheck`，让编译器记住每个指针来自哪一次分配。
+- **PyTorch 的缓存分配器**：它一次申请一大块，再切给各个 Tensor，memcheck 只看得到那一大块。在 PyTorch 里检查时，要设 `PYTORCH_NO_CUDA_MEMORY_CACHING=1`，让每个 Tensor 单独申请。
+
+### 4. 结果时对时错：漏了同步
+
+下面的 kernel 用一个 block、128 个线程求和。每个线程先往 shared memory 写一个数，然后由线程 0 把 128 个数加起来：
+
+```cpp title="漏了同步的求和（NVIDIA compute-sanitizer-samples 的 block_error.cu，节选）"
+__shared__ int smem[NumThreads];          // NumThreads = 128
+
+__global__ void sumKernel(int *data_in, int *sum_out)
+{
+    int tx = threadIdx.x;
+    smem[tx] = data_in[tx] + tx;          // 第 41 行；data_in 全是 0
+
+    if (tx == 0)
+    {
+        *sum_out = 0;
+        for (int i = 0; i < NumThreads; ++i)
+            *sum_out += smem[i];          // 第 51 行
+    }
+}
+```
+
+写和读之间少了一个 `__syncthreads()`。线程 0 在 warp 0 里，它开始求和时，其他 warp 可能还没有写完：
+
+![线程 0 对 128 个数求和：漏掉 __syncthreads() 时，结果取决于其他 warp 写完没有](/img/in-post/cuda-programming-model-and-first-kernel-debug-race.svg)
+
+这就是**竞争**：两个线程访问同一个地址，至少一个在写，中间没有同步。`racecheck` 专门查 shared memory 上的竞争：
+
+```text title="racecheck 的报告（Compute Sanitizer 手册，路径裁短）"
+$ compute-sanitizer --tool racecheck --racecheck-report analysis ./block_error
+========= Error: Race reported between Write access at sumKernel(int *, int *)+0x90 in block_error.cu:41
+=========     and Read access at sumKernel(int *, int *)+0x100 in block_error.cu:51 [508 hazards]
+```
+
+它给出了写和读各在哪一行，中间加上 `__syncthreads()` 就好了。508 是按字节数的：除了线程 0 自己，另外 127 个线程各写 4 个字节，127 × 4 = 508。
+
+另外两个检查项查的是别的错误：
+
+| 检查项 | 查什么 | 例子 |
+|---|---|---|
+| `memcheck`（默认） | 越界、未对齐；加 `--leak-check full` 还查没有释放的显存 | 漏了 `if (i < n)` |
+| `racecheck` | shared memory 上的竞争 | 漏了 `__syncthreads()` |
+| `initcheck` | 读了没有写过的显存 | `cudaMemset` 的大小按元素个数写，忘了乘 `sizeof(int)`，后面 3/4 没有清零 |
+| `synccheck` | 同步函数用错 | `__syncthreads()` 写在 `if` 里，只有一部分线程执行到 |
+
+Table: compute-sanitizer 的四个检查项
+
+**说明**：
+
+- **一次只能跑一项**，用 `--tool` 指定。先跑 `memcheck`，其余三项都不检查越界。
+- **racecheck 不查 global memory**。两个 block 写同一个显存地址，它不会报告。
+- **synccheck 查不到「少来了几个线程」**。[「active mask 与部分 warp」一节](#4-active-mask-与部分-warp)的第一种错误写法，是 mask 声明了 32 个线程，实际只来了一部分。对 `__syncwarp()` 的同类错误，手册写明它查不出来，只能查出反过来的情况：来了，却没有写进 mask。
+
+怎样把这四项放进自动测试，见[《剖析、测试与贡献》](/kernel-profiling-testing-and-contribution.html#4-compute-sanitizertolerance-比对看不见的错误)。
+
+### 5. `cuda-gdb`：停在某个线程上
+
+工具没有报告，结果还是不对，就要看中间值。`cuda-gdb` 是能停在 GPU 代码里的 gdb，原来的命令都能用，GPU 相关的命令前面加 `cuda`。编译时加 `-g -G`：`-g` 给 CPU 代码加调试信息，`-G` 给 GPU 代码加调试信息，并且关掉优化。
+
+手册的例子是一个 256 个线程的 kernel，每个线程把一个 8 位数的二进制位倒过来，写进 shared memory 的 `array`：
+
+```text title="cuda-gdb 的一次会话（CUDA-GDB 手册，bitreverse，节选）"
+$ nvcc -g -G bitreverse.cu -o bitreverse
+$ cuda-gdb bitreverse
+(cuda-gdb) break bitreverse
+(cuda-gdb) run
+[Switching focus to CUDA kernel 0, grid 1, block (0,0,0), thread (0,0,0), device 0, sm 0, warp 0, lane 0]
+Breakpoint 2, bitreverse<<<(1,1,1),(256,1,1)>>> (data=0x110000) at bitreverse.cu:9
+(cuda-gdb) info cuda threads
+  BlockIdx ThreadIdx To BlockIdx ThreadIdx Count            Virtual PC      Filename  Line
+*  (0,0,0)   (0,0,0)     (0,0,0) (255,0,0)   256 0x0000000000866400 bitreverse.cu     9
+…
+(cuda-gdb) print array[0]@12
+$7 = {0, 128, 64, 192, 32, 160, 96, 224, 16, 144, 80, 208}
+(cuda-gdb) cuda thread 170
+[Switching focus to CUDA kernel 0, grid 1, block (0,0,0), thread (170,0,0), device 0, sm 0, warp 5, lane 10]
+```
+
+和 CPU 上的 gdb 相比，多出来的概念是**焦点**（focus）。同时停下来的线程有很多，`print`、`next` 作用在哪一个上，由焦点决定，用 `cuda block 1 thread 3` 这样的命令切换。
+
+最后一行同时给出了两套编号。kernel、block、thread 是代码里的编号，sm、warp、lane 是它在硬件上的位置。线程 170 在 warp 5 的 lane 10，和[第三章](#5-block-在硬件上如何切成-warp)的算法一致：
+
+![256 个线程的 block 里，焦点在线程 170，单步时整个 warp 5 一起前进](/img/in-post/cuda-programming-model-and-first-kernel-debug-focus.svg)
+
+**单步的单位是 warp**，因为硬件就是以 warp 为单位执行的。`next` 让焦点所在 warp 里的活跃线程一起前进，其他 warp 不动。遇到 `__syncthreads()` 时例外：要等所有线程到齐，所以整个 block 都会往前走到它后面。
+
+| 想知道什么 | 命令 |
+|---|---|
+| 有哪些 kernel 在跑，grid 和 block 多大 | `info cuda kernels` |
+| 每个 warp 有哪些线程活跃、哪些走了另一条分支 | `info cuda warps`，看 Active 和 Divergent 两个 mask |
+| 当前 warp 里每个线程走到了哪里 | `info cuda lanes` |
+| 哪些线程在等同步 | `info cuda barriers` |
+| 是 CPU 上哪里发射的 | `info cuda kernel_launch_backtrace` |
+
+Table: cuda-gdb 里常用的查看命令
+
+从 Python 进来也一样，用 `cuda-gdb --args python test.py` 启动。官方 wheel 里的 kernel 没有调试信息，能看到名字，看不到源码行；自己的扩展在编译选项里加上 `-g -G`，就能断到行。
+
+`-G` 关掉了优化，线程的快慢会变，竞争类的错误可能就不出现了。这时改用 `-lineinfo`，保留优化，只是单步时会在源码行之间来回跳。
+
+### 6. 停下的那一行，不一定是出错的那一行
+
+在 `cuda-gdb` 里运行到越界访问，程序会停下来，并打印异常的名字：
+
+```text title="一次非法地址异常（CUDA-GDB 手册，裁短）"
+CUDA Exception: Warp Illegal Address
+The exception was triggered at PC 0x555555c08620 (memexceptions_kernel.cu:17)
+Thread 1 "memexceptions" received signal CUDA_EXCEPTION_14, Warp Illegal Address.
+0x0000555555c08fb0 in exception_kernel<<<(1,1,1),(1,1,1)>>> (…) at memexceptions_kernel.cu:50
+```
+
+这里有两个行号。出错的是第 17 行，停下来时已经执行到第 50 行。访存指令发出去之后，warp 不等结果就继续执行，硬件过一会儿才发现地址不对。所以要看 `triggered at` 那一行；想看出错的指令，用 `disas $errorpc,+16`。
+
+没有给出 `triggered at` 时，用 `autostep`。它让指定的几行自动单步执行，异常就能准确地停在出错的指令上：
+
+```text title="对可疑的几行自动单步"
+(cuda-gdb) autostep example.cu:16 for 3 lines
+(cuda-gdb) run
+```
+
+### 7. 卡住了，或者重现不了
+
+**卡住时，接到正在运行的进程上**：`cuda-gdb -p <pid>`，然后看哪个 kernel 在跑：
+
+```text title="info cuda kernels（CUDA-GDB 手册）"
+(cuda-gdb) info cuda kernels
+  Kernel Parent Dev Grid Status   SMs Mask   GridDim  BlockDim      Name Args
+*      1      -   0    2 Active 0x00ffffff (240,1,1) (128,1,1) acos_main parms=...
+```
+
+列表是空的，说明 GPU 上没有活在跑，问题在 CPU 一侧，用 `py-spy` 或 gdb 看 CPU 的栈。一直是同一个 kernel，它要么有死循环，要么在等别人，多卡通信的 kernel 等对方的数据时就是这样。接上去之后，进程会暂停，看完用 `detach` 放开。权限的要求和 gdb 一样，见[《工具链（中）》](/cpp-toolchain-part-2-debugging-and-sanitizers.html#6-其他进入方式attach-与-cuda)。
+
+**重现不了时，让程序出错的那一刻留下 GPU core dump**。它和 CPU 的 core dump 是一回事，把出错时 GPU 的寄存器和显存写进文件：
+
+```bash title="出错时留下 GPU core dump"
+export CUDA_ENABLE_COREDUMP_ON_EXCEPTION=1
+export CUDA_COREDUMP_FILE="/data/dump/gpu.%h.%p"            # %h 是主机名，%p 是进程号
+export CUDA_COREDUMP_GENERATION_FLAGS="skip_global_memory"  # 不写显存内容，文件小得多
+python serve.py
+```
+
+```text title="事后打开"
+(cuda-gdb) target cudacore /data/dump/gpu.node1.1234
+```
+
+- **打开它不需要 GPU**，在普通的开发机上就能看是哪个 kernel、哪个线程、哪一行。
+- **文件可能很大**。推理服务常常占着几十 GB 显存，全部写出来又慢又占地方。只想知道错在哪里，加 `skip_global_memory`；要看 Tensor 的内容，就不能加。
+- **有代价**。手册提示，打开之后即使没有出错，性能也可能受影响，所以排查时再开。
+
+还有一个办法是设 `CUDA_DEVICE_WAITS_ON_EXCEPTION=1`，出错时进程不退出，停在那里等 `cuda-gdb` 接上来。
+
+> [!NOTE] Java 经验参照：heap dump 与 GPU core dump
+> `-XX:+HeapDumpOnOutOfMemoryError` 让 JVM 在内存不足时留下堆的快照，事后用 MAT 分析，不必守着进程等它重现。GPU core dump 的用法一样：提前设好开关，出错时自动写文件，换一台机器打开。不同的是 JVM 的堆里有类型信息，能看到每个对象；GPU core dump 里只有寄存器和字节，要对应到变量，得靠编译时的 `-G`，只有 `-lineinfo` 则能对应到源码行。
+
+## 十、第一个 kernel 的测量
 
 ### 1. 先算理论：3 GiB 要多久
 
@@ -1407,7 +1664,7 @@ Table: vector add 没跑满带宽的四个来源
 
 回到核心问题：**vector add 的五行 kernel 跑出了理论带宽的 80–90%，没跑满的部分主要是 DRAM 本身的物理开销（不可消除）、加上每线程一个元素造成的访存并发不足（《访存合并与 elementwise kernel》消除）。** 一个只有五行的 kernel 能到这个水平，是因为它的访存模式恰好是理想的：warp 内 32 个线程读 32 个相邻的 float，正好是 128 字节一条 [cache line](# "tip: 缓存与内存之间搬运数据的最小单位；A100 的 L1 / L2 cache line 是 128 字节，分成 4 个 32 字节的 sector")。[《访存合并与 elementwise kernel》的「一个 warp 的内存请求发生了什么」一章](/memory-coalescing-and-elementwise-kernels.html#二一个-warp-的内存请求发生了什么)会说明这个"恰好"背后的规则，以及打破它的代价。
 
-## 十、本文小结
+## 十一、本文小结
 
 ### 1. 要点回顾
 
@@ -1417,9 +1674,10 @@ Table: vector add 没跑满带宽的四个来源
 - `cudaMemcpy` 没有 pageable / pinned 参数，runtime 按 host 指针判断；pageable 内存要先拷进 driver 的 pinned staging buffer 再 DMA。
 - `cudaMalloc/cudaFree` 慢且 `cudaFree` 隐含同步，所以 PyTorch 用 Caching Allocator。
 - stream 是有序队列，event 是 GPU 侧时间戳；不指定 stream 的工作进入 legacy 默认 stream，它与阻塞式 stream 互相等待，PyTorch 扩展里要传 `getCurrentCUDAStream()`；用 event 计时，不要用 CPU 时钟；`cudaDeviceSynchronize` 打断 CPU-GPU 流水，只在调试与 benchmark 里用。
-- 异步错误在下一次同步点才报出、且粘性不可恢复；每个 CUDA 调用包 `CUDA_CHECK`，launch 后查 `cudaGetLastError`，调试用 `CUDA_LAUNCH_BLOCKING=1` 与 `compute-sanitizer`。
+- 异步错误在下一次同步点才报出、且粘性不可恢复；每个 CUDA 调用包 `CUDA_CHECK`，launch 后查 `cudaGetLastError`，调试用 `CUDA_LAUNCH_BLOCKING=1` 定位到 kernel。
 - nvcc 分离编译 host 与 device；device 代码 → PTX（虚拟指令集）→ ptxas → SASS，SASS 装进 cubin，再和 PTX 一起打包成 fatbin 嵌进可执行文件；`-arch=sm_80` = SASS + PTX；SASS 同大版本内向前兼容，PTX 靠 JIT 跨大版本；`compute_XX` 是虚拟架构、`sm_XX` 是真实架构；`-lineinfo` 与 `--ptxas-options=-v` 常开。
 - warp 内分支发散时两路都走、以 mask 屏蔽；Volta 之后线程有独立 PC 和调用栈，发散的两路可以交错执行，不能假定 lockstep，warp 内通信必须用 `_sync` 原语或 `__syncwarp()`。
+- 越界常常不报错，结果也可能碰巧正确：`compute-sanitizer` 的 `memcheck` 查越界，`racecheck` 查 shared memory 上漏掉的同步；在 PyTorch 里要先设 `PYTORCH_NO_CUDA_MEMORY_CACHING=1`。`cuda-gdb` 停在某个线程上看变量，单步以 warp 为单位；重现不了的错误用 GPU core dump 留下现场。
 - vector add：先算下界（3 GiB / 2.0 TB/s ≈ 1.6 ms），再测（估计 1.8–2.0 ms），差距来自 DRAM 物理开销（可达带宽约 85–92%）、launch 与尾部、SM 填充不足、每线程工作量太小。
 
 ### 2. 速查表
@@ -1451,6 +1709,18 @@ Table: launch 配置速查
 
 Table: 编译选项速查
 
+| 现象 | 用什么 |
+| --- | --- |
+| 报错，不知道是哪个 kernel | `CUDA_LAUNCH_BLOCKING=1` |
+| `illegal address`，不知道哪一行 | `-lineinfo` 编译，`compute-sanitizer ./app` |
+| 结果时对时错 | `compute-sanitizer --tool racecheck`，再试 `initcheck`、`synccheck` |
+| `device-side assert triggered` | 看 stderr 里的 `Assertion ... failed`，或换到 CPU 上跑 |
+| 要看中间值 | `-g -G` 编译，`cuda-gdb ./app` |
+| 卡住 | `cuda-gdb -p <pid>`，`info cuda kernels` |
+| 偶尔出错，重现不了 | `CUDA_ENABLE_COREDUMP_ON_EXCEPTION=1` |
+
+Table: 调试速查
+
 | 项 | 值 |
 | --- | --- |
 | 计时 | `cudaEventRecord` / `ElapsedTime`；Python 用 `torch.cuda.Event` |
@@ -1472,7 +1742,7 @@ Table: benchmark 脚手架要点：`bench(fn, warmup=10, iters=100, flush_l2=Tru
 
 Table: vector add 数字（A100，`n = 2^28`）
 
-## 十一、自测
+## 十二、自测
 
 1. `n = 10^7`、block 256：grid 该取多少？漏掉 `if (i < n)` 会怎样？
 
@@ -1522,5 +1792,29 @@ Table: vector add 数字（A100，`n = 2^28`）
 
    </details>
 
-[^q0]: 先算下界：$$n = 2^{28}$$ 个 float 的 `c = a + b` 读 2 写 1 共 3 GiB，A100 2.0 TB/s 下约 1.6 ms；五行 kernel 估计 1.8–2.0 ms，即理论带宽的 **80–90%**。详见[第九章](#九第一个-kernel-的测量)。
-[^q1]: 四处：DRAM 的物理开销（刷新、行切换、读写转向）让可达带宽只有标称的 85–92%，任何 kernel 都拿不到这部分；launch 延迟与尾部——最后一波 block 填不满 108 个 SM；grid 太小时 SM 没有填满；每线程只搬一个元素，warp 生命周期太短，在飞的访存请求不够多。另外，计时必须用 event：用 CPU 时钟量一个异步 launch，量到的是提交时间。要接近 90% 以上：每线程搬 16 字节（`float4`）、grid-stride 摊薄固定开销、block 取 128–256，是[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的内容。详见[第五章](#五streamevent-与异步语义)、[第九章](#九第一个-kernel-的测量)。
+7. 在 PyTorch 里直接跑 `compute-sanitizer python test.py`，没有任何报告。能说明自己写的 kernel 没有越界吗？
+
+   <details markdown="1"><summary>答案</summary>
+
+   不能。PyTorch 的缓存分配器一次申请一大块显存，再切给各个 Tensor，越界写进旁边的 Tensor 时，地址仍在这一大块里，memcheck 不报。设 `PYTORCH_NO_CUDA_MEMORY_CACHING=1` 再跑。
+
+   </details>
+
+8. 一个 block 有 256 个线程，`cuda-gdb` 的焦点在线程 70。执行一次 `next`，哪些线程会前进？
+
+   <details markdown="1"><summary>答案</summary>
+
+   70 = 2 × 32 + 6，在 warp 2 的 lane 6。warp 2 里的活跃线程（64 到 95）一起前进，其他 7 个 warp 不动。如果这一行是 `__syncthreads()`，整个 block 都会走到它后面。
+
+   </details>
+
+9. 第九章的求和 kernel 漏了 `__syncthreads()`，跑了 100 次，每次都得到 8128。可以不改吗？
+
+   <details markdown="1"><summary>答案</summary>
+
+   不可以。100 次都正确，只说明这 100 次里其他 warp 恰好都先写完了。换一块卡、换一个编译选项，或者同时有别的 kernel 在跑，先后顺序就可能改变。racecheck 只看读写之间有没有同步，结果正确时也会报告。
+
+   </details>
+
+[^q0]: 先算下界：$$n = 2^{28}$$ 个 float 的 `c = a + b` 读 2 写 1 共 3 GiB，A100 2.0 TB/s 下约 1.6 ms；五行 kernel 估计 1.8–2.0 ms，即理论带宽的 **80–90%**。详见[第十章](#十第一个-kernel-的测量)。
+[^q1]: 四处：DRAM 的物理开销（刷新、行切换、读写转向）让可达带宽只有标称的 85–92%，任何 kernel 都拿不到这部分；launch 延迟与尾部——最后一波 block 填不满 108 个 SM；grid 太小时 SM 没有填满；每线程只搬一个元素，warp 生命周期太短，在飞的访存请求不够多。另外，计时必须用 event：用 CPU 时钟量一个异步 launch，量到的是提交时间。要接近 90% 以上：每线程搬 16 字节（`float4`）、grid-stride 摊薄固定开销、block 取 128–256，是[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的内容。详见[第五章](#五streamevent-与异步语义)、[第十章](#十第一个-kernel-的测量)。

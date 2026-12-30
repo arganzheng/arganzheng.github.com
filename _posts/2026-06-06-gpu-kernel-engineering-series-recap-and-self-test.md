@@ -107,7 +107,8 @@ Table: 本文的章节安排
 - `cudaFree` 隐含同步，所以 PyTorch 用 Caching Allocator；
 - 异步错误在下一个同步点才报且粘性；
 - SASS 同大版本内向前兼容、PTX 靠 JIT；
-- Volta 之后 warp 内通信必须用 `_sync` 原语。
+- Volta 之后 warp 内通信必须用 `_sync` 原语；
+- 越界和漏了同步大多不会当场报错，用 `compute-sanitizer` 找线程和行号，用 `cuda-gdb` 看中间值。
 
 **必记**：
 
@@ -389,6 +390,7 @@ Table: 贯穿十二篇的概念及其关系
 |---|---|---|---|
 | GPU 利用率 90% 说明 kernel 跑得好 | 利用率只说明有 kernel 在跑；访存糟糕的 kernel 可以占满 SM 只用 10% 带宽 | 用字节、FLOPs 与 Roofline 判断，比理论下界差多少 | [《硬件结构与 Roofline》](/gpu-architecture-and-roofline.html) |
 | launch 后用 CPU 时钟计时 | launch 立即返回，量到的是提交时间 | `cudaEventRecord` 前后各一个 event | [《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html) |
+| 没有报错、结果也对，kernel 就没有越界和竞争 | 硬件按页检查地址，越界几十字节不报；漏了 `__syncthreads()` 时，其他 warp 碰巧先写完，结果就是对的 | 写完先跑 `compute-sanitizer` 的 `memcheck` 和 `racecheck` | [《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html) |
 | 跑到 90% 带宽还能在 kernel 内部再挤 | DRAM 可达带宽只有标称的 85–92% | 要么融合减字节，要么少做 | [《访存合并》](/memory-coalescing-and-elementwise-kernels.html) |
 | memory-bound 不需要高占用率 | 带宽 × 延迟约 1.2 MB 必须在飞 | 每 SM ≥ 22 warp（128-bit 加载）或足够 ILP | [《访存合并》](/memory-coalescing-and-elementwise-kernels.html) |
 | 用 `atomicAdd` 做行归约最简单 | 同地址串行化；float 加法不满足结合律、不可复现 | 树形归约 + warp shuffle；跨 block 只用原子计数 | [《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html) |

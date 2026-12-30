@@ -518,7 +518,7 @@ s = 3
 
 接不上通常是权限问题。Linux 默认只允许调试自己的子进程（`/proc/sys/kernel/yama/ptrace_scope` 为 1），要用 `sudo`；在容器里，启动容器时要加 `--cap-add=SYS_PTRACE`。macOS 上用 `lldb -p <pid>`，第一次会弹出授权窗口。
 
-**CUDA kernel**：gdb 只能看到 CPU 这一侧。`f<<<grid, block>>>(…)` 这样的调用，会展开成对 `cudaLaunchKernel` 的调用，在它上面设断点，再 `bt`，就知道是谁启动的 kernel。要停在 GPU 代码里，需要 `cuda-gdb`。它和检查 GPU 内存错误的 `compute-sanitizer` 一起，放在[《GPU Kernel 工程（02）：CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)里讲。
+**CUDA kernel**：gdb 只能看到 CPU 这一侧。`f<<<grid, block>>>(…)` 这样的调用，会展开成对 `cudaLaunchKernel` 的调用，在它上面设断点，再 `bt`，就知道是谁启动的 kernel。要停在 GPU 代码里，需要 `cuda-gdb`。它和检查 GPU 内存错误的 `compute-sanitizer` 一起，放在[《GPU Kernel 工程（02）：CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html#九调试-kernel)里讲。
 
 ### 7. 在 mini-c10 上对照一遍
 
@@ -1050,7 +1050,7 @@ if(TARGET Sanitizer::thread)
 | 改了和内存、对象生命周期有关的代码 | ASan + UBSan | 提交之前跑一遍相关的测试 |
 | 改了多线程的代码，或者结果时对时错 | TSan | 单独编一份 |
 | ASan 没有报告，但某块内存的值被改了 | gdb 的 `watch` | 在它被改的那一刻停下 |
-| GPU 上的越界 | `compute-sanitizer` | ASan 看不到 GPU 内存，见[《GPU Kernel 工程（02）》](/cuda-programming-model-and-first-kernel.html) |
+| GPU 上的越界 | `compute-sanitizer` | ASan 看不到 GPU 内存，见[《GPU Kernel 工程（02）》](/cuda-programming-model-and-first-kernel.html#九调试-kernel) |
 
 Table: 按场合选工具
 
