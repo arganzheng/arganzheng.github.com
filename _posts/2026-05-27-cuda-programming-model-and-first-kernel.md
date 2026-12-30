@@ -26,7 +26,7 @@ flowchart TB
         direction TB
         C2["<b>host、device 与 kernel（第二章）</b><br/>• 两个地址空间、三个限定符<br/>• 发射一个 kernel"]
         C3["<b>grid、block、thread（第三章）</b><br/>• 内建变量与边界检查<br/>• block 与 grid 取多大<br/>• 300 线程的 block 切成几个 warp"]
-        C4["<b>设备内存与第一次运行（第四章）</b><br/>• 分配、拷贝、释放<br/>• 编译、运行、检查结果"]
+        C4["<b>设备内存与第一次运行（第四章）</b><br/>• 分配、拷贝、释放<br/>• pageable 与 pinned 内存<br/>• 编译、运行、检查结果"]
     end
     subgraph S2["量出来（第五、六章）"]
         direction TB
@@ -73,13 +73,13 @@ flowchart TB
 |---|---|---|
 | 二 | host、device 与 kernel | 两个处理器、两个地址空间<br/>三个函数限定符<br/>发射一个 kernel |
 | 三 | 线程层级：grid、block、thread | 内建变量与全局索引<br/>边界检查为什么不可省<br/>block 与 grid 取多大<br/>block 怎样切成 warp |
-| 四 | 设备内存与第一次运行 | 分配、拷贝、释放<br/>编译、运行、检查结果<br/>PyTorch 为什么不直接用它们 |
+| 四 | 设备内存与第一次运行 | 分配、拷贝、释放<br/>pageable 与 pinned<br/>编译、运行、检查结果<br/>PyTorch 为什么不直接用它们 |
 | 五 | 异步、stream 与计时 | launch 立即返回<br/>stream 与默认 stream<br/>用 event 计时<br/>同步的代价 |
 | 六 | 第一次测量 | 下界<br/>L2 flush<br/>`bench` 脚手架（C++ 与 PyTorch）<br/>结果应该落在哪里<br/>差距去了哪里 |
 | 七 | 编译器生成了什么 | 两条编译路径<br/>PTX 与 SASS<br/>逐条走一遍<br/>`-arch` 与 fatbin<br/>两个必备选项<br/>工具链地图 |
 | 八 | warp 怎样执行分支 | 奇偶分支的代价<br/>没有代价的分支 |
 | 九 | 出错了怎么查 | 同步错误与异步错误<br/>故意越界一次 |
-| 十 | 本文小结 | 要点与速查表 |
+| 十 | 本文小结 | 执行全貌回顾<br/>要点与速查表 |
 | 十一 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
@@ -262,7 +262,7 @@ CUDA_CHECK(cudaMemcpy(h_c, d_c, bytes, cudaMemcpyDeviceToHost));       // device
 CUDA_CHECK(cudaFree(d_a));
 ```
 
-`cudaMalloc` 返回的是 device 地址空间里的指针，只能传给 kernel 或 CUDA API，不能在 host 上解引用。`cudaMemcpy` 要写明方向，对 CPU 来说是同步的（什么时候返回见本节末的提示块）。
+`cudaMalloc` 返回的是 device 地址空间里的指针，只能传给 kernel 或 CUDA API，不能在 host 上解引用。`cudaMemcpy` 要写明方向，对 CPU 来说是同步的（确切什么时候返回，见[下一节](#2-host-内存有两种pageable-与-pinned)）。
 
 `CUDA_CHECK` 不是 CUDA 自带的，是本文定义的宏。每个 CUDA 调用都返回一个错误码，不检查就会带着错误继续往下跑，所以每个调用都包一层：
 
@@ -278,23 +278,54 @@ CUDA_CHECK(cudaFree(d_a));
   } while (0)
 ```
 
-> [!NOTE] pageable 与 pinned：host 内存有两种
-> **pageable 内存**是 `malloc`、`new`、`std::vector` 分配的普通内存，操作系统可以随时把它的页换出或挪走。**pinned 内存**（锁页内存）用 `cudaMallocHost` 分配或用 `cudaHostRegister` 登记，物理地址不会变。GPU 的拷贝引擎用 [DMA](# "tip: Direct Memory Access，直接内存访问：拷贝引擎自己按物理地址读写 host 内存，不占用 CPU") 按物理地址搬数据，只能直接读 pinned 内存；pageable 内存要先由 CPU 拷进 driver 自己的一块 pinned 缓冲区（staging buffer），多一次拷贝。
->
-> `cudaMemcpy` 没有参数区分两者，runtime 按指针自己判断。同步版的返回时机随方向和内存种类不同（[CUDA 13.2 Runtime API「API synchronization behavior」](https://docs.nvidia.com/cuda/archive/13.2.1/cuda-runtime-api/api-sync-behavior.html)）：
->
-> | 方向 | `cudaMemcpy` 什么时候返回 |
-> |---|---|
-> | H2D，pageable host 内存 | 先做一次 stream 同步再开始拷贝；数据进了 DMA 用的 staging buffer 就可能返回，DMA 未必结束 |
-> | H2D，pinned host 内存 | 对 host 同步 |
-> | D2H（pageable 或 pinned） | 拷贝完成才返回 |
-> | D2D | host 侧不做同步，不阻塞 |
->
-> Table: 同步版 `cudaMemcpy` 按拷贝方向的返回时机
->
-> pinned 内存不能换出，分得太多会挤占系统内存，一般只给反复传输的缓冲区用，例如 PyTorch `DataLoader(pin_memory=True)` 的输出。
+### 2. host 内存有两种：pageable 与 pinned
 
-### 2. 编译、运行、检查结果
+`cudaMemcpy` 走哪条路，取决于 host 一侧的内存是哪一种：
+
+- **pageable 内存**：`malloc`、`new`、`std::vector` 分配的普通内存。操作系统可以随时把它的页换出到磁盘，或者挪到别的物理页上。本文程序里的 `h_a`、`h_b`、`h_c` 都是这种。
+- **pinned 内存**（锁页内存）：用 `cudaMallocHost` 分配，或用 `cudaHostRegister` 把已有的一段内存登记成锁页。物理地址不会变。
+
+GPU 的拷贝引擎用 [DMA](# "tip: Direct Memory Access，直接内存访问：拷贝引擎自己按物理地址读写 host 内存，不占用 CPU") 按物理地址搬数据，只能直接读 pinned 内存。从 pageable 内存拷贝要多走一步：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：pageable 与 pinned host 内存的 H2D 拷贝路径：pageable 先由 CPU 拷进 driver 的 pinned staging buffer，再由 DMA 搬到显存
+flowchart LR
+    classDef h fill:#fef3c7,stroke:#b45309
+    classDef d fill:#dbeafe,stroke:#1d4ed8
+    subgraph PG["pageable：malloc / new / std::vector"]
+        direction TB
+        P1["<b>h_a：pageable 页</b><br/>• 可能被换出或挪走"]:::h -->|"① CPU memcpy"| P2["<b>staging buffer</b><br/>• driver 自己的 pinned 内存"]:::h
+        P2 -->|"② DMA 经 PCIe"| P3["<b>d_a：显存 HBM</b>"]:::d
+    end
+    subgraph PN["pinned：cudaMallocHost / cudaHostRegister"]
+        direction TB
+        Q1["<b>h_a：pinned 页</b><br/>• 锁在物理内存里"]:::h -->|"DMA 经 PCIe 直接读"| Q3["<b>d_a：显存 HBM</b>"]:::d
+    end
+    PG ~~~ PN
+```
+
+**说明**：
+
+- **`cudaMemcpy` 没有参数区分两者**，runtime 按指针自己判断。host 和 device 共用一个 64 位虚拟地址空间（[UVA](# "tip: Unified Virtual Addressing，统一虚拟寻址：host 内存和各张卡的显存分在同一个 64 位虚拟地址空间的不同区间，看地址就知道它属于谁")），`cudaMallocHost` 分配的和 `cudaHostRegister` 登记的区间都记在 driver 里，查不到的就是 pageable。想知道一个指针是哪一种，用 `cudaPointerGetAttributes` 查：返回的 `type` 是 `cudaMemoryTypeHost` 就是 pinned，`cudaMemoryTypeUnregistered` 就是 pageable。
+- **staging buffer** 是 driver 预先分配的一块 pinned 内存。pageable 数据先由 CPU 拷进去，再交给 DMA，多占一次 CPU 拷贝。
+- **异步拷贝要配 pinned 内存。** `cudaMemcpyAsync` 的源是 pageable 内存时，同样要先经过 staging buffer，对 CPU 可能仍是同步的，也就不能一边拷贝一边算 kernel。
+- **pinned 内存的代价**：它不能换出，分得太多会挤占系统内存，分配本身也比 `malloc` 慢得多。一般只给反复传输的缓冲区用，例如 PyTorch `DataLoader(pin_memory=True)` 的输出。
+
+同步版 `cudaMemcpy` 什么时候返回，也随方向和内存种类不同（[CUDA 13.2 Runtime API「API synchronization behavior」](https://docs.nvidia.com/cuda/archive/13.2.1/cuda-runtime-api/api-sync-behavior.html)）：
+
+| 方向 | `cudaMemcpy` 什么时候返回 |
+|---|---|
+| H2D，pageable host 内存 | 先做一次 stream 同步再开始拷贝；数据进了 DMA 用的 staging buffer 就可能返回，DMA 未必结束 |
+| H2D，pinned host 内存 | 对 host 同步 |
+| D2H（pageable 或 pinned） | 拷贝完成才返回 |
+| D2D | host 侧不做同步，不阻塞 |
+
+Table: 同步版 `cudaMemcpy` 按拷贝方向的返回时机
+
+表里 H2D 是 host 到 device，D2H 反过来，D2D 是显存之间。
+
+### 3. 编译、运行、检查结果
 
 到这里已经够写一个完整的程序了：分配显存，把输入拷过去，发射 kernel，把结果拷回来和 CPU 算的逐个比较。先用 1000 个元素：
 
@@ -366,7 +397,7 @@ nvcc -O3 -arch=sm_80 -lineinfo -o first_add first_add.cu
 - ② 里 grid = ⌈1000 / 256⌉ = 4 个 block，共 1024 个线程，最后 24 个线程的 `i` 是 1000–1023，被 `if (i < n)` 挡住。[第九章](#九出错了怎么查)会把这一行去掉，看看会发生什么。
 - 逐个比较用了 `!=`，因为 GPU 和 CPU 都按 IEEE 754 做一次 FP32 加法，结果应当逐位相同。运算多了、顺序不同时就不能这样比，要给容差。
 
-### 3. PyTorch 为什么不直接用它们
+### 4. PyTorch 为什么不直接用它们
 
 PyTorch 的每个 CUDA Tensor 的 Storage 背后并不是一次 `cudaMalloc`。原因是：**`cudaMalloc` 和 `cudaFree` 慢（估计在微秒到毫秒级），并且 `cudaFree` 隐含一次设备同步**——它要等 GPU 上所有正在运行的工作结束，才能安全地回收这块内存。一个训练步里有成千次 Tensor 的创建与销毁，每次都同步会把 CPU-GPU 流水彻底打断。
 
@@ -1118,6 +1149,52 @@ _Z14vector_add_f32PKfS0_Pfm:
 - **等待期间调度器在发别的 warp**。上一章算的「在飞的读」，就是所有停在第 8 步的 warp 手里的那两条读。
 - **22 条指令里只有 1 条是加法**，2 条读、1 条写，其余都在算编号、比较和算地址。让一个线程处理多个元素，这些开销也被摊薄。
 
+这 22 条指令分别由哪种执行单元做、用到哪些存储（单元的划分按 [Nsight Compute Profiling Guide](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html) 对各条流水线的说明）：
+
+| 做什么 | 指令 | 条数 | 执行单元 | 寄存器与存储 |
+|---|---|---:|---|---|
+| 设栈指针 | `IMAD.MOV` | 1 | fma | 常量 bank → 寄存器；本例用不到栈，编译器照例生成 |
+| 算 i | `S2R` × 2、`IMAD.MOV`、`IMAD.WIDE` | 4 | lsu 读特殊寄存器<br/>fma 做整数乘加 | 特殊寄存器、常量 bank → 寄存器 |
+| 边界检查 | `ISETP` × 2、`EXIT` | 3 | alu 比较<br/>分支单元 | 寄存器、常量 bank → 谓词寄存器 P0 |
+| 算 a、b 的地址 | `IMAD.SHL`、`SHF`、`ULDC`、`IADD3` × 4 | 7 | fma、alu<br/>`ULDC` 整个 warp 只做一份 | 64 位地址占两个寄存器 |
+| 读 a、b | `LDG` × 2 | 2 | lsu | HBM → L2 → L1 → 寄存器 |
+| 算 c 的地址 | `IADD3` × 2 | 2 | alu | 寄存器 |
+| 相加 | `FADD` | 1 | fma（FP32 单元，一个 warp 分两拍） | 寄存器 |
+| 写 c | `STG` | 1 | lsu | 寄存器 → L1 → L2，之后写回 HBM |
+| 结束 | `EXIT` | 1 | 分支单元 | — |
+
+Table: `vector_add_f32` 的 22 条 SASS：执行单元、寄存器与存储
+
+再从整个 warp 的角度看中间那次等待：两条读怎样发出去，经过哪几级存储，数据怎样回来，调度器这段时间在做什么：
+
+```mermaid
+%% 图：vector add 的一个 warp 两条 LDG 的往返：调度器不等，转去发其他 warp；数据写回寄存器、清掉记分板标记后才发 FADD
+sequenceDiagram
+    participant SCH as warp 调度器
+    participant RF as 寄存器与记分板
+    participant LSU as load/store 单元
+    participant L1 as L1
+    participant L2 as L2
+    participant HBM as HBM
+    participant FP as FP32 单元
+    SCH->>LSU: warp 1 的 LDG（读 a）
+    SCH->>RF: R5 标为未就绪
+    SCH->>LSU: warp 1 的 LDG（读 b）
+    SCH->>RF: R2 标为未就绪
+    Note over SCH: warp 1 的 FADD 要用 R5、R2，发不出<br/>转去发其他 warp 的指令
+    LSU->>L1: 每条 LDG 的 32 个连续地址<br/>合并成 4 个 32 字节 sector
+    L1->>L2: 第一次读，L1 没有
+    L2->>HBM: L2 也没有，读 DRAM
+    HBM-->>L2: 数据（约 850 个周期后）
+    L2-->>L1: 数据
+    L1-->>RF: 写进 R5、R2，清掉未就绪标记
+    SCH->>FP: warp 1 的 FADD
+    FP-->>RF: 结果写进 R9
+    SCH->>LSU: warp 1 的 STG
+    LSU->>L1: 写 c
+    L1->>L2: 写进 L2，之后由 L2 写回 HBM
+```
+
 ### 5. `-arch` 怎么选：fatbin 与前向兼容
 
 `-arch=sm_80` 是下面这条的缩写：
@@ -1170,7 +1247,7 @@ nvcc -gencode arch=compute_80,code=sm_80 \
      -o kernel kernel.cu
 ```
 
-PyTorch 的 wheel 也这样编，列表随 CUDA 版本变：v2.14.0 的 CUDA 13.2 版（x86-64）包含 7.5、8.0、8.6、9.0、10.0、12.0，从 Turing 到 Blackwell（`.ci/manywheel/build_env_setup.py`）；正式版只放 SASS，不附 PTX。架构每多一个，编译时间和文件大小就多一份。
+PyTorch 的 wheel 也这样编，目标列表由环境变量 `TORCH_CUDA_ARCH_LIST` 给出，随 CUDA 版本变：v2.14.0 的 CUDA 13.2 版（x86-64）包含 7.5、8.0、8.6、9.0、10.0、12.0，从 Turing 到 Blackwell（`.ci/manywheel/build_env_setup.py`）；正式版只放 SASS，不附 PTX。架构每多一个，编译时间和文件大小就多一份。
 
 > [!NOTE] Java 经验参照：字节码与 PTX
 > `javac` 产出的字节码不绑定某种 CPU，由 JVM 在运行时编成本机机器码；PTX 同样不绑定某一代 GPU，由 driver 在加载时编成这张卡的 SASS，所以一份 PTX 能跑在编译时还不存在的架构上。对不上的有两处：HotSpot 先解释执行、找出热点方法再编译，CUDA 没有解释执行这一档，PTX 必须先编成 SASS 才能运行，而 fatbin 里有匹配的 SASS 时根本不做 JIT；JIT 出的 SASS 默认写进磁盘上的 compute cache，之后的进程直接复用，driver 升级后才作废。
@@ -1306,7 +1383,7 @@ sequenceDiagram
 - `cudaGetLastError()`：返回上一次错误并**清除**它；
 - `cudaPeekAtLastError()`：返回但**不清除**。
 
-launch 后紧跟一个 `cudaGetLastError()` 可以捕获同步的配置错误；要捕获 kernel 执行中的异步错误，必须在它后面同步一次再查。`CUDA_CHECK(cudaGetLastError());` 就是这个用法，[第一个程序](#2-编译运行检查结果)的 ② 里已经写了。PyTorch 里对应的是 `C10_CUDA_KERNEL_LAUNCH_CHECK()`（`c10/cuda/CUDAException.h`，v2.14.0），它抛出带文件行号的 C++ 异常。
+launch 后紧跟一个 `cudaGetLastError()` 可以捕获同步的配置错误；要捕获 kernel 执行中的异步错误，必须在它后面同步一次再查。`CUDA_CHECK(cudaGetLastError());` 就是这个用法，[第一个程序](#3-编译运行检查结果)的 ② 里已经写了。PyTorch 里对应的是 `C10_CUDA_KERNEL_LAUNCH_CHECK()`（`c10/cuda/CUDAException.h`，v2.14.0），它抛出带文件行号的 C++ 异常。
 
 调试时可以设环境变量 `CUDA_LAUNCH_BLOCKING=1`，让每次 launch 变成同步的，错误就会精确地停在出错的那一行；PyTorch 的报错信息里推荐它也是这个原因。
 
@@ -1368,7 +1445,47 @@ sanitizer 会让程序慢很多，只在调试时用；写完新 kernel 先过�
 
 ## 十、本文小结
 
-### 1. 要点回顾
+### 1. 执行全貌回顾
+
+一个 vector add 从源码到跑完，经过编译、分配、发射、执行、同步五步。把前面各章的机制放回同一张图：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+%% 图：一个 kernel 从源码到跑完：nvcc 编译、CPU 发射进 stream、block 落到 SM、warp 带 mask 执行、在同步点取回结果与错误
+flowchart TB
+    classDef h fill:#fef3c7,stroke:#b45309
+    classDef d fill:#dbeafe,stroke:#1d4ed8
+    classDef bot fill:#fee2e2,stroke:#b91c1c
+    SRC["<b>.cu 源码</b><br/>__global__ kernel 只写一个线程做什么（第二章）"]:::h
+    SRC --> NVCC["<b>nvcc 分离编译</b><br/>• host 代码交给宿主编译器<br/>• device 代码 → PTX → SASS，打包成 fatbin（第七章）"]:::h
+    NVCC --> HOST["<b>CPU 上的 host 程序</b><br/>控制流始终在这里（第二章）"]:::h
+    HOST -->|"cudaMalloc / cudaMemcpy（第四章）"| HBM
+    HOST -->|"kernel#lt;#lt;#lt;grid, block, 0, stream#gt;#gt;#gt;<br/>几微秒后立即返回（第五章）"| STREAM["<b>stream：GPU 上的有序队列</b><br/>memset、kernel、event 按提交顺序执行（第五章）"]:::d
+    STREAM --> GRID["<b>grid → block → thread</b><br/>每个 block 整块落到一个 SM，不迁移（第三章）"]:::d
+    NVCC -.->|"加载时 driver 挑匹配的 SASS<br/>没有就 JIT 编译 PTX（第七章）"| GRID
+    GRID --> WARP["<b>warp：32 个连续编号的线程</b><br/>• 一条指令 + 一个 active mask<br/>• warp 内分支两路都走（第八章）"]:::d
+    WARP <-->|"每线程读 8 字节、写 4 字节"| HBM["<b>HBM 显存：标称 2.0 TB/s</b><br/>vector add 的瓶颈：3 GiB 至少 1.61 ms（第六章）"]:::bot
+    STREAM -.->|"event 记下 GPU 时间戳"| SYNC["<b>同步点</b><br/>• cudaEventSynchronize、cudaMemcpy 等<br/>• 异步错误在这里才报出（第五、九章）"]:::h
+    SYNC -.->|"CPU 拿到时间、结果或错误码"| HOST
+```
+
+图里的几样东西存放的地方和寿命各不相同，读代码时容易混：
+
+| 对象 | 谁创建、何时 | 存在哪里 | 活多久 | 谁能看见 |
+|---|---|---|---|---|
+| host 数组 `h_a` | host 代码分配 | host 内存 | 到 host 释放 | 只有 CPU 能解引用 |
+| device 数组 `d_a` | `cudaMalloc`（PyTorch 里由 Caching Allocator 切出） | HBM | 到 `cudaFree`（或还回缓存池） | 所有 kernel 的所有线程；CPU 只持有地址 |
+| 内建变量 `threadIdx` / `blockIdx` / `blockDim` / `gridDim` | 硬件在 launch 时按 grid、block 形状初始化 | 每线程只读的特殊寄存器（PTX 的 `%tid`、`%ctaid`、`%ntid`、`%nctaid`） | 线程的整个生命期 | 本线程 |
+| 线程局部变量（如 `i`） | 线程执行到时 | 寄存器，不够时溢出到 local memory | 到线程结束 | 只有本线程 |
+| launch 请求 | CPU 执行 `<<<…>>>` 时 | stream 的命令队列 | 到 GPU 取走执行 | — |
+| fatbin（SASS + PTX） | nvcc 编译时 | 嵌在可执行文件 / `.so` 里 | 随二进制文件 | driver 加载时从中挑选 |
+| JIT 出的 SASS | driver 首次加载、没有匹配 SASS 时 | 磁盘上的 compute cache（Linux 默认 `~/.nv/ComputeCache`） | 跨进程复用，driver 升级后作废 | 同一用户之后的进程 |
+| event 时间戳 | GPU 执行到 `cudaEventRecord` 的位置时 | event 对象里 | 到 `cudaEventDestroy` | CPU 用 `cudaEventElapsedTime` 读差值 |
+| 粘性错误状态 | kernel 执行中出错时 | CUDA 上下文 | 到进程结束 | 之后的每一次 CUDA 调用 |
+
+Table: CUDA 程序里几类对象的创建时机、存放位置、寿命与可见范围
+
+### 2. 要点回顾
 
 - kernel 只写一个线程做什么；CPU 用 `<<<grid, block, 0, stream>>>` 发射。全局索引是 `blockIdx.x * blockDim.x + threadIdx.x`，grid 向上取整，所以边界检查不可省。
 - block 线性化后每 32 个线程切成一个 warp，`x` 变化最快；block 取 32 的倍数，从 256 开始。
@@ -1379,7 +1496,7 @@ sanitizer 会让程序慢很多，只在调试时用；写完新 kernel 先过�
 - 同一个 warp 走了两条路，时间是两条路之和；按 warp 对齐的分支没有代价。
 - 异步错误到下一个同步点才报，而且之后所有调用都失败；越界可能根本不报，要用 `compute-sanitizer`。
 
-### 2. 速查表
+### 3. 速查表
 
 | 项 | 值 |
 | --- | --- |

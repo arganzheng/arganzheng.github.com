@@ -126,7 +126,9 @@ Table: nsys 与 ncu 的分工
   nvtxRangePop();
 ```
 
-PyTorch 里对应的是 `with torch.cuda.nvtx.range("bf16"):`。采集并打印汇总表：
+PyTorch 里对应的是 `with torch.cuda.nvtx.range("bf16"):`。Python 程序启动慢、预热长，可以只采中间一段：在要看的代码前后各调一次 `torch.cuda.profiler.start()` 和 `stop()`，采集时加 `--capture-range=cudaProfilerApi`。
+
+采集并打印汇总表：
 
 ```bash title="用 nsys 采集并按 kernel 汇总"
 nsys profile -t cuda,nvtx -o vadd --force-overwrite true ./vector_add
@@ -160,12 +162,13 @@ nsys stats --report nvtx_kern_sum vadd.nsys-rep
 | CPU 发射太慢 | CPU 一直在忙，GPU 做完就等 | 把几个小 kernel 合成一个；用 [CUDA graph](# "tip: 把一串 kernel 的发射录下来，之后一次调用就整串重放，省掉逐个发射的 CPU 开销") |
 | 程序里有同步 | 空隙前 CPU 停在 `cudaStreamSynchronize` 一类调用上 | 去掉不必要的 `.item()`、`.cpu()`、打印 |
 | 分配显存 | 空隙里有 `cudaMalloc` / `cudaFree` | 复用缓冲区 |
+| 该并行的没有并行 | 两个 stream 上的 kernel 或拷贝本应重叠，却一个接一个 | 找隐式同步，常见的是用了默认 stream（[上一篇讲过](/cuda-programming-model-and-first-kernel.html#3-默认-stream-与其他-stream-的同步)） |
 
 Table: kernel 之间空隙的来源与处理
 
 ### 4. 和 torch.profiler 怎么分工
 
-`torch.profiler` 和 nsys 用的是同一套底层采集接口（CUPTI），也能给出每个 kernel 的时间，并且能对应到 PyTorch 算子和 Python 调用栈。三个工具从粗到细接着用：
+`torch.profiler` 和 nsys 用的是同一套底层采集接口（CUPTI），也能给出每个 kernel 的时间，并且能对应到 PyTorch 算子和 Python 调用栈（`with_stack=True`），导出的 trace 可以在 Perfetto 里看时间线。它不用另装工具，但 CPU 一侧的开销比 nsys 大，也看不到线程调度、缺页这类系统事件。三个工具从粗到细接着用：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -209,6 +212,24 @@ ncu --import vadd_bf16.ncu-rep --print-details all
 - **ncu 里的时间不要和 `bench` 的直接比**。ncu 默认把 GPU 锁在基频（`--clock-control base`），还会在每遍之间清空缓存。要看真实频率，先用 `nvidia-smi` 锁频，再加 `--clock-control none`。
 - **编译时带 `-lineinfo`、不带 `-G`**。前者让计数器对应到源码行，不影响优化；后者关掉优化，测出来的不是要上线的那个 kernel。
 
+常用的另外几种采法：
+
+```bash title="ncu 的几种常用采法"
+# 只采几个 section，重放的遍数少得多
+ncu --section SpeedOfLight --section MemoryWorkloadAnalysis \
+    --section WarpStateStats --section Occupancy --section LaunchStats \
+    -k regex:vector_add_bf16 -s 10 -c 1 ./vector_add
+
+# 带上源码，报告里能看到每一行的计数器（编译时要有 -lineinfo）
+ncu --set full --import-source yes \
+    -k regex:vector_add_bf16 -s 10 -c 1 -o vadd_src ./vector_add
+
+# 按 NVTX 标记选：只采 bf16 这一段里的 kernel
+ncu --nvtx --nvtx-include "bf16/" -c 1 -o vadd_nvtx ./vector_add
+```
+
+用 `torch.utils.cpp_extension.load` 编译的扩展，`-lineinfo` 通过 `extra_cuda_cflags=["-lineinfo"]` 传进去。
+
 报告分成很多个 section，下面按五个问题读。
 
 ### 2. 离屋顶多远：Speed of Light
@@ -232,9 +253,13 @@ BF16 vector add 假如 1.2 ms，Memory 约 67%，Compute 很低，属于第三�
 
 SOL 是整个 kernel 运行期间的平均值。前 80% 时间带宽全满、后 20% 只剩几个 block 在跑，平均出来也是 80% 多一点，真正的问题在尾部，要结合[本章第 6 节](#6-尾部执行单元与源码行)的 waves 看。
 
+这个 section 还带一张 **Roofline 图**，把 kernel 画成一个点。它的横坐标用的是硬件数出来的 FLOPs 和 DRAM 字节，是**实际**算术强度，包含重复读；第二章手算的是按最少字节数得到的理论强度。两者差多少，就是多搬了多少：GEMM 的实际强度远低于理论强度，说明块与块之间复用不够。
+
 ### 3. 搬了多少、一次搬多少：Memory Workload Analysis
 
 **1、总字节数对不对。** 看 DRAM 读写的总字节，和第二章算的最少字节数比。BF16 vector add 应当是读 1 GiB、写 512 MiB。多出很多，说明有数据被重复读。
+
+旁边的 **L2 hit rate**（读请求在 L2 里找到数据的比例）要按 kernel 的类型看。vector add 这样每个字节只用一次的 kernel，命中率本来就该低，偏高反而说明有重复读被 L2 挡住了；GEMM 的很多 block 读同一批行和列，命中率应该高，偏低说明复用没做好。
 
 **2、一条读指令搬多少。** 显存和缓存之间以 32 字节的 **sector** 为单位搬数据。一个 warp 的一条读指令算一个请求，**Sectors/Req** 是平均每个请求要几个 sector。32 个线程的地址连续时，它等于总字节数除以 32：
 
@@ -269,6 +294,8 @@ ncu 统计的是：平均每发一条指令，一个 warp 在每种状态上花�
 | MIO throttle | shared memory、特殊函数指令的队列有空位 | 这类指令太密 |
 | barrier | 同一个 block 的其他 warp 到达 `__syncthreads()` | 同步太频繁，或 block 内快慢不均 |
 | math pipe throttle | 算术单元有空 | 算力接近用满 |
+| no instructions | 下一条指令从指令缓存取来 | kernel 太长，循环展开过头 |
+| dispatch stall | 调度器选中了却没发出去，等派发器放行 | 少见 |
 | wait | 上一条算术指令出结果（固定几个周期） | 指令一条依赖一条 |
 | not selected | 不等什么：已就绪，这一拍调度器选了别的 warp | 好事，就绪的 warp 有富余 |
 
@@ -316,9 +343,21 @@ ncu 的 Occupancy section 会直接列出每个上限的值，不用手算，看
 
 waves 小于 1，位置从头到尾空着一部分；刚过 1，尾巴占近一半时间；远大于 1，尾巴可以忽略。BF16 vector add 有 1,048,576 个 block，waves ≈ 1214，没有这个问题。
 
-**2、执行单元：Compute Workload Analysis。** 列出 FP32、整数、Tensor Core、访存等单元各忙了百分之几。只有 compute-bound 的 kernel 需要看：做矩阵乘却发现 Tensor Core 不忙、别的单元忙，就说明时间花在了矩阵乘以外的事上。
+**2、执行单元：Compute Workload Analysis。** 列出各种单元各忙了百分之几。只有 compute-bound 的 kernel 需要看：
 
-**3、源码行：Source 页。** 采集时加 `--import-source yes`，`ncu-ui` 会把 stall 采样对应到源码和 SASS 的每一行。注意 stall 记在**等数据的那条指令**上，不在发出读的那条上：vector add 的 long scoreboard 会记在 `HFMA2`（加法）那一行，真正要改的是它前面的两条 `LDG`。
+| 报告里的名字 | 做什么 |
+|---|---|
+| FMA | 浮点加、乘、乘加，整数乘加 |
+| ALU | 位运算、逻辑，乘法以外的整数运算 |
+| Tensor | 矩阵乘加指令 |
+| LSU | 发出访存指令 |
+| XU | sin、rsqrt 等特殊函数，整数与浮点互转 |
+
+Table: Compute Workload Analysis 里的主要执行单元
+
+对矩阵乘和 attention，最重要的是 Tensor 这一行，cuBLAS 在大矩阵上通常有 70–90%。Tensor 不忙而 FMA、ALU 忙，说明时间花在了算地址、整理数据上；XU 忙，多半是特殊函数或类型转换太多。单元的划分见 [Nsight Compute Profiling Guide](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html) 的「Pipelines」一节。
+
+**3、源码行：Source 页。** 采集时加 `--import-source yes`，`ncu-ui` 会把 stall 采样对应到源码和 SASS 的每一行。注意 stall 记在**等数据的那条指令**上，不在发出读的那条上：vector add 的 long scoreboard 会记在 `HFMA2`（加法）那一行，真正要改的是它前面的两条 `LDG`。这一页也按行给出多搬的 sector 数（列名里带 Excessive），能直接看出是哪一条读的地址没有连成片。
 
 ## 五、从数字到改法
 
@@ -365,13 +404,13 @@ SOL Memory 只有 30–40%，才说明等待没有被盖住，继续第二步。
 
 | 最紧的是 | 怎么改 | 代价 |
 |---|---|---|
-| 寄存器 | 减少每个线程同时处理的数据，或用编译选项 `-maxrregcount` 压低上限 | 压过头会溢出到显存，改完要确认 local memory 流量还是 0 |
+| 寄存器 | 减少每个线程同时处理的数据；或让编译器少用：`__launch_bounds__(每 block 线程数, 每 SM 至少几个 block)` 按目标驻留数算上限，编译选项 `-maxrregcount` 直接给上限 | 压过头会溢出到显存，改完要确认 local memory 流量还是 0 |
 | shared memory | 每个 block 少用一点 | 每块数据变小，重复读可能变多 |
-| block 太少（waves < 1，或 achieved 远低于 theoretical） | 把工作切得更细，让 block 变多 | 切得太细，每个 block 的固定开销变大 |
+| block 太少（waves < 1，或 achieved 远低于 theoretical） | 把工作切得更细，让 block 变多。矩阵乘输出很小时，可以把求和的那一维也切开，各算一段再加起来（split-K） | 切得太细，每个 block 的固定开销变大 |
 
 Table: occupancy 低的三种原因与改法
 
-有的 kernel 是故意的。大块的矩阵乘让每个线程用 128 个以上的寄存器来少读内存，theoretical occupancy 本来就只有 25%。这时 occupancy 提不上去，直接到第三步。
+有的 kernel 是故意的。大块的矩阵乘让每个线程用 128 个以上的寄存器来少读内存，theoretical occupancy 本来就只有 25%。这时 occupancy 提不上去，直接到第三步。寄存器用到 255 个时 theoretical occupancy 只有 12.5%，照样能跑得快，靠的就是第三步。
 
 #### 2.3 第三步：让每个 warp 多发几条独立的读
 
@@ -379,10 +418,12 @@ warp 数不够，可以让每个 warp 手里在飞的读更多。上一篇算过
 
 ![occupancy 25% 时，每个 warp 同时发几条读决定带宽够不够](/img/in-post/kernel-profiling-from-lower-bound-to-ncu-inflight-ilp.svg)
 
-16 个 warp 各有一条 512 字节的读在飞，合计 8 KB，最多喂到 73%。同样 16 个 warp，每个先连发 4 条互不依赖的读再用数据，合计 32 KB，就有近 3 倍余量。这叫提高**指令级并行**（Instruction-Level Parallelism，ILP）。写法有两种：
+16 个 warp 各有一条 512 字节的读在飞，合计 8 KB，最多喂到 73%。同样 16 个 warp，每个先连发 4 条互不依赖的读再用数据，合计 32 KB，就有近 3 倍余量。这叫提高**指令级并行**（Instruction-Level Parallelism，ILP）。对 vector add 这类只搬数据的 kernel，写法有两种：
 
 - **把读集中到前面**：循环里「读一个、用一个」改成「先读 4 个，再依次用」。展开循环并给指针加 `__restrict__` 后，编译器常常会自己这样排。
 - **每条读多搬一些**：每个线程一次取 16 字节，而不是 2 或 4 字节。
+
+计算量大的 kernel 还有第三种办法：**边算边搬**。算这一块数据的同时，让硬件把下一块从显存搬进 shared memory，等待就藏在计算后面。Ampere 用 `cp.async` 指令，Hopper 用专门的硬件 TMA，[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)和[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)会写。
 
 #### 2.4 第四步：改完重新测
 
@@ -442,6 +483,20 @@ warp 已经放满、地址也连续，剩下的只有**每条读搬得太少**�
 | 是哪一行 | Source Counters | stall 采样 | 加法那一行 |
 
 Table: ncu 报告速查
+
+写脚本自动比较时，不用采整份报告，用 `ncu --metrics 名字1,名字2` 只取几个数。上面几项对应的原始指标名：
+
+| 看什么 | 原始指标 |
+|---|---|
+| SOL Memory | `gpu__compute_memory_throughput.avg.pct_of_peak_sustained_elapsed` |
+| SOL Compute (SM) | `sm__throughput.avg.pct_of_peak_sustained_elapsed` |
+| Sectors/Req（全局读） | `l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum` ÷ `l1tex__t_requests_pipe_lsu_mem_global_op_ld.sum` |
+| achieved occupancy | `sm__warps_active.avg.pct_of_peak_sustained_active` |
+| Tensor Core 利用率 | `sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active` |
+
+Table: 速查表各项对应的 ncu 原始指标名
+
+不同代 GPU、不同版本 ncu 的指标名不完全一样。写进脚本之前，先用 `ncu --query-metrics` 列出当前这张卡支持的指标，核对名字；名字不存在时 ncu 会报 n/a。
 
 ## 七、自测
 

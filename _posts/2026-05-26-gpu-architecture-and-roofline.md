@@ -165,6 +165,7 @@ flowchart TB
 
 - A100 规格里的「6912 个 CUDA Core」= 108 个 SM × 64，数的是 FP32 单元，不是 6912 个能各自跑一段程序的核心；能独立挑 warp、发指令的是 108 × 4 = 432 个 warp 调度器。
 - INT32、FP64 单元和 Tensor Core 是与 FP32 单元并列的另外几种执行单元，不算在 CUDA Core 里；FP32 与 INT32 是分开的单元，可以同时执行（[NVIDIA A100 白皮书](https://images.nvidia.com/aem-dam/en-zz/Solutions/data-center/nvidia-ampere-architecture-whitepaper.pdf)「Simultaneous Execution of FP32 and INT32 Operations」一节）。
+- 剖析工具按流水线统计时，整数乘法和乘加（IMUL、IMAD）算在 FP32 乘加那条流水线（fma）里，整数加减、移位、比较算在另一条（alu）里（[Nsight Compute Profiling Guide](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html)）。kernel 里算下标的乘法多，也会占用它。
 
 把 4 个 partition 加起来，一个 A100 SM 的资源是：
 
@@ -303,7 +304,9 @@ block 整块落在一个 SM 上，有两个后果：
 
 ![一个 if 的两条路径在同一个 warp 里先后执行（8 个 lane 示意）](/img/in-post/gpu-architecture-and-roofline-divergence-mask.svg)
 
-结果是对的，时间是两条路径之和。分歧只发生在 warp 内部：如果一个 warp 的 32 个线程都走 `f`，另一个 warp 都走 `g`，就没有这个代价。代码怎么写、代价怎么算，见[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)。
+结果是对的，时间是两条路径之和。这也是 SIMT 和 CPU 上 SIMD（单指令多数据）的区别：写 SIMD 代码的人要自己算 mask、自己处理向量里走了不同路的元素；SIMT 由编译器和硬件代劳，代码看起来是普通的标量程序，代价也因此藏了起来，从代码上看不出来。
+
+分歧只发生在 warp 内部：如果一个 warp 的 32 个线程都走 `f`，另一个 warp 都走 `g`，就没有这个代价。代码怎么写、代价怎么算，见[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)。
 
 ### 2. 等内存时换一个 warp
 
@@ -350,6 +353,8 @@ flowchart TB
 
 > [!NOTE] 为什么是 4 个调度器
 > A100 一个 SM 有 64 个 FP32 单元，每周期喂满要 64 个 lane，也就是两条 warp 指令；指令流里还夹着地址计算、load 和比较，一个调度器发不过来。NVIDIA 从 Maxwell（2014）起把 SM 分成 4 份，每份有自己的调度器和一组执行单元，理由是分区简化了调度逻辑，省面积、省功耗（[GeForce GTX 750 Ti 白皮书](https://international.download.nvidia.com/geforce-com/international/pdfs/GeForce-GTX-750-Ti-Whitepaper.pdf)）。
+>
+> 分区以后，一个 partition 的寄存器文件只要连到自己的执行单元，一个 warp 的指令也只用自己 partition 里的单元。调度器也不是越多越好：它带着指令缓存和挑 warp 的逻辑，这些电路不做算术，多一个就多占一份本可以放 ALU 的面积。NVIDIA 没有公开为什么定在 4 个。
 >
 > 各代切法不完全一样：Pascal GP100 是 2 份、每份 32 个 FP32 单元；Volta 和 Ampere 是 4 份、每份 16 个，一条 FFMA 占两拍；Hopper 是 4 份、每份 32 个，一拍发完。
 >
@@ -408,6 +413,19 @@ Table: 一个 256 线程、每线程 64 个寄存器的 block 在 A100 上的驻
 最紧的是寄存器：驻留 4 个 block，每个 8 个 warp，共 32 个 warp，occupancy = 32 / 64 = **50%**。每线程寄存器减到 32 个，寄存器一项就允许 8 个 block，occupancy 回到 100%。
 
 寄存器按 warp 分配，每 256 个一份，不足一份按一份算，折到每个线程就是向上取整到 8 的倍数：每线程用 33 个，实际占 40 个。
+
+> [!NOTE] 查自己这张卡的上限
+> 四个上限可以用 `cudaGetDeviceProperties` 读出来，换一张卡时不用翻手册：
+>
+> ```cpp title="读出当前 GPU 每个 SM 的四个上限"
+> cudaDeviceProp p;
+> cudaGetDeviceProperties(&p, 0);
+> printf("threads/SM %d, blocks/SM %d, regs/SM %d, smem/SM %zu\n",
+>        p.maxThreadsPerMultiProcessor, p.maxBlocksPerMultiProcessor,
+>        p.regsPerMultiprocessor, p.sharedMemPerMultiprocessor);
+> ```
+>
+> 按手册，A100 上依次是 2048、32、65536 和 167936 字节（164 KB）。
 
 ### 6. Tensor Core：做小矩阵乘加的执行单元
 
@@ -624,10 +642,12 @@ Table: 两类 kernel 各看哪个利用率，以及经验上的上限
 
 HBM 的标称带宽是接口的理论峰值，任何 kernel 都拿不满。逐元素 kernel 在 A100 上跑到 1.7–1.8 TB/s 就没有什么可做的了，剩下的路只有减少字节数：把几个 kernel 融合成一个、换更低的精度、不写中间结果。
 
+compute-bound 的 kernel 离屋顶通常更远一些。4096³ 的 BF16 GEMM 理论上要 0.44 ms，按 70–85% 的算力利用率估计，在 A100 上用 cuBLAS（NVIDIA 自带的矩阵运算库）跑，大致落在 0.5–0.65 ms，而不是 0.44 ms。
+
 用这两个比值要注意两点：
 
 - **$$T_{actual}$$ 的测量有讲究。** 要用 GPU 自己的时间戳，要预热，要取多次的中位数，还要在两次运行之间清掉 L2。否则一个 30 MB 的输入第二次运行时还留在 40 MB 的 L2 里，测出来的「HBM 带宽」会超过 2.0 TB/s。[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)会写一个统一的 `bench()` 处理这些细节。
-- **$$B$$ 是算法的最小流量，不是实际流量。** 剖析工具能给出实际发生的 HBM 流量。如果它是理论值的几倍，说明同一份数据读了很多遍；这时带宽利用率 90% 也不算好。
+- **$$B$$ 是算法的最小流量，不是实际流量。** 剖析工具能给出实际发生的 HBM 流量。逐元素 kernel 的实际流量是理论值的 2 倍，说明有一半的搬运没有用上（地址不连续、不对齐）；GEMM 是理论值 100.7 MB 的 5 倍，说明块与块之间复用不够，L2 没有拦住重复读。这时带宽利用率 90% 也不算好：它分不清「读得又快又省」和「读得快但读了很多遍」。
 
 ### 7. 一个可运行的 Roofline 计算器
 
