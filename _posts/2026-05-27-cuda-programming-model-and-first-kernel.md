@@ -1018,7 +1018,7 @@ if (i < n) v = got;
 flowchart TB
     S["<b>kernel 有问题</b>"]
     S -->|"报错"| A["<b>先定位是哪个 kernel</b><br/>• CUDA_LAUNCH_BLOCKING=1<br/>• 报错停在真正出错的 launch 上"]
-    S -->|"不报错，结果不对或时对时错"| B["<b>查线程之间的配合</b><br/>• 先跑 memcheck，排除越界<br/>• racecheck：漏了同步<br/>• initcheck：读了没写过的显存"]
+    S -->|"不报错，结果不对"| B["<b>查线程之间的配合</b><br/>• 先跑 memcheck，排除越界<br/>• racecheck：漏了同步<br/>• initcheck：读了没写过的显存"]
     S -->|"卡住不动"| C["<b>接到进程上看</b><br/>• cuda-gdb -p<br/>• 哪个 kernel 在跑，停在哪里"]
     A --> A2["<b>再定位是哪个线程、哪一行</b><br/>• memcheck：越界、未对齐<br/>• 断言失败的信息里已经写明"]
     A2 -->|"重现不了"| D["<b>留下 GPU core dump</b><br/>• 出错时把现场写进文件<br/>• 事后用 cuda-gdb 打开"]
@@ -1171,7 +1171,8 @@ $ nvcc -g -G bitreverse.cu -o bitreverse
 $ cuda-gdb bitreverse
 (cuda-gdb) break bitreverse
 (cuda-gdb) run
-[Switching focus to CUDA kernel 0, grid 1, block (0,0,0), thread (0,0,0), device 0, sm 0, warp 0, lane 0]
+[Switching focus to CUDA kernel 0, grid 1, block (0,0,0), thread (0,0,0),
+ device 0, sm 0, warp 0, lane 0]
 Breakpoint 2, bitreverse<<<(1,1,1),(256,1,1)>>> (data=0x110000) at bitreverse.cu:9
 (cuda-gdb) info cuda threads
   BlockIdx ThreadIdx To BlockIdx ThreadIdx Count            Virtual PC      Filename  Line
@@ -1180,7 +1181,8 @@ Breakpoint 2, bitreverse<<<(1,1,1),(256,1,1)>>> (data=0x110000) at bitreverse.cu
 (cuda-gdb) print array[0]@12
 $7 = {0, 128, 64, 192, 32, 160, 96, 224, 16, 144, 80, 208}
 (cuda-gdb) cuda thread 170
-[Switching focus to CUDA kernel 0, grid 1, block (0,0,0), thread (170,0,0), device 0, sm 0, warp 5, lane 10]
+[Switching focus to CUDA kernel 0, grid 1, block (0,0,0), thread (170,0,0),
+ device 0, sm 0, warp 5, lane 10]
 ```
 
 和 CPU 上的 gdb 相比，多出来的概念是**焦点**（focus）。同时停下来的线程有很多，`print`、`next` 作用在哪一个上，由焦点决定，用 `cuda block 1 thread 3` 这样的命令切换。
