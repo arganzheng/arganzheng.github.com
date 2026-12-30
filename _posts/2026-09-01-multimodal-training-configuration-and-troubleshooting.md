@@ -1,17 +1,20 @@
 ---
 layout: post
 series: multimodal-training-infra
-title: "多模态与生成模型训练（09）：配置推导与排障——从模型与数据到一份配置"
+title: "多模态与生成模型训练（10）：配置推导与排障——从模型与数据到一份配置"
 subtitle: "Configuration and Troubleshooting: From a Model and a Dataset to a Training Config"
-date: 2026-09-01
+date: 2026-09-01 12:00:00
 tags: [Multimodal, VLM, Diffusion, DiT, Video Generation, Training, torchtitan, Megatron, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-31
 ---
 
-> **更新 @2026-12-29**：Megatron-Bridge v0.7.1 → v0.8.0，torchtitan v0.3.0 → v0.5.0。两个算例的配置与数字不变；排障表里 torchtitan 的几行变了：验证时间不再摊进每步时间，VAE 多存的激活只在编码时出现，梯度累积报错与验证图互相覆盖两条已不存在。
+> **更新 @2026-12-31**：本文引用 Megatron-Bridge v0.8.0 与 torchtitan v0.5.0，都发布于本文日期之后。Megatron-Bridge 的仓库已归档，v0.8.0 是最后一个版本。
 
-前八篇各处理一步训练里的一段：[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)记账，[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)、[《变长样本》](/variable-length-samples-bucketing-and-packing.html)、[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)、[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)分别处理数据、形状、冻结模块与并行，[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)和[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html)处理扩散多出来的几样东西，[《三个框架的对照》](/multimodal-training-frameworks-compared.html)把它们落到源码。这一篇把它们变成两件日常工作：**上线前**，给定模型、数据和 GPU，按什么顺序推出一份配置；**上线后**，吞吐上不去、显存突然爆了、恢复后 loss 跳了，各先看什么。
+前面九篇各处理一步训练里的一段：数据、形状、冻结模块、并行、训练目标、评测、蒸馏，最后落到三个框架的源码。这一篇把它们用起来，做两件日常工作：
+
+- **上线前**：给定模型、数据和 GPU，按什么顺序推出一份配置；
+- **上线后**：吞吐上不去、显存突然爆了、恢复后 loss 跳了，各先看什么。
 
 LLM（Large Language Model，大语言模型）训练的这两件事，[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)和[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)讲过：配置按张量并行、流水线并行、数据并行、上下文并行、micro-batch 与重算的顺序推，排障看 step 时间、各 rank 的计时与 hang。多模态训练在这之上多出几个变量：样本的形状不齐，编码器住在哪，数据加载进程要几个，扩散模型的验证与 EMA。本文用两个算例各推一遍：
 
@@ -20,13 +23,13 @@ LLM（Large Language Model，大语言模型）训练的这两件事，[《千�
 
 本文要回答的核心问题是：
 
-> **一个 VLM 训练任务的 GPU 利用率在 40% 到 90% 之间来回跳，怎样区分是数据加载跟不上，还是各卡负载不均？[^q0] 上线前该采集哪些信号？[^q1] 给定模型、数据与 GPU，配置按什么顺序推，上面两个算例各推出什么？[^q2]**
+> **给定模型、数据与 GPU，配置按什么顺序推，上面两个算例各推出什么？[^q0] 一个 VLM 训练任务的 GPU 利用率在 40% 到 90% 之间来回跳，怎样区分是数据加载跟不上，还是各卡负载不均？[^q1]**
 
 > **LLM 训练里每一步、每张卡都一样重，按一个样本推出的配置、看一个平均数的监控都够用。多模态训练里这一点不成立：配置要按最重的样本推、按算量均衡，排障要按 rank、按样本形状看，否则数据瓶颈、负载不均和慢卡在平均数上长得一样。**
 
 ## 一、总览
 
-本文按**先推、后查、再采**来组织。第二章给出配置推导的七步，第三、四章用两个算例各走一遍；第五章把一步训练的时间拆到两个框架的计时器上，这是排障时读数的坐标；第六章按症状给出区分信号与排查路径，第七章列出前面各篇在源码里发现的问题；第八章是上线前要采的信号清单，第九章用模拟日志练习判别。
+本文按**先推、后查、再采**来组织：先推出一份配置，再看它跑起来之后时间花在哪、出了问题看什么，最后倒过来定上线前要采哪些数。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 480}}}%%
@@ -36,45 +39,30 @@ flowchart TB
         direction TB
         C2["<b>配置推导的七步（第二章）</b><br/>• 模型与分辨率 → 单样本账 → 编码器放法 → 数据加载进程数<br/>• 分桶与打包 → 并行方式 → 验证与 EMA"]
         C3["<b>案例一：Qwen3-VL-8B 在 8 张 H100 上 SFT（第三章）</b><br/>• 给图像定像素上限<br/>• 一图一文配对，TP 2 × DP 4"]
-        C4["<b>案例二：Wan2.1-14B 在 32 张 H100 上预训练（第四章）</b><br/>• 离线编码，数据加载进程从 16 降到 2<br/>• 打包容量 75,600，部分重算，各 DP rank 不同种子"]
+        C4["<b>案例二：Wan2.1-14B 在 32 张 H100 上预训练（第四章）</b><br/>• 离线编码，数据加载进程从 16 降到 2<br/>• 打包容量 75,600，40 层只重算 13 层，各 DP rank 不同种子"]
         C2 -- "按七步推一个 VLM" --> C3
         C3 -- "换成视频 DiT 再推一遍" --> C4
     end
     subgraph LOCATE["后查：计时器、信号与已知问题（第五至七章）"]
         direction TB
         C5["<b>一步训练的时间记在哪（第五章）</b><br/>• 等数据、前向反向、等最慢的 rank、梯度同步、优化器<br/>• 每一段对应哪个计时器"]
-        C6["<b>常见问题的信号（第六章）</b><br/>• 利用率周期性掉底、各卡步时间差大、显存突增<br/>• 恢复后 loss 跳变、步时间周期性变长"]
-        C7["<b>源码里发现的问题（第七章）</b><br/>• VAE 建反向图、各 DP rank 同一个时间步<br/>• 不报错，只多花资源"]
+        C6["<b>五类症状怎么查（第六章）</b><br/>• 各 rank 同时等 → 数据；跟着图像数走 → 负载不均<br/>• 总是同一个 rank → 慢卡"]
+        C7["<b>源码问题索引（第七章）</b><br/>• 多数不报错，只多花资源<br/>• 按看到的现象查，链到讲它的那一篇"]
         C5 -- "哪一段变了，对应哪类问题" --> C6
         C6 -- "前面各篇读源码发现的具体问题" --> C7
     end
-    C8["<b>上线前要采的信号（第八章）</b><br/>• 按 rank、按样本形状<br/>• 告警与故障注入"]
-    C9["<b>练习（第九章）</b><br/>• 模拟三类故障的日志并判别"]
+    C8["<b>上线前要采的信号（第八章）</b><br/>• 按 rank 记时间，按 rank 记样本形状<br/>• 多数数字事后补不上"]
     C4 -- "配置跑起来，一步的时间花在哪" --> C5
     C7 -- "要事先采到的数" --> C8
-    C8 -- "用模拟日志练判别" --> C9
     classDef derive fill:#e3f2fd,stroke:#1565c0;
     classDef locate fill:#fff3e0,stroke:#b45309;
     classDef collect fill:#e8f5e9,stroke:#2e7d32;
-    classDef prac fill:#f5f5f5,stroke:#616161;
     class C2,C3,C4 derive;
     class C5,C6,C7 locate;
     class C8 collect;
-    class C9 prac;
 ```
 
-**说明**：
-
-- **配置推导的七步**：七步各回答什么问题、输出什么（[第二章](#二配置推导的七步)）。
-- **案例一：Qwen3-VL-8B**：按七步推一个 VLM 的 SFT 配置，数字沿用前八篇（[第三章](#三案例一qwen3-vl-8b-在-8-张-h100-上-sft)）。
-- **案例二：Wan2.1-14B**：换成视频 DiT 的预训练再推一遍（[第四章](#四案例二wan21-14b-在-32-张-h100-上预训练)）。
-- **一步训练的时间记在哪**：把一步的时间分成五段并对到计时器（[第五章](#五一步训练的时间记在哪些计时器上)）。
-- **常见问题的信号**：五类症状的区分信号与排查路径（[第六章](#六常见问题的信号与排查路径)）。
-- **源码里发现的问题**：源码里不报错、只多花资源的问题（[第七章](#七前面各篇在源码里发现的问题)）。
-- **上线前要采的信号**：信号清单、告警与故障注入（[第八章](#八上线前要采的信号)）。
-- **练习**：用一个纯 Python 脚本模拟三类故障的日志，并按第六章的规则判别（[第九章](#九练习模拟三类故障并判别)）。
-
-### 1. 两个算例
+本文用到两个算例：
 
 | 算例 | 起点配方 | 卡 | 数据 | 训练的部分 | 不训练的部分 |
 |---|---|---|---|---|---|
@@ -85,24 +73,9 @@ Table: 本篇的两个算例
 
 硬件与记账口径沿用[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)：H100 SXM，BF16 稠密峰值 989 TFLOPS，80 GB 显存；MFU（Model FLOPs Utilization，模型算力利用率）取 0.4；节点内 NVLink 的有效带宽取 300 GB/s（单向），节点间每卡一块 400 Gb/s 的 [InfiniBand](# "tip: 数据中心常用的 RDMA 网络，这里按每卡一块 400 Gb/s 网卡、单向约 50 GB/s 估算") 网卡，取 50 GB/s（单向）。显存预算取每卡 72 GiB：H100 的 80 GB 约是 79.6 GiB，留出 CUDA 上下文、NCCL 缓冲与碎片。全篇数字按公式估算，不是实测；代码与配置字段以 Megatron-Bridge v0.8.0、torchtitan v0.5.0 为准。
 
-### 2. 本文的章节安排
-
-| 章 | 主题 | 内容 |
-|---|---|---|
-| 二 | 配置推导的七步 | LLM 的推导顺序<br/>多模态的七步<br/>为什么按这个顺序 |
-| 三 | 案例一：Qwen3-VL-8B SFT | 像素上限<br/>单样本账<br/>数据加载进程<br/>一图一文配对<br/>TP 2 × DP 4<br/>验证与 checkpoint<br/>配置 |
-| 四 | 案例二：Wan2.1-14B 预训练 | 离线编码<br/>数据加载进程与内存<br/>打包容量<br/>部分重算<br/>验证、EMA 与随机种子<br/>配置 |
-| 五 | 一步训练的计时器 | 五段时间<br/>Megatron-Bridge 与 torchtitan 的计时器 |
-| 六 | 常见问题的信号 | 周期性掉底<br/>各卡步时间差大<br/>显存突增<br/>恢复后 loss 跳变<br/>周期性变长 |
-| 七 | 源码里发现的问题 | 不报错的问题<br/>启动或恢复时报错的问题 |
-| 八 | 上线前要采的信号 | 信号清单<br/>告警<br/>故障注入 |
-| 九 | 练习 | `triage_sim.py` |
-| 十 | 本文小结 | |
-| 十一 | 自测 | 7 道题 |
-
-Table: 本文的章节安排
-
 ## 二、配置推导的七步
+
+> **为什么并行方式排在第六步，而不是第一步？[^q2]**
 
 ### 1. LLM 训练的配置推导
 
@@ -141,17 +114,13 @@ flowchart TB
     S6 -- "一步多长" --> S7
 ```
 
-| 步 | 回答的问题 | 输出 | 依据 |
-|---|---|---|---|
-| ① 模型与分辨率 | 一个样本最多多少个 token | 像素、帧数、图像数的上限 | [《变长样本》](/variable-length-samples-bucketing-and-packing.html)第二章 |
-| ② 单样本账 | 一个样本多少 FLOPs、多少显存、算多久 | 单样本时间；一张卡能不能放下一个样本的激活 | [《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html) |
-| ③ 编码器放法 | 冻结的编码器放卡上、分片、offload 还是预先算好 | 卡上剩下的显存；存储量 | [《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)、[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html) |
-| ④ 数据加载进程数 | 每个 rank 开几个 worker | `num_workers`；主机内存 | [《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第四章 |
-| ⑤ 分桶与打包 | 样本怎样组成 micro-batch，各卡怎样一样忙 | 打包容量；桶；均衡方式 | [《变长样本》](/variable-length-samples-bucketing-and-packing.html) |
-| ⑥ 并行方式 | TP、PP、CP、DP 与 micro-batch、重算 | 并行度；每卡显存；一步的时间 | [《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)、[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html) |
-| ⑦ 验证、EMA 与随机种子 | 训练中怎样评测，EMA 放哪，随机数怎样分 | 验证频率与放法；EMA 的显存；种子设置 | [《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)、[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html) |
+每一步的依据：
 
-Table: 配置推导七步的问题、输出与依据
+- **①** [《变长样本》](/variable-length-samples-bucketing-and-packing.html)第二章；**②** [《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)；
+- **③** [《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)第五章，预先算好要存多少见[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第六章；
+- **④** [《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第四章；**⑤** [《变长样本》](/variable-length-samples-bucketing-and-packing.html)第四、五、八章；
+- **⑥** [《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)与[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)；
+- **⑦** [《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)第二、七章，[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html)第六章。
 
 ### 3. 为什么按这个顺序
 
@@ -160,12 +129,16 @@ Table: 配置推导七步的问题、输出与依据
 3. **数据加载进程数是一项配置。**LLM 读的是整数，这一步不用想；多模态的 worker 要解码、缩放或读大样本，进程数要按生产与消费速率算，上限常常是主机内存。
 4. **第七步是扩散模型特有的。**验证要生成，EMA 多一份权重，随机种子决定一步里有几个独立的时间步；VLM 这一步只剩验证 loss 与 checkpoint。
 
+训练的是步数蒸馏时，七步照走，变的是第二步和第六步：显存按学生、教师、fake 三个网络算，时间按一轮的前向次数算（[《步数蒸馏的训练》](/few-step-distillation-training-three-networks.html)第三、四章）。
+
 ### 4. 小结
 
 - LLM 的配置推导只看模型、序列长度与卡数；多模态在并行之前多了像素上限、编码器放法、数据加载进程数、分桶与打包四步，之后多了验证、EMA 与随机种子一步。
 - 显存按最重的 micro-batch 算，均衡按算量做。
 
 ## 三、案例一：Qwen3-VL-8B 在 8 张 H100 上 SFT
+
+> **配方在 2 卡上能跑，搬到 8 卡、换上图文混合的数据，哪几项要改？[^q3]**
 
 ### 1. 模型与分辨率：先给图像定像素上限
 
@@ -209,7 +182,7 @@ Table: Qwen3-VL-8B 两类样本的单样本账（按公式估算，MFU 0.4）
 
 - $$B$$：全局 batch 32，DP 4，每个 DP rank 每步 8 个样本；
 - $$t_\text{step}$$：各 rank 4 个图文样本、4 个文本样本时，计算约 $$4 \times 0.320 + 4 \times 0.030 = 1.40$$ s；
-- $$t_\text{cpu}$$：Hugging Face 处理器在 worker 里缩放、归一化、切 patch。**假设**一张 1024² 的图 30 ms（要在自己的机器上量，方法见[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第四章的练习），平均每个样本 1.5 张图，约 45 ms。
+- $$t_\text{cpu}$$：Hugging Face 处理器在 worker 里缩放、归一化、切 patch。**假设**一张 1024² 的图 30 ms（要在自己的机器上量，方法见[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第四章第 4 节），平均每个样本 1.5 张图，约 45 ms。
 
 $$W \ge 8 \times 0.045 / 1.40 = 0.26$$，配方的 `num_workers=2` 够用。还有两点要算：
 
@@ -223,13 +196,21 @@ $$W \ge 8 \times 0.045 / 1.40 = 0.26$$，配方的 `num_workers=2` 够用。还�
 | 分配 | 最忙的 rank 的图文样本数 | 步时间（计算） | 比均衡多 |
 |---|---:|---:|---:|
 | 均衡：每个 rank 4 个 | 4 | 1.40 s | 0 |
-| 各 rank 独立抽样（模拟 10 万步的平均） | 5.5 | 1.82 s | 30% |
+| 各 rank 独立抽样（模拟 20 万步的平均） | 5.43 | 1.82 s | 30% |
 
 Table: 每个 DP rank 8 个样本、一半是图文样本时，按随机分配与均衡分配的步时间（按公式估算）
 
 **随机分配时，各卡平均约 23% 的时间在梯度同步处等最慢的 rank**；某一步四个 rank 分到 6、4、3、3 个图文样本时，后三个 rank 的计算只占这一步的 68%、54%、54%。监控上看到的就是 Tensor Core 活跃度与 MFU 每步乱跳：忙碌比例在 50% 到 100% 之间；`nvidia-smi` 的 GPU 利用率却一直很高（第六章第 1 节）。
 
-这批数据只有两类样本，最简单的均衡是**一图一文配对**：按样本元数据里的图像数把数据集分成两池，排成「图文、文本、图文、文本……」的顺序，再用顺序采样器（`dataloader_type="single"`）。`single` 只把数据读一遍、不循环（Megatron-Bridge v0.8.0 `loaders.py` 里只有 `cyclic` 与 `batch` 套 `cyclic_iter`），所以各轮次的顺序要事先拼成一个序列，长度够整个训练要读的样本数。`MegatronPretrainingSampler` 每次取连续的 `micro_batch_size × DP` 个下标，rank $$r$$ 拿其中第 $$2r$$、$$2r+1$$ 个，所以每个 micro-batch 恰好一个图文样本、一个文本样本：
+这批数据只有两类样本，最简单的均衡是**一图一文配对**：
+
+![一图一文配对前后，四个 rank 一步里分到的样本与计算时间](/img/in-post/multimodal-training-configuration-and-troubleshooting-pairing.svg)
+
+做法分三步：
+
+1. **排顺序。**按元数据里的图像数把数据集分成图文、文本两池，排成「图文、文本、图文、文本……」；
+2. **换顺序采样器**：`dataloader_type="single"`。它每次取连续的 `micro_batch_size × DP` = 8 个下标，rank $$r$$ 拿第 $$2r$$、$$2r+1$$ 个，所以每个 micro-batch 恰好一图一文；
+3. **把各轮拼成一个长序列。**`single` 只把数据读一遍，不循环（Megatron-Bridge v0.8.0 的 `loaders.py` 里只有 `cyclic` 与 `batch` 套了 `cyclic_iter`），序列要够整个训练读。
 
 ```python title="一图一文配对的样本顺序（示意：两池各自打乱后交替排列；每轮换种子，各轮拼成一个序列）"
 import random
@@ -257,13 +238,33 @@ def paired_order(n_images, num_epochs, seed=1234):
 
 8 张卡、8.77B 参数，候选是 TP 1、2、4。不用 PP：流水线会把视觉编码器整个放在第一段，图像越多第一段越慢（[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)第三章），8B 也不需要它。
 
-每卡训练状态 = $$\frac{P}{\text{TP}} \times \left(2 + 4 + \frac{12}{\text{DP}}\right)$$ 字节；激活按[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)的每层每 token 字节数，TP 不开 [SP](# "tip: Sequence Parallel，序列并行：开 TP 时把 LayerNorm、dropout 等不切的部分按序列切开，激活再除以 TP") 时语言模型约三分之一不切，视觉编码器的 SP 总是关的（视觉配置强制 `sequence_parallel=False`）。
+**先算训练状态。**每卡 = $$\frac{P}{\text{TP}} \times \left(2 + 4 + \frac{12}{\text{DP}}\right)$$ 字节。TP 2 × DP 4 时是 $$8.77\text{B} / 2 \times (2 + 4 + 3)$$ = 36.7 GiB。
+
+**再算激活。**[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)给的是每层每 token $$18d + 4f$$ 字节，语言模型 $$f = 3d$$，合 $$30d$$。切 TP 时它分成两份：
+
+- $$20d$$ 是注意力和 MLP 里面的张量，跟着权重切，除以 TP；
+- $$10d$$ 是 LayerNorm、残差处的整宽张量，不切，每张 TP 卡各存一份。这就是「三分之一不切」。开 [SP](# "tip: Sequence Parallel，序列并行：开 TP 时把 LayerNorm、dropout 等不切的部分按序列切开，激活再除以 TP") 才把它也除以 TP。
+
+视觉编码器同样分两份，不切的占 30%；它的 SP 总是关的（视觉配置强制 `sequence_parallel=False`）。代入一个图文样本、TP 2、不开 SP：
+
+| 部分 | 不切 TP 时 | 不切的那份 | 切的那份 ÷ 2 | 每卡 |
+|---|---:|---:|---:|---:|
+| 语言模型 | 16.9 | 5.6 | 5.6 | 11.3 |
+| logits | 3.5 | 0 | 1.7 | 1.7 |
+| 视觉编码器 | 11.7 | 3.6 | 4.1 | 7.6 |
+| 合计 | 32.1 | 9.2 | 11.4 | 20.6 |
+
+Table: 一个图文样本在 TP 2 下的每卡激活（GiB，按公式估算，末位有四舍五入）
+
+其余组合由它拼出来：两个图文样本是 $$2 \times 20.6 = 41.3$$；开 SP 后语言模型的 5.6 再减半，两个样本少 $$2 \times 2.8$$，是 35.7；一个图文样本加一个 512 token 的文本（1.6）是 22.3。
+
+![两个案例各种方案的每卡显存与 72 GiB 预算](/img/in-post/multimodal-training-configuration-and-troubleshooting-memory-bars.svg)
 
 | 方案 | 训练状态 / 卡 | 最重的 micro-batch | 激活 / 卡 | 合计 / 卡 | 放得下 72 GiB |
 |---|---:|---|---:|---:|---|
 | TP 1 × DP 8，mbs 1 | 61.2 GiB | 1 个图文样本 | 32.1 GiB | 93.3 GiB | 否 |
 | TP 2 × DP 4，mbs 2（配方的形状） | 36.7 GiB | 2 个图文样本 | 41.3 GiB | 78.0 GiB | 否 |
-| TP 2 × DP 4，mbs 2，开 SP | 36.7 GiB | 2 个图文样本 | 35.7 GiB | 72.4 GiB | 临界 |
+| TP 2 × DP 4，mbs 2，开 SP | 36.7 GiB | 2 个图文样本 | 35.7 GiB | 72.4 GiB | 否，差 0.4 |
 | TP 2 × DP 4，mbs 1 | 36.7 GiB | 1 个图文样本 | 20.6 GiB | 57.4 GiB | 是 |
 | TP 4 × DP 2，mbs 2 | 24.5 GiB | 2 个图文样本 | 29.8 GiB | 54.3 GiB | 是 |
 | TP 2 × DP 4，mbs 2，一图一文配对 | 36.7 GiB | 1 个图文 + 1 个文本 | 22.3 GiB | 59.0 GiB | 是 |
@@ -315,6 +316,8 @@ torchrun --nproc_per_node 8 scripts/training/run_recipe.py \
 4. 配置：TP 2 × DP 4，mbs 2，一图一文配对，每卡约 59 GiB，一步约 1.46 s。
 
 ## 四、案例二：Wan2.1-14B 在 32 张 H100 上预训练
+
+> **从 8 卡扩到 32 卡，配方里哪些默认值不再合适？[^q4]**
 
 ### 1. 模型与分辨率：720p 81 帧，一个样本 75,600 个 token
 
@@ -376,26 +379,36 @@ Table: 打包容量 75,600 时不同形状的包的算量（按公式估算）
 
 激活按每卡算：一层不重算时，一个样本的激活除以 TP × CP 的 8 份，每卡 1.30 GiB；重算的层只存输入，每卡 0.09 GiB；反向时还要再展开一层。
 
+要重算几层，由空着的显存反推：
+
+- 预算 72 减训练状态 31.6，激活最多 40.4 GiB；
+- 40 层全留，再加反向时展开的一层，要 $$41 \times 1.30 = 53.2$$ GiB，多出 12.8；
+- 每改一层为重算，省 $$1.30 - 0.09 = 1.21$$ GiB。$$12.8 / 1.21 = 10.6$$，**至少重算 11 层**。
+
+![Wan2.1-14B 的 40 层：全部重算与只重算前 13 层](/img/in-post/multimodal-training-configuration-and-troubleshooting-partial-remat.svg)
+
 | 重算 | 每卡激活 | 合计 / 卡 | 计算的倍数 | 一个 micro-batch |
 |---|---:|---:|---:|---:|
-| 全量（配方：`recompute_granularity="full"`、`uniform`、1 层） | 4.9 GiB | 36.5 GiB | 4 × 前向 | 8.24 s |
-| 11 层重算、29 层不重算（`block`） | 39.9 GiB | 71.5 GiB | 3.275 × 前向 | 6.75 s |
+| 全部（配方：`recompute_granularity="full"`、`uniform`、1 层） | 4.9 GiB | 36.5 GiB | 4 × 前向 | 8.24 s |
+| 13 层（`block`，本文选它） | 37.5 GiB | 69.1 GiB | 3.325 × 前向 | 6.85 s |
+| 11 层（`block`，算出来的下限） | 39.9 GiB | 71.6 GiB | 3.275 × 前向 | 6.75 s |
 | 不重算 | 51.9 GiB | 83.5 GiB | 3 × 前向 | 放不下 |
 
-Table: Wan2.1-14B 在 TP 2 × CP 4 下三种重算的每卡显存与时间（按公式估算）
+Table: Wan2.1-14B 在 TP 2 × CP 4 下几种重算的每卡显存与时间（按公式估算）
 
 **说明**：
 
-1. **配方的全量重算在 32 卡上留下 35 GiB 空着。**DP 从 1 变成 4 后，优化器状态又分薄了 4 倍（配方自己的 8 卡上训练状态是 46.6 GiB）。
-2. **用 `block` 只重算一部分层**：`recompute_method="block"`、`recompute_num_layers=11`，前 11 层重算、后 29 层保留激活，合计 71.5 GiB，压在 72 GiB 的预算之内（预算已给 CUDA 上下文、通信缓冲与碎片留了 7.6 GiB），每个 micro-batch 从 8.24 s 降到 6.75 s，快 18%；实测峰值更高时，把 11 往上加，每多重算一层省约 1.2 GiB。
-3. **这个账是按 75,600 个 token 算的**，所以第 5 节的容量与截断是它的前提。
+1. **配方的全部重算在 32 卡上留下 35 GiB 空着。**DP 从 1 变成 4 后，优化器状态又分薄了 4 倍（配方自己的 8 卡上训练状态是 46.6 GiB）。
+2. **选 13 层，不贴着下限选 11 层。**激活公式按标准 Transformer 层推出，没有算 DiT 的 adaLN 与 cross-attention，误差可能比 11 层剩下的 0.4 GiB 大得多。多重算两层只慢 1.5%，余量变成 2.9 GiB。先用 13 层跑几步，看实测峰值再加减：多一层省 1.2 GiB，慢 0.05 s。
+3. **比配方快 17%**：8.24 s 降到 6.85 s。设置是 `recompute_method="block"`、`recompute_num_layers=13`，前 13 层重算，后 27 层保留激活。
+4. **这个账是按 75,600 个 token 算的**，所以第 5 节的容量与截断是它的前提。
 
-全局 batch：每个副本每步 8 个 micro-batch（与 Megatron-Bridge 公布的 128 卡、GBS 128 的性能测试同样是每副本 8 个），GBS 32，一步约 54 s。配方同样关了梯度通信重叠，bf16 梯度的 reduce-scatter 与参数 all-gather 跨 4 台机器、各约 0.27 s，合计占一步的 1%。
+全局 batch：每个副本每步 8 个 micro-batch（与 Megatron-Bridge 公布的 128 卡、GBS 128 的性能测试同样是每副本 8 个），GBS 32，一步约 55 s。配方同样关了梯度通信重叠，bf16 梯度的 reduce-scatter 与参数 all-gather 跨 4 台机器、各约 0.27 s，合计占一步的 1%。
 
 ### 7. 验证、EMA 与随机种子
 
-- **验证 loss**：配方每 2000 步算 32 个迭代，每个迭代是一个全局 batch 的前向，约 9.8 步训练，占 0.5%。
-- **生成**：Megatron-Bridge 训练中不生成（[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html)第三章）。一套 50 个 prompt 的代理集，每段 720p、81 帧、50 步、开 CFG 是 100 次前向，共约 23 GPU·时；每 2000 步（约 30 小时）在另一组卡上异步做一次，平均占 0.8 张卡。完整的 VBench 约 2,166 GPU·时，只在里程碑 checkpoint 上跑。
+- **验证 loss**：配方每 2000 步算 32 个迭代，每个迭代是一个全局 batch 的前向，约 9.6 步训练，占 0.5%。
+- **生成**：Megatron-Bridge 训练中不生成（[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html)第三章）。一套 50 个 prompt 的代理集，每段 720p、81 帧、50 步、开 CFG 是 100 次前向，共约 23 GPU·时；每 2000 步（约 31 小时）在另一组卡上异步做一次，平均占 0.8 张卡。完整的 VBench 约 2,166 GPU·时，只在里程碑 checkpoint 上跑。
 - **EMA**：Megatron-Bridge 没有。要加的话，按分布式优化器同样的方式切：14.3B × 4 字节，TP 2 × 16 个 rank 分，每卡 1.66 GiB，每步更新约 2 ms；checkpoint 从 186 GiB 涨到 239 GiB。
 - **随机种子**：配方只设 `RNGConfig(seed=1234)`，各 DP rank 的默认 CUDA 生成器种子相同（[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)第二章）。DP 4 时，同一步里 4 个副本抽到同样的 $$\sigma$$，形状相同的视频连噪声都逐元素相同：32 个样本只有 8 组独立的 $$(\sigma, \epsilon)$$。**扩到多副本时要打开 `rng.data_parallel_random_init`**；同一副本里的 TP、CP rank 仍然共用种子，这正是要的。
 
@@ -411,7 +424,7 @@ torchrun --nnodes 4 --nproc_per_node 8 scripts/training/run_recipe.py \
   train.global_batch_size=32 \
   train.micro_batch_size=1 \
   model.recompute_method=block \
-  model.recompute_num_layers=11 \
+  model.recompute_num_layers=13 \
   rng.data_parallel_random_init=true \
   logger.timing_log_level=2
 ```
@@ -423,9 +436,11 @@ torchrun --nnodes 4 --nproc_per_node 8 scripts/training/run_recipe.py \
 1. **编码离线算好**：在线编码时一个副本的 8 个 rank 各编码一遍，浪费 23%；离线每 100 万段 540 GPU·时、10.5 TiB。
 2. **worker 从 16 降到 2**：速率只需要不到 1 个，16 个的缓冲要 462 GiB 主机内存。
 3. **打包容量从 1024 改成 75,600**，否则每个样本各自一包；按形状分阶段，同一步里的包算量才接近。
-4. **32 卡上优化器状态分薄，全量重算可以换成 11 层重算**，快 18%；扩到 DP 4 要打开 `data_parallel_random_init`。
+4. **32 卡上优化器状态分薄，全部重算可以换成只重算 13 层**，快 17%；扩到 DP 4 要打开 `data_parallel_random_init`。
 
 ## 五、一步训练的时间记在哪些计时器上
+
+> **日志里哪个数能看出各卡忙闲不一，哪个数看不出？[^q5]**
 
 ### 1. 一步拆成五段
 
@@ -471,6 +486,8 @@ Table: 一步训练各段在 Megatron-Bridge v0.8.0 与 torchtitan v0.5.0 里的
 
 ## 六、常见问题的信号与排查路径
 
+> **五类症状，每一类先看哪个数？[^q6]**
+
 五类症状各有一条最短的排查路径，每个分叉都是一条日志或一个面板就能回答的问题：
 
 ```mermaid
@@ -503,7 +520,7 @@ flowchart LR
 
 所以「GPU 利用率在 40% 到 90% 之间来回跳」先指向主机侧：数据、CPU、GC。如果跳的是 MFU 或 Tensor Core 活跃度、GPU 利用率却一直很高，嫌疑换成负载不均与慢卡。两种情况都要再看按 rank 的计时才能定案：
 
-![三类故障在 rank × step 的忙碌比例上的样子（第九章脚本的模拟数据，示意）](/img/in-post/multimodal-training-configuration-and-troubleshooting-signal-grid.svg)
+![三类故障在 rank × step 的忙碌比例上的样子（模拟数据，示意）](/img/in-post/multimodal-training-configuration-and-troubleshooting-signal-grid.svg)
 
 **说明**：
 
@@ -522,7 +539,7 @@ LLM 训练里「一个 rank 持续偏慢」几乎就是慢卡（[《长时训练
 | 最慢的 rank | 每步不同 | 总是同一个 | 总是第一段 |
 | 与样本形状的相关 | 强：跟着图像数、patch 数、视频长度 | 无 | 强：跟着这个 micro-batch 的图像数 |
 | 硬件指标 | 正常 | SM 时钟低、温度高、XID、链路重放 | 正常 |
-| 修法 | 配对、按算量分包、按形状分阶段 | 隔离节点 | 少给第一段几层、视觉编码器单独一组卡（[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)第四章） |
+| 修法 | 配对、按算量分包、按形状分阶段 | 隔离节点 | 少给第一段几层、视觉编码器单独一组卡、把图像摊到所有卡（[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)第四章） |
 
 Table: 各卡步时间差大的三个原因与区分信号
 
@@ -564,7 +581,7 @@ Table: 恢复后 loss 变化的方向与原因
 
 | 来源 | 案例一（Megatron-Bridge） | 案例二（Megatron-Bridge） | torchtitan `flux_dev` | 计时器 |
 |---|---|---|---|---|
-| 验证 | 每 500 步，约 3.3 步 | 每 2000 步，约 9.8 步 | 配方不带；配成每 1000 步、每卡 50 张图时约 51 步，第 1 步也做 | `eval-time`；torchtitan 由验证的 tps 反推 |
+| 验证 | 每 500 步，约 3.3 步 | 每 2000 步，约 9.6 步 | 配方不带；配成每 1000 步、每卡 50 张图时约 51 步，第 1 步也做 | `eval-time`；torchtitan 由验证的 tps 反推 |
 | checkpoint | 每 500 步，114 GiB | 每 2000 步，186 GiB | 配方不带；`interval` 默认 500 | `save-checkpoint` |
 | GC | 每 100 步 | 每 100 步 | 每 50 步（`gc_freq`） | 无 |
 | EMA | 无 | 无（加上后每步约 2 ms） | `optim.ema`，默认关；打开后每步约 5 ms | 无 |
@@ -577,158 +594,11 @@ Table: 两个算例与 torchtitan `flux_dev` 的周期性开销（按公式估�
 2. **EMA 每步更新时不是周期性的**，它是一个固定的增量（分片时几毫秒，[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)第六章）；放 CPU 时每步多一次 PCIe 往返，降频成每 $$k$$ 步一次时才变成周期性的尖峰。
 3. **生成是周期性开销里最大的一项**：torchtitan 按上表的参数验证，一次约 51 步训练；把生成移到另一组卡上异步做（[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html)第六章），训练只付保存 checkpoint 的时间。
 
-### 6. 小结
+### 6. 把规则写成一个函数
 
-| 症状 | 先看 | 区分信号 | 修法 |
-|---|---|---|---|
-| 利用率周期性掉底 | `batch-generator` / `data_loading` 的 min 与 max | 各 rank 同时等数据、周期是 worker 数 → 数据；否则看各卡计算时间 | 加 worker、算内存、离线预处理 |
-| 各卡步时间差大 | `forward-compute` / `backward-compute` 的 min 与 max，每 rank 的样本形状 | 跟着形状走 → 负载不均；总是同一个 rank → 慢卡 | 配对、按算量分包、分阶段；隔离节点 |
-| 显存突增 | 峰值那一步的最大 patch 数、token 数 | 尖峰随形状 → 形状上限；固定偏高 → 不该有的激活；缓涨 → 碎片 | 上限、配对、重算；关梯度；`expandable_segments` |
-| 恢复后 loss 跳变 | 恢复日志、第一批样本的键、grad norm、lr | 先降后升 → 数据从头读；上跳加 grad norm 尖峰 → 优化器状态 | 恢复数据状态；检查 checkpoint 内容 |
-| 步时间周期性变长 | 尖峰的周期 | 等于验证、保存、GC、EMA 的间隔 | 异步生成、异步保存、错开间隔 |
+第 1、2 节的判别只用四个数，都从按 rank 记的日志里算出来。每条记录有步号 `step`、计算时间 `compute`、等数据的时间 `data`、这一步的图像数 `n_img`、步时间 `step_time`：
 
-Table: 五类症状的排查要点
-
-## 七、前面各篇在源码里发现的问题
-
-> **前面各篇读源码时发现的问题，在训练中各有什么信号？[^q3]**
-
-### 1. 不报错、只多花资源或改变训练的问题
-
-| 问题 | 在哪 | 后果 | 信号 | 修法 |
-|---|---|---|---|---|
-| VAE 没关梯度，编码不在 `no_grad` 里 | torchtitan `load_ae`、`preprocess_data`（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)第三章） | 每步为 VAE 编码建反向图；256²、每卡 32 个样本时按结构估算约 15 GiB，编码完、进 DiT 之前释放 | 编码那一刻的显存比账高；分辨率或 batch 大时在编码处 OOM；`img_encodings.requires_grad` 为真 | `autoencoder.requires_grad_(False)`；main 分支已经这样改，v0.5.0 里没有 |
-| 各 DP rank 抽到同一个时间步与噪声 | Megatron-Bridge 的种子只加 PP rank，`data_parallel_random_init` 默认关（[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)第二章） | 独立的 $$(\sigma, \epsilon)$$ 个数不随 DP 增长 | 各 rank 打印同一步的 $$\sigma$$，完全相同 | `rng.data_parallel_random_init=true`，或按 DP rank 播种的 `torch.Generator` |
-| 一包只采一个时间步 | Megatron-Bridge 流匹配的 `batch_size = latents.shape[0]`，打包后是 1（[《变长样本》](/variable-length-samples-bucketing-and-packing.html)第五章） | 包里的样本越多，独立的 $$\sigma$$ 越少 | 每步独立 $$\sigma$$ 的个数 = micro-batch 数 | 控制每包的样本数（视频阶段一包一段）；把每步独立 $$\sigma$$ 的个数记进日志 |
-| 打包容量比样本短 | Wan 配方 `seq_length=1024` | 每个样本自成一包，打包不起作用 | 每包的样本数恒为 1 | 容量设成最长样本（第四章） |
-| `mixed_precision` 覆盖 DDP 配置 | Wan 配方 DDP 写 `grad_reduce_in_fp32=True`，`mixed_precision` 写 `False`；`update_config_with_precision_overrides` 用后者覆盖，只打 debug 日志 | 实际按 bf16 归约梯度 | 打印最终的 `cfg.ddp` | 要改就改 `mixed_precision` 的字段 |
-| 编码器精度随并行方式变 | torchtitan `self._dtype`：FSDP 分片度大于 1 时 bf16，否则 fp32（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)第八章） | 单卡调试时 T5 权重 17.7 GiB，条件的数值与多卡不同 | 单卡与多卡的显存、loss 对不上 | 显式设编码器精度 |
-| 数据处理只有一个后台线程 | torchtitan `GrainDataLoader`，预取 2 个 micro-batch，没有 worker 进程数可调（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第四章） | 解码、缩放重时，一个线程供不上，还与训练主线程抢 GIL | `data_loading(%)` 升高 | 把图像提前缩小或预先算好 latent；加大预取只能抹平抖动 |
-| CP 下视觉编码器重复算 | Qwen3-VL `vision_dp_when_cp` 默认关（[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)第五章） | 每个 CP rank 都编码全部图像 | 开 CP 后视觉编码器的时间不降 | `vision_dp_when_cp=True` |
-| CP 组内各卡抽到不同的时间步与噪声 | torchtitan `FluxTrainer` 的种子按 `cp`、`dp_shard`、`dp_replicate` 都加偏移（[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)第二章） | CP 大于 1 时，同一张图的几段按不同的 $$\sigma$$ 加噪（读源码得出） | 同一 CP 组的各 rank 打印 $$\sigma$$，不相同 | 从 `distinct_seed_mesh_axes` 里去掉 `"cp"` |
-| 恢复时数据从头读 | Energon 状态目录不存在只打日志；扩散数据模块加载失败只打 warning（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第八章） | 重复训练见过的样本 | 第六章第 4 节 | 把这两行日志做成告警 |
-| 缓存按位置取 | diffusers `--cache_latents` 按 `latents_cache[step]` 取，数据加载器 `shuffle=True`（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第七章） | 每张图带自己的 caption 时，第二轮起 latent 与 caption 错开 | 只在多轮、逐图 caption 时出现，loss 不报错 | 按样本键取缓存 |
-
-Table: 前面各篇在源码里发现的、不报错的问题
-
-**说明**：这些问题的共同点是**不报错、loss 照样下降**，只有对着账本才看得出来：显存比账高一个常数、独立的时间步比样本少、打包后每包仍是一个样本。所以第八章的信号清单里有几列不是「性能」而是「账」：每步独立 $$\sigma$$ 的个数、每包的样本数、冻结编码器输出的 `requires_grad`。
-
-### 2. 启动或恢复时就报错的问题
-
-| 报错 | 在哪 | 原因 | 修法 |
-|---|---|---|---|
-| `num_layers % pp` 断言 | Megatron-Core `get_num_layers_to_build` | Qwen3-VL-235B 配方 94 层、PP 16，没有设 embedding / loss 计入切分（[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)第五章，读源码得出） | 设 `account_for_embedding_in_pipeline_split` 与 `account_for_loss_in_pipeline_split`，或给首末段指定层数 |
-| deepstack 断言 | Qwen3-VL `pre_process` 段 | 流水线第一段的语言模型层少于 3 层 | 第一段至少 3 层 |
-| 数据状态的 DP 大小不符 | Energon：`RuntimeError`；torchtitan：`ValueError` | 改了 DP 大小后恢复 | 不改 DP；Energon 可以试离线的 `energon checkpoint redist`；或接受从头读 |
-| Energon 打包的约束 | Megatron-Bridge 打包文档 | 要求物理 micro-batch 为 1、不支持 PP（[《变长样本》](/variable-length-samples-bucketing-and-packing.html)第五章） | 打包时用 TP、CP，不用 PP |
-| 分离部署的约束 | Megatron-Bridge `DistTrainConfig` | 视觉与语言分组时不支持 CP 与 Energon 打包（[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)第四章） | 二选一 |
-
-Table: 启动或恢复时就报错的配置
-
-### 3. 小结
-
-- 不报错的问题靠账本发现：显存的常数偏差、独立时间步的个数、每包的样本数、编码器的精度。
-- 报错的问题集中在流水线切分、恢复时的 DP 大小与打包的约束，配置前按上表核一遍。
-
-## 八、上线前要采的信号
-
-### 1. 信号清单
-
-[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)的三层指标（任务层的 loss、grad norm、step 时间，进程层的每 rank 计时与显存，硬件层的 DCGM）照搬。下表只列多模态训练多出来的，以及在这里含义变了的：
-
-| 信号 | 粒度 | 怎么采 | 诊断哪类问题 | 事后补得上吗 |
-|---|---|---|---|---|
-| 1. 每步数据等待时间 | 每 rank 每步 | Megatron-Bridge `batch-generator`；torchtitan `data_loading`，`save_for_all_ranks` 打开才有每 rank 的 | 数据加载跟不上 | 补不上 |
-| 2. 每步前向、反向时间 | 每 rank 每步 | `forward-compute`、`backward-compute`（`timing_log_level=2`） | 负载不均、慢卡 | 补不上 |
-| 3. 每步样本形状：图像数、patch 数与平方和、token 数、各段长度 | 每 rank 每步 | 自己在 step 函数里记（Qwen3-VL 的 step 已算出 patch 统计） | 负载不均、显存突增 | 只能按数据顺序重放，打包与 shuffle 缓冲让它很难对上 |
-| 4. 冻结编码的时间 | 每 rank 每步 | 在线编码时自己计时 | 编码器放法是否该改 | 补不上 |
-| 5. 显存峰值、`num_alloc_retries` | 每 rank 每步 | `log_memory_to_tensorboard`；torchtitan 的 memory 指标 | 显存突增、碎片 | 补不上 |
-| 6. 验证、保存、GC、EMA 各自的耗时 | 每次 | `eval-time`、`save-checkpoint`；其余自己计时 | 周期性变长 | 补不上 |
-| 7. 每步独立的 $$\sigma$$ 个数与各 rank 的 $$\sigma$$ | 每步 | 在采时间步处记录均值与个数 | 各 DP rank 同种子、一包一个时间步 | 可以：种子与配置都在 |
-| 8. 每包的样本数与算量 | 每包 | 打包处记录 | 打包容量不对、包之间算量差 | 补不上 |
-| 9. 恢复事件：数据状态是否加载、第一批样本的键 | 每次恢复 | 恢复日志 | 恢复后 loss 跳变 | 只要日志还在 |
-| 10. 冻结编码器输出的 `requires_grad` 与精度 | 启动时一次 | 第一步后断言 | 不该有的激活、精度不一致 | 可以 |
-| 11. 配置指纹：最终的并行度、精度、种子、打包容量 | 启动时一次 | 打印覆盖之后的完整配置 | 配置被覆盖（如 `grad_reduce_in_fp32`） | 可以，前提是当时打印了 |
-
-Table: 多模态训练上线前要采的信号
-
-**说明**：
-
-1. **第 3 行是这张表里最重要、也是两个框架都没有的一行。**没有它，第 2 行的不均只能看出「有 rank 慢」，分不清是负载不均还是慢卡；有了它，一个相关系数就能定案（第九章的脚本就是这么判的）。
-2. **第 7、8、10、11 行不是性能指标，是账**：它们在 loss 曲线上看不出来，只能事先按配置算出应有的值，再在启动或运行时核对。
-3. **补得上的只有配置类的几行**；每 rank 每步的计时、形状、显存都是一次性的，故障发生时没采就没有了。
-
-### 2. 告警
-
-- 任一 rank 的数据等待超过步时间的 5%，或各 rank 同时超过；
-- `forward-compute` 的 max / min 超过 1.2，并且与样本形状不相关（慢卡）；相关时记为负载不均，不叫人；
-- 任一卡显存峰值超过 90%，或 `num_alloc_retries` 大于 0；
-- 恢复日志里出现「starts from the beginning」或数据状态加载失败的 warning；
-- 恢复后头 10 步的 grad norm 超过中断前均值的 3 倍；
-- 每步独立 $$\sigma$$ 的个数小于样本数（扩散模型、不打包时）；
-- 周期性尖峰超过配置的验证与保存时间的 1.5 倍。
-
-### 3. 故障注入
-
-上线前在一个小规模的任务上做三次，每次都要在面板上十分钟内定位：
-
-1. **数据**：把 `num_workers` 改成 0，看数据等待是否在所有 rank 上同时出现；
-2. **负载不均**：关掉案例一的配对，看 `forward-compute` 的 min / max 与第 3 行的图像数是否同步；
-3. **恢复**：中途停掉任务、删掉 `energon/` 目录再恢复，看告警是否响、第一批样本的键是否断开。
-
-### 4. 小结
-
-- LLM 的三层指标照搬；多模态多出按 rank 的数据等待、前向反向、**样本形状**，以及几项要对账的数：独立 $$\sigma$$ 的个数、每包样本数、冻结输出的梯度标志、最终配置。
-
-## 九、练习：模拟三类故障并判别
-
-下面的脚本按案例一的账（每个 DP rank 8 个样本，三图样本 0.320 s、文本样本 0.030 s）生成 4 个 rank × 12 步的日志，分别注入「数据加载跟不上」「负载不均」「慢卡」，再按第六章的规则判别。纯 Python 标准库，任何机器上都能跑；第六章的 rank × step 图就是用 `simulate` 生成的。
-
-```python title="triage_sim.py：三类故障的模拟日志与判别"
-"""三类故障的模拟日志与判别（按公式模拟，不是实测）。
-4 个 DP rank × 8 个样本；三图样本 0.320 s、文本样本 0.030 s（TP 2，MFU 0.4）。"""
-import random
-
-T_IMG, T_TXT = 0.320, 0.030
-RANKS, PER_RANK, STEPS = 4, 8, 12
-SYNC = 0.07                      # 梯度 reduce-scatter + 参数 all-gather，不与反向重叠
-
-
-def simulate(fault, seed=0):
-    rng = random.Random(seed)
-    log = []                     # 每步每 rank 一条记录
-    for step in range(STEPS):
-        recs = []
-        for r in range(RANKS):
-            if fault == "imbalance":             # 各 rank 从自己的区间里抽：图文样本数随机
-                n = sum(rng.random() < 0.5 for _ in range(PER_RANK))
-            else:                                # 一图一文配对：每 rank 4 个
-                n = 4
-            compute = n * T_IMG + (PER_RANK - n) * T_TXT
-            if fault == "straggler" and r == 2:
-                compute *= 1.15                  # 一张降频的卡
-            wait_data = 0.0
-            if fault == "dataloader" and step % 2 == 1:
-                wait_data = 4 * T_IMG + 4 * T_TXT    # W = 2，每 2 步空一步
-            recs.append(dict(step=step, rank=r, n_img=3 * n,
-                             data=wait_data, compute=compute))
-        t_ready = max(x["data"] + x["compute"] for x in recs)
-        for x in recs:                           # 快的 rank 在梯度同步处等最慢的
-            x["sync_wait"] = t_ready - x["data"] - x["compute"]
-            x["step_time"] = t_ready + SYNC
-        log.extend(recs)
-    return log
-
-
-def corr(a, b):
-    ma, mb = sum(a) / len(a), sum(b) / len(b)
-    va = sum((x - ma) ** 2 for x in a) ** 0.5
-    vb = sum((y - mb) ** 2 for y in b) ** 0.5
-    if va == 0 or vb == 0:
-        return 0.0
-    return sum((x - ma) * (y - mb) for x, y in zip(a, b)) / (va * vb)
-
-
+```python title="triage_sim.py：按 rank × step 的日志判别三类故障（节选）"
 def triage(log):
     steps = sorted({x["step"] for x in log})
     by_step = [[x for x in log if x["step"] == s] for s in steps]
@@ -756,33 +626,153 @@ def triage(log):
         verdict = "负载不均：最慢的 rank 每步不同，计算时间跟着图像数走"
     return dict(data_frac=round(data_frac, 3), spread=round(spread, 3),
                 same_rank=round(same_rank, 2), corr_img=round(c, 2), verdict=verdict)
-
-
-if __name__ == "__main__":
-    for fault in ["none", "dataloader", "imbalance", "straggler"]:
-        print(fault, triage(simulate(fault)))
 ```
 
 **说明**：
 
-1. [`data_frac`](#sig-data) 取每步**所有 rank 里最小的**数据等待：只有所有 rank 同时在等，才是数据加载跟不上；某一个 rank 等数据而别的不等，是那个 rank 的 worker 出了问题。
+1. [`data_frac`](#sig-data) 取每步**所有 rank 里最小的**数据等待：所有 rank 同时在等，才是数据加载跟不上；只有一个 rank 在等，是那个 rank 的 worker 出了问题。
 2. [`spread`](#sig-spread) 是每步各 rank 计算时间的相对极差，对应 `forward-compute` 的 max 与 min。
-3. [`same_rank`](#sig-who) 是「最慢的 rank 是同一个」的步数比例，[`corr_img`](#sig-shape) 是计算时间与图像数的相关系数：前者高、后者低是慢卡，后者高是负载不均。
-4. 改动的方向：把 `fault` 组合起来（负载不均加慢卡），看规则在哪种组合下误判；把 `T_IMG` 换成第四章 Wan 的视频包与图像包的时间，看副本之间的不均。
+3. [`same_rank`](#sig-who) 是「最慢的是同一个 rank」的步数比例，[`c`](#sig-shape) 是计算时间与图像数的皮尔逊相关系数（`corr`，代码从略）。前者高、后者低是慢卡；后者高是负载不均。
 
-有 8 张 H100 的读者，可以按第八章第 3 节在 Megatron-Bridge 上做真实的注入：`dataset.num_workers=0`、关掉配对、删掉 `energon/` 目录，各自导出 `timing_log_option=all` 的逐 rank 计时，把它们和自己记的样本形状一起喂给 `triage`。
+用案例一的账模拟四份日志（4 个 rank × 12 步），四个数是：
 
-## 十、本文小结
+| 注入的故障 | `data_frac` | `spread` | `same_rank` | 相关系数 | 判别 |
+|---|---:|---:|---:|---:|---|
+| 无 | 0 | 0 | 1.0 | 0 | 各 rank 一样忙 |
+| 数据加载跟不上 | 0.244 | 0 | 1.0 | 0 | 所有 rank 同时等数据 |
+| 负载不均 | 0 | 0.46 | 0.42 | 1.0 | 计算时间跟着图像数走 |
+| 慢卡（rank 2 慢 15%） | 0 | 0.13 | 1.0 | 0 | rank 2 总是最慢 |
+
+Table: 三类故障的模拟日志算出的四个数（模拟，不是实测）
+
+前两行的 `same_rank` 也是 1.0，因为各 rank 一样快时总是取到第一个。所以要先看 `spread`，它接近 0 就不用再看是谁最慢。
+
+### 7. 小结
+
+| 症状 | 先看 | 区分信号 | 修法 |
+|---|---|---|---|
+| 利用率周期性掉底 | `batch-generator` / `data_loading` 的 min 与 max | 各 rank 同时等数据、周期是 worker 数 → 数据；否则看各卡计算时间 | 加 worker、算内存、离线预处理 |
+| 各卡步时间差大 | `forward-compute` / `backward-compute` 的 min 与 max，每 rank 的样本形状 | 跟着形状走 → 负载不均；总是同一个 rank → 慢卡 | 配对、按算量分包、分阶段；隔离节点 |
+| 显存突增 | 峰值那一步的最大 patch 数、token 数 | 尖峰随形状 → 形状上限；固定偏高 → 不该有的激活；缓涨 → 碎片 | 上限、配对、重算；关梯度；`expandable_segments` |
+| 恢复后 loss 跳变 | 恢复日志、第一批样本的键、grad norm、lr | 先降后升 → 数据从头读；上跳加 grad norm 尖峰 → 优化器状态 | 恢复数据状态；检查 checkpoint 内容 |
+| 步时间周期性变长 | 尖峰的周期 | 等于验证、保存、GC、EMA 的间隔 | 异步生成、异步保存、错开间隔 |
+
+Table: 五类症状的排查要点
+
+## 七、按现象查：前面各篇在源码里发现的问题
+
+> **前面各篇读源码时发现的问题，在训练中各有什么信号？[^q7]**
+
+### 1. 不报错的问题
+
+这些问题**不报错，loss 照样下降**，只有对着账本才看得出来：显存比账高一个常数、独立的时间步比样本少、打包后每包仍是一个样本。
+
+| 看到的现象 | 原因 | 改法 |
+|---|---|---|
+| 编码那一刻显存比账高（256²、32 个样本约 15 GiB） | torchtitan 的 VAE 没关梯度，编码时建了反向图（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)第三章） | `autoencoder.requires_grad_(False)`；main 分支已这样改，v0.5.0 没有 |
+| 单卡与多卡的显存、loss 对不上 | torchtitan 的编码器精度随 FSDP 分片度变：大于 1 是 bf16，否则 fp32（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)第八章） | 显式设编码器精度 |
+| LoRA 训练 loss 不降，适配器权重不变 | 主干全冻结又开了激活重算，autograd 不建图，反向被跳过（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)第七章） | 让第一层的输入要梯度；Megatron-Bridge 已打补丁，自己写的循环要查 |
+| 各 DP rank 打印的 $$\sigma$$ 完全相同 | Megatron-Bridge 的种子只加 PP rank（[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)第二章） | `rng.data_parallel_random_init=true` |
+| 同一 CP 组里各卡的 $$\sigma$$ 不同 | torchtitan 的种子按 `cp` 也加了偏移，同一张图的几段按不同的 $$\sigma$$ 加噪（读源码得出；[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)第二章） | 从 `distinct_seed_mesh_axes` 里去掉 `"cp"` |
+| 每步独立 $$\sigma$$ 的个数等于 micro-batch 数 | Megatron-Bridge 的流匹配一包只采一个时间步（[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)第四章） | 控制每包的样本数，视频阶段一包一段 |
+| 每包的样本数恒为 1 | Wan 配方的打包容量 1024 比样本短（第四章第 5 节） | 容量设成最长样本 |
+| 梯度实际按 bf16 归约，配方却写着 fp32 | `mixed_precision` 覆盖了 DDP 的 `grad_reduce_in_fp32`，只打 debug 日志 | 打印最终的 `cfg.ddp`；要改就改 `mixed_precision` |
+| `data_loading(%)` 升高 | torchtitan 只有一个后台线程，没有 worker 数可调（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第四章） | 提前缩小图像，或预先算好 latent |
+| 开了 CP，视觉编码器的时间不降 | 每个 CP rank 都编码全部图像（[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)第五章） | `vision_dp_when_cp=True` |
+| 恢复后训练 loss 先降后升 | Energon 状态缺失只打日志，扩散数据模块加载失败只打 warning（第六章第 4 节） | 把这两行日志做成告警 |
+| 第二轮起 latent 与 caption 对不上 | diffusers 的 `--cache_latents` 按位置取，数据加载器却在打乱（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第七章） | 按样本键取缓存 |
+| 蒸馏的学生亮度来回摆、画面越来越像 | fake 网络跟不上学生，或没在更新（[《步数蒸馏的训练》](/few-step-distillation-training-three-networks.html)第六章） | 加大更新间隔，查 fake 的学习率 |
+
+Table: 不报错的问题：现象、原因与改法
+
+### 2. 会报错或挂住的问题
+
+| 看到的现象 | 原因 | 改法 |
+|---|---|---|
+| `num_layers % pp` 断言 | Qwen3-VL-235B 配方 94 层、PP 16，没有把 embedding 与 loss 计入切分（读源码得出；[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)第五章） | 设 `account_for_embedding_in_pipeline_split` 与 `account_for_loss_in_pipeline_split`，或给首末段指定层数 |
+| deepstack 断言 | 流水线第一段的语言模型层少于 3 层 | 第一段至少 3 层 |
+| 恢复时 `RuntimeError`（Energon）或 `ValueError`（torchtitan） | 改了 DP 大小 | 不改 DP；Energon 可以试离线的 `energon checkpoint redist`；或接受从头读 |
+| Energon 打包与 PP、micro-batch 大于 1 冲突 | 打包要求物理 micro-batch 为 1、不支持 PP（[《变长样本》](/variable-length-samples-bucketing-and-packing.html)第五章） | 打包时用 TP、CP |
+| 视觉与语言分组部署时开不了 CP、Energon 打包 | `DistTrainConfig` 不支持（[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)第四章） | 二选一 |
+| 蒸馏启动后卡在 all-gather | 各 rank 的前向次数不同（[《步数蒸馏的训练》](/few-step-distillation-training-three-networks.html)第五章） | 各 rank 补齐到相同次数 |
+
+Table: 会报错或挂住的问题：现象、原因与改法
+
+### 3. 小结
+
+- 不报错的问题靠账本发现：显存的常数偏差、独立时间步的个数、每包的样本数、编码器的精度。
+- 会报错的集中在流水线切分、恢复时的 DP 大小与打包的约束，配置前按上表核一遍。
+
+## 八、上线前要采的信号
+
+> **上线前该采集哪些信号？[^q8]**
+
+### 1. 信号清单
+
+[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)的三层指标（任务层的 loss、grad norm、step 时间，进程层的每 rank 计时与显存，硬件层的 DCGM）照搬。下表只列多模态训练多出来的，以及在这里含义变了的：
+
+| 信号 | 粒度 | 怎么采 | 诊断哪类问题 | 事后补得上吗 |
+|---|---|---|---|---|
+| 1. 每步数据等待时间 | 每 rank 每步 | Megatron-Bridge `batch-generator`；torchtitan `data_loading`，`save_for_all_ranks` 打开才有每 rank 的 | 数据加载跟不上 | 补不上 |
+| 2. 每步前向、反向时间 | 每 rank 每步 | `forward-compute`、`backward-compute`（`timing_log_level=2`） | 负载不均、慢卡 | 补不上 |
+| 3. 每步样本形状：图像数、patch 数与平方和、token 数、各段长度 | 每 rank 每步 | 自己在 step 函数里记（Qwen3-VL 的 step 已算出 patch 统计） | 负载不均、显存突增 | 只能按数据顺序重放，打包与 shuffle 缓冲让它很难对上 |
+| 4. 冻结编码的时间 | 每 rank 每步 | 在线编码时自己计时 | 编码器放法是否该改 | 补不上 |
+| 5. 显存峰值、`num_alloc_retries` | 每 rank 每步 | `log_memory_to_tensorboard`；torchtitan 的 memory 指标 | 显存突增、碎片 | 补不上 |
+| 6. 验证、保存、GC、EMA 各自的耗时 | 每次 | `eval-time`、`save-checkpoint`；其余自己计时 | 周期性变长 | 补不上 |
+| 7. 每步独立的 $$\sigma$$ 个数与各 rank 的 $$\sigma$$ | 每步 | 在采时间步处记录均值与个数 | 各 DP rank 同种子、一包一个时间步 | 可以：种子与配置都在 |
+| 8. 每包的样本数与算量 | 每包 | 打包处记录 | 打包容量不对、包之间算量差 | 补不上 |
+| 9. 恢复事件：数据状态是否加载、第一批样本的键 | 每次恢复 | 恢复日志 | 恢复后 loss 跳变 | 只要日志还在 |
+| 10. 冻结编码器输出的 `requires_grad` 与精度 | 启动时一次 | 第一步后断言 | 不该有的激活、精度不一致 | 可以 |
+| 11. 配置指纹：最终的并行度、精度、种子、打包容量 | 启动时一次 | 打印覆盖之后的完整配置 | 配置被覆盖（如 `grad_reduce_in_fp32`） | 可以，前提是当时打印了 |
+
+Table: 多模态训练上线前要采的信号
+
+**说明**：
+
+1. **第 3 行是这张表里最重要、也是两个框架都没有的一行。**没有它，第 2 行的不均只能看出「有 rank 慢」，分不清是负载不均还是慢卡；有了它，一个相关系数就能定案（第六章第 6 节的函数就是这么判的）。
+2. **第 7、8、10、11 行不是性能指标，是账**：它们在 loss 曲线上看不出来，只能事先按配置算出应有的值，再在启动或运行时核对。
+3. **补得上的只有配置类的几行**；每 rank 每步的计时、形状、显存都是一次性的，故障发生时没采就没有了。
+
+### 2. 告警
+
+- 任一 rank 的数据等待超过步时间的 5%，或各 rank 同时超过；
+- `forward-compute` 的 max / min 超过 1.2，并且与样本形状不相关（慢卡）；相关时记为负载不均，不叫人；
+- 任一卡显存峰值超过 90%，或 `num_alloc_retries` 大于 0；
+- 恢复日志里出现「starts from the beginning」或数据状态加载失败的 warning；
+- 恢复后头 10 步的 grad norm 超过中断前均值的 3 倍；
+- 每步独立 $$\sigma$$ 的个数小于样本数（扩散模型、不打包时）；
+- 周期性尖峰超过配置的验证与保存时间的 1.5 倍。
+
+### 3. 故障注入
+
+上线前在一个小规模的任务上做三次，每次都要在面板上十分钟内定位：
+
+1. **数据**：把 `num_workers` 改成 0，看数据等待是否在所有 rank 上同时出现；
+2. **负载不均**：关掉案例一的配对，看 `forward-compute` 的 min / max 与清单第 3 行的图像数是否同步；
+3. **恢复**：中途停掉任务、删掉 `energon/` 目录再恢复，看告警是否响、第一批样本的键是否断开。
+
+前两次注入可以导出 `timing_log_option=all` 的逐 rank 计时，和自己记的样本形状一起喂给第六章第 6 节的 `triage`，看它判得对不对。
+
+### 4. 小结
+
+- LLM 的三层指标照搬；多模态多出按 rank 的数据等待、前向反向、**样本形状**，以及几项要对账的数：独立 $$\sigma$$ 的个数、每包样本数、冻结输出的梯度标志、最终配置。
+
+## 九、本文小结
 
 1. **配置推导七步**：模型与分辨率 → 单样本账 → 编码器放法 → 数据加载进程数 → 分桶与打包 → 并行方式 → 验证、EMA 与随机种子。并行方式排在第六步，因为**显存要按最重的 micro-batch 算**，而它由前五步决定。
 2. **Qwen3-VL-8B 在 8 张 H100 上 SFT**：像素上限 1024²（默认下一张手机照片 11,844 个 token）；全量训练没有冻结模块；worker 2 个够；各 rank 自己抽样时步时间多 30%、最重的 micro-batch 78 GiB 放不下，**一图一文配对**同时解决；TP 2 × DP 4、mbs 2，每卡约 59 GiB，一步约 1.46 s。
-3. **Wan2.1-14B 在 32 张 H100 上预训练**：编码离线（在线时一个副本编码 8 遍，浪费 23%）；worker 从 16 降到 2，主机内存省 400 GiB；**打包容量从 1024 改成 75,600** 并按形状分阶段（视频包是图像包的 3.2 倍）；优化器状态分薄后改成 11 层重算，快 18%；打开 `data_parallel_random_init`。
+3. **Wan2.1-14B 在 32 张 H100 上预训练**：编码离线（在线时一个副本编码 8 遍，浪费 23%）；worker 从 16 降到 2，主机内存省 400 GiB；**打包容量从 1024 改成 75,600** 并按形状分阶段（视频包是图像包的 3.2 倍）；优化器状态分薄后改成只重算 13 层，快 17%；打开 `data_parallel_random_init`。
 4. **一步 = 等数据 + 前向反向 + 等最慢的 rank + 梯度同步 + 优化器**；不均看 `forward-compute` / `backward-compute` 的 min 与 max，`forward-backward` 被屏障拉平、看不出来。
 5. **区分信号**：各 rank 同时等数据 → 数据；最慢的 rank 每步不同、跟着图像数走 → 负载不均；总是同一个 rank、与形状无关 → 慢卡。GPU 利用率掉底先指向主机侧，因为等通信时 NCCL kernel 照样占着 GPU。
 6. **源码里的问题多数不报错**：VAE 建反向图、各 DP rank 同一个时间步、一包一个时间步、打包容量比样本短、精度配置被覆盖；只有对着账本才看得出。
 7. **上线前要采**：每 rank 每步的数据等待、前向反向、**样本形状**、显存峰值，周期性活的耗时，以及独立 $$\sigma$$ 的个数、每包样本数、冻结输出的梯度标志与最终配置。
 
-## 十一、自测
+**配套代码**：在 [ai-learning-labs](https://github.com/arganzheng/ai-learning-labs) 的 `multimodal-training-infra/` 里，都只用 Python 标准库。`config_ledger.py` 重算两个案例的显存与步时间；`triage_sim.py` 是第六章的模拟日志与判别函数。可以试这几处改动：
+
+- `config_ledger.py`：把案例一换成 16 张卡（DP 8），看哪些方案放得下了；把案例二的重算层数改成实测峰值允许的数；
+- `triage_sim.py`：同时注入负载不均与慢卡，看规则在哪种组合下误判；把 `T_IMG` 换成第四章视频包与图像包的时间，看副本之间的不均。
+
+## 十、自测
 
 1. 案例一里，如果不定像素上限，一张 4032 × 3024 的照片是多少个 token？视觉编码器的前向是 1024² 图的几倍？把 `longest_edge` 设成 1,048,576 之后呢？
 
@@ -823,13 +813,15 @@ if __name__ == "__main__":
 7. 案例二从 8 卡（DP 1）扩到 32 卡（DP 4）、不改随机种子设置，GBS 32 的一步里有几组独立的 $$(\sigma, \epsilon)$$？为什么？
 
    <details markdown="1"><summary>答案</summary>
-   8 组。配方只设 `seed=1234`，`data_parallel_random_init` 默认关，各 DP rank 的默认 CUDA 生成器种子相同；每个副本一步依次算 8 个 micro-batch、每个抽一次，4 个副本抽到的是同样的 8 个 $$\sigma$$，720p 81 帧的视频形状相同，噪声也逐元素相同。打开 `rng.data_parallel_random_init` 后是 32 组。详见[第四章](#四案例二wan21-14b-在-32-张-h100-上预训练)、[第七章](#七前面各篇在源码里发现的问题)。
+   8 组。配方只设 `seed=1234`，`data_parallel_random_init` 默认关，各 DP rank 的默认 CUDA 生成器种子相同；每个副本一步依次算 8 个 micro-batch、每个抽一次，4 个副本抽到的是同样的 8 个 $$\sigma$$，720p 81 帧的视频形状相同，噪声也逐元素相同。打开 `rng.data_parallel_random_init` 后是 32 组。详见[第四章](#四案例二wan21-14b-在-32-张-h100-上预训练)、[第七章](#七按现象查前面各篇在源码里发现的问题)。
    </details>
 
-[^q0]: 先分清是哪个利用率：`nvidia-smi` / DCGM 的 GPU 利用率是「有 kernel 在跑」的时间比例，等数据时没有 kernel，它真的掉，而且各 rank 同时掉；等最慢的 rank 时 NCCL kernel 在自旋，它仍是 100%，掉的是 Tensor Core 活跃度与 MFU。所以 GPU 利用率来回跳先指向主机侧（数据、CPU、GC）。再看两个按 rank 的信号定案：一是每步的数据等待（Megatron-Bridge 的 `batch-generator`、torchtitan 的 `data_loading`），所有 rank 同时变大、周期等于 worker 数，就是数据加载跟不上，按 $$W \ge B \cdot t_\text{cpu} / t_\text{step}$$ 加 worker 并算内存；二是各 rank 每步的计算时间（`forward-compute`、`backward-compute` 的 min 与 max，不是被屏障拉平的 `forward-backward`）与这一步分到的样本形状，最慢的 rank 每步不同、计算时间跟着图像数走，就是负载不均（案例一随机分配时步时间多 30%），修法是一图一文配对或按算量分包；总是同一个 rank、与形状无关，是慢卡。详见[第五章](#五一步训练的时间记在哪些计时器上)、[第六章](#六常见问题的信号与排查路径)。
-
-[^q1]: LLM 训练的三层指标照搬，再加：每 rank 每步的数据等待、前向与反向时间、样本形状（图像数、patch 数与平方和、token 数、包里各段长度）、冻结编码的耗时（在线编码时）、显存峰值与 `num_alloc_retries`；验证、checkpoint、GC、EMA 各自的耗时；以及几项要对账的数：每步独立 $$\sigma$$ 的个数与各 rank 的 $$\sigma$$、每包的样本数与算量、恢复时数据状态是否加载与第一批样本的键、冻结编码器输出的 `requires_grad` 与精度、覆盖之后的最终配置。其中样本形状一列两个框架都没有，却是区分负载不均与慢卡的关键；每 rank 每步的计时、形状、显存事后都补不上。详见[第八章](#八上线前要采的信号)。
-
-[^q2]: 七步：① 模型与分辨率（定像素、帧数、图像数上限）→ ② 单样本账（FLOPs、训练状态、激活、时间）→ ③ 编码器放法（每卡一份、分片、offload、预先算好）→ ④ 数据加载进程数（$$W \ge B \cdot t_\text{cpu} / t_\text{step}$$，再算主机内存）→ ⑤ 分桶与打包（容量、桶、按算量均衡）→ ⑥ 并行方式（按最重的 micro-batch 算显存）→ ⑦ 验证、EMA 与随机种子。Qwen3-VL-8B 在 8 张 H100 上全量 SFT：像素上限 1024²；没有冻结模块；worker 2 个；一图一文配对；TP 2 × DP 4、mbs 2，每卡约 59 GiB，一步约 1.46 s；每 500 步验证 loss 约 0.7%、checkpoint 114 GiB。Wan2.1-14B 在 32 张 H100 上预训练：编码离线；worker 从 16 降到 2；打包容量 75,600、按形状分阶段；TP 2 × CP 4 × DP 4，11 层重算，每卡约 72 GiB，一步约 54 s；打开 `data_parallel_random_init`；生成放到异步代理评测，约 0.8 张卡。详见[第二章](#二配置推导的七步)、[第三章](#三案例一qwen3-vl-8b-在-8-张-h100-上-sft)、[第四章](#四案例二wan21-14b-在-32-张-h100-上预训练)。
-
-[^q3]: 多数不报错，只能对着账本发现：torchtitan v0.5.0 的 VAE 没关梯度、编码不在 `no_grad` 里，编码那一刻多约 15 GiB（256²、32 个样本），进 DiT 前释放，冻结编码器的输出 `requires_grad` 为真；torchtitan 打开 CP 后同一样本的几段抽到不同的 $$\sigma$$；Megatron-Bridge 各 DP rank 种子相同，各 rank 打印的 $$\sigma$$ 完全相同；扩散训练一包只采一个时间步，每步独立 $$\sigma$$ 的个数等于 micro-batch 数；Wan 配方 `seq_length=1024`，每包恒为一个样本；Wan 配方的 `mixed_precision` 把 DDP 的 fp32 梯度归约覆盖成 bf16，只打 debug 日志；torchtitan 编码器精度随 FSDP 分片度是否大于 1 变，数据处理只有一个后台线程，解码重时 `data_loading(%)` 升高；CP 下不开 `vision_dp_when_cp` 时视觉编码器的时间不随 CP 降；Energon 数据状态缺失或加载失败时只打日志、从头读。会报错的集中在流水线切分（94 层 / PP 16、deepstack 要求第一段至少 3 层）、恢复时改了 DP 大小与打包的约束。详见[第七章](#七前面各篇在源码里发现的问题)。
+[^q0]: 七步：① 模型与分辨率（定像素、帧数、图像数上限）→ ② 单样本账（FLOPs、训练状态、激活、时间）→ ③ 编码器放法（每卡一份、分片、offload、预先算好）→ ④ 数据加载进程数（$$W \ge B \cdot t_\text{cpu} / t_\text{step}$$，再算主机内存）→ ⑤ 分桶与打包（容量、桶、按算量均衡）→ ⑥ 并行方式（按最重的 micro-batch 算显存）→ ⑦ 验证、EMA 与随机种子。Qwen3-VL-8B 在 8 张 H100 上全量 SFT：像素上限 1024²；没有冻结模块；worker 2 个；一图一文配对；TP 2 × DP 4、mbs 2，每卡约 59 GiB，一步约 1.46 s；每 500 步验证 loss 约 0.7%、checkpoint 114 GiB。Wan2.1-14B 在 32 张 H100 上预训练：编码离线；worker 从 16 降到 2；打包容量 75,600、按形状分阶段；TP 2 × CP 4 × DP 4，只重算 13 层，每卡约 69 GiB，一步约 55 s；打开 `data_parallel_random_init`；生成放到异步代理评测，约 0.8 张卡。详见[第二章](#二配置推导的七步)、[第三章](#三案例一qwen3-vl-8b-在-8-张-h100-上-sft)、[第四章](#四案例二wan21-14b-在-32-张-h100-上预训练)。
+[^q1]: 先分清是哪个利用率：`nvidia-smi` / DCGM 的 GPU 利用率是「有 kernel 在跑」的时间比例，等数据时没有 kernel，它真的掉，而且各 rank 同时掉；等最慢的 rank 时 NCCL kernel 在自旋，它仍是 100%，掉的是 Tensor Core 活跃度与 MFU。所以 GPU 利用率来回跳先指向主机侧（数据、CPU、GC）。再看两个按 rank 的信号定案：一是每步的数据等待（Megatron-Bridge 的 `batch-generator`、torchtitan 的 `data_loading`），所有 rank 同时变大、周期等于 worker 数，就是数据加载跟不上，按 $$W \ge B \cdot t_\text{cpu} / t_\text{step}$$ 加 worker 并算内存；二是各 rank 每步的计算时间（`forward-compute`、`backward-compute` 的 min 与 max，不是被屏障拉平的 `forward-backward`）与这一步分到的样本形状，最慢的 rank 每步不同、计算时间跟着图像数走，就是负载不均（案例一随机分配时步时间多 30%），修法是一图一文配对或按算量分包；总是同一个 rank、与形状无关，是慢卡。详见[第五章](#五一步训练的时间记在哪些计时器上)、[第六章](#六常见问题的信号与排查路径)。
+[^q2]: 并行方式要拿「最重的 micro-batch」算显存，而它由前五步决定：像素上限定一个样本多大，编码器放法定卡上还剩多少，打包与配对定几个重样本会撞在一起。先定并行再调数据，显存账会随数据的改动一起变。详见[第二章](#二配置推导的七步)。
+[^q3]: 三项。给图像定像素上限 1024²，否则一张手机照片就是 11,844 个 token；数据换成一图一文配对的顺序，否则步时间多 30%，两个图文样本撞进同一个 micro-batch 时每卡要 78 GiB；GBS 32 分到 DP 4，优化器状态分成 4 份，训练状态从 73.5 降到 36.7 GiB。TP 2、micro-batch 2、worker 2 个都不用改。详见[第三章](#三案例一qwen3-vl-8b-在-8-张-h100-上-sft)。
+[^q4]: 四项。`num_workers` 16 降到 2，主机内存省 400 GiB；`seq_length` 1024 改成 75,600，否则打包不起作用；全部重算换成只重算 13 层，因为优化器状态分薄后每卡空着 35 GiB，快 17%；打开 `data_parallel_random_init`，否则 4 个副本抽到同样的时间步。前两项在 8 卡上就该改，后两项是扩卡带来的。详见[第四章](#四案例二wan21-14b-在-32-张-h100-上预训练)。
+[^q5]: `forward-compute`、`backward-compute` 的 min 与 max 看得出；`forward-backward` 看不出，因为快的 rank 在屏障上等最慢的，等的时间也算在里面，各 rank 几乎一样。torchtitan 没有单独的前向反向计时，默认只有一个 rank 写指标，要自己按 rank 记。详见[第五章](#五一步训练的时间记在哪些计时器上)。
+[^q6]: 利用率周期性掉底看各 rank 是否同时等数据；各卡步时间差大看最慢的是不是总是同一个 rank、和图像数相不相关；显存突增看峰值是不是落在样本最重的那一步；恢复后 loss 跳变看方向，先降后升是数据从头读，上跳加 grad norm 尖峰是优化器状态没恢复；步时间周期性变长看周期等于哪个间隔。详见[第六章](#六常见问题的信号与排查路径)。
+[^q7]: 多数不报错，只能对着账本发现：torchtitan v0.5.0 的 VAE 没关梯度、编码不在 `no_grad` 里，编码那一刻多约 15 GiB（256²、32 个样本），进 DiT 前释放，冻结编码器的输出 `requires_grad` 为真；torchtitan 打开 CP 后同一样本的几段抽到不同的 $$\sigma$$；Megatron-Bridge 各 DP rank 种子相同，各 rank 打印的 $$\sigma$$ 完全相同；扩散训练一包只采一个时间步，每步独立 $$\sigma$$ 的个数等于 micro-batch 数；Wan 配方 `seq_length=1024`，每包恒为一个样本；Wan 配方的 `mixed_precision` 把 DDP 的 fp32 梯度归约覆盖成 bf16，只打 debug 日志；torchtitan 编码器精度随 FSDP 分片度是否大于 1 变，数据处理只有一个后台线程，解码重时 `data_loading(%)` 升高；CP 下不开 `vision_dp_when_cp` 时视觉编码器的时间不随 CP 降；Energon 数据状态缺失或加载失败时只打日志、从头读。会报错的集中在流水线切分（94 层 / PP 16、deepstack 要求第一段至少 3 层）、恢复时改了 DP 大小与打包的约束。详见[第七章](#七按现象查前面各篇在源码里发现的问题)。
+[^q8]: LLM 训练的三层指标照搬，再加：每 rank 每步的数据等待、前向与反向时间、样本形状（图像数、patch 数与平方和、token 数、包里各段长度）、冻结编码的耗时（在线编码时）、显存峰值与 `num_alloc_retries`；验证、checkpoint、GC、EMA 各自的耗时；以及几项要对账的数：每步独立 $$\sigma$$ 的个数与各 rank 的 $$\sigma$$、每包的样本数与算量、恢复时数据状态是否加载与第一批样本的键、冻结编码器输出的 `requires_grad` 与精度、覆盖之后的最终配置。其中样本形状一列两个框架都没有，却是区分负载不均与慢卡的关键；每 rank 每步的计时、形状、显存事后都补不上。详见[第八章](#八上线前要采的信号)。

@@ -177,7 +177,7 @@ loss.backward()
 
 **说明**：
 
-1. [编码](#tt-encode)每步都做，和前向用同一组卡；它不在 `no_grad` 里，靠编码器自己的 `requires_grad_(False)` 不建图，VAE 漏关了这一项，编码时会建图。这份图只活到 `preprocess_inputs` 返回，不会和 DiT 的激活叠在一起；它占多少见[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html#五冻结在源码里改了什么)第五章；
+1. [编码](#tt-encode)每步都做，和前向用同一组卡；它不在 `no_grad` 里，靠编码器自己的 `requires_grad_(False)` 不建图，VAE 漏关了这一项，编码时会建图。这份图只活到 `preprocess_inputs` 返回，不会和 DiT 的激活叠在一起；它占多少见[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html#三冻结在源码里改了什么)第五章；
 2. [加噪](#tt-noise)在 `no_grad` 里，$$\sigma$$ 均匀采样；
 3. [CP 打开时](#tt-cp)把 latent、位置编码、T5 序列与目标按序列切到 CP 组的各卡上，每卡取连续的一段。$$\sigma$$ 与噪声在切分之前由各卡自己抽，而各 CP rank 的种子不同，同一个样本的几段会按不同的 $$\sigma$$ 加噪，开 CP 之前要改掉这一处，见[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html#3-随机数在各并行维度上的安排)；
 4. [返回值](#tt-ret)的顺序是模型输入、标签、模型的其余参数、loss 的其余参数，任何模型实现这个方法就能接进引擎；
@@ -332,7 +332,7 @@ flowchart TB
 **说明**：
 
 - 蓝色是所有模型共用的 Megatron-Core 与 Bridge 的代码，橙色是 FLUX 专用的 step 函数；LLM 训练走的是同一条路，只是 step 函数换成 `gpt_step`；
-- **冻结在包 DDP 之前生效**：Qwen3-VL 的 provider 在 `provide()` 里建好模型后调 `model.freeze(...)`，PEFT 走 `pre_wrap_hook`，都在 `_ddp_wrap` 之前，冻结的参数因此不进梯度 buffer（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html#五冻结在源码里改了什么)第五章）；
+- **冻结在包 DDP 之前生效**：Qwen3-VL 的 provider 在 `provide()` 里建好模型后调 `model.freeze(...)`，PEFT 走 `pre_wrap_hook`，都在 `_ddp_wrap` 之前，冻结的参数因此不进梯度 buffer（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html#三冻结在源码里改了什么)第五章）；
 - **反向与 micro batch 循环归 Megatron-Core**：step 函数只做前向，返回输出和一个 `loss_func`，什么时候调 `loss_func`、什么时候 backward、PP 时怎样在各段之间传激活，都由 `forward_backward_func` 决定。
 
 ### 3. 一步：forward_backward_func 调 step 函数
