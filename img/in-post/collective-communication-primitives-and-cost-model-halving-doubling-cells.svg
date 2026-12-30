@@ -1,0 +1,182 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 226" width="760" height="226" role="img" aria-labelledby="t d">
+<title id="t">recursive halving-doubling 每一步之后各 rank 手上的块</title>
+<desc id="d">4 个 rank 各 4 块，初值 4r+k+1。第 1 步与隔 2 的 rank 交换一半并相加，第 2 步与隔 1 的 rank 交换四分之一并相加，每个 rank 得到一块完整结果 28、32、36、40；第 3、4 步反过来把完整块收齐。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="226" fill="#fff" />
+<text class="sub" x="72" y="22" text-anchor="middle">开始</text>
+<text class="note" x="72" y="40" text-anchor="middle">每 rank 4 块</text>
+<text class="tick" x="24.0" y="58" text-anchor="middle">[0]</text>
+<text class="tick" x="56.0" y="58" text-anchor="middle">[1]</text>
+<text class="tick" x="88.0" y="58" text-anchor="middle">[2]</text>
+<text class="tick" x="120.0" y="58" text-anchor="middle">[3]</text>
+<rect x="8" y="64" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="24.0" y="80.96" text-anchor="middle">1</text>
+<rect x="40" y="64" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="56.0" y="80.96" text-anchor="middle">2</text>
+<rect x="72" y="64" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="88.0" y="80.96" text-anchor="middle">3</text>
+<rect x="104" y="64" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="120.0" y="80.96" text-anchor="middle">4</text>
+<text class="tick" x="140" y="81"></text>
+<rect x="8" y="106" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="24.0" y="122.96" text-anchor="middle">5</text>
+<rect x="40" y="106" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="56.0" y="122.96" text-anchor="middle">6</text>
+<rect x="72" y="106" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="88.0" y="122.96" text-anchor="middle">7</text>
+<rect x="104" y="106" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="120.0" y="122.96" text-anchor="middle">8</text>
+<text class="tick" x="140" y="123"></text>
+<rect x="8" y="148" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="24.0" y="164.96" text-anchor="middle">9</text>
+<rect x="40" y="148" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="56.0" y="164.96" text-anchor="middle">10</text>
+<rect x="72" y="148" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="88.0" y="164.96" text-anchor="middle">11</text>
+<rect x="104" y="148" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="120.0" y="164.96" text-anchor="middle">12</text>
+<text class="tick" x="140" y="165"></text>
+<rect x="8" y="190" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="24.0" y="206.96" text-anchor="middle">13</text>
+<rect x="40" y="190" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="56.0" y="206.96" text-anchor="middle">14</text>
+<rect x="72" y="190" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="88.0" y="206.96" text-anchor="middle">15</text>
+<rect x="104" y="190" width="32" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="120.0" y="206.96" text-anchor="middle">16</text>
+<text class="tick" x="140" y="207"></text>
+<text class="sub" x="224" y="22" text-anchor="middle">第 1 步</text>
+<text class="note" x="224" y="40" text-anchor="middle">隔 2 交换 2 块</text>
+<text class="tick" x="176.0" y="58" text-anchor="middle">[0]</text>
+<text class="tick" x="208.0" y="58" text-anchor="middle">[1]</text>
+<text class="tick" x="240.0" y="58" text-anchor="middle">[2]</text>
+<text class="tick" x="272.0" y="58" text-anchor="middle">[3]</text>
+<rect x="160" y="64" width="32" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="176.0" y="80.96" text-anchor="middle">10</text>
+<rect x="192" y="64" width="32" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="208.0" y="80.96" text-anchor="middle">12</text>
+<rect x="224" y="64" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="256" y="64" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="160" y="106" width="32" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="176.0" y="122.96" text-anchor="middle">18</text>
+<rect x="192" y="106" width="32" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="208.0" y="122.96" text-anchor="middle">20</text>
+<rect x="224" y="106" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="256" y="106" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="160" y="148" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="192" y="148" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="224" y="148" width="32" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="240.0" y="164.96" text-anchor="middle">14</text>
+<rect x="256" y="148" width="32" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="272.0" y="164.96" text-anchor="middle">16</text>
+<rect x="160" y="190" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="192" y="190" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="224" y="190" width="32" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="240.0" y="206.96" text-anchor="middle">22</text>
+<rect x="256" y="190" width="32" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="272.0" y="206.96" text-anchor="middle">24</text>
+<text class="sub" x="376" y="22" text-anchor="middle">第 2 步</text>
+<text class="note" x="376" y="40" text-anchor="middle">隔 1 交换 1 块</text>
+<text class="tick" x="328.0" y="58" text-anchor="middle">[0]</text>
+<text class="tick" x="360.0" y="58" text-anchor="middle">[1]</text>
+<text class="tick" x="392.0" y="58" text-anchor="middle">[2]</text>
+<text class="tick" x="424.0" y="58" text-anchor="middle">[3]</text>
+<rect x="312" y="64" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="328.0" y="80.96" text-anchor="middle">28</text>
+<rect x="344" y="64" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="376" y="64" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="408" y="64" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="312" y="106" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="344" y="106" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="360.0" y="122.96" text-anchor="middle">32</text>
+<rect x="376" y="106" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="408" y="106" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="312" y="148" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="344" y="148" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="376" y="148" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="392.0" y="164.96" text-anchor="middle">36</text>
+<rect x="408" y="148" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="312" y="190" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="344" y="190" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="376" y="190" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="408" y="190" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="424.0" y="206.96" text-anchor="middle">40</text>
+<text class="sub" x="528" y="22" text-anchor="middle">第 3 步</text>
+<text class="note" x="528" y="40" text-anchor="middle">隔 1 交换 1 块</text>
+<text class="tick" x="480.0" y="58" text-anchor="middle">[0]</text>
+<text class="tick" x="512.0" y="58" text-anchor="middle">[1]</text>
+<text class="tick" x="544.0" y="58" text-anchor="middle">[2]</text>
+<text class="tick" x="576.0" y="58" text-anchor="middle">[3]</text>
+<rect x="464" y="64" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="480.0" y="80.96" text-anchor="middle">28</text>
+<rect x="496" y="64" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="512.0" y="80.96" text-anchor="middle">32</text>
+<rect x="528" y="64" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="560" y="64" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="464" y="106" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="480.0" y="122.96" text-anchor="middle">28</text>
+<rect x="496" y="106" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="512.0" y="122.96" text-anchor="middle">32</text>
+<rect x="528" y="106" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="560" y="106" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="464" y="148" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="496" y="148" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="528" y="148" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="544.0" y="164.96" text-anchor="middle">36</text>
+<rect x="560" y="148" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="576.0" y="164.96" text-anchor="middle">40</text>
+<rect x="464" y="190" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="496" y="190" width="32" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="528" y="190" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="544.0" y="206.96" text-anchor="middle">36</text>
+<rect x="560" y="190" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="576.0" y="206.96" text-anchor="middle">40</text>
+<text class="sub" x="680" y="22" text-anchor="middle">第 4 步</text>
+<text class="note" x="680" y="40" text-anchor="middle">隔 2 交换 2 块</text>
+<text class="tick" x="632.0" y="58" text-anchor="middle">[0]</text>
+<text class="tick" x="664.0" y="58" text-anchor="middle">[1]</text>
+<text class="tick" x="696.0" y="58" text-anchor="middle">[2]</text>
+<text class="tick" x="728.0" y="58" text-anchor="middle">[3]</text>
+<rect x="616" y="64" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="632.0" y="80.96" text-anchor="middle">28</text>
+<rect x="648" y="64" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="664.0" y="80.96" text-anchor="middle">32</text>
+<rect x="680" y="64" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="696.0" y="80.96" text-anchor="middle">36</text>
+<rect x="712" y="64" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="728.0" y="80.96" text-anchor="middle">40</text>
+<rect x="616" y="106" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="632.0" y="122.96" text-anchor="middle">28</text>
+<rect x="648" y="106" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="664.0" y="122.96" text-anchor="middle">32</text>
+<rect x="680" y="106" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="696.0" y="122.96" text-anchor="middle">36</text>
+<rect x="712" y="106" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="728.0" y="122.96" text-anchor="middle">40</text>
+<rect x="616" y="148" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="632.0" y="164.96" text-anchor="middle">28</text>
+<rect x="648" y="148" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="664.0" y="164.96" text-anchor="middle">32</text>
+<rect x="680" y="148" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="696.0" y="164.96" text-anchor="middle">36</text>
+<rect x="712" y="148" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="728.0" y="164.96" text-anchor="middle">40</text>
+<rect x="616" y="190" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="632.0" y="206.96" text-anchor="middle">28</text>
+<rect x="648" y="190" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="664.0" y="206.96" text-anchor="middle">32</text>
+<rect x="680" y="190" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="696.0" y="206.96" text-anchor="middle">36</text>
+<rect x="712" y="190" width="32" height="26" fill="#c8e6c9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="728.0" y="206.96" text-anchor="middle">40</text>
+<text class="tick" x="148" y="81" text-anchor="middle">r0</text>
+<text class="tick" x="148" y="123" text-anchor="middle">r1</text>
+<text class="tick" x="148" y="165" text-anchor="middle">r2</text>
+<text class="tick" x="148" y="207" text-anchor="middle">r3</text>
+</svg>

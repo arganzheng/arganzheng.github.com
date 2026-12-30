@@ -1,0 +1,21 @@
+# 改前 / 改后 for /versions/inference-communication-custom-all-reduce-and-kv-transfer/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "KV 传输的全部内容（第六、七章与第八章的一半）"
+    status: 挪走
+    to: "[下篇](/inference-communication-kv-cache-transfer-across-machines.html)"
+    why: "两类通信要求相反，各成一篇。"
+  - item: "总览里的两本账图"
+    status: 挪走
+    to: "上篇小结「回到开头的问题」"
+    why: "读完各章再对比更清楚。"
+  - item: "两条路径共用的检查项"
+    status: 合并
+    to: "上篇「容器里最常见的两个坑」与下篇排障"
+    why: "各放到会遇到它的地方。"
+  - item: "ROCm 分支的原子操作写法"
+    status: 删了
+    why: "本系列只讲 NVIDIA 平台。"
+  - item: "决策要点里的重复条目"
+    status: 合并
+    to: "两篇小结的「用的时候怎样决定」"
+    why: "和正文重复。"

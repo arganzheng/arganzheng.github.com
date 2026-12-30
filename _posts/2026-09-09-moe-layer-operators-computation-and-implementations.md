@@ -700,7 +700,7 @@ prepare 和 finalize 为什么要单独成段？单卡时它们几乎不做事�
 
 表：专家并行的两种通信办法
 
-所以 prepare 和 finalize 必须是同一个类：怎样发出去，就得怎样收回来。各种通信库自己的做法见[《MoE 的通信——all-to-all、DeepEP 与 GPU 发起的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#七框架里的封装megatron-的-token-dispatcher-与-vllm-的-all2all-后端)。
+所以 prepare 和 finalize 必须是同一个类：怎样发出去，就得怎样收回来。各种通信库自己的做法见[《MoE 的通信——all-to-all、DeepEP 与 GPU 发起的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#七框架里怎样接megatron-与-vllm)。
 
 ### 2. 激活格式：收到的数据怎么摆
 
@@ -721,7 +721,7 @@ prepare 的输出要直接喂给专家段，两边对数据的摆法必须一致
 **说明**：
 
 - `BatchedExperts` 里 token 已经按专家分好了，专家段不用再排序，每个专家对自己那一格的前几行做矩阵乘。每个专家的 token 数由 `ExpertTokensMetadata.expert_num_tokens` 带过来；
-- 这个格式是跨卡通信带来的：DeepEP 的 low-latency 模式（[《MoE 的通信——all-to-all、DeepEP 与 GPU 发起的通信》的「DeepEP 的 low-latency kernel 与 GPU 发起的通信」一章](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#五deepep-的-low-latency-kernel-与-gpu-发起的通信)）按专家收数据，收到的缓冲区就是每个专家一格；
+- 这个格式是跨卡通信带来的：DeepEP 的 low-latency 模式（[《MoE 的通信——all-to-all、DeepEP 与 GPU 发起的通信》的「DeepEP 的 low-latency kernel 与 GPU 发起的通信」一章](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#五逐份直写deepep-的-low-latency-kernel)）按专家收数据，收到的缓冲区就是每个专家一格；
 - `PaddedStandard` 来自 DeepEP v2：接收方不做一次设备同步就不知道实际收到了多少行，于是按最坏情况分配，多出来的行是无效的；
 - 专家段声明的格式要「包含」prepare 输出的格式。`is_superset` 的规则只有一条非平凡的：声明 `PaddedStandard` 的专家实现也能吃 `Standard`（没有无效行是有无效行的特例），反过来不行；`BatchedExperts` 只和自己兼容。
 

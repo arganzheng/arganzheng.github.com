@@ -1,0 +1,42 @@
+# 改前 / 改后 for /versions/nccl-architecture-topology-channels-algorithms-and-protocols/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "初始化期、执行期的阶段与源码两张表"
+    status: 合并
+    to: "两篇的「源码位置」"
+    why: "阶段由总图说明，文件和函数进源码位置表。"
+  - item: "「两本账在 NCCL 里对应什么」「channel 数的取舍」"
+    status: 合并
+    to: "[《NCCL 架构（上）》](/nccl-architecture-initialization-topology-channels-and-tuning-table.html)的「一个公式：延迟加传输时间」和「channel 多了有什么代价」"
+    why: "与后面的公式重复，合到讲公式和讲代价的地方。"
+  - item: "十步检查清单、排障检查项表"
+    status: 挪走
+    to: "[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)的「先找这八行」"
+    why: "查问题的人看那一篇；那边已有的行不重复写。"
+  - item: "日志格式：级别、子系统、按进程分文件、配置文件"
+    status: 挪走
+    to: "[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)的「日志：NCCL 选了什么」和「参数怎么被读取」两处"
+    why: "那一篇本来就有完整说明。"
+  - item: "路径类型的编号、同号的链路类型"
+    status: 删了
+    why: "编号只在读源码时用；次序由词表的排列说明，编号也在[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)里列过。"
+  - item: "五种 ncclTopoGraph 的 pattern 编号与 channel 数范围"
+    status: 删了
+    why: "日志里会遇到的 `Pattern 4` 在读日志一章说明，其余编号对理解搜索没有帮助。"
+  - item: "ncclGetBtree 在 8 个节点上的逐行计算表"
+    status: 合并
+    to: "[《NCCL 架构（上）》](/nccl-architecture-initialization-topology-channels-and-tuning-table.html)「double binary tree」一节的提示块"
+    why: "保留算法和 rank 6 的例子，其余 7 行的结果就是同一节的图。"
+  - item: "ncclTopoGetAlgoTime 的源码"
+    status: 合并
+    to: "[《NCCL 架构（下）》](/nccl-architecture-execution-how-one-all-reduce-runs.html)的「代入消息大小，取最快的」"
+    why: "代码只有一个公式加三处修正，已逐条写成文字。"
+  - item: "ncclTransports 数组、tuner 接口的函数声明"
+    status: 合并
+    to: "[《NCCL 架构（上）》](/nccl-architecture-initialization-topology-channels-and-tuning-table.html)的「三种 transport」、[《NCCL 架构（下）》](/nccl-architecture-execution-how-one-all-reduce-runs.html)的「怎样干预选择」"
+    why: "顺序和各函数的作用已写成文字。"
+  - item: "nccl_log_reader.py 里的 α-β 理论时间、JSON 输出"
+    status: 删了
+    why: "脚本改为只核对「选的是不是表里最快的」，可以单独运行；α-β 理论时间用[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)的脚本算。"
+  - item: "两机日志里的 `maxBw 240.0`、GPU Direct RDMA Enabled 一行"
+    status: 删了
+    why: "前者是错的，多机时应为 24.0；后者在 2.32.3 里默认不再打印，改看连接行的 `/GDRDMA`。"

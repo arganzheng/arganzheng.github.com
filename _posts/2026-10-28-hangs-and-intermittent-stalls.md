@@ -69,7 +69,7 @@ Table: 本文的章节安排
 
 ### 2. 本篇接在哪里
 
-- Flight Recorder 记录什么、怎样分析，见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#四停住找到缺席的那个-rank)；六类 hang 和决策树，见[《NCCL 测试、调优与排查 hang》](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)。本篇第三、四章讲它们的输入怎样收齐，以及结论怎样用别的记录检验。
+- Flight Recorder 记录什么、怎样分析，见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#四停住找到缺席的那个-rank)；六类 hang 和决策树，见[《通信调优与排障（下）》](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html#三为什么会一直等有哪几类)。本篇第三、四章讲它们的输入怎样收齐，以及结论怎样用别的记录检验。
 - 重启和恢复，见[《容错与弹性（上）》](/fault-tolerance-fast-recovery.html#四重启torchrun-重新拉起全部进程)。
 - 抢占和大段 prompt 造成的 ITL 尖峰，见[《线上调优》](/tuning-from-symptoms-to-parameters.html#三从症状定位到限制)；本篇第六章只讲引擎以外的来源。
 
@@ -379,7 +379,7 @@ rank 7: 停在 tp1 的第 812 次，还没到的是 [6]
 torchfrtrace /shared/diag/$JOB_ID/fr -p rank_ --allow-incomplete-ranks
 ```
 
-它的输出怎样读、六类成因怎样分，见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#四停住找到缺席的那个-rank)和[《NCCL 测试、调优与排查 hang》](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)。
+它的输出怎样读、六类成因怎样分，见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#四停住找到缺席的那个-rank)和[《通信调优与排障（下）》](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html#三为什么会一直等有哪几类)。
 
 ### 4. 它停在哪里
 

@@ -5,12 +5,12 @@ title: "通信与互联（01）：集合通信原语与代价模型——α-β �
 subtitle: "Collective Communication Primitives and the Alpha-Beta Cost Model: Deriving Ring All-Reduce"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-31
 ---
 
 总纲把这个系列要回答的问题定为一句话：一次 all_reduce 从调用到完成，数据在 PCIe、NVLink、InfiniBand 上是怎么流动的，为什么有时候是带宽的问题、有时候是延迟的问题。要回答它，先得有一把尺子。没有尺子，nccl-tests 打出来的 `busbw 23.1 GB/s` 只是一个数字，profiler 里 `ncclDevKernel_AllReduce` 的 145 µs 也只是一个数字，你不知道它们是好是坏、离上限多远、差的那部分该去哪一层找。
 
-这一篇造这把尺子。它不碰任何硬件、不读 NCCL 的源码，只做三件事：把描述一条链路的 **α-β 模型**建立起来，把集合通信的**原语**定义清楚，再把 **ring** 和 **tree** 两个最基本的 all_reduce 算法在这个模型上推导出理论时间。推导的产物是几个公式和一个几十行的 Python 脚本，后面各篇的每一个实测数字都要拿来和它比。
+这一篇造这把尺子。它不碰任何硬件、不读 NCCL 的源码，只做三件事：把描述一条链路的 **α-β 模型**建立起来，把集合通信的**原语**定义清楚，再把 **ring**、**tree** 和 **recursive halving-doubling** 三种 all_reduce 算法在这个模型上推导出理论时间。推导的产物是几个公式和一个几十行的 Python 脚本，后面各篇的每一个实测数字都要拿来和它比。
 
 尺子的刻度是两本账。**带宽的账**问：这次通信一共要在链路上搬多少字节，链路每秒能搬多少；**延迟的账**问：这次通信要分几步走，每一步有多少与字节数无关的固定开销。同一个 all_reduce，1 GB 的梯度几乎只有第一本账，64 KB 的 decode 张量几乎只有第二本账。分不清这两本账，就会在延迟主导的场景里升级网卡，在带宽主导的场景里合并小消息——两者都不会有任何效果。
 
@@ -20,33 +20,33 @@ updated: 2026-12-29
 
 回答它需要的全部材料是：ring all_reduce 走 $$2(n-1)$$ 步、每个 rank 收发 $$\frac{2(n-1)}{n}S$$ 字节，以及一个 α 的量级。有了这三样，答案是两行算术；没有它们，答案只能靠测。本篇的目标是让读者在没有机器的情况下也能写出这两行算术，并且知道实测值应该落在哪个范围、超出范围时该怀疑哪一层。
 
-依照系列惯例，本篇的性能数字全部是**理论下界或典型量级**，不是实测。链路带宽用公开标称值（InfiniBand HDR 单向 25 GB/s、NDR 单向 50 GB/s；NVLink 与 PCIe 的数字由[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)展开），每步延迟 α 用数量级估计（InfiniBand 上一步 5–20 µs、NVLink 上几 µs），文中会反复标注"典型量级、非实测"。[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)会用 nccl-tests 把这些数字换成你手上机器的真实值。
+依照系列惯例，本篇的性能数字全部是**理论下界或典型量级**，不是实测。链路带宽用公开标称值（InfiniBand HDR 单向 25 GB/s、NDR 单向 50 GB/s；NVLink 与 PCIe 的数字由[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)展开），每步延迟 α 用数量级估计（InfiniBand 上一步 5–20 µs、NVLink 上几 µs），文中会反复标注"典型量级、非实测"。[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)会用 nccl-tests 把这些数字换成你手上机器的真实值。
 
 ## 一、总览：三个变量、两本账、一条曲线
 
-从"谁在通信、通信多少"可以一路算到"理论上要多久"，再换算成 nccl-tests 打印的那两个带宽。本篇按这条推算链的需要组织：先立起计时的尺子 α-β 模型（第二章），再定义要计时的对象——原语的语义与下界（第三章），并说明训练与推理各用到哪些原语、$$n$$ 和 $$S$$ 是多少（第四章）；然后用这把尺子量两种算法 ring 与 tree（第五、六章），把量出的时间换成 nccl-tests 的带宽口径（第七章），再把单层算法扩到节点内外两层（第八章），最后把真实的消息大小放到曲线上，看各落在哪一段（第九章）。
+从"谁在通信、通信多少"可以一路算到"理论上要多久"，再换算成 nccl-tests 打印的那两个带宽。本篇按这个顺序组织：先立起计时的尺子 α-β 模型（第二章），再定义要计时的对象——原语的语义与下界（第三章），并说明训练与推理各用到哪些原语、$$n$$ 和 $$S$$ 是多少（第四章）；然后用这把尺子量 all_reduce 的算法：步数随 $$n$$ 线性增长的 ring（第五章），步数随 $$\log_2 n$$ 增长的 tree 与 recursive halving-doubling（第六章）；接着把量出的时间换成 nccl-tests 的带宽口径（第七章），再把单层算法扩到节点内外两层（第八章），最后把真实的消息大小放到曲线上，看各落在哪一段（第九章）。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：先立尺子、定对象，再量 ring 与 tree，换成带宽口径，扩到两层，最后落到曲线上
+%% 图：本篇主线：先立尺子、定对象，再量 ring、tree 与 halving-doubling，换成带宽口径，扩到两层，最后落到曲线上
 flowchart TB
     subgraph G1["尺子与对象（第二到四章）"]
         direction TB
         C2["<b>α-β 模型（第二章）</b><br/>• 一条消息：T = α + S/β<br/>• 拐点 S* = αβ<br/>• 模型忽略了什么"]
         C3["<b>集合通信原语（第三章）</b><br/>• 八个原语的语义<br/>• 组合与对偶<br/>• 每个原语每 rank 至少搬多少字节"]
-        C4["<b>训练与推理需要哪些原语（第四章）</b><br/>• 训练：五种并行的通信模式<br/>• 推理：两种几乎相反的模式<br/>• 消息大小的谱"]
+        C4["<b>训练与推理需要哪些原语（第四章）</b><br/>• 训练：五种并行的通信模式<br/>• 推理：两种几乎相反的模式<br/>• 只定三件事：谁发、多大、几个参与者"]
         C2 -->|"尺子有了，定义要计时的对象"| C3
         C3 -->|"哪些原语真会用到，n 和 S 多大"| C4
     end
-    subgraph G2["用尺子量两种算法（第五、六章）"]
+    subgraph G2["用尺子量算法（第五、六章）"]
         direction TB
         C5["<b>ring all_reduce（第五章）</b><br/>• reduce_scatter + all_gather 逐步推导<br/>• 2(n−1) 步，每步 S/n 字节<br/>• 集体拐点 S* = nαβ"]
-        C6["<b>tree all_reduce 与 double binary tree（第六章）</b><br/>• 二叉树的延迟：2 log₂ n<br/>• 朴素二叉树只有一半带宽<br/>• 两棵互补的树，Ring vs Tree 对照"]
+        C6["<b>tree 与 recursive halving-doubling（第六章）</b><br/>• 二叉树的延迟：2 log₂ n，切块流水<br/>• 两棵互补的树，把带宽补回来<br/>• halving-doubling：步数少、带宽也满<br/>• 三种算法对照"]
         C5 -->|"ring 的步数随 n 线性涨"| C6
     end
     C7["<b>algbw 与 busbw（第七章）</b><br/>• algbw = S / T<br/>• busbw = algbw × 原语系数<br/>• 只有 busbw 能与链路带宽比"]
     C8["<b>分层与多级算法（第八章）</b><br/>• 节点内与节点间：两个 α、两个 β<br/>• 两级 all_reduce 的代价<br/>• 分层的代价与前提"]
-    C9["<b>把消息大小的谱放到曲线上（第九章）</b><br/>• 三个量级、三种账<br/>• 一次训练迭代的通信账<br/>• 从实测数字反推该查哪一层"]
+    C9["<b>把消息大小的谱放到曲线上（第九章）</b><br/>• 真实消息从几十 KB 到 GB，各在哪一段<br/>• 一次训练迭代的通信账<br/>• 从实测数字反推该查哪一层"]
     C4 -->|"用这把尺子量 all_reduce 的算法"| C5
     C6 -->|"量出的 T 换成 nccl-tests 的口径"| C7
     C7 -->|"单层算法扩到节点内外两层"| C8
@@ -69,52 +69,10 @@ flowchart TB
 - **集合通信原语**：语义决定数据流向，组合与对偶让算法可以互相翻转；每个原语每 rank 至少要搬的字节数是带宽账的地板（[第三章](#三集合通信原语语义组合与下界)）。
 - **训练与推理需要哪些原语**：五种并行与推理的两种模式各用哪个原语、多大、几个参与者，定下 $$n$$ 和 $$S$$（[第四章](#四训练与推理需要哪些原语)）。
 - **ring all_reduce**：带宽账等于下界，延迟账随 $$n$$ 线性涨，核心问题的两个数字在这里算出（[第五章](#五ring-all_reduce-的推导)）。
-- **tree all_reduce 与 double binary tree**：步数降到 $$\log_2 n$$ 量级，两棵互补的树把带宽补回来；两本账上 ring 与 tree 的优劣相反（[第六章](#六tree-all_reduce-与-double-binary-tree)）。
+- **tree 与 recursive halving-doubling**：步数降到 $$\log_2 n$$ 量级。tree 靠两棵互补的树把带宽补回来；halving-doubling 每步换一个对端，两本账都接近最优，代价在别处（[第六章](#六tree-与-recursive-halving-doubling对数步数的-all_reduce)）。
 - **algbw 与 busbw**：algbw 是用户关心的数，busbw 乘回原语系数，是唯一能与链路带宽直接比的数（[第七章](#七algbw-与-busbw)）。
 - **分层与多级算法**：节点内快、节点间慢，两级算法让两层各算一笔账（[第八章](#八分层与多级算法)）。
 - **把消息大小的谱放到曲线上**：几十 KB、几十 MB、GB 三个量级各落在曲线哪一段，各自的对策不同（[第九章](#九把消息大小的谱放到曲线上)）。
-
-各章要定下来的量连成一条推算链，每个方框是一个要定下来的量，箭头是谁决定谁：
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
-%% 图：从并行策略到理论时间的推算链：原语的下界、算法的步数与字节数、α-β 代入、algbw 与 busbw 的换算
-flowchart TB
-    W["<b>并行策略产生的通信</b><br/>• DP 的梯度桶、TP 的激活、MoE 的 token、decode 的小张量<br/>• 定下参与者数 n 与数据量 S（第四章）"]
-    P["<b>原语：语义与下界</b><br/>• 八个原语、三组对偶、两条组合等式<br/>• 每 rank 至少要收多少字节（第三章）"]
-    A["<b>算法：走几步、每步搬多少</b><br/>• ring：2(n−1) 步，每步 S/n 字节（第五章）<br/>• double binary tree：2⌈log₂ n⌉ 步（第六章）<br/>• 两级：节点内与节点间分开算（第八章）"]
-    HW["<b>硬件与软件栈：α 和 β</b><br/>• α：握手、kernel 启动、proxy 响应、传播时延<br/>• β：链路单向速率 × 协议效率 × 用上几条（第二章）"]
-    M["<b>α-β 模型：两项相加</b><br/>• 延迟的账 = 步数 × α<br/>• 带宽的账 = 每 rank 字节数 / β（第二章）"]
-    BW["<b>换算成带宽</b><br/>• algbw = S / T：用户关心的数<br/>• busbw = algbw × 原语系数：能与链路比的数（第七章）"]
-    D["<b>落到曲线上的哪一段</b><br/>• 拐点把消息分成延迟主导、拐点区、带宽主导<br/>• 三段的对策完全不同（第九章）"]
-    W -->|"n、S"| A
-    P -->|"下界与 busbw 系数"| A
-    A -->|"步数、每 rank 字节数"| M
-    HW -->|"α、β"| M
-    M -->|"T"| BW
-    M -->|"延迟占比"| D
-    BW -->|"busbw 的平台与左端"| D
-```
-
-- **并行策略产生的通信**：梯度、激活、token、decode 的小张量各自定下 $$n$$ 和 $$S$$；并行策略本身不在本系列范围内，这里只把它产生的通信当输入（[第四章](#四训练与推理需要哪些原语)）。
-- **原语**：语义决定数据流向，三组对偶关系让算法可以互相翻转，`all_reduce = reduce_scatter + all_gather` 与 `all_reduce = reduce + broadcast` 两条等式分别长出 ring 和 tree；每个原语每 rank 至少要收的字节数既是带宽账的地板，也是 busbw 的系数（[第三章](#三集合通信原语语义组合与下界)）。
-- **算法**：同一个 $$(n, S)$$，ring 走 $$2(n-1)$$ 步、每步 $$S/n$$ 字节，double binary tree 走 $$2\lceil\log_2 n\rceil$$ 步、每步更大的块，两级算法让节点内和节点间各算一笔（[第五章](#五ring-all_reduce-的推导)、[第六章](#六tree-all_reduce-与-double-binary-tree)、[第八章](#八分层与多级算法)）。
-- **硬件与软件栈**：$$\alpha$$ 是每一步与字节数无关的固定开销，$$\beta$$ 是这次通信实际用上的总带宽——两个数都不能直接用单条链路的标称值代替（[第二章](#二α-β-模型)）。
-- **α-β 模型**：两项相加就是理论时间，步数乘 $$\alpha$$ 是延迟的账，每 rank 字节数除以 $$\beta$$ 是带宽的账，哪一项主导只看消息大小（[「集合通信在模型里」一节](#4-集合通信在模型里)）。
-- **换算成带宽**：algbw $$= S/T$$ 随 $$n$$ 变，回答"这个张量多久同步完"；busbw 乘回原语系数，链路跑满时等于链路单向带宽，是唯一能与硬件标称值直接比的数（[第七章](#七algbw-与-busbw)）。
-- **落到曲线上的哪一段**：ring 的拐点 $$S^* = n\alpha\beta$$ 把消息分成三段，延迟主导的段要减步数、降 $$\alpha$$ 或合并，带宽主导的段要看链路与算法效率（[第九章](#九把消息大小的谱放到曲线上)）。
-
-| 量 | 由谁决定 | 什么时候定下来 | 想改它要动哪一层 | 本文位置 |
-|---|---|---|---|---|
-| $$n$$（参与者数） | 并行切分的度：DP / TP / EP 的度、节点数 | 建 communicator 时，一次作业内不变 | 改并行配置<br/>或改成分层算法，把一个大 $$n$$ 拆成节点内 $$p$$ 与节点间 $$N$$ | [第四章](#1-训练五种并行的通信模式)、[第八章](#八分层与多级算法) |
-| $$S$$（数据量） | 张量大小 × dtype；DDP 是桶上限 | 每次调用时，一次迭代内可以各不相同 | 合并小消息、调桶大小、换低精度 | [第四章](#四训练与推理需要哪些原语)、[第九章](#九把消息大小的谱放到曲线上) |
-| $$\alpha$$（每步固定开销） | 软件栈为主：kernel 启动、握手、proxy 响应，加上线缆与交换机的传播时延 | 链路与协议选定后，每一步付一次 | 换协议与实现（少一次握手、少一层软件）<br/>或换更短的路径 | [「一条消息」一节](#1-一条消息t--α--sβ) |
-| $$\beta$$（有效带宽） | 链路单向速率 × 协议效率 × 实际用上的链路数 | 机器选型与路径确定后 | 换链路、开 GDR、多 channel / 多网卡 | [「模型忽略了什么」一节](#3-模型忽略了什么) |
-| 步数 | 算法 | 选定算法时 | ring 换 tree（$$2(n-1)$$ 变 $$2\lceil\log_2 n\rceil$$）、分层 | [第五章](#4-总代价与它的两个极限)、[第六章](#1-二叉树的延迟2-log-n) |
-| 每 rank 收发字节数 | 原语的下界 × 算法效率 | 选定算法时 | ring 已经等于下界，再降只能减 $$S$$ | [第三章](#3-每个原语至少要搬多少字节)、[第五章](#4-总代价与它的两个极限) |
-| busbw 系数 | 只看原语和 $$n$$，与算法无关 | 原语确定时 | 不可调——它是口径，不是性能 | [第七章](#2-各原语的系数表) |
-
-Table: 一次集合通信里的七个量：由谁决定、什么时候定下来、想改它要动哪一层
 
 ### 1. 问题的形状
 
@@ -132,7 +90,7 @@ Table: 一次集合通信里的七个量：由谁决定、什么时候定下来�
 
 图里的曲线按第五章的参数算（8 卡 IB ring，α = 10 µs、β = 25 GB/s），busbw = S / (nα + S/β)。
 
-左端的斜坡是延迟主导：时间几乎不随 $$S$$ 变，所以带宽随 $$S$$ 线性增长；右端的平台是带宽主导：时间随 $$S$$ 线性增长，带宽饱和在链路速率乘以算法效率。拐点的位置由 $$\alpha$$、$$\beta$$、步数共同决定，对 8 卡 IB 上的 ring all_reduce 大约在 MB 量级（第五章算）。《nccl-tests、调优与排障》的[「带宽曲线的读法」一节](/nccl-tests-tuning-and-debugging-hangs.html#三带宽曲线的读法)会讲这条曲线的每种异常形状对应哪一层的问题，本篇先把它"应该长什么样"算出来。
+左端的斜坡是延迟主导：时间几乎不随 $$S$$ 变，所以带宽随 $$S$$ 线性增长；右端的平台是带宽主导：时间随 $$S$$ 线性增长，带宽饱和在链路速率乘以算法效率。拐点的位置由 $$\alpha$$、$$\beta$$、步数共同决定，对 8 卡 IB 上的 ring all_reduce 大约在 MB 量级（第五章算）。《通信调优与排障（上）》的[「读机器内的曲线」一章](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html#三读机器内的曲线)会讲这条曲线的每种异常形状对应哪一层的问题，本篇先把它"应该长什么样"算出来。
 
 ### 3. 本文的章节安排
 
@@ -142,11 +100,11 @@ Table: 一次集合通信里的七个量：由谁决定、什么时候定下来�
 | 三 | 集合通信原语 | 八个原语的语义、组合与对偶关系、每个原语每 rank 至少搬多少字节 |
 | 四 | 训练与推理的通信模式 | DP / FSDP / TP / PP / MoE / 推理 TP / PD 分离各用哪个原语、多大、几个参与者 |
 | 五 | ring `all_reduce` | `reduce_scatter` + `all_gather` 的完整推导、4 rank 逐步图、核心问题的两个数字 |
-| 六 | tree `all_reduce` | log n 的延迟、朴素二叉树为什么只有一半带宽、double binary tree、Ring vs Tree 对照表 |
+| 六 | tree 与 recursive halving-doubling | log n 的延迟、切块流水、单棵树的带宽为什么差、double binary tree、halving-doubling、三种算法对照 |
 | 七 | algbw 与 busbw | nccl-tests 的两个带宽怎么算、各原语的系数、为什么只有 busbw 能和链路比 |
 | 八 | 分层与多级算法 | 节点内快、节点间慢：两级 `all_reduce` 的代价、为什么平坦 ring 跨节点吃亏 |
-| 九 | 消息大小的谱 | 几十 KB / 几十 MB / GB 三个量级各在曲线哪一段、各自的对策与检查项 |
-| 十 | 小结 | 要点、公式速查、源码位置、comm-probe 的 `cost_model.py` |
+| 九 | 消息大小的谱 | 几十 KB / 几十 MB / GB 三个量级各在曲线哪一段、各自的对策、一次训练迭代的通信账、从实测数字反推该查哪一层 |
+| 十 | 小结 | 要点、推算链与七个量、公式速查、comm-probe 的 `cost_model.py` |
 | 十一 | 自测 | 5 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
@@ -217,11 +175,13 @@ $$
 
 Table: 几种链路的 β、α 与拐点 S\*（量级估计）
 
-表里的 α 和 β 各有一个口径，看错了后面几章的数字会对不上。
+这里的 α 是每一步（每一跳）的固定开销，不是整次集合通信的；NVLink 的 β 是刻意取低的保守值。后文的算例都用表里的数：IB 取 α = 10 µs、β = 25 GB/s，NVLink 取 α = 3 µs、β = 200 GB/s。
 
-**1、表里的 α 是每一步（每一跳）的，不是整次集合通信的。** NCCL 自己的调优表就是这样分的：`src/tuning/cost_model.cc` 的 `hwLatencies` 按「硬件 × 算法 × 协议」给出每步的延迟——NVLink 上 Ring 是 LL 0.6 µs、LL128 1.9 µs、Simple 3.4 µs；PCIe 上 Ring Simple 5.7 µs；跨网卡（NET）上 Ring 是 LL 2.7 µs、LL128 4.0 µs、Simple 14 µs。整次操作在「步数 × 每步 α」之外还要再加一个与步数无关的基础项 `baseLatencies`（Ring 的 LL / LL128 / Simple 分别是 6.6 / 14.0 / 8.4 µs），它包含 kernel 启动路径与一次性的准备开销。所以本篇写「IB 上一步 5–20 µs」时，覆盖的是 NET 档三个协议再摊上基础项的范围；写「NVLink 上一步 2–5 µs」时对的是 Simple 档。
-
-**2、表里 NVLink 的 β 是刻意取低的。** 200 GB/s 是 8 卡 ring 里每个 rank 能稳定用到的下限量级，不是上限：NCCL 自己按 `src/graph/topo.h` 的每链路常数估算可用带宽（`SM80_NVLINK_BW 20.0` × 12 链路 = A100 约 240 GB/s，`SM90_NVLINK_BW 20.6` × 18 链路 = H100 约 371 GB/s），而多 channel 并行时实际能用到的比单条 ring 更高，后面「一次训练迭代的通信账」一节给的 300–400 GB/s busbw 区间就在这个水平上。用 200 GB/s 算出来的时间是上界，结论偏保守而不会偏乐观。
+> [!NOTE] 这两个数和 NCCL 自己的估算怎样对上
+> NCCL 按下面两组常数估算每种算法要多久。其中 LL、LL128、Simple 是它的三种传输协议，差别在接收方怎样知道数据到了（[《NCCL 架构（下）》](/nccl-architecture-execution-how-one-all-reduce-runs.html)讲）。
+>
+> - **α**：`src/tuning/cost_model.cc` 的 `hwLatencies` 按「硬件 × 算法 × 协议」给出每步的延迟。NVLink 上 ring 是 LL 0.6 µs、LL128 1.9 µs、Simple 3.4 µs；PCIe 上 ring Simple 5.7 µs；跨网卡时 ring 是 LL 2.7 µs、LL128 4.0 µs、Simple 14 µs。整次操作还要再加一个与步数无关的 `baseLatencies`（ring 的三种协议分别是 6.6 / 14.0 / 8.4 µs），包含 kernel 启动与一次性的准备。本篇写「IB 上一步 5–20 µs」，覆盖的是跨网卡三种协议再摊上这一项的范围；「NVLink 上一步 2–5 µs」对的是 Simple。
+> - **β**：`src/graph/topo.h` 给出每条 NVLink 的可用带宽，A100 是 20.0 GB/s × 12 条 = 240 GB/s，H100 是 20.6 × 18 ≈ 371 GB/s。本篇取 200 GB/s，算出的时间偏长，结论偏保守。
 
 **链路越快，拐点越大**。NDR 的 α 与 HDR 差不多（延迟主要来自软件与握手，不是线速），但 β 翻倍，所以同样一条 256 KB 的消息在 HDR 上是带宽主导、在 NDR 上接近拐点。换更快的网卡对小消息帮助不大，这就是原因。
 
@@ -245,7 +205,7 @@ $$
 T_{\text{coll}} = (\text{步数}) \cdot \alpha + \frac{\text{每 rank 收发的字节数}}{\beta}
 $$
 
-这里隐含了一个假设：每一步所有 rank 同时在收发，链路是全双工的，所以时间由单个 rank 单方向的字节数决定。步数是延迟账，字节数是带宽账。第五、六章分别对 ring 和 tree 数这两个量。
+这里隐含了一个假设：每一步所有 rank 同时在收发，链路是全双工的，所以时间由单个 rank 单方向的字节数决定。步数是延迟账，字节数是带宽账。第五、六章对每种算法数的就是这两个量。
 
 ## 三、集合通信原语：语义、组合与下界
 
@@ -296,7 +256,7 @@ Table: 八个原语的语义（n = 4）
 
 这与 nccl-tests 打印的 `size` 列一致，[第七章](#1-两个定义与-nccl-tests-的源码)核对源码时会看到它是怎么算的。
 
-**归约的顺序**：$$\oplus$$ 在浮点上不满足结合律，不同算法、不同 rank 数会给出比特级不同的结果，这是《nccl-tests、调优与排障》的[「正确性问题」一节](/nccl-tests-tuning-and-debugging-hangs.html#八正确性问题)要处理的"结果不稳定"一类问题的来源，此处只需记住 all_reduce 不保证各 rank 结果的比特一致性——NCCL 实际上保证了（所有 rank 收到同一份归约结果），但不同次运行、不同算法之间不保证。
+**归约的顺序**：$$\oplus$$ 在浮点上不满足结合律，不同算法、不同 rank 数会给出比特级不同的结果，这是《通信调优与排障（下）》的[「结果不对」一章](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html#七结果不对)要处理的"结果不稳定"一类问题的来源，此处只需记住 all_reduce 不保证各 rank 结果的比特一致性——NCCL 实际上保证了（所有 rank 收到同一份归约结果），但不同次运行、不同算法之间不保证。
 
 ### 2. 组合与对偶
 
@@ -385,23 +345,13 @@ Table: 五种并行策略产生的通信：原语、消息大小、参与者、�
 
 推理侧的通信模式只有两种，但两者对通信层的要求几乎相反。
 
-**TP all_reduce**。prefill 阶段与训练的 TP 一样是几十 MB 的激活；decode 阶段每一步只处理每个序列一个 token，消息是 batch × hidden × 2 B。batch 8、hidden 8192 是 128 KB；batch 32 是 512 KB。每层两次，一个 80 层的模型每生成一个 token 要做 160 次这样的 all_reduce。这是**延迟账的典型**：按第五章的模型，8 卡 NVLink 上 128 KB 的 ring all_reduce 时间 97% 是 α，带宽多少无关紧要。[《推理侧的通信：custom all-reduce 与 KV 传输》](/inference-communication-custom-all-reduce-and-kv-transfer.html)的 custom all-reduce 就是为这个区间设计的。
+**TP all_reduce**。prefill 阶段与训练的 TP 一样是几十 MB 的激活；decode 阶段每一步只处理每个序列一个 token，消息是 batch × hidden × 2 B。batch 8、hidden 8192 是 128 KB；batch 32 是 512 KB。每层两次，一个 80 层的模型每生成一个 token 要做 160 次这样的 all_reduce。这是**延迟账的典型**：按第五章的模型，8 卡 NVLink 上 128 KB 的 ring all_reduce 时间 97% 是 α，带宽多少无关紧要。[《推理侧的通信（上）》](/inference-communication-small-all-reduce-bypassing-nccl.html)的 custom all-reduce 就是为这个区间设计的。
 
-**PD 分离的 KV 传输**。prefill 实例算完一个请求的 KV cache 后要把它搬到 decode 实例。每个 token 每层的 KV 大小是 $$2 \times \text{kv\_heads} \times \text{head\_dim} \times \text{bytes}$$，乘以层数再乘以序列长度。以 80 层、8 个 KV head（GQA）、head_dim 128、bf16 为例：每 token $$2 \times 8 \times 128 \times 2 \times 80 = 327{,}680$$ 字节，即 320 KiB；一个 4096 token 的 prompt 是 1.34 GB。它是点对点的、目标动态、不需要归约、要与 decode 的计算完全解耦——这些特征让它更适合单边 RDMA（WRITE 或 READ）而不是集合通信（见《推理侧的通信》的[「算一算：PD 分离的 KV 传输」一节](/inference-communication-custom-all-reduce-and-kv-transfer.html#六算一算pd-分离的-kv-传输)）。它是**带宽账的典型**：1.34 GB 在 50 GB/s 的 NDR 上是 27 ms，α 几乎可以忽略。
+**PD 分离的 KV 传输**。prefill 实例算完一个请求的 KV cache 后要把它搬到 decode 实例。每个 token 每层的 KV 大小是 $$2 \times \text{kv\_heads} \times \text{head\_dim} \times \text{bytes}$$，乘以层数再乘以序列长度。以 80 层、8 个 KV head（GQA）、head_dim 128、bf16 为例：每 token $$2 \times 8 \times 128 \times 2 \times 80 = 327{,}680$$ 字节，即 320 KiB；一个 4096 token 的 prompt 是 1.34 GB。它是点对点的、目标动态、不需要归约、要与 decode 的计算完全解耦——这些特征让它更适合单边 RDMA（WRITE 或 READ）而不是集合通信（见《推理侧的通信》的[「要搬多少」一章](/inference-communication-kv-cache-transfer-across-machines.html#二要搬多少一个请求-125-gib)）。它是**带宽账的典型**：1.34 GB 在 50 GB/s 的 NDR 上是 27 ms，α 几乎可以忽略。
 
 那 320 KB 是这样数出来的：
 
 ![一个 token 的 KV cache 有多大：80 层 × K、V × 8 head × 128 × 2 B = 320 KB](/img/in-post/collective-communication-primitives-and-cost-model-kv-per-token.svg)
-
-### 3. 消息大小的谱
-
-把上面所有消息放到一条对数轴上：
-
-![训练与推理的消息大小放到一条对数轴上：decode TP all_reduce 128–512 KB，DDP bucket 25 MiB，TP/PP 激活 32 MB，FSDP 一层 400 MB，KV cache 1.3 GB，全部梯度 14 GB；下方是 8 卡 IB ring 的延迟主导、拐点区、带宽主导三段](/img/in-post/collective-communication-primitives-and-cost-model-message-size-spectrum.svg)
-
-8 卡 IB ring 的拐点约 2 MB（第五章算），NVLink 上拐点向右移（第九章）。三段按第九章第 3 节的延迟占比划分：超过 80% 算延迟主导，低于 20% 算带宽主导，对 ring 就是 $$S^*/4 \approx 512$$ KB 和 $$4S^* \approx 8$$ MB 两个分界。
-
-每一段的对策（详见第九章）：延迟主导的段合并消息或换算法与协议，带宽主导的段看链路与算法效率，拐点区两本账都要算。
 
 ## 五、ring all_reduce 的推导
 
@@ -428,9 +378,20 @@ Table: ring reduce_scatter 初始状态：4 个 rank 各 4 块
 
 规则：第 $$s$$ 步（$$s = 1, \dots, n-1$$）rank $$r$$ 把自己手上第 $$(r - s + 1) \bmod n$$ 块的**当前部分和**发给下游，同时从上游收到第 $$(r - s) \bmod n$$ 块的部分和，加到自己那块上。
 
+用数字跟一遍块 0。让 rank $$r$$ 第 $$k$$ 块的初值是 $$4r + k + 1$$，块 0 在四个 rank 上就是 1、5、9、13，和是 28：
+
+![ring 上的块 0：第 1 到 3 步 1 → 6 → 15 → 28，第 4 到 6 步把 28 传给其余 rank](/img/in-post/collective-communication-primitives-and-cost-model-ring-one-block.svg)
+
+- 第 1 步，rank 0 把 1 发给 rank 1，rank 1 算出 1 + 5 = **6**；
+- 第 2 步，rank 1 把 6 发给 rank 2，得 6 + 9 = **15**；
+- 第 3 步，rank 2 把 15 发给 rank 3，得 15 + 13 = **28**，块 0 的归约完成；
+- 第 4–6 步是下一节的 all_gather：28 原样传给 rank 0、1、2。
+
+其余三块同时在做同样的事，只是起点错开一个 rank，所以每一步 4 条边都在用。4 块一起看：
+
 {% include anim.html name="collective-communication-primitives-and-cost-model-ring-allreduce-steps" title="ring all_reduce 的逐步演示（缩小为 4 个 rank × 4 块、每块 1 个数）：reduce_scatter 3 步，all_gather 3 步" %}
 
-动画里 rank r 第 k 块的值取 4r + k + 1，每一行只画这一步有变化的那一块；第 4–6 步是下一节的 all_gather。用 `{0,1}` 表示"已累加了 rank 0 和 rank 1 的贡献"，把第 3 步结束时 4 个 rank 手上全部 16 块的状态摊开看，能看出 ring 的流水线结构——每一列（同一块）在 4 个 rank 上恰好是 1、2、3、4 份贡献的"阶梯"，完整的那份落在对角线上：
+动画用的是同一组初值，每一行只画这一步有变化的那一块。用 `{0,1}` 表示"已累加了 rank 0 和 rank 1 的贡献"，把第 3 步结束时 4 个 rank 手上全部 16 块的状态摊开看，能看出 ring 的流水线结构——每一列（同一块）在 4 个 rank 上恰好是 1、2、3、4 份贡献的"阶梯"，完整的那份落在对角线上：
 
 ![第 3 步结束时 16 块的完整状态：阶梯与对角线。底色越深累加的 rank 越多，✓ 为已含全部 4 个 rank 贡献的块](/img/in-post/collective-communication-primitives-and-cost-model-ring-reduce-scatter-state.svg)
 
@@ -468,7 +429,7 @@ $$
 - **$$n \to \infty$$ 时带宽项 $$\to 2S/\beta$$**，与参与者数无关。1000 张卡和 8 张卡做同样大小的 all_reduce，带宽项几乎一样（$$\frac{2 \cdot 999}{1000} = 1.998$$ 对 $$\frac{2 \cdot 7}{8} = 1.75$$）。这是 ring 在大消息上无可替代的原因：加机器不会让每张卡的通信量变多。
 - **延迟项 $$2(n-1)\alpha$$ 随 $$n$$ 线性增长**。8 张卡 14 步，1024 张卡 2046 步；α 取 10 µs 时分别是 140 µs 和 20 ms。这是 ring 在小消息、大规模上失败的原因：一个 64 KB 的消息在 1024 卡的环上要走 20 ms，比数据本身的传输时间大四个量级。
 
-$$\frac{2(n-1)}{n}$$ 这个系数后面会反复出现：它是 busbw 的校正因子（第七章），也是 NCCL 调优模型里 ring 的步数系数（[「看一看：NCCL 的调优模型里就是这几个公式」一节](#5-看一看nccl-的调优模型里就是这几个公式)）。
+$$\frac{2(n-1)}{n}$$ 这个系数后面会反复出现：它是 busbw 的校正因子（第七章），也是 NCCL 调优模型里 ring 的步数系数（[「看一看：NCCL 的调优模型里就是这几个公式」一节](#7-看一看nccl-的调优模型里就是这几个公式)）。
 
 ### 5. 核心问题的两个数字
 
@@ -514,7 +475,7 @@ $$
 2(n-1)\,\alpha = \frac{2(n-1)}{n}\cdot\frac{S^*_{\text{ring}}}{\beta} \quad\Longrightarrow\quad S^*_{\text{ring}} = n\,\alpha\,\beta
 $$
 
-拐点随 $$n$$ 线性右移。8 卡 IB（α = 10 µs，β = 25 GB/s）的拐点是 $$8 \times 250\ \text{KB} = 2$$ MB；64 卡是 16 MB；1024 卡是 256 MB。也就是说在 1024 卡的平坦 ring 上，一个 25 MiB 的 DDP bucket 仍然是延迟主导的——这就是为什么大规模训练必须用 tree 或分层算法，第六、八章讲。
+拐点随 $$n$$ 线性右移。8 卡 IB（α = 10 µs，β = 25 GB/s）的拐点是 $$8 \times 250\ \text{KB} = 2$$ MB；64 卡是 16 MB；1024 卡是 256 MB。也就是说在 1024 卡的平坦 ring 上，一个 25 MiB 的 DDP bucket 仍然是延迟主导的——这就是大规模训练要用 tree 或分层算法的原因，第六、八章讲。
 
 把 $$T_{\text{ring}}(S)$$ 画在双对数坐标上，两项各自是一条直线（延迟项水平、带宽项斜率 1），曲线就是两条渐近线的"圆角拼接"，拐点是它们的交点：
 
@@ -524,7 +485,7 @@ $$
 
 反过来，从 nccl-tests 曲线上读出拐点位置，除以 $$n\beta$$，就反推出这台机器上一步的 α。
 
-## 六、tree all_reduce 与 double binary tree
+## 六、tree 与 recursive halving-doubling：对数步数的 all_reduce
 
 ### 1. 二叉树的延迟：2 log₂ n
 
@@ -540,9 +501,28 @@ ring 的延迟随 $$n$$ 线性增长，因为环上每一步只能把信息往�
 
 {% include anim.html name="collective-communication-primitives-and-cost-model-btree-allreduce-steps" title="二叉树 all_reduce 的逐步演示（缩小为 8 个 rank、每个 rank 1 个数）：reduce 3 步，broadcast 3 步" %}
 
-### 2. 朴素二叉树的带宽账：为什么只有一半
+### 2. 切块流水：为什么带宽项不乘树的深度
 
-延迟账赢了，看带宽账。把数据切成小块流水化（NCCL 的做法），reduce 阶段一个内部节点每处理一块要**从两个孩子各收一块**、发一块给父亲；整个阶段它的入向链路要承载 $$2S$$，出向 $$S$$。broadcast 阶段反过来：入向 $$S$$，出向 $$2S$$。叶子节点在 reduce 阶段只发不收（入向 0，出向 $$S$$），broadcast 阶段只收不发。
+数据从叶子到根要过 3 跳。如果每一跳都等上一跳把整份数据收齐再往上送，时间是 $$3(\alpha + S/\beta)$$，树越深带宽项越差。NCCL 的做法是把数据切成小块，收到一块就往上送一块：
+
+![一条数据在树上逐跳上传：整段发 12 拍，切块流水 6 拍](/img/in-post/collective-communication-primitives-and-cost-model-tree-pipeline.svg)
+
+图里取 r1 → r2 → r4 → r0 这条路，数据切成 4 块，一拍是一条链路搬一块的时间：
+
+- **整段发**：每跳 4 拍，3 跳共 3 × 4 = 12 拍。
+- **切块流水**：r1 → r2 送出块 0 之后，r2 → r4 从第 2 拍就开始送它，每一跳只比上一跳晚 1 拍，共 4 + (3 − 1) = 6 拍。
+
+一般地，$$h$$ 跳、$$k$$ 块，每块 $$S/k$$ 字节，共 $$k + h - 1$$ 拍：
+
+$$
+T_{\text{pipeline}} \approx h\,\alpha + (k + h - 1)\cdot\frac{S/k}{\beta} \;\xrightarrow{\;k \gg h\;}\; h\,\alpha + \frac{S}{\beta}
+$$
+
+块切得够细时，跳数只留在延迟项里：第一块要付 $$h$$ 次 $$\alpha$$，后面的块紧跟着前一块走，不再各付一遍。所以下面算带宽账时，只数每条链路总共要搬多少字节，不用再乘树的深度。
+
+### 3. 单棵二叉树的带宽账：为什么只有一半
+
+延迟账赢了，看带宽账。reduce 阶段一个内部节点每处理一块要**从两个孩子各收一块**、发一块给父亲；整个阶段它的入向链路要承载 $$2S$$，出向 $$S$$。broadcast 阶段反过来：入向 $$S$$，出向 $$2S$$。叶子节点在 reduce 阶段只发不收（入向 0，出向 $$S$$），broadcast 阶段只收不发。
 
 ![单棵二叉树 reduce 阶段每个 rank 的入向与出向字节数：内部节点 r4、r2、r6 入向 2S，叶子入向 0](/img/in-post/collective-communication-primitives-and-cost-model-btree-link-load.svg)
 
@@ -554,13 +534,15 @@ $$
 
 对比 ring 的带宽项 $$\frac{2(n-1)}{n}\frac{S}{\beta} \approx 2S/\beta$$，朴素二叉树只有**一半**的带宽。原因是：树上一半的 rank 是叶子，它们在每个阶段只用了链路的一个方向；另一半是内部节点，它们的一个方向要扛两倍流量。链路是全双工的，但树的结构让每个方向都只有一半的节点在用。
 
-### 3. double binary tree：两棵互补的树
+这个 $$4S$$ 有一个前提：reduce 全部做完，broadcast 才开始。两段也可以重叠，根归约完一块就立刻往下广播这一块。NCCL 就是这样做的：`src/device/all_reduce.h` 的 `runTreeSplit` 把 kernel 的线程分成两组，一组做 reduce，一组做 broadcast，同时跑。重叠之后，内部节点的入向要同时扛两个孩子的 $$2S$$ 和父亲发下来的 $$S$$，共 $$3S$$，出向也是 $$3S$$。单棵树的带宽项从 $$4S/\beta$$ 降到 $$3S/\beta$$，仍然不如 ring 的 $$2S/\beta$$。
+
+### 4. double binary tree：两棵互补的树
 
 补救的办法是 2019 年 NCCL 2.4 引入的 double binary tree：建**两棵**树，第二棵的结构使得**第一棵里的叶子在第二棵里是内部节点、反之亦然**；数据切成两半，各走一棵树。
 
 ![double binary tree：两棵互补的树各处理一半数据。树 A 是 ncclGetBtree，树 B 是它的镜像（r → 7 − r），A 的内部节点在 B 里全是叶子，反之亦然](/img/in-post/collective-communication-primitives-and-cost-model-double-binary-tree.svg)
 
-（$$n$$ 为偶数时 NCCL 的第二棵树是第一棵树的镜像，rank $$r$$ 换成 $$n-1-r$$；奇数时把 rank 编号平移一位；见 NCCL 2.32.3 `src/graph/trees.cc` 里的 `ncclGetBtree` 与 `ncclGetDtree`，由[《NCCL 架构：拓扑探测、channel、算法与协议》的「图搜索：在拓扑上找 ring 与 tree」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#五图搜索在拓扑上找-ring-与-tree)展开。）
+（$$n$$ 为偶数时 NCCL 的第二棵树是第一棵树的镜像，rank $$r$$ 换成 $$n-1-r$$；奇数时把 rank 编号平移一位；见 NCCL 2.32.3 `src/graph/trees.cc` 里的 `ncclGetBtree` 与 `ncclGetDtree`，由[《NCCL 架构（上）》的「图搜索：放得下几条 ring」一章](/nccl-architecture-initialization-topology-channels-and-tuning-table.html#五图搜索放得下几条-ring)展开。）
 
 现在算每个 rank 的链路负载。对树 A 来说 rank 3 是叶子，reduce 阶段入向 0、出向 $$S/2$$；对树 B 它是内部节点，入向 $$2 \times S/2 = S$$、出向 $$S/2$$。两棵树同时进行，rank 3 在 reduce 阶段的入向总量是 $$S$$、出向 $$S$$。反过来 rank 2 在 A 里是内部节点、在 B 里是叶子，账目一样。broadcast 阶段对称，也是入向 $$S$$、出向 $$S$$。每个 rank 都如此（两个根只有一个孩子，负载更轻，不构成瓶颈）。把单棵树和两棵树的每个方向的负载并排列出来，就能看到"补回一半"是怎么发生的：
 
@@ -580,40 +562,78 @@ $$
 T_{\text{tree,double}} \approx 2\lceil\log_2 n\rceil\,\alpha + \frac{2S}{\beta}
 $$
 
-带宽项回到了 $$2S/\beta$$，与 ring 的极限相同。两棵互补的树把每个 rank 两个方向的链路都用满了，代价是每个 rank 要同时维护两组连接、两条流水线。
+带宽项回到了 $$2S/\beta$$，与 ring 的极限相同。reduce 与 broadcast 重叠时也是这个数：每个方向在两段里各扛 $$S$$，合起来仍是 $$2S$$。两棵互补的树把每个 rank 两个方向的链路都用满了，代价是每个 rank 要同时维护两组连接、两条流水线。
 
-### 4. Ring vs Tree：两本账对照
+### 5. recursive halving-doubling：每步换一个对端
 
-| | Ring | Double Binary Tree |
-|---|---|---|
-| 步数（延迟账） | 2(n-1) | 2 ⌈log₂ n⌉ |
-| 每 rank 字节数（带宽账） | 2(n-1)/n · S（n=8: 1.75 S，n=1024: 1.998 S） | ≈ 2S（两棵树各 S/2，进出各 S），与 n 无关 |
-| 带宽效率 | 最优（等于下界） | 接近最优，比 ring 差 n/(n-1)；NCCL 调优模型另乘 0.92 经验系数 |
-| 实现复杂度 | 每 rank 一进一出、一条流水线 | 每 rank 两棵树、多组连接 |
-| 适合的区间 | 大消息、小规模；节点内 | 小消息、大规模；跨节点 |
+ring 带宽最优但要 $$2(n-1)$$ 步，tree 步数少但要两棵树才能把带宽补回来。**recursive halving-doubling** 用另一种办法同时拿到两样：每一步与一个不同的 rank 成对交换，交换的数据量逐步减半，再逐步加倍。它和 ring 一样是 reduce_scatter + all_gather。以 $$n = 8$$ 为例，reduce_scatter 走 3 步：
 
-Table: Ring 与 Double Binary Tree 的两本账对照
+![recursive halving-doubling 在 8 个 rank 上每一步与谁交换、交换多少](/img/in-post/collective-communication-primitives-and-cost-model-halving-doubling-peers.svg)
 
-| n | S | Ring | Double Binary Tree | 结论 |
+- 第 1 步，编号隔 4 的两个 rank 配对，各把数据的一半发给对方，收到后相加。此后 r0–r3 只负责前一半，r4–r7 只负责后一半。
+- 第 2 步，隔 2 的配对，把剩下的一半再对半分，交换 $$S/4$$。
+- 第 3 步，隔 1 的配对，交换 $$S/8$$。每个 rank 手上剩下 $$S/8$$，已经含全部 8 份贡献。
+
+all_gather 把这三步倒过来走：交换 $$S/8$$、$$S/4$$、$$S/2$$，手上的完整数据每步翻一倍。
+
+用 4 个 rank 和第五章那组初值看每一步之后手上有什么，灰格是已经交给对方、不再负责的块：
+
+![recursive halving-doubling 每一步之后各 rank 手上的块：4 个 rank × 4 块，初值 4r + k + 1](/img/in-post/collective-communication-primitives-and-cost-model-halving-doubling-cells.svg)
+
+跟着 r0 走：
+
+1. 第 1 步与 r2 交换，把块 2、3 交出去，收到 r2 的块 0、1，得 1 + 9 = 10、2 + 10 = 12；
+2. 第 2 步与 r1 交换，把块 1（12）交出去，收到 r1 的块 0（18），得 10 + 18 = **28**；
+3. 第 3 步再与 r1 交换完整块，拿到 32；
+4. 第 4 步再与 r2 交换，拿到 36、40。
+
+第 2 步用的 18 已经是 r1 与 r3 的和 5 + 13，所以两步就收齐了 4 份贡献。ring 要 3 步，因为它每步只多收 1 份。
+
+两本账：reduce_scatter 的字节数是 $$\frac{S}{2} + \frac{S}{4} + \dots + \frac{S}{n} = \frac{n-1}{n}S$$，all_gather 相同，步数各 $$\log_2 n$$：
+
+$$
+T_{\text{HD}} = 2\log_2 n\;\alpha + \frac{2(n-1)}{n}\cdot\frac{S}{\beta}
+$$
+
+延迟项与 tree 相同，带宽项与 ring 相同。MPI 实现很早就用它（算法见 [Thakur 等 2005 年的论文](https://doi.org/10.1177/1094342005051521)），[Gloo](https://github.com/pytorch/gloo/blob/main/docs/algorithms.md) 有 `allreduce_halving_doubling`，昇腾的 [HCCL](https://www.hiascend.com/document/detail/en/canncommercial/850/commlib/hcclug/hcclug_000114.html) 在服务器之间也支持它，称作 RHD。NCCL 2.32.3 的算法表里没有它：表里是 TREE、RING、两种 COLLNET、两种 NVLS 和 PAT。公式里看不出来的代价有三条：
+
+- **对端每步都换**。ring 的每个 rank 只有一进一出两条固定连接，halving-doubling 要与 $$\log_2 n$$ 个 rank 各建一条，而每一步只用其中一条，其余的闲着。
+- **要求任意两个 rank 之间都有满带宽**。第 1 步 8 个 rank 分成 4 对，同时在最远的距离上各搬 $$S/2$$。经过超额订阅的交换机，或多条流撞到同一条链路时，β 就达不到公式里的值；ring 只用相邻 rank 之间的链路。
+- **$$n$$ 最好是 2 的幂**。否则要先把多出来的 rank 并到别人身上，做完再还回去，多出额外的步数和流量。
+
+### 6. 三种算法对照
+
+| | ring | double binary tree | recursive halving-doubling |
+|---|---|---|---|
+| 步数（延迟账） | $$2(n-1)$$ | $$2\lceil\log_2 n\rceil$$ | $$2\log_2 n$$（$$n$$ 是 2 的幂） |
+| 每 rank 字节数（带宽账） | $$\frac{2(n-1)}{n}S$$<br/>n = 8：1.75 S<br/>n = 1024：1.998 S | 约 $$2S$$，与 n 无关 | $$\frac{2(n-1)}{n}S$$，与 ring 相同 |
+| 带宽效率 | 最优（等于下界） | 比 ring 多搬 $$\frac{n}{n-1}$$ 倍<br/>NCCL 调优模型另乘 0.92 经验系数 | 最优（等于下界） |
+| 每 rank 的连接 | 一进一出，固定 | 两棵树的父亲与孩子，固定 | $$\log_2 n$$ 个对端，每步换一个 |
+| 对网络的要求 | 只要相邻 rank 之间跑满 | 树上的父子之间跑满 | 任意两个 rank 之间跑满 |
+| 适合的区间 | 大消息、小规模、节点内 | 小消息、大规模、跨节点 | 规模大、网络无超额订阅、$$n$$ 是 2 的幂 |
+
+Table: ring、double binary tree 与 recursive halving-doubling 的两本账对照
+
+| n | S | ring | double binary tree | recursive halving-doubling |
 |---|---|---|---|---|
-| 8 | 1 GB | 140 µs + 70 ms ≈ 70.1 ms | 60 µs + 80 ms ≈ 80.1 ms | ring 胜 |
-| ^^ | 64 KB | 140 µs + 4.6 µs ≈ 145 µs | 60 µs + 5.2 µs ≈ 65 µs | tree 胜 |
-| 1024 | 1 GB | 20.5 ms + 80 ms ≈ 100 ms | 200 µs + 80 ms ≈ 80.2 ms | tree 胜 |
-| ^^ | 64 KB | 20.5 ms + 5 µs ≈ 20.5 ms | 200 µs + 5 µs ≈ 205 µs | tree 胜 100 倍 |
+| 8 | 1 GB | 140 µs + 70 ms ≈ 70.1 ms | 60 µs + 80 ms ≈ 80.1 ms | 60 µs + 70 ms ≈ 70.1 ms |
+| ^^ | 64 KB | 140 µs + 4.6 µs ≈ 145 µs | 60 µs + 5.2 µs ≈ 65 µs | 60 µs + 4.6 µs ≈ 65 µs |
+| 1024 | 1 GB | 20.5 ms + 80 ms ≈ 100 ms | 200 µs + 80 ms ≈ 80.2 ms | 200 µs + 80 ms ≈ 80.1 ms |
+| ^^ | 64 KB | 20.5 ms + 5 µs ≈ 20.5 ms | 200 µs + 5 µs ≈ 205 µs | 200 µs + 5 µs ≈ 205 µs |
 
-Table: Ring 与 Double Binary Tree 的算例（α = 10 µs，β = 25 GB/s；非实测）
+Table: 三种算法的算例（α = 10 µs，β = 25 GB/s；非实测）
 
-把卡数 n 从 4 连续变到 1024，两种消息各画一对曲线，表里的 8 个数是图上的圆点：
+把 ring 和 tree 的卡数 n 从 4 连续变到 1024，两种消息各画一对曲线，圆点是表里的数。halving-doubling 在 1 GB 时贴着两条曲线中较低的一条，在 64 KB 时与 tree 重合，没有另画：
 
 ![ring 与 double binary tree 的 T 随卡数 n 的变化：1 GB 时两者接近，n 约 64 起 tree 更快；64 KB 时 ring 随 n 线性增长](/img/in-post/collective-communication-primitives-and-cost-model-ring-vs-tree-by-n.svg)
 
 tree 的曲线是台阶状的：步数 $$2\lceil\log_2 n\rceil$$ 只在 n 跨过 2 的幂时才加 2。
 
-结论：8 卡以内、消息大，ring 赢一点；规模一大或消息一小，tree 赢很多。ring 的唯一优势是带宽账上那个 $$\frac{n-1}{n}$$，$$n = 8$$ 时值 12.5%，$$n = 64$$ 时只剩 1.6%。所以实际系统里 tree 是跨节点的默认，ring 是节点内的默认——NCCL 的选择大致就是这样，只是它还有 NVLS、CollNet 等更多选项，见《NCCL 架构》的[「算法与协议」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)。
+ring 与 tree 之间的结论：8 卡以内、消息大，ring 赢一点；规模一大或消息一小，tree 赢很多。ring 的唯一优势是带宽账上那个 $$\frac{n-1}{n}$$，$$n = 8$$ 时值 12.5%，$$n = 64$$ 时只剩 1.6%。所以实际系统里 tree 是跨节点的默认，ring 是节点内的默认——NCCL 的选择大致就是这样，只是它还有 NVLS、CollNet 等更多选项，见[《NCCL 架构（上）》的「候选：哪些算法和协议能用」一章](/nccl-architecture-initialization-topology-channels-and-tuning-table.html#八候选哪些算法和协议能用)。
 
-### 5. 看一看：NCCL 的调优模型里就是这几个公式
+### 7. 看一看：NCCL 的调优模型里就是这几个公式
 
-NCCL 自己也用这几个公式。NCCL 2.32.3 的代价模型在 `src/tuning/` 目录里，每种算法一个文件，为每种（原语 × 算法 × 协议）估算时间时，步数正是这样定义的：
+NCCL 自己也用 ring 和 tree 的这几个公式。NCCL 2.32.3 的代价模型在 `src/tuning/` 目录里，每种算法一个文件，为每种（原语 × 算法 × 协议）估算时间时，步数正是这样定义的：
 
 ```cpp title='src/tuning 里的步数与 tree 的 0.92 系数'
 // src/tuning/tuning_general.cc, ncclTuningGetNsteps（NCCL 2.32.3）
@@ -634,7 +654,7 @@ if (c == ncclFuncAllReduce) {
 }
 ```
 
-ring all_reduce 走 $$2(n-1)$$ 步、reduce_scatter 与 all_gather 走 $$n-1$$ 步，与第五章一致；tree 的带宽乘 0.92 的经验系数，延迟按"节点内链 + 节点间树"算——后一条是第八章分层算法的内容。NCCL 用这套 α-β 模型给每个候选算法打分、选最快的那个，`NCCL_ALGO` / `NCCL_PROTO` 环境变量（在 `src/tuning/cost_model.cc` 与 `src/tuning/tuning.cc` 里以 `ncclGetEnv("NCCL_ALGO")` 读取）可以覆盖这个选择。《NCCL 架构》的[「调优模型：NCCL 如何估算时间」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#八调优模型nccl-如何估算时间)会把这张调优表整个读一遍。
+ring all_reduce 走 $$2(n-1)$$ 步、reduce_scatter 与 all_gather 走 $$n-1$$ 步，与第五章一致；tree 的带宽乘 0.92 的经验系数，延迟按"节点内链 + 节点间树"算——后一条是第八章分层算法的内容。NCCL 用这套 α-β 模型给每个候选算法打分、选最快的那个，`NCCL_ALGO` / `NCCL_PROTO` 环境变量（在 `src/tuning/cost_model.cc` 与 `src/tuning/tuning.cc` 里以 `ncclGetEnv("NCCL_ALGO")` 读取）可以覆盖这个选择。[《NCCL 架构（上）》的「调优表：给每种组合填延迟和带宽」一章](/nccl-architecture-initialization-topology-channels-and-tuning-table.html#九调优表给每种组合填延迟和带宽)会把这张调优表整个读一遍。
 
 ## 七、algbw 与 busbw
 
@@ -659,29 +679,14 @@ void AllReduceGetBw(size_t count, size_t typesize, double sec, double* algBw, do
 }
 ```
 
-`/ 1.0E9` 说明 nccl-tests 的 GB/s 是 $$10^9$$ 字节每秒，与网卡的 Gb/s 换算一致（HDR 200 Gb/s = 25 GB/s），与 GiB 无关；`factor` 就是 $$\frac{2(n-1)}{n}$$。其他几个原语（各在同名 `.cu` 文件的 `*GetBw` 函数）：
+`/ 1.0E9` 说明 nccl-tests 的 GB/s 是 $$10^9$$ 字节每秒，与网卡的 Gb/s 换算一致（HDR 200 Gb/s = 25 GB/s），与 GiB 无关；`factor` 就是 $$\frac{2(n-1)}{n}$$。
 
-```cpp title='all_gather / reduce_scatter / all_to_all 的 GetBw'
-// src/all_gather.cu  AllGatherGetBw
-double baseBw = (double)(count * typesize * nranks) / 1.0E9 / sec;   // S 是 n 份拼接后的总量
-double factor = ((double)(nranks - 1))/((double)nranks);
+其他原语各在同名 `.cu` 文件的 `*GetBw` 函数里，写法一样，只有两处不同：
 
-// src/reduce_scatter.cu  ReduceScatterGetBw
-double baseBw = (double)(count * typesize * nranks) / 1.0E9 / sec;   // S 是输入总量
-double factor = ((double)(nranks - 1))/((double)nranks);
+- **`factor`**：all_gather、reduce_scatter、all_to_all 是 $$\frac{n-1}{n}$$，broadcast 与 reduce 是 1。
+- **`baseBw`**：all_gather、reduce_scatter、all_to_all 多乘一个 `nranks`。这里的 `count` 是每个 rank 的那一份（`AllGatherGetCollByteCount` 把 `sendcount` 设为 `count/nranks`），乘回 `nranks` 后 $$S$$ 是总量，与第三章的约定一致。
 
-// src/alltoall.cu  AlltoAllGetBw
-double baseBw = (double)(count * nranks * typesize) / 1.0E9 / sec;
-double factor = ((double)(nranks-1))/((double)(nranks));
-
-// src/broadcast.cu  BroadcastGetBw
-double factor = 1;
-
-// src/reduce.cu  ReduceGetBw
-*busBw = baseBw;                                                      // factor 1
-```
-
-注意 all_gather、reduce_scatter、all_to_all 三个的 `baseBw` 里多乘了 `nranks`：这里的 `count` 是每个 rank 的那一份（由各文件的 `*GetCollByteCount` 算出，例如 `AllGatherGetCollByteCount` 把 `sendcount` 设为 `count/nranks`），乘回 `nranks` 后 $$S$$ 是总量，与第三章的约定一致。`common.cu` 的 `BenchTime` 在计时后调用 `args->collTest->getBw(...)`，传入的 `nranks` 是 `nProcs * nThreads * nGpus`，即 communicator 的总 rank 数。
+`nranks` 由 `common.cu` 的 `BenchTime` 传入，等于 `nProcs * nThreads * nGpus`，即 communicator 的总 rank 数。
 
 ### 2. 各原语的系数表
 
@@ -715,7 +720,7 @@ Table: 不同卡数下 all_reduce 的 algbw 与 busbw
 
 ![algbw 与 busbw 随卡数 n 的变化：链路一直跑满，algbw 从 25 降到 10 GB/s，busbw 贴着 25 GB/s](/img/in-post/collective-communication-primitives-and-cost-model-algbw-busbw-by-n.svg)
 
-algbw 一列随 $$n$$ 从 25 掉到 10，busbw 一列在 25 附近不动。（1024 卡的 ring 会降到 19.9 GB/s，但那 20% 是 2046 步的 α 账，不是链路的账；换 tree 就回到 24.9。）这就是它能与硬件标称值直接比的原因：nccl-tests 的 busbw 平台是 23 GB/s、链路是 25 GB/s，你立刻知道链路效率 92%；如果平台是 12 GB/s，你知道差了一倍，该去查路径、GDR、channel 数（[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)）。
+algbw 一列随 $$n$$ 从 25 掉到 10，busbw 一列在 25 附近不动。（1024 卡的 ring 会降到 19.9 GB/s，但那 20% 是 2046 步的 α 账，不是链路的账；换 tree 就回到 24.9。）这就是它能与硬件标称值直接比的原因：nccl-tests 的 busbw 平台是 23 GB/s、链路是 25 GB/s，你立刻知道链路效率 92%；如果平台是 12 GB/s，你知道差了一倍，该去查路径、GDR、channel 数（[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)）。
 
 algbw 回答用户的问题："1 GB 梯度多久能同步完"——它就是 $$S/T$$，与你关心的张量直接相关。busbw 回答工程师的问题："链路跑满了没有"。看曲线时看 busbw，算迭代时间时用 algbw。
 
@@ -723,7 +728,7 @@ algbw 回答用户的问题："1 GB 梯度多久能同步完"——它就是 $$S
 
 ### 4. 测一测、比一比：从曲线上能读出什么
 
-把本篇的模型和 nccl-tests 的曲线对起来，有四个可以直接读出的量。[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)会展开工具用法，这里给出读法：
+把本篇的模型和 nccl-tests 的曲线对起来，有四个可以直接读出的量。[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)会展开工具用法，这里给出读法：
 
 ![从 nccl-tests 的 busbw 曲线上读出四个量：① 右端平台、② 半高处的拐点、③ 左端的斜线、④ 不同卡数的平台是否重合](/img/in-post/collective-communication-primitives-and-cost-model-busbw-curve-readings.svg)
 
@@ -732,15 +737,15 @@ algbw 回答用户的问题："1 GB 梯度多久能同步完"——它就是 $$S
 - **拐点位置 vs nαβ**：曲线达到平台一半高度的 $$S$$ 大约是 $$n\alpha\beta$$。已知 $$n$$ 和 β，反推 α；与左端平台反推的 α 对不上，说明中间段有额外开销（比如算法切换点选得不好）。
 - **不同 n 的曲线平台是否重合**：按 busbw 画，2 卡与 8 卡的平台应该基本重合；不重合说明拓扑上某些 rank 之间的路径比其他 rank 差（比如跨了 PCIe switch 或 NUMA）。
 
-这四条是本篇给《nccl-tests、调优与排障》"比一比"的检查项，它们不需要机器，只需要模型。
+这四条是本篇给《通信调优与排障（上）》"比一比"的检查项，它们不需要机器，只需要模型。
 
 ## 八、分层与多级算法
 
 ### 1. 两个 β、两个 α
 
-到目前为止的模型假设所有链路一样。真实的集群不是：节点内 8 张卡通过 NVSwitch 互联，每张卡单向几百 GB/s、一步几 µs；节点之间每张卡一张 400 Gb/s 网卡，单向 50 GB/s、一步十几 µs。按标称值算，两者带宽差 7–9 倍（H100 NVLink 单向 450 GB/s 对网卡 50 GB/s 是 9 倍；用 NCCL 自己的可用估算 371 GB/s 算是 7.4 倍），延迟差约 4 倍（NCCL 调优表里 NET 档 Ring Simple 14 µs 对 NVLink 档 3.4 µs）。这里比的是**每张卡对每张卡**；《硬件互联》里「节点内比节点间快 9 倍」比的是**整机对整机**（8 × 450 GB/s 对 8 × 50 GB/s），两个口径的倍数相同，分子分母都乘了 8。
+到目前为止的模型假设所有链路一样。真实的集群不是：节点内 8 张卡通过 NVSwitch 互联，每张卡单向几百 GB/s、一步几 µs；节点之间每张卡一张 400 Gb/s 网卡，单向 50 GB/s、一步十几 µs。按标称值算，两者带宽差 7–9 倍（H100 NVLink 单向 450 GB/s 对网卡 50 GB/s 是 9 倍；用 NCCL 自己的可用估算 371 GB/s 算是 7.4 倍），延迟差约 4 倍（NCCL 调优表里 NET 档 Ring Simple 14 µs 对 NVLink 档 3.4 µs）。这里比的是每张卡对每张卡。
 
-一个跨 4 个节点、32 张卡的平坦 ring 会怎样？环上 32 条边中有 4 条跨节点（每个节点进一条、出一条），28 条在节点内。ring 的每一步所有 rank 同时收发，一步的时间由**最慢的那条边**决定；带宽项是 $$\frac{2(n-1)}{n}\frac{S}{\beta_{\min}}$$，$$\beta_{\min}$$ 是节点间链路。更糟的是每个节点只有一条出边跨节点，8 张网卡只用了 1 张——除非 NCCL 建多条环让不同的环从不同网卡出去（它确实这么做，这就是 channel，见《NCCL 架构》的[「transport 与 channel」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#六transport-与-channel)）。
+一个跨 4 个节点、32 张卡的平坦 ring 会怎样？环上 32 条边中有 4 条跨节点（每个节点进一条、出一条），28 条在节点内。ring 的每一步所有 rank 同时收发，一步的时间由**最慢的那条边**决定；带宽项是 $$\frac{2(n-1)}{n}\frac{S}{\beta_{\min}}$$，$$\beta_{\min}$$ 是节点间链路。更糟的是每个节点只有一条出边跨节点，8 张网卡只用了 1 张——除非 NCCL 建多条环让不同的环从不同网卡出去（它确实这么做，这就是 channel，见[《NCCL 架构（上）》的「channel：一条 ring 变成一条 channel」一章](/nccl-architecture-initialization-topology-channels-and-tuning-table.html#六channel一条-ring-变成一条-channel)）。
 
 ![32 卡平坦 ring 跨 4 个节点：28 条边走 NVLink，4 条跨节点的边经网卡，每个节点只有 N7 在发、N0 在收](/img/in-post/collective-communication-primitives-and-cost-model-flat-ring-across-nodes.svg)
 
@@ -759,6 +764,14 @@ $$N$$ 个节点、每节点 $$p$$ 张卡（$$n = Np$$）。节点内参数 $$(\a
 ![两级 all_reduce 的三步：节点内 ring、节点间 ring、节点内 ring。上：第 1、3 步每个节点内 8 张卡一个 8-rank ring（NVLink，S 字节）；下：第 2 步每一列 4 张卡一个 4-rank ring（各搬 S/8，走各自的网卡），8 条 ring 同时进行](/img/in-post/collective-communication-primitives-and-cost-model-two-level-all-reduce.svg)
 
 第 1 步之后第 $$j$$ 列的卡持有的是本节点第 $$j$$ 块（$$S/p$$）的节点内归约结果，所以第 2 步只需要**同一列**的 4 张卡之间做 all_reduce；4 个节点各 8 张网卡，每张网卡恰好服务一列。
+
+把规模缩到 2 个节点、每节点 2 张卡，用第五章那组初值看数据怎样变：
+
+![两级 all_reduce 每一步之后各 rank 手上的块：2 个节点 × 2 张卡，初值 4r + k + 1](/img/in-post/collective-communication-primitives-and-cost-model-two-level-cells.svg)
+
+- 第 1 步后，r0 手上是节点 0 的块 0、1 之和 1 + 5 = 6、2 + 6 = 8，r2 手上是节点 1 的同一对块 22、24；
+- 第 2 步，r0 只需要和 r2 交换：6 + 22 = **28**，8 + 24 = **32**。r1 与 r3 同时用另一对网卡做块 2、3；
+- 第 3 步在节点内把两半拼齐。跨节点的链路上，每张网卡只搬了一半数据。
 
 代价：
 
@@ -786,17 +799,22 @@ Table: 两级与平坦 ring 的代价对比：16 ms 对 78 ms（N = 4、p = 8、
 
 ### 3. 延迟账上的分层
 
-分层对延迟账同样有效，且更明显。上面的两级算法步数是 $$2(p-1) + 2(N-1) = 14 + 6 = 20$$，平坦 ring 是 62；如果节点间用 tree，步数是 $$2(p-1) + 2\log_2 N = 14 + 4 = 18$$。更重要的是**哪些步付的是小 α、哪些步付的是大 α**：两级算法里 14 步付 $$\alpha_i = 3$$ µs、6 步付 $$\alpha_e = 10$$ µs，合计 102 µs；平坦 ring 要走 62 步，每一步都有 4 条边在跨节点、28 条边在节点内。最坏的估法是每一步都等最慢的那条边，62 步全按 $$\alpha_e$$ 算，合计 620 µs。这是上界：一块数据自己走的 62 跳里只有约 8 跳跨节点，NCCL 的调优模型就按这个混合来算。
+分层对延迟账同样有效，且更明显。上面的两级算法步数是 $$2(p-1) + 2(N-1) = 14 + 6 = 20$$，平坦 ring 是 62；如果节点间用 tree，步数是 $$2(p-1) + 2\log_2 N = 14 + 4 = 18$$。更重要的是哪些步付小 α、哪些步付大 α：
 
-第六章第 5 节引用的 NCCL tree 延迟公式 $$2\,[(p-1)\,\alpha_i + \log_2 N \cdot \alpha_e]$$ 正是这个结构：节点内一条链（$$p - 1$$ 步）、节点间一棵树（$$\log_2 N$$ 步），reduce 与 broadcast 各一遍。NCCL 的 tree 算法本身就是分层的。
+![两级 ring 与平坦 ring 的延迟项：32 卡、4 个节点，每一格是一步](/img/in-post/collective-communication-primitives-and-cost-model-two-level-latency.svg)
+
+- **两级**：14 步付 $$\alpha_i = 3$$ µs，6 步付 $$\alpha_e = 10$$ µs，合计 102 µs。
+- **平坦 ring**：每一步都有 4 条边跨节点、28 条边在节点内。最坏的估法是每一步都等最慢的那条边，62 步全按 $$\alpha_e$$ 算，合计 620 µs。这是上界：一块数据自己走的 62 跳里只有约 8 跳跨节点，NCCL 的调优模型就按这个混合来算。
+
+第六章第 7 节引用的 NCCL tree 延迟公式 $$2\,[(p-1)\,\alpha_i + \log_2 N \cdot \alpha_e]$$ 正是这个结构：节点内一条链（$$p - 1$$ 步）、节点间一棵树（$$\log_2 N$$ 步），reduce 与 broadcast 各一遍。NCCL 的 tree 算法本身就是分层的。
 
 ### 4. 分层的代价与前提
 
 分层不是免费的，上面那笔账有三个前提：
 
-1. **"同一位置的卡"之间有独立的网卡**，即每 GPU 一张 NIC。这就是《硬件互联》的[「集群级拓扑：fat-tree 与 rail-optimized」一节](/hardware-interconnect-pcie-nvlink-and-topology.html#八集群级拓扑fat-tree-与-rail-optimized)讲的 rail-optimized 设计的原因。
+1. **"同一位置的卡"之间有独立的网卡**，即每 GPU 一张 NIC。这就是《硬件互联》的[「集群级拓扑：fat-tree 与 rail-optimized」一节](/hardware-interconnect-pcie-nvlink-and-topology.html#十集群级拓扑fat-tree-与-rail-optimized)讲的 rail-optimized 设计的原因。
 2. **节点内的链路确实比节点间快得多**。PCIe 机器上 $$\beta_i$$ 可能只有 $$\beta_e$$ 的一两倍，分层的收益就小。
-3. **$$p$$ 张网卡能同时跑满**。NIC 与 GPU 的 PCIe 亲和不对时跑不满，见《硬件互联》的[「NUMA 与亲和」一节](/hardware-interconnect-pcie-nvlink-and-topology.html#六numa-与亲和)与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)。
+3. **$$p$$ 张网卡能同时跑满**。NIC 与 GPU 的 PCIe 亲和不对时跑不满，见《硬件互联》的[「NUMA 与亲和」一节](/hardware-interconnect-pcie-nvlink-and-topology.html#九numa-与亲和)与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)。
 
 另外，节点内两段各自要付 $$(p-1)\alpha_i$$，小消息时这一项不可忽略：64 KB 的 all_reduce 在两级算法下是 $$14 \times 3 + 6 \times 10 = 102$$ µs，仍是纯延迟主导，分层帮不了它——它需要的是更少的步数（tree）、更低的 α（协议、custom kernel）或者干脆不做这么小的通信（合并）。
 
@@ -804,7 +822,13 @@ Table: 两级与平坦 ring 的代价对比：16 ms 对 78 ms（N = 4、p = 8、
 
 ### 1. 三个量级、三种账
 
-给第四章那条对数轴的每一段填上两本账的比例。以 8 卡为单位，两种链路（IB HDR：α = 10 µs、β = 25 GB/s；NVLink：α = 3 µs、β = 200 GB/s；均为典型量级、非实测），ring all_reduce：
+把第四章的所有消息放到一条对数轴上：
+
+![训练与推理的消息大小放到一条对数轴上：decode TP all_reduce 128–512 KB，DDP bucket 25 MiB，TP/PP 激活 32 MB，FSDP 一层 400 MB，KV cache 1.3 GB，全部梯度 14 GB；下方是 8 卡 IB ring 的延迟主导、拐点区、带宽主导三段](/img/in-post/collective-communication-primitives-and-cost-model-message-size-spectrum.svg)
+
+三段按延迟占比划分：超过 80% 算延迟主导，低于 20% 算带宽主导，中间是拐点区。8 卡 IB ring 的拐点 $$S^* \approx 2$$ MB，两个分界就是 $$S^*/4 \approx 512$$ KB 和 $$4S^* \approx 8$$ MB。NVLink 上拐点右移到约 5 MB。
+
+逐个算出时间和延迟占比。以 8 卡为单位，两种链路（IB HDR：α = 10 µs、β = 25 GB/s；NVLink：α = 3 µs、β = 200 GB/s；均为典型量级、非实测），ring all_reduce：
 
 | 消息 | 场景 | IB HDR 8 卡 T | IB 延迟占比 | NVLink 8 卡 T | NVLink 延迟占比 |
 |---|---|---|---|---|---|
@@ -821,7 +845,7 @@ Table: 64 KB 到 1 GB：IB 与 NVLink 8 卡的时间与延迟占比
 
 **说明**：
 
-- **几十到几百 KB（decode TP）**：IB 上 79%–97%、NVLink 上 90% 以上的时间是延迟。换更快的链路几乎无效；有效的是减少步数（tree、one-shot 的 custom all-reduce）、降低每步的 α（LL 协议、绕开 kernel 启动与 proxy）、或减少通信次数。《推理侧的通信》里的 custom all-reduce 把 8 卡 128 KB 从 NCCL 的几十 µs 降到十几 µs（[「看一看：custom all-reduce 的实现」一节](/inference-communication-custom-all-reduce-and-kv-transfer.html#三看一看custom-all-reduce-的实现)），省的全是 α。
+- **几十到几百 KB（decode TP）**：IB 上 79%–97%、NVLink 上 90% 以上的时间是延迟。换更快的链路几乎无效；有效的是减少步数（tree、one-shot 的 custom all-reduce）、降低每步的 α（LL 协议、绕开 kernel 启动与 proxy）、或减少通信次数。《推理侧的通信》里的 custom all-reduce 把 8 卡 128 KB 从 NCCL 的约 17 µs 降到约 10 µs（按 NCCL 调优常数推算，见[「custom all-reduce」一章](/inference-communication-small-all-reduce-bypassing-nccl.html#三custom-all-reduce直接读对端显存)），省的全是 α。
 - **几 MB 到几十 MB（DDP bucket、TP/PP 激活）**：IB 上处于拐点附近到带宽主导之间，两本账都要看；NVLink 上已经是带宽主导。DDP 把桶设成 25 MiB 而不是 1 MB，就是为了把梯度同步从拐点左边推到右边——8 卡 IB 上 25 个 1 MiB 的消息要 $$25 \times (140 + 73)\ \mu\text{s} \approx 5.3$$ ms，一个 25 MiB 的消息只要 1.98 ms。
 - **几百 MB 到 GB（FSDP 大层、KV cache、整体梯度）**：纯带宽主导。看的是链路速率、算法效率、能否用上所有网卡、GDR 是否生效、能否与计算重叠。α 估错一个量级对结果没有影响。
 
@@ -842,18 +866,11 @@ Table: 7B 模型 64 卡 DDP 一次梯度 all_reduce 的账（8 节点 × 8 卡�
 
 ### 3. 比一比：从一个实测数字反推该查哪一层
 
-拿到实测数字后，按下面的步骤判断：
-
-1. **算理论值**。用 `cost_model.py`（下一章）输入 $$n$$、$$S$$、链路标称 β、量级 α，得到 $$T_{\text{model}}$$ 与 busbw。
-2. **判断区间**。看延迟占比：> 80% 是延迟主导，< 20% 是带宽主导，中间是拐点区。
-3. **带宽主导时**，比 busbw：实测 / 标称 ≥ 80% 正常；50–80% 查协议效率与 channel 数；< 50% 查路径（是否走了 PCIe 而非 NVLink、是否走了 Socket 而非 IB、GDR 是否生效）——第二、三、六篇。
-4. **延迟主导时**，比 $$T / \text{步数}$$ 反推 α：IB 上一步 5–20 µs、NVLink 上 2–5 µs 正常；显著高于此查协议选择、跨 NUMA、proxy 线程、框架侧是否有额外同步——第四、五、六篇。
-5. **拐点区**，两个都算；先确认 β 正常再看 α，因为 β 的问题更容易定位。
-6. **模型不适用的情形**：all_to_all（流量模式不同）、有 straggler（所有 rank 等最慢的）、通信与计算重叠时被抢了 SM——这些在 profiler 里表现为通信时间远大于模型值且方差大。
+拿到实测数字后，先用下一章的 `cost_model.py` 输入 $$n$$、$$S$$、链路标称 β、量级 α，得到理论时间与 busbw，再按延迟占比分三路查：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：从一个实测数字反推该查哪一层：先算理论值，按延迟占比分三个区间，各区间查不同的东西（模型不适用的情形见上面第 6 条）
+%% 图：从一个实测数字反推该查哪一层：先算理论值，按延迟占比分三个区间，各区间查不同的东西
 flowchart TB
   M["<b>实测：n、S、T</b><br/>• cost_model.py 算 T_model 与 busbw<br/>• 延迟占比 = 步数 × α ÷ T_model"]
   Q{"延迟占比？"}
@@ -866,24 +883,64 @@ flowchart TB
   Q -- "高于 80%" --> L
 ```
 
-前两步不需要机器；后四步每一步都指向后面某一篇。
+**说明**：
+
+- **带宽主导**：比 busbw。低于标称的一半，多半是路径不对：走了 PCIe 而非 NVLink、走了 Socket 而非 IB，或 GDR 没有生效。路径怎样查见[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html)与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)。
+- **延迟主导**：比每步的 α。协议选择见[《NCCL 架构（下）》](/nccl-architecture-execution-how-one-all-reduce-runs.html)，框架侧的同步见[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)。
+- **拐点区**：先查 β，因为 β 的问题更容易定位。
+- **模型不适用的情形**：all_to_all（流量模式不同）、有 straggler（所有 rank 等最慢的）、通信与计算重叠时被抢了 SM。这些在 profiler 里表现为通信时间远大于模型值，且方差大。
+
+逐项怎样测、怎样排，见[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)。
 
 ## 十、本文小结
 
 ### 1. 要点回顾
 
-- α-β 模型：$$T = \alpha + S/\beta$$；单消息拐点 $$S^* = \alpha\beta$$；链路越快拐点越大，换快网卡对小消息无效。
-- 集合通信有八个原语；all_reduce = reduce_scatter + all_gather 是 ring 的基础，all_reduce = reduce + broadcast 是 tree 的基础；broadcast/reduce、scatter/gather、all_gather/reduce_scatter 互为对偶，实现上可以互相翻转。
-- 每个原语每 rank 至少接收的字节数：all_reduce $$\frac{2(n-1)}{n}S$$，all_gather / reduce_scatter / all_to_all $$\frac{n-1}{n}S$$，broadcast / reduce $$S$$。这一列就是 busbw 的系数。
-- 训练：DP 的梯度 all_reduce（25 MiB 桶，带宽账）、FSDP 的 all_gather / reduce_scatter（几百 MB 一层）、TP 的 all_reduce（几十 MB、关键路径、不出节点）、PP 的 send/recv、MoE 的 all_to_all（$$n(n-1)$$ 条流）。推理：decode TP 的 all_reduce（几十到几百 KB，延迟账）、PD 分离的 KV 传输（GB 级点对点，带宽账）。
-- ring all_reduce：$$T = 2(n-1)\alpha + \frac{2(n-1)}{n}\frac{S}{\beta}$$。带宽项 $$\to 2S/\beta$$ 与 $$n$$ 无关（大消息最优），延迟项随 $$n$$ 线性增长（小消息、大规模失败）。集体拐点 $$S^* = n\alpha\beta$$，8 卡 IB 约 2 MB。
-- 核心问题：8 卡、25 GB/s、α = 10 µs，1 GB 约 70 ms（延迟占 0.2%，只对 β 敏感），64 KB 约 145 µs（带宽占 3%，只对 α 与步数敏感）。
-- tree：延迟 $$2\lceil\log_2 n\rceil\alpha$$；朴素二叉树带宽只有 ring 一半（叶子只用链路一个方向、内部节点一个方向扛两倍）；double binary tree 用两棵互补的树各走一半数据，把带宽补回 $$2S/\beta$$。
-- algbw = $$S/T$$ 随 $$n$$ 变，回答"这个张量多久同步完"；busbw = algbw × 系数，链路跑满时等于链路单向带宽、与 $$n$$ 无关，是唯一能与硬件标称值直接比的数字。非 ring 算法（NVLS、两级）下 busbw 可超过链路带宽。
-- 分层：节点内 reduce_scatter → 节点间 all_reduce（$$S/p$$，走 $$p$$ 张网卡）→ 节点内 all_gather；节点间流量每网卡减到 $$1/p$$，4 节点 32 卡的算例快 4.8 倍。NCCL 的 tree 本身就是"节点内链 + 节点间树"的分层结构。
-- 消息大小的谱：几十 KB 是纯延迟（减步数、降 α、合并），几 MB 到几十 MB 是拐点区（两本账都算），几百 MB 以上是纯带宽（链路、效率、多网卡、重叠）。
+- **模型**：一条消息 $$T = \alpha + S/\beta$$，拐点 $$S^* = \alpha\beta$$。链路越快拐点越大，换快网卡对小消息无效。
+- **原语**：每个 rank 至少要接收的字节数由原语决定，与算法无关，它就是 busbw 的系数。`all_reduce = reduce_scatter + all_gather` 是 ring 与 halving-doubling 的骨架，`all_reduce = reduce + broadcast` 是 tree 的骨架。
+- **ring**：带宽项与 $$n$$ 几乎无关，延迟项随 $$n$$ 线性增长，所以大消息最优，小消息、大规模时最差。核心问题的 1 GB 约 70 ms，只对 β 敏感；64 KB 约 145 µs，只对 α 与步数敏感。
+- **tree 与 halving-doubling**：步数都是 $$2\log_2 n$$。单棵树的带宽比 ring 差，两棵互补的树把它补回 $$2S/\beta$$；halving-doubling 两本账都接近最优，代价是对端每步都换、要求任意两点满带宽。
+- **algbw 与 busbw**：algbw 回答「这个张量多久同步完」；busbw 在链路跑满时等于链路单向带宽，是唯一能与硬件标称值直接比的数。NVLS、两级算法下它可以超过链路带宽。
+- **分层**：节点间每张网卡只搬 $$S/p$$，4 节点 32 卡的算例快 4.8 倍。NCCL 的 tree 本身就是「节点内链 + 节点间树」。
+- **消息大小**：decode 的 TP all_reduce（几十到几百 KB）是纯延迟，要减步数、降 α 或合并；DDP 的桶、TP 激活（几十 MB）两本账都要算；FSDP 大层与 KV cache（几百 MB 以上）是纯带宽，看链路、多网卡和重叠。
 
-### 2. 公式速查
+### 2. 推算链与七个量
+
+把全文的量连起来，每个方框是一个要定下来的量，箭头是谁决定谁：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+%% 图：从并行策略到理论时间的推算链：原语的下界、算法的步数与字节数、α-β 代入、algbw 与 busbw 的换算
+flowchart TB
+    W["<b>并行策略产生的通信</b><br/>• DP 的梯度桶、TP 的激活、MoE 的 token、decode 的小张量<br/>• 定下参与者数 n 与数据量 S（第四章）"]
+    P["<b>原语：语义与下界</b><br/>• 八个原语、三组对偶、两条组合等式<br/>• 每 rank 至少要收多少字节（第三章）"]
+    A["<b>算法：走几步、每步搬多少</b><br/>• ring：2(n−1) 步，每步 S/n 字节（第五章）<br/>• double binary tree：2⌈log₂ n⌉ 步（第六章）<br/>• halving-doubling：2 log₂ n 步（第六章）<br/>• 两级：节点内与节点间分开算（第八章）"]
+    HW["<b>硬件与软件栈：α 和 β</b><br/>• α：握手、kernel 启动、proxy 响应、传播时延<br/>• β：链路单向速率 × 协议效率 × 用上几条（第二章）"]
+    M["<b>α-β 模型：两项相加</b><br/>• 延迟的账 = 步数 × α<br/>• 带宽的账 = 每 rank 字节数 / β（第二章）"]
+    BW["<b>换算成带宽</b><br/>• algbw = S / T：用户关心的数<br/>• busbw = algbw × 原语系数：能与链路比的数（第七章）"]
+    D["<b>落到曲线上的哪一段</b><br/>• 拐点把消息分成延迟主导、拐点区、带宽主导<br/>• 三段的对策完全不同（第九章）"]
+    W -->|"n、S"| A
+    P -->|"下界与 busbw 系数"| A
+    A -->|"步数、每 rank 字节数"| M
+    HW -->|"α、β"| M
+    M -->|"T"| BW
+    M -->|"延迟占比"| D
+    BW -->|"busbw 的平台与左端"| D
+```
+
+| 量 | 由谁决定 | 什么时候定下来 | 想改它要动哪一层 | 本文位置 |
+|---|---|---|---|---|
+| $$n$$（参与者数） | 并行切分的度：DP / TP / EP 的度、节点数 | 建 communicator 时，一次作业内不变 | 改并行配置<br/>或改成分层算法，把一个大 $$n$$ 拆成节点内 $$p$$ 与节点间 $$N$$ | [第四章](#1-训练五种并行的通信模式)、[第八章](#八分层与多级算法) |
+| $$S$$（数据量） | 张量大小 × dtype；DDP 是桶上限 | 每次调用时，一次迭代内可以各不相同 | 合并小消息、调桶大小、换低精度 | [第四章](#四训练与推理需要哪些原语)、[第九章](#九把消息大小的谱放到曲线上) |
+| $$\alpha$$（每步固定开销） | 软件栈为主：kernel 启动、握手、proxy 响应，加上线缆与交换机的传播时延 | 链路与协议选定后，每一步付一次 | 换协议与实现（少一次握手、少一层软件）<br/>或换更短的路径 | [「一条消息」一节](#1-一条消息t--α--sβ) |
+| $$\beta$$（有效带宽） | 链路单向速率 × 协议效率 × 实际用上的链路数 | 机器选型与路径确定后 | 换链路、开 GDR、多 channel / 多网卡 | [「模型忽略了什么」一节](#3-模型忽略了什么) |
+| 步数 | 算法 | 选定算法时 | ring 换 tree 或 halving-doubling（$$2(n-1)$$ 变 $$2\lceil\log_2 n\rceil$$）、分层 | [第五章](#4-总代价与它的两个极限)、[第六章](#1-二叉树的延迟2-log-n) |
+| 每 rank 收发字节数 | 原语的下界 × 算法效率 | 选定算法时 | ring 已经等于下界，再降只能减 $$S$$ | [第三章](#3-每个原语至少要搬多少字节)、[第五章](#4-总代价与它的两个极限) |
+| busbw 系数 | 只看原语和 $$n$$，与算法无关 | 原语确定时 | 不可调——它是口径，不是性能 | [第七章](#2-各原语的系数表) |
+
+Table: 一次集合通信里的七个量：由谁决定、什么时候定下来、想改它要动哪一层
+
+### 3. 公式速查
 
 | | 公式 | 说明 |
 |---|---|---|
@@ -897,8 +954,9 @@ Table: α-β 模型
 | ring all_reduce | 2(n-1) | 2(n-1)/n · S → 2S | S\* = nαβ |
 | ring all_gather | n-1 | (n-1)/n · S → S | ^^ |
 | ring reduce_scatter | n-1 | (n-1)/n · S → S | ^^ |
-| 朴素二叉树 all_reduce | 2⌈log₂n⌉ | 4S（瓶颈链路） | |
+| 单棵二叉树 all_reduce | 2⌈log₂n⌉ | 4S（reduce 与 broadcast 先后做）<br/>3S（两段重叠） | |
 | double binary tree | 2⌈log₂n⌉ | 2S | |
+| recursive halving-doubling | 2 log₂n | 2(n-1)/n · S | S\* = n log₂n · αβ / (n-1) |
 | 两级 ring（N 节点 × p） | 2(p-1) 内 + 2(N-1) 外 | 2(p-1)/p · S / β<sub>i</sub> + 2(N-1)/N · (S/p) / β<sub>e</sub> | |
 | 朴素 reduce + bcast | 2 | (n-1)S 进 + (n-1)S 出（root） | |
 
@@ -928,24 +986,11 @@ Table: 典型量级（非实测；单向）
 
 Table: 核心问题（n=8，β=25 GB/s，α=10 µs）
 
-### 3. 本篇涉及的源码与工具位置
-
-| 路径 | 内容 |
-|---|---|
-| nccl-tests `src/all_reduce.cu` | `AllReduceGetBw`：algbw = S/T，busbw 系数 $$2(n-1)/n$$；`AllReduceGetCollByteCount` |
-| nccl-tests `src/all_gather.cu`、`src/reduce_scatter.cu`、`src/alltoall.cu` | `AllGatherGetBw`、`ReduceScatterGetBw`、`AlltoAllGetBw`：baseBw 乘 `nranks` 得总量，系数 $$(n-1)/n$$ |
-| nccl-tests `src/broadcast.cu`、`src/reduce.cu` | `BroadcastGetBw`、`ReduceGetBw`：系数 1 |
-| nccl-tests `src/common.cu` | `BenchTime` 计时后调用 `collTest->getBw(...)`；`nranks = nProcs * nThreads * nGpus` |
-| NCCL 2.32.3 `src/tuning/` | `ncclTuningGetNsteps`、`ncclTuningTreeModelInit`：ring 步数 $$2(n-1)$$ / $$n-1$$，tree 带宽 ×0.92，tree 延迟 $$2[(p-1)\alpha_i + \log_2 N\,\alpha_e]$$；读取 `NCCL_ALGO` / `NCCL_PROTO` |
-| NCCL 2.32.3 `src/graph/trees.cc` | `ncclGetBtree`、`ncclGetDtree`：单棵与 double binary tree 的构造 |
-| PyTorch `torch/csrc/distributed/c10d/reducer.hpp` | `kDefaultBucketBytesCap = 25 MiB`、`kDefaultFirstBucketBytes = 1 MiB`（DDP bucket 默认值） |
-| comm-probe `cost_model.py` | 本篇增量，见下 |
-
-Table: 本篇涉及的源码与工具位置
-
 ### 4. comm-probe 本篇增量：cost_model.py
 
 comm-probe 的第一个工具是本篇公式的可执行版本。输入 $$n$$、$$S$$、α、β 与算法，输出理论时间、延迟占比、algbw 与 busbw。它不联网、不需要 GPU，后面各篇的每一个实测数字都拿它做参照。
+
+<details markdown="1"><summary>cost_model.py 全文与逐项说明</summary>
 
 ```python title='cost_model.py 全文'
 #!/usr/bin/env python3
@@ -988,6 +1033,12 @@ def tree(coll, n, S, alpha, beta):
         raise SystemExit("tree model implemented for all_reduce only")
     return 2 * math.ceil(math.log2(n)) * alpha, 2 * S / beta
 
+def halving_doubling(coll, n, S, alpha, beta):
+    """recursive halving-doubling all_reduce: 2*log2 n steps, ring's byte count; n must be 2^k."""
+    if coll != "all_reduce" or n & (n - 1):
+        raise SystemExit("hd model: all_reduce only, n must be a power of two")
+    return 2 * int(math.log2(n)) * alpha, 2 * (n - 1) / n * S / beta
+
 def ring_allreduce_time(n, S, alpha_us, beta_gbps):
     """importable helper for later tools (nccl_log_reader.py, plot_sweep.py): returns T in us."""
     lat, bw = ring("all_reduce", n, S, alpha_us * 1e-6, beta_gbps * 1e9)
@@ -1007,7 +1058,7 @@ def main():
     p.add_argument("--size", required=True, help="S, e.g. 64K, 25M, 1G (total bytes)")
     p.add_argument("--alpha", type=float, default=10.0, help="per-step latency, us")
     p.add_argument("--beta", type=float, default=25.0, help="link bandwidth, GB/s (1e9 B/s)")
-    p.add_argument("--algo", choices=["ring", "tree", "2level"], default="ring")
+    p.add_argument("--algo", choices=["ring", "tree", "hd", "2level"], default="ring")
     p.add_argument("--coll", default="all_reduce",
                    choices=["all_reduce", "all_gather", "reduce_scatter",
                             "all_to_all", "broadcast", "reduce"])
@@ -1021,6 +1072,8 @@ def main():
         lat, bw = ring(a.coll, a.n, S, alpha, beta)
     elif a.algo == "tree":
         lat, bw = tree(a.coll, a.n, S, alpha, beta)
+    elif a.algo == "hd":
+        lat, bw = halving_doubling(a.coll, a.n, S, alpha, beta)
     else:
         lat, bw = two_level(a.coll, a.n, S, alpha, beta, a.ppn,
                             a.alpha_intra * 1e-6, a.beta_intra * 1e9)
@@ -1039,12 +1092,14 @@ if __name__ == "__main__":
 - `parse_size` 里 `1G` 是 $$2^{30}$$ 字节，与 nccl-tests `-b`/`-e` 参数的口径一致，所以下面表里 1G 的时间是 75.3 ms 而不是正文用 $$10^9$$ 算的 70 ms；
 - β 的单位是 $$10^9$$ B/s，与 nccl-tests 和网卡的口径一致；
 - `ring` 函数对 broadcast / reduce 用的是流水化链（$$n-1$$ 步、每 rank $$S$$ 字节），与 NCCL 的 ring broadcast 一致；
-- `tree` 只实现了 double binary tree 的 all_reduce；
+- `tree` 只实现了 double binary tree 的 all_reduce，`halving_doubling` 要求 $$n$$ 是 2 的幂；
 - `two_level` 假设每张卡有自己的节点间链路。
+
+</details>
 
 一组示例运行（默认 α = 10 µs、β = 25 GB/s；`2level` 默认节点内 α = 3 µs、β = 200 GB/s）：
 
-```text title='cost_model.py 的输出：ring 与 tree 在四个消息大小下的账'
+```text title='cost_model.py 的输出：各算法在几个消息大小下的账'
 $ for s in 64K 2M 25M 1G; do ./cost_model.py --n 8 --size $s; done
 all_reduce     ring   n=8    S=  64K  T=      144.6 us  lat= 96.8%  algbw=   0.45  busbw=   0.79 GB/s
 all_reduce     ring   n=8    S=   2M  T=      286.8 us  lat= 48.8%  algbw=   7.31  busbw=  12.80 GB/s
@@ -1053,6 +1108,9 @@ all_reduce     ring   n=8    S=   1G  T=    75301.9 us  lat=  0.2%  algbw=  14.2
 
 $ ./cost_model.py --n 8 --size 64K --algo tree
 all_reduce     tree   n=8    S=  64K  T=       65.2 us  lat= 92.0%  algbw=   1.00  busbw=   1.76 GB/s
+$ ./cost_model.py --n 8 --size 64K --algo hd;  ./cost_model.py --n 8 --size 1G --algo hd
+all_reduce     hd     n=8    S=  64K  T=       64.6 us  lat= 92.9%  algbw=   1.01  busbw=   1.78 GB/s
+all_reduce     hd     n=8    S=   1G  T=    75221.9 us  lat=  0.1%  algbw=  14.27  busbw=  24.98 GB/s
 $ ./cost_model.py --n 1024 --size 64K;  ./cost_model.py --n 1024 --size 64K --algo tree
 all_reduce     ring   n=1024 S=  64K  T=    20465.2 us  lat=100.0%  algbw=   0.00  busbw=   0.01 GB/s
 all_reduce     tree   n=1024 S=  64K  T=      205.2 us  lat= 97.4%  algbw=   0.32  busbw=   0.64 GB/s
@@ -1070,11 +1128,26 @@ all_gather     ring   n=8    S=   1G  T=    37651.0 us  lat=  0.2%  algbw=  28.5
 **说明**：
 
 - 第一组是第五章的核心问题与第九章的谱（2 MB 处延迟占比 48.8%，正是拐点）；
-- 第二组是第六章 Ring vs Tree 表里的 1024 卡；
+- 第二组是第六章对照表里的数：halving-doubling 在 64 KB 时与 tree 一样快，在 1 GB 时与 ring 一样快；
 - 第三组是第八章两级算法的 4.8 倍与 busbw 超过链路的现象；
 - 最后两行分别是《推理侧的通信》要处理的 decode 场景，以及 all_gather 的 busbw 与 all_reduce 一样落在链路带宽上、algbw 却不同。
 
-后面几篇对这个脚本的使用方式是：《硬件互联》的[「测一测：每段链路的实际带宽」一节](/hardware-interconnect-pcie-nvlink-and-topology.html#九测一测每段链路的实际带宽)用 `nvbandwidth` 与 `ib_write_bw` 测出你机器上真实的 β，《nccl-tests、调优与排障》用 nccl-tests 最小消息的时间反推 α，把默认值换掉；然后每一条实测曲线都与它输出的理论值比，差距就是那一篇要解释的东西。
+后面几篇对这个脚本的使用方式是：《硬件互联》的[「测一测：每段链路的实际带宽」一节](/hardware-interconnect-pcie-nvlink-and-topology.html#五测一测每段链路的实际带宽)用 `nvbandwidth` 与 `ib_write_bw` 测出你机器上真实的 β，《通信调优与排障（上）》用 nccl-tests 最小消息的时间反推 α，把默认值换掉；然后每一条实测曲线都与它输出的理论值比，差距就是那一篇要解释的东西。
+
+### 5. 本篇涉及的源码与工具位置
+
+| 路径 | 内容 |
+|---|---|
+| nccl-tests `src/all_reduce.cu` | `AllReduceGetBw`：algbw = S/T，busbw 系数 $$2(n-1)/n$$；`AllReduceGetCollByteCount` |
+| nccl-tests `src/all_gather.cu`、`src/reduce_scatter.cu`、`src/alltoall.cu` | `AllGatherGetBw`、`ReduceScatterGetBw`、`AlltoAllGetBw`：baseBw 乘 `nranks` 得总量，系数 $$(n-1)/n$$ |
+| nccl-tests `src/broadcast.cu`、`src/reduce.cu` | `BroadcastGetBw`、`ReduceGetBw`：系数 1 |
+| nccl-tests `src/common.cu` | `BenchTime` 计时后调用 `collTest->getBw(...)`；`nranks = nProcs * nThreads * nGpus` |
+| NCCL 2.32.3 `src/tuning/` | `ncclTuningGetNsteps`、`ncclTuningTreeModelInit`：ring 步数 $$2(n-1)$$ / $$n-1$$，tree 带宽 ×0.92，tree 延迟 $$2[(p-1)\alpha_i + \log_2 N\,\alpha_e]$$；读取 `NCCL_ALGO` / `NCCL_PROTO` |
+| NCCL 2.32.3 `src/graph/trees.cc` | `ncclGetBtree`、`ncclGetDtree`：单棵与 double binary tree 的构造 |
+| PyTorch `torch/csrc/distributed/c10d/reducer.hpp` | `kDefaultBucketBytesCap = 25 MiB`、`kDefaultFirstBucketBytes = 1 MiB`（DDP bucket 默认值） |
+| comm-probe `cost_model.py` | 本篇增量，见下 |
+
+Table: 本篇涉及的源码与工具位置
 
 模型里的 α 和 β 目前都是量级估计。[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)给它们填上真实的数字：一台 8 卡服务器内部有哪些链路、每条多快、GPU 到 GPU 和 GPU 到网卡的路径怎么选，以及为什么两张看起来一样的卡之间的带宽可以差一个量级。
 
@@ -1098,11 +1171,11 @@ all_gather     ring   n=8    S=   1G  T=    37651.0 us  lat=  0.2%  algbw=  28.5
 
    </details>
 
-3. ring 与 double binary tree 在 8 卡上各走几步？带宽各是多少？32 节点呢？
+3. ring、double binary tree、recursive halving-doubling 在 8 卡上各走几步？每个 rank 各搬多少字节？32 节点（256 卡）呢？
 
    <details markdown="1"><summary>答案</summary>
 
-   ring $$2(n-1) = 14$$ 步、带宽 $$2S/\beta$$；tree $$2\lceil\log_2 8\rceil = 6$$ 步，朴素二叉树带宽只有 ring 一半，double binary tree 两棵互补的树各走一半数据把带宽补回 $$2S/\beta$$。32 节点（256 卡）ring 510 步 vs tree 约 16 步——延迟差一个数量级。
+   8 卡：ring $$2(n-1) = 14$$ 步、$$1.75S$$；double binary tree $$2\lceil\log_2 8\rceil = 6$$ 步、约 $$2S$$；halving-doubling 6 步、$$1.75S$$。256 卡：ring 510 步，另外两种都是 16 步，延迟项差约 32 倍；三者的字节数都接近 $$2S$$。
 
    </details>
 
@@ -1110,7 +1183,7 @@ all_gather     ring   n=8    S=   1G  T=    37651.0 us  lat=  0.2%  algbw=  28.5
 
    <details markdown="1"><summary>答案</summary>
 
-   节点内 reduce_scatter（NVLink）→ 每张卡拿自己那 1/8 与其他节点同号卡做节点间 all_reduce（$$S/8$$，8 张网卡并行）→ 节点内 all_gather。节点间每网卡只扛 $$S/8$$，平坦 ring 是每步 $$S/n$$ 但要走满全部 $$n$$ 步——算例快 4.8 倍。
+   节点内 reduce_scatter（NVLink）→ 每张卡拿自己那 1/8 与其他节点同号卡做节点间 all_reduce（$$S/8$$，8 张网卡并行）→ 节点内 all_gather。节点间每张网卡搬 $$\frac{2 \times 3}{4} \times \frac{S}{8} \approx 0.19S$$，平坦 ring 里跨节点的那张网卡要搬 $$\frac{62}{32}S \approx 1.94S$$，约是它的十分之一；算上节点内多走的两段，总时间快 4.8 倍。
 
    </details>
 
@@ -1124,4 +1197,4 @@ all_gather     ring   n=8    S=   1G  T=    37651.0 us  lat=  0.2%  algbw=  28.5
 
 [^q0]: 用 α-β 模型：ring all_reduce 的时间 $$T = 2(n-1)\alpha + \frac{2(n-1)}{n}\frac{S}{\beta}$$。$$n = 8$$、$$\beta = 25$$ GB/s、取 $$\alpha = 10$$ µs：带宽项 $$\frac{14}{8} \times 1\,\text{GB} / 25\,\text{GB/s} = 70$$ ms，延迟项 $$14 \times 10$$ µs = 0.14 ms，合计约 **70 ms**，延迟只占 0.2%。详见[第二章](#二α-β-模型)、[第五章](#五ring-all_reduce-的推导)。
 [^q1]: 带宽项 $$\frac{14}{8} \times 64\,\text{KB} / 25\,\text{GB/s} = 4.5$$ µs，延迟项 140 µs，合计约 **145 µs**，带宽只占 3%。详见[第五章](#五ring-all_reduce-的推导)。
-[^q2]: ring 的带宽项 $$\to 2S/\beta$$ 与 $$n$$ 无关，是大消息的最优；延迟项 $$2(n-1)\alpha$$ 随 $$n$$ 线性增长，小消息、大规模时它主导。两者相等的拐点 $$S^* = n\alpha\beta$$，8 卡 IB 约 2 MB——一个消息在拐点哪一侧，决定它算哪本账：1 GB 在带宽侧，换更快的链路、多网卡才有用；64 KB 在延迟侧，换快网卡无效，只有减少步数（tree 的 $$2\lceil\log_2 n\rceil$$ 步）、降低 $$\alpha$$（NVLink、LL 协议）、把多次小通信合并成一次才有用。训练的梯度桶（25 MiB）在带宽侧，decode TP 的 all_reduce（几十到几百 KB）在延迟侧，这就是两类系统通信优化方向完全不同的原因。详见[第五章](#五ring-all_reduce-的推导)、[第六章](#六tree-all_reduce-与-double-binary-tree)、[第九章](#九把消息大小的谱放到曲线上)。
+[^q2]: ring 的带宽项 $$\to 2S/\beta$$ 与 $$n$$ 无关，是大消息的最优；延迟项 $$2(n-1)\alpha$$ 随 $$n$$ 线性增长，小消息、大规模时它主导。两者相等的拐点 $$S^* = n\alpha\beta$$，8 卡 IB 约 2 MB——一个消息在拐点哪一侧，决定它算哪本账：1 GB 在带宽侧，换更快的链路、多网卡才有用；64 KB 在延迟侧，换快网卡无效，只有减少步数（tree 的 $$2\lceil\log_2 n\rceil$$ 步）、降低 $$\alpha$$（NVLink、LL 协议）、把多次小通信合并成一次才有用。训练的梯度桶（25 MiB）在带宽侧，decode TP 的 all_reduce（几十到几百 KB）在延迟侧，这就是两类系统通信优化方向完全不同的原因。详见[第五章](#五ring-all_reduce-的推导)、[第六章](#六tree-与-recursive-halving-doubling对数步数的-all_reduce)、[第九章](#九把消息大小的谱放到曲线上)。

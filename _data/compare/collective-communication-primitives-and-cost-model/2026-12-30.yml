@@ -1,0 +1,10 @@
+# 改前 / 改后 for /versions/collective-communication-primitives-and-cost-model/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "总览里的七个量、推算链、五步推算"
+    status: 合并
+    to: "小结的「推算链与七个量」"
+    why: "它们是整篇的结果，放在读完各章之后。"
+  - item: "总览里从 busbw 反推的六条步骤"
+    status: 合并
+    to: "「从一个实测数字反推该查哪一层」一节的流程图"
+    why: "同一件事讲了两遍。"

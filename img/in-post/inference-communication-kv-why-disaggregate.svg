@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 312" width="760" height="312" role="img" aria-labelledby="t d">
+<title id="t">为什么把 prefill 和 decode 放到两组卡上</title>
+<desc id="d">放在一起时，请求 B 的 prefill 占住 GPU 约 150 毫秒，请求 A 没有新 token。分开以后，A 不受影响，代价是要把 B 的 KV 搬过去。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="312" fill="#fff" />
+<text class="sub" x="20" y="24">放在一起：请求 B 的 prefill 插进来，请求 A 停住</text>
+<text class="cellt" x="84" y="60" text-anchor="end">GPU</text>
+<rect x="96" y="42" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="116.0" y="60.96" text-anchor="middle">A1</text>
+<rect x="138" y="42" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="158.0" y="60.96" text-anchor="middle">A2</text>
+<rect x="180" y="42" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="200.0" y="60.96" text-anchor="middle">A3</text>
+<rect x="222" y="42" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="242.0" y="60.96" text-anchor="middle">A4</text>
+<rect x="264" y="42" width="300" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="414.0" y="60.96" text-anchor="middle">B 的 prefill：约 150 ms</text>
+<rect x="566" y="42" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="586.0" y="60.96" text-anchor="middle">A5</text>
+<rect x="608" y="42" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="628.0" y="60.96" text-anchor="middle">A6</text>
+<rect x="650" y="42" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="670.0" y="60.96" text-anchor="middle">A7</text>
+<text class="cellt" x="84" y="102" text-anchor="end">A 的用户</text>
+<rect x="132" y="92" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="174" y="92" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="216" y="92" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="258" y="92" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="602" y="92" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="644" y="92" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="686" y="92" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="414" y="103" text-anchor="middle">这一段看不到新 token</text>
+<text class="sub" x="20" y="146">分开：B 的 prefill 在另一组卡上，A 一直有新 token</text>
+<text class="cellt" x="84" y="182" text-anchor="end">prefill 卡</text>
+<rect x="264" y="164" width="300" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="414.0" y="182.96" text-anchor="middle">B 的 prefill：约 150 ms</text>
+<text class="cellt" x="84" y="226" text-anchor="end">decode 卡</text>
+<rect x="96" y="208" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="116.0" y="226.96" text-anchor="middle">A1</text>
+<rect x="138" y="208" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="158.0" y="226.96" text-anchor="middle">A2</text>
+<rect x="180" y="208" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="200.0" y="226.96" text-anchor="middle">A3</text>
+<rect x="222" y="208" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="242.0" y="226.96" text-anchor="middle">A4</text>
+<rect x="264" y="208" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="284.0" y="226.96" text-anchor="middle">A5</text>
+<rect x="306" y="208" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="326.0" y="226.96" text-anchor="middle">A6</text>
+<rect x="348" y="208" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="368.0" y="226.96" text-anchor="middle">A7</text>
+<rect x="390" y="208" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="410.0" y="226.96" text-anchor="middle">A8</text>
+<rect x="432" y="208" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="452.0" y="226.96" text-anchor="middle">A9</text>
+<rect x="474" y="208" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="494.0" y="226.96" text-anchor="middle">A10</text>
+<rect x="516" y="208" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="536.0" y="226.96" text-anchor="middle">A11</text>
+<rect x="558" y="208" width="40" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="578.0" y="226.96" text-anchor="middle">A12</text>
+<rect x="600" y="208" width="40" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="620.0" y="226.96" text-anchor="middle">B1</text>
+<rect x="642" y="208" width="40" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="662.0" y="226.96" text-anchor="middle">B2</text>
+<rect x="684" y="208" width="40" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="704.0" y="226.96" text-anchor="middle">B3</text>
+<path class="arr" d="M580,194 L620,194 L620,208" marker-end="url(#ar)" />
+<rect x="564" y="164" width="20" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="596" y="182">搬 B 的 KV：约 3.4 ms</text>
+<text class="cellt" x="84" y="264" text-anchor="end">A 的用户</text>
+<rect x="132" y="254" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="174" y="254" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="216" y="254" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="258" y="254" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="300" y="254" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="342" y="254" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="384" y="254" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="426" y="254" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="468" y="254" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="510" y="254" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="552" y="254" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<rect x="594" y="254" width="6" height="14" fill="#1565c0" stroke="#1565c0" stroke-width="1.2" />
+<text class="tick" x="20" y="298">方框里是在算哪个请求的第几个 token。长度是示意，不按比例。</text>
+</svg>

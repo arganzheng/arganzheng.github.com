@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 284" width="760" height="284" role="img" aria-labelledby="t d">
+<title id="t">变长 all_to_all 之前先交换份数</title>
+<desc id="d">每张卡把自己的一行份数发出去，收到的是流量矩阵的一列。rank0 收到 1、1、2、1，共 5 份。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="284" fill="#fff" />
+<text class="sub" x="20" y="24">每张卡只知道自己这一行：发给每个对端多少</text>
+<text class="sub" x="430" y="24">交换以后，每张卡拿到一列：从每个对端收多少</text>
+<text class="cellt" x="84" y="62" text-anchor="end">rank0</text>
+<rect x="96" y="44" width="48" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="120.0" y="61.96" text-anchor="middle">1</text>
+<rect x="144" y="44" width="48" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="168.0" y="61.96" text-anchor="middle">1</text>
+<rect x="192" y="44" width="48" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="216.0" y="61.96" text-anchor="middle">1</text>
+<rect x="240" y="44" width="48" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="264.0" y="61.96" text-anchor="middle">1</text>
+<text class="cellt" x="500" y="62" text-anchor="end">rank0</text>
+<rect x="512" y="44" width="48" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="536.0" y="61.96" text-anchor="middle">1</text>
+<rect x="560" y="44" width="48" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="584.0" y="61.96" text-anchor="middle">1</text>
+<rect x="608" y="44" width="48" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="632.0" y="61.96" text-anchor="middle">2</text>
+<rect x="656" y="44" width="48" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="680.0" y="61.96" text-anchor="middle">1</text>
+<text class="cellt" x="84" y="100" text-anchor="end">rank1</text>
+<rect x="96" y="82" width="48" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="120.0" y="99.96" text-anchor="middle">1</text>
+<rect x="144" y="82" width="48" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="168.0" y="99.96" text-anchor="middle">1</text>
+<rect x="192" y="82" width="48" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="216.0" y="99.96" text-anchor="middle">1</text>
+<rect x="240" y="82" width="48" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="264.0" y="99.96" text-anchor="middle">1</text>
+<text class="cellt" x="500" y="100" text-anchor="end">rank1</text>
+<rect x="512" y="82" width="48" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="536.0" y="99.96" text-anchor="middle">1</text>
+<rect x="560" y="82" width="48" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="584.0" y="99.96" text-anchor="middle">1</text>
+<rect x="608" y="82" width="48" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="632.0" y="99.96" text-anchor="middle">1</text>
+<rect x="656" y="82" width="48" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="680.0" y="99.96" text-anchor="middle">0</text>
+<text class="cellt" x="84" y="138" text-anchor="end">rank2</text>
+<rect x="96" y="120" width="48" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="120.0" y="137.96" text-anchor="middle">2</text>
+<rect x="144" y="120" width="48" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="168.0" y="137.96" text-anchor="middle">1</text>
+<rect x="192" y="120" width="48" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="216.0" y="137.96" text-anchor="middle">1</text>
+<rect x="240" y="120" width="48" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="264.0" y="137.96" text-anchor="middle">0</text>
+<text class="cellt" x="500" y="138" text-anchor="end">rank2</text>
+<rect x="512" y="120" width="48" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="536.0" y="137.96" text-anchor="middle">1</text>
+<rect x="560" y="120" width="48" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="584.0" y="137.96" text-anchor="middle">1</text>
+<rect x="608" y="120" width="48" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="632.0" y="137.96" text-anchor="middle">1</text>
+<rect x="656" y="120" width="48" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="680.0" y="137.96" text-anchor="middle">1</text>
+<text class="cellt" x="84" y="176" text-anchor="end">rank3</text>
+<rect x="96" y="158" width="48" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="120.0" y="175.96" text-anchor="middle">1</text>
+<rect x="144" y="158" width="48" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="168.0" y="175.96" text-anchor="middle">0</text>
+<rect x="192" y="158" width="48" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="216.0" y="175.96" text-anchor="middle">1</text>
+<rect x="240" y="158" width="48" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="264.0" y="175.96" text-anchor="middle">2</text>
+<text class="cellt" x="500" y="176" text-anchor="end">rank3</text>
+<rect x="512" y="158" width="48" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="536.0" y="175.96" text-anchor="middle">1</text>
+<rect x="560" y="158" width="48" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="584.0" y="175.96" text-anchor="middle">1</text>
+<rect x="608" y="158" width="48" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="632.0" y="175.96" text-anchor="middle">0</text>
+<rect x="656" y="158" width="48" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="680.0" y="175.96" text-anchor="middle">2</text>
+<text class="mono" x="192" y="212" text-anchor="middle">input_split_sizes</text>
+<text class="mono" x="608" y="212" text-anchor="middle">output_split_sizes</text>
+<path class="arr" d="M304,114 L440,114" marker-end="url(#ar)" />
+<text class="cellt" x="372" y="86" text-anchor="middle">一次很小的</text>
+<text class="cellt" x="372" y="104" text-anchor="middle">all_to_all</text>
+<text class="cellt" x="20" y="246">rank0 收到的一行是 1、1、2、1，加起来 5：现在才知道接收 buffer 要开 5 行。</text>
+<text class="cellt" x="20" y="268">这一行还在显存里。PyTorch 要的是 Python 列表，所以 CPU 要停下来等它拷回来。</text>
+</svg>

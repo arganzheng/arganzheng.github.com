@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 272" width="760" height="272" role="img" aria-labelledby="t d">
+<title id="t">给热门专家放副本以后，各卡收到的份数</title>
+<desc id="d">重排前 4 张卡收到 450、360、170、1068 份。给 e7 多放 4 份副本并重新分配后是 503、490、566、489 份。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="272" fill="#fff" />
+<text class="sub" x="20" y="24">重排前：每张卡 2 个专家，按编号放</text>
+<text class="cellt" x="62" y="60" text-anchor="end">rank0</text>
+<rect x="70" y="40" width="60.8" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="100.4" y="58.96" text-anchor="middle">e0 225</text>
+<rect x="130.8" y="40" width="60.8" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="161.20000000000002" y="58.96" text-anchor="middle">e1 225</text>
+<text class="numb" x="197.60000000000002" y="60">450</text>
+<text class="cellt" x="62" y="100" text-anchor="end">rank1</text>
+<rect x="70" y="80" width="48.6" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="94.3" y="98.96" text-anchor="middle">e2 180</text>
+<rect x="118.6" y="80" width="48.6" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="142.9" y="98.96" text-anchor="middle">e3 180</text>
+<text class="numb" x="173.2" y="100">360</text>
+<text class="cellt" x="62" y="140" text-anchor="end">rank2</text>
+<rect x="70" y="120" width="23.0" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="81.5" y="138.96" text-anchor="middle">e4</text>
+<rect x="93.0" y="120" width="23.0" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="104.5" y="138.96" text-anchor="middle">e5</text>
+<text class="numb" x="122.0" y="140">170</text>
+<text class="cellt" x="62" y="180" text-anchor="end">rank3</text>
+<rect x="70" y="160" width="27.8" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="83.9" y="178.96" text-anchor="middle">e6</text>
+<rect x="97.8" y="160" width="260.6" height="30" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="228.10000000000002" y="178.96" text-anchor="middle">e7 965</text>
+<text class="numb" x="364.40000000000003" y="180">1068</text>
+<text class="sub" x="400" y="24">重排后：多 4 个位置，全给了 e7</text>
+<text class="cellt" x="442" y="60" text-anchor="end">rank0</text>
+<rect x="450" y="40" width="60.8" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="480.4" y="58.96" text-anchor="middle">e0 225</text>
+<rect x="510.8" y="40" width="52.1" height="30" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="536.85" y="58.96" text-anchor="middle">e7 193</text>
+<rect x="562.9" y="40" width="23.0" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="574.4" y="58.96" text-anchor="middle">e5</text>
+<text class="numb" x="591.9" y="60">503</text>
+<text class="cellt" x="442" y="100" text-anchor="end">rank1</text>
+<rect x="450" y="80" width="60.8" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="480.4" y="98.96" text-anchor="middle">e1 225</text>
+<rect x="510.8" y="80" width="48.6" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="535.1" y="98.96" text-anchor="middle">e2 180</text>
+<rect x="559.4" y="80" width="23.0" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="570.9" y="98.96" text-anchor="middle">e4</text>
+<text class="numb" x="588.4" y="100">490</text>
+<text class="cellt" x="442" y="140" text-anchor="end">rank2</text>
+<rect x="450" y="120" width="52.1" height="30" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="476.05" y="138.96" text-anchor="middle">e7 193</text>
+<rect x="502.1" y="120" width="52.1" height="30" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="528.15" y="138.96" text-anchor="middle">e7 193</text>
+<rect x="554.2" y="120" width="48.6" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="578.5" y="138.96" text-anchor="middle">e3 180</text>
+<text class="numb" x="608.8000000000001" y="140">566</text>
+<text class="cellt" x="442" y="180" text-anchor="end">rank3</text>
+<rect x="450" y="160" width="52.1" height="30" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="476.05" y="178.96" text-anchor="middle">e7 193</text>
+<rect x="502.1" y="160" width="52.1" height="30" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="528.15" y="178.96" text-anchor="middle">e7 193</text>
+<rect x="554.2" y="160" width="27.8" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="568.1" y="178.96" text-anchor="middle">e6</text>
+<text class="numb" x="588.0" y="180">489</text>
+<text class="cellt" x="20" y="226">平均 512 份，最忙的 1068 份，是平均的 2.1 倍</text>
+<text class="cellt" x="400" y="226">最忙的 566 份，是平均的 1.1 倍</text>
+<text class="cellt" x="20" y="256">数字是每张卡会收到的 token 份数。e7 是热门专家，放 5 份以后每份 193。</text>
+</svg>

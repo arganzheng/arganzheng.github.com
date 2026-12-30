@@ -9,7 +9,7 @@ date: 2026-06-22
 updated: 2026-12-29
 ---
 
-本系列后面每一篇都在同一台机器上做文章：数据从 GPU 显存出发，经过 PCIe（PCI Express：服务器里 CPU 与 GPU、网卡等设备之间的总线，第四章细讲）到网卡，再由网卡送出机箱；中途可能落在主机内存里，由 CPU 上的一个线程推进。[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html)讲这些链路各有多快，[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)讲网卡怎样绕过内核，[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 [NCCL](# "tip: NVIDIA Collective Communications Library，NVIDIA 的集合通信库：多张 GPU 之间的 all-reduce 等通信都由它完成") 怎样从 `/sys` 读出拓扑。它们都默认读者知道几件更底层的事：CPU 怎样找到一块设备、怎样给它下命令，设备怎样自己读写内存，做完以后怎样告诉 CPU。本文把这几件事讲清楚。
+本系列后面每一篇都在同一台机器上做文章：数据从 GPU 显存出发，经过 PCIe（PCI Express：服务器里 CPU 与 GPU、网卡等设备之间的总线，第四章细讲）到网卡，再由网卡送出机箱；中途可能落在主机内存里，由 CPU 上的一个线程推进。[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html)讲这些链路各有多快，[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)讲网卡怎样绕过内核，[《NCCL 架构（下）》](/nccl-architecture-execution-how-one-all-reduce-runs.html)讲 [NCCL](# "tip: NVIDIA Collective Communications Library，NVIDIA 的集合通信库：多张 GPU 之间的 all-reduce 等通信都由它完成") 怎样从 `/sys` 读出拓扑。它们都默认读者知道几件更底层的事：CPU 怎样找到一块设备、怎样给它下命令，设备怎样自己读写内存，做完以后怎样告诉 CPU。本文把这几件事讲清楚。
 
 > **一台 8 卡 GPU 服务器里有哪些部件，它们之间连的是什么线？[^q0] CPU 怎样找到一块 PCIe 设备、怎样给它下命令？[^q1] 设备怎样不经过 CPU 自己读写内存？[^q2] 设备做完一件事，CPU 怎么知道？[^q3] 为什么同一块内存，一颗 CPU 读得快，另一颗读得慢？[^q4]**
 
@@ -116,7 +116,7 @@ PCIe 在主板上是插槽和走线，在卡上是一排金手指：
 - **金手指**：卡下沿的一排触点，每个触点对着插槽里的一根弹片。
 - **lane**：两对[差分线](# "tip: 用两根线上的电压差表示一个比特，抗干扰能力强，适合高速信号")，一对发、一对收。
 
-一条 PCIe 链路由若干 lane 组成，x16 就是 16 个 lane 并排。每个 lane 的两对线各管一个方向，两个方向同时传，所以 PCIe 是全双工的：说 PCIe 带宽时要分清单向还是双向合计，两者差一倍。各代 PCIe 每个 lane 有多快、x16 单向是多少，在[《硬件互联》第二章](/hardware-interconnect-pcie-nvlink-and-topology.html#二pcielane代际root-complex-与-p2p)换算。
+一条 PCIe 链路由若干 lane 组成，x16 就是 16 个 lane 并排。每个 lane 的两对线各管一个方向，两个方向同时传，所以 PCIe 是全双工的：说 PCIe 带宽时要分清单向还是双向合计，两者差一倍。各代 PCIe 每个 lane 有多快、x16 单向是多少，在[《硬件互联》第二章](/hardware-interconnect-pcie-nvlink-and-topology.html#二pcielane代际与-pcie-树)换算。
 
 ### 3. SXM 模块、底板走线与 NVSwitch
 
@@ -164,8 +164,8 @@ PCIe 在主板上是插槽和走线，在卡上是一排金手指：
 | 连接 | 连的是谁 | 物理形态 | 带宽量级 | 详见 |
 |---|---|---|---|---|
 | NVLink | GPU ↔ NVSwitch ↔ GPU | GPU 底板上的 PCB 走线 | H100 每卡单向 450 GB/s | [《硬件互联》第三章](/hardware-interconnect-pcie-nvlink-and-topology.html#三nvlink-与-nvswitch) |
-| PCIe | CPU ↔ PCIe switch ↔ GPU、网卡 | 主板走线、插槽、两层之间的线缆 | 5.0 x16 单向约 64 GB/s | [《硬件互联》第二章](/hardware-interconnect-pcie-nvlink-and-topology.html#二pcielane代际root-complex-与-p2p) |
-| UPI | CPU ↔ CPU | 主板走线 | NCCL 对 Sapphire Rapids 估单向 22 GB/s | [《硬件互联》第六章](/hardware-interconnect-pcie-nvlink-and-topology.html#六numa-与亲和) |
+| PCIe | CPU ↔ PCIe switch ↔ GPU、网卡 | 主板走线、插槽、两层之间的线缆 | 5.0 x16 单向约 64 GB/s | [《硬件互联》第二章](/hardware-interconnect-pcie-nvlink-and-topology.html#二pcielane代际与-pcie-树) |
+| UPI | CPU ↔ CPU | 主板走线 | NCCL 对 Sapphire Rapids 估单向 22 GB/s | [《硬件互联》第九章](/hardware-interconnect-pcie-nvlink-and-topology.html#九numa-与亲和) |
 | 内存通道 | CPU ↔ 内存条 | 主板走线、DIMM 插槽 | DDR5-4800 每通道 38.4 GB/s，读写共用 | 本文第三章 |
 | 网线 | 网卡 ↔ leaf 交换机 | 光纤或铜缆（DAC） | [NDR](# "tip: InfiniBand 400 Gb/s 这一代的代号") 单向 50 GB/s | [《硬件互联》第四章](/hardware-interconnect-pcie-nvlink-and-topology.html#四网卡与网络infinibandroce-与-8-卡-8-网卡) |
 
@@ -180,7 +180,7 @@ Table: 一台 GPU 服务器里的五种连接
 | GPU（[SM](# "tip: Streaming Multiprocessor，流式多处理器：GPU 里执行 kernel 的计算单元，一张 H100 有 132 个") 与 HBM） | 算、存数据；通信的起点和终点 | 全部 |
 | NVSwitch | 节点内任意两张 GPU 之间的一跳交换 | 《硬件互联》《NCCL 架构》 |
 | CPU 核 | 跑 NCCL 的 proxy 线程、PyTorch 的 watchdog 线程，替 GPU 推进网卡 | 《NCCL 架构》《PyTorch 通信栈》 |
-| 主机内存 | 网卡不能直接读写显存时的中转站；描述符、完成队列也放在这里 | 《RDMA 与 GPUDirect》《硬件互联》第七章 |
+| 主机内存 | 网卡不能直接读写显存时的中转站；描述符、完成队列也放在这里 | 《RDMA 与 GPUDirect》《硬件互联》第八章 |
 | PCIe switch | 把一条上行分给 GPU 和网卡；同一个 switch 下的设备互访不经过 CPU | 《硬件互联》 |
 | 网卡 | 节点之间唯一的出口；自己做 DMA 和可靠传输 | 《RDMA 与 GPUDirect》 |
 
@@ -255,7 +255,7 @@ cat /sys/devices/system/node/node0/cpulist
 - **节点 0**：CPU0、它下面的 switch 0、1，以及 GPU0～3、网卡0～3，这些设备的 `numa_node` 都是 0。节点 1 同理。
 - **`nvidia-smi topo -m` 的三种关系**：它按两块设备之间的路径打标签。同一个 PCIe switch 下记 `PIX`；同一个节点、要经过 CPU 的 root complex 记 `NODE`；分属两个节点、要过 UPI 记 `SYS`。
 
-这件事对通信的影响，以及 NCCL 怎样按它选网卡，在[《硬件互联》第六章](/hardware-interconnect-pcie-nvlink-and-topology.html#六numa-与亲和)展开。
+这件事对通信的影响，以及 NCCL 怎样按它选网卡，在[《硬件互联》第九章](/hardware-interconnect-pcie-nvlink-and-topology.html#九numa-与亲和)展开。
 
 ### 4. 先切亲和，再分配：first touch 与 NCCL 的做法
 
@@ -270,7 +270,7 @@ Linux 默认按 **first touch** 分配物理内存：`malloc`、`mmap` 只是在
 - **不切亲和**（右上）：分配 buffer 的线程在节点 1，buffer 就落在节点 1 的内存里。之后网卡和 GPU0 每做一次 DMA，都要从节点 0 经 UPI 跨到节点 1。
 - **NCCL 的做法**（左边四步，右下）：初始化时先记下线程原来的亲和，切到「进程允许的核」和「GPU0 所在节点的核」的交集上，这里就是节点 0 的全部核，在这期间分配主机侧的 buffer，最后恢复原来的亲和。buffer 落在节点 0，DMA 不出这颗 CPU。这段时间里创建的线程（比如 proxy 线程）也继承这组核。
 - **恢复亲和**：第 ④ 步只改线程以后跑在哪里，已经分配的物理页不会搬家。
-- **进程被绑错节点时不管用**：如果启动器把进程绑死在节点 1 的核上，交集为空，NCCL 放弃切换，buffer 仍然落在节点 1，要靠改绑核或 `NCCL_IGNORE_CPU_AFFINITY=1` 解决（[《硬件互联》第六章](/hardware-interconnect-pcie-nvlink-and-topology.html#3-nccl-如何读取并使用亲和nccl_ignore_cpu_affinity)）。
+- **进程被绑错节点时不管用**：如果启动器把进程绑死在节点 1 的核上，交集为空，NCCL 放弃切换，buffer 仍然落在节点 1，要靠改绑核或 `NCCL_IGNORE_CPU_AFFINITY=1` 解决（[《硬件互联》第九章](/hardware-interconnect-pcie-nvlink-and-topology.html#3-nccl-如何读取并使用亲和nccl_ignore_cpu_affinity)）。
 
 这四步写成代码是这样（示意，NCCL 的实际代码在 [`src/init.cc`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/init.cc)，切亲和在拓扑探测之后，恢复在初始化结束时）：
 
@@ -471,7 +471,7 @@ switch 怎么知道该往哪转：枚举时每个下行端口都记下了它下�
 - GPU 之间没有 NVLink 时，GPU0 的 copy engine 向 GPU1 的 BAR1 写，就是 PCIe 上的 GPU P2P。
 - 网卡向 GPU 的 BAR1 读写，就是 GPUDirect RDMA。
 
-P2P 事务在 PCIe 树上走哪条路（同一个 switch 内转发，还是上行到 root complex），决定了它能跑多快，甚至能不能跑。这是[《硬件互联》第二章](/hardware-interconnect-pcie-nvlink-and-topology.html#3-p2p-事务走-switch-与走-root-complex)的内容。
+P2P 事务在 PCIe 树上走哪条路（同一个 switch 内转发，还是上行到 root complex），决定了它能跑多快，甚至能不能跑。这是[《硬件互联》第六章](/hardware-interconnect-pcie-nvlink-and-topology.html#1-p2p-事务走-switch-与走-root-complex)的内容。
 
 ## 六、做完了怎么告诉 CPU：中断与轮询
 
@@ -517,7 +517,7 @@ P2P 事务在 PCIe 树上走哪条路（同一个 switch 内转发，还是上�
 
 Table: 中断与轮询的对比
 
-通信库在乎的是每一步的固定延迟，也就是代价模型里的 α，所以数据面几乎都选轮询，代价是一个专用的核。这也是 NCCL 要求 proxy 线程绑核、不能被抢占的原因（[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html#5-proxy-线程gpu-不能驱动网卡)）。
+通信库在乎的是每一步的固定延迟，也就是代价模型里的 α，所以数据面几乎都选轮询，代价是一个专用的核。这也是 NCCL 要求 proxy 线程绑核、不能被抢占的原因（[《NCCL 架构（下）》的「proxy：跨机时谁来操作网卡」一章](/nccl-architecture-execution-how-one-all-reduce-runs.html#七proxy跨机时谁来操作网卡)）。
 
 ## 七、驱动、/sys 与 /dev：软件看到的机器
 
@@ -581,7 +581,7 @@ Table: 本系列涉及的内核模块
 
 Table: /sys 里与本系列有关的设备属性
 
-最后一行是 NCCL 拓扑探测的起点：它把每块 GPU 和网卡在 `/sys/devices` 下的真实路径一级一级拆开，就知道两块设备在哪个 switch 下汇合、要不要经过 root complex（[《NCCL 架构》第三章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#三拓扑探测从-sys-和-nvml-到-xml-树)）。
+最后一行是 NCCL 拓扑探测的起点：它把每块 GPU 和网卡在 `/sys/devices` 下的真实路径一级一级拆开，就知道两块设备在哪个 switch 下汇合、要不要经过 root complex（[《NCCL 架构（上）》的「拓扑探测：把机器画成一张图」一章](/nccl-architecture-initialization-topology-channels-and-tuning-table.html#三拓扑探测把机器画成一张图)）。
 
 `/sys/devices` 是按 PCIe 树组织的；`/sys/class` 则按类型列出驱动建出来的软件对象，每一项都是符号链接，指回它所在的设备目录。网卡驱动在每个 function 上建两个对象：
 
@@ -661,11 +661,11 @@ sequenceDiagram
 
 | 步骤 | 用到本文哪一章 | 后面哪篇展开 |
 |---|---|---|
-| proxy 线程跑在哪个核、buffer 落在哪个 NUMA 节点 | 第三章 | 《硬件互联》第六章、《NCCL 架构》 |
+| proxy 线程跑在哪个核、buffer 落在哪个 NUMA 节点 | 第三章 | 《硬件互联》第九章、《NCCL 架构》 |
 | ① ② 描述符与门铃，不进内核 | 第四、五、七章 | 《RDMA 与 GPUDirect》 |
 | ③ ⑤ 网卡 DMA；数据在显存里时改由网卡读写 BAR1 | 第五章 | 《RDMA 与 GPUDirect》第八章 |
 | ③ 这次 DMA 经过的 PCIe 路径有多快 | 第四章 | 《硬件互联》第二、五章 |
-| ④ 交换网 | 第二章 | 《硬件互联》第八章 |
+| ④ 交换网 | 第二章 | 《硬件互联》第十章 |
 | ⑦ 轮询完成队列 | 第六章 | 《RDMA 与 GPUDirect》《NCCL 架构》 |
 
 Table: 一次跨机发送的各步对应的章节

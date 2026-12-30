@@ -1,0 +1,17 @@
+# 改前 / 改后 for /versions/rdma-and-gpudirect/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "FIFO 一次往返的手绘时间线图"
+    status: 合并
+    to: "「FIFO」一节的时序图和五步说明"
+    why: "与同一节的 Mermaid 时序图内容相同；布局图和逐步动画都保留。"
+  - item: "主机 TCP 路径的逐项细账"
+    status: 合并
+    to: "「算一算」一节的表"
+    why: "换成表，协议栈的过程链接到《网络》。"
+  - item: "小结里的排障清单"
+    status: 合并
+    to: "「排障：按顺序查，或按现象查」一节"
+    why: "两份清单重叠。"
+  - item: "「这些核本来该做数据加载」一句"
+    status: 删了
+    why: "前一句已经说明 CPU 核被占满。"
