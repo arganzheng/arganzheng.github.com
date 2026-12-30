@@ -1,0 +1,30 @@
+# 去掉的内容去了哪里 for /versions/cpp-polymorphism-and-type-erasure/2026-12-29/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "虚函数、`Tensor` 为什么没有虚函数、`PyInterpreterVTable`"
+    status: 合并
+    to: "[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)第二章"
+    why: "拆成上篇，补上四种常见错误。"
+  - item: "函数指针、`std::function`、`function_ref`、CRTP"
+    status: 合并
+    to: "[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)第三章至第五章"
+    why: "每种写法各有一个能跑的例子。"
+  - item: "类型擦除、`KernelFunction`、`IValue`、`std::variant`、boxed 调用"
+    status: 合并
+    to: "[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)第二章至第四章"
+    why: "拆成下篇。"
+  - item: "`at::add` 的分发链路"
+    status: 合并
+    to: "[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)第五章"
+    why: "先从参数算出 key，再查表、调用。"
+  - item: "mini-c10 的 Dispatcher"
+    status: 合并
+    to: "[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)第六章"
+    why: "改成独立的一步工程。"
+  - item: "`c10::Error` 与 C++ 异常的规则"
+    status: 挪走
+    to: "[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)第六章"
+    why: "紧跟 `TORCH_CHECK`。"
+  - item: "C++ 异常到 Python 异常的映射"
+    status: 挪走
+    to: "[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)第四章"
+    why: "由 pybind11 完成，放在那里讲。"

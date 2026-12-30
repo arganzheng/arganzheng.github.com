@@ -1,0 +1,37 @@
+# 去掉的内容去了哪里 for /versions/cpp-templates-and-generic-programming/2026-12-14/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "实例化、推导、显式指定、`typename` 的用法"
+    status: 合并
+    to: "[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)第二章"
+    why: "换成能跑的小例子；`.template` 的读法在《多态（下）》遇到时讲。"
+  - item: "全特化、偏特化、枚举到类型的映射"
+    status: 合并
+    to: "[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)第三章"
+    why: "围绕「从枚举值查出类型」这一件事讲。"
+  - item: "`fused_add_rms_norm` 的编译期实例"
+    status: 合并
+    to: "[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)第三章"
+    why: "放在「用 `if` 选出编译好的一份」里。"
+  - item: "`if constexpr`、变参模板、`enable_if`、`requires`、`SmallVector`"
+    status: 合并
+    to: "[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)第八章"
+    why: "标为进阶。"
+  - item: "`AT_DISPATCH` 的逐层展开、`Dispatch_v2.h`、vLLM 的 `dispatch_utils.h`"
+    status: 合并
+    to: "[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)第五章"
+    why: "先手写 `switch`，再看宏省掉了什么。"
+  - item: "`auto` 与引用、`const` 的规则"
+    status: 挪走
+    to: "[《读 C++ 源码需要的语法》](/cpp-syntax-for-reading-source.html)第五章"
+    why: "读任何源码都要用，提前讲。"
+  - item: "重读 `scale_shift_cpu`"
+    status: 挪走
+    to: "[《读 C++ 源码需要的语法》](/cpp-syntax-for-reading-source.html)第七章"
+    why: "逐行读放在第一篇；每一行的完整回答在系列总结。"
+  - item: "lambda 的写法与捕获"
+    status: 合并
+    to: "[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)第四章"
+    why: "怎么读放在 01，生命周期留在这里。"
+  - item: "CTAD 推导指引、具名 `concept`、`decltype` 加 `std::declval` 的检测写法"
+    status: 删了
+    why: "读算子和 Dispatcher 源码时很少遇到，约束的写法用 `requires` 一个例子讲清。"

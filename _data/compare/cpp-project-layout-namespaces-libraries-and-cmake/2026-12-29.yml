@@ -1,0 +1,26 @@
+# 去掉的内容去了哪里 for /versions/cpp-project-layout-namespaces-libraries-and-cmake/2026-12-29/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "命名空间的语法、三层命名空间、一个命名空间横跨多个库"
+    status: 合并
+    to: "[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)第二章"
+    why: "从「名字怎样查找」讲起。"
+  - item: "源码布局与库布局"
+    status: 合并
+    to: "[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)第三章"
+    why: "先分三步搭一个小工程，再对照 PyTorch。"
+  - item: "`PUBLIC` / `PRIVATE` / `INTERFACE`"
+    status: 合并
+    to: "[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)第三章"
+    why: "和旧工具链篇里的同一节合并，只在这里讲一次。"
+  - item: "mini-c10 的目录结构、`Version` 与第一个库"
+    status: 合并
+    to: "[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)第五章"
+    why: "改成独立的一步工程。"
+  - item: "手工走四个阶段、三个函数在符号表里的状态"
+    status: 合并
+    to: "[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)"
+    why: "02 已经用三个小文件走过一遍，不重复。"
+  - item: "按阶段定位错误、头文件卫生、链接与部署"
+    status: 合并
+    to: "[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)"
+    why: "报错放在它出现的那一步，02 有八条常见报错。"
