@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-development
-title: "算子开发（04）：LoRA：按请求挂不同 adapter 的线性层"
+title: "算子开发（05）：LoRA：按请求挂不同 adapter 的线性层"
 subtitle: "Multi-LoRA Linear Layers: Per-Request Adapters, Slot Layout, SGMV / BGMV Kernels and Integration"
 tags: [Operator, Kernel, vLLM, LoRA, GEMM, AI-Infra]
 catalog: true

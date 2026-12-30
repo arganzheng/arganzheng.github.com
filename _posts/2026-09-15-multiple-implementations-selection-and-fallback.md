@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-development
-title: "算子开发（15）：多实现的选择与回退"
+title: "算子开发（17）：多实现的选择与回退"
 subtitle: "Multiple Implementations: Selection, Fallback and Operator Granularity"
 tags: [Operator, Kernel, vLLM, Quantization, Architecture, AI-Infra]
 catalog: true

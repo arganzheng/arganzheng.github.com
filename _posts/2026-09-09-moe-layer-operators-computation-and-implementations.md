@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-development
-title: "算子开发（07）：MoE 层（上）：算什么、怎样分段、现有实现"
+title: "算子开发（10）：MoE 层（上）：算什么、怎样分段、现有实现"
 subtitle: "The MoE Layer, Part 1: What It Computes, How It Is Split into Stages, and the Existing Expert Implementations"
 tags: [Operator, Kernel, vLLM, MoE, Quantization, AI-Infra]
 catalog: true

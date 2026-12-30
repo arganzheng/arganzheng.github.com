@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-development
-title: "算子开发（03）：低比特线性层"
+title: "算子开发（04）：低比特线性层"
 subtitle: "Low-Bit Linear Layers: Weight Formats, Repacking, Kernels and Integration"
 tags: [Operator, Kernel, vLLM, Quantization, GEMM, AI-Infra]
 catalog: true
@@ -2338,6 +2338,7 @@ torch.testing.assert_close(marlin_q_w_1, marlin_q_w_2)
 
 | 手段 | 怎么做 | 能看到什么 |
 |---|---|---|
+| 启动日志里的汇总表 | 默认日志级别就有，加载完模型后打印 `Backends selected for …` | 每种选中的 kernel 一行：有几层、是哪些层（如 `model.layers.[0-31].self_attn.{qkv_proj,o_proj}`） |
 | DEBUG 日志 | 启动前设 `VLLM_LOGGING_LEVEL=DEBUG` | `Using … for mixed-precision linear`（每种 kernel 一行）<br/>`Using … for AutoGPTQLinearMethod`<br/>scaled_mm 的 `Selected … for …` |
 | 告警 | 默认日志级别就有 | Marlin 补零的告警<br/>激活回退的告警（`… runs … activations as unquantized`）<br/>NVFP4 退到模拟实现的告警 |
 | 读层对象 | 遍历模型的 `named_modules()`，读每层的 `quant_method.kernel`（FP8 是 `quant_method.fp8_linear`） | 每一层选中的 kernel 实例 |
@@ -2345,7 +2346,7 @@ torch.testing.assert_close(marlin_q_w_1, marlin_q_w_2)
 
 表：确认低比特线性层选中了哪个 kernel 的手段（vLLM v0.35.0）
 
-选择成功时，被跳过的候选为什么被跳过**不记日志**：`failure_reasons` 随函数返回被丢弃。要回答「为什么没选 Machete」，只能把这一层的配置代进 Machete 的 `can_implement` 自己推一遍，像第六章第 2 节那张图那样。选择是逐层的，同一个模型里形状不同的层可能选到不同的 kernel，日志按 kernel 名去重，不说哪一层选了哪一个；逐层确认要读层对象。各套选择机制在可观测性上的比较见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)，排查流程见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
+选择成功时，被跳过的候选为什么被跳过**不记日志**：`failure_reasons` 随函数返回被丢弃。要回答「为什么没选 Machete」，只能把这一层的配置代进 Machete 的 `can_implement` 自己推一遍，像第六章第 2 节那张图那样。选择是逐层的，同一个模型里形状不同的层可能选到不同的 kernel。汇总表列得出哪些层选了哪一个；DEBUG 日志按 kernel 名去重，不说是哪一层。各套选择机制在可观测性上的比较见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)，排查流程见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
 
 ## 九、本文小结
 

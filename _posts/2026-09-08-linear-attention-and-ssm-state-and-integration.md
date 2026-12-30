@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-development
-title: "算子开发（06）：线性注意力与 SSM（下）：状态的存放、回退与接入"
+title: "算子开发（09）：线性注意力与 SSM（下）：状态的存放、回退与接入"
 subtitle: "Linear Attention and SSM Operators, Part 2: Where the State Lives, How to Roll It Back, and Adding a Layer to vLLM"
 date: 2026-09-08 12:00:00 +0800
 tags: [Operator, vLLM, Mamba, Linear-Attention, SSM, KV-Cache, Prefix-Caching, Speculative-Decoding, AI-Infra]

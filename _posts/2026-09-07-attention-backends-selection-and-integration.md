@@ -983,7 +983,7 @@ class MyBackend(AttentionBackend):
 
 | 看什么 | 在哪里 |
 |---|---|
-| 选中的后端 | debug 级日志：`Using FLASH_ATTN attention backend out of potential backends: ['FLASH_ATTN', 'FLASHINFER', ...].` |
+| 选中的后端 | info 级日志：加载完模型后的汇总表 `Backends selected for …`，attention 一行写着后端名、层数和层名<br/>debug 级日志：`Using FLASH_ATTN attention backend out of potential backends: ['FLASH_ATTN', 'FLASHINFER', ...].` |
 | 被拒的后端与原因 | debug 级日志：`Some attention backends are not valid for cuda with AttentionSelectorConfig(...). Reasons: {...}.` |
 | 物理布局 | info 级日志：`Using LBNHC KV cache layout.` |
 | 某一层实际用的实现类 | 打印模型：`Attention` 层的 `extra_repr` 里有 `backend=FlashAttentionImpl` |
@@ -991,7 +991,7 @@ class MyBackend(AttentionBackend):
 
 表：确认 attention 后端选择结果的几个位置
 
-CUDA 上选中后端的那条日志是 debug 级，默认看不到。要确认时把日志级别调到 debug，或者直接打印模型。
+默认日志里就能看到选了谁；要知道别的后端为什么被拒，才把日志级别调到 debug。
 
 一个新后端的验收清单：
 
@@ -1075,7 +1075,7 @@ CUDA 上选中后端的那条日志是 debug 级，默认看不到。要确认�
 7. 把 `register_backend("LAB_ATTN", ...)` 写好、插件也装上了，启动时不加 `--attention-backend`，H100 上会选中谁？怎样确认？
 
    <details markdown="1"><summary>答案</summary>
-   还是 `FLASH_ATTN`。登记只让名字能解析到类，`LAB_ATTN` 不在 CUDA 的优先级表里，自动选择不会问它。把日志调到 debug 看 `Using ... attention backend` 那一行，或者打印模型，看 `Attention` 层的 `backend=`。
+   还是 `FLASH_ATTN`。登记只让名字能解析到类，`LAB_ATTN` 不在 CUDA 的优先级表里，自动选择不会问它。看启动日志里 `Backends selected for …` 那张表的 attention 一行，或者打印模型，看 `Attention` 层的 `backend=`。
    </details>
 
 ## 十、附录：优先级依据全表

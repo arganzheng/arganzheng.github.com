@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-development
-title: "算子开发（06）：线性注意力与 SSM（上）：递推式与 prefill、decode 两套 kernel"
+title: "算子开发（08）：线性注意力与 SSM（上）：递推式与 prefill、decode 两套 kernel"
 subtitle: "Linear Attention and SSM Operators, Part 1: The Recurrence and Its Two Kernels, Chunked Prefill and Per-Step Decode"
 tags: [Operator, Kernel, vLLM, Mamba, Linear-Attention, SSM, Triton, AI-Infra]
 catalog: true

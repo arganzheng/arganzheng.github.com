@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-development
-title: "算子开发（10）：采样算子——每步按请求选实现"
+title: "算子开发（13）：采样算子——每步按请求选实现"
 subtitle: "Sampling Operators: Choosing an Implementation per Step from the Batch's Requests"
 tags: [Operator, Kernel, vLLM, Sampling, Speculative Decoding, Structured Output, AI-Infra]
 catalog: true

@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-development
-title: "算子开发（09）：通信算子——all-reduce 及其与计算的重叠"
+title: "算子开发（12）：通信算子——all-reduce 及其与计算的重叠"
 subtitle: "Communication Operators: All-Reduce, Reduce-Scatter and Overlapping Them with GEMM"
 tags: [Operator, Kernel, vLLM, All-Reduce, Sequence Parallelism, AI-Infra]
 catalog: true

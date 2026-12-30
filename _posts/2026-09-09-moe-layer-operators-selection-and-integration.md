@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-development
-title: "算子开发（08）：MoE 层（下）：选择、调参与接入"
+title: "算子开发（11）：MoE 层（下）：选择、调参与接入"
 subtitle: "The MoE Layer, Part 2: Choosing an Expert Implementation, Per-Step Tuning and Integration"
 date: 2026-09-09 12:00:00 +0800
 tags: [Operator, Kernel, vLLM, MoE, Quantization, AI-Infra]
@@ -1243,9 +1243,9 @@ else:
 
 测试通过，不等于模型跑起来时用的就是它。从易到难：
 
-1. **看 DEBUG 日志**。设 `VLLM_LOGGING_LEVEL=DEBUG`：选中的打一条 `Using … MoE backend out of potential backends: […]`，每个被拒的打一条 `… does not support the deployment configuration since …`。INFO 级别看不到专家类的名字；
+1. **看启动日志**。加载完模型，INFO 级会打印一张汇总表 `Backends selected for …`，`moe` 一行写着选中的专家类和用它的层。要知道别的类为什么被拒，设 `VLLM_LOGGING_LEVEL=DEBUG`：选中的打一条 `Using … MoE backend out of potential backends: […]`，每个被拒的打一条 `… does not support the deployment configuration since …`；
 2. **看调优文件的日志**。找到时是 `Using configuration from <路径> for MoE layer.`，没找到时是 `Using default MoE config. …`。后一条只说明分块参数没有调优过，不代表选错了实现；
-3. **读层上的对象**。用 `LLM.apply_model` 遍历模块，找到 `RoutedExperts`，看 `quant_method.moe_kernel.fused_experts` 的类型。只有这个办法能逐层确认；
+3. **读层上的对象**。用 `LLM.apply_model` 遍历模块，找到 `RoutedExperts`，看 `quant_method.moe_kernel.fused_experts` 的类型，适合写进测试里断言；
 4. **看 profiler 里的 kernel 名字**。`TritonOrDeepGemmExperts` 里装着两个实现，看类型只能看到外面的包装，看 kernel 名字才知道这一步跑的是哪个。
 
 排查的一般顺序，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
