@@ -85,7 +85,7 @@ TP=4 的 70B，晚高峰 2 → 6 副本，就绪 8 分钟。CPU 没有意义；�
 
 **一个副本 = 一份完整权重 + 服务它的进程组**
 
-![Serving 平台的控制面、副本形态与扩缩容回路](/img/in-post/serving-platforms-delivery-layer.svg){: style="max-height: 420px"}
+![Serving 平台的控制面、副本形态与扩缩容回路](/img/in-post/serving-platforms-control-plane-replicas-and-scaling.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
 一个 Pod 装得下用 Deployment；一个副本要多个 Pod 用 LeaderWorkerSet；PD 分离用两组对象。KServe 的 LLMInferenceService 按形状生成这些对象，加上 InferencePool、EPP 和 HTTPRoute。

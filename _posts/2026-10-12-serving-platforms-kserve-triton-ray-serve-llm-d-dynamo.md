@@ -116,7 +116,7 @@ flowchart TB
 
 ### 3. 平台的机制
 
-![Serving 平台的控制面、副本形态与扩缩容回路](/img/in-post/serving-platforms-delivery-layer.svg)
+![Serving 平台的控制面、副本形态与扩缩容回路](/img/in-post/serving-platforms-control-plane-replicas-and-scaling.svg)
 
 **说明**：
 

@@ -709,6 +709,8 @@ Table: 集群可靠性的四栏表
 
 Table: 本篇涉及的源码与文档位置
 
+配套代码：[`gpu-cluster-and-resources/spares.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/gpu-cluster-and-resources/spares.py) 复现本文的备机数、熔断概率和检查开销，也可以换成自己集群的节点数和故障率重算。只用 Python 标准库。
+
 ## 十一、自测
 
 1. 只有 device plugin、没有别的组件时，8 卡节点上有一张卡变成 Unhealthy。新来的 1 卡 Pod 还会被调度上来吗？
