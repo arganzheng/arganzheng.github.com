@@ -112,9 +112,9 @@ Table: 已有文章讲过的内容与本系列的分工
 
 > **怎样在打开 profiler 之前就知道差多少、该先看哪一层？[^q1]**
 
-例子是一张 H100 上的 Llama 3 8B：13 ms 出一个 token，理论下界不到 5 ms。这组数出自 2024 年 9 月的博客，诊断的是 vLLM v0.6.0 之前的版本，新版本的比例已经不同，这里用它讲算法。
+例子是一张 H100 上的 Llama 3 8B：上周 9 ms 出一个 token，今天 13 ms，理论下界不到 5 ms。这组数是示例，从第一章一直算到验证：多出的 4 ms 落在哪一段，是谁造成的，去掉它该回到多少。
 
-先把「慢」写成一个能比较的数，再算理论下界，把差距分到各段。然后用三种对照逐层排除：和旁边正常的比，和它自己以前比，和理论值比。最后讲什么时候可以停。**后面四篇都按这个顺序走。**
+先把「慢」写成一个能比较的数，再算理论下界，把差距分到各段。然后用三种对照逐层排除：和旁边正常的比，和它自己以前比，和理论值比。再讲用哪个工具，包括一直开着、过后也能查的持续剖析；最后讲什么时候可以停。**后面四篇都按这个顺序走。**
 
 ### 2. [《训练变慢》](/slow-training-from-step-time-to-root-cause.html)
 
@@ -122,7 +122,7 @@ Table: 已有文章讲过的内容与本系列的分工
 
 例子是 SmolLM3 的 384 卡预训练：启动几小时后吞吐反复陡降，前后找到两个原因。
 
-先看曲线的形状，再分清全体慢还是少数卡慢，然后分到数据、计算、通信、主机四个方向。同步训练里所有卡互相等待，**等得最少的那张才是慢的**，这一条决定了怎样读各个 rank 的时间。
+先看曲线的形状，再分清全体慢还是少数卡慢，然后分到数据、计算、通信、主机四个方向。同步训练里所有卡互相等待，**等得最少的那张才是慢的**，这一条决定了怎样读各个 rank 的时间。找到以后不用停任务，就能抓它的时间线。
 
 ### 3. [《推理变慢》](/slow-inference-from-ttft-and-tpot-to-root-cause.html)
 
@@ -130,7 +130,7 @@ Table: 已有文章讲过的内容与本系列的分工
 
 例子是 vLLM 的一个公开 issue：8 到 25 个结构化输出请求让 GPU 闲了下来。它的根因是提交者的判断，截至 2026 年 12 月维护者没有确认。
 
-从已有文章停下的地方接着讲：参数都没碰到上限以后，先算这一步该多快，再看 GPU 是空着还是忙着。**空着查主机，忙着查 kernel 和硬件**。
+从已有文章停下的地方接着讲：参数都没碰到上限以后，先算这一步该多快，再看 GPU 是空着还是忙着。**空着查主机，忙着查 kernel 和硬件**。有两种情况容易看错，单独讲：PD 分离时等 KV 被记成排队；投机解码的接受率下降，一步没变慢，TPOT 却变长。
 
 ### 4. [《卡住与偶发抖动》](/hangs-and-intermittent-stalls.html)
 
@@ -146,7 +146,7 @@ Table: 已有文章讲过的内容与本系列的分工
 
 例子是 vLLM 的一个公开 issue：标题认定是 torch 2.11 的问题，对照实验不支持。截至 2026 年 12 月它没有结论，所以「找到那次改动」换用 EROICA 论文里一个有结论的案例。
 
-先确认真的变慢，再把一起升级的部件一块一块换回去，只剩一个仓库时二分。最后讲怎样算出基准的门槛，以及它能发现多小的退化。
+先确认真的变慢，看清机器上还有哪些进程，再把一起升级的部件一块一块换回去，只剩一个仓库时二分。最后讲怎样算出基准的门槛，以及它能发现多小的退化。
 
 ### 6. [《系列总结与通关自测》](/performance-diagnosis-series-recap-and-self-test.html)
 
@@ -178,7 +178,7 @@ Table: 按手上的问题选第一遍读什么
 
 | 来源 | 案例 | 支撑哪一步推理 | 用在 |
 |---|---|---|---|
-| [vLLM 博客，2024-09](https://vllm.ai/blog/2024-09-05-perf-update) | Llama 3 8B、1 张 H100：HTTP 33%、调度 29%、GPU 38% | 各段加起来要等于总时间 | 01 |
+| [vLLM 博客，2024-09](https://vllm.ai/blog/2024-09-05-perf-update) | Llama 3 8B、1 张 H100：HTTP 33%、调度 29%、GPU 38% | 各段加起来要等于总时间；占比和加速比要在同一个条件下量 | 01 的提示块 |
 | [SysOM-AI，arXiv 2603.29235](https://arxiv.org/pdf/2603.29235) | 五个生产案例：降频、软中断、文件系统锁、日志、数据 | 跨 rank 对照，跨时间对照 | 01、02、04 |
 | [Smol Training Playbook](https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook) | SmolLM3，384 张 H100，吞吐两次陡降 | 列出变了的三件事，逐个排除 | 01、02 |
 | [Imbue 70B 基础设施，2024](https://imbue.com/research/70b-infrastructure/) | MFU 曲线的形状与原因对照 | 从曲线形状缩小范围 | 02、04 |
@@ -198,8 +198,9 @@ Table: 公开案例与它们支撑的推理
 ## 前置要求与版本
 
 - **前置**：[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)和[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)至少读过一个；知道 trace 里的 CPU、GPU 时间线怎样看。
-- **版本**：训练部分 PyTorch 2.16.0（torchtitan v0.5.0 对齐并验证的版本），推理部分 vLLM v0.35.0 和它固定的 PyTorch 2.14.0；其余是 NCCL 2.32.3、Megatron Core v0.21.0、torchtitan v0.5.0、dcgm-exporter 4.10.0、py-spy 0.4.4。案例保留事发时的版本。
+- **版本**：训练部分 PyTorch 2.16.0（torchtitan v0.5.0 对齐并验证的版本），推理部分 vLLM v0.35.0 和它固定的 PyTorch 2.14.0；其余是 NCCL 2.32.3、Megatron Core v0.21.0、torchtitan v0.5.0、dcgm-exporter 4.10.0、py-spy 0.4.4、Parca Agent v0.52.1。案例保留事发时的版本。
 - **硬件**：理论上限按 H100 SXM 算，显存带宽 3.35 TB/s，BF16 算力 989 TFLOPS。
+- **配套代码**：五篇里的脚本都在 [ai-learning-labs 的 performance-diagnosis 目录](https://github.com/arganzheng/ai-learning-labs/tree/main/performance-diagnosis)。分段计时、比较各 rank、找最先停下的 rank、判断退化这几个，不用 GPU 就能跑；每个脚本验证到哪一步，写在各篇开头的表里。
 
 ## 最终目标
 

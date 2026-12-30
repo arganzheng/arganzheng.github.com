@@ -31,7 +31,7 @@ flowchart TB
         direction TB
         C5["<b>抖动的形状（第五章）</b><br/>• 周期、幅度、影响范围<br/>• 卡越多，越容易碰上"]
         C6["<b>常见来源（第六章）</b><br/>• 垃圾回收、CPU 被抢、中断<br/>• 降频、链路断续"]
-        C7["<b>抓到下一次（第七章）</b><br/>• 某一步超时就自动保存现场<br/>• 和同一时刻正常的 rank 比"]
+        C7["<b>抓到下一次（第七章）</b><br/>• 某一步超时就自动保存现场<br/>• 每步都晚一点的，靠持续剖析累计<br/>• 和同一时刻正常的 rank 比"]
         C5 -->|"形状对得上哪几种来源"| C6
         C6 -->|"还剩两三种分不开"| C7
     end
@@ -65,7 +65,19 @@ flowchart TB
 
 Table: 本文的章节安排
 
-文中的命令和环境变量对照过 PyTorch 2.16.0 的源码或各工具的文档，没有在真实集群上运行过；脚本各自验证到哪一步，写在代码块后面。
+命令和环境变量对照过 PyTorch 2.16.0 的源码或各工具的文档。脚本验证到下面这一步，都还没有在真实的多机训练上运行过：
+
+| 脚本 | 验证到哪一步 |
+|---|---|
+| 打开调试服务（第二章） | 参数对照过源码，语法检查 |
+| 收到信号就写出调用栈（第二章） | 单个进程里试过，栈写进了文件 |
+| `collect.sh`（第三章） | 用假的 `py-spy`、`nvidia-smi` 走通，每个文件都写出来了 |
+| `first_stopped.py`（第四章） | 用构造的 8 份记录运行，输出就是文中贴的 |
+| 从每步耗时里找间隔（第五章） | 用每 50 步慢一次的假数据，算出的间隔是 50 |
+| 记录超过 5 ms 的垃圾回收（第六章） | 单个进程里试过 |
+| `ringwatch.py`（第七章） | 在 Linux 上用 4 个 CPU 进程，让 rank 1 在第 70 步变慢，4 个 rank 都写出了第 70 步的记录；没有制造真的限流和软中断 |
+
+Table: 本文的脚本各自验证到哪一步
 
 ### 2. 本篇接在哪里
 
@@ -85,7 +97,9 @@ Table: 本文的章节安排
 
 ### 2. 训练任务启动前打开这些
 
-**1、通信记录。** PyTorch 的 Flight Recorder 会在每个进程的内存里记下最近的集合通信，超时的时候写成文件。它默认就是开的，要改的是写到哪里：默认写在容器里的 `~/.cache`，容器一重建就没了。
+#### 2.1 通信记录写到共享盘
+
+PyTorch 的 Flight Recorder 会在每个进程的内存里记下最近的集合通信，超时的时候写成文件。它默认就是开的，要改的是写到哪里：默认写在容器里的 `~/.cache`，容器一重建就没了。
 
 ```bash title="把通信记录写到共享盘，并留够时间"
 export TORCH_FR_BUFFER_SIZE=20000                                 # 默认 2000 条，每步通信多时只够几步
@@ -94,7 +108,9 @@ export TORCH_NCCL_WAIT_TIMEOUT_DUMP_MILSEC=120000                 # 超时后等
 export TORCH_FR_WAIT_TIMEOUT_DUMP_MILSEC=60000                    # 写一份记录最多用 60 s
 ```
 
-**2、没有超时的 rank 也要能留下记录。** 这一点在 PyTorch 2.16.0 上尤其要注意。从源码看，`nccl` 后端的新实现在哪个 rank 上发现超时，就只在哪个 rank 上写文件；旧实现那种「一个 rank 超时、通知全部 rank 一起写」的机制，它没有。而最先停下的那个 rank 根本没有发起通信，自然不会超时，它的那份记录正好缺掉。
+#### 2.2 没有超时的 rank 也要留下记录
+
+这一点在 PyTorch 2.16.0 上尤其要注意。从源码看，`nccl` 后端的新实现在哪个 rank 上发现超时，就只在哪个 rank 上写文件；旧实现那种「一个 rank 超时、通知全部 rank 一起写」的机制，它没有。而最先停下的那个 rank 根本没有发起通信，自然不会超时，它的那份记录正好缺掉。
 
 先看清自己用的是哪个版本：新实现从 2.15 起是默认，2.16 移除了旧实现。vLLM v0.35.0 固定的是 PyTorch 2.14.0，默认仍是旧实现，会通知全部 rank 一起写。
 
@@ -111,11 +127,11 @@ start_debug_server(                     # 每个 rank 都要调用，放在 init
 )
 ```
 
-参数对照过 PyTorch 2.16.0 的源码，这段只做过语法检查，没有在真实集群上运行过。
-
 它依赖 `jinja2` 和 `aiohttp`，PyTorch 默认不装，要提前放进镜像。它没有鉴权，只能放在可信的内网里。
 
-**3、每个 rank 自己的日志，带时间。** 只留 rank 0 的日志，就看不到别人停在哪里。
+#### 2.3 每个 rank 一份带时间的日志
+
+只留 rank 0 的日志，就看不到别人停在哪里。
 
 ```bash title="每个 rank 的输出各写一个文件"
 torchrun --log-dir /shared/diag/$JOB_ID/logs --redirects 3 --tee 3 … train.py
@@ -123,7 +139,9 @@ torchrun --log-dir /shared/diag/$JOB_ID/logs --redirects 3 --tee 3 … train.py
 
 训练循环里，每一步的几个阶段各记一行：取完数据、前向结束、反向结束、优化器结束。一行几十字节，却能直接回答「停在哪个阶段」。
 
-**4、不用装工具也能取栈。** 在代码里注册一个信号，之后发信号就会打印所有线程的 Python 栈：
+#### 2.4 能随时取到调用栈
+
+先准备一个不用装工具的办法。在代码里注册一个信号，之后发信号就会打印所有线程的 Python 栈：
 
 ```python title="收到 SIGUSR1 就把所有线程的栈写进文件"
 import faulthandler, signal
@@ -131,11 +149,11 @@ f = open(f"/shared/diag/{job_id}/stack/rank_{rank}.txt", "a")
 faulthandler.register(signal.SIGUSR1, file=f, all_threads=True)
 ```
 
-在单个进程里试过，发信号后栈写进了文件；没有在真实集群上运行过。
-
 `py-spy` 更好用，还能看到 C++ 栈，但容器要有 `SYS_PTRACE` 权限。这个权限要写在 Pod 的配置里，出事以后再加就得重建容器，现场也就没了。
 
-**5、内核日志存盘。** GPU 报错（驱动给每种错误编了号，叫 Xid）、网卡断开、进程被系统杀掉，都只记在内核日志里：
+#### 2.5 内核日志存盘
+
+GPU 报错（驱动给每种错误编了号，叫 Xid）、网卡断开、进程被系统杀掉，都只记在内核日志里：
 
 ```bash title="确认内核日志会写盘，重启后还能查"
 grep -E '^#?Storage' /etc/systemd/journald.conf     # 应为 persistent
@@ -237,7 +255,7 @@ stacks py2
 for p in $PIDS; do timeout 60 py-spy dump --native --pid $p > $OUT/native.$p.txt; done   # 会短暂暂停进程，放最后
 ```
 
-用假的 `py-spy`、`nvidia-smi` 走通过流程，每个文件都写出来了；没有在真实集群上运行过，要像本章小结的清单说的那样先演练一次。
+用之前先在正常的任务上演练一次，记下它用了多久，见[第八章的清单](#八本文小结)。
 
 ```bash title="同时在所有机器上跑（Slurm 或 Kubernetes）"
 srun --jobid=$JOB_ID --overlap --ntasks-per-node=1 bash /shared/collect.sh $JOB_ID train.py
@@ -471,8 +489,6 @@ print(f"中位 {med:.3f} s，慢步 {len(slow)} 个，多花 {sum(t - med for _,
 print("间隔（步）", gaps[:20], "中位", st.median(gaps) if gaps else None)
 ```
 
-用一份每 50 步慢一次的假数据跑过，算出的间隔是 50。
-
 间隔集中在一个数附近，就去找谁按这个间隔运行。注意间隔可能按时间固定，也可能按步数固定：换一个 batch 大小再跑，步数间隔不变的是代码里的定时动作，时间间隔不变的是外面的定时任务。
 
 ### 2. rank 越多，越容易碰上
@@ -519,8 +535,6 @@ def _cb(phase, info):
         print(f"{time.time():.3f} gc gen{info['generation']} {ms:.1f} ms", flush=True)
 gc.callbacks.append(_cb)
 ```
-
-在单个进程里试过，没有在真实集群上运行过。
 
 再把打印的时刻和慢步的时刻对一次。对得上就按[《训练变慢》](/slow-training-from-step-time-to-root-cause.html#4-垃圾回收)的办法处理；推理服务用 vLLM 的 `VLLM_GC_DEBUG=1`。
 
@@ -620,17 +634,30 @@ class RingWatch:
                 json.dump({"step": step, "seconds": seconds, "ring": list(self.buf)}, f)
 ```
 
-用 4 个 CPU 进程跑通过：让 rank 1 在第 70 步慢下来，4 个 rank 都写出了第 70 步的记录。限流和软中断两项用的是假文件，没有在真实集群上运行过。
-
 三点说明：
 
 - **全体一起存**。一步慢了，所有 rank 的步时间都会变长，光看自己不知道是谁引起的。所有 rank 都存下来，才能比较。
 - **`flag.item()` 会同步一次 GPU**，每一步多一次很小的通信。介意的话，改成每 10 步检查一次。
 - **后台线程有盲区**。它也要拿全局解释器锁，主线程长时间不放锁时，它会跟着停。这时缓冲里会出现一段超过 0.1 秒的空白，这段空白本身就是证据：停在一个不放锁的操作里，例如垃圾回收。
 
-更完整的做法是用 eBPF 从进程外面一直采 CPU 栈，不受解释器锁影响。SysOM-AI 报告的开销低于 0.4%。
+### 3. 从进程外面一直记：持续剖析
 
-### 3. 和正常的 rank 比
+`ringwatch.py` 在训练进程里面，受解释器锁影响，也只看得到自己这个进程。更完整的做法是用 eBPF 从外面一直采全机的 CPU 栈，存起来按时间查，也就是[持续剖析](/performance-diagnosis-bounds-and-elimination.html#2-持续剖析慢过以后也查得到)。SysOM-AI 自己做的采样，报告的开销低于 0.4%；开源的可以用 Parca Agent。
+
+两种各管一段，可以一起用：
+
+| | `ringwatch.py` | 持续剖析 |
+|---|---|---|
+| 单独一次几百毫秒的停顿 | 每 0.1 s 记一次，抓得到 | 每秒 19 次，每次停顿只有几个样本，看不清 |
+| 每一步都晚一点点 | 抓不到，每一步都不算慢 | 累计几分钟，和正常的机器相减就看得出 |
+| 别的进程、内核里的函数 | 看不到 | 看得到 |
+| 要改代码吗 | 要，放进训练循环 | 不用，要 root 权限 |
+
+Table: 两种一直记录的办法各抓得到什么
+
+案例 2 属于第二行：每次晚 0.6 ms，单独一次谁也抓不到，累计起来，收包占了 1.74% 的 CPU，正常的机器不到 0.1%。
+
+### 4. 和正常的 rank 比
 
 记录到手以后，不要只盯着慢的那个 rank 看。它的火焰图里什么都有，分不出哪些是正常的。拿同一时刻一个正常 rank 的记录来减：
 
@@ -645,7 +672,7 @@ Table: SysOM-AI 案例 2 的对照（CPU 时间占比）
 
 选谁来比也有讲究：同一个通信组、同一种机器、同一时刻、做同样的活。
 
-### 4. 没有抓到怎么办
+### 5. 没有抓到怎么办
 
 - **等了一周没有再出现**：把触发器留着，把这次的形状记下来。没有结论也要写进记录，写明缺哪种证据。
 - **出现了但分不出来**：看缓冲里缺什么，加进去，回到第二章把它变成平时就采的。
@@ -675,6 +702,8 @@ Table: SysOM-AI 案例 2 的对照（CPU 时间占比）
 | 收集脚本能跑 | 在正常的任务上演练过一次，记下用了多久 |
 
 Table: 任务启动前的采集清单
+
+**配套代码**：`collect.sh`、`first_stopped.py`（附构造的 8 份记录）和 `ringwatch.py`，在 [ai-learning-labs 的 performance-diagnosis 目录](https://github.com/arganzheng/ai-learning-labs/tree/main/performance-diagnosis)。`first_stopped.py` 只要 Python 标准库；`ringwatch.py` 要 Linux 和 PyTorch，用几个 CPU 进程就能试。
 
 ## 九、自测
 

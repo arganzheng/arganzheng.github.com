@@ -1,0 +1,37 @@
+# 改前 / 改后 for /versions/slow-inference-from-ttft-and-tpot-to-root-cause/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图补上三种情况"
+    old: main-old.webp
+    new: main-new.webp
+    what: "补 PD 分离时等 KV、投机解码接受率下降、只限线程池不够。"
+    why: "原来的主线没有覆盖这几种现在常见的情况。"
+  - title: "新增：PD 分离时等 KV 的一段"
+    new: pd-new.webp
+    what: "说明等 KV 在 decode 实例上记成排队，给出分阶段的查询和对照表。"
+    why: "只看 `request_queue_time` 会误以为名额不够。"
+  - title: "新增：让 vLLM 自己估算每步该做多少"
+    new: est-new.webp
+    what: "`--enable-mfu-metrics` 给出每步该读的字节数，用一个例子算出 9.5 ms 的下界。"
+    why: "原来要自己数权重和 KV 的字节。"
+  - title: "新增：投机解码让 TPOT 变长"
+    new: spec-new.webp
+    what: "一步没变慢，每步产出的 token 变少；给出公式、例子和三条查询。"
+    why: "`inter_token_latency` 一切正常，照原来的步骤查不出来。"
+  - title: "新增：配额停顿的复现"
+    new: repro-new.webp
+    what: "在限 2 个核的容器里实测，引擎一步的 P99 是 43、60、77 ms，和推算的 41、58、75 ms 接近。"
+    why: "原来只有推算，没有验证。"
+  - title: "自己怎样验证：拆成四步"
+    old: steps-old.webp
+    new: steps-new.webp
+    what: "四步各成一个小节；「改 CPU 数是粗的对照」移到提示块。"
+    why: "原来四步挤在一节里，命令和结论混在一起。"
+removed:
+  - item: "`PYTHON_CPU_COUNT` 会影响别处的线程池，是粗的对照"
+    status: 挪走
+    to: "[第七章第 4 节的提示块](/slow-inference-from-ttft-and-tpot-to-root-cause.html#44-只换线程数)"
+    why: "补充说明，不打断四步。"
+  - item: "代码块后面各自一句的「没有在真实集群上运行过」"
+    status: 合并
+    to: "[第一章的验证表](/slow-inference-from-ttft-and-tpot-to-root-cause.html#1-本文的章节安排)"
+    why: "同样的话在一篇里重复多次；合成一张表，还能看出每个脚本具体缺哪一步验证。"
