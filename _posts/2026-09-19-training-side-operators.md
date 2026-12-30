@@ -36,9 +36,9 @@ def forward(self, x: torch.Tensor) -> torch.Tensor:
 
 > **Llama 3 8B、seq 8192、bf16 训练时，SwiGLU 一层为反向保存多少字节，有哪些办法省，各花什么代价？[^q0] 换成 Megatron-LM + TE，哪些算子换了实现，换来什么、付出什么？[^q1]**
 
-> **训练算子比前向 kernel 多出来的，都是状态：反向要用的前向张量、重算要用的随机数状态活到本步反向，优化器的矩（和 FP8 的 scale）跨迭代、随 checkpoint 跨任务。设计一个训练算子，大半是在决定这些状态以什么格式、存在哪里、由谁负责。**
-
 ## 一、总览
+
+训练算子比一个前向 kernel 多出来的，主要是**状态**：反向要用的前向张量、重算要用的随机数状态，活到本步反向；优化器的矩跨过一步又一步，还要写进 checkpoint。设计一个训练算子，大半是在决定这些状态用什么格式、存在哪里、由谁负责。
 
 本文按**状态活多久，从短到长**来组织。第二章先走一遍一步训练，列全算子来源；第三到第五章讲活在一步之内的状态；第六章讲跨迭代的状态；这几章都用 PyTorch 原生的写法。第七章换成 Megatron-LM + TE，逐样看哪里变了。
 
@@ -61,7 +61,7 @@ flowchart TB
         C2 -- "每个前向都带一个反向" --> C3
         C5 -- "反向产出梯度" --> C6
     end
-    C7["<b>换成 Megatron-LM + TE（第七章）</b><br/>• 归一化并进线性层<br/>• SwiGLU 自己写反向和 kernel<br/>• 重计算按模块切<br/>• 优化器三级回退<br/>• FP8 多一份跨迭代的状态"]
+    C7["<b>换成 Megatron-LM + TE（第七章）</b><br/>• 归一化并进线性层<br/>• SwiGLU 自己写反向和 kernel<br/>• 重计算按模块切<br/>• 参数用 bf16，旁边另存一份 float32<br/>• FP8 多一份跨迭代的状态"]
     PT -- "同样的东西，换实现、换位置" --> C7
     classDef map fill:#f5f5f5,stroke:#616161
     classDef step fill:#e3f2fd,stroke:#1565c0
@@ -101,9 +101,9 @@ Table: 训练算子比一个前向 kernel 多出的状态
 | 四 | 为反向保存的张量 | 一层存多少，编译省掉哪一份<br/>32 层叠起来的峰值<br/>三种省法 |
 | 五 | 重计算 | 按区域决定存还是重算<br/>四档的账<br/>算例：micro-batch 加到 4<br/>能重放 |
 | 六 | 融合优化器 | 三种实现的读写量<br/>float32 主权重<br/>DTensor 对算子的要求 |
-| 七 | 换成 Megatron-LM + TE | 一层的模块变了<br/>逐行对照<br/>SwiGLU、重计算、优化器各怎么变<br/>FP8 的跨迭代状态<br/>两种分层各换来什么 |
+| 七 | 换成 Megatron-LM + TE | 一层的模块变了<br/>逐行对照<br/>SwiGLU、重计算各怎么变<br/>优化器与 float32 副本<br/>FP8 的跨迭代状态<br/>两种分层各换来什么 |
 | 八 | 本文小结 |  |
-| 九 | 自测 | 8 道题 |
+| 九 | 自测 | 9 道题 |
 
 Table: 本文的章节安排
 
@@ -120,15 +120,19 @@ Table: 本文的章节安排
 - **前向**算出 `s`，和推理一样；不一样的是 `y`、`h`、`w` 不能丢，反向还要用；
 - **反向**从损失往回算。`w` 的梯度恰好就是前向的 `h`（绿色的两格），所以前向算出 `h` 之后得有人替反向留着；
 - **优化器**用梯度更新 `w`。它自己还留下两个数组（橙色），叫一阶矩和二阶矩，下一步要接着用；
-- 第一步的更新量正好是一个学习率 0.0003，和梯度多大无关：0.7311 和 −0.2384 差三倍，两个参数都只动了 0.0003。第六章会用到这一点。
+- 不计权重衰减时，第一步的更新量正好是一个学习率 0.0003，和梯度多大无关：0.7311 和 −0.2384 差三倍，两个参数都只动了 0.0003。第六章会用到这一点。torchtitan 的 AdamW 默认 `weight_decay=0.1`，参数会再往 0 缩 0.0003 × 0.1 × w：w = 2 时是 0.00006。
 
 ### 2. 一步训练：前向、反向、优化器
+
+#### 2.1 三段各做什么
 
 推理只跑前向。训练的一步（一次参数更新）分三段：
 
 1. **前向**：把一个 micro-batch 的 token 送过 32 层，算出损失（一个标量）。每调用一个要求梯度的算子，PyTorch 的自动求导系统 autograd 就在一张图里记一个节点，并把这个算子的反向要用的张量存进节点，叫**保存的激活**（saved activations）；
 2. **反向**：`loss.backward()` 从损失出发沿这张图倒着走，每个节点按链式法则把输出的梯度换成输入的梯度，最后落到每个参数的 `.grad` 上。节点用完就释放它保存的张量；
 3. **优化器**：`optimizer.step()` 用梯度更新参数。AdamW 还给每个参数维护两个「矩」（梯度的滑动平均与梯度平方的滑动平均），它们跨步保留。
+
+#### 2.2 梯度累加：前两段重复多次
 
 一步里往往不止一个 micro-batch。显存只放得下一个 micro-batch 的激活，而训练要的批大小更大，就把前两段重复多次，梯度在 `.grad` 里**累加**，最后只做一次优化器更新，叫**梯度累加**。torchtitan 的 `train_step` 就是这个结构：
 
@@ -181,10 +185,14 @@ flowchart TB
 - 激活只活在一个 micro-batch 的前向到反向之间：第 1 个 micro-batch 的反向做完，它的激活就全部释放了，所以累加 16 个 micro-batch 不会让激活多 16 倍。梯度缓冲区和优化器状态则一直在；
 - 本文的状态按这张图分两类：激活、重算用的随机数状态活在「前向 → 反向」这一圈里（第三到五章）；优化器的矩跨过「优化器 → 下一步」那条边（第六章），用 TE 做 FP8 训练时还多一份 scale（第七章）。
 
-训练里还有两个推理侧不常见的设定，后面几章都会用到：
+#### 2.3 两个设定：混合精度与分片
+
+后面几章都会用到两个推理侧不常见的设定：
 
 - **混合精度**：矩阵乘和激活用 bf16 算，参数、梯度、优化器的矩用 float32 存。torchtitan 的 `PrecisionConfig` 有三个字段：`dtype` 默认 `"float32"`（参数以 float32 存），`param_dtype` 默认 `"bfloat16"`（FSDP 在算之前把参数转成 bf16），`reduce_dtype` 默认 `"float32"`（梯度在跨卡归约时用 float32）。为什么参数不能直接用 bf16 存，第六章用一个数值例子说明；
 - **分片的数据并行**（[FSDP](# "tip: Fully Sharded Data Parallel：每张卡只存参数、梯度、优化器状态的 1/N，算某一层之前用 all-gather 临时拼出完整参数，反向后用 reduce-scatter 把梯度归约并切回各卡。")）：8 张卡各算自己的 micro-batch，参数、梯度、两个矩都切成 8 份，每卡一份。torchtitan 用的是 PyTorch 的 FSDP2。
+
+#### 2.4 每张卡的显存花在哪
 
 按这两个设定，torchtitan 8 卡训练 Llama 3 8B 时每张卡上大头的几样（激活一项按第五章的表估算，没有实测）。先看一个参数矩阵 `w13` 在 GPU 0 上占几份：
 
@@ -309,6 +317,27 @@ Table: `_fused_rms_norm` 为反向保存的张量（8192 个 token）
 
 `rstd` 在前向里本来就要算。把它作为第二个输出交出来，多占 32 KiB，反向就不用对 8192 行各再求一次 4096 个数的平方和。推理用的 RMSNorm 只有一个输出，没有这回事。
 
+> [!NOTE] 常见的坑：权重和输入类型不一致，RMSNorm 退回慢路径
+> 把归一化层的权重单独留在 float32、激活却是 bf16，训练照样能跑，数值也对，但前向变慢、显存变多，日志里只出现一次警告。原因在 PyTorch 的 `rms_norm` 入口，它先比较类型：
+>
+> ```cpp title="aten/src/ATen/native/layer_norm.cpp：rms_norm_symint（PyTorch v2.14.0，节选）"
+> if (weight_opt.has_value() && weight_opt.value().defined() &&
+>     weight_opt.value().dtype() != input.dtype()) {
+>   TORCH_WARN_ONCE(
+>     "Mismatch dtype between input and weight: input dtype = ", input.dtype(),
+>     ", weight dtype = ", weight_opt.value().dtype(),
+>     ", Cannot dispatch to fused implementation."
+>   );
+>   return std::get<0>(rms_norm_composite(...));
+> }
+> ```
+>
+> 源码里 `if` 的条件和警告的最后一个参数各在一行，这里各折成两行；`rms_norm_composite` 的参数折成了 `(...)`。
+>
+> - 原因：`rms_norm_composite` 用 8 次 ATen 调用拼出 RMSNorm，不开编译时每次都是一个 kernel；其中几步还各存一份 float32 的中间结果，[8192, 4096] 的一份就是 128 MiB；
+> - 定位：在 profiler 里看这一段是不是一串 `pow`、`mean`、`rsqrt`，而不是一个 `vectorized_layer_norm_kernel`；
+> - 修法：把权重和激活放成同一类型（FSDP2 的 `MixedPrecisionPolicy(param_dtype=…)` 会把参数统一转成 bf16 再算），或者开 `torch.compile` 融合这串原语。
+
 ### 3. 什么时候自己写反向
 
 用 PyTorch 自带的算子拼，反向自动就有，torchtitan 大多是这样。需要自己接手的是这三种情况：
@@ -338,9 +367,11 @@ Table: `_fused_rms_norm` 为反向保存的张量（8192 个 token）
 
 Table: SwiGLU 一段逐算子执行时，在一层里为反向保存的字节数（不开重计算）
 
-`w2` 为自己的反向保存的输入不算在内。仔细看，第二个张量可以由第一个再算一次 `silu` 得到，存它是浪费；但两条求导规则各存各的，谁也不知道对方存了什么。
+`w2` 为自己的反向保存的输入不算在内。第二个张量可以由第一个再算一次 `silu` 得到，存它是浪费；但两条求导规则各存各的，谁也不知道对方存了什么。
 
 编译器看得见整段，就能去掉这份浪费。torchtitan 给这一段套了 `torch.compile`：AOTAutograd 把前向和反向放进一张图，切开时发现 `silu(gate)` 在反向里重算一次就有，于是只留 `gate` 和 `up`。这两个正好是 `w13` 输出的两半，一共 448 MiB：
+
+![SwiGLU 的前向与反向：逐算子执行留三份，编译后的联合图只留两份](/img/in-post/training-side-operators-joint-graph.svg)
 
 | 执行方式 | 前向留给反向的 | 反向里重算的 | 一层 |
 |---|---|---|---:|
@@ -375,9 +406,9 @@ Table: 同一段 SwiGLU，逐算子与编译后各为反向留下什么
 
 Table: 省保存量的三类办法
 
-拿一层 SwiGLU 的 448 MiB（`gate` 与 `up`）看搬到 CPU 划不划算：PCIe Gen5 单向 64 GB/s，搬一次约 7.3 ms，32 层 235 ms；而 32 层前向的投影 GEMM 按 H100 峰值算只要约 116 ms。**搬的时间是算的两倍，藏不进计算里**。
+**搬到 CPU 划不划算**：拿一层 SwiGLU 的 448 MiB（`gate` 与 `up`）算，PCIe Gen5 单向 64 GB/s，搬一次约 7.3 ms，32 层 235 ms；而 32 层前向的投影 GEMM 按 H100 峰值算只要约 116 ms。**搬的时间是算的两倍，藏不进计算里**。
 
-链路快的机器上，结论会反过来：GB300 的 CPU 与 GPU 之间是 NVLink-C2C，torchtitan 的 `llama3_8b_activation_offload` 配置把每层的输入和 attention 留下的张量搬到 CPU，注释里记的实测是 4 块 GB300、开整步 CUDA graph 和 NUMA 绑定时，峰值显存少 8.4 GiB，吞吐不变。
+**链路快的机器上，结论会反过来**：GB300 的 CPU 与 GPU 之间是 NVLink-C2C，torchtitan 的 `llama3_8b_activation_offload` 配置把每层的输入和 attention 留下的张量搬到 CPU，注释里记的实测是 4 块 GB300、开整步 CUDA graph 和 NUMA 绑定时，峰值显存少 8.4 GiB，吞吐不变。
 
 换格式要能插手「存什么」，PyTorch 自带的算子做不到，要自己写反向。所以在 PyTorch 原生的栈里、走 PCIe 的机器上，主要靠第一种，下一章展开；第三种见第七章。
 
@@ -410,6 +441,8 @@ torchtitan 用 [torch_remat](# "tip: PyTorch 团队单独发布的重计算库�
 
 ### 2. 四档的账
 
+#### 2.1 各省多少、多算多少
+
 保存量最大的一项是 `w13` 的 448 MiB，所以在默认配置和整层重算之间还有一档：只把 `w13` 也改成重算，写法是 `ActivationRematConfig(save_regions=["*"], recompute_regions=["feed_forward.w13.*"])`。四档的保存量和多出的计算（只算投影 GEMM，一层前向 3.57 TFLOP）：
 
 | 档位 | 一层保存 | 32 层 | 反向前多算的投影 GEMM（一层） |
@@ -423,7 +456,9 @@ Table: torchtitan 四档重计算在 Llama 3 8B 一层上的账（8192 个 token
 
 一层前向加反向的投影 GEMM 约是前向的 3 倍，10.7 TFLOP。多算的部分占它的比例：默认是 0，再重算 `w13` 约 18%，整层重算约 33%。**默认这一档省掉约三分之一的激活，一次 GEMM 都不多算**，所以可以一直开着。
 
-**算例：把 micro-batch 从 1 条序列加到 4 条，80 GB 的 H100 放不放得下？** 模型状态每卡 16.1 GB 不变，激活随 token 数变成 4 倍：
+#### 2.2 算例：micro-batch 从 1 条序列加到 4 条
+
+80 GB 的 H100 放不放得下？模型状态每卡 16.1 GB 不变，激活随 token 数变成 4 倍：
 
 | 档位 | 1 条序列 | 4 条序列 | 加上 16.1 GB 模型状态 | 80 GB 放得下吗 |
 |---|---:|---:|---:|---|
@@ -461,6 +496,24 @@ AdamW 每一步对每个参数做 8 个逐元素运算（权重衰减、更新�
 
 ![八个小运算与一个融合 kernel 各读写每个数几遍](/img/in-post/fused-optimizer-operators-passes.svg)
 
+20 次是这样数出来的（p 是参数，g 是梯度，m、v 是两个矩，d 是临时的分母）：
+
+| 步 | 运算 | 读 | 写 | 次数 |
+|---:|---|---|---|---:|
+| 1 | p 乘 (1 − 学习率 × 权重衰减) | p | p | 2 |
+| 2 | m 向 g 靠近一点 | m、g | m | 3 |
+| 3 | v 乘 β₂ | v | v | 2 |
+| 4 | v 加 (1 − β₂) × g² | v、g | v | 3 |
+| 5 | d = v 的平方根 | v | d | 2 |
+| 6 | d 除以偏差修正 | d | d | 2 |
+| 7 | d 加 ε | d | d | 2 |
+| 8 | p 减去 步长 × m ÷ d | p、m、d | p | 4 |
+| 合计 |  |  |  | 20 |
+
+Table: AdamW 拆成 8 个小运算时，每个数进出显存的次数
+
+融合后，一个 kernel 读一次 p、g、m、v，写一次 p、m、v，一共 7 次；d 只活在寄存器里。
+
 | 实现 | 怎样执行 | kernel 启动 | 每个参数的显存读写 |
 |---|---|---|---|
 | `for-loop` | 对每个参数张量依次做 8 个运算 | 8 × 参数张量数 | 20 次，80 字节 |
@@ -487,6 +540,13 @@ Table: torch.optim.AdamW 三种实现的 kernel 数与访存（参数、梯度�
 torchtitan 用 FSDP2 时，参数是 [DTensor](# "tip: PyTorch 的分布式张量：一个逻辑张量加上它在设备网格上的放置方式（Shard、Replicate）。")，对 DTensor 调用任何算子都要先查这个算子的分片策略，没有注册策略的算子直接报错。`_fused_adamw_` 列在逐元素算子表里，各卡在本地分片上更新，不需要通信；`_fused_rms_norm` 有专门的策略，只能沿归一化维度之外的维度切。**一个新的训练算子要进 torchtitan 这样的原生栈，除了前向、反向，还要有 DTensor 的分片策略**。
 
 AdamW 的手算、三种实现的源码、怎样自己写一个融合 kernel，见[《融合优化器》](/fused-optimizer-operators.html)。
+
+> [!NOTE] 换成 Muon，这一章哪些还成立
+> 一些新的大模型配方改用 Muon 更新二维的权重矩阵，其余参数仍用 AdamW；torchtitan v0.5.0 的 Kimi K3 配方、Megatron-LM core_v0.21.0 都支持。它和 AdamW 的差别正好落在算子上：
+>
+> - **不再是逐元素运算**。更新前要把动量矩阵近似正交化，用的是几轮矩阵乘（PyTorch 的 `torch.optim.Muon` 用 Newton–Schulz 迭代），所以「合成一个逐元素 kernel」的办法不适用；
+> - **不能只看本地分片**。正交化要用整个矩阵，权重切在几张卡上时要先重新分布，这一步多出通信；
+> - **状态少一份**：每个参数只存一个动量，AdamW 存两个矩。
 
 ## 七、换成 Megatron-LM + TE，哪几行变了
 
@@ -591,41 +651,15 @@ Table: 一步训练的算子来源：torchtitan 与 Megatron-LM + TE
 
 ### 3. SwiGLU：自己写反向和 kernel，换来保存格式
 
-Megatron-LM 的 SwiGLU 是自己写的 `torch.autograd.Function`，保存什么由它自己说了算：
+Megatron-LM 的 SwiGLU 是自己写的 `torch.autograd.Function`（`TritonSwiGLUFunction`），保存什么由它自己说了算：
 
-```python title="megatron/core/fusions/fused_swiglu_triton.py：TritonSwiGLUFunction（core_v0.21.0，节选）"
-class TritonSwiGLUFunction(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, x, fp8_input_store=False, cpu_offload_input=False, clamp=None):
-        # !ref fp8-store
-        x_saved = x.to(torch.float8_e4m3fn) if fp8_input_store else x
-        if cpu_offload_input:
-            x_saved.activation_offloading = True
-        # !ref save-one
-        ctx.save_for_backward(x_saved)
-        ctx.x_dtype, ctx.clamp = x.dtype, clamp
-        # !ref fwd
-        return _kernels(x.shape[-1] // 2)[0](x, clamp=clamp)
+- **只存输入一个张量**，也就是 `linear_fc1` 的输出。`sigmoid` 和 `silu` 在反向里重算，和 torchtitan 编译后留下的一样多；
+- **还能存成 FP8**。打开 `--activation-func-fp8-input-store`，存的是输入的 FP8 副本，再减半。编译器不会替你做这一步，要自己写反向才有。转换不带 scale，绝对值超过 448 的变成 448，很小的变成 0，所以反向算出的梯度带一点误差；前向的输出不受影响；
+- 前向、反向各是一个手写的 Triton kernel。没装 Triton 时退回 `SwiGLUFunction`：保存的东西相同，但 FP8 副本要先整个转回 bf16，反向时临时多出 448 MiB。
 
-    @staticmethod
-    def backward(ctx, grad):
-        (x,) = ctx.saved_tensors
-        bwd = _kernels(x.shape[-1] // 2)[1]
-        # !ref bwd
-        return bwd(grad, x, out_dtype=ctx.x_dtype, clamp=ctx.clamp), None, None, None
-```
+源码、FP8 副本怎样取用、什么时候退回，见[《带反向的算子》](/operators-with-backward.html#2-megatron-lm-的-swigluautogradfunction)。
 
-节选省略了文档字符串。
-
-![Megatron TritonSwiGLUFunction 打开 fp8_input_store 时 ctx 保存的张量与反向的取用](/img/in-post/training-side-operators-swiglu-ctx.svg)
-
-**说明**：
-
-- 它[只存输入](#save-one)一个张量（图里记作 `y`），`sigmoid` 和 `silu` 在反向里重算。第四章说的那份浪费（`silu` 的结果）这样就省掉了，和 torchtitan 编译后留下的一样多；
-- [前向](#fwd)、[反向](#bwd)各是一个手写的 Triton kernel：一次把 gate、up 对应的一小块都读进来，用 float32 算完再写回；
-- 打开 `--activation-func-fp8-input-store`，存的是 [`y` 的 FP8 副本](#fp8-store)，再减半。这一步编译器不会替你做，要自己写反向才有。转换不带 scale，绝对值超过 448 的变成 448，很小的变成 0，所以反向算出的梯度带一点误差；前向的输出不受影响；
-- 反向 kernel 直接读 FP8 副本，在寄存器里转成 float32，不用先在显存里转回一份 bf16；
-- 走这条路径的条件是装了 Triton（PyTorch 的 Linux 包自带）、输入在 GPU 上，并且没有用 tanh 形式的软截断。不满足时退回 `SwiGLUFunction`：保存的东西相同，前向、反向改由 `torch.compile` 融合，FP8 副本要先整个转回 bf16，反向时临时多出 448 MiB。
+#### 3.1 四种写法各存多少
 
 | 写法 | 保存的张量 | 一层 | 32 层 |
 |---|---|---:|---:|
@@ -639,6 +673,8 @@ Table: 四种 SwiGLU 写法为反向保存的字节数（Llama 3 8B，8192 个 t
 ![一步训练中 Megatron 的 SwiGLU 为反向保存的字节数](/img/in-post/training-side-operators-saved-memory.svg)
 
 和第四章的图是同样的三角形，FP8 保存把它再压矮一半。
+
+#### 3.2 三种省法的账
 
 第四章列的三种省法在这里都能用，差别要算账。时间按 H100 的峰值 989 TFLOPS、3.35 TB/s、PCIe Gen5 单向 64 GB/s 算，是下限：
 
@@ -656,7 +692,9 @@ Table: 三种省法在 Llama 3 8B 一层上的账（8192 个 token，H100 峰值
 - `fp8_input_store` 的梯度误差有实测：[64, 512] 的随机输入上，用 FP8 副本算出的梯度相对误差是 2.9%，只做 bf16 舍入是 0.17%（[《带反向的算子》的「存低精度」](/operators-with-backward.html#3-存低精度)）；
 - 前两种由算子在 `forward` 里配合（转类型、经 `save_for_backward` 保存好让卸载机制看得到），第三种要求算子能被重放；Megatron-LM 的 `TransformerConfig` 不允许卸载和重计算同时打开，校验时抛 `ValueError("CPU offloading does not work when activation recomputation is enabled")`。
 
-**算例：显存分析显示峰值比 80 GB 多了约 5 GiB，用哪种？** 一步的投影 GEMM 约 347 ms。
+#### 3.3 算例：峰值多了约 5 GiB，用哪种
+
+显存分析显示峰值比 80 GB 多了约 5 GiB。一步的投影 GEMM 约 347 ms。
 
 1. `fp8_input_store` 省 7 GiB，够；时间多约 7 ms，约占一步计算的 2%；
 2. 卸载能省 14 GiB，但前向要搬 235 ms，而 32 层前向的 GEMM 只有约 116 ms（347 ms 的三分之一），盖不住；
@@ -664,13 +702,14 @@ Table: 三种省法在 Llama 3 8B 一层上的账（8192 个 token，H100 峰值
 
 结论：先开 `fp8_input_store`，再用一次几千步的收敛对比确认损失曲线和 bf16 保存重合；曲线分开了，改成重算。
 
-**算例：序列长换成 16384，差 12 GiB 呢？**激活翻倍，一步的计算也翻倍到约 693 ms。
-
-1. 每层的 SwiGLU 输入变成 896 MiB，`fp8_input_store` 每层省 448 MiB，32 层省 14 GiB，够；时间也翻倍，约 13 ms，比例仍是 2%；
-2. 上一个算例里的精度风险不变；重算 MLP 在序列加倍后省 42 GiB 以上、多约 186 ms（GEMM 量也翻倍），仍占一步的 27%；
-3. 卸载要搬的量和计算量同比增长：前向搬约 470 ms，前向的 GEMM 约 231 ms，仍然盖不住。
-
-结论：FP8 保存和重算两条路都够，选哪条取决于精度实验。
+> [!NOTE] 序列长换成 16384、差 12 GiB 时怎么选
+> 激活翻倍，一步的计算也翻倍到约 693 ms。
+>
+> 1. 每层的 SwiGLU 输入变成 896 MiB，`fp8_input_store` 每层省 448 MiB，32 层省 14 GiB，够；时间也翻倍，约 13 ms，比例仍是 2%；
+> 2. 上一个算例里的精度风险不变；重算 MLP 在序列加倍后省 42 GiB 以上、多约 186 ms（GEMM 量也翻倍），仍占一步的 27%；
+> 3. 卸载要搬的量和计算量同比增长：前向搬约 470 ms，前向的 GEMM 约 231 ms，仍然盖不住。
+>
+> 结论：FP8 保存和重算两条路都够，选哪条取决于精度实验。
 
 ### 4. 重计算：按模块切，随机数多存三份
 
@@ -695,32 +734,32 @@ Table: 两种做法的重计算粒度
 - 约束在接口上：**随机算子必须从 tracker 取随机数**，自己另建 `torch.Generator` 的不会被恢复；
 - Llama 的示例脚本显式写了 `--attention-dropout 0.0 --hidden-dropout 0.0`。`TransformerConfig` 里两者默认是 0.1，忘了改就会用到这套机制。
 
-### 5. 优化器：在三个库之间回退
+### 5. 优化器：换了库，也换了参数的放法
 
-Megatron-LM 选哪个 Adam，发生在 `megatron/core/optimizer/__init__.py` 被导入时：依次 `import` TE 的 `FusedAdam`、Apex 的 `FusedAdam`，都抛 `ImportError` 才用 PyTorch 的优化器。
+#### 5.1 用谁的 Adam：看装了哪个库
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：Megatron-LM 选择 Adam 实现的回退链与各级的差别
-flowchart TB
-    Q1{"能 import TE 的 FusedAdam 吗"}
-    Q2{"能 import Apex 的 FusedAdam 吗"}
-    TE["<b>TE FusedAdam</b><br/>• adam_w_mode = decoupled_weight_decay<br/>• 唯一支持 precision-aware 选项（如 bf16 的矩）的一级"]
-    AP["<b>Apex FusedAdam</b><br/>• adam_w_mode = decoupled_weight_decay<br/>• 不支持 precision-aware"]
-    PT["<b>torch.optim.AdamW 或 Adam</b><br/>• 按 decoupled_weight_decay 选类<br/>• 没有传 fused，PyTorch 默认走 foreach<br/>• 只发一次 warnings.warn"]
-    Q1 -- "能" --> TE
-    Q1 -- "ImportError" --> Q2
-    Q2 -- "能" --> AP
-    Q2 -- "ImportError" --> PT
-```
+Megatron-LM 在导入时依次尝试 TE 的 `FusedAdam`、Apex 的 `FusedAdam`，都没装才用 PyTorch 的 `torch.optim.AdamW`。退到最后一级要留意两点：
+
+- **不再融合**。Megatron-LM 构造时没有传 `fused`，PyTorch 默认用 `foreach`，读写量从每参数 28 字节变成 80 字节，日志里只有一次警告；
+- **低精度的矩用不了**。`--use-precision-aware-optimizer`（把两个矩存成 bf16 等）要靠 TE，没装会在校验时报错；同时打开 `optimizer_cpu_offload` 时例外，那时用的是 Megatron-LM 自己的优化器。
+
+回退的源码和流程图见[《融合优化器》](/fused-optimizer-operators.html#2-megatron-lm按导入是否成功在三个库之间回退)；这种「按导入是否成功」和 vLLM「按能力声明逐个检查」的对比，见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)。
+
+#### 5.2 bf16 参数旁边另存一份 float32
+
+torchtitan 的参数本身就是 float32，算的时候才转成 bf16。Megatron-LM 反过来：模型参数是 bf16，分布式优化器给自己负责的那一片另存一份 float32 副本，叫 `main_param`。每步在副本上更新，再拷回 bf16：
+
+![bf16 参数旁边的 float32 副本：小更新在副本里攒够了，bf16 才动一格](/img/in-post/training-side-operators-main-param.svg)
 
 **说明**：
 
-- **回退的条件只是「装没装」**：`try/except ImportError` 在模块导入时执行一次，不看 GPU 型号、不看参数类型，也不检查装上的版本支持哪些参数；
-- 退到最后一级，失去的不只是「融合」：Megatron 构造 `torch.optim.AdamW` 时没有传 `fused`，PyTorch 默认用 `foreach`，访存量是 fused 的 80 / 28 倍；`--use-precision-aware-optimizer`（把两个矩存成 bf16 等）只有 TE 的 `FusedAdam` 支持，`OptimizerConfig` 在校验时导入 TE，导入失败直接抛 `RuntimeError`；
-- 回退只留一条 `warnings.warn`（`Transformer Engine and Apex are not installed. Falling back to Torch optimizers.`），日志里不会每步写明用的是哪个实现。这种「按导入是否成功回退」和 vLLM 的「按能力声明逐个检查」是两种不同的选择层，对比见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)。
+- 参数是 1.0，每步加 0.0003。副本每一步都在变；拷回 bf16 时舍入，前 13 步仍是 1.0；
+- 第 14 步副本到了 1.0042，越过 1.0 和下一格 1.0078125 的中点 1.00390625，bf16 才跳到 1.0078125；
+- 没有副本，每一步都从 1.0 加起，永远舍回 1.0。
 
-**模型参数的精度也换了放法**。torchtitan 的参数本身就是 float32；Megatron-LM 的模型参数是 bf16，分布式优化器给自己负责的那一片另存一份 float32 副本，在副本上更新，再拷回 bf16。目的一样：不让 0.0003 的更新被舍入掉。
+两边目的一样，都是不让 0.0003 的更新被舍入掉，只是 float32 那份放在模型里还是放在优化器里。
+
+#### 5.3 梯度累加用什么类型
 
 梯度累加也会碰到舍入。Megatron-LM 每个参数有一块 `main_grad` 缓冲区，16 个 micro-batch 的梯度依次加进去；缓冲区的类型 bf16 训练时默认是 float32，示例脚本却加了 `--grad-reduce-in-bf16`，累加和跨卡归约都用 bf16。拿 16 份随机梯度（每份 100 万个元素，标准差 $$10^{-3}$$）在 CPU 上试：
 
@@ -736,13 +775,9 @@ Table: 16 个 micro-batch 的梯度在不同缓冲区里累加的误差（PyTorc
 
 ### 6. FP8 训练：多一份跨迭代的状态
 
-FP8 能表示的范围很窄（[E4M3](# "tip: FP8 的一种格式：4 位指数、3 位尾数，最大 448。") 最大 448，很小的数会变成 0），张量要先乘一个 scale 放大到合适的范围再转换：
+FP8 能表示的范围很窄（[E4M3](# "tip: FP8 的一种格式：4 位指数、3 位尾数，最大 448。") 最大 448，很小的数会变成 0），张量要先乘一个 scale 放大到合适的范围再转换。训练时权重和激活每步都在变，scale 也得跟着变。Megatron-LM 的 `fp8_recipe` 默认 `"delayed"`：**这一步用的 scale，由前面若干步记下的 [amax](# "tip: absolute maximum，一个张量所有元素绝对值的最大值。") 决定**，不等这一步的张量算出来。例如历史里最大的 amax 是 4，这一步的 scale 就是 448 ÷ 4 = 112。
 
-![权重不乘 scale 与乘 scale 后转 FP8 的结果](/img/in-post/fp8-training-operators-why-scale.svg)
-
-训练时权重和激活每步都在变，scale 也得跟着变。Megatron-LM 的 `fp8_recipe` 默认 `"delayed"`：**这一步用的 scale，由前面若干步记下的 [amax](# "tip: absolute maximum，一个张量所有元素绝对值的最大值。") 决定**，`scale = 448 ÷ 历史里最大的 amax`，不等这一步的张量算出来：
-
-![delayed scaling 四步里历史与 scale 的变化](/img/in-post/fp8-training-operators-delayed-steps.svg)
+为什么要乘 scale、历史怎样一步步更新，见[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#三用历史定-scaledelayed-scaling)。
 
 于是每个 TE 线性层都带着一份每步更新、一直留着的状态。以只有一个 GEMM 的 `linear_fc1` 为例，按示例脚本的 `--fp8-amax-history-len 1024`：
 
@@ -757,19 +792,23 @@ Table: linear_fc1 的 delayed scaling 状态（amax_history_len = 1024）
 
 一层有 `linear_qkv`、`linear_proj`、`linear_fc1`、`linear_fc2` 四个这样的模块，约 80 KiB；32 层约 2.5 MiB。
 
+#### 6.1 跨迭代带来的三条约束
+
 比起参数和优化器状态，这点显存可以忽略，要紧的是它**跨迭代**，带来三条约束：
 
-1. **checkpoint 必须带上它**。这份状态不是参数也不是 buffer，`state_dict()` 收不到；TE 实现 `get_extra_state()`，把四个张量连同配方 pickle 成一个一维 `uint8` 张量，以 `<模块名>._extra_state` 为键进 `state_dict`。不带的话，恢复后 `scale` 回到全 1、`amax_history` 全零（`DelayedScalingRecipeState` 的初值），第一步用 scale 1 量化，历史从一行重新积累，恢复后的训练与不中断的训练数值上不再一致；
-2. **关掉 `reduce_amax` 时每张卡都要存**。`reduce_amax` 默认为真，同一组里的卡先对 amax 取最大，各卡的 scale 保持一致；关掉后各卡维护各自的 amax 和 scale，要在 checkpoint 前后数值一致，所有 rank 都得保存自己的那份；
-3. **重算必须用第一遍的 scale**。重算发生在反向里，那时 scale 可能已经更新过。TE 在第一遍时把 `scale` 和 `amax_history` 各复制一份，重算时换回，用完再恢复。所以 Megatron-LM 打开 FP8 时不用自己的 `CheckpointFunction`，改用 TE 的 `checkpoint`。
+1. **checkpoint 必须带上它**。它不是参数也不是 buffer，`state_dict()` 收不到，要靠 TE 另外打包。不带的话，恢复后 `scale` 回到全 1、`amax_history` 全零，和不中断的训练数值上不再一致；
+2. **关掉 `reduce_amax` 时每张卡都要存**。默认打开，同一组的卡先对 amax 取最大，scale 都一样；关掉后各卡不同，每张卡都得存自己的那份；
+3. **重算必须用第一遍的 scale**。重算发生在反向里，那时 scale 可能已经更新过。TE 在第一遍时各复制一份，重算时换回，用完再恢复。所以 Megatron-LM 打开 FP8 时改用 TE 的 `checkpoint`。
 
-第一条约束在数据结构上是这样的：四个张量从 `fp8_meta` 里取出，打包成一个 `uint8` 张量，作为 `_extra_state` 混在 `state_dict` 里。
+第一条约束在数据结构上是这样的：TE 的 `get_extra_state()` 把四个张量连同配方从 `fp8_meta` 里取出，打包成一个一维 `uint8` 张量，以 `<模块名>._extra_state` 为键混在 `state_dict` 里。
 
 ![linear_fc1 的 fp8_meta 与 state_dict 里的 _extra_state](/img/in-post/training-side-operators-fp8-extra-state.svg)
 
 第三条约束，连同上一节的随机数，一步一步看：
 
 {% include anim.html name="training-side-operators-recompute-state-steps" title="重计算前后 RNG 状态与 FP8 scale 暂存、换回、恢复的逐步演示（只画一个 RNG 状态和一个 scale）" %}
+
+#### 6.2 torchtitan 的 FP8：没有跨迭代的状态
 
 torchtitan 也能做 FP8 训练：配置里加一个 `MXFP8LinearTransform`，它把线性层换成 `MXFP8Linear`，量化部分来自 [torchao](# "tip: PyTorch 官方的量化与低精度训练库，单独发版。")，要 Blackwell 及以后的 GPU。它用的是另一种定法，MXFP8：每 32 个数共用一个 scale，量化时当场从这 32 个数里算出来，用完就丢，**没有跨迭代的状态**，也就没有上面三条约束；代价是每 32 个数多存 1 字节的 scale。Llama 3 8B 的默认配置不开它。
 
@@ -796,8 +835,8 @@ Table: 两种训练分层的取舍
    - 反向：每个前向配一个反向和一份保存声明。`_fused_rms_norm` 为反向多返回一个 32 KiB 的 `rstd`；
    - 为反向保存的张量：SwiGLU 一段逐算子执行时一层 672 MiB，编译后 448 MiB；32 层的峰值在前向刚结束时，分别是 21 GiB 和 14 GiB；
    - 重计算：四档一层保存约 1088、736、288、64 MiB，多算的 GEMM 是 0、0、约 18%、约 33%。被重算的一段要能重放，随机数状态要恢复；
-   - 优化器状态：两个矩加 float32 的参数与梯度，活过整个训练、进 checkpoint。fused AdamW 每步每个参数读写 28 字节，foreach 是 80 字节。
-4. **换成 Megatron-LM + TE，这几样一个不少，换的是实现和位置**：两处 RMSNorm 并进线性层；SwiGLU 自己写反向和 Triton kernel，一层存 448 MiB，用 FP8 存是 224 MiB；重计算按模块切，随机数多存三个命名状态；优化器按装没装在 TE、Apex、PyTorch 之间回退。
+   - 优化器状态：两个矩活过整个训练、进 checkpoint，参数也要用 float32 存。fused AdamW 每步每个参数读写 28 字节，foreach 是 80 字节。
+4. **换成 Megatron-LM + TE，这几样一个不少，换的是实现和位置**：两处 RMSNorm 并进线性层；SwiGLU 自己写反向和 Triton kernel，一层存 448 MiB，用 FP8 存是 224 MiB；重计算按模块切，随机数多存三个命名状态；优化器用 TE 的 `FusedAdam`，没装时退到 Apex 或 PyTorch；bf16 参数旁边另存一份 float32 副本。
 5. **TE 的 FP8 训练多一份跨迭代的状态**：每个线性层的 `scale` 与 `amax_history`，每层约 80 KiB。不大，但要进 checkpoint，重算时要换回第一遍的值。
 6. **自己接手换来融合和保存格式的自由，代价是正确性和状态恢复都由框架自己负责**。
 
@@ -836,7 +875,7 @@ Table: 两种训练分层的取舍
 6. 一个 Megatron-LM 训练环境里既没装 TE、也没装 Apex，配置里 `decoupled_weight_decay` 为真。优化器用的是哪个类、哪种实现，每个参数每步读写多少字节？再打开 `--use-precision-aware-optimizer` 会怎样？
 
    <details markdown="1"><summary>答案</summary>
-   两次 `ImportError` 后回退到 PyTorch，类是 `torch.optim.AdamW`。Megatron 没有传 `fused`，PyTorch 在 `fused`、`foreach` 都未指定时默认用 foreach 实现，每个参数读写 80 字节（fused 是 28 字节）。打开 `--use-precision-aware-optimizer` 时，`OptimizerConfig` 校验要导入 TE 的 `FusedAdam`，导入失败抛 `RuntimeError`。
+   两次 `ImportError` 后回退到 PyTorch，类是 `torch.optim.AdamW`。Megatron 没有传 `fused`，PyTorch 在 `fused`、`foreach` 都未指定时默认用 foreach 实现，每个参数读写 80 字节（fused 是 28 字节）。打开 `--use-precision-aware-optimizer`（没有同时打开 `optimizer_cpu_offload`）时，`OptimizerConfig` 校验要导入 TE 的 `FusedAdam`，导入失败抛 `RuntimeError`。
    </details>
 
 7. Megatron-LM 同时设置 `cpu_offloading=True` 和 `recompute_granularity="selective"`，会发生什么？这两样都是「省保存的张量」，对算子的要求有什么不同？
@@ -849,6 +888,12 @@ Table: 两种训练分层的取舍
 
    <details markdown="1"><summary>答案</summary>
    `scaling_fwd.scale` [3]、`scaling_fwd.amax_history` [1024, 3]、`scaling_bwd.scale` [2]、`scaling_bwd.amax_history` [1024, 2]，都是 float32。丢了 `_extra_state` 时状态按 `DelayedScalingRecipeState` 的初值：`scale` 全 1、`amax_history` 全零，第一步用 scale 1 量化。推理的 scale 在离线量化时定下、随权重一起加载，运行时不变，没有每步更新、要跨任务保留的状态。
+   </details>
+
+9. 参数是 bf16 的 1.0，每步该加 0.0003。没有 float32 副本时，100 步后参数是多少？有副本时，第 13 步和第 14 步拷回的 bf16 各是多少？
+
+   <details markdown="1"><summary>答案</summary>
+   没有副本：每步都从 1.0 加起，1.0003 离下一格 1.0078125 太远，舍回 1.0，100 步后仍是 1.0。有副本：第 13 步副本约 1.0039，没过中点 1.00390625，拷回 1.0；第 14 步副本约 1.0042，过了中点，拷回 1.0078125。
    </details>
 
 [^q0]: 逐算子执行时存三个 [8192, 14336] 的 bf16 张量：`gate`、`silu(gate)`、`up`，各 224 MiB，一层 672 MiB，32 层在前向刚结束时叠到 21 GiB。编译这一段（torchtitan 默认），`silu(gate)` 改在反向里重算，一层 448 MiB，32 层 14 GiB。再往下省有三类办法。不存、用时重算：连 `w13` 的输出也不存，代价是多算约 18% 的投影 GEMM，并要求这一段能重放。搬到 CPU：走 PCIe，搬的时间约是前向计算的两倍，藏不进去。换格式：要自己写反向，Megatron-LM 用 FP8 存输入，224 MiB，代价是梯度带误差。详见[第四章](#四为反向保存的张量大小格式与位置)、[第五章](#五重计算被重算的一段要能重放)、[第七章](#七换成-megatron-lm--te哪几行变了)。

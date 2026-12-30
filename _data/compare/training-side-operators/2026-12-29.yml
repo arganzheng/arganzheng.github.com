@@ -1,0 +1,58 @@
+# 改前 / 改后 for /versions/training-side-operators/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 2 节：拆成四小节"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "三段各做什么、梯度累加、混合精度与分片、每张卡的显存，各成一小节。"
+    why: "一节里讲了四件事，要找显存账得翻很久。"
+  - title: "第四章第 1 节：补联合图怎样省掉一份"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "新增图：逐算子有三个张量过线，672 MiB；编译后的联合图只有两个过线，448 MiB。"
+    why: "原来只有文字和表，看不出编译器在哪里切、省的是哪一份。"
+  - title: "第五章第 2 节：四档的账与算例分开"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "先是四档的表，再是 micro-batch 加到 4 条的算例，各一小节；数字不变。"
+    why: "两个问题：每档多少，和怎样用它做决定。"
+  - title: "第六章第 1 节：20 次读写怎样数出来"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "补一张 8 步的表，每步读什么、写什么、几次，合计 20；融合后读 4 写 3。"
+    why: "原来只给了 20 和 7 两个数。"
+  - title: "第七章第 3 节：SwiGLU 的源码改成三条结论加链接"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "留下存什么、能存成 FP8、没装 Triton 会怎样；四种写法的表、峰值图、三种省法的账都在。16384 的算例进提示块。"
+    why: "源码在《带反向的算子》里已逐行讲过。"
+  - title: "第七章第 5 节：新增 float32 副本的图"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "拆成三小节。新图：每步加 0.0003，副本一直在变，bf16 到第 14 步才跳一格。回退流程图改成两条结论加链接。"
+    why: "原来一段话带过「在副本上更新再拷回」，看不出副本起什么作用。"
+  - title: "第七章第 6 节：FP8 机制收短，约束单独成节"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "为什么乘 scale、历史怎样更新改成一段话加链接；状态表、三条约束、步进动画都保留；torchtitan 的 MXFP8 单独一节。"
+    why: "机制在《FP8 训练算子》里有完整讲解。"
+  - title: "第三章第 2 节：新增提示块，类型不一致时 RMSNorm 变慢"
+    new: a8-new.webp
+    what: "从《训练算子与推理算子的对比》移来：原因、怎样定位、怎样改。"
+    why: "只在训练侧发生，放在讲 `_fused_rms_norm` 的地方。"
+removed:
+  - item: "开头总括训练算子都是状态的引用块"
+    status: 合并
+    to: "第一章开头"
+    why: "正文先给背景再给结论。"
+  - item: "TritonSwiGLUFunction 源码、ctx 保存与取用的图"
+    status: 合并
+    to: "《带反向的算子》第六章第 2 节"
+    why: "那一篇已有源码和逐行说明；图文件保留，讲义仍在用。"
+  - item: "Megatron-LM 选择 Adam 的回退流程图"
+    status: 合并
+    to: "《融合优化器》第六章第 2 节"
+    why: "那一篇有同一张流程图和源码。"
+  - item: "权重乘 scale、delayed scaling 四步两张图"
+    status: 合并
+    to: "《FP8 训练算子》第二章第 2 节、第三章第 1 节"
+    why: "两张图本来就取自那一篇。"

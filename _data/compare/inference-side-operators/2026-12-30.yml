@@ -1,0 +1,60 @@
+# 改前 / 改后 for /versions/inference-side-operators/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 3 节：两种运行方式、逐个对照、切图分成三节"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "拆成三小节；自动调优的源码进提示块。"
+    why: "一节里有三个问题，自动调优是旁支。"
+  - title: "第二章第 5 节：来源表只讲调用和形状"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "「调用什么」单独一列；瓶颈和 CUDA Graph 两行移到第七章开头的汇总表。"
+    why: "原表用了后面几章才讲的算力受限、FULL、512；「同一批 kernel」也不准确，cuBLAS 会按形状换 kernel。"
+  - title: "第四章第 2 节：拆成三小节"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "怎样拼成一次调用、两步差在哪、读 KV 为什么摊不薄。"
+    why: "最后一点是 decode 的关键性质，原来接在元数据表后面，没有标题。"
+  - title: "第五章第 2 节：补「逐个问接不接」的流程图"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "新增流程图，512 KiB、4 MiB、64 MiB 在两卡、四卡各走到哪里；表里补四卡开编译一列。"
+    why: "原来要自己拿上限表一行行比。"
+  - title: "第六章第 3 节：补「换成 4 bit 后 batch 还要不要攒」"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "从《训练算子与推理算子的对比》移来两个例子，合成一张表：转折点从 322 降到约 81。"
+    why: "讲的是推理怎样取舍，放在低比特权重旁边。"
+  - title: "第六章第 4 节：为什么指定 seed 的请求不走 FlashInfer"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "补上原因：FlashInfer 的随机数和请求在 batch 里的行号有关，换一行就抽到不同的 token。标题写明结果按分布定义。"
+    why: "原文只有结论。"
+  - title: "第六章第 5 节：CUDA Graph 拆成四小节"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "代价、按 51 个大小补齐、整张还是分段、算子要满足的四条；补一个提示块讲并发超过最大捕获大小时变慢。"
+    why: "这一节最长，四个问题连着讲。"
+  - title: "第六章第 6 节：五类契约逐条说明训练要不要"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "表里加「训练要不要」一列。"
+    why: "原文说训练不需要其中任何一条，和 CUDA Graph 一节矛盾。"
+  - title: "第七章：开头加 prefill 与 decode 的汇总表"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "瓶颈、读 KV、all-reduce、CUDA Graph 四行，标明在哪一章讲。"
+    why: "几个概念都讲过之后再汇总。"
+removed:
+  - item: "开头的「答案」引用块"
+    status: 合并
+    to: "第七章小结第 2、6 条"
+    why: "读者还没有背景。"
+  - item: "挑选 RMSNorm 实现的机制名和上游弃用它的 PR"
+    status: 删了
+    to: "—"
+    why: "对看懂这张来源表没有帮助。"
+  - item: "五类契约表里「本文的例子」一列"
+    status: 合并
+    to: "第六章第 1 到 5 节"
+    why: "例子在各节都有，表里换成「训练要不要」。"

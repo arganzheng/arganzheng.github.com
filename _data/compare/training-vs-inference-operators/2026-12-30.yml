@@ -1,0 +1,78 @@
+# 改前 / 改后 for /versions/training-vs-inference-operators/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总览：主线改成两个根源"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "主线图先立两个根源（要不要反向；M 多大、变不变），再看共享什么、怎样组织。章节跟着重排。"
+    why: "原来只说根源是形状，签名、保存、验收这些由反向决定的差别没有着落。"
+  - title: "第二章第 1 节：同一行 SwiGLU 改成并排格子图"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "用《训练侧算子》同一组数，左边训练、右边推理，看训练多留 4 个数、多算 4 个梯度。大段源码改成链接。"
+    why: "源码在《带反向的算子》里已经逐行讲过；这里只要看出两边差在哪。"
+  - title: "第二章第 2 节：RMSNorm 的签名和一步的账放在一起"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "两条 schema、一次调用的内存、一步 65 次的合计并成一节。"
+    why: "原来分在第二章和第五章两张表里。"
+  - title: "第二章第 4 节：新增 prefill 这个反例"
+    new: a4-new.webp
+    what: "训练、prefill、decode 三列对照：prefill 的 M 和训练一样，瓶颈也一样，签名却和 decode 相同。"
+    why: "只比训练和 decode，分不清差别来自反向还是来自行数。"
+  - title: "第三章：算术强度的推导收成一句"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "公式和拐点一句话说清，推导链到《推理侧算子》；保留对照表和字节数图。"
+    why: "两篇各推一遍，内容相同。"
+  - title: "第四章：两边的 CUDA Graph 单独成章"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "新增结构图：训练一张整步的图，推理 51 张只有前向的图；补一张两边要求的对照表和 torchtitan 的 max_num_documents。"
+    why: "这是「M 变不变」最直接的后果，原来夹在第五章第 5 节，没有图。"
+  - title: "第五章第 1 节：总表每行标出由哪个根源推出"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "两张表并成一张，加「由哪个根源推出」一列；KV cache、采样、库来源标明推不出，并说明来历。"
+    why: "原文说所有差别都来自两个根源，其实有几项不是。"
+  - title: "第五章第 5 节：确定性收成一张对照表"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "保留两边各解决什么、开关做什么、换分组会差多少；源码交给《数值契约与训推一致》。"
+    why: "那一篇专讲这个主题。"
+removed:
+  - item: "开头的「答案」引用块"
+    status: 合并
+    to: "第九章小结"
+    why: "读者还没有背景。"
+  - item: "TritonSwiGLUFunction 源码与逐行说明"
+    status: 合并
+    to: "《带反向的算子》第六章第 2 节"
+    why: "那一篇已经逐行讲过。"
+  - item: "权重和输入类型不一致时 RMSNorm 退回慢路径"
+    status: 挪走
+    to: "《训练侧算子》第三章第 2 节的提示块"
+    why: "只在训练侧发生，不是两边的对比。"
+  - item: "交叉点 322、batch 64 攒到 256、4 bit 后交叉点 81 两个例子"
+    status: 挪走
+    to: "《推理侧算子》第六章第 3 节"
+    why: "讲的是推理怎样取舍。"
+  - item: "并发涨过某个值后每步变慢（token 数超过最大捕获大小）"
+    status: 挪走
+    to: "《推理侧算子》第六章第 5 节"
+    why: "只在推理侧发生。"
+  - item: "Megatron-LM determinism.py 节选"
+    status: 挪走
+    to: "《数值契约与训推一致》第三章第 4 节"
+    why: "本篇只留两边对照。"
+  - item: "分页 KV 写入的走查与图"
+    status: 合并
+    to: "《推理侧算子》第四章第 3 节的步进动画"
+    why: "同一个过程讲了两遍。"
+  - item: "bf16 里加 100 次小更新的实验"
+    status: 合并
+    to: "《训练侧算子》第六章第 2 节"
+    why: "那一篇有同样的例子。"
+  - item: "把反向符号写反、用 gradcheck 查出的例子"
+    status: 合并
+    to: "《带反向的算子》第四章第 4 节"
+    why: "那一篇有完整例子，本篇留一句结论。"
