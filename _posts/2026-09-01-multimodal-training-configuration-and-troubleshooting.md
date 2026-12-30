@@ -192,7 +192,7 @@ Table: Qwen3-VL-8B 一张图在两种像素上限下的 token 数与视觉编码
 
 | 样本 | 训练 FLOPs | TP 2 的两张卡上的时间 | 激活（不切分、不重算） |
 |---|---:|---:|---:|
-| 三张 1024² 图 + 文本，4096 token | 253.0 T（视觉编码器前向 17.4 T，语言模型前向 66.9 T，× 3） | 0.320 s | 32.1 GiB（语言模型 16.9、logits 3.5、视觉编码器 11.7） |
+| 三张 1024² 图 + 文本，4096 token | 253.0 T（视觉编码器前向 17.4 T，语言模型前向 67.0 T，× 3） | 0.320 s | 32.1 GiB（语言模型 16.9、logits 3.5、视觉编码器 11.7） |
 | 纯文本，512 token | 23.5 T | 0.030 s | 2.5 GiB |
 
 Table: Qwen3-VL-8B 两类样本的单样本账（按公式估算，MFU 0.4）
@@ -227,7 +227,7 @@ $$W \ge 8 \times 0.045 / 1.40 = 0.26$$，配方的 `num_workers=2` 够用。还�
 
 Table: 每个 DP rank 8 个样本、一半是图文样本时，按随机分配与均衡分配的步时间（按公式估算）
 
-**随机分配时，各卡平均约 23% 的时间在梯度同步处等最慢的 rank**；某一步四个 rank 分到 6、4、3、3 个图文样本时，后三个 rank 的计算只占这一步的 68%、54%、54%。监控上看到的就是利用率在 50% 到 100% 之间每步乱跳。
+**随机分配时，各卡平均约 23% 的时间在梯度同步处等最慢的 rank**；某一步四个 rank 分到 6、4、3、3 个图文样本时，后三个 rank 的计算只占这一步的 68%、54%、54%。监控上看到的就是 Tensor Core 活跃度与 MFU 每步乱跳：忙碌比例在 50% 到 100% 之间；`nvidia-smi` 的 GPU 利用率却一直很高（第六章第 1 节）。
 
 这批数据只有两类样本，最简单的均衡是**一图一文配对**：按样本元数据里的图像数把数据集分成两池，排成「图文、文本、图文、文本……」的顺序，再用顺序采样器（`dataloader_type="single"`）。`single` 只把数据读一遍、不循环（Megatron-Bridge v0.8.0 `loaders.py` 里只有 `cyclic` 与 `batch` 套 `cyclic_iter`），所以各轮次的顺序要事先拼成一个序列，长度够整个训练要读的样本数。`MegatronPretrainingSampler` 每次取连续的 `micro_batch_size × DP` 个下标，rank $$r$$ 拿其中第 $$2r$$、$$2r+1$$ 个，所以每个 micro-batch 恰好一个图文样本、一个文本样本：
 
@@ -387,7 +387,7 @@ Table: Wan2.1-14B 在 TP 2 × CP 4 下三种重算的每卡显存与时间（按
 **说明**：
 
 1. **配方的全量重算在 32 卡上留下 35 GiB 空着。**DP 从 1 变成 4 后，优化器状态又分薄了 4 倍（配方自己的 8 卡上训练状态是 46.6 GiB）。
-2. **用 `block` 只重算一部分层**：`recompute_method="block"`、`recompute_num_layers=11`，前 11 层重算、后 29 层保留激活，填到 72 GiB，每个 micro-batch 从 8.24 s 降到 6.75 s，快 18%。
+2. **用 `block` 只重算一部分层**：`recompute_method="block"`、`recompute_num_layers=11`，前 11 层重算、后 29 层保留激活，合计 71.5 GiB，压在 72 GiB 的预算之内（预算已给 CUDA 上下文、通信缓冲与碎片留了 7.6 GiB），每个 micro-batch 从 8.24 s 降到 6.75 s，快 18%；实测峰值更高时，把 11 往上加，每多重算一层省约 1.2 GiB。
 3. **这个账是按 75,600 个 token 算的**，所以第 5 节的容量与截断是它的前提。
 
 全局 batch：每个副本每步 8 个 micro-batch（与 Megatron-Bridge 公布的 128 卡、GBS 128 的性能测试同样是每副本 8 个），GBS 32，一步约 54 s。配方同样关了梯度通信重叠，bf16 梯度的 reduce-scatter 与参数 all-gather 跨 4 台机器、各约 0.27 s，合计占一步的 1%。
@@ -507,11 +507,11 @@ flowchart LR
 
 **说明**：
 
-1. **数据加载跟不上：同一列一起掉。**每格是这个 rank 在这一步里真正在算的时间比例。worker 不够时（这里 $$W = 2$$、一个 worker 做一个 batch 要 3 步的时间），每 3 步所有 rank 一起等一步，那一列全是 49%，其余是 95%；`batch-generator` 的 min 与 max 同时变大。
+1. **数据加载跟不上：同一列一起掉。**每格是这个 rank 在这一步里真正在算的时间比例。worker 不够时（这里 $$W = 2$$、一个 worker 做一个 batch 要 3 步的时间），每 2 步所有 rank 一起等一步，那一列全是 49%，其余是 95%；`batch-generator` 的 min 与 max 同时变大。
 2. **负载不均：掉的格子每步换地方，跟着图像数走。**格子里括号中是这一步这个 rank 分到的图像数，忙碌比例与它同升同降；`forward-compute` 的 max 与 min 差很多，`batch-generator` 为零。
 3. **慢卡：总是同一行满、其他行一起低。**rank 2 每步都是 96%，其余三个都是 83%，与图像数无关；这时 rank 2 的 SM 时钟或温度通常有异常（[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html#三慢的卡定位是谁为什么慢)）。
 
-对到两个算例：案例一如果 worker 降到 0（数据处理在训练进程里同步做），等数据的 0.36 s 会在每步出现，所有 rank 一起；案例一不配对时是第 2 种，利用率在 50% 到 100% 之间乱跳；案例二的 4 个副本拿到视频包与图像包混杂时也是第 2 种，只是周期以分钟计。
+对到两个算例：案例一如果 worker 降到 0（数据处理在训练进程里同步做），等数据的 0.36 s 会在每步出现，所有 rank 一起；案例一不配对时是第 2 种，忙碌比例（Tensor Core 活跃度）在 50% 到 100% 之间乱跳；案例二的 4 个副本拿到视频包与图像包混杂时也是第 2 种，只是周期以分钟计。
 
 ### 2. 各卡步时间差大：负载不均还是慢卡
 
@@ -708,8 +708,8 @@ def simulate(fault, seed=0):
             if fault == "straggler" and r == 2:
                 compute *= 1.15                  # 一张降频的卡
             wait_data = 0.0
-            if fault == "dataloader" and step % 3 == 2:
-                wait_data = 4 * T_IMG + 4 * T_TXT    # W = 2，每 3 步空一步
+            if fault == "dataloader" and step % 2 == 1:
+                wait_data = 4 * T_IMG + 4 * T_TXT    # W = 2，每 2 步空一步
             recs.append(dict(step=step, rank=r, n_img=3 * n,
                              data=wait_data, compute=compute))
         t_ready = max(x["data"] + x["compute"] for x in recs)

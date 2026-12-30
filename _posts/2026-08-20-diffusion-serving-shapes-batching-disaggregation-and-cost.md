@@ -116,13 +116,13 @@ POST /v1/videos（异步 job）" --> API["<b>API 层</b><br/>• 参数校验<br
 | + FP8 | 0.34（2.9 s） | 290 | 2.9 | \$0.0020 |
 | + TeaCache 0.4 | 0.6（1.65 s） | 170 | 1.65 | \$0.0011 |
 | 换 FLUX.1-schnell 4 步 | 1.25（0.8 s） | 80 | 0.8 | \$0.0006 |
-| 4 卡 SP（延迟 1.6 s，吞吐不变） | 0.26 张/s/卡 | 390 | 3.9 | \$0.0027 |
+| compile + 4 卡 SP（延迟 1.63 s，并行效率 66%） | 0.15 张/s/卡 | 652 | 6.52 | \$0.0045 |
 
 Table: 100 QPS FLUX.1-dev 服务各配置的卡数与成本
 
 **结论**：
 
-- **卡数由吞吐决定、吞吐由单卡时间决定、batch 不参与**：需要的卡数 = QPS × 单张 GPU·秒。前面讲扩散的六篇里每一项优化直接按比例减少卡数；多卡 SP 不减少卡数（只减延迟）。
+- **卡数由吞吐决定、吞吐由单卡时间决定、batch 不参与**：需要的卡数 = QPS × 单张 GPU·秒。前面讲扩散的六篇里每一项优化直接按比例减少卡数；多卡 SP 只减延迟，不减卡数，反而要更多卡：一张图的 GPU·秒 = 单卡秒数 ÷ 并行效率，4 卡 1.63 s 是 6.52 GPU·秒，单卡 compile 只要 4.30。
 - **成本按 GPU·秒计，与 LLM 的按 token 计不同**：一张图的 GPU·秒在收到请求时就能算出（分辨率、步数、CFG、模型），所以可以**事前定价、事前拒绝**——LLM 只能事后按 token 数结算。
 - **视频是另一个量级**：Wan 14B 720p 5 秒在 8 卡 SP 加全部优化后约 40 s，320 GPU·秒、\$0.22；不优化单卡 24 分钟、\$1。商业视频 API 的定价（每秒视频 \$0.1–0.5）就是这张账的反映。
 
@@ -214,7 +214,7 @@ Table: LLM 请求与扩散请求的对照
 
 ### 1. 为什么批处理几乎不提吞吐
 
-[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)：FLUX 1024² 单请求的 GEMM 已经在算力屋顶上，batch 2 的每步时间 ≈ 2× 单请求，吞吐不变。更精确地说，batch 的收益 $$= \frac{\text{MFU}(b)}{\text{MFU}(1)}$$，当 MFU(1) 已经 0.5 以上时上限不到 2×、实际 1.0–1.2×。视频更极端：单请求激活 14 GiB，batch 2 就溢出，永远 batch 1。
+[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)：FLUX 1024² 单请求的 GEMM 已经在算力屋顶上，batch 2 的每步时间 ≈ 2× 单请求，吞吐不变。更精确地说，batch 的收益 $$= \frac{\text{MFU}(b)}{\text{MFU}(1)}$$，当 MFU(1) 已经 0.5 以上时上限不到 2×、实际 1.0–1.2×。视频更极端：单请求激活已有 14 GiB，batch 2 再翻倍，80 GB 卡剩不下给 VAE 的余量，吞吐也不涨，所以实际都用 batch 1。
 
 ### 2. 批处理何时有用
 
@@ -246,7 +246,7 @@ Table: 时长可预测带来的调度策略
 >
 > `ThreadPoolExecutor` 的队列对任务一无所知，只能先进先出；想做最短作业优先，得先有一个时长预测器，而预测器通常不准，所以后端实际上很少这么做，改用分队列、分线程池来隔离快慢任务。
 >
-> 这里的前提反过来了：时长不是预测出来的，是**算出来的**——分辨率、步数、CFG 一确定，秒数就确定（[第二章](#二请求形态)）。于是最短作业优先是可以直接用的，上面那个四请求的例子里平均等待从 295 s 降到 12.5 s。但有两处要留神：一是 Java 里不做 SJF 常常是因为业务语义要求 FIFO（订单、消息顺序），这里没有这种约束，重排只影响体验；二是饥饿问题照旧存在，而且这里的长任务特别长（一个视频 375 秒），所以老化系数或者直接分池是必需的，不是可选的优化。
+> 这里的前提反过来了：时长不是预测出来的，是**算出来的**——分辨率、步数、CFG 一确定，秒数就确定（[第二章](#二请求形态)）。于是最短作业优先是可以直接用的，下面那个四请求的例子里平均等待从 295 s 降到 12.5 s。但有两处要留神：一是 Java 里不做 SJF 常常是因为业务语义要求 FIFO（订单、消息顺序），这里没有这种约束，重排只影响体验；二是饥饿问题照旧存在，而且这里的长任务特别长（一个视频 375 秒），所以老化系数或者直接分池是必需的，不是可选的优化。
 
 这些在 LLM serving 里都做不好（不知道时长），在扩散上都是直接的。
 
@@ -424,7 +424,7 @@ Table: 服务机制在四个引擎里的实现对照
 
 | 项 | 规则 | 数字 |
 |---|---|---|
-| 卡数 | QPS × 单张 GPU·秒<br/>batch 不参与<br/>SP 只减延迟 | FLUX 100 QPS：eager 670 张 → 优化后 170 → schnell 80 |
+| 卡数 | QPS × 单张 GPU·秒<br/>batch 不参与<br/>SP 只减延迟，GPU·秒按并行效率上涨 | FLUX 100 QPS：eager 670 张 → 优化后 170 → schnell 80 |
 | 时长 | 收到请求即确定（$$H, W, F, T, g$$，实例的 $$\eta$$）；缓存 ±20% | LLM 不可预测 |
 | 批处理 | compute-bound 下不提吞吐<br/>小模型 × 低分辨率有效<br/>同构整批（vLLM-Omni 的 step 模式可在步边界进出） | 兼容键：形状、CFG、quality、LoRA id |
 | 调度 | 分池、SJF + 老化、SLO 准入、事前配额；抢占在步边界（状态 = latent 0.5 MB） | 生产多用分池而非抢占 |
@@ -446,7 +446,7 @@ Table: 扩散服务的规则与数字小结
 
    <details markdown="1">
    <summary>答案</summary>
-   卡数 = QPS × 单张 GPU·秒，减半即单张 GPU·秒减半。（1）FP8 线性层（[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)）：改 $$\eta$$ 与 Tensor Core 峰值，3.9 → 2.9 s，不够；再叠 TeaCache 0.4（[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)）：改有效步数 $$T_\text{full}$$，→ 1.65 s，够。（2）换 FLUX.1-schnell（[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)）：改 $$T$$，0.8 s，够但风格 / 多样性变。（3）SP 多卡**不行**：只减延迟不减 GPU·秒。详见[第一章](#一总览)。
+   卡数 = QPS × 单张 GPU·秒，减半即单张 GPU·秒减半。（1）FP8 线性层（[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)）：改 $$\eta$$ 与 Tensor Core 峰值，3.9 → 2.9 s，不够；再叠 TeaCache 0.4（[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)）：改有效步数 $$T_\text{full}$$，→ 1.65 s，够。（2）换 FLUX.1-schnell（[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)）：改 $$T$$，0.8 s，够但风格 / 多样性变。（3）SP 多卡**不行**：只减延迟，GPU·秒反而上涨。详见[第一章](#一总览)。
    </details>
 
 2. 为什么 vLLM-Omni 的批处理兼容键要求同一个 batch 的请求 LoRA id 与 scale 相同？在 LLM serving 里多 LoRA batch 是常规做法，为什么扩散上不值得？
@@ -477,7 +477,7 @@ Table: 扩散服务的规则与数字小结
    单请求分钟级（Wan 720p 5 秒在 8 卡上约 40 s，不优化 24 分钟），超过 HTTP 连接的合理超时，且客户端不应挂着等；多出：（1）持久化的 job 表（状态、进度、重启恢复——状态就是 latent + 步号）；（2）对象存储（几十 MB 的视频文件不走 API 层）；（3）进度 / 预览通道（每几步用 tiny VAE 解低清帧）加轮询或 webhook。详见[第八章](#八同步与异步-api)。
    </details>
 
-[^q0]: 卡数 = QPS × 单张 GPU·秒（batch 不提吞吐，SP 不减 GPU·秒）。FLUX.1-dev 1024² 28 步在 H100 上：bf16 eager 6.7 s → 670 张；compile + FA3 3.9 s → 390；+ FP8 2.9 s → 290；+ TeaCache 0.4 约 1.65 s → 170；换 FLUX.1-schnell 4 步 0.8 s → 80。每张成本（\$2.5 / 小时）从 \$0.0047 到 \$0.0006。详见[第一章](#一总览)、[第九章](#九成本扩缩与平台)。
+[^q0]: 卡数 = QPS × 单张 GPU·秒（batch 不提吞吐，SP 会增加 GPU·秒）。FLUX.1-dev 1024² 28 步在 H100 上：bf16 eager 6.7 s → 670 张；compile + FA3 3.9 s → 390；+ FP8 2.9 s → 290；+ TeaCache 0.4 约 1.65 s → 170；换 FLUX.1-schnell 4 步 0.8 s → 80。每张成本（\$2.5 / 小时）从 \$0.0047 到 \$0.0006。详见[第一章](#一总览)、[第九章](#九成本扩缩与平台)。
 
 [^q1]: batch：FLUX 1024² 单请求已在算力屋顶，batch 2 ≈ 2× 时间、吞吐不变，没用；只在小模型 × 低分辨率（SD3-Turbo 512²）或同 prompt 多张 / CFG 两分支 / 摊固定开销时有用；能合批的请求必须形状、CFG、quality、LoRA 全同。p99：时长在收到请求时可算，所以按形状分池（无重编译、容量可规划）、队列按估算 GPU·秒排序加老化、SLO 准入（预计等待 + 执行超过 SLO 就拒绝或降级到更少步 / schnell）、提前扩容（冷启动分钟级）；抢占只在步边界、多数系统用分池代替。详见[第三章](#三批处理)、[第四章](#四调度)。
 

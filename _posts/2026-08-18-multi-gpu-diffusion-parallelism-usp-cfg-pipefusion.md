@@ -23,7 +23,7 @@ LLM serving 用多卡有两个理由：权重放不下（70B 的 140 GB 要切�
 
 本篇要回答的核心问题是：
 
-> **8 张 H100 生成一张 FLUX 1024²，CFG 2 × Ulysses 4 与 TP 8 各通信多少字节、几秒？[^q0] 两台以太网互联的 8×L40 该选什么组合，为什么 PipeFusion 在这里赢？[^q1] 为什么视频模型上序列并行是必需而不是可选？[^q2]**
+> **8 张 H100 生成一张 FLUX 1024²，Ulysses 8 与 TP 8 各通信多少字节、几秒？[^q0] 两台以太网互联的 8×L40 该选什么组合，为什么 PipeFusion 在这里赢？[^q1] 为什么视频模型上序列并行是必需而不是可选？[^q2]**
 
 ## 一、总览
 
@@ -54,7 +54,7 @@ flowchart TB
 - **张量并行**：在 DiT 上的切法与 LLM 相同，但同样卡数下通信最多、且在关键路径上（[第三章](#三张量并行)）。
 - **序列并行**：Ulysses 的通信是 TP 的 $$1/p$$，Ring 可以与计算重叠、跨节点友好（[第四章](#四序列并行)）。
 - **CFG 并行与 data parallel**：恒为 2 的免费并行，每步只交换 0.5 MB（[第五章](#五cfg-并行与-data-parallel)）。
-- **PipeFusion 与 DistriFusion**：通信是 SP 的 $$1/L$$，以太网互联时它赢；核心问题第二问的答案在这里（[第六章](#六pipefusion-与-distrifusion)）。
+- **PipeFusion 与 DistriFusion**：PipeFusion 的通信与层数无关，以太网互联时它赢；核心问题第二问的答案在这里（[第六章](#六pipefusion-与-distrifusion)）。
 - **Parallel VAE 与 FSDP**：DiT 能跑、VAE 解码 OOM 时切 VAE；卡装不下权重时分片（[第七章](#七parallel-vae-与-fsdp)）。
 - **混合并行与选型**：NVLink 上用 USP 加 CFG，PCIe / 以太网上加 PipeFusion；视频上 SP 是必需，是核心问题第三问的答案（[第八章](#八混合并行与选型)）。
 - **实现对照与实践**：三个引擎的并行组写法几乎相同，都从 vLLM / Megatron 演化来（[第九章](#九实现对照与实践)）。
@@ -99,13 +99,13 @@ flowchart TB
 
 | 刀法 | 每层通信 | FLUX 每步（$$p=4$$） | Wan 每次前向（$$p=8$$） | 能否与计算重叠 | 权重 | 适合的互联 |
 |---|---|---|---|---|---|---|
-| **张量并行** | 2 次 all-reduce：$$4\frac{p-1}{p} N d$$ | 4.8 GB | 108 GB | 难（在关键路径上） | 切 $$1/p$$ | NVLink |
+| **张量并行** | 2 次 all-reduce：$$4\frac{p-1}{p} N d$$（FLUX 单流块只有 1 次） | 3.2 GB | 108 GB | 难（在关键路径上） | 切 $$1/p$$ | NVLink |
 | **Ulysses** | Q、K、V、O 各一份 all-to-all：$$4\frac{p-1}{p^2} N d$$ | 1.2 GB | 13.5 GB | 部分 | 复制 | NVLink（all-to-all 对拓扑敏感） |
 | **Ring** | K / V 绕环：$$2\frac{p-1}{p} N d$$ | 2.4 GB | 54 GB | **是**（与分块 attention 重叠） | 复制 | NVLink / 跨节点 |
 | **CFG 并行** | 每步一次：$$N_\text{img} c p^2$$ | 0.5 MB | 10 MB（每步） | — | 复制 | 任何 |
 | **PipeFusion** | 每步每 stage：$$N d$$（分 M 片） | 28 MB | 0.8 GB | **是**（流水线） | 切 $$1/p$$（按层） | **PCIe / 以太网** |
 | **DistriFusion** | 每层 async all-gather：$$2\frac{p-1}{p} N d$$ | 2.4 GB | 54 GB | 是（用 stale 值） | 复制 | NVLink / PCIe |
-| **FSDP 推理** | 每层 all-gather 权重：$$2P/L \cdot \frac{p-1}{p}$$ | 17 GB（全部权重） | 23 GB | 可预取 | 切 $$1/p$$ | NVLink |
+| **FSDP 推理** | 每层 all-gather 权重：$$2P/L \cdot \frac{p-1}{p}$$ | 18 GB（全部权重） | 25 GB | 可预取 | 切 $$1/p$$ | NVLink |
 
 Table: 四种刀法的每步每卡通信量
 
@@ -120,7 +120,7 @@ Table: xDiT 实测 FLUX.1-dev 各并行配置的时间
 
 **结论**：
 
-- **序列并行的通信是 TP 的 $$1/p$$，PipeFusion 是 TP 的 $$1/L$$**。TP 也能用（SGLang 与 vLLM-Omni 都支持、Qwen-Image 在 H200 上验证过 TP 2），但在同样的卡数下它的通信最多、且在关键路径上；它唯一的优势是切权重——当卡装不下模型时（24 GB 卡跑 20B）才是首选。
+- **Ulysses 的通信是 TP 的 $$1/p$$（每层两次 all-reduce 时），Ring 是 TP 的一半，PipeFusion 与层数无关**。FLUX 有 38 个单流块每层只做一次 all-reduce，所以 $$p = 4$$ 时 TP 是 Ulysses 的约 2.7 倍而不是 4 倍。TP 也能用（SGLang 与 vLLM-Omni 都支持、Qwen-Image 在 H200 上验证过 TP 2），但在同样的卡数下它的通信最多、且在关键路径上；它唯一的优势是切权重——当卡装不下模型时（24 GB 卡跑 20B）才是首选。
 - **NVLink 上用 USP，PCIe / 以太网上用 PipeFusion**：4 卡 H100 Ulysses 2.63×；两台以太网互联的 8×L40 上 Ulysses 的 1.2 GB / 步要 100 ms 以上（超过每卡的计算），PipeFusion 的 28 MB 可忽略，xDiT 用 Ulysses 4 × PipeFusion 4 让 16 卡比 8 卡再快 1.16 倍。
 - **扩散多卡的 scaling 不到线性**：4 卡 2.63×（66% 效率），因为每卡的 GEMM 变小（$$N/p$$ 行）、通信不能全部重叠、attention 的 all-to-all 有固定开销。这是与 LLM decode 的 TP（几乎线性，因为它切的是带宽）的又一个差别。
 
@@ -216,14 +216,14 @@ Table: FLUX 4 卡 Ulysses 的时间拆账
 
 ### 2. 通信量
 
-ring all-reduce 每卡收发 $$2\frac{p-1}{p}$$ 倍张量大小，每层两次：$$4\frac{p-1}{p} N d \times 2$$ 字节。FLUX $$p = 4$$：$$4 \times 0.75 \times 28 \text{ MB} = 85$$ MB / 层，57 层 4.8 GB / 步；NVLink（H100 每卡 900 GB/s 双向，all-reduce 有效约 300 GB/s）16 ms——对比 4 卡每步计算约 40 ms，通信占 30% 且在关键路径上。Wan $$p = 8$$：$$4 \times 0.875 \times 774 = 2.7$$ GB / 层，40 层每次前向 108 GB，约 0.36 s——对比每次前向计算 1.8 s（CFG 一步两次前向，共 3.6 s），约 20%。
+ring all-reduce 每卡收发 $$2\frac{p-1}{p}$$ 倍张量大小，每层两次：$$4\frac{p-1}{p} N d \times 2$$ 字节。FLUX $$p = 4$$：一次 all-reduce 每卡 $$2 \times 0.75 \times 28 \text{ MB} = 42$$ MB。19 个双流块各两次；38 个单流块把 attention 与 MLP 的输出拼起来过同一个 `proj_out`，各一次。一共 $$19 \times 2 + 38 = 76$$ 次，约 3.2 GB / 步；NVLink（H100 每卡 900 GB/s 双向，all-reduce 有效约 300 GB/s）约 11 ms——对比 4 卡每步计算约 40 ms，通信占两成且在关键路径上。Wan $$p = 8$$：$$4 \times 0.875 \times 774 = 2.7$$ GB / 层，40 层每次前向 108 GB，约 0.36 s——对比每次前向计算 1.8 s（CFG 一步两次前向，共 3.6 s），约 20%。
 
 ### 3. 何时仍是首选
 
 - **卡装不下模型**：24 GB 卡跑 Qwen-Image 20B（38 GiB bf16），TP 2 把权重切成 19 GiB 各一份。SP 复制权重帮不上，FSDP 推理（第七章）是另一选项；
 - **图像模型 + NVLink + 小 p**：$$N$$ 只有 4608 时 TP 2 的通信不到 10 ms，实现最成熟（SGLang 的 Qwen-Image 推荐配置之一就是 `--tp-size 2`，配 custom all-reduce）。
 
-其余情况序列并行更好。TP 的通信是 SP 的 $$p$$ 倍，这个倍数在 $$p = 8$$ 与长序列上无法接受。
+其余情况序列并行更好。TP 的通信是 Ulysses 的 $$p$$ 倍（FLUX 因为单流块少一次 all-reduce，是 $$\tfrac{2}{3}p$$ 倍）、Ring 的 2 倍，在 $$p = 8$$ 与长序列上无法接受。
 
 ## 四、序列并行
 
@@ -462,12 +462,12 @@ Table: 多卡并行机制在四个引擎里的实现对照
 | 项 | 规则 | 数字 |
 |---|---|---|
 | 目的 | 扩散多卡为延迟（切一个请求），吞吐永远是 DP 最优 | 4 卡切一个请求 2.63× vs 4 个请求 4× 吞吐 |
-| TP | 每层 2 次 all-reduce $$[N, d]$$，通信 $$4\frac{p-1}{p} N d$$；切权重是唯一优势 | FLUX $$p$$=4：4.8 GB / 步 |
+| TP | 每层 2 次 all-reduce $$[N, d]$$，通信 $$4\frac{p-1}{p} N d$$；切权重是唯一优势 | FLUX $$p$$=4：3.2 GB / 步（单流块每层 1 次） |
 | Ulysses | all-to-all 换 head<br/>通信 TP 的 $$1/p$$<br/>$$p$$ 整除 head 数<br/>对拓扑敏感 | 1.2 GB / 步；4×H100 1.63 s（2.63×） |
 | Ring | P2P 传 K / V<br/>可重叠<br/>跨节点友好<br/>块变小效率降 | 2.4 GB / 步；Ring-4 1.98 s |
 | USP | 节点内 Ulysses × 跨节点 Ring | 解除整除限制 |
 | CFG 并行 | 两分支两组卡，每步交换一次预测 | 0.5 MB / 步，恒为 2 |
-| PipeFusion | 层切 stage、latent 切 patch、stale K/V 让流水线不等；通信 SP 的 $$1/L$$ | 28 MB / 步；以太网 16×L40 再快 1.16× |
+| PipeFusion | 层切 stage、latent 切 patch、stale K/V 让流水线不等；通信与层数无关 | 28 MB / 步；以太网 16×L40 再快 1.16× |
 | DistriFusion | patch 并行 + 异步 all-gather stale K/V | 每卡存全部层的 K/V：视频不可行 |
 | Parallel VAE | latent 切条带 + halo | 峰值 $$1/p$$ |
 | FSDP 推理 | 权重分片 + 每层 all-gather；显存策略 | FLUX 每步 gather 22 GB ≈ 50 ms |
@@ -484,7 +484,7 @@ Table: 多卡扩散并行的规则与数字小结
 
    <details markdown="1">
    <summary>答案</summary>
-   $$[N, d]$$ 张量 $$4608 \times 3072 \times 2 = 28$$ MB。TP：每层 2 次 all-reduce，每次每卡 $$2 \times \frac{3}{4} \times 28 = 42$$ MB → 85 MB / 层 × 57 = 4.8 GB → 16 ms（40% 的计算时间，且在关键路径）。Ulysses：Q、K、V、O 各一份 all-to-all（SGLang 把 Q、K、V 打包成一次发），每份每卡 $$\frac{3}{4} \times 28 / 4 = 5.3$$ MB → 21 MB / 层 → 1.2 GB → 4 ms（10%）。详见[第三章](#三张量并行)、[第四章](#四序列并行)。
+   $$[N, d]$$ 张量 $$4608 \times 3072 \times 2 = 28$$ MB。TP：每次 all-reduce 每卡 $$2 \times \frac{3}{4} \times 28 = 42$$ MB；19 个双流块各 2 次、38 个单流块各 1 次，共 76 次 → 3.2 GB → 11 ms（近 30% 的计算时间，且在关键路径）。Ulysses：Q、K、V、O 各一份 all-to-all（SGLang 把 Q、K、V 打包成一次发），每份每卡 $$\frac{3}{4} \times 28 / 4 = 5.3$$ MB → 21 MB / 层 → 1.2 GB → 4 ms（10%）。详见[第三章](#三张量并行)、[第四章](#四序列并行)。
    </details>
 
 2. 两台 8×L40 用 25 Gbps 以太网（约 3 GB/s）互联，要用 16 卡生成一张 FLUX 1024²。跨节点用 Ring 与用 PipeFusion，每步跨节点的通信时间各约多少？
@@ -522,8 +522,8 @@ Table: 多卡扩散并行的规则与数字小结
    每个 query 保存当前最大值 $$m$$、分母 $$\ell$$、未归一化输出 $$o$$。第 1 轮 $$m = 2$$、$$\ell = 1 + e^{-1} = 1.368$$、$$o = 10 + 0.368 \times 20 = 17.36$$；第 2 轮最大值变 3，旧量乘 $$e^{-1}$$：$$\ell = 0.503 + 1 + e^{-3} = 1.553$$，$$o = 6.39 + 30 + 2.0 = 38.38$$；输出 $$38.38 / 1.553 = 24.71$$，与一次性 softmax 相同。块用完即可传走，不必凑齐全部 K / V。详见[第四章](#四序列并行)。
    </details>
 
-[^q0]: FLUX 无 CFG，"CFG 2"用不上；8 卡实际是 Ulysses 8（或 Ulysses 4 + DP 2）。通信：TP 8 每层 2 次 all-reduce $$[4608, 3072]$$，每卡 $$4 \times \frac{7}{8} \times 28 \text{ MB} = 98$$ MB / 层 × 57 = 5.6 GB / 步，NVLink 约 19 ms，且在关键路径；Ulysses 8 每层 Q、K、V、O 各一份 all-to-all，每卡 $$4 \times \frac{7}{64} \times 28 = 12$$ MB / 层 → 0.7 GB / 步，约 2–3 ms。xDiT 实测 Ulysses 4 为 1.63 s（4 卡 2.63×），8 卡约 1.0–1.2 s（效率继续下降：每卡 GEMM 只有 576 行）。CFG 模型（如 Qwen-Image）才是 CFG 2 × Ulysses 4：CFG 组间每步 0.5 MB，组内同上。详见[第三章](#三张量并行)、[第四章](#四序列并行)、[第五章](#五cfg-并行与-data-parallel)。
+[^q0]: TP 8 每次 all-reduce $$[4608, 3072]$$ 每卡 $$2 \times \frac{7}{8} \times 28 \text{ MB} = 49$$ MB，双流块 2 次、单流块 1 次，共 76 次、3.8 GB / 步，NVLink 约 13 ms，且在关键路径；Ulysses 8 每层 Q、K、V、O 各一份 all-to-all，每卡 $$4 \times \frac{7}{64} \times 28 = 12$$ MB / 层 → 0.7 GB / 步，约 2–3 ms。xDiT 实测 Ulysses 4 为 1.63 s（4 卡 2.63×），8 卡估计 1.0–1.2 s（效率继续下降：每卡 GEMM 只有 576 行）。FLUX 没有 CFG，用不上 CFG 并行；CFG 模型（如 Qwen-Image）8 卡可以用 CFG 2 × Ulysses 4，组间每步只交换 0.5 MB。详见[第三章](#三张量并行)、[第四章](#四序列并行)、[第五章](#五cfg-并行与-data-parallel)。
 
-[^q1]: 节点内 Ulysses 4（NVLink 或 PCIe 上 all-to-all 尚可承受），跨节点 PipeFusion 4——xDiT 实测这样 16 卡比 8 卡再快 1.16×（1024²），4096² 上 Ulysses 2 × Ring 2 × PipeFusion 4 快 1.9×。PipeFusion 赢是因为它每步每 stage 只传 $$N d$$ = 28 MB（与层数无关，SP 的 $$1/L$$），以太网 3 GB/s 下 10 ms；Ring 跨节点每层都要传 K / V，每步 1.6 GB → 0.5 s，超过计算本身。代价是流水线气泡与 stale K / V 的误差，所以 NVLink 上仍用 USP。详见[第六章](#六pipefusion-与-distrifusion)、[第八章](#八混合并行与选型)。
+[^q1]: 节点内 Ulysses 4（L40 没有 NVLink，走 PCIe，all-to-all 尚可承受），跨节点 PipeFusion 4——xDiT 实测这样 16 卡比 8 卡再快 1.16×（1024²），4096² 上 Ulysses 2 × Ring 2 × PipeFusion 4 快 1.9×。PipeFusion 赢是因为它每步每 stage 只传 $$N d$$ = 28 MB（与层数无关），以太网按 25 Gbps（约 3 GB/s，假设值）算 10 ms；Ring 跨节点每层都要传 K / V，每步 1.6 GB → 0.5 s，超过计算本身。代价是流水线气泡与 stale K / V 的误差，所以 NVLink 上仍用 USP。详见[第六章](#六pipefusion-与-distrifusion)、[第八章](#八混合并行与选型)。
 
 [^q2]: 两个理由都是硬约束：显存——Wan 720p 81 帧激活 14.4 GiB（CFG batch 2）+ 权重 26.6 GiB，129 帧 49 GiB，1080p 激活 32 GiB，80 GB 卡在长视频 / 高分辨率上放不下 VAE 与余量；时间——单卡每步 29 s、50 步 24 分钟。SP 把激活切 $$1/p$$、时间切近 $$1/p$$（视频上每卡 attention 块仍大，效率接近线性），8 卡一步约 4 s。图像模型两者都不成立（激活 270 MiB、单卡 4 s），多卡只是延迟优化的可选项。详见[第八章](#八混合并行与选型)。

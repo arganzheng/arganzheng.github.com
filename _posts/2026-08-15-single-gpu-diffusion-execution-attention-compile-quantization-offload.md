@@ -57,7 +57,7 @@ flowchart TB
 
 **说明**：
 
-- **三段的 offload**：文本编码器、DiT、VAE 三段不必同时在卡上；逐层 offload 在视频上几乎免费、在图像上让每步慢 6 倍（[第二章](#二三段的-offload装下)）。
+- **三段的 offload**：文本编码器、DiT、VAE 三段不必同时在卡上；逐层 offload 在视频上几乎免费、在 H100 上跑图像让每步慢 6 倍（[第二章](#二三段的-offload装下)）。
 - **VAE：峰值与分块**：VAE 的解码峰值是激活，搬不走，只能用 tiling 切小；重叠区线性混合，结果与整图解码不完全相同（[第三章](#三vae峰值与分块)）。
 - **attention 后端**：FA3 比 FA2 快 1.5–2×，但图像上 attention 只占 20%，端到端只有 5–10%（[第四章](#四attention-后端fa2--fa3--sdpa)）。
 - **编译与 CUDA graph**：扩散形状固定、每步相同，是编译的理想负载，这是最大的一项无损收益（[第五章](#五编译与-cuda-graph)）。
@@ -128,7 +128,10 @@ Table: 一次 FLUX 1024² 生成里占显存的九样东西，哪些搬得走
 **说明**：
 
 1. **搬得走的只有三行权重（第 1、2、6 行）。**激活、latent、编译产物都搬不了，所以 offload 的上限是算得出来的：三段合计 31.5 GiB 最多压到 DiT 段的 22.5 GiB（模型级），再往下就只能逐层——而逐层付的不是显存，是第 2 行每步重搬一遍。
-2. **24 GB 的卡上跑 12B 只有两条路**：让第 2 行每步搬一遍（整步慢到 PCIe 的 0.9 s，比计算本身还长），或者把第 2 行换成第 3 行（6.5 GiB 常驻，代价是一份质量预算）。没有第三条。
+2. **24 GB 的卡上跑 12B 有三条路**：
+   - 模型级 offload：文本编码器与 VAE 用完就搬走，第 2 行常驻，DiT 段 22.5 GiB，放得下但只剩约 1.5 GB，分辨率一高就溢出；
+   - 逐层 offload：第 2 行每步搬一遍，显存最省，每步至少要 PCIe 搬 22 GiB 的 0.9 s；
+   - 把第 2 行换成第 3 行：6.5 GiB 常驻，代价是一份质量预算。
 3. **第 7 行是唯一一个"不搬也能变小"的**：tiling 改的是算法，代价记在接缝和重算上，不记在 PCIe 上。到了视频它不是可选项——107 GiB 没有任何一张卡装得下。
 4. **第 8 行是全表唯一会被请求内容作废的东西。**换一个分辨率就要重编译、重捕获，于是"按分辨率分桶"不只是调度上的公平问题，而是保住第 8 行的前提——这条线一直通到[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)的分池。
 
@@ -184,11 +187,13 @@ Table: offload 的三种粒度
 
 > [!NOTE] Java 经验参照：释放内存是免费的
 >
-> JVM 里"把不用的东西放掉"几乎不用想：作用域结束、引用断开，后台 GC 自己回收，你付出的只是一点 CPU。显存不是这样——offload 里的"放掉"是一次真实的搬运，而且**要用的时候还得搬回来**。FLUX 的 DiT 权重 22.2 GiB 过 PCIe 4.0 ×16 是 0.9 秒，比这一步的计算（154 ms）还长六倍。
+> JVM 里"把不用的东西放掉"几乎不用想：作用域结束、引用断开，后台 GC 自己回收，你付出的只是一点 CPU。显存不是这样——offload 里的"放掉"是一次真实的搬运，而且**要用的时候还得搬回来**。FLUX 的 DiT 权重 22.2 GiB 过 PCIe 4.0 ×16 是 0.9 秒，是 H100 上这一步计算（154 ms）的六倍。
 >
-> 于是判断标准也换了。Java 里判断的是"占不占得住堆"，这里判断的是"每步付不付得起运费"：同一个逐层 offload 开关，在 Wan 这种一层算 0.73 s 的视频模型上几乎免费（搬运 27 ms 完全藏在计算后面），在 FLUX 这种一层算 2.7 ms 的图像模型上让每步慢六倍。更没有对应物的是：GC 不会因为你多开一个线程就变慢，而这里的搬运和计算抢的是同一条 PCIe——所以 SGLang 对视频模型默认开它、对图像模型建议关掉它。
+> 于是判断标准也换了。Java 里判断的是"占不占得住堆"，这里判断的是"每步付不付得起运费"：同一个逐层 offload 开关，在 Wan 这种一层算 0.73 s 的视频模型上几乎免费（搬运 27 ms 完全藏在计算后面），在 FLUX 这种 H100 上一层只算 2.7 ms 的图像模型上让每步慢六倍。更没有对应物的是：GC 不会因为你多开一个线程就变慢，而这里的搬运和计算抢的是同一条 PCIe——所以 SGLang 对视频模型默认开它、对图像模型建议关掉它。
 
-分组预取的收益完全取决于**每层的计算时间与搬运时间之比**。Wan 14B 一层权重 0.67 GB、搬运 27 ms（25 GB/s），而一层的计算在 720p 81 帧上是 29 s / 40 = 0.73 s——搬运只占 4%，可以完全藏在计算后面；SGLang 的文档给出 Wan A14B 显存从 40 GB 降到约 11 GB、速度几乎不变，并且对 Wan / MOVA 一类视频模型**默认开启**。FLUX 一层权重 0.39 GB、搬运 16 ms，而 1024² 上一层计算只有 154 / 57 = 2.7 ms——搬运是计算的 6 倍，逐层 offload 会让每步慢到 H2D 的速度（≈ 22 GiB / 25 GB/s ≈ 0.9 s）。所以同一个 flag 在视频模型上"免费"、在图像模型上"慢 6 倍"，SGLang 的性能指南明确建议图像模型关掉它（`--dit-layerwise-offload false`），并给出 `--dit-offload-prefetch-size` 调预取深度。
+分组预取的收益完全取决于**每层的计算时间与搬运时间之比**。Wan 14B 一层权重 0.67 GB、搬运 27 ms（25 GB/s），而一层的计算在 720p 81 帧上是 29 s / 40 = 0.73 s——搬运只占 4%，可以完全藏在计算后面；SGLang 的文档给出 Wan A14B 显存从 40 GB 降到约 11 GB、速度几乎不变，并且对 Wan / MOVA 一类视频模型**默认开启**。FLUX 一层权重 0.39 GB、搬运 16 ms，而 1024² 上 H100 一层计算只有 154 / 57 = 2.7 ms——搬运是计算的 6 倍，逐层 offload 会让每步慢到 H2D 的速度（≈ 22 GiB / 25 GB/s ≈ 0.9 s）。所以同一个 flag 在视频模型上"免费"、在图像模型上"慢 6 倍"，SGLang 的性能指南明确建议图像模型关掉它（`--dit-layerwise-offload false`），并给出 `--dit-offload-prefetch-size` 调预取深度。
+
+这个比值也取决于卡。4090 的 bf16 峰值是 165 TFLOPS，$$\eta = 0.45$$ 时 FLUX 一步要 1.0 s、一层约 17.6 ms，与搬运的 16 ms 差不多——在 4090 上逐层预取几乎不额外花时间。「慢 6 倍」说的是 H100，而 H100 有 80 GB 显存，本来就不需要对 FLUX 做逐层 offload。
 
 **两条 stream 的交替**：预取深度 1（卡上同时只有"正在算的一层"与"正在搬的下一层"），FLUX 1024² 一步的开头：
 
@@ -294,7 +299,7 @@ Table: 扩散负载对编译友好的性质
 
 编译消掉的是**算子内**的开销；CUDA graph 消掉的是**算子间**的 CPU launch 开销——把一步的全部 kernel 录成一张图、一次提交。LLM decode 依赖它（每步只有几毫秒的计算、launch 开销占比大）；扩散的一步有一两百毫秒计算，launch 开销占比小，收益不如编译。但对**小模型 / 高分辨率下的多卡**（每卡计算变短）与**少步蒸馏模型**它又重要起来。
 
-CUDA graph 的问题是全图必须静态：attention 的某些后端、集合通信（多卡）、依赖 prompt 长度的部分不能录进去。SGLang 的 **breakable CUDA graph**（`--enable-breakable-cuda-graph`）把 DiT 前向按固定分辨率分段捕获、attention 与集合通信留在 eager，两者交替执行；文档给出 Qwen-Image 1024² 在 2×H200 TP2 上每步 124.7 → 83.1 ms（1.5×，Qwen-Image 60 层小算子多、launch 占比高），代价是每张卡多 5 GB 捕获显存、每个服务分辨率都要预先捕获，且与 `torch.compile`、Cache-DiT 互斥。
+CUDA graph 的问题是全图必须静态：attention 的某些后端、集合通信（多卡）、依赖 prompt 长度的部分不能录进去。SGLang 的 **breakable CUDA graph**（`--enable-breakable-cuda-graph`）把 DiT 前向按固定分辨率分段捕获、attention 与集合通信留在 eager，两者交替执行；文档给出 Qwen-Image 1024² 在 2×H200 TP2 上每步 124.7 → 83.1 ms（1.5×，Qwen-Image 60 层小算子多、launch 占比高），代价是每张卡多 5 GB 捕获显存、每个服务分辨率都要预先捕获，且与 `torch.compile`、Cache-DiT 互斥。同一份文档写明，在这个配置上区域 `torch.compile` 没有改善稳态延迟，所以编译与 CUDA graph 谁的收益大要按模型和卡数实测。
 
 ## 六、融合 kernel：引擎的"fast path"
 
@@ -372,7 +377,7 @@ flowchart LR
     class Q4 lo
 ```
 
-低秩分支的 FLOPs 是 $$2 N d r \times 2$$，$$r = 32$$ 时不到主 GEMM 的 2%；但它多读写一遍激活——**Nunchaku** 推理引擎把低秩分支的 kernel 融进 INT4 GEMM 的 kernel（共享输入的读取、把低秩输出直接加进累加器），才把这 2% 的 FLOPs 变成 2% 的时间而不是 20%。结果：FLUX.1-dev 显存 3.6× 缩减（22 → 6.5 GiB），16 GB 的笔记本 4090 上比 NF4 W4A16（只量化权重、算时反量化成 bf16）快 3×，比"bf16 + CPU offload"快 8.7×；LoRA 可以直接挂在低秩分支旁而不必重新量化。Blackwell 上有 NVFP4 版本。**Hopper 没有 INT4 Tensor Core**，所以 SVDQuant 在 H100 上没有加速（SGLang 文档：只支持 SM8x（Ampere / Ada）与 SM12x，不支持 Hopper SM90）——这是 4-bit 量化在消费卡上比在数据中心卡上更有价值的硬件原因。
+低秩分支的 FLOPs 是 $$2 N d r \times 2$$，$$r = 32$$ 时约是主 GEMM 的 2%；但它多读写一遍激活——**Nunchaku** 推理引擎把低秩分支的 kernel 融进 INT4 GEMM 的 kernel（共享输入的读取、把低秩输出直接加进累加器），才把这 2% 的 FLOPs 变成 2% 的时间而不是 20%。结果：FLUX.1-dev 显存 3.6× 缩减（22 → 6.5 GiB），16 GB 的笔记本 4090 上比 NF4 W4A16（只量化权重、算时反量化成 bf16）快 3×，比"bf16 + CPU offload"快 8.7×；LoRA 可以直接挂在低秩分支旁而不必重新量化。Blackwell 上有 NVFP4 版本。**Hopper 没有 INT4 Tensor Core**，所以 SVDQuant 在 H100 上没有加速（SGLang 文档：只支持 SM8x（Ampere / Ada）与 SM12x，不支持 Hopper SM90）——这是 4-bit 量化在消费卡上比在数据中心卡上更有价值的硬件原因。
 
 ### 5. 图像为什么对 W4 更敏感、怎么评
 
@@ -433,13 +438,13 @@ flowchart TB
 
 ### 2. FLUX.1-dev 1024² 28 步
 
-从 eager 基线出发逐项叠加，H100 与 4090 两列；H100 的 eager / compile 是 xDiT 实测，其余按各方法公开的加速比合成，标为估：
+从 eager 基线出发逐项叠加，H100 与 4090 两列；H100 的 eager / compile 是 xDiT 实测，其余按各方法公开的加速比合成，标为估。4090 的前两行按同样的 $$\eta$$（0.31、0.49）与 165 TFLOPS 折算，28 步一列含每次生成 1.3 s 的模型级搬运：
 
 | 配置 | H100 每步 | H100 28 步 | 4090 每步 | 4090 28 步 | DiT 段显存 | 输出（对基线 PSNR） | 来源 |
 |---|---|---|---|---|---|---|---|
-| bf16 eager，FA2 | 240 ms | 6.71 s | 放不下：需 offload，约 1.5 s | ~40 s | 22.5 GiB | 基线 | xDiT 实测 |
-| + `torch.compile` | 154 ms | 4.30 s | ~1.2 s | ~33 s | 22.5 GiB | 浮点漂移：≈ 40 dB、SSIM 0.98 级（参考值） | xDiT 实测 |
-| + FA3（Hopper） | ~140 ms | ~3.9 s | — | — | 同 | 无损：bit-exact 级 | 估（attention 20% × 1.7） |
+| bf16 eager，FA2 | 240 ms | 6.71 s | 约 1.45 s（DiT 常驻，另两段 offload） | ~42 s | 22.5 GiB | 基线 | xDiT 实测 |
+| + `torch.compile` | 154 ms | 4.30 s | ~0.92 s | ~27 s | 22.5 GiB | 浮点漂移：≈ 40 dB、SSIM 0.98 级（参考值） | xDiT 实测 |
+| + FA3（Hopper） | ~140 ms | ~3.9 s | — | — | 同 | 无损：只有浮点漂移 | 估（attention 20% × 1.7） |
 | + FP8 W8A8 线性层 | ~105 ms | ~2.9 s | — | — | 11.3 GiB | 有损，轻微：~36 dB | 估（GEMM 部分 1.4×） |
 | SVDQuant INT4（W4A4）+ compile | Hopper 无收益 | — | ~0.45 s | ~12 s | 6.5 GiB | 有损，可见但小：~30 dB | Nunchaku（4090 上比 W4A16 快 3×） |
 | + SageAttention INT8 | ~95 ms | ~2.7 s | 再快 5–10% | ~11 s | 同 | 有损，轻微：~32 dB | 估 |
@@ -452,7 +457,7 @@ Table: FLUX.1-dev 1024² 28 步各配置的时间与显存
 
 - **编译是最大的一项无损收益**（1.56×）：扩散是形状固定、步数固定、每步相同的负载，几乎是 `torch.compile` 的理想用例；eager 下 GEMM 之外的几十个小算子占了近一半时间。
 - **量化的收益来自 Tensor Core 峰值，不来自字节**：FLUX 单请求已经 compute-bound，权重从 22 GiB 变 11 GiB 本身不提速；提速的是 FP8 Tensor Core 的 2× 吞吐。这与 LLM decode 里"权重减半 → 时间减半"的逻辑相反。
-- **24 GB 卡上的问题首先是装下**：不量化要靠逐层 offload（每步慢约 6 倍：154 ms 的计算变成 0.9 s 的搬运，每步搬 22 GiB 权重过 PCIe），量化到 INT4 之后 6.5 GiB 常驻，才谈得上快。
+- **24 GB 卡上的问题首先是装下**：不量化时靠模型级 offload 让 DiT 段独占显存，22.5 GiB 勉强放得下，28 步约 27–42 s；再省显存就用逐层 offload，4090 上搬运与计算差不多长。量化到 INT4 之后 6.5 GiB 常驻，才谈得上快。
 
 ### 3. Wan2.1-14B 720p 81 帧 50 步（单卡，实际几乎不这样跑）
 
@@ -494,12 +499,12 @@ Table: 单卡优化机制在四个引擎里的实现对照
 | 项 | 规则 | 数字（FLUX.1-dev 1024²） |
 |---|---|---|
 | 无损先、有损后 | 装下 → 算快 → FP8 / Sage → INT4 / 缓存 / 稀疏 | 每步对固定 seed 基线测 PSNR |
-| offload | 三段不必同时在卡；逐层预取的收益 = 每层计算 / 搬运 | 模型级 +1.3 s / 次；逐层：Wan 免费（0.7 s vs 27 ms）、FLUX 慢 6×（2.7 ms vs 16 ms） |
+| offload | 三段不必同时在卡；逐层预取的收益 = 每层计算 / 搬运 | 模型级 +1.3 s / 次；逐层：Wan 免费（0.7 s vs 27 ms）、FLUX 在 H100 上慢 6×（2.7 ms vs 16 ms），4090 上基本持平 |
 | 文本编码器 | 只跑一次、4 MiB 输出：offload / 独立 stage / embedding 缓存 | T5-XXL 9 GiB |
 | VAE | fp32、像素分辨率特征图；tiling / 时间分块（重叠区混合，非 bit-exact） | 1024² 2 GiB（不切）；2048² 8 GiB → 一个 tile 2 GiB；Wan 107 GiB → 按 latent 帧约 5.3 GiB |
 | attention 后端 | FA3 比 FA2 快 1.5–2×<br/>图像占 20% → 端到端 5–10%<br/>视频是主项 | |
 | 编译 | 形状固定 + 每步相同 = 理想负载；eager 一半时间在小算子 | 6.71 → 4.30 s（1.56×）；漂移 SSIM 0.98 级（参考 BCG 实测） |
-| CUDA graph | 消 launch 开销<br/>扩散一步计算长、收益小于编译<br/>小模型 / 多卡 / 少步时重要 | Qwen-Image BCG 125 → 83 ms |
+| CUDA graph | 消 launch 开销<br/>扩散一步计算长、收益通常小于编译，launch 占比高的模型例外<br/>小模型 / 多卡 / 少步时重要 | Qwen-Image BCG 125 → 83 ms |
 | 融合 kernel | adaLN、QK-norm + RoPE、packed QKV、GELU epilogue<br/>SGLang 默认 bit-exact，`--quality high` 为近似 | 各 1–5%，合起来是编译之外的那一半 |
 | 量化 | 收益来自 Tensor Core 峰值，不来自字节 | FP8 GEMM 2× → 端到端 1.3–1.5×；Hopper 无 INT4 |
 | SageAttention | INT8 Q·K，误差被后续去噪步吸收；仍是有损 | 对基线 30–35 dB |
@@ -516,7 +521,7 @@ Table: 单卡扩散执行的规则与数字小结
 
    <details markdown="1">
    <summary>答案</summary>
-   判据：每层的计算时间 vs 该层权重的 H2D 搬运时间（PCIe 约 25 GB/s）。Wan 一层 0.67 GB → 27 ms，计算 29 s / 40 层 = 0.73 s，搬运 4%，可全部藏在计算后面。FLUX 一层 0.39 GB → 16 ms，计算 154 ms / 57 = 2.7 ms，搬运是计算的 6 倍，每步退化为搬 22 GiB 的 0.9 s。详见[第二章](#二三段的-offload装下)。
+   判据：每层的计算时间 vs 该层权重的 H2D 搬运时间（PCIe 约 25 GB/s）。Wan 一层 0.67 GB → 27 ms，计算 29 s / 40 层 = 0.73 s，搬运 4%，可全部藏在计算后面。FLUX 一层 0.39 GB → 16 ms，H100 上计算 154 ms / 57 = 2.7 ms，搬运是计算的 6 倍，每步退化为搬 22 GiB 的 0.9 s；4090 上一层要算约 17.6 ms，搬运与计算差不多长。详见[第二章](#二三段的-offload装下)。
    </details>
 
 2. FLUX 权重从 bf16 22 GiB 量化到 FP8 11 GiB，为什么每步时间不是减半、而只快 1.3–1.5×？在什么负载下"权重减半 → 时间减半"才成立？
@@ -530,7 +535,7 @@ Table: 单卡扩散执行的规则与数字小结
 
    <details markdown="1">
    <summary>答案</summary>
-   Hopper 没有 INT4 Tensor Core（有 FP8 / INT8），W4A4 在 H100 上只能反量化后用 bf16 / FP8 算，省显存不省时间；Ada / Ampere / Blackwell 有 INT4（或 NVFP4）Tensor Core，吞吐 4×。低秩分支 $$X L_1 L_2$$（秩 32）FLOPs 不到 2%，但单独跑要多读写一遍激活 $$[N, d]$$——在 memory-bound 的小 kernel 上这是 20% 的时间；Nunchaku 把它融进 INT4 GEMM（共享输入读取、直接加进累加器）才让它只占 2%。详见[第七章](#七量化与-8-bit-attention换更快的-tensor-core)。
+   Hopper 没有 INT4 Tensor Core（有 FP8 / INT8），W4A4 在 H100 上只能反量化后用 bf16 / FP8 算，省显存不省时间；Ada / Ampere / Blackwell 有 INT4（或 NVFP4）Tensor Core，吞吐 4×。低秩分支 $$X L_1 L_2$$（秩 32）FLOPs 约 2%，但单独跑要多读写一遍激活 $$[N, d]$$——在 memory-bound 的小 kernel 上这是 20% 的时间；Nunchaku 把它融进 INT4 GEMM（共享输入读取、直接加进累加器）才让它只占 2%。详见[第七章](#七量化与-8-bit-attention换更快的-tensor-core)。
    </details>
 
 4. 一个 FLUX 服务允许用户任选分辨率，开了 `torch.compile` 之后 p99 延迟反而恶化。最可能的原因是什么？两种对策？
@@ -556,6 +561,6 @@ Table: 单卡扩散执行的规则与数字小结
 
 [^q0]: bf16 放不下三段合计的 31.5 GiB，但 DiT 段只要 22.2 GiB 权重 + 0.3 GiB 激活：文本编码器 CPU offload（算完搬走）、VAE 最后再加载解码，24 GB 能放下（余 1.5 GB，2048² 会溢）。每次生成多搬 31 GiB 权重约 1.3 s。量化到 SVDQuant INT4 后 DiT 6.5 GiB，三段全部常驻。详见[第二章](#二三段的-offload装下)、[第三章](#三vae峰值与分块)、[第七章](#七量化与-8-bit-attention换更快的-tensor-core)。
 
-[^q1]: H100：eager 240 ms → compile 154 ms（xDiT 实测 6.71 → 4.30 s）→ FA3 约 140 → FP8 约 105 → SageAttention 约 95 ms（后三项按各方法公开加速比合成）。4090：bf16 + offload 约 40 s；SVDQuant INT4 + compile 约 12 s（Nunchaku：比 W4A16 快 3×）。详见[第八章](#八叠加顺序与收益表)。
+[^q1]: H100：eager 240 ms → compile 154 ms（xDiT 实测 6.71 → 4.30 s）→ FA3 约 140 → FP8 约 105 → SageAttention 约 95 ms（后三项按各方法公开加速比合成）。4090：bf16 + 模型级 offload，eager 约 42 s、compile 约 27 s；SVDQuant INT4 + compile 约 12 s（Nunchaku：比 W4A16 快 3×）。详见[第八章](#八叠加顺序与收益表)。
 
-[^q2]: offload、FA3 无损（bit-exact 级）；VAE tiling 在重叠区线性混合，与整图解码不完全相同，接缝处可能看得出；compile 有浮点漂移（参考同类手段 SGLang BCG 的实测：SSIM 0.984 / PSNR 39.7 dB），不可见；FP8 线性层约 36 dB，细看不可见；SageAttention 30–35 dB、SVDQuant INT4 约 30 dB，细纹理与文字渲染开始可见。判定标准是对同 seed 基线图的 PSNR / SSIM / LPIPS，不是 LLM 的困惑度。详见[第三章](#三vae峰值与分块)、[第七章](#七量化与-8-bit-attention换更快的-tensor-core)、[第八章](#八叠加顺序与收益表)。
+[^q2]: offload 不改结果，FA3 只有浮点漂移；VAE tiling 在重叠区线性混合，与整图解码不完全相同，接缝处可能看得出；compile 有浮点漂移（参考同类手段 SGLang BCG 的实测：SSIM 0.984 / PSNR 39.7 dB），不可见；FP8 线性层约 36 dB，细看不可见；SageAttention 30–35 dB、SVDQuant INT4 约 30 dB，细纹理与文字渲染开始可见。判定标准是对同 seed 基线图的 PSNR / SSIM / LPIPS，不是 LLM 的困惑度。详见[第三章](#三vae峰值与分块)、[第七章](#七量化与-8-bit-attention换更快的-tensor-core)、[第八章](#八叠加顺序与收益表)。
