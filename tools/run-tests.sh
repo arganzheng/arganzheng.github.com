@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run every tools/*.test.rb (Minitest suites for the _plugins/ text transforms).
-# Used by tools/check.sh (= npm run check, the pre-push hook) and by
+# Used by tools/check.sh (both tiers, so also the pre-push hook) and by
 # .github/workflows/check.yml, so a plugin change cannot ship with its tests red.
 #
 #   tools/run-tests.sh                 # all suites
@@ -25,9 +25,19 @@ done
 files=("$@")
 [ ${#files[@]} -eq 0 ] && files=(tools/*.test.rb)
 
-failed=0
+# one process per suite, all at once; reported in order
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+pids=()
 for t in "${files[@]}"; do
-  if out=$(bundle exec ruby "${includes[@]}" "$t" 2>&1); then
+  bundle exec ruby "${includes[@]}" "$t" > "$tmp/$(basename "$t")" 2>&1 & pids+=($!)
+done
+
+failed=0
+for n in "${!files[@]}"; do
+  t=${files[$n]}
+  if wait "${pids[$n]}"; then ok=1; else ok=0; fi
+  out=$(cat "$tmp/$(basename "$t")")
+  if [ $ok = 1 ]; then
     printf '  %-30s %s\n' "$(basename "$t")" "$(printf '%s\n' "$out" | tail -1)"
   else
     printf '%s\n' "$out" | tail -25

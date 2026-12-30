@@ -22,6 +22,7 @@ import argparse
 import datetime
 import json
 import os
+import hashlib
 import re
 import subprocess
 import sys
@@ -105,7 +106,27 @@ def blob(ref, rel):
     return git('show', '%s:%s' % (ref, rel), text=False, check=False)
 
 
-def stale_figures(snapshot):
+def object_ids(specs):
+    """{spec: object id, None when missing} for `<commit>` / `<commit>:<path>` specs, in one git call."""
+    specs = sorted(set(specs))
+    r = subprocess.run(['git', 'cat-file', '--batch-check=%(objectname)'], cwd=ROOT, stdout=subprocess.PIPE, check=True,
+                       input=''.join(s + '\n' for s in specs).encode('utf-8'))
+    lines = r.stdout.decode('utf-8').splitlines()
+    assert len(lines) == len(specs)
+    return {s: None if l.endswith(' missing') else l for s, l in zip(specs, lines)}
+
+
+def figure_ids(items):
+    """object_ids of every figure the snapshots use, and of their commits."""
+    specs = []
+    for s in items:
+        text = read(s)
+        ref = meta(text)['version_commit']
+        specs += [ref] + ['%s:img/%s' % (ref, rel) for rel in figures(text)]
+    return object_ids(specs)
+
+
+def stale_figures(snapshot, ids):
     """[(path under img/, copy to write, old bytes)]: changed or gone since, and not saved yet."""
     text = read(snapshot)
     m = meta(text)
@@ -115,22 +136,24 @@ def stale_figures(snapshot):
         copy = '%s/%s' % (folder, rel)
         if os.path.exists(path(copy)):
             continue
-        old = blob(m['version_commit'], 'img/' + rel)
+        old = ids['%s:img/%s' % (m['version_commit'], rel)]
         if old is None:
             continue  # an example path in the text, or already broken then
         now = path('img', rel)
-        if os.path.exists(now):
+        if os.path.isfile(now):
             with open(now, 'rb') as f:
-                if f.read() == old:
-                    continue
-        out.append((rel, copy, old))
+                data = f.read()
+            if hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest() == old:
+                continue
+        out.append((rel, copy, blob(m['version_commit'], 'img/' + rel)))
     return out
 
 
 def sync(items):
     n = 0
+    ids = figure_ids(items)
     for s in items:
-        for _, copy, old in stale_figures(s):
+        for _, copy, old in stale_figures(s, ids):
             write(copy, old)
             print('  +', copy)
             n += 1
@@ -215,9 +238,10 @@ def retire(slug, note):
 
 def check():
     bad = 0
+    ids = figure_ids(snapshots())
     for s in snapshots():
         m = meta(read(s))
-        if git('cat-file', '-e', m['version_commit'], check=False) is None:
+        if ids[m['version_commit']] is None:
             print('%s: commit %s is not in this clone' % (s, m['version_commit'][:8]))
             bad += 1
             continue
@@ -225,7 +249,7 @@ def check():
             if not current_post(slug):
                 print('%s: version_of names %s, which is not a post any more' % (s, slug))
                 bad += 1
-        for rel, _, _ in stale_figures(s):
+        for rel, _, _ in stale_figures(s, ids):
             print('%s: img/%s was changed or removed since' % (s, rel))
             bad += 1
     print('%d snapshots, %d problems%s' % (len(snapshots()), bad, ' (figures: tools/versions.py sync)' if bad else ''))
