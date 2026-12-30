@@ -71,10 +71,10 @@ flowchart LR
 **集群调度作业，Ray 调度作业内的调用。**
 {: .concl}
 
-![两张空卡的组预留](/img/in-post/ray-actors-placement-groups-and-kuberay-two-nodes.svg)
+![两个单卡 bundle 在四种策略下放到哪里](/img/in-post/ray-actors-placement-groups-and-kuberay-pg-strategies.svg)
 
 <aside class="notes" markdown="1">
-固定训练 rank 用 torchrun 就能启动。一个程序要动态分派 CPU/GPU 工作、复用常驻模型时才考虑 Ray。Task 是一次执行，Actor 留住进程状态；ObjectRef 不要求 Driver 中转数据。图中两张空卡分居两台节点，不能给需要同机的两个 Worker；placement group 先预留，vLLM 和 verl 再绑定 Actor。原文：[《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html)。
+固定训练 rank 用 torchrun 就能启动。一个程序要动态分派 CPU/GPU 工作、复用常驻模型时才考虑 Ray。Task 是一次执行，Actor 留住进程状态；ObjectRef 让程序不等结果就能把它交给下一个调用。图中情形甲的两张空卡分居两台节点，给不了需要同机的两个 Worker，STRICT_PACK 整组等待，一张卡也不占；placement group 先预留，vLLM 和 verl 再绑定 Actor。原文：[《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html)。
 
 故障时，Actor 重建不恢复应用状态。部署时是两级调度：Kubernetes 放 Worker Pod，Ray 在 Pod 申报的资源里放 Task 和 Actor。Data、Train、Tune、Serve 和 RLlib 这些上层库与 PyTorch、vLLM、verl 这些外部框架并列在 Core 之上：Serve 可以部署 vLLM，verl 则直接调用 Core。
 </aside>
