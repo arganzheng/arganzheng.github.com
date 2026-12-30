@@ -110,6 +110,9 @@ Facts that live in the repo are not repeated here. Read them there:
   20:00); each part takes a slug from its own title, no `redirect_from`.
 - Multi-part posts (上 / 下, 上 / 中 / 下): the parts are one topic, and the reader must always know
   where they are on its mainline. Same title stem for all parts: 「主题（上）——本篇的问题」.
+  - Title test: parts of one topic, split only because one post would be too long, carry the
+    stem and 上 / 下. Posts that each stand as a topic of their own get their own titles, with no
+    上 / 下 and no cross-post mainline.
   - First part: 「一、总览」 opens with a subsection on the whole topic: the question all parts
     answer together, a mainline Mermaid across all parts (one `subgraph` per part, edges saying
     what leads from one to the next), and a table of what each part answers. This part's own
@@ -124,7 +127,9 @@ Facts that live in the repo are not repeated here. Read them there:
     and the closing summary in the same commit.
 - Split rule: one post answers one question a reader arrives with; mechanisms that cannot be
   explained apart stay together; dependencies point only to earlier posts; length is a
-  result, not a criterion.
+  result, not a criterion. A long post is split only at a sound cut point: the first part ends
+  on something complete, the later part has its own goal and rarely sends the reader back. No
+  such point: keep one post, however long.
 - Companion script names / numbers in the labs repo do not change when posts are split or
   renumbered.
 - Several agents push to master in parallel; after a renumbering, check a post's 「第 N 篇」
