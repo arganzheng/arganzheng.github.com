@@ -222,11 +222,11 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 原文 /transformer-token-journey-training.html。随机初始化 loss ≈ ln V：16 词 2.78、GPT-2 词表 10.8、65 字符 4.17。反向要用前向中间量，激活与 B × T 成正比。
 取 batch：切 B 段、每段 T + 1 个连续 token，前 T 个是输入、后 T 个是目标，共 B × T 个预测，前文长度 1～T 都有。T 不超过上下文长度上限；nanoGPT 两者同为 block_size。
 上下文长度：上限是硬限制（wpe 只有 block_size 行；BERT 512、GPT-2 1024、GPT-3 2048），训练用过的最大 T 是软限制。玩具实验（上限 8）：可训练位置表、T = 5 训练，位置 5 只猜对 39.6%；同样结构 T = 8 训练全对；固定正弦位置、T = 5 训练在这个任务上也全对——超过训练长度是「没有保证」，不是「一定不行」。
-teacher forcing 指的是每个位置的输入用真实文本，不用模型自己上一步的预测。
+送进 T 个 token 就有 T 行 logits，训练和推理读 prompt 都一样：训练用全部 T 行（答案都在原文里），推理只用最后一行。causal mask 保证每一行没看到答案；teacher forcing 指的是每个位置的输入用真实文本，不用模型自己上一步的预测，所以 T 个输入能一次送进去。
 算交叉熵前把 logits 拍平成 [B·T, V]、targets 拍平成 [B·T]：F.cross_entropy 按一行一个样本收输入，各位置的 loss 互不相干。玩具模型的 10 行各算一个 loss（第 0 行：正确答案 3 的概率 0.0677，−ln 得 2.693），平均是 2.7805。
 训练不需要 KV cache：一段数据只前向一次，K、V 当场用完；下一步换了 batch、参数也变了，存下来也对不上。
 AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 步修正后改动 = lr × g / 绝对值 g，大小都约等于 lr = 0.01，梯度 0.14 和 0.00017 的参数都改 0.01；backward 是往 .grad 上累加，所以每步要 zero_grad。
-结论原文：causal mask + teacher forcing 让一段 T 个 token = T 个训练样本；推理时旧 token 的 K、V 不变，**算一次存下来就是 KV cache**——训练 / prefill / decode 是三种形态。
+结论原文：一次前向有 T 行预测，causal mask 让每一行都能当训练样本，所以一段 T 个 token = T 个训练样本；推理时旧 token 的 K、V 不变，**算一次存下来就是 KV cache**——训练 / prefill / decode 是三种形态。
 </aside>
 
 <!-- v -->
@@ -237,6 +237,16 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 
 <aside class="notes" markdown="1">
 原文 /transformer-token-journey-training.html 第五章第 1 节。B = 2、T = 5，logits 拍平成 [10, 16]，targets 拍平成 [10]。前 5 行（第 0 段）平均 2.7583，后 5 行平均 2.8028，合起来 2.7805。传进去的是 logits，softmax 在 F.cross_entropy 里面做。
+</aside>
+
+<!-- v -->
+
+### B 取多大：每乘 4，梯度的波动约减半
+
+![B = 1、4、16、64 各 200 个 batch 算出的同一个参数的梯度，标准差依次是 0.139、0.067、0.034、0.017](/img/in-post/transformer-02-batch-noise.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /transformer-token-journey-training.html 第七章。T 决定练得到多长的前文，通常取满位置表；B 决定梯度有多稳，波动与 1/√B 成正比。B = 1 时 28.5% 的 batch 梯度方向与整份语料相反，B = 64 时 1.5%。显存放不下时用梯度累积和多卡凑：nanoGPT 复现 GPT-2 small 是 12 段 × 5 次 × 8 卡 × 1024 = 491,520 个 token 更新一次。
 </aside>
 
 <!-- v -->
