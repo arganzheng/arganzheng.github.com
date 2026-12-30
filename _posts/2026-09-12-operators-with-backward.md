@@ -832,7 +832,7 @@ h = block(x)                                    # 照常：block 里的节点各
 h = checkpoint(block, x, use_reentrant=False)   # 只留 x，反向时用它把 block 再跑一遍
 ```
 
-重算哪些层、对速度影响多大，见[《千卡配置实战》的「激活重计算与 offload」一章](/thousand-gpu-configuration-and-mfu-tuning.html#四激活重计算与-offload)。这里只讲它对算子的要求：**两遍必须算得一样**。
+重算哪些层、对速度影响多大，见[《千卡配置与调优（上）》的「放不下时：重计算与 offload」一章](/thousand-gpu-configuration-deriving-parallelism.html#五放不下时重计算与-offload)。这里只讲它对算子的要求：**两遍必须算得一样**。
 
 ### 2. 有随机数时，要先恢复
 

@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 240" width="760" height="240" role="img" aria-labelledby="t d">
+<title id="t">同一个 step 的 loss 重跑两轮，分出三种原因</title>
+<desc id="d">原地重跑结果变了是瞬时错误；原地相同、换卡变了是原来那张卡持久坏；换卡仍相同，不是硬件问题。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="240" fill="#fff" />
+<text class="sub" x="129" y="24" text-anchor="middle">① 初次</text>
+<text class="note" x="129" y="42" text-anchor="middle">卡 A</text>
+<text class="sub" x="291" y="24" text-anchor="middle">② 原地重跑</text>
+<text class="note" x="291" y="42" text-anchor="middle">卡 A</text>
+<text class="sub" x="453" y="24" text-anchor="middle">③ 换卡重跑</text>
+<text class="note" x="453" y="42" text-anchor="middle">卡 B</text>
+<text class="sub" x="640" y="24" text-anchor="middle">结论</text>
+<text class="cellt" x="58" y="80" text-anchor="end">情形一</text>
+<rect x="70" y="56" width="118" height="38" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="129.0" y="78.96" text-anchor="middle">NaN</text>
+<rect x="232" y="56" width="118" height="38" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="291.0" y="78.96" text-anchor="middle">2.31</text>
+<path class="arr" d="M188,75 L231,75" marker-end="url(#ar)" />
+<text class="note" x="210" y="68" text-anchor="middle">不同</text>
+<path class="arr" d="M350,75 L541,75" marker-end="url(#ar)" />
+<rect x="542" y="51" width="206" height="48" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" rx="5" data-no-center=""/>
+<text class="sub" x="645" y="71" text-anchor="middle">瞬时错误</text>
+<text class="cellt" x="645" y="89" text-anchor="middle">退出，从上一份 checkpoint 恢复</text>
+<text class="cellt" x="58" y="142" text-anchor="end">情形二</text>
+<rect x="70" y="118" width="118" height="38" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="129.0" y="140.96" text-anchor="middle">NaN</text>
+<rect x="232" y="118" width="118" height="38" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="291.0" y="140.96" text-anchor="middle">NaN</text>
+<path class="arr" d="M188,137 L231,137" marker-end="url(#ar)" />
+<text class="note" x="210" y="130" text-anchor="middle">相同</text>
+<rect x="394" y="118" width="118" height="38" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="453.0" y="140.96" text-anchor="middle">2.31</text>
+<path class="arr" d="M350,137 L393,137" marker-end="url(#ar)" />
+<text class="note" x="372" y="130" text-anchor="middle">不同</text>
+<path class="arr" d="M512,137 L541,137" marker-end="url(#ar)" />
+<rect x="542" y="113" width="206" height="48" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" rx="5" data-no-center=""/>
+<text class="sub" x="645" y="133" text-anchor="middle">卡 A 持久坏</text>
+<text class="cellt" x="645" y="151" text-anchor="middle">换掉它</text>
+<text class="cellt" x="58" y="204" text-anchor="end">情形三</text>
+<rect x="70" y="180" width="118" height="38" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="129.0" y="202.96" text-anchor="middle">NaN</text>
+<rect x="232" y="180" width="118" height="38" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="291.0" y="202.96" text-anchor="middle">NaN</text>
+<path class="arr" d="M188,199 L231,199" marker-end="url(#ar)" />
+<text class="note" x="210" y="192" text-anchor="middle">相同</text>
+<rect x="394" y="180" width="118" height="38" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="453.0" y="202.96" text-anchor="middle">NaN</text>
+<path class="arr" d="M350,199 L393,199" marker-end="url(#ar)" />
+<text class="note" x="372" y="192" text-anchor="middle">相同</text>
+<path class="arr" d="M512,199 L541,199" marker-end="url(#ar)" />
+<rect x="542" y="175" width="206" height="48" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" rx="5" data-no-center=""/>
+<text class="sub" x="645" y="195" text-anchor="middle">不是硬件问题</text>
+<text class="cellt" x="645" y="213" text-anchor="middle">查数据、学习率、精度</text>
+</svg>

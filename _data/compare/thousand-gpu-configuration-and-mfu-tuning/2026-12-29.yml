@@ -1,0 +1,51 @@
+# 改前 / 改后 for /versions/thousand-gpu-configuration-and-mfu-tuning/2026-12-29/compare.html; format: _plugins/versions.rb
+# 改动逐条写在 PR 说明里，这里只记删掉和挪走的内容
+removed:
+  - item: "本篇的旋钮与量（9 行对象表）"
+    status: 删了
+    to: "各项在第一次用到时定义（[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)二.5、三.2、三.3，[《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html)四.1）"
+    why: "放在第一章时，概念还没讲。"
+  - item: "千卡配置的自由度与约束（表）"
+    status: 合并
+    to: "[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)二.3、二.4、二.5 三节"
+    why: "每条约束要配算式。"
+  - item: "三框架在配置面上的对照（大表）"
+    status: 合并
+    to: "拆到[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)三.1、三.2、四.3、五.3 和[《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html)四.2、五.3"
+    why: "用到哪一行讲哪一行。"
+  - item: "PP 的三个候选（11 列表）"
+    status: 合并
+    to: "[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)三.2 的静态状态表、三.3 的在途激活表、三.6 的对照表"
+    why: "一张表看不出怎样算。"
+  - item: "Megatron 重计算的参数族（7 行表）"
+    status: 合并
+    to: "[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)五.3 的提示块"
+    why: "旁支。已废弃的 `--checkpoint-activations` 不再列。"
+  - item: "torch.utils.checkpoint 的用法"
+    status: 合并
+    to: "[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)五.3 的提示块"
+    why: "旁支。"
+  - item: "时间线上的各项开销与测法（表）"
+    status: 合并
+    to: "[《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html)二.1 的三泳道图和二.2–2.8 各节"
+    why: "图能看出形状。"
+  - item: "DeepCompile 两轮编译的 Mermaid 图"
+    status: 合并
+    to: "[《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html)五.3 的提示块，四步列表"
+    why: "偏离主线。"
+  - item: "配置纪律一章"
+    status: 合并
+    to: "[《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html)六.1"
+    why: "三条列表就够。"
+  - item: "`mfu_breakdown.py`、`sweep/recipes.py` 全文"
+    status: 挪走
+    to: "配套仓库 `train-ledger/`；[《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html)六.2、六.3 留核心"
+    why: "代码盖过机制。"
+  - item: "`extrapolate.py` 节选"
+    status: 删了
+    to: "[《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html)六.4 的表：8 卡测什么，怎样搬到 1024 卡"
+    why: "主体是省略号，跑不了。"
+  - item: "两个 Java 提示块（bucket、CyclicBarrier）"
+    status: 合并
+    to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)二.1、二.2 有同样的类比；「最慢的 rank 通信最短」并入[《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html)二.8"
+    why: "重复。"

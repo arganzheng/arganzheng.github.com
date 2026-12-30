@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 364" width="760" height="364" role="img" aria-labelledby="t d">
+<title id="t">一次故障的分叉：训练停了，与训练没停但不对</title>
+<desc id="d">上半：检测、重启、加载、重算四段，有副本维时可以跳过后三段。下半：慢的卡和算错的卡都不报错，要主动量、主动重跑，归因之后换掉。下半高亮，是本篇。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.fade{font-size:11px;fill:#8a97a5}.fades{font-size:12px;font-weight:700;fill:#8a97a5}.fadeb{font-size:15px;font-weight:700;fill:#8a97a5}</style></defs>
+<rect width="760" height="364" fill="#fff" />
+<rect x="12" y="118" width="112" height="150" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="68" y="146" text-anchor="middle">16384 张卡在训练</text>
+<text class="cellt" x="68" y="172" text-anchor="middle">平均 3 小时</text>
+<text class="cellt" x="68" y="191" text-anchor="middle">出一次意外</text>
+<text class="cellt" x="68" y="210" text-anchor="middle">中断；另有</text>
+<text class="cellt" x="68" y="229" text-anchor="middle">不报错的问题</text>
+<text class="fadeb" x="452.0" y="22" text-anchor="middle">上篇：训练停了，怎样最快恢复</text>
+<path d="M156,39 L156,32 L748,32 L748,39" fill="none" stroke="#b0bec5" stroke-width="1.4"/>
+<rect x="156" y="46" width="128" height="92" fill="#f5f7f8" stroke="#b0bec5" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="fades" x="220.0" y="67" text-anchor="middle">① 检测</text>
+<text class="fade" x="166" y="89">• 崩溃：几秒</text>
+<text class="fade" x="166" y="107">• 卡住：等超时</text>
+<text class="fade" x="166" y="125">• 默认 10 分钟</text>
+<rect x="310" y="46" width="128" height="92" fill="#f5f7f8" stroke="#b0bec5" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="fades" x="374.0" y="67" text-anchor="middle">② 重启</text>
+<text class="fade" x="320" y="89">• 停掉旧进程</text>
+<text class="fade" x="320" y="107">• 拉起新进程</text>
+<text class="fade" x="320" y="125">• 2–5 分钟</text>
+<path class="arr" d="M284,92 L309,92" marker-end="url(#ar)" />
+<rect x="464" y="46" width="128" height="92" fill="#f5f7f8" stroke="#b0bec5" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="fades" x="528.0" y="67" text-anchor="middle">③ 加载</text>
+<text class="fade" x="474" y="89">• 读最近一份</text>
+<text class="fade" x="474" y="107">• checkpoint</text>
+<text class="fade" x="474" y="125">• 几十秒到几分钟</text>
+<path class="arr" d="M438,92 L463,92" marker-end="url(#ar)" />
+<rect x="618" y="46" width="128" height="92" fill="#f5f7f8" stroke="#b0bec5" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="fades" x="682.0" y="67" text-anchor="middle">④ 重算</text>
+<text class="fade" x="628" y="89">• 保存之后的 step</text>
+<text class="fade" x="628" y="107">• 再算一遍</text>
+<text class="fade" x="628" y="125">• 平均半个间隔</text>
+<path class="arr" d="M592,92 L617,92" marker-end="url(#ar)" />
+<rect x="310" y="150" width="436" height="26" fill="#f5f7f8" stroke="#b0bec5" stroke-width="1.2" rx="4" data-no-center=""/>
+<text class="fade" x="528.0" y="167" text-anchor="middle">有副本维时：只停坏的那一组，其余继续训练，跳过 ②③④</text>
+<path class="arr" d="M220.0,138 L220.0,163 L309,163" marker-end="url(#ar)" />
+<text class="title" x="452.0" y="212" text-anchor="middle">下篇：训练没停，怎样找出慢的卡和算错的卡（本篇）</text>
+<path d="M156,229 L156,222 L748,222 L748,229" fill="none" stroke="#40566f" stroke-width="1.4"/>
+<rect x="156" y="236" width="190" height="92" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="251.0" y="257" text-anchor="middle">慢的卡</text>
+<text class="cellt" x="166" y="279">• 没有报错，step 变长</text>
+<text class="cellt" x="166" y="297">• 量每个 rank 的计算时间</text>
+<text class="cellt" x="166" y="315">• 先查数据和布局，再查硬件</text>
+<rect x="372" y="236" width="190" height="92" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="467.0" y="257" text-anchor="middle">算错的卡</text>
+<text class="cellt" x="382" y="279">• 没有报错，step 时间正常</text>
+<text class="cellt" x="382" y="297">• 同一步重跑，比两次结果</text>
+<text class="cellt" x="382" y="315">• 错误会进所有副本</text>
+<rect x="588" y="236" width="160" height="92" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="668.0" y="257" text-anchor="middle">换掉这张卡</text>
+<text class="cellt" x="598" y="279">• 归因到 rank 与节点</text>
+<text class="cellt" x="598" y="297">• 重启时排除它</text>
+<text class="cellt" x="598" y="315">• 开训前体检</text>
+<path class="arr" d="M562,282 L587,282" marker-end="url(#ar)" />
+<path class="arr" d="M251.0,328 L251.0,350 L668.0,350 L668.0,329" marker-end="url(#ar)" />
+<path class="arr" d="M124,150 L140,150 L140,92 L155,92" marker-end="url(#ar)" />
+<path class="arr" d="M124,236 L140,236 L140,282 L155,282" marker-end="url(#ar)" />
+</svg>
