@@ -453,7 +453,7 @@ spec:
 - 停掉的成员会从 `backendRefs` 里整个去掉，不是把权重写成 0，因为有的网关在权重为 0 时仍会漏流量过去。
 - 每个成员另有自己的路径 `/<命名空间>/<名字>/…`，不参与分流，可以用来单独验证新版本。
 
-分流之外的会话保持、按 header 定向，见[《模型网关》](/model-gateway-replica-routing-and-canary.html#2-按会话哈希与按-header-定向)；放量看哪些指标、什么时候退回，见[《模型评测与发布》](/model-evaluation-and-release.html)。
+分流之外的会话保持、按 header 定向，见[《模型网关》](/model-gateway-replica-routing-and-canary.html#2-按会话哈希与按-header-定向)；放量看哪些指标、什么时候退回，见[《评测与发布》](/model-evaluation-and-release.html)。
 
 ## 三、llm-d：自己拼装的同一套组件
 

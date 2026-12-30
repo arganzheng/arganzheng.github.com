@@ -891,7 +891,7 @@ spec:
 - **内部员工先用、某个租户固定用 FP8**，也是同一条 rule：由认证层按身份注入这个头。
 - **回滚是把阈值改成 0**，或者删掉第一条 rule。
 
-灰度期间要看的指标必须分版本：分池的 TTFT / TPOT 分位数、`cached_tokens` 比例，以及按 `target_model_name` 分的错误率。FP8 版本的质量变差，表现往往是用户重试变多，不是错误码，所以还要看同一个 fairness ID 的请求率有没有异常上升。多少样本才能下结论、什么时候放量或退回，见[《模型评测与发布》](/model-evaluation-and-release.html)。
+灰度期间要看的指标必须分版本：分池的 TTFT / TPOT 分位数、`cached_tokens` 比例，以及按 `target_model_name` 分的错误率。FP8 版本的质量变差，表现往往是用户重试变多，不是错误码，所以还要看同一个 fairness ID 的请求率有没有异常上升。多少样本才能下结论、什么时候放量或退回，见[《评测与发布》](/model-evaluation-and-release.html)。
 
 ### 3. 池内改写模型名：`InferenceModelRewrite`
 

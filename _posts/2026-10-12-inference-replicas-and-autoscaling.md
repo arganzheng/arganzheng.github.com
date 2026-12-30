@@ -379,7 +379,7 @@ spec:
 - **用默认值会掉容量。**`maxUnavailable: 1`、`maxSurge: 0` 时没有 group 2，直接换 group 1，再换 group 0，中间一直只剩 1 个 group 能接请求。
 - **时间不短。**每一步都要等旧的排空、新的就绪，按 8 分钟就绪算，2 个 group 换完要将近半小时。
 
-`partition` 用来停在半路：只更新序号从 `partition` 到最后的 group。比如 `replicas: 4`、`partition: 3`，只有 group 3 换成新版本，观察没问题再把它改小。注意它和 `maxSurge` 一起用时，多起的 group 会一直留到 `partition` 改回 0。怎样借它做灰度、看哪些指标决定放量，见[《模型评测与发布》](/model-evaluation-and-release.html)。
+`partition` 用来停在半路：只更新序号从 `partition` 到最后的 group。比如 `replicas: 4`、`partition: 3`，只有 group 3 换成新版本，观察没问题再把它改小。注意它和 `maxSurge` 一起用时，多起的 group 会一直留到 `partition` 改回 0。怎样借它做灰度、看哪些指标决定放量，见[《评测与发布》](/model-evaluation-and-release.html)。
 
 ### 6. DisaggregatedSet：prefill 与 decode 作为一个对象
 

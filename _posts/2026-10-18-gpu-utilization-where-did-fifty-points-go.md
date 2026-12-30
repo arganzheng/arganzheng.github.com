@@ -337,7 +337,7 @@ Table: DCGM_FI_PROF_* 字段的含义
 
 - **100% → 分配率**：没分配出去的卡。
 - **分配率 → `GPU_UTIL_RATIO`**：分配了，但卡上什么都没跑，例如低峰空转、开发环境占着。任务在跑时 kernel 之间等 CPU 的空隙也在这一段。
-- **`GPU_UTIL_RATIO` → `SM_UTIL_RATIO`**：卡看起来在忙，但 SM 大多空着。训练的通信等待、推理的小批量 decode 都藏在这里，kernel 末尾填不满全部 SM 的那一波也算。
+- **`GPU_UTIL_RATIO` → `SM_UTIL_RATIO`**：卡看起来在忙，但 SM 大多空着。训练的通信等待、推理的小批量 decode 都藏在这里，kernel 末尾最后一波 CTA 填不满全部 SM，也算在这里。
 - **`SM_UTIL_RATIO` → `TENSOR_UTIL_RATIO`**：对训练是正常开销。decode 吃满的是 HBM 带宽，`TENSOR_UTIL_RATIO` 本来就低，要换 `DRAM_UTIL_RATIO` 看。
 
 该看哪一个，取决于负载：
