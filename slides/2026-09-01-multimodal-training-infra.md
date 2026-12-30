@@ -1,12 +1,12 @@
 ---
 layout: slides
 title: "多模态与生成模型的训练基础设施：从一个 batch 到一次训练"
-subtitle: "系列精华 · 九篇正文每篇一页：一步训练的三段账，每个机制改的是账上哪一项"
+subtitle: "系列精华 · 十篇正文每篇一页：一步训练的三段账，每个机制改的是账上哪一项"
 permalink: /slides/multimodal-training-infra.html
 series: multimodal-training-infra
 date: 2026-09-01 23:30:00 +0800
 author: arganzheng
-description: "《多模态与生成模型的训练基础设施》系列的分享用幻灯片：一步训练的三段账（数据、冻结编码、主干），FLUX 一张 1024² 图 223 TFLOPs 与 LLM 一条序列同级、Wan 一段视频 19.6 PFLOPs；预先算好 latent 与文本嵌入的存储、算力与随机性账；分桶、打包与按算量分包；冻结模块的四种放法；VLM 流水线第一段变重与视频的上下文并行；时间步、CFG 置空与 EMA 的系统代价；一次验证折合 51 步训练；Megatron-Bridge / torchtitan / diffusers 对照；七步配置推导与排障。"
+description: "《多模态与生成模型的训练基础设施》系列的分享用幻灯片：一步训练的三段账（数据、冻结编码、主干），FLUX 一张 1024² 图 223 TFLOPs 与 LLM 一条序列同级、Wan 一段视频 19.6 PFLOPs；预先算好 latent 与文本嵌入的存储、算力与随机性账；分桶、打包与按算量分包；冻结模块的五种放法；VLM 流水线第一段变重与视频的上下文并行；时间步、CFG 置空与 EMA 的系统代价；一次验证折合 51 步训练；步数蒸馏的三个网络；Megatron-Bridge / torchtitan / diffusers 对照；七步配置推导与排障。"
 theme: white
 transition: slide
 ---
@@ -39,22 +39,31 @@ $$\text{FLOPs}_\text{部件} = k_\text{lin} \cdot 2 P_\text{tok} N + k_\text{att
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 210}}}%%
-flowchart TB
-    F1["01 负载画像：三段账"]
-    F1 -- "数据" --> F2["02 数据管线"]
-    F2 -- "形状不齐" --> F3["03 变长样本"]
-    F1 -- "冻结编码" --> F4["04 冻结模块放在哪"]
-    F2 -. "预先算好" .-> F4
-    F3 & F4 --> F5["05 异构模型怎样切"]
-    F1 -- "扩散附加项" --> F6["06 扩散训练目标"]
-    F6 -- "EMA 拿来生成" --> F7["07 评测与采样"]
-    F5 & F7 --> F8["08 三个框架"] --> F9["09 配置与排障"]
+flowchart LR
+    F1["01 负载画像<br/>三段账"]
+    subgraph S1["第一段：数据"]
+        F2["02 数据管线"] --> F3["03 变长样本"]
+    end
+    subgraph S2["第二段：冻结编码"]
+        F4["04 冻结模块放在哪"]
+    end
+    subgraph S3["第三段：主干"]
+        F5["05 异构模型怎样切"] --> F6["06 扩散训练目标"]
+    end
+    subgraph S4["拿它来生成"]
+        F7["07 评测与采样"] --> F8["08 步数蒸馏训练"]
+    end
+    subgraph S5["落地"]
+        F9["09 三个框架"] --> F10["10 配置与排障"]
+    end
+    F1 --> S1 --> S2 --> S3 --> S4 --> S5
 ```
 
 <aside class="notes" markdown="1">
 显存 = $$16\, P_\text{训练} + 2\, P_\text{冻结} + \text{激活}$$。
 $$(k_\text{lin}, k_\text{attn})$$ 由冻结的位置决定：训练 (3, 3)、冻结在后 (2, 3)、冻结在前 (1, 1)。
-$$N$$ 在样本之间不一样大：03、05；$$2\,P_\text{冻结}$$ 放卡上、分片、offload 还是挪到存储：04、02；数据段的供给速率：02；EMA 的字节、独立时间步的个数：06；验证折合几步训练：07；把这些排成推导顺序：09。
+$$N$$ 在样本之间不一样大：03、05；$$2\,P_\text{冻结}$$ 放卡上、分片、offload 还是挪到存储：04、02；数据段的供给速率：02；EMA 的字节、独立时间步的个数：06；验证折合几步训练：07；一次更新几次前向、几个网络：08；把这些排成推导顺序：10。
+两条阅读路径：VLM 走 01–04、05 前半、09、10 案例一；生成走 01–04、05 后半、06–09、10 案例二。
 </aside>
 
 ---
@@ -262,16 +271,17 @@ Wan 打包后 latent 的 batch 维是 1，一包只采一个时间步；loss 按
 
 ---
 
-## 04 · 冻结模块放在哪：四种放法
+## 04 · 冻结模块放在哪：五种放法
 
-**冻结参数只剩权重、前向与搬运三项；只有预先算好省时间**
+**冻结参数只剩权重、前向与搬运三项；编码器离开训练卡才省时间**
 
 | T5-XXL 4.76B，8 卡 FSDP | 每卡显存 | 每步时间 |
 |---|---:|---|
 | 每卡一份 | 8.87 GiB | 不变（无通信） |
 | FSDP 分片 | 常驻 1.35 GiB | 不变：NVLink 收 8.1 GB，藏在计算后 |
 | 分片 + offload | 0.25 GiB | 不变：PCIe 再搬 1.2 GB |
-| 预先算好 | **0** | **省 0.44 s / 3.78 s（12%）** |
+| 单独的编码集群 | **0** | 省 0.44 s / 3.78 s（12%），另付一组卡 |
+| 预先算好 | **0** | 同样省 12%，另付存储；编码的算力也省 |
 
 <aside class="notes" markdown="1">
 原文 /frozen-encoders-placement-and-precompute.html。
@@ -284,7 +294,7 @@ FSDP2 对根模块默认不在前向后重新分片，冻结模块没有反向�
 
 ### 一张卡的显存组成
 
-![T5-XXL 四种放法下一张 H100 的显存组成（torchtitan 训 FLUX.1-dev，按公式估算）](/img/in-post/frozen-encoders-placement-and-precompute-per-gpu-memory.svg){: style="max-height: 520px"}
+![T5-XXL 几种放法下一张 H100 的显存组成（torchtitan 训 FLUX.1-dev，按公式估算）](/img/in-post/frozen-encoders-placement-and-precompute-per-gpu-memory.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
 1024²、每卡 4 个样本时 $$T = 2{,}048$$，低于 PCIe 门槛：整份 offload 每步多约 0.14 s，分片加 offload 仍藏得住。
@@ -309,7 +319,7 @@ FSDP2 对根模块默认不在前向后重新分片，冻结模块没有反向�
 ### 常见误区
 
 - 「冻结的编码器分片或 offload 一定拖慢每步」——过门槛时藏得住，T5 分片后时间不变
-- 「只训 0.16B 参数，算量就小」——冻结在后的 LLM 照样前向、算 dX、存激活
+- 「只训 0.16B 参数，算量就小」——冻结在后的 LLM 照样前向、算 dgrad、存激活
 
 ---
 
@@ -325,7 +335,7 @@ FSDP2 对根模块默认不在前向后重新分片，冻结模块没有反向�
 原文 /heterogeneous-model-parallelism-vlm-and-video-dit.html。
 LLM 的切法默认三件事：每层一样重、每个 micro-batch 一样重、一个样本放得进一张卡。VLM 打破前两件，视频 DiT 打破第三件，图像 DiT 一条都没打破。
 稳态下流水线按最慢一段的节拍走：第一段平均 196 ms，其余 130、130、117 ms，约 27% 空等，与 $$m$$ 无关。大头是图像数的均值，同样 12 张图平均分只比随机分快 1% 到 3%。
-出路：重切 6 / 11 / 11 / 8（一步 6.53 → 5.27 s；第一段至少留 deepstack 要的 3 层）；视觉编码器单独一组卡（`DistTrainConfig`，一步 4.64 s）；不用流水线。
+四种方案：重切 6 / 11 / 11 / 8（一步 6.53 → 5.27 s；第一段至少留 deepstack 要的 3 层）；视觉编码器单独一组卡（`DistTrainConfig`，一步 4.64 s）；把图像摊到所有卡（Seed1.5-VL 的做法，要自己实现）；不用流水线。
 </aside>
 
 <!-- v -->
@@ -335,7 +345,7 @@ LLM 的切法默认三件事：每层一样重、每个 micro-batch 一样重、
 ![带图、不改切分时 4 段 1F1B 时间线：灰格是空等](/img/in-post/heterogeneous-model-parallelism-vlm-and-video-dit-pp-1f1b-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /heterogeneous-model-parallelism-vlm-and-video-dit.html 三.3，原文里这张图可以逐步播放。10 / 10 / 10 / 6 切分，8 个 micro-batch 图像数 3、0、2、1、0、3、1、2：第一段每个 micro-batch 前向加反向 130 到 262 ms，其余三段 130、130、117 ms。每个前向都要先过第一段，后三段在前向之前空等（F4 时 88、88、101 ms），一步 1,817 ms，纯文本 1,406 ms。第一段只空等 247 ms（纯文本 364），后三段 774、774、882 ms；空闲 36.8%，m = 32 时仍有 29.7%（纯文本 10.4%）。
+原文 /heterogeneous-model-parallelism-vlm-and-video-dit.html 三.4，原文里这张图可以逐步播放。10 / 10 / 10 / 6 切分，8 个 micro-batch 图像数 3、0、2、1、0、3、1、2：第一段每个 micro-batch 前向加反向 130 到 262 ms，其余三段 130、130、117 ms。每个前向都要先过第一段，后三段在前向之前空等（F4 时 88、88、101 ms），一步 1,817 ms，纯文本 1,406 ms。第一段只空等 247 ms（纯文本 364），后三段 774、774、882 ms；空闲 36.8%，m = 32 时仍有 29.7%（纯文本 10.4%）。
 </aside>
 
 <!-- v -->
@@ -362,6 +372,12 @@ LLM 的切法默认三件事：每层一样重、每个 micro-batch 一样重、
 ### 打包序列在 CP 4 下的两种切法
 
 ![打包序列在 CP 4 下的两种切法：顺序切时最后一张卡几乎只有图像，按文档切时每张卡持有每个样本的四分之一](/img/in-post/heterogeneous-model-parallelism-vlm-and-video-dit-cp-split.svg){: style="max-height: 520px"}
+
+<!-- v -->
+
+### MoE 的 VLM：视觉编码器与专家各在哪张卡
+
+![30B-A3B 在 8 张卡上：视觉编码器只在第一段，专家摊在每一段](/img/in-post/heterogeneous-model-parallelism-vlm-and-video-dit-moe-placement.svg){: style="max-height: 440px"}
 
 <!-- v -->
 
@@ -395,7 +411,7 @@ LLM 的切法默认三件事：每层一样重、每个 micro-batch 一样重、
 原文 /diffusion-training-objective-system-costs.html。
 时间步：torchtitan 均匀；diffusers 默认均匀、提供 logit-normal 与 mode；Megatron-Bridge 用 logit-normal 加 shift 与混入均匀。loss 加权按 Kish 有效样本数 $$(\sum w)^2 / \sum w^2$$ 折算。
 CFG 置空：torchtitan 在数据处理里让 T5、CLIP 各以 0.447 换成空字符串；Megatron-Bridge 的 FLUX 默认不置空、打开时换成全零张量；Wan 不置空。
-EMA：`_foreach_lerp_` 5.3 ms、diffusers 的 foreach 写法 10.7 ms，不到一步 3.78 s 的 0.4%。从完整模型构造时每卡 44.3 GiB，加默认配置约 36.4 GiB 峰值超过 80 GB。放 CPU 时完整副本每步 PCIe 往返约 1.9 s。可以每 $$k$$ 步更新一次、衰减取 $$d^k$$。
+EMA：`_foreach_lerp_` 5.3 ms、diffusers 的 foreach 写法 10.7 ms，不到一步 3.78 s 的 0.4%。从完整模型构造时每卡 44.3 GiB，加默认配置约 33.9 GiB 的峰值是 78.2 GiB，几乎占满一张卡。放 CPU 时完整副本每步 PCIe 往返约 1.9 s。可以每 $$k$$ 步更新一次、衰减取 $$d^k$$。
 </aside>
 
 <!-- v -->
@@ -501,7 +517,44 @@ EMA：`_foreach_lerp_` 5.3 ms、diffusers 的 foreach 写法 10.7 ms，不到一
 
 ---
 
-## 08 · 三个框架：同一个训练步的三种放法
+## 08 · 步数蒸馏的训练：三个网络一起训
+
+**学生的梯度 = 教师与 fake 两个回答的差**
+
+![更新 fake 与更新学生，各走几次前向](/img/in-post/few-step-distillation-training-three-networks-two-updates.svg){: style="max-height: 440px"}
+
+更新 fake 5 次前向，更新学生 7 次；学生更新一次合计 27–44 次，是普通训练一步的 7–11 倍
+
+<aside class="notes" markdown="1">
+原文 /few-step-distillation-training-three-networks.html。例子是 Wan2.1-14B 480p 81 帧，32,760 个 token，一次前向 1.68 P、4.24 s。
+教师说真视频是什么样，fake 说学生现在的视频是什么样。学生一变，fake 就要重新跟，所以更新得更勤：FastGen 4 次 fake 配 1 次学生，FastVideo 5 次配 1 次。
+普通训练一步是 4 次前向（开全量重算）。
+</aside>
+
+<!-- v -->
+
+### 每卡显存：多出来的主要是 fake
+
+![普通训练、DMD、再加 GAN 判别器时每卡的显存](/img/in-post/few-step-distillation-training-three-networks-memory.svg){: style="max-height: 440px"}
+
+**8 卡 FSDP：43.6 → 66.9 GiB；再开 GAN 是 79.4 GiB，要 16 张卡**
+
+<aside class="notes" markdown="1">
+checkpoint 要存学生与 fake 两套，343 GB 对普通训练的 172 GB。Wan2.2 双专家是六个网络，每卡 116.9 GiB，要 CPU offload。
+多卡上容易卡死的地方：每个 rank 随机挑的步不同，前向次数不同，FSDP 的 all-gather 就对不上，要补齐到相同次数。
+</aside>
+
+<!-- v -->
+
+### 常见误区
+
+- 「有教师就够了」——只有教师的拉力，学生的输出会挤到一点
+- 「看学生的 loss 判断好坏」——它没有绝对含义，要直接生成来看；学生只要 4 次前向，可以常做
+- 「只存学生就能恢复」——fake 记着学生此刻的分布，两套都要存
+
+---
+
+## 09 · 三个框架：同一个训练步的三种放法
 
 **训练目标是同一行公式，分歧全在这一行之外**
 
@@ -516,9 +569,17 @@ EMA：`_foreach_lerp_` 5.3 ms、diffusers 的 foreach 写法 10.7 ms，不到一
 <aside class="notes" markdown="1">
 原文 /multimodal-training-frameworks-compared.html。
 同一行公式：$$x_t = (1-\sigma)\,x_0 + \sigma\,\varepsilon$$，目标 $$\varepsilon - x_0$$，MSE。不同的是 $$\sigma$$ 的分布与这行代码归框架还是归用户脚本。
-选型看一个模型能不能整个放进一张卡做前向反向：能，用 diffusers 或 torchtitan；不能，用 Megatron-Bridge。
+选型看一个模型能不能整个放进一张卡做前向反向：能，用 diffusers 或 torchtitan；不能，用 Megatron-Bridge，或 NeMo AutoModel、VeOmni（同样能多维切分，直接用 Hugging Face 的模型）。Megatron-Bridge 的仓库已归档，v0.8.0 是最后一个版本。
 一个训练步比 LLM 多四个环节：冻结编码、采时间步加噪、EMA、采样验证。
 </aside>
+
+<!-- v -->
+
+### 同一个样本，在三个框架里走到哪
+
+![一张 256² 的图和一句话，在三个框架里走到哪](/img/in-post/multimodal-training-frameworks-compared-same-sample.svg){: style="max-height: 420px"}
+
+**进 DiT 的东西一样，差别是冻结编码在哪里做**
 
 <!-- v -->
 
@@ -529,6 +590,12 @@ EMA：`_foreach_lerp_` 5.3 ms、diffusers 的 foreach 写法 10.7 ms，不到一
 <aside class="notes" markdown="1">
 torchtitan：训练步是通用的 `TrainingEngine`，FLUX 只实现 `preprocess_inputs`（编码、加噪、CP 切分）。Megatron-Bridge：配方是返回 `ConfigContainer` 的函数，provider 把模型结构与并行度放在同一个 dataclass 里，反向与 micro-batch 归 Megatron-Core 的 `forward_backward_func`。diffusers：一个脚本加 accelerate。
 </aside>
+
+<!-- v -->
+
+### Megatron 为什么交错 q、k、v
+
+![q、k、v 直接相接再切，没有一张卡能单独算；按组交错后每张卡都齐](/img/in-post/multimodal-training-frameworks-compared-qkv-cut.svg){: style="max-height: 400px"}
 
 <!-- v -->
 
@@ -548,7 +615,7 @@ torchtitan：训练步是通用的 `TrainingEngine`，FLUX 只实现 `preprocess
 
 ---
 
-## 09 · 配置推导与排障：七步推导
+## 10 · 配置推导与排障：七步推导
 
 **七步推导，并行排第六：显存按最重的 micro-batch 算**
 
@@ -557,14 +624,34 @@ torchtitan：训练步是通用的 `TrainingEngine`，FLUX 只实现 `preprocess
 | 编码器 | 无冻结模块 | 离线（在线浪费 23%） |
 | worker | 2 | 16 → 2（主机内存 462 → 58 GiB） |
 | 组批 / 打包 | 一图一文配对 | 容量 1024 → 75,600 |
-| 并行 | TP 2 × DP 4、mbs 2 | TP 2 × CP 4 × DP 4，11 层重算 |
-| 每卡 / 一步 | 59 GiB / 1.46 s | 约 72 GiB / 约 54 s |
+| 并行 | TP 2 × DP 4、mbs 2 | TP 2 × CP 4 × DP 4，40 层只重算 13 层 |
+| 每卡 / 一步 | 59 GiB / 1.46 s | 约 69 GiB / 约 55 s |
 
 <aside class="notes" markdown="1">
 原文 /multimodal-training-configuration-and-troubleshooting.html。
 七步：① 模型与分辨率 → ② 单样本账 → ③ 编码器放法 → ④ 数据加载进程数 → ⑤ 分桶与打包 → ⑥ 并行方式 → ⑦ 验证、EMA 与随机种子。
 Qwen3-VL：像素上限定为 1024²（不定时一张手机照片 11,844 个 token、视觉编码器前向 322 T）；各 rank 随机抽样时步时间多 30%；两个图文样本进同一个 micro-batch 时 78 GiB、超过 72 GiB 的预算，随机 OOM；一图一文配对同时解决两件事。
-Wan：在线编码时一个副本编码 8 遍；打包容量比 75,600 短时每包恒为一个样本；按形状分阶段（视频包是图像包的 3.2 倍）；11 层重算快 18%；打开 `data_parallel_random_init`。
+Wan：在线编码时一个副本编码 8 遍；打包容量比 75,600 短时每包恒为一个样本；按形状分阶段（视频包是图像包的 3.2 倍）；只重算 13 层，快 17%；打开 `data_parallel_random_init`。
+</aside>
+
+<!-- v -->
+
+### 一图一文配对：一步从 1.98 秒到 1.40 秒
+
+![一图一文配对前后，四个 rank 一步里分到的样本与计算时间](/img/in-post/multimodal-training-configuration-and-troubleshooting-pairing.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+随机分配平均多花 30%，图里是其中一步（6、4、3、3 个图文样本）。红色的两图同批每卡要 78.0 GiB，超过 72 的预算；配对后最重是一图一文，59.0 GiB。
+</aside>
+
+<!-- v -->
+
+### 每卡显存：按最重的 micro-batch 算
+
+![两个案例各种方案的每卡显存与 72 GiB 预算](/img/in-post/multimodal-training-configuration-and-troubleshooting-memory-bars.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+Wan 从 8 卡扩到 32 卡，优化器状态分薄，全部重算时空着 35 GiB。要省出 12.8 GiB、每层省 1.21，至少重算 11 层；留余量取 13 层。
 </aside>
 
 <!-- v -->
@@ -615,12 +702,12 @@ Wan：在线编码时一个副本编码 8 遍；打包容量比 75,600 短时每
 
 | 线 | 一句话 |
 |---|---|
-| 一张账，八次记账 | 每篇把一个机制写成三段账上的一项 |
+| 一张账，九次记账 | 每篇把一个机制写成三段账上的一项 |
 | 冻结的位置 | 总省参数侧；激活侧看在前还是在后 |
 | token 数不等于算量 | 分包差 1.35 倍；第一段变重；CP 顺序切 1.27 倍 |
 | 现算还是预先算好 | 存储、算力、随机性三本账；验证时仍要编码器 |
 | 多出来的随机量与状态 | 数据位置、$$\sigma$$ 与噪声、置空硬币、EMA 步数 |
-| 生成就是推理 | EMA 与采样验证：扩散训练特有的周期性开销 |
+| 生成就是推理 | EMA、采样验证、步数蒸馏：都为了拿模型来生成 |
 
 <aside class="notes" markdown="1">
 冻结编码的算力在 FLUX 1024² 上占 4.2%，在 Wan 上占 1.9%；256² 按配方的全量重算约占一步时间的 12%——「编码要不要预先算好」在 256² 图像上是时间问题，在视频上是存储与随机性问题。
@@ -642,6 +729,7 @@ flowchart TB
     DIFF["扩散多出三样（06）"] -.-> NULL
     DIFF --> EVAL["生成即推理（07）"]
     DIFF --> SIGMA["独立 σ 的个数（06）"]
+    EVAL --> DIST["步数蒸馏（08）"]
     classDef root fill:#eef6ff,stroke:#5b8fd6
     class PIX,SHAPE,FROZEN,DIFF root
 ```
@@ -672,7 +760,7 @@ flowchart TB
 
 ---
 
-## 九个出口
+## 十个出口
 
 | 篇 | 一个数 / 一个公式 |
 |---|---|
@@ -683,8 +771,9 @@ flowchart TB
 | 05 | 130 ms + 44 ms / 图；29.7%；Wan CP 4 算是搬的 14 倍 |
 | 06 | 0.447；EMA 每卡 5.54 GiB；133 → 177 GiB |
 | 07 | 192 s ≈ 51 步；FID-10K 7.3 GPU·h |
-| 08 | 同一行公式；DDP 微调 FLUX 每卡 177 GiB |
-| 09 | 七步；59 GiB / 1.46 s；约 54 s |
+| 08 | fake 5 次、学生 7 次前向；每卡 66.9 GiB |
+| 09 | 同一行公式；DDP 微调 FLUX 每卡 177 GiB |
+| 10 | 七步；59 GiB / 1.46 s；69 GiB / 约 55 s |
 
 ---
 
