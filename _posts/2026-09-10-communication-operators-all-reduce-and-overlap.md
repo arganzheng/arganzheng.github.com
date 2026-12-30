@@ -875,7 +875,7 @@ flowchart TB
     EPI -- "flag 置位" --> COM
 ```
 
-图里的 TMA 是 GPU 上的异步拷贝单元，tcgen05 是 Blackwell 的矩阵乘指令。这种按 warp 分工的矩阵乘怎样写，见[《Tensor Core、CUTLASS 与 CuTe》的「Hopper：TMA、wgmma 与 warp specialization」一章](/tensor-cores-cutlass-and-cute.html#五hoppertmawgmma-与-warp-specialization)。
+图里的 TMA 是 GPU 上的异步拷贝单元，tcgen05 是 Blackwell 的矩阵乘指令。这种按 warp 分工的矩阵乘怎样写，见[《Tensor Core GEMM（下）——Hopper 与 CUTLASS》的「分工：有的线程只搬，有的只算」一章](/tensor-core-gemm-hopper-and-cutlass.html#五分工有的线程只搬有的只算)。
 
 加法由交换机做，和第四章第 2 节是同一个机制。它没有块与块之间的等待，也不用把矩阵乘切小；代价是整个矩阵乘 kernel 要自己写，而且只能跑在 Blackwell 上。文件是 `vllm/model_executor/kernels/linear/cute_dsl/gemm_rs_ar.py`。
 

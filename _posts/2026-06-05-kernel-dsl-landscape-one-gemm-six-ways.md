@@ -53,7 +53,7 @@ flowchart TB
 
 **说明**：
 
-- [第二章](#二同一个-gemm-要做的七个决定)：先给出六种写法的版本与示例出处；再以[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)的 BF16 GEMM 为基准，把它拆成七个决定；CUDA C++ 七个都手写；
+- [第二章](#二同一个-gemm-要做的七个决定)：先给出六种写法的版本与示例出处；再以[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html)的 BF16 GEMM 为基准，把它拆成七个决定；CUDA C++ 七个都手写；
 - [第三章](#三cutlass--cute-c把决定写成类型)：CUTLASS C++ 把每个决定变成一个类型参数，3.x 的 `CollectiveBuilder` 还能按架构自动选其中几个；
 - [第四章](#四cute-dsl同一套-cute写在-python-里)：CuTe DSL 和 CuTe C++ 是同构的，程序员仍然声明每一级的线程—值布局，换掉的是语言和编译方式；
 - [第五章](#五triton块级编译器接手)：Triton 只让程序员写到 block tile，下面全部交给编译器；
@@ -69,7 +69,7 @@ flowchart TB
 **说明**：
 
 - 四层由大到小：一个 CTA 的 block tile 128 × 128，8 个 warp 各分 64 × 32，一个 warp 的份由 4 × 4 条 `mma.sync.m16n8k16` 覆盖，一条 `mma` 的 16 × 8 个 FP32 结果分散在 32 个 lane 的寄存器里，每个 lane 4 个；
-- 第三层每格写的是持有它的 lane：lane 0 持有 (0, 0)、(0, 1)、(8, 0)、(8, 1) 四格，就是第四层 `c[0]` 到 `c[3]`。这是[「m16n8k16 的三个 fragment」一节](/tensor-cores-cutlass-and-cute.html#1-m16n8k16-的三个-fragment)讲过的 C fragment 布局；
+- 第三层每格写的是持有它的 lane：lane 0 持有 (0, 0)、(0, 1)、(8, 0)、(8, 1) 四格，就是第四层 `c[0]` 到 `c[3]`。这是[「A、B、C 的分布」一节](/tensor-core-gemm-from-mma-to-bf16-gemm.html#1-abc-的分布)讲过的 C fragment 布局；
 - **写到哪一层，下面的层就由别人决定**：Triton、TileLang 的程序员只写到第一层，编译器决定第二到第四层；ThunderKittens 写到第二层；CuTe 用 `MMA_Atom` 的线程—值布局描述第三层，再由 `partition` 算出第四层的索引；CUDA C++ 每一层都手写。
 
 图里的这些对象在六种写法里由谁产生、活在哪里，差别最大的是「布局」与「编译产物」两样：
@@ -108,7 +108,7 @@ Table: 本文的章节安排
 
 | 写法 | 版本 | 本文引用的示例 |
 |---|---|---|
-| CUDA C++ | CUDA 12.x | [《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)的 BF16 `mma.sync` GEMM |
+| CUDA C++ | CUDA 12.x | [《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html)的 BF16 `mma.sync` GEMM |
 | CUTLASS / CuTe C++ | CUTLASS v4.5.1（2026-05-18）；vLLM v0.20.0 钉 v4.4.2 | `examples/48_hopper_warp_specialized_gemm` |
 | CuTe DSL | `nvidia-cutlass-dsl` 4.5.1（PyPI，2026-05-15），源码与示例在 CUTLASS v4.5.1 | `examples/python/CuTeDSL/cute/ampere/kernel/dense_gemm/tensorop_gemm.py` |
 | Triton | 3.x | [《Triton——块级编程与编译器的边界》](/triton-block-level-programming.html)的 `matmul_kernel` |
@@ -119,7 +119,7 @@ Table: 本文六种写法的版本与示例出处
 
 ### 2. 七个决定与 CUDA C++ 的写法
 
-[《Tensor Core、CUTLASS 与 CuTe》的「实践：Ampere BF16 GEMM」一章](/tensor-cores-cutlass-and-cute.html#四实践ampere-bf16-gemm)手写了一个 BF16 GEMM：block tile 128 × 128 × 32，8 个 warp 按 2 × 4 排布，3 级 `cp.async` 流水，`ldmatrix` 装 fragment，`mma.sync.m16n8k16` 累加。把这个 kernel 拆开，写它的人做了七个决定：
+[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》的「实践：BF16 GEMM」一章](/tensor-core-gemm-from-mma-to-bf16-gemm.html#六实践bf16-gemm)手写了一个 BF16 GEMM：block tile 128 × 128 × 32，8 个 warp 按 2 × 4 排布，3 级 `cp.async` 流水，`ldmatrix` 装 fragment，`mma.sync.m16n8k16` 累加。把这个 kernel 拆开，写它的人做了七个决定：
 
 | 决定 | 在手写 kernel 里的样子 | 讲它的地方 |
 |---|---|---|
@@ -127,9 +127,9 @@ Table: 本文六种写法的版本与示例出处
 | ② 线程 ↔ 元素映射 | `warp_m`、`warp_n`、`a_row`、`a_col` 等索引公式 | [《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html) |
 | ③ global → shared 搬运 | `cp.async` 每线程 16 字节，相邻线程读相邻地址 | [《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html) |
 | ④ shared 布局与 swizzle | `swz(row, col)`：`chunk ^= (row >> 1) & 3` | [《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html#6-错开-bankpadding-与-swizzle) |
-| ⑤ shared → 寄存器 fragment | 每个 k16 步 6 条 `ldmatrix.x4` | [《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html#3-ldmatrix按-fragment-布局从-shared-memory-装载) |
-| ⑥ mma 指令与 warp 排布 | `mma.sync.m16n8k16`，每 warp 4 × 4 条 | [《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html#1-一条指令一个小矩阵乘加) |
-| ⑦ 流水深度与同步 | 3 stage，`cp.async.wait_group 1` + `__syncthreads()` | [《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html#四实践ampere-bf16-gemm) |
+| ⑤ shared → 寄存器 fragment | 每个 k16 步 6 条 `ldmatrix.x4` | [《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html#四ldmatrix从共享内存装成-fragment) |
+| ⑥ mma 指令与 warp 排布 | `mma.sync.m16n8k16`，每 warp 4 × 4 条 | [《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html#1-一条指令算一个小矩阵乘) |
+| ⑦ 流水深度与同步 | 3 stage，`cp.async.wait_group 1` + `__syncthreads()` | [《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html#六实践bf16-gemm) |
 
 Table: 一个 BF16 Tensor Core GEMM 要做的七个决定
 
@@ -169,7 +169,7 @@ for (int ks = 0; ks < BK; ks += 16) {
 
 ## 三、CUTLASS / CuTe C++：把决定写成类型
 
-[《Tensor Core、CUTLASS 与 CuTe》的「CUTLASS 与 CuTe」一章](/tensor-cores-cutlass-and-cute.html#六cutlass-与-cute)讲过 CUTLASS 3.x 的分层：`device` → `kernel` → `collective` → `TiledMma` / `TiledCopy` → CuTe 的 `Layout`。七个决定在这里都变成了类型参数，`CollectiveBuilder` 还能按目标架构替程序员选其中几个：
+[《Tensor Core GEMM（下）——Hopper 与 CUTLASS》的「CUTLASS：把每个决定变成参数」一章](/tensor-core-gemm-hopper-and-cutlass.html#八cutlass把每个决定变成参数)讲过 CUTLASS 3.x 的分层：`device` → `kernel` → `collective` → `TiledMma` / `TiledCopy` → CuTe 的 `Layout`。七个决定在这里都变成了类型参数，`CollectiveBuilder` 还能按目标架构替程序员选其中几个：
 
 ```cpp title="examples/48_hopper_warp_specialized_gemm：用 CollectiveBuilder 组装一个 Hopper GEMM（CUTLASS v4.5.1，节选）"
 using ArchTag        = cutlass::arch::Sm90;

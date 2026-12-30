@@ -450,7 +450,7 @@ $$
 
 H100 每 SM 每周期 2048 次，132 个 SM，BF16 约 989 TFLOPS；它还支持 FP8，约 1979 TFLOPS。（989 对应的主频约 1.83 GHz，低于前面算 67 TFLOPS 用的 1.98 GHz：NVIDIA 给两个标称值用了不同的主频。）
 
-Tensor Core 只做矩阵乘加，softmax、归一化、激活函数仍然走 CUDA Core 和 SFU。怎么用它，见[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)。
+Tensor Core 只做矩阵乘加，softmax、归一化、激活函数仍然走 CUDA Core 和 SFU。怎么用它，见[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html)。
 
 ## 五、内存层次：容量、带宽、延迟
 
@@ -726,7 +726,7 @@ Table: 四代 GPU 的半精度算力（dense）、带宽与 ridge
 
 - **ridge 不是每代都右移。** V100 到 A100 只从 139 到 156；A100 到 H100 算力涨 3.2 倍、带宽只涨 1.7 倍，ridge 几乎翻倍；到 B200 带宽涨 2.4 倍，和算力同步，ridge 基本持平。
 - **逐元素、归一化、decode attention 每一代都是 memory-bound。** 它们的算术强度只有 0.2 到 4，离几百的 ridge 差一到三个数量级。所以把几个 kernel 融合起来少搬数据，在每一代上都有用。
-- **搬运越来越异步。** 从 Ampere 起，每代都在让搬数据和算矩阵重叠进行。具体指令见[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)。
+- **搬运越来越异步。** 从 Ampere 起，每代都在让搬数据和算矩阵重叠进行。具体指令见[《Tensor Core GEMM（下）——Hopper 与 CUTLASS》](/tensor-core-gemm-hopper-and-cutlass.html)。
 - B200 的算力是单卡 dense 值（[Lenovo HGX B200 产品指南](https://lenovopress.lenovo.com/lp2226)：2.25 PFLOPS，稀疏翻倍）；带宽在公开资料里有 7.7 到 8 TB/s 几种写法，按 7.7 算 ridge 是 292，结论不变。
 
 本系列的代码默认以 Ampere（编译目标 `sm_80`）为准，Hopper（`sm_90`）的特性随文标注。

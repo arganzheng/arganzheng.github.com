@@ -894,7 +894,7 @@ FP8 的 DeepGEMM 后端实际登记的类不是它，而是 `TritonOrDeepGemmExp
 - **并行配置**：不接受 DeepEP high-throughput 和两种 FlashInfer NVLink；
 - **自动选择时默认不参与**：`Fp8MoEMethod` 调 oracle 时传 `allow_vllm_cutlass=False`，只有 compressed-tensors 的 W8A8 FP8 和在线 FP8 量化两条路径传 `True`。
 
-CUTLASS 的 GEMM 是怎样由模板拼出来的，见[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)。
+CUTLASS 的 GEMM 是怎样由模板拼出来的，见[《Tensor Core GEMM（下）——Hopper 与 CUTLASS》](/tensor-core-gemm-hopper-and-cutlass.html)。
 
 ### 5. FlashInfer TRT-LLM：路由也在 kernel 里
 

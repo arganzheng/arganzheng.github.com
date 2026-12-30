@@ -423,7 +423,7 @@ warp 数不够，可以让每个 warp 手里在飞的读更多。上一篇算过
 - **把读集中到前面**：循环里「读一个、用一个」改成「先读 4 个，再依次用」。循环次数在编译时已知、指针又加了 `__restrict__` 时，编译器展开后会自己这样排；次数要到运行时才知道，就得自己写成先读后用，[下一篇](/memory-coalescing-and-elementwise-kernels.html#4-每个-warp-多发几条读)有编译结果。
 - **每条读多搬一些**：每个线程一次取 16 字节，而不是 2 或 4 字节。
 
-计算量大的 kernel 还有第三种办法：**边算边搬**。算这一块数据的同时，让硬件把下一块从显存搬进 shared memory，等待就藏在计算后面。Ampere 用 `cp.async` 指令，Hopper 用专门的硬件 TMA，[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)和[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)会写。
+计算量大的 kernel 还有第三种办法：**边算边搬**。算这一块数据的同时，让硬件把下一块从显存搬进 shared memory，等待就藏在计算后面。Ampere 用 `cp.async` 指令，Hopper 用专门的硬件 TMA，[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)和[《Tensor Core GEMM（下）——Hopper 与 CUTLASS》](/tensor-core-gemm-hopper-and-cutlass.html)会写。
 
 #### 2.4 第四步：改完重新测
 

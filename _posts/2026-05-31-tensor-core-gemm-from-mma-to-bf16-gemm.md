@@ -497,6 +497,7 @@ Table: 换成 Tensor Core 之后，kernel 的哪些部分变了
 
 先是两条指令的包装：
 
+{% raw %}
 ```cpp title="ldmatrix 与 mma 的包装函数"
 __device__ __forceinline__ unsigned smem_addr(const void* p) {
   return (unsigned)__cvta_generic_to_shared(p);
@@ -517,6 +518,7 @@ __device__ __forceinline__ void mma_16816(float* d, const uint32_t* a, const uin
                : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
 }
 ```
+{% endraw %}
 
 **说明**：
 
@@ -771,6 +773,8 @@ Table: 两种 warp tile 的对比（寄存器来自编译结果，最后一列�
 ### 2. 流水再深一点
 
 850 个周期是显存空载时的延迟。216 个 block 一起读，排队之后会更长，两段提前量就可能不够。放 4 到 5 段，共享内存要 64 到 80 KiB，超过 48 KiB，得[动态申请](/row-wise-reduction-shared-memory.html#2-声明静态动态与超过-48-kb)。
+
+共享内存到寄存器这一段也能错开：算第 $$k$$ 步的 `mma` 时，先把下一步的 `ldmatrix` 发出去，`mma` 就不用等装载。前面的编译结果里，编译器在一段之内已经替我们错开了一次，跨段的要自己写。代价是寄存器里同时放两份 A、B 的 fragment。
 
 ### 3. 写回凑成整条
 

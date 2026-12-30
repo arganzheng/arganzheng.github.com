@@ -1388,7 +1388,7 @@ Humming 还有一个不经过自动选择的入口：`--quantization humming` �
 
 表：第三章的最小 kernel 与 vLLM v0.35.0 的 W4A16 kernel 的差别
 
-前三行说的是同一件事：**解包的指令数和读 int32 的方式由布局决定**，所以真实 kernel 都在加载时把权重重排成自己的布局。寄存器里解包、乘加的内层细节见[《量化与融合 kernel——推理系统的其余部分》的「结构：INT4 tile → 寄存器解包 → mma fragment」](/quantization-and-fused-kernels.html#1-结构int4-tile--寄存器解包--mma-fragment)，M 很小时矩阵乘退化成矩阵向量乘、受访存限制的分析见[《GEMM——从 naive 到分块》的「GEMV：GEMM 的 memory-bound 极限」](/gemm-from-naive-to-tiled.html#2-gemvgemm-的-memory-bound-极限)。
+前三行说的是同一件事：**解包的指令数和读 int32 的方式由布局决定**，所以真实 kernel 都在加载时把权重重排成自己的布局。寄存器里解包、乘加的内层细节见[《量化与融合 kernel——推理系统的其余部分》的「结构：INT4 tile → 寄存器解包 → mma fragment」](/quantization-and-fused-kernels.html#1-结构int4-tile--寄存器解包--mma-fragment)，M 很小时矩阵乘退化成矩阵向量乘、受访存限制的分析见[《GEMM——从 naive 到分块》的「GEMV：GEMM 的 memory-bound 极限」](/gemm-from-naive-to-tiled.html#3-gemv只剩带宽限制)。
 
 ## 五、部署者怎样选量化格式
 

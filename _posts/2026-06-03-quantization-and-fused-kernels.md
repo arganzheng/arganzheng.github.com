@@ -247,7 +247,7 @@ __device__ inline void dequant<half2, vllm::kU4B8.id(), false>(int q,
 
 ### 1. 结构：INT4 tile → 寄存器解包 → mma fragment
 
-W4A16 的含义是：权重（W）4 位，激活（A）16 位，Tensor Core 做的仍然是 BF16/FP16 的 `mma`。所以 kernel 的主循环比[《Tensor Core、CUTLASS 与 CuTe》的「实践：Ampere BF16 GEMM」一节](/tensor-cores-cutlass-and-cute.html#四实践ampere-bf16-gemm)里的 BF16 GEMM 多了一段：
+W4A16 的含义是：权重（W）4 位，激活（A）16 位，Tensor Core 做的仍然是 BF16/FP16 的 `mma`。所以 kernel 的主循环比[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》的「实践：BF16 GEMM」一节](/tensor-core-gemm-from-mma-to-bf16-gemm.html#六实践bf16-gemm)里的 BF16 GEMM 多了一段：
 
 | BF16 GEMM 主循环 | W4A16 GEMM 主循环 |
 |---|---|
@@ -624,7 +624,7 @@ flowchart TB
 
 ### 2. bias + activation 与 SiLU-and-mul
 
-最简单的模式：GEMM 输出 $$y$$，接 $$\text{act}(y + b)$$。分开做是 GEMM 写 $$y$$（2 B）、bias kernel 读写（4 B）、act kernel 读写（4 B），融合进 GEMM 的 epilogue 之后只有 GEMM 写一次（2 B）。这在 CUTLASS 里是 epilogue functor 的事，属于[《Tensor Core、CUTLASS 与 CuTe》的「CUTLASS 与 CuTe」一节](/tensor-cores-cutlass-and-cute.html#六cutlass-与-cute)。
+最简单的模式：GEMM 输出 $$y$$，接 $$\text{act}(y + b)$$。分开做是 GEMM 写 $$y$$（2 B）、bias kernel 读写（4 B）、act kernel 读写（4 B），融合进 GEMM 的 epilogue 之后只有 GEMM 写一次（2 B）。这在 CUTLASS 里是 epilogue functor 的事，属于[《Tensor Core GEMM（下）——Hopper 与 CUTLASS》的「CUTLASS：把每个决定变成参数」一节](/tensor-core-gemm-hopper-and-cutlass.html#八cutlass把每个决定变成参数)。
 
 Llama 系模型的 FFN 用 SwiGLU（Swish-Gated Linear Unit，两路相乘再降维）：`gate_up` GEMM 一次输出 $$[T, 2d_{ff}]$$（前一半是 gate，后一半是 up），然后
 
@@ -951,7 +951,7 @@ A 的行地址是 `offs_token // top_k`（同一个 token 被 $$k$$ 个 expert �
 ![dense FFN 与 MoE grouped GEMM 的权重摊薄](/img/in-post/quantization-and-fused-kernels-moe-amortization.svg)
 
 - pad 行照样喂进 `mma`，算力白烧。
-- tile 数不均 → 有的 SM 早早空转，是[《GEMM——从 naive 到分块》的「wave quantization」一节](/gemm-from-naive-to-tiled.html#2-wave-quantization)的放大版。
+- tile 数不均 → 有的 SM 早早空转，是[《GEMM——从 naive 到分块》的「最后一波填不满」一节](/gemm-from-naive-to-tiled.html#2-最后一波填不满)的放大版。
 - 没分到 token 的 expert 不占 M-tile：`CEILDIV(0, 4) = 0`，它在 `cumsum` 里那一段长度为 0。全是 pad 的 tile 只在网格尾部，超出 `num_tokens_post_padded`，`expert_ids` 填 -1，kernel 一进来就 `return`。
 
 每个 expert 的 GEMM 是 $$[M_e, K] \times [K, N]$$，$$M_e$$ 是分到它的 token 数。平均 $$\bar{M}_e = Tk / E$$：DeepSeek-V3 decode batch 128 时 $$128 \times 8 / 256 = 4$$，prefill 4096 token 时也只有 128。用[「Roofline 两侧」一节](#2-roofline-两侧核心问题的答案)的公式，每个 expert GEMM 的算术强度约为 $$\bar{M}_e$$（BF16）——**每个 expert 的权重只被 $$Tk/E$$ 行摊薄**，而 dense FFN 的权重被全部 $$T$$ 行摊薄。所以同样 $$T$$ 下 MoE 的 FFN 部分比 dense 更靠 Roofline 的 memory-bound 一侧，交叉点要 $$Tk/E > 156$$，即 $$T > 156 E / k \approx 5000$$（DeepSeek-V3）。再加上 padding 浪费（每个 expert 平均浪费 `BLOCK_M/2` 行，$$E = 256$$、`BLOCK_M = 64` 时是 8192 行的空 `mma`）与负载不均（热门 expert 的 tile 多，冷 expert 只有一个 tile），grouped GEMM 达到的 MFU 通常显著低于同规模 dense GEMM。这也是 FP8 与 W4 权重对 MoE 模型收益更大的原因——它们几乎总在 memory-bound 一侧。
@@ -1296,7 +1296,7 @@ __global__ void w4a16_gemv_kernel(__nv_bfloat16* __restrict__ y,
 
 ### 5. 组装 decoder layer 前向
 
-把本篇的四个 kernel 与前几篇的 GEMM（[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html#四实践ampere-bf16-gemm)的 BF16 `mma.sync` GEMM）、attention（[《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html)的 FlashAttention 前向 / paged decode）按下面的顺序接起来，就是一个 Llama 风格 decoder layer。以 Llama-3-8B（$$d = 4096$$、32 个 q head、8 个 KV head、$$d_{head} = 128$$、$$d_{ff} = 14336$$）、$$T$$ 个 token 为例：
+把本篇的四个 kernel 与前几篇的 GEMM（[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html#六实践bf16-gemm)的 BF16 `mma.sync` GEMM）、attention（[《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html)的 FlashAttention 前向 / paged decode）按下面的顺序接起来，就是一个 Llama 风格 decoder layer。以 Llama-3-8B（$$d = 4096$$、32 个 q head、8 个 KV head、$$d_{head} = 128$$、$$d_{ff} = 14336$$）、$$T$$ 个 token 为例：
 
 | 步 | kernel | 输入 shape | 输出 shape | 来源 |
 |---|---|---|---|---|
@@ -1455,7 +1455,7 @@ vLLM v0.20.0 csrc 导读：
 - `csrc/activation_kernels.cu`、`layernorm_kernels.cu`、`pos_encoding_kernels.cu`、`fused_qknorm_rope_kernel.cu`
 - `csrc/cache_kernels.cu`（reshape_and_cache / _flash）、`csrc/moe/`、`csrc/sampler.cu`、`topk.cu`
 
-到这里，decoder layer 的 kernel 全集已经凑齐：[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的 elementwise、[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)与[《按行归约（下）——softmax 与 LayerNorm》](/row-wise-reduction-softmax-and-layernorm.html)的 norm 与 softmax、[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)与[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)的 GEMM、[《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html)的 attention、本篇的 RoPE、SiLU-mul、fused norm、INT4 GEMV 与 KV 写入。它们能跑通一个 layer 的前向、能与 PyTorch eager 对照正确性。但"能跑"与"能进 vLLM 主线"之间还有一段距离：怎么用 Nsight Compute 确认离 Roofline 还有多远、怎么写 `opcheck` 通得过的测试、怎么用 `TORCH_LIBRARY` 注册成算子并让 `torch.compile` 认识它、怎么处理多架构编译。这是[《剖析、测试与贡献——把 kernel 做成产品》](/kernel-profiling-testing-and-contribution.html)的内容。
+到这里，decoder layer 的 kernel 全集已经凑齐：[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的 elementwise、[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)与[《按行归约（下）——softmax 与 LayerNorm》](/row-wise-reduction-softmax-and-layernorm.html)的 norm 与 softmax、[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)与[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html)的 GEMM、[《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html)的 attention、本篇的 RoPE、SiLU-mul、fused norm、INT4 GEMV 与 KV 写入。它们能跑通一个 layer 的前向、能与 PyTorch eager 对照正确性。但"能跑"与"能进 vLLM 主线"之间还有一段距离：怎么用 Nsight Compute 确认离 Roofline 还有多远、怎么写 `opcheck` 通得过的测试、怎么用 `TORCH_LIBRARY` 注册成算子并让 `torch.compile` 认识它、怎么处理多架构编译。这是[《剖析、测试与贡献——把 kernel 做成产品》](/kernel-profiling-testing-and-contribution.html)的内容。
 
 ## 十一、自测
 

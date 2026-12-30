@@ -391,7 +391,7 @@ Table: CUDA 与 Ascend C 的并行维度对照
 
 ### 2. 核内分块：tile 大小的约束
 
-每核 2048 个元素为什么要切成 16 次、每次 128 个，而不是一次搬完？和[《GEMM——从 naive 到分块》的「tile 大小的三角关系与 wave quantization」一节](/gemm-from-naive-to-tiled.html#八tile-大小的三角关系与-wave-quantization)选 tile 大小一样，是容量与流水的取舍：
+每核 2048 个元素为什么要切成 16 次、每次 128 个，而不是一次搬完？和[《GEMM——从 naive 到分块》的「tile 取多大」一章](/gemm-from-naive-to-tiled.html#九tile-取多大)选 tile 大小一样，是容量与流水的取舍：
 
 - 核内 buffer 的容量有上限，一次搬入的量必须放得下，而且三个队列要共享这个预算；
 - 队列深度大于 1 时，同一队列的多块数据同时占用空间，单块就得更小；
@@ -509,7 +509,7 @@ mm.IterateAll(gmC);
 mm.End();
 ```
 
-对照[《Tensor Core、CUTLASS 与 CuTe》的「读一个 CUTLASS 3.x GEMM 实例」一节](/tensor-cores-cutlass-and-cute.html#5-读一个-cutlass-3x-gemm-实例)读这段：模板参数里 `TPosition::GM` + `CubeFormat::ND` + dtype 描述三个矩阵"在哪、什么布局、什么类型"，和 CUTLASS 3.x 的 GEMM 模板参数（layout、element type、arch tag）是同一类信息；`tiling` 里的 `singleCoreM/N`、`baseM/baseN` 描述每核任务与基本分块，可与 CUTLASS 的分层 tile 思路类比，但不能把 `baseM/baseN` 机械等同于 WarpShape。`IterateAll` 把"按 K 维迭代、累加在 L0C、结果经 FixPipe 写出"这套循环收进了一次调用——换 CUDA 的话，相当于直接用 CUTLASS 的 collective API 而不是自己写 `mma.sync` 的主循环。
+对照[《Tensor Core GEMM（下）——Hopper 与 CUTLASS》的「读一个 Hopper 实例：vLLM 的量化 GEMM」一节](/tensor-core-gemm-hopper-and-cutlass.html#3-读一个-hopper-实例vllm-的量化-gemm)读这段：模板参数里 `TPosition::GM` + `CubeFormat::ND` + dtype 描述三个矩阵"在哪、什么布局、什么类型"，和 CUTLASS 3.x 的 GEMM 模板参数（layout、element type、arch tag）是同一类信息；`tiling` 里的 `singleCoreM/N`、`baseM/baseN` 描述每核任务与基本分块，可与 CUTLASS 的分层 tile 思路类比，但不能把 `baseM/baseN` 机械等同于 WarpShape。`IterateAll` 把"按 K 维迭代、累加在 L0C、结果经 FixPipe 写出"这套循环收进了一次调用——换 CUDA 的话，相当于直接用 CUTLASS 的 collective API 而不是自己写 `mma.sync` 的主循环。
 
 host 侧的 tiling 则给出了"按 shape 算配置"的具体形态：
 
@@ -528,7 +528,7 @@ tilingApi.GetTiling(tilingData);
 
 注意 `GetInstance(socVersion)`：切分方案依赖**具体型号**的核数与 buffer 容量。这是和 CUDA 侧 `cudaGetDeviceProperties` 之后按 SM 数与 shared memory 上限调参一样的事，只是昇腾侧把它做成了 tiling API 的必要输入——也因此，昇腾算子的一份 tiling 换型号就要重算。
 
-高阶 API 还有一层含义：kernel 侧的 `Matmul` 对象自己管 L1/L0 的 buffer 与流水，意味着[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)与[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)那种"自己调 tile 大小与双缓冲深度"的优化空间，在这里变成了"调 tiling 参数"。手写 Cube 流水当然可行，但那是另一篇的内容。
+高阶 API 还有一层含义：kernel 侧的 `Matmul` 对象自己管 L1/L0 的 buffer 与流水，意味着[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)与[《Tensor Core GEMM（下）——Hopper 与 CUTLASS》](/tensor-core-gemm-hopper-and-cutlass.html)那种"自己调 tile 大小与双缓冲深度"的优化空间，在这里变成了"调 tiling 参数"。手写 Cube 流水当然可行，但那是另一篇的内容。
 
 ## 九、概念映射总表与迁移清单
 

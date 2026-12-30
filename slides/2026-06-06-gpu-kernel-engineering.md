@@ -118,7 +118,7 @@ flowchart LR
 
 **D(16×8) = A(16×16) × B(16×8) + C；四个矩阵都在 warp 32 个线程的寄存器里**
 
-![mma.sync m16n8k16 的形状，与四个矩阵在 warp 32 个线程寄存器里的分摊](/img/in-post/gpu-architecture-and-roofline-mma-shape.svg){: style="max-height: 460px"}
+![mma.sync m16n8k16 的形状，与四个矩阵在 warp 32 个线程寄存器里的分摊](/img/in-post/tensor-core-gemm-from-mma-to-bf16-gemm-mma-shape.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
 一条指令 2048 次乘加 = 4096 FLOP。BF16 不是唯一类型：A100 上还有 FP16、TF32、FP64（m8n8k4）、INT8、INT4，各有几种固定形状；大矩阵乘由 cuBLAS / CUTLASS 切成很多条 mma。FP8 从 sm_89 起；Hopper 另有 4 个 warp 合作的 wgmma（m64nNk16）。
@@ -497,7 +497,7 @@ flowchart LR
 
 ### ldmatrix.x4：一条指令装好 A fragment
 
-![ldmatrix.x4 把 16×16 A 子块装成 32 个 lane 的 r0..r3](/img/in-post/tensor-cores-cutlass-and-cute-ldmatrix-steps.svg){: style="max-height: 480px"}
+![ldmatrix.x4 把 16×16 A 子块装成 32 个 lane 的 r0..r3](/img/in-post/tensor-core-gemm-from-mma-to-bf16-gemm-ldmatrix-steps.svg){: style="max-height: 480px"}
 
 <aside class="notes" markdown="1">
 原文 /tensor-cores-cutlass-and-cute.html 三.3，原文里这张图可以逐步播放。每个 lane 给一行地址：row = lane mod 16，col = 8 × ⌊lane / 16⌋；第 i 个 8×8 矩阵的第 r 行拆成 4 对，分给 lane 4r..4r+3 的 r_i。lane 5 拿到 A[1][2..3]、A[9][2..3]、A[1][10..11]、A[9][10..11]，正好是 a0..a3。
@@ -507,7 +507,7 @@ flowchart LR
 
 ### warp specialization：producer / consumer 围着 stage 转
 
-![producer 与 consumer 围着 2 个 stage 的 10 个事件](/img/in-post/tensor-cores-cutlass-and-cute-warp-spec-steps.svg){: style="max-height: 480px"}
+![producer 与 consumer 围着 2 个 stage 的 10 个事件](/img/in-post/tensor-core-gemm-hopper-and-cutlass-warp-spec-steps.svg){: style="max-height: 480px"}
 
 <aside class="notes" markdown="1">
 原文 /tensor-cores-cutlass-and-cute.html 五.3，原文里这张图可以逐步播放。full[s]：producer expect_tx + TMA 写完，tx-count 归零才翻转；empty[s]：consumer wgmma.wait_group 1 确认上一 stage 读完后 arrive。producer 领先 STAGES − 1 个 tile，consumer 始终有一组 wgmma 在飞。

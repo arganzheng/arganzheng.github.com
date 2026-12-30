@@ -340,7 +340,7 @@ __device__ __forceinline__ int swz(int r, int c) { return c ^ (r & 31); }
 - 按列读逻辑列 0：找每一行的「0」，它在第 r 行落在物理列 r，8 个线程 8 个不同的 bank，没有冲突。
 - 按行读：每一行还是 0 到 7 各出现一次，只是换了次序，同样没有冲突，也不浪费空间。
 - 能这样做，是因为固定行号时，异或把 0–31 一一对应到 0–31；固定列号时，不同的行号给出不同的结果。
-- swizzle 是 CUTLASS 里的标准做法。Tensor Core 用的加载指令 `ldmatrix` 要求 16 字节对齐，每行多一个字就对不齐了，不好用 padding，见[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html#5-为什么-ldmatrix-下-shared-memory-必须-swizzle)。
+- swizzle 是 CUTLASS 里的标准做法。Tensor Core 用的加载指令 `ldmatrix` 要求 16 字节对齐，每行多一个字就对不齐了，不好用 padding，见[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html#4-swizzle8-行要落在不同的-bank-上)。
 
 ## 四、warp shuffle：warp 内交换数据
 
@@ -1264,7 +1264,7 @@ Table: 同一行 8 个平方值在不同线程数下的 FP32 和
 
 这不是 RMSNorm 特有的。只要 host 侧按形状选拆法，就可能换掉加法的先后：
 
-- **行少时一行切给几个 block**：上一章 `Reduce.cuh` 的 `ctas_per_output` 就看行数。[GEMM 的 split-K](/gemm-from-naive-to-tiled.html#十split-kstream-k-与-gemv) 和 [decode attention 的 split-KV](/attention-kernels-flashattention-and-pagedattention.html#3-v2partition-就是-split-kv) 是同一个做法。
+- **行少时一行切给几个 block**：上一章 `Reduce.cuh` 的 `ctas_per_output` 就看行数。[GEMM 的 split-K](/gemm-from-naive-to-tiled.html#十一m-很小时) 和 [decode attention 的 split-KV](/attention-kernels-flashattention-and-pagedattention.html#3-v2partition-就是-split-kv) 是同一个做法。
 - **按地址选快路径**：`fused_add_rms_norm` 对齐时一次把 8 个平方加成一个数再累加，没对齐时逐个累加，先后不同。它看的是地址和 $$d$$，一般不随 batch 变。
 
 ### 3. 怎样写才不随 batch 变

@@ -847,7 +847,7 @@ Table: 三个独立 kernel 与融合 kernel 的读写次数、字节数与相对
 由此得到 elementwise 优化的边界：
 
 - 单个 elementwise kernel 的上限是带宽，可优化的空间就是从 60% 到 90% 这一段，最多约 1.5 倍；
-- 到了 90%，**剩下的办法是让它消失**：融合进邻居（Inductor、手写 fused kernel），或融合进 GEMM 的 epilogue（CUTLASS 的 epilogue fusion，见[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)）、attention 的输出阶段（见[《Attention Kernel——FlashAttention 与 PagedAttention》](/attention-kernels-flashattention-and-pagedattention.html)）；
+- 到了 90%，**剩下的办法是让它消失**：融合进邻居（Inductor、手写 fused kernel），或融合进 GEMM 的 epilogue（CUTLASS 的 epilogue fusion，见[《Tensor Core GEMM（下）——Hopper 与 CUTLASS》](/tensor-core-gemm-hopper-and-cutlass.html)）、attention 的输出阶段（见[《Attention Kernel——FlashAttention 与 PagedAttention》](/attention-kernels-flashattention-and-pagedattention.html)）；
 - 少做还包括：不物化 mask 而在 kernel 里按坐标判断、不物化 broadcast、用 in-place 减少一次分配、把 dtype 转换合并进相邻算子。
 
 > [!NOTE] in-place 省的不是带宽

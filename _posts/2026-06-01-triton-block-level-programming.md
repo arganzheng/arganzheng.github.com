@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-11-18
 ---
 
-前六篇一直在 CUDA 的世界里：每个线程算什么、warp 怎么合并访存、shared memory 怎么分块、`mma.sync` 怎么喂 fragment。到了[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)，一个能跑到 cuBLAS 七八成性能的 BF16 GEMM 已经是两三百行代码，而且每一行都有"为什么这样写"的理由——tile 尺寸、bank conflict 的 padding、`cp.async` 的 stage 数、寄存器分块的形状。
+前六篇一直在 CUDA 的世界里：每个线程算什么、warp 怎么合并访存、shared memory 怎么分块、`mma.sync` 怎么喂 fragment。到了[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html)，一个能跑到 cuBLAS 七八成性能的 BF16 GEMM 已经是两三百行代码，而且每一行都有"为什么这样写"的理由——tile 尺寸、bank conflict 的 padding、`cp.async` 的 stage 数、寄存器分块的形状。
 
 这一篇换一种写法。Triton 把"线程"从编程模型中拿掉：程序员以 **block** 为单位思考，写的是"这个 block 加载哪一块数据、做什么张量运算、存到哪里"，而线程到元素的映射、shared memory 的分配、向量化、软件流水、`mma` 指令的选择，全部交给编译器。代价是失去对这些东西的控制权。
 
@@ -206,7 +206,7 @@ Triton 的核心原语只有几个，全部围绕"块级张量"：
 
 - 对于要合并访存的 `tl.load`，编译器会选"每个线程拿连续几个元素、相邻线程拿相邻段"的 layout，使一个 warp 的 32 个线程覆盖连续的 32 × 16 字节 = 512 字节，并把每个线程的 8 个 BF16（16 字节）合成一条 128 bit 的向量化 load——这正是[《访存合并与 elementwise kernel》的「`float4`、`__nv_bfloat162` 与 `int4`」一节](/memory-coalescing-and-elementwise-kernels.html#2-float4__nv_bfloat162-与-int4)手写 `__nv_bfloat162`/`uint4` 向量化访存所做的事，Triton 自动做了；
 - 对于 `tl.sum(x, axis=0)` 这类归约，编译器先在线程内累加自己持有的元素，再用 warp shuffle 在 warp 内归约，最后（如果跨 warp）经 shared memory 归约——[《按行归约（上）——共享内存与 reduction》的「reduction 的六个版本」一章](/row-wise-reduction-shared-memory.html#五reduction-的六个版本)里的三段式 reduction，Triton 自动做了；
-- 对于 `tl.dot`，操作数会被转换成 `mma` 指令要求的 fragment 布局（[《Tensor Core、CUTLASS 与 CuTe》的「fragment 布局与 `ldmatrix`」一章](/tensor-cores-cutlass-and-cute.html#三fragment-布局与-ldmatrix)手写的 `ldmatrix` + fragment 排布），结果落在 `mma` 输出的布局上。
+- 对于 `tl.dot`，操作数会被转换成 `mma` 指令要求的 fragment 布局（[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》的「fragment：每个线程拿哪几个数」一章](/tensor-core-gemm-from-mma-to-bf16-gemm.html#三fragment每个线程拿哪几个数)手写的 `ldmatrix` + fragment 排布），结果落在 `mma` 输出的布局上。
 
 **layout 是 Triton 把 CUDA 的线程级细节"藏起来"的具体机制**。它能被藏起来，是因为绝大多数 kernel 里"哪个线程拿哪个元素"只有几种合理的选择，编译器按访存模式和运算类型就能选对；它藏不好的场景，就是第六章要讲的边界。
 
@@ -240,7 +240,7 @@ Triton 藏起了线程，但留下两个与硬件直接相关的旋钮，都在 
   - 处理 4096 以上长度的 softmax 行用 8 或 16；
   - `[128, 256]` 的 matmul tile 用 8。
 
-**`num_stages`**：软件流水的深度，即编译器把 `for` 循环体（典型是 GEMM 的 K 循环）转换成多级流水时，同时在飞的迭代数。Ampere 上默认 3。它精确对应[《GEMM——从 naive 到分块》的「v5：双缓冲与软件流水」一章](/gemm-from-naive-to-tiled.html#六v5双缓冲与软件流水)和[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html#四实践ampere-bf16-gemm)手写的**多 stage `cp.async` 流水**：`num_stages=3` 意味着 shared memory 里同时保有 3 个 K-tile 的缓冲区，一个在被 `mma` 消费，另两个正在从全局内存异步加载。下表是 K 循环前几个迭代里"3 个缓冲区、2 个在飞"的轮转，第四章读 PTX 时 `cp.async.wait_group` 后面那个数字就来自这里。
+**`num_stages`**：软件流水的深度，即编译器把 `for` 循环体（典型是 GEMM 的 K 循环）转换成多级流水时，同时在飞的迭代数。Ampere 上默认 3。它精确对应[《GEMM——从 naive 到分块》的「v5：边搬边算」一章](/gemm-from-naive-to-tiled.html#七v5边搬边算)和[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html#六实践bf16-gemm)手写的**多 stage `cp.async` 流水**：`num_stages=3` 意味着 shared memory 里同时保有 3 个 K-tile 的缓冲区，一个在被 `mma` 消费，另两个正在从全局内存异步加载。下表是 K 循环前几个迭代里"3 个缓冲区、2 个在飞"的轮转，第四章读 PTX 时 `cp.async.wait_group` 后面那个数字就来自这里。
 
 | K 迭代 | buf0 | buf1 | buf2 | 本迭代：先等、再算、再发 |
 |---|---|---|---|---|
@@ -322,7 +322,7 @@ def softmax_kernel(x_ptr, out_ptr, stride, N, BLOCK_N: tl.constexpr): ...
 
 ## 三、三个 kernel 的 Triton 版本
 
-现在用 Triton 重写[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)、[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)、[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)与[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)里的三个 kernel。每个都先给理论下界，再给代码，再与 CUDA 版对照代码量和通常能达到的性能。
+现在用 Triton 重写[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)、[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)、[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)与[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html)里的三个 kernel。每个都先给理论下界，再给代码，再与 CUDA 版对照代码量和通常能达到的性能。
 
 ### 1. BF16 elementwise add
 
@@ -440,7 +440,7 @@ $$
 t_{\min} = \frac{137.4 \times 10^{9}}{312 \times 10^{12}} \approx 0.44\ \text{ms}
 $$
 
-cuBLAS 在这个形状上通常能达到标称峰值的 70–80%，即 0.55–0.63 ms。[《Tensor Core、CUTLASS 与 CuTe》的「实践：Ampere BF16 GEMM」一章](/tensor-cores-cutlass-and-cute.html#四实践ampere-bf16-gemm)手写的多 stage `cp.async` + `mma.sync` 版本通常在 cuBLAS 的 70–85%。
+cuBLAS 在这个形状上通常能达到标称峰值的 70–80%，即 0.55–0.63 ms。[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》的「实践：BF16 GEMM」一章](/tensor-core-gemm-from-mma-to-bf16-gemm.html#六实践bf16-gemm)手写的多 stage `cp.async` + `mma.sync` 版本通常在 cuBLAS 的 70–85%。
 
 **Triton 版**：
 
@@ -550,7 +550,7 @@ Table: matmul autotune 五个 config 的资源账
 
 ![行主序与分组 swizzle 下一波 program 覆盖的 tile](/img/in-post/triton-block-level-programming-l2-swizzle.svg)
 
-更一般地，一波 $$W$$ 个 program、分组大小 $$G$$ 时需要的 panel 数约为 $$G + W/G$$，在 $$G \approx \sqrt{W}$$ 时最小。这个工作集能否放进 L2 直接决定 A、B 的每个 tile 是从 L2 还是从 HBM 读进 SM。A100 的 L2 是 40 MB：22 MiB 能放下，36 MiB 放不下（且 L2 还要放 C 的写回和其他数据）。[《GEMM——从 naive 到分块》的「分块把算术强度变成一个可设计的参数」一节](/gemm-from-naive-to-tiled.html#1-分块把算术强度变成一个可设计的参数)推导过分块 GEMM 的全局读取量是 $$M N K (1/B_N + 1/B_M)$$ 个元素——4096³、128 tile 时是 $$2 \times 4096^3 / 128 \times 2\ \text{B} = 2$$ GiB，是 96 MiB 最小流量的 21 倍。这 2 GiB 中有多少落在 L2、多少真去 HBM，就由 swizzle 决定。**L2 带宽约是 HBM 的数倍**，命中率的差异在 compute-bound 的 GEMM 上通常体现为 5–15% 的性能差别。
+更一般地，一波 $$W$$ 个 program、分组大小 $$G$$ 时需要的 panel 数约为 $$G + W/G$$，在 $$G \approx \sqrt{W}$$ 时最小。这个工作集能否放进 L2 直接决定 A、B 的每个 tile 是从 L2 还是从 HBM 读进 SM。A100 的 L2 是 40 MB：22 MiB 能放下，36 MiB 放不下（且 L2 还要放 C 的写回和其他数据）。[《GEMM——从 naive 到分块》的「分块之后，每个数用多少次」一节](/gemm-from-naive-to-tiled.html#1-分块之后每个数用多少次)推导过分块 GEMM 的全局读取量是 $$M N K (1/B_N + 1/B_M)$$ 个元素——4096³、128 tile 时是 $$2 \times 4096^3 / 128 \times 2\ \text{B} = 2$$ GiB，是 96 MiB 最小流量的 21 倍。这 2 GiB 中有多少落在 L2、多少真去 HBM，就由 swizzle 决定。**L2 带宽约是 HBM 的数倍**，命中率的差异在 compute-bound 的 GEMM 上通常体现为 5–15% 的性能差别。
 
 映射公式本身：`group_id = pid // (G × num_pid_n)` 是第几组；`first_pid_m = group_id × G` 是组的起始行；组内偏移 `pid % num_pid_in_group` 按列主序拆成 `pid_m = first_pid_m + 偏移 % group_size_m`、`pid_n = 偏移 // group_size_m`。`group_size_m = min(num_pid_m - first_pid_m, G)` 处理最后一组不满 $$G$$ 行的情况。这段代码在 vLLM 的 `fused_moe_kernel` 里几乎逐字出现（[「vLLM 的 `fused_moe_kernel`」一节](#2-vllm-的-fused_moe_kernelgrouped-gemm)）。
 
@@ -647,7 +647,7 @@ TTGIR 里的每个张量类型都带一个 layout 属性。以 `add_kernel`（`B
 #shared = #ttg.swizzled_shared<{vec = 8, perPhase = 2, maxPhase = 4, order = [1, 0]}>
 ```
 
-`vec = 8, perPhase = 2, maxPhase = 4` 就是编译器选的 XOR swizzle 参数，作用是让 `ldmatrix` 读 8 × 8 的子块时不发生 bank conflict——[《Tensor Core、CUTLASS 与 CuTe》的「为什么 ldmatrix 下 shared memory 必须 swizzle」一节](/tensor-cores-cutlass-and-cute.html#5-为什么-ldmatrix-下-shared-memory-必须-swizzle)手工解决的问题。再从 shared memory 读成 `#dot_op` 布局喂给 `mma`，结果落在：
+`vec = 8, perPhase = 2, maxPhase = 4` 就是编译器选的 XOR swizzle 参数，作用是让 `ldmatrix` 读 8 × 8 的子块时不发生 bank conflict——[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》的「swizzle：8 行要落在不同的 bank 上」一节](/tensor-core-gemm-from-mma-to-bf16-gemm.html#4-swizzle8-行要落在不同的-bank-上)手工解决的问题。再从 shared memory 读成 `#dot_op` 布局喂给 `mma`，结果落在：
 
 ```text title="#mma：nvidia_mma layout"
 #mma = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [2, 2], instrShape = [16, 8]}>
@@ -1149,7 +1149,7 @@ grep "cp.async.wait_group" triton_dump/*/matmul_kernel.ptx | sort | uniq -c
 
 **三个 kernel**：elementwise 12 行、softmax 25 行、matmul 60 行，分别对应 CUDA 的 50–80、100–150、200–300 行；memory-bound 的前两个性能与手写相当，matmul 通常达 cuBLAS 的 80–95%。
 
-**编译器做了什么**：TTGIR 层的 coalescing、pipeline、prefetch、layout 转换消除、swizzle、`mma` 选择——正是从[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)到[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)手工做的向量化、多 stage `cp.async`、`ldmatrix`、bank conflict 消除与 Tensor Core 编程。读 TTGIR 的 `#blocked`/`#shared`/`#mma` 与 PTX 的 `mma.sync`/`cp.async.wait_group`，能直接看到这些决定。
+**编译器做了什么**：TTGIR 层的 coalescing、pipeline、prefetch、layout 转换消除、swizzle、`mma` 选择——正是从[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)到[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html)手工做的向量化、多 stage `cp.async`、`ldmatrix`、bank conflict 消除与 Tensor Core 编程。读 TTGIR 的 `#blocked`/`#shared`/`#mma` 与 PTX 的 `mma.sync`/`cp.async.wait_group`，能直接看到这些决定。
 
 **那 10%**：流水与 warp specialization 的精细控制、epilogue 的布局转换、小 shape 的 tile 选择、指令级调度。值得手写的场景：生产热点 GEMM/attention、需要特殊指令、需要压榨 Hopper、跨 block 协作。
 

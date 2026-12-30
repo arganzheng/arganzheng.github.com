@@ -1107,7 +1107,7 @@ using KernelType = enable_sm90_or_later<cutlass::gemm::kernel::GemmUniversal<
 2. [收尾（epilogue）](#cl-epi)：矩阵乘的结果写出去之前还要做什么。vLLM 在这里接上乘 scale、加 bias，所以「矩阵乘 + 反量化」天然是一个 kernel；
 3. [拼成一个 kernel 类型](#cl-kernel)：主循环、收尾加调度器。之后 `cutlass_gemm_caller` 填好形状和指针，调 `gemm_op.run(…)` 启动。
 
-换一代 GPU，`Sm90` 要换成 `Sm100`、`Sm120`，可选的调度和 tile 也跟着变，所以同一目录下按架构分了多组文件。主循环内部怎样工作、Tensor Core 要什么样的数据排布，见[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html#六cutlass-与-cute)；同一个矩阵乘用六种技术栈各写一遍，见[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html)。
+换一代 GPU，`Sm90` 要换成 `Sm100`、`Sm120`，可选的调度和 tile 也跟着变，所以同一目录下按架构分了多组文件。主循环内部怎样工作、Tensor Core 要什么样的数据排布，见[《Tensor Core GEMM（下）——Hopper 与 CUTLASS》](/tensor-core-gemm-hopper-and-cutlass.html#八cutlass把每个决定变成参数)；同一个矩阵乘用六种技术栈各写一遍，见[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html)。
 
 把几种 RMSNorm 的写法对到第 2 节的六个决定上：
 
