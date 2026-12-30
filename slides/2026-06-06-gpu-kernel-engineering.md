@@ -174,7 +174,7 @@ nvcc 12.9 -O3 -arch=sm_80：10 个寄存器，256 线程 block，每 SM 8 个 bl
 
 ## 02 · 第一个 kernel：五行 vector add 跑出多少带宽
 
-**五行 kernel 估计跑出标称带宽的 80–90%；可达带宽本身只有标称的 85–92%**
+**五行 kernel 估计跑出标称带宽的 80–90%；可达带宽本身只有标称的 87–92%**
 
 ```cuda
 __global__ void add(const float* a, const float* b, float* c, int n) {
@@ -193,7 +193,7 @@ __global__ void add(const float* a, const float* b, float* c, int n) {
 
 <aside class="notes" markdown="1">
 原文 /cuda-programming-model-and-first-kernel.html。
-结论原文：五行 kernel 的等效带宽估计是标称的 **80–90%**；其中 DRAM 自身的物理开销让可达带宽只有标称的 85–92%，任何 kernel 都拿不到这部分。
+结论原文：五行 kernel 的等效带宽估计是标称的 **80–90%**；其中 DRAM 自身的物理开销让可达带宽只有标称的 87–92%，任何 kernel 都拿不到这部分。
 </aside>
 
 <!-- v -->
@@ -235,7 +235,7 @@ flowchart LR
 ![-arch=sm_80 编出的可执行文件里的 fatbin](/img/in-post/cuda-programming-model-and-first-kernel-fatbin-layout.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /cuda-programming-model-and-first-kernel.html 「host 与 device 分离编译」一节。device 代码 → PTX（虚拟指令集）→ ptxas → SASS，SASS 装进 cubin；-arch=sm_80 的 fatbin 是一份 sm_80 cubin 加一份 compute_80 PTX，嵌在可执行文件的 .nv_fatbin 段里。vector_add_f32 的 SASS 22 条指令、12 个寄存器（NVCC 12.6.2）。sm_90a / compute_90a 是架构专属目标：能用 wgmma、setmaxnreg 等只属于 Hopper 的指令，代价是只能在 sm_90 上跑，PTX 也不能 JIT 到下一代；vLLM v0.20.0 的 Hopper CUTLASS 3.x scaled GEMM 只对 9.0a 编译。
+原文 /cuda-programming-model-and-first-kernel.html 「两条编译路径」一节。device 代码 → PTX（虚拟指令集）→ ptxas → SASS，SASS 装进 cubin；-arch=sm_80 的 fatbin 是一份 sm_80 cubin 加一份 compute_80 PTX，嵌在可执行文件的 .nv_fatbin 段里。vector_add_f32 的 SASS 22 条指令、12 个寄存器（NVCC 12.6.2）。sm_90a / compute_90a 是架构专属目标：能用 wgmma、setmaxnreg 等只属于 Hopper 的指令，代价是只能在 sm_90 上跑，PTX 也不能 JIT 到下一代；vLLM v0.35.0 的 Hopper CUTLASS 3.x scaled GEMM 只对 9.0a 编译。
 </aside>
 
 <!-- v -->
@@ -250,11 +250,30 @@ flowchart LR
 
 <!-- v -->
 
+### 写错了怎样找
+
+| 现象 | 用什么 |
+|---|---|
+| 报错，不知道是哪个 kernel | `CUDA_LAUNCH_BLOCKING=1` |
+| `illegal address`，不知道哪一行 | `compute-sanitizer`（编译加 `-lineinfo`） |
+| 结果时对时错 | `--tool racecheck` |
+| 要看中间值 | `cuda-gdb`（编译加 `-g -G`），单步以 warp 为单位 |
+| 卡住 | `cuda-gdb -p <pid>`，`info cuda kernels` |
+| 重现不了 | GPU core dump |
+
+Table: 从现象到工具
+
+<aside class="notes" markdown="1">
+原文 /cuda-programming-model-and-first-kernel.html 「出错了怎么查」一章。越界几十个字节通常不报错，因为硬件按页检查；memcheck 记住每次 cudaMalloc 的地址和大小，所以能报。PyTorch 里要设 PYTORCH_NO_CUDA_MEMORY_CACHING=1，否则越界到旁边的 Tensor 查不出来。漏了 __syncthreads() 时结果可能碰巧正确，racecheck 只看读写之间有没有同步。
+</aside>
+
+<!-- v -->
+
 ### 没跑满带宽的四个来源
 
 | 来源 | 量级 | 能不能消除 |
 |---|---|---|
-| DRAM refresh、行切换、读写 turnaround、协议开销 | 可达带宽只有标称的 85–92% | 不能 |
+| DRAM refresh、行切换、读写 turnaround、协议开销 | 可达带宽只有标称的 87–92% | 不能 |
 | launch 延迟与尾部：最后一波 block 填不满 108 个 SM | 固定几微秒 | grid-stride 摊薄 |
 | grid 太小时 SM 没填满 | $$n = 10^5$$ 时只有 400 个 block | 调 grid |
 | 每线程只搬一个元素，在飞请求不够 | 需要约 1.2 MB 在飞 | 每线程搬 16 B |

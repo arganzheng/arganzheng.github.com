@@ -71,7 +71,7 @@ flowchart TB
 | 二 | 交付物的组成 | 三类产物与钉版本的位置<br/>一个扩展从源码到被导入<br/>wheel 的标签、结构与 12 个 `.so`<br/>pip 依赖与镜像里的预编译包<br/>四类 JIT 缓存 |
 | 三 | 三种接入方式 | 8 个 `external_projects`<br/>FlashInfer 的三类包<br/>同一环境只能有一个版本<br/>插件与 kernel hub<br/>三种方式的对照与两个决策例子 |
 | 四 | JIT 与 AOT | `build_and_load` 的查找顺序<br/>缓存目录与缓存键<br/>预编译包：同一模块的两份 `.so`<br/>三笔代价 |
-| 五 | ABI、架构列表与包体积 | 三层 ABI 与符号表<br/>nvcc、fatbin 与架构列表的三次取交集<br/>包体积的账与一次瘦身<br/>常见的构建与加载错误 |
+| 五 | ABI、架构列表与包体积 | 三层 ABI 与符号表<br/>nvcc、fatbin 与架构列表的两次取交集<br/>包体积的账与一次瘦身<br/>常见的构建与加载错误 |
 | 六 | 升级一个外部库 | 要改的地方<br/>CI 与回归测试<br/>上线后的第一次启动<br/>0.7.6 的超时与 0.7.6.post1<br/>换成源码构建的依赖 |
 | 七 | 本文小结 |  |
 | 八 | 自测 | 8 道题 |
@@ -1044,7 +1044,7 @@ v0.28.0 的 5 份绑定放在同一个目录里，Python 靠文件名后缀挑�
 
 **剩下的例外只在 CUDA 这一层**：DeepGEMM 的 kernel 仍然在运行时编译。`deepgemm.cmake` 留了一条 TODO：把 kernel 也改成 AOT，「drop the vendored CUTLASS/CCCL headers and the CUDA-toolkit-at-runtime requirement」。
 
-### 2. 架构列表：三次取交集
+### 2. 架构列表：两次取交集
 
 GPU 的机器码按「架构」区分。NVIDIA 给每一代 GPU 一个计算能力编号（compute capability），写成「主版本.次版本」，编译器里写成去掉点的 `sm_XY`：
 
@@ -1184,7 +1184,7 @@ Table: 包体积的账（vLLM v0.35.0、FlashInfer v0.7.6.post1）
 2. **FlashInfer 选了另一种分法**：PyPI 上的主包只放源码（92.4 MiB），按模板参数展开的二进制放进按 CUDA 版本、GPU 架构分开的预编译包，体积超过 PyPI 配额也没关系，因为它不在 PyPI 上；
 3. 这两种分法的代价落在不同的人身上：vLLM 的做法让 `pip install vllm` 的用户拿到即用的 FlashAttention；FlashInfer 的做法让 `pip install` 的用户要么有 `nvcc` 现编、要么再执行一次 `vllm download-kernels`。
 
-架构列表和模板参数怎样影响体积，看 vLLM 自己五周多里的变化最直观：
+架构列表和模板参数怎样影响体积，看 vLLM 自己三个多月里（0.28.0 到 0.35.0）的变化最直观：
 
 ![vLLM 0.28.0 到 0.35.0 各版 x86_64 wheel 的大小，以及 0.33.0 之后变小的原因](/img/in-post/dependencies-build-and-delivery-wheel-size.svg)
 

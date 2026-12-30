@@ -33,7 +33,7 @@ catalog: true
 | 签名 | CLA | DCO，每个 commit 带 Signed-off-by |
 | CI | GitHub Actions，一百多个 workflow，ciflow/ 标签 | Buildkite，.buildkite/test_areas/ 按领域触发，/ci run |
 | 合入 | @pytorchbot merge，merge_rules.yaml 定权限 | maintainer 打 ready 标签，mergify 辅助 rebase |
-| 堆叠 PR | ghstack | 无专门工具 |
+| 堆叠 PR | ghstack（要写权限） | 无专门工具 |
 
 Table: 同一环节 PyTorch 与 vLLM 的做法
 
@@ -258,7 +258,7 @@ Table: 一次贡献会查到和交出的东西，按寿命从短到长排
 - 最小 diff：
   - 一个 PR 只做一件事，不顺手重构、不顺手格式化无关文件
   - PyTorch 的 CI 用 `pr-sanity-check.sh` 对超过 2000 行的 PR 直接报错（需 `skip-pr-sanity-checks` 标签才能绕过），wiki 也把"PR 太长"和"改了无关代码"列为最常见的错误
-  - 大改动怎么拆成可独立合入的小块，PyTorch 的 `ghstack` 工作流如何支持一叠相互依赖的 PR
+  - 大改动怎么拆成可独立合入的小块，PyTorch 的 `ghstack` 工作流如何支持一叠相互依赖的 PR，没有写权限时怎么顺序开 PR
 - 测试：
   - 改动必须带测试，或者说明为什么不能测
   - PyTorch 用 `torch/testing/_internal/common_utils.py` 的 `TestCase` 与 `run_tests`，数值测试用 `instantiate_device_type_tests` 做成设备无关
@@ -270,7 +270,7 @@ Table: 一次贡献会查到和交出的东西，按寿命从短到长排
 - 本地 lint：
   - PyTorch 的 `.lintrunner.toml` 定义了数十个 linter（FLAKE8、CLANGFORMAT、CLANGTIDY、RUFF、CODESPELL 等），用 `spin lint` / `spin fixlint` 运行
   - vLLM 用 `pre-commit`（ruff、clang-format、typos、markdownlint、mypy 多版本、signoff 检查等），`pre-commit install` 后每次 commit 自动跑
-  - lint 不过 CI 根本不会往下走
+  - lint 是合入的必过项，红了就合不进
 - PR 描述规范：
   - vLLM 的 PR 模板要求 Purpose、Test Plan、Test Result 三段，标题必须带 `[Bugfix]`、`[Kernel]`、`[Core]`、`[Model]`、`[Doc]` 等前缀
   - PyTorch 的 `.github/PULL_REQUEST_TEMPLATE/` 下有三个模板（修 issue、文档/typo、预先批准），修 issue 的 PR 必须写 `Fixes #`，"没有关联 issue 的 PR 可能被自动关闭"，描述"过于冗长会被视为 spam"
@@ -443,7 +443,7 @@ Table: 从你当时的问题查到篇目
 这套能力不属于任何一层，却决定了每一层的技术能力最终能否转化为对项目的实际贡献。
 
 [^q0]: 切入点来自**项目的运作方式**而不是代码本身：先建目录地图（入口点、核心抽象所在的几个目录，PyTorch 的 `c10 / aten / torch/csrc`，vLLM 的 `engine / core / model_executor / csrc`），用符号追踪与测试当文档、`git log` / blame 当注释读懂一条路径；工作从 issue 标签（`good first issue`、`help wanted`）、RFC、roadmap、CI 失败、性能回归、文档与类型缺口里来——先修一个小而确定的东西。能被合入的改动：最小 diff、带测试与（性能改动的）benchmark、PR 描述说清动机与验证、过完整 CI 矩阵、尊重 CODEOWNERS 与 review 往返的节奏（没人看就在正确的渠道 ping 维护者而不是重开）。系列按「读懂代码 → 找到工作 → 让改动被接受」三段分篇，以 PyTorch 与 vLLM 为例。
-[^q1]: 能。[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html)用引言的 `torch.logaddexp` 案例走一遍两小时流程，四十分钟就追到 `aten/src/ATen/native/cuda/LogAddExpKernel.cu`，并从 `git log` 得出「已在 v2.10.0 修复」的结论。详见[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html#八核心问题两小时定位流程)。
+[^q1]: 能。[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html)用引言的 `torch.logaddexp` 案例走一遍两小时流程，追到 `aten/src/ATen/native/cuda/LogAddExpKernel.cu`，并从 `git log` 得出「已在 v2.10.0 修复」的结论。详见[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html#八核心问题两小时定位流程)。
 [^q2]: 靠有目标的检索：提取报错里的符号 → 画顶层地图判断在哪一层 → `rg` → 找登记表（PyTorch 的 `native_functions.yaml`，vLLM 的 `pyproject.toml` 与 `csrc/libtorch_stable/torch_bindings.cpp`）→ 沿链追到实现 → 识别生成代码 → 读测试（测试是规格）→ 读历史（`git log -S`、`gh pr view`）。构建只为打通工具链，可选、放最后。详见[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html#八核心问题两小时定位流程)。
 [^q3]: maintainer 已经决定要做、写清了要什么、自己没时间做的事：PyTorch 里是 `actionable` 加 maintainer 一句 "I'd review a PR that ..."，vLLM 里是 `help wanted` 加分步骤说明的 issue 与 Job Board；另有两类稳定需求——CI 失败（PyTorch 的 `DISABLED` issue、vLLM 的 CI Failures Dashboard）和带数字的性能回归报告。详见[《找到切入点》](/finding-your-entry-point-in-open-source.html#二标签maintainer-表达想要什么的主渠道)。
 [^q4]: 动手前核对几个信号：标签状态（PyTorch 只有 `actionable` 才该写 PR）、maintainer 最后一条评论、同一 issue 下的 open PR 数（三条 `gh` 查重命令）、规模是否越过 RFC 门槛（vLLM >500 行架构改动）、手上硬件能否复现、项目政策（单个 typo 不收）。`needs research`、≥3 个 PR、>500 行无 RFC、单个 typo 任何一个都足以让 PR 一周内被关。详见[《找到切入点》](/finding-your-entry-point-in-open-source.html#八先讨论再动手以及查重)。

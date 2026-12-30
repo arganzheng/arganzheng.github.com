@@ -192,7 +192,7 @@ flowchart TB
 >
 > - `TORCH_SHOW_CPP_STACKTRACES=1`：C++ 异常附带 C++ 调用栈。
 > - `CUDA_LAUNCH_BLOCKING=1`：CUDA 错误在启动 Kernel 的那一行报出，而不是在之后某个同步点。
-> - `compute-sanitizer python test.py`：检查 Kernel 里的越界访问和竞态。
+> - `compute-sanitizer python test.py`：检查 Kernel 里的越界访问和竞态，要同时设 `PYTORCH_NO_CUDA_MEMORY_CACHING=1`，否则越界到旁边的 Tensor 查不出来。
 
 > [!NOTE] Java 经验参照：增量编译
 > Maven / Gradle 的增量编译以类为单位：改一个方法体，通常只重编这个类，签名变了才波及依赖它的类。C++ 没有这层区分，头文件改任何一行，所有包含它的源文件都要重编。torchgen 的位置相当于 `generate-sources` 阶段的 protoc：输入是独立的声明文件，输出是参与编译的源码。

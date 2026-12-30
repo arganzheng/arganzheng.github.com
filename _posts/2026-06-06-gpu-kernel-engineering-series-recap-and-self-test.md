@@ -114,7 +114,8 @@ Table: 本文的章节安排
 - `cudaFree` 隐含同步，所以 PyTorch 用 Caching Allocator；
 - 异步错误在下一个同步点才报且粘性；
 - SASS 同大版本内向前兼容、PTX 靠 JIT；
-- Volta 之后 warp 内通信必须用 `_sync` 原语。
+- Volta 之后 warp 内通信必须用 `_sync` 原语；
+- 越界和漏了同步大多不会当场报错，用 `compute-sanitizer` 找线程和行号，用 `cuda-gdb` 看中间值。
 
 **必记**：
 
@@ -161,11 +162,11 @@ ATen 的 `gpu_kernel` → `launch_vectorized_kernel` 已做了这些（128 线�
 - BF16 `y = x + b` 6 B/元素，$$n = 2^{28}$$ 时 1.61 GB → 0.81 ms。
 - 效率（32 线程 × 4 B）：连续对齐 4 sector 100%；偏移 4 B 5 sector 80%；跨步 2 50%；跨步 ≥ 32 B 12.5%；AoS 12 B 结构体读一个字段，32 个地址分布在 384 B、12 个 sector 里，有效 128 B，33%。
 - Little's law：2.0 TB/s × 600 ns ≈ 1.2 MB，每 SM ≈ 11 KB；128-bit 加载 ≥ 22 warp/SM，32-bit 需 88 warp（超上限 64）。
-- 三版：naive 60–80%、vec8 85–92%、vec8 + grid-stride 85–92%。
+- 三版：naive 60–80%、vec8 87–92%、vec8 + grid-stride 87–92%。
 - 融合：`silu(x + b) * y` 分开 5 读 3 写 16 B，融合 3 读 1 写 8 B。
 - broadcast 即 stride 0；`AT_DISPATCH` 把运行期 dtype 展开成编译期模板实例。
 
-**常见误解**："memory-bound 不需要高占用率"——带宽 × 延迟约 1.2 MB 必须在飞，占用率或 ILP 不够带宽就压不满。另一个："`float4` 只是少写几行"——它是从 60–80% 到 85–92% 的主要来源。
+**常见误解**："memory-bound 不需要高占用率"——带宽 × 延迟约 1.2 MB 必须在飞，占用率或 ILP 不够带宽就压不满。另一个："`float4` 只是少写几行"——它是从 60–80% 到 87–92% 的主要来源。
 
 ### 5. 按行归约（上）——共享内存与 reduction
 
@@ -403,7 +404,7 @@ Table: 六个 SGEMM 版本对 HBM 的算术强度与占 FP32 峰值的比例
 
 ### 3. 字节数是 memory-bound 的唯一变量
 
-落在 ridge 左边后，时间 = 字节 / 带宽，优化归结为两件事：把带宽用满，然后减少字节。[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)与[《访存合并》](/memory-coalescing-and-elementwise-kernels.html)讲前者——合并到最少的 sector、16 字节向量化、Little's law 的 1.2 MB 在飞——到 85–92% 就是墙。《访存合并》第一次给出后者：三个 elementwise 分开 16 B、融合 8 B，"90% 之后唯一的优化是让 kernel 消失"。
+落在 ridge 左边后，时间 = 字节 / 带宽，优化归结为两件事：把带宽用满，然后减少字节。[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)与[《访存合并》](/memory-coalescing-and-elementwise-kernels.html)讲前者——合并到最少的 sector、16 字节向量化、Little's law 的 1.2 MB 在飞——到 87–92% 就是墙。《访存合并》第一次给出后者：三个 elementwise 分开 16 B、融合 8 B，"90% 之后唯一的优化是让 kernel 消失"。
 
 之后每篇的 memory-bound 部分都是这句话的变奏。[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)里 fused residual + RMSNorm 读 3 写 2 → 读 2 写 2，[《按行归约（下）——softmax 与 LayerNorm》](/row-wise-reduction-softmax-and-layernorm.html)里 online softmax 把读 3 遍降到读 2 遍。[《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html)里 FlashAttention 不物化 $$S$$、$$P$$，132 MiB → 66 MiB → 借 L2 约 4 MiB；decode 每步读 128 KiB × $$s$$ 的 KV，分页不改字节，减字节只能靠 KV 量化与 GQA。[《融合与 MoE》](/fused-and-moe-kernels.html)把它做成一张融合表——10 → 8、7 → 3、6 已是下界，[《量化 GEMM》](/quantized-gemm-w4a16-fp8-and-nvfp4.html)则把权重字节除以 4 或 2。[《剖析——从理论下界到 ncu》](/kernel-profiling-from-lower-bound-to-ncu.html)一句话收尾：SOL Memory 高时只能减字节。
 
@@ -457,7 +458,8 @@ Table: 贯穿十六篇的概念及其关系
 |---|---|---|---|
 | GPU 利用率 90% 说明 kernel 跑得好 | 利用率只说明有 kernel 在跑；访存糟糕的 kernel 可以占满 SM 只用 10% 带宽 | 用字节、FLOPs 与 Roofline 判断，比理论下界差多少 | [《硬件结构与 Roofline》](/gpu-architecture-and-roofline.html) |
 | launch 后用 CPU 时钟计时 | launch 立即返回，量到的是提交时间 | `cudaEventRecord` 前后各一个 event | [《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html) |
-| 跑到 90% 带宽还能在 kernel 内部再挤 | DRAM 可达带宽只有标称的 85–92% | 要么融合减字节，要么少做 | [《访存合并》](/memory-coalescing-and-elementwise-kernels.html) |
+| 没有报错、结果也对，kernel 就没有越界和竞争 | 硬件按页检查地址，越界几十字节不报；漏了 `__syncthreads()` 时，其他 warp 碰巧先写完，结果就是对的 | 写完先跑 `compute-sanitizer` 的 `memcheck` 和 `racecheck` | [《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html) |
+| 跑到 90% 带宽还能在 kernel 内部再挤 | DRAM 可达带宽只有标称的 87–92% | 要么融合减字节，要么少做 | [《访存合并》](/memory-coalescing-and-elementwise-kernels.html) |
 | memory-bound 不需要高占用率 | 带宽 × 延迟约 1.2 MB 必须在飞 | 每 SM ≥ 22 warp（128-bit 加载）或足够 ILP | [《访存合并》](/memory-coalescing-and-elementwise-kernels.html) |
 | 用 `atomicAdd` 做行归约最简单 | 同地址串行化；float 加法不满足结合律、不可复现 | 树形归约 + warp shuffle；跨 block 只用原子计数 | [《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html) |
 | 没有原子操作、每次结果相同，就是批不变 | host 按行数选 block 大小或切分份数，同一行换一个 batch 就换了规约顺序 | 一行由一个 block 算完，拆法只看 $$d$$，用 `atol = rtol = 0` 比不同 batch 的输出 | [《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html) |
@@ -501,7 +503,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   1.5 GiB ≈ 1.61 GB / 3.35 TB/s ≈ 0.48 ms；0.48 / 0.55 ≈ 87%，落在 DRAM 可达带宽 85–92% 的区间内，正常，kernel 内部已无余地。
+   1.5 GiB ≈ 1.61 GB / 3.35 TB/s ≈ 0.48 ms；0.48 / 0.55 ≈ 87%，落在 DRAM 可达带宽 87–92% 的区间内，正常，kernel 内部已无余地。
 
    </details>
 
@@ -659,7 +661,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 先确认下界与测法：event 计时、warmup、L2 flush；(2) ncu 看 Sectors/Req——8 或 32 说明未合并，AoS、非 1 的最内维 stride、未对齐都多付 sector；(3) 每线程 16 字节向量化，指令数减到 1/8，是 60–80% 到 85–92% 的主要来源；(4) 在飞是否够：Little's law 1.2 MB、每 SM ≥ 22 warp，看 Occupancy 的限制因素，grid-stride 提供 ILP；(5) 归约类看 barrier / MIO stall——sync 太多或 bank conflict，用两级 shuffle 与 padding；(6) 到 90% 就是墙，再快只能融合减字节。
+   **答案要点**：(1) 先确认下界与测法：event 计时、warmup、L2 flush；(2) ncu 看 Sectors/Req——8 或 32 说明未合并，AoS、非 1 的最内维 stride、未对齐都多付 sector；(3) 每线程 16 字节向量化，指令数减到 1/8，是 60–80% 到 87–92% 的主要来源；(4) 在飞是否够：Little's law 1.2 MB、每 SM ≥ 22 warp，看 Occupancy 的限制因素，grid-stride 提供 ILP；(5) 归约类看 barrier / MIO stall——sync 太多或 bank conflict，用两级 shuffle 与 padding；(6) 到 90% 就是墙，再快只能融合减字节。
    **追问方向**：为什么不 flush L2 数字虚高；`float4` 的对齐要求与尾部；ATen 怎么在运行时选向量化宽度。
    **好答案与一般答案的区别**：一般答案说"加大 block、用 shared memory"；好答案按合并 → 向量化 → 在飞 → 同步的顺序给出每步对应的 ncu 指标与预期区间，并知道 90% 之后停手。
 
@@ -732,5 +734,5 @@ Table: 掌握程度的判据
 回到总纲：[《GPU Kernel 工程：从 CUDA 执行模型到 FlashAttention》](/gpu-kernel-engineering.html)。
 
 [^q0]: 总纲"最终目标"列出的那些：它读写多少字节、做多少 FLOP（Roofline 上的位置）；理论上最快多少、实际多少（带宽 / 算力利用率）；差距来自哪里（ncu 的五组数）；访存模式对不对（合并、向量化、bank conflict）；线程协作方式对不对（共享内存、shuffle、同步）；用上 Tensor Core 了吗、用对了吗（`mma`、fragment、流水）；换低精度能省多少（字节减了、FLOPs 没减，看 $$M$$ 落在 ridge 哪一侧）；用 Triton 写会怎样（编译器能自动化到哪一层）；换一种 DSL 写会怎样（七个决定各交给了程序员、库还是编译器）；它在别的架构上会怎样（多架构与 fallback）；怎么证明它是对的、没变慢（参考实现、容差、compute-sanitizer、benchmark）。跨到昇腾时还要区分逻辑块与线程、buffer 队列与 warp，并明确硬件验证边界。详见[第二章](#二逐篇回顾)。
-[^q1]: A100 2.0 TB/s、BF16 312 TFLOPS、FP32 19.5、108 个 SM；ridge A100 BF16 156、FP32 约 10、H100 295；$$T = \max(F / P_{peak}, B / BW)$$；elementwise $$I = 1/6$$、RMSNorm ≈ 1、decode attention ≈ 4、GEMM 4096³ ≈ 1365；DRAM 可达 85–92%；32 B sector、16 B/线程、Little's law 1.2 MB 在飞；bank = (addr / 4) mod 32；online softmax 合并 $$m = \max(m_a, m_b)$$、$$l = l_a e^{m_a - m} + l_b e^{m_b - m}$$；GEMM 4096³ 137.4 GFLOP、7.0 ms（FP32）/ 0.44 ms（BF16）、分块 $$MNK(1/BM + 1/BN)$$、128×128 → $$I = 32$$；`mma.sync.m16n8k16` = 4096 FLOP 占 8 周期；Triton matmul 到 cuBLAS 80–95%；attention 132 MiB → 66 MiB、decode 每 token 128 KiB、$$B \times s \approx$$ 131k 临界；W4A16 在 $$M$$ 约 44 之前接近 4 倍、到约 170 归零；SOL > 80% 到顶、两者 < 40% latency-bound；BF16 一格 0.78%、默认 rtol 1.6e-2。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
+[^q1]: A100 2.0 TB/s、BF16 312 TFLOPS、FP32 19.5、108 个 SM；ridge A100 BF16 156、FP32 约 10、H100 295；$$T = \max(F / P_{peak}, B / BW)$$；elementwise $$I = 1/6$$、RMSNorm ≈ 1、decode attention ≈ 4、GEMM 4096³ ≈ 1365；DRAM 可达 87–92%；32 B sector、16 B/线程、Little's law 1.2 MB 在飞；bank = (addr / 4) mod 32；online softmax 合并 $$m = \max(m_a, m_b)$$、$$l = l_a e^{m_a - m} + l_b e^{m_b - m}$$；GEMM 4096³ 137.4 GFLOP、7.0 ms（FP32）/ 0.44 ms（BF16）、分块 $$MNK(1/BM + 1/BN)$$、128×128 → $$I = 32$$；`mma.sync.m16n8k16` = 4096 FLOP 占 8 周期；Triton matmul 到 cuBLAS 80–95%；attention 132 MiB → 66 MiB、decode 每 token 128 KiB、$$B \times s \approx$$ 131k 临界；W4A16 在 $$M$$ 约 44 之前接近 4 倍、到约 170 归零；SOL > 80% 到顶、两者 < 40% latency-bound；BF16 一格 0.78%、默认 rtol 1.6e-2。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
 [^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 8 道面试题（每题说出一半以上要点）；D 组的表给出"读过 / 掌握 / 能教人"三级的表现。详见[第五章](#五通关自测)。

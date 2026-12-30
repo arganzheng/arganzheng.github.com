@@ -328,7 +328,7 @@ flowchart TB
     BUILD --> RUN
 ```
 
-关键在「静态初始化」这一步。C++ 允许在函数外面定义对象，这种对象在库被加载时就构造。`TORCH_LIBRARY` 宏展开后正是一个这样的对象，它的构造函数里执行你写的花括号代码块。所以 `import` 一个扩展之后，没有调用任何函数，算子就出现在 `torch.ops` 里了。宏逐层展开的样子见[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)的「`TORCH_LIBRARY(myops, m)` 展开成什么」一章。
+关键在「静态初始化」这一步。C++ 允许在函数外面定义对象，这种对象在库被加载时就构造。`TORCH_LIBRARY` 宏展开后正是一个这样的对象，它的构造函数里执行你写的花括号代码块。所以 `import` 一个扩展之后，没有调用任何函数，算子就出现在 `torch.ops` 里了。宏逐层展开的样子见[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)的「`TORCH_LIBRARY` 展开成什么」一章。
 
 > [!NOTE] Java 经验参照：JNI 的构建与加载流程
 > 构建和加载的步骤与 JNI 可以逐项对上：
@@ -460,7 +460,7 @@ pybind11 只生成一个 Python 函数对象，调用时转换参数，直接进
 
 Table: pybind11 与 TORCH_LIBRARY 暴露方式的差别
 
-两者可以放在同一个扩展里。pybind11 的更多用法和取舍见[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)。
+两者可以放在同一个扩展里。pybind11 的更多用法和取舍见[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)。
 
 > [!NOTE] Java 经验参照：JNI 式直调与 SPI 式注册
 > `PYBIND11_MODULE` 这条路接近 JNI：把一个 C++ 函数暴露出去，调用方直接进入它，是一次函数调用。`TORCH_LIBRARY` 这条路更接近给框架的 SPI 提供实现：你交出的是某个契约（Schema）在某个 Key 下的实现，何时调用由框架决定。与 `ServiceLoader` 不同的是，这里没有配置文件和接口类型，注册由加载 `.so` 时的静态初始化完成；选哪个实现也不是启动时定一次，而是每次调用按输入 Tensor 的 DispatchKeySet 查表。
@@ -1430,13 +1430,13 @@ python -m pytest test_ops.py
 
 Table: 扩展与运行环境之间必须一致的五个因素
 
-[《项目工程化与生产交付》的「torch 与 CUDA」](/python-engineering-and-production-delivery.html#五torch-与-cuda)一章讨论的 `torch==2.x+cu12x` 本地版本标识，根源也在这里：PyTorch 的二进制包绑定了平台和 CUDA 版本，扩展跟着绑定。符号名怎样生成、ABI 事故怎样排查，见[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲 ABI 的两章。
+[《项目工程化与生产交付》的「torch 与 CUDA」](/python-engineering-and-production-delivery.html#五torch-与-cuda)一章讨论的 `torch==2.x+cu12x` 本地版本标识，根源也在这里：PyTorch 的二进制包绑定了平台和 CUDA 版本，扩展跟着绑定。符号名怎样生成、ABI 事故怎样排查，见[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)。
 
 > [!NOTE] Java 经验参照：JNI 库与 JDK 版本
 > JNI 库同样有平台和编译器的绑定（操作系统、CPU 架构、libc），这一点两边一样。但 JNI 库面对 JVM 的那一面是 `jni.h` 定义的 C 接口，按规范向后兼容，同一个 `.so` 通常可以跨多个 JDK 大版本使用。PyTorch 扩展链接的是 ATen / c10 的 C++ 接口，类的内存布局和符号名随版本变化，没有同等的稳定承诺，所以默认要针对每个 PyTorch 版本重新编译。
 
 > [!NOTE] 例外：LibTorch Stable ABI
-> 扩展只用 `torch/csrc/stable/` 下的头文件，用 `STABLE_TORCH_LIBRARY` 代替 `TORCH_LIBRARY`、用 `torch::stable::Tensor` 代替 `at::Tensor`，底下走一层保持兼容的 C 接口，编译一次就能在多个 PyTorch 版本上加载。代价是能调用的 API 少：`TensorIterator`、`AT_DISPATCH_*` 不在其中，本文的 CPU 实现要改写才能用。原理见[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)里「libtorch stable ABI」一节。
+> 扩展只用 `torch/csrc/stable/` 下的头文件，用 `STABLE_TORCH_LIBRARY` 代替 `TORCH_LIBRARY`、用 `torch::stable::Tensor` 代替 `at::Tensor`，底下走一层保持兼容的 C 接口，编译一次就能在多个 PyTorch 版本上加载。代价是能调用的 API 少：`TensorIterator`、`AT_DISPATCH_*` 不在其中，本文的 CPU 实现要改写才能用。原理见[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html#八extern-c-与-libtorch-stable-abi)里讲 libtorch stable ABI 的一章。
 
 ### 4. 运行时检查
 
@@ -1476,7 +1476,7 @@ target_link_libraries(myops PRIVATE ${TORCH_LIBRARIES} Python::Python)
 target_compile_features(myops PRIVATE cxx_std_20)
 ```
 
-`find_package(Torch)` 会导入 PyTorch 的头文件路径、库和 C++20 这项要求，`CMAKE_PREFIX_PATH` 用 `python -c "import torch; print(torch.utils.cmake_prefix_path)"` 获取。CMake 本身的用法见[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)。
+`find_package(Torch)` 会导入 PyTorch 的头文件路径、库和 C++20 这项要求，`CMAKE_PREFIX_PATH` 用 `python -c "import torch; print(torch.utils.cmake_prefix_path)"` 获取。CMake 本身的用法见[《工具链（上）》](/cpp-toolchain-part-1-build.html)。
 
 | 构建方式 | 什么时候编译 | 适合 | 缺点 |
 |---|---|---|---|

@@ -1,0 +1,34 @@
+# 去掉的内容去了哪里 for /versions/cpp-build-debug-and-test-toolchain/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "CMake 的目标模型、`PUBLIC` / `PRIVATE` / `INTERFACE`"
+    status: 挪走
+    to: "[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)第三章"
+    why: "CMake 目标只在 03 讲一次。"
+  - item: "`find_package(Torch)`、编译选项、Ninja、ccache、clangd、版本矩阵"
+    status: 合并
+    to: "[《工具链（上）》](/cpp-toolchain-part-1-build.html)"
+    why: "拆成上篇：构建。"
+  - item: "gdb / lldb、`-O2` 下的变量、core dump、`pytorch-gdb.py`"
+    status: 合并
+    to: "[《工具链（中）》](/cpp-toolchain-part-2-debugging-and-sanitizers.html)第二章至第四章"
+    why: "拆成中篇，先用十几行的程序学断点和栈。"
+  - item: "内存错误、sanitizer、PyTorch 的 ASan 配置"
+    status: 合并
+    to: "[《工具链（中）》](/cpp-toolchain-part-2-debugging-and-sanitizers.html)第五、六章"
+    why: "同上。"
+  - item: "GPU kernel 的调试"
+    status: 挪走
+    to: "[《CUDA 编程模型》](/cuda-programming-model-and-first-kernel.html)第九章"
+    why: "要先会写 CUDA kernel，放进 GPU Kernel 系列。"
+  - item: "gtest、clang-format、clang-tidy、lintrunner"
+    status: 合并
+    to: "[《工具链（下）》](/cpp-toolchain-part-3-tests-and-static-analysis.html)第二章至第四章"
+    why: "拆成下篇：测试与静态检查。"
+  - item: "mini-c10 补齐工程、测试"
+    status: 合并
+    to: "[《工具链（下）》](/cpp-toolchain-part-3-tests-and-static-analysis.html)第五章"
+    why: "`CMakeLists.txt` 在上篇，sanitizer 在中篇，测试在这里。"
+  - item: "一个 C++ 改动的检查清单、什么时候跑哪个工具"
+    status: 合并
+    to: "[《工具链（下）》](/cpp-toolchain-part-3-tests-and-static-analysis.html)第六章"
+    why: "作为三篇的收尾。"

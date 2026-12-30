@@ -10,7 +10,7 @@
 .arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
 .g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.t13{font-size:13px;font-weight:700}.t12{font-size:12px}.t12b{font-size:12px;font-weight:700}.t11{font-size:11px}.t11b{font-size:11px;font-weight:700}.t10{font-size:10.5px;fill:#40566f}.li{font-size:11px}.lk{fill:none}.rd{font-size:11px;font-weight:700;fill:#c0392b}.gn{font-size:11px;font-weight:700;fill:#2e7d32}.or{font-size:11px;font-weight:700;fill:#b45309}.bl{font-size:11px;font-weight:700;fill:#3b6ea5}.m11{font-family:'SvgMono','SvgSans', "DejaVu Sans Mono",monospace;font-size:11px}.m10{font-family:'SvgMono','SvgSans', "DejaVu Sans Mono",monospace;font-size:10px}.ax{font-size:10.5px;fill:#40566f}</style></defs>
 <rect width="760" height="354" fill="#fff" />
-<text class="t11b" x="20" y="24">8 卡单节点 all_reduce 的模型延迟 = baseLatency + 步数 × 每步延迟（NCCL 2.28.9 调优常数，非实测）</text>
+<text class="t11b" x="20" y="24">8 卡单节点 all_reduce 的模型延迟 = baseLatency + 步数 × 每步延迟（NCCL 2.32.3 调优常数，非实测）</text>
 <text class="t11b" x="20" y="67">Ring + LL</text>
 <rect x="170.0" y="52" width="44.0" height="24" fill="#e6e9ed" stroke="#8a97a5" stroke-width="1" />
 <rect x="214.0" y="52" width="4.0" height="24" fill="#dbe9f6" stroke="#3b6ea5" stroke-width="0.8" />

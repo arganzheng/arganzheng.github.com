@@ -581,7 +581,7 @@ diffusers 的 `text_to_image` 脚本用 `--use_ema` 打开 EMA，影子从另一
 
 1. **训练状态每卡 22.2 GiB**：分片参数、分片梯度、Adam 的两个矩，各 $$11.9\text{B} \times 4 / 8 = 5.54$$ GiB。
 2. **分片的影子再加 5.54 GiB**，与分片参数一一对应：同样的 `DTensor` 分片、同样的下标范围，更新时只读本卡的那一片参数，不需要任何通信。
-3. **完整的影子是 44.3 GiB**，比本卡全部训练状态还大一倍。[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)算过 torchtitan 默认配置一张卡在 DiT 反向开始时约 36.4 GiB，加上完整影子是 80.7 GiB，超过一张 80 GB（74.5 GiB）的卡；加上分片的影子是 41.9 GiB。
+3. **完整的影子是 44.3 GiB**，比本卡全部训练状态还大一倍。[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)算过 torchtitan 默认配置一张卡在 DiT 反向开始时约 36.4 GiB，加上完整影子是 80.7 GiB，超过一张 H100 的 79.6 GiB；加上分片的影子是 41.9 GiB。
 4. **foreach 的临时张量在优化器之后出现**：此时激活与梯度已经释放，分片时多出的 5.54 GiB 临时张量落在峰值以下；不分片时它是又一份 44.3 GiB。
 
 | 影子的放法 | 每卡常驻 | foreach 临时 | 主机内存 |
@@ -1010,7 +1010,7 @@ if __name__ == "__main__":
 
 1. 把 `SCHEMES` 里 Wan 预训练的 logit 标准差从 1.5 改成 1.0、shift 从 2.5 改成 1.0，看 $$P(\sigma > 0.9)$$ 怎样变；
 2. 在 `weight_table` 里把 `grid` 换成 `[rng.random() for _ in range(200_000)]`（连续的均匀 $$\sigma$$），看 `sigma_sqrt` 的有效样本比例是变好还是变坏，为什么；
-3. 把 `PARAMS` 换成 Wan2.1-14B 的 14.3B、`GPUS` 换成 8、`STEP_S` 换成 51，重算 EMA 的显存与每步时间；
+3. 把 `PARAMS` 换成 Wan2.1-14B 的 14.3B、`GPUS` 换成 8、`STEP_S` 换成 8.2（一个 720p 81 帧样本、8 卡、全量重算），重算 EMA 的显存与每步时间；
 4. 把 `ema_table` 里的衰减调度换成 warmup 版 $$1 - (1 + s)^{-2/3}$$，比较 30,000 步时的窗口。
 
 ### 3. 实践建议

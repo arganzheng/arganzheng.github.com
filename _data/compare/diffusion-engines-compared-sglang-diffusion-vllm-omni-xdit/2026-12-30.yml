@@ -1,0 +1,13 @@
+# 去掉的内容去了哪里 for /versions/diffusion-engines-compared-sglang-diffusion-vllm-omni-xdit/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "三个引擎各一张请求路径图"
+    status: 合并
+    to: "三个引擎各自一章的进程图，和一张并排图"
+    why: "并排才看得出差别。"
+  - item: "三种取向的表"
+    status: 合并
+    to: "「怎样选」一章"
+    why: "和选型放在一起。"
+  - item: "SGLang 不支持按请求 LoRA 的说法"
+    status: 删了
+    why: "SGLang v1.0.1 已经支持，机制表同步更新。"

@@ -391,7 +391,7 @@ flowchart TB
 
 同步训练里，一个 rank 没有发起某次集合通信，其余的就会在那里一直等，直到 PyTorch 的 watchdog 判定超时（默认 10 分钟，torchtitan 训练期默认 100 秒）。报超时的都是**在等的** rank，不是肇事的那个。
 
-**Flight Recorder**（FR）就是为此准备的：每个 rank 把最近 2000 次集合通信的操作、形状、状态和调用栈记在内存里，超时后写成一个文件，叫 dump。把各 rank 的 dump 按序号对齐，第一个对不上的地方就是答案。记哪些字段、有哪些环境变量、分析器怎样对齐，见[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html#4-flight-recorder记录什么怎么开怎么-dump)；超时到进程退出的过程，见[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html#八错误处理与超时watchdog-与-abort-hook)。本章讲值班时怎样用它。
+**Flight Recorder**（FR）就是为此准备的：每个 rank 把最近 2000 次集合通信的操作、形状、状态和调用栈记在内存里，超时后写成一个文件，叫 dump。把各 rank 的 dump 按序号对齐，第一个对不上的地方就是答案。记哪些字段、有哪些环境变量、分析器怎样对齐，见[《通信调优与排障（下）》](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html#五flight-recorder按序号对齐各-rank-的记录)；超时到进程退出的过程，见[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html#八错误处理与超时watchdog-与-abort-hook)。本章讲值班时怎样用它。
 
 ### 1. 先看有没有超时
 
@@ -637,7 +637,7 @@ ft_launcher \
 - **缺一样就整个节点不取证**：工具没装、命令文件读不到，训练照跑，只有节点 0 记一条错误。上线前要演练。
 - **不含 DataLoader worker** 和异步保存进程。
 
-拿到栈之后看分布：多数 rank 停在同一处等通信，少数停在别处，那少数就是嫌疑人。五种分布的画法见[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html#3-看栈py-spygdbcuda-gdb)。
+拿到栈之后看分布：多数 rank 停在同一处等通信，少数停在别处，那少数就是嫌疑人。五种分布的画法见[《通信调优与排障（下）》](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html#1-看栈py-spygdbcuda-gdb)。
 
 ### 5. 常见原因
 
@@ -834,7 +834,7 @@ Table: 两份 trace 的七项之差（示意）
 | 项 | 通过标准 | 出处 |
 |---|---|---|
 | 每张卡自检 | 算力达标、节点内一致，无 XID | [《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html#六换掉这张卡归因隔离开训前体检) |
-| 节点间带宽 | 与标称差不到 15%，没有特别慢的节点 | [《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html#二nccl-tests怎么测) |
+| 节点间带宽 | 与标称差不到 15%，没有特别慢的节点 | [《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html#二怎样测nccl-tests) |
 | 时钟 | 满载 5 分钟，时钟贴近最大值，降频秒数不涨 | 本篇[第二章](#4-硬件层每张卡一份) |
 | 显存 | 实测峰值在计算值 ±10% 内，留 10% 余量 | [《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html) |
 | MFU 基准 | 跑 100 步，MFU 在预期内，p95/p50 < 1.15；存一份 trace | [《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html#六预期-mfu七项各留多少) |

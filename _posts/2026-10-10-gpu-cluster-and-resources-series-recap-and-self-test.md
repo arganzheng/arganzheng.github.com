@@ -44,11 +44,11 @@ Table: 本系列处理的四个假设、AI 负载怎样违背，以及因此多�
 | [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html) | 一份 YAML 怎样变成节点上的进程？Pod 之间怎样互通？Running 为什么还不接流量？两个编号是否保证一起启动？改了 ConfigMap 为什么还是旧值？ | 组件只通过 API server 里的对象接力；每个 Pod 一个 IP，由 CNI 分配；Service 选就绪后端；Indexed Job 只编号，调度器逐个放 Pod；环境变量建容器时取一次，卷原地更新 | Pod 状态三层：phase、conditions、容器状态<br/>配额、落位与就绪是三关<br/>Kubernetes 只认 eth0 的地址<br/>Secret 只是 base64，能建 Pod 就能读 |
 | [《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html) | 一个 4 节点训练作业从 `kubectl apply` 到容器跑起来，经过哪几处扩展点、各由谁接管？ | 五个组件接力：API server（CRD、准入）→ 控制器 → 调度器（Binding 写 `nodeName`）→ kubelet → containerd，加上每台节点的 DaemonSet<br/>Operator 在 Controller 中自动化领域运维；Controller 靠 informer 缓存和只存键的工作队列做水平触发的 Reconcile<br/>改变调度有三条路：加插件、换调度器、调度前排队（`suspend`、调度门） | 准入先改后验，写 etcd 之前<br/>绑定前检查：没在删除、`nodeName` 为空、调度门为空<br/>扩展资源只是名字 + 整数，不能超卖<br/>kubelet 建 Pod：CSI 挂卷 → DRA 准备（如有 Claim）→ RunPodSandbox（CNI）→ PullImage → CreateContainer（CDI）→ StartContainer |
 | [《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html) | 用原生 Kubernetes 跑多机训练、上线推理服务、让几个团队共用 GPU，各配哪些对象？Pod 不正常时信息存在哪几处？怎样从 `STATUS` 判断它停在哪一站？ | 训练是 headless Service + Indexed Job，推理是 Deployment + 三种 probe + Service，多团队靠配额、优先级和 RBAC<br/>`STATUS` 指出 Pod 停在哪个组件，去那一站的事件里找原因；看不到 Pod 就看上一层对象的 `FailedCreate` | 事件默认留 1 小时<br/>FailedScheduling 里的数字是节点数<br/>退出码 137 = SIGKILL，`OOMKilled` 不是显存<br/>节点失联后 Pod 默认再留 300 秒<br/>GPU 服务滚动更新用 `maxSurge: 0` |
-| [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html) | 32 卡训练任务与 TP=2 推理服务各列一张需求表，哪几条原生 Kubernetes 满足不了？ | 空缺分缺插件、缺概念、缺信号三种<br/>训练卡在调度与网络，推理卡在扩缩容与路由；共同的空缺有三组：GPU 是不透明整数、存储只有接口、交付与成本信号<br/>平台分资源层与交付层，分界线是"Pod 能跑了" | 训练 15 条原生满足 1 条、推理 15 条满足 2 条<br/>80 GB 卡显式设 0.92：7B 权重 14 GB → KV 约 60 GB，30B 权重 60 GB → KV 约 14 GB<br/>扩容一个副本 5–10 分钟 |
-| [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) | 驱动 580 + CUDA 13.1 镜像 + 调用 13.1 新 API 能跑吗？驱动 570 呢？ | 四层栈、三条规则：向后兼容无条件<br/>minor version 同大版本内旧驱动跑新 Toolkit（新驱动 API 与 PTX JIT 除外）<br/>forward 跨大版本只有数据中心 GPU + cuda-compat 包 | 基线 12.x ≥ 525.60.13、13.x ≥ 580.65.06<br/>错误码 35 / 36 / 222<br/>device plugin 只计数、无属性、不跨 Pod 共享<br/>DRA `resource.k8s.io/v1` 是 GA<br/>10 GB 镜像冷拉 1–2 分钟 |
+| [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html) | 32 卡训练任务与 TP=2 推理服务各列一张需求表，哪几条原生 Kubernetes 满足不了？ | 空缺分缺插件、缺概念、缺信号三种<br/>训练卡在调度与网络，推理卡在扩缩容与路由；共同的空缺有三组：GPU 是不透明整数、存储只有接口、交付与成本信号<br/>平台分资源层与交付层，分界线是"Pod 能跑了" | 训练 15 条原生满足 2 条、推理 15 条满足 2 条<br/>80 GB 卡显式设 0.92：7B 权重 14 GB → KV 约 60 GB，30B 权重 60 GB → KV 约 14 GB<br/>扩容一个副本 5–10 分钟 |
+| [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) | 驱动 580 + CUDA 13.1 镜像 + 调用 13.1 新 API 能跑吗？驱动 570 呢？ | 四层栈、三条规则：向后兼容无条件<br/>minor version 同大版本内旧驱动跑新 Toolkit（新驱动 API 与 PTX JIT 除外）<br/>forward 跨大版本只有数据中心 GPU + cuda-compat 包 | 基线 12.x ≥ 525.60.13、13.x ≥ 580.65.06<br/>错误码 35 / 36 / 222 / 804<br/>device plugin 只计数、无属性、不跨 Pod 共享<br/>DRA `resource.k8s.io/v1` 是 GA<br/>10 GB 镜像冷拉 1–2 分钟 |
 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) | 同一张 A100 40 GB 跑三个小模型：MIG `3g.20gb × 2`、HAMi 切三份、时间片三副本——隔离、吞吐、故障域各怎样？ | 四层共享（不隔离、时间片、MPS、MIG）加 HAMi，K8s 侧都是让一张卡上报成 N 个逻辑设备<br/>时间片无隔离、HAMi 软件隔离但故障域整卡、MIG 连 Xid 都隔离但几何刚性<br/>训练不切 | A100 7 个计算 slice、8 个显存 slice，`3g.20gb × 2` 只能放两个服务<br/>`3g.20gb` = 3/7 算力 + 4/8 带宽<br/>HAMi `deviceSplitCount` 默认 10<br/>时间片下 OOM 会蔓延 |
 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) | A、B 各 16 卡配额，A 提交 32 卡任务，B 空闲——Volcano、Kueue、Slurm 里各会怎样？ | Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang；默认值下 Volcano 与 Kueue 借了不还、Slurm 不借 | `guarantee ≤ deserved ≤ capability`<br/>`nominalQuota` / `borrowingLimit` / `lendingLimit` + 三个抢占开关<br/>抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$<br/>4 个 Pod 起了 3 个就占着 24 张卡等同伴，两个这样的任务就是死锁 |
-| [《RDMA 进容器》](/rdma-networking-in-containers.html) | 容器里 `nccl-tests` 只有裸机三分之一——Pod 网络、device plugin、NCCL 环境变量三层各可能错在哪？ | NCCL 找不到 RDMA 就静默回落 Socket，缺任何一项都不报错；Multus 给第二张网卡、RDMA device plugin 给 `/dev/infiniband`、`IPC_LOCK` 与 peermem / DMA-BUF 给 GDR | `NCCL_NET_GDR_LEVEL` 默认 `PXB`<br/>日志 `NET/IB : No device found.` → `Using network Socket`<br/>连接行没有 `/GDRDMA` 就是 GDR 没开 |
+| [《RDMA 进容器》](/rdma-networking-in-containers.html) | 容器里 `nccl-tests` 只有裸机三分之一——Pod 网络、device plugin、NCCL 环境变量三层各可能错在哪？ | NCCL 找不到 RDMA 设备就静默回落 Socket，没有 GDR 也不报错；锁内存权限或接口名不对才直接报错<br/>Multus 给第二张网卡、RDMA device plugin 给 `/dev/infiniband`、`IPC_LOCK` 用来注册内存、peermem / DMA-BUF 给 GDR | `NCCL_NET_GDR_LEVEL` 默认 `PXB`<br/>日志 `NET/IB : No device found.` → `Using network Socket`<br/>连接行没有 `/GDRDMA` 就是 GDR 没开 |
 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) | 64 卡任务状态约 1 TB、30 分钟写一次、停顿不超过 1 分钟——要多少聚合写带宽？分片与异步各改变哪个数字、代价是什么？ | 同步写按峰值要聚合带宽；分片让每个 rank 写自己那份，异步把停顿变成 D2H 拷贝、把带宽需求从 16.7 降到 0.56 GB/s（留余量取 2–3 GB/s）<br/>数据集、checkpoint、权重三类负载画像不同，CSI 只是接口 | 14 字节/参数 → 70B ≈ 1 TB<br/>30 分钟一次、1 分钟写完 → 16.7 GB/s 聚合、2.1 GB/s 每节点、260 MB/s 每 rank<br/>异步 → 0.56 GB/s，代价每节点约 125 GB pinned 内存 |
 | [《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html) | 坏掉的机器怎样离开资源池，修好以后凭什么回来？128 台节点要多备几台？ | 修好的节点回到「待验收」，重新验收通过才放回<br/>先按 Xid 分清硬件故障和程序错误<br/>隔离要抢在任务重启之前，并用熔断限制速度<br/>省机器靠缩短换件时间 | Xid 13、31、43 多为程序错误；48、64、79、95、119 要隔离<br/>验收分单卡、单机、多机三级<br/>故障率每千节点·天 2.34 到 6.50 次<br/>128 台约备 1 到 3 台（换件 5 天是假设） |
 
@@ -131,7 +131,7 @@ Table: 本文的章节安排
 
 **核心问题**：用原生 Kubernetes 跑一个多机训练作业、上线一个推理服务、让几个团队共用一批 GPU，各要配哪些对象、哪些字段？配完以后怎样确认它生效了？出了问题，信息存在哪几处，怎样从 `kubectl get pods` 的 `STATUS` 判断 Pod 停在哪一站？
 
-**结论**：训练作业是 headless Service + Indexed Job：编号经注解进 `PET_NODE_RANK`，编号 0 的 DNS 名 `<job>-0.<service>` 进 `PET_MASTER_ADDR`；再配 `backoffLimit: 0` 加 `podFailurePolicy`（程序报错整体失败、被驱逐不算失败）、内存型 `emptyDir` 的 `/dev/shm`、更短的节点失联容忍时间。推理服务是 Deployment + startup / readiness / liveness 三种 probe + Service，滚动更新用 `maxSurge: 0`。GPU 节点打 `NoSchedule` 污点，共享 checkpoint 用 `ReadWriteMany` 的 PVC，多团队靠 ResourceQuota、PriorityClass 和 ServiceAccount + Role。验证看 Pod 的分布与 DNS、`rollout status` 与 EndpointSlice、`describe quota` 与 `kubectl auth can-i --as`。排障信息在四处：Pod 的 status（现在与上一次）、事件（单独的对象，默认留 1 小时）、节点上的容器日志、组件日志；`STATUS` 指出 Pod 停在哪一站：看不到 Pod 看上一层对象的 `FailedCreate`，`Pending` 读 FailedScheduling，`ContainerCreating` 按 kubelet 的步骤各有报错，`CrashLoopBackOff` 看 `lastState.terminated` 和 `logs --previous`。
+**结论**：训练作业是 headless Service + Indexed Job：编号经注解进 `PET_NODE_RANK`，编号 0 的 DNS 名 `<job>-0.<service>` 进 `PET_MASTER_ADDR`；再配 `backoffLimit: 0`（任何一个 Pod 失败，整个作业就失败；换成 `TrainJob` 后由 JobSet 整组重来）、内存型 `emptyDir` 的 `/dev/shm`、更短的节点失联容忍时间。推理服务是 Deployment + startup / readiness / liveness 三种 probe + Service，滚动更新用 `maxSurge: 0`。GPU 节点打 `NoSchedule` 污点，共享 checkpoint 用 `ReadWriteMany` 的 PVC，多团队靠 ResourceQuota、PriorityClass 和 ServiceAccount + Role。验证看 Pod 的分布与 DNS、`rollout status` 与 EndpointSlice、`describe quota` 与 `kubectl auth can-i --as`。排障信息在四处：Pod 的 status（现在与上一次）、事件（单独的对象，默认留 1 小时）、节点上的容器日志、组件日志；`STATUS` 指出 Pod 停在哪一站：看不到 Pod 看上一层对象的 `FailedCreate`，`Pending` 读 FailedScheduling，`ContainerCreating` 按 kubelet 的步骤各有报错，`CrashLoopBackOff` 看 `lastState.terminated` 和 `logs --previous`。
 
 **必记**：
 
@@ -150,7 +150,7 @@ Table: 本文的章节安排
 
 **必记**：
 
-- 训练 15 条需求原生完全满足 1 条（任务结束整体释放）；推理 15 条满足 2 条（整卡时显存独占、readinessProbe）。
+- 训练 15 条需求原生满足 2 条（整节点独占时 8 张卡 NVLink 全连接、任务结束整体释放）；推理 15 条满足 2 条（整卡时显存独占、readinessProbe）。
 - 80 GB 卡显式设 `--gpu-memory-utilization=0.92` 时能用 73.6 GB：7B bf16 权重 14 GB → KV 约 60 GB；30B 权重 60 GB → KV 约 14 GB。vLLM v0.35.0 不设这个参数时默认用满整卡。
 - 扩容一个 70B 副本 5–10 分钟：调度 + 拉镜像（10 GB 级）+ 加载权重（140 GB）+ 初始化 + 预热。
 - 三对矛盾：独占 vs 共享、拓扑 vs 弹性、批处理 vs 长驻；三个共同点：多 Pod 一个单位、GPU 要有属性、成本落到 GPU 时间。
@@ -162,11 +162,11 @@ Table: 本文的章节安排
 
 **核心问题**：宿主机驱动 580（原生 CUDA 13.0）、镜像里 CUDA 13.1 编译的 PyTorch、代码调用了 13.1 新增的 API——能跑吗？宿主机驱动是 570 呢？
 
-**结论**：四层软件要互相接受：内核驱动与用户态驱动库在宿主机同版本、由 Container Toolkit 挂进容器，CUDA Runtime 与上层库随镜像或 wheel——`nvidia-smi` 显示的是驱动支持的上限，`torch.version.cuda` 是 Toolkit 版本，两者不同是常态。三条规则：向后兼容无条件；minor version 同大版本内旧驱动跑新 Toolkit，新增驱动 API 返回 36、PTX JIT 报 222；forward 跨大版本需 cuda-compat 包，仅数据中心 GPU，否则容器起不来或 35。580 + 13.1 能跑，只有那一处新 API 报 36；570 + 13.x 只有数据中心卡装 compat 包才行。device plugin 用 `ListAndWatch` / `Allocate` 把 GPU 变成一个整数——只计数、无属性、不跨 Pod 共享；GPU Operator 用 `ClusterPolicy` 装成一套；DRA 用 `ResourceSlice` 发布属性、`ResourceClaim` 加 CEL 按属性选设备，但 NVIDIA 的 DRA driver 在 GPU Operator v26.7.3 中仍是实验性。镜像是第五个参与者：PyTorch / vLLM 镜像 3–12 GB，绝大部分是 CUDA 库。
+**结论**：四层软件要互相接受：内核驱动与用户态驱动库在宿主机同版本、由 Container Toolkit 挂进容器，CUDA Runtime 与上层库随镜像或 wheel——`nvidia-smi` 显示的是驱动支持的上限，`torch.version.cuda` 是 Toolkit 版本，两者不同是常态。三条规则：向后兼容无条件；minor version 同大版本内旧驱动跑新 Toolkit，新增驱动 API 返回 36、PTX JIT 报 222；forward 跨大版本需 cuda-compat 包，仅数据中心 GPU，否则返回 35（没有可用的 compat 库）或 804（显卡不支持）；只有 legacy 注入方式会在建容器时就拦下。580 + 13.1 能跑，只有那一处新 API 报 36；570 + 13.x 只有数据中心卡装 compat 包才行。device plugin 用 `ListAndWatch` / `Allocate` 把 GPU 变成一个整数——只计数、无属性、不跨 Pod 共享；GPU Operator 用 `ClusterPolicy` 装成一套；DRA 用 `ResourceSlice` 发布属性、`ResourceClaim` 加 CEL 按属性选设备，但 NVIDIA 的 DRA driver 在 GPU Operator v26.7.3 中仍是实验性。镜像是第五个参与者：PyTorch / vLLM 镜像 3–12 GB，绝大部分是 CUDA 库。
 
 **必记**：
 
-- minor version 基线：11.x ≥ 450.80.02、12.x ≥ 525.60.13、13.x ≥ 580.65.06；错误码 35 `InsufficientDriver`、36 `CallRequiresNewerDriver`、222 PTX 工具链不支持。
+- minor version 基线：11.x ≥ 450.80.02、12.x ≥ 525.60.13、13.x ≥ 580.65.06；错误码 35 `InsufficientDriver`、36 `CallRequiresNewerDriver`、222 PTX 工具链不支持、804 显卡不支持 forward compat。
 - Toolkit v1.20.2 默认 `auto` → jit-cdi；`deviceListStrategy` 四种：`envvar` / `volume-mounts` / `cdi-annotations` / `cdi-cri`。
 - 节点标签三个来源：NFD `pci-10de.present` → Operator `gpu.present` / `gpu.deploy.*` → GFD `gpu.product` / `gpu.memory` / `cuda.driver.major`；标签是字符串，只能 `In` 枚举不能比大小。
 - 10 GB 镜像冷拉 1–2 分钟，registry 带宽被几十个同时扩容的 Pod 分摊时十分钟也不罕见；对策是统一基底、多阶段构建（devel 编译、base 运行）、预热、P2P 分发。
@@ -178,7 +178,7 @@ Table: 本文的章节安排
 
 **核心问题**：同一张 A100 40 GB 上跑三个小模型的推理服务，用 MIG `3g.20gb` + `3g.20gb`、用 HAMi 按显存切三份、用时间片开三个副本——隔离性、总吞吐、故障影响范围各怎样？哪种方案下一个服务的 OOM 会拖垮另外两个？
 
-**结论**："安全"有三个含义——显存、算力、故障隔离——四层机制（不隔离、时间片、MPS、MIG）加上 HAMi 做到的程度完全不同：不隔离与时间片是驱动层轮转，无任何隔离；MPS 合并 CUDA context，有软显存上限与 SM 比例但只能 1/N 均分、server 是单点、仍标实验性；HAMi 在时间片之上用 `libvgpu.so` 拦截 CUDA 驱动 API，按 MB 的 `gpumem` 设显存上限、按 `gpucores` 节流（默认只在同卡有其他活跃任务时节流），OOM 被限制在越界容器内，但不切带宽与 L2、故障域仍是整卡；MIG 是硬件分区，Xid 都隔离在单个 GI 内，代价是几何枚举、改配置要清空 GPU、实例间无 NCCL。K8s 侧全是同一个技巧：让一张卡上报成 N 个逻辑设备（时间片与 MPS 由 device plugin 复制 N 份，MIG 每个 GI 上报一个）。切分对引擎的影响由瓶颈决定：decode memory-bound 看显存 slice 比例，prefill compute-bound 看计算 slice 比例；HAMi / MPS 不切带宽，总吞吐通常更高但延迟随邻居波动。时间片下一个服务的 OOM 会拖垮另外两个；题设 `3g.20gb × 2` 用尽 8 个显存 slice，只能放两个服务。决策树：训练不切；有 SLA 的推理用 MIG、要弹性用 HAMi；开发环境用时间片；一个节点池一种策略。
+**结论**："安全"有三个含义——显存、算力、故障隔离——四层机制（不隔离、时间片、MPS、MIG）加上 HAMi 做到的程度完全不同：不隔离与时间片是驱动层轮转，无任何隔离；MPS 让几个进程的 kernel 直接提交、同时跑，有软显存上限与 SM 比例，但只能 1/N 均分、致命错误波及同卡全部客户端、server 是单点、仍标实验性；HAMi 在时间片之上用 `libvgpu.so` 拦截 CUDA 驱动 API，按 MB 的 `gpumem` 设显存上限、按 `gpucores` 节流（默认只在同卡有其他活跃任务时节流），OOM 被限制在越界容器内，但不切带宽与 L2、故障域仍是整卡；MIG 是硬件分区，Xid 都隔离在单个 GI 内，代价是几何枚举、改配置要清空 GPU、实例之间的 NCCL 支持仍是实验性的。K8s 侧全是同一个技巧：让一张卡上报成 N 个逻辑设备（时间片与 MPS 由 device plugin 复制 N 份，MIG 每个 GI 上报一个）。切分对引擎的影响由瓶颈决定：decode memory-bound 看显存 slice 比例，prefill compute-bound 看计算 slice 比例；HAMi / MPS 不切带宽，总吞吐通常更高但延迟随邻居波动。时间片下一个服务的 OOM 会拖垮另外两个；题设 `3g.20gb × 2` 用尽 8 个显存 slice，只能放两个服务。决策树：训练不切；有 SLA 的推理用 MIG、要弹性用 HAMi；开发环境用时间片；一个节点池一种策略。
 
 **必记**：
 
@@ -188,7 +188,7 @@ Table: 本文的章节安排
 - 时间片与 MPS 互斥、节点级生效、`replicas ≥ 2`、`.shared` 后缀；HAMi 与官方 device plugin 互斥，`deviceSplitCount` 默认 10，三个服务各约 13000 MB；配置键都在 `devices.nvidia` 下，分到整卡的容器默认不装拦截库。
 - vLLM 的 `--gpu-memory-utilization` 在 MIG 与 HAMi 下自动相对配额，在时间片与 MPS 下要手动压到约 1/N（不设就按整卡划）。
 
-**常见误解**："1/7 的 MIG 实例就是 1/7 的吞吐"——小 batch 下整卡也没用满带宽，7 个 `1g` 实例各跑一个小 batch 服务总吞吐可以接近甚至高于整卡，代价是每请求延迟高得多。另一个："HAMi 有显存隔离所以两个服务互不影响"——它防"邻居多分了显存"，不防"邻居把 GPU 弄挂了"。
+**常见误解**："1/7 的 MIG 实例就是 1/7 的吞吐"——decode 受显存带宽限制，每个 `1g.5gb` 实例只有 1/8 的带宽，还要各读一遍权重。同一个模型切成 7 份各跑 1 个请求，总吞吐只有整卡合批跑 7 个请求的 1/8 左右。切分的收益是让几个各自吃不满整卡的不同服务共用一张卡。另一个："HAMi 有显存隔离所以两个服务互不影响"——它防"邻居多分了显存"，不防"邻居把 GPU 弄挂了"。
 
 ### （04）AI 任务调度：gang scheduling、队列与拓扑感知
 
@@ -210,13 +210,13 @@ Table: 本文的章节安排
 
 **核心问题**：一个 8 节点 64 卡的训练任务，`nccl-tests` 在容器里测出的 all_reduce 带宽只有裸机的三分之一。从 Pod 的网络配置、device plugin 的资源分配、NCCL 的环境变量三个层面，各自可能出了什么问题？
 
-**结论**：带宽只剩三分之一到一半，更像是 IB 通了但没有 GDRDMA，或 8 张网卡只用上两三张；完全回落 Socket 通常比这差得多。引擎自己检测能力、自己降级，缺任何一项都不报错，回落时日志里只有 `NET/IB : No device found.` → `Using network Socket`。默认 CNI 只给 Pod 一张 veth 走 overlay，RDMA 要作为第二张网卡进 Pod：Multus 当元插件、`NetworkAttachmentDefinition` 装 CNI 配置、Pod 注解引用，host-device / macvlan / ipoib 三种接入。`/dev/infiniband` 要经 device plugin 进容器：rdma-shared-dev-plugin 上报 `rdma/<name>`（要求 netns shared，无隔离、无 GPU 亲和）或 SR-IOV 一 VF 一 Pod；容器要 `IPC_LOCK`；GDR 需要 nvidia-peermem 或 DMA-BUF。NCCL 侧 `NCCL_IB_HCA`、`NCCL_SOCKET_IFNAME`、RoCE 的 `GID_INDEX`、`NCCL_NET_GDR_LEVEL` 任一错了都是同一症状。
+**结论**：带宽只剩三分之一到一半，更像是 IB 通了但没有 GDRDMA，或 8 张网卡只用上两三张；完全回落 Socket 通常比这差得多。引擎自己检测能力、自己降级：没有 RDMA 设备、没有 GDR、少几张网卡都不报错，回落时日志里只有 `NET/IB : No device found.` → `Using network Socket`；锁内存失败、接口名写错则直接报错退出。默认 CNI 只给 Pod 一张 veth 走 overlay，RDMA 要作为第二张网卡进 Pod：Multus 当元插件、`NetworkAttachmentDefinition` 装 CNI 配置、Pod 注解引用，host-device / macvlan / ipoib 三种接入。`/dev/infiniband` 要经 device plugin 进容器：rdma-shared-dev-plugin 上报 `rdma/<name>`（要求 netns shared，无隔离、无 GPU 亲和）或 SR-IOV 一 VF 一 Pod；容器要 `IPC_LOCK` 或足够大的 memlock；GDR 需要 nvidia-peermem 或 DMA-BUF。NCCL 侧 `NCCL_IB_HCA`、`NCCL_NET_GDR_LEVEL` 配错会变慢，`NCCL_SOCKET_IFNAME` 写错会报错，RoCE 的 `GID_INDEX` 选错多半连不上。
 
 **必记**：
 
 - `NCCL_NET_GDR_LEVEL` 默认 `PXB`，GPU 到网卡是 `PHB` 或 `SYS` 时 GDR 被关掉；日志里只看得到连接行没有 `/GDRDMA`，原因要对照 `nvidia-smi topo -m`（NCCL 2.32.3）。修法是 GPU 与 RDMA 分配带拓扑亲和，不是放宽 `GDR_LEVEL`。
-- 容器里的验证顺序：`ls /dev/infiniband`、`ibv_devinfo`、`ulimit -l`、`ib_write_bw --use_cuda` 两 Pod 间测裸带宽，再到 nccl-tests。
-- 三层归因：Pod 网络（Multus 注解、NAD 的 `resourceName`、`NCCL_SOCKET_IFNAME`）、device plugin（没请求 `rdma/<name>`、selectors、netns 模式、`IPC_LOCK`、peermem / DMA-BUF）、NCCL 环境变量（`NCCL_IB_HCA`、RoCE 的 `GID_INDEX`、`NET_GDR_LEVEL`）。
+- 容器里的验证顺序：`ls /dev/infiniband`、`ibv_devinfo`、`CapEff` 里有没有 `IPC_LOCK`、`ib_write_bw --use_cuda` 两 Pod 间测裸带宽，再到 nccl-tests。
+- 三层归因（接口名、`IPC_LOCK` 出错会报错退出，netns 模式不配时 Pod 停在 Pending，不会只是变慢）：Pod 网络（Multus 注解、NAD 的 `resourceName`、`NCCL_SOCKET_IFNAME`）、device plugin（没请求 `rdma/<name>`、selectors、netns 模式、`IPC_LOCK`、peermem / DMA-BUF）、NCCL 环境变量（`NCCL_IB_HCA`、RoCE 的 `GID_INDEX`、`NET_GDR_LEVEL`）。
 
 **常见误解**："Pod 全 Running、训练在推进，说明网络没问题"——NCCL 回落 TCP 不报错，慢是唯一症状，平台必须主动验证。
 
@@ -224,12 +224,12 @@ Table: 本文的章节安排
 
 **核心问题**：一个 8 节点 64 卡的训练任务，训练状态约 1 TB，每 30 分钟写一次 checkpoint，要求训练为此停顿不超过 1 分钟。存储要提供多少聚合写带宽？每个 rank 各写自己的分片、先拷到主机内存再后台写，这两种做法各自改变了哪个数字，代价是什么？
 
-**结论**：同步写要在 1 分钟内写完 1 TB，聚合写带宽 16.7 GB/s。三类负载画像不同：数据集小文件随机读靠缓存层，checkpoint 大块顺序写靠并行文件系统的聚合吞吐，权重一写多读靠本地 NVMe 缓存；CSI 只是接口。checkpoint I/O 是算术题：分片让每个 rank 写自己那份（总量不变，每个 rank 260 MB/s），异步把停顿变成 D2H 拷贝、把带宽需求从 16.7 GB/s 降到 0.56 GB/s（约 30 倍；按留余量后的 2–3 GB/s 是 6–8 倍），代价是每节点约 125 GB pinned 内存。
+**结论**：同步写要在 1 分钟内写完 1 TB，聚合写带宽 16.7 GB/s。三类负载画像不同：数据集小块随机读靠缓存层，checkpoint 大块顺序写靠并行文件系统的聚合吞吐，权重一写多读靠本地 NVMe 缓存；CSI 只是接口。checkpoint I/O 是算术题：分片让每个 rank 写自己那份（总量不变，每个 rank 260 MB/s），异步把停顿变成 D2H 拷贝、把带宽需求从 16.7 GB/s 降到 0.56 GB/s（约 30 倍；按留余量后的 2–3 GB/s 是 6–8 倍），代价是每节点约 125 GB pinned 内存。
 
 **必记**：
 
 - 训练状态 14 字节/参数（BF16 参数 2 + FP32 主参数 4 + Adam 两个动量 8）：70B ≈ 1 TB，与并行策略无关。
-- 30 分钟一次、1 分钟写完：16.7 GB/s ≈ 133 Gb/s 聚合，每节点 2.1 GB/s，每 rank 260 MB/s；每 30 分钟停 1 分钟约 3% 开销。
+- 30 分钟一次、1 分钟写完：16.7 GB/s ≈ 133 Gb/s 聚合，每节点 2.1 GB/s，每 rank 260 MB/s；训练 30 分钟停 1 分钟，约 3% 开销。
 - 异步 `dcp.async_save`：带宽只需 1 TB / 30 min ≈ 0.56 GB/s（留余量取 2–3 GB/s），代价每 rank 约 15.6 GB pinned 内存、每节点约 125 GB；聚合带宽只跟状态总量挂钩，405B 同步要 95 GB/s。
 - 70B BF16 权重 140 GB：1 GB/s 两分多钟，200 MB/s 十几分钟；分发顺序本地 NVMe 缓存 → P2P → 权重进镜像；GDS 只在 CPU 成为瓶颈时值得。
 
@@ -324,7 +324,7 @@ Table: 贯穿各篇的概念及其关系
 | MIG `3g.20gb × 2` 还能塞一个 `1g.5gb` | 两个 `3g.20gb` 已用尽 8 个显存 slice | 只能放两个服务；浪费的是 1 个计算 slice | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | HAMi 有显存配额，所以共卡服务互不影响 | 它拦截 `cudaMalloc`，不切带宽与 L2，故障域仍是整卡 | OOM 被限制在越界容器内，Xid 三个全挂；要故障隔离用 MIG | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | Pod 起不来靠应用层重试解决 gang | 已起的 Pod 占着卡等同伴，重试只是反复占卡、释放、再占 | 要么全起要么都不起只能在调度 / 准入层做 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
-| 配了 cohort 借用，借出去的卡自然会收回 | Kueue 默认 `reclaimWithinCohort: Never`，Volcano 默认 actions 不含 `reclaim` | 默认值下两者都借了不还；要显式配回收，Volcano 还要 `gangreclaim` 绕过 gang 保护 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
+| 配了 cohort 借用，借出去的卡自然会收回 | Kueue 默认 `reclaimWithinCohort: Never`，Volcano 默认 actions 不含 `reclaim` | 默认值下两者都借了不还；要显式配回收，Volcano 还要 `gangreclaim` 绕过 gang 保护，并让来要卡的作业先能入队（默认的 `overcommit` 会把它拦在 `Pending`） | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | 多机训练慢但没报错，不是网络问题 | NCCL 找不到 RDMA 设备就静默回落 Socket | `NCCL_DEBUG=INFO` 看 `Using network IB/Socket` 与 `/GDRDMA` | [《RDMA 进容器》](/rdma-networking-in-containers.html) |
 | checkpoint 写不完只能买更快的存储 | 同步 1 分钟写完要 16.7 GB/s，异步只要 0.56 GB/s | 先改形态：分片 + `dcp.async_save`，代价是每节点约 125 GB pinned 内存 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
 | 一张卡被标成 Unhealthy，节点就安全了 | device plugin 只把可分配数减一，其余 7 张卡照样接任务，已有的 Pod 也没人管 | 隔离整台节点，再迁走任务 | [《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html) |
@@ -341,7 +341,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   12.8：同大版本、560 ≥ 525.60.13，minor version compatibility 成立，能跑（调用 12.8 新增驱动 API 处返回 36、需要 PTX JIT 处报 222 除外）；13.0：跨大版本，消费级卡没有 forward compat，容器启动报 `unsatisfied condition: cuda>=13.0` 或运行时 35。
+   12.8：同大版本、560 ≥ 525.60.13，minor version compatibility 成立，能跑（调用 12.8 新增驱动 API 处返回 36、需要 PTX JIT 处报 222 除外）；13.0：跨大版本，消费级卡没有 forward compat。默认的 CDI 方式下容器能起来，初始化返回 35（镜像没有 compat 库）或 804（有 compat 库但显卡不支持）；legacy 方式下，镜像声明了版本要求的，建容器时就报 `unsatisfied condition: cuda>=13.0`。
 
    </details>
 
@@ -485,7 +485,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 先假设 NCCL 降级了——没有 GDRDMA、只用上部分网卡，或完全回落 Socket（那通常比三分之一差得多）；引擎自己降级不报错；(2) `NCCL_DEBUG=INFO` 看 `Using network IB` 还是 `Socket`、连接行有没有 `/GDRDMA`，没有就用 `lsmod` 和 `nvidia-smi topo -m` 分清是模块没加载还是网卡太远；(3) 容器里 `ls /dev/infiniband`、`ibv_devinfo`、`ulimit -l`、`ib_write_bw --use_cuda` 两 Pod 间测裸带宽，再到 nccl-tests；(4) 三层归因：Pod 网络（Multus 注解、NAD 的 `resourceName`、`NCCL_SOCKET_IFNAME`）、device plugin（没请求 `rdma/<name>`、selectors、netns 模式、`IPC_LOCK`、peermem / DMA-BUF）、NCCL 环境变量（`NCCL_IB_HCA`、RoCE 的 `GID_INDEX`、`NET_GDR_LEVEL`）；(5) GPU 与网卡分配没有 PCIe 亲和是容器场景特有的坑，修分配而不是放宽 `GDR_LEVEL`；(6) 网络没问题再看拓扑（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)是否跨 spine）与 checkpoint 停顿（[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)的同步写）。
+   **答案要点**：(1) 先假设 NCCL 降级了——没有 GDRDMA、只用上部分网卡，或完全回落 Socket（那通常比三分之一差得多）；引擎自己降级不报错；(2) `NCCL_DEBUG=INFO` 看 `Using network IB` 还是 `Socket`、连接行有没有 `/GDRDMA`，没有就用 `lsmod` 和 `nvidia-smi topo -m` 分清是模块没加载还是网卡太远；(3) 容器里 `ls /dev/infiniband`、`ibv_devinfo`、`CapEff` 里有没有 `IPC_LOCK`、`ib_write_bw --use_cuda` 两 Pod 间测裸带宽，再到 nccl-tests；(4) 三层归因：Pod 网络（Multus 注解、NAD 的 `resourceName`、`NCCL_SOCKET_IFNAME`）、device plugin（没请求 `rdma/<name>`、selectors、netns 模式、`IPC_LOCK`、peermem / DMA-BUF）、NCCL 环境变量（`NCCL_IB_HCA`、RoCE 的 `GID_INDEX`、`NET_GDR_LEVEL`）；(5) GPU 与网卡分配没有 PCIe 亲和是容器场景特有的坑，修分配而不是放宽 `GDR_LEVEL`；(6) 网络没问题再看拓扑（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)是否跨 spine）与 checkpoint 停顿（[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)的同步写）。
    **追问方向**：shared 与 SR-IOV plugin 怎么选；Network Operator 与 GPU Operator 的部署顺序；为什么 NetworkPolicy 管不到 RDMA 流量。
    **好答案与一般答案的区别**：一般答案说"检查网络配置"；好答案先从日志行判定回落到了哪一层，再按三层逐项对照，并知道每一项不满足时的具体症状。
 
@@ -495,7 +495,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 四层栈：内核驱动与 `libcuda.so` 在宿主机同版本，CUDA Runtime 随 wheel / 镜像，上层库随框架——四个角色互不知情，只靠三条兼容规则维系；(2) 先对 `nvidia-smi` 的 CUDA Version（驱动上限）与 `torch.version.cuda`（Toolkit）：同大版本查 minor version 基线，跨大版本看是否数据中心卡 + cuda-compat；(3) `unsatisfied condition` 是 Container Toolkit 读 `NVIDIA_REQUIRE_CUDA` 把检查前移到了容器创建；(4) 容器内没设备则查 Toolkit 模式（legacy / cdi / jit-cdi）与 device plugin `deviceListStrategy` 是否一致——"插件给了环境变量、运行时只认 CDI 注解"是典型组合；(5) 用 GFD 的 `cuda.driver.major` 标签把 CUDA 13 镜像只调度到驱动 ≥ 580 的节点；(6) 驱动升级要卸载内核模块、节点上所有 GPU 进程先停，对长训练是一次 checkpoint 恢复——所以固定 LTSB，靠 minor version 与 forward compat 消化应用侧升级。
+   **答案要点**：(1) 四层栈：内核驱动与 `libcuda.so` 在宿主机同版本，CUDA Runtime 随 wheel / 镜像，上层库随框架——四个角色互不知情，只靠三条兼容规则维系；(2) 先对 `nvidia-smi` 的 CUDA Version（驱动上限）与 `torch.version.cuda`（Toolkit）：同大版本查 minor version 基线，跨大版本看是否数据中心卡 + cuda-compat；(3) `unsatisfied condition` 是 Container Toolkit 的 legacy 方式读 `NVIDIA_REQUIRE_CUDA`，把检查前移到了容器创建；默认的 CDI 方式不检查，版本不匹配表现为 `is_available()` 返回 `False`；(4) 容器内没设备则查 Toolkit 模式（legacy / cdi / jit-cdi）与 device plugin `deviceListStrategy` 是否一致——"插件给了环境变量、容器却没经过 nvidia-container-runtime"是典型组合；(5) 用 GFD 的 `cuda.driver.major` 标签把 CUDA 13 镜像只调度到驱动 ≥ 580 的节点；(6) 驱动升级要卸载内核模块、节点上所有 GPU 进程先停，对长训练是一次 checkpoint 恢复——所以固定 LTSB，靠 minor version 与 forward compat 消化应用侧升级。
    **追问方向**：为什么 PyTorch wheel 带 cudart 不带 libcuda；DRA 与 device plugin 双轨的重复计数；镜像体积对扩容时间的影响。
    **好答案与一般答案的区别**：一般答案说"驱动版本不匹配，升驱动"；好答案说出四层各归谁管、三条规则各适用于哪个组合，并解释为什么生产上是应用侧适配驱动而不是反过来。
 
@@ -536,5 +536,5 @@ Table: 掌握程度的判据
 回到总纲：[《集群与资源：把一组 GPU 节点变成可调度、可维修的资源池》](/gpu-cluster-and-resources.html)。
 
 [^q0]: 七个：训练框架与推理引擎各对平台要什么、原生 Kubernetes 缺什么；一个容器怎样用上 GPU、版本契约怎么查；一张卡怎样安全地给多个负载；一组 Pod 怎样一起拿到一组 GPU、多团队怎么借与还；NCCL 为什么在容器里变慢；checkpoint 要多少写带宽、权重怎么分发；坏掉的节点怎样离开资源池、凭什么回来、要备几台。详见[第二章](#二逐篇回顾)。
-[^q1]: 训练 15 条需求原生满足 1 条、推理 15 条满足 2 条；minor version 基线 12.x ≥ 525.60.13、13.x ≥ 580.65.06，错误码 35 / 36 / 222；A100 7 个计算 slice、8 个显存 slice，`3g.20gb` = 3/7 算力 + 4/8 带宽；`guarantee ≤ deserved ≤ capability`，默认值下 Volcano 与 Kueue 借了不还、Slurm 不借；抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$；14 字节/参数 → 70B ≈ 1 TB → 16.7 GB/s 同步、0.56 GB/s 异步、每节点约 125 GB pinned；Xid 13、31、43 多为程序错误，48、64、79、95、119 要隔离；备机数 = 每天离开次数 × 平均离开天数，再按泊松分布留余量。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
+[^q1]: 训练 15 条需求原生满足 2 条、推理 15 条满足 2 条；minor version 基线 12.x ≥ 525.60.13、13.x ≥ 580.65.06，错误码 35 / 36 / 222 / 804；A100 7 个计算 slice、8 个显存 slice，`3g.20gb` = 3/7 算力 + 4/8 带宽；`guarantee ≤ deserved ≤ capability`，默认值下 Volcano 与 Kueue 借了不还、Slurm 不借；抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$；14 字节/参数 → 70B ≈ 1 TB → 16.7 GB/s 同步、0.56 GB/s 异步、每节点约 125 GB pinned；Xid 13、31、43 多为程序错误，48、64、79、95、119 要隔离；备机数 = 每天离开次数 × 平均离开天数，再按泊松分布留余量。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
 [^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 5 道面试题（每题说出一半以上要点）；D 组的表给出「读过 / 掌握 / 能教人」三级的表现。详见[第五章](#五通关自测)。

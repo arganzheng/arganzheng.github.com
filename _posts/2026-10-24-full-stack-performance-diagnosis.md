@@ -92,15 +92,15 @@ Table: 一次跨层排查的记录（案例出自 SysOM-AI 论文 2.2、5.4.2 �
 
 | 已有文章 | 已经讲过 | 本系列接在哪里 |
 |---|---|---|
-| [《PyTorch 性能优化与调试》](/pytorch-performance-optimization-and-debugging.html) | 单进程的五类瓶颈、profiler 怎么读 | 进程之外：其他 rank、主机、同机的别的任务 |
+| [《PyTorch 性能优化与调试》](/pytorch-performance-optimization-and-debugging.html) | 单进程的六类瓶颈、profiler 怎么读 | 进程之外：其他 rank、主机、同机的别的任务 |
 | [《剖析——从理论下界到 ncu》](/kernel-profiling-from-lower-bound-to-ncu.html) | 单个 kernel 的理论时间 | 把下界扩到一步训练、一次请求 |
-| [《NCCL 测试、调优与排查 hang》](/nccl-tests-tuning-and-debugging-hangs.html) | 慢、卡、错三棵决策树，都从通信层进入 | 怎样先判断该不该进通信层 |
+| [《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html) | 慢、卡、错三棵决策树，都从通信层进入 | 怎样先判断该不该进通信层 |
 | [《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html) | 一份 trace 拆成七项损失 | 七项里的一项变大以后，往下追到哪台机器、哪个进程 |
 | [《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html) | 慢卡的成因和检测器 | 检测器指出 rank 以后怎样找原因 |
 | [《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html) | 坏节点怎样发现、隔离、修复、放回，Xid 怎样分类 | 没有报错的变慢和卡住，怎样落到那一台机器；落到以后交给它 |
 | [《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html) | 突然变慢的四种原因、渐渐变慢的六种原因、Flight Recorder、值班手册 | 这些原因都排除以后怎么办；时有时无的问题 |
 | [《线上调优》](/tuning-from-symptoms-to-parameters.html) | 从症状找到该调的参数 | 参数都没碰到上限，仍然慢 |
-| [《RL 后训练的配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)、[《多模态训练的配置与排障》](/multimodal-training-configuration-and-troubleshooting.html) | 两类负载特有的故障表 | 只引用，不重复 |
+| [《RL 后训练的可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)、[《多模态训练的配置与排障》](/multimodal-training-configuration-and-troubleshooting.html) | 两类负载特有的故障表 | 只引用，不重复 |
 | [《调优配置与性能回归》](/tuning-configs-and-performance-regression.html) | 一个 kernel 的回归：噪声判断、`git bisect run` | 整个软件栈一起升级时，先分清是哪个部件 |
 | [《可观测与成本》](/ai-platform-observability-cost-and-finops.html) | 四层指标、一个请求的 trace | 指标采上来以后按什么顺序看 |
 
@@ -198,7 +198,7 @@ Table: 公开案例与它们支撑的推理
 ## 前置要求与版本
 
 - **前置**：[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)和[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)至少读过一个；知道 trace 里的 CPU、GPU 时间线怎样看。
-- **版本**：训练部分 PyTorch 2.16.0（torchtitan v0.5.0 对齐并验证的版本），推理部分 vLLM v0.35.0 和它固定的 PyTorch 2.14.0；其余是 NCCL 2.32.7、Megatron Core v0.21.0、torchtitan v0.5.0、dcgm-exporter 4.10.0、py-spy 0.4.4。案例保留事发时的版本。
+- **版本**：训练部分 PyTorch 2.16.0（torchtitan v0.5.0 对齐并验证的版本），推理部分 vLLM v0.35.0 和它固定的 PyTorch 2.14.0；其余是 NCCL 2.32.3、Megatron Core v0.21.0、torchtitan v0.5.0、dcgm-exporter 4.10.0、py-spy 0.4.4。案例保留事发时的版本。
 - **硬件**：理论上限按 H100 SXM 算，显存带宽 3.35 TB/s，BF16 算力 989 TFLOPS。
 
 ## 最终目标

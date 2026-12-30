@@ -446,8 +446,9 @@ trainer = TorchTrainer(
 
 - **`DataConfig` 默认对数据集调用 `streaming_split(64, equal=True)`**，每个训练 worker 拿到一个迭代器，数据边生成边分发。
 - **位置按行 id 记**（`RowIDBasedDataIteratorCheckpointer`）：每个 rank 把已经交给训练的行的 id 异步写成 Parquet，路径是 `{checkpoint_path}/rank={r}/epoch={x}/checkpoint={y}/chunk_{z}.parquet`；`it.state_dict()` 只存 epoch、checkpoint 序号、根路径和 id 列名。恢复时读回所有 rank 写下的 id，在读入时把它们过滤掉。
-- **所以它与 DP 大小无关**，改比例、加数据源也不会读错已读的行。代价是要存下每一行的 id，示例读的是 edu，一个 epoch 1998 万行就是 1998 万个 id，换成 web 是 2.76 亿个；恢复后剩下的行的顺序也不再与不中断时相同。
-- **这是实验性的接口**：`DatasetCheckpointConfig` 标为 alpha，只在 Ray Train V2 里支持，只支持切分过的数据集；`id_column` 的值要全局唯一。`mix` 与这套 checkpoint 能否同时用，本文没有核实。
+- **所以它与 DP 大小无关**；只要 id 在所有来源里都不重复，改比例、加数据源也不会读错已读的行。代价是要存下每一行的 id，示例读的是 edu，一个 epoch 1998 万行就是 1998 万个 id，换成 web 是 2.76 亿个；恢复后剩下的行的顺序也不再与不中断时相同。
+- **这是实验性的接口**：`DatasetCheckpointConfig` 标为 alpha，只在 Ray Train V2 里支持，只支持切分过的数据集；`id_column` 的值要全局唯一。
+- **能和 `mix` 一起用，但三份数据的 id 会撞。**按 2.61.0 的源码，只要计划里每一条输入都来自读取算子就能恢复：过滤加在每一份的读入后面，在 `mix` 之前（`planner.py` 的 `_check_supports_checkpointing`）。过滤用的是同一份已读 id 清单，不分来源。edu 是 web 的子集，合成改写又沿用原文的 id，一篇在 edu 里读过，恢复时 web 里的同一篇和它的改写也会被跳过，而且不报错。混合之前要把来源拼进 id（如 `edu/<id>`）写回 Parquet，或者设 `generate_id_column=True`，让 Ray 按「文件、row group、行号」生成 id（只支持 Parquet）。恢复后 `mix` 的行数从零重新计，比例只对剩下的行成立。这两点是读源码得出的，没有实跑。
 
 什么样的训练值得这样做：
 
@@ -455,7 +456,7 @@ trainer = TorchTrainer(
 |---|---|---|
 | 文本预训练 | 合适：tokenize 一次 187 核·小时，几周的训练反复读 | 每读一遍 tokenize 一遍，还要在训练集群上配 CPU |
 | 多模态、每轮重新做增强 | 增强后的结果每轮不同，存不下 | 合适：解码与增强本来就要在训练时做 |
-| 数据还在变（边训边加） | 每次加数据都要写一批分片、改配方 | 合适：按行 id 记位置，加数据不影响已读的行 |
+| 数据还在变（边训边加） | 每次加数据都要写一批分片、改配方 | 合适：按行 id 记位置，加数据不影响已读的行（id 要跨来源唯一） |
 | 要求逐样本可复现 | 合适：整数位置加种子 | 恢复后顺序不同 |
 
 Table: 先写分片与直接从流水线读的取舍
@@ -520,4 +521,4 @@ Table: 先写分片与直接从流水线读的取舍
 [^q1]: 离线混成一份最简单，但改一次比例要重写 1 TB；训练时按权重读（Megatron 的混合索引、Energon 的 blend、Streaming 的 stream、Ray Data 的 `mix`）能随时改，代价在恢复时。按篇数配比的框架里，按篇 0.60 / 0.25 / 0.15 对应 token 比例 0.594 / 0.336 / 0.069。详见[第五章](#五比例在哪一层)。
 [^q2]: 8B 模型、64 张 H100、MFU 40%（假设）时每秒约 52.7 万 token，只要 2.1 MB/s。贵的是放大：Megatron 的对象存储读取对样本里的每篇文档各发一次请求，默认每次取一整块 256 MiB；web 一个样本约 11.6 篇，合计约 187 GiB/s，是需要量的约 9.5 万倍（读源码推算）；`bin_chunk_nbytes` 调到 64 KiB 时约 23 倍，每秒约 750 个请求。详见[第六章](#六从对象存储读)。
 [^q3]: Megatron 能：位置是一个整数，global batch 896 能被 2 × 56 整除，这一步的 896 个样本不变。Streaming 固定 `num_canonical_nodes` 能；Energon 8.0.0 要求 worker 总数能被新的 rank 数整除，或者事先固定逻辑 worker 数；torchtitan v0.5.0 报错拒绝。详见[第七章](#七接着读)。
-[^q4]: Megatron 的整数只记总数，改权重后混合索引重建：本例在第 200,000 个样本处，web 和 edu 各重读 1 万个，新数据的前 2 万个被跳过，不报错。阶段切换适合换一批新数据。Energon 的 `migrate_dataloader_state()` 按数据集保留进度，新数据集要加在末尾；Ray Data 按行 id 记位置，不受影响。详见[第七章](#七接着读)。
+[^q4]: Megatron 的整数只记总数，改权重后混合索引重建：本例在第 200,000 个样本处，web 和 edu 各重读 1 万个，新数据的前 2 万个被跳过，不报错。阶段切换适合换一批新数据。Energon 的 `migrate_dataloader_state()` 按数据集保留进度，新数据集要加在末尾；Ray Data 按行 id 记位置，不受比例影响，前提是 id 在各来源之间不重复。详见[第七章](#七接着读)。

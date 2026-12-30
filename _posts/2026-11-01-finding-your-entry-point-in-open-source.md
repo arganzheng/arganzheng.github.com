@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-11-14
 ---
 
-一个很典型的第一次贡献是这样开始的：打开 PyTorch 的 issue 列表，按 `good first issue` 过滤，看到 #191394 "[Elastic] FileStore rendezvous leaks the mkstemp file descriptor"——`_create_file_store()` 调了 `tempfile.mkstemp()` 却没有关掉返回的文件描述符。问题描述清楚、附了代码链接、改动显然只有几行。花一个晚上搭好环境、复现、修掉、补一个回归测试，第二天开 PR。然后发现，截至 2026-09-07 查询，这个 issue 下已经挂着 **5 个 open 的 PR**（#194259、#194623、#195137、#195711、#196096），最早的一个 8 月 20 日就开了；issue 评论区里还有同一个账号在同一天用同一段模板留了三次"I'd like to take this one"。你的是第六个。
+一个很典型的第一次贡献是这样开始的：打开 PyTorch 的 issue 列表，按 `good first issue` 过滤，看到 #191394 "[Elastic] FileStore rendezvous leaks the mkstemp file descriptor"——`_create_file_store()` 调了 `tempfile.mkstemp()` 却没有关掉返回的文件描述符。问题描述清楚、附了代码链接、改动显然只有几行。花一个晚上搭好环境、复现、修掉、补一个回归测试，第二天开 PR。然后发现，到 2026-09-07，这个 issue 下已经挂着 **16 个 open 的 PR**（按创建和关闭时间回推），最早的 #191425 7 月 29 日就开了；issue 评论区里还有同一个账号在同一天用同一段模板留了三次"I'd like to take this one"。你的是第十七个。
 
 第二种开始方式是反过来的：不看 issue，直接做自己觉得有用的东西。一个工程师给 vLLM 写了一个新的 KV cache 传输路径，一千多行，测试齐全，性能数据漂亮。PR 开出来两天后收到一句话：这个规模的架构改动需要先有一个 `[RFC]` issue 讨论设计。`docs/contributing/README.md` 的 "Notes for Large Changes" 一节写得很明白，只是他没读到。
 
@@ -69,7 +69,7 @@ flowchart TB
 
 | 失败方式 | 表现 | 根源 |
 |---|---|---|
-| 撞车 | 同一个 issue 下 5 个 open PR；同一个 refactor 有 6 个人各写一版 | 没查重；把"issue 还 open"当成"没人在做" |
+| 撞车 | 同一个 issue 下 16 个 open PR；同一个 refactor 有 6 个人各写一版 | 没查重；把"issue 还 open"当成"没人在做" |
 | 越级 | 千行 PR 没有 RFC；新功能 issue 里塞了一整套 AI 生成的方案 | 不知道项目对"多大的改动要先讨论"有明文规定 |
 | 选了项目不要的 | 单个 typo PR<br/>孤立的 style cleanup<br/>给一个 `needs research` 的 issue 直接发实现 | 没读 `AGENTS.md` / `CONTRIBUTING.md` 里"不欢迎什么"的段落 |
 | 选了做不完的 | 认领一个需要 B200 才能验证的性能优化；认领一个 tracker issue 里的整条线 | 没估规模，没看硬件要求 |
@@ -90,11 +90,11 @@ Table: 选题的四类失败方式
 
 背后的理由和整个系列一样：reviewer 的时间是项目最稀缺的资源。三种选错的题各自浪费它的方式：
 
-- 一个已经有 5 个 PR 的 issue，第 6 个 PR 消耗 reviewer 的时间却几乎不增加价值
+- 一个已经有 16 个 PR 的 issue，第 17 个 PR 消耗 reviewer 的时间却几乎不增加价值
 - 一个没有 RFC 的千行 PR，reviewer 要先在 PR 里补上本该在 issue 里发生的设计讨论
 - 一个 typo PR 要走完 CI、review、merge 的全部开销，收益是一个字母
 
-反过来，maintainer 最希望有人来做的，是**他们已经决定要做、写清楚了要什么、但自己没时间做**的事——在 PyTorch 是 `actionable` 加上 maintainer 一句"I'd review a PR that ..."，在 vLLM 是 `help wanted` 加上 issue 正文里的分步骤说明。
+反过来，maintainer 最希望有人来做的，是**他们已经决定要做、写清楚了要什么、但自己没时间做**的事——在 PyTorch 是 `actionable` 加上 maintainer 一句"I'd review a proper fix for this ..."，在 vLLM 是 `help wanted` 加上 issue 正文里的分步骤说明。
 
 ### 3. 两个项目
 
@@ -120,7 +120,7 @@ Table: 选题各环节的 PyTorch 与 vLLM 对照（标签规模（2026-09-07）
 
 | 信号 | 在哪看 | 有效多久 | 过期的样子 |
 |---|---|---|---|
-| 同一个 issue 下的 open PR 数 | `gh pr list --state open --search "<n> in:body"` | 当天 | 最新 15 个 `actionable` issue 几乎都在 24 小时内有了 PR，多的有 5 个 |
+| 同一个 issue 下的 open PR 数 | `gh pr list --state open --search "<n> in:body"` | 当天 | 最新 15 个 `actionable` issue 几乎都在 24 小时内有了 PR |
 | CI 看板上的一条失败 | vLLM 的 CI Failures Dashboard、PyTorch 的 HUD | 当天到几天 | 别人修了，或者 bot 开的 `DISABLED test_xxx` issue 被关掉 |
 | maintainer 最后一条评论的态度 | issue 页 | 当天读到的那条 | 三个月前的一句「欢迎 PR」在打分表里已经是减分项 |
 | 查重结论「没人在做同一件事」 | 三条 `gh` 命令 | 几天 | [《两个真实 PR 的完整走读》](/two-real-prs-pytorch-and-vllm.html)里 #48724 的「不重复」声明在 08-18 之后就不成立了 |
@@ -153,7 +153,7 @@ Table: 选题信号按有效期排
 | 六 | 文档与类型缺口 | 三处"不欢迎单个 typo"的原文<br/>怎么把小修改做成体系<br/>一个真实例子 |
 | 七 | 不起眼但有价值 | 补测试、deprecation、把 issue 复现变成测试、测量本身就是贡献 |
 | 八 | 先讨论与查重 | 两个项目的明文规则<br/>三条命令<br/>认领留言的写法与反例<br/>"一周后会不会被关"的预测器 |
-| 九 | 贡献日志 | 切入点清单模板<br/>PyTorch 三个候选、vLLM 三个候选（2026-09-07 实查）<br/>选定一个 |
+| 九 | 贡献日志 | 切入点清单模板<br/>PyTorch 三个候选、vLLM 三个候选（2026-09-07 实查）<br/>逐个判断能不能动手 |
 | 十 | 本文小结 | 要点 · 对照表 · 文件位置 |
 | 十一 | 自测 | 5 道题 |
 
@@ -694,9 +694,9 @@ PyTorch #183036 "Adadelta uses SGD in its examples"（SGD：stochastic gradient 
 - **2026-05-11**：两位非 maintainer 确认问题存在、讨论要不要自己提
 - **2026-08-10**：@janeyx99（optimizer 维护者）：I'd review a proper fix for this that doesn't cause the same issue for all other optimizers
 - **2026-08-11**：@janeyx99：i meant to open this to the community
-- **2026-09-02**：有人指出 PR #185401 已修（实查：#185401 "docs: make optimizer load_state_dict example generic" 状态为 CLOSED、未合入）
+- **2026-09-02**：有人指出 PR #185401 已修。确实如此：#185401 "docs: make optimizer load_state_dict example generic" 在 2026-05-30 已经合入，v2.14.0 里就有这个修复。它的页面显示 Closed 而不是 Merged，因为 PyTorch 由机器人把 commit 推到 main 再关闭 PR，是否合入要看有没有 `Merged` 标签
 
-maintainer 那句话就是"成体系"的具体含义：不是把 Adadelta 页面上的 `SGD` 换成 `Adadelta`（那是 typo 级），而是修示例的**生成方式**，让所有 optimizer 页面都不再出现这个问题。这个 issue 到查询时仍 open、仍 `actionable`、没有 open PR——是本篇第九章 PyTorch 候选清单里的一个。
+maintainer 那句话就是"成体系"的具体含义：不是把 Adadelta 页面上的 `SGD` 换成 `Adadelta`（那是 typo 级），而是修示例的**生成方式**，让所有 optimizer 页面都不再出现这个问题。#185401 正是这样改的：把所有 optimizer 共用的那段示例改成通用写法。这个 issue 到查询时仍 open、仍 `actionable`、没有 open PR，看起来是空位，其实早已修好；只查 open PR 查不出来，还要查已合入的修复（第八章）。
 
 ## 七、不起眼但有价值的工作
 
@@ -799,9 +799,18 @@ vLLM 把查重写成了可以直接复制的命令。`AGENTS.md` 的 "Duplicate-
 2. 有没有 PR 在正文里引用了这个 issue 号
 3. 有没有 PR 在标题或正文里提到了同一块代码（关键词要短，例如 `flashinfer_utils`、`mkstemp`、`_create_file_store`）
 
-第三条最容易被省掉，但正是它能抓到那些**没有链 issue 的重复 PR**——PyTorch #191394 的 5 个 PR 里，用关键词 `mkstemp` 搜能全部找到，用 issue 号搜会漏掉标题里没写编号的。
+第三条最容易被省掉，但正是它能抓到那些**没有链 issue 的重复 PR**。
 
-同样的命令换个 `--repo` 就能用在 PyTorch 上。本篇第九章的清单就是这样查出来的。
+同样的命令换个 `--repo` 就能用在 PyTorch 上。
+
+三条命令都只查 open 的 PR，还差一步：**查这个问题是不是已经修好了**。issue 没关不等于没修，修复 PR 可能没有链到它。
+
+```bash title="查已经合入的修复：PyTorch 看 Merged 标签，vLLM 看 merged 状态"
+gh pr list --repo pytorch/pytorch --state closed --search "label:Merged <关键词>"
+gh pr list --repo vllm-project/vllm --state merged --search "<关键词>"
+```
+
+再打开 main 上对应的源码看一眼，确认问题还在。第六章的 #183036 就是反例：没有 open PR，但修复早在三个多月前就合入了。
 
 ### 3. 认领留言：怎么写、怎么不写
 
@@ -834,7 +843,7 @@ I'd like to take this one (`<issue title 截断>`). I'll dig into the root cause
 | 信号 | 加分 | 减分 |
 |---|---|---|
 | 标签 | PyTorch `actionable` / `good first issue` / `OSS contribution wanted`；vLLM `help wanted` / `good first issue` | PyTorch `needs research` / `needs design` / `low priority` / `internal ramp-up task`；vLLM `stale` |
-| maintainer 最后一条评论 | "I'd review a PR that ..." / "Sure" / 给出了具体要求 | "we should discuss" / 指向一个 RFC / 三个月前 |
+| maintainer 最后一条评论 | "I'd review a proper fix for this ..." / "Sure" / 给出了具体要求 | "we should discuss" / 指向一个 RFC / 三个月前 |
 | open PR 数（三条命令） | 0 | ≥1 且最近有更新；≥3 无论状态 |
 | 规模 | 几行到一两百行；改动落在一两个文件 | >500 行无 RFC；跨多个 `module:` |
 | 硬件 | 你手上的卡能复现 | 需要 B200 / 多机 / 特定厂商 |
@@ -849,9 +858,11 @@ Table: 一周后会不会被关的打分表
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 290}}}%%
-%% 图：动手写 PR 之前的判断链：查重、硬性减分项、是否先讨论
+%% 图：动手写 PR 之前的判断链：是否已修好、查重、硬性减分项、是否先讨论
 flowchart TB
-    C["<b>一个候选 issue</b><br/>先跑三条查重命令"] --> DUP{"已有 open PR？"}
+    C["<b>一个候选 issue</b><br/>先跑三条查重命令，再查已合入的修复"] --> DONE{"已经修好？"}
+    DONE -->|"是"| STOP0["<b>不用做</b><br/>留言指出修复 PR，请 maintainer 关闭 issue"]
+    DONE -->|"否"| DUP{"已有 open PR？"}
     DUP -->|"有，做法相同"| STOP1["<b>不开新 PR</b><br/>可以去 review / 测试已有的那个"]
     DUP -->|"有，做法实质不同"| EXP["在 issue 里说明区别，等回应"]
     DUP -->|"没有"| HARD{"踩中硬性减分项？"}
@@ -896,9 +907,9 @@ Table: 开源项目候选切入点的信息模板
 
 | # | issue | 来源 | 是否已有人在做 | 预计规模 | 需先讨论? | 结论 |
 |---|---|---|---|---|---|---|
-| P1 | #183036 Adadelta uses SGD in its examples | `actionable` + `module: docs` + `module: optimizer` | **无 open PR**（#185401 已关闭未合入）<br/>最后评论 2026-09-02 称"已修"但实查未合入<br/>maintainer @janeyx99 2026-08-10："I'd review a proper fix for this that doesn't cause the same issue for all other optimizers" | 几十行，`torch/optim/` 下示例的生成方式；无硬件要求 | 否——maintainer 已写明要什么；留言确认理解即可 | **选定**：范围清楚、有 maintainer 承诺 review、无竞争者、符合"成体系而非单点"的要求 |
+| P1 | #183036 Adadelta uses SGD in its examples | `actionable` + `module: docs` + `module: optimizer` | 无 open PR，但 **#185401 已于 2026-05-30 合入**（页面显示 Closed，带 `Merged` 标签）<br/>最后评论 2026-09-02 也指出已修<br/>maintainer @janeyx99 2026-08-10："I'd review a proper fix for this that doesn't cause the same issue for all other optimizers" | 已无改动可做 | 否 | **放弃**：已经修好，只是 issue 没关；可做的是留言指出修复 PR，请 maintainer 关闭 |
 | P2 | #194344 Testing: Add/Extend dtype-converting copy to CPU test | `actionable` + `module: correctness (silent)` + `module: accelerator` | PR #194631 open（2026-08-24，设备通用测试，最后更新 2026-08-26，无 review decision）<br/>#194396 已关闭<br/>@malfet 2026-08-24 写明"non-MPS specific test" | 一个测试函数；需要 MPS 或任一加速器验证 | 否 | **放弃**：#194631 已按 maintainer 要求做了；可做的事是去 review 它 |
-| P3 | #191394 [Elastic] FileStore rendezvous leaks the mkstemp file descriptor | `good first issue` + `module: elastic` | **5 个 open PR**：#194259（08-20）、#194623（08-24）、#195137（08-28）、#195711（09-02）、#196096（09-05）；评论区有模板化认领 | 几行；无硬件要求 | 否 | **放弃**：第六个 PR 没有价值；这个 issue 的问题不是缺人修，是缺一个 maintainer 从 5 个里挑一个 |
+| P3 | #191394 [Elastic] FileStore rendezvous leaks the mkstemp file descriptor | `good first issue` + `module: elastic` | **16 个 open PR**（回推），最早的是 #191425（07-29）；评论区有模板化认领 | 几行；无硬件要求 | 否 | **放弃**：第十七个 PR 没有价值；这个 issue 不缺人修，缺一个 maintainer 从里面挑一个 |
 
 Table: PyTorch 的三个候选 issue
 
@@ -920,16 +931,16 @@ Table: vLLM 的三个候选 issue
 
 ### 4. 选定与下一步
 
-清单上六个候选，两个"放弃"是因为撞车（P3、V3），一个"放弃"是因为已被按要求做完（P2），两个"备选"分别因为已基本完成（V1）和门槛高需先确认方向（V2）。选定 **P1 #183036**。下一步不是写代码，而是一条留言：说明已核对无 open PR、理解 @janeyx99 要的是"不让其他 optimizer 出同样问题"的修法、给出打算怎么改示例的生成方式、问一句这个方向是否可以。得到回应（或 4 个工作日无回应后按 `CONTRIBUTING.md` "Merging your Change" 一节的建议 ping 一次）再进入《做出一个能被合入的改动》。
+清单上六个候选，两个"放弃"是因为撞车（P3、V3），一个"放弃"是因为已被按要求做完（P2），一个"放弃"是因为早已修好（P1），两个"备选"分别因为已基本完成（V1）和门槛高需先确认方向（V2）。**六个候选里没有一个可以直接动手**，这在选题时很常见。下一步有两条路：手上有支持 FlashInfer 的多卡机器，就去 **V2 #40544** 留言，说明已核对无 open PR、打算怎么拆，问一句"这条路径现在还是想要的吗"，得到回应再进入《做出一个能被合入的改动》；没有，就换一个池子重新取候选。
 
-这张清单还说明，在 2026 年的 PyTorch 和 vLLM，**`good first issue` 是竞争最激烈的池子**，因为它是每个新人和每个 agent 的第一个过滤条件。真正空着的位置在 `actionable` + `module: docs`、`needs reproduction`、`skipped`、`help wanted` 里那些需要读代码或需要测量的任务——它们要多花一两个小时理解，回报是没人和你抢。
+这张清单还说明，在 2026 年的 PyTorch 和 vLLM，**`good first issue` 是竞争最激烈的池子**，因为它是每个新人和每个 agent 的第一个过滤条件。更可能空着的是 `needs reproduction`、`skipped`、`help wanted` 里那些需要读代码或需要测量的任务——它们要多花一两个小时理解，回报是没人和你抢。
 
 ## 十、本文小结
 
 ### 1. 要点回顾
 
 - **核心问题**
-  - maintainer 最想要的：他们已决定要做、写清了要什么、自己没时间做的事——PyTorch 的 `actionable` + "I'd review a PR that ..."；vLLM 的 `help wanted` + 分步骤正文。
+  - maintainer 最想要的：他们已决定要做、写清了要什么、自己没时间做的事——PyTorch 的 `actionable` + "I'd review a proper fix for this ..."；vLLM 的 `help wanted` + 分步骤正文。
   - 一周内不被关的预测器：标签状态 · maintainer 最后一条评论 · open PR 数 · 规模与 RFC 门槛 · 硬件 · 项目政策。
 - **标签**
   - PyTorch 682 个分五层前缀 + 一组状态标签（`needs reproduction` → `needs research` → `needs design` → `actionable`）；`labeler.yml` 按路径、`label_to_label.yml` 按标签推导（`module: dynamo` → `oncall: pt2`）。
@@ -952,7 +963,7 @@ Table: vLLM 的三个候选 issue
   - PyTorch：短 issue 只说问题 → 等 `actionable` → PR；三个 PR 模板 = 三种合法起点。
   - vLLM：三条 `gh` 命令 → Fail-closed；认领留言要带核对结果、定位、方案、规模、一个问题。
 - **清单**
-  - 六个候选放弃三个、备选两个、选定一个（#183036）；`good first issue` 是最挤的池子。
+  - 六个候选放弃四个、备选两个，没有一个可以直接动手；#183036 看似空位，修复早已合入，查重要连已合入的 PR 一起查。`good first issue` 是最挤的池子。
 
 ### 2. PyTorch 与 vLLM 对照
 
@@ -997,7 +1008,7 @@ Table: 本篇涉及的文件位置
 
    <details markdown="1"><summary>答案</summary>
 
-   needs reproduction → needs research → needs design → actionable；只有 `actionable`（或 maintainer 明确说 “I'd review a PR that ...”）才该动手，前三档动手的 PR 大概率因方向未定被关。
+   needs reproduction → needs research → needs design → actionable；只有 `actionable`（或 maintainer 明确说 “I'd review a proper fix for this ...”）才该动手，前三档动手的 PR 大概率因方向未定被关。
 
    </details>
 
@@ -1040,5 +1051,5 @@ Table: 本篇涉及的文件位置
 
    </details>
 
-[^q0]: 他们已经决定要做、写清了要什么、自己没时间做的事——PyTorch 里是带 `actionable` 状态标签、或 maintainer 评论里写了 “I'd review a PR that ...” 的 issue；vLLM 里是 `help wanted` 加分步骤正文的 issue、Job Board 上的四类链接、已接受但没人实现的 RFC（[第二章](#二标签maintainer-表达想要什么的主渠道)、[第三章](#三rfc-与-roadmap大改动从哪里开始)）。另外两类稳定的需求：CI 失败（vLLM 的 Project 20 看板 + `failures.md` 操作手册；PyTorch 的 HUD + bot 自动开的 `DISABLED` issue，修好自动重新启用）（[第四章](#四ci-失败低风险高感谢度的切入点)）与性能回归（带数字的报告本身就是贡献）（[第五章](#五性能回归带数字的报告本身就是贡献)）。不受欢迎的：单个 typo、纯格式改动（[第六章](#六文档类型与不欢迎单个-typo)）。
+[^q0]: 他们已经决定要做、写清了要什么、自己没时间做的事——PyTorch 里是带 `actionable` 状态标签、或 maintainer 评论里写了 “I'd review a proper fix for this ...” 的 issue；vLLM 里是 `help wanted` 加分步骤正文的 issue、Job Board 上的四类链接、已接受但没人实现的 RFC（[第二章](#二标签maintainer-表达想要什么的主渠道)、[第三章](#三rfc-与-roadmap大改动从哪里开始)）。另外两类稳定的需求：CI 失败（vLLM 的 Project 20 看板 + `failures.md` 操作手册；PyTorch 的 HUD + bot 自动开的 `DISABLED` issue，修好自动重新启用）（[第四章](#四ci-失败低风险高感谢度的切入点)）与性能回归（带数字的报告本身就是贡献）（[第五章](#五性能回归带数字的报告本身就是贡献)）。不受欢迎的：单个 typo、纯格式改动（[第六章](#六文档类型与不欢迎单个-typo)）。
 [^q1]: 看几个预测器：**标签状态**——PyTorch 的状态 needs reproduction / needs research / needs design / actionable，只有走到 actionable 才该动手；**maintainer 最后一条评论**是「欢迎 PR」还是「需要先讨论」；**同一 issue 下已有的 open PR 数**（有人在做就别重复）；**规模与 RFC 门槛**（vLLM > 500 行架构改动无 RFC 不 review；PyTorch 大改动走 pytorch/rfcs 仓库）；**硬件**（你没有的 GPU 上的 bug 修不了）；**项目政策**（vLLM 6 个 open PR 上限、stale bot）。标签怎么读：PyTorch 682 个分五层前缀 + 状态标签；vLLM 63 个平铺，`mergify.yml` 按路径 / 标题打 PR 标签、`issue_autolabel.yml` 按关键词打 issue 标签。原则：从 maintainer 已表达的需求出发，比自己想一个「好主意」被接受的概率高一个量级。详见[第二章](#二标签maintainer-表达想要什么的主渠道)、[第三章](#三rfc-与-roadmap大改动从哪里开始)、[第八章](#八先讨论再动手以及查重)。

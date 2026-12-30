@@ -99,7 +99,7 @@
   },
   {
    "caption": "D 走完 2/2 步离开。D 若在第 3 轮与 A 同批，第 4 轮就能走完；队头阻塞让它晚了 4 轮，而上限 3 个槽从没用满。",
-   "code": "while self._waiting and len(self._running) < self.max_num_running_reqs:",
+   "code": "while self._waiting and waiting_budget and len(self._running) < self.max_num_running_reqs:",
    "show": [
     "run-8-D",
     "fin-8-D",

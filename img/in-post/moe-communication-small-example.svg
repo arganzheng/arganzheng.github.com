@@ -1,0 +1,157 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 422" width="760" height="422" role="img" aria-labelledby="t d">
+<title id="t">4 张卡、8 个专家的小例子</title>
+<desc id="d">每个 token 选 2 个专家，按 token 所在的卡和专家所在的卡计数，得到 4 乘 4 的流量矩阵。每行都是 4，列和是 5、3、4、4。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="422" fill="#fff" />
+<text class="sub" x="20" y="24">① router 给每个 token 选 2 个专家</text>
+<rect x="20" y="36" width="172" height="112" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="106" y="56" text-anchor="middle">rank0（专家 e0、e1）</text>
+<rect x="38" y="66" width="34" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="55.0" y="82.96" text-anchor="middle">t0</text>
+<path class="arr" d="M72,79 L98,79" marker-end="url(#ar)" />
+<rect x="100" y="66" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="117.0" y="82.96" text-anchor="middle">e1</text>
+<rect x="138" y="66" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="155.0" y="82.96" text-anchor="middle">e4</text>
+<rect x="38" y="104" width="34" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="55.0" y="120.96" text-anchor="middle">t1</text>
+<path class="arr" d="M72,117 L98,117" marker-end="url(#ar)" />
+<rect x="100" y="104" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="117.0" y="120.96" text-anchor="middle">e2</text>
+<rect x="138" y="104" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="155.0" y="120.96" text-anchor="middle">e7</text>
+<rect x="202" y="36" width="172" height="112" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="288" y="56" text-anchor="middle">rank1（专家 e2、e3）</text>
+<rect x="220" y="66" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="237.0" y="82.96" text-anchor="middle">t2</text>
+<path class="arr" d="M254,79 L280,79" marker-end="url(#ar)" />
+<rect x="282" y="66" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="299.0" y="82.96" text-anchor="middle">e0</text>
+<rect x="320" y="66" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="337.0" y="82.96" text-anchor="middle">e5</text>
+<rect x="220" y="104" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="237.0" y="120.96" text-anchor="middle">t3</text>
+<path class="arr" d="M254,117 L280,117" marker-end="url(#ar)" />
+<rect x="282" y="104" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="299.0" y="120.96" text-anchor="middle">e3</text>
+<rect x="320" y="104" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="337.0" y="120.96" text-anchor="middle">e6</text>
+<rect x="384" y="36" width="172" height="112" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="470" y="56" text-anchor="middle">rank2（专家 e4、e5）</text>
+<rect x="402" y="66" width="34" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="419.0" y="82.96" text-anchor="middle">t4</text>
+<path class="arr" d="M436,79 L462,79" marker-end="url(#ar)" />
+<rect x="464" y="66" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="481.0" y="82.96" text-anchor="middle">e0</text>
+<rect x="502" y="66" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="519.0" y="82.96" text-anchor="middle">e4</text>
+<rect x="402" y="104" width="34" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="419.0" y="120.96" text-anchor="middle">t5</text>
+<path class="arr" d="M436,117 L462,117" marker-end="url(#ar)" />
+<rect x="464" y="104" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="481.0" y="120.96" text-anchor="middle">e0</text>
+<rect x="502" y="104" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="519.0" y="120.96" text-anchor="middle">e2</text>
+<rect x="566" y="36" width="172" height="112" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="652" y="56" text-anchor="middle">rank3（专家 e6、e7）</text>
+<rect x="584" y="66" width="34" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="601.0" y="82.96" text-anchor="middle">t6</text>
+<path class="arr" d="M618,79 L644,79" marker-end="url(#ar)" />
+<rect x="646" y="66" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="663.0" y="82.96" text-anchor="middle">e1</text>
+<rect x="684" y="66" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="701.0" y="82.96" text-anchor="middle">e7</text>
+<rect x="584" y="104" width="34" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="601.0" y="120.96" text-anchor="middle">t7</text>
+<path class="arr" d="M618,117 L644,117" marker-end="url(#ar)" />
+<rect x="646" y="104" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="663.0" y="120.96" text-anchor="middle">e5</text>
+<rect x="684" y="104" width="34" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="701.0" y="120.96" text-anchor="middle">e7</text>
+<text class="sub" x="20" y="178">② 换成「从哪张卡到哪张卡」，数份数：这就是 dispatch 的流量矩阵</text>
+<text class="cellt" x="205.0" y="204" text-anchor="middle">→ rank0</text>
+<text class="cellt" x="315.0" y="204" text-anchor="middle">→ rank1</text>
+<text class="cellt" x="425.0" y="204" text-anchor="middle">→ rank2</text>
+<text class="cellt" x="535.0" y="204" text-anchor="middle">→ rank3</text>
+<text class="cellt" x="635" y="204" text-anchor="middle">发出</text>
+<text class="cellt" x="140" y="232" text-anchor="end">rank0 发</text>
+<rect x="150" y="212" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="188.0" y="215" width="34" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="205.0" y="231.96" text-anchor="middle">t0</text>
+<rect x="260" y="212" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="298.0" y="215" width="34" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="315.0" y="231.96" text-anchor="middle">t1</text>
+<rect x="370" y="212" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="408.0" y="215" width="34" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="425.0" y="231.96" text-anchor="middle">t0</text>
+<rect x="480" y="212" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="518.0" y="215" width="34" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="535.0" y="231.96" text-anchor="middle">t1</text>
+<rect x="600" y="212" width="70" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="numb" x="635.0" y="231.96" text-anchor="middle">4</text>
+<text class="cellt" x="140" y="264" text-anchor="end">rank1 发</text>
+<rect x="150" y="244" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="188.0" y="247" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="205.0" y="263.96" text-anchor="middle">t2</text>
+<rect x="260" y="244" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="298.0" y="247" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="315.0" y="263.96" text-anchor="middle">t3</text>
+<rect x="370" y="244" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="408.0" y="247" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="425.0" y="263.96" text-anchor="middle">t2</text>
+<rect x="480" y="244" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="518.0" y="247" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="535.0" y="263.96" text-anchor="middle">t3</text>
+<rect x="600" y="244" width="70" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="numb" x="635.0" y="263.96" text-anchor="middle">4</text>
+<text class="cellt" x="140" y="296" text-anchor="end">rank2 发</text>
+<rect x="150" y="276" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="170.0" y="279" width="34" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="187.0" y="295.96" text-anchor="middle">t4</text>
+<rect x="206.0" y="279" width="34" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="223.0" y="295.96" text-anchor="middle">t5</text>
+<rect x="260" y="276" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="298.0" y="279" width="34" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="315.0" y="295.96" text-anchor="middle">t5</text>
+<rect x="370" y="276" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="408.0" y="279" width="34" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="425.0" y="295.96" text-anchor="middle">t4</text>
+<rect x="480" y="276" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="off" x="535.0" y="296" text-anchor="middle">0</text>
+<rect x="600" y="276" width="70" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="numb" x="635.0" y="295.96" text-anchor="middle">4</text>
+<text class="cellt" x="140" y="328" text-anchor="end">rank3 发</text>
+<rect x="150" y="308" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="188.0" y="311" width="34" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="205.0" y="327.96" text-anchor="middle">t6</text>
+<rect x="260" y="308" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="off" x="315.0" y="328" text-anchor="middle">0</text>
+<rect x="370" y="308" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="408.0" y="311" width="34" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="425.0" y="327.96" text-anchor="middle">t7</text>
+<rect x="480" y="308" width="110" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="500.0" y="311" width="34" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="517.0" y="327.96" text-anchor="middle">t6</text>
+<rect x="536.0" y="311" width="34" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="553.0" y="327.96" text-anchor="middle">t7</text>
+<rect x="600" y="308" width="70" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="numb" x="635.0" y="327.96" text-anchor="middle">4</text>
+<text class="cellt" x="140" y="366" text-anchor="end">收到</text>
+<rect x="150" y="346" width="110" height="32" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="numb" x="205.0" y="365.96" text-anchor="middle">5</text>
+<rect x="260" y="346" width="110" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="numb" x="315.0" y="365.96" text-anchor="middle">3</text>
+<rect x="370" y="346" width="110" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="numb" x="425.0" y="365.96" text-anchor="middle">4</text>
+<rect x="480" y="346" width="110" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="numb" x="535.0" y="365.96" text-anchor="middle">4</text>
+<rect x="600" y="346" width="70" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="numb" x="635.0" y="365.96" text-anchor="middle">16</text>
+<text class="cellt" x="20" y="406">每张卡都发出 4 份，收到的却是 5、3、4、4 份。发多少自己知道，收多少要看别人的路由。</text>
+</svg>

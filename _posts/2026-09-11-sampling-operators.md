@@ -493,7 +493,7 @@ def _topp_split_count(batch_size: int, vocab_size: int, num_sm: int) -> int:
 
 表：融合采样的两次判断
 
-启动时的那次很普通：是不是 NVIDIA 的卡、装没装 FlashInfer、有没有被环境变量关掉，清单在[附录](#1-启动时检查什么)。本章讲每一步的那次。
+启动时的那次很普通：是不是 NVIDIA 的卡、FlashInfer 的 kernel 能不能用、有没有被环境变量关掉，清单在[附录](#1-启动时检查什么)。本章讲每一步的那次。
 
 ### 2. 五个请求，一个一个加进来
 
@@ -1129,12 +1129,12 @@ else:
 
 1. 平台是 CUDA；
 2. `VLLM_USE_FLASHINFER_SAMPLER` 没有设成 0（默认开）；
-3. 装了 FlashInfer；
+3. FlashInfer 的 kernel 拿得到：装了预编译包 `flashinfer-cubin`，或者机器上有 `nvcc` 和 `ninja` 能现编；
 4. GPU 的架构在 FlashInfer 支持的范围内；
 5. SM 数多于 16；
 6. FlashInfer 能给当前的 GPU 和 CUDA 版本编译代码。
 
-第 3 到 6 项不过时，用户**自己**设了 `VLLM_USE_FLASHINFER_SAMPLER=1` 就报错，没设就警告一条并改用分步。「默认值可以悄悄退回去，用户点名要的不行」这条规矩，见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)。
+第 3 到 6 项不过时，用户**自己**设了 `VLLM_USE_FLASHINFER_SAMPLER=1` 就报错，没设就警告一条并改用分步。FlashInfer 这个 Python 包本身不在检查之列：它是 vLLM CUDA 版的必装依赖，真没装时，第 2 项过了之后的导入会直接抛 `ImportError`，不会退回分步。「默认值可以悄悄退回去，用户点名要的不行」这条规矩，见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)。
 
 另外两种情况也会关掉融合采样：启动时要求返回采样掩码（`return_sampling_mask`）；XPU 上要求用 fp64 的噪声。
 

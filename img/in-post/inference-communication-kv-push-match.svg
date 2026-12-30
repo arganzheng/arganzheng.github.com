@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 322" width="760" height="322" role="img" aria-labelledby="t d">
+<title id="t">push 时 P 侧怎样把两边配上</title>
+<desc id="d">D 的登记和 P 算完的 block 谁先到都可以。先到的记在表里，后到的查另一张表，配上就发起 RDMA WRITE。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="322" fill="#fff" />
+<rect x="250" y="10" width="260" height="300" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="380" y="32" text-anchor="middle">P 的写线程：两张等待表</text>
+<text class="cellt" x="264" y="62">D 登记过、P 还没算完</text>
+<text class="cellt" x="264" y="172">P 算完了、D 还没登记</text>
+<rect x="264" y="72" width="70" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="299.0" y="90.96" text-anchor="middle">req-7</text>
+<rect x="334" y="72" width="162" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="415.0" y="90.96" text-anchor="middle">D 的 block 5、9</text>
+<rect x="264" y="104" width="70" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="334" y="104" width="162" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="264" y="182" width="70" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="299.0" y="200.96" text-anchor="middle">req-8</text>
+<rect x="334" y="182" width="162" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="415.0" y="200.96" text-anchor="middle">P 的 block 21、22</text>
+<rect x="264" y="214" width="70" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="334" y="214" width="162" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="380" y="276" text-anchor="middle">新来一条，先查另一张表</text>
+<text class="cellt" x="380" y="295" text-anchor="middle">有：配上，发 WRITE；没有：记下等</text>
+<rect x="20" y="72" width="170" height="46" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="105.0" y="98.96" text-anchor="middle">decode worker</text>
+<text class="cellt" x="105" y="136" text-anchor="middle">分好 block 就登记</text>
+<path class="arr" d="M190,95 L250,95" marker-end="url(#ar)" />
+<text class="tick" x="220" y="87" text-anchor="middle">PUSH_REG</text>
+<rect x="20" y="182" width="170" height="46" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="105.0" y="208.96" text-anchor="middle">prefill scheduler</text>
+<text class="cellt" x="105" y="246" text-anchor="middle">算完就把 block 交过来</text>
+<path class="arr" d="M190,205 L250,205" marker-end="url(#ar)" />
+<rect x="570" y="72" width="170" height="46" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="655.0" y="98.96" text-anchor="middle">req-7 算完时</text>
+<text class="cellt" x="655" y="138" text-anchor="middle">它在上面的表里，配上</text>
+<rect x="570" y="182" width="170" height="46" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="655.0" y="208.96" text-anchor="middle">req-8 的登记到时</text>
+<text class="cellt" x="655" y="248" text-anchor="middle">它在下面的表里，配上</text>
+<path class="arr" d="M510,95 L570,95" marker-end="url(#ar)" />
+<path class="arr" d="M510,205 L570,205" marker-end="url(#ar)" />
+<text class="cellt" x="655" y="282" text-anchor="middle">网卡 WRITE 到 D 的显存</text>
+<text class="cellt" x="655" y="301" text-anchor="middle">写完通知 D</text>
+</svg>

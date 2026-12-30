@@ -224,7 +224,9 @@ $$
 
 ### 2. 训练的一步怎样分
 
-训练的一步按先后分五段：等数据、前向、反向、等通信、优化器更新。难点在计时。PyTorch 把 kernel 提交给 GPU 后立刻返回，直接在代码两头取时间，量到的是提交用了多久，不是算了多久。要先让 GPU 做完：
+训练的一步按先后分五段：等数据、前向、反向、等通信、优化器更新。再单独量一个总时间，减去各段，剩下的就是没有列出来的事，例如写日志、存 checkpoint。
+
+难点在计时。PyTorch 把 kernel 提交给 GPU 后立刻返回，直接在代码两头取时间，量到的是提交用了多久，不是算了多久。要先让 GPU 做完：
 
 ```python title="给一步分段计时：每段结束时先等 GPU 做完"
 import time, torch
@@ -233,20 +235,32 @@ def now():
     torch.cuda.synchronize()          # 等已经提交的 kernel 全部做完
     return time.perf_counter()
 
-for step, batch in enumerate(loader_iter):
+it = iter(loader)
+for step in range(total_steps):
     if step % 50 == 0:                # 只在少数几步上量：同步会打断重叠，让这一步变慢
-        t0 = now(); loss = model(batch)
-        t1 = now(); loss.backward()
-        t2 = now(); optimizer.step(); optimizer.zero_grad()
-        t3 = now()
-        print(f"step={step} fwd={t1-t0:.4f} bwd={t2-t1:.4f} opt={t3-t2:.4f}")
+        t0 = now(); batch = next(it)                          # 等数据
+        t1 = now(); loss = model(batch)                       # 前向
+        t2 = now(); loss.backward()                           # 反向，DDP 的梯度同步也在里面
+        t3 = now(); optimizer.step(); optimizer.zero_grad()   # 优化器
+        t4 = now(); after_step(step, loss)                    # 学习率、日志、checkpoint
+        total = now() - t0
+        seg = {"data": t1 - t0, "fwd": t2 - t1, "bwd+comm": t3 - t2, "opt": t4 - t3}
+        rest = total - sum(seg.values())                      # 剩余：四段以外的事
+        print(f"step={step} total={total:.4f} rest={rest:.4f}",
+              *(f"{k}={v:.4f}" for k, v in seg.items()))
     else:
-        model(batch).backward(); optimizer.step(); optimizer.zero_grad()
+        loss = model(next(it)); loss.backward()
+        optimizer.step(); optimizer.zero_grad(); after_step(step, loss)
 ```
 
-用 CPU 上的小模型跑通过流程，没有在真实集群上运行过。
+用 CPU 上的小模型跑通过流程（去掉 GPU 同步），没有在真实集群上运行过。
 
-等数据的时间在取下一个 batch 的那一行前后量，不需要同步。为什么会这样异步，见[《PyTorch 性能优化与调试》](/pytorch-performance-optimization-and-debugging.html#四度量3profiler-与-nsight怎么看出瓶颈属于哪一类)。
+代码只分出四段，**等通信混在反向里**。DDP 一边做反向，一边在后台同步已经算好的梯度，两件事重叠，在代码两头计时分不开。要看通信拖了多少，有两个办法：
+
+1. **关掉同步再量一次反向**：在 `with model.no_sync():` 里做前向和反向，DDP 就不同步梯度。前后两次反向之差，是没有被重叠掉的通信时间。这会让各 rank 的参数不再一致，只能在诊断用的任务里做；
+2. **抓一段 GPU 时间线**：直接看通信和计算各占哪一段，见[《训练变慢》](/slow-training-from-step-time-to-root-cause.html#5-四个方向在-gpu-时间线上的样子)。
+
+`rest` 超过 `total` 的一成，就先去看 `after_step` 里做了什么。PyTorch 为什么会这样异步，见[《PyTorch 性能优化与调试》](/pytorch-performance-optimization-and-debugging.html#四度量3profiler-与-nsight怎么看出瓶颈属于哪一类)。
 
 ### 3. 推理的一个请求怎样分
 

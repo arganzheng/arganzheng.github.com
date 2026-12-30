@@ -1,0 +1,14 @@
+# 去掉的内容去了哪里 for /versions/cpp-for-ai-infra-series-recap-and-self-test/2026-12-11/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "八篇的逐篇回顾"
+    status: 合并
+    to: "[《系列总结》](/cpp-for-ai-infra-series-recap-and-self-test.html)第二章"
+    why: "按十七篇重写。"
+  - item: "贯穿全系列的几条线：引用计数、RAII、分派、符号与 ABI、错误"
+    status: 合并
+    to: "[《系列总结》](/cpp-for-ai-infra-series-recap-and-self-test.html)第三章"
+    why: "保留线索，篇目换成新的，补上对象图和 `scale_shift_cpu` 的逐行回答。"
+  - item: "误区表与自测"
+    status: 合并
+    to: "[《系列总结》](/cpp-for-ai-infra-series-recap-and-self-test.html)第四、五章"
+    why: "题目随新正文重写。"

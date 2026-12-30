@@ -245,7 +245,7 @@ Wan 的配方把前两段挪到了训练之外：Megatron-Bridge 的 `prepare_da
 
 ### 1. 训练的一步：随机取一个时间步
 
-推理时，扩散模型从纯噪声出发，每一步用网络预测一个方向、往干净图的方向走一小步，FLUX.1-dev 默认走 28 步（推理系列[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)的[「一次生成的时间线」](/diffusion-inference-workload-anatomy-and-cost-ledger.html#二一次生成的时间线)一章）。训练不需要走这条路：flow matching 把带噪 latent 定义成干净 latent $$x_0$$ 与噪声 $$\epsilon$$ 的直线插值
+推理时，扩散模型从纯噪声出发，每一步用网络预测一个方向、往干净图的方向走一小步，FLUX.1-dev 默认走 28 步（推理系列[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)的[「一次生成的时间线」](/diffusion-inference-workload-anatomy-and-cost-ledger.html#二一次生成怎样从噪声走到图)一章）。训练不需要走这条路：flow matching 把带噪 latent 定义成干净 latent $$x_0$$ 与噪声 $$\epsilon$$ 的直线插值
 
 $$
 x_t = (1 - t)\, x_0 + t\, \epsilon, \qquad v = \epsilon - x_0
@@ -308,7 +308,7 @@ $$t$$ 只改变网络的输入数值（$$x_t$$ 混了多少噪声）和一个时
 
 ### 1. 训练 = 前向 × 3
 
-一次前向的算量沿用推理系列《负载画像》[「FLOP 账」](/diffusion-inference-workload-anatomy-and-cost-ledger.html#四flop-账每步--线性项--attention-项)一章的两项：
+一次前向的算量沿用推理系列《负载画像》[「FLOP 账」](/diffusion-inference-workload-anatomy-and-cost-ledger.html#四flop-账一步要算多少)一章的两项：
 
 $$
 \text{FLOPs}_\text{fwd} = \underbrace{2\, P_\text{tok}\, N}_{\text{线性层}} + \underbrace{4\, L\, N^2\, d}_{\text{attention 的 } QK^\top \text{ 与 } PV}
@@ -623,12 +623,13 @@ $$
 |---|---:|---:|---:|---:|
 | 8B LLM，4096 token | 0.51 s | — | 0.51 s | 1.97 |
 | FLUX.1-dev，1024² | 0.56 s | 0.037 s（T5 12 ms、VAE 25 ms） | 0.60 s | 1.66 |
-| FLUX.1-dev，256²（torchtitan 默认） | 0.078 s | 0.014 s（T5 12 ms、VAE 1.4 ms） | 0.092 s | 10.9 |
+| FLUX.1-dev，256²，不重算 | 0.078 s | 0.014 s（T5 12 ms、VAE 1.4 ms） | 0.092 s | 10.9 |
+| FLUX.1-dev，256²，全量重算（torchtitan 默认配方） | 0.104 s | 0.014 s | 0.118 s | 8.5 |
 | Wan2.1-14B，720p 81 帧 | 49.5 s | 1.9 s（几乎都是 VAE） | 51.4 s | 0.019 |
 | Qwen3-VL-8B，三张图，全量 | 0.64 s | — | 0.64 s | 1.56 |
 | Qwen3-VL-8B，三张图，第一阶段 | 0.36 s | 0.04 s（视觉编码器） | 0.40 s | 2.50 |
 
-Table: 单样本时间与每卡每秒要处理的样本数（MFU 0.4，不计激活重算）
+Table: 单样本时间与每卡每秒要处理的样本数（MFU 0.4，除注明的一行外不计激活重算）
 
 ### 2. 冻结编码在时间里占多少
 
@@ -644,7 +645,7 @@ $$
 
 $$t_\text{decode}$$ 是一个样本的解码、缩放、裁剪时间，取决于原图大小、解码库与 CPU，要在自己的机器上量（[第十章](#十练习multimodal_training_ledgerpy)的练习）。上表最后一列给出了要求的一半：
 
-- **样本越便宜，数据段越紧**：FLUX 256² 每卡每秒 10.9 个样本，一台 8 卡机每秒要解码、缩放 87 张原图；LLM 每卡每秒 2 个样本，读的是现成的整数；
+- **样本越便宜，数据段越紧**：FLUX 256² 按 torchtitan 的默认配方每卡每秒 8.5 个样本，一台 8 卡机每秒要解码、缩放 68 张原图；LLM 每卡每秒 2 个样本，读的是现成的整数；
 - **视频反过来**：Wan 一个样本 51 秒（主干 49.5 秒加 3D VAE 编码），每卡每秒只要 0.019 个样本、4.2 MiB 解码后的帧，数据段的压力在单个样本的解码量（214 MiB）和磁盘上的大文件，而不在速率上。
 
 数据段跟不上时，所有卡同时等数据，GPU 利用率周期性掉底——[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)与[《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html)从这里接着讲。
@@ -666,7 +667,7 @@ $$t_\text{decode}$$ 是一个样本的解码、缩放、裁剪时间，取决于
 | 256² | 768 | 10.3 T | 4% | 31.0 T | 0.09 s |
 | 512² | 1,536 | 21.5 T | 8% | 64.4 T | 0.18 s |
 | 1024² | 4,608 | 74.4 T | 20% | 223 T | 0.60 s |
-| 2048² | 16,896 | 418 T | 48% | 1.25 P | 3.2 s |
+| 2048² | 16,896 | 418 T | 48% | 1.25 P | 3.3 s |
 
 Table: FLUX.1-dev 训练一个样本在不同分辨率下的账（单样本时间含冻结编码，不计激活重算）
 
@@ -1047,7 +1048,7 @@ if __name__ == "__main__":
 | 每样本字节数 | 解码后涨一到两个量级；文本嵌入 4 MiB | 16 KiB、12 MiB、214 MiB、72 MiB |
 | 显存 | 训练参数 16 字节、冻结参数 2 字节、激活随 token 数线性 | Wan 一个样本激活 415 GiB，全量重算 39 GiB |
 | 秒 | FLOPs / (峰值 × MFU) | 0.5–0.6 s；Wan 51 s |
-| 数据段 | 每卡每秒供给 $$1 / t_\text{sample}$$ 个样本 | FLUX 256² 每卡 10.9 个 |
+| 数据段 | 每卡每秒供给 $$1 / t_\text{sample}$$ 个样本 | FLUX 256²（默认配方）每卡 8.5 个 |
 | 放大器 | 分辨率、帧数进 $$N^2$$；图像数不进 token 数 | 2048² 是 1024² 的 5.6 倍；121 帧是 17 帧的 18 倍 |
 
 Table: 多模态训练负载的规则与数字小结
@@ -1090,7 +1091,7 @@ $$
 
    <details markdown="1">
    <summary>答案</summary>
-   语言模型在训练的部件之后，冻结在后：线性层 2 倍、attention 3 倍，138.8 T。视觉编码器 3 倍 49.2 T、merger 3 倍 3.0 T，合计 191 T，是全量 253 T 的 76%，只省 24%：语言模型的前向和 dgrad 都省不掉。详见[第五章](#五冻结的位置决定反向走多远)。
+   语言模型在训练的部件之后，冻结在后：线性层 2 倍、attention 3 倍，138.8 T。视觉编码器 3 倍 49.2 T、merger 3 倍 3.0 T，合计 191 T，是全量 253 T 的 75%，只省约四分之一：语言模型的前向和 dgrad 都省不掉。详见[第五章](#五冻结的位置决定反向走多远)。
    </details>
 
 5. 文本编码器在训练的 DiT 之前，冻结。它要不要为反向保存激活？如果把它换到训练的部件之后（例如一个冻结的奖励模型接在生成网络后面算 loss），又怎样？
@@ -1111,7 +1112,7 @@ $$
 
    <details markdown="1">
    <summary>答案</summary>
-   单样本 0.092 s，每卡每秒 10.9 个，8 卡 87 个。每个进程每秒处理 40 张，至少 $$87 / 40 \approx 2.2$$，取 3 个，留出余量通常每卡配 2–4 个。25 ms 是题目给的假设，实际值要在自己的机器上量。详见[第七章](#七秒的账每样本时间与数据段的供给速率)。
+   按 torchtitan 的默认配方（全量重算）单样本 0.118 s，每卡每秒 8.5 个，8 卡 68 个；不重算是 0.092 s、整机 87 个。每个进程每秒处理 40 张，至少 $$68 / 40 = 1.7$$，取 2 个（不重算时 $$87 / 40 \approx 2.2$$，取 3 个），再留出余量。25 ms 是题目给的假设，实际值要在自己的机器上量。详见[第七章](#七秒的账每样本时间与数据段的供给速率)。
    </details>
 
 [^q0]: FLUX.1-dev 1024²：VAE 压 8 倍、2×2 打包，4,096 个图像 token 加 512 个文本 token，$$N = 4608$$。DiT 一次前向 $$2 \times 6.45\text{B} \times 4608 + 4 \times 57 \times 4608^2 \times 3072 = 59.5 + 14.9 = 74.4$$ T，训练是前向加反向共 3 倍，223 T。T5-XXL 编码 512 个 token 4.84 T，VAE 编码器逐层数卷积 4.88 T，CLIP 0.01 T，冻结编码合计 9.7 T，占 4.2%。与 8B LLM 一条 4096-token 序列的 201 T 同一个量级。换成 Wan2.1-14B 720p 81 帧：75,600 个 token，前向 6.52 P，其中 attention 4.68 P（72%），训练 19.6 P，是 LLM 样本的约 100 倍；变了两个量级的是 attention 项（14.9 T → 4.68 P，约 315 倍），线性项只涨 30 倍；H100 上 MFU 0.4 时一个样本的主干约 49.5 s，加上 3D VAE 编码约 51 s。以上按公式估算。详见[第四章](#四flop-账四个算例的单样本算量)。
@@ -1126,4 +1127,4 @@ $$
 
 [^q5]: 字节：LLM 一条 4096-token 序列从磁盘到 GPU 都是 16 KiB；FLUX 1024² 的 JPEG 几百 KiB，解码裁剪后 12 MiB（fp32），进主干前是 512 KiB 的 latent 加 4 MiB 的 T5 嵌入；Wan 720p 81 帧解码后 214 MiB，latent 9.2 MiB；Qwen3-VL 三张图的 `pixel_values` 72 MiB。显存：训练的参数每个 16 字节（主干 120–215 GiB，靠 FSDP 分片，与 LLM 相同），冻结的参数每个 2 字节（FLUX 的 T5 约 9 GiB），激活随 token 数线性（Wan 一个样本不重算 415 GiB、全量重算 39 GiB）。详见[第六章](#六字节账每样本字节数与显存)。
 
-[^q6]: MFU 0.4 时：8B LLM 0.51 s，FLUX 1024² 0.60 s（冻结编码 37 ms），Qwen3-VL 三张图全量 0.64 s、第一阶段 0.40 s，Wan 720p 81 帧 51 s（3D VAE 编码约 1.9 s）。数据段每卡每秒要供给 $$1 / t_\text{sample}$$ 个样本：LLM 约 2 个，FLUX 1024² 1.7 个，FLUX 256²（torchtitan 默认）10.9 个，Wan 0.019 个；数据加载进程数 ≥ 样本速率 × 单样本解码时间。详见[第七章](#七秒的账每样本时间与数据段的供给速率)。
+[^q6]: MFU 0.4 时：8B LLM 0.51 s，FLUX 1024² 0.60 s（冻结编码 37 ms），Qwen3-VL 三张图全量 0.64 s、第一阶段 0.40 s，Wan 720p 81 帧 51 s（3D VAE 编码约 1.9 s）。数据段每卡每秒要供给 $$1 / t_\text{sample}$$ 个样本：LLM 约 2 个，FLUX 1024² 1.7 个，FLUX 256²（torchtitan 默认配方，全量重算）8.5 个，Wan 0.019 个；数据加载进程数 ≥ 样本速率 × 单样本解码时间。详见[第七章](#七秒的账每样本时间与数据段的供给速率)。

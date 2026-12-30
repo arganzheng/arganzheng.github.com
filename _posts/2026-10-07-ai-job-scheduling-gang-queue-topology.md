@@ -5,7 +5,7 @@ title: "集群与资源（04）：AI 任务调度——gang scheduling、队列�
 subtitle: "Scheduling AI Jobs: Gang Scheduling, Queues, Quotas and Topology Awareness"
 tags: [Kubernetes, GPU, Kueue, Volcano, Scheduling, AI, AI-Infra]
 catalog: true
-updated: 2026-12-04
+updated: 2026-12-30
 date: 2026-10-07
 ---
 
@@ -136,10 +136,10 @@ Table: 调度这一层用到的四个 K8s 机制
 **说明**：
 
 - 图里是开头那个作业：4 个 Pod，每个 8 卡。一个作业只走其中一条路线，编号是它在那条路线上经过的顺序。
-- 红色虚线是 Pod 被创建的时刻。Kueue 路线上它在准入之后，排队期间控制面里只有 `Workload`；Volcano 路线上它在 `PodGroup` 变成 `Inqueue` 之后，Pod 已经存在，但 allocate 凑齐之前一个都不绑定。
+- 红色虚线是 Pod 被创建的时刻。Kueue 路线上它在准入之后，排队期间控制面里只有 `Workload`；Volcano 路线上 vcjob 的 Pod 在 `PodGroup` 变成 `Inqueue` 之后才建；`TrainJob` 的 Pod 不等 `Inqueue`，一提交就建出来。两种 Pod 在 allocate 凑齐之前都一个不绑定。
 - 做 Bind 的组件不同：Kueue 路线仍是 kube-scheduler 逐个绑定，Kueue 只保证配额放得下 32 卡，不保证有 4 台整机；Volcano 路线由 volcano-scheduler 在快照里凑齐 4 个再一次绑定。
 
-Kueue 不碰 Pod 的节点选择，它只决定"这个任务现在能不能开始"。排队期间作业的 `suspend` 是 `true`，控制器不建 Pod；准入后 Kueue 把它改成 `false`，JobSet、Job、Pod 依次建出来，再由 kube-scheduler（或 Pod 的 `schedulerName` 指定的别的调度器）逐个绑定。Volcano 自己就是调度器：Pod 写着 `schedulerName: volcano`，建出来以后 `nodeName` 一直空着，直到 Volcano 把这一组 Pod 当作整体做 allocate，凑齐 `minMember` 才把它们的 `nodeName` 一起写进去，凑不齐就一个也不写。两者的差别不在功能多少，而在**介入的时机**：Kueue 拦在 Pod 存在之前（`suspend`），Volcano 拦在 Pod 存在之后、`nodeName` 写入之前。
+Kueue 不碰 Pod 的节点选择，它只决定"这个任务现在能不能开始"。排队期间作业的 `suspend` 是 `true`，控制器不建 Pod；准入后 Kueue 把它改成 `false`，JobSet、Job、Pod 依次建出来，再由 kube-scheduler（或 Pod 的 `schedulerName` 指定的别的调度器）逐个绑定。Volcano 自己就是调度器：Pod 写着 `schedulerName: volcano`，建出来以后 `nodeName` 一直空着，直到 Volcano 把这一组 Pod 当作整体做 allocate，凑齐 `minMember` 才把它们的 `nodeName` 一起写进去，凑不齐就一个也不写。两者的差别不在功能多少，而在**介入的时机**：Kueue 拦在 Pod 存在之前（`suspend`），Volcano 拦在 `nodeName` 写入之前（vcjob 还多一道：`PodGroup` 没到 `Inqueue` 就不建 Pod）。
 
 在两条路线之上是任务的表达层：Kubeflow Trainer 的 `TrainJob` 把 `torchrun` 的参数翻译成 JobSet，并按 `TrainingRuntime` 里的 `podGroupPolicy` 生成 Volcano 的 PodGroup 或让 Kueue 接管；KubeRay 的 `RayJob` / `RayCluster` 对 [Ray](/ray-actors-placement-groups-and-kuberay.html) 做同样的事。Slurm 作为对照贯穿全文：gang、partition、backfill、GRES 和拓扑在它那里都是内建的，K8s 生态里这些能力分散在几个组件里。
 
@@ -167,14 +167,14 @@ Kueue 不碰 Pod 的节点选择，它只决定"这个任务现在能不能开�
 | `TopologyAssignment`（TAS 选定的域与节点） | flavorassigner，在准入那一刻 | Workload 的 status | 作业期——但它是**准入时算出的一张快照** |
 | `waitForPodsReady` 的计时器 | Kueue | 控制器内存 | 从准入到超时；超时就驱逐 Workload、重新排队 |
 | rendezvous 的 c10d TCP store | rank 0 的进程 | `MASTER_ADDR` 那个 Pod 的内存 | 一次 rendezvous；任一 Pod 重建就要重来 |
-| Volcano 的 `Session` | 调度器，每周期一个（默认 1 秒） | 调度器内存 | **一个周期**：开 session → 快照集群 → 跑 action → 提交绑定 → 丢弃 |
+| Volcano 的 `Session` | 调度器，每周期一个（默认 1 秒） | 调度器内存 | **一个周期**：开 session → 快照集群 → 跑 action（凑齐一个 Job 就提交它的绑定） → 丢弃 |
 | 抢占与回收的受害者决定 | 一次 action 之内 | 同上 | 一个调度周期 |
 
 Table: 一个作业排队到跑起来，控制面里先后出现的对象
 
 **说明**：
 
-**1、排队的作业不占卡，但占着一串对象。**Kueue 路线的顺序是 `Workload` → JobSet / Job → Pod，Volcano 路线是 `PodGroup` → Pod，两条路线上 Pod 都是最后才出现的。所以这一层的排障要**从 Workload 的 conditions 读起**（`WaitingForQuota`、`NoMatchingFlavor`、`ExceedsMaxQuota`、`TopologyPlacementFailed`……），而不是从 `kubectl describe pod` 读起——排队的时候根本没有 Pod 可 describe。
+**1、排队的作业不占卡，但占着一串对象。**Kueue 路线的顺序是 `Workload` → JobSet / Job → Pod，Volcano 路线是 `PodGroup` → Pod。Kueue 管的作业和 vcjob 在排队时都还没有 Pod；`TrainJob` 走 Volcano 时 Pod 已经建出来，一直 Pending。所以这一层的排障要**从排队对象读起**：Kueue 看 Workload 的 conditions（`WaitingForQuota`、`NoMatchingFlavor`、`ExceedsMaxQuota`、`TopologyPlacementFailed`……），Volcano 看 PodGroup 的 Phase 和事件，而不是从 `kubectl describe pod` 读起。
 
 **2、最短的两行寿命是一秒。**Volcano 的 Session 和它里面做出的抢占决定，每个周期重新来过：重新快照、重新排序、重新决定。调度是一个**无记忆**的循环，"上一秒能调上、这一秒不行"不是 bug 而是模型。要让行为稳定，只能靠写进对象里的约束（gang 的 `minMember`、TAS 的注解、优先级），不能指望调度器记得上次。
 
@@ -218,7 +218,8 @@ Table: 本文的章节安排
 - **t4   另一任务 K（4 个 Pod × 2 卡）提交。它本可以用那 8 台各剩 2 张卡的机器中的 4 台——仍然可以，K 跑起来了**
   - 但如果 K 需要的是 3 台空机器中的任意一台（比如 1 个 8 卡 Pod），它也 Pending：那些机器被 J 的 Pod 占了
 - **t5   rendezvous 超时（torchrun 默认约 15 分钟）→ Pod-0..2 退出 → Job 按 backoffLimit 重建它们**
-  - 重建的 Pod 再次抢到 3 台空机器 → 回到 t1。J 永远凑不齐，K 类任务永远等不到整机
+  - 重建的 Pod 再次抢到 3 台空机器 → 回到 t1，K 类任务继续等不到整机
+  - 每轮有 3 个 Pod 失败，超过 `backoffLimit`（默认 6）后 Job 变成 Failed：J 占了几轮卡，一步也没训练
 
 注意 t1 到 t3 之间没有任何"错误"：每一个 Pod 的调度决定在它自己的视角里都是正确的。问题在于调度器没有一个视角能看到"这 4 个 Pod 是一个东西，3 个成功等于 0 个成功"。
 
@@ -266,17 +267,17 @@ Table: Volcano 的三个核心对象
 
 `Job` 是给用户的：`JobSpec.Tasks` 是一组 `TaskSpec`，每个有 `Name`、`Replicas`、`Template`（`v1.PodTemplateSpec`）、可选的 `MinAvailable`；`JobSpec.MinAvailable` 是整个 Job 的 gang 阈值；`JobSpec.Queue` 指定队列；`JobSpec.Plugins` 是一个 `map[string][]string`，键是插件名——`ssh`、`env`、`svc`、`pytorch` 等（`volcano pkg/controllers/job/plugins/factory.go` 的 `RegisterPluginBuilder`）。`JobSpec.Policies` 是生命周期策略，比如"某个 task 完成就把整个 Job 标为完成"。这些都在 `volcano staging/src/volcano.sh/apis/pkg/apis/batch/v1alpha1/job.go`。
 
-Job controller（`volcano pkg/controllers/job/job_controller_actions.go` 的 `createOrUpdatePodGroup`）为每个 Job 创建一个 `PodGroup`（名字是 `<job 名>-<job UID>`，`generateRelatedPodGroupName`），把 `minAvailable` 写进 `minMember`、把凑齐 `minAvailable` 个 Pod 所需的资源写进 `minResources`（`calcPGMinResources`）、把 `queue` 抄过去；每个 Pod 打上 `scheduling.k8s.io/group-name` 注解（`scheduling/v1beta1/labels.go` 的 `KubeGroupNameAnnotationKey`）指向它的 PodGroup。**Job controller 只在 PodGroup 离开 `Pending` 阶段之后才创建 Pod**（`job_controller_actions.go` 里对 `pg.Status.Phase != PodGroupPending` 的判断），这一点决定了 Volcano 的排队发生在 Pod 存在之前——和 Kueue 的 `suspend` 殊途同归。
+Job controller（`volcano pkg/controllers/job/job_controller_actions.go` 的 `createOrUpdatePodGroup`）为每个 Job 创建一个 `PodGroup`（名字是 `<job 名>-<job UID>`，`generateRelatedPodGroupName`），把 `minAvailable` 写进 `minMember`、把凑齐 `minAvailable` 个 Pod 所需的资源写进 `minResources`（`calcPGMinResources`）、把 `queue` 抄过去；每个 Pod 打上 `scheduling.k8s.io/group-name` 注解（`scheduling/v1beta1/labels.go` 的 `KubeGroupNameAnnotationKey`）指向它的 PodGroup。**Job controller 只在 PodGroup 离开 `Pending` 阶段之后才创建 Pod**（`job_controller_actions.go` 里对 `pg.Status.Phase != PodGroupPending` 的判断），所以 vcjob 排队时还没有 Pod，效果和 Kueue 的 `suspend` 相同。这是 Job controller 的行为，不是调度器的：Trainer 自己建 PodGroup 时不等 `Inqueue`，Pod 会先建出来再排队。
 
 不用 Volcano `Job` 也可以用 Volcano 调度器：任何 Pod 只要 `schedulerName: volcano` 并带上 `scheduling.k8s.io/group-name` 注解，就会被当作某个 PodGroup 的成员；没有注解的 Pod 由 `volcano pkg/controllers/podgroup/pg_controller_handler.go` 自动创建一个单成员 PodGroup。Kubeflow Trainer 和 KubeRay 都走这条路——它们自己创建 PodGroup，不用 vcjob。
 
 `PodGroupStatus.Phase` 有五个值：`Pending`（还没被队列接受）、`Inqueue`（配额上放得下，controller 可以创建 Pod 了）、`Running`（`minMember` 个 Pod 在跑）、`Unknown`（部分在跑、部分调不上——这就是第二章的死锁状态，Volcano 会把它显式标出来）、`Completed`。每次迁移由不同的组件驱动，排障时先看 Phase 就能知道该去查哪一层：
 
 ```mermaid
-%% 图：PodGroup 的五个 Phase：Pending 卡住看队列配额，Inqueue 卡住看节点资源，Unknown 是部分运行的僵尸态
+%% 图：PodGroup 的五个 Phase：Pending 卡住看队列配额和集群剩余资源，Inqueue 卡住看节点资源，Unknown 是部分运行的僵尸态
 flowchart TB
     Create["<b>创建</b><br/>• Job controller 建 PodGroup"] --> Pending["<b>Pending</b><br/>• 队列还没接受"]
-    Pending -->|"enqueue action：JobEnqueueable<br/>队列配额放得下 minResources"| Inqueue["<b>Inqueue</b><br/>• 配额已占<br/>• Job controller 此时才创建 Pod"]
+    Pending -->|"enqueue action：JobEnqueueable<br/>队列配额和集群剩余资源<br/>都放得下 minResources"| Inqueue["<b>Inqueue</b><br/>• 配额已占<br/>• vcjob 此时才创建 Pod"]
     Inqueue -->|"allocate 模拟分配不足 minMember<br/>Discard，写 Unschedulable condition"| Inqueue
     Inqueue -->|"allocate 凑齐 ≥ minMember<br/>Statement.Commit 一次性绑定"| Running["<b>Running</b><br/>• ≥ minMember 个 Pod 在跑"]
     Running -->|"部分 Pod 失败 / 被 task 级抢占<br/>运行数掉到 minMember 以下"| Unknown["<b>Unknown</b><br/>• 部分运行、部分调不上<br/>• 僵尸态"]
@@ -291,11 +292,11 @@ flowchart TB
     class Pending,Inqueue wait;
 ```
 
-`Pending` 卡住是队列配额问题（看 Queue 的 `capability` / `deserved`）；`Inqueue` 卡住是节点资源或拓扑问题（看 PodGroup 的 `Unschedulable` condition）；`Unknown` 是第二章那种部分运行的僵尸状态，Volcano 不会自动解开它——要靠 Job 的 `policies` 重建或人工干预。
+`Pending` 卡住是队列配额不够（看 Queue 的 `capability` / `deserved`），或集群剩余资源放不下 `minResources`（`overcommit` 插件拒绝入队），两种原因都写在 PodGroup 的事件里；`Inqueue` 卡住是节点资源或拓扑问题（看 PodGroup 的 `Unschedulable` condition）；`Unknown` 是第二章那种部分运行的僵尸状态，Volcano 不会自动解开它——要靠 Job 的 `policies` 重建或人工干预。
 
 ### 2. Session 与 action / plugin 流水线
 
-Volcano 调度器不是事件驱动的，而是**周期性**的：每个周期（默认 1 秒）打开一个 `Session`，对集群做一次快照，然后按配置顺序执行一串 action，每个 action 在执行时调用各 plugin 注册的回调函数来做决定。周期结束时关闭 Session，提交这一轮的绑定。
+Volcano 调度器不是事件驱动的，而是**周期性**的：每个周期（默认 1 秒）打开一个 `Session`，对集群做一次快照，然后按配置顺序执行一串 action，每个 action 在执行时调用各 plugin 注册的回调函数来做决定。绑定在 `allocate` 里逐个 Job 提交：凑齐一个就提交一个。全部 action 跑完后关闭 Session。
 
 Helm chart 的默认配置（`volcano installer/helm/chart/volcano/config/volcano-scheduler.conf`）：
 
@@ -975,15 +976,15 @@ KubeRay 和本篇两条路线的接口：
 **说明**：
 
 - 每格是集群的 32 张卡，虚线是两队配额的分界。① 是 T 提交的时刻，② ③ 是 B 随后提交一个 16 卡任务的两种配置。
-- 默认配置下，Volcano 和 Kueue 都让 T 借到 B 的 16 卡，B 来了任务也不收回；Slurm 不借，T 一直 Pending。
+- 默认的回收配置下（Volcano 已把 `proportion` 换成 `capacity`，其余不改），Volcano 和 Kueue 都让 T 借到 B 的 16 卡，B 来了任务也不收回；Slurm 不借，T 一直 Pending。
 - 打开回收后，T 是整个被驱逐而不是只让出 16 卡：T 的 4 个 Pod 是一组，少一个就跑不了。
 - 每个结果由哪些字段决定，见下表。
 
 | | Volcano v1.16.1（capacity 插件） | Kueue v0.21.2 | Slurm |
 |---|---|---|---|
 | **借用**：T 能否用 B 的 16 卡 | Queue A: deserved 16, capability ≥ 32<br/>Queue B: deserved 16（reclaimable 默认 true）<br/>enqueue: minResources(32) ≤ A 的 realCapability → Inqueue；allocate 用到 B 的空闲 → T 运行 | CQ A: nominalQuota 16, borrowingLimit ≥ 16（或 null）<br/>CQ B: nominalQuota 16, lendingLimit ≥ 16（或 null）<br/>两者 cohortName 相同<br/>调度周期：A 的 nominal 16 + 从 B 借 16 → admitted | A、B 在同一 partition，各自 association 的 GrpTRES=gres/gpu=16 → T 超出 A 的 GrpTRES，永远 Pending（AssocGrpGRES）<br/>要允许借用，须不设 GrpTRES 而只靠 fairshare 排序，或用 QOS 的 GrpTRES 做软限（MaxTRESPerJob 仍是硬的） |
-| **不借**：T 永远等 | Queue A: capability 16（或 B: guarantee 16）<br/>T 停在 Pending，PodGroup Unschedulable | CQ A: borrowingLimit 0 或 B: lendingLimit 0，或不设 cohortName<br/>Workload 停在 Pending，reason ExceedsMaxQuota（32 > 16 + 0） | GrpTRES=gres/gpu=16（默认行为）<br/>squeue 显示 AssocGrpGRES |
-| **回收**：B 提交任务时 T 会怎样 | actions 含 reclaim：B 的 Job 饥饿 → 在 A 超出 deserved 的部分选受害者；但 gang 插件不允许把 T 打到 minMember 以下 → task 级 reclaim 找不到受害者，T 继续跑、B 等<br/>用 gangreclaim action（allowWholeBundle）→ 整个 T 被驱逐，B 的任务上；T 回 Pending | B 的 Workload 在自己 nominal 内但配额被 A 借走 → CQ B preemption.reclaimWithinCohort: LowerPriority 或 Any → 选 T 为受害者（Evicted: Preempted，Preempted: InCohortReclamation）→ T 整个被 suspend、Pod 删除、回队列；B 的任务准入<br/>T 之后要么等 A 有 32 卡（不可能），要么 B 空了再借 | PreemptType=preempt/qos，B 的 QOS 可抢 A 的 QOS：T 被 REQUEUE（回队列重排）或 SUSPEND（挂起）；GraceTime 给 T 存 checkpoint 的时间<br/>不配抢占则 B 等 T 跑完 |
+| **不借**：T 永远等 | Queue A: capability 16（或 B: guarantee 16）<br/>T 停在 Pending，PodGroup 事件写 queue resource quota insufficient | CQ A: borrowingLimit 0 或 B: lendingLimit 0，或不设 cohortName<br/>Workload 停在 Pending，reason ExceedsMaxQuota（32 > 16 + 0） | GrpTRES=gres/gpu=16（默认行为）<br/>squeue 显示 AssocGrpGRES |
+| **回收**：B 提交任务时 T 会怎样 | actions 含 reclaim：B 的 Job 饥饿 → 在 A 超出 deserved 的部分选受害者；但 gang 插件不允许把 T 打到 minMember 以下 → task 级 reclaim 找不到受害者，T 继续跑、B 等<br/>用 gangreclaim action（allowWholeBundle）→ 整个 T 被驱逐，B 的任务上；T 回 Pending<br/>前提是 B 的 PodGroup 先到 Inqueue，见下面说明 2 | B 的 Workload 在自己 nominal 内但配额被 A 借走 → CQ B preemption.reclaimWithinCohort: LowerPriority 或 Any → 选 T 为受害者（Evicted: Preempted，Preempted: InCohortReclamation）→ T 整个被 suspend、Pod 删除、回队列；B 的任务准入<br/>T 之后要么等 A 有 32 卡（不可能），要么 B 空了再借 | PreemptType=preempt/qos，B 的 QOS 可抢 A 的 QOS：T 被 REQUEUE（回队列重排）或 SUSPEND（挂起）；GraceTime 给 T 存 checkpoint 的时间<br/>不配抢占则 B 等 T 跑完 |
 | **不回收**：B 也等 | 不加 reclaim / gangreclaim；或 Queue A reclaimable: false | CQ B preemption.reclaimWithinCohort: Never（默认）<br/>B 的 Workload 停在 WaitingForQuota 直到 T 结束 | 不配 PreemptType |
 
 Table: 借用、抢占、等待在三个系统里的配置
@@ -991,10 +992,10 @@ Table: 借用、抢占、等待在三个系统里的配置
 **说明**：
 
 1. **默认值差异很大。** Volcano 默认 `reclaimable: true` 但默认 actions 不含 `reclaim`；Kueue 默认允许借用（`borrowingLimit`/`lendingLimit` 为 null）但默认 `reclaimWithinCohort: Never`；Slurm 默认是硬配额（`GrpTRES`）根本不借。同一个"两队列各 16 卡"的意图，三个系统不配置时的行为分别是：Volcano 借了不还、Kueue 借了不还、Slurm 不借。
-2. **Volcano 的回收受 gang 保护。** 一个 `minAvailable == replicas` 的任务在 task 级 reclaim 下事实上不可回收。要让"借来的一定会被收回"成立，Volcano 必须用 `gangreclaim`，或者接受 T 把 `minAvailable` 设得比 replicas 小（弹性训练）。
+2. **Volcano 的回收受 gang 保护。** 一个 `minAvailable == replicas` 的任务在 task 级 reclaim 下事实上不可回收。要让"借来的一定会被收回"成立，Volcano 必须用 `gangreclaim`，或者接受 T 把 `minAvailable` 设得比 replicas 小（弹性训练）。另外，`reclaim` 和 `gangreclaim` 都跳过还在 `Pending` 的 PodGroup，而默认的 `overcommit` 插件按总量的 1.2 倍判断能否入队：T 占满 32 卡时只剩 `32 × 1.2 - 32 = 6.4`，放不下 B 的 16 卡，B 停在 `Pending`，回收不会发生。要让 B 能入队，把 `overcommit-factor` 调到 1.5 以上，或从 actions 里去掉 `enqueue`。
 3. **回收之后 T 的命运不同。** Kueue 和 Slurm（REQUEUE）把 T 放回队列，它重新排队并可能在 B 空闲时再次借到；Volcano 的 gangreclaim 同样让 PodGroup 回到 Pending。三者都不保证 T 的进度——那是 checkpoint 的事。Slurm 的 `SUSPEND` 模式是唯一能保住进程状态的（SIGSTOP 而不是 kill），但 GPU 显存不会释放，对 GPU 任务基本没有意义。
 
-更具体的建议：如果 A 团队的 32 卡任务是常态而不是偶然，"两个 16 卡队列"本身就是错的配额设计。Kueue 里应该让 A、B 各 `nominalQuota: 16` 但 cohort 层持有另一份共享配额，或者用 fair sharing 让借用按份额自动平衡；Volcano 里 A、B 都设 `deserved: 16`，B **不要设 `guarantee`**：保底的卡空着也不外借，B 只要留一张，A 最多就只有 31 张，32 卡任务永远起不来。要保护 B，靠的是它来任务时能把借出的卡收回来（`deserved` 加 `reclaim`）。配额系统能表达的远不止硬上限，把它当硬上限用是最常见的浪费来源。
+更具体的建议：如果 A 团队的 32 卡任务是常态而不是偶然，"两个 16 卡队列"本身就是错的配额设计。Kueue 里可以让 cohort 层持有一份共享配额：这 32 张卡分成 A 8、B 8、cohort 16，谁有大任务谁去借，代价是两队各自的保底从 16 降到 8；或者用 fair sharing 让借用按份额自动平衡；Volcano 里 A、B 都设 `deserved: 16`，B **不要设 `guarantee`**：保底的卡空着也不外借，B 只要留一张，A 最多就只有 31 张，32 卡任务永远起不来。要保护 B，靠的是它来任务时能把借出的卡收回来（`deserved` 加 `gangreclaim`，并让 B 能入队，见上面说明 2）。配额系统能表达的远不止硬上限，把它当硬上限用是最常见的浪费来源。
 
 ## 十一、代价与边界
 
@@ -1032,13 +1033,13 @@ Table: 机制线上的这一段：调度
 
 ## 十二、实践：mini-platform/sched/
 
-本篇给练手项目加一个 `sched/` 目录：Kueue 的两队列 cohort、一个 2 节点 DDP 的 TrainJob、同一任务的 Volcano 版本，以及观察 suspended → admitted 的方法。硬件要求：两个各有至少一张 GPU 的节点（`numProcPerNode: 1`）；没有 GPU 也可以把 `nvidia.com/gpu` 换成 `cpu` 走通流程。
+本篇给练手项目加一个 `sched/` 目录：Kueue 的两队列 cohort、一个 2 节点 DDP 的 TrainJob、同一任务的 Volcano 版本，以及观察 suspended → admitted 的方法。硬件要求：两个各有至少一张 GPU 的节点（`numProcPerNode: 1`）。下面的配额按这 2 张卡写：每队 1 张，任务要 2 张，等于把第十章的"每队 16 卡、任务 32 卡"按比例缩小。
 
 ```text title="mini-platform/sched/ 目录"
 mini-platform/sched/
   kueue/flavor.yaml            ResourceFlavor（按 GPU 型号标签选节点）
-  kueue/clusterqueue-a.yaml    团队 A：nominal 16 卡，可借可贷
-  kueue/clusterqueue-b.yaml    团队 B：nominal 16 卡，只贷不借
+  kueue/clusterqueue-a.yaml    团队 A：nominal 1 卡，可借可贷
+  kueue/clusterqueue-b.yaml    团队 B：nominal 1 卡，只贷不借
   kueue/localqueue.yaml        两个命名空间各一个 LocalQueue
   trainjob-ddp.yaml            2 节点 PyTorch DDP TrainJob，挂到 team-a 的队列
   volcano/vcjob.yaml           同一任务的 Volcano Job（minAvailable=2）
@@ -1094,9 +1095,9 @@ spec:
       - name: memory
         nominalQuota: 512Gi
       - name: nvidia.com/gpu
-        nominalQuota: 16
-        borrowingLimit: 16
-        lendingLimit: 16
+        nominalQuota: 1
+        borrowingLimit: 1
+        lendingLimit: 1
 ```
 
 `sched/kueue/clusterqueue-b.yaml`——B 团队保守：把自己的全部 nominal 借出去，但自己不借别人的：
@@ -1125,9 +1126,9 @@ spec:
       - name: memory
         nominalQuota: 512Gi
       - name: nvidia.com/gpu
-        nominalQuota: 16
+        nominalQuota: 1
         borrowingLimit: 0
-        lendingLimit: 16
+        lendingLimit: 1
 ```
 
 `sched/kueue/localqueue.yaml`（命名空间要先建好并打上 `team` 标签）：
@@ -1164,7 +1165,7 @@ spec:
   clusterQueue: team-b
 ```
 
-这组配置对应第十章的"借用 + 回收"一行：A 可以借到 B 的 16 卡（`borrowingLimit: 16` + B 的 `lendingLimit: 16`），B 提交任务时 `reclaimWithinCohort: Any` 让 B 无视优先级把自己的 nominal 抢回来。
+这组配置对应第十章的"借用 + 回收"一行：A 可以借到 B 的 1 张卡（`borrowingLimit: 1` + B 的 `lendingLimit: 1`），B 提交任务时 `reclaimWithinCohort: Any` 让 B 无视优先级把自己的 nominal 抢回来。
 
 ### 2. TrainJob：2 节点 DDP
 
@@ -1192,13 +1193,14 @@ spec:
     - "python"
     - "-c"
     - |
-      import os, torch, torch.distributed as dist
+      import os, time, torch, torch.distributed as dist
       dist.init_process_group("nccl")
       rank, world = dist.get_rank(), dist.get_world_size()
       torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
       x = torch.ones(1, device="cuda") * rank
       dist.all_reduce(x)
       print(f"rank {rank}/{world} on {os.uname().nodename}: all_reduce -> {x.item()}", flush=True)
+      time.sleep(600)
       dist.destroy_process_group()
     resourcesPerNode:
       requests:
@@ -1209,7 +1211,7 @@ spec:
         nvidia.com/gpu: "1"
 ```
 
-`command: ["torchrun"]` 加 `args: ["--no-python", "python", "-c", "<脚本>"]`：torchrun 自己没有 `-c` 选项，`--no-python` 让它把后面的 `python -c "<脚本>"` 当作可执行程序在每个进程里直接运行，`--nnodes` / `--nproc-per-node` / `--node-rank` / `--master-addr` / `--master-port` 全部来自 Trainer 注入的 `PET_*`。期望输出是每个 rank 一行 `all_reduce -> 1.0`（0 + 1）。
+`command: ["torchrun"]` 加 `args: ["--no-python", "python", "-c", "<脚本>"]`：torchrun 自己没有 `-c` 选项，`--no-python` 让它把后面的 `python -c "<脚本>"` 当作可执行程序在每个进程里直接运行，`--nnodes` / `--nproc-per-node` / `--node-rank` / `--master-addr` / `--master-port` 全部来自 Trainer 注入的 `PET_*`。期望输出是每个 rank 一行 `all_reduce -> 1.0`（0 + 1）。`time.sleep(600)` 让任务多占 10 分钟卡，留出时间看下一节的借用与回收。
 
 ### 3. 观察 suspended → admitted
 
@@ -1224,7 +1226,7 @@ NAME                      QUEUE   RESERVED IN   ADMITTED   FINISHED   AGE
 trainjob-ddp-2node-7f2c1  gpu                                         3s
 ```
 
-Kueue 的 webhook 已经把 `suspend` 翻成 `true`，Workload 已创建但 `RESERVED IN` 为空——还在排队。如果此时 team-a 已经有 16 卡在跑、B 也满了，`describe` 会告诉你原因（消息格式来自 `flavorassigner.go`，以下为示意）：
+Kueue 的 webhook 已经把 `suspend` 翻成 `true`，Workload 已创建但 `RESERVED IN` 为空——还在排队。如果此时 A、B 各有一个 1 卡任务在跑，2 张卡都被占着，`describe` 会告诉你原因（消息格式来自 `flavorassigner.go`，以下为示意）：
 
 ```console title="describe workload：配额不够的原因（示意）"
 $ kubectl -n team-a describe workload trainjob-ddp-2node-7f2c1
@@ -1253,7 +1255,13 @@ $ kubectl -n team-a get workload trainjob-ddp-2node-7f2c1 -o jsonpath='{.status.
 {"cpu":"gpu-default","memory":"gpu-default","nvidia.com/gpu":"gpu-default"}
 ```
 
-`status.admission.podSetAssignments[].flavors` 记录了每种资源用了哪个 flavor；如果 A 借了 B 的配额，`kubectl get clusterqueue team-a -o yaml` 的 `status.flavorsUsage[].resources[].borrowed` 会大于 0。要看到"借用后被回收"，在 team-b 提交一个 16 卡任务，观察 team-a 的 Workload 出现 `Evicted`（reason `Preempted`）与 `Preempted`（reason `InCohortReclamation`）condition，TrainJob 的 `suspend` 回到 `true`。
+`status.admission.podSetAssignments[].flavors` 记录了每种资源用了哪个 flavor。这个任务用 2 张卡，A 的 nominal 只有 1 张，另一张借自 B，所以 `kubectl get clusterqueue team-a -o yaml` 的 `status.flavorsUsage[].resources[].borrowed` 是 1。
+
+要看到"借用后被回收"，趁它还在 `sleep`，把 `trainjob-ddp.yaml` 复制一份，`namespace` 改成 `team-b`、`numNodes` 改成 1 再提交：
+
+- B 的任务要 1 张卡，在自己的 nominal 之内，但这张卡被 A 借走了，于是 `reclaimWithinCohort: Any` 选中 A 的 Workload 驱逐。
+- team-a 的 Workload 出现 `Evicted`（reason `Preempted`）与 `Preempted`（reason `InCohortReclamation`）condition，TrainJob 的 `suspend` 回到 `true`，两个 Pod 都被删掉。
+- B 的任务准入。A 的任务要 2 张卡，现在只剩 1 张，留在队列里，等 B 的任务结束后再次准入。
 
 一个常见的坑：Kueue 只在 `suspend` 状态下能改 TrainJob 的 `runtimePatches`（`RunWithPodSetsInfo` 的注释写了这是 Trainer webhook 的要求）。如果你手工创建了 `suspend: false` 的 TrainJob 而 Kueue 的 webhook 没生效（比如 integration 没启用），它会绕过 Kueue 直接跑起来——`kubectl get workloads` 为空就是这种情况的信号。
 
@@ -1270,9 +1278,9 @@ spec:
   weight: 1
   reclaimable: true
   deserved:
-    nvidia.com/gpu: "16"
+    nvidia.com/gpu: "1"
   capability:
-    nvidia.com/gpu: "32"
+    nvidia.com/gpu: "2"
 ---
 apiVersion: scheduling.volcano.sh/v1beta1
 kind: Queue
@@ -1282,13 +1290,10 @@ spec:
   weight: 1
   reclaimable: true
   deserved:
-    nvidia.com/gpu: "16"
-  guarantee:
-    resource:
-      nvidia.com/gpu: "8"
+    nvidia.com/gpu: "1"
 ```
 
-这里把 `guarantee: 8` 设在 team-b 上，是[第三章第 4 节](#4-queue-的三个配额语义)那个例子的另一侧：B 一个任务都没有时也留 8 卡不借，team-a 最多用到 `32 - 8 = 24` 卡。
+team-b 没有设 `guarantee`。[第三章第 4 节](#4-queue-的三个配额语义)讲过，保底的卡空着也不外借：这里给 team-b 设 `guarantee: 1`，team-a 最多只能用到 `2 - 1 = 1` 张卡，下面这个 2 卡任务会一直停在 `Pending`。
 
 `deserved` / `capability` / `guarantee` 需要调度器配置启用 `capacity` 插件（替换默认的 `proportion`）并加上 `reclaim` action，否则 `deserved` 无人解释。`sched/volcano/vcjob.yaml`：
 
@@ -1369,7 +1374,12 @@ $ kubectl -n team-a get vcjob ddp-2node -o jsonpath='{.status.state.phase}{"\n"}
 Running
 ```
 
-如果只有一张空闲 GPU，PodGroup 会停在 `Inqueue`（配额够、节点上放不下）或 `Pending`（配额不够），`kubectl describe podgroup` 的 `Unschedulable` condition 会写 `1/2 tasks in gang unschedulable: pod group is not ready, 1 Pending, ...`——停在 `Inqueue` 时 Pod 已经创建但一个都不会被绑定，停在 `Pending` 时 Pod 还没创建，两种情况下都没有 Pod 占着卡。这是和 Kueue + kube-scheduler 组合（Pod 可能创建出来一个 Running 一个 Pending）最直观的区别。
+如果 2 张 GPU 里只有一张空闲，任务起不来，停在哪个 Phase 决定去哪里看原因：
+
+- **`Pending`**：队列配额不够，或集群剩余资源放不下 `minResources`。这个 2 卡集群属于后者：默认启用的 `overcommit` 插件按总量的 1.2 倍算，`2 × 1.2 - 1 = 1.4`，小于 2，不让入队。此时 vcjob 还没有 Pod，原因在 `kubectl describe podgroup` 的事件里：配额不够写 `queue resource quota insufficient`，集群资源不够写 `resource in cluster is overused`。
+- **`Inqueue`**：入队时算下来放得下，但 allocate 在节点上凑不齐，大集群里碎片多时常见。此时 Pod 已经创建，一个都不会被绑定，原因在 `Unschedulable` condition 里，形如 `1/2 tasks in gang unschedulable: pod group is not ready, 1 Pending, ...`。
+
+两种情况下都没有 Pod 占着卡。这是和 Kueue + kube-scheduler 组合（Pod 可能创建出来一个 Running 一个 Pending）最直观的区别。
 
 也可以不用 vcjob，让 Trainer 的 runtime 生成 Volcano PodGroup：复制 `torch-distributed` 为一个新的 ClusterTrainingRuntime，加上 `spec.podGroupPolicy.volcano: {}`、在 `spec.template.metadata.annotations` 写 `scheduling.volcano.sh/queue-name: team-a`、在 Pod 模板写 `schedulerName: volcano`，TrainJob 本身不用改——第八章第 3 节讲的就是这条路。
 
@@ -1377,7 +1387,7 @@ Running
 
 ### 1. 要点回顾
 
-- **死锁**：kube-scheduler 逐 Pod 决定；32 卡任务凑不齐 → 已起的 Pod 空转等 rendezvous 超时 → 重建 → 活锁；两个大任务互相卡死
+- **死锁**：kube-scheduler 逐 Pod 决定；32 卡任务凑不齐 → 已起的 Pod 空转等 rendezvous 超时 → 重建后再空转，直到 `backoffLimit` 用完；两个大任务互相卡死
 - **gang**：一组 Pod 要么 ≥ minMember 个同时调度，要么都不；必须在调度器/准入层做，应用重试无效；K8s 原生的 WAS（`scheduling.k8s.io/v1beta1` PodGroup）在 v1.38 是 Beta，默认关，没有队列和配额
 - **Volcano**
   - Job → PodGroup(minMember) → Queue；周期 Session，actions enqueue/allocate/preempt/reclaim/backfill + tiers of plugins
@@ -1491,5 +1501,5 @@ Table: 本篇涉及的源码与 CRD 位置
 
    </details>
 
-[^q0]: **Volcano**：Job → PodGroup（`minMember` = 4，每节点一个 Pod）→ Queue；A 队列 `deserved` 16 卡、`capability` 可设 32；每个调度周期 `allocate` 在 Statement 上逐个模拟 task、`JobReady` 才 Commit——32 卡凑不齐一个 Pod 都不绑定；B 空闲时 A 可以借用到 `capability`，任务起来；B 提交任务时 `reclaim` 把超出 `deserved` 的部分回收，gang 插件禁止把 A 抢到 `minMember` 以下，所以 task 级 `reclaim` 动不了 A 的 32 卡任务（它继续跑、B 等），要整个回收得启用 `gangreclaim`；`capability` = 16 则永远 Pending（[第三章](#三volcano一个更懂批处理的调度器)）。**Kueue**：不换调度器，webhook 把 Job 置 `suspend=true`；Workload → LocalQueue → ClusterQueue（A 的 `nominalQuota` 16）；A、B 在同一 cohort 时 A 可以借用 B 的空闲配额，上限由 A 的 `borrowingLimit` 与 B 的 `lendingLimit` 决定——两个字段默认是 null（不限），同一 cohort 内默认就能借到，admitted 后 unsuspend；`borrowingLimit: 0`、`lendingLimit: 0` 或两者不在同一 cohort 才 Pending；B 提交任务时 `reclaimWithinCohort` 让 B 收回被借的配额（A 的 Workload 被整个驱逐、回队列）（[第四章](#四kueue调度器之前的配额闸门)）。**Slurm**：账户的 `GrpTRES` 限制 A 为 16 卡，`sbatch --gres=gpu:32` 直接 Pending（`AssocGrpGRES`）；借用需要 QOS 的 `GrpTRES` 放宽或 preemptable QOS（[第九章](#九对照slurm-与-ray)）。哲学差别：Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang（[第五章](#五两种哲学的对比)）。
+[^q0]: **Volcano**：Job → PodGroup（`minMember` = 4，每节点一个 Pod）→ Queue；A 队列 `deserved` 16 卡、`capability` 可设 32；每个调度周期 `allocate` 在 Statement 上逐个模拟 task、`JobReady` 才 Commit——32 卡凑不齐一个 Pod 都不绑定；B 空闲时 A 可以借用到 `capability`，任务起来；B 提交任务时 `reclaim` 把超出 `deserved` 的部分回收，gang 插件禁止把 A 抢到 `minMember` 以下，所以 task 级 `reclaim` 动不了 A 的 32 卡任务（它继续跑、B 等），要整个回收得启用 `gangreclaim`；`capability` = 16 则永远 Pending（[第三章](#三volcano一个更懂批处理的调度器)）。**Kueue**：不换调度器，webhook 把 Job 置 `suspend=true`；Workload → LocalQueue → ClusterQueue（A 的 `nominalQuota` 16）；A、B 在同一 cohort 时 A 可以借用 B 的空闲配额，上限由 A 的 `borrowingLimit` 与 B 的 `lendingLimit` 决定——两个字段默认是 null（不限），同一 cohort 内默认就能借到，admitted 后 unsuspend；`borrowingLimit: 0`、`lendingLimit: 0` 或两者不在同一 cohort 才 Pending；B 提交任务时 `reclaimWithinCohort` 让 B 收回被借的配额（A 的 Workload 被整个驱逐、回队列）（[第四章](#四kueue调度器之前的配额闸门)）。**Slurm**：账户的 `GrpTRES` 限制 A 为 16 卡，`sbatch -N 4 --gres=gpu:8` 直接 Pending（`AssocGrpGRES`）；借用需要 QOS 的 `GrpTRES` 放宽或 preemptable QOS（[第九章](#九对照slurm-与-ray)）。哲学差别：Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang（[第五章](#五两种哲学的对比)）。
 [^q1]: **借用**：Volcano 是 Queue 的 `capability` > `deserved`（capacity 插件按 `guarantee ≤ deserved ≤ capability` 解释）；Kueue 是同一 cohort + `borrowingLimit` / `lendingLimit`；Slurm 是 QOS 的 `GrpTRES` 或 preemptable QOS。**抢占 / 回收**：Volcano 的 `reclaim` action + `reclaimable`，`minAvailable == replicas` 的任务要用 `gangreclaim` 才收得回；Kueue 的三开关 `reclaimWithinCohort`（收回被借）、`withinClusterQueue`（同队列按优先级）、`borrowWithinCohort`（借用者能否抢占）；代价是 $$N_{gpu} \times$$（距上次 checkpoint 时间 + 重启时间），以整任务为单位，grace period 要覆盖一次 checkpoint。**等待**：Volcano `capability` = `deserved`；Kueue 不配 cohort 或 `borrowingLimit: 0`，`waitForPodsReady` 在时间维度做 all-or-nothing。详见[第七章](#七抢占优先级与-checkpoint)、[第十章](#十回答核心问题借用抢占等待)。

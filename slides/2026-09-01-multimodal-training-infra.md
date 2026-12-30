@@ -346,8 +346,8 @@ LLM 的切法默认三件事：每层一样重、每个 micro-batch 一样重、
 |---|---|
 | 一层激活 | 10.4 GiB |
 | PP 4 | 只有一个 micro-batch，空闲 75% |
-| 只用 TP 2 | 每卡 79.5 GiB，放不下 |
-| TP 2 × CP 4 | 每卡 64.8 GiB；每步算 3.66 TFLOPs、搬 194 MB，算是搬的 14 倍 |
+| TP 2 × 数据并行 4 | 每卡 66.2 GiB；一步 1 个样本分不到 4 组 |
+| TP 2 × CP 4 | 每卡 51.5 GiB；每步算 3.66 TFLOPs、搬 194 MB，算是搬的 14 倍 |
 
 **CP 没有气泡；双向 attention 顺序切天然均衡**
 
@@ -370,7 +370,7 @@ LLM 的切法默认三件事：每层一样重、每个 micro-batch 一样重、
 - 30B-A3B：8 卡 TP 4 × PP 2 × EP 4，每卡每层 32 个专家
 - 视觉编码器稠密、只在第一段、只按 TP 切；三张图时是语言模型前向的 54%（8B 是 26%）
 - 235B-A22B：256 卡 TP 4 × PP 16 × CP 2 × EP 8
-- CP 2 下默认每个 CP rank 编码全部图像：第一段是中间段的 1.48 倍，开 `vision_dp_when_cp` 后 1.16 倍
+- CP 2 下默认每个 CP rank 编码全部图像：第一段是中间段的 1.48 倍，开 `vision_dp_when_cp` 后 1.27 倍
 
 <!-- v -->
 
@@ -457,7 +457,7 @@ EMA：`_foreach_lerp_` 5.3 ms、diffusers 的 foreach 写法 10.7 ms，不到一
 ![FluxValidator.validate 一次验证的终态（缩小为 3 个 batch × 4 个样本、save_img_count = 6）](/img/in-post/generative-model-evaluation-and-in-training-sampling-validator-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /generative-model-evaluation-and-in-training-sampling.html 第三章第 2 节，原文里这张图可以逐步播放。缩小为 1 个 rank、3 个 batch × 4 个样本、save_img_count = 6（正文的配方是 12 个 batch × 32 个样本、50 张、8 个 rank）。每次验证重建加载器，itertools.cycle 从 t0 = 0.0625 重新轮转 8 个分层时间步 (k + 0.5) / 8；4 个样本一 batch 时轮转跨 batch（t0–t3、t4–t7、t0–t3），真实 32 是 8 的倍数，每个 batch 排列相同。每个 prompt 先查计数，> 0 才生成一张、计数减 1：batch 0 生成 4 张（6 → 2），batch 1 生成 2 张后在 prompt 6 处 break，batch 2 一张不生成；六张都写进 image_rank0_1000.png，只留最后一张。break 只跳出生成，三个 batch 都算验证 loss；加载器交出 batch 3 后 num_steps = 3 才退出；loss 与元素数跨 rank 求和后相除。源码 torchtitan v0.3.0 models/flux/validate.py。
+原文 /generative-model-evaluation-and-in-training-sampling.html 第三章第 2 节，原文里这张图可以逐步播放。缩小为 1 个 rank、3 个 batch × 4 个样本、save_img_count = 6（正文的配方是 12 个 batch × 32 个样本、50 张、8 个 rank）。每次验证重建加载器，itertools.cycle 从 t0 = 0.0625 重新轮转 8 个分层时间步 (k + 0.5) / 8；4 个样本一 batch 时轮转跨 batch（t0–t3、t4–t7、t0–t3），真实 32 是 8 的倍数，每个 batch 排列相同。每个 prompt 先查计数，> 0 才生成一张、计数减 1：batch 0 生成 4 张（6 → 2），batch 1 生成 2 张后在 prompt 6 处 break，batch 2 一张不生成；每张图写一个带序号的文件，六张都在。break 只跳出生成，三个 batch 都算验证 loss；加载器交出 batch 3 后 num_steps = 3 才退出；loss 与元素数跨 rank 求和后相除。源码 torchtitan v0.5.0 models/flux/validator.py。
 </aside>
 
 <!-- v -->

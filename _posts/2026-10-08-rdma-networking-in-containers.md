@@ -5,7 +5,7 @@ title: "集群与资源（05）：RDMA 进容器——第二张网卡、设备�
 subtitle: "RDMA in Containers: The Second NIC, Device Injection and Verifying NCCL's Path"
 tags: [Kubernetes, GPU, RDMA, AI, AI-Infra]
 catalog: true
-updated: 2026-12-04
+updated: 2026-12-30
 date: 2026-10-08
 ---
 
@@ -74,19 +74,24 @@ flowchart TB
 
 | <span style="white-space: nowrap">类别</span> | 需求 | 来源 | 不满足时的表现 |
 |---|---|---|---|
-| <span style="white-space: nowrap">网络</span> | 进程能打开 RDMA 设备文件 | NCCL `ncclIbInit` 调 `ibv_get_device_list` 枚举 `/dev/infiniband/uverbs*` | `"NET/IB : No device found."` → 回落 Socket |
-| ^^ | 网卡能直接读写显存（GPUDirect RDMA） | `nvidia_peermem` 或 DMA-BUF | 连接行 `via NET/IB/N` 后面没有 `/GDRDMA` → 数据经 host 内存中转 |
-| ^^ | 一个能路由到对端的 RDMA 侧 IP | NCCL 的 OOB 握手、RoCE 的 GID 选择 | 握手失败，或 GID 选到不通的地址 |
-| ^^ | 进程能锁定内存（memlock） | RDMA 注册内存需要 pin | `ibv_reg_mr` 失败（NCCL 日志 `"Call to ibv_reg_mr failed with error …"`） |
-| ^^ | GPU 与网卡的 PCIe 亲和 | NCCL 按拓扑距离决定是否启用 GDR | 跨 NUMA 的网卡被 `GDR_LEVEL` 排除 |
+| <span style="white-space: nowrap">网络</span> | 进程能打开 RDMA 设备文件 | NCCL `ncclIbInit` 调 `ibv_get_device_list` 枚举 `/dev/infiniband/uverbs*` | 变慢：`"NET/IB : No device found."` → 回落 Socket |
+| ^^ | 网卡能直接读写显存（GPUDirect RDMA） | `nvidia_peermem` 或 DMA-BUF | 变慢：连接行 `via NET/IB/N` 后面没有 `/GDRDMA` → 数据经 host 内存中转 |
+| ^^ | 一个能路由到对端的 RDMA 侧 IP | NCCL 的 OOB 握手、RoCE 的 GID 选择 | 报错：握手失败，或 GID 选到不通的地址，连接建不起来 |
+| ^^ | 进程能锁定内存（memlock） | RDMA 注册内存需要 pin | 报错：`ibv_reg_mr` 失败，NCCL 打印 `"Call to ibv_reg_mr failed with error …"` 后退出 |
+| ^^ | GPU 与网卡的 PCIe 亲和 | NCCL 按拓扑距离决定是否启用 GDR | 变慢：跨 NUMA 的网卡被 `GDR_LEVEL` 排除，数据经 host 内存中转 |
 
 Table: RDMA 网络的引擎需求
 
-五条有一个共同点：**引擎自己检测能力、自己降级**。NCCL 找不到 IB 设备就用 socket，找不到 peermem 就走 host 内存。降级不报错，所以平台层必须主动验证"引擎走的是不是铺的那条路"。
+五条按表现分成两类：
+
+- **安静变慢**：设备文件、GPUDirect RDMA、PCIe 亲和。NCCL 自己检测能力、自己降级，找不到 IB 设备就用 socket，找不到 peermem 和 DMA-BUF 就走 host 内存，都不报错。核心问题里的"三分之一"只会来自这一类。
+- **直接报错**：RDMA 侧的 IP、锁定内存的权限。缺了这两样，NCCL 在初始化或建连时带着错误退出，不会换成 Socket 继续跑。
+
+第一类没有错误可查，所以平台层必须主动验证"引擎走的是不是铺的那条路"。
 
 > [!NOTE] Java 经验参照：配置应用成功就等于生效
 >
-> 后端配置有一条让人放松的性质：错了会炸。数据库 URL 写错抛 `No suitable driver`，连接池连不上启动就失败，Bean 注入不进来应用根本起不来——"能跑起来"本身就是一道检查。NCCL 把这条性质拿掉了：它在初始化时**探测环境并自己选路**，找不到 IB 设备就走 socket，找不到 `nvidia_peermem` 就让数据绕一趟 host 内存。程序照常跑，没有异常、没有 WARN，只是一步 all-reduce 从几秒变成几十秒。
+> 后端配置有一条让人放松的性质：错了会炸。数据库 URL 写错抛 `No suitable driver`，连接池连不上启动就失败，Bean 注入不进来应用根本起不来——"能跑起来"本身就是一道检查。NCCL 把这条性质拿掉了：它在初始化时**探测环境并自己选路**，找不到 IB 设备就走 socket，`nvidia_peermem` 和 DMA-BUF 都没有就让数据绕一趟 host 内存。这两种情况下程序照常跑，没有异常、没有 WARN，只是 all-reduce 变慢。
 >
 > 所以这一层的交付标准不是"NetworkAttachmentDefinition 应用成功、Pod 里能看到第二张网卡"，而是"从 `NCCL_DEBUG=INFO` 里读到它确实选了 IB 并开了 GDR"。本篇第七章整章都在做这件事。
 
@@ -119,7 +124,7 @@ Table: RDMA 网络的引擎需求
 - 「谁装的」一行是两个 Operator 各自的 CRD 字段（[第六章](#六network-operator-与-gpu-operator-的配合)）。`NicClusterPolicy` 的 `secondaryNetwork` 部署 Multus 和 delegate CNI 的二进制，`rdmaSharedDevicePlugin` / `sriovDevicePlugin` 部署 RDMA device plugin，`ofedDriver` 加载网卡一侧的内核模块；`ClusterPolicy` 的 `driver.rdma.enabled` 加载 `nvidia_peermem`，`gds` 与 `gdrcopy` 是另外两个可选的驱动容器。默认 CNI 是集群自带的，不归这两个 Operator。
 - 最下面一行是节点内核。`nvidia_peermem` 针对 OFED 的 `ib_core` 编译，所以 Network Operator 的驱动要先就位；不装 `nvidia_peermem` 时，GPUDirect RDMA 还可以走 DMA-BUF。RDMA netns 模式是全节点一个开关，决定用哪种 RDMA device plugin。
 - host-device 和 sriov 两种接法里，delegate CNI 要知道 RDMA device plugin 分到了哪张网卡，靠 NAD 上的 `k8s.v1.cni.cncf.io/resourceName` 注解把两列连起来；图里没有画这条线。
-- net1 的 IP 由 NAD 里 `ipam` 指定的 IPAM 插件分：可以是 `nvIpam` 部署的 `nv-ipam`，也可以是 `whereabouts`（第九章 mini-platform 的写法）；delegate CNI 建 net1 时调用它。
+- net1 的 IP 由 NAD 里 `ipam` 指定的 IPAM 插件分：可以是 `nvIpam` 部署的 `nv-ipam`（第九章 mini-platform 的写法），也可以是另外安装的 `whereabouts`；delegate CNI 建 net1 时调用它。
 
 `net1` 和 `uverbs` 一个是网络接口、一个是设备文件，却都接到 RDMA 网卡上，因为它们是同一块物理网卡在内核里的两个逻辑设备：
 
@@ -151,7 +156,7 @@ Table: RDMA 网络这一层在内核和进程里留下的东西
 
 **1、四个地方，四种可见性。**etcd 里的类型定义 `kubectl` 就能看；内核那一档（驱动、netns 模式）要 ssh 上节点看；容器里的第二块网卡要进 Pod 用 `ip addr` 看，或读 Pod 上的 `network-status` 注解；最麻烦的是 NCCL 选的路径——它不在任何 API 对象里，`kubectl` 看不到，只能从日志里倒推。
 
-**2、NCCL 那一行就是本篇要做验证的全部理由。**能力探测只在进程启动时做一次，探测不到不报错，只是**降级**：没有 IB 设备就走 socket，没有 peermem 就经 host 内存中转。于是"平台铺好了 RDMA"和"引擎真的走了 RDMA"是两件必须分别确认的事——这是整个系列里唯一一处配置成功不等于生效、必须靠读 `NCCL_DEBUG=INFO` 收尾的地方。
+**2、NCCL 那一行就是本篇要做验证的全部理由。**能力探测只在进程启动时做一次，探测不到不报错，只是**降级**：没有 IB 设备就走 socket，没有 peermem 和 DMA-BUF 就经 host 内存中转。于是"平台铺好了 RDMA"和"引擎真的走了 RDMA"是两件必须分别确认的事——这是整个系列里唯一一处配置成功不等于生效、必须靠读 `NCCL_DEBUG=INFO` 收尾的地方。
 
 ### 5. 本文的章节安排
 
@@ -242,7 +247,7 @@ RDMA WRITE 把本地 MR 推到对端；RDMA READ 反过来，把对端 MR 里的
 
 Table: verbs 的几种传输操作
 
-NCCL 2.32.3 的 IB transport（`src/transport/net_ib/p2p.cc`）发数据用 RDMA WRITE，一次发送的最后一个请求是 WRITE WITH IMM，让接收方的 CQ 里出现完成。READ 只用在一处：`ncclIbIflush`。开了 GPUDirect RDMA 或 DMA-BUF 时，网卡把数据写进接收方的显存后，接收方向一条回环 QP（对端就是自己）发一个 `IBV_WR_RDMA_READ`，读一下刚收到的缓冲区。PCIe 上读请求不会越过之前的写，所以这个 READ 完成时，之前写进显存的数据都已经落地，GPU kernel 再去读就不会读到旧数据。`NCCL_GDR_FLUSH_DISABLE=1` 关掉这一步。
+NCCL 2.32.3 的 IB transport（`src/transport/net_ib/p2p.cc`）发数据用 RDMA WRITE，一次发送的最后一个请求是 WRITE WITH IMM，让接收方的 CQ 里出现完成。收发路径上 READ 只用在一处：`ncclIbIflush`。走 GPUDirect RDMA 时，网卡把数据写进接收方的显存后，接收方向一条回环 QP（对端就是自己）发一个 `IBV_WR_RDMA_READ`，读一下刚收到的缓冲区。PCIe 上读请求不会越过之前的写，所以这个 READ 完成时，之前写进显存的数据都已经落地，GPU kernel 再去读就不会读到旧数据。这一步只在需要时做（`src/graph/paths.cc` 的 `ncclTopoNeedFlush`）：A100 及更早的 GPU 要做；H100 起默认不做，只有 GPU 与 CPU 用 C2C 相连、网卡却走 PCIe 的平台例外。`NCCL_GDR_FLUSH_DISABLE=1` 可以关掉它。
 
 ### 4. InfiniBand 与 RoCE v2
 
@@ -265,13 +270,13 @@ RoCE 上 GID 和 IP 绑在一起，所以第二张网卡的 IP 配在哪张网�
 | RDMA 的机制 | 容器里要有的东西 | 在哪一章配 |
 |---|---|---|
 | 控制路径经 `/dev/infiniband/uverbsN` 进内核 | 设备文件挂进容器 | [第五章](#五把-rdma-设备给容器) |
-| MR 的页要 pin 在物理内存里 | `IPC_LOCK` 能力和足够大的 `ulimit -l` | [第五章](#五把-rdma-设备给容器) |
+| MR 的页要 pin 在物理内存里 | `IPC_LOCK` 能力，或足够大的 `ulimit -l` | [第五章](#五把-rdma-设备给容器) |
 | 网卡 DMA 读写的是显存而不是主机内存 | 内核里有 `nvidia_peermem`，或驱动支持 DMA-BUF | [第六章](#六network-operator-与-gpu-operator-的配合) |
 | 建连前经带外 TCP 交换 QPN、GID、rkey；RoCE 的 GID 由 IP 生成 | RDMA 网卡上的第二张网卡和它的 IP | [第四章](#四第二张网卡multus-与-networkattachmentdefinition) |
 
 Table: RDMA 机制对应的容器要求
 
-这四条有一条不满足，NCCL 就退到更慢的路径上继续跑，下一章先看两条路径各长什么样。
+四条里，缺第一条或第三条，NCCL 退到更慢的路径上继续跑；缺第二条或第四条，建连时报错退出。下一章先看快慢两条路径各长什么样。
 
 ## 三、为什么 CNI overlay 不够
 
@@ -291,7 +296,7 @@ NCCL 的 IB transport 需要的是另一条路：
 
 内核协议栈完全不参与数据搬运，CPU 只负责下发工作请求。要走这条路，容器里必须有三样东西：
 
-1. **设备文件**：`/dev/infiniband/uverbsN`（对应某个 HCA 端口）、`/dev/infiniband/rdma_cm`，以及 `umadN`/`issmN` 这类管理设备。NCCL 2.32.3 的 `src/transport/net_ib/init.cc` 在 `ncclIbInit` 里调 `ibv_get_device_list` 枚举设备；容器里没有这些文件，就是 `NET/IB : No device found.`，然后按 `src/plugin/net.cc` 里内部插件的顺序（IB 之后是 Socket）回落到 `NET/Socket`。
+1. **设备文件**：NCCL 必需的是 `/dev/infiniband/uverbsN`，每个 RDMA 设备一个。`/dev/infiniband/rdma_cm` 和 `umadN`/`issmN` 这类管理设备由 shared device plugin 一并挂进来，NCCL 建连不用它们（perftest 加 `-R` 时才用 `rdma_cm`）。NCCL 2.32.3 的 `src/transport/net_ib/init.cc` 在 `ncclIbInit` 里调 `ibv_get_device_list` 枚举设备；容器里没有这些文件，就是 `NET/IB : No device found.`，然后按 `src/plugin/net.cc` 里内部插件的顺序（IB 之后是 Socket）回落到 `NET/Socket`。
 2. **GPUDirect RDMA 的内核支持**：`ibGdrSupportInitOnce`（`net_ib/gdr.cc`）检查三个路径中是否有一个存在：`/sys/module/nvidia_peermem/version`、`/sys/kernel/mm/memory_peers/nv_mem/version`、`/sys/kernel/mm/memory_peers/nv_mem_nc/version`；`ncclIbDmaBufSupport` 试探 `ibv_reg_dmabuf_mr` 是否可用。两者都没有，网卡就只能读写 host 内存，数据要在 GPU 与 host 之间多拷一次。
 3. **一个 RDMA 侧的 IP**：NCCL 的 IB transport 用一个 IP 接口做带外（OOB）握手（`ncclFindInterfaces`，受 `NCCL_SOCKET_IFNAME` 影响）；RoCE 还要用网卡的 IP 决定 GID（`ncclIbGetGidIndex`）。这个 IP 通常来自 IPoIB 子接口或 RoCE 网卡本身，而不是 overlay。
 
@@ -405,7 +410,7 @@ Network Operator 用三个 CRD 把前三种包装成"填几个字段就生成 NA
 - `MacvlanNetwork`（`macvlannetwork_types.go`）：`spec.master`、`spec.mode`、`spec.mtu`、`spec.ipam`；
 - `IPoIBNetwork`（`ipoibnetwork_types.go`）：`spec.master`、`spec.ipam`；NAD 模板 `manifests/state-ipoib-network/0010-ipoib-net-cr.yaml`，`type: ipoib`。
 
-`ipam` 字段是一段 JSON，Network Operator 的例子用它自己的 `nv-ipam`（`{"type":"nv-ipam","poolName":"my-pool"}`，由 `NicClusterPolicy.spec.nvIpam` 部署），也可以用 `whereabouts` 或 `static`。
+`ipam` 字段是一段 JSON，Network Operator 的例子用它自己的 `nv-ipam`（`{"type":"nv-ipam","poolName":"my-pool"}`，由 `NicClusterPolicy.spec.nvIpam` 部署），也可以用 `static`，或另外安装的 `whereabouts`（v26.10.1 的 Network Operator 不部署它）。
 
 直接写 NAD 也完全可以，这是 mini-platform 的做法（第九章 `net/nad-ipoib.yaml`，IB 集群 + shared device plugin 的组合）：
 
@@ -422,10 +427,23 @@ spec:
     "type": "ipoib",
     "master": "ibs3f1",
     "ipam": {
-      "type": "whereabouts",
-      "range": "192.168.100.0/24"
+      "type": "nv-ipam",
+      "poolName": "rdma-pool"
     }
   }'
+```
+
+`poolName` 指向一个 `IPPool` 对象，它要建在 Network Operator 所在的命名空间里：
+
+```yaml title="net/ippool.yaml"
+apiVersion: nv-ipam.nvidia.com/v1alpha1
+kind: IPPool
+metadata:
+  name: rdma-pool
+  namespace: nvidia-network-operator
+spec:
+  subnet: 192.168.100.0/24
+  perNodeBlockSize: 30      # 每个节点分 30 个地址，/24 够 8 个节点
 ```
 
 `master` 是宿主机上的 IPoIB 接口名，各节点要一致（或按节点分别建 NAD）。RoCE 集群把 `type` 换成 `macvlan`、`master` 换成以太网接口、加 `"mode": "bridge"`。host-device 变体（`net/nad-hostdevice.yaml`）不写 `master`，而是加注解 `k8s.v1.cni.cncf.io/resourceName: nvidia.com/hostdev`，由 CNI 从 device plugin 的分配结果里得知要搬哪张网卡——它要求 `NicClusterPolicy` 里配了 `sriovDevicePlugin`（资源名 `nvidia.com/hostdev`，第五章第 2 节），Pod 也要请求这个资源。Pod 侧（片段）：
@@ -483,7 +501,7 @@ sequenceDiagram
     RT->>M: CNI ADD
     Note over M: 先调默认 CNI 建 eth0
     M->>API: 读 Pod 注解 networks: rdma-net，取 NAD rdma-net
-    M->>IB: CNI ADD（master ibs3f1，ipam whereabouts）
+    M->>IB: CNI ADD（master ibs3f1，ipam nv-ipam）
     IB-->>M: net1：192.168.100.0/24 里的一个地址
     M->>API: 写回 Pod 注解 network-status（eth0、net1）
     K->>RT: CreateContainer：带上第 2 步的 Devices[]
@@ -558,7 +576,12 @@ rdma system set netns exclusive  # RDMA 设备只属于一个 netns，需显式 
 
 ### 5. 容器还需要什么：`IPC_LOCK` 与 memlock
 
-RDMA 注册内存需要把页锁定，容器默认的 `RLIMIT_MEMLOCK` 通常很小。所有官方示例（rdma-shared-dev-plugin `example/test-hca-pod.yaml`、Network Operator `example/rdma-gpu-test-pod1.yml`）都给容器加了 `securityContext.capabilities.add: ["IPC_LOCK"]`。少了它，`ibv_reg_mr` 会在注册大块内存时失败，NCCL 的表现是初始化时报 `Call to ibv_reg_mr failed with error …`（`src/misc/ibvwrap.cc` 的 `IBV_PTR_CHECK_ERRNO`）或直接回落。这是第七章排查清单里最容易漏的一项。
+RDMA 注册内存需要把页锁定，容器默认的 `RLIMIT_MEMLOCK` 通常很小。所有官方示例（rdma-shared-dev-plugin `example/test-hca-pod.yaml`、Network Operator `example/rdma-gpu-test-pod1.yml`）都给容器加了 `securityContext.capabilities.add: ["IPC_LOCK"]`。
+
+`IPC_LOCK` 和 `ulimit -l` 满足一个就行。内核注册内存时（`drivers/infiniband/core/umem.c` 的 `ib_umem_get`），要锁的页数超过 `RLIMIT_MEMLOCK`、进程又没有 `CAP_IPC_LOCK`，才返回 `ENOMEM`。所以：
+
+- 有 `IPC_LOCK` 时内核不看上限，但 `ulimit -l` 显示的还是原来那个小数字，不能拿它判断有没有权限，要看进程的 `CapEff`。
+- 两样都没有时，`ibv_reg_mr` 失败，NCCL 报 `Call to ibv_reg_mr failed with error …`（`src/misc/ibvwrap.cc` 的 `IBV_PTR_CHECK_ERRNO`）并退出。它发生在选定 IB 之后的建连阶段，不会回落到 Socket。
 
 ## 六、Network Operator 与 GPU Operator 的配合
 
@@ -715,12 +738,12 @@ Table: nvidia_peermem 与 DMA-BUF 的对照
 
 | 步骤 | 命令 | 期望 | 不满足说明 |
 |---|---|---|---|
-| 1 | `ls /dev/infiniband` | `uverbsN umadN issmN rdma_cm` | device plugin 没分配到；查 `resources.limits` 与节点 Allocatable |
+| 1 | `ls /dev/infiniband` | `uverbsN umadN issmN rdma_cm` | Pod 没请求 `rdma/…` 资源，查 `resources.limits`（请求了但节点 Allocatable 为 0 时，Pod 会停在 Pending，走不到这一步） |
 | 2 | `ibv_devinfo` | 列出 HCA，`state PORT_ACTIVE`，`link_layer` | 设备文件在但 verbs 库读不到：驱动/rdma-core 版本；端口 DOWN 查交换机 |
 | 3 | `rdma link` | 每个 HCA 端口 `state ACTIVE`，netdev 对应关系 | exclusive 模式下看不到设备：netns 模式与插件不匹配 |
 | 4 | `ip -d addr` | 除 `eth0` 外有 `net1`（IPoIB/macvlan/host-device） | Multus 注解没生效：看 `network-status` 注解与 multus 日志 |
-| 5 | `ulimit -l` | `unlimited` | 缺 `IPC_LOCK`；`ibv_reg_mr` 会失败 |
-| 6 | `ib_write_bw`（perftest，两 Pod 之间）；再加 `--use_cuda` 测显存到显存 | 两次都接近网卡线速 | 不加 `--use_cuda` 就慢：GID/路由/交换机，与 NCCL 无关；只有加了才失败或慢：显存注册不了，查 `IPC_LOCK`、peermem 或 DMA-BUF |
+| 5 | <code>capsh --print &#124; grep cap_ipc_lock</code>；没有 `capsh` 就看 `/proc/self/status` 的 `CapEff` | 有 `cap_ipc_lock`（`CapEff` 含 `0x4000` 这一位） | 没有这个能力时再看 `ulimit -l`，上限也小，`ibv_reg_mr` 就会失败 |
+| 6 | `ib_write_bw`（perftest，两 Pod 之间）；再加 `--use_cuda` 测显存到显存 | 两次都接近网卡线速 | 不加 `--use_cuda` 就慢：GID/路由/交换机，与 NCCL 无关；不加也报注册内存失败：查 `IPC_LOCK` 与 `ulimit -l`；只有加了才失败：显存注册不了，查 peermem 或 DMA-BUF；只有加了才慢：看 GPU 到网卡的距离 |
 | 7 | `all_reduce_perf` + `NCCL_DEBUG=INFO` | `"Using network IB"`、`"via NET/IB/…/GDRDMA"` | 见第 3、4 节 |
 
 Table: RDMA Pod 的验证清单
@@ -797,8 +820,8 @@ mpirun -np 16 -N 8 -H nccl-tests-0.nccl-tests:8,nccl-tests-1.nccl-tests:8 \
 
 | 行 | 出处（NCCL 2.32.3） | 含义 |
 |---|---|---|
-| `NET/IB : Using [0]mlx5_0:1/IB [1]mlx5_1:1/IB … ; OOB net1:192.168.100.11<0>` | `src/transport/net_ib/init.cc` | IB transport 初始化成功；列出全部 HCA、每个的链路层（IB 或 RoCE）与 OOB 接口。设备数 < 期望 → 少挂了网卡 |
-| `NET/IB : No device found.` | `src/transport/net_ib/init.cc` | 容器里没有 uverbs 设备 → 之后会看到下一行的 Socket |
+| `NET/IB : Using [0]mlx5_0:1/IB [1]mlx5_1:1/IB … ; OOB net1:192.168.100.11<0>` | `src/transport/net_ib/init.cc` | IB transport 初始化成功；列出全部 HCA、每个的链路层（IB 或 RoCE）与 OOB 接口。设备数 < 期望 → selector 只选了部分网卡、`NCCL_IB_HCA` 漏写，或有端口不是 ACTIVE |
+| `NET/IB : No device found.` | `src/transport/net_ib/init.cc` | 容器里没有 uverbs 设备，或 `NCCL_IB_HCA` 一个都没匹配上 → 之后会看到下一行的 Socket |
 | `NET/Socket : Using [0]eth0:10.244.2.6<0>` | `src/transport/net_socket/common.cc` | socket transport 用的接口。若这是最终选择，就是回落 |
 | `Using network IB   /   Using network Socket` | `src/init.cc` | 最终选择。看到 Socket 就不用再看带宽了 |
 | `Channel 00/0 : 0[0] -> 8[0] [send] via NET/IB/0/GDRDMA` | `src/transport/net.cc` | 每个跨机连接用的网卡编号<br/>有 `/GDRDMA` 说明 GPUDirect RDMA 生效，没有 `/GDRDMA` 就是经 host 内存中转<br/>(PCI) 后缀是 GDR 的 PCI 模式 |
@@ -814,9 +837,9 @@ Table: NCCL_DEBUG=INFO 里要看的几行
 flowchart TB
     Start["<b>环境变量</b><br/>• NCCL_DEBUG=INFO<br/>• NCCL_DEBUG_SUBSYS=INIT,NET"]
     Q1{"Using network<br/>IB 还是 Socket？"}
-    Sock["<b>Using network Socket：回落了</b><br/>• 前面必有 NET/IB : No device found.<br/>• 容器里没有 uverbs：没请求 rdma/… 资源、selector 没匹配到网卡、节点 Allocatable 为 0"]
+    Sock["<b>Using network Socket：回落了</b><br/>• 前面必有 NET/IB : No device found.<br/>• 容器里没有 uverbs：Pod 没请求 rdma/… 资源<br/>• 有 uverbs：NCCL_IB_HCA 写成了 netdev 名，一个都没匹配上"]
     Q2{"NET/IB : Using<br/>HCA 数够？"}
-    FewHCA["<b>NET/IB : Using 列出的 HCA 少于期望</b><br/>• NCCL_IB_HCA 名字写成 netdev 名、^ 排除反了<br/>• 或 shared plugin 的 selector 只选了部分网卡"]
+    FewHCA["<b>NET/IB : Using 列出的 HCA 少于期望</b><br/>• NCCL_IB_HCA 漏写、^ 排除过多<br/>• 或 shared plugin 的 selector 只选了部分网卡<br/>• 或有端口不是 ACTIVE"]
     Q3{"OOB 接口<br/>是 net1？"}
     OOB["<b>OOB eth0:10.244…：握手走了 overlay</b><br/>• 握手慢、偶发 timeout<br/>• 设 NCCL_SOCKET_IFNAME=net1"]
     Q4{"每个 channel<br/>都有 /GDRDMA？"}
@@ -843,16 +866,16 @@ flowchart TB
 
 | 现象 | 原因 | 怎么定位 / 修 |
 |---|---|---|
-| `Using network Socket`；带宽是裸机的几分之一 | Pod 没请求 RDMA 资源，或节点 Allocatable 为 0 → 容器无 uverbs → `"No device found"` → 回落 | `ls /dev/infiniband`<br/>`kubectl describe node` 看 `rdma/*` 资源<br/>device plugin 日志（selector 没匹配到网卡最常见） |
-| `Using network IB` 但 HCA 数少于预期 | `NCCL_IB_HCA` 写错：名字是 `mlx5_N` 不是 netdev 名<br/>写成 `^` 排除语法反了；或 shared plugin 的 selector 只选了部分 | 看 `"NET/IB : Using"` 那一行列了哪些<br/>`ibv_devinfo` 对照<br/>`NCCL_IB_HCA` 支持前缀匹配、`^` 排除与 `=` 精确（`net_ib/init.cc`） |
-| 初始化卡住或报 `No IP interface found` | `NCCL_SOCKET_IFNAME` 指向 Pod 里不存在的接口（复制了宿主机上的 `ens1f0`） | 容器里 `ip addr` 看真实名字（Multus 默认叫 `net1`，不是宿主机名） |
+| `Using network Socket`；带宽是裸机的几分之一 | Pod 没请求 RDMA 资源 → 容器无 uverbs → `"No device found"` → 回落<br/>或 `NCCL_IB_HCA` 写成 netdev 名（要写 `mlx5_N`），一个设备都没匹配上，结果相同 | `ls /dev/infiniband`：空的就给 Pod 加 `rdma/…` 请求<br/>不空就用 `ibv_devinfo` 的名字对照 `NCCL_IB_HCA` |
+| `Using network IB` 但 HCA 数少于预期 | `NCCL_IB_HCA` 漏写了几张，或 `^` 排除过多<br/>shared plugin 的 selector 只选了部分<br/>有端口不是 ACTIVE，被 NCCL 跳过 | 看 `"NET/IB : Using"` 那一行列了哪些<br/>`ibv_devinfo` 对照<br/>`NCCL_IB_HCA` 支持前缀匹配、`^` 排除与 `=` 精确（`net_ib/init.cc`） |
+| 初始化报 `Bootstrap : no socket interface found` 后退出 | `NCCL_SOCKET_IFNAME` 指向 Pod 里不存在的接口（复制了宿主机上的 `ens1f0`） | 容器里 `ip addr` 看真实名字（Multus 默认叫 `net1`，不是宿主机名） |
 | 握手慢、偶发 timeout | `NCCL_SOCKET_IFNAME` 没设，NCCL 选了 `eth0`（overlay）做 OOB<br/>overlay 的 MTU/NAT 有时会拖慢或阻断 | 显式设为 RDMA 侧接口<br/>确认两 Pod 的 `net1` 互通（`ping`） |
 | RoCE：`ibv_devinfo` 正常但 NCCL 连不上 | GID 选错：IPv4 vs IPv6、RoCE v1 vs v2 | 2.32.3 默认按 `NCCL_IB_ROCE_VERSION_NUM=2` 与 `NCCL_IB_ADDR_FAMILY` 自动选（`ncclIbGetGidIndex`）<br/>不对时用 `NCCL_IB_GID_INDEX` 固定<br/>`show_gids`（MLNX_OFED/DOCA 附带脚本）看每个 index 对应的地址 |
 | IB 通、无 GDRDMA、带宽只有一半左右 | `nvidia_peermem` 没加载 / 版本不匹配 / GPU Operator 未开 rdma | 宿主机 `lsmod`<br/>`ClusterPolicy` `spec.driver.rdma.enabled`<br/>validator 的 `nvidia-peermem-ready` 状态 |
-| 只有部分 GPU 的连接行没有 `/GDRDMA` | 这些 GPU 与网卡之间要经过 CPU（`PHB`）或跨 NUMA（`SYS`），超过默认的 `PXB` | `nvidia-smi topo -m`；这是硬件布局或 `NCCL_NET_GDR_LEVEL` 的问题 |
-| `Call to ibv_reg_mr failed with error …` | 缺 `IPC_LOCK` / memlock 太小 | `ulimit -l`；`securityContext.capabilities.add IPC_LOCK` |
-| Pod Pending，事件 Insufficient `rdma/…` | `rdmaHcaMax` 太小，或 device plugin 未在该节点运行 | 调大 `rdmaHcaMax`；看 `DaemonSet` 的 `nodeSelector` 与 NFD 标签 |
-| `rdma-shared-dev-plugin` 启动即退出 | 节点处于 exclusive netns 模式 | `rdma system show`；`ValidateRdmaSystemMode` 只接受 shared |
+| 只有部分 GPU 的连接行没有 `/GDRDMA` | 这些 GPU 与网卡之间要经过 CPU（`PHB`）或跨 NUMA（`SYS`），超过默认的 `PXB`（Grace 这类 GPU 与 CPU 用 C2C 相连的平台默认放宽到 `P2C`） | `nvidia-smi topo -m`；这是硬件布局或 `NCCL_NET_GDR_LEVEL` 的问题 |
+| `Call to ibv_reg_mr failed with error …` | 没有 `IPC_LOCK`，memlock 上限又太小 | 看 `CapEff` 有没有 `cap_ipc_lock`；`securityContext.capabilities.add IPC_LOCK` |
+| Pod Pending，事件 Insufficient `rdma/…` | `rdmaHcaMax` 太小、device plugin 未在该节点运行，或 selector 没匹配到网卡、上报 0 | `kubectl describe node` 看 `rdma/*` 的 Allocatable<br/>调大 `rdmaHcaMax`；看 `DaemonSet` 的 `nodeSelector` 与 NFD 标签；看 device plugin 日志 |
+| `rdma-shared-dev-plugin` 启动即退出，请求 `rdma/…` 的 Pod 停在 Pending | 节点处于 exclusive netns 模式 | `rdma system show`；`ValidateRdmaSystemMode` 只接受 shared |
 
 Table: 常见的坑：现象、原因、定位
 
@@ -860,23 +883,25 @@ Table: 常见的坑：现象、原因、定位
 
 8 节点 64 卡，容器里 all_reduce 带宽只有裸机的三分之一，按 Pod 的网络配置、device plugin 的资源分配、NCCL 的环境变量三个层面排查：
 
-| 层面 | 可能的问题 | 证据在哪 | 修在哪 |
-|---|---|---|---|
-| Pod 的网络配置 | 没有第二张网卡：忘了 `networks` 注解，或 NAD 不在 Pod 的 namespace（`namespaceIsolation`） | `kubectl get pod -o yaml` 看 `network-status`<br/>容器里 `ip addr` 只有 `eth0` | 加注解<br/>NAD 放对 namespace 或关 `namespaceIsolation`<br/>检查 multus 的 `readinessindicatorfile` |
-| ^^ | 第二张网卡在但不通：IPAM 冲突、子网不同、交换机 VLAN | 两 Pod 之间 `ping net1`<br/>`ib_write_bw` | 修 NAD 的 `ipam`<br/>IPoIB 的 `pkey`<br/>RoCE 的 VLAN |
-| ^^ | NCCL 的 OOB 走了 overlay | 日志 `"OOB eth0:10.244…"` | `NCCL_SOCKET_IFNAME=net1` |
-| device plugin 的分配 | Pod 根本没请求 `rdma/…`；或请求了但节点上报 0 | `ls /dev/infiniband` 为空<br/>`describe node` | 加 `resources.limits`<br/>修 selector（`vendors/deviceIDs/ifNames`）<br/>确认 `DaemonSet` 跑在这些节点 |
-| ^^ | 只分到了一部分网卡（selector 按 `ifNames` 只选了几张） | `"NET/IB : Using"` 列出的 HCA 少于 8 | 一个资源覆盖全部网卡，或按 GPU 亲和拆资源并让 Pod 请求全部 |
-| ^^ | 少了 `IPC_LOCK` | `"Call to ibv_reg_mr failed"` | `securityContext` |
-| ^^ | 节点是 exclusive 模式但用了 shared plugin | plugin 起不来 / 容器里 `rdma link` 为空 | 统一 netns 模式与插件类型 |
-| NCCL 的环境变量 | `NCCL_IB_HCA` 名字错或排除反了 | `"Using"` 行 HCA 数不对 | 按 `ibv_devinfo` 的名字写；注意 `^` 与 `=` 语义 |
-| ^^ | `NCCL_SOCKET_IFNAME` 是宿主机的接口名 | `"No IP interface found"` | 改为容器内名字 |
-| ^^ | `NCCL_NET_GDR_LEVEL` 太严或 peermem 没加载 | 连接行没有 `/GDRDMA`；`lsmod` 与 `nvidia-smi topo -m` 区分是哪一种 | 开 `driver.rdma.enabled`；按拓扑调 `GDR_LEVEL` |
-| ^^ | RoCE 的 GID 自动选择不对 | 连接错误、或带宽极低 | `NCCL_IB_GID_INDEX` 固定 |
+| 层面 | 可能的问题 | 现象 | 证据在哪 | 修在哪 |
+|---|---|---|---|---|
+| Pod 的网络配置 | 没有第二张网卡：忘了 `networks` 注解，或 NAD 不在 Pod 的 namespace（`namespaceIsolation`） | 设了 `NCCL_SOCKET_IFNAME=net1`：报错退出<br/>没设：握手走 `eth0` | `kubectl get pod -o yaml` 看 `network-status`<br/>容器里 `ip addr` 只有 `eth0` | 加注解<br/>NAD 放对 namespace 或关 `namespaceIsolation`<br/>检查 multus 的 `readinessindicatorfile` |
+| ^^ | 第二张网卡在但不通：IPAM 冲突、子网不同、交换机 VLAN | 握手超时，报错 | 两 Pod 之间 `ping net1`<br/>`ib_write_bw` | 修 NAD 的 `ipam`<br/>IPoIB 的 `pkey`<br/>RoCE 的 VLAN |
+| ^^ | NCCL 的 OOB 走了 overlay | 握手慢，数据仍走 IB，带宽不变 | 日志 `"OOB eth0:10.244…"` | `NCCL_SOCKET_IFNAME=net1` |
+| device plugin 的分配 | Pod 根本没请求 `rdma/…` | **变慢**：回落 Socket | `ls /dev/infiniband` 为空 | 加 `resources.limits` |
+| ^^ | 请求了但节点上报 0 | Pod 停在 Pending | `describe node` 的 Allocatable | 修 selector（`vendors`、`deviceIDs`、`ifNames`）<br/>确认 `DaemonSet` 跑在这些节点 |
+| ^^ | 只分到了一部分网卡（selector 按 `ifNames` 只选了几张） | **变慢**：只用这几张 | `"NET/IB : Using"` 列出的 HCA 少于 8 | 一个资源覆盖全部网卡，或按 GPU 亲和拆资源并让 Pod 请求全部 |
+| ^^ | 少了 `IPC_LOCK`，memlock 上限又小 | 报错退出 | `"Call to ibv_reg_mr failed"` | `securityContext` |
+| ^^ | 节点是 exclusive 模式但用了 shared plugin | Pod 停在 Pending | plugin 启动即退出 | 统一 netns 模式与插件类型 |
+| NCCL 的环境变量 | `NCCL_IB_HCA` 漏写或 `^` 排除过多 | **变慢**：只用剩下的几张 | `"Using"` 行 HCA 数不对 | 按 `ibv_devinfo` 的名字写；注意 `^` 与 `=` 语义 |
+| ^^ | `NCCL_IB_HCA` 写成 netdev 名 | **变慢**：回落 Socket | `ls /dev/infiniband` 不空，日志却是 `"No device found"` | 改成 `mlx5_N` |
+| ^^ | `NCCL_SOCKET_IFNAME` 是宿主机的接口名 | 报错退出 | `"Bootstrap : no socket interface found"` | 改为容器内名字 |
+| ^^ | `NCCL_NET_GDR_LEVEL` 太严，或 peermem 没加载且没有 DMA-BUF | **变慢**：经 host 内存中转 | 连接行没有 `/GDRDMA`；`lsmod` 与 `nvidia-smi topo -m` 区分是哪一种 | 开 `driver.rdma.enabled`；按拓扑调 `GDR_LEVEL` |
+| ^^ | RoCE 的 GID 自动选择不对 | 建连报错，或带宽极低 | `show_gids` 对照日志里选中的 GID | `NCCL_IB_GID_INDEX` 固定 |
 
 Table: 三层排查表
 
-"三分之一"这个数字能缩小范围：如果是 socket 回落，通常比三分之一还差得多（而且 CPU 打满）；如果是三分之一到一半，更像是 IB 通了但没有 GDRDMA（数据多经一次 host 内存），或者 8 张网卡只用上了 2～3 张（selector 只选了部分、或 `NCCL_IB_HCA` 写漏了）。先看 `Using network` 那一行，再数 `NET/IB : Using` 列出的设备，两个信息就能把范围缩到一层。
+"三分之一"这个数字能缩小范围：任务还在跑、日志里没有报错，先看表里标着**变慢**的几行。如果是 socket 回落，通常比三分之一还差得多（而且 CPU 打满）；如果是三分之一到一半，更像是 IB 通了但没有 GDRDMA（数据多经一次 host 内存），或者 8 张网卡只用上了 2～3 张（selector 只选了部分、或 `NCCL_IB_HCA` 写漏了）。先看 `Using network` 那一行，再数 `NET/IB : Using` 列出的设备，两个信息就能把范围缩到一层。
 
 ![带宽只有裸机三分之一时 NCCL 走的是哪条路](/img/in-post/rdma-networking-in-containers-one-third-bandwidth.svg)
 
@@ -912,7 +937,8 @@ Table: 代价与边界：每个机制挖的新洞
 ```text title="mini-platform/net/ 目录"
 mini-platform/
 └── net/
-    ├── nad-ipoib.yaml               NetworkAttachmentDefinition（k8s.cni.cncf.io/v1）：type ipoib + master + whereabouts IPAM
+    ├── nad-ipoib.yaml               NetworkAttachmentDefinition（k8s.cni.cncf.io/v1）：type ipoib + master + nv-ipam
+    ├── ippool.yaml                  nv-ipam 的 IPPool：net1 的地址段（nv-ipam.nvidia.com/v1alpha1）
     ├── nad-hostdevice.yaml          变体：type host-device + resourceName 注解（需 sriovDevicePlugin）；注释里给出 macvlan 变体
     ├── rdma-plugin-configmap.yaml   rdma-shared-dev-plugin 的 config.json（configList：resourceName/rdmaHcaMax/selectors）
     ├── nicclusterpolicy.yaml        第六章的最小 NicClusterPolicy（mellanox.com/v1alpha1）
@@ -922,8 +948,8 @@ mini-platform/
 
 `rdma-plugin-configmap.yaml` 只在不用 Network Operator、直接部署 device plugin 的 DaemonSet 时需要（`deployment/k8s/base/`）；用了 `NicClusterPolicy` 就由 Operator 生成。两步验证的剧本：
 
-1. `kubectl apply -f net/nicclusterpolicy.yaml`；等 `rdma-shared-dp-ds` 与 `mofed` 的 Pod Ready；`kubectl describe node <n> | grep rdma/` 看到 Allocatable
-2. `kubectl apply -f net/nad-ipoib.yaml`（RoCE 换 macvlan 变体；SR-IOV 换 `nad-hostdevice.yaml`，同时在 `nicclusterpolicy.yaml` 里加 `sriovDevicePlugin` 段、Pod 改为请求 `nvidia.com/hostdev`，见第五章第 2 节）；`kubectl apply -f net/nccl-tests-job.yaml`；`kubectl logs job/nccl-tests -c nccl`（index 0）；先找 `"NET/IB : Using"` 数设备，再找 `"Using network"`，再找 `"GDRDMA"`；最后看大消息的 busbw
+1. GPU Operator 的 `driver.rdma.enabled` 默认是 `false`，走 `nvidia_peermem` 要先设为 `true`（走 DMA-BUF 不用）；`kubectl apply -f net/nicclusterpolicy.yaml`；等 `rdma-shared-dp-ds`、`mofed` 与 nv-ipam 的 Pod Ready；`kubectl apply -f net/ippool.yaml`；`kubectl describe node <n> | grep rdma/` 看到 Allocatable
+2. `kubectl apply -f net/nad-ipoib.yaml`（RoCE 换 macvlan 变体；SR-IOV 换 `nad-hostdevice.yaml`，同时在 `nicclusterpolicy.yaml` 里加 `sriovDevicePlugin` 段、Pod 改为请求 `nvidia.com/hostdev`，见第五章第 2 节）；`kubectl apply -f net/nccl-tests-job.yaml`；`kubectl logs -l job-name=nccl-tests,batch.kubernetes.io/job-completion-index=0 -c nccl --tail=-1`（只看 index 0 的 Pod）；先找 `"NET/IB : Using"` 数设备，再找 `"Using network"`，再找 `"GDRDMA"`；最后看大消息的 busbw
 
 `storage/` 目录与 checkpoint 写入测试见[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html#六实践mini-platformstorage)。
 
@@ -935,12 +961,13 @@ mini-platform/
   - 控制路径（建 MR、QP、CQ，映射门铃页）经 `/dev/infiniband/uverbsN` 进内核，每个对象只建一次
   - 和 TCP 比：数据路径上没有系统调用、没有 CPU 拷贝，分段和重传在网卡里做；门铃（doorbell）是映射进进程的网卡寄存器页，写它不进内核
   - 数据路径不进内核：进程写 WQE、敲门铃，网卡按 lkey 读本地 MR、按 rkey 写对端 MR，完成写进 CQ
-  - RDMA READ 反过来把对端 MR 拉回本地，对端进程同样不参与；NCCL 发数据用 WRITE（最后一个带 IMM），READ 只用于 GDR flush
-  - MR 要 pin 页，所以要 `IPC_LOCK`；建连前经带外 TCP 换 QPN、GID、rkey，RoCE 的 GID 由网卡上的 IP 生成
+  - RDMA READ 反过来把对端 MR 拉回本地，对端进程同样不参与；NCCL 发数据用 WRITE（最后一个带 IMM），收发路径上 READ 只用于 GDR flush（A100 及更早的 GPU 才默认做）
+  - MR 要 pin 页，所以要 `IPC_LOCK` 或足够大的 memlock；建连前经带外 TCP 换 QPN、GID、rkey，RoCE 的 GID 由网卡上的 IP 生成
 - **为什么不够**
   - 默认 CNI 给 Pod 一张 veth 走 overlay，数据经 host 内存与内核协议栈
   - NCCL 需要三样：`/dev/infiniband` 设备文件、peermem/DMA-BUF 注册显存、一个 RDMA 侧 IP 做握手
-  - 缺任何一项都不报错，只是降级：没有设备文件就回落（`"NET/IB : No device found."` → `"Using network Socket"`），没有 peermem/DMA-BUF 就经 host 内存中转
+  - 缺前两样不报错，只是降级：没有设备文件就回落（`"NET/IB : No device found."` → `"Using network Socket"`），没有 peermem/DMA-BUF 就经 host 内存中转
+  - 缺 RDMA 侧 IP 或锁内存的权限会直接报错，不回落
 - **第二张网卡**
   - Multus（thin 或 thick）当元插件；`NetworkAttachmentDefinition`（`k8s.cni.cncf.io/v1`）装 CNI 配置
   - Pod 注解 `k8s.v1.cni.cncf.io/networks` 引用 NAD；NAD 注解 `k8s.v1.cni.cncf.io/resourceName` 关联 device plugin；Multus 写回 `network-status`
@@ -953,7 +980,7 @@ mini-platform/
 - **设备进容器**
   - `rdma-shared-dev-plugin`：`configList[].resourceName/rdmaHcaMax/selectors` → `rdma/<name>` 资源，Allocate 挂该组网卡全部 uverbs/umad/issm + `rdma_cm`；要求 netns shared，无隔离、无 GPU 亲和
   - SR-IOV device plugin：一 VF 一 Pod，`isRdma` 挂 VF 的 RDMA 设备，通常配 exclusive netns
-  - 容器要 `IPC_LOCK`
+  - 容器要 `IPC_LOCK`（或足够大的 memlock）；缺了 `ibv_reg_mr` 报错退出
   - `rdma system set netns shared|exclusive` 是节点级全局开关
 - **两个 Operator**
   - `NicClusterPolicy`（`mellanox.com/v1alpha1`）：
@@ -964,13 +991,13 @@ mini-platform/
   - 顺序：OFED 先、GPU 驱动后
   - `nvidia_peermem` 与 DMA-BUF 二选一即可，NCCL 都能探测
 - **验证**
-  - 顺序：`ls /dev/infiniband` → `ibv_devinfo` → `rdma link` → `ip addr` → `ulimit -l` → `ib_write_bw` → nccl-tests
+  - 顺序：`ls /dev/infiniband` → `ibv_devinfo` → `rdma link` → `ip addr` → `CapEff` 有没有 `IPC_LOCK` → `ib_write_bw` → nccl-tests
   - INFO 日志看这几行：
     - `NET/IB : Using`：数 HCA、看 OOB 接口
     - `Using network IB/Socket`
     - `via NET/IB/N/GDRDMA`
     - 没有 `/GDRDMA`：模块没加载，或网卡太远（`nvidia-smi topo -m`）
-- **核心问题**
+- **核心问题**（任务还在跑、只是慢，查未请求资源、部分网卡、`IB_HCA`、GDR；其余几项的表现是报错或 Pending）
   - Pod 网络：注解、NAD、IPAM、OOB 接口
   - device plugin：未请求、selector、部分网卡、`IPC_LOCK`、netns 模式
   - NCCL 环境：`IB_HCA` 名字与 `^=` 语义、`SOCKET_IFNAME` 容器内名字、`NET_GDR_LEVEL`、RoCE 的 `GID_INDEX`
@@ -1016,10 +1043,11 @@ Table: 引擎需求 → K8s 空缺 → 平台机制 → 代价：RDMA 网络
 | ^^ | `assets/state-driver/0500_daemonset.yaml` | `nvidia-peermem-ctr`（`reload_nvidia_peermem` / `probe_nvidia_peermem`）· `/run/mellanox/drivers` 挂载 |
 | ^^ | `cmd/nvidia-validator/main.go` | `nvidia-peermem-ready`；`lsmod` 检查 |
 | ^^ | `internal/nodeinfo/attributes.go` | `NodeLabelWaitOFED` |
-| NCCL 2.32.3（仅日志与变量） | `src/transport/net_ib/{init,connect,gdr,p2p}.cc` | `NCCL_IB_HCA`（`^/=` 语义）· `NCCL_IB_GID_INDEX` · `NCCL_IB_ROCE_VERSION_NUM` · `NCCL_IB_ADDR_FAMILY` · `ncclIbGetGidIndex` · `ibGdrSupportInitOnce`（`nvidia_peermem`）· `ncclIbDmaBufSupport` · `"NET/IB : Using …; OOB …"` · `"NET/IB : No device found."` · `"NET/IB : No IP interface found."` |
+| NCCL 2.32.3（仅日志与变量） | `src/transport/net_ib/{init,connect,gdr,p2p}.cc` | `NCCL_IB_HCA`（`^/=` 语义）· `NCCL_IB_GID_INDEX` · `NCCL_IB_ROCE_VERSION_NUM` · `NCCL_IB_ADDR_FAMILY` · `ncclIbGetGidIndex` · `ibGdrSupportInitOnce`（`nvidia_peermem`）· `ncclIbDmaBufSupport` · `"NET/IB : Using …; OOB …"` · `"NET/IB : No device found."` |
 | ^^ | `src/transport/net_socket/common.cc` · `src/misc/socket.cc` | `"NET/Socket : Using …"`；`NCCL_SOCKET_IFNAME` |
+| ^^ | `src/bootstrap.cc` | `"Bootstrap : no socket interface found"` |
 | ^^ | `src/init.cc` · `src/plugin/net.cc` | `"Using network %s"`<br/>`NCCL_NET`<br/>`NCCL_DMABUF_ENABLE`<br/>`"DMA-BUF is available on GPU device %d"`<br/>内部插件顺序 IB → Socket |
-| ^^ | `src/transport/net.cc` · `src/graph/paths.cc` | `"via NET/%s/%d/GDRDMA"`<br/>`NCCL_NET_GDR_LEVEL`<br/>`ncclTopoCheckGdr`（判定日志是 TRACE 级） |
+| ^^ | `src/transport/net.cc` · `src/graph/paths.cc` | `"via NET/%s/%d/GDRDMA"`<br/>`NCCL_NET_GDR_LEVEL`<br/>`ncclTopoCheckGdr`（判定日志是 TRACE 级）<br/>`ncclTopoNeedFlush` |
 | nccl-tests 2.22.0 | `src/common.cu` · `src/control_mpi.h` | 参数表<br/>MPI 的使用<br/>`-T` 超时 |
 
 Table: 本篇涉及的源码与 CRD 位置
@@ -1038,7 +1066,7 @@ Table: 本篇涉及的源码与 CRD 位置
 
    <details markdown="1"><summary>答案</summary>
 
-   device plugin 层：RDMA 设备没被分配进容器——Pod 没申请 `rdma/<name>` 资源、或 rdma-shared-dev-plugin 的 selectors 没匹配到网卡、或 `rdma system` 的 netns 模式与 plugin 要求不符（shared plugin 要 shared）。
+   device plugin 层：Pod 没申请 `rdma/<name>` 资源，所以 RDMA 设备没有挂进容器。selectors 没匹配到网卡、或 netns 模式与 plugin 要求不符（shared plugin 要 shared）时，节点上报的是 0，申请了资源的 Pod 会停在 Pending，不会跑到这一步。
 
    </details>
 
@@ -1062,7 +1090,10 @@ Table: 本篇涉及的源码与 CRD 位置
 
    <details markdown="1"><summary>答案</summary>
 
-   Pod 没有 `IPC_LOCK` capability（pin 内存被拒）、宿主机没装 nvidia-peermem 或内核不支持 DMA-BUF、或 `ulimit -l` 太小；这一步不过，GDR 一定关着，NCCL 走主机 staging。
+   去掉 `--use_cuda` 再跑一次来区分：
+
+   - 不加也失败：主机内存同样锁不住，Pod 没有 `IPC_LOCK` capability，`ulimit -l` 又太小。NCCL 会在建连时报 `Call to ibv_reg_mr failed` 退出。
+   - 只有加了才失败：宿主机没加载 `nvidia_peermem`，也没有可用的 DMA-BUF。NCCL 不报错，关掉 GDR、经主机内存中转。
 
    </details>
 
@@ -1070,8 +1101,8 @@ Table: 本篇涉及的源码与 CRD 位置
 
    <details markdown="1"><summary>答案</summary>
 
-   `NCCL_NET_GDR_LEVEL` 默认 `PXB`，路径超过它 GDR 被关，数据经主机内存中转，带宽打折。日志里连接行没有 `/GDRDMA`，但不会说原因（判定那行是 TRACE 级）；`DMA-BUF is available` 在、或宿主机有 `nvidia_peermem`，而 `nvidia-smi topo -m` 里这对 GPU 与网卡是 `PHB` 或 `SYS`，就是距离的问题。修：让 device plugin 的 GPU 与 RDMA 分配带拓扑亲和（SR-IOV plugin + 节点拓扑、或每 GPU 一个 rdma 资源组），而不是直接放宽 `GDR_LEVEL`。
+   `NCCL_NET_GDR_LEVEL` 默认 `PXB`（GPU 与 CPU 用 C2C 相连的平台放宽到 `P2C`），路径超过它 GDR 被关，数据经主机内存中转，带宽打折。日志里连接行没有 `/GDRDMA`，但不会说原因（判定那行是 TRACE 级）；`DMA-BUF is available` 在、或宿主机有 `nvidia_peermem`，而 `nvidia-smi topo -m` 里这对 GPU 与网卡是 `PHB` 或 `SYS`，就是距离的问题。修：让 device plugin 的 GPU 与 RDMA 分配带拓扑亲和（SR-IOV plugin + 节点拓扑、或每 GPU 一个 rdma 资源组），而不是直接放宽 `GDR_LEVEL`。
 
    </details>
 
-[^q0]: 这三个层面缺任何一项 NCCL 都不报错，只是降级。三分之一到一半更像是 IB 通了但没有 GDRDMA（数据多经一次主机内存），或 8 张网卡只用上了 2～3 张；完全回落 Socket 通常比三分之一还差得多，而且 CPU 打满。**Pod 的网络配置**：没有第二张网卡（忘了 `k8s.v1.cni.cncf.io/networks` 注解，或 NAD 不在 Pod 的 namespace），容器里 `ip addr` 只有 `eth0`；第二张网卡在但不通（IPAM 冲突、子网不同、交换机 VLAN）；NCCL 的带外握手走了 overlay，日志是 `OOB eth0:10.244…`（[第四章](#四第二张网卡multus-与-networkattachmentdefinition)）。**device plugin 的资源分配**：Pod 没请求 `rdma/…` 资源或节点上报 0，容器里 `ls /dev/infiniband` 为空，日志 `NET/IB : No device found.` → `Using network Socket`；selector 只选了部分网卡，`NET/IB : Using` 列出的 HCA 少于 8；缺 `IPC_LOCK`，报 `Call to ibv_reg_mr failed`；节点是 exclusive netns 模式却用了 shared plugin（[第五章](#五把-rdma-设备给容器)）。**NCCL 的环境变量**：`NCCL_IB_HCA` 名字写错或 `^` 排除反了；`NCCL_SOCKET_IFNAME` 写成宿主机的接口名，报 `No IP interface found`；`NCCL_NET_GDR_LEVEL` 太严或宿主机没加载 `nvidia_peermem`，channel 行没有 `/GDRDMA`；RoCE 的 GID 自动选择不对，用 `NCCL_IB_GID_INDEX` 固定。排查按验证清单的顺序：`ls /dev/infiniband` → `ibv_devinfo` → `rdma link` → `ip -d addr` → `ulimit -l` → 两个 Pod 之间 `ib_write_bw` → 最后 `all_reduce_perf` 加 `NCCL_DEBUG=INFO`，看 `Using network` 那一行，再数 `NET/IB : Using` 列出的设备（[第七章](#七容器内验证与排障)）。
+[^q0]: 任务还在跑、只是慢，说明 NCCL 安静地降级了：没走 IB、没开 GDRDMA，或少用了网卡。同样三个层面里还有一些问题会直接报错或让 Pod Pending，不会表现成三分之一。三分之一到一半更像是 IB 通了但没有 GDRDMA（数据多经一次主机内存），或 8 张网卡只用上了 2～3 张；完全回落 Socket 通常比三分之一还差得多，而且 CPU 打满。**Pod 的网络配置**（影响握手，表现是报错或握手慢，IB 的数据带宽不变）：没有第二张网卡（忘了 `k8s.v1.cni.cncf.io/networks` 注解，或 NAD 不在 Pod 的 namespace），容器里 `ip addr` 只有 `eth0`；第二张网卡在但不通（IPAM 冲突、子网不同、交换机 VLAN）；NCCL 的带外握手走了 overlay，日志是 `OOB eth0:10.244…`（[第四章](#四第二张网卡multus-与-networkattachmentdefinition)）。**device plugin 的资源分配**：变慢的有两种：Pod 没请求 `rdma/…` 资源，容器里 `ls /dev/infiniband` 为空，日志 `NET/IB : No device found.` → `Using network Socket`；selector 只选了部分网卡，`NET/IB : Using` 列出的 HCA 少于 8。直接暴露的有：缺 `IPC_LOCK` 且 memlock 太小，报 `Call to ibv_reg_mr failed` 退出；节点上报 0，或节点是 exclusive netns 模式却用了 shared plugin，Pod 停在 Pending（[第五章](#五把-rdma-设备给容器)）。**NCCL 的环境变量**：变慢的有：`NCCL_IB_HCA` 漏写或 `^` 排除过多，只用上部分网卡；写成 netdev 名，一个都没匹配上，回落 Socket；`NCCL_NET_GDR_LEVEL` 太严，或宿主机没加载 `nvidia_peermem` 又没有 DMA-BUF，channel 行没有 `/GDRDMA`。报错的有：`NCCL_SOCKET_IFNAME` 写成宿主机的接口名，报 `Bootstrap : no socket interface found`；RoCE 的 GID 自动选择不对，用 `NCCL_IB_GID_INDEX` 固定。排查按验证清单的顺序：`ls /dev/infiniband` → `ibv_devinfo` → `rdma link` → `ip -d addr` → `CapEff` 里有没有 `IPC_LOCK` → 两个 Pod 之间 `ib_write_bw` → 最后 `all_reduce_perf` 加 `NCCL_DEBUG=INFO`，看 `Using network` 那一行，再数 `NET/IB : Using` 列出的设备（[第七章](#七容器内验证与排障)）。

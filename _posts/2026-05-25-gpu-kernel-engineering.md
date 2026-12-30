@@ -87,7 +87,7 @@ flowchart TB
 - **字节走过的层级**：每一级的带宽差一个数量级，优化的本质是把数据尽量停在靠上的那几级、少往 HBM 跑。层级的容量与延迟见《GPU 为什么这样设计》的[「内存层次：容量、带宽、延迟」一节](/gpu-architecture-and-roofline.html#五内存层次容量带宽延迟)。
 - **Roofline 判定**：$$I = F / B$$、$$T = \max(F / P_{peak},\, B / BW)$$、$$\text{ridge} = P_{peak} / BW$$。A100 的 BF16 ridge 是 156 FLOP/byte，低于它优化字节、高于它优化 FLOPs，两条屋顶都没碰到就是 latency-bound。见《GPU 为什么这样设计》的[「Roofline 与硬件代际」一节](/gpu-architecture-and-roofline.html#六roofline-与硬件代际)。
 - **再用 profiler 确认**：下界是推出来的，实际时间要量出来，两者的差距才是优化的对象。nsys 回答「慢在 kernel 之间还是里面」，ncu 的五组数回答「里面慢在哪」，SOL 是 profiler 里的 Roofline。见[《剖析——从理论下界到 ncu》](/kernel-profiling-from-lower-bound-to-ncu.html)。
-- **低于 ridge 的一侧**：elementwise 把带宽吃到 85–92% 就到头了，之后只能融合或少做，见[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)；归约类算子要把跨 warp 的汇总搬到 shared、warp 内的归约搬到寄存器，见[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)，放不进片上的长行还要用 online softmax 把三遍减到两遍，见[《按行归约（下）——softmax 与 LayerNorm》](/row-wise-reduction-softmax-and-layernorm.html)；让字节本身变少有两条路，把权重与激活换成低精度见[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html)，把中间结果留在片上见[《融合与 MoE——GEMM 之外的 kernel》](/fused-and-moe-kernels.html)。
+- **低于 ridge 的一侧**：elementwise 把带宽吃到 87–92% 就到头了，之后只能融合或少做，见[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)；归约类算子要把跨 warp 的汇总搬到 shared、warp 内的归约搬到寄存器，见[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)，放不进片上的长行还要用 online softmax 把三遍减到两遍，见[《按行归约（下）——softmax 与 LayerNorm》](/row-wise-reduction-softmax-and-layernorm.html)；让字节本身变少有两条路，把权重与激活换成低精度见[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html)，把中间结果留在片上见[《融合与 MoE——GEMM 之外的 kernel》](/fused-and-moe-kernels.html)。
 - **高于 ridge 的一侧**：分块是把算术强度从 0.25 提到 32 的手段，见[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)；接上 Tensor Core 之后操作数变成按硬件布局分散在 32 个线程寄存器里的 fragment，装载与流水随之改写，见[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html)；Hopper 把搬运交给 TMA、让 `wgmma` 直接读共享内存、把线程分成只搬和只算两拨，这一层的写法已经由 CUTLASS 承担，见[《Tensor Core GEMM（下）——Hopper 与 CUTLASS》](/tensor-core-gemm-hopper-and-cutlass.html)。
 - **Attention**：同一个算子在两侧各占一半——prefill 靠 tiling 把 naive 实现从字节一侧拉回 FLOPs 一侧，decode 每步读全部 KV、只能靠减字节与填满 SM。见[《Attention Kernel——FlashAttention 与 PagedAttention》](/attention-kernels-flashattention-and-pagedattention.html)。
 - **两种写法**：CUDA C++ 从线程写起，先把执行模型建立在直觉上，见[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)；Triton 把线程拿掉、以块为单位写，编译器接手上面那些手工活，剩下的差距才是手写的理由，见[《Triton——块级编程与编译器的边界》](/triton-block-level-programming.html)；在两者之间，CUTLASS / CuTe C++、CuTe DSL、FlyDSL、ThunderKittens、Gluon、TileLang、Helion、cuTile 各自把一个 GEMM 的七个决定（tile、线程映射、搬运、swizzle、fragment、mma、流水）分给程序员、库或编译器，见[《Kernel DSL 的版图——同一个 GEMM 的九种写法》](/kernel-dsl-landscape-one-gemm-nine-ways.html)。
@@ -261,7 +261,8 @@ CUDA 仍是系列主线。
 - 第一次测量：vector add 测出的带宽，与[《GPU 为什么这样设计》](/gpu-architecture-and-roofline.html)算出的下界比，差距分给哪几处；warmup、多次计时、CUDA event、L2 flush；
 - 编译：nvcc 做了什么，`-arch=sm_80`、`-gencode`、fatbin 与 JIT，PTX 前向兼容；以及 PTX 与 SASS 里能看到什么；
 - warp 的执行方式：分支发散、`__syncwarp`、warp 内的 lockstep 直觉与 Volta 之后独立线程调度的差别；
-- 错误处理：`cudaGetLastError`、异步错误为什么在后面才报出来。
+- 错误处理：`cudaGetLastError`、异步错误为什么在后面才报出来；
+- 调试 kernel：`compute-sanitizer` 查越界和漏掉的同步，`cuda-gdb` 停在某个线程上看变量，重现不了时留 GPU core dump。
 
 核心问题是：
 

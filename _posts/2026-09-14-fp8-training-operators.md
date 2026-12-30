@@ -487,7 +487,7 @@ TE 的 `float_to_e8m0` 用的也是这个办法。用解释器运行的输出：
 
 重新量化要从高精度数据来，不能从已经是 FP8 的那份来，不然舍入两次，误差更大。TE 在一个 kernel 里把两份一起写出来。
 
-SM 是 GPU 的计算能力版本号：H100 是 9.0，Blackwell 从 10.0 起。
+SM 是 GPU 的计算能力版本号：H100 是 9.0，Blackwell 是 10.0 和 10.3，10.7 是 Rubin。
 
 ## 九、TE 的实现与怎样选
 
@@ -564,7 +564,7 @@ NVTE_SCOPED_GIL_RELEASE({ nvte_quantize_v2(input.data(), out.data(), quant_confi
 
 | 情形 | 选 | 原因 |
 |---|---|---|
-| Blackwell（SM 10.x） | MXFP8 | 硬件支持，TE 的默认；块最小，又没有记忆 |
+| Blackwell、Rubin（SM 10.x） | MXFP8 | 硬件支持，TE 的默认；块最小，又没有记忆 |
 | SM ≥ 12.0 | current | MXFP8 目前用不了 |
 | H100（SM 9.0），数据大小差很多，CUDA ≥ 12.9 | 按块 | 第六章：小的那几行不会变成 0 |
 | H100，CUDA 低于 12.9 | current 或 delayed | 按块用不了 |

@@ -1,0 +1,9 @@
+# 去掉的内容去了哪里 for /versions/diffusion-inference-configuration-evaluation-and-troubleshooting/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "PSNR 35 / 30 / 28 dB 的画质分档"
+    status: 删了
+    why: "没有依据：只改舍入方式也能低到 18.8 dB。"
+  - item: "阈值扫描曲线一节"
+    status: 合并
+    to: "「阈值怎样定」一节"
+    why: "改成操作步骤。"

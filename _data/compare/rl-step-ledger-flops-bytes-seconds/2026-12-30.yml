@@ -1,0 +1,63 @@
+# 改前 / 改后 for /versions/rl-step-ledger-flops-bytes-seconds/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：三本账 → 放大器 → 动手"
+    old: main-old.webp
+    new: main-new.webp
+    what: "三本账的顺序不变。公开配方并进放大器一章，全篇少一章。"
+    why: "公开配方一章只有一张表，它要说明的就是账被哪些因素放大。"
+  - title: "二：12N 从哪来"
+    old: twelve-old.webp
+    new: twelve-new.webp
+    what: "新增一张图：一条序列分成 500 个 prompt token 和 8192 个回答 token，四行标出生成、参考、旧策略、训练各过哪一段。"
+    why: "原来只有系数，看不到它们作用在哪些 token 上。"
+  - title: "三：一个实例装得下多少条"
+    old: waves-old.webp
+    new: waves-new.webp
+    what: "并发 92 条分三步算出来；新增一张图，把 55.9 GB 的 KV 池切成 92 条。"
+    why: "后面每个数都从 92 来，原来一个公式直接代完，看不到中间值。"
+  - title: "四：一个 decode 步要多久"
+    old: sec-old.webp
+    new: sec-new.webp
+    what: "一节拆成三小节：读多少、算多少；一步几毫秒；每卡吞吐与 MFU。新增一张图：读 71.5 GB 用 35.6 毫秒，计算只要 1.5 毫秒。"
+    why: "「decode 为什么慢」是全篇的核心，原来一节连着答四个问题，也没有图。"
+  - title: "四：长尾 196 秒"
+    old: tail-old.webp
+    new: tail-new.webp
+    what: "把「最长的那条最后才补进来，还要多走 24576 步」写进正文，乘出 196.4 秒。动画保留。"
+    why: "原来只在动画里讲。"
+  - title: "四：两次同步的秒数"
+    new: sync-new.webp
+    what: "标称带宽和实测带宽两列并排，8B、32B、DeepSeek-V3 各一行。"
+    why: "只按标称带宽算，跨机同步会低估 6 倍左右。"
+  - title: "五：长思维链"
+    old: long-old.webp
+    new: long-new.webp
+    what: "用两个场景的真实步数对照：decode 从 1024 步变成 11398 步，约 11 倍。"
+    why: "原来写「64–1000 倍」，和墙钟只涨几倍对不上。"
+  - title: "五：DeepSeek-V3 的并发重算"
+    old: moe-old.webp
+    new: moe-new.webp
+    what: "按每个 rank 各存一份 KV 重算：并发 632 条、一步 1002 秒、MFU 12%。原来是 1024 条、654 秒、19%。"
+    why: "MLA 的 KV 在 TP 组里不能切开，原来按整个显存池简化，把并发算多了。总纲、权重同步、总结里引用的 650 秒一并改了。"
+  - title: "五：公开配方落在哪里"
+    old: recipe-old.webp
+    new: recipe-new.webp
+    what: "表里只留能代进账本的 DeepSeekMath 和 R1-Zero，Kimi k1.5 和 HybridFlow 各写一句。"
+    why: "那两行大半是空的。"
+  - title: "六：动手"
+    old: code-old.webp
+    new: code-new.webp
+    what: "正文只留 decode 时间和长尾两段代码，完整脚本链到仓库。「改一个参数」的表和说明保留。"
+    why: "其余代码是前面公式的重抄。"
+removed:
+  - item: "完整的 `rl_ledger.py`"
+    status: 挪走
+    to: "[仓库里的 `rl_ledger.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/rl-post-training-infra/rl_ledger.py)"
+    why: "正文只留值得读的两段。"
+  - item: "章：公开配方的账"
+    status: 合并
+    to: "[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)第五章第 4 节"
+    why: "只有一张表，不单独成章。"
+  - item: "节：下一篇"
+    status: 删了
+    why: "系列导航已经自动生成；其中的实践建议改成「落地顺序」。"

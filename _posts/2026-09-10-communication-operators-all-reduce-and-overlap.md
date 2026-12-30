@@ -305,7 +305,7 @@ rank 1 一阶段 [[21, 62], [2, 4], [10, 30], [11, 32], [13, 36], [22, 64], [31,
 
 表：共享内存版和真实 GPU 实现的对应关系
 
-标志怎样放、kernel 里怎样等，见[《推理侧的通信》的「看一看：custom all-reduce 的实现」一章](/inference-communication-custom-all-reduce-and-kv-transfer.html#三看一看custom-all-reduce-的实现)。
+标志怎样放、kernel 里怎样等，见[《推理侧的通信（上）》的「custom all-reduce」一章](/inference-communication-small-all-reduce-bypassing-nccl.html#三custom-all-reduce直接读对端显存)。
 
 ## 四、现有实现：数据在卡之间的三种走法
 
@@ -385,7 +385,7 @@ out.copy_(self.buffer[: inp.numel()].view(out.shape))
 
 ![通路三：一段数据沿环累加一圈，再转发一圈](/img/in-post/communication-operators-all-reduce-and-overlap-path-ring.svg)
 
-[NCCL](# "tip: NVIDIA 的集合通信库，训练里的多卡通信大多由它做。") 是通用的通信库，什么卡、怎么连、跨不跨机器都能跑。除了环，它还会按情况选树等别的算法，见[《NCCL 架构》的「算法与协议」一章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)。vLLM 用 Python 的 `ctypes` 直接调 `libnccl.so`：
+[NCCL](# "tip: NVIDIA 的集合通信库，训练里的多卡通信大多由它做。") 是通用的通信库，什么卡、怎么连、跨不跨机器都能跑。除了环，它还会按情况选树等别的算法，见[《NCCL 架构（上）》的「候选：哪些算法和协议能用」一章](/nccl-architecture-initialization-topology-channels-and-tuning-table.html#八候选哪些算法和协议能用)。vLLM 用 Python 的 `ctypes` 直接调 `libnccl.so`：
 
 ```python title="vllm/distributed/device_communicators/pynccl.py：PyNcclCommunicator.all_reduce（v0.35.0，节选）"
 if out_tensor is None:
@@ -572,7 +572,7 @@ class Communicator:
 
 这样不会出错，因为一张图只对应一种 token 数。300 个 token 的批会补到 304 个，再放 304 那张图。304 个 token 是 2.4 MiB，超过 FlashInfer 的 2 MiB，录的时候选中的是 custom all-reduce，以后每次重放都是它。
 
-由此得到写「接不接」函数的一条规矩：**答案只能依赖录图时就定下的东西**，比如形状、数据类型、卡数。依赖张量里的数，重放时就不对了。录图时地址怎样登记，见[《推理侧的通信》的「CUDA Graph 与通信」一章](/inference-communication-custom-all-reduce-and-kv-transfer.html#五cuda-graph-与通信)。
+由此得到写「接不接」函数的一条规矩：**答案只能依赖录图时就定下的东西**，比如形状、数据类型、卡数。依赖张量里的数，重放时就不对了。录图时地址怎样登记，见[《推理侧的通信（上）》的「录进 CUDA Graph」一章](/inference-communication-small-all-reduce-bypassing-nccl.html#六录进-cuda-graph对端地址怎样填进去)。
 
 ### 3. 编译：和后面的 RMSNorm 合成一个 kernel
 

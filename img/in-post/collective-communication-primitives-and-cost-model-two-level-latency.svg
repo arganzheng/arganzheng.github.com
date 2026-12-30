@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 146" width="760" height="146" role="img" aria-labelledby="t d">
+<title id="t">两级 ring 与平坦 ring 的延迟项</title>
+<desc id="d">32 卡、4 个节点。两级 ring 走 14 步节点内、6 步节点间，合计 102 µs；平坦 ring 走 62 步，按每步都等节点间的边算是 620 µs。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="146" fill="#fff" />
+<text class="sub" x="20" y="24">每一格是一步，宽度是这一步的 α</text>
+<text class="cellt" x="20" y="62">两级 ring</text>
+<rect x="110" y="44" width="3" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="113" y="44" width="3" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="116" y="44" width="3" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="119" y="44" width="3" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="122" y="44" width="3" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="125" y="44" width="3" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="128" y="44" width="3" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="131" y="44" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="141" y="44" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="151" y="44" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="161" y="44" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="171" y="44" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="181" y="44" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="191" y="44" width="3" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="194" y="44" width="3" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="197" y="44" width="3" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="200" y="44" width="3" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="203" y="44" width="3" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="206" y="44" width="3" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="209" y="44" width="3" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="224" y="62">14 × 3 µs + 6 × 10 µs = 102 µs</text>
+<text class="cellt" x="20" y="106">平坦 ring</text>
+<rect x="110" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="120" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="130" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="140" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="150" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="160" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="170" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="180" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="190" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="200" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="210" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="220" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="230" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="240" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="250" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="260" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="270" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="280" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="290" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="300" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="310" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="320" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="330" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="340" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="350" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="360" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="370" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="380" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="390" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="400" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="410" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="420" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="430" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="440" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="450" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="460" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="470" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="480" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="490" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="500" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="510" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="520" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="530" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="540" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="550" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="560" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="570" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="580" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="590" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="600" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="610" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="620" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="630" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="640" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="650" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="660" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="670" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="680" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="690" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="700" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="710" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<rect x="720" y="88" width="10" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="110" y="132">62 × 10 µs = 620 µs（上界：每一步都等最慢的那条边）</text>
+<rect x="540" y="40" width="14" height="14" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="note" x="560" y="52">节点内一步，3 µs</text>
+<rect x="540" y="60" width="14" height="14" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="note" x="560" y="72">节点间一步，10 µs</text>
+</svg>

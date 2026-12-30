@@ -34,7 +34,7 @@ flowchart TB
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 判据 |
 |---|---|---|---|
 | [第一篇：读懂一个百万行的代码库](/reading-a-million-line-codebase.html) | 给你一个从未见过的百万行仓库和一个报错，两小时之内能定位到一个文件的一个函数吗？靠什么？ | 能。靠有目标的检索：提取符号 → 画地图 → `rg` → 找登记表 → 沿链追 → 识别生成代码 → 读测试 → 读历史；构建是为了工具链，可选、放最后 | PyTorch `c10/` → `aten/` → `torch/csrc/` → `torch/`，登记表 `native_functions.yaml`<br/>vLLM `csrc/` → `vllm/`，登记表 `pyproject.toml` / `torch_bindings.cpp`<br/>发布约 2 个月 vs 约 2 周<br/>引言案例四十分钟得出"已在 v2.10.0 修复" |
-| [第二篇：找到切入点](/finding-your-entry-point-in-open-source.html) | 每天几十个 issue、几十个 PR，maintainer 最希望有人来做的是哪一类？怎么判断自己选的题不会一周后被关？ | 他们已决定要做、写清了要什么、自己没时间做的事；预测器是标签状态、maintainer 最后一条评论、open PR 数、规模与 RFC 门槛、硬件、项目政策 | PyTorch 682 个标签、`actionable` 396 占不到 3%、四种状态标签<br/>vLLM 63 个标签、`closed-as-slop` 97<br/>RFC 门槛 >500 LOC（不含 kernel / data / config / test）<br/>stale 90 + 30 天<br/>#191394 下 5 个 open PR |
+| [第二篇：找到切入点](/finding-your-entry-point-in-open-source.html) | 每天几十个 issue、几十个 PR，maintainer 最希望有人来做的是哪一类？怎么判断自己选的题不会一周后被关？ | 他们已决定要做、写清了要什么、自己没时间做的事；预测器是标签状态、maintainer 最后一条评论、open PR 数、规模与 RFC 门槛、硬件、项目政策 | PyTorch 682 个标签、`actionable` 396 占不到 3%、四种状态标签<br/>vLLM 63 个标签、`closed-as-slop` 97<br/>RFC 门槛 >500 LOC（不含 kernel / data / config / test）<br/>stale 90 + 30 天<br/>#191394 下 16 个 open PR |
 | [第三篇：做出一个能被合入的改动](/landing-a-mergeable-change.html) | reviewer 打开你的 PR 只有十分钟，他要确认什么？diff、描述、测试、CI 状态分别替他回答了哪个问题？ | 四件事：改了什么且只改了这一件、为什么改怎么验证、怎么证明对怎么防回归、有没有弄坏别的；diff、描述、测试、CI 各答一个 | PyTorch 2000 行硬上限、61 个 linter、148 个 workflow、48 个 `ciflow/*`、33 条 merge rule、4 个工作日可催；vLLM 6 个 open PR 上限、35 个 test_area、pre-commit 需 `verified` / `ready` 或 ≥4 个合入 PR、2–3 天 / 7 天、DCO 每个 commit |
 | [第四篇：两个真实 PR 的完整走读](/two-real-prs-pytorch-and-vllm.html) | 两个都是"小"PR，却各花了作者一到几周。时间花在哪里？哪些可省，哪些是正常成本？ | 小 PR 的时间不在写代码：PyTorch 那个在数据（正常成本），vLLM 那个在等待（大半可省） | #185344：+104 −0、27 天采 3792 个点、PR 5 天、3 小时 42 分收到 review、`merge -i`、进 v2.13.0；#47272：+109 −16、47 天无 review 未 ping、6 个自己引入的 CI 失败、合入 08-20 不在 v0.28.0（分支 08-17 切出） |
 
@@ -67,7 +67,7 @@ Table: 本文的章节安排
 - 测试框架三件套：`TestCase` / `run_tests`、`instantiate_device_type_tests`（CI 里的 `TestBinaryUfuncsDeviceCUDA.test_logaddexp_cuda_complex128` 要去掉后缀找源码）、OpInfo。
 - 发布节奏：PyTorch 约 2 个月一个 minor、cut 到发布 3–4 周、`@pytorchbot cherry-pick -c regression` 等五种理由；vLLM 约 2 周一版、文档写 cut 到发布 1–2 天，但 v0.28.0 的分支基点比发布早 9 天、其间收了 13 个 commit。
 
-**常见误解**："仓库不完整、头文件丢了"——`ATen/ops/logaddexp_native.h` 在源码树里确实不存在，它由 `torchgen` 构建时生成，回 yaml 读比读生成物快。另一个："构建好了才能开始读"——两条追踪四五条 `rg` 就走完，引言的案例四十分钟得出"已在 v2.10.0 修复"的结论。
+**常见误解**："仓库不完整、头文件丢了"——`ATen/ops/logaddexp_native.h` 在源码树里确实不存在，它由 `torchgen` 构建时生成，回 yaml 读比读生成物快。另一个："构建好了才能开始读"——两条追踪四五条 `rg` 就走完，引言的案例没有构建就得出了"已在 v2.10.0 修复"的结论。
 
 ### 2. 第二篇：找到切入点——从 issue、RFC 到性能回归
 
@@ -82,13 +82,13 @@ Table: 本文的章节安排
 - RFC 门槛：vLLM >500 LOC 架构改动，不含 kernel / data / config / test，无 RFC 标 `rfc-required`（该标签截至 2026-09 不在列表中）；Feedback Period 通常至少一周。
 - 三条查重命令：`gh issue view <n> --comments`、`gh pr list --state open --search "<n> in:body"`、`--search "<keywords>"`；Fail-closed。
 
-**常见误解**："issue 还 open 就是没人在做"——#191394 挂着 5 个 open PR，第六个没有价值；要看 open PR 数与最后一条评论日期。另一个："typo PR 是最安全的第一个 PR"——vLLM 明文 "No low-value busywork PRs"，PyTorch 的 `AI_POLICY.md` 划了"meaningful human involvement"的底线；替代方案是 systematic 的批次，#183036 里 maintainer 要的正是"不让其他 optimizer 出同样问题"的修法。
+**常见误解**："issue 还 open 就是没人在做"——#191394 挂着 16 个 open PR，第十七个没有价值；要看 open PR 数与最后一条评论日期。反过来，没有 open PR 也不等于没修：#183036 的修复早已合入，只是 issue 没关，所以还要查已合入的 PR。另一个："typo PR 是最安全的第一个 PR"——vLLM 明文 "No low-value busywork PRs"，PyTorch 的 `AI_POLICY.md` 划了"meaningful human involvement"的底线；替代方案是 systematic 的批次，#183036 里 maintainer 要的、也是最后合入的，正是"不让其他 optimizer 出同样问题"的修法。
 
 ### 3. 第三篇：做出一个能被合入的改动
 
 **核心问题**：reviewer 打开你的 PR，只有十分钟。这十分钟里他要确认什么？你的 diff、描述、测试、CI 状态分别替他回答了哪个问题？
 
-**结论**：从改动到合入的十几道关卡都能还原成同一句话——review 时间最稀缺，规则让这十分钟效率最大化并把不值得的 PR 提前挡掉。六条通用做法：一个 PR 只做一件事、改动必须带测试、性能改动必须带数字、先过本地 lint 再推、按模板写描述、把 CI 变绿是作者的责任。PyTorch 把体积写进了 CI（超 2000 行直接失败），大改动用 ghstack 叠 PR；vLLM 有 500 行 RFC 线与 6 个 open PR 上限，拆分靠顺序开 PR。描述上 PyTorch 元数据化（三个模板、`Fixes #`），vLLM 正文化（Purpose / Test Plan / Test Result 加标题前缀）。CI 是两种哲学：PyTorch 推送即跑、分层触发；vLLM 默认不跑、按需 `/ci run`。CI 红了先问 main 是否也红。合入 PyTorch 由 `@pytorchbot merge` 按 `merge_rules.yaml` 校验，vLLM 由 maintainer 打 `ready` 后手动合入。被拒分方向 / 时机 / 做法三类，只有第三类值得"改了再提"。AI 政策两家都不禁止用 AI，要求提交的人读懂每一行、能为每一行辩护、在描述里声明。
+**结论**：从改动到合入的十几道关卡都能还原成同一句话——review 时间最稀缺，规则让这十分钟效率最大化并把不值得的 PR 提前挡掉。六条通用做法：一个 PR 只做一件事、改动必须带测试、性能改动必须带数字、先过本地 lint 再推、按模板写描述、把 CI 变绿是作者的责任。PyTorch 把体积写进了 CI（超 2000 行直接失败），大改动拆成一串小 PR（ghstack 要写权限，外部贡献者顺序开）；vLLM 有 500 行 RFC 线与 6 个 open PR 上限，拆分靠顺序开 PR。描述上 PyTorch 元数据化（三个模板、`Fixes #`），vLLM 正文化（Purpose / Test Plan / Test Result 加标题前缀）。CI 是两种哲学：PyTorch 推送即跑、分层触发；vLLM 默认不跑、按需 `/ci run`。CI 红了先问 main 是否也红。合入 PyTorch 由 `@pytorchbot merge` 按 `merge_rules.yaml` 校验，vLLM 由 maintainer 打 `ready` 后手动合入。被拒分方向 / 时机 / 做法三类，只有第三类值得"改了再提"。AI 政策两家都不禁止用 AI，要求提交的人读懂每一行、能为每一行辩护、在描述里声明。
 
 **必记**：
 
@@ -103,12 +103,12 @@ Table: 本文的章节安排
 
 **核心问题**：两个都是"小"PR，却各花了作者一到几周。这些时间花在哪里了？哪些是可以省的，哪些是这个项目的正常成本？
 
-**结论**：走读分七个阶段——起点、阅读、diff、测试与数据、CI、review、合入之后——每阶段一条 `gh` / `git` 命令作为出处，时间戳排成时间线，每段空白归到"谁在等谁"。PyTorch #185344（`torch.linalg.lu` 的后端切换启发式）：issue 由 linalg maintainer 开、长期贡献者接，没有 `actionable` 也合入了——那条规则针对新贡献者；diff 一个文件 +104 −0；没有新增测试，用 4 种 GPU、3792 个采样点的命中率表（97.5%）代替；3 小时 42 分后收到三条行内意见，全部关于注释——数字与描述对齐、"Blackwell" 指哪块卡、删掉代码注释里的 "Authored with Claude"；`@pytorchbot merge` 被两个无关的 docs 任务挡住，`merge -i` 合入；进 v2.13.0。vLLM #47272（启动检查预留 KV null block）：issue 被部分修复过又被 stale bot 关闭，PR 开出后 47 天无 review、作者未 ping；社区成员开配套 PR #52530 并主动划界；maintainer 一条带代码的意见把范围扩到 auto-fit；`ready` → `/ci run` → 6 个失败全是自己引入的边界测试 → 修测试 → 88 项全绿 → 合入；08-20 合入 main，但 v0.28.0 的分支 08-17 已切出。
+**结论**：走读分七个阶段——起点、阅读、diff、测试与数据、CI、review、合入之后——每阶段一条 `gh` / `git` 命令作为出处，时间戳排成时间线，每段空白归到"谁在等谁"。PyTorch #185344（`torch.linalg.lu` 的后端切换启发式）：issue 由 linalg maintainer 开、长期贡献者接，没有 `actionable` 也合入了——那条规则针对新贡献者；diff 一个文件 +104 −0；没有新增测试，用 4 种 GPU、3792 个采样点的命中率表（97.5%）代替；3 小时 42 分后收到三条行内意见，全部关于注释——数字与描述对齐、"Blackwell" 指哪块卡、删掉代码注释里的 "Authored with Claude"；`@pytorchbot merge` 被两个很可能无关的 docs 任务挡住，`merge -i` 合入；进 v2.13.0。vLLM #47272（启动检查预留 KV null block）：issue 被部分修复过又被 stale bot 关闭，PR 开出后 47 天无 review、作者未 ping；社区成员开配套 PR #52530 并主动划界；maintainer 一条带代码的意见把范围扩到 auto-fit；`ready` → `/ci run` → 6 个失败全是自己引入的边界测试 → 修测试 → 88 项全绿 → 合入；08-20 合入 main，但 v0.28.0 的分支 08-17 已切出。
 
 **必记**：
 
 - #185344：+104 −0；issue 到 PR 27 天（推断为采数据）；PR 5 天 6 小时，等 review 约 1 天 6 小时、往返约 1.5 小时、CI 约 20 分钟、作者工作约 4 天；219 项检查 2 失败；v2.13.0 release 07-08，issue 到用户可装 69 天。
-- #47272：+109 −16；PR 49 天 18 小时，等 review 约 49 天（一段 47 天 13 小时）、往返约 8 小时、CI 约 4 小时、作者工作不到 1 天；Buildkite #84702 6 失败 → #84725 88 项全绿；可省估计 30–40 天加一轮 CI。
+- #47272：+109 −16；PR 49 天 18 小时，等 review 约 49 天（一段 47 天 13 小时）、往返约 8 小时、CI 约 3 小时、作者工作不到 1 天；Buildkite #84702 6 失败 → #84725 88 项全绿；可省估计 30–40 天加一轮 CI。
 - 查已合入 PR：PyTorch 的合入是 pytorchbot 关闭 PR 并推 commit，要搜 `label:Merged` 而不是 `is:merged`；vLLM 是 GitHub 原生 merged。
 - 两条经验：注释与描述的数字对齐、署名放描述不放代码；第 8 天 ping、提交前 `rg` 边界测试、查重要重复做（#48724 的"不重复"声明在 08-18 之后过期）。
 
@@ -118,7 +118,7 @@ Table: 本文的章节安排
 
 ### 1. reviewer 的时间是最稀缺的资源
 
-这是总纲提出、四篇各自展开的那条逻辑。[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html)里它还是隐含的："四十分钟得出已在 v2.10.0 修复"避免的是白做一周再让 reviewer 关掉一个重复 PR。[《找到切入点》](/finding-your-entry-point-in-open-source.html)把它变成选题判据：已有 5 个 PR 的 issue 第 6 个几乎不增加价值，没有 RFC 的千行 PR 让 reviewer 在 PR 里补设计讨论，typo PR 走完 CI、review、merge 的全部开销换一个字母——`actionable`、`help wanted`、`closed-as-slop`、"No low-value busywork PRs" 是同一件事的正反面。
+这是总纲提出、四篇各自展开的那条逻辑。[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html)里它还是隐含的："不用做，已在 v2.10.0 修复"避免的是让 reviewer 再关掉一个重复 PR。[《找到切入点》](/finding-your-entry-point-in-open-source.html)把它变成选题判据：已有 16 个 PR 的 issue，第 17 个几乎不增加价值，没有 RFC 的千行 PR 让 reviewer 在 PR 里补设计讨论，typo PR 走完 CI、review、merge 的全部开销换一个字母——`actionable`、`help wanted`、`closed-as-slop`、"No low-value busywork PRs" 是同一件事的正反面。
 
 [《做出一个能被合入的改动》](/landing-a-mergeable-change.html)把它写成六条通用做法与一张十分钟的表：标题标签 → 目的 → CI → diff → 测试 → 数据 → 风险，任何一格空着，reviewer 就在那一分钟停下来写 "how did you test this?"。[《两个真实 PR 的完整走读》](/two-real-prs-pytorch-and-vllm.html)量出了价格：PyTorch 那个 PR 三条意见合计 42 分钟往返，全是提交前自查就能避免的；vLLM 那个 PR 47 天沉默里作者一次没 ping。承诺是平均值，个案要靠自己推进。
 
@@ -151,7 +151,7 @@ PyTorch 与 vLLM 在每篇并排出现，四张对照表叠起来是两种一致
 | `actionable` 与 RFC 门槛 | 二、三、四 | 二定义四种状态标签与 >500 LOC<br/>三讲被要求先开 issue / RFC 后怎么办<br/>四解释 #181999 无 `actionable` 却合入（规则针对新贡献者） |
 | 查重 | 二、三、四 | 二给三条 `gh` 命令与 Fail-closed<br/>三把 "Not a duplicate" 列入 AI 辅助 PR 的四项必填<br/>四展示 #52530 主动划界、#48724 的声明过期——查重不是一次性的 |
 | 测试是规格 / 改动带测试 | 一、三、四 | 一教怎么找与读（OpInfo、`tests/<subsystem>/`）<br/>三讲怎么写（`instantiate_device_type_tests`、`AGENTS.md` 四问、`opcheck`）<br/>四看既有测试加数据表 vs 三个新用例与三个被修正的边界测试 |
-| CI：谁触发、红了是谁的 | 二、三、四 | 二把 CI 失败当切入点<br/>三讲两种哲学与判断表<br/>四对照退出码 127（无关，`merge -i`）与 6 个自己引入的失败（修测试） |
+| CI：谁触发、红了是谁的 | 二、三、四 | 二把 CI 失败当切入点<br/>三讲两种哲学与判断表<br/>四对照退出码 127（很可能无关，`merge -i`）与 6 个自己引入的失败（修测试） |
 | AI 辅助政策 | 二、三、四 | 二从"不要 typo PR"引出 `AI_POLICY.md` / `AGENTS.md`<br/>三逐条对照<br/>四看 "Authored with Claude" 该放哪、`Co-authored-by` trailer |
 
 Table: 贯穿四篇的概念及其关系
@@ -198,7 +198,7 @@ Table: 全系列出现的东西按四档寿命归位（外加一类从来不留�
 | 误区 | 为什么错 | 正确的说法 | 出处 |
 |---|---|---|---|
 | `rg` 找不到 `def`、头文件不存在，说明仓库不完整 | `torch.<op>` 是 C++ 绑定，`ATen/ops/*.h` 与 `.pyi` 由 `torchgen` 生成；vLLM 的 `torch.ops._C.<op>` 在 `.so` 里 | 回 `native_functions.yaml`、改 `.pyi.in`、回 `torch_bindings.cpp` | [《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html) |
-| issue 还 open 就是没人在做 | #191394 挂着 5 个 open PR；`good first issue` 是最挤的池子 | 三条查重命令看 open PR 数与最后一条评论 | [《找到切入点》](/finding-your-entry-point-in-open-source.html) |
+| issue 还 open 就是没人在做 | #191394 挂着 16 个 open PR；`good first issue` 是最挤的池子 | 三条查重命令看 open PR 数与最后一条评论 | [《找到切入点》](/finding-your-entry-point-in-open-source.html) |
 | 代码写得多就需要 RFC，写得少就不需要 | 标准是有没有需要 maintainer 拍板的设计决策；500 行不含 kernel / data / config / test | 800 行纯 kernel 优化可不走 RFC，200 行引入新公开接口的改动应该走 | [《找到切入点》](/finding-your-entry-point-in-open-source.html) |
 | typo PR 是最安全的第一个 PR | vLLM 明文不接受 busywork<br/>PyTorch 受 `AI_POLICY.md` 约束<br/>`closed-as-slop` 已打在 97 个 PR 上 | 做成有范围、有依据、能说出"怎么找全"的 systematic 批次 | [《找到切入点》](/finding-your-entry-point-in-open-source.html) |
 | vLLM 的 PR 开出来 CI 是灰的，等它自己跑 | 默认只跑 pre-commit 且有门槛<br/>测试任务要 `/ci run`<br/>新 commit 不自动重跑 | 本地 `pre-commit run --all-files`<br/>等 reviewer 敲 `/ci run` 或打 `ready`<br/>每次 push 后重新敲 | [《做出一个能被合入的改动》](/landing-a-mergeable-change.html) |
@@ -215,7 +215,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   不会。`pr-sanity-check.sh` 统计的是非生成文件的增删行数之和，2300 − 500 = 1800 ≤ 2000。但 1800 行 reviewer 十分钟读不完，仍应拆成 ghstack 的一叠。
+   不会。`pr-sanity-check.sh` 统计的是非生成文件的增删行数之和，2300 − 500 = 1800 ≤ 2000。但 1800 行 reviewer 十分钟读不完，仍应拆成一串小 PR。
 
    </details>
 
@@ -329,7 +329,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   《做出一个能被合入的改动》判断表：docs 任务与一个只改 `.cpp` 的 PR 无关、Dr. CI 归为脚本错误 → "与改动无关"，处理是 `@pytorchbot merge -i` 忽略；六个 Buildkite 失败成对出现（`mirror: amd`）、失败测试都把 KV 池开在新边界上 → "main 绿 PR 红且在改动附近 → 自己的问题"，处理是修三个测试并再 `/ci run`。《找到切入点》：如果 docs 任务在 main 上也持续红，它本身就是一个 CI 失败切入点（HUD 与 `DISABLED` issue；Project 20 看板与 `450-ci-failure.yml`）——分辨"自己的"与"main 的"是同一套动作的两个用途。
+   《做出一个能被合入的改动》判断表：docs 任务与一个只改 `.cpp` 的 PR 没有直接联系、Dr. CI 归为脚本错误 → 很可能与改动无关，处理是由有写权限的人 `@pytorchbot merge -i` 忽略；六个 Buildkite 失败成对出现（`mirror: amd`）、失败测试都把 KV 池开在新边界上 → "main 绿 PR 红且在改动附近 → 自己的问题"，处理是修三个测试并再 `/ci run`。《找到切入点》：如果 docs 任务在 main 上也持续红，它本身就是一个 CI 失败切入点（HUD 与 `DISABLED` issue；Project 20 看板与 `450-ci-failure.yml`）——分辨"自己的"与"main 的"是同一套动作的两个用途。
 
    </details>
 
@@ -349,7 +349,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 读"想要什么"——PyTorch 只盯 `actionable` 加 maintainer 的 "I'd review a PR that …"，vLLM 看 `help wanted` 加分步骤正文与 Job Board；(2) 读"不要什么"——单个 typo、纯格式、没 RFC 的大改、`needs research` 的 issue；(3) 三条 `gh` 查重命令，看 open PR 数与最后一条评论日期，`good first issue` 是最挤的池子（#191394 有 5 个 PR）；(4) 估规模与 RFC 门槛（>500 LOC）、硬件；(5) 真正空着的位置在 `needs reproduction`（535 个）复现成测试、`skipped` 的 flaky test、测量类任务；(6) 留一条带信息的认领留言然后等。
+   **答案要点**：(1) 读"想要什么"——PyTorch 只盯 `actionable` 加 maintainer 的 "I'd review a proper fix for this …"，vLLM 看 `help wanted` 加分步骤正文与 Job Board；(2) 读"不要什么"——单个 typo、纯格式、没 RFC 的大改、`needs research` 的 issue；(3) 三条 `gh` 查重命令，看 open PR 数与最后一条评论日期，`good first issue` 是最挤的池子（#191394 有 16 个 PR），再查一遍已合入的修复；(4) 估规模与 RFC 门槛（>500 LOC）、硬件；(5) 真正空着的位置在 `needs reproduction`（535 个）复现成测试、`skipped` 的 flaky test、测量类任务；(6) 留一条带信息的认领留言然后等。
    **追问方向**：PyTorch 四态各能做什么；vLLM 标签谁打；什么改动要 RFC。
    **好答案与一般答案的区别**：一般答案说"找 good first issue"；好答案说出 maintainer 承诺 review 的信号、查重的具体命令，并知道最挤的池子在哪。
 

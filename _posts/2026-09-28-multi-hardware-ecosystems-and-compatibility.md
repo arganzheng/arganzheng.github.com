@@ -1168,7 +1168,7 @@ Table: 四条回退路径的代价（按字节数估算）
 **例 1：`aten::silu`。**
 
 1. 谁调用它：`SiluAndMul` 在插件平台上走 `forward_native`，每层一次，一步 32 次，热路径；
-2. 退回 CPU 的代价：decode batch 64 时输入是 64 × 28672 × 2 字节 ≈ 3.5 MiB，拷到 CPU 约 57 µs，`silu` 的输出一半大小、拷回约 29 µs，一次约 86 µs，一步 32 次约 2.8 ms，还不算设备同步；
+2. 退回 CPU 的代价：`SiluAndMul` 算的是 `F.silu(x[..., :d]) * x[..., d:]`，只有前一半 gate 进 `silu`。decode batch 64 时是 64 × 14336 × 2 字节 = 1.75 MiB，拷到 CPU 约 29 µs，输出一样大、拷回约 29 µs，一次约 57 µs，一步 32 次约 1.8 ms，还不算设备同步；
 3. 结论：放进回退黑名单，让它报错，逼着先写 `silu` 的设备 kernel。
 
 **例 2：只在加载权重时调用的算子。**
@@ -1272,7 +1272,7 @@ flowchart TB
 | ② 登记簿只对主仓库开放 | `register_linear_kernel` 只认 8 种类型，候选表有 9 张 | FP8 权重加 16 位激活这张表插件进不去，只能改 vLLM 源码或放弃这种格式 |
 | ③ 默认选择写进模型文件或环境变量 | ROCm 上 MoE 共享专家融合 | 开关判断散在十二个模型文件里；新平台想要同样的优化，还得再改一遍 |
 | ④ 按名字判断 | `vllm/` 下 `is_rocm()` 345 行、`is_cuda()` 324 行 | 这些判断在插件平台上全为假；ROCm 上为某个问题写的特判，新卡遇到同样的问题也用不上，只能走通用默认 |
-| ⑤ 缺口悄悄退到 CPU | `aten::silu` 没有设备 kernel 时退回 CPU | decode batch 64 每步多约 2.8 ms；RMSNorm 的原语全退回 CPU 时，8192 token 的 prefill 每步约 1.1 s |
+| ⑤ 缺口悄悄退到 CPU | `aten::silu` 没有设备 kernel 时退回 CPU | decode batch 64 每步多约 1.8 ms；RMSNorm 的原语全退回 CPU 时，8192 token 的 prefill 每步约 1.1 s |
 
 Table: 违反五条原则的例子与代价
 

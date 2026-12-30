@@ -1,0 +1,25 @@
+# 改前 / 改后 for /versions/nccl-tests-tuning-and-debugging-hangs/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "hang、timeout、正确性三章"
+    status: 挪走
+    to: "[下篇](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html)"
+    why: "工具和方法与「慢」完全不同。"
+  - item: "nccl-tests、曲线、日志、参数四章"
+    status: 挪走
+    to: "[上篇](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)"
+    why: "同上。"
+  - item: "ncclras 一节"
+    status: 挪走
+    to: "下篇第四章"
+    why: "它比的是各 rank 的调用次数，用来查卡住，不是查慢。"
+  - item: "三张对齐表"
+    status: 合并
+    to: "下篇第五章的格子图"
+    why: "按颜色对比更清楚。"
+  - item: "四段法小节"
+    status: 删了
+    why: "和主线说明重复。"
+  - item: "「慢」判别树后面的整份检查清单"
+    status: 合并
+    to: "上篇第八章，只留图里没有的项"
+    why: "和图逐条重复。"

@@ -1,0 +1,24 @@
+# 改前 / 改后 for /versions/hardware-interconnect-pcie-nvlink-and-topology/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "PFC 与 ECN 的机制、配置和结构图"
+    status: 挪走
+    to: "[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)的「无损与拥塞」一节"
+    why: "两篇各讲了一遍，合到讲 RoCE 的那一篇。"
+  - item: "一次 RDMA WRITE 经过网卡的时序图"
+    status: 挪走
+    to: "[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)的「一次 RDMA WRITE 的完整过程」"
+    why: "先认识 QP、rkey 才看得懂。"
+  - item: "ECMP 哈希冲突的两个办法：多 QP、自适应路由"
+    status: 挪走
+    to: "[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)的「一条大流怎样用上多条路径」"
+    why: "那里有机制和图，本篇只留冲突本身和链接。"
+  - item: "总览里的双向合计一列"
+    status: 合并
+    to: "PCIe、NVLink 两章的带宽表"
+    why: "总览统一用单向，免得和代价模型的 β 混用。"
+  - item: "指向《nccl-tests、调优与排障》决策树的一处链接"
+    status: 删了
+    why: "同一章已经有指向那一篇的链接。"
+  - item: "「交换机厂商通常不公布 port-to-port 延迟」一句"
+    status: 删了
+    why: "不影响任何结论。"

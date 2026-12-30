@@ -1,0 +1,147 @@
+# 改前 / 改后 for /versions/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "拆成两篇：第一篇只看 GPU 侧"
+    old: main-old.webp
+    new: main9-new.webp
+    what: "[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)：一条轨迹怎样生成 → KV 能不能留住 → 要多少张卡 → verl 的 agent loop。这一篇把环境只当成「平均等 30 秒」。"
+    why: "原文同时讲推理引擎和容器集群，是两类读者关心的两件事；沙箱的选型和大规模案例没有地方放。"
+  - title: "拆成两篇：第二篇只看环境侧"
+    old: main-old.webp
+    new: main10-new.webp
+    what: "[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)：一个沙箱的一生 → 隔离与判分 → 做成服务 → 失败、长尾、配比 → 选型。"
+    why: "先把一个建对，再讲几千个一起跑时多出来的问题。"
+  - title: "09：一条轨迹怎样一轮轮长出来"
+    old: traj-old.webp
+    new: traj-new.webp
+    what: "轮次表换成一条 token 带子：哪些是模型写的、哪些是环境写的、mask 是几、上下文涨到多长。逐步动画保留。"
+    why: "「八成 token 来自环境」画出来一眼就能看到。"
+  - title: "09：token 连续性"
+    old: token-old.webp
+    new: token-new.webp
+    what: "新增一个用 Qwen3 分词器实际跑出来的例子：采样得到 9207、198 两个 token，解码再编码会合并成 16707 一个。"
+    why: "原文只说「不保证幂等」，没有例子。"
+  - title: "09：等环境的 30 秒里，哪些东西还在"
+    old: lanes-old.webp
+    new: lanes-new.webp
+    what: "新增一张泳道图：协程、GPU、KV、沙箱在两轮里各在做什么。原表精简后保留。"
+    why: "全篇的账都从「等环境时什么留不住」来，用时间轴画更直接。"
+  - title: "09：前缀缓存"
+    old: prefix-old.webp
+    new: prefix-new.webp
+    what: "新增一张图：命中和不命中，每一轮各要算多少。"
+    why: "「二次」和「线性」的差别从一句话变成能数的格子。"
+  - title: "09：为什么默认几乎不命中"
+    old: lru-old.webp
+    new: lru-new.webp
+    what: "新增 LRU 逐出图和一张模拟表：每卡挂 10 到 56 条轨迹，命中率从 90% 掉到 0–6%。"
+    why: "「池子只够三分之一，命中率却不是三分之一」违反直觉，要看到逐出的顺序才明白。"
+  - title: "09：把 KV 留住的四个方向"
+    old: lru-old.webp
+    new: keep-new.webp
+    what: "每个方向写明代价，并重算了一遍：少放轨迹从 56 条降到 20 条，总开销反而从 109 K 涨到 151 K 卡·秒；KV 卸载是 65 K。"
+    why: "原文把「减少在跑的轨迹」列为改善办法，没有算 decode 变慢的代价。重算后，在这个例子里它不划算。"
+  - title: "09：PD 分离"
+    new: pd-new.webp
+    what: "新增。rollout 里把 prefill 和 decode 拆到两组卡；verl v0.10.0 已支持，附四条限制，以及 P 与 D 的卡数比随命中率怎样变。"
+    why: "长轨迹的 prefill 会打断别人的 decode，这是 2026 年新出现的主流做法。"
+  - title: "09：GPU 账"
+    old: gpu-old.webp
+    new: gpu-new.webp
+    what: "GPU 的账单独成表：从在跑的轨迹数一步步推到 36–62 张卡。"
+    why: "原表把容器、GPU、训练混在一起。"
+  - title: "09：换一种任务，哪些数会变"
+    new: two-new.webp
+    what: "新增对照：20 轮里只有 5 轮跑测试，30 分钟要的卡从约 62 张降到约 49 张。同时在生成的条数不变，变的是要留多少 KV。"
+    why: "「每轮都跑 30 秒测试」偏重，读者要能换成自己的任务。"
+  - title: "10：一个沙箱的一生"
+    old: build-old.webp
+    new: life-new.webp
+    what: "新增流程图：创建、领取、二十次执行、判分、销毁，以及中途失联怎么办。"
+    why: "原文只有一张耗时表，没有讲一个沙箱要经过哪些状态。"
+  - title: "10：会话表与租约"
+    new: lease-new.webp
+    what: "新增一张结构图和一段测试过的代码：一条轨迹同时粘在一个沙箱和一个推理实例上；没人续租就收回。"
+    why: "原文多次提到「会话」和「沙箱泄漏」，没有讲它们存在哪、靠什么回收。"
+  - title: "10：建一个要多久"
+    old: build-old.webp
+    new: build-new.webp
+    what: "数字全部换成有出处的：镜像在本机 4.1 秒，要拉镜像 17.4 秒，从热池领 0.12 秒。"
+    why: "原文的冷启动、热池、快照数字找不到出处。"
+  - title: "10：接到 verl"
+    new: verl-new.webp
+    what: "新增。内置的 loop 每次工具调用都新建再释放一次，第 2 轮改的文件到第 3 轮就没了；给出两种跨轮保留的办法。"
+    why: "读接口注释会以为一条轨迹一个实例，和代码的实际行为不同。"
+  - title: "10：沙箱边界就是 reward 边界"
+    old: iso-old.webp
+    new: iso-new.webp
+    what: "加入公开报告里模型真实用过的刷分办法，再讲文件、网络、资源、内核四件事各防什么；三种内核隔离单独成表。"
+    why: "原来的例子是假设的。真实案例更能说明为什么要隔离。"
+  - title: "10：在干净的沙箱里判分"
+    new: grade-new.webp
+    what: "新增一张图：只把源码的补丁带到另一个干净的沙箱里跑测试。"
+    why: "在模型用过的沙箱里跑测试，结果不可信。原文只提了「用一份副本」。"
+  - title: "10：镜像"
+    old: image-old.webp
+    new: image-new.webp
+    what: "新增一张图：一台机器上几个沙箱怎样共用镜像层；减少分发时间的四个办法列成表。"
+    why: "镜像是主要工程量，原来只有一段文字。"
+  - title: "10：黑盒 agent 与网关"
+    old: gw-old.webp
+    new: gw-new.webp
+    what: "新增一张图：网关怎样把一串请求拼成轨迹，历史被压缩时怎样断成两条。加上三个框架各自的做法。"
+    why: "拼接规则用文字很难讲清。"
+  - title: "10：失败先分是谁的错"
+    old: fail-old.webp
+    new: fail-new.webp
+    what: "新增判断图：模型的错记 0 分，平台的错作废重跑。并写明 verl 内置的 loop 不区分这两类。原来五层的超时、重试、丢弃表保留在本章第 3 节。"
+    why: "平台抖一次就混进一批错误的负样本，而且不会报错。"
+  - title: "10：三个池怎样配"
+    old: ratio-old.webp
+    new: ratio-new.webp
+    what: "「CPU 与 GPU 按价格同量级」改成带条件的说法，并给出生产数据：Sandman 的沙箱成本只有 GPU 的 1.7%–4.0%。任务对照表保留。"
+    why: "原来的结论只在每轮都跑重测试时成立。"
+  - title: "10：用生产数据核对假设"
+    new: prod-new.webp
+    what: "新增。两种任务并排，和[《Agent RL》](/agentic-rl-tool-use-environments-and-trajectories.html)里约 320 CPU·小时的账对得上。"
+    why: "两篇文章原来的数字看起来矛盾，其实是任务假设不同。"
+  - title: "10：选型"
+    new: pick-new.webp
+    what: "新增。把沙箱运行时、托管服务、环境协议分成三层，列出 2026 年 12 月仍在维护的主流方案。"
+    why: "原文没有选型。"
+  - title: "10：大规模案例 DSec"
+    new: dsec-new.webp
+    what: "新增。DeepSeek 的沙箱平台怎样做到 38 万个并发，对照前面几章的每个问题；规模小一些的看 Amazon 的 Sandman。"
+    why: "前面几章的每个问题都能在里面找到一个真实的解法。"
+removed:
+  - item: "图：一条 agent 轨迹，GPU 与 CPU 互相等待"
+    status: 合并
+    to: "[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)第二章第 4 节的泳道图"
+    why: "泳道图带时间轴，信息更多。"
+  - item: "表：一条轨迹活着的 800 秒里九样东西"
+    status: 合并
+    to: "[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)第二章第 4 节；沙箱、会话、计数几行在[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)第二、五章"
+    why: "按 GPU 侧、环境侧分到两篇。"
+  - item: "数字：冷启动 1–5 s、热池 50–300 ms、快照几百毫秒到几秒"
+    status: 删了
+    why: "找不到出处，换成 Sandman、Firecracker、AgentENV 公开的数字。"
+  - item: "数字：microVM 类隔离多 5%–20% 的执行开销"
+    status: 删了
+    why: "找不到出处。开销主要看系统调用多不多，改成定性说明。"
+  - item: "结论：CPU 与 GPU 的成本同量级"
+    status: 合并
+    to: "[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)第七章第 3 节"
+    why: "改成有条件的说法。"
+  - item: "说法：单个 agent loop worker 扛几百条是常见上限"
+    status: 删了
+    why: "找不到出处。「按同时在跑的轨迹数配 `num_workers`」保留。"
+  - item: "节：从批量生成到分布式系统（单轮与多轮对照）"
+    status: 挪走
+    to: "[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)第一章第 1 节"
+    why: "内容保留。"
+  - item: "verl 组件落点表"
+    status: 合并
+    to: "[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)第五章第 1 节；reward 与网关在[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)第四章"
+    why: "各归各的主题。"
+  - item: "节：下一篇"
+    status: 删了
+    why: "全系列统一不写「下一篇」。"

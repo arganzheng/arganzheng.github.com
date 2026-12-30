@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 314" width="760" height="314" role="img" aria-labelledby="t d">
+<title id="t">low-latency 的接收槽位与计数</title>
+<desc id="d">rank0 有 2 个本地专家、4 个来源、每个来源 2 个位置，共 16 个，用了 5 个。每个专家和来源的组合有一个计数，等于负的份数减 1。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="314" fill="#fff" />
+<text class="sub" x="20" y="24">rank0 的接收区：每个本地专家，为每个来源 rank 留 2 个位置（每卡最多 2 个 token）</text>
+<text class="cellt" x="194" y="52" text-anchor="middle">来自 rank0</text>
+<text class="cellt" x="334" y="52" text-anchor="middle">来自 rank1</text>
+<text class="cellt" x="474" y="52" text-anchor="middle">来自 rank2</text>
+<text class="cellt" x="614" y="52" text-anchor="middle">来自 rank3</text>
+<text class="cellt" x="116" y="82" text-anchor="end">专家 e0</text>
+<text class="cellt" x="116" y="116" text-anchor="end">计数</text>
+<rect x="130" y="62" width="62" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="off" x="161.0" y="80.96" text-anchor="middle">空</text>
+<rect x="194" y="62" width="62" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="off" x="225.0" y="80.96" text-anchor="middle">空</text>
+<rect x="130" y="98" width="126" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="193.0" y="114.96" text-anchor="middle">−1  → 0 份</text>
+<rect x="270" y="62" width="62" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="301.0" y="80.96" text-anchor="middle">t2</text>
+<rect x="334" y="62" width="62" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="off" x="365.0" y="80.96" text-anchor="middle">空</text>
+<rect x="270" y="98" width="126" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="333.0" y="114.96" text-anchor="middle">−2  → 1 份</text>
+<rect x="410" y="62" width="62" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="441.0" y="80.96" text-anchor="middle">t4</text>
+<rect x="474" y="62" width="62" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="505.0" y="80.96" text-anchor="middle">t5</text>
+<rect x="410" y="98" width="126" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="473.0" y="114.96" text-anchor="middle">−3  → 2 份</text>
+<rect x="550" y="62" width="62" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="off" x="581.0" y="80.96" text-anchor="middle">空</text>
+<rect x="614" y="62" width="62" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="off" x="645.0" y="80.96" text-anchor="middle">空</text>
+<rect x="550" y="98" width="126" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="613.0" y="114.96" text-anchor="middle">−1  → 0 份</text>
+<text class="cellt" x="116" y="166" text-anchor="end">专家 e1</text>
+<text class="cellt" x="116" y="200" text-anchor="end">计数</text>
+<rect x="130" y="146" width="62" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="161.0" y="164.96" text-anchor="middle">t0</text>
+<rect x="194" y="146" width="62" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="off" x="225.0" y="164.96" text-anchor="middle">空</text>
+<rect x="130" y="182" width="126" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="193.0" y="198.96" text-anchor="middle">−2  → 1 份</text>
+<rect x="270" y="146" width="62" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="off" x="301.0" y="164.96" text-anchor="middle">空</text>
+<rect x="334" y="146" width="62" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="off" x="365.0" y="164.96" text-anchor="middle">空</text>
+<rect x="270" y="182" width="126" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="333.0" y="198.96" text-anchor="middle">−1  → 0 份</text>
+<rect x="410" y="146" width="62" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="off" x="441.0" y="164.96" text-anchor="middle">空</text>
+<rect x="474" y="146" width="62" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="off" x="505.0" y="164.96" text-anchor="middle">空</text>
+<rect x="410" y="182" width="126" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="473.0" y="198.96" text-anchor="middle">−1  → 0 份</text>
+<rect x="550" y="146" width="62" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="581.0" y="164.96" text-anchor="middle">t6</text>
+<rect x="614" y="146" width="62" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="off" x="645.0" y="164.96" text-anchor="middle">空</text>
+<rect x="550" y="182" width="126" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="613.0" y="198.96" text-anchor="middle">−2  → 1 份</text>
+<text class="cellt" x="20" y="254">t4、t5 来自 rank2，都选了 e0：占第 0、1 个位置，再把计数加上 −3，表示「2 份，发完了」。</text>
+<text class="cellt" x="20" y="276">一份都没有的格子也要发 −1，否则接收方分不清是「没有」还是「还没到」。计数的初值是 0。</text>
+<text class="cellt" x="20" y="298">16 个位置只用了 5 个：多占显存，换来不用提前交换份数。</text>
+</svg>

@@ -64,7 +64,7 @@ Table: 本文的章节安排
 - 全部投影读一遍 15.0 GB 权重至少 4.48 ms；batch 从 64 涨到 128，这个下限不变，每个 token 摊到的时间从 70 µs 降到 35 µs；越过拐点要 M 在 319 到 345 之间。
 - H100 上 prefill 与 decode 是同一次 `flash_attn_varlen_func`，差在 `cu_seqlens_q`、`seqused_k`、`block_table`；decode attention 的算术强度 = 4，与 batch 无关；64 个请求、各 2048 个 token 上下文的 decode 步读 KV 17.2 GB，比读权重的 15.0 GB 还多。
 - KV 写入用 `slot_mapping`，读取用 `block_table`；slot 号 = 块号 × 块大小 + 块内偏移（v0.35.0 默认块大小 64），补齐行写 -1、`reshape_and_cache_flash` 见 -1 跳过。
-- 两卡 all-reduce 一步 65 次：decode 512 KiB、8K prefill 64 MiB；开编译时都融进 FlashInfer 的 `allreduce_fusion`（上限 64 MiB = 8192 token）；不开编译时依次是 FlashInfer 单独的 all-reduce（不超过 2 MiB）→ custom all-reduce（小于 8 MiB）→ 对称内存（不超过 64 MiB）→ NCCL。
+- 两卡 all-reduce 一步 65 次：decode 512 KiB、8K prefill 64 MiB；开编译时都融进 FlashInfer 的 `allreduce_fusion`（上限 64 MiB = 8192 token）；不开编译时 FlashInfer 单独的 all-reduce 上限也是 64 MiB，两步都由它接。四卡时依次是 FlashInfer（不超过 2 MiB）→ custom all-reduce（小于 8 MiB）→ 对称内存（不超过 32 MiB）→ NCCL。
 - 组大小 128 的 4 bit 权重每个摊 4.125 bit，15.0 GB 变成 3.87 GB，读权重的下限 1.15 ms；显存里的权重格式属于选中的 kernel，换 kernel 要重新重排。
 - vLLM 默认按 51 个 token 数捕获 CUDA Graph，最大 512；50 个请求的 decode 步补齐到 56。
 
@@ -118,7 +118,7 @@ Table: 本文的章节安排
 
 **结论**：四层，按作用范围从大到小：硬件厂商库（cuBLAS、cuDNN、NCCL，NVIDIA 维护，NCCL 约 14 周一个小版本，二进制交付）；独立领域库（FlashInfer、FlashAttention、DeepGEMM、TE，领域团队或社区维护，FlashInfer 约 1.5 周、TE 约 4 周一版，自己的 wheel 或被上层按 commit 编进二进制）；框架与编译器（PyTorch 的 ATen、SDPA、FlexAttention、Inductor，PyTorch 团队维护，约 8 周一版）；引擎专属（vLLM 的 `csrc`、SGLang 的 `sglang-kernel`、Megatron-LM 的 `fusions`，随引擎 2 周出头一版）。写 kernel 的工具链（CUTLASS、Triton、CuTe DSL）与分层正交。依赖只指向作用范围更大的层。契约按边界签成不同形式：厂商库与框架之间是 C ABI 加精确的 wheel 版本（PyTorch 2.14.0 钉 `nvidia-nccl-cu13==2.30.7`）；领域库与上层之间是 Python API 加版本约束（vLLM 钉 `flashinfer-python==0.7.6.post1`，Megatron-LM 用 142 处 `is_te_min_version` 探测）；框架与引擎之间是精确的 `torch==` 加算子 schema 与 stable ABI 审计。正确性与性能的承诺签在算子契约这一层。
 
-推理表（vLLM v0.35.0，H100，默认 `-O2`，TP=2，融合 pass 已启用且编译区间上界不超过融合上限）：投影的 cuBLAS、logits 汇集的 NCCL 属厂商库（NVIDIA）；attention 的 FlashAttention 分支（vLLM 组织维护、随 vLLM wheel 交付）、all-reduce 连同加残差和 RMSNorm 的 FlashInfer 融合 kernel、FlashInfer 的 top-k / top-p 采样属独立领域库；嵌入的 ATen kernel、Inductor 生成的 RoPE 与 SiluAndMul 属框架与编译器（PyTorch）；KV 写入 `reshape_and_cache_flash` 属引擎专属（vLLM）。`--enforce-eager` 时 RoPE、RMSNorm、SiluAndMul 与 all-reduce 都换成 vLLM 自己的 kernel；TP=1 时没有 all-reduce，RMSNorm 由 Inductor 生成。训练表：torchtitan 的归一化、attention、激活、损失、优化器都在框架层，投影与通信在厂商层；Megatron-LM 的归一化加投影、attention、优化器前两级（TE、Apex）在领域库，`swiglu` 与 `fused_vocab_parallel_cross_entropy` 在引擎专属层，通信在厂商层。
+推理表（vLLM v0.35.0，H100，默认 `-O2`，TP=2，融合 pass 已启用且编译区间上界不超过融合上限）：投影的 cuBLAS、logits 汇集的 NCCL 属厂商库（NVIDIA）；attention 的 FlashAttention 分支（vLLM 组织维护、随 vLLM wheel 交付）、all-reduce 连同加残差和 RMSNorm 的 FlashInfer 融合 kernel、FlashInfer 的 top-k / top-p 采样属独立领域库；嵌入的 ATen kernel、Inductor 生成的 RoPE 与 SiluAndMul 属框架与编译器（PyTorch）；KV 写入 `reshape_and_cache_flash` 属引擎专属（vLLM）。`--enforce-eager` 时 RoPE、RMSNorm、SiluAndMul 都换成 vLLM 自己的 kernel，all-reduce 仍由 FlashInfer 做，只是不再和 RMSNorm 融合；TP=1 时没有 all-reduce，RMSNorm 由 Inductor 生成。训练表：torchtitan 的归一化、attention、激活、损失、优化器都在框架层，投影与通信在厂商层；Megatron-LM 的归一化加投影、attention、优化器前两级（TE、Apex）在领域库，`swiglu` 与 `fused_vocab_parallel_cross_entropy` 在引擎专属层，通信在厂商层。
 
 写在算子契约这一层，由框架一方持有：schema、PyTorch 原生的参考实现、按数据类型的容忍度、来自真实模型的形状集合，再加指定的硬件、性能基线与退化阈值；kernel 团队交付的任何实现都在这份契约上由测试与回归体系自动验收。不写在某个 kernel 的实现细节里，因为那样无法对比、无法自动验收、换实现就丢。vLLM v0.35.0 的 `bench_ir_ops.py` 已有各实现的对比和 189 组形状，但缺硬件约定、阈值，也不进 CI，还不构成承诺。
 
@@ -179,7 +179,7 @@ FlashAttention 的分支装着 vLLM 持续要改的东西：上游没有的接�
 
 **结论**：根源是浮点加法不满足结合律，换一种分段求和结果就不同，没有哪个「更对」。按顺序排除三种来源。先固定 batch 组成（或两边都打开批不变模式），排除随 batch 变的差异；再确认两边的精度格式相同，FP8 对 bf16 这类差异有方向、均值不为 0，只能按分布级指标验收；剩下的是实现不同：让两边各自和 fp32 或 fp64 的参考比，都在数据类型的容忍度内就是规约顺序的噪声，超出的一边有 bug，用逐层导出激活找第一个出差的算子。要不要修取决于用途：dense 模型上规约顺序带来的逐 token 差在 1e-4 到 1e-3，RL 可以用重算或截断的重要性采样处理；需要逐位相同时，只能让两边逐算子用同一个 kernel。
 
-同一个请求单独跑与成批跑输出不同，默认配置下不是 bug。vLLM 默认只承诺容忍度级的一致：`rms_norm` 的 CUDA kernel 按 token 数选线程上限 1024 或 256（hidden 4096 时实际 512 或 256 个线程），Triton attention 在请求少、全是 decode 时把 KV 切成 16 段，cuBLAS 按形状选不选 split-K，同一个请求的同一行在不同 batch 里按不同顺序规约，末位不同；两个候选 token 的 logit 足够接近时，贪心解码的 argmax 会翻转，之后的输出全部分叉。vLLM 自己的测试 `test_logprobs_without_batch_invariance_should_fail` 要求默认模式下出现这种差异。打开 `VLLM_BATCH_INVARIANT=1` 后仍然不同，才是 bug。
+同一个请求单独跑与成批跑输出不同，默认配置下不是 bug。vLLM 默认只承诺容忍度级的一致：`rms_norm` 的 CUDA kernel 按 token 数选线程上限 1024 或 256（hidden 4096 时实际 512 或 256 个线程），Triton attention 在请求少、每个请求的 query 都很短（例如全是 decode）时把 KV 切成 16 段，cuBLAS 按形状选不选 split-K，同一个请求的同一行在不同 batch 里按不同顺序规约，末位不同；两个候选 token 的 logit 足够接近时，贪心解码的 argmax 会翻转，之后的输出全部分叉。vLLM 自己的测试 `test_logprobs_without_batch_invariance_should_fail` 要求默认模式下出现这种差异。差得超出容忍度，或者打开 `VLLM_BATCH_INVARIANT=1` 后仍然不同，才是 bug。
 
 批不变模式里线性层要自己换，因为关掉 split-K 还不够。Hopper 上 vLLM 把 `CUBLASLT_WORKSPACE_SIZE` 设成 1 KiB、并以 `(False, False)` 关掉低精度规约与 split-K，cuBLASLt 就选不了跨 CTA 规约的算法；但有些形状（例如很窄的 MoE 路由投影）上，cuBLAS 的结果仍会随 batch 变，gpt-oss-20b 的批不变测试因此全部不过（#35404）。所以非量化线性层和 LM head 不经过 ATen，在所有 CUDA 架构上都直接调用 `linear_batch_invariant`，即 Triton 的 persistent matmul：输出 tile 的大小可以按 M 换，沿 K 的块宽和先后固定。Ampere 上连关 split-K 都靠不住，所以把经过 ATen 的 `mm`、`addmm`、`matmul`、`linear` 也一起换掉。两种架构都替换 `bmm`、`softmax`、`_softmax`、`_log_softmax`、`mean.dim`。
 
@@ -326,7 +326,7 @@ Table: 锚点表的八格在各部分加上的层
 
 **说明**：
 
-1. **同一格的归属会随配置换层**：all-reduce + RMSNorm 那一格，TP=1 时由 Inductor 生成、`--enforce-eager` 时是 vLLM 自己的 kernel。所以[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)说归属要按调用点和配置说。
+1. **同一格的归属会随配置换层**：all-reduce + RMSNorm 那一格，TP=1 时由 Inductor 生成、`--enforce-eager` 时拆成两步，all-reduce 归 FlashInfer，RMSNorm 归 vLLM 自己的 kernel。所以[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)说归属要按调用点和配置说。
 2. **「换实现时什么会失效」多半落在活得比进程长的东西上**：编译缓存、调优文件、钉的版本、JIT 缓存。总纲的寿命表把它们列在一起：治理管的就是这几行。
 3. **训练侧两格的最后一列是「—」**：[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)以推理为例，只逐平台比较了 Llama 一层推理用到的算子。
 
@@ -451,7 +451,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   错。消息 1024 × 4096 × 2 B = 8 MiB，超过 FlashInfer 单独 all-reduce 的 2 MiB；`should_custom_ar` 要求严格小于 8 MiB，也不走；对称内存可用时（H100 两卡上限 64 MiB）走对称内存，否则 NCCL。
+   错。消息 1024 × 4096 × 2 B = 8 MiB，H100 两卡时 FlashInfer 单独 all-reduce 的上限是 64 MiB，由它接，轮不到 custom all-reduce。换成四卡也不走 custom：FlashInfer 上限是 2 MiB，`should_custom_ar` 又要求严格小于 8 MiB，所以由对称内存接（上限 32 MiB），多播不可用时走 NCCL。
 
    </details>
 
@@ -459,7 +459,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   错。默认只承诺容忍度级：`rms_norm` 按 token 数把线程上限定为 1024 或 256（hidden 4096、bf16 时实际是 512 或 256 个线程），Triton attention 在请求少、全是 decode 时把 KV 切 16 段，cuBLAS 按形状选 split-K；规约顺序不同、末位不同，logit 接近时 argmax 翻转。vLLM 的测试要求默认模式下出现这种差异。开了 `VLLM_BATCH_INVARIANT=1` 仍不同才是 bug。
+   错。默认只承诺容忍度级：`rms_norm` 按 token 数把线程上限定为 1024 或 256（hidden 4096、bf16 时实际是 512 或 256 个线程），Triton attention 在请求少、每个请求的 query 都很短（例如全是 decode）时把 KV 切 16 段，cuBLAS 按形状选 split-K；规约顺序不同、末位不同，logit 接近时 argmax 翻转。vLLM 的测试要求默认模式下出现这种差异。差得超出容忍度，或者开了 `VLLM_BATCH_INVARIANT=1` 仍不同，才是 bug。
 
    </details>
 

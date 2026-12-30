@@ -151,7 +151,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 <aside class="notes" markdown="1">
 原文 /kubernetes-in-practice-five-scenarios-native-to-extensions.html。
 排障的基本功：信息在四处（Pod 的 status、事件默认留 1 小时、节点上的容器日志、组件日志）；STATUS 指出 Pod 停在哪一站：看不到 Pod 看上一层对象的 FailedCreate，Pending 读 FailedScheduling（数字是节点数），ContainerCreating 按 kubelet 的步骤查，CrashLoopBackOff 看 lastState 和 logs --previous。
-训练：PET_NODE_RANK 取编号注解，PET_MASTER_ADDR 是 <job>-0.<service>；backoffLimit: 0 + podFailurePolicy（报错整体失败、被驱逐不算）；节点失联默认等 300 秒，训练作业改成 60 秒。
+训练：PET_NODE_RANK 取编号注解，PET_MASTER_ADDR 是 <job>-0.<service>；backoffLimit: 0（任何一个 Pod 失败，整个作业就失败；换 TrainJob 后由 JobSet 整组重来）；节点失联默认等 300 秒，训练作业改成 60 秒。
 推理：startupProbe 给加载模型留时间；GPU 没有空余时用 maxSurge: 0。退出码 137 = SIGKILL，OOMKilled 只是主机内存、不是显存；强制删除不保证节点上的进程已停。
 换成扩展组件：TrainJob 十几行，Service、PET_*、/dev/shm 由 JobSet、torch 插件和平台写的 runtime 给出；InferenceService 默认仍是 maxSurge 25%，要写 deploymentStrategy；GPU Operator 靠 NFD 和 gpu.deploy.* 标签给新节点装组件；CSI 驱动在 PVC 提交时建卷；Kueue 让配额不够的作业挂起排队，不再 FailedCreate，同一 cohort 借用空闲配额。
 </aside>
@@ -166,13 +166,13 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ## 01 · 需求清单：原生 K8s 满足不了哪几条
 
-**训练 15 条满足 1 条、推理满足 2 条；差别在要多久**
+**训练、推理各 15 条，原生都只满足 2 条；差别在要多久**
 
 ![训练与推理要多久：32 卡训练整段占用，推理副本随负载升降](/img/in-post/ai-platform-engine-requirements-and-architecture-how-long.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 原文 /ai-platform-engine-requirements-and-architecture.html。
-结论原文：训练 15 条原生满足 **1 条**、推理 15 条满足 **2 条**；空缺分**缺插件、缺概念、缺信号**三种；训练卡在调度与网络，推理卡在扩缩容与路由，共同的空缺有三组：**GPU 是不透明整数**、存储只有接口、交付与成本信号；平台分资源层与交付层，分界线是「Pod 能跑了」。
+结论原文：训练 15 条原生满足 **2 条**、推理 15 条满足 **2 条**；空缺分**缺插件、缺概念、缺信号**三种；训练卡在调度与网络，推理卡在扩缩容与路由，共同的空缺有三组：**GPU 是不透明整数**、存储只有接口、交付与成本信号；平台分资源层与交付层，分界线是「Pod 能跑了」。
 </aside>
 
 <!-- v -->
@@ -237,8 +237,8 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 | 一直 Pending，`Insufficient nvidia.com/gpu` | 调度 | device plugin 上报卡数 |
 | 要 80 GB 的卡，拿到 24 GB 的 | 分卡 | GFD 节点标签近似；DRA 按属性选卡 |
 | 迟迟不运行，`Pulling image` | 拉镜像 | 统一基底、多阶段构建、预热、P2P |
-| 容器起不来，`unsatisfied condition` | 建容器 | 规则一 + Container Toolkit 的版本检查与注入 |
-| `driver version is insufficient`、PTX 报错 | 运行 | 规则二、三与 cuda-compat |
+| 容器起不来，`unsatisfied condition` | 建容器 | 规则一；只有 legacy 注入方式才在这一步检查版本，CDI 不检查 |
+| `driver version is insufficient`、804、PTX 报错 | 运行 | 规则二、三与 cuda-compat |
 
 表：五种现象出在哪一步、靠什么解决
 
@@ -252,7 +252,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 | 驱动 580 + CUDA 13.1 镜像 + 调用 13.1 新 API | 能跑（minor version 规则），新 API 那一处报 36 |
 | 驱动 570 + CUDA 13.1 镜像 | 13.x 基线是 580.65.06——不行，除非数据中心卡 + cuda-compat |
 | 基线 | 12.x ≥ 525.60.13；13.x ≥ 580.65.06 |
-| 错误码 | 35 驱动太旧 / 36 API 不支持 / 222 PTX 版本 |
+| 错误码 | 35 驱动太旧 / 36 API 不支持 / 222 PTX 版本 / 804 显卡不支持 compat |
 
 <!-- v -->
 
@@ -363,13 +363,13 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ## 05 · RDMA 进容器：NCCL 找不到 RDMA 就静默回落
 
-**容器 nccl-tests 只有裸机 1/3——三层任一缺项都不报错**
+**容器 nccl-tests 只有裸机 1/3——能让它变慢的那几项都不报错**
 
 ![带宽只有裸机三分之一时 NCCL 走的是哪条路](/img/in-post/rdma-networking-in-containers-one-third-bandwidth.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 原文 /rdma-networking-in-containers.html。
-结论原文：容器里 `nccl-tests` 只有裸机三分之一——Pod 网络、device plugin、NCCL 环境变量三层任一缺项都**不报错**；Multus 给第二张网卡、RDMA device plugin 给 `/dev/infiniband`、`IPC_LOCK` 与 peermem / DMA-BUF 给 GDR。
+结论原文：容器里 `nccl-tests` 只有裸机三分之一——没请求 RDMA 资源、少用了网卡、没有 GDR 都**不报错**，只是变慢；锁不住内存、接口名写错才直接报错。Multus 给第二张网卡、RDMA device plugin 给 `/dev/infiniband`、`IPC_LOCK` 用来注册内存、peermem / DMA-BUF 给 GDR。
 </aside>
 
 <!-- v -->
@@ -391,7 +391,7 @@ TCP 每次收发都进内核、两次 CPU 拷贝、接收端靠中断；RDMA WRI
 ![一次 RDMA WRITE：控制路径经内核，数据路径绕过内核](/img/in-post/rdma-networking-in-containers-verbs-paths.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-控制路径（建 PD、MR、QP、CQ，映射门铃页）经 `/dev/infiniband/uverbsN` 进内核，只做一次；数据路径上进程写 WQE、敲门铃，网卡按 lkey 读本地 MR、按 rkey 写对端 MR，对端进程不被唤醒。容器因此要设备文件、`IPC_LOCK`、RDMA 网卡上的 IP。
+控制路径（建 PD、MR、QP、CQ，映射门铃页）经 `/dev/infiniband/uverbsN` 进内核，只做一次；数据路径上进程写 WQE、敲门铃，网卡按 lkey 读本地 MR、按 rkey 写对端 MR，对端进程不被唤醒。容器因此要设备文件、`IPC_LOCK`（或足够大的 memlock）、RDMA 网卡上的 IP。
 </aside>
 
 <!-- v -->
@@ -454,7 +454,7 @@ READ 与 WRITE 用同一套 MR、QP、CQ：读请求不带数据，B 的网卡�
 
 <aside class="notes" markdown="1">
 原文 /storage-and-checkpoint-io.html。
-结论原文：三类负载画像不同——数据集小文件随机读靠缓存层，checkpoint 大块顺序写靠并行文件系统的聚合吞吐，权重一写多读靠本地 NVMe 缓存；CSI 只是接口。分片让每个 rank 写自己那份，异步把停顿变成 D2H 拷贝、把带宽需求从 16.7 GB/s 降到 0.56 GB/s（约 30 倍；留余量取 2–3 GB/s 是 6–8 倍）。
+结论原文：三类负载画像不同——数据集小块随机读靠缓存层，checkpoint 大块顺序写靠并行文件系统的聚合吞吐，权重一写多读靠本地 NVMe 缓存；CSI 只是接口。分片让每个 rank 写自己那份，异步把停顿变成 D2H 拷贝、把带宽需求从 16.7 GB/s 降到 0.56 GB/s（约 30 倍；留余量取 2–3 GB/s 是 6–8 倍）。
 </aside>
 
 <!-- v -->
@@ -615,7 +615,7 @@ checkpoint 比写它的作业活得长，所以作业可以死，节点可以随
 
 | 篇 | 一个数 / 一个判据 |
 |---|---|
-| 01 | 15 条满足 1 / 2 条；扩容 5–10 分钟 |
+| 01 | 训练、推理各 15 条，都满足 2 条；扩容 5–10 分钟 |
 | 02 | 12.x ≥ 525.60.13、13.x ≥ 580.65.06；错误码 35 / 36 / 222 |
 | 03 | 7 计算 / 8 显存 slice；3g.20gb × 2 只放两个 |
 | 04 | guarantee ≤ deserved ≤ capability；默认借了不还 |

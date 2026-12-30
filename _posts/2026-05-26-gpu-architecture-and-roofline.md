@@ -635,7 +635,7 @@ $$
 
 | 类型 | 看哪个利用率 | 到多少算到头（估计） | 剩下的差距来自哪里 |
 |---|---|---:|---|
-| memory-bound | 带宽利用率 | 85–92% | DRAM 刷新<br/>读写切换<br/>bank 冲突 |
+| memory-bound | 带宽利用率 | 87–92% | DRAM 刷新<br/>读写切换<br/>bank 冲突 |
 | compute-bound | 算力利用率 | 70–85% | 功耗降频<br/>边界上不满的块<br/>流水线填充和排空 |
 
 Table: 两类 kernel 各看哪个利用率，以及经验上的上限
@@ -766,7 +766,7 @@ flowchart TD
     classDef done fill:#dcfce7,stroke:#15803d
     classDef fix fill:#fef9c3,stroke:#a16207
     A["<b>1. 算 F 和 B</b><br/>• F：FLOPs<br/>• B：最小字节数<br/>• I = F / B"] --> R{"I 与 ridge 比"}
-    R -->|"I < ridge"| M["<b>memory-bound</b><br/>目标：带宽利用率 85–92%"]:::mb
+    R -->|"I < ridge"| M["<b>memory-bound</b><br/>目标：带宽利用率 87–92%"]:::mb
     R -->|"I > ridge"| C["<b>compute-bound</b><br/>目标：Tensor Core 利用率 70–85%"]:::cb
     M --> T["<b>2. 用 cudaEvent 测 T_actual</b><br/>• 测法：预热、中位数、L2 flush<br/>• 算带宽利用率、算力利用率<br/>• 算实际流量 / 理论流量"]
     C --> T

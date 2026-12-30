@@ -1,0 +1,17 @@
+# 改前 / 改后 for /versions/moe-communication-all-to-all-deepep-and-gpu-initiated/2026-12-29/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "第二章的 EP 与 TP / DP 叠加"
+    status: 合并
+    to: "第七章的 flex 与「TP、DP 与 EP 叠加」两节"
+    why: "同一件事讲了两遍。"
+  - item: "第五章的数据路径对照表"
+    status: 合并
+    to: "第六章「几种实现放在一起」"
+    why: "和第六章的对照表合成一张。"
+  - item: "检查清单"
+    status: 合并
+    to: "第八章的三节排障"
+    why: "按 prefill、decode、卡住三种现象分开。"
+  - item: "EPLB 的策略类名、explicitly_destroy"
+    status: 删了
+    why: "不影响理解和使用。"
