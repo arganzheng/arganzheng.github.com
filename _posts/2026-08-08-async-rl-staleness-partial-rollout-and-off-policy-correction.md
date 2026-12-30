@@ -20,7 +20,7 @@ updated: 2026-12-29
 
 [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)的结论是异步把长尾吞掉、把一步的墙钟从 12 分钟压到 5 分钟。代价是"样本过期"，它其实是三处不同的偏离：进入训练的样本不再来自当前策略，而偏离的机制、量它要记的东西、修正它要多算的东西各不相同。
 
-第一个是 **staleness**：训练用第 $$t$$ 步的权重更新，样本由第 $$t - k$$ 步的权重生成，重要性比 $$\pi_\theta / \pi_{old}$$ 偏离 1，PPO 的 clip 开始大量触发；更隐蔽的是，**过期程度与回答长度相关**——长回答生成得慢、更容易过期——所以"丢弃过期样本"这个看似中性的策略会系统性地丢掉长回答，改变训练数据的长度分布。第二个是**训推不一致**：推理引擎（vLLM，可能 FP8，FlashInfer 的 attention，TP 的 all-reduce 顺序）算出的 $$\log \pi$$ 与训练器（FSDP，bf16，FlashAttention）算出的**本来就不同**，哪怕权重逐位相同；这个差在 dense 模型上每 token $$10^{-3}$$ 量级，在 MoE 上因为路由的不连续可以大一个数量级，8K token 的序列级比值会爆——它是一种与异步无关、但在异步里被放大的 off-policy。第三个是**缓冲区的淘汰规则**：DAPO 过滤掉全对 / 全错的组、失败的 rollout 被丢、过期的被 drop——每一条规则都在改变进入训练的样本分布，而它们的效果与前两者纠缠在一起。
+第一个是 **staleness**：训练用第 $$t$$ 步的权重更新，样本由第 $$t - k$$ 步的权重生成，重要性比 $$\pi_\theta / \pi_{old}$$ 偏离 1，PPO 的 clip 开始大量触发；更隐蔽的是，**过期程度与回答长度相关**——长回答生成得慢、更容易过期——所以"丢弃过期样本"这个看似中性的策略会系统性地丢掉长回答，改变训练数据的长度分布。第二个是**训推不一致**：推理引擎（vLLM，可能 FP8，FlashInfer 的 attention，TP 的 all-reduce 顺序）算出的 $$\log \pi$$ 与训练器（FSDP，bf16，FlashAttention）算出的**本来就不同**，哪怕权重逐位相同；这个差在 dense 模型上每 token $$10^{-3}$$ 量级，在 MoE 上因为路由的不连续可以大一个数量级，FP8 推理这类系统性的同向偏差沿 8K token 累乘，序列级比值会大到没法用——它是一种与异步无关、但在异步里被放大的 off-policy。第三个是**缓冲区的淘汰规则**：DAPO 过滤掉全对 / 全错的组、失败的 rollout 被丢、过期的被 drop——每一条规则都在改变进入训练的样本分布，而它们的效果与前两者纠缠在一起。
 
 墙钟从 12 分钟降到 5 分钟之后 reward 曲线的斜率变缓，是换成异步后最常见的情形，而三处偏离在 reward 曲线上长得一样。要把它们分开，靠的不是事后分析而是**事前记录**：每条样本的生成版本与训练版本的差（staleness 分布）、推理侧与训练侧 $$\log \pi$$ 的逐 token 差（不一致的量）、每一类淘汰的计数与被淘汰样本的长度分布（缓冲的偏置）。拿这些信号排查的顺序在[《配置、可观测与排障》的「同步换成异步后 reward 变缓」一节](/rl-post-training-configuration-observability-and-troubleshooting.html#3-同步换成异步后-reward-变缓)；这一篇讲三处偏离各自的机制、要记的东西、修正与代价，然后落到 verl 的 `colocate_async` / `separate_async` 里它们实现在哪，末尾用 AReaL 的设计作对照——AReaL 只有异步一种形态，把这些问题当主线而不是补丁。
 
@@ -32,7 +32,7 @@ updated: 2026-12-29
 
 ## 一、总览
 
-本篇按**三处偏离**组织：第二、三章讲时间上的偏离 staleness，以及控制长回答过期的部分 rollout；第四章讲修正这些偏离要几份 logprob，它把第一处和第二处偏离连起来；第五章讲实现上的偏离（训推不一致），第六章讲筛选上的偏离（缓冲淘汰）。三处偏离之后，第七章看决定版本差的权重同步，第八章落到 verl 与 AReaL 的实现。
+本篇按**三处偏离**组织：第二、三章讲时间上的偏离 staleness，以及让长回答跨版本续接的部分 rollout；第四章讲修正这些偏离要几份 logprob，它把第一处和第二处偏离连起来；第五章讲实现上的偏离（训推不一致），第六章讲筛选上的偏离（缓冲淘汰）。三处偏离之后，第七章看决定版本差的权重同步，第八章落到 verl 与 AReaL 的实现。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -42,7 +42,7 @@ flowchart TB
         direction TB
         C2["<b>staleness（第二章）</b><br/>• 定义与分布<br/>• 与回答长度相关，drop 偏向短回答<br/>• 系统要为它记什么"]
         C3["<b>部分 rollout（第三章）</b><br/>• 一条回答跨版本续接<br/>• 代价：重 prefill、分段的 π_old、中断本身"]
-        C2 -- "长回答最容易过期：让它跨版本续接" --> C3
+        C2 -- "长回答跨过的同步最多：让它跨版本续接" --> C3
     end
     C4["<b>算法修正的系统要求（第四章）</b><br/>• PPO 比值在 off-policy 下<br/>• decoupled PPO<br/>• 重算还是不重算"]
     C5["<b>训推不一致（第五章）</b><br/>• 偏离二：实现上的 off-policy<br/>• 来源、同步形态下也在<br/>• TIS 与 MIS，MoE 的特殊处理"]
@@ -67,7 +67,7 @@ flowchart TB
 **说明**：
 
 - **staleness**：样本由 $$k$$ 步前的权重生成，过期程度与回答长度相关，所以丢弃过期样本会系统性地丢长回答（[第二章](#二staleness)）。
-- **部分 rollout**：长回答跨版本续接，每段的 staleness 都小，代价是续接时重 prefill 和分段的 $$\pi_{old}$$（[第三章](#三部分-rollout)）。
+- **部分 rollout**：长回答跨版本续接，同步不必等它写完，后写的段更新；整条的版本跨度不变。代价是续接时重 prefill 和分段的 $$\pi_{old}$$（[第三章](#三部分-rollout)）。
 - **算法修正的系统要求**：重算、不重算、decoupled PPO 分别要两份或三份 logprob，各修正了哪处偏离（[第四章](#四算法修正的系统要求)）。
 - **训推不一致**：推理引擎与训练器算的 $$\log \pi$$ 本来就不同，MoE 上大一个数量级；修正是 token 级的 TIS 或 MIS（[第五章](#五训推不一致)）。
 - **样本缓冲**：drop / wait、DAPO 过滤、失败淘汰和完成顺序各自改变进入训练的样本分布（[第六章](#六样本缓冲)）。
@@ -85,7 +85,7 @@ flowchart TB
 
 三处偏离各在哪一章展开：
 
-- **staleness**：样本是几版之前的策略生成的？先看版本差的分布。部分 rollout（第三章）让一条回答跨版本续接：生成到一半换了权重，前半段和后半段由不同策略生成；它是控制长回答过期的办法，不是第三个独立来源。
+- **staleness**：样本是几版之前的策略生成的？先看版本差的分布。部分 rollout（第三章）让一条回答跨版本续接：生成到一半换了权重，前半段和后半段由不同策略生成；它让同步不用等长回答写完，不是第三个独立来源。
 - **训推不一致**：推理引擎的 logprob ≠ 训练器的 logprob，kernel、精度、采样实现都可能不同；同步形态下也存在。
 - **缓冲淘汰**：DAPO、失败丢弃、过期 drop 改变了进入训练的样本分布。
 
@@ -148,7 +148,7 @@ Table: 异步系统里一条样本身上要带着的十样东西：谁写的、�
 
 1. **这张表的右半边几乎全是「事后补不上」**。版本号、采样时的 logprob、分段边界都只有在那一刻才存在，过了就没了——所以异步形态的可观测性不是运维阶段的事，是数据结构设计的一部分。
 2. **三个 off-policy 来源各自对应表里的一组行**：版本号两行管 staleness，两份 logprob 管训推不一致，淘汰计数器管筛选。少记哪一组，对应的那个原因就从「可分」变成「不可分」。
-3. **跨步存活的只有三行**：缓冲里的组、在飞未完成的轨迹、上一版权重的快照。它们正好是 checkpoint 要多存的三样东西（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的 RL 状态 checkpoint），也是异步系统比同步系统难恢复的全部原因。
+3. **跨步存活的只有三行**：缓冲里的组、在飞未完成的轨迹、上一版权重的快照。前两行是 checkpoint 要多存的，快照每个同步周期重存一份、不用进 checkpoint（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的 RL 状态 checkpoint）。异步系统比同步系统难恢复，就难在前两行。
 
 > [!NOTE] Java 经验参照：读到旧快照
 >
@@ -175,7 +175,7 @@ Table: 本文的章节安排
 
 ### 1. 定义
 
-一条样本的 staleness $$s$$ = 训练它时的策略版本 − 生成它时的策略版本。同步形态 $$s \equiv 0$$；一步流水 $$s \equiv 1$$；流式异步下 $$s$$ 是一个**分布**：样本 $$i$$ 在版本 $$v_i$$ 下开始生成、用时 $$\tau_i$$ 完成、进缓冲、等 $$w_i$$ 被取出训练，期间权重同步了若干次。按固定同步间隔估算，$$s_i \approx \lfloor (\tau_i + w_i) / T_{sync} \rfloor$$，$$T_{sync}$$ 是同步间隔（约为 $$k$$ 个 mini-batch 的训练时间）。起点未必落在同步边界，实际版本差要用记录的版本号算。
+一条样本的 staleness $$s$$ = 训练它时的策略版本 − 生成它时的策略版本。同步形态 $$s \equiv 0$$；一步流水 $$s \equiv 1$$；流式异步下 $$s$$ 是一个**分布**：样本 $$i$$ 在版本 $$v_i$$ 下开始生成、用时 $$\tau_i$$ 完成、进缓冲、等 $$w_i$$ 被取出训练，期间权重同步了若干次。按固定同步间隔估算，$$s_i \approx \lfloor (\tau_i + w_i) / T_{int} \rfloor$$，$$T_{int}$$ 是相邻两次同步的间隔（约为 $$k$$ 个 mini-batch 的训练时间）。起点未必落在同步边界，实际版本差要用记录的版本号算。
 
 三个框架对"上限"的定义不同：
 
@@ -202,9 +202,9 @@ verl 的是**按组**的版本跨度（从 prompt 提交到取样）、在消费
 
 ### 2. staleness 与长度相关
 
-$$s_i$$ 里的 $$\tau_i$$ 是生成用时，与回答长度成正比。同步间隔 $$T_{sync}$$ 固定时，**长回答的 staleness 系统性地更大**：
+$$s_i$$ 里的 $$\tau_i$$ 是生成用时，与回答长度成正比。同步间隔 $$T_{int}$$ 固定时，**长回答的 staleness 系统性地更大**：
 
-8B 推理场景，异步，$$T_{sync} \approx 150\ \mathrm{s}$$（$$k = 1$$，训练池 22 卡、一个 mini-batch 的训练时间）。下表忽略缓冲等待，按上式估算：
+8B 推理场景，异步，$$T_{int} \approx 150\ \mathrm{s}$$（训练池 22 卡，8192 条的训练约 600 s，分 4 个 mini-batch，每个训完同步一次）。生成用时按每 token 约 18 ms 估算，相当于 KV 池只给到一半、并发较低时的速度；并发开满时每 token 约 36 ms，用时翻倍，32K 那一行的 staleness 从 4 变成 7。下表忽略缓冲等待，按上式估算：
 
 {: .async-rl-table}
 | 回答长度 | 生成用时（并发下） | 典型 staleness |
@@ -219,7 +219,7 @@ Table: 回答长度与 staleness 的关系
 
 {% include anim.html name="async-rl-staleness-partial-rollout-and-off-policy-correction-drop-wait-steps" title="同一批三个组在 drop 与 wait 下按 global_steps 推进的逐步演示（缩小为只跟踪 global_steps = 1 提交的 2K / 8K / 32K 三个组，阈值 2）" %}
 
-两个折中：把阈值放宽（8 而不是 2，接受更大的 staleness、靠算法修正）；或者部分 rollout（第三章）——长回答不再"用一个版本生成到底"，而是跨版本续接，每段的 staleness 都不大。
+要减轻这个偏置，除了换成 `wait`，就是把阈值放宽（8 而不是 2，接受更大的 staleness、靠算法修正）。部分 rollout（第三章）帮不上这个忙：长回答跨版本续接以后，后写的段是新的，但 verl 的跨度从 prompt 提交时算起，续接几次都不变，该 drop 的照样 drop。
 
 ### 3. staleness 对训练的影响
 
@@ -249,17 +249,17 @@ Table: 回答长度与 staleness 的关系
 
 Kimi k1.5 的报告（Kimi Team 2025）给出了机制：每一轮 rollout 给一个 token 预算，超预算的序列**暂停**、下一轮用新权重**继续**，一条长轨迹可能跨三四个版本才完成。AReaL 叫它 interruptible generation；verl 的实现是 `abort → update_weights → resume`：权重同步前中断所有在飞请求，保存已生成的 token，同步后作为新请求（prompt = 原 prompt + 已生成部分）重新提交。
 
-它解决的是第二章的长度偏置：32K 的回答不再是"一个版本生成 600 秒"，而是"每 150 秒换一次权重，四段各 8K"：每一段都由当时最新的权重生成、只跨一个同步间隔，不会因为整条太长而被 drop。长尾从"等一条序列"变成"一条序列分四次算"，而且训练器随时有样本——这是 meituan 实验里从 1.6 倍到 2.35 倍那最后一档的来源。
+它解决的是**同步要等长回答**：没有它，权重同步要么等最长的那条写完，要么把写了一半的回答扔掉。有了它，32K 的回答不再是"一个版本生成 600 秒"，而是"每 150 秒换一次权重，四段各 8K"，每一段都由当时最新的权重生成。整条的版本跨度并没有变小：最早那段仍然是 v0 写的，按 prompt 提交时的版本算，跨度还是 5，阈值 2 配 `drop` 时照样被丢。长尾从"等一条序列"变成"一条序列分四次算"，而且训练器随时有样本——这是 meituan 实验里从 1.6 倍到 2.35 倍那最后一档的来源。
 
-把第二章的表和这里的续接画在同一根时间轴上（8B 推理场景，$$T_{sync} \approx 150$$ s，忽略缓冲等待）：
+把第二章的表和这里的续接画在同一根时间轴上（8B 推理场景，$$T_{int} \approx 150$$ s，忽略缓冲等待）：
 
 ![staleness 与回答长度：不做部分 rollout 与做部分 rollout](/img/in-post/async-rl-staleness-and-partial-rollout.svg)
 
-上半部分是 drop 偏向短回答的原因：三条回答都在 v0 开始，越长的完成得越晚、跨过的同步越多，阈值 2 只拦住了 32K 那一条。下半部分是部分 rollout 的代价所在：一条回答的 token 分属 v0–v3 四个版本（第 3 节的分段 $$\pi_{old}$$），每次续接前的深色窄条是重 prefill（第 2 节）。
+上半部分是 drop 偏向短回答的原因：三条回答都在 v0 开始，越长的完成得越晚、跨过的同步越多，阈值 2 只拦住了 32K 那一条。下半部分的 32K 回答分四段写完，取样时跨度与上半部分一样，阈值 2 仍会拦住它；变的是同步不用等它，后三段用上了更新的权重。代价也在这里：一条回答的 token 分属 v0–v3 四个版本（第 3 节的分段 $$\pi_{old}$$），每次续接前的深色窄条是重 prefill（第 2 节）。
 
 ### 2. 代价一：重 prefill
 
-续接时，已生成的前缀在推理引擎里的 KV 是**旧权重**算的，不能用（权重换了、prefix cache 已清）。新请求要对"原 prompt + 已生成部分"重新 prefill：一条中断在 8K 处的序列，续接付 $$2N \times 8\text{K}$$ 的 prefill FLOP。一步里被中断的序列数 = 同步时刻的在飞序列数（8B 场景每实例 90 条 × 64 实例 ≈ 6000 条，平均已生成 4K）→ 约 $$2 \times 8 \times 10^9 \times 2.4 \times 10^7 = 0.4$$ EFLOP，是一步 FLOP 的 6%。prefill 是 compute-bound、MFU 高，时间上几秒到十几秒——**不大，但每次同步都付**，同步越频繁付得越多。这是"同步频率不能无限调细"的第二个原因（第一个是同步本身的空转，见[《权重同步》第八章「一次同步多少秒」](/weight-sync-from-training-shards-to-inference-shards.html#八一次同步多少秒)）。
+续接时，已生成的前缀在推理引擎里的 KV 是**旧权重**算的，verl 在同步时把它们清掉。新请求要对"原 prompt + 已生成部分"重新 prefill：一条中断在 8K 处的序列，续接付 $$2N \times 8\text{K}$$ 的 prefill FLOP。一次同步中断的序列数 = 同步时刻的在飞序列数（8B 场景分离 42 : 22，每实例 92 条 × 42 实例 ≈ 3900 条，平均已生成 4K）→ 约 $$2 \times 8 \times 10^9 \times 1.6 \times 10^7 = 0.25$$ EFLOP，是一步 6.8 EFLOP 的 4%；训完 8192 条要同步 4 次，合计约 1 EFLOP、15%。prefill 是 compute-bound、MFU 高，一次十几秒——**单次不大，但每次同步都付**，同步越频繁付得越多。这是"同步频率不能无限调细"的第二个原因（第一个是同步本身的空转，见[《权重同步》第八章「一次同步多少秒」](/weight-sync-from-training-shards-to-inference-shards.html#八一次同步多少秒)）。
 
 ### 3. 代价二：分段的 π_old
 
@@ -269,13 +269,13 @@ Kimi k1.5 的报告（Kimi Team 2025）给出了机制：每一轮 rollout 给�
 
 ### 4. 代价三：中断本身
 
-`abort` 是推理引擎侧的操作：调度器把在飞请求标记取消、释放它们的 KV 块、返回已生成的 token。vLLM 的 `pause_generation(mode="abort")` 与 SGLang 的 `abort_request` 都是毫秒级。但 agent loop 一侧要能接住"请求被中断、返回了部分结果"——对单轮生成只是拼接后重提；对多轮 Agent 轨迹（[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)），中断发生在工具调用中间时，工具的状态（沙箱里的文件、数据库连接）要保持到续接——**多轮场景下部分 rollout 的边界只能在轮与轮之间**，一轮之内的生成要么完成要么整轮重来。
+`abort` 是推理引擎侧的操作：调度器把在飞请求标记取消、释放它们的 KV 块、返回已生成的 token。vLLM 的 `pause_generation(mode="abort")` 与 SGLang 的 `abort_request` 都是毫秒级。被中断的请求要有人接住：verl 的 `FullyAsyncLLMServerClient.generate` 在一次生成内部循环，把已生成的 token 拼到 prompt 后面重提，agent loop 感觉不到中断。对多轮 Agent 轨迹（[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)），模型正在生成的那一轮同样可以中断、续接；**工具执行到一半时不能中断**——推理引擎这时没有请求可以 abort，沙箱里的文件、数据库连接这些状态要保持到工具跑完，下一轮再用新权重生成。
 
 ## 四、算法修正的系统要求
 
 ### 1. PPO 比值在 off-policy 下
 
-PPO 的目标里 $$\rho_t = \pi_\theta(a_t) / \pi_{old}(a_t)$$，clip 到 $$[1 - \epsilon, 1 + \epsilon]$$（$$\epsilon = 0.2$$）。同步形态下 $$\pi_{old} = \pi_\theta$$ 的起点，一步内 $$\mu$$ 轮更新让 $$\rho$$ 略偏离 1，clip 偶尔触发（比例几个百分点）。异步下 $$\pi_{old}$$ 是 $$s$$ 个版本之前的策略（$$s$$ 即第二章定义的 staleness），$$\rho$$ 的分布变宽、clip 触发比例上升到几十个百分点——**被 clip 的 token 梯度为零**，等于有效 batch 变小、更新方向偏向"没怎么变的 token"。这是 staleness 让 reward 斜率变缓的直接机制。序列级的比值（8K 个 token 的乘积）会到 $$e^{\pm 10}$$ 以外，任何序列级的加权都不可用，所以修正都在 token 级。
+PPO 的目标里 $$\rho_t = \pi_\theta(a_t) / \pi_{old}(a_t)$$，clip 到 $$[1 - \epsilon, 1 + \epsilon]$$（$$\epsilon = 0.2$$）。同步形态下 $$\pi_{old} = \pi_\theta$$ 的起点，一步内 $$\mu$$ 轮更新让 $$\rho$$ 略偏离 1，clip 偶尔触发（比例几个百分点）。异步下 $$\pi_{old}$$ 是 $$s$$ 个版本之前的策略（$$s$$ 即第二章定义的 staleness），$$\rho$$ 的分布变宽、clip 触发比例跟着上升——**越界、而且越界方向与优势一致的 token 梯度为零**（下面第 2 点），等于有效 batch 变小、更新方向偏向"没怎么变的 token"。这是 staleness 让 reward 斜率变缓的直接机制。序列级的比值（8K 个 token 的乘积）在每个 token 都往同一方向偏时会到 $$e^{\pm 10}$$ 以外，不截断就不能拿来加权，所以修正多在 token 级；verl 也提供序列级的选项（`rollout_is=sequence`），靠截断阈值兜住。
 
 **1、比值 $$\rho$$ 是什么。** 生成这个 token 时，旧策略给它的概率是 0.20；训练到现在，当前策略给同一个 token 的概率是 0.26，$$\rho = 0.26 / 0.20 = 1.3$$——这个 token 现在比采样时更容易被选中 30%。$$\rho$$ 离 1 越远，说明"采样用的策略"和"正在训练的策略"差得越多，这批样本越不能代表当前策略会写出什么。
 
@@ -292,7 +292,7 @@ Table: 四个 token 上 PPO 裁剪项的取值与是否有梯度
 
 第二、四行取到的是裁剪后的值 1.2 与 $$-0.8$$。裁剪后的 $$\rho$$ 是一个固定的数，不再随参数变，所以这一项对参数求导是 0：这两个 token 被前向算过、占了显存，却不推动任何更新。四个 token 里只有两个在干活，这就是"有效 batch 变小"。同步形态下 $$\rho$$ 都挤在 1 附近，很少有 token 落到 $$[0.8, 1.2]$$ 外面；样本越陈旧，$$\rho$$ 散得越开，落到外面的越多。
 
-**3、序列级的比值为什么不能用。** 假设当前策略给每个 token 的概率都只比旧策略高 0.125%（$$\rho_t = 1.00125$$，单看哪个 token 都几乎没变）。一条 8000 token 的回答，整条序列的比值是 8000 个 $$\rho_t$$ 相乘：$$1.00125^{8000} = e^{8000 \times 0.00125} = e^{10} \approx 22{,}000$$。每个 token 上千分之一的差别，乘出来是两万倍，拿它当权重，一条长样本就压过整个 batch。
+**3、序列级的比值为什么不能直接用。** 假设当前策略给每个 token 的概率都只比旧策略高 0.125%（$$\rho_t = 1.00125$$，单看哪个 token 都几乎没变）。一条 8000 token 的回答，整条序列的比值是 8000 个 $$\rho_t$$ 相乘：$$1.00125^{8000} = e^{8000 \times 0.00125} = e^{10} \approx 22{,}000$$。每个 token 上千分之一的差别，乘出来是两万倍，拿它当权重，一条长样本就压过整个 batch。这是所有 token 同向偏的情形；如果每个 token 的差只是均值为 0 的随机噪声，大部分会互相抵消，8192 个 $$10^{-3}$$ 累起来只有约 $$10^{-3} \times \sqrt{8192} \approx 0.09$$，比值约 1.1。
 
 ### 2. decoupled PPO
 
@@ -311,7 +311,7 @@ Table: 同一个陈旧 token 在普通 PPO 与 decoupled PPO 下的处理
 
 普通 PPO 里，1.65 这个比值里混着两件事：样本陈旧（0.20 → 0.30，是别的更新造成的）和这一轮自己走的步子（0.30 → 0.33）。前者把比值顶出了区间，这个 token 就被裁掉了。decoupled PPO 把两件事拆开：陈旧的部分做成一个不求梯度的权重 1.5，裁剪只管这一轮自己走的那 10%，token 留在区间内、继续贡献梯度。
 
-前一个比值是重要性权重（不求梯度），修正 staleness；后一个是 PPO 的信任域，围着一个**稳定的** $$\pi_{prox}$$ 而不是围着各条样本各自的 $$\pi_{behave}$$。系统要为它提供三份 logprob：$$\log \pi_{behave}$$（推理侧记录）、$$\log \pi_{prox}$$（训练器用快照前向）、$$\log \pi_\theta$$（训练时前向）——比同步 PPO 多一份。
+前一个比值是重要性权重（不求梯度），分子由训练器算、分母由推理引擎记，所以 staleness 与训推不一致都在里面一起修正；后一个是 PPO 的信任域，围着一个**稳定的** $$\pi_{prox}$$ 而不是围着各条样本各自的 $$\pi_{behave}$$。系统要为它提供三份 logprob：$$\log \pi_{behave}$$（推理侧记录）、$$\log \pi_{prox}$$（训练器用快照前向）、$$\log \pi_\theta$$（训练时前向）——比同步 PPO 多一份。
 
 verl 的 `separate_async` trainer 实现了它，用的手段很直接（`trainer_separate_async.py` 的 `_compute_old_log_prob`）：一个同步周期有 $$k$$ 个 mini-batch，第一个 mini-batch 时把当前权重存到 CPU（`save_model_to_cpu(0)`）作为 $$\pi_{prox}$$；之后每个 mini-batch 先存当前权重、恢复快照 0、算 old_log_prob、再恢复当前、删掉刚存的那份——**第 0 个 mini-batch 存一次，之后每个 mini-batch 一次 D2H、两次 H2D**（$$k = 1$$ 时用不到快照，连第一次也不存）。快照只存参数分片、不含优化器状态（FSDP2 下每个 rank 拷 `named_parameters()` 的本地分片；actor 参数默认 fp32，32B 合计约 131 GB，8 卡时每卡约 16 GB），按 PCIe pinned 25 GB/s 单向，每卡一次拷贝约 0.66 s、一个 mini-batch 约 2 s；换来周期内所有 mini-batch 用同一个 $$\pi_{prox}$$。`DetachActorWorker` 是为这个 CPU 快照能力换的 worker 类。[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)的增量同步也在 CPU 上常驻一份分片快照；verl 里两者各存各的，增量同步的快照由 delta 引擎自己建，不读 `cpu_saved_models`。
 
@@ -329,7 +329,7 @@ verl 的 `separate_async` trainer 实现了它，用的手段很直接（`traine
 
 ### 3. 重算还是不重算
 
-[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)算过重算旧策略 logprob 是一步 FLOP 的六分之一、时间的 8%。异步下的三个选项：
+[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)算过重算旧策略 logprob 是一步 FLOP 的六分之一、时间的 4.5%。异步下的三个选项：
 
 {: .async-rl-table}
 | 选项 | π_old 来自 | 多付的前向 | 修正了什么 | 没修正什么 |
@@ -340,7 +340,7 @@ verl 的 `separate_async` trainer 实现了它，用的手段很直接（`traine
 
 Table: 异步下 π_old 的三个选项
 
-注意"重算"在部分 rollout 下是**错**的（第三章第 3 节），所以异步系统默认不重算，然后用第五章的方法处理不一致。verl 的 `rollout_correction.bypass_mode=true` 是"两份 logprob"模式、`false` 是"三份"模式；verl-recipe 的 `fully_async_policy` 文档里写明 `bypass_mode=False` + 部分 rollout 时的实现"近似 AReaL 的 decoupled PPO"。
+注意只重算、不乘权重，在部分 rollout 下是**错**的（第三章第 3 节）：要么不重算，再用第五章的方法处理不一致；要么重算并打开重要性权重。verl 的默认值恰好是前面说的那种错法：`bypass_mode: false` 会重算，`rollout_is: null` 又不乘权重，切到异步时这两项要自己设。verl 的 `rollout_correction.bypass_mode=true` 是"两份 logprob"模式、`false` 是"三份"模式；verl-recipe 的 `fully_async_policy` 文档里写明 `bypass_mode=False` + 部分 rollout 时的实现"近似 AReaL 的 decoupled PPO"。
 
 ## 五、训推不一致
 
@@ -371,7 +371,7 @@ Table: 训推不一致的来源与逐 token logprob 差
 把 $$w_t = \pi_{train}(a_t) / \pi_{rollout}(a_t)$$ 当作重要性权重乘进 loss，两种截断：
 
 - **TIS**（truncated IS）：$$\min(w_t, C)$$，$$C \approx 2$$；过大的权重截掉，保留小的。verl 的 `rollout_correction.rollout_is=token`、`rollout_is_threshold=2.0`。写成 `"0.5_5.0"` 这样的区间则是 IcePop：区间外的权重置 0。
-- **MIS / 拒绝采样**（masked IS，verl 叫 `rollout_rs`）：$$w_t$$ 超出区间的 token **直接屏蔽**（梯度为零），而不是截断权重。Liu、Li 等的分析主张拒绝优于截断：截断保留了一个方向错误的梯度，屏蔽把它去掉。verl 支持 token 级与序列级（`seq_mean_k3` 一类按序列的几何均值判断）的拒绝。
+- **MIS / 拒绝采样**（masked IS，verl 叫 `rollout_rs`）：$$w_t$$ 超出区间的 token **直接屏蔽**（梯度为零），而不是截断权重。Liu、Li 等的分析主张拒绝优于截断：截断保留了一个方向错误的梯度，屏蔽把它去掉。verl 支持 token 级与序列级（`seq_mean_k1` 按整条序列比值的几何均值判断，`seq_mean_k3` 按一个 KL 估计判断）的拒绝。
 
 verl 在 `bypass_mode=false` 下算 $$w_t$$ 用的两列，就是「一条跨版本轨迹上每个 token 带的三份 logprob」一图里 decoupled PPO 权重的那一对：`old_log_probs` 与 `rollout_log_probs`（`rollout_corr_helper.py` 的 `compute_rollout_correction_and_rejection_mask`）。
 
@@ -381,7 +381,7 @@ verl 在 `bypass_mode=false` 下算 $$w_t$$ 用的两列，就是「一条跨版
 
 > [!NOTE] Java 经验参照：同一份输入在两套实现上算出不同结果
 >
-> 同一个计算换一套实现、结果差最后几位——这件事在 Java 里也常见（不同 JDK 的 `Math.pow`、并行流求和的 reduce 顺序），通常的处理是比较时留一点容差。这里容差救不了场：那几位的差不是用来比较的，它直接进了重要性比 $$\exp(\log \pi_{train} - \log \pi_{rollout})$$，而一条几千 token 的序列是逐 token 相乘——dense 模型每 token 1e-3 量级的差累起来，序列级比值就能偏离一个量级，于是 PPO 的 clip 在严格同步的形态下也会无故大量触发。所以办法只有两条：要么重算（让两份 logprob 出自同一套实现），要么把这个差值本身当成一个要盯的指标。
+> 同一个计算换一套实现、结果差最后几位——这件事在 Java 里也常见（不同 JDK 的 `Math.pow`、并行流求和的 reduce 顺序），通常的处理是比较时留一点容差。这里容差救不了场：那几位的差不是用来比较的，它直接进了重要性比 $$\exp(\log \pi_{train} - \log \pi_{rollout})$$，而一条几千 token 的序列是逐 token 相乘。dense 模型每 token 1e-3 的随机噪声大多互相抵消，8K token 累起来约 9%；FP8 或 MoE 路由带来的差有固定方向或单点很大，同向累乘就能差出几个数量级，单个 token 也可能越过 PPO 的裁剪区间。所以办法只有两条：要么重算（让两份 logprob 出自同一套实现），要么把这个差值本身当成一个要盯的指标。
 
 路由翻转让"逐 token 的比值"失去意义——两边走了不同的专家，比值不是 $$\pi_\theta / \pi_{old}$$ 而是两个不同函数的比。缓解的方向有三：
 
@@ -403,7 +403,7 @@ verl 在 `bypass_mode=false` 下算 $$w_t$$ 用的两列，就是「一条跨版
 | 筛 | 条件 | sync 模式 | async 模式 | 偏置方向 |
 |---|---|---|---|---|
 | staleness（drop） | `finished` 组跨越的版本数 > max_off_policy_threshold | NO-OP | 淘汰 k、补发 k | 偏向短回答（第二章） |
-| staleness（wait） | 在飞组（`pending` / `running`）跨越的版本数 ≥ max_off_policy_threshold | NO-OP | 阻塞取样直到完成 | 无偏，训练器等 |
+| staleness（wait） | 在飞组（`pending` / `running`）跨越的版本数 ≥ max_off_policy_threshold | NO-OP | 阻塞取样直到完成 | 不因过期丢长回答，训练器等 |
 | DAPO 过滤 | 组内配置的 reward 指标全同（全对 / 全错） | 可选：淘汰 k、补发 2k | 淘汰 k、补发 k | 偏向中等难度 prompt；训练后期全对率升 → 过滤比例升 → 生成负担升 |
 | 失败组 | 至少一条 session 出错（引擎异常、超时） | 保留、缺的 padding（可选补发） | 淘汰 k、补发 k | 偏向"不出错"的样本：超时的多是长回答 / 慢环境 |
 
@@ -454,13 +454,13 @@ meituan 的消融（`require_batches` 1 / 2 / 4，即训练器每次取 1 / 2 / 
 
 ### 4. 变长 global batch
 
-同步形态下一步的 batch 是固定的 $$B \times G$$ 条；异步下取满 $$B$$ 个终态组就走，但组的**token 数**差别很大（都是短回答的组 vs 都打满 $$L_{max}$$ 的组）。训练侧按 token 数打包 micro-batch（verl 的 `use_dynamic_bsz`、`ppo_max_token_len_per_gpu`），一个 mini-batch 的训练时间随 token 数波动——这让"同步间隔 $$T_{sync}$$"本身也是波动的，反过来影响 staleness 的分布。`_balance_batch` 在 DP rank 之间按序列长度均衡，避免一个 rank 拿到全部长回答。
+同步形态下一步的 batch 是固定的 $$B \times G$$ 条；异步下取满 $$B$$ 个终态组就走，但组的**token 数**差别很大（都是短回答的组 vs 都打满 $$L_{max}$$ 的组）。训练侧按 token 数打包 micro-batch（verl 的 `use_dynamic_bsz`、`ppo_max_token_len_per_gpu`），一个 mini-batch 的训练时间随 token 数波动——这让"同步间隔 $$T_{int}$$"本身也是波动的，反过来影响 staleness 的分布。`_balance_batch` 在 DP rank 之间按序列长度均衡，避免一个 rank 拿到全部长回答。
 
 ## 七、异步下的权重同步
 
 ### 1. 频率
 
-[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)算过 rollout 池的空转比例 $$T_{sync} / (k T_{mb} + T_{sync})$$。异步下 $$k$$（`parameter_sync_step`）是 staleness 与效率的直接旋钮：
+[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)算过 rollout 池的空转比例 $$T_{sync} / (k T_{mb} + T_{sync})$$，$$T_{sync}$$ 是一次同步的耗时，$$T_{mb}$$ 是一个 mini-batch 的训练时间。异步下 $$k$$（`parameter_sync_step`）是 staleness 与效率的直接旋钮：
 
 {: .async-rl-table}
 | k | 同步间隔（32B，T_mb = 60 s） | 典型 staleness（8K 回答） | rollout 空转（同步 15 s） | rollout 空转（增量 6 s） |
@@ -480,7 +480,7 @@ Table: 频率
 **说明**：
 
 - **abort 的粒度**：verl 是全部实例一起 abort（`abort_replicas()`），同步完一起 resume；也可以**滚动更新**——实例轮流 abort / 更新 / resume，同一时刻只有一部分实例停，代价是实例间版本不一致（见下）。
-- **续接的重 prefill**：第三章算过，一步 FLOP 的几个百分点。
+- **续接的重 prefill**：第三章算过，8B 场景每次同步约 0.25 EFLOP，一步 4 次合计约 15%。
 - **负载均衡器的 sticky session**：多轮 Agent 的请求要回到同一个实例（前缀缓存在那里），abort 后重提可能被路由到别的实例，verl 的 `FullyAsyncLLMServerClient` 带重试、`separate_async` 打开 `hybrid_rollout.enable_switch` 后，训练卡上的 hybrid 推理实例每次加入 rollout 时，会把自己注册进负载均衡器并清掉 sticky 映射，让请求重新分到各实例。
 
 ### 3. 实例间的版本混合
@@ -539,28 +539,28 @@ slime 的异步是换一个 rollout 函数（`--rollout-function-path slime.roll
 ### 1. 要点回顾
 
 - 异步的代价"样本过期"是三个东西：**staleness**（时间上的 off-policy）、**训推不一致**（实现上的 off-policy，同步形态下也有）、**缓冲淘汰**（筛选上的分布偏移）。它们在 reward 曲线上不可分，在事前记录的信号上可分；按信号排查的诊断表在[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)。
-- staleness 与回答长度正相关（长回答生成慢），所以 `drop` 策略系统性地丢长回答；`wait` 无偏但训练器要等；部分 rollout 让长回答跨版本续接、每段 staleness 都小，代价是续接时对已生成前缀**重 prefill**（一步 FLOP 的几个百分点，每次同步都付）与**分段的 π_old**（强制用推理侧 logprob）。
+- staleness 与回答长度正相关（长回答生成慢），所以 `drop` 策略系统性地丢长回答；`wait` 不丢长回答但训练器要等；部分 rollout 让同步不用等长回答写完、后写的段更新，但整条的跨度不变，治不了 drop 的偏置，代价是续接时对已生成前缀**重 prefill**（8B 场景一次同步是一步 FLOP 的 4%，4 次合计约 15%）与**分段的 π_old**（强制用推理侧 logprob）。
 - 公开消融：$$s \le 2$$–4 配修正基本无损（AReaL、verl-recipe 的 fully_async），再往上时间收益递减；换任务要重验。
 - 算法修正的系统要求是 logprob 的份数：重算（2 份，修不一致不修 staleness，部分 rollout 下不成立）、不重算（2 份，修 staleness 不修不一致）、decoupled PPO（3 份：behave / prox / θ，两者都修）；verl 的 decoupled 靠每个 mini-batch 把权重在 CPU 快照间切换实现。
 - 训推不一致的来源按量级：浮点顺序与 kernel（$$10^{-3}$$，无害）、采样实现、FP8（$$10^{-2}$$ 起）、MoE 路由翻转（不连续，单 token 可到 1 以上）；修正是 token 级的 TIS（截断）或 MIS（屏蔽），MoE 另有路由回放；`rollout_logprobs_diff` 要在同步形态下就开着作基线。
 - 缓冲的四类筛（drop / wait、DAPO、失败）各有偏置方向且比例随训练变化；补发与预热决定初始 staleness；流式的**完成顺序**（先短后长）本身是第三种偏置。
-- 同步频率 $$k$$：越大同步越少、版本数意义的 staleness 越小、但每版本的参数变化越大；rollout 空转 $$T_{sync} / (k T_{mb} + T_{sync})$$；实例间版本混合要把每实例版本做成可观测量。
+- 同步频率 $$k$$：越大同步越少、版本数意义的 staleness 越小、但每版本的参数变化越大；rollout 空转 $$T_{sync} / (k T_{mb} + T_{sync})$$（$$T_{sync}$$ 是一次同步的耗时）；实例间版本混合要把每实例版本做成可观测量。
 - verl 在消费端控制 staleness（drop / wait），AReaL 在准入端控制（`max_head_offpolicyness` 阻塞新请求），示例配置里打开 decoupled loss——异步的正确性一个是模式、一个是主线。
 
 ### 2. 速查表
 
-- **staleness**：s = 训练版本 − 生成版本 ≈ ⌊(生成用时 + 缓冲等待) / T_sync⌋；长回答 s 更大
+- **staleness**：s = 训练版本 − 生成版本 ≈ ⌊(生成用时 + 缓冲等待) / T_int⌋，T_int 是同步间隔；长回答 s 更大
 - **上限**：verl max_off_policy_threshold（版本数，8，drop / wait）· AReaL max_head_offpolicyness（准入，2–8）· meituan staleness_threshold（比例，< 1）
-- **部分 rollout**：重 prefill = 2N × Σ 已生成 token（一步 FLOP 的 ~6%）· π_old 逐 token 记录、分段版本
+- **部分 rollout**：重 prefill = 2N × Σ 已生成 token（8B 场景每次同步 ~4%，一步 4 次 ~15%）· 不改变整条的版本跨度· π_old 逐 token 记录、分段版本
 - **decoupled PPO**：w = π_prox/π_behave（无梯度）× clip(π_θ/π_prox)；3 份 logprob；verl 用 CPU 快照切换实现
 - **不一致**：$$\lvert\Delta\log\pi\rvert$$ dense bf16 1e-3 · FP8 1e-2 · MoE 路由翻转 ≫ · TIS: min(w, 2) · MIS: 越界屏蔽
 - **缓冲**：以 GRPO 组为单位；淘汰 = drop / wait · DAPO · failure；补发 refill；预热 num_warmup_batches；先短后长的顺序效应
-- **同步频率**：k = parameter_sync_step；rollout 空转 = T_sync / (k·T_mb + T_sync)
+- **同步频率**：k = parameter_sync_step；rollout 空转 = T_sync / (k·T_mb + T_sync)，T_sync 是一次同步的耗时
 - **必记信号**：生成版本、采样时的逐 token logprob、分段边界事后补不上，要随样本存；完整的指标清单与诊断表见[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)
 
 ### 3. 下一篇
 
-本篇的长尾来自回答长度的方差；《Agentic rollout》的长尾来自**环境**。多轮 Agent 训练里一条轨迹是模型与工具交替几十轮，其中八成 token 是环境返回的，一轮工具调用几毫秒到几分钟，几千个沙箱容器同时在跑测试——rollout 不再是"推理引擎批量生成"，而是一个由 LLM 服务、工具网关、沙箱集群、reward 服务组成的分布式系统，异步在这里从优化变成必需，部分 rollout 的边界只能落在轮与轮之间：
+本篇的长尾来自回答长度的方差；《Agentic rollout》的长尾来自**环境**。多轮 Agent 训练里一条轨迹是模型与工具交替几十轮，其中八成 token 是环境返回的，一轮工具调用几毫秒到几分钟，几千个沙箱容器同时在跑测试——rollout 不再是"推理引擎批量生成"，而是一个由 LLM 服务、工具网关、沙箱集群、reward 服务组成的分布式系统，异步在这里从优化变成必需，而沙箱执行到一半时又不能中断：
 
 > **500 个代码任务 × $$G = 8$$ × 20 轮，每轮跑一次几十秒的测试。一步 rollout 要多少次容器执行、多少 CPU·小时、并发多少个沙箱才能在 30 分钟内完成？GPU 这一侧在这 30 分钟里做了什么？**
 
@@ -574,7 +574,7 @@ slime 的异步是换一个 rollout 函数（`--rollout-function-path slime.roll
 
    <details markdown="1"><summary>答案</summary>
 
-   长回答生成时间长，期间权重更新了更多次，$$s$$ 更大；`drop` 丢掉 $$s$$ 超阈值的样本就系统性地丢长回答——训练分布偏短，模型学会写短。`wait` 无偏但训练器要等；部分 rollout 让长回答跨版本续接、每段 $$s$$ 都小。
+   长回答生成时间长，期间权重更新了更多次，$$s$$ 更大；`drop` 丢掉 $$s$$ 超阈值的样本就系统性地丢长回答——训练分布偏短，模型学会写短。`wait` 不丢长回答但训练器要等；放宽阈值能少丢一些。部分 rollout 不解决这个偏置：跨度从 prompt 提交时算起，续接几次都不变。
 
    </details>
 
@@ -582,7 +582,7 @@ slime 的异步是换一个 rollout 函数（`--rollout-function-path slime.roll
 
    <details markdown="1"><summary>答案</summary>
 
-   续接时对已生成的前缀重 prefill（一步 FLOP 的几个百分点，每次同步都付）；一条回答的不同段由不同版本生成，训练侧重算的 $$\pi_{old}$$ 只能是一个版本——分段的 behave 策略只有推理侧逐 token 记录的 logprob 才对。
+   续接时对已生成的前缀重 prefill（8B 场景每次同步约 0.25 EFLOP，一步 4 次合计约 15%）；一条回答的不同段由不同版本生成，训练侧重算的 $$\pi_{old}$$ 只能是一个版本——分段的 behave 策略只有推理侧逐 token 记录的 logprob 才对。
 
    </details>
 
@@ -590,7 +590,7 @@ slime 的异步是换一个 rollout 函数（`--rollout-function-path slime.roll
 
    <details markdown="1"><summary>答案</summary>
 
-   $$\pi_{behave}$$（生成时的版本，推理侧记录）、$$\pi_{prox}$$（这一步第一个 mini-batch 开始时的版本，verl 存成 CPU 快照，后面的 mini-batch 切回去算）、$$\pi_\theta$$（当前参数）；$$w = \pi_{prox} / \pi_{behave}$$（无梯度，修 staleness）× $$\text{clip}(\pi_\theta / \pi_{prox})$$（PPO 的信任域，修不一致与一步内的漂移）。
+   $$\pi_{behave}$$（生成时的版本，推理侧记录）、$$\pi_{prox}$$（这一步第一个 mini-batch 开始时的版本，verl 存成 CPU 快照，后面的 mini-batch 切回去算）、$$\pi_\theta$$（当前参数）；$$w = \pi_{prox} / \pi_{behave}$$（无梯度，staleness 与训推不一致都在这个比值里修正）× $$\text{clip}(\pi_\theta / \pi_{prox})$$（PPO 的信任域，只限制本轮自己走的步子）。
 
    </details>
 
@@ -610,5 +610,5 @@ slime 的异步是换一个 rollout 函数（`--rollout-function-path slime.roll
 
    </details>
 
-[^q0]: 三处。**时间（staleness）**：样本由 $$k$$ 步前的权重生成，$$\pi_{old} = \pi_{\theta_{t-k}}$$；$$s \approx \lfloor(\text{生成用时} + \text{缓冲等待}) / T_{sync}\rfloor$$，与回答长度正相关，8B 推理场景 $$T_{sync} \approx 150$$ s 时 2K / 8K / 32K 的回答典型 $$s$$ 是 0 / 1 / 4。**实现（训推不一致）**：同一份权重，推理引擎与训练器算出的 $$\log \pi$$ 不同，逐 token 差在 dense bf16 上约 $$10^{-3}$$、FP8 $$10^{-2}$$ 起、MoE 路由翻转时单 token 可到 1 以上；这一处同步形态下也有。**筛选（缓冲淘汰）**：过期 drop、DAPO 过滤、失败组淘汰让训练分布不等于生成分布，其中 drop 系统性地丢长回答；流式的完成顺序（先短后长）是另一种偏置。详见[第二章](#二staleness)、[第五章](#五训推不一致)、[第六章](#六样本缓冲)。
-[^q1]: **多记**：每条样本的生成版本与训练版本、采样时的逐 token $$\log \pi_{rollout}$$、部分 rollout 下的版本范围（verl 记 `min_global_steps` / `max_global_steps`，不记逐段版本）、上一版权重的 CPU 快照、组在缓冲里的状态、在飞未完成的轨迹、三类淘汰计数（总览「一条样本身上要带着什么」那张表的十样东西）；版本号、采样时的 logprob、分段边界过了那一刻就补不上。存储上每 token 一个 fp32 logprob 加版本号，8K 序列 40 KB，一步几百 MB。**多算与代价**：部分 rollout 每次同步都要对被中断序列的前缀重 prefill，8B 推理场景约 0.4 EFLOP，是一步 FLOP 的 6%；重算 old_log_prob 多付 $$2N$$ 的前向（一步 FLOP 的六分之一），修不一致、不修 staleness，部分 rollout 下不成立；不重算多付 0，修 staleness、不修不一致；decoupled PPO 要三份 logprob（behave / prox / θ），verl 的实现第 0 个 mini-batch 把参数分片存到 CPU、之后每个 mini-batch 一次 D2H 两次 H2D（32B、fp32 参数每卡约 16 GB，约 2 s），两处都修；TIS / MIS 用推理侧与训练侧两份 logprob 逐 token 相比，MIS 在 MoE 上要丢 1–5% 的 token；`wait` 不丢长回答，代价是训练器等。详见[第一章](#一总览)、[第三章](#三部分-rollout)、[第四章](#四算法修正的系统要求)、[第五章](#五训推不一致)。
+[^q0]: 三处。**时间（staleness）**：样本由 $$k$$ 步前的权重生成，$$\pi_{old} = \pi_{\theta_{t-k}}$$；$$s \approx \lfloor(\text{生成用时} + \text{缓冲等待}) / T_{int}\rfloor$$（$$T_{int}$$ 是同步间隔），与回答长度正相关，8B 推理场景 $$T_{int} \approx 150$$ s 时 2K / 8K / 32K 的回答典型 $$s$$ 是 0 / 1 / 4。**实现（训推不一致）**：同一份权重，推理引擎与训练器算出的 $$\log \pi$$ 不同，逐 token 差在 dense bf16 上约 $$10^{-3}$$、FP8 $$10^{-2}$$ 起、MoE 路由翻转时单 token 可到 1 以上；这一处同步形态下也有。**筛选（缓冲淘汰）**：过期 drop、DAPO 过滤、失败组淘汰让训练分布不等于生成分布，其中 drop 系统性地丢长回答；流式的完成顺序（先短后长）是另一种偏置。详见[第二章](#二staleness)、[第五章](#五训推不一致)、[第六章](#六样本缓冲)。
+[^q1]: **多记**：每条样本的生成版本与训练版本、采样时的逐 token $$\log \pi_{rollout}$$、部分 rollout 下的版本范围（verl 记 `min_global_steps` / `max_global_steps`，不记逐段版本）、上一版权重的 CPU 快照、组在缓冲里的状态、在飞未完成的轨迹、三类淘汰计数（总览「一条样本身上要带着什么」那张表的十样东西）；版本号、采样时的 logprob、分段边界过了那一刻就补不上。存储上每 token 一个 fp32 logprob 加版本号，8K 序列 40 KB，一步几百 MB。**多算与代价**：部分 rollout 每次同步都要对被中断序列的前缀重 prefill，8B 推理场景每次约 0.25 EFLOP，一步同步 4 次合计约 15%；重算 old_log_prob 多付 $$2N$$ 的前向（一步 FLOP 的六分之一），修不一致、不修 staleness，部分 rollout 下不成立；不重算多付 0，修 staleness、不修不一致；decoupled PPO 要三份 logprob（behave / prox / θ），verl 的实现第 0 个 mini-batch 把参数分片存到 CPU、之后每个 mini-batch 一次 D2H 两次 H2D（32B、fp32 参数每卡约 16 GB，约 2 s），两处都修；TIS / MIS 用推理侧与训练侧两份 logprob 逐 token 相比，MIS 在 MoE 上要丢 1–5% 的 token；`wait` 不丢长回答，代价是训练器等。详见[第一章](#一总览)、[第三章](#三部分-rollout)、[第四章](#四算法修正的系统要求)、[第五章](#五训推不一致)。

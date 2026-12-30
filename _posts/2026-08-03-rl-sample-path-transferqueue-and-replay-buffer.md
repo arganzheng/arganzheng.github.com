@@ -99,7 +99,7 @@ flowchart TB
 | TransferQueue 的存储单元 | CPU 侧进程，由 Ray 启动，读写走 ZMQ | 键 → 张量字典 | 按需读回结果列（logprob、mask、reward 等） |
 | TransferQueue 的元数据服务 | CPU 侧 Ray actor | 键 → 标签、状态 | 能，`ReplayBuffer` 每轮来读 |
 | `ReplayBuffer` | driver | 组的状态、取样与淘汰逻辑 | 它就在控制器里 |
-| `KVBatchMeta` | driver 内存，随调用传给 worker | 键与标签 | 调用的参数和返回值只有它 |
+| `KVBatchMeta` | driver 内存，随调用传给 worker（切分时先转成同样只有键的 `BatchMeta`） | 键与标签 | 调用的参数和返回值只有它 |
 
 Table: 样本通路上的五个对象：住在哪个进程、里面是什么、控制器怎么接触它
 
@@ -125,7 +125,7 @@ Table: 本文的章节安排
 
 | 列 | 谁写的 | 一条回答多大 | 8192 条合计 |
 |---|---|---|---|
-| prompt 与回答的 token id | 推理引擎的采样器 | 8K × 4 字节 = 32 KB | 6700 万个 token id，几百 MB |
+| prompt 与回答的 token id | 推理引擎的采样器 | 8K × 8 字节（int64）= 64 KB | 6700 万个 token id，约 540 MB；verl 存两遍 |
 | 推理侧逐 token logprob | 推理引擎，算 logits 时顺手得到 | 8K × 4 字节 | 约 270 MB |
 | mask、长度、结束原因 | `AgentLoopWorker` | 随 token 数 | — |
 | reward（`rm_scores`） | 验证器 / 奖励服务算分，`AgentLoopWorker` 随轨迹写入 | 每条回答一个分数，存成和回答等长的一列：分数放在最后一个 token，其余填 0 | 约 270 MB |
@@ -138,7 +138,7 @@ Table: 8B 推理场景下一条样本上的列：谁写的、多大
 **说明**：
 
 - 前四行在生成和打分结束时就有了；后三行是训练前的几次前向与一次归一化添上去的。同一批 token 上最后挂着三份 logprob。
-- 合计几百 MB 到几 GB。和权重（verl 的 FSDP 训练侧默认按 fp32 发，$$4N = 32$$ GB）比小一到两个数量级，和 KV（9.33 TB）比可以忽略。
+- 训练非要不可的只有 token id 和一份 logprob，按 4 字节的 id 算约 0.5 GB；verl 连同位置、mask 等列实际存 3.3–5.0 GB（[第六章](#六同步--的账)）。权重（verl 的 FSDP 训练侧默认按 fp32 发，$$4N = 32$$ GB）是它的 6–10 倍，和 KV（9.33 TB）比可以忽略。
 - 每一列的写入者都不一样，而且不在同一个进程里。所以样本不能是「某个进程内存里的一个对象」，得放在大家都够得着的地方——第三章。
 
 ## 三、张量不随调用走：TransferQueue
@@ -216,7 +216,7 @@ TransferQueue 是一个外部包（`transfer_queue`，Ascend 开源）：一个*
 
 > [!NOTE] Java 经验参照：消息里只带 id，不带数据
 >
-> 控制器调用 worker 组时只传 `KVBatchMeta`（键与状态标签），张量留在存储单元里由 worker 按键自取——这就是把大对象放进共享存储、消息里只带一个 id 的老做法，目的一样：别让编排层变成数据瓶颈。不成立的地方在取的那一端。Java 里 `get(id)` 是一对一的，拿到的就是那个对象，失败就重试或报错；这里「按键自取」是几十个 GPU 进程同时去取**同一个键的不同切片**，键的分配必须和并行布局对得上——算错了不是找不到数据，是取到了别人该拿的那一片，静默地训错。所以这一层的接口不是 `get(id)`，而是「给我这个键里属于我这个 dp rank 的那一段」。
+> 控制器调用 worker 组时只传 `KVBatchMeta`（键与状态标签），张量留在存储单元里由 worker 按键自取——这就是把大对象放进共享存储、消息里只带一个 id 的老做法，目的一样：别让编排层变成数据瓶颈。不成立的地方在取的那一端。Java 里 `get(id)` 是一对一的，拿到的就是那个对象，失败就重试或报错；这里一批键要先按数据并行切成几份：不同 dp rank 拿**不同的键**，各取整行；同一个 dp 组里的几个 TP rank 拿**相同的键**，取相同的行。键的分配必须和并行布局对得上——分错了不是找不到数据，是取到了别的 rank 该训的样本，静默地训错。所以这一步不由 worker 自己决定，而由分发函数（`make_nd_compute_dataproto_dispatch_fn`）按 dp rank 切键列表。
 
 样本不随调用在 driver 与 worker 之间来回，是 verl 能把 `sync` 与异步两类 trainer 模式统一的前提——**异步的本质是样本的生产与消费解耦，解耦点就是这个 KV 存储**。
 
@@ -351,12 +351,12 @@ Table: server 模式下一条 prompt 经过的组件
 
 **说明**（图里 $$G = 4$$ 只为画得下，8B 推理场景是 16）：
 
-1. driver 的 `_submit_batch_to_rollout` 给每个 prompt 写一个 prompt 键，`status` 为 `pending`，再调 `generate_sequences`。调用在任务派出后就返回，driver 接着进 `ReplayBuffer.sample` 等。
-2. `AgentLoopWorkerTQ` 为这个 prompt 起 `_run_prompt`，先把 prompt 键改成 `running`，再起 $$G$$ 个 session。
-3. 每个 session 经负载均衡器选一个推理服务，调它的 `generate`。回答长短不同，结束时间也不同。
-4. 每个 session 结束时算好 reward，把轨迹写成一个轨迹键（`async_kv_batch_put`），不等同组的其他 session。
-5. $$G$$ 个 session 都结束后，`_run_prompt` 把 prompt 键改成 `finished`（有一个出错就是 `failure`）。
-6. `ReplayBuffer.sample` 默认每 2 秒读一次标签，凑够 $$B$$ 个终态的组就返回 `KVBatchMeta`，这一步开始训练。
+1. **图中 ①②**：driver 的 `_submit_batch_to_rollout` 给每个 prompt 写一个 prompt 键，`status` 为 `pending`，再调 `generate_sequences`。调用在任务派出后就返回，driver 接着进 `ReplayBuffer.sample` 等。
+2. **③**：`AgentLoopWorkerTQ` 为这个 prompt 起 `_run_prompt`，先把 prompt 键改成 `running`，再起 $$G$$ 个 session。
+3. **四条 session**：每个 session 经负载均衡器选一个推理服务，调它的 `generate`。回答长短不同，结束时间也不同。
+4. **④**：每个 session 结束时算好 reward，把轨迹写成一个轨迹键（`async_kv_batch_put`），不等同组的其他 session。
+5. **⑤**：$$G$$ 个 session 都结束后，`_run_prompt` 把 prompt 键改成 `finished`（有一个出错就是 `failure`）。
+6. **⑥**：`ReplayBuffer.sample` 默认每 2 秒读一次标签，凑够 $$B$$ 个终态的组就返回 `KVBatchMeta`，这一步开始训练。
 
 ### 3. 三种模式在哪里等
 
@@ -457,9 +457,9 @@ Table: 样本通路在 verl v0.10.0 里的位置
 
 ### 3. 下一篇
 
-两次同步讲完了一次。另一次的字节数大十倍，但难处不在字节：训练器里的权重按训练的并行方式切成分片，推理引擎里的权重按推理的并行方式切成另一种分片，名字、形状、切法都对不上。
+两次同步讲完了一次。另一次的字节数大 6–10 倍，但难处不在字节：训练器里的权重按训练的并行方式切成分片，推理引擎里的权重按推理的并行方式切成另一种分片，名字、形状、切法都对不上。
 
-> **训练器是 Megatron TP=4、PP=2、EP=8 的 671B MoE，推理引擎是 vLLM TP=8、EP=4 的 FP8 副本，两边在不同机器。一次同步要做哪几步映射、传多少字节、走哪条链路、至少几秒？增量同步能省多少？**
+> **训练器是 Megatron TP=4、PP=8、EP=32 的 671B MoE，推理引擎是 vLLM TP=8、DP=4、EP=32 的 FP8 副本，两边在不同机器。一次同步要做哪几步映射、传多少字节、走哪条链路、至少几秒？增量同步能省多少？**
 
 下一篇：[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)。
 
@@ -471,7 +471,7 @@ Table: 样本通路在 verl v0.10.0 里的位置
 
    <details markdown="1"><summary>答案</summary>
 
-   8192 条 × 8K token：token id 每条 32 KB、合计几百 MB，每份 logprob 约 270 MB，整体几百 MB 到几 GB。权重按 verl 默认的 fp32 发是 $$4N = 32$$ GB，样本比它小一到两个数量级。
+   8192 条 × 8K token：token id 按 int64 每条 64 KB、合计约 540 MB，每份 logprob 约 270 MB；verl 连同位置、mask 等列写入时约 3.3 GB、步末约 5.0 GB。权重按 verl 默认的 fp32 发是 $$4N = 32$$ GB，是样本的 6–10 倍。
 
    </details>
 
@@ -539,5 +539,5 @@ Table: 样本通路在 verl v0.10.0 里的位置
 
    </details>
 
-[^q0]: 四类进程。推理引擎生成回答；`AgentLoopWorker`（CPU 侧 Ray actor）收回回答，把每条轨迹 `kv_put` 进 TransferQueue；driver 上的 `ReplayBuffer` 只读元数据服务里的标签，凑够 $$B$$ 个完成的组，把 `KVBatchMeta` 经 Ray RPC 传给 worker 组；每个 hybrid worker 按键从存储单元取自己那一片，算完写回新的列。详见[第一章](#一总览)、[第三章](#三张量不随调用走transferqueue)。
-[^q1]: 分两种。调用里流过的只有 `KVBatchMeta`，也就是键与标签，样本的张量（几百 MB 到几 GB）不随调用走，模型输入由 worker 自己取。driver 自己要算的东西会读回结果列：改名 `old_log_probs` / `ref_log_prob`、算优势、算指标，一步合计约 8 GB（估算）。详见[第二章](#二一条样本长什么样)、[第三章](#三张量不随调用走transferqueue)。
+[^q0]: 五类进程。推理引擎生成回答；`AgentLoopWorker`（CPU 侧 Ray actor）收回回答，把每条轨迹 `kv_put` 进 TransferQueue；TransferQueue 自己的存储单元和元数据服务是独立的 CPU 侧进程；driver 上的 `ReplayBuffer` 只读元数据服务里的标签，凑够 $$B$$ 个完成的组，把 `KVBatchMeta` 经 Ray RPC 传给 worker 组；每个 hybrid worker 按键从存储单元取自己那一片，算完写回新的列。详见[第一章](#一总览)、[第三章](#三张量不随调用走transferqueue)。
+[^q1]: 分两种。调用里流过的只有 `KVBatchMeta`，也就是键与标签，样本的张量（3–5 GB）不随调用走，模型输入由 worker 自己取。driver 自己要算的东西会读回结果列：改名 `old_log_probs` / `ref_log_prob`、算优势、算指标，一步合计约 8 GB（估算）。详见[第二章](#二一条样本长什么样)、[第三章](#三张量不随调用走transferqueue)。
