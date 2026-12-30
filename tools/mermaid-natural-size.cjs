@@ -2,7 +2,7 @@
 // 正文列宽 835 px：自然宽度超过它的图会被 CSS 缩小，文字跟着变小。
 // usage: node tools/mermaid-natural-size.cjs <url> [<url> ...]
 // Env: CDP (default http://localhost:9222). Needs `ws` (repo devDependency) and a CDP Chrome.
-const http=require('http');const CDP=(process.env.CDP||'http://localhost:9222').replace(/\/$/,'');let WebSocket;try{WebSocket=require('ws')}catch{WebSocket=require(require('os').homedir()+'/.claude/skills/browser/node_modules/ws')}
+const http=require('http');const CDP=(process.env.CDP||'http://localhost:9222').replace(/\/$/,'');const WebSocket = require('./ws.cjs');
 const getJSON=(url,method='GET')=>new Promise((res,rej)=>{const req=http.request(url,{method},r=>{let d='';r.on('data',c=>d+=c);r.on('end',()=>{try{res(JSON.parse(d))}catch(e){res(d)}})});req.on('error',rej);req.end();});
 (async()=>{for(const url of process.argv.slice(2)){
  const t=await getJSON(CDP+'/json/new?'+encodeURIComponent(url),'PUT');

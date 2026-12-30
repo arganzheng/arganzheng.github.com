@@ -5,8 +5,14 @@ bulk, or when a check or deploy fails.
 
 ## Toolchain
 
-- Jekyll 4.4.1 on Homebrew Ruby 4.0 (`/opt/homebrew/opt/ruby/bin:/opt/homebrew/lib/ruby/gems/4.0.0/bin`,
-  set in `~/.zshrc`); CI uses `ruby-version: '4.0'`.
+- Jekyll 4.4.1 on Ruby 4.0. The versions in `.github/workflows/check.yml` are the reference;
+  `tools/env.sh` reads them from there.
+- Where the tools live differs per machine: `~/.config/argan-blog/env` (`BLOG_PATH`, `PYFTSUBSET`;
+  documented in `tools/env.example`), shared by all worktrees. New machine: `npm install`,
+  `npm run setup` (detects and writes it), `npm run doctor` (verifies), `npm run hooks`.
+- No machine-specific path (`/opt/homebrew`, `/Users/…`, `~/.local/…`) in any other script, hook or
+  npm script: a bash script sources `tools/env.sh`, anything else runs as `tools/env.sh <cmd>`.
+  Scripts that need `ws` use `require('./ws.cjs')`.
 - Jekyll 4.4.1 pins `liquid ~> 4`, `rouge < 5`, `json ~> 2.6`: `bundle outdated` lists those three
   until Jekyll 5. Ignore.
 - After changing gems: `bundle lock --add-platform x86_64-linux` (runners need it in `Gemfile.lock`).
@@ -37,7 +43,8 @@ bulk, or when a check or deploy fails.
 
 ## `tools/check.sh` (= `npm run check` = pre-push hook)
 
-Mirrors `.github/workflows/check.yml`, ~20 s. Steps:
+Covers the build, link and test steps of `.github/workflows/check.yml` plus the source lints below;
+~20 s on Apple silicon, ~5 min on the Intel Mac. Steps:
 
 - `tools/liquid-scan.py`: unescaped `{{` / `{%` inside fenced or inline code in any post / draft /
   slide.
@@ -60,8 +67,9 @@ Notes:
 - `tools/check-render.cjs` (headless Chrome) is not part of it: run it by hand for posts with
   diagrams. It reads `SITE` / `CDP` from the environment.
 - Bypass once: `git push --no-verify`.
-- `.githooks/pre-push` prepends Homebrew ruby / gems / bin to `PATH` (GUI Git clients run hooks
-  with a bare PATH). Keep that.
+- It starts with `tools/env.sh --check` and stops there when a tool is missing or has the wrong
+  version. GUI Git clients run hooks with a bare PATH, so the paths must come from the config, not
+  from `~/.zshrc`.
 - Pushing a change to `check.yml` needs a `gh` token with the `workflow` scope:
   `gh auth refresh -s workflow`.
 

@@ -3,7 +3,7 @@
 // usage: SITE=http://localhost:4000 node tools/mermaid-title-overlap.cjs <post-slug | slides/<key>> [...]
 // 每页一行「<slug> <处数> [图注] 标题 ⟂ 标签; …」，最后一行 TOTAL；-1 表示 40 秒内 Mermaid 没渲染完。
 // Env: SITE (default http://localhost:4000), CDP (default http://localhost:9222). Needs `ws` (repo devDependency).
-let WebSocket; try { WebSocket = require('ws'); } catch { WebSocket = require(require('os').homedir() + '/.claude/skills/browser/node_modules/ws'); }
+const WebSocket = require('./ws.cjs');
 const http = require('http');
 const SITE = (process.env.SITE || 'http://localhost:4000').replace(/\/$/, '');
 const CDP = new URL(process.env.CDP || 'http://localhost:9222');

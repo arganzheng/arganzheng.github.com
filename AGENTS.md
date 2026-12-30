@@ -33,6 +33,7 @@ New or changed rules go into the matching `docs/agents/` file, as a terse rule w
 
 ```bash
 npm run build        # css + js bundles from less/ and js/*.js
+npm run doctor       # are the tools there and the right version (new machine: npm run setup)
 npm run check        # tools/check.sh: everything CI checks (also the pre-push hook)
 npm run serve        # jekyll serve --future on http://localhost:4000
 node tools/check-render.cjs <slug>   # headless render check; run for posts with diagrams and for decks

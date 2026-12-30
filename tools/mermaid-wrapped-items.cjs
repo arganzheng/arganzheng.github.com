@@ -1,7 +1,7 @@
 // usage: node tools/mermaid-wrapped-items.cjs <url> [...]
 // 列出页面里 Mermaid 方框中换了行的列表项（.mmd-li 高度超过一行）和标题（.mmd-title）。
 // Env: CDP (default http://localhost:9222). Needs `ws` (repo devDependency) and a CDP Chrome.
-let WebSocket; try { WebSocket = require('ws'); } catch { WebSocket = require(require('os').homedir() + '/.claude/skills/browser/node_modules/ws'); }
+const WebSocket = require('./ws.cjs');
 const CDP = new URL(process.env.CDP || 'http://localhost:9222');
 const http = require('http');
 function j(method, path) { return new Promise((res, rej) => { const r = http.request({ host: CDP.hostname, port: CDP.port, path, method }, (s) => { let d = ''; s.on('data', (c) => (d += c)); s.on('end', () => { try { res(JSON.parse(d)); } catch (e) { res(null); } }); }); r.on('error', rej); r.end(); }); }

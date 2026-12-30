@@ -128,7 +128,9 @@ def build():
     per_font = {s: sorted({meta[ic]['unicode'] for ic in icons if s in styles[ic]}) for s in FONTS}
     print('%d icons; glyphs per font: %s' % (len(icons), ', '.join('%s %d' % (s, len(c)) for s, c in per_font.items())))
 
-    pyft = shutil.which('pyftsubset') or os.path.expanduser('~/Library/Python/3.9/bin/pyftsubset')
+    pyft = os.environ.get('PYFTSUBSET') or shutil.which('pyftsubset') or subprocess.run(
+        [os.path.join(ROOT, 'tools', 'env.sh'), 'printenv', 'PYFTSUBSET'], stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
+    if not pyft: sys.exit('pyftsubset not found: pip install fonttools brotli, then set PYFTSUBSET (tools/env.example)')
     faces, stamp = [], {}
     for s, (fname, weight) in FONTS.items():
         out = os.path.join(ROOT, 'fonts', fname)
