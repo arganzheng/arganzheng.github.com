@@ -244,7 +244,7 @@ flowchart LR
 >
 > 一段计算的耗时，看它更受算力限制还是更受显存带宽限制。衡量的是**算术强度**：每读写 1 字节做几次浮点运算（FLOP/B）。GPU 自己也有一个比值：峰值算力 ÷ 显存带宽，H100 SXM 不用 Tensor Core 的 fp32 约 67 TFLOPS、HBM 约 3.35 TB/s（读写合计），约 20 FLOP/B。算术强度低于这个数，算力就闲着等数据，耗时约等于「搬的字节 ÷ 带宽」，这叫**带宽受限**（memory-bound）。
 >
-> 加残差、RMSNorm、量化每个元素只做 8 次左右浮点运算，要搬几个到几十个字节，算术强度在 1 FLOP/B 上下，远低于 20。所以这段计算的快慢几乎只取决于搬多少字节；kernel 启动次数在 decode 这种小输入时另算。按这个模型估算的具体时间见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-开编译参考实现能被融合)。Roofline 模型详见[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html#六roofline-模型)，融合为什么只省字节详见[《融合与 MoE——GEMM 之外的 kernel》](/fused-and-moe-kernels.html#三融合省的是往返显存)。
+> 加残差、RMSNorm、量化每个元素只做 8 次左右浮点运算，要搬几个到几十个字节，算术强度在 1 FLOP/B 上下，远低于 20。所以这段计算的快慢几乎只取决于搬多少字节；kernel 启动次数在 decode 这种小输入时另算。按这个模型估算的具体时间见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-开编译参考实现能被融合)。Roofline 模型详见[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html#六roofline-与硬件代际)，融合为什么只省字节详见[《融合与 MoE——GEMM 之外的 kernel》](/fused-and-moe-kernels.html#三融合省的是往返显存)。
 
 把两段参考实现接起来、在 T = 64 的输入上执行一遍，用 PyTorch 的 `TorchDispatchMode`（能截获每一次 ATen 原语调用的钩子；ATen 是 PyTorch 的 C++ 算子库）记下实际调用的原语，在 PyTorch 2.2.2（CPU）上得到 16 次调用。按每个张量读或写一次计 HBM 流量，`[T, 1]` 和 `[1]` 的小张量忽略：
 
@@ -999,7 +999,7 @@ with T.Kernel(num_tokens, threads=96) as i:
 4. [`T.Pipelined(…, num_stages=2)`](#tl-pipe)：搬下一块的同时算这一块，同时在途两块；
 5. [`T.Parallel`](#tl-par) 的循环体分给 block 里的线程，哪个线程拿哪几个由编译器推。
 
-存储层级和流水线写明了，融合进更多步骤时更容易控制共享内存用量；代价是比 Triton 多写几行搬运。用它写矩阵乘见[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-nine-ways.html#六tilelang块级写法存储层级与流水由程序员标)。
+存储层级和流水线写明了，融合进更多步骤时更容易控制共享内存用量；代价是比 Triton 多写几行搬运。用它写矩阵乘见[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-nine-ways.html#七tilelang块级写法存储层级与流水由程序员标)。
 
 ### 7. CuTe DSL 与 FlyDSL：用 Python 写线程级的 kernel
 
