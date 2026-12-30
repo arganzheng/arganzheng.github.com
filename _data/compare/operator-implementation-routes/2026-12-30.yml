@@ -41,7 +41,7 @@ changes:
 removed:
   - item: "第四章「手写的技术栈」：七种语言、写 kernel 的六个决定、五种 RMSNorm 写法、编译时机、押注几种"
     status: 挪走
-    to: "[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html)；五份 RMSNorm 源码不保留。本篇第二章第 5 节留一段语言清单"
+    to: "[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-nine-ways.html)；五份 RMSNorm 源码不保留。本篇第二章第 5 节留一段语言清单"
     why: "kernel 语言是 GPU Kernel 系列的主题。那一篇改写上线并核对之前，本分支不合并。"
   - item: "第四章第 9 节「CPU 上的手写」"
     status: 挪走

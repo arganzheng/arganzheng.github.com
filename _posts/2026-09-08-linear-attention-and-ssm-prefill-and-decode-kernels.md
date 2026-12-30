@@ -754,7 +754,7 @@ def gdn_chain_kernel(
 
 ```python title="triton_gdn_prefill.py：gdn_out_kernel（节选：读入之后）"
 # !ref pf-inter
-b_o = tl.exp(b_G)[:, None] * tl.dot(b_q, tl.trans(b_h))       # 块间项
+b_o = tl.exp(b_G)[:, None] * tl.dot(b_q, tl.trans(b_h))
 # !ref pf-intra +2
 causal = o_c[:, None] >= o_c[None, :]
 b_A = tl.where(causal, tl.dot(b_q, tl.trans(b_k)) * tl.exp(b_G[:, None] - b_G[None, :]), 0.0)
