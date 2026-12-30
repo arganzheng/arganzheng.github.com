@@ -79,7 +79,11 @@ jobs:
             CHANGED=$(git diff --name-only --diff-filter=AMR $RANGE -- '_posts/*.md' 2>/dev/null | sed -E 's#_posts/[0-9]{4}-[0-9]{2}-[0-9]{2}-##; s#\.md$##' | tr '\n' ' ' || true)
             # nothing post-specific changed (layout/js/css) -> smoke-test the 15 newest posts
             LATEST=$(ls _posts/*.md | sort | tail -15 | sed -E 's#_posts/[0-9]{4}-[0-9]{2}-[0-9]{2}-##; s#\.md$##' | tr '\n' ' ')
-            SLUGS="${CHANGED:-$LATEST}"
+            SLUGS=""
+            for s in ${CHANGED:-$LATEST}; do
+              # the build above leaves `published: false` posts out: there is no page to render
+              grep -qE '^published: *false' _posts/????-??-??-"$s".md || SLUGS="$SLUGS $s"
+            done
           fi
           echo "slugs=$SLUGS" >> "$GITHUB_OUTPUT"
           echo "will render: $SLUGS"

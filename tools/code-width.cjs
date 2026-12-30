@@ -1,6 +1,6 @@
 // usage: node tools/code-width.cjs <url>  — 列出页面里每个代码块的可视宽度(client)与内容宽度(scroll)，scroll > client 即出现横向滚动条
 // Env: CDP (default http://localhost:9222). Needs `ws` (repo devDependency) and a CDP Chrome.
-let WebSocket; try { WebSocket = require('ws'); } catch { WebSocket = require(require('os').homedir() + '/.claude/skills/browser/node_modules/ws'); }
+const WebSocket = require('./ws.cjs');
 const CDP = new URL(process.env.CDP || 'http://localhost:9222');
 const http = require('http');
 const url = process.argv[2];

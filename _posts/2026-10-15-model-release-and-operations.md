@@ -146,6 +146,22 @@ Table: 贯穿三篇的三条线索
 
 [《系列总结与通关自测》](/model-release-and-operations-series-recap-and-self-test.html)不讲新内容。它把三篇压成一张表，整理贯穿三篇的几条线和常见误区，再给一套分三段的自测题。各篇末尾的自测检查一篇读懂了没有，这一篇检查三篇能不能连起来用。
 
+### 第一遍怎么读
+
+三篇可以分开读。先找到自己的情况，只读对应的几章：
+
+| 你的情况 | 第一遍读 | 先跳过 |
+|---|---|---|
+| 模型训完了，要交给别人上线 | [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html)第二、四、七、八章 | [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html)第三章第 2、3 节：导出工具已经替你做了 |
+| 负责换版本和回滚 | [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html)第八章<br/>[《评测与发布》](/model-evaluation-and-release.html)第四、六、七、八章 | [《评测与发布》](/model-evaluation-and-release.html)第三章，等要自己搭评测再读 |
+| 值班，看监控和告警 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)第二、三、六章<br/>[《评测与发布》](/model-evaluation-and-release.html)第七章 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)第七、八、九章 |
+| 管 GPU 预算 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)第三、七、九、十章 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)第四章：指标怎样采集和存放 |
+| 没有急事，想看完整的流程 | [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html)第二、七章<br/>[《评测与发布》](/model-evaluation-and-release.html)第四、六、八章<br/>[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)第三、十章 | 各篇的命令和配置 |
+
+Table: 按手上的情况选第一遍读什么
+
+第一遍只抓一件事：**每一步里，哪个数看起来正常却可能有问题，换成哪个数才查得出来。**
+
 ## 贯穿系列的实践线
 
 三篇的代码都写在正文里，可以拼成一套最小的上线流程：
@@ -164,7 +180,7 @@ Table: 三篇的练手内容和硬件要求
 
 - 知道 vLLM 怎样启动、TTFT 和 TPOT 是什么（[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)）；
 - 知道 chat template 怎样把对话拼成 token（[《从 messages 到 token：chat template》](/messages-to-tokens-chat-template.html)）；
-- 知道一个推理副本由几个 Pod 组成、怎样扩缩容（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）；
+- 知道一个推理副本由几个 Pod 组成、怎样扩缩容（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html)）；
 - 读《可观测、成本与 FinOps》之前，知道 Kueue 的队列与配额（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）和 MIG、时间片的区别（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）。
 
 ### 版本基线

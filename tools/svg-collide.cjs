@@ -11,8 +11,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-let WebSocket;
-try { WebSocket = require('ws'); } catch { WebSocket = require(require('os').homedir() + '/.claude/skills/browser/node_modules/ws'); }
+const WebSocket = require('./ws.cjs');
 const CDP = (process.env.CDP || 'http://localhost:9222').replace(/\/$/, '');
 const getJSON = (url, method = 'GET') => new Promise((res, rej) => {
   const req = http.request(url, { method }, r => { let d = ''; r.on('data', c => d += c); r.on('end', () => { try { res(JSON.parse(d)); } catch { res(d); } }); });

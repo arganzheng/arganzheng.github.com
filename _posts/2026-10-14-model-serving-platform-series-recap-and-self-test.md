@@ -10,7 +10,7 @@ date: 2026-10-14 20:00:00
 
 《模型服务》系列回答了一个问题：**一个模型已经能在一台机器上响应请求，怎样把它变成很多团队和客户都能用、按用量收费的 API**。三篇从里到外各包一层：
 
-- [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)管副本：一个副本是什么，要几个，提前多久加；
+- [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html)管副本：一个副本是什么，要几个，提前多久加；
 - [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)管请求：发给哪个副本，谁先谁后，谁超了额度；
 - [《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html)管供应商端点：发给哪一家，断了怎么办，账对不对。
 
@@ -24,7 +24,7 @@ date: 2026-10-14 20:00:00
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
-| [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) | TP=4 的 70B 服务，晚高峰 2 → 6 副本，就绪要 8 分钟。指标、阈值、提前多久？ | 看引擎的在途请求数和 KV 占用，不看 CPU<br/>只靠指标反应，提前量就变成高峰时的过配<br/>可预测的高峰用定时触发 | 饱和点 64，只靠指标的阈值 41<br/>定时提前 12 分钟，阈值抬到 56<br/>每天多占约 13、112、329 卡时 |
+| [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html) | TP=4 的 70B 服务，晚高峰 2 → 6 副本，就绪要 8 分钟。指标、阈值、提前多久？ | 看引擎的在途请求数和 KV 占用，不看 CPU<br/>只靠指标反应，提前量就变成高峰时的过配<br/>可预测的高峰用定时触发 | 饱和点 64，只靠指标的阈值 41<br/>定时提前 12 分钟，阈值抬到 56<br/>每天多占约 13、112、329 卡时 |
 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) | 两个租户共用 4 个副本，配额 3 : 1，同时打满时谁排队、排在哪？配额是什么？ | 能不能进看 token 桶，先服务谁看优先级和权重，排在哪个副本看缓存和负载<br/>三件事由不同的组件决定 | 未命中一轮 0.5 秒，命中几十毫秒<br/>打分权重 3 / 2 / 2 / 1<br/>预扣 = 输入估算 + min(最大输出, 单请求上限) |
 | [《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html) | 47 个同名端点发给谁？第 700 个 token 断了能不能接着写、谁付钱？怎样知道没有多收？ | 先过滤，再算这一次的实际花费<br/>按客户收到了什么决定重发、续写还是报错<br/>每次尝试记一条账 | 47 个端点过滤到 13 个<br/>命中缓存 0.042，换一家 0.132 美元<br/>取消付 0.127，比写完还贵 |
 
@@ -44,7 +44,7 @@ Table: 本文的章节安排
 
 ## 二、逐篇回顾
 
-### （01）Serving 平台：从 InferenceService 到 llm-d
+### （01）Serving 平台：从 InferenceService 到 llm-d 与 Dynamo
 
 **核心问题**：一个 TP=4 的 70B 模型服务，晚高峰要从 2 副本扩到 6 副本，每个副本从调度到能接流量要 8 分钟。扩缩容指标选什么、阈值定多少、提前多久触发，才能在高峰到来前就绪而不在平时浪费 16 张卡？
 
@@ -52,6 +52,7 @@ Table: 本文的章节安排
 
 - **副本是什么**：一份完整权重加服务它的进程组。一个 Pod 装得下就用 Deployment；一个副本要多个 Pod，用 LeaderWorkerSet；PD 分离用两组对象或 `DisaggregatedSet`。
 - **谁来生成这些对象**：KServe 的 `LLMInferenceService` 按形状生成 Deployment 或 LeaderWorkerSet，以及 InferencePool、EPP 和 HTTPRoute，相当于把 llm-d 包成一个 CRD；KEDA 的触发器也可以直接写在它的 `scaling.keda` 里。
+- **三套栈怎么选**：要给很多团队自助入口、还要服务传统模型，用 KServe；已有 Gateway API、想自己调路由插件，用 llm-d；要一套栈从入口管到扩缩容、按延迟目标定配置，用 Dynamo。两三个单机副本都不需要，Deployment 加 KEDA 就够。见[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html#7-dynamollm-d-与-kserve-怎么选)。
 - **看什么扩容**：`vllm:num_requests_running` 和 `vllm:kv_cache_usage_perc` 在饱和之前就上升，可以当主指标；`vllm:num_requests_waiting` 非零时已经饱和，只能兜底。
 - **提前多久**：扩容的 8 分钟分成调度、拉镜像、拉权重、加载到显存、预热五段，再加约 1 分钟信号延迟。可预测的高峰用定时触发提前 12 分钟。
 
@@ -74,7 +75,7 @@ Table: 本文的章节安排
 **结论**：
 
 - **轮询错在两处**：看不到副本的 KV 满不满，请求送到以后又迁不走；看不到缓存在哪，同一会话换个副本就要重新 prefill。
-- **选副本的是 EPP**：Gateway API Inference Extension 定义 `InferencePool` 和 `ext_proc` 协议，llm-d-router 的 EPP 先过滤再加权打分，用请求头告诉网关选了哪个 Pod。
+- **选副本的是 EPP**：Gateway API Inference Extension 定义 `InferencePool` 和 `ext_proc` 协议，llm-d-router 的 EPP 先过滤再加权打分，用请求头告诉网关选了哪个 Pod。Dynamo 的路由器也能做成 EPP 接进来，它按「要算的 prefill 块 + decode 块」取最低成本。
 - **租户分两层**：外层的认证层按租户和模型限 RPM、TPM、并发，超了返回 429；内层的 EPP 在优先级之间严格优先，同一优先级内轮转，或按权重分配（`weighted-fair-share-fairness-policy`，Alpha）。3 : 1 分两处落地：外层的桶限绝对用量，空闲时也限；内层的权重只管排队时的比例。
 - **配额是 token**：一个 TPM 桶，输入和输出合计，计价时再分单价；另外加上并发数和 RPM。GPU 时间在请求到达时还不知道，只用来做内部成本核算。
 
@@ -164,7 +165,7 @@ Table: 同一个请求的 token 数在四个时刻的用途
 
 | 谁断开的 | 客户看到什么 | 谁来处理 | 怎样记账 |
 |---|---|---|---|
-| 自己的副本被缩容或升级 | 排空做对了就没有感觉，否则流提前结束 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html#6-按组-drain缩容与升级时排空在途请求)：按组排空 | 建议只记不扣，并告警 |
+| 自己的副本被缩容或升级 | 排空做对了就没有感觉，否则流提前结束 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html#6-按组-drain缩容与升级时排空在途请求)：按组排空 | 建议只记不扣，并告警 |
 | 客户自己 | — | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#3-流式断开与-usage-的可靠性)：中止引擎里的请求 | 输入全额，输出按已生成的计 |
 | 上游供应商 | 重发、续写，或收到一个错误事件 | [《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html#五失败后切换)：按已转发的内容决定 | 失败的那次单独记一条，等账单来了再确认 |
 
@@ -174,11 +175,11 @@ Table: 流中断的三种来源、处理与记账
 
 每一层都要用一种资源换另一种，没有两头都占的配置：
 
-- **就绪时间 vs 常驻成本**：副本就绪要 8 分钟，要么平时多留副本，要么提前预测。缩零省钱，但把冷启动留给了用户。见[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html#八核心问题的数值推演)。
+- **就绪时间 vs 常驻成本**：副本就绪要 8 分钟，要么平时多留副本，要么提前预测。缩零省钱，但把冷启动留给了用户。见[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html#九核心问题的数值推演)。
 - **隔离 vs 利用率**：两个租户共用一个池，隔离只在排队顺序上；要 B 的突发完全不影响 A，就要拆成两个池，A 空闲时 B 也用不上。见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#九回答核心问题两个租户同时打满)。
 - **便宜 vs 有保证**：Spot 半价，但高负载时吞吐可能降到零；KT 不用缓存也便宜，但没有公开的校验成绩。见[《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html#四选一个端点)。
 
-| 概念 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) | [《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html) |
+| 概念 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html) | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) | [《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html) |
 |---|---|---|---|
 | 决策的单位 | 副本 | 请求 → Pod | 请求 → 端点 |
 | 看得到什么 | 副本的指标，每 30 秒抓一次 | 副本的指标，每 50 毫秒抓一次 | 上游的响应 |
@@ -192,7 +193,7 @@ Table: 五个概念在三篇里的样子
 
 | 误区 | 为什么错 | 正确的说法 | 出处 |
 |---|---|---|---|
-| CPU 或 GPU 利用率高了就扩容 | 负载在引擎的队列和 KV cache 里，这两个指标反映不出来 | 看在途请求数和 KV 占用 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
+| CPU 或 GPU 利用率高了就扩容 | 负载在引擎的队列和 KV cache 里，这两个指标反映不出来 | 看在途请求数和 KV 占用 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html) |
 | 用排队长度当扩容的主指标 | 出现排队时副本已经满了，新副本还要 9 分钟 | 排队长度只做兜底 | ^^ |
 | 阈值调准了就不会过配 | 为就绪时间留的余量在稳态高峰也还在 | 可预测的高峰用定时触发，阈值抬到接近饱和 | ^^ |
 | 节点维护直接 `kubectl drain` | 驱逐的如果是 worker，整组会立刻重建，在途请求全断 | 先 cordon，再删这些组的 leader，最后 drain | ^^ |
@@ -210,7 +211,7 @@ Table: 常见误区与正确说法
 
 ### A. 判断与计算（10 题）
 
-1. [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)的服务把权重预热到节点本地盘，就绪加信号从 9 分钟缩到 5 分钟；饱和点 64、平时并发 100、爬升 6.25 并发/分钟不变。只靠 `num_requests_running` 反应、计入 HPA 的 10% 容忍度，每副本阈值取多少，平时几个副本？峰值 350 并发时停在几个副本？
+1. [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html)的服务把权重预热到节点本地盘，就绪加信号从 9 分钟缩到 5 分钟；饱和点 64、平时并发 100、爬升 6.25 并发/分钟不变。只靠 `num_requests_running` 反应、计入 HPA 的 10% 容忍度，每副本阈值取多少，平时几个副本？峰值 350 并发时停在几个副本？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -302,7 +303,7 @@ Table: 常见误区与正确说法
 
    - **在网关上排队或拒绝**（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）：让高优先级先过，尽力而为的请求快速返回 429。代价是一部分租户用不了。
    - **溢出到外部端点**（[《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html)）：几秒就能生效，但会话的缓存不在那边，长输入要按未命中付钱；还要先确认是同一个模型版本，并支持请求用到的参数。优先溢出新会话和短输入。
-   - **平时多留副本**（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）：不解决这一次，但能决定下一次。阈值 41 的方案爬升期不排队，每天多占约 112 卡时。
+   - **平时多留副本**（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html)）：不解决这一次，但能决定下一次。阈值 41 的方案爬升期不排队，每天多占约 112 卡时。
 
    事后还要压短 8 分钟本身：预拉镜像、把权重缓存到节点本地。
 

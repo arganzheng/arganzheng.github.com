@@ -274,7 +274,7 @@ m 个 micro-batch：默认 3N·m；延迟归约 (m + 2)N；再加前向后不释
 ![小模型一次前反向里活着的完整参数：不预取峰值 12，只预取一个峰值 18，默认阈值峰值 23](/img/in-post/deepspeed-architecture-and-source-guide-live-params.svg){: style="max-height: 500px"}
 
 <aside class="notes" markdown="1">
-默认设置在活着的参数达到 1e9 个元素之后停止预取，每次最多取 5e7 个。这是停止预取的线，不是显存的上限；实际峰值还没有在 GPU 上测过。
+默认设置在活着的参数达到 1e9 个元素之后停止预取，每次最多取 5e7 个。这是停止预取的线，不是显存的上限。1.5B 模型、8 路数据并行，用 8 个 CPU 进程实测，最高 2.44 GB：反向开头预取到一个 0.53 GB 的词表矩阵，整个取来，就越过了线。
 </aside>
 
 ---
@@ -322,7 +322,7 @@ m 个 micro-batch：默认 3N·m；延迟归约 (m + 2)N；再加前向后不释
 <aside class="notes" markdown="1">
 原文 /megatron-deepspeed-torchtitan-architecture-and-source-guide.html。
 都用 8 路数据并行、默认精度、4 个 micro-batch。一遍是 6、6、8 字节 / 参数，差距在次数。
-数字都是按源码推算的，没有在 GPU 上实测。
+图上是按公式的上界。1.5B 模型用 8 个 CPU 进程实测，DeepSpeed 18.7 字节，torchtitan 29.2 字节，都比上界低，因为有些参数不用取第二次；Megatron 需要 GPU，没有实测。
 </aside>
 
 <!-- v -->

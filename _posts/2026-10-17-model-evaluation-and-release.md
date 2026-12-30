@@ -574,7 +574,7 @@ Table: 换掉 k 个副本后，把流量全部切回旧副本的负载（需要�
 
 ### 2. 重新加载要多久
 
-把一个副本换回旧版本，要走下面几步，其中拉镜像这次不用做。各步的量级沿用[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)扩容时间的分解，权重减半，对应的两步也减半：
+把一个副本换回旧版本，要走下面几步，其中拉镜像这次不用做。各步的量级沿用[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html)扩容时间的分解，权重减半，对应的两步也减半：
 
 | 步骤 | 时间 | 说明 |
 |---|---:|---|

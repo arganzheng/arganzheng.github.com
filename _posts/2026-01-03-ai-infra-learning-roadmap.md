@@ -363,7 +363,7 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 > **一个推理引擎怎样变成可以对外提供的 API？**
 
-Serving 平台（KServe / Triton Inference Server / Ray Serve）怎样部署副本、按什么指标扩缩；模型网关怎样路由请求，怎样按租户限额、按 token 计费。MaaS 怎样把一个请求在多家供应商之间路由、切换和对账。
+Serving 平台（KServe / Triton Inference Server / Ray Serve / llm-d / Dynamo）怎样部署副本、按什么指标扩缩；模型网关怎样路由请求，怎样按租户限额、按 token 计费。MaaS 怎样把一个请求在多家供应商之间路由、切换和对账。
 
 ### 支线：MLOps / LLMOps
 
@@ -635,13 +635,14 @@ Table: Infra 地图已有文章的系列：位置、篇数与时长
 | 09 | `rl-post-training-infra/` | 《负载画像》的账本，纯 Python；后续实验需 verl 与 8 卡 |
 | 10 | `diffusion-inference-infra/` | 《负载画像》的账本（三段 FLOPs / 显存 / 时间、五个模型预设），纯 Python |
 | 12 | `operator-development/` | 各篇算子的参考实现与检查，只依赖 PyTorch，CPU 可跑；`triton_*.py` 另要 Triton 3.8 |
+| 14 | `gpu-cluster-and-resources/` | 《集群可靠性》的备机数、熔断概率与检查开销，只用 Python 标准库 |
 | 17 | `training-data-engineering/` | 《CPU 与 GPU 混合的数据流水线》《交付给训练》的小脚本，CPU 可跑 |
 
 Table: 配套代码按系列的目录与依赖
 
-03、05、06、08、11、13–16、18、19 以源码走读和公开案例为主，04 的 CUDA 主线实验也还没有收录，示例直接给出命令与输出，暂无单独目录（05 的全部 IR 由文中给出的 `triton-opt` / `mlir-opt` / `llc` 命令在本地复现）。
+03、05、06、08、11、13、15、16、18、19 以源码走读和公开案例为主，04 的 CUDA 主线实验也还没有收录，示例直接给出命令与输出，暂无单独目录（05 的全部 IR 由文中给出的 `triton-opt` / `mlir-opt` / `llc` 命令在本地复现）。
 
-**哪些需要硬件，哪些不需要**：01、02、03、12、17、两个前置系列与两本账本（09 与 10 的《负载画像》）在笔记本上就能跑——Python、C++ 编译器、CPU 版 PyTorch 足够，03 的 Dispatcher 与 Autograd 走读也可以在 CPU 上打断点单步跟。04 GPU Kernel 与 06 通信必须有 NVIDIA 卡（Mac 的 MPS 不能跑 CUDA，FlashAttention、NCCL 也没有 Mac 实现），按小时租一张卡足以完成 04 的全部实验；07 大规模训练与 09 的 verl 实验要多卡，文中给的是源码走读与可以对照日志验算的账本。08 vLLM 在 CPU 上能装能跑（`VLLM_TARGET_DEVICE=cpu`），足够走读调度与 KV 管理的代码路径，但性能数字要在卡上看。没有卡不妨碍读完这张地图——所有"千卡""H100"的数字都是算出来的，读者可以用同一套公式验算。选修 05 特意全程不用 GPU：Homebrew 的 LLVM（`mlir-opt` / `opt` / `llc`）与 macOS 上从源码构建的 Triton 编译器（`triton-opt`、lit 测试、从 Python 编到 PTX 与 AMD ISA）足够跑出文中每一份 IR，只有最后把 cubin 跑起来那一步需要卡。
+**哪些需要硬件，哪些不需要**：01、02、03、12、17、14 的备机数脚本、两个前置系列与两本账本（09 与 10 的《负载画像》）在笔记本上就能跑——Python、C++ 编译器、CPU 版 PyTorch 足够，03 的 Dispatcher 与 Autograd 走读也可以在 CPU 上打断点单步跟。04 GPU Kernel 与 06 通信必须有 NVIDIA 卡（Mac 的 MPS 不能跑 CUDA，FlashAttention、NCCL 也没有 Mac 实现），按小时租一张卡足以完成 04 的全部实验；07 大规模训练与 09 的 verl 实验要多卡，文中给的是源码走读与可以对照日志验算的账本。08 vLLM 在 CPU 上能装能跑（`VLLM_TARGET_DEVICE=cpu`），足够走读调度与 KV 管理的代码路径，但性能数字要在卡上看。没有卡不妨碍读完这张地图——所有"千卡""H100"的数字都是算出来的，读者可以用同一套公式验算。选修 05 特意全程不用 GPU：Homebrew 的 LLVM（`mlir-opt` / `opt` / `llc`）与 macOS 上从源码构建的 Triton 编译器（`triton-opt`、lit 测试、从 Python 编到 PTX 与 AMD ISA）足够跑出文中每一份 IR，只有最后把 cubin 跑起来那一步需要卡。
 
 
 

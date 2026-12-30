@@ -5,13 +5,13 @@ title: "大规模训练工程（06）：三个框架对比——Megatron-LM、De
 subtitle: "Megatron-LM, DeepSpeed and torchtitan Compared"
 tags: [Megatron, DeepSpeed, torchtitan, Distributed Training, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 > **更新 @2026-12-29**：版本换到 Megatron Core 0.21.0、DeepSpeed 0.20.4、torchtitan v0.5.0、PyTorch 2.16.0（原为 0.18.0、0.19.2、v0.3.0、2.13.0）。变了的结论：DeepSpeed 自带的 AutoTP 能与 ZeRO-3 组合，流水线多了 DualPipeV 调度；torchtitan 的 `ShardingConfig` 只声明布局，TP 的通信写在模块里；Megatron 的进程组改为显式传递，FSDP 以 v2 为主线。
 
 > [!NOTE]
-> 本文源码引用以 Megatron Core 0.21.0、DeepSpeed 0.20.4、torchtitan v0.5.0、PyTorch 2.16.0 为准。文中的显存和通信数字都是按公式或源码规则推算的，没有在 8 张 GPU 上实测；第七章给出核对的方法。
+> 本文源码引用以 Megatron Core 0.21.0、DeepSpeed 0.20.4、torchtitan v0.5.0、PyTorch 2.16.0 为准。文中的显存和通信数字多数按公式或源码规则推算；DeepSpeed 与 FSDP2 同时活着的完整参数和 DP 通信量，用 8 个 CPU 进程实测过（[`04_06_live_params.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/large-scale-training/04_06_live_params.py)）。没有在 8 张 GPU 上跑过，第七章给出核对的方法。
 
 前三篇各读了一个框架：[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)让完整的 bf16 参数常驻，[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)把参数切成碎片、用时取回，[《torchtitan》](/torchtitan-architecture-and-source-guide.html)只留 fp32 分片。分开看，每种做法都说得通；放到同一个模型、同样多的卡上，差别才看得出大小：每张卡常驻的显存差近四倍，累积 8 个 micro-batch 时通信量差到十倍，而且方向相反。本篇只做比较，把这两笔账算清楚，再由它们推出该选哪一个。读完应当能回答：
 
@@ -46,7 +46,7 @@ Table: 三个框架怎样放同一个参数
 |---|---:|---:|---:|
 | 常驻（字节 / 参数） | $$2 + 4 + 12/8 = 7.5$$ | $$16/8 = 2$$ | $$16/8 = 2$$ |
 | 常驻（每卡） | 11.2 GB | 3.0 GB | 3.0 GB |
-| 临时的完整 bf16 参数（每卡最高） | 0，已在常驻里 | 由阈值决定，未实测 | 约 0.65 GB |
+| 临时的完整 bf16 参数（每卡最高） | 0，已在常驻里 | 2.44 GB（默认阈值） | 0.65 GB |
 | 每 step 通信（字节 / 参数） | 6 | $$6m$$ | $$8m$$ |
 | 每 step 每卡发出 | 7.9 GB | 最多 $$7.9m$$ GB | 最多 $$10.5m$$ GB |
 
@@ -203,22 +203,22 @@ Table: 一个参数在三个框架里的状态
 
 常驻的两行 $$16/N_d$$ 看起来一样，但 DeepSpeed 和 torchtitan 还要为取回来的完整参数留显存。这一项差别不小：
 
-![同一个模型、8 路数据并行，一个 micro-batch 里完整 bf16 参数占的显存：Megatron 是 3.0 GB 平线，torchtitan 大部分时间两层共 0.24 GB；DeepSpeed 只标出默认配置的预取停止线，1e9 个元素，实际曲线待实测](/img/in-post/megatron-deepspeed-torchtitan-architecture-and-source-guide-live-params.svg)
+![同一个模型、8 路数据并行，一个 micro-batch 里完整 bf16 参数占的显存：Megatron 是 3.0 GB 平线，torchtitan 前向每次一层 0.12 GB，反向换层时两层 0.24 GB，最高 0.65 GB；DeepSpeed 在默认阈值下升到停止线 2 GB 附近走平，反向开头最高 2.44 GB，再逐层下降](/img/in-post/megatron-deepspeed-torchtitan-architecture-and-source-guide-live-params.svg)
 
 - **Megatron 是平线**：3.0 GB 已经算在常驻里，不是额外的。
-- **DeepSpeed 只画了停止线**：每进一个 module，协调器都再往后预取至多约 5e7 个元素；活着的达到 1e9 个（按 bf16 换算是 2 GB）后停止预取。这条线来自配置的默认值，不是显存上限：当前 module 要用的参数仍会取回。实际曲线要实测，规则见[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#六stage-3二预取释放与停止线)。
-- **torchtitan 是一条矮线**：正在算的一层加预取的一层，共 0.24 GB。首尾凸起来，是因为词表矩阵一个就有 0.53 GB。
+- **DeepSpeed 是一块高台**：每进一个 module，协调器都再往后预取约 5e7 个元素；活着的达到 1e9 个（按 bf16 换算是 2 GB）才停。两个尖峰都超过了这条线，因为预取是整个参数一起取的，词表矩阵一个就有 0.53 GB。规则见[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#六stage-3二预取释放与停止线)。
+- **torchtitan 是一条矮线**：前向每次一层，0.12 GB；反向进入一层时就取前一层，换层时有两层，0.24 GB。开头和前向、反向交界处凸起来，是因为词表矩阵。
 
 > [!NOTE] 这张图是怎么来的
 >
-> torchtitan 那条按「一层一个单元、提前取一个单元」推算，不是实测，也没有算分配器的碎片。DeepSpeed 没有画曲线，虚线是 `stage3_max_live_parameters` 的默认值。横轴是执行次序，不是时间。
+> DeepSpeed 和 torchtitan 两条是实测：8 个 CPU 进程，模型每维缩到 1/8，DeepSpeed 的阈值缩到 1/64，结果乘 64 换回原尺寸。torchtitan 那条直接调 PyTorch 的 `fully_shard`，分组方式照抄 torchtitan。每次取回、释放之后记一次，不含分配器的碎片。虚线是 `stage3_max_live_parameters` 的默认值。横轴是 CPU 发出操作的次序，不是时间；GPU 上 CPU 走在前面，前向的下一层会提前开始传。
 
 ### 3. 合起来看
 
 | $$N_d = 8$$，每卡 | 常驻 | 临时最高 | 合计 |
 |---|---:|---:|---:|
 | Megatron | 11.2 GB | 0 | 11.2 GB |
-| DeepSpeed，默认阈值 | 3.0 GB | 由阈值决定，未实测 | — |
+| DeepSpeed，默认阈值 | 3.0 GB | 2.44 GB | 5.4 GB |
 | torchtitan | 3.0 GB | 0.65 GB | 3.6 GB |
 
 Table: 参数、梯度、优化器状态合计的显存（不含激活）
@@ -269,8 +269,10 @@ Table: 同模型、同卡数时 DP 通信随 m 的变化（按公式）
 >
 > 公式假设每个参数都取回两次。两家都有可以不取第二次的参数：
 >
-> - **DeepSpeed**：前向后半段取回的参数可能留到反向。少取多少取决于模型和阈值，没有实测。
-> - **torchtitan**：embedding 的反向不读权重，输出层前向后不释放，这两块只取一次。词表占这个模型的 35%，所以每个 micro-batch 约 9.6 GB；模型变大时占比下降，越来越接近公式。
+> - **DeepSpeed**：前向后半段取回的参数留到反向。这个模型实测每个 micro-batch 取回 1.34N，共发出 6.1 GB，不是 7.9 GB。
+> - **torchtitan**：embedding 的反向不读权重，输出层前向后不释放，这两块只取一次。词表占这个模型的 35%，所以每个 micro-batch 实测 9.6 GB。
+>
+> 模型变大时，词表的占比和能留到反向的比例都下降，两家都越来越接近公式。
 
 ### 3. 次数能不能降下来
 
@@ -278,12 +280,14 @@ Table: 同模型、同卡数时 DP 通信随 m 的变化（按公式）
 
 | | 做法 | 每 step 字节 / 参数 | 代价 |
 |---|---|---:|---|
-| torchtitan | `fsdp_defer_gradient_reduction=True` | $$2(m + 1) + 4$$ | 累积期间留着完整的梯度 |
+| torchtitan | `fsdp_defer_gradient_reduction=True` | $$2(m + 1) + 4$$ | 累积期间留着完整的梯度；参数从反向留到下一次前向 |
 | torchtitan | 再加 `fsdp_reshard_after_forward="never"` | 6 | 完整的参数也一直留着 |
 | DeepSpeed | `engine.coalesce_grad_reduction()` | $$4m + 2$$ | 累积期间留着完整的梯度；参数仍每次取回 |
 | 都适用 | 加大 micro-batch，减小 $$m$$ | 按新的 $$m$$ 算 | 激活变多 |
 
 Table: 减少通信次数的几种做法
+
+$$m = 4$$ 时实测 torchtitan 的三种设置，每个参数发 29.2、12.6、6.35 字节，公式是 32、14、6。前两个少，是因为词表矩阵不用每次都取；最后一个多出 0.35，是词表矩阵在反向末尾又被预取了一次。
 
 torchtitan 的两个开关全打开，通信就和 Megatron 一样是 6 字节，临时显存也和 Megatron 一样要放完整的参数和梯度。《并行策略全景》的[「m 个 micro-batch 时 all-gather 几次」](/parallelism-strategies-which-state-to-shard.html#32-m-个-micro-batch-时-all-gather-几次)一节有逐步的推导。
 
@@ -437,7 +441,7 @@ Table: 1F1B 在三个框架里的写法
 
 Table: 跨节点时 DP 通信与计算的比例（推算，计算按 50% 利用率假设）
 
-后两行是上界，实际值可能更低，要实测；能确定的是它不会因为 $$m$$ 变大而下降，Megatron 的比例则随 $$m$$ 成反比下降。比例接近或超过 1，通信就可能比计算长，预取也藏不住，step 时间跟着变长。所以：
+后两行是上界。这个模型按实测的字节算，是 0.70 和 1.09；模型越大越接近上界。它不会因为 $$m$$ 变大而下降，Megatron 的比例则随 $$m$$ 成反比下降。比例接近或超过 1，通信就可能比计算长，预取也藏不住，step 时间跟着变长。所以：
 
 - **累积多、DP 组跨节点、带宽又紧**：不宜用默认设置的 ZeRO-3 或 FSDP2。用 Megatron 的分布式优化器，或者打开 torchtitan 那两个开关。
 - **非切参数不可时**，要降的是这个比例本身：每个 micro-batch 多放 token；先用 TP 把 $$N_{\text{local}}$$ 降下来；把 FSDP 的组限制在节点内，跨节点只归约梯度（HSDP）。单个节点内的 NVLink 带宽高几倍，比例随之下降。
@@ -523,7 +527,7 @@ flowchart TB
 
 ## 七、8 卡的预期账与核对方法
 
-选好配置之后，先算出该看到什么数，再去跑。对得上，说明配置真的按预想生效；对不上，差在哪一项也能看出来。这一章对三篇导读里的 8 卡配置各算一遍，**都是预测，没有实测**。配置全文在[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#1-一份-8-卡的-runsh)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#1-一份-json-配置)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html#1-一次运行是一个-python-函数)。
+选好配置之后，先算出该看到什么数，再去跑。对得上，说明配置真的按预想生效；对不上，差在哪一项也能看出来。这一章对三篇导读里的 8 卡配置各算一遍。**除了 DeepSpeed 的 DP 通信，都是预测，没有实测**。配置全文在[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#1-一份-8-卡的-runsh)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#1-一份-json-配置)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html#1-一次运行是一个-python-函数)。
 
 ### 1. 预测
 
@@ -535,7 +539,7 @@ flowchart TB
 | 常驻：优化器状态 | 2.25 GB | 2.25 GB | 1.24 GB |
 | **常驻合计** | **4.50 GB** | **3.00 GB** | **2.47 GB** |
 | 每 step 的 micro-batch 数 $$m$$ | 8 | 2 | 1 |
-| 每 step 发出：DP | 1.1 GB | 最多 15.7 GB | 3.5 GB |
+| 每 step 发出：DP | 1.1 GB | 12.3 GB（实测） | 3.5 GB |
 | 每 step 发出：TP | 10.7 GB | — | 4.3 GB |
 | 每 step 发出：PP | 0.13 GB | — | — |
 
@@ -544,7 +548,7 @@ Table: 三份 8 卡配置的预测值
 DP 通信按[第四章](#四通信元素数--精度--次数)的三个因子算，再乘 $$(N_d - 1)/N_d$$：
 
 - **Megatron**：$$6 \times 375\text{M} \times 1/2 \approx 1.1$$ GB，$$m = 8$$ 不影响。
-- **DeepSpeed**：$$6 \times 1{,}498\text{M} \times 7/8 \times 2 \approx 15.7$$ GB。这是每个参数都取回两次的上界，实际值没有测。
+- **DeepSpeed**：$$6 \times 1{,}498\text{M} \times 7/8 \times 2 \approx 15.7$$ GB。这是每个参数都取回两次的上界。默认阈值下实测 12.3 GB：两个 micro-batch 各取回 1.34N、归约 N。
 - **torchtitan**：共用的词表单元只取一次，要逐项算：
 
 | 这一项 | 算式 | 每卡 |
@@ -570,7 +574,7 @@ TP 和 PP 传的是激活，与参数量无关：
 |---|---|---|
 | Megatron 的 DP | 约等于 bucket 数 | 约等于 bucket 数 |
 | Megatron 的 TP | 6 次 × 8 层 × 8 = 384 | 4 次 × 8 层 × 8 = 256 |
-| DeepSpeed | 两轮；同一批预取的参数合成一次，所以不等于层数 | 两轮；攒满一个 bucket 发一次 |
+| DeepSpeed | 23 次 × 2 = 46（实测）；同一批预取的参数合成一次，所以不等于层数 | 26 次 × 2 = 52（实测）；攒满一个 bucket 发一次 |
 | torchtitan 的 DP | 16 层 × 2 + 词表单元 1 = 33 | 17 |
 | torchtitan 的 TP | 4 次 × 16 层 = 64 | 4 次 × 16 层 = 64 |
 
@@ -617,7 +621,7 @@ def probe_step(records: list, count_comm: bool = False):
 
 ## 八、本文小结
 
-1. **同口径比，常驻差近四倍**：8 路数据并行时，Megatron 7.5 字节 / 参数，DeepSpeed 和 torchtitan 都是 2。后两家还要给临时的完整参数留地方；DeepSpeed 的默认设置在活着的参数达到 1e9 个元素后停止预取，实际峰值要实测。
+1. **同口径比，常驻差近四倍**：8 路数据并行时，Megatron 7.5 字节 / 参数，DeepSpeed 和 torchtitan 都是 2。后两家还要给临时的完整参数留地方；DeepSpeed 默认设置下实测最高 2.44 GB，torchtitan 0.65 GB。
 2. **通信差在次数**：默认精度下一遍是 6、6、8 字节 / 参数；Megatron 每个 step 一遍，另两家每个 micro-batch 一遍。
 3. **两笔账是一个选择**：把完整的参数和梯度留在卡上，就只传一遍；不留，就每个 micro-batch 都传。
 4. **判据**：累积多、跨节点带宽紧时，默认的 ZeRO-3 和 FSDP2 摊不薄通信；要么留住参数和梯度，要么降低每个 micro-batch 的通信计算比。

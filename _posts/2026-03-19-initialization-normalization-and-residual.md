@@ -411,7 +411,7 @@ Pre-Norm 有一个已知的副作用：残差流最后的方差随深度线性�
 
 Table: 大模型上的稳定性工具
 
-loss spike——训练中 loss 突然跳高、有时能恢复有时不能——是这些工具共同的敌人。它的来源有数据（一个异常 batch）、有数值（bf16 下的溢出）、有结构（attention logits 增长）；排查从看哪一层的梯度范数先跳开始，这是下一章的内容。QK-LayerNorm 在真实训练里的效果见[《训练稳定性》](/training-stability-loss-spikes.html)的[「注意力 logit 增长」](/training-stability-loss-spikes.html#4-注意力-logit-增长)的实测：induction 任务上不带它 logit 300 步内涨到 724、带上后钉在 norm gain $$\times \sqrt{d}$$ 附近不再增长。
+loss spike——训练中 loss 突然跳高、有时能恢复有时不能——是这些工具共同的敌人。它的来源有数据（一个异常 batch）、有数值（bf16 下的溢出）、有结构（attention logits 增长）；排查从看哪一层的梯度范数先跳开始，这是下一章的内容。QK-LayerNorm 的效果见[《训练稳定性》](/training-stability-loss-spikes.html)的[「注意力 logit 增长」](/training-stability-loss-spikes.html#4-注意力-logit-增长)的实测：一层注意力的小任务训练 800 步，不带它时最大 logit 从 5.65 涨到 724，带上后停在 1 上下。
 
 ## 八、诊断：激活、梯度与更新量三条曲线
 

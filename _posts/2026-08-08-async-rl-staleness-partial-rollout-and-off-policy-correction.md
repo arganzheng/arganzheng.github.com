@@ -519,7 +519,7 @@ AReaL 只有异步一种形态（论文标题里的 "Large-Scale Asynchronous RL
 - verl 在**消费端**控制：请求一律提交给推理实例，样本完成后进缓冲，训练器取样时检查跨越的版本数，超了就 drop 或 wait。生成侧不知道 staleness 这回事。
 - AReaL 在**准入端**控制：rollout controller 数着已接收和在飞的样本，总数不能超过 `(max_head_offpolicyness + 当前版本 + 1) × 一个 batch 的样本数`（`areal/infra/staleness_manager.py`），到了上限新请求就等着，训练每推进一个版本放开一个 batch；配合 interruptible generation 让在飞的请求随版本推进续接。例：上限 2、batch 256、当前版本 5，总共只放行 8 × 256 = 2048 条，前 5 个版本训掉 1280 条，剩下最多 768 条在飞或排队，正好够训 3 步，最后一批被训到时版本是 7，落后不超过 2。缓冲里的样本 staleness 由此被**上界**住，不需要事后 drop——也就没有第二章的长度偏置。
 
-两种做法的交换：准入控制让生成侧的并发随训练进度起伏（版本落后时新请求被卡住，推理实例可能空转），消费淘汰让生成侧满负荷但会浪费被 drop 的算力并引入偏置。AReaL 的另一半是 decoupled PPO：代码默认关，官方的 GRPO 示例配置都打开（`use_decoupled_loss: true` 要求 `recompute_logprob: true`，即三份 logprob）；verl 的 `bypass_mode` 默认 `false`，三份 logprob 都算，但 `rollout_is` 默认不设，那个重要性权重要自己打开才乘进损失。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)对照两个框架时会回到这一点：**AReaL 把异步的正确性当作主线设计，verl 把它当作 v1 trainer 的一种模式**——前者在异步上更干净，后者在同步 / 共置 / 分离之间切换更自由。
+两种做法的交换：准入控制让生成侧的并发随训练进度起伏（训练跟不上时，放行的样本数到了上限，新请求被卡住，推理实例可能空转），消费淘汰让生成侧满负荷但会浪费被 drop 的算力并引入偏置。AReaL 的另一半是 decoupled PPO：代码默认关，官方的 GRPO 示例配置都打开（`use_decoupled_loss: true` 要求 `recompute_logprob: true`，即三份 logprob）；verl 的 `bypass_mode` 默认 `false`，三份 logprob 都算，但 `rollout_is` 默认不设，那个重要性权重要自己打开才乘进损失。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)对照两个框架时会回到这一点：**AReaL 把异步的正确性当作主线设计，verl 把它当作 v1 trainer 的一种模式**——前者在异步上更干净，后者在同步 / 共置 / 分离之间切换更自由。
 
 ![staleness 在样本通路的哪个位置拦：verl 在消费侧，AReaL 在生成侧](/img/in-post/async-rl-evict-vs-admission.svg)
 
@@ -527,7 +527,7 @@ AReaL 只有异步一种形态（论文标题里的 "Large-Scale Asynchronous RL
 
 - 两半是同一条通路：prompt 队列、推理实例、样本缓冲、训练器；红框是拦截点。
 - verl：prompt 一律提交，过期的组照样生成完、进了缓冲，到 `ReplayBuffer.sample` 取样时才被淘汰，`refill_fn` 再按淘汰的组数补发新 prompt。浪费的是已经算完的回答，被丢的多是长回答。
-- AReaL：rollout controller 在提交时看已放行的样本数，超过 `max_head_offpolicyness` 与当前训练版本算出的上限就不放行。被拦的请求留在队列里，没有东西被丢；浪费的是推理实例空着的并发。
+- AReaL：rollout controller 在提交时看已放行的样本数，超过 `max_head_offpolicyness` 与当前训练版本算出的上限就不放行，训练推进一个版本再放开一个 batch。被拦的请求留在队列里，没有东西被丢；浪费的是推理实例空着的并发。
 - 进了缓冲的样本，verl 一侧要到取样时才知道过没过期，AReaL 一侧的落后已有上界。
 
 ### 3. slime 与 meituan 实现的位置

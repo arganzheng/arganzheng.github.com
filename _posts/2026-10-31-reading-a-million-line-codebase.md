@@ -5,7 +5,7 @@ title: "AI-Infra 开源贡献指南（01）：读懂一个百万行的代码库"
 subtitle: "Reading a Million-Line Codebase: Maps, Entry Points, Symbols, Tests and History"
 tags: [Open Source, PyTorch, vLLM, AI, AI-Infra]
 catalog: true
-updated: 2026-11-14
+updated: 2026-12-30
 ---
 
 一位工程师在 GitHub 上看到 PyTorch 的一个 issue：`torch.logaddexp` 在 complex128 上 CPU 与 CUDA 的结果不一致。他会写 CUDA，觉得这是个好的第一个 PR。克隆仓库，`rg logaddexp` 一下，两百多个匹配；打开 `torch/__init__.py` 想找 `def logaddexp`，没有；点 IDE 的"跳转到定义"，跳到一个 `.pyi` 文件里的类型签名就断了；再往下找 C++ 实现，发现 `aten/src/ATen/native/BinaryOps.cpp` 里只有一行宏 `CREATE_BINARY_TORCH_IMPL_FUNC(logaddexp_out, logaddexp_stub)`，而 clangd 对整个 `aten/` 目录报"找不到头文件 `ATen/ops/logaddexp_native.h`"——这个文件在仓库里确实不存在。两个小时过去，他还没有找到那个要改的 kernel 在哪个文件。
@@ -530,7 +530,40 @@ Table: 两个项目构建方式的对照
 
 `pytorch CONTRIBUTING.md` 的 "Python Unit Testing" 一节："All PyTorch test suites are located in the `test` folder and start with `test_`"，整套跑 `python test/run_test.py`，单个文件 `python test/test_jit.py`，单个测试 `python test/test_jit.py TestJit.test_Sequential`；"Better local unit tests with `pytest`" 一节说 pytest 不是官方支持但能用，`pytest test/test_nn.py -k Loss -v`。
 
-在 v2.14.0 检出上，`test/` 顶层有 176 个 `test_*.py` 与 46 个子目录。顶层文件按主题命名：`test_torch.py`、`test_autograd.py`、`test_nn.py`、`test_ops.py`、`test_binary_ufuncs.py`、`test_unary_ufuncs.py`、`test_linalg.py`、`test_cuda.py`、`test_mps.py`……子目录按子系统：`distributed/`、`dynamo/`、`inductor/`、`export/`、`functorch/`、`fx/`、`jit/`、`onnx/`、`quantization/`、`nn/`、`optim/`、`profiler/`、`cpp/`（C++ gtest，构建后在 `build/bin/` 下，"C++ Unit Testing" 一节：`./build/bin/test_jit --gtest_filter=ContainerAliasingTest.MayContainAlias`）、`expect/`（expecttest 的期望文件）。
+在 v2.14.0 检出上，`test/` 顶层有 176 个 `test_*.py` 与 46 个子目录。顶层文件按主题命名，子目录按子系统。想知道改动该看哪个文件，先对这张表：
+
+| 要看什么 | 文件或目录 | 里面测什么 |
+|---|---|---|
+| 所有算子的共性 | `test_ops.py` | 对每个登记过的算子跑同一组检查：与 numpy 比、CPU 与 CUDA 比、`out=` 写法、非连续输入、支持哪些 dtype |
+| 算子的梯度 | `test_ops_gradients.py`<br/>`test_ops_fwd_gradients.py` | 反向梯度和二阶梯度<br/>前向模式自动微分 |
+| 某一类算子 | `test_binary_ufuncs.py`、`test_unary_ufuncs.py`<br/>`test_reductions.py`、`test_linalg.py`<br/>`test_tensor_creation_ops.py`、`test_view_ops.py`、`test_indexing.py` | 这一类算子特有的行为，例如广播、按维度求和、线性代数、view 是否共享存储 |
+| 不算数值、只推 shape 的实现 | `test_meta.py`、`test_fake_tensor.py` | 推出的 shape、dtype 与真实计算一致 |
+| 算子的分解 | `test_decomp.py` | 拆成基本算子以后，结果与原算子一致 |
+| Tensor 的基础操作 | `test_torch.py` | 历史最久，内容很杂 |
+| 自动求导引擎 | `test_autograd.py` | 建图、hook、异常、checkpoint |
+| 模块与各种层 | `test_nn.py`、`nn/` | `nn.Module` 的行为和各层的前向、反向 |
+| CUDA 运行时 | `test_cuda.py` | Stream、Event、显存分配器、CUDA Graphs |
+| Apple GPU 后端 | `test_mps.py` | MPS 上的算子 |
+| 编译 | `dynamo/`、`inductor/`、`export/`、`fx/` | 捕获与 Guard、代码生成与融合、导出、图的变换 |
+| 分布式 | `distributed/` | 进程组、DDP、FSDP、TP、PP、DTensor、checkpoint |
+| C++ 扩展 | `cpp_extensions/` | 扩展能不能编出来、加载进来 |
+| C++ 单元测试 | `cpp/` | C++ API、c10d、profiler 等；`c10` 和 ATen 的放在各自目录的 `test/` 下 |
+| Schema 有没有破坏兼容 | `forward_backward_compatibility/` | 拿当前全部算子的 Schema 与旧版本的对比 |
+
+Table: PyTorch test/ 里常看的文件与目录
+
+其余子目录还有 `functorch/`、`jit/`、`onnx/`、`quantization/`、`optim/`、`profiler/`、`expect/`（expecttest 的期望文件）等。
+
+常用的几种跑法：
+
+```bash title="只跑需要的那部分测试"
+# 在 pytorch/ 根目录执行
+python test/test_ops.py -k test_noncontiguous_samples_add_cpu   # 一个文件里名字匹配的测试
+python test/run_test.py -i test_autograd                        # 统一入口：只跑列出的文件，也管分片、超时和重跑
+./build/bin/test_jit --gtest_filter=ContainerAliasingTest.MayContainAlias   # C++ 测试
+```
+
+C++ 测试是 gtest，构建时没有用 `BUILD_TEST=0` 关掉，才会生成到 `build/bin/` 下，见 `CONTRIBUTING.md` 的 "C++ Unit Testing" 一节。
 
 找一个算子的测试：
 

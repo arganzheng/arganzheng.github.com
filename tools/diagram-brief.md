@@ -45,7 +45,7 @@
 
 1. 保存文件后 `sleep 20`，然后运行渲染校验脚本（它会在 Chrome 里开独立标签页、等待 Mermaid 渲染完、输出报告后关闭标签页）：
    ```
-   cd /Users/argan/Code/arganzheng.github.com && node tools/check-render.cjs <post-slug>
+   node tools/check-render.cjs <post-slug>
    ```
    `<post-slug>` 是文件名去掉日期前缀和 `.md`，例如 `pytorch-autograd-and-dynamic-computation-graph`。
 2. 要求输出为 `[PASS]`：`errs=0`，`ok==mermaid`，`brokenImgs=0`。`errTexts` 会给出出错图的前几行源码，据此定位修正。`sizes` 里任何一张图高度 > 1600px 说明太大要拆；宽度 < 450px 且节点很多说明该改竖排。`widePre` 列出会横向滚动的 `<pre>` 块首行——**你新增**的 ASCII 图不应出现在里面（原有的代码块可以忽略）。
