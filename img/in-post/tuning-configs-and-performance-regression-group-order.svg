@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 312" width="760" height="312" role="img" aria-labelledby="t d">
+<title id="t">GROUP_SIZE_M 改变程序块的发射顺序</title>
+<desc id="d">GROUP_SIZE_M = 1 时先走完一行的三个列块再换行，相邻程序块读不同的权重块；GROUP_SIZE_M = 4 时先走完四个行块再换列，连续四个程序块读同一块权重。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.tick{font-size:10.5px;fill:#5b6b7b}</style></defs>
+<rect width="760" height="312" fill="#fff" />
+<text class="title" x="12" y="22">同一个专家的 4 个行块 × 3 个列块，共 12 个程序块；格里是发射的先后</text>
+<text class="sub" x="12" y="50">GROUP_SIZE_M = 1</text>
+<text class="tick" x="143" y="70" text-anchor="middle">权重块 0</text>
+<text class="tick" x="213" y="70" text-anchor="middle">权重块 1</text>
+<text class="tick" x="283" y="70" text-anchor="middle">权重块 2</text>
+<text class="note" x="12" y="98">token 块 0</text>
+<rect x="108" y="78" width="70" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="143.0" y="97.96" text-anchor="middle">0</text>
+<rect x="178" y="78" width="70" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="213.0" y="97.96" text-anchor="middle">1</text>
+<rect x="248" y="78" width="70" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="283.0" y="97.96" text-anchor="middle">2</text>
+<text class="note" x="12" y="130">token 块 1</text>
+<rect x="108" y="110" width="70" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="143.0" y="129.96" text-anchor="middle">3</text>
+<rect x="178" y="110" width="70" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="213.0" y="129.96" text-anchor="middle">4</text>
+<rect x="248" y="110" width="70" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="283.0" y="129.96" text-anchor="middle">5</text>
+<text class="note" x="12" y="162">token 块 2</text>
+<rect x="108" y="142" width="70" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="143.0" y="161.96" text-anchor="middle">6</text>
+<rect x="178" y="142" width="70" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="213.0" y="161.96" text-anchor="middle">7</text>
+<rect x="248" y="142" width="70" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="283.0" y="161.96" text-anchor="middle">8</text>
+<text class="note" x="12" y="194">token 块 3</text>
+<rect x="108" y="174" width="70" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="143.0" y="193.96" text-anchor="middle">9</text>
+<rect x="178" y="174" width="70" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="213.0" y="193.96" text-anchor="middle">10</text>
+<rect x="248" y="174" width="70" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="283.0" y="193.96" text-anchor="middle">11</text>
+<text class="note" x="12" y="232">按发射先后，每个程序块读哪一块权重</text>
+<rect x="12" y="242" width="28" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="26.0" y="259.96" text-anchor="middle">0</text>
+<rect x="40" y="242" width="28" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="54.0" y="259.96" text-anchor="middle">1</text>
+<rect x="68" y="242" width="28" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="82.0" y="259.96" text-anchor="middle">2</text>
+<rect x="96" y="242" width="28" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="110.0" y="259.96" text-anchor="middle">0</text>
+<rect x="124" y="242" width="28" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="138.0" y="259.96" text-anchor="middle">1</text>
+<rect x="152" y="242" width="28" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="166.0" y="259.96" text-anchor="middle">2</text>
+<rect x="180" y="242" width="28" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="194.0" y="259.96" text-anchor="middle">0</text>
+<rect x="208" y="242" width="28" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="222.0" y="259.96" text-anchor="middle">1</text>
+<rect x="236" y="242" width="28" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="250.0" y="259.96" text-anchor="middle">2</text>
+<rect x="264" y="242" width="28" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="278.0" y="259.96" text-anchor="middle">0</text>
+<rect x="292" y="242" width="28" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="306.0" y="259.96" text-anchor="middle">1</text>
+<rect x="320" y="242" width="28" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="334.0" y="259.96" text-anchor="middle">2</text>
+<text class="sub" x="400" y="50">GROUP_SIZE_M = 4</text>
+<text class="tick" x="531" y="70" text-anchor="middle">权重块 0</text>
+<text class="tick" x="601" y="70" text-anchor="middle">权重块 1</text>
+<text class="tick" x="671" y="70" text-anchor="middle">权重块 2</text>
+<text class="note" x="400" y="98">token 块 0</text>
+<rect x="496" y="78" width="70" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="531.0" y="97.96" text-anchor="middle">0</text>
+<rect x="566" y="78" width="70" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="601.0" y="97.96" text-anchor="middle">4</text>
+<rect x="636" y="78" width="70" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="671.0" y="97.96" text-anchor="middle">8</text>
+<text class="note" x="400" y="130">token 块 1</text>
+<rect x="496" y="110" width="70" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="531.0" y="129.96" text-anchor="middle">1</text>
+<rect x="566" y="110" width="70" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="601.0" y="129.96" text-anchor="middle">5</text>
+<rect x="636" y="110" width="70" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="671.0" y="129.96" text-anchor="middle">9</text>
+<text class="note" x="400" y="162">token 块 2</text>
+<rect x="496" y="142" width="70" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="531.0" y="161.96" text-anchor="middle">2</text>
+<rect x="566" y="142" width="70" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="601.0" y="161.96" text-anchor="middle">6</text>
+<rect x="636" y="142" width="70" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="671.0" y="161.96" text-anchor="middle">10</text>
+<text class="note" x="400" y="194">token 块 3</text>
+<rect x="496" y="174" width="70" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="531.0" y="193.96" text-anchor="middle">3</text>
+<rect x="566" y="174" width="70" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="601.0" y="193.96" text-anchor="middle">7</text>
+<rect x="636" y="174" width="70" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="671.0" y="193.96" text-anchor="middle">11</text>
+<text class="note" x="400" y="232">按发射先后，每个程序块读哪一块权重</text>
+<rect x="400" y="242" width="28" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="414.0" y="259.96" text-anchor="middle">0</text>
+<rect x="428" y="242" width="28" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="442.0" y="259.96" text-anchor="middle">0</text>
+<rect x="456" y="242" width="28" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="470.0" y="259.96" text-anchor="middle">0</text>
+<rect x="484" y="242" width="28" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="498.0" y="259.96" text-anchor="middle">0</text>
+<rect x="512" y="242" width="28" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="526.0" y="259.96" text-anchor="middle">1</text>
+<rect x="540" y="242" width="28" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="554.0" y="259.96" text-anchor="middle">1</text>
+<rect x="568" y="242" width="28" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="582.0" y="259.96" text-anchor="middle">1</text>
+<rect x="596" y="242" width="28" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="610.0" y="259.96" text-anchor="middle">1</text>
+<rect x="624" y="242" width="28" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="638.0" y="259.96" text-anchor="middle">2</text>
+<rect x="652" y="242" width="28" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="666.0" y="259.96" text-anchor="middle">2</text>
+<rect x="680" y="242" width="28" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="694.0" y="259.96" text-anchor="middle">2</text>
+<rect x="708" y="242" width="28" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="722.0" y="259.96" text-anchor="middle">2</text>
+<text class="note" x="12" y="296">每两个相邻的都不同：同时在算的程序块读三块权重</text>
+<text class="note" x="400" y="296">连续 4 个读同一块：第一个读进 L2，后三个命中</text>
+</svg>

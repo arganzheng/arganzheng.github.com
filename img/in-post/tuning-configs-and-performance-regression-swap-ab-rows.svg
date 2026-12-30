@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 402" width="760" height="402" role="img" aria-labelledby="t d">
+<title id="t">swap-AB：由权重的列去占满矩阵指令的 64 行</title>
+<desc id="d">不交换时一条指令 64 行里只有 16 行是真 token，利用率 25%；交换之后行是权重的 128 列，两条指令各 64 行全部用上。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.tick{font-size:10.5px;fill:#5b6b7b}</style></defs>
+<rect width="760" height="402" fill="#fff" />
+<text class="title" x="12" y="22">一个程序块算 16 行 token × 128 列，Hopper 的矩阵指令一次固定算 64 行</text>
+<text class="sub" x="12" y="50">不交换：C = A × B，行是 token</text>
+<text class="sub" x="400" y="50">交换：B、A 各自转置再乘，行是权重的列</text>
+<rect x="70" y="66" width="256" height="64" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="198.0" y="101.96" text-anchor="middle">16 行真 token × 128 列</text>
+<rect x="70" y="130" width="256" height="192" fill="#f1f3f4" stroke="#90a4ae" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text class="cellt" x="198" y="230" text-anchor="middle">48 行空着，照样占一条指令</text>
+<text class="num" x="62" y="102" text-anchor="end">16</text>
+<text class="num" x="62" y="230" text-anchor="end">48</text>
+<text class="note" x="70" y="342">1 条指令 64 行，用上 16 行 = 25%</text>
+<rect x="470" y="66" width="64" height="124" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="462" y="132" text-anchor="end">64</text>
+<text class="cellt" x="546" y="124">第 1 条指令：</text>
+<text class="cellt" x="546" y="142">权重的第 0 到 63 列</text>
+<rect x="470" y="194" width="64" height="124" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="462" y="260" text-anchor="end">64</text>
+<text class="cellt" x="546" y="252">第 2 条指令：</text>
+<text class="cellt" x="546" y="270">权重的第 64 到 127 列</text>
+<text class="tick" x="502" y="338" text-anchor="middle">16 个 token</text>
+<text class="note" x="400" y="360">2 条指令各 64 行，全部用上 = 100%</text>
+<text class="note" x="12" y="386">算完再转置一次，结果和不交换相同。BLOCK_SIZE_N &lt; 64 时交换后仍凑不满 64 行，所以条件里还要求它不小于 64</text>
+</svg>

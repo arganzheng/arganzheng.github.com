@@ -1,0 +1,74 @@
+# 改前 / 改后；格式见 _plugins/versions.rb
+changes:
+  - title: "新增第七章：性能门禁"
+    new: a1-new.webp
+    what: "新增一章。先给流程图和要定的五件事：基线存哪、按什么分开、阈值取多少、单边还是双边、谁能换基线。"
+    why: "原文讲到怎样发现变慢为止，没讲怎样拦住。"
+  - title: "第七章：两个真实的门禁"
+    new: a2-new.webp
+    what: "SGLang 在测试里写死单边界限；Megatron-LM 存基线文件、取中位数、上下 5%。新增图用它的真实基线数据。"
+    why: "有源码、有数字，读者能照着选。"
+  - title: "第七章：一个能跑的门禁脚本"
+    new: a3-new.webp
+    what: "perf_gate.py 全文与真实输出，再列接进 CI 的五步。"
+    why: "从原理落到能用。"
+  - title: "第二章第 3 节：六个参数"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "拆成参数含义、M = 16 的例子、发射顺序三小节，新增 GROUP_SIZE_M 的发射顺序图。"
+    why: "原文对 GROUP_SIZE_M 只有一句话，看不出为什么能命中 L2。"
+  - title: "第二章第 4、5 节：查表和默认值缩短"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "查表两个函数的源码、流程图、默认值代码改成链接。"
+    why: "《MoE 层（下）》第五章已经讲过。"
+  - title: "第三章第 2 节：共享内存估算移到这里"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "估算和图从第二章移来，紧接着解释 1920 个组合里为什么有 672 个跑不起来。"
+    why: "用到它的地方在这里。"
+  - title: "第四章第 3 节：swap-AB 配图"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "新增图：矩阵指令一次 64 行，不交换只用 16 行，交换后全部用上。"
+    why: "原文只有一句话解释，读者想象不出省在哪里。"
+  - title: "第四章第 3 节：TMA 配图"
+    new: a8-new.webp
+    what: "新增图：不用 TMA 时经过线程和寄存器，用 TMA 时硬件整块搬。"
+    why: "TMA 只在提示里解释过。"
+  - title: "第六章第 3 节：排查拆成三步"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "拆成按选择层排查、用 git 历史缩小、自动二分。"
+    why: "一节讲了三件事。"
+removed:
+  - item: "查表的两个函数源码与流程图"
+    status: 合并
+    to: "《MoE 层（下）》第五章第 3 节"
+    why: "那边已有，内容相同。"
+  - item: "get_default_config 通用分支的源码"
+    status: 合并
+    to: "《MoE 层（下）》附录「默认的分块参数」"
+    why: "那边有完整的阈值表。"
+  - item: "Hopper 上五个 MoE 候选的顺序表"
+    status: 合并
+    to: "《MoE 层（下）》第三章与附录"
+    why: "这里只需要知道哪些部署会读调优文件。"
+  - item: "静态优先级表里日志级别、--moe-backend 的用法"
+    status: 合并
+    to: "《多实现的选择与回退》；本文第六章第 3 节仍用到"
+    why: "第五章只比较代价。"
+  - item: "共享内存估算与图"
+    status: 挪走
+    to: "第三章第 2 节"
+    why: "解释 672 个组合为什么失败。"
+  - item: "IR 算子查看选中 provider 的日志、IR 弃用说明"
+    status: 删了
+    why: "和调优配置无关，弃用由《算子接入》等讲。"
+  - item: "「每次测量都带一次 JIT 编译」"
+    status: 删了
+    why: "不准确：18 个 batch 大小共用同一批组合。"
+  - item: "开头直接给答案的引用块"
+    status: 合并
+    to: "小结"
+    why: "开头直接给答案。"

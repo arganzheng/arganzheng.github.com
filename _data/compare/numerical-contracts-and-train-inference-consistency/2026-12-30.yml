@@ -1,0 +1,57 @@
+# 改前 / 改后；格式见 _plugins/versions.rb
+changes:
+  - title: "第二章第 3 节：末位差的两条去向分开讲"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "拆成贪心解码、RL 重要性比、对比三小节；例子改用 Δ = 1、ρ = 2.72，不再提前引用第六章才给的 1.56。"
+    why: "原文把两个机制揉在一起，还用了一个后文才出现的数。"
+  - title: "第四章第 3 节：逐位对齐的八处改动列成表"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "每行一种计算：训练侧、推理侧原来怎么算，对齐后用谁的。freqs_cis 的细节进提示块，MoE 的 gate 单独成节。"
+    why: "原来是三组长列表，看不出每一处两边各是什么。"
+  - title: "第五章第 1 节：容忍度从定义到放宽"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "拆成六小节，先讲 atol、rtol 各管哪些数，再讲默认值约等于几格。"
+    why: "本文是全系列数值契约的归属，其他文章都链到这里，要能单独读懂。"
+  - title: "第五章 1.3：同一个算子的两套容忍度"
+    new: a4-new.webp
+    what: "新增一节，图从《一个理想的算子选择层》移来。"
+    why: "这是数值契约的内容，放在选择层一文里不好找。"
+  - title: "第五章 1.6：放宽容忍度要写理由"
+    new: a5-new.webp
+    what: "新增：rms_norm 在 fp16 上放宽的数字与注释原文，swiglu 只写改动、没写理由。"
+    why: "原文只说可以放宽，没说怎样放宽才经得起审查。"
+  - title: "第六章第 2 节：替换 ATen 算子的细节进提示块"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "三个只有自己写替换时才用得上的细节收进提示块。"
+    why: "打断了「换掉了哪些算子」这条主线。"
+  - title: "第七章第 2 节：判别图补一步"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "两套系统比对的一支，先去掉 batch 的影响，再逐层找。"
+    why: "不先去掉 batch 差异，逐层比对会被它干扰。"
+  - title: "小结与自测"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "开头的答案引用块并进小结；新增一题问两套容忍度。"
+    why: "开头直接给结论，读者还没有概念可以接。"
+  - title: "第三章第 4 节：Megatron-LM 的确定性模式做哪三件事"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "一句长话拆成三步，补上三个环境变量的取值和生效时机。"
+    why: "原文只说 all-reduce 固定成环形，没说 cuBLAS 和 Transformer Engine 靠什么固定。"
+removed:
+  - item: "开头「没有绝对标准，只有分级的契约」引用块"
+    status: 合并
+    to: "小结第 6 条"
+    why: "开头直接给答案。"
+  - item: "更新说明里 vLLM IR 弃用的一句"
+    status: 删了
+    why: "弃用由《算子接入》《多实现的选择与回退》讲，这里不重复。"
+  - item: "ρ = 1.56 → 4.76 的对照"
+    status: 挪走
+    to: "第六章第 7 节"
+    why: "1.56 是那一节实测的数。"

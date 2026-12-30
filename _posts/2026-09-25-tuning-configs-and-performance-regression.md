@@ -7,7 +7,7 @@ tags: [Operator, Kernel, vLLM, Triton, Performance, AI-Infra]
 catalog: true
 ---
 
-> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期），SGLang 是 v1.0.0，FlashInfer 是 0.7.6.post1。第六章提到的 IR 算子属于 vLLM IR，这层 IR 已被上游弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），不再接收新算子。
+> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期），SGLang 是 v1.0.0，FlashInfer 是 0.7.6.post1，Megatron-LM 是 core_v0.21.0。
 
 [《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)讲的是换了实现之后结果还对不对。这一篇讲另一半：线上跑的是不是最快的做法，下一个版本会不会悄悄变慢。
 
@@ -24,13 +24,11 @@ vllm/model_executor/layers/fused_moe/configs/E=8,N=7168,device_name=NVIDIA_H100_
 
 这个目录下有 369 个这样的文件，覆盖 34 种 GPU 型号。本文的核心问题是：
 
-> **一个新 GPU 型号上线，MoE 层没有对应的调优文件，会发生什么、怎样发现？[^q0] 反过来，kernel 改了而调优文件没动，又会怎样？[^q1]**
-
-> **调优配置是 kernel 的一部分，却和 kernel 分开存放、分开演进：缺了只打一条警告，kernel 改了旧配置照样加载。「不变慢」只能靠回归体系去发现，加载时不会有任何报错。**
+> **一个新 GPU 型号上线，MoE 层没有对应的调优文件，会发生什么、怎样发现？[^q0] 反过来，kernel 改了而调优文件没动，又会怎样？[^q1] 怎样让变慢的改动合不进来？**
 
 ## 一、总览
 
-本文按**一份调优数据的一生**组织：第二章看运行时怎样查到它，第三章看它离线怎样生成，第四章看 kernel 演进时它怎样过期。第五章把它和另外三种选择策略放在一起比较代价，第六章讲过期和缺失最终靠什么发现。
+本文按**一份调优数据的一生**组织：第二章看运行时怎样查到它，第三章看它离线怎样生成，第四章看 kernel 演进时它怎样过期。第五章把它和另外三种选择策略放在一起比较代价，第六章讲过期和缺失靠什么发现、一次变慢怎样查到原因，第七章讲怎样把发现变成拦截：性能门禁。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 560}}}%%
@@ -44,17 +42,19 @@ flowchart TB
         C2 -- "表从哪里来" --> C3
         C3 -- "调完之后 kernel 还在改" --> C4
     end
-    subgraph GG["比较与兜底（第五、六章）"]
+    subgraph GG["比较与兜底（第五到七章）"]
         direction TB
         C5["<b>四种选择策略的代价（第五章）</b><br/>• 静态优先级表、按形状的规则<br/>• 离线调优表、在线 autotune<br/>• 各自的调优数据怎样失效"]
         C6["<b>性能回归体系（第六章）</b><br/>• kernel、引擎、CI 三层基准<br/>• 比值之外要看标准误，排除噪声<br/>• 一次退化追到哪一层、哪个提交"]
+        C7["<b>性能门禁（第七章）</b><br/>• 基线存在仓库里，按机型分开<br/>• 阈值由重复运行的波动定<br/>• 换基线要有人签字"]
         C5 -- "过期和缺失靠什么发现" --> C6
+        C6 -- "发现之后怎样拦住" --> C7
     end
     C4 -- "别的调优数据怎样处理过期" --> C5
     classDef life fill:#fff3e0,stroke:#b45309
     classDef guard fill:#e8f5e9,stroke:#2e7d32
     class C2,C3,C4 life
-    class C5,C6 guard
+    class C5,C6,C7 guard
 ```
 
 **说明**：
@@ -63,17 +63,19 @@ flowchart TB
 - **一生 ② 离线生成**：`benchmark_moe.py` 怎样搜索、怎样计时，一个文件要测多少次才能调出来，以及为一块新卡补一份配置的完整步骤（[第三章](#三调优配置怎样生成)）。
 - **一生 ③ 跨版本过期**：调出来之后 kernel 改了三十五次，文件里没有 kernel 的版本，它为什么还在被加载（[第四章](#四调优配置的生命周期)）。
 - **比较：四种选择策略的代价**：把离线调优表和静态优先级表、按形状的规则、在线 autotune 放在一起，比较各自的调优数据怎样失效（[第五章](#五四种选择策略的代价)）。
-- **兜底：性能回归体系**：vLLM 仓库里 kernel、引擎、CI 三层基准，哪些能发现变慢，怎样区分退化和噪声，一次退化怎样追到具体的层和提交（[第六章](#六性能回归体系)）。
+- **兜底：性能回归体系**：vLLM 仓库里 kernel、引擎、CI 三层基准，哪些能发现变慢，怎样区分退化和噪声，一次退化怎样追到具体的层和提交（[第六章](#六性能回归体系)）；
+- **兜底：性能门禁**：基线存哪、阈值取多少、谁能改基线，SGLang 和 Megatron-LM 各怎样做，再写一个最小的门禁（[第七章](#七性能门禁)）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 一次 MoE 调用怎样拿到分块参数 | Mixtral 的权重形状<br/>文件名的五个字段<br/>JSON 的键与值<br/>查找顺序与最近的键<br/>找不到文件时的默认配置 |
-| 三 | 调优配置怎样生成 | 一条命令<br/>搜索空间<br/>一次测量<br/>分发与落盘<br/>调一个文件的代价<br/>动手：为 H100 PCIe 补一份配置并上线 |
+| 二 | 一次 MoE 调用怎样拿到分块参数 | Mixtral 的权重形状<br/>文件名的五个字段<br/>JSON 的键与值，六个参数各管什么<br/>查找顺序与最近的键<br/>找不到文件时的默认配置 |
+| 三 | 调优配置怎样生成 | 调优的入口：`benchmark_moe.py`<br/>搜索空间与共享内存上限<br/>一个候选组合怎样计时<br/>18 个 batch 大小的分发与落盘<br/>调一个文件的代价<br/>动手：为 H100 PCIe 补一份配置并上线 |
 | 四 | 调优配置的生命周期 | 文件里没有 kernel 的版本<br/>kernel 改了三十五次，配置没动<br/>旧配置决定新代码路径：swap-AB 与 TMA<br/>加载器读不到的文件<br/>缺配置时谁会发现<br/>练习：给配置目录做一次体检 |
 | 五 | 四种选择策略的代价 | 静态优先级表<br/>按形状的规则<br/>离线调优表<br/>在线 autotune<br/>代价对照<br/>一次 MoE 调用叠了几层选择 |
-| 六 | 性能回归体系 | 三层基准<br/>比较与阈值<br/>一次退化怎样追到具体实现<br/>仓库里还缺的检查 |
-| 七 | 本文小结 |  |
-| 八 | 自测 | 8 道题 |
+| 六 | 性能回归体系 | 三层基准<br/>两次结果怎样比较<br/>一次退化怎样追到具体实现<br/>仓库里还缺的检查 |
+| 七 | 性能门禁 | 门禁要定的五件事<br/>SGLang：写死界限<br/>Megatron-LM：基线文件加 5%<br/>动手：一个最小的门禁<br/>接到自己的 CI |
+| 八 | 本文小结 |  |
+| 九 | 自测 | 9 道题 |
 
 Table: 本文的章节安排
 
@@ -110,41 +112,13 @@ N = 14336 ÷ 2 = 7168；`w1` 第二维的 14336 = 2 × 7168，是 gate、up 两�
 
 kernel 只为分到 token 的专家读权重：M = 1 时 2 个专家，读 336 MiB；M = 16 时 32 次选择落在 8 个专家上，通常 8 个都要读，1344 MiB。这时一次 MoE 调用只算十几个 token，却要从显存搬上 GiB 的权重，所以小 batch 是带宽受限的，时间花在搬权重上。
 
-**这一层由哪个后端来算**，由 `oracle/unquantized.py` 里的候选表决定，取第一个支持当前配置的。Mixtral 在 H100（Hopper，compute capability 9.0）上：
+**这一层由哪个后端来算**，由一张候选表决定，取第一个支持当前部署的（[《MoE 层（下）》](/moe-layer-operators-selection-and-integration.html#三构造时怎样选出专家实现)）。它和调优文件的关系是：
 
-| 顺序 | 候选后端 | 分块参数从哪里来 |
-|---:|---|---|
-| 1 | FlashInfer CuTeDSL（v0.35.0 新增，[PR #66749](https://github.com/vllm-project/vllm/pull/66749)） | FlashInfer 的 autotuner 在预热时当场测 |
-| 2 | **Triton** | **`configs/` 下的调优文件**，没有文件时用默认配置 |
-| 3 | 批量布局的 Triton | 同上 |
-| 4、5 | FlashInfer TRTLLM、FlashInfer CUTLASS（注释写着「在 Hopper 上比 Triton 慢」，所以排在最后） | 各自的 autotuner |
+- 不加参数时，Mixtral 在 H100 上用的是 FlashInfer CuTeDSL（v0.35.0 新增，[PR #66749](https://github.com/vllm-project/vllm/pull/66749)），分块由 FlashInfer 的 autotuner 在预热时当场测，根本不读调优文件；
+- 加上 `--moe-backend triton`，才由 Triton 来算，读 `configs/` 下的调优文件。本文都按这种部署讲；
+- 下面这些部署不加参数也走 Triton、照样读调优文件：块量化 FP8 在 Hopper 上不开专家并行时（`oracle/fp8.py`）；A100 这类更老的卡；专家层带 bias 等 FlashInfer CuTeDSL 不支持的模型。
 
-Table: v0.35.0 在 Hopper 上给不量化的 MoE 层排的候选顺序
-
-不加参数，Mixtral 在 H100 上用的是第 1 个，根本不读调优文件。本文要讲的是调优文件，所以用 `--moe-backend triton` 固定第 2 个。没有这个参数时，下面这些部署仍然默认走 Triton、照样读调优文件：
-
-- 块量化 FP8 的模型在 Hopper 上、不开专家并行时，候选表把 Triton 排在第一（`oracle/fp8.py`）；
-- A100 这类更老的卡：排在前面的 FlashInfer 后端不支持；
-- 专家层带 bias 等 FlashInfer CuTeDSL 不支持的模型：退到第 2 个。
-
-选中 Triton 之后，专家类是 `TritonExperts`，它每次被调用时都要一组分块参数：
-
-```python title="vllm/model_executor/layers/fused_moe/experts/triton_moe.py：TritonExperts.apply 取配置（v0.35.0，节选）"
-config = try_get_optimal_moe_config(
-    w1.size(),
-    w2.size(),
-    top_k_num,
-    self.quant_config.config_name(hidden_states.dtype),
-    num_tokens,
-    block_shape=self.block_shape,
-)
-```
-
-**说明**：
-
-- 传进去的是两组权重的形状、top-k、一个表示量化方式的字符串、这一批的 token 数 `num_tokens` 和块量化的块形状；
-- `num_tokens` 在下文记作 M：这一次调用的 batch 里有多少个 token。prefill 时是几千，decode 时是正在生成的请求数。开了 CUDA Graph 时，查表发生在捕获阶段，M 是捕获时用的 batch 大小；
-- 返回的 `config` 是一个字典，原样作为 Triton kernel 的编译期常量传下去。
+下文把一次调用的 batch 里有多少个 token 记作 M：prefill 时是几千，decode 时是正在生成的请求数。开了 CUDA Graph 时，查表发生在捕获阶段，M 是捕获时用的 batch 大小。
 
 ### 2. 文件名的五个字段
 
@@ -230,7 +204,11 @@ Table: fused_moe/configs 下 369 个调优文件的分布（vLLM v0.35.0）
 
 **键是 batch 大小 M**，这个文件有 18 个：1、2、4、8、16、24、32、48、64、96、128、256、512、1024、1536、2048、3072、4096，越往后越稀。369 个文件里有 289 个用的就是这 18 个键。
 
-**值是一组 Triton 编译期常量**。先看两个概念：
+**值是一组 Triton 编译期常量**，一共六个。
+
+#### 3.1 六个参数各管什么
+
+先看两个概念：
 
 - **分块（tile）**：一次矩阵乘 C = A × B，GPU 不会让一个线程算整个 C，而是把 C 切成一块块小矩形，每块交给一组线程。一块的行数、列数，以及沿求和维度每次读进来多宽，就是分块大小。分块大小不改变结果的数学含义，只改变有多少组线程、每组读多少数据、占多少片上内存；
 - **编译期常量**：Triton kernel 里标了 `tl.constexpr` 的参数在编译时就定下来，编译器按它展开循环、分配寄存器和共享内存。六个参数换一组值，就是另一个编译出来的 kernel；同一组值在一个进程里只编译一次，之后从缓存里取。
@@ -268,7 +246,9 @@ grid = lambda META: (
 
 Table: fused MoE 调优配置里六个参数的含义
 
-**例子**：M = 16 的 decode 步，16 个 token 各选 2 个专家，共 32 行分到 8 个专家上，平均每个专家 4 行。查到键 16 的配置：`BLOCK_SIZE_M` = 16，`BLOCK_SIZE_N` = 128。代进网格公式：`sorted_token_ids` 长 32 + 8 × 15 = 152，网格是 cdiv(152, 16) × cdiv(14336, 128) = 10 × 112 = 1120 个程序块。
+#### 3.2 例子：M = 16 时切成多少个程序块
+
+M = 16 的 decode 步，16 个 token 各选 2 个专家，共 32 行分到 8 个专家上，平均每个专家 4 行。查到键 16 的配置：`BLOCK_SIZE_M` = 16，`BLOCK_SIZE_N` = 128。代进网格公式：`sorted_token_ids` 长 32 + 8 × 15 = 152，网格是 cdiv(152, 16) × cdiv(14336, 128) = 10 × 112 = 1120 个程序块。
 
 ![Mixtral 在 M = 16 时 fused_moe_kernel 的程序块网格（第一个 GEMM）](/img/in-post/tuning-configs-and-performance-regression-moe-grid.svg)
 
@@ -276,23 +256,23 @@ Table: fused MoE 调优配置里六个参数的含义
 
 - 每个专家的那一块里只有 4 行是真 token，其余 12 行是补齐的，读到填充值（等于 `topk_ids.numel()` = 32，一个不存在的行号）就不读不写，但这一块的矩阵乘照样按 16 行做；
 - 如果在 M = 16 时用了键 256 的配置（`BLOCK_SIZE_M` = 64），每个专家补到 64 行，有效行只剩 4 / 64 ≈ 6%。所以这个文件里 M ≤ 32 的键都选 16，48 到 96 选 32，128 到 512 选 64，1024 起才用 128；
-- 路由不均时（某个专家分到 20 行），那个专家要两块：20 行补到 32。网格的上界已经为这种情况留了位置，多出来的块按 `num_tokens_post_padded` 返回。
+- 路由不均时（某个专家分到 20 行），那个专家要两块：20 行补到 32。网格的上界已经为这种情况留了位置，多出来的块按 `num_tokens_post_padded` 返回；
+- 有活的 896 个程序块分给 H100 SXM 的 132 个 SM，按每个 SM 一次一个算，要排 896 ÷ 132 ≈ 6.8 轮：前 6 轮用掉 792 个，第 7 轮只剩 104 个，28 个 SM 空着。这种「块数除不尽 SM 数」的尾巴叫 wave quantization，也是分块参数影响速度的原因之一。
 
-分块参数还决定一个程序块占多少**共享内存**（shared memory，SM 上由同一个程序块的线程共享的片上内存，读写比显存快得多，但每个 SM 只有几百 KiB）：
+#### 3.3 `GROUP_SIZE_M` 改变发射的先后
 
-- 每一级流水线要放一块 A（`BLOCK_SIZE_M × BLOCK_SIZE_K`）和一块 B（`BLOCK_SIZE_K × BLOCK_SIZE_N`），bf16 每个数 2 字节，`num_stages` 级同时在途；
-- 一个 SM 上能同时驻留几个程序块，叫作**占用率**（occupancy）。驻留的越多，一个程序块等显存数据时，SM 越能切去算另一个。块开得太大，占用率就降下来。
+程序块按编号 `pid` 依次发射。kernel 开头把 `pid` 换算成「第几个 token 块、第几个权重块」，`GROUP_SIZE_M` 决定先走哪个方向：
 
-![fused MoE 配置的共享内存估算与 H100 的上限](/img/in-post/tuning-configs-and-performance-regression-smem.svg)
+![GROUP_SIZE_M 等于 1 和 4 时 12 个程序块的发射顺序，以及每个程序块读哪一块权重](/img/in-post/tuning-configs-and-performance-regression-group-order.svg)
 
 **说明**：
 
-- 这是按公式的估算，Triton 实际分配的量还和它怎样排布流水线有关，以编译结果为准；
-- 键 16 的配置估算 144 KiB，一个 SM 只能驻留一个程序块；键 1 的配置把 `BLOCK_SIZE_N` 减到 64，降到 80 KiB，能驻留两个。M = 1 时只有两行真 token，程序块大都在等权重从显存读进来，多驻留一个就能多藏一份等待；
-- 超过 227 KiB 的组合编译时报 `OutOfResources`，第三章的调优脚本直接跳过这些组合；
-- 有活的 896 个程序块分给 H100 SXM 的 132 个 SM，按每个 SM 一次一个算，要排 896 ÷ 132 ≈ 6.8 轮：前 6 轮用掉 792 个，第 7 轮只剩 104 个，28 个 SM 空着。这类「块数除不尽 SM 数」的尾巴（wave quantization）也是分块参数影响速度的原因之一。
+- 换算只有三步：`group_id = pid // (GROUP_SIZE_M × 列块数)`，组内 `pid_m` 先走，`pid_n = 组内编号 // GROUP_SIZE_M`；
+- 它不改变算什么，只改变先后，好处全来自 L2 命中。前提是同一个专家有好几个 token 块：M = 16 时每个专家通常只有一块，所以键 16 取 1；键 256 取 64。
 
-ROCm 上的文件还多出 `waves_per_eu`、`matrix_instr_nonkdim`、`kpack` 这几个 AMD GPU 特有的编译参数；少数文件有 `SPLIT_K`、`num_ctas`。
+> [!NOTE] 别的平台多出来的字段
+>
+> ROCm 上的文件还有 `waves_per_eu`、`matrix_instr_nonkdim`、`kpack` 这几个 AMD GPU 特有的编译参数；少数文件有 `SPLIT_K`、`num_ctas`。
 
 ### 4. 查找顺序与最近的键
 
@@ -350,53 +330,14 @@ def get_moe_configs(E, N, dtype, block_n=None, block_k=None, down_moe=False):
 
 节选去掉了类型注解和文档字符串。[`down_moe`](#down) 只在给第二个 GEMM 单独找文件时为真，第四章第 3 节讲。
 
-```python title="vllm/model_executor/layers/fused_moe/fused_moe.py：查表与兜底的两个函数（v0.35.0，节选）"
-def _get_configured_moe_config(w2_shape, dtype, M, block_shape=None):
-    """Config from an override or a tuned file, or None if neither applies."""
-    override_config = get_config()
-    if override_config:
-        return override_config
-
-    E, N = _moe_config_shape(w2_shape, dtype)
-    block_n = block_shape[0] if block_shape else 0
-    block_k = block_shape[1] if block_shape else 0
-    configs = get_moe_configs(E, N, dtype, block_n, block_k)
-    if configs:
-        # Pick the config tuned for the closest batch size
-        # !ref nearest
-        return configs[min(configs.keys(), key=lambda x: abs(x - M))]
-    return None
-
-
-def try_get_optimal_moe_config(w1_shape, w2_shape, top_k, dtype, M, block_shape=None):
-    config = _get_configured_moe_config(w2_shape, dtype, M, block_shape)
-    if config is None:
-        E, N = _moe_config_shape(w2_shape, dtype)
-        # !ref default
-        config = get_default_config(M, E, N, w1_shape[2], top_k, dtype, block_shape)
-    return config
-```
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：try_get_optimal_moe_config 为一次 MoE 调用取分块参数
-flowchart TB
-    S["<b>try_get_optimal_moe_config</b><br/>• w1、w2 的形状，top-k<br/>• dtype 字符串，M，block_shape"] --> O{"有 override_config 吗"}
-    O -- "有：测试与基准用" --> OV["用传进来的配置"]
-    O -- "没有" --> B{"批不变模式打开了吗"}
-    B -- "没打开" --> L["<b>依次找同名文件</b><br/>• 先找 VLLM_TUNED_CONFIG_FOLDER<br/>• 再找包内 configs/"]
-    L --> F{"找到了吗"}
-    F -- "找到" --> J["<b>读 JSON</b><br/>• 丢掉 triton_version<br/>• 取离 M 最近的键，用它的六个参数"]
-    F -- "都没有：警告一次" --> D["<b>get_default_config</b><br/>• 平时：按 M、E 的阈值算分块<br/>• 批不变模式：按形状取固定的一组，不看 M"]
-    B -- "打开：不读文件" --> D
-```
+拿到文件之后取离 M 最近的键；拿不到时用默认配置。这一步的源码和流程图见[《MoE 层（下）》「每步怎样查表」](/moe-layer-operators-selection-and-integration.html#3-每步怎样查表)，这里只看和调优文件有关的几点。
 
 **说明**：
 
 - [批不变模式](#bi)打开时不读这些文件，`get_default_config` 在这个模式下也不看 M：`get_batch_invariant_moe_config` 按架构、量化方式和专家形状查一张写在代码里的小表，表里没有就用 `BLOCK_SIZE_M` = `BLOCK_SIZE_N` = 64、`BLOCK_SIZE_K` = 32、`GROUP_SIZE_M` = 8。原因是调优配置按 M 变化，同一个请求在不同大小的 batch 里会用不同的分块，规约顺序跟着变，这正是批不变模式要消除的（[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)讲这个模式）；
 - [部署者的目录优先](#user)：`VLLM_TUNED_CONFIG_FOLDER` 下有同名文件就用它，不用重新打包 vLLM 就能换掉一个配置；
 - `get_moe_configs` 带 `lru_cache`，同一组（E, N, dtype, 块形状）在一个进程里只读一次文件，日志也只打一次；
-- [取最近的键](#nearest)用的是 `min`：距离相同时取先遇到的那个，也就是较小的键；M 超过 4096 时一律取 4096 那一组。
+- 取最近的键用的是 `min`：距离相同时取先遇到的那个，也就是较小的键；M 超过 4096 时一律取 4096 那一组。
 
 ![调优文件名的字段、JSON 的键与按 M 取最近键的过程](/img/in-post/tuning-configs-and-performance-regression-config-lookup.svg)
 
@@ -435,36 +376,7 @@ print(key, configs[key])
 
 ### 5. 找不到文件时的默认配置
 
-找不到文件时，`get_default_config` 按 M 和 E 用一组阈值算出分块参数。bf16 和逐张量 FP8 走的是最后一个分支：
-
-```python title="vllm/model_executor/layers/fused_moe/fused_moe.py：get_default_config 的通用分支（v0.35.0，节选）"
-if M <= 32:
-    block_m = 16
-elif M <= 96:
-    block_m = 32
-elif M <= 512:
-    block_m = 64
-else:
-    block_m = 128
-
-block_n = 64 if M <= 64 else 128
-block_k = 128 if dtype == "fp8_w8a8" or M <= 64 else 64
-
-# !ref group +2
-tokens_per_expert = M // max(E, 1)
-group_m = 16 if tokens_per_expert > 128 else 1
-
-num_warps = 4 if M <= 128 else 8
-
-if current_platform.is_rocm():
-    num_stages = num_stages_rocm
-elif M <= 32:
-    num_stages = 4
-else:
-    num_stages = 3
-```
-
-节选省略了源码里解释每条阈值的注释（小 batch 受访存限制、偏好长 K；大 batch 受算力限制、偏好大块和更多 warp），以及块量化 FP8 和 int4 / int8 两个分支。
+找不到文件时，`get_default_config` 按 M 和 E 用一组阈值算出分块参数：小 batch 受访存限制，取长 K、小块；大 batch 受算力限制，取大块和更多 warp。各量化格式的阈值表见[《MoE 层（下）》附录「默认的分块参数」](/moe-layer-operators-selection-and-integration.html#10-默认的分块参数)。
 
 假设把 Mixtral 换到一块 H100 PCIe 上，同样固定用 Triton。`get_device_name()` 返回 `NVIDIA H100 PCIe`，文件名是 `E=8,N=7168,device_name=NVIDIA_H100_PCIe.json`；目录里 `NVIDIA_H100_PCIe` 只有一个文件（`E=64,N=768` 的块量化 FP8），于是走默认配置。把 H100 SXM 那个文件的 18 个键逐个代进 `get_default_config`，两者并排：
 
@@ -472,7 +384,7 @@ else:
 
 **说明**：
 
-- 下行（默认）是一组阶梯：值相同的相邻键合成一格，格线就是上面代码里的阈值。`BLOCK_SIZE_M` 在 32 / 96 / 512 换档，`BLOCK_SIZE_N`、`BLOCK_SIZE_K` 在 64 换档，`num_warps` 在 128、`num_stages` 在 32 换档；`GROUP_SIZE_M` 看的是每个专家分到的 token 数 M // 8 > 128，即 M ≥ 1032，所以在 1024 和 1536 之间换档；
+- 下行（默认）是一组阶梯：值相同的相邻键合成一格，格线就是 `get_default_config` 的阈值。`BLOCK_SIZE_M` 在 32 / 96 / 512 换档，`BLOCK_SIZE_N`、`BLOCK_SIZE_K` 在 64 换档，`num_warps` 在 128、`num_stages` 在 32 换档；`GROUP_SIZE_M` 看的是每个专家分到的 token 数 M // 8 > 128，即 M ≥ 1032，所以在 1024 和 1536 之间换档；
 - 上行（调优）没有这种规律：`GROUP_SIZE_M` 在 1、16、32、64 之间来回跳，M = 4 时 `BLOCK_SIZE_N` 取 32、`BLOCK_SIZE_K` 取 256，都是搜索测出来的局部最优；
 - 18 个键里每个键都至少有一项不同，共 44 处。差得最多的是 M = 256 和 512，各 4 项；M = 1、16、24、32 只差 1 项。
 
@@ -492,7 +404,7 @@ layers/fused_moe/configs/E=8,N=7168,device_name=NVIDIA_H100_PCIe.json
 
 > **离线调一个配置文件要付出什么？[^q2]**
 
-### 1. 一条命令
+### 1. 调优的入口：`benchmark_moe.py`
 
 「调优」（autotune）的做法很直接：列出一批候选分块参数，每个都编译、在真卡上跑、计时，留下最快的那个。在部署机器上第一次遇到某个形状时当场做，叫在线 autotune（第五章第 4 节）；提前在一块同型号的卡上把常见形状都做完、存成文件，叫离线调优。vLLM 的 MoE 配置文件是后一种，由 `benchmarks/kernels/benchmark_moe.py` 生成。它的默认参数正好是本文的例子：
 
@@ -513,7 +425,7 @@ flowchart TB
     A["<b>读模型配置</b><br/>• E = 8，top-k = 2<br/>• 中间维度 14336，隐藏维度 4096"] --> B["<b>按并行方式切分</b><br/>• shard_intermediate_size = 2 × 14336 ÷ 2 = 14336<br/>• 文件名里的 N = 14336 ÷ 2 = 7168"]
     B --> C["<b>生成搜索空间</b><br/>• CUDA 上 1920 个组合<br/>• 块量化时去掉对不齐的"]
     C --> R["<b>Ray 分发</b><br/>• 每块 GPU 一个 BenchmarkWorker<br/>• 18 个 batch 大小轮流分给各 worker"]
-    R --> T["<b>BenchmarkWorker.tune</b><br/>• 对一个 batch 大小逐个测 1920 个组合，每个都要重新编译<br/>• 编译失败（OutOfResources）的跳过，留下最快的"]
+    R --> T["<b>BenchmarkWorker.tune</b><br/>• 对一个 batch 大小逐个测 1920 个组合，没编译过的先编译<br/>• 超出硬件资源（OutOfResources）的跳过，留下最快的"]
     T --> S["<b>save_configs</b><br/>• 用 get_config_file_name 拼文件名<br/>• 写入 triton_version 和 18 组参数"]
 ```
 
@@ -523,7 +435,7 @@ flowchart TB
 - `shard_intermediate_size` 是 `w1` 第二维（gate 与 up 拼在一起），文件名里的 N 是它的一半，和运行时取 `w2.shape[2]` 一致。源码里有一条注释专门提醒这一点；
 - `--tp-size 2` 只用来算一块卡上的权重形状，不要求有两块卡：脚本按本机可见的 GPU 数起 worker，每个 worker 在一块卡上单独测这块卡那一份形状。一块卡也能调出 TP=2 的文件，只是 18 个 batch 大小要排队测完。
 
-### 2. 搜索空间
+### 2. 搜索空间与共享内存上限
 
 ```python title="benchmarks/kernels/benchmark_moe.py：get_configs_compute_bound 在 CUDA 上的搜索空间（v0.35.0，节选）"
 # Reduced search space for faster tuning.
@@ -541,11 +453,23 @@ num_stage_range = [2, 3, 4, 5]
 
 - 六个参数取笛卡尔积：5 × 4 × 3 × 2 × 4 × 4 = 1920 个组合，每个 batch 大小都要测完这 1920 个；
 - 注释写明这是「为了调得快而缩小的空间」，作者想以后扩大它，再用性能模型剪枝；
-- 不少组合注定跑不起来：按第二章第 3 节的共享内存估算，1920 个组合里有 672 个超过 H100 单个程序块 227 KiB 的上限，例如 `BLOCK_SIZE_M` = `BLOCK_SIZE_N` = `BLOCK_SIZE_K` = 256、5 级流水线要 1280 KiB。这些组合大都会在编译时报 `OutOfResources`，被跳过，但编译这一步的时间已经花掉了；
 - 块量化 FP8 时，再去掉和量化块对不齐的组合：分块和量化块必须有一个整除另一个；
 - ROCm 上的空间大得多：fp16 时 `BLOCK_SIZE_M`、`BLOCK_SIZE_N`、`BLOCK_SIZE_K` 各 5 种，再乘上 `num_warps`、`GROUP_SIZE_M`、`waves_per_eu`、`matrix_instr_nonkdim`、`kpack`，共 40000 个组合；`tune` 开始前先按这个 batch 大小的矩阵形状剪枝。
 
-### 3. 一次测量
+**不少组合注定跑不起来**。分块参数决定一个程序块占多少**共享内存**（shared memory，SM 上由同一个程序块的线程共享的片上内存，读写比显存快得多，但每个 SM 只有几百 KiB）：
+
+- 每一级流水线要放一块 A（`BLOCK_SIZE_M × BLOCK_SIZE_K`）和一块 B（`BLOCK_SIZE_K × BLOCK_SIZE_N`），bf16 每个数 2 字节，`num_stages` 级同时在途；
+- 一个 SM 上能同时驻留几个程序块，叫作**占用率**（occupancy）。驻留的越多，一个程序块等显存数据时，SM 越能切去算另一个。块开得太大，占用率就降下来。
+
+![fused MoE 配置的共享内存估算与 H100 的上限](/img/in-post/tuning-configs-and-performance-regression-smem.svg)
+
+**说明**：
+
+- 这是按公式的估算，Triton 实际分配的量还和它怎样排布流水线有关，以编译结果为准；
+- 键 16 的配置估算 144 KiB，一个 SM 只能驻留一个程序块；键 1 的配置把 `BLOCK_SIZE_N` 减到 64，降到 80 KiB，能驻留两个。M = 1 时只有两行真 token，程序块大都在等权重从显存读进来，多驻留一个就能多藏一份等待；
+- 1920 个组合里有 672 个超过 227 KiB，例如 `BLOCK_SIZE_M` = `BLOCK_SIZE_N` = `BLOCK_SIZE_K` = 256、5 级流水线要 1280 KiB。它们大都会报 `OutOfResources`，被脚本跳过，但编译的时间已经花掉了。
+
+### 3. 一个候选组合怎样计时
 
 在 GPU 上计时，有三件事和 CPU 上不同：
 
@@ -595,7 +519,7 @@ avg = sum(latencies) / (num_iters * 10) * 1000  # us
 sequenceDiagram
     participant P as Python（benchmark_config）
     participant G as GPU 队列
-    P->>G: run()：第一次调用，Triton 按这组参数 JIT 编译出 kernel
+    P->>G: run()：第一次调用，这组参数没编译过就先 JIT 编译
     P->>G: current_platform.graph 捕获 10 次 run()，录成一张 CUDA Graph
     P->>G: graph.replay() × 5：热身，不计时
     loop i = 0 … 19
@@ -610,11 +534,11 @@ sequenceDiagram
 
 **说明**：
 
-- 第一次 `run()` 触发 Triton 的 JIT 编译：每个组合的六个参数都是编译期常量，换一组就要重新编译一个 kernel；
+- 第一次 `run()` 触发 Triton 的 JIT 编译：六个参数都是编译期常量，换一组就是另一个 kernel；
 - 把 10 次调用录进一个 [CUDA Graph](# "tip: CUDA 的一种执行方式：把一串 kernel 启动录下来，之后一次提交整串重放，省掉每次启动的 CPU 开销。") 再重放，测的是 GPU 上的执行时间，不含 Python 和启动开销；
 - 调优时 `num_iters` 是 20，最后取平均，单位是微秒；
 - 输入全是随机数：激活和权重取正态分布，门控输出也取正态分布，再由 top-k 选专家，所以 8 个专家分到的 token 数接近均匀。真实负载里专家冷热不均，测出来的最优值是在均匀路由下的；
-- 编译时报 `OutOfResources`（共享内存或寄存器不够）的组合直接跳过。
+- 报 `OutOfResources`（共享内存等硬件资源不够）的组合直接跳过。
 
 **测量有噪声，调优只比平均值**。同一个 kernel 连测两次，耗时也会差一点：GPU 时钟随温度和功耗浮动、显存和 L2 里残留的数据不同、每次的路由不同。`tune` 对每个组合只测一轮（20 次重放的平均），然后严格取最小的那个：
 
@@ -629,7 +553,7 @@ if kernel_time < best_time:
 - 同一块卡、同一个 kernel 重调两次，JSON 有几个键变了很正常，**不能拿「配置变了」当作「性能变了」的证据**；
 - 反过来，评审一份新配置时要看的是不加 `--tune` 的对比（第 6 节）：新旧配置各跑 100 次图重放；差距明显大于测量波动时，再独立复测确认。
 
-### 4. 分发与落盘
+### 4. 18 个 batch 大小的分发与落盘
 
 脚本用 [Ray](# "tip: 一个 Python 的分布式执行框架：把函数或类实例放到集群里的进程上跑，返回 future。") 在每块 GPU 上起一个 `BenchmarkWorker`（`@ray.remote(num_gpus=1)` 的 actor，一个 actor 独占一块卡），`main` 里的 `_distribute` 按下标轮流把 18 个 batch 大小派给它们，每个任务在一块卡上测完 1920 个组合。以第 6 节两块 H100 PCIe 的场景为例：
 
@@ -677,12 +601,17 @@ with open(filename, "w") as f:
 | 项目 | 数量 | 从哪来 |
 |---|---|---|
 | 测量次数 | 18 × 1920 = 34560 次 `benchmark_config` | 18 个 batch 大小乘 CUDA 上的搜索空间 |
-| 每次测量 | 1 次 JIT 编译 + 1 次图捕获（10 次调用）+ 5 次热身重放 + 20 次计时重放 | `benchmark_config`，调优时 `num_iters=20` |
+| 每次测量 | 1 次热身调用（没编译过就先编译）+ 1 次图捕获（10 次调用）+ 5 次热身重放 + 20 次计时重放 | `benchmark_config`，调优时 `num_iters=20` |
 | 并行度上限 | 18 块 GPU | 一个 batch 大小是一个任务，不再拆分 |
 | 一个文件覆盖 | 一组（E, N, GPU 型号, 量化方式, 块形状） | 文件名的五个字段 |
-| 额外的维护 | 每 50 个组合清一次 Triton 的 JIT 缓存，防止显存与内存耗尽 | `VLLM_MOE_TUNE_CACHE_CLEAR_INTERVAL`，默认 50 |
+| 额外的维护 | 每 50 个组合清一次 Triton 的进程内 JIT 缓存，防止显存与内存耗尽 | `VLLM_MOE_TUNE_CACHE_CLEAR_INTERVAL`，默认 50 |
 
 Table: 用 benchmark_moe.py 调一个配置文件的代价
+
+**说明**：
+
+- 测 34560 次，不等于编译 34560 次。18 个 batch 大小共用同一批 1920 组常量，Triton 又把编译结果存在磁盘上，换一个 batch 大小再遇到同一组常量时大多能直接读到（推断：依据是磁盘缓存键里没有 batch 大小，没有实测命中率）；
+- 每 50 个组合清掉的是进程内的缓存（`clear_triton_cache`），不是磁盘上的。
 
 **代价按乘法增长**：一个新 GPU 型号要为每个 MoE 模型、每种 TP / EP 切法、每种量化方式各调一个文件。H100 SXM 一个型号就积累了 62 个文件。脚本也只调 Triton 这一种 kernel，加 `--use-deep-gemm` 调优时直接报错。
 
@@ -832,9 +761,13 @@ kernel 新加一条代码路径时，要有一个开关决定某次调用走不�
 
 Table: fused_moe_kernel 三条新路径的开关与旧配置的处境
 
-**1、swap-AB：由旧的分块值决定。**
+#### 3.1 swap-AB：由旧的分块值决定
 
-2026-06-25 的 PR #36559 给 `fused_moe_kernel` 加了一个编译期开关 `SWAP_AB`：按转置来算输出（$$C^\top = B^\top A^\top$$），累加器的形状从 `BLOCK_SIZE_M × BLOCK_SIZE_N` 换成 `BLOCK_SIZE_N × BLOCK_SIZE_M`。Hopper 的 warpgroup 矩阵指令一次算 64 行，token 块不足 64 行时，交换之后由权重的 N 维去占这 64 行，token 少也不浪费。开不开由分块参数决定：
+2026-06-25 的 PR #36559 给 `fused_moe_kernel` 加了一个编译期开关 `SWAP_AB`：按转置来算输出（$$C^\top = B^\top A^\top$$），累加器的形状从 `BLOCK_SIZE_M × BLOCK_SIZE_N` 换成 `BLOCK_SIZE_N × BLOCK_SIZE_M`。Hopper 的 warpgroup 矩阵指令一次算 64 行，token 块不足 64 行时，交换之后由权重的 N 维去占这 64 行，token 少也不浪费：
+
+![BLOCK_SIZE_M = 16 时矩阵指令一次算 64 行：不交换只用上 16 行，交换后由权重的 128 列占满两条指令](/img/in-post/tuning-configs-and-performance-regression-swap-ab-rows.svg)
+
+开不开由分块参数决定：
 
 ```python title="vllm/model_executor/layers/fused_moe/utils.py：enable_swap_ab（v0.35.0）"
 def enable_swap_ab(BLOCK_SIZE_M: int, BLOCK_SIZE_N: int) -> bool:
@@ -860,9 +793,13 @@ def enable_swap_ab(BLOCK_SIZE_M: int, BLOCK_SIZE_N: int) -> bool:
 
 两个方向都不报错：前者是新路径被旧配置关掉，后者是旧配置被拿去驱动一条它没测过的路径。
 
-**2、权重走 TMA：新的键，不写就算打开。**
+#### 3.2 权重走 TMA：新的键，不写就算打开
 
-[TMA](# "tip: Tensor Memory Accelerator，Hopper 起有的硬件搬运单元：给它一块张量的描述，由它把这一块从显存搬进共享内存，线程不用逐个算地址。") 由硬件把一整块权重从显存搬进共享内存。[PR #63820](https://github.com/vllm-project/vllm/pull/63820) 给块量化 FP8 加了这条路径，开关写在启动 kernel 之前：
+[TMA](# "tip: Tensor Memory Accelerator，Hopper 起有的硬件搬运单元：给它一块张量的描述，由它把这一块从显存搬进共享内存，线程不用逐个算地址。") 由硬件把一整块权重从显存搬进共享内存：
+
+![同一块权重不用 TMA 与用 TMA 怎样从显存进到共享内存](/img/in-post/tuning-configs-and-performance-regression-tma-load.svg)
+
+[PR #63820](https://github.com/vllm-project/vllm/pull/63820) 给块量化 FP8 加了这条路径，开关写在启动 kernel 之前：
 
 ```python title="vllm/model_executor/layers/fused_moe/fused_moe.py：权重走不走 TMA（v0.35.0，节选）"
 use_tma_b = (
@@ -881,7 +818,7 @@ use_tma_b = (
 - [缺省值是 `True`](#usetma)：`configs/` 里给两个 GEMM 共用的文件没有一个写着 `USE_TMA`，于是在 Hopper 和 Blackwell 数据中心卡上，只要权重的两个维度能被分块整除，全部自动走新路径；
 - 这个 PR 没有改任何配置文件。好处是所有块量化 FP8 模型立刻受益（PR 标题写的是 GLM 5.3 端到端吞吐高 3.1%～3.4%），代价是旧文件里的 `num_stages`、`BLOCK_SIZE_K` 等值是在没有 TMA 的 kernel 上测出来的，换了搬运方式后是否仍然最优，没有人测过。
 
-**3、激活也走 TMA：另给一份文件。**
+#### 3.3 激活也走 TMA：另给一份文件
 
 [PR #64760](https://github.com/vllm-project/vllm/pull/64760) 再进一步：第一个 GEMM 的输出已经按专家排好序，第二个 GEMM（down 投影）就能把激活也整块搬进来。它要求的分块和第一个 GEMM 不一样，所以没有去改原来的文件，而是给第二个 GEMM 单独一份，文件名多一个 `_down`。这份文件里的键只有四五个，值只写用不用新路径，用的话再写分块：
 
@@ -1070,11 +1007,11 @@ fused_moe 加载器读不到的：9
 
 一张有序的候选表写在代码或配置里，按顺序取第一个能用的。第二章第 1 节里 MoE 后端的选择就是这样：CUDA 上的候选顺序是写死的列表，Hopper 上再按一段注释里的判断调整先后。
 
-**它解决的**：选择结果完全可预测，模型加载完打印一张「Backends selected for …」表，每类层用了哪个后端各占一行（考虑过哪些候选要开 `VLLM_LOGGING_LEVEL=DEBUG` 才看得到）；不需要任何测量，没有冷启动开销。怀疑这张表的判断时，可以用 `--moe-backend` 指定后端，绕过它，在同一台机器上把两个后端各跑一遍。
+**它解决的**：结果可预测，不需要测量，没有冷启动。
 
-**它解决不了的**：表里的顺序本身是一条性能判断。「FlashInfer 的其他非量化 MoE kernel 在 Hopper 上比 Triton 慢」写在注释里，没有日期、没有版本、没有基准编号，换了版本还成不成立，代码不会告诉你。它和调优文件有同样的过期问题，只是粒度更粗。
+**它解决不了的**：表里的顺序本身是一条性能判断，和调优文件一样会过期。「FlashInfer 的其他非量化 MoE kernel 在 Hopper 上比 Triton 慢」写在注释里，没有日期、版本和基准编号。而且表改一行，影响比改一个文件大得多：到 v0.34.0 为止 Hopper 上排第一的是 Triton，v0.35.0 把 FlashInfer CuTeDSL 插到最前面，所有在 H100 上跑不量化 MoE 的部署升级之后都换了一个 kernel，为 Triton 调好的那批 bf16 文件也不再被读到。
 
-表改了，影响也比改一个文件大得多。到 v0.34.0 为止，Hopper 上排第一的是 Triton；v0.35.0 把新的 FlashInfer CuTeDSL 插到最前面，所有在 H100 上跑不量化 MoE 的部署，升级之后都换了一个 kernel，为 Triton 调好的那批 bf16 文件也不再被读到。
+候选怎样登记、怎样回退、怎样指定，见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)。
 
 ### 2. 方案二：按形状的规则
 
@@ -1239,7 +1176,7 @@ flowchart TB
 
 > **vLLM 仓库里的性能测试，能不能拦住一次 MoE 变慢？[^q4]**
 
-这一章只写 vLLM v0.35.0 仓库里能找到的东西。
+这一章只写 vLLM v0.35.0 仓库里能找到的东西；别的仓库怎样把变慢拦在合入之前，见第七章。
 
 ### 1. 三层基准
 
@@ -1262,7 +1199,9 @@ Table: vLLM v0.35.0 仓库里与 MoE 性能相关的基准与 CI
 - CI 里的 MoE 测试会在 `configs/` 改动时触发，但它们检查的是数值，不是耗时：一个让 kernel 慢一倍的配置文件能通过全部测试；
 - JIT 监视器（`vllm/utils/jit_monitor.py`）在预热结束时打开，之后请求路径上再有 kernel 现场编译就告警，`--jit-monitor-mode=error` 时直接报错。它发现的是「突然卡一下」，发现不了「用了一个慢配置」。
 
-### 2. 比较与阈值
+### 2. 两次结果怎样比较
+
+#### 2.1 比较脚本只给比值，不判失败
 
 引擎层跑完之后，`compare-json-results.py` 把几次运行的 `benchmark_results.json` 对齐成表。它挑的指标是在线服务那一组：输出吞吐、P99（或中位数）TTFT、P99（或中位数）TPOT。
 
@@ -1271,6 +1210,8 @@ Table: vLLM v0.35.0 仓库里与 MoE 性能相关的基准与 CI
 3. 另有两个阈值 `--ttft-max-ms`（默认 3000）和 `--tpot-max-ms`（默认 100），各带 5% 的余量。它们是 [SLA](# "tip: Service Level Agreement，服务等级约定。这里指延迟上限：首 token 延迟 TTFT 和每个输出 token 的间隔 TPOT 不超过多少。")，用来找「满足延迟上限的最大并发」，不是回归阈值。
 
 脚本只算比值、标颜色，**任何比值都不会让它以非零状态退出**。「退了没有、退多少算退」由看表的人判断。
+
+#### 2.2 用标准误排除噪声
 
 latency 用例不在它的指标里，直接读 `vllm bench latency --output-json` 写出的文件：`avg_latency` 是均值，`latencies` 是每次的原始值。判断「退了没有」要看原始值，只看一个比值不够，因为**同一个版本跑两遍，结果本来就不一样**。用统计里的两个量来衡量：
 
@@ -1291,7 +1232,9 @@ latency 用例不在它的指标里，直接读 `vllm bench latency --output-jso
 
 ### 3. 一次退化怎样追到具体实现
 
-假设从 v0.34.0 升到 v0.35.0 之后，Mixtral 在 H100 上的 `latency_mixtral8x7B_tp2` 变慢了。按选择层从外到内排查：
+#### 3.1 按选择层从外到内排查
+
+假设从 v0.34.0 升到 v0.35.0 之后，Mixtral 在 H100 上的 `latency_mixtral8x7B_tp2` 变慢了：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -1313,9 +1256,11 @@ flowchart TB
 - 前两步只看日志，不用跑任何基准：后端和调优文件的命中都在启动时打印一次（作用范围是 `global`，只有全局编号为 0 的进程打印）。「Backends selected for …」表里，`moe` 一行写的是专家类的名字：`TritonExperts` 是 Triton，`FlashInferCuteDSLSm90Experts` 是 H100 上新的默认后端；
 - 这次升级，不加参数的部署在「MoE 后端变了吗」这一步就会答「变了」。固定成 `--moe-backend triton` 再比一次，能分清是换后端带来的，还是同一个后端自己变了；
 - 第四步把「配置」和「kernel」分开：`VLLM_TUNED_CONFIG_FOLDER` 优先于包内的目录，把旧版本的同名文件放进去，就能在新 kernel 上用旧配置跑；
-- 同样的思路适用于别的选择层：线性层可以用 `VLLM_DISABLED_KERNELS` 排除某个 kernel 类（它只影响 `vllm/model_executor/kernels/linear/` 下的选择）；IR 算子在开编译时，`VllmIRLoweringPass` 会在 debug 日志里打出每个算子选中了哪个 provider、各多少次（`Selected implementations: …`）。
+- 同样的思路适用于别的选择层：线性层可以用 `VLLM_DISABLED_KERNELS` 排除某个 kernel 类（它只影响 `vllm/model_executor/kernels/linear/` 下的选择）。
 
-**定位到哪次提交**。日志和 kernel 层对比能说清是哪一层，接下来要找到是哪个提交。还是 v0.34.0 升到 v0.35.0，先用 git 把范围缩小，再决定要不要二分。两个 tag 在不同的发布分支上，v0.34.0 不是 v0.35.0 的祖先，范围从两者的分叉点算起：
+#### 3.2 用 git 历史缩小到提交
+
+日志和 kernel 层对比能说清是哪一层，接下来要找到是哪个提交。还是 v0.34.0 升到 v0.35.0，先用 git 把范围缩小，再决定要不要二分。两个 tag 在不同的发布分支上，v0.34.0 不是 v0.35.0 的祖先，范围从两者的分叉点算起：
 
 ```bash title="在 vLLM 仓库里缩小 v0.34.0 → v0.35.0 的嫌疑范围"
 BASE=$(git merge-base v0.34.0 v0.35.0)
@@ -1350,6 +1295,8 @@ Table: v0.34.0 → v0.35.0 之间与 Mixtral 的 MoE 配置相关的提交（vLL
 - 两种部署的结论不同。没加 `--moe-backend` 的，先固定 Triton 再比：能复原就是新后端在这个负载上更慢，可以先固定旧后端，再带着数据报给上游。早就固定了 Triton 的，配置、查表、kernel 对 bf16 都没有变，嫌疑不在这条链上，要到 `fused_moe/` 里其余的提交（例如权重处理）或者 MoE 以外的地方去找；
 - 嫌疑范围缩不下来时用 `git bisect`：每一步检出中间的提交、跑一次基准、标 good 或 bad，1732 个提交最多 ⌈log₂ 1732⌉ = 11 步。
 
+#### 3.3 缩不下来时：自动二分
+
 `git bisect run` 能把每一步自动化，前提是有一个「快了退出 0、慢了退出 1」的脚本。用 kernel 层的基准做判据，比端到端快得多：
 
 ```bash title="bisect_moe.sh：键 8 的 kernel 耗时超过阈值就判为 bad"
@@ -1377,37 +1324,263 @@ awk -v t="$T" -v l="$LIMIT_US" 'BEGIN { exit (t > l) ? 1 : 0 }'
 
 第四章的三个现象（文件里没有 kernel 版本、新路径由旧配置决定、9 个文件读不到）在 v0.35.0 里都没有自动检查。下面三种补法是本文的建议，不是 vLLM 的现行规定，代价不同：
 
-**1、方案一：检查文件名能否被加载器拼出。**
+#### 4.1 检查文件名能否被加载器拼出
 
 在 CI 里跑一遍第四章第 6 节那样的脚本，任何 `dtype`、`backend` 字段不在加载器取值范围内的文件都让 PR 失败。它只用 CPU、几秒钟，能拦住那 9 个文件这一类错误；拦不住过期。
 
-**2、方案二：在配置文件里记录 kernel 的指纹，加载时比较。**
+#### 4.2 在配置文件里记录 kernel 的指纹，加载时比较
 
 `save_configs` 已经写了 `triton_version`，再写一个 `fused_moe_kernel` 源码的哈希，加载时和当前源码比较，不一致就打一条警告。它能让「过期」第一次被看见，代价是每次改动 kernel（包括格式化）都会让全部三百多个文件同时告警，需要有人判断哪些改动值得重调。
 
-**3、方案三：改 kernel 的 PR 附带 kernel 层的对比。**
+#### 4.3 改 kernel 的 PR 附带 kernel 层的对比
 
 要求改动 `fused_moe_kernel` 的 PR 在若干代表性文件上跑 `benchmark_moe.py`，给出改动前后的耗时，必要时一并重调。PR #46642 就是这样做的（同时改 kernel、默认配置并重调 8 个文件）。代价是 GPU 时间和评审时间，而且只能覆盖作者手上有的卡。
 
-三者可以叠加：方案一挡住确定的错误，方案二让过期可见，方案三决定哪些过期值得花 GPU 时间去修。
+三者可以叠加：第一种挡住确定的错误，第二种让过期可见，第三种决定哪些过期值得花 GPU 时间去修。第三种现在靠作者自觉贴数据，要让机器来判，就是下一章的性能门禁。
 
-## 七、本文小结
+## 七、性能门禁
+
+> **怎样让变慢的改动合不进来？[^q5]**
+
+上一章的基准都要人去跑、去看。**性能门禁**是让机器来判：跑一个固定的用例，和存好的数比，差出阈值就让检查失败。
+
+### 1. 门禁要定的五件事
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：一道性能门禁从跑用例到放行或拦下
+flowchart TB
+    A["<b>在固定机型上跑用例</b><br/>• 每次独立启动，丢掉热身<br/>• 取多次或稳态窗口的中位数"] --> B{"有这个机型的基线吗"}
+    B -- "没有" --> N["<b>不能当作通过</b><br/>• 先在这个机型上录一条基线"]
+    B -- "有" --> C{"和基线差多少"}
+    C -- "在阈值内" --> P["通过"]
+    C -- "慢出阈值" --> F["<b>不通过</b><br/>• 按第六章第 3 节排查<br/>• 确实值得变慢的，走换基线"]
+    C -- "快出阈值" --> U["<b>提示换基线</b><br/>• 不换，以后退回原来的速度也查不出"]
+    F --> S["<b>换基线</b><br/>• 改基线文件，单独说明理由<br/>• 由负责这个用例的人签字"]
+    U --> S
+```
+
+| 要定的事 | 怎样定 | 定错了会怎样 |
+|---|---|---|
+| 基线存在哪 | 和代码放在同一个仓库里，改动走评审 | 存在外部看板上，某次变慢之后基线跟着变慢，没人批准过 |
+| 按什么分开存 | 机型，再加会影响速度的软件环境 | 拿 H100 的数去比 GB200，永远通过 |
+| 阈值取多少 | 同一个版本重复跑，看波动有多大，再放宽一些 | 比波动窄，天天误报，最后被关掉；太宽，小退化一次次放过去 |
+| 单边还是双边 | 至少拦慢的一边；快的一边要提醒 | 只看慢的一边又不提醒，变快之后再退回来不会报警 |
+| 谁能换基线 | 指定负责人，换基线的提交里写原因 | 谁的检查红了谁就改基线，门禁等于没有 |
+
+Table: 一道性能门禁要定的五件事
+
+vLLM v0.35.0 在自己的 CI 里没有这样一道门禁（第六章第 1 节）。下面看两个有的仓库，它们在「阈值怎样写」上走了两条路。
+
+### 2. SGLang：在测试里写死界限
+
+SGLang v1.0.0 的性能测试是普通的单元测试，界限直接写在代码里。其中一个跑的正好是 Mixtral-8x7B、TP=2：
+
+```python title="test/registered/basic_perf/test_moe_throughput.py：Mixtral-8x7B 在两块卡上的吞吐（SGLang v1.0.0，节选）"
+register_cuda_ci(est_time=268, stage="nightly", runner_config="2-gpu-large")
+...
+        check_perf(
+            self,
+            at_least(
+                "output_throughput",
+                res["output_throughput"],
+                2660,
+                amd=2100,
+                unit="token/s",
+            ),
+        )
+```
+
+**说明**：
+
+- `at_least` 管吞吐，低于界限就失败；延迟用 `at_most`；只想打印、不判断的用 `reported`；
+- AMD 的机器另有一个界限 `amd=2100`；
+- 只在 CI 里断言，本地运行只打印：`perf_bench_kit.py` 开头写着「Bounds are tuned per CI runner」，界限是按 CI 那台机器定的，换一台就不成立；
+- 这个用例每晚跑一次，不在每个 PR 上跑。所以它拦的不是某个 PR，而是把发现变慢的时间缩短到一天。
+
+它的好处是简单，换界限就是改一行代码，自然经过评审。代价是单边：吞吐从 2700 涨到 3200，再退回 2700，全程都是绿的。
+
+### 3. Megatron-LM：基线文件加 5%
+
+Megatron-LM core_v0.21.0 的功能测试把一次运行的记录存成基线文件，和用例放在一起，每种机型一份。以一个 32 层、隐藏维度 4096 的 GPT 用例 `gpt3_7b_tp1_pp4_memory_speed` 为例：
+
+| 机型 | 基线文件 | 第 6 到 20 步的耗时中位数 | 什么时候跑 |
+|---|---|---:|---|
+| DGX H100 | `golden_values_dev_dgx_h100.json` | 1.060 秒 | 每个合并请求（`scope: [mr]`） |
+| DGX GB200 | `golden_values_dev_dgx_gb200.json` | 0.785 秒 | 每晚 |
+| DGX GB300 | `golden_values_dev_dgx_gb300.json` | 0.715 秒 | 每晚 |
+
+Table: 同一个用例在三种机型上的基线（Megatron-LM core_v0.21.0）
+
+界限写在测试脚本里：
+
+```python title="tests/functional_tests/python_test_utils/test_pretraining_regular_pipeline.py：CHECK_THRESHOLDS（core_v0.21.0，节选）"
+CHECK_THRESHOLDS = {
+    "iteration-time": [common.ApproximateTest(atol=0, rtol=0.05)],
+    "mem-allocated-bytes": [common.ApproximateTest(atol=0, rtol=0.05)],
+    "mem-max-allocated-bytes": [common.ApproximateTest(atol=0, rtol=0.05)],
+```
+
+把 H100 那份基线代进去：
+
+![H100 基线文件里第 6 到 20 步的每步耗时、中位数与上下 5% 的界限](/img/in-post/tuning-configs-and-performance-regression-gate-band.svg)
+
+**说明**：
+
+- **先丢掉热身，再取中位数**：短用例（最后一步不超过 25）只看第 5 到 20 步。第 2 步是 11.01 秒，把它算进平均值，后面慢 5% 根本看不出来；
+- **双边**：用的是 `np.isclose`，快出 5% 也不通过。变快的那次就得把基线换掉，以后退回来才查得出；
+- **显存也有门禁**：`mem-max-allocated-bytes` 用同样的 5%；
+- **5% 是一个统一的数**，不是每个用例各算一个。仓库里另有 `compute_golden_statistics.py`：给它几次运行的结果，它取最大的相对偏差乘 1.5（至少 0.1%），给出建议的容差。
+
+更新基线的做法写在 `tests/README.md`：先从一次 CI 运行里下载新的记录，`--only-failing` 只取没通过的用例，提交时确认只改了自己要更新的那几份。
+
+### 4. 动手：一个最小的门禁
+
+把上面几点合起来，一百行以内就能写出来。阈值用 Megatron 那个脚本的算法，方向上慢了就拦、快了只提醒：
+
+```python title="perf_gate.py（完整脚本）"
+"""一个最小的性能门禁：按机型存基线，阈值由重复运行的波动定，退化时以非零状态退出。
+
+用法：
+  python perf_gate.py record baseline.json <机型> <提交> <签字人> <run.json> [<run.json> ...]
+  python perf_gate.py check  baseline.json <机型> <run.json> [<run.json> ...]
+
+每个 run.json 是一次独立启动的结果，例如 {"avg_latency": 2.10}，数值越小越好。
+"""
+import json
+import os
+import sys
+from statistics import median
+
+METRIC = "avg_latency"
+FLOOR = 0.02        # 阈值下限：至少容忍 2%
+MULTIPLIER = 1.5    # 观察到的最大偏差再放宽 1.5 倍
+PASS, REGRESSED, NO_BASELINE = 0, 1, 2
+
+
+def load_runs(paths):
+    values = []
+    for path in paths:
+        with open(path) as f:
+            values.append(json.load(f)[METRIC])
+    return values
+
+
+def read_baselines(path):
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        return json.load(f)
+
+
+def record(path, device, commit, approved_by, runs):
+    """写入一条基线。阈值 = max(下限, 各次运行离中位数的最大相对偏差 × 1.5)。"""
+    values = load_runs(runs)
+    mid = median(values)
+    spread = max(abs(v - mid) / mid for v in values)
+    baselines = read_baselines(path)
+    baselines[device] = {
+        "median": mid,
+        "tolerance": round(max(FLOOR, spread * MULTIPLIER), 4),
+        "runs": len(values),
+        "commit": commit,
+        "approved_by": approved_by,
+    }
+    with open(path, "w") as f:
+        json.dump(baselines, f, indent=2, ensure_ascii=False)
+    print(f"{device}：中位数 {mid:.3f}，最大偏差 {spread:.2%}，"
+          f"阈值 {baselines[device]['tolerance']:.2%}")
+    return PASS
+
+
+def check(path, device, runs):
+    base = read_baselines(path).get(device)
+    if base is None:
+        print(f"没有 {device} 的基线：不能当作通过")
+        return NO_BASELINE
+    now = median(load_runs(runs))
+    change = now / base["median"] - 1
+    tol = base["tolerance"]
+    line = f"{device}：{base['median']:.3f} → {now:.3f}（{change:+.2%}，阈值 ±{tol:.2%}）"
+    if change > tol:
+        print(line, "退化：不通过")
+        return REGRESSED
+    if change < -tol:
+        print(line, "通过，但比基线快出阈值：请更新基线")
+        return PASS
+    print(line, "通过")
+    return PASS
+
+
+if __name__ == "__main__":
+    mode, path, device, *rest = sys.argv[1:]
+    if mode == "record":
+        commit, approved_by, *runs = rest
+        sys.exit(record(path, device, commit, approved_by, runs))
+    sys.exit(check(path, device, rest))
+```
+
+用第六章第 2 节那组示意数据跑一遍（基准 5 次、候选 A 和 B 各 5 次），再加一组变快的和一个没有基线的机型：
+
+```text title="perf_gate.py 的输出（Python 3.9.6，CPU；输入是示意数据，不是实测）"
+$ perf_gate.py record baseline.json H100 abc1234 alice base1.json base2.json base3.json base4.json base5.json
+H100：中位数 2.100，最大偏差 0.95%，阈值 2.00%
+退出码 0
+$ perf_gate.py check baseline.json H100 a1.json a2.json a3.json a4.json a5.json
+H100：2.100 → 2.200（+4.76%，阈值 ±2.00%） 退化：不通过
+退出码 1
+$ perf_gate.py check baseline.json H100 b1.json b2.json b3.json b4.json b5.json
+H100：2.100 → 2.120（+0.95%，阈值 ±2.00%） 通过
+退出码 0
+$ perf_gate.py check baseline.json H100 fast1.json fast2.json fast3.json
+H100：2.100 → 2.000（-4.76%，阈值 ±2.00%） 通过，但比基线快出阈值：请更新基线
+退出码 0
+$ perf_gate.py check baseline.json H200 b1.json
+没有 H200 的基线：不能当作通过
+退出码 2
+```
+
+**说明**：
+
+- 基准 5 次的中位数是 2.10，离得最远的 2.12 和 2.08 差 0.95%，乘 1.5 是 1.43%，低于下限，所以阈值取 2%。下限是为了防止碰巧几次很接近，阈值窄到天天误报；
+- 候选 A 慢 4.76%，退出码 1，CI 就此失败；候选 B 慢 0.95%，在阈值内；
+- 没有基线时返回 2，不是 0。新机型第一次上 CI 时，「没有基线」要让人看见，而不是悄悄变绿，这和缺调优文件只打一条警告正好相反；
+- `commit` 和 `approved_by` 两项不参与计算，是给以后查「这个数是谁、在哪个版本上定的」用的。
+
+### 5. 接到自己的 CI
+
+以本文的 Mixtral、TP=2、固定 Triton 为例：
+
+1. **选用例**：kernel 层用 `benchmark_moe.py` 不加 `--tune`，只跑键 8 和键 256，对应 decode 和 prefill（第二章第 4 节）；引擎层用 `vllm bench latency --output-json`，它写出的 `avg_latency` 就是上面脚本要的字段；
+2. **固定环境**：固定一台机器、一种卡，机器上不跑别的任务；`--moe-backend triton` 写死，免得默认后端一换，门禁测的就不是原来那个 kernel；
+3. **录基线**：在当前主干上独立启动至少 5 次，`record` 写入，提交进仓库；
+4. **分两档跑**：kernel 层几分钟，改了 `fused_moe/` 的 PR 就跑；引擎层每晚跑；
+5. **失败之后**：先原样重跑一次，仍然失败再按第六章第 3 节排查。确认值得变慢的（例如修了一个错误），单独提一次换基线的提交，写明原因，由负责人批准。
+
+门禁只看得见它跑的那几个用例。没进用例的形状、卡型和量化方式变慢了，仍然只能靠第六章的办法发现。
+
+## 八、本文小结
 
 1. **调优配置怎样被查到**：vLLM v0.35.0 里，走 Triton 的 fused MoE 用（E, N, GPU 型号, 量化方式, 块形状）拼出文件名，在 `VLLM_TUNED_CONFIG_FOLDER` 和包内 `configs/` 里依次找；JSON 的键是 batch 大小，值是六个 Triton 编译期常量，运行时取离 M 最近的键。文件名里没有隐藏维度、top-k 和 kernel 版本。
 2. **找不到时**：用 `get_default_config` 按 M、E 的阈值算出分块，结果正确，可能更慢，只打一条 `warning_once`。
-3. **生成的代价**：`benchmark_moe.py --tune` 对 18 个 batch 大小各测 1920 个组合，共 34560 次带 JIT 编译的测量，每个组合只比 20 次重放的平均值；一个文件只覆盖一种（模型形状 × 卡 × 量化方式），必须在目标卡上跑。分块参数决定程序块数、补齐的空行和共享内存占用：Mixtral 在 M = 16 时是 1120 个程序块、每块四分之一是真 token、每块约 144 KiB 共享内存。
+3. **生成的代价**：`benchmark_moe.py --tune` 对 18 个 batch 大小各测 1920 个组合，共 34560 次测量，每个组合只比 20 次重放的平均值；一个文件只覆盖一种（模型形状 × 卡 × 量化方式），必须在目标卡上跑。分块参数决定程序块数、补齐的空行和共享内存占用：Mixtral 在 M = 16 时是 1120 个程序块、每块四分之一是真 token、每块约 144 KiB 共享内存。
 4. **生命周期**：配置文件里没有 kernel 的版本，kernel 改了旧配置照样加载。Mixtral 在 H100 上的文件自 2024-03-14 未变，其间 `fused_moe_kernel` 被改了 35 次。kernel 新加一条路径时，旧配置可能把它关掉，也可能把它打开；还有 9 个文件的名字加载器永远拼不出来。
 5. **四种选择策略**：静态优先级表和按形状的规则没有启动开销，前者的判断会过期，改一行就给所有部署换一个 kernel，后者和 kernel 一起演进；离线调优表零开销、可分发，但覆盖靠人工、过期没人知道；在线 autotune 把软件版本甚至 kernel 源码哈希放进缓存键，过期能被正确识别，代价是测量时间和请求路径上的尖刺风险。
 6. **回归体系**：vLLM 仓库里有 kernel 层和引擎层的基准（都要手动运行），CI 只检查 MoE 的数值和 JIT 尖刺，比较脚本只给比值不判失败。先用标准误排除噪声，再按「后端 → 调优文件命中 → kernel 层对比 → 换配置复原」逐层定位，最后用 `git log -- <文件>`、`git log -L` 缩小提交范围，缩不下来再 `git bisect run`。
+
+7. **性能门禁**：基线放进仓库、按机型分开，阈值由重复运行的波动定，慢出阈值就失败，换基线要有人签字。SGLang 在测试里写死单边界限，每晚跑；Megatron-LM 存基线文件，取稳态窗口的中位数，上下 5% 都不通过。
+
+调优配置是 kernel 的一部分，却和 kernel 分开存放、分开演进，加载时不会有任何报错。所以「不变慢」只能靠门禁和回归体系保证。
 
 **落地顺序**：
 
 1. 每类卡上线前，先看启动日志里 `moe` 一行是哪个后端；是 Triton 的，再 `grep "Using default MoE config"` 启动日志，确认每个 MoE 模型都读到了为这块卡调的文件；
 2. 缺文件就按第三章第 6 节补：基线、调优、kernel 层验证、引擎层验证，先用 `VLLM_TUNED_CONFIG_FOLDER` 上线，再提交上游；
 3. 升级 vLLM 前后，各跑几遍覆盖主力模型的 latency 用例，用均值差和标准误判断是不是退化；
-4. 确认退化后，先看日志和 git 历史（后端、配置文件、kernel 函数体），再上 kernel 层对比和 bisect。
+4. 确认退化后，先看日志和 git 历史（后端、配置文件、kernel 函数体），再上 kernel 层对比和 bisect；
+5. 主力模型的用例稳定之后，给它录基线，接进 CI 当门禁。
 
-## 八、自测
+## 九、自测
 
 1. Mixtral-8x7B 用 TP=4 跑在 H100 SXM 上，bf16 权重，加了 `--moe-backend triton`。vLLM v0.35.0 会去找哪个调优文件名？
 
@@ -1457,12 +1630,20 @@ awk -v t="$T" -v l="$LIMIT_US" 'BEGIN { exit (t > l) ? 1 : 0 }'
    比值 2.10 ÷ 2.13 ≈ 0.986。合并标准误 $$\sqrt{0.007^2 + 0.020^2} \approx 0.021$$ 秒，均值差 0.03 秒约 1.4 倍，和噪声分不开，不能下结论。升级后的标准误明显变大，先查波动从哪来（例如同机有别的负载），再加大 `--num-iters` 重测。
    </details>
 
+9. 一个用例的耗时基线是 1.060 秒，门禁是上下 5%。某个 PR 之后变成 0.98 秒，Megatron-LM 的检查会怎样？如果直接放行、不换基线，下个月退回 1.06 秒时会怎样？
+
+   <details markdown="1"><summary>答案</summary>
+   0.98 ÷ 1.060 ≈ 0.925，快出 7.5%，`np.isclose` 是双边比较，不通过，要更新基线。如果放行而不换基线，退回 1.06 秒时和旧基线一样，检查是绿的，8% 的退化没有人知道。
+   </details>
+
 [^q0]: 结果仍然正确，性能可能变差，几乎没有人会注意到。`get_config_file_name` 用 `get_device_name()` 拼出的文件名在 `VLLM_TUNED_CONFIG_FOLDER` 和包内 `configs/` 里都找不到时，`get_moe_configs` 打一条「Using default MoE config. Performance might be sub-optimal! Config file not found at …」的 `warning_once`（每台机器本地编号为 0 的进程打一次），返回空；`try_get_optimal_moe_config` 改用 `get_default_config` 按 M 和 E 的阈值算分块。没有指标、没有异常，JIT 监视器也不管这件事。发现靠读启动日志，或在这块卡上跑基准与别的卡对比；修复是在这块卡上跑 `benchmark_moe.py --tune`，把结果放进 `VLLM_TUNED_CONFIG_FOLDER` 或提交上游。H200 家族是例外：名字里有 `H200` 一段的型号统一读 `NVIDIA_H200` 的文件。详见[第二章](#二一次-moe-调用怎样拿到分块参数)和[第四章](#四调优配置的生命周期)。
 
 [^q1]: 旧配置照样被加载，不报错也不告警。配置文件的名字和内容里都没有 kernel 的版本，唯一的版本信息 `triton_version` 只在 94 个文件里有，而且加载时被 `pop` 丢掉，不做比较。Mixtral 在 H100 上的文件自 2024-03-14 未变，其间 `fused_moe_kernel` 被 35 个提交改过；2026-06 加入的 swap-AB 由分块参数决定是否打开，旧文件的值可能永远关掉新路径（`E=256,N=128` 的 H100 块量化 FP8 文件 18 个键都不满足条件），也可能把没测过的路径打开；2026-10 加入的 TMA 路径则对没写 `USE_TMA` 的旧文件一律打开。是否仍然最优只有重跑 `benchmark_moe.py` 才知道。详见[第四章](#四调优配置的生命周期)。
 
-[^q2]: 在目标卡上对 18 个 batch 大小各测一遍搜索空间：CUDA 上是 5 × 4 × 3 × 2 × 4 × 4 = 1920 个组合，共 34560 次测量；每次测量要 JIT 编译一个新 kernel、录一个 10 次调用的 CUDA Graph、热身 5 次、计时重放 20 次。并行度上限是 18 块 GPU（一个 batch 大小一个任务）。一个文件只覆盖一组（E, N, GPU 型号, 量化方式, 块形状），每个新型号要为每个模型形状、每种并行切法和量化方式各调一次；输入是随机的，专家负载接近均匀；每个组合只比一轮平均值，差距在噪声以内的组合谁被选中看运气，所以评审新配置要用不加 `--tune` 的模式前后对比。详见[第三章](#三调优配置怎样生成)。
+[^q2]: 在目标卡上对 18 个 batch 大小各测一遍搜索空间：CUDA 上是 5 × 4 × 3 × 2 × 4 × 4 = 1920 个组合，共 34560 次测量；每次测量先调用一次（没编译过的组合要 JIT 编译），再录一个 10 次调用的 CUDA Graph、热身 5 次、计时重放 20 次。并行度上限是 18 块 GPU（一个 batch 大小一个任务）。一个文件只覆盖一组（E, N, GPU 型号, 量化方式, 块形状），每个新型号要为每个模型形状、每种并行切法和量化方式各调一次；输入是随机的，专家负载接近均匀；每个组合只比一轮平均值，差距在噪声以内的组合谁被选中看运气，所以评审新配置要用不加 `--tune` 的模式前后对比。详见[第三章](#三调优配置怎样生成)。
 
 [^q3]: 静态优先级表与按形状的规则都没有启动和测量开销，可解释性高；前者把性能判断写死在列表和注释里，硬件或下层库变了不会过期提示，后者的阈值不可能处处最优，但和 kernel 在同一个 PR 里演进。离线调优表运行时只多一次查找、可随仓库分发，代价是覆盖靠人工（形状 × 型号 × 量化方式）、键之间只能取最近值，而且过期不可见。在线 autotune 在部署机器上按真实形状测，把软件版本乃至 kernel 源码哈希放进缓存键，过期能被正确识别，代价是启动或首个请求上的测量时间、测量噪声，以及预热后遇到新形状时的延迟尖刺。详见[第五章](#五四种选择策略的代价)。
 
 [^q4]: 拦不住。CI 里与 MoE 相关的是 `MoE Kernels`（改了 `fused_moe/` 包括 `configs/` 就触发，但只比数值）和 JIT 监视器的端到端测试（只抓预热后的编译与 autotune）。性能基准分 kernel 层（`benchmark_moe.py`、`benchmark_moe_defaults.py`）和引擎层（`.buildkite/performance-benchmarks/`，含 Mixtral-8x7B TP=2 的 latency 与 throughput 用例），都要手动运行；`compare-json-results.py` 只输出比值和颜色，不以失败退出。发现变慢靠人看结果，判断前先用均值差和标准误排除噪声；其中 latency、throughput 用例没有固定后端，v0.35.0 在 H100 上测的是 FlashInfer，不是读调优文件的 Triton。定位按「后端 → 调优文件命中 → kernel 层对比 → 用 `VLLM_TUNED_CONFIG_FOLDER` 换配置复原」逐层进行，再用 `git log -- <配置文件>`、`git log -L ':^def fused_moe_kernel(:…'` 缩小提交范围，必要时 `git bisect run`。详见[第六章](#六性能回归体系)。
+
+[^q5]: 给主力用例设一道性能门禁：在固定机型上跑，和仓库里存的基线比，慢出阈值就让检查失败。要定五件事：基线和代码放在一起、改动走评审；按机型分开存；阈值由同一版本重复运行的波动定，再放宽一些；至少拦慢的一边，快出阈值时提醒换基线；换基线要写原因、由负责人签字。SGLang v1.0.0 在测试里写死界限，例如 Mixtral-8x7B、两块卡的输出吞吐不低于 2660 token/s，单边、每晚跑；Megatron-LM core_v0.21.0 按机型存基线文件，取第 5 到 20 步耗时的中位数，上下 5% 都不通过。vLLM v0.35.0 自己的 CI 里没有这样的检查。门禁只管得到它跑的用例。详见[第七章](#七性能门禁)。

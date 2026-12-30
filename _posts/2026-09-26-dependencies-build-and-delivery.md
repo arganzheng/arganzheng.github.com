@@ -9,7 +9,7 @@ catalog: true
 
 > **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期），FlashInfer 基于 0.7.6.post1，SGLang 基于 v1.0.0；讲历史的例子保留当时的版本。
 
-[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)讲怎样保证换了实现结果还对，[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)讲怎样保证一直快。这一篇讲第三类持续的保证：**一个 kernel 写好以后，怎样以二进制的形式到达用户的 GPU，并且在升级时不出事**。
+[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)讲怎样保证换了实现结果还对，[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)讲怎样保证一直快。这一篇讲交付：**一个 kernel 写好以后，怎样以二进制的形式到达用户的 GPU，并且在升级时不出事**。
 
 例子是 vLLM v0.35.0 依赖 FlashInfer 的那一行：
 
@@ -24,63 +24,65 @@ apache-tvm-ffi==0.1.11
 - 11-30，改到 0.7.6；
 - 12-04，又改到 0.7.6.post1。这次是补救：升到 0.7.6 之后，CI 上一个 H100 测试要先花约 13.5 分钟编译一个 kernel，超时了。
 
-看上去只是改一个版本号，为什么会多出 13.5 分钟？因为它牵动了三类安装包、一个 Docker 镜像、几个磁盘缓存目录和 CI 的全量测试。本文从头到尾用这次真实的升级做例子：**把 vLLM 的 FlashInfer 从 0.7.4 升到 0.7.6**。核心问题是：
+看上去只是改一个版本号，为什么会多出 13.5 分钟？因为它牵动了 FlashInfer 的几类安装包、一个 Docker 镜像、几个磁盘缓存目录和 CI 的全量测试。本文从头到尾用这次真实的升级做例子：**把 vLLM 的 FlashInfer 从 0.7.4 升到 0.7.6**。核心问题是：
 
-> **把 vLLM 依赖的 FlashInfer 从 0.7.4 升到 0.7.6，要改哪几处、重新构建什么、上线后第一次启动会多做什么，为什么四天后又要改一次？[^q0] vLLM 与 SGLang 钉了不同版本的 FlashInfer，意味着什么？[^q1] 引入一个外部算子库时，按 commit 从源码构建、pip 钉版本、运行时接入三种方式各适合什么情况？[^q2]**
-
-> **一个外部 kernel 到达用户的 GPU 要过三道关：版本钉在哪里，二进制在什么时候编出来，编出来的二进制和用户机器上的 Python、PyTorch、CUDA、GPU 架构对不对得上。每道关都有代价：维护负担、首次启动时间、包体积。**
+> **把 vLLM 依赖的 FlashInfer 从 0.7.4 升到 0.7.6，要改哪几处、重新构建什么、上线后第一次启动会多做什么，为什么四天后又要改一次？[^q0] vLLM 与 SGLang 钉了不同版本的 FlashInfer，意味着什么？[^q1]**
 
 ## 一、总览
 
-本文按**一个外部 kernel 从源码到用户 GPU 的路径**来组织。第二章先把交付物摊开：一个 vLLM 部署里有哪些二进制、各从哪来、版本钉在哪；第三到五章是开头说的三道关：第三章讲外部算子进来的三种方式，即版本钉在哪里；第四章讲二进制在什么时候编出来（构建时还是首次调用时）；第五章讲编出来的二进制要和什么对齐；第六章把三道关合起来，走一遍 FlashInfer 的升级。
+本文按**一个外部 kernel 从源码到用户 GPU 的路径**来组织。第二章先把交付物摊开：一个 vLLM 部署里有哪些二进制、各从哪来、版本钉在哪；第三章讲外部算子怎样进来、版本由谁钉；第四章讲二进制在什么时候编出来，构建时还是首次调用时；第五章讲编出来的二进制要和什么对齐；第六章讲对不上时报什么错、怎样查；第七章把前面几章合起来，走一遍 FlashInfer 的升级。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：从交付物的组成到一次升级
 flowchart TB
     C2["<b>交付物的组成（第二章）</b><br/>• 一个扩展从源码到被导入的七步<br/>• wheel 里的扩展库<br/>• pip 依赖与镜像里的预编译包<br/>• 运行时写进磁盘的 JIT 缓存"]
-    subgraph GT["三道关（第三到五章）"]
+    subgraph GT["从源码到能在用户的 GPU 上跑（第三到六章）"]
         direction TB
         C3["<b>引入外部算子的三种方式（第三章）</b><br/>• 按 commit 从源码构建<br/>• pip 钉版本<br/>• 运行时接入：vLLM 的插件、SGLang 的 kernel hub"]
         C4["<b>JIT 与 AOT（第四章）</b><br/>• FlashInfer 一个模块的加载过程<br/>• 缓存目录与缓存键<br/>• 首次启动、缓存目录、可复现性"]
-        C5["<b>ABI、架构列表与包体积（第五章）</b><br/>• Python、libtorch、CUDA 三层 ABI 与符号表<br/>• TORCH_CUDA_ARCH_LIST 与每个 kernel 自己的架构列表<br/>• wheel 的 500 MiB 上限<br/>• 常见的构建与加载错误"]
+        C5["<b>ABI、架构列表与包体积（第五章）</b><br/>• 和 Python、libtorch、CUDA 各怎样对齐<br/>• TORCH_CUDA_ARCH_LIST 与每个 kernel 自己的架构列表<br/>• wheel 的 500 MiB 上限"]
+        C6["<b>常见的构建与加载错误（第六章）</b><br/>• 先看错误出在构建、导入还是调用<br/>• undefined symbol、no kernel image<br/>• 不报错但没用上的，最难查"]
         C3 -- "进来的是源码还是二进制" --> C4
         C4 -- "二进制要和什么对齐" --> C5
+        C5 -- "没对上会怎样" --> C6
     end
-    C6["<b>升级一个外部库（第六章）</b><br/>• FlashInfer 0.7.4 → 0.7.6 → 0.7.6.post1<br/>• 改钉版本、重新构建、回归测试、首次启动<br/>• 一次因为重编而超时的升级"]
+    C7["<b>升级一个外部库（第七章）</b><br/>• FlashInfer 0.7.4 → 0.7.6 → 0.7.6.post1<br/>• 改钉版本、重新构建、回归测试、首次启动<br/>• 一次因为重编而超时的升级"]
     C2 -- "每个产物从哪来" --> C3
-    C5 -- "三道关合起来走一遍" --> C6
+    C6 -- "合起来走一遍" --> C7
     classDef src fill:#fff3e0,stroke:#b45309
     classDef bin fill:#e3f2fd,stroke:#1565c0
     classDef up fill:#e8f5e9,stroke:#2e7d32
     class C2 src
-    class C3,C4,C5 bin
-    class C6 up
+    class C3,C4,C5,C6 bin
+    class C7 up
 ```
 
 **说明**：
 
 - **交付物的组成**：一个 vLLM 部署里有哪些二进制：wheel 里的扩展库、pip 依赖与镜像里的预编译包、运行时写进磁盘的 JIT 缓存，各从哪来、版本钉在哪；先拿 `_C_stable_libtorch` 走一遍从源码到被导入的七步（[第二章](#二一个-vllm-部署由哪些产物组成)）。
-- **第一道关：引入方式**：外部库以什么形式进来：按 commit 从源码构建、pip 钉版本、运行时接入（[第三章](#三引入外部算子的三种方式)）。
-- **第二道关：JIT 与 AOT**：二进制在构建时还是首次调用时编出来，缓存目录与缓存键，对首次启动和可复现性的影响（[第四章](#四jit-与-aot二进制在什么时候编出来)）。
-- **第三道关：ABI、架构列表与包体积**：编出来的二进制要和 Python、libtorch、CUDA 三层 ABI 以及 GPU 架构对齐，落在 `.so` 的符号表和 fatbin 里；架构列表决定包体积，wheel 有 500 MiB 上限；对不上时的典型错误怎么查（[第五章](#五abi架构列表与包体积)）。
-- **升级一个外部库**：FlashInfer 0.7.4 → 0.7.6，前面三道关在一次真实升级里各要做什么，以及它为什么让一个 H100 测试多编了 13.5 分钟（[第六章](#六升级一个外部库flashinfer-074--076)）。
+- **引入方式**：外部库以什么形式进来：按 commit 从源码构建、pip 钉版本、运行时接入（[第三章](#三引入外部算子的三种方式)）。
+- **JIT 与 AOT**：二进制在构建时还是首次调用时编出来，缓存目录与缓存键，对首次启动和可复现性的影响（[第四章](#四jit-与-aot二进制在什么时候编出来)）。
+- **ABI、架构列表与包体积**：编出来的二进制要和 Python、libtorch、CUDA 以及 GPU 架构对齐，落在 `.so` 的符号表和 fatbin 里；架构列表决定包体积，wheel 有 500 MiB 上限（[第五章](#五abi架构列表与包体积)）。
+- **常见的构建与加载错误**：没对齐时在构建、导入、调用哪一步出错，各怎样定位、怎样修（[第六章](#六常见的构建与加载错误)）。
+- **升级一个外部库**：FlashInfer 0.7.4 → 0.7.6，前面几章的内容在一次真实升级里各要做什么，以及它为什么让一个 H100 测试多编了 13.5 分钟（[第七章](#七升级一个外部库flashinfer-074--076)）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 交付物的组成 | 三类产物与钉版本的位置<br/>一个扩展从源码到被导入<br/>wheel 的标签、结构与 12 个 `.so`<br/>pip 依赖与镜像里的预编译包<br/>四类 JIT 缓存 |
-| 三 | 三种接入方式 | 8 个 `external_projects`<br/>FlashInfer 的三类包<br/>同一环境只能有一个版本<br/>插件与 kernel hub<br/>三种方式的对照与两个决策例子 |
-| 四 | JIT 与 AOT | `build_and_load` 的查找顺序<br/>缓存目录与缓存键<br/>预编译包：同一模块的两份 `.so`<br/>三笔代价 |
-| 五 | ABI、架构列表与包体积 | 三层 ABI 与符号表<br/>nvcc、fatbin 与架构列表的两次取交集<br/>包体积的账与一次瘦身<br/>常见的构建与加载错误 |
-| 六 | 升级一个外部库 | 要改的地方<br/>CI 与回归测试<br/>上线后的第一次启动<br/>0.7.6 的超时与 0.7.6.post1<br/>换成源码构建的依赖 |
-| 七 | 本文小结 |  |
-| 八 | 自测 | 8 道题 |
+| 二 | 交付物的组成 | 和算子有关的二进制从哪来<br/>一个扩展从源码到被导入<br/>wheel 的标签、结构与 12 个 `.so`<br/>pip 依赖与镜像里的预编译包<br/>四类 JIT 缓存 |
+| 三 | 三种接入方式 | 8 个 `external_projects`<br/>FlashInfer 的三类包<br/>同一环境只能有一个版本<br/>运行时接入：vLLM 的插件、SGLang 的 kernel hub<br/>三种方式的对照与两个决策例子 |
+| 四 | JIT 与 AOT | `build_and_load` 的查找顺序<br/>缓存目录与缓存键<br/>预编译包：同一模块的两份 `.so`<br/>JIT 的代价 |
+| 五 | ABI、架构列表与包体积 | `.so` 要和 Python、libtorch、CUDA 对齐<br/>nvcc、fatbin 与架构列表的两次取交集<br/>包体积的账与一次瘦身 |
+| 六 | 常见的构建与加载错误 | 按出错的时刻分诊<br/>导入时：`undefined symbol`<br/>调用时：`no kernel image`<br/>版本不匹配的四种情况<br/>`torch` 被换成 CPU 版 |
+| 七 | 升级一个外部库 | 要改的地方<br/>CI 与回归测试<br/>上线后的第一次启动<br/>0.7.6 的超时与 0.7.6.post1<br/>换成源码构建的依赖 |
+| 八 | 本文小结 |  |
+| 九 | 自测 | 8 道题 |
 
 Table: 本文的章节安排
 
 ## 二、一个 vLLM 部署由哪些产物组成
 
-### 1. 三类产物与钉版本的位置
+### 1. 和算子有关的二进制从哪来，版本钉在哪
 
 在一台 H100 上用 vLLM v0.35.0 的 Docker 镜像起服务，和算子有关的二进制来自三个地方：构建 vLLM 时编进 wheel 的，安装时由 pip 装进 `site-packages` 的，第一次调用某个 kernel 时现场编译、写进磁盘缓存的。
 
@@ -151,7 +153,7 @@ python3 setup.py bdist_wheel --dist-dir=dist --py-limited-api=cp38
 在自己的检出上开发时，有两种装法：
 
 - **改了 C++ 或 kernel**：`uv pip install -e . --torch-backend=auto`，走①到③，不打包，`.so` 直接放在源码树里；
-- **只改 Python**：再加 `VLLM_USE_PRECOMPILED=1`，下载同一提交的预编译 wheel，跳过①到③。改了 C++ 却用这种装法，导入时会报「library not found」或「undefined symbol」，原因在第五章第 4 节。
+- **只改 Python**：再加 `VLLM_USE_PRECOMPILED=1`，下载同一提交的预编译 wheel，跳过①到③。改了 C++ 却用这种装法，导入时会报「library not found」或「undefined symbol」，原因在第六章第 2 节。
 
 ### 3. wheel 里的扩展库
 
@@ -253,6 +255,8 @@ Table: 一个 vLLM 进程会写的四类 JIT 缓存
 - FlashInfer 拆成源码包和两类各约 1.5 GiB 以上的预编译包，预编译包不在 PyPI，所以 `pip install vllm` 和官方镜像是两种交付形态。
 
 ## 三、引入外部算子的三种方式
+
+> **引入一个外部算子库时，按 commit 从源码构建、pip 钉版本、运行时接入，各适合什么情况？[^q2]**
 
 第二章的三栏对应外部算子进来的三种方式：编进 wheel 的是**按 commit 从源码构建**，装进 `site-packages` 的是 **pip 钉版本**，还有一种在图上看不到的：**运行时接入**，引擎不钉版本，由部署者另装一个包，在运行时把 kernel 注册进来。
 
@@ -456,6 +460,8 @@ flowchart TB
 
 ### 3. 同一个环境只能装一个版本
 
+#### 3.1 vLLM 与 SGLang 装不进同一个环境
+
 PyPI 上两个引擎的元数据：
 
 | 依赖 | vLLM 0.35.0 | SGLang 1.0.0 |
@@ -470,7 +476,7 @@ Table: vLLM 0.35.0 与 SGLang 1.0.0 在 PyPI 元数据里与算子有关的版�
 TVM FFI 的版本一样，`torch` 差一个补丁版本，FlashInfer 差两个版本。两个 `==` 指向同一个包的两个版本，pip 无解，**两个引擎不能装进同一个 Python 环境**。后果有四个：
 
 1. **部署要分开**：两个引擎各用一个虚拟环境或一个镜像。想在同一个进程里同时用两边的代码（比如用 SGLang 的某个工具函数处理 vLLM 的输出）就做不到，Python 一个进程里只能导入一个 `flashinfer`；
-2. **修复到达的时间不同**：0.7.4 之后 FlashInfer 又发了 0.7.5、0.7.6、0.7.6.post1，这几个版本里修的问题，vLLM 0.35.0 的用户有，SGLang 1.0.0 的用户没有；反过来，0.7.6 新带来的问题（第六章）也只有 vLLM 碰到。同一个 FlashInfer bug 的报告，要先问清楚是哪个引擎、哪个版本；
+2. **修复到达的时间不同**：0.7.4 之后 FlashInfer 又发了 0.7.5、0.7.6、0.7.6.post1，这几个版本里修的问题，vLLM 0.35.0 的用户有，SGLang 1.0.0 的用户没有；反过来，0.7.6 新带来的问题（第七章）也只有 vLLM 碰到。同一个 FlashInfer bug 的报告，要先问清楚是哪个引擎、哪个版本；
 3. **JIT 缓存不共享**：FlashInfer 的缓存路径里带版本号，同一台机器上两个环境各编各的。SGLang 还把 FlashInfer 的工作目录挪到 `~/.cache/sglang/` 下，路径变成 `~/.cache/sglang/.cache/flashinfer/0.7.4/90a/`，和 vLLM 用的 `~/.cache/flashinfer/0.7.6.post1/90a/` 连上一级目录都不同；
 4. **共享库要同时兼容两个调用方的节奏**：FlashInfer 改了一个函数签名，先升级的引擎先改调用代码，另一个要等到下一次改钉版本才发现。[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)讲过这种契约在调用时才被检查。
 
@@ -502,9 +508,50 @@ flowchart TB
 - 拆开以后，同一台 H100 上的 `sampling` 模块要在两个 JIT 目录里各编一次，两份产物互不可见；
 - SGLang 的目录多出一层 `sglang/.cache`，来自它启动时把 `FLASHINFER_WORKSPACE_BASE` 设成 `~/.cache/sglang`（`sglang/srt/environ.py` 的 `third_party_cache_defaults`），FlashInfer 在这个前缀后面再接 `.cache/flashinfer`。
 
-### 4. 运行时接入：插件与 kernel hub
+#### 3.2 约束写错了层：FlashInfer 为什么不写 NCCL 的下限
 
-第三种方式不出现在引擎的依赖列表里。vLLM 的插件机制用 Python 的 entry point：
+无解时 pip 不一定报错。它会回头换掉别的包的版本再试，结果可能把 `torch` 换掉。FlashInfer 的 `nccl_ep` 后端（MoE 的专家并行）在 Blackwell 上要 NCCL ≥ 2.30.7，而 PyTorch 2.13.0 把 NCCL 钉成 `==2.29.7`。它在 `requirements.txt` 里解释了为什么不写这个下限：
+
+```text title="requirements.txt：FlashInfer 为什么不把 NCCL 写进基础依赖（v0.7.6.post1，节选）"
+# nvidia-nccl-cu13 is deliberately NOT a base dep: torch's cu13 wheels pin it
+# EXACTLY (e.g. ==2.29.7), so any floor here (>=2.30.7 for B200 EP) makes the
+# resolver evict torch — on aarch64 it backtracks all the way to the CPU-only
+# torch 2.10.0 wheel. torch supplies libnccl; the >=2.30.7 B200 floor is
+# enforced at runtime in flashinfer/moe_ep/core/validation/common.py, and the
+```
+
+![nvidia-nccl-cu13 的版本约束求交（版本不按比例）](/img/in-post/dependencies-build-and-delivery-pip-conflict.svg)
+
+**说明**：
+
+- `==2.29.7` 只允许一个点，`>=2.30.7` 允许它右边的一段，没有交点。pip 于是去找另一个 `torch`，在 aarch64 上一路退到只有 CPU 的 2.10.0；
+- 厂商库的版本由 `torch` 钉，领域库再在安装元数据里提要求，就可能把 `torch` 挤出去；
+- PyTorch 2.14.0 改钉 `==2.30.7`，这一处冲突没有了。FlashInfer 0.7.6.post1 仍然不写下限，下次要用更新的 NCCL 时不会再碰到同样的问题。
+
+下限改在运行时检查，只在真正用到的地方查：
+
+```python title="flashinfer/moe_ep/core/validation/common.py：nccl_ep 的 NCCL 下限（v0.7.6.post1，节选）"
+_NCCL_EP_BLACKWELL_MIN_NCCL = (2, 30, 7)
+...
+    # !ref ep-check +2
+    if backend == "nccl_ep" and cc >= (10, 0):
+        nccl_ver = _installed_nccl_version()
+        if nccl_ver is not None and nccl_ver < _NCCL_EP_BLACKWELL_MIN_NCCL:
+```
+
+**说明**：
+
+- [只在 `nccl_ep` 后端、Blackwell（10.0 及以上）时](#ep-check)比较，H100 是 9.0，不查；
+- `_installed_nccl_version` 先问进程里实际加载的 `libnccl.so.2`，打不开时才读 pip 元数据里的版本。装了新 wheel 不等于加载的是它：有的镜像自带一份系统的 NCCL，会先被找到；
+- 不够时报 `MoEEpConfigError`，信息里给出修法 `pip install --no-deps 'nvidia-nccl-cu13>=2.30.7'`。`--no-deps` 让 pip 只换这一个包、不动 `torch`，代价是 NCCL 和 `torch` 钉的不再一致，后果由部署者负责。
+
+### 4. 运行时接入：vLLM 的插件与 SGLang 的 kernel hub
+
+这种方式不出现在引擎的依赖列表里：引擎留一个入口，部署者自己决定装什么。vLLM 和 SGLang 留的入口不同。
+
+#### 4.1 vLLM：装一个声明了入口的包
+
+vLLM 用 Python 的 [entry point](# "tip: Python 包元数据里的一种登记：某个包在某个组名下声明一个函数，别的程序可以按组名找到并调用它。")：
 
 ```python title="vllm/plugins/__init__.py：插件组（v0.35.0，节选）"
 # Default plugins group will be loaded in all processes(process0, engine core
@@ -521,17 +568,33 @@ PLATFORM_PLUGINS_GROUP = "vllm.platform_plugins"
 **说明**：
 
 - 部署者 `pip install` 一个第三方包，它在自己的元数据里声明属于 `vllm.general_plugins` 组；vLLM 在每个进程里执行它的入口函数，入口函数可以做任何事，比如往 PyTorch 里注册算子。`rms_norm` 的可选实现 `oink` 就是这样接进来的：vLLM 不依赖它，装了才可用；
-- `vllm.platform_plugins` 组用同样的方式接入整块硬件平台，是[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)的内容；
-- 环境变量 `VLLM_PLUGINS` 可以限定只加载哪几个插件。
+- 环境变量 `VLLM_PLUGINS` 可以限定只加载哪几个插件；
+- `vllm.platform_plugins` 组用同样的方式接入整块硬件平台。插件怎样被发现、怎样写，见[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html#1-entry-point-与-current_platform-的解析)。
 
-SGLang v1.0.0 多了一种：从 Hugging Face Hub 按需下载编译好的 kernel。`pyproject.toml` 声明了一个 kernel 依赖：
+#### 4.2 SGLang：从 Hub 下载编好的 kernel
+
+SGLang v1.0.0 能从 Hugging Face 的 kernel hub 按需下载编译好的 kernel：不装整个库，只取一个 FlashAttention 3。`pyproject.toml` 声明了这个依赖：
 
 ```toml title="python/pyproject.toml：kernel hub 依赖（SGLang v1.0.0，节选）"
 [tool.kernels.dependencies]
 "kernels-community/sgl-flash-attn3" = 1
 ```
 
-加载时的逻辑：
+**默认部署里这条路不执行**，FA3 来自 pip 包 `sgl-fa3`；启动前设 `SGLANG_USE_SGL_FA3_KERNEL=0` 才走 hub：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：SGLang v1.0.0 加载 FlashAttention 3 kernel 的路径
+flowchart TB
+    A["<b>第一次调用 FA3</b><br/>• _load_fa3_kernels 带 @cache_once，每个进程只解析一次<br/>• 先读环境变量 SGLANG_USE_SGL_FA3_KERNEL"] --> E{"变量为真吗"}
+    E -- "是（默认）" --> SGL["<b>sgl_fa3</b><br/>• sgl-fa3==0.1.0 包里编好的 FA3"]
+    E -- "设成 0" --> HUB["<b>从 kernel hub 加载</b><br/>• 有 kernels.lock：按锁文件读本地缓存<br/>• 没有：按 revision v1 下载"]
+    HUB -- "抛任何异常" --> SGL
+    HUB -- "加载成功" --> CALL["<b>_call_fa3_kernel</b><br/>• 带 out 参数调用<br/>• kernel 不认 out：去掉再调一次"]
+    SGL --> CALL
+```
+
+对应的源码：
 
 ```python title="python/sglang/kernels/ops/attention/flash_attention_v3.py：_load_fa3_kernels（SGLang v1.0.0，节选）"
 SGL_FA3_KERNEL_REPO = "kernels-community/sgl-flash-attn3"
@@ -565,9 +628,10 @@ def _load_fa3_kernels():
 
 **说明**：
 
-- `SGLANG_USE_SGL_FA3_KERNEL` 默认为真，[默认用 SGLang 自己发布的 `sgl-fa3` 包](#default)里编好的 FA3，kernel hub 是可选的；
-- 打开以后，[有锁文件就按锁文件里记录的版本加载，没有就按 revision `v1` 从 Hub 下载](#lock)。锁文件放在 `~/.cache/sglang/kernels.lock`，起的作用和 `requirements` 里的 `==` 一样：把「v1 这个分支今天指向哪个版本」固定下来；
-- 下载或加载失败，[退回 `sgl-fa3` 里的实现](#fallback)，只打一条警告。
+- `SGLANG_USE_SGL_FA3_KERNEL` 默认为真，[默认用 SGLang 自己发布的 `sgl-fa3` 包](#default)里编好的 FA3，kernel hub 是可选的。选择在进程里第一次调用时做一次，之后改环境变量不影响正在运行的进程；
+- 设成 0 以后，[有锁文件就按锁文件里记录的版本加载，没有就按 revision `v1` 从 Hub 下载](#lock)。锁文件放在 `~/.cache/sglang/kernels.lock`，起的作用和 `requirements` 里的 `==` 一样：把「v1 这个分支今天指向哪个版本」固定下来；
+- 下载或加载失败，[退回 `sgl-fa3` 里的实现](#fallback)，只打一条警告。没联网、锁文件对不上、hub 上没有匹配本机的构建，结果都一样。设了 0 却怀疑没生效，在日志里搜「Rollback to implementation from sgl-fa3」，后面带着锁文件路径和异常原文；
+- 每个 kernel 各有一个版本，签名差异要逐个兜住：`_call_fa3_kernel` 带 `out` 调用，报「unexpected keyword argument 'out'」就去掉 `out` 再调一次。
 
 为什么要锁文件？因为 `v1` 不是一个固定的版本，它指向谁，由上游决定：
 
@@ -868,9 +932,9 @@ Table: FlashInfer 各包的大小（GitHub Release 资产，1 MiB = 2²⁰ 字�
 - 两份 `.so` 都不依赖 `libtorch.so` 和 `libpython`，依赖表里只有 CUDA 运行库和 C / C++ 标准库：FlashInfer 用 TVM FFI 加载它们，不经 CPython 的扩展接口，这一点第五章第 1 节还会用到；
 - 右边的目录就是 `build_and_load` 读写的那些路径。三个 `.cuda.o` 是三个源文件各编出的目标文件，ninja 下次比较它们和源文件的时间戳，决定要不要重编。
 
-### 4. 三笔代价
+### 4. JIT 的代价：启动时间、缓存与可复现性
 
-**1、首次启动时间。**
+#### 4.1 首次启动时间
 
 JIT 的时间花在第一次调用上，而推理引擎的第一次调用通常在启动阶段的预热里。vLLM 对 DeepGEMM 专门做了一次预热，`vllm/envs.py` 里 `VLLM_DEEP_GEMM_WARMUP` 的注释写明了代价：
 
@@ -887,14 +951,14 @@ JIT 的时间花在第一次调用上，而推理引擎的第一次调用通常�
 
 默认值是 `relax`：挑一部分形状预热，不保证覆盖全部。
 
-**2、缓存目录。**
+#### 4.2 缓存目录要有地方放
 
 第二章的四类缓存默认都在 `$HOME` 下。容器每次重建都是一个空的 `$HOME`，每次都从头编。常见的做法是把缓存目录挂到持久卷上，或者像 SGLang 那样把它们收到一个目录里，整个挂载。挂载要注意两点：
 
 - 路径里有版本号和架构（FlashInfer），换了版本或换了卡型，挂进来的旧缓存不会被误用，但也用不上；
 - 多个进程同时编同一个模块时靠文件锁（FlashInfer 的 `lock_path`）互斥，挂载的存储要支持文件锁。
 
-**3、可复现性。**
+#### 4.3 不同机器上编出的二进制不同
 
 预编译包里的二进制，是 FlashInfer 发布时用固定的 CUDA 版本编的；现场编出来的，取决于用户机器上的 `nvcc`。两台机器装同一个 vLLM、同一个 `flashinfer-python`，一台有预编译包，一台靠本地 `nvcc` 现编，跑的就不是逐位相同的机器码。
 
@@ -981,15 +1045,17 @@ largest directories:
 - FlashInfer 加载一个模块先找 jit-cache 包里覆盖本机架构的 `.so`，没有就拿文件锁、用 ninja 和 `nvcc` 编进 `~/.cache/flashinfer/<版本>/<架构>/`；它没有源码的 kernel 从 `flashinfer-cubin` 取或现场下载；
 - FlashInfer 把版本号和架构写进路径、把模板参数写进模块名；Triton 把编译器自身、源码、架构、选项算成一个哈希；
 - 预编译包是 JIT 的缓存预热，集合由默认配置决定，为了包体积会故意漏掉一些组合；0.7.x 按 GPU 架构拆包，一台 H100 只要下载 329.3 MiB；
-- JIT 的三笔代价：编译时间只能在启动和第一批请求之间挪动；缓存要有地方放、能共享；本地 `nvcc` 让二进制随机器而变，`FLASHINFER_DISABLE_JIT` 可以禁止它。
+- JIT 的代价：编译时间只能在启动和第一批请求之间挪动；缓存要有地方放、能共享；本地 `nvcc` 让二进制随机器而变，`FLASHINFER_DISABLE_JIT` 可以禁止它。
 
 ## 五、ABI、架构列表与包体积
 
 > **vLLM 的 PyPI wheel 只有一个文件，为什么能装在 Python 3.11 到 3.14 上？v0.28.0 的 wheel 里为什么还要带五份 DeepGEMM 的 `_C`？[^q4]**
 
-### 1. 一个 `.so` 要对齐的三层 ABI
+### 1. 一个 `.so` 要和 Python、libtorch、CUDA 对齐
 
-[ABI](# "tip: Application Binary Interface，二进制接口：编译好的 .so 之间调用时对符号名、对象布局、调用约定的约定。ABI 变了，旧的 .so 就不能直接加载。") 是二进制之间的约定。一个装进 vLLM 环境的 `.so` 要同时对上三层：
+[ABI](# "tip: Application Binary Interface，二进制接口：编译好的 .so 之间调用时对符号名、对象布局、调用约定的约定。ABI 变了，旧的 .so 就不能直接加载。") 是二进制之间的约定。一个装进 vLLM 环境的 `.so` 要同时和 Python、libtorch、CUDA 对上：
+
+#### 1.1 vLLM 环境里各类 `.so` 的情况
 
 | 产物 | Python ABI | libtorch ABI | CUDA |
 |---|---|---|---|
@@ -1000,21 +1066,23 @@ largest directories:
 | `flashinfer_jit_cache` 里的 `.so` | 包是 `cp39-abi3`；`.so` 用 TVM FFI 加载，不经 CPython 扩展接口 | 不依赖 libtorch | 按 CUDA 版本分包（`+cu130`） |
 | `flashinfer` 的 JIT 产物 | 同上 | 不依赖 libtorch | 用本机 `nvcc`，只为本机 GPU 编 |
 
-Table: vLLM v0.35.0 部署里各类 .so 要对齐的三层 ABI
+Table: vLLM v0.35.0 部署里各类 .so 与 Python、libtorch、CUDA 的对齐方式
 
 **说明**：
 
 1. **Python ABI**：vLLM 的扩展用 `USE_SABI` 编，只调用 CPython 的稳定子集（limited API），构建 wheel 时加 `--py-limited-api=cp38`，打成 `cp38-abi3`，一份文件给所有 Python 版本用；
-2. **libtorch ABI**：vLLM 的扩展只用 PyTorch 2.11 就有的 C 接口（stable ABI），所以同一份二进制配 2.11 以后的任何版本都行。vLLM 仍然钉 `torch==2.14.0`，因为 Python 层的代码没有这样的承诺（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html#5-框架与引擎精确版本加-stable-abi-审计)）；
+2. **libtorch ABI**：vLLM 的扩展只用 PyTorch 2.11 就有的 C 接口（stable ABI），所以同一份二进制配 2.11 以后的任何版本都行，怎样写这样的扩展见[《算子接入》](/operator-integration-pytorch-and-vllm.html#2-stable-abipytorch-升级后不用重编)。vLLM 仍然钉 `torch==2.14.0`，因为 Python 层的代码没有这样的承诺（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html#5-框架与引擎精确版本加-stable-abi-审计)）；
 3. **CUDA**：二进制里的 GPU 机器码按架构编译，运行时要找到和当前 GPU 匹配的一份；同时它链接的 CUDA 运行库要和用 `nvcc` 编译时的大版本一致。vLLM v0.35.0 的 PyPI wheel 用 CUDA 13.2 编；0.32.0 是最后一个还提供 CUDA 12.9 版本（`+cu129` 后缀，在 vLLM 自己的 wheel 索引上）的发布。
 
-DeepGEMM 正好走过从「每层都是例外」到「每层都稳定」的路：
+DeepGEMM 正好走过从「处处是例外」到「Python 与 libtorch 都稳定」的路：
 
 - v0.28.0：它的绑定用了 CPython 的私有接口，只能为 5 个 Python 版本各编一份，还要在 vLLM 的 ABI 审计里开白名单；
 - 2026-10-06（[#48962](https://github.com/vllm-project/vllm/pull/48962)）：改用 CPython 的稳定子集，五份合成一份；
 - 之后又换成 stable ABI，从白名单上去掉。
 
-三层 ABI 落到二进制上，是每个 `.so` 里的两张表：
+#### 1.2 怎样从二进制里看出它绑定了什么
+
+看每个 `.so` 里的两张表：
 
 - **依赖表**（ELF 的 `DT_NEEDED` 项）：这个 `.so` 要求先载入哪些库，例如 `libtorch.so`、`libcudart.so.13`；
 - **未定义符号表**：这个 `.so` 调用了、但自己没有定义的函数和变量。`dlopen` 时动态链接器逐个到已载入的库里找，有一个找不到，`import` 就失败。
@@ -1044,7 +1112,39 @@ v0.28.0 的 5 份绑定放在同一个目录里，Python 靠文件名后缀挑�
 
 **剩下的例外只在 CUDA 这一层**：DeepGEMM 的 kernel 仍然在运行时编译。`deepgemm.cmake` 留了一条 TODO：把 kernel 也改成 AOT，「drop the vendored CUTLASS/CCCL headers and the CUDA-toolkit-at-runtime requirement」。
 
+#### 1.3 CI 怎样拦住不稳定的 ABI
+
+vLLM 在三个地方写着 PyTorch 的版本，作用各不相同：
+
+| 位置 | 写法 | 作用 |
+|---|---|---|
+| `requirements/cuda.txt` | `torch==2.14.0` | 安装时：pip 装这个版本 |
+| `pyproject.toml` 的 `[build-system]` | `"torch == 2.14.0"` | 构建时：在这个版本上编译扩展 |
+| `CMakeLists.txt` | `set(TORCH_SUPPORTED_VERSION_CUDA "2.14.0")` | 构建时：版本不等就打 `WARNING`（夜间版除外） |
+
+Table: vLLM v0.35.0 写 PyTorch 版本的三个地方
+
+这三处管的是版本号。编出来的 `.so` 有没有用不稳定的接口，由 `.buildkite/check-torch-abi.py` 在 CI 里逐个检查，还没迁完的列在一张白名单上：
+
+```python title=".buildkite/check-torch-abi.py：还没迁到 stable ABI 的白名单（v0.35.0）"
+# Temporary allowlist of extensions not yet on the stable ABI.
+# Shrink and remove over time.
+ALLOWED_UNSTABLE_LIBRARIES: tuple[str, ...] = (
+    # ROCm-only legacy extensions. Most ROCm ops have moved to
+    # _C_stable_libtorch, but these two modules still bind libtorch directly.
+    "_C.abi3.so",
+    "_rocm_C.abi3.so",
+)
+```
+
+**说明**：
+
+- 名单只剩两项，都是 ROCm 的旧扩展。DeepGEMM 迁完之后就从名单里去掉了；
+- 检查失败有两种信息：`torch-unstable libraries outside ALLOWED_UNSTABLE_LIBRARIES` 是新扩展用了不稳定的接口，要改写；`stale ALLOWED_UNSTABLE_LIBRARIES entries` 是某个扩展已经迁完，要从名单里删掉。所以名单只会缩短。
+
 ### 2. 架构列表：两次取交集
+
+#### 2.1 架构的编号
 
 GPU 的机器码按「架构」区分。NVIDIA 给每一代 GPU 一个计算能力编号（compute capability），写成「主版本.次版本」，编译器里写成去掉点的 `sm_XY`：
 
@@ -1059,6 +1159,8 @@ GPU 的机器码按「架构」区分。NVIDIA 给每一代 GPU 一个计算能�
 | 12.0 | RTX 50 系列 |
 
 Table: 本文用到的计算能力编号（vLLM 0.35.0 x86_64 发布列表里的 7 项）
+
+#### 2.2 `nvcc` 为每个架构编一份机器码
 
 `nvcc` 编一个 `.cu` 时把它拆成两半：CPU 上执行的主机代码交给 `g++`；GPU 上执行的 kernel 先编成 [PTX](# "tip: Parallel Thread Execution，NVIDIA 的虚拟指令集，不对应任何一块具体的 GPU。驱动可以在运行时把 PTX 编成当前 GPU 的机器码。")，再由 `ptxas` 编成某一代 GPU 的机器码 [SASS](# "tip: GPU 真正执行的机器指令，按架构（sm_90 等）编译。")。为几个架构编，就重复几次；所有 SASS（和要保留的 PTX）打成一个包，叫 fatbin，链接进 `.so` 的 `.nv_fatbin` 段。每一份由一条 `-gencode` 参数决定：
 
@@ -1078,19 +1180,23 @@ flowchart TB
     P -- "+PTX 时整份保留" --> FB
 ```
 
-运行时 CUDA 按 GPU 的编号在 fatbin 里挑，规则有三条：
+#### 2.3 运行时按编号挑哪一份
+
+运行时 CUDA 按 GPU 的编号在 fatbin 里挑：
 
 1. **SASS 只在同一主版本、次版本不低于它的 GPU 上跑**：`sm_80` 能在 8.0、8.6、8.9 上跑，不能在 9.0 上跑。`cmake/utils.cmake` 的注释写的是「SASS binary compatibility is only forward compatible within the same major version」；
 2. **PTX 能在编号不低于它的任何 GPU 上跑**：驱动在第一次加载时把它现编成当前 GPU 的 SASS，结果写进第二章说的第四类缓存（CUDA 驱动的 PTX 缓存）；
 3. **带后缀的是专用版本**：`9.0a` 用得上 Hopper 独有的指令，只能在 9.0 上跑；`10.0f`（CUDA 12.9 起）覆盖 10.x 这一族。
 
-三条规则放到四块卡上：
+把这几条规则放到四块卡上：
 
 ![同一块 GPU 在三种编法的 kernel 里能不能找到能跑的机器码](/img/in-post/dependencies-build-and-delivery-arch-pick.svg)
 
 挑不到就报 `no kernel image is available for execution on the device`。
 
-vLLM 决定「为哪些架构编」分三步：
+#### 2.4 vLLM 为哪些架构编：两次取交集
+
+第一次取交集得到整个 wheel 的 `CUDA_ARCHS`，第二次由每个 kernel 拿自己的列表再取一次：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 560}}}%%
@@ -1113,7 +1219,9 @@ flowchart TB
 - 「松交集」（`cuda_archs_loose_intersection`）对目标列表里的每个架构，取 kernel 列表里不超过它、且主版本相同的最高一项；kernel 列表里标了 `+PTX` 的项不受主版本限制，因为 PTX 可以在更新的 GPU 上现编。带 `a` / `f` 后缀的项先按基础版本精确匹配；
 - 一块 H100 上实际运行的，是通用 kernel 的 sm_90 机器码，加上 Hopper 专用 kernel 的 sm_90a 机器码。
 
-拿 CUTLASS 2.x 的 `scaled_mm` kernel 手算一次。`CMakeLists.txt` 给它的列表是 `7.5;8.0;8.7;8.9+PTX`，和 `CUDA_ARCHS` 的 7 项逐个对：
+#### 2.5 手算一次：`scaled_mm_c2x` 编哪几份
+
+`CMakeLists.txt` 给它的列表是 `7.5;8.0;8.7;8.9+PTX`，和 `CUDA_ARCHS` 的 7 项逐个对：
 
 | `CUDA_ARCHS` 里的目标 | kernel 列表里不超过它的项 | 取哪一项 | 理由 |
 |---|---|---|---|
@@ -1128,6 +1236,8 @@ flowchart TB
 Table: scaled_mm_c2x 的架构列表与 CUDA_ARCHS 取松交集（vLLM v0.35.0 CMakeLists.txt 与 cmake/utils.cmake）
 
 去重后是 `7.5;8.0;8.9+PTX`，再减去已经用 CUTLASS 3.x 编过的架构（9.0a 等，和这三项不重叠），最终给 `scaled_mm_c2x.cu` 的参数是 `sm_75`、`sm_80`、`sm_89` 三份 SASS 加一份 `compute_89` 的 PTX。8.7 这一项没有用上：x86_64 的目标里没有 8.7。
+
+#### 2.6 多一个架构，wheel 大多少
 
 发布流水线里的列表和注释：
 
@@ -1204,11 +1314,20 @@ Table: vLLM 0.33.0 到 0.35.0 之间三处压缩 wheel 体积的改动
 - 第二处是上一节规则 2 的直接应用：有 PTX 兜底，就可以不为某个架构单独编，把体积换成第一次加载的时间；
 - 第三处说明模板参数是乘法：FA2 的 `Append_KV` 是一个布尔参数，去掉它的一个取值，`flash_fwd_splitkv_kernel` 就少一半实例，编译时间也从 407.5 秒降到 220.2 秒。
 
-### 4. 常见的构建与加载错误
+### 5. 小结
+
+- 一个 `.so` 要同时对上 Python ABI、libtorch ABI 和 CUDA（工具包版本与 GPU 架构）；落到二进制上是依赖表和未定义符号表：stable ABI 的扩展只引用 C 函数；DeepGEMM 的扩展从 64 个带参数类型的 libtorch C++ 符号减到 0，五份 `.so` 合成了一份；
+- `nvcc` 为每个架构编一份 SASS，按需加一份 PTX，打成 fatbin；SASS 只在同一主版本内向上兼容，PTX 可由驱动现编；
+- 架构列表是发布列表与 `CUDA_SUPPORTED_ARCHS` 的交集，再与每个 kernel 自己的列表取松交集；`_C_stable_libtorch` 每个架构的 SASS 平均 6.5 MiB；
+- vLLM 的 wheel 有 500 MiB 的 CI 上限，靠压缩存放、少编架构、少编模板实例从 320.8 MiB 降到 204.9 MiB；FlashInfer 把预编译的二进制移出 PyPI；
+
+## 六、常见的构建与加载错误
 
 > **`import vllm` 报 `undefined symbol`、调用 kernel 报 `no kernel image is available`，各是哪一层没对上，怎么查？[^q5]**
 
-前三节的三层 ABI 和架构列表，任何一处没对上都会出错，只是出错的时刻不同。按第二章第 2 节那七步，先看错误出在哪一步：
+### 1. 先看错误出在哪一步
+
+第五章讲的 ABI 和架构列表，任何一处没对上都会出错，只是出错的时刻不同。按第二章第 2 节那七步，先看错误出在哪一步：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -1225,7 +1344,7 @@ flowchart LR
     Q -- "能跑，但慢或某功能不可用" --> N
 ```
 
-**1、导入时 `undefined symbol`。**
+### 2. 导入时报 `undefined symbol`
 
 - **症状**：`import vllm` 时抛 `ImportError`，信息里是 `undefined symbol: _ZN…`，进程退出。有两处更隐蔽，不会退出：
   - MoE 的扩展导入失败时，一行日志都没有，要到调用 MoE 算子时才出错；
@@ -1233,7 +1352,7 @@ flowchart LR
 - **定位**：
   1. 把符号还原成声明：`echo '_ZN2at4_ops7reshape4call…' | c++filt`。`at::`、`c10::` 开头的属于 libtorch，`_Py` 开头的属于 CPython；
   2. 对版本：`python -c "import torch; print(torch.__version__)"`，和 vLLM 钉的 `torch==2.14.0` 比；
-  3. 看这个 `.so` 绑定了什么：`nm -D --undefined-only <.so> | c++filt | grep -c 'at::'`。stable ABI 的扩展是 0（第 1 节的图），非零说明它绑定了 libtorch 的 C++ 接口，只能配编译时的那个 PyTorch；
+  3. 看这个 `.so` 绑定了什么：`nm -D --undefined-only <.so> | c++filt | grep -c 'at::'`。stable ABI 的扩展是 0（第五章第 1 节的图），非零说明它绑定了 libtorch 的 C++ 接口，只能配编译时的那个 PyTorch；
 - **修法**：把 `torch` 换回钉住的版本；或者用当前的 `torch` 重新构建（`uv pip install -e .`）。如果是 `VLLM_USE_PRECOMPILED=1` 装的、又改过 C++ 代码，按安装文档的提示改成完整构建。
 
 **例子**：环境里装着 vLLM 0.28.0，有人为了别的包把 `torch` 升到了另一个版本：
@@ -1243,13 +1362,13 @@ flowchart LR
 
 **stable ABI 的扩展跨版本没事，不代表同一个 wheel 里的每个 `.so` 都没事。** v0.35.0 的 CUDA wheel 已经没有这种扩展，但自己写的、直接用 libtorch C++ 接口的扩展还会碰到它。
 
-**2、调用时 `no kernel image is available for execution on the device`。**
+### 3. 调用时报 `no kernel image is available`
 
-- **症状**：进程起来了，第一次走到某个 kernel 时报这个错。如果缺的是 PyTorch 自己的 kernel，更早就会有一条警告「… with CUDA capability sm_XX is not compatible with the current PyTorch installation」；
+- **症状**：进程起来了，第一次走到某个 kernel 时报 `no kernel image is available for execution on the device`。如果缺的是 PyTorch 自己的 kernel，更早就会有一条警告「… with CUDA capability sm_XX is not compatible with the current PyTorch installation」；
 - **定位**：
   1. 查 GPU 的编号：`nvidia-smi --query-gpu=name,compute_cap --format=csv`，或 `torch.cuda.get_device_capability()`；
   2. 查二进制带了哪些架构：PyTorch 自己的看 `torch.cuda.get_arch_list()`；扩展的 `.so` 用 CUDA 工具包里的 `cuobjdump --list-elf <.so>` 列 SASS，`cuobjdump --list-ptx <.so>` 列 PTX；
-  3. 套第 2 节的三条规则：有没有同一主版本、次版本不高于它的 SASS；有没有编号不高于它的 PTX；
+  3. 套第五章第 2 节的规则：有没有同一主版本、次版本不高于它的 SASS；有没有编号不高于它的 PTX；
 - **修法**：用包含这个编号的 `TORCH_CUDA_ARCH_LIST` 重新构建，或者换一个包含它的发布版本。
 
 **例子**：一块 B300（10.3）上装 vLLM 0.32.0 的 CUDA 12.9 版本：
@@ -1258,7 +1377,7 @@ flowchart LR
 - Blackwell 专用的几组 kernel（FP8、FP4 的矩阵乘等）报错：它们只编了 `10.0a`，按规则 3 只能在 10.0 上跑。发布列表里没有 10.3，是为了控制体积故意跳过的；
 - 换成 CUDA 13 的 wheel 就好了：这几组改编成 `10.0f`，覆盖 10.x 一族。
 
-**3、版本不匹配。**
+### 4. 版本不匹配的四种情况
 
 | 哪一层没对上 | 症状 | 定位 | 修法 |
 |---|---|---|---|
@@ -1274,17 +1393,15 @@ Table: 版本不匹配的四种情况（vLLM v0.35.0、FlashInfer v0.7.6.post1�
 - 「No supported CUDA architectures」的一个例子：`TORCH_CUDA_ARCH_LIST` 只写了 V100 的 `7.0`。CUDA 13.x 对应的 `CUDA_SUPPORTED_ARCHS` 最低是 7.5，没有一项不超过 7.0，松交集为空，vLLM 的 CMake 配置停在这条错误上。不设这个变量时，PyTorch 的 CMake 会探测本机 GPU 的编号作为列表；
 - 这几种错误里，**最难查的是不报错的那一类**：能力探测失败、导入失败被吞、只打 INFO 日志，结果都是「换了实现」而不是「出了错」。排查性能或功能缺失时，先在启动日志里找 FlashInfer、DeepGEMM 这些库有没有真的被导入。
 
-### 5. 小结
+### 5. 装完一个包，`torch` 变成了 CPU 版
 
-- 一个 `.so` 要同时对上 Python ABI、libtorch ABI 和 CUDA（工具包版本与 GPU 架构）；落到二进制上是依赖表和未定义符号表：stable ABI 的扩展只引用 C 函数；DeepGEMM 的扩展从 64 个带参数类型的 libtorch C++ 符号减到 0，五份 `.so` 合成了一份；
-- `nvcc` 为每个架构编一份 SASS，按需加一份 PTX，打成 fatbin；SASS 只在同一主版本内向上兼容，PTX 可由驱动现编；
-- 架构列表是发布列表与 `CUDA_SUPPORTED_ARCHS` 的交集，再与每个 kernel 自己的列表取松交集；`_C_stable_libtorch` 每个架构的 SASS 平均 6.5 MiB；
-- vLLM 的 wheel 有 500 MiB 的 CI 上限，靠压缩存放、少编架构、少编模板实例从 320.8 MiB 降到 204.9 MiB；FlashInfer 把预编译的二进制移出 PyPI；
-- 构建、导入、调用三个时刻各有典型错误；最难查的是被吞掉、只留 INFO 日志的导入失败。
+- **症状**：`python -c "import torch; print(torch.__version__, torch.cuda.is_available())"` 打印的版本变了，第二项是 `False`；
+- **定位**：安装前先用 `pip install --dry-run <包>` 看 pip 打算换掉什么。输出里出现 `torch` 的另一个版本，就是有约束冲突（第三章第 3 节）；
+- **修法**：在同一条命令里写上原来的版本（如 `torch==2.14.0`），让 pip 在无解时直接报错，而不是悄悄换掉。
 
-## 六、升级一个外部库：FlashInfer 0.7.4 → 0.7.6
+## 七、升级一个外部库：FlashInfer 0.7.4 → 0.7.6
 
-回到开头的任务。按前三章的三道关逐项走一遍，每一步都对照 vLLM 仓库里真实发生的事。
+回到开头的任务。按引入方式、编译时机、对齐的顺序走一遍，每一步都对照 vLLM 仓库里真实发生的事。
 
 ### 1. 要改的地方
 
@@ -1436,18 +1553,20 @@ Table: 升级一个 pip 依赖与升级一个源码构建的依赖
 - 第一次启动换新的 JIT 目录，默认 AOT 配置之外的模块现编；0.7.6 新加的 H100 专用模块不在 jit-cache 里，装了编译工具的环境因此多编 13.5 分钟，0.7.6.post1 修复；
 - 升级源码构建的依赖要重编整个 wheel、过体积与 ABI 检查，换来的是用户不用另装任何东西。
 
-## 七、本文小结
+## 八、本文小结
 
-1. **交付物有三类**：构建时编进 wheel 的（vLLM 0.35.0 的 wheel 204.9 MiB）、安装时 pip 装进来的（FlashInfer 拆成源码包、jit-cache 和 cubin 三类包）、运行时 JIT 编出来写进磁盘的。
+一个外部 kernel 要在用户的 GPU 上跑起来，要定三件事：版本由谁钉，二进制在什么时候编，编出来的和用户机器上的 Python、PyTorch、CUDA、GPU 架构对不对得上。代价分别是维护负担、首次启动时间和包体积。
+
+1. **算子的二进制从三处来**：构建时编进 wheel 的（vLLM 0.35.0 的 wheel 204.9 MiB）、安装时 pip 装进来的（FlashInfer 拆成源码包、jit-cache 和 cubin 三类包）、运行时 JIT 编出来写进磁盘的。
 2. **外部算子有三种接入方式**：按 commit 从源码构建，引擎能改代码，代价是构建、体积、ABI 都算在引擎头上；pip 钉版本，跟上游节奏，一个环境只能一个版本；运行时接入，引擎不发版就能多一个实现，兼容性交给部署者。
 3. **vLLM 与 SGLang 钉不同的 FlashInfer**，两个引擎不能装进同一个环境，修复到达的时间不同，JIT 缓存也各编各的。
 4. **JIT 与 AOT 不是二选一**：FlashInfer 先找 jit-cache 里覆盖本机架构的 `.so`，没有才拿文件锁现编，缓存路径带版本与架构；预编译包是 JIT 的缓存预热，为了体积会故意漏掉一些组合（head_dim 512）。JIT 的代价是首次启动时间、缓存的存放、以及二进制随本机 `nvcc` 而变。
-5. **一个 `.so` 要对上三层 ABI**：Python（`abi3` 还是每个 CPython 一份）、libtorch（stable ABI 兼容 PyTorch ≥ 2.11，还是绑定 C++ 接口）、CUDA（工具包版本与 GPU 架构）。落到二进制上是依赖表和未定义符号表：DeepGEMM 的扩展从 64 个 libtorch C++ 符号减到 0，五份 `.so` 就合成了一份。
+5. **一个 `.so` 要和三样东西对齐**：Python（`abi3` 还是每个 CPython 一份）、libtorch（stable ABI 兼容 PyTorch ≥ 2.11，还是绑定 C++ 接口）、CUDA（工具包版本与 GPU 架构）。落到二进制上是依赖表和未定义符号表：DeepGEMM 的扩展从 64 个 libtorch C++ 符号减到 0，五份 `.so` 就合成了一份。
 6. **架构列表和模板参数决定体积**：每多一个架构，每个 kernel 多一份机器码；每多一种模板参数，kernel 数量翻倍。vLLM 靠压缩存放、少编架构、少编模板实例，把 wheel 从 320.8 MiB 降到 204.9 MiB。
 7. **构建与加载错误按时刻分诊**：构建时是 `nvcc` 与架构列表，导入时是 `undefined symbol`（`.so` 与 libtorch / CPython 不配），调用时是 `no kernel image`（fatbin 里没有这块 GPU 能用的机器码）；最难查的是被吞掉或只打一行日志的导入失败，和被忽略的预编译包。
 8. **升级一个 pip 依赖**改钉版本、重建镜像、跑全量测试、核对性能和启动时间；能力探测会把接口不兼容变成静默的性能回归，「有编译工具就现编」会把新增的模块变成更长的启动。升级一个源码依赖要重编整个 wheel，换来的是用户不用另装。
 
-## 八、自测
+## 九、自测
 
 1. 在一台没有安装 CUDA 工具包的机器上 `pip install vllm==0.35.0`，`vllm.utils.flashinfer.has_flashinfer()` 返回什么？为什么？
 
@@ -1482,7 +1601,7 @@ Table: 升级一个 pip 依赖与升级一个源码构建的依赖
 6. v0.35.0 里 DeepGEMM 的扩展已经是一份 `abi3`、只用 stable ABI，它对用户机器还有什么额外要求？为什么 wheel 里要带 880 个头文件？
 
    <details markdown="1"><summary>答案</summary>
-   要有 CUDA 工具包（`nvcc`）。三层 ABI 里，Python 和 libtorch 两层已经稳定，CUDA 这一层仍是例外：它的 kernel 在运行时 JIT 编译，扩展里没有 fatbin。编译要用到 DeepGEMM 自己的和 CUTLASS、CCCL 的头文件，所以都随 wheel 带上；编译产物写进 `~/.cache/vllm/deep_gemm/`。
+   要有 CUDA 工具包（`nvcc`）。Python 和 libtorch 两边已经稳定，CUDA 这一边仍是例外：它的 kernel 在运行时 JIT 编译，扩展里没有 fatbin。编译要用到 DeepGEMM 自己的和 CUTLASS、CCCL 的头文件，所以都随 wheel 带上；编译产物写进 `~/.cache/vllm/deep_gemm/`。
    </details>
 
 7. vLLM 0.35.0 wheel 里的 `_vllm_fa2_C.abi3.so` 只含 sm_80 的 SASS 和 compute_80 的 PTX。在 A10（8.6）、H100（9.0）上加载这里的 FA2 kernel，各用的是哪一份机器码？
@@ -1497,7 +1616,7 @@ Table: 升级一个 pip 依赖与升级一个源码构建的依赖
    0.28.0 的 wheel 里，DeepGEMM 绑定（`third_party/deep_gemm/_C.cpython-3XX…so`）直接用 libtorch 的 C++ 接口，未定义符号表里有 64 个 `at::` / `c10::` 符号，只能配编译时的 `torch==2.13.0`。换了 `torch` 后导入它报 `ImportError`（undefined symbol），`_import_deep_gemm` 只打这行 INFO，DeepGEMM 不可用，相关路径退到别的实现。确认：在同一个环境里运行 `python -c "import vllm.third_party.deep_gemm"`，看完整的错误信息，用 `c++filt` 还原报出的符号，再对 `torch.__version__`；修法是装回 `torch==2.13.0`。0.35.0 的 DeepGEMM 扩展只引用 stable ABI 的 C 函数，换成更新的 `torch` 仍能加载；两边的 `_C_stable_libtorch` 都是 stable ABI，所以 vLLM 本身都能启动。
    </details>
 
-[^q0]: `requirements/cuda.txt` 里改 `flashinfer-python` 一行，同时改受牵连的 `nvidia-cudnn-frontend` 约束，以及 vLLM 里直接写死 trtllm-gen cubin 名字的 `trtllm_bmm.py`。vLLM 的扩展不用重编，只重建镜像；cubin 与 jit-cache 由 `flashinfer download-kernels` 按已装的版本换新。这个文件在 CI 的 `run_all_patterns` 里，改了会跑全部测试，但 vLLM 只探测能力，接口不兼容可能变成静默换后端，还要跑性能基准。上线后第一次启动：JIT 目录换成 `~/.cache/flashinfer/0.7.6/90a/`，旧缓存全部用不上，jit-cache 默认配置之外的模块现编，autotune 重新跑。四天后又改一次，是因为 0.7.6 给 H100 SXM 新加了一个 jit-cache 里没有的专用 MoE 模块，机器上有 `nvcc` 和 `ninja` 就会绕过已装的通用模块去现编，约 13.5 分钟，CI 超时；0.7.6.post1 改成有通用模块就用它。详见[第六章](#六升级一个外部库flashinfer-074--076)。
+[^q0]: `requirements/cuda.txt` 里改 `flashinfer-python` 一行，同时改受牵连的 `nvidia-cudnn-frontend` 约束，以及 vLLM 里直接写死 trtllm-gen cubin 名字的 `trtllm_bmm.py`。vLLM 的扩展不用重编，只重建镜像；cubin 与 jit-cache 由 `flashinfer download-kernels` 按已装的版本换新。这个文件在 CI 的 `run_all_patterns` 里，改了会跑全部测试，但 vLLM 只探测能力，接口不兼容可能变成静默换后端，还要跑性能基准。上线后第一次启动：JIT 目录换成 `~/.cache/flashinfer/0.7.6/90a/`，旧缓存全部用不上，jit-cache 默认配置之外的模块现编，autotune 重新跑。四天后又改一次，是因为 0.7.6 给 H100 SXM 新加了一个 jit-cache 里没有的专用 MoE 模块，机器上有 `nvcc` 和 `ninja` 就会绕过已装的通用模块去现编，约 13.5 分钟，CI 超时；0.7.6.post1 改成有通用模块就用它。详见[第七章](#七升级一个外部库flashinfer-074--076)。
 
 [^q1]: 两个引擎的 PyPI 元数据各写了一个 `==`（vLLM 0.35.0 是 `flashinfer-python==0.7.6.post1`，SGLang 1.0.0 是 `==0.7.4`；`torch` 也差一个补丁版本），pip 无解，两者不能装进同一个 Python 环境，也不能在一个进程里同时使用。0.7.4 之后的修复只有 vLLM 的用户拿到，0.7.6 新带来的问题也只有 vLLM 碰到；FlashInfer 的 JIT 缓存路径带版本号，两边各编各的（SGLang 还把缓存基准目录挪到 `~/.cache/sglang/`）；FlashInfer 改了接口，先升级的一方先改代码，另一方要到下次改钉版本才发现。详见[第三章](#三引入外部算子的三种方式)。
 
@@ -1505,6 +1624,6 @@ Table: 升级一个 pip 依赖与升级一个源码构建的依赖
 
 [^q3]: vLLM 先用 `has_flashinfer()` 判断：没有 `flashinfer` 包，或没有 `flashinfer-cubin` 又缺 `nvcc` 或 `ninja`，就不用 FlashInfer。FlashInfer 没有源码的 kernel（trtllm-gen、cuDNN 等）先从 `flashinfer-cubin` 包取，没有就从 NVIDIA 制品库下载到 `~/.cache/flashinfer/cubins/` 并校验 sha256。有源码的模块由 `build_and_load` 加载：先不加锁地看 jit-cache 的 provider 包里有没有覆盖本机架构的 `.so`，有就加载；没有就拿 `lock_path` 的文件锁再查一次；设了 `FLASHINFER_DISABLE_JIT` 就抛 `MissingJITCacheError`；否则用 ninja 和 `nvcc` 编进 `~/.cache/flashinfer/<版本>/<架构>/cached_ops/<模块名>/` 再加载。详见[第四章](#四jit-与-aot二进制在什么时候编出来)。
 
-[^q4]: wheel 是 `cp38-abi3`：扩展用 `USE_SABI` 编、只调用 CPython 的稳定接口（limited API），一份 `.so` 给所有 Python 版本用；libtorch 一侧用 stable ABI，只引用 C 函数。v0.28.0 的 DeepGEMM 是例外：它用 pybind11 的 `PYBIND11_MODULE` 绑定，引用 130 个 CPython 符号（含私有的 `_PyType_Lookup`）和 64 个 libtorch C++ 符号，做不成 `abi3`，所以按 `requires-python = ">=3.10,<3.15"` 准备 5 个解释器，各编一份 `_C.cpython-3XX`，并挂在 ABI 审计的白名单上。之后绑定换成 `TORCH_LIBRARY` 加 stable ABI，v0.35.0 里只剩一份 `_C_extension.abi3.so`，引用 19 个 CPython 符号、0 个 libtorch C++ 符号。它的 kernel 仍在运行时 JIT，要求用户机器有 CUDA 工具包。详见[第五章第 1 节](#1-一个-so-要对齐的三层-abi)。
+[^q4]: wheel 是 `cp38-abi3`：扩展用 `USE_SABI` 编、只调用 CPython 的稳定接口（limited API），一份 `.so` 给所有 Python 版本用；libtorch 一侧用 stable ABI，只引用 C 函数。v0.28.0 的 DeepGEMM 是例外：它用 pybind11 的 `PYBIND11_MODULE` 绑定，引用 130 个 CPython 符号（含私有的 `_PyType_Lookup`）和 64 个 libtorch C++ 符号，做不成 `abi3`，所以按 `requires-python = ">=3.10,<3.15"` 准备 5 个解释器，各编一份 `_C.cpython-3XX`，并挂在 ABI 审计的白名单上。之后绑定换成 `TORCH_LIBRARY` 加 stable ABI，v0.35.0 里只剩一份 `_C_extension.abi3.so`，引用 19 个 CPython 符号、0 个 libtorch C++ 符号。它的 kernel 仍在运行时 JIT，要求用户机器有 CUDA 工具包。详见[第五章第 1 节](#1-一个-so-要和-pythonlibtorchcuda-对齐)。
 
-[^q5]: `undefined symbol` 出在导入时：`.so` 的未定义符号表里有一个名字在已载入的库里找不到。`_ZN2at…`、`_ZN3c10…` 这类 C++ 修饰名把参数类型编进了名字，说明这个 `.so` 绑定了 libtorch 的 C++ 接口、只能配编译时的 PyTorch 版本；定位用 `c++filt` 还原符号、对 `torch.__version__` 与钉住的 `torch==2.14.0`、用 `nm -D --undefined-only` 看它引用了多少 `at::` 符号，修法是换回钉住的 `torch` 或重新构建。stable ABI 的 `_C_stable_libtorch` 只引用 C 函数，不受影响；DeepGEMM 扩展导入失败时 vLLM 只打 INFO 日志，`_moe_C_stable_libtorch` 的导入失败被吞掉。`no kernel image is available` 出在第一次调用 kernel 时：fatbin 里没有这块 GPU 能用的机器码（SASS 只在同一主版本、次版本不低于它的 GPU 上可用，PTX 可在编号不低于它的 GPU 上现编）；定位用 `nvidia-smi --query-gpu=compute_cap`、`torch.cuda.get_arch_list()`、`cuobjdump --list-elf`，修法是用含这个架构的 `TORCH_CUDA_ARCH_LIST` 重新构建，或换 CUDA 13 的 wheel（`10.0f` 这类族后缀覆盖 10.3 等小版本）。详见[第五章第 4 节](#4-常见的构建与加载错误)。
+[^q5]: `undefined symbol` 出在导入时：`.so` 的未定义符号表里有一个名字在已载入的库里找不到。`_ZN2at…`、`_ZN3c10…` 这类 C++ 修饰名把参数类型编进了名字，说明这个 `.so` 绑定了 libtorch 的 C++ 接口、只能配编译时的 PyTorch 版本；定位用 `c++filt` 还原符号、对 `torch.__version__` 与钉住的 `torch==2.14.0`、用 `nm -D --undefined-only` 看它引用了多少 `at::` 符号，修法是换回钉住的 `torch` 或重新构建。stable ABI 的 `_C_stable_libtorch` 只引用 C 函数，不受影响；DeepGEMM 扩展导入失败时 vLLM 只打 INFO 日志，`_moe_C_stable_libtorch` 的导入失败被吞掉。`no kernel image is available` 出在第一次调用 kernel 时：fatbin 里没有这块 GPU 能用的机器码（SASS 只在同一主版本、次版本不低于它的 GPU 上可用，PTX 可在编号不低于它的 GPU 上现编）；定位用 `nvidia-smi --query-gpu=compute_cap`、`torch.cuda.get_arch_list()`、`cuobjdump --list-elf`，修法是用含这个架构的 `TORCH_CUDA_ARCH_LIST` 重新构建，或换 CUDA 13 的 wheel（`10.0f` 这类族后缀覆盖 10.3 等小版本）。详见[第六章](#六常见的构建与加载错误)。
