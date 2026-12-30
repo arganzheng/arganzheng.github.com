@@ -13,7 +13,7 @@ date: 2026-10-07
 
 周一早上，集群里有 40 张空闲的 GPU。算法团队提交了一个 4 节点 32 卡的预训练任务，每节点一个 Pod、每个 Pod 8 张卡，`kubectl get pods` 显示 3 个 Pod `Running`、1 个 `Pending`。`describe` 那个 Pending 的 Pod，事件是 `0/12 nodes are available: 12 Insufficient nvidia.com/gpu`——剩下的 16 张卡分散在八台机器上，每台两张，而这个任务的每个 Pod 要 8 张。3 个已经起来的 Pod 在 `torchrun` 的 rendezvous 里等那个永远不会来的同伴，占着 24 张卡什么也不算。另一个团队的 8 卡任务也在 Pending：它要的整台空机本来有，现在被这 3 个 Pod 占了。集群分配率 83%，这个任务占着的 24 张卡利用率为零，而且没有任何一方会自己退让。
 
-这不是配置错误，是默认 kube-scheduler 的工作方式与训练任务的形态之间的根本不匹配：调度器一个 Pod 一个 Pod 地决定，训练任务却是要么全部起来、要么全部没用。[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)把这条需求列进了"原生 Kubernetes 满足不了"的那一栏，[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)讲了单个容器怎样拿到 GPU；本篇讲**一组容器怎样一起拿到一组 GPU**——这是 AI 平台资源层里最核心、也最容易被低估的一层。
+这不是配置错误，是默认 kube-scheduler 的工作方式与训练任务的形态之间的根本不匹配：调度器一个 Pod 一个 Pod 地决定，训练任务却是要么全部起来、要么全部没用。[《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)把这条需求列进了"原生 Kubernetes 满足不了"的那一栏，[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)讲了单个容器怎样拿到 GPU；本篇讲**一组容器怎样一起拿到一组 GPU**——这是 AI 平台资源层里最核心、也最容易被低估的一层。
 
 它包含三个层层递进的问题。第一，**同时性**：一组 Pod 要作为一个整体被调度，这就是 gang scheduling。第二，**公平性**：集群是多个团队共用的，谁先谁后、谁能用多少、空闲的卡能不能借给别人、借出去的能不能收回——这是队列与配额。第三，**位置**：32 张卡在同一机柜还是横跨四个机柜，对 all_reduce 的带宽差几倍；同一台机器的 8 张卡要一起给出去而不是被四个小任务各拿两张——这是拓扑感知。Kubernetes 生态里有两个主流项目在填这三个洞，走的路却完全不同：Volcano 换掉调度器，Kueue 在调度器前面加一道闸门。
 
@@ -85,7 +85,7 @@ flowchart TB
 
 ### 1. 引擎的需求
 
-训练框架对调度层提出的要求，可以从[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)的需求表里抽出四条，每一条都能对应到一次真实的故障：
+训练框架对调度层提出的要求，可以从[《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)的需求表里抽出四条，每一条都能对应到一次真实的故障：
 
 | 需求 | 来源 | 不满足时的现象 |
 |---|---|---|
@@ -410,7 +410,7 @@ Table: gangPlugin 注册的六类回调
 - **deserved**：应得。这部分资源"可以借给别的队列，也可以收回来"——它是 reclaim 的基准线
 - **guarantee**：保底。这部分资源即使队列空着也不借出去，永远留着
 
-三者的关系是 `guarantee ≤ deserved ≤ capability`。用[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)的两团队场景解释：A、B 各 `deserved: 16` 卡。B 空闲时 A 可以用到 `capability`（设为 32 就能跑那个 32 卡任务）；B 提交任务时，`reclaim` action 会发现 A 的用量超过了 `deserved`，从 A 手里收回超出的部分——但只收 `deserved` 以外的，A 的 16 卡是它的。如果 A 还设了 `guarantee: 8`，那么即使 A 一个任务都没有，B 也最多用到 `32 - 8 = 24` 卡。
+三者的关系是 `guarantee ≤ deserved ≤ capability`。用[《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)的两团队场景解释：A、B 各 `deserved: 16` 卡。B 空闲时 A 可以用到 `capability`（设为 32 就能跑那个 32 卡任务）；B 提交任务时，`reclaim` action 会发现 A 的用量超过了 `deserved`，从 A 手里收回超出的部分——但只收 `deserved` 以外的，A 的 16 卡是它的。如果 A 还设了 `guarantee: 8`，那么即使 A 一个任务都没有，B 也最多用到 `32 - 8 = 24` 卡。
 
 在队列 A 的用量数轴上，三个字段是三条刻度线，每一段的"归属"不同（Kueue 的对应字段一并标出，第四章会展开）：
 
@@ -637,7 +637,7 @@ Table: 云厂商与两个项目用户列表里的选择（截至 2026 年 9 月�
 
 ### 1. 为什么位置重要
 
-[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)把"节点间高带宽低延迟网络"列为训练的资源需求，这里只需要两个事实：同一台 8 卡机器内 GPU 之间走 NVLink，带宽是跨机 RDMA 网络的数倍到十数倍；跨机流量在同一台 leaf 交换机下是一跳，跨 spine 是三跳，带宽被更多任务分享。all_reduce 的时间由最慢的那条链路决定。所以对调度器的要求有两层：
+[《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)把"节点间高带宽低延迟网络"列为训练的资源需求，这里只需要两个事实：同一台 8 卡机器内 GPU 之间走 NVLink，带宽是跨机 RDMA 网络的数倍到十数倍；跨机流量在同一台 leaf 交换机下是一跳，跨 spine 是三跳，带宽被更多任务分享。all_reduce 的时间由最慢的那条链路决定。所以对调度器的要求有两层：
 
 - **节点内**：一个 Pod 要 8 张卡时，应该给它整台机器，而不是让四个 2 卡任务各拿两张，把整机拆散——这是 binpack 的事，Volcano 的 `binpack` 插件、kube-scheduler 的 `NodeResourcesFit` 用 `MostAllocated` 策略都能做；
 - **节点间**：4 个 Pod 应该落在同一个 leaf 交换机（或同一 rack、同一 block）下的 4 台机器上，找不到就退到下一级——这需要调度器知道"哪些节点在同一个域"，原生的 node affinity 只能表达"落在 rack=r1"，不能表达"落在同一个 rack，哪个都行"。

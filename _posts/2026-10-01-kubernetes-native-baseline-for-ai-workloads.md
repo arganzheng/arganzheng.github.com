@@ -8,7 +8,7 @@ catalog: true
 date: 2026-10-01
 ---
 
-本系列后面讲的 Kueue、Volcano、HAMi、KServe，都是在 Kubernetes 的几样原生概念上加东西：对象与控制器、Pod、工作负载、Pod 网络、Service、调度、存储、配置与密钥和权限。本文把这几样逐个讲清楚，每个概念配一张图和一个能在普通集群里跑的例子。已熟悉 Kubernetes 概念、扩展机制和日常配置排障的读者，可以跳过本文和后两篇，直接从[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)读起。
+本系列后面讲的 Kueue、Volcano、HAMi、KServe，都是在 Kubernetes 的几样原生概念上加东西：对象与控制器、Pod、工作负载、Pod 网络、Service、调度、存储、配置与密钥和权限。本文把这几样逐个讲清楚，每个概念配一张图和一个能在普通集群里跑的例子。已熟悉 Kubernetes 概念、扩展机制和日常配置排障的读者，可以跳过本文和后两篇，直接从[《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)读起。
 
 > **Kubernetes 怎样把一份 YAML 变成节点上运行的进程？[^q0] 两台节点上的 Pod，怎样直接用对方的 IP 通信？[^q1] Pod 在跑，为什么不接流量？[^q2] 两个有编号的 Pod 为什么不一定同时启动？[^q3] 换一个 Pod，原来的数据还在吗？[^q4] 改了 ConfigMap，容器里为什么还是旧值？[^q5]**
 

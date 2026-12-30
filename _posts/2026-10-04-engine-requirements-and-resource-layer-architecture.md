@@ -1,7 +1,7 @@
 ---
 layout: post
 series: gpu-cluster-and-resources
-title: "集群与资源（01）：引擎的需求清单与平台的整体架构"
+title: "集群与资源（01）：引擎的需求清单与资源层的整体架构"
 subtitle: "What Engines Demand from the Platform, and the Platform's Two Layers"
 tags: [Kubernetes, GPU, MLOps, AI, AI-Infra]
 catalog: true
@@ -120,7 +120,7 @@ Table: 本文的章节安排
 
 一个多机训练任务在平台眼里是**一组进程**。以 PyTorch 为例，每台机器上运行一个 `torchrun`（PyTorch 2.16.0 的 `torch/distributed/run.py`），它是一个 agent：本机起 `--nproc-per-node` 个 worker 进程，各绑一张卡，然后盯着它们。`--nnodes` 台机器上的 agent 通过 rendezvous 相互发现，共同构成一个大小为 $$W = \text{nnodes} \times \text{nproc\_per\_node}$$ 的进程组。
 
-![torchrun 在 4 个节点上起的进程组](/img/in-post/ai-platform-engine-requirements-and-architecture-torchrun-process-group.svg)
+![torchrun 在 4 个节点上起的进程组](/img/in-post/engine-requirements-and-resource-layer-architecture-torchrun-process-group.svg)
 
 `run.py` 的模块文档把这个结构定义为三层：`Worker` 是训练进程，`LocalWorkerGroup` 是一台机器上的 worker 集合，`WorkerGroup` 是全部节点 worker 的并集。平台需要理解的只有一件事：**这 $$W$$ 个进程在逻辑上是一个不可分的整体**，它们的编号由 rendezvous 统一分配，它们的通信拓扑在起来的那一刻就固定了。
 
@@ -213,7 +213,7 @@ Table: 4 节点 32 卡训练任务里节点、Pod、进程与卡的数量
 - **每节点一个 Pod**：Pod 申请整机的卡，Pod 里一个 `torchrun` agent 按 `--nproc-per-node` 起同样数目的 worker 进程；
 - **每进程一个 Pod**：每个 Pod 申请 1 张卡、跑 1 个进程（`--nproc-per-node=1`），同一台机器上会落多个 Pod。
 
-![一台 8 卡节点上的两种 Pod 划分](/img/in-post/ai-platform-engine-requirements-and-architecture-pod-per-node-vs-per-process.svg)
+![一台 8 卡节点上的两种 Pod 划分](/img/in-post/engine-requirements-and-resource-layer-architecture-pod-per-node-vs-per-process.svg)
 
 **说明**：
 
@@ -300,7 +300,7 @@ Table: 一个副本的三种形态
 
 同一张 80 GB 卡上，权重占多少直接决定 KV cache 剩多少（图中显式设 `--gpu-memory-utilization=0.92`，给 CUDA context 等留出余量）：
 
-![80 GB 卡上权重与 KV cache 的分配](/img/in-post/ai-platform-engine-requirements-and-architecture-kv-cache-80gb.svg)
+![80 GB 卡上权重与 KV cache 的分配](/img/in-post/engine-requirements-and-resource-layer-architecture-kv-cache-80gb.svg)
 
 KV cache 决定同时能服务多少 token；两张图的 KV 段差 4 倍多，意味着同样并发下 30B 的副本数要多几倍。这带来三条平台约束：
 
@@ -421,7 +421,7 @@ Table: 引擎要的每样东西，以及平台要保证它活多久
 
 ### 2. 训练与推理的寿命对比
 
-![训练与推理的差别在"要多久"：32 卡作业整段占用，推理副本随白天夜间增减](/img/in-post/ai-platform-engine-requirements-and-architecture-how-long.svg)
+![训练与推理的差别在"要多久"：32 卡作业整段占用，推理副本随白天夜间增减](/img/in-post/engine-requirements-and-resource-layer-architecture-how-long.svg)
 
 **说明**：
 
@@ -463,7 +463,7 @@ Filter 阶段对 GPU 的判断由 `NodeResourcesFit` 插件（`pkg/scheduler/fra
 
 这个模型对训练任务的后果是：4 个 Pod 逐个调度，前 3 个成功、第 4 个 Pending，前 3 个占着 24 张卡等待；另一个任务的 Pod 恰好拿走了剩下的整机，两个任务都凑不齐、都不释放——死锁。两个这样的任务共用一个 6 台 8 卡机的池子时，状态如下：
 
-![逐 Pod 调度导致的死锁：48 卡池](/img/in-post/ai-platform-engine-requirements-and-architecture-per-pod-deadlock.svg)
+![逐 Pod 调度导致的死锁：48 卡池](/img/in-post/engine-requirements-and-resource-layer-architecture-per-pod-deadlock.svg)
 
 A 的 24 张卡在 rendezvous 里等 A-3，B 的 24 张卡在等 B-3；两边都不释放、都凑不齐 → 死锁。gang 调度的做法：凑不齐 4 个节点，就一个 Pod 也不绑定。
 
@@ -517,7 +517,7 @@ Table: 原生 Kubernetes 的三种空缺
 
 填这些空缺的组件，按"引擎之下"与"引擎之外"分成两层。资源层的输入是裸节点与引擎的资源请求，输出是一组配好 GPU、网络、存储、能互相找到的 Pod；交付层的输入是这些 Pod，输出是一个有地址、有 [SLA](# "tip: Service Level Agreement，服务等级协议：对外承诺的可用性与延迟指标；内部用的目标值叫 SLO。")、有配额、有账单的服务。
 
-![平台机制全局图：组件装在哪、属于哪一层](/img/in-post/ai-platform-engine-requirements-and-architecture-two-layers.svg)
+![平台机制全局图：组件装在哪、属于哪一层](/img/in-post/engine-requirements-and-resource-layer-architecture-two-layers.svg)
 
 **说明**：
 

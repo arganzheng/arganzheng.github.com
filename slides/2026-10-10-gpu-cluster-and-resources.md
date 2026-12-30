@@ -168,10 +168,10 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 **训练、推理各 15 条，原生都只满足 2 条；差别在要多久**
 
-![训练与推理要多久：32 卡训练整段占用，推理副本随负载升降](/img/in-post/ai-platform-engine-requirements-and-architecture-how-long.svg){: style="max-height: 440px"}
+![训练与推理要多久：32 卡训练整段占用，推理副本随负载升降](/img/in-post/engine-requirements-and-resource-layer-architecture-how-long.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /ai-platform-engine-requirements-and-architecture.html。
+原文 /engine-requirements-and-resource-layer-architecture.html。
 结论原文：训练 15 条原生满足 **2 条**、推理 15 条满足 **2 条**；空缺分**缺插件、缺概念、缺信号**三种；训练卡在调度与网络，推理卡在扩缩容与路由，共同的空缺有三组：**GPU 是不透明整数**、存储只有接口、交付与成本信号；平台分资源层与交付层，分界线是「Pod 能跑了」。
 </aside>
 
@@ -180,7 +180,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ### 组件装在哪、属于哪一层
 
-![平台机制全局图：组件装在哪、属于哪一层](/img/in-post/ai-platform-engine-requirements-and-architecture-two-layers.svg){: style="max-height: 480px"}
+![平台机制全局图：组件装在哪、属于哪一层](/img/in-post/engine-requirements-and-resource-layer-architecture-two-layers.svg){: style="max-height: 480px"}
 
 <!-- v -->
 
@@ -208,7 +208,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 **每节点一个 Pod：4 节点 32 卡是 4 个 Pod、32 个进程**
 
-![一台 8 卡节点上的两种 Pod 划分](/img/in-post/ai-platform-engine-requirements-and-architecture-pod-per-node-vs-per-process.svg){: style="max-height: 440px"}
+![一台 8 卡节点上的两种 Pod 划分](/img/in-post/engine-requirements-and-resource-layer-architecture-pod-per-node-vs-per-process.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 每进程一张卡是引擎定的，进程怎么装进 Pod 是平台定的。每进程一个 Pod 时，同节点的 Pod hostname 不同，NCCL 的 `getHostHash()`（hostname + boot_id）算出的 hostHash 不同，`p2pCanConnect()` / `shmCanConnect()` 判为不同机器，节点内也走网卡。Kubeflow Trainer 的 `numNodes` / `numProcPerNode`、LeaderWorkerSet 的多机 vLLM 示例都是每节点一个 Pod。

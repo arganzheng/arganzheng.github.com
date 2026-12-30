@@ -6,7 +6,7 @@ subtitle: "RDMA in Containers: The Second NIC, Device Injection and Verifying NC
 tags: [Kubernetes, GPU, RDMA, AI, AI-Infra]
 catalog: true
 updated: 2026-12-30
-date: 2026-10-08
+date: 2026-10-08 08:00:00
 ---
 
 > **更新 @2026-12-30**：NCCL 2.28.9 → 2.32.3，Network Operator v26.7.0 → v26.10.1，GPU Operator v26.7.0 → v26.7.3，Multus v4.3.1 → v4.3.2。变了的结论：NCCL 因为网卡离 GPU 太远而不开 GPUDirect RDMA 时，发布版的日志里不再说明原因，要对照拓扑自己判断；Network Operator 可以选 Multus 的部署形态，默认 thin。

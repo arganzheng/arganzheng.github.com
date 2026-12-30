@@ -1,7 +1,7 @@
 ---
 layout: post
 series: gpu-cluster-and-resources
-title: "集群与资源（06）：存储与 checkpoint I/O——三类需求、写入带宽与权重分发"
+title: "集群与资源（07）：存储与 checkpoint I/O——三类需求、写入带宽与权重分发"
 subtitle: "Storage and Checkpoint I/O: Three Workloads, Write Bandwidth and Weight Distribution"
 tags: [Kubernetes, GPU, 存储, AI, AI-Infra]
 catalog: true

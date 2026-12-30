@@ -1,7 +1,7 @@
 ---
 layout: post
 series: gpu-cluster-and-resources
-title: "集群与资源（07）：集群可靠性——一台 GPU 节点从验收到退役"
+title: "集群与资源（08）：集群可靠性——一台 GPU 节点从验收到退役"
 subtitle: "Cluster Reliability: The Life of a GPU Node from Acceptance to Retirement"
 tags: [Kubernetes, GPU, 可靠性, AI, AI-Infra]
 catalog: true
