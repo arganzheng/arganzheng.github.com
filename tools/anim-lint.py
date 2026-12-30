@@ -15,7 +15,18 @@ import glob, json, os, re, sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 
 
-def lint(path):
+def used_names():
+    """Every animation a post or deck includes (one pass over the files, shared by all step tables)."""
+    names = set()
+    for f in glob.glob(os.path.join(ROOT, '_posts', '*.md')) + glob.glob(os.path.join(ROOT, 'slides', '*.md')):
+        with open(f, encoding='utf-8') as fh:
+            t = fh.read()
+        if 'anim.html' in t:
+            names.update(re.findall(r'include anim\.html[^%]*name="([^"]+)"', t))
+    return names
+
+
+def lint(path, used):
     errs = []
     svg = path[:-len('.steps.json')] + '.svg'
     name = os.path.basename(svg)[:-4]
@@ -59,13 +70,7 @@ def lint(path):
         for i in s.get('fx') or []:
             if i not in show:
                 errs.append(f'step {n}: fx "{i}" is not in this step\'s show')
-    used = False
-    for f in glob.glob(os.path.join(ROOT, '_posts', '*.md')) + glob.glob(os.path.join(ROOT, 'slides', '*.md')):
-        t = open(f, encoding='utf-8').read()
-        if 'anim.html' in t and re.search(r'include anim\.html[^%]*name="' + re.escape(name) + '"', t):
-            used = True
-            break
-    if not used:
+    if name not in used:
         errs.append(f'no post or deck includes anim.html name="{name}"')
     return errs
 
@@ -73,8 +78,9 @@ def lint(path):
 def main():
     files = sys.argv[1:] or sorted(glob.glob(os.path.join(ROOT, 'img', 'in-post', '*.steps.json')))
     bad = 0
+    used = used_names()
     for f in files:
-        for e in lint(f):
+        for e in lint(f, used):
             bad += 1
             print(f'{os.path.relpath(f, ROOT)}: {e}')
     return 1 if bad else 0
