@@ -1,0 +1,66 @@
+# 改前 / 改后 for /versions/verl-source-walkthrough-from-a-grpo-config-to-every-worker/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：按源码模块分章 → 跟着一个例子走"
+    old: main-old.webp
+    new: main-new.webp
+    what: "先把进程建起来，再让一条样本走一圈、一个参数走一圈，最后对照 slime 和 AReaL。例子固定为 8 张卡训练 Qwen3-4B。"
+    why: "原来每章讲一个模块，读完知道有哪些类，不知道一条样本先后经过谁。"
+  - title: "一张卡上有哪几个进程"
+    old: proc-old.webp
+    new: proc-new.webp
+    what: "抽象的进程地图换成 8 张卡的实际布局：每张卡一个训练 worker 和一个 vLLM worker，每 2 张卡一个推理实例。"
+    why: "原图没有卡号和数量，看不出训练和推理怎样落到同一张卡上。"
+  - title: "placement group：一个 worker 占 1/3 张卡"
+    old: bundle-old.webp
+    new: bundle-new.webp
+    what: "新增一张图：一个 bundle 有 3 个 CPU 和 1 张 GPU，本文的配置只用第一格，vLLM 进程不在 Ray 的账上。"
+    why: "「1/3 张 GPU」是初读 verl 最费解的一处，原来只有一段文字。"
+  - title: "`@register`：代入例子"
+    old: disp-old.webp
+    new: disp-new.webp
+    what: "原来的切、发、收流程图保留，后面新增一张数值图：2560 个键怎样切成 8 份，题目 a1 的 5 条回答落在哪 5 个 worker 上。"
+    why: "先讲通用原理，再用真实的数走一遍。"
+  - title: "样本：一行数据怎样逐列填满"
+    old: tq-old.webp
+    new: tq-new.webp
+    what: "新增一张图：a1 的 5 行在 TransferQueue 里，第 4、5、7 阶段各多一列。并更正一处：`update_actor` 读的是 `old_log_probs`。"
+    why: "九个阶段原来是九段代码，看不到数据怎样变。"
+  - title: "参数：`q_proj` 走十二步"
+    old: sync-old.webp
+    new: sync-new.webp
+    what: "新增一张图：形状从每卡 [512, 2560] 聚成完整张量，再由 vLLM 的两个 worker 各取一半。并更正一处：FSDP1 下它训练时整个在 rank 0 上，`state_dict()` 之后才是每卡一片。"
+    why: "原来只列了三条路和四种引擎，没有跟一个参数走到底。"
+  - title: "睡与醒的调用链"
+    old: sleep-old.webp
+    new: sleep-new.webp
+    what: "内容保留，移到「一个参数走一圈」里，接在同步的先后顺序之后。"
+    why: "睡与醒就发生在同步的前后，分在两章要来回翻。"
+  - title: "slime 与 AReaL"
+    old: cmp-old.webp
+    new: cmp-new.webp
+    what: "先给一张逐段对照表：同一圈上哪几段相同、哪几段不同；slime 和 AReaL 各自的代码保留。"
+    why: "原来两家各讲各的，要读者自己对。"
+removed:
+  - item: "表：verl 里的对象住在哪个进程"
+    status: 挪走
+    to: "第三章第 5 节"
+    why: "内容保留，讲完进程再列。"
+  - item: "节：OpenRLHF 的位置"
+    status: 合并
+    to: "第七章第 2 节"
+    why: "内容保留。"
+  - item: "节：四种引擎的形状"
+    status: 合并
+    to: "第六章第 5 节"
+    why: "换成分离形态时才用到，列成一张表。"
+  - item: "节：版本号"
+    status: 合并
+    to: "第六章第 3 节"
+    why: "内容保留。"
+  - item: "节：异步 checkpoint 恢复"
+    status: 挪走
+    to: "[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)第五章"
+    why: "按主题归到 checkpoint。"
+  - item: "节：下一篇"
+    status: 删了
+    why: "全系列统一不写「下一篇」。"

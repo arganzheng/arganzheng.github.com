@@ -1,0 +1,85 @@
+# 改前 / 改后 for /versions/rl-post-training-configuration-observability-and-troubleshooting/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "拆成两篇：第一篇是开训前"
+    old: main-old.webp
+    new: main12-new.webp
+    what: "[《配置推导》](/rl-configuration-from-model-and-gpu-count-to-parameters.html)：六步 → 两套并行 → 32B 和 671B 两个算例 → 向平台要什么 → 该跑多快。"
+    why: "原文十章里，一半回答「怎么配」，一半回答「坏了怎么办」，是两个时间点上的两件事。"
+  - title: "拆成两篇：第二篇是跑起来之后"
+    old: main-old.webp
+    new: main13-new.webp
+    what: "[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)：信号 → 故障 → 十分钟排查 → 恢复 → 复现 → 开训前的检查。"
+    why: "从一次凌晨的告警开始，按发现、定位、恢复的顺序读。"
+  - title: "配置：推理侧为什么是 TP = 2"
+    old: tp-old.webp
+    new: tp-new.webp
+    what: "新增一张图：TP = 1 时 KV 池只剩 6 GB，每卡能同时写 4 条；TP = 2 时每卡 39 GB、29 条。"
+    why: "原来只有原则，没有数。"
+  - title: "配置：32B，128 张卡怎样分"
+    old: e32-old.webp
+    new: e32-new.webp
+    what: "原来整段推导写在一个代码块里，现在一步一节。新增一张图，对比共置 1500 秒和分离异步 1170 秒，并补上另一种整机分法 72 : 56。"
+    why: "代码块里的长句很难读，也看不出每一步的输入和输出。"
+  - title: "配置：异步一步的时间线"
+    new: asy-new.webp
+    what: "新增一张图：每 2 个 mini-batch 同步一次，推理池每次停 15 秒，占 2.5%。"
+    why: "同步间隔这个参数要在时间轴上看才明白。"
+  - title: "配置：671B，512 张卡"
+    old: e671-old.webp
+    new: e671-new.webp
+    what: "整个算例按[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的脚本重算。按时间配是 352 : 160，但训练侧每卡要 79 GB，放不下；四种分法对照后退到 256 : 256，一步 530 秒。另列「共置加异步」作候选。"
+    why: "原来的吞吐是假设值，和[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的结果不一致；显存只算了均摊，漏了各个 DP 副本都要存一份的参数。"
+  - title: "配置：MFU 瀑布"
+    old: mfu-old.webp
+    new: mfu-new.webp
+    what: "新增一张瀑布图，从 100% 逐项扣到 13.2%。原表保留。"
+    why: "哪一项损失最大，一眼能看出来。"
+  - title: "配置：跑起来以后先调哪里"
+    new: tune-new.webp
+    what: "新增：给每段计时、只改最慢的一段、重新计时；附五种最慢的情况各先动什么，和 Nebius 2026 年 11 月公布的调参数据。"
+    why: "原来推出配置就结束了，没讲实测和预期差很多时怎么办。"
+  - title: "排障：三样事后补不上"
+    old: after-old.webp
+    new: after-new.webp
+    what: "新增一张图：一条样本的五个字段里，哪三个只在产生的那一刻存在。原表保留。"
+    why: "「开训前要采什么」首先是样本里要有哪几列。"
+  - title: "排障：故障表与 Flight Recorder"
+    old: hang-old.webp
+    new: hang-new.webp
+    what: "一张大表分成三组：卡住、OOM、reward 异常，十四类都在，编号重排。集合通信卡住新增 Flight Recorder 的用法和三条限制。"
+    why: "原来卡住时只说「看哪个 rank 没到」，没说怎么看。"
+  - title: "排障：四个信号"
+    old: sig-old.webp
+    new: sig-new.webp
+    what: "新增一张图：四个信号在正常时和出事时各长什么样。并写明两个 staleness 指标的区别。"
+    why: "文字描述「跳高」「落后」不如直接看曲线。"
+  - title: "排障：恢复之后各自变成什么"
+    old: ckpt-old.webp
+    new: ckpt-new.webp
+    what: "新增一张图：第 400 步的目录里存了什么，恢复之后各变成什么。原表保留。"
+    why: "哪些样本能接着用、哪些要重写，原来要从表里推。"
+  - title: "排障：回放同一批轨迹"
+    old: det-old.webp
+    new: det-new.webp
+    what: "新增一节：存下轨迹，跳过生成重新训练一步，用来复现问题；另有一节讲怎样让训练器和推理引擎算出同一个 logprob。"
+    why: "异步训练固定种子也复现不了，原来只说了「部分确定性」。"
+removed:
+  - item: "算例二的旧数字：吞吐 1300 秒、384 : 128、同步间隔等"
+    status: 删了
+    why: "输入是假设值，和《负载画像》不一致，已全部重算。"
+  - item: "节：引擎对平台的要求"
+    status: 挪走
+    to: "[《配置推导》](/rl-configuration-from-model-and-gpu-count-to-parameters.html)第六章"
+    why: "内容保留，配上算例的资源数。"
+  - item: "节：全步 MFU"
+    status: 挪走
+    to: "[《配置推导》](/rl-configuration-from-model-and-gpu-count-to-parameters.html)第七章"
+    why: "内容保留。"
+  - item: "节：开训前的冒烟检查"
+    status: 挪走
+    to: "[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)第七章"
+    why: "五项检查、代码和验收清单都保留。"
+  - item: "节：同步换成异步后 reward 变缓"
+    status: 挪走
+    to: "[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)第三章第 5 节"
+    why: "内容保留。"

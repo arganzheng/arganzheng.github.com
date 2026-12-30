@@ -81,11 +81,11 @@ Table: 本文的章节安排
 
 **必记**：
 
-- 64 个会话 × 8k token，4 个副本各约 46 万 token 的 KV：轮询时每个副本会看到 512k，放不下；按前缀分配时每个副本只有 128k，每轮都命中。
+- 64 个会话 × 8k token，4 个副本各约 46 万 token 的 KV：轮询时每个副本会看到 512k，放不下，第 2 到 5 轮平均有一半的请求要整段重算；按前缀分配时每个副本只有 128k，第 2 轮起每轮都命中。
 - 过滤条件是 KV 使用率 > 0.9 或队列 > 4 就淘汰，打分权重是前缀 3、队列 2、KV 2、LoRA 1，指标每 50 毫秒抓一次。
 - 预扣 = 输入估算 + min(`max_completion_tokens`, 单请求上限)，结束后按 `usage` 结算。流式请求要由网关强制打开 `stream_options.include_usage`。
 - 排队中断开，EPP 记 503，退回全部预扣；生成中客户断开，按已生成的计。
-- `endpointPickerRef.failureMode` 默认是 `FailClose`：EPP 不可用时流量全断。
+- `endpointPickerRef.failureMode` 的 API 默认值是 `FailClose`：EPP 不可用时流量全断；llm-d-router 的 Helm chart 默认写成 `FailOpen`，用之前要看清楚。
 - 两种灰度都会损失缓存。池间按权重分流，会把会话送到没有它缓存的池；池内用 `InferenceModelRewrite` 只适合 LoRA 版本，而且前缀缓存按 adapter 分开，换了版本的会话要重新 prefill。所以两种都要让一个会话固定在一个版本上。
 
 **常见误解**：
@@ -388,7 +388,7 @@ Table: 常见误区与正确说法
    <details markdown="1"><summary>答案</summary>
 
    **答案要点**：
-   - 轮询看不到 KV 占用，也看不到缓存在哪；请求送到以后迁不走。64 会话 × 8k 的例子里，TTFT 差一个数量级。
+   - 轮询看不到 KV 占用，也看不到缓存在哪；请求送到以后迁不走。64 会话 × 8k 的例子里，轮询时要整段重算的请求（前几轮约一半）TTFT 高一个数量级。
    - 用 `InferencePool` 作 `HTTPRoute` 的后端，EPP 先过滤过载的副本，再按前缀、队列、KV、LoRA 加权打分。
    - 配额用 token：一个 TPM 桶，输入和输出合计，计价时再分输入、输出和命中的单价；另加并发数和 RPM。
    - 预扣输入估算加最大输出，按 `usage` 结算，流式强制 `include_usage`。

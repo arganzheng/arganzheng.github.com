@@ -1,0 +1,121 @@
+# 改前 / 改后 for /versions/weight-sync-from-training-shards-to-inference-shards/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：先讲默认的路，再一项项去掉它的代价"
+    old: main-old.webp
+    new: main-new.webp
+    what: "新主线：名字 → 切法 → 收齐、分桶、发送 → 不收齐 → 少发字节 → 秒数与选择 → 安全地换。分桶提前，直写从一个小节升为一章。"
+    why: "原文按「布局、传输」两半分，桶还没定义就反复用到；最重要的直写埋在第四章第 5 节。"
+  - title: "一：总览"
+    old: over-old.webp
+    new: over-new.webp
+    what: "两半的对照表和流水线图收成一张图加三条说明。"
+    why: "同一件事讲了三遍。"
+  - title: "二：交错的 QKV"
+    old: bridge-old.webp
+    new: bridge-new.webp
+    what: "新增一张图：8 行权重在 Megatron、HF、vLLM 里各是什么顺序，按顺序切会切错哪几行。映射表原样保留在后一节。"
+    why: "「交错」只有一句话，这又是最容易写错、写错了也不报错的地方。"
+  - title: "三：专家怎样重新分组"
+    old: expert-old.webp
+    new: expert-new.webp
+    what: "新增一张图：8 个专家，训练侧 4 组，推理侧 2 组。"
+    why: "说明单个专家本来就完整，为什么适合点对点。"
+  - title: "四：Megatron 怎样收齐"
+    old: export-old.webp
+    new: export-new.webp
+    what: "新增一张图：4 个 rank，先跨 PP 广播，再在 TP 组内收齐，每一步谁手里有什么。"
+    why: "原文是一整段文字。"
+  - title: "四：一个桶里装着什么"
+    old: bucket-old.webp
+    new: bucket-new.webp
+    what: "新增一张图：Qwen3-32B 一层的七个矩阵在桶里怎样排，随桶发的 bucket_meta 每行写什么。"
+    why: "原文只讲为什么分桶，没有画过桶。"
+  - title: "四：双缓冲的总时间"
+    old: pipe-old.webp
+    new: pipe-new.webp
+    what: "公式改为「桶数 × 最慢的一步 + 首尾」，代入动画里的 5 个桶得 19 格。"
+    why: "原式是一个桶的节拍，不是整次同步的时间。"
+  - title: "四：CUDA IPC"
+    old: ipc-old.webp
+    new: ipc-new.webp
+    what: "新增一张图：一块物理显存，两个进程各有自己的地址。步骤只讲一遍。"
+    why: "原文同一套步骤讲了两遍，却没画出「共享的是同一块显存」。"
+  - title: "四：九个后端，四种走法"
+    old: links-old.webp
+    new: links-new.webp
+    what: "表里加一列，标明每个后端属于哪种走法，编号和拓扑图对上。"
+    why: "原标题写五条链路，表里九个后端，图里四种拓扑，对不上。"
+  - title: "五：每个训练 rank 直接写"
+    old: direct-old.webp
+    new: direct-new.webp
+    what: "一节拆成五节：写入计划怎样算、怎样知道对方要哪块、握手与测量、vLLM 自带引擎、公开结果。切片图、流程图原样保留。"
+    why: "原来一节答了七个问题。"
+  - title: "五：1T 级模型几秒换完"
+    new: public-new.webp
+    what: "新增四份公开结果：fabric-lib 1.3 秒、Prime Intellect 86.1 → 3.9 秒、SGLang 53.3 → 7.2 秒、vLLM RDT 7.53 秒，附出处。"
+    why: "说明 FP8 推理侧也能直接发，verl v0.10.0 不支持是还没有实现。"
+  - title: "六：FP8 块量化"
+    old: fp8-old.webp
+    new: fp8-new.webp
+    what: "新增一张数值图：4 × 4 的权重，每个 2 × 2 的块除以自己的 scale，再还原回来。"
+    why: "原文只有「块缩放」这个名字。"
+  - title: "六：LoRA"
+    old: lora-old.webp
+    new: lora-new.webp
+    what: "写出 340 MB 的算式；两条路做成表。「带 LoRA 的 decode 慢 10%–20%」删去。"
+    why: "那个百分比两次都没有找到可靠出处。"
+  - title: "七：为什么多数字节不变"
+    old: why-old.webp
+    new: why-new.webp
+    what: "补一张表：权重 0.5、0.01、0.0001 时 bf16 的间隔各是多少，改动百万分之一会不会变。并指出 LoRA adapter 是例外。"
+    why: "原文从规则直接跳到「1%–3%」。"
+  - title: "七：跨集群发增量"
+    old: cross-old.webp
+    new: cross-new.webp
+    what: "在边界之后新增一节：经对象存储发增量的做法和四个公开实现。"
+    why: "训练和推理不在同一个机房，是 2026 年常见的部署。"
+  - title: "八：各场景的秒数"
+    old: sec-old.webp
+    new: sec-new.webp
+    what: "每一格标明是实测、估算还是外推。"
+    why: "原表三种来源混在一起。"
+  - title: "八：选哪个后端"
+    new: pick-new.webp
+    what: "选择表从直写一节移到这里，补上 LoRA、跨机房、低频同步三种情况。"
+    why: "选型要等各种做法都讲完。"
+  - title: "九：什么时候能换"
+    old: engine-old.webp
+    new: engine-new.webp
+    what: "一节拆成三节：什么时候能换、怎样原地换、失败怎么办。状态图和步骤保留，外部 KV、不等推理侧装完两件事放进提示块。"
+    why: "原来一节答了五个问题。"
+  - title: "九：怎样确认换对了"
+    new: check-new.webp
+    what: "三种核对方法做成表，各查出什么。"
+    why: "原来夹在「权重之外的权重」末尾。"
+removed:
+  - item: "表：权重同步的两半问题"
+    status: 合并
+    to: "[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)第一章第 1 节的流水线图与说明"
+    why: "和流水线图重复。"
+  - item: "表：外部 KV 存储的两种失效方式"
+    status: 合并
+    to: "[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)第九章第 4 节的提示块"
+    why: "内容不变，改为列表。"
+  - item: "表：五种 vLLM 自带引擎"
+    status: 合并
+    to: "[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)第五章第 4 节"
+    why: "前三种收成一句，后两种和 sharded_nixl 放在一张表里比较。"
+  - item: "节：与训练精度的交互"
+    status: 合并
+    to: "[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)第六章第 1 节末尾，展开在[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)"
+    why: "那一篇专门讲训推不一致。"
+  - item: "节：与显存切换的对比"
+    status: 合并
+    to: "[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)第八章第 3 节，展开在[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)"
+    why: "那一篇逐项算过。"
+  - item: "数字：带 LoRA 的 decode 慢 10%–20%"
+    status: 删了
+    why: "没有可靠出处。"
+  - item: "节：下一篇"
+    status: 删了
+    why: "系列导航已经自动生成。"

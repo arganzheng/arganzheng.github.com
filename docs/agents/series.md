@@ -344,16 +344,23 @@ Only what the repo does not show. Series are named by key.
 ### `rl-post-training-infra`, `diffusion-inference-infra`
 
 - RL: verl is the single deep-dive framework (源码线 + 8 卡实践); slime / AReaL appear only as
-  对照 in post 9. Only post 4 (《负载画像》) has a companion script (`rl_ledger.py`); the other posts
+  对照 in post 11 (and, with SkyRL / prime-rl / Miles, in the framework table of 02). Only post 05 (《负载画像》) has a companion script (`rl_ledger.py`); the other posts
   deliberately have none and end with a prose 实践建议.
-- RL order: 一步怎么跑 (01 一步 RL 的结构 = 三个作业、两次同步、两道墙 + 编程模型: 单控制器 / worker 组 /
-  资源池 and its two costs; 02 样本通路 = 同步 ① (TransferQueue, ReplayBuffer, server 模式); 03 权重同步 =
-  同步 ②) → 放到卡上 (04 负载画像 = FLOP / 字节 / 秒三本账 and `rl_ledger.py`, 05 系统形态, 06 共置, 07 异步)
-  → 08 Agentic → 09 verl 源码, 10 配置与排障. 分离 has no post of its own. Links about numbers go to
-  04 (《负载画像》); links about the step's structure or the programming model to 01 (《一步 RL 的结构》);
-  links about samples / TransferQueue / ReplayBuffer to 02 (《样本通路》). Basic symbols (B, G, S, P, L̄)
-  and logprob / π_old / π_ref are defined in 01; the full symbol table is in 04. Eviction lives in 07,
-  code in 09.
+- RL order: 一步怎么跑 (01 一步 RL 的结构 = 一道题手算, 三个作业、两次同步、两道墙; 02 RL 框架的编程模型 =
+  单控制器 / worker 组 / 资源池 and its two costs, 框架对照; 03 样本通路 = 同步 ① (TransferQueue,
+  ReplayBuffer, server 模式); 04 权重同步 = 同步 ②) → 放到卡上 (05 负载画像 = FLOP / 字节 / 秒三本账 and
+  `rl_ledger.py`, 06 系统形态 = two independent choices (同步 / 异步 × 共置 / 分离, 五种排法; never write「异步 = 分离再去掉同步墙」),
+  07 共置, 08 异步) → 负载升级 (09 Agentic rollout = GPU 侧:
+  token 连续性, 前缀缓存 / KV 逐出, PD 分离, GPU 账; 10 沙箱与环境服务 = 环境侧: 沙箱的一生, 判分, 网关, 失败分类,
+  三个池的配比, 选型) → 11 verl 源码, 12 配置推导 (六步, 32B / 671B 两个算例, 平台要求, 全步 MFU),
+  13 可观测与排障 (信号, 十四类故障, 十分钟排查, checkpoint, 确定性, 开训前检查), 14 总结. 分离 has no
+  post of its own. Links about numbers go to 05; links about the step's structure to 01; links about the
+  programming model / single controller to 02; links about samples / TransferQueue / ReplayBuffer to 03.
+  Links about buckets / NCCL / CUDA IPC go to 04 chapter 四, `sharded_nixl` to 五, FP8 scale / LoRA to 六, delta to 七,
+  seconds and backend choice to 八, pausing / `_weights_dirty` / version to 九.
+  Basic symbols (B, G, S, P, L̄) and logprob / π_old / π_ref are defined in 01; the full symbol table is
+  in 05. Eviction lives in 08, code in 11.
+  Links about 沙箱 / 判分 / 环境耗时 / 环境账 go to 10; links about KV 驻留 / 粘性路由 / agent loop / GPU 账 to 09.
 - RL: in verl v0.10.0 the driver passes only `KVBatchMeta` in calls but reads result columns back
   itself (`_compute_old_log_prob`, `_compute_ref_log_prob`, `_compute_advantage`,
   `_compute_metrics`): never write 「控制器只拿元数据 / 只取两小列」.
@@ -459,7 +466,7 @@ Only what the repo does not show. Series are named by key.
   clones at `~/Code/<repo>-<tag>` (e.g. `~/Code/kueue-v0.21.2`, `~/Code/triton-server-v2.72.0`).
 - `rl-post-training-infra`: `../verl-v0.10.0`, `../verl-recipe` (commit `fa64d1c`; fully async and one-step-off live there, pinned to verl v0.9.1),
   `../vllm-v0.35.0`, `../pytorch-v2.14.0`, `../ray-v2.61.0`, `../kuberay-v1.8.0`, `../megatron-core-v0.21.0`; compared with slime v0.4.0,
-  AReaL v2.1.2, OpenRLHF v0.12.0, NeMo RL v0.8.0, TRL v1.21.0. verl ships vLLM 0.34.0 by default; the overview says so once.
+  AReaL v2.1.2, OpenRLHF v0.12.0, NeMo RL v0.8.0, TRL v1.21.0, SkyRL v0.5.0 (tag `skyrl-v0.5.0`), prime-rl v0.13.0, Miles v0.2.1 (the last three: 02 only). verl ships vLLM 0.34.0 by default; the overview says so once.
 - `cpp-for-ai-infra`: `../pytorch-v2.14.0`, `../vllm-v0.35.0`, C++20, pybind11 3.1.0.
 - `gpu-kernel-engineering` pins vLLM v0.20.0 and has no local worktree. Add one before re-verifying source citations:
   `git -C ../vllm worktree add ../vllm-v0.20.0 v0.20.0`.

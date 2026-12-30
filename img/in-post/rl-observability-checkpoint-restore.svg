@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 488" width="760" height="488" role="img" aria-labelledby="t d">
+<title id="t">checkpoint 目录与恢复后的样子</title>
+<desc id="d">左边是 global_step_400 目录：actor、data.pt、transfer_queue 和 latest_checkpointed_iteration.txt。右边是恢复后：训练器接着训，dataloader 从下一个 prompt 取，写完的样本原样保留，pending 和 running 的 prompt 重发、从头写。推理引擎的请求、KV 和沙箱文件不存。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11.5px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11.5px;font-weight:700}.b{font-size:12px}.ob{stroke:#d2691e;stroke-width:2.2;fill:none}.bb{stroke:#1565c0;stroke-width:2.2;fill:none}.gd{stroke:#7a8b9c;stroke-width:1.4;fill:none;stroke-dasharray:4 3}.wall{stroke:#d79a45;stroke-width:1.4;stroke-dasharray:5 4;fill:none}.ax{stroke:#7a8b9c;stroke-width:1.4;fill:none}</style></defs>
+<rect width="760" height="488" fill="#fff" />
+<defs><marker id="mo" markerWidth="9" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L9,4 L0,8 Z" fill="#d2691e" /></marker><marker id="mb" markerWidth="9" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L9,4 L0,8 Z" fill="#1565c0" /></marker><marker id="mg" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#7a8b9c" /></marker></defs>
+<text class="b" x="190" y="26" text-anchor="middle">存盘：global_step_400/</text>
+<text class="b" x="570" y="26" text-anchor="middle">恢复之后（global_steps = 400）</text>
+<rect x="24" y="40" width="332" height="56" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="numb" x="38" y="62">actor/（PPO 还有 critic/）</text>
+<text class="cellt" x="38" y="84">模型、优化器、随机数状态</text>
+<path class="arr" d="M356,68.0 L396,68.0" marker-end="url(#ar)" />
+<rect x="396" y="40" width="340" height="56" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="410" y="62.0">训练器接着训</text>
+<text class="cellt" x="410" y="82.0">推理引擎用它做一次全量同步</text>
+<rect x="24" y="106" width="332" height="56" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="numb" x="38" y="128">data.pt</text>
+<text class="cellt" x="38" y="150">dataloader 读到哪了</text>
+<path class="arr" d="M356,134.0 L396,134.0" marker-end="url(#ar)" />
+<rect x="396" y="106" width="340" height="56" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="410" y="138.0">从下一个 prompt 接着取</text>
+<rect x="16" y="172" width="728" height="164" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center="" stroke-dasharray="5 4"/>
+<text class="numb" x="38" y="192">transfer_queue/（只有两种异步模式存）</text>
+<rect x="24" y="202" width="332" height="56" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
+<text class="numb" x="38" y="224">finished</text>
+<text class="cellt" x="38" y="246">写完还没训的样本，带权重版本 398</text>
+<path class="arr" d="M356,230.0 L396,230.0" marker-end="url(#ar)" />
+<rect x="396" y="202" width="340" height="56" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="410" y="224.0">原样保留，照常训练</text>
+<text class="cellt" x="410" y="244.0">staleness = 400 − 398 = 2，和存盘时一样</text>
+<rect x="24" y="268" width="332" height="56" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="numb" x="38" y="290">pending / running</text>
+<text class="cellt" x="38" y="312">已提交的 prompt；写了一半的回答不能续</text>
+<path class="arr" d="M356,296.0 L396,296.0" marker-end="url(#ar)" />
+<rect x="396" y="268" width="340" height="56" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="410" y="290.0">重发 prompt，用第 400 步的权重从头写</text>
+<text class="cellt" x="410" y="310.0">staleness 归零；里面长回答居多，曲线偏几步</text>
+<rect x="24" y="352" width="332" height="56" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<text class="numb" x="38" y="374">latest_checkpointed_iteration.txt</text>
+<text class="cellt" x="38" y="396">最后才写：400</text>
+<path class="arr" d="M356,380.0 L396,380.0" marker-end="url(#ar)" />
+<rect x="396" y="352" width="340" height="56" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="410" y="384.0">resume_mode: auto 靠它找到最近一个完整的目录</text>
+<rect x="24" y="424" width="712" height="52" fill="#fff" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center="" stroke-dasharray="5 4"/>
+<text class="cellt" x="38" y="446">不存：推理引擎里的请求、KV、沙箱里的文件</text>
+<text class="cellt" x="38" y="466">推理实例重新拉起；沙箱重新开，轨迹从第一轮开始</text>
+</svg>

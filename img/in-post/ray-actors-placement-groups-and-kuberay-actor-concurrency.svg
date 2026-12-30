@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 278" width="760" height="278" role="img" aria-labelledby="t d">
+<title id="t">同一个 Actor 收到两个方法调用时怎样执行</title>
+<desc id="d">普通 Actor 先执行完方法 1 再执行方法 2。Async Actor 在一个线程里交错：方法 1 在 await 处让出，方法 2 接着跑。Threaded Actor 用两个线程同时执行，修改 self 要自己加锁。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11.5px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11.5px;font-weight:700}.b{font-size:12px}.ob{stroke:#d2691e;stroke-width:2.2;fill:none}.bb{stroke:#1565c0;stroke-width:2.2;fill:none}.gd{stroke:#7a8b9c;stroke-width:1.4;fill:none;stroke-dasharray:4 3}.wall{stroke:#d79a45;stroke-width:1.4;stroke-dasharray:5 4;fill:none}.ax{stroke:#7a8b9c;stroke-width:1.4;fill:none}</style></defs>
+<rect width="760" height="278" fill="#fff" />
+<defs><marker id="mo" markerWidth="9" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L9,4 L0,8 Z" fill="#d2691e" /></marker><marker id="mb" markerWidth="9" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L9,4 L0,8 Z" fill="#1565c0" /></marker><marker id="mg" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#7a8b9c" /></marker></defs>
+<text class="b" x="158" y="42" text-anchor="end">普通 Actor</text>
+<text class="cellt" x="158" y="62" text-anchor="end">一次一个</text>
+<rect x="170" y="24" width="232" height="46" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="286.0" y="51.14" text-anchor="middle">方法 1：算、等 I/O、算</text>
+<rect x="402" y="24" width="232" height="46" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="518.0" y="51.14" text-anchor="middle">方法 2</text>
+<text class="b" x="158" y="122" text-anchor="end">Async Actor</text>
+<text class="cellt" x="158" y="142" text-anchor="end">一个线程里交错</text>
+<rect x="170" y="104" width="58" height="46" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="199.0" y="131.14" text-anchor="middle">1</text>
+<rect x="228" y="104" width="58" height="46" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="257.0" y="131.14" text-anchor="middle">2</text>
+<rect x="286" y="104" width="58" height="46" fill="#fff" stroke="#90a4ae" stroke-width="1.2" data-no-center="" stroke-dasharray="4 3"/>
+<text class="cellt" x="315.0" y="131.0" text-anchor="middle">都在等</text>
+<rect x="344" y="104" width="58" height="46" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="373.0" y="131.14" text-anchor="middle">1</text>
+<rect x="402" y="104" width="58" height="46" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="431.0" y="131.14" text-anchor="middle">2</text>
+<text class="cellt" x="228" y="96" text-anchor="middle">await</text>
+<text class="cellt" x="286" y="96" text-anchor="middle">await</text>
+<text class="b" x="158" y="202" text-anchor="end">Threaded Actor</text>
+<text class="cellt" x="158" y="222" text-anchor="end">多个线程</text>
+<rect x="170" y="184" width="232" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="286.0" y="200.14" text-anchor="middle">线程 1：方法 1</text>
+<rect x="170" y="208" width="232" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="286.0" y="224.14" text-anchor="middle">线程 2：方法 2</text>
+<text class="cellt" x="471.6" y="131">等待时让出，另一个方法接着跑</text>
+<text class="cellt" x="413.6" y="212">两个方法同时改 self，要自己加锁</text>
+<path class="ax" d="M170,250 H692"/>
+<text class="cellt" x="692" y="268" text-anchor="end">时间 →</text>
+</svg>

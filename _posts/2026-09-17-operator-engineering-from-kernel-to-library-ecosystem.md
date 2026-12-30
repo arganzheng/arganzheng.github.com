@@ -407,7 +407,7 @@ flowchart TB
 - 按数据类型分档的容忍度：`vllm/ir/tolerances.py` 的默认表（float16 atol 1e-3、rtol 1e-3，bfloat16 rtol 放宽到 1.6e-2，float8_e4m3fn 1e-1），以及 RMSNorm 在 32768×16384 这类大形状上为什么要单独放宽；
 - 不一致的根子是规约顺序：浮点加法不满足结合律，末位差在两个候选 token 的 logit 足够接近时会翻转贪心解码的 argmax；
 - 三种不一致：同一实现在不同 batch 组成下不同（`rms_norm` 按 token 数选线程数、attention 按 batch 组成切分 KV、cuBLAS 按形状选 split-K）、不同实现之间不同（同一引擎里的手写 kernel 与编译路径，训练器与推理引擎）、精度格式不同（FP8 对 bf16，偏差有方向）；同一输入多次运行不同（非确定性）作为对照，与批不变分开判别；
-- RL 后训练作为核心案例：rollout 用推理引擎、训练用训练框架，同一份权重算出的 logprob 在 dense 模型上因规约顺序每 token 差 1e-4 到 1e-3，「推理 FP8、训练 bf16」再大一到两个数量级（[《RL 后训练基础设施（07）：异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）；
+- RL 后训练作为核心案例：rollout 用推理引擎、训练用训练框架，同一份权重算出的 logprob 在 dense 模型上因规约顺序每 token 差 1e-4 到 1e-3，「推理 FP8、训练 bf16」再大一到两个数量级（[《RL 后训练基础设施（08）：异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）；
 - 批不变模式：非量化线性层与 LM head 在所有 CUDA 架构上直接调用 Triton 的 persistent matmul，因为关掉 split-K 还不能让 cuBLAS 在所有形状上都批不变；其余经 ATen 的矩阵乘，在 Ampere 上换成 Triton 实现，在 Hopper 与 Blackwell 上只关 split-K；attention 后端要声明支持批不变，KV 方向不切分；all-reduce 只用 custom all-reduce，按 GPU 编号的先后相加；
 - 四级一致性（跨实现逐位相同、同实现批不变、容忍度内、分布一致）各要付出的性能，框架默认承诺到哪一级，谁来签字。
 

@@ -1,0 +1,59 @@
+# 改前 / 改后 for /versions/ray-actors-placement-groups-and-kuberay/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "引言与主线"
+    old: intro-old.webp
+    new: intro-new.webp
+    what: "核心问题提到总览之前；主线每框写清这一章的要点。"
+    why: "和系列其他文章一致。"
+  - title: "二：先认识四个词"
+    new: words-new.webp
+    what: "新增一节：Driver、Task、Actor、ObjectRef 各一句话，配上代码里长什么样。"
+    why: "原来在讲两层调度时就用到了这四个词。"
+  - title: "二：一个 RL 作业的两层放置"
+    old: layers2-old.webp
+    new: layers2-new.webp
+    what: "原来一大节拆成四小节；运行视图补上第 ④ 步（新权重送回推理）。"
+    why: "一节里同时讲定位、例子、分工、对照。右边只截运行视图，全文请看预览。"
+  - title: "二：Driver 执行的程序"
+    new: code-new.webp
+    what: "新增 40 多行能在笔记本上跑的 `train_grpo.py`，附真实输出：四步对应生成、打分、训练、同步。"
+    why: "原来只画了图，没有程序。"
+  - title: "三：按完成顺序处理结果"
+    old: wait-old.webp
+    new: wait-new.webp
+    what: "新增一张时间轴：按提交顺序要等 10 秒，用 `ray.wait` 第 1 秒就能先处理一批。"
+    why: "原来只有代码。"
+  - title: "三：一个 Actor 同时执行几个方法"
+    old: actor-old.webp
+    new: actor-new.webp
+    what: "拆成三小节；新增一张图和一张表，对照普通、Async、Threaded 三种 Actor。"
+    why: "原来三种并发模式挤在一段里。"
+  - title: "四：对象的两条路径"
+    old: paths-old.webp
+    new: paths-new.webp
+    what: "新增一张图：小结果随回复返回，大结果放进对象存储。新增提示块介绍 Ray Direct Transport，GPU 张量不经过 CPU 直接传。"
+    why: "原来「大结果不经过 Driver」没有画出来。Ray Direct Transport 是 vLLM `sharded_rdt` 的基础。"
+  - title: "六：整组预留的两个阶段"
+    old: pg-old.webp
+    new: pg2-new.webp
+    what: "一节拆成四小节，写清准备、提交两个阶段。动画保留。"
+    why: "原来六件事在一节里。"
+  - title: "六：四种策略放到哪些节点"
+    new: pg-new.webp
+    what: "新增一张图：两个 bundle 在四种策略、两种空卡分布下各放到哪里。"
+    why: "原图只画了两种策略。"
+  - title: "六：多一个副本，卡从哪来"
+    old: scale-old.webp
+    new: scale-new.webp
+    what: "在流程图之后补一个数值例子和一张图：2 个副本变 3 个，缺的 2 张卡怎样一层层要到新节点。"
+    why: "原来只有流程，没有数。"
+  - title: "七：四种丢失各怎么恢复"
+    old: fail-old.webp
+    new: fail-new.webp
+    what: "新增一张图：Actor 退出、对象丢了、Owner 退出、Head 重启，各丢什么、谁来恢复。"
+    why: "整章原来没有图。"
+removed:
+  - item: "图：两张空卡分散在两个节点时的组预留结果"
+    status: 合并
+    to: "本篇第六章第 3.4 节的四种策略图"
+    why: "新图包含原来的两种策略。"

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 308" width="760" height="308" role="img" aria-labelledby="t d">
+<title id="t">一条样本要带的三样字段</title>
+<desc id="d">样本 a1_0_0 除了 input_ids 和 rm_scores，还要带数据源标签、采样时的逐 token logprob、生成时的权重版本。三样只在产生的那一刻存在，分别用来看各数据源的 reward、训推概率差和 staleness。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11.5px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11.5px;font-weight:700}.b{font-size:12px}.ob{stroke:#d2691e;stroke-width:2.2;fill:none}.bb{stroke:#1565c0;stroke-width:2.2;fill:none}.gd{stroke:#7a8b9c;stroke-width:1.4;fill:none;stroke-dasharray:4 3}.wall{stroke:#d79a45;stroke-width:1.4;stroke-dasharray:5 4;fill:none}.ax{stroke:#7a8b9c;stroke-width:1.4;fill:none}</style></defs>
+<rect width="760" height="308" fill="#fff" />
+<defs><marker id="mo" markerWidth="9" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L9,4 L0,8 Z" fill="#d2691e" /></marker><marker id="mb" markerWidth="9" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L9,4 L0,8 Z" fill="#1565c0" /></marker><marker id="mg" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#7a8b9c" /></marker></defs>
+<text class="b" x="24" y="28">TransferQueue 里的一条样本：键 a1_0_0</text>
+<rect x="24" y="42" width="82" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="65.0" y="60.96" text-anchor="middle">input_ids</text>
+<rect x="24" y="72" width="82" height="30" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="65.0" y="91.14" text-anchor="middle">812 个</text>
+<rect x="109" y="42" width="82" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="150.0" y="60.96" text-anchor="middle">rm_scores</text>
+<rect x="109" y="72" width="82" height="30" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="150.0" y="91.14" text-anchor="middle">1.0</text>
+<rect x="194" y="42" width="120" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="254.0" y="60.96" text-anchor="middle">data_source</text>
+<rect x="194" y="72" width="120" height="30" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="254.0" y="91.14" text-anchor="middle">code</text>
+<text class="cellt" x="254.0" y="122" text-anchor="middle">数据进来时打上</text>
+<rect x="317" y="42" width="190" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="412.0" y="60.96" text-anchor="middle">rollout_log_probs</text>
+<rect x="317" y="72" width="190" height="30" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="412.0" y="91.14" text-anchor="middle">−0.51 −0.02 …</text>
+<text class="cellt" x="412.0" y="122" text-anchor="middle">采样那一刻</text>
+<rect x="510" y="42" width="226" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="623.0" y="60.96" text-anchor="middle">min / max_global_steps</text>
+<rect x="510" y="72" width="226" height="30" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="623.0" y="91.14" text-anchor="middle">398 / 400</text>
+<text class="cellt" x="623.0" y="122" text-anchor="middle">写这段 token 时</text>
+<text class="cellt" x="24" y="122">随时能重算或再取</text>
+<path class="arr" d="M254.0,130 L254.0,150 L138,150 L138,176" marker-end="url(#ar)" />
+<rect x="24" y="176" width="228" height="88" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="b" x="138" y="198" text-anchor="middle">各数据源的 reward 曲线</text>
+<text class="cellt" x="138" y="224" text-anchor="middle">某个源掉到 0：</text>
+<text class="cellt" x="138" y="246" text-anchor="middle">沙箱池或验证服务挂了</text>
+<path class="arr" d="M412.0,130 L412.0,150 L384,150 L384,176" marker-end="url(#ar)" />
+<rect x="270" y="176" width="228" height="88" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="b" x="384" y="198" text-anchor="middle">概率差 rollout_probs_diff</text>
+<text class="cellt" x="384" y="224" text-anchor="middle">突然跳高：</text>
+<text class="cellt" x="384" y="246" text-anchor="middle">训推不一致</text>
+<path class="arr" d="M623.0,130 L623.0,150 L630,150 L630,176" marker-end="url(#ar)" />
+<rect x="516" y="176" width="228" height="88" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="b" x="630" y="198" text-anchor="middle">staleness = 当前版本 − 生成版本</text>
+<text class="cellt" x="630" y="224" text-anchor="middle">当前是 401，最早一段用的是 398：</text>
+<text class="cellt" x="630" y="246" text-anchor="middle">落后 3 版，样本变旧</text>
+<text class="cellt" x="24" y="292">缺哪一列，对应的那种原因就永远看不出来：训完这一步，样本就从 TransferQueue 里删掉了</text>
+</svg>

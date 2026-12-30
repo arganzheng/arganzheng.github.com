@@ -14,7 +14,7 @@ date: 2026-10-13
 
 > **更新 @2026-12-30**：第四章新增 Dynamo 1.8.0 的路由器怎样作为 EPP 接到推理网关后面，以及它和 llm-d-router 的差别。
 
-[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html)里，一个 70B 模型的副本由 KEDA 在 2 到 6 个之间扩缩；本篇取 4 个副本在线的时刻。把它们暴露出去最省事的做法是一个 `Service` 加一个 Ingress：`kube-proxy` 在 4 个 Pod 之间轮询，客户端拿到一个 URL，`POST /v1/chat/completions`，完事。这套东西跑起来没有任何报错，但第一周的监控会出现一组反直觉的图形：
+[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html)里，一个 70B 模型的副本由 KEDA 按负载扩缩，平时 2 个、高峰 6 个；本篇取 4 个副本在线的时刻。把它们暴露出去最省事的做法是一个 `Service` 加一个 Ingress：`kube-proxy` 在 4 个 Pod 之间轮询，客户端拿到一个 URL，`POST /v1/chat/completions`，完事。这套东西跑起来没有任何报错，但第一周的监控会出现一组反直觉的图形：
 
 - 4 个副本的 `vllm:kv_cache_usage_perc` 长期不齐——一个在 95% 上下抖、两个在 60%、一个 30%；
 - TTFT 的均值在 400 ms 上下，p99 却到了 6 s；
@@ -142,7 +142,7 @@ Table: 模型网关需要什么、原生路径缺什么
 |---|---|---|---|
 | `InferencePool` / `HTTPRoute` / `InferenceObjective` | 管理员 | etcd | 长期——它们是声明 |
 | 租户身份与配额规则 | 认证层 | 配置或策略存储 | 长期 |
-| 每租户每模型的 TPM / RPM 令牌桶 | 认证层 | 限流器的状态 | 一个时间窗口；**进程一重启，桶就回满** |
+| 每租户每模型的 TPM / RPM 令牌桶 | 认证层 | 限流器的状态：网关进程内存，或 Redis 一类共享存储 | 一个时间窗口；**放在进程内存里时，进程一重启桶就回满** |
 | 一次请求的预扣 | 认证层，在请求到达时 | 限流器状态 | 从到达到结算 |
 | EPP 的近似前缀索引 | EPP 自己记账：送去哪里就假设那里有缓存 | 进程内存，**每副本各一份** | 进程的一生 |
 | EPP 的精确前缀索引 | 订阅每个 Pod 的 ZMQ KV 事件 | 进程内存，**每副本各一份** | 进程的一生；晚启动的副本补不回早先的条目 |
@@ -163,7 +163,7 @@ Table: 一个请求走一遍网关，沿途留下的东西
 
 **2、"选哪个副本"只活一个请求，而且不可撤销。**KV cache 在副本本地，把请求迁到另一个副本的代价与重新 prefill 相当。所以路由质量没有重试这条后路，全靠选的那一刻手上有什么信息——这就是为什么值得每 50 毫秒去抓一遍每个副本的指标，也是为什么值得额外维护一份前缀索引。
 
-**3、"按 token 计费"在实现上是三个不同寿命的数拼起来的。**到达时估出来的（跑 tokenizer，有 CPU 成本）、结束时从 `usage` 数出来的、客户端中途断开时只能认的近似值。再加上令牌桶在内存里、进程一重启配额就回满——要做到精确到分的账单，得把这几个数落到一个比进程活得长的地方，GIE 和 llm-d 都不提供；LiteLLM 会把每次请求的用量写进数据库，可以接在前面做这件事。所以租户账单要以网关侧为准，引擎侧的指标只用来对账。
+**3、"按 token 计费"在实现上是三个不同寿命的数拼起来的。**到达时估出来的（跑 tokenizer，有 CPU 成本）、结束时从 `usage` 数出来的、客户端中途断开时只能认的近似值。令牌桶还要选对地方：放在网关进程的内存里，一重启配额就回满，跑 N 个网关实例就等于放行 N 倍，所以多实例要共享一份状态（例如 Redis）。要做到精确到分的账单，得把这几个数落到一个比进程活得长的地方，GIE 和 llm-d 都不提供；LiteLLM 会把每次请求的用量写进数据库，可以接在前面做这件事。所以租户账单要以网关侧为准，引擎侧的指标只用来对账。
 
 **4、精确前缀索引订阅的是事件，多副本时也不会自动一致。**近似索引是各副本自己记的账，必然分叉。精确索引的各副本订阅同一批引擎的 KV 事件，看起来应该一致，差别出在启动时间上：事件只描述变化，晚启动的副本不知道自己订阅之前缓存里已经有什么（[第四章第 6 节](#6-epp-自身的部署形态)有例子）。判断一个进程档的状态能不能多副本，要看两条是否都成立：**各副本订阅同一个事件流；启动时先拿到一份完整的快照**。
 
@@ -192,11 +192,19 @@ Table: 本文的章节安排
 
 取一组不算极端的数字（全部为推演值，非实测）：一个模型的 4 个副本，每个副本的 KV cache 能放约 46 万 token（就是[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html#1-假设)算出的 70B TP=4 副本：每卡约 37 GB 给 KV）；工作负载是 64 个活跃的多轮对话，每个对话的上下文约 8k token；prefill 吞吐按 llm-d 的 `prefix-cache-affinity-filter` 为参考配置校准出的 `peakPrefillThroughput` 默认值 15928 token/s 取整为 16k token/s（Qwen3-32B、H100 80 GB、TP=2，`guides/optimized-baseline/router/optimized-baseline.values.yaml` 的注释）。
 
-**轮询。** 每个对话的每一轮被随机送到 4 个副本之一。要让某一轮命中缓存，它必须落在上一轮所在的副本，概率 1/4；更糟的是每个副本会看到全部 64 个对话的碎片，64 × 8k = 512k token 超过约 46 万的容量，LRU 持续淘汰，实际命中率还要低于 1/4。未命中一轮的 prefill 是 8k / 16k = **0.5 s**，命中一轮接近 0。TTFT 的期望约 0.4 s，但这是均值；分布是双峰的：四分之一的请求几十毫秒，四分之三 0.5 s 以上。
+**轮询。** 每个对话的每一轮被随机送到 4 个副本之一。这个对话去过的副本还留着它的旧前缀，只要补算后来新增的部分；没去过的副本要把 8k 全部重算，花 8k / 16k = **0.5 s**。第 $$n$$ 轮落到没去过的副本，概率是 $$(3/4)^{n-1}$$：
 
-**前缀亲和。** 把 64 个对话按某种一致的方式分到 4 个副本，每副本 16 个对话 × 8k = 128k token，不到容量的三分之一；每一轮都命中，TTFT 稳定在几十毫秒加排队。**同样的硬件、同样的负载，TTFT 差一个数量级**，差别只在谁选副本。
+| 轮次 | 第 2 轮 | 第 3 轮 | 第 4 轮 | 第 5 轮 |
+|---|---|---|---|---|
+| 要全部重算的请求 | 75% | 56% | 42% | 32% |
 
-再加上 KV 满的一维。假设有一个副本因为几个长上下文请求 KV 用到 95%，vLLM 会把新请求放进 waiting 队列直到有 block 释放。轮询仍然把 1/4 的请求送过去，这 1/4 的 TTFT 里多了一段与长请求生成时长相关的排队——几秒到几十秒——而另外三个副本的 KV 还有余量。p99 就是这样从 0.5 s 变成 6 s 的。
+Table: 轮询时，每一轮有多少请求要把整段上下文重算一遍
+
+第 2 到 5 轮平均有一半的请求要重算，分布是双峰的：一半几十毫秒，一半 0.5 s 以上。对话再长，重算的比例也降不到 0，因为同一个对话的前缀在 4 个副本上各存一份，每个副本都要装 64 × 8k = 512k token，超过约 46 万的容量，LRU 会不断淘汰旧前缀。
+
+**前缀亲和。** 把 64 个对话按某种一致的方式分到 4 个副本，每副本 16 个对话 × 8k = 128k token，不到容量的三分之一；从第 2 轮起每一轮都命中，只算新增的部分，TTFT 稳定在几十毫秒加排队。**同样的硬件、同样的负载，轮询时那一半要重算的请求，TTFT 高出一个数量级**，差别只在谁选副本。按 token 算，前 5 轮的命中率是轮询约 38%、亲和约 80%（按每轮新增 100 token 模拟）。
+
+再加上 KV 满的一维。假设有一个副本因为几个长上下文请求 KV 用到 95%，vLLM 会把放不下的新请求留在 waiting 队列，直到有 block 释放。轮询仍然把 1/4 的请求送过去，其中赶上没有空闲 block 的要多等几秒，而另外三个副本的 KV 还有余量。这样的请求只要占全部的 2%，p99 就会从 0.5 s 变成 6 s，而均值只多约 0.1 s，看均值发现不了。
 
 ### 2. 负载均衡器看不到什么
 
@@ -263,7 +271,7 @@ type EndpointPickerRef struct {
 - `selector` 故意只支持 `matchLabels`（`InferencePoolSpec.Selector` 的注释："intentionally simple to be compatible with Kubernetes Service selectors"），因为有的网关实现会把它翻译成一个 `Service`。
 - `targetPorts` 多于一个时，同一个 Pod 的每个端口是一个独立的 endpoint——这是给一个 Pod 里跑多个引擎进程（DP 副本）的形态用的，conformance 里有一条 `gateway_following_epp_routing_dp` 测的就是它。
 - `endpointPickerRef` 在 API 层面是 `+optional`，但 `InferencePoolReasonEndpointPickerRefMissing` 的注释写明它"仍被大多数实现要求"。
-- `failureMode` 默认 `FailClose`：EPP 不可达时**丢请求**而不是退回随机转发。这个默认值的理由是 FailOpen 会把本篇第二章的问题原样带回来，而且是在流量最大、EPP 最可能过载的时候。conformance 有专门一条 `epp_unavailable_fail_open` 测 FailOpen 的行为。
+- `failureMode` 在 API 里默认 `FailClose`：EPP 不可达时**丢请求**而不是退回随机转发。注意 llm-d-router v1.1.0 的 Helm chart 把它改成了 `FailOpen`（`router.inferencePool.failureMode`），用 chart 部署时要自己写明想要哪一种。API 默认取 `FailClose` 的理由是 FailOpen 会把本篇第二章的问题原样带回来，而且是在流量最大、EPP 最可能过载的时候。conformance 有专门一条 `epp_unavailable_fail_open` 测 FailOpen 的行为。
 
 `status.parents[]` 按每个引用它的 Gateway 记 `Accepted` 与 `ResolvedRefs` 两个 condition；另有一个 `Exported` condition 类型（`InferencePoolConditionExported`）为多集群导出预留，第八章再说。
 
@@ -367,7 +375,7 @@ sequenceDiagram
 
 GIE 的 conformance 只有 `Gateway` 一个 profile（`conformance/conformance.go` 注释："Future profiles will cover EPP and ModelServer layers"），测的是网关是否正确地：接受 `InferencePool` 作为后端并写 status、按 EPP 返回的 endpoint 转发（`gateway_following_epp_routing`）、按权重在两个池之间分流（`gateway_weighted_two_pools`：70 / 30）、回传 served endpoint、处理 `FailOpen`、拒绝无效引用、支持 `appProtocol` 与 DP 多端口。`conformance/reports/` 里 v1.5.0 有 istio 与 nginx-gateway-fabric 的报告。
 
-v1.6.2 的 `site-src/implementations/gateways.md` 列出的 conformant 实现是 **Istio、Agentgateway、NGINX Gateway Fabric**。llm-d v1.1.0 的 `docs/infrastructure/gateway/README.md` 给出安装指引的是 **GKE Gateway、Istio、Agentgateway、Agent Router、NGINX Gateway Fabric** 五家，各篇 guide 用 `GW_PROVIDER_NAME` 选网关，取值是 `none | gke | agentgateway | istio`。选型上这些实现的差别在于 ext_proc 之外的东西：是否已有服务网格、是否需要 AI 网关的上游（第三方模型 API）代理、是否用云厂商的 LB。对本篇讨论的 EPP 路由语义来说它们是等价的——协议就是为了这个而定的。
+v1.6.2 的 `site-src/implementations/gateways.md` 列出的 conformant 实现是 **Istio、Agentgateway、NGINX Gateway Fabric**。llm-d v1.1.0 的 `docs/infrastructure/gateway/README.md` 给出安装指引的是 **GKE Gateway、Istio、Agentgateway、Envoy AI Gateway（项目现已改名 Agent Router）、NGINX Gateway Fabric** 五家，各篇 guide 用 `GW_PROVIDER_NAME` 选网关，取值是 `none | gke | agentgateway | istio`。选型上这些实现的差别在于 ext_proc 之外的东西：是否已有服务网格、是否需要 AI 网关的上游（第三方模型 API）代理、是否用云厂商的 LB。对本篇讨论的 EPP 路由语义来说它们是等价的——协议就是为了这个而定的。
 
 llm-d 还提供一个 **Standalone 模式**（`docs/architecture/router/proxy.md`）：Envoy 作为 sidecar 与 EPP 跑在同一个 Pod 里，ext_proc 走 localhost，不需要 `Gateway` / `HTTPRoute` 与网关控制器。适合批处理、RL rollout、还在用 Ingress 的集群；生产多租户场景仍应走 Gateway 模式，因为灰度、TLS、多集群都依赖 Gateway API 的对象。
 
@@ -502,9 +510,9 @@ data:
       # 数据生产者：近似前缀索引（EPP 自己记"我把什么前缀送去了哪"）
       - type: approx-prefix-cache-producer
         parameters:
-          blockSizeTokens: 64
           maxPrefixTokensToMatch: 16384
-          lruCapacityPerServer: 31250
+          blockSizeTokens: 64           # 下面两项只在引擎没有上报时使用：
+          lruCapacityPerServer: 31250   # autoTune 默认开，块大小和容量优先取 vLLM 上报的值
       - type: inflight-load-producer
       # 副本选择
       - type: utilization-filter
@@ -573,7 +581,7 @@ $$
 S(e) = \sum_i w_i \cdot \operatorname{clamp}_{[0,1]}\big(s_i(e)\big)
 $$
 
-上面的配置里前缀命中满分 3、队列与 KV 各 2、LoRA 1，总分 8。一个前缀完全命中但队列最长的副本得 3 + 0 + kv，一个无命中但完全空闲的副本得 0 + 2 + 2 = 4——**只有当前缀命中省下的 prefill 值得付出更长的排队时**（这由 `prefix-cache-scorer` 的 `matchLengthWeight` 与 `queue-scorer` 的权重比决定），请求才会去热副本。
+上面的配置里前缀命中满分 3、队列与 KV 各 2、LoRA 1，总分 8。一个前缀完全命中但队列最长的副本得 3 + 0 + kv，一个无命中但完全空闲的副本得 0 + 2 + 2 = 4——**只有当前缀命中省下的 prefill 值得付出更长的排队时**（这由 `prefix-cache-scorer` 与 `queue-scorer` 的权重比 3 : 2 决定；`matchLengthWeight` 只调前缀分内部，命中长度和命中比例各占多少），请求才会去热副本。
 
 **例子**：用上面的配置对 4 个副本算一遍（假设 `prefix-cache-scorer` 只按命中比例，忽略 `matchLengthWeight`；`queue-scorer` 在过滤后的候选内按最短 1 / 最长 0 线性）：
 
@@ -591,7 +599,7 @@ Table: 4 个副本的 filter 与 scorer 打分过程
 - r2 = 3×0.75 + 2×0 + 2×0.30 + 1×1.0 = 3.85
 - r3 = 3×0 + 2×1.0 + 2×0.80 + 1×0.8 = 4.40 ← `max-score-picker` 选它
 
-r1 的前缀全命中、adapter 也已加载，但 KV 0.95 与队列 6 让它在 scorer 之前就被 `drop-overloaded` 淘汰——filter 是硬约束，分数再高也救不回来。剩下三个里 r2 有 75% 命中，却因为队列最长（queue 得 0）、KV 较高而输给完全空闲的 r3：3 分的前缀权重不足以抵消 2 + 2 分的负载差。要让 r2 赢，可以把 `prefix-cache-scorer` 的权重从 3 提到 4：r2 = 4×0.75 + 1.6 = 4.60 > 4.40。
+r1 的前缀全命中、adapter 也已加载，但 KV 0.95 与队列 6 让它在 scorer 之前就被 `drop-overloaded` 淘汰——filter 是硬约束，分数再高也救不回来。剩下三个里 r2 有 75% 命中，却因为队列最长（queue 得 0）、KV 较高而输给完全空闲的 r3：3 分的前缀权重不足以抵消 2 + 2 分的负载差。要让 r2 赢，得把 `prefix-cache-scorer` 的权重提高到 5：r2 = 5×0.75 + 1.6 = 5.35 > 4.40。只提到 4 不保险：按这个简化算是 4.60，但配置里写了 `matchLengthWeight: 0.3`，r2 的前缀分实际是 0.3×0.75² + 0.7×0.75 = 0.69，总分 4.38，仍输给 r3。
 
 **另一种组合：先用亲和 filter 缩小候选，再只按负载打分。**加权前缀分有个毛病：配 `max-score-picker` 时，相似前缀的并发请求会全部堆到同一个副本（hot-spotting）。llm-d v1.1.0 的 `optimized-baseline` 因此把"亲和"与"分负载"拆成两步：
 
@@ -604,16 +612,16 @@ schedulingProfiles:
 ```
 
 - **什么时候留在热副本**：只要热副本预计的 TTFT 比其他副本高不过 `maxTTFTPenaltyMs`（默认 18 秒），候选就只有热副本；超过了，filter 放开全部副本。TTFT 的估法是在途 token 除以 `peakPrefillThroughput`。
-- **同一个例子的结果不同**：r1 是唯一命中率过 0.80 的副本。假设它排着 6 个 8k 的请求，在途约 48k token，约 3 秒，远不到 18 秒，请求会留在 r1；上面的加权打分则把它送去 r3。
+- **同一个例子的结果不同**：r1 是唯一命中率过 0.80 的副本。假设它排着 6 个 8k 的请求，在途约 48k token，约 3 秒，远不到 18 秒，请求会留在 r1；上面的加权打分则把它送去 r3。这也是这种估法的盲区：它只看在途 token，不看 KV，而 r1 的 KV 已经用到 0.95，新请求可能要等 block 释放，实际不止 3 秒。
 - **两种组合不能混用。**亲和 filter 后面再放加权的 `prefix-cache-scorer`，filter 因过载放开候选时，前缀分又会把请求拉回热副本，等于没放开。这是该插件 README 写明的限制。
 
-`docs/architecture.md` 的 "Default plugins" 一节列了不写也会注入的东西：单 profile 时自动加 `single-profile-handler`，没有 picker 时加 `max-score-picker`，scorer 的 weight 默认 1.0，parser 默认开五个，flow control 的默认策略与 `utilization-detector`，数据层的 `metrics-data-source` + `core-metrics-extractor`（这是 50 ms 一次的 `/metrics` 抓取，`--refresh-metrics-interval`）。
+`docs/architecture.md` 的 "Default plugins" 一节列了不写也会注入的东西：饱和检测器自己也是 filter，会加进每个 profile（所以上面的配置实际还有 `concurrency-detector` 这一道 filter），单 profile 时自动加 `single-profile-handler`，没有 picker 时加 `max-score-picker`，scorer 的 weight 默认 1.0，parser 默认开五个，flow control 的默认策略与 `utilization-detector`，数据层的 `metrics-data-source` + `core-metrics-extractor`（这是 50 ms 一次的 `/metrics` 抓取，`--refresh-metrics-interval`）。
 
 ### 4. 近似 vs 精确前缀缓存
 
 "哪个副本有这个前缀"有两种知法，对应两个 data producer：
 
-**近似**（`approx-prefix-cache-producer`，`requestcontrol/dataproducer/approximateprefix/`）：EPP 把每个请求的 prompt 切成 `blockSizeTokens` 大小的块、逐块链式哈希，记录"这个块哈希被送去了哪个副本"，每副本一个 LRU（`lruCapacityPerServer`）。它不需要引擎配合，代价是**猜**：引擎可能已经把那些块淘汰了（EPP 的 LRU 与引擎的 LRU 不同步），也不知道引擎内部因为其他原因产生的缓存。`docs/operations.md` 警告 `maxPrefixTokensToMatch` 越大 EPP 的 CPU 越高（400k token 的匹配上限比 16k 高出 100% 以上）。
+**近似**（`approx-prefix-cache-producer`，`requesthandling/dataproducer/approximateprefix/`）：EPP 把每个请求的 prompt 切成 `blockSizeTokens` 大小的块、逐块链式哈希，记录"这个块哈希被送去了哪个副本"，每副本一个 LRU（`lruCapacityPerServer`）。它不需要引擎配合，代价是**猜**：引擎可能已经把那些块淘汰了（EPP 的 LRU 与引擎的 LRU 不同步），也不知道引擎内部因为其他原因产生的缓存。`docs/operations.md` 警告 `maxPrefixTokensToMatch` 越大 EPP 的 CPU 越高（400k token 的匹配上限比 16k 高出 100% 以上）。
 
 **精确**（`precise-prefix-cache-producer` + `pkg/kvcache` + `pkg/kvevents`）：vLLM 以 `--kv-events-config '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"tcp://*:5556",...,"topic":"kv@<podIP>:<port>@<model>"}'` 启动（llm-d `guides/precise-prefix-cache-routing/modelserver/gpu/vllm/base/patch-vllm.yaml`），EPP 的 `kvevents.Pool` 订阅每个 Pod 的 ZMQ 流，把 block-stored / block-removed / all-cleared 事件写进 `kvblock.Index`；`kvcache.Indexer.ScoreTokens` 把请求 token 切块、算哈希、查索引，`LongestPrefixScorer` 按"从第 0 块开始连续命中的最长前缀"给每个 Pod 打分。这要求 EPP 拿到**与引擎相同的 token 序列**——所以要配 `token-producer`，llm-d 的 guide 让它调 vLLM 的 `/v1/chat/completions/render` 端点（`dataproducer/tokenizer/vllm_http.go` 的 `chatRenderPath`）做分词。用 `vllm serve` 起的引擎要加 `--enable-scale-out` 才有这个端点，只做渲染的 `vllm launch render` 一直有。精确方案的代价是每个 Pod 一条 ZMQ 订阅、EPP 内存里一份全局索引、以及分词的延迟；收益是命中率不再靠猜，多轮长上下文（agentic）负载下差别明显。
 
@@ -690,7 +698,7 @@ syncer 有两种，都写在 `dataLayer.crossReplica.syncerPluginRef`：`redis-s
 
 于是 X 认为 r1 有整段前缀，Y 认为 r1 什么都没有，直到引擎把旧块淘汰、重新写入一次才恢复一致。补救办法是启动时先要一份完整快照（`snapshotSocketPort`），它依赖的引擎功能还没有进入 vLLM 的正式版本。
 
-llm-d v1.1.0 的 `guides/precise-prefix-cache-routing` 因此写明精确索引不是 HA 安全的，只跑一个副本；PD 分离的 guide 也是 `replicas: 1`。结论：**按"一个池一个活跃 EPP"来规划，要高可用就用 Active-Passive**，把单个 EPP 的容量作为池的容量上限之一（第八章）。用近似前缀、不依赖 flow control 的池，可以试 Active-Active 加 syncer。
+llm-d v1.1.0 的 `guides/precise-prefix-cache-routing` 因此写明精确索引不是 HA 安全的，只跑一个副本；PD 分离的 guide 也是 `replicas: 1`。结论：**按"一个池一个活跃 EPP"来规划，要高可用就用 Active-Passive**（切换要等新的 leader 选出来，这段时间配 `FailClose` 就是全部失败，要在「中断」和「暂时不按状态选副本」之间选一个），把单个 EPP 的容量作为池的容量上限之一（第八章）。用近似前缀、不依赖 flow control 的池，可以试 Active-Active 加 syncer。
 
 ### 7. 另一种 EPP：Dynamo 的路由器
 
@@ -878,7 +886,7 @@ Table: flow control 的逐 tick 队列状态
 
 从表里可以直接读出三点：
 
-1. **优先级之间是抢占式的**——tick 5 新到的 A 越过已经等了 5 个 tick 的 B；
+1. **优先级之间严格优先**——tick 5 新到的 A 越过已经等了 5 个 tick 的 B。它只在排队时插队，不会中断已经在生成的请求；要中断，得另开 `enableEviction`，而且只对负优先级有效；
 2. **公平只在 band 内**——B 有 4 个请求、C 只有 1 个，轮转时仍是一人一个，C 不会被 B 的数量淹没；
 3. **负 band 在饱和期间几乎拿不到槽位**——所以它的 `maxRequests` 与 TTL 应该配小，让 best-effort 请求快速拿到 `rejected-*` 去重试或降级，而不是在队列里占着内存等 60 s。
 
@@ -922,8 +930,8 @@ spec:
       rpm: 3000
       tpm: 3000000                     # 输入 + 输出
       concurrency: 600
-      maxCompletionTokensDefault: 1024 # 请求未给 max_completion_tokens 时的预扣值
-      maxCompletionTokensCap: 8192     # 单请求上限：预扣的输出部分不超过它
+      maxCompletionTokensDefault: 1024 # 请求未给 max_completion_tokens 时，写进请求的值
+      maxCompletionTokensCap: 8192     # 单请求上限：超过就改成它
     - model: "*"                       # 其他模型的兜底
       rpm: 300
       tpm: 300000
@@ -1047,8 +1055,9 @@ Table: 外层 TPM、`qos-contract` 与按权重公平的分工
 | A 空闲，B 打满 | B 100 万 | 不排队，权重不起作用 | 0 : 100 万 |
 | A 空闲，B 打满，**没有外层 TPM** | 不限 | B 用满整个池 | 0 : 240 万 |
 | 两个都打满，**同 band 用 round-robin** | A 300 万，B 100 万 | 一人一个请求，B 先用完额度 | 140 万 : 100 万 |
+| 两个都打满，**A 在 band 100、B 在 band 0**（第 4 节的配置） | A 300 万，B 100 万 | A 严格优先，一家就能占满整个池 | 约 240 万 : 0 |
 
-Table: 同一对租户在四种场景下各分到多少
+Table: 同一对租户在五种场景下各分到多少
 
 最后一行里 B 按对半可以拿 120 万，但外层只放行 100 万，多出来的 20 万归 A。第一行持续下去队列会越来越长，超出的部分由 band 上限和 TTL 变成 429。
 
@@ -1080,10 +1089,12 @@ Table: 三种配额的量纲
 
 | 阶段 | 做什么 |
 |---|---|
-| 到达 | 估算输入 token：tokenizer（精确，有 CPU 成本）或字节数/4（粗，零成本）<br/>预扣 = 输入估算 + min(`max_completion_tokens` 或缺省值, 单请求上限 `maxCompletionTokensCap`)<br/>若 租户.tpm 余量 < 预扣 或 并发 ≥ 上限 或 rpm 超 → 429（网关生成，未进 EPP）<br/>否则 扣减 tpm 令牌桶、并发 +1，注入 `x-llm-d-*` 头，放行 |
+| 到达 | 估算输入 token：tokenizer（精确，有 CPU 成本）或字节数/4（粗，零成本）<br/>预扣 = 输入估算 + min(`max_completion_tokens` 或缺省值, 单请求上限 `maxCompletionTokensCap`)<br/>若 租户.tpm 余量 < 预扣 或 并发 ≥ 上限 或 rpm 超 → 429（网关生成，未进 EPP）<br/>否则 扣减 tpm 令牌桶、并发 +1，**把请求里的 `max_completion_tokens` 改成预扣用的那个值**，注入 `x-llm-d-*` 头，放行 |
 | 响应结束 | 读 usage：`prompt_tokens`、`completion_tokens`（、`prompt_tokens_details.cached_tokens`）<br/>实际 = `prompt_tokens` + `completion_tokens`<br/>退还 预扣 − 实际（可能为负：输入估算偏低时补扣）；并发 −1；写账单事件 |
 
 Table: 预扣与结算的两步
+
+改写 `max_completion_tokens` 这一步不能省。只限制预扣、不改请求，客户端填 32k 时只扣了 8k，引擎仍会生成到 32k，多出的部分要等结算才扣得到。
 
 **例子**：把这两步放到一个租户的桶上，连续走几个请求。取租户 B 在 `llama-70b` 上的规则，为便于看清把桶余量缩到 20,000、并发上限缩到 2，忽略桶的按分钟补充。预扣 = 输入估算 + min(`max_completion_tokens` 或缺省 1024, 单请求上限 8192)。
 
@@ -1262,7 +1273,7 @@ flowchart TB
 
 vLLM v0.35.0 的 LoRA 有两条加载路径：启动时 `--enable-lora --max-loras N --lora-modules name=path`（`vllm/entrypoints/common/cli_args.py` 的 `lora_modules`，值为 `LoRAModulePath{name, path, base_model_name}`）；运行时 `POST /v1/load_lora_adapter` / `/v1/unload_lora_adapter`（`vllm/entrypoints/serve/lora/api_router.py`，需要环境变量 `VLLM_ALLOW_RUNTIME_LORA_UPDATING=True`），或者更省事的 `VLLM_PLUGINS=lora_filesystem_resolver` + `VLLM_LORA_RESOLVER_CACHE_DIR=/adapters`，让引擎在收到未知 `model` 名时到目录里找同名 adapter 自动加载（llm-d `guides/rollouts/adapter-rollout.md` 用的就是这条）。`--max-loras` 限制同时驻留 GPU 的 adapter 数，超过就要换出。
 
-网关这一层的两件事：**池的选择**由 IPP 的 `adapters` 列表把 adapter 名映射到基础模型的池（5.1）；**副本的选择**由 `lora-affinity-scorer` 按 `vllm:lora_requests_info` 的 `running_lora_adapters` / `waiting_lora_adapters` / `max_lora` 打分：有请求在用这个 adapter 1.0、没有但还有空位 0.8、满了 0.0。（代码里还有一档"等待加载"0.6，用现在的 vLLM 走不到：等待中的 adapter 已经算进正在用的那一档。）llm-d-router `docs/plugin-metric-protocol.md` 承认这个算法"highly biased towards vLLM's current dynamic LoRA implementation"。一个几十个 adapter 的多租户微调场景里，权重可以这样设：`lora-affinity-scorer` 的权重要高于负载类 scorer，因为换入一个 adapter 的代价（从磁盘读几百 MB、占显存）通常大于多排几个请求的代价；但也不能压过 `prefix-cache-scorer`，因为 adapter 亲和与前缀亲和往往指向同一个副本（同一租户的请求既用同一 adapter 又共享 system prompt），冲突时前缀命中省的是 prefill 时间，更直接。
+网关这一层的两件事：**池的选择**由 IPP 的 `adapters` 列表把 adapter 名映射到基础模型的池（5.1）；**副本的选择**由 `lora-affinity-scorer` 按 `vllm:lora_requests_info` 的 `running_lora_adapters` / `waiting_lora_adapters` / `max_lora` 打分：有请求在用这个 adapter 1.0、没有但还有空位 0.8、满了 0.0。（代码里还有一档"等待加载"0.6，用现在的 vLLM 走不到：等待中的 adapter 已经算进正在用的那一档。）llm-d-router `docs/plugin-metric-protocol.md` 承认这个算法"highly biased towards vLLM's current dynamic LoRA implementation"。一个几十个 adapter 的多租户微调场景里，权重可以这样设：`lora-affinity-scorer` 的权重要高于负载类 scorer（第四章的示例配置只有少量 adapter，所以只给了 1），因为换入一个 adapter 的代价（从磁盘读几百 MB、占显存）通常大于多排几个请求的代价；但也不能压过 `prefix-cache-scorer`，因为 adapter 亲和与前缀亲和往往指向同一个副本（同一租户的请求既用同一 adapter 又共享 system prompt），冲突时前缀命中省的是 prefill 时间，更直接。
 
 ## 八、多集群与网关自身的容量
 
@@ -1376,7 +1387,7 @@ mini-platform/gateway/
 
 前置条件是[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html#3-完整的-scaledobject)里那个由 KEDA 扩缩的 70B 服务 `vllm-70b`（命名空间 `serve`；Pod 模板带 `app: vllm-llama-70b`、`variant: bf16` 两个标签，下面 `InferencePool` 的 selector 用它们；`--enable-prefix-caching`；端口 8000）、一个支持 GIE 的 Gateway 实现（按 llm-d `docs/infrastructure/gateway/` 任选一家）、能把请求体里的 `model` 提成 `X-Gateway-Base-Model-Name` 头的 IPP（[第三章第 3 节](#3-完整的-inferencepool--httproute)的 `HTTPRoute` 按这个头匹配；只有一个模型时，可以不装 IPP，删掉那条 `headers` 匹配）、GIE 的 CRD（`kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.6.2/manifests.yaml`）、llm-d-router 的 CRD（`InferenceObjective` 等，`https://github.com/llm-d/llm-d-router/releases/download/v1.1.0/manifests.yaml`）、llm-d-router 的 EPP Deployment 与 Service（用 llm-d 的 router Helm chart 或手写，挂载 `epp-config.yaml`，`--config-file` 指向它，`--pool-name llama-70b-bf16`，配置里有 Alpha 插件所以加 `--allow-experimental-plugins`）。为了做对照，同时保留一个普通的 `Service` 指向同一组 Pod，通过网关的另一条 `HTTPRoute`（path `/rr/v1`，`backendRefs` 指向该 `Service`，加一条 `URLRewrite` filter 用 `ReplacePrefixMatch: /v1` 把前缀改回来，否则 vLLM 收到 `/rr/v1/…` 返回 404）暴露——这就是"轮询"那一侧。
 
-**`ttft-compare.py` 做什么。** 模拟 N 个多轮对话（每个对话一个固定的长 system prompt + 逐轮追加的历史），把同样的请求序列分别打到轮询入口和 InferencePool 入口，流式接收，记录每个请求的 TTFT（发出请求到收到第一个带 `content` 的 SSE chunk），输出两侧的 p50 / p90 / p99 与均值；同时从 `usage` 里读 `prompt_tokens_details.cached_tokens` 算命中率。只用标准库。
+**`ttft-compare.py` 做什么。** 模拟 N 个多轮对话（每个对话一个固定的长 system prompt + 逐轮追加的历史），把形状相同、内容不同的请求序列分别打到轮询入口和 InferencePool 入口，流式接收，记录每个请求的 TTFT（发出请求到收到第一个带 `content` 的 SSE chunk），输出两侧的 p50 / p90 / p99 与均值；同时从 `usage` 里读 `prompt_tokens_details.cached_tokens` 算命中率。只用标准库。
 
 ```python title="gateway/ttft-compare.py：轮询与 EPP 的 TTFT 对比"
 #!/usr/bin/env python3
@@ -1394,7 +1405,7 @@ import time
 import urllib.error
 import urllib.request
 
-SYSTEM_PROMPT_WORDS = 1500   # 约 2k token 的 system prompt，制造可命中的长前缀
+SYSTEM_PROMPT_WORDS = 1500   # 每个词约 3 个 token，共约 4.4k token，制造可命中的长前缀
 TURN_WORDS = 120             # 每轮用户消息长度
 
 
@@ -1527,8 +1538,8 @@ def main():
     print(f"conversations={args.conversations} turns={args.turns} concurrency={args.concurrency} "
           f"requests/side={len(schedule)}")
     run_side("round-robin ", args.rr_url, args, list(schedule))
-    time.sleep(5)   # 让两侧之间的 KV 状态稍微沉淀
-    run_side("inferencepool", args.pool_url, args, list(schedule))
+    # 两侧打的是同一组 Pod：第二侧换一批对话编号，内容不同、长度相同，避免命中第一侧留下的缓存
+    run_side("inferencepool", args.pool_url, args, [(c + args.conversations, t) for c, t in schedule])
 
 
 if __name__ == "__main__":
@@ -1542,7 +1553,7 @@ python3 mini-platform/gateway/ttft-compare.py \
   --conversations 64 --turns 6 --concurrency 16
 ```
 
-**预期看到什么**（定性；具体数字取决于模型、硬件与 `--conversations` 相对每副本 KV 容量的比例）：turn 0 两侧都是冷启动，TTFT 相近；从 turn 1 起，InferencePool 一侧的 `cache_hit` 比例应显著高于轮询侧（轮询侧在 4 副本下的命中上限约 1/4，且随对话数超过每副本容量而进一步下降），p50 TTFT 相应低一个量级左右，p99 的差距更大——轮询侧的 p99 里混着送到 KV 最满的那个副本的请求。把 `--conversations` 调到远超 4 个副本总容量（例如 512），两侧的命中率都会掉下来，差距缩小：这是"前缀亲和的收益取决于工作集是否放得进缓存"的直接演示。把 `--concurrency` 调高到让某个副本饱和，然后对比两侧的错误数与 p99：InferencePool 一侧在 `utilization-filter` 与 flow control 的作用下应表现为 429（带 `x-llm-d-request-dropped-reason`）而不是长尾等待。
+**预期看到什么**（定性；具体数字取决于模型、硬件与 `--conversations` 相对每副本 KV 容量的比例）：turn 0 两侧都是冷启动，TTFT 相近；从 turn 1 起，InferencePool 一侧的 `cache_hit` 比例应显著高于轮询侧（按默认参数模拟，6 轮合计按 token 算是轮询约 42%、InferencePool 约 80%；对话数超过每副本容量时轮询侧还会更低），要整段重算的请求明显变少，p50 TTFT 随之下降，p99 的差距更大——轮询侧的 p99 里混着送到 KV 最满的那个副本的请求。把 `--conversations` 调到远超 4 个副本总容量（例如 512），两侧的命中率都会掉下来，差距缩小：这是"前缀亲和的收益取决于工作集是否放得进缓存"的直接演示。把 `--concurrency` 调高到让某个副本饱和，然后对比两侧的错误数与 p99：InferencePool 一侧在 `utilization-filter` 与 flow control 的作用下，请求先在 EPP 里排队，队列满了或等满 60 秒才返回 429（带 `x-llm-d-request-dropped-reason`）。本文的配置要并发超过 4 × 128 才算饱和，只开几十个并发看不到。
 
 **两租户 TPM 配额的验证**（依赖认证层已按 `tenants/*.yaml` 配置）：用 `--api-key sk-tenant-b` 再跑一遍，把 `--max-tokens` 调大让每分钟 token 数超过 B 的 `tpm: 1000000`，应看到 B 侧出现 429 而 A 侧同样负载不出现；同时在 EPP 的 `/metrics` 上 `llm_d_epp_request_input_tokens_count{fairness_id="tenant-b"}` 的增速在 429 出现后趋平。这一步验证的是外层配额；再把两侧同时打满、A 用 `premium-traffic`、B 用 `standard-traffic`，看 `llm_d_epp_flow_control_request_queue_duration_seconds` 按 `priority` 标签分开的分布——B 的排队时长应明显长于 A，这是内层优先级。最后把 A 也改成 `standard-traffic`、band 0 换成按权重公平，再同时打满：两个 `fairness_id` 的加权 token 增速（输入 + 2 × 输出）应接近 3 : 1，`llm_d_epp_weighted_fair_share_virtual_service` 里两条流应大致齐头并进。
 
@@ -1552,7 +1563,7 @@ python3 mini-platform/gateway/ttft-compare.py \
 
 ### 1. 要点回顾
 
-- **为什么**：轮询不看 KV 满不满、不看缓存在哪；64 会话 × 8k 的例子里前缀亲和把 TTFT 从 0.5 s 级降到几十 ms 级
+- **为什么**：轮询不看 KV 满不满、不看缓存在哪；64 会话 × 8k 的例子里，轮询让前几轮约一半的请求整段重算（0.5 s），前缀亲和降到几十 ms
 - **分工**：
   - GIE v1.6.2：InferencePool（api/v1）、InferencePoolImport（apix/v1alpha1）、ext_proc 协议、lwepp、conformance
   - llm-d-router v1.1.0：EPP 实现、EndpointPickerConfig 与 InferenceObjective（llm-d.ai/v1）、InferenceModelRewrite（llm-d.ai/v1alpha2）
@@ -1595,7 +1606,7 @@ python3 mini-platform/gateway/ttft-compare.py \
 | 副本间同步 | llm-d-router `pkg/epp/framework/plugins/datalayer/cross_plugin/` | `redis-syncer`、`p2p-syncer` |
 | 调度 | llm-d-router `pkg/epp/scheduling/scheduler_profile.go`、`scheduler.go` | `SchedulerProfile.Run` / `runFilterPlugins` / `runScorerPlugins` / `runPickerPlugin`、`enforceScoreRange`、`WeightedScorer`；`Scheduler.Schedule` |
 | 控制头 | llm-d-router `pkg/epp/metadata/consts.go` | `ObjectiveKey`、`FlowFairnessIDKey`、`ModelNameRewriteKey`、`TTFTSLOHeaderKey`、`TPOTSLOHeaderKey`、`DefaultFairnessID`、`DestinationEndpointKey`、`DestinationEndpointServedKey`、`SubsetFilterNamespace` |
-| 插件类型名 | llm-d-router `pkg/epp/framework/plugins/scheduling/{filter,scorer,picker,profilehandler}/…`、`requestcontrol/dataproducer/…`、`flowcontrol/…`、`requesthandling/parsers/…` | 第四章 2 节表中的全部类型常量（`PrefixCacheScorerPluginType`、`QueueScorerType`、`KvCacheUtilizationScorerType`、`LoraAffinityScorerType`、`MaxScorePickerType`、`DisaggProfileHandlerType`、`PrefixBasedPDDeciderPluginType`、`UtilizationFilterType`、`OpenAIParserType` 等） |
+| 插件类型名 | llm-d-router `pkg/epp/framework/plugins/scheduling/{filter,scorer,picker,profilehandler}/…`、`requesthandling/dataproducer/…`、`flowcontrol/…`、`requesthandling/parsers/…` | 第四章 2 节表中的全部类型常量（`PrefixCacheScorerPluginType`、`QueueScorerType`、`KvCacheUtilizationScorerType`、`LoraAffinityScorerType`、`MaxScorePickerType`、`DisaggProfileHandlerType`、`PrefixBasedPDDeciderPluginType`、`UtilizationFilterType`、`OpenAIParserType` 等） |
 | 前缀索引 | llm-d-router `pkg/kvcache/README.md`、`indexer.go`；`pkg/kvevents/README.md`、`pool.go`、`zmq_subscriber.go` | `Indexer.ScoreTokens` / `ComputeBlockKeysFromTokens`、`LongestPrefixScorer`；`Pool`、`SubscriberManager` |
 | 响应与指标 | llm-d-router `pkg/epp/handlers/response.go`、`pkg/epp/metrics/llm_d_router_metrics.go`、`parsers/openai/openai.go` | `HandleResponseBody`、`RecordInputTokens` / `RecordOutputTokens` / `RecordPromptCachedTokens`<br/>`llm_d_epp_request_input_tokens` / `request_output_tokens` / `request_cached_tokens`、`modelLabelsWithFairnessPriority`<br/>`extractUsage`、`streamingEndMsg` |
 | PD sidecar | llm-d-router `pkg/sidecar/proxy/`、`pkg/sidecar/constants/constants.go`、`docs/disaggregation.md` | `KVConnectorNIXLV2` / `KVConnectorSharedStorage` / `KVConnectorSGLang` / `KVConnectorMooncake` / `KVConnectorOffloading`；`x-llm-d-prefiller-host-port`、`llm-d.ai/role` |
@@ -1649,5 +1660,5 @@ Table: 本篇涉及的源码与 CRD 位置
 
    </details>
 
-[^q0]: 分两层。**外层**（API 网关 / 认证）按 API key / JWT 识别租户，剥掉客户端伪造的 `x-llm-d-*` 头，注入 `fairness-id` 与 `objective`，对每租户每模型做 RPM / TPM / 并发限流——超配额的直接 429，不进队列；A 的桶是 B 的三倍，池空闲时也限，认证和计费都在这一层。**内层**（llm-d-router 的 EPP，endpoint picker）对通过限流的请求做流控与路由：`InferenceObjective` 给 priority，flow control 按 priority 严格优先；同 priority 内默认配 round-robin，一人一个请求，要按 3 : 1 分就用 `weighted-fair-share-fairness-policy`（llm-d-router v1.1.0 的 Alpha 插件，只在排队时、单个 EPP 副本内生效）。**排在哪个副本**：EPP 的流水线 parse → 模型名重写 → priority → fairness → Admit → filter → 加权打分 → picker：`prefix-cache-scorer`（同一会话去 KV 已在的副本——64 会话 × 8K 的例子里 TTFT 从 0.5 s 级降到几十 ms）、`queue-scorer`、`kv-cache-utilization-scorer`、`lora-affinity-scorer`，`max-score-picker` 选最高分。轮询为什么不够：它不看 KV 满不满、不看缓存在哪。详见[第二](#二为什么轮询是错的)至[五章](#五协议与租户openai-协议模型名与身份)。
-[^q1]: 网关层面是**请求数**（RPM）、**token 数**（TPM，输入 + 输出合计）与**并发数**三种，按租户 × 模型配置——不是 GPU 时间，因为网关看不见 GPU；GPU 时间是平台层用 DCGM 与 pod label 事后归因的账。token 记账要预扣（按 `max_completion_tokens` 或缺省值）、结算（按实际用量）、流式时随 chunk 更新。详见[第五章](#五协议与租户openai-协议模型名与身份)、[第六章](#六token-记账预扣结算与流式)。
+[^q0]: 分两层。**外层**（API 网关 / 认证）按 API key / JWT 识别租户，剥掉客户端伪造的 `x-llm-d-*` 头，注入 `fairness-id` 与 `objective`，对每租户每模型做 RPM / TPM / 并发限流——超配额的直接 429，不进队列；A 的桶是 B 的三倍，池空闲时也限，认证和计费都在这一层。**内层**（llm-d-router 的 EPP，endpoint picker）对通过限流的请求做流控与路由：`InferenceObjective` 给 priority，flow control 按 priority 严格优先；同 priority 内本文配 round-robin，一人一个请求（不写时，上游默认的 `global-strict-fairness-policy` 不区分租户），要按 3 : 1 分就用 `weighted-fair-share-fairness-policy`（llm-d-router v1.1.0 的 Alpha 插件，只在排队时、单个 EPP 副本内生效）。**排在哪个副本**：EPP 的流水线 parse → 模型名重写 → priority → fairness → Admit → filter → 加权打分 → picker：`prefix-cache-scorer`（同一会话去 KV 已在的副本——64 会话 × 8K 的例子里 TTFT 从 0.5 s 级降到几十 ms）、`queue-scorer`、`kv-cache-utilization-scorer`、`lora-affinity-scorer`，`max-score-picker` 选最高分。轮询为什么不够：它不看 KV 满不满、不看缓存在哪。详见[第二](#二为什么轮询是错的)至[五章](#五协议与租户openai-协议模型名与身份)。
+[^q1]: 网关层面是**请求数**（RPM）、**token 数**（TPM，输入 + 输出合计）与**并发数**三种，按租户 × 模型配置——不是 GPU 时间，因为网关看不见 GPU；GPU 时间是平台层用 DCGM 与 pod label 事后归因的账。token 记账要预扣（按 `max_completion_tokens` 或缺省值）、结算（按实际用量）、流式时取最后一个 `usage`，中途断开按已转发的部分估算。详见[第五章](#五协议与租户openai-协议模型名与身份)、[第六章](#六token-记账预扣结算与流式)。
