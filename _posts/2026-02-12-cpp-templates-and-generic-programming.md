@@ -5,7 +5,7 @@ title: "C++ 在 AI-Infra（06）：模板与泛型编程"
 subtitle: "Templates and Generic Programming"
 tags: [C++, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 PyTorch 的 CPU kernel 里，到处是这样的代码：
@@ -43,7 +43,7 @@ flowchart TB
     C5["<b>AT_DISPATCH_FLOATING_TYPES（第五章）</b><br/>• 先手写 switch<br/>• 再用宏收起重复<br/>• 最后读真实的宏，选该用哪一个"]
     C6["<b>ArrayRef：不拥有数据的视图（第六章）</b><br/>• 一个指针加一个长度<br/>• 当参数用，不要存起来"]
     C7["<b>mini-c10：按 dtype 选 kernel（第七章）</b><br/>• 写出宏和 data_ptr<br/>• 用它们写 add kernel"]
-    C8["<b>变参模板与编译期约束（第八章，进阶）</b><br/>• if constexpr：编译时选分支<br/>• 任意个参数；限制 T 能是什么"]
+    C8["<b>变参模板与编译期约束（第八章，进阶）</b><br/>• if constexpr：编译时选分支<br/>• 任意个参数；限制 T 能是什么<br/>• decltype：从表达式得到类型"]
     C2 -- "模板参数从哪来" --> C3
     C3 --> C5
     C4 -- "kernel 的函数体" --> C5
@@ -79,9 +79,9 @@ flowchart TB
 | 五 | 展开 `AT_DISPATCH_FLOATING_TYPES` | 手写、用宏、读真实的宏<br/>运行期检查<br/>vLLM 的版本 |
 | 六 | `ArrayRef` | 指针加长度<br/>悬垂 |
 | 七 | mini-c10：按 dtype 选 kernel | `add` 与 `mul` |
-| 八 | 变参模板与编译期约束（进阶） | `if constexpr`、参数包、`requires` |
+| 八 | 变参模板与编译期约束（进阶） | `if constexpr`、参数包<br/>`requires` 与具名 `concept`<br/>`SmallVector`<br/>`decltype` 与 `std::declval` |
 | 九 | 本文小结 | 核心问题的答案、报错速查、配套代码 |
-| 十 | 自测 | 六道题 |
+| 十 | 自测 | 七道题 |
 
 Table: 本文的章节安排
 
@@ -881,7 +881,7 @@ caught: expected Double but found Float
 
 ## 八、变参模板与编译期约束（进阶，可先跳过）
 
-写 kernel 用不到这一章。读 `c10` 的工具代码时，会碰到下面三种写法。
+写 kernel 用不到这一章。读 `c10` 的工具代码时，会碰到下面这些写法。
 
 ### 1. `if constexpr`：编译时选分支
 
@@ -953,6 +953,19 @@ IntArrayRef sizes(const TensorBase& t) { return t.sizes(); }
 
 更早的代码用 `std::enable_if_t<条件, 类型>` 表达同一个意思：条件成立时它就是后面那个类型，不成立时这个函数退出候选。读到它，就当成 `requires` 来读。
 
+同一个条件要用很多次时，可以给它起个名字，这就是 `concept`。名字能直接写在 `typename` 的位置上：
+
+```cpp title="c10/util/safe_conv.h（节选）"
+template <typename T>
+concept SafeConvIntegral = std::is_integral_v<T> && !std::is_same_v<T, bool>;
+// ...
+template <detail::SafeConvIntegral To, detail::SafeConvIntegral From>
+// ...
+C10_HOST_DEVICE To safe_conv(From f, const char* name = nullptr) {
+```
+
+`detail::SafeConvIntegral To` 等于 `typename To` 加上一句 `requires detail::SafeConvIntegral<To>`：`To` 必须是整数，而且不能是 `bool`。
+
 ### 4. `SmallVector`：把前几个元素放在对象里
 
 `c10::DimVector` 是 `SmallVector<int64_t, 5>`。5 是模板参数，决定对象里预留多大的位置：
@@ -961,6 +974,134 @@ IntArrayRef sizes(const TensorBase& t) { return t.sizes(); }
 
 - 不超过 5 个元素时，数据就放在对象自己里面，不申请堆内存。绝大多数 tensor 不超过 5 维，所以算形状时几乎不碰堆。
 - 放第 6 个元素时，才到堆上申请一块更大的，把前 5 个搬过去。
+
+### 5. `decltype` 与 `std::declval`：从表达式得到类型
+
+#### 5.1 `decltype`：表达式是什么类型
+
+`decltype(表达式)` 写在需要类型的地方，结果是这个表达式的类型。编译器只看类型，**不执行**这个表达式：
+
+```cpp title="ex15_decltype.cpp（节选）"
+int calls = 0;
+float load(int i) { ++calls; return 0.5f * i; }
+
+int main() {
+  decltype(load(3)) x = 2;      // ① load(3) 返回 float，所以 x 是 float
+  decltype(&load) f = &load;    // ② f 是函数指针 float (*)(int)
+  std::printf("x=%g calls=%d\n", x, calls);
+  float y = f(3);
+  std::printf("y=%g calls=%d\n", y, calls);
+}
+```
+
+```text title="输出"
+x=2 calls=0
+y=1.5 calls=1
+```
+
+- ① 里写了 `load(3)`，但 `calls` 还是 0：`load` 没有被调用，编译器只查了它的返回类型。
+- ② 是源码里很常见的用法：函数指针的类型写起来长，用 `decltype(&函数名)` 让编译器去查。
+
+它和 `auto` 的区别：`auto` 从初始值推出变量的类型，必须有初始值；`decltype` 得到的是类型本身，可以放进尖括号里。
+
+PyTorch 用 XNNPACK 时就这样写。XNNPACK 是 C 库，对象要调用 `xnn_delete_subgraph` 释放，于是交给带删除器的 `unique_ptr`（见[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)）。它的第二个模板参数是删除器的类型：
+
+```cpp title="aten/src/ATen/native/xnnpack/Activation.cpp（节选）"
+  std::unique_ptr<xnn_subgraph, decltype(&xnn_delete_subgraph)> subgraph(
+      subgraph_ptr, &xnn_delete_subgraph);
+```
+
+尖括号里要的是类型，圆括号里要的是值：前面是「指向这种函数的指针」这个类型，后面是函数的地址。
+
+> [!NOTE] decltype 会保留引用
+> 表达式的结果是引用时，`decltype` 得到的也是引用类型。对 `std::vector<float> v`，`decltype(v[0])` 是 `float&`，不是 `float`。所以源码里常在外面再套一层 `std::remove_reference_t<…>` 或 `std::decay_t<…>`，把引用去掉；后者还会去掉最外层的 `const`。
+
+#### 5.2 `std::declval`：没有对象，也能写出表达式
+
+在模板里想知道「`C` 的 `begin()` 返回什么类型」，得先写出一个调用 `begin()` 的表达式，可是手里没有 `C` 的对象。写 `C()` 造一个不可靠，因为 `C` 不一定有默认构造函数：
+
+```cpp title="ex16_declval_err.cpp（节选）"
+struct Buffer {
+  Buffer(float* p, int n) : p_(p), n_(n) {}
+  float* begin() { return p_; }
+  // ...
+};
+
+template <typename C>
+struct Bad  { using Iter = decltype(C().begin()); };                 // ① 要求 C 有默认构造函数
+template <typename C>
+struct Good { using Iter = decltype(std::declval<C>().begin()); };   // ② 不要求
+
+Good<Buffer>::Iter a;   // float*
+Bad<Buffer>::Iter b;    // 编译失败
+```
+
+```text title="clang++ 的报错（节选）"
+ex16_declval_err.cpp:11:37: error: no matching constructor for initialization of 'Buffer'
+ex16_declval_err.cpp:16:1: note: in instantiation of template class 'Bad<Buffer>' requested here
+```
+
+`std::declval<C>()` 的意思是「假设这里有一个 `C`」。它只有声明、没有实现，只能写在 `decltype` 这种不执行的地方。
+
+`c10::enumerate` 就用它查出迭代器的类型。`Range` 是要遍历的容器：
+
+```cpp title="c10/util/Enumerate.h（节选）"
+template <class Range>
+class RangeEnumerator {
+  Range r_;
+  using BeginIteratorType = decltype(std::declval<Range>().begin());
+  using EndIteratorType = decltype(std::declval<Range>().end());
+```
+
+#### 5.3 合起来用：检查 `T` 支不支持某个操作
+
+如果 `C` 没有 `begin()`，`decltype(std::declval<C>().begin())` 就写不成立。把它放在模板参数的默认值里，效果和 `requires` 一样：不满足的类型用不了这个函数。
+
+```cpp title="ex17_detect_err.cpp（节选）"
+template <typename C, typename = decltype(std::declval<C>().begin())>
+void print_all(C c) {
+  for (auto v : c) std::printf("%g ", v);
+}
+
+int main() {
+  print_all(std::vector<float>{1, 2});   // 有 begin()，可以
+  print_all(7);                          // int 没有 begin()
+}
+```
+
+```text title="clang++ 的报错"
+ex17_detect_err.cpp:12:3: error: no matching function for call to 'print_all'
+ex17_detect_err.cpp:6:6: note: candidate template ignored: substitution failure [with C = int]: member reference base type 'int' is not a structure or union
+```
+
+第二个模板参数没有名字，因为后面用不到它，写它只为了让编译器试一次。代入失败时，编译器不会当场报错，只是把这个函数从候选里去掉（`candidate template ignored`）。这条规则叫 **SFINAE**（Substitution Failure Is Not An Error，代入失败不算错误），`enable_if` 靠的也是它。这里没有别的候选，所以最后还是报了错。
+
+上一节的 `SmallVector` 有一个接受任意容器的构造函数，它的条件就是这样写的：
+
+```cpp title="c10/util/SmallVector.h（裁短）"
+  template <
+      typename Container,
+      std::enable_if_t<
+          std::is_convertible_v<
+              typename std::iterator_traits<
+                  decltype(std::declval<Container>()
+                               .begin())>::iterator_category,
+              std::input_iterator_tag> &&
+              // ... 对 end() 再检查一遍
+          int> = 0>
+  explicit SmallVector(Container&& c) : SmallVectorImpl<T>(N) {
+    this->append(c.begin(), c.end());
+  }
+```
+
+从最里面往外读：
+
+1. `std::declval<Container>().begin()`：假设有一个 `Container`，调用它的 `begin()`。
+2. `decltype(…)`：取返回值的类型，也就是迭代器的类型。
+3. `std::iterator_traits<…>::iterator_category` 与 `std::is_convertible_v<…>`：查这种迭代器能不能用来逐个读元素。
+4. `std::enable_if_t<…, int> = 0`：都满足时，这个构造函数才参加候选。
+
+合起来是一句话：`Container` 要有 `begin()` 和 `end()`，而且能从头读到尾。
 
 ## 九、本文小结
 
@@ -1078,6 +1219,14 @@ Table: 模板与分派的常见报错
    <details markdown="1"><summary>答案</summary>
 
    花括号的临时数组活到语句结束。后一个在同一条语句里就用完了；前一个留下了 `s`，下一行再用时数组已经销毁。
+
+   </details>
+
+7. `int n = 0; decltype(++n) r = n;` 执行后，`n` 是多少？`r` 是什么类型？
+
+   <details markdown="1"><summary>答案</summary>
+
+   `n` 还是 0，`decltype` 里的 `++n` 不执行。`++n` 的结果是引用，所以 `r` 的类型是 `int&`，它是 `n` 的别名。
 
    </details>
 

@@ -32,6 +32,10 @@ removed:
     status: 合并
     to: "[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)第四章"
     why: "怎么读放在 01，生命周期留在这里。"
-  - item: "CTAD 推导指引、具名 `concept`、`decltype` 加 `std::declval` 的检测写法"
+  - item: "具名 `concept`、`decltype` 加 `std::declval` 的检测写法"
+    status: 合并
+    to: "[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)第八章"
+    why: "`decltype` 在 PyTorch 源码里很常见，单独一节，从小例子讲到 `SmallVector` 的构造函数。"
+  - item: "CTAD 推导指引"
     status: 删了
-    why: "读算子和 Dispatcher 源码时很少遇到，约束的写法用 `requires` 一个例子讲清。"
+    why: "读算子和 Dispatcher 源码时很少遇到。"
