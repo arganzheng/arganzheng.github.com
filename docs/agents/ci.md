@@ -46,6 +46,8 @@ bulk, or when a check or deploy fails.
 Covers the build, link and test steps of `.github/workflows/check.yml` plus the source lints below;
 ~20 s on Apple silicon, ~5 min on the Intel Mac. Steps:
 
+- Merge conflict markers (`<<<<<<<`, `|||||||`, `>>>>>>>` at the start of a line) in any tracked
+  file: Jekyll builds them without complaint.
 - `tools/liquid-scan.py`: unescaped `{{` / `{%` inside fenced or inline code in any post / draft /
   slide.
 - `tools/deck-lint.py --notes-only slides/*.md`: every speaker-note `<aside>` closes on its own
