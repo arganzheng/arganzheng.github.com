@@ -8,7 +8,7 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 const extensionRoot = path.resolve(__dirname, '../..');
-const shotDir = process.env.MD_PASTE_SHOTS || '/Users/devin/repos/agh-paste-ext-shots';
+const shotDir = process.env.MD_PASTE_SHOTS || path.join(os.tmpdir(), 'md-paste-shots');
 const prefix = '/__md-paste-harness/';
 const sample = [
   '# Extension paste test',

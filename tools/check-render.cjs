@@ -2,12 +2,11 @@
 // Usage: node check-render.cjs <post-slug> [more slugs...]
 // Opens each page in its own Chrome tab (CDP :9222), waits for Mermaid and images, reports, closes the tab.
 // Env: SITE (default http://localhost:4000), CDP (default http://localhost:9222).
-// Needs the `ws` module: a local ./node_modules/ws (CI: `npm i --no-save ws`) or the browser skill's copy.
+// Needs the `ws` module: a local ./node_modules/ws (CI: `npm i --no-save ws`) or the main checkout's (tools/ws.cjs).
 const http = require('http');
 const fs = require('fs');
 const { spawnSync } = require('child_process');
-let WebSocket;
-try { WebSocket = require('ws'); } catch { WebSocket = require(require('os').homedir() + '/.claude/skills/browser/node_modules/ws'); }
+const WebSocket = require('./ws.cjs');
 const SITE = (process.env.SITE || 'http://localhost:4000').replace(/\/$/, '');
 const CDP = (process.env.CDP || 'http://localhost:9222').replace(/\/$/, '');
 
