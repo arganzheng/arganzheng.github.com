@@ -9,7 +9,7 @@ updated: 2026-11-18
 date: 2026-06-06
 ---
 
-前十一篇把一个 kernel 的快与慢拆成了两个数——字节与 FLOPs——以及一套固定动作：先算下界、再测实际、再用 profiler 解释差距。这套方法不依赖 CUDA，但前十一篇的每一行代码都依赖 NVIDIA 的编程模型，[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html)里的 Triton、TileLang 换了写法，底下仍是这些概念：`threadIdx`、warp、shared memory、`__syncthreads()`、`mma.sync`。
+前十一篇把一个 kernel 的快与慢拆成了两个数——字节与 FLOPs——以及一套固定动作：先算下界、再测实际、再用 profiler 解释差距。这套方法不依赖 CUDA，但前十一篇的每一行代码都依赖 NVIDIA 的编程模型，[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-nine-ways.html)里的 Triton、TileLang 换了写法，底下仍是这些概念：`threadIdx`、warp、shared memory、`__syncthreads()`、`mma.sync`。
 
 国内的推理与训练集群里已经有相当规模的昇腾卡，框架侧（PyTorch 的 `torch_npu`、vLLM 的 Ascend 插件、MindSpore）屏蔽了大部分差异，但算子层屏蔽不掉：一个在 A100 上写好的融合 kernel 搬到昇腾上，要重写。这一篇就回答"重写意味着什么"：**哪些概念是一对一映射的，哪些没有对应物，哪些看着像却不是**。
 

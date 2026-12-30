@@ -747,14 +747,14 @@ flowchart LR
 | ThunderKittens | warp 的寄存器 tile | nvcc，构建时 | NVIDIA |
 
 <aside class="notes" markdown="1">
-原文 /kernel-dsl-landscape-one-gemm-six-ways.html。一个 BF16 Tensor Core GEMM 有七个决定：block tile、线程映射、global → shared 搬运、swizzle、fragment、mma 与 warp 排布、流水。CUDA C++ 全部手写（约 150 行）；CUTLASS 写成类型，CollectiveBuilder 补齐；CuTe DSL 与 CuTe C++ 同构，换成 Python 与 JIT；Triton 只给 BLOCK_*、num_warps、num_stages；TileLang 显式分配 shared / fragment、T.Pipelined，LayoutInference 推布局；ThunderKittens 的 tile 是类型，流水与 warp 分工手写。vLLM v0.20.0 同时用五种（ThunderKittens 除外）。版本：CUTLASS v4.5.1、nvidia-cutlass-dsl 4.5.1、TileLang v0.1.9、ThunderKittens 41f4c2a。TileLang 在 vLLM 里写的是 DeepSeek V4 的 mHC（流形约束超连接）：残差扩成 hc_mult 条流，子层前 mhc_pre 算 pre / post / comb 三组权重（comb 用 Sinkhorn 压成双随机矩阵），子层后 mhc_post 把子层输出和各条旧流混合成新流。
+原文 /kernel-dsl-landscape-one-gemm-nine-ways.html。一个 BF16 Tensor Core GEMM 有七个决定：block tile、线程映射、global → shared 搬运、swizzle、fragment、mma 与 warp 排布、流水。CUDA C++ 全部手写（约 150 行）；CUTLASS 写成类型，CollectiveBuilder 补齐；CuTe DSL 与 CuTe C++ 同构，换成 Python 与 JIT；Triton 只给 BLOCK_*、num_warps、num_stages；TileLang 显式分配 shared / fragment、T.Pipelined，LayoutInference 推布局；ThunderKittens 的 tile 是类型，流水与 warp 分工手写。vLLM v0.20.0 同时用五种（ThunderKittens 除外）。版本：CUTLASS v4.5.1、nvidia-cutlass-dsl 4.5.1、TileLang v0.1.9、ThunderKittens 41f4c2a。TileLang 在 vLLM 里写的是 DeepSeek V4 的 mHC（流形约束超连接）：残差扩成 hc_mult 条流，子层前 mhc_pre 算 pre / post / comb 三组权重（comb 用 Sinkhorn 压成双随机矩阵），子层后 mhc_post 把子层输出和各条旧流混合成新流。
 </aside>
 
 <!-- v -->
 
 ### 写到哪一层
 
-![同一个 BF16 GEMM 的 tile 层级，以及各种写法的程序员写到哪一层（A100，示意）](/img/in-post/kernel-dsl-landscape-one-gemm-six-ways-tile-levels.svg){: style="max-height: 480px"}
+![同一个 BF16 GEMM 的 tile 层级，以及各种写法的程序员写到哪一层（A100，示意）](/img/in-post/kernel-dsl-landscape-one-gemm-nine-ways-tile-levels.svg){: style="max-height: 480px"}
 
 <!-- v -->
 

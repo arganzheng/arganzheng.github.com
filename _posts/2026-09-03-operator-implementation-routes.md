@@ -999,7 +999,7 @@ with T.Kernel(num_tokens, threads=96) as i:
 4. [`T.Pipelined(…, num_stages=2)`](#tl-pipe)：搬下一块的同时算这一块，同时在途两块；
 5. [`T.Parallel`](#tl-par) 的循环体分给 block 里的线程，哪个线程拿哪几个由编译器推。
 
-存储层级和流水线写明了，融合进更多步骤时更容易控制共享内存用量；代价是比 Triton 多写几行搬运。用它写矩阵乘见[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html#六tilelang块级写法存储层级与流水由程序员标)。
+存储层级和流水线写明了，融合进更多步骤时更容易控制共享内存用量；代价是比 Triton 多写几行搬运。用它写矩阵乘见[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-nine-ways.html#六tilelang块级写法存储层级与流水由程序员标)。
 
 ### 7. CuTe DSL 与 FlyDSL：用 Python 写线程级的 kernel
 
@@ -1107,7 +1107,7 @@ using KernelType = enable_sm90_or_later<cutlass::gemm::kernel::GemmUniversal<
 2. [收尾（epilogue）](#cl-epi)：矩阵乘的结果写出去之前还要做什么。vLLM 在这里接上乘 scale、加 bias，所以「矩阵乘 + 反量化」天然是一个 kernel；
 3. [拼成一个 kernel 类型](#cl-kernel)：主循环、收尾加调度器。之后 `cutlass_gemm_caller` 填好形状和指针，调 `gemm_op.run(…)` 启动。
 
-换一代 GPU，`Sm90` 要换成 `Sm100`、`Sm120`，可选的调度和 tile 也跟着变，所以同一目录下按架构分了多组文件。主循环内部怎样工作、Tensor Core 要什么样的数据排布，见[《Tensor Core GEMM（下）——Hopper 与 CUTLASS》](/tensor-core-gemm-hopper-and-cutlass.html#八cutlass把每个决定变成参数)；同一个矩阵乘用六种技术栈各写一遍，见[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html)。
+换一代 GPU，`Sm90` 要换成 `Sm100`、`Sm120`，可选的调度和 tile 也跟着变，所以同一目录下按架构分了多组文件。主循环内部怎样工作、Tensor Core 要什么样的数据排布，见[《Tensor Core GEMM（下）——Hopper 与 CUTLASS》](/tensor-core-gemm-hopper-and-cutlass.html#八cutlass把每个决定变成参数)；同一个矩阵乘用六种技术栈各写一遍，见[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-nine-ways.html)。
 
 把几种 RMSNorm 的写法对到第 2 节的六个决定上：
 

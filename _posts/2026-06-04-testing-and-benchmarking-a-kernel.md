@@ -1011,7 +1011,7 @@ Table: 证明一个 kernel 又对又快的速查表
 
 Table: 测试和计时时的常见问题
 
-到这里，一个 kernel 从写出来到证明它又对又快，全走完了。这些 kernel 几乎都是用 CUDA 和 Triton 写的。同一件事还有哪些写法，各自替你做了什么，下一篇[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html)用同一个 GEMM 对照着看。
+到这里，一个 kernel 从写出来到证明它又对又快，全走完了。这些 kernel 几乎都是用 CUDA 和 Triton 写的。同一件事还有哪些写法，各自替你做了什么，下一篇[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-nine-ways.html)用同一个 GEMM 对照着看。
 
 ## 九、自测
 
