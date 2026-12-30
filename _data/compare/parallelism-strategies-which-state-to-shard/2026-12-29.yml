@@ -6,8 +6,8 @@ removed:
     to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)一.2 的网格图"
     why: "表与图是同一内容。"
   - item: "训练侧与推理侧并行策略的对照表"
-    status: 删了
-    to: "[《多卡推理的切分策略》](/multi-gpu-scaling-strategies.html)讲推理一侧；[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)一.2 留一句"
+    status: 挪走
+    to: "[《多卡推理的切分策略》](/multi-gpu-scaling-strategies.html)的「同一种并行策略，训练和推理的差别」；[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)一.2 留一句"
     why: "链到了更靠后的系列。"
   - item: "本篇的核心对象表（10 行）"
     status: 合并

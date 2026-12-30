@@ -146,7 +146,7 @@ Table: 本文的章节安排
 
 Table: 本篇涉及的机制各来自哪一步
 
-前两行是本篇的主体：Stage 1/2 在第四章，Stage 3 在第五到七章。offload 和 ZeRO++ 只在用到的地方提一句。
+前两行是本篇的主体：Stage 1/2 在第四章，Stage 3 在第五到七章。offload 和 ZeRO++ 只在用到的地方提一句；把状态再搬到 NVMe 的做法见 [ZeRO-Infinity 论文](https://arxiv.org/abs/2104.07857)。
 
 ### 2. 六层谁依赖谁
 

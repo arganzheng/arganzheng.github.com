@@ -4,7 +4,7 @@ series: deep-dive-into-vllm
 title: 大模型推理系统揭秘（09）：Multi-GPU：一张卡不够时如何扩展？
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 > **更新 @2026-12-25**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0（2026-12-07）发布于本文日期之后。
@@ -71,7 +71,20 @@ Table: 五种并行策略的选择表
 
 TP、PP、EP、CP 解决的是「装不下」，DP 解决的是「不够快」，所以 DP 总在最外层：先用切法把模型放进一组卡，再把这组卡整体复制几份。
 
-训练也用这五种策略。训练多出梯度、优化器状态和为反向传播保存的激活，所以还有切这些状态的 ZeRO（Zero Redundancy Optimizer）和 FSDP（Fully Sharded Data Parallel）。推理没有这些状态，用不上。两边的逐项对照见[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html#2-并行是状态的放置方案)。
+训练也用这五种策略。训练多出梯度、优化器状态和为反向传播保存的激活，所以还有切这些状态的 ZeRO（Zero Redundancy Optimizer）和 FSDP（Fully Sharded Data Parallel）。推理没有这些状态，用不上。同一种切法，两边在意的东西也不同：
+
+| 策略 | 训练 | 推理 | 为什么不同 |
+|---|---|---|---|
+| DP | 每个 step 归约一次梯度 | 副本之间不通信，只由调度器分发请求 | 推理没有梯度 |
+| ZeRO / FSDP | 切优化器状态、梯度、参数 | 没有；权重放不下就用 TP、PP | 要切的状态多半不存在 |
+| TP | 切权重和层内激活<br/>每层前向 2 次、反向 2 次 All-Reduce | 切权重和 KV<br/>每层 2 次 All-Reduce | 训练一次传得多，看**带宽**<br/>decode 一次只有几百 KiB，但每出一个 token 都要走完所有层，看**延迟** |
+| PP | 气泡用 micro-batch 填<br/>边界传激活和梯度 | 气泡用并发请求填<br/>边界只传激活 | micro-batch 数由配置定<br/>并发请求数由线上流量定，长短不一，更难填满 |
+| CP | 切激活，前向、反向都要传 K、V | 切长 prompt 的 prefill，或 decode 时的 KV | decode 每步只算一个新 token，要切的是 KV |
+| EP | 前向、反向各有 Dispatch 和 Combine | 只有前向的 Dispatch 和 Combine | 推理没有反向；批次小，更在意 All-to-All 的延迟 |
+
+Table: 同一种并行策略，训练和推理的差别
+
+训练一侧的推导见[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html#2-并行是状态的放置方案)。
 
 ### 2. 同样 8 张卡，三种用法差多少
 

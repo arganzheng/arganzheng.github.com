@@ -4,7 +4,7 @@ removed:
   - item: "来龙去脉表六行（ZeRO-2、ZeRO-Infinity、MoE、Ulysses、AutoTP 等的年份）"
     status: 删了
     to: "AutoTP、MoE 建组在[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)三.4；Ulysses 在[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)四.3"
-    why: "年份正文没有用到。ZeRO-Infinity 只剩二.1 里的论文链接。"
+    why: "年份正文没有用到。ZeRO-Infinity 留二.1 里的论文链接。"
   - item: "DeepSpeed 的核心对象表（12 行）"
     status: 挪走
     to: "[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)七.5，收到 8 行"
