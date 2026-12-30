@@ -357,17 +357,16 @@ Only what the repo does not show. Series are named by key.
 - RL: in verl v0.10.0 the driver passes only `KVBatchMeta` in calls but reads result columns back
   itself (`_compute_old_log_prob`, `_compute_ref_log_prob`, `_compute_advantage`,
   `_compute_metrics`): never write 「控制器只拿元数据 / 只取两小列」.
-- Diffusion: no single deep-dive framework. Mechanisms first; each post ends with an
-  「实现对照」 table over SGLang Diffusion v0.5.19
-  (`../sglang-v0.5.19/python/sglang/multimodal_gen/`), vLLM-Omni v0.28.0
-  (`../vllm-omni-v0.28.0/vllm_omni/diffusion/`), xDiT commit `07572e7` (`../xDiT`; no tags,
-  last commit before the overview's date) and diffusers v0.40.0 (`../diffusers-v0.40.0`).
-  Post 9 walks one request through all three. Only post 2 (《负载画像》) has a lab
-  (`diffusion_ledger.py`, stdlib). FLOPs use `P_tok` (parameters a token actually passes); MFU
-  default 0.45.
-- `diffusion-inference-infra` is titled 多模态与生成模型推理 and covers two workloads: post 1 is the
-  理解类 (VLM) summary — conclusions and numbers only, mechanisms link to vLLM 12; posts 2–10 are the
-  生成类 (diffusion) body. It mirrors the training series `multimodal-training-infra`.
+- Diffusion: no single deep-dive framework. Mechanisms first; posts end with an 「实现对照」 table where the
+  engines differ. The whole series is on one version set (table in the overview): vLLM v0.35.0, SGLang v1.0.1,
+  diffusers v0.44.0, xDiT 0.8.0, vLLM-Omni v0.34.0; checkouts are `../<name>-<version>`. Never upgrade a single post.
+- Diffusion worked examples: FLUX.1-dev 1024² 28 steps; Wan2.2-A14B 5 s 720p, 40 steps with CFG, two experts;
+  Qwen3-VL-8B for the VLM post. Only 《负载画像》 has a lab (`diffusion_ledger.py`, stdlib). FLOPs use `P_tok`
+  (parameters a token actually passes); MFU default 0.45.
+- Diffusion order: 先算账 (01 理解类, 02 负载画像) → 一张卡上变快 (03 单卡执行, 04 跨步冗余, 05 少步模型) → 一次前向太大
+  (06 多卡并行, 07 视频的稀疏 attention, 08 自回归视频) → 组织成服务 (09 serving 形态, 10 全模态服务) → 上线 (11 三个引擎的对照,
+  12 配置、评测与排障) → 13 recap. 09–11 share one day: their order is the time in `date:`.
+- Diffusion: PSNR only says how close two images are; never write a PSNR threshold as a quality grade.
 
 ### `gpu-cluster-and-resources`, `model-serving-platform`, `model-release-and-operations`
 

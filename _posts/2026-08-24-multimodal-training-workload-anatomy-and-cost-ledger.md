@@ -245,7 +245,7 @@ Wan 的配方把前两段挪到了训练之外：Megatron-Bridge 的 `prepare_da
 
 ### 1. 训练的一步：随机取一个时间步
 
-推理时，扩散模型从纯噪声出发，每一步用网络预测一个方向、往干净图的方向走一小步，FLUX.1-dev 默认走 28 步（推理系列[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)的[「一次生成的时间线」](/diffusion-inference-workload-anatomy-and-cost-ledger.html#二一次生成的时间线)一章）。训练不需要走这条路：flow matching 把带噪 latent 定义成干净 latent $$x_0$$ 与噪声 $$\epsilon$$ 的直线插值
+推理时，扩散模型从纯噪声出发，每一步用网络预测一个方向、往干净图的方向走一小步，FLUX.1-dev 默认走 28 步（推理系列[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)的[「一次生成的时间线」](/diffusion-inference-workload-anatomy-and-cost-ledger.html#二一次生成怎样从噪声走到图)一章）。训练不需要走这条路：flow matching 把带噪 latent 定义成干净 latent $$x_0$$ 与噪声 $$\epsilon$$ 的直线插值
 
 $$
 x_t = (1 - t)\, x_0 + t\, \epsilon, \qquad v = \epsilon - x_0
@@ -308,7 +308,7 @@ $$t$$ 只改变网络的输入数值（$$x_t$$ 混了多少噪声）和一个时
 
 ### 1. 训练 = 前向 × 3
 
-一次前向的算量沿用推理系列《负载画像》[「FLOP 账」](/diffusion-inference-workload-anatomy-and-cost-ledger.html#四flop-账每步--线性项--attention-项)一章的两项：
+一次前向的算量沿用推理系列《负载画像》[「FLOP 账」](/diffusion-inference-workload-anatomy-and-cost-ledger.html#四flop-账一步要算多少)一章的两项：
 
 $$
 \text{FLOPs}_\text{fwd} = \underbrace{2\, P_\text{tok}\, N}_{\text{线性层}} + \underbrace{4\, L\, N^2\, d}_{\text{attention 的 } QK^\top \text{ 与 } PV}

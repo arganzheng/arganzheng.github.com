@@ -210,42 +210,42 @@
    }
   },
   {
-   "caption": "序列并行 2 卡：rank 0 本地 δ = 0.12，累积 0.181 + 0.224 = 0.405 ≥ 0.4，本地要全算；rank 1 本地 δ = 0.07，累积 0.170 + 0.185 = 0.355 < 0.4，本地要复用。",
-   "code": "rescaled_distance = float(self.rescale_func(rel_distance))",
+   "caption": "序列并行 2 卡：两卡之前的累积量都是 0.181。如果各判各的，rank 0 的 δ = 0.12，累积到 0.405，要全算；rank 1 的 δ = 0.07，累积到 0.366，要复用。两边不一致。",
+   "code": "mean_diff = (modulated_inp - state.previous_modulated_input).abs().mean()",
    "show": [
     "sd0",
-    "sp0",
-    "sa0",
+    "sv0",
     "sl0",
     "sd1",
-    "sp1",
-    "sa1",
+    "sv1",
     "sl1"
    ]
   },
   {
-   "caption": "两卡把本地决策（1 = 全算、0 = 复用）在 SP 组内 all_reduce 取 MAX：max(1, 0) = 1。这是 vLLM-Omni MiniMax-H3 extractor 提供的 synchronize_cache_decision。",
-   "code": "get_sp_group().all_reduce(decision, op=torch.distributed.ReduceOp.MAX)",
+   "caption": "所以先把两个均值在 SP 组内取平均：(0.108 + 0.077) ÷ 2 = 0.0925，(0.90 + 1.10) ÷ 2 = 1.00，相除得到全局的 δ = 0.0925。",
+   "code": "stats = sp_group.all_reduce(stats) / sp_group.world_size",
    "show": [
-    "smax"
+    "smean"
    ],
    "merge": {
-    "smax": [
-     "sl0",
-     "sl1"
+    "smean": [
+     "sd0",
+     "sd1",
+     "sv0",
+     "sv1"
     ]
    }
   },
   {
-   "caption": "两卡都走全算，一起进 attention 的集合通信。rank 0 在本地判断时已清零累积量；rank 1 本地选的是复用，被同步成全算，hook 也把它的累积量清零。",
-   "code": "if should_compute and not local_should_compute:",
+   "caption": "两卡都用这个 δ：poly = 0.201，累积 0.181 + 0.201 = 0.382 < 0.4，一起复用。",
+   "code": "if state.accumulated_rel_l1_distance < rel_l1_thresh:",
    "show": [
     "sf0",
     "sf1"
    ],
    "move": {
-    "sf0": "smax",
-    "sf1": "smax"
+    "sf0": "smean",
+    "sf1": "smean"
    }
   }
  ]

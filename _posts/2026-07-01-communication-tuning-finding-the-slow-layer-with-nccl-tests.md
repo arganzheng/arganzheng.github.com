@@ -863,7 +863,7 @@ flowchart TB
 |---|---|---|
 | 1 | 版本与库 | ldd 确认 libnccl.so<br/>日志 "NCCL version"<br/>各节点一致 |
 | 2 | 进程与硬件 | 进程数对不对<br/>nvidia-smi（Xid、降频、掉卡）<br/>dmesg<br/>ibstat State/Rate |
-| 3 | 容器 | `/dev/infiniband` 挂进来没有<br/>`ulimit -l` 是否 unlimited、有没有 `IPC_LOCK`<br/>`/dev/shm` 多大（Docker 默认 64 MB）<br/>宿主机加载了 `nvidia-peermem` 或可用 DMA-BUF |
+| 3 | 容器 | `/dev/infiniband` 挂进来没有<br/>`IPC_LOCK` 和够大的 `ulimit -l` 有没有其中之一<br/>`/dev/shm` 多大（Docker 默认 64 MB）<br/>宿主机加载了 `nvidia-peermem` 或可用 DMA-BUF |
 | 4 | 路径 | INFO 日志：Using network IB？via P2P 还是 SHM？GDRDMA 有没有？网卡与 GPU 亲和对不对？ |
 | 5 | 参数 | "set by environment" 列表：有没有三年前留下的 NCCL_ALGO=Ring |
 | 6 | 曲线 | nccl-tests 单机 + 多机，与参考线、与 cost_model 比：平台低 → β 问题<br/>左端低 → α 问题<br/>中段 → 切换点 |

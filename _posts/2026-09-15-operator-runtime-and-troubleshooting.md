@@ -643,7 +643,7 @@ flowchart TB
 
 ![四种隔离实验结果各指向哪里](/img/in-post/operator-runtime-and-troubleshooting-isolate.svg)
 
-- 换成 `native`：`--ir-op-priority.rms_norm=native`；
+- 换成 `native`：`--ir-op-priority.rms_norm=native`。不开编译、或者改过候选表时才需要这一步；开编译的默认候选表本来就只有 `native`，换了等于没换，直接从下一步开始；
 - 关 CUDA Graph：`-cc.cudagraph_mode=none`；
 - 再关编译：`--enforce-eager`。它同时把候选表也换了，所以要把候选表写死再比。
 
@@ -832,4 +832,4 @@ Table: 两层编译缓存的键（vLLM v0.35.0，`vllm/compilation/backends.py`�
 
 [^q1]: vLLM 把 RMSNorm 登记成一个编译器不拆开的节点（`CompositeExplicitAutograd`），一直留到自己的 pass：先由融合 pass 整体去找，和手写量化、通信、KV cache 写入这些编译器融不了的搭档一起换成手写的融合 kernel；没有搭档的，再换成候选表选中的实现，默认是一串原语，交给编译器融合。换成手写 kernel，融合就在它两头断开。CUDA Graph 默认要在 attention 处分段录，图在编译之前就切开，所以 RoPE 与 KV 写入、attention 与量化这两种跨过切口的融合默认做不了。详见[第四章](#四编译器要什么)到[第七章](#七与-cuda-graph-的配合)。
 
-[^q2]: 先看进程起没起来，起不来就看报错类型。起来了，先确认出问题的算子实际跑的是谁：带 `VLLM_LOGGING_LEVEL=DEBUG` 看日志，构造时选的读层对象，每步才选的对照判断条件，最后用时间线核对。不是想要的那个，查候选表和它接不接这组参数。是想要的那个：数值不对，先看差多少，超出允许范围再依次换 `native`、关 CUDA Graph、关编译，看哪一步恢复；变慢，查回退、融合没发生、反复重编。详见[第八章](#八确认实际跑的是谁)、[第九章](#九按症状查)。
+[^q2]: 先看进程起没起来，起不来就看报错类型。起来了，先确认出问题的算子实际跑的是谁：带 `VLLM_LOGGING_LEVEL=DEBUG` 看日志，构造时选的读层对象，每步才选的对照判断条件，最后用时间线核对。不是想要的那个，查候选表和它接不接这组参数。是想要的那个：数值不对，先看差多少，超出允许范围再依次换 `native`（开编译时默认就是它，跳过）、关 CUDA Graph、关编译，看哪一步恢复；变慢，查回退、融合没发生、反复重编。详见[第八章](#八确认实际跑的是谁)、[第九章](#九按症状查)。

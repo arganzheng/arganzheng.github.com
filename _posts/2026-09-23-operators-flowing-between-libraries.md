@@ -222,7 +222,7 @@ flowchart LR
 **说明**：
 
 - 左边两个 kernel 都在 vLLM 自己的 `.so` 里（`_C_custom_ar`、`_C`）；右边真正干活的 kernel 在 FlashInfer 的包里，vLLM 只剩一层薄的接入代码（第五章第 2 节逐项对照）；
-- 左边的调用链没有消失：不开编译、TP=1、超过上限的那段 batch，仍是分开的两步。只是 v0.29.0 起，两步里的 all-reduce 对不超过 2 MiB 的消息也先用 FlashInfer（第三章第 3 节）。**迁移之后有一段时间，同一个计算在一个进程里有两条路径**，本章第 4 节画出它们并存时的样子；
+- 左边的调用链没有消失：不开编译、TP=1、超过上限的那段 batch，仍是分开的两步。只是 v0.29.0 起，两步里的 all-reduce 也先问 FlashInfer（H100 两卡接 64 MiB 以内、四卡接 2 MiB 以内，第三章第 3 节）。**迁移之后有一段时间，同一个计算在一个进程里有两条路径**，本章第 4 节画出它们并存时的样子；
 - SGLang 的接入点不同：它在 RMSNorm 的 `forward` 里直接调 `flashinfer_allreduce_residual_rmsnorm`，这个函数每次都检查 FlashInfer 是否可用、卡数、工作区是否建好，任何一条不满足就返回 `(None, None)`，调用方再走不融合的路。**vLLM 在编译时按 token 数区间决定换不换，SGLang 在每次调用时决定**。
 
 ### 4. 从可选到默认
@@ -294,7 +294,7 @@ flowchart LR
 |---|---|---|---|
 | 融合 all-reduce + RMSNorm | 2025-06-18 进 FlashInfer | 2026-02-11 vLLM `-O2` 默认打开 | 没有：分开的两步仍是不开编译、TP=1、超过上限时的实现 |
 | CUDA PagedAttention | FlashAttention 支持块表读分页 KV | 2024-05-08 vLLM 改用自己的 FlashAttention 分支 | 2026-07-02 删除，随 v0.25.0 发布 |
-| vLLM 的 custom all-reduce | 2025-04-17 被改编进 FlashInfer，但两个引擎都不调用这一份；能顶替它的是工作区式的 `allreduce_fusion` | 一半：2026-08-20 起 vLLM 对不超过 2 MiB 的消息默认先用 `allreduce_fusion` | 没有：更大的消息仍走它 |
+| vLLM 的 custom all-reduce | 2025-04-17 被改编进 FlashInfer，但两个引擎都不调用这一份；能顶替它的是工作区式的 `allreduce_fusion` | 一半：2026-08-20 起 vLLM 默认先用 `allreduce_fusion`，H100 两卡接 64 MiB 以内、四卡接 2 MiB 以内 | 没有：四卡时 2 到 8 MiB 的消息、FlashInfer 用不了的硬件仍走它 |
 
 Table: 三个算子在下沉三步上走到了哪里（vLLM v0.35.0）
 
@@ -383,7 +383,7 @@ Table: vLLM 单独的 all-reduce 改用 FlashInfer 的两步（H100）
 **说明**：
 
 - 这又是「先可选、再默认」，间隔 175 天，和融合 kernel 的 215 天是同一套做法；
-- 顶替只到一半：H100 上 FlashInfer 接不超过 2 MiB 的消息，再往上到 8 MiB 仍是 custom all-reduce，更大的交给 PyTorch 对称内存或 NCCL（[《推理侧算子》](/inference-side-operators.html)列了整条顺序）。所以 vLLM 自己的 kernel 还不能删；
+- 顶替只到一半，剩下多少看卡数：H100 两卡时 64 MiB 以内都归 FlashInfer，custom all-reduce 轮不到；四卡时 FlashInfer 只接 2 MiB 以内，2 到 8 MiB 仍是 custom all-reduce，更大的交给 PyTorch 对称内存或 NCCL（[《推理侧算子》](/inference-side-operators.html)列了整条顺序）。A100 不在 FlashInfer 的上限表里，也还靠它。所以 vLLM 自己的 kernel 还不能删；
 - 沉下去的不是 vLLM 的那份代码，而是「两张卡把一个张量加起来」这件事。**契约相同，换一个更适合放在库里的实现，也是下沉**。
 
 ### 4. 下沉的条件
@@ -1133,7 +1133,7 @@ def enable_allreduce_rms_fusion(cfg: "VllmConfig") -> bool:
 |---|---|---|
 | H100、TP=2、`-O2`（贯穿例子） | FlashInfer 融合 kernel | 同左，融在一起 |
 | H100、TP=4，257 到 8192 个 token | 通信层按大小选：不到 8 MiB 是 custom all-reduce，再大是对称内存或 NCCL | 编译出的 RMSNorm |
-| 不开编译（`-O0`、`--enforce-eager`） | 通信层按大小选：不超过 2 MiB 是 FlashInfer，到 8 MiB 是 custom all-reduce | `vllm_c` provider，调 `_C.fused_add_rms_norm` |
+| 不开编译（`-O0`、`--enforce-eager`） | 通信层按卡数和大小选：H100 两卡 64 MiB 以内是 FlashInfer；四卡 2 MiB 以内是 FlashInfer，到 8 MiB 是 custom all-reduce | `vllm_c` provider，调 `_C.fused_add_rms_norm` |
 | TP=1 | 没有 all-reduce | 同上一行（开编译时由编译出的 RMSNorm 承担） |
 | A100（capability 8.0） | `enable_allreduce_rms_fusion` 返回假，不融合 | 同上 |
 
@@ -1141,7 +1141,7 @@ Table: vLLM v0.35.0 里旧实现仍在承担的配置
 
 **说明**：
 
-- custom all-reduce 是 2 到 8 MiB 那一段的实现，也是 FlashInfer 用不了时的回退；`_C.fused_add_rms_norm` 是不开编译时的 RMSNorm 实现，**它们的主业不是回退**。迁移只拿走了它们在「两卡、开编译、Hopper / Blackwell」这一格里的工作；
+- custom all-reduce 是 H100 四卡时 2 到 8 MiB 那一段的实现，也是 FlashInfer 用不了时的回退；`_C.fused_add_rms_norm` 是不开编译时的 RMSNorm 实现，**它们的主业不是回退**。迁移只拿走了它们在「两卡、开编译、Hopper / Blackwell」这一格里的工作；
 - 对照 PagedAttention：它被删，是因为默认后端换掉之后，它在任何配置里都不再是主实现，最后 216 天只剩测试和基准调用。**一个旧实现能删的条件，是它只剩下「回退」这一个角色，并且这个回退也有了别的去处**；
 - 所以这次迁移的终点不是删除，而是让旧 kernel 退回到它在别的格子里的主业。真要删，删的是适配层：哪天 vLLM 决定不再用 FlashInfer 的融合 kernel，要拆的是 `AllReduceFusionPass` 和 `flashinfer_all_reduce.py` 里为它建工作区的那部分。
 
@@ -1211,7 +1211,7 @@ Table: 迁移后变慢却不报错的两类原因
 1. 按「下沉三步」，融合 all-reduce + RMSNorm、CUDA PagedAttention、vLLM 的 custom all-reduce 在 vLLM v0.35.0 里各走到了哪一步？
 
    <details markdown="1"><summary>答案</summary>
-   融合 all-reduce + RMSNorm 走到第二步：FlashInfer 有（2025-06-18），vLLM 在 `-O2`、TP > 1、H100 上默认用它（2026-02-11 起），但分开的 all-reduce 和 `_C.fused_add_rms_norm` 还在，承担不开编译、TP=1、超过上限的情况。PagedAttention 走完了三步：2024-05-08 改用 FlashAttention 分支，2026-07-02 删除 CUDA 版本（ROCm 的一份因为没有替代还在）。custom all-reduce 走到第二步的一半：FlashInfer 里那份改编自 v0.8.2 的副本没有引擎用，但 v0.29.0 起 vLLM 对不超过 2 MiB 的单独 all-reduce 默认先用 FlashInfer 的 `allreduce_fusion`，更大的消息仍走自己的，所以没有删。
+   融合 all-reduce + RMSNorm 走到第二步：FlashInfer 有（2025-06-18），vLLM 在 `-O2`、TP > 1、H100 上默认用它（2026-02-11 起），但分开的 all-reduce 和 `_C.fused_add_rms_norm` 还在，承担不开编译、TP=1、超过上限的情况。PagedAttention 走完了三步：2024-05-08 改用 FlashAttention 分支，2026-07-02 删除 CUDA 版本（ROCm 的一份因为没有替代还在）。custom all-reduce 走到第二步的一半：FlashInfer 里那份改编自 v0.8.2 的副本没有引擎用，但 v0.29.0 起 vLLM 单独的 all-reduce 默认先用 FlashInfer 的 `allreduce_fusion`（H100 两卡接 64 MiB 以内、四卡接 2 MiB 以内）；四卡时 2 到 8 MiB 的消息仍走自己的，所以没有删。
    </details>
 
 2. vLLM 2025-07-11 第一版的融合算子里，消息超过上限时走什么？v0.35.0 里这个回退换到了哪里？
@@ -1306,7 +1306,7 @@ Table: 两个引擎接入 FlashInfer 融合 all-reduce 的代码对照
 
 [^q2]: 它最早是 NVIDIA 推理引擎 TensorRT-LLM 的内部 kernel；2025-06-18 FlashInfer 合入 #1131 把它移植进来，06-30 随 v0.2.7 发布，07-14 去掉只能在 SM100 上构建的限制。SGLang 于 2025-07-02 在模型层接入，vLLM 于 07-11 以编译 pass 接入，第一版在算子内部按消息大小判断，超过 1 MiB 退回自己的 all-reduce 加 `_C.fused_add_rms_norm`。之后 vLLM 在 2025-11-10 按 compute capability 分表给出上限（H100、TP=2 为 64 MiB），2026-02-09 改用 FlashInfer v0.6.0 的统一接口 `allreduce_fusion`，02-11 在 `-O2`、TP > 1、装了 FlashInfer 时默认打开，从接入到默认用了 215 天。v0.35.0 钉 `flashinfer-python==0.7.6.post1`，回退改由编译区间承担。详见[第二章](#二融合-all-reduce--rmsnorm-从引擎走进-flashinfer)。
 
-[^q3]: 到引擎删掉自己那一份的时候。下沉分三步：领域库实现并发布同一个契约；引擎接入库的实现，自己的留作回退，基准站住后默认打开；回退路径长期没人走了，引擎删掉自己的 kernel、测试和基准。只走到第一步是复制：vLLM 的 custom all-reduce 被改编进 SGLang 和 FlashInfer，但两个引擎都不用 FlashInfer 那一份，维护负担反而多了；后来 vLLM 用工作区式的 `allreduce_fusion` 顶替它对小消息的那一半，这才是第二步。PagedAttention 走完了三步，2026-07-02 删除 1472 行；ROCm 的一份因为没有替代还在，第三步要等每个平台都有替代。详见[第三章](#三下沉引擎的算子进入领域库)。
+[^q3]: 到引擎删掉自己那一份的时候。下沉分三步：领域库实现并发布同一个契约；引擎接入库的实现，自己的留作回退，基准站住后默认打开；回退路径长期没人走了，引擎删掉自己的 kernel、测试和基准。只走到第一步是复制：vLLM 的 custom all-reduce 被改编进 SGLang 和 FlashInfer，但两个引擎都不用 FlashInfer 那一份，维护负担反而多了；后来 vLLM 用工作区式的 `allreduce_fusion` 顶替它的一部分（H100 两卡全部、四卡 2 MiB 以内），这才是第二步。PagedAttention 走完了三步，2026-07-02 删除 1472 行；ROCm 的一份因为没有替代还在，第三步要等每个平台都有替代。详见[第三章](#三下沉引擎的算子进入领域库)。
 
 [^q4]: kernel 是同一个 `flashinfer.comm.allreduce_fusion`，但两边不同：vLLM 在编译 pass 里替换图，SGLang 在模型层直接调用；vLLM 用 `hasattr` 探测接口，SGLang 还用 `inspect.signature` 看三个可选参数；vLLM 为 flashinfer#1223 在小 batch 时强制 `trigger_completion_at_end`，SGLang 用 `_FixedTorchDistBackend` 修正 FlashInfer 广播时把组内 rank 当全局 rank 的问题。版本上，vLLM 钉的 0.7.6.post1 在相关文件上比 SGLang 钉的 0.7.4 多两个提交：缓冲区清零大小的修复（#9379）和 MNNVL 后端的分组 FP8 模式（#3850）。两个引擎装不进同一个环境，各自等待、各自升级，2026 年里两边升 FlashInfer 都发生过回滚。详见[第五章](#五跨引擎复用同一个库两种钉法)。
 

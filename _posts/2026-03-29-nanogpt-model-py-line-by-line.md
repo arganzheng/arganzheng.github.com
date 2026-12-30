@@ -6,12 +6,21 @@ subtitle: "Building GPT by Hand, Part 1: Every Line of nanoGPT's model.py"
 tags: [Transformer, LLM, AI, AI-Infra, PyTorch]
 catalog: true
 date: 2026-03-29
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 > **本篇在系列中的位置。** 《Transformer 原理与实现》系列里，[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)的结构图，与[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)、[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)的训练线和推理线，在这里落成 nanoGPT `model.py` 的 330 行；[《手搓 GPT（下）：nanoGPT train.py 与训一个会续写的模型》](/nanogpt-train-py-and-training-a-model-that-writes.html)写训练循环并真正训一个模型。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
 
 《Transformer 长什么样》把 GPT-2 拆成六种部件，用一个每个 token 只有 4 个数的玩具模型把 The cat sat 从编号算到了概率。这一篇读它的代码：Andrej Karpathy 的 [nanoGPT](https://github.com/karpathy/nanoGPT)。它的 `model.py` 只有一个文件、330 行、6 个类，完整定义了 GPT-2，能加载 OpenAI 的原版权重，并给出和 HuggingFace 一样的输出。
+
+> [!NOTE] nanoGPT 已经不再更新，为什么还读它
+> 作者 2025 年 11 月在 [README](https://github.com/karpathy/nanoGPT) 里写明，它已经很旧，由新项目 [nanochat](https://github.com/karpathy/nanochat) 接替。本文仍然读它，理由有三条：
+>
+> - **结构就是《Transformer 长什么样》里的 GPT-2**，每个类都能对回那张图。nanochat 换掉了其中一多半部件。
+> - **能装入 OpenAI 的原版权重**，写得对不对，和 HuggingFace 的输出一比就知道。
+> - **一个文件、330 行**，可以从头读到尾。
+>
+> nanochat 改了哪些部件，见[《手搓 GPT（下）》的「nanochat 改了什么」一节](/nanogpt-train-py-and-training-a-model-that-writes.html#2-nanogpt-的后继者-nanochat-改了什么)。
 
 本文先用这个文件建一个小模型，跑一次前向，看清它能做什么；再逐段读代码。每段代码解释三件事：
 
@@ -27,7 +36,48 @@ updated: 2026-12-29
 
 ## 一、总览：330 行的地图
 
-本文从小到大读。第二章先把模型跑起来；第三章的超参数决定后面每个张量的尺寸；第四到六章读组成一层的几个类；第七到九章读 `GPT` 类的主线，建模型、前向、生成；第十、十一章是主线之外的三件事，装入现成的权重、配置优化器、估算算力利用率；第十二章把这些名字对到别的模型代码上。
+### 1. 手搓一个 GPT 分两篇：先定义模型，再训练它
+
+从零做出一个会续写的 GPT，要写两样东西：一个**模型**，给它编号，它算出下一个 token 的分数；一个**训练脚本**，反复拿文本来考它，把参数从随机数改成有用的数。nanoGPT 正好把它们放在两个文件里，本主题也按文件分两篇：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：手搓 GPT 两篇的主线：上篇写出模型并验证它写对了，下篇用训练脚本把它从乱码训到会续写
+flowchart TB
+    subgraph P1["上篇（本文）：model.py，参数给定时怎样算"]
+        direction TB
+        A1["<b>一层的结构</b><br/>• LayerNorm、CausalSelfAttention、MLP<br/>• Block 把它们拼成一层"]
+        A2["<b>整个模型</b><br/>• 两张 embedding 表 + 多层 Block + lm_head<br/>• forward：算 loss 或下一个 token 的分数<br/>• generate：反复前向，逐个生成"]
+        A3["<b>验证写对了</b><br/>• 装入 GPT-2 的权重<br/>• 与 HuggingFace 的输出对拍"]
+        A1 -->|"一层有了，堆成模型"| A2
+        A2 -->|"结构对不对，用现成权重检验"| A3
+    end
+    subgraph P2["下篇：train.py，参数怎样改到有用"]
+        direction TB
+        B1["<b>数据</b><br/>• 文本 → 编号<br/>• 每步随机切一批窗口"]
+        B2["<b>训练循环</b><br/>• 前向 → backward → step → zero_grad<br/>• 学习率、梯度累积、裁剪、checkpoint"]
+        B3["<b>结果</b><br/>• 从乱码到能写出剧本的格式<br/>• 层数改成 2、8 各训练一次"]
+        B1 -->|"有了输入和目标"| B2
+        B2 -->|"训练 2000 步"| B3
+    end
+    A3 -->|"模型写对了，但自己建的模型参数还是随机数"| B1
+    A2 -->|"训练调用 forward，续写调用 generate"| B2
+    classDef a fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef b fill:#fde7c8,stroke:#c98a00,color:#222
+    class A1,A2,A3 a
+    class B1,B2,B3 b
+```
+
+| 篇 | 读哪个文件 | 回答什么问题 | 读完能做什么 |
+|---|---|---|---|
+| 上（本文） | `model.py`，330 行 | 一个 GPT 最少要写哪些代码，每一行对应结构图的哪个方框 | 写出模型，装入 GPT-2 的权重，得到和 HuggingFace 一样的前五名 |
+| [下](/nanogpt-train-py-and-training-a-model-that-writes.html) | `train.py`，336 行，加上 `prepare.py`、`sample.py` | 从一个文本文件到会续写的模型，中间每一步的代码在哪 | 在笔记本上训练一个 0.80M 参数的模型，让它写莎士比亚风格的台词 |
+
+Table: 手搓 GPT 两篇的分工
+
+### 2. 本篇的主线
+
+本文从小到大读。第二章先把模型跑起来；第三章的超参数决定后面每个张量的尺寸；第四到六章读组成一层的几个类；第七到九章读 `GPT` 类的主线，建模型、前向、生成；第十、十一章是主线之外的几件事，装入现成的权重、配置优化器、估算算力利用率，再回头清点模型里有哪些对象；第十二章把这些名字对到别的模型代码上。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -53,8 +103,8 @@ flowchart TB
     end
     subgraph EXTRA["装权重与训练要用的方法（第十、十一章）"]
         direction TB
-        C10["<b>from_pretrained（第十章）</b><br/>• 装入玩具模型的权重<br/>• 按键名拷 HuggingFace 权重<br/>• 四个矩阵要转置"]
-        C11["<b>configure_optimizers 与 estimate_mfu（第十一章）</b><br/>• 谁做 weight decay<br/>• MFU：用了硬件几成算力"]
+        C10["<b>from_pretrained（第十章）</b><br/>• 装入玩具模型的权重<br/>• 按键名拷 HuggingFace 权重<br/>• 四个矩阵要转置<br/>• 与 HuggingFace 对拍，再生成"]
+        C11["<b>configure_optimizers 与 estimate_mfu（第十一章）</b><br/>• 谁做 weight decay<br/>• MFU：用了硬件几成算力<br/>• 五种对象：存在哪、进不进 checkpoint"]
         C10 -- "没有现成的，就自己训" --> C11
     end
     C12["<b>名字对照（第十二章）</b><br/>• 参数名里的缩写<br/>• nanoGPT、HuggingFace GPT-2、Llama<br/>• Llama 改了哪五处"]
@@ -74,6 +124,15 @@ flowchart TB
     class C10,C11 method
     class C12 names
 ```
+
+**说明**：
+
+- **先跑起来**：332 个参数的模型，前向、生成、训练都能做，后面读到的每个类都能在它身上打印形状（[第二章](#二先跑起来建一个小模型做一次前向)）。
+- **`GPTConfig`**：七个数决定后面所有张量的尺寸（[第三章](#三gptconfig七个超参数)）。
+- **组成一层的类**：归一化、attention、FFN，再由 `Block` 拼成一层，合起来 86 行（[第四](#四layernorm为什么自己写)、[五](#五causalselfattention48-行装下一整个-attention-子层)、[六章](#六mlp-与-block)）。
+- **`GPT` 类的主线**：`__init__` 搭出结构并给参数填初值，`forward` 算一次，`generate` 反复调用 `forward`（[第七](#七gpt__init__拼结构共享权重两种初始化)、[八](#八forward训练分支与推理分支)、[九章](#九generate温度top-k采样)）。
+- **装权重与训练要用的方法**：`from_pretrained` 换上训练好的参数，`configure_optimizers` 为自己训练做准备（[第十](#十from_pretrained把-openai-的权重搬进来)、[十一章](#十一configure_optimizers-与-estimate_mfu)）。
+- **名字对照**：同一个部件在 HuggingFace 的 GPT-2 和 Llama 代码里叫什么（[第十二章](#十二名字对照nanogpthuggingface-gpt-2llama)）。
 
 形状里的 $$B$$ 是一批几句话，$$T$$ 是每句几个 token，$$d$$ 是每个 token 的向量长度，$$V$$ 是词表大小：
 
@@ -265,7 +324,7 @@ class GPTConfig:
 
 Table: GPTConfig 的七个超参数
 
-默认值就是 GPT-2 small，只有一处不同：[`vocab_size`](#cfg-vocab) 填的是 50304，GPT-2 真实的词表是 50257。`block_size` 之所以是上限，是因为位置表有几行，就只认几个位置（[《Transformer 长什么样》的「两种给位置的方法」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-两种给位置的方法)）。
+默认值就是 GPT-2 small 的结构，有两处不同：[`vocab_size`](#cfg-vocab) 填的是 50304，GPT-2 真实的词表是 50257；`dropout` 填的是 0.0，GPT-2 训练时用的是 0.1。`block_size` 之所以是上限，是因为位置表有几行，就只认几个位置（[《Transformer 长什么样》的「两种给位置的方法」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-两种给位置的方法)）。
 
 > [!NOTE] 50304 是怎么来的
 > 50304 是 50257 向上取到 64 的倍数。GPU 做矩阵乘时按固定大小的小块处理，尺寸是 64 的倍数就能整块整块地算，lm_head 那个 $$768 \times V$$ 的矩阵乘法因此更快。多出来的 47 个编号永远不会出现在数据里，模型会学会给它们几乎为 0 的概率。从零训练时用 50304；`from_pretrained` 加载 GPT-2 权重时强制回 50257（[第十章](#2-from_pretrained)）。
@@ -795,20 +854,6 @@ True
 > [!NOTE] GPT-2 small 为什么打印 123.65M，不是 124.44M
 > [`get_num_params`](#numparams) 默认扣掉 `wpe` 的参数，所以 `vocab_size = 50257` 的 GPT-2 small 打印 123.65M；加回来是 124.44M，与[「GPT-2 small 的 1.24 亿参数」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-gpt-2-small-的-124-亿参数)的表一致。`wte` 没有扣，因为它兼任 lm_head。
 
-### 4. 五种对象：存在哪里、会不会被保存和训练
-
-和模型有关的对象有五种，后面几章反复用到，它们何时创建、存在哪里、会不会被保存和训练各不相同：
-
-| 对象 | 什么时候创建 | 保存在哪里 | 进 `state_dict` 吗 | 进优化器吗 |
-|---|---|---|---|---|
-| 参数（`nn.Parameter`）：各 `Linear` / `Embedding` 的 `weight`、`bias`，`LayerNorm` 的 `weight`、`bias` | 构造模型时，各子模块的 `__init__` 里；随后被 `_init_weights` 重新填值 | 所属模块的参数登记表；设备随 `model.to(device)` | 进，键是属性路径，如 `lm_head.weight` | 进；`configure_optimizers` 按维度分成做 / 不做 weight decay 两组 |
-| 共享权重：`transformer.wte.weight` 与 `lm_head.weight` | `GPT.__init__` 里一句赋值之后，两个属性指向同一个 `Parameter` | 一块存储，在两个模块的登记表里各登记一次 | 两个键都在，指向同一块存储 | 只进一次：`named_parameters()` 对同一个对象去重，只留 `wte` 那个名字 |
-| causal mask（名叫 `bias` 的 buffer） | 仅当 PyTorch 没有 `scaled_dot_product_attention`（2.0 之前）时，由 `CausalSelfAttention.__init__` 调 `register_buffer` 创建；走 Flash 路径时不存在，mask 由 `is_causal=True` 在 kernel 内部处理 | 每个 `attn` 模块的 buffer 登记表；设备随 `model.to(device)` | 进，键以 `.attn.bias` 结尾；`from_pretrained` 比对键名前先剔掉 | 不进，没有梯度 |
-| 超参数 `self.config` | 调用方构造 `GPTConfig`，`GPT.__init__` 存下引用 | `GPT` 实例上的普通 Python 属性 | 不进；保存 checkpoint 时要另存一份 | 不进 |
-| 一次前向的中间结果：`tok_emb`、各层的 `x`、`logits`、`loss` | 每次调用 `forward` 时 | `forward` 的局部变量；训练时还被计算图引用到 `backward()` 结束，`generate` 在 `no_grad` 下每步用完即丢 | 不进 | 不进 |
-
-Table: model.py 里五种运行时对象的创建时机、存放位置与去向
-
 ## 八、`forward`：训练分支与推理分支
 
 ```python title='GPT.forward 全文：训练分支与推理分支'
@@ -944,7 +989,7 @@ Table: generate 循环体的六步
 
 `@torch.no_grad()` 让整个循环不建计算图，因为推理没有反向。
 
-**没有 KV cache**：第 ② 步每一轮都重新前向整段序列，用的是[《一个 token 的旅程（下）》的「朴素做法在浪费什么」一节](/transformer-token-journey-inference.html#1-朴素做法在浪费什么)说的朴素做法。换来的是代码简单；代价是生成 $$n$$ 个 token 要前向的位置总数随 $$n^2$$ 增长。
+**没有 KV cache**：第 ② 步每一轮都重新前向整段序列，用的是[《一个 token 的旅程（下）》的「朴素做法在浪费什么」一节](/transformer-token-journey-inference.html#1-朴素做法在浪费什么)说的朴素做法。换来的是代码简单；代价是生成 $$n$$ 个 token 要前向的位置总数随 $$n^2$$ 增长；序列长到 `block_size` 之后窗口不再变长，每个新 token 固定重算 `block_size` 个位置。
 
 ### 2. 温度与 top-k 手算
 
@@ -968,35 +1013,6 @@ Table: 温度与 top-k 对同一组 logits 的影响
 
 - **温度 $$\tau$$**：小于 1，分数之间的差距放大，概率向最大的那个集中，写出来更保守；大于 1，差距缩小，更随机；趋近 0 就是贪心，总选分数最高的（[《算法工程师的数学（05）：从最大似然到交叉熵》](/from-maximum-likelihood-to-cross-entropy.html)画过温度对分布的影响）。
 - **top-k = 2**：避免抽到排名靠后、概率很低的词。第 3～5 个词的概率变成 0，softmax 只在剩下两个之间分配：$$e^2 / (e^2 + e^1) = 0.73$$。
-
-### 3. 换成真实的 GPT-2 权重
-
-装入真实的 GPT-2 权重（怎么装见[第十章](#十from_pretrained把-openai-的权重搬进来)），同一个 prompt 用三种设置各生成 12 个 token：
-
-```python title='真实 GPT-2 权重，三种温度 / top-k（需要 transformers，首次运行会下载约 500 MB 权重）'
-import torch
-from transformers import GPT2TokenizerFast
-from model import GPT
-
-tok = GPT2TokenizerFast.from_pretrained("gpt2")
-gpt2 = GPT.from_pretrained("gpt2").eval()
-prompt = tok("The meaning of life is", return_tensors="pt")["input_ids"]
-
-torch.manual_seed(1)
-for kw in [dict(temperature=1e-4),
-           dict(temperature=1.0, top_k=50),
-           dict(temperature=1.5, top_k=50)]:
-    out = gpt2.generate(prompt, max_new_tokens=12, **kw)
-    print(repr(tok.decode(out[0])))
-```
-
-```text title='真实 GPT-2 权重下的生成结果，依次是温度 1e-4、温度 1.0 + top-k 50、温度 1.5 + top-k 50'
-'The meaning of life is not the same as the meaning of death.\n\nThe'
-'The meaning of life is as much in the beginning as it is in the end,'
-'The meaning of life is far different of late times: A person who is going through'
-```
-
-温度 $$10^{-4}$$ 基本就是贪心。温度越高，选到的词越出人意料。
 
 ## 十、`from_pretrained`：把 OpenAI 的权重搬进来
 
@@ -1031,7 +1047,7 @@ sd = model.state_dict()
 with torch.no_grad():
     for k in sd:
         if k.endswith(".bias"):
-            sd[k].zero_()                                   # 玩具模型没有偏置
+            sd[k].zero_()                                   # 手算时没有偏置，全部置 0
     sd["transformer.wte.weight"].copy_(wte)                 # lm_head 共用这张表，不用再拷
     sd["transformer.wpe.weight"].copy_(wpe)
     # !ref toy-ln +1
@@ -1162,17 +1178,51 @@ Table: GPT-2 的四个尺寸（参数量含位置表）
 
 装进真实的权重，就能**验证前面所有代码是对的**：结构与 GPT-2 有任何出入，输出就会对不上。给两边输入同一句话 The cat sat on the mat because it was，比较最后一个位置的 logits：
 
-| 比较项 | 结果 |
-|---|---|
-| 最大差 ÷ logits 的最大绝对值 | $$9 \times 10^{-5}$$ |
-| 分数最高的 token | 相同 |
-| nanoGPT 给出的前五名 | `so`、`too`、`a`、`hungry`、`the` |
+| 比较项 | nanoGPT 原样 | FFN 的激活函数换成 `nn.GELU(approximate="tanh")` |
+|---|---|---|
+| logits 的最大差 | $$1.4 \times 10^{-2}$$ | $$6.1 \times 10^{-5}$$ |
+| 最大差 ÷ logits 的最大绝对值（155） | $$9 \times 10^{-5}$$ | $$4 \times 10^{-7}$$ |
+| 分数最高的 token | 相同 | 相同 |
 
 Table: nanoGPT 与 HuggingFace GPT-2 的 logits 对拍
 
-剩下的差是浮点误差：两边做加法和乘法的先后次序不完全相同。
+**说明**：
 
-### 4. `crop_block_size`：把位置表切短
+- nanoGPT 给出的前五名是 `so`、`too`、`a`、`hungry`、`the`。
+- **两边原来差的主要是 GELU 的算法。** GPT-2 训练时用的是 GELU 的 tanh 近似公式，HuggingFace 照着实现（配置里的 `gelu_new`）；nanoGPT 写的 `nn.GELU()` 是精确公式。换成同一个公式，差就缩小到原来的约 1/200。
+- **剩下的 $$4 \times 10^{-7}$$ 是浮点误差**：fp32 只有约 7 位有效数字，两边做加法和乘法的先后次序不完全相同。
+- 两个公式差得很小，不影响排第一的 token，所以直接用 nanoGPT 加载 GPT-2 权重没有问题。要逐位对照结果时，才需要换。
+
+### 4. 用 GPT-2 的权重生成一段文字
+
+第九章的 `generate` 换上真实的权重，就能写出通顺的英文。同一个 prompt 用三种设置各生成 12 个 token：
+
+```python title='真实 GPT-2 权重，三种温度 / top-k（需要 transformers，首次运行会下载约 500 MB 权重）'
+import torch
+from transformers import GPT2TokenizerFast
+from model import GPT
+
+tok = GPT2TokenizerFast.from_pretrained("gpt2")
+gpt2 = GPT.from_pretrained("gpt2").eval()
+prompt = tok("The meaning of life is", return_tensors="pt")["input_ids"]
+
+torch.manual_seed(1)
+for kw in [dict(temperature=1e-4),
+           dict(temperature=1.0, top_k=50),
+           dict(temperature=1.5, top_k=50)]:
+    out = gpt2.generate(prompt, max_new_tokens=12, **kw)
+    print(repr(tok.decode(out[0])))
+```
+
+```text title='真实 GPT-2 权重下的生成结果，依次是温度 1e-4、温度 1.0 + top-k 50、温度 1.5 + top-k 50'
+'The meaning of life is not the same as the meaning of death.\n\nThe'
+'The meaning of life is as much in the beginning as it is in the end,'
+'The meaning of life is far different of late times: A person who is going through'
+```
+
+温度 $$10^{-4}$$ 基本就是贪心。温度越高，选到的词越出人意料，和[第九章第 2 节](#2-温度与-top-k-手算)手算的规律一致。
+
+### 5. `crop_block_size`：把位置表切短
 
 GPT-2 的上下文是 1024。想用更短的上下文微调，就调用 [`crop_block_size`](#crop)，把 `wpe` 表切到前 `block_size` 行，有 mask 的话也切小。位置表就是一张普通的表，后面的行不要，前面的行照用。
 
@@ -1273,6 +1323,30 @@ Table: GPT-2 small 每个 token 一次前向加反向的 FLOPs
 
 其余的时间花在读写显存、启动计算、等数据这些事上，这些时间里算力单元是闲着的，所以 MFU 到不了 100%。[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)的训练日志里每行都会打印它。
 
+### 3. 回头清点：模型里的五种对象
+
+`model.py` 的代码到这里读完了。前面陆续出现过五种对象：参数、共享的权重、causal mask、超参数、一次前向的中间结果。它们都挂在同一个 `GPT` 实例上或由它产生，去向却不同。下图用第二章的玩具模型（$$d = 4$$、$$V = 12$$、`block_size = 8`）各举一个例子：
+
+![五种对象在内存里的样子和去向。参数：c_attn.weight 是 12 × 4 的数组，c_attn.bias 是 12 个数，两个都进 state_dict 和优化器，前者做 weight decay，后者不做。共享权重：transformer.wte.weight 和 lm_head.weight 两个名字指向同一块 12 × 4 的数组，state_dict 里有两个键，优化器里只有一份。causal mask：attn.bias 是 8 × 8 的下三角，只在 PyTorch 2.0 之前创建，进 state_dict、不进优化器。self.config 是七个数，前向的中间结果是 x、logits、loss，两者都不进](/img/in-post/nanogpt-model-py-line-by-line-five-objects.svg)
+
+**说明**：
+
+- **`state_dict` 装的是「离开它模型就没法恢复」的张量**：参数和登记过的 buffer。`self.config` 是普通的 Python 属性，不在里面，所以存 checkpoint 时要另外存一份。
+- **优化器只管有梯度、要更新的张量**，所以 mask 不在里面。
+- **共享的权重只更新一次**：`named_parameters()` 遇到同一个对象只报一次，两个名字在优化器里是同一份。
+
+每一种什么时候创建、什么时候消失：
+
+| 对象 | 什么时候创建 | 保存在哪里 | 进 `state_dict` 吗 | 进优化器吗 |
+|---|---|---|---|---|
+| 参数（`nn.Parameter`）：各 `Linear` / `Embedding` 的 `weight`、`bias`，`LayerNorm` 的 `weight`、`bias` | 构造模型时，各子模块的 `__init__` 里；随后被 `_init_weights` 重新填值 | 所属模块的参数登记表；设备随 `model.to(device)` | 进，键是属性路径，如 `lm_head.weight` | 进；`configure_optimizers` 按维度分成做 / 不做 weight decay 两组 |
+| 共享权重：`transformer.wte.weight` 与 `lm_head.weight` | `GPT.__init__` 里一句赋值之后，两个属性指向同一个 `Parameter` | 一块存储，在两个模块的登记表里各登记一次 | 两个键都在，指向同一块存储 | 只进一次：`named_parameters()` 对同一个对象去重，只留 `wte` 那个名字 |
+| causal mask（名叫 `bias` 的 buffer） | 仅当 PyTorch 没有 `scaled_dot_product_attention`（2.0 之前）时，由 `CausalSelfAttention.__init__` 调 `register_buffer` 创建；走 Flash 路径时不存在，mask 由 `is_causal=True` 在 kernel 内部处理 | 每个 `attn` 模块的 buffer 登记表；设备随 `model.to(device)` | 进，键以 `.attn.bias` 结尾；`from_pretrained` 比对键名前先剔掉 | 不进，没有梯度 |
+| 超参数 `self.config` | 调用方构造 `GPTConfig`，`GPT.__init__` 存下引用 | `GPT` 实例上的普通 Python 属性 | 不进；保存 checkpoint 时要另存一份 | 不进 |
+| 一次前向的中间结果：`tok_emb`、各层的 `x`、`logits`、`loss` | 每次调用 `forward` 时 | `forward` 的局部变量；训练时还被计算图引用到 `backward()` 结束，`generate` 在 `no_grad` 下每步用完即丢 | 不进 | 不进 |
+
+Table: model.py 里五种运行时对象的创建时机、存放位置与去向
+
 ## 十二、名字对照：nanoGPT、HuggingFace GPT-2、Llama
 
 ### 1. nanoGPT 参数名里的缩写
@@ -1328,20 +1402,19 @@ Table: 同一结构在 nanoGPT、HuggingFace GPT-2 与 Llama 里的名字
 
 其余的，残差流、pre-norm、causal mask、softmax、多头拆合、$$1/\sqrt{d_h}$$，都没有变。读懂了这 330 行，再看 `modeling_llama.py`，就只剩这五个局部改动。
 
-### 3. 和「七个权重矩阵」的对应
-
-[《算法工程师的数学（01）》的「七个权重矩阵」一节](/vectors-matrices-shapes-and-flops.html#1-七个权重矩阵)只数一层 block 里带参数的矩阵：attention 四个，MLP 三个（按 Llama 的写法）。和 nanoGPT 的模块对起来是这样：
-
-| 部件 | 对应七个权重矩阵里的哪几个 | GPT-2 small 里的实际矩阵（nanoGPT 命名） | 两个模型的差别 |
-|---|---|---|---|
-| token embedding | 不在七个里 | `wte`：50257 × 768 | 查表不是矩阵乘，那一节的 FLOPs 账里不算它 |
-| 位置 embedding | 不在七个里 | `wpe`：1024 × 768 | Llama 用 RoPE，没有这张表 |
-| attention 子层 | $$W_Q, W_K, W_V, W_O$$ 四个 | `c_attn`：768 × 2304（$$W_Q, W_K, W_V$$ 三个拼成一个）<br/>`c_proj`：768 × 768 | GPT-2 的 K、V 与 Q 同宽；Llama-3 用 GQA，$$W_K, W_V$$ 只有 4096 × 1024 |
-| FFN 子层 | $$W_{\text{gate}}, W_{\text{up}}, W_{\text{down}}$$ 三个 | `c_fc`：768 × 3072<br/>`c_proj`：3072 × 768 | `c_fc` 对应 $$W_{\text{up}}$$（放大）<br/>`c_proj` 对应 $$W_{\text{down}}$$（压回）<br/>GELU 对应 SiLU，都是没有参数的激活函数<br/>$$W_{\text{gate}}$$ 在 GPT-2 里没有对应的矩阵 |
-| 残差连接 + LayerNorm | 不在七个里 | `ln_1`、`ln_2` 各 768 + 768 个数 | 残差没有参数；LayerNorm 只有缩放与偏置两个向量，不是矩阵 |
-| lm_head | 不在七个里 | 与 `wte` 共享 | Llama 不共享，单独一个 4096 × 128256 |
-
-Table: 模型的六种部件与「七个权重矩阵」的对应：七个矩阵都在 attention 与 FFN 里
+> [!NOTE] 和「七个权重矩阵」怎么对应
+> [《算法工程师的数学（01）》的「七个权重矩阵」一节](/vectors-matrices-shapes-and-flops.html#1-七个权重矩阵)只数一层 block 里带参数的矩阵：attention 四个，MLP 三个（按 Llama 的写法）。和 nanoGPT 的模块对起来是这样：
+>
+> | 部件 | 对应七个权重矩阵里的哪几个 | GPT-2 small 里的实际矩阵（nanoGPT 命名） | 两个模型的差别 |
+> |---|---|---|---|
+> | token embedding | 不在七个里 | `wte`：50257 × 768 | 查表不是矩阵乘，那一节的 FLOPs 账里不算它 |
+> | 位置 embedding | 不在七个里 | `wpe`：1024 × 768 | Llama 用 RoPE，没有这张表 |
+> | attention 子层 | $$W_Q, W_K, W_V, W_O$$ 四个 | `c_attn`：768 × 2304（$$W_Q, W_K, W_V$$ 三个拼成一个）<br/>`c_proj`：768 × 768 | GPT-2 的 K、V 与 Q 同宽；Llama-3 用 GQA，$$W_K, W_V$$ 只有 4096 × 1024 |
+> | FFN 子层 | $$W_{\text{gate}}, W_{\text{up}}, W_{\text{down}}$$ 三个 | `c_fc`：768 × 3072<br/>`c_proj`：3072 × 768 | `c_fc` 对应 $$W_{\text{up}}$$（放大）<br/>`c_proj` 对应 $$W_{\text{down}}$$（压回）<br/>GELU 对应 SiLU，都是没有参数的激活函数<br/>$$W_{\text{gate}}$$ 在 GPT-2 里没有对应的矩阵 |
+> | 残差连接 + LayerNorm | 不在七个里 | `ln_1`、`ln_2` 各 768 + 768 个数 | 残差没有参数；LayerNorm 只有缩放与偏置两个向量，不是矩阵 |
+> | lm_head | 不在七个里 | 与 `wte` 共享 | Llama 不共享，单独一个 4096 × 128256 |
+>
+> Table: 模型的六种部件与「七个权重矩阵」的对应：七个矩阵都在 attention 与 FFN 里
 
 ## 十三、本文小结
 
@@ -1356,8 +1429,9 @@ Table: 模型的六种部件与「七个权重矩阵」的对应：七个矩阵�
 - **`GPT.__init__`** 用 `ModuleDict` 让键名与 HF 一致；`wte.weight = lm_head.weight` 共享权重，省 3860 万参数；所有权重 $$\mathcal N(0, 0.02^2)$$，写回残差流的 `c_proj` 再除 $$\sqrt{2L}$$，残差流走到最后的大小就不随层数变。
 - **`forward`** 传 `targets` 时对全部位置算 lm_head 与交叉熵（训练），不传时只算最后一个位置（推理，省 99.9% 的 lm_head 计算）。
 - **`generate`**：裁到 `block_size` → 前向 → 除温度 → top-k 砍长尾 → 按概率抽 → 接上；每步重算整段，**没有 KV cache**。
-- **`from_pretrained`** 按名字逐键拷贝 HF 权重，四个来自 `Conv1D` 的矩阵要转置；装入手算用的玩具权重得到同样的 0.47，装入 GPT-2 权重与 HuggingFace 相对差 $$9 \times 10^{-5}$$。
+- **`from_pretrained`** 按名字逐键拷贝 HF 权重，四个来自 `Conv1D` 的矩阵要转置；装入手算用的玩具权重得到同样的 0.47，装入 GPT-2 权重，与 HuggingFace 的 logits 相对差 $$9 \times 10^{-5}$$，主要来自 GELU 的精确公式与近似公式之差，换成同一个公式后降到 $$4 \times 10^{-7}$$。
 - **`configure_optimizers`** 只对二维参数做 weight decay；**`estimate_mfu`** 用 $$6N + 12LHQT$$ 算每 token FLOPs。
+- **五种对象去向不同**：参数、共享权重、mask 进 `state_dict`；只有前两种进优化器；`self.config` 要另外存；前向的中间结果用完就丢。
 - Llama 相对 GPT-2 只改了五处：RMSNorm、RoPE、SwiGLU、GQA、去 bias。
 
 配套：`nanogpt_model.py`（原样收录的 `model.py`）、`nanogpt_walkthrough.py`（打印极小配置的参数与每一步形状、GPT-2 small 的参数量、与 HuggingFace 的对拍、`generate` 的三种设置）与 `expected/nanogpt_walkthrough.txt`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）。

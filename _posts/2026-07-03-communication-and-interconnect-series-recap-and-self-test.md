@@ -545,7 +545,7 @@ Table: 常见误区与正确说法
 
    [《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)的决策树"多机远差于单机"，按层往下看：
 
-   1. 先看 `NCCL_DEBUG=INFO` 是 `Using network IB` 还是 `Socket`（回落到 Socket 说明[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)讲的那条 RDMA 路径根本没被用上——查 `ibstat`、`ulimit -l`、`NCCL_IB_HCA`）。
+   1. 先看 `NCCL_DEBUG=INFO` 是 `Using network IB` 还是 `Socket`（回落到 Socket 说明[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)讲的那条 RDMA 路径根本没被用上——查 `ibstat`、容器里有没有 `/dev/infiniband`、`NCCL_IB_HCA`）。
    2. 再看连接行末尾有没有 `/GDRDMA`（没有就是 GDR 没开，数据经主机内存，见《RDMA 与 GPUDirect》）。
    3. 再对照 `via NET/IB/<dev>` 的 dev 与[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html)里 `topo -m` 的 `PIX` 网卡是否一致、`NET/IB : Using` 列了几张网卡（每节点网卡数 < GPU 数时上限被分摊）。
    4. RoCE 查 PFC / ECN 与丢包计数（《硬件互联》、《RDMA 与 GPUDirect》）。

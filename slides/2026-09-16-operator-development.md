@@ -1122,7 +1122,7 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 
 <!-- v -->
 
-### 每步走多远由学习率定，梯度只决定方向
+### 步子的量级由学习率定，方向来回变就走得慢
 
 ![AdamW 第二步的手算](/img/in-post/fused-optimizer-operators-step2.svg){: style="max-height: 460px"}
 

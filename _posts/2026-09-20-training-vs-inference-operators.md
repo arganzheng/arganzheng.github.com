@@ -627,7 +627,7 @@ flowchart TB
 | | 训练 | 推理（vLLM） |
 |---|---|---|
 | 大消息 | [FSDP2](# "tip: PyTorch 的 Fully Sharded Data Parallel 第二版：参数、梯度、优化器状态按数据并行的卡分片。") / 分布式优化器经 `torch.distributed` 的 NCCL 进程组 | pynccl：vLLM 用 ctypes 直接加载 `libnccl.so.2` 调用 |
-| 小消息 | 同上 | 不超过 2 MiB 用 FlashInfer 的 all-reduce，小于 8 MiB 用 vLLM 自己的 custom all-reduce，再大先试 PyTorch 对称内存 |
+| 小消息 | 同上 | 先问 FlashInfer 的 all-reduce（两卡 H100 上限 64 MiB，四卡 2 MiB），它不接再问 vLLM 自己的 custom all-reduce（小于 8 MiB）和 PyTorch 对称内存 |
 | 开编译 | 不变 | 张量并行时 FlashInfer 的 all-reduce + RMSNorm 融合 kernel |
 
 Table: 两边进入 NCCL 的方式
@@ -646,7 +646,7 @@ Table: 两类负载下单次集合通信的消息大小（Llama 3 8B，bf16 激�
 **说明**：
 
 - 训练一层的梯度通信是 decode 一次 all-reduce 的 1664 倍。大消息比的是带宽，NCCL 的环、树算法正合适；512 KiB 的小消息比的是延迟，这正是 vLLM 另写实现的原因；
-- vLLM 按固定顺序逐个问每种实现接不接。两卡 H100 上不超过 2 MiB 的由 FlashInfer 的 all-reduce 接，小于 8 MiB 的由 custom all-reduce 接，再往上是 PyTorch 对称内存，都不接才轮到 pynccl。没有融合时，decode 的 512 KiB 停在第一家，prefill 的 64 MiB 走到对称内存，机器没有多播才落到 NCCL。每种实现的做法与完整的判断链见[《通信算子——all-reduce 及其与计算的重叠》的「现有实现：数据在卡之间的三种走法」](/communication-operators-all-reduce-and-overlap.html#四现有实现数据在卡之间的三种走法)与[「每次调用：逐个问，第一个答应的就用」](/communication-operators-all-reduce-and-overlap.html#2-每次调用逐个问第一个答应的就用)；
+- vLLM 按固定顺序逐个问每种实现接不接。两卡 H100 上 FlashInfer 的 all-reduce 接 64 MiB 以内的消息，没有融合时，decode 的 512 KiB 和 prefill 的 64 MiB 都停在第一家。四卡时它只接 2 MiB 以内，小于 8 MiB 的归 custom all-reduce，32 MiB 以内归 PyTorch 对称内存，prefill 的 64 MiB 三家都不接，落到 pynccl。每种实现的做法与完整的判断链见[《通信算子——all-reduce 及其与计算的重叠》的「现有实现：数据在卡之间的三种走法」](/communication-operators-all-reduce-and-overlap.html#四现有实现数据在卡之间的三种走法)与[「每次调用：逐个问，第一个答应的就用」](/communication-operators-all-reduce-and-overlap.html#2-每次调用逐个问第一个答应的就用)；
 - decode 的张量并行里，all-reduce 后面紧跟的就是下一个 RMSNorm。开编译时 vLLM 用 FlashInfer 把两者融成一个 kernel，一次读写就做完「求和 + 加残差 + 归一化」，这是训练侧没有的融合（第五章第 7 节）。
 
 ## 五、分叉的部分：逐项对照
@@ -1206,10 +1206,10 @@ Table: 训练与推理算子的三种组织方式
    `residual` 里是 `input + residual`，`input` 里是新的 residual 乘 `rstd` 再乘 weight，即归一化后的结果；函数返回 `()`。`rstd` 只在 kernel 的共享内存里（`s_variance`），不写回：推理在 `inference_mode` 下运行，没有反向要用它。`_fused_rms_norm` 多返回 `rstd`，是因为它的求导规则引用了 `result1`，反向节点要保存它。
    </details>
 
-5. 下面三行在两张来源表里分别是什么关系（同一个 kernel 来源、同一族算法的不同构建、不同的库）：H100 上的投影 GEMM、H100 上的 attention（Megatron + TE 对 vLLM）、两卡时的大消息 all-reduce（不开编译）？
+5. 下面三行在两张来源表里分别是什么关系（同一个 kernel 来源、同一族算法的不同构建、不同的库）：H100 上的投影 GEMM、H100 上的 attention（Megatron + TE 对 vLLM）、四卡时 8192 个 token 的 prefill 的 all-reduce（不开编译）？
 
    <details markdown="1"><summary>答案</summary>
-   投影：同一个库，两边都由 cuBLAS / cuBLASLt 按形状挑 kernel。attention：同一族算法的不同构建，TE 导入上游的 flash-attn 包（前向和反向），vLLM 用自己从 `vllm-project/flash-attention` 分支构建的 FA3（只有前向）。大消息 all-reduce：同一个 NCCL 库（`libnccl.so.2`），训练经 `torch.distributed`，vLLM 在对称内存不可用时经 pynccl。
+   投影：同一个库，两边都由 cuBLAS / cuBLASLt 按形状挑 kernel。attention：同一族算法的不同构建，TE 导入上游的 flash-attn 包（前向和反向），vLLM 用自己从 `vllm-project/flash-attention` 分支构建的 FA3（只有前向）。大消息 all-reduce：同一个 NCCL 库（`libnccl.so.2`），训练经 `torch.distributed`，vLLM 四卡时 64 MiB 的消息超过前面几种实现的上限，经 pynccl。
    </details>
 
 6. Megatron-LM 的 `deterministic_mode` 和 vLLM 的 `VLLM_BATCH_INVARIANT` 各解决什么问题？各自在 attention 上做了什么？

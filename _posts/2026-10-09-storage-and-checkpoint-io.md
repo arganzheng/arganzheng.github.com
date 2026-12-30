@@ -5,7 +5,7 @@ title: "集群与资源（06）：存储与 checkpoint I/O——三类需求、�
 subtitle: "Storage and Checkpoint I/O: Three Workloads, Write Bandwidth and Weight Distribution"
 tags: [Kubernetes, GPU, 存储, AI, AI-Infra]
 catalog: true
-updated: 2026-12-04
+updated: 2026-12-30
 date: 2026-10-09
 ---
 
@@ -40,7 +40,7 @@ flowchart TB
 
 **说明**：
 
-- **三类需求与方案定位**：数据集是小文件随机读、checkpoint 是突发大块写、权重是一次写多次并发读，各自落到哪种存储；训练数据经 CSI 挂进 Pod 后，一次 `read()` 怎样走缓存层的冷热两条路（[第二章](#二三类需求与方案定位)）。
+- **三类需求与方案定位**：数据集是小块随机读、checkpoint 是突发大块写、权重是一次写多次并发读，各自落到哪种存储；训练数据经 CSI 挂进 Pod 后，一次 `read()` 怎样走缓存层的冷热两条路（[第二章](#二三类需求与方案定位)）。
 - **大流量 ① checkpoint**：从 70B 模型的训练状态算出聚合写带宽，再看每个 rank 写自己的分片、先拷到主机内存再后台写各改变了哪个数；核心问题在这里回答（[第三章](#三checkpoint-io-的算术)）。
 - **大流量 ② 权重分发**：推理副本扩容的时间大半花在读权重上，本地 NVMe 缓存、权重进镜像、P2P 三种方案，以及 GPUDirect Storage 什么时候值得（[第四章](#四推理侧的权重分发)）。
 - **代价与边界**：每个机制引入的新问题与不该用的场景（[第五章](#五代价与边界)）。
@@ -52,7 +52,7 @@ flowchart TB
 
 | 需求 | 来源 | 不满足时的表现 |
 |---|---|---|
-| 数据集：小文件随机读、可缓存 | dataloader 多进程读 | GPU 等 I/O，利用率锯齿 |
+| 数据集：小块随机读、可缓存 | dataloader 多进程读 | GPU 等 I/O，利用率锯齿 |
 | checkpoint：大块顺序写、突发 | 每 N 步一次，写完才继续 | 训练停顿；写不完就下一次开始 |
 | 权重：一次写多次读、并发读 | 推理副本扩容 | 扩容时间被 I/O 主导 |
 
@@ -64,7 +64,7 @@ Table: 存储层的引擎需求
 
 存储只有 PV/PVC 的接口。CSI 把"挂一个卷"标准化了，三类负载各自缺的东西都在它之上：
 
-- **PVC 不表达带宽和并发写**：K8s 不知道这个卷是 Lustre 还是 NFS、带宽多少、能不能被 8 个 Pod 里的 64 个 rank 同时写。checkpoint 要的聚合写带宽只能由平台事先算出来、选对存储。
+- **PVC 不表达带宽和并发写**：K8s 不知道这个卷是 Lustre 还是 NFS、带宽多少、能不能被 8 个 Pod 里的 64 个 rank 同时写。`VolumeAttributesClass`（v1.34 起 GA）能把 IOPS、吞吐这类参数交给支持它的 CSI 驱动，但调度器不据此判断带宽够不够。checkpoint 要的聚合写带宽只能由平台事先算出来、选对存储。
 - **FUSE 挂载进程的寿命不归使用者**：缓存层的 FUSE 客户端是 DaemonSet 或 per-PVC 的 mount Pod，它重启时所有用这个卷的 Pod 的 I/O 一起中断，而这些 Pod 的 spec 里看不到它。数据集读取走的就是这条路。
 - **节点上的缓存不进调度**：权重有没有缓存在某台节点的 NVMe 上，调度器不知道，副本可能被放到一台要冷读 140 GB 的节点上。
 
@@ -123,7 +123,7 @@ Table: 本文的章节安排
 
 | 负载 | 访问模式 | 规模 | 对存储的要求 |
 |---|---|---|---|
-| 数据集读取 | 海量小文件（或大文件内随机块）、多进程并发随机读、只读 | TB～PB；每 epoch 全量读一遍 | 元数据性能（open/stat）· 随机读 IOPS · 可缓存（数据不变，节点本地缓存收益高） |
+| 数据集读取 | 图像、音频是海量小文件，语言模型语料是大文件内的随机小块；多进程并发随机读、只读 | TB～PB；每个 epoch 全量读一遍，有的语料总共只读一遍 | 元数据性能（open/stat）· 随机读 IOPS · 可缓存（数据不变，反复读时节点本地缓存收益高） |
 | checkpoint 写 | 每 rank 一个大文件顺序写、突发、写完之后很少读（恢复时读一次） | 每次几百 GB～几 TB；每 30 分钟一次 | 聚合写吞吐（第三章算）· 写完即可，不要求低延迟 · 保留最近 N 份就删 |
 | 权重分发 | 一次写、多次读；推理扩容时 N 个副本同时读同一份文件 | 每个模型几十～几百 GB | 并发读吞吐 · 冷启动延迟 · 热点文件（同一份权重） |
 
@@ -143,19 +143,19 @@ Table: 存储方案定位
 
 把三类负载映射到方案：
 
-- **数据集**：源放对象存储，前面放缓存层（JuiceFS/Alluxio/Fluid），缓存落节点本地 NVMe。数据只读且反复读，缓存命中率高；小文件用 JuiceFS 这类有独立元数据引擎的方案比直接 S3 好几个量级（定性判断，以各产品文档为准）。
+- **数据集**：源放对象存储，前面放缓存层（JuiceFS/Alluxio/Fluid），缓存落节点本地 NVMe。数据只读，反复读多个 epoch 时缓存命中率高，只读一遍的语料收益小；小文件用 JuiceFS 这类有独立元数据引擎的方案比直接 S3 好几个量级（定性判断，以各产品文档为准）。
 - **checkpoint**：并行文件系统直写，或先落本地 NVMe 再异步上传对象存储（第三章）。关键是聚合写吞吐，元数据不重要。
 - **权重**：已经放在并行文件系统上时，副本用只读 PVC 直接挂载；源在对象存储时，分发靠缓存层或节点本地缓存 + 预热（第四章）。
 
 ### 3. 训练数据的读路径：CSI 挂载与缓存层
 
-所有这些在 Pod 里的样子都一样：一个 PVC。差别在 StorageClass 的 provisioner 和参数。JuiceFS CSI Driver 的 provisioner 是 `csi.juicefs.com`，StorageClass 参数通过 Secret 指向元数据引擎与对象存储（字段名以 JuiceFS CSI Driver 文档为准）；mini-platform 的 `storage/juicefs-pvc.yaml`：
+所有这些在 Pod 里的样子都一样：一个 PVC。差别在 StorageClass 的 provisioner 和参数。JuiceFS CSI Driver 的 provisioner 是 `csi.juicefs.com`，StorageClass 参数通过 Secret 指向元数据引擎与对象存储（字段名以 JuiceFS CSI Driver 文档为准）；mini-platform 的 `storage/juicefs-pvc.yaml` 是数据集卷：
 
 ```yaml title="storage/juicefs-pvc.yaml"
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
-  name: juicefs-ckpt
+  name: juicefs-dataset
 provisioner: csi.juicefs.com
 reclaimPolicy: Retain
 parameters:
@@ -167,17 +167,17 @@ parameters:
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: ckpt
+  name: dataset
   namespace: default
 spec:
-  accessModes: ["ReadWriteMany"]
-  storageClassName: juicefs-ckpt
+  accessModes: ["ReadWriteMany"]     # 导入数据的任务写；训练 Pod 挂载时设 readOnly: true
+  storageClassName: juicefs-dataset
   resources:
     requests:
       storage: 10Ti
 ```
 
-`ReadWriteMany` 是训练 checkpoint 的硬要求——8 个 Pod 里的 64 个 rank 同时写同一个目录。并行文件系统（Lustre、Storage Scale、WEKA、BeeGFS）各有自己的 CSI 驱动，也有很多集群直接在节点上挂好文件系统再以 `hostPath` 进 Pod——后者绕过了 CSI 的生命周期管理，但对静态、全集群共享的并行文件系统是常见做法。
+checkpoint 卷也是一个 PVC，但接的是并行文件系统，不走缓存层（[第六章](#六实践mini-platformstorage)的 `ckpt-pvc.yaml`）。`ReadWriteMany` 是它的硬要求——8 个 Pod 里的 64 个 rank 同时写同一个目录。并行文件系统（Lustre、Storage Scale、WEKA、BeeGFS）各有自己的 CSI 驱动，也有很多集群直接在节点上挂好文件系统再以 `hostPath` 进 Pod——后者绕过了 CSI 的生命周期管理，但对静态、全集群共享的并行文件系统是常见做法。
 
 缓存层这一类方案（JuiceFS/Alluxio/Fluid）在 Pod 里也只是一个 PVC，但一次 `read()` 在节点上要经过的组件比并行文件系统多得多——元数据和数据分两条路，数据又按缓存命中与否分两条：
 
@@ -247,14 +247,14 @@ $$
 
 分摊到 8 个节点，每节点 ≈ 2.1 GB/s 的持续写；分摊到 64 个 rank，每 rank ≈ 260 MB/s。这三个数字分别对应存储系统的聚合吞吐、每节点网卡/客户端吞吐、每个进程的写吞吐。
 
-为什么是 1 分钟而不是随便多久：同步 checkpoint 期间训练是停的。每 30 分钟训练停 1 分钟，约 3% 的时间开销；如果写要 15 分钟，每 45 分钟里只有 30 分钟在训练，有效吞吐掉三分之一。这就是开头那个"一次 checkpoint 十几分钟"的成本，它直接从任务级的 MFU 里扣。反过来，为什么是 30 分钟：间隔决定故障时丢多少进度：64 卡 30 分钟，最坏丢 32 卡·小时，平均丢半个间隔、16 卡·小时（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)按平均算）。checkpoint 频率是"写开销"与"重算损失"之间的权衡，两者都和存储带宽挂钩。
+为什么是 1 分钟而不是随便多久：同步 checkpoint 期间训练是停的。训练 30 分钟停 1 分钟，约 3% 的时间开销；如果写要 15 分钟，每 45 分钟里只有 30 分钟在训练，有效吞吐掉三分之一。这就是开头那个"一次 checkpoint 十几分钟"的成本，它直接从任务级的 MFU 里扣。反过来，为什么是 30 分钟：间隔决定故障时丢多少进度：64 卡 30 分钟，最坏丢 32 卡·小时，平均丢半个间隔、16 卡·小时（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)按平均算）。checkpoint 频率是"写开销"与"重算损失"之间的权衡，两者都和存储带宽挂钩。
 
 ### 3. 分片 checkpoint：让每个 rank 写自己的那份
 
 不分片时，rank 0 `all_gather` 全部状态再 `torch.save`：1 TB 先汇聚到一个节点再由一个进程写，单节点网卡与单进程写吞吐成为瓶颈，而且需要 1 TB 的 host 内存。PyTorch 的 Distributed Checkpoint（DCP）让**每个 rank 只写自己持有的分片**：
 
 - `torch.distributed.checkpoint.save(state_dict, checkpoint_id=path)`（`torch/distributed/checkpoint/state_dict_saver.py`）：各 rank 调用 planner 生成写计划，`ShardedTensor`/`DTensor` 只保存本地分片，由 coordinator rank 去重后各自写文件；
-- `FileSystemWriter(path, single_file_per_rank=True, sync_files=True, thread_count=1, per_thread_copy_ahead=10_000_000)`（`filesystem.py`）：默认每 rank 一个文件加一个全局 `.metadata`；`thread_count` 决定每个 rank 的 I/O 并发，`sync_files` 决定是否 `fsync`；
+- `FileSystemWriter(path, single_file_per_rank=True, sync_files=True, thread_count=1, per_thread_copy_ahead=10_000_000)`（`filesystem.py`）：默认每 rank 一个文件加一个全局 `.metadata`；`thread_count` 决定每个 rank 的 I/O 并发，大于 1 时每个 rank 的数据分成最多 `thread_count` 个文件，`sync_files` 决定是否 `fsync`；
 - `torch.distributed.checkpoint.state_dict.get_state_dict(model, optimizers, options=StateDictOptions(...))` 把 FSDP/DDP 模型与优化器的状态取成 DCP 能处理的形式。
 
 分片 checkpoint 不改变总量（还是 1 TB），但把写压力从一个进程摊到 64 个进程、从一个节点摊到 8 个节点，让"每 rank 260 MB/s"成为一个每个进程都能轻松做到的数字，瓶颈回到存储系统的聚合吞吐上。它还带来一个平台层的后果：**恢复时 rank 数可以变**——DCP 按元数据重新分片（`resharding.py`），16 节点存的 checkpoint 可以用 8 节点恢复。这对[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)讲的抢占与恢复很重要。
@@ -320,7 +320,7 @@ Table: 不同任务规模下 checkpoint 的写带宽需求
 
 1. **聚合写带宽只跟状态总量挂钩**，与卡数无关——同一个 70B 从 64 卡扩到 1024 卡，存储侧的 16.7 GB/s 一分不少，只是摊到每节点、每 rank 的份额变小了；
 2. **千卡训练更大的模型时，同步写要的聚合带宽（这里 95 GB/s）对大多数集群配套的并行文件系统都是很高的要求**（能否达到以具体部署为准），异步才把它拉回到几 GB/s 的量级——这是"千卡任务默认异步 checkpoint"的算术依据；
-3. **异步的 host 内存代价随节点数摊薄**：每节点要放的副本 = 状态总量 ÷ 节点数。本文设定每节点约 125 GB；单节点跑 7B，整份约 0.1 TB 的状态都压在这一台上，也要近 100 GB；128 节点时 70B 只剩约 8 GB。
+3. **异步的 host 内存代价随节点数摊薄**：每节点要放的副本 = 状态总量 ÷ 节点数，前提是每份状态只有一个 rank 持有（FSDP、ZeRO 分片就是这样），多个 rank 重复持有的部分要另外加上。本文设定每节点约 125 GB；单节点跑 7B，整份约 0.1 TB 的状态都压在这一台上，也要近 100 GB；128 节点时 70B 只剩约 8 GB。
 
 ### 5. `dcp-bench.py`：测这两个数字
 
@@ -387,7 +387,8 @@ def main():
     ap.add_argument("--rounds", type=int, default=2)
     args = ap.parse_args()
 
-    backend = "nccl" if torch.cuda.is_available() else "gloo"
+    # async_save 要求进程组带 CPU 后端
+    backend = "cpu:gloo,cuda:nccl" if torch.cuda.is_available() else "gloo"
     dist.init_process_group(backend)
     rank, world = dist.get_rank(), dist.get_world_size()
     device = torch.device("cuda", rank % torch.cuda.device_count()) if torch.cuda.is_available() else torch.device("cpu")
@@ -421,6 +422,8 @@ def main():
 if __name__ == "__main__":
     main()
 ```
+
+`async_save` 会检查进程组有没有 CPU 后端，没有就报错 `A CPU backend must be enabled for async save`，所以 GPU 上要初始化成 `cpu:gloo,cuda:nccl`，不能只写 `nccl`。
 
 用它能回答三个问题：
 
@@ -457,7 +460,7 @@ Table: 核心问题的答案：同步、分片、异步各改变了哪个数
 | 方案 | 做法 | 适合 | 代价 / 边界 |
 |---|---|---|---|
 | 节点本地 NVMe 缓存 | 权重第一次读时落到节点 NVMe（缓存层 CSI 自动做，或 `DaemonSet` 预热），后续副本直接本地读 | 同一模型在同一批节点上反复扩缩（最常见的情况） | 首个副本仍要冷读<br/>缓存占盘<br/>节点池变动后要重新预热<br/>缓存驱逐策略 |
-| 权重进镜像 | 把权重打进容器镜像的一层，靠镜像仓库与节点镜像缓存分发（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)的镜像预热与 P2P 分发同样适用） | 模型固定、版本少、节点数多（边缘/固定部署） | 镜像几十～上百 GB：仓库压力、拉取时间、版本更新要重打镜像；镜像层不共享权重 |
+| 权重进镜像 | 把权重打进容器镜像的一层，靠镜像仓库与节点镜像缓存分发（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)的镜像预热与 P2P 分发同样适用） | 模型固定、版本少、节点数多（边缘/固定部署） | 镜像几十～上百 GB：仓库压力、拉取时间、版本更新要重打镜像；同一镜像在一台节点上只存一份，但换一版权重，这一层就要整层重拉 |
 | P2P 分发 | 节点之间互相传（Dragonfly 这类 P2P 镜像/文件分发，或缓存层自带的节点间读） | 大规模并发扩容（几十副本同时起） | 需要额外的 P2P 组件<br/>首个种子仍是冷读<br/>占用节点间网络（要与 RDMA 网分开） |
 | GPUDirect Storage（GDS） | 存储 → 显存的 DMA 路径（`nvidia-fs` 驱动，GPU Operator `spec.gds.enabled` 部署），绕过 host 内存 | 单节点本地 NVMe 或支持 GDS 的并行文件系统上、CPU 成为瓶颈时 | 需要 GDS 支持的文件系统与驱动<br/>引擎要用 `cuFile` API 读<br/>GPU Operator 里标为实验性 |
 
@@ -471,7 +474,7 @@ Table: 权重加载的三种方案与 GPUDirect Storage
 - ①② 的速度按一个副本独占算。4 个副本同时扩容时它们读的是同一份文件，源上出现热点，速度要由同一套存储分摊；① 还要和训练的 checkpoint 写共用带宽。
 - ③④ 是第一次之后的路径（绿色）：首个副本仍走 ② 冷读，之后从本地缓存或邻居节点拿。⑥ 只省掉主机内存那一跳，对 ② 这种受网络限制的场景没有帮助。
 
-选择顺序通常是：先用缓存层 + 本地 NVMe（覆盖大多数场景），并发扩容规模大了加 P2P，只有模型固定且节点多才考虑权重进镜像。GDS 解决的是另一个瓶颈——当 NVMe 已经很快而 host 内存拷贝与 CPU 成为限制时，它把存储读直接送进显存；对"从对象存储拉权重"这类受网络限制的场景没有帮助。GDS 是否值得用，看 `nvidia-smi` 和 `top`：如果加载权重时 CPU 打满而 NVMe 还有余量，才是它的场景。
+选择顺序通常是：先用缓存层 + 本地 NVMe（覆盖大多数场景），并发扩容规模大了加 P2P，只有模型固定且节点多才考虑权重进镜像。GDS 解决的是另一个瓶颈——当 NVMe 已经很快而 host 内存拷贝与 CPU 成为限制时，它把存储读直接送进显存；对"从对象存储拉权重"这类受网络限制的场景没有帮助。GDS 是否值得用，加载权重时用 `top` 看 CPU、用 `iostat` 看 NVMe：CPU 打满而 NVMe 还有余量，才是它的场景。
 
 GPU Operator 部署它的方式：`ClusterPolicy` 的 `spec.gds.enabled`（`GPUDirectStorageSpec`）在驱动 DaemonSet 里加一个 `nvidia-fs-ctr` 容器加载 `nvidia-fs` 驱动，并给 device plugin 设 `GDS_ENABLED` 与 `MOFED_ENABLED`，让请求 GPU 的容器同时挂入 `/dev/nvidia-fs` 与 `/dev/infiniband`。
 
@@ -481,7 +484,7 @@ GPU Operator 部署它的方式：`ClusterPolicy` 的 `spec.gds.enabled`（`GPUD
 
 | 机制 | 引入的新问题 | 不该用 / 要小心的场景 |
 |---|---|---|
-| 并行文件系统 | 运维重、专用客户端、内核模块与节点 OS 耦合<br/>贵 | 小集群、预算有限——对象存储 + 缓存层 + 本地 NVMe 暂存 |
+| 并行文件系统 | 运维重、专用客户端、内核模块与节点 OS 耦合<br/>贵 | 小集群、预算有限时，改用对象存储 + 缓存层 + 本地 NVMe 暂存 |
 | 缓存层（JuiceFS/Alluxio/Fluid） | FUSE 开销<br/>元数据服务是新单点<br/>缓存一致性<br/>mount Pod 重启影响所有使用者 | 频繁写的工作负载（缓存层对写的加速有限） |
 | 异步 checkpoint | 每节点上百 GB pinned host 内存<br/>后台写抢 CPU/网卡<br/>"最新一份可能未落盘" | host 内存本来就紧张的节点（例如 CPU offload 的训练）<br/>存储网与 RDMA 网共用一张网卡 |
 | 权重进镜像 | 镜像巨大，仓库与拉取压力 | 模型频繁更新、多版本共存 |
@@ -496,13 +499,32 @@ Table: 代价与边界：每个机制挖的新洞
 ```text title="mini-platform/storage/ 目录"
 mini-platform/
 └── storage/
-    ├── juicefs-pvc.yaml             StorageClass（csi.juicefs.com）+ RWX PVC；可替换为任何 RWX CSI
+    ├── juicefs-pvc.yaml             数据集卷：StorageClass（csi.juicefs.com）+ PVC
+    ├── ckpt-pvc.yaml                checkpoint 卷：接并行文件系统的 RWX PVC
     └── dcp-bench.py                 第三章的 torchrun 脚本：dcp.save vs dcp.async_save 的 stage/总时间/聚合 GB/s
 ```
 
-一步验证的剧本：
+`storage/ckpt-pvc.yaml` 只有一个 PVC，StorageClass 由所用并行文件系统的 CSI 驱动提供：
 
-1. `kubectl apply -f storage/juicefs-pvc.yaml`；把 PVC 挂到一个 torchrun Job 的 `/ckpt`；`torchrun … dcp-bench.py --path /ckpt/bench --gb-per-rank <真实每 rank 状态 GB>`；同步的 agg 与第三章的 16.7 GB/s 比，异步的 stage 与训练 step time 比
+```yaml title="storage/ckpt-pvc.yaml"
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ckpt
+  namespace: default
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: parallel-fs      # 换成集群里并行文件系统的 StorageClass
+  resources:
+    requests:
+      storage: 10Ti
+```
+
+验证步骤：
+
+1. `kubectl apply -f storage/ckpt-pvc.yaml`，把 PVC 挂到一个 torchrun Job 的 `/ckpt`；
+2. 运行 `torchrun … dcp-bench.py --path /ckpt/bench --gb-per-rank <真实每 rank 状态 GB>`；
+3. 同步的 agg 与第三章的 16.7 GB/s 比，异步的 stage 与训练 step time 比。
 
 `net/` 目录与 nccl-tests 的验证剧本见[《RDMA 进容器》](/rdma-networking-in-containers.html#九实践mini-platformnet)。
 
@@ -512,7 +534,7 @@ mini-platform/
 
 - **三类负载与方案**
   - 三类负载：
-    - 数据集：小文件随机读，要缓存
+    - 数据集：小块随机读，要缓存
     - checkpoint：大块顺序写，要聚合吞吐
     - 权重：一写多读，要并发
   - 并行文件系统给 checkpoint（权重已在上面时可只读直挂），对象存储 + 缓存层给数据集与权重，本地 NVMe 做缓存与暂存
@@ -532,7 +554,7 @@ mini-platform/
 | 引擎需求 | K8s 的空缺 | 平台机制 | 代价 |
 |---|---|---|---|
 | checkpoint 大块突发写 | PVC 不表达带宽和并发写 | 并行文件系统 RWX PVC；DCP 分片 + 异步 | 存储贵/运维重；异步要 host 内存 |
-| 数据集小文件随机读 | FUSE 挂载进程的寿命不归使用者 | 对象存储 + 缓存层（JuiceFS/Alluxio/Fluid）+ NVMe | FUSE 开销<br/>元数据单点<br/>缓存一致性 |
+| 数据集小块随机读 | FUSE 挂载进程的寿命不归使用者 | 对象存储 + 缓存层（JuiceFS/Alluxio/Fluid）+ NVMe | FUSE 开销<br/>元数据单点<br/>缓存一致性 |
 | 权重并发读 | 节点上的缓存不进调度 | 本地 NVMe 缓存 / P2P / 权重进镜像 / GDS | 缓存预热<br/>P2P 组件<br/>镜像巨大 |
 
 Table: 引擎需求 → K8s 空缺 → 平台机制 → 代价：存储
@@ -557,7 +579,7 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   数据集：海量小文件并发随机读，要元数据性能与随机读 IOPS，且可缓存——源放对象存储，前面放缓存层，缓存落节点本地 NVMe。checkpoint：每 rank 一个大文件顺序写、突发，要聚合写吞吐——并行文件系统直写，或先落本地 NVMe 再异步上传对象存储。权重：一次写、多次读，扩容时多个副本同时读同一份文件，要并发读吞吐——源在对象存储，分发靠缓存层或节点本地缓存加预热。
+   数据集：海量小文件或大文件内小块的并发随机读，要元数据性能与随机读 IOPS，且可缓存——源放对象存储，前面放缓存层，缓存落节点本地 NVMe。checkpoint：每 rank 一个大文件顺序写、突发，要聚合写吞吐——并行文件系统直写，或先落本地 NVMe 再异步上传对象存储。权重：一次写、多次读，扩容时多个副本同时读同一份文件，要并发读吞吐——源在对象存储，分发靠缓存层或节点本地缓存加预热。
 
    </details>
 
@@ -573,7 +595,7 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   写 1 分钟：每 30 分钟停 1 分钟，约 3% 的时间开销。写 15 分钟：每 45 分钟里只有 30 分钟在训练，有效吞吐掉三分之一。间隔决定故障时丢多少进度：64 卡 30 分钟，最坏 32 卡·小时、平均 16 卡·小时的重算。频率是"写开销"与"重算损失"之间的权衡，两者都和存储带宽挂钩。
+   写 1 分钟：训练 30 分钟停 1 分钟，约 3% 的时间开销。写 15 分钟：每 45 分钟里只有 30 分钟在训练，有效吞吐掉三分之一。间隔决定故障时丢多少进度：64 卡 30 分钟，最坏 32 卡·小时、平均 16 卡·小时的重算。频率是"写开销"与"重算损失"之间的权衡，两者都和存储带宽挂钩。
 
    </details>
 
@@ -589,7 +611,7 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   没有帮助：这个场景受网络限制，GDS 解决的是另一个瓶颈——NVMe 已经很快，而 host 内存拷贝与 CPU 成为限制时，把存储读直接送进显存。判断方法是加载权重时看 `nvidia-smi` 和 `top`：CPU 打满而 NVMe 还有余量才是它的场景。拉权重慢的常规顺序是先用缓存层加本地 NVMe，并发扩容规模大了加 P2P，只有模型固定且节点多才考虑权重进镜像。
+   没有帮助：这个场景受网络限制，GDS 解决的是另一个瓶颈——NVMe 已经很快，而 host 内存拷贝与 CPU 成为限制时，把存储读直接送进显存。判断方法是加载权重时用 `top` 看 CPU、用 `iostat` 看 NVMe：CPU 打满而 NVMe 还有余量才是它的场景。拉权重慢的常规顺序是先用缓存层加本地 NVMe，并发扩容规模大了加 P2P，只有模型固定且节点多才考虑权重进镜像。
 
    </details>
 

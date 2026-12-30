@@ -14,16 +14,6 @@
   zh: 低秩适配
   say: "/ˈlɔːrə/「洛拉」"
   desc: 冻结原权重、只训低秩矩阵的微调方法
-- term: DP
-  full: data parallelism
-  zh: 数据并行
-  say: 逐字母 D-P
-  desc: 数据并行，每张卡一份完整模型
-- term: PP
-  full: pipeline parallelism
-  zh: 流水线并行
-  say: 逐字母 P-P
-  desc: 流水线并行，按层切到不同卡上
 - term: GEMM
   full: general matrix multiply
   zh: 通用矩阵乘
@@ -54,16 +44,6 @@
   zh: 机内分片、机间复制的 FSDP 变体
   say: H-S-D-P
   desc: 机内分片、机间复制的 FSDP 变体
-- term: SPMD
-  full: single program, multiple data
-  zh: 每个进程跑同一份程序、处理不同数据
-  say: S-P-M-D
-  desc: 每个进程跑同一份程序、处理不同数据
-- term: H2D
-  full: host to device
-  zh: 主机到设备
-  say: 逐字母 H-2-D
-  desc: 主机内存拷到显存
 - term: CLIP
   full: Contrastive Language–Image Pre-training
   zh: 对比语言-图像预训练
@@ -149,11 +129,6 @@
   zh: 一次浮点运算
   say: F-L-O-P
   desc: 一次浮点运算；文中算力账按 FLOP 记
-- term: SP
-  full: sequence parallelism
-  zh: 序列并行
-  say: S-P
-  desc: 序列并行：沿序列维切分激活
 - term: PSNR
   full: peak signal-to-noise ratio
   zh: 峰值信噪比

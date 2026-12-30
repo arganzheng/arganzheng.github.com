@@ -1,0 +1,14 @@
+# 去掉的内容去了哪里 for /versions/video-diffusion-long-sequence-attention-and-sparsity/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "四类稀疏方法的大表"
+    status: 合并
+    to: "讲各种方法的六节"
+    why: "每种方法一张图、一个例子。"
+  - item: "几项倍数连乘到 37 秒的叠加表"
+    status: 合并
+    to: "「和其他手段叠起来」一节"
+    why: "8 bit 与 FA3 可能重复计算，改成逐行写明实测还是估算。"
+  - item: "长度外推"
+    status: 合并
+    to: "「端到端能快多少」一章末尾"
+    why: "补上 Radial Attention 的实测表。"
