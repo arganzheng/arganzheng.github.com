@@ -708,6 +708,8 @@ GPT-2 有一张 $$1024 \times 768$$ 的表（`wpe`，word position embedding）�
 
 GPT-2 的 `n_positions = 1024`，所以表有 1024 行；行数和上下文长度是同一个数。这种做法的代价是上限被**写死在参数里**：第 1025 个位置没有训练过的表行，推理时不能直接超过 1024；想加长，只能扩表并训练新增行。
 
+1024 在当时不算小：早一年的 BERT 是 512，晚一年的 GPT-3 是 2048，两者用的也是位置表。
+
 #### 2.2 方法二：不加向量，转角度
 
 Llama 之后的模型用 RoPE（旋转位置编码）：不改输入向量，而是在 attention 算 $$q \cdot k$$ 之前，把 $$q$$、$$k$$ 按各自的位置旋转一个角度（[《算法工程师的数学（03）：正交与旋转、特征值与 <span class="inline-tip" data-tip="singular value decomposition：奇异值分解">SVD</span>》](/orthogonal-rotation-svd-and-low-rank.html)的正交矩阵），使得两者的内积只依赖**位置差**。它不需要那张表。本篇的玩具模型和 GPT-2 都用方法一，下面的 2 维例子把两种方法各算一遍。

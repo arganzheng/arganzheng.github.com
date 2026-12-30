@@ -221,7 +221,7 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 <aside class="notes" markdown="1">
 原文 /transformer-token-journey-training.html。随机初始化 loss ≈ ln V：16 词 2.78、GPT-2 词表 10.8、65 字符 4.17。反向要用前向中间量，激活与 B × T 成正比。
 取 batch：切 B 段、每段 T + 1 个连续 token，前 T 个是输入、后 T 个是目标，共 B × T 个预测，前文长度 1～T 都有。T 不超过上下文长度上限；nanoGPT 两者同为 block_size。
-上下文长度：上限是硬限制（wpe 只有 block_size 行），训练用过的最大 T 是软限制。玩具实验（上限 8）：可训练位置表、T = 5 训练，位置 5 只猜对 39.6%；同样结构 T = 8 训练全对；固定正弦位置、T = 5 训练在这个任务上也全对——超过训练长度是「没有保证」，不是「一定不行」。
+上下文长度：上限是硬限制（wpe 只有 block_size 行；BERT 512、GPT-2 1024、GPT-3 2048），训练用过的最大 T 是软限制。玩具实验（上限 8）：可训练位置表、T = 5 训练，位置 5 只猜对 39.6%；同样结构 T = 8 训练全对；固定正弦位置、T = 5 训练在这个任务上也全对——超过训练长度是「没有保证」，不是「一定不行」。
 teacher forcing 指的是每个位置的输入用真实文本，不用模型自己上一步的预测。
 算交叉熵前把 logits 拍平成 [B·T, V]、targets 拍平成 [B·T]：F.cross_entropy 按一行一个样本收输入，各位置的 loss 互不相干。
 训练不需要 KV cache：一段数据只前向一次，K、V 当场用完；下一步换了 batch、参数也变了，存下来也对不上。
@@ -342,6 +342,7 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 
 <aside class="notes" markdown="1">
 加速比：256 + 256 时无 cache 前向 98,176 个位置、有 cache 512 个，差 192 倍，实测 4.2 倍——模型小，每次调用的固定开销占大头。同一次运行里生成 16 / 64 / 256 / 768 个是 2.6 / 3.1 / 4.2 / 9.1 倍：生成越长越大；也跟机器和线程数有关，重跑几遍 256 + 256 在 3.8～5.9 倍之间。有 cache 的耗时接近线性：每步 decode 从 0.69 ms 涨到 0.84 ms，其中 0.06 ms 是 torch.cat 每步复制整份 cache，推理引擎预先分配显存块、不复制。
+KV cache 做小：GQA 让 4 个 Q 头共用一组 K、V，每 token 从 512 KiB 降到 128 KiB；MLA 把每个 token 的 K、V 一起压成一个低维向量再存。
 裁左边：玩具模型上限 8，第 9 个 token 进来时留下的 7 个 token 位置各减 1，第 0 层 K 最大相差 0.1633，和 K 本身一样大；之后每步都要重算 8 个 token。
 decode 拼 batch：GPT-2 small 在 A100 上按峰值粗算，B 从 1 到 32，读权重仍约 0.12 ms，计算从 0.0008 ms 增到 0.026 ms。每个请求步末长度是 1,024 时，读历史 KV 加写新增 KV 从 0.019 ms 增到 0.604 ms：权重能摊，KV 随请求数增长。prefill 从空缓存写入 1,024 个 token 的 KV 约 0.019 ms。这些不是实测延迟。
 </aside>
