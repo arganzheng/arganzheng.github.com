@@ -425,7 +425,7 @@ Only what the repo does not show. Series are named by key.
   mig-parted v0.15.2, Network Operator v26.10.1, k8s-rdma-shared-dev-plugin v1.5.4, Multus
   v4.3.2, Kueue v0.21.2, Volcano v1.16.1, Kubeflow Trainer v2.4.0, KubeRay v1.8.0, Slinky
   slurm-operator v1.3.0, JobSet v0.13.0, HAMi v2.11.1, KServe v0.21.0, LWS v1.1.0, GIE v1.6.2,
-  llm-d v1.1.0, llm-d-router v1.1.0, Triton v2.76.0, KEDA v2.21.2, OpenCost v1.122.0,
+  llm-d v1.1.0, llm-d-router v1.1.0, Triton v2.76.0, KEDA v2.21.2, Dynamo v1.8.0, OpenCost v1.122.0,
   containerd v2.3.5, CNI spec v1.3.1, CNI plugins v1.9.1, flannel v0.28.9 (+ its CNI plugin
   v1.9.1-flannel3). Shallow
   clones at `~/Code/<repo>-<tag>` (e.g. `~/Code/kueue-v0.21.2`, `~/Code/triton-server-v2.72.0`).

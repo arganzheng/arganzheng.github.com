@@ -363,7 +363,7 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 > **一个推理引擎怎样变成可以对外提供的 API？**
 
-Serving 平台（KServe / Triton Inference Server / Ray Serve）怎样部署副本、按什么指标扩缩；模型网关怎样路由请求，怎样按租户限额、按 token 计费。MaaS 怎样把一个请求在多家供应商之间路由、切换和对账。
+Serving 平台（KServe / Triton Inference Server / Ray Serve / llm-d / Dynamo）怎样部署副本、按什么指标扩缩；模型网关怎样路由请求，怎样按租户限额、按 token 计费。MaaS 怎样把一个请求在多家供应商之间路由、切换和对账。
 
 ### 支线：MLOps / LLMOps
 
