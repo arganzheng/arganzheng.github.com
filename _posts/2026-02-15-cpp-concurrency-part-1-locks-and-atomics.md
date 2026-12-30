@@ -1,8 +1,8 @@
 ---
 layout: post
 series: cpp-for-ai-infra
-title: "C++ 在 AI-Infra（11）：并发（上）——共用的数据怎样保护：锁、条件变量与原子操作"
-subtitle: "Concurrency, Part 1: Protecting Shared Data with Locks, Condition Variables and Atomics"
+title: "C++ 在 AI-Infra（11）：并发（上）——多线程与同步：线程、锁、条件变量与原子操作"
+subtitle: "Concurrency, Part 1: Threads and Synchronization with Locks, Condition Variables and Atomics"
 tags: [C++, AI, AI-Infra]
 catalog: true
 date: 2026-02-15 12:00:00
@@ -36,7 +36,7 @@ Watchdog caught collective operation timeout: ... ran for ... milliseconds befor
 
 本文要回答的核心问题是：
 
-> **几个线程共用一份数据，怎样才不出错？什么时候用锁，什么时候用 `std::atomic`？[^q3]**
+> **C++ 里怎样让几个线程一起干活？它们共用一份数据时，什么时候用锁，什么时候用 `std::atomic`？[^q3]**
 
 ## 一、总览
 
@@ -44,23 +44,25 @@ Watchdog caught collective operation timeout: ... ran for ... milliseconds befor
 
 并发分上下两篇，合起来回答一个问题：**几个线程同时跑 C++ 代码，怎样才不互相干扰？**
 
-办法有两类，正好一篇讲一类：
+先要会启动线程、等它、拿回它的结果，再解决互相干扰的问题。办法有两类，一篇讲一类：
 
-- **上篇：数据必须共用，就保护它**。任务队列、登记表、`Tensor` 的引用计数，几个线程都要读写同一份。用锁、条件变量或原子操作，让它们不撞在一起。
-- **下篇：能不共用，就不共用**。每个线程自己存一份，循环切成几块各写各的，GPU 任务排进队列。没有共用，就不用加锁。
+- **上篇：多线程与同步**。从 `std::thread` 讲起。任务队列、登记表、`Tensor` 的引用计数，几个线程都要读写同一份，就用锁和原子操作保护；要等别的线程，就用条件变量和 `future`。
+- **下篇：怎样做到不共用**。每个线程自己存一份，循环切成几块各写各的，GPU 任务排进队列。没有共用，就不用加锁。
 
 两篇都是讲完一种机制，马上看 PyTorch 或 vLLM 里用它的地方。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
-%% 图：并发两篇的主线：必须共用的数据怎样保护，能不共用的怎样避免共用
+%% 图：并发两篇的主线：上篇讲线程怎样启动、互斥和等待，下篇讲怎样避免共用
 flowchart TB
-    subgraph UP["上篇：数据必须共用，用锁和原子操作保护，不丢更新、不读到一半"]
+    subgraph UP["上篇：多线程与同步，几个线程一起干活，共用数据而不出错"]
         direction TB
+        A0["<b>启动线程：std::thread</b><br/>• 参数怎样传进去，join 等它结束<br/>• 数据竞争：同时改一个数，结果会少"]
         A1["<b>加锁：保护任意多的数据</b><br/>• mutex：同一时刻只让一个线程进来<br/>• 读写锁：读的可以一起进来<br/>• 显存分配器、通信组登记表"]
         A2["<b>等另一个线程</b><br/>• 条件变量：队列空了就睡着等<br/>• future：拿回结果或者异常<br/>• 线程池、PyTorch 的 Future"]
         A3["<b>原子操作：只保护一个数</b><br/>• 读、改、写一步完成<br/>• 内存序：看到标志，就能看到数据<br/>• 引用计数、只初始化一次"]
         A4["<b>合起来用</b><br/>• ProcessGroupNCCL 的后台线程"]
+        A0 -- "共用的数据要保护" --> A1
         A1 -- "要的东西还没好" --> A2
         A2 -- "只改一个数，锁太重" --> A3
         A3 --> A4
@@ -76,13 +78,13 @@ flowchart TB
     A4 -- "锁要排队，能不能不共用" --> B1
     classDef up fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef down fill:#fde7c8,stroke:#c98a00,color:#222
-    class A1,A2,A3,A4 up
+    class A0,A1,A2,A3,A4 up
     class B1,B2,B3 down
 ```
 
 | 篇 | 回答的问题 | 读完能做的事 |
 |---|---|---|
-| 上篇（本文） | 几个线程共用一份数据，怎样才不出错？ | 认出数据竞争；知道用锁、条件变量还是 `atomic`；看懂引用计数的内存序和 watchdog |
+| 上篇（本文） | 怎样让几个线程一起干活，共用数据时不出错？ | 会启动线程、拿回结果；认出数据竞争；知道用锁、条件变量还是 `atomic`；看懂引用计数的内存序和 watchdog |
 | [下篇](/cpp-concurrency-part-2-thread-local-and-parallelism.html) | `torch.no_grad()` 为什么不影响别的线程？算子怎样并行？ | 自己写一个守卫；说清哪些状态会跟到另一个线程；知道 `parallel_for` 里能写什么 |
 
 Table: 并发两篇的分工
@@ -1338,7 +1340,9 @@ use_count after 800000 copies = 1
 
 ## 十、本文小结
 
-**几个线程共用一份数据，怎样才不出错？** 先问这份数据是什么样的，再选工具：
+用 `std::thread` 启动线程，结束前一定要 `join()`；参数默认是拷贝进去的，要共用得写明 `std::ref`。
+
+**几个线程共用一份数据，或者要等对方时，用什么？** 看是哪种情况：
 
 | 情况 | 用什么 | PyTorch、vLLM 里的例子 |
 |---|---|---|
@@ -1350,7 +1354,7 @@ use_count after 800000 copies = 1
 | 用一个标志告诉别人「数据好了」 | 写标志用 `release`，读标志用 `acquire` | 引用计数减一、`call_once` |
 | 只做一次 | 函数里的 `static`，或 `call_once` | CUDA 的 stream 池 |
 
-Table: 共用的数据怎样保护
+Table: 线程之间怎样同步
 
 拿不准时用 `mutex`；`atomic` 拿不准内存序，就不写参数。用锁时记住三条：每一处访问都要加锁，拿着锁时不调用别人传进来的函数，不要拿着一把锁去等另一把。
 
@@ -1419,4 +1423,4 @@ Table: 共用的数据怎样保护
 [^q0]: 登记和检查在两个线程上，都要改同一个链表。不加锁就是数据竞争：一个线程正在插入，另一个正在遍历或删除，链表的指针可能只改了一半。详见[第二章](#二stdthread-与数据竞争)、[第三章](#三stdmutex一次只让一个线程进来)。
 [^q1]: 等「要停了」这个条件，最多等 100 毫秒，到时间就醒来查一遍表。睡着时锁是放开的，醒来后重新加锁，所以训练线程可以照常登记。详见[第四章](#四条件变量与-future等另一个线程)、[第八章](#八综合processgroupnccl-的后台线程)。
 [^q2]: 它们各是一个数，每次修改都是一个操作，用 `std::atomic` 就够。`heartbeat_` 还不能用锁：读它的线程正是要判断 watchdog 是不是拿着锁卡住了。详见[第五章](#五stdatomic不可分割的读改写)、[第八章](#八综合processgroupnccl-的后台线程)。
-[^q3]: 几个数据要一起变，或者是容器，用 `std::mutex`；只有一个数，每次修改都能写成一个操作，用 `std::atomic`。要等别的线程，用条件变量或 `future`。详见[第十章](#十本文小结)。
+[^q3]: 用 `std::thread` 启动，用 `join()` 等它结束。共用的数据：几个数据要一起变，或者是容器，用 `std::mutex`；只有一个数，每次修改都能写成一个操作，用 `std::atomic`。要等别的线程，用条件变量或 `future`。详见[第十章](#十本文小结)。

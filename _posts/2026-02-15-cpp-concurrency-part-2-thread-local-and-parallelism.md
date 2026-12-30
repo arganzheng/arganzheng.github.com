@@ -9,7 +9,7 @@ date: 2026-02-15 18:00:00
 updated: 2026-12-30
 ---
 
-[上篇](/cpp-concurrency-part-1-locks-and-atomics.html)讲的是几个线程必须共用一份数据时怎样保护：加锁、等待、原子操作。锁写对了也有代价，线程要排队，漏一处就出错。本篇接着讲另一类办法：**从一开始就不共用**。先看一行几乎人人都写过的代码：
+[上篇](/cpp-concurrency-part-1-locks-and-atomics.html)讲了怎样启动线程，以及线程之间怎样同步：加锁、等待、原子操作。锁写对了也有代价，线程要排队，漏一处就出错。本篇接着讲另一类办法：**从一开始就不共用**。先看一行几乎人人都写过的代码：
 
 ```python title="关掉梯度"
 with torch.no_grad():
@@ -1237,7 +1237,7 @@ void parallel_for(int64_t begin, int64_t end, int64_t grain_size,
 
 ### 2. 两篇合起来：哪些各有一份，哪些大家共用
 
-上篇讲共用的数据怎样保护，本篇讲怎样不共用。真实的程序里两类总是同时出现，以 `torch.no_grad()` 为线索，连起来是这样一张图：
+上篇讲多线程与同步，本篇讲怎样不共用。真实的程序里两类总是同时出现，以 `torch.no_grad()` 为线索，连起来是这样一张图：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%
