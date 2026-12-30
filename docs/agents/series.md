@@ -377,7 +377,7 @@ Only what the repo does not show. Series are named by key.
 
 ### `gpu-cluster-and-resources`, `model-serving-platform`, `model-release-and-operations`
 
-- 14 `gpu-cluster-and-resources`: 00·上 / 中 / 下 Kubernetes primers (no lab) → 01 需求 → 一张卡 (02 容器里的 GPU,
+- 14 `gpu-cluster-and-resources`: 00-1 / 00-2 / 00-3 Kubernetes primers (no lab) → 01 需求 → 一张卡 (02 容器里的 GPU,
   03 GPU 共享与切分) → 一组卡 (04 AI 任务调度, 05 RDMA 进容器, 06 DRA, 07 存储与 checkpoint I/O) → 整个集群 (08 集群可靠性) → 09 recap.
   05 and 06 share one day: their order is the time in `date:`. Everything about DRA (objects, claims, driver maturity,
   pairing, ComputeDomain) lives in 06; 02 / 03 / 05 keep one sentence and a link.

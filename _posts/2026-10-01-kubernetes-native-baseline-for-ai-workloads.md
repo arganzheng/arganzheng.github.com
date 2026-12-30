@@ -310,7 +310,7 @@ kubectl -n ai-basics exec pair -c writer -- wget -qO- http://localhost:8080/log.
 **说明**：
 
 - **沙箱先于容器。**沙箱（PodSandbox）是 kubelet 和容器运行时之间的接口 CRI 里的概念：Pod 级别的隔离环境，持有容器共用的命名空间和 IP。kubelet 先调 `RunPodSandbox` 让运行时建沙箱，再把各个容器放进去。所以 Pod 的 IP 属于整个 Pod，不属于某个容器。
-- **沙箱具体是什么，由运行时决定。**containerd 配 runc 时，沙箱是一个 pause 容器（[containerd v2.3.5 默认的镜像](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/config/config.go)是 `registry.k8s.io/pause:3.10.2`），它的进程 `/pause` 一直睡着，占住网络、IPC、UTS 三个命名空间和 Pod 自己的 `/dev/shm`，业务容器重启时这些都不变。Kata Containers 这类运行时把沙箱做成一台轻量虚拟机。runc 下各部分归谁见本节最后的提示块。
+- **沙箱具体是什么，由运行时决定。**containerd 配 runc 时，沙箱是一个 pause 容器（[containerd v2.4.4 默认的镜像](https://github.com/containerd/containerd/blob/v2.4.4/internal/cri/config/config.go)是 `registry.k8s.io/pause:3.10.2`），它的进程 `/pause` 一直睡着，占住网络、IPC、UTS 三个命名空间和 Pod 自己的 `/dev/shm`，业务容器重启时这些都不变。Kata Containers 这类运行时把沙箱做成一台轻量虚拟机。runc 下各部分归谁见本节最后的提示块。
 - **资源上限分两层。**kubelet 先为 Pod 建一个 cgroup，沙箱和容器的 cgroup 都放在它下面。每个容器的 `limits` 管它自己；每个容器都写了 `limits` 时，加起来就是 Pod 这一层的上限。
 - **每个容器有自己的文件系统。**只有挂了同一个卷的目录才共享；`writer` 的 `/tmp` 和 `reader` 的 `/tmp` 互不相干。
 - **一个 Pod 只在一台节点上。**一个训练作业有 4 个节点，就至少要 4 个 Pod；一个 Pod 不能横跨两台机器。
@@ -328,7 +328,7 @@ kubectl -n ai-basics exec pair -c writer -- wget -qO- http://localhost:8080/log.
 >
 > Table: runc 下 Pod 的命名空间和 cgroup 各归谁
 >
-> 源码见 containerd v2.3.5 的 [`sandbox_run.go`](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/server/sandbox_run.go)（先建网络命名空间再调 CNI）、[`podsandbox/sandbox_run_linux.go`](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/server/podsandbox/sandbox_run_linux.go)（pause 的 cgroup 放在 kubelet 传来的 Pod 级 cgroup 下）和 [`WithPodNamespaces`](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/opts/spec_opts.go)（业务容器加入 pause 的网络、IPC、UTS 命名空间）。
+> 源码见 containerd v2.4.4 的 [`sandbox_run.go`](https://github.com/containerd/containerd/blob/v2.4.4/internal/cri/server/sandbox_run.go)（先建网络命名空间再调 CNI）、[`podsandbox/sandbox_run_linux.go`](https://github.com/containerd/containerd/blob/v2.4.4/internal/cri/server/podsandbox/sandbox_run_linux.go)（pause 的 cgroup 放在 kubelet 传来的 Pod 级 cgroup 下）和 [`WithPodNamespaces`](https://github.com/containerd/containerd/blob/v2.4.4/internal/cri/opts/spec_opts.go)（业务容器加入 pause 的网络、IPC、UTS 命名空间）。
 
 Pod 的 IP 从哪里来，见[五、Pod 网络](#五pod-网络每个-pod-一个-ip)。
 
@@ -719,10 +719,10 @@ sequenceDiagram
 
 **说明**：
 
-- **先有网络命名空间，再起 pause 容器。**[containerd v2.3.5 的 `RunPodSandbox`](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/server/sandbox_run.go) 先建命名空间、调 CNI，网络配好后才在里面启动 pause 容器；之后 Pod 的各个容器都加入这个命名空间，所以共用 eth0 和 IP。
+- **先有网络命名空间，再起 pause 容器。**[containerd v2.4.4 的 `RunPodSandbox`](https://github.com/containerd/containerd/blob/v2.4.4/internal/cri/server/sandbox_run.go) 先建命名空间、调 CNI，网络配好后才在里面启动 pause 容器；之后 Pod 的各个容器都加入这个命名空间，所以共用 eth0 和 IP。
 - **flannel 插件自己不建网卡。**它读 flanneld 写好的 `/run/flannel/subnet.env`（本节点网段、MTU），把配置改写后交给 bridge 插件；bridge 插件建网桥和 veth，再调 host-local 插件分地址（[flannel 的 CNI 插件](https://github.com/flannel-io/cni-plugin/blob/v1.9.1-flannel3/flannel_linux.go)）。这种一个插件调另一个的做法叫委托（delegate），CNI 规范允许。
 - **host-local 用文件记账。**每分出一个地址，就在 `/var/lib/cni/networks/<网络名>/` 下建一个以 IP 为名的文件，内容是容器 ID 和网卡名；Pod 删除时 containerd 调 `DEL`，文件随之删掉。
-- **containerd 只把 eth0 的地址报给 kubelet。**[containerd 只看名为 `eth0` 的网卡](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/server/sandbox_run.go)上的 IP，第一个作为 `network.ip`，其余（双栈时的 IPv6）作为 `additional_ips`；kubelet 把它们写进 `status.podIPs`。插件在 eth0 之外建的网卡，Kubernetes 看不到（第 6 节）。
+- **containerd 只把 eth0 的地址报给 kubelet。**[containerd 只看名为 `eth0` 的网卡](https://github.com/containerd/containerd/blob/v2.4.4/internal/cri/server/sandbox_run.go)上的 IP，第一个作为 `network.ip`，其余（双栈时的 IPv6）作为 `additional_ips`；kubelet 把它们写进 `status.podIPs`。插件在 eth0 之外建的网卡，Kubernetes 看不到（第 6 节）。
 
 containerd 读哪个配置文件，也有规定：
 
@@ -750,7 +750,7 @@ containerd 读哪个配置文件，也有规定：
 
 **说明**：
 
-- **只加载第一个文件。**containerd v2.3.5 默认的 `max_conf_num` 是 1：把 `/etc/cni/net.d/` 里的文件按名字排序，只用第一个。文件名前的数字就是用来排先后的。
+- **只加载第一个文件。**containerd v2.4.4 默认的 `max_conf_num` 是 1：把 `/etc/cni/net.d/` 里的文件按名字排序，只用第一个。文件名前的数字就是用来排先后的。
 - **`plugins` 是一条链。**`ADD` 时按顺序调用：`flannel` 建网卡、分地址，`portmap` 再按 Pod 的 `hostPort` 写端口映射规则。
 - **`name` 是网络名。**host-local 的记账目录 `/var/lib/cni/networks/cbr0/` 就用这个名字。
 

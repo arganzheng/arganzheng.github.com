@@ -696,6 +696,7 @@ GPU Operator v26.7.3 里，GPU 走 DRA 要换成一个单独的 `GPUCluster` 对
 |---|---|
 | Kueue v0.21.2 | 配额按 `DeviceClass` 映射到资源名计算；老写法、`firstAvailable`、共享计数器、可消耗容量都是 Beta，默认开启。除整机要网卡这类被排除的类以外，不支持 `allocationMode: All` |
 | Volcano v1.16.1 | 复用 kube-scheduler 的 `DynamicResources` 插件，在 predicates 插件里打开 |
+| KAI Scheduler v0.22.0 | 调度时把选好的设备写进它自己的 `BindRequest`，再由 Binder 写回 `ResourceClaim` 的 status |
 | Cluster Autoscaler 1.36.2 | 默认支持节点本地的设备；要求一个节点组里各节点的设备完全相同；能不能从 0 台扩起，看云厂商的实现 |
 
 Table: 调度与扩缩容组件对 DRA 的支持

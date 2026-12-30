@@ -58,16 +58,17 @@ flowchart LR
         direction TB
         P4["04 调度"]
         P5["05 RDMA"]
-        P6["06 存储"]
+        P6["06 DRA"]
+        P7["07 存储"]
     end
-    P7["07 集群可靠性"]
+    P8["08 集群可靠性"]
     ONE --> MANY
-    MANY --> P7
+    MANY --> P8
 ```
 
 ---
 
-## 00·上 · 读本系列需要的 Kubernetes 最小集
+## 00-1 · 读本系列需要的 Kubernetes 最小集
 
 **Pod 能运行、能接流量和作业已完成，是三个状态。**
 {: .concl}
@@ -107,9 +108,15 @@ Job 和 Pod 之间没有 ReplicaSet：Job 不做滚动更新。失败次数默�
 每个 Pod 一个 IP，Pod 之间不做 NAT；containerd 建沙箱时调 CNI 插件建 veth、从本节点网段分地址。集群内部三类地址：节点 IP（物理网络）、Pod IP（集群网段按节点切段）、ClusterIP（只在节点的转发规则里），三段互不重叠。flannel VXLAN 每包多 50 字节头部（MTU 1500 → 1450）。Kubernetes 只认 eth0 的地址，Service、NetworkPolicy、DNS 都围着它转；RDMA 用的第二张网卡要靠 Multus。
 </aside>
 
+<!-- v -->
+
+### 调度：高优先级 Pod 怎样抢到位置
+
+![PriorityClass 抢占：高优先级 Pod 放不下时，调度器赶走谁](/img/in-post/kubernetes-native-baseline-preemption.svg){: style="max-height: 440px"}
+
 ---
 
-## 00·中 · Kubernetes 扩展机制全景：一个 Pod 经过的各站
+## 00-2 · Kubernetes 扩展机制全景：一个 Pod 经过的各站
 
 **AI 平台的组件都挂在 K8s 留出的扩展点上**
 
@@ -132,9 +139,15 @@ Job 和 Pod 之间没有 ReplicaSet：Job 不做滚动更新。失败次数默�
 Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不是 API 对象类型；准入先改后验、都在写 etcd 之前；控制器的队列只存键、Reconcile 水平触发；改变调度三条路：加插件、换调度器、调度前排队；扩展资源只是名字 + 整数；kubelet 建 Pod 依次调 CSI、CRI，containerd 调 CNI、CDI。
 </aside>
 
+<!-- v -->
+
+### 改变调度的三条路
+
+![加插件、换调度器、调度前排队：三条路各在哪一步起作用](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-three-ways.svg){: style="max-height: 440px"}
+
 ---
 
-## 00·下 · Kubernetes 实战：五个平台场景，从原生写法到扩展组件
+## 00-3 · Kubernetes 实战：五个平台场景，从原生写法到扩展组件
 
 **每个场景：自带对象配一遍 → 验证 → 出错时看哪 → 换成扩展组件**
 
@@ -161,6 +174,16 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 ### 一条 FailedScheduling 消息怎么读
 
 ![一条 FailedScheduling 消息怎么读：每段对应调度的哪一步、哪几个节点](/img/in-post/kubernetes-in-practice-five-scenarios-native-to-extensions-failedscheduling.svg){: style="max-height: 440px"}
+
+<!-- v -->
+
+### 节点掉线：每一步发生什么
+
+![gpu-2 断网后，Node、两个 rank 的 Pod 和 Job 在四个时刻的状态](/img/in-post/kubernetes-in-practice-five-scenarios-native-to-extensions-node-lost.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+约 50 秒标成 NotReady，再过 60 秒（自己写的容忍时间）Pod 变成 Terminating，之后一直停着：kubelet 失联，没人确认容器停了。先确认节点关机，再打 out-of-service 污点或删 Node。
+</aside>
 
 ---
 
@@ -339,9 +362,22 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 | A、B 各 16 卡配额，A 提交 32 卡，B 空闲 | 结果 |
 |---|---|
-| Volcano | 借 B 的 16 卡起；B 回来时默认 actions 不含 `reclaim`——不还 |
+| Volcano | 借 B 的 16 卡起；B 回来时默认 actions 里没有回收——不还 |
 | Kueue | cohort 借用起；默认 `reclaimWithinCohort: Never`——不还 |
 | Slurm | 不借：`GrpTRES` 是硬配额，32 > 16，T 一直 Pending |
+
+<!-- v -->
+
+
+### Volcano 的 `reclaim` 会拆散一组
+
+**gang 在第一层说「不行」，Volcano 接着问第二层；要整组收回用 `gangreclaim`**
+
+![同一次 reclaim，gang 与 capacity 分两层和放同一层的结果](/img/in-post/ai-job-scheduling-reclaim-tiers.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+在 kind 里跑过（GPU 数假报、CPU 训练）：T 是 4 个 Pod、32 卡，b 要 16 卡。默认分层加 reclaim，T 被驱逐 2 个 Pod，剩 2 个空等；所有插件放一层，T 不动、b 停在 Inqueue；gangreclaim，T 整个被驱逐。来要卡的任务要先能入队：默认 overcommit-factor 1.2，32 × 1.2 − 32 = 6.4，小于 16，b 停在 Pending。
+</aside>
 
 <!-- v -->
 
@@ -357,6 +393,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 - Volcano：`guarantee ≤ deserved ≤ capability`；Kueue：`nominalQuota` / `borrowingLimit` / `lendingLimit` + 三个抢占开关
 - 抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$；4 个 Pod 起了 3 个就占着 24 张卡等同伴，两个这样的任务就是死锁
+- 只要 gang：Kubernetes v1.38 原生 `PodGroup`（默认关）；要默认就回收：KAI Scheduler
 - 选型现状：GKE 官方文档走 Kueue + kube-scheduler；Volcano 登记的 19 家生产用户里 15 家是国内自建 AI 平台
 
 ---
@@ -375,34 +412,12 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 <!-- v -->
 
 
-### TCP 与 RDMA：数据经过哪些层
-
-![TCP 与 RDMA WRITE：数据经过哪些层、拷贝几次](/img/in-post/rdma-networking-in-containers-tcp-vs-rdma.svg){: style="max-height: 480px"}
-
-<aside class="notes" markdown="1">
-TCP 每次收发都进内核、两次 CPU 拷贝、接收端靠中断；RDMA WRITE 的数据路径上两端内核都不经过（内核旁路），网卡 DMA 直接读写进程的 MR（零拷贝），分段和重传在网卡里做（CPU 卸载）。门铃（doorbell）是映射进进程的网卡寄存器页。
-</aside>
-
-<!-- v -->
-
-
 ### RDMA 怎样绕过内核
 
 ![一次 RDMA WRITE：控制路径经内核，数据路径绕过内核](/img/in-post/rdma-networking-in-containers-verbs-paths.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-控制路径（建 PD、MR、QP、CQ，映射门铃页）经 `/dev/infiniband/uverbsN` 进内核，只做一次；数据路径上进程写 WQE、敲门铃，网卡按 lkey 读本地 MR、按 rkey 写对端 MR，对端进程不被唤醒。容器因此要设备文件、`IPC_LOCK`（或足够大的 memlock）、RDMA 网卡上的 IP。
-</aside>
-
-<!-- v -->
-
-
-### RDMA READ：把对端内存拉回来
-
-![一次 RDMA READ：A 的网卡把 B 的 MR 读回自己的 MR](/img/in-post/rdma-networking-in-containers-rdma-read.svg){: style="max-height: 400px"}
-
-<aside class="notes" markdown="1">
-READ 与 WRITE 用同一套 MR、QP、CQ：读请求不带数据，B 的网卡校验 rkey 后 DMA 读出 MR，响应带数据回到 A，A 的网卡写进本地 MR 再写 CQE；B 的进程和内核都不参与。NCCL 发数据用 WRITE（最后一个带 IMM），READ 只用在 `ncclIbIflush`：GDR 收完数据后经回环 QP 读一次，确保显存里的数据已落地。
+控制路径（建 PD、MR、QP、CQ，映射门铃页）经 `/dev/infiniband/uverbsN` 进内核，只做一次；数据路径上进程写 WQE、敲门铃，网卡按 lkey 读本地 MR、按 rkey 写对端 MR，对端进程不被唤醒。容器因此要设备文件、`IPC_LOCK`（或足够大的 memlock）、RDMA 网卡上的 IP。RDMA 为什么快、READ 与 WRITE 的区别见《通信与互联》的讲义。
 </aside>
 
 <!-- v -->
@@ -429,6 +444,13 @@ READ 与 WRITE 用同一套 MR、QP、CQ：读请求不带数据，B 的网卡�
 <aside class="notes" markdown="1">
 物理网卡在内核里有两个身份：`mlx5_core` 建网口（有 IP，CNI 把它或它的子接口变成 Pod 里的 `net1`，用于带外握手），`mlx5_ib` 建 RDMA 设备 `mlx5_0`，`ib_uverbs` 再建 `/dev/infiniband/uverbs0`（device plugin 挂进 Pod，数据从这里走）。`rdma link` 查两者对应。
 </aside>
+
+<!-- v -->
+
+
+### RDMA netns 的两种模式
+
+![RDMA netns 的两种模式：宿主机和两个 Pod 各看得到哪些 RDMA 设备](/img/in-post/rdma-networking-in-containers-netns-modes.svg){: style="max-height: 440px"}
 
 <!-- v -->
 
@@ -494,7 +516,7 @@ device plugin 只报一个整数，说不清四件事：显存够大的卡、半
 
 ---
 
-## 07 · 存储与 checkpoint I/O：先改形态再买带宽
+## 07 · 存储与 checkpoint I/O：先看铺法，再改形态，最后买带宽
 
 **分片 + 异步把写带宽需求从 16.7 降到 0.56 GB/s**
 
@@ -503,6 +525,17 @@ device plugin 只报一个整数，说不清四件事：显存够大的卡、半
 <aside class="notes" markdown="1">
 原文 /storage-and-checkpoint-io.html。
 结论原文：三类负载画像不同——数据集小块随机读靠缓存层，checkpoint 大块顺序写靠并行文件系统的聚合吞吐，权重一写多读靠本地 NVMe 缓存；CSI 只是接口。分片让每个 rank 写自己那份，异步把停顿变成 D2H 拷贝、把带宽需求从 16.7 GB/s 降到 0.56 GB/s（约 30 倍；留余量取 2–3 GB/s 是 6–8 倍）。
+</aside>
+
+<!-- v -->
+
+
+### 同样 1 TB，铺法不同差 16 倍
+
+![1 TB 的三种铺法：格子里是每个存储目标分到多少，最忙的那个决定时间](/img/in-post/storage-and-checkpoint-io-ost-load.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+16 个存储目标、每个 1.25 GB/s（示意数字）。一个文件、条带数 1：13 分钟；64 个文件轮流铺：50 秒；落点不匀：100 秒。按目录设条带：checkpoint 设小，单个大权重文件铺满；布局在建文件时定，之后不变。
 </aside>
 
 <!-- v -->
@@ -520,7 +553,8 @@ device plugin 只报一个整数，说不清四件事：显存够大的卡、半
 
 ### 要点
 
-- 70B BF16 权重 140 GB：1 GB/s 两分多钟；分发顺序本地 NVMe 缓存 → P2P → 权重进镜像
+- 70B BF16 权重 140 GB：1 GB/s 两分多钟；分发先用本地 NVMe 缓存，首个副本等不起加流式加载，规模大了加 P2P
+- 一天写 48 TB：最近 3 份 + 每 4 小时一份 + 每天一份
 
 <!-- v -->
 
@@ -534,7 +568,7 @@ device plugin 只报一个整数，说不清四件事：显存够大的卡、半
 
 ### 常见误区
 
-- 「checkpoint 写不完只能买更快的存储」——先改形态：分片 + `dcp.async_save`
+- 「checkpoint 写不完只能买更快的存储」——先看文件铺开了没有，再改形态：分片 + `dcp.async_save`
 
 ---
 
@@ -588,6 +622,13 @@ flowchart LR
 <!-- v -->
 
 
+### 迁走推理副本：先补后停
+
+![迁走节点上的推理副本：直接驱逐与先补后停](/img/in-post/cluster-reliability-gpu-node-lifecycle-inference-drain.svg){: style="max-height: 440px"}
+
+<!-- v -->
+
+
 ### 128 台要备几台（离开时间为假设）
 
 | 换件要多久 | 平均缺几台 | 95% 的把握备几台 |
@@ -600,9 +641,9 @@ flowchart LR
 
 ---
 
-## 贯穿线：GPU 是不透明整数，同一个洞贯穿五篇
+## 贯穿线：GPU 是不透明整数，同一个洞贯穿六篇
 
-![GPU 是不透明整数：节点对象里的一个整数，五篇各自的补法](/img/in-post/gpu-cluster-and-resources-series-recap-opaque-integer.svg){: style="max-height: 480px"}
+![GPU 是不透明整数：节点对象里的一个整数，六篇各自的补法](/img/in-post/gpu-cluster-and-resources-series-recap-opaque-integer.svg){: style="max-height: 480px"}
 
 ---
 
@@ -612,7 +653,7 @@ flowchart LR
 |---|---|---|
 | GPU 是不透明整数 | device plugin | 无属性、不共享 → DRA |
 | 一张卡太大 | MIG / HAMi / 时间片 | 几何刚性 / 故障域整卡 / OOM 蔓延 |
-| Pod 独立 | gang（Kueue / Volcano） | 借了不还；3/4 起来就占卡等同伴 |
+| Pod 独立 | gang（Kueue / Volcano） | 默认借了不还；3/4 起来就占卡等同伴 |
 | overlay 网卡 | Multus + RDMA plugin | 三层任一缺项静默回落 |
 | 节点只有心跳 | 按 Xid 自动隔离与复验 | 误报会减少可用节点，要有熔断 |
 
@@ -651,7 +692,7 @@ checkpoint 比写它的作业活得长，所以作业可以死，节点可以随
 
 - 「借出去的卡自然会收回」——默认不还
 - 「多机训练慢但没报错，不是网络问题」——静默回落 Socket
-- 「checkpoint 写不完只能买存储」——先改异步
+- 「checkpoint 写不完只能买存储」——先看条带，再改异步
 - 「一张卡标成 Unhealthy，节点就安全了」——其余 7 张卡照样接任务
 - 「出现 Xid 就是卡坏了」——13、31 多为程序错误
 - 「重启后不再报错就可以放回」——先复验
@@ -669,7 +710,7 @@ checkpoint 比写它的作业活得长，所以作业可以死，节点可以随
 | 04 | guarantee ≤ deserved ≤ capability；默认借了不还 |
 | 05 | `NCCL_DEBUG=INFO`；`NCCL_NET_GDR_LEVEL` 默认 `PXB` |
 | 06 | 成对靠 `matchAttribute: …/pcieRoot`；可消耗容量只记账 |
-| 07 | 同步 16.7 GB/s vs 异步 0.56 |
+| 07 | 同步 16.7 GB/s vs 异步 0.56；最忙的存储目标决定时间 |
 | 08 | 128 台备 1 到 3 台；修好先复验再放回 |
 
 ---

@@ -8,7 +8,7 @@ catalog: true
 date: 2026-10-10 20:00:00
 ---
 
-这个系列回答了一个问题：**一个 GPU 集群如何被切分、调度和喂饱，节点坏了怎样修好再放回来**。[《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)从一个 Pending 的 GPU Pod 出发，列出引擎对平台的需求。接着讲一张卡：[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)、[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)；再讲一组卡：[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)、[《RDMA 进容器》](/rdma-networking-in-containers.html)、[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)；最后讲整个集群：[《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html)。在它们之前，三篇前置文章铺垫 Kubernetes 本身：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲原生对象，[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)讲各篇反复用到的扩展机制，[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)用这些概念配出训练作业、推理服务和多团队共用。
+这个系列回答了一个问题：**一个 GPU 集群如何被切分、调度和喂饱，节点坏了怎样修好再放回来**。[《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)从一个 Pending 的 GPU Pod 出发，列出引擎对平台的需求。接着讲一张卡：[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)、[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)；再讲一组卡：[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)、[《RDMA 进容器》](/rdma-networking-in-containers.html)、[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html)、[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)；最后讲整个集群：[《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html)。在它们之前，三篇前置文章铺垫 Kubernetes 本身：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲原生对象，[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)讲各篇反复用到的扩展机制，[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)用这些概念配出训练作业、推理服务和多团队共用。
 
 本文不讲新内容，做三件事：把各篇压成一张表并逐篇回顾，把贯穿各篇的几条线拎出来，然后给一套三段式的通关自测。各篇末尾的自测检验的是「这一篇读懂了没有」，这里检验的是「各篇能不能连起来用」：面对一个 Pending、一次变慢、一台反复出错的节点，能不能沿着层次追问下去。
 
@@ -47,10 +47,10 @@ Table: 本系列处理的四个假设、AI 负载怎样违背，以及因此多�
 | [《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html) | 32 卡训练任务与 TP=2 推理服务各列一张需求表，哪几条原生 Kubernetes 满足不了？ | 空缺分缺插件、缺概念、缺信号三种<br/>两类负载都碰到的空缺有三组：GPU 没有属性、没有「一组 Pod」、网络与存储只有接口<br/>平台分资源层与交付层，分界线是"Pod 能跑了" | 训练 13 条原生满足 2 条、推理 5 条满足 1 条<br/>80 GB 卡显式设 0.92：7B 权重 14 GB → KV 约 60 GB，30B 权重 60 GB → KV 约 14 GB<br/>扩容一个副本 5–10 分钟 |
 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) | 驱动 580 + CUDA 13.1 镜像 + 调用 13.1 新 API 能跑吗？驱动 570 呢？ | 四层栈、三条规则：向后兼容无条件<br/>minor version 同大版本内旧驱动跑新 Toolkit（新驱动 API 与 PTX JIT 除外）<br/>forward 跨大版本只有数据中心 GPU + cuda-compat 包 | 基线 12.x ≥ 525.60.13、13.x ≥ 580.65.06<br/>错误码 35 / 36 / 222 / 804<br/>device plugin 只计数、无属性、不跨 Pod 共享<br/>10 GB 镜像冷拉 1–2 分钟 |
 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) | 同一张 A100 40 GB 跑三个小模型：MIG `3g.20gb × 2`、HAMi 切三份、时间片三副本——隔离、吞吐、故障域各怎样？ | 四层共享（不隔离、时间片、MPS、MIG）加 HAMi，K8s 侧都是让一张卡上报成 N 个逻辑设备<br/>时间片无隔离、HAMi 软件隔离但故障域整卡、MIG 连 Xid 都隔离但几何刚性<br/>训练不切 | A100 7 个计算 slice、8 个显存 slice，`3g.20gb × 2` 只能放两个服务<br/>`3g.20gb` = 3/7 算力 + 4/8 带宽<br/>HAMi `deviceSplitCount` 默认 10<br/>时间片下 OOM 会蔓延 |
-| [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) | A、B 各 16 卡配额，A 提交 32 卡任务，B 空闲——Volcano、Kueue、Slurm 里各会怎样？ | Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang；默认值下 Volcano 与 Kueue 借了不还、Slurm 不借 | `guarantee ≤ deserved ≤ capability`<br/>`nominalQuota` / `borrowingLimit` / `lendingLimit` + 三个抢占开关<br/>抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$<br/>4 个 Pod 起了 3 个就占着 24 张卡等同伴，两个这样的任务就是死锁 |
+| [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) | A、B 各 16 卡配额，A 提交 32 卡任务，B 空闲——Volcano、Kueue、Slurm 里各会怎样？ | Volcano 换调度器，按节点上放不放得下做 gang；Kueue 不换调度器，在建 Pod 之前按配额放行<br/>默认值下 Volcano 与 Kueue 借了不还、Slurm 不借<br/>Volcano 要整组收回用 `gangreclaim`，`reclaim` 会拆散一组 | `guarantee ≤ deserved ≤ capability`<br/>`nominalQuota` / `borrowingLimit` / `lendingLimit` + 三个抢占开关<br/>抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$<br/>4 个 Pod 起了 3 个就占着 24 张卡等同伴，两个这样的任务就是死锁 |
 | [《RDMA 进容器》](/rdma-networking-in-containers.html) | 容器里 `nccl-tests` 只有裸机三分之一——Pod 网络、device plugin、NCCL 环境变量三层各可能错在哪？ | NCCL 找不到 RDMA 设备就静默回落 Socket，没有 GDR 也不报错；锁内存权限或接口名不对才直接报错<br/>Multus 给第二张网卡、RDMA device plugin 给 `/dev/infiniband`、`IPC_LOCK` 用来注册内存、peermem / DMA-BUF 给 GDR | `NCCL_NET_GDR_LEVEL` 默认 `PXB`<br/>日志 `NET/IB : No device found.` → `Using network Socket`<br/>连接行没有 `/GDRDMA` 就是 GDR 没开 |
 | [《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html) | device plugin 只报一个整数，要显存够大的卡、半张卡、卡和最近的网卡、跨节点 NVLink 的一组卡，怎样告诉调度器？现在能用吗？ | 驱动用 `ResourceSlice` 写有什么，用户用 `ResourceClaim` 写要什么，调度器选节点的同时挑好设备<br/>重叠的切法用共享计数器，按量分用可消耗容量，成对用 `matchAttribute`<br/>Kubernetes 一侧已 GA，NVIDIA 驱动只有 `ComputeDomain` 正式支持 | 配对的属性是 `resource.kubernetes.io/pcieRoot`<br/>可消耗容量只记账，不隔离<br/>v1.38 默认不为 DRA 设备抢占<br/>同一批卡只归 device plugin 或 DRA 之一 |
-| [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) | 64 卡任务状态约 1 TB、30 分钟写一次、停顿不超过 1 分钟——要多少聚合写带宽？分片与异步各改变哪个数字、代价是什么？ | 同步写按峰值要聚合带宽；分片让每个 rank 写自己那份，异步把停顿变成 D2H 拷贝、把带宽需求从 16.7 降到 0.56 GB/s（留余量取 2–3 GB/s）<br/>数据集、checkpoint、权重三类负载画像不同，CSI 只是接口 | 14 字节/参数 → 70B ≈ 1 TB<br/>30 分钟一次、1 分钟写完 → 16.7 GB/s 聚合、2.1 GB/s 每节点、260 MB/s 每 rank<br/>异步 → 0.56 GB/s，代价每节点约 125 GB pinned 内存 |
+| [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) | 64 卡任务状态约 1 TB、30 分钟写一次、停顿不超过 1 分钟——要多少聚合写带宽？分片与异步各改变哪个数字、代价是什么？ | 带宽来自文件铺到多少台服务器上，最忙的那台决定要写多久<br/>同步写按峰值要聚合带宽；分片让每个 rank 写自己那份，异步把停顿变成 D2H 拷贝、把带宽需求从 16.7 降到 0.56 GB/s（留余量取 2–3 GB/s）<br/>数据集、checkpoint、权重三类负载画像不同，CSI 只是接口 | 14 字节/参数 → 70B ≈ 1 TB<br/>30 分钟一次、1 分钟写完 → 16.7 GB/s 聚合、2.1 GB/s 每节点、260 MB/s 每 rank<br/>异步 → 0.56 GB/s，代价每节点约 125 GB pinned 内存<br/>一天写 48 TB，要定保留策略 |
 | [《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html) | 坏掉的机器怎样离开资源池，修好以后凭什么回来？128 台节点要多备几台？ | 修好的节点回到「待验收」，重新验收通过才放回<br/>先按 Xid 分清硬件故障和程序错误<br/>隔离要抢在任务重启之前，并用熔断限制速度<br/>省机器靠缩短换件时间 | Xid 13、31、43 多为程序错误；48、64、79、95、119 要隔离<br/>验收分单卡、单机、多机三级<br/>故障率每千节点·天 2.34 到 6.50 次<br/>128 台约备 1 到 3 台（换件 5 天是假设） |
 
 Table: 各篇的核心问题、结论与必记公式
@@ -59,8 +59,8 @@ Table: 各篇的核心问题、结论与必记公式
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：各篇之间的前置依赖：箭头尾端的结论被箭头头端当作前提
 flowchart TB
-    B["<b>00·上 Kubernetes 最小集</b>"] --> P0["<b>00·中 Kubernetes 扩展机制全景</b><br/>• CRD 与控制器<br/>• 准入与调度器扩展<br/>• device plugin、CRI"]
-    P0 --> T["<b>00·下 Kubernetes 实战</b>"]
+    B["<b>00-1 Kubernetes 最小集</b>"] --> P0["<b>00-2 Kubernetes 扩展机制全景</b><br/>• CRD 与控制器<br/>• 准入与调度器扩展<br/>• device plugin、CRI"]
+    P0 --> T["<b>00-3 Kubernetes 实战</b>"]
     P0 --> P1["<b>01 引擎的需求清单与整体架构</b><br/>• K8s 的四个假设被 AI 负载逐条违背"]
     P1 --> P2["<b>02 容器里的 GPU</b><br/>• 驱动、CUDA<br/>• device plugin"]
     P2 --> P3["<b>03 GPU 共享与切分</b><br/>• MIG、时间片、HAMi"]
@@ -69,7 +69,7 @@ flowchart TB
     P2 --> PD["<b>06 DRA</b><br/>• 选卡、切卡、配网卡<br/>• 整柜 NVLink"]
     P3 -->|"MIG 的切法"| PD
     P5 -->|"网卡的另一种进法"| PD
-    P2 --> P6["<b>07 存储与 checkpoint I/O</b><br/>• 写入带宽、权重分发"]
+    P2 --> P6["<b>07 存储与 checkpoint I/O</b><br/>• 条带化、写入带宽<br/>• 容量、权重分发"]
     P6 -. "写入时间决定 grace period" .-> P4
     P7["<b>08 集群可靠性</b><br/>• 验收、隔离、修复、放回"]
     P2 -->|"卡坏了只减一个数"| P7
@@ -98,7 +98,7 @@ Table: 本文的章节安排
 
 ## 二、逐篇回顾
 
-### （00·上）读本系列需要的 Kubernetes 最小集
+### （00-1）读本系列需要的 Kubernetes 最小集
 
 **核心问题**：Kubernetes 怎样把一份 YAML 变成节点上运行的进程？两台节点上的 Pod 怎样直接用对方的 IP 通信？Pod 在跑，为什么不接流量？两个有编号的 Pod 为什么不一定同时启动？换一个 Pod，原来的数据还在吗？
 
@@ -115,7 +115,7 @@ Table: 本文的章节安排
 
 原文：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)。
 
-### （00·中）Kubernetes 扩展机制全景：顺着一个 Pod 从提交到运行逐站拆解
+### （00-2）Kubernetes 扩展机制全景：顺着一个 Pod 从提交到运行逐站拆解
 
 **核心问题**：一个 4 节点、每节点 8 卡的训练作业，从 `kubectl apply` 到容器里的进程开始训练，中间要经过哪几处扩展点？每一处由本系列的哪个组件接管？
 
@@ -131,7 +131,7 @@ Table: 本文的章节安排
 
 **常见误解**："控制器监听到事件就按事件内容去改"——Reconcile 不看事件内容，只比较当前的期望与实际，漏掉事件也会在下一轮补上。另一个："Pod 的网卡是 kubelet 配的"——CNI 由 containerd 在建沙箱时调用，kubelet 只调 CRI。
 
-### （00·下）Kubernetes 实战：五个平台场景，从原生写法到扩展组件
+### （00-3）Kubernetes 实战：五个平台场景，从原生写法到扩展组件
 
 **核心问题**：用原生 Kubernetes 跑一个多机训练作业、上线一个推理服务、让几个团队共用一批 GPU，各要配哪些对象、哪些字段？配完以后怎样确认它生效了？出了问题，信息存在哪几处，怎样从 `kubectl get pods` 的 `STATUS` 判断 Pod 停在哪一站？
 
@@ -197,15 +197,17 @@ Table: 本文的章节安排
 
 **核心问题**：两个团队各有 16 卡配额，A 提交了一个 32 卡任务，B 的卡空着。Volcano、Kueue、Slurm 里这个任务分别会怎样？借用、抢占、等待各自的配置是什么？
 
-**结论**：kube-scheduler 逐 Pod 决定，4 个 Pod 的 32 卡任务起了 3 个就卡住——已起的 3 个 Pod 占着 24 张卡等同伴，两个这样的任务各占一部分就是死锁，靠应用重试只是把死锁变成活锁；"要么全起要么都不起"只能在调度 / 准入层做。Volcano 换掉调度器：Job → PodGroup（`minMember`）→ Queue，`allocate` 逐个模拟 task、`JobReady` 才 Commit；`guarantee ≤ deserved ≤ capability` 表达保底 / 可借可收 / 上限，`reclaim` 收回超出 `deserved` 的部分，但 gang 插件不允许把 Job 打到 `minMember` 以下，满 gang 任务要靠 `gangreclaim` action 才收得回。Kueue 不换调度器：webhook 置 `suspend=true`，Workload → LocalQueue → ClusterQueue，cohort 内按 `borrowingLimit` / `lendingLimit` 借用，`reclaimWithinCohort` 把整个 Workload 驱逐回队列。差别在介入时机：Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang，后者的盲区是节点级放置，TAS 补这一块。拓扑 `hard` 约束换可预期的带宽，代价是等更久。Slurm 默认 `GrpTRES` 硬配额根本不借。
+**结论**：kube-scheduler 逐 Pod 决定，4 个 Pod 的 32 卡任务起了 3 个就卡住——已起的 3 个 Pod 占着 24 张卡等同伴，两个这样的任务各占一部分就是死锁，靠应用重试只是把死锁变成活锁；"要么全起要么都不起"只能在调度 / 准入层做。Volcano 换掉调度器：Job → PodGroup（`minMember`）→ Queue，`allocate` 逐个模拟 task、`JobReady` 才 Commit；`guarantee ≤ deserved ≤ capability` 表达保底 / 可借可收 / 上限，收回超出 `deserved` 的部分有两个 action：`reclaim` 按 Pod 收，gang 插件在第一层的否决拦不住第二层的 `capacity`，一组会被拆开；`gangreclaim` 按整个 Job 收。来要卡的任务还得先能入队，默认的 `overcommit-factor: 1.2` 会把它拦在 `Pending`。Kueue 不换调度器：webhook 置 `suspend=true`，Workload → LocalQueue → ClusterQueue，cohort 内按 `borrowingLimit` / `lendingLimit` 借用，`reclaimWithinCohort` 把整个 Workload 驱逐回队列。差别在介入时机：Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang，后者的盲区是节点级放置，TAS 补这一块。拓扑 `hard` 约束换可预期的带宽，代价是等更久。Slurm 默认 `GrpTRES` 硬配额根本不借。
 
 **必记**：
 
-- 不配置时的行为：Volcano 借了不还（`reclaimable` 默认 true 但默认 actions 不含 `reclaim`）、Kueue 借了不还（默认 `reclaimWithinCohort: Never`）、Slurm 不借（`AssocGrpGRES`）。
+- 不配置时的行为：Volcano 借了不还（`reclaimable` 默认 true 但默认 actions 里没有回收）、Kueue 借了不还（默认 `reclaimWithinCohort: Never`）、Slurm 不借（`AssocGrpGRES`）。
 - Kueue 三个抢占开关：`withinClusterQueue`、`reclaimWithinCohort`、`borrowWithinCohort`；不借是 `borrowingLimit: 0` 或不设 cohort，Workload 停在 `ExceedsMaxQuota`。
 - 抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$：30 分钟间隔平均丢 15 分钟，256 卡任务被抢一次平均损失 64 卡时；grace period 至少覆盖一次 checkpoint 写入。
 - 三层优先级：Pod 级 `PriorityClass`、Workload 级 `WorkloadPriorityClass`、队列级；训练 Pod 一律同一个 `PriorityClass`，差异只在 Workload 层表达。
-- Kubeflow Trainer：`TrainJob` → JobSet，注入 `PET_*`，`MASTER_ADDR = <job>-node-0-0.<job>`；K8s v1.38 的 WAS（`scheduling.k8s.io/v1beta1` PodGroup，`GenericWorkload` 特性门 Beta 但默认关闭）是原生 gang 的雏形，能管同时性和一条拓扑约束，没有队列与配额。
+- Kubeflow Trainer：`TrainJob` → JobSet，注入 `PET_*`，`MASTER_ADDR = <job>-node-0-0.<job>`；K8s v1.38 的 WAS（`scheduling.k8s.io/v1beta1` PodGroup，`GenericWorkload` 特性门 Beta 但默认关闭）是原生的 gang，能管同时性和一条拓扑约束，没有队列与配额。
+- KAI Scheduler 默认就回收：B 一提交，A 的 32 卡任务整个被驱逐。
+- 查 Kueue 的作业要写全名 `workloads.kueue.x-k8s.io`，v1.38 自己也有一种 `workloads`。
 
 **常见误解**："配额就是硬上限"——配额系统能表达保底、可借、可收回，把它当硬上限用是最常见的浪费来源；32 卡任务是常态时"两个 16 卡队列"本身就是错的设计。另一个："Kueue 准入了就一定能跑"——准入是配额加法，节点实况可能放不下（碎片、taint、非 Kueue 的 Pod），要 TAS 或 `waitForPodsReady`。
 
@@ -238,20 +240,22 @@ Table: 本文的章节安排
 
 **常见误解**："可消耗容量给每个 Pod 限了显存"——它只在调度时扣账，运行时超用要靠 MIG、MPS 或 HAMi 拦。另一个："写了 `ComputeDomain`，Pod 就会进同一个机柜"——它跟着 Pod 走，放置是拓扑调度的事。
 
-### （07）存储与 checkpoint I/O：三类需求、写入带宽与权重分发
+### （07）存储与 checkpoint I/O：条带化、带宽与容量、数据与权重的读
 
 **核心问题**：一个 8 节点 64 卡的训练任务，训练状态约 1 TB，每 30 分钟写一次 checkpoint，要求训练为此停顿不超过 1 分钟。存储要提供多少聚合写带宽？每个 rank 各写自己的分片、先拷到主机内存再后台写，这两种做法各自改变了哪个数字，代价是什么？
 
-**结论**：同步写要在 1 分钟内写完 1 TB，聚合写带宽 16.7 GB/s。三类负载画像不同：数据集小块随机读靠缓存层，checkpoint 大块顺序写靠并行文件系统的聚合吞吐，权重一写多读靠本地 NVMe 缓存；CSI 只是接口。checkpoint I/O 是算术题：分片让每个 rank 写自己那份（总量不变，每个 rank 260 MB/s），异步把停顿变成 D2H 拷贝、把带宽需求从 16.7 GB/s 降到 0.56 GB/s（约 30 倍；按留余量后的 2–3 GB/s 是 6–8 倍），代价是每节点约 125 GB pinned 内存。
+**结论**：同步写要在 1 分钟内写完 1 TB，聚合写带宽 16.7 GB/s。标称带宽够还不行：并行文件系统把文件切块轮流放到多个存储目标上，写完的时间由最忙的那个目标决定，1 TB 写成一个条带数为 1 的文件要 13 分钟，64 个 rank 各写一个铺开只要 50 秒。三类负载画像不同：反复读的数据集靠缓存层，只读一遍的语料用不上缓存，checkpoint 大块顺序写靠并行文件系统的聚合吞吐，权重一写多读靠本地 NVMe 缓存；CSI 只是接口。checkpoint I/O 是算术题：分片让每个 rank 写自己那份（总量不变，每个 rank 260 MB/s），异步把停顿变成 D2H 拷贝、把带宽需求从 16.7 GB/s 降到 0.56 GB/s（约 30 倍；按留余量后的 2–3 GB/s 是 6–8 倍），代价是每节点约 125 GB pinned 内存。
 
 **必记**：
 
 - 训练状态 14 字节/参数（BF16 参数 2 + FP32 主参数 4 + Adam 两个动量 8）：70B ≈ 1 TB，与并行策略无关。
 - 30 分钟一次、1 分钟写完：16.7 GB/s ≈ 133 Gb/s 聚合，每节点 2.1 GB/s，每 rank 260 MB/s；训练 30 分钟停 1 分钟，约 3% 开销。
 - 异步 `dcp.async_save`：带宽只需 1 TB / 30 min ≈ 0.56 GB/s（留余量取 2–3 GB/s），代价每 rank 约 15.6 GB pinned 内存、每节点约 125 GB；聚合带宽只跟状态总量挂钩，405B 同步要 95 GB/s。
-- 70B BF16 权重 140 GB：1 GB/s 两分多钟，200 MB/s 十几分钟；分发顺序本地 NVMe 缓存 → P2P → 权重进镜像；GDS 只在 CPU 成为瓶颈时值得。
+- 70B BF16 权重 140 GB：1 GB/s 两分多钟，200 MB/s 十几分钟；分发先用本地 NVMe 缓存，首个副本等不起加流式加载，规模大了加 P2P；GDS 只在 CPU 成为瓶颈时值得。
+- 条带数按目录设：checkpoint 文件多，设小；单个大权重文件铺满。文件建好以后布局不再变。
+- 每 30 分钟一份、每份 1 TB，一天 48 TB：最近几份、每 4 小时一份、每天一份分三层留。
 
-**常见误解**："checkpoint 写不完是存储太慢"——同步要 16.7 GB/s，异步只要 0.56 GB/s，问题往往是形态而不是带宽。
+**常见误解**："checkpoint 写不完是存储太慢"——同步要 16.7 GB/s，异步只要 0.56 GB/s；再用 `lfs getstripe` 看文件是不是都落在一个存储目标上。问题往往是写法，不是存储。
 
 ### （08）集群可靠性：一台 GPU 节点从验收到退役
 
@@ -264,6 +268,7 @@ Table: 本文的章节安排
 - 三级验收：单卡（`dcgmi diag -r 3` / `-r 4`）→ 单机 `all_reduce` → 多机 `all_reduce`；用两轮配对找出变慢的那台。
 - Xid 13、31、43 多为程序错误；48、64、79、95、119 要隔离；63 只登记行重映射，等任务结束后重置。
 - 隔离要抢在任务重新调度之前；熔断要有绝对值上限，按比例设的上限在大集群里太松。
+- 计划内的驱动升级也占备机：分批做，每批的台数算进备机数。
 - 128 台节点、每千节点·天 6.50 次、平均离开 1.03 天：平均缺 0.86 台，95% 的把握要备 3 台（离开时间是假设）。
 
 **常见误解**：「重启以后不再报错，就可以放回」——很多故障只在满载时出现，要重新验收。
@@ -291,11 +296,11 @@ Kubernetes 只把 GPU 当成一个整数，六篇各补它缺的一样东西：
 - [《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html)：把整数换成每个设备的属性，前面几样缺口在同一套对象里补上：选卡、切卡、与网卡配对。
 - [《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html)：一张卡坏了，这个整数从 8 变成 7，看不出是哪张卡、什么错误，要靠节点条件写明原因，再隔离整台节点。
 
-![「GPU 是不透明整数」：节点对象里的一个整数，五篇各自怎样补它](/img/in-post/gpu-cluster-and-resources-series-recap-opaque-integer.svg)
+![「GPU 是不透明整数」：节点对象里的一个整数，六篇各自怎样补它](/img/in-post/gpu-cluster-and-resources-series-recap-opaque-integer.svg)
 
 **说明**：
 
-- 五张卡片补的是同一个整数缺的不同东西：属性（DRA）、份额（切分）、位置（拓扑标签）、配对（GPU 与网卡）、健康（节点条件）。
+- 六张卡片补的是同一个整数缺的不同东西：型号（节点标签）、份额（切分）、位置（拓扑标签）、网卡（另一个整数）、每个设备的属性（DRA）、健康（节点条件）。
 - 除了 DRA，其余补法都在这个整数之外另加一套标签、映射或条件，所以每加一种补法，平台就多一处要保持一致的状态。
 
 ### 3. checkpoint：四篇里的四种用法
@@ -307,7 +312,7 @@ Kubernetes 只把 GPU 当成一个整数，六篇各补它缺的一样东西：
 
 ### 4. 启动时间：镜像和权重两段
 
-一个新副本或一个恢复的任务，要先拉镜像、再读权重或 checkpoint，然后才开始计算。[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)管第一段：10 GB 镜像冷拉 1–2 分钟，几十个 Pod 同时拉时会更久，对策是统一基底、多阶段构建、预热、P2P。[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)管第二段：140 GB 权重从对象存储按 1 GB/s 读要两分多钟，本地 NVMe 缓存、权重进镜像、P2P 各有适用场景。这两段决定了隔离一台节点以后，任务多久能在别处恢复。
+一个新副本或一个恢复的任务，要先拉镜像、再读权重或 checkpoint，然后才开始计算。[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)管第一段：10 GB 镜像冷拉 1–2 分钟，几十个 Pod 同时拉时会更久，对策是统一基底、多阶段构建、预热、P2P。[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)管第二段：140 GB 权重从对象存储按 1 GB/s 读要两分多钟，本地 NVMe 缓存、流式加载、P2P、权重进镜像各有适用场景。这两段决定了隔离一台节点以后，任务多久能在别处恢复。
 
 ### 5. 隔离 vs 利用率：同一个取舍出现在四篇
 
@@ -343,9 +348,9 @@ Table: 贯穿各篇的概念及其关系
 | MIG `3g.20gb × 2` 还能塞一个 `1g.5gb` | 两个 `3g.20gb` 已用尽 8 个显存 slice | 只能放两个服务；浪费的是 1 个计算 slice | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | HAMi 有显存配额，所以共卡服务互不影响 | 它拦截 `cudaMalloc`，不切带宽与 L2，故障域仍是整卡 | OOM 被限制在越界容器内，Xid 三个全挂；要故障隔离用 MIG | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | Pod 起不来靠应用层重试解决 gang | 已起的 Pod 占着卡等同伴，重试只是反复占卡、释放、再占 | 要么全起要么都不起只能在调度 / 准入层做 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
-| 配了 cohort 借用，借出去的卡自然会收回 | Kueue 默认 `reclaimWithinCohort: Never`，Volcano 默认 actions 不含 `reclaim` | 默认值下两者都借了不还；要显式配回收，Volcano 还要 `gangreclaim` 绕过 gang 保护，并让来要卡的作业先能入队（默认的 `overcommit` 会把它拦在 `Pending`） | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
+| 配了 cohort 借用，借出去的卡自然会收回 | Kueue 默认 `reclaimWithinCohort: Never`，Volcano 默认 actions 不含 `reclaim` | 默认值下两者都借了不还；要显式配回收：Kueue 设 `reclaimWithinCohort`；Volcano 用 `gangreclaim`（`reclaim` 会拆散一组），并让来要卡的作业先能入队（默认的 `overcommit` 会把它拦在 `Pending`） | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | 多机训练慢但没报错，不是网络问题 | NCCL 找不到 RDMA 设备就静默回落 Socket | `NCCL_DEBUG=INFO` 看 `Using network IB/Socket` 与 `/GDRDMA` | [《RDMA 进容器》](/rdma-networking-in-containers.html) |
-| checkpoint 写不完只能买更快的存储 | 同步 1 分钟写完要 16.7 GB/s，异步只要 0.56 GB/s | 先改形态：分片 + `dcp.async_save`，代价是每节点约 125 GB pinned 内存 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
+| checkpoint 写不完只能买更快的存储 | 同步 1 分钟写完要 16.7 GB/s，异步只要 0.56 GB/s | 先看文件铺开了没有（条带、文件数），再改形态：分片 + `dcp.async_save`，代价是每节点约 125 GB pinned 内存 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
 | 一张卡被标成 Unhealthy，节点就安全了 | device plugin 只把可分配数减一，其余 7 张卡照样接任务，已有的 Pod 也没人管 | 隔离整台节点，再迁走任务 | [《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html) |
 | 出现 Xid 就是卡坏了 | 程序访问越界也会报 Xid 13、31 | 先按编号分类；同一张卡反复报才怀疑硬件 | [《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html) |
 | 节点重启后不再报错，就可以放回 | 很多故障只在满载时出现 | 先复验，通过才取消隔离 | [《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html) |
@@ -484,8 +489,8 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 先说介入时机——Volcano 换调度器在 Pod 之后做节点级 gang，Kueue 不换调度器在 Pod 之前做配额级 gang；混合集群倾向 Kueue，纯训练且要 binpack / NUMA 倾向 Volcano；(2) 配额不是硬上限：Kueue 每队列 `nominalQuota` + cohort，生产队列 `lendingLimit` 小、实验队列全开，`reclaimWithinCohort: Any`；Volcano 用 `guarantee ≤ deserved ≤ capability` 并显式加 `reclaim` / `gangreclaim`；(3) 默认值陷阱：两者默认借了不还；(4) 拓扑：TP 组 `podset-required-topology` 同机，DP / PP 组 `preferred` 同 rack，标签来源必须正确；(5) 抢占以 Workload 为单位，`terminationGracePeriodSeconds` 覆盖一次 checkpoint，训练 Pod 统一 `PriorityClass`。
-   **追问方向**：Kueue 准入后节点放不下怎么办（TAS / `waitForPodsReady`）；`StrictFIFO` vs `BestEffortFIFO`；为什么 K8s 生态没有真 backfill。
+   **答案要点**：(1) 先说介入时机——Volcano 换调度器在 Pod 之后做节点级 gang，Kueue 不换调度器在 Pod 之前做配额级 gang；混合集群倾向 Kueue，纯训练且要 binpack / NUMA 倾向 Volcano；(2) 配额不是硬上限：Kueue 每队列 `nominalQuota` + cohort，生产队列 `lendingLimit` 小、实验队列全开，`reclaimWithinCohort: Any`；Volcano 用 `guarantee ≤ deserved ≤ capability` 并显式加 `gangreclaim`、把 `overcommit-factor` 调大；(3) 默认值陷阱：两者默认借了不还；(4) 拓扑：TP 组 `podset-required-topology` 同机，DP / PP 组 `preferred` 同 rack，标签来源必须正确；(5) 抢占以 Workload 为单位，`terminationGracePeriodSeconds` 覆盖一次 checkpoint，训练 Pod 统一 `PriorityClass`。
+   **追问方向**：Volcano 的 `reclaim` 为什么会拆散一组；Kueue 准入后节点放不下怎么办（TAS / `waitForPodsReady`）；`StrictFIFO` vs `BestEffortFIFO`；为什么 K8s 生态没有真 backfill。
    **好答案与一般答案的区别**：一般答案比功能列表；好答案说出两者介入时机的差别、三个系统不配置时的默认行为，并把 checkpoint 间隔与抢占策略绑在一起。
 
    </details>

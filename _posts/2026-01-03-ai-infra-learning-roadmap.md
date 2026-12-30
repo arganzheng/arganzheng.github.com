@@ -635,7 +635,7 @@ Table: Infra 地图已有文章的系列：位置、篇数与时长
 | 09 | `rl-post-training-infra/` | 《负载画像》的账本，纯 Python；后续实验需 verl 与 8 卡 |
 | 10 | `diffusion-inference-infra/` | 《负载画像》的账本（三段 FLOPs / 显存 / 时间、五个模型预设），纯 Python |
 | 12 | `operator-development/` | 各篇算子的参考实现与检查，只依赖 PyTorch，CPU 可跑；`triton_*.py` 另要 Triton 3.8 |
-| 14 | `gpu-cluster-and-resources/` | 《集群可靠性》的备机数、熔断概率与检查开销，只用 Python 标准库；《DRA》的分配实验，在 kind 里跑，不需要 GPU |
+| 14 | `gpu-cluster-and-resources/` | 《集群可靠性》的备机数、熔断概率与检查开销，只用 Python 标准库；《DRA》的分配、《AI 任务调度》的 gang 与借用回收，在 kind 里跑，不需要 GPU；《RDMA 进容器》的 Soft-RoCE 实验；《存储与 checkpoint I/O》的条带计算与写入测试 |
 | 17 | `training-data-engineering/` | 《CPU 与 GPU 混合的数据流水线》《交付给训练》的小脚本，CPU 可跑 |
 
 Table: 配套代码按系列的目录与依赖
