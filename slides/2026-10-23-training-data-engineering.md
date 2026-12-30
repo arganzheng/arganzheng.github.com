@@ -27,7 +27,7 @@ transition: slide
 
 <aside class="notes" markdown="1">
 总纲：/training-data-engineering.html。语料是 Common Crawl 的 CC-MAIN-2024-10；FineWeb 公布了 2.76 亿篇、2126 亿 GPT-2 token，FineWeb-Edu 公布了 1998 万篇。
-表里的工作量都是推算：作业一按每核每秒抽 20 页（假设）；4.97 亿篇按 FineWeb 全量的去重留存比例 20/36 反推；打分由 FineWeb-Edu 公布的「15T token 用 6000 H100 小时」折算；改写按 FinePhrase 论文的每卡每秒 9200 token（vLLM 0.8.4 加投机解码）；tokenize 按在 2013 年笔记本 CPU（i7-4770HQ）上的单核实测。
+表里的工作量都是推算：作业一按每核每秒抽 20 页（假设）；4.97 亿篇按 FineWeb 全量的去重留存比例 20/36 反推（规则全部在去重之前；按论文的顺序约 6.6 亿篇）；打分由 FineWeb-Edu 公布的「15T token 用 6000 H100 小时」折算；改写按 FinePhrase 论文的每卡每秒 9200 token（vLLM 0.8.4 加投机解码）；tokenize 按在 2013 年笔记本 CPU（i7-4770HQ）上的单核实测。
 </aside>
 
 ---
@@ -117,11 +117,11 @@ flowchart TB
 - 对象存储默认占内存 30%（上限 200 GB），Ray Data 用其中一半
 - 上游输出超过下游正在处理的 2 倍、预算用过一半时，上游暂停
 - 丢 block：血缘重算（Ray 2.61 实验性）
-- 作业停了：按 id 跳过已写出的行，至少一次
+- 作业停了：作业二按 id 跳过已写出的行（至少一次），作业一跳过已写出的文件
 - 坏文档：在 UDF 里逐篇跳过
 
 <aside class="notes" markdown="1">
-作业二在 4 台节点的 400 GB 里每个算子预留约 67 GB。挡不住时，对象存储溢写到磁盘（变慢）或进程被 OOM 杀掉（反复重试）。作业一按文件写输出，重启时跳过已有输出的文件。
+作业二在 4 台节点的 400 GB 里每个算子预留约 67 GB。挡不住时，对象存储溢写到磁盘（变慢）或进程被 OOM 杀掉（反复重试）。作业一每个 WARC 写一个同名的 Parquet 文件，重启时跳过已有的文件。
 </aside>
 
 ---
@@ -152,7 +152,7 @@ flowchart TB
 表：模糊去重每一步的数据量（按默认参数推算）
 
 <aside class="notes" markdown="1">
-NeMo Curator v1.4.0 默认 24 字符 n-gram、20 个 band × 13 个 32 位哈希。4.97 亿篇是推算的。公布的「10.7 小时 → 0.65 小时」只有总时间，16 倍快在哪一步答不出来。
+NeMo Curator v1.4.0 默认 24 字符 n-gram、20 个 band × 13 个 32 位哈希。4.97 亿篇是推算的。公布的「10.7 小时 → 0.65 小时」只有总时间。SEDD 论文在 100 GB RealNews、4 张 V100 上量过分阶段时间：签名与分桶 18361 s → 409.5 s（约 45 倍），比较与合并 3001 s → 639.2 s（约 4.7 倍），测的是带 Jaccard 复核的 Curator。
 </aside>
 
 <!-- v -->
@@ -240,7 +240,7 @@ KV cache 约 64.6 GB（`gpu_memory_utilization=0.90`，激活留 4 GB 是假设�
 ![Megatron 混合索引的两个数组，以及改权重后同一个 consumed_samples 指向哪里](/img/in-post/delivering-data-to-training-sharding-mixing-streaming-and-resume-blend-index.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-在第 200,000 个样本处加一份新数据、权重改成 0.55 / 0.20 / 0.15 / 0.10：web 与 edu 各重读 1 万个，新来源的前 2 万个被跳过，不报错。Energon 的 migrate_dataloader_state 按数据集保留进度；Ray Data 按行 id 记位置。
+在第 200,000 个样本处加一份新数据、权重改成 0.55 / 0.20 / 0.15 / 0.10：web 与 edu 各重读 1 万个，新来源的前 2 万个被跳过，不报错。Energon 的 migrate_dataloader_state 按数据集保留进度；Ray Data 按行 id 记位置，id 要跨来源唯一（edu 是 web 的子集，合成沿用原文 id）。
 </aside>
 
 <!-- v -->
@@ -267,7 +267,7 @@ KV cache 约 64.6 GB（`gpu_memory_utilization=0.90`，激活留 4 GB 是假设�
 | 篇 | 坏了什么 | 怎样接着跑 |
 |---|---|---|
 | 01 | 丢 block | 血缘重算 |
-| 01、03 | 作业停了 | 按 id 或按文件跳过，至少一次 |
+| 01、03 | 作业停了 | 按 id 跳过（至少一次）或按文件跳过 |
 | 02 | 一条流水线失败 | 段间落盘，从坏的那条重跑 |
 | 04 | 中断、缩容、换数据 | 整数、规范节点、worker 状态、行 id |
 

@@ -36,7 +36,7 @@ flowchart TB
         C5 -->|"上游比 GPU 段快"| C6
     end
     C7["<b>资源配比（第七章）</b><br/>• 作业一配多少 CPU 节点<br/>• 作业二每张卡配几个核"]
-    C8["<b>坏了以后（第八章）</b><br/>• 丢了 block：按血缘重算<br/>• 作业停了：按行 ID 跳过已写出的<br/>• 坏文档：容忍多少个失败的 block"]
+    C8["<b>坏了以后（第八章）</b><br/>• 丢了 block：按血缘重算<br/>• 作业停了：作业一跳过已写出的文件，作业二按行 ID 跳过<br/>• 坏文档：容忍多少个失败的 block"]
     C9["<b>什么时候不这样跑（第九章）</b><br/>• 要看全部数据的作业<br/>• 与 datatrove、NeMo Curator 执行器的对照"]
     C2 -->|"作业里 CPU 段与 GPU 段要同时跑"| C3
     C6 -->|"不堆满之后，配多少资源"| C7
@@ -81,11 +81,11 @@ Table: 本文的章节安排
 
 ### 1. FineWeb 的处理顺序
 
-FineWeb 是 Hugging Face 从 Common Crawl 做出来的英文预训练数据集，FineWeb-Edu 是从里面按教育价值挑出来的子集。它们处理 CC-MAIN-2024-10 的顺序，在 datatrove 的 `examples/fineweb.py` 里写得很清楚：
+FineWeb 是 Hugging Face 从 Common Crawl 做出来的英文预训练数据集，FineWeb-Edu 是从里面按教育价值挑出来的子集。datatrove 的 `examples/fineweb.py` 给出了处理一个快照的完整流程（脚本里的例子是 CC-MAIN-2023-50，注释写明每个快照都这样跑）。套到 CC-MAIN-2024-10 上，再接上 FineWeb-Edu 的打分：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：FineWeb 与 FineWeb-Edu 处理 CC-MAIN-2024-10 的顺序，以及每一步之后剩多少
+%% 图：按 fineweb.py 的顺序处理 CC-MAIN-2024-10，再接 FineWeb-Edu 的打分，以及每一步之后剩多少
 flowchart TB
     W["<b>WARC 文件</b><br/>• 9 万个，31.6 亿页，压缩后 90.36 TiB"]
     J1["<b>作业一：抽取与规则（只用 CPU）</b><br/>• URL 黑名单 → trafilatura 抽正文 → fastText 语言识别<br/>• Gopher 重复与质量规则 → C4 规则 → FineWeb 规则"]
@@ -102,7 +102,8 @@ flowchart TB
 
 - **每条规则留下什么、去掉什么，是算法问题**，在算法地图的[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)里讲过；本篇只关心它们要多少 CPU。
 - **首尾两端是公开数字。**2.76 亿篇（275,924,241 行）和 2126 亿 GPT-2 token 来自 FineWeb 数据卡，1998 万篇（19,983,600 行）来自 FineWeb-Edu 数据卡。
-- **去重的输入是推算的。**FineWeb 论文给的是 96 个快照的合计：规则过滤之后 36T token，逐个快照做 MinHash 去重之后 20T。假设 CC-MAIN-2024-10 去重留下的比例也是 20/36，去重前就是 212.6 ÷ (20/36) ≈ 3830 亿 token，按每篇 771 token 折成约 4.97 亿篇。这里还多了一个假设：FineWeb 的去重做在 C4 与 FineWeb 自家规则之前，2126 亿是过完这两组规则之后的数；拿它除以 20/36，等于假设这两组规则不改变去重的留存比例。
+- **去重的输入是推算的。**FineWeb 论文给的是 96 个快照的合计：规则过滤之后 36T token，逐个快照做 MinHash 去重之后 20T。假设 CC-MAIN-2024-10 去重留下的比例也是 20/36，去重前就是 212.6 ÷ (20/36) ≈ 3830 亿 token，按每篇 771 token 折成约 4.97 亿篇。
+- **4.97 亿篇对应「规则全部在去重之前」，换一种顺序会多三分之一。**`fineweb.py` 把 C4 与 FineWeb 自家规则也放在去重之前，本系列照这个顺序算，并假设先过这两组规则不改变去重的留存比例。FineWeb 论文写的顺序不同：基础过滤后 36T，去重后 20T，再过这两组规则剩 15T。按论文的顺序，去重前要按 36/15 反推，约 5100 亿 token、6.6 亿篇。
 - **去重把流水线切成两个作业。**去重要拿每篇文档和其他所有文档比，规则过滤没跑完之前没法开始；它的做法在[《用 GPU 去重》](/gpu-deduplication-exact-fuzzy-and-semantic.html)里讲。本篇讲去重前后的两个作业。
 
 ### 2. 每段一个核、一张卡每秒处理多少
@@ -127,7 +128,7 @@ FineWebQualityFilter          99    77     1.74        57
 **说明**：
 
 - **抽取最贵，占 79% 的 CPU 时间。**[trafilatura](# "tip: 一个开源的 Python 网页正文抽取库，FineWeb 用它从 HTML 里取出正文。") 要把整页 HTML 解析成一棵树，再判断哪块是正文；单页中位数约 124 毫秒。规则过滤只是对已经抽出来的文本做分词和计数。
-- **这是一颗 2013 年的笔记本 CPU，而且测的时候机器上还有别的负载。**服务器核会快一些，但快多少要实测。另一个依据是 FineWeb 自己的配置：一个快照开 8000 个单核任务、每个限时 10 小时。它能跑完，就说明整个作业一（抽取加全部规则）每核每秒不低于 31.6 亿 ÷ (8000 × 36000 秒) ≈ 11 页，单算抽取不低于 11 ÷ 0.79 ≈ 14 页。
+- **这是一颗 2013 年的笔记本 CPU，而且测的时候机器上还有别的负载。**服务器核会快一些，但快多少要实测。另一个依据是 `fineweb.py` 的配置：一个快照开 8000 个单核任务、每个限时 10 小时。假设 CC-MAIN-2024-10 用这套配置也能跑完，就说明整个作业一（抽取加全部规则）每核每秒不低于 31.6 亿 ÷ (8000 × 36000 秒) ≈ 11 页，单算抽取不低于 11 ÷ 0.79 ≈ 14 页。
 - **本系列按每核每秒抽 20 页算。**抽取占 79%，作业一合计每页约 1 ÷ 20 ÷ 0.79 = 0.063 核·秒。
 
 **作业二的 GPU 段**：FineWeb-Edu 的数据卡写着，给 FineWeb 的 15T token 打分用了 6000 H100 小时。按 token 数等比例折算：
@@ -162,7 +163,7 @@ Table: 打分放在去重之前与之后的代价
 - **两个作业可以各用各的资源。**作业一只用 CPU，可以放在 CPU 节点上跑一天，GPU 节点同时做别的事；作业二几个小时就跑完。
 - **两个比值要乘起来看。**一张卡每秒打 900 篇，是一个核每秒抽 20 页的 45 倍；可 CPU 要处理 31.6 亿页，是 GPU 处理的 2.76 亿篇的 11.5 倍。只算抽取，CPU 的核·小时约是 GPU 卡·小时的 45 × 11.5 ≈ 520 倍：一张卡的吞吐高，抵不过 CPU 要处理的量大。
 
-本系列采用 FineWeb 的顺序，后面四篇都按这条线走：作业一产出约 4.97 亿篇，《用 GPU 去重》把它们去到 2.76 亿篇，作业二给 2.76 亿篇打分、留下 1998 万篇高分文档。
+本系列采用 FineWeb 的顺序，后面三篇都按这条线走：作业一产出约 4.97 亿篇，《用 GPU 去重》把它们去到 2.76 亿篇，作业二给 2.76 亿篇打分、留下 1998 万篇高分文档。
 
 ### 4. 两个作业各要多少
 
@@ -187,11 +188,14 @@ block 不在 driver 进程（运行用户脚本、负责调度的那个进程）
 
 作业二的输入算一下：2126 亿 token 按每 token 4 字节算约 850 GB 文本，每篇约 3.1 KB，一个 128 MiB 的 block 约 4.4 万篇，全部约 6300 个 block。
 
-### 2. 一个 WARC 文件怎样变成 block
+### 2. 作业一：一个 WARC 文件一个任务
 
-Ray Data 没有读 WARC 的数据源。作业一的写法是把 9 万个文件路径当成 9 万行，用 `flat_map` 让一行展开成多篇文档：
+Ray Data 没有读 WARC 的数据源。作业一的写法是把 9 万个文件路径当成 9 万行，每行交给一个 Actor：读这个 WARC、抽取、过规则，把留下的文档写成一个同名的 Parquet 文件，只返回一行统计：
 
-```python title="作业一：一个 WARC 路径展开成留下的文档"
+```python title="作业一：一个 WARC 文件写出一个同名的 Parquet 文件"
+import io
+import pyarrow as pa
+import pyarrow.parquet as pq
 import ray
 from warcio.archiveiterator import ArchiveIterator
 from datatrove.data import Document
@@ -200,6 +204,12 @@ from datatrove.pipeline.filters import (
     LanguageFilter, GopherRepetitionFilter, GopherQualityFilter)
 from datatrove.pipeline.filters.base_filter import get_filter_result
 from datatrove.pipeline.readers.warc import process_record
+
+OUT = "s3://bucket/cc-main-2024-10/stage1/"
+SCHEMA = pa.schema([(c, pa.string()) for c in ("id", "url", "text", "warc")])
+
+def out_name(path):   # …/CC-MAIN-…-00000.warc.gz → CC-MAIN-…-00000.parquet
+    return path.rsplit("/", 1)[-1].replace(".warc.gz", ".parquet")
 
 class Extract:
     def __init__(self):
@@ -210,8 +220,8 @@ class Extract:
 
     def __call__(self, row):
         out = []
-        # open_s3：按路径打开对象存储里的 WARC 文件
-        with open_s3(row["path"]) as f:
+        # open_s3、list_s3：自己封装的对象存储读写与列目录
+        with open_s3(row["path"], "rb") as f:
             for rec in ArchiveIterator(f):
                 d = process_record(rec)
                 if d is None:
@@ -225,17 +235,26 @@ class Extract:
                        for f in self.filters):
                     out.append({"id": doc.id, "url": d["url"],
                                 "text": text, "warc": row["path"]})
-        return out
+        buf = io.BytesIO()                       # 先在内存里写成完整的 Parquet
+        pq.write_table(pa.Table.from_pylist(out, schema=SCHEMA), buf)
+        with open_s3(OUT + out_name(row["path"]), "wb") as f:
+            f.write(buf.getvalue())              # 再一次上传
+        return {"warc": row["path"], "kept": len(out)}
 
-paths = ray.data.from_items([{"path": p} for p in warc_paths])  # 9 万行
-docs = paths.flat_map(Extract, num_cpus=1,
-                      compute=ray.data.ActorPoolStrategy(size=2496))
-docs.write_parquet("s3://bucket/cc-main-2024-10/stage1/")
+done = set(list_s3(OUT))                         # 上次已经写出的文件名
+todo = [p for p in warc_paths if out_name(p) not in done]   # 第一次跑是 9 万个
+paths = ray.data.from_items([{"path": p} for p in todo],
+                            override_num_blocks=len(todo))
+stats = paths.map(Extract, num_cpus=1,
+                  compute=ray.data.ActorPoolStrategy(size=2496))
+print(stats.sum("kept"))                         # 触发执行，得到留下的总篇数
 ```
 
 **说明**：
 
-- **一行（一个 WARC 文件）由一个任务处理到底。**一个文件约 35,000 页，按每核每秒 20 页要跑约 30 分钟。它产出的文档按实测 77/914 的比例约 3000 篇、约 10 MB，一个 block 就装下了。
+- **一行（一个 WARC 文件）由一个任务处理到底。**一个文件约 35,000 页，抽取加规则约 37 分钟。留下的文档按 4.97 亿 ÷ 9 万算，平均约 5500 篇、约 17 MB 文本。上一节 914 页留下 77 篇，照这个比例推只有约 3000 篇：那是一个文件开头的 16 MB，样本太小，只用来量吞吐，不用来推篇数。
+- **`override_num_blocks` 不能省。**一个 block 交给一个任务。不写时，`from_items` 按「可用 CPU 数的 2 倍」切块（`_autodetect_parallelism`），2496 个核约 4992 块，一块里有 18 个文件，一个任务要连着跑约 11 小时。
+- **文档不经过 Ray 的对象存储。**每个 Actor 自己把结果写到对象存储（S3），回到 Ray 的只有一行统计。文件名来自 WARC 的文件名，同一个文件重跑只会覆盖，不会多出一份；S3 上传完成之前看不到这个文件，所以「文件在」就等于「这个 WARC 做完了」。
 - **任务的粒度就是文件。**这决定了后面两件事：坏了以后重算的单位是一个文件（第八章）；最后几个文件跑得慢时，整个作业要等它们（9 万个文件分给 2496 个核，每个核约 36 个，尾部只差一个文件的时间）。
 - **`Extract` 是一个类。**Ray Data 会为它起一组 Actor，每个 Actor 只在 `__init__` 里加载一次 fastText 模型（126 MB）和分词器，而不是每个文件加载一次。这里的 Actor 只用 CPU（第四章）。
 
@@ -577,7 +596,7 @@ Ray Core 一直能做这件事：它记得每个对象是哪个任务产出的�
 
 这个功能在 2.61.0 是实验性的、默认关闭，要在 `ray.init` 时传 `JobConfig(_disable_job_level_lineage_reconstruction=True)` 才打开：这个参数关掉的是 Ray Core 的重算，Ray Data 检测到后自动启用自己的重算；而且只支持由读入和 map 类变换组成的数据集；用了 `limit`、`union`、聚合、`sort`、shuffle，或者设了 `preserve_order=True`，整个数据集就不走它。
 
-对作业一，重算的单位是一个 WARC 文件：丢了一个 block，就要从头把那个文件再抽一遍，约 30 分钟的单核时间。一台 128 核节点上同时在跑 128 个文件，挂掉时这 128 个都要重跑，加上已产出未写出的 block，损失是几十到一百多核·小时，相对作业一的 5.6 万核·小时可以忽略。
+对作业一，重算的单位是一个 WARC 文件。已经写到 S3 的不受影响，要重跑的是正在处理的那些。一台 128 核节点上同时在跑 128 个文件，挂掉时这 128 个都要重跑，每个最多白跑约 37 分钟，合计最多约 80 核·小时，相对作业一的 5.6 万核·小时可以忽略。
 
 ### 2. 整个作业停了：作业级 checkpoint
 
@@ -601,7 +620,7 @@ ctx.checkpoint_config = CheckpointConfig(
 - **至少一次，不是恰好一次。**一个 block 已经写出、checkpoint 还没写完时挂了，重启后这个 block 会再写一次。下游读分数时要按 `id` 去重。
 - **2.76 亿个 id 也要内存。**FineWeb 的 `id` 形如 `<urn:uuid:…>`，约 47 个字符，全部读进来是十几 GB。没有 `id` 列、输入又是 Parquet 时，可以用 `generated_id_column`：按「文件、row group、行号」生成 ID，整个文件或整个 row group 都已写出的，连读都不读。
 
-作业一不是一行进一行出：一个 WARC 路径展开成几千篇文档，没法用 `CheckpointConfig`。它的做法是让每个文件的输出写到以文件名命名的位置，重启时先列出已有的输出，把这些文件从 9 万个路径里去掉。datatrove 用的也是这个办法：每个任务完成后写一个完成标记，重跑时跳过有标记的任务。
+作业一用不上 `CheckpointConfig`：它的输出是 Actor 自己写的，不经过 Ray Data 的写出算子；而且一个 WARC 对应几千篇文档，输入里也没有文档 id。它靠文件名续跑：第三章的代码先列出 `stage1/` 下已有的文件，从 9 万个路径里去掉，再开始跑。datatrove 的办法类似：每个任务完成后写一个完成标记，重跑时跳过有标记的任务。
 
 ### 3. 坏文档：max_errored_blocks
 
@@ -685,7 +704,7 @@ FineWeb 的作业一就是按表里 datatrove 那一行跑的：每个 Slurm 任
    </details>
 7. 作业一为什么不能直接用 `CheckpointConfig`？
    <details markdown="1"><summary>答案</summary>
-   它不是一行进一行出：一个 WARC 路径展开成几千篇文档。作业一按文件写输出，重启时跳过已经有输出的文件。
+   它的输出由 Actor 自己写，不经过 Ray Data 的写出算子，输入也只有 WARC 路径、没有文档 id。作业一每个 WARC 写一个同名的 Parquet 文件，重启时列出已有的文件，跳过它们。
    </details>
 8. 把打分放在去重之前，GPU 时间是多少？为什么本系列不这样做？
    <details markdown="1"><summary>答案</summary>
@@ -695,4 +714,4 @@ FineWeb 的作业一就是按表里 datatrove 那一行跑的：每个 Slurm 任
 [^q0]: 作业一（WARC → 抽取 → 语言识别 → 各种规则）约 5.6 万核·小时：31.6 亿页按每核每秒抽 20 页、抽取占 CPU 时间 79% 推算；作业二（给去重后的 2.76 亿篇打分）约 85 H100 小时，由 FineWeb-Edu 公布的「15T token 用 6000 H100 小时」按 token 数折算。一张卡的吞吐是一个核的 45 倍（每秒约 900 篇对 20 页），但 CPU 要处理 31.6 亿页，是 GPU 处理的 2.76 亿篇的 11.5 倍，乘起来 CPU 的核·小时约是卡·小时的 520 倍。去重要看全部数据，必须夹在两段之间；如果把打分提到去重前、和抽取放进一个作业，GPU 的算量是 1.8 倍（多约 80%），而且每张卡要约 287 个核才喂得饱。详见[第二章](#二两个作业的账)。
 [^q1]: 约 4 个。tokenize 是作业二唯一的 CPU 段，单核每秒约 203 篇（在 i7-4770HQ 上实测），GPU 每卡每秒约 900 篇，900 ÷ 203 ≈ 4.4；一台 8 卡节点约 36 个核，节点自带的 112 个核就够。前提是 tokenize 放在 Task 池里，而不是写进 GPU 的 Actor：后者一张卡只有一个核，利用率不到四分之一。详见[第四章](#四cpu-段与-gpu-段的进程)和[第七章](#七资源配比)。
 [^q2]: block 放在各节点的对象存储里（默认内存的 30%，上限 200 GB），Ray Data 只用其中 50%；作业二在 4 台节点上的 400 GB 里，每个算子预留约 67 GB，其中一半只给输出。三条默认背压规则（并发上限、资源预算、下游消化能力）都放行才能提交新任务：上游输出超过下游正在处理的 2 倍、且预算用过一半时，上游暂停。挡不住时，对象存储溢写到磁盘（变慢）或进程被 OOM 杀掉（反复重试）。详见[第六章](#六背压中间结果不撑爆内存)。
-[^q3]: 不用从头跑。只丢了 block、driver 还在时，Ray Data 2.61 的血缘重算（实验性，需 `JobConfig(_disable_job_level_lineage_reconstruction=True)`）从读入开始重跑产出这些 block 的任务，作业一的损失是那台节点上正在处理的 128 个 WARC 文件，约百来核·小时。整个作业停了时，作业二用 `CheckpointConfig(id_column="id")` 跳过已写出的行（至少一次，下游按 id 去重）；作业一按文件写输出，重启时跳过已有输出的文件。详见[第八章](#八坏了以后)。
+[^q3]: 不用从头跑。只丢了 block、driver 还在时，Ray Data 2.61 的血缘重算（实验性，需 `JobConfig(_disable_job_level_lineage_reconstruction=True)`）从读入开始重跑产出这些 block 的任务，作业一的损失是那台节点上正在处理的 128 个 WARC 文件，最多约 80 核·小时。整个作业停了时，作业二用 `CheckpointConfig(id_column="id")` 跳过已写出的行（至少一次，下游按 id 去重）；作业一按文件写输出，重启时跳过已有输出的文件。详见[第八章](#八坏了以后)。
