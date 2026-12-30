@@ -1,0 +1,54 @@
+# 改前 / 改后 for /versions/multi-hardware-ecosystems-and-compatibility/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第五章第 4 节：attention 后端的几个类怎样配合"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "新增图：一步里两个请求，从 vLLM 给的行起点、长度、块表、写入槽，到插件的 builder、impl、kernel，每一格都是具体的数。"
+    why: "原文只列三个方法的名字，看不出它们在一步里各做什么、各调几次。"
+  - title: "第六章第 5 节：LoRA 与 MoE 在新卡上怎么办"
+    new: a2-new.webp
+    what: "新增一节：两类负载默认会怎样、能跑的最小做法、代价。"
+    why: "原文只有一行表和一个链接。"
+  - title: "第二章第 1 节：七层软件栈和四层算子库的关系"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "七条列表改成表，加一列「属于四层里的哪层」。"
+    why: "上一句说四层，下一节列七层，没有讲对应关系。"
+  - title: "第二章第 2 节：三种生态拆成四小节"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "CUDA、ROCm、hipify、XPU 与 TPU 各一小节；ROCm 的领域库结论提到基础库对照表后面。"
+    why: "一节讲三种生态、改名工具、构建路径和线程宽度。"
+  - title: "第二章第 3 节：warp 宽度独立成节"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "先说现象和图，再给 vLLM 的宏，最后说谁会受影响。"
+    why: "原来夹在 ROCm 一节里，先给代码再说问题。"
+  - title: "第五章第 3 节：RMSNorm 拆成五小节"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "登记、C++ 绑定、四个平台对照、确认开关、该不该默认开，各一小节。"
+    why: "五个问题在一节里，两处编号还套着例 1、例 2。"
+  - title: "第三章第 4 节：字节数的比较挪到第五章"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "编译器一节只留结论，4、36、7 字节的比较集中在第五章第 3 节。"
+    why: "读者还没见到 RMSNorm 的例子，就要看它的字节数。"
+  - title: "第四章第 3 节：说明是 Llama 用到的四个扩展点"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "标题限定范围，全部入口链到《一个理想的算子选择层》。"
+    why: "只说「四个扩展点」，和那一篇的十三个入口对不上。"
+removed:
+  - item: "开头的「答案」引用块"
+    status: 合并
+    to: "小结第 10 条"
+    why: "开头直接给答案，读者还没有背景。"
+  - item: "1.859375 的逐步手算"
+    status: 合并
+    to: "《无状态小算子》第二章第 3 节已有同一组数"
+    why: "同一个例子算了两遍，这里只留结论。"
+  - item: "自测后面那段热路径覆盖的说明"
+    status: 挪走
+    to: "第六章第 4 节末尾"
+    why: "它讲的是怎样定热路径，和自测无关。"

@@ -1,0 +1,67 @@
+# 改前 / 改后 for /versions/operator-admission-and-lifecycle/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第六章第 2 节：进默认要拿出什么证据"
+    new: a1-new.webp
+    what: "新增一节和一张图：FlashInfer 采样 kernel 在 v0.7.0 成为默认、v0.11.1 被撤回、v0.21.0 重新成为默认，对照两次 PR 附的证据，归纳出一份清单。"
+    why: "原文只说没有规定要什么证据，没有一个真的从实验走到默认的例子。"
+  - title: "第三章第 2 节：#69135 拆成五小节"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "拆成合并前后算的是同一件事、调用链、条件函数、两层测试、CI。补一步计算：v 的实测误差 0.063 比 atol 0.032 大，测试为什么仍然通过。"
+    why: "一节讲五件事；只看表会以为测试该失败。"
+  - title: "第三章第 5 节：融合 pass 换图前后"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "新增图：两个节点换成一个融合节点，中间的 bf16 张量消失。"
+    why: "原文只列文件，看不出 pass 做了什么。"
+  - title: "第二章第 3 节：贯穿例子为什么算实验"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "说明 #9138 的 pass 开关默认为真，但编译整体默认关闭，所以仍要显式打开才会用到。"
+    why: "表里标实验，第六章又说实验要显式打开，两处对不上。"
+  - title: "第七章第 4 节：兼容性检查拆成三小节"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "分成哪种改法会弄坏旧代码、一条旧 schema 怎样被判定、豁免怎样过期；新增图：同一条豁免在两个日期下的结果。"
+    why: "判定流程、条目格式、两个例子挤在一节，过期失效没有图。"
+  - title: "第七章第 6 节：vLLM IR 只讲怎样拆"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "改正统一的范围：只管小算子选哪个实现，不管条件函数，也没有取代融合 pass。引用它的融合目录文件由 8 个改为 9 个，补上 2 个模型文件和 v0.36.0 的现状。"
+    why: "原文说它要统一三种接法，和《一个理想的算子选择层》矛盾。"
+  - title: "第七、八章开头：每个例子回答什么问题"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "两章开头各加一张表。"
+    why: "两章用了八个例子，读起来像案例集。"
+  - title: "第三章第 1 节：CustomOp 的机制缩短"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "代码骨架和构造流程图换成三条与准入有关的要点，机制链到《算子接入》。"
+    why: "《算子接入》已经完整讲过同一套机制，这里只需要知道怎样选接法。"
+  - title: "第五章第 1 节：CODEOWNERS 表补一行"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "补上 /vllm/kernels/，2 位负责人。"
+    why: "第六章的 oink_ops.py 就在这个目录。"
+removed:
+  - item: "开头的「答案」引用块"
+    status: 合并
+    to: "第二章第 1 节与小结第 1 条"
+    why: "开头直接给答案，读者还没有背景。"
+  - item: "QuantFP8 的代码骨架与 CustomOp 构造流程图"
+    status: 合并
+    to: "《算子接入——把 kernel 接进 PyTorch 和 vLLM》第四章第 2 节已有同样的内容"
+    why: "同一套机制讲了两遍。"
+  - item: "ValueError 里 %s 没有替换的 Python 演示"
+    status: 挪走
+    to: "第七章第 3 节的提示块，只留输出"
+    why: "旁支。"
+  - item: "PR 标题前缀与 RFC 的要求"
+    status: 挪走
+    to: "第三章第 3 节的提示块"
+    why: "和 kernel 本身无关。"
+  - item: "IR 的收益与代价（schema 比 CustomOp 严、要多维护一层）"
+    status: 挪走
+    to: "《一个理想的算子选择层》第三章"
+    why: "为什么撤归那一篇。"
