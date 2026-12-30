@@ -1530,6 +1530,7 @@ team-b  已用 16  其中借入 0
 
 - **三步的账和[第五章第 4 节](#4-抢占策略)那张图一致。**b 只要 16 张，T 交还的是 32 张；空出来的另外 16 张没人用，因为 T 要 32 张。
 - **b 跑完以后，T 自己重新准入**，`team-a` 又是「已用 32、借入 16」。`Workload` 还是原来那个 `trainjob-t-53d6c`，Pod 是新建的，训练进度要靠 checkpoint。
+- **「已用」和「借入」在 `ClusterQueue` 里**：`status.flavorsUsage[].resources[]` 的 `total` 和 `borrowed`。一个作业分到哪种卡，看它的 `Workload` 的 `status.admission.podSetAssignments[].flavors`。
 - **`all_reduce -> 6.0`** 是 4 个 rank 的编号之和 0 + 1 + 2 + 3，说明会合和通信都通了。
 
 > [!WARNING] 查 Kueue 的 Workload 要写全名

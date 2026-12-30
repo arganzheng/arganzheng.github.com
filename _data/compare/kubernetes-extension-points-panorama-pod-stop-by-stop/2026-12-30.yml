@@ -1,0 +1,25 @@
+# 改前 / 改后 for /versions/kubernetes-extension-points-panorama-pod-stop-by-stop/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "改变调度的三条路：同一批节点上的结果"
+    old: three-old.webp
+    new: three-new.webp
+    what: "三条路各讲完再对比，新增结果图。"
+    why: "原来先对比、后讲内容，读者还不知道比的是什么。"
+  - title: "只用原生对象时缺什么"
+    old: native-old.webp
+    new: native-new.webp
+    what: "三段 YAML 收成一张表，完整 YAML 看实战篇。"
+    why: "同样的 YAML 在实战篇有一份完整的。"
+removed:
+  - item: "原生写法的三段 YAML"
+    status: 合并
+    to: "[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)第三章"
+    why: "只留一份。"
+  - item: "DaemonSet、节点标签、污点的说明表"
+    status: 合并
+    to: "[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)第四、七章"
+    why: "上一篇已讲过。"
+  - item: "ExtendedResourceToleration 自动加容忍"
+    status: 合并
+    to: "[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)第五章"
+    why: "那一章正讲隔离 GPU 节点。"

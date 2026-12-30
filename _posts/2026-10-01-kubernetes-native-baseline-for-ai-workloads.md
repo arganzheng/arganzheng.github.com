@@ -1453,7 +1453,12 @@ kubectl -n ai-basics exec who -- sh -c '
   curl -s -o /dev/null -w "delete: %{http_code}\n" --cacert $D/ca.crt -H "Authorization: Bearer $(cat $D/token)" -X DELETE $U/web'
 ```
 
-第一个请求应该返回 200，第二个返回 403。中间发生的事：
+```text title="实测输出（kind，脚本在 ai-learning-labs 的 k8s-basics/）"
+list:   200
+delete: 403
+```
+
+第二个请求的响应里写着原因：`User "system:serviceaccount:ai-basics:pod-reader" cannot delete resource "pods" in API group "" in the namespace "ai-basics"`。中间发生的事：
 
 ![Pod 里的进程访问 API server 的一次请求：令牌文件、认证得到用户名、按 RoleBinding 和 Role 鉴权](/img/in-post/kubernetes-native-baseline-rbac-request.svg)
 

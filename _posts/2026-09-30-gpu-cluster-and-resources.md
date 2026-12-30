@@ -466,11 +466,11 @@ GPU、调度、RDMA、DRA 与存储，先从引擎对平台的需求清单讲起
 | 你的情况 | 第一遍读 | 先跳过 |
 |---|---|---|
 | 没用过 Kubernetes | [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)第二、三、四、七章<br/>[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)第二、三章 | 《Kubernetes 扩展机制全景》，等读到某个扩展组件再回来查 |
-| 在集群上提交训练任务 | [《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)第二章<br/>[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)第二、七、八章<br/>[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)第四章 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)全篇：训练几乎不切分 |
+| 在集群上提交训练任务 | [《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)第二章<br/>[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)第二、八、九章<br/>[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)第四章 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)全篇：训练几乎不切分 |
 | 在集群上部署推理服务 | [《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)第三章<br/>[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)第六章<br/>[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)第二、六、七章<br/>[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)第六章 | [《RDMA 进容器》](/rdma-networking-in-containers.html)全篇，除非要跨节点部署一个副本 |
 | 从零搭一个集群 | [《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)第六、七章<br/>[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)第二、四、七章<br/>[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)第六章先定用哪个调度器，再读第四章或第五章<br/>[《RDMA 进容器》](/rdma-networking-in-containers.html)第四、五、六章<br/>[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)第二、三、八章 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)里没有选中的那个调度器 |
 | 集群已经在跑，负责排障和维修 | [《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html)第二到七章<br/>[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)第二到五章里的「怎么查、怎么修」<br/>[《RDMA 进容器》](/rdma-networking-in-containers.html)第七章<br/>[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)第二章 | 各篇的实践一章 |
-| 没有急事，想建立整体认识 | [《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)第四、六、七章<br/>[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)第二、五章<br/>[《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html)第二章 | 各篇的配置和源码 |
+| 没有急事，想建立整体认识 | [《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)第四、六、七章<br/>[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)第二、六章<br/>[《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html)第二章 | 各篇的配置和源码 |
 
 Table: 按手上的情况选第一遍读什么
 
@@ -478,7 +478,7 @@ Table: 按手上的情况选第一遍读什么
 
 ## 贯穿全系列的实践线
 
-系列的练手项目是**在一个小 K8s 集群上从零搭一个能排队、能跑多机训练、能隔离坏节点的资源池**。它不追求生产级的高可用，但每一层都用真实组件、每一个决定都能对照到前面讨论的引擎需求：
+系列的练手项目是**把一个能排队、能跑多机训练、能隔离坏节点的资源池，一层一层搭出来**。它不追求生产级的高可用，但每一层都用真实组件，每一个决定都能对照到前面讨论的引擎需求：
 
 - **[《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)**：裸 K8s 集群 · 一个 Pending 的 GPU Pod；三到四节点，先不装任何 GPU 组件
 - **[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)**：GPU Operator · 版本不匹配的复现；Pod 能看到 GPU，读懂兼容报错
@@ -489,11 +489,10 @@ Table: 按手上的情况选第一遍读什么
 - **[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)**：`dcp-bench.py`；量单文件、同步、异步三个写入带宽
 - **[《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html)**：NVSentinel 自带的故障注入演示；不需要 GPU，看一台节点被隔离、迁走、修复
 
-全部走完，读者手上有一个能提交训练任务、能切分 GPU、能把坏节点隔离出去的集群。它的每个组件都是生产环境里在用的，差别只在规模和高可用配置。硬件要求会在每篇标注：
+清单和脚本放在 [`ai-learning-labs/gpu-cluster-and-resources`](https://github.com/arganzheng/ai-learning-labs/tree/main/gpu-cluster-and-resources)。按要不要硬件分两类：
 
-- 大部分内容用云上三到四台单卡实例就能完成；
-- MIG 需要 A100 / H100 这类数据中心 GPU；
-- RDMA 部分需要带 IB 或 RoCE 网卡的实例，没有的话用 host network 完成配置走读。
+- **不需要 GPU 和 RDMA 网卡**：调度、DRA、Soft-RoCE、存储的脚本，一台装了 Docker 的 Linux 机器就能做，文中的输出是在 GitHub Actions 里实际跑出来的；可靠性的演示也不需要 GPU。
+- **需要 GPU 节点**：装 GPU Operator 和切卡，云上三到四台单卡实例就够，MIG 需要 A100 / H100 这类数据中心 GPU；容器里的 RDMA 验证需要带 IB 或 RoCE 网卡的实例。这一类只给清单和「看哪个字段」，没有在真集群上跑过。
 
 与它平行的源码与文档阅读线。平台层的"源码"更多是 CRD 定义、Operator 的 reconcile 逻辑和官方设计文档：
 
