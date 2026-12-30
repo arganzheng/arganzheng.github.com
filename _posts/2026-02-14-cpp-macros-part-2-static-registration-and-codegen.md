@@ -360,7 +360,7 @@ STABLE_TORCH_LIBRARY_IMPL(_C, CUDA, ops) {
 REGISTER_EXTENSION(_C_stable_libtorch)
 ```
 
-- 展开后同样是一个全局变量加一个函数。区别在于它只通过一组 C 语言的接口和 PyTorch 打交道，编译一次，能配多个版本的 PyTorch 使用。[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)会讲。
+- 展开后同样是一个全局变量加一个函数。区别在于它只通过一组 C 语言的接口和 PyTorch 打交道，编译一次，能配多个版本的 PyTorch 使用。[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)会讲。
 - `TORCH_BOX` 把函数包装成 boxed 的 kernel，因为跨版本时只有这一种签名是固定的。
 - 最后一行 `REGISTER_EXTENSION` 生成一个空的 Python 模块，让 `import vllm._C_stable_libtorch` 不报错。模块里什么也没有，真正的登记在 `import` 内部的 `dlopen` 时就做完了。
 

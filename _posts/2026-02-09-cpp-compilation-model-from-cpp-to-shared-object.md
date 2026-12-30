@@ -670,7 +670,7 @@ c++filt _ZN4mini3addEii
 # mini::add(int, int)
 ```
 
-普通函数的返回类型不在名字里，类里有哪些成员也不在。两边对类型的理解不一致时，名字照样对得上，链接器发现不了。这是 ABI 问题的一半，在[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)里讲。
+普通函数的返回类型不在名字里，类里有哪些成员也不在。两边对类型的理解不一致时，名字照样对得上，链接器发现不了。这是 ABI 问题的一半，在[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)里讲。
 
 #### 2.2 `extern "C"`：不要修饰
 
@@ -916,7 +916,7 @@ sequenceDiagram
 Table: 同一个函数放在 .o 里和 .so 里的差别
 
 > [!WARNING] 加载器只比名字，不比类型
-> 它拿 `_Z3addii` 这个字符串去查，名字对上就填地址。如果换了一个新版本的库，函数名没变，参数里某个结构体的成员却变了，程序照样启动，然后读到错误的数据。升级 PyTorch 之后没有重编自己的扩展，就可能碰到，见[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)。
+> 它拿 `_Z3addii` 这个字符串去查，名字对上就填地址。如果换了一个新版本的库，函数名没变，参数里某个结构体的成员却变了，程序照样启动，然后读到错误的数据。升级 PyTorch 之后没有重编自己的扩展，就可能碰到，见[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)。
 
 #### 1.3 依赖的库一次全部加载
 

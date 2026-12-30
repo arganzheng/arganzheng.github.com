@@ -168,7 +168,7 @@ Java 背景在很多地方是助力：
 
 ### 想读懂 PyTorch Dispatcher 和扩展机制的读者
 
-PyTorch 的算子分发（Dispatcher、`OperatorEntry`、`KernelFunction`）和扩展机制（`TORCH_LIBRARY`、`torch.utils.cpp_extension`）只能在 C++ 源码里看清。如果读这些源码时感到 C++ 本身是障碍，本系列的[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)、[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)、[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)和[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)正是为此准备的。
+PyTorch 的算子分发（Dispatcher、`OperatorEntry`、`KernelFunction`）和扩展机制（`TORCH_LIBRARY`、`torch.utils.cpp_extension`）只能在 C++ 源码里看清。如果读这些源码时感到 C++ 本身是障碍，本系列的[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)、[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)、[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)和[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)正是为此准备的。
 
 ### 准备写 CUDA kernel 的读者
 
@@ -184,8 +184,8 @@ CUDA 是 C++ 的方言。写 kernel 之前，需要先能自然地写出 host �
 3. [第三篇：模板与泛型编程](/cpp-templates-and-generic-programming.html)——一份代码如何服务多种类型（模板 · 推导 · 特化 · constexpr）
 4. [《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)——运行时如何选择实现（虚函数 · 函数对象 · 类型擦除 · variant）
 5. [《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)——代码如何在启动时自己登记进系统（宏 · 静态初始化 · 可见性 · 代码生成）
-6. [第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-memory-model-tls-and-guards.html)——多线程下如何正确且快（内存模型 · 原子 · TLS · 守卫 · 并行）
-7. [第七篇：与 Python 之间](/cpp-pybind11-python-c-api-and-abi.html)——C++ 如何与 Python 对话（pybind11 · Python C API · GIL · ABI）
+6. [第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-part-1-thread-local-and-guards.html)——多线程下如何正确且快（内存模型 · 原子 · TLS · 守卫 · 并行）
+7. [第七篇：与 Python 之间](/cpp-python-binding-part-2-abi.html)——C++ 如何与 Python 对话（pybind11 · Python C API · GIL · ABI）
 8. [第八篇：构建、调试与测试工具链](/cpp-build-debug-and-test-toolchain.html)——怎么构建、调试、测试（CMake · 编译选项 · gdb · sanitizer · gtest）
 
 前四篇是语言核心，后四篇是工程实践。每一篇都有同样的四段结构：
@@ -427,8 +427,8 @@ C++ 层写好之后要暴露给 Python。这一篇讲两个运行时的边界上
 | [第三篇：模板与泛型编程](/cpp-templates-and-generic-programming.html) | `ScalarType`、dtype 分发宏、第一个模板化 kernel | `ATen/Dispatch.h`<br/>`c10/util/ArrayRef.h`<br/>`c10/util/SmallVector.h` |
 | [《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html) | `DispatchKey`、`OperatorEntry`、类型擦除的 `KernelFunction`、最小 Dispatcher | `ATen/core/boxing/KernelFunction.h`<br/>`ATen/core/dispatch/OperatorEntry.h`<br/>`ATen/core/ivalue.h` |
 | [《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html) | `MINI_LIBRARY` 静态注册宏、算子文件自注册、符号可见性 | `torch/library.h`<br/>`c10/macros/Macros.h`<br/>`c10/macros/Export.h`<br/>一个 torchgen 生成文件 |
-| [第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-memory-model-tls-and-guards.html) | `parallel_for`、TLS 守卫、线程安全的引用计数 | `c10/core/impl/LocalDispatchKeySet.h`<br/>`c10/core/DeviceGuard.h`<br/>`ATen/Parallel.h`<br/>`ATen/cpu/vec/` |
-| [第七篇：与 Python 之间](/cpp-pybind11-python-c-api-and-abi.html) | pybind11 模块、`Tensor` caster、一次 ABI 事故复现 | `torch/csrc/autograd/python_variable.cpp`<br/>`torch/csrc/utils/pybind.h`<br/>vLLM `csrc/torch_bindings.cpp` |
+| [第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html) | `parallel_for`、TLS 守卫、线程安全的引用计数 | `c10/core/impl/LocalDispatchKeySet.h`<br/>`c10/core/DeviceGuard.h`<br/>`ATen/Parallel.h`<br/>`ATen/cpu/vec/` |
+| [第七篇：与 Python 之间](/cpp-python-binding-part-2-abi.html) | pybind11 模块、`Tensor` caster、一次 ABI 事故复现 | `torch/csrc/autograd/python_variable.cpp`<br/>`torch/csrc/utils/pybind.h`<br/>vLLM `csrc/torch_bindings.cpp` |
 | [第八篇：构建、调试与测试工具链](/cpp-build-debug-and-test-toolchain.html) | gtest、ASan、gdb 会话、clang-format | `c10/test/util/intrusive_ptr_test.cpp`<br/>`tools/gdb/pytorch-gdb.py`<br/>`.clang-tidy` |
 
 Table: 各篇的 mini-c10 实践与源码阅读
@@ -474,8 +474,8 @@ mini-c10 的代码与各篇的小例子在 [ai-learning-labs/cpp-for-ai-infra](h
 3. [模板与泛型编程](/cpp-templates-and-generic-programming.html)
 4. [《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)
 5. [《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)
-6. [并发、内存模型、TLS 与守卫](/cpp-concurrency-memory-model-tls-and-guards.html)
-7. [与 Python 之间：pybind11、Python C API 与 ABI](/cpp-pybind11-python-c-api-and-abi.html)
+6. [并发、内存模型、TLS 与守卫](/cpp-concurrency-part-1-thread-local-and-guards.html)
+7. [与 Python 之间：pybind11、Python C API 与 ABI](/cpp-python-binding-part-2-abi.html)
 8. [构建、调试与测试工具链](/cpp-build-debug-and-test-toolchain.html)
 9. [系列总结与通关自测](/cpp-for-ai-infra-series-recap-and-self-test.html)
 
@@ -505,9 +505,9 @@ at::Tensor scale_shift_cpu(const at::Tensor& x, double alpha, double beta) {
 | `x.contiguous()` 返回的对象要拷贝数据吗？ | [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)——句柄与移动语义 |
 | `AT_DISPATCH` 如何把运行期 dtype 变成编译期类型？ | [第三篇：模板与泛型编程](/cpp-templates-and-generic-programming.html)——模板与编译期分派 |
 | `[&]` 捕获了什么，安全吗？ | [第三篇：模板与泛型编程](/cpp-templates-and-generic-programming.html)——lambda 与生命周期 |
-| `parallel_for` 的线程从哪里来？ | [第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-memory-model-tls-and-guards.html)——OpenMP 与线程模型 |
+| `parallel_for` 的线程从哪里来？ | [第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html)——OpenMP 与线程模型 |
 | 这个函数怎么变成 `torch.ops` 下的算子？ | [《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)——静态注册 |
-| Python 调用它时经过了什么？ | [第七篇：与 Python 之间](/cpp-pybind11-python-c-api-and-abi.html)——pybind11 与 GIL |
+| Python 调用它时经过了什么？ | [第七篇：与 Python 之间](/cpp-python-binding-part-2-abi.html)——pybind11 与 GIL |
 | 它编译成哪个 `.so`，链接到哪些库？ | [第一篇（上）：编译模型](/cpp-compilation-model-from-cpp-to-shared-object.html)、[第一篇（下）：工程布局](/cpp-project-layout-namespaces-libraries-and-cmake.html)、[第八篇：构建、调试与测试工具链](/cpp-build-debug-and-test-toolchain.html)——链接、库分层与 CMake |
 
 Table: 开篇代码的每一行由哪一篇回答

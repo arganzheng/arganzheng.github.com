@@ -201,7 +201,7 @@ PYBIND11_MODULE(demo2, m) {
 
 `m.def` 是一个模板函数。编译器从 `&add` 的类型 `int (*)(int, int)` 知道有两个 `int` 参数、返回 `int`，就生成对应的转换代码。这正是[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)讲过的「按类型生成代码」。
 
-`PYBIND11_MODULE(demo2, m)` 则展开出 `PyInit_demo2`。它必须是 `extern "C"` 的，原因在[《编译模型》](/cpp-compilation-model-and-binary-basics.html)讲过：解释器按名字找入口，名字不能被编译器改写。
+`PYBIND11_MODULE(demo2, m)` 则展开出 `PyInit_demo2`。它必须是 `extern "C"` 的，原因在[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)讲过：解释器按名字找入口，名字不能被编译器改写。
 
 > [!TIP] Java 经验参照：native 方法
 > 这段代码的位置，相当于 JNI 里 `Java_com_example_Demo_add` 那个 C 函数。JNI 按函数名找到实现，Python 按 `PyInit_` 找到模块入口，再查方法表。pybind11 相当于把手写的 JNI 函数交给模板去生成。

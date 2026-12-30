@@ -441,7 +441,7 @@ find_package(Torch REQUIRED)
 **说明**：
 
 1. `CMAKE_CXX_STANDARD 17`：vLLM 0.15 和 PyTorch 2.10 一样用 C++17 编译，与本系列一致。
-2. `TORCH_SUPPORTED_VERSION_CUDA "2.9.1"`：vLLM v0.15.0 钉的是 torch 2.9.1（`pyproject.toml` 和 `requirements/` 里的版本与此保持同步），注释说版本不匹配只是警告而不是错误——`find_package(Torch)` 之后它会比较 `Torch_VERSION` 与这个值。这就是"扩展项目要钉住 libtorch 版本"的具体做法：ABI 契约（[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)）意味着 vLLM 的 `.so` 只对它编译时那个 libtorch 版本负责。
+2. `TORCH_SUPPORTED_VERSION_CUDA "2.9.1"`：vLLM v0.15.0 钉的是 torch 2.9.1（`pyproject.toml` 和 `requirements/` 里的版本与此保持同步），注释说版本不匹配只是警告而不是错误——`find_package(Torch)` 之后它会比较 `Torch_VERSION` 与这个值。这就是"扩展项目要钉住 libtorch 版本"的具体做法：ABI 契约（[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)）意味着 vLLM 的 `.so` 只对它编译时那个 libtorch 版本负责。
 
 `append_cmake_prefix_path` 定义在 `cmake/utils.cmake`，就是"问 Python 要路径"：
 
@@ -511,7 +511,7 @@ endfunction()
 
 **说明**：
 
-1. `Python_add_library(... MODULE ...)`：Python 扩展模块用 `MODULE` 而不是 `SHARED`——它是被 `dlopen` 的，不会被别人 `-l` 链接，CMake 对两者的处理略有不同（`MODULE` 不生成 `.dylib`/import lib，只生成能加载的 `.so`）。`USE_SABI 3` 是 Python 稳定 ABI（[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲过 vLLM 为什么用 `TORCH_LIBRARY` 而不是 pybind11——正是为了能用稳定 ABI，一个 `.so` 服务多个 Python 版本）。
+1. `Python_add_library(... MODULE ...)`：Python 扩展模块用 `MODULE` 而不是 `SHARED`——它是被 `dlopen` 的，不会被别人 `-l` 链接，CMake 对两者的处理略有不同（`MODULE` 不生成 `.dylib`/import lib，只生成能加载的 `.so`）。`USE_SABI 3` 是 Python 稳定 ABI（[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)讲过 vLLM 为什么用 `TORCH_LIBRARY` 而不是 pybind11——正是为了能用稳定 ABI，一个 `.so` 服务多个 Python 版本）。
 2. `target_link_libraries(${MOD_NAME} PRIVATE torch ...)`：只链 `torch`，不链 `torch_python`——[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)「自定义扩展链接到哪一个」一节的结论。CUDA 分支特意不用 `TORCH_LIBRARIES`，因为它会把 cuDNN、NCCL 等一堆依赖拉进来。
 
 `find_package` 本身不负责让 libtorch 出现在机器上；vLLM 用"问 Python"的手法，把"装在哪、版本对不对"交给了 pip 装好的那份 torch。
@@ -920,7 +920,7 @@ function(torch_compile_options libname)
 
 `-march=native` 让编译器使用当前机器支持的全部指令集（AVX2、AVX-512 等）。对自己用的程序这是免费的性能，但对要分发的二进制是灾难：在支持 AVX-512 的机器上编出的 wheel 在只有 AVX2 的机器上会以 `Illegal instruction` 崩溃。
 
-PyTorch 的解决方案是**运行时分派**（[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)的「为什么用 `inline namespace CPU_CAPABILITY`」一节讲过它的命名空间机制）：kernel 文件编多份，各自用不同的 `-m*` 选项，运行时检测 CPU 再选。`cmake/Codegen.cmake` 的实现（删节）：
+PyTorch 的解决方案是**运行时分派**（[《并发（上）》](/cpp-concurrency-part-1-thread-local-and-guards.html)的「为什么用 `inline namespace CPU_CAPABILITY`」一节讲过它的命名空间机制）：kernel 文件编多份，各自用不同的 `-m*` 选项，运行时检测 CPU 再选。`cmake/Codegen.cmake` 的实现（删节）：
 
 ```cmake title="cmake/Codegen.cmake：kernel 文件按 CPU_CAPABILITY 编多份"
   # Handle source files that need to be compiled multiple times for
@@ -1116,7 +1116,7 @@ flowchart TD
 
 在哪一层断取决于想看什么：
 
-- 想看"Python 传进来的参数是什么"，断 `THPVariable_add`（[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)的 `THPVariable_*` 系列）；
+- 想看"Python 传进来的参数是什么"，断 `THPVariable_add`（[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)的 `THPVariable_*` 系列）；
 - 想看"分发到了哪个 key"，断 `c10::Dispatcher::call` 的模板实例——名字很长，用 `rbreak`（gdb 正则断点）或 `breakpoint set -r 'Dispatcher.*call.*add'`；更实用的是编译时带 `-DHAS_TORCH_SHOW_DISPATCH_TRACE`（`setup.py` 注释提到的 `CFLAGS`），运行时 `TORCH_SHOW_DISPATCH_TRACE=1` 打印每一次分发；
 - 想看"kernel 拿到的是什么数据"，断 `at::native::add_out` 或更底层的 kernel。注意 kernel 有三份（`CPU_CAPABILITY` 三个命名空间），函数名是 `at::native::AVX2::add_kernel` 之类，按 `-r` 正则断能一次全命中。
 
@@ -1263,7 +1263,7 @@ core dump 是崩溃时的内存快照。gdb 加载它之后可以 `bt`、切帧�
 #14 0x00005555... in _PyEval_EvalFrameDefault () from libpython3.11.so
 ```
 
-读法：从 `#0` 往下找**第一个属于你的代码的帧**。中间的 `wrap_kernel_functor_unboxed_`、`Dispatcher::call` 是[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)讲的类型擦除和分发机制，`RegisterCPU.cpp` 的 wrapper 是[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)的生成代码，`THPVariable_add` 是[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)的 Python 绑定——读过前面几篇，这个栈里的每一层都是熟悉的。
+读法：从 `#0` 往下找**第一个属于你的代码的帧**。中间的 `wrap_kernel_functor_unboxed_`、`Dispatcher::call` 是[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)讲的类型擦除和分发机制，`RegisterCPU.cpp` 的 wrapper 是[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)的生成代码，`THPVariable_add` 是[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)的 Python 绑定——读过前面几篇，这个栈里的每一层都是熟悉的。
 
 **如果栈里只有地址没有函数名**（`#0 0x00007f8a3c2b1e40 in ?? ()`），有两种可能：那个库没有符号（strip 过），或者栈被破坏了。前者用 `addr2line`：
 
@@ -1332,7 +1332,7 @@ t = at::empty({0});                     // 原来的 Storage 引用计数归零�
 use(p[0]);                              // 读已释放的内存：可能读到旧值、可能读到别人的新数据、可能崩
 ```
 
-或者跨线程：一个线程还在用 `Tensor` 的数据，另一个线程释放了最后一个句柄。或者 Python 侧：C++ 函数拿了 `PyObject*` 的 borrowed reference，Python 对象被回收了（[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)）。
+或者跨线程：一个线程还在用 `Tensor` 的数据，另一个线程释放了最后一个句柄。或者 Python 侧：C++ 函数拿了 `PyObject*` 的 borrowed reference，Python 对象被回收了（[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)）。
 
 排查路径：
 
@@ -1368,7 +1368,7 @@ Sanitizer 是编译器（clang 和 gcc 都支持）的一组选项，让编译�
 |---|---|---|---|---|
 | **ASan**（AddressSanitizer） | `-fsanitize=address` | 堆/栈/全局变量越界<br/>use-after-free<br/>use-after-return（需要 `detect_stack_use_after_return=1`）<br/>double free<br/>内存泄漏（LeakSanitizer，Linux 默认随 ASan 开启） | 未初始化读<br/>越界但落在另一个合法对象上的访问（"跳过 redzone"）<br/>通过 `mmap` 或自定义分配器分配的内存（除非分配器手工标注）<br/>数据竞争 | 约 2× 时间，2–3× 内存 |
 | **UBSan**（UndefinedBehaviorSanitizer） | `-fsanitize=undefined` | 有符号整数溢出<br/>除零<br/>空指针解引用<br/>未对齐访问<br/>`shift` 超范围<br/>数组下标为负或越界（仅静态已知大小的数组）<br/>`vptr` 检查（通过错误类型的指针调虚函数）<br/>`bool`/`enum` 装入非法值 | 内存错误（那是 ASan 的事）；无符号"溢出"（那是定义好的回绕，不是 UB） | 很小，可以和 ASan 同时开 |
-| **TSan**（ThreadSanitizer） | `-fsanitize=thread` | 数据竞争（两个线程无同步地访问同一内存且至少一个是写，[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)的核心话题）；某些死锁模式 | 内存错误<br/>与 ASan **互斥**（不能同时开）<br/>对通过非 pthread 机制（比如 OpenMP 运行时内部、CUDA 回调）同步的代码可能误报或漏报 | 5–15× 时间，5–10× 内存 |
+| **TSan**（ThreadSanitizer） | `-fsanitize=thread` | 数据竞争（两个线程无同步地访问同一内存且至少一个是写，[《并发（下）》](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html)的核心话题）；某些死锁模式 | 内存错误<br/>与 ASan **互斥**（不能同时开）<br/>对通过非 pthread 机制（比如 OpenMP 运行时内部、CUDA 回调）同步的代码可能误报或漏报 | 5–15× 时间，5–10× 内存 |
 
 Table: 三个常用 sanitizer 能抓什么
 
@@ -1597,7 +1597,7 @@ flowchart TB
 
 Table: 一个 C++ 改动各阶段应跑的工具
 
-ASan 不是"有空再跑"的东西。从[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)到[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲过的每一个所有权、生命周期、引用计数、GIL 边界的问题，最终都以 ASan 报告的形式被发现——如果你跑了的话。
+ASan 不是"有空再跑"的东西。从[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)到[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)讲过的每一个所有权、生命周期、引用计数、GIL 边界的问题，最终都以 ASan 报告的形式被发现——如果你跑了的话。
 
 ## 九、gtest：C++ 测试的组织方式
 
@@ -2026,9 +2026,9 @@ command = [
 | code | 模式 | 规则 |
 |---|---|---|
 | `INCLUDE` | `#include "` | 不用引号 include，一律 `#include <...>`（[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)的头文件约定；有 `--replace-pattern` 能自动修） |
-| `PYBIND11_INCLUDE` | `#include <pybind11/...>` | 不直接 include pybind11，用 `<torch/csrc/utils/pybind.h>`（[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)：那里有 `at::Tensor` 等类型的 caster 和 GIL 处理） |
+| `PYBIND11_INCLUDE` | `#include <pybind11/...>` | 不直接 include pybind11，用 `<torch/csrc/utils/pybind.h>`（[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)：那里有 `at::Tensor` 等类型的 caster 和 GIL 处理） |
 | `C10_UNUSED` / `C10_NODISCARD` | 宏名 | 这两个宏已废弃，用 C++17 的 `[[maybe_unused]]` / `[[nodiscard]]` |
-| `RAWCUDA` / `RAWCUDADEVICE` | `cudaStreamSynchronize` 等 | 不直接调 CUDA 运行时 API，用 c10 的封装（[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)：`c10::cuda::` 的守卫和 stream 抽象） |
+| `RAWCUDA` / `RAWCUDADEVICE` | `cudaStreamSynchronize` 等 | 不直接调 CUDA 运行时 API，用 c10 的封装（[《并发（上）》](/cpp-concurrency-part-1-thread-local-and-guards.html)：`c10::cuda::` 的守卫和 stream 抽象） |
 | `CMAKE` | — | cmakelint 检查 `CMakeLists.txt` 本身 |
 | `TEST_HAS_MAIN` | — | Python 测试文件末尾必须有 `if __name__ == "__main__": run_tests()` |
 
@@ -2080,7 +2080,7 @@ CUDA_CLANG_VERSIONS: VersionMap = {
 }
 ```
 
-含义：CUDA 11.7 支持 gcc 6 到 gcc 11（上界 12 不含）。用 gcc 12 配 CUDA 11.7 编扩展，`_check_cuda_version` 会报错 "The current installed version of g++ ... is greater than the maximum required version by CUDA 11.7"。注意这张表在 v2.10.0 里只维护到 CUDA 11.7：对 12.x 的 CUDA，`_check_cuda_version` 找不到对应条目，只打印一条 "There are no g++ version bounds defined for CUDA version 12.x" 的警告就放行——此时约束仍然存在（nvcc 自己的 `host_config.h` 会在编译时用 `#error -- unsupported GNU version!` 拦住），只是 PyTorch 不再替你提前检查。`cpp_extension.py` 里还有 `check_compiler_ok_for_platform`（Linux 上必须是 gcc/g++ 系，因为 PyTorch 的 Linux wheel 是 gcc 编的）和 `get_compiler_abi_compatibility_and_version`（[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲的 ABI 契约：扩展的编译器大版本要和编译 PyTorch 的一致，否则打印 `ABI_INCOMPATIBILITY_WARNING`；`TORCH_DONT_CHECK_COMPILER_ABI=1` 可以跳过）。
+含义：CUDA 11.7 支持 gcc 6 到 gcc 11（上界 12 不含）。用 gcc 12 配 CUDA 11.7 编扩展，`_check_cuda_version` 会报错 "The current installed version of g++ ... is greater than the maximum required version by CUDA 11.7"。注意这张表在 v2.10.0 里只维护到 CUDA 11.7：对 12.x 的 CUDA，`_check_cuda_version` 找不到对应条目，只打印一条 "There are no g++ version bounds defined for CUDA version 12.x" 的警告就放行——此时约束仍然存在（nvcc 自己的 `host_config.h` 会在编译时用 `#error -- unsupported GNU version!` 拦住），只是 PyTorch 不再替你提前检查。`cpp_extension.py` 里还有 `check_compiler_ok_for_platform`（Linux 上必须是 gcc/g++ 系，因为 PyTorch 的 Linux wheel 是 gcc 编的）和 `get_compiler_abi_compatibility_and_version`（[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)讲的 ABI 契约：扩展的编译器大版本要和编译 PyTorch 的一致，否则打印 `ABI_INCOMPATIBILITY_WARNING`；`TORCH_DONT_CHECK_COMPILER_ABI=1` 可以跳过）。
 
 ### 2. PyTorch CI 的矩阵
 
@@ -2108,13 +2108,13 @@ linux-jammy-aarch64-py3.10            # linux-aarch64.yml，镜像是 gcc13
 | 编译 PyTorch 头文件时大量报错，涉及 `std::optional`、`if constexpr`、折叠表达式、`inline` 变量 | 编译器太老，不完整支持 C++17（或者环境变量里塞了 `-std=c++14` 之类，被顶层 `CMakeLists.txt` 警告过） | `g++ --version`；对照 `CMakeLists.txt` 的最低版本（GCC 9.3） |
 | `nvcc fatal: Unsupported gpu architecture 'compute_120'` | CUDA 太老，不认识新 GPU | `nvcc --version`；`TORCH_CUDA_ARCH_LIST` 去掉新架构 |
 | `#error -- unsupported GNU version! gcc versions later than 13 are not supported!` | gcc 比 CUDA 支持的新 | 上面的 `CUDA_GCC_VERSIONS` 表；装旧 gcc 或用 `-allow-unsupported-compiler`（自担风险） |
-| `import` 扩展时 `undefined symbol: ..._ZNSt7__cxx11...` 或 `...[abi:cxx11]` | 扩展和 PyTorch 的 libstdc++ ABI 不一致（[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)） | `nm -DC` 看符号里有没有 `[abi:cxx11]`；确认 `_GLIBCXX_USE_CXX11_ABI` |
+| `import` 扩展时 `undefined symbol: ..._ZNSt7__cxx11...` 或 `...[abi:cxx11]` | 扩展和 PyTorch 的 libstdc++ ABI 不一致（[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)） | `nm -DC` 看符号里有没有 `[abi:cxx11]`；确认 `_GLIBCXX_USE_CXX11_ABI` |
 | `GLIBCXX_3.4.30 not found` | 运行机器的 libstdc++ 比编译机器旧 | `strings /usr/lib/.../libstdc++.so.6 | grep GLIBCXX`；用更老的编译机器或静态链接 libstdc++ |
 | 编 PyTorch 时 "FindCUDA says CUDA version is X but the CUDA headers say the version is Y" | PATH 上的 nvcc 和 `CUDA_HOME` 指向不同的 CUDA | `which nvcc`、`echo $CUDA_HOME` |
 
 Table: 版本不匹配的典型症状
 
-三个轴（标准、编译器、CUDA）加上[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲的标准库 ABI，每个都影响二进制的兼容性。这是"在开发机上能跑"在 C++ 里格外不成立的原因，也是 Docker 镜像在 AI-Infra 项目里如此普遍的原因——vLLM 的 `docker/Dockerfile` 就是把这整个矩阵钉死的方式。
+三个轴（标准、编译器、CUDA）加上[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)讲的标准库 ABI，每个都影响二进制的兼容性。这是"在开发机上能跑"在 C++ 里格外不成立的原因，也是 Docker 镜像在 AI-Infra 项目里如此普遍的原因——vLLM 的 `docker/Dockerfile` 就是把这整个矩阵钉死的方式。
 
 > [!NOTE] 与 Java 对照：一个版本轴与四个版本轴
 > Java 的版本轴基本只有 JDK 版本：`javac --release 17` 能在新 JDK 上产出面向 17 的字节码，这份 jar 在任何不低于 17 的 JVM 上都能加载，与操作系统和 CPU 无关。C++ 的二进制同时受 C++ 标准、编译器版本、CUDA 版本和标准库 ABI 四个轴约束，没有 `--release` 这样的开关能屏蔽差异。
@@ -2268,7 +2268,7 @@ TEST(IntrusivePtrTest, givenPtr_whenDestructed_thenDestructsObject) {
 }
 ```
 
-**`release`/`reclaim` 的所有权转移**（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)「`release()` 与 `reclaim()`：把引用交给裸指针」一节；[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)的 Python 绑定依赖它）：
+**`release`/`reclaim` 的所有权转移**（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)「`release()` 与 `reclaim()`：把引用交给裸指针」一节；[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)的 Python 绑定依赖它）：
 
 ```cpp title="release/reclaim 所有权转移的测试"
 TEST(
@@ -2472,7 +2472,7 @@ error:
 }
 ```
 
-这个函数依次用到下面这些 API，多数在[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)里讲过：
+这个函数依次用到下面这些 API，多数在[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)里讲过：
 
 - `PyGILState_Ensure()`（调试器随时可能停在任何线程上，不一定持有 GIL，所以要先拿）。
 - `THPVariable_Wrap` 把 `at::Tensor` 包成 Python 对象（《与 Python 之间》：`THPVariable` 不是 pybind11 而是手写的 Python C API）。
@@ -2546,7 +2546,7 @@ PyTorch 保证几百万行 C++ 的质量，靠的是这三个文件代表的三�
 
 按系列约定，本篇给 mini-c10 补上：完整的 `CMakeLists.txt`（库、算子、Python 模块、gtest、ASan 选项、`compile_commands.json`）、`test/intrusive_ptr_test.cpp`、`test/dispatcher_test.cpp`、`.clang-format`，以及一个 lldb 会话。**先说清边界**：这些文件是按前面各篇的接口**设计**出来的骨架，没有在一个仓库里整体配置、编译、跑通过——已知的接缝包括：`CMakeLists.txt` 引用的 `Dispatcher.cpp` / `RegisterSchema.cpp` 前面各篇只给了头文件；[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)的 `IValue` 只装 `Tensor` / `int64` / `double` / `bool`，`dispatcher_test.cpp` 里若对 `int` 做 boxed 调用会因 `to<int>()` 未实例化而编译失败；sanitizer 选项要 `PUBLIC` 才能传给测试目标；导出的 `targets` 文件不是 `find_package` 的 Config 文件，还缺 `Config.cmake.in` 与 `find_dependency(Threads)`。把它当"照着补齐就能编"的清单读，而不是当已交付的可运行工程。
 
-**关于验证的说明。** 验证在 macOS arm64、Apple clang 21 上做。所有 C++ 文件（从[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)到[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)五篇约定的头文件的最小版本 + 本篇的两个测试文件）都用 `clang++ -std=c++17 -Wall -Wextra` 实际编译并运行过；gtest 用一个 40 行的桩头文件（只提供 `TEST`/`EXPECT_*`/`ASSERT_*`/`EXPECT_THROW` 宏和一个最简 `main`）代替，以验证测试文件的语法和逻辑，两个测试文件共 21 个测试全部通过；`CMakeLists.txt` **未经 cmake 实际配置**，它只用了本文第二章和第九章从 `c10/CMakeLists.txt`、`c10/test/CMakeLists.txt` 里读到的命令，逐条对照过；`.clang-format` 内容取自 PyTorch 的同名文件的子集。lldb 会话只执行到设断点这一步（13.4 节）。
+**关于验证的说明。** 验证在 macOS arm64、Apple clang 21 上做。所有 C++ 文件（从[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)到[《并发（上）》](/cpp-concurrency-part-1-thread-local-and-guards.html)五篇约定的头文件的最小版本 + 本篇的两个测试文件）都用 `clang++ -std=c++17 -Wall -Wextra` 实际编译并运行过；gtest 用一个 40 行的桩头文件（只提供 `TEST`/`EXPECT_*`/`ASSERT_*`/`EXPECT_THROW` 宏和一个最简 `main`）代替，以验证测试文件的语法和逻辑，两个测试文件共 21 个测试全部通过；`CMakeLists.txt` **未经 cmake 实际配置**，它只用了本文第二章和第九章从 `c10/CMakeLists.txt`、`c10/test/CMakeLists.txt` 里读到的命令，逐条对照过；`.clang-format` 内容取自 PyTorch 的同名文件的子集。lldb 会话只执行到设断点这一步（13.4 节）。
 
 ### 1. `CMakeLists.txt`
 
@@ -2707,7 +2707,7 @@ ln -sf build/compile_commands.json .
 
 ### 2. `test/intrusive_ptr_test.cpp`
 
-照 `c10/test/util/intrusive_ptr_test.cpp` 的结构，取其中与 mini-c10 版本（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的接口、[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)的原子计数）相关的子集，加一个多线程测试：
+照 `c10/test/util/intrusive_ptr_test.cpp` 的结构，取其中与 mini-c10 版本（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的接口、[《并发（上）》](/cpp-concurrency-part-1-thread-local-and-guards.html)的原子计数）相关的子集，加一个多线程测试：
 
 ```cpp title="test/intrusive_ptr_test.cpp：mini-c10 版子集加多线程测试"
 // test/intrusive_ptr_test.cpp
@@ -2865,7 +2865,7 @@ TEST(IntrusivePtrTest, givenSharedPtr_whenCopiedFromManyThreads_thenUseCountRetu
 
 与 c10 版本的三处差异：
 
-1. `use_count()` 在[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)里返回 `size_t`，所以断言写 `1u` 而不是 `1`（否则 gtest 的 `EXPECT_EQ` 会报有符号/无符号比较警告——`c10/test/CMakeLists.txt` 给测试加 `-Wno-unused-variable` 就是为了应付这类噪音）。
+1. `use_count()` 在[《并发（上）》](/cpp-concurrency-part-1-thread-local-and-guards.html)里返回 `size_t`，所以断言写 `1u` 而不是 `1`（否则 gtest 的 `EXPECT_EQ` 会报有符号/无符号比较警告——`c10/test/CMakeLists.txt` 给测试加 `-Wno-unused-variable` 就是为了应付这类噪音）。
 2. `DestructableMock` 只有一个布尔（mini-c10 没有 `release_resources`）。
 3. 自赋值测试用一个引用别名绕开 clang 的 `-Wself-assign-overloaded`（c10 用 `#pragma clang diagnostic ignored` 整体关掉）。
 
@@ -3081,7 +3081,7 @@ Table: mini-c10 的调用栈与 PyTorch 调用栈的逐帧对应
 
 第二个断点停在 `MINI_DISPATCH_FLOATING_TYPES` 展开出的 lambda 里——6.5 节的 `nm` 输出已经确认 `-O0` 下它是一个独立的函数，有自己的帧和局部变量 `pa`/`pb`/`po`。换成 `-O2 -g`，6.5 节已经看到这些 lambda 消失、`out` 没有位置——同样的会话里 `frame variable` 会显示 `<optimized out>` 或者干脆找不到变量。
 
-从 Python 端进入的版本（[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)的 `_minic10` 模块）只多一步：`lldb -- python -c "import _minic10; ..."`，先 `breakpoint set --name add_cpu`（此时 pending），`process launch` 后模块被 `import` 时断点被解析，命中后 `bt` 的顶部多出 `pybind11::cpp_function::dispatcher` 和 CPython 的 `cfunction_call`/`_PyEval_EvalFrameDefault` 帧——和 PyTorch 的 `THPVariable_add` 位置对应。
+从 Python 端进入的版本（[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)的 `_minic10` 模块）只多一步：`lldb -- python -c "import _minic10; ..."`，先 `breakpoint set --name add_cpu`（此时 pending），`process launch` 后模块被 `import` 时断点被解析，命中后 `bt` 的顶部多出 `pybind11::cpp_function::dispatcher` 和 CPython 的 `cfunction_call`/`_PyEval_EvalFrameDefault` 帧——和 PyTorch 的 `THPVariable_add` 位置对应。
 
 ### 5. `.clang-format`
 

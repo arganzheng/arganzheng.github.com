@@ -458,7 +458,7 @@ Table: 冒号的三种用法
 | `static` | 用在类的成员上：属于类，不属于某个对象，同 Java | [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)讲它在函数前的另一个意思 |
 | `inline` | 允许这个函数的定义在多个 `.cpp` 里各出现一次 | ^^ |
 | `constexpr` | 编译时就能算出来的值或函数 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html) |
-| `mutable` | 写在成员变量前：即使对象是 `const`，这个成员也能改。引用计数、缓存、锁常这样写，因为改它们不影响对象表示的内容 | [《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html) |
+| `mutable` | 写在成员变量前：即使对象是 `const`，这个成员也能改。引用计数、缓存、锁常这样写，因为改它们不影响对象表示的内容 | [《并发（下）》](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html) |
 | `friend` | 写在类里：允许指定的另一个类或函数访问自己的私有成员。Java 没有对应的写法 | [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)里 `intrusive_ptr` 靠它改计数 |
 
 Table: 类和函数前后常见的关键字
@@ -837,7 +837,7 @@ expected floating point tensor
 | `AT_DISPATCH_FLOATING_TYPES` | 函数体抄两份，怎样做到类型各不相同？ | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html) |
 | `at::empty_like(x_c)` | 怎样找到 CPU 或 GPU 的实现？ | [《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html) |
 | `TORCH_CHECK` | 为什么一定要用宏？ | [《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html) |
-| `at::parallel_for` | 线程从哪来？几个线程同时写 `out` 为什么不出错？ | [《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html) |
+| `at::parallel_for` | 线程从哪来？几个线程同时写 `out` 为什么不出错？ | [《并发（下）》](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html) |
 
 Table: scale_shift_cpu 留给后面各篇的问题
 

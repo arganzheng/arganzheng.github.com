@@ -842,8 +842,8 @@ flowchart TB
 **说明**：
 
 - **还有弱引用时**：弱引用要查对象死了没有，对象本身暂时不能删。但几个 GB 的数据不能陪着等，所以先调 `release_resources()`：`TensorImpl` 在这里清空 `storage_`，`StorageImpl` 在这里清空 `data_ptr_`。
-- **有 Python 包装时**：只剩 Python 那一个引用，就放掉 C++ 这边对 Python 对象的引用。两边怎样互相持有，[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)里讲。
-- **原子操作的内存序**：代码里的 `std::memory_order_acquire` 等参数，[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)里讲。
+- **有 Python 包装时**：只剩 Python 那一个引用，就放掉 C++ 这边对 Python 对象的引用。两边怎样互相持有，[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)里讲。
+- **原子操作的内存序**：代码里的 `std::memory_order_acquire` 等参数，[《并发（下）》](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html)里讲。
 
 ### 5. `c10::MaybeOwned`：可能拥有，可能只是借用
 

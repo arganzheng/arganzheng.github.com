@@ -674,7 +674,7 @@ nm -DC libtorch_python.so | grep 'T THPVariable_Wrap'
 用 `torch.utils.cpp_extension` 编译扩展时，不用自己写这些参数，`CppExtension` 默认加上 `c10`、`torch`、`torch_cpu`、`torch_python`。
 
 > [!NOTE] 进阶：vLLM 不链接 libtorch_python
-> `libtorch_python.so` 用到了随 Python 版本变化的接口，链接了它，扩展就只能用在一个 Python 版本上。vLLM 的扩展只链接 `torch` 这一个 CMake 目标，由它带进 `libtorch_cpu.so`、`libtorch_cuda.so` 和 `libc10.so`，算子全部通过 `TORCH_LIBRARY` 注册，不直接传 Python 对象。[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)会讲这种做法。
+> `libtorch_python.so` 用到了随 Python 版本变化的接口，链接了它，扩展就只能用在一个 Python 版本上。vLLM 的扩展只链接 `torch` 这一个 CMake 目标，由它带进 `libtorch_cpu.so`、`libtorch_cuda.so` 和 `libc10.so`，算子全部通过 `TORCH_LIBRARY` 注册，不直接传 Python 对象。[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)会讲这种做法。
 
 ### 9. 看到一个名字，怎样找到它的源文件和库
 

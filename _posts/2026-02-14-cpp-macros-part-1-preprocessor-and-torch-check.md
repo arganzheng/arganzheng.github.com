@@ -436,6 +436,26 @@ REGISTER_DISPATCH(mul_stub, &mul_kernel)
 
 调用 `mul_stub(…)` 时，PyTorch 看一次 CPU 支持什么，选一个版本调用。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
+%% 图：同一份 kernel 源文件按指令集编译三份，运行时由 DispatchStub 选一份
+flowchart TB
+    Src["<b>native/cpu/BinaryOpsKernel.cpp</b><br/>源码里只写 Vectorized&lt;scalar_t&gt;"]
+    Src --> CD["<b>BinaryOpsKernel.cpp.DEFAULT.cpp</b><br/>• -DCPU_CAPABILITY=DEFAULT<br/>• at::vec::DEFAULT::Vectorized"]
+    Src --> CA2["<b>BinaryOpsKernel.cpp.AVX2.cpp</b><br/>• -DCPU_CAPABILITY=AVX2 -mavx2 -mfma<br/>• at::vec::AVX2::Vectorized"]
+    Src --> CA5["<b>BinaryOpsKernel.cpp.AVX512.cpp</b><br/>• -DCPU_CAPABILITY=AVX512 -mavx512f<br/>• at::vec::AVX512::Vectorized"]
+    CD -->|"REGISTER_DISPATCH"| Stub
+    CA2 -->|"REGISTER_DISPATCH"| Stub
+    CA5 -->|"REGISTER_DISPATCH"| Stub
+    Stub["<b>mul_stub</b><br/>DispatchStub：每种指令集一个函数指针"]
+    Stub --> Pick{"首次调用<br/>get_cpu_capability()"}
+    Pick -->|"支持 AVX512 且该位置非空"| R5["调 AVX512 那份"]
+    Pick -->|"支持 AVX2"| R2["调 AVX2 那份"]
+    Pick -->|"都不支持"| RD["调 DEFAULT 那份"]
+```
+
+选中的指针会缓存下来，之后的调用不再检测。
+
 `mul_stub` 不只有 CPU 的版本。同一个宏写在 `.cu` 文件里，nvcc 编译时会展开成另一个版本，登记的是 CUDA 的 kernel：
 
 ```cpp title="aten/src/ATen/native/cuda/BinaryMulKernel.cu（节选）"
@@ -449,6 +469,50 @@ REGISTER_DISPATCH(mul_stub, &mul_kernel_cuda)
 
 > [!NOTE] Java 经验参照：谁来适配 CPU
 > Java 的字节码只有一份，JIT 在运行时看到 CPU 支持 AVX2，就生成 AVX2 的机器码。C++ 是提前编译好的，只能把各个版本都准备好，带着一起发布。
+
+### 4. `Vectorized<T>`：一条指令算一组数
+
+一条指令同时算多个数，叫 **SIMD**。AVX2 的寄存器有 256 位，放得下 8 个 `float`。直接用它要写 `_mm256_add_ps` 这样的函数，每种 CPU 各有一套名字。PyTorch 用 `at::vec::Vectorized<T>` 把它们包成同一个类型，kernel 里只写 `a + b`。
+
+AVX2 那一遍编译时，`Vectorized<float>` 是一个全特化，里面就是一个寄存器：
+
+```cpp title="aten/src/ATen/cpu/vec/vec256/vec256_float.h（裁短）"
+template <>
+class Vectorized<float> {
+ private:
+  __m256 values;                       // 8 个 float
+ public:
+  static constexpr size_type size() { return 8; }
+  Vectorized(float val) { values = _mm256_set1_ps(val); }      // 8 个位置都填 val
+  // ... loadu：从内存读 8 个；store：写回内存
+};
+
+template <>
+Vectorized<float> inline operator+(const Vectorized<float>& a, const Vectorized<float>& b) {
+  return _mm256_add_ps(a, b);          // 一条指令，加 8 对
+}
+```
+
+没有特化的类型和 `DEFAULT` 那一遍，用的是 `vec_base.h` 里的通用版本：一个数组，加一个逐个元素算的循环。写法一样，只是慢。
+
+写 kernel 时要给两个 lambda，一个说明一个数怎么算，一个说明一组数怎么算：
+
+```cpp title="aten/src/ATen/native/cpu/BinaryOpsKernel.cpp：add_clamp_kernel（裁短）"
+    cpu_kernel_vec(
+        iter,
+        [=](scalar_t a, scalar_t b) -> scalar_t {
+          return std::min(max_scalar,
+                          std::max(min_scalar, static_cast<scalar_t>(a + alpha * b)));
+        },
+        [=](Vectorized<scalar_t> a, Vectorized<scalar_t> b) {
+          auto add_clamp_res = vec::fmadd(b, alpha_vec, a);              // b * alpha + a
+          add_clamp_res = vec::clamp_min(add_clamp_res, min_vec);
+          add_clamp_res = vec::clamp_max(add_clamp_res, max_vec);
+          return add_clamp_res;
+        });
+```
+
+假设有 20 个 `float`，AVX2 下向量版跑 2 次，算完 16 个，剩下 4 个不够一组，由标量版逐个算。怎样切块、怎样分给多个线程，都由 `cpu_kernel_vec` 负责，多线程的部分在[《并发（下）》](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html)里讲。
 
 ## 五、`TORCH_CHECK`
 
@@ -614,7 +678,7 @@ RuntimeError: shape mismatch
 - 写 `const Error&`，用引用。写成 `Error e` 会切片，子类的信息就丢了。
 - 异常往外传的路上，经过的局部变量都会析构。锁会释放，引用计数会减，这就是[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)讲的 RAII 的好处。
 
-PyTorch 在 C++ 和 Python 的交界处，就有这样一串 `catch`：接住 `c10::IndexError` 就设置 Python 的 `IndexError`，接住 `c10::Error` 就设置 `RuntimeError`。[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)会读这段代码。
+PyTorch 在 C++ 和 Python 的交界处，就有这样一串 `catch`：接住 `c10::IndexError` 就设置 Python 的 `IndexError`，接住 `c10::Error` 就设置 `RuntimeError`。[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)会读这段代码。
 
 ### 2. 析构函数里不能抛
 

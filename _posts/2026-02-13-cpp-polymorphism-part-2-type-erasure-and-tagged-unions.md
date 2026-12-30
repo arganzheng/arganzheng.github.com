@@ -755,7 +755,7 @@ CUDA
 > [!NOTE] 普通 tensor 都带 Autograd 键
 > 真实的 PyTorch 里，普通方式创建的 tensor 不管 `requires_grad` 是不是 `True`，都带着 Autograd 键，所以都会先进 Autograd 的 kernel，由它检查要不要记录。上面的 `y` 相当于在 `torch.inference_mode()` 里创建的 tensor，它们才没有这个键。
 
-真实的键有几十个，但规则相同：合并，去掉排除的，取最高位。排除哪些记在每个线程自己的变量里，[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)会讲。
+真实的键有几十个，但规则相同：合并，去掉排除的，取最高位。排除哪些记在每个线程自己的变量里，[《并发（上）》](/cpp-concurrency-part-1-thread-local-and-guards.html)会讲。
 
 ### 2. 每个算子两张表
 

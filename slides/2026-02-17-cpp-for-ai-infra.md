@@ -325,7 +325,7 @@ flowchart TB
 | `GRAIN_SIZE` | 32,768——`parallel_for` 少于它不切 |
 
 <aside class="notes" markdown="1">
-原文 /cpp-concurrency-memory-model-tls-and-guards.html。
+原文 /cpp-concurrency-part-1-thread-local-and-guards.html。
 结论原文：改的是一个 **`thread_local` 变量**；每线程一份、**新线程不继承**——worker 读到默认值 `True`，要跨线程必须用 `at::ThreadLocalState` + `ThreadLocalStateGuard` 显式传播。
 补充要点：DataLoader worker、autograd 引擎线程、`at::launch` 都要传 TLS
 </aside>
@@ -341,20 +341,20 @@ flowchart TB
 
 ### 两个 Exclude 守卫嵌套：只记增量，逆序各减各的
 
-![两个 Exclude 守卫嵌套时 T1 栈上的增量、TLS 的 excluded 集合与新调用落到的最高 key](/img/in-post/cpp-concurrency-memory-model-tls-and-guards-exclude-guards-steps.svg){: style="max-height: 460px"}
+![两个 Exclude 守卫嵌套时 T1 栈上的增量、TLS 的 excluded 集合与新调用落到的最高 key](/img/in-post/cpp-concurrency-part-1-thread-local-and-guards-exclude-guards-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /cpp-concurrency-memory-model-tls-and-guards.html 七.4，原文里这张图可以逐步播放。CPU tensor 调 add_，excluded 按 Autocast、Autograd、ADInplaceOrView 三族画：进入前 1 0 0（TLS 存 0 0 0），新调用落到 AutogradCPU。外层 AutoDispatchBelowAutograd 增量 0 1 0，TLS 1 1 0，新调用落到 ADInplaceOrView；内层 AutoDispatchBelowADInplaceOrView 请求 0 1 1、增量只有 0 0 1，TLS 1 1 1，新调用落到 BackendSelect（fallthrough 到 CPU）。内层析构减 0 0 1，外层析构减 0 1 0，回到 1 0 0；另一线程 T2 始终 1 0 0。redispatch 本身不读 TLS，用 `ks & after_autograd_keyset` / `ks & after_ADInplaceOrView_keyset`；TLS 管 kernel 里嵌套发起的新调用。源码 c10/core/impl/LocalDispatchKeySet.cpp（v2.10.0）。
+原文 /cpp-concurrency-part-1-thread-local-and-guards.html 七.4，原文里这张图可以逐步播放。CPU tensor 调 add_，excluded 按 Autocast、Autograd、ADInplaceOrView 三族画：进入前 1 0 0（TLS 存 0 0 0），新调用落到 AutogradCPU。外层 AutoDispatchBelowAutograd 增量 0 1 0，TLS 1 1 0，新调用落到 ADInplaceOrView；内层 AutoDispatchBelowADInplaceOrView 请求 0 1 1、增量只有 0 0 1，TLS 1 1 1，新调用落到 BackendSelect（fallthrough 到 CPU）。内层析构减 0 0 1，外层析构减 0 1 0，回到 1 0 0；另一线程 T2 始终 1 0 0。redispatch 本身不读 TLS，用 `ks & after_autograd_keyset` / `ks & after_ADInplaceOrView_keyset`；TLS 管 kernel 里嵌套发起的新调用。源码 c10/core/impl/LocalDispatchKeySet.cpp（v2.10.0）。
 </aside>
 
 <!-- v -->
 
 ### 原生线程池 invoke_parallel：remaining 与条件变量
 
-![parallel_for(0, 1000, 300, f) 在原生线程池上的分块、remaining 递减与唤醒](/img/in-post/cpp-concurrency-memory-model-tls-and-guards-invoke-parallel-steps.svg){: style="max-height: 460px"}
+![parallel_for(0, 1000, 300, f) 在原生线程池上的分块、remaining 递减与唤醒](/img/in-post/cpp-concurrency-part-2-mutex-atomics-and-memory-order-invoke-parallel-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /cpp-concurrency-memory-model-tls-and-guards.html 十.4，原文里这张图可以逐步播放。parallel_for(0, 1000, 300, f)、8 个线程：chunk_size = max(300, divup(1000, 8) = 125) = 300，4 个任务 [0, 300) [300, 600) [600, 900) [900, 1000)。remaining 先设为 4；任务 1–3 交给线程池，任务 0 由调用线程自己跑。图中是一种可能的交错：池线程 2 做完 4→3，调用线程做完 3→2，持锁读到 2 后 cv.wait；池线程 1 做完 2→1，池线程 3 做完 1→0 并 notify_one；调用线程醒来，eptr 为空，返回。检查与递减同在 state.mutex 下，不丢唤醒；wait 不带谓词，不防虚假唤醒。源码 aten/src/ATen/ParallelNative.cpp（v2.10.0）。
+原文 /cpp-concurrency-part-2-mutex-atomics-and-memory-order.html 十.4，原文里这张图可以逐步播放。parallel_for(0, 1000, 300, f)、8 个线程：chunk_size = max(300, divup(1000, 8) = 125) = 300，4 个任务 [0, 300) [300, 600) [600, 900) [900, 1000)。remaining 先设为 4；任务 1–3 交给线程池，任务 0 由调用线程自己跑。图中是一种可能的交错：池线程 2 做完 4→3，调用线程做完 3→2，持锁读到 2 后 cv.wait；池线程 1 做完 2→1，池线程 3 做完 1→0 并 notify_one；调用线程醒来，eptr 为空，返回。检查与递减同在 state.mutex 下，不丢唤醒；wait 不带谓词，不防虚假唤醒。源码 aten/src/ATen/ParallelNative.cpp（v2.10.0）。
 </aside>
 
 ---
@@ -375,7 +375,7 @@ flowchart TB
 ```
 
 <aside class="notes" markdown="1">
-原文 /cpp-pybind11-python-c-api-and-abi.html。
+原文 /cpp-python-binding-part-2-abi.html。
 结论原文：输入 3 次、输出 2 次类型转换，**无一步拷贝数据**；**GIL 转参数时持有、跑 kernel 时释放**——放掉 GIL 后 C++ 值随便用，不能碰 `PyObject*`。
 </aside>
 
@@ -395,20 +395,20 @@ flowchart TB
 
 ### 布局编进机器码：一个字段偏移
 
-![内联访问把字段偏移编进扩展；调库导出的函数则偏移留在库里](/img/in-post/cpp-pybind11-python-c-api-and-abi-offset-baked.svg){: style="max-height: 440px"}
+![内联访问把字段偏移编进扩展；调库导出的函数则偏移留在库里](/img/in-post/cpp-python-binding-part-2-abi-offset-baked.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /cpp-pybind11-python-c-api-and-abi.html 第十章开头。玩具例子：v1 的 `TensorImpl` 是 numel_、strides_，v2 中间加了 version_。扩展按 v1 编译，内联的 `t->strides()` 被 Apple clang 14 `-O2` 编成 `movq 8(%rdi), %rax`；装到 v2 上读到 version_，链接和加载都不报错。改成调库导出的 `get_strides(h)`，偏移 16 在库里随 v2 一起编，扩展只记函数名，这就是 libtorch stable ABI（`AtenTensorHandle` + `aoti_torch_get_strides`）的做法，代价是每次访问多一次函数调用。
+原文 /cpp-python-binding-part-2-abi.html 第二章。例子：V1 的 `Shape` 是 numel、ndim，V2 中间加了 version（值为 7）。扩展按 V1 编译，内联的 `s->get_ndim()` 编成 `movq 8(%rdi), %rax`；用在 V2 的库上读到 version，得到 7 而不是 2，链接和加载都不报错。改成调库导出的 `shape_ndim(s)`，偏移 16 在库里随 v2 一起编，扩展只记函数名，这就是 libtorch stable ABI（`AtenTensorHandle` + `aoti_torch_get_strides`）的做法，代价是每次访问多一次函数调用。
 </aside>
 
 <!-- v -->
 
 ### 一次 `torch.ops.myops.scale(t, 2.0)`：GIL 与两个计数
 
-![一次 torch.ops.myops.scale(t, 2.0) 的 13 步：GIL 在 M、W 之间交接，t 的 C++ 计数 1→2→1、Python 计数 n→n+1→n，stack 先装 t 和 2.0 再装 y，y 的 C++ 计数 1→2→1、Python 计数 1→2→1](/img/in-post/cpp-pybind11-python-c-api-and-abi-op-trip-steps.svg){: style="max-height: 460px"}
+![一次 torch.ops.myops.scale(t, 2.0) 的 13 步：GIL 在 M、W 之间交接，t 的 C++ 计数 1→2→1、Python 计数 n→n+1→n，stack 先装 t 和 2.0 再装 y，y 的 C++ 计数 1→2→1、Python 计数 1→2→1](/img/in-post/cpp-python-binding-part-1-refcount-gil-and-pybind11-op-trip-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /cpp-pybind11-python-c-api-and-abi.html 八、6，原文里这张图可以逐步播放。PyTorch v2.10.0。转换 1：`py::cast` 里 `value = THPVariable_Unpack(obj)` 拷贝，t 的 C++ 计数 1 → 2，1 → 2 钩子 `Py_INCREF`（n → n+1）；转换 2 移进 `IValue`，stack = {t, 2.0}；`gil_scoped_release` 放 GIL，另一个线程 W 跑字节码；kernel 返回 y（C++ 1，无 Python 对象）；boxed 适配先 drop 输入：2 → 1 钩子里 `gil_scoped_acquire` 从 W 手里临时拿回 GIL 做 `Py_DECREF(t)`；再把 y 压栈；`PyEval_RestoreThread` 拿回 GIL；`THPVariable_Wrap(const&)`：`tp_alloc`（Python 1）、拷贝进 `cdata`（C++ 2）、`init_once` 先 `Py_INCREF`（2）再置 `kHasPyObject`；局部 tensor 析构 → C++ 1、Python 1。右值重载 `THPVariable_Wrap(TensorBase&&)` 省掉这一对 INCREF / DECREF。
+原文 /cpp-python-binding-part-1-refcount-gil-and-pybind11.html 第八章，原文里这张图可以逐步播放。PyTorch v2.14.0。转换 1：`py::cast` 里 `value = THPVariable_Unpack(obj)` 拷贝，t 的 C++ 计数 1 → 2，1 → 2 钩子 `Py_INCREF`（n → n+1）；转换 2 移进 `IValue`，stack = {t, 2.0}；`gil_scoped_release` 放 GIL，另一个线程 W 跑字节码；kernel 返回 y（C++ 1，无 Python 对象）；boxed 适配先 drop 输入：2 → 1 钩子里 `gil_scoped_acquire` 从 W 手里临时拿回 GIL 做 `Py_DECREF(t)`；再把 y 压栈；`PyEval_RestoreThread` 拿回 GIL；`THPVariable_Wrap(const&)`：`tp_alloc`（Python 1）、拷贝进 `cdata`（C++ 2）、`get_or_init` 先 `Py_INCREF`（2）再置 `kHasPyObject`；局部 tensor 析构 → C++ 1、Python 1。右值重载 `THPVariable_Wrap(TensorBase&&)` 省掉这一对 INCREF / DECREF。
 </aside>
 
 ---
