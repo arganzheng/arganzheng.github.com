@@ -70,7 +70,7 @@ Table: 本文的章节安排
 
 ### 2. 本篇接在哪里
 
-- 单个 kernel 的理论时间，[《Kernel 剖析、测试与贡献》](/kernel-profiling-testing-and-contribution.html#二先算理论剖析之前要有一个参照数)已经讲过；本篇只用结论，把它扩到一整步和一个请求。
+- 单个 kernel 的理论时间，[《剖析——从理论下界到 ncu》](/kernel-profiling-from-lower-bound-to-ncu.html#二先算下界再开-profiler)已经讲过；本篇只用结论，把它扩到一整步和一个请求。
 - 单进程内的六类瓶颈和 profiler 的读法，见[《PyTorch 性能优化与调试》](/pytorch-performance-optimization-and-debugging.html#四度量3profiler-与-nsight怎么看出瓶颈属于哪一类)；本篇从「该不该打开 profiler」讲起。
 - GPU 利用率为什么会误导，[《可观测与成本》](/ai-platform-observability-cost-and-finops.html#二四层指标从-dcgm-到网关)已经讲过，本篇用一句话带过。
 
@@ -161,7 +161,7 @@ $$
 
 ![Llama 3 8B 轻负载生成一个 token：实测 13 ms，理论下界 4.8 ms](/img/in-post/performance-diagnosis-bounds-and-elimination-bound.svg)
 
-真实 kernel 用不满标称带宽，所以图里还算了八成带宽的情况：6.0 ms。结论没有变：13 ms 里有一半以上不在读权重上。单个 kernel 能做到峰值的几成，见[《Kernel 剖析、测试与贡献》](/kernel-profiling-testing-and-contribution.html#二先算理论剖析之前要有一个参照数)。
+真实 kernel 用不满标称带宽，所以图里还算了八成带宽的情况：6.0 ms。结论没有变：13 ms 里有一半以上不在读权重上。单个 kernel 能做到峰值的几成，见[《剖析——从理论下界到 ncu》](/kernel-profiling-from-lower-bound-to-ncu.html#二先算下界再开-profiler)。
 
 ### 2. 能重叠的取最大，不能重叠的相加
 

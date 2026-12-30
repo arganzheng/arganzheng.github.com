@@ -1375,7 +1375,7 @@ Table: prefill 与 decode（每 token 的 KV 按 Llama-3-8B，BF16）
 
 Table: attention kernel 常见问题与检查顺序
 
-这一篇的 $$Q$$、$$K$$、$$V$$ 都是 BF16。把数换成 8 位、4 位，要读的字节还能再减，但 kernel 里多了 scale 和零点要处理。下一篇[《量化与融合 kernel——推理系统的其余部分》](/quantization-and-fused-kernels.html)讲这件事。
+这一篇的 $$Q$$、$$K$$、$$V$$ 都是 BF16。把数换成 8 位、4 位，要读的字节还能再减，但 kernel 里多了 scale 和零点要处理。下一篇[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html)讲这件事。
 
 ## 十、自测
 

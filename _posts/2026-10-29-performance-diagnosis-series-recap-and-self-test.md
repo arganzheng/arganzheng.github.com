@@ -540,7 +540,7 @@ Table: 掌握程度的判据
 - **训练的值班和告警**：指标怎样采、告警怎样配、事故怎样复盘，见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)。
 - **推理参数怎样调**：碰到了四道限制时用哪个参数，见[《线上调优》](/tuning-from-symptoms-to-parameters.html)。
 - **通信层内部**：确认是传得慢以后，算法、协议、拓扑怎么查，见[《NCCL 测试、调优与排查 hang》](/nccl-tests-tuning-and-debugging-hangs.html)。
-- **单个 kernel 怎样变快**：本系列只判断是不是某个 kernel 的问题，见[《Kernel 剖析、测试与贡献》](/kernel-profiling-testing-and-contribution.html)和[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)。
+- **单个 kernel 怎样变快**：本系列只判断是不是某个 kernel 的问题，见[《剖析——从理论下界到 ncu》](/kernel-profiling-from-lower-bound-to-ncu.html)、[《测试与 benchmark——证明一个 kernel 又对又快》](/testing-and-benchmarking-a-kernel.html)和[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)。
 - **输出质量的回归**：速度没变、答案变差，用评测来查，见[《评测与发布》](/model-evaluation-and-release.html)。
 - **本系列在整张地图上的位置**：它是横切的一层，用到前面所有系列的观测手段，见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)。
 

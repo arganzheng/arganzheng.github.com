@@ -183,7 +183,7 @@ vLLM 目录名 `fused_moe` 里的 fused 指的就是这件事加上它前后的�
 #   MoE operation, i.e matmul + act_mul + optionally quant + matmul.
 ```
 
-即：第一次矩阵乘（乘 $$W_1$$）、激活与门控相乘、需要时把中间结果量化、第二次矩阵乘（乘 $$W_2$$）。块内的矩阵乘怎么写，[《Triton——块级编程与编译器的边界》的「vLLM 的 `fused_moe_kernel`」一节](/triton-block-level-programming.html#2-vllm-的-fused_moe_kernel)逐行讲过 Triton 版；排序和补齐的 CUDA kernel 在[《量化与融合 kernel——推理系统的其余部分》的「MoE 的 kernel 流水线」一章](/quantization-and-fused-kernels.html#六moe-的-kernel-流水线)。本文不重讲内层循环，讲这一层的其余部分。
+即：第一次矩阵乘（乘 $$W_1$$）、激活与门控相乘、需要时把中间结果量化、第二次矩阵乘（乘 $$W_2$$）。块内的矩阵乘怎么写，[《Triton——块级编程与编译器的边界》的「vLLM 的 `fused_moe_kernel`」一节](/triton-block-level-programming.html#2-vllm-的-fused_moe_kernel)逐行讲过 Triton 版；排序和补齐的 CUDA kernel 在[《融合与 MoE——GEMM 之外的 kernel》](/fused-and-moe-kernels.html#五ffn-换成-moe)。本文不重讲内层循环，讲这一层的其余部分。
 
 ## 三、自己实现一个最小的
 
@@ -916,7 +916,7 @@ CUTLASS 的 GEMM 是怎样由模板拼出来的，见[《Tensor Core GEMM（下�
 
 ### 6. `MarlinExperts`：只量化权重
 
-`experts/marlin_moe.py` 的 `MarlinExperts` 用 Marlin 的 MoE 版 kernel（`csrc/moe/marlin_moe_wna16/`，入口 `ops.moe_wna16_marlin_gemm`）。Marlin 是做「权重低比特、激活 16 bit」矩阵乘的 kernel，权重解包和矩阵乘在同一个 kernel 里；它在线性层上的做法是《低比特线性层》的内容，kernel 内层见[《量化与融合 kernel——推理系统的其余部分》的「Weight-only 量化 GEMM（W4A16）」一章](/quantization-and-fused-kernels.html#三weight-only-量化-gemmw4a16)。
+`experts/marlin_moe.py` 的 `MarlinExperts` 用 Marlin 的 MoE 版 kernel（`csrc/moe/marlin_moe_wna16/`，入口 `ops.moe_wna16_marlin_gemm`）。Marlin 是做「权重低比特、激活 16 bit」矩阵乘的 kernel，权重解包和矩阵乘在同一个 kernel 里；它在线性层上的做法是《低比特线性层》的内容，kernel 内层见[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html#三在寄存器里解包-int4)。
 
 **说明**：
 

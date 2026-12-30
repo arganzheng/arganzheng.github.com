@@ -91,7 +91,7 @@ updated: 2026-12-29
 
 地图上和算子有关的内容已经很多，但都停在「一个算子」或「一个框架」的粒度上：怎样定义和注册一个算子、怎样写一个快的 kernel、怎样把它接进 vLLM，以及《算子开发》讲的一个算子从需求到交付、多个实现怎样选。这些系列合起来给出了所有机制，但有三处只能给结论、给不出体系：
 
-1. **一个算子放在哪一层、归谁**。[《GPU Kernel 工程（10）：剖析、测试与贡献》](/kernel-profiling-testing-and-contribution.html)讲了一个 kernel 怎样接进 vLLM，[《大模型推理系统揭秘（16）：硬件形态的扩展：Platform 与硬件插件》](/hardware-shapes-platform-and-plugins.html)讲了 Platform 与 Attention Backend 的选择，《算子开发》的[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)讲了同一处的多个实现怎样选，但都没有讲一个新写的 kernel 该留在引擎里、贡献给独立的库，还是交给编译器，也没有讲各层由谁维护、团队之间的契约签在哪一层。
+1. **一个算子放在哪一层、归谁**。[《测试与 benchmark——证明一个 kernel 又对又快》](/testing-and-benchmarking-a-kernel.html)讲了一个 kernel 怎样注册成 PyTorch 算子、怎样证明它又对又快，[《大模型推理系统揭秘（16）：硬件形态的扩展：Platform 与硬件插件》](/hardware-shapes-platform-and-plugins.html)讲了 Platform 与 Attention Backend 的选择，《算子开发》的[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)讲了同一处的多个实现怎样选，但都没有讲一个新写的 kernel 该留在引擎里、贡献给独立的库，还是交给编译器，也没有讲各层由谁维护、团队之间的契约签在哪一层。
 2. **正确与性能怎样持续地保证**。容忍度、确定性、批不变、调优配置、性能回归各在不同的系列里出现过一次，没有作为一个体系讲：谁定标准、谁签字、换了实现之后哪些缓存和 CUDA Graph 要失效。
 3. **算子库之间的关系**。没有一篇讲过 FlashInfer、TE、DeepGEMM 这类独立算子库在生态里的位置，引擎什么时候该把外部实现 fork 回来，两个引擎依赖同一个库的不同版本意味着什么。
 
@@ -566,7 +566,7 @@ flowchart TB
 - 会用 Roofline 判断一个 kernel 是算力受限还是带宽受限（[《GPU Kernel 工程（01）：GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)；本系列在用到 GEMM 算术强度的地方会复述所需的最小集）；
 - 理解 PyTorch 的算子系统：schema、DispatchKey、自定义算子、Meta 与 Fake 实现（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)、[《扩展 PyTorch（上）——C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)）；
 - 知道 `torch.compile` 的三段与融合的收益来源（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）；
-- 见过推理引擎里的算子：融合、量化 GEMM、attention 后端、CUDA Graph（[《大模型推理系统揭秘（07）：GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《GPU Kernel 工程（09）：量化与融合 kernel》](/quantization-and-fused-kernels.html)）；
+- 见过推理引擎里的算子：融合、量化 GEMM、attention 后端、CUDA Graph（[《大模型推理系统揭秘（07）：GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html)、[《融合与 MoE——GEMM 之外的 kernel》](/fused-and-moe-kernels.html)）；
 - 见过训练引擎的显存账与重计算（[《大规模训练工程（01）：训练任务的状态解剖——显存账与 MFU》](/training-state-anatomy-memory-and-mfu.html)）。
 
 不要求：

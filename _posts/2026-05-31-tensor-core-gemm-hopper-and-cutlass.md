@@ -700,7 +700,7 @@ Table: 四个模板参数的含义与取值
 
 `FP8FastAccum` 说的是累加的精度。普通的 FP8 模式让 Tensor Core 先累加到一组临时的累加器，每隔几条 `wgmma` 加进主累加器，再清零，误差更小；Fast 省掉这一步，直接累加。
 
-还有融合的运算。vLLM 的 `ScaledEpilogue` 用嵌套的类型写成 `Sm90EVT<乘, ScaleA, Sm90EVT<乘, ScaleB, Accum>>`：累加器先乘 $$B$$ 的 scale，再乘 $$A$$ 的 scale，最后转成 BF16 写出。反量化不用另起一个 kernel。[《量化与融合 kernel》](/quantization-and-fused-kernels.html)接着讲 scale 有哪几种。
+还有融合的运算。vLLM 的 `ScaledEpilogue` 用嵌套的类型写成 `Sm90EVT<乘, ScaleA, Sm90EVT<乘, ScaleB, Accum>>`：累加器先乘 $$B$$ 的 scale，再乘 $$A$$ 的 scale，最后转成 BF16 写出。反量化不用另起一个 kernel。[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html#六fp8激活也量化)接着讲 scale 有哪几种。
 
 ### 4. 读一个 Ampere 实例：三层 tile 直接写出来
 
