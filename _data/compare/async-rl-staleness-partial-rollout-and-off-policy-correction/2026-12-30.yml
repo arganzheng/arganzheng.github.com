@@ -1,0 +1,82 @@
+# 改前 / 改后 for /versions/async-rl-staleness-partial-rollout-and-off-policy-correction/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：先讲旧样本凭什么能用"
+    old: main-old.webp
+    new: main-new.webp
+    what: "新主线：重要性采样 → 过期 → 部分 rollout → 训推不一致 → 修正 → 样本缓冲 → 框架实现。修正集中成一章，权重同步的内容并进「过期」和「部分 rollout」。"
+    why: "原文一上来列三处偏离，没有讲旧样本凭什么还能用；修正分散在两章，读者要来回对。"
+  - title: "二：重要性采样"
+    new: is-new.webp
+    what: "新增。采 10 次、手算一遍：旧策略采多了的乘小于 1 的权重，采少了的乘大于 1 的。"
+    why: "后面所有修正都是「乘权重」的变形，原文直接用 PPO 比值，没有讲这一步。"
+  - title: "二：整条序列的权重会失控"
+    new: blow-new.webp
+    what: "新增。每个 token 只差 0.125%，8000 个连乘起来，权重就到了约 22000 倍。"
+    why: "解释了为什么修正多在 token 级、为什么过期要有上限。"
+  - title: "三：同步频率 k"
+    old: k-old.webp
+    new: k-new.webp
+    what: "从原来的「异步下的权重同步」移到「过期」一章，配一张图：同一条 8K 回答，k 不同，落后几个版本。"
+    why: "k 决定的就是落后几个版本，和过期是同一件事。"
+  - title: "三：三种计法"
+    old: def-old.webp
+    new: def-new.webp
+    what: "定义和三家框架的计法分开：先只讲一种定义，三种计法放到本章最后。"
+    why: "原文开头就给三种上限的定义，读者还没弄清落后是什么。"
+  - title: "四：部分 rollout 的续接请求"
+    old: resume-old.webp
+    new: resume-new.webp
+    what: "新增一张图：一条 32K 回答被中断后，续接请求里带着什么、mask 和 logprob 怎样接上。"
+    why: "「中断、换权重、接着写」原来只有一段文字。"
+  - title: "五：训推不一致差在哪"
+    old: mis-old.webp
+    new: mis-new.webp
+    what: "新增一张图：同一份权重、同一个 token，两边算出的 logprob 从哪一位开始不同。来源表保留。"
+    why: "原文只有来源表，看不到「差」是多大、长什么样。"
+  - title: "六：五种做法，用同一组 token 各算一遍"
+    old: five-old.webp
+    new: five-new.webp
+    what: "同一条回答的 5 个 token，走完不重算、重算不加权、decoupled、TIS、MIS。每种做法被裁掉、放大、屏蔽哪几个，一张表看完。"
+    why: "原文每种做法各用各的例子，没法横着比。"
+  - title: "六：verl 默认是哪一种"
+    old: pick-old.webp
+    new: pick-new.webp
+    what: "加一张决策图和一个警告：verl 默认会重算、但不乘权重，过期没有修正，也不报错；切到异步要自己打开 `rollout_is`。「不重算」一行改为两种偏离都进比值。"
+    why: "这是切到异步时最容易踩的坑。原表把「不重算」说成只修过期、不修不一致，与代码不符。"
+  - title: "六：另一条路，逐位一致"
+    new: exact-new.webp
+    what: "新增。vLLM 2026-11 的博客结果：1.5B 上落后 8 个版本也没有损失，单步慢 6.8%；大模型还没有长跑。"
+    why: "这是 2026 年下半年的新方向，和「事后修正」是两种思路。"
+  - title: "八：DeepSeek-V4.1，共置也能异步"
+    new: dsv4-new.webp
+    what: "新增。生成和训练在同一批卡上分时，又是异步；比较了三种派发粒度。"
+    why: "原文默认异步等于分离，这是一个大规模的反例。"
+  - title: "八：在哪里拦过期样本"
+    old: where-old.webp
+    new: where-new.webp
+    what: "原图重排，verl 在消费端、AReaL 在准入端，两行上下对齐。"
+    why: "原图两边的步骤没有对齐，看不出差在哪一步。"
+removed:
+  - item: "章：七、异步下的权重同步"
+    status: 合并
+    to: "[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)第三章第 4 节（频率）、第四章第 4、5 节（在飞请求、版本混合）"
+    why: "这一章的三节分别属于「过期」和「部分 rollout」。"
+  - item: "节：一条样本身上要带着什么（十样东西的表）"
+    status: 挪走
+    to: "[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)第八章第 1 节"
+    why: "读者先要知道每样东西用来做什么，再看清单。"
+  - item: "表：同一个陈旧 token 在普通 PPO 与 decoupled PPO 下的处理"
+    status: 合并
+    to: "[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)第六章第 2 节的五种做法表"
+    why: "换成 5 个 token、五种做法的大表，原来的比较是其中两行。"
+  - item: "图：三处偏离与 logprob 的旧主线图"
+    status: 合并
+    to: "[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)第一章的新主线图"
+    why: "随结构调整重画。"
+  - item: "节：变长 global batch"
+    status: 合并
+    to: "[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)第七章第 3 节"
+    why: "和完成顺序是同一个问题。"
+  - item: "节：下一篇"
+    status: 删了
+    why: "全系列统一不写「下一篇」，系列目录里已有。"
