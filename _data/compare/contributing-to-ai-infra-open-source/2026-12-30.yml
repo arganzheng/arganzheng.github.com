@@ -1,0 +1,26 @@
+# 改前 / 改后 for /versions/contributing-to-ai-infra-open-source/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "系列主线：四篇的环，改成「读懂 → 找到 → 做出」加两个去处"
+    old: main-old.webp
+    new: main-new.webp
+    what: "每框写出这一篇的要点；做出之后分两路：用两个真实 PR 对账，换到 SGLang 再查一遍规则。"
+    why: "原图讲的是四篇怎样首尾相接，看不出每一篇讲什么；新增的一篇也要有位置。"
+  - title: "每一篇的方法、工具与项目"
+    old: lines-old.webp
+    new: lines-new.webp
+    what: "加上《读懂一个新项目的贡献规则》一行，工具与版本换成 PyTorch v2.16.0、vLLM v0.35.0、SGLang v1.0.1。"
+    why: "两个项目的规则在几个月里都变了，读者照旧规则做会碰壁。"
+  - title: "分章导读：新增 SGLang 一篇"
+    new: guide5-new.webp
+    what: "新增第 5 篇的导读：带着七个问题去查一个没贡献过的项目。"
+    why: "原系列只教两个项目的规则，换一个项目就不知道从哪里查起。"
+  - title: "贡献日志：四页变五页"
+    old: log-old.webp
+    new: log-new.webp
+    what: "加上第五页规则卡；前四页要填的东西按新正文更新。"
+    why: "日志是每一篇的产出，新篇也要有对应的一页。"
+removed:
+  - item: "节：一次贡献会查到和交出什么，各活多久（表、四条说明、fixVersion 的 Java 对照）"
+    status: 合并
+    to: "[《系列总结与通关自测》](/contributing-to-ai-infra-open-source-series-recap-and-self-test.html)第三章「每样东西能用多久」"
+    why: "总纲、01、总结各有一张寿命表，内容重叠；读完五篇再看更合适，留总结里的一张。"
