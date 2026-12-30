@@ -597,12 +597,12 @@ Table: 五类症状的排查要点
 
 | 问题 | 在哪 | 后果 | 信号 | 修法 |
 |---|---|---|---|---|
-| VAE 没关梯度，编码不在 `no_grad` 里 | torchtitan `load_ae`、`preprocess_data`（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)第五章） | 每步为 VAE 编码建反向图；256²、每卡 32 个样本时按结构估算约 15 GiB，编码完、进 DiT 之前释放 | 编码那一刻的显存比账高；分辨率或 batch 大时在编码处 OOM；`img_encodings.requires_grad` 为真 | `autoencoder.requires_grad_(False)`；main 分支已经这样改，v0.5.0 里没有 |
+| VAE 没关梯度，编码不在 `no_grad` 里 | torchtitan `load_ae`、`preprocess_data`（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)第三章） | 每步为 VAE 编码建反向图；256²、每卡 32 个样本时按结构估算约 15 GiB，编码完、进 DiT 之前释放 | 编码那一刻的显存比账高；分辨率或 batch 大时在编码处 OOM；`img_encodings.requires_grad` 为真 | `autoencoder.requires_grad_(False)`；main 分支已经这样改，v0.5.0 里没有 |
 | 各 DP rank 抽到同一个时间步与噪声 | Megatron-Bridge 的种子只加 PP rank，`data_parallel_random_init` 默认关（[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)第二章） | 独立的 $$(\sigma, \epsilon)$$ 个数不随 DP 增长 | 各 rank 打印同一步的 $$\sigma$$，完全相同 | `rng.data_parallel_random_init=true`，或按 DP rank 播种的 `torch.Generator` |
 | 一包只采一个时间步 | Megatron-Bridge 流匹配的 `batch_size = latents.shape[0]`，打包后是 1（[《变长样本》](/variable-length-samples-bucketing-and-packing.html)第五章） | 包里的样本越多，独立的 $$\sigma$$ 越少 | 每步独立 $$\sigma$$ 的个数 = micro-batch 数 | 控制每包的样本数（视频阶段一包一段）；把每步独立 $$\sigma$$ 的个数记进日志 |
 | 打包容量比样本短 | Wan 配方 `seq_length=1024` | 每个样本自成一包，打包不起作用 | 每包的样本数恒为 1 | 容量设成最长样本（第四章） |
 | `mixed_precision` 覆盖 DDP 配置 | Wan 配方 DDP 写 `grad_reduce_in_fp32=True`，`mixed_precision` 写 `False`；`update_config_with_precision_overrides` 用后者覆盖，只打 debug 日志 | 实际按 bf16 归约梯度 | 打印最终的 `cfg.ddp` | 要改就改 `mixed_precision` 的字段 |
-| 编码器精度随并行方式变 | torchtitan `self._dtype`：FSDP 分片度大于 1 时 bf16，否则 fp32（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)第七章） | 单卡调试时 T5 权重 17.7 GiB，条件的数值与多卡不同 | 单卡与多卡的显存、loss 对不上 | 显式设编码器精度 |
+| 编码器精度随并行方式变 | torchtitan `self._dtype`：FSDP 分片度大于 1 时 bf16，否则 fp32（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)第八章） | 单卡调试时 T5 权重 17.7 GiB，条件的数值与多卡不同 | 单卡与多卡的显存、loss 对不上 | 显式设编码器精度 |
 | 数据处理只有一个后台线程 | torchtitan `GrainDataLoader`，预取 2 个 micro-batch，没有 worker 进程数可调（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第四章） | 解码、缩放重时，一个线程供不上，还与训练主线程抢 GIL | `data_loading(%)` 升高 | 把图像提前缩小或预先算好 latent；加大预取只能抹平抖动 |
 | CP 下视觉编码器重复算 | Qwen3-VL `vision_dp_when_cp` 默认关（[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)第五章） | 每个 CP rank 都编码全部图像 | 开 CP 后视觉编码器的时间不降 | `vision_dp_when_cp=True` |
 | CP 组内各卡抽到不同的时间步与噪声 | torchtitan `FluxTrainer` 的种子按 `cp`、`dp_shard`、`dp_replicate` 都加偏移（[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)第二章） | CP 大于 1 时，同一张图的几段按不同的 $$\sigma$$ 加噪（读源码得出） | 同一 CP 组的各 rank 打印 $$\sigma$$，不相同 | 从 `distinct_seed_mesh_axes` 里去掉 `"cp"` |

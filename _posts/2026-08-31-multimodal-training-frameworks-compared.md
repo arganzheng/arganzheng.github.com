@@ -160,7 +160,7 @@ flowchart TB
 
 - 灰色是 LLM 与 FLUX 共用的代码，橙色是 `torchtitan/models/flux/` 里的；
 - DiT 先在 meta 设备上建好结构、包好 FSDP，再 `to_empty` 分配显存并初始化，`flux_dev` 是从随机初始化开始的预训练；要从 FLUX.1-dev 的权重开始，在配方的 checkpointer 里打开 `initial_load_in_hf`，第六章再讲；
-- 三个冻结编码器不经过 meta 设备：`from_pretrained` 整份读到卡上，再由 `_parallelize_encoders` 分片，是[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html#四torchtitan-怎样放编码器t5-分片clip-不分片)第四章讲的那段代码。
+- 三个冻结编码器不经过 meta 设备：`from_pretrained` 整份读到卡上，再由 `_parallelize_encoders` 分片，是[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html#六torchtitan-怎样放编码器t5-分片clip-不分片)第六章讲的那段代码。
 
 ### 2. preprocess_inputs：编码、加噪、切分，其余交给引擎
 
@@ -565,7 +565,7 @@ Table: diffusers 全量微调 FLUX.1-dev 时 accelerate 三种包装的每卡训
 ### 6. 小结
 
 1. **diffusers 的训练是单文件脚本**：读组件、冻结、精度、一步的计算都写在 `main(args)` 里，accelerate 只包 transformer、优化器、数据加载器与学习率调度。
-2. **冻结编码器的四种放法都做成了命令行开关**：每卡一份、编码一次后删掉、`--offload`、`--fsdp_text_encoder`、`--remote_text_encoder`。
+2. **冻结编码器的几种放法都做成了命令行开关**：每卡一份、编码一次后删掉、`--offload`、`--fsdp_text_encoder`、`--remote_text_encoder`。
 3. **EMA 只在 SDXL 等脚本里，FLUX 脚本没有；有 EMA 的脚本是每卡一份完整副本**；验证只在主进程上采样，其他进程在下一次 all-reduce 处等它；参数分片（ZeRO-3、FSDP）时这段验证不能原样用。
 4. **并行由 accelerate 配置决定**，只有数据并行一维（加上 ZeRO / FSDP 的分片），全量微调 12B 的 DiT 要 ZeRO-2 以上。
 
