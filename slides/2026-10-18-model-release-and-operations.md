@@ -119,7 +119,7 @@ Llama-3.3-70B：BF16 目录 723 个张量，FP8 目录 723 + 7 × 80 = 1283 个�
 |---|---|---|
 | 权重目录 | 路径、`main` 分支 | HF 提交号，或自建清单的 SHA-256 |
 | 引擎镜像 | 镜像标签 | OCI 摘要 |
-| 启动参数 | 「和上次一样」 | 写进清单一起算哈希 |
+| 启动参数 | 「和上次一样」 | 和上面两样的哈希合成版本编号 |
 
 **版本编号还要写进 `cache_prefix` 和 `system_fingerprint`**
 
@@ -167,7 +167,7 @@ Llama-3.3-70B：BF16 目录 723 个张量，FP8 目录 723 + 7 × 80 = 1283 个�
 ![四种灰度方案下 16 个副本的占卡情况](/img/in-post/model-evaluation-and-release-four-schemes.svg){: style="max-height: 480px"}
 
 <aside class="notes" markdown="1">
-例子把它们接起来用：先复制一天流量，确认延迟和报错；再换 1 个副本，接 1/16 的会话；没有问题，再到低峰成批换。
+例子把它们接起来用：先复制 1/16 的流量一天，确认延迟和报错；再换 1 个副本，接 1/16 的会话；没有问题，再到低峰成批换。
 流量比例要和副本比例一致。LWS 用 partition 控制换哪些编号，回滚要改模板。
 </aside>
 
@@ -210,7 +210,7 @@ Llama-3.3-70B：BF16 目录 723 个张量，FP8 目录 723 + 7 × 80 = 1283 个�
 <aside class="notes" markdown="1">
 原文 /ai-platform-observability-cost-and-finops.html。
 分配率 A = 85%，有效利用率 E = 35%，已分配卡上的 SM_UTIL_RATIO U ≈ 41%，$$E \approx A \times U$$。
-前三层指标靠 pod / namespace 接起来，请求层靠 model_name 接到引擎层。按分配计费，闲置才有主。
+前三层指标靠 pod / namespace 接起来，请求层靠 target_model_name 接到引擎层的 model_name。按分配计费，闲置才有主。
 </aside>
 
 <!-- v -->
@@ -274,7 +274,7 @@ $$C_{1M} = \frac{P_{\text{GPU}} \times N_{\text{GPU}}}{T \times 3600 \times U} \
 |---|---|
 | 数值 | 同一份 BF16 目录跑两遍 |
 | 评测 | 旧版本跑两遍，数翻转的题 |
-| 灰度 | 同时重启一个旧版本副本 |
+| 灰度 | 新副本和一个旧版本副本同时重启 |
 | 成本 | 改配置前后，用同一组算式 |
 
 <aside class="notes" markdown="1">
