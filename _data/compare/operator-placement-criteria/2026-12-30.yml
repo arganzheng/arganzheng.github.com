@@ -1,0 +1,60 @@
+# 改前 / 改后 for /versions/operator-placement-criteria/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 1 节：状态耦合"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "拆成查法、`slot_mapping` 的两条约定、换一个不认识约定的实现会怎样、决策例子四小节；收进 slot 寻址图和 kernel 的寻址代码。"
+    why: "KV 写入为什么属于引擎，是「该在哪一层」的问题，寻址代码从《算子库的分层与归属》移来，两处合成一处讲全。"
+  - title: "第二章第 2 节：跨框架复用"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "「放错的代价」直接列出 vLLM 与 SGLang 互相复制的四份算子。"
+    why: "原来只说「各写一份」，证据在第六章，读到这里还不知道代价有多大。"
+  - title: "第二章第 3 节：算法收敛程度"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "查法、决策例子、放错的代价各成一小节；加一种 KV 存储类型要走的时序图移到这里。"
+    why: "时序图讲的正是「契约还在变时放进下层」的代价。"
+  - title: "第二章第 6 节：维护归属"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "三条路和按种子采样的例子分开，补上「绕开的代价」。"
+    why: "一段里混着查法、三条路和代价。"
+  - title: "第二章第 7 节（新增）：放错层的两个方向"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "原第六章的例子归到各条判据，这里只留一张两个方向的对照表和一条做法：拿不准时先放高一层。"
+    why: "原第六章和第二章每节末尾的「放错的代价」讲同一件事，重复。"
+  - title: "第四章第 2 节：为什么状态耦合优先"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "三条理由各成一小节，标题直接写理由。"
+    why: "不用读完整节就能看到结论。"
+  - title: "第五章第 2 节：FP8 块量化 GEMM"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "八个候选的表、选择流程图交给《多实现的选择与回退》，这里留归属结论和链接。"
+    why: "「候选里挑哪个」是运行时选择，不是放在哪一层。"
+  - title: "第五章第 5 节：custom all-reduce"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "拆成状态耦合在哪、怎样拆出来两小节，新增一张图：两种 all-reduce 跨卡读写的是谁的地址。"
+    why: "原文只有一句「状态在初始化时传一次」，看不出为什么这样就能放进领域库。"
+  - title: "附录：排查一个算子实际落在哪一层"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "由第六章移到附录，内容不变。"
+    why: "排查是运行时的事，不在「该放哪」的主线上。"
+removed:
+  - item: "开头的「答案」引用块"
+    status: 合并
+    to: "本文小结"
+    why: "开头直接给答案，读者还没有背景。"
+  - item: "第六章「放错层的后果」的例子"
+    status: 合并
+    to: "第二章各节的「放错的代价」与第 7 节"
+    why: "与每条判据末尾的代价重复。"
+  - item: "FP8 块 GEMM 的八个候选表、选择流程图、原自测第 4 题"
+    status: 挪走
+    to: "《多实现的选择与回退》"
+    why: "属于运行时选择。"

@@ -23,17 +23,15 @@ catalog: true
 
 > **算子库分几层，每层由谁维护、按什么节奏发版，团队之间的契约签在哪一层？[^q0] 一步训练与一步推理两张来源表里的每一格，分别属于哪一层、由谁维护？[^q1] 框架团队要求 kernel 团队承诺性能，这个承诺应该写在哪一层、用什么验收？[^q2]**
 
-> **分层看的不是算子算什么，而是它的代码归谁维护、随哪个发版单位交付、被多少个使用方共享。同一个 RMSNorm，换一个配置就落到另一层。**
-
 ## 一、总览
 
 本文分三步：
 
-1. **先立层**（第二章）：用「一个库服务多少使用方」把算子库分成四层；
-2. **再归位**（第三章）：拿一步 decode 和一步训练，逐个算子看它落在哪一层，会看到同一个算子换个配置就换了层；
+1. **先立层**（第二章）：用「一个库服务多少使用方」把算子库分成四层，再看写 kernel 的语言和这四层是什么关系；
+2. **再归位**（第三章）：拿一步 decode 和一步训练，逐个算子看它落在哪一层。同一个算子换个配置就换了层；
 3. **再看层与层之间**（第四到六章）：各层多久发一次版、靠什么接口对接、正确性和性能由谁承诺。
 
-一个新算子该放进哪一层，是[《算子的放置判据》](/operator-placement-criteria.html)的内容，本文只把层立起来。
+本文只回答算子**现在在哪一层**。一个新算子**该放进哪一层**，看[《算子的放置判据》](/operator-placement-criteria.html)；位置变了**怎样搬过去**，看[《算子在库之间的流动》](/operators-flowing-between-libraries.html)。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -41,13 +39,13 @@ catalog: true
 flowchart TB
     subgraph GL["立层与归位（第二、三章）"]
         direction TB
-        C2["<b>四层与正交的工具链（第二章）</b><br/>• 按作用范围分四层：厂商库、领域库、框架、引擎<br/>• 依赖只指向作用范围更大的层<br/>• CUTLASS、Triton 是与分层正交的工具链"]
-        C3["<b>逐算子归属（第三章）</b><br/>• 一层 decoder 的十个步骤分属四层<br/>• 同一个 RMSNorm 随配置落在三层<br/>• torchtitan 与 Megatron-LM 的两种分层"]
+        C2["<b>四层与正交的工具链（第二章）</b><br/>• 按作用范围分四层：厂商库、领域库、框架、引擎<br/>• 依赖只指向作用范围更大的层<br/>• CUTLASS、Triton 是与分层正交的工具链<br/>• 每一层该同时维护几种 kernel 语言"]
+        C3["<b>逐算子归属（第三章）</b><br/>• 一层 decoder 的十个步骤分属四层<br/>• 同一个 RMSNorm 随配置落在三层；认错层，改了代码不生效<br/>• torchtitan 与 Megatron-LM 的两种分层"]
         C2 -- "用四层给真实算子归位" --> C3
     end
     subgraph GB["层与层的关系（第四、五章）"]
         direction TB
-        C4["<b>维护者与发版节奏（第四章）</b><br/>• 用 tag 日期算发版间隔：从 14 周到 2 周<br/>• NCCL 经两次钉版本，到 vLLM v0.35.0 时已发布 186 天"]
+        C4["<b>维护者与发版节奏（第四章）</b><br/>• 用 tag 日期算发版间隔：从 14 周到 2 周<br/>• NCCL 经两次钉版本，到 vLLM v0.35.0 时已发布 186 天<br/>• 一处改动最晚多久到用户：引擎 23 天，厂商库 310 天"]
         C5["<b>层间契约（第五章）</b><br/>• 四种形式：wheel 版本、运行时探测、C ABI、Python API<br/>• 契约在安装、构建、加载、调用时被检查"]
         C4 -- "节奏不同的库靠什么对接" --> C5
     end
@@ -64,7 +62,7 @@ flowchart TB
 
 **说明**：
 
-- **立层 ① 四层与正交的工具链**：按作用范围分四层，依赖只指向作用范围更大的层；CUTLASS、Triton 是与分层正交的工具链（[第二章](#二四层与正交的工具链)）。
+- **立层 ① 四层与正交的工具链**：按作用范围分四层，依赖只指向作用范围更大的层；CUTLASS、Triton 是与分层正交的工具链，每一层该押几种也在这里讲（[第二章](#二四层与正交的工具链)）。
 - **立层 ② 逐算子归属**：拿一步 decode 和一步训练逐个算子归位，同一个 RMSNorm 随配置落在三层（[第三章](#三逐算子归属一步-decode-与一步训练)）。
 - **层间 ① 维护者与发版节奏**：用各库的 tag 日期算发版间隔，看下层的版本怎样沿依赖传到引擎（[第四章](#四各层的维护者与发版节奏)）。
 - **层间 ② 层间契约**：节奏不同的库靠 wheel 版本、运行时探测、C ABI、Python API 四种契约对接，分别在安装、构建、加载、调用时被检查（[第五章](#五层间的契约签成什么形式)）。
@@ -72,11 +70,11 @@ flowchart TB
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 四层与正交的工具链 | 按作用范围分层，定层的三个问题<br/>依赖只指向作用范围更大的层<br/>工具链是正交的一维 |
+| 二 | 四层与正交的工具链 | 按作用范围分四层，定层的三个问题<br/>依赖只指向作用范围更大的层<br/>工具链是正交的一维<br/>一个库该同时维护几种 kernel 语言 |
 | 三 | 逐算子归属 | 一步 decode 的算子来源<br/>同一个 RMSNorm 落在三层，认错层的排查<br/>一步训练的两种分层 |
-| 四 | 维护者与发版节奏 | 用 tag 日期算发版间隔<br/>下层的版本经上层钉版本才到达引擎<br/>节奏差决定改动要等多久，修复与止血放在哪层 |
+| 四 | 维护者与发版节奏 | 用 tag 日期算发版间隔<br/>下层的版本经上层钉版本才到达引擎<br/>节奏差决定改动要等多久，修复与止血写在哪层 |
 | 五 | 层间的契约 | 四种契约形式<br/>厂商库与框架：精确的 wheel 版本<br/>引擎直接签 C ABI：pynccl<br/>领域库与上层：Python API 加版本约束<br/>框架与引擎：精确版本加 stable ABI 审计<br/>契约在什么时候被检查 |
-| 六 | 组织边界 | 四类团队与三条边界<br/>正确性基准：先用 PyTorch 原生实现跑通；Gemma RMSNorm 的归属<br/>性能承诺：写在契约层，用固定基准验收 |
+| 六 | 组织边界 | 四类团队与三条边界，一次交付怎样验收<br/>正确性基准：先用 PyTorch 原生实现跑通；Gemma RMSNorm 的归属<br/>性能承诺：写在契约层，用固定基准验收 |
 | 七 | 本文小结 |  |
 | 八 | 自测 | 9 道题 |
 
@@ -84,15 +82,19 @@ Table: 本文的章节安排
 
 ## 二、四层与正交的工具链
 
-### 1. 按作用范围分层
+### 1. 按作用范围分四层
 
-先把三个词说清楚：
+分层看的不是算子算什么，而是三件事：它的代码随哪个包交付、归谁维护、被多少个使用方共享。
+
+#### 三个词：发版单位、维护者、作用范围
 
 - **发版单位**：用户一次安装拿到的那个包。Python 生态里是一个 [wheel](# "tip: Python 的二进制安装包，扩展名 .whl，本质是一个 zip：里面有 .py 文件、编好的 .so 文件，以及一个 METADATA 文件，用 Requires-Dist 行声明它依赖哪些包、什么版本。pip install 装的就是它。")：`pip install vllm==0.35.0` 拿到的 `vllm` wheel 里既有 Python 代码，也有编好的 CUDA 扩展 `.so`，它们一起发版、一起升级；
 - **维护者**：有权改这份代码、决定什么时候发版的团队；
 - **作用范围**：一个库里的算子服务多少使用方。cuBLAS 的矩阵乘服务所有在 NVIDIA GPU 上做线性代数的软件；vLLM 的 KV 写入 kernel 只服务 vLLM。
 
 **钉版本**指在依赖声明里用 `==` 写死上游的版本号，例如 vLLM v0.35.0 的 `requirements/cuda.txt` 写 `torch==2.14.0`：pip 只会装这一个版本，上游发了新版也不会自动用上。
+
+#### 四层各有哪些库
 
 四层按作用范围从大到小排：
 
@@ -112,12 +114,12 @@ Table: 算子库的四层（厂商库版本取 PyTorch 2.14.0 的 CUDA 13.0 whee
 **说明**：
 
 - 四条横带是四层，越往下作用范围越大。每个方框是一个真实的库，写的是本系列锚点钉住的版本；
-- 右侧竖栏是写 kernel 用的工具链，按横带对齐：**每一层都在用 CUTLASS，用的却不是同一个版本**，这一点在本章第 3 节展开；
+- 右侧竖栏是写 kernel 用的工具链，按横带对齐：每一层都在用 CUTLASS，用的却不是同一个版本（本章第 3 节）；
 - 引擎专属一层里，SGLang 的 `sglang-kernel` 放在 SGLang 仓库的 `python/sglang/kernels/aot` 目录下，却是一个单独发版的 wheel（版本 0.4.11，作者写的是「SGLang Kernel Team」）。它仍然只服务 SGLang，作用范围决定它属于引擎专属，而不是独立领域库。
 
 **分层的依据是作用范围、维护者和发版单位，不是技术栈**。一个库用不用 CUTLASS、是不是开源、是 C++ 还是 Python，都不改变它在哪一层。
 
-给一个算子定层，就是依次回答三个问题：
+#### 给一次调用定层：依次问三个问题
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -150,9 +152,9 @@ flowchart TB
 
 - 第 ① 问的对象是「这一次调用实际跑的代码」，不是算子的名字。同一个 RMSNorm 换一个配置，跑的代码就在另一个 wheel 里（第三章第 2 节）；
 - 第 ① 问的第二条处理「代码属于甲、交付属于乙」的情况：PyTorch 编进 `torch` wheel 的 FlashAttention 按框架层算，但修 bug 要等上游（本章第 2 节）；
-- 第 ② 问决定出了问题找谁，第 ③ 问决定改动有多贵：使用方越多，接口越不能随便改，发版越慢（第四章）。
+- 第 ② 问决定出了问题找谁，第 ③ 问决定接口能不能随便改：使用方越多，改一次接口牵动的人越多。
 
-拿本文例子里的五个算子各走一遍：
+#### 五次真实调用各在哪一层
 
 | 调用 | ① 实际代码所在的 wheel | ② 维护者 | ③ 使用方 | 层 |
 |---|---|---|---|---|
@@ -164,37 +166,32 @@ flowchart TB
 
 Table: 五个算子调用按三个问题定层
 
-第一行最值得细看：**为什么 KV 写入留在引擎里？** vLLM 把 KV cache 切成固定大小的块，每个 token 的 K、V 存在哪，用一个整数 `slot` 表示：`slot = 块号 × 块大小 + 块内第几行`。写入时把它拆回来（块大小取 16，数小一些好算；v0.35.0 默认是 64）：
+**说明**：
 
-![按 slot 把 KV 写进对应的块和行（一块 16 个 token）](/img/in-post/operator-library-layering-and-ownership-slot.svg)
-
-kernel 里就是一次除法、一次取余：
-
-```cpp title="csrc/cache_kernels.cu：reshape_and_cache_flash_kernel 的寻址（v0.35.0，节选）"
-const int64_t token_idx = blockIdx.x;
-const int64_t slot_idx = slot_mapping[token_idx];
-// NOTE: slot_idx can be -1 if the token is padded
-if (slot_idx < 0) {
-  return;
-}
-// !ref slot-split +1
-const int64_t block_idx = slot_idx / block_size;
-const int64_t block_offset = slot_idx % block_size;
-```
-
-[拆开](#slot-split)之后，就按块号和块内行号去写。slot 为 −1 的是 CUDA Graph 补齐出来的假 token，直接跳过。
-
-FlashInfer 也有写分页 KV cache 的函数 `append_paged_kv_cache`，但它要的是另外五个张量，描述的是 FlashInfer 自己的分页格式，不认识 `slot`。
-
-**一个算子的接口由谁的私有数据结构决定，它就归谁。** `slot_mapping` 是 vLLM 调度器每一步算出来的，格式随 vLLM 的 KV 管理一起变，所以这个 kernel 只能跟着 vLLM 走。假如把它挪进 FlashInfer，vLLM 每改一次 KV 布局，都要先等 FlashInfer 发版、再改钉版本，要 1 到 5 周（第四章第 3 节）。
+- 第一行和第二行都是引擎每步必调的 kernel，差别在第 ③ 问：采样的参数是 logits、k、p，谁都造得出来；KV 写入的 `slot_mapping` 只有 vLLM 的调度器算得出来，别的引擎拿到这个 kernel 也用不了。**一个算子的接口由谁的私有数据结构决定，它就归谁**。`slot_mapping` 怎样寻址、为什么不能改用 FlashInfer 的写入函数，见[《算子的放置判据》的「与引擎私有状态的耦合」](/operator-placement-criteria.html#1-与引擎私有状态的耦合)；
+- 最后一行的代码和交付不在同一家：定层看交付，修 bug 找写代码的一方（本章第 2 节）。
 
 ### 2. 依赖只指向作用范围更大的层
 
-「A 依赖 B」在这里有两种具体形式：A 的 wheel 元数据里写了 B（pip 安装 A 时会装 B），或者 A 的代码在 import / 加载时用到 B 的函数、头文件、`.so`。两种都意味着 B 改了接口，A 可能要跟着改。
+#### 依赖的两种形式与方向
+
+「A 依赖 B」在这里有两种具体形式：
+
+- **写在安装元数据里**：A 的 wheel 声明了 B，pip 安装 A 时会装 B；
+- **写在代码里**：A 在 import、加载或编译时用到 B 的函数、头文件、`.so`。
+
+两种都意味着 B 改了接口，A 可能要跟着改。
 
 四层之间的依赖有一个方向：**作用范围小的依赖作用范围大的，反过来不行**。厂商库不知道 PyTorch 的存在；框架不依赖任何引擎；引擎可以越过中间两层直接用厂商库（第五章第 3 节的 pynccl 就是这样）。
 
-领域库与框架之间看起来有双向的依赖：FlashInfer 的 `requirements.txt` 列了 `torch`，它的 Python 函数接受 `torch.Tensor`；PyTorch 反过来把上游 FlashAttention 作为 `third_party/flash-attention` 子模块，在 `aten/src/ATen/CMakeLists.txt` 里把它的 `.cu` 文件编进 ATen。仔细看两边的方式，方向其实是一致的：
+#### FlashInfer 与 PyTorch 互相引用，方向为什么仍然一致
+
+领域库与框架之间看起来有双向的依赖：
+
+- FlashInfer 的 `requirements.txt` 列了 `torch`，它的 Python 函数接受 `torch.Tensor`；
+- PyTorch 反过来把上游 FlashAttention 作为 `third_party/flash-attention` 子模块，在 `aten/src/ATen/CMakeLists.txt` 里把它的 `.cu` 文件编进 ATen。
+
+后一条是框架用领域库，方向没有问题。前一条要看 FlashInfer 的 **kernel 核心**有没有用到 PyTorch。它导出函数的方式是这样的：
 
 ```cpp title="csrc/flashinfer_norm_binding.cu：FlashInfer 导出 RMSNorm 的方式（v0.7.6.post1，节选）"
 #include "tvm_ffi_utils.h"
@@ -214,10 +211,16 @@ TVM_FFI_DLL_EXPORT_TYPED_FUNC(fused_add_rmsnorm, fused_add_rmsnorm);
 **说明**：
 
 - FlashInfer 的 C++ / CUDA 代码通过 [TVM FFI](# "tip: Apache TVM 项目拆出来的一套跨语言调用接口（apache-tvm-ffi 包）：用 C 风格的函数签名和 DLPack 张量视图在 C++ 与 Python 之间传递张量，不依赖任何深度学习框架的 C++ 类型。") [导出函数](#tvm-export)，参数是 `TensorView`，不是 PyTorch 的 `at::Tensor`。几千个源文件里，包含 PyTorch 头文件的只有两个；
-- 所以除了这种例外，FlashInfer 编出来的 `.so` 不链接 libtorch，`requirements.txt` 里的 `torch` 也不写版本：kernel 核心不依赖框架，只有 Python 这一层薄薄的绑定把 `torch.Tensor` 转成张量视图；
+- 除了这两个文件，FlashInfer 编出来的 `.so` 不链接 libtorch，`requirements.txt` 里的 `torch` 也不写版本：kernel 核心不依赖框架，只有 Python 这一层薄薄的绑定把 `torch.Tensor` 转成张量视图；
 - TE 是同一个结构：核心库只导出 `nvte_rmsnorm_fwd` 这样的 C 函数，PyTorch 和 JAX 各有一层薄薄的绑定去调它。
 
-把一个 vLLM v0.35.0 环境里这几个包的依赖画出来，按四层排开：
+方向反过来会怎样？假如 FlashInfer 的 kernel 核心直接用 PyTorch 的 C++ 接口：
+
+- 编出的 `.so` 只能配编译时用的那个 `torch`（这套 C++ 接口不承诺跨版本兼容，第五章第 5 节）；
+- 于是每个 FlashInfer 版本，要为每个 `torch` 版本各发一个包。vLLM 钉 2.14.0，SGLang 钉 2.14.1，拿到的是两份不同的二进制；
+- 「被多个引擎共用」就只剩源码层面的共用了。
+
+#### 一个 vLLM 环境里各包的依赖
 
 ![一个 vLLM v0.35.0 环境里各包的依赖，按四层排开](/img/in-post/operator-library-layering-and-ownership-deps.svg)
 
@@ -227,22 +230,20 @@ TVM_FFI_DLL_EXPORT_TYPED_FUNC(fused_add_rmsnorm, fused_add_rmsnorm);
 - 唯一向上的箭头是 FlashInfer 的 Python 绑定指向 `torch`，而且是虚线、不写版本：它只用 `torch.Tensor` 这个类型，kernel 核心本身不认识 PyTorch。所以同一个 FlashInfer wheel 能装进 vLLM 的 `torch` 2.14.0 环境，也能装进 SGLang 的 2.14.1 环境；
 - 右边那条虚线是 vLLM 的 pynccl 越过框架和领域库，直接加载厂商库的 `libnccl.so.2`（第五章第 3 节）。
 
-方向反过来会怎样？假如 FlashInfer 的 kernel 核心直接用 PyTorch 的 C++ 接口：
+#### 代码属于领域库、交付属于上层
 
-- 编出的 `.so` 只能配编译时用的那个 `torch`（这套 C++ 接口不承诺跨版本兼容，第五章第 5 节）；
-- 于是每个 FlashInfer 版本，要为每个 `torch` 版本各发一个包。vLLM 钉 2.14.0，SGLang 钉 2.14.1，拿到的是两份不同的二进制；
-- 「被多个引擎共用」就只剩源码层面的共用了。
-
-还有一种情况：**代码属于领域库，交付属于上层**。
+领域库的代码也可以不走自己的 wheel，由上层编进自己的包：
 
 - PyTorch 按提交钉住上游的 FlashAttention 源码，编进自己的 `torch` 包，不维护分支。修 bug 要等上游修好，PyTorch 再改钉的提交；
 - vLLM 也把 FlashAttention 编进自己的包，但维护着自己的分支 `vllm-project/flash-attention`，可以自己改。
 
-两种做法的取舍见[《算子在库之间的流动》](/operators-flowing-between-libraries.html)。
+两种情况都按交付它的那个包定层，修 bug 的路却不同。两种做法的取舍见[《算子在库之间的流动》](/operators-flowing-between-libraries.html)。
 
 ### 3. 工具链是正交的一维
 
-CUTLASS、Triton、CuTe DSL 这类东西本身不放任何算子，它们是写 kernel 的工具，任何一层都可以用。四层的库各自钉了自己的版本：
+CUTLASS、Triton、CuTe DSL 这类东西本身不放任何算子，它们是写 kernel 的工具，任何一层都可以用。
+
+#### 每层都用，各钉各的版本
 
 | 库（层） | CUTLASS | Triton 与 Python DSL |
 |---|---|---|
@@ -250,19 +251,21 @@ CUTLASS、Triton、CuTe DSL 这类东西本身不放任何算子，它们是写 
 | `sglang-kernel` 0.4.11（引擎专属） | `57e3cfb`（2025-09-16 的提交） | `nvidia-cutlass-dsl[cu13]==4.8.0`（SGLang 的 `pyproject.toml`） |
 | PyTorch 2.14.0（框架与编译器） | v4.6.1（`third_party/cutlass`） | Triton 3.8.0（`.ci/docker/triton_version.txt`） |
 | FlashInfer 0.7.6.post1（独立领域库） | `b46b16d`（2026-04-21 的提交） | `nvidia-cutlass-dsl>=4.8.0` |
-| TE v2.22.0（独立领域库） | `cdcf8d8`（2026-08-26 的提交） | — |
+| TE v2.22.0（独立领域库） | `cdcf8d8`（2026-08-26 的提交） | `common/triton/` 下的几个 Triton kernel，用环境里已有的 Triton |
 
 Table: 各库钉住的 kernel 工具链版本
+
+#### 编译期消费的可以并存，运行期消费的只能有一个
 
 一个 vLLM v0.35.0 进程里，同时装着按 CUTLASS v4.7.1 编的 vLLM 扩展和按另一个 CUTLASS 提交编的 FlashInfer kernel，这不冲突，而 `nvidia-cutlass-dsl` 却必须统一。差别在工具链被消费的方式：
 
 - **编译期消费的工具链可以各钉各的**：CUTLASS 是只有头文件的 C++ 模板库，模板在各库自己的编译单元里展开，编进各自的 `.so`，运行时不存在一个「CUTLASS 库」需要加载；
 - **运行期消费的工具链一个环境只能有一个版本**：Triton 和 [CuTe DSL](# "tip: NVIDIA 在 CUTLASS 4 里推出的 Python 写 kernel 的方式，pip 包名 nvidia-cutlass-dsl：用 Python 描述分块与数据搬运，运行时生成并编译成 GPU 代码。") 是 Python 包，kernel 在用户机器上由它们现场生成和编译。同一个环境只能装一个 `triton`、一个 `nvidia-cutlass-dsl`，所以 vLLM v0.35.0 与 SGLang v1.0.0 都钉 `nvidia-cutlass-dsl[cu13]==4.8.0`，Triton 的版本则由 `torch` 决定。
 
-「只有头文件的模板库」是什么意思？可以想成一张带空格的图纸：
+两种消费方式的差别，在 kernel 的机器码什么时候生成：
 
-- **CUTLASS 是图纸**。它的 GEMM 形如 `template <typename T, int TileM> struct Gemm { … };`。vLLM 的源码里写下 `Gemm<bfloat16, 128>`，编译器就照着图纸填好空，生成一份具体代码，编进 vLLM 的 `.so`。FlashInfer 用自己那份图纸，编进自己的 `.so`。编完之后图纸就用不上了，所以两边版本不同也不冲突；
-- **Triton 是现场施工队**。`@triton.jit` 的函数第一次被调用时，才由当前环境里那一个 `triton` 包编译成 GPU 代码。换一个 `triton` 版本，生成的代码就可能不同。
+- **CUTLASS 在构建时用完**。它的 GEMM 形如 `template <typename T, int TileM> struct Gemm { … };`，类型和块大小都是空着的模板参数。vLLM 的源码里写下 `Gemm<bfloat16, 128>`，编译器就按这组参数生成一份具体代码，编进 vLLM 的 `.so`；FlashInfer 用自己钉的那份模板，编进自己的 `.so`。编完之后不再需要 CUTLASS，两边版本不同也不冲突；
+- **Triton 在用户机器上才用到**。`@triton.jit` 的函数第一次被调用时，才由当前环境里那一个 `triton` 包编译成 GPU 代码。换一个 `triton` 版本，生成的代码就可能不同。
 
 ![编译期消费与运行期消费的工具链在一个 vLLM v0.35.0 环境里的位置](/img/in-post/operator-library-layering-and-ownership-toolchain.svg)
 
@@ -272,25 +275,120 @@ Table: 各库钉住的 kernel 工具链版本
 - 右边是运行期消费：`site-packages` 里每个包名只有一个目录，装第二个版本会把第一个替换掉。vLLM v0.35.0 用的 Triton 3.8.0 来自 `torch==2.14.0`（PyTorch v2.14.0 的 `.ci/docker/triton_version.txt`），vLLM 自己不能另选；
 - 所以**两个都想用 CuTe DSL 的库必须在同一个版本上对齐**，这是工具链里唯一需要跨层协调的地方。vLLM v0.35.0 与 SGLang v1.0.0 钉同一个 `4.8.0`，FlashInfer 0.7.6.post1 写 `>=4.8.0`，在这一项上三者互不冲突。
 
-**谁写的定义决定层，谁生成代码只是工具链。** Megatron-LM 的 `swiglu` 就有两条路径：装了 Triton，跑 Megatron 手写的 Triton kernel；没装，用 `torch.compile` 编译同一个函数，由 Inductor 生成。后一种情况下代码由框架的编译器生成，但定义在 Megatron 自己的仓库里，两种情况都归 Megatron（引擎专属层）。
+#### 层看谁写定义，不看谁生成代码
 
-### 4. 小结
+Megatron-LM 的 `swiglu` 有两条路径：
 
-- 四层按作用范围从大到小：硬件厂商库、独立领域库、框架与编译器、引擎专属；
+| 环境 | 跑什么 | 代码由谁生成 | 定义在哪 |
+|---|---|---|---|
+| 装了 Triton | Megatron 手写的 Triton kernel | Triton 编译器 | `megatron/core/fusions/` |
+| 没装 | 同一个函数交给 `torch.compile` | Inductor | `megatron/core/fusions/` |
+
+Table: Megatron-LM 的 swiglu 在两种环境里的来源（core_v0.21.0）
+
+第二行里代码由框架的编译器生成，但函数的定义、修改和发版都在 Megatron 自己的仓库，所以两行都归 Megatron（引擎专属层）。
+
+### 4. 一个库该同时维护几种 kernel 语言
+
+工具链可以任选，选几种就成了每个库自己的决定。一个新 kernel 用哪一种写法，[《Kernel DSL 的版图》的「怎么选」](/kernel-dsl-landscape-one-gemm-nine-ways.html#十一怎么选)按硬件和瓶颈给了决策树；这一节换到库的角度：一个团队的仓库里，同时养几种合适。
+
+#### 各层的库现在用了几种
+
+| 库（层） | CUDA C++ / CUTLASS | Triton | CuTe DSL | 其他 |
+|---|---|---|---|---|
+| vLLM v0.35.0（引擎专属） | `csrc/` 下 145 个 `.cu` | 一千多个 `@triton.jit` 函数 | 线性层、attention、各模型的专用 kernel | Helion（7 个算子）<br/>TileLang（只有 mHC）<br/>FlyDSL（AMD）<br/>CPU：向量类型加 OpenMP |
+| SGLang v1.0.0（引擎专属） | `kernels/aot/` 下 44 个 `.cu` | 有 | 有 | Helion、TileLang、FlyDSL |
+| Megatron-LM core_v0.21.0（引擎专属） | 无 | `core/fusions/`、`core/ssm/` 等 | 无 | TileLang（一处实验性的 attention） |
+| PyTorch v2.14.0（框架与编译器） | ATen 下 320 个 `.cu` | 主要由 Inductor 生成 | `torch/_native/ops/` 下 4 类算子；Inductor 的 GEMM 模板 | 无 |
+| FlashInfer 0.7.6.post1（独立领域库） | `csrc/`、`include/` 下的模板 | 少数，多在 `experimental/` | 有，量很大 | 无 |
+| TE v2.22.0（独立领域库） | `common/` 下 103 个 `.cu` | `common/triton/` 下 8 个文件 | `common/CuTeDSL/`：MXFP8 的转换 | 无 |
+
+Table: 各层的库用哪几种语言写 kernel（按各版本源码里的文件与 import 统计，不含测试和 third_party）
+
+**说明**：
+
+- **共同的部分是三种**：CUDA C++（含 CUTLASS / CuTe）、Triton、CuTe DSL。CuTe DSL 出现得最晚，已经进了领域库、框架和两个推理引擎；
+- **有主次**：TE 和 PyTorch 手写的 kernel 绝大多数还是 CUDA C++，CuTe DSL 各只用在一小块；FlashInfer 的新 kernel 大量用 CuTe DSL；Megatron-LM 只用 Triton 写融合算子；
+- **再多出来的只在推理引擎里**：Helion、TileLang、FlyDSL。引擎要接各方贡献、要跟硬件厂商带来的实现，这是社区项目的结果，不是一个团队该照搬的配置。
+
+#### 每多一种，仓库里要多出什么
+
+一种语言的代价不在写第一个 kernel 的时候，在它留下来之后。vLLM 的仓库里看得见：
+
+| 语言 | 仓库里跟着它的东西 |
+|---|---|
+| CUDA C++ / CUTLASS | 每个架构各编一份；`CMakeLists.txt` 里一套构建规则，编译时间和 wheel 体积都算在每次发版里 |
+| Triton | MoE 一个 kernel 就有 369 个按 GPU 型号命名的调优 JSON；升级 `torch` 会连 Triton 一起换掉 |
+| CuTe DSL | `nvidia-cutlass-dsl` 的版本要和同环境的其他库对齐（本章第 3 节） |
+| Helion | `vllm/kernels/helion/configs/` 下每个算子一组调优配置，加一套登记与查找配置的代码 |
+| TileLang | 首次调用要 JIT，专门写了预热 `jit_warmup_tilelang_helper.py`；CUDA 钉 `0.1.12`、ROCm 钉 `0.1.10`，`tvm-ffi` 要跟着配 |
+| FlyDSL | 只给 AMD；`flydsl` 包的版本要满足 AITER 的要求，AITER 一升级，vLLM 自己的 FlyDSL kernel 也跟着换编译器 |
+
+Table: vLLM v0.35.0 为每种 kernel 语言多维护的东西
+
+此外还有一样写不进仓库的：能看懂、敢改它的人。只有一个人会的语言，那个人一走，用它写的 kernel 就只能冻结或重写。
+
+#### 按所在的层决定押几种
+
+写新 kernel 之前先查有没有现成的。同一硬件上，领域库已有稳定实现的算子（FP8 GEMM、attention 主路径、采样），直接调用，一种语言都不用加。确实要写时，按团队所在的层押注：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：一个团队按所在的层押几种 kernel 语言
+flowchart TB
+    Q0{"领域库或厂商库里有现成的？"}
+    USE["<b>调用外部库</b><br/>• 不增加语言<br/>• 引擎只写选择与适配"]
+    Q1{"团队的代码属于哪一层？"}
+    E["<b>引擎：两种</b><br/>• 小的融合算子：先写 PyTorch 原语交给编译器，不够再用 Triton<br/>• 热点 GEMM、attention：CUTLASS C++ 或 CuTe DSL 选一种"]
+    D["<b>领域库：一到两种，押得深</b><br/>• 守着性能最关键的几个 kernel<br/>• 选能用到新硬件全部特性的：CUDA C++、CuTe<br/>• 每代硬件都要重调"]
+    F["<b>训练框架、模型仓库：零到一种</b><br/>• 默认只写 PyTorch 原语<br/>• 编译器融合不了的个别算子用 Triton"]
+    HW["<b>还要支持别的硬件：按硬件加，不按喜好加</b><br/>• AMD：CUDA C++ 经 HIP、Triton 都能复用，核心路径调 AITER<br/>• CPU：向量类型加 OpenMP，矩阵乘先看 oneDNN<br/>• 其他：放进硬件插件，用厂商自己的语言"]
+    Q0 -- "有" --> USE
+    Q0 -- "没有" --> Q1
+    Q1 -- "引擎" --> E
+    Q1 -- "领域库" --> D
+    Q1 -- "框架或模型" --> F
+    E --> HW
+    D --> HW
+    classDef eng fill:#fde7e9,stroke:#c62828
+    classDef dom fill:#e8f5e9,stroke:#2e7d32
+    classDef fw fill:#e3f2fd,stroke:#1565c0
+    class E eng
+    class D,USE dom
+    class F fw
+```
+
+**说明**：
+
+- **引擎的两种分工不同**：Triton 管数量多、改得勤的小算子，CUTLASS / CuTe 管少数几个决定吞吐的 kernel。两种覆盖了绝大多数需要手写的情况；
+- **领域库押得窄而深**：它的使用方要的就是单个 kernel 的极限性能，多一种语言不如把已有的一种多调一代硬件；
+- **第三种要有明确的理由**：新硬件只有它能写，或者在一两个 kernel 上实测过收益。vLLM 的 TileLang 就停在 mHC 这一处，没有铺开；
+- 别的硬件怎样经插件接进来，见[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)。
+
+### 5. 小结
+
+- 四层按作用范围从大到小：硬件厂商库、独立领域库、框架与编译器、引擎专属。看的是维护者、发版单位和使用方，不是算子算什么；
 - 给一次调用定层问三件事：实际代码在哪个 wheel、谁维护、几个使用方。接口由谁的私有数据结构决定（KV 写入的 `slot_mapping`），算子就归谁；
 - 依赖只指向作用范围更大的层；领域库靠 C ABI 的核心加薄绑定做到不依赖框架；
-- 工具链与分层正交：编译期消费的（CUTLASS）各钉各的，运行期消费的（Triton、CuTe DSL）一个环境只能有一个版本。
+- 工具链与分层正交：编译期消费的（CUTLASS）各钉各的，运行期消费的（Triton、CuTe DSL）一个环境只能有一个版本；
+- kernel 语言先看外部库有没有现成的，要写时引擎押两种（Triton 加一种 CuTe），领域库押得窄而深，框架和模型仓库尽量不加；每多一种，就多一套构建或预热、调优配置和维护的人。
 
 ## 三、逐算子归属：一步 decode 与一步训练
 
 ### 1. 一步 decode 的算子来源
 
-回到开头的例子：vLLM v0.35.0，两块 H100，TP=2，Llama 3 8B（隐藏维度 4096），bf16。先认识影响归属的一个开关。vLLM 里很多算子同时带两种写法：
+回到开头的例子：vLLM v0.35.0，两块 H100，TP=2，Llama 3 8B（隐藏维度 4096），bf16。
+
+#### 影响归属的开关：开不开编译
+
+vLLM 里很多算子同时带两种写法：
 
 - `forward_native`：用 PyTorch 原语写，交给 Inductor 融合。**开编译时用它**（默认，优化级别 `-O2`）；
 - `forward_cuda`：调 vLLM 自己的 CUDA kernel。**不开编译时用它**（`--enforce-eager`）。
 
-为了看清配置怎样改变归属，表里并列了三种配置：
+所以同一行模型代码，开不开编译，执行的就是两个包里的代码。
+
+#### 三种配置下，各算子由谁执行
 
 | 计算 | 默认（`-O2`，TP=2，融合 pass 启用且编译区间上界不超过融合上限） | 默认（`-O2`），TP=1 | `--enforce-eager`，TP=2 |
 |---|---|---|---|
@@ -306,7 +404,9 @@ Table: 各库钉住的 kernel 工具链版本
 
 Table: 一步 decode 的算子来源：三种配置（vLLM v0.35.0，H100，Llama 3 8B，bf16）
 
-把表中 TP=2 且发生融合的一层 decoder 按层排开，执行在四层之间来回跳：
+#### 一层 decoder 在四层之间来回跳
+
+把表中 TP=2 且发生融合的那一列，按执行顺序和所属的层排开：
 
 ![融合生效时一层 decoder 的 decode 步在四层之间的跳转（vLLM v0.35.0，H100，TP=2）](/img/in-post/operator-library-layering-and-ownership-decode-hops.svg)
 
@@ -318,112 +418,28 @@ Table: 一步 decode 的算子来源：三种配置（vLLM v0.35.0，H100，Llam
 
 ### 2. 同一个 RMSNorm 落在三层
 
-表里最值得看的一行是 RMSNorm，它有三种归宿：
+上一节的表里，RMSNorm 那一行在三种配置下是三种来源。
 
-- **开编译**：默认用 `native`（PyTorch 原语），由 Inductor 融合生成 kernel；
-- **不开编译**：默认用 `vllm_c`，即 vLLM 自己的 CUDA kernel；
-- **开编译且 TP=2**：编译 pass `AllReduceFusionPass` 把「all-reduce 后面紧跟一个 RMSNorm」整个换成 FlashInfer 的融合 kernel。
+#### 三种归宿由什么决定
 
-前两种怎么选，由 vLLM IR 的优先级表决定（这层机制上游已宣布弃用，v0.35.0 的 RMSNorm 仍走它，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)）。第三种更早发生，在查优先级表之前就把图改了：
+- **不开编译**：用 `vllm_c`，即 vLLM 自己的 CUDA kernel，在引擎层；
+- **开编译**：用 `native`（PyTorch 原语），由 Inductor 融合生成 kernel，在框架层；
+- **开编译且 all-reduce 融合生效**：编译 pass `AllReduceFusionPass` 把「all-reduce 后面紧跟一个 RMSNorm」整个换成 FlashInfer 的 `allreduce_fusion`，在领域库层。
 
-```python title="vllm/compilation/passes/fusion/allreduce_rms_fusion.py：AllReduceFusedAddRMSNormPattern（v0.35.0，节选）"
-def pattern(residual, input, weight):
-    # !ref pat +4
-    allreduce_output = tensor_model_parallel_all_reduce(input)
-    rms, residual = vllm.ir.ops.fused_add_rms_norm(
-        allreduce_output, residual, weight, self.epsilon
-    )
-    return rms, residual
+前两种由 vLLM IR 的优先级表选（这层机制上游已宣布弃用，v0.35.0 的 RMSNorm 仍走它，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)）。第三种发生得更早：pass 先改了图，RMSNorm 这个节点已经不在，优先级表没有机会被查。
 
-def replacement(residual, input, weight):
-    # !ref rep +6
-    allreduce = auto_functionalized(
-        flashinfer_trtllm_fused_allreduce_norm,
-        allreduce_in=input,
-        residual=residual,
-        rms_gamma=weight,
-        pattern_code=flashinfer_comm.AllReduceFusionPattern.kARResidualRMSNorm,
-        ...
-    )
-    return allreduce[1], allreduce[2]
-```
+第三种要同时满足这几条：
 
-节选去掉了类型注解和几个为空的量化参数。
+| 条件 | 例子的取值 |
+|---|---|
+| 优化级别 `-O2` 及以上，`fuse_allreduce_rms` 没被关掉 | 默认满足 |
+| TP > 1，装了 FlashInfer，GPU 是 Hopper 或 Blackwell 数据中心一族 | TP=2，H100 |
+| 这张图的编译区间上界不超过融合上限 | TP=2 上限 8192 个 token，decode 的 batch 64 在内 |
+| 图里真有「all-reduce 接 RMSNorm」，且 eps 是 1e-5 或 1e-6 | Llama 3 是 1e-5 |
 
-**说明**：
+Table: RMSNorm 被换成 FlashInfer 融合 kernel 的条件（vLLM v0.35.0）
 
-- [模式](#pat)是两个算子：一次 all-reduce，接一个带残差的 IR 算子 `fused_add_rms_norm`。o_proj 与 down_proj 之后的 all-reduce，后面都紧跟一次加残差的 RMSNorm，每层两处都能匹配上；同一个文件里的 `AllReduceRMSNormPattern` 匹配嵌入之后那次 all-reduce 和第一层不带残差的 RMSNorm；
-- [替换](#rep)成一个调用 FlashInfer `flashinfer.comm.allreduce_fusion` 的自定义算子，三步合成一个 kernel，RMSNorm 的 IR 算子在 lowering 之前就从图里消失了，优先级表根本没有机会被查。
-
-这里的「图」是 [FX](# "tip: PyTorch 的计算图表示 torch.fx.Graph：一串 Node，每个 Node 记一次算子调用（target）和它的参数，参数可以指向前面的 Node。torch.compile 把模型代码抓成 FX 图，再交给各个 pass 改写。") 图，pass 做的事是在图里找到两个相连的节点，换成一个新节点。把隐藏维度缩到 4、两张卡，代一组能手算的数：o_proj 在 rank 0 上算出部分和 `[1, 0, 1, 1]`，rank 1 上是 `[0, 1, 1, 1]`；残差是 `[0, 1, 1, 2]`，RMSNorm 的权重全是 1，eps 为 1e-5。
-
-1. all-reduce：两卡相加，两张卡都得到 `[1, 1, 2, 2]`；
-2. 加残差：`[1, 1, 2, 2] + [0, 1, 1, 2] = [1, 2, 3, 4]`，这是新的残差；
-3. RMSNorm：平方的均值 (1 + 4 + 9 + 16) / 4 = 7.5，`rstd = 1 / sqrt(7.5 + 1e-5) = 0.36515`，输出 `[1, 2, 3, 4] × 0.36515`，转成 bf16 是 `[0.36523, 0.73047, 1.09375, 1.46094]`（PyTorch 2.2.2 CPU 实算）。
-
-替换前后，这一个 rank 上的 FX 图和缓冲区是这样的：
-
-![AllReduceFusionPass 替换前后一个 rank 上的 FX 图与缓冲区（玩具：hidden 4，两卡）](/img/in-post/operator-library-layering-and-ownership-fx-replace.svg)
-
-**说明**：
-
-- 替换前两个节点：`vllm.all_reduce` 产生一个新张量，`vllm_ir.fused_add_rms_norm` 再读它。两个节点之间这个张量要写进显存、再读出来；
-- 替换后一个节点。这个融合 kernel 会原地改写参数：RMSNorm 的结果写回 `allreduce_in`，相加结果写回 `residual`。`auto_functionalized` 是 FX 图里标记「会原地改写」的包装，`getitem 1`、`getitem 2` 取出的就是这两个缓冲区。
-
-省了多少？真实规模下（batch 64，隐藏维度 4096，bf16）一个张量是 64 × 4096 × 2 B = 512 KiB：
-
-- 替换前：读 input、写新张量，再读新张量和残差、写两个输出，共 6 次，3 MiB；
-- 替换后：读 input 和残差、写两个输出，共 4 次，2 MiB，还少一次 kernel 启动。
-
-Llama 3 8B 一步 decode 有 64 处带残差的匹配点（每层 attention 和 MLP 之后各一次），合计约少读写 64 MiB。嵌入之后还有 1 处不带残差的，走另一条模式，不在这笔账里。以上不算卡间通信，实际启动数以 trace 为准。
-
-这个 pass 只在 `-O2` 及以上、并且 `enable_allreduce_rms_fusion` 返回真时打开。它的条件写在 `vllm/config/vllm.py`：
-
-```python title="vllm/config/vllm.py：enable_allreduce_rms_fusion 的 CUDA 分支（v0.35.0，节选）"
-return (
-    cfg.parallel_config.tensor_parallel_size > 1
-    and current_platform.is_cuda()
-    and has_flashinfer()
-    and (
-        current_platform.is_device_capability_family(100)
-        or current_platform.is_device_capability(90)
-    )
-)
-```
-
-还有一个大小上限：`FI_ALLREDUCE_FUSION_MAX_SIZE_MB` 按 compute capability 和 TP 大小给出能走融合的最大张量。H100（capability 9.0）上 TP=2 是 64 MiB，TP=4 是 2 MiB，TP=8 是 0.5 MiB（源码注释写作 MB，换算用的是 1024 × 1024）。换算成 token 数，一个 token 的隐藏状态是 4096 × 2 字节 = 8 KiB：
-
-| TP | 上限 | 最多能融合的 token 数 | batch 64 的 decode | batch 128 的 decode |
-|---:|---:|---:|---|---|
-| 2 | 64 MiB | 8192 | 融合，FlashInfer | 融合，FlashInfer |
-| 4 | 2 MiB | 256 | 融合，FlashInfer | 融合，FlashInfer |
-| 8 | 0.5 MiB | 64 | 融合，FlashInfer | 不融合：all-reduce 由 vLLM 的通信层按大小另选实现，RMSNorm 由 Inductor 生成 |
-
-Table: H100 上 all-reduce 与 RMSNorm 融合的大小上限（Llama 3 8B，bf16，融合 pass 已启用）
-
-上限折算成 token 数，是 pass 初始化时算的：
-
-```python title="vllm/compilation/passes/fusion/allreduce_rms_fusion.py：AllReduceFusionPass.__init__ 与 is_applicable_for_range（v0.35.0，节选）"
-element_size = torch.tensor([], dtype=self.model_dtype).element_size()
-# !ref max-tok +4
-self.max_token_num = max_size // (self.workspace_hidden_dim * element_size)
-self.max_token_num = min(
-    self.max_token_num, config.scheduler_config.max_num_batched_tokens
-)
-...
-def is_applicable_for_range(self, compile_range: Range) -> bool:
-    ...
-    # !ref range-check
-    return bool(compile_range.end <= self.max_token_num)
-```
-
-**说明**：
-
-- [上限](#max-tok)是「字节上限 ÷ 每个 token 的字节数」，再和一步最多处理的 token 数（`max_num_batched_tokens`，H100 上起 API 服务时默认 8192）取小。TP=2 时两者正好都是 8192；TP=8 时是 0.5 × 1024 × 1024 / 8192 = 64；
-- vLLM 按 token 数把输入划成几个编译区间，每个区间各编一张图。`_set_compile_ranges` 会把这个 token 数加进区间的端点，[只有区间上界不超过上限](#range-check)的那张图才做替换。所以 TP=8 时 batch 64 的图里有 FlashInfer 的融合 kernel，batch 65 到 128 的图里没有；
-- pass 只为 eps 等于 1e-5 和 1e-6 两个值注册了模式（`register_patterns` 里的 `for epsilon in [1e-5, 1e-6]`）。Llama 3 的 `rms_norm_eps` 是 1e-5，能匹配；一个 eps 取别的值的模型，这次替换不会发生，RMSNorm 留给 Inductor。
-
-于是同一块 H100 上的同一个 RMSNorm，按配置落在三层：
+pass 怎样在图里找到并替换这两个节点，见[《通信算子》](/communication-operators-all-reduce-and-overlap.html#3-编译和后面的-rmsnorm-合成一个-kernel)；融合上限随 TP 变小的原因和换算，见[《算子在库之间的流动》的「H100 上接到多大」](/operators-flowing-between-libraries.html#5-h100-上接到多大三条路径按大小分工)。把条件排成一张图：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -448,27 +464,36 @@ flowchart TB
 
 - 三种结果用的是同一份契约：`vllm/ir/ops/layernorm.py` 里的参考实现。变的只是哪一层的代码在执行；
 - **归属要按调用点和配置说**。「vLLM 的 RMSNorm 归谁维护」没有唯一答案；H100、TP=2 时，要看融合 pass 是否启用、编译区间上界是否在融合上限内、调用点是否匹配；三项都满足才归 FlashInfer 团队；
-- 这也是为什么出了数值问题、性能问题，第一步总是确认那一次调用实际跑的是哪个实现：vLLM 的 `VllmIRLoweringPass` 把选中结果记在 `selected_impls` 里，`AllReduceFusionPass` 结束时在 debug 日志里记下替换了几处。怎样观测选择结果，是[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)的内容。
 
-**归属认错的后果：改了代码却没有任何效果。** 一个常见的场景：
+#### 怎样确认这一次跑的是谁
 
-- 现象：kernel 团队在 vLLM 的 `csrc` 里优化了 `fused_add_rms_norm` 的 CUDA kernel，用默认配置、TP=2 起服务测性能，数字一点没变；
-- 原因：默认开编译，这个 kernel 根本没被调用。融合成功的 RMSNorm 由 FlashInfer 执行，没融合的由 Inductor 生成，两种情况都轮不到 `vllm_c`。
+用 `VLLM_LOGGING_LEVEL=DEBUG` 启动，按顺序看三处：
 
-怎么查实际跑的是谁：
+| 顺序 | 日志 | 说明 |
+|---:|---|---|
+| 1 | `Flashinfer max size: 64 MB, Maximal number of tokens …: 8192` | 融合 pass 打开了，以及它的 token 上限 |
+| 2 | `Replaced N patterns` | 这张图里替换了几处；N 为 0 就是一处都没匹配上 |
+| 3 | `Selected implementations: rms_norm=…` | 没被融合的 RMSNorm 选了哪个实现 |
 
-1. 用 `VLLM_LOGGING_LEVEL=DEBUG` 重启，在日志里找三行：
-   - `Flashinfer max size: 64 MB, Maximal number of tokens …: 8192`：融合 pass 打开了，以及它的 token 上限；
-   - `Replaced N patterns`：这张图里替换了几处；
-   - `Selected implementations: rms_norm=…`：剩下的 RMSNorm 选了哪个实现；
-2. 如果第一行没出现，而出现了 `AllReduce fusion pass is disabled for tp_size <= 1.` 或 `Flashinfer is not installed or comm module not found` 一类警告，说明 pass 没打开，原因就在警告里；
-3. 要测引擎自己的 kernel，就让执行落回引擎专属层：加 `--enforce-eager`。只关这一个 pass（`--compilation-config '{"pass_config": {"fuse_allreduce_rms": false}}'`）不够，编译还开着，RMSNorm 会落到 Inductor 生成的 kernel 上；这个开关适合用来判断问题是不是出在 FlashInfer 的融合 kernel 里。
+Table: 确认 RMSNorm 由谁执行的三行日志（vLLM v0.35.0）
+
+第 1 行没出现，而出现了 `AllReduce fusion pass is disabled for tp_size <= 1.` 或 `Flashinfer is not installed or comm module not found` 一类警告，说明 pass 没打开，原因就在警告里。怎样系统地观测选择结果，是[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)的内容。
+
+#### 认错层的后果：改了代码却没有任何效果
+
+- **现象**：kernel 团队在 vLLM 的 `csrc` 里优化了 `fused_add_rms_norm` 的 CUDA kernel，用默认配置、TP=2 起服务测性能，数字一点没变；
+- **原因**：默认开编译，这个 kernel 根本没被调用。融合成功的 RMSNorm 由 FlashInfer 执行，没融合的由 Inductor 生成，两种情况都轮不到 `vllm_c`；
+- **怎样测到自己的 kernel**：加 `--enforce-eager`，让执行落回引擎专属层。只关这一个 pass（`--compilation-config '{"pass_config": {"fuse_allreduce_rms": false}}'`）不够，编译还开着，RMSNorm 会落到 Inductor 生成的 kernel 上。这个开关适合用来判断问题是不是出在 FlashInfer 的融合 kernel 里。
 
 反过来，FlashInfer 的融合 kernel 算错了，报给 vLLM 改 `csrc` 也修不好：要报给 FlashInfer，修好后再等 vLLM 改钉版本（第四章第 3 节）。**先按调用点定层，再决定改哪份代码、找哪个团队**。
 
 ### 3. 一步训练的两种分层
 
-[《训练侧算子》](/training-side-operators.html)里的两种做法，torchtitan 默认只用 PyTorch 提供的算子，Megatron-LM 再加一个 TE。把同一步训练按执行顺序排开，每一格涂上它所属那一层的颜色：
+[《训练侧算子》](/training-side-operators.html)里的两种做法，torchtitan 默认只用 PyTorch 提供的算子，Megatron-LM 再加一个 TE。下面把同一步训练按两种做法各走一遍。
+
+#### 每个算子各归哪一层
+
+按执行顺序排开，每一格涂上它所属那一层的颜色：
 
 ![同一步训练的两种分层：torchtitan 与 Megatron-LM + TE 每个算子归哪一层](/img/in-post/operator-library-layering-and-ownership-train-layers.svg)
 
@@ -488,11 +513,11 @@ Table: 一步训练的算子归属：PyTorch 原生与 Megatron-LM + TE
 
 **说明**：
 
-- **两种训练做法是两种分层策略**：torchtitan 几乎把一切放在框架层；Megatron-LM 把最重的三块（归一化加投影、attention、优化器）交给 TE，自己留下 SwiGLU、词表切分的交叉熵这类融合，`megatron/core` 下有 47 个文件导入 TE；
+- **这是两种分层策略**：torchtitan 几乎把一切放在框架层；Megatron-LM 把最重的三块（归一化加投影、attention、优化器）交给 TE，自己留下 SwiGLU、词表切分的交叉熵这类融合，`megatron/core` 下有 47 个文件导入 TE；
 - torchtitan 的 attention 这一格要拆开看：`varlen_attn` 的后端选择在框架层，它选中的 cuDNN 后端在厂商层，FlashAttention 后端是第二章第 2 节说的「领域库的代码、框架的交付」；
 - Apex 是 NVIDIA 维护的 PyTorch 扩展库，被多个训练框架使用，归独立领域库。Megatron 的优化器三级回退，前两级都在领域库，最后一级才回到框架。
 
-两种分层各换来什么、付出什么：
+#### 两种分层各换来什么、付出什么
 
 | | torchtitan：全放框架层 | Megatron-LM + TE：重算子交给领域库 |
 |---|---|---|
@@ -502,14 +527,16 @@ Table: 一步训练的算子归属：PyTorch 原生与 Megatron-LM + TE
 
 Table: 两种训练分层各换来什么、付出什么
 
-拿一个改动比较一下：**把 RMSNorm 的 eps 改成每层一个可学习的参数**。
+#### 用一个改动比较：把 RMSNorm 的 eps 改成每层一个可学习的参数
 
 - torchtitan 一侧：在模型代码里用 PyTorch 原语写新的归一化，自动求导给出反向，`torch.compile` 把它和相邻算子融合，当天就能训；
 - Megatron-LM + TE 一侧：归一化在 TE 的 `LayerNormLinear` 里面，`eps` 是构造时传进去的一个数。要么等 TE 加这个参数再发版，要么把归一化拆出来自己写、投影改用 TE 不带归一化的 `Linear`，这一层就少了那次融合。
 
-**放进领域库，换来的是成熟、更快的 kernel，付出的是改动的自由**。这和推理侧把 all-reduce + RMSNorm 交给 FlashInfer 是同一笔交易。
+**放进领域库，换来成熟、更快的 kernel，付出改动的自由**。推理侧把 all-reduce + RMSNorm 交给 FlashInfer，换来和付出的也是这两样。
 
-优化器这一格由什么决定，看 Megatron-LM 的导入代码：
+#### 优化器归哪一层，由部署环境决定
+
+表里 Megatron-LM 的优化器写了三个来源。实际用哪个，在导入时决定：
 
 ```python title="megatron/core/optimizer/__init__.py：优化器的三级回退（core_v0.21.0，节选）"
 try:
@@ -594,7 +621,9 @@ Table: 各层代表库的发版间隔（tag 所指提交的日期，2026 年除�
 
 ### 2. 下层的版本经上层钉版本才到达引擎
 
-一个库的新版本发出来，不等于上层的用户能用上。它要沿着依赖，被上一层写进自己的版本约束、再随上一层发版：
+一个库的新版本发出来，不等于上层的用户能用上。它要沿着依赖，被上一层写进自己的版本约束、再随上一层发版。
+
+#### 上层钉住的是哪一版
 
 ![2026 年 9 月到 12 月各库的发版时间线与钉版本关系](/img/in-post/operator-library-layering-and-ownership-release-timeline.svg)
 
@@ -605,7 +634,7 @@ Table: 各层代表库的发版间隔（tag 所指提交的日期，2026 年除�
 - vLLM v0.35.0 钉 `torch==2.14.0`（08-26），在图的左边界之外。2.15.0 在 10-28 就发布了，vLLM 隔了 40 天的这一版仍然没有换；SGLang v1.0.0 钉的 2.14.1 也不是最新；
 - NCCL 走得最远：PyTorch 2.14.0 的 CUDA 13.0 wheel 钉 `nvidia-nccl-cu13==2.30.7`，这一版的 tag 在 2026-06-04；图里 NCCL 那三个更新的版本，都还没有随 PyTorch 到引擎手里。TE 一行是另一种情况：Megatron-LM core_v0.21.0（12-17）的开发环境钉的不是 tag，而是 11-17 的一个提交 `d05e4b8`，比 v2.22 的 tag 早 17 天，用的是还没发布的版本。
 
-把 NCCL 这条链算出来：
+#### NCCL 2.30.7 走到 vLLM 用了多久
 
 | 环节 | 版本 | 日期 | 与上一环的间隔 |
 |---|---|---|---:|
@@ -618,7 +647,9 @@ Table: NCCL 2.30.7 到达 vLLM v0.35.0 的路径
 
 NCCL 2.30.7 发布 149 天之后，才第一次随 vLLM 到用户手里；到 v0.35.0 那天它已经发布 186 天，这期间 NCCL 又发了 2.31.2、2.32.3、2.32.6、2.32.7 四个版本。**下层的新版本到达引擎的延迟，是沿途每一层钉版本延迟的和**。
 
-一台机器上的 NCCL 版本，有三个地方可以看：
+#### 怎样查一台机器上的 NCCL 版本
+
+有三个地方可以看：
 
 1. pip 装的 wheel：`pip show nvidia-nccl-cu13` 的 `Version` 一行，按上表是 `2.30.7`；
 2. PyTorch 编译时用的 NCCL：`python -c "import torch; print(torch.cuda.nccl.version())"`，打印 `(2, 30, 7)`。注意这是编译时写进去的常量，不是运行时加载的库；
@@ -628,24 +659,38 @@ NCCL 2.30.7 发布 149 天之后，才第一次随 vLLM 到用户手里；到 v0
 
 ### 3. 节奏差决定改动要等多久
 
-把发版节奏和钉版本的延迟放在一起，就能估算一个改动落在哪一层、要等多久才能到用户手里：
+#### 改动落在不同的层，各要等多久
 
-| 改动落在 | 用户拿到它要经过 | 粗略的等待 |
-|---|---|---|
-| 引擎专属（vLLM `csrc`） | vLLM 下一个版本 | 2 到 3 周以内 |
-| 独立领域库（FlashInfer） | FlashInfer 发版，vLLM 改钉版本，vLLM 发版 | 1 到 5 周（FlashInfer 1 到 2 周一版，再等 3 到 18 天随 vLLM 发出） |
-| 框架与编译器（PyTorch） | PyTorch 发版，vLLM 改 `torch==`，vLLM 发版 | 2 到 4 个月（PyTorch 8 周一版，2.14.0 又过了 66 天才进 vLLM） |
-| 硬件厂商库（NCCL） | NCCL 发版，PyTorch 改 wheel 依赖，PyTorch 发版，vLLM 改 `torch==` | 本例 149 天 |
+一处修复要过的关是：合入某一层、等这一层发版、等上面每一层把它钉进去再发版。
+
+| 改动落在 | 用户拿到它要经过 | 通常的等待 | 最晚 |
+|---|---|---|---:|
+| 引擎专属（vLLM `csrc`） | vLLM 下一个版本 | 2 到 3 周以内 | 23 天 |
+| 独立领域库（FlashInfer） | FlashInfer 发版，vLLM 改钉版本，vLLM 发版 | 1 到 5 周（FlashInfer 1 到 2 周一版，再等 3 到 18 天随 vLLM 发出） | 38 天 |
+| 框架与编译器（PyTorch） | PyTorch 发版，vLLM 改 `torch==`，vLLM 发版 | 2 到 4 个月（PyTorch 8 周一版，2.14.0 又过了 66 天才进 vLLM） | 129 天 |
+| 硬件厂商库（NCCL） | NCCL 发版，PyTorch 改 wheel 依赖，PyTorch 发版，vLLM 改 `torch==` | NCCL 2.30.7 用了 149 天 | 310 天 |
 
 Table: 一个改动落在不同层时，到达 vLLM 用户的路径与等待
 
-这张表就是《算子的放置判据》里「发版与交付节奏」这条判据的来源：一个要随新模型每两周改一次的算子，放进十几周一版、再经两次钉版本才到引擎的厂商库，模型一改就要等几个月。
+「最晚」按最坏情况算：修复刚错过这一层的一次发版，等满一整个发版间隔，再加上面每一层钉版本的延迟：
 
-**一个完整的判断**：vLLM v0.35.0 上线后发现，默认配置 TP=2 时某个模型的 RMSNorm 输出不对，要在两周内让用户拿到修复。
+![一个修复合入不同的层之后，最晚多少天随 vLLM 到达用户](/img/in-post/operator-library-layering-and-ownership-arrival-delay.svg)
 
-1. 先按调用点定层：用 `Replaced N patterns` 和 trace 确认出问题的调用走了 FlashInfer 的 `allreduce_fusion`：H100、TP=2 的 `-O2` 配置仍须开启融合 pass、编译区间上界不超过融合上限，且该调用点匹配模式。若确认走了融合，出问题的代码在独立领域库；
+**说明**：
+
+- 发版间隔取各库最近几个版本里最长的一次：vLLM 23 天、FlashInfer 20 天、PyTorch 63 天、NCCL 118 天；
+- 钉版本的延迟也取最近几次里最长的：FlashInfer 到 vLLM 18 天（v0.28.0 到 v0.35.0 八版在 3 到 18 天之间），PyTorch 2.14.0（08-26）到 vLLM v0.33.0（10-31）66 天，NCCL 2.29.7（02-27）到 PyTorch 2.13.0（07-03）126 天；
+- 领域库 20 + 18 = 38 天，框架 63 + 66 = 129 天，厂商库 118 + 126 + 66 = 310 天。**每往下一层，等待就叠加一段**。这是上限：碰巧赶上发版时，FlashInfer 的修复几天就能随 vLLM 发出去。
+
+一个算子的契约还在随新模型变，就要避开长的等待，这是[《算子的放置判据》](/operator-placement-criteria.html)里「发版与交付节奏」那条判据的来源。
+
+#### 修复写在出错的那一层，止血写在离用户最近的那一层
+
+例子：vLLM v0.35.0 上线后发现，默认配置 TP=2 时某个模型的 RMSNorm 输出不对，要在两周内让用户拿到修复。
+
+1. 先按调用点定层：用 `Replaced N patterns` 和 trace 确认出问题的调用走了 FlashInfer 的 `allreduce_fusion`（第三章第 2 节的四个条件都满足）。确认之后，出问题的代码在独立领域库；
 2. 正路是修 FlashInfer：FlashInfer 发版（1 到 2 周一版），vLLM 把 `flashinfer-python==0.7.6.post1` 改成新版本，再随 vLLM 发版（又是 2 周左右）。按上表要 1 到 5 周，两周的期限没有把握；
-3. 所以先在引擎这一层止血：vLLM 下一版对受影响的配置关掉这个 pass（`fuse_allreduce_rms` 为假），RMSNorm 落回 Inductor 生成的实现，两周左右到用户手里；FlashInfer 修好、vLLM 改钉版本之后，再把 pass 打开。
+3. 先在引擎这一层止血：vLLM 下一版对受影响的配置关掉这个 pass（`fuse_allreduce_rms` 为假），RMSNorm 落回 Inductor 生成的实现，两周左右到用户手里；FlashInfer 修好、vLLM 改钉版本之后，再把 pass 打开；
 4. 比 vLLM 发版更快的是部署者自己：启动参数里写 `-cc '{"pass_config": {"fuse_allreduce_rms": false}}'`（`-cc` 是 `--compilation-config` 的简写），当天就绕过融合 kernel，不等任何一方发版。
 
 ![TP=2 的 RMSNorm 出错时，止血与修复各自到达用户的时间](/img/in-post/operator-library-layering-and-ownership-fix-vs-stopgap.svg)
@@ -656,15 +701,18 @@ Table: 一个改动落在不同层时，到达 vLLM 用户的路径与等待
 - 修复要串过两个发版单位：FlashInfer 发版之后，vLLM 才能把 `flashinfer-python==0.7.6.post1` 改成新版本，再等自己的下一版，顺利时第 4 周到达，FlashInfer 或 vLLM 的排期错过一班就拖到第 6 周；
 - 修复到达之后，vLLM 重新打开 pass，部署者也该删掉启动参数里的覆盖：留着它，这个配置就一直拿不到融合带来的收益。
 
-结论：**修复写在出错的那一层，止血写在离用户最近的那一层**。如果反过来，把引擎急着要的改动直接提进 PyTorch（比如在 Inductor 里为某个模型加特判），按上表要等 2 到 4 个月才回到 vLLM 用户手里，而且这段特判从此由 PyTorch 团队维护、服务所有 PyTorch 用户，作用范围和维护者都错了位。
+反过来做，把引擎急着要的改动直接提进 PyTorch（比如在 Inductor 里为某个模型加特判），按上表要等 2 到 4 个月才回到 vLLM 用户手里，而且这段特判从此由 PyTorch 团队维护、服务所有 PyTorch 用户，作用范围和维护者都错了位。
 
-引擎也留了绕过这条长链的口子：vLLM 的 `find_nccl_library` 先看环境变量 `VLLM_NCCL_SO_PATH`，设了就加载指定的 `libnccl.so`，不用 `torch` 带来的那个。代价是这时 vLLM 自己的 pynccl 和 PyTorch 的 `torch.distributed` 可能用着两个不同版本的 NCCL，兼容性由部署者负责。
+#### 不等钉版本的办法：`VLLM_NCCL_SO_PATH`
+
+厂商库那条链最长，引擎为它留了一个口子：vLLM 的 `find_nccl_library` 先看环境变量 `VLLM_NCCL_SO_PATH`，设了就加载指定的 `libnccl.so`，不用 `torch` 带来的那个。代价是这时 vLLM 自己的 pynccl 和 PyTorch 的 `torch.distributed` 可能用着两个不同版本的 NCCL，兼容性由部署者负责。
 
 ### 4. 小结
 
 - 发版间隔：厂商约 14 周、框架约 8 周，领域库 1.5 到 4 周、引擎 2 周出头；
 - 下层版本到达引擎的延迟是沿途钉版本延迟之和：vLLM v0.35.0 默认的 NCCL 已经发布 186 天；
-- 改动落在哪一层，决定它多久能到用户手里；修复写在出错的那一层，止血写在离用户最近的那一层：部署者当天就能用 `-cc` 关掉出错的 pass，vLLM 下一版再默认关掉。
+- 改动落在哪一层，决定它多久能到用户手里：最晚引擎 23 天、领域库 38 天、框架 129 天、厂商库 310 天；
+- 修复写在出错的那一层，止血写在离用户最近的那一层：部署者当天就能用 `-cc` 关掉出错的 pass，vLLM 下一版再默认关掉。
 
 ## 五、层间的契约签成什么形式
 
@@ -672,13 +720,17 @@ Table: 一个改动落在不同层时，到达 vLLM 用户的路径与等待
 
 ### 1. 四种契约形式
 
+#### 契约是什么，为什么要写成机器能查的形式
+
 **契约**是上层对下层的假设：「我这样调用你，你给我这样的结果」。假设只写在文档里，下层一改，上层要到出错才知道；写成机器能检查的形式，就能在某个固定的时刻被拦下来。
+
+#### API 没变，ABI 也可能变
 
 契约里最容易忽略的是 **ABI**（Application Binary Interface，应用二进制接口）。API 是源码里怎么写，ABI 是编译好的 `.so` 之间怎么互相调用：函数叫什么符号名、参数放在哪、对象的每个字段在第几个字节。**源码一个字没改，ABI 也可能变**：
 
 ![API 没变、ABI 变了：旧 .so 读错位置（示意）](/img/in-post/operator-library-layering-and-ownership-abi-layout.svg)
 
-层与层之间的契约，在源码里落成四种形式：
+#### 源码里的四种形式
 
 | 契约形式 | 写在哪里 | 什么时候检查 | 例子 |
 |---|---|---|---|
@@ -689,9 +741,11 @@ Table: 一个改动落在不同层时，到达 vLLM 用户的路径与等待
 
 Table: 层间契约的四种形式
 
-下面按层间的边界逐个看。
+本章第 2 到 5 节按层间的边界逐个看：厂商库与框架、引擎与厂商库、领域库与上层、框架与引擎。
 
 ### 2. 厂商库与框架：精确的 wheel 版本
+
+#### 框架用 `==` 把厂商库钉到补丁号
 
 PyTorch 的每个 CUDA wheel 都把厂商库钉死到补丁号，写在 `.github/scripts/generate_binary_build_matrix.py`：
 
@@ -714,80 +768,24 @@ PYTORCH_EXTRA_INSTALL_REQUIREMENTS = {
 - cuBLAS 不单独出现，它是 `cuda-toolkit` 的一个 extra（`cublas`），版本跟着 CUDA 工具包走（13.0.3）；
 - 同一个文件末尾在导入时执行 `validate_nccl_dep_consistency`：NCCL 的 wheel 版本必须和构建时用的 NCCL 源码 tag 一致，不一致就抛 `RuntimeError`。**框架用 `==` 把厂商库钉死，并在自己的 CI 里检查钉的版本和编译时用的版本是同一个**。
 
-钉死的代价落在领域库身上。FlashInfer 的 `nccl_ep` 后端在 Blackwell 上要 NCCL ≥ 2.30.7，而当时引擎用的 PyTorch 2.13.0 钉的是 `==2.29.7`。它的 `requirements.txt` 里有一段注释，讲为什么不敢写这个下限：
+#### 领域库只能在运行时探测，不能在安装时要求
 
-```text title="requirements.txt：FlashInfer 为什么不把 NCCL 写进基础依赖（v0.7.6.post1，节选）"
-# nvidia-nccl-cu13 is deliberately NOT a base dep: torch's cu13 wheels pin it
-# EXACTLY (e.g. ==2.29.7), so any floor here (>=2.30.7 for B200 EP) makes the
-# resolver evict torch — on aarch64 it backtracks all the way to the CPU-only
-# torch 2.10.0 wheel. torch supplies libnccl; the >=2.30.7 B200 floor is
-# enforced at runtime in flashinfer/moe_ep/core/validation/common.py
-```
-
-**说明**：
-
-- `torch` 2.13.0 已经把 NCCL 钉成 `==2.29.7`，FlashInfer 再要求 `>=2.30.7`，两个约束无解，pip 只好去找别的 `torch` 版本，最后可能退到一个只有 CPU 的旧版本；
-- 所以 FlashInfer 让 `torch` 提供 `libnccl`，把下限检查挪到运行时，只在真正用到 MoE 专家并行（EP）的 `nccl_ep` 后端、而且跑在 Blackwell 上时才报错。**厂商库的版本由框架这一层拥有，领域库只能在运行时探测**；
-- PyTorch 2.14.0 换成 `==2.30.7` 之后，这一处冲突不存在了，FlashInfer 0.7.6.post1 仍然不写下限：下次要用 2.31 的功能，同样的问题会再来一遍；
-- 这也是第四章 NCCL 那条长链的根源：在一个装了 `torch` 的环境里，厂商库的版本只有一个来源。
-
-pip 安装时做的事，是给每个包名找一个版本，同时满足所有包对它的约束；找不到就回头换掉别的包的版本再试（回溯）。把 `nvidia-nccl-cu13` 的几个版本排在一条线上，两个约束各自允许的范围一目了然：
+框架钉死之后，同一个环境里别的包就没法再对厂商库提要求。FlashInfer 的 `nccl_ep` 后端在 Blackwell 上要 NCCL ≥ 2.30.7，PyTorch 2.13.0 的 wheel 钉的却是 `==2.29.7`。假如 FlashInfer 把下限写进安装依赖：
 
 ![nvidia-nccl-cu13 的版本约束求交（版本不按比例）](/img/in-post/operator-library-layering-and-ownership-pip-conflict.svg)
 
 **说明**：
 
 - `==2.29.7` 只允许一个点，`>=2.30.7` 允许 2.30.7 往右的一段，两者没有交点；
-- 无解时 pip 不会报「FlashInfer 的约束不合理」，而是回头换 `torch`：找一个钉的 NCCL 不同、或者根本不依赖 NCCL 的 `torch`。FlashInfer 的注释写明，在 aarch64 上它一路退到了只有 CPU 的 torch 2.10.0；
-- 这就是**把一个约束写错了层**的真实后果：NCCL 的版本归框架拥有，领域库在安装元数据里对它表态，结果是把框架从环境里挤了出去。
+- 无解时 pip 不会报「FlashInfer 的约束不合理」，而是回头换 `torch`。FlashInfer 的 `requirements.txt` 注释写明，在 aarch64 上它一路退到了只有 CPU 的 torch 2.10.0；
+- 所以 FlashInfer 不写这个下限，改在运行时查：只在用 `nccl_ep` 后端、GPU 是 Blackwell 时比较版本，不够就抛 `MoEEpConfigError`。H100 上不查这一项；
+- PyTorch 2.14.0 换成 `==2.30.7` 之后，这一处冲突不存在了，FlashInfer 0.7.6.post1 仍然不写下限：下次要用 2.31 的功能，同样的问题会再来一遍。
 
-FlashInfer 把这个下限放在运行时，只在真正用到的地方检查：
-
-```python title="flashinfer/moe_ep/core/validation/common.py：nccl_ep 的 NCCL 下限（v0.7.6.post1，节选）"
-_NCCL_EP_BLACKWELL_MIN_NCCL = (2, 30, 7)
-
-def _installed_nccl_version():
-    try:
-        # !ref probe-wheel +1
-        parts = version("nvidia-nccl-cu13").split(".")[:3]
-        return tuple(int(p) for p in parts)
-    except Exception:
-        pass
-    try:
-        # !ref probe-so +4
-        lib = ctypes.CDLL("libnccl.so.2")
-        out = ctypes.c_int()
-        if lib.ncclGetVersion(ctypes.byref(out)) == 0:
-            code = out.value
-            return (code // 10000, (code // 100) % 100, code % 100)
-    except Exception:
-        pass
-    return None
-
-def validate_arch_for_backend(backend):
-    ...
-    # !ref ep-check +3
-    if backend == "nccl_ep" and cc >= (10, 0):
-        nccl_ver = _installed_nccl_version()
-        if nccl_ver is not None and nccl_ver < _NCCL_EP_BLACKWELL_MIN_NCCL:
-            raise MoEEpConfigError(...)
-```
-
-节选去掉了文档字符串、函数里的局部 import、CUDA 版本和 sm_90 的检查（`cc` 就在那里取得），报错信息折成了 `(...)`。
-
-**说明**：
-
-- 探测分两步：先读 pip 元数据里 [`nvidia-nccl-cu13` 的版本](#probe-wheel)，读不到（比如用的是镜像里自带的 NCCL）再[加载 `libnccl.so.2` 问它自己](#probe-so)。`ncclGetVersion` 返回 主 × 10000 + 次 × 100 + 补丁，2.30.7 是 23007，拆回 `(2, 30, 7)`；
-- [只在 `nccl_ep` 后端、compute capability ≥ 10.0（Blackwell）时](#ep-check)比较。H100 是 9.0，不查这一项；B200 上，vLLM v0.35.0 默认装的 2.30.7 正好够，还停在 PyTorch 2.13.0（NCCL 2.29.7）的环境才会报错；
-- 报错是 `MoEEpConfigError`，信息里直接给出修法：`pip install --no-deps 'nvidia-nccl-cu13>=2.30.7'`，并提醒确认加载的是这个 wheel 里的 `libnccl`。`--no-deps` 让 pip 只换这一个包、不去动 `torch`，代价是环境里的 NCCL 和 `torch` 钉的不再一致，后果由部署者负责。
-
-**排查：装完一个包，`torch` 变成了 CPU 版。**
-
-- 现象：`python -c "import torch; print(torch.__version__, torch.cuda.is_available())"` 打印的版本变了，第二项是 `False`；
-- 查什么：安装前先用 `pip install --dry-run <包>` 看 pip 打算换掉什么。输出里出现 `torch` 的另一个版本，就是有约束冲突；
-- 怎么改：在同一条命令里把 `torch` 写成原来的版本（如 `torch==2.14.0`），让 pip 无解时直接报错，而不是偷偷换掉。冲突真实存在时，像 FlashInfer 那样把下限挪到运行时。
+**厂商库的版本归框架这一层拥有，领域库在安装元数据里对它表态，就是把约束写错了层**。第四章 NCCL 那条长链也是这样来的：在一个装了 `torch` 的环境里，厂商库的版本只有一个来源。运行时探测的代码、`torch` 被换成 CPU 版时怎样排查，见[《依赖、构建与交付》](/dependencies-build-and-delivery.html)。
 
 ### 3. 引擎直接签 C ABI：pynccl
+
+#### 契约就是一份手抄的函数声明
 
 vLLM 没有只通过 `torch.distributed` 用 NCCL，它用 [ctypes](# "tip: Python 标准库模块，能在运行时打开一个 C 的 .so 文件（ctypes.CDLL），按名字取出其中的函数，并由调用方声明参数类型和返回类型后直接调用，不需要写 C 扩展。") 直接加载 `libnccl.so.2`，按 `nccl.h` 的声明逐个绑定函数：
 
@@ -823,6 +821,8 @@ class NCCLLibrary:
 - [每个函数](#ar)的参数类型照抄 C 头文件里的注释，这就是契约本身：NCCL 承诺 `ncclAllReduce` 的符号名和参数布局在 2.x 内不变；
 - 契约在加载 `.so` 时被检查：符号找不到，`getattr` 当场抛 `AttributeError`；参数布局变了，ctypes 检查不出来，只会在调用时算错或崩溃。所以 pynccl 初始化时先调 [`ncclGetVersion`](#ver) 取实际加载的版本；
 - 这个文件一共声明了 21 个函数。**跳过两层直接签 C ABI，这 21 个签名就由 vLLM 自己维护**：NCCL 哪天改了某个函数的参数布局，PyTorch 的 `torch.distributed` 会随 PyTorch 发版一起改好，vLLM 的 ctypes 声明却要自己发现、自己改。
+
+#### 加载 `.so` 时把 21 个函数绑定好
 
 加载和绑定发生在 `NCCLLibrary.__init__`：
 
@@ -866,14 +866,16 @@ def __init__(self, so_file: str | None = None):
 - [绑定](#bind)就是给 ctypes 的函数对象设上 `restype`、`argtypes`：之后调用时 ctypes 按这份声明把 Python 值转成 C 参数，**声明写错了，ctypes 照样按错的布局传**；
 - 有几个函数[缺了可以跳过](#optional)，因为旧版 NCCL 或 AMD 的 RCCL 里没有；其余缺一个就报错，pynccl 整个停用，vLLM 退回别的通信路径。
 
-**排查：设了 `VLLM_NCCL_SO_PATH` 之后多卡通信行为变了。**
+#### 排查：设了 `VLLM_NCCL_SO_PATH` 之后多卡通信行为变了
 
 - 查什么：启动日志里 `Found nccl from environment variable …` 说明用的是指定的库，`vLLM is using nccl==…` 是它的实际版本；出现 `Failed to load NCCL library from …`，是那个文件打不开；
 - 怎么改：版本对上了、行为仍然异常，就怀疑那个库的函数参数布局和 vLLM 的声明不一致。最直接的修法是去掉这个环境变量，回到 `torch` 钉住的那一版。
 
 ### 4. 领域库与上层：Python API 加版本约束
 
-vLLM 用 FlashInfer 采样，契约就是一个 Python 函数签名加一个 `==` 版本：
+#### vLLM 与 FlashInfer：函数签名加一个 `==` 版本
+
+vLLM 用 FlashInfer 采样，依赖的是一个 Python 函数的签名：
 
 ```python title="vllm/v1/sample/ops/topk_topp_sampler.py：flashinfer_sample（v0.35.0，节选）"
 def flashinfer_sample(logits, k, p, generators={}):
@@ -902,7 +904,9 @@ def flashinfer_sample(logits, k, p, generators={}):
 
 ![上游改 Python 函数签名的三种后果](/img/in-post/operator-library-layering-and-ownership-api-contract.svg)
 
-Megatron-LM 和 TE 之间是另一种做法：不钉版本，运行时再查。Megatron-LM 的几个类直接继承 TE 的类，可安装依赖里只写了包名，没写版本。兼容性靠代码里的探测，版本不够就不开某个功能：
+#### Megatron-LM 与 TE：不钉版本，运行时再查
+
+Megatron-LM 的几个类直接继承 TE 的类，可安装依赖里只写了包名，没写版本。兼容性靠代码里的探测，版本不够就不开某个功能：
 
 ```python title="megatron/core/transformer/transformer_config.py：按 TE 版本开关功能（core_v0.21.0，节选）"
 if self.moe_single_grouped_weight or self.moe_single_grouped_bias:
@@ -951,49 +955,30 @@ def is_te_min_version(version, check_equality=True):
 
 ### 5. 框架与引擎：精确版本加 stable ABI 审计
 
-vLLM v0.35.0 在三个地方写了同一个 PyTorch 版本：
+这条边界上有两层保护，各管一种不兼容。
 
-| 位置 | 写法 | 作用 |
-|---|---|---|
-| `requirements/cuda.txt` | `torch==2.14.0` | 安装时：pip 装这个版本 |
-| `pyproject.toml` 的 `[build-system]` | `"torch == 2.14.0"` | 构建时：在这个版本上编译扩展 |
-| `CMakeLists.txt` | `set(TORCH_SUPPORTED_VERSION_CUDA "2.14.0")` | 构建时：版本不等就打 `WARNING`（夜间版除外） |
+#### 精确版本：管 Python 层的行为
 
-Table: vLLM v0.35.0 写 PyTorch 版本的三个地方
+vLLM v0.35.0 在三个地方写了同一个 PyTorch 版本：安装时的 `requirements/cuda.txt`、构建时的 `pyproject.toml` 和 `CMakeLists.txt`，都是 `2.14.0`。编译 pass、`torch.library`、Inductor 的行为没有跨版本的承诺，只能钉死。
 
-精确钉版本之外，vLLM 还在 CI 里审计二进制用了哪种 ABI。[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)讲过，CUDA 算子已经迁到只用 stable ABI 的 `_C_stable_libtorch`；`.buildkite/check-torch-abi.py` 检查 wheel 里每个 `.so`，用了不稳定的 libtorch 接口、又不在白名单上的，CI 失败：
+#### stable ABI：管 `.so` 与 libtorch 的二进制接口
 
-```python title=".buildkite/check-torch-abi.py：还没迁到 stable ABI 的白名单（v0.35.0）"
-# Temporary allowlist of extensions not yet on the stable ABI.
-# Shrink and remove over time.
-ALLOWED_UNSTABLE_LIBRARIES: tuple[str, ...] = (
-    # ROCm-only legacy extensions. Most ROCm ops have moved to
-    # _C_stable_libtorch, but these two modules still bind libtorch directly.
-    "_C.abi3.so",
-    "_rocm_C.abi3.so",
-)
-```
-
-**说明**：
-
-- 白名单只剩两项，都是 ROCm 的旧扩展。v0.28.0 时还有第三项 `third_party/deep_gemm/_C*.so`：vLLM 按上游提交把 DeepGEMM 构建进自己的 wheel，**领域库的代码由上层交付时，它的 ABI 问题也一起交给了上层**，直到它迁完才从名单里删掉；
-- 脚本还会检查白名单里有没有「已经不再需要」的条目，迁移完就必须删，白名单只能缩小；
-- stable ABI 让扩展不必随 PyTorch 版本重编，但 vLLM 仍然钉 `torch==2.14.0`：Python 层对 `torch` 的依赖（编译 pass、`torch.library`、Inductor 的行为）没有 ABI 那样的稳定承诺。
-
-「不稳定的 libtorch 接口」和 stable ABI 的差别，在于 `.so` 里记下的是什么：
+普通 C++ 扩展和 stable ABI 扩展的差别，在 `.so` 里记下的是什么：
 
 ![普通 C++ 扩展与 stable ABI 扩展对 libtorch 的依赖](/img/in-post/anatomy-of-an-operator-abi-stacks.svg)
 
 **说明**：
 
-- 图里的 2.14 和 2.15 是拿两个相邻的 PyTorch 版本举例：扩展对着前一个编译，换到后一个时会怎样。vLLM v0.35.0 钉的是前一个；
-- 左边的普通 C++ 扩展直接用 `at::Tensor` 的内联成员函数，编译时就按当时 `TensorImpl` 的内存布局去读字段；换一个 PyTorch 版本，只要布局变了，旧 `.so` 读到的就是错的位置，而且不报错；
-- 右边的 stable ABI 扩展只调用 `aoti_torch_*` 这类 `extern "C"` 函数，`.so` 里只记函数名，布局由 libtorch 自己解释，PyTorch 承诺这组函数跨版本保留；
-- `check-torch-abi.py` 查的就是每个 `.so` 用没用 libtorch、用的是不是 stable 的那一组。CI 失败时有两种信息：`torch-unstable libraries …` 是新扩展用了不稳定接口，要改写；`stale … entries` 是某个扩展已经迁完，要从白名单里删掉。
+- 图里的 2.14 和 2.15 是拿两个相邻的 PyTorch 版本举例：扩展对着前一个编译，换到后一个时会怎样；
+- 左边的普通 C++ 扩展按编译时的 `TensorImpl` 内存布局直接读字段。换一个 PyTorch 版本，只要布局变了，旧 `.so` 读到的就是错的位置，而且不报错；
+- 右边的 stable ABI 扩展只调用 `aoti_torch_*` 这类 `extern "C"` 函数，布局由 libtorch 自己解释，PyTorch 承诺这组函数跨版本保留；
+- vLLM 的 CI 用 `.buildkite/check-torch-abi.py` 审计 wheel 里每个 `.so`，用了不稳定接口、又不在白名单上的，构建失败。白名单只剩两个 ROCm 的旧扩展。v0.28.0 时还有第三项，是编进 vLLM wheel 的 DeepGEMM：**领域库的代码由上层交付时，它的 ABI 问题也一起交给了上层**。
+
+白名单的写法、CI 失败时怎样修，见[《依赖、构建与交付》](/dependencies-build-and-delivery.html)。
 
 ### 6. 契约在什么时候被检查
 
-把四种契约按被检查的时刻排开：
+#### 五个时刻，越晚越贵
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -1015,7 +1000,7 @@ flowchart TB
 - 越往下，发现问题越晚、代价越大。精确的 `==` 把不兼容挡在安装时；宽松的范围把检查推到调用时，甚至推到只能看结果；
 - **契约越松，越需要测试来补**。Megatron-LM 选宽松，靠的是 142 处版本分支各自有测试；vLLM 选精确，换来的是第四章那条长链。
 
-按这五个时刻，把本章出现过的症状和定位方法放在一起：
+#### 按时刻查症状
 
 | 时刻 | 症状 | 怎么定位 | 本章的例子 |
 |---|---|---|---|
@@ -1040,44 +1025,76 @@ Table: 层间契约出问题时的症状与定位，按被检查的时刻排列
 
 ### 1. 四类团队与三条边界
 
+#### 三条边界各交付什么
+
 算子相关的团队大致有四类：写模型的算法团队，维护框架或引擎的团队，写 kernel 的团队（可能在引擎内部，也可能是 FlashInfer、TE 这样的独立库），硬件厂商。它们之间有三条边界，每条边界交付的东西不同：
 
 | 边界 | 交付物 | 谁验收 | 源码里的例子 |
 |---|---|---|---|
-| 算法团队 → 框架 / 引擎团队 | 用 PyTorch 原语写成、能跑通的模型代码；它就是数值上的定义 | 框架 / 引擎团队 | vLLM RMSNorm 的 `native` 实现<br/>SGLang `BaseFusedOp` 必须有的 `forward_native` |
-| 框架 / 引擎团队 ↔ kernel 团队 | 算子 schema、参考实现、按数据类型的容忍度、固定形状集合上的性能基准 | 框架 / 引擎的测试与回归体系，自动执行 | `vllm/ir/tolerances.py` 与 `tests/kernels/ir/`<br/>`benchmarks/kernels/ir/bench_ir_ops.py` |
+| 算法团队 → 框架 / 引擎团队 | 用 PyTorch 原语写成、能跑通的模型代码；它就是数值上的定义 | 框架 / 引擎团队 | vLLM `CustomOp` 的 `forward_native`<br/>SGLang `BaseFusedOp` 必须有的 `forward_native` |
+| 框架 / 引擎团队 ↔ kernel 团队 | 算子 schema、参考实现、按数据类型的容忍度、固定形状集合上的性能基准 | 框架 / 引擎的测试与回归体系，自动执行 | 正确性：`tests/kernels/core/`<br/>性能：`benchmarks/kernels/` |
 | 框架 ↔ 硬件厂商 | C ABI、wheel 版本、覆盖矩阵（哪些算子在哪些数据类型上可用） | 框架的 CI | PyTorch 钉 `nvidia-*` 并校验 NCCL 源码 tag |
 
 Table: 三条组织边界与各自的交付物
 
 **正确性与性能的承诺都签在契约这一层**：schema、参考实现、容忍度、基准形状都属于算子的契约（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)），由框架一方持有；kernel 团队交付的实现要在这份契约上自动验收，而不是在某个 kernel 的实现细节里约定。
 
-拿 RMSNorm 的一个新 kernel 走一遍中间那条边界，数值用[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)里的玩具行：输入 `[1, 2, 3, 4]`，权重 `[1, 0.5, 1.703125, 1]`，bf16。
+#### 例子：给 SiluAndMul 交付一个新 kernel，怎样验收
+
+SiluAndMul 是 SwiGLU 的激活：输入切成两半，`silu(前一半) × 后一半`。在 vLLM 里它是一个 `CustomOp`，`forward_native` 是参考实现，`forward_cuda` 调 `csrc` 里的 kernel。测试 `tests/kernels/core/test_activation.py` 拿两者比：
+
+```python title="tests/kernels/core/test_activation.py：test_act_and_mul（v0.35.0，节选）"
+x = torch.randn(num_tokens, 2 * d, dtype=dtype)
+if activation == "silu_and_mul":
+    layer = SiluAndMul(compile_native=False)
+...
+out = layer(x)
+ref_out = layer.forward_native(x)
+if activation in ["swigluoai_and_mul", "swiglustep_and_mul"]:
+    ...
+    # !ref tol +2
+    torch.testing.assert_close(
+        out, ref_out, atol=get_default_atol(out), rtol=_get_rtol(out)
+    )
+else:
+    # !ref exact
+    torch.testing.assert_close(out, ref_out, atol=0.0, rtol=0.0)
+```
+
+节选省略了其余激活函数的分支、两张容忍度表和最后的 `opcheck`。
+
+拿一组数走一遍：bf16，前一半是 `[4]`，后一半是 `[3]`。kernel 团队想把两步并成一步，全程用 fp32 算、最后只舍入一次。
 
 ```mermaid
-%% 图：一个 RMSNorm 新 kernel 跨过「引擎团队 ↔ kernel 团队」边界的验收过程（玩具行，bf16）
+%% 图：一个 SiluAndMul 新 kernel 跨过「引擎团队 ↔ kernel 团队」边界的验收过程（bf16，前一半 4，后一半 3）
 sequenceDiagram
     participant A as 算法团队
     participant E as 引擎团队（vLLM）
     participant K as kernel 团队
-    participant T as 测试（tests/kernels/ir/）
-    A->>E: 模型代码里的 RMSNorm（PyTorch 原语）
-    Note over E: 写成 IR 算子 rms_norm 与 native 参考实现
-    E->>K: 契约：schema、native、bf16 容忍度 atol 1e-3 / rtol 1.6e-2、形状集合
-    K->>T: 新 provider：fp32 里连乘、舍入一次
-    Note over K,T: 第三个元素：kernel 1.8671875<br/>native 1.859375，差 0.0078125<br/>允许 1e-3 + 1.6e-2 × 1.859375 = 0.03075
-    T-->>K: 通过，provider 可以进优先级表
+    participant T as 测试（tests/kernels/core/）
+    A->>E: 模型代码里的 F.silu(gate) * up
+    Note over E: 写成 CustomOp，forward_native 就是参考实现
+    E->>K: 契约：输入输出形状、forward_native、容忍度 atol 0 / rtol 0
+    K->>T: 新 kernel：fp32 里连乘，最后舍入一次，得 11.8125
+    Note over K,T: 参考实现先把 silu(4) 舍入成 3.921875<br/>再乘 3、舍入，得 11.75<br/>差 0.0625，允许 0
+    T-->>K: 不通过
+    K->>T: 改成同样舍入两次，得 11.75
+    T-->>K: 通过
 ```
 
 **说明**：
 
-- 引擎团队交给 kernel 团队的是一份能自动执行的契约，不是一段口头描述。容忍度写在 `vllm/ir/tolerances.py`（bf16 为 atol 1e-3、rtol 1.6e-2），判定用 `torch.testing.assert_close`；
-- 新 kernel 和参考实现差了 1 个 bf16 间距（1 到 2 之间相邻两个 bf16 数相差 2⁻⁷ = 0.0078125），在容忍度之内。差值出在舍入次数不同，不是 bug，这一点也是契约约定好的；
-- kernel 团队不需要知道这个 RMSNorm 在哪个模型里、什么配置下被调用，引擎团队也不需要读 kernel 的实现：**边界两边只通过契约交流**。
+- 只舍入一次的结果离精确值 11.7842 更近，仍然不通过。**契约约定的是和参考实现一致，不是谁更准**。想用更准的写法，要先和引擎团队改契约；
+- 容忍度按算子定，也写在测试里：SiluAndMul 要求[逐位相同](#exact)；同一个测试里的 `swigluoai_and_mul`、`swiglustep_and_mul` 允许[按数据类型的误差](#tol)，bf16 是 atol 1e-3、rtol 2e-2；
+- kernel 团队不需要知道这个激活在哪个模型里、什么配置下被调用，引擎团队也不需要读 kernel 的实现：**边界两边只通过契约交流**。
+
+两个结果 11.75 和 11.8125 是 PyTorch 2.2.2 在 CPU 上按上面两种写法算出来的。
 
 ### 2. 正确性基准：先用 PyTorch 原生实现跑通
 
-一个新算子的第一个实现应该是 PyTorch 原语的组合，因为它一个实现同时扮演四个角色：
+#### 原生实现同时担任四个角色
+
+一个新算子的第一个实现应该是 PyTorch 原语的组合，因为这一份代码同时是：
 
 1. **语义定义**：之后任何 kernel「对不对」，都拿它的输出比；
 2. **回退**：任何平台、任何参数都能跑，选择表的表尾永远有它；
@@ -1086,7 +1103,7 @@ sequenceDiagram
 
 SGLang v1.0.0 把这一条写成了硬性要求。它的统一算子契约 `BaseFusedOp` 里，每个实现来源对应一个 `forward_<backend>` 方法，其中只有 `forward_native` 是**必须写的**，文档称它是「其他所有实现都要与之比对的纯 torch 正确性参考」。
 
-有了原生实现，算子才按收益逐层下沉：
+#### 之后按收益逐层下沉
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -1118,7 +1135,9 @@ flowchart TB
 - 每条边上的条件只是提示，完整的判据（与引擎私有状态的耦合、跨框架复用、算法收敛程度、硬件亲和度、发版与交付节奏、维护归属）在[《算子的放置判据》](/operator-placement-criteria.html)；每一步要过哪些关口，在[《算子的准入与生命周期》](/operator-admission-and-lifecycle.html)；
 - 下沉之后原生实现不删：它继续当语义定义和回退。
 
-**一个完整的例子：Gemma 的 RMSNorm**。Gemma 系列模型的 RMSNorm 和 Llama 的差一点：乘的是 `1 + w` 而不是 `w`，权重初始化为全 0。它要不要一个新算子、归哪一层？vLLM v0.35.0 的写法给出了答案：
+#### 变体先看能不能用已有算子表达：Gemma 的 RMSNorm
+
+Gemma 系列模型的 RMSNorm 和 Llama 的差一点：乘的是 `1 + w` 而不是 `w`，权重初始化为全 0。它要不要一个新算子、归哪一层？vLLM v0.35.0 的写法给出了答案。`ir.ops.rms_norm` 是一个仍走 vLLM IR 的老算子（IR 已弃用，不再收新算子），这里看的是 `GemmaRMSNorm` 怎样复用它：
 
 ```python title="vllm/model_executor/layers/layernorm.py：GemmaRMSNorm（v0.35.0，节选）"
 class GemmaRMSNorm(CustomOp):
@@ -1141,20 +1160,35 @@ class GemmaRMSNorm(CustomOp):
 
 节选去掉了类型注解和文档字符串。
 
-按本章的顺序逐条走：
-
 1. **先问语义能不能用已有算子表达**：`x × (1 + w)` 就是权重换成 `1 + w` 的普通 RMSNorm。所以 [`forward_native` 先算出 `1 + w`](#gemma-w)，再调已有的 IR 算子 `rms_norm` / `fused_add_rms_norm`，不新增算子，也就不新增契约、不新增 kernel；
 2. **[`forward_cuda` 直接调 `forward_native`](#gemma-cuda)**：不开编译时也走 IR 算子，由 `rms_norm` 的优先级表选 `vllm_c` 或 `native`；开编译时和 Llama 的 RMSNorm 一样交给 Inductor；
 3. **TP > 1 时的融合也不用另写**：`AllReduceFusionPass` 里有专门的 `AllReduceFusedAddGemmaRMSNormPattern`，模式里就是 `weight.float() + 1.0`，替换成同一个 FlashInfer 融合 kernel，只是把参数 `weight_bias` 设成 1.0；
 4. **结论**：Gemma 的 RMSNorm 的定义归 vLLM 的模型层（引擎专属，`layernorm.py` 由 vLLM 维护），执行跟着 `rms_norm` 走，按配置落在引擎、框架或领域库，和第三章第 2 节的 Llama 完全一样。
 
-用玩具数核对一下等价：Gemma 的权重初始值全 0，`1 + w` 全是 1，输入 `[1, 2, 3, 4]` 得到的就是第三章第 2 节那组 `[0.36523, 0.73047, 1.09375, 1.46094]`。
+用小数字核对一下等价：Gemma 的权重初始值全 0，`1 + w` 全是 1。输入 `[1, 2, 3, 4]` 的平方均值是 7.5，除以 √7.5，得到 `[0.36523, 0.73047, 1.09375, 1.46094]`（bf16），和权重全 1 的 Llama RMSNorm 一样。
 
 反过来，假如为 Gemma 单独写一个 `gemma_rms_norm` 的 CUDA kernel 放进 `csrc`：它要有自己的 schema、参考实现、容忍度测试，要在编译 pass 里再写一套融合模式，还要在 FlashInfer 那边找对应实现，而 Llama 的 RMSNorm 上做过的每一次优化都要在它身上再做一遍。**不新增算子，就是最便宜的归属**。
 
 ### 3. 性能承诺：写在契约层，用固定基准验收
 
-vLLM v0.35.0 的 `benchmarks/kernels/` 下有 96 个文件，`ir/bench_ir_ops.py` 是一个很好的样本。它对一个算子登记的全部实现，在同一组形状上逐个计时，再和参考实现比：
+#### 一份性能承诺要写明哪几项
+
+「这个 kernel 比原来快 2 倍」不是承诺：没说在哪块卡、什么形状、和谁比。一份能验收的承诺要写明六项：
+
+| 项 | 要写明什么 | 少了会怎样 |
+|---|---|---|
+| 硬件 | 指定型号（如 H100 SXM）与驱动、CUDA 版本 | 换一块卡，结论可能反过来 |
+| 形状集合 | 来自真实模型的形状，含 decode 的小 batch | 只在大 batch 上快，线上用不到 |
+| 数据类型 | bf16、fp16，必要时 fp8 | 没测的类型退化了也没人知道 |
+| 正确性 | 和参考实现比，用契约里的容忍度 | 快是因为算错了 |
+| 基线与阈值 | 相对哪个实现、慢多少算失败 | 每次都「差不多」，慢慢退化 |
+| 执行方式 | 进 CI 或定期的回归任务，结果有人签字 | 只在提交那天跑过一次 |
+
+Table: 一份可以验收的性能承诺要写明的六项
+
+#### 现状：vLLM 的基准脚本有什么、缺什么
+
+vLLM v0.35.0 的 `benchmarks/kernels/` 下有 96 个文件，其中内容最全的是 `ir/bench_ir_ops.py`。它是给 vLLM IR 的算子写的（IR 已弃用，RMSNorm 等老算子还在用），做法可以借鉴：对一个算子登记的全部实现，在同一组形状上逐个计时，再和参考实现比。
 
 | 内容 | 脚本里的做法 |
 |---|---|
@@ -1166,35 +1200,37 @@ vLLM v0.35.0 的 `benchmarks/kernels/` 下有 96 个文件，`ir/bench_ir_ops.py
 
 Table: bench_ir_ops.py 比什么、怎样比（vLLM v0.35.0）
 
-这份脚本有一份性能承诺需要的大部分内容，但它不是承诺：`.buildkite` 和 `.github` 下没有任何地方引用 `benchmarks/kernels/`，它要靠人手动跑，结果也没有阈值。把它变成一份可以验收的承诺，要补上几项：
+对照上面六项：
 
-| 项 | 内容 | 这份脚本里有没有 |
-|---|---|---|
-| 硬件 | 指定型号（H100 SXM）与驱动、CUDA 版本 | 一半：记下跑在什么环境，不要求是哪一种 |
-| 形状集合 | 来自真实模型的形状，含 decode 的小 batch | 有：189 组 |
-| 数据类型 | bf16、fp16，必要时 fp8 | 有：fp16、bf16、fp32 |
-| 正确性 | 与参考实现比，用契约里按数据类型的容忍度 | 不在脚本里：由 `tests/kernels/ir/` 的 `test_impls` 用 `tolerances.py` 的 atol 1e-3、rtol 1.6e-2（bf16）去查 |
-| 性能基线与阈值 | 相对参考实现或上一版本的比例，退化超过阈值即失败 | 一半：算出相对 `native` 的倍数，没有阈值，变慢也不会失败 |
-| 执行方式 | 进入 CI 或定期的回归任务，结果有人签字 | 没有，手动运行 |
+| 项 | 这份脚本里有没有 |
+|---|---|
+| 硬件 | 一半：记下跑在什么环境，不要求是哪一种 |
+| 形状集合 | 有：189 组 |
+| 数据类型 | 有：fp16、bf16、fp32 |
+| 正确性 | 不在脚本里：由 `tests/kernels/ir/` 的 `test_impls` 用 `tolerances.py` 的 atol 1e-3、rtol 1.6e-2（bf16）去查 |
+| 基线与阈值 | 一半：算出相对 `native` 的倍数，没有阈值，变慢也不会失败 |
+| 执行方式 | 没有：`.buildkite` 和 `.github` 下没有任何地方引用 `benchmarks/kernels/`，靠人手动跑 |
 
-Table: 一份可以验收的性能承诺与 bench_ir_ops.py 的差距
+Table: bench_ir_ops.py 离一份可以验收的承诺还差什么
 
 还有一处差距写在脚本自己的注释里：基线用的是不编译的 `native`，而 vLLM 默认跑的是编译过的 `native`。一个新 kernel 比不编译的参考实现快 3 倍，不等于比线上在跑的那个快。
 
-把上表各项按执行顺序串起来，就是一个新 provider 的验收流程。绿色是 vLLM 的测试和 `bench_ir_ops.py` 已经有的，橙色虚线框是它缺的：
+#### 把六项串成验收流程
+
+以 RMSNorm 的一个新实现为例。绿色是 vLLM 的测试和 `bench_ir_ops.py` 已经有的，橙色虚线框是缺的：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：一个 RMSNorm 新 provider 的性能承诺验收流程，标出 vLLM 现在已有和缺少的环节
+%% 图：一个 RMSNorm 新实现的性能承诺验收流程，标出 vLLM 现在已有和缺少的环节
 flowchart TB
-    P["<b>触发：提交新 provider</b><br/>• CI 或定期回归任务自动运行<br/>• 脚本现状：手动运行"]
+    P["<b>触发：提交新实现</b><br/>• CI 或定期回归任务自动运行<br/>• 脚本现状：手动运行"]
     H["<b>固定硬件</b><br/>• H100 SXM，驱动与 CUDA 版本写进契约<br/>• 脚本现状：只记下跑在哪块卡上"]
     C{"数值在容忍度内？"}
     B["<b>固定形状集合上计时</b><br/>• 9 种 token 数 × 7 种隐藏维度 × 3 种数据类型<br/>• 共 189 组<br/>• CUDA Graph 重放 100 次取中位数"]
     G{"有形状退化超过阈值？"}
     F1["<b>打回：数值不对</b><br/>• bf16 容忍度：atol 1e-3、rtol 1.6e-2<br/>• 报出超差的元素和差值"]
     F2["<b>打回：性能退化</b><br/>• 报出退化的形状和比例"]
-    OK["<b>验收通过</b><br/>• provider 进优先级表<br/>• 本次结果成为新的基线"]
+    OK["<b>验收通过</b><br/>• 新实现进选择表<br/>• 本次结果成为新的基线"]
     P --> H
     H --> C
     C -- "超出" --> F1
@@ -1211,17 +1247,18 @@ flowchart TB
 **说明**：
 
 - 已经有的是中间两步：`test_impls` 按契约里的容忍度比数值，`bench_ir_ops.py` 在 189 组形状上计时。缺的是两头：谁来触发、在什么硬件上跑，以及拿结果和基线比、超阈值就打回；
-- 拿第六章第 1 节的玩具行走一遍：新 kernel 第三个元素输出 1.8671875，参考实现 1.859375，差 0.0078125，小于允许的 0.03075，过了数值这一关；接着在 189 组形状上计时，任何一组比基线慢出阈值都打回。阈值取多少，由契约写明；
-- 承诺写在契约层，是因为只有契约层的东西（参考实现、容忍度、形状集合）对所有实现都相同：换一个 provider，甚至换一个库，同一份承诺照样能验；
+- 一个数的例子：新实现的某个元素输出 1.8671875，参考实现 1.859375，差 0.0078125（bf16 在 1 到 2 之间的一个间距），小于允许的 1e-3 + 1.6e-2 × 1.859375 = 0.03075，过了数值这一关；接着在 189 组形状上计时，任何一组比基线慢出阈值都打回。阈值取多少，由契约写明；
+- 承诺写在契约层，是因为只有契约层的东西（参考实现、容忍度、形状集合）对所有实现都相同：换一个实现，甚至换一个库，同一份承诺照样能验；
 - 写在 kernel 实现里的承诺（launch 函数里「这个形状走这条分支」）没法对比、没法自动验收，也不随实现替换而保留；
 - 基准怎样进入回归体系、退化怎样归因到具体实现，是[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)的内容。
 
 > [!NOTE] Java 经验参照：JDK、公共库、应用框架与业务代码
 >
-> Java 后端工程师熟悉一个相似的分层：JDK 在最下面，Guava、Netty、Apache Commons 一类公共库在上面，Spring 一类应用框架再上面，最上面是业务代码。对得上的是两条：越往下越稳定、发版越慢、越多人依赖（JDK 半年一个版本，业务代码天天发）；依赖只能向下，公共库不能引用 Spring 的类，就像 FlashInfer 的 kernel 核心不包含 PyTorch 的头文件。
+> Java 后端工程师熟悉一个相似的分层：JDK 在最下面，Guava、Netty、Apache Commons 一类公共库在上面，Spring 一类应用框架再上面，最上面是业务代码。对得上的是两条：越往下依赖的人越多，改接口越难；依赖只能向下，公共库不能引用 Spring 的类，就像 FlashInfer 的 kernel 核心不包含 PyTorch 的头文件。
 >
-> 对不上的也有两条：
+> 对不上的有三条：
 >
+> - Java 里大致越往下发版越慢（JDK 半年一版，业务代码天天发）。算子库不是：领域库 FlashInfer 约 1.5 周一版，比它上面的 PyTorch 快得多，也比引擎快；
 > - JDK 是开源的，出了问题可以读源码、打补丁；cuBLAS、cuDNN 是闭源二进制，只能等厂商发版；
 > - Maven 遇到两个模块要同一个库的不同版本，可以仲裁，也可以用 shading 改包名各带一份。Python 一个环境里只能有一个 `flashinfer-python`，vLLM v0.35.0（0.7.6.post1）和 SGLang v1.0.0（0.7.4）钉的不同，就装不进同一个环境。
 
@@ -1234,12 +1271,13 @@ flowchart TB
 ## 七、本文小结
 
 1. **四层按作用范围划分**：硬件厂商库（一种硬件上的全部软件）、独立领域库（多个框架与引擎）、框架与编译器（一个框架上的全部模型）、引擎专属（一个引擎）。分层看维护者、发版单位与作用范围，不看技术栈。
-2. **依赖只指向作用范围更大的层**：FlashInfer 的 kernel 核心通过 TVM FFI 导出、不包含任何 PyTorch 头文件，TE 的核心是 `extern "C"` 的 `nvte_*` 函数，框架只出现在薄薄的 Python 绑定里。
+2. **依赖只指向作用范围更大的层**：FlashInfer 的 kernel 核心通过 TVM FFI 导出，几千个源文件里只有两个包含 PyTorch 头文件。TE 的核心是 `extern "C"` 的 `nvte_*` 函数。框架只出现在薄薄的 Python 绑定里。
 3. **工具链与分层正交**：每层都用 CUTLASS，版本从 2025-09 的提交到 v4.7.1 各不相同；编译期消费的工具链可以各钉各的，Triton、CuTe DSL 这类运行期消费的工具链一个环境只能有一个版本。谁维护定义决定层，谁生成代码只是工具链。
-4. **归属要按调用点和配置说**：给一次调用定层，问实际代码在哪个 wheel、谁维护、几个使用方。同一个 RMSNorm，TP=2 融合成功时是 FlashInfer 的，没融合时由 Inductor 生成，不开编译时是 vLLM 自己的。认错了层，改的代码不生效，报的问题找错团队。
-5. **厂商库和框架发版最慢**：NCCL 约 14 周、PyTorch 约 8 周、TE 约 4 周、两个引擎 2 周出头、FlashInfer 约 1.5 周。下层版本到引擎的延迟是沿途钉版本延迟之和，NCCL 2.30.7 发布 149 天后才第一次进 vLLM，到 v0.35.0 时已发布 186 天。
-6. **层间契约有四种形式**：精确的 wheel 版本、版本范围加运行时探测、C ABI、算子 schema 与 Python API。厂商库版本由框架用 `==` 拥有，领域库只能在运行时探测；把 NCCL 下限写进 FlashInfer 的安装依赖，pip 会把 `torch` 换成 CPU 版。契约越松越要靠测试补。
-7. **承诺签在契约层**：正确性基准是 PyTorch 原生实现，性能承诺是契约层上固定硬件、固定形状、带阈值、自动执行的基准；vLLM 的 `bench_ir_ops.py` 有形状集合和各实现的对比，但没有阈值、不进 CI，还不是承诺。
+4. **kernel 语言按层押**：先查外部库有没有现成的；要写时，引擎押 Triton 加一种 CuTe，领域库押得窄而深，训练框架和模型仓库默认只写 PyTorch 原语。vLLM 同时用六种以上，是社区项目的结果，代价是 369 个 MoE 调优文件、多套预热和版本绑定。
+5. **归属要按调用点和配置说**：给一次调用定层，问实际代码在哪个 wheel、谁维护、几个使用方。同一个 RMSNorm，TP=2 融合成功时是 FlashInfer 的，没融合时由 Inductor 生成，不开编译时是 vLLM 自己的。认错了层，改的代码不生效，报的问题找错团队。
+6. **厂商库和框架发版最慢**：NCCL 约 14 周、PyTorch 约 8 周、TE 约 4 周、两个引擎 2 周出头、FlashInfer 约 1.5 周。下层版本到引擎的延迟是沿途钉版本延迟之和，NCCL 2.30.7 发布 149 天后才第一次进 vLLM，到 v0.35.0 时已发布 186 天。一处修复合入引擎最晚 23 天到用户，合入 FlashInfer 38 天，PyTorch 129 天，NCCL 310 天。
+7. **层间契约有四种形式**：精确的 wheel 版本、版本范围加运行时探测、C ABI、算子 schema 与 Python API。厂商库版本由框架用 `==` 拥有，领域库只能在运行时探测；把 NCCL 下限写进 FlashInfer 的安装依赖，pip 会把 `torch` 换成 CPU 版。契约越松越要靠测试补。
+8. **承诺签在契约层**：正确性基准是 PyTorch 原生实现，性能承诺是契约层上固定硬件、固定形状、带阈值、自动执行的基准；vLLM 的 `bench_ir_ops.py` 有形状集合和各实现的对比，但没有阈值、不进 CI，还不是承诺。
 
 **落地顺序**：
 
@@ -1256,10 +1294,10 @@ flowchart TB
    编译时若 `AllReduceFusionPass` 已启用，且编译区间上界不超过融合上限，匹配的 o_proj 后 all-reduce 与带残差 RMSNorm 一起换成 FlashInfer 的 `allreduce_fusion`（独立领域库）；否则 RMSNorm 由 Inductor 生成。`--enforce-eager` 时不编译，这个 pass 不存在，all-reduce 仍由 FlashInfer 的 `allreduce_fusion` 做（只做 all-reduce 的模式，独立领域库），RMSNorm 由 `vllm_c` provider 调 `torch.ops._C.fused_add_rms_norm`，在引擎专属层。
    </details>
 
-2. 同样的模型改用 TP=8，batch 128 的 decode 步里，all-reduce 后面那次 RMSNorm 由谁执行？为什么和 batch 64 不同？
+2. 一个推理引擎团队打算用 Helion 写一个新的激活融合 kernel，仓库里现在只有 CUTLASS C++ 和 Triton。决定之前要先问哪几件事？
 
    <details markdown="1"><summary>答案</summary>
-   由 Inductor 生成的 Triton kernel 执行（框架与编译器层），all-reduce 由 vLLM 的通信层另外按大小选实现。H100 上 TP=8 的融合上限是 0.5 MiB，每个 token 的隐藏状态 4096 × 2 字节 = 8 KiB，上限折合 64 个 token；batch 128 超过上限，落在另一个编译区间，那个区间的图不做融合替换。batch 64 正好等于上限，仍然融合。
+   先问要不要写：外部库有没有现成的，PyTorch 原语交给编译器够不够快。确实要写，再问已有的 Triton 能不能写：激活融合是逐元素计算，正是 Triton 管的那一类，多数情况不需要第三种语言。仍想用 Helion，要有明确的理由（例如在一两个 kernel 上实测过收益），并接受它带来的东西：每个算子一组调优配置、登记与查找配置的代码、对 Helion 版本的依赖、会用它的人。
    </details>
 
 3. vLLM v0.35.0 默认装上的 NCCL 是哪个版本？它经过了哪几次钉版本？
@@ -1292,10 +1330,10 @@ flowchart TB
    缺指定的硬件（现在只记录跑在什么环境）、退化阈值（现在变慢了也不会失败）、自动执行（`.buildkite` 与 `.github` 都不引用它，要手动跑）。另外它的基线是不编译的 `native`，线上默认跑的是编译过的，应当拿后者当基线。
    </details>
 
-8. vLLM 的 KV 写入 `reshape_and_cache_flash` 收到一个 token 的 `slot_mapping` 值 115，`block_size` 为 16，它写到哪一块的第几行？这个 kernel 为什么留在引擎专属层，而不交给 FlashInfer 的 `append_paged_kv_cache`？
+8. kernel 团队交来一个 SiluAndMul 的新 kernel，在 fp32 里连乘、最后只舍入一次，结果比 `forward_native` 更接近精确值，但 vLLM 的测试不通过。是测试错了吗？
 
    <details markdown="1"><summary>答案</summary>
-   块号 115 / 16 = 7，块内偏移 115 % 16 = 3，写到第 7 块的第 3 行（slot 为 −1 的补齐 token 直接跳过）。它的接口由 vLLM 调度器每一步算出的 `slot_mapping` 决定，格式随 vLLM 的 KV 管理一起变；FlashInfer 的函数要的是 `batch_indices`、`positions`、`kv_indices`、`kv_indptr`、`kv_last_page_len` 这一套自己的元数据。放进 FlashInfer，vLLM 每改一次 KV 布局都要等 FlashInfer 发版再改钉版本，1 到 5 周。
+   不是。测试查的是契约：和参考实现 `forward_native` 一致，SiluAndMul 的容忍度是 atol 0、rtol 0。参考实现先把 `silu(gate)` 舍入成 bf16 再乘，舍入两次：前一半 4、后一半 3 时得 11.75，只舍入一次得 11.8125，差 0.0625。要么 kernel 改成同样舍入两次，要么先和引擎团队改契约（参考实现或容忍度），不能只改一边。
    </details>
 
 9. 一个 kernel 团队在 vLLM v0.35.0 的 `csrc` 里把 `fused_add_rms_norm` 优化快了一倍，用两块 H100、TP=2、默认配置、batch 64 测端到端性能，数字没变。为什么？怎么确认、怎么测到自己的 kernel？

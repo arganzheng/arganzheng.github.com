@@ -1,0 +1,75 @@
+# 改前 / 改后 for /versions/operator-library-layering-and-ownership/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 1 节：一节拆成四小节"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "拆成三个词、四层各有哪些库、定层的三个问题、五次真实调用。KV 写入怎样按 slot 寻址移到《算子的放置判据》，这里只留「接口由谁的私有数据决定，就归谁」。"
+    why: "一节里既讲分层又讲 KV 写入的寻址，后者回答的是「该放哪」，不是「现在在哪」。"
+  - title: "第二章第 3 节：编译期与运行期消费"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "去掉图纸和施工队的比喻，直接说机器码在什么时候生成；Megatron 的 swiglu 改成两行的表。"
+    why: "比喻要再翻译一遍才能对上事实。"
+  - title: "第二章第 4 节（新增）：一个库该同时维护几种 kernel 语言"
+    new: a3-new.webp
+    what: "收进旧《算子的实现路线》的「押注几种」，按层重写：六个库各用了几种（从源码统计）、每多一种仓库里要多出什么、引擎 / 领域库 / 框架各该押几种的流程图。"
+    why: "《Kernel DSL 的版图》讲的是一个 kernel 选哪种写法，没有讲一个团队该同时养几种。"
+  - title: "第三章第 2 节：RMSNorm 的三种归宿"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "拆成由什么决定、怎样确认、认错的后果。四个条件列成表；pass 的代码、替换前后的图和读写字节账交给《通信算子》，融合上限的换算交给《算子在库之间的流动》。"
+    why: "约 190 行里混着归属、pass 的实现和上限换算，看不出这一节的结论。"
+  - title: "第三章第 3 节：两种训练分层"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "四个问题各成一小节：归哪层、换来什么、用一个改动比较、优化器由谁定。"
+    why: "一节答了四个问题，标题只说了一个。"
+  - title: "第四章第 3 节：改动要等多久"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "等待天数只在这里讲全：表里加「最晚」一列，从《算子的放置判据》收来叠加图和算式。"
+    why: "两篇各算了一遍，数字一样、说法不同。"
+  - title: "第五章第 2 节：厂商库的版本归框架"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "留约束求交的图和结论；FlashInfer 的探测代码、pip 换掉 torch 的排查交给《依赖、构建与交付》。"
+    why: "本篇只需要「约束写错了层」这个结论，代码属于依赖管理。"
+  - title: "第六章第 1 节：一次交付怎样验收"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "例子换成 SiluAndMul：比参考实现更准的 kernel 反而不通过，因为契约是逐位一致。附测试代码和手算的数。"
+    why: "原例子把已弃用的 vLLM IR 当成新增算子的流程。"
+  - title: "第六章第 3 节：性能承诺"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "先讲一份承诺要写明哪六项、少了会怎样，再看 vLLM 的脚本有什么、缺什么，最后是验收流程。"
+    why: "原来先讲脚本细节，读完才知道拿什么标准去看它。"
+removed:
+  - item: "开头的「答案」引用块"
+    status: 合并
+    to: "第二章第 1 节"
+    why: "开头直接给答案，读者还没有背景。"
+  - item: "KV 写入的 slot 图、寻址代码、FlashInfer append_paged_kv_cache 的对照、自测第 8 题"
+    status: 挪走
+    to: "《算子的放置判据》第二章第 1 节"
+    why: "回答的是「该在哪一层」。"
+  - item: "AllReduceFusionPass 的 pattern 代码、FX 图前后对照、手算例子、读写字节账、eps 只有两个值"
+    status: 挪走
+    to: "《通信算子》"
+    why: "讲的是 pass 怎样改图。"
+  - item: "TP 2 / 4 / 8 的融合上限表、max_token_num 与编译区间的代码、自测第 2 题"
+    status: 挪走
+    to: "《算子在库之间的流动》第二章第 4 节"
+    why: "上限决定新旧实现怎样并存，属于迁移。"
+  - item: "FlashInfer 不写 NCCL 下限的注释原文与探测代码、torch 变成 CPU 版的排查、check-torch-abi.py 的白名单"
+    status: 挪走
+    to: "《依赖、构建与交付》"
+    why: "属于依赖与 ABI 的管理。"
+  - item: "用图纸和施工队比喻 CUTLASS 与 Triton"
+    status: 删了
+    to: ""
+    why: "改成直接说机器码什么时候生成。"
+  - item: "RMSNorm 新 kernel 的验收时序图"
+    status: 合并
+    to: "第六章第 1 节的 SiluAndMul 例子；原来的数值留在第 3 节"
+    why: "原图以 vLLM IR 为流程。"

@@ -9,7 +9,7 @@ catalog: true
 
 > **更新 @2026-12-29**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期），SGLang 是 v1.0.0，FlashInfer 是 0.7.6.post1，torchtitan 是 v0.5.0，各库的提交经过也写到这一天。讲某次提交时引用的是那次提交的代码。
 
-[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)回答了「一个算子现在在哪一层」，[《算子的放置判据》](/operator-placement-criteria.html)回答了「它应该在哪一层」。两篇看的都是 vLLM v0.35.0 这一个时间点。这一篇把时间轴拉开：同一个算子，过去在哪个库，后来搬到了哪个库，搬的时候两边各改了什么。
+[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)回答了「一个算子现在在哪一层」，[《算子的放置判据》](/operator-placement-criteria.html)回答了「它应该在哪一层」。两篇看的都是 vLLM v0.35.0 这一个时间点。这一篇回答「怎样搬」，把时间轴拉开：同一个算子，过去在哪个库，后来搬到了哪个库，搬的时候两边各改了什么。
 
 例子贯穿全篇，还是那两块 H100：vLLM v0.35.0 以 [TP](# "tip: Tensor Parallelism，张量并行：把一层的权重切到多块卡上。按行切分的线性层算完要做一次 all-reduce，把各卡的部分和加起来。")=2 服务 Llama 3 8B（bf16，默认配置）。每层 o_proj 和 down_proj 之后各有一次 all-reduce，后面紧跟加残差和 [RMSNorm](# "tip: Root Mean Square Layer Normalization，均方根归一化：x / sqrt(mean(x²) + eps) × weight。")。谁来做这三步，一年多里换过人：
 
@@ -20,8 +20,6 @@ catalog: true
 
 > **一个算子在什么条件下下沉到更通用的库，引擎什么时候又把外部实现拿回来自己维护？[^q0] vLLM 对 FlashAttention 一直维护自己的分支，对 DeepGEMM 先钉上游、五个月后也改成了分支，为什么？[^q1]**
 
-> **算子在库之间的位置不是一次定下的。复用面变大、接口稳定下来，它就往下沉；引擎要改它、要按自己的节奏发它，就把它拿回来。每一次搬动都有代价：两份代码、两个版本、跨仓库的调试。**
-
 ## 一、总览
 
 本文按**算子流动的方向**来组织。第二章先把贯穿例子的经过按真实提交日期排出来，后面几章都拿它当样本；第三章讲往下沉（引擎 → 领域库），第四章讲往回拿（领域库 → 引擎的分支或补丁），第五章讲同一个库同时被两个引擎依赖时的样子，第六章讲沉到框架里（引擎 → PyTorch）；第七章把前面的案例归成判据和代价。
@@ -30,7 +28,7 @@ catalog: true
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：从一个融合算子的经过，到下沉、上浮、复用的判据
 flowchart TB
-    C2["<b>贯穿例子的经过（第二章）</b><br/>• 融合 all-reduce + RMSNorm 经过三个仓库<br/>• 从接入到默认打开用了 215 天"]
+    C2["<b>贯穿例子的经过（第二章）</b><br/>• 融合 all-reduce + RMSNorm 经过三个仓库<br/>• 从接入到默认打开用了 215 天<br/>• 新旧实现按消息大小分工"]
     subgraph GD["四个方向（第三到六章）"]
         direction TB
         C3["<b>下沉（第三章）</b><br/>• 下沉分三步：库里有、引擎切过去、引擎删掉自己的<br/>• PagedAttention 走完三步，custom all-reduce 只被复制"]
@@ -41,7 +39,7 @@ flowchart TB
         C4 -- "两个引擎各钉各的" --> C5
         C5 -- "再往下：沉进框架" --> C6
     end
-    C7["<b>判据、代价与迁移步骤（第七章）</b><br/>• 复用面、接口稳定度、迭代速度、谁承担回归<br/>• 双份维护、版本错配、跨仓库调试<br/>• 迁移五步与三类坑：适配、对拍、开关、删除"]
+    C7["<b>判据、代价与迁移步骤（第七章）</b><br/>• 时机：复用面变大、接口稳定下来就下沉，改得更勤就拿回<br/>• 双份维护、版本错配、跨仓库调试<br/>• 迁移五步：判断、适配、对拍、开关、删除<br/>• 三类坑：数值不一致、版本错配、静默回退"]
     C2 -- "往下走的那一段" --> C3
     C6 -- "四个方向归成判据" --> C7
     classDef ex fill:#fff3e0,stroke:#b45309
@@ -74,15 +72,15 @@ Table: 本文说的几种流动方向
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 贯穿例子的经过 | 起点：两个 kernel 与 65 次多余的显存往返<br/>进入 FlashInfer：工作区<br/>两个引擎接入：迁移前后的调用链<br/>从可选到默认：新旧实现并存的编译区间 |
-| 三 | 下沉 | 下沉分三步<br/>PagedAttention 走完了三步<br/>custom all-reduce：复制，再被另一个 kernel 顶替<br/>下沉的条件 |
+| 二 | 贯穿例子的经过 | 起点：两个 kernel 与 65 次多余的显存往返<br/>进入 FlashInfer：工作区与两个后端<br/>两个引擎接入：迁移前后的调用链<br/>从可选到默认的 215 天<br/>H100 上接到多大：编译区间 |
+| 三 | 下沉 | 下沉分三步<br/>PagedAttention 走完了三步<br/>custom all-reduce：复制，再被另一个 kernel 顶替<br/>两个 all-reduce 为什么一个沉得下去、一个沉不下去 |
 | 四 | 上浮 | 四种拿回的程度<br/>FlashAttention 分支里多了什么<br/>DeepGEMM：先钉上游，再改成分支<br/>临时拿回：补丁与移植 |
 | 五 | 跨引擎复用 | 两个引擎的依赖与钉版本<br/>同一个 kernel，两份接入代码<br/>钉不同版本的后果<br/>按 kernel 分发 |
 | 六 | 下沉到框架 | torchtitan 的 RMSNorm<br/>框架吸收算子时契约不变<br/>PyTorch 吸收的其他算子 |
-| 七 | 判据和代价 | 下沉的四条判据与两个决策例子<br/>上浮的理由<br/>三种代价<br/>判定流程<br/>一次迁移的完整步骤<br/>迁移中最常见的三类坑 |
+| 七 | 判据和代价 | 什么时候该挪：四件事随时间怎样变<br/>上浮的理由<br/>三种代价<br/>判定流程<br/>一次迁移的完整步骤<br/>迁移后的三类坑 |
 | 八 | 本文小结 |  |
-| 九 | 自测 | 9 道题 |
-| 十 | 附录 | 两个引擎的接入对照<br/>排查清单 |
+| 九 | 自测 | 10 道题 |
+| 十 | 附录 | 两个引擎的接入对照 |
 
 Table: 本文的章节安排
 
@@ -92,21 +90,27 @@ Table: 本文的章节安排
 
 ### 1. 起点：两个 kernel
 
+#### 不融合时分两步算
+
 TP=2 时，o_proj 按行切在两张卡上，每张卡算出的只是部分和，要先做一次 **all-reduce**：两张卡的部分和逐元素相加，结果同时留在两张卡上。接着加残差、做 RMSNorm。不融合的话，这是两个 kernel：
 
-1. all-reduce：vLLM 自己的 custom all-reduce（`csrc/custom_all_reduce.cuh`）。它不经过 [NCCL](# "tip: NVIDIA Collective Communications Library，NVIDIA 的通用集合通信库，all-reduce、all-gather 等都有，按消息大小和拓扑自动选算法。")，而是让每张卡直接读对端显存里的部分和、自己相加，对小消息延迟更低；消息不小于它的上限 8 MiB（`CustomAllreduce` 的 `max_size=8192 * 1024`）时交给别的实现；
-2. 加残差 + RMSNorm：vLLM 自己的 `_C.fused_add_rms_norm`，schema 是 `fused_add_rms_norm(Tensor! input, Tensor! residual, ...)`：两个参数都带 `!`，原地改写。kernel 先算 `residual ← input + residual`，再把 `RMSNorm(residual)` 写回 `input`。
+1. **all-reduce**：vLLM 自己的 custom all-reduce（`csrc/custom_all_reduce.cuh`）。它不经过 [NCCL](# "tip: NVIDIA Collective Communications Library，NVIDIA 的通用集合通信库，all-reduce、all-gather 等都有，按消息大小和拓扑自动选算法。")，而是让每张卡直接读对端显存里的部分和、自己相加，对小消息延迟更低；消息不小于它的上限 8 MiB（`CustomAllreduce` 的 `max_size=8192 * 1024`）时交给别的实现；
+2. **加残差 + RMSNorm**：vLLM 自己的 `_C.fused_add_rms_norm`，schema 是 `fused_add_rms_norm(Tensor! input, Tensor! residual, ...)`：两个参数都带 `!`，原地改写。kernel 先算 `residual ← input + residual`，再把 `RMSNorm(residual)` 写回 `input`。
 
-用一组能手算的数走一遍（hidden 取 2，与[《推理侧算子》](/inference-side-operators.html)用的是同一组）：GPU 0 的部分和是 [1, 2]，GPU 1 的是 [10, −1]，残差 [1, 1]，RMSNorm 的权重 [1, 1]。
+#### 用两个数走一遍
 
-![all-reduce、加残差、RMSNorm 融合前后 GPU 0 上的缓冲区（玩具数值）](/img/in-post/inference-side-operators-ar-fusion.svg)
+取一组能手算的数（hidden 取 2，与[《推理侧算子》](/inference-side-operators.html)用的是同一组）：GPU 0 的部分和是 [1, 2]，GPU 1 的是 [10, −1]，残差 [1, 1]，RMSNorm 的权重 [1, 1]。
+
+![all-reduce、加残差、RMSNorm 融合前后 GPU 0 上的缓冲区（示例数值）](/img/in-post/inference-side-operators-ar-fusion.svg)
 
 **说明**：
 
 - all-reduce 得 [11, 1]，加残差得 [12, 2]，均方根 $$\sqrt{(144 + 4) / 2} = 8.602$$，输出 [1.395, 0.233]（PyTorch 2.2.2 CPU，fp32；存成 bf16 是 [1.3984375, 0.232421875]）；
 - 拆开时，all-reduce 的结果 [11, 1] 要写回显存，下一个 kernel 再读进来；融合后这个中间张量不存在，两次 kernel 启动也变成一次。
 
-这笔账放回真实形状。消息是 `[T, 4096]` 的 bf16，每个 token 8 KiB。o_proj、down_proj 每层各一次 all-reduce，嵌入层 `VocabParallelEmbedding` 在 TP > 1 时也有一次，一步 1 + 32 × 2 = 65 次，每一次后面都紧跟一个 RMSNorm（嵌入层之后是第 0 层不带残差的那次）：
+#### 真实形状下多出多少读写
+
+消息是 `[T, 4096]` 的 bf16，每个 token 8 KiB。o_proj、down_proj 每层各一次 all-reduce，嵌入层 `VocabParallelEmbedding` 在 TP > 1 时也有一次，一步 1 + 32 × 2 = 65 次，每一次后面都紧跟一个 RMSNorm（嵌入层之后是第 0 层不带残差的那次）：
 
 | 一步 | 一次的消息 | 拆开时多出的写 + 读，65 次合计 | 按 H100 的 3.35 TB/s 折算 | 多出的 kernel 启动 |
 |---|---:|---:|---:|---:|
@@ -120,9 +124,13 @@ Table: 不融合 all-reduce 与 RMSNorm 时每一步多出的显存往返（Llam
 - decode 一次只有 512 KiB，读写本身很快，省下的主要是 65 次 kernel 启动；prefill 省下的主要是 8.1 GiB 的显存往返。vLLM v0.35.0 的文档 `docs/design/fusions.md` 给这项融合标的收益是 5–20%；
 - 表里只算了中间张量的那一次写和读，是纯带宽的估算，不是实测。
 
+#### 融合 kernel 最早写在 TensorRT-LLM 里
+
 这样的融合 kernel，NVIDIA 先在自己的推理引擎 TensorRT-LLM 里写了：`cpp/tensorrt_llm/kernels/communicationKernels/` 下的 all-reduce 融合 kernel，只服务 TensorRT-LLM。**一个算子开始流动，起点常常是某个引擎为自己写的内部实现**：它先证明融合有收益，别人再来搬。
 
 ### 2. 进入 FlashInfer
+
+#### 从内部实现变成公开函数
 
 FlashInfer 在 2025-06-18 把它搬了过来（#1131），提交说明只有一句：「Add all reduce fusion kernels from trt-llm.」来源在名字里还看得到：FlashInfer 0.7.6.post1 的 `flashinfer/comm/trtllm_ar.py`，函数名都带 `trtllm_` 前缀。
 
@@ -132,23 +140,43 @@ FlashInfer 在 2025-06-18 把它搬了过来（#1131），提交说明只有一�
 - 交付变成了 FlashInfer 的 wheel 加 JIT 编译：v0.2.7（2025-06-30）是第一个带它的版本；
 - 硬件范围由 FlashInfer 自己扩：最初只能在 compute capability 10.0（Blackwell，SM100）上构建，2025-07-14 的提交「Remove sm100+ requirement for trtllm allreduce kernels (#1249)」给 FP4 量化用到的 SM100 专有指令补了软件实现，从此 H100（SM90）也能用。
 
+#### 工作区：两张卡都能读写的一块显存
+
 契约里那个「预先创建的工作区」是什么？融合 kernel 不经过 NCCL，两张卡直接往对方的显存里写。这就需要一块**双方都能读写**的显存，而且要在第一次调用前分配好、互相告诉对方地址。这块显存就是工作区。
 
-对方什么时候写完，怎么知道？办法是先把格子全填成一个不会出现的「空」值，看到不是空了，就是写好了。这叫 [lamport](# "tip: Lamport 式同步：省掉单独的「写完了」标志位，靠数据本身不再是空值来判断。名字来自 Leslie Lamport。") 同步：
+#### 怎样知道对方写完了
+
+办法是先把格子全填成一个不会出现的「空」值，看到不是空了，就是写好了。这叫 [lamport](# "tip: Lamport 式同步：省掉单独的「写完了」标志位，靠数据本身不再是空值来判断。名字来自 Leslie Lamport。") 同步：
 
 ![靠「空」值判断对端写完没有：接收缓冲区的四个时刻](/img/in-post/operators-flowing-between-libraries-lamport.svg)
 
 **说明**：好处是边到边加，不用等对方全部写完再发一个「写完了」的信号，小消息延迟低；代价是用完必须清回「空」。清理要花时间，所以备三份轮着用：这一轮用一份，同时清另一份。
 
-在 TensorRT-LLM 里，工作区由引擎自己的通信层管理；搬进 FlashInfer 之后，变成用 `create_allreduce_fusion_workspace` 创建、调用时当参数传进去。贯穿例子里（两卡，按 8192 个 token 创建）它长这样：
+#### 工作区有多大：`trtllm` 后端
+
+在 TensorRT-LLM 里，工作区由引擎自己的通信层管理；搬进 FlashInfer 之后，变成用 `create_allreduce_fusion_workspace` 创建、调用时当参数传进去。FlashInfer 有几种后端，从 TensorRT-LLM 搬来的这一种叫 `trtllm`。贯穿例子里（两卡，按 8192 个 token 创建）它的工作区长这样：
 
 ![FlashInfer trtllm 后端的 all-reduce 融合工作区（TP=2，max_token_num 8192，hidden 4096，bf16）](/img/in-post/operators-flowing-between-libraries-workspace.svg)
 
 **说明**：
 
 - **每张卡约 512 MiB，大小跟 token 上限成正比**，这是接入融合 kernel 的显存代价。一份缓冲区是 2 张卡 × 8192 个 token × 4096 维 × 2 字节 = 128 MiB；lamport 缓冲区有三份，384 MiB；再加一份普通缓冲区 128 MiB；标志位只有 2 KiB；
-- `workspace_tensor` 是传给 kernel 的唯一参数：7 个 int64 地址，下标 1、3、5 指向对端那张卡。kernel 不需要知道进程组，**进程组只在创建工作区、交换地址时用一次**，第三章讲下沉条件时会用到这一点；
-- 后端不止这一种。vLLM 默认先试 `mnnvl`（靠 NVLink 交换机多播），单机上建不起来就退回图里的 `trtllm`；
+- `workspace_tensor` 是传给 kernel 的唯一参数：7 个 int64 地址，下标 1、3、5 指向对端那张卡。kernel 不需要知道进程组，**进程组只在创建工作区、交换地址时用一次**，第三章第 4 节会用到这一点。
+
+#### vLLM 先试的是 `mnnvl` 后端
+
+FlashInfer 后来又写了一种后端 `mnnvl`：一张卡往多播地址写一次，由 [NVSwitch](# "tip: 机箱里把所有 GPU 的 NVLink 接到一起的交换芯片。它支持多播：一次写入同时送到组里的每一张卡。") 同时送到所有卡。两种后端的契约相同，都从 `allreduce_fusion` 进，差别在里面：
+
+| | `mnnvl` | `trtllm` |
+|---|---|---|
+| 数据怎样送到对端 | 写一次多播地址，NVSwitch 复制到每张卡 | 逐个写每张对端卡的缓冲区 |
+| 什么机器能用 | 有 NVSwitch 多播；跨机时 vLLM 还要求 Blackwell | 单机，卡之间能直接读写 |
+| 贯穿例子要的工作区 | 三份 128 MiB 的多播缓冲区，共 384 MiB | 三份 128 MiB 加一份普通缓冲区，共 512 MiB |
+| 累加精度 | 总是 fp32 | 由参数 `fp32_acc` 决定 |
+
+Table: FlashInfer 融合 all-reduce 的两种后端（0.7.6.post1；工作区按 TP=2、8192 个 token、hidden 4096、bf16 计算，没有计分配时的对齐）
+
+vLLM v0.35.0 单机上默认先试 `mnnvl`，源码注释给的理由是 H200、B200 的 TP=4 和 TP=8 上吞吐高约 3–5%；多播建不起来，就打一条 warning 退回 `trtllm`。要固定用哪一种，设 `VLLM_FLASHINFER_ALLREDUCE_BACKEND`。
 
 ### 3. 两个引擎接入
 
@@ -156,6 +184,8 @@ FlashInfer 发版两天后就有引擎接入，两家的接法不同：
 
 - **SGLang**（2025-07-02，#7621）：在模型代码的 RMSNorm 里直接调用；
 - **vLLM**（2025-07-11，#20691）：不动模型代码，编译时在计算图里找「all-reduce 后面紧跟 RMSNorm」，换成一个调用 FlashInfer 的自定义算子。
+
+#### vLLM 第一版：在算子内部判断大小
 
 vLLM 第一版的自定义算子是这样的：
 
@@ -189,12 +219,18 @@ def call_trtllm_fused_allreduce_norm(allreduce_in, residual, rms_gamma,
 - 超过上限时[退回原来的两个 kernel](#fallback)：vLLM 的 all-reduce 加 `_C.fused_add_rms_norm`。**引擎接入外部实现时，自己的实现没有删，而是留在同一个算子里当回退**；
 - 当时 vLLM 的 Dockerfile 从 git 构建 FlashInfer 的 `v0.2.8rc1`，`flashinfer-python` 还不在 vLLM 的默认依赖里，这个 pass 也要用户在配置里手动打开。
 
-编译时怎么「找到并换掉」？vLLM 默认用 `torch.compile` 把模型的前向抓成一张 [FX 图](# "tip: torch.fx 的计算图：每个节点是一次算子调用（如 torch.ops.vllm.all_reduce），边是张量的数据依赖。编译器在这张图上做改写，再交给 Inductor 生成代码。")，在生成代码之前先跑一串改写程序，每一个叫一个 **pass**。`AllReduceFusionPass` 就是其中一个，它像文本编辑器的「查找替换」，只不过查的是图，用的是 Inductor 的 [pattern matcher](# "tip: torch._inductor.pattern_matcher：先用一个普通的 Python 函数写出「要找的子图」（pattern），再写一个「换成什么」（replacement），它在 FX 图里找到所有匹配处并替换。")：
+#### 编译时怎样找到并换掉
+
+vLLM 默认用 `torch.compile` 把模型的前向抓成一张 [FX 图](# "tip: torch.fx 的计算图：每个节点是一次算子调用（如 torch.ops.vllm.all_reduce），边是张量的数据依赖。编译器在这张图上做改写，再交给 Inductor 生成代码。")，在生成代码之前先跑一串改写程序，每一个叫一个 **pass**。`AllReduceFusionPass` 就是其中一个，它像文本编辑器的「查找替换」，只不过查的是图，用的是 Inductor 的 [pattern matcher](# "tip: torch._inductor.pattern_matcher：先用一个普通的 Python 函数写出「要找的子图」（pattern），再写一个「换成什么」（replacement），它在 FX 图里找到所有匹配处并替换。")：
 
 - 查找：all-reduce 后面接 `fused_add_rms_norm`；
 - 替换成：调一次融合算子。
 
-模型代码一行不改，换不换只在编译时决定。迁移前后，o_proj 之后这一步的调用链：
+模型代码一行不改，换不换只在编译时决定。pass 改图前后各有哪些节点，见[《通信算子》](/communication-operators-all-reduce-and-overlap.html#34-图上换掉的是哪几个节点)。
+
+#### 迁移前后的调用链
+
+迁移前后，o_proj 之后这一步的调用链：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -221,11 +257,11 @@ flowchart LR
 
 **说明**：
 
-- 左边两个 kernel 都在 vLLM 自己的 `.so` 里（`_C_custom_ar`、`_C`）；右边真正干活的 kernel 在 FlashInfer 的包里，vLLM 只剩一层薄的接入代码（第五章第 2 节逐项对照）；
-- 左边的调用链没有消失：不开编译、TP=1、超过上限的那段 batch，仍是分开的两步。只是 v0.29.0 起，两步里的 all-reduce 也先问 FlashInfer（H100 两卡接 64 MiB 以内、四卡接 2 MiB 以内，第三章第 3 节）。**迁移之后有一段时间，同一个计算在一个进程里有两条路径**，本章第 4 节画出它们并存时的样子；
+- 左边两个 kernel 都在 vLLM 自己的 `.so` 里（`_C_custom_ar`、`_C`）；右边真正干活的 kernel 在 FlashInfer 的包里，vLLM 只剩一层薄的接入代码（两个引擎的对照在第五章第 2 节）；
+- 左边的调用链没有消失：不开编译、TP=1、超过上限的那段 batch，仍是分开的两步。只是 v0.29.0 起，两步里的 all-reduce 也先问 FlashInfer（H100 两卡接 64 MiB 以内、四卡接 2 MiB 以内，第三章第 3 节）。**迁移之后有一段时间，同一个计算在一个进程里有两条路径**，本章第 5 节画出它们并存时的样子；
 - SGLang 的接入点不同：它在 RMSNorm 的 `forward` 里直接调 `flashinfer_allreduce_residual_rmsnorm`，这个函数每次都检查 FlashInfer 是否可用、卡数、工作区是否建好，任何一条不满足就返回 `(None, None)`，调用方再走不融合的路。**vLLM 在编译时按 token 数区间决定换不换，SGLang 在每次调用时决定**。
 
-### 4. 从可选到默认
+### 4. 从可选到默认：215 天
 
 接入之后，这个算子在 FlashInfer 和 vLLM 两边各自演进：
 
@@ -254,21 +290,62 @@ Table: 融合 all-reduce + RMSNorm 在三个仓库里的十二个时间点（提
 - **从 vLLM 接入到默认打开用了 215 天**（2025-07-11 到 2026-02-11），从 FlashInfer 移植算起是 238 天。这段时间里上限从 1 MiB 调到 64 MiB，接口换过一次，还新增了专门的基准脚本：默认打开，要等性能和正确性都在 vLLM 自己的基准上站住；
 - 两个引擎各自接入、各自调上限、各自换接口：SGLang 在模型层调用，vLLM 在编译 pass 里替换。kernel 是同一个，接入代码是两份（第五章）。
 
-第一版在算子内部判断「超过上限就退回」，现在的 vLLM 换了做法：**编译时就定好**。vLLM 按 token 数把编译切成几个**区间**（`Range`），每个区间各编一份图。整个区间都不超过上限的，换成融合算子；会超过的，保留原来的两步。上限就是切点，所以卡数不同，切法就不同：
+### 5. H100 上接到多大：三条路径按大小分工
+
+#### 上限折成 token 数
+
+融合 kernel 不是多大的消息都接。vLLM 按 GPU 和卡数写了一张上限表 `FI_ALLREDUCE_FUSION_MAX_SIZE_MB`，超过的交回原来的两步。一个 token 的隐藏状态是 4096 × 2 字节 = 8 KiB，折成 token 数：
+
+| TP | FlashInfer 融合 | 折合 token 数 | 超过之后：vLLM 的 custom all-reduce | 再往上：PyTorch 对称内存，最后是 NCCL |
+|---:|---|---:|---|---|
+| 2 | 不超过 64 MiB | 8192 | 轮不到：它自己只接 8 MiB 以下 | 超过 64 MiB |
+| 4 | 不超过 2 MiB | 256 | 2 到 8 MiB | 8 MiB 起 |
+| 8 | 不超过 0.5 MiB | 64 | 轮不到：八卡时它只接 256 KiB 以内 | 超过 0.5 MiB |
+
+Table: H100 上三条路径各接多大的消息（vLLM v0.35.0 默认配置，Llama 3 8B，bf16）
+
+后两列换的只是 all-reduce，RMSNorm 由编译生成的 kernel 单独做。每种实现怎样逐个判断接不接，见[《通信算子》](/communication-operators-all-reduce-and-overlap.html#五每次调用怎样选)。
+
+**卡越多，融合的上限越低**：batch 128 的 decode 在 TP=2、TP=4 上都融合，在 TP=8 上超过 64 个 token，不融合。
+
+#### 上限变成编译区间的切点
+
+第一版在算子内部判断「超过上限就退回」，现在的 vLLM 换了做法：**编译时就定好**。vLLM 按 token 数把编译切成几个**区间**（`Range`），每个区间各编一份图。整个区间都不超过上限的，换成融合算子；会超过的，保留原来的两步。上限就是切点：
+
+```python title="vllm/compilation/passes/fusion/allreduce_rms_fusion.py：AllReduceFusionPass.__init__ 与 is_applicable_for_range（v0.35.0，节选）"
+element_size = torch.tensor([], dtype=self.model_dtype).element_size()
+# !ref max-tok +4
+self.max_token_num = max_size // (self.workspace_hidden_dim * element_size)
+self.max_token_num = min(
+    self.max_token_num, config.scheduler_config.max_num_batched_tokens
+)
+...
+def is_applicable_for_range(self, compile_range: Range) -> bool:
+    ...
+    # !ref range-check
+    return bool(compile_range.end <= self.max_token_num)
+```
+
+**说明**：
+
+- [上限](#max-tok)是「字节上限 ÷ 每个 token 的字节数」，再和一步最多处理的 token 数（`max_num_batched_tokens`，H100 上 `vllm serve` 默认 8192）取小；
+- `_set_compile_ranges` 把这个 token 数加进区间的端点，[只有区间上界不超过上限](#range-check)的那张图才做替换。
+
+卡数不同，切法就不同：
 
 ![vLLM v0.35.0 里新旧两份实现并存的数据结构：编译区间与每个区间的图（H100，Llama 3 8B）](/img/in-post/operators-flowing-between-libraries-ranges.svg)
 
 **说明**：
 
-- **两卡时其实没有切点**：上限 64 MiB ÷ 每个 token 8 KiB = 8192 个 token，正好等于 `vllm serve` 一步最多处理的 token 数，所以只有 `Range(1, 8192)` 一个区间，decode 和 8K prefill 都走融合 kernel；
-- 四卡时上限只有 2 MiB，折合 256 个 token，切成 `Range(1, 256)` 和 `Range(257, 8192)` 两段：decode 融合，8K prefill 落在第二段，图里保留 `vllm.all_reduce` 加 RMSNorm 两步，all-reduce 由通信层按大小选实现；
-- 所以「vLLM 自己的两个 kernel 还在用吗」要看配置：贯穿例子（两卡、默认参数）里，开编译后它们一次都不会被调用；换成四卡，或者用 `LLM` 类离线跑（H100 上 `max_num_batched_tokens` 默认 16384，两卡也会切出 `Range(8193, 16384)`），它们就是一半 batch 的实现。
+- **两卡时没有切点**：上限 8192 个 token 正好等于一步最多处理的 token 数，所以只有 `Range(1, 8192)` 一个区间，decode 和 8K prefill 都走融合 kernel；
+- 四卡时切成 `Range(1, 256)` 和 `Range(257, 8192)` 两段：decode 融合，8K prefill 落在第二段，图里保留 `vllm.all_reduce` 加 RMSNorm 两步，all-reduce 由通信层按大小选实现；
+- 所以「vLLM 自己的两个 kernel 还在用吗」要看配置：贯穿例子（两卡、默认参数）里，开编译后它们一次都不会被调用；换成四卡，或者用 `LLM` 类离线跑（H100 上 `max_num_batched_tokens` 默认 16384，两卡也会切出 `Range(8193, 16384)`），较大的那段 batch 就不融合。
 
-### 5. 小结
+### 6. 小结
 
 - 融合 all-reduce + RMSNorm 的源头是 TensorRT-LLM 的引擎内 kernel，2025-06-18 移植进 FlashInfer，之后被 SGLang（07-02）和 vLLM（07-11）接入；
 - vLLM 接入时把自己的两个 kernel 留作回退，215 天后才在 `-O2` 下默认打开；
-- FlashInfer 接过来的不只是 kernel，还有它要的状态：每张卡约 512 MiB 的工作区，进程组只在创建它时用一次；
+- FlashInfer 接过来的不只是 kernel，还有它要的状态：贯穿例子里每张卡几百 MiB 的工作区（`mnnvl` 约 384 MiB，`trtllm` 约 512 MiB），进程组只在创建它时用一次；
 - 回退从「算子内部按大小分支」变成了「按编译区间决定换不换」，vLLM 自己的 kernel 一直没有删；两卡默认配置下只有一个区间，全部走融合 kernel，四卡时 256 个 token 以上回到分开的两步。
 
 ## 三、下沉：引擎的算子进入领域库
@@ -304,11 +381,17 @@ Table: 三个算子在下沉三步上走到了哪里（vLLM v0.35.0）
 
 vLLM 这个项目最早就是因 PagedAttention 出名的。它的第一个分页 attention kernel 是 2023-03-01 的提交「Implement `single_query_cached_kv_attention` kernel (#3)」，后来演变成 `paged_attention_v1` / `v2`，放在 `csrc/attention/` 下。
 
-**1、库里有了。** FlashAttention 加入了 `block_table` 参数，可以按块表读分页的 K、V；FlashInfer 用 CSR 三数组描述分页（[《算子的放置判据》](/operator-placement-criteria.html)讲过这两种接口）。读分页 KV 的契约从「vLLM 私有的布局」变成了「布局由块表这个显式参数描述」，库可以实现它而不知道 vLLM 的调度器。
+#### 第一步：库里有了
 
-**2、引擎切过去。** 2024-05-08（#4686），vLLM 改用自己组织下的 FlashAttention 分支；到 v0.35.0，Hopper 上默认是 `FLASH_ATTN`，Blackwell 上是 `FLASHINFER`。自己的 PagedAttention kernel 仍留在仓库里，测试和基准都还在。
+FlashAttention 加入了 `block_table` 参数，可以按块表读分页的 K、V；FlashInfer 用 CSR 三数组描述分页（两种接口的例子见[《算子的放置判据》](/operator-placement-criteria.html#3-把无状态的部分拆出去attention-的读路径)）。读分页 KV 的契约从「vLLM 私有的布局」变成了「布局由块表这个显式参数描述」，库可以实现它而不知道 vLLM 的调度器。
 
-**3、引擎删掉自己的。** 2026-07-02 的提交「Delete PagedAttention (#47361)」删掉了 CUDA 构建里的这组 kernel：
+#### 第二步：引擎切过去
+
+2024-05-08（#4686），vLLM 改用自己组织下的 FlashAttention 分支；到 v0.35.0，Hopper 上默认是 `FLASH_ATTN`，Blackwell 上是 `FLASHINFER`。自己的 PagedAttention kernel 仍留在仓库里，测试和基准都还在。
+
+#### 第三步：引擎删掉自己的
+
+2026-07-02 的提交「Delete PagedAttention (#47361)」删掉了 CUDA 构建里的这组 kernel：
 
 | 文件 | 改动 |
 |---|---|
@@ -320,6 +403,8 @@ vLLM 这个项目最早就是因 PagedAttention 出名的。它的第一个分�
 | `CMakeLists.txt` | 从源文件列表里去掉两个 `.cu` |
 
 Table: Delete PagedAttention（#47361）的改动：9 个文件，删除 1472 行、新增 90 行
+
+#### 切过去到删除隔了 785 天
 
 三步放在一条时间轴上：
 
@@ -344,9 +429,11 @@ flowchart TB
 
 ### 3. custom all-reduce：被复制，后来被另一个 kernel 顶替
 
+#### 三份副本，没有一个引擎切到库里那份
+
 vLLM 的 custom all-reduce 走的是另一条路。它的 kernel 先被别人复制了两次：
 
-- SGLang 的 `custom_all_reduce.cuh` 写着「Adapted from vllm v0.8.2」（[《算子的放置判据》](/operator-placement-criteria.html)第六章）；
+- SGLang 的 `custom_all_reduce.cuh` 写着「Adapted from vllm v0.8.2」，两边之后各自维护（[《算子的放置判据》](/operator-placement-criteria.html#2-跨框架复用)）；
 - FlashInfer 在 2025-04-17 的提交「SM-constraint Communication Kernels (#994)」里加入一份，现在的文件是 `include/flashinfer/comm/vllm_custom_all_reduce.cuh`，开头两行：
 
 ```cpp title="include/flashinfer/comm/vllm_custom_all_reduce.cuh：开头的来源说明（FlashInfer 0.7.6.post1）"
@@ -371,7 +458,9 @@ flowchart TB
 
 **复制不是下沉**：代码到了领域库，但原来的引擎没有切过去，维护负担没有减少，反而多出两份要各自修 bug 的副本。
 
-真正开始顶替它的，是另一个 kernel。融合用的 `allreduce_fusion` 有一个只做 all-reduce、不加残差也不归一化的模式，不需要登记输入地址。vLLM 用它接管单独的 all-reduce，分了两步：
+#### 顶替它的是另一个 kernel
+
+融合用的 `allreduce_fusion` 有一个只做 all-reduce、不加残差也不归一化的模式，不需要登记输入地址。vLLM 用它接管单独的 all-reduce，分了两步：
 
 | 日期 | 版本 | `VLLM_ALLREDUCE_USE_FLASHINFER` | 512 KiB 的消息（两卡、不开编译，decode 64 个 token）走谁 |
 |---|---|---|---|
@@ -386,29 +475,21 @@ Table: vLLM 单独的 all-reduce 改用 FlashInfer 的两步（H100）
 - 顶替只到一半，剩下多少看卡数：H100 两卡时 64 MiB 以内都归 FlashInfer，custom all-reduce 轮不到；四卡时 FlashInfer 只接 2 MiB 以内，2 到 8 MiB 仍是 custom all-reduce，更大的交给 PyTorch 对称内存或 NCCL（[《推理侧算子》](/inference-side-operators.html)列了整条顺序）。A100 不在 FlashInfer 的上限表里，也还靠它。所以 vLLM 自己的 kernel 还不能删；
 - 沉下去的不是 vLLM 的那份代码，而是「两张卡把一个张量加起来」这件事。**契约相同，换一个更适合放在库里的实现，也是下沉**。
 
-### 4. 下沉的条件
+### 4. 两个 all-reduce，为什么一个沉得下去、一个沉不下去
 
-三个例子里，走得最远的是 PagedAttention，走得最近的是 custom all-reduce。差别落在四件事上：
+融合 all-reduce 和 custom all-reduce 都是「几张卡把一个张量加起来」，差别在契约里带不带引擎的状态：
 
-| 条件 | 融合 all-reduce + RMSNorm | PagedAttention | custom all-reduce |
-|---|---|---|---|
-| 复用面：有几个使用方 | 高：TensorRT-LLM、SGLang、vLLM | 高：每个推理引擎都要读分页 KV | 每个引擎都要 all-reduce，但各写各的 |
-| 接口稳定度：契约能不能不带引擎私有状态 | 能：工作区创建时传一次进程组，之后只传张量 | 能：块表作为显式参数 | 难：CUDA Graph 捕获时要登记缓冲区地址，回调进引擎的进程组 |
-| 迭代速度：引擎还要不要频繁改它 | 引擎侧在改上限与匹配模式，kernel 在库里改 | kernel 在库里迭代（FA3、FA4） | 引擎还在调整调用时机与上限 |
-| 谁承担回归 | FlashInfer 修 kernel，vLLM 管开关（第七章） | FlashAttention 分支由 vLLM 组织维护 | 各自承担 |
+| | custom all-reduce | 融合 all-reduce |
+|---|---|---|
+| 对端读写哪里 | 直接读你的输入张量，省一次拷贝 | 先拷进工作区，对端只读写工作区 |
+| 地址什么时候交换 | CUDA Graph 录完，才知道图里用了哪些地址，由 vLLM 在 `CustomAllreduce.capture()` 退出时统一登记 | 创建工作区时一次 |
+| 库替引擎做得了吗 | 做不了：库不知道引擎什么时候录完图 | 做得了：每次调用只传张量 |
 
-Table: 三个算子下沉程度不同的原因
+Table: 两种 all-reduce 的契约里各带什么状态
 
-接口能不能不带引擎私有状态，是这四件事里的前提：状态拆不出来，后面三条都不用看。两个 all-reduce 算的是同一件事，差别就在这里：
+**所以融合 all-reduce 能沉进 FlashInfer，custom all-reduce 的副本却留在各自的引擎里**。2026-08-20 之后 vLLM 用来顶替它的，也正是不带状态的那一种。登记地址的代码和两边的地址图，见[《算子的放置判据》](/operator-placement-criteria.html#5-custom-all-reduce留在引擎)。
 
-![custom all-reduce 与融合 all-reduce：跨卡读写的是谁的地址（地址是示意）](/img/in-post/operators-flowing-between-libraries-addresses.svg)
-
-**说明**：
-
-- **custom all-reduce**：对端直接读你的输入张量，省一次拷贝。但 CUDA Graph 录下来的是固定地址，对端得事先拿到每一个地址的通行证（IPC 句柄）。用到哪些地址，录完图才知道，所以 vLLM 在录图结束时统一收集、互相交换、登记一遍（`CustomAllreduce.capture()`）。库不知道引擎什么时候录完图，这一步替不了；
-- **融合 all-reduce**：先拷进工作区，对端只读写工作区。地址在创建时交换一次，录图、重放都不用再登记。
-
-**所以融合 all-reduce 能沉进 FlashInfer，custom all-reduce 的副本却留在各自的引擎里**：前者的契约里没有引擎的录图流程，后者有。2026-08-20 之后 vLLM 用来顶替它的，也正是前一种。
+状态能不能拆出来只是前提。拆出来之后什么时候挪，还要看有几个使用方、引擎还改不改它、谁承担回归，第七章第 1 节一起讲。
 
 ### 5. 小结
 
@@ -431,7 +512,7 @@ Table: 三个算子下沉程度不同的原因
 
 Table: 引擎拿回外部实现的四种程度
 
-vLLM v0.35.0 的 `cmake/external_projects/` 下一共 8 个外部项目：7 个指向 `vllm-project` 组织下的仓库，只有 `triton_kernels` 直接钉上游。三个多月前的 v0.28.0 还是 5 个和 3 个。下面先看一直维护分支的 FlashAttention，再看中途改过来的 DeepGEMM。
+vLLM v0.35.0 的 `cmake/external_projects/` 下一共 8 个外部项目：7 个指向 `vllm-project` 组织下的仓库，只有 `triton_kernels` 直接钉上游（ROCm 构建时换成 `ROCm/triton` 的一个提交）。三个多月前的 v0.28.0 还是 5 个和 3 个。下面先看一直维护分支的 FlashAttention，再看中途改过来的 DeepGEMM。
 
 ### 2. FlashAttention 分支里多了什么
 
@@ -447,9 +528,11 @@ vLLM v0.35.0 的 `vllm_flash_attn.cmake` 钉的是 `vllm-project/flash-attention
 - 分支独有 106 个非合并提交；
 - 下半部分是 DeepGEMM，本章第 3 节讲。
 
-分支里多出的东西分三类，每一类都是上游不会接、或者接了也不合时宜的：
+分支里多出的东西分三类：接口、交付方式、节奏。
 
-**1、vLLM 专用的接口。** vLLM 源码里的 `vllm/vllm_flash_attn/flash_attn_interface.py` 是这个分支的 Python 接口，签名里有上游没有的参数：
+#### 多出来的接口：只有 vLLM 用的参数
+
+vLLM 源码里的 `vllm/vllm_flash_attn/flash_attn_interface.py` 是这个分支的 Python 接口，签名里有上游没有的参数：
 
 ```python title="vllm/vllm_flash_attn/flash_attn_interface.py：flash_attn_varlen_func 的签名（vLLM v0.35.0，节选）"
 def flash_attn_varlen_func(
@@ -484,11 +567,17 @@ def flash_attn_varlen_func(
 - [`s_aux`](#aux) 是 attention sink（gpt-oss 一类模型每个 head 带一个可学习的 logit），2025-08-05 的「Upgrade FA3 for attention sink (#22313)」加入；
 - [`cp_world_size` 等三个参数](#cp)服务 vLLM 的 [DCP](# "tip: Decode Context Parallel，解码上下文并行：把一个请求的 KV cache 按 token 切到多块卡上，attention 算完再合并各卡的部分结果。")；上游 2026-08-23 的 `hopper/flash_attn_interface.py` 里没有 `cp_world_size`，分支的同一个文件里出现 12 次。
 
-**2、vLLM 的交付方式。** 分支有自己的构建脚本，编出来的 kernel 装进 `vllm/vllm_flash_attn/`，用自己的包名，用户另装一个上游的 `flash-attn` 也不冲突。2026 年 7 月又把 FA2、FA3 的绑定迁到 PyTorch 的 stable ABI：编一次，就能配多个 PyTorch 版本用。
+#### 多出来的构建：装进 vLLM 自己的包
 
-**3、vLLM 的节奏。** v0.35.0 之前的一年里，vLLM 把钉的提交改了 35 次，其中 3 次是回滚：一次性能优化、一次 ABI 迁移、一个新 kernel，出了问题自己就能退回去。**分支让 vLLM 按自己的节奏改 attention，不用等上游发版。**
+分支有自己的构建脚本，编出来的 kernel 装进 `vllm/vllm_flash_attn/`，用自己的包名，用户另装一个上游的 `flash-attn` 也不冲突。2026 年 7 月又把 FA2、FA3 的绑定迁到 PyTorch 的 stable ABI：编一次，就能配多个 PyTorch 版本用。
 
-代价也写在同一张图上：上游在分支之外继续前进，同步要靠人手合并或压缩同步。2026 年 5 月的三次合并上游（05-06）和 05-12 一次回滚上游改动（「Revert "expose num_splits for FA2 ..."」），都是同步的成本。
+#### 自己的节奏：一年改钉 35 次
+
+v0.35.0 之前的一年里，vLLM 把钉的提交改了 35 次，其中 3 次是回滚：一次性能优化、一次 ABI 迁移、一个新 kernel，出了问题自己就能退回去。**分支让 vLLM 按自己的节奏改 attention，不用等上游发版。**
+
+#### 代价：与上游的同步
+
+代价也画在本节开头那张提交图上：上游在分支之外继续前进，同步要靠人手合并或压缩同步。2026 年 5 月的三次合并上游（05-06）和 05-12 一次回滚上游改动（「Revert "expose num_splits for FA2 ..."」），都是同步的成本。
 
 ### 3. DeepGEMM：先钉上游，再改成分支
 
@@ -506,7 +595,9 @@ DeepGEMM 在 vLLM 里的历史比 FlashAttention 短：
 
 Table: vLLM 获取 DeepGEMM 的方式变了几次（提交日期）
 
-**1、钉上游的 160 天：代价忍得住。** vLLM 不改 DeepGEMM 的 kernel，[《算子的放置判据》](/operator-placement-criteria.html)讲过，FP8 块量化 GEMM 的契约只有张量和 scale。不改 kernel 不等于没有负担，v0.28.0 的 `deepgemm.cmake` 用注释记下了 vLLM 钉上游付出的东西：
+#### 钉上游的 160 天：代价忍得住
+
+vLLM 不改 DeepGEMM 的 kernel，[《算子的放置判据》](/operator-placement-criteria.html)讲过，FP8 块量化 GEMM 的契约只有张量和 scale。不改 kernel 不等于没有负担，v0.28.0 的 `deepgemm.cmake` 用注释记下了 vLLM 钉上游付出的东西：
 
 ```cmake title="cmake/external_projects/deepgemm.cmake：按 Python 版本构建的原因与待办（vLLM v0.28.0，节选）"
   # Why per-Python: DeepGEMM's binding uses PYBIND11_MODULE, which links
@@ -526,7 +617,9 @@ Table: vLLM 获取 DeepGEMM 的方式变了几次（提交日期）
 - 不改绑定，ABI 审计也只能放行：`check-torch-abi.py` 的白名单上当时有一项 `third_party/deep_gemm/_C*.so`；
 - 上游的 Python 接口变了，vLLM 在 `vllm/utils/deep_gemm.py` 里兜着：文件开头写着「Compatibility wrapper for DeepGEMM API changes」，每个函数用 `getattr(_dg, "fp8_gemm_nt", None)` 这样的方式探测，找不到就当不可用。
 
-**2、改成分支：上游的新版本丢了两处移植。** 注释里写的两条出路，「等上游改」和「维护一个分支」，vLLM 一直没有选后一条。让它改主意的不是绑定，是 kernel：
+#### 改成分支：上游的新版本丢了两处移植
+
+注释里写的两条出路，「等上游改」和「维护一个分支」，vLLM 一直没有选后一条。让它改主意的不是绑定，是 kernel：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -553,6 +646,8 @@ flowchart TB
 - 分支一有，原来忍着的代价也有地方解决了：三周后绑定换成一份 abi3，不用再按 Python 版本逐个构建；到 v0.35.0，`check-torch-abi.py` 的白名单上也没有 DeepGEMM 了。兼容层 `deep_gemm.py` 还在，因为用户仍可以自己装一个别的版本；
 - 分支建好以后改得很快：从 09-15 到 12-05，钉的提交改了 20 次，其中两次是回滚。v0.35.0 钉的 `44cba7d` 比上游 main 多 41 个提交，里面有 NVFP4 的 Mega MoE、CUDA Graph 重放的修复、GLM-5.3-Flash 用的 FP8 专家 kernel。
 
+#### SGLang 的分支：先为了交付方式
+
 SGLang 更早就维护了分支，理由也不一样。它依赖的 `sgl-deep-gemm==0.2.9` 来自 `sgl-project/DeepGEMM`，头几个提交是「Support tvm-ffi interfaces」「Support Wheel Compilation」：先为了交付方式把绑定换成 TVM FFI（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)讲过的跨语言接口，不依赖 CPython 的私有符号）、单独发 wheel，后来才加自己的 kernel。
 
 | | vLLM v0.35.0 | SGLang v1.0.0 |
@@ -570,7 +665,9 @@ Table: 两个引擎各自的 DeepGEMM 分支
 
 维护分支是长期的拿回。还有两种更轻、也更临时的做法。
 
-**1、装好后打补丁。** SGLang 在 2026-07-29 加入 Kimi K3 镜像的提交（#32760）里，需要 FlashInfer 的 [CuTe DSL](# "tip: NVIDIA CUTLASS 4 提供的 Python 写 kernel 的方式：用 Python 描述 CuTe 的布局与分块，运行时 JIT 编译成 GPU 代码。") [MLA](# "tip: Multi-head Latent Attention，DeepSeek V2 起使用的 attention：K、V 先压成一个低维潜向量存进 KV cache，计算时再展开，KV cache 小得多。") decode 上下文并行，而当时钉的 0.6.15.post1 里没有。它没有 fork FlashInfer，而是在 `docker/Dockerfile` 里把一份 5639 行的 diff 打进已安装的 FlashInfer：
+#### 装好后打补丁：SGLang 的 14 天
+
+SGLang 在 2026-07-29 加入 Kimi K3 镜像的提交（#32760）里，需要 FlashInfer 的 [CuTe DSL](# "tip: NVIDIA CUTLASS 4 提供的 Python 写 kernel 的方式：用 Python 描述 CuTe 的布局与分块，运行时 JIT 编译成 GPU 代码。") [MLA](# "tip: Multi-head Latent Attention，DeepSeek V2 起使用的 attention：K、V 先压成一个低维潜向量存进 KV cache，计算时再展开，KV cache 小得多。") decode 上下文并行，而当时钉的 0.6.15.post1 里没有。它没有 fork FlashInfer，而是在 `docker/Dockerfile` 里把一份 5639 行的 diff 打进已安装的 FlashInfer：
 
 ```dockerfile title="docker/Dockerfile：给已安装的 FlashInfer 打补丁（SGLang 提交 00e57d74f0 删除前的内容，节选）"
 # Apply the FlashInfer CuTeDSL MLA decode-context-parallel runtime patch.
@@ -603,7 +700,9 @@ flowchart TB
 - **补丁把一个版本号钉死在补丁上**：diff 只对 0.6.15 有效，升级 FlashInfer 之前必须先确认上游已经包含这些改动；`--dry-run` 预检的作用就是让对不上的补丁在构建镜像时失败，而不是在运行时；
 - 补丁在位的这段时间，「SGLang 用的是 FlashInfer 0.6.15.post1」这句话不再准确：排查问题时，要拿镜像里实际安装的文件比对，而不是拿 PyPI 上的那个版本。
 
-**2、移植进引擎。** 库里没有、也不打算有的变体，引擎直接拿源码。MiniMax 模型就需要一个特别的：它对 Q、K 做 RMSNorm，而张量并行把 head 切到了几张卡上，平方和要先跨卡加起来才能归一化。vLLM 在 2026-04-11（#37045）把 TensorRT-LLM 的这个变体复制进自己的 `csrc/minimax_reduce_rms_kernel.cu`。SGLang 也有同类的东西：一个只给 Kimi K3 用的融合 all-reduce。
+#### 移植进引擎：只服务一个模型的变体
+
+库里没有、也不打算有的变体，引擎直接拿源码。MiniMax 模型就需要一个特别的：它对 Q、K 做 RMSNorm，而张量并行把 head 切到了几张卡上，平方和要先跨卡加起来才能归一化。vLLM 在 2026-04-11（#37045）把 TensorRT-LLM 的这个变体复制进自己的 `csrc/minimax_reduce_rms_kernel.cu`。SGLang 也有同类的东西：一个只给 Kimi K3 用的融合 all-reduce。
 
 **通用的融合 all-reduce + RMSNorm 沉进了 FlashInfer，只服务一个模型的变体留在引擎里**：同一类算子，按复用面分到两层。
 
@@ -642,21 +741,23 @@ flowchart TB
 
 ### 2. 同一个 kernel，两份接入代码
 
+#### 接入点与参数的差别
+
 两个引擎调用的是同一个 `flashinfer.comm.allreduce_fusion`，接入代码却各写各的：
 
 | | vLLM v0.35.0 | SGLang v1.0.0 |
 |---|---|---|
 | 在哪里换 | 编译时，在计算图里替换 | 每次调用时，在 RMSNorm 里判断 |
-| 默认开不开 | 开（H100 或 Blackwell、多卡、装了 FlashInfer） | 不开，要用户传命令行参数 |
+| 默认开不开 | 开（H100 或 Blackwell、多卡、装了 FlashInfer） | 看模型：名单里的 21 个架构（DeepSeek V3、Qwen3 MoE、gpt-oss 等）在多卡 H100 或 Blackwell 上自动打开；**Llama 不在名单里**，要用户传 `--flashinfer-allreduce-fusion-backend` |
+| H100 单机默认用哪个后端 | 先试 `mnnvl`，建不起来退 `trtllm` | `auto` 选 `trtllm` |
 | 一步最多多少 token 还融合 | 8192（两卡，Llama 3 8B） | 2048 |
 | 结果写到哪 | 写回输入张量 | 新分配两个张量 |
 
 Table: 两个引擎接入同一个融合 all-reduce 的主要差别（完整对照见附录）
 
-**说明**：
+累加精度也曾经不同：SGLang v0.5.19 用 bf16 累加，v1.0.0 才改成和 vLLM 一样用 fp32。两张卡时没有区别，因为只加一次；四张卡时就可能不同，例如 256 + 1 + 1 + 1，bf16 每加一次舍入一次，得 256，fp32 加完再舍入得 260。**换引擎对数值时，要先对参数**。
 
-- **kernel 一份，调用参数两套**：上限、输出方式，还有下面讲的 one-shot 怎么选，两个引擎各定各的；
-- 累加精度也曾经不同：SGLang v0.5.19 用 bf16 累加，v1.0.0 才改成和 vLLM 一样用 fp32。两张卡时没有区别，因为只加一次；四张卡时就可能不同，例如 256 + 1 + 1 + 1，bf16 每加一次舍入一次，得 256，fp32 加完再舍入得 260。**换引擎对数值时，要先对参数**。
+#### one-shot 与 two-shot 是什么
 
 这个 kernel 内部有两种加法，按消息大小选：
 
@@ -664,44 +765,57 @@ Table: 两个引擎接入同一个融合 all-reduce 的主要差别（完整对�
 
 **说明**：one-shot 一轮就完，适合小消息。two-shot 多一轮，但每张卡只加一部分；卡越多越划算：四张卡、每卡 4 个数时，one-shot 每张卡要发 12 个数，two-shot 只要 6 个。
 
+#### 同样多的 token，两边走法不同
+
+谁来选 one-shot、门槛在哪，随引擎和后端变：
+
+| 谁在选 | 比较的量 | 门槛 | 贯穿例子折合 token 数 |
+|---|---|---:|---:|
+| vLLM，`mnnvl` 后端：交给 FlashInfer | token 数 × hidden × 卡数 × 2 字节 | 1 MiB | 64 |
+| vLLM，`trtllm` 后端：vLLM 自己的表 | token 数 × hidden × 2 字节 | 32 MiB | 4096 |
+| SGLang，`trtllm` 后端：交给 FlashInfer | token 数 × hidden × 2 × 卡数 × 2 字节 | 512 MiB | 16384 |
+
+Table: 不超过多少用 one-shot（H100，TP=2，hidden 4096，bf16）
+
+代进四种大小：
+
+| 本步 token 数 | 输入张量 | vLLM，`mnnvl`（先试） | vLLM，`trtllm`（回退） | SGLang（打开融合后，`trtllm`） |
+|---:|---:|---|---|---|
+| 64 | 512 KiB | one-shot（正好 1 MiB） | one-shot | one-shot |
+| 2048 | 16 MiB | two-shot（32 MiB > 1 MiB） | one-shot（16 MiB ≤ 32 MiB） | one-shot（64 MiB ≤ 512 MiB） |
+| 4096 | 32 MiB | two-shot | one-shot（正好 32 MiB） | 不融合：超过 2048 个 token |
+| 8192 | 64 MiB | two-shot | two-shot（64 MiB > 32 MiB） | 不融合 |
+
+Table: 同一步 token 数在两个引擎里的走法（H100，TP=2，Llama 3 8B；括号里是与各自门槛比较的量）
+
 两个引擎从接入点到这个 kernel 的路径：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：同一个 allreduce_fusion 的两条接入路径（H100，TP=2，Llama 3 8B）
 flowchart TB
-    subgraph VL["vLLM v0.35.0：编译期决定"]
+    subgraph VL["vLLM v0.35.0：编译期决定换不换"]
         direction TB
         V1["<b>AllReduceFusionPass（编译期）</b><br/>• all_reduce + fused_add_rms_norm 换成一个自定义算子<br/>• 区间上限 min(64 MiB ÷ 8 KiB, 8192) = 8192 个 token"]
-        V2["<b>call_trtllm_fused_allreduce_norm（运行期）</b><br/>• get_fi_ar_workspace：FlashInfer 原版 TorchDistBackend<br/>• 本步 ≤ 32 MiB 用 one-shot，否则 two-shot<br/>• fp32_acc=True，norm_out=None：结果写回输入"]
+        V2["<b>call_trtllm_fused_allreduce_norm（运行期）</b><br/>• 取工作区：先 mnnvl，建不起来用 trtllm<br/>• mnnvl：one-shot 还是 two-shot 交给 FlashInfer<br/>• trtllm：≤ 32 MiB 用 one-shot<br/>• norm_out=None：结果写回输入"]
         V1 --> V2
     end
-    subgraph SG["SGLang v1.0.0：调用时决定"]
+    subgraph SG["SGLang v1.0.0：调用时决定换不换"]
         direction TB
-        S1["<b>RMSNorm.forward_with_allreduce_fusion</b><br/>• 用户先开了 --flashinfer-allreduce-fusion-backend<br/>• 本步 ≤ 2048 个 token 才进来<br/>• max_token_num = max(本步 token 数, 2048)"]
-        S2["<b>flashinfer_allreduce_residual_rmsnorm</b><br/>• ensure_workspace_initialized：_FixedTorchDistBackend<br/>• use_oneshot=None：交给 FlashInfer 选<br/>• fp32_acc=True，empty_like 新分配两个输出"]
+        S1["<b>RMSNorm.forward_with_allreduce_fusion</b><br/>• Llama：用户先传 --flashinfer-allreduce-fusion-backend<br/>• 本步 ≤ 2048 个 token 才进来<br/>• max_token_num = max(本步 token 数, 2048)"]
+        S2["<b>flashinfer_allreduce_residual_rmsnorm</b><br/>• ensure_workspace_initialized：_FixedTorchDistBackend<br/>• use_oneshot=None：交给 FlashInfer 选<br/>• empty_like 新分配两个输出"]
         S1 --> S2
     end
-    K["<b>flashinfer.comm.allreduce_fusion（FlashInfer）</b><br/>• pattern=kARResidualRMSNorm，trtllm 后端<br/>• 一个 kernel 做 all-reduce、加残差、RMSNorm"]
-    V2 --> K
-    S2 --> K
+    K["<b>flashinfer.comm.allreduce_fusion（FlashInfer）</b><br/>• pattern=kARResidualRMSNorm<br/>• 一个 kernel 做 all-reduce、加残差、RMSNorm"]
+    V2 -- "mnnvl 或 trtllm" --> K
+    S2 -- "trtllm" --> K
 ```
 
-| 本步 token 数 | 输入张量 | vLLM v0.35.0 | SGLang v1.0.0（打开融合后） |
-|---|---|---|---|
-| 16 | 128 KiB | 融合，one-shot，`trigger_completion_at_end=True` | 融合，FlashInfer 选 one-shot |
-| 2048 | 16 MiB | 融合，one-shot（16 ≤ 32 MiB） | 融合，FlashInfer 选 one-shot（2048 × 4096 × 2 × 2 × 2 B = 64 MiB ≤ 512 MiB） |
-| 8192 | 64 MiB | 融合，two-shot（64 > 32 MiB） | 不融合：8192 > 2048，走普通 all-reduce 加 RMSNorm |
+**同一个函数，8192 个 token 的预填充块在 vLLM 里是一次 two-shot 融合，在 SGLang 里是两个 kernel**。排查两边性能差异时，先看各自用了哪个后端（vLLM 的日志是 `Initialized FlashInfer Allreduce norm fusion workspace with backend=…`），再按本步 token 数查上面的表，最后才去比 kernel。
 
-Table: 同一步 token 数在两个引擎里的走法（H100，TP=2，Llama 3 8B，每个 token 4096 × 2 B = 8 KiB）
+#### 各自的绕行：SGLang 修了 FlashInfer 的广播
 
-**说明**：
-
-- vLLM 的门槛在编译时就定了；32 MiB 以内用 one-shot，是它自己按 GPU 和卡数写的一张表；
-- SGLang 每次调用时判断，超过 2048 个 token 就不融合；one-shot 还是 two-shot 交给 FlashInfer 按估算的通信量选；
-- **同一个 kernel，8192 个 token 的预填充块在 vLLM 里是一次 two-shot 融合，在 SGLang 里是两个 kernel**；排查两边性能差异时，先按本步 token 数查这张表，再去比 kernel。
-
-SGLang 那个子类的文档字符串把两处问题都写清了：
+上图里 SGLang 用的是自己的子类 `_FixedTorchDistBackend`，它的文档字符串写明了要绕开的两处问题：
 
 ```python title="python/sglang/srt/layers/flashinfer_comm_fusion.py：给 FlashInfer 的通信后端打的补丁（SGLang v1.0.0，节选）"
 class _FixedTorchDistBackend(TorchDistBackend):
@@ -725,6 +839,8 @@ class _FixedTorchDistBackend(TorchDistBackend):
 
 ### 3. 钉不同版本的后果
 
+#### 两个版本差两个提交
+
 SGLang v1.0.0 钉 0.7.4（11-11），vLLM v0.35.0 钉 0.7.6.post1（12-03）。在融合 all-reduce 的 kernel 头文件和 Python 接口上（`trtllm_allreduce_fusion.cuh`、`trtllm_ar.py`、`allreduce.py`），0.7.6.post1 比 0.7.4 多两个功能上的提交，都在 11-16 合入 main：
 
 1. #9379 修 lamport 缓冲区清零的大小，下面细看；
@@ -735,6 +851,8 @@ SGLang v1.0.0 钉 0.7.4（11-11），vLLM v0.35.0 钉 0.7.6.post1（12-03）。�
 ![lamport 缓冲区清零的大小按什么单位记（以 8 个 fp32 为例）](/img/in-post/operators-flowing-between-libraries-stale.svg)
 
 两个引擎平常都只用一种数据类型，Python 接口也会拦住类型不符的调用，所以碰不到这个错；自己直接调底层函数时才会碰到。
+
+#### 怎样查一个版本含不含某个提交
 
 FlashInfer 的每个小版本各有一条从 main 分出的发布分支，补丁版本发在分支上：
 
@@ -762,6 +880,8 @@ flowchart TB
 - 查法：在 FlashInfer 的完整克隆里跑 `git merge-base --is-ancestor e4e029deb v0.7.6.post1`，退出码 0 表示包含、1 表示不含。挑到发布分支上的提交哈希会变，所以退出码是 1 时，再在 `git log v0.7.6.post1` 里按 PR 号搜一遍；
 - 改钉版本前列出这几个文件上新增的提交：`git log v0.7.4..v0.7.6.post1 -- <几个文件>`。本节开头那两个提交就是这样列出来的。
 
+#### 两个引擎升级都回滚过
+
 两个引擎升 FlashInfer 都不是一次成功的：
 
 | 引擎 | 日期 | 事件 |
@@ -777,31 +897,9 @@ Table: 两个引擎升级 FlashInfer 时的回滚与绕行（2026 年）
 
 ### 4. 按 kernel 分发
 
-SGLang v1.0.0 还准备了一种复用方式：不装一个库，只按 kernel 下载。FlashAttention 3 的 kernel 可以从 Hugging Face 的 [kernel hub](# "tip: Hugging Face 上专门存放预编译 kernel 的仓库，配合 Python 包 kernels 使用：get_kernel 按仓库名和版本下载与本机 PyTorch、CUDA 匹配的构建产物并导入。") 加载，但默认配置不走这条路：
+前三节复用的单位都是一个库。SGLang v1.0.0 还准备了一种更细的：FlashAttention 3 的 kernel 可以单独从 Hugging Face 的 [kernel hub](# "tip: Hugging Face 上专门存放预编译 kernel 的仓库，配合 Python 包 kernels 使用：get_kernel 按仓库名和版本下载与本机 PyTorch、CUDA 匹配的构建产物并导入。") 下载，不装整个 FlashAttention。默认不走这条路，用的是 pip 包 `sgl-fa3==0.1.0` 里编好的一份；`SGLANG_USE_SGL_FA3_KERNEL=0` 才去 hub，加载失败又退回 `sgl-fa3`。
 
-- `python/pyproject.toml` 的必装依赖里有 `kernels>=0.14.1,<0.15`，`[tool.kernels.dependencies]` 登记了 `"kernels-community/sgl-flash-attn3" = 1`；
-- 用哪一份由环境变量 `SGLANG_USE_SGL_FA3_KERNEL` 定。默认为真，直接用 pip 包 `sgl-fa3==0.1.0` 里编好的；设成 0 才去 kernel hub，有锁文件就读本地缓存，没有就下载；出任何错都退回 `sgl-fa3`；
-- 调用时还包了一层 `_call_fa3_kernel`：带 `out` 参数调用，报「unexpected keyword argument 'out'」就去掉 `out` 再调一次，兼容不同版本的 kernel 签名。
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：SGLang v1.0.0 加载 FlashAttention 3 kernel 的路径
-flowchart TB
-    A["<b>第一次调用 FA3</b><br/>• flash_attn_with_kvcache 或 flash_attn_varlen_func<br/>• _load_fa3_kernels 带 @cache_once：每个进程只解析一次<br/>• 先读环境变量 SGLANG_USE_SGL_FA3_KERNEL"] --> E{"变量为真"}
-    E -- "是（默认）" --> SGL["<b>sgl_fa3</b><br/>• sgl-fa3==0.1.0 包里编好的 FA3"]
-    E -- "设成 0" --> HUB["<b>从 kernel hub 加载</b><br/>• 有 kernels.lock：load_kernel 按锁文件读本地缓存<br/>• 没有：get_kernel(repo, revision=#quot;v1#quot;) 下载<br/>• repo：kernels-community/sgl-flash-attn3"]
-    HUB -- "抛任何异常" --> SGL
-    HUB -- "加载成功" --> CALL["<b>_call_fa3_kernel(kernel, ..., out=out)</b><br/>• 不认 out 参数：去掉 out 再调一次"]
-    SGL --> CALL
-```
-
-**说明**：
-
-- **默认部署里 hub 这条路不执行**：`kernels` 包装了、依赖也登记了，FA3 仍来自 `sgl-fa3`。要换成 hub 上的版本，启动前设 `SGLANG_USE_SGL_FA3_KERNEL=0`；
-- 回退接住的是 `except Exception`：没联网、锁文件对不上、hub 上没有匹配本机 PyTorch 与 CUDA 的构建，结果都一样，打一条警告后用 `sgl-fa3`。设了 0 却怀疑没生效时，在日志里搜「Rollback to implementation from sgl-fa3」，警告里带着锁文件路径和异常原文；
-- 选择只在进程里第一次调用时做一次，结果被 `@cache_once` 缓存；之后改环境变量不影响正在运行的进程。
-
-按 kernel 分发让复用的粒度从「一个库」变成「一个 kernel」：一个引擎可以只取 FA3，不装整个 FlashAttention；代价是每个 kernel 各有一个版本，签名差异要像 `_call_fa3_kernel` 这样逐个兜住。三种接入方式各适合什么，是[《依赖、构建与交付》](/dependencies-build-and-delivery.html)的内容。
+好处是一个引擎可以只取它要的那个 kernel，代价是每个 kernel 各有一个版本，签名差异要逐个兜住。加载代码、锁文件与回退，见[《依赖、构建与交付》](/dependencies-build-and-delivery.html#4-运行时接入vllm-的插件与-sglang-的-kernel-hub)。
 
 ### 5. 小结
 
@@ -815,7 +913,7 @@ flowchart TB
 
 ### 1. torchtitan 的 RMSNorm
 
-训练侧最清楚的例子是 torchtitan 的 RMSNorm。它在 torchtitan 的 git 历史里经过了四个阶段：
+torchtitan 的 RMSNorm 原来是自己写的 Triton kernel，后来换成 PyTorch 的。两个仓库的提交按日期排开：
 
 | 日期 | 仓库 | 提交 | RMSNorm 在哪里 |
 |---|---|---|---|
@@ -906,24 +1004,22 @@ FlashAttention 这一行，方向和第四章的 vLLM 正好相反。PyTorch 先
 
 > **一个算子下沉之后出了回归，由谁来承担、怎样止血？[^q6]**
 
-### 1. 下沉的四条判据
+### 1. 什么时候该挪：四条判据随时间怎样变
 
-前面几章的例子可以归成四条判据。每一条都对应一个能在仓库历史里查的问题：
+一个算子该在哪一层，由[《算子的放置判据》](/operator-placement-criteria.html)的六条判据定，那是某个时间点上的读数。算子会流动，是因为读数在变。跟时间有关的是四条：
 
-| 判据 | 在仓库里查什么 | 指向下沉 | 指向留在引擎 |
+| 判据 | 在仓库历史里查什么 | 变成这样，就该下沉 | 变成这样，就该拿回或留下 |
 |---|---|---|---|
-| 复用面 | 别的引擎、框架里有没有同一个计算的实现或调用 | 融合 all-reduce + RMSNorm：TensorRT-LLM、SGLang、vLLM 都要 | MiniMax 的 Q、K all-reduce + RMSNorm：只有一个模型用 |
-| 接口稳定度 | 契约里有没有引擎私有状态；接口最近改了几次 | PagedAttention 的读路径：块表作为显式参数 | custom all-reduce：CUDA Graph 捕获时要回调引擎的进程组 |
-| 迭代速度 | 引擎对它的改动频率；需要等上游几次发版 | bf16 GEMM：引擎从不改 cuBLAS | FlashAttention：一年改 35 次钉的提交；DeepGEMM：改成分支后不到三个月改了 20 次 |
-| 谁承担回归 | 出问题时谁能修 kernel、谁能关开关 | 库团队修 kernel，引擎保留开关和回退（本章第 3 节） | 引擎没有回退、又不能等上游时 |
+| 复用面 | 别的引擎、框架什么时候开始有同一个计算 | 出现第二个使用方：融合 all-reduce + RMSNorm 先有 TensorRT-LLM，2025 年 7 月 SGLang、vLLM 都要 | 一直只有一个模型用：MiniMax 的 Q、K all-reduce + RMSNorm |
+| 接口稳定度 | 引擎的私有状态什么时候从契约里拆出去；接口最近改了几次 | 状态变成显式参数：PagedAttention 的块表；或只在初始化时传一次：融合 all-reduce 的工作区 | 拆不出去：custom all-reduce 录完 CUDA Graph 要登记地址 |
+| 迭代速度 | 引擎多久改一次它，要等上游几次发版 | 引擎不再改 kernel，只改上限和匹配条件 | 改得更勤：FlashAttention 一年改 35 次钉的提交；DeepGEMM 改成分支后不到三个月改了 20 次 |
+| 谁承担回归 | 出问题时谁能修 kernel、谁能关开关 | 库团队修 kernel，引擎保留开关和回退（本章第 3 节） | 引擎没有回退、又不能等上游 |
 
-Table: 下沉的四条判据与本文的例子
+Table: 四条判据随时间怎样变，各指向哪个方向
 
-四条判据和[《算子的放置判据》](/operator-placement-criteria.html)的六条是同一组观察换了时间视角：放置判据问「现在该在哪层」，这四条问「什么时候该挪」。复用面变大、接口稳定下来，就该往下挪；迭代速度变快，或者下层承担不了回归，就该往回拿。
+下面拿两个真实的选择逐条套一遍。
 
-拿两个真实的选择，逐条套这四条判据。
-
-**例子一：2025 年 7 月，vLLM 要不要改用 FlashInfer 的融合 all-reduce + RMSNorm。**
+#### 例子一：2025 年 7 月，vLLM 要不要改用 FlashInfer 的融合 kernel
 
 - 复用面：TensorRT-LLM 写了它，FlashInfer 06-18 移植、06-30 随 v0.2.7 发布，SGLang 07-02 已经接入。不止一个使用方；
 - 接口稳定度：契约是张量加一个工作区，进程组只在创建工作区时用一次，不碰引擎的录图流程（第三章第 4 节）；
@@ -931,7 +1027,9 @@ Table: 下沉的四条判据与本文的例子
 - 谁承担回归：FlashInfer 修 kernel；vLLM 保留自己的两个 kernel，出问题能关掉；
 - 结论：**下沉，但保留回退、先做成可选**。这正是 #20691 的做法，215 天后才默认打开。
 
-**例子二：2026 年 4 月，MiniMax 的 Q、K 做 RMSNorm 前要先跨卡 all-reduce 方差，这个 kernel 放哪。**
+#### 例子二：2026 年 4 月，MiniMax 的跨卡 RMSNorm 放哪
+
+MiniMax 对 Q、K 做 RMSNorm 之前，要先跨卡 all-reduce 平方和。
 
 - 复用面：只有 MiniMax 一族模型需要（经 `layers/minimax_rms_norm/rms_norm_tp.py` 调用）；
 - 接口稳定度：输入是这个模型把 Q、K、V 拼在一起的投影输出，还要传本卡上 Q、K 各占多宽，契约和这个模型的注意力结构绑在一起；
@@ -954,17 +1052,21 @@ Table: 下沉的四条判据与本文的例子
 
 ### 3. 三种代价
 
+#### 各有多大
+
 无论往哪个方向挪，都会付出下面三种代价：
 
 | 代价 | 本文的例子 | 量级 |
 |---|---|---|
-| 双份维护 | vLLM 的 custom all-reduce 在 vLLM、SGLang、FlashInfer 各有一份；融合 all-reduce 下沉后 vLLM 仍维护自己的两个 kernel 作回退 | 每份各修各的 bug；SGLang 的 custom all-reduce 799 行，vLLM 的 364 行（[《算子的放置判据》](/operator-placement-criteria.html)） |
+| 双份维护 | vLLM 的 custom all-reduce 在 vLLM、SGLang、FlashInfer 各有一份；融合 all-reduce 下沉后 vLLM 仍维护自己的两个 kernel 作回退 | 每份各修各的 bug；SGLang 的 custom all-reduce 799 行，vLLM 的 364 行（[《算子的放置判据》](/operator-placement-criteria.html#2-跨框架复用)） |
 | 版本错配 | vLLM 钉 FlashInfer 0.7.6.post1、SGLang 钉 0.7.4；FlashAttention 分支与上游的共同祖先停在 05-27 | 同一个函数在两个引擎里能力不同；分支最近一次同步 +33942 / −7102 行 |
 | 跨仓库调试 | vLLM 为 flashinfer#1223 写的 PDL 完成时机绕行；SGLang 的 `_FixedTorchDistBackend` | 现象在引擎里，原因在库里，修复要等库发版、引擎改钉版本 |
 
 Table: 下沉与上浮的三种代价
 
-跨仓库调试最典型的一次，是 vLLM 在 DeepSeek V3 NVFP4 上遇到的问题。融合 all-reduce 在 2026-02-11 默认打开，四天后发现这个组合出错。vLLM 先在引擎这一侧止血，按模型和量化格式关掉默认值：
+#### 例子：DeepSeek V3 NVFP4 出错，引擎先止血
+
+融合 all-reduce 在 2026-02-11 默认打开，四天后 vLLM 发现它在 DeepSeek V3 的 NVFP4 量化上出错。vLLM 先在引擎这一侧止血，按模型和量化格式关掉默认值：
 
 ```python title="vllm/model_executor/models/config.py：DeepseekV3ForCausalLM.verify_and_update_config（vLLM 提交 23d825aba1，2026-02-15，节选）"
 class DeepseekV3ForCausalLM(VerifyAndUpdateConfig):
@@ -1016,7 +1118,7 @@ flowchart TB
 
 **说明**：
 
-- 第一问是状态：带着引擎私有状态的算子沉下去，代价最高（[《算子的放置判据》](/operator-placement-criteria.html)）；融合 all-reduce 能下沉，是因为进程组在工作区创建时传一次；
+- 第一问是状态：带着引擎私有状态的算子沉下去，代价最高（[《算子的放置判据》](/operator-placement-criteria.html#2-为什么状态耦合优先)）；融合 all-reduce 能下沉，是因为进程组在工作区创建时传一次；
 - 第三问决定「下沉」还是「放一份到库里、但引擎维护分支」：两者的代码都在领域库那一层，差别在谁决定什么时候改；
 - 最后一问决定什么时候删：回退路径还承担着某个平台、某种配置，或者是出了回归时止血的那条路，就不删。
 
@@ -1039,9 +1141,13 @@ flowchart TB
     M4 -. "条件满足才走" .-> M5
 ```
 
-**① 判断何时迁。** 本章第 1 节例子一套过了四条判据。除此之外还要三个工程上的前提：库发了能钉住的版本（v0.2.7，06-30）；目标硬件在库的支持范围里（07-14 起 H100 可用）；在引擎自己的形状上有收益。前两个在 07 月就满足了，第三个靠后面的对拍和基准慢慢证明。
+#### ① 判断何时迁
 
-**② 接口适配。** 旧实现是 vLLM 的两个算子，新实现是 FlashInfer 的一个 Python 函数，中间要一层适配。vLLM 把它注册成自己的自定义算子：
+本章第 1 节例子一套过了四条判据。除此之外还要三个工程上的前提：库发了能钉住的版本（v0.2.7，06-30）；目标硬件在库的支持范围里（07-14 起 H100 可用）；在引擎自己的形状上有收益。前两个在 07 月就满足了，第三个靠后面的对拍和基准慢慢证明。
+
+#### ② 接口适配
+
+旧实现是 vLLM 的两个算子，新实现是 FlashInfer 的一个 Python 函数，中间要一层适配。vLLM 把它注册成自己的自定义算子：
 
 ```python title="vllm/compilation/passes/fusion/allreduce_rms_fusion.py：注册融合算子（vLLM v0.35.0，节选）"
 direct_register_custom_op(
@@ -1073,10 +1179,12 @@ direct_register_custom_op(
 
 Table: 旧算子与 FlashInfer 融合函数的参数对应（vLLM v0.35.0 的 `call_trtllm_fused_allreduce_norm`）
 
-- 换一种做法会坏在哪：假如适配层让 FlashInfer 写进新分配的 `norm_out`，而 `replacement` 仍按原地语义把 `allreduce_in` 当结果返回，图里后面的节点读到的就是 all-reduce 前的部分和。用第二章的玩具数，GPU 0 会把 [1, 2] 当成 RMSNorm 的输出往下传，而不是 [1.398, 0.232]。这类错不报错，只在对拍时显形；
+- 换一种做法会坏在哪：假如适配层让 FlashInfer 写进新分配的 `norm_out`，而 `replacement` 仍按原地语义把 `allreduce_in` 当结果返回，图里后面的节点读到的就是 all-reduce 前的部分和。用第二章那组数，GPU 0 会把 [1, 2] 当成 RMSNorm 的输出往下传，而不是 [1.398, 0.232]。这类错不报错，只在对拍时显形；
 - 库的接口会变，适配层还要探测：导入时检查 `allreduce_fusion` 与 `create_allreduce_fusion_workspace` 两个函数都在，才把 `flashinfer_comm` 设成非空。2026-02-09 的 #33985 从旧的 `trtllm_allreduce_fusion` 换到这两个统一接口，改的就是这一层。
 
-**③ 双实现对拍。** 新旧两条路径同时存在，正好拿旧的当参考。vLLM 的单元测试拿一个带 4 个 all-reduce 的小模型，不编译跑一遍（旧路径），用带 `AllReduceFusionPass` 的后端编译后再跑一遍（新路径），两份输出比较：
+#### ③ 双实现对拍
+
+新旧两条路径同时存在，正好拿旧的当参考。vLLM 的单元测试拿一个带 4 个 all-reduce 的小模型，不编译跑一遍（旧路径），用带 `AllReduceFusionPass` 的后端编译后再跑一遍（新路径），两份输出比较：
 
 ```python title="tests/compile/passes/distributed/test_fusion_all_reduce.py：两条路径对拍（vLLM v0.35.0，节选）"
 compiled_model = torch.compile(model, backend=backend)
@@ -1097,12 +1205,14 @@ backend.check_after_ops(model.ops_in_model_after())
 
 **说明**：
 
-- [容忍度](#tol)是 atol、rtol 都取 0.01。代入第二章玩具数的第一个输出 1.3984375：允许差 0.01 + 0.01 × 1.3984 = 0.02398，bf16 在这里一格是 0.0078125，所以**差 3 格以内算通过，差 4 格失败**（`assert_close` 实测：1.421875 通过，1.4296875 报错）；
+- [容忍度](#tol)是 atol、rtol 都取 0.01。代入第二章那组数的第一个输出 1.3984375：允许差 0.01 + 0.01 × 1.3984 = 0.02398，bf16 在这里一格是 0.0078125，所以**差 3 格以内算通过，差 4 格失败**（`assert_close` 实测：1.421875 通过，1.4296875 报错）；
 - 光比数值不够，还要[数替换了几处](#count)：模型里有 4 个 all-reduce，`matched_count` 必须是 4，并检查替换后的图里只剩 `flashinfer_trtllm_fused_allreduce_norm`。**换一种做法会坏在哪**：只比数值、不数替换，假如 pattern 因为某次重构一处也没匹配上，编译后的图和不编译完全一样，`assert_close` 必然通过，测试是绿的，新实现却一次也没被调用；
 - 端到端测试 `tests/compile/fusions_e2e/test_tp2_ar_rms.py` 在两卡上跑真实模型的缩小版（4 层、随机权重），从日志里用正则 `allreduce_rms_fusion.py:\d+] Replaced (\d+) patterns` 取替换次数，Llama 3 8B 期望 `n_layers * 2 + 1`，32 层就是第二章第 1 节算的 65；
 - 性能对拍用 #24248 加入的基准，两卡上比融合与不融合在贯穿例子形状上的时间：`torchrun --nproc_per_node=2 benchmarks/kernels/benchmark_fused_collective.py --num-tokens 64 8192 --hidden-dim 4096`。`FI_ALLREDUCE_FUSION_MAX_SIZE_MB` 那张上限表就是按这类基准调出来的。
 
-**④ 切换开关。** 开关是 `PassConfig.fuse_allreduce_rms`，有三层：
+#### ④ 切换开关
+
+开关是 `PassConfig.fuse_allreduce_rms`，有三层：
 
 ```python title="vllm/config/vllm.py：-O2 下的默认值（vLLM v0.35.0，节选）"
 def enable_allreduce_rms_fusion(cfg: "VllmConfig") -> bool:
@@ -1119,7 +1229,7 @@ def enable_allreduce_rms_fusion(cfg: "VllmConfig") -> bool:
     )
 ```
 
-节选省略了 ROCm 的分支。
+节选省略了两处：批不变模式（`VLLM_BATCH_INVARIANT`）下直接返回假的检查，以及 ROCm 的分支。
 
 **说明**：
 
@@ -1127,7 +1237,9 @@ def enable_allreduce_rms_fusion(cfg: "VllmConfig") -> bool:
 - 用户的开关在命令行上：`vllm serve <模型> -cc.pass_config.fuse_allreduce_rms=False`，等价于 `--compilation-config '{"pass_config": {"fuse_allreduce_rms": false}}'`（vLLM v0.35.0 的 `docs/design/fusions.md`）。排查问题时，这一行就是在新旧实现之间切换的开关；
 - 默认打开的范围改过几次：最初是 9.0 及以上都开；四天后收窄到 9.0 和 10.0，并按模型关掉 DeepSeek V3 的 NVFP4；到 v0.35.0 放宽成 10.x 一族，同时批不变模式下不融合，因为融不融合取决于这一步有多少 token。
 
-**⑤ 删除旧实现。** 这一步还没有发生，也不会因为这次迁移发生。原因在于旧的两个 kernel 不只是融合 all-reduce 的回退：
+#### ⑤ 删除旧实现：还没有发生
+
+这次迁移不会走到这一步，因为旧的两个 kernel 不只是融合 all-reduce 的回退：
 
 | 配置（vLLM v0.35.0） | all-reduce 走谁 | 加残差 + RMSNorm 走谁 |
 |---|---|---|
@@ -1145,9 +1257,9 @@ Table: vLLM v0.35.0 里旧实现仍在承担的配置
 - 对照 PagedAttention：它被删，是因为默认后端换掉之后，它在任何配置里都不再是主实现，最后 216 天只剩测试和基准调用。**一个旧实现能删的条件，是它只剩下「回退」这一个角色，并且这个回退也有了别的去处**；
 - 所以这次迁移的终点不是删除，而是让旧 kernel 退回到它在别的格子里的主业。真要删，删的是适配层：哪天 vLLM 决定不再用 FlashInfer 的融合 kernel，要拆的是 `AllReduceFusionPass` 和 `flashinfer_all_reduce.py` 里为它建工作区的那部分。
 
-### 6. 迁移中最常见的三类坑
+### 6. 迁移后的三类坑
 
-新旧实现并存、跨两个仓库，出问题时现象在引擎里，原因可能在库里、在适配层里，也可能在版本上。三类最常见的坑，都用本文的真实事件说明：
+新旧实现并存、跨两个仓库，出问题时现象在引擎里，原因可能在库里、在适配层里，也可能在版本上。先按这个顺序定位：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -1163,7 +1275,7 @@ flowchart TB
     Q3 -- "一致" --> R5["<b>修适配层或按条件关默认值</b><br/>• 等库修好、升钉版本后再打开"]
 ```
 
-**坑一：数值不一致。**
+#### 坑一：数值不一致
 
 - **症状**：2026-05-20 的一次优化（#43103）想让小 batch 更早放下一个 kernel 开跑。之后一次只有几个 token 的形状上出现 NaN；
 - **定位**：两步。大 batch 正常、小 batch 才坏，说明和按 token 数走的分支有关；用 `-cc.pass_config.fuse_allreduce_rms=False` 关掉融合，NaN 消失，问题就在融合这条路上。再对照最近的改动，找到这个参数；
@@ -1171,25 +1283,39 @@ flowchart TB
 
 ![完成信号发早了，下一个 kernel 读到没写好的数据（长度是示意）](/img/in-post/operators-flowing-between-libraries-early-signal.svg)
 
-- **修法**：2026-06-18 的 #45448 让 one-shot 一律写完再发信号。从引入到修复 29 天，只改了适配层的一行参数，没有等 FlashInfer 发版。
+- **修法**：2026-06-18 的 #45448 让 one-shot 一律写完再发信号。从引入到修复 29 天，只改了适配层的一行参数，没有等 FlashInfer 发版。这个参数（`trigger_completion_at_end`）只对 `trtllm` 后端起作用，`mnnvl` 忽略它。
 
 第 3 节的 DeepSeek V3 NVFP4 则相反：问题在库里，引擎这边只能按条件关默认值，等 FlashInfer 0.6.4 修好再打开。**同样是数值问题，出在适配层的引擎自己修，出在 kernel 里的只能关开关、等库发版**。
 
-**坑二、坑三：没有报错，只是慢。** 新实现没被用上，引擎悄悄走了旧路：
+#### 坑二与坑三：没有报错，只是慢
 
-| | 坑二：版本错配 | 坑三：静默回退 |
+新实现没被用上，引擎悄悄走了旧路。原因有两类：**版本错配**，装的 FlashInfer 不是引擎钉的那个，太旧就没有要用的函数；**静默回退**，工作区建不起来，引擎自动停用融合。两类的症状一样，按下面的顺序查，贯穿例子（两卡、32 层）的期望值写在每一步里：
+
+**1、数替换次数。** 用 `VLLM_LOGGING_LEVEL=DEBUG` 启动，在日志里找 `Replaced N patterns`。每张卡、每个做了替换的编译区间各打一行，N 应当是 2 × 层数 + 1，所以期望看到两行 `Replaced 65 patterns`。数对了，新实现就在用，慢的原因在别处。
+
+**2、没有这一行，或 N 是 0，看 pass 停用的原因。** 三条日志各指向一类原因：
+
+| 日志里有 | 说明 | 怎么修 |
 |---|---|---|
-| 怎么回事 | 装的 FlashInfer 不是引擎钉的那个：太旧就没有要用的函数，融合整个停用 | 工作区建不起来，引擎自动退回旧实现 |
-| 看什么 | `pip show flashinfer-python` 对 `requirements/cuda.txt` | 用 `VLLM_LOGGING_LEVEL=DEBUG` 启动，数日志里的 `Replaced N patterns`，应是 2 × 层数 + 1 |
-| 怎么修 | 装回钉的版本 | 按日志修工作区；上线前把替换次数当成一项检查 |
+| `Flashinfer is not installed or comm module not found, skipping allreduce fusion pass` | 版本错配：导入时没找到 `allreduce_fusion` 等函数 | 第 3 步 |
+| `Failed to initialize Flashinfer allreduce workspace. Flashinfer allreduce-norm fusion will be disabled.` | 静默回退：两种后端的工作区都建不起来 | 往前找 `Failed to initialize FlashInfer All Reduce workspace: …`，里面有具体的报错 |
+| `falling back to trtllm backend for single node` | 只是从 `mnnvl` 换到 `trtllm`，融合还在 | 不用修；机器本该有 NVSwitch 多播时才查硬件 |
 
-Table: 迁移后变慢却不报错的两类原因
+Table: 融合没生效时的三条日志（vLLM v0.35.0）
 
-**回退路径要么被测试持续执行，要么就当它已经坏了**：第 ③ 步的单测每次都拿不融合的路径当参考跑一遍，旧路径才不会在没人走的时候悄悄坏掉。逐条的日志原文和绕行开关在[附录](#十附录接入对照与排查清单)。
+**3、对版本。** `pip show flashinfer-python`，和 vLLM 的 `requirements/cuda.txt` 里钉的 `flashinfer-python==0.7.6.post1` 比，不一样就装回钉的版本。
+
+版本错配还有一种表现不是慢，是录 CUDA Graph 时卡住：`mnnvl` 后端依赖 FlashInfer 0.6.12 起的一处修复（vLLM issue #35772），手动装了更旧的就会碰到。一时装不回，用 `VLLM_FLASHINFER_ALLREDUCE_BACKEND=trtllm` 绕开，或者关掉融合。补丁也属于这一类：SGLang 那份 diff 只对 0.6.15 有效，`patch --dry-run` 让错配在构建镜像时就失败。
+
+#### 上线前：让静默的回退出声，让旧路径一直有人走
+
+- **新实现有没有被用上，当成一项检查**：像端到端测试那样数一遍替换次数，不对就不上线；
+- **旧路径要一直被执行**：第 ③ 步的单测每次都拿不融合的路径当参考跑一遍，它才不会在没人走的时候悄悄坏掉。**回退路径要么被测试持续执行，要么就当它已经坏了**；
+- **先查自己的并行配置**：v0.35.0 的 `docs/design/fusions.md` 写明 TP+DP、TP+PP 组合下这个融合目前是坏的（issue #34458、#35426），而默认值仍会打开它，要用户显式关掉。
 
 ### 7. 小结
 
-- 下沉看四条判据：复用面、接口稳定度、迭代速度、谁承担回归；上浮的理由是打补丁、钉提交、发版节奏和交付方式；
+- 什么时候挪，看四条判据怎样变：复用面、接口稳定度、迭代速度、谁承担回归；上浮的理由是打补丁、钉提交、发版节奏和交付方式；
 - 三种代价：双份维护、版本错配、跨仓库调试；
 - 下沉之后的回归由库修 kernel、引擎关开关；能止血的前提是引擎留着回退路径；
 - 一次迁移五步：判断何时迁、接口适配（自定义算子、参数与原地语义逐个对应、接口探测）、双实现对拍（数值容差加替换次数，再加基准）、三态开关、删除旧实现；旧实现只剩回退这一个角色时才能删；
@@ -1197,11 +1323,11 @@ Table: 迁移后变慢却不报错的两类原因
 
 ## 八、本文小结
 
-1. **一个融合算子经过三个仓库**：源头是 TensorRT-LLM，2025-06-18 移植进 FlashInfer，7 月被 SGLang 和 vLLM 接入，215 天后才在 vLLM 里默认打开。旧的两个 kernel 没有删：两卡默认配置下全部融合，四卡时 256 个 token 以上仍走分开的两步。FlashInfer 接过 kernel，也接过了它要的状态：每张卡约 512 MiB 的工作区。
+1. **一个融合算子经过三个仓库**：源头是 TensorRT-LLM，2025-06-18 移植进 FlashInfer，7 月被 SGLang 和 vLLM 接入，215 天后才在 vLLM 里默认打开。旧的两个 kernel 没有删：两卡默认配置下全部融合，四卡时 256 个 token 以上仍走分开的两步。FlashInfer 接过 kernel，也接过了它要的状态：两卡、8192 个 token 时，每张卡的工作区 `mnnvl` 后端约 384 MiB，`trtllm` 约 512 MiB。
 2. **下沉分三步**：库里有了、引擎切过去并保留回退、引擎删掉自己的。PagedAttention 走完了三步（2026-07-02 删除 1472 行，ROCm 的一份还在）；vLLM 的 custom all-reduce 被复制进 SGLang 与 FlashInfer，但没有引擎用库里的那份副本，这是复制，不是下沉；2026-08-20 起顶替它一半工作的，是工作区式的 `allreduce_fusion`。
 3. **拿回有四种程度**：钉上游、维护分支、装好后打补丁、移植进引擎。vLLM v0.35.0 的 8 个外部项目里 7 个用自己组织下的仓库，1 个钉上游。
 4. **FlashAttention 一直是分支，DeepGEMM 中途改成分支**：前者因为 vLLM 一直在改它，一年改 35 次钉的提交；后者先钉上游 160 天，直到上游的正式版丢了 vLLM 要的两处移植，才改成分支。
-5. **跨引擎复用时 kernel 一份、接入代码两份**：vLLM 在编译 pass 里替换，SGLang 在模型层调用；能力探测、对库问题的绕行各写各的；钉的版本不同，同一个函数在 0.7.6.post1 里比 0.7.4 多一处修复和一种 FP8 模式。
+5. **跨引擎复用时 kernel 一份、接入代码两份**：vLLM 在编译 pass 里替换、先试 `mnnvl` 后端，SGLang 在模型层调用、H100 单机用 `trtllm`，one-shot 的门槛从 64 个 token 到 16384 个不等；能力探测、对库问题的绕行各写各的；钉的版本不同，同一个函数在 0.7.6.post1 里比 0.7.4 多一处修复和一种 FP8 模式。
 6. **沉到框架时契约不变**：torchtitan 删掉自己的 Triton RMSNorm，接受约 1.1% 的吞吐差距改用 `nn.RMSNorm`，PyTorch v2.9.0 的 `_fused_rms_norm` 让它不改代码就拿到融合 kernel；`rms_norm` 对 channels-last、复数、数据类型不一致的输入退回原语组合。
 7. **判据与代价**：下沉看复用面、接口稳定度、迭代速度、谁承担回归；任何方向的挪动都带来双份维护、版本错配、跨仓库调试。下沉后的回归由库修 kernel、引擎关开关，引擎留着的回退路径就是止血的那条路。
 8. **迁移的五步与三类坑**：判断何时迁、接口适配、双实现对拍、三态开关、删除旧实现。旧实现只剩「回退」这一个角色时才能删。出了问题先关开关，分清是新路还是旧路，再查版本、数替换次数。
@@ -1220,43 +1346,49 @@ Table: 迁移后变慢却不报错的两类原因
    第一版在算子内部判断：超过 `_FI_MAX_SIZES`（TP=2 时 1 MiB）就调 vLLM 自己的 all-reduce，再调 `torch.ops._C.fused_add_rms_norm`。v0.35.0 里回退换到编译区间：`AllReduceFusionPass.is_applicable_for_range` 只在区间上界不超过 `max_token_num` 时替换，超过的区间图里保留 all-reduce 和 RMSNorm 两步，all-reduce 由通信层按大小选实现。但贯穿例子（H100、两卡、`vllm serve` 默认）里上限 64 MiB 折合 8192 个 token，正好等于 `max_num_batched_tokens`，`_set_compile_ranges` 不加切点，只有 `Range(1, 8192)` 一个区间，全部融合；四卡时上限 2 MiB 折合 256 个 token，才会切出不融合的 `Range(257, 8192)`。
    </details>
 
-3. vLLM 对 DeepGEMM 钉上游的 160 天里，付出了哪三样代价？后来为什么改成维护分支？
+3. 贯穿例子的模型改用 TP=8，batch 128 的 decode 步里，all-reduce 后面那次 RMSNorm 由谁执行？为什么和 batch 64 不同？
+
+   <details markdown="1"><summary>答案</summary>
+   由 Inductor 生成的 Triton kernel 执行（框架与编译器层），all-reduce 由 vLLM 的通信层另外按大小选实现。H100 上 TP=8 的融合上限是 0.5 MiB，每个 token 的隐藏状态 4096 × 2 字节 = 8 KiB，上限折合 64 个 token；batch 128 超过上限，落在另一个编译区间，那个区间的图不做融合替换。batch 64 正好等于上限，仍然融合。
+   </details>
+
+4. vLLM 对 DeepGEMM 钉上游的 160 天里，付出了哪三样代价？后来为什么改成维护分支？
 
    <details markdown="1"><summary>答案</summary>
    代价：一是 pybind11 绑定链接 CPython 私有符号，要为每个 Python 版本各编一份 `.so`（2026-05-01 试过改成一份，第二天回滚）；二是它不在 stable ABI 上，`check-torch-abi.py` 的白名单只能放行 `third_party/deep_gemm/_C*.so`；三是上游 Python 接口会变，`vllm/utils/deep_gemm.py` 要维护兼容层，用 `getattr` 逐个探测函数。改成分支的直接原因不是这三样，而是上游 2.8.0 正式版没有带上 `nv_dev` 里的 SM120 移植和 H100 的 paged-MQA 移植：留在 `nv_dev` 就升不了级，升到正式版就丢功能。分支在正式版上补五个提交，两边都要到了；前两样代价随后也在分支里消掉，兼容层还在。
    </details>
 
-4. SGLang 在 Kimi K3 镜像里给 FlashInfer 打的补丁属于哪一种「拿回」？它活了多久，为什么能删？
+5. SGLang 在 Kimi K3 镜像里给 FlashInfer 打的补丁属于哪一种「拿回」？它活了多久，为什么能删？
 
    <details markdown="1"><summary>答案</summary>
    属于「装好后打补丁」：不 fork，在 Dockerfile 里把一份 5639 行的 diff 用 `patch` 打进已安装的 FlashInfer 0.6.15。2026-07-29 加入，08-12 随「Bump FlashInfer to 0.6.17 and remove Kimi K3 workarounds」删除，活了 14 天。能删应是因为 0.6.17 已包含需要的改动（按升级与删除同在一个提交推断）；这份 diff 只对 0.6.15 有效，所以补丁在的时候 FlashInfer 的版本被钉死。
    </details>
 
-5. FlashInfer 0.7.6.post1 发布于 12-03，#9949 在 11-26 就进了 main，0.7.6.post1 里有没有它？怎么查？
+6. FlashInfer 0.7.6.post1 发布于 12-03，#9949 在 11-26 就进了 main，0.7.6.post1 里有没有它？怎么查？
 
    <details markdown="1"><summary>答案</summary>
    没有。0.7.6 的发布分支在 11-20 从 main 分出，之后只挑了一部分提交过去，#9949 不在其中。发版日期晚于提交日期，说明不了包含关系。在 FlashInfer 的完整克隆里跑 `git merge-base --is-ancestor e4e029deb v0.7.6.post1`，退出码 1 表示不含；挑选过去的提交哈希会变，还要在 `git log v0.7.6.post1` 里按 PR 号搜一遍。
    </details>
 
-6. torchtitan 在 2025-03-19 改用 `nn.RMSNorm` 时，提交说明记录的吞吐变化是多少？这个差距后来怎样补回来？
+7. torchtitan 在 2025-03-19 改用 `nn.RMSNorm` 时，提交说明记录的吞吐变化是多少？这个差距后来怎样补回来？
 
    <details markdown="1"><summary>答案</summary>
    Llama 8B 上每秒 token 数从 5233 降到 5173，约 1.1%。当时的 `nn.RMSNorm` 是原语组合；2025-07-18 PyTorch 合入 CUDA 融合 kernel `_fused_rms_norm`（v2.9.0），`rms_norm` 在输入不是 channels-last、不是复数、权重与输入数据类型一致时转给它。torchtitan 不用改代码就拿到了融合 kernel。
    </details>
 
-7. 2026-02-15 vLLM 发现融合 all-reduce 在 DeepSeek V3 NVFP4 上出错。引擎这一侧怎样止血，又怎样恢复？止血依赖什么前提？
+8. 2026-02-15 vLLM 发现融合 all-reduce 在 DeepSeek V3 NVFP4 上出错。引擎这一侧怎样止血，又怎样恢复？止血依赖什么前提？
 
    <details markdown="1"><summary>答案</summary>
    止血：`DeepseekV3ForCausalLM.verify_and_update_config` 在模型是 NVFP4 量化、用户没有显式设置时把 `fuse_allreduce_rms` 设成 False，用户显式打开则只打警告。恢复：02-20 把 `flashinfer-python` 从 0.6.3 升到 0.6.4，删掉这段代码，重新默认打开。前提是 vLLM 一直保留着不融合的路径：关掉 pass，图里回到 all-reduce 加 RMSNorm 两步，仍能运行。
    </details>
 
-8. 把 vLLM 的单元测试里那行 `assert all_reduce_fusion_pass.matched_count == 4` 删掉，只留 `assert_close(..., atol=1e-2, rtol=1e-2)`，会漏掉什么样的错误？第二章玩具数的第一个输出是 bf16 的 1.3984375，融合路径的结果要差几格 bf16 才会让 `assert_close` 失败？
+9. 把 vLLM 的单元测试里那行 `assert all_reduce_fusion_pass.matched_count == 4` 删掉，只留 `assert_close(..., atol=1e-2, rtol=1e-2)`，会漏掉什么样的错误？第二章那组数的第一个输出是 bf16 的 1.3984375，融合路径的结果要差几格 bf16 才会让 `assert_close` 失败？
 
    <details markdown="1"><summary>答案</summary>
    会漏掉「新实现根本没被用上」：如果 pattern 因为重构一处也匹配不上，编译后的图和不编译一样，两边输出逐位相同，`assert_close` 必然通过，测试是绿的，FlashInfer 的 kernel 却一次也没被调用。所以要同时数替换次数（单测 4 处，端到端 Llama 3 8B 是 `2 × 层数 + 1`，32 层 65 处）。容差上限是 $$0.01 + 0.01 \times 1.3984 = 0.02398$$，bf16 在 1 到 2 之间一格是 $$2^{-7} = 0.0078125$$，差 3 格（1.421875）通过，差 4 格（1.4296875）失败。
    </details>
 
-9. 一位用户在两卡 H100 上用 vLLM v0.35.0、手动装的旧版 FlashInfer 跑 Llama 3 8B，吞吐比同事的机器低，日志没有报错。按本文的定位顺序，先查什么、看哪几行日志、怎么修？
+10. 一位用户在两卡 H100 上用 vLLM v0.35.0、手动装的旧版 FlashInfer 跑 Llama 3 8B，吞吐比同事的机器低，日志没有报错。按本文的定位顺序，先查什么、看哪几行日志、怎么修？
 
    <details markdown="1"><summary>答案</summary>
    先确认新实现有没有被用上：用 `VLLM_LOGGING_LEVEL=DEBUG` 启动，找 `Replaced N patterns`，和 65 比；再看有没有 warning「Flashinfer is not installed or comm module not found, skipping allreduce fusion pass」（旧版 FlashInfer 没有 `allreduce_fusion` / `create_allreduce_fusion_workspace`，导入探测失败，pass 静默停用），以及工作区的「Initialized FlashInfer Allreduce norm fusion workspace with backend=…」或「Failed to initialize …」。然后 `pip show flashinfer-python`，对 vLLM `requirements/cuda.txt` 钉的 `0.7.6.post1`。修法是装回钉的版本；装不回又在默认的 `mnnvl` 后端上遇到录图卡住，可以设 `VLLM_FLASHINFER_ALLREDUCE_BACKEND=trtllm`，或用 `-cc.pass_config.fuse_allreduce_rms=False` 关掉融合。
@@ -1264,52 +1396,33 @@ Table: 迁移后变慢却不报错的两类原因
 
 [《系列总结与通关自测》中的 RMSNorm 通关任务](/operator-engineering-series-recap-and-self-test.html#rmsnorm-consumers)把这个迁移缩到两个消费方：分别接入，共用一套契约测试，在支持矩阵里签字，再按同一份记录切默认或回滚。
 
-## 十、附录：接入对照与排查清单
-
-### 1. 两个引擎接入融合 all-reduce 的完整对照
+## 十、附录：两个引擎接入融合 all-reduce 的完整对照
 
 | | vLLM v0.35.0 | SGLang v1.0.0 |
 |---|---|---|
 | 在哪里调用 | 编译 pass `AllReduceFusionPass` 把图里的 all-reduce + RMSNorm 换成自定义算子 | 模型层：`layernorm.py` 的 RMSNorm 里直接调 `flashinfer_allreduce_residual_rmsnorm` |
-| 什么时候打开 | `-O2`、TP > 1、CUDA、capability 9.0 或 10.x、装了 FlashInfer | 用户传命令行参数 `--flashinfer-allreduce-fusion-backend`（如 `auto`、`trtllm`），默认不开；只接受 SM90 与 SM10x |
+| 什么时候打开 | `-O2`、TP > 1、CUDA、capability 9.0 或 10.x、装了 FlashInfer | 名单里的 21 个架构在 SM90 或 SM100、TP > 1 时自动设为 `auto`（还要求没开 attention DP、单机或 SM100、`moe_a2a_backend` 为 `none`）；其他模型（含 Llama）由用户传 `--flashinfer-allreduce-fusion-backend`。`--enforce-disable-flashinfer-allreduce-fusion` 强制关 |
+| 用哪个后端 | `auto`：单机先 `mnnvl`，建不起来退 `trtllm`；多机只在 Blackwell 上用 `mnnvl` | `auto`：SM90 单机 `trtllm`，SM100 `mnnvl` |
 | 怎样确认 FlashInfer 有这个接口 | `hasattr` 检查 `allreduce_fusion` 与 `create_allreduce_fusion_workspace` | 同样检查两个函数，再用 `inspect.signature` 看有没有 `group`、`comm_backend`、`trigger_completion_at_end` 三个参数 |
 | 大小上限 | 按 capability 与 TP 分表（H100、TP=2 为 64 MiB，Llama 3 8B 即 8192 个 token） | 按 `max_token_num` 创建工作区；本步超过 2048 个 token（`FUSE_ALLREDUCE_MAX_BATCH_SIZE`）不融合 |
 | 输出写到哪里 | 原地：`norm_out=None` 时写回 `allreduce_in`，残差写回 `residual` | 新分配：`torch.empty_like` 出 `norm_out`、`residual_out` |
-| 累加精度 `fp32_acc` | `True`（`FlashInferFusedAllReduceParams`）；FlashInfer 文档：只对 `trtllm` 后端生效，「Use FP32 accumulation for AllReduce」 | 也是 `True`：函数参数的默认值，RMSNorm 调用处不传 |
+| 累加精度 `fp32_acc` | `True`（`FlashInferFusedAllReduceParams`）；只对 `trtllm` 后端生效，`mnnvl` 总用 fp32 | 也是 `True`：函数参数的默认值，RMSNorm 调用处不传 |
 | one-shot / two-shot | `trtllm` 后端按 vLLM 自己的表 `_FI_ALLREDUCE_ONE_SHOT_MAX_SIZES_MB` 选（H100 两卡 32 MiB 以内 one-shot），`mnnvl` 后端交给 FlashInfer | `use_oneshot=None`，交给 FlashInfer 选 |
 | 条件不满足时 | 编译时：那个区间的图不替换 | 调用时：返回 `(None, None)`，调用方走不融合的路 |
-| 为库的问题写的绕行 | 走 one-shot 路径（16 个 token 以内总走它）时把 `trigger_completion_at_end` 设为真，避免下一个 kernel 读到未写完的缓冲区出 NaN（注释指向 flashinfer#1223） | 子类 `_FixedTorchDistBackend` 修正 FlashInfer 的 `TorchDistBackend`：广播时把组内 rank 当成全局 rank 传 |
+| 为库的问题写的绕行 | `trtllm` 后端走 one-shot 时把 `trigger_completion_at_end` 设为真，避免下一个 kernel 读到未写完的缓冲区出 NaN（注释指向 flashinfer#1223） | 子类 `_FixedTorchDistBackend` 修正 FlashInfer 的 `TorchDistBackend`：广播时把组内 rank 当成全局 rank 传 |
 
 Table: 两个引擎接入 FlashInfer 融合 all-reduce 的代码对照
 
-### 2. 变慢却不报错时的排查清单
-
-**坑二：版本错配。**
-
-- **症状**：吞吐比预期低，或者开了多播的机器上录 CUDA Graph 时卡住，没有报错；
-- **定位**：先看装的 FlashInfer 是不是引擎钉的那个：`pip show flashinfer-python` 对 `requirements/cuda.txt` 里的 `flashinfer-python==0.7.6.post1`。两种典型的错配：
-  - 版本太旧，没有统一接口：导入时的 `hasattr` 探测失败，`flashinfer_comm` 是 `None`，pass 打一条 warning「Flashinfer is not installed or comm module not found, skipping allreduce fusion pass」后什么也不做，**不报错、不融合**，只表现为慢；
-  - 版本旧到缺某个修复：`_resolve_fi_ar_backend` 单机默认选 `mnnvl`，v0.28.0 的源码注释写明这依赖 FlashInfer 0.6.12 及以后修好的一个 CUDA Graph 卡死问题（vLLM issue #35772）。手动装了更旧的 FlashInfer，默认后端就会踩回这个问题；
-- **修法**：装回钉的版本；一时装不回，用 `VLLM_FLASHINFER_ALLREDUCE_BACKEND=trtllm` 绕开 `mnnvl`，或者关掉融合。补丁也属于这一类：SGLang 那份 diff 只对 0.6.15 有效，`patch --dry-run` 让错配在构建镜像时就失败。
-
-**坑三：回退失效或静默回退。**
-
-- **症状**：一是新实现建不起来，引擎悄悄回到旧路径，只表现为慢；二是新实现出问题后想关掉止血，旧路径本身也不可用；
-- **定位**：
-  - 静默回退：工作区建不起来时，`get_fi_ar_workspace` 返回 `None`，pass 打一条 warning「Failed to initialize Flashinfer allreduce workspace. Flashinfer allreduce-norm fusion will be disabled.」后整体停用。没有 NVSwitch 多播时 `mnnvl` 先失败，日志里有「falling back to trtllm backend for single node」。拿 `VLLM_LOGGING_LEVEL=DEBUG` 启动，在日志里找 `Replaced N patterns`（每张卡、每个做了替换的编译区间各打一行），和期望的 `2 × 层数 + 1` 比，就知道新实现有没有被用上：两卡跑贯穿例子应当是两行 `Replaced 65 patterns`；
-  - 旧路径不可用：v0.35.0 的 `docs/design/fusions.md` 写明 TP+DP、TP+PP 组合下这个融合目前是坏的（issue #34458、#35426）。这些组合下默认值仍会打开它，要靠用户显式关掉，所以先确认用户的并行配置在不在这个列表里；
-- **修法**：静默回退的修法是让它不静默：上线前用端到端测试那样的方法数一遍替换次数。旧路径的可用性靠测试守着：第 ③ 步的单测每次都把不融合的路径当参考跑一遍，只要这个测试还在，回退路径就一直被执行，不会在没人走的时候悄悄坏掉。**回退路径要么被测试持续执行，要么就当它已经坏了**。
-
 [^q0]: 下沉的条件有四条：复用面大（不止一个引擎要它，如融合 all-reduce + RMSNorm 被 TensorRT-LLM、SGLang、vLLM 使用）；接口能不带引擎私有状态（PagedAttention 的读路径用块表作显式参数，融合 all-reduce 只在创建工作区时传一次进程组）；引擎不再需要频繁改它；库团队能承担 kernel 的回归，引擎保留开关与回退。下沉分三步：库里有了、引擎切过去并保留回退、引擎删掉自己的，到第三步维护负担才真正转移，PagedAttention 从库支持块表到 2026-07-02 删除隔了两年多。引擎把外部实现拿回来的理由是：要上游没有的改动（vLLM FlashAttention 分支的 `cp_world_size`、`s_aux`）、要上游正式版里没有的移植（DeepGEMM）、要按自己的节奏改和回滚、要统一交付方式（stable ABI、包名）；拿回的程度从轻到重是钉上游、维护分支、装好后打补丁、移植进引擎。详见[第三章](#三下沉引擎的算子进入领域库)、[第四章](#四上浮引擎把外部实现拿回来维护)、[第七章](#七下沉与上浮的判据和代价)。
-
 [^q1]: FlashAttention 的分支装着 vLLM 持续要改的东西：上游没有的接口参数（DCP 用的 `cp_world_size` 等、attention sink 的 `s_aux`、选 FA2 / FA3 / FA4 的 `fa_version`）、自己的 CMake 构建与安装到 `vllm/vllm_flash_attn` 的包名、PyTorch stable ABI 绑定；v0.35.0 之前一年改了 35 次钉的提交，其中 3 次回滚，分支让它按自己的节奏发版和回滚，代价是与上游同步（最近一次压缩同步 +33942 / −7102 行，分支独有 106 个非合并提交）。DeepGEMM 一开始 vLLM 不改 kernel，钉上游 `nv_dev` 分支上的提交就够，代价是按 Python 版本各构建一份、留在 ABI 白名单上、维护兼容层，这些都忍得住；到 2026-09 上游的 2.8.0 正式版没有带上 `nv_dev` 里的 SM120 移植和 H100 的 paged-MQA 移植，留在原处升不了级、升上去丢功能，vLLM 才在 09-15 改钉自己的分支（正式版加五个提交），10-06 又在分支里把绑定换成一份 abi3。SGLang 更早就维护了换成 TVM FFI 绑定的 `sgl-project/DeepGEMM`。详见[第四章](#四上浮引擎把外部实现拿回来维护)。
-
 [^q2]: 它最早是 NVIDIA 推理引擎 TensorRT-LLM 的内部 kernel；2025-06-18 FlashInfer 合入 #1131 把它移植进来，06-30 随 v0.2.7 发布，07-14 去掉只能在 SM100 上构建的限制。SGLang 于 2025-07-02 在模型层接入，vLLM 于 07-11 以编译 pass 接入，第一版在算子内部按消息大小判断，超过 1 MiB 退回自己的 all-reduce 加 `_C.fused_add_rms_norm`。之后 vLLM 在 2025-11-10 按 compute capability 分表给出上限（H100、TP=2 为 64 MiB），2026-02-09 改用 FlashInfer v0.6.0 的统一接口 `allreduce_fusion`，02-11 在 `-O2`、TP > 1、装了 FlashInfer 时默认打开，从接入到默认用了 215 天。v0.35.0 钉 `flashinfer-python==0.7.6.post1`，回退改由编译区间承担。详见[第二章](#二融合-all-reduce--rmsnorm-从引擎走进-flashinfer)。
-
 [^q3]: 到引擎删掉自己那一份的时候。下沉分三步：领域库实现并发布同一个契约；引擎接入库的实现，自己的留作回退，基准站住后默认打开；回退路径长期没人走了，引擎删掉自己的 kernel、测试和基准。只走到第一步是复制：vLLM 的 custom all-reduce 被改编进 SGLang 和 FlashInfer，但两个引擎都不用 FlashInfer 那一份，维护负担反而多了；后来 vLLM 用工作区式的 `allreduce_fusion` 顶替它的一部分（H100 两卡全部、四卡 2 MiB 以内），这才是第二步。PagedAttention 走完了三步，2026-07-02 删除 1472 行；ROCm 的一份因为没有替代还在，第三步要等每个平台都有替代。详见[第三章](#三下沉引擎的算子进入领域库)。
-
-[^q4]: kernel 是同一个 `flashinfer.comm.allreduce_fusion`，但两边不同：vLLM 在编译 pass 里替换图，SGLang 在模型层直接调用；vLLM 用 `hasattr` 探测接口，SGLang 还用 `inspect.signature` 看三个可选参数；vLLM 为 flashinfer#1223 在小 batch 时强制 `trigger_completion_at_end`，SGLang 用 `_FixedTorchDistBackend` 修正 FlashInfer 广播时把组内 rank 当全局 rank 的问题。版本上，vLLM 钉的 0.7.6.post1 在相关文件上比 SGLang 钉的 0.7.4 多两个提交：缓冲区清零大小的修复（#9379）和 MNNVL 后端的分组 FP8 模式（#3850）。两个引擎装不进同一个环境，各自等待、各自升级，2026 年里两边升 FlashInfer 都发生过回滚。详见[第五章](#五跨引擎复用同一个库两种钉法)。
-
+[^q4]: kernel 是同一个 `flashinfer.comm.allreduce_fusion`，但两边不同：vLLM 在编译 pass 里替换图，SGLang 在模型层直接调用；H100 单机上 vLLM 先试 `mnnvl` 后端、SGLang 用 `trtllm`，one-shot 与 two-shot 的门槛也不同；vLLM 用 `hasattr` 探测接口，SGLang 还用 `inspect.signature` 看三个可选参数；vLLM 为 flashinfer#1223 在 one-shot 时强制 `trigger_completion_at_end`，SGLang 用 `_FixedTorchDistBackend` 修正 FlashInfer 广播时把组内 rank 当全局 rank 的问题。版本上，vLLM 钉的 0.7.6.post1 在相关文件上比 SGLang 钉的 0.7.4 多两个提交：缓冲区清零大小的修复（#9379）和 MNNVL 后端的分组 FP8 模式（#3850）。两个引擎装不进同一个环境，各自等待、各自升级，2026 年里两边升 FlashInfer 都发生过回滚。详见[第五章](#五跨引擎复用同一个库两种钉法)。
 [^q5]: 先切过去，等框架的实现站住后删掉自己的，契约由框架的公开接口承担。torchtitan 在 2025-02-06 删掉自己的 Triton `fused_rmsnorm`（369 行），03-19 改用 `nn.RMSNorm`，提交说明记录 Llama 8B 吞吐从每秒 5233 降到 5173 个 token（约 1.1%），04-17 删掉 `norm.py` 与 `norm_type` 配置；2025-07-18 PyTorch 合入 `_fused_rms_norm`（v2.9.0），`rms_norm` 的签名不变，对 channels-last、复数、权重与输入数据类型不同的输入退回原语组合，torchtitan 不改代码就拿到融合 kernel。PyTorch 自己对 FlashAttention 也从复制进 ATen（2022-09-09）改成钉上游的子模块（2025-02-26，删除 5749 行）。详见[第六章](#六下沉到框架pytorch-吸收的算子)。
-
 [^q6]: 由两边分担：库团队修 kernel 并发版，引擎团队负责发现、按条件关掉默认值、改钉版本、再打开。vLLM 在 2026-02-11 默认打开融合 all-reduce，02-15 发现它在 DeepSeek V3 NVFP4 上出错，在 `DeepseekV3ForCausalLM.verify_and_update_config` 里对用户未显式设置的情况关掉默认、对显式打开的只打警告；02-20 升 `flashinfer-python` 0.6.3 → 0.6.4 后删掉这段代码、重新打开。能这样止血，前提是引擎留着不融合的路径；这也是下沉之后迟迟不删引擎自己实现的一个理由。详见[第七章第 3 节](#3-三种代价)。
+
+
+
+
+
+

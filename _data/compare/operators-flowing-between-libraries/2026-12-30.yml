@@ -1,0 +1,67 @@
+# 改前 / 改后 for /versions/operators-flowing-between-libraries/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 2 节：进入 FlashInfer"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "拆成五小节；新增 `mnnvl` 与 `trtllm` 两种后端的对照表，512 MiB 工作区写明只属于 `trtllm`。"
+    why: "vLLM 单机默认先试 `mnnvl`，原文只画了回退用的后端，说明列表末尾还是半句话。"
+  - title: "第二章第 5 节（新增）：H100 上接到多大"
+    new: a2-new.webp
+    what: "收进《算子库的分层与归属》的上限表和代码，按 2、4、8 张卡写清融合、custom all-reduce、对称内存各接哪一段。"
+    why: "新旧实现按大小分工是迁移的一部分；原来和「从可选到默认」挤在一节。"
+  - title: "第三章第 2 节：PagedAttention 走完了三步"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "三步和时间轴各成一小节，内容不变。"
+    why: "一眼看到走到哪一步。"
+  - title: "第三章第 4 节：两个 all-reduce"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "三个算子乘四个条件的表并入第七章第 1 节，这里只答为什么一个沉得下去、一个沉不下去。"
+    why: "两张表讲同一组条件；地址图归《算子的放置判据》。"
+  - title: "第四章第 3 节：DeepGEMM"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "拆成钉上游的 160 天、改成分支、SGLang 的分支三小节。"
+    why: "一节答了三个问题。"
+  - title: "第五章第 2 节：两份接入代码"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "vLLM 分 `mnnvl`、`trtllm` 两列；新增一张 one-shot 门槛表；SGLang「默认不开」改成看模型架构。"
+    why: "原文说 32 MiB 以内用 one-shot，只对回退用的后端成立。"
+  - title: "第五章第 4 节：按 kernel 分发"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "只留复用单位变小的好处与代价，加载流程交给《依赖、构建与交付》。"
+    why: "两篇讲了同一段加载代码。"
+  - title: "第七章第 1 节：什么时候该挪"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "四条判据改成「怎样变就该下沉、怎样变就该拿回」；两个例子各成一小节。"
+    why: "静态的「该在哪」由《算子的放置判据》回答，这里只讲随时间怎样变。"
+  - title: "第七章第 6 节：三类坑"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "变慢不报错的排查从附录搬回正文，按数替换次数、看日志、对版本三步走，写明期望值。"
+    why: "正文原来只有一张表，步骤要翻到附录。"
+removed:
+  - item: "开头的「答案」引用块"
+    status: 合并
+    to: "本文小结"
+    why: "开头直接给答案，读者还没有背景。"
+  - item: "custom all-reduce 与融合 all-reduce 的地址图"
+    status: 挪走
+    to: "《算子的放置判据》第五章第 5 节"
+    why: "讲的是状态为什么拆得开。"
+  - item: "三个算子的下沉条件表"
+    status: 合并
+    to: "第七章第 1 节"
+    why: "和四条判据是同一组。"
+  - item: "SGLang 从 kernel hub 加载 FA3 的流程图与细节"
+    status: 挪走
+    to: "《依赖、构建与交付》"
+    why: "属于交付方式。"
+  - item: "附录的排查清单"
+    status: 合并
+    to: "第七章第 6 节"
+    why: "排查步骤放回正文。"
