@@ -640,7 +640,7 @@ Table: 平方和多加一个数，不同宽度下能不能查出来（CPU 模拟
 
 **输出每一位都正确，但是读越了界。** 平时没事，因为后面那几个字节通常也是能读的显存。哪天 tensor 正好落在一段显存的末尾，程序就崩了。
 
-这要靠工具查。`compute-sanitizer` 不看结果，只看每一次访问合不合法，基本用法见[《CUDA 与第一个 kernel》](/cuda-programming-model-and-first-kernel.html#2-故意越界一次用-compute-sanitizer-找到)。它默认的工具 memcheck 会拿每个地址和 `cudaMalloc` 分配的范围对照。
+这要靠工具查。`compute-sanitizer` 不看结果，只看每一次访问合不合法，基本用法见[《CUDA 与第一个 kernel》](/cuda-programming-model-and-first-kernel.html#4-compute-sanitizer越界的是哪个线程)。它默认的工具 memcheck 会拿每个地址和 `cudaMalloc` 分配的范围对照。
 
 直接在 PyTorch 里用，它什么也报不出来：
 

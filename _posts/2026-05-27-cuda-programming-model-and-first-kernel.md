@@ -1447,14 +1447,14 @@ CUDA_KERNEL_ASSERT(-sizes[i] <= index && index < sizes[i] && "index out of bound
 
 ### 4. `compute-sanitizer`：越界的是哪个线程
 
-用一个小一点的 vector add：$$n = 1000$$，每个 block 256 个线程，grid 取 4，一共 1024 个线程。如果漏掉 `if (i < n)`，最后 24 个线程就会越界：
-
-把 `first_add.cu` 里的边界检查去掉就是这样：
+把[第一个程序](#3-编译运行检查结果)的 `n` 改成 1000（grid 取 4，一共 1024 个线程），再去掉边界检查：
 
 ```cpp title="去掉边界检查的 vector add"
   size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x;
   c[i] = a[i] + b[i];          // 原来是 if (i < n) c[i] = a[i] + b[i];
 ```
+
+最后一个 block 的 24 个线程各读两次、写一次数组外面的地址：
 
 ![n = 1000、每个 block 256 个线程，去掉边界检查后，最后一个 block 有 24 个线程越界](/img/in-post/cuda-programming-model-and-first-kernel-debug-out-of-bounds.svg)
 
@@ -1463,8 +1463,8 @@ CUDA_KERNEL_ASSERT(-sizes[i] <= index && index < sizes[i] && "index out of bound
 `compute-sanitizer` 是 NVIDIA 的检查工具，随 CUDA Toolkit 一起安装。它不用重新编译程序，在加载 kernel 时往每条访存指令前面插入检查代码，同时记下每一次 `cudaMalloc` 的地址和大小。访问的地址不属于任何一次分配，就报告。默认的检查项叫 `memcheck`：
 
 ```bash title="用 memcheck 检查越界"
-nvcc -O3 -arch=sm_80 -lineinfo -o vector_add vector_add.cu    # -lineinfo：报告里带上源码行号
-compute-sanitizer ./vector_add
+nvcc -O3 -arch=sm_80 -lineinfo -o first_add first_add.cu    # -lineinfo：报告里带上源码行号
+compute-sanitizer ./first_add
 ```
 
 一条报告有五部分内容。下面是手册里的例子，kernel 往一个写死的地址 `0x87654320` 写了 4 个字节：
