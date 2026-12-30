@@ -1,0 +1,72 @@
+# 改前 / 改后 for /versions/moe-layer-operators-selection-and-integration/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第一章：承接上篇"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "开头接上篇停下的地方；要用到的四样东西列成表，写明在本文哪里用到。主线图每框补要点，补上 LoRA。"
+    why: "原文是一串列表，看不出每一样后面派什么用场。"
+  - title: "第二章第 3 节：并行方式先换算成激活格式"
+    new: a2-new.webp
+    what: "换算表从第四章移到这里；补上 auto 选 one-sided 的模型条件：只有不量化、NVFP4、128 × 128 分块的 FP8。"
+    why: "第三章的例子就要用到激活格式，原来到第四章才讲怎样得到它；原文只写了机器条件。"
+  - title: "第三章第 3 节：常用实现的能力对照"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "拆成四件事、量化键怎样读、常用实现各答应什么。对照表接收了上篇各节的支持范围，八行四列，后面用它查三个例子。"
+    why: "原来散在上篇五节里，没法横着比；量化键的读法在附录，正文先用了。"
+  - title: "第四章第 1 节：B200 上按张量的 FP8"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "专家并行、默认通信方式时改为 TRT-LLM 的 Monolithic 版；附录判断表拆成默认和手动指定 one-sided 两行。"
+    why: "按张量的 FP8 在 auto 下退回 allgather_reducescatter，Monolithic 版仍然答应，原图写的 CUTLASS 不对。"
+  - title: "第四章第 3 节：换算一个具体部署"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "三样输入列清，用 DeepSeek-V3 在 HGX B200 上的部署一步步推出 TrtLlmFp8ExpertsModular。"
+    why: "原文只有换算规则，没有走完一遍。"
+  - title: "第四章第 4 节：DeepGEMM MegaMoE"
+    new: a12-new.webp
+    what: "新增一节：分发、两次矩阵乘、合并并成一次启动；它不经过 oracle，要手动打开；列出模型、并行方式、GPU、格式和 LoRA 的条件。"
+    why: "它是当前主流的整段实现，原文没有提到，读者按候选表找不到它。"
+  - title: "第五章第 4 节：不排序的条件和代价"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "分步算 7 × 10 = 70 行、占 70 × 16 = 1120 行；列全四种一定要排序的情况。"
+    why: "原文漏了共用内存的 GPU 和分组量化两种情况，也没有算空位有多少。"
+  - title: "第五章第 5 节：swap-AB 和 DeepGEMM 的切换"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "拆成三小节。swap-AB 新增图：256 行变成 64 列。DeepGEMM 一节写明 E8M0 默认开着时不切换，关掉后才按形状选，列三个模型的例子。"
+    why: "原文说每步按 token 数切换，漏了默认开着的 E8M0，也漏了 N 大于 512 的条件。"
+  - title: "第五章第 7 节：调优文件怎样生成、过期怎样发现"
+    new: a8-new.webp
+    what: "就地讲清：benchmark_moe.py 试 1920 组参数，文件里记的 Triton 版本读进来就丢掉，过期不会报。"
+    why: "原文只有一句指向《算子工程》的话。"
+  - title: "第六章第 3 节：两种模式的时间线和缓冲区"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "新增两张图：high-throughput 两条 stream 加 event、low-latency 一条 stream 加网卡；每块缓冲区谁写、谁读。"
+    why: "原文只有一张表，看不出共享专家和什么同时跑，也看不出 output 什么时候才能读。"
+  - title: "第七章第 2 节：补位行怎样走"
+    old: a10-old.webp
+    new: a10-new.webp
+    what: "新增图：7 个 token 加 1 行补位的 16 个位置，−1 换成 4、排到最后一个桶、输出保持 0。"
+    why: "代码里这一行只有一句说明。"
+  - title: "第九章：两篇合起来"
+    old: a11-old.webp
+    new: a11-new.webp
+    what: "小结补上 LoRA；新增上、下两篇连起来的六步表，每步链到所在的章。"
+    why: "两篇讲的是同一个主题，原来没有收尾。"
+removed:
+  - item: "第四章第 3 节的并行换算表"
+    status: 挪走
+    to: "第二章第 3 节"
+    why: "第三章就要用。"
+  - item: "附录里 QuantKey 的读法"
+    status: 挪走
+    to: "第三章第 3 节，改成表"
+    why: "正文先用到了它。"
+  - item: "指向《算子工程》的一句"
+    status: 删了
+    to: "第五章第 7 节就地讲"
+    why: "本系列不链到靠后的系列。"

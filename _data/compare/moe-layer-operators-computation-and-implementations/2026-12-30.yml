@@ -1,0 +1,63 @@
+# 改前 / 改后 for /versions/moe-layer-operators-computation-and-implementations/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第一章：先交代两篇合起来回答什么"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "新增「两篇合起来回答什么」：上、下两篇的主线图和分工表；本篇主线单独成节，每个框补到 3–4 条要点。"
+    why: "原文只有本篇主线，看不出下篇接在哪里、为什么这样切。"
+  - title: "第二章第 1 节：公式、手算、路由分开讲"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "拆成三小节；t0 在两个专家里的每一步、路由的三步各列一张表，每个数都能对上图。枚举名和 gated 叫法进提示块。"
+    why: "一节里放了公式、手算和路由三件事，中间结果只在图里出现。"
+  - title: "第三章第 5 节：两次乘之间的三块缓冲区"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "拆成要解决的问题、一个 program 做什么、调两次拼成一层、对拍；新增图：t0 的两行依次写过 h、act、y，以及每块从写入到最后一次读取的时间。"
+    why: "原文只贴了拼装代码，看不出为什么第一块和第三块能共用显存，而后文多次用到这一点。"
+  - title: "第四章第 5 节：对象关系和调用链分开"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "新增对象关系图：权重在 RoutedExperts 上，kernel 在 quant_method 里。自定义算子 moe_forward 和 runner 的其他职责进提示块。"
+    why: "原文只有调用链，读者不知道权重、prepare/finalize、专家类各挂在哪个对象上。"
+  - title: "第五章第 3 节：每个专家一格时怎样加权求和"
+    new: a5-new.webp
+    what: "新增一节和图：t5 在 e0、e2 两格都是第 3 行，取出来乘 0.625、0.375 得 (2.25, 1.75)。NaiveBatched 和 Delegate 从第四章移到这里。"
+    why: "原文在第四章就讲这两个类，那时还没有讲过「一个专家一格」这种摆法。"
+  - title: "第五章第 4 节：17 个类的清单补全"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "Standard 一行逐个列出并补上 PassThrough，数得出 11 个。组合图里补上 Humming 的两个 PaddedStandard 类。"
+    why: "原表写 11 个，列出来的凑不够 11 个。"
+  - title: "第六章第 3 节：DeepGEMM 重排后的索引"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "新增图：缓冲区里的空位、grouped_layout 的两种写法、inv_perm，用 5、2、4、3 行的例子写出每个数；五步列成表。"
+    why: "原文说 grouped_layout 是「每一行属于哪个专家」，H100 上 FP8 加 SiLU 用的是另一种：每个专家只写一个结束位置。"
+  - title: "第六章第 4 节：CUTLASS 的 offsets 和 problem_sizes"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "新增图：offsets [0, 5, 7, 11, 14] 和每个专家一组的矩阵乘尺寸；六步列成表，源码位置进提示块。"
+    why: "原文只列函数名，看不出和 DeepGEMM 的摆法差在哪里。"
+  - title: "第六章第 6 节：Marlin 的块大小怎样算"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "两个例子逐个试：3.5 ÷ 8 ≈ 0.44，取 8；20 ÷ 32 ≈ 0.63，取 32。"
+    why: "原文只有规则，没有代入数字。"
+removed:
+  - item: "各实现「支持哪些平台、量化格式、通信方式、路由方式」"
+    status: 挪走
+    to: "《MoE 层（下）》第三章第 3 节，合成一张能力对照表"
+    why: "它决定的是能不能选中，属于下篇；散在五节里也没法横着比。"
+  - item: "CUTLASS 自动选择时默认不参与"
+    status: 挪走
+    to: "《MoE 层（下）》第三章第 4 节"
+    why: "讲的是候选顺序。"
+  - item: "w13 名称的来历、SGLang 的成对登记、moe_forward 自定义算子、latent MoE"
+    status: 挪走
+    to: "原处的提示块"
+    why: "旁支，不影响读懂主线。"
+  - item: "--all2all-backend 的 auto 怎样解析"
+    status: 合并
+    to: "《MoE 层（下）》第二章第 3 节"
+    why: "下篇有完整的换算表，原来两处重复。"

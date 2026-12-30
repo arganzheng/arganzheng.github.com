@@ -6,25 +6,31 @@ subtitle: "The MoE Layer, Part 2: Choosing an Expert Implementation, Per-Step Tu
 date: 2026-09-09 12:00:00 +0800
 tags: [Operator, Kernel, vLLM, MoE, Quantization, AI-Infra]
 catalog: true
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
-> **更新 @2026-12-24**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
+> **更新 @2026-12-31**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
 
-[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)讲了 MoE（Mixture of Experts，混合专家）层算什么、vLLM 把它拆成哪几段、现有的专家实现各怎么做。实现有十几种，一个部署只用其中一个。同一个 FP8 模型，在 H100 上只开张量并行时用 Triton 写的 `TritonExperts`；把专家分到多张卡上，就换成 [FlashInfer](# "tip: 一个 LLM 推理 kernel 库。它的 fused_moe 模块里有 CUTLASS 写的分组矩阵乘，也有来自 TensorRT-LLM 的整层 MoE kernel（vLLM 源码里称为 TRTLLM-Gen）。") 的 `FlashInferExperts`；搬到 B200 上，又换成 FlashInfer 里来自 TensorRT-LLM 的 `TrtLlmFp8ExpertsMonolithic`。
+[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)讲了 MoE（Mixture of Experts，混合专家）层算什么、vLLM 把它拆成哪几段，最后逐个看了六种专家实现怎样排序、怎样摆权重、在哪里加权求和。还没有回答的是：实现有十几种，一个部署只用其中一个，用的是谁？同一个 FP8 模型，在 H100 上只开张量并行时用 Triton 写的 `TritonExperts`；把专家分到多张卡上，就换成 [FlashInfer](# "tip: 一个 LLM 推理 kernel 库。它的 fused_moe 模块里有 CUTLASS 写的分组矩阵乘，也有来自 TensorRT-LLM 的整层 MoE kernel（vLLM 源码里称为 TRTLLM-Gen）。") 的 `FlashInferExperts`；搬到 B200 上，又换成 FlashInfer 里来自 TensorRT-LLM 的 `TrtLlmFp8ExpertsMonolithic`。
 
 选中之后还没完：Triton 的 kernel 一次处理几行，要看这一步有多少个 token，每一步都得重新定。本文的核心问题是：
 
 > **一个 MoE 层的「用哪个实现」是怎样拆成几次决定的，各在什么时候做？[^q0] 给定量化格式、GPU 型号和并行方式，自动选择会选中哪个专家实现，依据是什么？[^q1] 要给 vLLM 加一种专家计算的实现，要写哪个类、实现哪些方法、在哪里登记？[^q2]**
 
-本文用到上篇的这几样东西：
-
-- **四段**：一层分成路由、prepare、专家计算、finalize 四段。prepare 把 token 发到专家所在的卡，finalize 把结果收回来、加权求和，两段由同一个类实现（[「四段与两种接口」](/moe-layer-operators-computation-and-implementations.html#1-四段与两种接口)）；
-- **两种接口**：专家段有 Modular（拿路由选好的 `topk_ids`、`topk_weights`）和 Monolithic（拿路由分数 `router_logits`，自己做路由）两种；
-- **激活格式**：专家段收到的数据怎么摆，由跨卡通信方式决定，有三种。`Standard` 是一行一个 token，`PaddedStandard` 多留了一些无效行，`BatchedExperts` 是一个专家一格（[「激活格式：收到的数据怎么摆」](/moe-layer-operators-computation-and-implementations.html#2-激活格式收到的数据怎么摆)）；
-- **现有的专家实现**：vLLM 自己的 Triton kernel 和 [Marlin](# "tip: 做「权重低比特、激活 16 bit」矩阵乘的 kernel，权重解包和矩阵乘在同一个 kernel 里。")，外部库 [DeepGEMM](# "tip: DeepSeek 开源的 FP8 矩阵乘库，kernel 在运行时按形状 JIT 编译。")、FlashInfer（[CUTLASS](# "tip: NVIDIA 的 C++ 模板库，用来组装 GEMM kernel。")、CuTe DSL、TRT-LLM 三类 kernel）、[Humming](# "tip: 一个外部的低比特矩阵乘 kernel 库（pip 包 humming-kernels），vLLM 用它跑量化权重的线性层和 MoE。")、AMD 的 [AITER](# "tip: AMD 的 ROCm 算子库。vLLM 在 MI300 一类 GPU 上用它的 MoE kernel，要设 VLLM_ROCM_USE_AITER=1 才启用。")（[「现有的专家实现」](/moe-layer-operators-computation-and-implementations.html#六现有的专家实现)）。
-
 ## 一、总览
+
+### 1. 本文用到上篇的四样东西
+
+| 上篇的结论 | 内容 | 本文哪里用到 |
+|---|---|---|
+| [四段](/moe-layer-operators-computation-and-implementations.html#1-四段与两种接口) | 路由、prepare、专家计算、finalize。prepare 把 token 发到专家所在的卡，finalize 把结果收回来、加权求和，两段由同一个类实现 | 第三章选的是专家计算这一段；第六章的重叠发生在 finalize 里 |
+| [两种接口](/moe-layer-operators-computation-and-implementations.html#1-四段与两种接口) | Modular 拿路由选好的 `topk_ids`、`topk_weights`；Monolithic 拿路由分数 `router_logits`，自己做路由 | 第三、四章：换并行方式时会在两者之间换 |
+| [激活格式](/moe-layer-operators-computation-and-implementations.html#2-激活格式收到的数据怎么摆) | 专家段收到的数据怎么摆。`Standard` 一行一个 token，`PaddedStandard` 多留了一些无效行，`BatchedExperts` 一个专家一格 | 14 项检查里的第 11 项，常常由它决定谁被拒 |
+| [现有的专家实现](/moe-layer-operators-computation-and-implementations.html#六现有的专家实现) | vLLM 自己的 Triton kernel 和 [Marlin](# "tip: 做「权重低比特、激活 16 bit」矩阵乘的 kernel，权重解包和矩阵乘在同一个 kernel 里。")；外部库 [DeepGEMM](# "tip: DeepSeek 开源的 FP8 矩阵乘库，kernel 在运行时按形状 JIT 编译。")、FlashInfer（[CUTLASS](# "tip: NVIDIA 的 C++ 模板库，用来组装 GEMM kernel。")、CuTe DSL、TRT-LLM 三类 kernel）、[Humming](# "tip: 一个外部的低比特矩阵乘 kernel 库（pip 包 humming-kernels），vLLM 用它跑量化权重的线性层和 MoE。")、AMD 的 [AITER](# "tip: AMD 的 ROCm 算子库。vLLM 在 MI300 一类 GPU 上用它的 MoE kernel，要设 VLLM_ROCM_USE_AITER=1 才启用。") | 第三、四章的候选就是它们 |
+
+表：本文用到上篇的四样东西
+
+### 2. 本篇主线
 
 本文按**决定发生的先后**组织：先看一个部署要做哪几次决定，再逐次展开，最后自己加一种实现。
 
@@ -32,21 +38,21 @@ updated: 2026-12-24
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 %% 图：本篇主线：从构造时选专家实现，到每步定参数，再到自己加一种实现
 flowchart TB
-    subgraph GA["选择（第二至六章）"]
+    subgraph GA["选择：按决定发生的先后（第二至六章）"]
         direction TB
-        C2["<b>两次决定（第二章）</b><br/>• 构造时定的，之后不能改<br/>• 每步定的，跟着 token 数走"]
-        C3["<b>构造时：选出专家实现（第三章）</b><br/>• 候选排成一队，逐个问 14 项检查<br/>• 选中之后重排权重"]
-        C4["<b>常见部署选到谁（第四章）</b><br/>• 六种格式 × H100、B200 × 并行方式<br/>• FP8 分块的判断过程"]
-        C5["<b>每步：查分块参数（第五章）</b><br/>• 块取大取小的代价<br/>• 查表、默认值、什么时候不排序<br/>• CUDA Graph 下按录制的行数定"]
-        C6["<b>共享专家和合并重叠（第六章）</b><br/>• 三种排法，每步选一种"]
+        C2["<b>两次决定（第二章）</b><br/>• 构造时定的，之后不能改<br/>• 每步定的，跟着 token 数走<br/>• 并行方式换算成激活格式"]
+        C3["<b>构造时：选出专家实现（第三章）</b><br/>• 候选排成一队，逐个问 14 项检查<br/>• 常用实现各答应什么<br/>• 候选的先后怎样排<br/>• 选中之后重排权重"]
+        C4["<b>常见部署选到谁（第四章）</b><br/>• 六种格式 × H100、B200 × 并行方式<br/>• FP8 分块的判断过程<br/>• 不经过 oracle 的 MegaMoE"]
+        C5["<b>每步：查分块参数（第五章）</b><br/>• 块取大取小的代价<br/>• 查表、默认值、什么时候不排序<br/>• swap-AB 与其他每步的决定<br/>• CUDA Graph 下按录制的行数定"]
+        C6["<b>共享专家和合并重叠（第六章）</b><br/>• 三种排法，每步选一种<br/>• 合并怎样拆成「发」和「收」"]
         C2 -- "第一次决定" --> C3
         C3 -- "把规则代进具体部署" --> C4
         C4 -- "第二次决定" --> C5
         C5 -- "同样每步才定" --> C6
     end
-    subgraph GB["落地（第七、八章）"]
+    subgraph GB["落地：自己加一种实现（第七、八章）"]
         direction TB
-        C7["<b>接进 vLLM（第七章）</b><br/>• 写一个专家类：先 PyTorch，再换 Triton<br/>• 在 oracle 里登记"]
+        C7["<b>接进 vLLM（第七章）</b><br/>• 写一个专家类：先 PyTorch，再换 Triton<br/>• 在 oracle 里登记，或做成插件<br/>• 让它支持 LoRA"]
         C8["<b>测试与验收（第八章）</b><br/>• 和逐专家循环的参考实现比<br/>• 确认线上用的是谁"]
         C7 -- "写完怎么验" --> C8
     end
@@ -59,25 +65,25 @@ flowchart TB
 
 **说明**：
 
-- **选择 ① 两次决定**：一个真实部署从构造到每一步，各定下什么（[第二章](#二一个部署的两次决定)）。
-- **选择 ② 构造时**：候选怎样逐个被问、为什么被拒，选中之后权重怎样重排（[第三章](#三构造时怎样选出专家实现)）。
-- **选择 ③ 常见部署**：H100、B200 上六种量化格式各选到谁（[第四章](#四常见部署选到哪个专家实现)）。
-- **选择 ④ 每步**：按 token 数定 kernel 一次处理几行、要不要排序（[第五章](#五每步按-token-数定分块参数)）。
+- **选择 ① 两次决定**：一个真实部署从构造到每一步，各定下什么；启动参数怎样换算成激活格式（[第二章](#二一个部署的两次决定)）。
+- **选择 ② 构造时**：候选怎样逐个被问、为什么被拒，各实现答应什么，选中之后权重怎样重排（[第三章](#三构造时怎样选出专家实现)）。
+- **选择 ③ 常见部署**：H100、B200 上六种量化格式各选到谁，以及要手动打开的 MegaMoE（[第四章](#四常见部署选到哪个专家实现)）。
+- **选择 ④ 每步**：按 token 数定 kernel 一次处理几行、要不要排序、要不要换矩阵乘的摆法（[第五章](#五每步按-token-数定分块参数)）。
 - **选择 ⑤ 共享专家**：它每步和谁同时跑（[第六章](#六共享专家和跨卡合并怎样重叠)）。
-- **落地 ① 接进 vLLM**：写一个专家类，登记进 oracle（[第七章](#七接进-vllm加一种专家实现)）。
+- **落地 ① 接进 vLLM**：写一个专家类，登记进 oracle，再给它加上 LoRA（[第七章](#七接进-vllm加一种专家实现)）。
 - **落地 ② 测试与验收**：和谁比、怎样确认选中了它（[第八章](#八测试与验收)）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 一个部署的两次决定 | 本文的例子<br/>哪些定了不能改，哪些每步再定 |
-| 三 | 构造时怎样选出专家实现 | 问第一个候选<br/>逐个被拒的例子<br/>14 项检查<br/>候选的先后<br/>手动指定与选不到时<br/>权重重排 |
-| 四 | 常见部署选到谁 | 一张图<br/>FP8 分块的判断过程<br/>换成自己的部署 |
-| 五 | 每步定分块参数 | 块大块小的代价<br/>和每个专家几行的关系<br/>查表<br/>什么时候不排序<br/>其他每步定的事<br/>CUDA Graph |
+| 二 | 一个部署的两次决定 | 本文的例子<br/>哪些定了不能改，哪些每步再定<br/>并行方式怎样换算成激活格式 |
+| 三 | 构造时怎样选出专家实现 | 问第一个候选<br/>逐个被拒的例子<br/>14 项检查与各实现的能力对照<br/>候选的先后<br/>手动指定与选不到时<br/>权重重排 |
+| 四 | 常见部署选到谁 | 一张图<br/>FP8 分块的判断过程<br/>换成自己的部署<br/>DeepGEMM MegaMoE |
+| 五 | 每步定分块参数 | 块大块小的代价<br/>和每个专家几行的关系<br/>查表<br/>什么时候不排序<br/>其他每步定的事<br/>CUDA Graph<br/>调优文件的生成与过期 |
 | 六 | 共享专家的重叠 | 三种排法<br/>怎样选<br/>「先发、晚点收」怎样做 |
-| 七 | 接进 vLLM | 九个方法<br/>PyTorch 版<br/>Triton 版<br/>登记<br/>树外插件 |
+| 七 | 接进 vLLM | 九个方法<br/>PyTorch 版<br/>Triton 版<br/>登记<br/>树外插件<br/>支持 LoRA |
 | 八 | 测试与验收 | 组合测试<br/>容忍度<br/>确认选中了谁 |
-| 九 | 本文小结 |  |
-| 十 | 自测 | 8 道题 |
+| 九 | 本文小结 | 本篇<br/>落地顺序<br/>两篇合起来 |
+| 十 | 自测 | 9 道题 |
 | 十一 | 附录 | 完整的候选顺序、调整依据、判断表等清单 |
 
 表：本文的章节安排
@@ -138,6 +144,27 @@ flowchart TB
     B -- "加载 checkpoint" --> C
     E --> F
 ```
+
+### 3. 并行方式怎样换算成激活格式
+
+构造时的选择要看「专家段会收到什么摆法的数据」，而启动参数里写的是张量并行、数据并行、专家并行。两者之间差一步换算，后面几章的例子都用到它：
+
+| 写法 | `ep_size` | `use_all2all_kernels` | `--all2all-backend auto` 解析成 | 激活格式 |
+|---|---|---|---|---|
+| TP：只开张量并行 | 1 | 否 | 不用 | Standard |
+| TP + EP：张量并行加 `--enable-expert-parallel`，数据并行为 1 | TP 的大小 | 否 | 不用 | Standard |
+| DP + EP：数据并行大于 1，加 `--enable-expert-parallel` | DP × TP | 是 | H100：`allgather_reducescatter`<br/>单机 x86 HGX B200：`flashinfer_nvlink_one_sided` | Standard |
+| DP + EP，`--all2all-backend deepep_low_latency` | DP × TP | 是 | 不解析，按指定的 | BatchedExperts |
+
+表：四种并行写法换算成的 MoE 并行配置（vLLM v0.35.0，FP8 分块或不量化的模型）
+
+**说明**：
+
+- 看专家有没有分到多张卡，看的是 `ep_size`，不是卡数。两张卡只开张量并行时，每张卡上都有全部专家、各拿一半中间维，`ep_size` 是 1；
+- 只加 `--enable-expert-parallel`、数据并行仍是 1 时，每张卡本来就有同样的全部 token，不用专门的通信 kernel（`use_all2all_kernels` 为假），数据仍是 `Standard`；
+- `auto` 要两个条件都满足才解析成 `flashinfer_nvlink_one_sided`，否则是 `allgather_reducescatter`：
+  - **机器**：GB200 一类的 ARM 机柜，或整个部署在一台 x86 [HGX](# "tip: NVIDIA 的 8 卡服务器平台，卡间用 NVLink 互连。") B200 / B300 上，而且装的 FlashInfer 带这种通信；
+  - **模型**：不量化、ModelOpt 的 NVFP4，或 128 × 128 分块的 FP8；没有开 LoRA，没有用 `--moe-backend` 指定后端，没有设 `VLLM_BATCH_INVARIANT`。
 
 ## 三、构造时：怎样选出专家实现
 
@@ -252,7 +279,9 @@ B200 上张量并行时，第二个就选中了；加了专家并行，TRT-LLM �
 
 ### 3. 14 项检查
 
-真实的 `is_supported_config` 问 14 项，归起来是四件事：
+#### 3.1 归起来是四件事
+
+真实的 `is_supported_config` 问 14 项：
 
 ![is_supported_config 的 14 项检查归成四组：哪种卡 1 项，什么模型 8 项，怎样分到多张卡 2 项，开了什么选项 3 项](/img/in-post/moe-layer-operators-selection-and-integration-fourteen-checks.svg)
 
@@ -263,6 +292,52 @@ B200 上张量并行时，第二个就选中了；加了专家并行，TRT-LLM �
 - 专家类可以再加自己的检查：`TritonExperts` 要求专家数向上取整到 32 的倍数之后小于 1024，TRT-LLM 的类要求不超过 2048，Humming 的类检查矩阵乘方式。
 
 每一项对应哪个方法、报什么理由，见[附录](#3-14-项检查对应的方法)。
+
+#### 3.2 量化格式怎样写成一对键
+
+第 4 项比较的是两个 `QuantKey`：权重一个，激活一个，没量化是 `None`。名字把几件事连着写出来，拆开读：
+
+| 键 | 数据类型 | scale 什么时候定 | 几个数共用一个 scale | 对称 |
+|---|---|---|---|---|
+| `kFp8Static128BlockSym` | FP8 | 静态，存在 checkpoint 里 | 128 × 128 一块 | 是 |
+| `kFp8Dynamic128Sym` | FP8 | 动态，每步现算 | 一行里每 128 个 | 是 |
+| `kFp8StaticTensorSym` | FP8 | 静态 | 整个张量 | 是 |
+| `kFp8DynamicTokenSym` | FP8 | 动态 | 一行，即一个 token | 是 |
+
+表：四个量化键的读法
+
+本文的例子就是前两行这一对。专家类里写着一张自己会做的键对清单，这一对在清单里，第 4 项就通过。
+
+#### 3.3 常用实现各答应什么
+
+把几个常用的类对这四项的回答排在一起，多数「为什么选不到它」可以直接查出来：
+
+| 专家类 | GPU | 权重 × 激活的量化格式 | 通信方式 | 收的摆法 |
+|---|---|---|---|---|
+| `TritonExperts` | CUDA、ROCm、Intel GPU | 不量化<br/>INT8 × INT8<br/>FP8 × FP8：分块、按通道、按张量 | 全部 | PaddedStandard、Standard |
+| `DeepGemmExperts` | Hopper、Blackwell | FP8 × FP8：只有 128 × 128 分块<br/>MXFP8（只在 Blackwell） | 全部 | PaddedStandard、Standard |
+| `CutlassExpertsFp8` | 9.0 起，11.0 以下 | FP8 × FP8：按通道、按张量，没有分块 | 不接受 DeepEP high-throughput 和两种 FlashInfer NVLink | Standard |
+| `FlashInferExperts` | 9.0、10.x、12.x | 不量化、FP8 按张量<br/>FP8 分块、MXFP4 权重（只在 9.0）<br/>NVFP4、MXFP4 权重 × MXFP8 激活（10.0 以上） | 全部 | Standard |
+| `TrtLlmFp8ExpertsMonolithic` | 10.x | FP8 × FP8：分块、按张量<br/>MXFP8 | 只接受不分发，或 `allgather_reducescatter`；不开 EPLB、序列并行 | Standard |
+| `TrtLlmFp8ExpertsModular` | 10.x | FP8 × FP8：只有分块<br/>MXFP8 | 上一行的两种，加 DeepEP v2 和两种 FlashInfer NVLink | PaddedStandard、Standard |
+| `MarlinExperts` | CUDA 7.5 以上 | 权重：INT4、INT8、FP8、MXFP4、MXFP8、NVFP4 共 11 种<br/>激活：一律不量化 | 不接受 FlashInfer NVLink two-sided | Standard |
+| `HummingIndexedExperts`、`HummingGroupedExperts` | CUDA 7.5 以上，装了 humming-kernels | INT4、INT8、FP8、MXFP4、MXFP8、NVFP4 的多种组合，没有「不量化」 | 全部；按有没有专家并行只有一个答应 | PaddedStandard、Standard |
+
+表：常用专家实现对四项关键检查的回答（vLLM v0.35.0）
+
+从左往右查三个例子：
+
+- **B200、FP8 按张量、FlashInfer one-sided**：两个 TRT-LLM 类，一个不接受这种通信，一个不收按张量的 FP8，都选不到；
+- **H100、FP8 分块、vLLM 自己的 CUTLASS**：它的清单里只有按通道和按张量，没有分块，第 4 项就被拒；
+- **DeepEP v2**：收到的是 PaddedStandard，最后一列只写了 Standard 的都出局。
+
+还有两列没有放进表里：不带门控的激活，`DeepGemmExperts`、`CutlassExpertsFp8` 不支持，其余支持；LoRA 见[第七章第 6 节](#6-让它支持-lora)。
+
+> [!NOTE] 几个类的额外条件
+> - **DeepGEMM** 能不能用由 `is_deep_gemm_supported()` 决定：`VLLM_USE_DEEP_GEMM` 没被关掉、装了 `deep_gemm`，并且找得到 12.9 以上的 nvcc（库在运行时用它编译 kernel）；
+> - **TRT-LLM** 还要求装的 FlashInfer 里有对应的 kernel。不量化的 bf16 版分得更开：Monolithic 版只接受不分发或 `allgather_reducescatter`，Modular 版只接受除此之外的 all2all，而且不接受 DeepEP high-throughput 和 EPLB，所以同一部署里至多一个答应；
+> - **Monolithic 版**自己做路由，还要过第 8 项。TRT-LLM 实现了 7 种：`DeepSeekV3`、`Llama4`、`Renormalize`、`RenormalizeNaive`、`SigmoidRenorm`、`MiniMax2`、`Sigmoid`；
+> - **Marlin 和部分格式下的 Humming** 用 `executed_activation_key` 返回 `None`，意思是不管 checkpoint 要求激活怎样量化，实际跑的是不量化的激活。第 4 项按它实际跑的比，第 14 项再提醒两者不一致。
 
 ### 4. 候选的先后是怎样排的
 
@@ -301,7 +376,8 @@ if (
 **说明**：
 
 - [Humming](#prio-humming)：只在 H100 这一代（compute capability 9.0）挪到 Marlin 前面；
-- [H100 上的 FP8 分块](#prio-hopper)：专家分到多张卡时把 FlashInfer CUTLASS 提到最前，否则把 Triton 提到最前。
+- [H100 上的 FP8 分块](#prio-hopper)：专家分到多张卡时把 FlashInfer CUTLASS 提到最前，否则把 Triton 提到最前；
+- 表里的 `VLLM_CUTLASS` 默认不参与：`Fp8MoEMethod` 调用时传 `allow_vllm_cutlass=False`，把它去掉了。只有 compressed-tensors 的 FP8 和在线量化的按通道 FP8 传 `True`。
 
 这些调整有的写了原因，有的没写：
 
@@ -313,6 +389,9 @@ if (
 | 同一个 TRT-LLM，Monolithic 版排在 Modular 版前面 | 只写了偏好；从接口看，它连路由一起做，少启动一次 kernel、少读写两个中间张量 |
 
 表：候选顺序的四处调整和源码里写的原因
+
+> [!NOTE] Monolithic 版排在前面，会不会让某些部署选不到
+> 不会。两个类能接的部署不同：Monolithic 版只接受不分发或 `allgather_reducescatter` 的部署，不合适时它自己拒绝，接着问 Modular 版。两个都答应时（例如只开张量并行的 FP8 分块），Monolithic 版少做一次「vLLM 的路由写出 `topk_ids`、`topk_weights`，专家段再读回来」。逐条的源码依据见[附录](#6-候选顺序调整的依据)。
 
 其他量化格式的完整顺序见[附录](#4-各格式的候选顺序)，每一处调整的源码注释见[附录](#6-候选顺序调整的依据)。
 
@@ -362,7 +441,7 @@ FP8 的重排写在专家类自己的静态方法 `prepare_fp8_weights` 里，�
 **说明**：
 
 - **B200 上基本是 TRT-LLM**。它的几个类只认这一代，又排在候选表前面。W4A16 除外：TRT-LLM 只接受 32 个一组的 INT4，常见的 128 个一组用不了，落到 Marlin；
-- **换并行方式会换类**。同是 TRT-LLM，只开张量并行用 Monolithic 版，token 要发到别的卡就用 Modular 版。按张量量化的 FP8 没有 Modular 版，换成了 FlashInfer CUTLASS；
+- **换并行方式会换类**。同是 TRT-LLM，只开张量并行用 Monolithic 版，token 要发到别的卡就用 Modular 版。按张量量化的 FP8 例外：`auto` 不给它用 one-sided，解析成 `allgather_reducescatter`，每张卡收齐全部 token，Monolithic 版仍然能用。手动指定 `flashinfer_nvlink_one_sided` 时，两个 TRT-LLM 类都不行，换成 FlashInfer CUTLASS；
 - **H100 上各格式不一样**。TRT-LLM 不支持它，每种格式各有合适的实现；
 - **H100 上的 NVFP4 没有照要求算**。checkpoint 要求权重和激活都是 4 bit，但没有哪个实现能在 H100 上做激活的那一半，选中的 Humming 只用了 4 bit 的权重，激活仍是 16 bit。启动日志里有一条警告；
 - **AMD 的卡不在图里**：MI300X 上默认几乎都落到 Triton，设了 `VLLM_ROCM_USE_AITER=1` 才用 AITER。
@@ -416,24 +495,63 @@ flowchart TB
 
 ### 3. 换成自己的部署
 
-oracle 不认识「H100、8 卡、DeepSeek-V3」这种说法，要先换算成它读的几样东西。并行方式的换算最容易弄错：
+oracle 不认识「H100、8 卡、DeepSeek-V3」这种说法，要先换算成它读的三样东西：
 
-| 写法 | `ep_size` | `use_all2all_kernels` | `--all2all-backend auto` 解析成 | 激活格式 |
-|---|---|---|---|---|
-| TP：只开张量并行 | 1 | 否 | 不用 | Standard |
-| TP + EP：张量并行加 `--enable-expert-parallel`，数据并行为 1 | TP 的大小 | 否 | 不用 | Standard |
-| DP + EP：数据并行大于 1，加 `--enable-expert-parallel` | DP × TP | 是 | H100：`allgather_reducescatter`<br/>单机 x86 HGX B200：`flashinfer_nvlink_one_sided` | Standard |
-| DP + EP，`--all2all-backend deepep_low_latency` | DP × TP | 是 | 不解析，按指定的 | BatchedExperts |
+1. **GPU 型号**换成 compute capability：H100、H200 是 9.0，B200 是 10.0；
+2. **checkpoint 的格式**换成一对量化键（怎样读见[第三章第 3 节](#3-14-项检查)，六种常见格式的键见[附录](#5-六种格式传给-oracle-的键)）；
+3. **并行方式**换成 `ep_size`、用不用 all2all kernel、激活格式（[第二章第 3 节](#3-并行方式怎样换算成激活格式)的表）。
 
-表：四种并行写法换算成的 MoE 并行配置（vLLM v0.35.0）
+三样齐了，照候选表从前往后问一遍，就能推出结果。用「DeepSeek-V3，单台 x86 HGX B200，数据并行 8，开专家并行，其余默认」走一遍：
 
-**说明**：
+| 换算 | 得到 |
+|---|---|
+| B200 | 10.0 |
+| 128 × 128 分块的 FP8 | （`kFp8Static128BlockSym`，`kFp8Dynamic128Sym`） |
+| 数据并行 8 加专家并行，`auto` | `flashinfer_nvlink_one_sided`，`Standard` |
+| 问 AITER | 拒绝：不是 AMD 的卡 |
+| 问 TRT-LLM 的 Monolithic 版 | 拒绝：不接受 one-sided 分发 |
+| 问 TRT-LLM 的 Modular 版 | 答应，选中 `TrtLlmFp8ExpertsModular` |
 
-- 看专家有没有分到多张卡，看的是 `ep_size`，不是卡数。两张卡只开张量并行时，每张卡上都有全部专家、各拿一半中间维，`ep_size` 是 1；
-- 只加 `--enable-expert-parallel`、数据并行仍是 1 时，每张卡本来就有同样的全部 token，不用专门的通信 kernel（`use_all2all_kernels` 为假），数据仍是 `Standard`；
-- `auto` 只在两种机器上解析成 `flashinfer_nvlink_one_sided`：GB200 一类的 ARM 机柜，或整个部署在一台 x86 [HGX](# "tip: NVIDIA 的 8 卡服务器平台，卡间用 NVLink 互连。") B200 / B300 上，而且装的 FlashInfer 带这种通信。其余都是 `allgather_reducescatter`。
+表：把一个部署换算成 oracle 的输入，再推出结果
 
-另外两样是：GPU 型号换成 compute capability（H100、H200 是 9.0，B200 是 10.0），checkpoint 的格式换成一对量化键（见[附录](#5-六种格式传给-oracle-的键)）。三样齐了，照第三章的办法从前往后问一遍，就能推出结果。
+### 4. 不经过 oracle 的一种：DeepGEMM MegaMoE
+
+前面的候选都只负责专家计算这一段，跨卡的分发和合并另有 prepare / finalize 类来做。DeepGEMM MegaMoE 把三段并进一次 kernel 启动：分发 token、两次专家矩阵乘、合并结果都在里面，条件合适时共享专家也一起算。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：分段做与 MegaMoE 的对照：后三段并成一次启动，路由仍在外面
+flowchart LR
+    subgraph SA["分段做（oracle 选专家实现）"]
+        direction TB
+        A1["<b>路由</b><br/>• 得到 topk_ids、topk_weights"] --> A2["<b>prepare</b><br/>• 量化、把 token 发到专家所在的卡"] --> A3["<b>专家计算</b><br/>• 重排、两次矩阵乘、还原"] --> A4["<b>finalize</b><br/>• 送回结果、合并"]
+    end
+    subgraph SB["DeepGEMM MegaMoE"]
+        direction TB
+        B1["<b>路由</b><br/>• 得到 topk_ids、topk_weights"] --> B2["<b>一次 kernel 启动</b><br/>• 分发 token<br/>• 两次矩阵乘<br/>• 合并结果<br/>• 可选：同时算共享专家"]
+    end
+    SA ~~~ SB
+    classDef mega fill:#e8f5e9,stroke:#2e7d32
+    class B2 mega
+```
+
+它在 vLLM 里是一个单独的层 `DeepGemmMegaMoEExperts`，由模型文件直接创建，不继承前面的专家基类，也不参加 14 项检查。所以上面的图和表里都没有它，`auto` 也不会选到它：
+
+| 问题 | MegaMoE 的情况 |
+|---|---|
+| 怎样打开 | `--kernel-config '{"moe_backend": "deep_gemm_mega_moe"}'` |
+| 哪些模型能用 | 模型文件里接了它的才行，例如 DeepSeek-V4、Kimi-K3、MiniMax-M3 |
+| 并行方式 | DeepSeek-V4、MiniMax-M3 的模型文件都要求打开专家并行，否则启动时报错 |
+| 哪些 GPU 和格式 | B200 一代：MXFP4、MXFP8、NVFP4、bf16；H100 一代：MXFP4、128 × 128 分块的 FP8 |
+| 尺寸 | 隐藏维和中间维都要是 128 的倍数 |
+| LoRA | 不支持，启动时报错 |
+
+表：DeepGEMM MegaMoE 的使用条件（vLLM v0.35.0）
+
+合成一次启动后，收、算、发可以在同一个 kernel 里交错进行，不必等一整段做完再开始下一段。代价是组合的自由没有了：通信库、专家 kernel、量化格式绑在一起，换一种格式就要 DeepGEMM 提供对应的 kernel。
+
+> [!NOTE] 同类的整段 kernel
+> FlashInfer 有 `flashinfer_moe_ep_cutedsl` 和 `flashinfer_moe_ep_mega_deep_gemm`，AMD 有 `aiter_mega_moe`，都要用 `moe_backend` 手动指定。FlashInfer 的两种仍走 vLLM 分段的代码路径，但 prepare / finalize 换成什么都不做的 PassThrough 版，因为分发与合并已经在 kernel 里做了。
 
 ## 五、每步：按 token 数定分块参数
 
@@ -477,8 +595,20 @@ N 是每张卡上的中间维。Qwen3-Next 是 512，切给两张卡是 256。�
 **说明**：
 
 - 有文件时取 16，没有文件时默认取 64。平均不到 6 行的专家用 64 行的块，计算量是 4 倍。默认值只看 token 数，不看专家数，专家多的模型容易取大；
-- 每组参数还有列方向和内维方向的块大小、一次启动用几个 [warp](# "tip: GPU 上一起执行同一条指令的 32 个线程。") 等，一起查出来，一起用；
 - 没有文件不报错，只有一条警告：`Using default MoE config. Performance might be sub-optimal!`。看到它，说明这台机器上这个模型没有调优过。
+
+查出来的是一组参数，一起交给 Triton kernel：
+
+| 参数 | 管什么 | 1024 个 token 时的值 |
+|---|---|---:|
+| `BLOCK_SIZE_M` | 一块几行，一块只有一个专家 | 32 |
+| `BLOCK_SIZE_N` | 一块算输出的几列 | 128 |
+| `BLOCK_SIZE_K` | 内层循环一次读输入的几列 | 128 |
+| `GROUP_SIZE_M` | 几个相邻的行块排在一起执行，好复用二级缓存里的同一份权重 | 1 |
+| `num_warps` | 一块用几个 [warp](# "tip: GPU 上一起执行同一条指令的 32 个线程。") 算 | 4 |
+| `num_stages` | 读数据和计算错开几级，提前几轮把数据读进来 | 3 |
+
+表：一组分块参数各管什么（值取自例子用的那份调优文件）
 
 源码是两个函数：
 
@@ -578,19 +708,61 @@ M = 5000：调优文件取键 4096，BLOCK_SIZE_M = 64；没有文件时默认 6
 
 **说明**：
 
-- 判断写在 `_prepare_expert_assignment` 里：`num_tokens * top_k * 4 <= 专家总数`，另外要求专家没有分到多张卡、权重在显存里；
-- 成立时跳过排序，每行单独占一块。Qwen3-Next 上，一步不超过 12 个 token 时走这条路，正好是低并发 decode 的情形；
-- 每行占一块，空位很多，但省掉了排序，而且本来就凑不满。
+- 判断写在 `_prepare_expert_assignment` 里，核心是 `num_tokens * top_k * 4 <= 专家总数`；
+- 成立时不调 `moe_align_block_size`，`topk_ids` 直接当 `expert_ids` 用，每行单独占一块。
+
+用 Qwen3-Next 上 7 个 token 的一步算一遍，块取 16 行：
+
+| 步骤 | 数字 |
+|---|---|
+| 行数 | 7 × 10 = 70 |
+| 判断 | 70 × 4 = 280，不超过 512，跳过排序 |
+| 占几块 | 每行一块，70 块 |
+| 占多少行 | 70 × 16 = 1120 行，其中有效 70 行 |
+| 如果去排序 | 70 行分给 512 个专家，平均每个 0.14 行，绝大多数专家还是一行一块，省不下几块 |
+
+表：不排序时的代价
+
+空位多，但排了序也差不多多，省下的是排序本身。临界点是 512 ÷ 4 ÷ 10 = 12.8，所以 12 个 token 以内都走这条路，正好是低并发 decode 的情形。
+
+除了行数，还有四种情况一定要排序：
+
+- **专家分到了多张卡**：要先把全局编号换成本卡的编号，这一步在排序的函数里做；
+- **权重在主机内存里**：每多读一遍权重都要过一次 PCIe；
+- **CPU 和 GPU 共用内存的机器（GB10、DGX Spark），而且多于 1 个 token**：重复读权重会占满内存带宽；
+- **分组量化的 INT4、INT8 权重**：判断条件里直接排除，源码没有写原因。
 
 ### 5. 其他每步才定的事
 
-还有几件事也看这一步的 token 数，写在各专家类的 `apply` 里：
+还有几件事也看这一步的 token 数，写在各专家类的 `apply` 里。它们都没有越过同一条线：**不改权重的摆法，不改收到的数据的摆法**。越过了，就只能在构造时定。
 
-- **DeepGEMM 还是 Triton**：`TritonOrDeepGemmExperts` 里装着两个实现，token 数够多、尺寸对齐时用 DeepGEMM，否则用 Triton。它能每步切换，是因为两个实现读的是同一份权重、同一种摆法；
-- **CUTLASS 的 swap-AB**：重排后的行数不超过 64 时，换一种矩阵乘的摆法；
-- **Marlin 的块大小**：不查文件，按平均每个专家的行数算（上篇[「`MarlinExperts`：只量化权重」](/moe-layer-operators-computation-and-implementations.html#6-marlinexperts只量化权重)）。
+#### 5.1 swap-AB：行数少时换一种切法
 
-它们都没有越过同一条线：**不改权重的摆法，不改收到的数据的摆法**。越过了，就只能在构造时定。
+CUTLASS 的矩阵乘 kernel 按固定大小的块算，H100 上默认一块是 64 行 × 256 列。每个专家只有几行时，64 行里几乎全是空位。把两个矩阵对调并转置，行就变成了列，而列方向可以切得很细：
+
+![手算例子的 14 行：不换时补到 256 行，换了 A、B 只补到 64 列](/img/in-post/moe-layer-operators-selection-and-integration-swap-ab.svg)
+
+- `CutlassExpertsFp8` 在重排后的行数不超过 64 时换，Python 一侧要做的只是把 `problem_sizes` 里行、列两个数对调；
+- Triton 的 FP8 kernel 在 H100 上也这样做，条件看查出来的块：`BLOCK_SIZE_M` 小于 64，而且 `BLOCK_SIZE_N` 不小于 64。例子里 1024 个 token 时块是 32 × 128，满足。
+
+#### 5.2 DeepGEMM 还是 Triton
+
+`TritonOrDeepGemmExperts` 里装着两个实现。两个读的是同一份权重、同一种摆法，所以有条件每步切换。实际切不切，先看一个开关：
+
+- **`VLLM_USE_DEEP_GEMM_E8M0` 为 1，这是默认值**：只要 DeepGEMM 能用，每一步都用它，不切换。加载时权重的 scale 已经处理成 DeepGEMM 要的 E8M0 形式（只取 2 的幂），不再留给 Triton 用；
+- **设成 0**：每步看形状。token 数不少于对齐值（FP8 分块是 128），N、K 都是它的倍数，而且 N 大于 512，才用 DeepGEMM，否则用 Triton。
+
+| 模型与这一步 | N | K | token 数 | 开关设成 0 时用谁 |
+|---|---:|---:|---:|---|
+| DeepSeek-V3，prefill | 2048 | 7168 | 1000 | DeepGEMM |
+| DeepSeek-V3，decode | 2048 | 7168 | 64 | Triton：token 少于 128 |
+| Qwen3-Next，prefill | 512 | 2048 | 1000 | Triton：N 不大于 512 |
+
+表：关掉 E8M0 之后，每步按形状选 DeepGEMM 还是 Triton
+
+#### 5.3 Marlin 的块大小
+
+Marlin 也用行块，但不查文件，按平均每个专家的行数现算，见上篇[「`MarlinExperts`：只量化权重」](/moe-layer-operators-computation-and-implementations.html#6-marlinexperts只量化权重)。
 
 ### 6. 录进 CUDA Graph 之后
 
@@ -604,7 +776,20 @@ M = 5000：调优文件取键 4096，BLOCK_SIZE_M = 64；没有文件时默认 6
 - 补出来的行不该算。路由器把它的专家编号写成 −1，排序时丢掉。由 `VLLM_MOE_SKIP_PADDING` 控制，默认开；
 - 每个专家分到几行，每步都不同，但不影响重放：行数和下标存在显存里，kernel 运行时现读。录死的只有启动哪个 kernel、缓冲区多大。
 
-调优文件怎样生成、过期了谁会发现，见《算子工程》系列的《调优配置与性能回归》。
+### 7. 调优文件怎样生成，过期怎样发现
+
+第 3 节的文件由仓库里的 `benchmarks/kernels/benchmark_moe.py --tune` 生成：
+
+1. 在目标 GPU 上，按模型的 E、N、K、top_k 造随机的权重、输入和路由结果；
+2. 对每一种 token 数，把候选参数全试一遍。CUDA 上六个参数的取值组合起来是 5 × 4 × 3 × 2 × 4 × 4 = 1920 组；
+3. 每种 token 数留下最快的一组，写成 JSON，另外记下当时的 Triton 版本。
+
+生成的文件放进 `configs/`，或放在自己的目录里，用 `VLLM_TUNED_CONFIG_FOLDER` 指过去。
+
+**过期了 vLLM 不会报。** 文件名里只有专家数、中间维、GPU 型号、量化格式，对得上就用；里面记的 `triton_version` 读进来就丢掉，不和当前版本比。所以换了 Triton 版本、vLLM 改了 kernel，旧文件照常被采用，参数可能已经不是最快的，但结果仍然正确。能做的有两件：
+
+- 升级 Triton 或 vLLM 之后，对自己常用的几种 token 数重跑一遍 `--tune`，和旧文件里的参数比速度；
+- 路由结果是随机的，各专家的行数大致均匀。真实流量里热门专家的行多得多，关键的部署用真实请求再测一次。
 
 ## 六、共享专家和跨卡合并怎样重叠
 
@@ -703,7 +888,9 @@ return output
 - [等接收](#fin-hook)、[收尾](#fin-recv)：调完这两个，`output` 里才是合并好的结果；
 - `dbo_enabled()` 那一支是 DBO（dual batch overlap，把一个 batch 拆成两半，一半算的时候另一半等通信），不开就走 `else`。
 
-DeepEP 的两种模式做法不同：
+「发」和「收」之间能空出来，靠的是什么，DeepEP 的两种模式不同：
+
+![DeepEP 两种模式下，共享专家和跨卡合并各在哪里跑](/img/in-post/moe-layer-operators-selection-and-integration-ht-ll-timeline.svg)
 
 | | high-throughput | low-latency |
 |---|---|---|
@@ -712,6 +899,13 @@ DeepEP 的两种模式做法不同：
 | 和共享专家重叠的 | 通信 stream 上的合并 | 网卡上的传输 |
 
 表：DeepEP 两种模式怎样把合并拆成「发」和「收」
+
+重叠要安全，还得没有人同时改同一块显存。把每块缓冲区的写入者和读取者列出来：
+
+![finalize 阶段的几块缓冲区：谁写、谁读](/img/in-post/moe-layer-operators-selection-and-integration-async-buffers.svg)
+
+- `output` 在收尾之前没有人读，所以 `finalize_async` 返回时它的内容还不能用；
+- high-throughput 在发送之前先把本卡的几份加权求和，发出去的行少；low-latency 每个专家的结果单独发回，权重到接收端才乘。
 
 ## 七、接进 vLLM：加一种专家实现
 
@@ -824,6 +1018,10 @@ class SortedTorchExperts(mk.FusedMoEExpertsModular):
 - [加权求和](#sk-reduce)：`NoOP` 表示自己已经做完，finalize 不用再做；
 - [结果](#sk-output)必须写进传进来的 `output`，不能返回新张量。
 
+补位行怎样走完这段代码，用 7 个 token 加 1 行补位看一遍：
+
+![一行补位怎样进出排序版：−1 归到多出来的一个桶，输出保持 0](/img/in-post/moe-layer-operators-selection-and-integration-padding-row.svg)
+
 ### 3. 把计算换成 Triton kernel
 
 PyTorch 版逐个专家循环，还用 `tolist()` 把行数搬回了 CPU，会打断 GPU，也录不进 CUDA Graph。上篇的[最小 Triton 分组矩阵乘](/moe-layer-operators-computation-and-implementations.html#5-用-triton-写分组矩阵乘)能一次启动做完所有专家，接进来要改两处。
@@ -891,9 +1089,9 @@ class SortedTritonExperts(SortedTorchExperts):
 
 用 8 行输入（7 个 token 加 1 行补位）和上篇的朴素版对拍，工作区事先填上脏数据：
 
-```text title="sorted_experts.py 的输出（PyTorch 2.16.0、Triton 3.9.0，CPU 上用 TRITON_INTERPRET=1 解释执行）"
+```text title="sorted_experts.py 的输出（PyTorch 2.2.2、Triton 3.8.0，CPU 上用 TRITON_INTERPRET=1 解释执行）"
 SortedTorchExperts   最大差 1.19e-07，补位行全是 0：True
-SortedTritonExperts  最大差 1.19e-07，补位行全是 0：True
+SortedTritonExperts  最大差 2.98e-07，补位行全是 0：True
 ```
 
 解释器在 CPU 上逐个执行 program，只能说明算得对，不能说明快慢。脚本用替身代替了 vLLM 的基类，没有在 vLLM 里跑过整个模型。
@@ -940,7 +1138,7 @@ class MyPlatform(Platform):
 
 [LoRA](/lora-operators.html) 给权重矩阵加一条低秩支路 $$xW + (xA)B$$，同一批里每个请求可以挂自己的 adapter，也就是用显存里自己那个**槽位**的 A、B。到了 MoE 层，每个专家各有一对 A、B，于是「用哪一对」由两样东西一起定：这个 token 的请求在哪个槽位，这个 token 选了哪个专家。
 
-**1、分组要多一维。**
+#### 6.1 用哪一对 A、B，由槽位和专家一起定
 
 ![同样 4 个（token，专家）对，基座按专家分 3 组，LoRA 按（槽位，专家）分 4 组](/img/in-post/moe-layer-operators-selection-and-integration-lora-groups.svg)
 
@@ -955,7 +1153,9 @@ class MyPlatform(Platform):
 
 表：MoE 层的 LoRA 权重（`vllm/lora/layers/fused_moe.py` 的 `FusedMoEWithLoRA`，rank 用 `max_expert_lora_rank`，默认等于 `max_lora_rank`）
 
-**2、增量要插进专家计算的中间。** 以 `TritonExperts.apply` 为例：
+#### 6.2 增量插在专家计算的哪两处
+
+以 `TritonExperts.apply` 为例：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
@@ -974,12 +1174,12 @@ flowchart TB
 - **w13 的增量必须在激活之前加**：激活是非线性的，$$\text{silu}(xW_1 + \Delta_1)$$ 不等于 $$\text{silu}(xW_1)$$ 加上某个量，不能等专家算完再补；
 - **w2 的增量在加权求和之前加**，和基座的输出一起乘路由权重。
 
-**3、专家类要改两处。**
+#### 6.3 专家类要改的两处
 
 1. 基类列表里加上 `LoRAExpertsMixin`（`fused_moe/experts/lora_experts_mixin.py`）。它把 `supports_lora()` 改成 `True`，并提供 `apply_w13_lora`、`apply_w2_lora` 两个方法；
 2. 在 `apply` 里读 `self._lora_context`，不是空就在上图两处各调一个方法。第二次调用用第一次返回的排序索引。
 
-没有混入它的专家类，第三章的能力检查就过不去；`FusedMoEWithLoRA` 构造时也会再断言一次，不支持就报错。
+没有混入它的专家类，第三章第 13 项检查就过不去；`FusedMoEWithLoRA` 构造时也会再断言一次，不支持就报错。
 
 v0.35.0 里混入它的有五个：`TritonExperts`、`MarlinExperts`、`XPUExperts`、`UnfusedOAITritonExperts`，以及 FlashInfer TRT-LLM 的 `_TrtLlmLoRAExpertsBase`（BF16 与 MXFP4 两个子类）。
 
@@ -1046,7 +1246,7 @@ else:
 1. **看 DEBUG 日志**。设 `VLLM_LOGGING_LEVEL=DEBUG`：选中的打一条 `Using … MoE backend out of potential backends: […]`，每个被拒的打一条 `… does not support the deployment configuration since …`。INFO 级别看不到专家类的名字；
 2. **看调优文件的日志**。找到时是 `Using configuration from <路径> for MoE layer.`，没找到时是 `Using default MoE config. …`。后一条只说明分块参数没有调优过，不代表选错了实现；
 3. **读层上的对象**。用 `LLM.apply_model` 遍历模块，找到 `RoutedExperts`，看 `quant_method.moe_kernel.fused_experts` 的类型。只有这个办法能逐层确认；
-4. **看 profiler 里的 kernel 名字**。`TritonOrDeepGemmExperts` 每步在两个实现之间切换，看类型只能看到外面的包装。
+4. **看 profiler 里的 kernel 名字**。`TritonOrDeepGemmExperts` 里装着两个实现，看类型只能看到外面的包装，看 kernel 名字才知道这一步跑的是哪个。
 
 排查的一般顺序，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
 
@@ -1056,10 +1256,11 @@ else:
 2. **构造时怎样选**：候选排成一队逐个问，第一个 14 项检查全过的就用它。起决定作用的是四项：哪种卡、什么量化、怎样并行、收到的数据怎么摆。手动指定的后端不行就报错，不退回自动选择。
 3. **常见部署**：B200 上基本是 TRT-LLM，只开张量并行用 Monolithic 版，跨卡分发用 Modular 版。H100 上按格式不同：FP8 分块只开张量并行用 Triton，专家分到多张卡用 FlashInfer CUTLASS；NVFP4 被 Humming 只按权重量化跑。
 4. **每步定块大小**：块大了空位多，块小了权重重复读，合适的大小跟着每个专家的平均行数 M × top_k ÷ E 走。vLLM 按（专家数、中间维、GPU、量化格式）存了 369 份调优文件，每步取最近的 token 数；没有文件时用默认值，专家多的模型容易取大。
-5. **不排序**：行数的 4 倍不超过专家数时跳过排序。Qwen3-Next 上是不超过 12 个 token。
+5. **不排序**：行数的 4 倍不超过专家数时跳过排序，每行单独占一块。Qwen3-Next 上是不超过 12 个 token。行数少时 CUTLASS 和 Triton 还会换一种矩阵乘的切法（swap-AB），权重不动。
 6. **CUDA Graph**：每步的决定只在录制时做，按录的行数定；补位行的专家编号是 −1，不参与计算。
 7. **共享专家**：能和跨卡合并重叠就重叠；不行就在 token 不超过 256 个时放到辅助 stream；再不行先单独算。
 8. **加一种实现**：写一个专家类的九个方法，在 oracle 的四处和配置的一处登记，用组合测试和逐专家循环比。
+9. **支持 LoRA**：每行用哪一对 A、B 由（槽位，专家）一起定，要按这个键另排一次；w13 的增量在激活之前加，w2 的增量在加权求和之前加。专家类混入 `LoRAExpertsMixin`，在 `apply` 里调两个方法。
 
 **落地顺序**：
 
@@ -1069,6 +1270,21 @@ else:
 4. 登记时先排在候选表末尾，用 `--moe-backend` 指定着跑；有了性能数据再往前挪，并用注释写明原因；
 5. kernel 有分块参数的，给目标 GPU 补调优文件；
 6. 要支持 DeepEP low-latency 一类通信方式的，再写一个声明 `BatchedExperts` 的版本。
+
+**两篇合起来**，一个 MoE 层从算法到上线是这几步：
+
+| 步 | 做什么 | 在哪里讲 |
+|---:|---|---|
+| 1 | 每个 token 选 top_k 个专家，把（token，专家）对按专家排好，一次启动做完所有矩阵乘 | 上篇[「自己实现一个最小的」](/moe-layer-operators-computation-and-implementations.html#三自己实现一个最小的) |
+| 2 | 把这几步分到四段里，跨卡的分发与合并单独成段 | 上篇[「vLLM 把一层分成四段」](/moe-layer-operators-computation-and-implementations.html#四vllm-把一层分成四段) |
+| 3 | 专家计算这一段有十几种现成的实现，差在索引、权重摆法、加权求和 | 上篇[「现有的专家实现」](/moe-layer-operators-computation-and-implementations.html#六现有的专家实现) |
+| 4 | 构造时按 GPU、量化格式、并行方式选定一个，重排权重 | [第三章](#三构造时怎样选出专家实现)、[第四章](#四常见部署选到哪个专家实现) |
+| 5 | 每步按 token 数定块大小、排不排序，让共享专家和通信重叠 | [第五章](#五每步按-token-数定分块参数)、[第六章](#六共享专家和跨卡合并怎样重叠) |
+| 6 | 现成的都不合适时，写一个专家类接进来，和逐专家循环对拍 | [第七章](#七接进-vllm加一种专家实现)、[第八章](#八测试与验收) |
+
+表：上、下两篇连起来的六步
+
+第 4 步之后不能变的，是第 3 步里「权重怎样摆」；第 5 步每步能变的，都不碰它。
 
 **配套代码**：`ai-learning-labs/operator-development/moe-layer/` 下的 `moe_select.py`（第三章的逐个询问）、`moe_modular.py` 第 4–6 段（第五章的查表、补齐、要不要排序）、`sorted_experts.py`（第七章的两个专家类），在笔记本的 CPU 上就能跑，其中 Triton 版要装 Triton、用解释器执行。各部署实际选到谁、共享专家的重叠要有对应的显卡和库才会发生，本文按 v0.35.0 的源码推出，没有运行。
 
@@ -1110,16 +1326,22 @@ else:
    40 离键 32 和键 48 都差 8，`min` 取先遇到的，键在文件里从小到大排，所以取 32，块是 16 行。40 × 10 × 4 = 1600，大于 512，要排序。
    </details>
 
-7. `TritonOrDeepGemmExperts` 每步在两个实现之间切换，为什么不需要两份权重？能不能照样做一个在 `TritonExperts` 和 `MarlinExperts` 之间切换的？
+7. 设了 `VLLM_USE_DEEP_GEMM_E8M0=0` 之后，`TritonOrDeepGemmExperts` 每步在两个实现之间切换，为什么不需要两份权重？能不能照样做一个在 `TritonExperts` 和 `MarlinExperts` 之间切换的？
 
    <details markdown="1"><summary>答案</summary>
-   DeepGEMM 和 Triton 读同一种摆法的权重（scale 用 E8M0 格式时例外，那时固定用 DeepGEMM）。Triton 和 Marlin 不行：Marlin 要求权重先经过 `gptq_marlin_moe_repack` 重排，重排之后 Triton 读不了，每步切换就得存两份权重。
+   DeepGEMM 和 Triton 读同一种摆法的权重。默认开着 E8M0 时，scale 在加载时就处理成了 DeepGEMM 要的形式，所以那时固定用 DeepGEMM。Triton 和 Marlin 不行：Marlin 要求权重先经过 `gptq_marlin_moe_repack` 重排，重排之后 Triton 读不了，每步切换就得存两份权重。
    </details>
 
 8. 一个有共享专家的模型，跨卡用 DeepEP low-latency，没开 EPLB。共享专家在什么时候算？和什么重叠？用没用第二条 stream？
 
    <details markdown="1"><summary>答案</summary>
    在 finalize 段里：发出合并的 RDMA 请求之后、调 `hook` 接收之前。重叠的是网卡上的传输。没有第二条 stream，三件事在计算 stream 上依次排队。DeepEP high-throughput 才是合并跑在单独的通信 stream 上。
+   </details>
+
+9. 给一个 MoE 模型开了 LoRA，`max_loras = 2`、4 个专家。t0 用槽位 0、选 e0 和 e2，t1 用槽位 1、选 e2 和 e3。基座的矩阵乘分几组？LoRA 的分几组？w13 的增量能不能等激活算完再加？
+
+   <details markdown="1"><summary>答案</summary>
+   基座按专家分：e0、e2、e3 共 3 组，t0、t1 在 e2 组里乘同一份权重。LoRA 按（槽位，专家）分：(0, e0)、(0, e2)、(1, e2)、(1, e3) 共 4 组。不能：激活是非线性的，先激活再加得到的是另一个数，必须在激活之前加进第一次矩阵乘的结果。
    </details>
 
 ## 十一、附录
@@ -1176,7 +1398,7 @@ else:
 **说明**：
 
 - 第 1–5 项对应的五个方法在基类里是抽象的，每个专家类必须写。其余的有默认值：第 8、9、10 项默认答应，第 6、12、13 项默认不支持；
-- 量化格式用 `QuantKey` 表示（`quantization/utils/quant_utils.py`）：数据类型加上 scale 的描述（scale 的类型、是静态存在 checkpoint 里还是运行时动态算、按什么粒度分组）。`kFp8Static128BlockSym` 读作「FP8、静态 scale、128 × 128 一块、对称量化」。权重一个键，激活一个键，未量化是 `None`；
+- 量化格式用 `QuantKey` 表示（`quantization/utils/quant_utils.py`），读法见正文[第三章第 3 节](#3-14-项检查)；
 - 第 4 项传给专家类的激活键是 `executed_key`，即这个 kernel 实际会执行的激活量化。多数类原样返回 checkpoint 要求的键；只量化权重的 kernel（Marlin）返回 `None`。第 14 项再比较两者：不一致时默认只警告，`VLLM_STRICT_QUANT_SCHEME=1` 时拒绝；
 - 专家类可以重写 `is_supported_config` 加自己的检查，先调基类的再补：`TritonExperts` 加了「专家数向上取整到 32 的倍数之后要小于 1024」（`moe_align_block_size` 的限制），TRT-LLM 的类加了「专家数不超过 2048」。
 
@@ -1200,7 +1422,7 @@ else:
 
 - 候选表里的后端不都适用于当前机器。FP8 的表在 CUDA 上也以 AITER 开头，它在 `is_supported_config` 的第 1 项（平台）就被拒，然后轮到下一个。平台的筛选一部分写在排表的函数里，一部分留给各专家类的 `_supports_current_device`；
 - 带 Humming 的几张表都经过 `prioritize_humming`：在偏好 Humming 的 GPU 型号上把它挪到紧挨 Marlin 的前面；
-- MXFP4 那一行是 `select_mxfp4_moe_backend` 用的表，选之前还要按 checkpoint 要求的激活量化过滤一遍；DeepSeek V4 走另一个函数 `select_deepseek_v4_mxfp4_moe_backend`；
+- MXFP4 那一行是 `select_mxfp4_moe_backend` 用的表，选之前还要按 checkpoint 要求的激活量化过滤一遍；DeepSeek V4 走另一个函数 `select_deepseek_v4_mxfp4_moe_backend`。
 
 ### 5. 六种格式传给 oracle 的键
 
@@ -1280,7 +1502,8 @@ Hopper 上分块 FP8 的那条调整，注释只写了偏好，但有两件和�
 | ^^ | MI300X | TP、DP + EP | `TritonExperts`；设了 `VLLM_ROCM_USE_AITER=1` 时 `AiterUnquantizedExperts` | ROCm 的表是 AITER → Triton；`rocm_aiter_moe.py:AiterExperts._supports_current_device` 要求 `rocm_aiter_ops.is_fused_moe_enabled()`，而 `VLLM_ROCM_USE_AITER` 默认是假（`envs.py:1327`） |
 | FP8 按张量 | H100 | TP、TP + EP、DP + EP | `FlashInferExperts` | AITER、TRT-LLM 平台不符；`flashinfer_cutlass_moe.py:FlashInferExperts._supports_quant_scheme` 在 9.0 以上接受（按张量静态，按张量静态）；`_supports_parallel_config` 无条件为真 |
 | ^^ | B200 | TP、TP + EP | `TrtLlmFp8ExpertsMonolithic` | `trtllm_fp8_moe.py:TrtLlmFp8ExpertsMonolithic._supports_quant_scheme` 列了这一对键；路由方式在它的七种里 |
-| ^^ | ^^ | DP + EP（one-sided） | `FlashInferExperts` | Monolithic 版拒绝 one-sided；`TrtLlmFp8ExpertsModular._supports_quant_scheme` 只接受分块 FP8 和 MXFP8；`FlashInferExperts` 接受。它的 `_supports_parallel_config` 上方有一条 TODO：`the per-tensor fp8 kernels don't work with MNNVL FI A2As`，函数本身仍返回真 |
+| ^^ | ^^ | DP + EP（`auto`，即 `allgather_reducescatter`） | `TrtLlmFp8ExpertsMonolithic` | `config/vllm.py:_one_sided_model_unsupported_reason` 只放行不量化、`modelopt_fp4` 和 128 × 128 分块的 FP8，按张量的 FP8 退回 `allgather_reducescatter`；Monolithic 版接受它，前提是没开 EPLB 和序列并行 |
+| ^^ | ^^ | DP + EP（手动指定 one-sided） | `FlashInferExperts` | Monolithic 版拒绝 one-sided；`TrtLlmFp8ExpertsModular._supports_quant_scheme` 只接受分块 FP8 和 MXFP8；`FlashInferExperts` 接受。它的 `_supports_parallel_config` 上方有一条 TODO：`the per-tensor fp8 kernels don't work with MNNVL FI A2As`，函数本身仍返回真 |
 | ^^ | MI300X | 任意 | `TritonExperts`；设了 `VLLM_ROCM_USE_AITER=1` 时 `AiterFp8TensorExperts` | 同 bf16 的 MI300X 行；`triton_moe.py:TritonExperts._supports_quant_scheme` 在 `supports_fp8()` 为真时接受这一对键，ROCm 的 `supports_fp8` 对 CDNA 为真 |
 | FP8 分块 | H100 | TP | `TritonExperts` | `fp8.py:_get_priority_backends` 第 128–138 行，`ep_size` 为 1 时 Triton 提到最前 |
 | ^^ | ^^ | TP + EP、DP + EP | `FlashInferExperts` | 同一处，`ep_size` 大于 1 时 FlashInfer CUTLASS 提到最前；`FlashInferExperts` 在 9.0 上接受分块 FP8 |
@@ -1386,7 +1609,7 @@ Hopper 上分块 FP8 的那条调整，注释只写了偏好，但有两件和�
 
 表：`tests/kernels/moe/` 里和 MoE 层上下两篇各章对应的测试文件
 
-[^q0]: 拆成两次。第一次在构造模型时：`quant_method.__init__` 调对应量化格式的 `select_*_moe_backend`，按量化格式、GPU 型号、并行与跨卡通信方式选出一个专家类。权重加载之后按它的要求重排，从此不能再换。第二次在每一步：`TritonExperts.apply` 按这一步的 token 数查分块参数（覆盖值 → 用户目录 → 自带的调优文件取最近的键 → 默认值），同样每步才定的还有要不要排序、`TritonOrDeepGemmExperts` 用哪个 kernel、共享专家走哪种重叠。每步的决定不能改变权重和输入的摆法；录进 CUDA Graph 时只在录制时做一次，按录的行数定。详见[第二章](#二一个部署的两次决定)、[第五章](#五每步按-token-数定分块参数)。
+[^q0]: 拆成两次。第一次在构造模型时：`quant_method.__init__` 调对应量化格式的 `select_*_moe_backend`，按量化格式、GPU 型号、并行与跨卡通信方式选出一个专家类。权重加载之后按它的要求重排，从此不能再换。第二次在每一步：`TritonExperts.apply` 按这一步的 token 数查分块参数（覆盖值 → 用户目录 → 自带的调优文件取最近的键 → 默认值），同样每步才定的还有要不要排序、要不要 swap-AB、共享专家走哪种重叠。每步的决定不能改变权重和输入的摆法；录进 CUDA Graph 时只在录制时做一次，按录的行数定。详见[第二章](#二一个部署的两次决定)、[第五章](#五每步按-token-数定分块参数)。
 
 [^q1]: 候选表按 GPU 和配置排出先后，逐个问专家类 14 项检查，第一个全过的胜出。几个常见结果：H100 上 FP8 分块只开张量并行选 `TritonExperts`，专家分到多张卡选 `FlashInferExperts`；B200 上 FP8 分块只开张量并行选 `TrtLlmFp8ExpertsMonolithic`，用 FlashInfer one-sided 时选 `TrtLlmFp8ExpertsModular`；H100 上 NVFP4 选 Humming，激活不量化；gpt-oss 的 MXFP4 在 H100 上选 OAI Triton 的 kernel，在 B200 上选 TRT-LLM；MI300X 上默认落到 Triton，设了 `VLLM_ROCM_USE_AITER=1` 才用 AITER。候选的先后只有一部分在源码里写了原因。详见[第三章](#三构造时怎样选出专家实现)、[第四章](#四常见部署选到哪个专家实现)。
 
