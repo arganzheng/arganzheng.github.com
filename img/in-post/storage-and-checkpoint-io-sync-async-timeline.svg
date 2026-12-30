@@ -75,7 +75,7 @@
  <rect x="168.0" y="60.0" width="144.0" height="30.0" class="seg s-pause" />
  <text x="240.0" y="80.0" text-anchor="middle" class="small">GPU 空转，等写完</text>
  <rect x="312.0" y="60.0" width="338.0" height="30.0" class="seg s-train" />
- <text x="481.0" y="80.0" text-anchor="middle" class="small">训练 ≈ 29 min</text>
+ <text x="481.0" y="80.0" text-anchor="middle" class="small">训练 ≈ 30 min</text>
  <rect x="650.0" y="60.0" width="90.0" height="30.0" class="seg s-pause" />
  <text x="695.0" y="80.0" text-anchor="middle" class="small">停顿…</text>
  <text x="12.0" y="118.0" text-anchor="start" class="small">存储写</text>
