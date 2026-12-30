@@ -950,7 +950,7 @@ flowchart TB
 ![两阶段 All-Reduce：缩小成 TP = 4、每卡 4 段](/img/in-post/multi-gpu-scaling-strategies-two-stage-allreduce-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#6-每步要传多少](/multi-gpu-scaling-strategies.html#6-每步要传多少)。原文里这张图可以逐步播放。阶段 1 是 Reduce-Scatter，每张卡加好其中一段；阶段 2 是 All-Gather，互相取回。N = 4 时共 1.5 份，N = 8 时 1.75 份。H100、TP = 8 时，vLLM v0.35.0 按大小选实现：小于 256 KiB 用 CustomAllreduce，到 64 MiB 用 PyTorch 的 Symmetric Memory，更大用 NCCL。
+原文：[/multi-gpu-scaling-strategies.html#6-每步要传多少](/multi-gpu-scaling-strategies.html#6-每步要传多少)。原文里这张图可以逐步播放。阶段 1 是 Reduce-Scatter，每张卡加好其中一段；阶段 2 是 All-Gather，互相取回。N = 4 时共 1.5 份，N = 8 时 1.75 份。H100、TP = 8 时，vLLM v0.35.0 按大小选实现：不超过 0.5 MiB 用 FlashInfer，到 64 MiB 用 PyTorch 的 Symmetric Memory，更大用 NCCL。
 </aside>
 
 <!-- v -->
