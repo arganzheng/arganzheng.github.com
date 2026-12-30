@@ -328,8 +328,8 @@ Table: 从你当时的问题查到篇目
 这套能力不属于任何一层，却决定了每一层的技术能力最终能否转化为对项目的实际贡献。
 
 [^q0]: 分三步。**读懂**：从一个报错或一个符号出发，用目录地图、登记表、测试和历史定位到具体的函数，只读路径上的代码。**找到**：去读 maintainer 已经写出的需求，也就是 issue 标签、RFC、roadmap，再加上 CI 失败、性能回归、成体系的缺口，动手前查重。**做出**：一个 PR 只做一件事，带测试，性能改动带数字，描述说清动机与验证，先过本地 lint，CI 红了先自己归因，没人看就点名问一位 reviewer。换一个项目，步骤不变，规则要重新查。
-[^q1]: 能。[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html)用引言的 `torch.logaddexp` 案例走一遍两小时流程，追到 `aten/src/ATen/native/cuda/LogAddExpKernel.cu`，并从历史得出「已在 v2.10.0 修复」的结论。详见[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html#八核心问题两小时定位流程)。
-[^q2]: 靠有目标的检索：提取报错里的符号 → 用地图判断在哪一层 → `rg` → 找登记表（PyTorch 的 `native_functions.yaml`，vLLM 的 `pyproject.toml`）→ 沿链追到实现 → 认出生成代码 → 读测试（测试是规格）→ 读历史。构建只为打通工具链，可选、放最后。详见[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html#八核心问题两小时定位流程)。
+[^q1]: 能。[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html)用引言的 `torch.logaddexp` 案例走一遍两小时流程，追到 `aten/src/ATen/native/cuda/LogAddExpKernel.cu`，并从历史得出「已在 v2.10.0 修复」的结论。详见[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html#八两小时定位流程)。
+[^q2]: 靠有目标的检索：提取报错里的符号 → 用地图判断在哪一层 → `rg` → 找登记表（PyTorch 的 `native_functions.yaml`，vLLM 的 `pyproject.toml`）→ 沿链追到实现 → 认出生成代码 → 读测试（测试是规格）→ 读历史。构建只为打通工具链，可选、放最后。详见[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html#八两小时定位流程)。
 [^q3]: maintainer 已经决定要做、写清了要什么、自己没时间做的事：PyTorch 里是带 `actionable` 的 issue，打标的 maintainer 愿意 review；vLLM 里是 `help wanted`、Job Board 和 roadmap 里没人勾选的项。另有几类没有写成任务的稳定需求：CI 失败、带数字的性能回归、成体系的文档与测试缺口。详见[《找到切入点》](/finding-your-entry-point-in-open-source.html#二标签maintainer-表达想要什么的主渠道)。
 [^q4]: 动手前核对几个信号：是不是已经修好、有没有人在做、标签状态（PyTorch 没有 `actionable` 的先别写 PR）、maintainer 最后一条评论、规模有没有越过 RFC 门槛（vLLM 是超过 500 行的架构改动）、手上硬件能否复现、项目明确不收什么（单个 typo）。详见[《找到切入点》](/finding-your-entry-point-in-open-source.html#八先讨论再动手以及查重)。
 [^q5]: 四件事：改了什么、是不是只改了这一件事；为什么改、怎么验证的；怎么证明它对、以后怎么防回归；有没有把别的东西弄坏。详见[《做出一个能被合入的改动》](/landing-a-mergeable-change.html#十三回答核心问题reviewer-的十分钟)。

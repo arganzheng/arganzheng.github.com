@@ -32,10 +32,10 @@ transition: slide
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 flowchart LR
-    C1["<b>01 读懂</b><br/>两小时定位到一个函数"] --> C2["<b>02 找到</b><br/>maintainer 想要什么"]
-    C2 --> C3["<b>03 做出</b><br/>reviewer 的十分钟"]
-    C3 --> C4["<b>04 两个真实 PR</b><br/>时间花在哪里"]
-    C3 --> C5["<b>05 换一个项目</b><br/>用七个问题查规则"]
+    C1["<b>01 读懂</b><br/>两小时<br/>定位到一个函数<br/>搜报错、登记表<br/>测试、历史"] --> C2["<b>02 找到</b><br/>maintainer<br/>想要什么<br/>标签、RFC、CI 失败<br/>先查重"]
+    C2 --> C3["<b>03 做出</b><br/>reviewer<br/>的十分钟<br/>diff、描述<br/>测试、CI"]
+    C3 --> C4["<b>04 两个真实 PR</b><br/>时间花在哪里<br/>#185344：数据<br/>#47272：等待"]
+    C3 --> C5["<b>05 换一个项目</b><br/>用七个问题<br/>查 SGLang 的规则<br/>记成一页规则卡"]
     C4 --> C5
 ```
 
