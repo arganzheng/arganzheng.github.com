@@ -1,0 +1,56 @@
+# 改前 / 改后 for /versions/operator-engineering-series-recap-and-self-test/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总览表：每篇的问题与结论"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "十二行里改了十行，和正文现在的核心问题一致。"
+    why: "正文 01–12 改过结构。"
+  - title: "回顾 03：两个根源"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "结论改成两个根源，必记加上 prefill 的反例和推不出的三项。"
+    why: "原来把分叉都归到形状上。"
+  - title: "回顾 06：vLLM 先试 mnnvl 后端"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "补两个引擎的后端、工作区大小和 one-shot 门槛。"
+    why: "原来只写了 trtllm 后端。"
+  - title: "回顾 08：性能门禁"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "加门禁要定的五件事；34560 次改成测量次数，不再说都带编译。"
+    why: "同一批 1920 组常量会重复用到，编译次数远少于测量次数。"
+  - title: "回顾 10：进默认要拿出的证据"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "加 FlashInfer 采样两次进默认的经过。"
+    why: "只凭更快进默认，后来被撤回，是最直接的例子。"
+  - title: "回顾 12：选中结果在哪查"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "线性层、attention、MoE 的结果在 info 级汇总表里，缺的是拒绝理由；CustomOp 48 个类、45 个名字；引用 IR 的融合文件 9 个；加改造例子和落地第一步。"
+    why: "原来写选中结果都在 debug 级，与源码不符。"
+  - title: "概念表：加两个根源、性能门禁、三项底座"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "新增三行，五类契约注明训练要不要。"
+    why: "对应正文新增的内容。"
+  - title: "误区表：加两条"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "加「都是因为形状不同」和「更快就可以成为默认」；FP8 多出 448 MiB 限定在没装 Triton 时。"
+    why: "两条都是正文里有反例的说法。"
+  - title: "面试题的答案要点"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "训推对比、CI 防退化、设计选择层三题的答案随正文更新，题目不变。"
+    why: "答案里的结论要和正文一致。"
+removed:
+  - item: "「十九项选择机制、三张表共十七行」"
+    status: 合并
+    to: "回顾 12：十一套机制、十四个选择点，另有两项正交"
+    why: "旧数和正文、《多实现的选择与回退》现在的一览表对不上。"
+  - item: "「三层 ABI」的说法"
+    status: 合并
+    to: "概念表「ABI 对齐」"
+    why: "三样东西不分层。"

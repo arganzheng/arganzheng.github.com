@@ -1102,7 +1102,7 @@ Table: 选择协议的各个零件在 v0.35.0 里的先例
 
 | 壳 | v0.35.0 里的数量 | 做什么 | 现在的状态 |
 |---|---|---|---|
-| `CustomOp` | 48 个子类 | 一个平台一个 `forward_*` 方法，构造层时选一个 | 在用；RFC #42770 说它留给已有的模型 |
+| `CustomOp` | 46 个子类 | 一个平台一个 `forward_*` 方法，构造层时选一个 | 在用；RFC #42770 说它留给已有的模型 |
 | vLLM IR | 5 个算子 | 参考实现加优先级表，可推迟到编译时选 | 已弃用，计划迁回 `CustomOp` 分发后删除 |
 | `PluggableLayer` | 20 处 `@PluggableLayer.register` | 层实例化时把整个类换成插件登记的 | 在用 |
 | `vllm/model_executor/hw_agnostic/` 下的另一个 `CustomOp` | 2 个子类（`RMSNorm`、`SiluAndMul`） | 同名的基类，带自己的一张树外注册表；`VLLM_USE_HW_AGNOSTIC=1` 时 [Transformers 建模后端](# "tip: vLLM 加载模型的一条路径：不用 vLLM 自己重写的模型文件，直接复用 Hugging Face Transformers 里的模型定义。")从这里取层 | 在建 |

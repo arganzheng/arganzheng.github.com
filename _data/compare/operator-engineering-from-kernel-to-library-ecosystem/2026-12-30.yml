@@ -1,0 +1,51 @@
+# 改前 / 改后 for /versions/operator-engineering-from-kernel-to-library-ecosystem/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图：各篇的框换成新结构"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "03 写两个根源，08 加性能门禁，12 写三项底座、改造例子和落地第一步；其余各框的要点对齐正文现在的章节。"
+    why: "正文 01–12 改了结构，主线图还是旧的。"
+  - title: "03 导读：分叉出自两个根源"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "整节重写：要不要反向；M 多大、变不变。用 prefill 说明这是两个独立的根源，并列出推不出的 KV cache、采样、库来源。"
+    why: "原来只说 GEMM 的 M 不同，解释不了 prefill 的签名为什么和训练不一样。"
+  - title: "02 导读：重计算四档"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "重计算从三档改成按区域决定的四档，数字换成正文现在的。"
+    why: "正文以 torchtitan v0.5.0 的默认配置为准重算过。"
+  - title: "06 导读：两个引擎接入同一个 kernel 的差别"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "接入代码两份、先试的后端和 one-shot 门槛不同。"
+    why: "原来的说法只对 trtllm 后端成立。"
+  - title: "08 导读：加性能门禁"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "加上怎样让变慢的改动合不进来。"
+    why: "正文新增第七章。"
+  - title: "09 导读：二进制从三处来"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "「三层 ABI」改成一个 .so 要和 Python、libtorch、CUDA 对齐。"
+    why: "三样东西不是一层压一层。"
+  - title: "12 导读：改造例子与落地第一步"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "整节重写：必然与偶然的差异、IR 为什么被撤、三项底座、一个选择点改完的样子、落地第一步。"
+    why: "正文重排了章节并加了两章。"
+  - title: "实践线：按各篇现有的动手内容核对"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "08 加最小门禁脚本，12 改成照第九章写一个选择点。"
+    why: "让每一步都有正文可照着做。"
+removed:
+  - item: "03 导读里「逐项对照」的长列表"
+    status: 合并
+    to: "03 导读的两个根源"
+    why: "各项由哪个根源推出，正文第五章有一张表。"
+  - item: "重计算三档（约 512 MiB、约 12%）"
+    status: 合并
+    to: "02 导读的四档"
+    why: "数字以正文为准。"
