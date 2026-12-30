@@ -1195,47 +1195,47 @@ frag_p[kk][3] = pack(acc_s[2*kk + 1][2], acc_s[2*kk + 1][3]);  // 行 g + 8，�
     for (; n_block >= n_block_min; --n_block) {
         Tensor acc_s = partition_fragment_C(tiled_mma, Shape<Int<kBlockM>, Int<kBlockN>>{});  // (MMA=4, MMA_M, MMA_N)
         clear(acc_s);
-        // !ref fa-waitk
+        // !ref fl-waitk
         FLASH_NAMESPACE::cp_async_wait<0>();
         __syncthreads();
 ...
-        // !ref fa-copyv
+        // !ref fl-copyv
         FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tVgV, tVsV, tKVcKV, tKVpKV);
         cute::cp_async_fence();
 
-        // !ref fa-gemm +3
+        // !ref fl-gemm +3
         FLASH_NAMESPACE::gemm(
             acc_s, tSrQ, tSrK, tSsQ, tSsK, tiled_mma, smem_tiled_copy_Q, smem_tiled_copy_K,
             smem_thr_copy_Q, smem_thr_copy_K
         );
 ...
-        // !ref fa-waitv
+        // !ref fl-waitv
         FLASH_NAMESPACE::cp_async_wait<0>();
         __syncthreads();
         if (n_block > n_block_min) {
 ...
-            // !ref fa-copyk
+            // !ref fl-copyk
             FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tKgK, tKsK, tKVcKV, tKVpKV);
 ...
             cute::cp_async_fence();
         }
 ...
-        // !ref fa-soft
+        // !ref fl-soft
         softmax.template softmax_rescale_o</*Is_first=*/false, /*Check_inf=*/Is_local>(acc_s, acc_o, params.scale_softmax_log2);
 
         Tensor rP = FLASH_NAMESPACE::convert_type<Element>(acc_s);
 ...
-        // !ref fa-ptoa
+        // !ref fl-ptoa
         Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
 
-        // !ref fa-pv
+        // !ref fl-pv
         FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V);
     }
 ```
 
 - **循环倒着走**，从最后一块到第一块。因果掩码的对角块在最后，先单独跑完（上面还有一段带掩码的循环），剩下的都不用掩码。
-- **$$K$$、$$V$$ 交替搬**：[等 $$K$$ 到](#fa-waitk)，[发 $$V$$](#fa-copyv)，[算 $$S$$](#fa-gemm)，[等 $$V$$ 到](#fa-waitv)，[发下一块 $$K$$](#fa-copyk)，再做 [softmax](#fa-soft) 和[第二个矩阵乘](#fa-pv)。就是第四章两块缓冲轮流用的那张图。
-- **[$$P$$ 当成 A 用](#fa-ptoa)**：`convert_layout_acc_Aregs` 只改 Layout，不动数据（[《Tensor Core GEMM（下）》](/tensor-core-gemm-hopper-and-cutlass.html#2-fragment-就是一个-layout)讲过 Layout 是什么）。
+- **$$K$$、$$V$$ 交替搬**：[等 $$K$$ 到](#fl-waitk)，[发 $$V$$](#fl-copyv)，[算 $$S$$](#fl-gemm)，[等 $$V$$ 到](#fl-waitv)，[发下一块 $$K$$](#fl-copyk)，再做 [softmax](#fl-soft) 和[第二个矩阵乘](#fl-pv)。就是第四章两块缓冲轮流用的那张图。
+- **[$$P$$ 当成 A 用](#fl-ptoa)**：`convert_layout_acc_Aregs` 只改 Layout，不动数据（[《Tensor Core GEMM（下）》](/tensor-core-gemm-hopper-and-cutlass.html#2-fragment-就是一个-layout)讲过 Layout 是什么）。
 - **三个文件分工**：循环在这里，`softmax.h` 更新 $$m$$、$$l$$、$$O$$，`mask.h` 把看不到的位置设成 $$-\infty$$。
 - **行和的 shuffle 推迟到最后**：每个 tile 只要各线程自己加，中途用不到完整的 $$l$$；最大值每个 tile 都要用，省不掉。
 
