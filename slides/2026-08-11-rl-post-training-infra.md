@@ -6,7 +6,7 @@ permalink: /slides/rl-post-training-infra.html
 series: rl-post-training-infra
 date: 2026-08-11 23:30:00 +0800
 author: arganzheng
-description: "《RL 后训练基础设施》系列的分享用幻灯片：Ray 的任务、进程与组预留，一步 RL 的三个作业、两次同步与单控制器、样本通路、权重同步从训练分片到推理分片、FLOP / 字节 / 秒三本账、共置 / 分离 / 异步三种形态的墙钟与利用率、共置的显存换手、异步的 staleness 与 off-policy 修正、Agentic rollout 的 KV 与 GPU 账、沙箱与环境服务、verl 源码、配置与排障。"
+description: "《RL 后训练基础设施》系列的分享用幻灯片：Ray 的任务、进程与组预留，一步 RL 的三个作业、两次同步与单控制器、样本通路、权重同步从训练分片到推理分片、FLOP / 字节 / 秒三本账、共置 / 分离、同步 / 异步各种排法的墙钟与利用率、共置的显存换手、异步的 staleness 与 off-policy 修正、Agentic rollout 的 KV 与 GPU 账、沙箱与环境服务、verl 源码、配置与排障。"
 theme: white
 transition: slide
 ---
@@ -61,7 +61,7 @@ flowchart LR
 ```
 
 <aside class="notes" markdown="1">
-先用 Ray 的 Task、Actor 与 placement group 解释 worker 组怎样落到卡上。核心模型：一步 RL = 三个作业（生成、打分、训练）+ 两次同步（① 样本从推理引擎进训练器，② 新权重从训练器回推理引擎）。四个部分：01–04 讲一步怎么跑，和选哪种形态无关——01 三个作业与两次同步的时间线、两道墙，02 谁指挥三个作业（单控制器 + worker 组），03 同步 ①（样本通路），04 同步 ②（权重同步）；05–08 讲把这一步放到卡上——05 先算三个作业的账，06 三种形态的时间模型、长尾、配比，07 只有共置才有的显存换手，08 只有异步才有的样本过期；分离不单开一篇，配比在 06、12，跨机同步在 04。09、10 是负载变了，生成作业里多了环境：09 看 GPU 侧（KV 留不住，卡反而不够），10 看环境侧（几千个沙箱怎样建、怎样管），长尾放大到让异步从「可以考虑」变成「必须」。11、12 是源码与运维。
+先用 Ray 的 Task、Actor 与 placement group 解释 worker 组怎样落到卡上。核心模型：一步 RL = 三个作业（生成、打分、训练）+ 两次同步（① 样本从推理引擎进训练器，② 新权重从训练器回推理引擎）。四个部分：01–04 讲一步怎么跑，和选哪种形态无关——01 三个作业与两次同步的时间线、两道墙，02 谁指挥三个作业（单控制器 + worker 组），03 同步 ①（样本通路），04 同步 ②（权重同步）；05–08 讲把这一步放到卡上——05 先算三个作业的账，06 各种排法的时间模型、长尾、配比，07 只有共置才有的显存换手，08 只有异步才有的样本过期；分离不单开一篇，配比在 06、12，跨机同步在 04。09、10 是负载变了，生成作业里多了环境：09 看 GPU 侧（KV 留不住，卡反而不够），10 看环境侧（几千个沙箱怎样建、怎样管），长尾放大到让异步从「可以考虑」变成「必须」。11、12 是源码与运维。
 </aside>
 
 ---
@@ -115,13 +115,13 @@ KubeRay 是 Kubernetes Operator：headGroupSpec 变成 Head Pod（ray start --he
 
 ## 00 · 一个 Ray 程序的运行视图
 
-**Driver 只传引用，数据在 Worker 之间流动。**
+**Driver 拿引用提交调用；大结果在 Worker 之间直接传，不经过 Driver。**
 {: .concl}
 
 ![示例程序的运行视图](/img/in-post/ray-actors-placement-groups-and-kuberay-run-view.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-Driver 是执行 python main.py 的进程。两个 lengths Task 各借一个池里的 Worker 同时执行，返回后 Worker 回池；Counter Actor 是常驻进程，self.tokens 在两次 add 之间保留。Driver 把 ref1、ref2 两个 ObjectRef 交给 add，不经手 [2, 1] 和 [3]，只在最后 ray.get 一次。同一调用方对一个 Actor 的方法按提交顺序执行；要先处理先算完的批次，用 ray.wait。
+Driver 是执行 python main.py 的进程。两个 lengths Task 各借一个池里的 Worker 同时执行，返回后 Worker 回池；Counter Actor 是常驻进程，self.tokens 在两次 add 之间保留。Driver 把 ref1、ref2 两个 ObjectRef 交给 add，不用等它们算完，只在最后 ray.get 一次。这里的 [2, 1]、[3] 不超过 100 KiB，随回复回到 Driver；大结果留在节点的对象存储里，由要用它的 Worker 直接去取，不经过 Driver。同一调用方对一个 Actor 的方法按提交顺序执行；要先处理先算完的批次，用 ray.wait。
 </aside>
 
 <!-- v -->
@@ -612,20 +612,21 @@ flowchart LR
 
 ---
 
-## 06 · 系统形态：同一张账上的三种交换
+## 06 · 系统形态：等不等长尾，分不分两个池
 
-**同步分离比共置更差；异步 ≈ 共置 − 长尾**
+**分离同步比共置更差；异步 ≈ 共置同步 − 长尾，一个池两个池都一样**
 
 | 64 卡 | 墙钟 | 利用率 |
 |---|---|---|
-| 共置 | 810 s | 13% |
-| 同步分离 | **1500 s** | 7% |
-| 一步流水 | 764 s | 14% |
-| 异步 | **618 s** | 17% |
+| 共置同步 | 810 s | 13% |
+| 分离同步 | **1500 s** | 7% |
+| 分离 + 一步流水 | 764 s | 14% |
+| 共置异步 | **613 s** | 17.5% |
+| 分离异步 | **618 s** | 17.4% |
 
 <aside class="notes" markdown="1">
 原文 /rl-system-topologies-colocate-disaggregate-async.html。
-结论原文：**同步分离比共置更差**（两池轮流、任一时刻只有一个池在干活）；**异步 ≈ 共置 − 长尾**；共置对长尾线性敏感、异步不敏感；rollout : train **按时间配**不按 FLOP，异步 2 : 1。
+两个选择互相独立：等不等最长的回答决定省多少时间，分不分两个池决定并行配置、扩容和要不要跨机同步。**分离同步比共置更差**（两池轮流、任一时刻只有一个池在干活）；**异步 ≈ 共置同步 − 长尾**；共置同步对长尾线性敏感、异步不敏感；rollout : train **按时间配**不按 FLOP，异步 2 : 1。
 另一条值得单独说的：off-policy 的账在「让两池重叠」这一步就已经记下了，不是异步才有的代价——一步流水就已经是过期一步。异步做的只是把过期量从固定的 1 步变成可调的 k 步并把它控制住。
 </aside>
 
@@ -648,7 +649,7 @@ flowchart LR
 ![separate_async 一步里的流式生成、按提交步取样与权重同步](/img/in-post/rl-system-topologies-colocate-disaggregate-async-separate-async-steps.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /rl-system-topologies-colocate-disaggregate-async.html 四.1，原文里这张图可以逐步播放。B = 4、k = parameter_sync_step = 2，每次取 2 个组。第二次取样时已完成 c、d、e，按提交步取 c、d，最早完成的 e 留到下一步；k 次更新后 update_weights(2)：abort → 释放 KV cache → 收发 v2 → finalize → resume。h 一共生成 22 + 7 = 29 个单位，跨 v1、v2（min 1、max 2），训练器一次也没等它。
+原文 /rl-system-topologies-colocate-disaggregate-async.html 四.3，原文里这张图可以逐步播放。B = 4、k = parameter_sync_step = 2，每次取 2 个组。第二次取样时已完成 c、d、e，按提交步取 c、d，最早完成的 e 留到下一步；k 次更新后 update_weights(2)：abort → 释放 KV cache → 收发 v2 → finalize → resume。h 一共生成 22 + 7 = 29 个单位，跨 v1、v2（min 1、max 2），训练器一次也没等它。
 </aside>
 
 <!-- v -->
@@ -661,14 +662,14 @@ flowchart LR
 ![colocate_async 头两步：取够 B 个组就 abort 与 sleep，训练后续接](/img/in-post/rl-system-topologies-colocate-disaggregate-async-colocate-async-steps.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /rl-system-topologies-colocate-disaggregate-async.html 七.4，原文里这张图可以逐步播放。B = 2、预热 1 批：t = 10 取 a、c，on_sample_end abort 中断 b、d 并 sleep；同一组卡训练 10–20、naive 同步 20–22，resume 后 b、d 用 v1 续接（min 0、max 1）；t = 26 按提交步取 b、d，e 留下。b 生成 10 + 2 = 12 个单位，第 1 步没等它。
+原文 /rl-system-topologies-colocate-disaggregate-async.html 四.2，原文里这张图可以逐步播放。B = 2、预热 1 批：t = 10 取 a、c，on_sample_end abort 中断 b、d 并 sleep；同一组卡训练 10–20、naive 同步 20–22，resume 后 b、d 用 v1 续接（min 0、max 1）；t = 26 按提交步取 b、d，e 留下。b 生成 10 + 2 = 12 个单位，第 1 步没等它。
 </aside>
 
 ---
 
 ## 07 · 共置：两次显存换手搬多少字节
 
-**让渡切换 < 3%，真实代价是挤掉的 KV 池**
+**切换只占约 3%，更大的一笔是 KV 池变小**
 
 | 32B、8 卡 | 数 |
 |---|---|
@@ -679,11 +680,23 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /colocated-trainer-and-rollout-engine-memory-handoff.html。
-结论原文：让渡有**搬 / 丢 / 不动**三种；`CuMemAllocator` 摘物理页保虚拟地址——CUDA graph、模型对象、块表都幸存；**切换 < 3%，真实代价是常驻部分挤掉的 KV 池**。verl 默认训练器参数 fp32：每卡参数 16.4 + 梯度 16.4 + Adam 32.8 GB。
+结论原文：让渡有**搬 / 丢 / 不动**三种；`CuMemAllocator` 摘物理页保虚拟地址——CUDA graph 里记的地址、模型对象、块表都仍然有效；**切换只占约 3%，更大的一笔是常驻部分挤掉的 KV 池**。verl 默认训练器参数 fp32：每卡参数 16.4 + 梯度 16.4 + Adam 32.8 GB。
 </aside>
 
 <!-- v -->
 
+
+### CUDA graph 里记着地址：为什么不能直接 free
+
+**还掉物理页、留着虚拟地址，图、模型对象、块表都不用重建**
+
+![CUDA graph 的节点里记着参数的地址：直接释放会失效，只摘物理页仍然有效](/img/in-post/colocated-graph-node-address.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /colocated-trainer-and-rollout-engine-memory-handoff.html 三.1、三.2。录制 CUDA graph 时，每个节点把参数和 KV 的地址写死在里面。直接 free 再分配，新地址和图里记的不一样。sleep mode 用 CUDA 虚拟内存 API：物理页摘下还给驱动，虚拟地址保留，唤醒时把新的物理页挂回原地址。
+</aside>
+
+<!-- v -->
 
 ### 一张卡上的显存：六个阶段
 
@@ -702,7 +715,7 @@ fp32 参数、梯度各 16.4 GB，Adam 状态 32.8 GB 只在 update_actor 期间
 ![一张卡的 HBM 与主机内存在共置一步里的 14 个动作](/img/in-post/colocated-trainer-and-rollout-engine-memory-handoff-step-timeline.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /colocated-trainer-and-rollout-engine-memory-handoff.html 五.2「一步的显存时间线」，原文里这张图可以逐步播放。
+原文 /colocated-trainer-and-rollout-engine-memory-handoff.html 五.2「一步的 14 个动作与先后的理由」，原文里这张图可以逐步播放。
 0xA…（bf16 权重 8.2 GB）、0xB…（KV 池 30 GB）的虚拟地址整步不变：sleep(level=2) 摘物理页，wake weights / kv_cache 用原 handle 映射回来。训练器侧全走 PCIe：进出 eval_mode 各 16.4 GB，ref 逐层 16.4 GB，进出 train_mode 各 49.2 GB，同步时 fp32 分片再上卡 16.4 GB，合计 164 GB；update_actor 峰值约 75 GB。
 </aside>
 
@@ -1104,7 +1117,7 @@ flowchart TB
 | 03 | 8192 条 × 8K token；每条 token id 64 KB；调用里只传 `KVBatchMeta` |
 | 04 | 671B FP8 30–80 s；235B 直写 21.7 → 6.35 s；delta 21×；bucket 2048 MB |
 | 05 | 602 + 72 + 136 = 810 s；MFU 13%；每 token 12N_a |
-| 06 | 共置 810 / 分离 1500 / 异步 618 s；配比按时间 2 : 1 |
+| 06 | 共置同步 810 / 分离同步 1500 / 共置异步 613 / 分离异步 618 s；配比按时间 2 : 1 |
 | 07 | 换手 164 GB、9 s、< 3%；0.5 → 745 s；16N/n ≤ 70 GB |
 | 08 | $$s \approx \lfloor(\text{gen} + \text{wait})/T_{int}\rfloor$$；TIS min(w, 2)；3 份 logprob |
 | 09 | 每卡 56 条在跑、530 token/s；prefill 160 vs 1600 s；36–62 张卡 |

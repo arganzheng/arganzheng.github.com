@@ -93,14 +93,14 @@ verl 的核心目录是本系列的源码阅读线。读完后你应该能在 `v
 
 | 部分 | 篇 | 回答什么 |
 |---|---|---|
-| 前置 | [《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html) | Task、Actor 与对象存储；整组预留 GPU；Kubernetes 放 Pod、Ray 放 Actor |
+| 前置 | [《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html) | 一个 RL 作业的进程怎样放到机器上（Kubernetes 放 Pod、Ray 放 Actor · Task、Actor 与对象存储 · 整组预留 GPU · 四种丢失怎样恢复） |
 | 一、一步怎么跑 | [《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html) | 一步 RL 在算什么，三个作业与两次同步各在什么时候发生、谁等谁（一道题四条回答手算一遍 · 十样东西各活多久 · 时间线与两道墙 · 三个作业为什么互斥） |
 | ^^ | [《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html) | 谁来指挥三个作业，样本和权重走哪条路（多控制器 → 单控制器 → 控制面与数据面分离 · 一次组调用怎样切、发、收 · 九个框架走到了哪一步） |
 | ^^ | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html) | 样本怎样进训练器，即同步 ①（一条样本的字段与字节数 · TransferQueue 与 ReplayBuffer · rollout 的 server 模式） |
 | ^^ | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) | 新权重怎样回推理引擎，即同步 ②（名字与切法 · 收齐、分桶、发送 · 每个训练 rank 直接写 · 量化与增量 · 几秒、选哪种 · 怎样安全地换） |
 | 二、放到卡上 | [《负载画像》](/rl-step-ledger-flops-bytes-seconds.html) | 三个作业各做多少 FLOP、占多少显存、花多少秒（FLOP、字节、秒三本账 · KV 放不下与分波 · 为什么生成占四分之三 · 全步 MFU） |
-| ^^ | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) | 共置、分离、异步三种形态的时间模型、长尾与配比（时分复用 vs 空分复用 · 利用率、气泡与正确性代价 · rollout : train 的 GPU 配比） |
-| ^^ | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) | 只有共置才有的显存换手（显存归属切换 · sleep / wake_up 与 memory saver · CUDA graph 与 KV 池的重建代价） |
+| ^^ | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) | 等不等最长的回答、分不分两个池，五种排法各几分钟（时分复用与空分复用 · 长尾敏感性 · 两个池的 GPU 配比 · verl 的三种 trainer 模式） |
+| ^^ | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) | 只有共置才有的显存换手（虚拟地址与物理页 · sleep / wake_up 与 offload · 一步的 14 个动作 · KV 池变小等隐性代价） |
 | ^^ | [《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) | 只有异步才有的样本过期（重要性采样 · staleness 上限 · 部分 rollout · 训推不一致与五种修正 · 样本缓冲） |
 | 三、负载升级 | [《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html) | 生成作业里多了环境，GPU 侧怎样变（一条轨迹怎样生成 · 前缀缓存与 KV 逐出 · PD 分离 · GPU 账） |
 | ^^ | [《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html) | 几千个环境怎样建、怎样管（沙箱的一生 · 隔离、判分与镜像 · 黑盒 agent 与网关 · 失败分类 · 三个池的配比 · 选型） |
@@ -112,14 +112,14 @@ Table: Ray 前置篇与 RL 正文的四个部分
 **说明**：
 
 - **第一部分讲一步怎么跑**，和选哪种形态无关：三个作业与两次同步的时间线、谁指挥三个作业，同步 ①、同步 ②。这三篇的内容在共置、分离、异步下都成立。
-- **第二部分讲把这一步放到卡上**：先算三本账，知道每一段多长、占多少显存；再是三种形态的时间模型、长尾与配比，再是只有共置才有的显存换手、只有异步才有的样本过期。分离不单开一篇：它的配比在[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)与[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)，跨机同步在[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)。
+- **第二部分讲把这一步放到卡上**：先算三本账，知道每一段多长、占多少显存；再是各种排法的时间模型、长尾与配比，再是只有共置才有的显存换手、只有异步才有的样本过期。分离不单开一篇：它的配比在[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)与[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)，跨机同步在[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)。
 - **第三部分是负载升级**：Agent 训练让生成作业里多了环境。前一篇看 GPU 侧，后一篇看环境侧。
 - **第四部分是落地**：源码与运维。
 
 三条交织的线索：
 
 - 账本线：FLOPs · 显存 · 字节数 · 秒 —— 每篇都把新引入的机制记进同一张账
-- 形态线：共置 / 分离 / 异步 —— 每个机制在三种形态下各是什么样
+- 形态线：共置 / 分离、同步 / 异步 —— 每个机制在各种形态下是什么样
 - 框架线：每个机制在 verl 里的实现位置；[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)对照 slime 与 AReaL
 
 ### 一步的结构是固定的，形态是可选的
@@ -143,7 +143,7 @@ flowchart TB
         direction TB
         LEDGER["<b>三本账（《负载画像》）</b><br/>• FLOP：每 token 约 12N，训练占一半、生成占六分之一<br/>• 字节：全部序列的 KV 放不下，rollout 要分波<br/>• 秒：生成占四分之三，全步 MFU 约 13%"]
         LEDGER -- "三段的秒数" --> SHAPE
-        SHAPE["<b>三种形态（《系统形态》）</b><br/>• 共置：省卡，换来每步两次显存换手<br/>• 分离：两边各自满载，换来配比难题<br/>• 异步：拆掉同步墙，换来 off-policy"]
+        SHAPE["<b>两个独立的选择（《系统形态》）</b><br/>• 分不分两个池：共置要换手显存，分离要定配比、跨机同步<br/>• 等不等最长的回答：同步被长尾拖住，异步的样本会过期<br/>• 8B、64 卡：共置同步 810 秒，两种异步都是 610 多秒"]
         MEM["<b>显存换手（《共置》）</b><br/>• 只有共置才有<br/>• 一步内搬两次：让出 KV 池 → 装入优化器状态 → 再换回来<br/>• 代价是秒级的卸载、重载与 CUDA Graph 重捕获"]
         DIS["<b>分离不单开一篇</b><br/>• 配比：《系统形态》与《配置、可观测与排障》<br/>• 跨机同步：《权重同步》"]
         OFF["<b>样本过期（《异步与 off-policy》）</b><br/>• 只有异步才有<br/>• staleness 上限、部分 rollout、重要性比<br/>• 代价是多存几份 logprob，和一条不再单调的 reward 曲线"]
@@ -186,10 +186,10 @@ flowchart TB
 
 - **三个作业与两次同步**：生成与训练的矛盾只有三条：用法相反（一个吃带宽，一个吃算力）、显存互斥（一个要 KV 池，一个要优化器状态）、中间有墙（训练器等样本生成并打完分，推理引擎等新权重）。其中「显存互斥」是硬的——不是变慢，是装不下。三个作业由一个单控制器指挥，每个作业交给一组 worker；编程模型的演进方向是控制面与数据面分离：先把样本、再把生成的逐步驱动从 driver 上拿掉，各框架走到了不同的阶段。时间线与两道墙详见[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)，编程模型详见[《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html)。
 - **同步 ①**：样本的字节数小，难点在它经过哪些进程。单控制器对 worker 组的调用如果带着样本走，一步里样本要在控制器上进出好几遍；所以样本存进 TransferQueue，由各 worker 按键自取，控制器上只流过键与标签，详见[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)。
-- **同步 ②**：三种形态都绕不开，因为训练器和推理引擎对同一份权重的切法不同。共置下它走同卡的 CUDA IPC，分离下它走跨机的 RDMA，异步下它还要带一个版本号，详见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)。
+- **同步 ②**：哪种形态都绕不开，因为训练器和推理引擎对同一份权重的切法不同。共置下它走同卡的 CUDA IPC，分离下它走跨机的 RDMA，异步下它还要带一个版本号，详见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)。
 - **三本账**：全系列的记账单位。三个作业的 FLOPs、显存与秒数，加上两次同步的字节数与耗时，就是这个系统的全部开销，推导在[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)。
-- **三种形态**：全系列唯一一个真正的选择点，[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)把它写成一张决策表。
-- **显存换手**：只有共置形态需要，是一笔「做了选择才有」的纯开销——分离形态根本不存在这个问题，详见[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)。
+- **两个独立的选择**：全系列要做的形态决定只有这两个，四种组合都能排出来。省时间靠「不等最长的回答」，分池换来的是两侧各用自己的并行配置、可以单独加卡。[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)给每种排法算出一步几分钟，再写成一张决策表。
+- **显存换手**：只有共置形态需要，分离形态不存在这个问题。搬运只占步时间的 3% 以内，更大的一笔是推理引擎的 KV 池开不满，详见[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)。
 - **样本过期**：只有异步形态需要，而且它是全系列唯一一个**算法上的**代价——别的机制只影响一步要多久，这一个影响训出来的模型，详见[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)。
 - **环境**：Agent 训练不引入新的形态，但它把长尾放大一到两个数量级，于是异步从「可以考虑」变成「必须」，详见[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)与[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)。
 - **落地**：[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)按「配置 → worker → 一步数据流」把前面的机制串回一个系统，[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)反过来从一个异常信号倒推回它出在哪个机制上。
@@ -232,7 +232,19 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 
 ### 0. Kubernetes 上的 Ray：编程模型、两级调度与 KubeRay
 
-[《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html)用两个单卡 bundle 说明整组预留为什么不能只看全局空卡数。Task、Actor、对象存储与 raylet 各管什么，vLLM 和 verl 怎样把 worker 放到卡上，以及 KubeRay 为什么不替 Ray 调度 Actor，都在这一篇。
+[《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html)从一个 RL 作业的两层放置讲起：Kubernetes 把 Pod 放到机器上，Ray 在 Pod 里放推理、打分、训练的进程，并给出一段能在笔记本上跑的 `train_grpo.py`。
+
+这一篇会覆盖：
+
+- 什么时候需要 Ray，什么时候 `torchrun` 或 Kubernetes Job 就够；
+- Task、Actor、ObjectRef：谁能提交调用，一个 Actor 同时执行几个方法；小结果随回复返回，大结果放进对象存储、不经过 Driver；
+- KubeRay 怎样把一份 YAML 变成 Pod，RayCluster、RayJob、RayService 各管什么；
+- 整组预留：两个作业逐个启动会互相等卡，placement group 怎样用两个阶段避免；四种策略把 bundle 放到哪些节点；vLLM 和 verl 怎样用它；
+- 故障恢复：Task、Actor、对象、集群元数据丢了各怎么办，哪些要应用自己从 checkpoint 读回。
+
+核心问题是：
+
+> **8 个推理进程、8 个训练进程和几百次打分，要放到两台 8 卡机器上：谁决定放在哪、数据怎样传、少一张卡或挂一个进程时会怎样？**
 
 ### 1. 一步 RL 的结构：从一道题到两次同步
 
@@ -321,31 +333,31 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 - 字节的账：四份显存——训练状态（每参数 16 字节，公式来自[《大规模训练工程》的《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)）、参考模型、推理引擎的权重副本、KV cache；8B 推理场景全部序列的 KV 是 9.33 TB，是 64 张卡全部显存（5.1 TB）的近两倍——**rollout 必须分波**，单实例并发约 92 条、分 1.4 波；共置形态下的显存冲突与分离形态下的显存；
 - 秒的账：decode 每步把整块 HBM 读一遍（约 36 毫秒），8B 推理场景 decode MFU 只有 4%、对话场景 19%（算上长尾是 2.8% 与 9%）；训练与前向是大 GEMM，MFU 取 40% 与 50%；再加长尾——最长的回答决定这一波何时结束，602 秒的生成里 196 秒是长尾——**按时间生成占四分之三**，HybridFlow（verl）与 OpenRLHF 的论文都报告 rollout 占 60–80%；
 - 全步 MFU：总 FLOP 除以卡数 × 峰值 × 一步墙钟，8B 推理场景上限 13%、对话场景 29%；三个杠杆（生成时训练器不闲着、砍长尾、提高 decode 带宽效率）；
-- 三个放大器：长思维链（从对话到推理模型）让 decode 步数涨 64–1000 倍；Agent 轨迹里八成 token 来自环境，每个有效训练 token 的代价是单轮的约 5 倍，账上多一列 CPU·小时；MoE 让 FLOP 按激活参数算、字节按总参数算；
+- 三个放大器：长思维链（从对话到推理模型）要付两次代价，token 多了、每条的 KV 也长了，KV 池填满后回答长度翻倍、decode 步数要翻约 4 倍；Agent 轨迹里八成 token 来自环境，每个有效训练 token 的代价是单轮的约 5 倍，账上多一列 CPU·小时；MoE 让 FLOP 按激活参数算、字节按总参数算；
 - 公开配方的账：DeepSeekMath、DeepSeek-R1-Zero、Kimi k1.5、HybridFlow 的配置代进账本，以及账为什么随训练推进而变。
 
 核心问题是：
 
 > **一个 8B 策略模型，$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$，在 64 张 H100 上做 GRPO。一步生成多少 token、多少 KV、要分几波？[^q6] 三段各要多少 GPU·秒？[^q7] GPU 平均利用率的理论上限是多少？[^q8] ——这一步之后每一篇要解决的，就是实际值与这个上限之间的差。**
 
-实践：写一个 RL 一步账本脚本（`rl_ledger.py`），输入模型规格、$$B / G / \bar L$$、硬件与各段的 MFU 假设，输出三段的 FLOPs、显存、KV、时间与利用率上限。它是全系列唯一的配套脚本，后面各篇把新引入的机制记进同一张账。
+实践：用配套的一步账本脚本（`rl_ledger.py`）改参数看结果：输入模型规格、$$B / G / \bar L$$、硬件与各段的 MFU 假设，输出三段的 FLOPs、显存、KV、时间与利用率上限。它是全系列唯一的配套脚本，后面各篇把新引入的机制记进同一张账。
 
 ### 6. 系统形态：共置、分离与异步
 
-这一篇讨论三个形态相反的作业怎样放到一组 GPU 上。它把系统形态当作**在利用率、显存和正确性之间的三种交换**，而不是三个框架的三个默认值。
+这一篇讨论三个用法相反的作业怎样放到一组 GPU 上。形态由**两个互相独立的选择**决定：等不等最长的回答（同步 / 异步），分不分两个池（共置 / 分离）。同一个场景按五种排法各算一遍，看时间省在哪、代价是什么。
 
 这一篇会覆盖：
 
-- **共置（colocate）**：所有角色在同一组 GPU 上**时分复用**——生成时显存归推理引擎，训练时归训练器；优点是每个阶段都能用满全部 GPU、权重同步在卡内完成；代价是显存要在两种状态之间切换、阶段之间无法重叠、长尾拖住所有卡；
-- **分离（disaggregate）**：rollout 与训练在不同的 GPU 池上**空分复用**；优点是两种负载各用适合自己的并行配置、可以重叠；代价是配比要事先定好、权重同步要跨机器、配比不对就有一方空转；
-- **异步（async）**：分离之上再去掉每步的同步墙——训练用 $$k$$ 步前的权重生成的样本，生成不等训练；GPU 利用率最高，代价是 off-policy 与它的算法修正（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）；
-- 三种形态的利用率模型：把[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的三段时间代入，共置的利用率 = 各段 MFU 的时间加权，分离的利用率取决于配比与两侧时间是否相等，异步趋近两侧各自的 MFU；一个简单的数学模型给出每种形态在不同 $$\bar L$$ 方差下的期望利用率；
+- **共置（colocate）**：所有角色在同一组 GPU 上**时分复用**——生成时显存归推理引擎，训练时归训练器；优点是每个阶段都能用满全部 GPU、权重同步在卡内完成；代价是显存要在两种状态之间切换、阶段之间无法重叠；同步时长尾拖住所有卡，64 卡、8B 一步 810 秒；
+- **分离（disaggregate）**：rollout 与训练在不同的 GPU 池上**空分复用**；优点是两种负载各用适合自己的并行配置、可以重叠；代价是配比要事先定好、权重同步要跨机器。两池轮流干活反而更慢（1500 秒），要让样本晚一步、两池重叠才到 764 秒；
+- **异步（async）**：凑够一批完成的回答就训练，没写完的下次接着写。一个池（613 秒）和两个池（618 秒）都能这样做，省下的就是长尾的 196 秒；代价是样本过期与它的算法修正（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）；
+- 时间与利用率模型：把[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的三段时间代入每一种排法；再把长尾从生成时间的 10% 放大到 85%，看哪种先撑不住，与公开实验的加速对照；
 - rollout : train 的 GPU 配比怎么定：由两侧的时间比决定，而时间比随训练推进变化（回答变长、KV 变多），所以生产系统里配比是可调的——verl 的动态资源调度（trainer 节点的 GPU 按策略在 rollout 与训练之间切换）；
-- verl 的三种 trainer 模式——`sync`（共置同步）、`colocate_async`（共置异步）、`separate_async`（分离异步）——与上面三种形态的对应；它们共享一套控制流、样本缓冲与指标，所以换形态只是换配置。
+- verl 的三种 trainer 模式：`sync`（共置同步）、`colocate_async`（共置异步）、`separate_async`（分离异步）；它们共享一套控制流、样本缓冲与指标，所以换形态只是换配置。
 
 核心问题是：
 
-> **同样 64 张卡、同样的 GRPO 配置，共置、分离（46 : 18）与异步三种形态下，一步的墙钟时间与 GPU 利用率各是多少？回答长度的方差从小变大时，哪种形态先撑不住？**
+> **同样 64 张卡、同样的 GRPO 配置，共置同步、分离（46 : 18）与异步各种排法下，一步的墙钟时间与 GPU 利用率各是多少？回答长度的方差从小变大时，哪种形态先撑不住？**
 
 实践：给账本加系统形态维度：输入形态与配比，输出各阶段的 GPU 利用率、气泡与一步的墙钟；用[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的公开配方验证。
 
@@ -356,12 +368,13 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 这一篇会覆盖：
 
 - 显存归属的问题：训练器需要每参数 16 字节加激活，推理引擎需要权重副本加尽可能大的 KV 池；两者加起来远超 80 GB，所以生成时训练状态要让出去、训练时 KV 池要让出去；
-- 推理引擎的让渡接口：vLLM 的 **sleep mode**——level 1 把权重拷到 CPU、释放 KV 池，level 2 连权重也丢弃（下次 wake_up 后重新同步）；它建立在 vLLM 的 `CuMemAllocator`（用 CUDA 虚拟内存 API 把物理页从虚拟地址上摘下再挂回）之上；SGLang 的 `torch_memory_saver` 走同一条路；
+- 推理引擎的让渡接口：谁记着显存地址，为什么不能直接释放再分配；虚拟地址与物理页分开管，只还物理页、地址不变；vLLM 的 **sleep mode** 由此而来——level 1 把权重拷到 CPU、释放 KV 池，level 2 连权重也丢弃（唤醒后重新同步）；SGLang 的 `torch_memory_saver` 走同一条路；
 - 训练器一侧的让渡：FSDP 的参数与优化器状态 offload 到 CPU、`torch.cuda.empty_cache`、Megatron 的 offload 路径；两侧让渡的顺序与主机内存的用量；
-- 切换的代价：一次 sleep + wake_up 要搬多少字节（8B 的 16 GB 权重 PCIe 往返约 1 秒；70B 的 140 GB 是十几秒），CUDA graph 是否要重新捕获、KV 池是否要重新分配与预热、prefix cache 是否失效；每步两次切换在步时间里占多少；
+- 一步里的 14 个动作：谁先让、谁后要，为什么是这个顺序；32B、8 卡一步搬 164 GB、至少 9 秒，约占 3%；
+- 隐性代价：常驻部分（CUDA graph 池、通信缓冲、CUDA context）让不掉，`gpu_memory_utilization` 开不高，KV 池变小让 8B 的生成从 610 秒变成 745 秒；prefix cache 每步清空；
 - 共置下的权重同步：训练器与推理引擎在同一张卡上——`update_weights` 走 CUDA IPC，不走网络；verl 的 `ActorRolloutRefWorker`——同一个 worker 同时持有训练器与推理引擎的句柄——与 hybrid engine 的实现；
-- 显存碎片与 allocator：训练与推理两套 allocator 在同一块显存上交替，`expandable_segments`、mem pool 的用法与坑；
-- 共置形态的适用边界：模型多大、$$\bar L$$ 多长时切换代价开始不可忽视，何时应换分离。
+- 两个 allocator：训练与推理各管各的，一方缓存着不还，另一方就 OOM；`empty_cache` 与 `expandable_segments` 各解决什么；
+- 共置形态的适用边界：每卡训练状态、主机内存、两侧并行配置三条硬边界，何时应换分离。
 
 核心问题是：
 
@@ -481,7 +494,7 @@ rollout 不再是「推理引擎批量生成」，而是「模型与环境交替
 
 | 篇 | 练手内容 | 要点 |
 |---|---|---|
-| [《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html) | 在 CPU 上运行 Task 与 Actor 的调用例子 | 传 ObjectRef，只在最后取结果 |
+| [《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html) | 在笔记本上跑通 `train_grpo.py` 与一个 placement group 例子 | 传 ObjectRef，只在最后取结果 · 放不下的 bundle 整组等待 |
 | [第一篇：一步 RL 的结构](/rl-step-anatomy-from-one-prompt-to-two-syncs.html) | 手算一步 GRPO，再读 verl 一步的阶段划分 | 一道题、四条回答的 25 行代码（在正文里） · `verl/trainer/ppo/` 的各阶段对上 t0–t3 |
 | [第二篇：RL 框架的编程模型](/rl-programming-model-separating-control-plane-and-data-plane.html) | 读 verl 的单控制器（无配套脚本） | `verl/single_controller/` 的分发模式 · 控制器一步发几次调用 |
 | [第三篇：样本通路](/rl-sample-path-transferqueue-and-replay-buffer.html) | 读 verl 的样本通路（无配套脚本） | 一步里 TransferQueue 的几次调用 · 谁存、谁取 |
@@ -569,7 +582,7 @@ Table: 与实践线平行的源码阅读线
 | 一步的样本从推理引擎到训练器经过哪些进程？控制器上流过多少字节？ | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html) | 样本存进 TransferQueue，只以键与标签经过控制器 |
 | 新权重怎么进推理引擎？传多少、走哪条链路、几秒？ | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) | 布局映射的三套命名，与四类传输方式的耗时 |
 | 一步里生成、打分、训练各花多少 GPU·秒？上限是多少？ | [《负载画像》](/rl-step-ledger-flops-bytes-seconds.html) | 三段的 FLOPs、显存与秒数，和它们之间的比例 |
-| 这个任务该共置、分离还是异步？GPU 怎么分？ | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) | 三种形态各换掉什么，一张决策表 |
+| 这个任务该共置、分离还是异步？GPU 怎么分？ | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) | 等不等最长的回答、分不分两个池，一张决策表 |
 | 每步的显存切换搬多少字节、要几秒？ | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) | 让渡接口与一次切换的时间线 |
 | 拆掉同步墙之后，样本在哪几处偏离当前策略？修正各要多少代价？ | [《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) | 每一处偏离的来源，要多记的量、修正与代价 |
 | Agent 训练里 GPU 为什么反而不够？ | [《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html) | KV 逐出、低并发 decode 与 GPU 账 |
@@ -587,7 +600,7 @@ Table: 读者带着的十个问题各去哪一篇
 
 这是 AI-Infra 引擎层里训练与推理两条主线**会合**的那一块：训练引擎与推理引擎不再各管一段，而是在同一个循环里、同一组 GPU 上轮流工作。
 
-[^q0]: 把 RL 一步看成**三个形态不同的作业加两次同步**：生成（serving 作业，memory-bound 的 decode，要 KV cache）、打分（几次前向或外部服务）、训练（compute-bound 的分布式训练步，要参数 + 梯度 + 优化器状态），同步是「样本从推理引擎到训练器」与「权重从训练器到推理引擎」。共享 GPU 的三种形态各换一样东西：**共置**（同一组卡上两套引擎分时复用，切换时卸载 / 重载显存，权重同步走进程内或 NCCL 广播，简单但 rollout 期间训练器闲着）、**分离**（推理与训练各占一组卡，权重同步走 RDMA / NCCL 跨机，各自满载但要配比两边算力使没人等）、**异步**（允许用落后一两个版本的权重生成，用 off-policy 修正换掉同步墙，GPU 利用率最高、算法上要付代价）。verl 一套代码覆盖三种形态，系列沿它读源码并给每种形态算算力、显存、时间与同步字节数的账。
+[^q0]: 把 RL 一步看成**三个形态不同的作业加两次同步**：生成（serving 作业，memory-bound 的 decode，要 KV cache）、打分（几次前向或外部服务）、训练（compute-bound 的分布式训练步，要参数 + 梯度 + 优化器状态），同步是「样本从推理引擎到训练器」与「权重从训练器到推理引擎」。共享 GPU 有两个独立的选择。**分不分两个池**：共置是同一组卡上两套引擎分时复用，切换时卸载 / 重载显存，权重同步走同卡 CUDA IPC；分离是推理与训练各占一组卡，权重同步走跨机的 RDMA / NCCL，要按两边时间相等定配比。**等不等最长的回答**：同步要等，长尾拖住全部卡；异步凑够一批就训练，允许样本落后几个版本，用 off-policy 修正补上。verl 一套代码覆盖这些组合，系列沿它读源码并给每种形态算算力、显存、时间与同步字节数的账。
 [^q1]: 三个作业加两次同步，按时间是：t0 推理引擎持有 $$\theta_t$$，先 prefill 再 decode，直到最后一条回答结束；t1 样本交给打分（规则 / 验证器几乎不占时间，代码沙箱几十秒到几分钟，奖励模型是一次前向）；t2 样本与 reward 交给训练器（同步 ①），做参考前向、旧策略前向、优势和更新；t3 新权重发回推理引擎（同步 ②）。两道墙：训练器从 t0 空到 t2，等这一步的样本全部生成并打完分；推理引擎从 t1 空到下一步的 t0，等新权重训完并同步回来。详见[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html#四一步的时间线与两道墙)。
 [^q2]: 十样东西。只活一步的：prompt、回答 token、推理侧与重算的 $$\log \pi_{old}$$、$$\log \pi_{ref}$$、reward 与 advantage、新权重；活得更短的：在飞序列的 KV（一条写完即释放）、梯度（更新完即释放）；活整个作业的只有优化器状态。回答 token 由推理引擎的采样器产生，供打分、旧策略与参考前向、训练消费；新权重由训练器的优化器更新产生，供推理引擎消费。8B 推理场景下回答 token 几百 MB、每份 logprob 约 270 MB、新权重按 fp32 发是 32 GB，全部序列的 KV 放不下，所以必须分波。详见[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html#3-一步里产生的十样东西谁产生谁消费活多久)。
 [^q3]: 三点不同。瓶颈：decode 受 HBM 带宽限制，训练受算力限制，同一张卡同一时刻只能被一种用法用满；显存主体：生成要尽量大的 KV 池，训练要放下 $$16N$$ 训练状态与激活，两者争同一块显存；并行配置：推理引擎与训练器的分片布局不一样，所以同步 ② 不是简单的拷贝。共置、分离、异步是三种不同的应对。详见[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html#五三个作业为什么互斥)。

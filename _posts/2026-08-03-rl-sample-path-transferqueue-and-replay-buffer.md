@@ -484,7 +484,7 @@ GRPO 的优势是组内归一化的，一个 prompt 的 $$G$$ 条齐了才能算
 
 Table: 三种 trainer 模式下生成怎么跑、driver 在哪里等
 
-三种模式的等待都落在同一个地方：`ReplayBuffer.sample` 等缓冲里够数的组。差别只在等的时候生成停没停。各模式的时间线和参数（`num_warmup_batches`、`parameter_sync_step` 等）在[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)。
+三种模式的等待都落在同一个地方：`ReplayBuffer.sample` 等缓冲里够数的组。差别只在等的时候生成停没停。各模式的时间线和 `parameter_sync_step` 在[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)，预热批数 `num_warmup_batches` 怎么选在[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)。
 
 所以**样本通路不区分形态**：从一开始就是「生产者写、消费者按键取」，同步形态的「整批」只是「缓冲里恰好有 $$B$$ 个组、全部来自当前版本」的特例。选哪种形态，改的是 worker 组落在哪些卡上、什么时候让出显存；控制流和样本通路只有一份。
 
