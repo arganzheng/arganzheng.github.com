@@ -161,7 +161,11 @@ prefill 在总时间里占多少，也没有公开的分解。按 $$2 \times \te
 
 - 每条序列每步多验证 32 个 token，验证的算量是不开时的 33 倍。并发低时 GPU 算力有富余，多验证几乎是白送的；并发高到算力吃紧时，猜错的那部分就是浪费，吞吐可能反而下降。
 - v0.35.0 的 GPU suffix 方法每步总是提出 `num_speculative_tokens` 个候选（`suffix_decoding_max_spec_factor` 和 `suffix_decoding_min_token_prob` 在 v0.35.0 已标为不再生效），猜的长度不会随命中率自动缩短。
-- 本例按 KV cache 同时跑约 245 条，每条每步验证 33 个 token，一步约 8085 个 token，按 $$2 \times 1.7 \times 10^9 \times 8085$$ 约 $$2.7 \times 10^{13}$$ FLOP，H100 满峰值（989 TFLOPS）也要约 28 ms；读 65 GB 的 KV 按 3.35 TB/s 约 19 ms。验证 32 个候选时已经是算力受限，猜错的部分实打实占了算力。FinePhrase 量到的 1.75 倍说明改写任务的命中率高到足以抵过这部分浪费；换模型、换并发、换任务，或者调 `num_speculative_tokens`，都要重新量。
+- 本例按 KV cache 同时跑约 245 条，每条每步验证 33 个 token，一步约 8085 个 token，按 $$2 \times 1.7 \times 10^9 \times 8085$$ 约 $$2.7 \times 10^{13}$$ FLOP，H100 满峰值（989 TFLOPS）也要约 28 ms；读 65 GB 的 KV 按 3.35 TB/s 约 19 ms。两个下限里算力的更长，猜错的部分会实打实占掉算力。
+
+**这笔账解释不了 1.75 倍。**不开投机时，一步的下限是读 KV 的 19 ms，245 条各出一个 token，上限约 1.29 万 token/s，已经高于开了投机的 9200；而 9200 ÷ 1.75，不开投机只有约 5300 token/s，是这个上限的四成。也就是说，不开投机时每一步的实际时间远长于「读完 KV」，多出来的时间花在哪里，公开材料没有分解：prefill、调度、采样、detokenize 和 GPU 利用率都可能占一份。
+
+所以按峰值算力和带宽只能算出下限，不能预测投机解码在满载时是赚是亏。换模型、换并发、换任务，或者调 `num_speculative_tokens`，都要开、关各跑一遍来量。
 
 ## 四、几十个引擎实例
 
@@ -209,7 +213,7 @@ ds.write_parquet("s3://bucket/cc-main-2024-10/synthetic/math/")
 - **GPU 段**：`vLLMEngineStage` 是一个 Actor 池，每个 Actor 在自己的进程里起一个 `AsyncLLMEngine`，占一张卡。`concurrency=32` 对引擎段是 1 到 32 个 Actor 的自动扩缩池。
 - **采样参数**（`max_tokens`、温度等）按行给，可以每行不同。
 
-**一定要显式写 `max_num_seqs`。**Ray 2.61.0 建引擎时调用 `engine_args.create_engine_config()`，不传使用场景（usage context）；vLLM v0.35.0 按使用场景给默认值，H100 上「离线 `LLM` 类」是 1024 条、16384 token，没有使用场景时退回调度器的类默认值 128 条、2048 token（`vllm/engine/arg_utils.py` 的 `_set_default_max_num_seqs_and_batched_tokens_args`）。Ray 源码里的注释说「H100 上是 1024」，对 v0.35.0 不成立。不写的话，引擎同时只跑 128 条，KV cache 只用到一半。这一点在 Ray 默认装的 vLLM 0.34.0 上我没有核对。
+**一定要显式写 `max_num_seqs`。**Ray 2.61.0 建引擎时调用 `engine_args.create_engine_config()`，不传使用场景（usage context）；vLLM v0.35.0 按使用场景给默认值，H100 上「离线 `LLM` 类」是 1024 条、16384 token，没有使用场景时退回调度器的类默认值 128 条、2048 token（`vllm/engine/arg_utils.py` 的 `_set_default_max_num_seqs_and_batched_tokens_args`）。Ray 源码里的注释说「H100 上是 1024」，对 v0.35.0 不成立。不写的话，引擎同时只跑 128 条，KV cache 只用到一半。Ray 默认装的 vLLM 0.34.0 也一样，类默认值同样是 128 条、2048 token。
 
 ### 2. 一个 batch 里的长输出
 
@@ -340,7 +344,7 @@ Table: 批量生成的三种组织方式
    </details>
 
 [^q0]: 约 288 亿补全 token：19.98M 篇 × 4 种格式 × 平均 360 token（FinePhrase 全量 4860 亿 token ÷ 13.5 亿条）。按 FinePhrase 公开的约 9200 补全 token/秒/卡（100 张 H100、SmolLM2-1.7B、suffix-32 投机解码；论文写 vLLM v0.8.4，datatrove 示例要求 vLLM ≥ 0.10.0，版本对不上）约 869 H100 小时，32 张卡约 27 小时，约 1.1 天。详见[第二章](#二一次生成的账)。
-[^q1]: 一张卡一个实例（数据并行）。瓶颈是 KV cache：SmolLM2-1.7B 每 token 的 KV 是 192 KiB，`gpu_memory_utilization=0.90` 时 KV cache 约 64.6 GB（激活留 4 GB 是假设），每条在跑的序列平均约 1339 token，同时约 245 条，远低于 `max_num_seqs=2048`。前缀缓存在 FinePhrase「模板在前」的写法下只省一两个 64 token 的块；文档在前可让一篇文档的四条请求少算 64% 的 prefill。本例 245 条并发、每步验证 32 个候选时已经是算力受限，投机解码划算与否取决于命中率，FinePhrase 在改写任务上量到 1.75 倍。详见[第三章](#三一个引擎实例)。
+[^q1]: 一张卡一个实例（数据并行）。瓶颈是 KV cache：SmolLM2-1.7B 每 token 的 KV 是 192 KiB，`gpu_memory_utilization=0.90` 时 KV cache 约 64.6 GB（激活留 4 GB 是假设），每条在跑的序列平均约 1339 token，同时约 245 条，远低于 `max_num_seqs=2048`。前缀缓存在 FinePhrase「模板在前」的写法下只省一两个 64 token 的块；文档在前可让一篇文档的四条请求少算 64% 的 prefill。投机解码在满载时赚不赚，按峰值算力和带宽估不出来：FinePhrase 在改写任务上量到 1.75 倍，换任务、换并发要开、关各量一遍。详见[第三章](#三一个引擎实例)。
 [^q2]: 让一个引擎 Actor 同时处理几个 batch（`max_concurrent_batches`，默认 8），并保证 `batch_size × max_concurrent_batches` 不小于引擎的 `max_num_seqs`。一个 batch 的任务要等最长那条写完才结束；只处理一个 batch 时其余槽空等，同时处理几个时空槽马上被别的 batch 补上。32 条 FinePhrase 真实长度在 8 个槽里的例子：利用率从 42% 升到 81%。另外要显式写 `max_num_seqs`，Ray 2.61.0 下不写时 vLLM v0.35.0 只给 128。详见[第四章](#四几十个引擎实例)。
 [^q3]: 作业停了时，`CheckpointConfig(id_column="id")` 每写出一个 block 记下它的 id，重启时跳过；它要求一行进一行出、id 在读入时就有，所以四种格式各跑一个作业，或事先把每篇展开成四行。checkpoint 是至少一次，block 写出与 checkpoint 之间挂掉会重复写出，下游按 id 去重。单行失败用 `should_continue_on_error` 继续；引擎进程死掉时 Actor 自己退出，Ray 换新 Actor 重试。详见[第五章](#五坏了以后)。
 [^q4]: 丢掉写到 `max_tokens` 被截断的（样本里约 0.85%）；按格式检查过短和答非所问的（样本里 3% 不到 20 token）；按开头前缀计数，压低模板坍缩（Qwen3 的 1 万条里 7619 条以 `Problem:` 开头）；最后再做一遍精确与模糊去重和质量打分。详见[第六章](#六生成之后的过滤)。

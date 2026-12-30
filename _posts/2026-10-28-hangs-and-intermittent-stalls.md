@@ -391,7 +391,7 @@ torchfrtrace /shared/diag/$JOB_ID/fr -p rank_ --allow-incomplete-ranks
 | 写或读文件 | 存储卡住了 | `threads.txt` 里这个线程的状态是不是 `D`（不可中断的等待），`wchan` 在哪个函数 |
 | 等一把锁 | 进程内死锁 | 谁拿着这把锁，看同一个进程的其他线程 |
 | `cudaStreamSynchronize` 一类 | CPU 在等 GPU | 是等某个 kernel 做完，还是 GPU 出了硬件故障；查内核日志里的 Xid，先按编号分类，见下面 |
-| 另一次通信，而记录里没有 | 这次通信走的不是同一个后端 | gloo 或自己写的 socket 通信 |
+| 另一次通信，而记录里没有 | 这次通信走的不是同一个后端 | Gloo 或自己写的 socket 通信 |
 | 两份栈不一样 | 没有停，只是很慢 | 它在做什么费时的事，例如编译、保存 checkpoint |
 
 Table: 最先停下的 rank，按调用栈分
@@ -481,7 +481,7 @@ print("间隔（步）", gaps[:20], "中位", st.median(gaps) if gaps else None)
 
 ![一步里至少有一个 rank 停住的概率](/img/in-post/hangs-and-intermittent-stalls-amplify.svg)
 
-单个 rank 每 10 分钟才停一次，到了 512 个 rank，几乎每一步都有人在停。所以：
+一步按 5 s 算，单个 rank 每 10 分钟才停一次，到了 512 个 rank，几乎每一步都有人在停。所以：
 
 - 小规模试跑看不出这类问题。
 - 规模变大以后，「偶发」会变成「一直慢」。表现成整体变慢时，也要想到抖动。

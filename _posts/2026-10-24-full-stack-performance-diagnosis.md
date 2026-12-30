@@ -92,7 +92,7 @@ Table: 一次跨层排查的记录（案例出自 SysOM-AI 论文 2.2、5.4.2 �
 
 | 已有文章 | 已经讲过 | 本系列接在哪里 |
 |---|---|---|
-| [《PyTorch 性能优化与调试》](/pytorch-performance-optimization-and-debugging.html) | 单进程的五类瓶颈、profiler 怎么读 | 进程之外：其他 rank、主机、同机的别的任务 |
+| [《PyTorch 性能优化与调试》](/pytorch-performance-optimization-and-debugging.html) | 单进程的六类瓶颈、profiler 怎么读 | 进程之外：其他 rank、主机、同机的别的任务 |
 | [《Kernel 剖析、测试与贡献》](/kernel-profiling-testing-and-contribution.html) | 单个 kernel 的理论时间 | 把下界扩到一步训练、一次请求 |
 | [《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html) | 慢、卡、错三棵决策树，都从通信层进入 | 怎样先判断该不该进通信层 |
 | [《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html) | 一份 trace 拆成七项损失 | 七项里的一项变大以后，往下追到哪台机器、哪个进程 |
@@ -198,7 +198,7 @@ Table: 公开案例与它们支撑的推理
 ## 前置要求与版本
 
 - **前置**：[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)和[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)至少读过一个；知道 trace 里的 CPU、GPU 时间线怎样看。
-- **版本**：训练部分 PyTorch 2.16.0（torchtitan v0.5.0 对齐并验证的版本），推理部分 vLLM v0.35.0 和它固定的 PyTorch 2.14.0；其余是 NCCL 2.32.7、Megatron Core v0.21.0、torchtitan v0.5.0、dcgm-exporter 4.10.0、py-spy 0.4.4。案例保留事发时的版本。
+- **版本**：训练部分 PyTorch 2.16.0（torchtitan v0.5.0 对齐并验证的版本），推理部分 vLLM v0.35.0 和它固定的 PyTorch 2.14.0；其余是 NCCL 2.32.3、Megatron Core v0.21.0、torchtitan v0.5.0、dcgm-exporter 4.10.0、py-spy 0.4.4。案例保留事发时的版本。
 - **硬件**：理论上限按 H100 SXM 算，显存带宽 3.35 TB/s，BF16 算力 989 TFLOPS。
 
 ## 最终目标
