@@ -1,0 +1,103 @@
+# 改前 / 改后 for /versions/rl-step-anatomy-rollout-reward-train/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "拆成两篇：第一篇只讲作业流"
+    old: main-old.webp
+    new: main1-new.webp
+    what: "原文的「作业流」成为[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)：先手算一道题，再放大成三个作业、排上时间线、讲为什么互斥、最后讲换算法。"
+    why: "原文先列三个作业，读者还不知道一步在算什么。先有一个能手算的例子，后面每个作业都能对上例子里的一步。"
+  - title: "拆成两篇：第二篇只讲编程模型"
+    old: main-old.webp
+    new: main2-new.webp
+    what: "原文的「编程模型」成为[《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html)：多控制器 → 单控制器 → 样本离开 driver → 生成离开逐步驱动 → 框架对照，箭头上写推动这一步的问题。"
+    why: "作业流与框架无关，编程模型是框架的选择，是两个主题。原文后半只有一章，每个阶段只够写一段。"
+  - title: "一：一道题、四条回答，把一步 GRPO 算一遍"
+    old: calc-old.webp
+    new: calc-new.webp
+    what: "原文用一张符号表加几段定义讲 logprob。现在先给一张数值图：采样、打分、归一化、重新前向、比值，橙色一行从头跟到尾；再逐列讲，并附 25 行能直接运行的代码和它的真实输出。符号表移到第三章，多一列「手算的例子」。"
+    why: "优势、三份 logprob、比值都是后面每一篇要用的概念，看着数字变比读定义容易懂。"
+  - title: "一：比值与裁剪"
+    new: clip-new.webp
+    what: "新增。讲清比值是什么、裁剪在什么时候起作用，以及样本为什么会过期。"
+    why: "原文只提了一句「clip 就是为此存在的」。样本过期是每步都要重新生成的原因，也是《异步与 off-policy》的前提。"
+  - title: "一：一步里产生的十样东西"
+    old: life-old.webp
+    new: life-new.webp
+    what: "新增一张图，把十样东西的产生和释放画在同一条时间轴上；原表保留。"
+    why: "「活多久」画成横杠，一眼看出谁只活一瞬、谁活整个作业。"
+  - title: "一：一步的时间线"
+    old: time-old.webp
+    new: time-new.webp
+    what: "decode 里画出完成一条补一条和最后一条长尾；「下一步」的箭头改为指回 prefill。"
+    why: "训练器等的就是最后那一条，原图看不出来。"
+  - title: "一：三个作业为什么互斥"
+    old: mutex-old.webp
+    new: mutex-new.webp
+    what: "三处不同各自成段，各带一组数：decode 一步读 71.5 GB 要 21 毫秒、算只要 1.5 毫秒；32B 放在 8 张卡上，训练状态每卡 66 GB。对照表保留。"
+    why: "原文三处不同挤在一个长句的括号里。"
+  - title: "一：两次同步各搬什么"
+    old: sync-old.webp
+    new: sync-new.webp
+    what: "两段文字改成一张对照表，四种权重精度的字节数收进提示块。"
+    why: "两次同步要放在一起比：一个字节少但要等人，一个字节多且要换布局。"
+  - title: "一：换一种算法，结构变什么"
+    old: ppo-old.webp
+    new: ppo-new.webp
+    what: "PPO 和多轮更新放进一张表，写明每个 token 的 FLOP 和显存各加多少；新增在线蒸馏。"
+    why: "verl v0.10.0 已支持在线蒸馏，对系统来说只是打分换成 teacher 的一次前向，放在这里正好说明结构不变。"
+  - title: "二：四个阶段里样本和权重各走哪条路"
+    old: stage-old.webp
+    new: stage-new.webp
+    what: "原来的四阶段流程图保留，旁边新增一张图，四格用同样的画法，橙色是样本、蓝色是权重。"
+    why: "流程图讲演进的原因，这张图讲每个阶段数据实际怎么走。"
+  - title: "二：多控制器"
+    old: multi-old.webp
+    new: multi-new.webp
+    what: "三个内容相同的框换成四个进程的内存图：同一份脚本、四个模型的分片、生成时换成推理布局。前面加一段示意代码。"
+    why: "原图三个框一字不差，看不出每个 rank 拿的是不同的分片。"
+  - title: "二：一次组调用怎样变成一组卡上的计算"
+    new: call-new.webp
+    what: "新增。8 行样本、DP 2 × TP 2，画出切、发、算、收、拼五步，用的还是上一篇那道题。"
+    why: "原文只列了分发模式的名字，没有讲一次调用怎样展开。"
+  - title: "二：资源池"
+    new: pool-new.webp
+    what: "新增。同一份 driver 代码，8 张卡上共置和分离两种落法。"
+    why: "「换形态不改算法」要看到卡上放着什么才明白。"
+  - title: "二：主流框架走到了哪一步"
+    old: fw-old.webp
+    new: fw-new.webp
+    what: "加入 SkyRL v0.5.0、prime-rl v0.13.0、Miles v0.2.1，共九个框架；单列一张表写各家的作业流在哪个文件。新加的三家读过源码，没有运行。"
+    why: "这三家是现在常被拿来比较的框架。prime-rl 没有总指挥，是原来六家里没有的写法。"
+removed:
+  - item: "表：一步 RL 的两个部分（作业流与编程模型）"
+    status: 合并
+    to: "[《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html)开头两段"
+    why: "两个部分已经各成一篇，不用再用表说明怎么分。"
+  - item: "例子：「2」的概率是 0.9，logprob 约 −0.105"
+    status: 合并
+    to: "[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)第二章第 1 节"
+    why: "换成手算例子里的 0.60 和 −0.511，前后用同一组数。"
+  - item: "开头图下面的字节数说明（$$2N$$、$$16N$$、$$4N$$，FSDP 与 Megatron 的精度差别）"
+    status: 合并
+    to: "[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)第三章第 4 节的提示块"
+    why: "读者看第一张图时还没见过这些符号。"
+  - item: "三个作业对照表里的 MFU 一行"
+    status: 挪走
+    to: "[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)"
+    why: "MFU 在那一篇才定义和计算。"
+  - item: "图：多控制器写一步 RL（三个相同的框）"
+    status: 合并
+    to: "[《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html)第二章第 1 节的内存图"
+    why: "内容相同，新图多了分片和布局切换。"
+  - item: "verl、slime、AReaL、NeMo RL 从哪一版开始支持"
+    status: 合并
+    to: "[《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html)第四、五章的提示块"
+    why: "版本史打断主线，想查的人仍能查到。"
+  - item: "「DeepSpeed-Chat 的 RLHF 代码在 2025 年 7 月以后没有加过功能」"
+    status: 删了
+    why: "原文没有给出处，也不影响对写法的理解。"
+  - item: "「DeepSeek 一族的配方多用 $$\\mu = 1$$」"
+    status: 删了
+    why: "原文没有给出处。本系列按 $$\\mu = 1$$ 算的约定保留。"
+  - item: "「GRPO 是当前的默认，一半是算法原因，一半是这本账」"
+    status: 删了
+    why: "是评价，没有依据。GRPO 省掉价值模型、FLOP 从 $$20N$$ 降到 $$12N$$ 的事实保留在第六章。"

@@ -10,7 +10,7 @@ updated: 2026-12-29
 
 > **更新 @2026-12-29**：源码引用以 verl v0.10.0（2026-12-03 发布）和 TransferQueue 0.1.12 为准，发布于本文日期之后。这一版的 verl 只剩经过 TransferQueue 的 trainer；存储单元默认不再限制条数。
 
-[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)把一步 RL 拆成三个作业加两次同步，并给出了谁来指挥它们：单控制器写算法流程，每个作业交给一组 worker 去算。那一篇结尾留下了[单控制器的两个代价](/rl-programming-model-separating-control-plane-and-data-plane.html#三单控制器控制面集中到-driver)：
+[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)把一步 RL 拆成三个作业加两次同步，[《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html)讲了谁来指挥它们：单控制器写算法流程，每个作业交给一组 worker 去算。它留下了[单控制器的两个代价](/rl-programming-model-separating-control-plane-and-data-plane.html#5-留下的两个代价)：
 
 1. **数据经过控制器**：控制器对 worker 组的每次调用，参数由控制器发出，返回值收回控制器。一步里生成、几次前向、更新各是一次调用，样本如果作为参数和返回值，就要在控制器上进出好几遍。
 2. **每次调用是一个同步点**：控制器要等全组返回才发下一次调用，生成没法一直跑下去。
@@ -23,7 +23,7 @@ verl 的做法有三处：样本放在一个键值存储（TransferQueue）里�
 
 > **8B 推理场景的一步里，8192 条回答、6700 万个 token 的样本，从 64 个推理实例到训练器的各个 rank，要经过哪些进程？[^q0] 控制器上流过多少字节？[^q1]**
 
-本篇沿用[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html#1-符号与三份-logprob)的符号与 8B 推理场景（$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、64 × H100）。源码引用以 verl v0.10.0 为准。
+本篇沿用[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html#1-从一道题放大到一步)的符号与 8B 推理场景（$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、64 × H100）。源码引用以 verl v0.10.0 为准。
 
 ## 一、总览
 
@@ -425,7 +425,7 @@ Table: 三种形态下 TransferQueue 要放多少样本、多少主机内存（�
 
 ### 1. 要点回顾
 
-- 单控制器的写法有两个代价：每次调用的参数和返回值经过控制器，每次调用是一个同步点（[《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html#三单控制器控制面集中到-driver)）。样本通路就是为绕开这两个代价设计的。
+- 单控制器的写法有两个代价：每次调用的参数和返回值经过控制器，每次调用是一个同步点（[《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html#5-留下的两个代价)）。样本通路就是为绕开这两个代价设计的。
 - 一条样本上的列由不同进程先后写入：推理引擎写 token 与推理侧 logprob，奖励服务写 reward，训练器与 ref 各写一份 logprob，driver 写优势。8B 推理场景合计几百 MB 到几 GB。
 - 样本随调用走时，每次调用把整批张量作为参数发出、把结果收回 driver，走 Ray 的对象存储；8B 推理场景一步经过 driver 约 14 GB（估算）。
 - 第一个代价由 **TransferQueue** 处理：元数据服务存键 → 标签，存储单元存键 → 张量，读写走 ZMQ，不经过 Ray 的对象存储。控制器调用 worker 组时只传 `KVBatchMeta`，worker 按键自取模型输入；driver 只读回结果列，用来改名、算优势和指标，约 8 GB（估算）。字节数只少四成多，更大的变化是模型输入不再经过 driver、生成不必整批收回。

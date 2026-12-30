@@ -198,7 +198,7 @@ Table: verl 里的十三类对象：住在哪个进程、谁创建、活多久�
 | 四 | 资源池与共置：worker 怎样落到卡上 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 五 | hybrid worker：`ActorRolloutRefWorker` 与 model engine | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 六 | rollout server：实例、负载均衡、sleep / wake | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
-| 七 | 一步的数据流：`_step_once` 的九个阶段 | [《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)、[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html) |
+| 七 | 一步的数据流：`_step_once` 的九个阶段 | [《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)、[《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html)、[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html) |
 | 八 | 权重同步：checkpoint engine 的三条路 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
 | 九 | 样本通路与异步：TransferQueue、replay buffer、agent loop | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
 | 十 | 对照：slime 与 AReaL 在哪里分道 | — |

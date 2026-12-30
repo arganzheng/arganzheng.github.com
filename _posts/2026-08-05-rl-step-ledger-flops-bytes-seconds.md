@@ -80,7 +80,7 @@ FLOP 账在算法侧已经算过（[《后训练》的《在线 RL：PPO、GRPO 
 
 ### 2. 记账符号
 
-全系列使用同一套符号（基本的几个在[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html#1-符号与三份-logprob)里已经给出），后续各篇在总览里复述用到的部分：
+全系列使用同一套符号（基本的几个在[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html#1-从一道题放大到一步)里已经给出），后续各篇在总览里复述用到的部分：
 
 | 符号 | 含义 |
 |---|---|

@@ -37,8 +37,9 @@ transition: slide
 flowchart LR
     subgraph P1["一步怎么跑"]
         direction TB
-        R1["01 一步的结构"] -- "同步 ①" --> R2["03 样本通路"]
-        R1 -- "同步 ②" --> R3["04 权重同步"]
+        R1["01 一步的结构"] --> R02["02 编程模型"]
+        R02 -- "同步 ①" --> R2["03 样本通路"]
+        R02 -- "同步 ②" --> R3["04 权重同步"]
     end
     subgraph P2["放到卡上"]
         direction TB
@@ -60,7 +61,7 @@ flowchart LR
 ```
 
 <aside class="notes" markdown="1">
-先用 Ray 的 Task、Actor 与 placement group 解释 worker 组怎样落到卡上。核心模型：一步 RL = 三个作业（生成、打分、训练）+ 两次同步（① 样本从推理引擎进训练器，② 新权重从训练器回推理引擎）。四个部分：01–03 讲一步怎么跑，和选哪种形态无关——01 三个作业与两次同步的时间线、两道墙，以及谁指挥三个作业（单控制器 + worker 组），02 同步 ①（样本通路），03 同步 ②（权重同步）；04–07 讲把这一步放到卡上——04 先算三个作业的账，05 三种形态的时间模型、长尾、配比，06 只有共置才有的显存换手，07 只有异步才有的样本过期；分离不单开一篇，配比在 05、10，跨机同步在 03。08 是负载变了，生成作业里多了环境，长尾放大到让异步从「可以考虑」变成「必须」。09、10 是源码与运维。
+先用 Ray 的 Task、Actor 与 placement group 解释 worker 组怎样落到卡上。核心模型：一步 RL = 三个作业（生成、打分、训练）+ 两次同步（① 样本从推理引擎进训练器，② 新权重从训练器回推理引擎）。四个部分：01–04 讲一步怎么跑，和选哪种形态无关——01 三个作业与两次同步的时间线、两道墙，02 谁指挥三个作业（单控制器 + worker 组），03 同步 ①（样本通路），04 同步 ②（权重同步）；05–08 讲把这一步放到卡上——05 先算三个作业的账，06 三种形态的时间模型、长尾、配比，07 只有共置才有的显存换手，08 只有异步才有的样本过期；分离不单开一篇，配比在 06、12，跨机同步在 04。09 是负载变了，生成作业里多了环境，长尾放大到让异步从「可以考虑」变成「必须」。11、12 是源码与运维。
 </aside>
 
 ---
@@ -159,7 +160,33 @@ Driver 是执行 python main.py 的进程。两个 lengths Task 各借一个池�
 
 <aside class="notes" markdown="1">
 原文 /rl-step-anatomy-from-one-prompt-to-two-syncs.html。
-生成是 serving 作业（decode，受 HBM 带宽限制，按序列数扩展），打分是 prefill 形态的前向或外部服务，训练是受算力限制的分布式训练步。同步 ① 样本进训练器，8B 推理场景最少约 0.5 GB、verl 实存 3.3–5.0 GB；同步 ② 新权重回推理引擎，verl 的 FSDP 训练侧默认按 fp32 发，4N 字节。一步里产生十样东西：同一批 token 上挂着三份 logprob（采样时的、重算的、参考模型的）；唯一按 token 数线性增长、又放不下的是 KV。这一步写成程序时由单控制器指挥三个作业，见「单控制器与 worker 组」子页。
+生成是 serving 作业（decode，受 HBM 带宽限制，按序列数扩展），打分是 prefill 形态的前向或外部服务，训练是受算力限制的分布式训练步。同步 ① 样本进训练器，8B 推理场景最少约 0.5 GB、verl 实存 3.3–5.0 GB；同步 ② 新权重回推理引擎，verl 的 FSDP 训练侧默认按 fp32 发，4N 字节。一步里产生十样东西：同一批 token 上挂着三份 logprob（采样时的、重算的、参考模型的）；唯一按 token 数线性增长、又放不下的是 KV。谁来指挥这三个作业，见 02。
+</aside>
+
+<!-- v -->
+
+### 一道题、四条回答：一步在算什么
+
+![一道题、四条回答在一步 GRPO 里的数值](/img/in-post/rl-step-anatomy-from-one-prompt-to-two-syncs-one-question.svg){: style="max-height: 460px"}
+
+分数 → 优势 → 比值 × 优势 → 更新；权重一变，样本就过期
+
+<aside class="notes" markdown="1">
+原文 /rl-step-anatomy-from-one-prompt-to-two-syncs.html#二一步-grpo-在算什么一道题四条回答。
+四条回答的分数是 1、0、0、1，同组归一化后优势是 +1、−1、−1、+1。训练时用正在更新的权重重算同一批 token 的 logprob，和采样时记下的相减取指数得到比值，乘优势，再把比值裁到 [0.8, 1.2]。第一次更新前比值都是 1；更新之后比值偏离 1，样本就开始过期，所以每一步都要用新权重重新生成，这就是同步 ② 的来历。loss 为 0 不等于没学到东西：优势一正一负会抵消，要看 reward。
+</aside>
+
+<!-- v -->
+
+### 一步里产生的十样东西
+
+![一步里的十样东西各活多久](/img/in-post/rl-step-anatomy-from-one-prompt-to-two-syncs-lifetimes.svg){: style="max-height: 460px"}
+
+三份 logprob 挂在同一批 token 上；只有 KV 放不下，要分波生成
+
+<aside class="notes" markdown="1">
+原文 /rl-step-anatomy-from-one-prompt-to-two-syncs.html#3-一步里产生的十样东西谁产生谁消费活多久。
+按产生的先后看：prompt、response、采样时的 logprob、KV 来自生成；分数来自打分；重算的 logprob、参考 logprob、优势、梯度和新权重来自训练。大多数在一步之内就用完，优化器状态活整个作业。
 </aside>
 
 <!-- v -->
@@ -187,9 +214,12 @@ t0 推理引擎先 prefill 再 decode，直到最后一条回答结束；t1 打�
 
 两边的分片布局不同，所以同步 ② 不是简单的拷贝
 
-<!-- v -->
+---
 
-### 编程模型的四个阶段
+## 02 · RL 框架的编程模型
+
+**先集中控制，再拿掉样本，最后拿掉逐步驱动**
+{: .concl}
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 230, "nodeSpacing": 14}}}%%
@@ -203,8 +233,6 @@ flowchart LR
     S2 -- "代价一" --> S3
     S3 -- "代价二" --> S4
 ```
-
-控制面与数据面逐步分离：先集中控制，再拿掉样本，最后拿掉逐步驱动
 
 <aside class="notes" markdown="1">
 原文 /rl-programming-model-separating-control-plane-and-data-plane.html。
@@ -224,8 +252,19 @@ flowchart LR
 | 改流程 | 改每个 rank 的代码 | 控制器：只改作业流 |
 
 <aside class="notes" markdown="1">
-原文 /rl-programming-model-separating-control-plane-and-data-plane.html#二多控制器控制面与数据面合一。
-多控制器是预训练的写法：torchrun 每卡一个进程，跑同一份脚本，靠 rank 分工、集合通信交换数据。DeepSpeed-Chat 在每个 rank 上建 `DeepSpeedRLHFEngine`（actor、ref、critic、reward），用 Hybrid Engine 每步把 actor 在 ZeRO-3 训练布局与推理布局之间切换。多控制器没有退出：TRL v1.21.0 的 `GRPOTrainer` 仍是这种写法，适合单机、只训 actor 的场景。大规模 RL 框架（verl、OpenRLHF、NeMo RL、slime、AReaL）都是单控制器管作业流、组内保留 SPMD。
+原文 /rl-programming-model-separating-control-plane-and-data-plane.html#二多控制器每个-rank-都是控制器。
+多控制器是预训练的写法：torchrun 每卡一个进程，跑同一份脚本，靠 rank 分工、集合通信交换数据。DeepSpeed-Chat 在每个 rank 上建 `DeepSpeedRLHFEngine`（actor、ref、critic、reward），用 Hybrid Engine 每步把 actor 在 ZeRO-3 训练布局与推理布局之间切换。多控制器没有退出：TRL v1.21.0 的 `GRPOTrainer` 仍是这种写法，适合单机、只训 actor 的场景。大规模 RL 框架（verl、OpenRLHF、NeMo RL、SkyRL、slime、AReaL）都是单控制器管作业流、组内保留 SPMD。
+</aside>
+
+<!-- v -->
+
+### 四个阶段里，样本和权重各走哪条路
+
+![四个阶段里样本和权重各走哪条路](/img/in-post/rl-programming-model-separating-control-plane-and-data-plane-four-paths.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /rl-programming-model-separating-control-plane-and-data-plane.html#1-四个阶段。
+从左到右看样本那条线：先在 rank 之间集合通信，再经过 driver，然后只剩键或引用经过 driver，最后推理服务自己往缓冲里写。权重从单控制器起就在 worker 组之间直连。
 </aside>
 
 <!-- v -->
@@ -243,8 +282,32 @@ flowchart LR
 代价两个：数据经过控制器、每次调用是一个同步点
 
 <aside class="notes" markdown="1">
-原文 /rl-programming-model-separating-control-plane-and-data-plane.html#三单控制器控制面集中到-driver。
-HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank 判断角色）在 RL 里每加一个角色、换一种算法都要重写 rank 逻辑；单控制器把作业流放在 driver 里，每个作业的分布式计算留在各自的 worker 组里。对组的一次调用由 `@register(dispatch_mode=...)` 展开：`ONE_TO_ALL` 广播、`make_nd_compute_dataproto_dispatch_fn(mesh_name)` 按 device mesh 的数据并行切再收回；只在 rank 0 执行用 `execute_mode=Execute.RANK_ZERO`。共置是训练进程（actor、ref 加一个推理引擎的句柄）与推理引擎进程在同一张卡上轮流用显存；分离是给 rollout 单开一个池。两个代价由下一篇的样本通路处理：TransferQueue 让调用里只传键与标签，server 模式让生成常驻。
+原文 /rl-programming-model-separating-control-plane-and-data-plane.html#三单控制器控制集中到-driver。
+HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank 判断角色）在 RL 里每加一个角色、换一种算法都要重写 rank 逻辑；单控制器把作业流放在 driver 里，每个作业的分布式计算留在各自的 worker 组里。对组的一次调用由 `@register(dispatch_mode=...)` 展开：`ONE_TO_ALL` 广播、`make_nd_compute_dataproto_dispatch_fn(mesh_name)` 按 device mesh 的数据并行切再收回；只在 rank 0 执行用 `execute_mode=Execute.RANK_ZERO`。共置是训练进程（actor、ref 加一个推理引擎的句柄）与推理引擎进程在同一张卡上轮流用显存；分离是给 rollout 单开一个池。两个代价怎样拆掉，后面的样本通路细讲：TransferQueue 让调用里只传键与标签，server 模式让生成常驻。
+</aside>
+
+<!-- v -->
+
+### 一次组调用怎样变成一组卡上的计算
+
+![一次组调用怎样切、发、算、收](/img/in-post/rl-programming-model-separating-control-plane-and-data-plane-group-call.svg){: style="max-height: 460px"}
+
+按 DP 切；同一个 TP 组拿同样的行；每个 DP 组只收一份
+
+<aside class="notes" markdown="1">
+原文 /rl-programming-model-separating-control-plane-and-data-plane.html#2-一次组调用怎样展开。
+driver 只写一行调用，不知道组里有几张卡。切法由 worker 方法上的 `@register(dispatch_mode=...)` 声明。
+</aside>
+
+<!-- v -->
+
+### 换形态：只改 worker 组落在哪个资源池
+
+![同一份 driver 代码，worker 组落到卡上的两种方式](/img/in-post/rl-programming-model-separating-control-plane-and-data-plane-resource-pools.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /rl-programming-model-separating-control-plane-and-data-plane.html#3-资源池共置和分离的差别只在这里。
+共置是训练进程和推理引擎进程落在同一个池，在同一张卡上轮流用显存；分离是给 rollout 单开一个池。控制器里的算法不动。
 </aside>
 
 <!-- v -->
@@ -261,7 +324,7 @@ HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank
 | 数据回不回控制进程 | 只有 `collect()` 才回 | 阶段 ② 每次调用都回 |
 
 <aside class="notes" markdown="1">
-原文 /rl-programming-model-separating-control-plane-and-data-plane.html#三单控制器控制面集中到-driver。
+原文 /rl-programming-model-separating-control-plane-and-data-plane.html#三单控制器控制集中到-driver。
 相同的是分层：控制集中在一个进程，执行分散在一组进程，资源向下一层要（cluster manager ↔ Ray placement group）。不同有三处：一次组调用相当于 Spark 2.4 的 barrier 执行模式，组内 rank 必须同时在场；worker 组常驻权重和优化器状态，不能像 Executor 那样动态增减；阶段 ② 的单控制器相当于每步对整批样本 `collect()` 再切回去，「样本离开 driver」就是改成 driver 只拿键或引用。
 </aside>
 
@@ -269,19 +332,19 @@ HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank
 
 ### 主流框架走到了哪一步
 
-**控制都已集中；样本、生成离开 driver 的进度不同**
+**控制大多集中到 driver；样本、生成离开的进度不同**
 
 |  | 样本 | 生成 |
 |---|---|---|
+| OpenRLHF、NeMo RL、SkyRL | 默认经过控制器 | 默认同步，异步可选 |
 | verl v0.10.0 | TransferQueue，只传键 | server 模式；两种异步模式 |
-| slime v0.4.0 | 只传 `ObjectRef` | 同步，或 `fully_async_rollout` |
+| slime、Miles | 只传引用 | 默认同步，异步可选 |
 | AReaL v2.1.2 | 只传 `RTensor` | 默认异步 |
-| OpenRLHF v0.12.0 | 经过控制器 | 同步，或 `PPOTrainerAsync` |
-| NeMo RL v0.8.0 | 默认经过控制器，可选 TransferQueue | 同步，或 `async_grpo_train` |
+| prime-rl v0.13.0 | 留在环境 worker，trainer 自取 | 默认异步 |
 
 <aside class="notes" markdown="1">
 原文 /rl-programming-model-separating-control-plane-and-data-plane.html#六主流框架走到了哪一步。
-权重各家都在 worker 组之间直连。verl 的时间线：v0.5.0 引入 AgentLoop 与 server 化的异步 rollout，v0.7.0 起 rollout 默认 server 模式，v0.8.0 引入带 TransferQueue 的 sync trainer（发布说明原话 "decouple control flow and data flow in the single controller"），v0.9.0 把 V1 trainer 设为默认，v0.10.0 起只剩它。AReaL：v0.5.0 从 SPMD 改为单控制器，v0.5.1 加入 `RTensor`。NVIDIA：NeMo-Aligner（多控制器 actor + PyTriton 服务）停止维护，改用 Ray 上的单控制器 NeMo RL。slime 一步只有 `generate`、`train`、`update_weights` 三次调用，控制器最薄。
+权重各家都在 worker 组之间直连。verl 的时间线：v0.5.0 引入 AgentLoop 与 server 化的异步 rollout，v0.7.0 起 rollout 默认 server 模式，v0.8.0 引入带 TransferQueue 的 sync trainer（发布说明原话 "decouple control flow and data flow in the single controller"），v0.9.0 把 V1 trainer 设为默认，v0.10.0 起只剩它。AReaL：v0.5.0 从 SPMD 改为单控制器，v0.5.1 加入 `RTensor`。NVIDIA：NeMo-Aligner（多控制器 actor + PyTriton 服务）停止维护，改用 Ray 上的单控制器 NeMo RL。slime 一步只有 `generate`、`train`、`update_weights` 三次调用，控制器最薄；Miles 是它的分支。prime-rl 没有总指挥：orchestrator 和 trainer 是两个独立的循环，不用 Ray。
 </aside>
 
 ---
