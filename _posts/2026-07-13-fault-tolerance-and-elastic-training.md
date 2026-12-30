@@ -8,11 +8,11 @@ catalog: true
 updated: 2026-12-29
 ---
 
-> **更新 @2026-12-29**：源码换到 PyTorch 2.16.0、Megatron Core 0.21.0、NVRx 0.7.1、torchft 0.3.1、torchtitan 0.5.0。改变的结论：NVRx 0.7.1 不再提供进程内重启，第五章讲作业内重启；16K 卡场景 C 的有效训练时间由 94.5% 改为 92.6%（假设值重算）；NCCL 超时由各 rank 自己写 dump 后 `abort()`。
+> **更新 @2026-12-29**：源码换到 PyTorch 2.16.0、Megatron Core 0.21.0、NVRx 0.7.1、torchft 0.3.1、torchtitan 0.5.0。随版本改变的结论：NVRx 0.7.1 不再提供进程内重启，第五章讲作业内重启；NCCL 超时由各 rank 自己写 dump 后 `abort()`。
 
 Llama 3 论文（Dubey et al. 2024，*The Llama 3 Herd of Models*）第 3.3.4 节给了一组很少有训练团队愿意公开的数字：405B 模型在 16K 张 H100 上预训练，54 天的统计窗口里发生了 466 次任务中断，其中 47 次是计划内的（固件升级、数据集切换），**419 次是意外的**；意外中断里约 78% 归因于确认或疑似的硬件问题，GPU 本身（含 HBM3）占 58.7%；有 6 次（1.4%）是 silent data corruption——GPU 算错了但没有任何报错。同一节接着说：他们仍然维持了超过 90% 的有效训练时间，54 天里只有 3 次中断需要显著的人工介入。
 
-419 次除以 54 天，平均每 3.1 小时一次。这个频率下，"故障"不再是异常事件而是训练循环的一部分：一个千卡任务的工程设计必须把"每几小时坏一次"当作已知输入，像对待 step 时间和显存一样去算它。[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)算了其中一半——checkpoint 该多久存一次（Young 公式），异步保存为什么是必需的。本篇算另一半：**故障发生之后，从"有一张卡坏了"到"训练重新在跑"之间的每一秒去了哪里，哪一段最值得压缩。**
+419 次除以 54 天，平均每 3.1 小时一次。这个频率下，"故障"不再是异常事件而是训练循环的一部分：一个万卡任务的工程设计必须把"每几小时坏一次"当作已知输入（1024 卡按同样的单卡故障率算，约两天一次），像对待 step 时间和显存一样去算它。[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)算了其中一半——checkpoint 该多久存一次（Young 公式），异步保存什么时候才是必需的。本篇算另一半：**故障发生之后，从"有一张卡坏了"到"训练重新在跑"之间的每一秒去了哪里，哪一段最值得压缩。**
 
 这条时间线有四段：**检测**（多久之后所有 rank 知道出事了）、**重启**（把进程组重新拉起来要多久）、**加载**（读回上一个 checkpoint）、**回退**（从上一个 checkpoint 到故障点之间白算的那段）。四段加起来是一次故障的代价，乘以故障频率就是丢掉的训练时间。每一段都对应一组具体的机制和源码：
 
@@ -25,7 +25,7 @@ Llama 3 论文（Dubey et al. 2024，*The Llama 3 Herd of Models*）第 3.3.4 �
 
 本篇要回答总纲提出的核心问题：
 
-> **一千张卡平均每几小时坏一张。每次故障从发现到恢复训练要多久？[^q0] 其中检测、重启、加载 checkpoint、回退重算各占多少？[^q1] 把有效训练时间从 85% 提到 95%，最该缩短的是哪一段？[^q2]**
+> **16K 张卡平均约 3 小时坏一张（1024 卡约两天一次）。每次故障从发现到恢复训练要多久？[^q0] 其中检测、重启、加载 checkpoint、回退重算各占多少？[^q1] 把有效训练时间从 85% 提到 95%，最该缩短的是哪一段？[^q2]**
 
 依照系列惯例，本篇数字的来源是：
 
@@ -80,7 +80,7 @@ flowchart TB
     R3 --> LD
     LD --> ACC
     ISO --> ACC
-    ACC -->|"代价公式写成代码算三个场景，四类故障在 8 卡上各演练一次"| LED["<b>train-ledger：算有效时间、演练四类故障（第十章）</b><br/>• availability.py 算出第二章的三场景表与主导项<br/>• chaos/：kill、拖慢、篡改梯度、杀一个副本组<br/>• 每个演练对着第三至九章的一条路径看日志"]
+    ACC -->|"代价公式写成代码算四个场景，四类故障各演练一次"| LED["<b>train-ledger：算有效时间、演练四类故障（第十章）</b><br/>• availability.py 算出第二章的场景表与最大项<br/>• chaos/：kill、拖慢、篡改梯度、杀一个副本组<br/>• 每个演练对着第三至九章的一条路径看日志"]
     classDef bad fill:#ffebee,stroke:#c62828;
     classDef step fill:#e3f2fd,stroke:#1565c0;
     classDef slow fill:#fff3e0,stroke:#b45309;
@@ -107,7 +107,7 @@ flowchart TB
 - **坏卡隔离与开训前自检**（[第七章](#七坏卡隔离与开训前自检)）：归因的产出不是重启，而是让同一张卡不再参与下一轮。
 - **回到哪个 checkpoint**：加载时间 $$T_l$$ 与回退量 $$\tau/2$$ 由[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)的保存方式和间隔决定，本篇只用它的结论。
 - **这次故障的代价**（[第二章](#二故障率数学从-mtbf-到有效训练时间)）：四段时间乘以故障频率就是有效训练时间的损失，这笔账决定前面每一个选择值不值得。
-- **train-ledger：算有效时间、演练四类故障**：`ledger/availability.py` 把第二章的公式写成代码，`chaos/` 的四个 8 卡演练把崩溃、straggler、SDC 和副本组弹性各走一遍，读出每一段时间有多长（[第十章](#十train-ledger算有效训练时间演练四类故障)）。
+- **train-ledger：算有效时间、演练四类故障**：`ledger/availability.py` 把第二章的公式写成代码，`chaos/` 的四个演练把崩溃、straggler、SDC 和副本组弹性各走一遍，读出每一段时间有多长（[第十章](#十train-ledger算有效训练时间演练四类故障)）。
 
 ### 2. 容错机制里的几个对象：谁创建、活在哪、活多久、谁能看见
 
@@ -148,7 +148,7 @@ Table: 本篇用到的符号
 [《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)的三条结论：
 
 - **Young 公式**：在"每 τ 时间付 δ 的保存代价"与"故障时平均丢 τ/2 的进度"之间取最小，得最优间隔 $$\tau_{opt} \approx \sqrt{2\delta M}$$。
-- **异步保存**把 δ 从"写完 6 TB 要几分钟"压到"把状态拷进 pinned memory 要几秒"，代价是每卡多一份主机内存里的状态副本和一个后台写线程。δ 缩小两个量级，τ_opt 缩小一个量级，回退损失也随之缩小一个量级——这是它成为必需品的原因。
+- **异步保存**把 δ 从"写完 6 TB 的时间"（聚合 1 TB/s 时 6 秒，20 GB/s 时近 5 分钟）变成"把状态拷进 pinned memory 的时间"（本篇连计划通信一起按几秒算），代价是每卡多一份主机内存里的状态副本和一个后台写线程。存储越慢，它省得越多；存储本来就快时，同步保存也够用。
 - **重分片加载**（DCP 的 metadata 与 resharding、Megatron `dist_checkpointing`）让"剩 15 个节点而不是 16 个"时仍能加载同一份 checkpoint——这是弹性训练在存储层的前提。
 
 ### 4. 故障是常态：把 Llama 3 的数字放进一张表
@@ -164,7 +164,7 @@ Table: 本篇用到的符号
 
 Table: Llama 3 405B 预训练的中断统计（Dubey et al. 2024，§3.3.4）
 
-看最后一行：单卡 5.8 年的 MTBF 是相当可靠的硬件，但 16K 张放在一起就是每三小时坏一张。**故障率随卡数线性增长**，而每次故障的代价（检测、重启、加载、回退）与卡数关系不大——所以同一套容错方案，在 1024 卡上有效训练时间 98%，到 16K 卡可能只剩 85%。第二章的公式就是把这句话写成算式。
+看最后一行：单卡 5.8 年的 MTBF 是相当可靠的硬件，但 16K 张放在一起就是每三小时坏一张。**故障率随卡数线性增长**，而每次故障的代价（检测、重启、加载、回退）与卡数关系不大——所以同一套容错方案，在 1024 卡上有效训练时间 98% 以上，到 16K 卡就只剩 87%–92%（第二章的场景 B）。第二章的公式就是把这句话写成算式。
 
 ### 5. 容错的四个环节：一次故障的时间线
 
@@ -207,7 +207,7 @@ Table: 三框架在容错面上的对照
 | 七 | 坏卡隔离与预检 | 从日志到排除列表 · `gpu_sniff_test` · NVRx 健康检查 |
 | 八 | straggler | 成因 · 计算时间 vs 等待时间 · Megatron StragglerDetector · NVRx attribution/straggler · what-if 论文的结论 |
 | 九 | SDC 与确定性 | 为什么危险 · 冗余与校验 · RerunStateMachine 的机制与三种模式 · torchtitan `SDCReplayer` · `fault_injector` · 确定性 |
-| 十 | train-ledger：算有效训练时间，演练四类故障 | `ledger/availability.py` 与三个场景的输出<br/>`chaos/` 四个演练：kill 一个 rank、拖慢一个 rank、篡改一个梯度、torchft 两个副本组 |
+| 十 | train-ledger：算有效训练时间，演练四类故障 | `ledger/availability.py` 与各场景的输出<br/>`chaos/` 四个演练：kill 一个 rank、拖慢一个 rank、篡改一个梯度、torchft 两个副本组 |
 | 十一 | 本文小结 | 要点 · 源码位置 · 从"不倒"到"不飞" |
 | 十二 | 自测 | 5 道题 |
 
@@ -262,11 +262,11 @@ $$
 | 哪一项 | 出现在 | 由谁决定 | 量级（本篇假设，非实测） |
 |---|---|---|---|
 | 1/M 故障频率 | 分子的分母 | 硬件质量 × 卡数<br/>坏卡隔离能降一点 | 1024 卡 ~2 天一次<br/>16K 卡 ~3 小时一次 |
-| T_d 检测 | 分子 | watchdog 超时 / 心跳 / step 告警 | 显式故障秒级<br/>hang 靠超时：默认 10 分钟 |
+| T_d 检测 | 分子 | watchdog 超时 / 心跳 / step 告警 | 显式故障秒级<br/>hang 靠超时：默认 10 分钟<br/>平均值取决于 hang 占多少 |
 | T_r 重启 | 分子 | 有没有热备节点、是否走弹性 | torchrun 重启 2–5 分钟<br/>作业内重启同为分钟级，少了等替换节点<br/>弹性 ~0 |
 | T_l 加载 | 分子 | checkpoint 放在哪、多大、多少 rank 并行读 | 本地 NVMe 几十秒<br/>远端并行文件系统几分钟 |
 | τ/2 回退 | 分子 | checkpoint 间隔 | τ_opt = √(2δM)，异步保存下几分钟 |
-| δ/τ 保存代价 | 分母 | 同步 vs 异步保存 | 同步几分钟 / τ<br/>异步几秒 / τ |
+| δ/τ 保存代价 | 分母 | 同步 vs 异步保存；存储的聚合带宽 | 同步几秒到几分钟 / τ<br/>异步几秒 / τ |
 
 Table: 有效训练时间公式里的六个量
 
@@ -276,80 +276,74 @@ Table: 有效训练时间公式里的六个量
 
 | 保存方式与 δ | 集群 MTBF M | τ_opt | τ 两项合计 |
 |---|---|---|---|
-| δ = 300 s（同步保存 6 TB） | M = 3.05 h | τ_opt = √(2·300·10980) ≈ 43 min | τ 两项合计 ≈ 23% |
-| δ = 10 s（异步 staging） | M = 3.05 h | τ_opt = √(2·10·10980) ≈ 7.8 min | τ 两项合计 ≈ 4.3% |
+| δ = 300 s（同步保存 5.7 TB，慢存储，聚合约 19 GB/s） | M = 3.05 h | τ_opt = √(2·300·10986) ≈ 43 min | τ 两项合计 ≈ 23% |
+| δ = 11 s（同步保存 5.7 TB，快存储，聚合约 500 GB/s） | M = 3.05 h | τ_opt = √(2·11·10986) ≈ 8.2 min | τ 两项合计 ≈ 4.5% |
+| δ = 10 s（异步保存，保守的假设） | M = 3.05 h | τ_opt = √(2·10·10986) ≈ 7.8 min | τ 两项合计 ≈ 4.3% |
 
-Table: 同步保存与异步 staging 下的最优 checkpoint 间隔与开销
+Table: 三种 δ 下的最优 checkpoint 间隔与开销
 
-这就是[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)"异步保存是必需的"的定量版本：在 16K 卡的故障频率下，同步保存**无论怎么选 τ** 都要付掉 20% 以上，而且 δ 越大 τ_opt 越大、回退也越大——两头都亏。异步保存把这两项一起压到 5% 以内，剩下的 $$T_d + T_r + T_l$$ 才成为主要矛盾。
+起作用的是 **δ 的大小**，不是"同步还是异步"。存储慢、δ = 300 s 时，16K 卡无论怎么选 τ 都要付掉 20% 以上，而且 δ 越大 τ_opt 越大、回退也越大，这时改异步最划算。存储快、同步写完只要 11 s 时，这两项本来就在 5% 以内。压到 5% 以内之后，剩下的 $$T_d + T_r + T_l$$ 才成为主要矛盾。
 
 ### 4. 把 Llama 3 的数字代进去
 
-用[第十章](#十train-ledger算有效训练时间演练四类故障)的 `ledger/availability.py`（无 torch 依赖）算三个场景，1024 卡与 16K 卡各一行，单卡 MTBF 统一取 5 万小时（Llama 3 反推值），τ 取 Young 最优：
+用[第十章](#十train-ledger算有效训练时间演练四类故障)的 `ledger/availability.py`（无 torch 依赖）算四个场景，单卡 MTBF 统一取 5 万小时（Llama 3 反推值），τ 取 Young 最优。
+
+先要定 $$T_d$$。**只有 hang 才要等满超时**；进程崩溃、CUDA 报错这类显式故障，几秒内 agent 就知道了。设 hang 占故障的比例为 $$h$$，平均检测时间是
+
+$$
+T_d = h \cdot T_{hang} + (1 - h) \cdot 5 \text{ s}
+$$
+
+$$T_{hang}$$ 取 600 s 时，$$h$$ = 0、1.7%、20%、50%、100% 对应 $$T_d$$ = 5、15、124、302、600 s。Llama 3 把 1.7% 的中断归因为 NCCL watchdog 超时，但那是按根因分的类：别的硬件故障也可能先表现成 hang、最后由超时发现。所以这里把 $$h$$ 当变量，不取定值。
 
 | 场景 | 参数 | 1024 卡（M = 48.8 h） | 16K 卡（M = 3.05 h） |
 |---|---|---|---|
-| A | 同步保存 δ=300s<br/>T_d=600s（watchdog）<br/>T_r=300s（torchrun 重启）<br/>T_l=120s | τ_opt 171 min，G 93.8%<br/>主导项：回退 2.9%，保存 2.7% | τ_opt 43 min，G 70.8%<br/>主导项：回退 11.7%，保存 8.3%，检测 5.5% |
-| B | 异步保存 δ=10s；其余同 A | τ_opt 31 min，G 98.4%<br/>主导项：回退 0.5%，保存 0.5% | τ_opt 7.8 min，G 86.7%<br/>主导项：检测 5.5%，重启 2.7%，回退 2.1% |
-| C | 异步 δ=10s<br/>T_d=120s（section 超时）<br/>T_r=180s（作业内重启）<br/>T_l=60s（本地） | τ_opt 31 min，G 98.7%<br/>主导项：回退 0.5%，保存 0.5% | τ_opt 7.8 min，G 92.6%<br/>主导项：回退 2.1%，保存 2.0%，重启 1.6% |
+| A | 同步保存、慢存储 δ=300s<br/>hang 等 600s（watchdog）<br/>T_r=300s（torchrun 重启）<br/>T_l=120s | τ_opt 171 min<br/>G 93.8%–94.1% | τ_opt 43 min<br/>G：75.6%（h=0）、74.6%（20%）、70.8%（100%）<br/>最大项：回退 11.7%，其次保存 8%–9% |
+| A2 | 同步保存、快存储 δ=11s<br/>其余同 A | τ_opt 33 min<br/>G 98.3%–98.7% | τ_opt 8.2 min<br/>G：91.8%、90.8%、86.5%<br/>最大项同 B |
+| B | 异步保存 δ=10s<br/>其余同 A | τ_opt 31 min<br/>G 98.4%–98.7% | τ_opt 7.8 min<br/>G：92.0%、91.0%、86.7%<br/>最大项：h 低于约一半时是重启 2.7%，高于一半时是检测（h=100% 时 5.5%） |
+| C | 异步保存 δ=10s<br/>hang 等 120s（section 超时）<br/>T_r=180s（作业内重启）<br/>T_l=60s（本地） | τ_opt 31 min<br/>G 98.7%–98.8% | τ_opt 7.8 min<br/>G：93.6%、93.4%、92.6%<br/>最大项：回退 2.1%、保存 2.0%、重启 1.6% |
 
-Table: Llama 3 数字代入的三个场景（时长都是假设值）
+Table: Llama 3 数字代入的四个场景（时长都是假设值）
 
-![16K 卡上场景 B 与 C 的损失时间五项构成](/img/in-post/fault-tolerance-five-terms.svg)
+![16K 卡上损失时间的五项构成，随 hang 占比变化](/img/in-post/fault-tolerance-five-terms.svg)
 
 场景 C 的三个时长这样取：
 
-- **T_d = 120 秒**：NVRx 文档示例给训练 step 设的 section 超时（`step:120`），文档说明它只是起点，要按实际 step 时间调；
+- **hang 等 120 秒**：NVRx 文档示例给训练 step 设的 section 超时（`step:120`），文档说明它只是起点，要按实际 step 时间调；
 - **T_r = 180 秒**：场景 B 的 300 秒减去 `last_call` 的 30 秒和等替换节点的 90 秒，拆法见[第五章](#五作业内重启)；
 - **T_l = 60 秒**：checkpoint 放在本地 NVMe。
 
-16K 卡的 M = 50000 × 3600 / 16384 ≈ 10986 秒，τ = √(2 × 10 × 10986) ≈ 469 秒，一次故障的损失 L = 120 + 180 + 60 + 234 = 594 秒，于是
+16K 卡的 M = 50000 × 3600 / 16384 ≈ 10986 秒，τ = √(2 × 10 × 10986) ≈ 469 秒，全部故障都是 hang（$$h$$ = 100%）时，一次故障的损失 L = 120 + 180 + 60 + 234 = 594 秒，于是
 
 $$
 G = \frac{1 - 594/10986}{1 + 10/469} \approx 92.6\%
 $$
 
-三个场景的五项分解（单卡 5 万小时、两个规模）：
-
-<details markdown="1"><summary>三场景五项分解</summary>
-
-```text
-单卡 M_gpu = 50000 h（≈5.7 年）
-  N=  1024: 集群 M = M_gpu/N =  48.83 h
-  N= 16384: 集群 M = M_gpu/N =   3.05 h
-
--- 场景 A 同步 δ=300s Td=600s Tr=300s Tl=120s
-   N=  1024: τ_opt=171.2 min  G=93.8%  [检测0.3%、重启0.2%、加载0.1%、回退2.9%、保存2.7%]
-   N= 16384: τ_opt= 42.8 min  G=70.8%  [检测5.5%、重启2.7%、加载1.1%、回退11.7%、保存8.3%]
--- 场景 B 异步 δ=10s  其余同 A
-   N=  1024: τ_opt= 31.2 min  G=98.4%
-   N= 16384: τ_opt=  7.8 min  G=86.7%  [检测5.5%、重启2.7%、加载1.1%、回退2.1%、保存1.9%]
--- 场景 C 异步 δ=10s  Td=120s Tr=180s Tl=60s
-   N=  1024: τ_opt= 31.2 min  G=98.7%
-   N= 16384: τ_opt=  7.8 min  G=92.6%  [检测1.1%、重启1.6%、加载0.5%、回退2.1%、保存2.0%]
-```
-
-</details>
+每个场景、每个 hang 占比下五项各占多少，见[第十章](#十train-ledger算有效训练时间演练四类故障)的输出。
 
 **说明**：
 
-- **1024 卡上三个场景差别很小**（93.8% → 98.7%）：M 长达两天，每次故障丢 20 分钟也无所谓。这是为什么很多团队在千卡以下感受不到容错工程的价值——数学上它确实不值多少。
-- **16K 卡上 A → B 提升 16 个点，全部来自 δ**：同步改异步一件事，就把有效时间从 71% 拉到 87%。这与 Llama 3 论文的叙述一致：他们把 checkpoint 开销压得很低是达到 >90% 的前提。
-- **B → C 再提升约 6 个点，大头来自检测**：B 的主导项已经不是 checkpoint 而是 T_d 的 5.5%——那 600 秒是 NCCL watchdog 的默认超时（第三章）。把 hang 的检测从 10 分钟压到 2 分钟，拿走 4.4 个点；重启少等替换节点，拿走 1.1 个点；checkpoint 放本地，拿走 0.5 个点。**Llama 3 的 >90% 落在 B 和 C 之间**，说明他们做到了异步保存和快速检测中的至少一部分。
+- **1024 卡上几个场景差别不大**（93.8% → 98.8%）：M 长达两天，每次故障丢 20 分钟也无所谓。这是为什么很多团队在千卡以下感受不到容错工程的价值——数学上它确实不值多少。
+- **16K 卡上 A → B 提升约 16 个点，全部来自 δ**：从 300 s 降到 10 s。降 δ 有两条路，把存储的聚合带宽提到 500 GB/s（A2），或者改异步（B），两者结果几乎一样。Llama 3 用的存储持续带宽 2 TB/s、峰值 7 TB/s，5.7 TB 写完约 3 秒。
+- **B 里最大的一项随 hang 占比变**：h 低于约一半时是重启（2.7%），高于约一半时才是检测。交叉点在 $$T_d = T_r = 300$$ s，即 $$h = (300 - 5)/(600 - 5) \approx 50\%$$。
+- **B → C 提升 1.6 到 5.9 个点**：重启少等替换节点拿走 1.1 个点，checkpoint 放本地拿走 0.5 个点，这两份与 h 无关；检测从 600 s 压到 120 s 拿走的那份，h = 20% 时是 0.9 个点，h = 100% 时是 4.4 个点。
 - **C 里最大的三项已经接近**（回退 2.1%、保存 2.0%、重启 1.6%）。T_r 每多 60 秒，G 约降 0.5 个点。
 
 ### 5. 回答核心问题：85% → 95%，该缩短哪一段
 
 公式给出的顺序是明确的：
 
-1. **先看分母 δ/τ**：它是唯一能一次拿走十几个点的项。
-2. **分母压到 2% 以内之后，看分子里最大的那一项——绝大多数情况下是 T_d**：显式故障的检测是秒级，而 hang 的检测是默认 10 分钟的超时，hang 在长时训练里并不少见（NCCL watchdog timeout 在 Llama 3 的统计里单独占了 1.7%）。
-3. **再是 T_r**：NCCL communicator 初始化和 CUDA context 创建每次都要重做，能省的是等替换节点的时间，办法是在作业里预留热备节点。
-4. **T_l 通常最小**：本地 checkpoint 加上并行读。
+1. **先看 δ**：它同时决定保存和回退两项，是唯一能一次拿走十几个点的量。同步写要几分钟，就改异步，或者提高存储的聚合带宽；同步写只要十来秒，这一步已经做完了。
+2. **δ 降到十秒量级之后，看 hang 占故障的比例 h**：
+   - h 低于约一半：最大的是 **T_r**。NCCL communicator 初始化和 CUDA context 创建每次都要重做，能省的是等替换节点的时间，办法是在作业里预留热备节点。
+   - h 高于约一半：最大的是 **T_d**。把 hang 的检测从默认的 10 分钟压到 2 分钟。
+3. **T_l 通常最小**：本地 checkpoint 加上并行读。
+
+h 不用猜：翻自己集群最近几十次中断的日志，统计有多少次是等到超时才发现的。缩短 hang 超时只是改一个参数，占比不高也值得顺手做，只是不要指望它拿回很多。
 
 回退项 τ/2 在 δ 压下去之后自动变小，不需要单独动。
 
-所以"85% 提到 95%"的答案是：**如果还在同步保存，先改异步；如果已经异步，缩短 hang 的检测时间，然后缩短重启时间**。按本篇的假设，这三步走完 16K 卡是 92.6%；要到 95%，还得继续减小 δ、降低故障频率，或者改用副本组弹性。本篇第三到五章按这个顺序展开三段的机制。
+所以"85% 提到 95%"的答案是有条件的：**保存要停几分钟，先缩短 δ；δ 已经只有十秒左右，hang 不到一半就先缩短重启，超过一半才先缩短检测**。按本篇的假设，这几步走完 16K 卡是 92.6%–93.6%；再把 δ 从 10 s 降到 2 s，能到 95% 上下（h = 20% 时 95.7%）。还想更高，就要降低故障频率，或者改用副本组弹性。本篇第三到五章按这个顺序展开三段的机制。
 
 ## 三、三类故障与检测手段矩阵
 
@@ -454,7 +448,7 @@ Megatron 的集成在 `megatron/training/ft_integration.py`（`--enable-ft-packa
 --ft-rank-out-of-section-timeout=180
 ```
 
-也就是 **step 卡住 2 分钟就杀**，是 NCCL watchdog 10 分钟的五分之一，第二章场景 C 的 T_d 取的就是它。
+也就是 **step 卡住 2 分钟就杀**，是 NCCL watchdog 10 分钟的五分之一，第二章场景 C 里 hang 的检测时间取的就是它。
 
 **说明**：
 
@@ -774,7 +768,7 @@ Table: 场景 B 与场景 C 的重启时间怎样拆（全部是假设，非实�
 
 ![torchft 副本组三格：全组 all-reduce、副本 1 掉线缩 quorum、heal 回归](/img/in-post/fault-tolerance-replica-groups.svg)
 
-这个模型的约束是：并行度里必须有一维是"复制"（DDP 或 HSDP 的 replicate 维），且一个副本组不能太大（一个副本组内部任何故障都让整组退出）。它是 Llama 3 那种 TP8/CP16/PP16/DP128 配置的天然搭配——128 个 DP 副本每个 128 卡，一张卡坏影响 1/128 的算力而不是全部。
+这个模型的约束是：并行度里必须有一维是"复制"（DDP 或 HSDP 的 replicate 维），且一个副本组不能太大（一个副本组内部任何故障都让整组退出）。拿 Llama 3 在 16K 卡上的配置（TP8/PP16/DP128，序列长 8K，不开 CP）来算：如果 DP 这一维是复制，就有 128 个副本、每个 128 卡，一张卡坏只影响 1/128 的算力。论文的 DP 维用的是 FSDP，参数分片在各个 DP rank 上，没有可以独立退出的副本；要用 torchft，得改成 HSDP，留出一维 replicate。
 
 ### 2. Lighthouse 与 quorum（Rust）
 
@@ -827,7 +821,7 @@ Table: Lighthouse `quorum_compute()` 的判定顺序
 
 还有一条贯穿全表的过滤：只要上一轮 quorum 存在、且任一参与者带 `shrink_only`，候选成员就先被过滤成上一轮成员的子集——只缩不扩。
 
-**Fast quorum 那一条决定了稳态开销**：没人掉线时每一步的 quorum 都走快速路径，不用等任何超时。**等 straggler 那一条决定了掉线后的恢复延迟**：一个副本死了、心跳还没超时的那几秒里，其余副本被这一条拦着等它；心跳一超时（默认 5 秒）它就不再算"活着"，"活着的都来了"随之成立，新 quorum 立刻形成。所以 torchft 的 T_d 量级是 `heartbeat_timeout_ms`，`join_timeout_ms`（默认 60 秒）只是它的上限。`_quorum_tick()` 每 100 ms 调一次 `quorum_compute()`。
+**Fast quorum 那一条决定了稳态开销**：没人掉线时每一步的 quorum 都走快速路径，不用等任何超时。**等 straggler 那一条决定了掉线后的恢复延迟**：一个副本死了、心跳还没超时的那几秒里，其余副本被这一条拦着等它；心跳一超时（默认 5 秒）它就不再算"活着"，"活着的都来了"随之成立，新 quorum 立刻形成；`join_timeout_ms`（默认 60 秒）是这段等待的上限。算 T_d 还要加上前面一段：其余副本得先从坏掉的那次副本间 all-reduce 里出来。对端进程死了、连接断开，通常很快报错；对端卡住不动，就要等到副本间进程组的超时（torchtitan 推荐 60 秒）。所以 torchft 的 T_d 从几秒到一分多钟不等。`_quorum_tick()` 每 100 ms 调一次 `quorum_compute()`。
 
 `src/manager.rs` 的 `ManagerServer` 收到 Lighthouse 的 quorum 后算出本副本的 `ManagerQuorumResponse`：`replica_rank / replica_world_size`（在新 quorum 里的位置）、`max_step`（参与者中最大的 step）、`heal`（本副本的 step 落后于 max_step 或 step 0 需要同步 → 需要从别人拉参数）、`recover_src_replica_rank / recover_src_manager_address`（从谁拉）、`recover_dst_replica_ranks`（要给谁发）、`reconfigure_handles`（新 quorum 里每个副本的进程组句柄，按 `replica_rank` 排好序）。恢复源的分配在这里做：处于 max_step 的副本排成 `up_to_date` 列表，第 i 个落后副本取其中第 `(i + group_rank) % len` 个，副本组内不同 rank 从不同的副本拉，分摊带宽。
 
@@ -1001,7 +995,7 @@ Llama 3 的"3 次人工介入"背后是自动化的坏卡处理：一张卡坏�
 
 ### 2. 预检：`gpu_sniff_test.py` 与 NVRx 的健康检查
 
-坏卡最好在开训前发现。Megatron 的 `megatron/training/gpu_sniff_test.py` 跑五个微基准并跨 rank 比较：GEMM（TFLOP/s）、全局进程组 all-reduce、TP 组 reduce-scatter、EP 组 all-to-all、DP 组两两 send/recv（各报 busbw），**任何一个 rank 偏离均值超过一个标准差就标为 outlier**。两种用法：独立运行 `torchrun --nproc_per_node=N megatron/training/gpu_sniff_test.py`，或 `--gpu-sniff-test-interval N`（`training_config.py` 的 `gpu_sniff_test_interval`）让 `training.py` 的 `_run_gpu_sniff_test()` 每 N 个 iteration 跑一次——后者能抓到训练中途开始降频的卡，是第八章 straggler 检测的粗粒度版本。
+坏卡最好在开训前发现。Megatron 的 `megatron/training/gpu_sniff_test.py` 跑五个微基准并跨 rank 比较：GEMM（TFLOP/s）、全局进程组 all-reduce、TP 组 reduce-scatter、EP 组 all-to-all、DP 组两两 send/recv（各报 busbw），**任何一个 rank 偏离中位数超过阈值就标为 outlier**（阈值取 MAD 和中位数的 10% 里较大的那个；MAD 是各 rank 与中位数之差的中位数）。两种用法：独立运行 `torchrun --nproc_per_node=N megatron/training/gpu_sniff_test.py`，或 `--gpu-sniff-test-interval N`（`training_config.py` 的 `gpu_sniff_test_interval`）让 `training.py` 的 `_run_gpu_sniff_test()` 每 N 个 iteration 跑一次——后者能抓到训练中途开始降频的卡，是第八章 straggler 检测的粗粒度版本。
 
 NVRx 的 `shared_utils/health_check.py` 提供 `GPUHealthCheck`（<span class="inline-tip" data-tip="NVIDIA Management Library，查询 GPU 状态与拓扑的管理库">NVML</span>：ECC、Xid、温度、功耗状态）、`NVLHealthCheck`（NVLink 状态）、`NicHealthCheck` 与 `NicLinkStateHealthCheck`（网卡 link_downed 计数与链路状态）、`DistributedStorageHealthCheck`（存储可写）`NVLinkWindowHealthCheck`（一段时间窗内的 NVLink 错误）、`StoragePathHealthCheck`（指定路径能否访问），以及调用外部检查服务的 `NodeHealthCheck`。`ft_launcher` 在每次加入 rendezvous 之前跑其中的一部分，也就是启动和每次重启各一次：GPU 与网卡链路状态默认检查（`enable_nic_healthcheck` 默认 True），存储按配置打开；`enable_nic_monitor`（默认关）在训练中周期监视 link_down。预检发现的坏卡在开训前就被排除，不进入 $$1/M$$。
 
@@ -1032,7 +1026,7 @@ Table: straggler 的成因与特征
 
 ![一个 step 内各 rank 的时间线（rank 5 是 straggler）](/img/in-post/fault-tolerance-straggler-timeline.svg)
 
-toy `straggler` 验证这个判据：4 个 rank，rank 2 每步多睡 50ms，实测——
+toy `straggler` 验证这个判据：4 个 rank，rank 2 每步多睡 50 ms，跑 3 步，下面是 3 步合计的实测（CPU、gloo）：
 
 ```text
 rank 0: 计算  17.2 ms   all_reduce 内等待 171.8 ms
@@ -1049,14 +1043,26 @@ rank 3: 计算  15.9 ms   all_reduce 内等待 171.9 ms
 >
 > 同步训练的每一步集合通信相当于一次 `CyclicBarrier.await()`：一轮的时长由最慢的参与者决定，快的参与者只能在屏障上等，这一点完全一样。不一样的是两件事。**等的代价不同**：Java 线程阻塞在屏障上会让出 CPU，而 GPU 的集合通信是一个在设备上轮询等待的 kernel，这段时间整张卡被占着、做不了别的事——所以 straggler 浪费的是全部卡的算力，不只是时间。**超时的后果不同**：`await(timeout)` 抛一个 `TimeoutException`，调用方可以重试；NCCL 的超时（默认 10 分钟）之后 watchdog 直接终止整个进程，调用方没有机会接住，只能由 agent 重新拉起。
 
-实现有两个层次。轻量的：在训练循环里用 CUDA event 给前向反向计时（不含通信），每 N 步 all-gather 各 rank 的计时，算 min/max/中位数；重的：CUPTI 拿到每个 kernel 的实际执行时间，按 kernel 名聚合，能把"GEMM 慢了"和"数据加载慢了"分开。
+**计时的终点要选对**。直接给整个 step 或 `backward()` 计时量不出谁慢：DDP 的 `Reducer::finalize_backward()` 在 `backward()` 返回之前，会对每个 bucket 的 all-reduce 调 `wait()`，快的 rank 在这里等慢的，所有 rank 的数字都被拉齐。能量到计算时间的办法有三种：
+
+| 办法 | 怎么量 | 局限 |
+|---|---|---|
+| 最后一个梯度算完的时刻 | 给每个参数挂梯度 hook，每次重新 `record()` 同一个 CUDA event；最后留下的那次就是反向算完的时刻，还没开始等通信 | 只避开了 DP 归约的等待。TP / CP 组内的集合通信、PP 的收发、FSDP 的 all-gather 都夹在计算中间，仍会把同组的 rank 拉齐，只能定位到组 |
+| 前向、反向各自的计时器 | Megatron 的 `forward-compute`、`backward-compute`（`--timing-log-level 2`） | 同上；计时器会 `cuda.synchronize()`，适合抽样开 |
+| 对 kernel 求和 | profiler / CUPTI 里只加计算 kernel，去掉 NCCL kernel | 开销最大。CPU 侧的慢表现为 kernel 之间的空隙，不在求和里，要另外看 |
+
+Table: 量每个 rank 计算时间的三种办法
+
+[第十章](#十train-ledger算有效训练时间演练四类故障)的演练 2 用第一种办法实测了一次：`backward()` 的总时长 4 个 rank 几乎一样，只有计算时间能指出慢的那个。
+
+检测的实现有两个层次。轻量的：用上面前两种办法之一计时，每 N 步 all-gather 各 rank 的计时，算 min/max/中位数；重的：CUPTI 拿到每个 kernel 的实际执行时间，按 kernel 名聚合，能把"GEMM 慢了"和"数据加载慢了"分开。
 
 ### 3. Megatron 的 `StragglerDetector`
 
 `megatron/core/utils.py` 的 `StragglerDetector` 是轻量方案的实现：一个单例，文档在 `megatron/core/README_STRAGGLER.md`，用 `--log-straggler` 打开，配置类是 `training/config/resilience_config.py` 的 `StragglerDetectionConfig`（`log_straggler / straggler_ctrlr_port / straggler_minmax_count / disable_straggler_on_startup`）。五个方法的分工：
 
 - `configure()` 设 world、rank、报告的 min/max 数量、控制端口；
-- `start_method()` / `stop_method()` 用 CUDA event 给一段代码计时（也可以当上下文管理器用），`training.py` 用它包住前向反向；
+- `start_method()` / `stop_method()` 用 CUDA event 给一段代码计时（也可以当上下文管理器用）。`pretrain_gpt.py` 只用它包了取数据和模型**前向**两段，反向不在里面，所以只在反向里变慢的卡它看不出来；
 - `elapsed()` 返回 `(delta, batch_delta, temp, power, util, clock)`——计时之外还顺手读了 `torch.cuda.temperature() / power_draw() / utilization() / clock_rate()`，**把"慢"和"降频"直接放在一行里对照**；
 - `report(total_flops, log_interval)` 每 `log_interval` 步 gather 全部 rank 的数据，打印 `MnRtt/Rnk`（最短往返时间与 rank）、`MxRtt/Rnk`、`MnEtpt/Rnk`（最低估算吞吐 TF/s 与 rank）、`MxEtpt/Rnk`，以及 `Bottom N Ranks with lowest Etpt` / `Top N Ranks with highest Etpt` 两行；
 - `_controller()` 在 `straggler_ctrlr_port` 上监听，运行中可以开关检测（`_check_toggle()`），因为计时本身有开销。
@@ -1196,10 +1202,10 @@ flowchart TB
 train-ledger/
   ledger/
     availability.py     无 torch 依赖：N、单卡 MTBF、T_d / T_r / T_l、δ、τ → 集群 MTBF、τ_opt、有效训练时间、各项占比、主导项
-  chaos/                8 卡演练，依赖 GPU；只给关键脚本与命令
+  chaos/                演练 1、4 要 8 卡；演练 2、3 没有 GPU 也能用 gloo 在 CPU 上跑
     common.py           一个几层 Linear 的小模型 + DDP 训练循环 + 每 K 步存本地 checkpoint + 启动时有则加载
     kill_rank.py        演练 1：某 rank 在第 N 步 os._exit；torchrun --max-restarts 重启并从 checkpoint 续跑
-    slow_rank.py        演练 2：某 rank 的 forward pre-hook 里 sleep；每 rank 记录计算 vs all_reduce 等待时间并 gather 比较
+    slow_rank.py        演练 2：某 rank 的 forward pre-hook 里忙等；每 rank 用梯度 hook 量计算时间，再 gather 比较
     corrupt_grad.py     演练 3：某 rank 的梯度 hook 里放大一个梯度；用全局梯度范数与每 rank 范数比对拦下，并用确定性重算比对归因
     torchft_demo.sh     演练 4：Lighthouse + 两个副本组（torchtitan recipe），杀一个再拉起
     ft_recipe.py        演练 4 的 recipe：在 torchtitan 自带 recipe 上改成每步同步
@@ -1215,6 +1221,7 @@ train-ledger/
 Model
   cluster MTBF          M = M_gpu / N
   checkpoint overhead   delta / tau per unit of useful time (delta = exposed cost of one checkpoint)
+  mean detection time   t_detect = h * t_hang + (1 - h) * t_explicit  (h = share of failures that are hangs)
   loss per failure      L = t_detect + t_restart + t_load + tau / 2   (rollback ~ half an interval)
   goodput               G = (1 - L / M) / (1 + delta / tau)
   Young's interval      tau_opt = sqrt(2 * delta * M)
@@ -1239,7 +1246,7 @@ class Cluster:
 
 @dataclass(frozen=True)
 class Recovery:
-    t_detect_s: float               # failure -> all ranks know (watchdog / heartbeat / step alarm)
+    t_detect_s: float               # failure -> all ranks know, averaged over failures (see mean_detect_s)
     t_restart_s: float              # process teardown + relaunch + rendezvous + NCCL comm init
     t_load_s: float                 # checkpoint load + warmup to first step
     delta_s: float                  # exposed (training-stalling) cost of one checkpoint
@@ -1257,7 +1264,7 @@ class Goodput:
 
     def as_row(self) -> str:
         t = self.terms
-        return (f"{self.mtbf_s/HOUR:8.2f} h  tau {self.tau_s/60:6.1f} min  goodput {100*self.goodput:6.2f}%  "
+        return (f"goodput {100*self.goodput:6.2f}%  "
                 f"| ckpt {100*t['checkpoint']:5.2f}  detect {100*t['detect']:5.2f}  restart {100*t['restart']:5.2f}  "
                 f"load {100*t['load']:5.2f}  rollback {100*t['rollback']:5.2f}  | dominant: {self.dominant}")
 
@@ -1287,14 +1294,9 @@ def goodput(cluster: Cluster, rec: Recovery, tau_s: float | None = None) -> Good
     return Goodput(M, tau, G, ovh, L, terms, dominant)
 
 
-def sweep(cluster: Cluster, rec: Recovery, taus_min=(2, 5, 10, 15, 30, 60)) -> list[Goodput]:
-    out = [goodput(cluster, rec)]
-    for m in taus_min:
-        try:
-            out.append(goodput(cluster, rec, tau_s=m * 60))
-        except ValueError:
-            pass
-    return out
+def mean_detect_s(hang_frac: float, t_hang_s: float, t_explicit_s: float) -> float:
+    """Only hangs wait for the timeout; crashes and CUDA/NCCL errors are seen within seconds."""
+    return hang_frac * t_hang_s + (1.0 - hang_frac) * t_explicit_s
 
 
 if __name__ == "__main__":
@@ -1302,52 +1304,89 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--gpu-mtbf-hours", type=float, default=50_000.0,
                     help="per-GPU MTBF; Llama 3: 16384 GPUs, 54 days, 419 unexpected interruptions -> ~50,700 h")
-    ap.add_argument("--detect", type=float, default=600.0, help="seconds; NCCL watchdog default is 600")
+    ap.add_argument("--detect-hang", type=float, default=600.0, help="seconds; NCCL watchdog default is 600")
+    ap.add_argument("--detect-explicit", type=float, default=5.0, help="seconds; process exit / CUDA error -> agent notices")
+    ap.add_argument("--hang-frac", type=float, nargs="+", default=[0.0, 0.017, 0.2, 0.5, 1.0],
+                    help="share of failures that are only found by a timeout")
     ap.add_argument("--restart", type=float, default=300.0, help="seconds; process relaunch + rendezvous + NCCL init")
     ap.add_argument("--load", type=float, default=120.0, help="seconds; checkpoint load")
     ap.add_argument("--delta", type=float, default=300.0, help="seconds; exposed checkpoint cost (sync ~minutes, async ~seconds)")
     ap.add_argument("--gpus", type=int, nargs="+", default=[1024, 16384])
     a = ap.parse_args()
-    rec = Recovery(a.detect, a.restart, a.load, a.delta)
     for n in a.gpus:
         c = Cluster(n, a.gpu_mtbf_hours)
-        print(f"== {n} GPUs, per-GPU MTBF {a.gpu_mtbf_hours:,.0f} h, cluster MTBF {c.mtbf_s/HOUR:.2f} h; "
-              f"detect {a.detect:.0f}s restart {a.restart:.0f}s load {a.load:.0f}s delta {a.delta:.0f}s")
-        for g in sweep(c, rec):
-            tag = "opt " if abs(g.tau_s - young_interval(a.delta, c.mtbf_s)) < 1e-6 else "    "
-            print("  " + tag + g.as_row())
+        print(f"== {n} GPUs, cluster MTBF {c.mtbf_s/HOUR:.2f} h, tau_opt {young_interval(a.delta, c.mtbf_s)/60:.1f} min; "
+              f"hang {a.detect_hang:.0f}s explicit {a.detect_explicit:.0f}s restart {a.restart:.0f}s "
+              f"load {a.load:.0f}s delta {a.delta:.0f}s")
+        for h in a.hang_frac:
+            t_d = mean_detect_s(h, a.detect_hang, a.detect_explicit)
+            g = goodput(c, Recovery(t_d, a.restart, a.load, a.delta))
+            print(f"  hang {100*h:5.1f}%  Td {t_d:5.0f}s  " + g.as_row())
 ```
 
-三次运行对应第二章的三个场景（输出节选，保留 τ_opt 行与两个固定 τ）：
+五次运行对应第二章的四个场景，最后一次是在 C 上再把 δ 降到 2 s（节选：1024 卡只留 hang 占比 0 和 100% 两行）：
 
-```text title="availability.py 三个场景的输出（节选）"
-$ python ledger/availability.py --delta 300                       # 场景 A：同步保存，watchdog 检测，torchrun 重启
-== 1024 GPUs, per-GPU MTBF 50,000 h, cluster MTBF 48.83 h; detect 600s restart 300s load 120s delta 300s
-  opt    48.83 h  tau  171.2 min  goodput  93.76%  | ckpt  2.74  detect  0.34  restart  0.17  load  0.07  rollback  2.92  | dominant: rollback
-         48.83 h  tau   30.0 min  goodput  84.78%  | ckpt 14.13  detect  0.34  restart  0.17  load  0.07  rollback  0.51  | dominant: checkpoint
-== 16384 GPUs, per-GPU MTBF 50,000 h, cluster MTBF 3.05 h; detect 600s restart 300s load 120s delta 300s
-  opt     3.05 h  tau   42.8 min  goodput  70.76%  | ckpt  8.27  detect  5.46  restart  2.73  load  1.09  rollback 11.68  | dominant: rollback
-          3.05 h  tau   10.0 min  goodput  58.66%  | ckpt 29.33  detect  5.46  restart  2.73  load  1.09  rollback  2.73  | dominant: checkpoint
+```text title="availability.py 各场景的输出（节选）"
+# 场景 A：慢存储上的同步保存
+$ python ledger/availability.py --delta 300
+== 1024 GPUs, cluster MTBF 48.83 h, tau_opt 171.2 min; hang 600s explicit 5s restart 300s load 120s delta 300s
+  hang   0.0%  Td     5s  goodput  94.09%  | ckpt  2.75  detect  0.00  restart  0.17  load  0.07  rollback  2.92  | dominant: rollback
+  hang 100.0%  Td   600s  goodput  93.76%  | ckpt  2.74  detect  0.34  restart  0.17  load  0.07  rollback  2.92  | dominant: rollback
+== 16384 GPUs, cluster MTBF 3.05 h, tau_opt 42.8 min; hang 600s explicit 5s restart 300s load 120s delta 300s
+  hang   0.0%  Td     5s  goodput  75.61%  | ckpt  8.84  detect  0.05  restart  2.73  load  1.09  rollback 11.68  | dominant: rollback
+  hang   1.7%  Td    15s  goodput  75.53%  | ckpt  8.83  detect  0.14  restart  2.73  load  1.09  rollback 11.68  | dominant: rollback
+  hang  20.0%  Td   124s  goodput  74.64%  | ckpt  8.72  detect  1.13  restart  2.73  load  1.09  rollback 11.68  | dominant: rollback
+  hang  50.0%  Td   302s  goodput  73.19%  | ckpt  8.55  detect  2.75  restart  2.73  load  1.09  rollback 11.68  | dominant: rollback
+  hang 100.0%  Td   600s  goodput  70.76%  | ckpt  8.27  detect  5.46  restart  2.73  load  1.09  rollback 11.68  | dominant: rollback
 
-$ python ledger/availability.py --delta 10                        # 场景 B：异步保存
-== 1024 GPUs ... delta 10s
-  opt    48.83 h  tau   31.2 min  goodput  98.36%  | ckpt  0.52  detect  0.34  restart  0.17  load  0.07  rollback  0.53  | dominant: rollback
-== 16384 GPUs ... delta 10s
-  opt     3.05 h  tau    7.8 min  goodput  86.73%  | ckpt  1.85  detect  5.46  restart  2.73  load  1.09  rollback  2.13  | dominant: detect
-          3.05 h  tau   30.0 min  goodput  82.07%  | ckpt  0.46  detect  5.46  restart  2.73  load  1.09  rollback  8.19  | dominant: rollback
+# 场景 A2：快存储上的同步保存
+$ python ledger/availability.py --delta 11
+== 16384 GPUs, cluster MTBF 3.05 h, tau_opt 8.2 min; hang 600s explicit 5s restart 300s load 120s delta 11s
+  hang   0.0%  Td     5s  goodput  91.84%  | ckpt  2.05  detect  0.05  restart  2.73  load  1.09  rollback  2.24  | dominant: restart
+  hang   1.7%  Td    15s  goodput  91.75%  | ckpt  2.05  detect  0.14  restart  2.73  load  1.09  rollback  2.24  | dominant: restart
+  hang  20.0%  Td   124s  goodput  90.78%  | ckpt  2.03  detect  1.13  restart  2.73  load  1.09  rollback  2.24  | dominant: restart
+  hang  50.0%  Td   302s  goodput  89.19%  | ckpt  2.00  detect  2.75  restart  2.73  load  1.09  rollback  2.24  | dominant: detect
+  hang 100.0%  Td   600s  goodput  86.54%  | ckpt  1.94  detect  5.46  restart  2.73  load  1.09  rollback  2.24  | dominant: detect
 
-$ python ledger/availability.py --delta 10 --detect 120 --restart 180 --load 60   # 场景 C：异步 + section 超时 + 作业内重启 + 本地 checkpoint
-== 1024 GPUs ... detect 120s restart 180s load 60s delta 10s
-  opt    48.83 h  tau   31.2 min  goodput  98.74%  | ckpt  0.53  detect  0.07  restart  0.10  load  0.03  rollback  0.53  | dominant: rollback
-== 16384 GPUs ... detect 120s restart 180s load 60s delta 10s
-  opt     3.05 h  tau    7.8 min  goodput  92.61%  | ckpt  1.98  detect  1.09  restart  1.64  load  0.55  rollback  2.13  | dominant: rollback
+# 场景 B：异步保存
+$ python ledger/availability.py --delta 10
+== 1024 GPUs, cluster MTBF 48.83 h, tau_opt 31.2 min; hang 600s explicit 5s restart 300s load 120s delta 10s
+  hang   0.0%  Td     5s  goodput  98.70%  | ckpt  0.53  detect  0.00  restart  0.17  load  0.07  rollback  0.53  | dominant: rollback
+  hang 100.0%  Td   600s  goodput  98.36%  | ckpt  0.52  detect  0.34  restart  0.17  load  0.07  rollback  0.53  | dominant: rollback
+== 16384 GPUs, cluster MTBF 3.05 h, tau_opt 7.8 min; hang 600s explicit 5s restart 300s load 120s delta 10s
+  hang   0.0%  Td     5s  goodput  92.03%  | ckpt  1.96  detect  0.05  restart  2.73  load  1.09  rollback  2.13  | dominant: restart
+  hang   1.7%  Td    15s  goodput  91.94%  | ckpt  1.96  detect  0.14  restart  2.73  load  1.09  rollback  2.13  | dominant: restart
+  hang  20.0%  Td   124s  goodput  90.97%  | ckpt  1.94  detect  1.13  restart  2.73  load  1.09  rollback  2.13  | dominant: restart
+  hang  50.0%  Td   302s  goodput  89.38%  | ckpt  1.91  detect  2.75  restart  2.73  load  1.09  rollback  2.13  | dominant: detect
+  hang 100.0%  Td   600s  goodput  86.73%  | ckpt  1.85  detect  5.46  restart  2.73  load  1.09  rollback  2.13  | dominant: detect
+
+# 场景 C：异步 + section 超时 + 作业内重启 + 本地 checkpoint
+$ python ledger/availability.py --delta 10 --detect-hang 120 --restart 180 --load 60
+== 1024 GPUs, cluster MTBF 48.83 h, tau_opt 31.2 min; hang 120s explicit 5s restart 180s load 60s delta 10s
+  hang   0.0%  Td     5s  goodput  98.80%  | ckpt  0.53  detect  0.00  restart  0.10  load  0.03  rollback  0.53  | dominant: rollback
+  hang 100.0%  Td   120s  goodput  98.74%  | ckpt  0.53  detect  0.07  restart  0.10  load  0.03  rollback  0.53  | dominant: rollback
+== 16384 GPUs, cluster MTBF 3.05 h, tau_opt 7.8 min; hang 120s explicit 5s restart 180s load 60s delta 10s
+  hang   0.0%  Td     5s  goodput  93.64%  | ckpt  2.00  detect  0.05  restart  1.64  load  0.55  rollback  2.13  | dominant: rollback
+  hang   1.7%  Td     7s  goodput  93.62%  | ckpt  2.00  detect  0.06  restart  1.64  load  0.55  rollback  2.13  | dominant: rollback
+  hang  20.0%  Td    28s  goodput  93.43%  | ckpt  1.99  detect  0.25  restart  1.64  load  0.55  rollback  2.13  | dominant: rollback
+  hang  50.0%  Td    62s  goodput  93.13%  | ckpt  1.99  detect  0.57  restart  1.64  load  0.55  rollback  2.13  | dominant: rollback
+  hang 100.0%  Td   120s  goodput  92.61%  | ckpt  1.98  detect  1.09  restart  1.64  load  0.55  rollback  2.13  | dominant: rollback
+
+# C 再把 δ 降到 2 s
+$ python ledger/availability.py --delta 2 --detect-hang 120 --restart 180 --load 60
+== 16384 GPUs, cluster MTBF 3.05 h, tau_opt 3.5 min; hang 120s explicit 5s restart 180s load 60s delta 2s
+  hang   0.0%  Td     5s  goodput  95.90%  | ckpt  0.91  detect  0.05  restart  1.64  load  0.55  rollback  0.95  | dominant: restart
+  hang   1.7%  Td     7s  goodput  95.88%  | ckpt  0.91  detect  0.06  restart  1.64  load  0.55  rollback  0.95  | dominant: restart
+  hang  20.0%  Td    28s  goodput  95.69%  | ckpt  0.91  detect  0.25  restart  1.64  load  0.55  rollback  0.95  | dominant: restart
+  hang  50.0%  Td    62s  goodput  95.38%  | ckpt  0.91  detect  0.57  restart  1.64  load  0.55  rollback  0.95  | dominant: restart
+  hang 100.0%  Td   120s  goodput  94.86%  | ckpt  0.91  detect  1.09  restart  1.64  load  0.55  rollback  0.95  | dominant: restart
 ```
 
-`dominant` 一列就是"最该缩短哪一段"的机器答案：场景 A 是回退（τ 被 δ 逼大了），场景 B 是检测，场景 C 回到回退，但保存和重启紧跟其后，没有哪一项能单独拿走很多——此时再想提升要靠更小的 δ、更少的故障（坏卡隔离），或者改用不需要全局重启的副本组弹性。输出与第二章第 4 节的三场景表逐格对应：τ_opt、G 与各主导项的百分比都是这里取一位小数。读者可以把自己集群的实际中断频率、checkpoint 停顿、超时配置代进去，得到自己的主导项。
+`dominant` 一列就是"最该缩短哪一段"的机器答案：场景 A 是回退（τ 被 δ 逼大了）；A2 和 B 在 hang 不到约一半时是重启，超过一半才是检测；场景 C 是回退，但保存和重启紧跟其后，没有哪一项能单独拿走很多。此时再想提升要靠更小的 δ（最后一组）、更少的故障（坏卡隔离），或者改用不需要全局重启的副本组弹性。第二章第 4 节的场景表就是这里取一位小数。读者可以把自己集群的实际中断频率、checkpoint 停顿、超时配置代进去，得到自己的主导项。
 
 ### 3. 四个故障演练：`chaos/`
 
-`chaos/` 的四个演练只给关键片段与预期日志形状（不给精确时间——它们随机器变化）。公共部分 `common.py`：几层 `Linear` 的模型、DDP、每 `--ckpt-every` 步 `torch.save` 到本地目录、启动时若目录里有 checkpoint 就加载（模型、优化器、step、RNG），并用 `TORCHELASTIC_RESTART_COUNT` 判断是不是重启后的运行。
+`chaos/` 的四个演练：1 和 4 只给关键片段与预期日志形状（按源码推出，没有实跑），2 和 3 给了 CPU 上的实测输出。公共部分 `common.py`：几层 `Linear` 的模型、DDP、每 `--ckpt-every` 步 `torch.save` 到本地目录、启动时若目录里有 checkpoint 就加载（模型、优化器、step、RNG），并用 `TORCHELASTIC_RESTART_COUNT` 判断是不是重启后的运行。
 
 **演练 1：kill 一个 rank，torchrun 弹性重启。**
 
@@ -1391,53 +1430,134 @@ T_d 从不到 1 秒变成 timeout 加 15 秒——这是第三章"隐式故障�
 **演练 2：拖慢一个 rank，用计算 vs 等待时间找到它。**
 
 ```python title="chaos/slow_rank.py：拖慢一个 rank"
-# train-ledger/chaos/slow_rank.py（节选）
-def register_slowdown(model, rank, slow_rank=5, ms=30):
-    if rank == slow_rank:
-        model.register_forward_pre_hook(lambda m, i: time.sleep(ms / 1000))   # CPU 侧拖 30 ms，GPU 随之空转
+# train-ledger/chaos/slow_rank.py（节选）；没有 GPU 时用 gloo 在 CPU 上跑
+import statistics, time
+import torch, torch.distributed as dist
+from common import build
 
-def timed_step(model, opt, batch):
-    e0, e1, e2 = (torch.cuda.Event(enable_timing=True) for _ in range(3))
-    e0.record(); loss = model(batch).sum(); loss.backward(); e1.record()     # DDP 的 all_reduce 在 backward 里异步发出
-    opt.step(); torch.cuda.synchronize(); e2.record(); e2.synchronize()
-    return e0.elapsed_time(e1), e1.elapsed_time(e2)        # 近似：前者含计算（与部分重叠的通信），后者是等通信完成 + optimizer
+def spin(ms):                                                   # 忙等：time.sleep 的唤醒时刻不准
+    t = time.perf_counter()
+    while (time.perf_counter() - t) * 1e3 < ms: pass
 
-def report(compute_ms, wait_ms):
-    buf = torch.tensor([compute_ms, wait_ms], device="cuda"); out = [torch.zeros_like(buf) for _ in range(dist.get_world_size())]
-    dist.all_gather(out, buf)
+class StepTimer:
+    """每个 rank 量自己的计算时间：从 step 开头到最后一个梯度算完。"""
+    def __init__(self, model):
+        self.cuda = torch.cuda.is_available()
+        self.t0, self.ready, self.back = (torch.cuda.Event(enable_timing=True) if self.cuda else [0.0] for _ in range(3))
+        for p in model.parameters():
+            p.register_hook(lambda g: self.mark(self.ready))    # 每算完一个梯度就重记一次，留下的是最后一个
+    def mark(self, e):
+        if self.cuda: e.record()
+        else: e[0] = time.perf_counter()
+    def ms(self, a, b):
+        return a.elapsed_time(b) if self.cuda else (b[0] - a[0]) * 1e3
+
+def timed_step(model, opt, batch, t):
+    t.mark(t.t0); model(batch).pow(2).mean().backward(); t.mark(t.back)   # DDP：backward 返回前要等全部 all_reduce
+    opt.step(); opt.zero_grad()
+    if t.cuda: torch.cuda.synchronize()
+    return t.ms(t.t0, t.ready), t.ms(t.ready, t.back)            # 计算；等通信
+
+def report(rows):                                                # rows：若干步的 (compute, wait)
+    med = torch.tensor([statistics.median(c) for c in zip(*rows)], device="cuda" if torch.cuda.is_available() else "cpu")
+    out = [torch.zeros_like(med) for _ in range(dist.get_world_size())]; dist.all_gather(out, med)
     if dist.get_rank() == 0:
-        rows = [(r, c.item(), w.item()) for r, (c, w) in enumerate(out)]
-        med = statistics.median(c for _, c, _ in rows)
-        for r, c, w in rows:
-            flag = "  <-- straggler" if c > 1.15 * med else ""
-            print(f"rank {r}: compute {c:7.1f} ms  wait {w:7.1f} ms{flag}")
+        mid = statistics.median(o[0].item() for o in out)
+        for r, (c, w) in enumerate(o.tolist() for o in out):
+            print(f"rank {r}: compute {c:6.1f} ms  wait {w:6.1f} ms  sum {c + w:6.1f} ms{'  <-- straggler' if c > 1.2 * mid else ''}")
+
+def main(slow_rank=2, ms=50, steps=14):
+    dist.init_process_group("nccl" if torch.cuda.is_available() else "gloo")
+    model, opt, _ = build(); t = StepTimer(model)
+    if dist.get_rank() == slow_rank:
+        model.module[1].register_forward_pre_hook(lambda m, i: spin(ms))   # CPU 侧拖 50 ms，GPU 随之空转
+    x = torch.randn(64, 512, device=next(model.parameters()).device)
+    rows = [timed_step(model, opt, x, t) for _ in range(steps)]
+    report(rows[2:]); dist.destroy_process_group()
+
+if __name__ == "__main__":
+    main()
 ```
 
-预期形状：rank 5 的 compute 一列比中位数高约 30 ms、wait 一列最低；其他 7 个 rank 的 wait 一列都高出约 30 ms。这就是第八章的判据。把 sleep 换成 `torch.cuda._sleep()`（GPU 侧空转）可以模拟降频型 straggler，效果相同；再对照 Megatron 的 `StragglerDetector.report()` 输出格式，`MxRtt/Rnk` 应当指向同一个 rank。
+下面是没有 GPU 的机器上的实测（CPU、gloo、4 个进程、PyTorch 2.2.2，rank 2 每步多忙等 50 ms，12 步取中位数）：
+
+```text title="slow_rank.py 的输出（CPU、gloo）"
+rank 0: compute   16.2 ms  wait   83.3 ms  sum   99.5 ms
+rank 1: compute   16.5 ms  wait   81.4 ms  sum   97.9 ms
+rank 2: compute   78.7 ms  wait   21.2 ms  sum   99.9 ms  <-- straggler
+rank 3: compute   17.0 ms  wait   80.9 ms  sum   97.9 ms
+```
+
+**说明**：
+
+- **sum 一列就是 `backward()` 返回的时刻**，4 个 rank 都在 98–100 ms。拿整步时间或 `backward()` 的时长去比，找不出谁慢。
+- **compute 一列只有 rank 2 高出约 60 ms**，wait 一列它最短，正是第八章的判据。
+- GPU 上走代码里的 CUDA event 分支，做法相同，这里没有实测。把 `spin` 换成 `torch.cuda._sleep()`（GPU 侧空转）可以模拟降频型 straggler。
 
 **演练 3：篡改一个梯度，用范数校验拦下并归因。**
 
 ```python title="chaos/corrupt_grad.py：篡改一个梯度"
-# train-ledger/chaos/corrupt_grad.py（节选）
-def register_corruption(model, rank, bad_rank=6, at_step=30, scale=1e4):
-    p = next(model.parameters()); state = {"step": 0}
-    def hook(grad):
-        state["step"] += 1
-        if rank == bad_rank and state["step"] == at_step:
-            g = grad.clone(); g.view(-1)[0] *= scale; return g        # 一个元素放大 1e4：模拟一次 SDC
-        return grad
-    p.register_hook(hook)                                              # 在 DDP 的 bucket reduce 之前生效
+# train-ledger/chaos/corrupt_grad.py（节选）；没有 GPU 时用 gloo 在 CPU 上跑
+import torch, torch.distributed as dist
+from common import build
 
-def check_before_reduce(model, threshold=10.0):
-    # 与 Megatron param_and_grad_buffer 的做法同源：在梯度进入 all_reduce 之前校验每 rank 的局部范数
-    local = torch.norm(torch.stack([p.grad.norm() for p in model.parameters()]))
-    gathered = [torch.zeros_like(local) for _ in range(dist.get_world_size())]; dist.all_gather(gathered, local)
-    norms = torch.stack(gathered); med = norms.median()
-    bad = (norms > threshold * med).nonzero().flatten().tolist()
-    return bad          # 非空 → 本步拒绝；返回可疑 rank 列表
+def register_corruption(model, rank, bad_rank=2, at_step=30, scale=1e8):
+    p = next(model.parameters()); state = {"calls": 0}
+    def hook(grad):
+        state["calls"] += 1
+        if rank == bad_rank and state["calls"] == at_step:       # 只在第 30 次反向生效一次：瞬时错误
+            g = grad.clone(); g.view(-1)[0] *= scale; return g    # 一个元素放大 1e8：约等于指数位翻转
+        return grad
+    p.register_hook(hook)
+
+def local_grads(model, opt, batch):
+    opt.zero_grad()
+    with model.no_sync():                                         # 不让 DDP 在反向里 all_reduce
+        model(batch).pow(2).mean().backward()
+    return torch.norm(torch.stack([p.grad.norm() for p in model.parameters()]))
+
+def check_before_reduce(local, threshold=10.0):
+    # 在梯度进入 all_reduce 之前比较每个 rank 的局部范数
+    out = [torch.zeros_like(local) for _ in range(dist.get_world_size())]; dist.all_gather(out, local)
+    norms = torch.stack(out); med = norms.median()
+    return norms, med, (norms > threshold * med).nonzero().flatten().tolist()
+
+def main(steps=32):
+    dist.init_process_group("nccl" if torch.cuda.is_available() else "gloo")
+    rank = dist.get_rank(); model, opt, _ = build(); register_corruption(model, rank)
+    dev = next(model.parameters()).device
+    for step in range(1, steps + 1):
+        x = torch.randn(64, 512, device=dev, generator=torch.Generator(dev).manual_seed(1000 * step + rank))
+        norms, med, bad = check_before_reduce(local_grads(model, opt, x))
+        if bad:                                                   # 全部 rank 看到同一份范数，决定一致
+            again, _, still = check_before_reduce(local_grads(model, opt, x))    # 同一批数据、同一张卡重算
+            if rank == 0:
+                r = bad[0]; verdict = "still bad: 换卡重算" if still else "TRANSIENT"
+                print(f"step {step}: rank {r} grad norm {norms[r]:.2e} vs median {med:.2e} -> rejected; "
+                      f"rerun on same device -> {again[r]:.2e} -> {verdict}")
+        for p in model.parameters():                              # 重算后的梯度没问题才归约、更新
+            dist.all_reduce(p.grad); p.grad /= dist.get_world_size()
+        opt.step()
+        if rank == 0 and step >= steps - 3: print(f"step {step}: median local grad norm {med:.2e}")
+    dist.destroy_process_group()
+
+if __name__ == "__main__":
+    main()
 ```
 
-流程：用 `model.no_sync()` 跑反向（不让 DDP 在反向里 reduce），`check_before_reduce()` 发现 rank 6 的范数是中位数的上千倍 → 全部 rank 跳过本步的 optimizer.step（用 all-reduce 一个"拒绝"标志保证一致）→ 归因：在 `torch.use_deterministic_algorithms(True)` 与固定 seed 下，rank 6 用同一批数据**重算一次反向**，范数恢复正常 → 说明第一次是瞬时的（注入是一次性的）；若重算仍异常，则要换卡重算才能区分持久坏卡与真实的坏数据——这就是 `RerunStateMachine` 三阶段归因在 8 卡上的手工版。预期日志：`step 30: rank 6 grad norm 1.2e+04 vs median 1.1e+00 -> rejected; rerun on same device -> norm 1.1e+00 -> TRANSIENT`。读者也可以直接在 Megatron 上用 `RerunStateMachineConfig(error_injection_rate=..., error_injection_type="transient_error")` 触发同一条链路，观察 `result_rejected_tracker_filename` 里的记录。
+流程：用 `model.no_sync()` 跑反向（不让 DDP 在反向里 reduce）→ `check_before_reduce()` 比较各 rank 的局部范数，发现 rank 2 远高于中位数，本步的梯度作废 → 归因：用同一批数据、在同一张卡上**重算一次反向**。范数恢复正常，说明第一次是瞬时错误，用重算的梯度继续；若仍异常，就要换卡重算，才能区分持久坏卡与真实的坏数据。这就是 `RerunStateMachine` 三阶段归因的手工版。实测（环境同演练 2）：
+
+```text title="corrupt_grad.py 的输出（CPU、gloo）"
+step 29: median local grad norm 1.98e-02
+step 30: rank 2 grad norm 1.31e+03 vs median 1.99e-02 -> rejected; rerun on same device -> 1.99e-02 -> TRANSIENT
+step 30: median local grad norm 1.99e-02
+step 31: median local grad norm 2.01e-02
+step 32: median local grad norm 2.03e-02
+```
+
+**范数校验只抓得到大的错**。被改的那个元素原来约 1.3e-5，放大 1e8 倍才成了 1.3e3；如果只放大 1e4 倍，它是 0.13，整个范数约为中位数的 6.6 倍，低于 10 倍的门槛，会被放过去。小的错误要靠第九章的重跑比对。
+
+读者也可以直接在 Megatron 上用 `RerunStateMachineConfig(error_injection_rate=..., error_injection_type="transient_error")` 触发同一条链路，观察 `result_rejected_tracker_filename` 里的记录。
 
 **演练 4：torchft 两个副本组。**
 
@@ -1491,11 +1611,12 @@ NGPU=4 CUDA_VISIBLE_DEVICES=4,5,6,7 MODULE=ft_recipe CONFIG=replica_1 ./run_trai
   - 结果：>90% 有效训练时间，只有 3 次需要显著人工介入。
 - **有效时间**
   - G = (1 − (T_d + T_r + T_l + τ/2)/M) / (1 + δ/τ)，τ_opt = √(2δM) 是忽略前三项的一阶最优；
-  - 16K 卡同步保存，怎么选 τ 都亏 20% 以上（71%）；
-  - 改异步保存 → 87%，主导项变成 T_d；
-  - 再压检测与重启 → 92.6%（T_d 120 s、T_r 180 s、T_l 60 s 的假设下）；
-  - 1024 卡上三个场景差别很小。
-- **顺序**：先 δ（同步改异步），再 T_d（hang 的检测从 10 分钟到 2 分钟），再 T_r（预留热备节点，不等替换节点），T_l 最后。
+  - T_d 按 hang 占比 h 加权：只有 hang 才等满超时；
+  - 16K 卡、保存要停 300 s：怎么选 τ 都亏 20% 以上（71%–76%）；
+  - 异步，或同步写只要 11 s → 87%–92%，最大项在 h 低于约一半时是重启，高于一半才是检测；
+  - 再压检测、重启、加载 → 92.6%–93.6%（hang 120 s、T_r 180 s、T_l 60 s 的假设下），δ 再降到 2 s 约 95%；
+  - 1024 卡上几个场景差别不大。
+- **顺序**：先 δ（改异步，或提高存储带宽）；δ 到十秒量级后看 hang 占比，不到一半先缩 T_r（预留热备节点，不等替换节点），超过一半先缩 T_d（hang 的检测从 10 分钟到 2 分钟）；T_l 最后。
 - **三类故障**
   - 显式：秒级；
   - 隐式：只能靠超时（NCCL watchdog 10 min · NVRx section 分钟级，示例值 `step` 2 min）；
@@ -1612,11 +1733,11 @@ train-ledger 的 `ledger/availability.py` 与 `chaos/` 四个演练见[第十章
 
    </details>
 
-2. 同步 checkpoint $$\delta = 10$$ min、$$M = 3.1$$ h，最优 $$\tau$$ 多少、有效时间多少？改异步 $$\delta = 2$$ s 后呢？
+2. 16K 卡、$$M = 3.05$$ h，重启 300 s、加载 120 s，hang 要等 600 s、其余故障 5 s。保存停顿 $$\delta = 10$$ min 时最优 $$\tau$$ 多少、有效时间多少？$$\delta = 2$$ s 呢？哪一项最大？
 
    <details markdown="1"><summary>答案</summary>
 
-   $$\tau_{opt} = \sqrt{2 \times 10 \times 186} \approx 61$$ min，仅 checkpoint + 回退就浪费约 33%，加上检测重启到 71%；异步后 $$\tau_{opt} \approx 3.5$$ min、浪费 1.9%，有效时间到 87%，此时主导项变成 $$T_d$$。
+   $$\tau_{opt} = \sqrt{2 \times 10 \times 183} \approx 60$$ min，保存加回退约 33%，有效时间 64%（全是 hang）到 68%（几乎没有 hang），最大项是回退。$$\delta = 2$$ s 时 $$\tau_{opt} \approx 3.5$$ min，两项合计 1.9%，有效时间 89% 到 94%；hang 不到一半时最大项是重启，超过一半是检测。
 
    </details>
 
@@ -1632,7 +1753,7 @@ train-ledger 的 `ledger/availability.py` 与 `chaos/` 四个演练见[第十章
 
    <details markdown="1"><summary>答案</summary>
 
-   LocalElasticAgent 的 `_invoke_run` 循环：某 worker FAILED 且有剩余 restarts → 全部 worker 重启 → rendezvous（c10d TCPStore 或 etcd，min:max、last_call 30 s）→ 重新 init；耗时在进程启动 + CUDA context + NCCL comm init（千卡下最不可控）+ 数据集 / 模型构造。作业内重启同样重建全部进程，这些一样不省；省的是 hang 的检测（section 超时代替 NCCL 的 10 分钟）、30 s 的 `last_call`，以及等调度器补节点的时间（热备节点已经在作业里）。
+   LocalElasticAgent 的 `_invoke_run` 循环：某 worker FAILED 且有剩余 restarts → 全部 worker 重启 → rendezvous（c10d TCPStore 或 etcd，min:max、last_call 30 s）→ 重新 init；耗时在进程启动 + CUDA context + NCCL comm init（千卡下最不可控）+ 数据集 / 模型构造。作业内重启同样重建全部进程，这些一样不省；省的是 hang 的检测（section 超时代替 NCCL 的 10 分钟，只对 hang 有用）、30 s 的 `last_call`，以及等调度器补节点的时间（热备节点已经在作业里）。
 
    </details>
 
@@ -1644,6 +1765,6 @@ train-ledger 的 `ledger/availability.py` 与 `chaos/` 四个演练见[第十章
 
    </details>
 
-[^q0]: 一次故障的损失 = 检测 $$T_d$$ + 重启 $$T_r$$ + 加载 $$T_l$$ + 平均回退重算 $$\tau/2$$，有效时间 $$G = (1 - (T_d + T_r + T_l + \tau/2)/M) / (1 + \delta/\tau)$$。Llama 3 的数字：16K 卡 54 天 419 次意外中断，$$M \approx 3.1$$ h（单卡约 5 万小时），78% 硬件、58.7% GPU。默认配置下一次故障到恢复是**十几到几十分钟**。详见[第二章](#二故障率数学从-mtbf-到有效训练时间)。
-[^q1]: 默认配置：检测靠超时——NCCL watchdog 10 分钟，是最大的一段；重启 2–5 分钟（进程 + CUDA + NCCL comm init + 数据集，NCCL comm 是千卡下最不可控的一项）；加载几十秒到几分钟；回退 $$\tau/2$$ 取决于 checkpoint 间隔，同步 checkpoint 下 $$\tau$$ 往往是小时级、这一段最长。详见[第三章](#三三类故障与检测手段矩阵)、[第四章](#四重启torchrunelastic-agent-与-rendezvous)。
-[^q2]: 按顺序：先 $$\delta$$——同步 checkpoint 改异步，让 $$\tau$$ 能缩到几分钟（16K 卡同步保存怎么选 $$\tau$$ 都亏 20% 以上，异步后到 87%）；再 $$T_d$$——把 hang 检测从 10 分钟压到 2 分钟（NVRx RankMonitor 的 section 超时），此时它是主导项；再 $$T_r$$——用 NVRx `ft_launcher` 的作业内重启，热备节点顶上坏节点，不等调度器补节点，进程仍全部重建；$$T_l$$ 最后。三步走完，按本篇假设的时长，16K 卡从 71% 到 92.6%；要到 95%，还得继续减小 $$\delta$$ 或降低故障频率。弹性是另一条路：torchft 把 DP 副本当独立失败单元，坏一个其他继续。详见[第四](#四重启torchrunelastic-agent-与-rendezvous)至[六章](#六弹性训练torchft-的副本组模型)。
+[^q0]: 一次故障的损失 = 检测 $$T_d$$ + 重启 $$T_r$$ + 加载 $$T_l$$ + 平均回退重算 $$\tau/2$$，有效时间 $$G = (1 - (T_d + T_r + T_l + \tau/2)/M) / (1 + \delta/\tau)$$。Llama 3 的数字：16K 卡 54 天 419 次意外中断，$$M \approx 3.1$$ h（单卡约 5 万小时），78% 硬件、58.7% GPU。16K 卡、保存停顿 10 s 时，显式故障从发生到追回进度约 **11 分钟**，hang 约 **21 分钟**；保存要停几分钟时，回退那段还要再长十几分钟。详见[第二章](#二故障率数学从-mtbf-到有效训练时间)。
+[^q1]: 默认配置：检测要分两类——显式故障几秒，hang 等 NCCL watchdog 的 10 分钟，平均值由 hang 占比决定；重启 2–5 分钟（进程 + CUDA + NCCL comm init + 数据集，NCCL comm 是千卡下最不可控的一项）；加载几十秒到几分钟；回退 $$\tau/2$$ 取决于 checkpoint 间隔，保存停顿 10 s 时约 4 分钟，停顿 300 s 时约 21 分钟、是最长的一段。详见[第三章](#三三类故障与检测手段矩阵)、[第四章](#四重启torchrunelastic-agent-与-rendezvous)。
+[^q2]: 看条件。保存要停几分钟（慢存储上的同步保存），先缩短 $$\delta$$：改异步，或提高存储的聚合带宽，16K 卡从 71%–76% 到 87%–92%。$$\delta$$ 已经在十秒量级时，看 hang 占故障的比例：不到约一半，最大的是**重启**，用 NVRx `ft_launcher` 的作业内重启，热备节点顶上坏节点，不等调度器补节点；超过一半，最大的才是**检测**，用 section 超时把 hang 的检测从 10 分钟压到 2 分钟。$$T_l$$ 最后。都做完，按本篇假设的时长是 92.6%–93.6%；$$\delta$$ 再从 10 s 降到 2 s，到 95% 上下。弹性是另一条路：torchft 把 DP 副本当独立失败单元，坏一个其他继续。详见[第四](#四重启torchrunelastic-agent-与-rendezvous)至[六章](#六弹性训练torchft-的副本组模型)。

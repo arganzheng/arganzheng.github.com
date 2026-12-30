@@ -7,7 +7,7 @@ tags: [Operator, Kernel, vLLM, PyTorch, Numerics, RL, AI-Infra]
 catalog: true
 ---
 
-> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。文中提到的 `test_impls` 和 `vllm/ir/tolerances.py` 属于 vLLM IR，这层 IR 已被上游弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），不再接收新算子，RMSNorm 等五个算子仍走它；新写一个算子的做法见[《算子开发》](/operator-development-from-kernel-to-engine.html)。
+> **更新 @2026-12-29**：本文的 vLLM 源码引用基于 v0.35.0，torchtitan 是 v0.5.0，Megatron Core 是 0.21.0，都晚于本文日期。文中提到的 `test_impls` 和 `vllm/ir/tolerances.py` 属于 vLLM IR，这层 IR 已被上游弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），不再接收新算子，RMSNorm 等五个算子仍走它；新写一个算子的做法见[《算子开发》](/operator-development-from-kernel-to-engine.html)。
 
 [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)把「什么样的输出算对」写进了契约：一段参考实现，加一张按数据类型分档的容忍度表，新实现的输出和参考实现差在容忍度内就算对。这个标准管的是**一个算子、一组输入**。到了整个模型、整条服务链路上，「对不对」会以另外几种样子出现：
 
@@ -497,7 +497,7 @@ Table: 同样 4 个部分和在三种合并方式下的结果（bf16）
 
 第一行既不确定也不批不变，第二行确定但不批不变，第三行两样都有。vLLM 默认的推理前向大多在第二行，批不变模式要把它们挪到第三行。
 
-训练的反向更容易落在第一行，因为 atomic 加法多：PyTorch 的文档写明 FlashAttention 的反向默认不确定。所以训练框架有专门的开关，例如 Megatron-LM 的 `--deterministic-mode`，打开后不能用 FlashAttention 和融合的交叉熵。
+训练的反向更容易落在第一行，因为 atomic 加法多：PyTorch 的文档写明 FlashAttention 的反向默认不确定。所以训练框架有专门的开关，例如 Megatron-LM 的 `--deterministic-mode`：它要求关掉融合的交叉熵和张量并行的通信重叠，把 NCCL 的 all-reduce 默认固定成环形，再调用 `torch.use_deterministic_algorithms(True)`；FlashAttention 可以继续用，由 Transformer Engine 改选支持确定性反向的后端。
 
 判别第一种不一致，按下面的顺序做：
 
@@ -556,42 +556,44 @@ flowchart TB
 - 手算一个 4 个词的例子：logits `[2.0, 1.0, 0.5, -1.0]`，m = 2，$$\sum e^{z_j - m} = 1 + 0.36788 + 0.22313 + 0.04979 = 1.64080$$，logsumexp = 2 + log 1.64080 = 2.49518，第一个词的 logprob = 2.0 − 2.49518 = −0.49518；
 - 同样 4 个数，按上面的公式逐步算得 −0.49518180，`torch.log_softmax` 得 −0.49518189（Intel Mac，PyTorch 2.2.2 CPU，fp32）：词表只有 4 个，两种写法就差 9e-8。
 
-两边用的是不同的框架，每个算子都可能是不同的 kernel。以 torchtitan v0.3.0 和 vLLM v0.35.0 为例：
+两边用的是不同的框架，每个算子都可能是不同的 kernel。以 torchtitan v0.5.0 和 vLLM v0.35.0 为例：
 
-| 计算 | 训练器：torchtitan v0.3.0 | 推理引擎：vLLM v0.35.0（H100，默认配置） | 差在哪 |
+| 计算 | 训练器：torchtitan v0.5.0 | 推理引擎：vLLM v0.35.0（H100，默认配置） | 差在哪 |
 |---|---|---|---|
-| 投影 GEMM | `nn.Linear` → cuBLAS，M 是一个 micro-batch 的全部 token | `F.linear` → cuBLAS，M 是本步的 token 数 | 同一个库，M 不同，cuBLAS 可以选不同的算法 |
+| 投影 GEMM | `F.linear` → cuBLAS，M 是一个 micro-batch 的全部 token | `F.linear` → cuBLAS，M 是本步的 token 数 | 同一个库，M 不同，cuBLAS 可以选不同的算法 |
 | RMSNorm | `nn.RMSNorm` → ATen 的 `_fused_rms_norm` | 开编译时 Inductor 生成的 Triton kernel | 两个不同的 kernel |
-| attention | FlexAttention 或 varlen（FlashAttention） | vLLM 维护的 FlashAttention 分支，读分页的 KV | 分块与切分数不同 |
+| attention | 默认 varlen（cuDNN 或 FlashAttention），可选 FlexAttention | vLLM 维护的 FlashAttention 分支，读分页的 KV | 分块与切分数不同 |
 | logprob | `compute_logprobs`：logits 转 fp32 后算 `-F.cross_entropy` | 采样侧的 Triton kernel `_topk_log_softmax_kernel`：每行一个程序，按 1024 一块求 logsumexp | 两个不同的 kernel |
 | batch 形状 | 按数据并行切分后的样本数 | 生成时同批的请求数 | 两边的 batch 组成本来就不同 |
 
-Table: 同一次前向在训练器与推理引擎里的实现（torchtitan v0.3.0 与 vLLM v0.35.0）
+Table: 同一次前向在训练器与推理引擎里的实现（torchtitan v0.5.0 与 vLLM v0.35.0）
 
 表的最后一行说明，**两边各自打开批不变模式还不够**：批不变只保证每一边内部不随 batch 变，两边用的仍是不同的 kernel，规约顺序不同，和第二章三栏之间的关系一样。
 
 ### 3. 逐位对齐要对齐哪些算子
 
-torchtitan v0.3.0 的 RL 实验 TitanRL（`torchtitan/experiments/rl/`）把「训练器与推理引擎的 logprob 逐位相同」做成了一个可选的配置，`docs/bitwise_parity.md` 列出了为此对齐的每一处。它的前提是统一模型定义：vLLM 里跑的是 torchtitan 自己的模型代码，attention 模块除外，但底层是同一个 kernel。在这个前提下还要做三组事：
+torchtitan v0.5.0 的 RL 库 TitanRL（`torchtitan/rl/`）把「训练器与推理引擎的 logprob 逐位相同」做成了一个可选的配置，`torchtitan/rl/BITWISE_PARITY.md` 列出了为此对齐的每一处。它的前提是统一模型定义：vLLM 里跑的是 torchtitan 自己的模型代码，attention 模块除外，但底层是同一个 kernel。在这个前提下还要做三组事：
 
 **1、两边共用的算子替换。**
 
-两边都调用 `set_batch_invariance()`（`torchtitan/distributed/utils.py`）：
+两边都调用 `set_batch_invariance()`（`torchtitan/distributed/batch_invariant.py`）：
 
 - `mm`、`addmm`、`_log_softmax`、`mean.dim` 换成外部包 `batch_invariant_ops` 的 Triton kernel，按固定的 tile 顺序累加；
+- `sum.dim_IntList` 由这个包的 `mean_dim` 乘元素个数得到，`bmm` 换成 vLLM 的 `bmm_batch_invariant`：外部包还没有覆盖这两个；
 - FlashAttention 的 varlen 调用强制 `num_splits=1`；
-- NCCL 的环境变量设成单通道、树形 all-reduce，和 vLLM 的设置一致；
+- NCCL 的环境变量设成单通道、树形 all-reduce（`NCCL_ALGO=allreduce:tree`、`NCCL_MAX_NCHANNELS=1`）；
 - 关掉 TF32 和低精度规约。
+
+模型配置用 FlexAttention 时，两边的配置再过一遍 `BatchInvariantFlexTransform`：`BLOCK_M`、`BLOCK_N` 固定为 16，并强制走 Triton 后端。
 
 **2、只在推理引擎一侧打的补丁。**
 
-`torchtitan/experiments/rl/batch_invariance.py` 里有三处：
+推理引擎里有两处要接回训练器的实现：
 
-- `BatchInvariantFlexConverter`：FlexAttention 的 `BLOCK_M`、`BLOCK_N` 固定为 16，并强制走 Triton 后端，和 vLLM 批不变模式下的默认值一致；
-- `patch_bmm_for_batch_invariance`：MoE 的路由 gate 在推理引擎里落到 `aten::bmm`，在训练器里落到 `aten::mm`，两边 gate 分数的末位不同，就会翻转 top-k 选中的专家。补丁把 `aten::bmm` 换成 vLLM 的批不变 `bmm`；
-- `force_logprobs_fn_for_batch_invariance`：把 vLLM 的 `_topk_log_softmax_kernel` 换成训练器的 `compute_logprobs`，**让两边走同一条 logprob 代码路径**。
+- attention：默认的 varlen 走 vLLM 的 `CUSTOM` 后端，由 torchtitan 自己的代码调用 PyTorch 的 `varlen_attn`，和训练器是同一个 FlashAttention kernel；
+- `force_trainer_logprobs_for_batch_invariance`（`torchtitan/rl/generator/vllm/batch_invariance.py`）：把 vLLM 用 `_topk_log_softmax_kernel` 算 logprob 的那一步换成训练器的 `compute_logprobs`，**让两边走同一条 logprob 代码路径**。
 
-MoE gate 那一条值得单独看：分数只差 fp32 的一个最低位，选中的专家就可能换人。在 CPU 上复现（hidden 4096，64 个专家选 8 个，全部 bf16）：
+这么严格的对齐，对 MoE 尤其必要：路由 gate 的分数只差 fp32 的一个最低位，选中的专家就可能换人。在 CPU 上复现（hidden 4096，64 个专家选 8 个，全部 bf16）：
 
 - 同一个 token 的分数算两遍：顺序 A 从头加到尾，顺序 B 切成 4 段分别求和再相加（相当于 split-K）；
 - 两份分数各自舍入成 bf16，再取前 8 名。
@@ -604,15 +606,15 @@ MoE gate 那一条值得单独看：分数只差 fp32 的一个最低位，选�
 
 - 26 号专家的分数，A 是 `0x3fe97fff`，B 是 `0x3fe98000`，只差一个最低位；B 恰好落在 bf16 两个格点的中点上，按舍入到偶数进到 1.828125，A 退到 1.8203125；
 - A 里 26 号和 39 号并列第 8，`topk` 留下了 39 号；B 里 26 号更大，选了 26 号。这个 token 在这一层走了另一组专家，输出就不再是末位的差，而是整个 FFN 换了一份权重；
-- 20 万次路由里只有 1 次，看起来很少；按这个比例算，48 层、3000 个 token 的一条回答要做 48 × 3000 = 14.4 万次路由，平均约 0.7 次翻转（随机数据上的比例，真实模型的分数分布不同，量级可以参考）。所以 TitanRL 要让推理侧的 gate 也走和训练器同一个 kernel，而不是指望末位差不会穿过舍入。
+- 20 万次路由里只有 1 次，看起来很少；按这个比例算，48 层、3000 个 token 的一条回答要做 48 × 3000 = 14.4 万次路由，平均约 0.7 次翻转（随机数据上的比例，真实模型的分数分布不同，量级可以参考）。所以 gate 也要在两边走同一个 kernel，而不是指望末位差不会穿过舍入。
 
 **3、精度设置。**
 
-两边都用 bf16 前向：训练器保留 fp32 主权重，由 [FSDP](# "tip: Fully Sharded Data Parallel：把参数、梯度、优化器状态切到各卡上的数据并行。FSDP2 是 PyTorch 的第二版实现。") 的混合精度策略在前向前转成 bf16。RoPE 的 `freqs_cis` 必须保持 fp32：FSDP2 的 `cast_forward_inputs=True` 会在每个 FSDP 边界把它转成 bf16，所以 torchtitan 在 `apply_fsdp` 里把它设成 `False`。
+两边都用 bf16 前向：训练器保留 fp32 主权重，由 [FSDP](# "tip: Fully Sharded Data Parallel：把参数、梯度、优化器状态切到各卡上的数据并行。FSDP2 是 PyTorch 的第二版实现。") 的混合精度策略在前向前转成 bf16。RoPE 的 `freqs_cis` 必须保持 fp32：FSDP2 的 `cast_forward_inputs=True` 会在每个 FSDP 边界把它转成 bf16，所以 torchtitan 在 `apply_fsdp_to_decoder` 里把它设成 `False`。
 
 文档同时写了限制：训练器和推理引擎的张量并行度必须相同；不支持序列并行，因为 reduce-scatter 没有树形实现，环形实现的规约顺序不确定。
 
-**逐位对齐的本质是让两边逐算子跑同一个 kernel、按同一个顺序规约**。第一组让共用的算子在两边各自批不变，第二组把剩下各算各的地方改成同一个实现，第三组让输入的精度一致。漏掉任何一处，比如 MoE gate 的 `bmm` 与 `mm`，差异就会从那一层开始。
+**逐位对齐的本质是让两边逐算子跑同一个 kernel、按同一个顺序规约**。第一组让共用的算子在两边各自批不变，第二组把剩下各算各的地方改成同一个实现，第三组让输入的精度一致。漏掉任何一处，比如 MoE 的 gate 在一边走批不变的 GEMM、在另一边走 cuBLAS，差异就会从那一层开始。
 
 ### 4. 判别：逐层比对与高精度参考
 
@@ -1232,7 +1234,7 @@ vLLM v0.35.0 的文档只写了定性的一句：打开批不变模式可能影�
 
 Table: 批不变模式的代价落在哪里（按 vLLM v0.35.0 源码整理，定性）
 
-公开的数字来自 torchtitan v0.3.0 的 `docs/bitwise_parity.md`：dense Qwen3-8B、8 张 H100、训练器和推理引擎都是张量并行 2、推理侧开 CUDA Graph，只切换批不变开关，30 步取中位数。它测的是 TitanRL 的完整批不变配置（`batch_invariant_ops` 的替换、`num_splits=1`、`bmm` 补丁，加上关掉 TF32 与低精度规约），不是单独的 vLLM：
+公开的数字来自 torchtitan v0.5.0 的 `torchtitan/rl/BITWISE_PARITY.md`：dense Qwen3-8B、8 张 H100、训练器和推理引擎都是张量并行 2、推理侧开 CUDA Graph，只切换批不变开关，30 步取中位数。它测的是 TitanRL 的完整批不变配置（`batch_invariant_ops` 的替换、`num_splits=1`，加上关掉 TF32 与低精度规约），不是单独的 vLLM：
 
 | 指标（中位数） | 不开批不变 | 开批不变 | 倍数 |
 |---|---:|---:|---:|
@@ -1242,7 +1244,7 @@ Table: 批不变模式的代价落在哪里（按 vLLM v0.35.0 源码整理，�
 | 训练器前向 + 反向吞吐 | 370 tok/s | 127 tok/s | 慢 2.9 倍 |
 | logprob 差的最大值 | 1.56 | 0 | 逐位相同 |
 
-Table: torchtitan v0.3.0 文档给出的批不变模式代价（Qwen3-8B，8 张 H100，Search-R1 任务）
+Table: torchtitan v0.5.0 文档给出的批不变模式代价（Qwen3-8B，8 张 H100，Search-R1 任务）
 
 **说明**：
 
@@ -1357,10 +1359,10 @@ flowchart TB
 |---|---|---|---|
 | 容忍度内 | 算子的维护者；要放宽由 kernel 作者提出、写明理由 | `tests/kernels/allclose_default.py` 的默认值；各测试里单独写的 atol、rtol | CI 里的 `tests/kernels/`，拿新 kernel 和参考实现比 |
 | 同实现批不变 | 引擎的维护者 | `batch_invariant.py`；各后端的 `supports_batch_invariance` | `tests/v1/determinism/` 的逐位测试 |
-| 逐位相同（跨实现） | 用到它的 RL 系统负责人 | torchtitan 的 `docs/bitwise_parity.md` 与批不变配置 | 每一步记录的 logprob 差，要求为 0 |
+| 逐位相同（跨实现） | 用到它的 RL 系统负责人 | torchtitan 的 `rl/BITWISE_PARITY.md` 与批不变配置 | 每一步记录的 logprob 差，要求为 0 |
 | 分布一致 | 模型与评测的负责人 | `tests/evals/gsm8k/configs/*.yaml` 的阈值；调用处的文档字符串 | 评测任务 |
 
-Table: 各级一致性由谁定标准、写在哪、由谁验收（vLLM v0.35.0 与 torchtitan v0.3.0）
+Table: 各级一致性由谁定标准、写在哪、由谁验收（vLLM v0.35.0 与 torchtitan v0.5.0）
 
 **说明**：
 
@@ -1421,7 +1423,7 @@ Table: 选一致性级别的两个决策例子
 5. 训练器和推理引擎都打开了各自的批不变模式、都用 bf16，logprob 仍然不同。这是 bug 吗？要做到逐位相同，最少要改什么？
 
    <details markdown="1"><summary>答案</summary>
-   不一定是 bug。批不变只保证每一边不随 batch 变，两边的 kernel 仍不同（例如 logprob：torchtitan 用 `-F.cross_entropy`，vLLM 用 `_topk_log_softmax_kernel`），规约顺序不同。各自和高精度参考比都在容忍度内，就不是 bug。要逐位相同，需要两边逐算子用同一个 kernel：TitanRL 统一了模型定义，共用 `batch_invariant_ops` 的 GEMM 与 softmax、`num_splits=1`、相同的 NCCL 设置，再把推理侧的 `bmm` 和 logprob 计算换成和训练器一致的实现，两边并行度相同。
+   不一定是 bug。批不变只保证每一边不随 batch 变，两边的 kernel 仍不同（例如 logprob：torchtitan 用 `-F.cross_entropy`，vLLM 用 `_topk_log_softmax_kernel`），规约顺序不同。各自和高精度参考比都在容忍度内，就不是 bug。要逐位相同，需要两边逐算子用同一个 kernel：TitanRL 统一了模型定义，共用 `batch_invariant_ops` 的 GEMM 与 softmax、`num_splits=1`、相同的 NCCL 设置，再把推理侧的 attention 和 logprob 计算换成和训练器一致的实现，两边并行度相同。
    </details>
 
 6. 一个 FP8 量化模型和它的 bf16 原版，逐 token 的 logprob 差的均值明显偏离 0。打开批不变模式能消除吗？vLLM 用什么验收这类模型？
@@ -1521,7 +1523,7 @@ ref fp32 atol=0.0001 rtol=0: out of 8208384 -> [0, 8208384, 8207223]
 
 [^q1]: 按顺序排除三种来源。先固定 batch 组成（或两边都打开批不变模式），排除随 batch 变的差异；再确认两边的精度格式相同，FP8 对 bf16 这类差异有方向、均值不为 0，只能按分布级指标验收；剩下的是实现不同：让两边各自和 fp32 或 fp64 的参考比，都在数据类型的容忍度内就是规约顺序的噪声，超出的一边有 bug，用逐层导出激活找第一个出差的算子。要不要修取决于用途：dense 模型上规约顺序带来的逐 token 差在 1e-4 到 1e-3，RL 可以用重算或截断的重要性采样处理；需要逐位相同时，只能让两边逐算子用同一个 kernel。详见[第四章](#四不同实现之间)、[第五章](#五精度格式与量化)。
 
-[^q2]: 因为批不变只保证每一边内部不随 batch 组成变，两边用的仍是不同的 kernel，规约顺序本来就不同。torchtitan v0.3.0 与 vLLM v0.35.0 之间：RMSNorm 一边是 ATen 的 `_fused_rms_norm`、一边是 Inductor 生成的 kernel；logprob 一边是 `-F.cross_entropy`、一边是 Triton 的 `_topk_log_softmax_kernel`；MoE 的 gate 一边落到 `aten::mm`、一边落到 `aten::bmm`。TitanRL 的做法是统一模型定义，两边共用同一组批不变 kernel，再把推理侧的 `bmm` 和 logprob 计算换成和训练器相同的实现，并要求两边张量并行度相同。详见[第四章](#四不同实现之间)。
+[^q2]: 因为批不变只保证每一边内部不随 batch 组成变，两边用的仍是不同的 kernel，规约顺序本来就不同。torchtitan v0.5.0 与 vLLM v0.35.0 之间：RMSNorm 一边是 ATen 的 `_fused_rms_norm`、一边是 Inductor 生成的 kernel；logprob 一边是 `-F.cross_entropy`、一边是 Triton 的 `_topk_log_softmax_kernel`；attention 一边是 cuDNN 或 FlashAttention 的 varlen、一边是 vLLM 维护的 FlashAttention 分支。TitanRL 的做法是统一模型定义，两边共用同一组批不变 kernel，再把推理侧的 attention 和 logprob 计算换成和训练器相同的实现，并要求两边张量并行度相同。详见[第四章](#四不同实现之间)。
 
 [^q3]: 因为关掉 split-K 还不够。Hopper 上 vLLM 把 `CUBLASLT_WORKSPACE_SIZE` 设成 1 KiB、并以 `(False, False)` 关掉低精度规约与 split-K，cuBLASLt 就选不了跨 CTA 规约的算法；但有些形状（例如很窄的 MoE 路由投影）上，cuBLAS 的结果仍会随 batch 变，gpt-oss-20b 的批不变测试因此全部不过（#35404）。所以非量化线性层和 LM head 不经过 ATen，在所有 CUDA 架构上都直接调用 `linear_batch_invariant`，即 Triton 的 persistent matmul：输出 tile 的大小可以按 M 换，沿 K 的块宽和先后固定。Ampere 上连关 split-K 都靠不住，所以把经过 ATen 的 `mm`、`addmm`、`matmul`、`linear` 也一起换掉。两种架构都替换 `bmm`、`softmax`、`_softmax`、`_log_softmax`、`mean.dim`。详见[第六章](#六vllm-的批不变模式)。
 

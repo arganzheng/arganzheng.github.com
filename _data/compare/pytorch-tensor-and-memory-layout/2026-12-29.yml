@@ -1,0 +1,99 @@
+# 改前 / 改后 for /versions/pytorch-tensor-and-memory-layout/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：章节顺序调整"
+    old: main-old.webp
+    new: main-new.webp
+    what: "先讲下标落到哪一格，再讲只换 stride 的操作，换不了才拷贝；Broadcasting 提前到第七章，内存一章改讲 Storage 什么时候释放。"
+    why: "原文把 storage_offset 放在 contiguous 之后，切片和广播都用到 stride，却分散在前后几章。"
+  - title: "切片换的是起点和步长"
+    old: slice-old.webp
+    new: slice-new.webp
+    what: "对贯穿全文的 2 × 3 矩阵取四个切片，在同一条 storage 上标出起点和读到的格子。"
+    why: "原文换了一个一维的例子，没有图，看不出一行、一列和一块的 stride 有什么不同。"
+  - title: "view 什么时候能成功"
+    old: view-old.webp
+    new: view-new.webp
+    what: "给出相邻两维能否合并的规则，再用三维 Tensor 走两次失败、一次成功，每一步写出步长。"
+    why: "原文只解释了二维转置后压成一维为什么失败，换成多头注意力里的三维形状就判断不了。"
+  - title: "连续与不连续的访存差别"
+    old: cache-old.webp
+    new: cache-new.webp
+    what: "用一条缓存行装 16 个 float32 说明按行读和按列读的差别，并补上不连续也不慢的情况。"
+    why: "原文只列了「顺序访存、Cache 命中」等几个词，没有说明原因，也容易让人以为不连续一定慢。"
+  - title: "channels_last 与 permute 的区别"
+    old: layout-old.webp
+    new: layout-new.webp
+    what: "保留三个层次的表，加一张图：同一张 3 通道图片，默认布局、channels_last、permute 三种写法各自的 storage。"
+    why: "两者都和 NHWC 有关，一个重排数据、shape 不变，一个改 shape、数据不动，只看表分不清。"
+  - title: "广播怎样不抄数据"
+    old: bc-old.webp
+    new: bc-new.webp
+    what: "先用具体数字算一遍 x + b，再讲对齐规则，然后讲 unsqueeze 加 expand；源码位置收进提示块。"
+    why: "原文例子全是 1，看不出哪个数加了哪个数；规则、等价写法和源码表挤在同一小节。"
+  - title: "FP16 与 BF16 的差别"
+    old: fp-old.webp
+    new: fp-new.webp
+    what: "加一张表：300 × 300 考范围，1.001 考精度，列出两种格式实际得到的数。"
+    why: "原文用「更容易溢出」「通常更稳」描述，没有一个能看到的结果。"
+  - title: "共享还是复制，合成一张表"
+    old: share-old.webp
+    new: share-new.webp
+    what: "三张相近的表合成一张，同时回答有没有新 Storage、会不会拖住原 Storage、是否连着计算图；clone 和 detach 用输出对比。"
+    why: "原文在三个地方各有一张表，要来回对照才能得到完整答案。"
+  - title: "del 之后显存去了哪"
+    old: free-old.webp
+    new: free-new.webp
+    what: "跟踪一个 4 GiB 的 Tensor 走四步，画出每一步的引用、allocated 和 reserved；原因清单改成按哪个数字没降来查。"
+    why: "原文列了六条可能的原因，没有说明怎样判断是哪一条。图中数字按分配规则推算，没有在 GPU 上实测。"
+removed:
+  - item: "显存由哪几部分构成：分层图、allocated 与 reserved、cuBLAS workspace"
+    status: 挪走
+    to: "《性能优化与调试》"
+    why: "排查显存时才用得上；本文只留 allocated 与 reserved 的含义和一个链接。"
+  - item: "DataLoader 的 pin_memory 等配置"
+    status: 挪走
+    to: "《训练系统（上）》"
+    why: "属于数据加载，本文只讲 CPU 到 GPU 的搬运。"
+  - item: "列表里存着带计算图的输出，显存一直增长"
+    status: 挪走
+    to: "《自动求导与动态计算图》"
+    why: "原因在计算图；本文第十一章的检查表里留一行。"
+  - item: "第三章和第五章对 view、reshape 能否成功的讲解，以及简化版 Tensor 里重复的规则"
+    status: 合并
+    to: "第六章"
+    why: "同一个问题分在几处讲，每处都不完整。"
+  - item: "stride 让 view 成为可能、Tensor 字段清单"
+    status: 合并
+    to: "第二章、第四章"
+    why: "和 TensorImpl 的图、stride 的公式重复。"
+  - item: "Storage 与 Storage Offset 一章"
+    status: 合并
+    to: "第二章、第四章、第十一章"
+    why: "Storage 是什么、切片的起点、大 Storage 被小 view 拖住，是三个不同的问题。"
+  - item: "一维切片 x[2:8]、x[2:8:2]"
+    status: 合并
+    to: "第四章「切片：换一个起点和步长」"
+    why: "换成贯穿全文的矩阵的四个切片，同样包含带步长的情况。"
+  - item: "计算 dtype 与存储 dtype"
+    status: 合并
+    to: "第八章「FP16 与 BF16」的提示块"
+    why: "是补充说明，不必单独成节。"
+  - item: "广播源码位置的表格"
+    status: 合并
+    to: "第七章「广播等于 unsqueeze 加 expand」的提示块"
+    why: "不看源码也能理解广播，放在提示块里不打断主线。"
+  - item: "「广播不等于真实复制」一节"
+    status: 合并
+    to: "第七章前三节"
+    why: "结论和图都与前面相同。"
+  - item: "三张共享与复制的表"
+    status: 合并
+    to: "第十章「共享还是复制」"
+    why: "内容大半重复。"
+  - item: "In-place 的优缺点清单、简化版 Tensor 不实现的功能清单"
+    status: 合并
+    to: "第十章、第十二章"
+    why: "压缩成一两句，信息没有减少。"
+  - item: "开头的本文主线说明、小结里的两份清单"
+    status: 删了
+    why: "与导语、章节安排和 Tensor 地图重复。"

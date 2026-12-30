@@ -59,7 +59,7 @@
    }
   },
   {
-   "caption": "driver 读回 log_probs、entropy、response_mask，按 response_mask 截出回答段 [3]：log_probs 改名写成 old_log_probs，entropy 原名写回，覆盖 worker 写的 [2+3]。",
+   "caption": "driver 读回 log_probs、entropy、response_mask（另读 responses、rollout_log_probs 算指标），按 response_mask 截出回答段 [3]：log_probs 改名写成 old_log_probs，entropy 原名写回，覆盖 worker 写的 [2+3]。",
    "code": "data[\"old_log_probs\"] = response_from_nested(data.pop(\"log_probs\"), data[\"response_mask\"])",
    "show": [
     "ent1-0",
@@ -122,7 +122,7 @@
    }
   },
   {
-   "caption": "阶段 7：driver 读 uid、response_mask、rm_scores、rollout_log_probs、old_log_probs、ref_log_prob、values 共 7 列，按 uid 组内归一化：每个键的优势都用到同组两条的 rm_scores。写回 advantages、returns（GRPO 没有 critic，阶段 6、8 跳过）。",
+   "caption": "阶段 7：driver 读 uid、response_mask、rm_scores、rollout_log_probs、old_log_probs、ref_log_prob 共 6 列（有 critic 时多读 values），按 uid 组内归一化：每个键的优势都用到同组两条的 rm_scores。写回 advantages、returns，response_mask 也重写一遍（GRPO 没有 critic，阶段 6、8 跳过）。",
    "code": "batch = tq.kv_batch_put(keys=batch.keys, partition_id=batch.partition_id, fields=output)",
    "show": [
     "adv-0",

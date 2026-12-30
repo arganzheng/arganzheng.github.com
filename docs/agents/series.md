@@ -327,7 +327,7 @@ Only what the repo does not show. Series are named by key.
   links about samples / TransferQueue / ReplayBuffer to 02 (《样本通路》). Basic symbols (B, G, S, P, L̄)
   and logprob / π_old / π_ref are defined in 01; the full symbol table is in 04. Eviction lives in 07,
   code in 09.
-- RL: in verl v0.9.0 the driver passes only `KVBatchMeta` in calls but reads result columns back
+- RL: in verl v0.10.0 the driver passes only `KVBatchMeta` in calls but reads result columns back
   itself (`_compute_old_log_prob`, `_compute_ref_log_prob`, `_compute_advantage`,
   `_compute_metrics`): never write 「控制器只拿元数据 / 只取两小列」.
 - Diffusion: no single deep-dive framework. Mechanisms first; each post ends with an
@@ -408,6 +408,8 @@ Only what the repo does not show. Series are named by key.
   `communication-and-interconnect`: `../nccl-v2.32.3`, `../nccl-tests-v2.22.0`, `../pytorch-v2.16.0`, `../vllm-v0.35.0`,
   `../megatron-core-v0.21.0`, `../DeepEP` (v1.2.1). Two of its posts are still on the old baseline (`../nccl` v2.28.9-1,
   `../nccl-tests` v2.18.3, `../pytorch-v2.12.0`, `../vllm-v0.23.0`): 《NCCL 架构》 and 《推理侧的通信》.
+- `deep-dive-into-pytorch`: `../pytorch-v2.16.0` for the whole series (overview, posts, recap, deck). The overview says why
+  it differs from the inference series.
 - `large-scale-training`: `../pytorch-v2.16.0`, `../megatron-core-v0.21.0`, `../deepspeed-v0.20.4`,
   `../torchtitan-v0.5.0`, `../torchft-v0.3.1`, nvidia-resiliency-ext v0.7.1.
 - `multimodal-training-infra`: `../torchtitan-v0.5.0`, `../Megatron-Bridge-v0.8.0` (Megatron Core 0.21.0), `../diffusers-v0.44.0`,
@@ -426,8 +428,9 @@ Only what the repo does not show. Series are named by key.
   containerd v2.3.5, CNI spec v1.3.1, CNI plugins v1.9.1, flannel v0.28.9 (+ its CNI plugin
   v1.9.1-flannel3). Shallow
   clones at `~/Code/<repo>-<tag>` (e.g. `~/Code/kueue-v0.21.2`, `~/Code/triton-server-v2.72.0`).
-- `rl-post-training-infra`: will pin verl v0.9.0; reuses `../vllm-v0.27.1` /
-  `../pytorch-v2.13.0` / `../Megatron-LM`.
+- `rl-post-training-infra`: `../verl-v0.10.0`, `../verl-recipe` (commit `fa64d1c`; fully async and one-step-off live there, pinned to verl v0.9.1),
+  `../vllm-v0.35.0`, `../pytorch-v2.14.0`, `../ray-v2.61.0`, `../kuberay-v1.8.0`, `../megatron-core-v0.21.0`; compared with slime v0.4.0,
+  AReaL v2.1.2, OpenRLHF v0.12.0, NeMo RL v0.8.0, TRL v1.21.0. verl ships vLLM 0.34.0 by default; the overview says so once.
 - `cpp-for-ai-infra` pins PyTorch v2.10.0 / vLLM v0.15.0, `gpu-kernel-engineering` pins vLLM v0.20.0; neither has a local
   worktree. Add one before re-verifying source citations:
   `git -C ../vllm worktree add ../vllm-v0.20.0 v0.20.0`.
@@ -487,7 +490,7 @@ Only what the repo does not show. Series are named by key.
 ## 《算子工程》
 
 - One baseline for the whole series: vLLM v0.35.0, SGLang v1.0.0, FlashInfer 0.7.6.post1, PyTorch v2.14.0, torchtitan
-  v0.3.0, Megatron-LM core_v0.18.0, TE v2.18. Examples about a migration, deprecation or upgrade keep the versions of the event.
+  v0.5.0, Megatron-LM core_v0.21.0, TE v2.22.0, Megatron-Bridge v0.8.0 (《算子开发》 uses the same set). Examples about a migration, deprecation or upgrade keep the versions of the event.
 - vLLM IR is being deprecated: use it only as a deprecation example, never as "how to add an operator".
 - 01 (inference) and 02 (training) stay separate posts, 03 compares them. Some redundancy is fine; each post must read on its
   own, so avoid forward links.

@@ -1,0 +1,79 @@
+# 改前 / 改后 for /versions/pytorch-autograd-and-dynamic-computation-graph/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "同一步还要算参数 W 的梯度：新增"
+    new: wgrad-new.webp
+    what: "沿用 y = Wx 的例子，用数值格子画出 W.grad 每一格是哪两个数相乘。"
+    why: "原文只算了输入 x 的梯度，而训练要更新的是参数 W。"
+  - title: "把三步运算连起来走一遍：新增"
+    new: chain-new.webp
+    what: "先给一串运算的通用图，再用真实数值从 loss 走回 x 和 W，每一步列出算式，最后用 PyTorch 验证。"
+    why: "原文只看一步，上游梯度 v 是假设的，读者看不到它从哪里来。"
+  - title: "为什么从 loss 往回走：新增"
+    new: passes-new.webp
+    what: "同一个例子，从参数往前算要 6 遍，从 loss 往回算只要 1 遍。"
+    why: "原文没有解释为什么选反向。"
+  - title: "什么是计算图"
+    old: graph-old.webp
+    new: graph-new.webp
+    what: "例子统一成 y = x * x、loss = y + 1，并标出数值；两张图留一张。"
+    why: "第一张图的内容，第二张图的上半部分都有；第三、四章原来还各用各的例子。"
+  - title: ".grad 与 Optimizer 的状态"
+    old: grad-old.webp
+    new: grad-new.webp
+    what: "正文只讲 .grad 怎样累积；Adam 的几份数据收进提示块；顺序写错的后果改为链接。"
+    why: "Optimizer 的内容和《训练系统（下）》重复，也打断了梯度累积这条线。"
+  - title: "梯度累积为什么要除以累积步数"
+    old: accum-old.webp
+    new: accum-new.webp
+    what: "用 4 个样本算一遍：直接累加得 5，除以 2 得 2.5，和整批相同；和其他机制的配合列成表。"
+    why: "原文只提醒要考虑是否除以累积步数，没有给出答案。"
+  - title: "保存输出为什么会留住整张图"
+    old: keep-old.webp
+    new: keep-new.webp
+    what: "分成 backward 之前、之后、只存需要的部分三小节，用表格对比三个时刻还留着什么。"
+    why: "backward 前后留住的东西不同，原文挤在一段里讲，容易混。"
+  - title: "saved_tensors_hooks 能跑的例子"
+    old: hooks-old.webp
+    new: hooks-new.webp
+    what: "写出 pack 和 unpack 两个函数，打印它们各在什么时候被调用。"
+    why: "原文没有给出两个函数的实现，看不出它们何时执行。"
+  - title: "和 model.eval() 的区别"
+    old: eval-old.webp
+    new: eval-new.webp
+    what: "只留它和 no_grad 的职责对照，Dropout、BatchNorm 的细节改为链接。"
+    why: "这些细节属于 nn.Module，和《nn.Module》那一篇重复。"
+  - title: "怎样验证自己写的 backward"
+    old: check-old.webp
+    new: check-new.webp
+    what: "用 gradcheck 分别检查一个写对的和一个写错的 backward，再列出其他要检查的情况。"
+    why: "原文只列了注意事项，没有说怎样动手检查。"
+  - title: "Mini-Autograd 为什么要拓扑排序"
+    old: topo-old.webp
+    new: topo-new.webp
+    what: "先给反例：不排序算出 4，正确结果是 16；再讲怎样排。"
+    why: "原文直接给排序代码，没有说明不排会错在哪里。"
+removed:
+  - item: "「本文的主线」一节"
+    status: 合并
+    to: "总览的主线图和说明"
+    why: "内容相同。"
+  - item: "train() / eval() 的效果表、Dropout 与 BatchNorm 的行为表"
+    status: 挪走
+    to: "《nn.Module》第四章「train() 与 eval()」一节"
+    why: "同一内容只在一处讲。"
+  - item: "清零、backward、step 顺序排错的后果"
+    status: 挪走
+    to: "《训练系统（下）》"
+    why: "那一篇讲训练循环时会用到。"
+  - item: "no_grad 的底层实现一节"
+    status: 合并
+    to: "第七章第 2 节的提示块「这个标志在源码里的位置」"
+    why: "正文只需要知道它改的是一个线程内的标志。"
+  - item: "小结里的「分析 backward 问题的顺序」"
+    status: 合并
+    to: "第十章开头的排查表"
+    why: "两处是同一个顺序。"
+  - item: "自定义 Autograd 的工程边界"
+    status: 合并
+    to: "第八章第 5 节「怎样验证自己写的 backward」"
+    why: "注意事项改写成可以逐项检查的表。"

@@ -12,7 +12,7 @@ updated: 2026-12-29
 
 前两篇处理的敌人是硬件：卡会坏、网会断、算出来的结果会悄悄错。这一篇的敌人不报错、不掉卡、不超时——任务好好地跑着，第 137,000 步 loss 从 2.1 跳到 4.8，梯度范数从 0.3 蹿到 40，然后要么在几百步后慢慢爬回来，要么再也回不来。PaLM 论文（Chowdhery et al. 2022）报告 540B 模型的训练中出现了大约 20 次这样的 spike；OLMo 2 的技术报告用了整整一节讲他们怎么把它压下去。这是长时训练里发生频率仅次于硬件故障、而排查难度远高于硬件故障的一类事件。
 
-难在归因。硬件故障有 XID、有 NCCL 报错、有 rerun 比对；loss spike 只有一条曲线。学习率太高、bf16 精度不够、注意力 logit 长大、某个 batch 里混进了几千个重复 token、Adam 的二阶矩落后于参数的变化——每一种成因画出来的 loss 曲线都差不多。要把它们分开，靠的不是事后的推理，而是**事前就记下来的一组数值信号**：梯度范数、参数范数、学习率、loss scale、梯度里零的个数、注意力 logit 的最大值。这些信号在 spike 发生前的几十步里各有各的形状，事后对照才知道该改配置、还是该跳过那批数据。
+难在归因。硬件故障有 XID、有 NCCL 报错、有 rerun 比对；loss spike 只有一条曲线。学习率太高、bf16 精度不够、注意力 logit 长大、某个 batch 里混进了一段乱码、Adam 的二阶矩落后于参数的变化——每一种成因画出来的 loss 曲线都差不多。要把它们分开，靠的不是事后的推理，而是**事前就记下来的一组数值信号**：梯度范数、参数范数、学习率、loss scale、梯度里零的个数、注意力 logit 的最大值。这些信号在 spike 发生前的几十步里各有各的形状，事后对照才知道该改配置、还是该跳过那批数据。
 
 而"跳过那批数据"这一句，把本篇的另一半——数据管线——牵了进来。PaLM 的处理是回退到 spike 前约 100 步的 checkpoint、跳过随后的 200–500 个 batch；这个动作成立的前提是：checkpoint 能精确恢复（[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)）、数据加载器能从**精确的样本位置**继续、并且在任意 rank 上重放出**一样的样本序列**。一个训练任务的数据管线通常被当成"喂数据的"，但它同时是稳定性处理的基础设施：它要能被回放、能被跳过、能被记录进 checkpoint，而且不能成为 MFU 账上那 0.5 个点的"数据等待"。所以这两个题目放在同一篇。
 
@@ -231,13 +231,13 @@ Wortsman et al. 2023（"Small-scale proxies for large-scale Transformer training
 
 ### 5. 成因四：坏数据
 
-"坏"在这里不是质量差，而是**分布上异常到足以在一个 batch 内制造出巨大的梯度**：几千个重复 token（网页里的导航栏、日志文件的时间戳）、超长的单字符序列、编码错误产生的高频罕见 token、被 tokenizer 切成上万个碎片的二进制块。这类样本的 loss 极低（重复 token 太好预测）或极高（完全随机），二者都让梯度偏离正常方向；如果一个 global batch 里同一来源的这类样本凑在一起，梯度范数就会跳。
+"坏"在这里不是质量差，而是**分布上异常到足以在一个 batch 内制造出巨大的梯度**：编码错误产生的乱码、被 tokenizer 切成上万个碎片的二进制块、几千个重复的 token（网页里的导航栏、日志文件的时间戳）、超长的单字符序列。前两种接近随机 token，模型猜不中，loss 接近 $$\ln V$$（词表 12.8 万时约 11.8）甚至更高，梯度也大，会直接把那个 rank 的 loss 抬起来；后两种正好相反，重复的部分太好预测，loss 很低，它们不靠抬高 loss 起作用。如果一个 global batch 里同一来源的这类样本凑在一起，梯度范数就会跳。
 
 OLMo 2 的技术报告（Team OLMo 2024）把"重复 n-gram"列为 spike 的一个确认成因，处理是在数据侧过滤掉重复率过高的文档。工程上，坏数据的指纹是：**可复现**——回退到 spike 前的 checkpoint、用同样的数据顺序重跑，spike 在同一步再次出现；跳过那几个 batch 后消失。这是第四章"回退 + 跳过"能奏效的前提，也是第七章"数据顺序可回放"的价值所在。
 
 ### 6. 成因五：优化器状态的时间性
 
-PaLM 论文有一个精妙的观察：把 spike 时的那批数据拿到**另一个** checkpoint 上训，不会 spike。也就是说，spike 不是数据单独造成的，而是**数据与当时的优化器状态的组合**。Adam 的二阶矩 $$\hat v$$ 是梯度平方的指数移动平均，$$\beta_2 = 0.95$$ 时时间常数约 20 步、$$0.999$$ 时约 1000 步；当参数的某个方向上梯度量级突然变大（例如遇到一批分布不同的数据），$$\hat v$$ 要几十到几百步才跟上，这期间 $$\hat m / \sqrt{\hat v}$$ 被放大。$$\epsilon$$ 太小（$$10^{-8}$$）时分母对小 $$\hat v$$ 没有保护。这就是为什么"跳过 200–500 个 batch"有效——不是这些 batch 本身都有问题，而是跳过它们让优化器状态与数据的相位错开了。
+PaLM 论文有一个观察：把 spike 前后的那几批数据拿到**另一个更早的** checkpoint 上训，不会 spike。论文的结论是，spike 不是数据单独造成的，而是**特定数据与当时模型参数状态的组合**。论文没有进一步说是哪一部分状态，下面是一种常见的解释，也是本节的成因五。Adam 的二阶矩 $$\hat v$$ 是梯度平方的指数移动平均，$$\beta_2 = 0.95$$ 时时间常数约 20 步、$$0.999$$ 时约 1000 步；当参数的某个方向上梯度量级突然变大（例如遇到一批分布不同的数据），$$\hat v$$ 要几十到几百步才跟上，这期间 $$\hat m / \sqrt{\hat v}$$ 被放大。$$\epsilon$$ 太小（$$10^{-8}$$）时分母对小 $$\hat v$$ 没有保护。照这个解释，"跳过 200–500 个 batch"有效，不是因为这些 batch 本身都有问题，而是跳过它们让当时的状态与这段数据错开了。
 
 这一成因的指纹是：spike 前 grad norm 有一段**低于正常**的平台（$$\hat v$$ 被压小），随后一批正常量级的梯度就被放大成 spike；参数范数在 spike 处出现折点。
 
@@ -409,7 +409,7 @@ step    不带: logit  ‖Wq‖‖Wk‖      带: logit  ‖Wq‖‖Wk‖
 
 两条曲线合在一起正是成因三的机理：**不带 QK-LN 时** $$\|W_q\| \cdot \|W_k\|$$ 随训练一路增大（23 → 745），logit 被它推着越过 ~100 的危险线一路到 724；**带上之后**权重范数照样在涨（23 → 295），但 LayerNorm 把 logit 的量级钉在 norm gain × $$\sqrt{d}$$ 附近——稳态值可能比开局高，关键是**不再增长**。这也正是"max attention logit 单调上升"作为事前指纹的依据：升的是权重范数带动的 logit，不是噪声。
 
-**z-loss** 针对输出 logit 发散：在交叉熵之外加 $$10^{-4} \cdot \log^2 Z$$（$$Z$$ 是 softmax 的归一化项），把 $$\log Z$$ 拉向 0，防止输出 logits 整体漂移。PaLM 首先使用。两个框架的支持不同：
+**z-loss** 针对输出 logit 发散：在交叉熵之外加 $$10^{-4} \cdot \log^2 Z$$（$$Z$$ 是 softmax 的归一化项），把 $$\log Z$$ 拉向 0，防止输出 logits 整体漂移。PaLM 用了它，系数就是 $$10^{-4}$$。两个框架的支持不同：
 
 - **torchtitan** 在 `components/loss.py` 的 `CrossEntropyLoss.Config.z_loss_weight` 里给系数，默认 `None`（不加）。开着时交叉熵与 z-loss 分成 `ce_loss/mean`、`z_loss/mean` 两个指标记录，能单独看 $$\log Z$$ 有没有漂。
 - **Megatron** 0.21.0 没有输出层的 z-loss 选项，只有 MoE 路由器上的 `moe_z_loss_coeff`（`transformer_config.py`，推荐起始值 $$10^{-3}$$），输出层的要自己在 loss 函数里加。
@@ -457,7 +457,7 @@ bf16 训练没有这一项；fp16 训练必须有。fp16 的指数只有 5 位�
 
 ### 1. PaLM 的做法
 
-PaLM 论文 Training Instability 一节的原话大意是：遇到 spike 时，从 spike 前约 100 步的 checkpoint 重新开始，并跳过 200–500 个数据 batch，覆盖 spike 前后的那段数据；这样做之后 spike 不再在同一位置出现。他们同时验证了把同一批数据放到另一个 checkpoint 上不会 spike，从而把成因归结为数据与优化器状态的组合。
+PaLM 论文 Training Instability 一节的原话大意是：遇到 spike 时，从 spike 前约 100 步的 checkpoint 重新开始，并跳过 200–500 个数据 batch，覆盖 spike 前后的那段数据；这样做之后 spike 不再在同一位置出现。他们同时验证了把同一段数据放到另一个更早的 checkpoint 上不会 spike，从而把成因归结为特定数据与当时模型参数状态的组合。
 
 这个动作拆开是三个操作：
 
@@ -465,41 +465,52 @@ PaLM 论文 Training Instability 一节的原话大意是：遇到 spike 时，�
 2. **跳过**：让数据加载器从第 $$(T - k + n)$$ 步的位置开始，$$n \approx 200\text{–}500$$ → 依赖本篇第七章：数据位置可精确设置
 3. **继续**：其余一切（LR 调度、RNG、优化器状态）从 $$T - k$$ 的状态自然演进 → 依赖 checkpoint 完整
 
-在 CPU 上完整演练一次（`10_stab_toys.py spike`）：2 层 d=64 的小模型跑 300 步，step 150–155 注入坏 batch（整批全是同一个 token），然后按这三步处理——回退到 step-140 的 checkpoint、跳过坏窗口、续跑：
+在 CPU 上完整演练一次（`10_stab_toys.py spike`）：2 层 d=64、词表 128 的小模型跑 300 步（Adam，lr 1e-3，裁剪到 1.0），step 150–155 注入坏 batch：整批换成均匀随机的 token，模拟乱码。然后比三种做法：不处理；只回退到 step 140 的 checkpoint、照原顺序续跑；回退到 step 140 并跳过坏窗口。
 
-![坏 batch 注入与回退跳过后的恢复轨迹](/img/in-post/training-stability-spike-rollback.svg)
+![坏 batch 注入后三种处置的 loss 与 grad norm](/img/in-post/training-stability-spike-rollback.svg)
 
-<details markdown="1"><summary>toy 实测输出（注入点前后节选）</summary>
+<details markdown="1"><summary>toy 实测输出（seed 0，注入点前后节选）</summary>
 
 ```text
 run1（不处理，照常喂坏 batch）:
   step 149  loss   0.005  grad_norm   0.02
-  step 150  loss  15.867  grad_norm  51.44 <- 坏 batch
-  step 151  loss  13.798  grad_norm  50.64 <- 坏 batch
-  step 152  loss  10.348  grad_norm  49.09 <- 坏 batch
-  step 153  loss   5.968  grad_norm  44.22 <- 坏 batch
-  step 154  loss   2.072  grad_norm  32.20 <- 坏 batch
-  step 155  loss   0.189  grad_norm   6.54 <- 坏 batch
-  step 156  loss   0.021  grad_norm   0.19
-  step 157  loss   0.074  grad_norm   0.57
-  step 165  loss   0.008  grad_norm   0.04
+  step 150  loss  11.894  grad_norm   3.96 <- 坏 batch
+  step 155  loss  10.239  grad_norm   3.55 <- 坏 batch
+  step 156  loss   0.015  grad_norm   0.04
+  step 160  loss   0.039  grad_norm   0.13
+  step 165  loss   0.056  grad_norm   0.15
+  step 180  loss   0.040  grad_norm   0.10
+  step 200  loss   0.016  grad_norm   0.04
+  step 250  loss   0.006  grad_norm   0.02
 
-run2（从 step-140 恢复，跳过坏窗口）:
-  step 140  loss   0.006  grad_norm   0.02
+run3（回退到 step 140，不跳过）:
+  step 150  loss  11.879  grad_norm   3.95 <- 同一步再现
+  step 155  loss   9.656  grad_norm   3.40
+  step 160  loss   0.097  grad_norm   0.31
+  step 200  loss   0.012  grad_norm   0.03
+
+run2（回退到 step 140，跳过 150–155）:
+  step 149  loss   0.005  grad_norm   0.02
   ...（150–155 的 batch 被丢弃，未训练）...
   step 156  loss   0.005  grad_norm   0.01
-  step 199  loss   0.003  grad_norm   0.01
+  step 200  loss   0.003  grad_norm   0.01
+  step 250  loss   0.002  grad_norm   0.01
 ```
 
 </details>
 
-正常段 grad_norm 中位 ≈0.02，坏窗口内冲到 51——这正是第五章"grad norm 跳 > 3×"的形状；回退 + 跳过后恢复段与 spike 前衔接，坏窗口的痕迹在 run2 里完全消失。注意两条曲线在 step 156 之后的微小差异（run1 0.021 vs run2 0.005）：run1 的优化器状态被坏 batch 污染过，需要几步才能"忘掉"——成因五的那个相位问题在小模型上也能看到。
+**说明**：
+
+- **坏窗口里**：loss 从 0.005 跳到约 12，比 $$\ln 128 \approx 4.9$$ 还高：模型很自信地猜错了。grad norm 从约 0.02 跳到约 4，是第五章"grad norm 跳 > 3×"的形状。
+- **只回退不跳过**：spike 在同一步、以几乎同样的大小再现（数值和 run1 略有差别，CPU 上多线程归约的顺序不固定），这正是坏数据的指纹。
+- **回退 + 跳过**：曲线和 spike 前直接接上，坏窗口的痕迹完全没有。
+- **不处理也会自己回来**：这个小模型在坏窗口结束后约 55 步（step 210 左右）loss 回到 0.01 以下，但这期间 loss 比 run2 高出一个量级。所以这个 toy 能证明的是"跳过能抹掉坏 batch 的影响、只回退会再撞一次"，**不能证明不处理就回不来**：瞬时 spike 在这里会自愈。大模型上会不会自愈、要多久，要看那次 spike 的成因（第二章）。
 
 第 2 步是关键。它要求数据加载器的"位置"是一个**可以被人为设置的整数**（消费过的样本数），而且给定这个整数，每个 DP rank 拿到的样本是确定的。Megatron 的设计恰好满足：位置就是 `TrainState.consumed_train_samples`，采样器按它从头数。torchtitan 这类"迭代器状态"式的加载器就做不到——它能恢复到保存时的位置，但不能跳到任意位置，"跳过 n 个 batch"只能靠真的迭代 n 个 batch 并丢弃（见第七章）。
 
 ### 2. 三个前提
 
-- **checkpoint 够密。** "回退约 100 步"意味着 checkpoint 间隔 $$\tau \le 100$$ 步左右——对一个 5 s/step 的任务是 8 分钟一次。[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)的 Young 公式 $$\tau_{opt} \approx \sqrt{2\delta M}$$ 给的是容错最优的间隔，通常比这个长（$$\delta = 30$$ s、$$M = 3$$ h 时约 13 分钟，也就是约 160 步；$$M$$ 更大时 $$\tau_{opt}$$ 更长），所以要按 spike 的需要再存密一点。若 $$\tau$$ 是 1000 步，"回退 100 步"就变成"回退到 1000 步前"，多损失 900 步的算力。异步保存与本地 NVMe 一级存储（《分布式 checkpoint》的[「多级存储与存多久一次」](/distributed-checkpoint-format-async-save-and-resharding.html#九多级存储与存多久一次)）让密 checkpoint 的代价可承受。
+- **checkpoint 够密。** "回退约 100 步"意味着 checkpoint 间隔 $$\tau \le 100$$ 步左右——对一个 5 s/step 的任务是 8 分钟一次。[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)的 Young 公式 $$\tau_{opt} \approx \sqrt{2\delta M}$$ 给的是容错最优的间隔，通常比这个长（$$\delta = 30$$ s 时，16K 卡 $$M \approx 3$$ h 约 13 分钟、160 步；1024 卡 $$M \approx 48.8$$ h 约 54 分钟、650 步），所以要按 spike 的需要再存密一点。若 $$\tau$$ 是 1000 步，"回退 100 步"就变成"回退到 1000 步前"，多损失 900 步的算力。异步保存与本地 NVMe 一级存储（《分布式 checkpoint》的[「多级存储与存多久一次」](/distributed-checkpoint-format-async-save-and-resharding.html#九多级存储与存多久一次)）让密 checkpoint 的代价可承受。
 - **数据顺序可确定、可回放。** 第七章的全部内容。
 - **能确定 spike 的起点。** 从曲线上看到 spike 的那一步 $$T$$ 未必是问题开始的那一步——成因五的"低平台"可能在 $$T$$ 前几百步就开始了。回退 100 步是经验值，若第五章的信号显示异常更早开始，就回退得更早。
 
@@ -527,7 +538,7 @@ torchtitan 与 DeepSpeed 没有等价的内建开关。torchtitan 的 `Optim._up
 
 设 checkpoint 间隔 $$\tau$$ 步、spike 发生在第 $$T$$ 步、被人发现时已经到了 $$T + w$$ 步（$$w$$ 是告警到处置的延迟，值班响应通常 $$w$$ 在几十到几百步）。回退到 spike 前最近的 checkpoint $$T_c = \tau \lfloor (T - k) / \tau \rfloor$$，损失的算力是 $$T + w - T_c$$ 步；跳过 $$n$$ 个 batch 损失的是 $$n \times B$$ 个样本（不是算力，是数据——这些样本以后不会再见到，对多 epoch 训练可以补回来）。以 $$\tau = 100$$、$$k = 100$$、$$w = 50$$ 为例，$$T - T_c$$ 落在 $$[k,\, k+\tau) = [100,\, 200)$$ 之间，一次处置的算力代价是 $$w + (T - T_c)$$，即约 150–250 步、均值约 200 步，对一个 100 万步的任务是 0.02%；一个训练中 20 次 spike 合计不到 0.5%。**这笔账说明回退 + 跳过是便宜的**——贵的是发现它所需的信号与响应，以及让它成为可能的 checkpoint 密度与数据可回放性。
 
-跳过多少：PaLM 的 200–500 覆盖了 $$\beta_2 = 0.95$$ 时 $$\hat v$$ 的 10–25 个时间常数，让优化器状态与那段数据充分"错相"。$$\beta_2$$ 更接近 1 时要跳得更多。
+跳过多少：PaLM 的 200–500 是经验值，论文的说法是它覆盖了 spike 之前和期间见过的那些 batch，没有从优化器参数推出来。PaLM 的 $$\beta_2$$ 也不是常数，而是 $$1 - k^{-0.8}$$（$$k$$ 是步数），第 5 万步时约 0.99983，$$\hat v$$ 的时间常数约 5,700 步，远长于跳过的那几百步。
 
 ### 5. 处置流程
 
@@ -1220,7 +1231,7 @@ Table: replay_check 要验证的组合与预期（按源码推出，没有实跑
 
 ### 4. 坏 batch 与回退 + 跳过演练
 
-用同一个脚本的第四个子命令 `inject`：在第 $$T$$ 步把某个 DP rank 的 batch 换成 8192 个同一 token（重复 token 是最容易构造的"坏数据"，loss 会极低而梯度方向极偏），或换成均匀随机的 token（loss 接近 $$\ln V$$，梯度极大）；用 `signals/` 记录，确认 grad norm 在第 $$T$$ 步跳起、`global_max_loss` 指向被注入的 rank；然后按第四章的流程：找到 $$T$$ 前最近的 checkpoint、Megatron 加 `--iterations-to-skip T`（或 torchtitan 手工丢弃一个 batch）重启，用 `replay_check` 确认恢复后的样本序列在 $$T$$ 处正好少了一个 global batch、其余完全一致，并且 spike 不再出现。做完这三样，读者手上有：一份能画出五种成因指纹的信号记录、一个能证明"数据顺序精确恢复"的校验器、以及一次完整的 spike 处置演练。
+用同一个脚本的第四个子命令 `inject`：在第 $$T$$ 步把某个 DP rank 的 batch 换成均匀随机的 token（模拟乱码：loss 接近 $$\ln V$$ 或更高，梯度大），或换成 8192 个同一 token（loss 很低，用来对照：它不会让 `global_max_loss` 跳）；用 `signals/` 记录，确认 grad norm 在第 $$T$$ 步跳起、`global_max_loss` 指向被注入的 rank；然后按第四章的流程：找到 $$T$$ 前最近的 checkpoint、Megatron 加 `--iterations-to-skip T`（或 torchtitan 手工丢弃一个 batch）重启，用 `replay_check` 确认恢复后的样本序列在 $$T$$ 处正好少了一个 global batch、其余完全一致，并且 spike 不再出现。做完这三样，读者手上有：一份能画出五种成因指纹的信号记录、一个能证明"数据顺序精确恢复"的校验器、以及一次完整的 spike 处置演练。
 
 ## 九、本文小结
 
@@ -1316,7 +1327,7 @@ train-ledger 的 `signals/` 与 `data/replay_check.py`：每步信号、数据�
 
 > 第 137,000 步 loss 从 2.1 跳到 4.8。是数据、学习率、还是数值精度？
 
-看第 136,900 到 137,000 步的信号：`param_norm` 的斜率没变、`max_attn_logit` 稳定在 40 以下，排除 LR 与 logit 增长；`grad_norm` 在 137,000 步单步从 0.3 跳到 40 且前面没有低平台，`global_max_loss` 显示 DP rank 17 的本地 loss 是 11.2 而其余 rank 都在 2.1 附近——嫌疑落在 rank 17 那一步的 batch。第 137,000 步用的样本从 $$(137{,}000 - 1) \times B$$ 开始（$$137{,}000 \times B$$ 是这一步结束后的 `consumed_train_samples`），加 rank 17 的切片位置反查 `shuffle_index → sample_index → document_index`，找到那几个文档，看到几千个重复的 token。处置：回退到第 136,900 步的 checkpoint，`--iterations-to-skip 137000`（或多跳几个），重启；`replay_check` 确认其余数据顺序不变；把那几个文档的特征加进数据过滤规则。`check_for_spiky_loss` 抓不到这一次：它的门槛是前 100 步最大 loss 的 10 倍，从头训练时约 118，4.8 和 11.2 都远远够不到。要让下一次更早被发现，靠的是第五章的 `grad_norm` 规则和 `global_max_loss` 告警。
+看第 136,900 到 137,000 步的信号（下面的数字是演示用的假设，DP 取 128 路）：`param_norm` 的斜率没变、`max_attn_logit` 稳定在 40 以下，排除 LR 与 logit 增长；`grad_norm` 前面没有低平台，在第 136,999 步单步从 0.3 跳到 40。这一步的 `global_max_loss` 显示 DP rank 17 的本地 loss 是 11.2，其余 rank 都在 2.1 附近，全局平均只是 $$2.1 + (11.2 - 2.1)/128 \approx 2.17$$；第 137,000 步全部 rank 的 loss 都到了 4.8 上下：第 136,999 步那次更新把参数带偏了，所以平均 loss 晚一步才跳。嫌疑落在第 136,999 步 rank 17 的 batch。这一步用的样本从 $$(136{,}999 - 1) \times B$$ 开始（$$136{,}999 \times B$$ 是这一步结束后的 `consumed_train_samples`），加 rank 17 的切片位置反查 `shuffle_index → sample_index → document_index`，找到那几个文档：一段被当成文本切开的二进制数据，全是乱码 token，loss 11.2 接近 $$\ln V$$。处置：回退到第 136,900 步的 checkpoint，`--iterations-to-skip 136999`（或多跳几个），重启；`replay_check` 确认其余数据顺序不变；把那几个文档的特征加进数据过滤规则。`check_for_spiky_loss` 抓不到这一次：它的门槛是前 100 步最大 loss 的 10 倍，从头训练时约 118，4.8 和 11.2 都远远够不到。要让下一次更早被发现，靠的是第五章的 `grad_norm` 规则和 `global_max_loss` 告警。
 
 > 需要哪些信号在事前就被记录下来，需要哪些状态能被精确回放？
 

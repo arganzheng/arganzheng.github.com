@@ -115,7 +115,7 @@ Table: 本篇涉及的观测对象：谁创建、活在哪一侧、活多久、�
 
 Table: 本篇用到的前文结论
 
-checkpoint/重启的周期在本篇里的意义是：**检测时间是有效训练时间公式里唯一完全由监控决定的一项**。一个 hang 如果靠 NCCL 的 10 分钟默认超时才被发现，1024 张卡就空转 10 分钟；如果靠"step 计数 90 秒没动"的告警发现，就是 90 秒。两者相差的 8 分半钟，乘以每三小时一次的故障频率，就是 4–5 个百分点的有效训练时间。
+checkpoint/重启的周期在本篇里的意义是：**检测时间是有效训练时间公式里唯一完全由监控决定的一项**。一个 hang 如果靠 NCCL 的 10 分钟默认超时才被发现，1024 张卡就空转 10 分钟；如果靠"step 计数 90 秒没动"的告警发现，就是 90 秒。两者相差的 8 分半钟只在 hang 时省得下来。按单卡 MTBF 5 万小时，1024 卡约 48.8 小时坏一次，就算每次都是 hang，也只值 0.3 个百分点的有效训练时间；16K 卡约 3 小时坏一次，值 4.6 个百分点。
 
 ### 2. 把训练任务当作服务
 
@@ -143,11 +143,11 @@ checkpoint/重启的周期在本篇里的意义是：**检测时间是有效训�
 | ^^ | grad norm · params norm · lr | 优化器 step 后 | grad norm 缓慢下降且抖动稳定；持续上升 = 前兆 |
 | ^^ | loss scale · 跳过 / NaN 迭代数 | fp16 时；Megatron 的 skipped / nan iterations | 为 0；连续非 0 = 数值问题 |
 | ^^ | token/s · TFLOPS/GPU · MFU | 用模型的 FLOP 估算与 step 时间算 | 平直<br/>缓慢下滑 = 性能回归<br/>阶跃 = straggler / 降频 |
-| ^^ | step 时间及其 p50 / p95 / 抖动 | 每 step 计时，最好每 rank | 抖动 1–2%；p95/p50 > 1.2 = 有 rank 在拖 |
+| ^^ | step 时间及其 p50 / p95 / 抖动 | 每 step 计时，最好每 rank | 抖动 1–2%；按时间取的 p95/p50 > 1.2 = 有阵发的慢步<br/>各 rank 的 step 时间被集合通信拉齐，找慢 rank 要看下面每 rank 的计算时间 |
 | ^^ | step 计数是否前进 | 最近一次 step 完成的时间戳 | 持续前进；停止 = hang（唯一可靠的 hang 信号） |
 | ^^ | checkpoint 保存时长与成功/失败 | checkpoint 组件 | δ 稳定；失败 = 立即告警 |
 | ^^ | 数据加载等待 · 消费到的样本位置 | dataloader | 等待 ≈ 0；位置单调 |
-| 进程 | 每 rank 前向 / 反向 / 优化器时间 | Megatron Timers（all 模式）· torchtitan 结构化日志 | 各 rank 一致；一个 rank 持续偏长 = straggler |
+| 进程 | 每 rank 计算时间（不含等通信） | Megatron `forward-compute` / `backward-compute`（timing-log-level 2）· 梯度 hook 计时（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)第八章） | 各 rank 一致；一个 rank 持续偏长、通信等待最短 = straggler<br/>TP / PP 组内的通信仍会把同组拉齐，只能定位到组 |
 | ^^ | 每 rank 通信等待时间 | 集合通信 kernel 时长 − 理论传输时间 | 健康集群 < 2% step 时间 |
 | ^^ | 显存 allocated / reserved 峰值 | `torch.cuda.memory_stats` | 稳定<br/>reserved 持续上涨 = 碎片<br/>num_alloc_retries > 0 = 快 OOM |
 | ^^ | inactive_split_bytes（碎片） | 同上 | 稳定；上涨 = 碎片化 |
@@ -202,7 +202,7 @@ Table: 本文的章节安排
 
 Megatron 的计时器在 `megatron/core/timers.py`。`Timers` 是一组命名计时器的容器，构造时接收 `log_level`（0/1/2）与 `log_option`（`max` / `minmax` / `all`）；`Timers.__call__(name, log_level)` 按名字取或建一个 `Timer`，级别高于配置的返回 `DummyTimer`（全部方法为空），所以未开启的计时点没有开销。`Timer.start()` / `stop()` 可带 `barrier=True`——先做一次全局 barrier 再计时，这让"forward-backward"这类计时器测的是**全体最慢 rank 的时间**而不是本 rank 的时间。
 
-关键在 `Timers._get_elapsed_time_all_ranks()`：它把各 rank 的计时值 all-gather 成一个 `[world_size, len(names)]` 的张量，`_get_global_min_max_time()` 从中取每个计时器的最小 / 最大值及对应 rank，`_get_all_ranks_time_string()` 则逐 rank 列出。这就是三种 `log_option` 的来源：`max` 只报最慢的，`minmax` 报最快最慢的 rank 号与时间，`all` 全部列出。**`minmax` 是 straggler 的第一道探测器**——如果 `forward-compute` 的 max 与 min 相差 20% 且 max 总落在同一个 rank 上，那张卡就是嫌疑人。代价是每次 log 一次 all-gather，`--log-interval` 之外不会触发。
+关键在 `Timers._get_elapsed_time_all_ranks()`：它把各 rank 的计时值 all-gather 成一个 `[world_size, len(names)]` 的张量，`_get_global_min_max_time()` 从中取每个计时器的最小 / 最大值及对应 rank，`_get_all_ranks_time_string()` 则逐 rank 列出。这就是三种 `log_option` 的来源：`max` 只报最慢的，`minmax` 报最快最慢的 rank 号与时间，`all` 全部列出。**`minmax` 是 straggler 的第一道探测器**——如果 `forward-compute` 的 max 与 min 相差 20% 且 max 总落在同一个 rank 上，那张卡就是嫌疑人。要看的是 `forward-compute` / `backward-compute`（`--timing-log-level 2`），不是 `forward-backward`：后者把等 DP 梯度归约的时间也算进去，快的 rank 在那里等慢的，各 rank 的值被拉齐。代价是每次 log 一次 all-gather，`--log-interval` 之外不会触发。
 
 日志行由 `megatron/training/training.py` 的 `training_log()` 拼出。它按 `timing_log_level` 决定报哪些计时器：级别 1 是 `forward-backward`、`all-grads-sync`、`params-all-gather`、`optimizer` 及其子项；级别 2 加上 `batch-generator`、`forward-compute` / `backward-compute` 与八种 PP 收发计时器。每 `log_interval` 步它调用 `timers('interval-time').elapsed(barrier=True)` 得到区间时间，除以迭代数得到 `elapsed time per iteration (ms)`；开 `--log-throughput` 时用 `num_floating_point_operations()` 除以（每迭代时间 × world_size）得到 `throughput per GPU (TFLOP/s/GPU)`——这就是[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)的 MFU 分子，除以标称峰值即 MFU。一行典型的日志：
 
@@ -216,7 +216,7 @@ loss 是 NaN 时这一行里没有 loss 字段（只在平均值不小于 0 时�
 
 `training_log()` 同时把这些量写进 TensorBoard 与 W&B（`get_tensorboard_writer()` / `get_wandb_writer()`），并在 `--log-memory-to-tensorboard` 下写 `torch.cuda.memory_stats()` 的四项：`reserved_bytes.all.current`、`allocated_bytes.all.current`、`allocated_bytes.all.peak`、`allocation.all.current`。日志由 `print_rank_last()` 打印——最后一个 rank 才有完整的 loss，这与 torchtitan 的 `_get_metrics_rank()` 选"最后一个 PP stage 的第一个 rank"是同一个理由。`--record-memory-history` 让 `training_log()` 每个 log 周期调一次 `torch.cuda.memory._dump_snapshot()`，写到 `--memory-snapshot-path`（文件名后接 rank 号），用于事后看碎片；`--profile-ranks` 为空表示**所有** rank 都写，千卡任务上要指定几个 rank。装 `megatron-core[otel]` 后，同样的指标还能走 OpenTelemetry（`megatron/core/telemetry/`）。
 
-Megatron 还有一个内置的 straggler 探测器：`megatron/core/utils.py` 的 `StragglerDetector`（单例，`training.py` 里的 `stimer`），`--log-straggler` 开启，每 `log_interval` 调用 `stimer.report()`，报告各 rank 的最小 / 最大 round-trip 时间、估算吞吐、功耗与温度（`MnRtt/Rnk`、`MnPwr/Rnk`、`MnTmp/Rnk` 一类的字段），`--straggler-minmax-count` 控制列出几个最快最慢的 rank，`--straggler-ctrlr-port` 允许运行时通过一个端口开关它。它把进程层与硬件层的一部分合在一起，是排查 straggler 时最先看的东西。
+Megatron 还有一个内置的 straggler 探测器：`megatron/core/utils.py` 的 `StragglerDetector`（单例，`training.py` 里的 `stimer`），`--log-straggler` 开启，每 `log_interval` 调用 `stimer.report()`，报告各 rank 的最小 / 最大 round-trip 时间、估算吞吐、功耗与温度（`MnRtt/Rnk`、`MnPwr/Rnk`、`MnTmp/Rnk` 一类的字段；`pretrain_gpt.py` 只用它包了取数据和前向，反向里的变慢看不到），`--straggler-minmax-count` 控制列出几个最快最慢的 rank，`--straggler-ctrlr-port` 允许运行时通过一个端口开关它。它把进程层与硬件层的一部分合在一起，是排查 straggler 时最先看的东西。
 
 ### 2. 任务层：torchtitan 的 MetricsProcessor
 
@@ -374,7 +374,7 @@ flowchart TB
 - **指标带 rank 标签**。第 3 节的 JSONL 与第 5 节的 Prometheus 标签。
 - **rank 到物理位置的映射**。`RANK` → `hostname` + `LOCAL_RANK` → GPU UUID → 机架/交换机端口。straggler 定位到 rank 之后要能落到一张具体的卡，这张映射表在开训时生成（各 rank 打印 `socket.gethostname()`、`torch.cuda.current_device()` 与 `nvidia-smi -L` 的 UUID），存进 run 的元数据里。
 
-聚合与抽样的原则：任务层聚合（一个数），进程层全采但只在异常时看（Prometheus 的 `topk(5, step_time_seconds)` 一类查询），硬件层全采全看（它是告警源）。日志则反过来：全部留存、按 rank 抽样看。
+聚合与抽样的原则：任务层聚合（一个数），进程层全采但只在异常时看（Prometheus 的 `topk(5, train_compute_time_s)` 一类查询），硬件层全采全看（它是告警源）。日志则反过来：全部留存、按 rank 抽样看。
 
 为什么必须按 rank 计时，实测（`11_obs_toys.py ranks`）：4 个 gloo rank 跑 20 步，rank 1 从 step 8 起 compute 多 30ms：
 
@@ -880,7 +880,7 @@ hang 是阶跃，性能回归是斜坡：跑了三天，step 时间从 4.75 秒�
 | 显存碎片 | Caching Allocator 的块被切碎，大分配找不到连续块 → cudaFree + cudaMalloc 反复（每次是设备同步）→ step 时间上涨 | inactive_split_bytes 持续上涨<br/>num_alloc_retries > 0<br/>num_device_alloc / num_device_free 稳态下仍增长 | `PYTORCH_ALLOC_CONF=expandable_segments:True`<br/>固定形状<br/>避免每 step 变化的临时大张量 |
 | 日志过多 | 每 step 打几十行、或某个 warning 被触发几千次 → 主线程在写 stdout（经常是同步的管道） | stdout 字节数 / step 上涨<br/>py-spy 栈频繁在 logging<br/>data_loading(%) 不变但 end_to_end 涨 | 限流 warning<br/>warning 只在 rank 0<br/>日志 handler 异步 |
 | 数据加载队列 | 数据源变慢（对象存储限流、某个 shard 大文件、在线 tokenize 遇到长文档）→ GPU 等数据 | data_loading(s) 与 data_loading(%) 上涨<br/>GPU 有空隙 | 预取深度<br/>worker 数<br/>离线 tokenize（[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)） |
-| 温度降频 | 机房温度 / 某节点风扇 / 某卡散热片 → SM 时钟从 1.98 GHz 掉到 1.3 GHz → 该卡成为 straggler → 全体等它 | DCGM_FI_DEV_SM_CLOCK_HERTZ 下降<br/>GPU_THERMAL_THROTTLE_SECONDS_TOTAL 在涨<br/>GPU_TEMP_CELSIUS 上升<br/>该 rank 的 forward_backward 时间偏长 | 隔离节点（straggler，[《容错与弹性》](/fault-tolerance-and-elastic-training.html)）<br/>报机房 |
+| 温度降频 | 机房温度 / 某节点风扇 / 某卡散热片 → SM 时钟从 1.98 GHz 掉到 1.3 GHz → 该卡成为 straggler → 全体等它 | DCGM_FI_DEV_SM_CLOCK_HERTZ 下降<br/>GPU_THERMAL_THROTTLE_SECONDS_TOTAL 在涨<br/>GPU_TEMP_CELSIUS 上升<br/>该 rank 的计算时间偏长、通信等待最短 | 隔离节点（straggler，[《容错与弹性》](/fault-tolerance-and-elastic-training.html)）<br/>报机房 |
 
 Table: step 时间慢慢变长的四个嫌疑
 
@@ -958,7 +958,7 @@ fi
 
 [《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)的七项是**空间分解**（一个 step 的时间去了哪里），本章的四个嫌疑是**时间分解**（哪一项随时间变了）。两者用同一份工具（`mfu_breakdown.py` 与 trace），区别只在于本章要两份 trace 做差。straggler 是两者的交点：《千卡配置实战》说它在时间线上表现为"集合通信 kernel 时长远超字节数除以带宽"，本章补上它的**时间性**——一张卡的降频、一条链路的错误计数上涨，都是渐进的，在硬件层指标上比在 MFU 上更早可见。所以"step 时间从 12 秒变成 40 秒"这个核心问题里，先看的不是 profiler，而是四个查询：
 
-1. `topk(3, step_time_seconds)` 是不是集中在某几个 rank。
+1. `topk(3, train_compute_time_s)` 是不是集中在某几个 rank。step 时间各 rank 一样（第二章第 5 节的实验里是 50.5、50.5、50.5、50.6 ms），比它看不出谁慢；比的是每 rank 的计算时间，或者反过来找通信等待最短的那个。
 2. 那几个 rank 所在卡的 `DCGM_FI_DEV_SM_CLOCK_HERTZ` 与 `NVLINK_CRC_ERROR_TOTAL`、`NVLINK_REPLAY_TOTAL` 有没有异常。
 3. `data_loading(%)` 有没有涨。
 4. `inactive_split_bytes` 有没有涨。
@@ -969,7 +969,7 @@ fi
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：step 变慢的时间分解：先看是否少数 rank 拖全体，再从 DCGM 时钟、温度、链路错误区分 straggler 类型，全体变慢看数据与分配器
 flowchart TB
-  S["<b>step 时间变长 / MFU 下滑</b><br/>（无报错）"] --> Q1{"topk(3, step_time) by rank<br/>集中在少数 rank？"}
+  S["<b>step 时间变长 / MFU 下滑</b><br/>（无报错）"] --> Q1{"topk(3, 计算时间) by rank<br/>集中在少数 rank？"}
   Q1 -->|"是：少数 rank 拖全体"| Q2{"那几张卡的 DCGM：<br/>SM 时钟掉 / 温度高 /<br/>NVLink 错误增长？"}
   Q2 -->|"时钟 / 温度"| A1["<b>降频 straggler</b><br/>• 隔离节点<br/>• 报机房"]
   Q2 -->|"链路错误"| A2["<b>链路 straggler</b><br/>• 换端口 / 线缆<br/>• 隔离"]
@@ -997,7 +997,7 @@ flowchart TB
 
 | page（叫醒人） | record（记录，白天看） |
 |---|---|
-| step 计数 N 分钟没前进（hang；N = 2–3 倍正常 step 时间，且 > 90 s） | 单个 rank 的 step 时间偶尔超 p95 |
+| step 计数 N 分钟没前进（hang；N = 2–3 倍正常 step 时间，且 > 90 s） | 单个 rank 的计算时间偶尔超出各 rank 中位数 20% |
 | loss 为 NaN / Inf（若框架没有内建停止） | grad norm 单次 spike 但自行恢复 |
 | 连续 K 次重启失败（K = 2–3；自动恢复已经不工作） | 单次重启成功 |
 | checkpoint 保存失败、或连续两次保存时长超阈值 | checkpoint 时长缓慢上涨 |
@@ -1183,7 +1183,7 @@ runbook 的形式是"症状 → 五分钟内的检查 → 处置 → 升级条�
   5. 升级：重启后 30 分钟内再次 hang → 叫二线；连续 3 次 → 停任务
 
 症状：MFU 下滑 > 15%（TrainingMfuDegraded）
-  1. topk(5, train_step_time_seconds) by rank —— 集中在少数 rank？
+  1. topk(5, train_compute_time_s) —— 集中在少数 rank？（不看 step 时间：各 rank 被集合通信拉齐）
      是 → 那些 rank 的 DCGM_FI_DEV_SM_CLOCK_HERTZ / GPU_TEMP_CELSIUS / NVLINK_CRC_ERROR_TOTAL；straggler 路径
      否 → 全体一致变慢：train_data_loading_pct 涨？→ 数据；train_mem_inactive_split_bytes 涨？→ 碎片；都没涨 → 网络或存储
   2. 处置：straggler → 隔离节点重启；碎片 → 下次重启加 expandable_segments；数据 → 记录，白天处理
@@ -1213,7 +1213,7 @@ runbook 的形式是"症状 → 五分钟内的检查 → 处置 → 升级条�
 
 - **标题**：`<日期>` run42 hang 于 step 51,300（node037 gpu5 XID 79）
 - **影响**：训练停止 02:58–03:26（27 min）；回退到 step 51,000 的 checkpoint，重算 300 步（24 min）；合计损失 51 min × 1024 卡 ≈ 870 GPU 小时
-- **时间线（UTC）**
+- **时间线（北京时间）**
   - **02:58:12**：node037 dmesg: NVRM Xid 79（GPU has fallen off the bus）
   - **02:58:40**：rank 293 最后一次 step 完成（step 51,300）
   - **03:00:20**：TrainingStepStalled page（90 s 下限 + 抓取与评估的间隔，停止后约 100 s）
@@ -1227,7 +1227,7 @@ runbook 的形式是"症状 → 五分钟内的检查 → 处置 → 升级条�
 - **做得好**：1023 份 dump 都写进了共享目录，缺的那一份直接指向故障节点；runbook 的 hang 路径直接可用
 - **待改进**
   - XID 79 出现到 hang 有 30 s，若 GpuXidError 直接触发自动排除 + 重启，可省下 9 min 人工决策 → 加自动化
-  - checkpoint 间隔 300 步 × 4.75 s ≈ 24 min；按 Young 公式 τ_opt = √(2 × 45 s × 3 h) ≈ 16 min → 缩到 200 步
+  - checkpoint 间隔 300 步 × 4.75 s ≈ 24 min；1024 卡 M ≈ 48.8 h，按 Young 公式 τ_opt = √(2 × 45 s × 48.8 h) ≈ 66 min，可以拉长到约 800 步；要为 loss spike 回退留密的 checkpoint 就不拉长，两者取舍
   - rendezvous 8 min 偏长：查 TCPStore 与镜像拉取
 - **行动项**：`<负责人>` `<截止日期>` ×3
 
@@ -1243,27 +1243,38 @@ $$
 
 **一个 MFU 百分点**：设计目标 42%，一个点是吞吐的 $$1/42 \approx 2.4\%$$。一个跑 30 天的任务，1 个 MFU 点等于 0.71 天，约 44,000 美元；[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)那 10 个点就是 44 万美元，或者一周的训练时间。这解释了为什么《千卡配置实战》说"MFU 从 32% 到 42% 不是锦上添花"。
 
-**一次 hang**：从停止到重新跑到原来的 step，第六章复盘那个例子是 51 分钟（停机 27 分钟，回退重算 24 分钟），约 870 GPU 小时、2,180 美元。拆开是：检测 100 秒（有告警）或 10 分钟（只靠 NCCL 默认超时）、dump、进程退出与收集文件 1–2 分钟、人工决策 9 分钟（有 runbook）或 30 分钟以上（没有）、重启与 rendezvous 8 分钟、加载 7 分钟、回退重算 24 分钟。**告警与 runbook 两项合起来省下的时间（约 30 分钟 = 512 GPU 小时 = 1,280 美元）每次事故都在发生**——以每三小时一次的频率，一天 8 次，一个月就是 30 万美元。这就是本篇讨论的东西的价格。把两种情形的时间线并排（每格约 2 分钟），省下的正是最前面和中间那两段——检测靠告警、决策靠 runbook，其余四段（dump、重启、加载、回退重算）与监控无关（图里每段按整分钟向上取整，合计略大于 51 分钟）：
+**一次 hang**：从停止到重新跑到原来的 step，第六章复盘那个例子是 51 分钟（停机 27 分钟，回退重算 24 分钟），约 870 GPU 小时、2,180 美元。拆开是：检测 100 秒（有告警）或 10 分钟（只靠 NCCL 默认超时）、dump、进程退出与收集文件 1–2 分钟、人工决策 9 分钟（有 runbook）或 30 分钟以上（没有）、重启与 rendezvous 8 分钟、加载 7 分钟、回退重算 24 分钟。**告警与 runbook 两项合起来每次省下约 30 分钟 = 512 GPU 小时 = 1,280 美元**。1024 卡按单卡 MTBF 5 万小时算约 48.8 小时坏一次，30 天约 15 次，一个月约 1.9 万美元；这是上限，假设每次都是 hang、都要人处理。同样的告警放到 16K 卡上，每次停的卡多 16 倍、一个月坏约 236 次，每月约 480 万美元：损失随卡数的平方增长。把两种情形的时间线并排（每格约 2 分钟），省下的正是最前面和中间那两段——检测靠告警、决策靠 runbook，其余四段（dump、重启、加载、回退重算）与监控无关（图里每段按整分钟向上取整，合计略大于 51 分钟）：
 
 ![有无告警与 runbook 的两条事故时间线](/img/in-post/long-running-training-observability-incident-timelines.svg)
 
-两条相差约 30 分钟 × 1024 卡 ≈ 512 GPU 小时 ≈ 1,280 美元/次；每 3 h 一次，一天 8 次，≈ 30 万美元/月。
+两条相差约 30 分钟 × 1024 卡 ≈ 512 GPU 小时 ≈ 1,280 美元/次；30 天约 15 次，≈ 1.9 万美元/月（上限）。
 
-**checkpoint 间隔**：[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)的 Young 公式给出 $$\tau_{opt} \approx \sqrt{2\delta M}$$。$$\delta = 45$$ 秒（异步保存对 step 的实际干扰）、$$M = 3$$ 小时时 $$\tau_{opt} \approx 16$$ 分钟；间隔从 24 分钟缩到 16 分钟，平均回退重算从 12 分钟降到 8 分钟，每次故障省 4 分钟 × 1024 卡 = 68 GPU 小时，一天 8 次就是 550 GPU 小时，约 1,400 美元/天——而代价是每天多存 30 次 checkpoint 的存储与 I/O。
+**checkpoint 间隔**：[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)的 Young 公式给出 $$\tau_{opt} \approx \sqrt{2\delta M}$$。$$\delta = 45$$ 秒（异步保存对 step 的实际干扰）、$$M = 48.8$$ 小时（175,781 秒）时 $$\tau_{opt} = \sqrt{2 \times 45 \times 175{,}781} \approx 3{,}977$$ 秒，约 66 分钟、840 步。复盘例子里的 24 分钟比它短，该拉长：
+
+| 一个月（30 天，约 15 次故障） | 间隔 24 min | 间隔 66 min | 差 |
+|---|---:|---:|---:|
+| 保存次数 | 1,800 | 652 | 少 1,148 次 |
+| 保存停顿（× 45 s） | 22.5 h | 8.1 h | 省 14.4 h |
+| 回退重算（τ/2 × 14.7 次） | 2.9 h | 8.1 h | 多 5.2 h |
+| 合计 | 25.4 h | 16.3 h | **净省 9.2 h** |
+
+Table: 1024 卡上把 checkpoint 间隔从 24 分钟拉长到 66 分钟的一个月账
+
+净省 9.2 小时 × 1024 卡 ≈ 9,400 GPU 小时，约 2.3 万美元/月。代价是每次 spike 回退要退得更远：[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)要的是 spike 前约 100 步的 checkpoint，两者要取舍。
 
 按这些数字排出的优先级：
 
-| 优化项 | 一次性投入 | 月度收益（1024 卡、每 3 h 一次故障的假设下） |
+| 优化项 | 一次性投入 | 月度收益（1024 卡、约 48.8 h 一次故障的假设下） |
 |---|---|---|
-| step 停止告警 + hang runbook | 2–3 人日 | ≈ 30 万美元（每次事故省 ~30 min） |
-| XID → 自动排除节点 + 自动重启 | 1–2 周（与调度器集成） | 每次事故再省 5–10 min → ≈ 5–10 万美元 |
-| checkpoint 间隔按 Young 公式调整 | 1 天 | ≈ 4 万美元 |
+| step 停止告警 + hang runbook | 2–3 人日 | ≈ 1.9 万美元（上限：每次事故都是 hang、省 ~30 min） |
+| XID → 自动排除节点 + 自动重启 | 1–2 周（与调度器集成） | 每次事故再省 5–10 min → ≈ 0.3–0.6 万美元 |
+| checkpoint 间隔按 Young 公式调整（24 → 66 min） | 1 天 | ≈ 2.3 万美元 |
 | 修 1 个 MFU 点 | 视原因，1 天到数周 | ≈ 4.4 万美元 |
 | Flight Recorder 路径与演练 | 半天 | 不直接省钱，但把"无法归因"的 hang 从数小时缩到十分钟 |
 
-Table: 三项优化的投入与月度收益
+Table: 五项优化的投入与月度收益
 
-数字是假设下的估算，比例是可靠的：**可观测与运维的投入回收期以天计**，而它们常常是训练团队最后才做的事。
+数字是假设下的估算。1024 卡上故障两天才一次，修一个 MFU 点、调 checkpoint 间隔比告警更值钱；告警与 runbook 投入两三人日，一个月也能收回。到 16K 卡，故障频率和每次停的卡数都乘 16，告警与 runbook 每月值约 480 万美元，排到第一。规模越大，可观测与运维越值钱，而它们常常是训练团队最后才做的事。
 
 ## 八、train-ledger：指标导出、告警规则与一次 hang 演练
 
@@ -1284,7 +1295,7 @@ train-ledger/
 
 ### 2. 指标导出：`dash/jsonl_exporter.py`
 
-`dash/jsonl_exporter.py` 读的 JSONL 来自[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)的 `signals/logger.py`：每 step 追加一行 JSON（`t`、`step`、`rank`、`loss`、`grad_norm`、`param_norm`、`lr`、`loss_scale`、`skipped`、`num_zeros_in_grad`、`max_attn_logit`、`consumed_samples`），每 rank 一个文件；本篇给它再加一组性能与显存字段——`step_time_s`、`tps`、`mfu`、`data_wait_s`，以及从 `torch.cuda.memory_stats()` 取的 `mem_allocated_peak`、`mem_reserved_peak`、`mem_inactive_split`、`num_alloc_retries`——《训练稳定性与数据管线》只管数值信号，这些字段属于本篇的三层指标。exporter 在每个节点上跑一个，tail 该节点所有 rank 的文件，把最新一行的数值字段变成带 `rank` 标签的 gauge，另外维护 `train_last_step_completed_timestamp_seconds` 与 `train_loss_is_finite`——前者是 hang 告警的依据，后者把 NaN 变成一个能告警的 0/1。它只依赖 `prometheus_client`：
+`dash/jsonl_exporter.py` 读的 JSONL 来自[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)的 `signals/logger.py`：每 step 追加一行 JSON（`t`、`step`、`rank`、`loss`、`grad_norm`、`param_norm`、`lr`、`loss_scale`、`skipped`、`num_zeros_in_grad`、`max_attn_logit`、`consumed_samples`），每 rank 一个文件；本篇给它再加一组性能与显存字段——`step_time_s`、`compute_time_s`（从 step 开头到最后一个梯度算完，用梯度 hook 量，见[《容错与弹性》](/fault-tolerance-and-elastic-training.html)第十章演练 2）、`tps`、`mfu`、`data_wait_s`，以及从 `torch.cuda.memory_stats()` 取的 `mem_allocated_peak`、`mem_reserved_peak`、`mem_inactive_split`、`num_alloc_retries`——《训练稳定性与数据管线》只管数值信号，这些字段属于本篇的三层指标。exporter 在每个节点上跑一个，tail 该节点所有 rank 的文件，把最新一行的数值字段变成带 `rank` 标签的 gauge，另外维护 `train_last_step_completed_timestamp_seconds` 与 `train_loss_is_finite`——前者是 hang 告警的依据，后者把 NaN 变成一个能告警的 0/1。它只依赖 `prometheus_client`：
 
 ```python title="dash/jsonl_exporter.py"
 #!/usr/bin/env python3
@@ -1428,11 +1439,11 @@ groups:
 
 - name: train-record
   rules:
-  - alert: RankStepTimeOutlier
-    expr: train_step_time_s > on (run) group_left () (1.2 * max by (run) (train_step_time_seconds_p50))
+  - alert: RankComputeTimeOutlier   # 比计算时间：step 时间被集合通信拉齐，比它找不到慢 rank
+    expr: train_compute_time_s > on (run) group_left () (1.2 * quantile by (run) (0.5, train_compute_time_s))
     for: 10m
     labels: {severity: record}
-    annotations: {summary: "rank {{ $labels.rank }} step time {{ $value | printf \"%.2f\" }}s vs p50 (straggler candidate)"}
+    annotations: {summary: "rank {{ $labels.rank }} compute time {{ $value | printf \"%.2f\" }}s vs median (straggler candidate)"}
   - alert: GpuClockLow
     expr: DCGM_FI_DEV_SM_CLOCK_HERTZ < 1.5e9 and DCGM_FI_DEV_BOARD_POWER_WATTS > 300
     for: 5m
@@ -1467,12 +1478,12 @@ groups:
 | 任务层（按 job） | loss | avg by (run)(train_loss)；min/max 作阴影 | 对数轴可选 |
 | 任务层（按 job） | grad norm | avg by (run)(train_grad_norm)；阈值线 = 裁剪阈值 1.0 |  |
 | 任务层（按 job） | MFU / TFLOPS | avg by (run)(train_mfu)；阈值线 = 基准 × 0.85 与 × 0.95 | 单位 percent |
-| 任务层（按 job） | step 时间 | quantile by (run)(0.5, train_step_time_s) 与 0.95；p95/p50 比值 | 单位 s；比值 > 1.2 标红 |
+| 任务层（按 job） | step 时间 | quantile_over_time(0.5, max by (run)(train_step_time_s)[1h:]) 与 0.95；p95/p50 比值 | 单位 s；比值 > 1.2 标红 |
 | 任务层（按 job） | token/s | sum by (run)(train_tps) |  |
 | 任务层（按 job） | checkpoint | train_ckpt_duration_s（柱）；increase(train_ckpt_failed_total) | 单位 s |
 | 任务层（按 job） | 有效训练时间 | avg_over_time(train_effective_fraction[24h]) | 单位 percent；阈值线 0.85 / 0.90 |
-| 进程层（按 rank，热力图或 topk） | step 时间热力图 | train_step_time_s | rank 为 y 轴；颜色 = 相对 p50 |
-| 进程层（按 rank，热力图或 topk） | 阶段时间 topk | topk(5, train_span_seconds{name="forward_backward"})；同 optim_step / fetching_batch |  |
+| 进程层（按 rank，热力图或 topk） | 计算时间热力图 | train_compute_time_s | rank 为 y 轴；颜色 = 相对各 rank 中位数 |
+| 进程层（按 rank，热力图或 topk） | 阶段时间 topk | topk(5, train_compute_time_s)；fetching_batch 用 topk(5, train_span_seconds{name="fetching_batch"}) | torchtitan 的 `forward_backward` span 是墙钟时间，含 FSDP 的 all-gather 与 reduce-scatter 等待，各 rank 也被拉齐，不拿来找慢 rank |
 | 进程层（按 rank，热力图或 topk） | 显存 | train_mem_reserved_peak · train_mem_allocated_peak · train_mem_inactive_split | 单位 bytes；每 rank 一线或 max/min |
 | 进程层（按 rank，热力图或 topk） | 分配器重试 | increase(train_num_alloc_retries[1h]) by rank | > 0 标红 |
 | 进程层（按 rank，热力图或 topk） | 数据等待 | train_data_wait_s / train_step_time_s by rank | 单位 percent |
@@ -1586,7 +1597,7 @@ if __name__ == "__main__":
 - **性能回归**：四个嫌疑各一个决定性指标：inactive_split_bytes / stdout 字节数 / data_loading(%) / SM_CLOCK_HERTZ；两份 trace 用 mfu_breakdown 做差。
 - **告警**：page：step 停止 · NaN · 连续重启失败 · checkpoint 失败 · 有效训练时间跌破 · MFU 掉 15% · XID/DBE；其余 record；按 job 聚合、抑制成串。
 - **流程**：开训清单 13 项（FR 演练与 page 通路测试最常被跳过）；runbook 症状 → 五分钟检查 → 处置 → 升级；复盘写检测时间与恢复分解。
-- **成本**：假设 2.5 $/卡时：1024 卡一天 6.1 万美元；1 MFU 点 ≈ 30 天任务的 0.7 天；告警 + runbook 每次事故省 ~30 min ≈ 512 GPU 小时。
+- **成本**：假设 2.5 $/卡时：1024 卡一天 6.1 万美元；1 MFU 点 ≈ 30 天任务的 0.7 天；告警 + runbook 每次事故省 ~30 min ≈ 512 GPU 小时；1024 卡约 48.8 h 一次故障，一个月最多约 1.9 万美元，16K 卡约 480 万美元。
 
 ### 2. 本篇涉及的源码位置
 
@@ -1657,7 +1668,7 @@ train-ledger 的 `dash/`、`chaos/fr_hang_drill.py` 与 `runbook.md`：指标导
 
    四个嫌疑各看一个指标：
 
-   - **straggler**：各 rank 阶段时间的 minmax（某 rank 远慢）。
+   - **straggler**：各 rank 计算时间的 minmax（`forward-compute` / `backward-compute`，或梯度 hook 量的计算时间；某 rank 远慢、通信等待最短）。step 时间各 rank 一样，不能用。
    - **数据**：`data_loading(%)`，或 profiler 里 GPU 空隙与 `__next__` 重合。
    - **通信**：通信等待时间上升、IB 计数器增长。
    - **降频**：DCGM 的 `SM_CLOCK_HERTZ` / 功耗 / 温度。
@@ -1670,7 +1681,7 @@ train-ledger 的 `dash/`、`chaos/fr_hang_drill.py` 与 `runbook.md`：指标导
 
    <details markdown="1"><summary>答案</summary>
 
-   `max`：各阶段所有 rank 的最大时间；`minmax`：最小与最大；`all`：每 rank 一行。最大与最小差距大就说明有 rank 拖后腿——一行数字、零成本，比每 rank trace 便宜得多。
+   `max`：各阶段所有 rank 的最大时间；`minmax`：最小与最大；`all`：每 rank 一行。看 `forward-compute` / `backward-compute` 这两个计时器，最大与最小差距大就说明有 rank 拖后腿——一行数字、零成本，比每 rank trace 便宜得多。`forward-backward` 含等梯度归约的时间，各 rank 被拉齐，看它没用。
 
    </details>
 
@@ -1692,4 +1703,4 @@ train-ledger 的 `dash/`、`chaos/fr_hang_drill.py` 与 `runbook.md`：指标导
 
    </details>
 
-[^q0]: 靠三层指标在开训前就采集好。**任务层**：loss、grad norm、lr、token/s、MFU、step 时间与抖动、「step 是否前进」——最后一项是 hang 唯一可靠的信号；**进程层**（每 rank）：各阶段时间（前向 / 反向 / 优化器 / 通信等待）、`memory_stats`、数据队列深度；**硬件层**（每卡）：温度、功耗、时钟、XID、ECC、链路错误（DCGM）（[第二章](#二三层指标的采集)）。**四个嫌疑各一个决定性指标**：straggler——Megatron Timers 的 minmax 或每 rank JSONL 里某个 rank 的阶段时间远长于其他；数据——`data_loading(%)` 或 profiler 里 GPU 空隙与 `__next__` 重合；通信——通信等待时间上升而计算时间不变，配合 IB 计数器；硬件降频——DCGM 的 `SM_CLOCK_HERTZ` 掉、温度 / 功耗触顶、或 XID 事件（[第四章](#四性能回归的排查)）。另两个常见嫌疑：显存碎片（`num_alloc_retries` 上升、step 时间锯齿）与日志爆量。如果是 hang 而不是慢：Flight Recorder → `torchfrtrace` 给出 culprit；FR 报无错就转硬件路径（[第三章](#三hang-排查flight-recorder)）。采集分工与告警设计见[第五章](#五告警设计)、[第六章](#六运维流程)。
+[^q0]: 靠三层指标在开训前就采集好。**任务层**：loss、grad norm、lr、token/s、MFU、step 时间与抖动、「step 是否前进」——最后一项是 hang 唯一可靠的信号；**进程层**（每 rank）：各阶段时间（前向 / 反向 / 优化器 / 通信等待）、`memory_stats`、数据队列深度；**硬件层**（每卡）：温度、功耗、时钟、XID、ECC、链路错误（DCGM）（[第二章](#二三层指标的采集)）。**四个嫌疑各一个决定性指标**：straggler——每 rank 的计算时间（Megatron Timers 的 `forward-compute` / `backward-compute` minmax，或梯度 hook 计时写进 JSONL），某个 rank 远长于其他、通信等待最短；step 时间被集合通信拉齐，比它找不出来；数据——`data_loading(%)` 或 profiler 里 GPU 空隙与 `__next__` 重合；通信——通信等待时间上升而计算时间不变，配合 IB 计数器；硬件降频——DCGM 的 `SM_CLOCK_HERTZ` 掉、温度 / 功耗触顶、或 XID 事件（[第四章](#四性能回归的排查)）。另两个常见嫌疑：显存碎片（`num_alloc_retries` 上升、step 时间锯齿）与日志爆量。如果是 hang 而不是慢：Flight Recorder → `torchfrtrace` 给出 culprit；FR 报无错就转硬件路径（[第三章](#三hang-排查flight-recorder)）。采集分工与告警设计见[第五章](#五告警设计)、[第六章](#六运维流程)。

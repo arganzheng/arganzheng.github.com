@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 372" width="760" height="372" role="img" aria-labelledby="t d">
+<title id="t">一个 program 算一段 SwiGLU：前向读一次输入，反向把两半梯度直接写进同一个输出</title>
+<desc id="d">输入一行是 gate [1, −2] 和 up [2, 0.5]。前向写出 [1.4621, −0.1192]。反向读 grad [1, 1] 和同一行输入，写出 d_gate [1.8553, −0.0454] 和 d_up [0.7311, −0.2384]。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}
+.num{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}
+.a{fill:#e3f2fd;stroke:#1565c0;stroke-width:1.2}.b{fill:#ffe0b2;stroke:#b45309;stroke-width:1.2}.y{fill:#c8e6c9;stroke:#2e7d32;stroke-width:1.2}.k{fill:#f5f7fa;stroke:#8a97a5;stroke-width:1.2}.gr{fill:#e1bee7;stroke:#6a1b9a;stroke-width:1.2}</style></defs>
+<rect width="760" height="372" fill="#fff" />
+<text class="title" x="12" y="22">一个 program 算一行里的一段（这里一段 2 个数）</text>
+<text class="sub" x="12" y="52">前向</text>
+<text class="note" x="12" y="78">输入 x 的一行</text>
+<rect class="a" x="12" y="86" width="58" height="30" /><text class="num" x="41" y="105" text-anchor="middle">1</text>
+<rect class="a" x="70" y="86" width="58" height="30" /><text class="num" x="99" y="105" text-anchor="middle">−2</text>
+<rect class="b" x="128" y="86" width="58" height="30" /><text class="num" x="157" y="105" text-anchor="middle">2</text>
+<rect class="b" x="186" y="86" width="58" height="30" /><text class="num" x="215" y="105" text-anchor="middle">0.5</text>
+<text class="note" x="70" y="132" text-anchor="middle">gate</text><text class="note" x="186" y="132" text-anchor="middle">up</text>
+<path class="arr" d="M246,101 L290,101" marker-end="url(#ar)" />
+<rect class="k" x="292" y="72" width="216" height="58" rx="4" />
+<text class="mono" x="304" y="96">sig = sigmoid(gate)</text>
+<text class="mono" x="304" y="116">out = gate * sig * up</text>
+<path class="arr" d="M508,101 L552,101" marker-end="url(#ar)" />
+<text class="note" x="554" y="78">输出的一行</text>
+<rect class="y" x="554" y="86" width="72" height="30" /><text class="num" x="590" y="105" text-anchor="middle">1.4621</text>
+<rect class="y" x="626" y="86" width="72" height="30" /><text class="num" x="662" y="105" text-anchor="middle">−0.1192</text>
+<path d="M12,156 L748,156" stroke="#d5dce3" stroke-width="1" />
+<text class="sub" x="12" y="182">反向</text>
+<text class="note" x="12" y="206">传回来的 grad</text>
+<rect class="gr" x="12" y="214" width="58" height="30" /><text class="num" x="41" y="233" text-anchor="middle">1</text>
+<rect class="gr" x="70" y="214" width="58" height="30" /><text class="num" x="99" y="233" text-anchor="middle">1</text>
+<text class="note" x="12" y="268">保存的 x（或它的 FP8 副本）</text>
+<rect class="a" x="12" y="276" width="58" height="30" /><text class="num" x="41" y="295" text-anchor="middle">1</text>
+<rect class="a" x="70" y="276" width="58" height="30" /><text class="num" x="99" y="295" text-anchor="middle">−2</text>
+<rect class="b" x="128" y="276" width="58" height="30" /><text class="num" x="157" y="295" text-anchor="middle">2</text>
+<rect class="b" x="186" y="276" width="58" height="30" /><text class="num" x="215" y="295" text-anchor="middle">0.5</text>
+<path class="arr" d="M130,229 L290,229" marker-end="url(#ar)" />
+<path class="arr" d="M246,291 L290,291" marker-end="url(#ar)" />
+<rect class="k" x="292" y="208" width="216" height="104" rx="4" />
+<text class="mono" x="304" y="230">sig = sigmoid(gate)</text>
+<text class="mono" x="304" y="252">d_gate = g * sig *</text>
+<text class="mono" x="304" y="268">  (1 + gate*(1-sig)) * up</text>
+<text class="mono" x="304" y="292">d_up = g * (gate * sig)</text>
+<path class="arr" d="M508,245 L552,245" marker-end="url(#ar)" />
+<path class="arr" d="M508,291 L552,291" marker-end="url(#ar)" />
+<text class="note" x="554" y="222">dx 的前一半：d_gate</text>
+<rect class="a" x="554" y="230" width="72" height="30" /><text class="num" x="590" y="249" text-anchor="middle">1.8553</text>
+<rect class="a" x="626" y="230" width="72" height="30" /><text class="num" x="662" y="249" text-anchor="middle">−0.0454</text>
+<rect class="b" x="554" y="276" width="72" height="30" /><text class="num" x="590" y="295" text-anchor="middle">0.7311</text>
+<rect class="b" x="626" y="276" width="72" height="30" /><text class="num" x="662" y="295" text-anchor="middle">−0.2384</text>
+<text class="note" x="554" y="322">dx 的后一半：d_up</text>
+<text class="note" x="12" y="346">dx 是一个和 x 一样大的张量，两半在内存里前后相接；为了看清分成两行画。</text>
+<text class="note" x="12" y="363">中间的 sig 等只在寄存器里，按 float32 算；不产生临时张量，也不用再拼接。</text>
+</svg>

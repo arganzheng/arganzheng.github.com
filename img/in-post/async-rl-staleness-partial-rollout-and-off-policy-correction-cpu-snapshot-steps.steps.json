@@ -42,7 +42,7 @@
   },
   {
    "caption": "mb1：先把当前的 θ1 存到 CPU 槽 1，一次 D2H；只拷 named_parameters() 的本地分片。",
-   "code": "local_cpu_tensor = local_gpu_tensor.detach().cpu()",
+   "code": "local_cpu_tensor = local_gpu_tensor.detach().to(\"cpu\", copy=True)",
    "show": [
     "l3",
     "cn-3",
@@ -139,7 +139,7 @@
   },
   {
    "caption": "步末 on_step_end 把 θ3 同步给推理实例。槽 0 里的 θ0 不删，下一步 mb0 的 save_model_to_cpu(0) 用新的 θ0 覆盖它。",
-   "code": "self._pending_sync_metrics = self.standalone_checkpoint_manager.update_weights(self.global_steps)",
+   "code": "self.standalone_checkpoint_manager.update_weights(self.global_steps) or {}",
    "show": [
     "l15",
     "n15"

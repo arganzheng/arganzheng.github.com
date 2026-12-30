@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-12-29
 ---
 
-> **更新 @2026-12-29**：版本换到 Megatron Core 0.21.0、torchtitan v0.5.0、DeepSpeed 0.20.4、PyTorch 2.16.0。变了的结论：注意力 FLOP 按因果 mask 计 $$6Lhs$$，理论 step 时间从 2.0 s 改为 1.86 s，后面的 MFU 数字随之重算；torchtitan 默认几乎不重算矩阵乘法，并支持激活 offload；整 block 编译与 H100 上的 Float8 已从 torchtitan 移除；CUDA graph 支持 PP。
+> **更新 @2026-12-29**：版本换到 Megatron Core 0.21.0、torchtitan v0.5.0、DeepSpeed 0.20.4、PyTorch 2.16.0。变了的结论：注意力 FLOP 按因果 mask 计 $$6Lhs$$，理论 step 时间从 2.0 s 改为 1.86 s，后面的 MFU 数字随之重算；torchtitan 默认几乎不重算矩阵乘法，并支持激活 offload；整 block 编译与 H100 上的 Float8 已从 torchtitan 移除；CUDA graph 支持 PP。账本也重算了几处：候选 A、B 的激活按交错 1F1B 第一个 stage 实际在途的层数计，每卡约 55 GB 与 66 GB；Megatron 的 DP 通信按默认的 fp32 梯度归约计；TP8 + FSDP128 的通信按 torchtitan 梯度累积期间的三档开关分别给出；预期 MFU 写明七项相加约 48%、另留 0.59 s 余量后目标 42%；`mfu_breakdown.py` 改为按 kernel 的发射位置区分前向与反向。
 
 [《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)把一个训练任务拆成了四种状态，[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)把并行策略拆成了"复制还是切分"的选择，[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)把三个框架拆成了"一个 bf16 参数的一生"。这些是零件。本篇把零件装回去：拿到一份模型规格和一份集群规格，坐下来算出一组配置，跑起来，然后面对那个所有人都会遇到的数字——**MFU 比预期低了 10 个点**。
 
@@ -40,7 +40,7 @@ flowchart TB
     subgraph CFG["先算出一组配置（第二到四章）"]
         direction TB
         PAR["<b>四步定并行度（第二章）</b><br/>• TP 锁在 NVLink 域内并开 SP<br/>• PP 放下参数与在途激活<br/>• DP 用满剩下的卡<br/>• CP 只为长序列"]
-        BATCH["<b>定 micro-batch 与梯度累积（第三章）</b><br/>• B 由训练配方给定，不可动<br/>• m = B / (d × b)<br/>• b 小 GEMM 差、b 大气泡大"]
+        BATCH["<b>定 micro-batch 与梯度累积（第三章）</b><br/>• B 由训练配方给定，不可动<br/>• m = B / (d × b)<br/>• b 小 kernel 短，b 大显存与气泡涨"]
         MEM{"每卡显存<br/>放得下吗？"}
         RC["<b>加激活重计算或 offload（第四章）</b><br/>• 按多花的算力从少到多加<br/>• 每档记下多花的 FLOP"]
         PAR -->|"并行度定了才知道每卡摊多少"| BATCH
@@ -120,15 +120,15 @@ Table: 本篇用到的符号
 - **每参数 16 字节**：bf16 参数 2 + bf16 梯度 2 + fp32 主参数 4 + Adam 一阶矩 4 + 二阶矩 4。Megatron 默认用 fp32 累积梯度（`--accumulate-allreduce-grads-in-fp32`），梯度项变成 4 字节，合计 18；本篇按 Megatron 的路径用 18，按 FSDP2 的路径用 16。
 - **每 token $$6N$$ FLOP**（前向 2、反向 4），再加因果注意力的 $$6Lhs$$。推导见《训练任务的状态解剖》的[「算力账：6N 与注意力项」](/training-state-anatomy-memory-and-mfu.html#六算力账6n-与注意力项)；$$N$$ 只算参与 GEMM 的参数，不含输入 embedding。Megatron `megatron/training/training.py` 的 `num_floating_point_operations()` 与 torchtitan `torchtitan/models/common/flops.py` 都按这个口径算。MFU 按 PaLM 论文的定义，不计重计算的 FLOP。
 
-- **每层激活**：Korthikanti et al. 2022 给出无并行时每层 $$sbh\left(34 + 5\frac{as}{h}\right)$$ 字节；TP 加序列并行后除以 $$t$$；用 FlashAttention 后 $$5as/h$$ 项基本消失，本篇取 $$34sbh/t$$。**流水线气泡率** $$\frac{p-1}{m}$$，交错（interleaved）调度下再除以每卡的虚拟 stage 数 $$v$$。
+- **每层激活**：Korthikanti et al. 2022 给出无并行时每层 $$sbh\left(34 + 5\frac{as}{h}\right)$$ 字节；TP 加序列并行后除以 $$t$$；用 FlashAttention 后 $$5as/h$$ 项基本消失，本篇取 $$34sbh/t$$，再乘 1.2 换成 Llama 式层（SwiGLU + GQA 的系数是 40.5，推导见《训练任务的状态解剖》）。**流水线气泡率** $$\frac{p-1}{m}$$，交错（interleaved）调度下再除以每卡的虚拟 stage 数 $$v$$。
 
 四种并行的每 step 每卡通信量（[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)的五元组只取"量"这一列）：
 
 | 并行方式 | 通信量 | 说明 |
 |---|---|---|
-| DP（all-reduce 梯度） | ≈ 2 N_local_bytes | 走节点间；可与反向重叠 |
-| DP + ZeRO-1（reduce-scatter+all-gather） | ≈ 2 N_local_bytes | 同上；all-gather 可与下一个前向重叠 |
-| ZeRO-3 / FSDP（每个 micro-batch） | ≈ 3 N_local_bytes × m | 前向 all-gather、反向 all-gather + reduce-scatter |
+| DP（all-reduce 梯度） | ≈ 2 N_local 个元素，按梯度精度计字节 | 走节点间；可与反向重叠 |
+| DP + ZeRO-1（reduce-scatter+all-gather） | ≈ 2 N_local 个元素：梯度 RS 一次（Megatron 默认 fp32，4 字节）+ bf16 参数 AG 一次（2 字节），合计 6 N_local 字节 | 同上；all-gather 可与下一个前向重叠 |
+| ZeRO-3 / FSDP（默认每个 micro-batch 一遍） | ≈ 3 N_local 个元素 × m | 前向 all-gather、反向 all-gather + reduce-scatter；AG 按 bf16、RS 按 fp32 计字节；累积期间可推迟归约、不重新分片（第二章第 4 节） |
 | TP + SP（每层每 micro-batch） | 8 × (t-1)/t × sbh × 2 字节 | 走 NVLink；前向 2 AG + 2 RS，反向同 |
 | PP（每个 stage 边界每 micro-batch） | 2 × sbh × 2 / t 字节 | 走节点间；量最小，延迟敏感 |
 
@@ -164,9 +164,9 @@ Table: 千卡配置的自由度与约束
 | 对象 | 谁决定 / 创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本篇章节 |
 |---|---|---|---|---|---|
 | global batch $$B$$ | 训练配方（算法侧）给定 | CPU 侧的配置对象，每个 rank 一份相同副本 | 整个训练期恒定（只有 batch 渐增期例外） | 全部 rank 一致 | 三 |
-| micro-batch $$b$$ | 配置者按显存与 GEMM 效率定 | CPU 侧配置 → 决定每次前向张量的第一维 | 一个 micro-batch 的前向加反向 | 同一 DP 副本内的全部 rank | 三 |
+| micro-batch $$b$$ | 配置者按显存、气泡与 kernel 粒度定 | CPU 侧配置 → 决定每次前向张量的第一维 | 一个 micro-batch 的前向加反向 | 同一 DP 副本内的全部 rank | 三 |
 | 梯度累积步数 $$m$$ | 由 $$B$$、$$d$$、$$b$$ 算出（Megatron `get_num_microbatches()`、torchtitan `gradient_accumulation_steps`） | CPU 侧调度循环的计数器 | 一个 step | 本 rank 的调度器 | 三 |
-| 在途激活 | autograd 在前向时保存 | GPU HBM | 从该层前向到它的反向；1F1B 下第一个 stage 要扛 $$p$$ 个 micro-batch 的量 | 本 rank 的 autograd 图 | 二、四 |
+| 在途激活 | autograd 在前向时保存 | GPU HBM | 从该层前向到它的反向；1F1B 下第一个 stage 要扛 $$p$$ 个 micro-batch 的量，交错调度下更多（第二章第 3 节） | 本 rank 的 autograd 图 | 二、四 |
 | 重计算时重做出来的中间值 | 反向里 checkpoint 重放前向产生 | GPU HBM | 一层（或一组层）的反向之内 | 只有这一段反向 | 四 |
 | 优化器分片（fp32 主参数 + 两个动量） | 分布式优化器在初始化时按 DP 组切分 | GPU HBM，常驻 | 整个训练期 | 本 DP 组内只有这一个 rank 持有这一份 | 二 |
 | 梯度 bucket | DDP 包装模型时从一段连续 buffer 里切出视图（Megatron `_ParamAndGradBuffer`） | GPU HBM，常驻；内容每 step 刷新 | buffer 整个训练期常驻，一个 bucket 的内容活到它的 reduce-scatter 完成 | 本 DP 组 | 五 |
@@ -237,7 +237,7 @@ Table: 本文的章节安排
 
 - **静态状态总量**：$$70.6\text{B} \times 18 \approx 1.27\text{ TB}$$（Megatron 路径）；平均到 1024 卡是 1.24 GB/卡——只要状态被充分切分，静态状态不是问题；问题在于**怎么切**决定通信量。
 - **每 step FLOP**：每 token $$6 \times 69.5\text{B} + 6 \times 80 \times 8192 \times 8192 \approx 4.17 \times 10^{11} + 0.32 \times 10^{11} = 4.49 \times 10^{11}$$；每 step $$4.49 \times 10^{11} \times 4.19 \times 10^6 \approx 1.88 \times 10^{18}$$。分到 1024 卡、按 989 TFLOPS 标称，**理论下限 1.86 s/step**。MFU 42% 对应 4.43 s/step、约 95 万 token/s；32% 对应 5.81 s/step、约 72 万 token/s。
-- **每层每 micro-batch 激活**（$$b=1$$、TP=8 + SP、FlashAttention）：$$34 \times 8192 \times 8192 / 8 \approx 285\text{ MB}$$。SwiGLU 的两个 3.5h 中间量比论文假设的 GELU 4h 多存一份，账本在这个数上预留 20% 余量。
+- **每层每 micro-batch 激活**（$$b=1$$、TP=8 + SP、FlashAttention）：$$34 \times 8192 \times 8192 / 8 \approx 285\text{ MB}$$。34 是标准层（GELU、FFN 宽 $$4h$$）的系数；Llama 式层的 SwiGLU 要存四份 $$3.5h$$ 宽的中间量，《训练任务的状态解剖》推出 70B 的系数是 40.5，约为 34 的 1.2 倍，所以账本里的激活都乘 1.2，每层每 micro-batch 约 342 MB。
 
 ### 2. 第一步：TP
 
@@ -249,15 +249,15 @@ Table: 本文的章节安排
 
 $$t=8$$ 后，PP 决定每卡的参数份额 $$N/(8p)$$ 和在途激活。三个候选：
 
-| 候选 | 每卡参数 | bf16 参数 | fp32 梯度 | 优化器分片 (ZeRO-1) | 静态合计 | 每 stage 层数 | 在途 micro-batch | 激活 (×1.2) | logits + 开销 | 总计 |
+| 候选 | 每卡参数 | bf16 参数 | fp32 梯度 | 优化器分片 (ZeRO-1) | 静态合计 | 每 stage 层数 | 在途层数 | 激活 (×1.2) | logits + 开销 | 总计 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| C TP8/PP1/DP128 | 8.8 B | 17.6 GB | 35.3 GB | 8.8B×12/128 = 0.8 GB | 53.7 GB | 80 | 1（梯度累积） | 27 GB | 8 GB | ~89 GB ✗ |
-| B TP8/PP2/DP64 | 4.4 B | 8.8 GB | 17.6 GB | 4.4B×12/64 = 0.8 GB | 27.3 GB | 40 | 2 | 27 GB | 8 GB | ~62 GB ✓ |
-| A TP8/PP4/DP32 | 2.2 B | 4.4 GB | 8.8 GB | 2.2B×12/32 = 0.8 GB | 14.0 GB | 20 | 4 | 27 GB | 8 GB | ~49 GB ✓ |
+| C TP8/PP1/DP128 | 8.8 B | 17.6 GB | 35.3 GB | 8.8B×12/128 = 0.8 GB | 53.7 GB | 80 | 80（一次一个 micro-batch） | 27.4 GB | 8 GB | ~89 GB ✗ |
+| B TP8/PP2/DP64 | 4.4 B | 8.8 GB | 17.6 GB | 4.4B×12/64 = 0.8 GB | 27.3 GB | 40 | 90（9 个 chunk × 10 层） | 30.8 GB | 8 GB | ~66 GB ✓ |
+| A TP8/PP4/DP32 | 2.2 B | 4.4 GB | 8.8 GB | 2.2B×12/32 = 0.8 GB | 14.1 GB | 20 | 95（19 个 chunk × 5 层） | 32.5 GB | 8 GB | ~55 GB ✓ |
 
 Table: PP 的三个候选：每卡参数与激活
 
-在途激活：1F1B 调度下第一个 stage 最多同时持有 $$p$$ 个 micro-batch 的激活，所以三个候选的激活都是"每 stage 层数 × 在途数 × 285 MB"= 80 × 285 MB ≈ 22.8 GB，乘 1.2 余量得 27 GB——**PP 不减少激活总量，只是把它和参数一起分到更多卡上**；真正减少激活的是 micro-batch、SP、CP 和重计算。"logits+开销"包括最后一个 stage 的 logits（$$s \times V \times 6 / t \approx 0.8\text{ GB}$$，bf16 一份 fp32 一份）、CUDA context、多个 communicator 的 NCCL buffer、分配器碎片，按 8 GB 预留。
+在途激活看的是第一个 stage 稳态里同时存着多少层的激活。非交错 1F1B 下它最多存 $$p$$ 个 micro-batch，每个 micro-batch 存本 stage 的 $$L/p$$ 层，合计正好 $$L = 80$$ 层，与 $$p$$ 无关。下一步要用的交错调度（$$v = 4$$）存得更多：Megatron 的 `get_pp_rank_microbatches()` 给第一个 stage 安排 $$(p-1) \times 2 + (v-1) \times p$$ 个 chunk 的 warmup 前向，稳态再多一个，每个 chunk 是 $$L/(pv)$$ 层。候选 A 是 $$3 \times 2 + 3 \times 4 + 1 = 19$$ 个 chunk × 5 层 = 95 层，候选 B 是 $$1 \times 2 + 3 \times 2 + 1 = 9$$ 个 chunk × 10 层 = 90 层。激活列 = 在途层数 × 285 MB × 1.2。**PP 不减少激活总量**：每卡少存了层，却要多存 micro-batch；真正减少激活的是 micro-batch、SP、CP 和重计算。"logits+开销"包括最后一个 stage 的 logits（$$s \times V \times 6 / t \approx 0.8\text{ GB}$$，bf16 一份 fp32 一份）、CUDA context、多个 communicator 的 NCCL buffer、分配器碎片，按 8 GB 预留。
 
 候选 C 不开重计算放不下；候选 A、B 都放得下且**不需要重计算**。这是本篇第一个实质结论：70B / 8192 / 1024 卡这个规格，用 TP8 + PP2 或 PP4，micro-batch 1，激活是放得下的，重计算不是必需的。
 
@@ -280,13 +280,30 @@ $$d = 1024 / (8p)$$：候选 A 是 32，B 是 64。每条流水线每 step 处�
 
 - TP 的 300 GB/step 全部在格子内的 NVSwitch 上；
 - PP 的 p2p 只在纵向相邻两格之间；
-- DP 的 8.8 GB/step 横跨一行的 32 个节点，且 32 个 DP 组同时在跑，每张网卡都被自己那一组占用。
+- DP 的 13.2 GB/step（fp32 梯度归约）横跨一行的 32 个节点，且 32 个 DP 组同时在跑，每张网卡都被自己那一组占用。
 
 气泡率：A 非交错 $$3/16 = 18.8\%$$，B 是 $$1/8 = 12.5\%$$——都太高。交错调度取 $$v=4$$（A 每 chunk 5 层，B 每 chunk 10 层）：A 降到 $$3/64 = 4.7\%$$，B 降到 $$1/32 = 3.1\%$$。Megatron 用 `--num-virtual-stages-per-pipeline-rank 4`（或 `--num-layers-per-virtual-pipeline-stage`），调度在 `megatron/core/pipeline_parallel/schedules.py` 的 `forward_backward_pipelining_with_interleaving()`；PyTorch 侧是 `torch/distributed/pipelining/schedules.py` 的 `ScheduleInterleaved1F1B`，torchtitan 通过 `pipeline_parallel_schedule = "Interleaved1F1B"` 选它。
 
-DP 的通信：ZeRO-1（Megatron 的分布式优化器 `--use-distributed-optimizer`）每 step 每卡 reduce-scatter 一次梯度、all-gather 一次更新后的 bf16 参数，量约 $$2 \times N_{local} \times 2$$ 字节（`--grad-reduce-in-bf16` 时）：A 是 8.8 GB、B 是 17.6 GB；按 50 GB/s 网卡分别是 0.18 s 和 0.35 s，占 4.43 s 目标的 4% 和 8%，且两段都能重叠（第五章）。
+DP 的通信：ZeRO-1（Megatron 的分布式优化器 `--use-distributed-optimizer`）每 step 每卡 reduce-scatter 一次梯度、all-gather 一次更新后的 bf16 参数，各约 $$N_{local}$$ 个元素。Megatron 默认用 fp32 累积并归约梯度，字节数是 $$N_{local} \times (4 + 2)$$：A 是 2.2B × 6 ≈ 13.2 GB、B 是 26.5 GB，按 50 GB/s 网卡分别是 0.26 s 和 0.53 s，占 4.43 s 目标的 6% 和 12%，两段都能重叠（第五章）。加 `--grad-reduce-in-bf16` 后梯度在 bf16 里累积和归约，降到 8.8 GB / 0.18 s 和 17.6 GB / 0.35 s，梯度 buffer 也减半（A 省 4.4 GB、B 省 8.8 GB），代价是 $$m$$ 个 micro-batch 的梯度在 bf16 里累加。
 
-为什么不用 FSDP 代替 PP？torchtitan 的自然写法是 TP8 + FSDP128（候选 C 的 FSDP 版）：静态状态 $$70.6\text{B} \times 16 / 1024 \approx 1.1\text{ GB}$$，加激活 27 GB，显存最松、没有气泡。代价在通信：每卡持有 TP 份额 8.8B 参数，每个 micro-batch 前向 all-gather 17.6 GB、反向再 all-gather 17.6 GB（默认 `reshard_after_forward=True`）、reduce-scatter 一次；$$m = 512/128 = 4$$ 个 micro-batch，每 step 每卡约 $$4 \times 35 + 35 \approx 175\text{ GB}$$ 走节点间网卡，按 50 GB/s 要 3.5 s——比 1.86 s 的理论计算时间还长，怎么重叠都盖不住。`reshard_after_forward=False` 省掉一半 all-gather 还有 105 GB、2.1 s。根本原因是**每卡每 step 只有 4096 个 token**：参数切分的通信量按参数算，不随 token 数摊薄；每卡 token 少的大规模任务，PP + ZeRO-1 的 $$2N_{local}$$ 远比 FSDP 的 $$3N_{local} \times m$$ 便宜。HSDP 把 all-gather 限制在节点内能救一部分，但节点内 8 卡已经被 TP 占了。这就是 Llama 3 405B 用 TP8/CP16/PP16/DP128 而不是 FSDP 的算术。
+为什么不用 FSDP 代替 PP？torchtitan 的自然写法是 TP8 + FSDP128（候选 C 的 FSDP 版）：静态状态 $$70.6\text{B} \times 16 / 1024 \approx 1.1\text{ GB}$$，没有气泡；$$m = 512/128 = 4$$，一次只有一个 micro-batch 在途，激活是 80 层 × 285 MB × 1.2 ≈ 27.4 GB。代价在通信：每卡持有 TP 份额 $$N_{local} = 8.82\text{B}$$ 个参数，all-gather 一遍是 bf16 的 17.65 GB，reduce-scatter 一遍按 torchtitan 默认的 fp32 归约（`PrecisionConfig.reduce_dtype="float32"`）是 35.3 GB。一个 step 做几遍，取决于梯度累积期间的开关。`torchtitan/training_engine.py` 的 `_forward_backward_body()` 在打开 `fsdp_defer_gradient_reduction` 时，只在最后一个累积步调 `set_requires_gradient_sync(True)` 与 `set_reshard_after_backward(True)`，前面的累积步都是 False：
+
+| 档 | 开关 | 每 step 次数 | 节点间通信 / 卡 | 按 50 GB/s | 每卡显存 |
+|---|---|---|---|---|---|
+| ① 默认 | `fsdp_defer_gradient_reduction=False` | AG 2m = 8<br/>RS m = 4 | 4 × (17.65 + 17.65 + 35.3) ≈ 282 GB | 5.6 s | 1.1 + 27.4 + 8 ≈ 37 GB |
+| ② 推迟归约 | `fsdp_defer_gradient_reduction=True` | AG m + 1 = 5<br/>RS 1 | 5 × 17.65 + 35.3 ≈ 124 GB | 2.5 s | 再加常驻的未分片 fp32 梯度 35.3 GB，≈ 72 GB |
+| ③ 再加前向后不重新分片 | 再加 `fsdp_reshard_after_forward="never"` | AG 1<br/>RS 1 | 17.65 + 35.3 ≈ 53 GB | 1.1 s | 再加常驻的完整 bf16 参数 17.65 GB，≈ 89 GB ✗ |
+| ③ 且按 bf16 归约 | 再加 `reduce_dtype="bfloat16"` | AG 1<br/>RS 1 | 17.65 + 17.65 ≈ 35 GB | 0.7 s | 未分片梯度减半，≈ 72 GB |
+
+Table: TP8 + FSDP128 每 step 每卡的通信与显存（m = 4）
+
+**说明**：
+
+- **① 的次数**：每个 micro-batch 前向前 all-gather 一遍、前向后释放（`reshard_after_forward` 在不开 PP 时默认为 True），反向前再取一遍，反向后 reduce-scatter 并释放。
+- **② 的次数**：前 3 个累积步的反向结束后既不归约也不释放参数，所以下一个 micro-batch 的前向不用再取；但前向结束后仍按默认释放，下一次反向又要取一遍。第 1 个前向取 1 次、4 个反向各取 1 次，共 5 次；梯度在未分片的 fp32 buffer 里累加（FSDP2 让未分片梯度用 `reduce_dtype`），最后一个反向才 reduce-scatter 一次。
+- **③ 的次数**：前向后也不释放，第 1 个前向取一次之后完整参数一直留在卡上，直到最后一个反向结束。
+
+三档的结论不同。① 的 5.6 s 比约 3 s 的实际计算还长，怎么重叠都要多出 2 s 以上。② 的 2.5 s 大半能藏进计算，但最后一个反向（约 0.5 s）要盖住 0.7 s 的 fp32 reduce-scatter，显存也到了 72 GB。③ 的通信降到 0.7–1.1 s，可以藏住，代价是要么放不下（89 GB），要么改成 bf16 归约后贴着 80 GB 线（72 GB，8 GB 开销已算在内）。即使取 ③，每卡通信量 35–53 GB 仍多于候选 A 的 13.2 GB 和候选 B 的 26.5 GB，换来的只是省掉 0.09–0.14 s 的气泡。根本原因是**每卡每 step 只有 4096 个 token**：参数切分的通信量按参数算，不随 token 数摊薄；PP 先把每卡参数再除以 $$p$$，ZeRO-1 每 step 只搬一遍。HSDP 把 all-gather 限制在节点内能救一部分，但节点内 8 卡已经被 TP 占了。Llama 3 405B 也是这个算术：8K 序列那一档在 16384 张卡上用 TP8 / CP1 / PP16 / DP128，先用 PP16 把每卡参数降到 TP 份额的 1/16，DP 这一维才用 FSDP，并且前向后不重新分片。
 
 ### 5. 第四步：CP
 
@@ -298,61 +315,55 @@ $$s = 8192$$、TP8 + SP 之后一层的激活 285 MB，注意力用 FlashAttenti
 |---|---|---|---|
 | TP / PP / DP / CP | 8 / 4 / 32 / 1 | 8 / 2 / 64 / 1 | t·p·d = 1024 |
 | 虚拟 stage v | 4（每 chunk 5 层） | 4（每 chunk 10 层） | 交错 1F1B |
-| micro-batch b | 1 | 1 | b=2 时 A 的激活到 54 GB，总计 ~76 GB，太紧 |
+| micro-batch b | 1 | 1 | b=2 时 m 减半、在途层数不变，激活翻倍：A ~87 GB、B ~97 GB，都要重计算 |
 | 每流水线序列数 B/d | 16 | 8 |  |
 | 梯度累积步 m | 16 | 8 | m = B/(d·b) |
 | 气泡率 (p-1)/(m·v) | 4.7% | 3.1% |  |
-| 每卡静态状态 | 14.0 GB | 27.3 GB | ZeRO-1，fp32 梯度累积 |
-| 每卡激活（不重计算） | 27 GB | 27 GB | 285 MB × 80 层-micro-batch × 1.2 |
-| 每卡激活（选择性重计算） | ≈ 27 GB | ≈ 27 GB | FlashAttention 下 core_attn 已无 s² 项，几乎不省 |
-| 每卡激活（全量重计算） | 80 × 16.8 MB × 1.2 ≈ 1.6 GB | 同 | 只存每层输入 sbh·2/t |
-| 每卡总显存（不重计算） | ~49 GB | ~62 GB | 含 8 GB logits/开销 |
-| DP 通信 / step / 卡 | 8.8 GB → 0.18 s | 17.6 GB → 0.35 s | 50 GB/s 网卡；可重叠 |
+| 每卡静态状态 | 14.1 GB | 27.3 GB | ZeRO-1，fp32 梯度累积 |
+| 每卡激活（不重计算） | 32.5 GB | 30.8 GB | 285 MB × 在途层数（A 95、B 90）× 1.2 |
+| 每卡激活（选择性重计算） | ≈ 32.5 GB | ≈ 30.8 GB | FlashAttention 下 core_attn 已无 s² 项，几乎不省 |
+| 每卡激活（全量重计算） | 95 × 16.8 MB ≈ 1.6 GB | 90 × 16.8 MB ≈ 1.5 GB | 只存每层输入 sbh·2/t，不用乘 1.2 |
+| 每卡总显存（不重计算） | ~55 GB | ~66 GB | 含 8 GB logits/开销 |
+| DP 通信 / step / 卡 | 13.2 GB → 0.26 s | 26.5 GB → 0.53 s | fp32 梯度 RS + bf16 参数 AG，50 GB/s 网卡；可重叠<br/>`--grad-reduce-in-bf16` 时 8.8 / 17.6 GB |
 | TP 通信 / step / 卡 | 0.94 GB × 20 层 × 16 = 300 GB | 0.94 GB × 40 层 × 8 = 300 GB | NVLink 450 GB/s → 0.67 s；须与 GEMM 重叠 |
-| PP p2p / step / 卡 | 16 × 2 × 16.8 MB × v = 2.1 GB | 8 × 2 × 16.8 MB × v = 0.5 GB | 量小，延迟敏感 |
+| PP p2p / step / 卡 | 16 × 2 × 16.8 MB × v = 2.1 GB | 8 × 2 × 16.8 MB × v = 1.1 GB | 量小，延迟敏感 |
 | 理论计算时间 / step | 1.86 s | 1.86 s | 1.88e18 / 1024 / 989e12 |
-| 预期 step 时间 | 4.1–4.7 s | 4.0–4.5 s | 见下节 |
-| 预期 MFU 区间 | 40–45% | 41–46% | 设计目标 42% |
+| 预期 step 时间 | 4.3–4.5 s | 4.3–4.5 s | 见下节 |
+| 预期 MFU 区间 | 41–43% | 41–43% | 七项相加约 48%，另留 0.59 s 余量后目标 42% |
 
 Table: 候选 A 与候选 B 的推导表
 
-A 与 B 的差别在于把显存换成了 DP 通信：B 每卡多 13 GB 静态状态、DP 通信翻倍、气泡略低。两者都是合理的起点。本篇后文以 A 为主线，因为它的显存余量允许后续加 CP 或把 $$s$$ 拉长而不必重新设计。
+A 与 B 的差别在于把显存换成了 DP 通信：B 每卡多 13 GB 静态状态（在途激活少 1.7 GB，总计多约 11 GB）、DP 通信翻倍、气泡略低。两者都是合理的起点。本篇后文以 A 为主线，因为它的显存余量允许后续加 CP 或把 $$s$$ 拉长而不必重新设计。
 
-这套过滤可以在 CPU 上枚举一遍：TP 取 {1, 2, 4, 8}、PP 取整除 L 的值、CP 取 {1, 2}、DP 补满 1024，按同一张显存公式过滤——`large-scale-training/07_config_toys.py config` 的输出：
+这套过滤可以在 CPU 上枚举一遍：TP 取 {1, 2, 4, 8}、PP 取整除 L 的值、CP 取 {1, 2}、DP 补满 1024，在途层数按上面的交错规则数（$$v$$ 取不超过 4、且整除每 stage 层数的最大值），按同一张显存公式过滤——`large-scale-training/07_config_toys.py config` 的输出：
 
-<details markdown="1"><summary>07_config_toys.py config：40 组枚举里 20 组过显存线</summary>
+<details markdown="1"><summary>07_config_toys.py config：39 组枚举里 12 组过显存线</summary>
 
 ```text
 ===== config =====
-70B / 1024 H100，L=80，过滤口径：static+act(不重计算)+8GB 开销 < 80 GB
- tp  pp   dp  cp | static GB  act GB total GB
-  8  16    8   1 |       4.1    26.7     38.8
-  8  16    4   2 |       4.9    26.7     39.6
-  4  16   16   1 |       7.4    26.7     42.1
-  8   8   16   1 |       7.4    26.7     42.1
-  4  16    8   2 |       8.2    26.7     42.9
-  8   8    8   2 |       8.2    26.7     42.9
-  2  16   32   1 |      13.9    26.7     48.7
-  4   8   32   1 |      13.9    26.7     48.7
-  8   4   32   1 |      13.9    26.7     48.7  <- 候选 A
-  2  16   16   2 |      14.8    26.7     49.5
-  4   8   16   2 |      14.8    26.7     49.5
-  8   4   16   2 |      14.8    26.7     49.5
-  1  16   64   1 |      27.1    26.7     61.8
-  2   8   64   1 |      27.1    26.7     61.8
-  4   4   64   1 |      27.1    26.7     61.8
-  8   2   64   1 |      27.1    26.7     61.8  <- 候选 B
-  1  16   32   2 |      27.9    26.7     62.6
-  2   8   32   2 |      27.9    26.7     62.6
-  4   4   32   2 |      27.9    26.7     62.6
-  8   2   32   2 |      27.9    26.7     62.6
+70B / 1024 H100，L=80，b=1，过滤口径：static + 在途激活（不重计算，×1.2）+ 8 GB 开销 < 80 GB
+ tp  pp   dp  cp  v    m layers | static GB  act GB total GB
+  8   8    8   2  2   64    115 |       7.4    19.7     35.1
+  8   4   16   2  4   32     95 |      14.1    16.3     38.3
+  8  16    4   2  1  128    155 |       4.1    26.5     38.7
+  8   2   32   2  4   16     90 |      27.3    15.4     50.7
+  8   4   32   1  4   16     95 |      14.1    32.5     54.6  <- 候选 A
+  8   8   16   1  2   32    115 |       7.4    39.4     54.8
+  4   8   16   2  2   32    115 |      14.1    39.4     61.4
+  8  16    8   1  1   64    155 |       4.1    53.0     65.2
+  8   2   64   1  4    8     90 |      27.3    30.8     66.1  <- 候选 B
+  4   4   32   2  4   16     95 |      27.3    32.5     67.8
+  4  16    8   2  1   64    155 |       7.4    53.0     68.5
+  8   1   64   2  1    8     80 |      53.7    13.7     75.4
 
-通过过滤 20/40 组；b=2 时激活翻倍，A: 76 GB 仍在界内、B: 89 GB 越界
+通过过滤 12/39 组；TP8/PP1/DP128（候选 C）89.1 GB 越界
+b=2 时候选 A：m=8，在途 95 层，总计 87.1 GB
+b=2 时候选 B：m=4，在途 90 层，总计 96.9 GB
 ```
 
 </details>
 
-按总显存排序候选 A 在表内；正文没有给统一的排序口径（气泡、通信、余量各占多少权重），所以表只过滤不打分——A 与 B 都过线，差别就是上表说的显存换通信。
+表按总显存从小到大排，候选 A、B 都过线。排在 A 前面的四组都开了 CP = 2，$$s = 8192$$ 用不着；排在 A、B 之间的几组 PP 更深或 TP 更小。表只过滤不打分，因为气泡、通信、余量各占多少权重没有统一的口径。候选 C 越界，$$b = 2$$ 时 A、B 也都越界。
 
 ### 7. 预期 MFU 区间是怎么来的
 
@@ -360,18 +371,20 @@ A 与 B 的差别在于把显存换成了 DP 通信：B 每卡多 13 GB 静态�
 
 | 项 | 正常范围（占理论计算时间 1.86 s 的倍数或绝对值） | 候选 A 的预期 |
 |---|---|---|
-| kernel 效率 | GEMM 达峰 70–75%，非 GEMM kernel 再占 15–20% | → 计算实际耗时 ≈ 1.86 / 0.62 ≈ 3.0 s |
+| kernel 效率 | GEMM 达峰 70–75%，非 GEMM kernel 再占 15–20% | → 计算实际耗时 ≈ 1.86 / 0.62 ≈ 3.0 s，比理论多 1.14 s |
 | PP 气泡 | 气泡率 × 前后向时间 | 3.0 × 4.7% ≈ 0.14 s |
 | 未重叠通信 | TP 未盖住部分 0.2–0.4 s；DP 尾部 0.05–0.1 s | ≈ 0.3–0.5 s |
-| 重计算 | 不开为 0<br/>选择性 +3–5%<br/>全量 +30–35% | 0 |
+| 重计算 | 不开为 0<br/>选择性（core_attn）+2.4% FLOP<br/>全量 +33% FLOP | 0 |
 | 数据等待 | 应为 0；预取够深时 < 0.05 s | ≈ 0 |
 | CPU 发射开销 | 每 step 0.1–0.3 s（b=1 时 kernel 小而多） | ≈ 0.2 s |
 | straggler | 健康集群 < 2% | ≈ 0.1 s |
-| 合计 |  | ≈ 3.7–4.1 s → MFU 45–50%（乐观），取 40–45% 为预期区间 |
+| 七项合计 |  | 3.0 + 0.14 + 0.3–0.5 + 0.2 + 0.1 ≈ 3.7–3.9 s（中值 3.84 s）→ MFU 47–50% |
+| 七项之外的余量 | 优化器 step、日志、stage 不均衡、抖动 | 0.59 s（约占 4.43 s 的 13%） |
+| 预期 |  | 4.3–4.5 s → MFU 41–43%；设计目标 4.43 s = 42% |
 
 Table: 预期 step 时间的七项加法
 
-这张预算表的作用不是给出精确数字，而是给出**每一项的正常范围**——第六章拿实测去对照它，超出范围的那几项就是要改的。Llama 3 论文在 8K–16K 张 H100 上报告 38–43%，Megatron-LM 论文在 A100 上报告 52%；1024 卡 70B dense 做到 42% 是合理目标，做不到 35% 说明有明确的问题。
+七项相加只到 3.84 s 左右，MFU 约 48%，这是一切顺利时的数。另留的 0.59 s 不属于任何一项，是给优化器 step、日志、stage 不均衡这些没有单列的时间和抖动的余量，所以预期区间取 41–43%、设计目标 42%。这张预算表的作用不是给出精确数字，而是给出**每一项的正常范围**——第六章拿实测去对照它，超出范围的那几项就是要改的。Llama 3 论文在 8K–16K 张 H100 上报告 38–43%，Megatron-LM 论文在 A100 上报告 52%；1024 卡 70B dense 做到 42% 是合理目标，做不到 35% 说明有明确的问题。
 
 ## 三、global batch、micro-batch 与梯度累积
 
@@ -400,21 +413,23 @@ micro-batch × 16 累积：每步 loss/16 累加梯度，再一次 opt.step()
 
 ### 2. micro-batch 的两头约束
 
-$$b$$ 小的问题是**GEMM 形状**。TP8 + SP 下一层的线性层输入是 $$(s \cdot b / t) \times h = 1024b \times 8192$$，与 $$8192 \times (4 \cdot 8192 / 8)$$ 的权重相乘；$$b=1$$ 时 M 维只有 1024（all-gather 后 8192），H100 的大 GEMM 在 M 达到几千时才接近峰值，M=1024 的效率通常在 60–70%。同时 kernel 数量与 $$b$$ 无关而每个 kernel 变短，CPU 发射开销的占比上升（第六章第 7 节）。
+$$b$$ 小的问题不在 GEMM 形状。TP8 + SP 下每卡只存 $$s \cdot b / t = 1024b$$ 个 token 的激活，但进线性层之前先 all-gather 回整条序列，所以 $$b=1$$ 时 GEMM 的 M 维已经是 $$s \cdot b = 8192$$，乘的权重是 $$8192 \times 3584$$（FFN 中间维 28672 / 8），H100 跑得满。$$b$$ 小的代价是 kernel 短、个数多：每个 micro-batch 的 kernel 数与 $$b$$ 无关，一个 step 的 kernel 数随 $$m$$ 反比于 $$b$$，每个 kernel 的时长随 $$b$$ 变短，非 GEMM 小 kernel 与 CPU 发射开销的占比上升（第六章第 7 节）。
 
-$$b$$ 大的问题是**激活与气泡**。激活随 $$b$$ 线性增长（候选 A 的 $$b=2$$ 到 54 GB）；$$m = B/(d \cdot b)$$ 随 $$b$$ 反比缩小，气泡率 $$\frac{p-1}{m v}$$ 随之上升——$$b=2$$ 让候选 A 的 $$m$$ 从 16 掉到 8，气泡从 4.7% 翻到 9.4%。把 $$b$$ 从 1 拨到 4，两个候选的三个量一起动：
+$$b$$ 大的问题是**激活与气泡**。激活随 $$b$$ 线性增长（候选 A 的 $$b=2$$ 激活到 65 GB、总计约 87 GB）；$$m = B/(d \cdot b)$$ 随 $$b$$ 反比缩小，气泡率 $$\frac{p-1}{m v}$$ 随之上升——$$b=2$$ 让候选 A 的 $$m$$ 从 16 掉到 8，气泡从 4.7% 翻到 9.4%。把 $$b$$ 从 1 拨到 4，两个候选的三个量一起动：
 
 | $$b$$ | GEMM M 维（AG 后 $$s \cdot b$$） | A：$$m$$ | A：气泡 v=1 → v=4 | A：每卡显存 | B：$$m$$ | B：气泡 v=1 → v=4 | B：每卡显存 |
 |---|---|---|---|---|---|---|---|
-| 1 | 8192 | 16 | 18.8% → 4.7% | ~49 GB | 8 | 12.5% → 3.1% | ~62 GB |
-| 2 | 16384 | 8 | 37.5% → 9.4% | ~76 GB（紧） | 4 | 25% → 6.3% | ~89 GB ✗ |
-| 4 | 32768 | 4 | 75% → 18.8% | ~130 GB ✗ | 2 | 50% → 12.5% | ~143 GB ✗ |
+| 1 | 8192 | 16 | 18.8% → 4.7% | ~55 GB | 8 | 12.5% → 3.1% | ~66 GB |
+| 2 | 16384 | 8 | 37.5% → 9.4% | ~87 GB ✗ | 4 | 25% → 6.3% | ~97 GB ✗ |
+| 4 | 32768 | 4 | 75% → 18.8% | ~131 GB ✗ | 2 | 50% → 12.5% | ~145 GB ✗ |
 
 Table: micro-batch 大小对气泡与显存的影响
 
-所以 PP 下 $$b$$ 几乎总是 1 或 2，而"用更大的 micro-batch 提高 GEMM 效率"这条路在 PP 下是被气泡堵死的：要 GEMM 效率就得减小 $$p$$（候选 B）或不用 PP（FSDP，但通信压不住）。这是三个约束互相牵制最直接的例子。
+显存按在途层数算：$$b = 2$$ 时 $$m$$ 减半，但第一个 stage 在途的 chunk 数仍是 19（A）和 9（B），激活翻倍；$$b = 4$$ 时 $$m$$ 小到 warmup 排不满，A、B 在途都是 80 层。
 
-![micro-batch 的两头约束：b 太小 GEMM 效率低，b 太大激活涨、气泡翻，可行区只剩 b 等于 1 或 2](/img/in-post/thousand-gpu-configuration-microbatch-bounds.svg)
+所以这组规格下不重计算只能取 $$b = 1$$，$$b = 2$$ 要配按层重计算（第四章第 1 节）。"用更大的 micro-batch 提高 GEMM 效率"在这里本来就不需要——$$b = 1$$ 时 M 已是 8192；$$b$$ 再大，收益只剩把 kernel 拉长、摊薄 CPU 发射，而这条路在 PP 下被显存和气泡堵死：要它就得减小 $$p$$（候选 B）或不用 PP（FSDP，通信见第二章第 4 节）。这是三个约束互相牵制最直接的例子。
+
+![micro-batch 的两头约束：b 太小 kernel 短、CPU 发射占比高，b 太大激活涨、气泡翻；不重计算时可行区只剩 b 等于 1](/img/in-post/thousand-gpu-configuration-microbatch-bounds.svg)
 
 序列打包（[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)）是绕开这个矛盾的手段之一：$$b=1$$ 但一条"序列"里装多个文档，M 维不变、token 利用率上去。Megatron 的 `--micro-batch-size 1` 配 packed sequence 是标准写法（`arguments.py` 里有对应断言：sequence packing 要求 micro_batch_size 为 1）。
 
@@ -429,26 +444,32 @@ Table: micro-batch 大小对气泡与显存的影响
 | 策略 | 存什么 | 省多少激活 | 多算多少 |
 |---|---|---|---|
 | 全量 (full) | 每层（或每 N 层）的输入 sbh·2/t | 每层 285 MB → 16.8 MB（约 94%） | 反向前重做整层前向：+1 次前向 ≈ +33% FLOP，MFU 不计、HFU 计 |
-| 选择性 (selective) | 存 GEMM 的输入输出，重算注意力 softmax 等便宜的部分（Korthikanti et al. 2022） | 论文设定下约 60%；FlashAttention 下 s² 项已不存在，几乎不省 | 只重算注意力的非 GEMM 部分：+3–5% |
+| 选择性 (selective) | 存 GEMM 的输入输出，重算注意力 softmax 等便宜的部分（Korthikanti et al. 2022） | 论文设定下约 60%；FlashAttention 下 s² 项已不存在，几乎不省 | Megatron 的 core_attn 重算注意力核心（QKᵀ、softmax、PV）的前向：+2.4% FLOP（$$s = 8192$$，因果 mask） |
 | 按层 N | 前 N 层全量重计算，其余不重计算 | N/L_stage × 94% | N/L_stage × 33% |
 
 Table: 三种重计算策略与代价
 
-选择性重计算的论点是：注意力的 softmax、dropout、分数矩阵占激活的大头（$$5as/h$$ 项）但算力占比小，重算它们几乎不花时间。这个论点在 FlashAttention 普及后要重新审视：FlashAttention 本身就不存分数矩阵，反向时在 kernel 内重算，所以"重算注意力"的收益已经被 kernel 拿走了，选择性重计算剩下的收益很小。Megatron 的 `recompute_modules` 默认仍是 `["core_attn"]`，在 TE fused attention 下开它的收益要用 `torch.cuda.memory_stats` 实测确认，否则只是多花了 3–5% 算力。
+选择性重计算的论点是：注意力的 softmax、dropout、分数矩阵占激活的大头（$$5as/h$$ 项）但算力占比小，重算它们几乎不花时间。这个论点在 FlashAttention 普及后要重新审视：FlashAttention 本身就不存分数矩阵，反向时在 kernel 内重算，所以"重算注意力"的收益已经被 kernel 拿走了，选择性重计算剩下的收益很小。Megatron 的 `recompute_modules` 默认仍是 `["core_attn"]`，在 TE fused attention 下开它的收益要用 `torch.cuda.memory_stats` 实测确认，否则只是多花了 2.4% 算力。
 
-按层 N 是显存"差一点"时最经济的手段：候选 A 若把 $$b$$ 提到 2、激活到 54 GB 总计 76 GB，重计算 20 层里的 6 层省 6 × 285 MB × 4 ≈ 6.8 GB、多算 6/20 × 33% ≈ 10%——比全量重计算便宜三倍。
+按层 N 是显存"差一点"时最经济的手段。候选 A 若把 $$b$$ 提到 2，激活到 65 GB、总计约 87 GB，超了约 7 GB。Megatron 的 `recompute_method="block"` 在每个虚拟 stage 里只重算前 `recompute_num_layers` 层：取 1，每卡 4 个 chunk 各重算 1 层，即每卡 20 层里重算 4 层。在途的 95 层里有 19 层（每个在途 chunk 的第一层）只存输入，每层从 $$570\text{ MB} \times 1.2 \approx 684\text{ MB}$$ 降到 34 MB，省 $$19 \times 650\text{ MB} \approx 12\text{ GB}$$，总计降到约 75 GB；多算 $$4/20 \times 33\% \approx 6.7\%$$ FLOP——比全量重计算便宜五倍。
 
 ![三种重计算策略的激活显存与额外计算对比，附 toy recompute 的实测比例](/img/in-post/thousand-gpu-configuration-recompute-bars.svg)
 
-toy `recompute` 在小 Transformer 块上用 `saved_tensors_hooks` 量激活字节、`FlopCounterMode` 量 FLOP：
+toy `recompute` 在一个标准 Transformer 块上量三种策略：朴素注意力（分数矩阵物化、不带 mask）、4h GELU MLP，$$s = h = 512$$。激活字节用 `saved_tensors_hooks` 量（同一份存储只计一次），FLOP 用 `FlopCounterMode` 量。选择性只重算 `core_attn`（QKᵀ、softmax、PV），对应 Megatron 的 selective。两种重计算各跑两遍：整段重放对应 Megatron 的 checkpoint，early stop 是 PyTorch 非重入 checkpoint 的默认行为：
 
 ```text
-     none: 反向期保存的激活    113.0 MiB（100.0%），FLOP  57.98 G（100.0%）
-selective: 反向期保存的激活     41.0 MiB（ 36.3%），FLOP  66.57 G（114.8%）
-     full: 反向期保存的激活     24.0 MiB（ 21.2%），FLOP  77.31 G（133.3%）
+     none: 反向期保存的激活  116.0 MiB（100.0%），FLOP  45.10 G（100.0%）
+selective: 反向期保存的激活   84.0 MiB（ 72.4%），FLOP  47.24 G（104.8%）  整段重放
+selective: 反向期保存的激活   84.0 MiB（ 72.4%），FLOP  46.17 G（102.4%）  early stop
+     full: 反向期保存的激活   12.0 MiB（ 10.3%），FLOP  60.13 G（133.3%）  整段重放
+     full: 反向期保存的激活   12.0 MiB（ 10.3%），FLOP  55.83 G（123.8%）  early stop
 ```
 
-实测比例与正文数字不必逐项相等（toy 块里没有真正的注意力 softmax、也没有 FlashAttention），但方向一致：全量重计算省约八成激活、多算约三分之一 FLOP——+33% 与正文全量行吻合。
+**说明**：
+
+- **选择性省的是分数矩阵**：朴素注意力把 softmax 输出 $$[b, a, s, s]$$ 存下来，选择性重计算省掉它，激活降到 72.4%。正文的 70B 配置用 FlashAttention，本来就不存它，所以那里选择性几乎不省。
+- **选择性多算 4.8%**：注意力两个矩阵乘法的前向是每 token $$4sh$$，整层前向加反向是 $$72h^2 + 12sh$$，$$s = h$$ 时比值是 $$4 / 84 \approx 4.8\%$$；正文 70B 用因果 mask、$$s = h$$，减半为 2.4%。
+- **全量多算 33.3%**：整段重放多一次前向，与正文的全量行一致。early stop 只多算 23.8%：反向需要的张量一凑齐就停，块末尾的 PV 与 fc2 不再重算。
 
 ### 2. Megatron 的参数族
 
@@ -472,7 +493,7 @@ Table: Megatron 重计算的参数族
 - `selective` 不能带 `recompute_num_layers`；
 - `recompute_modules` 里出现 `moe_act` 时要求 grouped GEMM。
 
-实现入口在 `megatron/core/transformer/transformer_block.py` 的 `TransformerBlock`，它调用 `megatron/core/recompute.py` 的 `checkpointed_forward()`，底层是 `megatron/core/tensor_parallel/random.py` 的 `checkpoint()`（`CheckpointFunction`，负责保存并恢复 TP 的 RNG 状态，这是 Megatron 不直接用 `torch.utils.checkpoint` 的原因），或在 TE 可用时用 TE 的 checkpoint。
+实现入口在 `megatron/core/transformer/transformer_block.py` 的 `TransformerBlock`，它调用 `megatron/core/recompute.py` 转发的 `checkpointed_forward()`（定义在 `megatron/core/activation_policy/recompute/recompute.py`，`uniform` 与 `block` 两种分组也在这里），底层是 `megatron/core/tensor_parallel/random.py` 的 `checkpoint()`（`CheckpointFunction`，负责保存并恢复 TP 的 RNG 状态，这是 Megatron 不直接用 `torch.utils.checkpoint` 的原因），或在 TE 可用时用 TE 的 checkpoint。
 
 PP 下还有一个细粒度旋钮：`ModelParallelConfig.num_microbatches_with_partial_activation_checkpoints`——只对前若干个 micro-batch 做重计算（它们在 1F1B 里存活最久），`schedules.py` 的 `forward_step()` 通过 `checkpoint_activations_microbatch` 参数传入。它没有 CLI 参数（`arguments.py` 的 exclude 列表里明确列出），要在代码里设。
 
@@ -505,7 +526,7 @@ Table: torchtitan 的四种重计算写法
 
 ### 4. 激活 offload
 
-重计算用算力换显存，offload 用 PCIe 带宽换显存：前向把激活拷到 CPU pinned memory，反向拷回。H100 的 PCIe 5.0 x16 单向约 64 GB/s 标称，一层 285 MB 来回要约 9 ms；一层一个 micro-batch 的前向加反向，按标称峰值算是 $$1.86 / (20 \times 16) \approx 5.8$$ ms，按 62% 的实际效率约 9 ms。也就是说整层激活全搬，PCIe 要一直占满才勉强跟得上，所以 H100 上通常只挑一部分激活搬，并且只在显存实在放不下时才划算。Megatron 提供两层实现：`ModelParallelConfig.cpu_offloading` 加 `cpu_offloading_num_layers`（`--cpu-offloading-num-layers N`，设了就自动置 `cpu_offloading=True`；`transformer_config.py` 检查它与 PP 和 `recompute_granularity` 互斥），以及细粒度版 `fine_grained_activation_offloading` 加 `offload_modules`（`core_attn / attn_proj / expert_fc1 / moe_act / attn_norm / mlp_norm / qkv_linear` 等，实现在 `megatron/core/pipeline_parallel/fine_grained_activation_offload.py`）。PyTorch 原生是 `torch/autograd/graph.py` 的 `save_on_cpu` saved-tensor hooks。把选择性重计算放进 `save_on_cpu` 里会直接抛 `RuntimeError`，要给 `checkpoint()` 传 `respect_saved_tensors_hooks=` 说清楚想要哪种行为。
+重计算用算力换显存，offload 用 PCIe 带宽换显存：前向把激活拷到 CPU pinned memory，反向拷回。H100 的 PCIe 5.0 x16 单向约 64 GB/s 标称，一层约 342 MB（285 MB × 1.2）来回要约 11 ms；一层一个 micro-batch 的前向加反向，按标称峰值算是 $$1.86 / (20 \times 16) \approx 5.8$$ ms，按 62% 的实际效率约 9 ms。也就是说整层激活全搬，PCIe 一直占满也跟不上，所以 H100 上通常只挑一部分激活搬，并且只在显存实在放不下时才划算。Megatron 提供两层实现：`ModelParallelConfig.cpu_offloading` 加 `cpu_offloading_num_layers`（`--cpu-offloading-num-layers N`，设了就自动置 `cpu_offloading=True`；`transformer_config.py` 检查它与 PP 和 `recompute_granularity` 互斥），以及细粒度版 `fine_grained_activation_offloading` 加 `offload_modules`（`core_attn / attn_proj / expert_fc1 / moe_act / attn_norm / mlp_norm / qkv_linear` 等，实现在 `megatron/core/pipeline_parallel/fine_grained_activation_offload.py`）。PyTorch 原生是 `torch/autograd/graph.py` 的 `save_on_cpu` saved-tensor hooks。把选择性重计算放进 `save_on_cpu` 里会直接抛 `RuntimeError`，要给 `checkpoint()` 传 `respect_saved_tensors_hooks=` 说清楚想要哪种行为。
 
 torchtitan 的激活 offload（`torchtitan/distributed/activation_offload.py`）是重计算策略的一部分：每个保留下来的 region 除了「存 GPU」，还可以选「搬到 CPU」。官方 recipe `llama3_8b_activation_offload()` 搬走 block 输入和 attention 的全部 region：
 
@@ -541,7 +562,7 @@ recipe 的注释给出一组实测：4 张 GB300、FSDP、每 rank 8K token，�
 >
 > 两处不一样。一是这段缓冲不是可以随时换掉的数组：`_ParamAndGradBuffer` 在 DDP 包装模型时就分配好一整段连续显存，每个 bucket 只是它上面的一个视图，大小定下来就不改了。二是"刷"不能 fire-and-forget：优化器更新之前必须等全部 bucket 的通信完成，所以 bucket 大小不只影响吞吐，还决定反向结束后有多少通信没有计算可盖——它既是吞吐旋钮，也是延迟旋钮。
 
-有一个陷阱：梯度累积期间不能 reduce。$$m$$ 个 micro-batch 只有最后一个的反向该触发通信，前 $$m-1$$ 个要关掉——Megatron 在 `schedules.py` 里通过 `no_sync_func` / `disable_grad_sync()` / `enable_grad_sync()` 做这件事；FSDP2 是 `set_requires_gradient_sync(False)`（`torch/distributed/fsdp/_fully_shard/_fully_shard.py` 的 `FSDPModule`），并可用 `set_reshard_after_backward(False)` 让累积期间不重新分片参数、省掉下一次 all-gather。**重叠只在最后一个 micro-batch 的反向里发生**，所以 DP 通信能藏起来的上限是"一次反向的时间"，$$m$$ 越大这个上限相对越宽松。同一根时间轴上一个 step 的两条 stream（以 4 个 bucket 为例）：
+有一个陷阱：梯度累积期间不能 reduce。$$m$$ 个 micro-batch 只有最后一个的反向该触发通信，前 $$m-1$$ 个要关掉——Megatron 在 `schedules.py` 里通过 `no_sync_func` / `disable_grad_sync()` / `enable_grad_sync()` 做这件事；FSDP2 是 `set_requires_gradient_sync(False)`（`torch/distributed/fsdp/_fully_shard/_fully_shard.py` 的 `FSDPModule`），并可用 `set_reshard_after_backward(False)` 让累积期间不重新分片参数、省掉下一次 all-gather。**重叠只在最后一个 micro-batch 的反向里发生**，这段窗口约占一个 step 计算的 $$\frac{2}{3m}$$——$$m$$ 越大，窗口相对越短、越紧。交错调度稍好一些：每个 chunk 在自己最后一个 micro-batch 的反向结束后就可以归约，窗口约是第一个 stage 的 cooldown 段（候选 A 是 18 个 chunk 的反向，约 0.5 s），盖得住 0.18 s 的 fp32 reduce-scatter。同一根时间轴上一个 step 的两条 stream（以 4 个 bucket 为例）：
 
 ![一个 step 内计算与通信两条 stream 的时间轴](/img/in-post/thousand-gpu-configuration-compute-comm-two-streams-timeline.svg)
 
@@ -550,7 +571,7 @@ RS = reduce-scatter 梯度，AG = all-gather 更新后的参数；bucket 按反�
 **说明**：
 
 1. 前 $$m-1$$ 个 micro-batch 通信流是空的。
-2. 最后一个 bucket（b0，最前面几层）算完时反向已经结束，它的 reduce-scatter 没有计算可以盖，是必然暴露的尾部（第六章第 3 节预算里的"DP 尾部 0.05–0.1 s"）。
+2. 最后一个 bucket（b0，最前面几层）算完时反向已经结束，它的 reduce-scatter 没有计算可以盖，是必然暴露的尾部（第二章第 7 节预算里的"DP 尾部 0.05–0.1 s"）。
 3. all-gather 要等优化器更新完，所以它盖住的是**下一个 step** 的前向：前向从第 1 层开始算，b0 恰好也是第 1 层附近的参数，顺序天然匹配。
 4. b0 自己的 all-gather 盖不住。默认配置（`overlap_param_gather` 打开、`align_param_gather` 不开）下，`DistributedOptimizer.step_with_ready_grads()` 不发 all-gather；下一 step 第一个模块的前向 pre-hook 调 `_ParamAndGradBucketGroup.finish_param_sync()`，发现 b0 还没发出，当场发出并等它完成，然后才异步发出 b1。所以头部也暴露一个 bucket 的 all-gather，从 b1 起才与前向重叠。
 
@@ -597,11 +618,11 @@ $$T_{ideal}$$ 是模型 FLOP 除以标称峰值（候选 A：1.86 s），七个 
 |---|---|---|
 | 1 PP 气泡 | 计算 stream 空，通信 stream 上只有 SendRecv 在等 | p2p 独占时间（无计算 kernel 并行的 SendRecv 时长） |
 | 2 未重叠通信 | 计算 stream 空，通信 stream 上是 AllGather/ReduceScatter | 集合通信独占时间 |
-| 3 重计算 | 反向区间里出现与前向同形状的 GEMM/attention kernel | 反向 GEMM 时间 − 2 × 前向 GEMM 时间（正值部分） |
+| 3 重计算 | 反向里出现与前向同形状的 GEMM/attention kernel | 按发射位置分前向、反向：反向发射的 GEMM 时间 − 2 × 前向发射的 GEMM 时间（正值部分），加反向发射的注意力前向 kernel |
 | 4 数据等待 | 两个 step 之间、CPU 线程停在 DataLoader.__next__，GPU 全空 | step 边界处的 GPU 空隙 ∩ DataLoader op 区间 |
-| 5 kernel 效率 | kernel 都在跑，但每个 GEMM 的 FLOP/时长 低于峰值；非 GEMM 多 | 计算 kernel 总时长 − T_ideal |
+| 5 kernel 效率 | kernel 都在跑，但每个 GEMM 的 FLOP/时长 低于峰值；非 GEMM 多 | 计算 kernel 总时长 − T_ideal − 重计算 |
 | 6 CPU 发射开销 | 计算 stream 有细碎空隙，CPU 线程在忙（Python / aten 调度） | GPU 全空 且 不在 DataLoader 中 的空隙 |
-| 7 straggler | 集合通信 kernel 时长 ≫ 字节数/带宽；跨 rank 计算时间不一致 | 多 rank trace：计算时长的 max − median；或集合通信时长 − 理论传输时间 |
+| 7 straggler | 集合通信 kernel 时长 ≫ 字节数/带宽；跨 rank 计算时间不一致 | 同一 stage 的多 rank trace：最慢 rank 的计算时长 − 本 rank 的，以本 rank 暴露的集合通信时间为上限 |
 
 Table: 时间线上的各项开销与测法
 
@@ -620,7 +641,7 @@ flowchart TB
     Q3 -- "是" --> R1["① PP 气泡"]
     Q3 -- "否，集合通信" --> Q4{"时长 ≈ 字节数 / 带宽？"}
     Q4 -- "是" --> R2["② 未重叠通信"]
-    Q4 -- "否，远超" --> R7["<b>⑦ straggler</b><br/>多 rank trace 比计算时长 max − median 确认"]
+    Q4 -- "否，远超" --> R7["<b>⑦ straggler</b><br/>多 rank trace 比计算时长确认"]
     Q2 -- "否，GPU 全空" --> Q6{"CPU 线程停在 DataLoader？"}
     Q6 -- "是" --> R4["④ 数据等待"]
     Q6 -- "否，在 Python / aten 调度" --> R6["⑥ CPU 发射开销"]
@@ -642,7 +663,7 @@ flowchart TB
 
 ### 4. 重计算
 
-反向区间（从第一个 `autograd::engine::evaluate_function` CPU op 到优化器 step 之前）的 GEMM 时长正常是前向的两倍（dgrad + wgrad）。全量重计算后反向区间会多出一整份前向的 GEMM 和 attention kernel，比值变成三倍；选择性重计算多出的是非 GEMM kernel（softmax、mask、dropout）。测法就是"反向 GEMM 时间 − 2 × 前向 GEMM 时间"，正值部分是重计算的 GEMM 代价；非 GEMM 部分用同样的差法。**这项没有"正常范围"，只有"是否必要"**：先用 `torch.cuda.memory_stats()` 的 `allocated_bytes.all.peak` 确认关掉重计算是否真的放不下，再决定；很多任务开着 selective 只是因为示例配置里有。
+反向的 GEMM 时长正常是前向的两倍（dgrad + wgrad）。梯度累积和 1F1B 下前向、反向交替进行，不能按时间切出一个"反向区间"，要按 kernel 是谁发射的来分：kernel 与 CPU 侧的 `cudaLaunchKernel` 共用一个 correlation id，发射点落在 `autograd::engine::evaluate_function` 里的就是反向。全量重计算后反向里会多出一整份前向的 GEMM 和 attention kernel，GEMM 比值变成三倍；Megatron 的 selective 重算 `core_attn`，多出的是出现在反向里的注意力前向 kernel（FlashAttention 的 `flash_fwd`、cuDNN 的 `fprop`）。测法是"反向 GEMM 时间 − 2 × 前向 GEMM 时间"的正值部分，加上反向里发射的注意力前向 kernel 时间。**这项没有"正常范围"，只有"是否必要"**：先用 `torch.cuda.memory_stats()` 的 `allocated_bytes.all.peak` 确认关掉重计算是否真的放不下，再决定；很多任务开着 selective 只是因为示例配置里有。
 
 ### 5. 数据等待
 
@@ -650,9 +671,9 @@ flowchart TB
 
 ### 6. kernel 效率与 GEMM 形状
 
-计算 kernel 的总时长减去 $$T_{ideal}$$ 是"kernel 层面的损失"，它有两个来源：GEMM 没跑到峰值，以及非 GEMM kernel（norm、RoPE、SwiGLU 激活、residual add、loss、优化器）占的时间——后者在模型 FLOP 里几乎不计，却实实在在占时间。测法：按 kernel 名把计算 kernel 分成 GEMM（名字含 `gemm / cutlass / nvjet / Cijk`）、attention（`flash / fmha / attention`）和其他；GEMM 的达峰率用 `record_shapes` 记录的 `aten::mm` 输入维度算 $$2MNK$$ 除以时长再除以峰值；其他 kernel 的时长直接就是损失。
+计算 kernel 的总时长减去 $$T_{ideal}$$ 与重计算那一项，是"kernel 层面的损失"，它有两个来源：GEMM 没跑到峰值，以及非 GEMM kernel（norm、RoPE、SwiGLU 激活、residual add、loss、优化器）占的时间——后者在模型 FLOP 里几乎不计，却实实在在占时间。测法：按 kernel 名把计算 kernel 分成 GEMM（名字含 `gemm / cutlass / nvjet / Cijk`）、attention（`flash / fmha / attention`）和其他；GEMM 的达峰率用 `record_shapes` 记录的 `aten::mm` 输入维度算 $$2MNK$$ 除以时长再除以峰值；其他 kernel 的时长直接就是损失。
 
-GEMM 形状不友好的典型：M 维太小（$$b=1$$ 且 TP 大）、N 或 K 不是 64/128 的倍数（词表 128256 / 8 = 16032 不是 128 的倍数，lm_head 的 GEMM 会掉一档；Megatron 的 `--make-vocab-size-divisible-by` 就是为此）、GQA 的 KV 投影 N 维只有 $$8 \times 128 / t = 128$$。处置：调整 $$b$$、pad 词表、把 QKV 三个投影融合成一个 GEMM（Megatron 与 torchtitan 都默认 `fuse_qkv`）。非 GEMM 部分的处置是第七章的融合。
+GEMM 形状不友好的典型：M 维太小（$$s \cdot b$$ 只有几百，短序列时出现；本篇 $$b = 1$$ 时已是 8192）、N 或 K 不是 64/128 的倍数（词表 128256 / 8 = 16032 不是 128 的倍数，lm_head 的 GEMM 会掉一档；Megatron 的 `--make-vocab-size-divisible-by` 就是为此）、GQA 的 KV 投影 N 维只有 $$8 \times 128 / t = 128$$。处置：调整 $$b$$、pad 词表、把 QKV 三个投影融合成一个 GEMM（Megatron 与 torchtitan 都默认 `fuse_qkv`）。非 GEMM 部分的处置是第七章的融合。
 
 ### 7. CPU 发射开销
 
@@ -674,14 +695,15 @@ GPU 计算 stream 上有空隙、CPU 线程在忙、又不在 DataLoader 里—�
 
 | 项 | 预算（第二章第 7 节） | "实测" | 超出 | 折成 MFU 点 | 现象与归因 | 处置 |
 |---|---|---|---|---|---|---|
+| 理论计算时间 $$T_{ideal}$$ | 1.86 s | 1.86 s | 0 | 0 | 模型 FLOP / 标称峰值，不随配置变 | — |
 | 1 PP 气泡 | 0.14 s | 0.22 s | +0.08 | 0.6 | 首尾 stage 各多算 embedding / lm_head+loss，其余 stage 等 | 首尾 stage 少放 1 层 |
-| 2 未重叠通信 | 0.40 s | 0.80 s | +0.40 | 2.9 | --overlap-grad-reduce / --overlap-param-gather 没开，DP 全暴露；<br/>tp_comm_overlap 没开，TP 独占接近 0.67 s 上界 | 开两个 overlap；开 tp_comm_overlap |
+| 2 未重叠通信 | 0.40 s | 0.80 s | +0.40 | 2.9 | --overlap-grad-reduce / --overlap-param-gather 没开，DP 0.26 s 全暴露；<br/>tp_comm_overlap 没开，TP 独占 0.54 s（上界 0.67 s） | 开两个 overlap；开 tp_comm_overlap |
 | 3 重计算 | 0 | 0.12 s | +0.12 | 0.9 | 示例配置带着 --recompute-granularity selective，TE fused attention 下白算 | 关掉；用 memory_stats 确认放得下 |
 | 4 数据等待 | 0 | 0.05 s | +0.05 | 0.4 | 在线 tokenize，2 个 worker | 离线 tokenize<br/>worker 数 ≥ 4<br/>pin_memory |
-| 5 kernel 效率 | 3.00 s | 3.20 s | +0.20 | 1.4 | --no-bias-swiglu-fusion / --no-rope-fusion 被示例脚本带进来；词表未 pad | 去掉两个 no-fusion；--make-vocab-size-divisible-by 128 |
-| 6 CPU 发射开销 | 0.20 s | 0.42 s | +0.22 | 1.6 | b=1、无 CUDA graph、每 step 数千个小 kernel | cuda_graph_impl=local；或 b=2 配 v 更大 |
+| 5 kernel 效率 | 1.14 s | 1.34 s | +0.20 | 1.4 | --no-bias-swiglu-fusion / --no-rope-fusion 被示例脚本带进来；词表未 pad | 去掉两个 no-fusion；--make-vocab-size-divisible-by 128 |
+| 6 CPU 发射开销 | 0.20 s | 0.42 s | +0.22 | 1.6 | b=1、无 CUDA graph、每 step 数千个小 kernel | cuda_graph_impl=local |
 | 7 straggler | 0.10 s | 0.41 s | +0.31 | 2.2 | 节点 37 一张卡持续降频，所有 DP reduce-scatter 等它 | 隔离该节点（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)）<br/>开训前跑 gpu_sniff_test |
-| 七项之外 | 0.59 s | 0.59 s | 0 | 0 | 优化器、日志等没有单列的时间 | 不处理 |
+| 七项之外的余量 | 0.59 s | 0.59 s | 0 | 0 | 第二章第 7 节另留的余量：优化器、日志、stage 不均衡、抖动 | 不处理 |
 | 合计 | 4.43 s → 42% | 5.81 s → 32% | +1.38 | 10 |  |  |
 
 Table: 缺的 10 个 MFU 点的拆解表（构造）
@@ -877,28 +899,34 @@ def tp2_none_asynctp():
 
 ### 3. 七项分桶：`mfu_breakdown.py`
 
-`mfu_breakdown.py` 读一个或多个 rank 的 Chrome trace，按第六章第 1 节的表分桶。它只依赖标准库，输入是 `torch.profiler` 导出的 JSON（事件有 `ph / cat / name / ts / dur / args`），定位 `ProfilerStep#N` 区间后在其中做区间并集运算：
+`mfu_breakdown.py` 读一个或多个 rank 的 Chrome trace，按第六章第 1 节的表分桶。它只依赖标准库，输入是 `torch.profiler` 导出的 JSON（事件有 `ph / cat / name / ts / dur / args`），定位第一个 `ProfilerStep#N` 区间后在其中做区间并集运算。它有适用条件：eager 模式（CUDA graph 关）、kernel 带 correlation id、多 rank 时传同一个 stage 的 rank，写在脚本开头：
 
 ```python title="mfu_breakdown.py：把 trace 按七项分桶"
 #!/usr/bin/env python3
 """train-ledger/mfu_breakdown.py — 把一个 step 的 torch.profiler trace 按七项 MFU 损失分桶。
 
-用法：python mfu_breakdown.py --ideal-s 0.0 --trace rank0.json [--trace rank3.json ...]
+用法：python mfu_breakdown.py --ideal-s 1.86 --trace rank0.json [--trace rank3.json ...]
   --ideal-s   模型 FLOP / 标称峰值 得到的理论计算时间（秒）；由 ledger.flops 算出后传入
-分桶（每项单位：秒；只统计第一个完整的 ProfilerStep 区间）：
-  bubble        通信 stream 上无计算并行的 p2p(SendRecv) 时间
-  comm_exposed  无计算并行的集合通信时间
-  recompute     反向区间 GEMM 时间 − 2 × 前向区间 GEMM 时间（正值部分）
+  第一个 --trace 是被分析的 rank，其余 rank 只用来比计算时长（同一个 stage 的 rank）
+适用条件：eager 模式的 trace（CUDA graph 关）；kernel 与 cudaLaunchKernel 带 correlation id；
+  CPU 侧有 autograd::engine::evaluate_function 事件。只统计第一个完整的 ProfilerStep 区间。
+分桶（单位：秒；七项加 ideal 正好等于 step 时间）：
+  bubble        无计算并行的 p2p(SendRecv) 时间
+  comm_exposed  无计算、无 p2p 并行的集合通信时间，扣掉 straggler 那部分
+  recompute     反向里发射的 GEMM 时间 − 2 × 前向里发射的 GEMM 时间（正值部分）
+                + 反向里发射的注意力前向 kernel（名字含 fwd / fprop）时间
   data_wait     GPU 全空 ∩ CPU 处于 DataLoader.__next__
-  kernel_eff    计算 kernel 总时长 − ideal_s
+  kernel_eff    计算 kernel 并集时长 − ideal_s − recompute
   cpu_launch    GPU 全空、且不在 DataLoader 中
-  straggler     多 rank 时：计算时长 max − median（单 rank 时为 0，另打印每个集合通信的最长等待）
+  straggler     本 rank 在集合通信里等最慢 rank 的时间：min(各 rank 计算时长 max − 本 rank, comm_exposed)
 """
-import argparse, json, statistics
-from bisect import bisect_left
+import argparse, json
+from bisect import bisect_right
 
 GEMM = ("gemm", "cutlass", "nvjet", "Cijk", "xmma", "sm90_", "wgmma")
 ATTN = ("flash", "fmha", "attention", "sdpa")
+ATTN_FWD = ("fwd", "fprop", "forward")
+BWD = "autograd::engine::evaluate_function"
 
 def union(iv):
     iv = sorted(iv); out = []
@@ -910,7 +938,7 @@ def union(iv):
 def total(iv): return sum(e - s for s, e in iv)
 
 def subtract(a, b):
-    """区间集合 a 减去 b。"""
+    """区间集合 a 减去 b（两者都已 union 过）。"""
     out = []
     for s, e in a:
         cur = s
@@ -925,66 +953,86 @@ def subtract(a, b):
 def intersect(a, b): return subtract(a, subtract(a, b))
 
 def load_step(path):
-    ev = json.load(open(path))["traceEvents"]
-    steps = sorted(e for e in ev if e.get("ph") == "X" and str(e.get("name", "")).startswith("ProfilerStep#"))
+    ev = [e for e in json.load(open(path))["traceEvents"] if e.get("ph") == "X"]
+    steps = sorted((e for e in ev if str(e.get("name", "")).startswith("ProfilerStep#")),
+                   key=lambda e: e["ts"])
     if not steps: raise SystemExit(f"{path}: no ProfilerStep annotation")
-    st = steps[0]; t0, t1 = st["ts"], st["ts"] + st["dur"]
-    inside = [e for e in ev if e.get("ph") == "X" and t0 <= e["ts"] < t1 and e.get("dur", 0) > 0]
-    return t0, t1, inside
+    t0, t1 = steps[0]["ts"], steps[0]["ts"] + steps[0]["dur"]
+    return t0, t1, ev
+
+def phase_of_kernels(kern, ev):
+    """按 correlation id 找到发射这个 kernel 的 CPU 调用，看它是否落在同一线程的 autograd 反向节点里。"""
+    launch = {e["args"]["correlation"]: e for e in ev
+              if e.get("cat") == "cuda_runtime" and "correlation" in e.get("args", {})}
+    bwd = {}
+    for e in ev:
+        if e.get("cat") == "cpu_op" and e["name"].startswith(BWD):
+            bwd.setdefault((e["pid"], e["tid"]), []).append((e["ts"], e["ts"] + e["dur"]))
+    for k in bwd: bwd[k] = union(bwd[k])
+    starts = {k: [s for s, _ in v] for k, v in bwd.items()}
+    phase, unmatched = {}, 0
+    for k in kern:
+        l = launch.get(k.get("args", {}).get("correlation"))
+        if l is None: unmatched += 1; continue
+        key = (l["pid"], l["tid"]); iv = bwd.get(key, [])
+        i = bisect_right(starts.get(key, []), l["ts"]) - 1
+        phase[id(k)] = "bwd" if i >= 0 and l["ts"] < iv[i][1] else "fwd"
+    return phase, unmatched, bool(bwd)
 
 def classify(t0, t1, ev):
-    us = lambda e: [e["ts"], e["ts"] + e["dur"]]
-    kern = [e for e in ev if e.get("cat") == "kernel"]
-    nccl = [e for e in kern if e["name"].startswith("ncclDevKernel") or "nccl" in e["name"].lower()]
-    p2p = [e for e in nccl if "SendRecv" in e["name"]]
+    us = lambda e: [max(e["ts"], t0), min(e["ts"] + e["dur"], t1)]
+    inside = [e for e in ev if e["ts"] < t1 and e["ts"] + e.get("dur", 0) > t0 and e.get("dur", 0) > 0]
+    kern = [e for e in inside if e.get("cat") == "kernel"]
+    nccl = [e for e in kern if "nccl" in e["name"].lower()]
+    p2p = [e for e in nccl if "Send" in e["name"] or "Recv" in e["name"]]
     coll = [e for e in nccl if e not in p2p]
     comp = [e for e in kern if e not in nccl]
     gemm = [e for e in comp if any(k in e["name"] for k in GEMM)]
     attn = [e for e in comp if any(k in e["name"].lower() for k in ATTN)]
     comp_u, p2p_u, coll_u = union(map(us, comp)), union(map(us, p2p)), union(map(us, coll))
-    busy_u = union(comp_u + p2p_u + coll_u)
-    idle_u = subtract([[t0, t1]], busy_u)
-
-    cpu = [e for e in ev if e.get("cat") in ("cpu_op", "user_annotation", "python_function")]
+    idle_u = subtract([[t0, t1]], union(comp_u + p2p_u + coll_u))
+    cpu = [e for e in inside if e.get("cat") in ("cpu_op", "user_annotation", "python_function")]
     loader_u = union([us(e) for e in cpu if "DataLoader" in e["name"] or "__next__" in e["name"]])
-    autograd = [e for e in cpu if e["name"].startswith("autograd::engine::evaluate_function")]
-    bwd_start = min((e["ts"] for e in autograd), default=t1)
-    fwd_gemm = sum(e["dur"] for e in gemm if e["ts"] < bwd_start)
-    bwd_gemm = sum(e["dur"] for e in gemm if e["ts"] >= bwd_start)
-
-    r = {}
-    r["step_s"] = (t1 - t0) / 1e6
-    r["compute_s"] = total(comp_u) / 1e6
-    r["gemm_s"], r["attn_s"] = sum(e["dur"] for e in gemm) / 1e6, sum(e["dur"] for e in attn) / 1e6
-    r["bubble"] = total(subtract(p2p_u, comp_u)) / 1e6
-    r["comm_exposed"] = total(subtract(coll_u, union(comp_u + p2p_u))) / 1e6
-    r["recompute"] = max(0.0, bwd_gemm - 2 * fwd_gemm) / 1e6
-    r["data_wait"] = total(intersect(idle_u, loader_u)) / 1e6
-    r["cpu_launch"] = total(subtract(idle_u, loader_u)) / 1e6
-    r["coll_max_s"] = max((e["dur"] for e in coll), default=0) / 1e6
-    r["n_kernels"] = len(comp)
+    phase, unmatched, has_bwd = phase_of_kernels(comp, ev)
+    fwd_mm = sum(e["dur"] for e in gemm if phase.get(id(e)) == "fwd")
+    bwd_mm = sum(e["dur"] for e in gemm if phase.get(id(e)) == "bwd")
+    attn_rec = sum(e["dur"] for e in attn if phase.get(id(e)) == "bwd"
+                   and any(k in e["name"].lower() for k in ATTN_FWD))
+    r = {"step_s": (t1 - t0) / 1e6, "compute_s": total(comp_u) / 1e6,
+         "gemm_s": sum(e["dur"] for e in gemm) / 1e6, "attn_s": sum(e["dur"] for e in attn) / 1e6,
+         "bubble": total(subtract(p2p_u, comp_u)) / 1e6,
+         "comm_exposed": total(subtract(coll_u, union(comp_u + p2p_u))) / 1e6,
+         "recompute": (max(0.0, bwd_mm - 2 * fwd_mm) + attn_rec) / 1e6 if has_bwd else 0.0,
+         "data_wait": total(intersect(idle_u, loader_u)) / 1e6,
+         "cpu_launch": total(subtract(idle_u, loader_u)) / 1e6,
+         "n_kernels": len(comp), "unmatched": unmatched, "has_bwd": has_bwd}
     return r
+
+def breakdown(paths, ideal_s):
+    rs = [classify(*load_step(p)) for p in paths]
+    r = rs[0]
+    wait = max(x["compute_s"] for x in rs) - r["compute_s"]
+    straggler = min(max(0.0, wait), r["comm_exposed"])
+    rows = [("1 bubble (p2p only)", r["bubble"]), ("2 comm exposed", r["comm_exposed"] - straggler),
+            ("3 recompute", r["recompute"]), ("4 data wait", r["data_wait"]),
+            ("5 kernel efficiency", r["compute_s"] - ideal_s - r["recompute"]),
+            ("6 cpu launch / idle", r["cpu_launch"]), ("7 straggler (multi-rank)", straggler)]
+    return r, rows
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--trace", action="append", required=True)
     ap.add_argument("--ideal-s", type=float, required=True, help="model FLOPs / nominal peak, seconds")
     a = ap.parse_args()
-    rs = [classify(*load_step(p)) for p in a.trace]
-    r = rs[0]
-    comp = [x["compute_s"] for x in rs]
-    straggler = (max(comp) - statistics.median(comp)) if len(rs) > 1 else 0.0
-    kernel_eff = max(0.0, r["compute_s"] - a.ideal_s)
-    rows = [("1 bubble (p2p only)", r["bubble"]), ("2 comm exposed", r["comm_exposed"]),
-            ("3 recompute", r["recompute"]), ("4 data wait", r["data_wait"]),
-            ("5 kernel efficiency", kernel_eff), ("6 cpu launch / idle", r["cpu_launch"]),
-            ("7 straggler (multi-rank)", straggler)]
+    r, rows = breakdown(a.trace, a.ideal_s)
     print(f"step {r['step_s']:.3f}s  ideal {a.ideal_s:.3f}s  MFU {100*a.ideal_s/r['step_s']:.1f}%  "
-          f"kernels {r['n_kernels']}  gemm {r['gemm_s']:.3f}s attn {r['attn_s']:.3f}s  longest collective {r['coll_max_s']*1e3:.1f} ms")
+          f"kernels {r['n_kernels']}  gemm {r['gemm_s']:.3f}s attn {r['attn_s']:.3f}s")
+    if not r["has_bwd"]: print("  warning: no autograd::engine events (CUDA graph on?) -> recompute not measured")
+    if r["unmatched"]: print(f"  warning: {r['unmatched']} kernels without a matching launch (no correlation id)")
     for name, v in rows:
         print(f"  {name:<28} {v:7.3f} s   {100*v/r['step_s']:5.1f}% of step   {100*v*a.ideal_s/r['step_s']**2:5.2f} MFU pts")
     acct = a.ideal_s + sum(v for _, v in rows)
-    print(f"  accounted {acct:.3f}s of {r['step_s']:.3f}s  (residual {r['step_s']-acct:+.3f}s = overlap double-count / unclassified)")
+    print(f"  ideal + seven = {acct:.3f}s of {r['step_s']:.3f}s step")
 
 if __name__ == "__main__":
     main()
@@ -993,12 +1041,14 @@ if __name__ == "__main__":
 **说明**：
 
 1. "MFU pts" 一列按 $$\Delta_i \cdot T_{ideal} / T_{step}^2$$ 折算——把该项归零后 MFU 的一阶提升量。
-2. kernel 效率项用 `ideal_s` 作基准，所以它把 GEMM 未达峰与非 GEMM kernel 两者都算进去，想分开看就对照 `gemm_s / attn_s` 与总 `compute_s`。
-3. `recompute` 用"反向 GEMM 超出前向两倍"的差法，只对重算矩阵乘法的策略有效：`FullActivationRematConfig` 会读出一整份前向；torchtitan 的默认策略和 Megatron 的 selective 只重算非 GEMM，读数接近 0，代价藏在 `kernel_eff` 里。
-4. 它靠 `autograd::engine` 事件找反向的起点，所以要用 `*_eager` 那几组的 trace；`*_graph` 组重放时没有 CPU 事件，只比 step 时间。
-5. 最后一行的 residual 是自检：七项加理论时间应当接近 step 时间，差得多说明分类规则（GEMM 名字模式、DataLoader op 名）需要按你的 trace 调整——kernel 名字随 cuBLAS/TE 版本变，这份列表不是权威。
+2. **kernel 效率是余项**：计算 kernel 的并集时长减去 `ideal_s` 与重计算。计算、p2p 独占、集合通信独占、GPU 全空四段正好拼满一个 step，所以最后一行 ideal 加七项恒等于 step 时间——这是账目闭合，不是校验。分得对不对，要看 GEMM、注意力、DataLoader 的名字模式能不能对上你的 trace；kernel 名字随 cuBLAS / TE 版本变，这份列表不是权威。
+3. **前向、反向按发射位置分**：每个计算 kernel 按 correlation id 对回 CPU 侧发射它的 `cudaLaunchKernel`，发射点落在同一线程的 `autograd::engine::evaluate_function` 里算反向，否则算前向。梯度累积、1F1B 里前向反向交替、GPU 落后 CPU 几十毫秒，都不会分错。
+4. **重计算只认得两种形状**：反向 GEMM 超出前向两倍的部分（`FullActivationRematConfig`、Megatron full），和反向里发射的注意力前向 kernel（Megatron selective）。torchtitan 的默认策略只重算逐元素运算，读数接近 0，代价留在 `kernel_eff` 里。
+5. **要用 `*_eager` 那几组的 trace**：`*_graph` 组重放时没有 CPU 事件，脚本会打印警告，只比 step 时间。
+6. **straggler 只比同一个 stage**：第一个 `--trace` 是被分析的 rank，其余传同一个 stage 的 rank。最慢 rank 的计算时长比本 rank 多出的部分，就是本 rank 在集合通信里等它的时间，以本 rank 暴露的集合通信时间为上限，从 `comm_exposed` 里扣出来。不同 stage 的计算量本来就不一样，不能混在一起比。
+7. **用合成 trace 验证过**：m = 1 与 m = 4 的全量重计算、m = 4 的选择性重计算、不重计算的 m = 4、GPU 落后 CPU 15 ms、两个 `ProfilerStep`、两个 rank 一快一慢，七项都按构造值读出。
 
-在 8 卡上应当能看到四条**定性**规律（数字随机器而异，这里不给）：
+在 8 卡上应当能看到五条**定性**规律（数字随机器而异，这里不给）：
 
 1. `tp2` 比 `tp1` 的 `comm_exposed` 明显更高——TP 通信在 8 卡内走 NVLink，但 8B 模型的 GEMM 太小，盖不住它；`asynctp` 能把它压回去一部分。
 2. `full` 的 `recompute` 接近一份前向 GEMM 的时间；`default` 与 `none` 的 `recompute` 都接近 0，峰值显存 `default` 更低。
@@ -1017,31 +1067,41 @@ from ledger.memory import state_bytes                     # 《训练任务的�
 from ledger.flops import step_time_lower_bound            # 《训练任务的状态解剖》：(6N + 6Lhs) / 峰值
 from ledger.parallel import ParallelConfig, place, activation_bytes_per_layer  # 《并行策略全景》
 
+
+def in_flight_layers(cfg, L=80):
+    """第一个 stage 在途的层数：Megatron 交错 1F1B 的 warmup chunk 数 + 1（第二章第 3 节）。"""
+    if cfg.pp == 1:
+        return L
+    chunks = min(cfg.num_microbatches * cfg.vp, 2 * (cfg.pp - 1) + (cfg.vp - 1) * cfg.pp + 1)
+    return chunks * L // (cfg.pp * cfg.vp)
+
 model = llama3_70b()
-st = state_bytes(model, precision="bf16", optimizer="adam")
+st = state_bytes(model, precision="bf16-fp32grad", optimizer="adam")   # 梯度按 fp32 归约：Megatron 与 torchtitan 的默认
 B_TOKENS = 4 * 2**20
 for cfg in (ParallelConfig(tp=8, pp=4, dp=32, zero_stage=1, micro_batch=1, num_microbatches=16, vp=4),
             ParallelConfig(tp=8, pp=2, dp=64, zero_stage=1, micro_batch=1, num_microbatches=8, vp=4),
-            ParallelConfig(tp=8, dp=128, zero_stage=3, micro_batch=1, num_microbatches=4)):   # 候选 C 的 FSDP 版
+            ParallelConfig(tp=8, dp=128, zero_stage=3, micro_batch=1, num_microbatches=4),          # FSDP128 默认档
+            ParallelConfig(tp=8, dp=128, zero_stage=3, micro_batch=1, num_microbatches=4,
+                           defer_grad_reduction=True, reshard_after_forward=False)):               # 第 ③ 档
     pl = place(model, st, cfg)                            # 每卡常驻状态 + 每 step 分项通信 + 气泡率
-    act = activation_bytes_per_layer(model, cfg) * model.layers / cfg.pp   # 一个 micro-batch 的在途激活（不重计算）
+    act = activation_bytes_per_layer(model, cfg) * 1.2 * in_flight_layers(cfg)   # Llama 式层 ×1.2，不重计算
     t_ideal = step_time_lower_bound(model, tokens_per_step=B_TOKENS, n_gpus=1024)   # 989 TFLOPS 标称
     ib_bytes = pl.total_bytes("dp") + pl.total_bytes("pp")
     ...  # 把 8 卡测到的比率（TP 藏住比例、CPU 开销/kernel、CUDA graph 收益）乘到 pl.comms 与 t_ideal 上，输出第二章第 7 节那张预算表
 ```
 
-调用方式就是这几行：`ParallelConfig(tp, pp, dp, cp, ep, zero_stage, micro_batch, num_microbatches, vp)` 描述一种放置，`place()` 返回每卡常驻状态、按维度和原语分项的通信量与气泡率，`activation_bytes_per_layer()` 给出激活；重计算与 offload 的折减是本篇加在这两个数上的系数。第二章的推导表就是它的输出加上第二章第 7 节的预算表。做完这一步，读者手上有：一份在 8 卡上验证过比率、用账本外推到 1024 卡的配置，以及一个能把任何一份 trace 拆成七项的脚本——这是接手一个千卡任务时用来"第一天就知道 MFU 为什么不到预期"的工具。
+调用方式就是这几行：`ParallelConfig(tp, pp, dp, cp, ep, zero_stage, micro_batch, num_microbatches, vp)` 描述一种放置，ZeRO-3 再用 `defer_grad_reduction`、`reshard_after_forward` 选第二章第 4 节的三档；`place()` 返回每卡常驻状态、按维度和原语分项的通信量与气泡率，`activation_bytes_per_layer()` 给出标准层的激活，Llama 式层的 1.2 与在途层数写在脚本里；重计算与 offload 的折减是本篇加在这两个数上的系数。账本按 $$(n-1)/n$$ 计集合通信，算出的 DP 量比第二章的估算小约 3%（候选 A 是 12.8 GB 对 13.2 GB），其余与推导表一致。做完这一步，读者手上有：一份在 8 卡上验证过比率、用账本外推到 1024 卡的配置，以及一个能把 eager 模式的 trace 拆成七项的脚本——这是接手一个千卡任务时用来"第一天就知道 MFU 为什么不到预期"的工具。
 
 ## 十、本文小结
 
 ### 1. 要点回顾
 
 - **推导顺序**：TP（NVLink 域 8，开 SP）→ PP（放下 N/(t·p) + 在途激活，交错调度压气泡）→ DP（用满卡；每卡 token 少选 ZeRO-1 不选 FSDP）→ CP（s ≥ 32K）。
-- **70B / 1024 卡**：候选 A：TP8/PP4(v=4)/DP32，b=1，m=16，气泡 4.7%，每卡 ~49 GB 不重计算；候选 B：TP8/PP2(v=4)/DP64，m=8，~62 GB。FSDP128 版每 step 每卡 ~175 GB 节点间通信、3.5 s，压不住——每卡 4096 token 太少。理论 1.86 s/step；目标 42% ≈ 4.43 s ≈ 95 万 token/s。
-- **三个 batch**：B = d·b·m；B 是算法参数；PP 下 m 既是 micro-batch 数也是梯度累积步；b 小 GEMM 差、b 大气泡大，通常 1 或 2。
+- **70B / 1024 卡**：候选 A：TP8/PP4(v=4)/DP32，b=1，m=16，气泡 4.7%，每卡 ~55 GB 不重计算；候选 B：TP8/PP2(v=4)/DP64，m=8，~66 GB。FSDP128 版的通信看累积期间的开关：默认每 step 每卡 ~282 GB 节点间通信、5.6 s，压不住；推迟归约并且前向后不重新分片能降到 35–53 GB，但每卡显存到 72–89 GB——每卡 4096 token 太少。理论 1.86 s/step；七项预算相加约 3.84 s（48%），另留 0.59 s 余量，目标 42% ≈ 4.43 s ≈ 95 万 token/s。
+- **三个 batch**：B = d·b·m；B 是算法参数；PP 下 m 既是 micro-batch 数也是梯度累积步；b 小 kernel 短、CPU 发射占比高，b 大激活与气泡涨；本例不重计算只能 b = 1。
 - **重计算**：全量 +33% FLOP 省 94% 激活；Megatron 的选择性（`core_attn`）在 FlashAttention 下几乎不省；torchtitan 按 region 点名，默认只重算逐元素运算；按层 N 是「差一点」时最经济；先确认放不下再开。激活 offload 用 CPU–GPU 带宽换显存，在 H100 的 PCIe 上只适合搬一部分。
 - **重叠**：DP 靠 bucket 与反向重叠、all-gather 与下一前向重叠，只在最后一个 micro-batch 发生；TP 靠分块流水（TE userbuffers / async TP），须开 SP；PP 靠 isend/irecv；失败五因：没开 / bucket 太大 / 多余同步 / SM 争抢 / CPU 发得晚。
-- **七项拆解**：气泡 · 未重叠通信 · 重计算 · 数据等待 · kernel 效率 · CPU 发射 · straggler；一份 trace 测前六项，多 rank 测第七项。缺的 10 个点：配置错误 ~7（先修）、硬件 ~2（隔离）、结构 ~0.5（布局）、管线 ~0.5（[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)）。
+- **七项拆解**：气泡 · 未重叠通信 · 重计算 · 数据等待 · kernel 效率 · CPU 发射 · straggler；一份 trace 测前六项，多 rank 测第七项。缺的 10 个点（构造示例）：配置错误 ~7（先修）、硬件 ~2（隔离）、结构 ~0.5（布局）、管线 ~0.5（[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)）。
 - **FP8 / 融合 / 编译**：FP8 只快 GEMM，step 时间降 14–19%；融合是无风险基线；编译范围各不相同：torchtitan 只编译小函数，DeepCompile 把 ZeRO 的通信也编进图里；CUDA graph 只治 CPU 开销。
 - **纪律**：配置进 git、启动时打印全部参数；改一个变量、前后各 100 step 基准 + trace；变更表。
 
@@ -1053,9 +1113,9 @@ for cfg in (ParallelConfig(tp=8, pp=4, dp=32, zero_stage=1, micro_batch=1, num_m
 | <span style="white-space:nowrap">Megatron Core 0.21.0</span> | `megatron/core/transformer/transformer_config.py` | `TransformerConfig`：`recompute_granularity` / `recompute_method` / `recompute_num_layers` / `recompute_modules` / `distribute_saved_activations`<br/>fp8 / `fp8_recipe`<br/>`fine_grained_activation_offloading` / `offload_modules`<br/>`cuda_graph_impl`<br/>`num_layers_in_first/last_pipeline_stage`<br/>`__post_init__` 的合法性检查 |
 | ^^ | `megatron/core/model_parallel_config.py` | `ModelParallelConfig`：`tp_comm_overlap` 及 `tp_comm_overlap_ag/rs/rs_dgrad`<br/>`overlap_p2p_comm`<br/>`batch_p2p_comm`<br/>`cpu_offloading` / `cpu_offloading_num_layers`<br/>`sequence_parallel`<br/>`num_microbatches_with_partial_activation_checkpoints`<br/>`microbatch_group_size_per_vp_stage` |
 | ^^ | `megatron/core/distributed/distributed_data_parallel_config.py` | `DistributedDataParallelConfig`：`overlap_grad_reduce` / `overlap_param_gather` / `align_param_gather` / `bucket_size` / `num_buckets` / `pad_buckets_for_high_nccl_busbw` / `average_in_collective` |
-| ^^ | `megatron/core/pipeline_parallel/schedules.py` | `get_forward_backward_func`<br/>`forward_backward_pipelining_without_interleaving` / `_with_interleaving`<br/>`forward_step` 的 `checkpoint_activations_microbatch`<br/>`disable/enable_grad_sync` |
+| ^^ | `megatron/core/pipeline_parallel/schedules.py` | `get_forward_backward_func`<br/>`forward_backward_pipelining_without_interleaving` / `_with_interleaving`<br/>`forward_step` 的 `checkpoint_activations_microbatch`<br/>`disable/enable_grad_sync`<br/>`get_pp_rank_microbatches`：交错调度的 warmup 数 |
 | ^^ | `megatron/core/pipeline_parallel/fine_grained_activation_offload.py` | 细粒度激活 offload |
-| ^^ | `megatron/core/recompute.py`、`transformer_block.py` | `checkpointed_forward`<br/>`TransformerBlock` 的重计算入口 |
+| ^^ | `megatron/core/recompute.py`、`activation_policy/recompute/recompute.py`、`transformer_block.py` | `checkpointed_forward`（前者转发后者）<br/>`uniform` / `block` 分组<br/>`TransformerBlock` 的重计算入口 |
 | ^^ | `megatron/core/tensor_parallel/random.py` | checkpoint / `CheckpointFunction`（带 TP RNG 状态） |
 | ^^ | `megatron/core/num_microbatches_calculator.py` | `get_num_microbatches` |
 | ^^ | `megatron/core/extensions/transformer_engine.py` | `TELinear` / `TELayerNormColumnParallelLinear` / `TERowParallelLinear` / `TEDotProductAttention` |
@@ -1070,8 +1130,9 @@ for cfg in (ParallelConfig(tp=8, pp=4, dp=32, zero_stage=1, micro_batch=1, num_m
 | ^^ | `torchtitan/config/transform/async_tensor_parallel.py` | `AsyncTensorParallelTransform` |
 | ^^ | `torchtitan/models/base/model.py` | `BaseModel.parallelize`：local compile → TP → 重计算 → FSDP |
 | ^^ | `torchtitan_recipes/models/llama3.py` | `llama3_8b` / `llama3_8b_activation_offload` / `llama3_70b` |
-| ^^ | `torchtitan/config/configs.py`、`parallelism.py` | `TrainingConfig`（`num_tokens_per_microbatch_per_dp_rank` / `num_tokens_per_train_step` / `disable_accelerator_graphs`）<br/>`ParallelismConfig`（各 degree、`num_pp_microbatches`、`pipeline_parallel_schedule`、`*_stage_less_layers`、`fsdp_reshard_after_forward`、`fsdp_enable_cpu_offloading`） |
+| ^^ | `torchtitan/config/configs.py`、`parallelism.py` | `TrainingConfig`（`num_tokens_per_microbatch_per_dp_rank` / `num_tokens_per_train_step` / `disable_accelerator_graphs`）<br/>`ParallelismConfig`（各 degree、`num_pp_microbatches`、`pipeline_parallel_schedule`、`*_stage_less_layers`、`fsdp_reshard_after_forward`、`fsdp_defer_gradient_reduction`、`fsdp_enable_cpu_offloading`）<br/>`PrecisionConfig.reduce_dtype` |
 | ^^ | `torchtitan/trainer.py` | `gradient_accumulation_steps` 的推导 |
+| ^^ | `torchtitan/training_engine.py` | `_forward_backward_body`：梯度累积期间只在最后一步打开 `set_requires_gradient_sync` / `set_reshard_after_backward`（`fsdp_defer_gradient_reduction`） |
 | ^^ | `torchtitan/observability/profiler.py`、`metrics.py` | `Profiler.Config` / `KinetoTraceProfiler`<br/>mfu 的计算与打印 |
 | ^^ | `torchtitan/models/common/flops.py` | `active_parameter_flops_per_token`（$$6N$$）<br/>`quadratic_attention_flops`（因果注意力） |
 | <span style="white-space:nowrap">DeepSpeed 0.20.4</span> | `deepspeed/compile/` | `CompileConfig`<br/>`init_z3`：两轮 pass 的安排<br/>`passes/zero3_compile.py` / `prefetch.py` / `selective_gather.py` |
@@ -1105,7 +1166,7 @@ train-ledger 的 `sweep/`、`mfu_breakdown.py` 与 `sweep/extrapolate.py`：8 �
 
    <details markdown="1"><summary>答案</summary>
 
-   每卡每 step 只有 4096 个 token（4M / 1024），FSDP 每 step 每卡要 all-gather + reduce-scatter 约 $$3N/N_d \times N_d$$ = 175 GB 的节点间通信，约 3.5 s——比计算时间还长、无法藏在计算后面；PP 的通信只有层边界激活约 1 GB。每卡 token 少时选 ZeRO-1，不选 FSDP。
+   每卡每 step 只有 4096 个 token（4M / 1024）。TP8 + FSDP128 每卡持有 8.82B 参数，torchtitan 默认每个 micro-batch 都 all-gather 两遍（bf16，每遍 17.65 GB）、reduce-scatter 一遍（fp32，35.3 GB），$$m = 4$$ 时每 step 每卡约 282 GB 节点间通信、5.6 s，比约 3 s 的实际计算还长。打开 `fsdp_defer_gradient_reduction` 并设 `fsdp_reshard_after_forward="never"`，一个 step 只取一遍参数、归约一遍梯度，降到约 53 GB（bf16 归约 35 GB），能藏进计算；代价是常驻完整的 bf16 参数和未分片梯度，每卡到 89 GB（bf16 归约 72 GB），而通信仍多于 PP + ZeRO-1 的 13–27 GB。PP 的通信只有层边界激活，候选 A 约 2 GB。每卡 token 少时选 PP + ZeRO-1。
 
    </details>
 
@@ -1137,8 +1198,8 @@ train-ledger 的 `sweep/`、`mfu_breakdown.py` 与 `sweep/extrapolate.py`：8 �
 
    </details>
 
-[^q0]: 推导顺序 TP → PP → DP → CP。TP 锁在 NVLink 域：**TP 8**、开 SP。PP 要放下 $$N/(t \cdot p)$$ 的参数与在途激活并压气泡：候选 A **TP8 / PP4**（$$v = 4$$）**/ DP32**，$$m = 16$$，气泡 4.7%，每卡约 49 GB 不重计算；候选 B TP8 / PP2 / DP64 约 62 GB。DP 用满剩下的卡，每卡 token 少（4096）时选 ZeRO-1 不选 FSDP——FSDP128 每 step 每卡约 175 GB 节点间通信，压不住。$$s = 8192 < 32$$K 不开 CP。详见[第二章](#二从规格推配置70b--1024-h100-的完整推导)。
-[^q1]: $$B = d \cdot b \cdot m$$：$$b$$ 小 GEMM 效率差、$$b$$ 大气泡大，通常 **1 或 2**；候选 A 是 $$b = 1$$、$$m = 16$$。PP 下 $$m$$ 既是 micro-batch 数也是梯度累积步。详见[第三章](#三global-batchmicro-batch-与梯度累积)。
-[^q2]: 先确认放不下再开。全量重计算 +33% FLOP 省 94% 激活；Megatron 的选择性重计算在 FlashAttention 下几乎不省；「差一点」时按层重计算最经济。候选 A 每卡 49 GB 放得下，**不需要**。详见[第四章](#四激活重计算与-offload)。
-[^q3]: 理论 1.86 s / step；目标 **42%** ≈ 4.43 s / step ≈ 95 万 token/s。详见[第六章](#六mfu-损失的七项拆解)。
-[^q4]: 按七项拆解——气泡、未重叠的通信、重计算、数据等待、kernel 效率、CPU 发射、straggler——一份 trace 测前六项、多 rank 测第七项。经验分布：配置错误约 7 个点（重叠没开、bucket 太大、多余同步、SM 争抢、CPU 发得晚——先修）、硬件约 2 个点（降频、坏卡，隔离）、结构约 0.5、管线约 0.5。FP8 只快 GEMM、step 时间降 14–19%；融合是无风险基线；torchtitan 只编译小函数，DeepCompile 把 ZeRO 通信编进图里；纪律：配置进 git、改一个变量、前后各 100 step 基准 + trace。详见[第五](#五通信与计算的重叠)至[八章](#八配置纪律)。
+[^q0]: 推导顺序 TP → PP → DP → CP。TP 锁在 NVLink 域：**TP 8**、开 SP。PP 要放下 $$N/(t \cdot p)$$ 的参数与在途激活并压气泡：候选 A **TP8 / PP4**（$$v = 4$$）**/ DP32**，$$m = 16$$，气泡 4.7%，每卡约 55 GB 不重计算；候选 B TP8 / PP2 / DP64 约 66 GB。DP 用满剩下的卡，每卡 token 少（4096）时选 ZeRO-1 不选 FSDP——FSDP128 默认每 step 每卡约 282 GB 节点间通信，压不住；调累积期间的开关能降到 35–53 GB，但显存贴近或超过 80 GB。$$s = 8192 < 32$$K 不开 CP。详见[第二章](#二从规格推配置70b--1024-h100-的完整推导)。
+[^q1]: $$B = d \cdot b \cdot m$$：$$b$$ 小 kernel 短、CPU 发射占比高，$$b$$ 大激活与气泡涨；本例不重计算只能取 **$$b = 1$$**（$$b = 2$$ 时候选 A 每卡约 87 GB），候选 A 是 $$m = 16$$。PP 下 $$m$$ 既是 micro-batch 数也是梯度累积步。详见[第三章](#三global-batchmicro-batch-与梯度累积)。
+[^q2]: 先确认放不下再开。全量重计算 +33% FLOP 省 94% 激活；Megatron 的选择性重计算在 FlashAttention 下几乎不省；「差一点」时按层重计算最经济。候选 A 每卡约 55 GB 放得下，**不需要**。详见[第四章](#四激活重计算与-offload)。
+[^q3]: 理论 1.86 s / step；七项预算相加约 3.84 s（MFU 约 48%），另留 0.59 s 余量给优化器、日志、stage 不均衡与抖动，目标 **42%** ≈ 4.43 s / step ≈ 95 万 token/s。详见[第二章](#二从规格推配置70b--1024-h100-的完整推导)与[第六章](#六mfu-损失的七项拆解)。
+[^q4]: 按七项拆解——气泡、未重叠的通信、重计算、数据等待、kernel 效率、CPU 发射、straggler——一份 trace 测前六项、多 rank 测第七项。第六章构造示例里的分布：配置错误约 7 个点（重叠没开、bucket 太大、多余同步、SM 争抢、CPU 发得晚——先修）、硬件约 2 个点（降频、坏卡，隔离）、结构约 0.5、管线约 0.5。FP8 只快 GEMM、step 时间降 14–19%；融合是无风险基线；torchtitan 只编译小函数，DeepCompile 把 ZeRO 通信编进图里；纪律：配置进 git、改一个变量、前后各 100 step 基准 + trace。详见[第五](#五通信与计算的重叠)至[八章](#八配置纪律)。

@@ -2,7 +2,7 @@
  "version": 1,
  "steps": [
   {
-   "caption": "生成中：WorkerProc 的 CuMemAllocator 给 0xA… 挂着 8.2 GB bf16 权重（TP = 8）、0xB… 挂着约 30 GB 的 KV 池。训练器的 fp32 参数 16.4 GB 与 Adam 32.8 GB 停在主机的可换页内存，参考模型 16.4 GB（同样 fp32）停在锁页内存。",
+   "caption": "生成中：WorkerProc 里 CuMemAllocator 给 0xA… 挂着 8.2 GB bf16 权重（TP = 8），ExtensibleKVCache 给 0xB… 挂着约 30 GB 的 KV 池。训练器的 fp32 参数 16.4 GB 与 Adam 32.8 GB 停在主机的可换页内存，参考模型 16.4 GB（同样 fp32）停在锁页内存。",
    "show": [
     "l-1",
     "r1-A",
@@ -12,8 +12,8 @@
    ]
   },
   {
-   "caption": "样本取够，控制器调 sleep_replicas()，落到 engine.sleep(level=2)。Worker.sleep 先把 named_buffers() 拷到 CPU，再经 CuMemBackend.suspend 调 CuMemAllocator.sleep：level 2 不备份任何标签，两块都 unmap + release。物理页还给驱动，0xA…、0xB… 两段虚拟地址仍保留。",
-   "code": "allocator.sleep(offload_tags=(\"weights\",) if level == 1 else tuple())",
+   "caption": "样本取够，控制器调 sleep_replicas()，落到 engine.sleep(level=2)。Worker.sleep 先放掉 KV 池的物理页，再经 CuMemBackend.suspend 调 CuMemAllocator.sleep：level 2 直接丢弃参数，只把 buffer 等非参数分配拷到 CPU。物理页还给驱动，0xA…、0xB… 两段虚拟地址仍保留。",
+   "code": "extensible_kv_cache.release_physical()",
    "show": [
     "l-2",
     "r2-A",
@@ -100,7 +100,7 @@
    }
   },
   {
-   "caption": "update_weights：先 set_expandable_segments(False)、aggressive_empty_cache，再只唤醒 weights 标签。CuMemBackend.resume 调 CuMemAllocator.wake_up，create_and_map 用原 handle 把新物理页映射回 0xA…；内容未定，Worker.wake_up 把 buffers 拷回。",
+   "caption": "update_weights：先 set_expandable_segments(False)、empty_cache，再只唤醒 weights 标签。CuMemBackend.resume 调 CuMemAllocator.wake_up，_create_and_map 用原 handle 把新物理页映射回 0xA…；参数内容未定，buffer 等从 CPU 副本拷回。",
    "code": "await self.rollout.resume(tags=[\"weights\"])",
    "show": [
     "l-9",
@@ -149,7 +149,7 @@
    }
   },
   {
-   "caption": "训练器参数让出：参数在出 train_mode 时已经 D2H，这一句什么也不搬；随后再 aggressive_empty_cache 一次。",
+   "caption": "训练器参数让出：参数在出 train_mode 时已经 D2H，这一句什么也不搬；随后 synchronize、empty_cache，再过一次 barrier，等所有卡都让完。",
    "code": "self.actor.engine.to(\"cpu\", model=True, optimizer=False, grad=False)",
    "show": [
     "l-13",
@@ -157,7 +157,7 @@
    ]
   },
   {
-   "caption": "最后唤醒 kv_cache：30 GB 新物理页映射回 0xB…，post_kv_cache_wake_up 在 fp8 KV 下清零并重置 scale；server 再 reset_prefix_cache，set_expandable_segments(True)。一步里 PCIe 共搬 164 GB，按 25 GB/s 是 6.6 s；加上同步时 all-gather + IPC 约 2 s 与两次 cuMem 映射，一步切换约 9 s。",
+   "caption": "最后唤醒 kv_cache：recommit 按睡前的块数把 30 GB 新物理页映射回 0xB… 并清零；server 再 reset_prefix_cache，set_expandable_segments(True)。一步里 PCIe 共搬 164 GB，按 25 GB/s 是 6.6 s；加上同步时 all-gather + IPC 约 2 s 与两次 cuMem 映射，一步切换约 9 s。",
    "code": "await self.rollout.resume(tags=[\"kv_cache\"])",
    "show": [
     "l-14",

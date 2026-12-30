@@ -306,7 +306,7 @@ vLLM 的模型代码最终调用的是 PyTorch 算子：`F.linear`、`F.silu`、
 
 ### 1. 分发键：ROCm 借用 CUDA，XPU 在树内，新卡用 PrivateUse1
 
-[《PyTorch 深度实践（06）：Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)讲过，PyTorch 按张量带的分发键（DispatchKey）查表找实现。三种已有硬件拿到分发键的方式不同：
+[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)讲过，PyTorch 按张量带的分发键（DispatchKey）查表找实现。三种已有硬件拿到分发键的方式不同：
 
 - ROCm 不要新键：ROCm 构建复用 `torch.cuda` 接口和 `cuda` 设备名，HIP kernel 注册在 `CUDA` 键上；
 - XPU 有树内的专用键 `XPU`，`native_functions.yaml` 里有 `XPU:` 一类的分发条目，比如 `_fused_rms_norm` 的 `XPU: _fused_rms_norm_xpu`；

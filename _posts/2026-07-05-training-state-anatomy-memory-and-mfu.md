@@ -8,9 +8,9 @@ catalog: true
 updated: 2026-12-29
 ---
 
-> **更新 @2026-12-29**：Megatron Core 0.18.0 → 0.21.0，PyTorch 2.13.0 → 2.16.0。Megatron 的 FLOP 估算改由各层自己的 `estimate_flops()` 给出，第六章第 3 节按新源码重写；公式和全部数字复算过，没有变。
+> **更新 @2026-12-29**：Megatron Core 0.18.0 → 0.21.0，PyTorch 2.13.0 → 2.16.0。Megatron 的 FLOP 估算改由各层自己的 `estimate_flops()` 给出，第六章第 3 节按新源码重写；第四章第 3 节补上 Llama 式层（SwiGLU、GQA）自己的激活系数，每卡可用显存的范围重算。
 
-一张 H100 有 80 GB 显存、标称 989 TFLOPS 的 bf16 算力。一个 70B 参数的模型，用 bf16 混合精度加 Adam 训练，参数、梯度和[优化器状态](# "tip: 优化器为每个参数额外维护的数：AdamW 是一阶矩 m、二阶矩 v 各一个 fp32，再加一份 fp32 主参数，共 12 字节/参数，占混合精度训练常驻显存的 3/4；第二章第 1 节展开")加在一起是 1.13 TB——是那张卡的 14 倍。序列长 8192 时，它每一层的激活值还要 2.3 GB（每层约 34·s·b·h 字节，$$34 \times 8192 \times 1 \times 8192 \approx 2.28 \times 10^9$$；系数 34 的逐项来源见[第四章第 1 节](#1-公式与各项来源)），80 层就是 180 GB。每个 token 的前向加反向要 4.5×10¹¹ 次浮点运算，一条 8192 token 的序列在一张卡上就算满了也要 3.7 秒。
+一张 H100 有 80 GB 显存、标称 989 TFLOPS 的 bf16 算力。一个 70B 参数的模型，用 bf16 混合精度加 Adam 训练，参数、梯度和[优化器状态](# "tip: 优化器为每个参数额外维护的数：AdamW 是一阶矩 m、二阶矩 v 各一个 fp32，再加一份 fp32 主参数，共 12 字节/参数，占混合精度训练常驻显存的 3/4；第二章第 1 节展开")加在一起是 1.13 TB——是那张卡的 14 倍。序列长 8192 时，它每一层的激活值还要 2.3 GB（按论文的标准 Transformer 层算，每层约 34·s·b·h 字节，$$34 \times 8192 \times 1 \times 8192 \approx 2.28 \times 10^9$$；系数 34 的逐项来源见[第四章第 1 节](#1-公式与各项来源)），80 层就是 180 GB；换成 Llama 自己的 SwiGLU 层还要再多两成（[第四章第 3 节](#3-三档模型的激活)）。每个 token 的前向加反向要 4.5×10¹¹ 次浮点运算，一条 8192 token 的序列在一张卡上就算满了也要 3.7 秒。
 
 这几个数字是本系列后面各篇的全部起点，每一篇都在回答其中一句话：
 
@@ -38,11 +38,11 @@ updated: 2026-12-29
 
 Llama 3 的 8B，最小的那一档，bf16 混合精度加 Adam、按 Megatron 默认的 fp32 累加梯度，四种状态加上一层一层算出来的激活，再放一点非张量开销，是多少？
 
-![Llama 3 8B 的显存账放进一张 80 GB H100：bf16 参数 2N、fp32 梯度 4N、fp32 主参数 4N、Adam m 4N、Adam v 4N 合计 18N = 144.5 GB，加上激活与 logits 42.8 GB、非张量开销约 10 GiB，堆叠条约 198 GB，超出 80 GB 容量线约 118 GB](/img/in-post/training-state-budget-overview.svg)
+![Llama 3 8B 的显存账放进一张 80 GB H100：bf16 参数 2N、fp32 梯度 4N、fp32 主参数 4N、Adam m 4N、Adam v 4N 合计 18N = 144.5 GB，加上激活与 logits 42.8 GB（按标准层 34sbh）、非张量开销约 10 GiB，堆叠条约 198 GB，超出 80 GB 容量线约 118 GB](/img/in-post/training-state-budget-overview.svg)
 
 图中每段数字的单位是 GB（10^9 字节）。「8B」是取整的叫法，Llama 3 8B 实际有 8,030,261,248 个参数，约 8.03B，所以 bf16 参数是 2 字节 × 8.03B = 16.06 GB，四舍五入就是 16.1；fp32 的四段同理，4 × 8.03 = 32.1 GB。
 
-常驻状态 144.5 GB、激活 42.8 GB、非张量开销约 10 GiB，合计约 198 GB——一张 80 GB 的卡装它的三分之一都勉强。所以"一张卡装不下"不是比喻，是这一根堆叠条超出容量线两倍多的字面事实。后面每一篇做的事都可以在这张图上标出来：ZeRO 是把右边四段按 DP 切到别的卡上，TP/PP 是把每一段按张量或按层切开，重计算是把激活那一段换成再算一次，offload 是把它们暂时挪到内存。
+常驻状态 144.5 GB、激活 42.8 GB（按第四章的标准层公式；Llama 式层是 50.3 GB）、非张量开销约 10 GiB，合计约 198 GB——一张 80 GB 的卡只装得下其中的四成，整根堆叠条是容量线的约 2.5 倍。后面每一篇做的事都可以在这张图上标出来：ZeRO 是把右边四段按 DP 切到别的卡上，TP/PP 是把每一段按张量或按层切开，重计算是把激活那一段换成再算一次，offload 是把它们暂时挪到内存。
 
 训练引擎围绕状态组织。一个训练任务在任一时刻持有的全部数据可以归成四类：
 
@@ -76,7 +76,7 @@ Table: 训练的四种状态及其字节数
 
 Table: 字节的账与 FLOP 的账
 
-![两本账：左边字节账（状态 + 激活 + 开销 ≤ 每卡可用显存约 70 GiB，8B 的 16N = 128.5 GB 单卡放不下）；右边 FLOP 账（tokens/step × FLOP/token ÷ 卡数 × 峰值 = step 下限，70B 4M token 1024 卡下限 1.86 s，实测 4.5 s 即 MFU 41.3%）](/img/in-post/training-state-two-ledgers.svg)
+![两本账：左边字节账（状态 + 激活 + 开销 ≤ 每卡可用显存 61–72 GiB，8B 的 16N = 128.5 GB 单卡放不下）；右边 FLOP 账（tokens/step × FLOP/token ÷ 卡数 × 峰值 = step 下限，70B 4M token 1024 卡下限 1.86 s，实测 4.5 s 即 MFU 41.3%）](/img/in-post/training-state-two-ledgers.svg)
 
 两本账的公式都很短，容易算错的是**系数**：每参数到底 16 字节还是 18 字节、激活里那个 34 从哪来、6N 的 N 算不算 embedding、注意力的 $$s^2$$ 项要不要乘 1/2。本篇的大部分篇幅花在把这些系数的来源讲清楚，并与 Megatron 源码里的同一个系数对上。
 
@@ -135,7 +135,7 @@ flowchart TB
         ST["<b>状态清单与生命周期（第二章）</b><br/>• 参数、梯度、优化器状态按 N 常驻<br/>• 激活前向堆高、反向释放<br/>• 激活峰在前向末、梯度峰在反向末"]
         RES["<b>常驻字节：16N 或 18N（第三章）</b><br/>• bf16 参数 2 加梯度 2，fp32 梯度则是 4<br/>• fp32 主参数 4 加 Adam 两个矩 8"]
         ACT["<b>激活字节：每层 sbh(34 + 5as/h)（第四章）</b><br/>• FlashAttention 拿掉 5as/h<br/>• 输出层另加 logits 的 6sbV"]
-        OVH["<b>张量之外的开销（第五章）</b><br/>• CUDA context、NCCL buffer、库 workspace<br/>• allocator 的缓存块与碎片<br/>• 80 GB 里只有约 70 GiB 能给张量"]
+        OVH["<b>张量之外的开销（第五章）</b><br/>• CUDA context、NCCL buffer、库 workspace<br/>• allocator 的缓存块与碎片<br/>• 80 GB 里只有 61–72 GiB 能给张量"]
         ST -->|"对象清楚了，先算常驻的三样"| RES
         RES -->|"再算唯一与 N 无关的一样"| ACT
         ACT -->|"公式之外还占着十来个 GiB"| OVH
@@ -282,7 +282,7 @@ Table: 反向每一步需要的量与必须从前向存下的中间结果
 
 **说明**：
 
-**1、峰值不在同一时刻**：激活的峰值在前向结束处，梯度的峰值在反向结束处，两者不同时达到最大。所以"参数 + 梯度 + 优化器状态 + 激活"简单相加是一个**保守的**上界；精确的峰值是 $$\max(\text{前向末}, \text{反向末})$$，取决于激活总量与梯度总量谁大。对大模型、小 micro-batch，激活往往比梯度小（70B、$$b = 1$$、有 FlashAttention 时 180 GB 激活对 141 GB 梯度——差不多），所以上界通常不算太保守。
+**1、峰值不在同一时刻**：激活的峰值在前向结束处，梯度的峰值在反向结束处，两者不同时达到最大。所以"参数 + 梯度 + 优化器状态 + 激活"简单相加是一个**保守的**上界；精确的峰值是 $$\max(\text{前向末}, \text{反向末})$$，取决于激活总量与梯度总量谁大。70B、$$b = 1$$、有 FlashAttention 时，激活是 182 GB，bf16 梯度是 141 GB，两者同一量级、激活略大，峰值就落在前向末。如果梯度 buffer 是常驻的（Megatron 的 `main_grad` 每 step 清零而不释放），前向末那一刻梯度的显存也已经占着，简单相加就是峰值本身。
 
 **2、优化器步骤自己有临时显存**：Adam 更新时要读 $$m$$、$$v$$、梯度、主参数，写回 $$m$$、$$v$$、主参数，再把 fp32 主参数 cast 成 bf16 覆盖计算参数。融合的 Adam kernel（`apex` / `torch._fused_adamw_`）几乎不需要额外空间；非融合的 foreach 实现可能为一组参数分配一份临时值。这是 Megatron 的 `compute_activation_memory_without_sp()` 最后乘 1.05 的那 5% 的一部分（第四章）。
 
@@ -367,7 +367,7 @@ Table: bf16 混合精度 + Adam 下每参数的常驻字节
 
 既然 bf16 累加有误差，16 字节的配置（bf16 梯度）为什么还能用？要把"存一个梯度"和"反复累加梯度"分开看：
 
-- **存一个梯度用 bf16 没问题。** GEMM 在 Tensor Core 里按 fp32 累加，只在写出结果时舍入一次，相对误差不超过 bf16 分辨率的一半（约 0.2%）。mini-batch 梯度本身就是对真实梯度的带噪估计，采样噪声比这个大得多，优化器对方向上千分之几的扰动并不敏感。
+- **存一个梯度用 bf16 没问题。** GEMM 在 Tensor Core 里按 fp32 累加，只在写出结果时舍入一次，相对误差不超过 $$2^{-8} \approx 0.4\%$$。mini-batch 梯度本身就是对真实梯度的带噪估计，采样噪声比这个大得多，优化器对方向上千分之几的扰动并不敏感。
 - **反复累加才会出问题。** 同一块 bf16 buffer 上加 $$m \times N_d$$ 次，每次舍入的误差会叠加；累加和变大以后，新加进来的小项还会被整个舍掉，和第 1 节主参数的问题是同一个原因。
 - **误差大小取决于规模。** $$m$$ 和 $$N_d$$ 都不大时，bf16 累加的误差在可接受范围内，16 字节的配置照样能收敛；Megatron 也保留了 `--grad-reduce-in-bf16`，用精度换一半的 DP 通信量。DP 规模大、梯度累积步数多时，才值得多花 2 字节换 fp32。
 
@@ -527,7 +527,7 @@ FlashAttention（Dao et al. 2022）分块计算注意力，从不把 $$[s, s]$$ 
 
 - 注意力用的是 FlashAttention 或同类融合 kernel（PyTorch 的 `scaled_dot_product_attention` 的 flash / memory-efficient 后端、Transformer Engine 的 fused attention）。用朴素的 `softmax(QKᵀ)V` 实现，这一项就回来了。
 - 注意力 dropout 为零或由 kernel 内部用随机数种子重放，不物化 mask。大模型预训练普遍不用注意力 dropout。
-- 代价是反向多算一次 $$QK^T$$（每层每 token 约 $$2sh$$ FLOP，因果 mask 下减半），这与第七章讨论的"选择性重计算"在算力账上是同一项——Korthikanti 论文的"选择性重计算"正是只重算这部分，FlashAttention 把它做进了 kernel。
+- 代价是反向多算一次 $$QK^T$$：每层每 token $$2sh$$ FLOP，因果 mask 下减半为 $$sh$$，占 70B 模型 FLOP 的 1.2%。Korthikanti 论文的"选择性重计算"省的是同一份显存，但它把整段注意力的前向（$$QK^T$$ 与 $$PV$$）都重跑一遍，因果 mask 下是 $$2sh$$、占 2.4%，是 FlashAttention 的两倍。
 
 本系列后续的所有激活估算都默认 FlashAttention，即每层 $$34sbh$$；只在讨论"为什么长序列训练必须有 CP"时把 $$s^2$$ 的**计算量**（而不是显存）拿回来。
 
@@ -542,6 +542,38 @@ $$s = 8192$$、$$b = 1$$、bf16、无重计算：
 | Llama 3 405B | 16384 | 128 | 4.56 GB | 42.9 GB | 574.9 GB | 581.3 GB |
 
 Table: 三档模型在 s = 8192 下的激活
+
+34 是标准层的系数：MLP 用 $$4h$$ 宽的 GELU，K、V 与 Q 同宽，带 dropout。Llama 的层换成了 SwiGLU 和 GQA，也没有 dropout，保存的张量要重新列一遍：
+
+| 块 | 为反向保留的张量 | 每 token 字节 | 70B（$$h_{kv} = h/8$$、$$f = 3.5h$$） |
+|---|---|---:|---:|
+| 两个 RMSNorm | 各保留一份输入 2h | 4h | 4h |
+| 注意力 | Q/K/V 投影的输入 | 2h | 2h |
+| 注意力 | Q、K、V | 2h + 4h_kv | 2.5h |
+| 注意力 | 输出投影的输入 | 2h | 2h |
+| MLP | gate 与 up 两个投影的共同输入 | 2h | 2h |
+| MLP | SiLU 的输入 gate | 2f | 7h |
+| MLP | 逐元素相乘的两个输入：SiLU(gate) 与 up | 4f | 14h |
+| MLP | down 投影的输入（乘积） | 2f | 7h |
+| **每层每 token** | | **12h + 4h_kv + 8f** | **40.5h** |
+
+Table: Llama 式层为反向保留的张量与每 token 字节（FlashAttention、无 dropout、SwiGLU 不用融合 kernel）
+
+70B 的系数是 40.5，约为 34 的 1.2 倍。多出来的主要是 SwiGLU：GELU 那种 MLP 只存两份 $$4h$$ 宽的中间量（$$16h$$ 字节），SwiGLU 要存四份 $$3.5h$$ 宽的（$$28h$$ 字节）。三档模型按各自的 $$h_{kv}$$ 与 $$f$$ 代入：
+
+| 模型 | 系数 | 每层 | 全部层 | + logits |
+|---|---:|---:|---:|---:|
+| Llama 3 8B | 41 | 1.38 GB | 44.0 GB | 50.3 GB |
+| Llama 3 70B | 40.5 | 2.72 GB | 217.4 GB | 223.7 GB |
+| Llama 3 405B | 38.25 | 5.13 GB | 646.9 GB | 653.2 GB |
+
+Table: 三档模型按 Llama 式层计算的激活（s = 8192、b = 1）
+
+**说明**：
+
+- 用 `saved_tensors_hooks` 在 CPU 上量一个 $$h_{kv} = h/8$$、$$f = 3.5h$$ 的 Llama 式小块，实测是 44.8h。比 40.5h 多出的 4h 来自两个 RMSNorm：归一化之后、乘可学习权重之前的中间量又各存了一份（2h）。
+- 融合的 SwiGLU kernel 只存一份 $$2f$$ 宽的输入（gate 与 up 拼在一起，$$4f$$ 字节）和 down 投影的输入（$$2f$$ 字节），系数降到 33.5。
+- 本系列的公式和图仍以论文的 34sbh 为基准，便于和论文、Megatron 对照；要给 Llama 式模型定配置时，激活一项乘 1.2。
 
 最后一列加上了 logits：输出层的 $$[s, V]$$ 张量在 bf16 是 $$2sV$$，交叉熵通常再在 fp32 上留一份 $$4sV$$，$$V = 128256$$ 时一条序列是 6.3 GB——它不随 $$L$$ 增长，但比一层的激活还大，是流水线并行最后一个 stage 显存偏高的原因之一，也是各框架都有"融合交叉熵 / 分块 logits"的原因。
 
@@ -559,7 +591,7 @@ activation_memory = (sequence_length * micro_batch_size * transformer.hidden_siz
 )
 ```
 
-$$f = 4h$$ 时 $$18 + 4 \times 4 = 34$$，正是论文的系数；Megatron 把它写成 $$18 + 4f/h$$ 以适应 SwiGLU 等 $$f \ne 4h$$ 的结构（Llama 3 70B 的 $$f = 3.5h$$，系数就是 32）。没有 $$5as/h$$ 项——因为函数假设选择性重计算，分数矩阵不保留。随后乘 `num_layers`，加 embedding 层的输入与 dropout（乘在途 micro-batch 数 `pipeline_model_parallel_size`），interleaved 调度再乘一个 $$1 + \frac{p-1}{pv}$$ 的惩罚因子，PP = 1 时加 logits 的 $$4sbh(1 + V/h)$$，最后整体除以 `tensor_model_parallel_size`——因为 SP 打开时整层激活都被 TP 均分（[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)）。
+$$f = 4h$$ 时 $$18 + 4 \times 4 = 34$$，正是论文的系数；Megatron 把它写成 $$18 + 4f/h$$ 以适应 SwiGLU 等 $$f \ne 4h$$ 的结构（Llama 3 70B 的 $$f = 3.5h$$，系数是 32）。它只是把 GELU 层那两份 MLP 中间量按 $$f$$ 缩放，没有数 SwiGLU 多出来的两份，所以比上一节的 40.5 低两成。没有 $$5as/h$$ 项——因为函数假设选择性重计算，分数矩阵不保留。随后乘 `num_layers`，加 embedding 层的输入与 dropout（乘在途 micro-batch 数 `pipeline_model_parallel_size`），interleaved 调度再乘一个 $$1 + \frac{p-1}{pv}$$ 的惩罚因子，PP = 1 时加 logits 的 $$4sbh(1 + V/h)$$，最后整体除以 `tensor_model_parallel_size`——因为 SP 打开时整层激活都被 TP 均分（[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)）。
 
 `compute_activation_memory_without_sp()` 用于**没有 SP**（或非选择性重计算）的情形，每层公式是：
 
@@ -576,7 +608,7 @@ per_layer_memory = sequence_length * micro_batch_size * transformer.hidden_size 
 激活是四种状态里唯一**可以用算力换回来**的：不保留，反向时重新算一遍前向。粒度有三种：
 
 1. **全量重计算**：每层只留层输入（$$2sbh$$），反向前把整层再算一遍，代价是多一次前向、约 33% 的额外 FLOP。
-2. **选择性重计算**：只重算注意力分数部分，FlashAttention 已经把它做进 kernel。
+2. **选择性重计算**：只重算注意力里 $$QK^T$$、softmax、$$PV$$ 这一段，省掉分数矩阵；FlashAttention 的 kernel 本来就不存分数矩阵，再开它基本省不到显存。
 3. **按层重计算**：只对其中若干层做全量重计算（Megatron 的 `recompute_granularity` / `recompute_method` / `recompute_num_layers`，见 `megatron/core/transformer/transformer_config.py` 的 `TransformerConfig`）。
 
 它对显存账与算力账的双重影响是[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)的[「激活重计算与 offload」](/thousand-gpu-configuration-and-mfu-tuning.html#四激活重计算与-offload)一章，本篇只需记住：**重计算改变的是激活那一层，也改变[第七章](#七mfu-与-hfu) MFU 与 HFU 的差**。
@@ -657,11 +689,11 @@ Table: caching allocator 决定分池与 segment 大小的常数
 | cuBLAS / cuDNN / TE workspace | 0.2 – 0.5 | 是 |
 | caching allocator 碎片 + 对齐 | reserved 的 5–15% | 是（`inactive_split_bytes`） |
 | OOM 安全边际（峰值抖动、临时 buffer） | 2 – 4 | — |
-| **可以分给四种状态的张量** | **约 68 – 74** | |
+| **可以分给四种状态的张量** | **约 61 – 72** | |
 
 Table: 一张 H100 的显存预算
 
-这就是"80 GB 的卡实际只有 70 多 GB 可用"的来源。它不是一个固定的数——组多、碎片重、workspace 大的配置只剩 65 GiB，精心调过的配置能到 75 GiB。[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)的配置推导把这一章的内容记成一笔 8 GB 的固定预留：静态状态加在途激活再加 8 GB 不超过 80 GB，留给张量的就是 72 GB（约 67 GiB）。
+最后一行按两头算：每项都取大值，$$(79.6 - 1 - 3 - 4) \times 0.85 \approx 61$$ GiB；每项都取小值，$$(79.6 - 0.5 - 1 - 2) \times 0.95 \approx 72$$ GiB（库 workspace 只有零点几 GiB，不影响取整）。换成十进制是 65–77 GB，这就是"80 GB 的卡实际只有 70 多 GB 可用"的来源；组多、碎片重的配置会掉到 70 GB 以下。[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)的配置推导把这一章的内容记成一笔 8 GB 的固定预留：静态状态加在途激活再加 8 GB 不超过 80 GB，留给张量的就是 72 GB（约 67 GiB），落在这个范围的中间。
 
 ### 5. 对账的工具
 
@@ -726,7 +758,7 @@ flowchart TB
 
 两个读数各说明一件事：
 
-1. 实测 / 6N = 0.90，差在输入 embedding 查表不是 GEMM、以及因果 mask 下分数矩阵只做一半。
+1. 实测 / 6N = 0.90：输入 embedding 是查表、不做 GEMM，$$6N$$ 把它多算了进来；这个小模型的 $$V$$ 相对 $$h$$ 很大，embedding 占了参数的 13%。注意力分数项（这里按全 mask 计）又补回了一部分。
 2. 实测 / (6·N_gemm + 全 mask 注意力项) = 0.999——6N 的口径只要补上 $$N_{\text{GEMM}}$$ 与注意力项，和硬件真实执行的 GEMM 工作量在小模型尺度上精确对应。
 
 严格地说，这里的参数数应是**参与 GEMM 的参数数** $$N_{\text{GEMM}}$$。三类参数分别这样处理：
@@ -834,7 +866,7 @@ $$
 \text{HFU}_{\text{full}} = \text{MFU} \times \frac{8}{6} = \frac{4}{3}\,\text{MFU}
 $$
 
-选择性重计算（只重算注意力分数）多的只是前向那部分 $$QK^T$$ 与 $$PV$$：每层每 token $$2sh$$（因果），相对 $$6N + 6Lsh$$ 是很小的一项，HFU 只比 MFU 高一两个百分点。
+选择性重计算（只重算注意力分数）多的只是前向那部分 $$QK^T$$ 与 $$PV$$：每层每 token $$2sh$$（因果），70B 上是模型 FLOP 的 2.4%，MFU 40% 时 HFU 只高约 1 个百分点。FlashAttention 内建的重算只有 $$QK^T$$，再减半，是 1.2%。
 
 于是同一个训练任务，开全量重计算之后：step 时间变长（多算了 1/3 的前向）→ tokens/s 下降 → MFU **下降**；而 HFU 的分子也乘了 4/3，抵消了大部分下降，甚至可能上升（重计算的 GEMM 形状规整、kernel 效率高）。**HFU 上升不等于训练变快**。这是为什么读任何"利用率"数字时要先问它是哪一个。两个口径逐项对比：
 
@@ -844,7 +876,7 @@ $$
 | 分母 | $$N_{\text{GPU}} \times$$ 峰值 FLOPS（dense 标称） | 同左 |
 | 依赖什么 | 只依赖模型与硬件，可跨系统比较 | 还依赖实现（重计算策略、kernel 融合） |
 | 开全量重计算后 | step 变慢 → tokens/s 下降 → **下降** | 分子 × 4/3，基本抵消，**不变或上升** |
-| 只开选择性重计算 / FlashAttention | 不变 | 比 MFU 高 1–2 个百分点 |
+| 只开选择性重计算 / FlashAttention | 几乎不变 | 比 MFU 高约 1 个 / 0.5 个百分点 |
 | 能换算成什么 | 训练要跑多少天 | GPU 忙不忙 |
 | 谁在报告 | PaLM、Llama 3 Table 4、Megatron 的 TFLOP/s/GPU ÷ 峰值 | Narayanan et al. 2021 的 52%（含重计算那次前向） |
 
@@ -854,7 +886,7 @@ Table: MFU 与 HFU 的差别
 
 70B、1024 张 H100、global batch 4M token，实测 step 时间 4.5 s。下图是两个口径的分子——同一个 step，MFU 与 HFU 只在"算不算重计算"上不同：
 
-![MFU 与 HFU 的分子：模型需要的计算（MFU 分子）加选择性重计算的一小块，或全量重计算的一整段（HFU 分子）；同一例子 MFU 41.3%、HFU 42.3% 或 55.1%](/img/in-post/training-state-mfu-vs-hfu.svg)
+![MFU 与 HFU 的分子：模型需要的计算（MFU 分子）加选择性重计算的一小块，或全量重计算的一整段（HFU 分子）；同一例子 MFU 41.3%、HFU 42.3%（选择性）或 55.1%（全量）](/img/in-post/training-state-mfu-vs-hfu.svg)
 
 | 量 | 计算 | 结果 |
 |---|---|---:|
@@ -875,7 +907,7 @@ Table: 70B / 1024 H100 例子的 MFU 计算
 
 Table: 全量重计算下的 HFU 计算
 
-如果只是选择性重计算（或 FlashAttention 内建的重算）：
+如果只是选择性重计算（重跑 $$QK^T$$ 与 $$PV$$）：
 
 | 量 | 计算 | 结果 |
 |---|---|---:|
@@ -883,6 +915,8 @@ Table: 全量重计算下的 HFU 计算
 | **HFU** | $$41.3\% \times 1.024$$ | **42.3%** |
 
 Table: 选择性重计算下的额外 FLOP
+
+不开重计算、只用 FlashAttention 时，内建的重算是其中 $$QK^T$$ 那一半，$$5.4 \times 10^9$$ FLOP/token（1.2%），HFU 是 41.8%。
 
 同一个 4.5 s，三个数字：MFU 41.3%、HFU 42.3% 或 55.1%。用[第八章](#八train-ledger用代码把本篇的账算一遍)的 `cli.py --model 70b --tokens 4194304 --gpus 1024 --step-time 4.5` 可以复现这三个数。对训练团队有意义的只有 41.3%——它直接换算成"这 15T token 要跑多少天"；55.1% 只说明 GPU 忙不忙，不说明忙得有没有用。
 
@@ -894,15 +928,15 @@ Table: 选择性重计算下的额外 FLOP
 |---|---|---|---|
 | Narayanan et al. 2021（Megatron-LM，SC'21） | 3072 × A100，1T 模型 | 52%（163 TFLOPS） | 论文的 FLOP 公式 96 s L h²(…) 含全量重计算的那次前向（8 而不是 6），按 PaLM 术语更接近 HFU |
 | Chowdhery et al. 2022（PaLM） | 6144 × TPU v4，540B | 46.2% MFU | PaLM 自己的定义；同表给 MT-NLG 530B 30.2% MFU |
-| Llama 3 论文（Dubey et al. 2024）Table 4 | 8192 × H100，405B | 43%（430 TFLOPS） | bf16 MFU；TP 8 / CP 1 / PP 16 / DP 128，s = 8192 |
-| 同上 | 16384 × H100 | 41%（400 TFLOPS） | 同上，DP 翻倍 |
-| 同上 | 16384 × H100，长上下文 | 38%（380 TFLOPS） | s = 131072，CP 16 |
+| Llama 3 论文（Dubey et al. 2024）Table 4 | 8192 × H100，405B | 43%（430 TFLOPS） | bf16 MFU；TP 8 / CP 1 / PP 16 / DP 64，s = 8192，每个 DP 组 32 条序列 |
+| 同上 | 16384 × H100 | 41%（400 TFLOPS） | TP 8 / CP 1 / PP 16 / DP 128，s = 8192，每个 DP 组 16 条 |
+| 同上 | 16384 × H100，长上下文 | 38%（380 TFLOPS） | TP 8 / CP 16 / PP 16 / DP 8，s = 131072，每个 DP 组 16 条 |
 
 Table: 公开报告的 MFU 参考水平
 
-从这几个数得到本系列反复使用的判断标准：**千卡 H100 上 dense 模型做到 40% 以上是好成绩；做不到 30% 说明有明确的问题**（气泡、通信未重叠、重计算过度、数据等待、straggler 之一或几个）。[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)的[「MFU 损失的七项拆解」](/thousand-gpu-configuration-and-mfu-tuning.html#六mfu-损失的七项拆解)就是把 41% 与 30% 之间的差逐项归因。
+从这几个数得到本系列反复使用的判断标准：**千卡 H100 上 dense 模型做到 40% 以上是好成绩；做不到 30% 说明有明确的问题**（气泡、通信未重叠、重计算过度、数据等待、straggler 之一或几个）。[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)的[「MFU 损失的七项拆解」](/thousand-gpu-configuration-and-mfu-tuning.html#六mfu-损失的七项拆解)就是把目标 MFU 与实测之间的差逐项归因。
 
-Llama 3 的 405B 从 8K 卡到 16K 卡 MFU 只掉了 2 个点（43% → 41%），说明 DP 的通信在 16K 卡上仍然基本被反向藏住了——这是[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)里"DP 通信量与 $$N_d$$ 无关"的一个实证。
+Llama 3 的 405B 从 8K 卡到 16K 卡，MFU 掉了 2 个点（43% → 41%）。论文给的原因是 batch：全局 batch 保持 1600 万 token 不变，DP 组从 64 个变成 128 个，每组分到的序列就从 32 条降到 16 条。每组的 micro-batch 少了，流水线的气泡占比随之上升（[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)的[「流水线并行」](/parallelism-strategies-which-state-to-shard.html#五流水线并行)一章）。
 
 ### 5. Megatron 的 TFLOP/s/GPU 日志
 
@@ -926,7 +960,7 @@ throughput = num_floating_point_operations(
 | 文件 | 输入 | 输出 | 对应正文 |
 |---|---|---|---|
 | `ledger/model.py` | 层数、隐藏维、头数、K/V 头数、FFN 维、词表、序列长 | `ModelSpec`，其 `params` 就是参数量 $$N$$ | 总览「记账符号」的三档模型表 |
-| `ledger/memory.py` | `ModelSpec`、精度、优化器、micro-batch | `state_bytes()`：参数、梯度、优化器状态三项字节<br/>`activation_bytes_per_layer()`：一层激活<br/>`activation_bytes()`：全部层加 logits | 第三、四章 |
+| `ledger/memory.py` | `ModelSpec`、精度、优化器、micro-batch | `state_bytes()`：参数、梯度、优化器状态三项字节<br/>`activation_bytes_per_layer()`：标准层的一层激活<br/>`llama_activation_bytes_per_layer()`：Llama 式层的一层激活<br/>`activation_bytes()`：全部层加 logits | 第三、四章 |
 | `ledger/flops.py` | `ModelSpec`、每 step token 数、卡数、峰值、实测 step 时间 | `flops_per_token()`、`step_time_lower_bound()`、`mfu()`、`hfu()` | 第六、七章 |
 | `cli.py` | 命令行参数 | 一档或三档模型的账 | — |
 
@@ -1012,6 +1046,7 @@ def llama3_405b() -> ModelSpec:
 
 state_bytes(model, precision, optimizer) -> StateBytes    resident: params, grads, optim
 activation_bytes_per_layer(model, micro_batch, flash)     transient: one layer, one micro-batch
+llama_activation_bytes_per_layer(model, micro_batch)      same, for a SwiGLU + GQA block
 No torch dependency.
 """
 from __future__ import annotations
@@ -1062,6 +1097,14 @@ def activation_bytes_per_layer(model: ModelSpec, micro_batch: int = 1, flash: bo
     if not flash:
         total += 5.0 * a * s * s * b
     return total
+
+
+def llama_activation_bytes_per_layer(model: ModelSpec, micro_batch: int = 1) -> float:
+    """One Llama block (RMSNorm, GQA, unfused SwiGLU, no dropout, FlashAttention), bf16.
+    Per token: norm inputs 4h + QKV input 2h + Q 2h + K, V 4*kv_dim + output-projection
+    input 2h + MLP input 2h + SwiGLU gate, silu(gate), up, product 8f."""
+    h, f = model.hidden, model.ffn_hidden
+    return model.seq_len * micro_batch * (12.0 * h + 4.0 * model.kv_dim + 8.0 * f)
 
 
 def activation_bytes(model: ModelSpec, micro_batch: int = 1, flash: bool = True) -> float:
@@ -1148,7 +1191,8 @@ def step_time_lower_bound(model: ModelSpec, tokens_per_step: int, n_gpus: int,
 import argparse
 
 from ledger.model import llama3_8b, llama3_70b, llama3_405b
-from ledger.memory import state_bytes, activation_bytes_per_layer, activation_bytes, fmt
+from ledger.memory import (state_bytes, activation_bytes_per_layer, activation_bytes,
+                           llama_activation_bytes_per_layer, fmt)
 from ledger.flops import (flops_per_token, flops_per_token_6n, step_time_lower_bound,
                           mfu, hfu, H100_SXM_BF16_DENSE)
 
@@ -1165,6 +1209,9 @@ def report(m, a):
     print(f"  activation/layer (b={a.micro_batch}): {fmt(activation_bytes_per_layer(m, a.micro_batch))} flash"
           f" | {fmt(activation_bytes_per_layer(m, a.micro_batch, flash=False))} materialised scores"
           f" | all layers + logits {fmt(activation_bytes(m, a.micro_batch))}")
+    llama = llama_activation_bytes_per_layer(m, a.micro_batch)
+    print(f"  Llama block/layer (b={a.micro_batch}): {fmt(llama)}"
+          f" | all layers {fmt(m.layers * llama)}")
     print(f"  FLOPs/token: 6N = {flops_per_token_6n(m) / 1e9:.0f} GFLOP, with causal attention"
           f" = {flops_per_token(m) / 1e9:.0f} GFLOP;  one {m.seq_len}-token sequence on one H100"
           f" >= {step_time_lower_bound(m, m.seq_len, 1, a.peak):.2f} s")
@@ -1191,18 +1238,21 @@ def report(m, a):
   N = 8.03 B   (bf16 + adam: 16 B/param)
   params   16.06 GB  grads   16.06 GB  optim   96.36 GB  resident  128.48 GB
   activation/layer (b=1):    1.14 GB flash |   11.88 GB materialised scores | all layers + logits   42.81 GB
+  Llama block/layer (b=1):    1.38 GB | all layers   44.02 GB
   FLOPs/token: 6N = 48 GFLOP, with causal attention = 51 GFLOP;  one 8192-token sequence on one H100 >= 0.43 s
 
 == llama3-70b: L=80 h=8192 a=64 kv=8 f=28672 V=128256 s=8192
   N = 70.55 B   (bf16 + adam: 16 B/param)
   params  141.11 GB  grads  141.11 GB  optim  846.64 GB  resident    1.13 TB
   activation/layer (b=1):    2.28 GB flash |   23.76 GB materialised scores | all layers + logits  188.84 GB
+  Llama block/layer (b=1):    2.72 GB | all layers  217.43 GB
   FLOPs/token: 6N = 423 GFLOP, with causal attention = 449 GFLOP;  one 8192-token sequence on one H100 >= 3.72 s
 
 == llama3-405b: L=126 h=16384 a=128 kv=8 f=53248 V=128256 s=8192
   N = 405.85 B   (bf16 + adam: 16 B/param)
   params  811.71 GB  grads  811.71 GB  optim    4.87 TB  resident    6.49 TB
   activation/layer (b=1):    4.56 GB flash |   47.51 GB materialised scores | all layers + logits  581.29 GB
+  Llama block/layer (b=1):    5.13 GB | all layers  646.86 GB
   FLOPs/token: 6N = 2435 GFLOP, with causal attention = 2524 GFLOP;  one 8192-token sequence on one H100 >= 20.91 s
 ```
 
@@ -1226,6 +1276,7 @@ $ python cli.py --model 70b --precision bf16-fp32grad
 | `resident`（bf16 + Adam） | 1.13 TB | 第三章第 5 节，16N 列 |
 | `resident`（`bf16-fp32grad`） | 1.27 TB | 第三章第 5 节，18N 列 |
 | `activation/layer` flash | 2.28 GB | 第四章第 3 节，34sbh 每层 |
+| `Llama block/layer` | 2.72 GB | 第四章第 3 节，40.5sbh 每层 |
 | `materialised scores` | 23.76 GB | 第四章第 3 节，2.28 + 21.5（5as²b 每层） |
 | `all layers + logits` | 188.84 GB | 第四章第 3 节，188.8 GB |
 | `FLOPs/token` | 449 GFLOP | 第六章第 4 节 |
@@ -1239,8 +1290,8 @@ Table: cli.py 的 70B 输出与正文的对账
 
 - `ModelSpec.params` 按 Llama 结构（GQA、SwiGLU、RMSNorm、不共享的输入输出 embedding）计，与 Megatron `compute_weight_and_optimizer_memory()` 的结构公式是同一套算法的简化版（没有 MoE / MLA / MTP 分支）。
 - `state_bytes()` 的 `precision` 字符串对应第三章的四种组合，`"bf16"` 是 16 字节，`"bf16-fp32grad"` 是 Megatron 默认的 18 字节。
-- `activation_bytes_per_layer()` 用的是论文的 34 而不是 Megatron 的 $$18 + 4f/h$$——两者对 $$f = 4h$$ 相同，对 Llama 3 的 $$f = 3.5h$$ 差 6%，本系列统一用 34 以便与论文对照。
-- `flops_per_token()` 的 `causal=True` 与 Megatron 一致；`recompute_factor()` 的 `"selective"` 只算注意力分数的重算，与 FlashAttention 内建的重算是同一项。
+- `activation_bytes_per_layer()` 用论文的标准层系数 34，与 Megatron 的 $$18 + 4f/h$$ 在 $$f = 4h$$ 时相同；`llama_activation_bytes_per_layer()` 按 SwiGLU + GQA 层实际保留的张量计，70B 是 40.5。前者用来和论文对照，后者用来给 Llama 式模型定配置。
+- `flops_per_token()` 的 `causal=True` 与 Megatron 一致；`recompute_factor()` 的 `"selective"` 重算的是 $$QK^T$$ 与 $$PV$$ 两个 GEMM；FlashAttention 内建的重算只有 $$QK^T$$，是它的一半。
 - 这个脚本没有并行维度：它算的是"整个模型放在一张无限大的卡上"的账。[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)给它加上 TP/PP/DP/CP/EP 与 ZeRO 级别，回答这 1.13 TB 怎么切、切了之后每 step 要搬多少字节。
 
 ## 九、本文小结
@@ -1250,11 +1301,11 @@ Table: cli.py 的 70B 输出与正文的对账
 - 训练的全部状态是四样：参数、梯度、优化器状态、激活。前三样是 $$N$$ 的线性函数，常驻或每 step 满一次；激活是每 micro-batch token 数的线性函数，前向堆高、反向释放。激活峰值在前向末，梯度峰值在反向末，两者不同时。
 - bf16 混合精度 + Adam 每参数 16 字节：bf16 参数 2 + bf16 梯度 2 + fp32 主参数 4 + fp32 一阶矩 4 + 二阶矩 4。fp32 主参数不是冗余——bf16 的 0.4% 相对精度存不下 $$10^{-5}$$ 量级的更新。Megatron 默认 fp32 累加梯度，18 字节（2 + 4 + 12），分布式优化器下 $$6 + 12/N_d$$。
 - 三档模型的常驻状态：8B 128 GB、70B 1.13 TB、405B 6.49 TB。8B 单卡也放不下；70B 至少 15 张 H100 的显存；405B 的数就是它 checkpoint 的量级。
-- 激活每层 $$sbh(34 + 5as/h)$$（Korthikanti et al. 2022）；34 = 10（TP 切不开）+ 24（TP 切得开）；$$5as/h$$ 是分数矩阵，FlashAttention 不物化它，条件是用融合 kernel、注意力 dropout 不落地。$$s = 8192$$、$$b = 1$$：8B 每层 1.14 GB、70B 2.28 GB、405B 4.56 GB；不用 Flash 则各乘 10 倍。logits 一条序列 6.3 GB。
+- 激活每层 $$sbh(34 + 5as/h)$$（Korthikanti et al. 2022）；34 = 10（TP 切不开）+ 24（TP 切得开）；$$5as/h$$ 是分数矩阵，FlashAttention 不物化它，条件是用融合 kernel、注意力 dropout 不落地。$$s = 8192$$、$$b = 1$$：8B 每层 1.14 GB、70B 2.28 GB、405B 4.56 GB；不用 Flash 则各乘 10 倍。Llama 式层（SwiGLU + GQA）的系数是 $$12 + 4h_{kv}/h + 8f/h$$，70B 为 40.5，约 1.2 倍。logits 一条序列 6.3 GB。
 - Megatron 的 `compute_activation_memory()` 用 $$18 + 4f/h$$（SP + 选择性重计算），`compute_activation_memory_without_sp()` 用 $$10 + 24/t$$；两者都不含 $$5as/h$$。
-- 80 GB 的卡：CUDA context 0.5–1 GiB、NCCL 1–3 GiB、库 workspace、allocator 碎片 5–15%、安全边际——留给张量的约 68–74 GiB。`memory_allocated` < `memory_reserved` < 驱动看到的占用，三层数字分别对应张量、allocator、进程。
+- 80 GB 的卡：CUDA context 0.5–1 GiB、NCCL 1–3 GiB、库 workspace、allocator 碎片 5–15%、安全边际——留给张量的约 61–72 GiB。`memory_allocated` < `memory_reserved` < 驱动看到的占用，三层数字分别对应张量、allocator、进程。
 - 每参数每 token 6 FLOP（前向 2、dgrad 2、wgrad 2），严格是参与 GEMM 的参数 $$N_{\text{GEMM}}$$（含输出层，不含输入 embedding），与总参数量 $$N$$ 差约 1.5%，工程上不区分；注意力分数每层每 token $$12sh$$，因果减半为 $$6sh$$。70B、$$s = 8192$$：449 GFLOP/token；一条序列在一张 H100 上下限 3.72 s；4M token/step、1024 卡下限 1.86 s。
-- MFU（PaLM）= 观测 token/s × 模型 FLOP/token ÷（卡数 × 峰值），不含重计算；HFU 含重计算。全量重计算 HFU = 4/3 MFU。同一个 4.5 s：MFU 41.3%、HFU 42.3%（选择性）或 55.1%（全量）。Megatron 论文 A100 上 52%（含重计算），PaLM 46.2% MFU，Llama 3 405B 38–43% MFU；千卡 H100 dense 40% 以上是好成绩。
+- MFU（PaLM）= 观测 token/s × 模型 FLOP/token ÷（卡数 × 峰值），不含重计算；HFU 含重计算。全量重计算 HFU = 4/3 MFU。同一个 4.5 s：MFU 41.3%、HFU 42.3%（选择性）或 55.1%（全量重计算）。Megatron 论文 A100 上 52%（含重计算），PaLM 46.2% MFU，Llama 3 405B 38–43% MFU；千卡 H100 dense 40% 以上是好成绩。
 - Megatron 的 `num_floating_point_operations()` 把各层 `estimate_flops()` 报的前向 FLOP（一次乘加算 2）加总再乘 3，因果减半、按 $$\sum L_i^2$$ 算注意力、不含重计算；日志里的 TFLOP/s/GPU 除以峰值就是 MFU。
 
 ### 2. 符号与公式速查
@@ -1276,9 +1327,9 @@ Table: 符号速查
 |---|---|
 | 常驻状态（bf16 + Adam） | 16N = 2N 参数 + 2N 梯度 + 12N（fp32 主参数 + m + v） |
 | 常驻状态（fp32 梯度，Megatron） | 18N = 2N + 4N + 12N；分布式优化器 (6 + 12/N_d)N |
-| 激活 / 层 / micro-batch | sbh(34 + 5as/h)<br/>FlashAttention → 34sbh<br/>TP+SP → 34sbh/N_t<br/>34 = 10 + 24 |
+| 激活 / 层 / micro-batch | sbh(34 + 5as/h)<br/>FlashAttention → 34sbh<br/>TP+SP → 34sbh/N_t<br/>34 = 10 + 24<br/>Llama 式层：sb(12h + 4h_kv + 8f)，70B 为 40.5sbh |
 | logits | s·b·V·(2 + 4) |
-| 每卡可用 | ≈ 总容量 − context − NCCL − workspace − 碎片 − 边际 ≈ 70 GiB（80 GB 卡） |
+| 每卡可用 | ≈ 总容量 − context − NCCL − workspace − 碎片 − 边际 ≈ 61–72 GiB（80 GB 卡） |
 
 Table: 字节公式速查
 
@@ -1289,14 +1340,14 @@ Table: 字节公式速查
 | FLOP / token | 6N + 6Lsh（因果；全 mask 为 12Lsh），N = 参与 GEMM 的参数 ≈ N |
 | step 下限 | T ≥ B × FLOP/token ÷ (N_GPU × 峰值) |
 | MFU | tokens/s × FLOP/token ÷ (N_GPU × 峰值)，不含重计算 |
-| HFU | MFU × 硬件 FLOP / 模型 FLOP<br/>全量重计算 × 4/3<br/>选择性 × (1 + 2Lsh / FLOP/token) |
+| HFU | MFU × 硬件 FLOP / 模型 FLOP<br/>全量重计算 × 4/3<br/>选择性 × (1 + 2Lsh / FLOP/token)<br/>FlashAttention 内建重算 × (1 + Lsh / FLOP/token) |
 | 参考 | H100 989 TFLOPS（bf16 dense，标称）<br/>A100 312<br/>千卡 dense 好成绩 ≥ 40% MFU |
 
 Table: FLOP 与时间公式速查
 
 **三档模型 @ s = 8192, b = 1**
 
-| 模型 | N | 16N | 激活/层 | 全部激活 + logits | FLOP/token | 单卡单序列下限 |
+| 模型 | N | 16N | 激活/层（34sbh） | 全部激活 + logits | FLOP/token | 单卡单序列下限 |
 |---|---:|---:|---:|---:|---:|---:|
 | 8B | 8.03 B | 128 GB | 1.14 GB | 42.8 GB | 51 GFLOP | 0.43 s |
 | 70B | 70.55 B | 1.13 TB | 2.28 GB | 188.8 GB | 449 GFLOP | 3.72 s |
@@ -1332,7 +1383,7 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   128 GB、1.13 TB、6.49 TB；按每卡约 70 GiB 可用：2、17、93 张——这还没算激活。405B 的 6.49 TB 也是它 checkpoint 的量级。
+   128 GB、1.13 TB、6.49 TB；按每卡 72 GB（67 GiB）可用：2、16、91 张——这还没算激活。405B 的 6.49 TB 也是它 checkpoint 的量级。
 
    </details>
 
@@ -1348,7 +1399,7 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   34 = 10（TP 切不开的部分：LayerNorm 输入等）+ 24（TP 切得开的：QKV、MLP 中间量等）字节 / 元素；$$5as/h$$ 是注意力分数矩阵 $$s \times s$$ 的贡献（softmax 输入输出、dropout mask），随序列长平方增长；FlashAttention 不物化它、反向重算，条件是用融合 kernel 且注意力 dropout 不落地。
+   34 = 10（TP 切不开的部分：LayerNorm 输入等）+ 24（TP 切得开的：QKV、MLP 中间量等）字节 / 元素；$$5as/h$$ 是注意力分数矩阵 $$s \times s$$ 的贡献（softmax 输出、dropout mask、dropout 输出），随序列长平方增长；FlashAttention 不物化它、反向重算，条件是用融合 kernel 且注意力 dropout 不落地。
 
    </details>
 
@@ -1360,14 +1411,14 @@ Table: 本篇涉及的源码位置
 
    </details>
 
-5. `memory_allocated`、`memory_reserved`、`nvidia-smi` 看到的占用三个数字分别对应什么？80 GB 里为什么只有约 70 GiB 能给张量？
+5. `memory_allocated`、`memory_reserved`、`nvidia-smi` 看到的占用三个数字分别对应什么？80 GB 里为什么只有 61–72 GiB 能给张量？
 
    <details markdown="1"><summary>答案</summary>
 
-   分别是当前张量占用、caching allocator 从驱动拿到的总量（含缓存与碎片）、进程占用（再含 CUDA context、NCCL buffer、cuBLAS workspace）；context 0.5–1 GiB、NCCL 1–3 GiB、库 workspace、碎片 5–15%、安全边际，扣完约 68–74 GiB。
+   分别是当前张量占用、caching allocator 从驱动拿到的总量（含缓存与碎片）、进程占用（再含 CUDA context、NCCL buffer、cuBLAS workspace）；context 0.5–1 GiB、NCCL 1–3 GiB、库 workspace、碎片 5–15%、安全边际，扣完约 61–72 GiB。
 
    </details>
 
-[^q0]: bf16 混合精度 + Adam 每参数 16 字节（bf16 参数 2 + bf16 梯度 2 + fp32 主参数 4 + 两个矩 8），70B 是 **1.13 TB**——一张 80 GB 的卡连 1/14 都放不下，至少 15 张卡的显存只放状态；Megatron 默认 fp32 累加梯度是 18 字节，分布式优化器下每卡 $$6 + 12/N_d$$。而 80 GB 里真正能给张量的只有 68–74 GiB（CUDA context、NCCL、workspace、碎片各扣一块）。详见[第二章](#二四种状态与它们在一个-step-内的生命周期)、[第三章](#三混合精度的字节账16-与-18)、[第五章](#五显存之外为什么-80-gb-只有-70-多-gb-可用)。
-[^q1]: $$sbh(34 + 5as/h)$$ 字节：$$s = 8192$$、$$b = 1$$、$$h = 8192$$ 时 70B 每层 **2.28 GB**（用 FlashAttention 不物化 $$5as/h$$ 的分数矩阵；不用则乘 10 倍），80 层就是 182 GB，还有 logits 一条序列 6.3 GB——激活比状态更需要切开或重算。详见[第四章](#四激活的字节账sbh34--5ash)。
+[^q0]: bf16 混合精度 + Adam 每参数 16 字节（bf16 参数 2 + bf16 梯度 2 + fp32 主参数 4 + 两个矩 8），70B 是 **1.13 TB**——一张 80 GB 的卡连 1/14 都放不下，至少 15 张卡的显存只放状态；Megatron 默认 fp32 累加梯度是 18 字节，分布式优化器下每卡 $$6 + 12/N_d$$。而 80 GB 里真正能给张量的只有 61–72 GiB（CUDA context、NCCL、workspace、碎片各扣一块）。详见[第二章](#二四种状态与它们在一个-step-内的生命周期)、[第三章](#三混合精度的字节账16-与-18)、[第五章](#五显存之外为什么-80-gb-只有-70-多-gb-可用)。
+[^q1]: $$sbh(34 + 5as/h)$$ 字节：$$s = 8192$$、$$b = 1$$、$$h = 8192$$ 时 70B 每层 **2.28 GB**（用 FlashAttention 不物化 $$5as/h$$ 的分数矩阵；不用则乘 10 倍），80 层就是 182 GB，还有 logits 一条序列 6.3 GB；换成 Llama 自己的 SwiGLU + GQA 层，系数从 34 变成 40.5，每层 2.72 GB——激活比状态更需要切开或重算。详见[第四章](#四激活的字节账sbh34--5ash)。
 [^q2]: 每参数每 token 6 FLOP（前向 2、dgrad 2、wgrad 2）加注意力分数每层 $$6sh$$（因果减半），70B、$$s = 8192$$ 是 **449 GFLOP / token**；一条 8192 的序列在一张 H100 上下限 3.72 s，4M token / step、1024 卡下限 1.86 s。MFU = 观测 token/s × 模型 FLOP/token ÷（卡数 × 峰值），不含重计算；千卡 dense 拿到 40% 以上就是好成绩。详见[第六章](#六算力账6n-与注意力项)、[第七章](#七mfu-与-hfu)。

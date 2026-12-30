@@ -5,10 +5,10 @@ title: "算子开发（12）：融合优化器"
 subtitle: "Fused Optimizers: Three Implementations of AdamW, How Frameworks Choose, and Optimizer State"
 tags: [Operator, Kernel, PyTorch, Optimizer, Training, AI-Infra]
 catalog: true
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-24**：第四章自己写的 Triton kernel，输出取自 Triton 3.9.0、PyTorch 2.16.0 的解释器运行，两者都晚于本文日期；其余内容仍以文中写明的版本为准。
+> **更新 @2026-12-29**：框架源码引用基于 PyTorch v2.14.0、Transformer Engine v2.22.0、Megatron-LM core_v0.21.0 和 torchtitan v0.5.0，都晚于本文日期。第四章自己写的 Triton kernel，输出取自 Triton 3.9.0、PyTorch 2.16.0 的解释器运行，两者都晚于本文日期。
 
 [《带反向的算子》](/operators-with-backward.html)算出了 RMSNorm 的 `weight` 的梯度：`[4.58, 2.76, −1.76, 5.52]`。拿到梯度，下一步就是改参数。做这件事的是**优化器**，每个训练步的最后跑一次，把全部参数改一遍。
 
@@ -76,7 +76,7 @@ flowchart TB
 
 表：本文的章节安排
 
-版本：PyTorch v2.14.0、[Transformer Engine](# "tip: NVIDIA 的 Transformer 训练加速库，简称 TE，提供 FP8 线性层、融合的归一化加线性层、融合优化器等。") v2.18、Megatron-LM core_v0.18.0、torchtitan v0.3.0。
+版本：PyTorch v2.14.0、[Transformer Engine](# "tip: NVIDIA 的 Transformer 训练加速库，简称 TE，提供 FP8 线性层、融合的归一化加线性层、融合优化器等。") v2.22.0、Megatron-LM core_v0.21.0、torchtitan v0.5.0。
 
 ## 二、AdamW 的一步算什么
 
@@ -502,7 +502,7 @@ flowchart TB
 
 ### 4. 和 `GradScaler` 的配合
 
-用 float16 训练时，太小的梯度会变成 0，所以先把损失放大，梯度跟着变大，更新前再除回去。放大过头会溢出成 inf，那一步就要跳过。这些由 `torch.amp.GradScaler` 管（原理见[《PyTorch 深度实践（05）：训练系统——Optimizer、DataLoader 与 checkpoint》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html#2-gradscaler给-float16-的梯度留出范围)）。
+用 float16 训练时，太小的梯度会变成 0，所以先把损失放大，梯度跟着变大，更新前再除回去。放大过头会溢出成 inf，那一步就要跳过。这些由 `torch.amp.GradScaler` 管（原理见[《训练系统（下）——Optimizer、混合精度与 checkpoint》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html#2-gradscaler给-float16-的梯度留出范围)）。
 
 fused 优化器把「除回去」和「要不要跳过」都放进自己的 kernel：
 
@@ -535,21 +535,23 @@ fused 优化器把「除回去」和「要不要跳过」都放进自己的 kern
 
 ### 1. torchtitan：配置项，默认 fused
 
-torchtitan 用 PyTorch 自带的优化器，选哪种是一个配置项 `implementation`，四选一：`"for-loop"`、`"foreach"`、`"fused"`（默认）、`"fused_opt_states_bf16"`。
+torchtitan 用 PyTorch 自带的优化器，`foreach`、`fused` 两个参数直接写在配置里，默认 `fused=True`：
 
-```python title="torchtitan/components/optimizer/optimizer.py：_build_impl_kwargs（v0.3.0，节选）"
-fused = config.implementation in ("fused", "fused_opt_states_bf16")
-return {
-    "fused": fused,
-    "foreach": config.implementation == "foreach",
-}
+```python title="torchtitan/components/optim/optimizer.py：AdamW.Config（v0.5.0，节选）"
+foreach: bool | None = None
+fused: bool | None = True
+moment_dtype: MomentDType = "parameter"
+moment_cpu_offload_fraction: float = 0.0
 ```
 
-最后一种把 `m`、`v` 存成 bf16，状态从 64.2 GB 减到 32.1 GB。做法是在第一步之前先把这两份状态按 bf16 建好；PyTorch 的 kernel 看到类型不同，就读进来转成 float32 算，算完再转回去。
+后两项管 `m`、`v` 怎么存，都要求 `fused=True`，否则构造时报错：
+
+- **`moment_dtype="bfloat16"`**：把 `m`、`v` 存成 bf16，状态从 64.2 GB 减到 32.1 GB。做法是在第一步之前先把这两份状态按 bf16 建好；PyTorch 的 kernel 看到类型不同，就读进来转成 float32 算，算完再转回去；
+- **`moment_cpu_offload_fraction`**：把这一比例的 `m`、`v` 放在 CPU 的锁页内存里，fused 的 kernel 直接在那里读写，只支持 CUDA。
 
 ### 2. Megatron-LM：按导入是否成功在三个库之间回退
 
-```python title="megatron/core/optimizer/__init__.py：优化器的三级回退（core_v0.18.0，节选）"
+```python title="megatron/core/optimizer/__init__.py：优化器的三级回退（core_v0.21.0，节选）"
 try:
     from transformer_engine.pytorch.optimizers import FusedAdam as Adam
     from transformer_engine.pytorch.optimizers import FusedSGD as SGD
@@ -593,7 +595,7 @@ flowchart TB
 
 - **只看装没装**，不看 GPU 型号，也不看参数类型；
 - 退到最后一级，没有传 `fused`，按上一章的规则走 foreach。**名字还叫 Adam，每个参数的读写却从 28 字节变成 80**，只有一条警告；
-- `--use-precision-aware-optimizer`（把 `m`、`v` 存成低精度）只有 TE 支持，没装 TE 会直接报错。
+- `--use-precision-aware-optimizer`（把 `m`、`v` 存成低精度）要靠 TE，没装 TE 会直接报错；只有同时打开 `optimizer_cpu_offload` 时例外，那时用的是 Megatron-LM 自己的 `HybridDeviceOptimizer`。
 
 怎样查一次训练实际用了哪种，见附录第 4 节。按能力逐个检查的另一种选法见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#五选不到时悄悄换还是报错)。
 
@@ -614,7 +616,7 @@ TE 和 PyTorch 的 fused 其余的差别：
 | 高精度副本 | 没有 | 整份或只存 16 位 |
 | 设备 | CPU、CUDA、MPS、XPU | 只有 GPU |
 
-表：PyTorch 的 fused AdamW 与 TE FusedAdam 的差别（PyTorch v2.14.0、TE v2.18）
+表：PyTorch 的 fused AdamW 与 TE FusedAdam 的差别（PyTorch v2.14.0、TE v2.22.0）
 
 TE 存 checkpoint 之前，会把低精度的状态都转回 float32。这样换一种状态精度训练，旧的 checkpoint 还能读。
 
@@ -624,7 +626,7 @@ TE 存 checkpoint 之前，会把低精度的状态都转回 float32。这样换
 
 torchtitan 的参数是 [DTensor](# "tip: PyTorch 的分布式张量：一个逻辑张量加上它在各卡上的切分方式。")。对它调用一个算子，PyTorch 要先知道「各卡能不能只算自己那片」。`_foreach_*` 和 `_fused_adamw_` 都登记过了；**自己写的算子没有登记，第一次调用就报错**：`Operator ... does not have a sharding strategy registered.`。
 
-登记用实验性的 `torch.distributed.tensor.experimental.register_sharding`。背景见[《PyTorch 深度实践（10）：分布式 PyTorch》](/pytorch-distributed-training.html)。
+登记用实验性的 `torch.distributed.tensor.experimental.register_sharding`。背景见[《分布式 PyTorch（上）——DDP 与 FSDP2：计算不切开》](/pytorch-distributed-ddp-and-fsdp2.html)。
 
 ### 5. 什么时候选哪种
 
@@ -632,7 +634,7 @@ torchtitan 的参数是 [DTensor](# "tip: PyTorch 的分布式张量：一个逻
 |---|---|---|
 | 参数在 GPU 上，浮点类型 | `fused=True`，自己传 | 28 字节对 80 字节；默认不会选它 |
 | float16 加 `GradScaler` | `fused=True` | 少一遍读写，少一次等待 |
-| 状态太占显存 | torchtitan 的 `fused_opt_states_bf16`，或 TE 的低精度状态 | 状态减半 |
+| 状态太占显存 | torchtitan 的 `moment_dtype="bfloat16"`，或 TE 的低精度状态 | 状态减半 |
 | 参数是 bf16 | TE `FusedAdam` 加 `master_weights` | 更新要在 float32 上做 |
 | 要对优化器这一步求导 | for 循环 | 另外两种都不支持 |
 | 不能用 fused，张量又多又小 | foreach | 发起和启动的次数都少 |
@@ -640,7 +642,7 @@ torchtitan 的参数是 [DTensor](# "tip: PyTorch 的分布式张量：一个逻
 | Megatron-LM | 装上 TE | 不装会悄悄退到 foreach |
 | 更新规则是新的 | 自己写（第四、七章） | 自带的只有固定几种 |
 
-表：AdamW 实现的选择（PyTorch v2.14.0、TE v2.18、Megatron-LM core_v0.18.0、torchtitan v0.3.0）
+表：AdamW 实现的选择（PyTorch v2.14.0、TE v2.22.0、Megatron-LM core_v0.21.0、torchtitan v0.5.0）
 
 训练系统层面的配置见[《大规模训练工程（07）：千卡配置实战——并行搭配、micro-batch、激活重计算与 MFU 调优》](/thousand-gpu-configuration-and-mfu-tuning.html#七融合低精度与-torchcompile)。
 
@@ -840,7 +842,7 @@ PyTorch 自己的测试怎样写，见附录第 3 节。
 8. Megatron-LM 的环境里没装 TE 也没装 Apex。优化器用哪种实现？打开 `--use-precision-aware-optimizer` 呢？
 
    <details markdown="1"><summary>答案</summary>
-   退到 `torch.optim.AdamW`，没传 `fused`，在 GPU 上走 foreach，每个参数读写 80 字节，只有一条警告。打开那个选项会直接报错，因为它只有 TE 支持。
+   退到 `torch.optim.AdamW`，没传 `fused`，在 GPU 上走 foreach，每个参数读写 80 字节，只有一条警告。打开那个选项会直接报错，因为它要用 TE 的 `FusedAdam`。
    </details>
 
 ## 十、附录
@@ -864,7 +866,7 @@ PyTorch 自己的测试怎样写，见附录第 3 节。
   autogen: _fused_adamw, _fused_adamw.out
 ```
 
-梯度也带 `!`：配合 `GradScaler` 时，除过的梯度要写回去。`max_exp_avg_sqs` 是 AMSGrad 变体用的第三份状态。schema 的写法见[《PyTorch 深度实践（06）：Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html#1-operator-schema)。
+梯度也带 `!`：配合 `GradScaler` 时，除过的梯度要写回去。`max_exp_avg_sqs` 是 AMSGrad 变体用的第三份状态。schema 的写法见[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html#1-operator-schema)。
 
 ### 2. `fused=True` 的限制
 

@@ -1,0 +1,104 @@
+# 改前 / 改后 for /versions/pytorch-overall-introduction/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总览：先跑一遍 torch.add，给出输入和输出"
+    old: run-old.webp
+    new: run-new.webp
+    what: "全文只跟一个例子：[1, 2, 3] + [10, 20, 30] = [11, 22, 33]。总览里先运行它，再用一张表解释 Tensor、算子、后端、Kernel、Autograd。"
+    why: "原文从头到尾在说 torch.add(x, y)，却没有给过 x、y 的值，也没有一行运行结果；很多名词没有解释就开始用。"
+  - title: "第二章：PyTorch 不是什么"
+    old: not-old.webp
+    new: not-new.webp
+    what: "三小节各压成一句话加例子；ROCm 也用 cuda 这个设备名，移进提示块。"
+    why: "原文大量是「不是 A，也不等于 B」式的界定，中间还混着异步执行和 Meta 设备。"
+  - title: "第三章：同一个带 if 的函数，PyTorch 与 JAX 各怎样运行"
+    old: jax-old.webp
+    new: jax-new.webp
+    what: "两边写同一个函数：直接执行都得到 [22, 44, 66]；jax.jit 报错，要改写成 lax.cond；torch.compile 在 if 处切开。"
+    why: "原文只有抽象说法，看不出「直接跑」和「先记录成图」的差别。MXNet 已停止维护，OneFlow 后文用不到，从表里去掉。"
+  - title: "第五章：五个职责层"
+    old: layer-old.webp
+    new: layer-new.webp
+    what: "分层图换成一张表，多一列「在 z = torch.add(x, y) 里」，写明每一层提供了什么。"
+    why: "原文同样的五层用图、表、五小节、小结表讲了四遍，都没有落到例子上。"
+  - title: "第五章第二层：编译能做什么"
+    old: fuse-old.webp
+    new: fuse-new.webp
+    what: "新增一张图，用 (x + y) * 2 对比两个 Kernel 和一个融合 Kernel：读写的元素从 15 个降到 9 个。"
+    why: "原文只列了四个组件的职责，没有说明为什么需要图。"
+  - title: "第六章：七步，每一步手里有什么"
+    old: steps-old.webp
+    new: steps-new.webp
+    what: "保留通用路径图，后面新增一张数据图，把真实数值放进格子，橙色从 2 和 20 跟到 22。例子从 CUDA 换成 CPU，两次查表各算一步。"
+    why: "原文只有步骤名，看不到每一步的对象；用 CUDA 作例子，没有显卡的读者跑不了。"
+  - title: "第六章：为什么要查两次表"
+    old: twice-old.webp
+    new: twice-new.webp
+    what: "先说明 Dispatcher 查的是一张什么表、键从哪里来，再讲为什么查两次。乘法要保存输入，移进提示块。"
+    why: "原文一段里讲了三件事，而且还没说明分发键是什么。"
+  - title: "第六章：no_grad 与 inference_mode"
+    old: nograd-old.webp
+    new: nograd-new.webp
+    what: "改成三行的表：第一次查到什么、查几次、省掉了什么。"
+    why: "两者的差别就在查几次表，表格比一段文字容易对照。"
+  - title: "容易混淆的概念：从第二章移到第六章末尾"
+    old: concept-old.webp
+    new: concept-new.webp
+    what: "多一列「在本例里」，如 Operator 是 aten::add.Tensor，Autograd Graph 是 AddBackward0 和两个 AccumulateGrad。"
+    why: "原来放在第二章，读者还没见过这些东西，区分不了。"
+  - title: "第七章：组件与各篇的对照"
+    old: map-old.webp
+    new: map-new.webp
+    what: "按拆分后的文章逐行对应，新增 DataLoader、PrivateUse1、TP / PP / CP / EP 三行；整图导出指向《编译执行与图优化》新增的一章。"
+    why: "训练系统、扩展、分布式都拆成了上下两篇；torch.export 与 AOTInductor 已有专门一章，不再是简要提及。"
+  - title: "第八章：每个边界配一个例子"
+    old: bound-old.webp
+    new: bound-new.webp
+    what: "Python 与 C++：一次算子调用对十五次；通用与后端：同一个 add 在 CPU、CUDA、Meta 上各做什么；graph break 用第三章的函数逐行说明。"
+    why: "原文是提纲，重复上面的大表。开头「编译后为什么出现 graph break」的问题，原来只在脚注里讲清楚。"
+removed:
+  - item: "总览里的「本文的定位」「三张地图」两节，以及各篇目录"
+    status: "删了"
+    why: "与主线图和章节安排表重复；系列导航已经列出全部文章。"
+  - item: "第二章的 nn.Linear 前向、一步 SGD，第五章的最小训练循环"
+    status: "合并"
+    to: "第五章第一层：把 x、y 当参数做一步更新，写出更新前后的值"
+    why: "三段代码说的是同一件事：backward 只算梯度，step 才改参数。模型和训练循环在《nn.Module》和《训练系统（下）》里讲。"
+  - item: "第二章「基本组成」下的四个小节与 ASCII 流程"
+    status: "合并"
+    to: "第五章的五层、第六章的通用路径图"
+    why: "同样的组件讲了两遍。"
+  - item: "CUDA 异步执行与计时要先同步"
+    status: "挪走"
+    to: "第六章第六步"
+    why: "原来夹在「不只是 Python API」里，放到提交 Kernel 的那一步更容易懂。"
+  - item: "Meta 设备的说明"
+    status: "挪走"
+    to: "第五章第三层、第八章第 2 节"
+    why: "用到的时候再解释。"
+  - item: "框架对比表里的 MXNet、OneFlow"
+    status: "删了"
+    why: "MXNet 已停止维护；OneFlow 对后文没有作用。"
+  - item: "第三章的优势、成本两个列表和 Eager / 编译对照表"
+    status: "合并"
+    to: "第三章第 2 节的一张表"
+    why: "内容重复。"
+  - item: "第四章各阶段的长段落、能力清单和动态图示例代码"
+    status: "合并"
+    to: "第四章的总表和每阶段「留下了什么」"
+    why: "正文五小节大半在重复总表；示例代码与总览的「先跑一遍」相同。"
+  - item: "五层逻辑职责图、第五章小结表"
+    status: "合并"
+    to: "第五章开头的表、第九章「三张地图」的表"
+    why: "同样的五层出现了四遍。"
+  - item: "「这是一条概念路径」一节的六种变化"
+    status: "合并"
+    to: "第六章第七步的提示块、4.4 的表、第五章第四层的 Event 一行"
+    why: "都是旁支，不影响主线。"
+  - item: "第八章的 Python / C++ 适合做什么、设备差异、特化判断等提纲"
+    status: "合并"
+    to: "第八章开头的表和四个例子"
+    why: "与大表重复，没有例子。"
+  - item: "小结里逐篇说明「放大了哪一格」的列表"
+    status: "合并"
+    to: "第七章第 6 节的对照表"
+    why: "同一份目录列了三遍。"

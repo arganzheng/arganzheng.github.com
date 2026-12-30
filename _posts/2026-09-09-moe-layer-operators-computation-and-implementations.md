@@ -5,7 +5,7 @@ title: "算子开发（07）：MoE 层（上）：算什么、怎样分段、现
 subtitle: "The MoE Layer, Part 1: What It Computes, How It Is Split into Stages, and the Existing Expert Implementations"
 tags: [Operator, Kernel, vLLM, MoE, Quantization, AI-Infra]
 catalog: true
-updated: 2026-12-20
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
@@ -789,7 +789,7 @@ flowchart TB
 - 所以不是任意两个都能拼：`CutlassExpertsFp8` 声明 `Standard`，和 `DeepEPLLPrepareAndFinalize`（`BatchedExperts`）拼不起来，要换成 `CutlassBatchedExpertsFp8`。同一个 kernel 库常常要写 standard 和 batched 两个专家类，区别只在取输入和写输出的方式；
 - 加一种新的跨卡通信库，只要写一个 prepare/finalize 类，输出三种格式之一，现有的专家实现里声明了这种格式的都能直接用；加一种新的专家 kernel 同理。
 
-SGLang v0.5.19 也把这一层分成两段，目录是 `python/sglang/srt/layers/moe/` 下的 `token_dispatcher/`（分发与合并）和 `moe_runner/`（各后端的专家计算）。两段之间怎么对上，做法不同：它不让两边各自声明格式，而是按（分发输出格式，runner 后端）成对登记转换函数，例如 `moe_runner/deep_gemm.py` 里有 `@register_pre_permute("standard", "deep_gemm")`、`@register_pre_permute("deepep_ll", "deep_gemm")`、`@register_pre_permute("deepep_normal", "deep_gemm")` 等几个。支持哪些组合，看的是登记了哪些对。
+SGLang v1.0.0 也把这一层分成两段，目录是 `python/sglang/srt/layers/moe/` 下的 `token_dispatcher/`（分发与合并）和 `moe_runner/`（各后端的专家计算）。两段之间怎么对上，做法不同：它不让两边各自声明格式，而是按（分发输出格式，runner 后端）成对登记转换函数，例如 `moe_runner/deep_gemm.py` 里有 `@register_pre_permute("standard", "deep_gemm")`、`@register_pre_permute("deepep_ll", "deep_gemm")`、`@register_pre_permute("deepep_normal", "deep_gemm")` 等几个。支持哪些组合，看的是登记了哪些对。
 
 ## 六、现有的专家实现
 
