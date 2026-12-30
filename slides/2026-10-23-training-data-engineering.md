@@ -245,7 +245,7 @@ KV cache 约 64.6 GB（`gpu_memory_utilization=0.90`，激活留 4 GB 是假设�
 
 <!-- v -->
 
-### 分片、配比与读带宽
+### 分片、配比、读带宽与版本
 
 | 项 | 数 |
 |---|---|
@@ -253,11 +253,12 @@ KV cache 约 64.6 GB（`gpu_memory_utilization=0.90`，激活留 4 GB 是假设�
 | 按篇 0.60 / 0.25 / 0.15 | 按 token 0.594 / 0.336 / 0.069 |
 | 64 卡训练要的读带宽 | 2.1 MB/s（MFU 40% 假设） |
 | Megatron 默认块 256 MiB | 每篇取一块，约 187 GiB/s、放大约 9.5 万倍；64 KiB 时约 23 倍 |
+| 数据版本 | 路径带版本号；Iceberg、Lance 的快照要打标签，否则会被清理 |
 
 表：交付给训练的几个数
 
 <aside class="notes" markdown="1">
-每篇平均 token：web 771、edu 1045、synth 360，所以按篇配比的框架要先换算。Megatron 的 _S3BinReader 只缓存一块，一个样本里的每篇文档各读一次，文档顺序打乱过，几乎每篇都取一整块；web 一个样本约 11.6 篇，每秒约 750 次请求。块调小只降放大，不降请求数。这个放大是读 indexed_dataset.py 和 gpt_dataset.py 推出来的，没有在集群上测。
+每篇平均 token：web 771、edu 1045、synth 360，所以按篇配比的框架要先换算。Megatron 的 _S3BinReader 只缓存一块，一个样本里的每篇文档各读一次，文档顺序打乱过，几乎每篇都取一整块；web 一个样本约 11.6 篇，每秒约 750 次请求。块调小只降放大，不降请求数；交付时首选拷到本地，或者走 msc://。Iceberg 的 expire_snapshots 默认删 5 天前的快照，被标签引用的不删。这个放大是读 indexed_dataset.py 和 gpt_dataset.py 推出来的，没有在集群上测。
 </aside>
 
 ---
