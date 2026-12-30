@@ -426,7 +426,7 @@ flowchart TB
 | CI 矩阵 | GCC ≥ 9.3、CUDA ≥ 12.0、C++17；`intrusive_ptr_test.cpp` 325 个测试 |
 
 <aside class="notes" markdown="1">
-原文 /cpp-build-debug-and-test-toolchain.html。
+原文 /cpp-toolchain-part-1-build.html、/cpp-toolchain-part-2-debugging-and-sanitizers.html、/cpp-toolchain-part-3-tests-and-static-analysis.html。
 结论原文：一个 C++ 改动的八步清单：clangd → clang-format → Debug 构建 → gtest / pytest → clang-tidy → **ASan + UBSan** → **TSan** → CI 矩阵；未定义行为默认什么都不发生、数据悄悄错——**测试过了不等于没有内存错误**。
 补充要点：三张栈：Python 栈、C++ 栈、CUDA 栈——`gdb` + `py-bt` 拼起来看；CI 里先跑「故意崩」自检确认 ASan 生效
 </aside>
@@ -489,5 +489,5 @@ flowchart TB
 
 - **往上**：《PyTorch 深度实践》的《Dispatcher 与算子系统》《扩展 PyTorch（上）》——使用侧；《Python 在 AI-Infra》——边界的另一端
 - **往下**：《GPU Kernel 工程》——kernel 本身；《ML 编译器》——生成 C++ / Triton 的那一层
-- **实践**：《参与 AI-Infra 开源》——《构建、调试与测试工具链》的工具链在真实 PR 里怎么用
+- **实践**：《参与 AI-Infra 开源》——工具链三篇的内容在真实 PR 里怎么用
 - 原文总纲：`/cpp-for-ai-infra.html`；通关自测在系列总结

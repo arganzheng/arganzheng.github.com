@@ -487,7 +487,7 @@ s = 3
 
 **attach**：vLLM 这样的服务已经在运行，或者进程卡住了，不想重启，就用 `gdb -p <pid>` 接上去。库都已加载，断点不用挂起。卡住时最有用的命令是 `thread apply all bt`，打印所有线程的栈，看各自停在哪里。
 
-接不上通常是权限问题。Linux 默认只允许调试自己的子进程（`/proc/sys/kernel/yama/ptrace_scope` 为 1），要用 `sudo`；在容器里，启动容器时要加 `--cap-add=SYS_PTRACE`。
+接不上通常是权限问题。Linux 默认只允许调试自己的子进程（`/proc/sys/kernel/yama/ptrace_scope` 为 1），要用 `sudo`；在容器里，启动容器时要加 `--cap-add=SYS_PTRACE`。macOS 上用 `lldb -p <pid>`，第一次会弹出授权窗口。
 
 **CUDA kernel**：gdb 只能看到 CPU 这一侧。`f<<<grid, block>>>(…)` 这样的调用，会展开成对 `cudaLaunchKernel` 的调用，在它上面设断点，再 `bt`，就知道是谁启动的 kernel。要停在 GPU 代码里，需要 `cuda-gdb`。它和检查 GPU 内存错误的 `compute-sanitizer` 一起，放在[《GPU Kernel 工程（02）：CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)里讲。
 
@@ -513,7 +513,7 @@ $2 = {2, 3}
 $3 = 1
 ```
 
-`print` 可以调用被调试程序里的函数，所以 `a.sizes()` 能执行。前提是这个函数在程序里真的存在一份：同样的命令，在 `RelWithDebInfo` 版上会报 `Cannot evaluate function -- may be inlined`，因为它们都内联了，没有独立的一份可以调用。
+`print` 可以调用被调试程序里的函数，所以 `a.sizes()` 能执行。前提是这个函数在程序里真的存在一份：同样的命令，在 `RelWithDebInfo` 版上会报 `Cannot evaluate function -- may be inlined`，因为它们都内联了，没有独立的一份可以调用。数一下符号也能看出来：名字里带 `add_cpu` 的，Debug 版有 45 个，`RelWithDebInfo` 版只剩 10 个。
 
 | mini-c10 的栈帧 | PyTorch 的栈帧 |
 |---|---|
@@ -634,7 +634,17 @@ C++ CapturedTraceback:
 #7 scale(at::Tensor const&, double) from python/scale.cpp:8
 ```
 
-`#5`、`#6` 是官方安装包里的函数，没有行号，显示 `??:0`；`#7` 是自己用 `-g` 编的，有行号。把地址换成行号需要一些时间，如果卡在这一步，加上 `TORCH_DISABLE_ADDR2LINE=1`，只显示函数名。
+`#5`、`#6` 是官方安装包里的函数，没有行号，显示 `??:0`；`#7` 是自己用 `-g` 编的，有行号。把地址换成行号需要一些时间，可以用 `TORCH_SYMBOLIZE_MODE` 换一种办法：
+
+| `TORCH_SYMBOLIZE_MODE` | 怎样把地址换成名字 | 结果 |
+|---|---|---|
+| `addr2line`（默认） | 调用外部的 `addr2line` 命令 | 有函数名和行号，最慢 |
+| `dladdr` | 只查动态库的符号表 | 只有函数名，快 |
+| `fast` | 用 PyTorch 自己实现的一套解析代码 | 有函数名和行号，不启动外部命令 |
+
+Table: 三种符号化方式
+
+另一个变量 `TORCH_DISABLE_ADDR2LINE=1` 等于选 `dladdr`。
 
 ### 4. 栈里只有地址
 
@@ -1000,6 +1010,8 @@ if(TARGET Sanitizer::thread)
 
 小工程直接用后一种就行，mini-c10 就是这样写的。
 
+打开 `USE_ASAN` 还会少一个选项：`torch_compile_options()` 不再加 `-fvisibility=hidden`。隐藏符号之后，跨库使用的模板类在每个库里各有一份，合并不了，UBSan 会把它们当成不同的类型而误报。
+
 ### 6. 什么时候用哪一个
 
 | 场合 | 用什么 | 说明 |
@@ -1196,6 +1208,14 @@ flowchart TB
    <details markdown="1"><summary>答案</summary>
 
    相减得到 `0x51179`，再运行 `addr2line -e libmy.so -f -C -i 0x51179`。`libmy.so` 要用保留了调试信息的那一份，而且必须和崩溃的是同一次编译的结果。
+
+   </details>
+
+7. TSan 报告了一处数据竞争，栈就在 `intrusive_ptr` 的引用计数附近。计数是原子操作，这是不是误报？
+
+   <details markdown="1"><summary>答案</summary>
+
+   多半是真的错误。TSan 认识原子操作，两个线程同时加减计数，用 `relaxed` 也不算数据竞争，不会报告。报告了，说明两次访问里至少有一次是普通的读写，例如一个线程已经在析构对象，另一个线程还在读它的成员。先看两张栈各自在访问什么；只有栈落在没有用 TSan 重新编译的库里，才考虑误报。
 
    </details>
 

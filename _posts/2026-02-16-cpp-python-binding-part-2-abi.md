@@ -633,7 +633,7 @@ flowchart TB
 
 拿到一个新的扩展，可以按两个问题去看：它怎样接到 Python 上，用的是 C API、pybind11 还是 `TORCH_LIBRARY`？它依赖哪些版本，文件名和 `nm -DC --undefined-only` 会告诉你。
 
-到这里，都是在一个文件、几条命令里编译的。真正的工程有几百个源文件，还要调试和测试，由《构建、调试与测试工具链》来讲。
+到这里，都是在一个文件、几条命令里编译的。真正的工程有几百个源文件，还要调试和测试，由[《工具链（上）》](/cpp-toolchain-part-1-build.html)开始的三篇来讲。
 
 **配套代码**：例子在 [`cpp-for-ai-infra/14-python-binding-2/`](https://github.com/arganzheng/ai-learning-labs/tree/main/cpp-for-ai-infra/14-python-binding-2)，`./run.sh` 编译、运行并核对输出，其中 `std::string` 和 `GLIBCXX` 的部分需要 Linux 和 g++；`torch/` 目录需要 `torch==2.14.0`，再把 `torch==2.11.0` 装到另一个目录，用 `OLD_TORCH` 指给它。
 

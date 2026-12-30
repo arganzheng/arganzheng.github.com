@@ -1476,7 +1476,7 @@ target_link_libraries(myops PRIVATE ${TORCH_LIBRARIES} Python::Python)
 target_compile_features(myops PRIVATE cxx_std_20)
 ```
 
-`find_package(Torch)` 会导入 PyTorch 的头文件路径、库和 C++20 这项要求，`CMAKE_PREFIX_PATH` 用 `python -c "import torch; print(torch.utils.cmake_prefix_path)"` 获取。CMake 本身的用法见[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)。
+`find_package(Torch)` 会导入 PyTorch 的头文件路径、库和 C++20 这项要求，`CMAKE_PREFIX_PATH` 用 `python -c "import torch; print(torch.utils.cmake_prefix_path)"` 获取。CMake 本身的用法见[《工具链（上）》](/cpp-toolchain-part-1-build.html)。
 
 | 构建方式 | 什么时候编译 | 适合 | 缺点 |
 |---|---|---|---|

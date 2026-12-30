@@ -9,11 +9,6 @@
   zh: NVIDIA 集合通信库
   say: "/ˈnɪkəl/「nickel」"
   desc: NVIDIA 的集合通信库，多卡通信的事实标准
-- term: SASS
-  full: "—（NVIDIA 未给出官方全称）"
-  zh: NVIDIA GPU 真正执行的机器指令
-  say: S-A-S-S
-  desc: NVIDIA GPU 真正执行的机器指令
 - term: PTX
   full: Parallel Thread Execution
   zh: NVIDIA 的虚拟 GPU 指令集
