@@ -278,7 +278,7 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 ![同一组 16 个分数上的贪心、温度 1、温度 0.5、温度 2、top-k = 3：token 3 的概率依次是选中、0.244、0.548、0.131、0.545](/img/in-post/transformer-02-sampling-five-ways.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /transformer-token-journey-inference.html 第三章。温度除在 softmax 之前的分数上：小于 1 拉大差距，大于 1 缩小差距，趋近 0 就是贪心。top-k 把第 k 名之后的分数改成 −∞。
+原文 /transformer-token-journey-inference.html 第三章。温度除在 softmax 之前的分数上：小于 1 拉大差距，大于 1 缩小差距，趋近 0 就是贪心。top-k 把第 k 名之后的分数改成 −∞；top-p 从高到低累加概率，加够 p 就停，p = 0.5 时留 4 个。训练不需要采样：下一个输入在原文里，loss 直接用正确答案的概率，抽样这一步也没有梯度。
 </aside>
 
 <!-- v -->
