@@ -14,7 +14,7 @@ date: 2026-10-23
 
 > **三份产出要按固定比例喂给一个 8B 模型的预训练，分片放在对象存储上。tokenize 要多少核·小时，写成什么格式、一片多大？[^q0] 比例在离线写入时定，还是训练时按权重读？[^q1] 64 张卡读数据要多少带宽，对象存储上真正贵的是什么？[^q2] 训练中断后 DP 从 64 降到 56，数据位置还能接上吗？[^q3] 中途改了比例、加进一份新的合成数据呢？[^q4]**
 
-文中的训练侧以 Megatron Core v0.21.0、Megatron-Energon 8.0.0、torchtitan v0.5.0、MosaicML Streaming v0.13.0 为准，第八章的 Ray Data 与 Ray Train 以 Ray 2.61.0 为准。`.bin` / `.idx` 的布局、GPTDataset 的三个索引、可恢复的三条要求和 Megatron 的整数位置在[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)第六、七章讲过，本篇只在用到时补一两句。
+文中的训练侧以 Megatron Core v0.21.0、Megatron-Energon 8.0.0、torchtitan v0.5.0、MosaicML Streaming v0.13.0 为准，第八章的 Ray Data 与 Ray Train 以 Ray 2.61.0 为准。`.bin` / `.idx` 的布局、GPTDataset 的三个索引、可恢复的三条要求和 Megatron 的整数位置在[《训练数据管线》](/training-data-pipeline-sample-to-token.html)第二、三、六章讲过，本篇只在用到时补一两句。
 
 ## 一、总览
 
@@ -110,7 +110,7 @@ Table: 产出清单的字段
 - **给定种子，顺序确定**：同一份数据、同一个种子，每次运行读到的样本序列相同。恢复、复现、调试都靠它。
 - **版本可以校验**：恢复时能发现数据被换过，而不是默默读一批别的样本。
 
-[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html#七数据管线下加载与恢复)里讲的可恢复三条要求（精确位置、不重不漏、多 rank 一致）建立在这三样性质之上：没有前两样，位置无从记起；没有第三样，记下的位置可能已经指向别的数据。
+[《训练数据管线》](/training-data-pipeline-sample-to-token.html#六怎样精确恢复)里讲的可恢复三条要求（精确位置、不重不漏、多 rank 一致）建立在这三样性质之上：没有前两样，位置无从记起；没有第三样，记下的位置可能已经指向别的数据。
 
 ## 三、tokenize 与写出
 
@@ -313,12 +313,12 @@ Streaming 和 Energon 不按样本发请求，而是按分片：
 
 启动时最容易出问题的是同一时刻的突发请求：
 
-- **Megatron**：rank 0 把 `.idx` 下载到 `path_to_idx_cache`（web 一份 5.5 GB），其他 rank 等它；之后 rank 0 建 GPTDataset 与混合索引并写进缓存目录，其他 rank 再读缓存（见[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html#六数据管线上存储与索引)第六章）。缓存目录要放在所有节点都能读到的地方，否则每次启动都要重建。
+- **Megatron**：rank 0 把 `.idx` 下载到 `path_to_idx_cache`（web 一份 5.5 GB），其他 rank 等它；之后 rank 0 建 GPTDataset 与混合索引并写进缓存目录，其他 rank 再读缓存（见[《训练数据管线》](/training-data-pipeline-sample-to-token.html#4-缓存文件名里有配置的哈希)第二章）。缓存目录要放在所有节点都能读到的地方，否则每次启动都要重建。
 - **Streaming**：每个节点下载 `index.json`，然后各 worker 同时开始预下载，64 个 rank × 若干 worker 几乎同时发出第一批请求。对象存储按前缀限速时，分片名要分散在多个前缀下。
 
 ## 七、接着读
 
-训练跑几周会中断几十次。大多数恢复是原样重启：同样的卡数、同样的数据，三条要求在[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html#七数据管线下加载与恢复)里讲过。本章只看两类变化：卡数变了，数据变了。
+训练跑几周会中断几十次。大多数恢复是原样重启：同样的卡数、同样的数据，三条要求在[《训练数据管线》](/training-data-pipeline-sample-to-token.html#六怎样精确恢复)里讲过。本章只看两类变化：卡数变了，数据变了。
 
 例子：训练在第 1000 步中断，有一台机器坏了，只能用剩下的 7 台、56 张卡继续。global batch 896 个样本，micro batch 2。
 
@@ -372,7 +372,7 @@ Energon 的文档 `repro_scaling.md` 给出可复现的条件：global batch 不
 
 ### 4. torchtitan v0.5.0
 
-torchtitan v0.5.0 把数据加载器换成了基于 Grain 的 `GrainDataLoader`（`torchtitan/components/data/loader.py`），内部结构见[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)；它的 `load_state_dict` 遇到 DP 大小与保存时不同会直接报错「cannot resume after changing the effective data-parallel degree」。要在 torchtitan 里缩容，只能从头读，或者自己写一个按整数位置切分的数据集。
+torchtitan v0.5.0 把数据加载器换成了基于 Grain 的 `GrainDataLoader`（`torchtitan/components/data/loader.py`），内部结构见[《训练数据管线》](/training-data-pipeline-sample-to-token.html#5-torchtitan位置是迭代器状态)；它的 `load_state_dict` 遇到 DP 大小与保存时不同会直接报错「cannot resume after changing the effective data-parallel degree」。要在 torchtitan 里缩容，只能从头读，或者自己写一个按整数位置切分的数据集。
 
 ### 5. 改比例、加数据源
 

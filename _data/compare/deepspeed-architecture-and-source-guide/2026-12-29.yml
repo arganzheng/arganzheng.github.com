@@ -1,0 +1,31 @@
+# 改前 / 改后 for /versions/deepspeed-architecture-and-source-guide/2026-12-29/compare.html; format: _plugins/versions.rb
+# 改动逐条写在 PR 说明里，这里只记删掉和挪走的内容
+removed:
+  - item: "来龙去脉表六行（ZeRO-2、ZeRO-Infinity、MoE、Ulysses、AutoTP 等的年份）"
+    status: 删了
+    to: "AutoTP、MoE 建组在[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)三.4；Ulysses 在[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)四.3"
+    why: "年份正文没有用到。ZeRO-Infinity 留二.1 里的论文链接。"
+  - item: "DeepSpeed 的核心对象表（12 行）"
+    status: 挪走
+    to: "[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)七.5，收到 8 行"
+    why: "讲完机制再列。"
+  - item: "目录地图"
+    status: 合并
+    to: "[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)第九章的源码位置表"
+    why: "重复。"
+  - item: "三个框架的分工图"
+    status: 挪走
+    to: "[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)五.1"
+    why: "本篇不做三框架比较。"
+  - item: "按层画的完整参数驻留锯齿图"
+    status: 合并
+    to: "[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)六.2 的新图，三种阈值"
+    why: "旧图不是默认行为。"
+  - item: "param group 拍平分区图"
+    status: 合并
+    to: "[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)四.1 的新图"
+    why: "与 bucket 图的例子不同，统一成一组数。"
+  - item: "shards、memory、lifecycle 三段 toy 输出"
+    status: 合并
+    to: "[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)四.1、六.2、七.1 的图；脚本在配套仓库"
+    why: "图上能看到同样的数。"

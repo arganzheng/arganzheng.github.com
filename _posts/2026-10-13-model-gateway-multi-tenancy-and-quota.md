@@ -5,14 +5,16 @@ title: "模型服务（02）：模型网关与多租户——路由、配额与�
 subtitle: "The Model Gateway: KV-Aware Routing, Multi-Tenancy, Quotas and Canaries"
 tags: [Kubernetes, GPU, Gateway API, llm-d, Multi-Tenancy, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-30
 date: 2026-10-13
 ---
 
 > **更新 @2026-12-29**：llm-d-router v0.10.0 → v1.1.0、llm-d v0.9.0 → v1.1.0、GIE v1.6.1 → v1.6.2、vLLM v0.28.0 → v0.35.0、KServe v0.20.0 → v0.21.0。
 > 变了的结论：EPP 有了按权重分配的公平策略（Alpha），「三倍」在排队时可以由它执行，外层 TPM 仍要保留；排队中客户端断开返回 503，不是 429；精确前缀索引多副本时不安全；`EndpointPickerConfig` 和 `InferenceObjective` 换到 `llm-d.ai/v1`。
 
-[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)里，一个 70B 模型的副本由 KEDA 在 2 到 6 个之间扩缩；本篇取 4 个副本在线的时刻。把它们暴露出去最省事的做法是一个 `Service` 加一个 Ingress：`kube-proxy` 在 4 个 Pod 之间轮询，客户端拿到一个 URL，`POST /v1/chat/completions`，完事。这套东西跑起来没有任何报错，但第一周的监控会出现一组反直觉的图形：
+> **更新 @2026-12-30**：第四章新增 Dynamo 1.8.0 的路由器怎样作为 EPP 接到推理网关后面，以及它和 llm-d-router 的差别。
+
+[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html)里，一个 70B 模型的副本由 KEDA 在 2 到 6 个之间扩缩；本篇取 4 个副本在线的时刻。把它们暴露出去最省事的做法是一个 `Service` 加一个 Ingress：`kube-proxy` 在 4 个 Pod 之间轮询，客户端拿到一个 URL，`POST /v1/chat/completions`，完事。这套东西跑起来没有任何报错，但第一周的监控会出现一组反直觉的图形：
 
 - 4 个副本的 `vllm:kv_cache_usage_perc` 长期不齐——一个在 95% 上下抖、两个在 60%、一个 30%；
 - TTFT 的均值在 400 ms 上下，p99 却到了 6 s；
@@ -28,7 +30,7 @@ date: 2026-10-13
 
 > **两个租户共用一个 70B 模型的 4 个副本，A 租户的配额是 B 的三倍。当两者同时打满时，网关应该按什么规则决定哪个请求排队、排在哪个副本上？[^q0] "配额"在这里指的是 GPU 时间、token 数还是请求数？[^q1]**
 
-版本锚点：Gateway API Inference Extension（下称 GIE）v1.6.2（`inference.networking.k8s.io/v1`、`inference.networking.x-k8s.io/v1alpha1`）；llm-d-router v1.1.0（`llm-d.ai/v1` 的 `EndpointPickerConfig` 与 `InferenceObjective`，`llm-d.ai/v1alpha2` 的 `InferenceModelRewrite`）；llm-d v1.1.0 的 guides；vLLM v0.35.0 只用它的 OpenAI 协议字段、启动参数与指标名；KServe v0.21.0 的 `LLMInferenceService` 只做对照；外层网关以 LiteLLM v1.115.1 和 Agent Router v1.3.0 为例。**GIE v1.6.2 的仓库不包含 Endpoint Picker 的实现**——里面只有 `InferencePool` API（`api/v1`）、实验性的 `InferencePoolImport`（`apix/v1alpha1`）、一个只做轮询的轻量参考实现 `pkg/lwepp` 和 conformance 套件；调度插件、`InferenceObjective`、`InferenceModelRewrite` 都在 llm-d 社区的 `llm-d-router` 仓库里。本篇据此分工：**池的定义看 GIE，选副本的逻辑看 llm-d-router**。
+版本锚点：Gateway API Inference Extension（下称 GIE）v1.6.2（`inference.networking.k8s.io/v1`、`inference.networking.x-k8s.io/v1alpha1`）；llm-d-router v1.1.0（`llm-d.ai/v1` 的 `EndpointPickerConfig` 与 `InferenceObjective`，`llm-d.ai/v1alpha2` 的 `InferenceModelRewrite`）；llm-d v1.1.0 的 guides；vLLM v0.35.0 只用它的 OpenAI 协议字段、启动参数与指标名；KServe v0.21.0 的 `LLMInferenceService` 和 Dynamo v1.8.0 的 EPP 只做对照；外层网关以 LiteLLM v1.115.1 和 Agent Router v1.3.0 为例。**GIE v1.6.2 的仓库不包含 Endpoint Picker 的实现**——里面只有 `InferencePool` API（`api/v1`）、实验性的 `InferencePoolImport`（`apix/v1alpha1`）、一个只做轮询的轻量参考实现 `pkg/lwepp` 和 conformance 套件；调度插件、`InferenceObjective`、`InferenceModelRewrite` 都在 llm-d 社区的 `llm-d-router` 仓库里。本篇据此分工：**池的定义看 GIE，选副本的逻辑看 llm-d-router**。
 
 ## 一、总览
 
@@ -42,7 +44,7 @@ flowchart TB
         direction TB
         C2["<b>为什么轮询是错的（第二章）</b><br/>• KV 满与 prefix cache 的数值例子<br/>• 负载均衡器看不到什么"]
         C3["<b>GIE：InferencePool 与 ext_proc（第三章）</b><br/>• InferencePool 字段与 HTTPRoute<br/>• ext_proc 数据路径与 EPP 协议"]
-        C4["<b>EPP 的调度框架（第四章）</b><br/>• filter、scorer、picker 与加权打分<br/>• 前缀缓存、PD 分离的 profile"]
+        C4["<b>EPP 的调度框架（第四章）</b><br/>• filter、scorer、picker 与加权打分<br/>• 前缀缓存、PD 分离的 profile<br/>• 对照：Dynamo 的 EPP"]
         C2 -->|"要一条能看见副本状态的数据路径"| C3
         C3 -->|"Envoy 把请求交给 EPP 来挑"| C4
     end
@@ -171,7 +173,7 @@ Table: 一个请求走一遍网关，沿途留下的东西
 |---|---|---|
 | 二 | 为什么轮询是错的 | KV 满与 prefix cache 的数值小例子<br/>负载均衡器看不到什么<br/>引擎给了什么 |
 | 三 | GIE 的对象与数据路径 | `v1.6.2` 的仓库分工<br/>InferencePool 字段<br/>HTTPRoute → InferencePool 的完整 YAML<br/>`ext_proc` 协议（x-gateway-destination-endpoint 等）<br/>网关实现与 conformance |
-| 四 | EPP 的调度框架 | llm-d-router：请求控制流水线、filter / scorer / picker / profile handler 的实名清单、EndpointPickerConfig 与加权打分、近似 vs 精确前缀缓存、PD 分离的 profile 与 sidecar、EPP 的 HA |
+| 四 | EPP 的调度框架 | llm-d-router：请求控制流水线、filter / scorer / picker / profile handler 的实名清单、EndpointPickerConfig 与加权打分、近似 vs 精确前缀缓存、PD 分离的 profile 与 sidecar、EPP 的 HA、另一种 EPP（Dynamo） |
 | 五 | 协议与租户 | OpenAI 协议作为路由键、body-based routing、协议归一<br/>租户识别与信任边界<br/>InferenceObjective 与 priority、fairness ID、flow control 的 priority band<br/>被拒的原因与状态码<br/>配额规则表与策略 YAML<br/>按权重公平、`qos-contract` 与外层 TPM 的分工 |
 | 六 | token 记账 | 三种"配额"的量纲<br/>预扣与结算<br/>流式断开<br/>usage 的可靠性 |
 | 七 | 版本灰度与 LoRA | 池间 HTTPRoute 权重<br/>池内 InferenceModelRewrite<br/>按 header / 租户定向与回滚<br/>LoRA 的动态加载与亲和 |
@@ -188,7 +190,7 @@ Table: 本文的章节安排
 
 ### 1. 轮询与前缀亲和的 TTFT：一个数值例子
 
-取一组不算极端的数字（全部为推演值，非实测）：一个模型的 4 个副本，每个副本的 KV cache 能放约 46 万 token（就是[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html#1-假设)算出的 70B TP=4 副本：每卡约 37 GB 给 KV）；工作负载是 64 个活跃的多轮对话，每个对话的上下文约 8k token；prefill 吞吐按 llm-d 的 `prefix-cache-affinity-filter` 为参考配置校准出的 `peakPrefillThroughput` 默认值 15928 token/s 取整为 16k token/s（Qwen3-32B、H100 80 GB、TP=2，`guides/optimized-baseline/router/optimized-baseline.values.yaml` 的注释）。
+取一组不算极端的数字（全部为推演值，非实测）：一个模型的 4 个副本，每个副本的 KV cache 能放约 46 万 token（就是[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html#1-假设)算出的 70B TP=4 副本：每卡约 37 GB 给 KV）；工作负载是 64 个活跃的多轮对话，每个对话的上下文约 8k token；prefill 吞吐按 llm-d 的 `prefix-cache-affinity-filter` 为参考配置校准出的 `peakPrefillThroughput` 默认值 15928 token/s 取整为 16k token/s（Qwen3-32B、H100 80 GB、TP=2，`guides/optimized-baseline/router/optimized-baseline.values.yaml` 的注释）。
 
 **轮询。** 每个对话的每一轮被随机送到 4 个副本之一。要让某一轮命中缓存，它必须落在上一轮所在的副本，概率 1/4；更糟的是每个副本会看到全部 64 个对话的碎片，64 × 8k = 512k token 超过约 46 万的容量，LRU 持续淘汰，实际命中率还要低于 1/4。未命中一轮的 prefill 是 8k / 16k = **0.5 s**，命中一轮接近 0。TTFT 的期望约 0.4 s，但这是均值；分布是双峰的：四分之一的请求几十毫秒，四分之三 0.5 s 以上。
 
@@ -689,6 +691,74 @@ syncer 有两种，都写在 `dataLayer.crossReplica.syncerPluginRef`：`redis-s
 于是 X 认为 r1 有整段前缀，Y 认为 r1 什么都没有，直到引擎把旧块淘汰、重新写入一次才恢复一致。补救办法是启动时先要一份完整快照（`snapshotSocketPort`），它依赖的引擎功能还没有进入 vLLM 的正式版本。
 
 llm-d v1.1.0 的 `guides/precise-prefix-cache-routing` 因此写明精确索引不是 HA 安全的，只跑一个副本；PD 分离的 guide 也是 `replicas: 1`。结论：**按"一个池一个活跃 EPP"来规划，要高可用就用 Active-Passive**，把单个 EPP 的容量作为池的容量上限之一（第八章）。用近似前缀、不依赖 flow control 的池，可以试 Active-Active 加 syncer。
+
+### 7. 另一种 EPP：Dynamo 的路由器
+
+llm-d-router 不是唯一能接在 `InferencePool` 后面的 EPP。[Dynamo](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html#七dynamo) 平时用自带的 Frontend 当入口，不需要 Gateway API；要接到已有的网关后面时，它把同一个路由器做成 EPP，按同样的 `ext_proc` 协议回答「发给哪个 Pod」。
+
+做法是在 `DynamoGraphDeployment` 里改两处：加一个 `type: epp` 的组件，再给每组 worker 配一个不选副本、只转发的 Frontend：
+
+```yaml title="把 Dynamo 的路由器接到推理网关后面（只列和路由有关的字段）"
+apiVersion: nvidia.com/v1beta1
+kind: DynamoGraphDeployment
+metadata:
+  name: llama-70b
+spec:
+  components:
+  - name: Epp
+    type: epp                              # 一个 DGD 最多一个
+    replicas: 1
+    podTemplate:
+      spec:
+        containers:
+        - name: main
+          image: nvcr.io/nvidia/ai-dynamo/dynamo-frontend:1.8.0   # EPP 打包在 Frontend 镜像里
+          env:
+          - { name: DYN_MODEL_NAME, value: meta-llama/Llama-3.3-70B-Instruct }
+          - { name: DYN_KV_CACHE_BLOCK_SIZE, value: "16" }        # 必须等于引擎的 --block-size
+          envFrom:
+          - secretRef: { name: hf-token-secret }
+  - name: decode
+    type: decode
+    frontendSidecar: sidecar-frontend      # 指明哪个容器接网关来的流量
+    podTemplate:
+      spec:
+        containers:
+        - name: main                       # dynamo.vllm 的参数照旧，这里略
+          image: nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.8.0
+        - name: sidecar-frontend
+          image: nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.8.0
+          args: ["-m", "dynamo.frontend", "--router-mode", "direct"]   # 按 EPP 的选择转发
+          envFrom:
+          - secretRef: { name: hf-token-secret }
+  # prefill 组件同样加 frontendSidecar
+```
+
+operator 随后生成名为 `llama-70b-pool` 的 `InferencePool` 和 EPP 的 Service，`HTTPRoute` 的 `backendRefs` 指向这个 pool 就接通了。PD 分离时选两个 Pod 的办法和 llm-d 相同：网关只认 `x-gateway-destination-endpoint`，prefill 选了谁放在另一个头 `x-dynamo-prefill-instance-id` 里，由 sidecar 去读。
+
+两种 EPP 的差别在选副本的规则和状态怎样恢复：
+
+| 对比项 | llm-d-router | Dynamo 的 EPP |
+|---|---|---|
+| 规则的形式 | filter、scorer、picker 组成的插件链，写在 `EndpointPickerConfig` 里 | 一个成本公式，系数可调 |
+| 怎样选 | 各 scorer 归一到 0–1，加权求和，取**最高**分 | 「要算的 prefill 块 + decode 块」，取**最低**成本 |
+| 加一条自己的规则 | 写一个插件 | 改系数；换公式要自己写 Rust 代码、重新编译 |
+| 优先级、公平排队 | `InferenceObjective` 定优先级，flow control 按租户排队 | 策略文件里的 `policy_classes`：每类一个队列，按 `quantum` 的比例出队；请求用 `x-dynamo-meta-policy-class` 头选类 |
+| 新起一个副本时的精确前缀索引 | 只有引擎缓冲里最近的事件，更早的缺失 | 先向每个 worker 要一份完整快照，再接着听事件 |
+| 能配哪些模型服务器 | 按约定暴露指标的 vLLM、SGLang 等 | 只能配 Dynamo 的 worker |
+
+Table: llm-d-router 与 Dynamo EPP 的对比
+
+上一节的例子放到 Dynamo 里：10:00 新起的副本 Y 会先从 r1 拿到完整的前缀索引，9:00 写入的 system prompt 也在里面，所以 X 和 Y 的判断一致。代价是每个 worker 都要多维护一份自己的索引，这也是它只能配 Dynamo worker 的原因之一。
+
+**用之前要知道**：
+
+- **只能有一处选 worker。**接了 EPP，sidecar 必须是 `direct` 模式，否则 Frontend 会把 EPP 的选择再改一遍。
+- **EPP 挂了，请求会失败**：operator 生成的 pool 不写 `failureMode`，按 API 的默认值就是 `FailClose`。
+- **没有 Gateway API 的需求就别加这一层。**Dynamo 官方建议直接用 Frontend 路由，少一跳，也少一套组件。
+- **给原版 vLLM 单独配 Dynamo 的 EPP** 还是实验功能，没有随正式版发布。
+
+本篇后面的租户优先级和公平排队都以 llm-d-router 为准。换成 Dynamo 的 EPP 时，`InferenceObjective` 和公平 ID 这两个头不起作用，要改成把每个租户映射到一个 `policy_class`。例如两类的 `quantum` 设成 750 和 250，都在排队时，按未命中缓存的输入 token 计，两类的出队量是 3 : 1。
 
 ## 五、协议与租户：OpenAI 协议、模型名与身份
 
@@ -1304,7 +1374,7 @@ mini-platform/gateway/
 └── ttft-compare.py           下面
 ```
 
-前置条件是[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html#3-完整的-scaledobject)里那个由 KEDA 扩缩的 70B 服务 `vllm-70b`（命名空间 `serve`；Pod 模板带 `app: vllm-llama-70b`、`variant: bf16` 两个标签，下面 `InferencePool` 的 selector 用它们；`--enable-prefix-caching`；端口 8000）、一个支持 GIE 的 Gateway 实现（按 llm-d `docs/infrastructure/gateway/` 任选一家）、能把请求体里的 `model` 提成 `X-Gateway-Base-Model-Name` 头的 IPP（[第三章第 3 节](#3-完整的-inferencepool--httproute)的 `HTTPRoute` 按这个头匹配；只有一个模型时，可以不装 IPP，删掉那条 `headers` 匹配）、GIE 的 CRD（`kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.6.2/manifests.yaml`）、llm-d-router 的 CRD（`InferenceObjective` 等，`https://github.com/llm-d/llm-d-router/releases/download/v1.1.0/manifests.yaml`）、llm-d-router 的 EPP Deployment 与 Service（用 llm-d 的 router Helm chart 或手写，挂载 `epp-config.yaml`，`--config-file` 指向它，`--pool-name llama-70b-bf16`，配置里有 Alpha 插件所以加 `--allow-experimental-plugins`）。为了做对照，同时保留一个普通的 `Service` 指向同一组 Pod，通过网关的另一条 `HTTPRoute`（path `/rr/v1`，`backendRefs` 指向该 `Service`，加一条 `URLRewrite` filter 用 `ReplacePrefixMatch: /v1` 把前缀改回来，否则 vLLM 收到 `/rr/v1/…` 返回 404）暴露——这就是"轮询"那一侧。
+前置条件是[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html#3-完整的-scaledobject)里那个由 KEDA 扩缩的 70B 服务 `vllm-70b`（命名空间 `serve`；Pod 模板带 `app: vllm-llama-70b`、`variant: bf16` 两个标签，下面 `InferencePool` 的 selector 用它们；`--enable-prefix-caching`；端口 8000）、一个支持 GIE 的 Gateway 实现（按 llm-d `docs/infrastructure/gateway/` 任选一家）、能把请求体里的 `model` 提成 `X-Gateway-Base-Model-Name` 头的 IPP（[第三章第 3 节](#3-完整的-inferencepool--httproute)的 `HTTPRoute` 按这个头匹配；只有一个模型时，可以不装 IPP，删掉那条 `headers` 匹配）、GIE 的 CRD（`kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.6.2/manifests.yaml`）、llm-d-router 的 CRD（`InferenceObjective` 等，`https://github.com/llm-d/llm-d-router/releases/download/v1.1.0/manifests.yaml`）、llm-d-router 的 EPP Deployment 与 Service（用 llm-d 的 router Helm chart 或手写，挂载 `epp-config.yaml`，`--config-file` 指向它，`--pool-name llama-70b-bf16`，配置里有 Alpha 插件所以加 `--allow-experimental-plugins`）。为了做对照，同时保留一个普通的 `Service` 指向同一组 Pod，通过网关的另一条 `HTTPRoute`（path `/rr/v1`，`backendRefs` 指向该 `Service`，加一条 `URLRewrite` filter 用 `ReplacePrefixMatch: /v1` 把前缀改回来，否则 vLLM 收到 `/rr/v1/…` 返回 404）暴露——这就是"轮询"那一侧。
 
 **`ttft-compare.py` 做什么。** 模拟 N 个多轮对话（每个对话一个固定的长 system prompt + 逐轮追加的历史），把同样的请求序列分别打到轮询入口和 InferencePool 入口，流式接收，记录每个请求的 TTFT（发出请求到收到第一个带 `content` 的 SSE chunk），输出两侧的 p50 / p90 / p99 与均值；同时从 `usage` 里读 `prompt_tokens_details.cached_tokens` 算命中率。只用标准库。
 
@@ -1532,6 +1602,7 @@ python3 mini-platform/gateway/ttft-compare.py \
 | 运维 | llm-d-router `docs/operations.md`、`docs/architecture.md` | Active-Active / Active-Passive<br/>Default plugins<br/>`--config-file` / `--config-text` / `--refresh-metrics-interval` / `--allow-experimental-plugins` |
 | llm-d guides | llm-d `guides/optimized-baseline/router/*.values.yaml`、`guides/flow-control/{objectives.yaml,router/*.values.yaml,README.md}`、`guides/precise-prefix-cache-routing/`、`guides/multi-model-routing/manifests/`、`guides/rollouts/{blue-green-update,adapter-rollout}.md`、`docs/infrastructure/gateway/README.md`、`docs/architecture/router/proxy.md`、`docs/api-reference/epp-http-headers.md` | `peakPrefillThroughput`<br/>`X-Gateway-Base-Model-Name`、`inference.llm-d.ai/ipp-managed`<br/>`x-llm-d-request-dropped-reason` 取值<br/>Standalone / Gateway 模式 |
 | vLLM v0.35.0 | `vllm/entrypoints/openai/chat_completion/protocol.py`、`entrypoints/generate/base/protocol.py`、`entrypoints/serve/engine/protocol.py`、`entrypoints/common/cli_args.py`、`entrypoints/openai/models/protocol.py`、`entrypoints/serve/lora/api_router.py`、`vllm/envs.py`、`vllm/engine/arg_utils.py`、`vllm/v1/metrics/loggers.py` | `ChatCompletionRequest.model` / `stream` / `stream_options` / `max_completion_tokens`<br/>`StreamOptions.include_usage` / `continuous_usage_stats`<br/>`UsageInfo.prompt_tokens` / `completion_tokens` / `total_tokens` / `prompt_tokens_details`<br/>`PromptTokenUsageInfo.cached_tokens`<br/>`--lora-modules`、`LoRAModulePath`<br/>`/v1/load_lora_adapter` / `/v1/unload_lora_adapter`<br/>`VLLM_ALLOW_RUNTIME_LORA_UPDATING`、`VLLM_LORA_RESOLVER_CACHE_DIR`<br/>`--enable-lora` / `--max-loras` / `--enable-prefix-caching` / `--kv-events-config`<br/>`vllm:num_requests_waiting` / `num_requests_running` / `kv_cache_usage_perc` / `prefix_cache_hits` / `lora_requests_info` / `cache_config_info` |
+| Dynamo v1.8.0 对照 | `deploy/inference-gateway/ext-proc/src/`、`deploy/operator/internal/dynamo/epp/inference_pool.go`、`examples/backends/vllm/deploy/gaie/disagg.yaml` | `requested_policy_class`、`SYSTEM_OWNED_HEADERS`、`GenerateInferencePool` |
 | KServe v0.21.0 对照 | `pkg/apis/serving/v1alpha2/llm_inference_service_types.go` | `LLMInferenceServiceSpec.Router`<br/>`RouterSpec.Route` / `Gateway` / `Scheduler`<br/>`SchedulerSpec.Pool` / `Config` / `Template` / `Replicas`<br/>`SchedulerConfigSpec.Inline` / `Ref` |
 
 Table: 本篇涉及的源码与 CRD 位置

@@ -1,0 +1,67 @@
+# 改前 / 改后 for /versions/python-data-contract-design-dataclass-pydantic-and-settings/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "dataclass：用全篇同一份推理配置"
+    old: dc-old.webp
+    new: dc-new.webp
+    what: "User 换成 InferenceConfig；类型传错后，展示要到计算时才报错；手工校验一次只报出第一个错误。"
+    why: "原来第二、三章用 User，后面又换成 InferenceConfig，前后对不上。"
+  - title: "frozen 与 slots 分开讲"
+    old: frozen-old.webp
+    new: frozen-new.webp
+    what: "拆成两小节，加一张图：frozen 拦得住换引用，拦不住改列表内容。"
+    why: "两个参数互不相关，原来写在一段代码里；「不是深度不可变」没有例子。"
+  - title: "Pydantic 会转换什么、拒绝什么"
+    old: conv-old.webp
+    new: conv-new.webp
+    what: "补一张实测的转换表，默认模式和 strict=True 并列。"
+    why: "原来只有「\"1\" 变成 1」一个例子，读者不知道 32.0、32.5、数字转字符串会怎样。"
+  - title: "Field 与 ValidationError"
+    old: field-old.webp
+    new: field-new.webp
+    what: "同一份输入传错两个字段，和手工校验对比：这次两个错误一起报出。"
+    why: "原来的例子是新的 User，和前面的手工校验无法比较。"
+  - title: "新增：哪些操作不会校验"
+    new: noval-new.webp
+    what: "五种操作一张表，写清结果和要校验时怎么办。"
+    why: "原来压缩在一段文字里，而 model_copy 覆盖字段是线上容易出错的地方。"
+  - title: "vLLM 的请求模型：默认值为什么是 None"
+    old: vllm-old.webp
+    new: vllm-new.webp
+    what: "讲清「用户 → 服务端 → OpenAI」的取值顺序，以及怎样区分没有传和传了 null。"
+    why: "原来只贴代码，没有解释这个设计。"
+  - title: "新增：.env 里有别的键会怎样"
+    new: envextra-new.webp
+    what: "补启动失败的实际报错，以及 .env 和环境变量两种来源的不同结果。"
+    why: "BaseSettings 默认拒绝多余的键，和 BaseModel 相反，原文没有提。"
+  - title: "选型决策树"
+    old: tree-old.webp
+    new: tree-new.webp
+    what: "内部传递只留一个 dataclass 框，frozen 和 slots 写成可以叠加的选项；约束表只留三行。"
+    why: "原图把 frozen、slots、可变状态画成互斥的三选一，实际可以一起用。"
+  - title: "边界校验一次：vLLM 是怎么分的"
+    old: layer-old.webp
+    new: layer-new.webp
+    what: "加一张图和一张表：一个请求从 Pydantic 模型到 msgspec 消息，经过哪些类型、在哪里校验。"
+    why: "原文只说「不能断言某个引擎的做法」，没有给出一个真实的例子。"
+removed:
+  - item: "User 例子（EmailStr、年龄、昵称）"
+    status: 合并
+    to: "第二、三章的 InferenceConfig"
+    why: "全篇只用一个例子；EmailStr 的安装说明随例子一起去掉。"
+  - item: "第三章里关于 model_construct、model_copy、validate_assignment 的一段"
+    status: 合并
+    to: "第三章第 5 节"
+    why: "改成表，每行有结果和办法。"
+  - item: "决策树里的 NamedTuple"
+    status: 删了
+    why: "只读的一组数据用 frozen dataclass 就够；它和 Java 的对照仍在第八章的表里。"
+  - item: "约束表里的「需要运行时类型检查？」三行"
+    status: 合并
+    to: "《类型信息的分发与消费》第四章第 6 节"
+    why: "那里有 beartype、Pydantic、isinstance 的完整对比。"
+  - item: "指向接口、泛型、ParamSpec 的一段"
+    status: 删了
+    why: "和选哪种数据类型无关。"
+  - item: "第八章对照表里的「可替换接口」「枚举」「实现机制」三行"
+    status: 删了
+    why: "不属于数据契约；实现机制在《类型信息的分发与消费》第四章讲过。"

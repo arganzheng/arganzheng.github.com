@@ -5,10 +5,10 @@ title: "算子开发（13）：FP8 训练算子：缩放系数从哪来"
 subtitle: "FP8 Training Operators: Where the Scaling Factors Come From — Delayed, Current, Block and MXFP8"
 tags: [Operator, Kernel, PyTorch, FP8, Training, Quantization, AI-Infra]
 catalog: true
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-24**：第七章自己写的 Triton kernel，输出取自 Triton 3.9.0、PyTorch 2.16.0 的解释器运行，两者都晚于本文日期；其余内容仍以文中写明的版本为准。
+> **更新 @2026-12-29**：框架源码引用基于 Transformer Engine v2.22.0 和 Megatron-LM core_v0.21.0，都晚于本文日期。第七章自己写的 Triton kernel，输出取自 Triton 3.9.0、PyTorch 2.16.0 的解释器运行，两者都晚于本文日期。
 
 [FP8](# "tip: 8 位浮点格式。训练里常用两种：E4M3（4 位指数、3 位尾数，最大 448）和 E5M2（5 位指数、2 位尾数，最大 57344）。") 一个数只占 1 字节，矩阵乘比 bf16 快。代价是它能表示的数很少，直接转过去，小的数会变成 0。所以转之前先乘一个**缩放系数**（scale），用完再除回来。
 
@@ -95,7 +95,7 @@ flowchart TB
 
 表：本文的章节安排
 
-版本：Transformer Engine v2.18、Megatron-LM core_v0.18.0。
+版本：Transformer Engine v2.22.0、Megatron-LM core_v0.21.0。
 
 ## 二、FP8 线性层里的 scale
 
@@ -265,7 +265,7 @@ TE 的开关是 `reduce_amax`，默认打开。
 ### 4. CUDA Graph 与编译
 
 - **CUDA Graph** 回放时不跑 Python。scale 本来就在 GPU 上、地址不变，录下来的 kernel 每次都能读到新值；跨卡取最大和更新放在回放之外做。
-- **`torch.compile`**：TE v2.18 直接报错，`DelayedScaling is not supported under torch.compile. Please use other recipes instead.`
+- **`torch.compile`**：TE v2.22.0 直接报错，`DelayedScaling is not supported under torch.compile. Please use other recipes instead.`
 
 ### 5. 推理为什么没有这些麻烦
 
@@ -310,7 +310,7 @@ TE 的 `Float8BlockScaling` 有两种块：激活和梯度每行 128 个数一�
 | `Float8BlockScaling` | 这一步 | 1 × 128、128 × 128 | float32，取 2 的幂 | 没有 | 都用 E4M3 |
 | `MXFP8BlockScaling` | 这一步 | 1 × 32 | E8M0，1 字节 | 没有 | 都用 E4M3 |
 
-表：TE v2.18 的四种 FP8 recipe
+表：TE v2.22.0 的四种 FP8 recipe
 
 TE 把一种方案叫一个 **recipe**。反向为什么有的用 E5M2，下一章讲。
 
@@ -483,7 +483,7 @@ TE 的 `float_to_e8m0` 用的也是这个办法。用解释器运行的输出：
 | 1 × 128（激活、梯度） | 从原来的高精度数据再量化一次 | 要 |
 | 1 × 32（MXFP8） | 同上 | 要 |
 
-表：按列读的那一份怎样得到（TE v2.18）
+表：按列读的那一份怎样得到（TE v2.22.0）
 
 重新量化要从高精度数据来，不能从已经是 FP8 的那份来，不然舍入两次，误差更大。TE 在一个 kernel 里把两份一起写出来。
 
@@ -500,11 +500,11 @@ SM 是 GPU 的计算能力版本号：H100 是 9.0，Blackwell 从 10.0 起。
 | `Float8BlockScaling` | 空 | `Float8BlockQuantizer` | `Float8BlockwiseQTensor` |
 | `MXFP8BlockScaling` | 空 | `MXFP8Quantizer` | `MXFP8Tensor` |
 
-表：四种 recipe 在 TE 里的类（v2.18）
+表：四种 recipe 在 TE 里的类（v2.22.0）
 
 后三种，scale 跟着转出来的张量走，张量用完，scale 也就没了。current 的四步在源码里很直白：
 
-```cpp title="transformer_engine/pytorch/csrc/quantizer.cpp：Float8CurrentScalingQuantizer::quantize_impl（v2.18，节选）"
+```cpp title="transformer_engine/pytorch/csrc/quantizer.cpp：Float8CurrentScalingQuantizer::quantize_impl（v2.22.0，节选）"
 // Compute amax
 if (compute_amax) {
   NVTE_SCOPED_GIL_RELEASE(
@@ -536,13 +536,13 @@ NVTE_SCOPED_GIL_RELEASE({ nvte_quantize_v2(input.data(), out.data(), quant_confi
 | 按块 | SM ≥ 9.0，且 CUDA ≥ 12.9 |
 | MXFP8 | 只有 SM 10.x；SM ≥ 12.0 目前不支持 |
 
-表：各 recipe 的硬件条件（TE v2.18 源码里的检查）
+表：各 recipe 的硬件条件（TE v2.22.0 源码里的检查）
 
 **说明**：
 
 - 条件不满足，进入 `autocast` 时直接报错；
 - 不传 recipe 时，SM 10.x 默认 MXFP8，SM ≥ 12.0 默认 current，其余默认 delayed；
-- 按块缩放在 SM ≥ 10.0 上会换成 MXFP8 来算，一个 1 × 128 的 scale 复制成 4 个。
+- 按块缩放在 SM ≥ 10.0 上会换成 MXFP8 来算，一个 1 × 128 的 scale 复制成 4 个。MXFP8 的 scale 只有指数，所以这时关掉「取 2 的幂」会直接报错。
 
 ### 3. 第四章的麻烦还在不在
 
@@ -556,7 +556,7 @@ NVTE_SCOPED_GIL_RELEASE({ nvte_quantize_v2(input.data(), out.data(), quant_confi
 | 量化时读几遍 | 1 | 2 | 1 |
 | 反向要重新量化一份 | 不要 | 不要 | 1 × 128、1 × 32 要 |
 
-表：有记忆的麻烦在四种 recipe 下还在不在（TE v2.18）
+表：有记忆的麻烦在四种 recipe 下还在不在（TE v2.22.0）
 
 重计算不用管了，是因为同样的输入算两遍，得到的 scale 一定相同。
 
@@ -573,7 +573,7 @@ NVTE_SCOPED_GIL_RELEASE({ nvte_quantize_v2(input.data(), out.data(), quant_confi
 | 要 FP8 的 attention | 不选按块 | TE 不支持这个组合 |
 | 量化的读写是瓶颈，又能接受第四章的麻烦 | delayed | 只读一遍，也不用第二份布局 |
 
-表：FP8 recipe 的选择（TE v2.18）
+表：FP8 recipe 的选择（TE v2.22.0）
 
 表里没有「哪种收敛更好」。从源码和文档里核实不了，要在自己的模型上比。
 
@@ -581,7 +581,7 @@ NVTE_SCOPED_GIL_RELEASE({ nvte_quantize_v2(input.data(), out.data(), quant_confi
 
 ### 1. TE：换传给 `autocast` 的对象
 
-```python title="docs/features/low_precision_training/mxfp8/pytorch_mxfp8_example.py（TE v2.18，节选）"
+```python title="docs/features/low_precision_training/mxfp8/pytorch_mxfp8_example.py（TE v2.22.0，节选）"
 import torch
 import transformer_engine.pytorch as te
 from transformer_engine.common.recipe import MXFP8BlockScaling, Format
@@ -616,7 +616,7 @@ loss.backward()
 还有几条只针对 delayed：
 
 - 头尾几层想留在 bf16，不行，会报错；
-- 对 `layernorm`、`moe_act` 单独做重计算，不行，会报错；
+- 对 `layernorm`、`moe_act`、`shortcut_pre_mlp_layernorm` 单独做重计算，不行，会报错；
 - 历史长度默认是 1、取最近一步，和 TE 的 1024、取最大不同。用 `--fp8-amax-history-len 1024 --fp8-amax-compute-algo max` 改回来。
 
 ### 3. checkpoint 里存什么
@@ -740,7 +740,7 @@ TE 自己的测试：`tests/pytorch/test_recipe.py`，以及和参考实现逐�
 
 ### 1. delayed scaling 在 TE 里的更新规则
 
-```python title="transformer_engine/pytorch/quantization.py：历史滚动与 scale 的计算（v2.18，节选）"
+```python title="transformer_engine/pytorch/quantization.py：历史滚动与 scale 的计算（v2.22.0，节选）"
 def _update_amax_history(amax_history: torch.Tensor) -> torch.Tensor:
     """Update amax history and set next amax to zero."""
     if amax_history.shape[0] > 1:
@@ -779,13 +779,13 @@ def _update_amax_history(amax_history: torch.Tensor) -> torch.Tensor:
 | 第二遍前向之前，换回旧的 | `get_old_fp8_meta_tensors_for_recompute` |
 | 第二遍前向之后，放回新的 | `restore_fp8_meta_tensors` |
 
-表：TE 在重计算时处理 delayed scaling 状态的三个方法（v2.18）
+表：TE 在重计算时处理 delayed scaling 状态的三个方法（v2.22.0）
 
 三个方法对别的 recipe 直接返回，什么也不做。「现在是不是第二遍」由 TE 的 `checkpoint` 标记。
 
 ### 4. E8M0 的计算
 
-```cpp title="transformer_engine/common/util/ptx.cuh：float_to_e8m0 的非 Blackwell 分支（v2.18，节选）"
+```cpp title="transformer_engine/common/util/ptx_arch_spec.cuh：float_to_e8m0 的非 Blackwell 分支（v2.22.0，节选）"
 uint32_t val_u32 = *reinterpret_cast<uint32_t *>(&val);
 e8m0_t exponent = (val_u32 >> FP32_MANTISSA_BITS);
 uint32_t mantissa = val_u32 & 0x7FFFFF;
@@ -800,7 +800,7 @@ Blackwell 上同一件事是一条硬件指令。整块都是 0 时，存的字�
 
 ### 5. Megatron-LM 怎样把开关变成 recipe
 
-```python title="megatron/core/fp8_utils.py：get_fp8_recipe（core_v0.18.0，节选）"
+```python title="megatron/core/fp8_utils.py：get_fp8_recipe（core_v0.21.0，节选）"
 if config.fp8 == "e4m3":
     fp8_format = transformer_engine.common.recipe.Format.E4M3
 elif config.fp8 == "hybrid":
@@ -826,7 +826,7 @@ elif config.fp8 == "hybrid":
         )
 ```
 
-[^q0]: 要记住每个量化点的 scale，和最近若干步的最大值。一个线性层前向 3 个、反向 2 个量化点，历史 1024 格，约 20 KiB，放在模块的 `fp8_meta` 里。它第一次前向时才建，所以经 `get_extra_state` 打包成一个 `uint8` 张量进 `state_dict`；TE v2.18 默认不让读这份打包的内容，要设一个环境变量。丢了不报错，scale 回到 1。详见[第三章](#三用历史定-scaledelayed-scaling)、[第四章](#四有记忆带来的麻烦)。
+[^q0]: 要记住每个量化点的 scale，和最近若干步的最大值。一个线性层前向 3 个、反向 2 个量化点，历史 1024 格，约 20 KiB，放在模块的 `fp8_meta` 里。它第一次前向时才建，所以经 `get_extra_state` 打包成一个 `uint8` 张量进 `state_dict`；TE v2.22.0 默认不让读这份打包的内容，要设一个环境变量。丢了不报错，scale 回到 1。详见[第三章](#三用历史定-scaledelayed-scaling)、[第四章](#四有记忆带来的麻烦)。
 
 [^q1]: 前向里各层读 scale、写最大值，前向结束时一起更新。重计算要把前向再跑一遍，那时 scale 已经变了，得换回旧的，所以必须用 TE 的 `checkpoint`。多卡时，一个张量切在几张卡上，默认取全局最大，让各卡的 scale 相同；关掉的话每张卡都要存自己的状态。详见[第四章](#四有记忆带来的麻烦)。
 

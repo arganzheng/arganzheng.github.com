@@ -1,0 +1,15 @@
+# 改前 / 改后 for /versions/large-scale-training-series-recap-and-self-test/2026-12-29/compare.html; format: _plugins/versions.rb
+# 改动逐条写在 PR 说明里，这里只记删掉和挪走的内容
+removed:
+  - item: "十一篇的核心问题、结论与必记公式（总览大表）"
+    status: 合并
+    to: "总结第二章的 14 段"
+    why: "表和正文重复。"
+  - item: "各处重复推导的 δ、M、τ"
+    status: 合并
+    to: "[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)三.5 的表"
+    why: "只留一处。"
+  - item: "贯穿十一篇的概念及其关系（表）"
+    status: 合并
+    to: "总结三.5"
+    why: "单独成节。"

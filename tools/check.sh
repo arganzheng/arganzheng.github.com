@@ -7,6 +7,7 @@
 #
 # Installed as the git pre-push hook by `npm run hooks` (core.hooksPath=.githooks).
 #
+# 0. the toolchain itself (tools/env.sh --check): stops here when a tool is missing or the wrong version
 # 1. Liquid-looking {{ / {% inside code blocks not wrapped in {% raw %}
 #    (one such draft aborts the whole build, and _site silently stays stale under jekyll serve)
 # 1b. Q&A footnotes: every [^qN] marker has exactly one definition, numbered in reading order
@@ -23,11 +24,15 @@
 # 8. git diff --check (whitespace errors)
 set -uo pipefail
 cd "$(dirname "$0")/.."
+. tools/env.sh
 
 fail=0
 step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 ok()   { printf '\033[32mok\033[0m  %s\n' "$1"; }
 bad()  { printf '\033[31mFAIL\033[0m %s\n' "$1"; fail=1; }
+
+step "Toolchain (tools/env.sh)"
+blog_env_check || { bad "toolchain not usable, nothing was checked"; exit 1; }
 
 step "Liquid in code blocks"
 python3 tools/liquid-scan.py && ok "no unescaped {{ / {% in code blocks" || bad "wrap the block in {% raw %} … {% endraw %}"
@@ -71,8 +76,8 @@ step "Font Awesome subset"
 python3 tools/fa-subset.py --check >/dev/null 2>&1 && ok "subset covers every icon" || bad "icons missing from subset — run tools/fa-subset.py"
 
 step "Internal links (lychee --offline)"
-if [ "${SKIP_LINKS:-}" = 1 ]; then echo "skipped (SKIP_LINKS=1)"
-elif ! command -v lychee >/dev/null; then echo "skipped (brew install lychee)"
+if [ "${SKIP_LINKS:-}" = 1 ]; then echo "skipped (SKIP_LINKS=1)"; skipped=" (internal links NOT checked)"
+elif ! command -v lychee >/dev/null; then echo "skipped: lychee not found (https://lychee.cli.rs)"; skipped=" (internal links NOT checked)"
 else
   lout=$(lychee --offline --root-dir "$PWD/_site-check" --include-fragments --exclude '/tags/?#' --exclude-path _site-check/slides --exclude-path '_site-check/versions/.*/[0-9-]+\.html$' --no-progress '_site-check/**/*.html' 2>&1)
   if [ $? -eq 0 ]; then ok "$(printf '%s' "$lout" | grep -E '^[0-9]+ Total' || echo 'all internal links resolve')"
@@ -83,5 +88,5 @@ step "git diff --check"
 git diff --check && git diff --cached --check && ok "no whitespace errors" || bad "whitespace errors"
 
 echo
-[ $fail = 0 ] && printf '\033[32mall checks passed\033[0m\n' || printf '\033[31msome checks failed\033[0m\n'
+[ $fail = 0 ] && printf '\033[32mall checks passed%s\033[0m\n' "${skipped:-}" || printf '\033[31msome checks failed\033[0m\n'
 exit $fail

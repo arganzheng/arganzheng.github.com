@@ -8,6 +8,7 @@
 # the two css files are build output and must never be edited by hand.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. tools/env.sh; blog_node_modules || true
 LESSC=node_modules/.bin/lessc
 CLEAN=node_modules/.bin/cleancss
 [ -x "$LESSC" ] && [ -x "$CLEAN" ] || { echo "run: npm install" >&2; exit 1; }

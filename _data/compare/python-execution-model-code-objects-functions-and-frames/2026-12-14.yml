@@ -1,0 +1,55 @@
+# 改前 / 改后 for /versions/python-execution-model-code-objects-functions-and-frames/2026-12-14/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总览只留本篇的内容"
+    old: overview-old.webp
+    new: overview-new.webp
+    what: "开头的列表和表合成一张三列表：写法、背后的机制、在哪一篇讲。总览只剩一张主线图、说明和章节安排。"
+    why: "原文总览有三张流程图，「哪一篇讲什么」重复了四遍，读者要翻过六篇的导读才进入第二章。"
+  - title: "什么时候编译，一次编译多少"
+    old: compile-old.webp
+    new: compile-new.webp
+    what: "加一个能跑的例子：从没被调用的函数里有语法错误，import 直接报 SyntaxError，顶层第一行的 print 也没有执行。"
+    why: "原文只有「一个语法错误让整个文件编译失败」这句结论，没有演示。"
+  - title: "code object 里装着什么"
+    old: code-old.webp
+    new: code-new.webp
+    what: "打印 script.py 的两个 code object，并画出 co_code、co_names、co_consts 的格子：add 的 code object 就在模块常量表的第 0 格。"
+    why: "「函数体是嵌套的 code object」原文说了好几遍，没有一处让读者看见。"
+  - title: "默认值存在函数对象里，只算一次"
+    old: default-old.webp
+    new: default-new.webp
+    what: "新增一节：seen=[] 两次调用用的是同一个列表，列出原因和用 None 的改法。"
+    why: "原文讲了 __defaults__，没有讲它最常见的后果；总纲把可变默认参数列为常见的坑，正文却没有一篇讲。"
+  - title: "装饰器的帧与生成器的帧"
+    old: frames-old.webp
+    new: frames-new.webp
+    what: "原来一段 41 行的代码拆成两段，分在两个小节，各自重跑，各讲一个结论。"
+    why: "原文一段代码同时演示两件事，输出也混在一起。"
+  - title: "多个组件共用一个可变对象"
+    old: config-old.webp
+    new: config-new.webp
+    what: "换成 Trainer 和 Loader 共用一个配置字典的例子：Trainer 改了 batch_size，Loader 读到的也变了；配指向同一对象的图和两种避免办法。"
+    why: "原文是四条没有例子的列表，读者看不到问题是怎么发生的。"
+removed:
+  - item: "「前六篇的主线」一节和图「Python 代码怎么跑」"
+    status: 删了
+    why: "讲的是六篇之间的关系，不属于本篇；适合放在总纲。各条说明在对应的文章里都有。"
+  - item: "贯穿前六篇的例子 runner.py 和它的五步表"
+    status: 挪走
+    to: "《装饰器、生成器与上下文管理器》"
+    why: "它用到装饰器、注册表和生成器，读到那一篇时才看得懂全部。"
+  - item: "「本篇的主线：从源码到帧」一节"
+    status: 合并
+    to: "第二章第 1 节"
+    why: "图成为第二章的开头，例子统一为 add(2, 3)。"
+  - item: "「四条指令」的说法"
+    status: 合并
+    to: "第二章第 4 节"
+    why: "改正错误：输出是五条，原文漏数了 RESUME。"
+  - item: "is 用于 is True 的建议"
+    status: 删了
+    why: "PEP 8 不推荐用 is True 比较布尔值。"
+  - item: "名称绑定影响 Batch、缓存、多进程 Worker 的三条列表"
+    status: 合并
+    to: "第五章第 3 节；多进程副本在《模块与导入系统》第八章"
+    why: "Batch 和缓存并成一句；进程之间各有副本是另一个问题，不属于名称绑定。"

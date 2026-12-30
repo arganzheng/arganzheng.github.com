@@ -4,13 +4,12 @@ title: Python 在 AI-Infra：从语言机制到生产交付（总纲）
 subtitle: Python for AI-Infra, from Language Mechanisms to Production Delivery (Overview)
 tags: [Python, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
+## 内容简介：Python 在系统里负责哪一段
 
-## 总览：Python 在系统里负责哪一段
-
-《Python 在 AI-Infra：从语言机制到生产交付》包含**十七篇正文，另有一篇总结自测**，分成七个部分（语言机制六篇、类型系统三篇、并发三篇、动态机制两篇，其余各一篇），面向有后端工程经验（尤其是 Java 背景）、准备转向 AI-Infra 方向的工程师，系统梳理这个方向真正需要的 Python 能力：语言核心机制、类型系统与数据契约、并发与异步、反射与元编程、内存管理、测试与调试、以及工程化交付。
+《Python 在 AI-Infra：从语言机制到生产交付》包含**十八篇正文，另有一篇总结自测**，面向有后端工程经验（尤其是 Java 背景）、准备转向 AI-Infra 方向的工程师。它梳理这个方向真正需要的 Python 能力：语言机制、类型与数据契约、并发、动态机制、内存、测试与调试、工程化交付。
 
 [《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的[《算法工程师的工具箱》](/tooling-for-ai-algorithm-engineers.html)只讲训练代码里用到的 Python 子集；想看语言机制与运行时的算法工程师，可以按需读本系列。
 
@@ -28,43 +27,20 @@ updated: 2026-12-29
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：推理服务启动时的装配与请求到来后的执行路径
 flowchart TB
-    ENV["<b>安装与启动（17）</b><br/>锁定依赖、选择制品、加载配置"]
+    ENV["<b>安装与启动（18）</b><br/>锁定依赖、选择制品、加载配置"]
     REG["<b>导入并装配后端（03、13–14）</b><br/>模块执行、注册表、插件契约"]
     REQ["<b>请求进入边界（07–09）</b><br/>读取注解，校验并转换输入"]
     QUEUE["<b>等待与调度（10–12）</b><br/>有界队列、任务协作、取消与背压"]
     CALL["<b>调用模型</b><br/>• 05：可调用对象与协议<br/>• 重计算交给原生库和 GPU"]
     EXIT["<b>返回或失败退出（15）</b><br/>释放引用与资源"]
-    OBS["<b>验证与定位</b><br/>• 16：测试重放路径<br/>• 异常链、日志记录结果"]
+    OBS["<b>验证与定位</b><br/>• 16：测试重放路径<br/>• 17：从现象找到原因<br/>• 异常链、日志记录结果"]
     ENV --> REG
     REQ --> QUEUE --> CALL --> EXIT
     REG -- "启动完成，提供可调用后端" --> CALL
     EXIT -. "保留排错线索" .-> OBS
 ```
 
-测试在开发和回归时重放这些路径，日志与异常链则帮助定位实际运行中的问题。后面的十七篇，就是拆开这条链上各个看似普通的动作。
-
-系列的逻辑链条是这样递进的：
-
-> **代码是怎么运转的 → 代码怎么写得健壮 → 如何高效协作 → 如何扩展 → 内存如何优化 → 如何确保没有问题、出了问题如何定位 → 怎么交付**
-
-每一步对应一个部分，分篇见文末目录：
-
-| 部分 | 篇 | 主题 | 解决的问题 |
-|---|---|---|---|
-| 一 | 01–06 | 核心机制 | **代码是怎么运转的**——模块如何被加载、对象如何被调用、一行语法背后是哪些协议在起作用 |
-| 二 | 07–09 | 类型系统与数据契约 | **代码怎么写得健壮**——类型如何表达、被谁消费，以及如何在系统边界上强制数据契约 |
-| 三 | 10–12 | 并发与异步 | **如何高效协作**——如何组织任务，让资源既不闲着也不打架 |
-| 四 | 13–14 | 动态机制 | **如何扩展**——如何让系统容纳变化，又不失控 |
-| 五 | 15 | 内存管理 | **内存如何优化**——内存如何分配与回收，开销来自哪里，增长与泄漏如何定位 |
-| 六 | 16 | 测试与调试 | **如何确保没有问题、出了问题如何定位**——如何验证行为真的符合预期，以及故障发生时用哪些工具排查 |
-| 七 | 17 | 工程化与交付 | **怎么交付**——怎么把这些代码变成一个可以交付的东西 |
-
-Table: Python 系列七个部分的主题与解决的问题
-
-这条链条是有顺序依赖的：不理解 `import` 的副作用，就看不懂插件注册（一 → 四）；不理解类型注解如何被运行时消费，就说不清 Pydantic 的校验从哪来（二 → 七的配置管理）；不理解 GIL，就判断不了推理服务该起几个 worker（三 → 七的部署）。
-
-前六个部分解决"写对"，第七部分解决"交付"。
-
+测试在开发时重放这些路径，日志与异常链帮助定位线上的问题。后面的十八篇，就是拆开这条链上的每个动作。
 
 ## 缩写
 
@@ -97,12 +73,9 @@ Table: Python 系列七个部分的主题与解决的问题
 
 ### 这个系列的取法
 
-**以 Java 为参照系。** 每个特性都会说明：它解决什么问题、怎么用、**Java 中对应什么**、在真实 AI-Infra 项目里长什么样。这种对照不是为了比较优劣，而是因为**已有的知识是最好的脚手架**——知道 `Protocol` 对应"不需要 implements 的 interface"，比单独记住它的语法有效得多。同时也会指出**对照失效的地方**：`@dataclass` 不是 Lombok（一个运行时 `exec`，一个编译期改 AST），`X | None` 不是 `Optional<T>`（一个纯注解，一个运行时包装对象）。
-
-**代码取自真实项目。** 例子尽量来自 PyTorch、vLLM、FastAPI、Pydantic、httpx、SQLAlchemy 的源码，而不是造出来的 `Foo`/`Bar`。目标是读完之后能读懂这些项目，而不是只能通过练习题。
-
-**讲清代价，不只讲用法。** 每个机制都会说明它的边界和成本：元类动态生成的属性不一定能被静态检查器推断，运行时校验要评估热路径成本，`__slots__` 的省内存收益取决于对象数量。**知道什么时候不该用，比知道怎么用更重要。**
-
+- **以 Java 为参照**：每个特性都说明它解决什么问题、Java 里对应什么，也指出对照在哪里失效。例如 `@dataclass` 不是 Lombok，一个在运行时生成代码，一个在编译期。
+- **代码取自真实项目**：例子尽量来自 PyTorch、vLLM、FastAPI、Pydantic 的源码，读完之后能读懂这些项目。
+- **讲清代价**：每个机制都说明边界和成本。知道什么时候不该用，比知道怎么用更重要。
 
 ## 适合哪些读者？
 
@@ -122,9 +95,9 @@ Table: Python 系列七个部分的主题与解决的问题
 
 ### 想读懂推理框架源码的开发者
 
-适合准备阅读或贡献 vLLM、TGI、Ray Serve、PyTorch 这类项目的开发者。
+适合准备阅读或贡献 vLLM、SGLang、Ray Serve、PyTorch 这类项目的开发者。
 
-这些项目大量使用 Python 的高级特性：`Protocol` 和 ABC 定义后端抽象、`ParamSpec` 保留装饰器签名、元类做模型注册、entry points 做插件发现、`TypedDict` 描述状态字典、`contextvars` 传递请求上下文。不熟悉这些机制时，源码会显得像天书——不是逻辑复杂，而是**语言特性不认识**。
+这些项目大量使用 Python 的高级特性：`Protocol` 和 ABC 定义后端抽象、`ParamSpec` 保留装饰器签名、元类做模型注册、entry points 做插件发现、`TypedDict` 描述状态字典、`contextvars` 传递请求上下文。不熟悉这些机制时，读不懂源码往往不是因为逻辑复杂，而是**不认识用到的语言特性**。
 
 ### 算法与模型工程师
 
@@ -137,18 +110,46 @@ Table: Python 系列七个部分的主题与解决的问题
 适合已经用 Python 一段时间，但知识是零散积累的开发者——会用但不确定为什么这样用，遇到坑靠搜索解决，缺少一条串起来的主线。
 
 
+## 系列的整体主线
+
+十八篇沿着一条链递进：
+
+> **代码是怎么运转的 → 代码怎么写得健壮 → 如何高效协作 → 如何扩展 → 内存如何优化 → 如何确保没有问题、出了问题如何定位 → 怎么交付**
+
+每一步对应一个部分，分篇见文末目录：
+
+| 部分 | 篇 | 主题 | 解决的问题 |
+|---|---|---|---|
+| 一 | 01–06 | 核心机制 | **代码是怎么运转的**——模块如何被加载、对象如何被调用、一行语法背后是哪些协议在起作用 |
+| 二 | 07–09 | 类型系统与数据契约 | **代码怎么写得健壮**——类型如何表达、被谁消费，以及如何在系统边界上强制数据契约 |
+| 三 | 10–12 | 并发与异步 | **如何高效协作**——如何组织任务，让资源既不闲着也不打架 |
+| 四 | 13–14 | 动态机制 | **如何扩展**——如何让系统容纳变化，又不失控 |
+| 五 | 15 | 内存管理 | **内存如何优化**——内存如何分配与回收，开销来自哪里，增长与泄漏如何定位 |
+| 六 | 16–17 | 测试与调试 | **如何确保没有问题、出了问题如何定位**——如何验证行为真的符合预期，以及故障发生时用哪些工具排查 |
+| 七 | 18 | 工程化与交付 | **怎么交付**——怎么把这些代码变成一个可以交付的东西 |
+
+Table: Python 系列七个部分的主题与解决的问题
+
+后面的篇会用到前面的结论，最重要的有三处：
+
+- **不理解 `import` 会执行代码，就看不懂插件注册**：03 → 13、14。
+- **不理解注解在运行时由谁读取，就说不清 Pydantic 的校验从哪来**：08 → 09。
+- **不理解 GIL，就判断不了推理服务该起几个 worker**：10 → 12。
+
+01–17 解决「写对」，18 解决「交付」。
+
 ## 章节结构与分章导读
 
 ### 1. 代码是怎么运转的：语言机制与运行时原理
 
 第一部分共六篇，沿着"一段代码的生命周期"这条线组织，每篇回答一个问题：
 
-1. [《代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)：一段源码从文本变成正在运行的代码，中间经过哪几种对象，各在什么时候产生？
-2. [《作用域与闭包》](/python-scopes-and-closures.html)：函数体里写下一个名称，Python 去哪里找它；外层函数返回后，内层函数为什么还能用它的变量？
-3. [《模块与导入系统》](/python-modules-and-the-import-system.html)：`import` 一个名字时去哪里找、找到之后做了什么；为什么换一种启动方式就 `ImportError`？
-4. [《异常处理与失败传播》](/python-exceptions-and-failure-propagation.html)：异常抛出后沿什么路径传播，什么样的处理方式是安全的？
-5. [《对象模型与协议》](/python-object-model-and-protocols.html)：对象怎么被创建，属性和方法怎么被找到，语法怎么交给对象自己决定？
-6. [《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html)：这三种写法各在什么时候执行、改变了哪一段调用或执行过程？最后用一个推理组件把六篇串起来完整追踪一遍。
+1. [《代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)：一段源码从文本变成正在运行的代码，中间经过哪几种对象，各在什么时候产生？[^q1]
+2. [《作用域与闭包》](/python-scopes-and-closures.html)：函数体里写下一个名称，Python 去哪里找它；外层函数返回后，内层函数为什么还能用它的变量？[^q2]
+3. [《模块与导入系统》](/python-modules-and-the-import-system.html)：`import` 一个名字时去哪里找、找到之后做了什么；为什么换一种启动方式就 `ImportError`？[^q3]
+4. [《异常处理与失败传播》](/python-exceptions-and-failure-propagation.html)：异常抛出后沿什么路径传播，什么样的处理方式是安全的？[^q4]
+5. [《对象模型与协议》](/python-object-model-and-protocols.html)：对象怎么被创建，属性和方法怎么被找到，语法怎么交给对象自己决定？[^q5]
+6. [《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html)：这三种写法各在什么时候执行、改变了哪一段调用或执行过程？[^q6]最后用一个推理组件把六篇串起来完整追踪一遍。
 
 这一部分的必要性在于：Python 里很多"看起来简单"的写法，背后都是可替换的机制。
 
@@ -164,108 +165,83 @@ Table: 五种常见写法背后的可替换机制
 
 不理解这些机制，就只能把 AI-Infra 源码当成黑盒；理解之后，才能看出一个框架为什么这样设计。
 
-其中[《模块与导入系统》](/python-modules-and-the-import-system.html)回答了一个高频故障："为什么本地能跑，装到别的机器上就 `ImportError`"——答案在 `sys.path` 的构成、src 布局与 editable 安装的关系里。
-
 ### 2. 代码怎么写得健壮：类型系统与数据契约
 
-第二部分共三篇，讨论 Python 的类型系统与数据契约。核心洞察是：与 Java 的类型声明、编译检查、`.class` 元数据和反射形成的链条不同，**Python 的注解默认不触发类型检查，需要另选消费者**。
+第二部分共三篇。Java 里声明类型、编译检查、写进 `.class`、反射读取是一整条链；**Python 的注解默认没有人检查，要自己选谁来读它**。
 
-1. **提供层**：注解语法、typing、typing_extensions .pyi 存根、typeshed、types-*、py.typed / PEP 561
-2. **消费层**：静态：mypy、pyright（开发时检查）动态：isinstance、get_type_hints、@dataclass、Pydantic、beartype（运行时读取）
-3. **数据契约**：@dataclass、BaseModel、TypedDict 序列化、JSON Schema、BaseSettings
+1. [《类型表达与 typing 工具箱》](/python-type-expression-and-the-typing-toolbox.html)：想用类型说清一件事，该用哪个工具？写下的类型由谁检查？[^q7]
+2. [《类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)：写下的注解怎么随包分发；静态检查器和运行时框架读到的是同一份信息吗？[^q8]
+3. [《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)：什么时候用 `dataclass`、什么时候用 Pydantic，校验放在系统的哪一层？[^q9]
 
-这个拆分解释了很多困惑：为什么写了 `x: int = "hello"` 不报错（解释器不消费注解）；为什么 `@dataclass` 读注解却不校验（它只把注解当字段清单）；为什么 Pydantic 能做到校验（它在类创建时用元类构建了验证树）。
-
-三篇各回答一个问题：
-
-1. [《类型表达与 typing 工具箱》](/python-type-expression-and-the-typing-toolbox.html)：类型意图怎么写下来——`typing` 工具箱里每个工具表达哪一种意图？
-2. [《类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)：写下的注解怎么随包分发；静态检查器和运行时框架读到的是同一份信息吗，各自能做什么、不能做什么？
-3. [《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)：什么时候用 `dataclass`、什么时候上 Pydantic，校验放在系统的哪一层？
-
-[《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)落到工程实践：数据契约的设计。什么时候用 `dataclass`、什么时候上 Pydantic、`TypedDict` 适合什么，以及核心原则——**在系统边界做校验，内部用 `dataclass` 等结构传递，避免无必要地重复校验**。`dataclass` 不自动检查字段类型，也不是对象创建“零开销”。
+读完之后可以解释这三件事：写了 `x: int = "hello"` 为什么不报错，因为解释器不检查注解；`@dataclass` 读注解却不校验，因为它只把注解当字段清单；Pydantic 能校验，因为它在创建类时就按注解准备好了校验器。
 
 ### 3. 如何高效协作：并发、异步与任务协作
 
-第三部分处理并发，分上、中、下三篇。前提是：AI-Infra 里 Python 通常不做重计算，但**吞吐、尾延迟和资源利用率很大程度上取决于 Python 是否正确组织了并发任务**。三篇都围绕同一个推理网关：每秒 200 个请求时 p99 延迟涨到 8 秒，GPU 利用率却只有 30%。
+第三部分处理并发，分上、中、下三篇，围绕同一个推理网关：每秒 200 个请求时 p99 延迟涨到 8 秒，GPU 利用率却只有 30%。
 
-[《并发、异步与任务协作（上）——线程与进程》](/python-concurrency-threads-and-processes.html)从 GIL 讲起，它是 Java 工程师最容易误判的地方：
+1. [《并发、异步与任务协作（上）——线程与进程》](/python-concurrency-threads-and-processes.html)：多开线程为什么没有变快？换成多进程要付出什么代价？[^q10]
+2. [《并发、异步与任务协作（中）——asyncio》](/python-concurrency-asyncio.html)：一个线程怎么同时照看几千个请求？为什么一个同步调用会让所有请求停住？[^q11]
+3. [《并发、异步与任务协作（下）——把三种模型组合成推理服务》](/python-concurrency-combining-models-into-an-inference-service.html)：服务的每一段用哪种模型？请求多到处理不完时怎么稳住？p99 变高了，怎么找到是哪一段？[^q12]
 
-- 纯 Python 计算不能靠多线程加速，等待 I/O 和许多原生计算会释放 GIL；
-- 线程适合等待型任务，用有界队列和锁配合；运行中的线程停不下来；
-- 进程能用上多核，代价是内存各一份、数据要序列化、上下文不会跟过去。
-
-[《并发、异步与任务协作（中）——asyncio》](/python-concurrency-asyncio.html)讲一个线程怎么同时照看几千个请求：协程、`Task`、`Future` 与事件循环怎么配合，阻塞代码放到哪里，一组任务里有一个失败或超时后怎么收场，请求上下文怎么传。
-
-[《并发、异步与任务协作（下）——把三种模型组合成推理服务》](/python-concurrency-combining-models-into-an-inference-service.html)把前两篇的部件装成一个推理服务：攒批、流式返回、推理线程与 GPU、过载时的上限、worker 数与停机，最后回到开头的网关，查出瓶颈在哪里。
-
-贯穿三篇的是三个工程问题：**瓶颈在 CPU、GPU、网络还是外部服务？任务之间如何协作？下游跟不上上游时，系统如何保持稳定？**
+Python 通常不做重计算，但吞吐、尾延迟和 GPU 利用率，很大程度上取决于它有没有正确地组织这些任务。
 
 ### 4. 如何扩展：动态机制
 
-第四部分讨论 Python 的动态能力，分上、下两篇。AI-Infra 系统要不断接入新模型结构、新硬件后端、新量化方式，写死的 `if backend == "cuda"` 很快会失控。
+第四部分分上、下两篇。AI-Infra 系统要不断接入新模型、新硬件、新量化方式，写死的 `if backend == "cuda"` 很快会失控。
 
-[《动态机制（上）——反射与类的创建》](/python-dynamic-mechanisms-reflection-and-class-creation.html)讲语言本身提供了什么：
-
-- **反射**：运行时读对象的属性和函数的签名，FastAPI 就是这样知道一个接口要哪些参数的；
-- **类创建时的钩子**：一条 `class` 语句分几步执行，`__init_subclass__`、类装饰器和元类各在哪一步插手；
-- **代价**：调用栈难读、类型信息丢失、反射放进热路径会浪费时间。
-
-[《动态机制（下）——用动态机制搭插件系统》](/python-dynamic-mechanisms-building-a-plugin-system.html)把它们用到一个完整的例子上：三个后端，一个正常，一个缺依赖，一个方法名拼错了。从一张注册表开始，依次解决谁来填表、怎么在启动时查出坏插件、坏了要不要继续运行、怎么升级、谁有权决定加载什么，最后和 vLLM 的做法对照。
+1. [《动态机制（上）——反射与类的创建》](/python-dynamic-mechanisms-reflection-and-class-creation.html)：框架怎样只看函数签名就知道要取哪些参数？一个类为什么刚定义完就已经登记好了？[^q13]
+2. [《动态机制（下）——用动态机制搭插件系统》](/python-dynamic-mechanisms-building-a-plugin-system.html)：不改核心代码，怎么接入一个新后端？接入的代码坏了，怎么不拖垮整个服务？[^q14]
 
 两篇的共同原则是：**启动时用动态机制做选择，把错误也暴露在启动时；请求来了，只做普通的函数调用。**
 
-### 5. 内存如何优化：分配机制、对象开销与泄漏定位
+### 5. 内存去了哪里：分配、回收与增长定位
 
-第五部分讨论内存。AI-Infra 的内存问题有其特殊性：它同时涉及 Python 对象、大块张量、CPU 与 GPU 两套地址空间，而且增长往往是缓慢的，直到 OOM 才暴露。
+第五部分一篇：[《内存管理与优化》](/python-memory-management-and-optimization.html)。
 
-这一篇先建立 CPython 机制层面的理解——引用计数、循环垃圾回收的分代策略、pymalloc 的分配器结构。这些机制解释了一类反直觉的现象：**为什么对象已经不可达、`gc.collect()` 也执行了，进程的 RSS 却没有下降**。答案在于内存归还是分层的：小对象占用的块可以先回到 pymalloc 的池里，底层内存未必立刻归还给操作系统；大块原生内存与 GPU 显存还有各自的分配器。
+- 对象多大、什么时候释放，哪些操作会多出一份副本？
+- 内存一直涨，是还有人引用，还是分配器没有归还？[^q15]
 
-在此基础上讨论具体的开销来源：
-
-- 对象头与 `__dict__` 的固定开销，以及 `__slots__` 能省下多少、什么条件下才值得用；
-- 容器保存的是引用而非内联数据，因此 `list[float]` 与 NumPy 数组的内存特征完全不同；
-- 赋值、浅拷贝、深拷贝与视图（`memoryview`）的区别——这直接决定大张量是被复制还是被共享；
-- GPU 显存的度量方式：`torch.cuda.memory_allocated()` 与 `memory_reserved()` 的差别，以及为什么 `nvidia-smi` 看到的数字通常更大。
-
-最后是定位方法：`tracemalloc` 做分配溯源，`gc.get_referrers()` 和 `objgraph` 回答"这个对象还被谁引用着"。
-
-贯穿这一篇的判断是：**内存问题多数不是"某处泄漏了"，而是"某处被意外长期持有了"**。缓存、闭包、未回收的 Task、全局注册表都是常见的意外强引用来源，它们在语义上都是"合理的引用"，只是生命周期比预期长。
+它从一个真实的疑问开始：服务的 RSS 涨了 300 MB，`tracemalloc` 只看得到 20 MB，另外 280 MB 在哪里？
 
 ### 6. 如何确保没有问题、出了问题如何定位：测试与调试
 
-第六部分讨论正确性保障。AI-Infra 代码的正确性往往不能靠阅读判断：逻辑正确但时序错误、类型匹配但运行时值不符、代码不报错但内存持续增长。
+第六部分分上、下两篇，按出事之前和出事之后来分，用同一个有缺陷的小服务：
 
-这一篇分两部分。测试部分覆盖 pytest、fixture、Mock、异步测试、`monkeypatch`、覆盖率；调试部分覆盖 `pdb`、日志、异常链、`inspect`、`tracemalloc`、`faulthandler`、`cProfile`。
-
-日志一节同时覆盖**调试期**（临时开 DEBUG 看清路径）和**生产期**（Handler/Formatter 配置、库与应用的责任分工、JSON 结构化、trace ID 注入）。这两件事常被混为一谈，但关注点完全不同。
-
-最后给出一张**调试决策树**：看到什么现象，该拿哪个工具。工具本身不难，难的是知道什么时候用哪个。
+1. [《测试与调试（上）——让测试跑到真实路径》](/python-testing-and-debugging-testing-the-real-code-path.html)：测试全绿，为什么还会出事？怎样写测试，才能跑到上线后真正运行的代码？[^q16]
+2. [《测试与调试（下）——从现象走到一行代码》](/python-testing-and-debugging-from-symptom-to-a-line-of-code.html)：内存在涨、卡住了、变慢了，日志里看不出原因，怎样找到那一行代码？[^q17]
 
 ### 7. 怎么交付：工程化与生产交付
 
-第七部分讨论工程化。前六个部分讲"代码怎么写对"，这一篇讲"代码怎么变成可交付的东西"。
+第七部分一篇：[《项目工程化与生产交付》](/python-engineering-and-production-delivery.html)。
 
-Java 工程师在这里会遇到最大的落差：
+- 代码和依赖声明都没变，装出来的环境为什么会变？
+- 怎样让每一台机器、每一次构建都得到同一个服务？[^q18]
 
-| Java | Python |
-|---|---|
-| Maven 内建依赖解析 | 文件本身不含解析器，工具需自选 |
-| classpath 是查找路径；版本隔离需另看 ClassLoader 等机制 | `sys.path` 也是查找路径；常用独立虚拟环境隔离依赖 |
-| 编译器强制类型检查 | mypy 是可选外挂，需自己装进 CI |
-| Maven 约定 `src/main/java` 等默认布局 | 有 `src` 等常见布局与打包标准，但需项目显式选择和配置 |
-| JAR 通常不含 JVM，普通 JAR 也未必打包全部依赖；JNI 仍有平台约束 | wheel 通常不含解释器；纯 Python wheel 与含原生扩展的 wheel 平台约束不同 |
-
-Table: 依赖与交付：Java 与 Python 的落差
-
-这一篇覆盖 `pyproject.toml`、虚拟环境、依赖锁定与可复现构建、**AI-Infra 特有的依赖难题**（`torch==2.14.0+cu126` 的本地版本标识、`--index-url` 与 `--extra-index-url` 的区别、CUDA driver/runtime/wheel 三层兼容矩阵）、Ruff 与 pre-commit、打包分发、容器化交付，最后给出一个可直接用的项目骨架。
-
-核心结论是：**Python 把 Java 里由框架和编译器强制的事情，交还给了你。** 这份自由度是 Python 在 AI 领域胜出的原因之一，但也意味着一个没有工程纪律的 Python 项目会腐化得更快。
+它用一个项目走完声明、锁定、检查、打包、构建镜像，中间单独讲 torch 与 CUDA：同一个版本有好几种构建，装错了 GPU 就用不了。
 
 ### 8. 系列总结与通关自测
 
-最后一篇不讲新内容：把十七篇正文压成一张速查表并逐篇回顾，拎出贯穿全系列的几条线与常见误区，然后给一套三段式通关自测，答案各自折叠，附「读过 / 掌握 / 能教人」的判据。各篇末尾的自测检验的是一篇读懂了没有，这一篇检验的是十七篇能不能连起来用；读完正文再做。
+最后一篇不讲新内容：把十八篇正文压成一张速查表并逐篇回顾，拎出贯穿全系列的几条线与常见误区，然后给一套三段式通关自测，答案各自折叠，附「读过 / 掌握 / 能教人」的判据。各篇末尾的自测检验的是一篇读懂了没有，这一篇检验的是十八篇能不能连起来用；读完正文再做。
 
-## 章节目录（建议按顺序阅读）
+## 贯穿全系列的实践线
+
+多数篇用一个能运行的例子从头讲到尾。动手时可以按这条线走：
+
+| 篇 | 例子 | 能亲眼看到什么 |
+|---|---|---|
+| 01–06 | 推理组件 `runner.py` | 导入、创建、调用、流式返回、抛异常，每一步执行了哪段代码 |
+| 07–09 | 一个请求的类型与校验 | mypy 报出漏掉的情况；Pydantic 一次报出全部错误 |
+| 10–12 | p99 为 8 秒的推理网关 | 换执行模型之后，瓶颈从哪一段移到哪一段 |
+| 13–14 | 三个后端，两个有问题 | 坏插件进了降级清单，服务照常启动 |
+| 15 | 缓存永远不命中的服务 | 280 MB 从 RSS 里找到，再降下去 |
+| 16–17 | 重试队列没有上限的服务 | 同一个缺陷，先用测试抓住，再在运行的进程里找到 |
+| 18 | `inference-service` 项目 | 同一份声明解析出不同版本；wheel 漏掉一个文件 |
+
+Table: 各篇的例子，以及能从中看到什么
+
+一部分例子有单独的脚本：01–06 与 10 在 [ai-learning-labs/python-for-ai-infra](https://github.com/arganzheng/ai-learning-labs/tree/main/python-for-ai-infra)，只依赖标准库，用 `python3 xxx.py` 直接运行。
+
+## 章节目录
 
 1. [代码如何被执行——code object、函数对象与执行帧](/python-execution-model-code-objects-functions-and-frames.html)
 2. [名称在哪里被解析——作用域与闭包](/python-scopes-and-closures.html)
@@ -282,21 +258,69 @@ Table: 依赖与交付：Java 与 Python 的落差
 13. [动态机制（上）——反射与类的创建](/python-dynamic-mechanisms-reflection-and-class-creation.html)
 14. [动态机制（下）——用动态机制搭插件系统](/python-dynamic-mechanisms-building-a-plugin-system.html)
 15. [内存管理与优化](/python-memory-management-and-optimization.html)
-16. [单元测试、问题定位与调试实践](/python-unit-testing-troubleshooting-and-debugging.html)
-17. [项目工程化与生产交付](/python-engineering-and-production-delivery.html)
-18. [系列总结与通关自测](/python-for-ai-infra-series-recap-and-self-test.html)
+16. [测试与调试（上）——让测试跑到真实路径](/python-testing-and-debugging-testing-the-real-code-path.html)
+17. [测试与调试（下）——从现象走到一行代码](/python-testing-and-debugging-from-symptom-to-a-line-of-code.html)
+18. [项目工程化与生产交付](/python-engineering-and-production-delivery.html)
+19. [系列总结与通关自测](/python-for-ai-infra-series-recap-and-self-test.html)
 
 
 ## 前置要求与说明
 
 **前置要求**：需要具备一门静态类型语言（Java、C++、Go 等）的工程经验，以及基本的 Python 语法基础（能读懂函数、类、`list`/`dict` 的用法）。不要求熟悉 CUDA、分布式训练或任何具体推理框架的源码。
 
-**版本基线**：正文以 **Python 3.11+** 为基线，涉及新特性时会标注引入版本（如 `3.10+`、`3.12+`）。`typing_extensions` 可回移部分类型工具，不能让旧解释器解析新语法，也不能回移任意标准库功能；兼容旧版本仍需选择对应语法与 API。
+**版本基线**：运行输出和 CPython 源码以 **Python 3.12** 为准，3.13 到 3.15 有差异的地方就近说明；PyTorch 用 v2.14.0，vLLM 用 v0.35.0。新项目可以直接用 3.13 或 3.14。
 
-**关于时效性**：语言机制部分（前十六篇）相对稳定。**[《项目工程化与生产交付》](/python-engineering-and-production-delivery.html)是最容易过期的**——`uv` 仍在快速演进，PyTorch 的 CUDA 索引和版本矩阵每个大版本都在变。阅读时请以官方文档核对具体命令和版本号；但分层的思路、抽象依赖与锁定依赖的分工、把平台相关的重依赖交给基础镜像这些判断，应该会比具体工具活得更久。
+**关于时效性**：语言机制相对稳定，**[《项目工程化与生产交付》](/python-engineering-and-production-delivery.html)最容易过期**，uv 的命令和 PyTorch 的 CUDA 索引都在变。使用时以官方文档为准；声明与锁定分开、先核对驱动、在干净环境里装一次，这些做法不会很快改变。
 
 **关于 AI-Infra 系统本身**：本系列讲的是 Python 这门语言在 AI-Infra 中的用法，不是训练框架或推理系统的架构。张量计算如何执行、调度器如何组 batch、KV Cache 如何管理、多卡如何协同，这些属于系统层的话题，本系列只在需要时借用它们的源码作为语言特性的例子，不展开原理。
 
-**配套代码**：写文章时用来验证各个结论的小脚本（目前是前六篇的语言机制与《并发、异步与任务协作》[（上）](/python-concurrency-threads-and-processes.html)、[（中）](/python-concurrency-asyncio.html)、[（下）](/python-concurrency-combining-models-into-an-inference-service.html)三篇）在 [ai-learning-labs/python-for-ai-infra](https://github.com/arganzheng/ai-learning-labs/tree/main/python-for-ai-infra)，只依赖标准库，`python3 xxx.py` 直接运行。
+## 最终目标
 
-[^q0]: Python 承担的是**组织、调度、扩展、观测和交付**——控制平面和胶水层：真正吃算力的部分由 CUDA、C++、通信库与推理引擎完成。因此要掌握的不是写更短的代码，而是七条链条上的机制：代码怎么运转（对象模型、属性查找、特殊方法、描述符、生成器）→ 怎么写得健壮（类型信息、数据契约）→ 怎么协作（并发：线程 / GIL / asyncio / 多进程）→ 怎么扩展（反射、元编程、插件发现与注册）→ 内存怎么占用与回收（引用计数、GC、Tensor 生命周期）→ 怎么确保没问题、出了问题怎么定位（测试、可观测、调试）→ 怎么交付（打包、依赖、环境）。系列的篇目就按这条链排列。
+读完并做过各篇的自测之后，应该能做到：
+
+- 打开 vLLM 或 PyTorch 的源码，遇到描述符、元类、`ParamSpec`、`contextvars` 时知道它们在做什么。
+- 看到 `ImportError` 或者注册表是空的，能说出是哪一步导入出了问题。
+- 为一个推理服务的每一段选定线程、进程还是 asyncio，并说出每个上限设多少、为什么。
+- 设计一个插件系统，坏掉的插件不影响其他后端。
+- 面对内存上涨、卡住、变慢，知道第一条命令是什么，并找到那一行代码。
+- 让一个依赖 torch 的项目，在任何一台机器上构建出同一个服务。
+
+[《系列总结与通关自测》](/python-for-ai-infra-series-recap-and-self-test.html)里有对应的题目和掌握判据。
+
+[^q0]: Python 承担**组织、调度、扩展、观测和交付**，是控制平面和胶水层；吃算力的部分由 CUDA、C++、通信库和推理引擎完成。要掌握的机制按七步展开：代码怎么运转、类型怎么表达和检查、任务怎么协作、系统怎么扩展、内存怎么分配和回收、怎么测试和排查、怎么交付。
+
+[^q1]: 三种对象。编译整个模块时产生 code object；执行到 `def` 时产生函数对象；每次调用产生一个帧，存放局部变量和执行到的位置。详见[《代码如何被执行——code object、函数对象与执行帧》](/python-execution-model-code-objects-functions-and-frames.html)。
+
+[^q2]: 属于局部、外层、全局还是内置，在编译函数时就定了，运行时按位置取。被内层函数用到的外层变量存在 cell 里，内层函数引用着 cell，所以外层函数返回后仍然能用。详见[《名称在哪里被解析——作用域与闭包》](/python-scopes-and-closures.html)。
+
+[^q3]: 先查 `sys.modules`，没有再沿 `sys.path` 找文件，找到后执行它的顶层代码。`sys.path[0]` 由启动方式决定，所以 `python a/b.py` 能找到的模块，换成 `python -m a.b` 可能就找不到，反过来也一样。详见[《代码如何被加载——模块与导入系统》](/python-modules-and-the-import-system.html)。
+
+[^q4]: 沿调用链一层层向上，每离开一层先执行那一层的 `finally` 和 `__exit__`。安全的做法是只捕获 `Exception`，能恢复才处理，处理不了就重新抛出，并用 `from exc` 保留根因。详见[《出错后怎么传播——异常处理与失败传播》](/python-exceptions-and-failure-propagation.html)。
+
+[^q5]: 类由 `type` 创建，调用类时依次执行 `__new__` 和 `__init__`。读属性按固定顺序：数据描述符、实例字典、非数据描述符或类属性、`__getattr__`。`model(x)`、`for`、`[]` 这些语法查找类型上的特殊方法。详见[《对象如何工作——对象模型与协议》](/python-object-model-and-protocols.html)。
+
+[^q6]: 装饰器在定义函数时执行一次，用返回的对象替换原函数。生成器的函数体在 `next()` 时才执行，到 `yield` 处暂停。`with` 在进入和退出时各执行一次，出现异常时退出动作也会执行。详见[《改写调用与执行过程——装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html)。
+
+[^q7]: 先看想表达什么，再选工具：几种可能用联合与收窄，输出跟着输入变用泛型，要有哪些方法用 `Protocol` 或 `ABC`，要有哪些键用 `TypedDict`。解释器不检查，由 mypy、pyright 或 Pydantic 检查。详见[《类型系统（上）——类型表达与 typing 工具箱》](/python-type-expression-and-the-typing-toolbox.html)。
+
+[^q8]: 靠 `.pyi` 存根和 `py.typed` 随包分发。来源是同一份注解，读到的不同：静态检查器不运行代码，看不到真实数据；运行时框架能拿到真实的值，但只检查交给它的那些。详见[《类型系统（中）——类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)。
+
+[^q9]: 外部数据用 Pydantic，在系统边界校验一次；内部传递用 `@dataclass`，靠静态检查保证类型。配置用 `BaseSettings`，在启动时一次报出全部错误。详见[《类型系统（下）——数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)。
+
+[^q10]: 同一时刻只有一个线程能执行 Python 字节码，所以纯 Python 计算不会变快。多进程能用上多核，代价是内存各一份、数据要序列化、上下文不会跟过去。详见[《并发、异步与任务协作（上）——线程与进程》](/python-concurrency-threads-and-processes.html)。
+
+[^q11]: 协程等待时让出线程，由事件循环在数据到达后唤醒它。事件循环只有一个线程，同步调用不让出，其他协程就都得不到执行。详见[《并发、异步与任务协作（中）——asyncio》](/python-concurrency-asyncio.html)。
+
+[^q12]: 收发请求和攒批用 asyncio，纯 Python 预处理用进程，推理用一个专用线程。队列、并发数、超时都设上限，满了立即返回 429。找瓶颈时先把延迟拆成几段，看哪一段在涨，再看对应资源的读数，最后看栈。详见[《并发、异步与任务协作（下）——把三种模型组合成推理服务》](/python-concurrency-combining-models-into-an-inference-service.html)。
+
+[^q13]: 函数对象带着自己的签名，框架在启动时用 `inspect.signature` 读一次。`class` 语句分几步执行，父类的 `__init_subclass__` 或类装饰器就在其中一步完成登记。详见[《动态机制（上）——反射与类的创建》](/python-dynamic-mechanisms-reflection-and-class-creation.html)。
+
+[^q14]: 核心按名字查表，表里存「模块:类」字符串，新后端只要登记一行。启动时逐个导入并检查，必需的坏了就拒绝启动，可选的进降级清单。详见[《动态机制（下）——用动态机制搭插件系统》](/python-dynamic-mechanisms-building-a-plugin-system.html)。
+
+[^q15]: 该释放的没释放，就是还有人引用，去找引用它的对象；释放了 RSS 不降，是分配器留着。例子里的 280 MB 在缓存的 PyTorch 张量中：缓存的 key 带着 `request_id`，永远不会命中。详见[《内存管理与优化》](/python-memory-management-and-optimization.html)。
+
+[^q16]: 假对象换掉了整个客户端，出问题的重试队列一行都没有执行。只替换网络、GPU 这样的最外沿，再测超时和取消，并打开分支覆盖。详见[《测试与调试（上）——让测试跑到真实路径》](/python-testing-and-debugging-testing-the-real-code-path.html)。
+
+[^q17]: 按现象选工具：内存在涨，对比 `tracemalloc` 快照；卡住了，用 `py-spy dump` 看每个线程停在哪一行；变慢了，用 `py-spy record` 或 `cProfile` 看时间花在哪里。详见[《测试与调试（下）——从现象走到一行代码》](/python-testing-and-debugging-from-symptom-to-a-line-of-code.html)。
+
+[^q18]: 声明里写的是范围，每次构建会重新解析，传递依赖也会变。用 `uv.lock` 固定全部版本，核对 torch 的构建和驱动，最后按锁装进镜像，每台机器运行同一个镜像。详见[《项目工程化与生产交付》](/python-engineering-and-production-delivery.html)。

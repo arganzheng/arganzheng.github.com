@@ -2,8 +2,8 @@
  "version": 1,
  "steps": [
   {
-   "caption": "TaskGroup 等四个探测都结束，把四个失败装进一个 ExceptionGroup 抛给 select_backend：cuda、rocm 是 BackendUnavailableError，cpu 是 BackendExecutionError，npu 是 KeyError。",
-   "code": "me = BaseExceptionGroup('unhandled errors in a TaskGroup', self._errors)",
+   "caption": "TaskGroup 等四个分片都结束，把四个失败装进一个 ExceptionGroup 抛给 load_checkpoint：shard-0、shard-1 是 ShardUnavailableError，shard-2 是 ShardCorruptError，shard-3 是 KeyError。",
+   "code": "raise BaseExceptionGroup(",
    "show": [
     "eg0",
     "eg0-0",
@@ -13,7 +13,7 @@
    ]
   },
   {
-   "caption": "第一个 except*：CHECK_EG_MATCH 调 split(BackendUnavailableError)。cuda、rocm 进新组，绑定到 group；cpu、npu 进剩余部分。两个新组的 message 与原组相同，成员和 __traceback__ 都是原来那几个对象。",
+   "caption": "第一个 except*：CHECK_EG_MATCH 调 split(ShardUnavailableError)。shard-0、shard-1 进新组，绑定到 group；shard-2、shard-3 进剩余部分。两个新组的 message 与原组相同，成员和 __traceback__ 都是原来那几个对象。",
    "code": "PyObject *pair = PyObject_CallMethod(exc_value, \"split\", \"(O)\",",
    "show": [
     "sp1",
@@ -35,8 +35,8 @@
    ]
   },
   {
-   "caption": "子句一执行一次，打印 ① 不可用： ['cuda', 'rocm']。as 绑定的是组，所以读 group.exceptions。",
-   "code": "print(\"① 不可用：\", [str(e) for e in group.exceptions])",
+   "caption": "子句一执行一次，打印 ① 读不到： ['shard-0', 'shard-1']。as 绑定的是组，所以读 group.exceptions。",
+   "code": "print(\"① 读不到：\", [str(e) for e in group.exceptions])",
    "show": [
     "out0"
    ],
@@ -48,7 +48,7 @@
    }
   },
   {
-   "caption": "第二个 except* 对剩余部分 split(BackendExecutionError)：cpu 进新组，绑定到 group；剩下只有 npu 的 KeyError。普通 except 进了第一个子句就结束，except* 每个子句都要试一次。",
+   "caption": "第二个 except* 对剩余部分 split(ShardCorruptError)：shard-2 进新组，绑定到 group；剩下只有 shard-3 的 KeyError。普通 except 进了第一个子句就结束，except* 每个子句都要试一次。",
    "code": "*rest = Py_NewRef(PyTuple_GET_ITEM(pair, 1));",
    "show": [
     "sp2",
@@ -66,8 +66,8 @@
    ]
   },
   {
-   "caption": "子句二执行一次，打印 ② 执行失败： ['cpu']。group 只有 cpu 一个成员，仍然是组。",
-   "code": "print(\"② 执行失败：\", [str(e) for e in group.exceptions])",
+   "caption": "子句二执行一次，打印 ② 内容损坏： ['shard-2']。group 只有 shard-2 一个成员，仍然是组。",
+   "code": "print(\"② 内容损坏：\", [str(e) for e in group.exceptions])",
    "show": [
     "out1"
    ],
@@ -78,7 +78,7 @@
    }
   },
   {
-   "caption": "所有子句走完还剩 KeyError('npu')：try 语句结束时 _PyExc_PrepReraiseStar 按原组投影出这部分重新抛出，message 不变，print(\"这一行不会执行\") 被跳过。外层 except ExceptionGroup 接住，打印 ③。",
+   "caption": "所有子句走完还剩 KeyError('shard-3')：try 语句结束时 _PyExc_PrepReraiseStar 按原组投影出这部分重新抛出，message 不变，print(\"这一行不会执行\") 被跳过。外层 except ExceptionGroup 接住，打印 ③。",
    "code": "PyObject *reraised_eg = exception_group_projection(orig, reraised_list);",
    "show": [
     "out2"

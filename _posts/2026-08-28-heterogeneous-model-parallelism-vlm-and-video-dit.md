@@ -918,7 +918,7 @@ Table: LLM 长上下文训练与视频 DiT 训练的上下文并行对照
 
 **说明**：
 
-1. **相同的是机制**：两者都用环形或按头 all-to-all 交换 K/V，都用 online softmax 合并，梯度都在数据并行 × CP 上归约（Megatron 的 `dp_cp_group`）。LLM 长上下文训练学到的 CP 配置方法（[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)的第四步）直接可用。
+1. **相同的是机制**：两者都用环形或按头 all-to-all 交换 K/V，都用 online softmax 合并，梯度都在数据并行 × CP 上归约（Megatron 的 `dp_cp_group`）。LLM 长上下文训练学到的 CP 配置方法（[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)的[「什么时候要 CP」](/thousand-gpu-configuration-deriving-parallelism.html#5-什么时候要-cp)）直接可用。
 2. **不同的是分配**：因果掩码要头尾配对，双向不要；但视频打包后要按文档切，这一点 LLM 的打包训练同样需要（Megatron 用的是同一个按文档切的函数）。
 3. **视频的 K/V 更宽**：MHA 让每步搬的字节是同样 token 数的 GQA 模型的 4 倍，CP 能开多大由它定。
 4. **视频的 CP 是常态**：LLM 只在最后的长上下文阶段开 CP，视频 DiT 从第一步就开；所以 CP 的通信效率在视频训练里直接决定 MFU。推理侧的同一个问题见扩散推理系列的[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)：视频生成推理同样以序列并行为主。

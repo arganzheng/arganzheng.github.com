@@ -300,7 +300,7 @@ class LayerNorm(nn.Module):
 这是文件里最小的类，先用它认一下写法，后面几个类都是同一个样子：
 
 - **`nn.Module`** 是所有层的基类。`__init__` 里建参数和子模块，`forward` 里写怎么算；写 `layer(x)` 就会执行 `layer.forward(x)`。
-- **`nn.Parameter`** 是要训练的张量。赋给 `self` 的属性之后，模块会把它登记下来，`named_parameters()` 才列得出它，优化器才更新它（[《PyTorch 深度实践（04）：nn.Module——登记、遍历与调用》](/pytorch-nn-module-registration-traversal-and-call.html)）。
+- **`nn.Parameter`** 是要训练的张量。赋给 `self` 的属性之后，模块会把它登记下来，`named_parameters()` 才列得出它，优化器才更新它（[《nn.Module——登记、遍历与调用》](/pytorch-nn-module-registration-traversal-and-call.html)）。
 
 ### 2. 为什么不用 PyTorch 自带的
 
@@ -423,7 +423,7 @@ class CausalSelfAttention(nn.Module):
 
 [《Transformer 长什么样》的「Q、K、V：三个投影」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-qkv三个投影)里 $$W_Q, W_K, W_V$$ 是三个 $$d \times d$$ 矩阵。这里[只有一个 `c_attn`](#attn-cattn)，形状 $$d \to 3d$$（GPT-2 small：$$768 \to 2304$$）。数学上完全等价：把三个矩阵**横着拼**成一个宽矩阵，$$x$$ 乘一次得到 $$[B, T, 3d]$$，再[沿最后一维切成三段](#attn-split)就是 $$Q, K, V$$。
 
-合并是为了快：GPU 上一次大的矩阵乘，比三次小的少启动两次计算，也少读两遍 $$x$$（[《PyTorch 深度实践（09）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）。
+合并是为了快：GPU 上一次大的矩阵乘，比三次小的少启动两次计算，也少读两遍 $$x$$（[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）。
 
 ### 2. 拆头：`view` + `transpose`
 
@@ -470,7 +470,7 @@ Table: 手写 attention 的五行与六步手算的对应
 
 > [!NOTE] mask 为什么叫 bias，又为什么用 register_buffer
 > - **名字**：为了和 OpenAI / HuggingFace 的权重文件一致，它们把 mask 存成了 `attn.bias`。
-> - **`register_buffer`**：buffer 是跟着模型走、但不训练的张量。它随模型 `.to(device)`，也会存进 `state_dict`（模型的「名字 → 张量」字典，存盘和加载都用它），但没有梯度，不进优化器（[《PyTorch 深度实践（04）》](/pytorch-nn-module-registration-traversal-and-call.html)）。
+> - **`register_buffer`**：buffer 是跟着模型走、但不训练的张量。它随模型 `.to(device)`，也会存进 `state_dict`（模型的「名字 → 张量」字典，存盘和加载都用它），但没有梯度，不进优化器（[《nn.Module——登记、遍历与调用》](/pytorch-nn-module-registration-traversal-and-call.html)）。
 > - **PyTorch 2.0 及以后没有它**：只在 `self.flash` 为假时才注册，所以第二章打印的参数和 `state_dict` 里都没有 `attn.bias`。
 
 ### 4. 拼回去
@@ -498,7 +498,7 @@ tensor([[[0, 1, 4, 5],
 **说明**：
 
 - **`transpose` 不搬数据**，只改读的顺序，内存里仍是 0 到 7 顺着排。token 0 要的 0、1 和 4、5 中间隔着 token 1 的 2、3。
-- **`view` 要求一行里的数在内存中是连着的**，所以报错。`contiguous()` 按新的顺序真正拷贝一份，之后就能 `view`（[《PyTorch 深度实践》的《Tensor 与内存布局》第五章「Transpose、Permute 与 View」](/pytorch-tensor-and-memory-layout.html#五transposepermute-与-view)）。
+- **`view` 只能换一组步长去读原来的数据**，转置之后没有哪一组步长能读出要的形状，所以报错。`contiguous()` 按新的顺序真正拷贝一份，之后就能 `view`（[《PyTorch 深度实践》的《Tensor 与内存布局》第六章「view、contiguous 与 reshape」](/pytorch-tensor-and-memory-layout.html#六viewcontiguous-与-reshape什么时候必须拷贝)）。
 
 同样的 8 个数画出来，蓝色是 token 0，橙色是 token 1：
 
@@ -732,7 +732,7 @@ flowchart TB
 
 - **`wte`、`wpe`**：token 表 $$V \times d$$ 与位置表 $$\text{block\_size} \times d$$，两个 `nn.Embedding`。`forward` 开头各查一次，相加后进入第一个 `Block`。
 - **`drop`**：两个向量相加之后的 dropout。
-- **`h`**：$$n_{\text{layer}}$$ 个 `Block`，结构相同、参数各自一份。装在 `nn.ModuleList` 里而不是普通 list 里，这样 PyTorch 才找得到里面的参数（[《PyTorch 深度实践（04）》](/pytorch-nn-module-registration-traversal-and-call.html)）。
+- **`h`**：$$n_{\text{layer}}$$ 个 `Block`，结构相同、参数各自一份。装在 `nn.ModuleList` 里而不是普通 list 里，这样 PyTorch 才找得到里面的参数（[《nn.Module——登记、遍历与调用》](/pytorch-nn-module-registration-traversal-and-call.html)）。
 - **`ln_f`**：全部 block 之后的最后一次 LayerNorm（f 是 final）。
 - **[`lm_head`](#gpt-head)**：$$d \to V$$ 的线性层，不带 bias，把最后的向量变成词表上的分数。它不在 `transformer` 里，因为 `transformer` 是主干，`lm_head` 是接在主干上的 head。
 
@@ -1240,7 +1240,7 @@ Table: configure_optimizers 按维度分的两组参数
 第二章训练时打印的 `6, with 272 parameters` 和 `10, with 60 parameters` 就是这两组，加起来正好 332。
 
 > [!NOTE] 代码里的 fused 是什么
-> [这几行](#opt-fused)检查能不能用 fused AdamW。PyTorch 2.0 起的 `AdamW(fused=True)` 把几十个参数张量的更新合成一次 GPU 计算，省掉逐个张量启动的开销（[《PyTorch 深度实践（09）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）。这里只在 CUDA 上启用；用不用它，更新的结果是一样的。
+> [这几行](#opt-fused)检查能不能用 fused AdamW。PyTorch 2.0 起的 `AdamW(fused=True)` 把几十个参数张量的更新合成一次 GPU 计算，省掉逐个张量启动的开销（[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）。这里只在 CUDA 上启用；用不用它，更新的结果是一样的。
 
 ### 2. MFU：用了硬件几成算力
 
@@ -1377,7 +1377,7 @@ Table: 模型的六种部件与「七个权重矩阵」的对应：七个矩阵�
 
    <details markdown="1"><summary>答案</summary>
 
-   `transpose` 只交换 stride、不搬数据，之后的张量在内存里不连续；`view` 要求能用一组 stride 描述目标形状，不连续时做不到。`contiguous()` 按逻辑顺序拷贝一份连续的。[《PyTorch 深度实践》的《Tensor 与内存布局》第五章「Transpose、Permute 与 View」](/pytorch-tensor-and-memory-layout.html#五transposepermute-与-view)有同样的例子。见[第五章第 4 节](#4-拼回去)。
+   `transpose` 只交换 stride、不搬数据，之后的张量在内存里不连续；`view` 要求能用一组 stride 描述目标形状，这里做不到。`contiguous()` 按逻辑顺序拷贝一份连续的。[《PyTorch 深度实践》的《Tensor 与内存布局》第六章「view、contiguous 与 reshape」](/pytorch-tensor-and-memory-layout.html#六viewcontiguous-与-reshape什么时候必须拷贝)有同样的例子。见[第五章第 4 节](#4-拼回去)。
    </details>
 
 3. `_init_weights` 已经把所有 Linear 初始化为 $$\mathcal N(0, 0.02^2)$$，为什么还要对 `c_proj.weight` 单独用 $$0.02/\sqrt{2L}$$？

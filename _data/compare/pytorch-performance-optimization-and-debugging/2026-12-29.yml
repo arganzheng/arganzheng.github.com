@@ -1,0 +1,103 @@
+# 改前 / 改后 for /versions/pytorch-performance-optimization-and-debugging/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：案例从头用到尾，不再单独放一章"
+    old: main-old.webp
+    new: main-new.webp
+    what: "同一个 12 层 Transformer 从第三章开始算，第五、六、八章各改一步，第九章只合账。"
+    why: "原文把案例整个放在最后，读前面几章时没有具体的例子。"
+  - title: "第四章：六类瓶颈的决策树"
+    old: tree-old.webp
+    new: tree-new.webp
+    what: "数据加载独立成 Data-bound，五类变六类；决策树从第一章挪到第四章，和「从形态到归类」的表合成一张图。"
+    why: "数据没到和同步是两回事：去找 .item() 找不到原因，处方也不同。"
+  - title: "第四章：Profiler 表格的 Self 与 total"
+    old: self-old.webp
+    new: self-new.webp
+    what: "换成一个 CPU 上能跑的小模型的真实输出，用图把一个算子的 total 拆开；CUDA 列只讲含义和判读方法。"
+    why: "原文的表是编出来的数字。"
+  - title: "第五章：提交一次要多久"
+    old: launch-old.webp
+    new: launch-new.webp
+    what: "不再给一个统一的阈值，改为一段可以在自己机器上跑的测量代码，并说明两列怎么读。"
+    why: "固定成本随 CPU、版本、是否记录反向而变，原文的 10～30 µs 没有出处。"
+  - title: "第六章：attention 为什么要换成 SDPA"
+    old: sdpa-old.webp
+    new: sdpa-new.webp
+    what: "逐个 Kernel 列出读写多少字节：手写 1946 MB，SDPA 67.1 MB。"
+    why: "原文只说「收益大一个量级」，没有算给读者看。"
+  - title: "第六章：案例的 bf16、compile、SDPA"
+    old: case6-old.webp
+    new: case6-new.webp
+    what: "每一步写出推算上改变了哪一项、怎样判断有没有生效，不写实测结果。"
+    why: "改正错误：原文的耗时比 A100 的理论下界还短，不可能成立。"
+  - title: "第七章：Data-bound"
+    old: data-old.webp
+    new: data-new.webp
+    what: "用加载 300 ms、训练 100 ms 的例子画出一个和三个 worker 的时间线，给出判断条件和处方的先后。"
+    why: "原文只有三条要点，看不出要开几个 worker。"
+  - title: "第八章：一次显存申请怎么走"
+    old: alloc-old.webp
+    new: alloc-new.webp
+    what: "先讲为什么要缓存，再画出申请的五步，用案例里的五个 Tensor 各走一遍；释放和碎片各成一节。"
+    why: "原文直接进动画，没有交代取整、选 pool、什么时候切开这些规则。"
+  - title: "第八章：用 snapshot 看峰值"
+    old: snap-old.webp
+    new: snap-new.webp
+    what: "说明怎样录、图里有什么，画出案例一步的显存曲线（推算），再列出一层留下的每个 Tensor 多大。"
+    why: "原文只给了录制命令，没有说录完看什么。"
+  - title: "第八章：显存泄漏"
+    old: leak-old.webp
+    new: leak-new.webp
+    what: "分开讲 evaluation 和训练：没有 backward 时才会留住整份激活值。加一张正常与泄漏的示意图。"
+    why: "改正错误：训练里 total_loss += loss 不会留住激活值，backward 之后它们已经释放。"
+  - title: "第八章：OOM 排查表，新增"
+    new: oom-new.webp
+    what: "按报错里的几个数分成四种情况，各给下一步。"
+    why: "原文的线索分散在四节里，出了 OOM 不知道先看哪里。"
+  - title: "第九章：优化报告"
+    old: report-old.webp
+    new: report-new.webp
+    what: "改成按 A100 规格推算的下界、提交次数和显存，batch 从 1 开始。"
+    why: "原文的耗时和吞吐是示意数字，和模型的运算量对不上。"
+removed:
+  - item: "案例每一步的耗时、吞吐和显存数字，以及对应的柱状图"
+    status: 删了
+    why: "低于理论下界，不可能成立。换成推算的下界，并附两组公开的实测。"
+  - item: "一个完整案例：对象、基线、第一轮归类"
+    status: 合并
+    to: "第三章第 7 节、第四章第 8 节"
+    why: "案例提前到第三章开始用。"
+  - item: "案例的修改一到修改四"
+    status: 合并
+    to: "第五章第 12 节、第六章第 9 节"
+    why: "放到讲这些处方的章节末尾。"
+  - item: "案例第二轮：时间换空间是否值得"
+    status: 合并
+    to: "第八章第 9 节"
+    why: "和 Activation Checkpointing 放在一起；结论不变，仍是不值得。"
+  - item: "torch.utils.benchmark 的示意输出"
+    status: 删了
+    why: "8.21 ms 不是实测。改为用文字说明输出里的几项。"
+  - item: "从时间线形态到瓶颈归类的表"
+    status: 合并
+    to: "第四章第 8 节的决策树"
+    why: "和决策树内容相同。"
+  - item: "五类瓶颈的判断依据与处方表"
+    status: 合并
+    to: "第十章第 2 节的速查表"
+    why: "同样的内容原文出现了三次，只留最后的速查表。"
+  - item: "数据加载是 Sync-bound 的特例"
+    status: 合并
+    to: "第七章第 8 节"
+    why: "独立成 Data-bound。"
+  - item: "一个 Kernel 的时间下界"
+    status: 合并
+    to: "第三章第 6 节"
+    why: "量出时间之后马上要用它判断快慢，所以提前讲。"
+  - item: "峰值在哪里"
+    status: 合并
+    to: "第八章第 7 节"
+    why: "放进 snapshot 的第一个例子。"
+  - item: "CPU 处方的「20% 降到 2%」「2100 降到 640」"
+    status: 删了
+    why: "没有出处。换成案例推算的提交次数。"

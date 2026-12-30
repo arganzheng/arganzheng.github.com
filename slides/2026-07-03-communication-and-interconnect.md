@@ -390,7 +390,7 @@ flowchart LR
 
 ### 常见误区
 
-- 「RDMA 不开 GDR 也差不了多少」——主机内存成了汇聚点：A100 上实际到不了 HDR 的 25 GB/s，8 卡 H100 的 staging 流量合计 800 GB/s 顶到两 socket 内存带宽
+- 「RDMA 不开 GDR 也差不了多少」——数据要绕到 CPU 再回来，同一个 PCIe switch 下的两张卡分一条 x16 上行：整机一起发时 H100 每卡 ≤ 32 GB/s、A100 ≤ 16 GB/s，都低于各自的网卡
 - 「连接行没有 `/GDRDMA` 就设 `GDR_LEVEL=SYS`」——跨 root complex 的 P2P 可能只有单向几 GB/s；先修亲和，再用 `ib_write_bw --use_cuda` 证明路径能跑
 - 「RoCE 上打开 `NCCL_IB_ADAPTIVE_ROUTING` 就能分散拥塞」——还要交换机逐包喷洒、网卡做乱序放置；缺一边，不是白付一个 WR 就是乱序重传
 
@@ -444,12 +444,12 @@ flowchart TB
 
 ### 32 节点：每个消息大小取最低的那条线
 
-**Tree+LL → Tree+LL128 → Tree+Simple → Ring+LL128，交叉点 0.6 / 50 / 222 MB**
+**Tree+LL → Tree+LL128 → NVLSTree+Simple，交叉点 0.6 / 15 MB**
 
 ![机器三（32 节点 × 8 卡）各算法 × 协议的预估时间 T(S)](/img/in-post/nccl-architecture-tuning-curves.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-T(S) = lat + S / (1000 × bw)，六个组合的 lat 与算法带宽都是原文「回答核心问题」机器三那张表的模型值，非实测。ring 的 510 步让它的 lat 高出一个量级，要到两百多 MB 才用带宽补回来。
+T(S) = lat + S / (1000 × bw)，七个组合的 lat 与算法带宽都是原文「回答核心问题」机器三那张表的模型值，非实测。ring 的 510 步让它的 lat 高出一个量级；NVLSTree 带宽与 ring 相同、lat 只有 234 µs，所以 ring 在任何大小上都不是最快的。
 </aside>
 
 <!-- v -->
@@ -477,7 +477,7 @@ T(S) = lat + S / (1000 × bw)，六个组合的 lat 与算法带宽都是原文�
 
 ### 要点
 
-- 强行 Ring：NVSwitch 1 GB 慢 1.9 倍（带宽的账）、32 节点中小消息慢 2–9 倍（延迟的账）
+- 强行 Ring：NVSwitch 1 GB 慢 1.3 倍（带宽的账）、32 节点 25 MB 慢 2.2 倍、64 KB 慢 8.6 倍（延迟的账）
 
 <!-- v -->
 
@@ -669,19 +669,19 @@ flowchart LR
 
 ## 07 · 推理侧的通信：decode TP 是纯 $$\alpha$$ 的账
 
-**custom all-reduce 30 → 10 µs（对照传统 NCCL ring）：14 步 → 2 步 + CUDA Graph**
+**custom all-reduce 约 17 → 10 µs（对照传统 NCCL ring，模型推算）：14 步握手 → 2 次 barrier**
 
 | 量 | 数 |
 |---|---|
 | 128 KB | 8 × 8192 × 2 B（TP8、d = 8192、BF16） |
 | NCCL Ring + LL 模型 | 6.6 + 14 × 0.6 ≈ 15 µs |
-| custom AR | 36 个 block；8 卡 < 256 KB one-shot；上限 8 MB；只能节点内 |
+| custom AR | 最多 36 个 block；8 卡 < 256 KB one-shot；上限 8 MB；只能节点内 |
 | 开 NCCL 对称内存后 | 8 卡 custom AR 的优势区间只剩 (16 KiB, 128 KiB) |
 | Llama-3-70B KV | 每 token 320 KB；4096 token 1.25 GiB；TP8 每 rank 160 MiB，400 Gb/s 约 3.4 ms |
 
 <aside class="notes" markdown="1">
 原文 /inference-communication-custom-all-reduce-and-kv-transfer.html。
-结论原文：8 卡 TP decode 每层 128 KB 的 all_reduce，NCCL 30 µs、custom all-reduce 10 µs——省在 launch 路径、**14 步 → 2 步**、无 channel buffer 中转、可捕获进 CUDA Graph；**KV 传输是纯 β 的点对点账**，单边 RDMA 比 NCCL 更自然。
+结论：8 卡 TP decode 每层两次 128 KB 的 all_reduce，按 NCCL 调优常数推算，NCCL 约 17 µs、custom all-reduce 约 10 µs，差额来自 **14 步握手 → 2 次 barrier**；kernel 启动两边一样，CUDA Graph 回放时都不付；**KV 传输是纯 β 的点对点账**，单边 RDMA 比 NCCL 更自然。
 讲这页要加一句前提：这组数字对应的是**未启用 symmetric memory 的传统 NCCL ring**。开了 symmetric memory 之后，8 卡上 custom all-reduce 只在 32–64 KB 这一段占优，**128 KB 起就交回 NCCL**。依据是 vLLM v0.23.0 的 `all_reduce_utils.py` 里的 8 卡基准：2K–16K 对称内存更快（1.35–1.48 倍）、32K–64K custom AR 更快、128K–1G 对称内存快 1.12–6.14 倍；配置里 8 卡的 `custom_ar_preferred_ranges` 就是 (16 KiB, 128 KiB)。所以本页反复举的那个 128 KB，在开了对称内存的 8 卡机器上已经交回 NCCL；这页讲的是「传统 ring 路径为什么慢」的机制。
 </aside>
 
@@ -710,12 +710,12 @@ flowchart LR
 
 <!-- v -->
 
-### 30 µs 与 10 µs：时间花在哪
+### 17 µs 与 10 µs：时间花在哪
 
-![NCCL 路径与 custom all-reduce：时间花在哪几段](/img/in-post/inference-communication-thirty-vs-ten.svg){: style="max-height: 440px"}
+![8 卡 128 KB all_reduce：NCCL 与 custom all-reduce 的时间各花在哪几段](/img/in-post/inference-communication-nccl-vs-custom-time.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-decode 每层两次几十 KB 的 all_reduce，带宽项可以忽略，全是固定开销和串行握手。custom AR 一次 barrier 加一次读，省的就是这些步数。
+decode 每层两次一百多 KB 的 all_reduce，主要是固定开销和串行握手。NCCL 是 6.6 + 14 × 0.6 + 1.6 ≈ 17 µs；custom AR 是 6.6 + 2 次 barrier 1.2 + 读 7 份数据 2.0 ≈ 10 µs。省的是握手次数，读的字节反而更多。全部是模型推算，非实测。
 </aside>
 
 <!-- v -->
@@ -739,14 +739,14 @@ decode 每层两次几十 KB 的 all_reduce，带宽项可以忽略，全是固�
 
 ### 要点
 
-- 不能用在梯度同步上：一致性模型只保证 one-shot 内，且 25 MB bucket 在带宽账上
+- 不能用在梯度同步上：只能节点内、地址要固定、消息上限 8 MB，而 25 MB bucket 在带宽账上
 
 <!-- v -->
 
 
 ### 常见误区
 
-- 「custom all-reduce 在所有小消息上都赢」——36 个 block 的启动与两次 flag 交换也是固定成本；8 卡优势区间 (16 KB, 128 KB)，更小的消息 NCCL 对称内存更快
+- 「custom all-reduce 在所有小消息上都赢」——vLLM 记下的 8 卡基准里，2K–16K 是 NCCL 对称内存更快，优势区间只有 (16 KB, 128 KB)
 
 ---
 
@@ -788,7 +788,7 @@ flowchart LR
 <aside class="notes" markdown="1">
 「网卡上一个节点只走一份」就是 7 → 3.2 那笔账的机制：先 RDMA 到对端节点的同号 GPU，再由它 NVLink 分发，剩下两跳落在快 9 倍的链路上。
 
-细节：发起网卡那一跳的是 CPU proxy（NCCL / normal kernel）或 warp 自己（IBGDA / low-latency kernel）；跨节点只传一份、由对端同号 GPU 按 SourceMeta 转发，是「网卡上一个节点只走一份」的来源；各 rank 收到的 token 数不同，combine 复用 dispatch 的 handle。
+细节：发起网卡那一跳的是 CPU proxy（NCCL）或 warp 自己（DeepEP 的 normal 与 low-latency kernel，都经 NVSHMEM 的 IBGDA）；跨节点只传一份、由对端同号 GPU 按 SourceMeta 转发，是「网卡上一个节点只走一份」的来源；各 rank 收到的 token 数不同，combine 复用 dispatch 的 handle。
 </aside>
 
 <!-- v -->
@@ -878,7 +878,7 @@ flowchart LR
 | 04 | 决策在 init；LL 50% / LL128 94%；tree 2⌈log₂n⌉ |
 | 05 | NCCL stream 等 event、wait() 等 end event；watchdog 10 分钟 |
 | 06 | 左 α 右 β；90% 平台 ≈ 9 S_knee；Flight Recorder |
-| 07 | 128 KB：30 → 10 µs（对照传统 ring）；14 → 2 步；KV 320 KB / token |
+| 07 | 128 KB：约 17 → 10 µs（对照传统 ring，模型推算）；14 步握手 → 2 次 barrier；KV 320 KB / token |
 | 08 | 去重 7 → 3.2；decode 487 µs，3/4 是字节 |
 
 ---

@@ -1,0 +1,43 @@
+# 改前 / 改后 for /versions/parallelism-strategies-which-state-to-shard/2026-12-29/compare.html; format: _plugins/versions.rb
+# 改动逐条写在 PR 说明里，这里只记删掉和挪走的内容
+removed:
+  - item: "六种并行各切哪种状态（表）"
+    status: 合并
+    to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)一.2 的网格图"
+    why: "表与图是同一内容。"
+  - item: "训练侧与推理侧并行策略的对照表"
+    status: 挪走
+    to: "[《多卡推理的切分策略》](/multi-gpu-scaling-strategies.html)的「同一种并行策略，训练和推理的差别」；[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)一.2 留一句"
+    why: "链到了更靠后的系列。"
+  - item: "本篇的核心对象表（10 行）"
+    status: 合并
+    to: "二.1、二.2、二.5、五.3、六.2、七.2.2 各讲各的"
+    why: "放在第一章时，对象都还没讲。"
+  - item: "各并行策略的通信量小表"
+    status: 合并
+    to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)七.1 的五元组大表"
+    why: "两张表重叠。"
+  - item: "16 卡 TP=4、DP=2、PP=2 的 rank 表"
+    status: 删了
+    to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)七.2.2 用 8 卡图讲同一规则"
+    why: "两个例子讲一件事。"
+  - item: "PyTorch 打印的 1F1B 调度表"
+    status: 合并
+    to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)五.2 的提示块"
+    why: "打断主线。"
+  - item: "TP、PP 的实现类名清单"
+    status: 合并
+    to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)三.6、五.7 各一段；类名在八.3"
+    why: "细节归框架三篇。"
+  - item: "70B 五组配置的输出与分析"
+    status: 挪走
+    to: "[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)三.4、三.6"
+    why: "那一篇才讲 70B 怎样选。"
+  - item: "`ledger/parallel.py` 全部代码"
+    status: 挪走
+    to: "配套仓库 `train-ledger/ledger/parallel.py`；正文七.4 留接口和输出"
+    why: "公式正文都有。"
+  - item: "自测：推理为什么没有 ZeRO"
+    status: 删了
+    to: "换成「m = 8 时取几次」"
+    why: "答案依赖已删的对照表。"

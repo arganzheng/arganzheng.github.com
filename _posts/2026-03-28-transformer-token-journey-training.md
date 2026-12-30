@@ -301,13 +301,13 @@ loss = F.cross_entropy(logits.view(-1, V), targets.reshape(-1))   # [B·T, V] �
 
 > [!NOTE] 拍平时的两个报错
 > - **不拍平、直接传 $$[2, 5, 16]$$**：输入多于两维时，`F.cross_entropy` 把第 1 维当作类别，$$[2, 5, 16]$$ 被读成「5 个类别」，和 $$[2, 5]$$ 的目标对不上。
-> - **`targets` 用 `.view(-1)`**：它是切片得到的，在内存里不连续，`view` 会报错，所以这里用 `.reshape(-1)`（[《PyTorch 深度实践（02）：Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)）。
+> - **`targets` 用 `.view(-1)`**：它是切片得到的，在内存里不连续，`view` 会报错，所以这里用 `.reshape(-1)`（[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)）。
 
 ### 2. 反向沿哪条路
 
 有了一个 loss，接下来要知道：每个参数往哪边改，loss 会变小。这个信息叫**梯度**：参数增大一点点时，loss 变化多少。梯度为正，说明把参数改小 loss 会降；为负则相反。
 
-`loss.backward()` 一次算出所有参数的梯度。它从 loss 出发，沿前向走过的每一站倒着走一遍，用的是链式法则（[《深度学习基础（03）：反向传播——手推一个两层网络》](/backpropagation-by-hand.html)；PyTorch 怎样自动做这件事，见[《PyTorch 深度实践（03）：自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)）。倒着走时要用到前向在这一站算出的中间结果，所以前向时先把它们存下来，这些存下来的东西叫**激活值**：
+`loss.backward()` 一次算出所有参数的梯度。它从 loss 出发，沿前向走过的每一站倒着走一遍，用的是链式法则（[《深度学习基础（03）：反向传播——手推一个两层网络》](/backpropagation-by-hand.html)；PyTorch 怎样自动做这件事，见[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)）。倒着走时要用到前向在这一站算出的中间结果，所以前向时先把它们存下来，这些存下来的东西叫**激活值**：
 
 ![前向与反向的配合：第一行是前向，从 wte + wpe 经 block0、block1、ln_f、lm_head 走到 loss；第二行是每一站在前向时存下的激活值（token 编号和位置编号、LayerNorm 的输入、Q/K/V、attention 权重、FFN 中间量、ln_f 的输出、logits 和目标）；第三行是反向，从交叉熵的反向出发，依次经过 lm_head、ln_f、block1、block0，最后到查表的反向，每一站读本站存下的激活值、收到右边一站传来的梯度，算出本站参数的 .grad，再把梯度传给左边一站](/img/in-post/transformer-02-forward-backward-activations.svg)
 

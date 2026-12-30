@@ -71,7 +71,7 @@ Table: 本文的章节安排
 ### 2. 本篇接在哪里
 
 - 单个 kernel 的理论时间，[《Kernel 剖析、测试与贡献》](/kernel-profiling-testing-and-contribution.html#二先算理论剖析之前要有一个参照数)已经讲过；本篇只用结论，把它扩到一整步和一个请求。
-- 单进程内的五类瓶颈和 profiler 的读法，见[《PyTorch 性能优化与调试》](/pytorch-performance-optimization-and-debugging.html#四度量3profiler-与-nsight怎么看出瓶颈属于哪一类)；本篇从「该不该打开 profiler」讲起。
+- 单进程内的六类瓶颈和 profiler 的读法，见[《PyTorch 性能优化与调试》](/pytorch-performance-optimization-and-debugging.html#四度量3profiler-与-nsight怎么看出瓶颈属于哪一类)；本篇从「该不该打开 profiler」讲起。
 - GPU 利用率为什么会误导，[《可观测与成本》](/ai-platform-observability-cost-and-finops.html#二四层指标从-dcgm-到网关)已经讲过，本篇用一句话带过。
 
 ## 二、把现象写成一个数
@@ -194,7 +194,7 @@ $$
 
 按每张卡理解是否合理，可以用总时长核对：11T 个 token ÷（384 × 14,000）≈ 24 天，和 Playbook 计划的约 4 周相符。它写的目标 MFU 也是 30% 左右，但估算时用的峰值是 720 TFLOPS，口径和这里不同，不能直接对比。一步的时间也能算出来：全局 batch 是 192 × 3 × 4096 ≈ 2.36M 个 token，除以 384 × 14,000，约 0.44 s。如果算力全部用满，这一步只要 0.14 s。
 
-三成是不是太低？训练的 MFU 很少超过五成，因为 GEMM 本身到不了峰值，还有通信、数据和小算子。所以训练里有用的参照往往不是「离 100% 差多少」，而是「离同规模的公开数字差多少」和「离自己上周差多少」。MFU 的损失怎样逐项拆开，见[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html#六mfu-损失的七项拆解)。
+三成是不是太低？训练的 MFU 很少超过五成，因为 GEMM 本身到不了峰值，还有通信、数据和小算子。所以训练里有用的参照往往不是「离 100% 差多少」，而是「离同规模的公开数字差多少」和「离自己上周差多少」。MFU 的损失怎样逐项拆开，见[《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html#二七项各在时间线上什么样)。
 
 > [!NOTE] 比较 MFU 之前先对口径
 > attention 的计算量有两种算法：按完整的方阵算，或者只算因果掩码保留的一半。上面按完整方阵算，得到 31%；只算一半是 29%。两个团队报的 MFU 差两三个点，可能只是口径不同。

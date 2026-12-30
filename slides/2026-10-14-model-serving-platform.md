@@ -75,7 +75,7 @@ flowchart LR
 ![三种扩缩方案在同一时间轴上的对照](/img/in-post/serving-platforms-scaling-timeline.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /serving-platforms-kserve-triton-ray-serve-llm-d.html。
+原文 /serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html。
 TP=4 的 70B，晚高峰 2 → 6 副本，就绪 8 分钟。CPU 没有意义；在途请求数和 KV 占用在饱和之前就上升，排队长度只能兜底。可预测的高峰用定时触发提前。
 </aside>
 
@@ -85,10 +85,39 @@ TP=4 的 70B，晚高峰 2 → 6 副本，就绪 8 分钟。CPU 没有意义；�
 
 **一个副本 = 一份完整权重 + 服务它的进程组**
 
-![Serving 平台的控制面、副本形态与扩缩容回路](/img/in-post/serving-platforms-delivery-layer.svg){: style="max-height: 420px"}
+![Serving 平台的控制面、副本形态与扩缩容回路](/img/in-post/serving-platforms-control-plane-replicas-and-scaling.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
 一个 Pod 装得下用 Deployment；一个副本要多个 Pod 用 LeaderWorkerSet；PD 分离用两组对象。KServe 的 LLMInferenceService 按形状生成这些对象，加上 InferencePool、EPP 和 HTTPRoute。
+</aside>
+
+<!-- v -->
+
+### 三套栈怎么选：KServe、llm-d、Dynamo
+
+**先看最主要的需求，不要两套叠着用**
+
+| | KServe | llm-d | Dynamo |
+|---|---|---|---|
+| 用户写什么 | 一个 CRD | Helm + Kustomize | DGD，或只写目标 |
+| 入口 | Gateway API + EPP | Gateway API + EPP | 自带 Frontend |
+| 扩缩容 | KEDA | KEDA + EPP 指标 | Planner 或 KEDA |
+| 适合 | 多团队自助，含传统模型 | 自己调路由插件 | 一套栈管到底 |
+
+<aside class="notes" markdown="1">
+DGD 是 DynamoGraphDeployment。两三个单机副本三套都不需要，Deployment 加 KEDA 就够。Dynamo 上线前要改两个默认值：宽限期 60 秒、请求迁移关闭。
+</aside>
+
+<!-- v -->
+
+### Dynamo 的路由：成本最低的 worker
+
+**要算的 prefill 块 + decode 块，取最小**
+
+![Dynamo 路由器按块数算成本：三个 worker 的例子](/img/in-post/serving-platforms-dynamo-routing-cost.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+只看命中选 W1，只看负载选 W2，两项相加选 W3。worker 不发 KV 事件时没有命中信息，只按负载选，也不报错。
 </aside>
 
 <!-- v -->

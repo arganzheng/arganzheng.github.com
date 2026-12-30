@@ -1,0 +1,43 @@
+# 改前 / 改后 for /versions/training-state-anatomy-memory-and-mfu/2026-12-29/compare.html; format: _plugins/versions.rb
+# 改动逐条写在 PR 说明里，这里只记删掉和挪走的内容
+removed:
+  - item: "字节的账与 FLOP 的账（总览的公式表）"
+    status: 合并
+    to: "[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)八.2 的公式速查表"
+    why: "同一批公式列了两遍。"
+  - item: "全系列的记账符号表"
+    status: 合并
+    to: "用到时定义；汇总在[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)八.2 的符号速查"
+    why: "放在开头时，大半符号还没讲。"
+  - item: "bf16 混合精度 + Adam 下每参数的常驻字节（第二张 16 字节表）"
+    status: 删了
+    to: "[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)三.3 的 1024×1024 例子表是同样的五行"
+    why: "两张表内容相同。"
+  - item: "6N 的 Mermaid 图"
+    status: 删了
+    to: "[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)六.1 留着同内容的 SVG"
+    why: "画了两遍。"
+  - item: "一张 H100 的显存预算表"
+    status: 合并
+    to: "[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)五.4 的瀑布图"
+    why: "图能看出逐项相减。"
+  - item: "caching allocator 的 segment 常数表"
+    status: 合并
+    to: "[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)五.3 的提示块"
+    why: "旁支。"
+  - item: "Megatron 的 num_floating_point_operations() 与 TFLOP/s/GPU 日志"
+    status: 合并
+    to: "[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)六.2、七.4 的提示块"
+    why: "源码盖过了主线。"
+  - item: "全量、选择性重计算的两张 HFU 表"
+    status: 合并
+    to: "[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)七.3 的一张三行表"
+    why: "只差一行计算。"
+  - item: "三档模型的速查数字表"
+    status: 删了
+    to: "三.6、四.5、六.3 各有一张"
+    why: "与正文重复。"
+  - item: "train-ledger 的 model / memory / flops 代码（约 230 行）"
+    status: 挪走
+    to: "配套仓库 `large-scale-training/train-ledger/`；正文七.5 留两个函数和对账表"
+    why: "公式正文都推过。"

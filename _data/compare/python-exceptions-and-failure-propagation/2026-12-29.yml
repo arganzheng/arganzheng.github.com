@@ -1,0 +1,36 @@
+# 改前 / 改后 for /versions/python-exceptions-and-failure-propagation/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "BaseException 下面的几种「请停下来」"
+    old: base-old.webp
+    new: base-new.webp
+    what: "补 CancelledError，逐个写出吞掉之后的后果；另加提示：SIGTERM 不会变成 Python 异常，finally 不执行，想清理要自己注册处理函数。"
+    why: "原文说吞掉 KeyboardInterrupt 会让 Worker 收到终止信号还继续跑，但 Kubernetes 停 Pod 发的是 SIGTERM，两回事；异步服务里最常见的 CancelledError 没有提。"
+  - title: "自定义异常与错误边界"
+    old: shard-old.webp
+    new: shard-new.webp
+    what: "换成加载 checkpoint 分片的例子：读不到就重试，校验不对就重新下载。load_shard 是错误边界，代码可以直接运行，配图画出从底层失败到调用方决定的过程。"
+    why: "原文的 run_backend、fallback_to_cpu 都没有定义，错误边界只有一句定义，没有代码。"
+  - title: "异常链的三种写法"
+    old: chain-old.webp
+    new: chain-new.webp
+    what: "同一段代码跑三种写法，用表对比 __cause__、__context__ 和 traceback，再贴一份真实的 traceback 说明先看哪一段。"
+    why: "原文只有文字说明，读者看不到三种写法的 traceback 差在哪里。"
+  - title: "只记录不重抛的后果"
+    old: swallow-old.webp
+    new: swallow-new.webp
+    what: "用两个进程实跑：rank 0 跳过一步后，后面的 all-reduce 把不同 step 的梯度加在一起，不报错，到最后一步才超时。配图逐次标出相加的是哪两步。"
+    why: "改正错误：原文说其他 rank 会无限等待；实际先是悄悄算错，最后等到超时，报错的还是没有出错的那个 rank。"
+  - title: "一组异常"
+    old: group-old.webp
+    new: group-new.webp
+    what: "例子换成三个分片同时加载，输出逐行列出组里的成员；另加提示：想在几个里找一个能用的，不要用 TaskGroup。"
+    why: "原例子用 TaskGroup 探测三个后端，但一个失败就会取消其余，和「找一个能用的」的目的相反；输出也太宽，要横向滚动。"
+removed:
+  - item: "BackendError 层级和探测 cuda / rocm / cpu 的例子"
+    status: 合并
+    to: "第四章、第七章"
+    why: "全篇换成 checkpoint 分片的例子，结构和结论不变。"
+  - item: "load_config 的 from exc 示例"
+    status: 合并
+    to: "第五章"
+    why: "换成能运行的 load_shard，三种写法一起比较。"

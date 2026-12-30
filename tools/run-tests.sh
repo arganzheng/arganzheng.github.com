@@ -12,6 +12,7 @@
 # are added with -I; add a name to EXTRA when a new suite needs another one.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+. tools/env.sh
 
 EXTRA="minitest benchmark"
 includes=()

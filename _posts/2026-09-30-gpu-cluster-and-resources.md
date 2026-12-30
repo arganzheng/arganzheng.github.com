@@ -415,6 +415,23 @@ GPU、调度、RDMA 与存储，先从引擎对平台的需求清单讲起。
 
 [《系列总结与通关自测》](/gpu-cluster-and-resources-series-recap-and-self-test.html)不讲新内容：把各篇正文压成一张「问题 → 结论 → 必记数字」的表并逐篇回顾，拎出贯穿全系列的几条线与常见误区，然后给一套三段式通关自测——十道判断与计算、五道跨篇综合、若干道面试题，答案各自折叠，附「读过 / 掌握 / 能教人」的判据。各篇末尾的自测检验的是一篇读懂了没有，这一篇检验的是各篇能不能连起来用；读完正文再做。
 
+### 第一遍怎么读
+
+这个系列篇幅长，不用从头读到尾。先找到自己的情况，只读对应的几章，其余的等用到再查：
+
+| 你的情况 | 第一遍读 | 先跳过 |
+|---|---|---|
+| 没用过 Kubernetes | [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)第二、三、四、七章<br/>[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)第二、三章 | 《Kubernetes 扩展机制全景》，等读到某个扩展组件再回来查 |
+| 在集群上提交训练任务 | [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)第二章<br/>[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)第二、七、八章<br/>[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)第三章 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)全篇：训练几乎不切分 |
+| 在集群上部署推理服务 | [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)第三章<br/>[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)第六章<br/>[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)第二、六、七章<br/>[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)第四章 | [《RDMA 进容器》](/rdma-networking-in-containers.html)全篇，除非要跨节点部署一个副本 |
+| 从零搭一个集群 | [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)第六、七章<br/>[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)第二、四、七章<br/>[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)第四、五章，先定用哪个调度器<br/>[《RDMA 进容器》](/rdma-networking-in-containers.html)第四、五、六章 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)里没有选中的那个调度器 |
+| 集群已经在跑，负责排障和维修 | [《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html)第二到七章<br/>[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)第二到五章里的「怎么查、怎么修」<br/>[《RDMA 进容器》](/rdma-networking-in-containers.html)第七章 | 各篇的实践一章 |
+| 没有急事，想建立整体认识 | [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)第四、六、七章<br/>[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)第二、五章<br/>[《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html)第二章 | 各篇的配置和源码 |
+
+Table: 按手上的情况选第一遍读什么
+
+第一遍不用记组件名和字段。每看到一个组件，停下来问一句：**它满足的是引擎的哪条需求，原生 Kubernetes 为什么做不到？** 能答出来，再往下读。
+
 ## 贯穿全系列的实践线
 
 系列的练手项目是**在一个小 K8s 集群上从零搭一个能排队、能跑多机训练、能隔离坏节点的资源池**。它不追求生产级的高可用，但每一层都用真实组件、每一个决定都能对照到前面讨论的引擎需求：
@@ -472,12 +489,12 @@ Table: 与实践线平行的源码与文档阅读线
 正文所有 CRD 字段、资源名、指标名与配置项均按以下版本核对：
 
 - Kubernetes **v1.38.0**（DRA 的 `resource.k8s.io/v1` 自 1.34 GA）；device plugin 路径对更早版本同样适用，随文标注；
-- NVIDIA 侧：GPU Operator **v26.7.3**、k8s-device-plugin **v0.20.2**、Container Toolkit **v1.20.2**、DCGM Exporter **4.10.0**、Network Operator **v26.7.0**、k8s-rdma-shared-dev-plugin **v1.5.4**、DRA driver dra-driver-nvidia-gpu **v0.5.1**、mig-parted / k8s-mig-manager **v0.15.2**；CUDA 12.x 为默认基线，CUDA 13.x 的驱动要求随文标注；
-- 调度：Kueue **v0.21.2**（API 只有 `kueue.x-k8s.io/v1beta2`，Topology-Aware Scheduling 的 `Topology` CRD 也是）、Volcano **v1.16.1**、Kubeflow Trainer **v2.3.0**（`TrainJob` API）、JobSet **v0.12.0**（`TrainJob` 底下的多 Job 编排）、KubeRay **v1.8.0**、Slinky slurm-operator **v1.2.2**、Multus CNI **v4.3.1**；
+- NVIDIA 侧：GPU Operator **v26.7.3**、k8s-device-plugin **v0.20.2**、Container Toolkit **v1.20.2**、DCGM Exporter **4.10.0**、Network Operator **v26.10.1**、k8s-rdma-shared-dev-plugin **v1.5.4**、DRA driver dra-driver-nvidia-gpu **v0.5.1**、mig-parted / k8s-mig-manager **v0.15.2**；CUDA 12.x 为默认基线，CUDA 13.x 的驱动要求随文标注；
+- 调度：Kueue **v0.21.2**（API 只有 `kueue.x-k8s.io/v1beta2`，Topology-Aware Scheduling 的 `Topology` CRD 也是）、Volcano **v1.16.1**、Kubeflow Trainer **v2.4.0**（`TrainJob` API）、JobSet **v0.13.0**（`TrainJob` 底下的多 Job 编排）、KubeRay **v1.8.0**、Slinky slurm-operator **v1.3.0**、Multus CNI **v4.3.2**；
 - 节点与网络基础：containerd **v2.3.5**、CNI 规范 **v1.3.1**、CNI plugins **v1.9.1**、flannel **v0.28.9**（Pod 网络的例子）；
 - 切分：HAMi **v2.11.1**；
 - 可靠性：NVSentinel **v1.38.0**、DCGM **4.7.0**；
-- 引擎作为被服务对象：PyTorch **v2.13.0**、vLLM **v0.35.0**，正文只使用它们对外暴露的接口，不依赖内部实现。
+- 引擎作为被服务对象：PyTorch **v2.16.0**、NCCL **2.32.3**、vLLM **v0.35.0**（它自带 PyTorch v2.14.0），正文只使用它们对外暴露的接口，不依赖内部实现。
 
 这一层的组件版本变化比引擎更快，尤其是 DRA，仍在快速演进。正文的原则是：**先讲机制和取舍，再讲当前的 API 形态**，API 变化时机制部分仍然成立。版本敏感处随文标注。
 

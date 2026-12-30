@@ -1,0 +1,328 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 924" width="760" height="924" role="img" aria-labelledby="t d">
+<title id="t">参数 A 在 torchtitan FSDP2 的两张卡上走完一个 step</title>
+<desc id="d">A 是 4×3 的参数，第 0、1 行归卡 0，第 2、3 行归卡 1。常驻的是 fp32 参数分片和 m、v。每个 micro-batch 取回完整 bf16 参数两次，反向后转成 fp32 做 reduce-scatter；A[0] 的梯度从 0.75 加到 0.780。更新后参数 0.499，下一个 step 的前向转成 bf16 是 0.498。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:10.5px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:10.5px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:10.5px;fill:#a0abb5}</style></defs>
+<rect width="760" height="924" fill="#fff" />
+<text class="sub" x="269.5" y="20" text-anchor="middle">卡 0：管第 0、1 行，即 A[0:6]</text>
+<text class="sub" x="594.5" y="20" text-anchor="middle">卡 1：管第 2、3 行，即 A[6:12]</text>
+<text class="tick" x="134.5" y="38" text-anchor="middle">A[0]</text>
+<text class="tick" x="179.5" y="38" text-anchor="middle">A[1]</text>
+<text class="tick" x="224.5" y="38" text-anchor="middle">A[2]</text>
+<text class="tick" x="269.5" y="38" text-anchor="middle">A[3]</text>
+<text class="tick" x="314.5" y="38" text-anchor="middle">A[4]</text>
+<text class="tick" x="359.5" y="38" text-anchor="middle">A[5]</text>
+<text class="tick" x="404.5" y="38" text-anchor="middle">A[6:12]</text>
+<text class="tick" x="459.5" y="38" text-anchor="middle">A[0]</text>
+<text class="tick" x="504.5" y="38" text-anchor="middle">A[1]</text>
+<text class="tick" x="549.5" y="38" text-anchor="middle">A[2]</text>
+<text class="tick" x="594.5" y="38" text-anchor="middle">A[3]</text>
+<text class="tick" x="639.5" y="38" text-anchor="middle">A[4]</text>
+<text class="tick" x="684.5" y="38" text-anchor="middle">A[5]</text>
+<text class="tick" x="729.5" y="38" text-anchor="middle">A[6:12]</text>
+<rect x="10" y="54" width="740" height="26" fill="#eceff1" stroke="none" stroke-width="1.2" data-no-center=""/>
+<text class="sub" x="18" y="71">① step 开始：每样都只有一半，没有 bf16 参数</text>
+<text class="cellt" x="102" y="97" text-anchor="end">参数</text>
+<text class="tick" x="102" y="116" text-anchor="end">fp32，切开</text>
+<rect x="112" y="88" width="45" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="134.5" y="105.96" text-anchor="middle">0.5</text>
+<rect x="157" y="88" width="45" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="179.5" y="105.96" text-anchor="middle">−0.25</text>
+<rect x="202" y="88" width="45" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="224.5" y="105.96" text-anchor="middle">1</text>
+<rect x="247" y="88" width="45" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="269.5" y="105.96" text-anchor="middle">0.75</text>
+<rect x="292" y="88" width="45" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="314.5" y="105.96" text-anchor="middle">−1</text>
+<rect x="337" y="88" width="45" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="359.5" y="105.96" text-anchor="middle">0.25</text>
+<rect x="382" y="88" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="437" y="88" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="482" y="88" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="527" y="88" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="572" y="88" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="617" y="88" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="662" y="88" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="707" y="88" width="45" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="729.5" y="105.96" text-anchor="middle">6 个</text>
+<rect x="10" y="134" width="740" height="26" fill="#eceff1" stroke="none" stroke-width="1.2" data-no-center=""/>
+<text class="sub" x="18" y="151">② 第 1 个 micro-batch</text>
+<path class="arr" d="M269.5,164 L269.5,176" />
+<path class="arr" d="M594.5,164 L594.5,176" />
+<rect x="112" y="176" width="640" height="26" fill="#fff8e1" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="432.0" y="192.96" text-anchor="middle">先转成 bf16，再 all-gather：前向前一次，用完释放；反向前再一次</text>
+<path class="arr" d="M269.5,202 L269.5,229" marker-end="url(#ar)" />
+<path class="arr" d="M594.5,202 L594.5,229" marker-end="url(#ar)" />
+<text class="cellt" x="102" y="241" text-anchor="end">完整参数</text>
+<text class="tick" x="102" y="260" text-anchor="end">bf16，临时</text>
+<rect x="112" y="232" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="134.5" y="249.96" text-anchor="middle">0.5</text>
+<rect x="157" y="232" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="179.5" y="249.96" text-anchor="middle">−0.25</text>
+<rect x="202" y="232" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="224.5" y="249.96" text-anchor="middle">1</text>
+<rect x="247" y="232" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="269.5" y="249.96" text-anchor="middle">0.75</text>
+<rect x="292" y="232" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="314.5" y="249.96" text-anchor="middle">−1</text>
+<rect x="337" y="232" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="359.5" y="249.96" text-anchor="middle">0.25</text>
+<rect x="382" y="232" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="404.5" y="249.96" text-anchor="middle">6 个</text>
+<rect x="437" y="232" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="459.5" y="249.96" text-anchor="middle">0.5</text>
+<rect x="482" y="232" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="504.5" y="249.96" text-anchor="middle">−0.25</text>
+<rect x="527" y="232" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="549.5" y="249.96" text-anchor="middle">1</text>
+<rect x="572" y="232" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="594.5" y="249.96" text-anchor="middle">0.75</text>
+<rect x="617" y="232" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="639.5" y="249.96" text-anchor="middle">−1</text>
+<rect x="662" y="232" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="684.5" y="249.96" text-anchor="middle">0.25</text>
+<rect x="707" y="232" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="729.5" y="249.96" text-anchor="middle">6 个</text>
+<text class="cellt" x="102" y="279" text-anchor="end">完整梯度</text>
+<text class="tick" x="102" y="298" text-anchor="end">bf16，临时</text>
+<rect x="112" y="270" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="134.5" y="287.96" text-anchor="middle">0.5</text>
+<rect x="157" y="270" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="179.5" y="287.96" text-anchor="middle">−0.25</text>
+<rect x="202" y="270" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="224.5" y="287.96" text-anchor="middle">0.125</text>
+<rect x="247" y="270" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="269.5" y="287.96" text-anchor="middle">0.25</text>
+<rect x="292" y="270" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="314.5" y="287.96" text-anchor="middle">0.5</text>
+<rect x="337" y="270" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="359.5" y="287.96" text-anchor="middle">−0.125</text>
+<rect x="382" y="270" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="404.5" y="287.96" text-anchor="middle">6 个</text>
+<rect x="437" y="270" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="459.5" y="287.96" text-anchor="middle">0.25</text>
+<rect x="482" y="270" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="504.5" y="287.96" text-anchor="middle">−0.5</text>
+<rect x="527" y="270" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="549.5" y="287.96" text-anchor="middle">0.125</text>
+<rect x="572" y="270" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="594.5" y="287.96" text-anchor="middle">0.125</text>
+<rect x="617" y="270" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="639.5" y="287.96" text-anchor="middle">−0.25</text>
+<rect x="662" y="270" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="684.5" y="287.96" text-anchor="middle">−0.25</text>
+<rect x="707" y="270" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="729.5" y="287.96" text-anchor="middle">6 个</text>
+<path class="arr" d="M269.5,304 L269.5,316" />
+<path class="arr" d="M594.5,304 L594.5,316" />
+<rect x="112" y="316" width="640" height="26" fill="#fff8e1" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="432.0" y="332.96" text-anchor="middle">先转成 fp32，再 reduce-scatter 求和</text>
+<path class="arr" d="M269.5,342 L269.5,369" marker-end="url(#ar)" />
+<path class="arr" d="M594.5,342 L594.5,369" marker-end="url(#ar)" />
+<text class="cellt" x="102" y="381" text-anchor="end">param.grad</text>
+<text class="tick" x="102" y="400" text-anchor="end">fp32，切开</text>
+<rect x="112" y="372" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="134.5" y="389.96" text-anchor="middle">0.75</text>
+<rect x="157" y="372" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="179.5" y="389.96" text-anchor="middle">−0.75</text>
+<rect x="202" y="372" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="224.5" y="389.96" text-anchor="middle">0.25</text>
+<rect x="247" y="372" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="269.5" y="389.96" text-anchor="middle">0.375</text>
+<rect x="292" y="372" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="314.5" y="389.96" text-anchor="middle">0.25</text>
+<rect x="337" y="372" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="359.5" y="389.96" text-anchor="middle">−0.375</text>
+<rect x="382" y="372" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="437" y="372" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="482" y="372" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="527" y="372" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="572" y="372" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="617" y="372" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="662" y="372" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="707" y="372" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="729.5" y="389.96" text-anchor="middle">6 个</text>
+<rect x="10" y="418" width="740" height="26" fill="#eceff1" stroke="none" stroke-width="1.2" data-no-center=""/>
+<text class="sub" x="18" y="435">③ 第 2 个 micro-batch：两次 all-gather、一次 reduce-scatter 再走一遍</text>
+<text class="cellt" x="102" y="461" text-anchor="end">完整梯度</text>
+<text class="tick" x="102" y="480" text-anchor="end">bf16，临时</text>
+<rect x="112" y="452" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="134.5" y="469.96" text-anchor="middle">0.01</text>
+<rect x="157" y="452" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="179.5" y="469.96" text-anchor="middle">0.03</text>
+<rect x="202" y="452" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="224.5" y="469.96" text-anchor="middle">0.02</text>
+<rect x="247" y="452" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="269.5" y="469.96" text-anchor="middle">−0.02</text>
+<rect x="292" y="452" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="314.5" y="469.96" text-anchor="middle">0.01</text>
+<rect x="337" y="452" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="359.5" y="469.96" text-anchor="middle">0.03</text>
+<rect x="382" y="452" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="404.5" y="469.96" text-anchor="middle">6 个</text>
+<rect x="437" y="452" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="459.5" y="469.96" text-anchor="middle">0.02</text>
+<rect x="482" y="452" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="504.5" y="469.96" text-anchor="middle">−0.02</text>
+<rect x="527" y="452" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="549.5" y="469.96" text-anchor="middle">0.03</text>
+<rect x="572" y="452" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="594.5" y="469.96" text-anchor="middle">0.01</text>
+<rect x="617" y="452" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="639.5" y="469.96" text-anchor="middle">0.03</text>
+<rect x="662" y="452" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="684.5" y="469.96" text-anchor="middle">0.01</text>
+<rect x="707" y="452" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="729.5" y="469.96" text-anchor="middle">6 个</text>
+<path class="arr" d="M269.5,486 L269.5,498" />
+<path class="arr" d="M594.5,486 L594.5,498" />
+<rect x="112" y="498" width="640" height="26" fill="#fff8e1" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="432.0" y="514.96" text-anchor="middle">reduce-scatter 求和，fp32；六次通信合计，全模型每卡发 4 × 24 + 2 × 48 = 192 字节</text>
+<path class="arr" d="M269.5,524 L269.5,551" marker-end="url(#ar)" />
+<path class="arr" d="M594.5,524 L594.5,551" marker-end="url(#ar)" />
+<text class="cellt" x="102" y="563" text-anchor="end">param.grad</text>
+<text class="tick" x="102" y="582" text-anchor="end">fp32，加进去</text>
+<rect x="112" y="554" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="134.5" y="571.96" text-anchor="middle">0.78</text>
+<rect x="157" y="554" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="179.5" y="571.96" text-anchor="middle">−0.74</text>
+<rect x="202" y="554" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="224.5" y="571.96" text-anchor="middle">0.3</text>
+<rect x="247" y="554" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="269.5" y="571.96" text-anchor="middle">0.365</text>
+<rect x="292" y="554" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="314.5" y="571.96" text-anchor="middle">0.29</text>
+<rect x="337" y="554" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="359.5" y="571.96" text-anchor="middle">−0.335</text>
+<rect x="382" y="554" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="437" y="554" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="482" y="554" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="527" y="554" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="572" y="554" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="617" y="554" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="662" y="554" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="707" y="554" width="45" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="729.5" y="571.96" text-anchor="middle">6 个</text>
+<rect x="10" y="600" width="740" height="26" fill="#eceff1" stroke="none" stroke-width="1.2" data-no-center=""/>
+<text class="sub" x="18" y="617">④ optimizer.step()：各算各的一半，没有写回 bf16 这一步</text>
+<text class="cellt" x="102" y="643" text-anchor="end">m</text>
+<text class="tick" x="102" y="662" text-anchor="end">fp32，切开</text>
+<rect x="112" y="634" width="45" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="134.5" y="651.96" text-anchor="middle">0.078</text>
+<rect x="157" y="634" width="45" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="179.5" y="651.96" text-anchor="middle">−0.074</text>
+<rect x="202" y="634" width="45" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="224.5" y="651.96" text-anchor="middle">0.03</text>
+<rect x="247" y="634" width="45" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="269.5" y="651.96" text-anchor="middle">0.036</text>
+<rect x="292" y="634" width="45" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="314.5" y="651.96" text-anchor="middle">0.029</text>
+<rect x="337" y="634" width="45" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="359.5" y="651.96" text-anchor="middle">−0.033</text>
+<rect x="382" y="634" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="437" y="634" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="482" y="634" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="527" y="634" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="572" y="634" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="617" y="634" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="662" y="634" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="707" y="634" width="45" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="729.5" y="651.96" text-anchor="middle">6 个</text>
+<text class="cellt" x="102" y="681" text-anchor="end">v</text>
+<text class="tick" x="102" y="700" text-anchor="end">fp32，切开</text>
+<rect x="112" y="672" width="45" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="134.5" y="689.96" text-anchor="middle">0.03</text>
+<rect x="157" y="672" width="45" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="179.5" y="689.96" text-anchor="middle">0.027</text>
+<rect x="202" y="672" width="45" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="224.5" y="689.96" text-anchor="middle">0.005</text>
+<rect x="247" y="672" width="45" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="269.5" y="689.96" text-anchor="middle">0.007</text>
+<rect x="292" y="672" width="45" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="314.5" y="689.96" text-anchor="middle">0.004</text>
+<rect x="337" y="672" width="45" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="359.5" y="689.96" text-anchor="middle">0.006</text>
+<rect x="382" y="672" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="437" y="672" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="482" y="672" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="527" y="672" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="572" y="672" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="617" y="672" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="662" y="672" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="707" y="672" width="45" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="729.5" y="689.96" text-anchor="middle">6 个</text>
+<text class="cellt" x="102" y="719" text-anchor="end">参数</text>
+<text class="tick" x="102" y="738" text-anchor="end">fp32，切开</text>
+<rect x="112" y="710" width="45" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="134.5" y="727.96" text-anchor="middle">0.499</text>
+<rect x="157" y="710" width="45" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="179.5" y="727.96" text-anchor="middle">−0.249</text>
+<rect x="202" y="710" width="45" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="224.5" y="727.96" text-anchor="middle">0.999</text>
+<rect x="247" y="710" width="45" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="269.5" y="727.96" text-anchor="middle">0.749</text>
+<rect x="292" y="710" width="45" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="314.5" y="727.96" text-anchor="middle">−1.001</text>
+<rect x="337" y="710" width="45" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="359.5" y="727.96" text-anchor="middle">0.251</text>
+<rect x="382" y="710" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="437" y="710" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="482" y="710" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="527" y="710" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="572" y="710" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="617" y="710" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="662" y="710" width="45" height="28" fill="#fff" stroke="#dfe5ea" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="707" y="710" width="45" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="729.5" y="727.96" text-anchor="middle">6 个</text>
+<rect x="10" y="756" width="740" height="26" fill="#eceff1" stroke="none" stroke-width="1.2" data-no-center=""/>
+<text class="sub" x="18" y="773">⑤ 下一个 step 的前向</text>
+<path class="arr" d="M269.5,786 L269.5,798" />
+<path class="arr" d="M594.5,786 L594.5,798" />
+<rect x="112" y="798" width="640" height="26" fill="#fff8e1" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="432.0" y="814.96" text-anchor="middle">转成 bf16，再 all-gather：取回来的就是新参数</text>
+<path class="arr" d="M269.5,824 L269.5,851" marker-end="url(#ar)" />
+<path class="arr" d="M594.5,824 L594.5,851" marker-end="url(#ar)" />
+<text class="cellt" x="102" y="863" text-anchor="end">完整参数</text>
+<text class="tick" x="102" y="882" text-anchor="end">bf16，临时</text>
+<rect x="112" y="854" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="134.5" y="871.96" text-anchor="middle">0.498</text>
+<rect x="157" y="854" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="179.5" y="871.96" text-anchor="middle">−0.249</text>
+<rect x="202" y="854" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="224.5" y="871.96" text-anchor="middle">1</text>
+<rect x="247" y="854" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="269.5" y="871.96" text-anchor="middle">0.75</text>
+<rect x="292" y="854" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="314.5" y="871.96" text-anchor="middle">−1</text>
+<rect x="337" y="854" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="359.5" y="871.96" text-anchor="middle">0.252</text>
+<rect x="382" y="854" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="404.5" y="871.96" text-anchor="middle">6 个</text>
+<rect x="437" y="854" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="459.5" y="871.96" text-anchor="middle">0.498</text>
+<rect x="482" y="854" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="504.5" y="871.96" text-anchor="middle">−0.249</text>
+<rect x="527" y="854" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="549.5" y="871.96" text-anchor="middle">1</text>
+<rect x="572" y="854" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="594.5" y="871.96" text-anchor="middle">0.75</text>
+<rect x="617" y="854" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="639.5" y="871.96" text-anchor="middle">−1</text>
+<rect x="662" y="854" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="684.5" y="871.96" text-anchor="middle">0.252</text>
+<rect x="707" y="854" width="45" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="729.5" y="871.96" text-anchor="middle">6 个</text>
+<rect x="112" y="898" width="14" height="14" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="132" y="909">bf16 参数</text>
+<rect x="235" y="898" width="14" height="14" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="255" y="909">fp32 主参数</text>
+<rect x="369" y="898" width="14" height="14" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="389" y="909">梯度</text>
+<rect x="437" y="898" width="14" height="14" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="457" y="909">m、v</text>
+</svg>

@@ -1,5 +1,5 @@
 // usage: node tools/svg-png.cjs <file.svg>... → writes <file.svg>.png (2x) via CDP Chrome (env CDP, default http://localhost:9222)
-let WebSocket; try { WebSocket = require('ws'); } catch { WebSocket = require(require('os').homedir() + '/.claude/skills/browser/node_modules/ws'); }
+const WebSocket = require('./ws.cjs');
 const CDP = new URL(process.env.CDP || 'http://localhost:9222');
 const http = require('http'); const fs = require('fs'); const path = require('path');
 function j(method, p) { return new Promise((res, rej) => { const r = http.request({ host: CDP.hostname, port: CDP.port, path: p, method }, (s) => { let d = ''; s.on('data', (c) => (d += c)); s.on('end', () => res(JSON.parse(d))); }); r.on('error', rej); r.end(); }); }

@@ -3,7 +3,7 @@
  "steps": [
   {
    "caption": "开训：on_train_begin 预热 1 批（a、b），第 1 步的 step() 再提交一批（c、d），四个组都带标签 global_steps = 1，推理实例用 v0 生成。",
-   "code": "for _ in range(num_warmup_batches):",
+   "code": "self._add_async_warmup_batches(self.config.trainer.v1.colocate_async.num_warmup_batches)",
    "show": [
     "sub-a",
     "sub-b",

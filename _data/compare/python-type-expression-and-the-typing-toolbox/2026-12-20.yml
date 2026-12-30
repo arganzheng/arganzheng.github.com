@@ -1,0 +1,86 @@
+# 改前 / 改后 for /versions/python-type-expression-and-the-typing-toolbox/2026-12-20/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：从「有哪些工具」改成「要说清什么」"
+    old: main-old.webp
+    new: main-new.webp
+    what: "先说清一个值是什么，再说输入和输出怎么对应，然后是对象和数据的样子，最后是留给运行时的信息。「其他常用工具」一章拆掉。"
+    why: "原文按工具分类，像手册；最后一章的六个工具彼此无关。"
+  - title: "可能没有：先看出错，再看怎么写"
+    old: none-old.webp
+    new: none-new.webp
+    what: "从一个没填 `max_tokens` 的请求开始，给出运行时的报错和 mypy 的报错；补上 `is None` 与 `if not` 的差别。"
+    why: "原文列了三种等价写法，没有讲忘了判断会怎样。vLLM 的例子也写错了：默认值是 16，不是 `None`。"
+  - title: "收窄：新增一节和一张图"
+    new: narrow-new.webp
+    what: "说明检查器怎样沿着 `if` 分支排除可能，走完剩 `Never`。"
+    why: "`isinstance` 分支和 `assert_never` 都靠它，原文到第八章才提到这个词，而且没有解释。"
+  - title: "穷尽检查：两个自编的例子换成 vLLM 的真实代码"
+    old: never-old.webp
+    new: never-new.webp
+    what: "用 vLLM 选择截断方向的代码说明用途，再用一个能跑的小例子看报错。"
+    why: "原文的 `Backend` 和 `DeviceArch` 是同一个例子写了两遍，类名都是编的。"
+  - title: "TypeGuard 与 TypeIs：标错了会怎样"
+    old: guard-old.webp
+    new: guard-new.webp
+    what: "只用一个例子，来自 PyTorch 的 `is_sparse_coo`；画出稠密张量怎样被误当成字符串。"
+    why: "改正错误：原文的两个例子，一个通不过类型检查，一个调用了不存在的算子。"
+  - title: "协变与逆变：从一个会出错的程序讲起"
+    old: var-old.webp
+    new: var-new.webp
+    what: "`pad(sizes)` 往整数列表里写进了 0.5，画出两个名字指向同一个列表；单独成章。"
+    why: "原文从语法讲起，看不出放行会出什么事。还改正了一处错误：3.12 没有在类型参数后加 `+`、`-` 的语法。"
+  - title: "回调的参数方向：新增一张图"
+    new: cb-new.webp
+    what: "用异常的父子类说明，参数更宽的回调接得住，更窄的接不住。"
+    why: "原文只用一句话带过，而回调是逆变最常见的场合。"
+  - title: "ParamSpec：补上中间一步"
+    old: ps-old.webp
+    new: ps-new.webp
+    what: "没有注解 → `Callable[..., R]` → `ParamSpec`，逐步看保住了签名的哪一部分；真实例子换成 vLLM 的 `with_nvml_context`。"
+    why: "原文没有说明 `Callable[..., R]` 为什么不够，同一种装饰器却写了四遍；引用的 Tenacity、Celery 签名与源码不符。"
+  - title: "ABC：例子换成 vLLM 的 Executor"
+    old: abc-old.webp
+    new: abc-new.webp
+    what: "漏写一个方法，创建实例时就失败，给出 Python 3.12 的真实报错。"
+    why: "改正错误：原文说 `nn.Module` 继承了 ABC，实际上没有。"
+  - title: "ABC 还是 Protocol"
+    old: choose-old.webp
+    new: choose-new.webp
+    what: "改成按需要选，每一行给 vLLM 里的例子。"
+    why: "改正错误：原文的「框架作者用 ABC，使用者用 Protocol」和 vLLM 的做法不符；Protocol 也可以有默认实现。"
+  - title: "TypedDict：写错键名会怎样"
+    old: td-old.webp
+    new: td-new.webp
+    what: "电影的例子换成推理请求，对比运行时报错的位置和 mypy 报错的位置。"
+    why: "原文没有讲写错键名的后果，也就看不出为什么要用它。"
+  - title: "TYPE_CHECKING：补上求值时机和代价"
+    old: tc-old.webp
+    new: tc-new.webp
+    what: "讲清 3.13 及之前和 3.14 起的差别，再给出 Pydantic 和 FastAPI 各出什么问题。"
+    why: "原文同时用了两种写法，看不出是哪一种在起作用，也没有提醒 Pydantic 字段不能这样写。"
+removed:
+  - item: "图「类型意图与 typing 工具的对应」"
+    status: 合并
+    to: "第一章的表「想表达的意思、不写时的错误与对应的工具」"
+    why: "原图用箭头连起互不相干的意思，箭头没有含义。"
+  - item: "竖线运算符在集合和字典上的用法"
+    status: 删了
+    why: "和类型无关，打断了联合类型的讲解。"
+  - item: "九个 Java 对应的代码块"
+    status: 合并
+    to: "正文里的一句话，以及附录的速查表"
+    why: "读者熟悉 Java，写法不用再贴一遍；只留 sealed interface 和 Class 参数两段。"
+  - item: "约十九个标着「真实项目」的代码块"
+    status: 删了
+    why: "多数和所标项目的源码对不上。换成在 vLLM v0.35.0 和 PyTorch v2.14.0 里核对过的例子，每个工具最多一段。"
+  - item: "元类与 type 的关系"
+    status: 挪走
+    to: "《动态机制（上）》"
+    why: "那一篇已经完整讲过，这里只需要 `type[C]` 作为注解的含义。"
+  - item: "注册表与保留类型的 register 装饰器"
+    status: 挪走
+    to: "《动态机制（上）》"
+    why: "那一篇比较了四种注册写法，这里留一句话和链接。"
+  - item: "速查表的「频次」星级"
+    status: 删了
+    why: "没有统计依据。"

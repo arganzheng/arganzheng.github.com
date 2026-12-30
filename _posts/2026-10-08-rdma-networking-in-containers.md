@@ -9,6 +9,8 @@ updated: 2026-12-04
 date: 2026-10-08
 ---
 
+> **更新 @2026-12-30**：NCCL 2.28.9 → 2.32.3，Network Operator v26.7.0 → v26.10.1，GPU Operator v26.7.0 → v26.7.3，Multus v4.3.1 → v4.3.2。变了的结论：NCCL 因为网卡离 GPU 太远而不开 GPUDirect RDMA 时，发布版的日志里不再说明原因，要对照拓扑自己判断；Network Operator 可以选 Multus 的部署形态，默认 thin。
+
 一个 8 节点 64 卡的训练任务在裸机上跑通了，`all_reduce_perf` 的大消息 busbw 接近网卡的标称值。同一个镜像、同一套 NCCL 环境变量搬到 Kubernetes 上，Pod 全部 Running，任务也在正常推进，只是 step time 慢了两倍多。再跑一次 `all_reduce_perf`，busbw 只剩裸机的三分之一。日志里没有报错，`nvidia-smi` 显示八张卡都在，`ibstat` 在宿主机上也一切正常。
 
 这种"没有错误、只是慢"的故障在平台层非常典型，因为它不是某个组件坏了，而是**引擎想走的那条路平台没有铺**。NCCL 需要直接打开 `/dev/infiniband/uverbs*`、在网卡上注册显存、通过 RDMA 网卡的 IP 完成握手；而 Kubernetes 默认给每个 Pod 的只有一张 veth 网卡和一个 overlay 地址。NCCL 发现没有 RDMA 设备，就安静地退回 TCP socket，用那张 veth 把几十 GB 的梯度搬来搬去；找到了设备但网卡不能直接读写显存，就经主机内存中转；只找到一部分网卡，就只用这一部分。三种情况它都照常工作，慢是唯一的症状。
@@ -17,7 +19,7 @@ date: 2026-10-08
 
 > **一个 8 节点 64 卡的训练任务，`nccl-tests` 在容器里测出的 all_reduce 带宽只有裸机的三分之一。从 Pod 的网络配置、device plugin 的资源分配、NCCL 的环境变量三个层面，各自可能出了什么问题？[^q0]**
 
-第二章先讲读懂后文要用到的 RDMA 原理：verbs 对象住在哪里，一次 RDMA WRITE 怎样绕过内核，InfiniBand 与 RoCE 有什么区别。verbs 的完整编程模型、建连的状态机和 NCCL 怎样选路在[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)里展开，本篇只讨论如何让 NCCL 在容器里能选到 RDMA 这条路、如何从日志确认它选了。源码与 CRD 以 Multus CNI v4.3.1、k8s-rdma-shared-dev-plugin v1.5.4、NVIDIA Network Operator v26.7.0、NVIDIA GPU Operator v26.7.0 为准；NCCL 2.28.9 与 nccl-tests 2.18.3 只用到环境变量名、日志行与命令行。数据集、checkpoint 与权重的读写路径在[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)。
+第二章先讲读懂后文要用到的 RDMA 原理：verbs 对象住在哪里，一次 RDMA WRITE 怎样绕过内核，InfiniBand 与 RoCE 有什么区别。verbs 的完整编程模型、建连的状态机和 NCCL 怎样选路在[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)里展开，本篇只讨论如何让 NCCL 在容器里能选到 RDMA 这条路、如何从日志确认它选了。源码与 CRD 以 Multus CNI v4.3.2、k8s-rdma-shared-dev-plugin v1.5.4、NVIDIA Network Operator v26.10.1、NVIDIA GPU Operator v26.7.3 为准；NCCL 2.32.3 与 nccl-tests 2.22.0 只用到环境变量名、日志行与命令行。数据集、checkpoint 与权重的读写路径在[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)。
 
 ## 一、总览
 
@@ -73,7 +75,7 @@ flowchart TB
 | <span style="white-space: nowrap">类别</span> | 需求 | 来源 | 不满足时的表现 |
 |---|---|---|---|
 | <span style="white-space: nowrap">网络</span> | 进程能打开 RDMA 设备文件 | NCCL `ncclIbInit` 调 `ibv_get_device_list` 枚举 `/dev/infiniband/uverbs*` | `"NET/IB : No device found."` → 回落 Socket |
-| ^^ | 网卡能直接读写显存（GPUDirect RDMA） | `nvidia_peermem` 或 DMA-BUF | `"GPU Direct RDMA Disabled"` → 数据经 host 内存中转 |
+| ^^ | 网卡能直接读写显存（GPUDirect RDMA） | `nvidia_peermem` 或 DMA-BUF | 连接行 `via NET/IB/N` 后面没有 `/GDRDMA` → 数据经 host 内存中转 |
 | ^^ | 一个能路由到对端的 RDMA 侧 IP | NCCL 的 OOB 握手、RoCE 的 GID 选择 | 握手失败，或 GID 选到不通的地址 |
 | ^^ | 进程能锁定内存（memlock） | RDMA 注册内存需要 pin | `ibv_reg_mr` 失败（NCCL 日志 `"Call to ibv_reg_mr failed with error …"`） |
 | ^^ | GPU 与网卡的 PCIe 亲和 | NCCL 按拓扑距离决定是否启用 GDR | 跨 NUMA 的网卡被 `GDR_LEVEL` 排除 |
@@ -240,7 +242,7 @@ RDMA WRITE 把本地 MR 推到对端；RDMA READ 反过来，把对端 MR 里的
 
 Table: verbs 的几种传输操作
 
-NCCL 2.28.9 的 IB transport（`src/transport/net_ib.cc`）发数据用 RDMA WRITE，一次发送的最后一个请求是 WRITE WITH IMM，让接收方的 CQ 里出现完成。READ 只用在一处：`ncclIbIflush`。开了 GPUDirect RDMA 或 DMA-BUF 时，网卡把数据写进接收方的显存后，接收方向一条回环 QP（对端就是自己）发一个 `IBV_WR_RDMA_READ`，读一下刚收到的缓冲区。PCIe 上读请求不会越过之前的写，所以这个 READ 完成时，之前写进显存的数据都已经落地，GPU kernel 再去读就不会读到旧数据。`NCCL_GDR_FLUSH_DISABLE=1` 关掉这一步。
+NCCL 2.32.3 的 IB transport（`src/transport/net_ib/p2p.cc`）发数据用 RDMA WRITE，一次发送的最后一个请求是 WRITE WITH IMM，让接收方的 CQ 里出现完成。READ 只用在一处：`ncclIbIflush`。开了 GPUDirect RDMA 或 DMA-BUF 时，网卡把数据写进接收方的显存后，接收方向一条回环 QP（对端就是自己）发一个 `IBV_WR_RDMA_READ`，读一下刚收到的缓冲区。PCIe 上读请求不会越过之前的写，所以这个 READ 完成时，之前写进显存的数据都已经落地，GPU kernel 再去读就不会读到旧数据。`NCCL_GDR_FLUSH_DISABLE=1` 关掉这一步。
 
 ### 4. InfiniBand 与 RoCE v2
 
@@ -289,8 +291,8 @@ NCCL 的 IB transport 需要的是另一条路：
 
 内核协议栈完全不参与数据搬运，CPU 只负责下发工作请求。要走这条路，容器里必须有三样东西：
 
-1. **设备文件**：`/dev/infiniband/uverbsN`（对应某个 HCA 端口）、`/dev/infiniband/rdma_cm`，以及 `umadN`/`issmN` 这类管理设备。NCCL 2.28.9 的 `src/transport/net_ib.cc` 在 `ncclIbInit` 里调 `ibv_get_device_list` 枚举设备；容器里没有这些文件，就是 `NET/IB : No device found.`，然后按 `src/plugin/net.cc` 里内部插件的顺序（IB 之后是 Socket）回落到 `NET/Socket`。
-2. **GPUDirect RDMA 的内核支持**：`ibGdrSupportInitOnce`（同文件）检查三个路径中是否有一个存在：`/sys/module/nvidia_peermem/version`、`/sys/kernel/mm/memory_peers/nv_mem/version`、`/sys/kernel/mm/memory_peers/nv_mem_nc/version`；`ncclIbDmaBufSupport` 试探 `ibv_reg_dmabuf_mr` 是否可用。两者都没有，网卡就只能读写 host 内存，数据要在 GPU 与 host 之间多拷一次。
+1. **设备文件**：`/dev/infiniband/uverbsN`（对应某个 HCA 端口）、`/dev/infiniband/rdma_cm`，以及 `umadN`/`issmN` 这类管理设备。NCCL 2.32.3 的 `src/transport/net_ib/init.cc` 在 `ncclIbInit` 里调 `ibv_get_device_list` 枚举设备；容器里没有这些文件，就是 `NET/IB : No device found.`，然后按 `src/plugin/net.cc` 里内部插件的顺序（IB 之后是 Socket）回落到 `NET/Socket`。
+2. **GPUDirect RDMA 的内核支持**：`ibGdrSupportInitOnce`（`net_ib/gdr.cc`）检查三个路径中是否有一个存在：`/sys/module/nvidia_peermem/version`、`/sys/kernel/mm/memory_peers/nv_mem/version`、`/sys/kernel/mm/memory_peers/nv_mem_nc/version`；`ncclIbDmaBufSupport` 试探 `ibv_reg_dmabuf_mr` 是否可用。两者都没有，网卡就只能读写 host 内存，数据要在 GPU 与 host 之间多拷一次。
 3. **一个 RDMA 侧的 IP**：NCCL 的 IB transport 用一个 IP 接口做带外（OOB）握手（`ncclFindInterfaces`，受 `NCCL_SOCKET_IFNAME` 影响）；RoCE 还要用网卡的 IP 决定 GID（`ncclIbGetGidIndex`）。这个 IP 通常来自 IPoIB 子接口或 RoCE 网卡本身，而不是 overlay。
 
 ### 3. 两条路径的对照
@@ -311,12 +313,12 @@ Table: overlay 与 RDMA 直通的对照
 
 ### 1. Multus 的位置：thin 与 thick
 
-Multus CNI 是一个"元插件"：它把配置写成 `/etc/cni/net.d/00-multus.conf`，containerd 只调到它一个 CNI，它再把 ADD/DEL 调用分发给默认网络插件和若干附加网络插件（delegate）。v4.3.1 有两种部署形态（`docs/thick-plugin.md`）：
+Multus CNI 是一个"元插件"：它把配置写成 `/etc/cni/net.d/00-multus.conf`，containerd 只调到它一个 CNI，它再把 ADD/DEL 调用分发给默认网络插件和若干附加网络插件（delegate）。v4.3.2 有两种部署形态（`docs/thick-plugin.md`）：
 
 - **thin**：`/opt/cni/bin/multus` 是一个完整的二进制，每次 CNI 调用都由它直接读 kubeconfig、查 API、调 delegate；部署文件 `deployments/multus-daemonset.yml`。
 - **thick**：节点上的 `multus-shim` 只负责把 CNI 参数通过 unix socket 转给常驻的 `multus-daemon`，后者取 `NetworkAttachmentDefinition`、算 `RuntimeConfig`、调 delegate；部署文件 `deployments/multus-daemonset-thick.yml`，daemon 配置默认在 `/etc/cni/net.d/multus.d/daemon-config.json`。
 
-thick 的好处是有了一个常驻进程可以做缓存、指标和更复杂的逻辑，代价是多一个 DaemonSet 和一次本地 RPC。Network Operator 部署的是它自己打包的 Multus 镜像（`secondaryNetwork.multus`），形态以 Operator 版本为准。
+thick 的好处是有了一个常驻进程可以做缓存、指标和更复杂的逻辑，代价是多一个 DaemonSet 和一次本地 RPC。Network Operator 部署的是它自己打包的 Multus 镜像（`secondaryNetwork.multus`），用 `deploymentType` 选形态，默认 `thin`；同一段的 `config` 在 thin 下是 Multus 的 CNI 配置，在 thick 下是 daemon 的 `daemon-config.json`。
 
 Multus 的配置选项（`docs/configuration.md`）里和本篇相关的有三个：
 
@@ -326,7 +328,7 @@ Multus 的配置选项（`docs/configuration.md`）里和本篇相关的有三�
 
 ### 2. `NetworkAttachmentDefinition` 与三个注解
 
-附加网络用 CRD `NetworkAttachmentDefinition`（API 组 `k8s.cni.cncf.io/v1`，Network Plumbing WG 的事实标准）描述，`spec.config` 就是一段 CNI 配置 JSON。Pod 用注解引用它。Multus v4.3.1 用到三个关键注解（前两个是 `pkg/k8sclient/k8sclient.go` 里的常量，`network-status` 来自 network-attachment-definition-client 的 `NetworkStatusAnnot`，由 `SetPodNetworkStatusAnnotation` 写回）：
+附加网络用 CRD `NetworkAttachmentDefinition`（API 组 `k8s.cni.cncf.io/v1`，Network Plumbing WG 的事实标准）描述，`spec.config` 就是一段 CNI 配置 JSON。Pod 用注解引用它。Multus v4.3.2 用到三个关键注解（前两个是 `pkg/k8sclient/k8sclient.go` 里的常量，`network-status` 来自 network-attachment-definition-client 的 `NetworkStatusAnnot`，由 `SetPodNetworkStatusAnnotation` 写回）：
 
 - **k8s.v1.cni.cncf.io/networks**：Pod 上：要挂哪些附加网络。逗号分隔的名字，或 JSON 数组（可带 interface、ips、mac、gateway）
 - **k8s.v1.cni.cncf.io/resourceName**：NAD 上：这个网络要消耗哪个 device plugin 资源；Multus 据此把 kubelet 分配的设备信息传给 delegate
@@ -334,11 +336,11 @@ Multus 的配置选项（`docs/configuration.md`）里和本篇相关的有三�
 
 `networks` 注解跨 namespace 引用写成 `<namespace>/<name>`；`resourceName` 把 NAD 与第五章的 device plugin 关联起来——Pod 请求了 `nvidia.com/hostdev: 1`，kubelet 分配了某个 PCI 设备，Multus 从 kubelet 的设备分配记录（checkpoint 文件或 PodResources API）读到结果，再以 `deviceID` 传给 `host-device` 或 `sriov` CNI，让 CNI 知道要把哪张网卡搬进 Pod。
 
-网卡也可以不经 device plugin、改由 DRA 分配（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)讲过 DRA 的 `ResourceClaim` 与 `ResourceSlice`）。Multus v4.3.1 支持这条路（`pkg/draclient/draclient.go`，用法见 `docs/how-to-use.md` 的 DRA 一节，要求 Kubernetes 1.34+ 与 `resource.k8s.io/v1`）：NAD 上照样写 `resourceName` 注解；Multus 读完 kubelet 的设备分配后，再按 Pod 的 `status.resourceClaimStatuses` 取每个 `ResourceClaim` 的分配结果，到本节点的 `ResourceSlice` 里查被分到的设备，设备属性 `k8s.cni.cncf.io/resourceName` 与 NAD 注解相等时，把同一设备的 `k8s.cni.cncf.io/deviceID` 属性当作 `deviceID` 传给 CNI。落到部署上有三点：
+网卡也可以不经 device plugin、改由 DRA 分配（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)讲过 DRA 的 `ResourceClaim` 与 `ResourceSlice`）。Multus v4.3.2 支持这条路（`pkg/draclient/draclient.go`，用法见 `docs/how-to-use.md` 的 DRA 一节，要求 Kubernetes 1.34+ 与 `resource.k8s.io/v1`）：NAD 上照样写 `resourceName` 注解；Multus 读完 kubelet 的设备分配后，再按 Pod 的 `status.resourceClaimStatuses` 取每个 `ResourceClaim` 的分配结果，到本节点的 `ResourceSlice` 里查被分到的设备，设备属性 `k8s.cni.cncf.io/resourceName` 与 NAD 注解相等时，把同一设备的 `k8s.cni.cncf.io/deviceID` 属性当作 `deviceID` 传给 CNI。落到部署上有三点：
 
 1. DRA 网卡驱动必须在 `ResourceSlice` 上为每个网络设备发布这两个属性；
 2. 没有这两个属性的设备（例如同一个 Pod 里的 GPU claim）被跳过，device plugin 那条路的分配结果不受影响；
-3. Multus 的 ClusterRole 要能 get / list `resource.k8s.io` 下的 `resourceclaims` 与 `resourceslices`（v4.3.1 的 `deployments/*.yml` 里有这两条规则）。
+3. Multus 的 ClusterRole 要能 get / list `resource.k8s.io` 下的 `resourceclaims` 与 `resourceslices`（v4.3.2 的 `deployments/*.yml` 里有这两条规则）。
 
 本篇的 RDMA 网卡走 device plugin。
 
@@ -513,7 +515,7 @@ sequenceDiagram
 }
 ```
 
-`isRdma: true` 让插件在分配 VF 时一并挂入该 VF 的 RDMA 字符设备。VF 的创建本身不在这个插件里——由 SR-IOV Network Operator 的 `SriovNetworkNodePolicy`（`numVfs`、`nicSelector`、`isRdma`，`example/sriov-network/`）或节点脚本完成；SR-IOV network device plugin 与 SR-IOV Network Operator 不在本篇的检出范围内，字段以 Network Operator v26.7.0 的示例为准。
+`isRdma: true` 让插件在分配 VF 时一并挂入该 VF 的 RDMA 字符设备。VF 的创建本身不在这个插件里——由 SR-IOV Network Operator 的 `SriovNetworkNodePolicy`（`numVfs`、`nicSelector`、`isRdma`，`example/sriov-network/`）或节点脚本完成；SR-IOV network device plugin 与 SR-IOV Network Operator 不在本篇的检出范围内，字段以 Network Operator v26.10.1 的示例为准。
 
 ### 3. 两种插件的对照
 
@@ -562,14 +564,14 @@ RDMA 注册内存需要把页锁定，容器默认的 `RLIMIT_MEMLOCK` 通常很
 
 ### 1. `NicClusterPolicy`：一个 CR 部署整条网络栈
 
-NVIDIA Network Operator v26.7.0 的核心 CRD 是 `NicClusterPolicy`（API 组 `mellanox.com/v1alpha1`，`api/v1alpha1/nicclusterpolicy_types.go`）。它是集群级（`scope=Cluster`）单例，控制器只处理名为 `nic-cluster-policy` 的那一个实例（`pkg/consts/consts.go` 的 `NicClusterPolicyResourceName`，`controllers/nicclusterpolicy_controller.go` 据此忽略其他名字）。`NicClusterPolicySpec` 的字段与本篇相关的部分：
+NVIDIA Network Operator v26.10.1 的核心 CRD 是 `NicClusterPolicy`（API 组 `mellanox.com/v1alpha1`，`api/v1alpha1/nicclusterpolicy_types.go`）。它是集群级（`scope=Cluster`）单例，控制器只处理名为 `nic-cluster-policy` 的那一个实例（`pkg/consts/consts.go` 的 `NicClusterPolicyResourceName`，`controllers/nicclusterpolicy_controller.go` 据此忽略其他名字）。`NicClusterPolicySpec` 的字段与本篇相关的部分：
 
 ```text title="NicClusterPolicySpec 的相关字段"
 spec.ofedDriver                  OFEDDriverSpec：DOCA-OFED 驱动容器（image/repository/version，upgradePolicy、探针、env、
                                  certConfig/repoConfig、forcePrecompiled、terminationGracePeriodSeconds）
 spec.rdmaSharedDevicePlugin      DevicePluginSpec：镜像 + config（第五章的 JSON 原样放进去）+ useCdi
 spec.sriovDevicePlugin           DevicePluginSpec：镜像 + config（resourceList JSON）+ useCdi
-spec.secondaryNetwork            SecondaryNetworkSpec：multus（MultusSpec，可带 config）· cniPlugins（containernetworking 插件集）· ipoib（IPoIB CNI）
+spec.secondaryNetwork            SecondaryNetworkSpec：multus（MultusSpec，可带 config、deploymentType）· cniPlugins（containernetworking 插件集）· ipoib（IPoIB CNI）
 spec.nvIpam                      NVIPAMSpec：nv-ipam 控制器与 CNI，enableWebhook
 spec.ibKubernetes                IBKubernetesSpec：IB 分区（PKey/GUID）管理，pKeyGUIDPoolRangeStart/End、ufmSecret
 spec.nicFeatureDiscovery         NICFeatureDiscoverySpec：配合 NFD 打网卡标签
@@ -578,7 +580,7 @@ spec.docaTelemetryService        DOCATelemetryServiceSpec
 spec.nodeAffinity / tolerations  DaemonSet 的调度约束
 ```
 
-DOCA-OFED 驱动容器由 `ofedDriver` 字段配置（类型注释写的是 "DOCA-OFED Driver Container"），示例镜像是 `nvcr.io/nvidia/mellanox/doca-driver:doca3.5.0-26.07-0.7.7.0-0`。`ofedDriver` 的 `Env` 可以传 `docs/mofed-container-env-vars.md` 列出的变量，例如 `UNLOAD_THIRD_PARTY_RDMA_MODULES`。`OFEDDriverSpec` 里的 `upgradePolicy`（`autoUpgrade`、`maxParallelUpgrades`、`drain`、`safeLoad`、`waitForCompletion`）决定驱动升级时怎么排空节点——驱动升级要重载 `mlx5_core`，所有用着网卡的 Pod 都会断，这是训练集群最需要谨慎的运维动作之一（`docs/host-ofed.md` 与 `docs/automatic-ofed-upgrade.md`）。
+DOCA-OFED 驱动容器由 `ofedDriver` 字段配置（类型注释写的是 "DOCA-OFED Driver Container"），示例镜像是 `nvcr.io/nvidia/mellanox/doca-driver:doca3.6.1-26.10-016000-0`。`ofedDriver` 的 `Env` 可以传 `docs/mofed-container-env-vars.md` 列出的变量，例如 `UNLOAD_THIRD_PARTY_RDMA_MODULES`。`OFEDDriverSpec` 里的 `upgradePolicy`（`autoUpgrade`、`maxParallelUpgrades`、`drain`、`safeLoad`、`waitForCompletion`）决定驱动升级时怎么排空节点——驱动升级要重载 `mlx5_core`，所有用着网卡的 Pod 都会断，这是训练集群最需要谨慎的运维动作之一（`docs/host-ofed.md` 与 `docs/automatic-ofed-upgrade.md`）。
 
 一份最小的 `NicClusterPolicy`（mini-platform 的 `net/nicclusterpolicy.yaml`）：
 
@@ -591,7 +593,7 @@ spec:
   ofedDriver:
     image: doca-driver
     repository: nvcr.io/nvidia/mellanox
-    version: doca3.5.0-26.07-0.7.7.0-0
+    version: doca3.6.1-26.10-016000-0
     forcePrecompiled: false
     upgradePolicy:
       autoUpgrade: true
@@ -604,7 +606,7 @@ spec:
   rdmaSharedDevicePlugin:
     image: k8s-rdma-shared-dev-plugin
     repository: nvcr.io/nvidia/mellanox
-    version: network-operator-v26.7.0
+    version: network-operator-v26.10.1
     config: |
       {
         "configList": [
@@ -622,19 +624,19 @@ spec:
     multus:
       image: multus-cni
       repository: nvcr.io/nvidia/mellanox
-      version: network-operator-v26.7.0
+      version: network-operator-v26.10.1
     cniPlugins:
       image: plugins
       repository: nvcr.io/nvidia/mellanox
-      version: network-operator-v26.7.0
+      version: network-operator-v26.10.1
     ipoib:
       image: ipoib-cni
       repository: nvcr.io/nvidia/mellanox
-      version: network-operator-v26.7.0
+      version: network-operator-v26.10.1
   nvIpam:
     image: nvidia-k8s-ipam
     repository: nvcr.io/nvidia/mellanox
-    version: network-operator-v26.7.0
+    version: network-operator-v26.10.1
     enableWebhook: false
 ```
 
@@ -642,7 +644,7 @@ spec:
 
 ### 2. GPU Operator 的一半：`driver.rdma`
 
-GPUDirect RDMA 需要 GPU 驱动侧的 `nvidia_peermem` 模块（把显存作为 RDMA 可注册的 peer memory 暴露给 `ib_core`），它属于 GPU 驱动包而不是网卡驱动。GPU Operator v26.7.0 的 `ClusterPolicy`（`api/nvidia/v1/clusterpolicy_types.go`）在 `DriverSpec` 里有：
+GPUDirect RDMA 需要 GPU 驱动侧的 `nvidia_peermem` 模块（把显存作为 RDMA 可注册的 peer memory 暴露给 `ib_core`），它属于 GPU 驱动包而不是网卡驱动。GPU Operator v26.7.3 的 `ClusterPolicy`（`api/nvidia/v1/clusterpolicy_types.go`）在 `DriverSpec` 里有：
 
 - `spec.driver.rdma.enabled`：`GPUDirectRDMASpec.Enabled`，在驱动 DaemonSet 里保留 `nvidia-peermem-ctr` sidecar，并给驱动容器设 `GPU_DIRECT_RDMA_ENABLED=true`（`controllers/object_controls.go`）；
 - `spec.driver.rdma.useHostMofed`：`GPUDirectRDMASpec.UseHostMOFED`，OFED 装在宿主机而不是 Network Operator 容器里时，把 `/usr/src` 从宿主机挂进来编 peermem，并设 `USE_HOST_MOFED=true`；
@@ -653,7 +655,7 @@ GPUDirect RDMA 需要 GPU 驱动侧的 `nvidia_peermem` 模块（把显存作为
 
 ### 3. 两个 Operator 的顺序
 
-两者的依赖关系是：**nvidia_peermem 要针对当前的 OFED 内核模块编译并在其后加载**。所以推荐顺序是 Network Operator 的 OFED 驱动先就位，GPU Operator 的驱动容器再启动；OFED 升级重载后，`nvidia-peermem-ctr` 的 `reload_nvidia_peermem` 负责重新加载。Network Operator 用节点标签 `network.nvidia.com/operator.mofed.wait` 表达"OFED 尚未就绪"（`controllers/mofed_wait_labels.go` 设置：`mofed-container` 未 Ready 时为 `"true"`，Ready 后改为 `"false"`，标签并不删除；`pkg/nodeinfo/attributes.go` 的 `NodeLabelWaitOFED`）；这个标签出现在 Network Operator Helm values 的 `sriovOperatorConfig.configDaemonNodeSelector` 里（`mofed.wait: "false"`）。GPU Operator 在 `internal/nodeinfo/attributes.go` 里定义了同名常量，但 v26.7.0 的控制器并不读它；GPU 侧认的是 OFED 容器在 `/run/mellanox/drivers` 下写出的 `.driver-ready`（Network Operator 的 OFED 容器探针查的就是它，GPU Operator validator 的 `MOFED.runValidation` 也 `stat` 这个文件）。两个 Operator 各自的 Helm 参数与安装顺序以 NVIDIA 文档为准，本篇只说明机制。两个 Operator 之间靠的是同一个宿主机路径：
+两者的依赖关系是：**nvidia_peermem 要针对当前的 OFED 内核模块编译并在其后加载**。所以推荐顺序是 Network Operator 的 OFED 驱动先就位，GPU Operator 的驱动容器再启动；OFED 升级重载后，`nvidia-peermem-ctr` 的 `reload_nvidia_peermem` 负责重新加载。Network Operator 用节点标签 `network.nvidia.com/operator.mofed.wait` 表达"OFED 尚未就绪"（`controllers/mofed_wait_labels.go` 设置：节点或 `mofed-container` 未 Ready 时为 `"true"`，都 Ready 后改为 `"false"`，标签并不删除；`pkg/nodeinfo/attributes.go` 的 `NodeLabelWaitOFED`）；这个标签出现在 Network Operator Helm values 的 `sriovOperatorConfig.configDaemonNodeSelector` 里（`mofed.wait: "false"`）。GPU Operator 在 `internal/nodeinfo/attributes.go` 里定义了同名常量，但 v26.7.3 的控制器并不读它；GPU 侧认的是 OFED 容器在 `/run/mellanox/drivers` 下写出的 `.driver-ready`（Network Operator 的 OFED 容器探针查的就是它，GPU Operator validator 的 `MOFED.runValidation` 也 `stat` 这个文件）。两个 Operator 各自的 Helm 参数与安装顺序以 NVIDIA 文档为准，本篇只说明机制。两个 Operator 之间靠的是同一个宿主机路径：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
@@ -691,19 +693,19 @@ flowchart TB
 
 ### 4. `nvidia_peermem` 与 DMA-BUF
 
-GPUDirect RDMA 有两条内核路径，NCCL 2.28.9 两条都探测：
+GPUDirect RDMA 有两条内核路径，NCCL 2.32.3 两条都探测：
 
 | 项目 | `nvidia_peermem` | DMA-BUF |
 |---|---|---|
 | 机制 | NVIDIA 驱动附带的模块，向 `ib_core` 注册 peer memory client，`ib_core` 注册显存时回调它 | 内核通用的 dma-buf 框架：CUDA 导出显存为 dma-buf fd，网卡驱动用 `ibv_reg_dmabuf_mr` 注册 |
 | 需要什么 | `nvidia_peermem` 模块（GPU Operator `driver.rdma`）+ OFED 的 `ib_core` | 支持 dma-buf 的内核、驱动、rdma-core、开源 GPU 内核模块或同等支持（版本以 NVIDIA 文档为准） |
-| NCCL 如何探测 | `ibGdrSupportInitOnce` 查 `/sys/module/nvidia_peermem/version`（`net_ib.cc`）→ `ptrSupport |= NCCL_PTR_CUDA` | `ncclIbDmaBufSupport` 试探 `ibv_reg_dmabuf_mr`；`NCCL_DMABUF_ENABLE`（`init.cc`，默认 1）控制是否使用 |
-| 容器里怎么看 | <code>lsmod &#124; grep nvidia_peermem</code> | `NCCL_DEBUG=INFO` 里 GDRDMA 仍然出现，但 `lsmod` 无 peermem |
+| NCCL 如何探测 | `ibGdrSupportInitOnce` 查 `/sys/module/nvidia_peermem/version`（`net_ib/gdr.cc`）→ `ptrSupport |= NCCL_PTR_CUDA` | `ncclIbDmaBufSupport` 试探 `ibv_reg_dmabuf_mr`；`NCCL_DMABUF_ENABLE`（`init.cc`，默认 1）控制是否使用 |
+| 容器里怎么看 | <code>lsmod &#124; grep nvidia_peermem</code> | `NCCL_DEBUG=INFO` 里有 `DMA-BUF is available on GPU device N`；`lsmod` 无 peermem，GDRDMA 仍然出现 |
 | 运维 | OFED 升级后要重载；版本要匹配 | 无额外模块，但对内核与驱动版本的下限更高 |
 
 Table: nvidia_peermem 与 DMA-BUF 的对照
 
-对平台来说两者是可替换的：只要 NCCL 日志里出现 `via NET/IB/N/GDRDMA` 就说明 GPUDirect RDMA 生效了；`paths.cc` 的 `GPU Direct RDMA Disabled for GPU … (distance N > M)` 则说明模块在但拓扑距离超过了 `NCCL_NET_GDR_LEVEL`。
+对平台来说两者是可替换的：只要 NCCL 日志里出现 `via NET/IB/N/GDRDMA` 就说明 GPUDirect RDMA 生效了。没有 `/GDRDMA` 时有两种可能：两条路都没铺好，或者路铺好了、但 GPU 到网卡的拓扑距离超过了 `NCCL_NET_GDR_LEVEL`。后一种情况 NCCL 自己知道（`src/graph/paths.cc` 的 `ncclTopoCheckGdr`），但那行日志是 TRACE 级，发布版不打印，要用 `nvidia-smi topo -m` 看距离来区分。
 
 ## 七、容器内验证与排障
 
@@ -727,7 +729,7 @@ Table: RDMA Pod 的验证清单
 
 ### 2. 容器里跑 nccl-tests
 
-nccl-tests 2.18.3 的多机模式靠 MPI（`src/common.cu` 用 `MPI_Comm_rank/size` 定 rank、`MPI_Bcast` 分发 `ncclUniqueId`），mini-platform 的 `net/nccl-tests-job.yaml` 用一个 Indexed Job 起两个 Pod：index 1 跑 sshd，index 0 等对端就绪后 `mpirun`。生产上这一步由 MPI Operator 或 Kubeflow Trainer 的 MPI runtime 自动化，这里手写是为了看清每一层。关键片段：
+nccl-tests 2.22.0 的多机模式靠 MPI（`src/control_mpi.h` 用 `MPI_Comm_rank/size` 定 rank、`MPI_Bcast` 分发 `ncclUniqueId`），mini-platform 的 `net/nccl-tests-job.yaml` 用一个 Indexed Job 起两个 Pod：index 1 跑 sshd，index 0 等对端就绪后 `mpirun`。生产上这一步由 MPI Operator 或 Kubeflow Trainer 的 MPI runtime 自动化，这里手写是为了看清每一层。关键片段：
 
 ```yaml title="net/nccl-tests-job.yaml 的关键片段"
 apiVersion: v1
@@ -756,7 +758,7 @@ spec:
       restartPolicy: Never
       containers:
       - name: nccl
-        image: registry.example.com/nccl-tests:2.18.3-mpi   # 自建：nccl-tests make MPI=1 + openssh
+        image: registry.example.com/nccl-tests:2.22.0-mpi   # 自建：nccl-tests make MPI=1 + openssh
         securityContext:
           capabilities:
             add: ["IPC_LOCK"]
@@ -793,14 +795,14 @@ mpirun -np 16 -N 8 -H nccl-tests-0.nccl-tests:8,nccl-tests-1.nccl-tests:8 \
 
 本篇只需要 INFO 日志里的这几行（`NCCL_DEBUG_SUBSYS=INIT,NET` 足够）：
 
-| 行 | 出处（NCCL 2.28.9） | 含义 |
+| 行 | 出处（NCCL 2.32.3） | 含义 |
 |---|---|---|
-| `NET/IB : Using [0]mlx5_0:1/IB [1]mlx5_1:1/IB … ; OOB net1:192.168.100.11<0>` | `src/transport/net_ib.cc` | IB transport 初始化成功；列出全部 HCA、每个的链路层（IB 或 RoCE）与 OOB 接口。设备数 < 期望 → 少挂了网卡 |
-| `NET/IB : No device found.` | `src/transport/net_ib.cc` | 容器里没有 uverbs 设备 → 之后会看到下一行的 Socket |
-| `NET/Socket : Using [0]eth0:10.244.2.6<0>` | `src/transport/net_socket.cc` | socket transport 用的接口。若这是最终选择，就是回落 |
+| `NET/IB : Using [0]mlx5_0:1/IB [1]mlx5_1:1/IB … ; OOB net1:192.168.100.11<0>` | `src/transport/net_ib/init.cc` | IB transport 初始化成功；列出全部 HCA、每个的链路层（IB 或 RoCE）与 OOB 接口。设备数 < 期望 → 少挂了网卡 |
+| `NET/IB : No device found.` | `src/transport/net_ib/init.cc` | 容器里没有 uverbs 设备 → 之后会看到下一行的 Socket |
+| `NET/Socket : Using [0]eth0:10.244.2.6<0>` | `src/transport/net_socket/common.cc` | socket transport 用的接口。若这是最终选择，就是回落 |
 | `Using network IB   /   Using network Socket` | `src/init.cc` | 最终选择。看到 Socket 就不用再看带宽了 |
 | `Channel 00/0 : 0[0] -> 8[0] [send] via NET/IB/0/GDRDMA` | `src/transport/net.cc` | 每个跨机连接用的网卡编号<br/>有 `/GDRDMA` 说明 GPUDirect RDMA 生效，没有 `/GDRDMA` 就是经 host 内存中转<br/>(PCI) 后缀是 GDR 的 PCI 模式 |
-| `GPU Direct RDMA Disabled for GPU 3 / HCA … (distance 9 > 5)` | `src/graph/paths.cc` | peermem/DMA-BUF 在但拓扑距离超过 `NCCL_NET_GDR_LEVEL` |
+| `DMA-BUF is available on GPU device 0` | `src/init.cc` | GPU 这一侧支持 DMA-BUF。这一行在、连接行却没有 `/GDRDMA`，先用 `nvidia-smi topo -m` 看 GPU 到网卡的距离 |
 
 Table: NCCL_DEBUG=INFO 里要看的几行
 
@@ -818,7 +820,7 @@ flowchart TB
     Q3{"OOB 接口<br/>是 net1？"}
     OOB["<b>OOB eth0:10.244…：握手走了 overlay</b><br/>• 握手慢、偶发 timeout<br/>• 设 NCCL_SOCKET_IFNAME=net1"]
     Q4{"每个 channel<br/>都有 /GDRDMA？"}
-    NoGDR["<b>via NET/IB/N 后没有 /GDRDMA</b><br/>• 数据经 host 内存中转，带宽约一半<br/>• 宿主机 lsmod 无 nvidia_peermem → 开 driver.rdma.enabled<br/>• GPU Direct RDMA Disabled (distance N > M) → 拓扑 / NCCL_NET_GDR_LEVEL"]
+    NoGDR["<b>via NET/IB/N 后没有 /GDRDMA</b><br/>• 数据经 host 内存中转，带宽约一半<br/>• 宿主机 lsmod 无 nvidia_peermem → 开 driver.rdma.enabled<br/>• 模块在：nvidia-smi topo -m 看距离，PHB / SYS 超过默认的 NCCL_NET_GDR_LEVEL"]
     OK["<b>网络这一层是通的</b><br/>再慢看大消息 busbw：NCCL 调优或硬件问题，不在平台层"]
 
     Start --> Q1
@@ -842,12 +844,12 @@ flowchart TB
 | 现象 | 原因 | 怎么定位 / 修 |
 |---|---|---|
 | `Using network Socket`；带宽是裸机的几分之一 | Pod 没请求 RDMA 资源，或节点 Allocatable 为 0 → 容器无 uverbs → `"No device found"` → 回落 | `ls /dev/infiniband`<br/>`kubectl describe node` 看 `rdma/*` 资源<br/>device plugin 日志（selector 没匹配到网卡最常见） |
-| `Using network IB` 但 HCA 数少于预期 | `NCCL_IB_HCA` 写错：名字是 `mlx5_N` 不是 netdev 名<br/>写成 `^` 排除语法反了；或 shared plugin 的 selector 只选了部分 | 看 `"NET/IB : Using"` 那一行列了哪些<br/>`ibv_devinfo` 对照<br/>`NCCL_IB_HCA` 支持前缀匹配、`^` 排除与 `=` 精确（`net_ib.cc`） |
+| `Using network IB` 但 HCA 数少于预期 | `NCCL_IB_HCA` 写错：名字是 `mlx5_N` 不是 netdev 名<br/>写成 `^` 排除语法反了；或 shared plugin 的 selector 只选了部分 | 看 `"NET/IB : Using"` 那一行列了哪些<br/>`ibv_devinfo` 对照<br/>`NCCL_IB_HCA` 支持前缀匹配、`^` 排除与 `=` 精确（`net_ib/init.cc`） |
 | 初始化卡住或报 `No IP interface found` | `NCCL_SOCKET_IFNAME` 指向 Pod 里不存在的接口（复制了宿主机上的 `ens1f0`） | 容器里 `ip addr` 看真实名字（Multus 默认叫 `net1`，不是宿主机名） |
 | 握手慢、偶发 timeout | `NCCL_SOCKET_IFNAME` 没设，NCCL 选了 `eth0`（overlay）做 OOB<br/>overlay 的 MTU/NAT 有时会拖慢或阻断 | 显式设为 RDMA 侧接口<br/>确认两 Pod 的 `net1` 互通（`ping`） |
-| RoCE：`ibv_devinfo` 正常但 NCCL 连不上 | GID 选错：IPv4 vs IPv6、RoCE v1 vs v2 | 2.28.9 默认按 `NCCL_IB_ROCE_VERSION_NUM=2` 与 `NCCL_IB_ADDR_FAMILY` 自动选（`ncclIbGetGidIndex`）<br/>不对时用 `NCCL_IB_GID_INDEX` 固定<br/>`show_gids`（MLNX_OFED/DOCA 附带脚本）看每个 index 对应的地址 |
+| RoCE：`ibv_devinfo` 正常但 NCCL 连不上 | GID 选错：IPv4 vs IPv6、RoCE v1 vs v2 | 2.32.3 默认按 `NCCL_IB_ROCE_VERSION_NUM=2` 与 `NCCL_IB_ADDR_FAMILY` 自动选（`ncclIbGetGidIndex`）<br/>不对时用 `NCCL_IB_GID_INDEX` 固定<br/>`show_gids`（MLNX_OFED/DOCA 附带脚本）看每个 index 对应的地址 |
 | IB 通、无 GDRDMA、带宽只有一半左右 | `nvidia_peermem` 没加载 / 版本不匹配 / GPU Operator 未开 rdma | 宿主机 `lsmod`<br/>`ClusterPolicy` `spec.driver.rdma.enabled`<br/>validator 的 `nvidia-peermem-ready` 状态 |
-| 部分 GPU 的 GDRDMA 被 Disabled | 网卡与 GPU 跨 NUMA/跨 PCIe switch | `nvidia-smi topo -m`；这是硬件布局或 `NCCL_NET_GDR_LEVEL` 的问题 |
+| 只有部分 GPU 的连接行没有 `/GDRDMA` | 这些 GPU 与网卡之间要经过 CPU（`PHB`）或跨 NUMA（`SYS`），超过默认的 `PXB` | `nvidia-smi topo -m`；这是硬件布局或 `NCCL_NET_GDR_LEVEL` 的问题 |
 | `Call to ibv_reg_mr failed with error …` | 缺 `IPC_LOCK` / memlock 太小 | `ulimit -l`；`securityContext.capabilities.add IPC_LOCK` |
 | Pod Pending，事件 Insufficient `rdma/…` | `rdmaHcaMax` 太小，或 device plugin 未在该节点运行 | 调大 `rdmaHcaMax`；看 `DaemonSet` 的 `nodeSelector` 与 NFD 标签 |
 | `rdma-shared-dev-plugin` 启动即退出 | 节点处于 exclusive netns 模式 | `rdma system show`；`ValidateRdmaSystemMode` 只接受 shared |
@@ -869,7 +871,7 @@ Table: 常见的坑：现象、原因、定位
 | ^^ | 节点是 exclusive 模式但用了 shared plugin | plugin 起不来 / 容器里 `rdma link` 为空 | 统一 netns 模式与插件类型 |
 | NCCL 的环境变量 | `NCCL_IB_HCA` 名字错或排除反了 | `"Using"` 行 HCA 数不对 | 按 `ibv_devinfo` 的名字写；注意 `^` 与 `=` 语义 |
 | ^^ | `NCCL_SOCKET_IFNAME` 是宿主机的接口名 | `"No IP interface found"` | 改为容器内名字 |
-| ^^ | `NCCL_NET_GDR_LEVEL` 太严或 peermem 没加载 | `"GPU Direct RDMA Disabled"` / 无 GDRDMA | 开 `driver.rdma.enabled`；按拓扑调 `GDR_LEVEL` |
+| ^^ | `NCCL_NET_GDR_LEVEL` 太严或 peermem 没加载 | 连接行没有 `/GDRDMA`；`lsmod` 与 `nvidia-smi topo -m` 区分是哪一种 | 开 `driver.rdma.enabled`；按拓扑调 `GDR_LEVEL` |
 | ^^ | RoCE 的 GID 自动选择不对 | 连接错误、或带宽极低 | `NCCL_IB_GID_INDEX` 固定 |
 
 Table: 三层排查表
@@ -967,7 +969,7 @@ mini-platform/
     - `NET/IB : Using`：数 HCA、看 OOB 接口
     - `Using network IB/Socket`
     - `via NET/IB/N/GDRDMA`
-    - `GPU Direct RDMA Disabled`：拓扑问题
+    - 没有 `/GDRDMA`：模块没加载，或网卡太远（`nvidia-smi topo -m`）
 - **核心问题**
   - Pod 网络：注解、NAD、IPAM、OOB 接口
   - device plugin：未请求、selector、部分网卡、`IPC_LOCK`、netns 模式
@@ -989,7 +991,7 @@ Table: 引擎需求 → K8s 空缺 → 平台机制 → 代价：RDMA 网络
 
 | 项目 | 路径 | 关键符号 / 内容 |
 |---|---|---|
-| Multus CNI v4.3.1 | `pkg/k8sclient/k8sclient.go` | `networkAttachmentAnnot`（`k8s.v1.cni.cncf.io/networks`）· `resourceNameAnnot`（…`/resourceName`）· `defaultNetAnnot`<br/>`GetNetAttachDef`<br/>`getKubernetesDelegate` 读 `resourceName` |
+| Multus CNI v4.3.2 | `pkg/k8sclient/k8sclient.go` | `networkAttachmentAnnot`（`k8s.v1.cni.cncf.io/networks`）· `resourceNameAnnot`（…`/resourceName`）· `defaultNetAnnot`<br/>`GetNetAttachDef`<br/>`getKubernetesDelegate` 读 `resourceName` |
 | ^^ | `pkg/draclient/draclient.go` | `GetPodResourceMap`：按 `ResourceClaim` 分配结果查 `ResourceSlice`，读设备属性 `k8s.cni.cncf.io/resourceName` / `deviceID` |
 | ^^ | `docs/thick-plugin.md` · `deployments/multus-daemonset{,-thick}.yml` | `thin/thick` 两种形态；`daemon-config.json` |
 | ^^ | `docs/configuration.md` | `clusterNetwork/delegates` · `namespaceIsolation` · `readinessindicatorfile` |
@@ -999,7 +1001,7 @@ Table: 引擎需求 → K8s 空缺 → 平台机制 → 代价：RDMA 网络
 | ^^ | `pkg/resources/server.go` | `Allocate`（Devices 或 CDI 注解）<br/>`resourceName` = `prefix/name`<br/>`rdmaHcaMax` 个 Device<br/>`cdiResourcePrefix` = `"nvidia.com"` |
 | ^^ | `pkg/resources/rdma_device_spec.go` · `pkg/utils/utils.go` | `requiredRdmaDevices`（`rdma_cm/umad/uverbs`）<br/>`Get`<br/>`VerifyRdmaSpec`<br/>`GetRdmaDevices` |
 | ^^ | `deployment/k8s/base/configmap.yaml` · `example/test-hca-pod.yaml` | 配置示例；`IPC_LOCK` 与 `rdma/hca_shared_devices_a` 请求 |
-| NVIDIA Network Operator v26.7.0 | `api/v1alpha1/nicclusterpolicy_types.go` | `NicClusterPolicySpec.ofedDriver/rdmaSharedDevicePlugin/sriovDevicePlugin/secondaryNetwork/nvIpam/ibKubernetes/`…<br/>`OFEDDriverSpec`<br/>`DevicePluginSpec.useCdi`<br/>`SecondaryNetworkSpec.multus/cniPlugins/ipoib`<br/>`DriverUpgradePolicySpec` |
+| NVIDIA Network Operator v26.10.1 | `api/v1alpha1/nicclusterpolicy_types.go` | `NicClusterPolicySpec.ofedDriver/rdmaSharedDevicePlugin/sriovDevicePlugin/secondaryNetwork/nvIpam/ibKubernetes/`…<br/>`OFEDDriverSpec`<br/>`DevicePluginSpec.useCdi`<br/>`SecondaryNetworkSpec.multus/cniPlugins/ipoib`<br/>`MultusSpec.deploymentType`<br/>`DriverUpgradePolicySpec` |
 | ^^ | `api/v1alpha1/groupversion_info.go` | `mellanox.com/v1alpha1` |
 | ^^ | `api/v1alpha1/{hostdevicenetwork,ipoibnetwork,macvlannetwork}_types.go` | `networkNamespace/resourceName/master/mode/mtu/ipam` |
 | ^^ | `manifests/state-hostdevice-network/0010-hostdevice-net-cr.yml` | 生成的 NAD：type `host-device` + `resourceName` 注解 |
@@ -1009,16 +1011,16 @@ Table: 引擎需求 → K8s 空缺 → 平台机制 → 代价：RDMA 网络
 | ^^ | `example/crs/*.yaml` · `example/*.yml` · `example/sriov-network/` | `NicClusterPolicy` 示例<br/>`rdma-gpu-test-pod`<br/>SR-IOV 的 `isRdma` |
 | ^^ | `controllers/mofed_wait_labels.go` · `pkg/nodeinfo/attributes.go` | `network.nvidia.com/operator.mofed.wait` |
 | ^^ | `docs/host-ofed.md` · `docs/mofed-container-env-vars.md` | 宿主机 OFED 与 Operator 共存；驱动容器 env |
-| NVIDIA GPU Operator v26.7.0 | `api/nvidia/v1/clusterpolicy_types.go` | `DriverSpec.GPUDirectRDMA`（json `rdma`）：`Enabled/UseHostMOFED`<br/>`GDRCopySpec`（`gdrcopy`） |
+| NVIDIA GPU Operator v26.7.3 | `api/nvidia/v1/clusterpolicy_types.go` | `DriverSpec.GPUDirectRDMA`（json `rdma`）：`Enabled/UseHostMOFED`<br/>`GDRCopySpec`（`gdrcopy`） |
 | ^^ | `controllers/object_controls.go` | `transformPeerMemoryContainer`；`GPU_DIRECT_RDMA_ENABLED` / `USE_HOST_MOFED` / `MOFED_ENABLED` |
 | ^^ | `assets/state-driver/0500_daemonset.yaml` | `nvidia-peermem-ctr`（`reload_nvidia_peermem` / `probe_nvidia_peermem`）· `/run/mellanox/drivers` 挂载 |
 | ^^ | `cmd/nvidia-validator/main.go` | `nvidia-peermem-ready`；`lsmod` 检查 |
 | ^^ | `internal/nodeinfo/attributes.go` | `NodeLabelWaitOFED` |
-| NCCL 2.28.9（仅日志与变量） | `src/transport/net_ib.cc` | `NCCL_IB_HCA`（`^/=` 语义）· `NCCL_IB_GID_INDEX` · `NCCL_IB_ROCE_VERSION_NUM` · `NCCL_IB_ADDR_FAMILY` · `ncclIbGetGidIndex` · `ibGdrSupportInitOnce`（`nvidia_peermem`）· `ncclIbDmaBufSupport` · `"NET/IB : Using …; OOB …"` · `"NET/IB : No device found."` · `"NET/IB : No IP interface found."` |
-| ^^ | `src/transport/net_socket.cc` · `src/misc/socket.cc` | `"NET/Socket : Using …"`；`NCCL_SOCKET_IFNAME` |
-| ^^ | `src/init.cc` · `src/plugin/net.cc` | `"Using network %s"`<br/>`NCCL_NET`<br/>`NCCL_DMABUF_ENABLE`<br/>内部插件顺序 IB → Socket |
-| ^^ | `src/transport/net.cc` · `src/graph/paths.cc` | `"via NET/%s/%d/GDRDMA"`<br/>`NCCL_NET_GDR_LEVEL`<br/>`"GPU Direct RDMA Enabled/Disabled"` |
-| nccl-tests 2.18.3 | `src/common.cu` | 参数表<br/>MPI 的使用<br/>`-T` 超时 |
+| NCCL 2.32.3（仅日志与变量） | `src/transport/net_ib/{init,connect,gdr,p2p}.cc` | `NCCL_IB_HCA`（`^/=` 语义）· `NCCL_IB_GID_INDEX` · `NCCL_IB_ROCE_VERSION_NUM` · `NCCL_IB_ADDR_FAMILY` · `ncclIbGetGidIndex` · `ibGdrSupportInitOnce`（`nvidia_peermem`）· `ncclIbDmaBufSupport` · `"NET/IB : Using …; OOB …"` · `"NET/IB : No device found."` · `"NET/IB : No IP interface found."` |
+| ^^ | `src/transport/net_socket/common.cc` · `src/misc/socket.cc` | `"NET/Socket : Using …"`；`NCCL_SOCKET_IFNAME` |
+| ^^ | `src/init.cc` · `src/plugin/net.cc` | `"Using network %s"`<br/>`NCCL_NET`<br/>`NCCL_DMABUF_ENABLE`<br/>`"DMA-BUF is available on GPU device %d"`<br/>内部插件顺序 IB → Socket |
+| ^^ | `src/transport/net.cc` · `src/graph/paths.cc` | `"via NET/%s/%d/GDRDMA"`<br/>`NCCL_NET_GDR_LEVEL`<br/>`ncclTopoCheckGdr`（判定日志是 TRACE 级） |
+| nccl-tests 2.22.0 | `src/common.cu` · `src/control_mpi.h` | 参数表<br/>MPI 的使用<br/>`-T` 超时 |
 
 Table: 本篇涉及的源码与 CRD 位置
 
@@ -1068,7 +1070,7 @@ Table: 本篇涉及的源码与 CRD 位置
 
    <details markdown="1"><summary>答案</summary>
 
-   `NCCL_NET_GDR_LEVEL` 默认 `PXB`，路径超过它 GDR 被关，数据经主机内存中转，带宽打折；日志 `GPU Direct RDMA Disabled for GPU ... / HCA ... (distance N > 5)`（2.28.9 里 `PATH_PXB` = 5）、连接行没有 `/GDRDMA`。修：让 device plugin 的 GPU 与 RDMA 分配带拓扑亲和（SR-IOV plugin + 节点拓扑、或每 GPU 一个 rdma 资源组），而不是直接放宽 `GDR_LEVEL`。
+   `NCCL_NET_GDR_LEVEL` 默认 `PXB`，路径超过它 GDR 被关，数据经主机内存中转，带宽打折。日志里连接行没有 `/GDRDMA`，但不会说原因（判定那行是 TRACE 级）；`DMA-BUF is available` 在、或宿主机有 `nvidia_peermem`，而 `nvidia-smi topo -m` 里这对 GPU 与网卡是 `PHB` 或 `SYS`，就是距离的问题。修：让 device plugin 的 GPU 与 RDMA 分配带拓扑亲和（SR-IOV plugin + 节点拓扑、或每 GPU 一个 rdma 资源组），而不是直接放宽 `GDR_LEVEL`。
 
    </details>
 

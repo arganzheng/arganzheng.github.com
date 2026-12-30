@@ -209,7 +209,7 @@ with ThreadPoolExecutor(max_workers=1) as ex:
     f2 = ex.submit(time.sleep, 0.3)           # 排队等 f1
     try:
         f1.result(timeout=0.05)
-    except TimeoutError:                      # Python 3.10 要写 concurrent.futures.TimeoutError
+    except TimeoutError:                      # 3.10 要写 futures.TimeoutError
         print("任务还在跑：", f1.running())
     print("取消正在跑的：", f1.cancel(), "取消排队的：", f2.cancel())
 ```
@@ -500,7 +500,7 @@ with ProcessPoolExecutor(8, initializer=_init_worker, initargs=(path,)) as ex:
 
 Table: 创建子进程的三种方式
 
-**`if __name__ == "__main__":` 为什么必须写**：`spawn` 和 `forkserver` 的子进程要重新导入你的脚本才能找到目标函数。没有这层保护，导入时又会执行到创建进程池的那一行。Python 会检测到并报错：子进程抛 `RuntimeError: An attempt has been made to start a new process before the current process has finished its bootstrapping phase`，主进程收到 `BrokenProcessPool`。子进程里的 `__name__` 不是 `"__main__"`，这层判断正好把它挡住，参见[《模块与导入系统》](/python-modules-and-the-import-system.html#五syspath-的构成以及-python-scriptpy-与-python--m-的差别)。
+**`if __name__ == "__main__":` 为什么必须写**：`spawn` 和 `forkserver` 的子进程要重新导入你的脚本才能找到目标函数。没有这层保护，导入时又会执行到创建进程池的那一行。Python 会检测到并报错：子进程抛 `RuntimeError: An attempt has been made to start a new process before the current process has finished its bootstrapping phase`，主进程收到 `BrokenProcessPool`。子进程里的 `__name__` 不是 `"__main__"`，这层判断正好把它挡住，参见[《模块与导入系统》](/python-modules-and-the-import-system.html#六syspath-的构成以及-python-scriptpy-与-python--m-的差别)。
 
 想让代码在各平台表现一致，就明确指定一种：
 
@@ -635,9 +635,11 @@ with ProcessPoolExecutor(max_workers=1) as pool:
             print(type(e).__name__, e)
 ```
 
-```text title="两个任务都失败"
-BrokenProcessPool A process in the process pool was terminated abruptly while the future was running or pending.
-BrokenProcessPool A process in the process pool was terminated abruptly while the future was running or pending.
+```text title="两个任务都失败（每条报错折成两行）"
+BrokenProcessPool A process in the process pool was terminated abruptly
+                  while the future was running or pending.
+BrokenProcessPool A process in the process pool was terminated abruptly
+                  while the future was running or pending.
 ```
 
 没有问题的第二个任务也失败了，之后再 `submit()` 同样会抛 `BrokenProcessPool`。生产代码要在外层捕获它，重建进程池，再重新提交没完成的任务。重新提交意味着同一个任务可能执行两次，所以任务要能重复执行而不出错。

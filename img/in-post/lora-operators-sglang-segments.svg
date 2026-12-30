@@ -62,5 +62,5 @@
 <rect x="576" y="226" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
 <text class="num" x="594.0" y="241.96" text-anchor="middle">t4</text>
 <text class="note" x="576" y="266">rank 1：只算 1 列</text>
-<text class="note" x="12" y="304">示意：段长取 4、只看 M 方向。SGLang 实际的段长是 16、32 或 128，按这批的 token 数选</text>
+<text class="note" x="12" y="304">示意：段长取 4、只看 M 方向。SGLang 默认段长 16，调大上限后才按 token 数用到 32 或 128</text>
 </svg>

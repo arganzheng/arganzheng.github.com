@@ -28,7 +28,7 @@ transition: slide
 总纲：/operator-development-from-kernel-to-engine.html，「锚点：一步 decode 里碰到的算子」与「这些算子为什么不能用同一套办法接」。
 读者：要自己实现算子的工程师。读完能做三件事：拿到任何一类算子的需求，知道要写哪些东西、各写在哪里，并把它接进引擎；说得出这类算子现有的几种实现各是怎么做的；知道什么情况下选哪一种。
 锚点是 Llama 3 8B 的一步 decode：RMSNorm、`qkv_proj`、RoPE、attention、`o_proj`、RMSNorm、`gate_up_proj`、SiluAndMul、`down_proj`，在模型代码里各是一行调用（残差加法融合在两个 RMSNorm 里），差别在实现绑了什么。训练时同样是这些算子，每个都要再配一个反向，另外多出优化器和带跨步状态的 FP8 线性层。
-《GPU Kernel 工程》讲 kernel 的内层循环，本系列讲 kernel 之外的那些工作。基线：vLLM v0.35.0；训练侧 PyTorch v2.14.0、Megatron-LM core_v0.18.0、Transformer Engine v2.18、torchtitan v0.3.0。vLLM IR（`vllm/ir/`）在 v0.35.0 里仍在使用，上游已在 PR #63371 标为弃用；本系列只讲它的思想。
+《GPU Kernel 工程》讲 kernel 的内层循环，本系列讲 kernel 之外的那些工作。基线：vLLM v0.35.0；训练侧 PyTorch v2.14.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0、torchtitan v0.5.0。vLLM IR（`vllm/ir/`）在 v0.35.0 里仍在使用，上游已在 PR #63371 标为弃用；本系列只讲它的思想。
 </aside>
 
 ---
@@ -368,7 +368,7 @@ rank 不同的 adapter 补 0 到 `max_lora_rank`：补的 0 不改变结果，�
 <aside class="notes" markdown="1">
 原文第四章第 3 节、第六章第 3 节。`lora_a_stacked` 每片 `[max_loras, 1, max_lora_rank, in]`，`lora_b_stacked` 每片 `[max_loras, 1, out, max_lora_rank]`；`qkv_proj` 三片、`gate_up_proj` 两片。写入一个槽位是 `set_lora`：先清零再拷进 A、B，rank 小的部分保持 0。每个 token 的槽位号（`token_lora_mapping`）决定取哪一片，-1 不取。
 显存账：Llama 3 8B、rank 16、bf16，一层每个槽位 2.5 MiB，32 层 80 MiB；`max_loras` 设成 8 是 640 MiB，`max_lora_rank` 再设成 64 是 2.5 GiB。这块显存在 `load_model` 里分配，算进模型占用，KV cache 只能用剩下的。
-对照 S-LoRA（arXiv 2311.03285，第五章第 1 节、第六章第 4 节）：adapter 平时在主机内存，GPU 上 adapter 与 KV cache 共用一个页池，一页是一个长 H 的向量，rank r 的 A 占 r 页，按真实 rank 分、不补 0，kernel（MBGMM、MBGMV）按页表取权重。代价是多一层间接寻址、和 KV cache 共用分配器。8 个槽位、`max_lora_rank = 64` 时槽位区 2.5 GiB，若实际多是 rank 8 只要 320 MiB：adapter 成千上万、rank 差别大时选统一分页；adapter 少、rank 相近、要 CUDA Graph 时固定槽位（vLLM v0.35.0、SGLang v0.5.19 都是）。
+对照 S-LoRA（arXiv 2311.03285，第五章第 1 节、第六章第 4 节）：adapter 平时在主机内存，GPU 上 adapter 与 KV cache 共用一个页池，一页是一个长 H 的向量，rank r 的 A 占 r 页，按真实 rank 分、不补 0，kernel（MBGMM、MBGMV）按页表取权重。代价是多一层间接寻址、和 KV cache 共用分配器。8 个槽位、`max_lora_rank = 64` 时槽位区 2.5 GiB，若实际多是 rank 8 只要 320 MiB：adapter 成千上万、rank 差别大时选统一分页；adapter 少、rank 相近、要 CUDA Graph 时固定槽位（vLLM v0.35.0、SGLang v1.0.0 都是）。
 </aside>
 
 <!-- v -->
@@ -395,7 +395,7 @@ rank 不同的 adapter 补 0 到 `max_lora_rank`：补的 0 不改变结果，�
 | 合并进基座 $$W' = W + sAB$$ | 0 次 | 只服务一个 adapter | 多 adapter |
 
 <aside class="notes" markdown="1">
-原文第六章第 1 节；实现在第四、五章。原文判断表另有两行：SGLang 的 `csgmv`（排序后按组、组再切定长段，按真实 rank 屏蔽补 0 的列，省计算不省显存）和 S-LoRA 的统一分页。SGMV（Segmented Gather Matrix-Vector Multiplication）、BGMV（Batched Gather Matrix-Vector Multiplication）来自 Punica（arXiv 2310.18547）：SGMV 一段交给一组线程、段内共享一片权重；BGMV 每行独立去取。FlashInfer v0.6.18 没有 SGMV kernel，`SegmentGEMMWrapper` 用 CUTLASS 的 grouped GEMM 做严格的按连续段矩阵乘。训练侧（第五章第 3 节）一个任务只训一个 adapter，没有槽位和编号表，重点换成反向（算 dA 要存整个 x）、按基座的张量并行切法摆 A、B、用 TE 的 op fuser 融合。`PunicaWrapperCPU` 是 prefill 走 `sgmv_*`、decode 走 `bgmv_*`。
+原文第六章第 1 节；实现在第四、五章。原文判断表另有两行：SGLang 的 `csgmv`（排序后按组、组再切定长段，按真实 rank 屏蔽补 0 的列，省计算不省显存）和 S-LoRA 的统一分页。SGMV（Segmented Gather Matrix-Vector Multiplication）、BGMV（Batched Gather Matrix-Vector Multiplication）来自 Punica（arXiv 2310.18547）：SGMV 一段交给一组线程、段内共享一片权重；BGMV 每行独立去取。FlashInfer v0.7.6.post1 没有 SGMV kernel，`SegmentGEMMWrapper` 用 CUTLASS 的 grouped GEMM 做严格的按连续段矩阵乘。训练侧（第五章第 3 节）一个任务只训一个 adapter，没有槽位和编号表，重点换成反向（算 dA 要存整个 x）、按基座的张量并行切法摆 A、B、用 TE 的 op fuser 融合。`PunicaWrapperCPU` 是 prefill 走 `sgmv_*`、decode 走 `bgmv_*`。
 CUDA、ROCm 上 vLLM 用两个 Triton kernel：稳定排序得到按槽位排好的行号表，grid 第三维遍历组，每个线程块按行号从原矩阵取行，`x` 不搬动；prefill、decode 一套 kernel，只在分块上区分（M < 128 时 `split_k` 64）。shrink 沿 `in` 做 split-K、原子加进 float32 缓冲区，expand 沿 `out` 分块加回基座输出，两步之间要等 shrink 全部加完，所以分成两次启动。XPU 用外部包的 BGMV，整批一个 adapter 且 token 数 × rank ≥ 8192 时改用两次 dense GEMM。合并进基座是部署时的选择，vLLM 的 LoRA 层不动基座权重。
 MoE 层上的 LoRA（第四章第 7 节）：槽位多一维专家，增量插在专家实现内部，专家类混入 `LoRAExpertsMixin` 才能和 LoRA 一起用。
 </aside>
@@ -1008,7 +1008,7 @@ MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退
 ![RMSNorm 的前向与反向各读写什么](/img/in-post/operators-with-backward-io.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文 /operators-with-backward.html，图在第二章第 1 节。沿用 RMSNorm 的四个数。源码版本：PyTorch v2.14.0、Megatron-LM core_v0.18.0、Transformer Engine v2.18、torchtitan v0.3.0。
+原文 /operators-with-backward.html，图在第二章第 1 节。沿用 RMSNorm 的四个数。源码版本：PyTorch v2.14.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0、torchtitan v0.5.0。
 反向写错了 `gradcheck` 能查出来；后两样出了错程序不报，只是显存不够，或者梯度悄悄变错。
 </aside>
 
@@ -1060,6 +1060,16 @@ MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退
 
 <!-- v -->
 
+### Megatron-LM 的 SwiGLU：前向、反向各一个 Triton kernel
+
+![Megatron-LM 的 SwiGLU Triton kernel：前向和反向各读写什么](/img/in-post/operators-with-backward-swiglu-triton.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第六章。反向把 grad、gate、up 各读一次，两半梯度直接写进同一个输出，不拼接，也没有临时张量。走这条路的条件：没有 bias、张量在 CUDA 上、装了 Triton、没用 tanh 软截断；没装 Triton 时退到 `SwiGLUFunction`，由 `torch.compile` 融合。
+</aside>
+
+<!-- v -->
+
 ### SwiGLU 三种写法，一层差 448 MiB
 
 ![SwiGLU 三种写法为反向保存的张量](/img/in-post/operators-with-backward-swiglu-saved.svg){: style="max-height: 400px"}
@@ -1106,7 +1116,7 @@ Megatron-LM 里同一个层算子有几种实现，换实现会改变显存占�
 ![优化器一步读写什么](/img/in-post/fused-optimizer-operators-io.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文 /fused-optimizer-operators.html，图在第二章第 1 节。例子接着上一篇：RMSNorm 的 weight 和它的梯度。m 是梯度的滑动平均，v 是梯度平方的滑动平均。源码版本：PyTorch v2.14.0、Transformer Engine v2.18、Megatron-LM core_v0.18.0、torchtitan v0.3.0。
+原文 /fused-optimizer-operators.html，图在第二章第 1 节。例子接着上一篇：RMSNorm 的 weight 和它的梯度。m 是梯度的滑动平均，v 是梯度平方的滑动平均。源码版本：PyTorch v2.14.0、Transformer Engine v2.22.0、Megatron-LM core_v0.21.0、torchtitan v0.5.0。
 Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数的两倍，64.2 GB。
 </aside>
 
@@ -1155,7 +1165,7 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 ### 默认不是 fused，要自己传
 
 - PyTorch：什么都不传，GPU 上用 foreach，CPU 上用 for 循环
-- torchtitan：配置项默认 `"fused"`，另有把 m、v 存成 bf16 的一档
+- torchtitan：默认 `fused=True`，另有 `moment_dtype` 把 m、v 存成 bf16
 - Megatron-LM：TE → Apex → PyTorch，只看装没装
 - 退到 PyTorch 时没传 `fused`：名字还叫 Adam，读写从 28 字节变成 80
 
@@ -1193,7 +1203,7 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 ![E4M3 在几个区间里的取值与间距](/img/in-post/fp8-training-operators-spacing.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /fp8-training-operators.html，图在第二章第 2 节。E4M3 从 0.0156 到 448 这一段误差都差不多，差 2.9 万倍；再小就越来越粗，不到 0.001 变成 0。所以 scale 不用很准，只要把数挪进这一段。版本：Transformer Engine v2.18、Megatron-LM core_v0.18.0。
+原文 /fp8-training-operators.html，图在第二章第 2 节。E4M3 从 0.0156 到 448 这一段误差都差不多，差 2.9 万倍；再小就越来越粗，不到 0.001 变成 0。所以 scale 不用很准，只要把数挪进这一段。版本：Transformer Engine v2.22.0、Megatron-LM core_v0.21.0。
 </aside>
 
 <!-- v -->
@@ -1223,7 +1233,7 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 ![重计算时换回与不换回 scale 的差别](/img/in-post/fp8-training-operators-recompute.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文第四章。PyTorch 自带的 checkpoint 不知道要换，也不报错，要用 TE 的 `te.checkpoint`。另外三件：状态要进 checkpoint，丢了不报错，TE v2.18 默认不让读，要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`；多卡默认取全局最大；不能用 `torch.compile`。其余三种 recipe 没有这些事。
+原文第四章。PyTorch 自带的 checkpoint 不知道要换，也不报错，要用 TE 的 `te.checkpoint`。另外三件：状态要进 checkpoint，丢了不报错，TE v2.22.0 默认不让读，要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`；多卡默认取全局最大；不能用 `torch.compile`。其余三种 recipe 没有这些事。
 </aside>
 
 <!-- v -->
@@ -1521,7 +1531,7 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 | 12 | 状态 64.2 GB；80 B 对 28 B | | |
 
 <aside class="notes" markdown="1">
-训练侧对着 PyTorch v2.14.0、TE v2.18、Megatron-LM core_v0.18.0、torchtitan v0.3.0。09：TP = 4 时 64 个请求 decode 走 FlashInfer，8192 token 的 prefill 走 pynccl。12：fused 一步 384 次（CUDA 12 构建）或 55 次（CUDA 13 构建）kernel 启动，账面数字。13：delayed 的尖峰那一步 −3.0 被截成 −2.5。14：CUDA 上 44 个模型架构默认不开编译。
+训练侧对着 PyTorch v2.14.0、TE v2.22.0、Megatron-LM core_v0.21.0、torchtitan v0.5.0。09：TP = 4 时 64 个请求 decode 走 FlashInfer，8192 token 的 prefill 走 pynccl。12：fused 一步 384 次（CUDA 12 构建）或 55 次（CUDA 13 构建）kernel 启动，账面数字。13：delayed 的尖峰那一步 −3.0 被截成 −2.5。14：CUDA 上 44 个模型架构默认不开编译。
 </aside>
 
 ---
