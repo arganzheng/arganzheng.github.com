@@ -380,6 +380,21 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   change.
 - The report says which alternatives were checked, which were added, and which were left out and why.
 
+## Every revision: no valuable content is lost
+
+- 原文有价值的内容不能丢：不一定留在本篇或本系列，但必须有去处。Every passage, figure, table and code
+  block of the old text ends in one of three ways: kept here; moved, to a named post; dropped, with
+  the reason (wrong, duplicate, or outdated and unimportant).
+- After the rewrite, go through the old version passage by passage. Candidates:
+  `ruby tools/versions-diff.rb <slug>/<date>` (matches wording only, so judge each one by reading).
+- Moved to a post that is not written yet: save the original text with a checkbox in a persistent
+  directory, tick it when it is moved in. "Moved" without a target post counts as lost.
+- Content that was wrong is not kept, but the report says what was wrong and what replaced it.
+- Valuable content with no fitting place, or doubt about keeping it: list it separately in the
+  report and let the user decide. Never drop it silently.
+- The report has a table: 补回 / 移到哪篇 / 不保留及原因 (`review.md`「Keep the old version」 has the
+  matching `removed` list).
+
 ## Version rule: update-note exception
 
 - When no usable version predates the post (no tag, or the only tag is months stale), or a
