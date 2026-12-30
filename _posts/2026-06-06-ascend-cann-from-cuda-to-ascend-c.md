@@ -257,6 +257,7 @@ flowchart LR
         SP3["<b>AI Vector 核</b><br/>• 有 UB，没有 L1 / L0<br/>• MTE2 从 GM 把中间结果搬进来<br/>• 算完 MTE3 再搬回 GM"]
         SP1 --> SP2 --> SP3
     end
+    CP1 ~~~ SP1
 ```
 
 - **说明**：一个「GEMM 后接 bias + GELU」的融合算子，在耦合模式上真的省掉了中间矩阵的一次写回加一次读入；在分离模式上，中间矩阵仍要在 GM 上走一个来回，省的是 launch 开销和框架侧的调度，不是访存。[《融合与 MoE——GEMM 之外的 kernel》](/fused-and-moe-kernels.html)里算融合收益的那笔账（省几次 HBM 往返），换到分离模式上要先确认两个算子落在同一个核上。
