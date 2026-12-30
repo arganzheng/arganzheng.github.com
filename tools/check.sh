@@ -16,7 +16,7 @@
 #   Q&A footnotes: every [^qN] marker has exactly one definition, numbered in reading order
 #   glossary data; unit tests (tools/*.test.rb); step-through animations; figures of old versions
 #   css/ and js/blog.min.js are exactly what less/ and js/*.js build to; Font Awesome subset
-#   whitespace errors
+#   merge conflict markers left in a tracked file (they build fine and show up on the page); whitespace errors
 # full, in addition:
 #   jekyll build --future --unpublished --strict_front_matter -> _site-check (must print "done in";
 #     unpublished too, so a hidden post cannot park an error that bites when it is published)
@@ -46,6 +46,8 @@ lint() {
   titles+=("$1"); fixes+=("$2"); shift 2
   "$@" > "$tmp/$n" 2>&1 & pids+=($!)
 }
+# git grep: 0 found, 1 none, >1 error; a lone ======= is legal Markdown (setext heading)
+no_conflicts() { git grep -nIE '^(<{7}|\|{7}|>{7})( |$)' | cut -c1-200; [ "${PIPESTATUS[0]}" = 1 ]; }
 whitespace() { git diff --check && git diff --cached --check; }
 
 lint "Plugin unit tests (tools/*.test.rb)"    "tools/run-tests.sh <file> reruns one"                       tools/run-tests.sh
@@ -59,6 +61,7 @@ lint "Liquid in code blocks"                  "wrap the block in {% raw %} … {
 lint "Glossary data files"                    "fix _data/glossary*"                                        ruby tools/glossary-check.rb
 lint "Font Awesome subset covers every icon"  "run: tools/fa-subset.py"                                    python3 tools/fa-subset.py --check
 lint "Deck speaker notes (<aside>)"           "close every <aside> on its own slide"                       python3 tools/deck-lint.py --notes-only slides/*.md
+lint "Merge conflict markers"                "resolve the merge conflict above"                         no_conflicts
 lint "Whitespace"                             "git diff --check lists the lines"                           whitespace
 
 echo
