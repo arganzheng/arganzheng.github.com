@@ -939,59 +939,11 @@ vLLM v0.35.0 把线性层的 kernel 放在 `vllm/model_executor/kernels/linear/`
 
 `MarlinLinearKernel` 是 NVIDIA GPU 上适用面最广的 W4A16 kernel：`get_min_capability` 返回 75，从 Turing（T4）起都能用。kernel 源码在 `csrc/quantization/marlin/`（`marlin.cu`、`marlin_template.h`），重排在 `gptq_marlin_repack.cu`。
 
-**Marlin 要的布局**：先看 Tensor Core 怎么用权重。它的一条矩阵乘指令由一个 [warp](# "tip: GPU 上一起执行同一条指令的 32 个线程。")（32 个线程）共同执行，每个线程在自己的寄存器里持有矩阵的固定几个元素。Marlin 让每个线程从显存读进来的那一个 int32 里，正好就是它自己要持有的 8 个权重：
+**Marlin 要的布局**：权重按 16（输入维）× 64（输出维）切成 tile，一个 tile 由 4 个 warp 分，每个 warp 管 16 列。warp 是 GPU 上 32 个一起执行的线程；Tensor Core 的一条矩阵乘指令由一个 warp 执行，每个线程持有固定的几个元素。Marlin 让每个线程读进来的那一个 int32，正好装着它自己要的 8 个权重，运行时不用再换位置。
 
-![Marlin 的一个 tile：两个线程各拿哪 8 个权重（按 gptq_marlin_repack.cu 推出）](/img/in-post/low-bit-linear-layer-operators-marlin-tile.svg)
+和第三章的布局 A 对照：GPTQ checkpoint 里，一个 int32 是同一列的 8 个相邻位置；这里是两列、四个不相邻的位置，还交错着放。**4 bit 数还是那些，字节数也一样，顺序完全不同。**[第 11 节](#11-同一层在各-kernel-下的布局)的图里能找到第 0 个 int32 装的是哪 8 格。
 
-**说明**：
-
-- 权重按 16（输入维）× 64（输出维）切成 tile，每个 tile 由 4 个 warp 分；
-- 对照第三章的布局 A：GPTQ checkpoint 里一个 int32 是同一列的 8 个相邻位置；这里是两列、四个不相邻的位置。**4 bit 数还是那些，字节数也一样，顺序完全不同**；
-- 8 个数在 int32 里还是交错放的（先第 0、8 行，再第 1、9 行），为的是 kernel 里解包能少用几条指令，见[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html#2-把整数塞进尾数)。
-
-图里的位置来自重排函数的这一段：
-
-```cpp title="csrc/quantization/marlin/gptq_marlin_repack.cu：一个线程从 tile 里取 8 个数拼成一个 int32（v0.35.0，节选）"
-auto warp_id = threadIdx.x / 32;
-auto th_id = threadIdx.x % 32;
-...
-int tc_col = th_id / 4;
-int tc_row = (th_id % 4) * 2;
-
-constexpr int tc_offsets[4] = {0, 1, 8, 9};
-
-// !ref m-curn
-int cur_n = warp_id * 16 + tc_col;
-...
-for (int i = 0; i < 4; i++) {
-  // !ref m-elem
-  int cur_elem = tc_row + tc_offsets[i];
-  int cur_int = cur_elem / pack_factor;
-  int cur_pos = cur_elem % pack_factor;
-
-  vals[i] = (b1_vals[cur_int] >> (cur_pos * num_bits)) & mask;
-  vals[4 + i] = (b2_vals[cur_int] >> (cur_pos * num_bits)) & mask;
-}
-...
-if constexpr (num_bits == 4) {
-  // !ref m-idx
-  int pack_idx[8] = {0, 2, 4, 6, 1, 3, 5, 7};
-
-  uint32_t res = 0;
-  for (int i = 0; i < 8; i++) {
-    res |= vals[pack_idx[i]] << (i * 4);
-  }
-
-  // !ref m-out
-  out_ptr[out_offset + th_id * 4 + warp_id] = res;
-```
-
-**说明**：
-
-- [`cur_n`](#m-curn)：warp 号决定在 64 列里的哪 16 列，`tc_col` 决定其中哪一列；`b1_vals` 读第 `cur_n` 列，`b2_vals` 读第 `cur_n + 8` 列；
-- [`cur_elem`](#m-elem)：每个线程取 `tc_row`、`tc_row + 1`、`tc_row + 8`、`tc_row + 9` 四个输入位置。图里 5 号线程的 `tc_row` 是 $$(5 \bmod 4) \times 2 = 2$$，所以是 2、3、10、11；
-- [`pack_idx`](#m-idx) 决定 8 个数的交错顺序；
-- [写出位置](#m-out)是 `th_id * 4 + warp_id`：warp 2 的 5 号线程写到第 $$5 \times 4 + 2 = 22$$ 个。
+哪个线程拿哪 8 个、为什么要交错、重排的 CUDA 代码怎样算出这些位置，见[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html#1-权重预先重排)。
 
 `process_weights_after_loading` 做四件事：
 
@@ -1057,7 +1009,7 @@ Marlin 的适用范围写在 `can_implement` 里：
 
 表：MarlinLinearKernel.can_implement 的条件（v0.35.0）
 
-权重类型一行里有 FP8 和 FP4：Marlin 的模板也能处理权重是 FP8、FP4 而激活是 16 bit 的情况，所以 `scaled_mm/`、`mxfp4/`、`mxfp8/`、`nvfp4/` 下各有一个 Marlin 的包装类。Marlin 的线程分工、流水线与内层循环见[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html#五marlin让-m-变大也快)。
+权重类型一行里有 FP8 和 FP4：Marlin 的模板也能处理权重是 FP8、FP4 而激活是 16 bit 的情况，所以 `scaled_mm/`、`mxfp4/`、`mxfp8/`、`nvfp4/` 下各有一个 Marlin 的包装类。Marlin 怎样把权重分给各个线程块、怎样边搬边算，见[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html#2-斜着切给各个-block)。
 
 ### 4. Machete：为 Hopper 预打包
 
