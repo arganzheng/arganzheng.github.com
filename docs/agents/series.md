@@ -379,14 +379,17 @@ Only what the repo does not show. Series are named by key.
 
 - 14 `gpu-cluster-and-resources`: 00·上 / 中 / 下 Kubernetes primers (no lab) → 01 需求 → 一张卡 (02 容器里的 GPU,
   03 GPU 共享与切分) → 一组卡 (04 AI 任务调度, 05 RDMA 进容器, 06 存储与 checkpoint I/O) → 整个集群 (07 集群可靠性).
-- 15 `model-serving-platform`: 01 Serving 平台 → 02 模型网关与多租户 → 03 MaaS.
-- 16 `model-release-and-operations`: 01 从 checkpoint 到可上线的模型 → 02 评测与发布 → 03 可观测、成本与 FinOps.
+- 15 `model-serving-platform`: 管副本 (01 推理副本与扩缩容, 02 Serving 平台选型) → 管请求 (03 模型网关, 04 多租户与配额) → 05 MaaS.
+  The 10-row requirements table and the component gap table live in its overview.
+- 16 `model-release-and-operations`: 01 从 checkpoint 到可上线的模型 → 02 评测与发布 → 03 GPU 利用率 → 04 GPU 成本与 FinOps.
+  The `mini-platform` directory list lives in its overview.
 - 14's overview 主线 is two paths (训练作业 / 推理请求) drawn on `img/in-post/gpu-cluster-and-resources-two-paths.svg`
   (generator `~/Desktop/blog-compare/_tools/svg-gen/gpu-cluster-and-resources-two-paths.py`); never describe
   it as 「训练作业自下而上穿过四层」: a training job does not use GPU sharing.
-- 14's posts name later posts (《Serving 平台》…) as plain text, without a link.
-- Ownership: the PD request sequence and the EPP plugin chain live in 模型网关, Serving 平台 keeps deployment
-  shapes and a one-line definition of InferencePool / EPP; 推理侧的权重分发 lives in 存储 and Serving 平台 links to
+- 14's posts name later posts (《推理副本与扩缩容》…) as plain text, without a link.
+- Ownership: the PD request sequence and the EPP plugin chain live in 模型网关, 推理副本 keeps deployment
+  shapes, 平台选型 a one-line definition of InferencePool / EPP; 灰度的分流机制 (会话哈希, LoRA 路由) lives in 模型网关,
+  灰度的指标、噪声与回滚 in 评测与发布; the saturation point is defined in 推理副本; 推理侧的权重分发 lives in 存储 and 推理副本 links to
   it. Node health (Xid 分类, 隔离, 复验, 备机) lives in 集群可靠性; 任务侧的恢复 in 《容错与弹性（上）》.
 - 需求 is the requirements inventory (what training and inference engines need → which needs
   native Kubernetes cannot meet → which layer and component fills each); it does not explain
