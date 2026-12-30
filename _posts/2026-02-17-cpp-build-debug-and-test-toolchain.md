@@ -920,7 +920,7 @@ function(torch_compile_options libname)
 
 `-march=native` 让编译器使用当前机器支持的全部指令集（AVX2、AVX-512 等）。对自己用的程序这是免费的性能，但对要分发的二进制是灾难：在支持 AVX-512 的机器上编出的 wheel 在只有 AVX2 的机器上会以 `Illegal instruction` 崩溃。
 
-PyTorch 的解决方案是**运行时分派**（[《并发（上）》](/cpp-concurrency-part-1-thread-local-and-guards.html)的「为什么用 `inline namespace CPU_CAPABILITY`」一节讲过它的命名空间机制）：kernel 文件编多份，各自用不同的 `-m*` 选项，运行时检测 CPU 再选。`cmake/Codegen.cmake` 的实现（删节）：
+PyTorch 的解决方案是**运行时分派**（[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)的「为什么用 `inline namespace CPU_CAPABILITY`」一节讲过它的命名空间机制）：kernel 文件编多份，各自用不同的 `-m*` 选项，运行时检测 CPU 再选。`cmake/Codegen.cmake` 的实现（删节）：
 
 ```cmake title="cmake/Codegen.cmake：kernel 文件按 CPU_CAPABILITY 编多份"
   # Handle source files that need to be compiled multiple times for
@@ -1368,7 +1368,7 @@ Sanitizer 是编译器（clang 和 gcc 都支持）的一组选项，让编译�
 |---|---|---|---|---|
 | **ASan**（AddressSanitizer） | `-fsanitize=address` | 堆/栈/全局变量越界<br/>use-after-free<br/>use-after-return（需要 `detect_stack_use_after_return=1`）<br/>double free<br/>内存泄漏（LeakSanitizer，Linux 默认随 ASan 开启） | 未初始化读<br/>越界但落在另一个合法对象上的访问（"跳过 redzone"）<br/>通过 `mmap` 或自定义分配器分配的内存（除非分配器手工标注）<br/>数据竞争 | 约 2× 时间，2–3× 内存 |
 | **UBSan**（UndefinedBehaviorSanitizer） | `-fsanitize=undefined` | 有符号整数溢出<br/>除零<br/>空指针解引用<br/>未对齐访问<br/>`shift` 超范围<br/>数组下标为负或越界（仅静态已知大小的数组）<br/>`vptr` 检查（通过错误类型的指针调虚函数）<br/>`bool`/`enum` 装入非法值 | 内存错误（那是 ASan 的事）；无符号"溢出"（那是定义好的回绕，不是 UB） | 很小，可以和 ASan 同时开 |
-| **TSan**（ThreadSanitizer） | `-fsanitize=thread` | 数据竞争（两个线程无同步地访问同一内存且至少一个是写，[《并发（下）》](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html)的核心话题）；某些死锁模式 | 内存错误<br/>与 ASan **互斥**（不能同时开）<br/>对通过非 pthread 机制（比如 OpenMP 运行时内部、CUDA 回调）同步的代码可能误报或漏报 | 5–15× 时间，5–10× 内存 |
+| **TSan**（ThreadSanitizer） | `-fsanitize=thread` | 数据竞争（两个线程无同步地访问同一内存且至少一个是写，[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)的核心话题）；某些死锁模式 | 内存错误<br/>与 ASan **互斥**（不能同时开）<br/>对通过非 pthread 机制（比如 OpenMP 运行时内部、CUDA 回调）同步的代码可能误报或漏报 | 5–15× 时间，5–10× 内存 |
 
 Table: 三个常用 sanitizer 能抓什么
 
@@ -2028,7 +2028,7 @@ command = [
 | `INCLUDE` | `#include "` | 不用引号 include，一律 `#include <...>`（[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)的头文件约定；有 `--replace-pattern` 能自动修） |
 | `PYBIND11_INCLUDE` | `#include <pybind11/...>` | 不直接 include pybind11，用 `<torch/csrc/utils/pybind.h>`（[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)：那里有 `at::Tensor` 等类型的 caster 和 GIL 处理） |
 | `C10_UNUSED` / `C10_NODISCARD` | 宏名 | 这两个宏已废弃，用 C++17 的 `[[maybe_unused]]` / `[[nodiscard]]` |
-| `RAWCUDA` / `RAWCUDADEVICE` | `cudaStreamSynchronize` 等 | 不直接调 CUDA 运行时 API，用 c10 的封装（[《并发（上）》](/cpp-concurrency-part-1-thread-local-and-guards.html)：`c10::cuda::` 的守卫和 stream 抽象） |
+| `RAWCUDA` / `RAWCUDADEVICE` | `cudaStreamSynchronize` 等 | 不直接调 CUDA 运行时 API，用 c10 的封装（[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)：`c10::cuda::` 的守卫和 stream 抽象） |
 | `CMAKE` | — | cmakelint 检查 `CMakeLists.txt` 本身 |
 | `TEST_HAS_MAIN` | — | Python 测试文件末尾必须有 `if __name__ == "__main__": run_tests()` |
 
@@ -2546,7 +2546,7 @@ PyTorch 保证几百万行 C++ 的质量，靠的是这三个文件代表的三�
 
 按系列约定，本篇给 mini-c10 补上：完整的 `CMakeLists.txt`（库、算子、Python 模块、gtest、ASan 选项、`compile_commands.json`）、`test/intrusive_ptr_test.cpp`、`test/dispatcher_test.cpp`、`.clang-format`，以及一个 lldb 会话。**先说清边界**：这些文件是按前面各篇的接口**设计**出来的骨架，没有在一个仓库里整体配置、编译、跑通过——已知的接缝包括：`CMakeLists.txt` 引用的 `Dispatcher.cpp` / `RegisterSchema.cpp` 前面各篇只给了头文件；[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)的 `IValue` 只装 `Tensor` / `int64` / `double` / `bool`，`dispatcher_test.cpp` 里若对 `int` 做 boxed 调用会因 `to<int>()` 未实例化而编译失败；sanitizer 选项要 `PUBLIC` 才能传给测试目标；导出的 `targets` 文件不是 `find_package` 的 Config 文件，还缺 `Config.cmake.in` 与 `find_dependency(Threads)`。把它当"照着补齐就能编"的清单读，而不是当已交付的可运行工程。
 
-**关于验证的说明。** 验证在 macOS arm64、Apple clang 21 上做。所有 C++ 文件（从[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)到[《并发（上）》](/cpp-concurrency-part-1-thread-local-and-guards.html)五篇约定的头文件的最小版本 + 本篇的两个测试文件）都用 `clang++ -std=c++17 -Wall -Wextra` 实际编译并运行过；gtest 用一个 40 行的桩头文件（只提供 `TEST`/`EXPECT_*`/`ASSERT_*`/`EXPECT_THROW` 宏和一个最简 `main`）代替，以验证测试文件的语法和逻辑，两个测试文件共 21 个测试全部通过；`CMakeLists.txt` **未经 cmake 实际配置**，它只用了本文第二章和第九章从 `c10/CMakeLists.txt`、`c10/test/CMakeLists.txt` 里读到的命令，逐条对照过；`.clang-format` 内容取自 PyTorch 的同名文件的子集。lldb 会话只执行到设断点这一步（13.4 节）。
+**关于验证的说明。** 验证在 macOS arm64、Apple clang 21 上做。所有 C++ 文件（从[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)到[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)五篇约定的头文件的最小版本 + 本篇的两个测试文件）都用 `clang++ -std=c++17 -Wall -Wextra` 实际编译并运行过；gtest 用一个 40 行的桩头文件（只提供 `TEST`/`EXPECT_*`/`ASSERT_*`/`EXPECT_THROW` 宏和一个最简 `main`）代替，以验证测试文件的语法和逻辑，两个测试文件共 21 个测试全部通过；`CMakeLists.txt` **未经 cmake 实际配置**，它只用了本文第二章和第九章从 `c10/CMakeLists.txt`、`c10/test/CMakeLists.txt` 里读到的命令，逐条对照过；`.clang-format` 内容取自 PyTorch 的同名文件的子集。lldb 会话只执行到设断点这一步（13.4 节）。
 
 ### 1. `CMakeLists.txt`
 
@@ -2707,7 +2707,7 @@ ln -sf build/compile_commands.json .
 
 ### 2. `test/intrusive_ptr_test.cpp`
 
-照 `c10/test/util/intrusive_ptr_test.cpp` 的结构，取其中与 mini-c10 版本（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的接口、[《并发（上）》](/cpp-concurrency-part-1-thread-local-and-guards.html)的原子计数）相关的子集，加一个多线程测试：
+照 `c10/test/util/intrusive_ptr_test.cpp` 的结构，取其中与 mini-c10 版本（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的接口、[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)的原子计数）相关的子集，加一个多线程测试：
 
 ```cpp title="test/intrusive_ptr_test.cpp：mini-c10 版子集加多线程测试"
 // test/intrusive_ptr_test.cpp
@@ -2865,7 +2865,7 @@ TEST(IntrusivePtrTest, givenSharedPtr_whenCopiedFromManyThreads_thenUseCountRetu
 
 与 c10 版本的三处差异：
 
-1. `use_count()` 在[《并发（上）》](/cpp-concurrency-part-1-thread-local-and-guards.html)里返回 `size_t`，所以断言写 `1u` 而不是 `1`（否则 gtest 的 `EXPECT_EQ` 会报有符号/无符号比较警告——`c10/test/CMakeLists.txt` 给测试加 `-Wno-unused-variable` 就是为了应付这类噪音）。
+1. `use_count()` 在[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)里返回 `size_t`，所以断言写 `1u` 而不是 `1`（否则 gtest 的 `EXPECT_EQ` 会报有符号/无符号比较警告——`c10/test/CMakeLists.txt` 给测试加 `-Wno-unused-variable` 就是为了应付这类噪音）。
 2. `DestructableMock` 只有一个布尔（mini-c10 没有 `release_resources`）。
 3. 自赋值测试用一个引用别名绕开 clang 的 `-Wself-assign-overloaded`（c10 用 `#pragma clang diagnostic ignored` 整体关掉）。
 

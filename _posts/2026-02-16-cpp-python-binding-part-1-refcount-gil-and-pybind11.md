@@ -691,7 +691,7 @@ C++ 异常只在右边三列之间传播，回到解释器的那条箭头是普�
 
 ### 1. 为什么要有这把锁
 
-`Py_INCREF` 就是一次普通的加一，不是原子操作。两个线程同时加同一个对象，会丢掉一次，[《并发（下）》](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html)讲过这种数据竞争。Python 没有给每个对象配一把锁，而是整个解释器共用一把：**GIL**（Global Interpreter Lock）。拿到它的线程才能执行 Python 代码、碰 Python 对象。
+`Py_INCREF` 就是一次普通的加一，不是原子操作。两个线程同时加同一个对象，会丢掉一次，[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)讲过这种数据竞争。Python 没有给每个对象配一把锁，而是整个解释器共用一把：**GIL**（Global Interpreter Lock）。拿到它的线程才能执行 Python 代码、碰 Python 对象。
 
 它在 Python 线程之间怎样交接，[《并发：线程与进程》](/python-concurrency-threads-and-processes.html)讲过。写 C++ 扩展时要记住的是：**从 Python 调进来时，GIL 已经在你手里；你不放，别的 Python 线程就都停着。**
 
@@ -709,7 +709,7 @@ void release() {
 
 同时让另一个 Python 线程每 10 毫秒加一次数。`hold()` 运行期间它只走了 1 步，`release()` 期间走了 30 步。
 
-`gil_scoped_release` 就是[《并发（上）》](/cpp-concurrency-part-1-thread-local-and-guards.html)讲的守卫，构造和析构各调一个 C API 函数：
+`gil_scoped_release` 就是[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)讲的守卫，构造和析构各调一个 C API 函数：
 
 ```cpp title="pybind11 3.1.0 pybind11/gil.h（裁短）"
 class gil_scoped_release {
@@ -1104,7 +1104,7 @@ void ConcretePyInterpreterVTable::decref(PyObject* pyobj) const {
 > [!NOTE] 进阶：新建对象时怎样登记
 > `get_or_init` 新建之后，要把地址写进 `pyobj_slot_`，并设置 `kHasPyObject`。
 > - **C++ 计数是 1**：没有别的线程能看到这个 `Tensor`，直接写，不用原子操作。
-> - **C++ 计数大于 1**：可能有两个线程同时在新建，用 CAS（[《并发（下）》](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html)）写，只有一个成功，输的那个丢掉自己的，用对方的。赢的那个还要先给 Python 对象加一次计数，再设置 `kHasPyObject`，补上「计数大于 1 时，C++ 替它拿着一个」。读的一方也有配合：计数加一用的是 `relaxed`，所以取地址之前先放一道 acquire 栅栏，保证看到 `kHasPyObject` 时，地址已经写好了。
+> - **C++ 计数大于 1**：可能有两个线程同时在新建，用 CAS（[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)）写，只有一个成功，输的那个丢掉自己的，用对方的。赢的那个还要先给 Python 对象加一次计数，再设置 `kHasPyObject`，补上「计数大于 1 时，C++ 替它拿着一个」。读的一方也有配合：计数加一用的是 `relaxed`，所以取地址之前先放一道 acquire 栅栏，保证看到 `kHasPyObject` 时，地址已经写好了。
 
 ### 4. 进阶：循环引用
 

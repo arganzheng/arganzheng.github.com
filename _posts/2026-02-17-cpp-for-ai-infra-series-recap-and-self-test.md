@@ -16,7 +16,7 @@ updated: 2026-11-23
 - [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)：`AT_DISPATCH` 里的 `scalar_t` 从哪里来
 - [《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)：Dispatcher 用什么机制调到 kernel
 - [《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)：算子怎么在没有任何显式调用的情况下登记进 `torch.ops`
-- [《并发（上）》](/cpp-concurrency-part-1-thread-local-and-guards.html)：`no_grad` 为什么对其他线程不生效
+- [《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)：`no_grad` 为什么对其他线程不生效
 - [《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)：一个 Tensor 跨过 Python/C++ 边界经过了什么
 - [《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)：一个改动从写完到能提 PR 要跑哪些东西
 
@@ -70,7 +70,7 @@ flowchart TB
 | [第三篇：模板与泛型编程](/cpp-templates-and-generic-programming.html) | `AT_DISPATCH` 里的 `scalar_t` 从哪里来？lambda 被编译了几次？ | 模板为每组参数生成一份代码；`AT_DISPATCH` 是一个 `switch`，每个 `case` 里 `using scalar_t = ...` 再粘贴 lambda，N 个 dtype 就编 N 份 | 浮点两份、`ALL_TYPES_AND_HALF` 十几份<br/>不从返回值推导 → `data_ptr<T>()` 必须显式<br/>`DimVector` 内联 5 维<br/>vLLM 3 dtype × 2 width = 6 份 kernel<br/>`[&]` 同步不逃逸才安全 |
 | [《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html) | Dispatcher 用什么机制调到 CPU kernel？为什么既有 boxed 又有 unboxed？ | 不是虚函数，是函数指针 + 模板生成的适配器；unboxed 为快，boxed（`Stack*` 上的 `IValue`）为通用层写一次 | `KernelFunction` = `intrusive_ptr<OperatorKernel>` + boxed 指针 + `void*` unboxed<br/>`std::function` 32 / `function_ref` 16 / 函数指针 8 字节<br/>`IValue` 16 字节（4 tag + 8 payload）<br/>`lookup` 一次数组下标、全程无虚调用 |
 | [《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html) | 一个 `.so` 被 `import` 后，算子怎么出现在 `torch.ops.myops` 下？ | `TORCH_LIBRARY` 展开成静态对象，`dlopen` 执行 `.init_array` 时其构造函数向 `Dispatcher` 登记；调用者是加载器，不是用户代码 | 宏三种用途<br/>`TORCH_CHECK` 必须是宏的两个理由<br/>四种链接方式里只有"静态库直接链"注册表为空<br/>`native_functions.yaml` 2666 条目、一条生成十几处<br/>跨库类型要 `C10_API` 导出 typeinfo |
-| [第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html) | `with torch.no_grad():` 在 C++ 层做了什么？为什么对其他线程不生效？ | 改的是一个 `thread_local` 变量；`thread_local` 每线程一份、新线程不继承，要跨线程必须用 `ThreadLocalState` 显式传播 | 六种 memory order<br/>计数 relaxed 增、acq_rel 减<br/>64 位合并计数（低 32 强、高 31 弱、第 63 位 PyObject）<br/>守卫三步骨架<br/>线程数优先级 `set_num_threads` > `MKL_NUM_THREADS` > `OMP_NUM_THREADS` > 核数<br/>`GRAIN_SIZE` 32768 |
+| [第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-part-1-locks-and-atomics.html) | `with torch.no_grad():` 在 C++ 层做了什么？为什么对其他线程不生效？ | 改的是一个 `thread_local` 变量；`thread_local` 每线程一份、新线程不继承，要跨线程必须用 `ThreadLocalState` 显式传播 | 六种 memory order<br/>计数 relaxed 增、acq_rel 减<br/>64 位合并计数（低 32 强、高 31 弱、第 63 位 PyObject）<br/>守卫三步骨架<br/>线程数优先级 `set_num_threads` > `MKL_NUM_THREADS` > `OMP_NUM_THREADS` > 核数<br/>`GRAIN_SIZE` 32768 |
 | [第七篇：与 Python 之间](/cpp-python-binding-part-2-abi.html) | 一个 Tensor 从 Python 到 C++ 再回来，几次转换、几次计数变化、GIL 状态如何？ | 输入 3 次、输出 2 次类型转换，无一步拷贝数据<br/>C++ 计数 1 → 2 → 1 联动一次 `Py_INCREF`/`Py_DECREF`<br/>GIL 转参数时持有、跑 kernel 时释放 | new / borrowed / stolen 三种引用<br/>1 → 2 `Py_INCREF`、2 → 1 `Py_DECREF`<br/>ABI 三层（CPython、libstdc++、PyTorch）<br/>2.7 起 Linux wheel 全部 CXX11 ABI，v2.10.0 开关已删<br/>`cpp_extension` 检查 GCC ≥ 5、不检查 PyTorch 版本 |
 | [第八篇：构建、调试与测试工具链](/cpp-build-debug-and-test-toolchain.html) | 一个 C++ 改动，从写完到确认正确、无内存错误、不在别的编译器上炸，要跑哪些东西？ | 八步清单：clangd → clang-format → Debug 构建 → gtest/pytest → clang-tidy → ASan+UBSan → TSan → CI 矩阵；"不靠推理，靠矩阵" | `-O0` 比 `-O2` 慢 3–10 倍、`-g` 不影响速度<br/>ASan 约 2× 时间、TSan 5–15×、二者互斥<br/>`detect_leaks=0`<br/>三张栈<br/>GCC ≥ 9.3、CUDA ≥ 12.0、C++17<br/>`intrusive_ptr_test.cpp` 325 个测试 |
 
@@ -185,7 +185,7 @@ Table: 本文的章节安排
 
 ### 6. 第六篇：并发、内存模型、TLS 与守卫
 
-原文：[第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-part-1-thread-local-and-guards.html)
+原文：[第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-part-2-thread-local-and-parallelism.html)
 
 **核心问题**：`with torch.no_grad():` 在 C++ 层做了什么？为什么它对其他线程不生效？
 
@@ -246,7 +246,7 @@ Table: 本文的章节安排
 
 [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)建立起 `intrusive_ptr`：计数放进对象、8 字节句柄、`release`/`reclaim` 可与裸指针互转；`at::Tensor y = x;` 就是这个计数从 1 变 2。[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)的 `KernelFunction` 里 `functor_` 是一个 `intrusive_ptr<OperatorKernel>`，`OperatorKernel` 继承 `intrusive_ptr_target` 并只有一个虚析构——同一套所有权语义被用来持有类型擦除后的 kernel。
 
-[《并发（下）》](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html)给这个计数加上并发语义：+1 用 relaxed、−1 用 acq_rel，v2.10.0 把强、弱计数合并进一个 64 位字段，低 32 位强、高 31 位弱、第 63 位标记是否有 Python 包装对象。[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)解释这一位的用途：C++ 计数在 1 与 2 之间变化时联动一次 `Py_INCREF`/`Py_DECREF`，让 Python 与 C++ 的两套计数互相托住；一次 `torch.ops` 调用里 C++ 计数 1 → 2 → 1 的每一步都对应[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)里的一次拷贝或析构。
+[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)给这个计数加上并发语义：+1 用 relaxed、−1 用 acq_rel，v2.10.0 把强、弱计数合并进一个 64 位字段，低 32 位强、高 31 位弱、第 63 位标记是否有 Python 包装对象。[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)解释这一位的用途：C++ 计数在 1 与 2 之间变化时联动一次 `Py_INCREF`/`Py_DECREF`，让 Python 与 C++ 的两套计数互相托住；一次 `torch.ops` 调用里 C++ 计数 1 → 2 → 1 的每一步都对应[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)里的一次拷贝或析构。
 
 [《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)给它验证与观察的手段：`intrusive_ptr_test.cpp` 的 325 个测试全部是"计数何时变、对象何时死"这类语言层面的契约；ASan 报告的三张栈里，释放栈就是[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的析构链 `~TensorImpl` → `~StorageImpl` → `free` 一层不差地展开；TSan 在这个计数上的报告通常是 relaxed 原子操作的假阳性。
 
@@ -254,7 +254,7 @@ Table: 本文的章节安排
 
 [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的 RAII 讲的是资源——`unique_ptr`、`DataPtr` 的删除器、显存在最后一个句柄析构那条语句里同步释放；比 `try-with-resources` 强在可以作为成员、被移动、放进容器。[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)借它替代 Java 的 `finally`：异常没有 checked/unchecked 之分、不能穿 C 边界，清理全靠析构。
 
-[《并发（上）》](/cpp-concurrency-part-1-thread-local-and-guards.html)把 RAII 推广到"上下文"：`NoGradGuard`、`InferenceMode`、`DeviceGuard`、`CUDAStreamGuard`、`ThreadLocalStateGuard`、`lock_guard` 全是同一个三步骨架——保存旧值、设新值、析构恢复——并且删掉拷贝与移动、要求有名字的局部变量，因为守卫必须与作用域一一对应、不能跨线程。[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)在另一个运行时上再用一次：`py::object` 是 `Py_INCREF`/`Py_DECREF` 的 RAII 化，`gil_scoped_release`/`gil_scoped_acquire` 是 `PyEval_SaveThread`/`RestoreThread` 的守卫。
+[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)把 RAII 推广到"上下文"：`NoGradGuard`、`InferenceMode`、`DeviceGuard`、`CUDAStreamGuard`、`ThreadLocalStateGuard`、`lock_guard` 全是同一个三步骨架——保存旧值、设新值、析构恢复——并且删掉拷贝与移动、要求有名字的局部变量，因为守卫必须与作用域一一对应、不能跨线程。[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)在另一个运行时上再用一次：`py::object` 是 `Py_INCREF`/`Py_DECREF` 的 RAII 化，`gil_scoped_release`/`gil_scoped_acquire` 是 `PyEval_SaveThread`/`RestoreThread` 的守卫。
 
 [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)的 lambda 捕获与 RAII 是一体两面：`[&]` 引用捕获不延长寿命，所以只有在 lambda 被同步调用完（`AT_DISPATCH` 的 IIFE、`parallel_for` 返回前 join）时才安全；要异步就按值捕获一个 8 字节的 `Tensor` 句柄，让所有权跟着闭包走。
 
@@ -280,12 +280,12 @@ Table: 本文的章节安排
 
 | 概念 | 出现的篇 | 各篇与它的关系 |
 |---|---|---|
-| `intrusive_ptr` 引用计数 | [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)、[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)、[《并发（下）》](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html)、[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《值、引用与所有权》定义所有权<br/>《多态（下）》用它持有 `OperatorKernel`<br/>《并发、内存模型、TLS 与守卫》给内存序与 64 位合并字段<br/>《与 Python 之间》让它与 `Py_INCREF` 联动<br/>《构建、调试与测试工具链》用 325 个测试与 ASan 三张栈观察它 |
-| RAII / 守卫 | [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)、[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)、[《并发（上）》](/cpp-concurrency-part-1-thread-local-and-guards.html)、[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html) | 《值、引用与所有权》管资源<br/>《模板与泛型编程》的 `[&]` 以"同步调用完"为安全条件<br/>《宏与静态注册（上）》用它替代 `finally`<br/>《并发、内存模型、TLS 与守卫》推广到上下文并删掉拷贝移动<br/>《与 Python 之间》里变成 `py::object` 与 `gil_scoped_release` |
+| `intrusive_ptr` 引用计数 | [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)、[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)、[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)、[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《值、引用与所有权》定义所有权<br/>《多态（下）》用它持有 `OperatorKernel`<br/>《并发、内存模型、TLS 与守卫》给内存序与 64 位合并字段<br/>《与 Python 之间》让它与 `Py_INCREF` 联动<br/>《构建、调试与测试工具链》用 325 个测试与 ASan 三张栈观察它 |
+| RAII / 守卫 | [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)、[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)、[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)、[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html) | 《值、引用与所有权》管资源<br/>《模板与泛型编程》的 `[&]` 以"同步调用完"为安全条件<br/>《宏与静态注册（上）》用它替代 `finally`<br/>《并发、内存模型、TLS 与守卫》推广到上下文并删掉拷贝移动<br/>《与 Python 之间》里变成 `py::object` 与 `gil_scoped_release` |
 | 编译期 vs 运行期分派 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)、[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)、[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html) | 《模板与泛型编程》按 dtype（`switch` 到编译期）<br/>《多态（下）》按 device（类型擦除）<br/>《宏与静态注册（下）》填表（静态注册、torchgen）<br/>《与 Python 之间》从 Python 经 boxed 路径进表 |
 | 符号可见性与链接 | [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)、[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)、[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《编译模型》给概念<br/>《宏与静态注册（下）》给静态注册的失效条件与 typeinfo 导出<br/>《与 Python 之间》推进到三层 ABI<br/>《构建、调试与测试工具链》用 `RTLD_GLOBAL`、ODR 检测与版本矩阵兜底 |
 | `TORCH_CHECK` 与 `c10::Error` | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)、[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《宏与静态注册（上）》说为什么是宏、抛的是什么<br/>《与 Python 之间》说怎么翻译到 Python<br/>《模板与泛型编程》的 `default`/`data_ptr` 走同一条路<br/>《构建、调试与测试工具链》给 `TORCH_SHOW_CPP_STACKTRACES` 与 lint 规则 |
-| `thread_local` 与 TLS 传播 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《并发（下）》](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html)、[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html) | 《模板与泛型编程》说 `parallel_for` 的 lambda 只碰裸指针<br/>《并发、内存模型、TLS 与守卫》说新线程不继承、`ThreadLocalState` 显式传播<br/>《与 Python 之间》的 GIL 是"全局一把"与 TLS 的对照 |
+| `thread_local` 与 TLS 传播 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)、[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html) | 《模板与泛型编程》说 `parallel_for` 的 lambda 只碰裸指针<br/>《并发、内存模型、TLS 与守卫》说新线程不继承、`ThreadLocalState` 显式传播<br/>《与 Python 之间》的 GIL 是"全局一把"与 TLS 的对照 |
 | C++17 与 v2.10.0 基线 | [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)、[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)、[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)、[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《编译模型》与《工程布局》在 `CMakeLists.txt` 确认 `CMAKE_CXX_STANDARD 17`<br/>《值、引用与所有权》的 mini-c10 用 `-std=c++17` 编译<br/>《模板与泛型编程》说 concepts 源码树未用<br/>《与 Python 之间》说 `cpp_extension` 传 `-std=c++17`<br/>《构建、调试与测试工具链》说扩展的标准要跟 PyTorch 走 |
 
 Table: 贯穿八篇的概念及其关系
@@ -303,7 +303,7 @@ Table: 贯穿八篇的概念及其关系
 | `TORCH_CHECK(x.is_floating_point())` 之后 `AT_DISPATCH_FLOATING_TYPES` 一定能处理 | `Half`/`BFloat16` 也是浮点，但不在 `FLOATING_TYPES` 的两个 `case` 里 | 要支持它们换 `AT_DISPATCH_FLOATING_TYPES_AND2(kHalf, kBFloat16, ...)` | [第三篇：模板与泛型编程](/cpp-templates-and-generic-programming.html) |
 | Dispatcher 是 `Map<DispatchKey, Kernel>` 加接口虚调用 | `KernelFunction` 是函数指针 + 模板适配器的手工类型擦除，`lookup` 是一次数组下标 | 全程无虚调用；签名一致性靠 `CppSignature` 校验 | [《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html) |
 | 算子编译链接都没报错，所以一定注册上了 | 静态库里没被引用的注册 `.o` 被链接器静默丢弃 | 用 `--whole-archive`/`-force_load` 或动态库；`nm -C` 看 `TORCH_LIBRARY` 符号在不在 | [《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html) |
-| 主线程 `no_grad` 里启动的线程也在 `no_grad` 下 | `thread_local` 新线程不继承，worker 读到默认值 `True` | 用 `at::ThreadLocalState` + `ThreadLocalStateGuard` 显式传播 | [第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-part-1-thread-local-and-guards.html) |
+| 主线程 `no_grad` 里启动的线程也在 `no_grad` 下 | `thread_local` 新线程不继承，worker 读到默认值 `True` | 用 `at::ThreadLocalState` + `ThreadLocalStateGuard` 显式传播 | [第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-part-2-thread-local-and-parallelism.html) |
 | 放掉 GIL 后不能再用参数里的 Tensor | GIL 保护的是解释器状态不是 C++ 内存；`at::Tensor` 是 C++ 对象 | 不能碰 `PyObject*`、不能 `Py_INCREF/DECREF`、不能让 `py::object` 析构；C++ 值随便用 | [第七篇：与 Python 之间](/cpp-python-binding-part-2-abi.html) |
 | 在 PyTorch 2.10 上要给扩展传 `-D_GLIBCXX_USE_CXX11_ABI=1` 才安全 | v2.10.0 已删掉这个开关，只有编译器默认一种 ABI；显式传 `=0` 反而制造 `__cxx11` 类 undefined symbol | 不传；≤ 2.7 才需要与 `torch._C._GLIBCXX_USE_CXX11_ABI` 一致 | [第七篇：与 Python 之间](/cpp-python-binding-part-2-abi.html) |
 | 越界一个字节程序会崩，测试过了就没有内存错误 | 未定义行为默认什么都不发生，数据悄悄错；只检查插了桩的代码 | ASan 构建跑一遍相关测试，CI 里先跑"故意崩"自检确认 ASan 生效 | [第八篇：构建、调试与测试工具链](/cpp-build-debug-and-test-toolchain.html) |
@@ -411,7 +411,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   [《并发（下）》](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html)：`parallel_for` 的工作线程来自 OpenMP 线程池，不继承调用线程的 `thread_local`，在 worker 上 `GradMode::is_enabled()` 读到的是默认值 `True`，那个 tensor 算子会建 autograd 图；PyTorch 自己在进入 kernel 前用 `ThreadLocalState` 打包、worker 里用 `ThreadLocalStateGuard` 恢复，但循环体里的算子调用不在这条保护下。[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)：`parallel_for` 的 lambda 体只应碰裸指针和标量，不调 tensor 算子。[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)：把 `data_ptr` 取出来在循环体里用——裸指针是借用，`parallel_for` 返回前 `x_c` 还活着所以安全。改法是把算子调用移到 `parallel_for` 外面，循环体只做逐元素运算。
+   [《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)：`parallel_for` 的工作线程来自 OpenMP 线程池，不继承调用线程的 `thread_local`，在 worker 上 `GradMode::is_enabled()` 读到的是默认值 `True`，那个 tensor 算子会建 autograd 图；PyTorch 自己在进入 kernel 前用 `ThreadLocalState` 打包、worker 里用 `ThreadLocalStateGuard` 恢复，但循环体里的算子调用不在这条保护下。[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)：`parallel_for` 的 lambda 体只应碰裸指针和标量，不调 tensor 算子。[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)：把 `data_ptr` 取出来在循环体里用——裸指针是借用，`parallel_for` 返回前 `x_c` 还活着所以安全。改法是把算子调用移到 `parallel_for` 外面，循环体只做逐元素运算。
 
    </details>
 

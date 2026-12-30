@@ -512,7 +512,7 @@ Vectorized<float> inline operator+(const Vectorized<float>& a, const Vectorized<
         });
 ```
 
-假设有 20 个 `float`，AVX2 下向量版跑 2 次，算完 16 个，剩下 4 个不够一组，由标量版逐个算。怎样切块、怎样分给多个线程，都由 `cpu_kernel_vec` 负责，多线程的部分在[《并发（下）》](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html)里讲。
+假设有 20 个 `float`，AVX2 下向量版跑 2 次，算完 16 个，剩下 4 个不够一组，由标量版逐个算。怎样切块、怎样分给多个线程，都由 `cpu_kernel_vec` 负责，多线程的部分在[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)里讲。
 
 ## 五、`TORCH_CHECK`
 
