@@ -101,7 +101,7 @@ flowchart TB
 
 ### GPT-2 真实的头在看什么
 
-![GPT-2 small 处理 The cat sat on the mat because it was tired：第 4 层第 11 头看上一个词，第 3 头把 it 指回 cat（0.84）](/img/in-post/transformer-01-gpt2-attention-heads.svg){: style="max-height: 400px"}
+![GPT-2 small 处理 The cat sat on the mat because it was tired：第 4 层第 11 头看上一个词，第 3 头大多在看 cat（it 那一行 0.84）](/img/in-post/transformer-01-gpt2-attention-heads.svg){: style="max-height: 400px"}
 
 <!-- v -->
 
@@ -346,7 +346,7 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 ![显存随时间的变化（示意）：训练连续三步的锯齿，一次请求里 KV cache 一级级上涨](/img/in-post/transformer-02-memory-over-time.svg){: style="max-height: 500px"}
 
 <aside class="notes" markdown="1">
-示意图，不按比例。Llama-3-8B、上下文 8K：训练的一步（B = 1）参数 16 GB、梯度 32 GB、优化器状态 96 GB、激活值 41 GiB，合计约 188 GB；推理一个 8K 的请求 KV cache 1 GiB，48 个这样的请求 48 GiB。
+示意图，不按比例。Llama-3-8B、上下文 8K：训练的一步（B = 1）参数 16 GB、梯度 32 GB、优化器状态 96 GB、激活值 41 GiB。梯度和激活值不同时占满，峰值在前向结束时，约 156 GB；推理一个 8K 的请求 KV cache 1 GiB，48 个这样的请求 48 GiB。
 </aside>
 
 <!-- v -->
@@ -644,7 +644,7 @@ flowchart LR
 ![切断不同的层之后 basketball 的概率](/img/in-post/inside-a-trained-gpt2-heads-layers-and-ablation-fact-cuts.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /inside-a-trained-gpt2-heads-layers-and-ablation.html 第七章。Michael Jordan plays the sport of。左边 Michael 在第 0 个位置，切断它也拿走了存放多余权重的地方，结果不能信；右边句首加 endoftext 后：凑齐主语在 0～2 层，FFN 在前几层，搬运在 7 层以后。只试了两句话，Eiffel Tower 那句的 FFN 一步分不清是不是第 0 层 FFN 的普遍作用。
+原文 /inside-a-trained-gpt2-heads-layers-and-ablation.html 第七章。Michael Jordan plays the sport of。左边 Michael 在第 0 个位置，切断它也拿走了存放多余权重的地方，结果不能信；右边句首加 endoftext 后：凑齐主语主要靠第 0 层，FFN 在前几层，搬运从第 9 层开始。对照：最后一个 token 看不到 plays、the、sport，切 8～10、9～11 层概率仍在 0.5 左右。只试了两句话，Eiffel Tower 那句的 FFN 一步分不清是不是第 0 层 FFN 的普遍作用。
 </aside>
 
 <!-- v -->

@@ -275,17 +275,31 @@ Q 不用存。位置 $$i$$ 的 q 只在算位置 $$i$$ 的输出时用一次，�
 
 {% include anim.html name="transformer-token-journey-inference-kv-append-steps" title="prefill 写入 cache、decode 只算新 token 一行并追加的逐步演示（缩小为 d = 4 单头，prefill 3 个 token、decode 1 个）" %}
 
-### 5. 代码：attention 里加三行
+### 5. 代码：attention 里接上旧的 K、V
 
-读写都发生在 attention 里，算出 q、k、v 之后、打分之前：
+读写 cache 发生在 attention 里，算出 q、k、v 之后、打分之前。mask 也要跟着取对应的几行：
 
-```python title='KV cache 只在 attention 里加三行'
+```python title='attention 里：接上旧的 K、V，mask 取最后 T 行'
 if cache["k"] is not None:                               # decode：把旧 K、V 接在前面
     k = torch.cat([cache["k"], k], dim=2)                # [B, h, 旧长度 + 1, d_h]
     v = torch.cat([cache["v"], v], dim=2)
 cache["k"], cache["v"] = k, v                            # 存回去，下一步接着用
-att = (q @ k.transpose(-2, -1)) / math.sqrt(d_h)         # q 只有 1 行，k 有全部历史
+S = k.size(2)                                            # K 的行数：已有的 token 加上这次送进的 T 个
+att = (q @ k.transpose(-2, -1)) / math.sqrt(d_h)         # [B, h, T, S]：decode 时 T = 1
+att = att.masked_fill(mask[:, :, S - T:S, :S] == 0, float("-inf"))   # 下三角 mask 的最后 T 行、前 S 列
 ```
+
+还有一处在 attention 之外：新 token 查位置表时，行号要从 cache 里已有的 token 数算起。
+
+```python title='模型的 forward 里：位置编号从已有的 token 数算起'
+pos = torch.arange(pos_offset, pos_offset + T)           # prefill：pos_offset = 0；decode：已有的 token 数
+x = wte(idx) + wpe(pos)
+```
+
+**说明**：
+
+- **位置编号漏改，程序不报错，结果却是错的。** decode 每步只送进 1 个 token，仍写 `torch.arange(T)` 的话，编号永远是 0，每个新 token 都被当成序列的第一个。
+- **mask 取哪几行**：prefill 时 $$S = T$$，取到的就是整张下三角。decode 时 $$T = 1$$，取到的是第 $$S - 1$$ 行，这一行全是 1，一个格子都不遮：历史 token 都在新 token 的左边。
 
 用不用 cache，生成的序列必须完全相同，不同就是实现错了：
 
@@ -470,7 +484,7 @@ Table: 生成长度与 KV cache 的加速比（prompt 256 个 token，同一次�
 **说明**：
 
 - 每步从 0.691 ms 涨到 0.840 ms，多了 0.15 ms。新 token 的 q 要和 cache 里全部 K 打分，cache 越长打分越多。
-- 其中约 0.06 ms 来自 `torch.cat`：[第四章第 5 节](#5-代码attention-里加三行)那三行每步都新建一个张量，把整份旧 cache 复制过去。推理引擎预先分配好显存，新 token 的 K、V 直接写进去，这一项就固定在 0.019 ms。
+- 其中约 0.06 ms 来自 `torch.cat`：[第四章第 5 节](#5-代码attention-里接上旧的-kv)的 `torch.cat` 每步都新建一个张量，把整份旧 cache 复制过去。推理引擎预先分配好显存，新 token 的 K、V 直接写进去，这一项就固定在 0.019 ms。
 
 ### 6. 代价：每个 token 都要占一份显存
 
@@ -619,7 +633,7 @@ Table: 裁掉最左边 1 个 token 之后，留下的每个 token 的位置编�
 - nanoGPT 的 `generate` 本来就不用 cache，每步都重算整段，所以裁左边对它没有额外的代价。
 
 > [!NOTE] 推理服务不在生成中途这样滑动
-> 以 vLLM v0.27.1 为例，prompt 加上请求的输出长度超过上限时直接返回错误；生成过程中长到上限，这个请求就结束，返回已经生成的部分。
+> 以 vLLM v0.35.0 的 OpenAI 兼容接口为例：prompt 至少要给输出留下 1 个 token 的位置，否则返回错误。prompt 放得下，但加上请求的 `max_tokens` 超过上限时不报错，输出长度截到剩下的位置数；生成到那里，这个请求就结束，返回已经生成的部分。
 
 ## 八、训练与推理对照：同一张结构图的三种走法
 
@@ -652,7 +666,7 @@ Table: 裁掉最左边 1 个 token 之后，留下的每个 token 的位置编�
 - 列数四行都一样：Q、K、V 每行 $$d_h = 4$$ 个数，由模型结构决定。变的只有行数，也就是这一次前向送进了几个 token。
 - 训练和 prefill 的 Q、K 行数相同，打分表是方的。第 $$i$$ 行是位置 $$i$$ 的 q 给每个位置的 k 打的分，右上三角是它右边的位置，被 mask 遮掉。
 - 有 cache 的 decode 是唯一 Q 和 K 行数不同的走法：Q 只有新 token 的 1 行，K、V 是 cache 里的 3 行加新算的 1 行。打分表的 4 格都在新 token 的左边或者是它自己，没有要遮的。
-- 第三行和第四行算出的最后一行完全相同（[第四章第 5 节](#5-代码attention-里加三行)验证过）。KV cache 省掉的就是第四行里红色的格子：Q、K、V 各 3 行，打分表的前 3 行。
+- 第三行和第四行算出的最后一行完全相同（[第四章第 5 节](#5-代码attention-里接上旧的-kv)验证过）。KV cache 省掉的就是第四行里红色的格子：Q、K、V 各 3 行，打分表的前 3 行。
 - 没有 cache 时红色的部分每一步都要重算，而且每步多一行：下一步是 5 个 token、打分表 $$5 \times 5$$。
 - 两种框是两种「留下」。橙色虚线框里的都是激活值，为这一步的反向留着，反向结束就释放；绿色框里的 K、V 为后面每一步 decode 留着，请求结束才释放。
 - 图里画的是一段、一个头的那一份。训练时这样的有 $$2 \times 2 = 4$$ 份（2 段、2 个头），推理时 2 份；两层各有一套。
@@ -664,7 +678,7 @@ Table: 裁掉最左边 1 个 token 之后，留下的每个 token 的位置编�
 | 送进的 token 数 | 10 | 3 | 1 | 4 |
 | 每层打分表的格数（所有头） | 100 | 18 | 8 | 32 |
 | 其中被 mask 遮掉 | 40 | 6 | 0 | 12 |
-| 读的参数 | 1,952 | 1,952 | 1,952 | 1,952 |
+| 读的参数 | 1,928 | 1,912 | 1,896 | 1,920 |
 | 从 KV cache 读的数 | 0 | 0 | 96 | 0 |
 | 用到的 logits 行数 | 10 | 1 | 1 | 1 |
 | 前向之后 | 反向、更新 | 采样 | 采样 | 采样 |
@@ -675,7 +689,7 @@ Table: 玩具模型上四种走法一次前向的计算量
 
 - attention 之外的方框都是每个 token 各算各的，计算量与送进的 token 数成正比：10、3、1、4。
 - 打分表的格数是「Q 的行数 × K 的行数」再乘头数和段数。训练和 prefill 的打分表随序列长度按平方增长；有 cache 的 decode 一步只有 1 行，随 cache 里的 token 数线性增长。
-- 不管送进几个 token，一次前向都要把 1,952 个参数全部读一遍。训练读一遍算 10 个 token，decode 读一遍只算 1 个，[第六章第 2 节](#2-prefill-计算密集decode-访存密集)的「访存密集」就是这样来的。
+- 不管送进几个 token，一次前向都要把 1,952 个参数几乎全部读一遍，只有位置表里没用到的行不读（每行 8 个数）。训练读一遍算 10 个 token，decode 读一遍只算 1 个，[第六章第 2 节](#2-prefill-计算密集decode-访存密集)的「访存密集」就是这样来的。
 - 有 cache 的 decode 还要把 cache 里的 K、V 全部读一遍：这里是 2 层 × K、V 两份 × 3 个 token × 8 维 = 96 个数，每生成一个 token 多 32 个。
 - prefill 算出 3 行 logits，只用最后 1 行。前两个位置没有白算：它们的 K、V 进了 cache，后面每一步 decode 都要读。
 - 训练的一步在前向之后还有反向和更新，反向的计算量约是前向的两倍。推理没有这两步。
@@ -703,15 +717,16 @@ Table: 两条动态线上的六种中间量与状态：何时产生、存在哪�
 
 玩具模型的 KV cache 只有 96 个数，看不出量级。换成 Llama-3-8B、上下文 8K，条长按 GB 画：
 
-![Llama-3-8B、上下文 8K 时显存里放了什么（条长按 GB 画）：训练的一步（B = 1、T = 8192）是参数 16 GB、梯度 32 GB、优化器状态 96 GB、激活值 41 GiB，合计约 188 GB；prefill 一个 8K 的请求是参数 16 GB 加 KV cache 1 GiB；decode 每生成 1 个 token，KV cache 再加 128 KiB；同时服务 48 个这样的请求，KV cache 是 48 GiB，合计约 68 GB](/img/in-post/transformer-02-memory-bars-llama3.svg)
+![Llama-3-8B、上下文 8K 时显存里放了什么（条长按 GB 画）：训练的一步（B = 1、T = 8192）画了两个时刻，前向结束时是参数 16 GB、优化器状态 96 GB、激活值 41 GiB，合计约 156 GB，这是峰值；反向结束时激活值已经释放，换成梯度 32 GB，合计约 144 GB；prefill 一个 8K 的请求是参数 16 GB 加 KV cache 1 GiB；decode 每生成 1 个 token，KV cache 再加 128 KiB；同时服务 48 个这样的请求，KV cache 是 48 GiB，合计约 68 GB](/img/in-post/transformer-02-memory-bars-llama3.svg)
 
 **说明**：
 
 - 训练那一条按常见配置算，叫混合精度：前向和反向用的参数是 bf16，每个 2 字节；梯度按 fp32 累加，每个 4 字节；优化器状态每个参数 12 字节，是一份 fp32 的参数加 m、v。Llama-3-8B 有 80.3 亿个参数，三项是 16 GB、32 GB、96 GB。
-- 激活值 41 GiB 是[《一个 token 的旅程（上）》的「为反向保存的东西」一节](/transformer-token-journey-training.html#3-为反向保存的东西激活值)算出的随 $$T$$ 线性增长的部分。朴素实现的 attention 权重表另有 128 GiB，没有画进去。
-- 训练的四段里只有激活值与 $$B \times T$$ 有关，其余三段只跟参数量有关。$$B = 1$$ 时合计已经是一张 80 GB 卡的两倍多。
+- **梯度和激活值不在同一时刻占满。** 前向结束时激活值最多，梯度还没有开始算；反向每走完一层，释放这一层的激活值、写下这一层的梯度。每层的激活值约 1.4 GB，梯度约 1 GB，所以反向途中合计一直在下降，峰值就在前向结束时，约 156 GB。
+- 激活值 41 GiB 是[《一个 token 的旅程（上）》的「为反向保存的东西」一节](/transformer-token-journey-training.html#3-为反向保存的东西激活值)算出的随 $$T$$ 线性增长的部分。朴素实现的 attention 权重表另有 128 GiB，fp32 的 logits 另有 3.9 GiB，都没有画进去。
+- 训练的四项里只有激活值与 $$B \times T$$ 有关，其余三项只跟参数量有关。$$B = 1$$ 时峰值已经接近两张 80 GB 的卡。
 - 推理在参数之外只有 KV cache。每个 token 128 KiB，一个 8K 的请求 1 GiB（[第六章第 6 节](#6-代价每个-token-都要占一份显存)），在图里是参数右边的一条细线。
-- 同样 8K 个 token，训练为反向留着的激活值（41 GiB）是推理时 KV cache（1 GiB）的 41 倍。把参数、梯度、优化器状态也算上，训练约 188 GB，推理约 17 GB，相差约 11 倍。
+- 同样 8K 个 token，训练为反向留着的激活值（41 GiB）是推理时 KV cache（1 GiB）的 41 倍。把参数、梯度、优化器状态也算上，训练的峰值约 156 GB，推理约 17 GB，相差约 9 倍。
 - 推理的显存是被并发的请求数撑大的：48 个 8K 的请求，KV cache 是 48 GiB，超过了参数本身。
 
 #### 4.3 什么时候涨、什么时候放
@@ -726,7 +741,7 @@ Table: 两条动态线上的六种中间量与状态：何时产生、存在哪�
 - 训练没有跨步累积的东西：下一步换一个 batch，锯齿的形状不变。显存够不够，看的是一步里的峰值。
 - 推理的前向也有中间结果，但 `torch.no_grad()` 下没有计算图持有它们，每一站的输出传给下一站之后就释放。图里只画了 prefill 那一次；decode 每步只算 1 个 token，中间结果很小，没有画。
 - KV cache 只涨不落。prefill 一次写入整个 prompt 的份，之后每步多一个 token 的份，中途不能丢掉任何一段，请求结束时一次释放。显存够不够，看的是同时在生成的请求一共有多少个 token。
-- 图的高度是示意。真实比例见上一张图：训练的峰值是参数的十几倍，一个请求的 KV cache 只有参数的十六分之一。
+- 图的高度是示意。真实比例见上一张图：训练的峰值约是参数的 10 倍，一个请求的 KV cache 只有参数的十六分之一。
 
 ### 5. 三种走法的对照表
 
@@ -753,7 +768,7 @@ Table: 训练、prefill、decode 三种运转方式的差别
 - **KV cache**：causal 结构下旧 token 的 K、V 不随新 token 改变，算一次存下来；实测有 / 无 cache 输出完全一致、生成 256 个 token 快约 4 倍，生成越长加速比越大；代价是每层每 token 一份 K、V（Llama-3-8B 128 KiB / token）。
 - **prefill 与 decode**：prefill 一次算完 prompt（同训练的前向，只取最后位置），写满 cache，决定第一个字要等多久；之后每步 decode 只算 1 个 token。decode 一步读全部权重只算 1 个 token（GPT-2 small 在 A100 上读 0.12 ms、算 0.0008 ms），所以是访存密集。
 - **上下文长度**：推理时的序列不能超过上下文长度上限，不超过训练用过的最大 $$T$$ 效果才有保证（玩具模型 $$T = 5$$ 训练，位置 5 的 loss 是 5.031，比乱猜的 2.77 还高）。序列长到上限后裁掉最左边的 token，留下的 token 位置全变，cache 整体作废。
-- 训练、prefill、decode 是三种不同的运转形态，走的是同一张结构图、同一份参数。逐个方框看，差别集中在两处：位置 embedding 取第几行，attention 里 K、V 从哪里来、存到哪里去。此外还有 dropout、保存什么、瓶颈在哪的不同。KV cache 省掉的是旧 token 的 Q、K、V 和打分表里它们的那几行；训练的显存每一步涨落一次，峰值在前向结束时，推理的 KV cache 在一次请求里只涨不落（Llama-3-8B、8K：训练的一步约 188 GB，一个请求的 KV cache 1 GiB）。
+- 训练、prefill、decode 是三种不同的运转形态，走的是同一张结构图、同一份参数。逐个方框看，差别集中在两处：位置 embedding 取第几行，attention 里 K、V 从哪里来、存到哪里去。此外还有 dropout、保存什么、瓶颈在哪的不同。KV cache 省掉的是旧 token 的 Q、K、V 和打分表里它们的那几行；训练的显存每一步涨落一次，峰值在前向结束时，推理的 KV cache 在一次请求里只涨不落（Llama-3-8B、8K：训练的一步峰值约 156 GB，一个请求的 KV cache 1 GiB）。
 
 配套脚本都在 [ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)，只用 CPU：
 

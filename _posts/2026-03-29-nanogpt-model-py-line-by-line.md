@@ -265,7 +265,7 @@ class GPTConfig:
 
 Table: GPTConfig 的七个超参数
 
-默认值就是 GPT-2 small，只有一处不同：[`vocab_size`](#cfg-vocab) 填的是 50304，GPT-2 真实的词表是 50257。`block_size` 之所以是上限，是因为位置表有几行，就只认几个位置（[《Transformer 长什么样》的「两种给位置的方法」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-两种给位置的方法)）。
+默认值就是 GPT-2 small 的结构，有两处不同：[`vocab_size`](#cfg-vocab) 填的是 50304，GPT-2 真实的词表是 50257；`dropout` 填的是 0.0，GPT-2 训练时用的是 0.1。`block_size` 之所以是上限，是因为位置表有几行，就只认几个位置（[《Transformer 长什么样》的「两种给位置的方法」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-两种给位置的方法)）。
 
 > [!NOTE] 50304 是怎么来的
 > 50304 是 50257 向上取到 64 的倍数。GPU 做矩阵乘时按固定大小的小块处理，尺寸是 64 的倍数就能整块整块地算，lm_head 那个 $$768 \times V$$ 的矩阵乘法因此更快。多出来的 47 个编号永远不会出现在数据里，模型会学会给它们几乎为 0 的概率。从零训练时用 50304；`from_pretrained` 加载 GPT-2 权重时强制回 50257（[第十章](#2-from_pretrained)）。
@@ -944,7 +944,7 @@ Table: generate 循环体的六步
 
 `@torch.no_grad()` 让整个循环不建计算图，因为推理没有反向。
 
-**没有 KV cache**：第 ② 步每一轮都重新前向整段序列，用的是[《一个 token 的旅程（下）》的「朴素做法在浪费什么」一节](/transformer-token-journey-inference.html#1-朴素做法在浪费什么)说的朴素做法。换来的是代码简单；代价是生成 $$n$$ 个 token 要前向的位置总数随 $$n^2$$ 增长。
+**没有 KV cache**：第 ② 步每一轮都重新前向整段序列，用的是[《一个 token 的旅程（下）》的「朴素做法在浪费什么」一节](/transformer-token-journey-inference.html#1-朴素做法在浪费什么)说的朴素做法。换来的是代码简单；代价是生成 $$n$$ 个 token 要前向的位置总数随 $$n^2$$ 增长；序列长到 `block_size` 之后窗口不再变长，每个新 token 固定重算 `block_size` 个位置。
 
 ### 2. 温度与 top-k 手算
 
@@ -1031,7 +1031,7 @@ sd = model.state_dict()
 with torch.no_grad():
     for k in sd:
         if k.endswith(".bias"):
-            sd[k].zero_()                                   # 玩具模型没有偏置
+            sd[k].zero_()                                   # 手算时没有偏置，全部置 0
     sd["transformer.wte.weight"].copy_(wte)                 # lm_head 共用这张表，不用再拷
     sd["transformer.wpe.weight"].copy_(wpe)
     # !ref toy-ln +1
@@ -1162,15 +1162,20 @@ Table: GPT-2 的四个尺寸（参数量含位置表）
 
 装进真实的权重，就能**验证前面所有代码是对的**：结构与 GPT-2 有任何出入，输出就会对不上。给两边输入同一句话 The cat sat on the mat because it was，比较最后一个位置的 logits：
 
-| 比较项 | 结果 |
-|---|---|
-| 最大差 ÷ logits 的最大绝对值 | $$9 \times 10^{-5}$$ |
-| 分数最高的 token | 相同 |
-| nanoGPT 给出的前五名 | `so`、`too`、`a`、`hungry`、`the` |
+| 比较项 | nanoGPT 原样 | FFN 的激活函数换成 `nn.GELU(approximate="tanh")` |
+|---|---|---|
+| logits 的最大差 | $$1.4 \times 10^{-2}$$ | $$6.1 \times 10^{-5}$$ |
+| 最大差 ÷ logits 的最大绝对值（155） | $$9 \times 10^{-5}$$ | $$4 \times 10^{-7}$$ |
+| 分数最高的 token | 相同 | 相同 |
 
 Table: nanoGPT 与 HuggingFace GPT-2 的 logits 对拍
 
-剩下的差是浮点误差：两边做加法和乘法的先后次序不完全相同。
+**说明**：
+
+- nanoGPT 给出的前五名是 `so`、`too`、`a`、`hungry`、`the`。
+- **两边原来差的主要是 GELU 的算法。** GPT-2 训练时用的是 GELU 的 tanh 近似公式，HuggingFace 照着实现（配置里的 `gelu_new`）；nanoGPT 写的 `nn.GELU()` 是精确公式。换成同一个公式，差就缩小到原来的约 1/200。
+- **剩下的 $$4 \times 10^{-7}$$ 是浮点误差**：fp32 只有约 7 位有效数字，两边做加法和乘法的先后次序不完全相同。
+- 两个公式差得很小，不影响排第一的 token，所以直接用 nanoGPT 加载 GPT-2 权重没有问题。要逐位对照结果时，才需要换。
 
 ### 4. `crop_block_size`：把位置表切短
 

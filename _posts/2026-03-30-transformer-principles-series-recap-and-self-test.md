@@ -68,7 +68,7 @@ encoder-only（BERT）、decoder-only（GPT）、encoder-decoder（T5 / BART）�
 - 随机 $$q \cdot k$$ 的标准差 $$= \sqrt d$$（$$d = 128$$ 时 11.3）；分数差 10 时 softmax 是 $$(0.99995, 0.00005)$$、梯度约 0.00005，除以 $$\sqrt{128}$$ 后是 $$(0.71, 0.29)$$、梯度 0.21。
 - LayerNorm 手算：$$(2, 4, 4, 6) \to (-1.41, 0, 0, 1.41)$$，均值与方差沿 $$d$$ 那一维算，每个 token 各算各的。
 - GPT-2 small：12 层 × 7.09M + embedding 38.6M + 位置表 0.79M + `ln_f` 1,536 = 124,439,808；FFN 占一层 66.6%、embedding 占总量 31.6%；每层 attention 四个矩阵合计 2,362,368。
-- GPT-2 真实的头：第 4 层第 11 头看上一个词、第 3 头把 it 指回 cat（0.84）。
+- GPT-2 真实的头：第 4 层第 11 头看上一个词、第 3 头大多在看 cat（it 那一行 0.84）。
 
 **常见误解**：「参数主要在 attention 里」（FFN 是 2/3，attention 的打分、softmax、加权求和本身没有参数）；「mask 给了位置信息所以不用位置编码」（mask 只说谁在左边，不说在左边第几个）；「多头增加算量」（$$h$$ 个小乘法 = 一个大乘法，只多 $$W_O$$）；「多头是把输入的 768 维分给 12 个头」（切的是投影之后的结果，每个头都从完整的 768 维读入）。
 
@@ -128,7 +128,7 @@ AdamW 为每个参数另存两个滑动平均 m、v，用它们决定改多少�
 
 **常见误解**：「三个独立的 Linear 与一个 `c_attn` 数学上不同」（等价，合并只为一次 GEMM）；「推理时 lm_head 也要算全部位置」（只算最后一个）；「`c_proj` 的特殊初始化是玄学」（$$2L$$ 个子层写完，残差流最后的大小不随层数变）；「`transpose` 之后直接 `view` 就行」（不连续，要先 `contiguous()`）。
 
-### 5. 第六篇：手搓 GPT（下）：nanoGPT train.py 与训一个会续写的模型
+### 5. 第五篇：手搓 GPT（下）：nanoGPT train.py 与训一个会续写的模型
 
 **核心问题**：从一个 1.1 MB 的文本文件到一个能续写它的模型，中间每一步的代码在哪、为什么那样写？把层数从 4 改到 2 或 8，loss 和速度各会怎样？
 
@@ -163,7 +163,7 @@ AdamW 为每个参数另存两个滑动平均 m、v，用它们决定改多少�
 2. 层：把每一层之后的向量接上 `lm_head`，平均 loss 逐层下降。最后的分数由 27 个部件的分数相加得到，没有哪个部件单独给出答案。
 3. 照抄前文：L4H11 先让每个位置记下前一个 token，L5H5 等五个 induction head 再据此找到上一次出现的位置，把后面的 token 抄过来。关掉 L4H11，五个头的得分一起下降。
 4. 关掉部件：置零会连固定的输出一起拿走，要看它针对输入做的事，应换成平均值。缺一整类部件，模型几乎不能用；单独关一层或一个头，loss 大多只增加 0.1 以内，第 0 层的 FFN 是例外（+3.37）。
-5. 一条知识：Michael Jordan plays the sport of 这句话里，0～2 层的 attention 凑齐主语，前几层的 FFN 起作用，7 层以后的 attention 搬到最后一个 token。
+5. 一条知识：Michael Jordan plays the sport of 这句话里，第 0 层的 attention 凑齐主语，前几层的 FFN 起作用，第 9 层起的 attention 搬到最后一个 token。
 
 **必记**：
 
@@ -274,7 +274,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   无 cache：第 $$k$$ 步算 $$500 + k$$ 个位置，$$\sum_{k=1}^{500}(500 + k) = 250{,}000 + 125{,}250 = 375{,}250$$。有 cache：prefill 500 + decode 500 = 1000。差 375 倍；只比 decode 阶段则是 375,250 对 500。[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)实测用的是 prompt 256、生成 256，位置数相差 192 倍，只快 4.2 倍：模型很小，一次前向的耗时大部分是每次调用的固定开销。
+   无 cache：第 1 步送进 500 个 token 的 prompt，之后每步多 1 个，$$\sum_{k=0}^{499}(500 + k) = 250{,}000 + 124{,}750 = 374{,}750$$ 个位置。有 cache：prefill 算 500 个位置，抽出第 1 个 token；其余 499 个 token 各 decode 一步，一共 999。差约 375 倍。[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)实测用的是 prompt 256、生成 256，位置数相差 192 倍，只快 4.2 倍：模型很小，一次前向的耗时大部分是每次调用的固定开销。
 
    </details>
 
@@ -364,7 +364,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   [《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)的三行加在[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html) `CausalSelfAttention.forward` 里：`split` / 拆头之后把 cache 里的 K、V 沿 token 维接在前面、存回，再用新 token 的 Q 去打分；decode 那一步 Q 只有 1 行，看全部历史天然满足 causal，不需要 mask 矩阵。`GPT.forward` 的位置要接着历史长度往后数（`pos` 从已缓存的 token 数开始，否则 `wpe` 给的位置是错的）。`generate` 改成先对整段 prompt 做一次 prefill，之后每步只喂新抽出的 1 个 token。改完的验证方法就是《一个 token 的旅程（下）》那条：有 / 无 cache 的生成逐 token 一致。
+   [《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)的 cache 读写加在[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html) `CausalSelfAttention.forward` 里：`split` / 拆头之后把 cache 里的 K、V 沿 token 维接在前面、存回，再用新 token 的 Q 去打分；decode 那一步 Q 只有 1 行，看全部历史天然满足 causal，不需要 mask 矩阵。`GPT.forward` 的位置要接着历史长度往后数（`pos` 从已缓存的 token 数开始，否则 `wpe` 给的位置是错的）。`generate` 改成先对整段 prompt 做一次 prefill，之后每步只喂新抽出的 1 个 token。改完的验证方法就是《一个 token 的旅程（下）》那条：有 / 无 cache 的生成逐 token 一致。
 
    </details>
 
@@ -392,7 +392,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 存每层每个 token 的 K、V，形状 $$[B, h_{kv}, T, d_h]$$，不存 Q；(2) 成立的前提是 causal：旧 token 的 $$x$$ 只依赖前文，新 token 不改变它们的 K、V，一层层往上都成立；(3) 省的是 decode 每步重算整段，500 + 500 的例子里前向位置从 375,250 降到 1000，实测 256 + 256 快 4.2 倍；(4) 花的是显存，Llama-3-8B 128 KiB / token，8K 上下文 1 GiB；(5) 有 / 无 cache 输出必须逐 token 一致，这是验证实现的方法。
+   **答案要点**：(1) 存每层每个 token 的 K、V，形状 $$[B, h_{kv}, T, d_h]$$，不存 Q；(2) 成立的前提是 causal：旧 token 的 $$x$$ 只依赖前文，新 token 不改变它们的 K、V，一层层往上都成立；(3) 省的是 decode 每步重算整段，500 + 500 的例子里前向位置从 374,750 降到 999，实测 256 + 256 快 4.2 倍；(4) 花的是显存，Llama-3-8B 128 KiB / token，8K 上下文 1 GiB；(5) 有 / 无 cache 输出必须逐 token 一致，这是验证实现的方法。
    **追问方向**：双向模型为什么不能用；GQA 怎样把 KV 头从 32 减到 8 省 4 倍；decode 为什么访存密集（读一遍权重只算一个 token）。
    **好答案与一般答案的区别**：一般答案说「缓存之前算过的结果」；好答案说清为什么只有 causal 模型能缓存、为什么不存 Q，并能按层数 × 2 × KV 头 × 维度 × 字节当场算出大小。
 
@@ -458,7 +458,7 @@ Table: 常见误区与正确说法
 
 Table: 掌握程度的判据
 
-通关标准：A 组至少 8 题、B 组至少 4 题、C 组每题能说出一半以上要点。没过的部分回到第二章对应篇的「必记」，再回该篇正文；形状说不清的先回[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)，把六种部件的输入输出形状重画一遍——其余六篇的形状都是从那张图推出来的。
+通关标准：A 组至少 8 题、B 组至少 4 题、C 组每题能说出一半以上要点。没过的部分回到第二章对应篇的「必记」，再回该篇正文；形状说不清的先回[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)，把六种部件的输入输出形状重画一遍——其余五篇的形状都是从那张图推出来的。
 
 ## 六、下一步
 
