@@ -128,11 +128,10 @@ flowchart LR
     C["<b>_C</b><br/>Python 的入口"] --> P["<b>libtorch_python</b><br/>Python 绑定"] --> T["<b>libtorch</b><br/>空壳"] --> CPU["<b>libtorch_cpu</b><br/>• Tensor<br/>• 算子"] --> C10["<b>libc10</b><br/>最底层的类型"]
 ```
 
-- `torch::Tensor` 是 `at::Tensor`，在 `libtorch_cpu.so` 里
-- 传 Python 的 `torch.Tensor`，要加 `libtorch_python.so`
+用了谁的函数就链接谁；传 Python 的 `torch.Tensor`，要加 `libtorch_python`
 
 <aside class="notes" markdown="1">
-原文 /cpp-project-layout-namespaces-libraries-and-cmake.html。不确定时用 nm -DC 查。头文件里用到的依赖写 PUBLIC，只在 .cpp 里用到的写 PRIVATE。import torch 先加载 libtorch_global_deps.so，再加载 _C。
+原文 /cpp-project-layout-namespaces-libraries-and-cmake.html。torch::Tensor 其实是 at::Tensor，在 libtorch_cpu.so 里。不确定时用 nm -DC 查。头文件里用到的依赖写 PUBLIC，只在 .cpp 里用到的写 PRIVATE。import torch 先加载 libtorch_global_deps.so，再加载 _C。
 </aside>
 
 ---
@@ -426,12 +425,10 @@ flowchart LR
 | `at::Tensor`、`std::vector`、数字 | `PyObject*` |
 | 自己加的 C++ 锁 | `py::object` 的拷贝和析构 |
 
-- 参数先全部转成 C++ 类型，再放开
-- C++ 线程要调 Python，先 `gil_scoped_acquire`
-- 先拿 GIL，再拿 C++ 的锁
+参数先全部转成 C++ 类型，再放开；先拿 GIL，再拿 C++ 的锁
 
 <aside class="notes" markdown="1">
-原文 /cpp-python-binding-part-1-refcount-gil-and-pybind11.html。第五章。GIL 保护的是 Python 对象，at::Tensor 是 C++ 对象。反过来拿锁会死锁：一个线程拿着 C++ 锁等 GIL，另一个拿着 GIL 等 C++ 锁。
+原文 /cpp-python-binding-part-1-refcount-gil-and-pybind11.html。第五章。C++ 自己的线程要调 Python，先 gil_scoped_acquire。GIL 保护的是 Python 对象，at::Tensor 是 C++ 对象。反过来拿锁会死锁：一个线程拿着 C++ 锁等 GIL，另一个拿着 GIL 等 C++ 锁。
 </aside>
 
 ---
