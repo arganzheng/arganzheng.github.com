@@ -1281,7 +1281,7 @@ def forward_cuda(self, x, residual=None):
 
 **说明**：
 
-- [第一个分支](#bi)只管{% include tip.html text="批不变模式" tip="环境变量 VLLM_BATCH_INVARIANT=1 打开：同一个请求的输出不随它和哪些请求拼成一个 batch 而变，逐位相同。做法是换成规约顺序固定的 kernel，代价是变慢。" url="/shared-memory-and-reduction.html#十归约顺序变了和就变" %}：打开时调 `rms_norm_batch_invariant`；
+- [第一个分支](#bi)只管{% include tip.html text="批不变模式" tip="环境变量 VLLM_BATCH_INVARIANT=1 打开：同一个请求的输出不随它和哪些请求拼成一个 batch 而变，逐位相同。做法是换成规约顺序固定的 kernel，代价是变慢。" url="/row-wise-reduction-shared-memory.html#十归约顺序变了和就变" %}：打开时调 `rms_norm_batch_invariant`；
 - 其余情况[转调 `forward_native`](#to-native)。方法体里没有出现 `torch.ops._C.rms_norm`；
 - 第二个参数 `residual` 是可选的：Llama 解码层里，除了第一层的第一次归一化，每次归一化之前都要先加残差，模型代码写成 `self.input_layernorm(hidden_states, residual)` 和 `self.post_attention_layernorm(hidden_states, residual)`，把「加残差」和归一化合成一次调用。本文只跟不带 `residual` 的调用。
 

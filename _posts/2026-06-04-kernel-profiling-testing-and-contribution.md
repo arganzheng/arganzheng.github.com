@@ -353,7 +353,7 @@ ncu-ui rms_full.ncu-rep
 
 ### 3. Memory Workload Analysis：访存模式对不对
 
-这一节回答的是[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)和[《共享内存与 reduction》](/shared-memory-and-reduction.html)的问题——合并、向量化、bank conflict——在真实硬件上的答案。
+这一节回答的是[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)和[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)的问题——合并、向量化、bank conflict——在真实硬件上的答案。
 
 **DRAM 吞吐（Memory Throughput，GB/s）**：直接与标称带宽比。同时看 DRAM 读写的总字节数，与理论最小字节数比：RMSNorm 一行 4096 BF16 读 8 KiB 写 8 KiB，8192 行是 128 MiB，如果 ncu 报出 DRAM 读了 200 MiB，说明有重复读——比如两遍 kernel 先算方差再归一化、而两遍之间行数据被从 L2 逐出。
 
@@ -692,7 +692,7 @@ flowchart TB
 
 ### 2. C++ 侧：TORCH_LIBRARY + TORCH_LIBRARY_IMPL
 
-下面是一个完整、可编译的最小示例。kernel 本身是[《共享内存与 reduction》](/shared-memory-and-reduction.html)的 RMSNorm：一个 block 处理一行，256 线程，warp shuffle 归约，BF16 输入、float 累加。为了让例子聚焦在注册机制上，加载是标量的（每线程 2 字节）；每线程 8 个 BF16 的向量化版本见[《共享内存与 reduction》的「RMSNorm kernel」一节](/shared-memory-and-reduction.html#3-rmsnorm-kernel)，它在 ncu 里的样子见[「一份典型 memory-bound kernel 的报告长什么样」一节](#7-一份典型-memory-bound-kernel-的报告长什么样)。
+下面是一个完整、可编译的最小示例。kernel 本身是[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)的 RMSNorm：一个 block 处理一行，256 线程，warp shuffle 归约，BF16 输入、float 累加。为了让例子聚焦在注册机制上，加载是标量的（每线程 2 字节）；每线程 8 个 BF16 的向量化版本见[《按行归约（上）——共享内存与 reduction》的「RMSNorm kernel」一节](/row-wise-reduction-shared-memory.html#3-rmsnorm-kernel)，它在 ncu 里的样子见[「一份典型 memory-bound kernel 的报告长什么样」一节](#7-一份典型-memory-bound-kernel-的报告长什么样)。
 
 ```cpp title="my_ops.cu：TORCH_LIBRARY + TORCH_LIBRARY_IMPL 注册 RMSNorm"
 // my_ops.cu
@@ -1054,7 +1054,7 @@ Table: compute-sanitizer 的四个工具与它们查的错误
 
 所以在 PyTorch 进程里跑 memcheck 要先关掉缓存分配器。PyTorch v2.10.0 的文档（`docs/source/notes/cuda.rst`）写明：缓存分配器会干扰显存检查工具，调试显存错误时设 `PYTORCH_NO_CUDA_MEMORY_CACHING=1`。这样每个 tensor 各自一次 `cudaMalloc`，最后一行那 2 字节就落在 `x` 的分配之外。另一个盲区：Compute Sanitizer 文档指出，global memory 的缓冲区可以在虚拟地址上首尾相接地分配，越过第一个缓冲区末尾的访问直接落进第二个，不算越界。数据大小恰好是分配粒度的倍数时就会这样，测试矩阵里 769、5125 这类奇数宽度让末尾留出余量。
 
-**shared memory 竞争：一个 block 循环处理多行。** rows 远大于 SM 数时，常把 kernel 改成 `for (long long row = blockIdx.x; row < rows; row += gridDim.x)`，一个 block 处理多行，`red[]` 在行与行之间复用。若循环末尾不加 `__syncthreads()`，warp 0 可能已经进入下一行、把自己的部分和写进 `red[0]`，而 warp 7 还没读出上一行的 `red[0]`（图下半）。这要 warp 7 在 barrier 2 之后迟迟没被调度才会发生，测试里几乎碰不上；racecheck 看到「读 `red[0]` 与下一次写 `red[0]` 之间没有 barrier」就报 WAR hazard，不需要它真的发生。[《共享内存与 reduction》的 `block_reduce_sum`](/shared-memory-and-reduction.html#2-归约模板) 开头那次 `__syncthreads()` 防的就是这个。
+**shared memory 竞争：一个 block 循环处理多行。** rows 远大于 SM 数时，常把 kernel 改成 `for (long long row = blockIdx.x; row < rows; row += gridDim.x)`，一个 block 处理多行，`red[]` 在行与行之间复用。若循环末尾不加 `__syncthreads()`，warp 0 可能已经进入下一行、把自己的部分和写进 `red[0]`，而 warp 7 还没读出上一行的 `red[0]`（图下半）。这要 warp 7 在 barrier 2 之后迟迟没被调度才会发生，测试里几乎碰不上；racecheck 看到「读 `red[0]` 与下一次写 `red[0]` 之间没有 barrier」就报 WAR hazard，不需要它真的发生。[《按行归约（上）——共享内存与 reduction》的 `block_reduce_sum`](/row-wise-reduction-shared-memory.html#2-归约模板) 开头那次 `__syncthreads()` 防的就是这个。
 
 **未初始化读：工作区用 `at::empty` 而不是 `at::zeros`。** 一行很长、拆给几个 block 用 `atomicAdd` 往同一个 FP32 工作区里累加平方和时，工作区必须先清零。用 `at::empty` 分配，读到的是这块显存上一次被谁用过：单独跑一个用例时可能恰好是 0，测试通过；在服务进程里复用了缓存块就算错。initcheck 报出对这块 global memory 的未初始化读；同样要关掉缓存分配器，否则上一个 tensor 写过的字节都算「已初始化」。
 

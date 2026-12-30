@@ -1,15 +1,15 @@
 ---
 layout: post
 series: gpu-kernel-engineering
-title: "GPU Kernel 工程（06）：softmax 与 LayerNorm"
-subtitle: "Softmax and LayerNorm: Reductions Beyond a Single Sum"
+title: "GPU Kernel 工程（06）：按行归约（下）——softmax 与 LayerNorm"
+subtitle: "Row-wise Reduction, Part 2: Softmax and LayerNorm"
 date: 2026-05-29 12:00:00
 tags: [CUDA, GPU, AI, AI-Infra]
 catalog: true
 updated: 2026-12-30
 ---
 
-归约分两篇讲，这是第二篇。[《共享内存与 reduction》](/shared-memory-and-reduction.html)搭好了骨架：每个线程先累加自己那一段，warp 内用 shuffle 合并，再经共享内存汇总成整行的一个数；一行放得进一个 warp 的寄存器就交给一个 warp，放不下就交给一个 block。那里只写了 RMSNorm，合并两份部分和就是做一次加法。
+归约分两篇讲，这是第二篇。[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)搭好了骨架：每个线程先累加自己那一段，warp 内用 shuffle 合并，再经共享内存汇总成整行的一个数；一行放得进一个 warp 的寄存器就交给一个 warp，放不下就交给一个 block。那里只写了 RMSNorm，合并两份部分和就是做一次加法。
 
 这一篇还走这条路，把加法换掉。softmax 和 LayerNorm 也要先对整行做归约，但麻烦一些：
 
@@ -176,14 +176,14 @@ $$
 
 先合谁后合谁，数学上结果都一样，所以能放进上一篇的归约骨架，只把加法换成这个公式。缩小到 4 个 lane、8 个元素，逐步看：
 
-{% include anim.html name="softmax-and-layernorm-online-merge" title="online softmax 在 warp 内并行合并 (m, l) 的逐步演示（缩小为 4 个 lane、d = 8）" %}
+{% include anim.html name="row-wise-reduction-softmax-and-layernorm-online-merge" title="online softmax 在 warp 内并行合并 (m, l) 的逐步演示（缩小为 4 个 lane、d = 8）" %}
 
 > [!NOTE] Java 经验参照：Stream.reduce 的 identity、accumulator 与 combiner
 > 三参数的 `Stream.reduce(identity, accumulator, combiner)` 和这里一一对应：identity 是空状态 $$(-\infty, 0)$$，accumulator 是「吃进一个元素」，combiner 是两份状态的合并。
 >
 > Javadoc 要求 combiner 满足结合律，identity 是它的单位元，并且先把元素变成一份状态再合并，与直接吃进去结果相同。这里都成立：$$(-\infty, 0)$$ 吃进 $$x$$ 得到 $$(x, 1)$$，再和 $$(m, l)$$ 合并，就是单步更新公式。所以并行流可以随便切分，GPU 上也可以随便分给线程。
 >
-> 对不上的地方：这些条件是对精确的数学说的。GPU 上用 FP32 计算，切分方式不同，最后几位会不同，原因见[《共享内存与 reduction》的「归约顺序变了，和就变」一章](/shared-memory-and-reduction.html#十归约顺序变了和就变)。
+> 对不上的地方：这些条件是对精确的数学说的。GPU 上用 FP32 计算，切分方式不同，最后几位会不同，原因见[《按行归约（上）——共享内存与 reduction》的「归约顺序变了，和就变」一章](/row-wise-reduction-shared-memory.html#十归约顺序变了和就变)。
 
 ### 3. 空状态与 −∞
 
@@ -389,7 +389,7 @@ bool softmax_bf16(__nv_bfloat16* out, const __nv_bfloat16* in, int rows, int d,
 
 ### 2. 什么时候真的省一次读
 
-![长行 softmax 的三遍写法与 online 写法各搬几遍数据](/img/in-post/softmax-and-layernorm-passes.svg)
+![长行 softmax 的三遍写法与 online 写法各搬几遍数据](/img/in-post/row-wise-reduction-softmax-and-layernorm-passes.svg)
 
 以训练时的 logits 为例，4096 行、每行 128256 个 BF16，整个矩阵搬一遍是 1.05 GB，A100 上 0.53 ms：
 
@@ -500,7 +500,7 @@ $$
 
 教科书里有一个公式，一遍就能算出方差：同时累加 $$\sum x$$ 和 $$\sum x^2$$，最后 $$\sigma^2 = E[x^2] - E[x]^2$$。数学上没错，用 FP32 算却可能错得离谱。拿 3 个数看：
 
-![两个约一百万的数相减，方差只剩最后几位](/img/in-post/softmax-and-layernorm-cancellation.svg)
+![两个约一百万的数相减，方差只剩最后几位](/img/in-post/row-wise-reduction-softmax-and-layernorm-cancellation.svg)
 
 两个几乎相等的大数相减，前面相同的位全抵消了，只剩最后几位，而那几位本来就是舍入过的。这叫**相消**。元素一多，累加过程还会再丢几位：
 
@@ -546,7 +546,7 @@ $$
 
 $$M_2$$ 的第三项补上的是：两组各自以自己的均值为中心，合起来以后中心变了，距离也变了。
 
-![两个线程的 Welford 状态合并成一个](/img/in-post/softmax-and-layernorm-welford-merge.svg)
+![两个线程的 Welford 状态合并成一个](/img/in-post/row-wise-reduction-softmax-and-layernorm-welford-merge.svg)
 
 于是归约的骨架还是不变，一组数从两个变成三个。三个做法放在一起：
 
@@ -729,7 +729,7 @@ Table: softmax 的时间（A100，估计，非实测）
 
 ## 九、本文小结
 
-这里把《共享内存与 reduction》和本篇合起来收尾。
+这里把《按行归约（上）》和本篇合起来收尾。
 
 ### 1. 执行全貌回顾
 
@@ -764,12 +764,12 @@ Table: softmax 与 LayerNorm 里各中间结果的产生者、存放位置、寿
 
 | 次序 | 要决定的事 | 怎么定 | 在哪里讲 |
 |---:|---|---|---|
-| 1 | 最快能多快 | 读写的字节数除以带宽。8192 × 4096 的 BF16 读一遍写一遍，A100 上 67 µs | [上一篇第二章](/shared-memory-and-reduction.html#二先算下界一行-rmsnorm) |
+| 1 | 最快能多快 | 读写的字节数除以带宽。8192 × 4096 的 BF16 读一遍写一遍，A100 上 67 µs | [上一篇第二章](/row-wise-reduction-shared-memory.html#二先算下界一行-rmsnorm) |
 | 2 | 每份部分结果是几个数、怎样合并 | RMSNorm 一个，softmax 两个，LayerNorm 三个；用 FP32 | [第三章](#三online-softmax一遍求出最大值与指数和)、[第七章](#七layernorm方差怎样算才准) |
-| 3 | 一行交给 warp 还是 block | 看一行放不放得进一个 warp 的寄存器 | [上一篇第七章](/shared-memory-and-reduction.html#七一行交给一个-block还是一个-warp)、[第四章](#四短行一行一个-warp) |
-| 4 | 部分结果怎样汇总 | warp 内 shuffle；跨 warp 经共享内存，再 shuffle 一次 | [上一篇第五章](/shared-memory-and-reduction.html#五reduction-的六个版本) |
+| 3 | 一行交给 warp 还是 block | 看一行放不放得进一个 warp 的寄存器 | [上一篇第七章](/row-wise-reduction-shared-memory.html#七一行交给一个-block还是一个-warp)、[第四章](#四短行一行一个-warp) |
+| 4 | 部分结果怎样汇总 | warp 内 shuffle；跨 warp 经共享内存，再 shuffle 一次 | [上一篇第五章](/row-wise-reduction-shared-memory.html#五reduction-的六个版本) |
 | 5 | 整行放不下时读几遍 | 能一遍求出的统计量就合成一遍，再读一遍写出 | [第五章](#五长行一行一个-block用-online) |
-| 6 | 结果要不要与 batch 无关 | 要的话，线程数和拆法只能由 $$d$$ 决定 | [上一篇第十章](/shared-memory-and-reduction.html#十归约顺序变了和就变) |
+| 6 | 结果要不要与 batch 无关 | 要的话，线程数和拆法只能由 $$d$$ 决定 | [上一篇第十章](/row-wise-reduction-shared-memory.html#十归约顺序变了和就变) |
 | 7 | 怎样测 | 逐元素比较之外，softmax 还要查行和与 $$-\infty$$ | [第八章](#八测试与量级) |
 
 Table: 按行归约的 kernel 要依次做的七个决定

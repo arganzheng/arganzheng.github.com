@@ -508,7 +508,7 @@ A100 没有 FP8 Tensor Core。FP8 权重在 Ampere 上只能是**存储格式**�
 
 ### 5. 动态量化 kernel：absmax reduction + cast，以及与 RMSNorm 的融合
 
-per-token 动态量化就是[《共享内存与 reduction》的「reduction 的六个版本」](/shared-memory-and-reduction.html#五reduction-的六个版本)的一个变体：一行 $$d$$ 个元素，先归约出 $$\max_k \lvert x_k \rvert$$，算 $$s = \max / 448$$（或 $$/127$$），再把每个元素除以 $$s$$、饱和、转 FP8 写出。一行 4 个数的例子：absmax 是 4.48，$$s = 4.48 / 448 = 0.01$$；E4M3 只有 3 位尾数，$$[32, 64)$$ 里的间隔是 4、$$[128, 256)$$ 里是 16，所以 37 和 230 都要舍入：
+per-token 动态量化就是[《按行归约（上）——共享内存与 reduction》的「reduction 的六个版本」](/row-wise-reduction-shared-memory.html#五reduction-的六个版本)的一个变体：一行 $$d$$ 个元素，先归约出 $$\max_k \lvert x_k \rvert$$，算 $$s = \max / 448$$（或 $$/127$$），再把每个元素除以 $$s$$、饱和、转 FP8 写出。一行 4 个数的例子：absmax 是 4.48，$$s = 4.48 / 448 = 0.01$$；E4M3 只有 3 位尾数，$$[32, 64)$$ 里的间隔是 4、$$[128, 256)$$ 里是 16，所以 37 和 230 都要舍入：
 
 | $$x$$ | $$x / s$$ | E4M3 编码值 | 反量化 $$s \cdot q$$ | 相对误差 |
 |---:|---:|---:|---:|---:|
@@ -1455,7 +1455,7 @@ vLLM v0.20.0 csrc 导读：
 - `csrc/activation_kernels.cu`、`layernorm_kernels.cu`、`pos_encoding_kernels.cu`、`fused_qknorm_rope_kernel.cu`
 - `csrc/cache_kernels.cu`（reshape_and_cache / _flash）、`csrc/moe/`、`csrc/sampler.cu`、`topk.cu`
 
-到这里，decoder layer 的 kernel 全集已经凑齐：[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的 elementwise、[《共享内存与 reduction》](/shared-memory-and-reduction.html)与[《softmax 与 LayerNorm》](/softmax-and-layernorm.html)的 norm 与 softmax、[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)与[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)的 GEMM、[《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html)的 attention、本篇的 RoPE、SiLU-mul、fused norm、INT4 GEMV 与 KV 写入。它们能跑通一个 layer 的前向、能与 PyTorch eager 对照正确性。但"能跑"与"能进 vLLM 主线"之间还有一段距离：怎么用 Nsight Compute 确认离 Roofline 还有多远、怎么写 `opcheck` 通得过的测试、怎么用 `TORCH_LIBRARY` 注册成算子并让 `torch.compile` 认识它、怎么处理多架构编译。这是[《剖析、测试与贡献——把 kernel 做成产品》](/kernel-profiling-testing-and-contribution.html)的内容。
+到这里，decoder layer 的 kernel 全集已经凑齐：[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的 elementwise、[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)与[《按行归约（下）——softmax 与 LayerNorm》](/row-wise-reduction-softmax-and-layernorm.html)的 norm 与 softmax、[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)与[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)的 GEMM、[《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html)的 attention、本篇的 RoPE、SiLU-mul、fused norm、INT4 GEMV 与 KV 写入。它们能跑通一个 layer 的前向、能与 PyTorch eager 对照正确性。但"能跑"与"能进 vLLM 主线"之间还有一段距离：怎么用 Nsight Compute 确认离 Roofline 还有多远、怎么写 `opcheck` 通得过的测试、怎么用 `TORCH_LIBRARY` 注册成算子并让 `torch.compile` 认识它、怎么处理多架构编译。这是[《剖析、测试与贡献——把 kernel 做成产品》](/kernel-profiling-testing-and-contribution.html)的内容。
 
 ## 十一、自测
 

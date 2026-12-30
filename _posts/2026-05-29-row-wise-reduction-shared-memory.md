@@ -1,8 +1,8 @@
 ---
 layout: post
 series: gpu-kernel-engineering
-title: "GPU Kernel 工程（05）：共享内存与 reduction"
-subtitle: "Shared Memory and Reductions"
+title: "GPU Kernel 工程（05）：按行归约（上）——共享内存与 reduction"
+subtitle: "Row-wise Reduction, Part 1: Shared Memory"
 tags: [CUDA, GPU, AI, AI-Infra]
 catalog: true
 updated: 2026-12-30
@@ -28,14 +28,14 @@ RMSNorm、softmax、LayerNorm 走的是同一条路：每个线程先处理自�
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：两篇的共同主线与分工：本篇搭好归约的骨架，下一篇换掉合并的内容
 flowchart TB
-    subgraph P1["本篇《共享内存与 reduction》：骨架怎么搭"]
+    subgraph P1["本篇《按行归约（上）》：骨架怎么搭"]
         direction TB
         A1["<b>线程之间怎样交换数据</b><br/>• 跨 warp：共享内存<br/>• warp 内：shuffle"]
         A2["<b>几百份部分和怎样合成一个数</b><br/>• 线程内累加，两级 shuffle<br/>• 一行交给 block 还是 warp"]
         A3["<b>RMSNorm：每份一个数，合并用加法</b><br/>完整 kernel、源码、归约顺序"]
         A1 --> A2 --> A3
     end
-    subgraph P2["下一篇《softmax 与 LayerNorm》：合并的内容怎么换"]
+    subgraph P2["下一篇《按行归约（下）》：合并的内容怎么换"]
         direction TB
         B1["<b>softmax：每份两个数</b><br/>• 最大值与指数和<br/>• 一行放不下时少读一遍"]
         B2["<b>LayerNorm：每份三个数</b><br/>• 个数、均值、离差平方和<br/>• 方差怎样算才准"]
@@ -51,7 +51,7 @@ flowchart TB
 | 篇 | 回答的问题 | 写出的 kernel |
 |---|---|---|
 | 本篇 | 部分和分散在几百个线程里，怎样用最小的代价合成一个数 | RMSNorm、残差加 + RMSNorm |
-| [《softmax 与 LayerNorm》](/softmax-and-layernorm.html) | 要合并的不止一个数、先后还有依赖时怎么办 | 短行 softmax、长行 online softmax |
+| [《按行归约（下）——softmax 与 LayerNorm》](/row-wise-reduction-softmax-and-layernorm.html) | 要合并的不止一个数、先后还有依赖时怎么办 | 短行 softmax、长行 online softmax |
 
 Table: 两篇的分工
 
@@ -186,7 +186,7 @@ if (threadIdx.x == 0)               // 读：线程 0 读所有人的格子
   out[blockIdx.x] = part[0] + part[1] + part[2] + part[3];
 ```
 
-![一个 block 的 4 个线程经共享内存求 1 到 16 的和：部分和写进 part，同步，线程 0 汇总](/img/in-post/shared-memory-and-reduction-exchange.svg)
+![一个 block 的 4 个线程经共享内存求 1 到 16 的和：部分和写进 part，同步，线程 0 汇总](/img/in-post/row-wise-reduction-shared-memory-exchange.svg)
 
 **说明**：
 
@@ -246,7 +246,7 @@ A100 每个 SM 有 192 KB 片上存储，共享内存和 L1 缓存合用。其�
 
 **每个 block 用得越多，同时驻留的 block 越少。** block 落到 SM 上时，硬件从这块内存里划出它要的一份，block 结束才收回：
 
-![A100 一个 SM 的 192 KB 分给 L1 和各个 block 的共享内存：每 block 32 KB 放 5 个，48 KB 放 3 个](/img/in-post/shared-memory-and-reduction-capacity.svg)
+![A100 一个 SM 的 192 KB 分给 L1 和各个 block 的共享内存：每 block 32 KB 放 5 个，48 KB 放 3 个](/img/in-post/row-wise-reduction-shared-memory-capacity.svg)
 
 **说明**：
 
@@ -275,7 +275,7 @@ __syncthreads();
 
 **代价：大家都等最慢的那个 warp。**
 
-![一次 __syncthreads() 的等待代价（4 个 warp 时间线）](/img/in-post/shared-memory-and-reduction-sync-wait.svg)
+![一次 __syncthreads() 的等待代价（4 个 warp 时间线）](/img/in-post/row-wise-reduction-shared-memory-sync-wait.svg)
 
 图里 warp 2 因为 cache miss 晚到，另外 3 个 warp 只能空等。浪费的时间是每个 warp 到达后等了多久，加起来。1024 个线程的 block 有 32 个 warp，一个 warp 晚到 500 个周期，另外 31 个就各等 500 个周期。所以第五章的优化有一大半是在减少栅栏的次数。
 
@@ -295,7 +295,7 @@ $$
 
 最常见的例子是按列访问二维数组。`tile[32][32]` 里，线程 $$t$$ 访问 `tile[t][k]`，字地址是 $$32t + k$$，bank 是 $$(32t + k) \bmod 32 = k$$，和 $$t$$ 无关。32 个线程全撞在一个 bank 上：
 
-![tile[32][32] 各元素所在的 bank](/img/in-post/shared-memory-and-reduction-bank-32.svg)
+![tile[32][32] 各元素所在的 bank](/img/in-post/row-wise-reduction-shared-memory-bank-32.svg)
 
 **说明**：
 
@@ -318,7 +318,7 @@ __shared__ float tile[32][33];   // 每行多一个字
 // bank = (t * 33 + k) % 32 = (t + k) % 32   ← 32 个线程落在 32 个不同 bank
 ```
 
-![tile[32][33] 各元素所在的 bank](/img/in-post/shared-memory-and-reduction-bank-33.svg)
+![tile[32][33] 各元素所在的 bank](/img/in-post/row-wise-reduction-shared-memory-bank-33.svg)
 
 每往下一行，第 0 列就向右错开一个 bank，按列读的 32 个线程落在 32 个不同的 bank。代价是每行浪费 1 个字（1/33），行宽也不再是 2 的幂。
 
@@ -333,7 +333,7 @@ __device__ __forceinline__ int swz(int r, int c) { return c ^ (r & 31); }
 
 用 8 × 8 的数组、8 个 bank 演示。每格写的是存放在这里的**逻辑列号**：
 
-![8×8 tile 的 swizzle 布局](/img/in-post/shared-memory-and-reduction-swizzle.svg)
+![8×8 tile 的 swizzle 布局](/img/in-post/row-wise-reduction-shared-memory-swizzle.svg)
 
 **说明**：
 
@@ -361,7 +361,7 @@ Table: warp shuffle 的四条指令
 
 用后两种都能求和，结果落在哪里不同：
 
-![8 个 lane 上 __shfl_down_sync 与 __shfl_xor_sync 归约的数值](/img/in-post/shared-memory-and-reduction-shfl-down-xor.svg)
+![8 个 lane 上 __shfl_down_sync 与 __shfl_xor_sync 归约的数值](/img/in-post/row-wise-reduction-shared-memory-shfl-down-xor.svg)
 
 **说明**：
 
@@ -386,7 +386,7 @@ Z;
 
 区别在于「执行到哪里了」这个状态存几份。这个状态叫程序计数器（PC），是下一条要执行的指令的地址。图里是 lane 0–3 正要执行 B 的那一刻：
 
-![Volta 前后 warp 的执行状态（示意）：之前整个 warp 一个 PC、一个 mask、一个分支栈；之后每个线程有自己的 PC 和调用栈](/img/in-post/shared-memory-and-reduction-its-state.svg)
+![Volta 前后 warp 的执行状态（示意）：之前整个 warp 一个 PC、一个 mask、一个分支栈；之后每个线程有自己的 PC 和调用栈](/img/in-post/row-wise-reduction-shared-memory-its-state.svg)
 
 **说明**：
 
@@ -395,7 +395,7 @@ Z;
 
 执行的先后因此不同：
 
-![同一段发散代码在 Volta 前后的执行顺序：之前两路串行、if 之后必定汇合；之后两路可交错，要靠 __syncwarp() 显式汇合](/img/in-post/shared-memory-and-reduction-its-timeline.svg)
+![同一段发散代码在 Volta 前后的执行顺序：之前两路串行、if 之后必定汇合；之后两路可交错，要靠 __syncwarp() 显式汇合](/img/in-post/row-wise-reduction-shared-memory-its-timeline.svg)
 
 **说明**：
 
@@ -428,7 +428,7 @@ float got = __shfl_down_sync(0xffffffffu, v_all, 1);
 if (i < n) v = got;
 ```
 
-![最后一个 warp 只有 lane 0–27 满足 i < n 时，__shfl_down_sync(mask, v, 1) 的三种写法](/img/in-post/shared-memory-and-reduction-partial-warp-shfl.svg)
+![最后一个 warp 只有 lane 0–27 满足 i < n 时，__shfl_down_sync(mask, v, 1) 的三种写法](/img/in-post/row-wise-reduction-shared-memory-partial-warp-shfl.svg)
 
 **说明**：
 
@@ -511,7 +511,7 @@ for (int s = blockDim.x / 2; s > 0; s >>= 1) {
 
 第一轮前 512 个线程各加上后 512 个，第二轮前 256 个加上后 256 个，活跃的永远是最前面连续的一段：
 
-![v1 与 v2 在 8 个元素上的归约树](/img/in-post/shared-memory-and-reduction-reduction-trees.svg)
+![v1 与 v2 在 8 个元素上的归约树](/img/in-post/row-wise-reduction-shared-memory-reduction-trees.svg)
 
 **说明**：
 
@@ -706,7 +706,7 @@ flowchart TB
 
 RMSNorm、softmax、LayerNorm 都是**按行归约**：输入有 $$R$$ 行，每行 $$d$$ 个元素，每行独立算出一个数，再用到这一行上。一行可以交给一个 block，也可以交给一个 warp：
 
-![block-per-row 与 warp-per-row 的线程分配](/img/in-post/shared-memory-and-reduction-row-mapping.svg)
+![block-per-row 与 warp-per-row 的线程分配](/img/in-post/row-wise-reduction-shared-memory-row-mapping.svg)
 
 | | 一行一个 block | 一行一个 warp |
 |---|---|---|
@@ -730,7 +730,7 @@ Table: 一行一个 block 与一行一个 warp
 | 4096 | 128 | 168 | 12 | 一行一个 block |
 | 128256 | 4008 | 放不下，上限 255 | — | 一行一个 block，而且要重读 |
 
-Table: 行长与选择（BF16 输入、转成 float 留在寄存器；寄存器数是《softmax 与 LayerNorm》里 warp 版 softmax 的编译结果，128 线程的 block）
+Table: 行长与选择（BF16 输入、转成 float 留在寄存器；寄存器数是《按行归约（下）》里 warp 版 softmax 的编译结果，128 线程的 block）
 
 **说明**：
 
@@ -748,7 +748,7 @@ Table: 行长与选择（BF16 输入、转成 float 留在寄存器；寄存器�
 
 BF16 只有 8 位有效数字。把 4096 个 1 加起来：
 
-![4096 个 1 在 BF16 与 FP32 累加器里逐个相加](/img/in-post/shared-memory-and-reduction-bf16-stall.svg)
+![4096 个 1 在 BF16 与 FP32 累加器里逐个相加](/img/in-post/row-wise-reduction-shared-memory-bf16-stall.svg)
 
 真实的数据也一样。用 Python 模拟 4096 个标准正态随机数的平方和，精确值约 4077，BF16 逐个累加停在 2016，只有一半。分给 256 个线程再两两合并，误差能降到 0.4% 以内，但误差大小要看怎么拆，不能依赖它。
 
@@ -802,7 +802,7 @@ __device__ __forceinline__ T block_reduce_sum(T v, T* shared) {
 
 取 $$d = 4096$$，一行一个 block，256 个线程，每个线程读 2 次、每次 16 字节（8 个 BF16）。整行因此留在寄存器里，缩放时不用再读。缩小到 4 个 warp、每个 warp 4 个 lane，逐步看一遍：
 
-{% include anim.html name="shared-memory-and-reduction-row-path" title="RMSNorm 一行的数据路径逐步演示（缩小为 4 warp × 4 lane、d = 32）" %}
+{% include anim.html name="row-wise-reduction-shared-memory-row-path" title="RMSNorm 一行的数据路径逐步演示（缩小为 4 warp × 4 lane、d = 32）" %}
 
 ```cpp title="rmsnorm.cu：一行一个 block，每线程一次读 8 个 BF16"
 // rmsnorm.cu
@@ -900,7 +900,7 @@ x = rmsnorm(h) * gamma    # 下一个子层的输入
 
 分开是两个 kernel。合成一个，`h` 加完就在寄存器里，不用再从 HBM 读回来：
 
-![加残差与 RMSNorm 分开和融合时每个元素的 HBM 流量](/img/in-post/shared-memory-and-reduction-residual-fusion.svg)
+![加残差与 RMSNorm 分开和融合时每个元素的 HBM 流量](/img/in-post/row-wise-reduction-shared-memory-residual-fusion.svg)
 
 流量少 20%，还少一次 launch。改动只在第一遍，其余和上面的 kernel 一样：
 
@@ -1169,7 +1169,7 @@ Table: ReduceOp 的三级（PyTorch v2.14.0）
 
 `atomicAdd` 返回加之前的值，所以看到 `gridDim.y - 1` 的就是最后一个。HBM 上那两个数组在几个时刻的内容：
 
-![Reduce.cuh 跨 block 一级的 staging buffer 与 semaphores：最后到达的 block 写入前、写入后与读回](/img/in-post/shared-memory-and-reduction-reduce-staging.svg)
+![Reduce.cuh 跨 block 一级的 staging buffer 与 semaphores：最后到达的 block 写入前、写入后与读回](/img/in-post/row-wise-reduction-shared-memory-reduce-staging.svg)
 
 **说明**：
 
@@ -1255,7 +1255,7 @@ Table: 同一行 8 个平方值在不同线程数下的 FP32 和
 
 所以同一行放在 1 行的 batch 里和放在 300 行的 batch 里，加法的先后不同：
 
-![vLLM v0.35.0 的 rms_norm 按 num_tokens 选线程数时同一行平方和的累加顺序（示意，FP32）](/img/in-post/shared-memory-and-reduction-batch-invariance.svg)
+![vLLM v0.35.0 的 rms_norm 按 num_tokens 选线程数时同一行平方和的累加顺序（示意，FP32）](/img/in-post/row-wise-reduction-shared-memory-batch-invariance.svg)
 
 **说明**：
 
@@ -1389,7 +1389,7 @@ Table: 共享内存速查
 
 Table: 本篇 kernel 的时间（推算与估计，非实测）
 
-到这里骨架搭好了，但只试过最简单的情形：RMSNorm 合并的是一个数，用加法就行。[《softmax 与 LayerNorm》](/softmax-and-layernorm.html)要合并的是两个、三个数一组：softmax 要最大值和指数和，LayerNorm 要均值和方差。归约的骨架不变，换的是「两份部分结果怎样合成一份」。
+到这里骨架搭好了，但只试过最简单的情形：RMSNorm 合并的是一个数，用加法就行。[《按行归约（下）——softmax 与 LayerNorm》](/row-wise-reduction-softmax-and-layernorm.html)要合并的是两个、三个数一组：softmax 要最大值和指数和，LayerNorm 要均值和方差。归约的骨架不变，换的是「两份部分结果怎样合成一份」。
 
 ## 十二、自测
 

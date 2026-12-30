@@ -60,9 +60,9 @@ flowchart LR
     class A,B,C,D,E c;
 ```
 
-- **逐步演示**：讲算法、数据结构、软硬件怎么配合的地方，有的图下面带一条播放条。点「播放」或「下一步」，数据一格一格地动起来，每一步下面有一句说明和对应的那行代码；← → 逐步，空格播放 / 暂停，进度条可以点着跳。没开始播放时，图上是全部走完的样子，可以当普通的图看。试试这张，它来自[《GPU Kernel 工程（05）：共享内存与 reduction》](/shared-memory-and-reduction.html)，演示一行数据怎么在 16 个线程之间求和：
+- **逐步演示**：讲算法、数据结构、软硬件怎么配合的地方，有的图下面带一条播放条。点「播放」或「下一步」，数据一格一格地动起来，每一步下面有一句说明和对应的那行代码；← → 逐步，空格播放 / 暂停，进度条可以点着跳。没开始播放时，图上是全部走完的样子，可以当普通的图看。试试这张，它来自[《GPU Kernel 工程（05）：共享内存与 reduction》](/row-wise-reduction-shared-memory.html)，演示一行数据怎么在 16 个线程之间求和：
 
-{% include anim.html name="shared-memory-and-reduction-row-path" title="按行归约的数据路径逐步演示（缩小为 4 warp × 4 lane、d = 32）" %}
+{% include anim.html name="row-wise-reduction-shared-memory-row-path" title="按行归约的数据路径逐步演示（缩小为 4 warp × 4 lane、d = 32）" %}
 
 - **公式**用 KaTeX 渲染，比如 Ring AllReduce 每张卡的通信量是 $$2\frac{N-1}{N}S$$，与卡数 $$N$$ 基本无关。
 

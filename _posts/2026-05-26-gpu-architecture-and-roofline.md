@@ -493,7 +493,7 @@ H100 对应的数字：shared/L1 每 SM 256 KB（shared 最大 228 KB），L2 50
 ### 2. 每一级是给谁用的
 
 - **寄存器**：每个线程私有，由编译器分配。写代码的人不能直接控制，但代码结构会影响它：一个线程同时持有的中间结果越多，寄存器越多，occupancy 越低。
-- **shared memory**：一个 block 内所有线程共享，由程序员显式管理。它是 block 内线程交换数据、反复使用同一份数据的地方：求和时放各线程的部分和，矩阵乘时放一小块 A 和 B。用法见[《共享内存与 reduction》](/shared-memory-and-reduction.html)。
+- **shared memory**：一个 block 内所有线程共享，由程序员显式管理。它是 block 内线程交换数据、反复使用同一份数据的地方：求和时放各线程的部分和，矩阵乘时放一小块 A 和 B。用法见[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)。
 - **L1**：和 shared memory 是同一块 SRAM，对程序员透明，主要用来合并对全局内存的读取。
 - **L2**：整卡共享，所有 SM 到 HBM 的流量都经过它。多个 block 读同一份数据时，后面的读由 L2 供给，HBM 的实际流量因此更小。
 - **HBM**：kernel 输入输出的来源和去处。多数 AI kernel 的极限，就是把输入从 HBM 读一遍、把输出写一遍要花的时间。

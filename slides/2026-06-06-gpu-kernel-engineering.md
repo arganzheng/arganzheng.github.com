@@ -336,7 +336,7 @@ m = \max(m_a, m_b),\qquad l = l_a e^{m_a - m} + l_b e^{m_b - m}
 $$
 
 <aside class="notes" markdown="1">
-原文 /shared-memory-and-reduction.html。online softmax 的合并公式是 FlashAttention 的核心（[《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html)）。
+原文 /row-wise-reduction-shared-memory.html。online softmax 的合并公式是 FlashAttention 的核心（[《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html)）。
 结论原文：4096 维 RMSNorm 是 memory-bound 的，naive 慢 10 倍是**归约的形态**；shared 汇总跨 warp 的部分和，**warp shuffle 在寄存器里 5 步完成 warp 内归约**，sync 10 次 → 1 次；online softmax 让一次遍历就够。
 </aside>
 
@@ -358,20 +358,20 @@ flowchart LR
 
 ### 缩小到 4 warp × 4 lane 走一遍
 
-![按行归约的数据路径（缩小为 4 warp × 4 lane、d = 32）](/img/in-post/shared-memory-and-reduction-row-path.svg)
+![按行归约的数据路径（缩小为 4 warp × 4 lane、d = 32）](/img/in-post/row-wise-reduction-shared-memory-row-path.svg)
 
 <aside class="notes" markdown="1">
-原文 /shared-memory-and-reduction.html 总览，原文里这张图可以逐步播放。32 个 x 分两次读进 16 个线程的 buf[0]、buf[1]，线程 0 的平方和是 3² + (−1)² = 10；warp 内 off = 2、off = 1 两步 shuffle 后四个 warp 的和是 49、28、36、15；lane 0 写 red[wid]，__syncthreads()；线程 0 到 3 读回，warp 0 再归约得 128；线程 0 写回 red[0]，再 __syncthreads()，所有线程读到 128，rstd = rsqrt(128 / 32) = 0.5；第二遍 y = x × 0.5。真实规模是 256 线程、32 lane、shuffle 5 步。
+原文 /row-wise-reduction-shared-memory.html 总览，原文里这张图可以逐步播放。32 个 x 分两次读进 16 个线程的 buf[0]、buf[1]，线程 0 的平方和是 3² + (−1)² = 10；warp 内 off = 2、off = 1 两步 shuffle 后四个 warp 的和是 49、28、36、15；lane 0 写 red[wid]，__syncthreads()；线程 0 到 3 读回，warp 0 再归约得 128；线程 0 写回 red[0]，再 __syncthreads()，所有线程读到 128，rstd = rsqrt(128 / 32) = 0.5；第二遍 y = x × 0.5。真实规模是 256 线程、32 lane、shuffle 5 步。
 </aside>
 
 <!-- v -->
 
 ### online softmax：4 个 lane 两两合并 (m, l)
 
-![online softmax 在 warp 内并行合并 (m, l)（缩小为 4 个 lane、d = 8）](/img/in-post/softmax-and-layernorm-online-merge.svg){: style="max-height: 460px"}
+![online softmax 在 warp 内并行合并 (m, l)（缩小为 4 个 lane、d = 8）](/img/in-post/row-wise-reduction-softmax-and-layernorm-online-merge.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /softmax-and-layernorm.html 第三章，原文里这张图可以逐步播放。x = [1, 3, 2, 5, 0, 4, 6, 1]，lane t 持有 x[t] 与 x[t + 4]。局部 (m, l)：(1, 1.3679)、(4, 1.3679)、(6, 1.0183)、(5, 1.0183)；off = 2 合并时 max 小的一方乘 e^(Δm)，lane 0 是 1.3679 × e⁻⁵ + 1.0183 ≈ 1.0275；off = 1 之后 4 个 lane 都是 (6, 1.5873)。真实 32 个 lane 合并 5 步。
+原文 /row-wise-reduction-softmax-and-layernorm.html 第三章，原文里这张图可以逐步播放。x = [1, 3, 2, 5, 0, 4, 6, 1]，lane t 持有 x[t] 与 x[t + 4]。局部 (m, l)：(1, 1.3679)、(4, 1.3679)、(6, 1.0183)、(5, 1.0183)；off = 2 合并时 max 小的一方乘 e^(Δm)，lane 0 是 1.3679 × e⁻⁵ + 1.0183 ≈ 1.0275；off = 1 之后 4 个 lane 都是 (6, 1.5873)。真实 32 个 lane 合并 5 步。
 </aside>
 
 <!-- v -->
@@ -379,12 +379,12 @@ flowchart LR
 
 ### 批不变：规约顺序随 batch 变
 
-![vLLM v0.20.0 的 rms_norm 按 num_tokens 选线程数时同一行平方和的累加顺序（示意，FP32）](/img/in-post/shared-memory-and-reduction-batch-invariance.svg){: style="max-height: 420px"}
+![vLLM v0.20.0 的 rms_norm 按 num_tokens 选线程数时同一行平方和的累加顺序（示意，FP32）](/img/in-post/row-wise-reduction-shared-memory-batch-invariance.svg){: style="max-height: 420px"}
 
 **block 大小只看 d、不看行数，同一行在任何 batch 里逐位相同**
 
 <aside class="notes" markdown="1">
-原文 /shared-memory-and-reduction.html 第十章。FP32 里 2^24 + 1 = 2^24：8 个平方值 2^24 与 7 个 1，4 个线程得 2^24 + 6，2 个线程得 2^24 + 4，精确和 2^24 + 7。vLLM v0.20.0 的 rms_norm 在 d = 4096 BF16 时少于 256 行用 512 个线程、否则 256 个；Reduce.cuh 行少时把一行切给多个 block（ctas_per_output）。批不变写法：一行一个 block、拆法只看 d、树形写死、不用浮点原子加；测试用 atol = rtol = 0 比 255 行与 300 行。代价：Thinking Machines 2025-09 的博客里 Qwen-3-8B 1000 个请求 26 s → 55 s，改进 attention 后 42 s。
+原文 /row-wise-reduction-shared-memory.html 第十章。FP32 里 2^24 + 1 = 2^24：8 个平方值 2^24 与 7 个 1，4 个线程得 2^24 + 6，2 个线程得 2^24 + 4，精确和 2^24 + 7。vLLM v0.20.0 的 rms_norm 在 d = 4096 BF16 时少于 256 行用 512 个线程、否则 256 个；Reduce.cuh 行少时把一行切给多个 block（ctas_per_output）。批不变写法：一行一个 block、拆法只看 d、树形写死、不用浮点原子加；测试用 atol = rtol = 0 比 255 行与 300 行。代价：Thinking Machines 2025-09 的博客里 Qwen-3-8B 1000 个请求 26 s → 55 s，改进 attention 后 42 s。
 </aside>
 
 <!-- v -->

@@ -484,7 +484,7 @@ int64_t off_b = i0 * bs0 + i1 * bs1;
 
 Table: 用的次数与先 contiguous() 划算的条件
 
-只用一次就直接算。会反复用到，才先整理。另一个办法是在 kernel 里分块转置：把一小块搬进 shared memory，在里面转好再写出，读和写就都是连续的，这种用法见[《共享内存与 reduction》](/shared-memory-and-reduction.html)。
+只用一次就直接算。会反复用到，才先整理。另一个办法是在 kernel 里分块转置：把一小块搬进 shared memory，在里面转好再写出，读和写就都是连续的，这种用法见[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)。
 
 ### 4. TensorIterator 在 host 侧做了什么
 
@@ -1347,7 +1347,7 @@ Table: 三版 BF16 add（n = 2²⁸，下界 0.81 ms，估计值）
 
 Table: ATen elementwise kernel 的参数
 
-[《共享内存与 reduction》](/shared-memory-and-reduction.html)进入线程之间要协作的 kernel：对一行求和，要把 256 个线程各自的部分和加到一起，这需要 shared memory、warp shuffle 和 `__syncthreads()`。
+[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)进入线程之间要协作的 kernel：对一行求和，要把 256 个线程各自的部分和加到一起，这需要 shared memory、warp shuffle 和 `__syncthreads()`。
 
 ## 十、自测
 
