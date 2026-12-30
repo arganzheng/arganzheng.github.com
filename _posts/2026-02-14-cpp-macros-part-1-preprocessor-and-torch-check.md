@@ -38,9 +38,45 @@ TORCH_CHECK(self.dim() == 1, "expected 1-D, got ", self.dim());
 
 > **一个宏展开后到底是什么？`TORCH_CHECK` 为什么必须是宏？[^q3]**
 
-宏分上下两篇。上篇讲宏怎样展开，以及 PyTorch 拿它做哪几件事；下篇讲其中最特别的一件：`TORCH_LIBRARY` 怎样让算子自己登记进 Dispatcher。
-
 ## 一、总览
+
+### 1. 两篇的主线与分工
+
+宏与静态注册分上下两篇，合起来回答一个问题：**源码里的一行宏，最后变成了什么代码，又在什么时候运行？**
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
+%% 图：宏与静态注册两篇的主线：先看宏变成什么代码，再看没有人调用的代码什么时候运行
+flowchart TB
+    subgraph UP["上篇：宏变成什么代码"]
+        direction TB
+        A1["<b>编译之前的文本替换</b><br/>• 用 -E 看展开结果"]
+        A2["<b>展开后在原地运行</b><br/>• X-macro、条件编译<br/>• TORCH_CHECK 展开成一个 if"]
+        A1 -- "会看了，用来干什么" --> A2
+    end
+    subgraph DOWN["下篇：没有人调用的代码什么时候运行"]
+        direction TB
+        B1["<b>展开成一个全局变量</b><br/>• TORCH_LIBRARY<br/>• 库加载时，构造函数自动运行"]
+        B2["<b>两种失效</b><br/>• 目标文件被链接器丢掉<br/>• 初始化的先后没有保证"]
+        B3["<b>批量生成</b><br/>• 两千多个算子由 torchgen 写出来"]
+        B1 -- "没有人引用它，会出什么问题" --> B2
+        B2 -- "算子很多时怎么办" --> B3
+    end
+    A2 -- "TORCH_LIBRARY 写在所有函数外面，没有人调用" --> B1
+    classDef up fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef down fill:#fde7c8,stroke:#c98a00,color:#222
+    class A1,A2 up
+    class B1,B2,B3 down
+```
+
+| 篇 | 回答的问题 | 读完能做的事 |
+|---|---|---|
+| 上篇（本文） | 宏展开后是什么？`TORCH_CHECK` 为什么必须是宏？ | 看懂一个陌生的宏；弄清自己读的是哪个条件编译分支 |
+| [下篇](/cpp-macros-part-2-static-registration-and-codegen.html) | `TORCH_LIBRARY` 没有人调用，为什么会执行？ | 登记自己的算子；算子找不到时，知道按什么顺序查 |
+
+Table: 宏与静态注册两篇的分工
+
+### 2. 本篇主线
 
 宏就是文本替换，在编译之前完成。PyTorch 用它做三件函数和模板做不到的事：把一张表展开成好几段代码，按平台留下或去掉一段代码，在报错时拿到出错的那一行。
 
@@ -76,11 +112,11 @@ flowchart TB
 - **`TORCH_CHECK`**：回答核心问题（[第五章](#五torch_check)）。
 - **异常**：检查失败之后，怎样变成 Python 里的 `RuntimeError`（[第六章](#六c10error-与异常)）。
 
-### 1. 本文的章节安排
+### 3. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 一 | 总览 | 主线与章节安排 |
+| 一 | 总览 | 两篇的主线与分工<br/>本篇主线与章节安排 |
 | 二 | 预处理器 | 看展开结果<br/>参数要加括号<br/>`#`、`##`、为什么要写两层<br/>宏的报错怎么读 |
 | 三 | X-macro | 一张表展开三次 |
 | 四 | 条件编译 | `C10_HOST_DEVICE`<br/>按指令集编多遍 |
@@ -682,6 +718,8 @@ enum class ScalarType {
 3. 拿到条件的原文。函数只能收到 `true` 或 `false`。
 
 宏的另外两种用途：把一张表展开成几段保持一致的代码；按平台和编译选项留下或去掉一段代码。除了这三种，用函数、模板和 `constexpr`。
+
+这几种宏展开之后，都在原来的位置起作用。`TORCH_LIBRARY` 不一样：它写在所有函数的外面，没有人调用，加载库的时候却会执行。[下篇](/cpp-macros-part-2-static-registration-and-codegen.html)讲它。
 
 **配套代码**：小例子在 [`cpp-for-ai-infra/09-macros-1/`](https://github.com/arganzheng/ai-learning-labs/tree/main/cpp-for-ai-infra/09-macros-1)，`./run.sh` 编译、运行并核对输出；这一步的 mini-c10 在 [`mini-c10/09-mini-check/`](https://github.com/arganzheng/ai-learning-labs/tree/main/cpp-for-ai-infra/mini-c10/09-mini-check)。
 

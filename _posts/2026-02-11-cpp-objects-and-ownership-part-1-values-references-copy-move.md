@@ -33,9 +33,45 @@ y[0] = 100;         // x[0] 不变
 
 > **`at::Tensor y = x;` 之后，`y` 和 `x` 是什么关系？[^q3]**
 
-对象与所有权分上下两篇。上篇讲一个对象怎样被创建、复制、借用和搬走；下篇讲几个使用者共享一份数据时，由谁、在哪一行释放它。
-
 ## 一、总览
+
+### 1. 两篇的主线与分工
+
+对象与所有权分上下两篇，合起来回答一个问题：**一份数据从创建到释放，中间什么时候被复制，最后由谁释放？**
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
+%% 图：对象与所有权两篇的主线：先弄清手里有几份数据，再弄清共享的那一份由谁释放
+flowchart TB
+    subgraph UP["上篇：手里有几份数据"]
+        direction TB
+        A1["<b>赋值会复制</b><br/>• 变量就是对象本身<br/>• 复制做什么，由类型定义"]
+        A2["<b>不想复制，有两种办法</b><br/>• 引用：借用别人的对象<br/>• 移动：把内容搬走"]
+        A1 -- "数据大时，复制太贵" --> A2
+    end
+    subgraph DOWN["下篇：共享的那一份由谁释放"]
+        direction TB
+        B1["<b>离开作用域就释放</b><br/>• 释放写在析构函数里<br/>• 只有一个主人时，这就够了"]
+        B2["<b>最后一个使用者释放</b><br/>• 几个主人共享，用引用计数<br/>• PyTorch 的 intrusive_ptr"]
+        B3["<b>从 Tensor 一路释放到内存</b><br/>• 一层放手，下一层才放手"]
+        B1 -- "主人不止一个" --> B2
+        B2 -- "用在 Tensor 上" --> B3
+    end
+    A2 -- "Tensor 拷贝时只复制句柄，数据成了共享的" --> B1
+    classDef up fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef down fill:#fde7c8,stroke:#c98a00,color:#222
+    class A1,A2 up
+    class B1,B2,B3 down
+```
+
+| 篇 | 回答的问题 | 读完能做的事 |
+|---|---|---|
+| 上篇（本文） | `y = x` 之后有几份数据？ | 看一行代码，说出有没有拷贝；参数类型会选 |
+| [下篇](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html) | 共享的数据在哪一行释放？ | 沿着持有链，查出显存为什么没有释放 |
+
+Table: 对象与所有权两篇的分工
+
+### 2. 本篇主线
 
 C++ 的变量就是对象本身，不是指向对象的引用。这一条决定了后面的一切：既然是对象本身，赋值就要复制；不想复制，就用引用借来用；类里如果管着一块内存，复制就要格外小心；复制太贵时，还可以把内容搬走。本文按这个顺序讲。
 
@@ -69,11 +105,11 @@ flowchart TB
 - **六大特殊成员函数**：拷贝、赋值、析构各做什么，写在类里；编译器给的默认版本什么时候是错的（[第四章](#四六大特殊成员函数)）。
 - **右值引用与移动**：把资源从快要消失的对象里搬出来，不复制（[第五章](#五右值引用与移动)）。
 
-### 1. 本文的章节安排
+### 3. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 一 | 总览 | 主线与章节安排 |
+| 一 | 总览 | 两篇的主线与分工<br/>本篇主线与章节安排 |
 | 二 | 栈、堆与值语义 | 内存里长什么样<br/>变量就是对象<br/>拷贝在哪里发生 |
 | 三 | 引用、指针与 `const` | 三种传参方式怎么选<br/>临时对象活多久<br/>`const` 的位置<br/>三种悬垂 |
 | 四 | 六大特殊成员函数 | 一次 double free<br/>`= default` 与 `= delete`<br/>Rule of Zero 与 Rule of Five |
@@ -355,6 +391,8 @@ std::printf("size=%zu, moved=%d\n", v.size(), first != &v[0]);   // size=4, move
 
 > [!NOTE] 裸指针在现代 C++ 里表示什么
 > 看到 `T*`，默认它只是借用，不负责释放。比如 `StorageImpl` 里有一个 `Allocator* allocator_`，分配器是全局的，谁也不拥有它。拥有关系用智能指针表示，下篇讲。
+>
+> 名字里带 `unsafe` 的方法，返回的也常是这样的裸指针。kernel 里常见的 `x.unsafeGetTensorImpl()` 就是：它绕过了引用计数，`x` 销毁后指针就失效。可以用它读写对象，不要 `delete`，也不要存起来。
 
 ## 四、六大特殊成员函数
 
@@ -608,6 +646,23 @@ TensorImpl::TensorImpl(
 ```
 
 [取设备的那一行](#ti-dev)用的是成员 `storage_`，带下划线。参数 `storage` 在上面已经被移走了，再读它就错了。两个名字只差一个下划线，这是真实代码里最容易犯的错。
+
+这一行能这样写，还有一个前提：`storage_` 已经初始化好了。**成员按它们在类里声明的顺序初始化，和初始化列表里写的顺序无关。** `TensorImpl` 的类定义里，`storage_` 声明在 `device_opt_` 前面，所以没有问题。反过来就会读到没有初始化的成员：
+
+```cpp title="end_ 先声明，所以先初始化，这时 begin_ 还没有值"
+struct View {
+  int end_;
+  int begin_;
+  View(int begin, int n) : begin_(begin), end_(begin_ + n) {}
+};
+```
+
+```text title="clang++ -Wall 的警告（裁短）"
+warning: field 'begin_' will be initialized after field 'end_' [-Wreorder-ctor]
+warning: field 'begin_' is uninitialized when used here [-Wuninitialized]
+```
+
+打开 `-Wall` 就能看到。看到 `reorder` 这个词，把初始化列表改成和声明一样的顺序，再检查有没有用到后面的成员。
 
 还有一点：参数写成 `Storage&& storage`，进了函数以后它有了名字，就是左值，所以移进成员时还要再写一次 `std::move`。这保证了没有写 `std::move` 的地方，对象不会被悄悄拿走。
 

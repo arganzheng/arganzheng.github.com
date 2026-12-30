@@ -860,6 +860,11 @@ int main() {
 
 </div>
 
+`Version.cpp` 的第一行就包含自己的头文件，PyTorch 的 `.cpp` 也多是这样写，有两个好处：
+
+- **头文件漏包含了什么，立刻就能发现。** 它前面没有别的 `#include` 替它补上，漏了就编译失败，而不是等到别人单独包含它时才出错。
+- **声明和定义对不上时，编译器能查出来。** 比如返回类型改了一边，忘了另一边，就会报错。参数类型不一致查不出来，编译器会当成重载，要到链接时才报。
+
 ```cmake title="CMakeLists.txt"
 cmake_minimum_required(VERSION 3.18)
 project(minic10 CXX)

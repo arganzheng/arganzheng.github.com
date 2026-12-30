@@ -9,7 +9,9 @@ date: 2026-02-11 18:00:00
 updated: 2026-12-29
 ---
 
-[上篇](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)的结论是：`at::Tensor y = x;` 之后，`y` 和 `x` 是两个句柄，指向同一个 `TensorImpl`，数据只有一份。接着的问题是，这份数据什么时候释放：
+[上篇](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)讲了怎样判断手里有几份数据：`std::vector` 赋值会复制全部元素；`at::Tensor y = x;` 只复制句柄，`y` 和 `x` 指向同一个 `TensorImpl`，数据只有一份。
+
+只有一份、却有两个使用者，就留下一个问题：谁来释放它？`x` 先不用了，不能释放，`y` 还在用；两个都不用了，又必须释放。这一篇接着讲主线的后一半，从这段代码开始：
 
 ```cpp title="哪一行释放了数据"
 {
@@ -77,8 +79,8 @@ flowchart TB
 | 四 | `c10::intrusive_ptr` | 二十行的例子<br/>与 `shared_ptr` 对比<br/>真实源码 |
 | 五 | 从 `Tensor` 到内存的持有链 | 四层结构<br/>删除器<br/>view 的计数<br/>显存为什么没降 |
 | 六 | mini-c10：第一个 `Tensor` | 写一遍，逐行看计数 |
-| 七 | 裸指针互转、弱引用与空 `Tensor`（进阶） | `release` / `reclaim`<br/>`weak_intrusive_ptr`<br/>`UndefinedTensorImpl`<br/>完整的减计数流程 |
-| 八 | 本文小结 | 核心问题的答案、配套代码 |
+| 七 | 裸指针互转、弱引用与空 `Tensor`（进阶） | `release` / `reclaim`<br/>`weak_intrusive_ptr`<br/>`UndefinedTensorImpl`<br/>完整的减计数流程<br/>`c10::MaybeOwned` |
+| 八 | 本文小结 | 核心问题的答案<br/>两篇合起来的总结、配套代码 |
 | 九 | 自测 | 六道题 |
 
 Table: 本文的章节安排
@@ -563,6 +565,16 @@ Table: 拷贝句柄、view 与 clone 各共用哪一层
 
 先看第 4 条的两个数字：`memory_allocated()` 没有降，再去查前三条。
 
+在 C++ 里，可以直接问还有几个主人：
+
+| 写法 | 查什么 |
+|---|---|
+| `x.use_count()` | 有几个句柄指向这个 `TensorImpl` |
+| `x.storage().use_count()` | 有几个 `TensorImpl` 共用这块内存；大于 1，多半是还有 view |
+| `x.is_same(y)` | `x` 和 `y` 是不是同一个 `TensorImpl` |
+
+Table: 在 C++ 里查谁还拿着数据
+
 ### 6. 一次完整的创建
 
 反过来看 `at::empty` 怎样把这条链搭起来：
@@ -742,7 +754,7 @@ Tensor empty(std::vector<int64_t> sizes, ScalarType dtype) {
 
 ## 七、裸指针互转、弱引用与空 `Tensor`（进阶，可先跳过）
 
-回答「数据什么时候释放」，前面的内容已经够了。下面四节在读绑定代码和 autograd 源码时会用到，可以到时候再回来看。
+回答「数据什么时候释放」，前面的内容已经够了。下面五节在读 kernel、绑定代码和 autograd 源码时会用到，可以到时候再回来看。
 
 ### 1. `release()` 与 `reclaim()`：把引用交给裸指针
 
@@ -833,7 +845,41 @@ flowchart TB
 - **有 Python 包装时**：只剩 Python 那一个引用，就放掉 C++ 这边对 Python 对象的引用。两边怎样互相持有，[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)里讲。
 - **原子操作的内存序**：代码里的 `std::memory_order_acquire` 等参数，[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)里讲。
 
+### 5. `c10::MaybeOwned`：可能拥有，可能只是借用
+
+kernel 的可选参数，类型是 `const std::optional<Tensor>&`。函数里想统一当成 `const Tensor&` 来用，就要处理两种情况：给了，借用调用方的就行；没给，要自己造一个空的 `Tensor`。
+
+都拷贝一份当然可以，但给了的时候，就多了一次计数加一、一次减一。`c10::MaybeOwned<Tensor>` 记着自己属于哪一种，借用时不碰计数：
+
+```cpp title="aten/src/ATen/templates/TensorBody.h"
+inline c10::MaybeOwned<Tensor> borrow_from_optional_tensor(
+    const std::optional<Tensor>& opt) {
+  return opt.has_value()
+    ? c10::MaybeOwned<Tensor>::borrowed(*opt)
+    : c10::MaybeOwned<Tensor>::owned(std::in_place);
+}
+```
+
+很多 kernel 开头都有这样两行：
+
+```cpp title="aten/src/ATen/native/Convolution.cpp（节选）"
+  c10::MaybeOwned<Tensor> bias_maybe_owned = at::borrow_from_optional_tensor(bias_opt);
+  const Tensor& bias = *bias_maybe_owned;
+```
+
+`*` 取出里面的 `Tensor`，之后用 `bias.defined()` 判断调用方给了没有。
+
+借用的规则和引用一样：被借的 `Tensor` 要活得更久。所以能返回借用的方法，禁止在临时对象上调用：
+
+```cpp title="aten/src/ATen/templates/TensorBody.h"
+  c10::MaybeOwned<Tensor> expect_contiguous(MemoryFormat memory_format=MemoryFormat::Contiguous) && = delete;
+```
+
+末尾的 `&&` 表示「对象是临时的」，`= delete` 让这种调用编译失败。
+
 ## 八、本文小结
+
+### 1. 本篇：数据在哪一行释放
 
 回到核心问题：**一个 `Tensor` 的数据，在最后一个能找到它的句柄析构的那一行释放。**
 
@@ -854,6 +900,19 @@ flowchart TB
 3. 类里直接管着资源，就写析构函数，并处理好拷贝和移动。
 4. 两个类型互相引用，选一边用弱引用。
 5. 函数只是用一下 `Tensor`，参数写 `const Tensor&`；要留一份，按值接收再 `std::move`。
+
+### 2. 两篇合起来：一份数据从创建到释放
+
+**一份数据什么时候被复制，最后由谁释放？** 用一个 `Tensor` 从头走到尾：
+
+1. **创建**：`at::Tensor x = at::ones({2, 3});`。`x` 是栈上的句柄，数据在堆上。函数按值返回，通常不拷贝也不移动（[上篇第五章](/cpp-objects-and-ownership-part-1-values-references-copy-move.html#五右值引用与移动)）。
+2. **复制**：`at::Tensor y = x;`。复制做什么由类型定义，`Tensor` 只复制句柄，计数加一；`std::vector` 则复制全部元素（[上篇第四章](/cpp-objects-and-ownership-part-1-values-references-copy-move.html#四六大特殊成员函数)）。
+3. **借用**：`f(x)`，参数是 `const at::Tensor&`。没有新的句柄，计数不变，但 `x` 要活得比借用者久（[上篇第三章](/cpp-objects-and-ownership-part-1-values-references-copy-move.html#三引用指针与-const)）。
+4. **搬走**：`z = std::move(y);`。句柄换了主人，计数不变，`y` 变空（[上篇第五章](/cpp-objects-and-ownership-part-1-values-references-copy-move.html#五右值引用与移动)）。
+5. **放手**：句柄离开作用域，析构函数一定运行，计数减一（[第二章](#二析构函数与-raii)、[第四章](#四c10intrusive_ptr把计数放进对象里)）。
+6. **释放**：计数减到零，`TensorImpl`、`StorageImpl`、`DataPtr` 依次析构，删除器归还内存（[第五章](#五从-tensor-到内存的持有链)）。
+
+读任何一段 C++ 代码，都可以依次问三句：这里是复制、借用还是搬走？现在有几个主人？最后一个主人在哪一行离开？第一句用上篇回答，后两句用本篇回答。
 
 **配套代码**：小例子在 [ai-learning-labs 的 `cpp-for-ai-infra/05-objects-and-ownership-2/`](https://github.com/arganzheng/ai-learning-labs/tree/main/cpp-for-ai-infra/05-objects-and-ownership-2)，第六章的 `Tensor` 在同一仓库的 `mini-c10/05-first-tensor/`。有 C++20 编译器的笔记本就能跑。
 

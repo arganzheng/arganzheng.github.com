@@ -9,7 +9,9 @@ date: 2026-02-13 18:00:00
 updated: 2026-12-30
 ---
 
-[上篇](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)的几种写法有一个共同的限制：同一个容器里，函数的签名必须一样。PyTorch 的算子却各不相同：
+[上篇](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)讲了同一行调用怎样跑到不同的代码：把函数的地址存起来，调用时再取出来跳转；编译时就知道是谁，则交给模板。这些写法有一个共同的限制：同一个容器里，函数的签名必须一样。
+
+这一篇接着解决留下的问题：签名不一样怎么办。PyTorch 的算子正是这样：
 
 ```cpp title="三个算子的 C++ 签名"
 Tensor add(const Tensor& self, const Tensor& other, const Scalar& alpha);
@@ -78,7 +80,7 @@ flowchart TB
 | 四 | boxed 调用 | 参数压进 `Stack`<br/>自动生成包装函数<br/>两个方向的转换 |
 | 五 | 分发表 | 从参数算 key<br/>两张表<br/>`at::add` 走一遍 |
 | 六 | mini-c10 | 一个能用的 Dispatcher |
-| 七 | 本文小结 | 核心问题的答案、配套代码 |
+| 七 | 本文小结 | 核心问题的答案<br/>两篇合起来的总结、配套代码 |
 | 八 | 自测 | 六道题 |
 
 Table: 本文的章节安排
@@ -1052,12 +1054,31 @@ print("   result", std::get<Tensor>(stack[0]));
 
 ## 七、本文小结
 
+### 1. 本篇：签名不同的算子怎样共用一张表
+
 **几千个签名各不相同的算子，怎样放进同一张表？** 存的时候擦掉签名，只留地址，于是所有 kernel 都是同一种类型 `KernelFunction`。**又怎样正确地调出来？** 有两个入口：
 
 1. **调用方知道签名**：`at::add` 的入口是按算子声明生成的，签名写在它的类型里。它把 `void*` 转回原来的函数指针，直接调用。转换之前，签名已经检查过一次。
 2. **调用方不知道签名**：参数装进 `IValue`，压进 `Stack`。注册时由模板生成的包装函数记得签名，负责取出参数、调用、压回结果。
 
 一次 `at::add(a, b)` 的全过程：合并参数的 key，取最高位，查 `dispatchTable_`，跳转到 kernel；普通 tensor 先经过 Autograd 的 kernel，再查一次表。
+
+### 2. 两篇合起来：算一次加法用到了哪些写法
+
+**写下一行调用时，还不知道会跑哪个函数，这个函数存在哪里，又怎样取出来？** 两篇讲的写法，在 CPU 上算一次加法就几乎都用上了：
+
+| 走到哪一步 | 用的写法 | 函数存在哪里 | 为什么用它 |
+|---|---|---|---|
+| 从 Python 的 `torch.ops` 进来 | boxed 调用（[第四章](#四boxed-调用stack)） | 表里的包装函数 | 调用方不知道签名 |
+| 查表，找到 kernel | 类型擦除（[第二章](#二类型擦除kernelfunction)） | 表里的一个 `void*` | 几千种签名要放进同一张表 |
+| kernel 给结果申请内存 | 虚函数 `allocate`（[上篇第二章](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html#二虚函数)） | 对象指向的函数表 | 分配器可以由别人扩展 |
+| 把数据切块，逐块处理 | `c10::function_ref`（[上篇第四章](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html#四stdfunction-与-function_ref带数据的函数)） | 调用方栈上的循环对象 | 当场用完，不想申请内存 |
+| 块内逐个元素相加 | 模板参数（[上篇第五章](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html#五模板参数与-crtp编译时就知道是谁)） | 不用存，编译时已经选好 | 每个元素跳转一次太慢 |
+| 释放内存 | 函数指针（[上篇第三章](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html#三函数指针)） | `DataPtr` 里的删除器 | 每块内存只多带 8 字节 |
+
+Table: 在 CPU 上算一次加法，依次用到的写法
+
+越靠外层，调用次数越少，越需要灵活，就用存地址、再跳转的写法；越靠内层，调用次数越多，越要快，就在编译时选好。读到一处调用，先问「编译时知不知道是谁」，不知道再问「签名是不是固定的」：固定的，用上篇的几种写法；不固定的，用本篇的类型擦除。
 
 **配套代码**：小例子在 [`cpp-for-ai-infra/08-polymorphism-2/`](https://github.com/arganzheng/ai-learning-labs/tree/main/cpp-for-ai-infra/08-polymorphism-2)，`./run.sh` 编译、运行并核对输出；这一步的 mini-c10 在 [`mini-c10/08-dispatcher/`](https://github.com/arganzheng/ai-learning-labs/tree/main/cpp-for-ai-infra/mini-c10/08-dispatcher)。
 

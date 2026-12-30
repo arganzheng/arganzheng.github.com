@@ -73,8 +73,8 @@ flowchart TB
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 一 | 总览 | 主线与章节安排 |
-| 二 | 函数模板与实例化 | 一份模板，多份代码<br/>推导与显式指定<br/>为什么要放在头文件里 |
-| 三 | 枚举到类型的映射 | 值也可以做模板参数<br/>全特化 |
+| 二 | 函数模板与实例化 | 一份模板，多份代码<br/>推导与显式指定<br/>为什么要放在头文件里<br/>很长的报错怎么读 |
+| 三 | 枚举到类型的映射 | 值也可以做模板参数<br/>全特化与偏特化<br/>用 `if` 选出编译好的一份 |
 | 四 | lambda：捕获与生命周期 | `[=]` 与 `[&]`<br/>什么时候安全 |
 | 五 | 展开 `AT_DISPATCH_FLOATING_TYPES` | 手写、用宏、读真实的宏<br/>运行期检查<br/>vLLM 的版本 |
 | 六 | `ArrayRef` | 指针加长度<br/>悬垂 |
@@ -206,11 +206,47 @@ flowchart TB
 - 上半张图是默认做法：任何 `T` 都能用，但每个 `.cpp` 都要编译一遍。
 - 下半张图只编译一次，但 `T` 只能是列表里的类型。对别的类型写 `data_ptr<MyStruct>()`，编译能过，链接时才报错。
 
+### 4. 模板的报错很长，怎么读
+
+`std::sort` 要求能直接跳到第 n 个元素，`std::list` 是链表，做不到。写错这一行：
+
+```cpp title="ex12_long_error_err.cpp"
+#include <algorithm>
+#include <list>
+
+int main() {
+  std::list<int> v{3, 1, 2};
+  std::sort(v.begin(), v.end());   // std::sort needs random-access iterators
+}
+```
+
+clang++ 输出了 282 行。这是第一条错误，省掉了代码片段和路径：
+
+```text title="第一条 error 和跟在后面的 note（裁短）"
+.../make_heap.h:32:34: error: invalid operands to binary expression ('std::__list_iterator<int, void *>' and 'std::__list_iterator<int, void *>')
+.../partial_sort.h:35:12: note: in instantiation of function template specialization 'std::__make_heap<…>' requested here
+.../sort.h:516:16: note: in instantiation of function template specialization 'std::__partial_sort<…>' requested here
+.../sort.h:527:12: note: in instantiation of function template specialization 'std::sort<…>' requested here
+ex12_long_error_err.cpp:6:8: note: in instantiation of function template specialization 'std::sort<…>' requested here
+```
+
+`error` 指向标准库的 `make_heap.h`，不是你写的代码。原因是模板的函数体要到实例化时才检查：编译器代入类型，一层层进到最里面，才发现两个迭代器不能相减。
+
+读的时候分三步：
+
+1. 只看第一条 `error:`，后面的多半是同一个错误引起的。它说明**什么操作不支持**：这里是两个 `list` 的迭代器相减。
+2. 往下找 `in instantiation of … requested here`，这是一层层的调用关系，像调用栈，越往下越靠外。**找到第一个属于自己文件的位置**，`ex12_long_error_err.cpp:6:8`，要改的就是这一行。
+3. 把两头连起来：第 6 行传进去的类型，不支持第 1 步的那个操作。
+
+g++ 的字样是 `required from here`，读法相同。在 `AT_DISPATCH` 的 lambda 里用错类型，得到的也是这种报错；`with T = …` 或尖括号里的类型，会告诉你是哪种 dtype 的那一份编译失败。
+
 ## 三、枚举到类型的映射
 
 ### 1. 值也可以做模板参数
 
 尖括号里不只能放类型，也能放编译时就确定的值：整数、`bool`、枚举。`std::array<float, 4>` 的 4 就是这样一个参数。
+
+怎样算「编译时就确定」？字面量 `4` 是，`constexpr` 变量也是：`constexpr int N = 4;` 要求 `N` 在编译时就有值，可以写 `std::array<float, N>`。`constexpr` 写在函数前面，表示实参是编译时的值，结果也可以在编译时算出来。它和 `const` 不同：`const` 只保证之后不改，值可以到运行时才知道。
 
 vLLM 的 CUDA kernel 常用这一点，把分支提前到编译时。RMSNorm 有的带权重、有的不带，`HasWeight` 就做成了 `bool` 参数：
 
@@ -281,7 +317,53 @@ using ScalarTypeToCPPTypeT = typename ScalarTypeToCPPType<N>::type;
 > [!NOTE] typename 写在这里是什么意思
 > `ScalarTypeToCPPType<N>::type` 里的 `N` 还没定，编译器不知道 `::type` 是类型还是变量，默认当成变量。前面加 `typename`，就是告诉它「这是一个类型」。读代码时可以跳过它。自己漏写了，编译器会报 `missing 'typename' prior to dependent type name`，照着加上。
 
-### 3. 限制：模板参数必须在编译时确定
+### 3. 偏特化：只固定一部分
+
+全特化把所有参数都写死。还可以只限定「形状」，其余仍然是参数，叫**偏特化**：
+
+```cpp title="ex13_partial.cpp"
+#include <cstdio>
+#include <vector>
+
+template <typename T>
+struct Describe {                      // 主模板：一般情况
+  static void print() { std::printf("a value\n"); }
+};
+template <typename T>
+struct Describe<T*> {                  // 偏特化：T 是什么都行，但必须是指针
+  static void print() { std::printf("a pointer to "); Describe<T>::print(); }
+};
+template <typename T>
+struct Describe<std::vector<T>> {      // 偏特化：元素类型不限的 vector
+  static void print() { std::printf("a vector of "); Describe<T>::print(); }
+};
+
+int main() {
+  Describe<float>::print();
+  Describe<float*>::print();
+  Describe<std::vector<float*>>::print();
+}
+```
+
+```text title="输出"
+a value
+a pointer to a value
+a vector of a pointer to a value
+```
+
+看两处尖括号就能分清：
+
+| | `template` 后面 | 名字后面 |
+|---|---|---|
+| 主模板 | `<typename T>` | 没有 |
+| 偏特化 | `<typename T>`，还有参数 | `<T*>`，写明形状 |
+| 全特化 | `<>`，空的 | `<float>`，写明类型 |
+
+Table: 主模板、偏特化与全特化的写法
+
+几份都符合时，编译器选限定得最具体的一份。PyTorch 把 C++ 参数和 `IValue` 互相转换时大量用它：为 `std::vector<T>`、`std::optional<T>` 各写一份，元素再交给 `T` 自己的那一份，和上面的 `print` 一样一层层往里走。只有类模板能偏特化，函数模板用重载代替。
+
+### 4. 限制：模板参数必须在编译时确定
 
 能不能直接用 tensor 的 dtype 去查表？
 
@@ -296,7 +378,52 @@ ex04_runtime_err.cpp:7:9: error: non-type template argument is not a constant ex
 ex04_runtime_err.cpp:7:9: note: function parameter 't' with unknown value cannot be used in a constant expression
 ```
 
-不能。`t` 要到运行时才有值，模板参数在编译时就要用。第五章会用 `switch` 跨过这一步。
+不能。`t` 要到运行时才有值，模板参数在编译时就要用。要跨过这一步，办法是把可能的取值都列出来，每个值各编译一份，运行时再选。dtype 用 `switch` 来选，见第五章；整数和 `bool` 用 `if` 就行。
+
+### 5. 用 `if` 选出编译好的一份
+
+```cpp title="ex14_pick_width.cpp（节选）"
+template <int Width, bool HasWeight>
+void kernel(const float* x, const float* w, int n) {
+  float buf[Width];                    // 数组长度必须在编译时确定
+  // ...
+}
+
+void launch(const float* x, const float* w, int n) {
+  if (w != nullptr) {
+    if (n % 4 == 0) kernel<4, true>(x, w, n);
+    else            kernel<1, true>(x, w, n);
+  } else {
+    if (n % 4 == 0) kernel<4, false>(x, w, n);
+    else            kernel<1, false>(x, w, n);
+  }
+}
+```
+
+`n` 和 `w` 都是运行时的值，但每个尖括号里写的都是常量。`Width` 有两种取值，`HasWeight` 有两种，一共编译 2 × 2 = 4 份，运行时的 `if` 只决定跳到哪一份。
+
+vLLM 的 RMSNorm 就是这样启动 kernel 的：
+
+```cpp title="vLLM csrc/layernorm_kernels.cu 的 fused_add_rms_norm（裁短）"
+  if (has_weight) {
+    // ...
+    if (ptrs_are_aligned && offsets_are_multiple_of_vector_width &&
+        !batch_invariant_launch) {
+      LAUNCH_FUSED_ADD_RMS_NORM(8, true);
+    } else {
+      LAUNCH_FUSED_ADD_RMS_NORM(0, true);
+    }
+  } else {
+    // ... 同样分两种，第二个参数换成 false
+  }
+```
+
+宏里写着 `fused_add_rms_norm_kernel<scalar_t, width, true>` 和 `<…, false>`，两个参数就这样进了尖括号。`width` 是一次处理几个元素：地址对齐时用 8，否则用 0，代表逐个处理的那一份。再乘上 dtype 的种类，就是要编译的份数。
+
+为什么不把它们当普通参数传？有些地方只接受编译时的值。除了上面的数组长度，CUDA 里还有两处常见：
+
+- `__shared__` 数组的大小，如 `cache_kernels.cu` 里的 `__shared__ int batch_idx[BLOCK_Y_SIZE];`，`BLOCK_Y_SIZE` 就是那个 kernel 的模板参数。
+- `#pragma unroll` 要把循环完全展开，得先知道循环几次。
 
 ## 四、lambda：捕获与生命周期
 
@@ -560,6 +687,21 @@ vLLM 的 kernel 也用同一套骨架，换了自己的列表：
 
 推理用不到双精度，所以没有 `Double`，换成了两种半精度。
 
+类型的名字也不一定叫 `scalar_t`。量化的 kernel 要按输入和输出的 dtype 各分派一次，两层嵌套，内层再叫 `scalar_t` 就和外层重名了。所以 vLLM 的内层宏给 `HINT` 传了别的名字：FP8 的那一层叫 `fp8_t`，整数下标的那一层叫 `idx_t`。看到 `xxx_t` 找不到定义，就去看包着它的那个分派宏。
+
+> [!NOTE] AT_DISPATCH_V2：把 dtype 列在后面
+> 新一些的 kernel 用另一种写法，不必再记住每个变体的名字，dtype 直接列在 lambda 后面：
+>
+> ```cpp title="aten/src/ATen/native/cpu/BinaryOpsKernel.cpp（裁短）"
+> AT_DISPATCH_V2(iter.common_dtype(), "eq_cpu", AT_WRAP([&]() {
+>   cpu_kernel(iter, [](scalar_t a, scalar_t b) -> bool { return a == b; });
+> }), kHalf, kBool, kBFloat16, AT_EXPAND(AT_ALL_TYPES_AND_COMPLEX));
+> ```
+>
+> - `kHalf` 这样的单个 dtype 直接写；`AT_EXPAND(…)` 展开成一组。
+> - `AT_WRAP` 把整个 lambda 包成一个宏参数，里面的逗号才不会被当成分隔符。
+> - `scalar_t` 的来源不变，仍是每个 `case` 里的那一行 `using`。
+
 ### 5. `data_ptr<T>()` 在运行时再查一次
 
 `scalar_t` 和 tensor 的 dtype 是否一致，由 `data_ptr` 检查：
@@ -649,6 +791,8 @@ Table: 形状数据用什么类型
 
 > [!NOTE] std::optional：可能没有的值
 > 函数签名里的 `std::optional<ScalarType> dtype` 表示这个参数可以不给。用 `has_value()` 判断有没有，`*dtype` 取值，`value_or(默认值)` 在没有时用默认值。不给就传 `std::nullopt`。旧代码里的 `c10::optional` 是同一个东西。
+>
+> 参数是 `const std::optional<Tensor>&` 时，有两种「没有」：`has_value()` 为 `false`，表示没有传；传了一个空的 `Tensor`，`has_value()` 是 `true`，但 `defined()` 是 `false`。kernel 要把两种都当成没有，写成 `opt.has_value() && opt->defined()`。
 
 ## 七、mini-c10：按 dtype 选 kernel
 
@@ -874,6 +1018,7 @@ flowchart TB
 | `non-type template argument is not a constant expression` | 把运行时的值当成模板参数 | 用 `switch` 列出每种取值 |
 | `"xxx" not implemented for 'Half'` | 分派宏没有列这个 dtype | 换一个列得更全的宏 |
 | `expected scalar type Float but found Double` | `data_ptr<T>()` 的 `T` 与 dtype 不一致 | 在分派宏里用 `scalar_t` |
+| 几百行，第一条 `error` 指向标准库或 PyTorch 的头文件 | 传给模板的类型不支持里面的某个操作 | 顺着 `requested here` 找到自己文件的那一行 |
 
 Table: 模板与分派的常见报错
 

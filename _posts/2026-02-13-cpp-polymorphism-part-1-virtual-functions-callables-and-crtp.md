@@ -27,9 +27,45 @@ allocator->allocate(size_bytes)
 
 > **同一行调用，怎样跑到不同的代码？几种写法各要付出什么？[^q3]**
 
-多态分上下两篇。上篇讲 C++ 自带的几种写法，每一种的函数签名都是固定的；下篇讲签名各不相同的几千个算子怎样放进同一张表。
-
 ## 一、总览
+
+### 1. 两篇的主线与分工
+
+多态分上下两篇，合起来回答一个问题：**写下一行调用时，还不知道会跑哪个函数，这个函数存在哪里，又怎样取出来？**
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
+%% 图：多态两篇的主线：先讲签名固定时怎样存函数，再讲签名各不相同时怎样存
+flowchart TB
+    subgraph UP["上篇：函数签名都一样"]
+        direction TB
+        A1["<b>运行时选定</b><br/>• 虚函数：记在对象里<br/>• 函数指针、std::function：记在变量里"]
+        A2["<b>编译时选定</b><br/>• 模板参数、CRTP<br/>• 不用存，能内联"]
+        A1 -- "内层循环里，每次跳转太慢" --> A2
+    end
+    subgraph DOWN["下篇：函数签名各不相同"]
+        direction TB
+        B1["<b>把函数变成同一种类型</b><br/>• KernelFunction：擦掉签名，只存地址"]
+        B2["<b>把参数变成同一种类型</b><br/>• IValue 和 Stack"]
+        B3["<b>放进一张表</b><br/>• Dispatcher：按 key 查表再调用"]
+        B1 -- "调用方也不知道签名" --> B2
+        B2 -- "函数和参数都统一了" --> B3
+    end
+    A2 -- "几千个算子，签名不同，上面的写法装不进一张表" --> B1
+    classDef up fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef down fill:#fde7c8,stroke:#c98a00,color:#222
+    class A1,A2 up
+    class B1,B2,B3 down
+```
+
+| 篇 | 回答的问题 | 读完能做的事 |
+|---|---|---|
+| 上篇（本文） | 签名固定时，有哪几种写法，各付出什么？ | 看懂 `Allocator`、`cpu_kernel` 这些接口；写回调时选对类型 |
+| [下篇](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html) | 签名各不相同的算子，怎样放进一张表？ | 说清 `at::add(a, b)` 怎样走到 CUDA 的 kernel |
+
+Table: 多态两篇的分工
+
+### 2. 本篇主线
 
 区别在于「跑哪个函数」是什么时候定的、记在哪里。虚函数记在对象里；函数指针记在一个变量里；`std::function` 除了函数还带着数据；模板和 CRTP 在编译时就定好了，什么都不用记。本文按这个顺序讲。
 
@@ -62,11 +98,11 @@ flowchart TB
 - **`std::function` 与 `function_ref`**：lambda 捕获了变量之后，要用它们来存或者传（[第四章](#四stdfunction-与-function_ref带数据的函数)）。
 - **模板参数与 CRTP**：kernel 的内层循环靠它省掉每个元素一次的跳转（[第五章](#五模板参数与-crtp编译时就知道是谁)）。
 
-### 1. 本文的章节安排
+### 3. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 一 | 总览 | 主线与章节安排 |
+| 一 | 总览 | 两篇的主线与分工<br/>本篇主线与章节安排 |
 | 二 | 虚函数 | 一个能跑的例子<br/>函数表<br/>四种常见错误<br/>`Tensor` 为什么没有虚函数 |
 | 三 | 函数指针 | 语法<br/>一张函数表<br/>为什么装不下带捕获的 lambda |
 | 四 | `std::function` 与 `function_ref` | 拥有与借用<br/>什么时候申请内存 |

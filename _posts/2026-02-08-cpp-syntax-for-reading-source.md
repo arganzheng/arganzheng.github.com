@@ -458,6 +458,8 @@ Table: 冒号的三种用法
 | `static` | 用在类的成员上：属于类，不属于某个对象，同 Java | [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)讲它在函数前的另一个意思 |
 | `inline` | 允许这个函数的定义在多个 `.cpp` 里各出现一次 | ^^ |
 | `constexpr` | 编译时就能算出来的值或函数 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html) |
+| `mutable` | 写在成员变量前：即使对象是 `const`，这个成员也能改。引用计数、缓存、锁常这样写，因为改它们不影响对象表示的内容 | [《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html) |
+| `friend` | 写在类里：允许指定的另一个类或函数访问自己的私有成员。Java 没有对应的写法 | [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)里 `intrusive_ptr` 靠它改计数 |
 
 Table: 类和函数前后常见的关键字
 
@@ -516,6 +518,7 @@ Table: 双冒号左边的两种情况
 `using` 也和名字有关，有两种用法：
 
 - `using Shape = std::vector<int>;` 起别名，之后 `Shape` 就是 `std::vector<int>`。
+- `typedef std::vector<int> Shape;` 是同一件事的老写法，新名字在最后。C 的头文件和较早的代码里常见。
 - `using at::Tensor;` 把一个名字拿进来，之后可以直接写 `Tensor`。
 
 ### 2. 尖括号里填的是类型

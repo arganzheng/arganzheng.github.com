@@ -9,7 +9,9 @@ date: 2026-02-14 18:00:00
 updated: 2026-12-30
 ---
 
-[上篇](/cpp-macros-part-1-preprocessor-and-torch-check.html)讲了宏怎样展开。这一篇只看一个宏，写自定义算子时一定会遇到它：
+[上篇](/cpp-macros-part-1-preprocessor-and-torch-check.html)讲了宏变成什么代码：它是编译之前的文本替换。`TORCH_CHECK` 展开成一个 `if`，写在函数里，函数运行到那一行，它就执行。
+
+有一个宏却写在所有函数的外面。它展开成什么都好办，用 `-E` 就能看到；难懂的是展开之后，没有人调用它，它怎么会执行。这一篇就讲这个宏，写自定义算子时一定会遇到它：
 
 ```cpp title="ext.cpp：登记一个算子"
 TORCH_LIBRARY(myops, m) {
@@ -88,7 +90,7 @@ flowchart TB
 | 五 | 失效二 | 跨文件的初始化顺序<br/>函数内的静态变量<br/>`Dispatcher::singleton()` |
 | 六 | 代码生成 | 一个 yaml 条目生成了什么 |
 | 七 | mini-c10 | 让算子文件自己登记 |
-| 八 | 本文小结 | 全过程图、配套代码 |
+| 八 | 本文小结 | 核心问题的答案<br/>两篇合起来的总结与全过程图、配套代码 |
 | 九 | 自测 | 六道题 |
 
 Table: 本文的章节安排
@@ -850,6 +852,8 @@ void Dispatcher::registerImpl(const std::string& name, DispatchKey key, KernelFu
 
 ## 八、本文小结
 
+### 1. 本篇：没有人调用的代码为什么会执行
+
 **`TORCH_LIBRARY` 块没有人调用，为什么会执行？** 宏把它变成了一个函数，又定义了一个全局变量，变量的构造函数会调用这个函数。全局变量在程序启动时构造；放在 `.so` 里，就在加载时构造。
 
 **什么时候会失效？**
@@ -857,7 +861,20 @@ void Dispatcher::registerImpl(const std::string& name, DispatchKey key, KernelFu
 1. **放进静态库**。没有人引用这个目标文件，链接器会把它丢掉，而且不报错。用动态库，或者加 `--whole-archive`。
 2. **依赖了另一个文件里的全局变量**。跨文件的初始化没有先后保证。把它放进函数里，第一次用到时再构造。
 
-一个算子从源码里的一行宏，到能在 Python 里调用，全过程是这样的：
+### 2. 两篇合起来：从一行宏到能调用的算子
+
+**源码里的一行宏，最后变成了什么代码，又在什么时候运行？** 把两篇讲过的宏放在一起看：
+
+| 宏 | 展开成什么 | 什么时候运行 |
+|---|---|---|
+| X-macro（[上篇第三章](/cpp-macros-part-1-preprocessor-and-torch-check.html#三一张表展开多次x-macro)） | 枚举、`switch` 的分支等几段代码 | 枚举只在编译时用；函数里的代码，调用时运行 |
+| `#ifdef`（[上篇第四章](/cpp-macros-part-1-preprocessor-and-torch-check.html#四条件编译)） | 留下其中一段，去掉另一段 | 去掉的那段不会编译，更不会运行 |
+| `TORCH_CHECK`（[上篇第五章](/cpp-macros-part-1-preprocessor-and-torch-check.html#五torch_check)） | 一个 `if`，条件不成立就抛异常 | 函数运行到这一行时 |
+| `TORCH_LIBRARY`（[第三章](#三torch_library-展开成什么)） | 一个函数，加一个全局变量 | 库加载时，由全局变量的构造函数调用 |
+
+Table: 两篇讲过的宏，展开成什么，什么时候运行
+
+前三种读的时候只要弄清展开结果；最后一种还要追到链接和加载。一个算子从源码里的一行宏，到能在 Python 里调用，全过程是这样的：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 360}}}%%
@@ -881,6 +898,8 @@ flowchart TB
     CTOR -- "registerDef、registerImpl" --> DISP
     PY -- "查询" --> DISP
 ```
+
+遇到陌生的宏，先用 `-E` 看它变成了什么；展开后是一个全局变量，再查它所在的目标文件有没有链接进去、库有没有加载。前一步用上篇的办法，后两步用本篇的办法。
 
 **配套代码**：小例子在 [`cpp-for-ai-infra/10-macros-2/`](https://github.com/arganzheng/ai-learning-labs/tree/main/cpp-for-ai-infra/10-macros-2)，`./run.sh` 编译、运行并核对输出；这一步的 mini-c10 在 [`mini-c10/10-self-register/`](https://github.com/arganzheng/ai-learning-labs/tree/main/cpp-for-ai-infra/mini-c10/10-self-register)。
 

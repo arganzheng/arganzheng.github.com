@@ -850,6 +850,7 @@ python3 -c 'import demo; print(demo)'
 | 修饰名是哪个函数 | `c++filt _Z3addii` | 相同 |
 | 直接依赖哪些库 | `readelf -d app`，看 `NEEDED` | `otool -L app` |
 | 全部依赖，以及各自找到了哪个文件 | `ldd app` | 没有直接对应的命令 |
+| 加载时在哪些目录找过、最后用了哪一份 | `LD_DEBUG=libs ./app` | `DYLD_PRINT_LIBRARIES=1 ./app`，只列用了哪一份 |
 | 程序里写了哪些搜索路径 | `readelf -d app`，看 `RUNPATH` | `otool -l app`，看 `LC_RPATH` |
 
 Table: 排查链接和加载问题的工具
@@ -950,6 +951,8 @@ Table: 同一个函数放在 .o 里和 .so 里的差别
 
 > [!NOTE] rpath 与 LD_LIBRARY_PATH 谁优先
 > rpath 有新旧两种格式。现在的工具链默认写新格式 `RUNPATH`，`LD_LIBRARY_PATH` 优先于它；旧格式 `RPATH` 反过来，优先于 `LD_LIBRARY_PATH`。设了环境变量却不起作用时，用 `readelf -d` 看看写的是哪一种。
+>
+> 新格式还有一个限制：**只管这个文件自己直接依赖的库**，不传给依赖的依赖。程序写了 rpath、直接依赖也找到了，`ldd` 却显示更下面一层的库 `not found`，就是这个原因。应该给中间那个库也写上 rpath。
 
 #### 2.2 用 rpath 把路径写进程序
 
@@ -1029,6 +1032,14 @@ fn(1, 2) = 3
 
 库里明明有 `add`，按 `"add"` 却找不到，因为它的符号是 `_Z3addii`。Python 导入扩展模块走的就是这两步：`dlopen` 打开 `_C.so`，再用 `dlsym` 找 `PyInit__C`。所以模块的入口函数既不能修饰，又必须导出，函数名还必须和模块名对应。
 
+名字对不上时，库能打开，入口却找不到。把一个入口叫 `PyInit_demo` 的扩展存成 `fast_ops.so`，再导入：
+
+```text title="import fast_ops"
+ImportError: dynamic module does not define module export function (PyInit_fast_ops)
+```
+
+括号里就是 Python 按文件名去找的函数。看到这条报错，核对源码里的模块名和文件名是否一致。用 pybind11 时，模块名是 `PYBIND11_MODULE` 的第一个参数。
+
 ### 4. 惰性绑定（进阶，可先跳过）
 
 前面说启动时填上地址。Linux 其实允许更晚：函数第一次被调用时才去查，查到后记下来，以后直接用，叫**惰性绑定**。链接时加 `-z now` 或运行时设环境变量 `LD_BIND_NOW=1`，就改成启动时一次全部填好，有些发行版的编译器默认就是这样。
@@ -1037,7 +1048,7 @@ fn(1, 2) = 3
 
 {% include anim.html name="cpp-compilation-model-from-cpp-to-shared-object-lazy-plt-steps" title="add 的惰性绑定（ELF / glibc）：第一次调用进 ld.so 查地址并写进 GOT，第二次直接跳" %}
 
-这不影响排错：找不到库仍然在启动时报；只有「库里没有这个函数」的 `undefined symbol`，可能推迟到第一次调用时才出现。
+这不影响排错：找不到库仍然在启动时报；只有「库里没有这个函数」的 `undefined symbol`，可能推迟到第一次调用时才出现。Python 导入扩展模块时不会推迟：它默认用 `RTLD_NOW` 打开，扩展里缺哪个函数，`import` 那一行就报错。
 
 ## 七、手写命令链接一个 libtorch 程序
 
@@ -1140,6 +1151,8 @@ libgomp.so.1 => .../site-packages/torch/lib/libgomp.so.1
 Table: 手写命令里少一个参数时，出错的阶段与报错
 
 少 `-lc10` 的报错值得细看。`DSO missing from command line` 的意思是：链接器其实知道这个函数在 `libc10.so` 里，因为 `libtorch_cpu.so` 依赖它，但你自己用到了它的函数，就要在命令里明确写出来。
+
+还有一种情况：`-l` 明明写了，仍然报 `undefined reference`。GNU 的链接器从左往右处理参数，读到静态库时，只取当时已经缺的函数。库写在用它的 `.o` 前面，那时还什么都不缺，就一个也不取。动态库在默认加了 `--as-needed` 的系统上（例如 Ubuntu）也一样。所以 **`-l` 要写在用到它的 `.o` 后面**，库之间也是用别人的写前面。macOS 的链接器和 lld 不受这个顺序影响。
 
 实际项目用 CMake 生成这些命令，见[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)。CMake 出了链接问题时，把它实际执行的命令打出来，按这张表逐个参数核对。
 
