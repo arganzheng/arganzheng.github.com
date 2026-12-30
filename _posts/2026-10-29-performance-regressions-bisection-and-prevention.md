@@ -64,8 +64,8 @@ Table: 本文的章节安排
 ### 2. 本篇接在哪里
 
 - 一个 kernel 的回归，包括标准误的算法、`git bisect run` 的脚本，见[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html#六性能回归体系)。那里从已知是 MoE 的 kernel 变慢讲起；本篇讲不知道是哪个部件时怎样先分清，第五章只引用它的脚本。
-- 训练跑着跑着变慢，软件没有变，见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#四性能回归的排查)和本系列的[《训练变慢》](/slow-training-from-step-time-to-root-cause.html)。
-- 每次改配置前后各跑一段基准，见[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html#八配置纪律)。
+- 训练跑着跑着变慢，软件没有变，见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#5-渐渐变慢三天里从-12-秒到-135-秒)和本系列的[《训练变慢》](/slow-training-from-step-time-to-root-cause.html)。
+- 每次改配置前后各跑一段基准，见[《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html#1-改一个变量前后各跑基准)。
 - 输出质量的评测、灰度和回滚，见[《评测与发布》](/model-evaluation-and-release.html)。本篇第七章只讲性能基准。
 
 ## 二、确认真的变慢了

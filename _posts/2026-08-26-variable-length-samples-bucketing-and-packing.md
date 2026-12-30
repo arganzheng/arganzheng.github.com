@@ -375,7 +375,7 @@ $$
 
 ### 1. LLM 里的打包
 
-LLM 训练已经有两种打包（[《大规模训练工程》的《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)第六章讲过）：
+LLM 训练已经有两种打包（[《大规模训练工程》的《训练数据管线》](/training-data-pipeline-sample-to-token.html#四打包与-mask)第四章讲过）：
 
 - 预训练把文档流切成定长段，样本天然跨文档，用 EOD token 与 `--reset-attention-mask` 决定 attention 能不能跨文档；
 - SFT 把对话装箱，记录每条对话的累计长度 `cu_seqlens`，构造 `PackedSeqParams(qkv_format="thd")` 交给 Transformer Engine 的变长 attention。
