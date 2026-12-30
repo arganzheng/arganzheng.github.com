@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 366" width="760" height="366" role="img" aria-labelledby="t d">
+<title id="t">残差相加、RMSNorm、量化一行 4 个数的中间值</title>
+<desc id="d">红色一行是归一化的结果，融合后不进显存；分开 13 字节，融合 7 字节。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="760" height="366" fill="#fff" />
+<text class="title" x="12" y="24">一行 4 个数走一遍：残差相加 → RMSNorm → 量化成 FP8（γ 取 1）</text>
+<text class="sub" x="496" y="54">分开写</text>
+<text class="sub" x="626" y="54">融合</text>
+<text class="cellt" x="198" y="86" text-anchor="end">attention 的输出 x</text>
+<rect x="210" y="66" width="64" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="242.0" y="84.96" text-anchor="middle">1</text>
+<rect x="274" y="66" width="64" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="306.0" y="84.96" text-anchor="middle">1</text>
+<rect x="338" y="66" width="64" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="370.0" y="84.96" text-anchor="middle">2</text>
+<rect x="402" y="66" width="64" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="434.0" y="84.96" text-anchor="middle">1</text>
+<text class="cellt" x="496" y="86">读 2 B</text>
+<text class="cellt" x="626" y="86">读 2 B</text>
+<text class="cellt" x="198" y="128" text-anchor="end">残差 r</text>
+<rect x="210" y="108" width="64" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="242.0" y="126.96" text-anchor="middle">2</text>
+<rect x="274" y="108" width="64" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="306.0" y="126.96" text-anchor="middle">−1</text>
+<rect x="338" y="108" width="64" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="370.0" y="126.96" text-anchor="middle">0</text>
+<rect x="402" y="108" width="64" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="434.0" y="126.96" text-anchor="middle">3</text>
+<text class="cellt" x="496" y="128">读 2 B</text>
+<text class="cellt" x="626" y="128">读 2 B</text>
+<text class="cellt" x="198" y="170" text-anchor="end">新残差 z = x + r</text>
+<rect x="210" y="150" width="64" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono12" x="242.0" y="168.96" text-anchor="middle">3</text>
+<rect x="274" y="150" width="64" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono12" x="306.0" y="168.96" text-anchor="middle">0</text>
+<rect x="338" y="150" width="64" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono12" x="370.0" y="168.96" text-anchor="middle">2</text>
+<rect x="402" y="150" width="64" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono12" x="434.0" y="168.96" text-anchor="middle">4</text>
+<text class="cellt" x="496" y="170">写 2 B，再读 2 B</text>
+<text class="cellt" x="626" y="170">写 2 B</text>
+<text class="cellt" x="198" y="212" text-anchor="end">归一化 y = z ÷ 2.69</text>
+<rect x="210" y="192" width="64" height="30" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="mono12" x="242.0" y="210.96" text-anchor="middle">1.11</text>
+<rect x="274" y="192" width="64" height="30" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="mono12" x="306.0" y="210.96" text-anchor="middle">0</text>
+<rect x="338" y="192" width="64" height="30" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="mono12" x="370.0" y="210.96" text-anchor="middle">0.74</text>
+<rect x="402" y="192" width="64" height="30" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="mono12" x="434.0" y="210.96" text-anchor="middle">1.49</text>
+<text class="cellt" x="496" y="212">写 2 B，再读 2 B</text>
+<text class="cellt" x="626" y="212">不进显存</text>
+<text class="cellt" x="198" y="254" text-anchor="end">y ÷ s，s = 1.49 ÷ 448</text>
+<rect x="210" y="234" width="64" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono12" x="242.0" y="252.96" text-anchor="middle">336</text>
+<rect x="274" y="234" width="64" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono12" x="306.0" y="252.96" text-anchor="middle">0</text>
+<rect x="338" y="234" width="64" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono12" x="370.0" y="252.96" text-anchor="middle">224</text>
+<rect x="402" y="234" width="64" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono12" x="434.0" y="252.96" text-anchor="middle">448</text>
+<text class="cellt" x="496" y="254">寄存器里</text>
+<text class="cellt" x="626" y="254">寄存器里</text>
+<text class="cellt" x="198" y="296" text-anchor="end">最近的 E4M3</text>
+<rect x="210" y="276" width="64" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono12" x="242.0" y="294.96" text-anchor="middle">320</text>
+<rect x="274" y="276" width="64" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono12" x="306.0" y="294.96" text-anchor="middle">0</text>
+<rect x="338" y="276" width="64" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono12" x="370.0" y="294.96" text-anchor="middle">224</text>
+<rect x="402" y="276" width="64" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono12" x="434.0" y="294.96" text-anchor="middle">448</text>
+<text class="cellt" x="496" y="296">写 1 B</text>
+<text class="cellt" x="626" y="296">写 1 B</text>
+<rect x="12" y="324" width="736" height="0.8" fill="#90a4ae" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sub" x="198" y="348" text-anchor="end">每个元素合计</text>
+<text class="sub" x="496" y="348">13 B</text>
+<text class="sub" x="626" y="348">7 B</text>
+</svg>

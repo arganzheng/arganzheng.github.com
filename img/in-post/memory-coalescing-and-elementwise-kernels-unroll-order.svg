@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 200" width="760" height="200" role="img" aria-labelledby="t d">
+<title id="t">两种展开写法编译出的访存顺序</title>
+<desc id="d">#pragma unroll 2 是读读写、判断、读读写；手写提前是读读读读写写。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="760" height="200" fill="#fff" />
+<text class="title" x="12" y="22">循环展开两次后，编译出来的访存顺序（省略计算指令）</text>
+<text class="sub" x="12" y="57">#pragma unroll 2</text>
+<text class="note" x="12" y="79">编译器自动展开</text>
+<rect x="150" y="46" width="66" height="36" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="183.0" y="67.96" text-anchor="middle">读 x</text>
+<rect x="220" y="46" width="66" height="36" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="253.0" y="67.96" text-anchor="middle">读 b</text>
+<rect x="290" y="46" width="66" height="36" fill="#fed7aa" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="323.0" y="67.96" text-anchor="middle">写 y</text>
+<rect x="360" y="46" width="66" height="36" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="393.0" y="67.96" text-anchor="middle">判断</text>
+<rect x="430" y="46" width="66" height="36" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="463.0" y="67.96" text-anchor="middle">读 x</text>
+<rect x="500" y="46" width="66" height="36" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="533.0" y="67.96" text-anchor="middle">读 b</text>
+<rect x="570" y="46" width="66" height="36" fill="#fed7aa" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="603.0" y="67.96" text-anchor="middle">写 y</text>
+<text class="sub" x="12" y="129">手写先读后算</text>
+<text class="note" x="12" y="151">一轮处理两个向量</text>
+<rect x="150" y="118" width="66" height="36" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="183.0" y="139.96" text-anchor="middle">读 x</text>
+<rect x="220" y="118" width="66" height="36" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="253.0" y="139.96" text-anchor="middle">读 b</text>
+<rect x="290" y="118" width="66" height="36" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="323.0" y="139.96" text-anchor="middle">读 x</text>
+<rect x="360" y="118" width="66" height="36" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="393.0" y="139.96" text-anchor="middle">读 b</text>
+<rect x="430" y="118" width="66" height="36" fill="#fed7aa" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="463.0" y="139.96" text-anchor="middle">写 y</text>
+<rect x="500" y="118" width="66" height="36" fill="#fed7aa" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="533.0" y="139.96" text-anchor="middle">写 y</text>
+<text class="note" x="644" y="68">同时在飞 2 条</text>
+<text class="note" x="644" y="140">同时在飞 4 条</text>
+<text class="note" x="150" y="100">第二次读之前先判断有没有越界</text>
+<text class="note" x="12" y="186">来源：NVCC 13.2.0，-O3 -arch=sm_80 编译出的 SASS</text>
+</svg>

@@ -1,0 +1,194 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 564" width="760" height="564" role="img" aria-labelledby="t d">
+<title id="t">8 个 lane 上 __shfl_down_sync 与 __shfl_xor_sync 归约的数值</title>
+<desc id="d">down 归约后只有 lane 0 是 28；xor 归约后 8 个 lane 都是 28。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="760" height="564" fill="#fff" />
+<text class="title" x="12" y="22">8 个 lane 求 0 + 1 + … + 7 = 28（真实的 warp 是 32 个 lane、5 步）</text>
+<text class="sub" x="12" y="50">__shfl_down_sync：lane i 加上 lane i + off 的值</text>
+<text class="note" x="12" y="68">i + off 越界时读回自己，值被翻倍（红）；最后只有 lane 0 是对的</text>
+<text class="note" x="12" y="99">开始</text>
+<rect x="150" y="80" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="187.0" y="97.96" text-anchor="middle">0</text>
+<rect x="224" y="80" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="261.0" y="97.96" text-anchor="middle">1</text>
+<rect x="298" y="80" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="335.0" y="97.96" text-anchor="middle">2</text>
+<rect x="372" y="80" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="409.0" y="97.96" text-anchor="middle">3</text>
+<rect x="446" y="80" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="483.0" y="97.96" text-anchor="middle">4</text>
+<rect x="520" y="80" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="557.0" y="97.96" text-anchor="middle">5</text>
+<rect x="594" y="80" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="631.0" y="97.96" text-anchor="middle">6</text>
+<rect x="668" y="80" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="705.0" y="97.96" text-anchor="middle">7</text>
+<path class="arr" d="M483.0,110 L193.0,136" marker-end="url(#ar)" />
+<path class="arr" d="M557.0,110 L267.0,136" marker-end="url(#ar)" />
+<path class="arr" d="M631.0,110 L341.0,136" marker-end="url(#ar)" />
+<path class="arr" d="M705.0,110 L415.0,136" marker-end="url(#ar)" />
+<text class="note" x="12" y="157">off = 4 之后</text>
+<rect x="150" y="138" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="187.0" y="155.96" text-anchor="middle">4</text>
+<rect x="224" y="138" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="261.0" y="155.96" text-anchor="middle">6</text>
+<rect x="298" y="138" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="335.0" y="155.96" text-anchor="middle">8</text>
+<rect x="372" y="138" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="409.0" y="155.96" text-anchor="middle">10</text>
+<rect x="446" y="138" width="74" height="28" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="483.0" y="155.96" text-anchor="middle">8</text>
+<rect x="520" y="138" width="74" height="28" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="557.0" y="155.96" text-anchor="middle">10</text>
+<rect x="594" y="138" width="74" height="28" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="631.0" y="155.96" text-anchor="middle">12</text>
+<rect x="668" y="138" width="74" height="28" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="705.0" y="155.96" text-anchor="middle">14</text>
+<path class="arr" d="M335.0,168 L193.0,194" marker-end="url(#ar)" />
+<path class="arr" d="M409.0,168 L267.0,194" marker-end="url(#ar)" />
+<path class="arr" d="M483.0,168 L341.0,194" marker-end="url(#ar)" />
+<path class="arr" d="M557.0,168 L415.0,194" marker-end="url(#ar)" />
+<path class="arr" d="M631.0,168 L489.0,194" marker-end="url(#ar)" />
+<path class="arr" d="M705.0,168 L563.0,194" marker-end="url(#ar)" />
+<text class="note" x="12" y="215">off = 2 之后</text>
+<rect x="150" y="196" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="187.0" y="213.96" text-anchor="middle">12</text>
+<rect x="224" y="196" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="261.0" y="213.96" text-anchor="middle">16</text>
+<rect x="298" y="196" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="335.0" y="213.96" text-anchor="middle">16</text>
+<rect x="372" y="196" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="409.0" y="213.96" text-anchor="middle">20</text>
+<rect x="446" y="196" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="483.0" y="213.96" text-anchor="middle">20</text>
+<rect x="520" y="196" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="557.0" y="213.96" text-anchor="middle">24</text>
+<rect x="594" y="196" width="74" height="28" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="631.0" y="213.96" text-anchor="middle">24</text>
+<rect x="668" y="196" width="74" height="28" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="705.0" y="213.96" text-anchor="middle">28</text>
+<path class="arr" d="M261.0,226 L193.0,252" marker-end="url(#ar)" />
+<path class="arr" d="M335.0,226 L267.0,252" marker-end="url(#ar)" />
+<path class="arr" d="M409.0,226 L341.0,252" marker-end="url(#ar)" />
+<path class="arr" d="M483.0,226 L415.0,252" marker-end="url(#ar)" />
+<path class="arr" d="M557.0,226 L489.0,252" marker-end="url(#ar)" />
+<path class="arr" d="M631.0,226 L563.0,252" marker-end="url(#ar)" />
+<path class="arr" d="M705.0,226 L637.0,252" marker-end="url(#ar)" />
+<text class="note" x="12" y="273">off = 1 之后</text>
+<rect x="150" y="254" width="74" height="28" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="187.0" y="271.96" text-anchor="middle">28</text>
+<rect x="224" y="254" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="261.0" y="271.96" text-anchor="middle">32</text>
+<rect x="298" y="254" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="335.0" y="271.96" text-anchor="middle">36</text>
+<rect x="372" y="254" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="409.0" y="271.96" text-anchor="middle">40</text>
+<rect x="446" y="254" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="483.0" y="271.96" text-anchor="middle">44</text>
+<rect x="520" y="254" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="557.0" y="271.96" text-anchor="middle">48</text>
+<rect x="594" y="254" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="631.0" y="271.96" text-anchor="middle">52</text>
+<rect x="668" y="254" width="74" height="28" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="705.0" y="271.96" text-anchor="middle">56</text>
+<text class="sub" x="12" y="318">__shfl_xor_sync：lane i 和 lane i ^ off 互换再相加</text>
+<text class="note" x="12" y="336">每一步都两两交换，3 步之后 8 个 lane 都是 28</text>
+<text class="note" x="12" y="367">开始</text>
+<rect x="150" y="348" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="187.0" y="365.96" text-anchor="middle">0</text>
+<rect x="224" y="348" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="261.0" y="365.96" text-anchor="middle">1</text>
+<rect x="298" y="348" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="335.0" y="365.96" text-anchor="middle">2</text>
+<rect x="372" y="348" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="409.0" y="365.96" text-anchor="middle">3</text>
+<rect x="446" y="348" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="483.0" y="365.96" text-anchor="middle">4</text>
+<rect x="520" y="348" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="557.0" y="365.96" text-anchor="middle">5</text>
+<rect x="594" y="348" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="631.0" y="365.96" text-anchor="middle">6</text>
+<rect x="668" y="348" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="705.0" y="365.96" text-anchor="middle">7</text>
+<path class="arr" d="M483.0,378 L193.0,404" marker-end="url(#ar)" />
+<path class="arr" d="M557.0,378 L267.0,404" marker-end="url(#ar)" />
+<path class="arr" d="M631.0,378 L341.0,404" marker-end="url(#ar)" />
+<path class="arr" d="M705.0,378 L415.0,404" marker-end="url(#ar)" />
+<path class="arr" d="M187.0,378 L477.0,404" marker-end="url(#ar)" />
+<path class="arr" d="M261.0,378 L551.0,404" marker-end="url(#ar)" />
+<path class="arr" d="M335.0,378 L625.0,404" marker-end="url(#ar)" />
+<path class="arr" d="M409.0,378 L699.0,404" marker-end="url(#ar)" />
+<text class="note" x="12" y="425">off = 4 之后</text>
+<rect x="150" y="406" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="187.0" y="423.96" text-anchor="middle">4</text>
+<rect x="224" y="406" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="261.0" y="423.96" text-anchor="middle">6</text>
+<rect x="298" y="406" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="335.0" y="423.96" text-anchor="middle">8</text>
+<rect x="372" y="406" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="409.0" y="423.96" text-anchor="middle">10</text>
+<rect x="446" y="406" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="483.0" y="423.96" text-anchor="middle">4</text>
+<rect x="520" y="406" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="557.0" y="423.96" text-anchor="middle">6</text>
+<rect x="594" y="406" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="631.0" y="423.96" text-anchor="middle">8</text>
+<rect x="668" y="406" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="705.0" y="423.96" text-anchor="middle">10</text>
+<path class="arr" d="M335.0,436 L193.0,462" marker-end="url(#ar)" />
+<path class="arr" d="M409.0,436 L267.0,462" marker-end="url(#ar)" />
+<path class="arr" d="M187.0,436 L329.0,462" marker-end="url(#ar)" />
+<path class="arr" d="M261.0,436 L403.0,462" marker-end="url(#ar)" />
+<path class="arr" d="M631.0,436 L489.0,462" marker-end="url(#ar)" />
+<path class="arr" d="M705.0,436 L563.0,462" marker-end="url(#ar)" />
+<path class="arr" d="M483.0,436 L625.0,462" marker-end="url(#ar)" />
+<path class="arr" d="M557.0,436 L699.0,462" marker-end="url(#ar)" />
+<text class="note" x="12" y="483">off = 2 之后</text>
+<rect x="150" y="464" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="187.0" y="481.96" text-anchor="middle">12</text>
+<rect x="224" y="464" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="261.0" y="481.96" text-anchor="middle">16</text>
+<rect x="298" y="464" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="335.0" y="481.96" text-anchor="middle">12</text>
+<rect x="372" y="464" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="409.0" y="481.96" text-anchor="middle">16</text>
+<rect x="446" y="464" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="483.0" y="481.96" text-anchor="middle">12</text>
+<rect x="520" y="464" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="557.0" y="481.96" text-anchor="middle">16</text>
+<rect x="594" y="464" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="631.0" y="481.96" text-anchor="middle">12</text>
+<rect x="668" y="464" width="74" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="705.0" y="481.96" text-anchor="middle">16</text>
+<path class="arr" d="M261.0,494 L193.0,520" marker-end="url(#ar)" />
+<path class="arr" d="M187.0,494 L255.0,520" marker-end="url(#ar)" />
+<path class="arr" d="M409.0,494 L341.0,520" marker-end="url(#ar)" />
+<path class="arr" d="M335.0,494 L403.0,520" marker-end="url(#ar)" />
+<path class="arr" d="M557.0,494 L489.0,520" marker-end="url(#ar)" />
+<path class="arr" d="M483.0,494 L551.0,520" marker-end="url(#ar)" />
+<path class="arr" d="M705.0,494 L637.0,520" marker-end="url(#ar)" />
+<path class="arr" d="M631.0,494 L699.0,520" marker-end="url(#ar)" />
+<text class="note" x="12" y="541">off = 1 之后</text>
+<rect x="150" y="522" width="74" height="28" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="187.0" y="539.96" text-anchor="middle">28</text>
+<rect x="224" y="522" width="74" height="28" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="261.0" y="539.96" text-anchor="middle">28</text>
+<rect x="298" y="522" width="74" height="28" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="335.0" y="539.96" text-anchor="middle">28</text>
+<rect x="372" y="522" width="74" height="28" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="409.0" y="539.96" text-anchor="middle">28</text>
+<rect x="446" y="522" width="74" height="28" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="483.0" y="539.96" text-anchor="middle">28</text>
+<rect x="520" y="522" width="74" height="28" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="557.0" y="539.96" text-anchor="middle">28</text>
+<rect x="594" y="522" width="74" height="28" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="631.0" y="539.96" text-anchor="middle">28</text>
+<rect x="668" y="522" width="74" height="28" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="705.0" y="539.96" text-anchor="middle">28</text>
+</svg>

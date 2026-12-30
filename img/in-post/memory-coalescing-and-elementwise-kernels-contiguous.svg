@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 282" width="760" height="282" role="img" aria-labelledby="t d">
+<title id="t">先 contiguous 与直接算的访存步骤对比</title>
+<desc id="d">只用一次时先整理多一写一读；用三次时整理的代价被摊薄。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="760" height="282" fill="#fff" />
+<text class="title" x="12" y="22">转置后的 x 用几次，决定先 contiguous() 值不值</text>
+<text class="sub" x="12" y="52">只用 1 次</text>
+<text class="sub" x="12" y="83">直接算</text>
+<rect x="120" y="62" width="150" height="32" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="195.0" y="81.96" text-anchor="middle">跨步读</text>
+<rect x="273" y="62" width="50" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="298.0" y="81.96" text-anchor="middle">写结果</text>
+<text class="sub" x="12" y="121">先整理</text>
+<rect x="120" y="100" width="150" height="32" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="195.0" y="119.96" text-anchor="middle">跨步读</text>
+<rect x="273" y="100" width="50" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="298.0" y="119.96" text-anchor="middle">写副本</text>
+<rect x="326" y="100" width="50" height="32" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="351.0" y="119.96" text-anchor="middle">顺序读</text>
+<rect x="379" y="100" width="50" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="404.0" y="119.96" text-anchor="middle">写结果</text>
+<text class="note r" x="450" y="120">一定更慢：多一写一读</text>
+<text class="sub" x="12" y="164">用 3 次</text>
+<text class="sub" x="12" y="195">直接算</text>
+<rect x="120" y="174" width="150" height="32" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="195.0" y="193.96" text-anchor="middle">跨步读</text>
+<rect x="273" y="174" width="50" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="298.0" y="193.96" text-anchor="middle">写</text>
+<rect x="326" y="174" width="150" height="32" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="401.0" y="193.96" text-anchor="middle">跨步读</text>
+<rect x="479" y="174" width="50" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="504.0" y="193.96" text-anchor="middle">写</text>
+<rect x="532" y="174" width="150" height="32" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="607.0" y="193.96" text-anchor="middle">跨步读</text>
+<rect x="685" y="174" width="50" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="710.0" y="193.96" text-anchor="middle">写</text>
+<text class="sub" x="12" y="233">先整理</text>
+<rect x="120" y="212" width="150" height="32" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="195.0" y="231.96" text-anchor="middle">跨步读</text>
+<rect x="273" y="212" width="50" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="298.0" y="231.96" text-anchor="middle">写副本</text>
+<rect x="326" y="212" width="50" height="32" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="351.0" y="231.96" text-anchor="middle">顺序读</text>
+<rect x="379" y="212" width="50" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="404.0" y="231.96" text-anchor="middle">写</text>
+<rect x="432" y="212" width="50" height="32" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="457.0" y="231.96" text-anchor="middle">顺序读</text>
+<rect x="485" y="212" width="50" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="510.0" y="231.96" text-anchor="middle">写</text>
+<rect x="538" y="212" width="50" height="32" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="563.0" y="231.96" text-anchor="middle">顺序读</text>
+<rect x="591" y="212" width="50" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="616.0" y="231.96" text-anchor="middle">写</text>
+<text class="note" x="744" y="0"></text>
+<text class="note" x="12" y="268">示意：格子宽度是时间，这里假设跨步读是顺序读的 3 倍</text>
+</svg>
