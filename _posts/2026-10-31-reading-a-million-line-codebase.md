@@ -8,9 +8,9 @@ catalog: true
 updated: 2026-12-30
 ---
 
-一位工程师在 GitHub 上看到 PyTorch 的一个 issue：`torch.logaddexp` 在 complex128 上 CPU 与 CUDA 的结果不一致。他会写 CUDA，觉得这是个好的第一个 PR。克隆仓库，`rg logaddexp` 一下，两百多个匹配；打开 `torch/__init__.py` 想找 `def logaddexp`，没有；点 IDE 的"跳转到定义"，跳到一个 `.pyi` 文件里的类型签名就断了；再往下找 C++ 实现，发现 `aten/src/ATen/native/BinaryOps.cpp` 里只有一行宏 `CREATE_BINARY_TORCH_IMPL_FUNC(logaddexp_out, logaddexp_stub)`，而 clangd 对整个 `aten/` 目录报"找不到头文件 `ATen/ops/logaddexp_native.h`"——这个文件在仓库里确实不存在。两个小时过去，他还没有找到那个要改的 kernel 在哪个文件。
+一位工程师在 GitHub 上看到 PyTorch 的一个 issue：`torch.logaddexp` 遇到 complex128，CPU 正常返回结果，CUDA 却抛异常。他会写 CUDA，觉得这是个好的第一个 PR。克隆仓库，`rg logaddexp` 一下，两百多个匹配；打开 `torch/__init__.py` 想找 `def logaddexp`，没有；点 IDE 的"跳转到定义"，跳到一个 `.pyi` 文件里的类型签名就断了；再往下找 C++ 实现，发现 `aten/src/ATen/native/BinaryOps.cpp` 里只有一行宏 `CREATE_BINARY_TORCH_IMPL_FUNC(logaddexp_out, logaddexp_stub)`，而 clangd 对整个 `aten/` 目录报"找不到头文件 `ATen/ops/logaddexp_native.h`"——这个文件在仓库里确实不存在。两个小时过去，他还没有找到那个要改的 kernel 在哪个文件。
 
-这不是能力问题。这位工程师读得懂 CUDA kernel，也修得了数值 bug，他缺的是一套**面对百万行代码库的阅读方法**，以及对这个项目"自己提供了哪些辅助"的了解：PyTorch 的 `CONTRIBUTING.md` 有一节 "Codebase structure" 把目录职责写清楚了；`native_functions.yaml` 是所有算子的登记表；报"找不到头文件"是因为那些头文件由 `torchgen` 在构建时生成，构建一次就都有了；而那个 kernel 就在 `aten/src/ATen/native/cuda/LogAddExpKernel.cu`，从 yaml 里的 `dispatch:` 字段两步就能追到。
+这不是能力问题。这位工程师读得懂 CUDA kernel，也会给 kernel 补一个 dtype，他缺的是一套**面对百万行代码库的阅读方法**，以及对这个项目"自己提供了哪些辅助"的了解：PyTorch 的 `CONTRIBUTING.md` 有一节 "Codebase structure" 把目录职责写清楚了；`native_functions.yaml` 是所有算子的登记表；报"找不到头文件"是因为那些头文件由 `torchgen` 在构建时生成，构建一次就都有了；而那个 kernel 就在 `aten/src/ATen/native/cuda/LogAddExpKernel.cu`，从 yaml 里的 `dispatch:` 字段两步就能追到。
 
 同样的故事换到 vLLM 也成立：`vllm serve` 这条命令从哪里开始执行？`torch.ops._C.rms_norm` 的定义在哪——`rg 'def rms_norm'` 只能找到 Python 包装，真正的 kernel 在 `csrc/` 下一个 `.cu` 文件里，中间隔着一层 `STABLE_TORCH_LIBRARY_FRAGMENT` 注册。不知道这层机制，就会在 Python 侧兜圈子。
 
@@ -28,7 +28,7 @@ updated: 2026-12-30
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：从一个 issue 出发，走地图、入口、生成代码、构建、测试、历史六步，排成两小时流程，再记进项目地图
 flowchart TB
-    I["一个 issue：torch.logaddexp 在 complex128 上 CPU 与 CUDA 不一致"]
+    I["一个 issue：torch.logaddexp 遇到 complex128，CPU 正常、CUDA 抛异常"]
     subgraph SIX["读一个陌生代码库的六步（第二至七章）"]
         direction TB
         MAP["<b>先画地图（第二章）</b><br/>顶层目录各管什么——aten / c10 / torch / test / tools"]
@@ -217,7 +217,7 @@ vLLM 的分层比 PyTorch 简单：**`csrc/`（kernel）→ `vllm/`（一切其�
 
 ### 1. PyTorch：`torch.logaddexp` 到 CUDA kernel
 
-以引言里那个 issue 为例——`torch.logaddexp` 在 complex128 上 CPU 与 CUDA 不一致。目标是找到 CUDA kernel 所在的文件。
+以引言里那个 issue 为例——`torch.logaddexp` 遇到 complex128 时 CPU 正常、CUDA 抛异常。目标是找到 CUDA kernel 所在的文件。
 
 **第一步：确认它是一个 ATen 算子。** 在 `torch/__init__.py` 里找不到 `def logaddexp`，因为它不是 Python 定义的。`torch/__init__.py` 中有这样一段：`from torch._C._VariableFunctions import *`，以及紧随其后的一个循环 `for __name in dir(_C._VariableFunctions)`，把 C++ 模块 `torch._C._VariableFunctions` 上的所有函数挂到 `torch` 命名空间。所以 `torch.logaddexp` 是 `torch._C._VariableFunctions.logaddexp`，一个 C++ 绑定。
 
@@ -583,7 +583,7 @@ test/test_meta.py
 test/test_mps.py
 ```
 
-`test/test_binary_ufuncs.py` 里有 `_test_logaddexp(self, device, dtype, base2)`，用 numpy 的 `np.logaddexp` 做参考实现——这就是"CPU 与 CUDA 结果应当一致，并且与 numpy 一致"这条规格的所在。第七章会看到，修复引言那个 issue 的 commit 改的正是这个文件加 `test/test_linalg.py`。
+`test/test_binary_ufuncs.py` 里有 `_test_logaddexp(self, device, dtype, base2)`，用参考实现核对结果：实数用 numpy 的 `np.logaddexp`；复数 numpy 没有实现，用测试里自己写的 `complex_logaddexp`。CPU 和 CUDA 跑的是同一个测试，这就是"两个后端都要支持，并且结果都对"这条规格的所在。第七章会看到，修复引言那个 issue 的 commit 改的正是这个文件加 `test/test_linalg.py`。
 
 ### 2. PyTorch：测试框架的三样东西
 
@@ -872,7 +872,7 @@ Table: 两小时定位一个报错的流程清单
 
 ### 3. 用两个真实案例验证
 
-引言里的 PyTorch 案例：报错信息是 "Inconsistent torch.logaddexp results on complex128 between CPU and CUDA"。符号 `logaddexp`，层次判断是算子 → `aten/`；yaml 条目 → `dispatch: CPU, CUDA, MPS, XPU: logaddexp_out` → `BinaryOps.cpp` 的宏 → `rg -l logaddexp aten/src/ATen/native/cuda` → `LogAddExpKernel.cu`。测试在 `test/test_binary_ufuncs.py` 的 `_test_logaddexp`，OpInfo 在 `common_methods_invocations.py`。历史：`git log -- aten/src/ATen/native/cuda/LogAddExpKernel.cu` 显示 2025-11-17 的 #163509 已经修了这个问题（`Fixes #158429`）。**结论：这个 issue 已经被修，在 v2.10.0 里。**四十分钟内得到"不用做"的结论，这本身就是流程的价值——它避免了引言那位工程师白做一周。
+引言里的 PyTorch 案例：issue 标题写的是 "Inconsistent torch.logaddexp results on complex128 between CPU and CUDA"，但复现代码显示 CUDA 是直接抛异常，不是算出了不同的数：旧 kernel 只支持浮点类型，没有复数分支。符号 `logaddexp`，层次判断是算子 → `aten/`；yaml 条目 → `dispatch: CPU, CUDA, MPS, XPU: logaddexp_out` → `BinaryOps.cpp` 的宏 → `rg -l logaddexp aten/src/ATen/native/cuda` → `LogAddExpKernel.cu`。测试在 `test/test_binary_ufuncs.py` 的 `_test_logaddexp`，OpInfo 在 `common_methods_invocations.py`。历史：`git log -- aten/src/ATen/native/cuda/LogAddExpKernel.cu` 显示 2025-11-17 的 #163509 已经修了这个问题（`Fixes #158429`）。**结论：这个 issue 已经被修，在 v2.10.0 里。**"不用做"也是流程的产出：它避免了引言那位工程师重做一遍已经合入的修复。这个 issue 在 2025-11-17 已经关闭，所以动手前先用 `gh issue view 158429 --repo pytorch/pytorch` 看一眼状态，一步就能知道。
 
 vLLM 案例：想知道 `vllm serve` 启动时"engine core 还在初始化、API server 进程已退出"会发生什么。符号 `api_server_count`、`launch_core_engines`；`rg -n 'launch_core_engines' vllm/` 命中 `vllm/v1/engine/utils.py`、`vllm/v1/engine/core_client.py` 与 `vllm/entrypoints/cli/serve.py`；`git log -- vllm/entrypoints/cli/serve.py` 第二条是 2026-08-06 的 #43417 "Watch frontend processes during engine startup"，`gh pr view 43417` 的 Purpose 精确描述了这个场景，测试在 `tests/v1/engine/test_startup_watch_processes.py`。**结论：v0.28.0 已包含这个行为，测试文件就是它的规格。**
 
@@ -1046,7 +1046,7 @@ Table: 定位 vLLM 入口与实现的命令
 - **构建一次是为了工具链，不是为了改代码。** PyTorch：`python -m pip install -e . -v --no-build-isolation`（生成 `compile_commands.json`，可用 `USE_CUDA=0` 等裁剪），纯 Python 开发用 `tools/nightly.py`；vLLM：`VLLM_USE_PRECOMPILED=1 uv pip install -e .` 跳过 CUDA 编译，改 kernel 用 `incremental_build.md` 的 `cmake --preset release` 流程。
 - **测试是规格。** PyTorch 的 `test/` 按主题（176 个 `test_*.py`）与子系统（46 个子目录）组织，框架三件套是 `common_utils.py` 的 `TestCase`/`run_tests`、`common_device_type.py` 的 `instantiate_device_type_tests`、`common_methods_invocations.py` 的 OpInfo；vLLM 的 `tests/` 40 个子目录与 `vllm/` 子系统对应，pytest 加 `conftest.py` fixture。
 - **历史是注释。** `git log -S`、`git blame -w -C`、`git show`。PyTorch 的 commit 正文含 PR 描述、`Fixes #`、`Pull Request resolved:`、`Approved by:`；vLLM 的 commit 只有 `Signed-off-by`/`Co-authored-by` trailer，"为什么"要 `gh pr view`。`RELEASE.md`：PyTorch 约两个月一个 minor、cut 到发布三四周、有 cherry-pick 流程；vLLM 约两周一版、cut 到发布一两天。
-- **核心问题的答案**是一张两小时流程清单：提取符号 → 画地图 → rg → 找登记表 → 沿链追 → 识别生成代码 → 读测试 → 读历史 → 记入地图；构建可选、放最后。用它走引言的案例，四十分钟得出"已在 v2.10.0 修复"的结论。
+- **核心问题的答案**是一张两小时流程清单：提取符号 → 画地图 → rg → 找登记表 → 沿链追 → 识别生成代码 → 读测试 → 读历史 → 记入地图；构建可选、放最后。用它走引言的案例，不用构建就得出"已在 v2.10.0 修复"的结论。
 
 ### 2. PyTorch 与 vLLM 对照
 
@@ -1143,5 +1143,5 @@ Table: 本篇涉及的文件位置
 
    </details>
 
-[^q0]: **能**。用引言的案例走一遍两小时流程，四十分钟得出「已在 v2.10.0 修复」的结论。四种典型失败——从头读、随便读、被生成代码卡住、只读代码不读测试与历史——都是把阅读当成线性活动。详见[第八章](#八核心问题两小时定位流程)。
+[^q0]: **能**。用引言的案例走一遍两小时流程，不用构建就得出「已在 v2.10.0 修复」的结论。四种典型失败——从头读、随便读、被生成代码卡住、只读代码不读测试与历史——都是把阅读当成线性活动。详见[第八章](#八核心问题两小时定位流程)。
 [^q1]: 靠**有目标地检索而不是阅读**，一张流程清单：提取符号（报错里的类名、函数名、字符串字面量、`torch.ops.xxx` 名）→ 画地图（PyTorch 的 `c10/` → `aten/` → `torch/csrc/` → `torch/`；vLLM 的 `csrc/` → `vllm/`）（[第二章](#二先画地图)）→ `rg` 精确搜（字符串字面量优先）→ 找登记表（PyTorch 的 `native_functions.yaml` 把算子 `dispatch:` 到 C++ 函数；vLLM 的 `pyproject.toml` 入口、`ModelRegistry`、`torch_bindings.cpp`）（[第三章](#三找到入口点)）→ 沿链追到底、只读路径上的东西 → 识别生成代码（`torchgen` 生成的 `ATen/ops/*.h`、`autograd/generated/`、`_C/*.pyi` 在源码树里「找不到定义」——回 yaml、`.pyi.in`，或构建后用 clangd）（[第四章](#四生成代码与找不到定义)、[第五章](#五构建一次)）→ 读测试（测试是规格）（[第六章](#六用测试当文档)）→ 读历史（`git log -S`、`git blame -w -C`；PyTorch 的 commit 正文含 PR 描述，vLLM 的「为什么」要 `gh pr view`）（[第七章](#七读历史)）→ 记入地图（[第九章](#九贡献日志项目地图)）。构建是为了工具链不是为了改代码，可选、放最后。
