@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 332" width="760" height="332" role="img" aria-labelledby="t d">
+<title id="t">NVFP4 的一组 16 个数</title>
+<desc id="d">最大绝对值 0.60 对应 E2M1 的最大值 6，其余的数落到最近的 E2M1 值。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="760" height="332" fill="#fff" />
+<text class="title" x="12" y="24">一组 16 个权重走一遍 NVFP4</text>
+<text class="cellt" x="86" y="64" text-anchor="end">原来的值</text>
+<rect x="96" y="46" width="40" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="116.0" y="63.96" text-anchor="middle">0.31</text>
+<rect x="136" y="46" width="40" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="156.0" y="63.96" text-anchor="middle">−0.12</text>
+<rect x="176" y="46" width="40" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="196.0" y="63.96" text-anchor="middle">0.05</text>
+<rect x="216" y="46" width="40" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="236.0" y="63.96" text-anchor="middle">0.44</text>
+<rect x="256" y="46" width="40" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="mono" x="276.0" y="63.96" text-anchor="middle">−0.6</text>
+<rect x="296" y="46" width="40" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="316.0" y="63.96" text-anchor="middle">0.02</text>
+<rect x="336" y="46" width="40" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="356.0" y="63.96" text-anchor="middle">0.18</text>
+<rect x="376" y="46" width="40" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="396.0" y="63.96" text-anchor="middle">−0.27</text>
+<rect x="416" y="46" width="40" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="436.0" y="63.96" text-anchor="middle">0.09</text>
+<rect x="456" y="46" width="40" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="476.0" y="63.96" text-anchor="middle">−0.36</text>
+<rect x="496" y="46" width="40" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="516.0" y="63.96" text-anchor="middle">0.15</text>
+<rect x="536" y="46" width="40" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="556.0" y="63.96" text-anchor="middle">0.52</text>
+<rect x="576" y="46" width="40" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="596.0" y="63.96" text-anchor="middle">−0.08</text>
+<rect x="616" y="46" width="40" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="636.0" y="63.96" text-anchor="middle">0.23</text>
+<rect x="656" y="46" width="40" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="676.0" y="63.96" text-anchor="middle">−0.41</text>
+<rect x="696" y="46" width="40" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="716.0" y="63.96" text-anchor="middle">0.11</text>
+<text class="cellt" x="86" y="112" text-anchor="end">除以 0.1</text>
+<rect x="96" y="94" width="40" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="116.0" y="111.96" text-anchor="middle">3.1</text>
+<rect x="136" y="94" width="40" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="156.0" y="111.96" text-anchor="middle">−1.2</text>
+<rect x="176" y="94" width="40" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="196.0" y="111.96" text-anchor="middle">0.5</text>
+<rect x="216" y="94" width="40" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="236.0" y="111.96" text-anchor="middle">4.4</text>
+<rect x="256" y="94" width="40" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="mono" x="276.0" y="111.96" text-anchor="middle">−6</text>
+<rect x="296" y="94" width="40" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="316.0" y="111.96" text-anchor="middle">0.2</text>
+<rect x="336" y="94" width="40" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="356.0" y="111.96" text-anchor="middle">1.8</text>
+<rect x="376" y="94" width="40" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="396.0" y="111.96" text-anchor="middle">−2.7</text>
+<rect x="416" y="94" width="40" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="436.0" y="111.96" text-anchor="middle">0.9</text>
+<rect x="456" y="94" width="40" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="476.0" y="111.96" text-anchor="middle">−3.6</text>
+<rect x="496" y="94" width="40" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="516.0" y="111.96" text-anchor="middle">1.5</text>
+<rect x="536" y="94" width="40" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="556.0" y="111.96" text-anchor="middle">5.2</text>
+<rect x="576" y="94" width="40" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="596.0" y="111.96" text-anchor="middle">−0.8</text>
+<rect x="616" y="94" width="40" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="636.0" y="111.96" text-anchor="middle">2.3</text>
+<rect x="656" y="94" width="40" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="676.0" y="111.96" text-anchor="middle">−4.1</text>
+<rect x="696" y="94" width="40" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="716.0" y="111.96" text-anchor="middle">1.1</text>
+<text class="cellt" x="86" y="160" text-anchor="end">E2M1</text>
+<rect x="96" y="142" width="40" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="116.0" y="159.96" text-anchor="middle">3</text>
+<rect x="136" y="142" width="40" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="156.0" y="159.96" text-anchor="middle">−1</text>
+<rect x="176" y="142" width="40" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="196.0" y="159.96" text-anchor="middle">0.5</text>
+<rect x="216" y="142" width="40" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="236.0" y="159.96" text-anchor="middle">4</text>
+<rect x="256" y="142" width="40" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="mono" x="276.0" y="159.96" text-anchor="middle">−6</text>
+<rect x="296" y="142" width="40" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="316.0" y="159.96" text-anchor="middle">0</text>
+<rect x="336" y="142" width="40" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="356.0" y="159.96" text-anchor="middle">2</text>
+<rect x="376" y="142" width="40" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="396.0" y="159.96" text-anchor="middle">−3</text>
+<rect x="416" y="142" width="40" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="436.0" y="159.96" text-anchor="middle">1</text>
+<rect x="456" y="142" width="40" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="476.0" y="159.96" text-anchor="middle">−4</text>
+<rect x="496" y="142" width="40" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="516.0" y="159.96" text-anchor="middle">1.5</text>
+<rect x="536" y="142" width="40" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="556.0" y="159.96" text-anchor="middle">6</text>
+<rect x="576" y="142" width="40" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="596.0" y="159.96" text-anchor="middle">−1</text>
+<rect x="616" y="142" width="40" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="636.0" y="159.96" text-anchor="middle">2</text>
+<rect x="656" y="142" width="40" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="676.0" y="159.96" text-anchor="middle">−4</text>
+<rect x="696" y="142" width="40" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="716.0" y="159.96" text-anchor="middle">1</text>
+<text class="cellt" x="86" y="208" text-anchor="end">还原</text>
+<rect x="96" y="190" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="116.0" y="207.96" text-anchor="middle">0.3</text>
+<rect x="136" y="190" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="156.0" y="207.96" text-anchor="middle">−0.1</text>
+<rect x="176" y="190" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="196.0" y="207.96" text-anchor="middle">0.05</text>
+<rect x="216" y="190" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="236.0" y="207.96" text-anchor="middle">0.4</text>
+<rect x="256" y="190" width="40" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="mono" x="276.0" y="207.96" text-anchor="middle">−0.6</text>
+<rect x="296" y="190" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="316.0" y="207.96" text-anchor="middle">0</text>
+<rect x="336" y="190" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="356.0" y="207.96" text-anchor="middle">0.2</text>
+<rect x="376" y="190" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="396.0" y="207.96" text-anchor="middle">−0.3</text>
+<rect x="416" y="190" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="436.0" y="207.96" text-anchor="middle">0.1</text>
+<rect x="456" y="190" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="476.0" y="207.96" text-anchor="middle">−0.4</text>
+<rect x="496" y="190" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="516.0" y="207.96" text-anchor="middle">0.15</text>
+<rect x="536" y="190" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="556.0" y="207.96" text-anchor="middle">0.6</text>
+<rect x="576" y="190" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="596.0" y="207.96" text-anchor="middle">−0.1</text>
+<rect x="616" y="190" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="636.0" y="207.96" text-anchor="middle">0.2</text>
+<rect x="656" y="190" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="676.0" y="207.96" text-anchor="middle">−0.4</text>
+<rect x="696" y="190" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="716.0" y="207.96" text-anchor="middle">0.1</text>
+<text class="sub" x="12" y="250">存下来的</text>
+<rect x="12" y="262" width="300" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="162.0" y="282.96" text-anchor="middle">16 个 E2M1：8 字节</text>
+<rect x="312" y="262" width="190" height="34" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="cellt" x="407.0" y="282.96" text-anchor="middle">这一组的 scale：E4M3，1 字节</text>
+<rect x="540" y="262" width="208" height="34" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="644.0" y="282.96" text-anchor="middle">整个张量一个 scale：FP32</text>
+<text class="cellt" x="12" y="316">每 16 个数 9 字节，合每个权重 4.5 位</text>
+<text class="cellt" x="748" y="316" text-anchor="end">全张量共用，摊下来可以忽略</text>
+</svg>

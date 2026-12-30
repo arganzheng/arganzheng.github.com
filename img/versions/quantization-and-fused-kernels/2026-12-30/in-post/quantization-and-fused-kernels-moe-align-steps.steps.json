@@ -1,0 +1,179 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "两个 block 同时开工。block 1 只做一件事：把 sorted_token_ids 全部填成 numel = 10，当 pad 哨兵。它的长度按最坏情况分配：numel + E·(block_size − 1) = 10 + 3·3 = 19。",
+   "code": "sorted_token_ids[sorted_token_ids_offset + it] = numel;",
+   "show": [
+    "init-0",
+    "init-1",
+    "init-2",
+    "init-3",
+    "init-4",
+    "init-5",
+    "init-6",
+    "init-7",
+    "init-8",
+    "init-9",
+    "init-10",
+    "init-11",
+    "init-12",
+    "init-13",
+    "init-14",
+    "init-15",
+    "init-16",
+    "init-17",
+    "init-18"
+   ]
+  },
+  {
+   "caption": "block 0 计数：每个线程读一个 topk_ids[i]，在 shared memory 的 shared_counts[expert] 上原子加 1。expert 0 被 i = 0、3、4、7、8 选中，计 5（所有 i 同时进行，这里分两步画）。",
+   "code": "atomicAdd(&shared_counts[warp_idx * experts_per_warp + expert_offset], mask);",
+   "show": [
+    "cnt-0"
+   ],
+   "merge": {
+    "cnt-0": [
+     "tk-0",
+     "tk-3",
+     "tk-4",
+     "tk-7",
+     "tk-8"
+    ]
+   }
+  },
+  {
+   "caption": "expert 1 被 i = 2、5、9 选中，计 3；expert 2 被 i = 1、6 选中，计 2。之后 __syncthreads()。",
+   "code": "atomicAdd(&shared_counts[warp_idx * experts_per_warp + expert_offset], mask);",
+   "show": [
+    "cnt-1",
+    "cnt-2"
+   ],
+   "merge": {
+    "cnt-1": [
+     "tk-2",
+     "tk-5",
+     "tk-9"
+    ],
+    "cnt-2": [
+     "tk-1",
+     "tk-6"
+    ]
+   }
+  },
+  {
+   "caption": "线程 e 把自己 expert 的计数上取整到 block_size = 4 的倍数：5 → 8、3 → 4、2 → 4。多出来的位就是 pad 行，GEMM 照样喂进 mma。",
+   "code": "expert_count = CEILDIV(expert_count, block_size) * block_size;",
+   "show": [
+    "pd-0",
+    "pd-1",
+    "pd-2"
+   ],
+   "move": {
+    "pd-0": "cnt-0",
+    "pd-1": "cnt-1",
+    "pd-2": "cnt-2"
+   }
+  },
+  {
+   "caption": "cub::BlockScan 对上取整后的计数做 exclusive 前缀和：cumsum[e] 是 expert e 那一段的起点，0、8、12。",
+   "code": "BlockScan(temp_storage).ExclusiveSum(expert_count, cumsum_val);",
+   "show": [
+    "cs-0",
+    "cs-1",
+    "cs-2"
+   ],
+   "merge": {
+    "cs-1": [
+     "pd-0"
+    ],
+    "cs-2": [
+     "pd-0",
+     "pd-1"
+    ]
+   }
+  },
+  {
+   "caption": "线程 E（= 3，没有对应 expert，计数为 0）拿到的前缀和就是总长 8 + 4 + 4 = 16，写进 cumsum 末尾，也写成 num_tokens_post_pad。",
+   "code": "total_tokens_post_pad[model_offset] = cumsum_val;",
+   "show": [
+    "cs-3",
+    "tot",
+    "tot-v"
+   ],
+   "merge": {
+    "cs-3": [
+     "pd-0",
+     "pd-1",
+     "pd-2"
+    ]
+   }
+  },
+  {
+   "caption": "线程 e 从 cumsum[e] 到 cumsum[e + 1] 每隔 block_size 标一个 M-tile：expert 0 占 tile 0、1，expert 1 占 tile 2，expert 2 占 tile 3。缓冲区有 cdiv(19, 4) = 5 个 tile，多出来的 tile 4 填 −1，fused_moe_kernel 见到 −1 直接返回。",
+   "code": "expert_ids[expert_ids_offset + i / block_size] = threadIdx.x;",
+   "show": [
+    "eid-0",
+    "eid-1",
+    "eid-2",
+    "eid-3",
+    "eid-4"
+   ]
+  },
+  {
+   "caption": "第二个 kernel 再扫一遍 topk_ids：对 expert e 的 cumsum_buffer[e] 原子加 1，返回的旧值就是写入位置。i = 0..4 写到位置 0、12、8、1、2，三个游标从 0、8、12 走到 3、9、13。同一 expert 内的先后取决于原子操作的到达顺序，这里按 i 从小到大画。",
+   "code": "int32_t rank_post_pad = atomicAdd(&cumsum_buffer[(model_offset * (num_experts + 1)) + expert_id], 1);",
+   "show": [
+    "l-cur0",
+    "cur0-0",
+    "cur0-1",
+    "cur0-2",
+    "cur0-3",
+    "st-0",
+    "st-1",
+    "st-2",
+    "st-8",
+    "st-12"
+   ],
+   "move": {
+    "st-0": "tk-0",
+    "st-1": "tk-3",
+    "st-2": "tk-4",
+    "st-8": "tk-2",
+    "st-12": "tk-1"
+   }
+  },
+  {
+   "caption": "i = 5..9 写到位置 9、13、3、4、10，游标停在 5、11、14。没被写到的 9 格保持 10：位置 5..7、11、14、15 是段内 pad，16..18 在 num_tokens_post_pad = 16 之外，GEMM 不会去读。",
+   "code": "sorted_token_ids[max_num_tokens_padded * model_offset + rank_post_pad] = i;",
+   "show": [
+    "l-cur1",
+    "cur1-0",
+    "cur1-1",
+    "cur1-2",
+    "cur1-3",
+    "st-3",
+    "st-4",
+    "st-5",
+    "st-6",
+    "st-7",
+    "st-9",
+    "st-10",
+    "st-11",
+    "st-13",
+    "st-14",
+    "st-15",
+    "st-16",
+    "st-17",
+    "st-18"
+   ],
+   "move": {
+    "st-3": "tk-7",
+    "st-4": "tk-8",
+    "st-9": "tk-5",
+    "st-10": "tk-9",
+    "st-13": "tk-6"
+   }
+  }
+ ]
+}

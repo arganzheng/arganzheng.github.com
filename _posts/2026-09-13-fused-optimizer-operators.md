@@ -234,7 +234,7 @@ def adamw_fused_reference(params, grads, ms, vs, step, *, lr, beta1, beta2, eps,
 
 表：AdamW 三种写法的发起次数与读写次数
 
-foreach 省的是发起的次数，融合才省读写。为什么这种运算的时间都花在读写上，见[《GPU Kernel 工程（09）：量化与融合 kernel——推理系统的其余部分》](/quantization-and-fused-kernels.html#1-融合为什么赢只有字节)。
+foreach 省的是发起的次数，融合才省读写。为什么这种运算的时间都花在读写上，见[《融合与 MoE——GEMM 之外的 kernel》](/fused-and-moe-kernels.html#三融合省的是往返显存)。
 
 ### 4. 和 `torch.optim.AdamW` 比对
 

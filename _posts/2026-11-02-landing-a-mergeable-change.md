@@ -927,6 +927,24 @@ Table: 怎么回应 review 意见
 - **处理完后主动 ping**："@reviewer addressed all comments, PTAL"——vLLM 的文档明确写了 "ping the reviewer to re-review the PR"；
 - **争辩要有依据**：数字、已有 issue、上游约束。没有依据就照做。
 
+### 3. kernel PR：reviewer 依次看的七件事
+
+改动里有新的 CUDA kernel 时，reviewer 的问题大致按这个顺序来。前面的过不了，后面的不用看：
+
+| 看什么 | 具体问题 |
+|---|---|
+| 该不该有这个 kernel | `torch.compile` 能不能生成<br/>CUTLASS、FlashInfer 有没有现成的<br/>和已有的 kernel 是不是重复 |
+| 正确性边界 | 测了 0 行、不整齐的宽度、不连续的输入、所有 dtype 吗<br/>原地修改的参数在 schema 里标了 `Tensor!` 吗 |
+| 数值 | 容差合不合理，有没有为了让测试通过而调大<br/>量化 kernel 有没有附模型评测 |
+| 多架构 | A100 上能不能编<br/>只有新卡能用的路径有没有退路<br/>`CMakeLists.txt` 里的架构列表配对了吗 |
+| 编译时间与体积 | 模板实例化了多少种组合，不常用的能不能砍<br/>要不要拆成单独的 `.cu`，好并行编译 |
+| 代码复用 | 归约、向量化读写、dtype 分发，`csrc/` 里已有的工具函数用上了吗 |
+| benchmark 可不可信 | 有没有 warmup，冲没冲 L2<br/>中位数还是平均值<br/>对手的 dtype、形状、时钟一样吗 |
+
+Table: 评审一个 kernel PR 时依次看的七件事
+
+测试和 benchmark 怎样做到经得起这几问，见[《测试与 benchmark——证明一个 kernel 又对又快》](/testing-and-benchmarking-a-kernel.html)。
+
 ## 十、合入
 
 ### 1. PyTorch：@pytorchbot merge 与 merge_rules.yaml
