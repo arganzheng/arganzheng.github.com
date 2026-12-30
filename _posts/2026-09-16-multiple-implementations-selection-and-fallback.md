@@ -174,7 +174,7 @@ flowchart TB
 | [`CustomOp`](/operator-integration-pytorch-and-vllm.html#2-注册构造时选方法调用) | 不绑 | 构造层时 | 原理上能 |
 | [低比特线性层](/low-bit-linear-layer-operators.html) | 权重的排法 | 构造层时 | 不能 |
 | [LoRA](/lora-operators.html#2-v0350-里的选择点) | 平台 | 加载时定 kernel<br/>每步重建编号表 | kernel 不换，只换数据 |
-| [attention 后端](/attention-backends-and-kv-cache-operators.html#六什么时候选哪种后端) | KV cache 的排法 | 构造层时 | 不能 |
+| [attention 后端](/attention-backends-selection-and-integration.html#二什么时候选哪种后端) | KV cache 的排法 | 构造层时 | 不能 |
 | [线性注意力与 SSM](/linear-attention-and-ssm-operators.html#6-判断表) | 层的类型<br/>这一批的组成 | 构造时定后端和 prefill kernel<br/>每步选 decode kernel | decode kernel 能 |
 | [MoE 层](/moe-layer-operators-selection-and-integration.html#三构造时怎样选出专家实现) | 专家权重的排法<br/>这一步的 token 数 | 构造时选专家实现<br/>每步查分块参数 | 分块参数能 |
 | [all-reduce](/communication-operators-all-reduce-and-overlap.html#五每次调用怎样选) | 这一次消息的大小 | 每次调用 | 能 |

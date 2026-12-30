@@ -443,7 +443,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   37 // 16 = 2，取块号 20；37 % 16 = 5；slot = 块号 × 16 + 块内偏移 = 20 × 16 + 5 = 325，写到块 20 的第 5 格。逐个 token 的算法在《算子开发》的[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html#4-blockblock_sizeblock_tableslot_mapping)里。
+   37 // 16 = 2，取块号 20；37 % 16 = 5；slot = 块号 × 16 + 块内偏移 = 20 × 16 + 5 = 325，写到块 20 的第 5 格。逐个 token 的算法在《算子开发》的[《attention 后端与 KV cache（上）》](/attention-backends-layout-write-and-read.html#4-blockblock_sizeblock_tableslot_mapping)里。
 
    </details>
 

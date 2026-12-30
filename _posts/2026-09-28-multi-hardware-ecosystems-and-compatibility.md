@@ -912,7 +912,7 @@ Table: 插件不写时 Llama 其余算子在新卡上的去向
 
 **这六个算子都能跑，前提是第三章的设备扩展实现了足够多的 ATen 算子**；缺的那些不会报错，只会悄悄退回 CPU。所以新卡接入时，12 个最小算子之后要优先补的是 `addmm`、`mm`、`silu`、`mul` 这些 Llama 每一步都要调几十次的。
 
-想换成自己的 kernel，各类算子的登记写法见《算子开发》：[低比特线性层](/low-bit-linear-layer-operators.html#4-登记并让它被选中)、[attention 后端](/attention-backends-and-kv-cache-operators.html#5-登记attentionbackendenum-与-register_backend)、[MoE 的专家实现](/moe-layer-operators-selection-and-integration.html#5-不改-vllm-仓库三个插件入口)、[all-reduce](/communication-operators-all-reduce-and-overlap.html#3-不改-vllm-仓库换掉整个-communicator)。
+想换成自己的 kernel，各类算子的登记写法见《算子开发》：[低比特线性层](/low-bit-linear-layer-operators.html#4-登记并让它被选中)、[attention 后端](/attention-backends-selection-and-integration.html#1-登记attentionbackendenum-与-register_backend)、[MoE 的专家实现](/moe-layer-operators-selection-and-integration.html#5-不改-vllm-仓库三个插件入口)、[all-reduce](/communication-operators-all-reduce-and-overlap.html#3-不改-vllm-仓库换掉整个-communicator)。
 
 ### 6. 插件里写了什么、没碰什么
 

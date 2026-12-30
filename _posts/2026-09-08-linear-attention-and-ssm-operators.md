@@ -41,7 +41,7 @@ elif self.layer_type == "full_attention":
     )
 ```
 
-[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)讲的 attention 层要读一块跨步存在、随序列增长的 KV cache。GDN 层也绑一份跨步的状态，但它**不随序列增长**：每个请求在每个 GDN 层只有一个 conv_state（最近 3 个卷积输入）和一个 ssm_state（一组递推状态矩阵），Qwen3-Next 上合计约 1.05 MiB，第 10 个 token 和第 10 万个 token 时一样大。每来一个 token，这份状态被**原地改写**一次。[Mamba2](# "tip: 一种状态空间模型（SSM，state space model）层：每个 head 维护一个定长状态，每个 token 按输入决定的衰减系数把旧状态缩小，再加上这个 token 的贡献。论文 arXiv 2405.21060。") 一类的 SSM 层、Ring-linear 一类的线性注意力层也是这样。
+[《attention 后端与 KV cache（上）》](/attention-backends-layout-write-and-read.html)讲的 attention 层要读一块跨步存在、随序列增长的 KV cache。GDN 层也绑一份跨步的状态，但它**不随序列增长**：每个请求在每个 GDN 层只有一个 conv_state（最近 3 个卷积输入）和一个 ssm_state（一组递推状态矩阵），Qwen3-Next 上合计约 1.05 MiB，第 10 个 token 和第 10 万个 token 时一样大。每来一个 token，这份状态被**原地改写**一次。[Mamba2](# "tip: 一种状态空间模型（SSM，state space model）层：每个 head 维护一个定长状态，每个 token 按输入决定的衰减系数把旧状态缩小，再加上这个 token 的贡献。论文 arXiv 2405.21060。") 一类的 SSM 层、Ring-linear 一类的线性注意力层也是这样。
 
 这类层在 vLLM 里沿用了 attention 后端那一套框架：一个后端类、一个每步建元数据的 builder、一块从 KV cache 池里分出来的显存。本文的核心问题是：
 
@@ -53,7 +53,7 @@ elif self.layer_type == "full_attention":
 
 ## 一、总览
 
-本文先讲这类层算什么、自己怎么写，再看 vLLM 的实现，最后讲接进引擎。和[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)用同一个骨架，方便逐章对照两类状态的差别；多出来的是第七章：状态每步都被覆盖，要回到过去的某个时刻怎么办。
+本文先讲这类层算什么、自己怎么写，再看 vLLM 的实现，最后讲接进引擎。和[《attention 后端与 KV cache（上）》](/attention-backends-layout-write-and-read.html)、[《attention 后端与 KV cache（下）》](/attention-backends-selection-and-integration.html)用同一个骨架，方便逐章对照两类状态的差别；多出来的是第七章：状态每步都被覆盖，要回到过去的某个时刻怎么办。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 520}}}%%
@@ -120,7 +120,7 @@ flowchart TB
 
 **两个例子**贯穿全文：
 
-- **小例子**和[《LoRA》](/lora-operators.html)、[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)是同一批：5 个请求、7 个 token。R1 到 R4 在 decode，各 1 个 token；R0 在 prefill，有 3 个 token（t0、t1、t2），它们的 K、V 就是开头那张图里的。手算都用这 3 个 token，矩阵小到 2 × 2；
+- **小例子**和[《LoRA》](/lora-operators.html)、[《attention 后端与 KV cache（上）》](/attention-backends-layout-write-and-read.html)是同一批：5 个请求、7 个 token。R1 到 R4 在 decode，各 1 个 token；R0 在 prefill，有 3 个 token（t0、t1、t2），它们的 K、V 就是开头那张图里的。手算都用这 3 个 token，矩阵小到 2 × 2；
 - **真实尺寸**用 Qwen3-Next-80B-A3B，取自它的[官方配置](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct/raw/main/config.json)：48 层，每 4 层 1 层 attention，即 36 层 GDN、12 层 attention；GDN 层 16 个 key head、32 个 value head，head 维都是 128，卷积宽 4；attention 层 2 个 KV head，head 维 256；bf16。
 
 ## 二、这类层算什么
@@ -1208,7 +1208,7 @@ tl.store(kv_ptr, kv_outer, mask=kv_mask)
 
 ### 1. 两层选择：层类定后端，层里再选 kernel
 
-attention 层选后端时，平台给一张优先级表，后端逐个自报能不能用（[《attention 后端与 KV cache》的「能力检查」](/attention-backends-and-kv-cache-operators.html#3-能力检查每个后端自己说行不行)）。这类层没有这一套：**层的类型一旦定了，后端就定了**。每个层类用 `mamba_type` 说自己是哪一种，查一张枚举表：
+attention 层选后端时，平台给一张优先级表，后端逐个自报能不能用（[《attention 后端与 KV cache（下）》的「能力检查」](/attention-backends-selection-and-integration.html#3-能力检查每个后端自己说行不行)）。这类层没有这一套：**层的类型一旦定了，后端就定了**。每个层类用 `mamba_type` 说自己是哪一种，查一张枚举表：
 
 ```python title="vllm/v1/attention/backends/registry.py：MambaAttentionBackendEnum（v0.35.0，节选）"
 MAMBA2 = "vllm.v1.attention.backends.mamba2_attn.Mamba2AttentionBackend"
@@ -1668,7 +1668,7 @@ attention 块大小调到 576 个 token，一页 1,179,648 B；GDN 页补齐 7.4
 
 表：这类后端声明的 CUDA Graph 支持程度（v0.35.0）
 
-级别的含义见[《attention 后端与 KV cache》的「CUDA Graph 对后端的约束」](/attention-backends-and-kv-cache-operators.html#8-cuda-graph-对后端的约束)：model runner 取所有组里最低的一级，所以混合模型里只要有一个 GDN 层，整图重放就只能用在每个请求 token 数相同的 batch 上，实际就是纯 decode（含草稿 token）的 batch。`build_for_cudagraph_capture` 里直接断言了这一点：「Mamba only supports decode-only full CUDAGraph capture」（`mamba_attn.py:247–253`）。
+级别的含义见[《attention 后端与 KV cache（下）》的「CUDA Graph 对后端的约束」](/attention-backends-selection-and-integration.html#五cuda-graph-对后端的约束)：model runner 取所有组里最低的一级，所以混合模型里只要有一个 GDN 层，整图重放就只能用在每个请求 token 数相同的 batch 上，实际就是纯 decode（含草稿 token）的 batch。`build_for_cudagraph_capture` 里直接断言了这一点：「Mamba only supports decode-only full CUDAGraph capture」（`mamba_attn.py:247–253`）。
 
 三条约束在这类后端上的落法：
 

@@ -466,7 +466,7 @@ Table: H100 与 B200 上默认的 attention 后端（Llama 类 dense 模型）
 - `fa_utils.get_flash_attn_version` 在 compute capability 9.0 上默认选第 3 版，10.0 上选第 4 版，其他选第 2 版；
 - vLLM v0.35.0 的 `csrc/` 下没有给 CUDA 用的 paged attention kernel，`paged_attention` 只在 `csrc/rocm/` 下有实现，给 ROCm 后端用。**H100 上 attention 的 kernel 来自一个 vLLM 维护的外部分支，KV 写入的 kernel 来自 vLLM 自己**。
 
-候选表的完整顺序、每个后端的能力检查和选不到时的报错，见[《attention 后端与 KV cache》的「什么时候选哪种后端」](/attention-backends-and-kv-cache-operators.html#六什么时候选哪种后端)；各后端的做法与 KV cache 布局见同一篇的[「现有后端各是怎么做的」](/attention-backends-and-kv-cache-operators.html#四现有后端各是怎么做的)。
+候选表的完整顺序、每个后端的能力检查和选不到时的报错，见[《attention 后端与 KV cache（下）》的「什么时候选哪种后端」](/attention-backends-selection-and-integration.html#二什么时候选哪种后端)；各后端的做法与 KV cache 布局见同一篇的[「现有后端各是怎么做的」](/attention-backends-layout-write-and-read.html#六现有后端各是怎么做的)。
 
 ### 2. prefill 与 decode 共用一次 `flash_attn_varlen_func`
 
@@ -503,7 +503,7 @@ decode 的 attention 有一个和投影不同的性质：每个请求读的是�
 
 **decode attention 的算术强度 = 2048 ÷ 512 = 4 FLOP/B，与 batch 大小无关**，比 M = 64 的投影还低一个数量级。投影里一份权重被 batch 里所有 token 共用，attention 里一份 KV 只被它所属请求的那一个 token 用（GQA 让它多被 4 个 head 用）。
 
-这次调用的全部参数、`FLASH_ATTN` 的 KV cache 物理布局，见[《attention 后端与 KV cache》的「`FLASH_ATTN`：K、V 拼在最后一维，按 `block_table` 读」](/attention-backends-and-kv-cache-operators.html#2-flash_attnkv-拼在最后一维按-block_table-读)。
+这次调用的全部参数、`FLASH_ATTN` 的 KV cache 物理布局，见[《attention 后端与 KV cache（上）》的「`FLASH_ATTN`：K、V 拼在最后一维，按 `block_table` 读」](/attention-backends-layout-write-and-read.html#1-flash_attnkv-拼在最后一维按-block_table-读)。
 
 ### 3. KV 写入用 `slot_mapping`，读取用 `block_table`
 
@@ -535,7 +535,7 @@ flowchart TB
 - **写入用 slot_mapping，读取用 block_table**：写的是本步的几个 token，按 token 寻址最直接；读的是一个请求的全部历史，按块寻址才能让 kernel 一次搬一整块；
 - 写入的 kernel 来自 vLLM，读取的 kernel 来自 FlashAttention 分支，两者必须对 KV cache 的布局有同样的理解。这是第六章第 2 节的契约。
 
-`slot_mapping` 的逐个 token 的算法、KV cache 的形状和步长、写入 kernel 的源码，见[《attention 后端与 KV cache》的「block、block_size、block_table、slot_mapping」](/attention-backends-and-kv-cache-operators.html#4-blockblock_sizeblock_tableslot_mapping)与[「自己实现一个带分页 KV cache 的 attention」](/attention-backends-and-kv-cache-operators.html#三自己实现一个带分页-kv-cache-的-attention)。
+`slot_mapping` 的逐个 token 的算法、KV cache 的形状和步长、写入 kernel 的源码，见[《attention 后端与 KV cache（上）》的「block、block_size、block_table、slot_mapping」](/attention-backends-layout-write-and-read.html#4-blockblock_sizeblock_tableslot_mapping)与[「自己实现一个带分页 KV cache 的 attention」](/attention-backends-layout-write-and-read.html#三自己实现一个带分页-kv-cache-的-attention)。
 
 下面用 `block_size` = 16 走一遍，格子少一些，算法和 64 完全相同：
 
@@ -682,7 +682,7 @@ ops.def(
 - 为了什么：decode 步只为 64 个新 token 算 K、V 投影，而不是为 64 × 2049 个；代价是每个 token 128 KiB 常驻显存（第四章第 4 节）；
 - 违反的后果是悄悄出错：布局理解不一致或不跳过 -1，会写坏别的请求的 KV，不报任何错。写入与 attention 的先后也属于这条契约：attention 排到写入前面，本步新 token 的 K、V 还没进缓存，读到的是那个 slot 里的旧数据。
 
-`Attention` 层怎样保证先写后读、开编译时这个顺序靠什么维持，见[《attention 后端与 KV cache》的「`Attention` 层：先写 KV 再算」](/attention-backends-and-kv-cache-operators.html#6-attention-层先写-kv-再算)；一个后端要实现哪些方法见同一篇的[「接进 vLLM：一个后端的三个类」](/attention-backends-and-kv-cache-operators.html#七接进-vllm一个后端的三个类)。
+`Attention` 层怎样保证先写后读、开编译时这个顺序靠什么维持，见[《attention 后端与 KV cache（下）》的「`Attention` 层：先写 KV 再算」](/attention-backends-selection-and-integration.html#2-attention-层先写-kv-再算)；一个后端要实现哪些方法见同一篇的[「一个后端的三个类」](/attention-backends-selection-and-integration.html#三一个后端的三个类)。
 
 ### 3. 低比特权重格式
 
@@ -767,14 +767,14 @@ flowchart TB
 3. **不做主机同步，不在图里做 CPU 到 GPU 的拷贝**：FlashAttention 元数据里一个滑动窗口 attention 用的张量（`rswa_window_tensor`），注释写明要在 `build()` 里预分配，「这样捕获期间 `forward()` 里不需要 CPU 到 CUDA 的拷贝」；
 4. **集合通信用预注册的缓冲区**：custom all-reduce 在捕获时走 `registered=True` 的分支，直接用输入张量的地址，捕获结束后由 `register_graph_buffers` 把这些地址跨进程注册。
 
-attention 后端怎样声明自己支持哪一级捕获、元数据怎样按最大大小预分配，见[《attention 后端与 KV cache》的「CUDA Graph 对后端的约束」](/attention-backends-and-kv-cache-operators.html#8-cuda-graph-对后端的约束)；捕获方式、切口与手写 kernel 要满足的条件见[《算子的运行与排障》的「与 CUDA Graph 的配合」](/operator-runtime-and-troubleshooting.html#七与-cuda-graph-的配合)。
+attention 后端怎样声明自己支持哪一级捕获、元数据怎样按最大大小预分配，见[《attention 后端与 KV cache（下）》的「CUDA Graph 对后端的约束」](/attention-backends-selection-and-integration.html#五cuda-graph-对后端的约束)；捕获方式、切口与手写 kernel 要满足的条件见[《算子的运行与排障》的「与 CUDA Graph 的配合」](/operator-runtime-and-troubleshooting.html#七与-cuda-graph-的配合)。
 
 ### 6. 五类契约汇总
 
 | 契约 | 为什么推理才有 | 本文的例子 | 违反时的后果 | 实现见 |
 |---|---|---|---|---|
 | 输出预分配，作为可变参数传入 | 调用者决定输出放在哪；地址在 CUDA Graph 重放时不变 | `silu_and_mul(Tensor! result, Tensor input) -> ()`<br/>`unified_attention_with_output` 的 `mutates_args` | 返回新张量的算子在图里地址漂移，下游图段读到旧地址 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html) |
-| 跨步的持久状态 | 不为历史 token 重算 K、V | `reshape_and_cache_flash` 的 `Tensor! key_cache` | 布局理解不一致或不跳过 -1，写坏别的请求的 KV，输出悄悄出错 | [《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html) |
+| 跨步的持久状态 | 不为历史 token 重算 K、V | `reshape_and_cache_flash` 的 `Tensor! key_cache` | 布局理解不一致或不跳过 -1，写坏别的请求的 KV，输出悄悄出错 | [《attention 后端与 KV cache（上）》](/attention-backends-layout-write-and-read.html) |
 | 低比特权重格式 | 带宽受限的 decode 少读字节；权重只读，可以为 kernel 重排 | 4 bit 权重把读权重的下限从 4.48 ms 降到 1.15 ms<br/>H100 上 GPTQ 4 bit 选中 Machete | 选不到实现时加载阶段报错；换实现要重新重排权重 | [《低比特线性层》](/low-bit-linear-layer-operators.html) |
 | 采样 | 生成的最后一步，在训练里没有对应 | `flashinfer_sample` 只保证统计上等价<br/>显式 seed 的请求走 `gumbel_sample` | 指定了 seed 的请求若走不保证逐位相同的实现，结果不可复现 | [《采样算子——每步按请求选实现》](/sampling-operators.html) |
 | 可被 CUDA Graph 捕获 | decode 每步很小而步数很多，几百次 kernel 启动的 CPU 开销占比大；token 数每步不同，要补齐到捕获大小 | 51 个捕获大小<br/>`slot_mapping` 补 -1<br/>custom all-reduce 的 `registered=True` | 捕获失败，或重放时用了捕获那一刻的地址和参数 | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html) |

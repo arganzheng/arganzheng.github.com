@@ -1,0 +1,97 @@
+# 改前 / 改后 for /versions/attention-backends-and-kv-cache-operators/2026-12-26/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "上篇开头：两篇合起来的总图与分工"
+    new: a0-new.webp
+    what: "新增：一张总图，上篇、下篇各一个大框；一张表写两篇各回答什么、读完能做什么。整篇预览：[上篇](/attention-backends-layout-write-and-read.html)、[下篇](/attention-backends-selection-and-integration.html)。"
+    why: "拆成两篇以后，读者要先看到整个主题和自己在哪一段。"
+  - title: "上篇主线图"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "原来一张图八章，从手算一直到测试。现在上篇只走「算什么 → 最小实现 → 显存里怎样排 → Triton kernel → 现有后端 → 低比特 → 块表变了」。"
+    why: "原文一篇回答两个问题：KV 怎样排、写、读；后端怎样选、怎样接。前一半讲 kernel，后一半讲框架，各能独立成篇。"
+  - title: "上篇第四章：KV cache 在显存里怎样排，独立成章"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "原第四章第 1 节拆成五节：一块缓冲区 → 六种布局 → 换布局只换步长 → 同一个 K 的两个地址 → 后端在三处提要求。新增图：同一块缓冲区里两层的 KV 怎样放（右边截的是第 1 节）。"
+    why: "一节里放了四个问题；而且原来排在 Triton kernel 后面，kernel 用到的步长还没有讲。"
+  - title: "上篇第五章：Triton decode kernel，独立成章"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "原第三章第 6 节移到布局之后，拆成四节：难在哪、program 分工与地址、完整代码、对拍。动画、代码、输出都在；启动函数多一个可选参数 out，下篇接进 vLLM 时要用（右边截的是前两节）。"
+    why: "它是上篇的成果，下篇还要把它接进 vLLM。先讲步长，再读 kernel 里的地址计算。"
+  - title: "上篇第六章：为什么把一个请求的 KV 切成几段"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "新增图：R1 的 7 个分数切成两段，各得一组 m、l、acc，再合并，结果和不切时相同。`TRITON_ATTN` 的三个工作区、和自写 kernel 的七行对比表都接在它后面。"
+    why: "原文只说「各段的中间结果先写进工作区，再合并」，没有讲为什么切、怎样合并。"
+  - title: "上篇第七章：各后端怎样读 FP8 的 KV"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "一张大表拆成两张：先按两种读法分组，写各后端怎样乘 scale；再列支持的类型、硬件条件和 scale 的粒度。"
+    why: "原表一格里塞了读法、硬件、例外三件事，看不出谁和谁是同一种做法。"
+  - title: "上篇第七章：NVFP4 的一个格子"
+    new: a7-new.webp
+    what: "新增一节和一张图：128 个数按 bf16、FP8、NVFP4 各占多少字节，块 scale 放在哪里。"
+    why: "原文是表后面的一条长说明，看不出 72 字节是怎么来的。"
+  - title: "上篇第八章：滑动窗口与 prefix caching"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "从「接进 vLLM」一章移到上篇，拆成两节，例子和输出各跟着自己那一节；讲 builder 分组的一条留在下篇第四章（右边截的是滑动窗口一节）。"
+    why: "它讲的是 kernel 读到的块表怎样变，属于「读」。"
+  - title: "下篇主线图"
+    old: a1-old.webp
+    new: b0-new.webp
+    what: "下篇只走「选中谁 → 一个后端交什么 → 引擎怎样调到它 → CUDA Graph → 自己写一个 → 验收」。开头还有一张表，列出下篇用到上篇的三样东西。"
+    why: "不翻上篇也能读下篇。"
+  - title: "下篇第四章：每步变化的元数据按层名取"
+    old: b1-old.webp
+    new: b1-new.webp
+    what: "从 `Attention` 层一节的一条说明拆成单独一节，新增图：层名怎样查到元数据、`slot_mapping` 和这一层的 KV cache。时间线提到这一章最前面。"
+    why: "算子的参数里没有 KV cache，读者会问它从哪来。"
+  - title: "下篇第五章：CUDA Graph 的四个级别"
+    old: b2-old.webp
+    new: b2-new.webp
+    what: "三条约束各成一节；新增图：混合批、带草稿的 decode、纯 decode 在四个级别下能不能整图重放。表里补上 `FLASH_ATTN_MLA`。"
+    why: "四个级别的名字很长，拿具体的 batch 走一遍才分得清。"
+  - title: "下篇第六章：两条路"
+    old: b3-old.webp
+    new: b3-new.webp
+    what: "新增：把上篇的 Triton kernel 接成 `LAB_ATTN`。纯 decode 的步用自己的 kernel，有 prefill 的步交给 `TRITON_ATTN`。原来的骨架和三种登记写法都保留（骨架在第六章第 6 节）。"
+    why: "原文的骨架里 `forward` 是省略号，读者离「自己写一个后端」差最后一步。"
+  - title: "下篇第六章：代码"
+    new: b4-new.webp
+    what: "新增：三个类都从 `TRITON_ATTN` 继承，只写不同的部分；哪些能力要改回假、哪两种配置要在构造时拦下。"
+    why: "继承现成后端时，父类声明过的能力也一起继承，漏改一项就会算错而不报错。"
+  - title: "下篇第六章：走三步核对"
+    new: b5-new.webp
+    what: "新增：prefill、混合批、补齐的 decode 各走哪条路、误差多少。用 vLLM v0.35.0 的真实源码在 CPU 上核对接法，kernel 换成 PyTorch 实现；没有在 GPU 上跑整个模型，文中写明。"
+    why: "接法对不对要有结果为证。"
+  - title: "下篇末尾：两篇合起来"
+    new: b6-new.webp
+    what: "新增：六步收尾整个主题，每步链到对应的章。"
+    why: "最后一篇要回答总问题。"
+removed:
+  - item: "第三章第 6 节末尾的七行对比表（自写 kernel 与 vLLM 的 Triton kernel）"
+    status: 挪走
+    to: "上篇第六章第 3 节 `TRITON_ATTN`"
+    why: "讲 vLLM 的 kernel 时再比，读者两边都见过。"
+  - item: "第六章「什么时候选哪种后端」全章和附录"
+    status: 挪走
+    to: "下篇第二章和附录，八节都在"
+    why: "属于选择。"
+  - item: "第七章第 1 到 8 节、第八章"
+    status: 挪走
+    to: "下篇第三到七章"
+    why: "属于接入和验收。"
+  - item: "`CPU_ATTN` 一节的 isa 选择规则"
+    status: 挪走
+    to: "同一节的提示框"
+    why: "旁支，不影响读懂布局。"
+  - item: "`get_name()` 与登记名不同的现象、给融合 pass 用的一组方法"
+    status: 挪走
+    to: "下篇第三章的提示块"
+    why: "旁支，写新后端时可以先不管。"
+  - item: "12 道自测题"
+    status: 挪走
+    to: "上篇 9 道、下篇 7 道，新增 4 道"
+    why: "按内容分到两篇。"

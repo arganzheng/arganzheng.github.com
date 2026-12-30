@@ -128,7 +128,7 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /inference-side-operators.html 第六章。五类契约都不在算子的数学语义里，来自推理的三个特点：权重只读、状态跨步保留、每步很小而步数很多。
-跨步状态：KV 写入用 `slot_mapping`，读取用 `block_table`；slot 号 = 块号 × block_size（默认 64）+ 块内偏移，补齐行写 -1，`reshape_and_cache_flash` 见 -1 跳过。逐个 token 的算法在《算子开发》的 /attention-backends-and-kv-cache-operators.html。
+跨步状态：KV 写入用 `slot_mapping`，读取用 `block_table`；slot 号 = 块号 × block_size（默认 64）+ 块内偏移，补齐行写 -1，`reshape_and_cache_flash` 见 -1 跳过。逐个 token 的算法在《算子开发》的 /attention-backends-layout-write-and-read.html。
 低比特：组大小 128 的 4 bit 权重每个摊 4.125 bit，15.0 GB → 3.87 GB，读权重下限 1.15 ms。显存里的权重格式属于选中的 kernel：H100 上 GPTQ 4 bit、组 128、bf16 激活选 Machete（CutlassW4A8 要 FP8 激活，被拒），加载后重排权重。量化与打包在 /low-bit-linear-layer-operators.html。
 CUDA Graph：默认按 51 个 token 数捕获，最大 512；50 个请求的 decode 步补齐到 56。
 两卡 all-reduce：decode 512 KiB、8K prefill 64 MiB，一步 65 次；融合 pass 启用且编译区间上界不超过 8192 token（64 MiB）时，匹配点走 FlashInfer 的 `allreduce_fusion`；不开编译时 FlashInfer 单独的 all-reduce 上限也是 64 MiB，两步都走它；四卡时逐个问：FlashInfer（不超过 2 MiB）→ vLLM custom（小于 8 MiB）→ PyTorch 对称内存（不超过 32 MiB）→ NCCL。
@@ -165,7 +165,7 @@ decode 还要读 KV：64 个请求各 2048 token 时 17.2 GB，比读权重的 1
 
 <aside class="notes" markdown="1">
 原文 /inference-side-operators.html 四.2。query 首尾相接，`cu_seqlens_q` = [0, 1, 7, 8] 标出 A、D、B 的行；A、B 是 decode 请求，D 是刚进来的 6 token 请求，各自的 KV 按 `block_table` 去分页缓存里读。D 是因果掩码下三角，decode 请求 Q 长 1。decode attention 的算术强度 = 2048 FLOP ÷ 512 B = 4，与 batch 无关。
-各后端的做法与 KV cache 布局在《算子开发》的 /attention-backends-and-kv-cache-operators.html。
+各后端的做法与 KV cache 布局在《算子开发》的 /attention-backends-layout-write-and-read.html。
 </aside>
 
 <!-- v -->

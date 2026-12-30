@@ -716,7 +716,7 @@ Table: 两类负载里算子状态的寿命
 **说明**：
 
 - 训练的状态以「步」和「迭代」为单位，要么本步反向用完就丢，要么跨迭代、进 checkpoint；推理的状态以「请求」为单位，跨步保留，但从不进 checkpoint；
-- 前者要求算子声明保存什么、能被重放（[《训练侧算子》的「为反向保存的张量」](/training-side-operators.html#四为反向保存的张量大小格式与位置)与[「重计算」](/training-side-operators.html#五重计算被重算的一段要能重放)两章，实现见[《带反向的算子》](/operators-with-backward.html)），后者要求算子原地写一块由引擎管理的显存（[《推理侧算子》的「跨步的持久状态：原地写 KV cache」](/inference-side-operators.html#2-跨步的持久状态原地写-kv-cache)，实现见[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)）。
+- 前者要求算子声明保存什么、能被重放（[《训练侧算子》的「为反向保存的张量」](/training-side-operators.html#四为反向保存的张量大小格式与位置)与[「重计算」](/training-side-operators.html#五重计算被重算的一段要能重放)两章，实现见[《带反向的算子》](/operators-with-backward.html)），后者要求算子原地写一块由引擎管理的显存（[《推理侧算子》的「跨步的持久状态：原地写 KV cache」](/inference-side-operators.html#2-跨步的持久状态原地写-kv-cache)，实现见[《attention 后端与 KV cache（上）》](/attention-backends-layout-write-and-read.html)）。
 
 ![RMSNorm 相关的状态在训练一步与推理一个请求里各活多久（示意）](/img/in-post/training-vs-inference-operators-state-lifetime.svg)
 
@@ -1095,7 +1095,7 @@ Table: 一步训练与一步推理的算子来源逐行对齐
 3. **归一化与激活两边各写各的**：契约（数学语义）相同，kernel 来自三个不同的地方。这些逐元素、按行的算子最容易被融合，融合对象又在两边完全不同（训练融反向与保存，推理融量化与通信），所以共用一个 kernel 的收益最小；
 4. **各自独有的一组**：推理的 KV 写入、采样，训练的优化器、损失。它们对应各自负载才有的步骤。
 
-表里每一行的算子怎样实现、怎样接进引擎，在《算子开发》系列里各有一篇：投影的低比特版本见[《低比特线性层》](/low-bit-linear-layer-operators.html)，attention 与 KV 写入见[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)，采样与张量并行的通信见[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)，RMSNorm 与 SwiGLU 的反向见[《带反向的算子》](/operators-with-backward.html)，优化器见[《融合优化器》](/fused-optimizer-operators.html)。
+表里每一行的算子怎样实现、怎样接进引擎，在《算子开发》系列里各有一篇：投影的低比特版本见[《低比特线性层》](/low-bit-linear-layer-operators.html)，attention 与 KV 写入见[《attention 后端与 KV cache（上）》](/attention-backends-layout-write-and-read.html)，采样与张量并行的通信见[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)，RMSNorm 与 SwiGLU 的反向见[《带反向的算子》](/operators-with-backward.html)，优化器见[《融合优化器》](/fused-optimizer-operators.html)。
 
 ## 七、契约统一、实现分离
 

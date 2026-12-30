@@ -592,7 +592,7 @@ flowchart TB
 | RMSNorm | `Final IR op priority …`<br/>`Selected implementations: …`（debug，开编译）<br/>`Skipping provider …`（debug，不开编译） | `_forward_method`<br/>`ir.ops.rms_norm.get_priority()` |
 | [低比特线性层](/low-bit-linear-layer-operators.html#3-怎样确认每一层选中了哪个-kernel) | `Using … for mixed-precision linear`（debug） | 每层的 `quant_method.kernel` |
 | [LoRA](/lora-operators.html#3-确认用的是哪个实现) | `Using PunicaWrapperGPU.` | 层的类型是不是 `…WithLoRA` |
-| [attention 后端](/attention-backends-and-kv-cache-operators.html#4-确认运行时选中了谁) | `Using … attention backend out of potential backends`（debug） | 打印模型，看 `backend=` |
+| [attention 后端](/attention-backends-selection-and-integration.html#4-确认运行时选中了谁) | `Using … attention backend out of potential backends`（debug） | 打印模型，看 `backend=` |
 | [线性注意力与 SSM](/linear-attention-and-ssm-operators.html#3-确认选中了哪个-kernel) | `Using … GDN prefill kernel …`<br/>`Using … Mamba SSU backend.` | 后端由层类型决定 |
 | [MoE 层](/moe-layer-operators-selection-and-integration.html#3-确认线上用的是它) | `Using … MoE backend out of potential backends`（debug）<br/>告警 `Using default MoE config. …` | `quant_method.moe_kernel` |
 | [all-reduce](/communication-operators-all-reduce-and-overlap.html#2-确认线上用的是哪个) | `Using […] all-reduce backends (in dispatch order) …`，只列候选 | 无，拿消息大小去对 |
