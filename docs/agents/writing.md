@@ -365,6 +365,21 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
     overviews say why it differs from the inference series.
   - A series still on an older version moves to this set when it is next revised, whole series at once.
 
+## Every revision: check whether the selection is still right
+
+- Separate from the version check: comparing pins only finds frameworks the post already covers, not a
+  mainstream one it misses. Do both whenever a post is revised, for any reason.
+- List the frameworks / approaches the post covers (chapters, comparison tables), then search the web for what
+  is mainstream in that area now; do not answer from memory. Cite the source of adoption claims, and say so
+  when the only source is the vendor.
+- Decide for each: abandoned or no longer mainstream → replace it or cut it to a sentence; mainstream but
+  missing → add it; the 「什么场景选哪个」 advice → still holds, or rewrite it.
+- A new chapter, a different main framework or a separate post: propose the options and where it goes, and
+  wait for the author's answer. Content worth keeping that is taken out moves to another post.
+- A changed selection updates the overview, recap, deck and the pins in `docs/agents/series.md` in the same
+  change.
+- The report says which alternatives were checked, which were added, and which were left out and why.
+
 ## Version rule: update-note exception
 
 - When no usable version predates the post (no tag, or the only tag is months stale), or a

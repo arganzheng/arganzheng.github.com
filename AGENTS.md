@@ -65,8 +65,9 @@ Writing:
 - A post cites only software versions released before its front-matter date, pinned to an
   explicit tag. Source code: 有助于理解的源码要补上，对文章内容没有帮助、只会增加读者负担的删除。 No invented
   output, no revision history in the prose (「旧文章…」, 「本文原来…」).
-- Every revision also checks whether the post should move to the latest mainstream framework /
-  version (`writing.md`「Every revision」), and the report says what was checked.
+- Every revision also checks two things (`writing.md`「Every revision」), and the report says what was
+  checked: whether the post should move to the latest version, and whether its selection of
+  frameworks is still right and covers the current mainstream ones.
 - No AI / lecturer phrasing (list in `writing.md`). Headings name their subject.
 - Pointers to other posts are `[《标题》](url)`, never 「第四篇」 or a chapter coordinate.
 - User-facing wording is 评论 / 划线评论 / 回复, never 标注 / 批注.
