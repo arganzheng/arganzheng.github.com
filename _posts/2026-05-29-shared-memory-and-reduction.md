@@ -20,6 +20,43 @@ updated: 2026-12-30
 
 ## 一、总览
 
+### 1. 归约分两篇讲
+
+RMSNorm、softmax、LayerNorm 走的是同一条路：每个线程先处理自己那一段，再把几百份部分结果合成一份，最后用它算出整行的输出。不同的是「一份部分结果」是几个数，以及两份怎样合成一份。所以分两篇：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：两篇的共同主线与分工：本篇搭好归约的骨架，下一篇换掉合并的内容
+flowchart TB
+    subgraph P1["本篇《共享内存与 reduction》：骨架怎么搭"]
+        direction TB
+        A1["<b>线程之间怎样交换数据</b><br/>• 跨 warp：共享内存<br/>• warp 内：shuffle"]
+        A2["<b>几百份部分和怎样合成一个数</b><br/>• 线程内累加，两级 shuffle<br/>• 一行交给 block 还是 warp"]
+        A3["<b>RMSNorm：每份一个数，合并用加法</b><br/>完整 kernel、源码、归约顺序"]
+        A1 --> A2 --> A3
+    end
+    subgraph P2["下一篇《softmax 与 LayerNorm》：合并的内容怎么换"]
+        direction TB
+        B1["<b>softmax：每份两个数</b><br/>• 最大值与指数和<br/>• 一行放不下时少读一遍"]
+        B2["<b>LayerNorm：每份三个数</b><br/>• 个数、均值、离差平方和<br/>• 方差怎样算才准"]
+        B1 --> B2
+    end
+    A3 -->|"骨架不变，合并不再是一次加法"| B1
+    classDef cur fill:#e3f2fd,stroke:#1565c0
+    classDef nxt fill:#f5f5f5,stroke:#9e9e9e
+    class A1,A2,A3 cur
+    class B1,B2 nxt
+```
+
+| 篇 | 回答的问题 | 写出的 kernel |
+|---|---|---|
+| 本篇 | 部分和分散在几百个线程里，怎样用最小的代价合成一个数 | RMSNorm、残差加 + RMSNorm |
+| [《softmax 与 LayerNorm》](/softmax-and-layernorm.html) | 要合并的不止一个数、先后还有依赖时怎么办 | 短行 softmax、长行 online softmax |
+
+Table: 两篇的分工
+
+### 2. 本篇的主线
+
 本篇用一个 kernel 贯穿：对 8192 行、每行 4096 个 BF16 做 RMSNorm。第二章先算它最快能多快。第三、四章讲线程交换数据的两种手段：跨 warp 用共享内存，warp 内用 shuffle。第五章用它们把归约从最直接的写法一步步改到现在通用的写法。第六、七章讲两个设计选择：一个 block 不够时怎么办，一行该交给 block 还是 warp。第八章写出完整的 RMSNorm，第九章读 vLLM 和 PyTorch 的实现，第十章回答为什么换一个 batch 结果会差最后一位。
 
 ```mermaid
@@ -1352,7 +1389,7 @@ Table: 共享内存速查
 
 Table: 本篇 kernel 的时间（推算与估计，非实测）
 
-RMSNorm 合并的是一个数，用加法就行。[《softmax 与 LayerNorm》](/softmax-and-layernorm.html)要合并的是两个、三个数一组：softmax 要最大值和指数和，LayerNorm 要均值和方差。归约的骨架不变，换的是「两份部分结果怎样合成一份」。
+到这里骨架搭好了，但只试过最简单的情形：RMSNorm 合并的是一个数，用加法就行。[《softmax 与 LayerNorm》](/softmax-and-layernorm.html)要合并的是两个、三个数一组：softmax 要最大值和指数和，LayerNorm 要均值和方差。归约的骨架不变，换的是「两份部分结果怎样合成一份」。
 
 ## 十二、自测
 

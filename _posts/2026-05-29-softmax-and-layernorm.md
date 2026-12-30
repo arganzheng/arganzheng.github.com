@@ -9,7 +9,9 @@ catalog: true
 updated: 2026-12-30
 ---
 
-[《共享内存与 reduction》](/shared-memory-and-reduction.html)把一行数加成一个数，合并两份部分和就是做一次加法。softmax 和 LayerNorm 也要先对整行做归约，但麻烦一些：
+归约分两篇讲，这是第二篇。[《共享内存与 reduction》](/shared-memory-and-reduction.html)搭好了骨架：每个线程先累加自己那一段，warp 内用 shuffle 合并，再经共享内存汇总成整行的一个数；一行放得进一个 warp 的寄存器就交给一个 warp，放不下就交给一个 block。那里只写了 RMSNorm，合并两份部分和就是做一次加法。
+
+这一篇还走这条路，把加法换掉。softmax 和 LayerNorm 也要先对整行做归约，但麻烦一些：
 
 - softmax 要先知道整行的最大值，才能开始求指数和，两个数有先后；
 - LayerNorm 要均值和方差，按公式直接算，精度会丢得很厉害。
@@ -74,7 +76,7 @@ flowchart TB
 | 六 | 读 PyTorch SoftMax.cu | 四条路径与界限 |
 | 七 | LayerNorm：方差怎样算才准 | 相消<br/>Welford 递推与合并<br/>PyTorch 的 `layer_norm` |
 | 八 | 测试与量级 | 容差与边界样例<br/>估计的时间 |
-| 九 | 本文小结 | 执行全貌、要点与速查表 |
+| 九 | 本文小结 | 执行全貌<br/>两篇合起来：写一个按行归约的 kernel<br/>要点与速查表 |
 | 十 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
@@ -727,9 +729,11 @@ Table: softmax 的时间（A100，估计，非实测）
 
 ## 九、本文小结
 
+这里把《共享内存与 reduction》和本篇合起来收尾。
+
 ### 1. 执行全貌回顾
 
-softmax 和 LayerNorm 走的是同一条路，和上一篇的 RMSNorm 也一样。换的只有「一组数」是什么，以及两组怎样合成一组：
+RMSNorm、softmax、LayerNorm 走的是同一条路。换的只有「一组数」是什么，以及两组怎样合成一组：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
@@ -754,7 +758,32 @@ flowchart TB
 
 Table: softmax 与 LayerNorm 里各中间结果的产生者、存放位置、寿命与可见范围
 
-### 2. 要点回顾
+### 2. 两篇合起来：写一个按行归约的 kernel，依次决定什么
+
+归约要回答的问题只有一个：几百个线程各有一份部分结果，怎样用最小的代价合成整行的结果。先算下界，知道目标；再定一份结果有几个数、怎样合并；然后看一行放在哪里，决定交给谁、读几遍；最后检查顺序和误差。
+
+| 次序 | 要决定的事 | 怎么定 | 在哪里讲 |
+|---:|---|---|---|
+| 1 | 最快能多快 | 读写的字节数除以带宽。8192 × 4096 的 BF16 读一遍写一遍，A100 上 67 µs | [上一篇第二章](/shared-memory-and-reduction.html#二先算下界一行-rmsnorm) |
+| 2 | 每份部分结果是几个数、怎样合并 | RMSNorm 一个，softmax 两个，LayerNorm 三个；用 FP32 | [第三章](#三online-softmax一遍求出最大值与指数和)、[第七章](#七layernorm方差怎样算才准) |
+| 3 | 一行交给 warp 还是 block | 看一行放不放得进一个 warp 的寄存器 | [上一篇第七章](/shared-memory-and-reduction.html#七一行交给一个-block还是一个-warp)、[第四章](#四短行一行一个-warp) |
+| 4 | 部分结果怎样汇总 | warp 内 shuffle；跨 warp 经共享内存，再 shuffle 一次 | [上一篇第五章](/shared-memory-and-reduction.html#五reduction-的六个版本) |
+| 5 | 整行放不下时读几遍 | 能一遍求出的统计量就合成一遍，再读一遍写出 | [第五章](#五长行一行一个-block用-online) |
+| 6 | 结果要不要与 batch 无关 | 要的话，线程数和拆法只能由 $$d$$ 决定 | [上一篇第十章](/shared-memory-and-reduction.html#十归约顺序变了和就变) |
+| 7 | 怎样测 | 逐元素比较之外，softmax 还要查行和与 $$-\infty$$ | [第八章](#八测试与量级) |
+
+Table: 按行归约的 kernel 要依次做的七个决定
+
+### 3. 要点回顾
+
+**骨架（上一篇）：**
+
+- **共享内存**：同一个 block 的线程先写、用 `__syncthreads()` 等齐、再读。还在运行的线程都要到，越界的线程带 0 参加。按列访问会撞 bank，用 padding 或 swizzle 错开。
+- **warp shuffle**：32 个 lane 直接读对方的寄存器，5 步合成一个数，不要栅栏。
+- **原子操作**：同一地址要排队，浮点结果不可复现；一行要几个 block 分担时，只用它计数。
+- **归约顺序**：线程数随行数变，浮点和的最后几位就可能随 batch 变。
+
+**合并的内容（本篇）：**
 
 - **减最大值**：FP16 在 $$x > 11.09$$、BF16 和 FP32 在 $$x > 88.7$$ 时，$$e^x$$ 溢出。减去最大值结果不变，代价是有了先后，要扫三遍。
 - **遍数什么时候要紧**：行放得进寄存器或共享内存，HBM 只读一次，三遍无所谓；放不下，几遍就是读几次。
@@ -766,7 +795,7 @@ Table: softmax 与 LayerNorm 里各中间结果的产生者、存放位置、寿
 - **LayerNorm**：$$E[x^2] - E[x]^2$$ 在均值大时完全不可用，用 Welford 的 $$(n, \mu, M_2)$$。
 - **测试**：softmax 要查行和，要覆盖均匀的行、很短的行和 $$-\infty$$。
 
-### 3. 速查表
+### 4. 速查表
 
 | | 一组数 | 从什么开始 | 吃进一个 $$x$$ | 合并 a、b |
 |---|---|---|---|---|
@@ -785,7 +814,7 @@ Table: 三种按行归约的状态与合并公式
 
 Table: PyTorch v2.14.0 的 softmax 按行长分派
 
-到这里，线程协作还只是「把一行合成几个数」。[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)的协作更密：每个输出元素要用一整行和一整列，共享内存里放的不再是几个部分和，而是一块被上百个线程反复读的矩阵，bank conflict 和错开 bank 的办法都会用上。
+两篇讲完，按行归约就齐了。不过这里的线程协作还只是「把一行合成几个数」。[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)的协作更密：每个输出元素要用一整行和一整列，共享内存里放的不再是几个部分和，而是一块被上百个线程反复读的矩阵，bank conflict 和错开 bank 的办法都会用上。
 
 ## 十、自测
 
