@@ -594,6 +594,36 @@ REGISTER_EXTENSION(_C_stable_libtorch)
 
 ### 2. 两篇合起来：一段 C++ 代码怎样被 Python 正确地调用
 
+一次 `torch.ops` 调用从 Python 进入 C++ 再返回，要依次穿过下面这条链。链能跑起来的前提，是扩展的 `.so` 和三方的 ABI 都对得上：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440, "rankSpacing": 34}}}%%
+%% 图：一次 Python 调用穿过 Python / C++ 边界的全链，与扩展 .so 要匹配的三层 ABI
+flowchart TB
+    OBJ["<b>Python 对象 torch.Tensor（上篇第三、六章）</b><br/>内存里是 THPVariable：PyObject 头部 + at::Tensor cdata"]
+    IN["<b>入口：参数转换（上篇第四章）</b><br/>• pybind11 的 type_caster，或 C API 手写的解析<br/>• PyObject* → at::Tensor，全程拿着 GIL"]
+    REL["<b>gil_scoped_release（上篇第五章）</b><br/>进 kernel 前放开 GIL，离开作用域时拿回"]
+    K["<b>Dispatcher → C++ kernel（上篇第八章）</b><br/>只见 at::Tensor / IValue，不碰任何 PyObject"]
+    OUT["<b>出口：包装返回值、翻译异常（上篇第四、六章）</b><br/>• THPVariable_Wrap：at::Tensor → PyObject*<br/>• C++ 异常 → 登记 Python 异常，返回空指针"]
+    RET["<b>回到 Python</b><br/>得到新的 torch.Tensor，或看到一个 Python 异常"]
+    TI["<b>TensorImpl（上篇第七章）</b><br/>• 在 C++ 堆上，有自己的引用计数<br/>• pyobj_slot_ 记着对应的 Python 对象"]
+    OBJ -- "进入扩展，此时拿着 GIL" --> IN
+    IN --> REL
+    REL --> K
+    K -- "返回 at::Tensor，或 throw" --> OUT
+    OUT --> RET
+    OBJ <-. "cdata ↔ pyobj_slot_" .-> TI
+    TI -. "kernel 操作的是这一侧" .-> K
+    subgraph ABI["前提：.so 要同时匹配的三层 ABI（本篇第二至六章）"]
+        direction LR
+        A1["<b>CPython</b><br/>cp312 / abi3"]
+        A2["<b>C++ 标准库</b><br/>• __cxx11<br/>• GLIBCXX_3.4.x"]
+        A3["<b>PyTorch</b><br/>• torch 版本<br/>• 编译器<br/>• CUDA"]
+        A1 ~~~ A2 ~~~ A3
+    end
+    RET ~~~ ABI
+```
+
 - **写一个模块**：[上篇](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)从 C API 的五段开始，再看 pybind11 怎样从函数的类型生成它们。
 - **计数不乱**：三种引用约定，用 `py::object` 交给析构函数去减。
 - **不挡住别人**：参数转成 C++ 类型之后放开 GIL，放开后不碰 Python 对象。
