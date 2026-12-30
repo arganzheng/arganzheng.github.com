@@ -59,7 +59,7 @@ flowchart TB
         direction TB
         C3["<b>GEMM 的形状（第三章）</b><br/>• 算术强度由 M 决定<br/>• decode 在拐点下，prefill 在拐点上"]
         C4["<b>attention 与分页 KV（第四章）</b><br/>• Hopper 上的 FLASH_ATTN<br/>• 同一次 flash_attn_varlen_func<br/>• 写入用 slot_mapping，读取用 block_table<br/>• decode 读 KV 比读权重还多"]
-        C5["<b>张量并行的 all-reduce（第五章）</b><br/>• decode 512 KiB，prefill 64 MiB<br/>• 五种实现按消息大小选<br/>• 开编译时与 RMSNorm 融合"]
+        C5["<b>张量并行的 all-reduce（第五章）</b><br/>• decode 512 KiB，prefill 64 MiB<br/>• 五种实现按卡数和消息大小选<br/>• 开编译时与 RMSNorm 融合"]
     end
     C6["<b>五类契约（第六章）</b><br/>• 输出预分配<br/>• 跨步的持久状态<br/>• 低比特权重格式<br/>• 采样<br/>• 可被 CUDA Graph 捕获"]
     C2 -- "投影差在行数 M" --> C3
@@ -81,7 +81,7 @@ flowchart TB
 - **逐算子来源**：从 Llama 一层的源码出发，列出每个算子最终调用的 kernel 和它来自哪个库，开编译与不开编译分开列，最后合成 prefill 与 decode 的来源表（[第二章](#二一步推理的逐算子来源)）。
 - **形状差 ① GEMM**：投影 GEMM 的算术强度由行数 M 决定，decode 在拐点下，prefill 在拐点上（[第三章](#三gemm-的算术强度由-m-决定)）。
 - **形状差 ② attention 与分页 KV**：prefill 与 decode 走同一次 `flash_attn_varlen_func`，差在 Q 长度；KV 写入用 `slot_mapping`，读取用 `block_table`；decode 步读 KV 的字节比读权重还多（[第四章](#四attention-与分页-kv-cache)）。
-- **形状差 ③ 张量并行的 all-reduce**：两卡张量并行时多出的通信，decode 与 prefill 的消息差 128 倍，五种实现按消息大小选，开编译时与 RMSNorm 融合（[第五章](#五张量并行的-all-reduce-按消息大小选实现)）。
+- **形状差 ③ 张量并行的 all-reduce**：两卡张量并行时多出的通信，decode 与 prefill 的消息差 128 倍，五种实现按卡数和消息大小选，开编译时与 RMSNorm 融合（[第五章](#五张量并行的-all-reduce-按消息大小选实现)）。
 - **五类契约**：把前几章的特殊要求归成五类契约，每类说清它是什么、为什么推理才有、违反时的后果，并举一个例子（[第六章](#六推理特有的五类契约)）。
 
 | 章 | 主题 | 内容 |
@@ -598,31 +598,31 @@ Table: 两卡张量并行时一次 all-reduce 的消息大小（bf16）
 
 两步的消息差 128 倍。小消息比谁发起得快，大消息比谁搬得快，没有一种实现两头都快，所以 vLLM v0.35.0 在 H100 上备了五种：
 
-| 实现 | 来自哪里 | 什么时候用（H100 两卡，默认配置） |
-|---|---|---|
-| all-reduce + 加残差 + RMSNorm 融成一个 kernel | FlashInfer | 开编译时；不超过 64 MiB（8192 个 token） |
-| 单独的 all-reduce | FlashInfer | 没融合的；不超过 2 MiB |
-| custom all-reduce | vLLM 自己的 `csrc/custom_all_reduce.cuh` | 上一项不接；小于 8 MiB |
-| 对称内存 all-reduce | PyTorch 的 `torch.ops.symm_mem` | 上一项不接；[多播](# "tip: multicast：NVSwitch 提供的硬件功能，一次写可以同时送到多张卡，一次读可以在交换机里把多张卡的值相加（NVLink SHARP）。")可用，不超过 64 MiB |
-| NCCL | NVIDIA 的集合通信库，vLLM 用 `ctypes` 直接调 | 前面都不接 |
+| 实现 | 来自哪里 | 什么时候用（H100，默认配置） | 两卡上限 | 四卡上限 |
+|---|---|---|---|---|
+| all-reduce + 加残差 + RMSNorm 融成一个 kernel | FlashInfer | 开编译时 | 64 MiB（8192 个 token） | 2 MiB（256 个 token） |
+| 单独的 all-reduce | FlashInfer | 没融合的 | 64 MiB | 2 MiB |
+| custom all-reduce | vLLM 自己的 `csrc/custom_all_reduce.cuh` | 上一项不接 | 小于 8 MiB | 小于 8 MiB |
+| 对称内存 all-reduce | PyTorch 的 `torch.ops.symm_mem` | 上一项不接；[多播](# "tip: multicast：NVSwitch 提供的硬件功能，一次写可以同时送到多张卡，一次读可以在交换机里把多张卡的值相加（NVLink SHARP）。")可用 | 64 MiB | 32 MiB |
+| NCCL | NVIDIA 的集合通信库，vLLM 用 `ctypes` 直接调 | 前面都不接 | 不限 | 不限 |
 
-Table: 一次 all-reduce 在 H100 上的五种实现与各自的条件（vLLM v0.35.0，两卡）
+Table: 一次 all-reduce 在 H100 上的五种实现与各自的条件（vLLM v0.35.0）
 
-拿三种批大小走一遍：
+拿三种批大小走一遍。两卡时，不管开不开编译，三种都由 FlashInfer 接；换成四卡，FlashInfer 的上限降到 2 MiB，后面几种才轮得到：
 
-| 本步 token 数 | 消息 | 开编译（默认） | 不开编译 |
-|---:|---:|---|---|
-| 64（本文的 decode） | 512 KiB | 融合 kernel | FlashInfer 单独的 all-reduce |
-| 512 | 4 MiB | 融合 kernel | vLLM custom all-reduce |
-| 8192（本文的 prefill） | 64 MiB | 融合 kernel | PyTorch 对称内存；多播不可用时 NCCL |
+| 本步 token 数 | 消息 | 两卡，开编译（默认） | 两卡，不开编译 | 四卡，不开编译 |
+|---:|---:|---|---|---|
+| 64（本文的 decode） | 512 KiB | 融合 kernel | FlashInfer 单独的 all-reduce | FlashInfer 单独的 all-reduce |
+| 512 | 4 MiB | 融合 kernel | FlashInfer 单独的 all-reduce | vLLM custom all-reduce |
+| 8192（本文的 prefill） | 64 MiB | 融合 kernel | FlashInfer 单独的 all-reduce | NCCL |
 
-Table: 三种批大小的 all-reduce 各走哪个实现（Llama 3 8B，两张 H100）
+Table: 三种批大小的 all-reduce 各走哪个实现（Llama 3 8B，H100，FlashInfer 可用）
 
 **说明**：
 
-- **不开编译时每次调用都重新选**：`CudaCommunicator.all_reduce` 按表里的顺序逐个问「这个张量你接不接」，第一个答应的执行。所以同一个进程里，decode 步和 prefill 步可以走不同的实现；
+- **不开编译时每次调用都重新选**：`CudaCommunicator.all_reduce` 按表里的顺序逐个问「这个张量你接不接」，第一个答应的执行。所以四卡时，同一个进程里的 decode 步和 prefill 步会走不同的实现；
 - **开编译时提前选好**：编译 pass 在图里找「all-reduce 之后紧跟加残差和 RMSNorm」的地方，换成 FlashInfer 的融合 kernel，通信、加残差、归一化一次做完，中间的 `[T, 4096]` 不落显存。Llama 的每一次 all-reduce 后面都正好是下一个 RMSNorm，65 次全部符合；
-- 融合的上限随卡数变：两卡 64 MiB，四卡 2 MiB（256 个 token），八卡 0.5 MiB（64 个 token）。八卡时，8192 个 token 的 prefill 不融合，all-reduce 回到逐个问的那条路。
+- FlashInfer 的上限随卡数变，融合和单独的 all-reduce 查的是同一张表：两卡 64 MiB，四卡 2 MiB（256 个 token），八卡 0.5 MiB（64 个 token）。八卡时，8192 个 token 的 prefill 不融合，all-reduce 回到逐个问的那条路。
 
 三类数据通路和每种实现的做法见[《通信算子——all-reduce 及其与计算的重叠》的「现有实现：数据在卡之间的三种走法」](/communication-operators-all-reduce-and-overlap.html#四现有实现数据在卡之间的三种走法)，每次调用的判断链见[「每次调用怎样选」](/communication-operators-all-reduce-and-overlap.html#五每次调用怎样选)，融合 pass 的模式、替换与上限见[「编译：和后面的 RMSNorm 合成一个 kernel」](/communication-operators-all-reduce-and-overlap.html#3-编译和后面的-rmsnorm-合成一个-kernel)。
 
@@ -789,7 +789,7 @@ Table: 推理特有的五类契约
 2. **prefill 与 decode 用同一批 kernel，差在形状**：投影的 M 从 8192 变成 64，attention 的 Q 长度从 2048 变成 1，两卡 all-reduce 的消息从 64 MiB 变成 512 KiB。唯一不同的选择是 CUDA Graph：64 请求的 decode 录整张图，8192 token 的 prefill 超过最大捕获大小 512，不用图。
 3. **GEMM 的算术强度 = 1 / (1/M + 1/K + 1/N)**，M 远小于 K、N 时接近 M。decode batch 64 时 `down_proj` 是 62.7 FLOP/B，远低于 H100 的拐点 295，读一遍 15.0 GB 权重至少要 4.48 ms；8192 token 的 prefill 是 2294 FLOP/B，算力受限。越过拐点需要 M 在 319 到 345 之间。
 4. **attention 在 H100 上是同一次 `flash_attn_varlen_func`**：Q 首尾相接，`cu_seqlens_q` 分段，`block_table` 指向分页 KV；KV 写入用 `slot_mapping`，读取用 `block_table`。decode attention 的算术强度 = 4 FLOP/B，与 batch 无关；64 个请求、2048 token 上下文的 decode 步读 KV 17.2 GB，比读权重的 15.0 GB 还多，上下文越长 decode 的时间越由读 KV 决定。
-5. **两卡张量并行的 all-reduce 有五种实现**：开编译时用 FlashInfer 的 all-reduce + RMSNorm 融合 kernel（H100 两卡上限 8192 token）；不开编译时按大小依次是 FlashInfer 单独的 all-reduce（不超过 2 MiB）、vLLM 的 custom all-reduce（小于 8 MiB）、PyTorch 对称内存（不超过 64 MiB，要求多播可用）、NCCL，每次调用按消息大小选。
+5. **张量并行的 all-reduce 有五种实现**：开编译时用 FlashInfer 的 all-reduce + RMSNorm 融合 kernel（H100 两卡上限 8192 token）；不开编译时每次调用依次问 FlashInfer 单独的 all-reduce、vLLM 的 custom all-reduce、PyTorch 对称内存、NCCL。两卡时 64 MiB 以内都由 FlashInfer 接；四卡时它只接 2 MiB 以内，小于 8 MiB 归 custom，32 MiB 以内归对称内存，再大归 NCCL。
 6. **推理特有的五类契约**：输出预分配、跨步的持久状态、低比特权重格式、采样（按分布定义「对」）、可被 CUDA Graph 捕获。它们来自推理的三个特点：权重只读、状态跨步保留、每步很小而步数很多。
 
 每一类算子怎样实现、怎样接进引擎，按上面各节给出的链接读《算子开发》系列。
@@ -820,10 +820,10 @@ Table: 推理特有的五类契约
    每个 token 32 层共 128 KiB，64 × 4097 × 128 KiB = 32.0 GiB，即 34.4 GB。加上 15.0 GB 权重共 49.4 GB，÷ 3.35 TB/s = 14.74 ms。KV 占 34.4 ÷ 49.4 ≈ 七成。
    </details>
 
-5. 两卡张量并行、`--enforce-eager`，一步 decode 64 个 token 与一步 prefill 8192 个 token 的 all-reduce 消息各多大？各走哪个实现？默认开编译时呢？
+5. 两卡张量并行、`--enforce-eager`，一步 decode 64 个 token 与一步 prefill 8192 个 token 的 all-reduce 消息各多大？各走哪个实现？换成四卡呢？默认开编译时呢？
 
    <details markdown="1"><summary>答案</summary>
-   decode：64 × 4096 × 2 B = 512 KiB，不超过 FlashInfer 的 2 MiB 上限，走 FlashInfer 单独的 all-reduce。prefill：8192 × 4096 × 2 B = 64 MiB，FlashInfer 和 custom all-reduce（小于 8 MiB）都不接；对称内存可用时（两卡上限 64 MiB）走 PyTorch 对称内存，否则走 pynccl。默认开编译时，H100 两卡的融合上限是 64 MiB（8192 个 token），两步的 all-reduce 都被换成 FlashInfer 的 all-reduce + 加残差 + RMSNorm 融合 kernel。
+   decode：64 × 4096 × 2 B = 512 KiB；prefill：8192 × 4096 × 2 B = 64 MiB。两卡时 FlashInfer 单独的 all-reduce 上限是 64 MiB，两步都由它接。四卡时它的上限是 2 MiB：decode 仍由它接；prefill 超过 FlashInfer、custom all-reduce（小于 8 MiB）和对称内存（32 MiB）的上限，走 pynccl。默认开编译时，H100 两卡的融合上限是 64 MiB（8192 个 token），两步的 all-reduce 都被换成 FlashInfer 的 all-reduce + 加残差 + RMSNorm 融合 kernel。
    </details>
 
 6. 某个 decode 步有 50 个请求、没有 prefill。它用哪种 CUDA Graph？图读到的补齐行有几行，KV 写入对它们做什么？
@@ -852,4 +852,4 @@ Table: 推理特有的五类契约
 
 [^q3]: 是同一次。H100（compute capability 9.0）上候选表的第一项是 `FLASH_ATTN`，用的是 vLLM 从 `vllm-project/flash-attention` 分支构建的 FA3；prefill 与 decode 都调用 `flash_attn_varlen_func`，区别只在元数据：`cu_seqlens_q` 给出每个请求的 Q 长度（例子里 2048 或 1），`seqused_k` 给出 KV 长度，`block_table` 给出 KV 所在的块。读 KV 更多：每个 token 的 KV 32 层共 128 KiB，64 个请求各 2049 个 token，一步读 16.0 GiB（17.2 GB），多于 15.0 GB 的权重；decode attention 的算术强度只有 4 FLOP/B，与 batch 大小无关，上下文越长 decode 的时间越由读 KV 决定。详见[第四章](#四attention-与分页-kv-cache)。
 
-[^q4]: 消息是 `[T, 4096]` 的 bf16：decode 64 个 token 是 512 KiB，8K prefill 是 64 MiB，每层两次加嵌入层一次，一步 65 次。默认开编译时，H100 两卡上 FlashInfer 的 all-reduce + 加残差 + RMSNorm 融合上限是 64 MiB，即 8192 个 token，两步的 all-reduce 都被融进 FlashInfer 的 `allreduce_fusion` kernel。不开编译时，`CudaCommunicator.all_reduce` 依次问：decode 的 512 KiB 不超过 FlashInfer 的 2 MiB 上限，走 FlashInfer 单独的 all-reduce；prefill 的 64 MiB 超过它和 custom all-reduce（小于 8 MiB）的上限，走 PyTorch 对称内存（两卡上限 64 MiB，要求多播可用），不可用时走 NCCL。详见[第五章](#五张量并行的-all-reduce-按消息大小选实现)。
+[^q4]: 消息是 `[T, 4096]` 的 bf16：decode 64 个 token 是 512 KiB，8K prefill 是 64 MiB，每层两次加嵌入层一次，一步 65 次。默认开编译时，H100 两卡上 FlashInfer 的 all-reduce + 加残差 + RMSNorm 融合上限是 64 MiB，即 8192 个 token，两步的 all-reduce 都被融进 FlashInfer 的 `allreduce_fusion` kernel。不开编译时，`CudaCommunicator.all_reduce` 依次问，排在最前的 FlashInfer 两卡上限也是 64 MiB，两步都由它单独的 all-reduce 接；它用不了时才轮到 custom all-reduce（小于 8 MiB）、PyTorch 对称内存和 NCCL。详见[第五章](#五张量并行的-all-reduce-按消息大小选实现)。
