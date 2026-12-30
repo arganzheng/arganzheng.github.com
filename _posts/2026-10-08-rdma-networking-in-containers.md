@@ -341,13 +341,7 @@ Multus 的配置选项（`docs/configuration.md`）里和本篇相关的有三�
 
 `networks` 注解跨 namespace 引用写成 `<namespace>/<name>`；`resourceName` 把 NAD 与第五章的 device plugin 关联起来——Pod 请求了 `nvidia.com/hostdev: 1`，kubelet 分配了某个 PCI 设备，Multus 从 kubelet 的设备分配记录（checkpoint 文件或 PodResources API）读到结果，再以 `deviceID` 传给 `host-device` 或 `sriov` CNI，让 CNI 知道要把哪张网卡搬进 Pod。
 
-网卡也可以不经 device plugin、改由 DRA 分配（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)讲过 DRA 的 `ResourceClaim` 与 `ResourceSlice`）。Multus v4.3.2 支持这条路（`pkg/draclient/draclient.go`，用法见 `docs/how-to-use.md` 的 DRA 一节，要求 Kubernetes 1.34+ 与 `resource.k8s.io/v1`）：NAD 上照样写 `resourceName` 注解；Multus 读完 kubelet 的设备分配后，再按 Pod 的 `status.resourceClaimStatuses` 取每个 `ResourceClaim` 的分配结果，到本节点的 `ResourceSlice` 里查被分到的设备，设备属性 `k8s.cni.cncf.io/resourceName` 与 NAD 注解相等时，把同一设备的 `k8s.cni.cncf.io/deviceID` 属性当作 `deviceID` 传给 CNI。落到部署上有三点：
-
-1. DRA 网卡驱动必须在 `ResourceSlice` 上为每个网络设备发布这两个属性；
-2. 没有这两个属性的设备（例如同一个 Pod 里的 GPU claim）被跳过，device plugin 那条路的分配结果不受影响；
-3. Multus 的 ClusterRole 要能 get / list `resource.k8s.io` 下的 `resourceclaims` 与 `resourceslices`（v4.3.2 的 `deployments/*.yml` 里有这两条规则）。
-
-本篇的 RDMA 网卡走 device plugin。
+网卡也可以不经 device plugin、改由 DRA 按属性分配，还能和 GPU 成对，见[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html)。本篇的 RDMA 网卡走 device plugin。
 
 ### 3. 四种接入方式
 

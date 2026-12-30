@@ -166,13 +166,13 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ## 01 · 需求清单：原生 K8s 满足不了哪几条
 
-**训练、推理各 15 条，原生都只满足 2 条；差别在要多久**
+**训练 13 条、推理 5 条，原生只满足 2 条和 1 条；差别在要多久**
 
 ![训练与推理要多久：32 卡训练整段占用，推理副本随负载升降](/img/in-post/engine-requirements-and-resource-layer-architecture-how-long.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 原文 /engine-requirements-and-resource-layer-architecture.html。
-结论原文：训练 15 条原生满足 **2 条**、推理 15 条满足 **2 条**；空缺分**缺插件、缺概念、缺信号**三种；训练卡在调度与网络，推理卡在扩缩容与路由，共同的空缺有三组：**GPU 是不透明整数**、存储只有接口、交付与成本信号；平台分资源层与交付层，分界线是「Pod 能跑了」。
+结论原文：训练 13 条原生满足 **2 条**、推理对资源层 5 条，满足 **1 条**；空缺分**缺插件、缺概念、缺信号**三种；满足不了的归成四组：**GPU 属性**、成组、队列、网络与存储；平台分资源层与交付层，分界线是「Pod 能跑了」。
 </aside>
 
 <!-- v -->
@@ -180,7 +180,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ### 组件装在哪、属于哪一层
 
-![平台机制全局图：组件装在哪、属于哪一层](/img/in-post/engine-requirements-and-resource-layer-architecture-two-layers.svg){: style="max-height: 480px"}
+![资源层全局图：组件装在哪、属于哪一层](/img/in-post/engine-requirements-and-resource-layer-architecture-two-layers.svg){: style="max-height: 480px"}
 
 <!-- v -->
 
@@ -235,7 +235,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 | 现象 | 出在哪一步 | 靠什么解决 |
 |---|---|---|
 | 一直 Pending，`Insufficient nvidia.com/gpu` | 调度 | device plugin 上报卡数 |
-| 要 80 GB 的卡，拿到 24 GB 的 | 分卡 | GFD 节点标签近似；DRA 按属性选卡 |
+| 要 80 GB 的卡，拿到 24 GB 的 | 分卡 | GFD 节点标签选节点；按卡选用 DRA |
 | 迟迟不运行，`Pulling image` | 拉镜像 | 统一基底、多阶段构建、预热、P2P |
 | 容器起不来，`unsatisfied condition` | 建容器 | 规则一；只有 legacy 注入方式才在这一步检查版本，CDI 不检查 |
 | `driver version is insufficient`、804、PTX 报错 | 运行 | 规则二、三与 cuda-compat |
@@ -259,7 +259,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ### 要点
 
-- device plugin **只计数、无属性、不跨 Pod 共享**；DRA（`resource.k8s.io/v1`，GA）才有属性与共享
+- device plugin **只计数、无属性、不跨 Pod 共享**；按属性选卡要用 DRA（06）
 - 10 GB 镜像冷拉 1–2 分钟
 
 <!-- v -->
@@ -305,7 +305,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 | 方式 | 算力隔离 | 显存隔离 | 故障域 | 弹性 |
 |---|---|---|---|---|
-| 时间片 | 无 | 无（OOM 蔓延） | 整卡 | 任意 N |
+| 时间片 | 无 | 无：后启动的起不来，已启动的再分配也会失败 | 整卡 | 任意 N |
 | MPS | 软 | 软 | 整卡 | 任意 |
 | HAMi | 软（`gpucores` 节流，默认只在邻居活跃时） | 软（拦截 `cudaMalloc`，不切带宽与 L2） | 整卡 | `deviceSplitCount` 默认 10 |
 | MIG | 硬 | 硬 | slice（Xid 隔离） | 几何刚性 |
@@ -446,7 +446,55 @@ READ 与 WRITE 用同一套 MR、QP、CQ：读请求不带数据，B 的网卡�
 
 ---
 
-## 06 · 存储与 checkpoint I/O：先改形态再买带宽
+## 06 · DRA：按属性分配 GPU、切片、网卡与 NVLink 域
+
+**驱动写「有什么」，用户写「要什么」，调度器选节点时一起挑好设备**
+
+![DRA 四个对象与 Pod 的字段和互相引用](/img/in-post/dra-gpus-slices-nics-and-nvlink-domains-objects.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /dra-gpus-slices-nics-and-nvlink-domains.html。
+device plugin 只报一个整数，说不清四件事：显存够大的卡、半张卡、卡和最近的网卡、跨节点走 NVLink 的一组卡。DRA 把整数换成每个设备的属性和容量，分配从 kubelet 移到调度器，结果记在 `ResourceClaim` 的 status 里。
+</aside>
+
+<!-- v -->
+
+
+### 切卡：共享计数器挡住重叠的切法
+
+![共享计数器：分出 3g.40gb 之后，哪些切法还能选](/img/in-post/dra-gpus-slices-nics-and-nvlink-domains-shared-counters.svg){: style="max-height: 460px"}
+
+<!-- v -->
+
+
+### GPU 与网卡成对：两边的 pcieRoot 相同
+
+![GPU 与网卡按 pcieRoot 配对：不写约束与写约束](/img/in-post/dra-gpus-slices-nics-and-nvlink-domains-gpu-nic-pairing.svg){: style="max-height: 460px"}
+
+<!-- v -->
+
+
+### 整柜 NVLink：ComputeDomain
+
+![ComputeDomain 在机柜里建出来的东西](/img/in-post/dra-gpus-slices-nics-and-nvlink-domains-compute-domain.svg){: style="max-height: 440px"}
+
+<!-- v -->
+
+
+### 现在该不该用
+
+| 部分 | 状态 | 怎么做 |
+|---|---|---|
+| Kubernetes v1.38 的 API | GA | 可以依赖 |
+| `ComputeDomain` | 正式支持 | GB200 / GB300 整柜现在就用 |
+| 用 DRA 分配 GPU | 尚未正式支持 | 需要成对或按卡选的，划一个节点池试 |
+
+- 同一批卡只归 device plugin 或 DRA 之一
+- v1.38 默认不为 DRA 设备抢占；配额和看板要改写法
+
+---
+
+## 07 · 存储与 checkpoint I/O：先改形态再买带宽
 
 **分片 + 异步把写带宽需求从 16.7 降到 0.56 GB/s**
 
@@ -490,7 +538,7 @@ READ 与 WRITE 用同一套 MR、QP、CQ：读请求不带数据，B 的网卡�
 
 ---
 
-## 07 · 集群可靠性：修好的节点凭什么放回
+## 08 · 集群可靠性：修好的节点凭什么放回
 
 **修好的节点先回到「待验收」，不直接回到「可用」**
 
@@ -615,13 +663,14 @@ checkpoint 比写它的作业活得长，所以作业可以死，节点可以随
 
 | 篇 | 一个数 / 一个判据 |
 |---|---|
-| 01 | 训练、推理各 15 条，都满足 2 条；扩容 5–10 分钟 |
+| 01 | 训练 13 条满足 2 条，推理 5 条满足 1 条；扩容 5–10 分钟 |
 | 02 | 12.x ≥ 525.60.13、13.x ≥ 580.65.06；错误码 35 / 36 / 222 |
 | 03 | 7 计算 / 8 显存 slice；3g.20gb × 2 只放两个 |
 | 04 | guarantee ≤ deserved ≤ capability；默认借了不还 |
 | 05 | `NCCL_DEBUG=INFO`；`NCCL_NET_GDR_LEVEL` 默认 `PXB` |
-| 06 | 同步 16.7 GB/s vs 异步 0.56 |
-| 07 | 128 台备 1 到 3 台；修好先复验再放回 |
+| 06 | 成对靠 `matchAttribute: …/pcieRoot`；可消耗容量只记账 |
+| 07 | 同步 16.7 GB/s vs 异步 0.56 |
+| 08 | 128 台备 1 到 3 台；修好先复验再放回 |
 
 ---
 

@@ -351,7 +351,7 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 > **一个 GPU 集群如何被切分、调度和喂饱？卡坏了怎么办？**
 
-先用三篇 Kubernetes 前置篇（最小集、扩展机制、五个实战场景）补齐基础，再列出引擎对平台的需求，然后逐项讲：容器里的 GPU（device plugin、驱动与 CUDA 版本匹配、镜像）；GPU 切分（MIG / 时间片 / MPS / HAMi，商业 vGPU 仅作对照）；AI 任务调度（Volcano / Kueue、gang scheduling、拓扑感知）、Slurm 与 Ray；RDMA 网络配置；存储与 checkpoint I/O（对象存储、并行文件系统）；集群可靠性（节点验收、坏卡的发现、隔离、修复与放回，以及要备几台节点）。
+先用三篇 Kubernetes 前置篇（最小集、扩展机制、五个实战场景）补齐基础，再列出引擎对平台的需求，然后逐项讲：容器里的 GPU（device plugin、驱动与 CUDA 版本匹配、镜像）；GPU 切分（MIG / 时间片 / MPS / HAMi，商业 vGPU 仅作对照）；AI 任务调度（Volcano / Kueue、gang scheduling、拓扑感知）、Slurm 与 Ray；RDMA 网络配置；DRA（按属性选卡、切卡，GPU 与网卡成对，整柜 NVLink）；存储与 checkpoint I/O（对象存储、并行文件系统）；集群可靠性（节点验收、坏卡的发现、隔离、修复与放回，以及要备几台节点）。
 
 它在架构视图上是底座，在学习顺序上排在引擎之后，因为它的每个设计决定都由引擎的需求推出来。前置要求只是**跑过一个训练任务或部署过一个推理服务**、知道引擎向平台要什么（整卡、拓扑、通信、几百 GB 的权重文件）：07 或 08 读完一个就可以进入，其余引擎系列在碰到对应负载（RL 任务的两类 GPU 池、生成服务的按形状分池）时再回头读。
 
@@ -635,7 +635,7 @@ Table: Infra 地图已有文章的系列：位置、篇数与时长
 | 09 | `rl-post-training-infra/` | 《负载画像》的账本，纯 Python；后续实验需 verl 与 8 卡 |
 | 10 | `diffusion-inference-infra/` | 《负载画像》的账本（三段 FLOPs / 显存 / 时间、五个模型预设），纯 Python |
 | 12 | `operator-development/` | 各篇算子的参考实现与检查，只依赖 PyTorch，CPU 可跑；`triton_*.py` 另要 Triton 3.8 |
-| 14 | `gpu-cluster-and-resources/` | 《集群可靠性》的备机数、熔断概率与检查开销，只用 Python 标准库 |
+| 14 | `gpu-cluster-and-resources/` | 《集群可靠性》的备机数、熔断概率与检查开销，只用 Python 标准库；《DRA》的分配实验，在 kind 里跑，不需要 GPU |
 | 17 | `training-data-engineering/` | 《CPU 与 GPU 混合的数据流水线》《交付给训练》的小脚本，CPU 可跑 |
 
 Table: 配套代码按系列的目录与依赖

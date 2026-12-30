@@ -964,7 +964,7 @@ spec:
 
 阈值写 75Gi 而不是 80Gi：驱动上报的是 NVML 读到的显存总量，标称 80 GB 的 H100 约为 79.6 GiB，写 80Gi 会一张也选不中。
 
-Pod 在 `spec.resourceClaims` 里引用这个模板，每个 Pod 得到一个自己的 `ResourceClaim`。调度器的 `DynamicResources` 插件拿 CEL 表达式去匹配各节点发布的 `ResourceSlice`，选中节点的同时选中具体的 8 个设备，把结果写进 `ResourceClaim` 的 `status.allocation`；kubelet 再让 DRA 驱动按这个结果准备设备。DRA 的四个对象（`DeviceClass`、`ResourceSlice`、`ResourceClaim`、`ResourceClaimTemplate`）和调度器插件 `DynamicResources`，以及两者的时序与数据结构，都在[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)的[「Pod 一直 Pending」](/gpu-in-containers-driver-cuda-device-plugin.html#二pod-一直-pendingdevice-plugin-让-kubelet-数得清-gpu)和[「卡分错了」](/gpu-in-containers-driver-cuda-device-plugin.html#三卡分错了节点标签按规格拆资源名与-dra)两章展开。
+Pod 在 `spec.resourceClaims` 里引用这个模板，每个 Pod 得到一个自己的 `ResourceClaim`。调度器的 `DynamicResources` 插件拿 CEL 表达式去匹配各节点发布的 `ResourceSlice`，选中节点的同时选中具体的 8 个设备，把结果写进 `ResourceClaim` 的 `status.allocation`；kubelet 再让 DRA 驱动按这个结果准备设备。四个对象里各有哪些字段、一次分配从头到尾经过谁，在[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html)展开。
 
 **说明**：扩展资源只能是整数，而且不能超卖，`requests` 必须等于 `limits`。CPU 是原生资源，可以写 `500m`（半核）；GPU 走扩展资源，没有"半张卡"。要切分 GPU，得让插件把一张卡报成几个设备，或者换成 DRA（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）。
 
@@ -1191,7 +1191,7 @@ Table: llama-sft 的对象交接：谁读、谁写、谁接手
 | 自定义资源：CRD + 控制器 | kube-apiserver、控制器 | 新的对象类型及其行为 | TrainJob、ClusterPolicy、LLMInferenceService | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>《Serving 平台》 |
 | 准入 webhook / 准入策略 | kube-apiserver | 写进去之前改写或拒绝 | Kueue 挂起作业<br/>HAMi 改调度器、拒绝特权容器 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | 调度器插件 / 第二调度器 | kube-scheduler | 成组调度、拓扑、按属性选设备 | Volcano、DynamicResources | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
-| device plugin / DRA | kubelet | 让调度器数得出设备、按设备分配 | NVIDIA device plugin、RDMA device plugin、NVIDIA DRA 驱动 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《RDMA 进容器》](/rdma-networking-in-containers.html) |
+| device plugin / DRA | kubelet | 让调度器数得出设备、按设备分配 | NVIDIA device plugin、RDMA device plugin、NVIDIA DRA 驱动 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html)<br/>[《RDMA 进容器》](/rdma-networking-in-containers.html) |
 | CRI / RuntimeClass / CDI | kubelet → containerd | 建容器、把设备放进容器 | Container Toolkit | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) |
 | CNI | containerd | 给 Pod 配网卡 | Multus 接第二张网卡 | [《RDMA 进容器》](/rdma-networking-in-containers.html) |
 | CSI | kubelet | 挂卷 | 并行文件系统、对象存储的 CSI 驱动 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |

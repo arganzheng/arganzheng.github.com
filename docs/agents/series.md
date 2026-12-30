@@ -371,7 +371,9 @@ Only what the repo does not show. Series are named by key.
 ### `gpu-cluster-and-resources`, `model-serving-platform`, `model-release-and-operations`
 
 - 14 `gpu-cluster-and-resources`: 00·上 / 中 / 下 Kubernetes primers (no lab) → 01 需求 → 一张卡 (02 容器里的 GPU,
-  03 GPU 共享与切分) → 一组卡 (04 AI 任务调度, 05 RDMA 进容器, 06 存储与 checkpoint I/O) → 整个集群 (07 集群可靠性).
+  03 GPU 共享与切分) → 一组卡 (04 AI 任务调度, 05 RDMA 进容器, 06 DRA, 07 存储与 checkpoint I/O) → 整个集群 (08 集群可靠性) → 09 recap.
+  05 and 06 share one day: their order is the time in `date:`. Everything about DRA (objects, claims, driver maturity,
+  pairing, ComputeDomain) lives in 06; 02 / 03 / 05 keep one sentence and a link.
 - 15 `model-serving-platform`: 01 Serving 平台 → 02 模型网关与多租户 → 03 MaaS.
 - 16 `model-release-and-operations`: 01 从 checkpoint 到可上线的模型 → 02 评测与发布 → 03 可观测、成本与 FinOps.
 - 14's overview 主线 is two paths (训练作业 / 推理请求) drawn on `img/in-post/gpu-cluster-and-resources-two-paths.svg`
@@ -447,7 +449,7 @@ Only what the repo does not show. Series are named by key.
   PyTorch v2.16.0 (torchrun, DCP) and NCCL 2.32.3 (log lines); `performance-diagnosis` uses
   PyTorch v2.16.0 for training and v2.14.0 (pinned by vLLM v0.35.0) for inference. `contributing-to-ai-infra-open-source`: `../vllm-v0.28.0`. The contributing series also uses `../pytorch-v2.14.0`.
 - Platform-series components (stated once in the 14 overview's 组件与版本基线; newer posts state their own): Kubernetes v1.38.0, GPU Operator v26.7.3, k8s-device-plugin
-  v0.20.2, Container Toolkit v1.20.2, DCGM Exporter 4.10.0, dra-driver-nvidia-gpu v0.5.1,
+  v0.20.2, Container Toolkit v1.20.3, DCGM Exporter 4.10.0, dra-driver-nvidia-gpu v0.5.1, DRANET v1.6.0,
   mig-parted v0.15.2, Network Operator v26.10.1, k8s-rdma-shared-dev-plugin v1.5.4, Multus
   v4.3.2, Kueue v0.21.2, Volcano v1.16.1, Kubeflow Trainer v2.4.0, KubeRay v1.8.0, Slinky
   slurm-operator v1.3.0, JobSet v0.13.0, HAMi v2.11.1, KServe v0.21.0, LWS v1.1.0, GIE v1.6.2,
