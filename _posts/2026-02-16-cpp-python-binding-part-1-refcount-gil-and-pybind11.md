@@ -51,7 +51,7 @@ flowchart TB
     subgraph UP["上篇：一次调用里发生什么，怎样不泄漏、不死锁、不崩溃"]
         direction TB
         A1["<b>写一个能 import 的模块</b><br/>• 参数从 PyObject* 转进来，结果转回去<br/>• 先用 C API 手写，再用 pybind11 生成"]
-        A2["<b>调用时的两条规矩</b><br/>• 引用计数：谁拿着，谁负责减<br/>• GIL：计算时放开，碰 Python 对象前拿回<br/>• 异常：C++ 的 throw 变成 Python 的 raise"]
+        A2["<b>调用时的规矩</b><br/>• 引用计数：谁拿着，谁负责减<br/>• GIL：计算时放开，碰 Python 对象前拿回<br/>• 异常：C++ 的 throw 变成 Python 的 raise"]
         A3["<b>Tensor 怎样穿过边界</b><br/>• Python 对象里装着一个 at::Tensor<br/>• 两边各有一个计数，怎样联动<br/>• 一次 torch.ops 调用的完整路径"]
         A1 -- "不泄漏，不卡住" --> A2
         A2 -- "用在 Tensor 上" --> A3

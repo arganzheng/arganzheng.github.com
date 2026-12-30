@@ -62,7 +62,7 @@ flowchart TB
     end
     C6["<b>代码生成（第六章）</b><br/>• 两千多个算子写在 yaml 里<br/>• 注册代码由 torchgen 生成<br/>• 在源码里怎样找到一个算子"]
     C7["<b>mini-c10 的自注册（第七章）</b><br/>• 写出注册宏，登记时记下位置"]
-    C3 -- "没有人引用它，会出什么问题" --> C4
+    C3 -- "没有人引用它会怎样" --> C4
     C5 -- "算子很多时怎么办" --> C6
     C6 -- "自己写一遍" --> C7
     classDef base fill:#eef4fb,stroke:#5b8dc9,color:#222

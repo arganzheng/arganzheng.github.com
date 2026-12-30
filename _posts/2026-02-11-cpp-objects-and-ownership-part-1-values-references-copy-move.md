@@ -91,7 +91,7 @@ flowchart TB
         C5["<b>右值引用与移动（第五章）</b><br/>• std::move 只是类型转换<br/>• 真正搬走内容的是移动构造<br/>• 按值返回为什么不慢"]
         C4 -- "拷贝太贵，能不能搬走" --> C5
     end
-    C3 -- "类里管着内存时，拷贝会出错" --> C4
+    C3 -- "类里管着内存，拷贝会错" --> C4
     classDef use fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef def fill:#fde7c8,stroke:#c98a00,color:#222
     class C2,C3 use
