@@ -986,12 +986,16 @@ client$ ib_write_lat -d mlx5_0 -x 3 -F -s 8 <server-ip>
 ```bash title='模块与权限检查：peermem、memlock、/dev/infiniband'
 lsmod | grep -E "peermem|nv_peer|gdrdrv"       # nvidia_peermem（GDR，peermem 路径）；gdrdrv（GDRCopy）
 cat /sys/module/nvidia_peermem/version         # NCCL 的 ncclIbGdrSupport 就是查这个路径
-ulimit -l                                      # memlock 上限：注册内存要 pin，必须 unlimited；容器里常见的坑
+ulimit -l                                      # memlock 上限：注册内存要 pin，要够大；进程有 CAP_IPC_LOCK 时不受它限制
 ls /dev/infiniband/                            # uverbs0 ... rdma_cm；容器要挂进来
 lspci -vv -s <NIC bdf> | grep -E "LnkSta|LnkCap"   # 网卡实际协商的 PCIe 代际与宽度
 ```
 
-`ulimit -l` 太小时 `ibv_reg_mr` 返回 `ENOMEM`，NCCL 日志是 `ibv_reg_mr failed`；容器里 `/dev/infiniband` 没挂、`nvidia-peermem` 在宿主机没加载、`IPC_LOCK` capability 没给，是三个最常见的"NCCL 回落到 Socket"原因。
+容器里这三项最容易缺，表现各不相同：
+
+- **`/dev/infiniband` 没挂**：NCCL 找不到 IB 设备，回落到 Socket，不报错。
+- **宿主机没加载 `nvidia-peermem`，也没有 DMA-BUF**：仍然走 IB，但没有 GDR，数据经主机内存中转，不报错。
+- **`ulimit -l` 太小，又没给 `IPC_LOCK` capability**：`ibv_reg_mr` 返回 `ENOMEM`，NCCL 日志是 `ibv_reg_mr failed`，通信报错退出，不会回落。
 
 ### 5. 排障：按顺序查，或按现象查
 
@@ -1004,7 +1008,7 @@ lspci -vv -s <NIC bdf> | grep -E "LnkSta|LnkCap"   # 网卡实际协商的 PCIe 
 5. **RDMA 层带宽**：ib_write_bw 主机内存版 ≈ 线速 90%+；--use_cuda 版 ≈ 主机内存版；否则问题在 RDMA 层以下
 6. **RoCE 配置**：show_gids 索引对；NCCL_IB_TC 对应无损队列的 DSCP；交换机 PFC/ECN 已开；ib_write_bw 无重传（perftest 不直接报，看网卡计数器 rdma statistics / ethtool -S 的 np_cnp_sent、rp_cnp_handled、out_of_sequence）
 7. **多网卡选择**：NCCL_IB_HCA 限定到正确的网卡集合（"^" 排除，"=" 精确匹配；见 net_ib/init.cc 对 NCCL_IB_HCA 的解析）；确认没混入管理网口
-8. **内存注册**：ulimit -l unlimited；NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=NET 里没有 ibv_reg_mr failed；大 buffer 首次通信慢是注册在数据面上
+8. **内存注册**：ulimit -l 够大，或进程有 CAP_IPC_LOCK；NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=NET 里没有 ibv_reg_mr failed；大 buffer 首次通信慢是注册在数据面上
 9. **超时与重传**：日志 status=12（RETRY_EXC）→ 对端不可达或严重丢包；status=13（RNR_RETRY_EXC）→ 对端没 post recv（通常是对端 hang 了）
 
 这 9 条中前 5 条不需要 NCCL，用系统工具和 perftest 就能做；这也是它们应该先做的原因——NCCL 之上的一切问题，都以"RDMA 层本身能跑到线速"为前提。

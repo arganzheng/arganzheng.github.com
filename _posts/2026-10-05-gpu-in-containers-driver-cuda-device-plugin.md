@@ -5,7 +5,7 @@ title: "集群与资源（02）：容器里的 GPU——驱动、CUDA、device p
 subtitle: "GPUs in Containers: Driver, CUDA, Device Plugin, DRA and Images"
 tags: [Kubernetes, GPU, CUDA, DRA, AI, AI-Infra]
 catalog: true
-updated: 2026-12-04
+updated: 2026-12-30
 date: 2026-10-05
 ---
 
@@ -14,7 +14,7 @@ date: 2026-10-05
 [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)结束在一个 Pending 的 Pod 上：`resources.limits` 里写了 `nvidia.com/gpu: 1`，`kubectl describe` 里是 `0/4 nodes are available: 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }, 3 Insufficient nvidia.com/gpu`。原因很直接——没有任何组件告诉 [kubelet](# "tip: 每台节点上一个的 K8s 代理进程：发现调度到本节点的 Pod，让容器运行时把容器建起来，并把节点有多少资源上报给 API server。") 这台机器上有 GPU。但把 device plugin 装上、Pod 调度成功之后，故障并没有结束，只是换了地方，变成三种：
 
 1. Pod `Running`，但 `torch.cuda.is_available()` 返回 `False`，日志里一行 `CUDA driver version is insufficient for CUDA runtime version`；
-2. 容器根本起不来，`kubectl describe` 里是 `nvidia-container-cli: requirement error: unsatisfied condition: cuda>=13.1`；
+2. 容器根本起不来，`kubectl describe` 里是 `nvidia-container-cli: requirement error: unsatisfied condition: cuda>=13.1`（Container Toolkit 用老的 legacy 方式注入时才有这项检查，第四章）；
 3. 一切正常，直到某个 kernel 启动时报 `the provided PTX was compiled with an unsupported toolchain`。
 
 这些报错都不是 Kubernetes 的问题，也不是引擎的问题。它们的来源是：一个容器要用上 GPU，必须让四层软件——内核态驱动、用户态驱动库、CUDA Runtime、上层库——在版本上互相接受，而这四层分别由四个不同的角色控制：内核驱动由节点管理员（或 [GPU Operator](# "tip: NVIDIA 提供的 K8s Operator：把驱动、Container Toolkit、device plugin 等组件作为一套，装到每台 GPU 节点上并负责升级。第七章。") 的驱动容器）装，用户态驱动库由 Container Toolkit 从宿主机挂进容器，CUDA Runtime 随镜像（或 pip wheel）走，上层库由训练框架和推理引擎自己带。这四个角色互不知情，只靠 NVIDIA 定义的三条兼容规则维系。
@@ -65,7 +65,7 @@ flowchart TB
 
 - **问题 ① Pending**：GPU 是扩展资源，没人上报就按 0 处理；device plugin 向 kubelet 报卡、分卡、做健康检查，但调度器只看到一个整数（[第二章](#二pod-一直-pendingdevice-plugin-让-kubelet-数得清-gpu)）。
 - **问题 ② 卡分错了**：按型号和显存选卡有三种方案：GFD 标签加 `nodeSelector`、按规格拆资源名、DRA 按属性选（[第三章](#三卡分错了节点标签按规格拆资源名与-dra)）。
-- **问题 ③ 容器起不来**：驱动、驱动库、CUDA Runtime、上层库分属四层，Container Toolkit 把设备和驱动库注入容器，并按规则一检查版本（[第四章](#四容器起不来四层栈与-container-toolkit)）。
+- **问题 ③ 容器起不来**：驱动、驱动库、CUDA Runtime、上层库分属四层，Container Toolkit 把设备和驱动库注入容器，其中 legacy 方式还会检查镜像要求的驱动版本（[第四章](#四容器起不来四层栈与-container-toolkit)）。
 - **问题 ④ CUDA 报错**：镜像里的 CUDA 与节点驱动差多少还能跑，由规则二、规则三决定；核心问题的三个组合在这里回答（[第五章](#五cuda-报错兼容规则与核心问题)）。
 - **问题 ⑤ 迟迟不运行**：10 GB 的镜像决定冷节点上的启动时间，分层、多阶段构建、预热和 P2P 分发各省一部分（[第六章](#六pod-迟迟不运行镜像的分层体积与拉取时间)）。
 - **GPU Operator**：驱动、Toolkit、device plugin、GFD 各是一个 DaemonSet，`ClusterPolicy` 把它们作为一套装到每台节点上（[第七章](#七每台节点都要装一遍gpu-operator)）。
@@ -83,7 +83,7 @@ flowchart TB
     S1["<b>调度</b><br/>• 选一台有空卡的节点<br/>• 出问题：一直 Pending，Insufficient nvidia.com/gpu"]
     S2["<b>分卡</b><br/>• 在节点上挑出具体哪几张卡<br/>• 出问题：要 80 GB 的卡，拿到 24 GB 的"]
     S3["<b>拉镜像</b><br/>• 把几 GB 的镜像拉到节点<br/>• 出问题：冷节点上迟迟不运行"]
-    S4["<b>建容器</b><br/>• 把卡和驱动库放进容器<br/>• 出问题：unsatisfied condition: cuda>=13.1"]
+    S4["<b>建容器</b><br/>• 把卡和驱动库放进容器<br/>• 出问题：legacy 注入方式报 unsatisfied condition: cuda>=13.1"]
     S5["<b>运行</b><br/>• CUDA 初始化、kernel 启动<br/>• 出问题：driver version is insufficient；PTX 报错"]
     S1 --> S2 --> S3 --> S4 --> S5
     classDef stage fill:#e3f2fd,stroke:#1565c0;
@@ -92,7 +92,7 @@ flowchart TB
 
 1. **Pod 为什么一直 Pending——K8s 怎么知道一台节点有几张卡？**[^q2] `resources.limits` 里写了 `nvidia.com/gpu: 1`，调度器却说没有一台节点有这种资源。分卡时还要保证两个 Pod 不会拿到同一张卡。
 2. **要 80 GB 的卡，怎么不被分到 24 GB 的卡上？**[^q3] 70B 模型 [BF16](# "tip: bfloat16，一种 16 位浮点格式，每个参数 2 字节，训练和推理最常用的权重精度。") 权重 140 GB，TP=2（[张量并行](# "tip: 把模型每一层的矩阵切到多张卡上一起算，每层都要在卡之间交换中间结果，所以卡之间的带宽很关键。")，每层切到 2 张卡上）需要每张卡的显存不低于 80 GB，两张卡最好还在同一 NVLink 域；一个 7B 模型给它 80 GB 的卡又是浪费。
-3. **容器为什么起不来——GPU 和驱动库怎么进容器？**[^q4] 进程要能打开 `/dev/nvidia0`、`/dev/nvidiactl`、`/dev/nvidia-uvm`，[cgroup](# "tip: Linux 的 control group，限制一组进程能用的资源；其中 devices 控制器决定容器能打开哪些设备文件。") 的设备白名单要放行；还要用到与内核驱动 `nvidia.ko` 同一版本的 `libcuda.so`。镜像预知不了节点装的是哪个驱动，所以这两样都不能放进镜像。镜像对驱动又有版本要求，不满足时容器直接起不来。
+3. **容器为什么起不来——GPU 和驱动库怎么进容器？**[^q4] 进程要能打开 `/dev/nvidia0`、`/dev/nvidiactl`、`/dev/nvidia-uvm`，[cgroup](# "tip: Linux 的 control group，限制一组进程能用的资源；其中 devices 控制器决定容器能打开哪些设备文件。") 的设备白名单要放行；还要用到与内核驱动 `nvidia.ko` 同一版本的 `libcuda.so`。镜像预知不了节点装的是哪个驱动，所以这两样都不能放进镜像。镜像对驱动又有版本要求，不满足时，老的 legacy 注入方式让容器直接起不来；现在默认的 CDI 方式不检查，要到 CUDA 初始化才报错。
 4. **容器起来了，CUDA 为什么还报错——镜像里的 CUDA 和节点驱动差多少还能跑？**[^q5] PyTorch、vLLM、TensorRT-LLM 各自绑定一个 CUDA 版本，平台管不了它们选哪个；节点驱动又不能说升就升。开篇的核心问题就属于这一类。
 5. **Pod 分到节点后为什么迟迟不运行——10 GB 的镜像怎么拉得快？**[^q6] 冷节点上拉一次要一两分钟，训练任务启动、推理服务扩容都在等它。
 
@@ -113,7 +113,7 @@ flowchart TB
 |---|---|---|---|
 | 二 | Pod 一直 Pending | kubelet 的扩展资源<br/>device plugin：上报、分配、配置、健康检查 | 只能按个数要卡，引出第三章<br/>卡坏了不驱逐已在用它的 Pod，标坏后不自动恢复 |
 | 三 | 卡分错了 | [GFD](# "tip: GPU Feature Discovery，NVIDIA 的一个 DaemonSet：读每张卡的型号、显存、驱动版本，写成节点标签，如 nvidia.com/gpu.product。") 节点标签 + `nodeSelector`<br/>按规格拆资源名<br/>DRA：按属性选卡 | 前两种方案解决不了混卡节点和比大小<br/>DRA 让调度器更重；NVIDIA 的 DRA driver 还是实验性的 |
-| 四 | 容器起不来 | 四层栈<br/>规则一与 `NVIDIA_REQUIRE_CUDA`<br/>Container Toolkit：hook 与 CDI<br/>device plugin 的分配结果怎么交给 Toolkit | 环境变量能被 Pod 自己设置 → CDI<br/>CDI 文件会过期 → jit-cdi<br/>三种注入方式混装 |
+| 四 | 容器起不来 | 四层栈<br/>规则一与 `NVIDIA_REQUIRE_CUDA`<br/>Container Toolkit：hook 与 CDI<br/>device plugin 的分配结果怎么交给 Toolkit | 环境变量能被 Pod 自己设置 → 关掉 Toolkit 的开关<br/>CDI 文件会过期 → jit-cdi<br/>CDI 不检查版本要求 → 推迟到第五章的 CUDA 报错<br/>三种注入方式混装 |
 | 五 | CUDA 报错 | 规则二、规则三与 compat 包<br/>核心问题的三个组合 | compat 只在数据中心卡上有效<br/>驱动升级的爆炸半径 |
 | 六 | 迟迟不运行 | 镜像分层、多阶段构建<br/>预热、P2P 分发、按需加载 | 预热占节点磁盘 |
 | 七 | 每台节点都要装一遍 | GPU Operator 与 `ClusterPolicy`<br/>节点标签的三个来源 | 驱动容器与节点内核绑在一起<br/>节点上多出的东西寿命各不相同 |
@@ -509,7 +509,10 @@ sequenceDiagram
 - 调度器侧是 `DynamicResources` 插件，在调度框架的四个阶段各做一件事：`PreFilter` 收集 Pod 的申请、检查 `DeviceClass` 存在；`Filter` 对每个候选节点跑一遍分配算法；`Reserve` 在内存里暂定结果；`PreBind` 把结果写进 `ResourceClaim` 的 `status`。这种由调度器按驱动发布的数据做分配的方式，就是第 3 节演进表里的"结构化参数"。
 - 节点侧是 kubelet 的 DRA manager：Pod 启动前通过 gRPC 调驱动的 `NodePrepareResources`，驱动返回每个设备的 CDI 设备名；Pod 结束后调 `NodeUnprepareResources` 清理。
 
-与 device plugin 相比，kubelet 的角色从"分配者"退成"执行者"；调度器从"减法器"升为"求解器"。代价是调度器要读的对象多了一个数量级（每节点一到多个 `ResourceSlice`，每 Pod 一个 `ResourceClaim`），调度器的 DRA 插件要为每个候选节点解一次 CEL 约束，调度延迟和 [informer](# "tip: K8s 客户端在本地缓存一份对象、并监听其变更的机制，调度器靠它读集群状态。") 缓存的内存都随之上涨。
+与 device plugin 相比，kubelet 的角色从"分配者"退成"执行者"；调度器从"减法器"升为"求解器"。代价是调度器要读、要算的都变多：
+
+- **对象更多**：每节点一到多个 `ResourceSlice`，每个 Pod 一个 `ResourceClaim`。100 个节点、800 个单卡 Pod，至少多出 100 + 800 = 900 个对象，都要放进调度器的 [informer](# "tip: K8s 客户端在本地缓存一份对象、并监听其变更的机制，调度器靠它读集群状态。") 缓存。
+- **计算更多**：调度器的 DRA 插件要对每个候选节点求一次 CEL 条件、做一次分配，device plugin 模型里这一步只是一次减法。
 
 #### 4.4 完整示例：按显存选一张卡
 
@@ -580,30 +583,34 @@ spec:
 kubectl apply -f gpu/dra/deviceclass.yaml -f gpu/dra/claim.yaml
 kubectl -n mini-platform get resourceclaim                      # 自动生成的 claim，名字以 dra-probe-gpu- 开头
 kubectl -n mini-platform get resourceclaim -o jsonpath='{.items[0].status.allocation.devices.results}'
-# → [{"device":"gpu-3","driver":"gpu.nvidia.com","pool":"node-a","request":"gpu"}]   （形态示意）
+# 结果是一个数组，每张分到的卡一项：request（请求名 gpu）、driver（gpu.nvidia.com）、pool（卡所在的池）、device（卡在池里的名字）
 kubectl -n mini-platform logs dra-probe                          # nvidia-smi 只看到这一张卡
 kubectl get resourceslice -o yaml | grep -A3 "memory:"          # 看驱动发布的容量，与选择器对照
 ```
 
-要两张卡且在同一 NVLink 域，把 `count` 改成 2，再在 `spec.devices` 下加一条约束：
+要两张卡且在同一个 NVLink 分区，把 `count` 改成 2，再在 `spec.devices` 下加一条约束：
 
-```yaml title="两张卡必须在同一 NVLink 域"
+```yaml title="两张卡必须在同一个 2 卡 NVLink 分区"
 constraints:
 - requests: ["gpu"]
-  matchAttribute: "gpu.nvidia.com/<NVLink 域属性名>"
+  matchAttribute: "gpu.nvidia.com/partition2"
 ```
 
-`matchAttribute` 要求被选中的几张卡在这个属性上取值相同。这一句在 device plugin 模型里没有任何对应物。但驱动得先发布这个属性：v0.5.1 的完整 GPU 设备默认不发布 NVLink 域属性，要打开驱动的 `FabricManagerPartitioning` 特性门才有，属性名以驱动文档为准。
+`matchAttribute` 要求被选中的几张卡在这个属性上取值相同。这一句在 device plugin 模型里没有任何对应物。但驱动得先发布这个属性，v0.5.1 默认不发布，用它有三个前提：
+
+- **打开特性门**：驱动的 `FabricManagerPartitioning`，Alpha，默认关闭；节点上的 [Fabric Manager](# "tip: NVIDIA 管理 NVSwitch 的守护进程：把一台机器的卡划成若干分区，同一分区内的卡经 NVSwitch 互连。") 还要以 `FABRIC_MODE=1` 运行。打开后每张卡带上 `partition1`、`partition2`、`partition4`、`partition8` 几个属性，值是它所在的 1、2、4、8 卡分区的编号。
+- **张数对得上**：分到的卡必须正好等于一个分区。2 张卡配 `partition2`，4 张卡配 `partition4`；对不上时调度能通过，节点上的 `NodePrepareResources` 失败。
+- **节点上没有不带约束的整卡申请**：打开特性门后，不写 `matchAttribute` 的多卡 claim 也要正好落在一个分区上，否则同样准备失败。
 
 #### 4.5 对三个局限的回应与 NVIDIA 这边的状态
 
 对照第二章第 4 节的三个局限：
 
 - **属性**：每张卡的型号、显存、计算能力、驱动版本都在 `ResourceSlice` 里，用 CEL 条件直接选，不再靠节点标签。
-- **拓扑**：`matchAttribute` 让"几张卡的某个属性相同"成为硬约束，比如同一个 NVLink 域。GPU 与 RDMA 网卡在同一 NUMA 节点这类跨驱动的对齐，要靠"派生属性"（用 CEL 从别的属性算出来的虚拟属性），在 v1.38 还是 Alpha。
+- **拓扑**：`matchAttribute` 让"几张卡的某个属性相同"成为硬约束，比如同一个 NVLink 分区（前提见 4.4 节）。GPU 与 RDMA 网卡在同一 NUMA 节点这类跨驱动的对齐，要靠"派生属性"（用 CEL 从别的属性算出来的虚拟属性），在 v1.38 还是 Alpha。
 - **共享**：一个设备可以声明 `allowMultipleAllocations`，让多个申请各取一部分容量；MIG 这类从同一块物理资源切出的分区，用共享计数器正确记账，[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)会回到这里。
 
-DRA 在 Kubernetes v1.38.0 里各特性的状态：
+与本文有关的 DRA 特性，在 Kubernetes v1.38.0 里的状态：
 
 | 特性 | 特性门 | v1.38.0 状态 |
 |---|---|---|
@@ -620,22 +627,22 @@ DRA 在 Kubernetes v1.38.0 里各特性的状态：
 | 兼容性组（`compatibilityGroups`） | `DRADeviceCompatibilityGroups` | Alpha |
 | 资源池状态查询 | `DRAResourcePoolStatus` | Alpha |
 
-Table: Kubernetes v1.38.0 的 DRA 特性状态
+Table: 与本文有关的 DRA 特性在 Kubernetes v1.38.0 的状态
 
 这张表只说 Kubernetes 这一侧。NVIDIA 这边还没跟上：
 
 - GPU Operator v26.7.3 里，DRA 驱动由一个单独的 `GPUCluster` 对象（`nvidia.com/v1alpha1`）部署，它的 `spec.draDriver` 配驱动镜像、特性门和多节点 NVLink 的 compute domain；Helm 值 `gpuCluster.deployCR` 默认 `false`，注释写着 experimental。
 - `GPUCluster` 和默认路径的 `ClusterPolicy`（第七章）互斥，两条路径不能同时开。
-- 驱动版本默认 v0.5.1，前面说过它默认不发布 NVLink 域属性。
+- 驱动版本默认 v0.5.1，前面说过它默认不发布 NVLink 分区属性。
 
 结论：**device plugin 路径是 v26.7.3 的默认与生产路径，DRA 路径是同一 Operator 内的实验性替代。**生产集群用 device plugin + GFD 标签，DRA 先在测试集群上验证。
 
 ### 5. 怎么查、怎么修，以及副作用
 
 - **怎么查**：`kubectl get nodes -L nvidia.com/gpu.product,nvidia.com/gpu.memory` 看每台节点的卡型；节点内混卡时，进容器跑 `nvidia-smi` 看实际拿到的是哪张。DRA 路径上，`kubectl get resourceclaim -o yaml` 的 `status.allocation` 直接写着分到了哪张卡。
-- **怎么修**：卡型按节点分开的集群，用 GFD 标签 + `nodeSelector` / `nodeAffinity`；要在混卡节点上按显存选，或要多卡同 NVLink 域的硬约束，只能用 DRA。
+- **怎么修**：卡型按节点分开的集群，用 GFD 标签 + `nodeSelector` / `nodeAffinity`；要在混卡节点上按显存选，或要多卡同 NVLink 分区的硬约束，只能用 DRA（后者还要先满足 4.4 节的三个前提）。
 - **副作用**：
-  - **调度器更重**。调度器要读的对象多了一个数量级，每个候选节点都要解一次 CEL 约束（4.3 节）。
+  - **调度器更重**。每节点多出 `ResourceSlice`、每个 Pod 多出 `ResourceClaim`，每个候选节点都要算一次 CEL 条件（4.3 节）。
   - **两条路径会重复计数**。`DRAExtendedResource` 已经 GA，只写 `nvidia.com/gpu: 1` 的 Pod spec 不改也能由 DRA 满足。但同一个节点上 device plugin 与 DRA 驱动同时上报同一批 GPU 会重复计数——GPU Operator 用 `ClusterPolicy` 与 `GPUCluster` 互斥来防止这件事，自建的集群要自己保证。
 
 ### 6. 小结
@@ -644,9 +651,12 @@ Table: Kubernetes v1.38.0 的 DRA 特性状态
 
 ## 四、容器起不来：四层栈与 Container Toolkit
 
-**现象**：Pod 已经调度、分到了卡，容器却起不来，`kubectl describe pod` 里是 `nvidia-container-cli: requirement error: unsatisfied condition: cuda>=13.1`。另一种情况是容器起来了，里面的 `nvidia-smi` 却报 `No devices were found`。
+**现象**：Pod 已经调度、分到了卡，容器却起不来，`kubectl describe pod` 里是 `nvidia-container-cli: requirement error: unsatisfied condition: cuda>=13.1`。另一种情况是容器起来了，里面却看不到卡：`nvidia-smi` 报 `command not found`，或者报 `No devices were found`。
 
-**原因**：容器要用上 GPU，有两样东西不能放进镜像：设备文件，和与内核驱动同一版本的 `libcuda.so`（第 1 节讲为什么），只能在创建容器时从宿主机补进去。负责补的是 Container Toolkit。它动手之前还会检查镜像对驱动的版本要求，不满足就拒绝创建容器，这是第一种现象；第二种是补的这一步没有发生。
+**原因**：容器要用上 GPU，有两样东西不能放进镜像：设备文件，和与内核驱动同一版本的 `libcuda.so`（第 1 节讲为什么），只能在创建容器时从宿主机补进去。负责补的是 Container Toolkit。两种现象都出在这一步：
+
+- **起不来**：老的 legacy 方式动手之前先检查镜像对驱动的版本要求，不满足就拒绝创建容器。现在默认的 CDI 方式没有这项检查。
+- **看不到卡**：补的这一步没有发生，或者没有补全。`nvidia-smi` 也是这一步从宿主机挂进来的，所以完全没补时连命令都没有；报 `No devices were found` 说明驱动库进来了，能用的卡没进来。
 
 **做法**：创建容器时，Container Toolkit 把分给这个容器的那几张卡的设备文件、宿主机上的驱动库挂进容器。
 
@@ -666,13 +676,13 @@ Table: Kubernetes v1.38.0 的 DRA 特性状态
 
 - **第 1、2 层必须同版本**。`libcuda.so` 通过 ioctl 与 `nvidia.ko` 通信，接口不对外公开、随版本变化。两者由同一个驱动包安装，容器镜像不可能预知节点的驱动版本，所以 `libcuda.so` 只能来自宿主机。
 - **第 3 层对第 2 层的要求是"不低于某个基线"而不是"相等"**。这就是 CUDA 兼容规则存在的意义：它让镜像可以独立于节点驱动构建和分发。
-- **第 4 层对第 3 层是编译期绑定**。cuDNN 9 for CUDA 12 只能配 cudart 12；[NCCL](# "tip: NVIDIA Collective Communications Library，多卡之间 all-reduce 等集合通信用的库。") 的 `libnccl.so.2` 按 CUDA 大版本分包。这层由框架决定，平台不干预。
+- **第 4 层对第 3 层是编译期绑定**。为 CUDA 13 编译的 cuDNN 9 只能配 cudart 13；[NCCL](# "tip: NVIDIA Collective Communications Library，多卡之间 all-reduce 等集合通信用的库。") 的 `libnccl.so.2` 按 CUDA 大版本分包。这层由框架决定，平台不干预。
 
 `nvidia-smi` 右上角显示的 `CUDA Version: 13.0` 是第 2 层的属性——这个驱动**最高**原生支持到哪个 CUDA 版本，不代表机器上装了 CUDA Toolkit。`torch.version.cuda` 是第 3 层的属性——PyTorch 编译时用的 Toolkit 版本。两者不同是常态，能不能一起工作由三条兼容规则决定：规则一在第 3 节，规则二、三在第五章。
 
 ### 2. 为什么 PyTorch wheel 带 CUDA Runtime 不带驱动
 
-`pip install torch` 装下来的除了 `torch` 还有十来个 `nvidia-*-cu12` 包：`nvidia-cuda-runtime-cu12`（cudart）、`nvidia-cudnn-cu12`、`nvidia-cublas-cu12`、`nvidia-nccl-cu12`、`nvidia-nvjitlink-cu12`…… 加起来 2–3 GB。它们是第 3、4 层。wheel **不带** `libcuda.so`，因为：
+`pip install torch` 装下来的除了 `torch` 还有一串 NVIDIA 的包。以 PyTorch 2.16 的 Linux wheel 为例，它依赖 `cuda-toolkit[cudart,nvrtc,nvjitlink,…]`（CUDA Runtime 等，方括号里选要装的部件）、`nvidia-cublas`、`nvidia-cusolver`、`nvidia-cudnn-cu13`、`nvidia-nccl-cu13`…… 加起来 2–3 GB。它们是第 3、4 层。wheel **不带** `libcuda.so`，因为：
 
 - 第 2 层必须与第 1 层同版本，而 wheel 不知道你的内核驱动是什么；
 - 第 2 层是 NVIDIA 驱动包的一部分，许可与分发方式和 Toolkit 不同；
@@ -692,7 +702,9 @@ Table: Kubernetes v1.38.0 的 DRA 特性状态
 
 **例子**：节点驱动 570（原生支持到 CUDA 12.8），镜像是 CUDA 12.1 的 PyTorch 2.1，直接跑。
 
-镜像用环境变量 `NVIDIA_REQUIRE_CUDA` 声明自己要多新的驱动，`nvidia/cuda` 官方镜像都设了它。它的第一段是 `cuda>=13.1`，意思是"驱动原生支持的 CUDA 不低于 13.1"，也就是规则一成立的条件；后面还有一串 `brand=tesla,driver>=570,driver<571` 这样的子句，驱动落在这些分支内也放行，是给第五章的规则二、三留的口子。Container Toolkit 在创建容器时检查它（第 4 节第 3 件事），一段都不满足就拒绝创建，这就是本章开头的 `unsatisfied condition`。
+镜像用环境变量 `NVIDIA_REQUIRE_CUDA` 声明自己要多新的驱动，`nvidia/cuda` 官方镜像都设了它。它的第一段是 `cuda>=13.1`，意思是"驱动原生支持的 CUDA 不低于 13.1"，也就是规则一成立的条件；后面还有一串 `brand=tesla,driver>=570,driver<571` 这样的子句，显卡品牌和驱动分支落在其中一段也放行，是给第五章的规则二、三留的口子。
+
+这个声明**只有 legacy 路径检查**（第 4 节第 1 件事）：一段都不满足就拒绝创建容器，这就是本章开头的 `unsatisfied condition`。CDI 和 jit-cdi 不看它（第 7 节），版本对不上时容器照样起来，到 CUDA 初始化才报错。
 
 ### 4. Container Toolkit 的 legacy 路径：prestart hook
 
@@ -702,9 +714,9 @@ NVIDIA Container Toolkit（v1.20.2）装到节点上是四个可执行文件：`
 
 `nvidia-container-runtime` 不是一个完整的容器运行时，它包在 `runc` 外面：接到创建容器的请求，先往 OCI spec 里加一条 prestart hook，再交给 `runc`。到了 prestart 阶段，hook 读容器的环境变量（下一节的三个），调用 `nvidia-container-cli` 进入容器的文件系统，做四件事：
 
-1. 创建 `/dev/nvidia0`…`/dev/nvidiactl`、`/dev/nvidia-uvm`、`/dev/nvidia-uvm-tools` 设备节点，并在 cgroup 的设备白名单里放行；
+1. 检查镜像声明的版本要求（`NVIDIA_REQUIRE_CUDA`，第 3 节），不满足就到此为止；
 2. 把宿主机驱动包里的用户态库挑出来挂进容器。挑哪些由下一节的 `NVIDIA_DRIVER_CAPABILITIES` 决定：`compute` 对应 `libcuda.so`、`libnvidia-ptxjitcompiler.so`，`utility` 对应 `nvidia-smi`、`libnvidia-ml.so`；
-3. 检查镜像声明的版本要求（`NVIDIA_REQUIRE_CUDA`，第 3 节）；
+3. 创建 `/dev/nvidia0`…`/dev/nvidiactl`、`/dev/nvidia-uvm`、`/dev/nvidia-uvm-tools` 设备节点，并在 cgroup 的设备白名单里放行；
 4. 在容器里运行 `ldconfig`，让程序找 `libcuda.so.1` 时找到刚挂进来的那份。
 
 ```mermaid
@@ -723,9 +735,9 @@ sequenceDiagram
     HOOK->>HOOK: doPrestart 读 NVIDIA_VISIBLE_DEVICES / DRIVER_CAPABILITIES / REQUIRE_*
     HOOK->>CLI: configure --device=… --compute --utility --require=… --pid=… --ldconfig=…
     CLI->>CLI: setns 进入容器的 mount namespace
-    Note over CLI: 1 建 /dev/nvidia* 节点，写 cgroup device 白名单
+    Note over CLI: 1 检查 --require，不满足则报 unsatisfied condition 并退出
     Note over CLI: 2 bind mount 宿主机 libcuda.so / libnvidia-ml.so / nvidia-smi
-    Note over CLI: 3 检查 --require，不满足则报 unsatisfied condition
+    Note over CLI: 3 建 /dev/nvidia* 节点，写 cgroup device 白名单
     Note over CLI: 4 在 rootfs 内跑 ldconfig，/usr/local/cuda/compat 加入搜索路径
     CLI-->>HOOK: 退出码
     HOOK-->>RUNC: 退出码（非 0 则 create 失败，Pod 事件 CreateContainerError）
@@ -736,16 +748,16 @@ sequenceDiagram
 **说明**：
 
 1. OCI spec 只在 `create` 之前被改过一次，而且只加了一条 hook。真正的注入发生在 `runc` 已经建好 namespace、还没启动容器进程的 prestart 窗口里。
-2. 本章开头的 `unsatisfied condition` 表现为"容器起不来"而不是 CUDA 报错，因为第 3 件事在 hook 里就失败了，hook 返回非零退出码，容器创建失败。
+2. 本章开头的 `unsatisfied condition` 表现为"容器起不来"而不是 CUDA 报错，因为第 1 件事在 hook 里就失败了，hook 返回非零退出码，容器创建失败。
 3. 第 4 件事也是第五章规则三（forward compatibility）在容器里生效的地方：镜像里带了更新的 compat 库时，`ldconfig` 让程序用镜像里那份，而不是宿主机挂进来的那份。这一步由 Toolkit 配置里的 `cuda-compat-mode` 控制：默认 `ldconfig`，把镜像里的 `/usr/local/cuda/compat` 加进搜索路径，那里的 `libcuda.so` 比宿主机的新就用它；另外三个取值是 `mount`（由 `nvidia-container-cli` 直接挂载 compat 库）、`hook`（加一条 `enable-cuda-compat` hook，CDI 路径用的也是它）和 `disabled`。
 
 ### 5. 三个环境变量
 
-hook 路径的全部输入都是容器的环境变量：
+hook 路径的输入是容器的三个环境变量：
 
-- **`NVIDIA_VISIBLE_DEVICES`**：给这个容器哪些 GPU，取值是 GPU 索引（`0,1`）、UUID（`GPU-fef8089b-…`）、`all` 或 `none`（以及 [MIG](# "tip: Multi-Instance GPU：A100、H100 等卡在硬件上切成最多 7 个独立实例，各有自己的显存和算力。见《GPU 共享与切分》。") 设备 `MIG-GPU-…`）。device plugin 默认就用这个变量把分配结果交给 Toolkit（第 8 节）。它有一个安全隐患：Pod 自己也能写 `NVIDIA_VISIBLE_DEVICES=all`，绕过分配拿到整台机器的卡，所以要在 Toolkit 配置里把 `accept-nvidia-visible-devices-envvar-when-unprivileged` 设为 `false`，关掉"非特权容器自设这个变量"。关掉之后 device plugin 也不能再用这个变量交设备列表，要改用挂载路径或 CDI（第 8 节）。
+- **`NVIDIA_VISIBLE_DEVICES`**：给这个容器哪些 GPU，取值是 GPU 索引（`0,1`）、UUID（`GPU-fef8089b-…`）、`all` 或 `none`（不给卡，但照样挂驱动库；以及 [MIG](# "tip: Multi-Instance GPU：A100、H100 等卡在硬件上切成最多 7 个独立实例，各有自己的显存和算力。见《GPU 共享与切分》。") 设备 `MIG-GPU-…`）。device plugin 默认就用这个变量把分配结果交给 Toolkit（第 8 节）。它有一个安全隐患：Pod 自己也能写 `NVIDIA_VISIBLE_DEVICES=all`，绕过分配拿到整台机器的卡，所以要在 Toolkit 配置里把 `accept-nvidia-visible-devices-envvar-when-unprivileged` 设为 `false`，关掉"非特权容器自设这个变量"（默认是 `true`）。这个隐患不是 hook 路径独有的：后面第 6 节的 cdi、jit-cdi 模式同样读这个变量。关掉之后 device plugin 也不能再用这个变量交设备列表，要改用挂载路径或 CDI（第 8 节）。
 - **`NVIDIA_DRIVER_CAPABILITIES`**：挂哪些驱动库。可选 `compute`（CUDA）、`utility`（`nvidia-smi` 与 NVML）、`video`（视频编解码 NVENC / NVDEC）、`graphics`、`display`、`ngx`、`compat32`，或 `all`。默认 `utility,compute`，`nvidia/cuda` 官方镜像也设成这两个，训练和推理用默认值就够；要用 GPU 处理视频数据集就加 `video`。
-- **`NVIDIA_REQUIRE_CUDA`**：镜像对宿主机驱动的要求，`nvidia/cuda` 官方镜像都设了它。`nvidia/cuda:13.1.2-*` 镜像里的值形如 `cuda>=13.1 brand=tesla,driver>=535,driver<536 … brand=tesla,driver>=570,driver<571 … brand=tesla,driver>=580,driver<581`：第一段要求驱动原生支持 13.1，后面每段是"这个品牌的卡、驱动在这个分支内"的例外，驱动 570 的数据中心卡就是靠 `driver>=570,driver<571` 这一段放行的（第五章规则三）。所有 `NVIDIA_REQUIRE_*` 变量都会被收集起来一起检查。检查不通过时报 `requirement error: unsatisfied condition: cuda>=13.1`，容器创建失败，`kubectl describe pod` 里是 `CreateContainerError` 或 `RunContainerError`，这就是本章开头的现象。排障时可以给容器设 `NVIDIA_DISABLE_REQUIRE=1` 跳过这项检查，把报错推迟到 CUDA 初始化，看清 Runtime 返回的错误码（第九章的练手项目就这么用）；这只是诊断手段，不是修复。
+- **`NVIDIA_REQUIRE_CUDA`**：镜像对宿主机驱动的要求，`nvidia/cuda` 官方镜像都设了它。`nvidia/cuda:13.1.2-*` 镜像里的值形如 `cuda>=13.1 brand=tesla,driver>=535,driver<536 … brand=tesla,driver>=570,driver<571 … brand=tesla,driver>=580,driver<581`：第一段要求驱动原生支持 13.1，后面每段是"这个品牌的卡、驱动在这个分支内"的例外，驱动 570 的数据中心卡就是靠 `driver>=570,driver<571` 这一段放行的（第五章规则三）。品牌名单里有数据中心卡和专业卡，没有 GeForce。所有 `NVIDIA_REQUIRE_*` 变量都会被收集起来一起检查。检查不通过时报 `requirement error: unsatisfied condition: cuda>=13.1`，容器创建失败，`kubectl describe pod` 里是 `CreateContainerError` 或 `RunContainerError`，这就是本章开头的现象。排障时可以给容器设 `NVIDIA_DISABLE_REQUIRE=1` 跳过这项检查，把报错推迟到 CUDA 初始化，看清 Runtime 返回的错误码；这只是诊断手段，不是修复。这两个变量都只对 legacy 路径（和 Jetson 用的 csv 模式）起作用，CDI 路径上设不设没有区别。
 
 ### 6. CDI：把注入变成一份声明
 
@@ -780,21 +792,22 @@ CDI 文件过期的问题，Toolkit v1.20.2 用 jit-cdi 解决。Toolkit 的工�
 | | legacy hook | CDI（含 jit-cdi） |
 |---|---|---|
 | 谁改 OCI spec | `nvidia-container-cli` 在 prestart 阶段进入容器 namespace 直接操作 | 容器运行时（或 nvidia-container-runtime）在创建前按声明修改 spec |
-| 输入 | 环境变量 `NVIDIA_VISIBLE_DEVICES` 等 | 设备名 `nvidia.com/gpu=<idx/uuid>`，经 CRI 字段或 `cdi.k8s.io/*` 注解 |
+| 输入 | 环境变量 `NVIDIA_VISIBLE_DEVICES` 等 | 设备名 `nvidia.com/gpu=<idx/uuid>`，经 CRI 字段或 `cdi.k8s.io/*` 注解；走 nvidia-container-runtime 时，没有注解也会读 `NVIDIA_VISIBLE_DEVICES` |
+| 是否检查 `NVIDIA_REQUIRE_*` | 检查，不满足就拒绝创建容器 | 不检查，版本不匹配推迟到 CUDA 初始化才报错 |
 | 是否需要 vendor runtime | 需要 `nvidia-container-runtime` 作为 containerd 的 runtime handler | 原生 CDI 不需要；jit-cdi 仍走 nvidia-container-runtime |
-| 安全性 | 环境变量可被 Pod 自己设置，需 `accept-nvidia-visible-devices-envvar-when-unprivileged=false` 配合 | 设备名由 kubelet 传，Pod 无法自设 |
+| 安全性 | 环境变量可被 Pod 自己设置，需 `accept-nvidia-visible-devices-envvar-when-unprivileged=false` 配合 | 原生 CDI：设备名由 kubelet 传，Pod 无法自设<br/>走 nvidia-container-runtime 的 cdi / jit-cdi：同样认环境变量，要关同一个开关 |
 | 可审计性 | 注入内容隐含在 `nvidia-container-cli` 的逻辑里 | spec 文件可读、可 diff、可版本化 |
 | 与 DRA 的关系 | DRA 不用它 | DRA 的 `NodePrepareResources` 返回的就是 CDI 设备名（第三章 4.3 节） |
 
 Table: legacy hook 与 CDI 的对照
 
-GPU Operator 默认走 CDI：`ClusterPolicy` 的 `cdi.enabled` 默认 `true`，Operator 据此把 Toolkit 配成 CDI 模式，把 device plugin 的 `deviceListStrategy` 配成 `cdi-annotations,cdi-cri`（下一节）。DRA（第三章）只走 CDI。
+GPU Operator 默认走 CDI：`ClusterPolicy` 的 `cdi.enabled` 默认 `true`，Operator 据此把 Toolkit 配成 `cdi` 模式，不再把 nvidia 设为默认运行时，并把 device plugin 的 `deviceListStrategy` 配成 `cdi-annotations,cdi-cri`（下一节），由 containerd / CRI-O 原生注入。所以在默认安装的集群上看不到 `unsatisfied condition`。DRA（第三章）只走 CDI。
 
 ### 8. device plugin 的 Allocate：分配结果怎么交给 Toolkit
 
 第二章的 device plugin 选好卡之后，要把"给了哪几张"告诉本章的 Toolkit。插件用哪种方式交接，由配置项 `deviceListStrategy` 决定，有四种：
 
-- `envvar`（默认）：加环境变量 `NVIDIA_VISIBLE_DEVICES=GPU-uuid1,GPU-uuid2`，由第 4 节的 hook 路径解释；
+- `envvar`（默认）：加环境变量 `NVIDIA_VISIBLE_DEVICES=GPU-uuid1,GPU-uuid2`，由 nvidia-container-runtime 解释：legacy 模式在 hook 里读它，cdi / jit-cdi 模式也认它；
 - `volume-mounts`：把每个设备编码成一个挂载路径 `/var/run/nvidia-container-devices/<设备 ID>`，Toolkit 打开 `accept-nvidia-visible-devices-as-volume-mounts` 后从挂载路径读设备列表；用在关掉了环境变量方式的安全加固集群（第 5 节）；
 - `cdi-annotations`：在容器注解里写 CDI 设备名，键形如 `cdi.k8s.io/nvidia-device-plugin_<编号>`，值形如 `k8s.device-plugin.nvidia.com/gpu=GPU-uuid1`，由 nvidia-container-runtime 的 CDI 模式解析；
 - `cdi-cri`：把同样的 CDI 设备名放进 CRI 请求里的专门字段（`Allocate` 响应的 `cdi_devices`），containerd / CRI-O 自己就能注入，不再需要 nvidia-container-runtime。
@@ -807,32 +820,34 @@ GPU Operator 默认走 CDI：`ClusterPolicy` 的 `cdi.enabled` 默认 `true`，O
 
 - **一次响应只用一种方式传设备列表**，由 `deviceListStrategy` 决定；`devices` 是另一个开关 `passDeviceSpecs`，可以和前四种叠加：打开后插件直接返回 `/dev/nvidia*` 的路径和权限，由 kubelet 自己建设备节点，CPU Manager 静态策略这类会重建容器 cgroup 的场景需要它。
 - 插件配置里打开 GDRCopy（CPU 直接读写显存的小块拷贝库）、GDS（GPUDirect Storage，存储直接读写显存）、MOFED（Mellanox 的 RDMA 驱动栈）时，响应里还会多几个环境变量（如 `NVIDIA_GDRCOPY=enabled`），Toolkit 据此多挂对应的库（[《RDMA 进容器》](/rdma-networking-in-containers.html)再见）。
-- **越往下，Toolkit 参与得越少。**`envs` 和 `mounts` 要靠 Toolkit 的 hook 去解释；`annotations` 仍要 nvidia-container-runtime；`cdi_devices` 由容器运行时自己处理。
+- **越往下，Toolkit 参与得越少。**`envs` 和 `mounts` 要靠 nvidia-container-runtime 或它的 hook 去解释；`annotations` 由 nvidia-container-runtime 的 CDI 模式解析；`cdi_devices` 由容器运行时自己处理。
 
 ### 9. 怎么查、怎么修，以及副作用
 
 | 现象 | 原因 | 怎么查、怎么修 |
 |---|---|---|
-| 容器起不来，`unsatisfied condition: cuda>=13.1` | 驱动不满足镜像 `NVIDIA_REQUIRE_CUDA` 里的任何一段 | `nvidia-smi` 看驱动版本，与镜像的 CUDA 版本对照<br/>升驱动；或换 CUDA 版本更低的镜像；数据中心卡上可用 compat 包（第五章规则三） |
-| Pod `Running`，容器内 `nvidia-smi` 报 `No devices were found` | 分配成功、注入失败 | Toolkit 没装；[`RuntimeClass`](# "tip: Pod 用哪个容器运行时配置的选择项。GPU 节点上常配一个名为 nvidia 的 RuntimeClass，指向 nvidia-container-runtime。") 没指到 `nvidia`；`NVIDIA_VISIBLE_DEVICES` 被 Pod 自己覆盖；插件传的是环境变量、运行时却只认 CDI（见下） |
+| 容器起不来，`unsatisfied condition: cuda>=13.1` | 注入走的是 legacy 方式，且驱动不满足镜像 `NVIDIA_REQUIRE_CUDA` 里的任何一段 | `nvidia-smi` 看驱动版本，与镜像的 CUDA 版本对照<br/>升驱动；或换 CUDA 版本更低的镜像；数据中心卡上可用 compat 包（第五章规则三） |
+| Pod `Running`，容器内 `nvidia-smi` 报 `command not found` | 分配成功，注入完全没发生 | Toolkit 没装；[`RuntimeClass`](# "tip: Pod 用哪个容器运行时配置的选择项。GPU 节点上常配一个名为 nvidia 的 RuntimeClass，指向 nvidia-container-runtime。") 没指到 `nvidia`；插件传的是环境变量，容器却没经过 nvidia-container-runtime（见下） |
+| Pod `Running`，容器内 `nvidia-smi` 报 `No devices were found` | 驱动库进来了，设备没进来或不可用 | 容器里 `ls -l /dev/nvidia*` 看有没有设备文件，`echo $NVIDIA_VISIBLE_DEVICES` 看是不是被 Pod 自己覆盖（如设成了 `none`）；设备文件都在，就到宿主机上跑 `nvidia-smi`，看这张卡本身是否正常 |
 
 Table: 容器起不来与看不到卡：原因与修法
 
-这一章的机制也带来了三个新问题：
+这一章的机制也带来了四个新问题：
 
-- **环境变量能被 Pod 自己设置。**hook 路径的输入是环境变量，Pod 写 `NVIDIA_VISIBLE_DEVICES=all` 就能拿到整台机器的卡。应对是把 `accept-nvidia-visible-devices-envvar-when-unprivileged` 设为 `false`，改用 CDI 传设备列表（第 5、7 节）。
+- **环境变量能被 Pod 自己设置。**只要容器经过 nvidia-container-runtime，不论 legacy 还是 cdi / jit-cdi 模式，Pod 写 `NVIDIA_VISIBLE_DEVICES=all` 就能拿到整台机器的卡。只换成 CDI 不解决问题，应对是把 `accept-nvidia-visible-devices-envvar-when-unprivileged` 设为 `false`，设备列表改用挂载路径或 CDI 设备名传（第 5、7 节）。
+- **CDI 不检查版本要求。**镜像的 `NVIDIA_REQUIRE_CUDA` 在 CDI 路径上没人看，版本不匹配的容器照样 Running，到 CUDA 初始化才报错（第五章）。应对是在调度期用节点标签拦（第五章第 5 节）。
 - **CDI 文件会过期。**驱动升级后不重新生成，挂进容器的就是已经不存在的旧库。应对是 jit-cdi，每次创建容器时现算（第 6 节）。
-- **Toolkit 的三种模式并存。** v1.20.2 同时支持 legacy、cdi、jit-cdi 三种模式，device plugin 支持四种 `deviceListStrategy`，GPU Operator 用 `cdi.enabled` 统一切换。但三者的默认值不同（Toolkit 单独安装默认 `auto` → jit-cdi；device plugin 单独安装默认 `envvar`；Operator 默认 CDI），手工混装时出现"插件给了环境变量、运行时只认 CDI 注解"的组合，症状是 Pod Running 但容器内没有设备。一个集群只选一条路径，并用 `kubectl debug node` 检查 `/etc/nvidia-container-runtime/config.toml` 的 `mode` 与插件的启动参数一致。
+- **Toolkit 的三种模式并存。** v1.20.2 同时支持 legacy、cdi、jit-cdi 三种模式，device plugin 支持四种 `deviceListStrategy`，GPU Operator 用 `cdi.enabled` 统一切换。但三者的默认值不同（Toolkit 单独安装默认 `auto` → jit-cdi；device plugin 单独安装默认 `envvar`；Operator 默认 CDI），手工混装时出现"插件给了环境变量、容器却没经过 nvidia-container-runtime"的组合：Toolkit 按 Operator 的 CDI 方式装，nvidia 不是默认运行时，插件却还是默认的 `envvar`，Pod 又没写 `RuntimeClass`。这时环境变量没人解释，症状是 Pod Running 但容器内没有设备。一个集群只选一条路径，并用 `kubectl debug node` 检查 containerd 的默认运行时、`/etc/nvidia-container-runtime/config.toml` 的 `mode` 与插件的启动参数三者一致。
 
 ### 10. 小结
 
-`unsatisfied condition` 是 Toolkit 在建容器时按规则一做的版本检查没通过；看不到卡是注入没发生。规则一不成立时，镜像能不能跑还要看规则二、三，那是下一章的事。
+`unsatisfied condition` 是 Toolkit 的 legacy 方式在建容器时做的版本检查没通过，默认的 CDI 方式没有这项检查；看不到卡是注入没发生或没补全。规则一不成立时，镜像能不能跑还要看规则二、三，那是下一章的事。
 
 ## 五、CUDA 报错：兼容规则与核心问题
 
 **现象**：容器起来了，问题出在 CUDA 初始化或某个 kernel 启动时：`torch.cuda.is_available()` 返回 `False`，日志里是 `CUDA driver version is insufficient for CUDA runtime version`；或者跑了一阵，某个 kernel 启动时报 `the provided PTX was compiled with an unsupported toolchain`。
 
-**原因**：镜像里的 CUDA 比节点驱动新，上一章的规则一不成立，能不能跑取决于另外两条规则。镜像没有声明 `NVIDIA_REQUIRE_CUDA` 时（比如在普通 Ubuntu 镜像里 `pip install torch`），Toolkit 建容器时不拦，错误就推迟到这里。
+**原因**：镜像里的 CUDA 比节点驱动新，上一章的规则一不成立，能不能跑取决于另外两条规则。默认的 CDI 方式建容器时不检查版本要求；用 legacy 方式、但镜像没有声明 `NVIDIA_REQUIRE_CUDA` 时（比如在普通 Ubuntu 镜像里 `pip install torch`）也不拦。这两种情况下，错误都推迟到这里。
 
 **做法**：同一个 CUDA 大版本内，靠规则二；跨大版本，靠规则三，由镜像带一份新版的用户态驱动库（compat 包）。
 
@@ -859,9 +874,18 @@ Table: 各 CUDA 大版本的最低驱动基线
 
 ### 2. 规则三：跨大版本，靠 compat 包
 
-**规则三：forward compatibility——跨大版本，旧驱动跑新 Toolkit，需要 `cuda-compat` 包，仅数据中心 GPU。** 驱动 570（或更早的 535）想跑 CUDA 13.x，或驱动 470 想跑 CUDA 12.x，minor version compatibility 不覆盖。NVIDIA 提供 `cuda-compat-<major>-<minor>` 包（如 `cuda-compat-13-0`、`cuda-compat-13-1`），把一份**新版本的用户态驱动库**——`libcuda.so`、`libnvidia-ptxjitcompiler.so`、`libnvidia-nvvm.so`——装到 `/usr/local/cuda-<ver>/compat/`，让新的用户态驱动库配合旧的内核驱动工作。限制（以 NVIDIA 文档为准）：只支持数据中心 GPU（Tesla / NVIDIA 数据中心品牌，不含 GeForce、大部分 RTX 工作站卡）；旧驱动必须来自被支持的分支（通常是 [LTSB](# "tip: Long-Term Support Branch，NVIDIA 数据中心驱动的长期支持分支，维护期比普通生产分支长。") 分支，如 470、535 等）；某些需要内核驱动配合的新功能不可用。
+**规则三：forward compatibility——跨大版本，旧驱动跑新 Toolkit，需要 `cuda-compat` 包，仅数据中心 GPU。** 驱动 570（或更早的 535）想跑 CUDA 13.x，minor version compatibility 不覆盖。NVIDIA 提供 `cuda-compat-<major>-<minor>` 包（如 `cuda-compat-13-0`、`cuda-compat-13-1`），把一份**新版本的用户态驱动库**——`libcuda.so`、`libnvidia-ptxjitcompiler.so`、`libnvidia-nvvm.so`——装到 `/usr/local/cuda-<ver>/compat/`，让新的用户态驱动库配合旧的内核驱动工作。PTX 的 JIT 编译器也在包里一起换新，所以规则二的 PTX 限制在这里不适用。限制（以 NVIDIA 文档为准）：
 
-**例子**：驱动 570（原生 CUDA 12.8）的数据中心节点上跑 `nvidia/cuda:13.1.2-runtime` 镜像——镜像的 base 层带 `cuda-compat-13-1`，Container Toolkit 把 compat 目录加入 `ldconfig`（第四章第 4 节），`libcuda.so.590.x` 取代宿主机挂进来的 `libcuda.so.570.x`，程序按 CUDA 13.1 运行。同样的镜像在 GeForce 卡上：compat 库拒绝加载，回到 `cudaErrorInsufficientDriver`（35）。
+- **显卡**：只支持数据中心 GPU、少数通过 NGC Server Ready 认证的 RTX 卡和 Jetson，不含 GeForce。
+- **驱动分支**：每个 compat 版本各有一张支持的旧驱动分支名单。535（[LTSB](# "tip: Long-Term Support Branch，NVIDIA 数据中心驱动的长期支持分支，维护期比普通生产分支长。")）能配 `cuda-compat-13-0` 到 `13-5`；570 能配 `13-0` 到 `13-4`，配不了 `13-5`；名单里没有的分支（如 550）不受支持。
+- **功能**：某些需要内核驱动配合的新功能不可用，如 CUDA 与 OpenGL / Vulkan 的互操作。
+
+**例子**：驱动 570（原生 CUDA 12.8）的数据中心节点上跑 `nvidia/cuda:13.1.2-runtime` 镜像——镜像的 base 层带 `cuda-compat-13-1`，Container Toolkit 把 compat 目录加入 `ldconfig`（第四章第 4 节），`libcuda.so.590.x` 取代宿主机挂进来的 `libcuda.so.570.x`，程序按 CUDA 13.1 运行。
+
+换两个条件，同是驱动 570，结果就变了：
+
+- **镜像里没有 compat 库**（普通 Ubuntu 镜像里 `pip install torch`）：用的是宿主机的 `libcuda.so.570.x`，初始化返回 `cudaErrorInsufficientDriver`（35）。
+- **镜像有 compat 库，但卡是 GeForce**：Toolkit 启用 compat 库时只比较驱动分支和版本，不看显卡品牌，所以 compat 库照样生效；它在初始化时发现这张卡不支持前向兼容，返回 `cudaErrorCompatNotSupportedOnDevice`（804）。
 
 ### 3. 怎么查
 
@@ -870,10 +894,10 @@ Table: 各 CUDA 大版本的最低驱动基线
 | 节点驱动版本、驱动原生支持的最高 CUDA | `nvidia-smi`（宿主机或容器内） | 左上 `Driver Version: 580.65.06`；右上 `CUDA Version: 13.0`。后者是第 2 层的上限，不是 Toolkit |
 | 驱动版本（脚本用） | `nvidia-smi --query-gpu=driver_version --format=csv,noheader`；或 `cat /proc/driver/nvidia/version` | 第 2 层与第 1 层同版本，`/proc` 那个是内核模块报的 |
 | 镜像里 PyTorch 编译用的 Toolkit | `python -c "import torch; print(torch.version.cuda)"` | 第 3 层。`13.1` 表示 cudart 13.1；与 `nvidia-smi` 的 `CUDA Version` 比较，判断落在哪条规则 |
-| Runtime 实际看到的驱动能力 | `python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_capability())"`；C 里是 `cudaDriverGetVersion()` vs `cudaRuntimeGetVersion()` | `is_available()` 为 `False` 且 stderr 有 `The NVIDIA driver on your system is too old (found version 12080)`，是规则二/三都没满足 |
+| Runtime 实际看到的驱动能力 | `python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_capability())"`；C 里是 `cudaDriverGetVersion()` vs `cudaRuntimeGetVersion()` | `is_available()` 为 `False` 且 stderr 有 `The NVIDIA driver on your system is too old (found version 12080)`，是规则二、三都没用上（35）；日志里是 `forward compatibility was attempted on non supported HW`，是 compat 库生效了、显卡却不支持（804） |
 | 容器里生效的是宿主机驱动还是 compat 库 | `ldconfig -p | grep libcuda.so`；`ls /usr/local/cuda/compat/` | compat 生效时 `libcuda.so.1` 指向 `/usr/local/cuda/compat/libcuda.so.590.*` 而不是 `/usr/lib/x86_64-linux-gnu/libcuda.so.570.*` |
 | compat 包版本 | `dpkg -l | grep cuda-compat` 或 `rpm -qa | grep cuda-compat` | 包名 `cuda-compat-13-1`，版本号是其中 `libcuda.so` 的驱动版本 |
-| GPU 是否数据中心品牌 | `nvidia-smi --query-gpu=name --format=csv,noheader`；或看 Toolkit 的 `NVIDIA_REQUIRE_CUDA` 判定结果 | 官方 CUDA 镜像的 `NVIDIA_REQUIRE_CUDA` 里含 `brand=tesla,driver>=570,driver<571` 这类子句，就是为 forward compat 留的口子 |
+| GPU 是否数据中心品牌 | `nvidia-smi --query-gpu=name --format=csv,noheader` | 名字是 A100、H100、L40S 这类数据中心型号，才谈得上规则三；GeForce 不支持。官方 CUDA 镜像的 `NVIDIA_REQUIRE_CUDA` 里 `brand=tesla,driver>=570,driver<571` 这类子句就是为它留的口子 |
 
 Table: 驱动与 CUDA 版本的查法
 
@@ -882,7 +906,7 @@ Table: 驱动与 CUDA 版本的查法
 把三条规则连成一棵决策树——输入是节点的驱动 D（`nvidia-smi` 的 `Driver Version` 与右上角 `CUDA Version` 上限）和镜像的 Toolkit T（`torch.version.cuda`），沿着判断走到叶子就是结果与对应的错误码：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 310}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 350}}}%%
 %% 图：驱动 D 与 Toolkit T 的兼容决策树：向后兼容无条件能跑，同大版本走 minor version compatibility，否则靠 cuda-compat 包
 flowchart TB
     IN["<b>输入</b><br/>• 驱动 D：看 nvidia-smi<br/>◦ Driver Version<br/>◦ CUDA Version 上限<br/>• Toolkit T：看下面任一个<br/>◦ torch.version.cuda<br/>◦ cudaRuntimeGetVersion"]
@@ -892,9 +916,11 @@ flowchart TB
     R2["<b>规则二：minor version compatibility</b><br/>能跑，kernel 走 SASS"]
     R2a["<b>例外一：只带 PTX 靠 JIT</b><br/>cudaErrorUnsupportedPtxVersion (222)"]
     R2b["<b>例外二：调用 T 新增的驱动侧 API</b><br/>cudaErrorCallRequiresNewerDriver (36)"]
-    Q3{"数据中心 GPU，且 D 在受支持分支，<br/>且镜像含 cuda-compat-T ?"}
+    Q3{"镜像含 cuda-compat-T，<br/>且 D 在它支持的分支内 ?"}
+    Q4{"显卡支持前向兼容 ?<br/>（数据中心 GPU）"}
     R3["<b>规则三：forward compatibility</b><br/>• compat 的 libcuda.so 经 ldconfig 生效<br/>• ldconfig -p 指向<br/>◦ /usr/local/cuda/compat/"]
-    R4["<b>不能跑</b><br/>• 容器创建期被拒绝<br/>◦ NVIDIA_REQUIRE_CUDA<br/>◦ unsatisfied condition<br/>• 绕过后<br/>◦ cudaErrorInsufficientDriver (35)<br/>◦ is_available() 为 False"]
+    R4["<b>不能跑：没有可用的 compat 库</b><br/>• CDI / jit-cdi：容器能起来<br/>◦ cudaErrorInsufficientDriver (35)<br/>◦ is_available() 为 False<br/>• legacy 且镜像声明了版本要求<br/>◦ 建容器时被拒绝<br/>◦ unsatisfied condition"]
+    R5["<b>不能跑：显卡不支持 compat</b><br/>• CDI / jit-cdi：容器能起来<br/>◦ cudaErrorCompatNotSupportedOnDevice (804)<br/>◦ is_available() 为 False<br/>• legacy 且镜像声明了版本要求<br/>◦ 建容器时被拒绝<br/>◦ unsatisfied condition"]
     IN --> Q1
     Q1 -->|"是"| R1
     Q1 -->|"否"| Q2
@@ -902,23 +928,25 @@ flowchart TB
     R2 -.-> R2a
     R2 -.-> R2b
     Q2 -->|"否（跨大版本或低于基线）"| Q3
-    Q3 -->|"是"| R3
+    Q3 -->|"是"| Q4
     Q3 -->|"否"| R4
+    Q4 -->|"是"| R3
+    Q4 -->|"否"| R5
     classDef ok fill:#e6f4ea,stroke:#2e7d32;
     classDef warn fill:#fff8e1,stroke:#f9a825;
     classDef bad fill:#fdecea,stroke:#c62828;
     classDef q fill:#e3f2fd,stroke:#1565c0;
     class R1,R2,R3 ok;
     class R2a,R2b warn;
-    class R4 bad;
-    class Q1,Q2,Q3 q;
+    class R4,R5 bad;
+    class Q1,Q2,Q3,Q4 q;
 ```
 
 | 组合 | 适用规则 | 结果 |
 |---|---|---|
 | 驱动 580 + CUDA 13.1 的 PyTorch，常规使用 | 规则二（13.x 基线 580.65.06 ≤ 580） | **能跑**。`torch.cuda.is_available()` 为 `True`，kernel 走 SASS。`nvidia-smi` 仍显示 `CUDA Version: 13.0`，这不是错 |
 | 驱动 580 + CUDA 13.1 的 PyTorch + 代码调用 13.1 新增的驱动侧 API | 规则二不覆盖新入口 | **那一处调用失败**：`cudaErrorCallRequiresNewerDriver`（36）。其余功能正常。解法是把驱动升到 13.1 对应的 ≥ 590.44.01，或在数据中心 GPU 上装 `cuda-compat-13-1` 转入规则三——compat 的 `libcuda.so` 是 13.1 对应的 590 驱动，新入口就有了 |
-| 驱动 570 + CUDA 13.x 的 PyTorch | 规则二不适用（570 < 580.65.06，跨大版本）；只剩规则三 | **数据中心 GPU + 镜像含 `cuda-compat-13-x` + 570 是受支持分支**：能跑，容器内 `ldconfig -p` 看到 `libcuda.so` 来自 `/usr/local/cuda/compat/`。**其他情况**：容器启动阶段被 Toolkit 的 `NVIDIA_REQUIRE_CUDA` 检查拒绝（`unsatisfied condition: cuda>=13.1`），或绕过检查后 `cudaErrorInsufficientDriver`（35）、`torch.cuda.is_available()` 为 `False` |
+| 驱动 570 + CUDA 13.x 的 PyTorch | 规则二不适用（570 < 580.65.06，跨大版本）；只剩规则三 | **数据中心 GPU + 镜像含 `cuda-compat-13-x` + 570 在它支持的分支内**：能跑，容器内 `ldconfig -p` 看到 `libcuda.so` 来自 `/usr/local/cuda/compat/`。**其他情况**：不能跑，报错出现的时机看注入方式。<br/>• 默认的 CDI / jit-cdi：容器能起来，`torch.cuda.is_available()` 为 `False`；没有可用的 compat 库时是 `cudaErrorInsufficientDriver`（35），有 compat 库但显卡不支持时是 `cudaErrorCompatNotSupportedOnDevice`（804）<br/>• legacy 且镜像声明了 `NVIDIA_REQUIRE_CUDA`：建容器时就被拒绝（`unsatisfied condition: cuda>=13.1`） |
 
 Table: 核心问题三个组合的兼容结果
 
@@ -930,15 +958,16 @@ Table: 核心问题三个组合的兼容结果
 
 - **前两列是同一套栈。**`libcudart` 13.1 调用的是宿主机挂入的 `libcuda.so.580.x`。580 满足 13.x 的基线，常规调用都能跑；13.1 新增的驱动侧入口在 580 的库里不存在，只有那一处返回 36。
 - **第三列换掉的是中间那一格。**镜像里的 `cuda-compat-13-1` 带一份 590 的 `libcuda.so`，它取代宿主机挂入的 570 那份，再去配 570 的内核驱动。这只在数据中心 GPU、受支持的驱动分支上成立。
-- **第四列的链在中间断开。**570 的 `libcuda.so` 不满足 13.x 的基线，又没有 compat 库可换：Toolkit 在创建容器时拒绝，绕过检查则运行时返回 35。
+- **第四列的链在中间断开。**570 的 `libcuda.so` 不满足 13.x 的基线，又没有 compat 库可换，初始化返回 35。有 compat 库、显卡却不支持时，链断在 compat 库与显卡之间，返回 804。这两种都是 CDI 方式下的表现；legacy 方式下，镜像声明了版本要求的，建容器时就被拒绝。
 
-第三行不是假设的边角情况，而是 2026 年最常见的坑：PyTorch 从 2.11 起 PyPI 默认 wheel 切到 CUDA 13.0，驱动停在 5xx 且 < 580 的集群（570、550、535 都一样）只要 `pip install torch` 就直接落到规则三——不是数据中心 GPU、或镜像里没有 `cuda-compat-13-x`，就是上面那两个报错。第九章练手项目的 `mismatch/Dockerfile` 就用这个组合复现两种报错。
+第三行不是假设的边角情况，很容易遇到：PyTorch 从 2.11 起 PyPI 默认 wheel 切到 CUDA 13.0，驱动停在 5xx 且 < 580 的集群（570、550、535 都一样）只要 `pip install torch` 就不再满足规则二，只剩规则三：镜像里没有 `cuda-compat-13-x`，返回 35；有它、但不是数据中心 GPU，返回 804；驱动是 550 这种不受支持的分支，只能升驱动。第九章练手项目的 `mismatch/` 用这个组合做对照实验。
 
 ### 5. 怎么修，以及副作用
 
 | 现象 | 原因 | 怎么查、怎么修 |
 |---|---|---|
-| `torch.cuda.is_available()` 为 `False`，`CUDA driver version is insufficient` | 三条规则都不满足 | 比较 `torch.version.cuda` 与 `nvidia-smi` 的 `CUDA Version`（第 3 节）<br/>升驱动；或换 CUDA 版本更低的镜像；数据中心卡上装 compat 包 |
+| `torch.cuda.is_available()` 为 `False`，`CUDA driver version is insufficient` | 三条规则都不满足，容器里没有可用的 compat 库（35） | 比较 `torch.version.cuda` 与 `nvidia-smi` 的 `CUDA Version`（第 3 节）<br/>升驱动；或换 CUDA 版本更低的镜像；数据中心卡上装 compat 包 |
+| `torch.cuda.is_available()` 为 `False`，`forward compatibility was attempted on non supported HW` | compat 库生效了，但显卡不支持前向兼容（804） | 升驱动；或换 CUDA 版本更低的镜像。装 compat 包没有用 |
 | 某个 kernel 启动时报 `the provided PTX was compiled with an unsupported toolchain` | 规则二的例外：程序没带这代 GPU 的 SASS，只能靠驱动 JIT 编译 PTX，旧驱动不认新 PTX | 换带对应架构 SASS 的构建，或升驱动 |
 
 Table: CUDA 报错：原因与修法
@@ -951,7 +980,7 @@ Table: CUDA 报错：原因与修法
 
 ### 6. 小结
 
-开篇的 `CUDA driver version is insufficient` 是三条规则都不满足；`unsupported toolchain` 是规则二的 PTX 例外。核心问题的三个组合，差别全在容器里最终生效的是哪一份 `libcuda.so`。
+开篇的 `CUDA driver version is insufficient` 是三条规则都不满足；镜像带了 compat 库而显卡不支持时，错误码换成 804；`unsupported toolchain` 是规则二的 PTX 例外。核心问题的三个组合，差别全在容器里最终生效的是哪一份 `libcuda.so`。
 
 ## 六、Pod 迟迟不运行：镜像的分层、体积与拉取时间
 
@@ -960,7 +989,6 @@ Table: CUDA 报错：原因与修法
 **原因**：镜像不影响能不能用上 GPU，但决定 Pod 分到节点之后要等多久才跑起来。按第四章的四层栈，镜像里放的是第 3、4 层（CUDA Runtime 和上层库），这两层动辄几个 GB，冷节点上拉一次要一两分钟。
 
 **做法**：先减体积（统一基底、多阶段构建），再让镜像提前到节点上（预热、P2P 分发），最后是按需加载。
-
 
 ### 1. `nvidia/cuda` 的三种变体
 
@@ -974,7 +1002,7 @@ Docker Hub 上的 `nvidia/cuda:<cuda 版本>-<变体>-<发行版>` 是绝大多�
 
 Table: nvidia/cuda 的三种变体
 
-按第四章第 1 节的结论，**三种变体都不含 `libcuda.so`**。`base` 层带的 `cuda-compat` 包是那份"新版用户态驱动"，只在 forward compat 条件下由 Toolkit 启用。
+按第四章第 1 节的结论，**三种变体都不含 `libcuda.so`**。`base` 层带的 `cuda-compat` 包是那份"新版用户态驱动"，只有它支持节点的驱动分支、又比宿主机那份新时，Toolkit 才启用它。
 
 ### 2. PyTorch 与 vLLM 镜像的层
 
@@ -990,7 +1018,7 @@ Table: 两条常见路线镜像的层结构与体积（量级）
 其中真正的"应用代码"（vLLM 的 Python 包、PyTorch 的 Python 层）只有几百 MB，其余全是第 3、4 层的 CUDA 库与预编译 kernel。这带来两个平台侧的判断：
 
 - 同一 CUDA 大版本内，不同应用镜像共享的 `nvidia/cuda` 基底层可以命中节点镜像缓存——**统一基底版本**是最便宜的拉取优化；
-- 用 pip 的 `nvidia-*-cu12` wheel 而不是 `runtime` 变体的镜像，等于把同样的库换了一个层放，不省体积；但如果基底用 `base` 而库全部由 wheel 提供，就避免了 `runtime` 层里与 wheel 重复的那几 GB。
+- 用 pip 装的 NVIDIA wheel（`nvidia-cudnn-cu13` 这类）而不是 `runtime` 变体的镜像，等于把同样的库换了一个层放，不省体积；但如果基底用 `base` 而库全部由 wheel 提供，就避免了 `runtime` 层里与 wheel 重复的那几 GB。
 
 ### 3. 多阶段构建
 
@@ -1017,7 +1045,15 @@ devel 到 base 通常能去掉 5 GB 以上；`--no-cache-dir` 与清理 apt 列�
 
 ### 4. 拉取时间的算术
 
-一个 10 GB（压缩）镜像拉到一台新节点的时间由三段组成：registry 到节点的网络传输、解压（gzip 解压单线程通常 100–300 MB/s，zstd 快数倍）、写入节点磁盘。以 registry 出口 500 MB/s、gzip 解压 200 MB/s 估算，传输约 20 s，解压约 50 s（层可并行解压，但 containerd 默认并发有限），加上写盘、元数据与校验，**1–2 分钟**是常见量级；registry 带宽被同时扩容的几十个 Pod 分摊时，十分钟也不罕见。对比《Serving 平台》会讲的推理扩容时间分解——调度 + 拉镜像 + 拉权重 + 加载显存 + 预热——拉镜像在冷节点上是第一或第二大项。训练侧类似：千卡任务按每节点一个 Pod 是 125 个节点同时拉 12 GB 的 NGC 镜像，registry 是瞬时约 1.5 TB 的出口压力。
+一个 10 GB（压缩）镜像拉到一台新节点的时间由三段组成：registry 到节点的网络传输、解压（gzip 解压单线程通常 100–300 MB/s，zstd 快数倍）、写入节点磁盘。以 registry 出口 500 MB/s、gzip 解压 200 MB/s 估算：
+
+- **传输**：10 GB ÷ 500 MB/s = 20 s；
+- **解压**：10 GB ÷ 200 MB/s = 50 s（层可并行解压，但 containerd 默认并发有限）；
+- **合计**：70 s，加上写盘、元数据与校验，**1–2 分钟**是常见量级。
+
+registry 带宽被同时扩容的 Pod 分摊时，变慢的是传输这一段：30 个节点一起拉，共 300 GB，光传输就要 300 GB ÷ 500 MB/s = 600 s，即十分钟。
+
+对比《Serving 平台》会讲的推理扩容时间分解——调度 + 拉镜像 + 拉权重 + 加载显存 + 预热——拉镜像在冷节点上是第一或第二大项。训练侧类似：千卡任务按每节点一个 Pod 是 125 个节点同时拉 12 GB 的 NGC 镜像，registry 总共要送出 125 × 12 GB = 1.5 TB，按 500 MB/s 的出口是 3000 s，即 50 分钟，所以才需要下面的预热和 P2P。
 
 四个层次的对策：
 
@@ -1067,7 +1103,7 @@ Operator 的控制器（`controllers/`）按固定顺序推进各组件的 Daemo
 | `dcgm` | `DCGMSpec` | 独立 `nv-hostengine`，默认关闭（exporter 内嵌） |
 | `mig` | `MIGSpec` | `strategy`：`none` \| `single` \| `mixed`，同时喂给 GFD 与 device plugin |
 | `migManager` | `MIGManagerSpec` | `enabled`<br/>`k8s-mig-manager` 镜像（默认 v0.15.2）<br/>`config`（`MIGPartedConfigSpec`）——[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
-| `cdi` | `CDIConfigSpec` | `enabled`（默认 `true`）：Toolkit 配成 CDI 模式、device plugin 用 `cdi-annotations,cdi-cri` |
+| `cdi` | `CDIConfigSpec` | `enabled`（默认 `true`）：Toolkit 配成 CDI 模式、device plugin 用 `cdi-annotations,cdi-cri`。设为 `false` 时 Toolkit 回到 `auto`（即 jit-cdi），要用 legacy 还得在 `toolkit.env` 里指定（第九章） |
 | `validator` | `ValidatorSpec` | `operator-validator`：在每个节点上依次验证 `driver` / `toolkit` / `cuda` / `plugin` 是否就绪 |
 | `hostPaths` | `HostPathsSpec` | `rootFS`（默认 `/`）、`driverInstallDir`（默认 `/run/nvidia/driver`）、`kubeletRootDir` |
 | `nodeStatusExporter`, `gds`, `gdrcopy`, `sandboxWorkloads`, `vgpuManager`, `kataManager`, `ccManager` … |  | 本篇不涉及 |
@@ -1116,7 +1152,7 @@ flowchart TB
 
 ### 3. 驱动容器与 hostPaths
 
-`driver.enabled: true` 时驱动不装在节点 OS 里，而是由驱动容器在每个节点上编译（或用 `usePrecompiled` 拉预编译模块）并 `insmod`，用户态库放在 `hostPaths.driverInstallDir`（默认 `/run/nvidia/driver`）下，而不是 `/usr/lib`。于是 Toolkit 和 device plugin 都要知道这个根：device plugin 的 `flags.nvidiaDriverRoot` 与 `containerDriverRoot`，Toolkit 的 `nvidia-container-cli.root`，都由 Operator 按 `hostPaths` 填好。好处是驱动版本成为集群配置的一部分、可以滚动升级；代价是节点上直接跑 `nvidia-smi` 找不到驱动（要 `chroot /run/nvidia/driver nvidia-smi`），并且驱动容器镜像必须与节点内核版本匹配——云厂商镜像更新内核后驱动容器编译失败，是 GPU Operator 最常见的故障。节点已经装好驱动的集群设 `driver.enabled: false`，Operator 只管其余组件。
+`driver.enabled: true` 时驱动不装在节点 OS 里，而是由驱动容器在每个节点上编译（或用 `usePrecompiled` 拉预编译模块）并 `insmod`，用户态库放在 `hostPaths.driverInstallDir`（默认 `/run/nvidia/driver`）下，而不是 `/usr/lib`。于是 Toolkit 和 device plugin 都要知道这个根：device plugin 的 `flags.nvidiaDriverRoot` 与 `containerDriverRoot`，Toolkit 的 `nvidia-container-cli.root`，都由 Operator 按 `hostPaths` 填好。好处是驱动版本成为集群配置的一部分、可以滚动升级；代价是节点上直接跑 `nvidia-smi` 找不到驱动（要 `chroot /run/nvidia/driver nvidia-smi`），并且驱动容器镜像必须与节点内核版本匹配——云厂商镜像更新内核后驱动容器编译失败，是 GPU Operator 的一类典型故障。节点已经装好驱动的集群设 `driver.enabled: false`，Operator 只管其余组件。
 
 ### 4. Helm 安装与 values
 
@@ -1180,8 +1216,8 @@ GPU Operator 把前面各章的组件装成一套、按顺序验证，代价是�
 3. 调度器按这个整数做减法，把 Pod 分到这台节点。要按型号、显存选，靠 GFD 标签或 DRA（第三章）。
 4. kubelet 挑一张卡（图中是 3 号），问 device plugin 这张卡怎么交给容器；插件回一条注入指令：一个环境变量 `NVIDIA_VISIBLE_DEVICES`，或一个 [CDI](# "tip: Container Device Interface，容器设备接口：一份声明文件，写明某个设备名对应要挂进容器的设备文件、库和 hook，容器运行时按名字照做。第四章第 6 节。") 设备名（第四章第 8 节）。
 5. kubelet 让 containerd 创建容器，注入指令跟着容器配置一起下去。镜像不在本地就先拉，Pod 迟迟不运行多半卡在这里（第六章）。
-6. Container Toolkit 照指令改容器配置：把 3 号卡的设备文件和宿主机的 `libcuda.so` 挂进容器（第四章）。版本检查不通过，就是 `unsatisfied condition`。图中虚线以上的两层随镜像来，虚线以下的两层从宿主机挂进来，这条虚线就是注入边界。
-7. 容器里的 CUDA Runtime 经 `libcuda.so` 调用宿主机内核里的 `nvidia.ko`，再到 GPU。上下两层的版本要互相接受（第四章第 3 节、第五章），不接受就是 `driver version is insufficient` 或 PTX 报错。
+6. 照指令改容器配置：把 3 号卡的设备文件和宿主机的 `libcuda.so` 挂进容器（第四章）。GPU Operator 默认由 containerd 按 CDI 设备名自己做；用环境变量传卡时由 Container Toolkit 的 nvidia-container-runtime 做，其中 legacy 方式还会检查版本，不通过就是 `unsatisfied condition`。图中虚线以上的两层随镜像来，虚线以下的两层从宿主机挂进来，这条虚线就是注入边界。
+7. 容器里的 CUDA Runtime 经 `libcuda.so` 调用宿主机内核里的 `nvidia.ko`，再到 GPU。上下两层的版本要互相接受（第四章第 3 节、第五章），不接受就是 `driver version is insufficient`、804 或 PTX 报错。
 
 右上角的虚线框是 DRA 路径：上报、调度、分配、注入这几步都在，但上报的是每张卡的属性，不只是个数（第三章）。这些组件由 GPU Operator 统一装到每台节点上（第七章）。
 
@@ -1189,12 +1225,12 @@ GPU Operator 把前面各章的组件装成一套、按顺序验证，代价是�
 
 | 引擎需求 | K8s 空缺 | 平台机制 | 代价 |
 |---|---|---|---|
-| 进程能打开 `/dev/nvidia*`，找到与内核驱动同版本的 `libcuda.so` | 运行时不知道 GPU 设备与驱动库在哪 | Container Toolkit：legacy hook 或 CDI / jit-cdi 把设备节点与驱动库注入容器 | 每个 GPU 节点多一层运行时配置（RuntimeClass、containerd 配置）；hook 路径依赖环境变量，Pod 可自设 `NVIDIA_VISIBLE_DEVICES=all` 越权，需 Toolkit 配置收口 |
-| 镜像里的 CUDA Runtime 能配节点驱动 | K8s 完全不检查版本契约，失败发生在容器启动或首次 CUDA 调用 | 三条兼容规则（向后 / minor version / forward）<br/>`NVIDIA_REQUIRE_CUDA` 把检查前移到容器创建<br/>GFD 的 `cuda.driver.major` 标签可用于 nodeSelector | 驱动升级成为集群级事件（驱动容器滚动重启节点上的 GPU 负载）<br/>forward compat 仅数据中心 GPU、仅受支持分支<br/>跨大版本的 PTX JIT 与新 API 不可用 |
+| 进程能打开 `/dev/nvidia*`，找到与内核驱动同版本的 `libcuda.so` | 运行时不知道 GPU 设备与驱动库在哪 | Container Toolkit：legacy hook 或 CDI / jit-cdi 把设备节点与驱动库注入容器 | 每个 GPU 节点多一层运行时配置（RuntimeClass、containerd 配置）；nvidia-container-runtime 认环境变量，Pod 可自设 `NVIDIA_VISIBLE_DEVICES=all` 越权，需 Toolkit 配置收口 |
+| 镜像里的 CUDA Runtime 能配节点驱动 | K8s 完全不检查版本契约，失败发生在容器启动或首次 CUDA 调用 | 三条兼容规则（向后 / minor version / forward）<br/>legacy 方式下 `NVIDIA_REQUIRE_CUDA` 把检查前移到容器创建，CDI 不检查<br/>GFD 的 `cuda.driver.major` 标签可用于 nodeSelector | 驱动升级成为集群级事件（驱动容器滚动重启节点上的 GPU 负载）<br/>forward compat 仅数据中心 GPU、仅受支持分支<br/>规则二下 PTX JIT 与新增的驱动侧 API 不可用 |
 | 整数张、互不重叠、最好互连 | 只有整数扩展资源，调度器不认拓扑 | device plugin：`ListAndWatch` 计数、`Allocate` 注入、`GetPreferredAllocation` 节点内按 NVLink 挑卡 | 调度器仍只做减法<br/>节点内拓扑只是"建议"<br/>健康检查扣减不驱逐已运行 Pod |
-| 知道卡是什么：显存、型号、计算能力 | 扩展资源无属性 | GFD 节点标签 + `nodeSelector` / `nodeAffinity`；DRA 的 `ResourceSlice` 属性 + CEL 选择器 | 标签是节点级的，混卡节点失效，比大小只能用 `nodeAffinity` 的 `Gt` / `Lt`；DRA 让调度器读写的对象增加一个数量级，NVIDIA driver 在 GPU Operator v26.7.3 中是实验性、与 ClusterPolicy 路径互斥 |
+| 知道卡是什么：显存、型号、计算能力 | 扩展资源无属性 | GFD 节点标签 + `nodeSelector` / `nodeAffinity`；DRA 的 `ResourceSlice` 属性 + CEL 选择器 | 标签是节点级的，混卡节点失效，比大小只能用 `nodeAffinity` 的 `Gt` / `Lt`；DRA 让调度器多读写每节点的 `ResourceSlice` 和每 Pod 的 `ResourceClaim`，NVIDIA driver 在 GPU Operator v26.7.3 中是实验性、与 ClusterPolicy 路径互斥 |
 | 驱动、Toolkit、插件、标签、监控在每个节点一致 | 每个组件一个 DaemonSet，各有版本与节点前提 | GPU Operator 的 `ClusterPolicy` 统一编排与校验 | 驱动容器与节点内核强耦合，内核升级即故障点<br/>Operator 单例、集群级，异构节点组要靠 `NVIDIADriver` CRD 或标签排除<br/>多一个需要升级的组件 |
-| 训练任务秒级启动、推理副本分钟级扩容 | 镜像拉取时间不在任何调度决策里 | 统一基底、多阶段构建、预热、P2P、按需加载 | 预热占节点磁盘（每个版本一份 10 GB）<br/>P2P 分发是又一个要运维的系统<br/>按需加载对 CUDA 镜像收益有限 |
+| 训练任务尽快启动、推理副本尽快扩容 | 镜像拉取时间不在任何调度决策里 | 统一基底、多阶段构建、预热、P2P、按需加载 | 预热占节点磁盘（每个版本一份 10 GB）<br/>P2P 分发是又一个要运维的系统<br/>按需加载对 CUDA 镜像收益有限 |
 
 Table: 引擎需求、K8s 空缺、平台机制与代价
 
@@ -1218,9 +1254,11 @@ mini-platform/
     │   ├── deviceclass.yaml   第三章 4.4 节的 DeviceClass
     │   └── claim.yaml         ResourceClaimTemplate + 使用它的 Pod
     └── mismatch/
-        ├── Dockerfile         故意用 CUDA 13.0 镜像配 570/535 驱动节点
+        ├── values-cdi.yaml    测试集群：驱动固定在 570，走默认的 CDI
+        ├── values-legacy.yaml 测试集群：驱动固定在 570，Toolkit 改用 legacy
         ├── probe.cu           打印 runtime / driver 版本并触发 CUDA 初始化
-        └── pod.yaml           两种运行方式：默认（Toolkit 拒绝）与 NVIDIA_DISABLE_REQUIRE=1（看到 Runtime 错误码）
+        ├── Dockerfile         同一个探针打成两个 CUDA 13.0 镜像：带 compat 库、不带 compat 库
+        └── pod.yaml           两个镜像各跑一个 Pod
 ```
 
 **（1）装 GPU Operator。** 前提：节点是 containerd，内核版本有对应的驱动容器镜像（云上 Ubuntu 22.04 / 24.04 LTS 通用内核一般都有；不确定就先在节点上装好驱动并把 `driver.enabled` 设为 `false`）。
@@ -1319,7 +1357,33 @@ spec:
     enabled: false
 ```
 
-**（2）复现版本不匹配。** `mismatch/` 用 CUDA 13.0 的镜像去配驱动 570（或 535）的节点（13.x 基线 580，跨大版本——就是核心问题第三个组合）。如果你的节点驱动已经 ≥ 580，把 `FROM` 换成更新的 CUDA 大版本，或反过来找一台旧驱动节点——目的是让"镜像 Toolkit 大版本 > 驱动原生支持的大版本"。
+**（2）复现版本不匹配。** 目的是让"镜像的 CUDA 大版本 > 驱动原生支持的大版本"，也就是核心问题的第三个组合：用 CUDA 13.0 的镜像去配驱动 570 的节点（13.x 基线 580，跨大版本）。
+
+**前置条件**：（1）装的驱动是 595，13.x 的镜像在上面都能跑，复现不出来。要另备一个 GPU 节点池，把驱动固定在 570 分支。CDI 开关和 Toolkit 的模式是整个集群一份配置，实验要来回切，所以这个节点池最好单独成一个测试集群。节点内核要有 570 的驱动容器镜像；没有就在节点上自装 570 驱动，把 `driver.enabled` 设为 `false`。
+
+两份 values 只差注入方式，先后各装一次（第二次用 `helm upgrade -f`）：
+
+```yaml title="gpu/mismatch/values-cdi.yaml：驱动 570，默认的 CDI"
+# mini-platform/gpu/mismatch/values-cdi.yaml —— 只用于测试集群
+driver:
+  version: "570.211.01"         # 570 分支，原生支持到 CUDA 12.8
+cdi:
+  enabled: true
+```
+
+```yaml title="gpu/mismatch/values-legacy.yaml：驱动 570，Toolkit 用 legacy"
+# mini-platform/gpu/mismatch/values-legacy.yaml —— 只用于测试集群
+driver:
+  version: "570.211.01"
+cdi:
+  enabled: false                # 只关它不够：Toolkit 默认的 auto 仍会选 jit-cdi
+toolkit:
+  env:
+  - name: NVIDIA_CONTAINER_RUNTIME_MODE
+    value: legacy
+```
+
+探针和镜像：
 
 ```c title="gpu/mismatch/probe.cu：打印第 2 层与第 3 层版本"
 // mini-platform/gpu/mismatch/probe.cu —— 打印第 2 层与第 3 层的版本，再做一次会触发 context 初始化的调用
@@ -1344,28 +1408,37 @@ int main() {
 ```
 
 ```dockerfile title="gpu/mismatch/Dockerfile"
-# mini-platform/gpu/mismatch/Dockerfile —— devel 阶段编译，runtime 阶段运行；nvcc 默认静态链接 cudart
+# mini-platform/gpu/mismatch/Dockerfile —— 一次编译，两个运行镜像；nvcc 默认静态链接 cudart
 FROM nvidia/cuda:13.0.0-devel-ubuntu24.04 AS build
 COPY probe.cu /src/probe.cu
 RUN nvcc -O2 -o /src/cuda-probe /src/probe.cu
 
-FROM nvidia/cuda:13.0.0-runtime-ubuntu24.04
+# 带 compat 库：官方 runtime 镜像，自带 cuda-compat-13-0 和 NVIDIA_REQUIRE_CUDA
+FROM nvidia/cuda:13.0.0-runtime-ubuntu24.04 AS with-compat
+COPY --from=build /src/cuda-probe /usr/local/bin/cuda-probe
+CMD ["cuda-probe"]
+
+# 不带 compat 库：普通 Ubuntu，自己声明版本要求
+FROM ubuntu:24.04 AS no-compat
+ENV NVIDIA_REQUIRE_CUDA="cuda>=13.0"
 COPY --from=build /src/cuda-probe /usr/local/bin/cuda-probe
 CMD ["cuda-probe"]
 ```
 
-```yaml title="gpu/mismatch/pod.yaml：同一镜像跑两次"
-# mini-platform/gpu/mismatch/pod.yaml —— 同一镜像跑两次：默认，以及绕过 Toolkit 的要求检查
+```yaml title="gpu/mismatch/pod.yaml：两个镜像各跑一个 Pod"
+# mini-platform/gpu/mismatch/pod.yaml
+# 先构建并推送：docker build --target with-compat -t …/cuda-probe:13.0-compat gpu/mismatch
+#              docker build --target no-compat   -t …/cuda-probe:13.0-plain  gpu/mismatch
 apiVersion: v1
 kind: Pod
 metadata:
-  name: mismatch-default
+  name: mismatch-with-compat
   namespace: mini-platform
 spec:
   restartPolicy: Never
   containers:
   - name: probe
-    image: registry.example.com/mini-platform/cuda-probe:13.0    # docker build -t … gpu/mismatch && push
+    image: registry.example.com/mini-platform/cuda-probe:13.0-compat
     resources:
       limits:
         nvidia.com/gpu: 1
@@ -1373,41 +1446,33 @@ spec:
 apiVersion: v1
 kind: Pod
 metadata:
-  name: mismatch-disable-require
+  name: mismatch-no-compat
   namespace: mini-platform
 spec:
   restartPolicy: Never
   containers:
   - name: probe
-    image: registry.example.com/mini-platform/cuda-probe:13.0
-    env:
-    - name: NVIDIA_DISABLE_REQUIRE
-      value: "1"
+    image: registry.example.com/mini-platform/cuda-probe:13.0-plain
     resources:
       limits:
         nvidia.com/gpu: 1
 ```
 
-预期看到的三种结果（文本为示意，以你的驱动与 GPU 为准）：
+两份 values 各装一次，每次都提交这两个 Pod，对照下表。表里的结论由第四、五章的规则和 Toolkit v1.20.2 的源码推出，没有在这套环境上实跑，错误码以你的节点上看到的为准：
 
-```text title="版本不匹配的三种预期结果（示意）"
-A. 驱动 570/535 + 非数据中心 GPU（或 compat 不支持该分支），mismatch-default：
-   kubectl describe pod mismatch-default → Warning Failed ... nvidia-container-cli: requirement error:
-     unsatisfied condition: cuda>=13.0, please update your driver to a newer version, or use an earlier cuda container
-   容器根本没起来——这是 NVIDIA_REQUIRE_CUDA 在容器创建阶段的拦截。
+| 镜像与显卡 | CDI（`values-cdi.yaml`） | legacy（`values-legacy.yaml`） | 依据 |
+|---|---|---|---|
+| `mismatch-no-compat`，任何显卡 | 容器能起来；探针读到驱动支持 12.8，初始化返回 `cudaErrorInsufficientDriver`（35） | 建容器时被拒绝，`kubectl describe pod` 里是 `unsatisfied condition: cuda>=13.0` | 570 低于 13.x 的基线，又没有 compat 库 |
+| `mismatch-with-compat`，数据中心 GPU | 能跑；探针读到驱动支持 13.0，`ldconfig -p` 里 `libcuda.so` 指向 `/usr/local/cuda/compat/` | 同左：镜像的版本要求里有 `driver>=570,driver<571` 这一段，检查通过 | 规则三：570 在 `cuda-compat-13-0` 支持的分支内 |
+| `mismatch-with-compat`，GeForce | 容器能起来；compat 库生效后初始化返回 `cudaErrorCompatNotSupportedOnDevice`（804） | 建容器时被拒绝：放行名单里没有 GeForce 这个品牌 | 前向兼容不支持 GeForce |
 
-B. 同一节点，mismatch-disable-require：
-   runtime 13.0  driver-supports 12.8        （570 节点；535 节点是 12.2）
-   cudaFree(0): CUDA driver version is insufficient for CUDA runtime version (35)
-   容器起来了，Runtime 在初始化时拒绝——这是 PyTorch 场景下 torch.cuda.is_available() 为 False 的底层原因。
+Table: 驱动 570 配 CUDA 13.0 镜像，两种注入方式下的结果（由机制推出，未实跑）
 
-C. 驱动 570 + 数据中心 GPU + 570 在 CUDA 13.0 forward-compat 支持的分支内（以 NVIDIA 文档为准），两个 Pod 都是：
-   runtime 13.0  driver-supports 13.0
-   devices: 1
-   容器里 ldconfig -p | grep libcuda.so 指向 /usr/local/cuda/compat/ —— 规则三生效，镜像 base 层的 cuda-compat-13-0 被 Toolkit 启用。
-```
+**说明**：
 
-把 A、B、C 三个结果对回第五章第 4 节的表：A 与 B 是"570 跑 13.x"那一格的两种表现，C 是唯一能跑的分支。
+- 第一行两格是同一处不匹配的两种表现：legacy 在建容器时拦下，CDI 放行、由 CUDA Runtime 在初始化时拒绝。后一种就是 PyTorch 里 `torch.cuda.is_available()` 为 `False` 的底层原因。
+- 在 legacy 集群上给 `mismatch-no-compat` 加环境变量 `NVIDIA_DISABLE_REQUIRE=1`，检查被跳过，容器能起来，结果与 CDI 那一格相同。CDI 集群上加不加没有区别。
+- 三行对回第五章第 4 节的表，都是"570 + 13.x"那一行：第二行是唯一能跑的分支。
 
 **（3）DRA 初试。** 需要 Kubernetes ≥ 1.34 与 NVIDIA DRA driver。在 GPU Operator v26.7.3 上这意味着换到实验性的 `GPUCluster` 路径（`helm install … --set clusterPolicy.deployCR=false --set gpuCluster.deployCR=true`，与 ClusterPolicy 互斥——**在另一个测试集群上做，不要在刚装好的主集群上切**），或者按 `dra-driver-nvidia-gpu` 文档单独安装驱动。之后 `kubectl apply -f gpu/dra/deviceclass.yaml -f gpu/dra/claim.yaml`，按第三章 4.4 节的命令看 `ResourceClaim.status.allocation` 里分到的设备名，再把 `quantity('40Gi')` 改成 `quantity('200Gi')` 重新提交——Pod 会 Pending，`kubectl describe pod dra-probe` 的事件里能看到 DynamicResources 插件给出的原因：没有任何设备满足选择器。这是 device plugin 模型下不可能出现的一条信息——它只会说 `Insufficient nvidia.com/gpu`。
 
@@ -1427,13 +1492,13 @@ C. 驱动 570 + 数据中心 GPU + 570 在 CUDA 13.0 forward-compat 支持的分
   - 内核驱动 / 用户态驱动库（宿主机，同版本）｜CUDA Runtime / 库（容器，随镜像或 wheel）；注入边界由 Container Toolkit 执行
   - `nvidia-smi` 的 CUDA Version 是驱动上限（第 2 层）；`torch.version.cuda` 是 Toolkit 版本（第 3 层）；两者不同是常态
 - **Toolkit**
-  - legacy：prestart hook → `nvidia-container-cli configure`，读 `NVIDIA_VISIBLE_DEVICES` / `DRIVER_CAPABILITIES` / `REQUIRE_CUDA`
-  - CDI：`nvidia-ctk cdi generate` 生成 `nvidia.com/gpu=<idx|uuid>` 声明，运行时原生注入；v1.20.2 默认 `auto` → `jit-cdi`
+  - legacy：prestart hook → `nvidia-container-cli configure`，读 `NVIDIA_VISIBLE_DEVICES` / `DRIVER_CAPABILITIES` / `REQUIRE_CUDA`；只有这条路径检查版本要求
+  - CDI：`nvidia-ctk cdi generate` 生成 `nvidia.com/gpu=<idx|uuid>` 声明，运行时原生注入；v1.20.2 默认 `auto` → `jit-cdi`；都不检查 `NVIDIA_REQUIRE_CUDA`，版本不匹配到 CUDA 初始化才报
 - **三条规则**
   - 向后兼容：新驱动跑旧 Toolkit，无条件
   - minor version：同大版本内旧驱动跑新 Toolkit；基线 11.x ≥ 450.80.02、12.x ≥ 525.60.13、13.x ≥ 580.65.06；PTX JIT 与新驱动 API 除外（222 / 36）
   - forward：跨大版本需 `cuda-compat` 包，仅数据中心 GPU 与受支持驱动分支；容器里靠 Toolkit 的 `cuda-compat-mode` 生效
-- **核心问题**：580 + CUDA 13.1 常规：能跑（规则二）；调 13.1 新 API：那一处 36；570 + 13.x：只有数据中心 GPU + compat 包能跑，否则 `unsatisfied condition` 或 35
+- **核心问题**：580 + CUDA 13.1 常规：能跑（规则二）；调 13.1 新 API：那一处 36；570 + 13.x：只有数据中心 GPU + compat 包能跑；否则 CDI 下容器能起来、初始化返回 35（没有可用的 compat 库）或 804（显卡不支持），legacy 下建容器时就报 `unsatisfied condition`
 - **镜像**
   - `nvidia/cuda` base / runtime / devel 均不含 `libcuda.so`；PyTorch / vLLM 镜像 3–12 GB，绝大部分是 CUDA 库
   - 多阶段构建 devel → base；10 GB 冷拉 1–2 分钟起；统一基底、预热、P2P、按需加载四层对策
@@ -1461,7 +1526,7 @@ C. 驱动 570 + 数据中心 GPU + 570 在 CUDA 13.0 forward-compat 支持的分
 | k8s-device-plugin `internal/rm/nvml_manager.go` / `allocate.go` / `health.go` | `NewNVMLResourceManagers`、`getPreferredAllocation` → `alignedAlloc`（gpuallocator 按 NVLink 拓扑）/ `greedyAlloc`（distributed / packed）；`checkHealth`（注册 Xid / ECC 事件，只处理关键 Xid；`server.go` 的 `ListAndWatch` 只有标 Unhealthy 一个方向；`DP_DISABLE_HEALTHCHECKS`） |
 | k8s-device-plugin `internal/lm/resource.go` / `nvml.go` / `mig-strategy.go` / `machine-type.go` | GFD 标签：`baseLabeler`（`product` / `count` / `replicas` / `sharing-strategy`）、`memory`、`family` / `compute.major` / `compute.minor`、`nvidia.com/cuda.driver.*` / `cuda.runtime.*`、`mig.capable` / `mig.strategy` / `mps.capable` / `gpu.mode`、`gpu.machine` |
 | nvidia-container-toolkit `api/config/v1/config.go` `Config`；`runtime.go` `RuntimeConfig` / `modesConfig` / `legacyModeConfig` | `config.toml`：`accept-nvidia-visible-devices-envvar-when-unprivileged`、`nvidia-container-runtime.mode` / `modes.cdi.spec-dirs` / `modes.cdi.annotation-prefixes` / `modes.legacy.cuda-compat-mode`（`disabled` / `hook` / `ldconfig` / `mount`） |
-| nvidia-container-toolkit `internal/config/image/envvars.go` / `capabilities.go` / `cuda_image.go` | `NVIDIA_VISIBLE_DEVICES`、`NVIDIA_DRIVER_CAPABILITIES`（默认 `utility,compute`）、`NVIDIA_REQUIRE_*` / `NVIDIA_DISABLE_REQUIRE`；`CUDA.GetRequirements` |
+| nvidia-container-toolkit `internal/config/image/envvars.go` / `capabilities.go` / `cuda_image.go` | `NVIDIA_VISIBLE_DEVICES`、`NVIDIA_DRIVER_CAPABILITIES`（默认 `utility,compute`）、`NVIDIA_REQUIRE_*` / `NVIDIA_DISABLE_REQUIRE`；`CUDA.GetRequirements`（只有 legacy 的 hook 和 csv 模式调用它） |
 | nvidia-container-toolkit `internal/modifier/stable.go` `stableRuntimeModifier.Modify`；`cmd/nvidia-container-runtime-hook/main.go` `doPrestart` | legacy 路径：追加 prestart hook；hook 拼装 `nvidia-container-cli configure --device/--require/--ldconfig/--pid` |
 | nvidia-container-toolkit `internal/info/auto.go` `modeResolver.ResolveRuntimeMode`<br/>`internal/modifier/cdi.go`<br/>`internal/discover/hooks.go` | `auto` → `jit-cdi`（NVML 平台）/ `csv`（Tegra）<br/>CDI 模式 spec 读取<br/>hook 名 `update-ldcache` / `create-symlinks` / `enable-cuda-compat` / `chmod` … |
 | nvidia-container-toolkit `cmd/nvidia-ctk/cdi/generate/generate.go`；`internal/requirements/constraints/binary.go` `binary.Assert` | `nvidia-ctk cdi generate` 参数（`--vendor nvidia.com`、`--class gpu`、`--device-name-strategy index,uuid`、`--mode auto`）；`unsatisfied condition: …` 错误文本 |
@@ -1486,7 +1551,7 @@ Table: 本篇涉及的源码与 CRD 位置
 
    <details markdown="1"><summary>答案</summary>
 
-   12.6：同大版本、535 ≥ 525.60.13，minor version compatibility 成立，能跑（用到 12.6 新驱动 API 或需要 PTX JIT 的地方除外）；13.0：跨大版本，只有数据中心 GPU、驱动分支受支持且镜像带 cuda-compat-13 包才能；其他情况在容器启动阶段就被 Toolkit 的 `NVIDIA_REQUIRE_CUDA` 检查拒绝（`unsatisfied condition`），绕过检查后是 35 错误。
+   12.6：同大版本、535 ≥ 525.60.13，minor version compatibility 成立，能跑（用到 12.6 新驱动 API 或需要 PTX JIT 的地方除外）；13.0：跨大版本，只有数据中心 GPU、驱动分支受支持且镜像带 cuda-compat-13 包才能。其他情况，默认的 CDI 方式下容器能起来，初始化时报错：没有可用的 compat 库是 35，有 compat 库但显卡不支持是 804；legacy 方式下，镜像声明了 `NVIDIA_REQUIRE_CUDA` 的，建容器时就被拒绝（`unsatisfied condition`）。
 
    </details>
 
@@ -1494,7 +1559,7 @@ Table: 本篇涉及的源码与 CRD 位置
 
    <details markdown="1"><summary>答案</summary>
 
-   legacy：runc 的 prestart hook 调 `nvidia-container-cli configure`，读 `NVIDIA_VISIBLE_DEVICES` 等环境变量挂设备与驱动库；CDI：`nvidia-ctk cdi generate` 预先生成 `nvidia.com/gpu=<idx>` 的设备声明（JSON），容器运行时原生按声明注入，不需要 NVIDIA 的 runtime 包装和 prestart hook（spec 里仍有 `nvidia-cdi-hook` 的几条 hook，由运行时按 CDI 规范执行），注入内容写在声明里、可审计——v1.20.2 默认 `auto` → `jit-cdi`。
+   legacy：runc 的 prestart hook 调 `nvidia-container-cli configure`，读 `NVIDIA_VISIBLE_DEVICES` 等环境变量挂设备与驱动库；CDI：`nvidia-ctk cdi generate` 预先生成 `nvidia.com/gpu=<idx>` 的设备声明（JSON），容器运行时原生按声明注入，不需要 NVIDIA 的 runtime 包装和 prestart hook（spec 里仍有 `nvidia-cdi-hook` 的几条 hook，由运行时按 CDI 规范执行），注入内容写在声明里、可审计——v1.20.2 默认 `auto` → `jit-cdi`。代价是 CDI 不检查镜像的 `NVIDIA_REQUIRE_CUDA`，版本不匹配要到 CUDA 初始化才报错。
 
    </details>
 
@@ -1502,7 +1567,7 @@ Table: 本篇涉及的源码与 CRD 位置
 
    <details markdown="1"><summary>答案</summary>
 
-   `envvar`（设 `NVIDIA_VISIBLE_DEVICES`，靠 Toolkit hook 注入）、`volume-mounts`（挂 `/var/run/nvidia-container-devices/<id>` 文件）、`cdi-annotations`（Pod 注解里写 CDI 设备名）、`cdi-cri`（直接经 CRI 的 CDIDevices 字段）——后两种走 CDI 路径。
+   `envvar`（设 `NVIDIA_VISIBLE_DEVICES`，靠 nvidia-container-runtime 注入）、`volume-mounts`（挂 `/var/run/nvidia-container-devices/<id>` 文件）、`cdi-annotations`（容器注解里写 CDI 设备名）、`cdi-cri`（直接经 CRI 的 CDIDevices 字段）——后两种走 CDI 路径。
 
    </details>
 
@@ -1515,9 +1580,9 @@ Table: 本篇涉及的源码与 CRD 位置
    </details>
 
 [^q0]: **能跑，除了那一处新 API**。四层栈：内核驱动与用户态驱动库在宿主机，CUDA Runtime 与库在容器里随 wheel——`nvidia-smi` 显示的 CUDA Version 是驱动支持的上限，`torch.version.cuda` 是 Toolkit 版本，两者不同是常态。驱动 580（原生 13.0）+ 镜像 CUDA 13.1：同大版本、驱动 ≥ 580.65.06，**minor version compatibility** 适用，常规调用能跑；代码里那一处调用 13.1 新增的驱动 API 会返回 `cudaErrorCallRequiresNewerDriver`（36）——只有那一处。详见[第四章](#四容器起不来四层栈与-container-toolkit)、[第五章](#五cuda-报错兼容规则与核心问题)。
-[^q1]: 跨大版本，minor version compatibility 不适用；只有数据中心 GPU 且驱动分支受支持时，装 cuda-compat 包走 **forward compatibility**（容器里靠 Container Toolkit 的 cuda-compat-mode 生效）才能跑，否则容器启动就报 `unsatisfied condition: cuda>=13.1` 或运行时 `cudaErrorInsufficientDriver`（35）。Kubernetes 侧：Container Toolkit 读 `NVIDIA_VISIBLE_DEVICES` / `NVIDIA_REQUIRE_CUDA` 或 CDI 注入设备；device plugin 按 NVML 上报 `nvidia.com/gpu`；GPU Operator 用 `ClusterPolicy` 装驱动、Toolkit、plugin、GFD（打 `cuda.driver.major` 标签）。详见[第五章](#五cuda-报错兼容规则与核心问题)、[第四章](#四容器起不来四层栈与-container-toolkit)、[第七章](#七每台节点都要装一遍gpu-operator)。
+[^q1]: 跨大版本，minor version compatibility 不适用；只有数据中心 GPU 且驱动分支受支持时，装 cuda-compat 包走 **forward compatibility**（容器里靠 Container Toolkit 的 cuda-compat-mode 生效）才能跑。否则，默认的 CDI 方式下容器能起来，CUDA 初始化时返回 `cudaErrorInsufficientDriver`（35，没有可用的 compat 库）或 `cudaErrorCompatNotSupportedOnDevice`（804，有 compat 库但显卡不支持）；legacy 方式下，镜像声明了版本要求的，建容器时就报 `unsatisfied condition: cuda>=13.1`。Kubernetes 侧：Container Toolkit 按环境变量 `NVIDIA_VISIBLE_DEVICES` 或 CDI 设备名注入设备；device plugin 按 NVML 上报 `nvidia.com/gpu`；GPU Operator 用 `ClusterPolicy` 装驱动、Toolkit、plugin、GFD（打 `cuda.driver.major` 标签）。详见[第五章](#五cuda-报错兼容规则与核心问题)、[第四章](#四容器起不来四层栈与-container-toolkit)、[第七章](#七每台节点都要装一遍gpu-operator)。
 [^q2]: 靠 device plugin：它向 kubelet 上报 `nvidia.com/gpu: 8` 和每张卡的 ID，kubelet 写进节点的 `allocatable`，调度器按这个整数做减法选节点；kubelet 在节点上挑具体的卡，一张卡只分给一个容器。没有插件，节点上就没有这个资源，Pod 一直 Pending。详见[第二章](#二pod-一直-pendingdevice-plugin-让-kubelet-数得清-gpu)。
-[^q3]: device plugin 路径上只能靠 GFD 打的节点标签（`nvidia.com/gpu.product`、`nvidia.com/gpu.memory`）加 `nodeSelector` / `nodeAffinity` 近似，一台节点混插不同的卡时无能为力；DRA 让驱动发布每张卡的属性，Pod 用 CEL 条件（如显存 ≥ 40Gi）申请，调度器直接按属性挑卡，还能用 `matchAttribute` 要求两张卡在同一 NVLink 域。详见[第三章](#三卡分错了节点标签按规格拆资源名与-dra)。
-[^q4]: 由 Container Toolkit 在创建容器时从宿主机补进去：设备文件 `/dev/nvidia<N>` 加控制设备，以及与内核驱动同版本的 `libcuda.so`。老的 hook 路径读 `NVIDIA_VISIBLE_DEVICES`，新的 CDI 路径按设备名照声明文件注入。补之前它按镜像的 `NVIDIA_REQUIRE_CUDA` 检查驱动版本，不满足就拒绝创建容器，报 `unsatisfied condition`。详见[第四章](#四容器起不来四层栈与-container-toolkit)。
+[^q3]: device plugin 路径上只能靠 GFD 打的节点标签（`nvidia.com/gpu.product`、`nvidia.com/gpu.memory`）加 `nodeSelector` / `nodeAffinity` 近似，一台节点混插不同的卡时无能为力；DRA 让驱动发布每张卡的属性，Pod 用 CEL 条件（如显存 ≥ 40Gi）申请，调度器直接按属性挑卡，还能用 `matchAttribute` 要求两张卡在同一个 NVLink 分区（要先打开 NVIDIA DRA 驱动的 Alpha 特性门）。详见[第三章](#三卡分错了节点标签按规格拆资源名与-dra)。
+[^q4]: 由 Container Toolkit 在创建容器时从宿主机补进去：设备文件 `/dev/nvidia<N>` 加控制设备，以及与内核驱动同版本的 `libcuda.so`。老的 hook 路径读 `NVIDIA_VISIBLE_DEVICES`，新的 CDI 路径按设备名照声明文件注入。legacy 路径补之前还按镜像的 `NVIDIA_REQUIRE_CUDA` 检查驱动版本，不满足就拒绝创建容器，报 `unsatisfied condition`；CDI 不检查，版本不匹配到 CUDA 初始化才报错。详见[第四章](#四容器起不来四层栈与-container-toolkit)。
 [^q5]: 看三条规则：驱动原生支持的 CUDA ≥ 镜像的 CUDA，无条件能跑；同一大版本且驱动不低于该大版本基线（13.x 是 580.65.06），能跑，但 PTX JIT 和新增的驱动侧 API 除外；跨大版本只能在数据中心 GPU、受支持分支上靠 cuda-compat 包。详见[第五章](#五cuda-报错兼容规则与核心问题)。
 [^q6]: 先减体积：统一 `nvidia/cuda` 基底、多阶段构建（devel 编译、base 运行）；再提前到节点上：预热 DaemonSet、把镜像烤进节点系统盘、P2P 分发；按需加载对 CUDA 镜像收益有限。详见[第六章](#六pod-迟迟不运行镜像的分层体积与拉取时间)。
