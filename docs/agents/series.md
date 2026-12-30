@@ -293,8 +293,14 @@ Only what the repo does not show. Series are named by key.
   installed, npu misspells `infer`.
 - Python 16–17 share one small service with an unbounded retry queue: 16 (上) catches it with a test, 17 (下)
   finds it in the running process. 18 uses one project, `inference-service`, from declaration to image.
-- C++: post 1 is split into 「01 上 / 01 下」; 讲 numbering is otherwise unchanged and the
-  recap still says 第一篇 and links both parts.
+- C++: seventeen body posts numbered continuously, recap is 18. Four parts in the overview / recap / deck: read and
+  compile (01–03), inside an operator (04–08), plugged into the running system (09–14), safe to change (15–17).
+  Every post goes small runnable example → real source → how to read the errors.
+- C++ ownership of topics: 02 owns symbols, linking and loading; 03 libraries and CMake targets; 05 reference counts;
+  06 dtype dispatch; 08 the Dispatcher table; 10 static registration; 11 locks and atomics; 12 TLS, guards,
+  `parallel_for`, streams; 13 GIL and conversions; 14 ABI; 15 build; 16 debuggers and sanitizers; 17 tests and lint.
+  Debugging a CUDA kernel is in GPU Kernel 02. Example steps live in labs `cpp-for-ai-infra/NN-*/` and `mini-c10/NN-*/`,
+  NN = post number.
 
 ### `deep-dive-into-vllm`
 
@@ -452,8 +458,8 @@ Only what the repo does not show. Series are named by key.
 - `rl-post-training-infra`: `../verl-v0.10.0`, `../verl-recipe` (commit `fa64d1c`; fully async and one-step-off live there, pinned to verl v0.9.1),
   `../vllm-v0.35.0`, `../pytorch-v2.14.0`, `../ray-v2.61.0`, `../kuberay-v1.8.0`, `../megatron-core-v0.21.0`; compared with slime v0.4.0,
   AReaL v2.1.2, OpenRLHF v0.12.0, NeMo RL v0.8.0, TRL v1.21.0. verl ships vLLM 0.34.0 by default; the overview says so once.
-- `cpp-for-ai-infra` pins PyTorch v2.10.0 / vLLM v0.15.0, `gpu-kernel-engineering` pins vLLM v0.20.0; neither has a local
-  worktree. Add one before re-verifying source citations:
+- `cpp-for-ai-infra`: `../pytorch-v2.14.0`, `../vllm-v0.35.0`, C++20, pybind11 3.1.0.
+- `gpu-kernel-engineering` pins vLLM v0.20.0 and has no local worktree. Add one before re-verifying source citations:
   `git -C ../vllm worktree add ../vllm-v0.20.0 v0.20.0`.
 - `ml-compilers` (选修《ML 编译器内部》, dates 2026-06-07 … 06-20):
   - Triton v3.8.0: `../triton-v3.8.0`, detached at the tag; `.venv` = python3.12 with

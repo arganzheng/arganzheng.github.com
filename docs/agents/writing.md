@@ -69,7 +69,7 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 - Not in an overview: 「阅读路径建议」; 「怎么学 / 材料 / 顺序」; a 「下一步做什么」 paragraph at
   the end of 最终目标 and 「本系列的边界」 (both belong to the recap's 下一步); a history paragraph
   (「这一层原来是一篇导读 / 这个系列的前身」); a 前置要求 row for something the series itself teaches.
-- Version baselines (C++17, PyTorch v2.10.0, vLLM v0.15.0 …) are stated once, in the overview.
+- Version baselines (C++20, PyTorch v2.14.0, vLLM v0.35.0 …) are stated once, in the overview.
 - Overview posts have no 自测.
 
 ## Guiding questions (`[^qN]`) and 自测
