@@ -152,7 +152,7 @@ Table: 和前后算子融合的办法
 >
 > Table: H100 的存储层次（量级）
 >
-> 一个 kernel 结束，寄存器和共享内存里的东西就没了，要交给下一个 kernel 的结果只能写回 HBM。这就是融合省字节的原因：几步合在一个 kernel 里，中间结果留在寄存器和共享内存里。详见 GPU Kernel 工程系列的[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html#三线程层级gridblockthread)（grid、block、thread）、[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html#1-各级存储的位置容量带宽与延迟)（各级存储）和[《共享内存与 reduction——softmax、LayerNorm 与 online softmax》](/shared-memory-reduction-and-softmax.html#三shared-memoryblock-内的公共草稿纸)（共享内存与 block 内同步）。
+> 一个 kernel 结束，寄存器和共享内存里的东西就没了，要交给下一个 kernel 的结果只能写回 HBM。这就是融合省字节的原因：几步合在一个 kernel 里，中间结果留在寄存器和共享内存里。详见 GPU Kernel 工程系列的[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html#三线程层级gridblockthread)（grid、block、thread）、[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html#1-各级存储的位置容量带宽与延迟)（各级存储）和[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html#三共享内存跨-warp-交换数据)（共享内存与 block 内同步）。
 
 ### 3. 原语组合：参考实现本身就能跑
 
@@ -244,7 +244,7 @@ flowchart LR
 >
 > 一段计算的耗时，看它更受算力限制还是更受显存带宽限制。衡量的是**算术强度**：每读写 1 字节做几次浮点运算（FLOP/B）。GPU 自己也有一个比值：峰值算力 ÷ 显存带宽，H100 SXM 不用 Tensor Core 的 fp32 约 67 TFLOPS、HBM 约 3.35 TB/s（读写合计），约 20 FLOP/B。算术强度低于这个数，算力就闲着等数据，耗时约等于「搬的字节 ÷ 带宽」，这叫**带宽受限**（memory-bound）。
 >
-> 加残差、RMSNorm、量化每个元素只做 8 次左右浮点运算，要搬几个到几十个字节，算术强度在 1 FLOP/B 上下，远低于 20。所以这段计算的快慢几乎只取决于搬多少字节；kernel 启动次数在 decode 这种小输入时另算。按这个模型估算的具体时间见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-开编译参考实现能被融合)。Roofline 模型详见[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html#六roofline-模型)，融合为什么只省字节详见[《量化与融合 kernel——推理系统的其余部分》](/quantization-and-fused-kernels.html#1-融合为什么赢只有字节)。
+> 加残差、RMSNorm、量化每个元素只做 8 次左右浮点运算，要搬几个到几十个字节，算术强度在 1 FLOP/B 上下，远低于 20。所以这段计算的快慢几乎只取决于搬多少字节；kernel 启动次数在 decode 这种小输入时另算。按这个模型估算的具体时间见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-开编译参考实现能被融合)。Roofline 模型详见[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html#六roofline-与硬件代际)，融合为什么只省字节详见[《融合与 MoE——GEMM 之外的 kernel》](/fused-and-moe-kernels.html#三融合省的是往返显存)。
 
 把两段参考实现接起来、在 T = 64 的输入上执行一遍，用 PyTorch 的 `TorchDispatchMode`（能截获每一次 ATen 原语调用的钩子；ATen 是 PyTorch 的 C++ 算子库）记下实际调用的原语，在 PyTorch 2.2.2（CPU）上得到 16 次调用。按每个张量读或写一次计 HBM 流量，`[T, 1]` 和 `[1]` 的小张量忽略：
 
@@ -852,7 +852,7 @@ void fused_add_rms_norm(torch::stable::Tensor& input,     // [..., hidden_size]
 
 `width` 决定一次读写多宽：地址和步长都对齐时取 8，走一次读 8 个 bf16（16 字节）的特化版本；不满足就取 0，走逐个元素的通用版本。**两个版本是两份手写的 kernel**，这就是「完全控制」的代价。
 
-写完之后由 `nvcc` 在构建 wheel 时编译进 `_C`，再注册成 PyTorch 算子（[第五章](#五手写的-kernel-怎样让-python-调到)）。线程、block 和启动语法从头讲起，见[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)；共享内存与块内求和见[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)。
+写完之后由 `nvcc` 在构建 wheel 时编译进 `_C`，再注册成 PyTorch 算子（[第五章](#五手写的-kernel-怎样让-python-调到)）。线程、block 和启动语法从头讲起，见[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)；共享内存与块内求和见[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)。
 
 ### 4. Triton：写一个 block 做什么
 
@@ -999,7 +999,7 @@ with T.Kernel(num_tokens, threads=96) as i:
 4. [`T.Pipelined(…, num_stages=2)`](#tl-pipe)：搬下一块的同时算这一块，同时在途两块；
 5. [`T.Parallel`](#tl-par) 的循环体分给 block 里的线程，哪个线程拿哪几个由编译器推。
 
-存储层级和流水线写明了，融合进更多步骤时更容易控制共享内存用量；代价是比 Triton 多写几行搬运。用它写矩阵乘见[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html#六tilelang块级写法存储层级与流水由程序员标)。
+存储层级和流水线写明了，融合进更多步骤时更容易控制共享内存用量；代价是比 Triton 多写几行搬运。用它写矩阵乘见[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-nine-ways.html#七tilelang块级写法存储层级与流水由程序员标)。
 
 ### 7. CuTe DSL 与 FlyDSL：用 Python 写线程级的 kernel
 
@@ -1107,7 +1107,7 @@ using KernelType = enable_sm90_or_later<cutlass::gemm::kernel::GemmUniversal<
 2. [收尾（epilogue）](#cl-epi)：矩阵乘的结果写出去之前还要做什么。vLLM 在这里接上乘 scale、加 bias，所以「矩阵乘 + 反量化」天然是一个 kernel；
 3. [拼成一个 kernel 类型](#cl-kernel)：主循环、收尾加调度器。之后 `cutlass_gemm_caller` 填好形状和指针，调 `gemm_op.run(…)` 启动。
 
-换一代 GPU，`Sm90` 要换成 `Sm100`、`Sm120`，可选的调度和 tile 也跟着变，所以同一目录下按架构分了多组文件。主循环内部怎样工作、Tensor Core 要什么样的数据排布，见[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html#六cutlass-与-cute)；同一个矩阵乘用六种技术栈各写一遍，见[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html)。
+换一代 GPU，`Sm90` 要换成 `Sm100`、`Sm120`，可选的调度和 tile 也跟着变，所以同一目录下按架构分了多组文件。主循环内部怎样工作、Tensor Core 要什么样的数据排布，见[《Tensor Core GEMM（下）——Hopper 与 CUTLASS》](/tensor-core-gemm-hopper-and-cutlass.html#八cutlass把每个决定变成参数)；同一个矩阵乘用六种技术栈各写一遍，见[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-nine-ways.html)。
 
 把几种 RMSNorm 的写法对到第 2 节的六个决定上：
 

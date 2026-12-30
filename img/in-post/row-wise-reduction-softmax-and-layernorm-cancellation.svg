@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 274" width="760" height="274" role="img" aria-labelledby="t d">
+<title id="t">两个约一百万的数相减，方差只剩最后几位</title>
+<desc id="d">E[x²] 是 1005346.6875，E[x]² 是 1005340.5，相减得 6.1875，真值 6.2222。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="760" height="274" fill="#fff" />
+<text class="title" x="12" y="22">x = [1000, 1002, 1006]，用 E[x²] − E[x]² 算方差（FP32）</text>
+<text class="sub" x="12" y="63">E[x²]</text>
+<rect x="210" y="42" width="36" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="228.0" y="61.96" text-anchor="middle">1</text>
+<rect x="246" y="42" width="36" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="264.0" y="61.96" text-anchor="middle">0</text>
+<rect x="282" y="42" width="36" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="300.0" y="61.96" text-anchor="middle">0</text>
+<rect x="318" y="42" width="36" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="336.0" y="61.96" text-anchor="middle">5</text>
+<rect x="354" y="42" width="36" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="372.0" y="61.96" text-anchor="middle">3</text>
+<rect x="390" y="42" width="36" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="408.0" y="61.96" text-anchor="middle">4</text>
+<rect x="426" y="42" width="36" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="444.0" y="61.96" text-anchor="middle">6</text>
+<rect x="462" y="42" width="36" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="480.0" y="61.96" text-anchor="middle">.</text>
+<rect x="498" y="42" width="36" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="516.0" y="61.96" text-anchor="middle">6</text>
+<rect x="534" y="42" width="36" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="552.0" y="61.96" text-anchor="middle">8</text>
+<rect x="570" y="42" width="36" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="588.0" y="61.96" text-anchor="middle">7</text>
+<rect x="606" y="42" width="36" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="624.0" y="61.96" text-anchor="middle">5</text>
+<text class="sub" x="12" y="105">E[x]²</text>
+<rect x="210" y="84" width="36" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="228.0" y="103.96" text-anchor="middle">1</text>
+<rect x="246" y="84" width="36" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="264.0" y="103.96" text-anchor="middle">0</text>
+<rect x="282" y="84" width="36" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="300.0" y="103.96" text-anchor="middle">0</text>
+<rect x="318" y="84" width="36" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="336.0" y="103.96" text-anchor="middle">5</text>
+<rect x="354" y="84" width="36" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="372.0" y="103.96" text-anchor="middle">3</text>
+<rect x="390" y="84" width="36" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="408.0" y="103.96" text-anchor="middle">4</text>
+<rect x="426" y="84" width="36" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="444.0" y="103.96" text-anchor="middle">0</text>
+<rect x="462" y="84" width="36" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="480.0" y="103.96" text-anchor="middle">.</text>
+<rect x="498" y="84" width="36" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="516.0" y="103.96" text-anchor="middle">5</text>
+<rect x="534" y="84" width="36" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="552.0" y="103.96" text-anchor="middle">0</text>
+<rect x="570" y="84" width="36" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="588.0" y="103.96" text-anchor="middle">0</text>
+<rect x="606" y="84" width="36" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="624.0" y="103.96" text-anchor="middle">0</text>
+<text class="sub" x="12" y="157">相减</text>
+<rect x="210" y="136" width="36" height="32" fill="#fff" stroke="#dde3ea" stroke-width="1.2" />
+<rect x="246" y="136" width="36" height="32" fill="#fff" stroke="#dde3ea" stroke-width="1.2" />
+<rect x="282" y="136" width="36" height="32" fill="#fff" stroke="#dde3ea" stroke-width="1.2" />
+<rect x="318" y="136" width="36" height="32" fill="#fff" stroke="#dde3ea" stroke-width="1.2" />
+<rect x="354" y="136" width="36" height="32" fill="#fff" stroke="#dde3ea" stroke-width="1.2" />
+<rect x="390" y="136" width="36" height="32" fill="#fff" stroke="#dde3ea" stroke-width="1.2" />
+<rect x="426" y="136" width="36" height="32" fill="#fed7aa" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="444.0" y="155.96" text-anchor="middle">6</text>
+<rect x="462" y="136" width="36" height="32" fill="#fed7aa" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="480.0" y="155.96" text-anchor="middle">.</text>
+<rect x="498" y="136" width="36" height="32" fill="#fed7aa" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="516.0" y="155.96" text-anchor="middle">1</text>
+<rect x="534" y="136" width="36" height="32" fill="#fed7aa" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="552.0" y="155.96" text-anchor="middle">8</text>
+<rect x="570" y="136" width="36" height="32" fill="#fed7aa" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="588.0" y="155.96" text-anchor="middle">7</text>
+<rect x="606" y="136" width="36" height="32" fill="#fed7aa" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="624.0" y="155.96" text-anchor="middle">5</text>
+<text class="sub" x="12" y="199">真值</text>
+<rect x="210" y="178" width="36" height="32" fill="#fff" stroke="#dde3ea" stroke-width="1.2" />
+<rect x="246" y="178" width="36" height="32" fill="#fff" stroke="#dde3ea" stroke-width="1.2" />
+<rect x="282" y="178" width="36" height="32" fill="#fff" stroke="#dde3ea" stroke-width="1.2" />
+<rect x="318" y="178" width="36" height="32" fill="#fff" stroke="#dde3ea" stroke-width="1.2" />
+<rect x="354" y="178" width="36" height="32" fill="#fff" stroke="#dde3ea" stroke-width="1.2" />
+<rect x="390" y="178" width="36" height="32" fill="#fff" stroke="#dde3ea" stroke-width="1.2" />
+<rect x="426" y="178" width="36" height="32" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="444.0" y="197.96" text-anchor="middle">6</text>
+<rect x="462" y="178" width="36" height="32" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="480.0" y="197.96" text-anchor="middle">.</text>
+<rect x="498" y="178" width="36" height="32" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="516.0" y="197.96" text-anchor="middle">2</text>
+<rect x="534" y="178" width="36" height="32" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="552.0" y="197.96" text-anchor="middle">2</text>
+<rect x="570" y="178" width="36" height="32" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="588.0" y="197.96" text-anchor="middle">2</text>
+<rect x="606" y="178" width="36" height="32" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="624.0" y="197.96" text-anchor="middle">2</text>
+<path class="arr" d="M200,126 L652,126" />
+<text class="note" x="12" y="240">前 6 位相同，一减就没了；剩下的只有末尾几位，而 FP32 在一百万附近相邻两个数差 0.0625，</text>
+<text class="note" x="12" y="259">所以结果只能是 6.125、6.1875、6.25……，存不下 6.2222</text>
+</svg>

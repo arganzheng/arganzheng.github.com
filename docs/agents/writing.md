@@ -428,6 +428,8 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 - 原文有价值的内容不能丢：不一定留在本篇或本系列，但必须有去处。Every passage, figure, table and code
   block of the old text ends in one of three ways: kept here; moved, to a named post; dropped, with
   the reason (wrong, duplicate, or outdated and unimportant).
+- 内容归哪篇只看它属于哪个主题，不看哪边写得全。Check both directions: move out what belongs to
+  another post's topic, and move in what another post wrote about this one's.
 - After the rewrite, go through the old version passage by passage. Candidates:
   `ruby tools/versions-diff.rb <slug>/<date>` (matches wording only, so judge each one by reading).
 - Moved to a post that is not written yet: save the original text with a checkbox in a persistent

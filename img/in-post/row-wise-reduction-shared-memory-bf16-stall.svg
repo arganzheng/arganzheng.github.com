@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 282" width="760" height="282" role="img" aria-labelledby="t d">
+<title id="t">4096 个 1 在 BF16 与 FP32 累加器里逐个相加</title>
+<desc id="d">BF16 停在 256，FP32 得到 4096。256 加 1 等于 257，BF16 存不下，舍入回 256。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="760" height="282" fill="#fff" />
+<text class="title" x="12" y="22">把 4096 个 1 逐个加起来：每加一次都要舍入回累加器的格式</text>
+<text class="note" x="12" y="54">加到第几个</text>
+<text class="note" x="186.0" y="54" text-anchor="middle">1</text>
+<text class="note" x="258.0" y="54" text-anchor="middle">2</text>
+<text class="note" x="330.0" y="54" text-anchor="middle">…</text>
+<text class="note" x="402.0" y="54" text-anchor="middle">255</text>
+<text class="note" x="474.0" y="54" text-anchor="middle">256</text>
+<text class="note" x="546.0" y="54" text-anchor="middle">257</text>
+<text class="note" x="618.0" y="54" text-anchor="middle">…</text>
+<text class="note" x="690.0" y="54" text-anchor="middle">4096</text>
+<text class="sub" x="12" y="85">BF16 累加器</text>
+<rect x="150" y="64" width="72" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="186.0" y="83.96" text-anchor="middle">1</text>
+<rect x="222" y="64" width="72" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="258.0" y="83.96" text-anchor="middle">2</text>
+<rect x="294" y="64" width="72" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="330.0" y="83.96" text-anchor="middle">…</text>
+<rect x="366" y="64" width="72" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="402.0" y="83.96" text-anchor="middle">255</text>
+<rect x="438" y="64" width="72" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="474.0" y="83.96" text-anchor="middle">256</text>
+<rect x="510" y="64" width="72" height="32" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="546.0" y="83.96" text-anchor="middle">256</text>
+<rect x="582" y="64" width="72" height="32" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="618.0" y="83.96" text-anchor="middle">…</text>
+<rect x="654" y="64" width="72" height="32" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="690.0" y="83.96" text-anchor="middle">256</text>
+<text class="sub" x="12" y="127">FP32 累加器</text>
+<rect x="150" y="106" width="72" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="186.0" y="125.96" text-anchor="middle">1</text>
+<rect x="222" y="106" width="72" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="258.0" y="125.96" text-anchor="middle">2</text>
+<rect x="294" y="106" width="72" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="330.0" y="125.96" text-anchor="middle">…</text>
+<rect x="366" y="106" width="72" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="402.0" y="125.96" text-anchor="middle">255</text>
+<rect x="438" y="106" width="72" height="32" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="474.0" y="125.96" text-anchor="middle">256</text>
+<rect x="510" y="106" width="72" height="32" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="546.0" y="125.96" text-anchor="middle">257</text>
+<rect x="582" y="106" width="72" height="32" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="618.0" y="125.96" text-anchor="middle">…</text>
+<rect x="654" y="106" width="72" height="32" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="690.0" y="125.96" text-anchor="middle">4096</text>
+<text class="sub" x="12" y="172">为什么卡住：BF16 在 256 往上，相邻两个数差 2</text>
+<path class="arr" d="M150,216 L650,216" />
+<path class="arr" d="M200,208 L200,224" />
+<text class="mono12" x="200" y="242" text-anchor="middle">256</text>
+<text class="note" x="200" y="200" text-anchor="middle">存得下</text>
+<path class="cut" d="M300,208 L300,224" />
+<text class="mono12 r" x="300" y="242" text-anchor="middle">257</text>
+<text class="note r" x="300" y="200" text-anchor="middle">存不下</text>
+<path class="arr" d="M400,208 L400,224" />
+<text class="mono12" x="400" y="242" text-anchor="middle">258</text>
+<text class="note" x="400" y="200" text-anchor="middle">存得下</text>
+<path class="cut" d="M500,208 L500,224" />
+<text class="mono12 r" x="500" y="242" text-anchor="middle">259</text>
+<text class="note r" x="500" y="200" text-anchor="middle">存不下</text>
+<path class="arr" d="M600,208 L600,224" />
+<text class="mono12" x="600" y="242" text-anchor="middle">260</text>
+<text class="note" x="600" y="200" text-anchor="middle">存得下</text>
+<text class="note" x="12" y="268">256 + 1 = 257 正好在 256 和 258 中间，就近取偶，舍入回 256。以后每加一个 1 都一样，和再也不动</text>
+</svg>
