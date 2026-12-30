@@ -1,0 +1,21 @@
+# 去掉的内容去了哪里 for /versions/diffusion-training-objective-system-costs/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "diffusion_objective_ledger.py 全文"
+    status: 挪走
+    to: "ai-learning-labs 的 multimodal-training-infra/diffusion_objective_ledger.py"
+    why: "正文留公式、结果表和四个可以试的改动。"
+  - item: "总览里逐章的说明列表与章节安排表"
+    status: 合并
+    to: "主线图的各框"
+    why: "三处讲同一件事。"
+  - item: "实践建议"
+    status: 合并
+    to: "第二章第 3 节、第四章第 4 节、第七章第 7 节"
+    why: "四条都保留，放到各自要验证的数字旁边。"
+  - item: "EMA 的一步手算（d = 0.9，0.50 与 0.60）"
+    status: 合并
+    to: "第六章第 1 节的五步例子"
+    why: "一步看不出影子落在后面。"
+  - item: "完整的影子加默认配置 80.7 GiB，超过一张 80 GB 的卡"
+    status: 删了
+    why: "原来的峰值 36.4 GiB 把梯度也算进了反向开始那一刻。按《冻结模块放在哪》的 33.9 GiB 是 78.2 GiB，几乎占满；放不下的是 foreach 的临时张量。"
