@@ -1,14 +1,14 @@
 ---
 layout: post
 series: training-data-engineering
-title: "训练数据工程（04）：交付给训练——分片、混合、流式读取与断点续读"
+title: "训练数据工程（05）：交付给训练——分片、混合、流式读取与断点续读"
 subtitle: "Delivering Data to Training: Sharding, Mixing, Streaming and Resuming"
 tags: [Data Pipeline, Training, Megatron, Energon, Streaming, Checkpoint, AI, AI-Infra]
 catalog: true
 date: 2026-10-23
 ---
 
-前三篇的产出是三份 Parquet：CC-MAIN-2024-10 去重后的网页主体、其中教育价值分 3 分及以上的高分子集、用 SmolLM2-1.7B 改写出的合成数据。训练任务不直接读 Parquet：Megatron 要 `.bin` / `.idx`，MosaicML Streaming 要 MDS 分片，Energon 要带索引的分片或 `.bin` / `.idx`。从 Parquet 到训练分片要经过一次 tokenize 与写出。
+网页这条线的产出是三份 Parquet：CC-MAIN-2024-10 去重后的网页主体、其中教育价值分 3 分及以上的高分子集、用 SmolLM2-1.7B 改写出的合成数据。[《把 PDF 变成训练文本》](/pdf-to-training-text-cpu-extraction-and-gpu-ocr.html)产出的 PDF 文本是另一份来源，交接方式相同，本篇的账只算网页这三份。训练任务不直接读 Parquet：Megatron 要 `.bin` / `.idx`，MosaicML Streaming 要 MDS 分片，Energon 要带索引的分片或 `.bin` / `.idx`。从 Parquet 到训练分片要经过一次 tokenize 与写出。
 
 写出之后还有两件事要定。一是三份数据的比例在哪一层实现：离线混成一份，还是训练时按权重读。二是数据位置怎样记：训练要跑几周，中间会中断几十次，可能少了一台机器，也可能中途加进一份新数据，恢复以后读到的应当还是原来计划里的那批样本。
 
@@ -80,7 +80,7 @@ Table: 本文的章节安排
 
 ### 1. 三份产出
 
-前三篇的产出如下。token 数按 GPT-2 tokenizer 计（FineWeb 公布的口径），换成目标模型的 tokenizer 后会有出入，本篇假设数量不变。
+三份产出如下。token 数按 GPT-2 tokenizer 计（FineWeb 公布的口径），换成目标模型的 tokenizer 后会有出入，本篇假设数量不变。
 
 | 产出 | 来自 | 文档数 | token 数 | 每篇平均 token |
 |---|---|---|---|---|

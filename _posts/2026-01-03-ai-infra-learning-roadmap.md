@@ -385,7 +385,7 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 > **训练样本怎样用 GPU 加工出来，又怎样不间断地喂给训练？**
 
-只讲与计算栈直接相关的四步：CPU 与 GPU 混合的数据流水线（以 Ray Data 为例，含 GPU 打分）、用 GPU 去重、合成数据的批量生成、交付给训练（分片、混合、流式读取与断点续读）。数据怎么选、怎么配比由算法地图的[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)讲；Kafka、Flink、数据湖与通用的 Spark 内容在架构视图上标了位置，但不写。
+只讲与计算栈直接相关的五步：CPU 与 GPU 混合的数据流水线（以 Ray Data 为例，含 GPU 打分）、用 GPU 去重、合成数据的批量生成、把 PDF 变成训练文本（先分流，再分别走 CPU 抽取与 GPU OCR）、交付给训练（分片、数据版本、混合、流式读取与断点续读）。数据怎么选、怎么配比由算法地图的[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)讲；Kafka、Flink、数据湖与通用的 Spark 内容在架构视图上标了位置，但不写。
 
 ### 横切：每一块都用得上的方法
 
