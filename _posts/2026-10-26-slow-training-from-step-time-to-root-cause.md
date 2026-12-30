@@ -63,7 +63,7 @@ Table: 本文的章节安排
 ### 2. 本篇接在哪里
 
 - 一份 trace 怎样拆成七项损失，见[《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html#二七项各在时间线上什么样)；本篇从「哪一项变大了」接着往下追到机器和进程。
-- 碎片、日志、数据队列、降频这四个嫌疑，见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#5-渐渐变慢三天里从-12-秒到-135-秒)；本篇第七章讲四个都排除以后怎么办。
+- 渐渐变慢的六种常见原因（显存碎片、日志过多、数据源变慢、降频、checkpoint 变慢、主机内存泄漏），见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#5-渐渐变慢三天里从-12-秒到-135-秒)；本篇第七章讲这些都排除以后怎么办。
 - 慢卡的成因表和两种检测器，见[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html#三慢的卡定位是谁为什么慢)；本篇第三章直接用检测结果。
 - 通信本身慢，进[《NCCL 测试、调优与排查 hang》](/nccl-tests-tuning-and-debugging-hangs.html#九决策树)的「慢」那棵树；本篇第六章只负责判断该不该进。
 - 样本轻重不均的判别，见[《多模态训练的配置与排障》](/multimodal-training-configuration-and-troubleshooting.html#六常见问题的信号与排查路径)。
@@ -420,7 +420,7 @@ GPU 上的每个 kernel 都要由 CPU 上的线程提交。CPU 这边晚了，GP
 - kernel 之间的空隙变多，或者每次都晚一点进入集合通信。
 - 网络没有重传，磁盘延迟正常。
 
-碎片、日志太多、数据队列、降频这四个常见嫌疑，查法见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#5-渐渐变慢三天里从-12-秒到-135-秒)。下面讲四个都排除以后还慢的情况。
+先排除六种常见原因：显存碎片、日志过多、数据源变慢、降频、checkpoint 变慢、主机内存泄漏，查法见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#5-渐渐变慢三天里从-12-秒到-135-秒)。下面讲这些都排除以后还慢的情况。
 
 ### 2. 通信线程被中断挤走
 
