@@ -5,7 +5,7 @@ title: "PyTorch 深度实践（12）：分布式 PyTorch（上）——DDP 与 F
 subtitle: "Distributed PyTorch, Part 1: DDP and FSDP2, the Computation Stays Whole"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 > **更新 @2026-12-29**：本文的 PyTorch 源码引用与行为以 v2.16.0 为准。
@@ -635,7 +635,19 @@ DDP 复制了参数、梯度和优化器状态，每个 rank 的静态显存与�
 > model.register_comm_hook(state=None, hook=default_hooks.bf16_compress_hook)   # 梯度转成 bf16 再归约，通信量减半
 > ```
 >
-> 同一目录下还有 PowerSGD 低秩近似（`powerSGD_hook`），压缩得更多，但有精度代价，用于跨数据中心、以太网这类带宽很小的场景。一个 DDP 实例只能注册一个 hook。
+> bf16 的办法几乎不损失精度。带宽再小，例如跨数据中心或走以太网，可以用 PowerSGD：把梯度矩阵近似成两个小矩阵的乘积，只传这两个小矩阵。一个 1000 × 1000 的梯度有 100 万个数，取秩为 1 时只传 1000 + 1000 = 2000 个。代价是压缩有损，要确认精度还能接受：
+>
+> ```python
+> from torch.distributed.algorithms.ddp_comm_hooks import powerSGD_hook
+> state = powerSGD_hook.PowerSGDState(
+>     process_group=None,
+>     matrix_approximation_rank=1,   # 秩越小，压缩得越多，误差越大
+>     start_powerSGD_iter=1000,      # 前 1000 步照常归约，训练初期对梯度误差敏感
+> )
+> model.register_comm_hook(state, powerSGD_hook.powerSGD_hook)
+> ```
+>
+> 一个 DDP 实例只能注册一个 hook，两种办法选一种。
 
 ### 4. 三种要小心的用法
 

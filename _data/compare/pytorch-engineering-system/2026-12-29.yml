@@ -62,8 +62,9 @@ removed:
     status: 删了
     why: "总纲已经有源码目录的地图。"
   - item: "test/ 目录导读"
-    status: 删了
-    why: "只对给 PyTorch 提代码的人有用。"
+    status: 挪走
+    to: "《AI-Infra 开源贡献指南（01）：读懂一个百万行的代码库》「用测试当文档」一章"
+    why: "给 PyTorch 提代码、读测试时才用得上。"
   - item: "从源码构建的完整命令、lintrunner"
     status: 删了
     why: "维护扩展和升级 PyTorch 都用不到；什么时候需要自己编，留在一个提示块里。"
