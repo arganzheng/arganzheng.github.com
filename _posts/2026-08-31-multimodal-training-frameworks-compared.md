@@ -1,37 +1,41 @@
 ---
 layout: post
 series: multimodal-training-infra
-title: "多模态与生成模型训练（08）：三个框架的对照——Megatron-Bridge、torchtitan 与 diffusers"
+title: "多模态与生成模型训练（09）：三个框架的对照——Megatron-Bridge、torchtitan 与 diffusers"
 subtitle: "Three Frameworks Compared: One Training Step in Megatron-Bridge, torchtitan and diffusers"
-date: 2026-08-31
+date: 2026-08-31 12:00:00
 tags: [Multimodal, VLM, Diffusion, DiT, Video Generation, Training, torchtitan, Megatron, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-31
 ---
 
-> **更新 @2026-12-29**：torchtitan v0.3.0 → v0.5.0，Megatron-Bridge v0.7.1 → v0.8.0，diffusers v0.40.0 → v0.44.0。变化集中在 torchtitan：FLUX 不再重写训练步，只多一个预处理，因此支持梯度累积；EMA 有了（默认关）；验证与 checkpoint 要自己写进配方，命令行不能改配置字段。
+> **更新 @2026-12-31**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0 与 diffusers v0.44.0，都发布于本文日期之后。Megatron-Bridge 的仓库已归档，v0.8.0 是最后一个版本。
 
-前面几篇讲的机制，每篇末尾都有一张三个框架的对照表：数据管线、分桶与打包、冻结模块的放法，各指向一两个文件。这一篇把这些点连成线：同一个 FLUX.1-dev 的训练步，在三个框架里各从哪里取数据、在哪里编码、在哪里加噪和算 loss、由谁调反向与优化器、在哪里验证和存 checkpoint，最后怎样变回 Hugging Face 的权重。
+前面几篇讲机制时，各指向三个框架里的一两个文件。这一篇把这些点连成线：同一个 FLUX.1-dev 的训练步，在三个框架里各从哪里取数据、在哪里编码、在哪里加噪和算 loss、由谁调反向与优化器、在哪里验证和存 checkpoint，最后怎样变回 Hugging Face 的权重。
 
 - **torchtitan v0.5.0** 的 `flux_dev`：8 张 H100，[FSDP](# "tip: Fully Sharded Data Parallel，完全分片数据并行：参数、梯度、优化器状态按卡切开，用到某层时再 all-gather 收齐。") 分片度 8，每卡 32 个 256² 样本，T5、CLIP、VAE 每步在训练卡上现算；
 - **Megatron-Bridge v0.8.0** 的 `flux_12b_pretrain_2gpu_h100_bf16_config`：1024²，按 README 的命令在 8 卡上跑，[TP](# "tip: Tensor Parallel，张量并行：把一层的权重矩阵按行或列切到多卡，每层前向、反向各做集合通信。") 2 × 数据并行 4，global batch 16，编码离线算好；
 - **diffusers v0.44.0** 的 `train_dreambooth_flux.py`：从 FLUX.1-dev 的权重全量微调，`accelerate` 驱动，编码在训练卡上现算或只算一次。
 
+
 同一个模型，三份代码。Megatron-Bridge 另有 Wan 与 Qwen3-VL 的配方，torchtitan 与 diffusers 都没有，第四章顺着 FLUX 的路径再走一遍这两个。本文的核心问题是：
 
-> **同一个「训一个带冻结编码器的模型」的需求，三个框架各把编码器放在哪、数据管线在哪、并行能做到几维？[^q0] 一个训练步在三个框架里各经过哪些文件和类？[^q1] 训练出来的权重怎样回到 Hugging Face 格式，为什么 Megatron 要把 q、k、v 交错存放？[^q2] 三个框架各适合什么规模的任务？[^q3]**
+> **同一个「训一个带冻结编码器的模型」的需求，三个框架各把编码器放在哪、并行能做到几维？[^q0] 它们各适合什么规模的任务？[^q1]**
 
 > **三个框架的训练目标是同一行公式：$$x_t = (1-\sigma)\,x_0 + \sigma\,\varepsilon$$，目标 $$\varepsilon - x_0$$，MSE。分歧全在这一行之外：编码在训练卡上还是离线，并行用 FSDP 还是 Megatron-Core 的多维切分，一步的代码归框架还是归用户脚本。**
 
+> [!NOTE]
+> **为什么是这三家。**它们正好占住三种做法：PyTorch 原生的切分（torchtitan）、Megatron 的多维切分（Megatron-Bridge）、一个脚本（diffusers）。机制看懂了，别的框架多半是其中两种的组合。Megatron-Bridge 虽已归档，它的代码仍是「多维切分怎样接到多模态模型上」最完整的一份，配方覆盖 FLUX、Wan 与 Qwen3-VL 235B。新开的项目可以看第七章列的 NeMo AutoModel 与 VeOmni。
+
 ## 一、总览
 
-本文按**一个训练步的路径**来组织。第二章先说三个框架相同的骨架和不同的几处，再看三种配置对象；第三到五章各沿这条骨架走一个框架，三章互相独立，可以只读关心的那一个；第六章处理训练之外的一环：权重怎样从 Hugging Face 进来、怎样回去；第七章把十个环节摊成一张对照表；第八章从对照里归纳出分歧点，给出选型表。
+本文按**一个训练步的路径**来组织：先看三家共同的骨架，再各走一遍，最后汇到权重转换与选型。第三到五章互相独立，可以只读关心的那一个。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：从共同骨架出发，三个框架各走一遍，再汇到权重转换、逐环节对照与选型
 flowchart TB
-    C2["<b>共同的骨架与三种配置对象（第二章）</b><br/>• 十个环节、加噪公式都相同<br/>• 同一个任务，写在三种配置对象里"]
+    C2["<b>共同的骨架与三种配置对象（第二章）</b><br/>• 进 DiT 的东西三家一样<br/>• 差别是冻结编码在哪里做、一步的代码归谁"]
     subgraph FW["三个框架各走一遍（第三至五章）"]
         direction TB
         C3["<b>torchtitan（第三章）</b><br/>• 通用训练步，FLUX 只加一个 preprocess_inputs<br/>• 编码器每步现算，FSDP、HSDP、CP"]
@@ -39,16 +43,14 @@ flowchart TB
         C5["<b>diffusers（第五章）</b><br/>• 一个脚本，accelerate 包并行<br/>• EMA（FLUX 脚本没有）、主进程采样验证"]
     end
     C6["<b>Hugging Face 权重怎样进出（第六章）</b><br/>• Megatron 按组交错 q、k、v，再按 TP 切<br/>• torchtitan 拆融合层，diffusers 不用转"]
-    C7["<b>逐环节对照（第七章）</b><br/>• 十个环节 × 三个框架的文件与类<br/>• 用 profiler 把一步对到函数"]
-    C8["<b>分歧点与选型（第八章）</b><br/>• 三种出发点与各自的代价<br/>• 规模、并行维度、上手成本、适合的任务"]
+    C7["<b>逐环节对照与选型（第七章）</b><br/>• 能整个放进一张卡做前向反向：diffusers、torchtitan<br/>• 放不进：Megatron-Bridge 的 TP、PP、CP、EP<br/>• 同类框架：NeMo AutoModel、VeOmni"]
     C2 -- "骨架落在纯 PyTorch 上" --> C3
     C2 -- "骨架落在 Megatron-Core 上" --> C4
     C2 -- "骨架写在一个脚本里" --> C5
     C3 -- "DCP 与 HF 互转" --> C6
     C4 -- "torch_dist 与 HF 互转" --> C6
     C5 -- "本身就是 HF 格式" --> C6
-    C6 -- "把各环节摊开" --> C7
-    C7 -- "归纳分歧" --> C8
+    C6 -- "把各环节摊开，归纳分歧" --> C7
     classDef base fill:#eceff1,stroke:#607d8b;
     classDef fw fill:#e3f2fd,stroke:#1565c0;
     classDef hf fill:#fff8e1,stroke:#f9a825;
@@ -56,51 +58,20 @@ flowchart TB
     class C2 base;
     class C3,C4,C5 fw;
     class C6 hf;
-    class C7,C8 cmp;
+    class C7 cmp;
 ```
-
-**说明**：
-
-- **共同的骨架与三种配置对象**：骨架相同，差异在哪几处；再看同一个训练任务在三个框架里写在哪个配置对象的哪个字段（[第二章](#二共同的骨架与三种配置对象)）。
-- **torchtitan**：通用训练器加一个预处理：构建顺序、一步的代码、并行、验证与 checkpoint（[第三章](#三torchtitan通用训练器加一个预处理)）。
-- **Megatron-Bridge**：配方、provider 与 step 函数，编码离线（[第四章](#四megatron-bridge配方provider-与-step-函数)）。
-- **diffusers**：一个脚本加 accelerate，EMA 与主进程采样验证（[第五章](#五diffusers一个脚本加-accelerate)）。
-- **Hugging Face 权重怎样进出**：权重的进出，以及 Megatron 的 TP 为什么要求 q、k、v 按组交错（[第六章](#六hugging-face-权重怎样进出)）。
-- **逐环节对照**：十个环节的文件与类名对照（[第七章](#七逐环节对照)）。
-- **分歧点与选型**：从对照里归纳分歧点，给出选型表（[第八章](#八分歧点与选型)）。
-
-三个框架的定位先放在这里，各项在正文里展开：
-
-| | torchtitan v0.5.0 | Megatron-Bridge v0.8.0 | diffusers v0.44.0 |
-|---|---|---|---|
-| 是什么 | PyTorch 原生的训练框架，模型一个目录 | Megatron-Core 之上的配方库与 Hugging Face 转换层 | 扩散模型库，训练是 `examples/` 下的单文件脚本 |
-| 本文的 FLUX 入口 | `torchtitan/models/flux/` | `recipes/flux/`、`diffusion/models/flux/` | `examples/dreambooth/train_dreambooth_flux.py` |
-| 还有的多模态配方 | —（Qwen3.5 有带视觉编码器的模型代码，没有给训练配方） | Qwen3-VL、Wan、Qwen3.5-VL 等 | 多种 DreamBooth / LoRA、SDXL、FLUX.2 脚本 |
-| 冻结编码器 | 训练卡上每步现算 | 离线算好（FLUX、Wan），VLM 用冻结开关 | 训练卡上现算，或只算一次后删掉 |
-| 并行 | FSDP、[HSDP](# "tip: Hybrid Sharded Data Parallel：机内 FSDP 分片、机间复制，跨机只同步梯度。")、[CP](# "tip: Context Parallel，上下文并行：把一条序列按 token 切到多卡，attention 时交换 K、V。") | 数据并行（分布式优化器）、TP、[SP](# "tip: Sequence Parallel，序列并行：在 TP 组内把 LayerNorm、dropout 等按序列维切开，配合 TP 省激活。")、[PP](# "tip: Pipeline Parallel，流水线并行：按层把模型切成几段放在不同的卡上，用 micro-batch 填满流水线。")、CP、[EP](# "tip: Expert Parallel，专家并行：MoE 的各个专家放在不同的卡上，token 经 all-to-all 发到所在的卡。") | 由 accelerate 配置决定：[DDP](# "tip: Distributed Data Parallel，数据并行：每卡一份完整模型，反向后对梯度做 all-reduce。")、DeepSpeed、FSDP |
-| [EMA](# "tip: Exponential Moving Average，指数滑动平均：训练时另存一份参数的滑动平均，生成时用它。") | `optim.ema`，与 FSDP 同样分片，默认关 | 无 | `EMAModel`（SDXL 等脚本有，FLUX 脚本没有） |
-
-Table: 三个框架的定位对照
-
-| 章 | 主题 | 内容 |
-|---|---|---|
-| 二 | 共同的骨架与三种配置对象 | 十个环节与三家的差异<br/>三个配置对象 |
-| 三 | torchtitan | 构建顺序<br/>`preprocess_inputs` 与通用的训练步<br/>并行：FSDP、HSDP、CP<br/>验证、checkpoint 与 EMA |
-| 四 | Megatron-Bridge | 配方与 `ConfigContainer`<br/>provider<br/>`forward_backward_func` 与 step 函数<br/>离线编码与 Energon<br/>Qwen3-VL 的冻结开关<br/>验证与 checkpoint |
-| 五 | diffusers | `main(args)` 的结构<br/>循环体<br/>冻结编码器与精度<br/>EMA 与验证<br/>accelerate 的并行 |
-| 六 | Hugging Face 权重怎样进出 | 三种做法<br/>按组交错的 QKV<br/>拆开融合的投影 |
-| 七 | 逐环节对照 | 十个环节的文件与类<br/>用 profiler 对函数 |
-| 八 | 分歧点与选型 | 出发点与代价<br/>选型表<br/>按任务选 |
-| 九 | 本文小结 |  |
-| 十 | 自测 | 6 道题 |
-
-Table: 本文的章节安排
 
 ## 二、共同的骨架与三种配置对象
 
+> **同一个训练步，在三个框架里各由谁推动？[^q2]**
+
 ### 1. 骨架相同：十个环节，同一行加噪公式
 
-生成模型的一个训练步有十个环节：取数据、冻结编码、加噪、前向、loss、反向、优化器、EMA、验证、checkpoint。逐项的说明，以及三个框架加噪与 loss 的代码，在[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)的[「一个训练步的十个环节」](/multimodal-training-workload-anatomy-and-cost-ledger.html#二一个训练步的十个环节)一章。本篇看三家的差异，落在这几处：
+生成模型的一个训练步有十个环节：取数据、冻结编码、加噪、前向、loss、反向、优化器、EMA、验证、checkpoint。逐项的说明，以及三个框架加噪与 loss 的代码，在[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)的[「一个训练步的十个环节」](/multimodal-training-workload-anatomy-and-cost-ledger.html#二一个训练步的十个环节)一章。拿一张 256² 的图和一句话，看它在三家里各走过哪些地方：
+
+![一张 256² 的图和一句话，在三个框架里走到哪](/img/in-post/multimodal-training-frameworks-compared-same-sample.svg)
+
+差异落在这几处：
 
 1. **冻结编码放在哪**：训练卡上每步现算，还是离线算好；
 2. **加噪与 loss 归谁管**：模型的预处理方法、step 函数，还是用户脚本；
@@ -219,8 +190,8 @@ loss.backward()
 `FluxModel.parallelize` 按固定顺序给 DiT 加三样东西：
 
 1. **激活重算**：19 个 double block、38 个 single block 各包一层 `checkpoint`，全量重算，没有「只存一部分」的策略；
-2. **CP**：每个 block 的 attention 在 CP 组内 all-gather 图文序列的 K、V；
-3. **FSDP**：对四个输入投影、每个 block、最后一层、根各 `fully_shard` 一次；数据并行再分出一维复制就是 HSDP。
+2. **[CP](# "tip: Context Parallel，上下文并行：把一条序列按 token 切到多卡，attention 时交换 K、V。")**：每个 block 的 attention 在 CP 组内 all-gather 图文序列的 K、V；
+3. **FSDP**：对四个输入投影、每个 block、最后一层、根各 `fully_shard` 一次；数据并行再分出一维复制就是 [HSDP](# "tip: Hybrid Sharded Data Parallel：机内 FSDP 分片、机间复制，跨机只同步梯度。")。
 
 **模型不编译**：标准训练器只能编译 loss 函数（`model.local_compile.regions = ["loss"]`，默认不开），DiT 的 block 以 eager 方式运行。
 
@@ -316,7 +287,7 @@ Table: Megatron-Bridge FLUX 配方在 8 张 H100 上的每卡账（按公式估�
 
 ### 2. provider：模型结构与并行度在同一个 dataclass 里
 
-provider 是 Megatron-Bridge 的核心对象。它同时继承两个类：Megatron-Core 的 `TransformerConfig`（层数、宽度、头数、TP / PP / CP 大小、重算方式等几百个字段）和 Bridge 的 `ModelProviderMixin`（`provide()` 与 `provide_distributed_model()` 两个方法）。Wan 的 provider：
+**provider 是一份会造模型的配置**：字段写明模型多大、怎样切，调它的 `provide()` 就得到本 rank 该有的那一段模型。它同时继承两个类：Megatron-Core 的 `TransformerConfig`（层数、宽度、头数、TP / PP / CP 大小、重算方式等几百个字段）和 Bridge 的 `ModelProviderMixin`（`provide()` 与 `provide_distributed_model()` 两个方法）。Wan 的 provider：
 
 ```python title="megatron/bridge/diffusion/models/wan/wan_provider.py：WanModelProvider（v0.8.0，节选）"
 @dataclass
@@ -365,6 +336,16 @@ flowchart TB
 - **反向与 micro batch 循环归 Megatron-Core**：step 函数只做前向，返回输出和一个 `loss_func`，什么时候调 `loss_func`、什么时候 backward、PP 时怎样在各段之间传激活，都由 `forward_backward_func` 决定。
 
 ### 3. 一步：forward_backward_func 调 step 函数
+
+写过普通训练循环的人会期待 step 函数直接返回 loss。Megatron 的 step 函数返回的是**一个张量和一个函数**，原因在流水线：模型切成几段放在不同的卡上，只有最后一段算得出 loss，前面几段手里只有中间激活。
+
+![step 函数为什么返回一个函数，而不是 loss](/img/in-post/multimodal-training-frameworks-compared-step-closure.svg)
+
+**说明**：
+
+- 每一段都调同一个 step 函数，它只做自己这一段的前向；
+- 框架看这是第几段：不是最后一段，就把激活发给下一段；是最后一段，才调 loss 函数，然后开始反向；
+- FLUX 的配方 PP 是 1，只有一段，它既是第一段也是最后一段，走的还是同一套接口。
 
 `FluxForwardStep.__call__` 的主体：
 
@@ -571,6 +552,8 @@ Table: diffusers 全量微调 FLUX.1-dev 时 accelerate 三种包装的每卡训
 
 ## 六、Hugging Face 权重怎样进出
 
+> **训练出来的权重怎样回到 Hugging Face 格式？为什么 Megatron 要把 q、k、v 交错存放？[^q3]**
+
 ### 1. 三种做法
 
 三个框架的模型类不同，权重的进出也不同：
@@ -612,8 +595,13 @@ for i in range(num_query_groups):
 **说明**：
 
 1. **TP 沿 dim 0 等分 `linear_qkv`**：列并行的线性层把输出维切成 TP 份，rank $$r$$ 拿第 $$r$$ 段。按组交错之后，TP 4 的每一段正好是两个完整的组：8 个 q 头和它们共用的 2 组 k、v，各 rank 的 attention 不需要和别的 rank 交换任何东西；
-2. **不交错会怎样**：如果直接把 q、k、v 首尾相接成 `[q | k | v]` 再切 4 份，q 占前 4096 行，rank 0、1 拿到的全是 q，rank 2 是 1024 行 q 加 512 行 k，rank 3 是 512 行 k 加 1024 行 v，没有一个 rank 能独立算 attention；
-3. **TP 大小受 KV 头数约束**：Megatron-Core 的 `TransformerConfig` 要求 KV 头数与 TP 大小一个整除另一个；TP 大于 KV 头数时每个 rank 拿一整组、k、v 在几个 rank 上重复。换 TP 大小不用重新转换：转换只做交错，按 TP 切分发生在加载时。
+2. **TP 大小受 KV 头数约束**：Megatron-Core 的 `TransformerConfig` 要求 KV 头数与 TP 大小一个整除另一个；TP 大于 KV 头数时每个 rank 拿一整组、k、v 在几个 rank 上重复。换 TP 大小不用重新转换：转换只做交错，按 TP 切分发生在加载时。
+
+不交错会怎样，把 48 个头排开就能看到：
+
+![q、k、v 直接相接再切，没有一张卡能单独算](/img/in-post/multimodal-training-frameworks-compared-qkv-cut.svg)
+
+首尾相接成 `[q | k | v]` 再切 4 份，每份 1536 行。q 占前 4096 行，所以 rank 0、1 拿到的全是 q，rank 2 是 1024 行 q 加 512 行 k，rank 3 是 512 行 k 加 1024 行 v。
 
 ### 3. torchtitan 拆开融合的投影
 
@@ -629,7 +617,9 @@ torchtitan 的 FLUX 用的是 BFL 原始实现的结构：single block 把 q、k
 2. **Megatron 按 query group 交错 q、k、v**，让 TP 沿 dim 0 等分时每个 rank 拿到完整的组；FSDP 的分片只是存储，不需要对齐语义边界。
 3. **转换只覆盖训练的模型**：导出后要和原来的 VAE、文本编码器、调度器拼回一个完整的 pipeline。
 
-## 七、逐环节对照
+## 七、逐环节对照与选型
+
+> **有一个新任务，按什么判断该用哪个框架？[^q4]**
 
 ### 1. 十个环节在三个框架里的位置
 
@@ -652,43 +642,22 @@ torchtitan 的 FLUX 用的是 BFL 原始实现的结构：single block 把 q、k
 
 Table: 一个训练步的各环节在三个框架里的文件与类
 
-### 2. 实践：用 profiler 把一步对到函数
-
-有 8 张 H100 的读者，可以在三个框架里各采一步的时间线，把上表的每一行对到 profiler 里的一段：
-
-1. **torchtitan**：在自己的配方函数里设 `config.profiler = Profiler.Config(trace=KinetoTraceProfiler.Config(freq=100))`（两个类在 `torchtitan/observability/profiler.py`），trace 写在输出目录的 `profiling/traces/` 下。在 trace 里找 T5 前向那一段的 NCCL all-gather 是否与计算重叠，`preprocess_data` 占一步的几成；
-2. **Megatron-Bridge**：在 `run_recipe.py` 的命令后加 `profiling.use_pytorch_profiler=true profiling.profile_step_start=10 profiling.profile_step_end=12`，看一步里 4 个 micro batch 的前向与反向，以及 `FlowMatchingPipeline.step` 里 `.item()` 造成的同步空隙；
-3. **diffusers**：脚本没有内置 profiler，在训练循环外包一层 `torch.profiler.profile(schedule=torch.profiler.schedule(wait=5, warmup=2, active=2))`，每步末尾调 `prof.step()`；看 VAE 编码、transformer 前向反向、优化器各占多少，以及验证那一轮其他进程在 all-reduce 处等了多久。
-
-三者都用 MFU 0.4 的口径估过一步时间（第三、四章），把实测时间与估算对比，差距大的那一段就是该优化的地方。
-
-## 八、分歧点与选型
-
-### 1. 三种取向来自三种出发点
-
-| | torchtitan | Megatron-Bridge | diffusers |
-|---|---|---|---|
-| 出发点 | 用 PyTorch 原生原语（FSDP2、DTensor、DCP、compile）展示可组合的大规模训练 | 把 Megatron-Core 的大规模训练能力开放给 Hugging Face 上的模型 | 让用户在一两张卡上微调 Hugging Face 上的扩散模型 |
-| 一步的代码归谁 | 通用训练引擎；模型只实现 `preprocess_inputs` | 用户传入的 step 函数，循环归 Megatron-Core | 用户脚本 |
-| 编码器放在哪 | 训练卡上，每步现算 | 离线；VLM 的 ViT 在模型里 | 训练卡上，能省就省 |
-| 并行 | FSDP、HSDP、CP | DP、TP、SP、PP、CP、EP，全部可组合 | 由 accelerate 决定，只有数据并行一维 |
-| 付出的代价 | 编码器占训练卡的显存与时间；FLUX 没接 TP、PP；验证、checkpoint、EMA 都要自己写进配方 | 上手要懂 provider、TP 布局、step 函数、Megatron-Core 的 micro batch 调度；扩散配方默认不做 CFG 置空、无 EMA、无采样验证 | 不能把一个模型切到多卡算；每个脚本各写一遍，同一个机制在不同脚本里实现不一 |
-
-Table: 三个框架的出发点与代价
-
-### 2. 选型表
+### 2. 三种出发点，各自的代价
 
 | 维度 | torchtitan v0.5.0 | Megatron-Bridge v0.8.0 | diffusers v0.44.0 |
 |---|---|---|---|
+| 出发点 | 用 PyTorch 原生原语（FSDP2、DTensor、DCP、compile）展示可组合的大规模训练 | 把 Megatron-Core 的大规模训练能力开放给 Hugging Face 上的模型 | 让用户在一两张卡上微调 Hugging Face 上的扩散模型 |
+| 一步的代码归谁 | 通用训练引擎；模型只实现 `preprocess_inputs` | 用户传入的 step 函数，循环归 Megatron-Core | 用户脚本 |
+| 多模态配方 | FLUX；Qwen3.5 有带视觉编码器的模型代码，没有给训练配方 | FLUX、Wan、Qwen3-VL、Qwen3.5-VL 等 | 多种 DreamBooth / LoRA、SDXL、FLUX.2 脚本 |
 | 规模 | 单机到几台机：12B DiT FSDP 8 每卡训练状态约 22 GiB | 几卡到几百卡：Qwen3-VL 235B 配方 256 卡，Wan 14B 一条序列用满 8 卡 | 单卡到单机：多数是 LoRA；全量微调 12B 要 ZeRO-2 以上 |
-| 并行维度 | FSDP、HSDP、CP（FLUX） | DP（分布式优化器）、TP、SP、PP / VPP、CP、EP、Megatron FSDP | DDP、DeepSpeed ZeRO、FSDP |
-| 冻结编码器 | 训练卡上现算，T5 FSDP 分片 | 离线算好；VLM 冻结开关 | 现算、编码一次、offload、FSDP、远程 |
+| 并行维度 | FSDP、[HSDP](# "tip: Hybrid Sharded Data Parallel：机内 FSDP 分片、机间复制，跨机只同步梯度。")、[CP](# "tip: Context Parallel，上下文并行：把一条序列按 token 切到多卡，attention 时交换 K、V。")（FLUX） | DP（分布式优化器）、TP、[SP](# "tip: Sequence Parallel，序列并行：在 TP 组内把 LayerNorm、dropout 等按序列维切开，配合 TP 省激活。")、[PP](# "tip: Pipeline Parallel，流水线并行：按层把模型切成几段放在不同的卡上，用 micro-batch 填满流水线。") / VPP、CP、[EP](# "tip: Expert Parallel，专家并行：MoE 的各个专家放在不同的卡上，token 经 all-to-all 发到所在的卡。")、Megatron FSDP，可以组合 | 由 accelerate 决定：[DDP](# "tip: Distributed Data Parallel，数据并行：每卡一份完整模型，反向后对梯度做 all-reduce。")、DeepSpeed ZeRO、FSDP，只有数据并行一维 |
+| 冻结编码器 | 训练卡上每步现算，T5 用 FSDP 分片 | 离线算好；VLM 的 ViT 在模型里，用冻结开关 | 训练卡上，能省就省：编码一次、offload、FSDP、远程 |
 | 数据 | HF datasets 流式读 WebDataset | Energon 索引、打包；VLM 可用 HF datasets | HF datasets 或图像目录，分桶（部分脚本） |
-| EMA 与采样验证 | 都有，默认都关；验证不会换上 EMA 权重 | 都没有，只有验证 loss | 采样验证都有；EMA 是 SDXL 等脚本有，FLUX 脚本没有 |
+| [EMA](# "tip: Exponential Moving Average，指数滑动平均：训练时另存一份参数的滑动平均，生成时用它。") 与采样验证 | 都有，默认都关；验证不会换上 EMA 权重 | 都没有，只有验证 loss | 采样验证都有；EMA 是 SDXL 等脚本有，FLUX 脚本没有 |
 | 上手成本 | 中：纯 PyTorch，`models/flux/` 约 4,200 行 | 高：Megatron-Core、Transformer Engine、配方体系，推荐在 NVIDIA 容器里跑 | 低：一个 1,870 行的脚本，改命令行参数 |
-| 适合的任务 | 读懂机制；中等规模文生图预训练；试验新的 PyTorch 并行原语 | 大规模 VLM 与视频 DiT 预训练；MoE；需要 TP、PP、CP 的场景 | 微调、LoRA、DreamBooth；小数据集上的快速试验 |
+| 付出的代价 | 编码器占训练卡的显存与时间；FLUX 没接 TP、PP；验证、checkpoint、EMA 都要自己写进配方 | 上手要懂 provider、TP 布局、step 函数、micro batch 调度；扩散配方默认不做 CFG 置空、无 EMA、无采样验证；仓库已归档 | 不能把一个模型切到多卡算；每个脚本各写一遍，同一个机制在不同脚本里实现不一 |
 
-Table: 三个框架的选型表
+Table: 三个框架的出发点、能力与代价
 
 ### 3. 按任务选
 
@@ -699,22 +668,56 @@ Table: 三个框架的选型表
 | 训视频 DiT，一条样本几万 token | Megatron-Bridge | 要 CP 与打包；Wan 配方离线编码、Energon 打包、TP × CP 都是现成的 |
 | VLM 分阶段训练（先训 merger，再全量） | Megatron-Bridge | provider 的三个冻结开关，`AutoBridge` 从 Hugging Face 直接起步 |
 | MoE 的 VLM（30B-A3B、235B） | Megatron-Bridge | 只有它有 VLM 的 EP 与 PP 组合配方；torchtitan 的 Qwen3.5 有带视觉编码器的 MoE 模型代码，README 写明没有给训练配方 |
+| 把训好的模型蒸馏成少步 | FastGen 或 FastVideo | 三家都没有 DMD 一类的训练，见[《步数蒸馏训练》](/few-step-distillation-training-three-networks.html) |
 | 研究一种新的并行或编译方式 | torchtitan | 每一层都是 PyTorch 原语，改一处就能看到效果 |
 
 Table: 按任务选框架
 
 这几个选择背后是同一个判断：**模型能不能整个放进一张卡做前向和反向**。能（加 FSDP 分片状态）就不需要 Megatron-Core 的多维切分，torchtitan 与 diffusers 的简单就是优势；不能（视频的长序列、几百 B 的 MoE），TP、PP、CP、EP 就是必需的，Megatron-Bridge 的复杂是为这个付的。
 
-## 九、本文小结
+### 4. 同类框架：NeMo AutoModel 与 VeOmni
+
+这两个框架走的是中间路线：模型直接用 Hugging Face 上的类，不转权重；并行用 PyTorch 原生的 FSDP2，再补上序列并行与专家并行。
+
+| | NeMo AutoModel v0.7.0 | VeOmni v0.1.15 |
+|---|---|---|
+| 谁在做 | NVIDIA | 字节跳动 Seed |
+| 并行 | FSDP2、HSDP、Megatron-FSDP，加 TP、CP、SP、PP、EP（各模型支持的维度不同） | FSDP2（可设复制组），加 Ulysses 序列并行、EP |
+| 多模态理解 | Hugging Face 上的多种 VLM | Qwen2 / 2.5 / 3-VL、Qwen3-VL MoE、Qwen Omni 等 |
+| 图像、视频生成 | FLUX、Qwen-Image、Wan2.1、Wan2.2-T2V-A14B、Hunyuan 的预训练与 LoRA | Wan2.1-I2V-14B、Qwen-Image 2.1、LTX-2.3、MiniMax H3 等 |
+| 与正文三家比 | 权重进出像 diffusers，并行接近 Megatron-Bridge | 权重进出像 diffusers，并行像带序列并行的 torchtitan |
+| 适合 | 想直接用 HF 模型、又要多维并行的新项目 | VLM 与全模态模型；要同时支持英伟达卡与昇腾等 NPU |
+
+Table: 两个同类框架（按各自 README 与配方目录整理，没有跑过）
+
+以 VeOmni 的 Wan 配方为例：`ulysses_size: 4`，全局 batch 8、每卡 micro batch 1，4 张卡合训一段视频。同一件事，Megatron-Bridge 写成 TP 2 × CP 4：一个只切序列，一个连权重也切，差别在[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)里算过。
+
+### 5. 在卡上把一步对到函数
+
+有 8 张 H100 的读者，可以在三个框架里各采一步的时间线，把第 1 节那张表的每一行对到 profiler 里的一段：
+
+1. **torchtitan**：在自己的配方函数里设 `config.profiler = Profiler.Config(trace=KinetoTraceProfiler.Config(freq=100))`（两个类在 `torchtitan/observability/profiler.py`），trace 写在输出目录的 `profiling/traces/` 下。在 trace 里找 T5 前向那一段的 NCCL all-gather 是否与计算重叠，`preprocess_data` 占一步的几成；
+2. **Megatron-Bridge**：在 `run_recipe.py` 的命令后加 `profiling.use_pytorch_profiler=true profiling.profile_step_start=10 profiling.profile_step_end=12`，看一步里 4 个 micro batch 的前向与反向，以及 `FlowMatchingPipeline.step` 里 `.item()` 造成的同步空隙；
+3. **diffusers**：脚本没有内置 profiler，在训练循环外包一层 `torch.profiler.profile(schedule=torch.profiler.schedule(wait=5, warmup=2, active=2))`，每步末尾调 `prof.step()`；看 VAE 编码、transformer 前向反向、优化器各占多少，以及验证那一轮其他进程在 all-reduce 处等了多久。
+
+三者都用 MFU 0.4 的口径估过一步时间（第三、四章），把实测时间与估算对比，差距大的那一段就是该优化的地方。
+
+### 6. 小结
+
+1. **判断标准是模型能不能整个放进一张卡做前向和反向**：能，用 diffusers 或 torchtitan；不能，用 Megatron-Bridge 这类多维切分的框架。
+2. **三家的代价各在一处**：torchtitan 要自己写配方，Megatron-Bridge 上手最难，diffusers 切不了一条序列。
+3. **新项目可以看 NeMo AutoModel 与 VeOmni**：直接用 Hugging Face 的模型类，并行比 torchtitan 的 FLUX 多。
+
+## 八、本文小结
 
 1. **一个训练步比 LLM 多四个环节**：冻结编码、采时间步加噪、EMA、采样验证。三个框架的加噪与 loss 是同一行公式，分歧在这一行之外。
 2. **torchtitan**：训练步是通用的，FLUX 只实现 `preprocess_inputs`（编码、加噪、CP 切分），`FluxTrainer` 多建三个冻结编码器；编码器每步在训练卡上现算，T5 FSDP 分片；并行只有 FSDP、HSDP、CP；采样验证与 EMA 都有，默认都关。
 3. **Megatron-Bridge**：配方函数返回 `ConfigContainer`，provider 把模型结构与并行度放在一起，step 函数只管前向与 loss，反向与 micro batch 归 Megatron-Core；扩散模型的编码离线，Wan 打包，Qwen3-VL 用冻结开关；只算验证 loss，无 EMA，FLUX 默认不做 CFG 置空。
 4. **diffusers**：一个脚本、accelerate 包并行；冻结编码器的放法都是命令行开关；有主进程采样验证，EMA 是 SDXL 等脚本有、FLUX 脚本没有；只有数据并行一维。
 5. **权重进出**：diffusers 不转换；torchtitan 拆合融合投影、对调 shift 与 scale；Megatron 按 query group 交错 q、k、v，让 TP 等分时每个 rank 拿到完整的组。
-6. **选型看一个模型能不能整个放进一张卡做前向反向**：能，用 diffusers（微调）或 torchtitan（预训练）；不能，用 Megatron-Bridge。
+6. **选型看一个模型能不能整个放进一张卡做前向反向**：能，用 diffusers（微调）或 torchtitan（预训练）；不能，用 Megatron-Bridge，或同样能多维切分的 NeMo AutoModel、VeOmni。
 
-## 十、自测
+## 九、自测
 
 1. 三个框架里，FLUX 一步训练的加噪公式、目标与 loss 有什么不同？时间步分布呢？
 
@@ -755,10 +758,11 @@ Table: 按任务选框架
 
    <details markdown="1">
    <summary>答案</summary>
-   Megatron-Bridge 的 Wan 14B 配方：8 卡 TP 2 × CP 4，开 SP 与全量重算，Energon 在线打包，编码离线。一条样本的激活全量重算也要约 39 GiB，加上训练状态一张卡放不下，必须把序列切到多卡（CP）。torchtitan 的 FLUX 有 CP，但没有视频模型与打包；diffusers 只有数据并行一维，切不了一条序列。详见[第四章](#四megatron-bridge配方provider-与-step-函数)、[第八章](#八分歧点与选型)。
+   Megatron-Bridge 的 Wan 14B 配方：8 卡 TP 2 × CP 4，开 SP 与全量重算，Energon 在线打包，编码离线。一条样本的激活全量重算也要约 39 GiB，加上训练状态一张卡放不下，必须把序列切到多卡（CP）。torchtitan 的 FLUX 有 CP，但没有视频模型与打包；diffusers 只有数据并行一维，切不了一条序列。详见[第四章](#四megatron-bridge配方provider-与-step-函数)、[第七章](#七逐环节对照与选型)。
    </details>
 
 [^q0]: 编码器：torchtitan 放在训练卡上每步现算，T5 按 block 用 FSDP 分片、CLIP 与 VAE 每卡一份；Megatron-Bridge 的 FLUX 与 Wan 在训练前离线算好，训练进程不加载编码器，Qwen3-VL 的 ViT 在模型里、用 provider 的 `freeze_*` 开关冻结；diffusers 放在训练卡上，只有一个 prompt 时编码一次后删掉，FLUX.2 的脚本还有 `--offload`、`--fsdp_text_encoder`、`--remote_text_encoder`。数据管线：torchtitan 用 HF datasets 流式读 WebDataset，在 CPU 上解码裁剪；Megatron-Bridge 用 Energon（WebDataset 加索引），Wan 在线打包；diffusers 读图像目录或 HF datasets。并行：torchtitan 的 FLUX 有 FSDP、HSDP、CP 三种；Megatron-Bridge 有数据并行（分布式优化器）、TP、SP、PP、CP、EP，可以全部组合；diffusers 由 accelerate 决定，只有数据并行一维（DDP、DeepSpeed ZeRO、FSDP）。详见[第三章](#三torchtitan通用训练器加一个预处理)、[第四章](#四megatron-bridge配方provider-与-step-函数)、[第五章](#五diffusers一个脚本加-accelerate)。
-[^q1]: torchtitan：`Trainer.train` → `Trainer.train_step` → `TrainingEngine.forward_backward`（先调 `FluxModel.preprocess_inputs`：`preprocess_data` 编码，`torch.rand` 采 σ 加噪，CP 切分；再 `FluxModel` 前向，`MSELoss`，`backward`）→ `optim_step`（优化器、学习率调度、EMA）→ `save_checkpoint`（DCP）→ `FluxValidator.validate`，后两步和 EMA 要在配方里配上才有。Megatron-Bridge：`run_recipe.py` → `pretrain` → `setup`（`provide_distributed_model`）→ `train` → `train_step` → Megatron-Core 的 `forward_backward_func` → 每个 micro batch 调 `FluxForwardStep.__call__`（`flux_data_step`，`FlowMatchingPipeline.step`，返回 `masked_next_token_loss`）→ 分布式优化器 step → `evaluate_and_print_results`、`save_checkpoint`（torch_dist）。diffusers：`train_dreambooth_flux.py` 的 `main(args)` → `accelerator.prepare` → 循环里 `accelerator.accumulate`（`vae.encode`，`compute_density_for_timestep_sampling`，`FluxTransformer2DModel` 前向，MSE，`accelerator.backward`，`optimizer.step`）→ `accelerator.save_state` → 主进程 `log_validation`。详见[第二章](#二共同的骨架与三种配置对象)、[第七章](#七逐环节对照)。
-[^q2]: diffusers 训练的就是 Hugging Face 上那个类，`save_pretrained` 直接是原格式。torchtitan 用 `FluxStateDictAdapter`：改名，把融合的 `qkv` 与 single block 的 `linear1` 按 `[3072, 3072, 3072, 12288]` 拆成 `to_q`、`to_k`、`to_v`、`proj_mlp`，最后一层 adaLN 的 shift 与 scale 对调；`initial_load_in_hf` 与 `last_save_in_hf` 控制进出。Megatron-Bridge 用 `MegatronModelBridge` 的映射表，FLUX、Wan 用 `convert_checkpoints.py import / export`，VLM 可直接从 HF 目录加载，训练中 `also_save_hf_checkpoint` 另存一份；导出只含 DiT，要和原 pipeline 的其余组件拼回去。交错的原因：TP 沿 dim 0 等分 `linear_qkv`，按 query group 交错成 `[4 个 q 头, k, v] × 8` 之后，TP 4 的每一段正好是两个完整的组，各 rank 的 attention 互不依赖；首尾相接存放的话，rank 0、1 全是 q，rank 2 是 q 与 k 各一截，rank 3 是 k 的后半与全部 v，没法算。FSDP 的分片只是存储，前向前收齐，所以 torchtitan 不需要对齐。详见[第六章](#六hugging-face-权重怎样进出)。
-[^q3]: Megatron-Bridge 适合模型放不进一张卡做前向反向的任务：大规模 VLM（Qwen3-VL 235B 配方 256 卡）、MoE（要 EP 与 PP）、视频 DiT（Wan 14B 一条序列 TP 2 × CP 4 用满 8 卡），代价是上手成本最高，扩散配方没有 EMA 与采样验证、默认不做 CFG 置空。torchtitan 适合单机到几台机、FSDP 能放下的文生图预训练（12B DiT FSDP 8 每卡约 22 GiB）与读懂机制、试验 PyTorch 原生并行，代码短，EMA 与采样验证现成（默认关），但 FLUX 没有 TP、PP。diffusers 适合微调、LoRA、DreamBooth，冻结编码器的省显存开关最全、输出直接可用，只有数据并行一维，全量微调 12B 要 ZeRO-2 以上。详见[第八章](#八分歧点与选型)。
+[^q1]: Megatron-Bridge 适合模型放不进一张卡做前向反向的任务：大规模 VLM（Qwen3-VL 235B 配方 256 卡）、MoE（要 EP 与 PP）、视频 DiT（Wan 14B 一条序列 TP 2 × CP 4 用满 8 卡），代价是上手成本最高，扩散配方没有 EMA 与采样验证、默认不做 CFG 置空。torchtitan 适合单机到几台机、FSDP 能放下的文生图预训练（12B DiT FSDP 8 每卡约 22 GiB）与读懂机制、试验 PyTorch 原生并行，代码短，EMA 与采样验证现成（默认关），但 FLUX 没有 TP、PP。diffusers 适合微调、LoRA、DreamBooth，冻结编码器的省显存开关最全、输出直接可用，只有数据并行一维，全量微调 12B 要 ZeRO-2 以上。详见[第七章](#七逐环节对照与选型)。
+[^q2]: 三家的分工是「框架循环 + 模型预处理」「框架循环 + step 函数」「全在一个脚本」。**torchtitan** 由通用的 `Trainer.train_step` 推动，引擎先调 `FluxModel.preprocess_inputs`（编码、采 σ 加噪、CP 切分），再前向、`MSELoss`、`backward`、`optim_step`；checkpoint、验证与 EMA 要在配方里配上才有。**Megatron-Bridge** 由 Megatron-Core 的 `forward_backward_func` 推动，它对每个 micro batch 调一次 `FluxForwardStep`（取 latent、加噪、前向，返回张量和 loss 函数），反向与梯度同步都归它。**diffusers** 由 `train_dreambooth_flux.py` 的 `main(args)` 自己推动，编码、加噪、前向、loss 都写在循环里，只有反向与梯度裁剪经过 `accelerator`。详见[第三章](#三torchtitan通用训练器加一个预处理)、[第四章](#四megatron-bridge配方provider-与-step-函数)、[第五章](#五diffusers一个脚本加-accelerate)，文件对照见[第七章](#七逐环节对照与选型)。
+[^q3]: diffusers 训练的就是 Hugging Face 上那个类，`save_pretrained` 直接是原格式。torchtitan 用 `FluxStateDictAdapter`：改名，把融合的 `qkv` 与 single block 的 `linear1` 按 `[3072, 3072, 3072, 12288]` 拆成 `to_q`、`to_k`、`to_v`、`proj_mlp`，最后一层 adaLN 的 shift 与 scale 对调；`initial_load_in_hf` 与 `last_save_in_hf` 控制进出。Megatron-Bridge 用 `MegatronModelBridge` 的映射表，FLUX、Wan 用 `convert_checkpoints.py import / export`，VLM 可直接从 HF 目录加载，训练中 `also_save_hf_checkpoint` 另存一份；导出只含 DiT，要和原 pipeline 的其余组件拼回去。交错的原因：TP 沿 dim 0 等分 `linear_qkv`，按 query group 交错成 `[4 个 q 头, k, v] × 8` 之后，TP 4 的每一段正好是两个完整的组，各 rank 的 attention 互不依赖；首尾相接存放的话，rank 0、1 全是 q，rank 2 是 q 与 k 各一截，rank 3 是 k 的后半与全部 v，没法算。FSDP 的分片只是存储，前向前收齐，所以 torchtitan 不需要对齐。详见[第六章](#六hugging-face-权重怎样进出)。
+[^q4]: 看模型能不能整个放进一张卡做前向和反向。能（训练状态可以用 FSDP 或 ZeRO 分片），就选简单的：在自有图上微调用 diffusers，几十张卡的文生图预训练用 torchtitan。不能，例如视频的一条序列几万 token，或几百 B 的 MoE，就要 TP、PP、CP、EP，用 Megatron-Bridge 的现成配方；它已归档，新项目可以看 NeMo AutoModel 与 VeOmni。步数蒸馏三家都没有，用 FastGen 或 FastVideo。详见[第七章](#3-按任务选)。
