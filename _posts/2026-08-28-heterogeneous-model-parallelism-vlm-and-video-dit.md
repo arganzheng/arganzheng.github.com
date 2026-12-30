@@ -461,7 +461,7 @@ Table: MegatronMIMO 训 Qwen3-VL-30B-A3B 的一种布局（取自 v0.8.0 的示�
 
 Table: Megatron-Bridge v0.8.0 不用流水线并行的 Qwen3-VL 配方（`recipes/qwen_vl/h100/qwen3_vl.py`）
 
-每张卡上都有完整的视觉编码器（或它的 TP 分片），每个 micro-batch 的图像在本卡编码。不均从「流水线里第一段比别的段重」变成「数据并行里有的卡分到的图像多」，后者是[《变长样本》](/variable-length-samples-bucketing-and-packing.html#七按算量而不是按-token-数均衡各卡)按算量打包要解决的问题：各卡只在梯度同步处等一次，而不是每个 micro-batch 都等。代价是模型要靠 TP、EP、FSDP 或分布式优化器放进每组卡，流水线省下的显存要别处出。
+每张卡上都有完整的视觉编码器（或它的 TP 分片），每个 micro-batch 的图像在本卡编码。不均从「流水线里第一段比别的段重」变成「数据并行里有的卡分到的图像多」，后者是[《变长样本》](/variable-length-samples-bucketing-and-packing.html#八让各卡一样忙按算量均衡)按算量打包要解决的问题：各卡只在梯度同步处等一次，而不是每个 micro-batch 都等。代价是模型要靠 TP、EP、FSDP 或分布式优化器放进每组卡，流水线省下的显存要别处出。
 
 ### 4. 三种方案的账
 

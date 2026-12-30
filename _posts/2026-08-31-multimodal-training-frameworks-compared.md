@@ -408,7 +408,7 @@ Table: Megatron-Bridge 三个多模态配方的数据
 
 **说明**：
 
-- **扩散模型的编码一律离线**。训练进程里根本不加载 T5、VAE，训练卡上只有 DiT，代价是存储与每轮固定的裁剪，账在[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html#五编码每步现算还是预先算好)；
+- **扩散模型的编码一律离线**。训练进程里根本不加载 T5、VAE，训练卡上只有 DiT，代价是存储与每轮固定的裁剪，账在[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html#五编码每步现算还是预先算好能省下什么)；
 - **Wan 必须打包**：一条视频几万到十几万 token、各条长度不同，`WanForwardStep` 从 batch 里的 `seq_len_q`、`seq_len_kv` 构出 self-attention 与 cross-attention 两套 `PackedSeqParams`，细节在[《变长样本》](/variable-length-samples-bucketing-and-packing.html#五序列打包把不同形状拼进一条序列)；
 - **Wan 14B 的配方是 8 卡 TP 2 × CP 4**，开 SP 与全量重算，global batch 1：一步只训一条打包好的序列，整台机器都在处理它，数据并行是 1。
 
@@ -498,7 +498,7 @@ for step, batch in enumerate(train_dataloader):
 
 **说明**：
 
-1. [VAE 编码](#df-vae)每步现算，取 `latent_dist.sample()`；`--cache_latents` 一类的缓存在 LoRA 脚本里，见[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html#五编码每步现算还是预先算好)；
+1. [VAE 编码](#df-vae)每步现算，取 `latent_dist.sample()`；`--cache_latents` 一类的缓存在 LoRA 脚本里，见[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html#五编码每步现算还是预先算好能省下什么)；
 2. [guidance](#df-guid)：FLUX.1-dev 是蒸馏过 guidance 的模型，transformer 多一个 guidance 输入，微调时固定传 `--guidance_scale`（默认 3.5）；torchtitan 从头预训练的 `FluxModel` 没有这个输入；
 3. [反向与更新](#df-bwd)写在脚本里，`accelerator.backward` 负责混合精度的缩放与梯度累积，`accumulate` 上下文在累积未满时跳过梯度同步。
 

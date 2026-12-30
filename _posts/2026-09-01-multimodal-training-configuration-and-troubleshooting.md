@@ -250,7 +250,7 @@ def paired_order(n_images, num_epochs, seed=1234):
 **说明**：
 
 - 示意代码省掉了两池样本数不相等时的处理（多出来的样本按比例插进去，或者在下一轮补上），也省掉了把 `order` 包成数据集的那一层；Megatron-Bridge v0.8.0 没有现成的按算量均衡，这一层要自己写。
-- 它解决的是**跨 rank 的不均**；数据不只两类时，用[《变长样本》](/variable-length-samples-bucketing-and-packing.html)第七章的做法：按估算算量（token 数与各图 patch 数）分包、跨 rank 做 [LPT](# "tip: Longest Processing Time first，最长任务优先：任务按耗时从大到小排，每次分给当前总耗时最小的机器")。
+- 它解决的是**跨 rank 的不均**；数据不只两类时，用[《变长样本》](/variable-length-samples-bucketing-and-packing.html)第八章的做法：按估算算量（token 数与各图 patch 数）分包、跨 rank 做 [LPT](# "tip: Longest Processing Time first，最长任务优先：任务按耗时从大到小排，每次分给当前总耗时最小的机器")。
 - 配对还顺带压低了最重的 micro-batch，下一节用得上。
 
 ### 6. 并行方式：TP 2 × DP 4，显存按最重的 micro-batch 算
