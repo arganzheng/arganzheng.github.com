@@ -24,7 +24,7 @@ date: 2026-06-06
 
 ### 1. 本篇的主线
 
-本文按一个 CUDA 程序员迁移时遇到的先后次序组织：先把 CANN 的各层与 CUDA 工具链对上号（第二章），再看硬件上计算单元与核内存储长什么样（第三章），然后逐段读一个 Add 算子（第四章）。读这份代码会卡在两处：核内 buffer 的分配与段间同步（第五章）、数据怎么切给多核和多个 tile（第六章）。往外一层是 host 侧怎么启动、怎么验证（第七章），往上一层是 GEMM 为什么要换成高阶 API（第八章），然后汇总一张概念映射表和迁移清单（第九章）；最后一章把昇腾上手写 Ascend C 之外的几种写法与[《Kernel DSL 的版图——同一个 GEMM 的九种写法》](/kernel-dsl-landscape-one-gemm-nine-ways.html)的版图对上（第十章）。
+本文按一个 CUDA 程序员迁移时遇到的先后次序组织：先把 CANN 的各层与 CUDA 工具链对上号（第二章），再看硬件上计算单元与核内存储长什么样（第三章），然后逐段读一个 Add 算子（第四章）。读这份代码会卡在两处：核内 buffer 的分配与段间同步（第五章）、数据怎么切给多核和多个 tile（第六章）。往外一层是 host 侧怎么启动、怎么验证（第七章），往上一层是 GEMM 为什么要换成高阶 API（第八章），然后汇总一张概念映射表和迁移清单（第九章）；再往后一章把昇腾上手写 Ascend C 之外的几种写法与[《Kernel DSL 的版图——同一个 GEMM 的九种写法》](/kernel-dsl-landscape-one-gemm-nine-ways.html)的版图对上（第十章）；最后一章交代 CANN 9.2 改了哪些名字、多了哪套编程模型，以及正文为什么仍按 8.0.0 那一代的样例讲（第十一章）。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -33,7 +33,7 @@ flowchart TB
     subgraph G1["硬件与工具链的对应（第二、三章）"]
         direction TB
         C2["<b>CANN 的分层（第二章）</b><br/>• 与 CUDA 工具链层层对照<br/>• Kernel Launch 与框架接入两条路都走一遍<br/>• 框架接入：torch_npu 到 aclnn 到算子包，照 vllm-ascend 的目录读"]
-        C3["<b>AI Core（第三章）</b><br/>• Vector 与 Cube 两种计算单元<br/>• 耦合与分离架构：融合算子的中间结果落在哪<br/>• 核内存储 UB、L1、L0 与搬运单元 MTE"]
+        C3["<b>AI Core（第三章）</b><br/>• Vector 与 Cube 两种计算单元<br/>• 耦合与分离模式：融合算子的中间结果落在哪<br/>• 核内存储 UB、L1、L0 与搬运单元 MTE"]
         C2 -->|"工具链对上了，看硬件本身"| C3
     end
     subgraph G2["读一个 Add：代码与它卡住的两处（第四到六章）"]
@@ -52,36 +52,39 @@ flowchart TB
     end
     C9["<b>映射总表与迁移清单（第九章）</b><br/>• 一对一、要改写、没有对应物三类<br/>• 本篇验证做到哪一步"]
     C10["<b>昇腾上的其他写法（第十章）</b><br/>• triton-ascend、TileLang 的昇腾后端、CATLASS<br/>• 和《Kernel DSL 的版图》对上：哪几种写法在这边也有"]
+    C11["<b>CANN 9.2 之后变了什么（第十一章）</b><br/>• 改名：blockDim 到 numBlocks、QuePosition 到 TPosition<br/>• 新增 SIMT 编程模型：昇腾上也有 threadIdx 了<br/>• 正文为什么仍按 8.0.0 那一代的样例讲"]
     C3 -->|"有了硬件图，读一份完整代码"| C4
     C6 -->|"切分方案由 host 算出并传进来"| C7
     C8 -->|"把两边的概念对齐成一张表"| C9
     C9 -->|"手写之外还有哪些选择"| C10
+    C10 -->|"这些写法与术语在最新 CANN 上变了哪些"| C11
     classDef map fill:#e3f2fd,stroke:#1565c0
     classDef code fill:#fff3e0,stroke:#b45309
     classDef out fill:#e8f5e9,stroke:#2e7d32
     class C2,C3,C9 map
     class C4,C5,C6 code
-    class C7,C8,C10 out
+    class C7,C8,C10,C11 out
 ```
 
 **说明**：
 
 - **CANN 的分层**：驱动、运行时、算子库、编译器各层与 CUDA 的对应物；写算子有 Kernel Launch 和框架接入两条路，本篇的样例走前者，框架接入那条路照 `vllm-ascend` 的目录读一遍（[第二章](#二cann-的分层与-cuda-工具链对照)）。
-- **AI Core**：Vector 和 Cube 两种计算单元，各自的输入输出只能放在核内 buffer 里，GM 与核内之间的搬运由独立的 MTE 单元执行；耦合与分离架构决定融合算子的中间结果落在哪（[第三章](#三ai-corevectorcube-与核内的存储层次)）。
+- **AI Core**：Vector 和 Cube 两种计算单元，各自的输入输出只能放在核内 buffer 里，GM 与核内之间的搬运由独立的 MTE 单元执行；耦合与分离模式决定融合算子的中间结果落在哪（[第三章](#三ai-corevectorcube-与核内的存储层次)）。
 - **一个 Add 的全文**：官方样例逐段读，`CopyIn → Compute → CopyOut` 三段代替了 CUDA 里「线程直接读写全局地址」的写法（[第四章](#四一个-add-的全文)）。
 - **TPipe 与 TQue**：`TPipe` 预先划好核内空间，`TQue` 按块发放，`EnQue` / `DeQue` 展开成硬件的 set / wait 信号（[第五章](#五tpipe-与-tque核内-buffer-的分配器与段间同步)）。
 - **切分**：`blockDim` 是核数而不是线程块数；tile 大小受核内空间约束；双缓冲让搬运与计算落到不同单元上；尾块与对齐是样例回避、真实算子必须正面处理的问题（[第六章](#六切分blocktile双缓冲尾块与对齐)）。
 - **host 侧与三种运行模式**：`aclInit`、`aclrtMalloc`、stream 与 CUDA 运行时几乎逐个对应，真实算子的切分在这里算好传进来；同一份 kernel 源码可在 CPU、仿真器和真机上跑（[第七章](#七host-侧与三种运行模式)）。
 - **从 Add 到 Matmul**：Cube 路径多出 L1 与 L0 两级和一套分形布局要求，所以官方给的是 `Matmul` 高阶 API（[第八章](#八从-add-到-matmulcube-与高阶-api)）。
 - **映射总表与迁移清单**：哪些概念一对一搬过来、哪些要改写、哪些在另一边没有对应物，以及本篇的验证做到哪一步（[第九章](#九概念映射总表与迁移清单)）。
-- **昇腾上的其他写法**：`triton-ascend` 把 Triton 编到昇腾，TileLang 有昇腾后端，CATLASS 是对标 CUTLASS 的 C++ 模板库——[《Kernel DSL 的版图——同一个 GEMM 的九种写法》](/kernel-dsl-landscape-one-gemm-nine-ways.html)里的几种写法在这边有对应物（[第十章](#十昇腾上的其他写法tritontilelang-与-catlass)）。
+- **昇腾上的其他写法**：`triton-ascend` 把 Triton 编到昇腾，TileLang 有昇腾后端，CATLASS 是对标 CUTLASS 的 C++ 模板库——[《Kernel DSL 的版图——同一个 GEMM 的九种写法》](/kernel-dsl-landscape-one-gemm-nine-ways.html)里的几种写法在这边有对应物（[第十章](#十昇腾上的其他写法triton-ascendtilelang-与-catlass)）。
+- **CANN 9.2 之后变了什么**：`blockDim` 改名 `numBlocks`、`QuePosition` 改名 `TPosition`、样例换成单文件 `.asc`，并且多出一套有 `threadIdx` 的 SIMT 编程模型；正文为什么仍按 8.0.0 那一代的样例讲，也在这一章交代（[第十一章](#十一cann-92-之后变了什么)）。
 
 本文的章节安排：
 
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | CANN 的分层 | 与 CUDA 工具链的层层对照；Kernel Launch 与框架接入两条路各走一遍 |
-| 三 | AI Core | Vector 与 Cube、耦合与分离架构、核内存储层次与搬运单元 |
+| 三 | AI Core | Vector 与 Cube、耦合与分离模式、核内存储层次与搬运单元 |
 | 四 | 一个 Add 的全文 | 先看切分，再逐段读官方样例：`Init`、`Process`、三段流水 |
 | 五 | TPipe 与 TQue | 逻辑位置、深度与块数、两对调用各挡哪种依赖，以及它为什么不是 warp |
 | 六 | 切分 | 核间划分、tile 大小、双缓冲、尾块与对齐 |
@@ -89,8 +92,9 @@ flowchart TB
 | 八 | 从 Add 到 Matmul | Cube 的数据流、分形布局、`TCubeTiling` 与高阶 API |
 | 九 | 概念映射总表与迁移清单 | 一对一、要改写、没有对应物三类；本篇的验证做到哪一步 |
 | 十 | 昇腾上的其他写法 | `triton-ascend`、TileLang 的昇腾后端、CATLASS |
-| 十一 | 本文小结 |  |
-| 十二 | 自测 | 8 道题 |
+| 十一 | CANN 9.2 之后变了什么 | 改名与样例形态、SIMT 编程模型、正文的版本取舍 |
+| 十二 | 本文小结 |  |
+| 十三 | 自测 | 9 道题 |
 
 Table: 本文的章节安排
 
@@ -126,6 +130,19 @@ flowchart TB
 - **队列深度**：唯一的性能旋钮，机制是让搬运与计算落到不同硬件单元上重叠；代价是多占核内空间或让单块变小（[「双缓冲」一节](#3-双缓冲为什么它能重叠以及它不保证什么)）。
 - **Cube 路径**：GEMM 多两级存储和一套分形布局要求，所以官方给的是 `Matmul` 高阶 API 而不是让你手写流水（[第八章](#八从-add-到-matmulcube-与高阶-api)）。
 - **三种运行模式**：同一份 kernel 源码可以在宿主机 CPU 上单步、在仿真器上看流水、在真机上测性能，这是 CUDA 侧没有对应物的开发体验（[第七章](#七host-侧与三种运行模式)）。
+
+### 3. 版本：文档按 9.2.X，正文读的源码按 8.0.0
+
+| 引用的东西 | 版本 | 说明 |
+|---|---|---|
+| CANN 文档 | 9.2.1（2026 年 10 月） | 本篇的文档链接全部指向社区版 9.2.X。CANN 9.1.0 完成了商用版与社区版的归一，商用版那条文档线停在 9.0.0 |
+| 正文逐段读的 Add 与 Matmul 源码 | CANN 8.0.0 配套的官方样例（`gitee.com/ascend/samples`，tag `v0.2-8.0.0.beta1`） | 9.2 的新样例把 tile 循环与双缓冲都去掉了，第五、六章就没有载体，所以源码形态停在这一代；改了名字的术语与变化见[第十一章](#十一cann-92-之后变了什么) |
+| 框架接入那条路读的代码 | `vllm-ascend` v0.35.0rc1（README 要求 CANN 9.2.1，`requirements.txt` 钉 `torch-npu==2.13.0.post1`、`triton-ascend===3.6.0+dev20261215`） | [第二章](#3-框架接入这条路从一次-python-调用到-ai-core)照这份代码读 `torch_npu` 到 AI Core 的一次调用 |
+| 配套工程 | [`ai-learning-labs/gpu-kernel-engineering/ascend-add`](https://github.com/arganzheng/ai-learning-labs/tree/main/gpu-kernel-engineering/ascend-add) | `vendor/` 原样收录上面那份官方样例，另有一个不依赖 CANN 的 NumPy 账本（[第九章](#3-本篇的验证做到哪一步)） |
+
+Table: 本篇引用的版本
+
+[第十章](#十昇腾上的其他写法triton-ascendtilelang-与-catlass)讲的三个项目在昇腾上的支持都比系列的统一版本表新，那一章各项自己标版本。
 
 ## 二、CANN 的分层：与 CUDA 工具链对照
 
@@ -216,24 +233,24 @@ CUDA 的执行单元是 SM，SM 内部是 CUDA Core 加 Tensor Core 加 shared m
 - **Vector**：向量运算单元，[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)与[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html)那类 elementwise 与归约跑在这里；
 - **Cube**：矩阵乘加单元，对应 Tensor Core，[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)到[《Attention Kernel——FlashAttention 与 PagedAttention》](/attention-kernels-flashattention-and-pagedattention.html)那几篇的 GEMM 与 attention 要靠它。
 
-### 2. 耦合架构与分离架构：融合算子的中间结果落在哪
+### 2. 耦合模式与分离模式：融合算子的中间结果落在哪
 
-按[官方架构文档](https://www.hiascend.com/doc_center/source/zh/canncommercial/800/developmentguide/opdevg/Ascendcopdevg/atlas_ascendc_10_0008.html)，AI Core 有两种架构：
+按官方的[「基本架构」文档](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/920/programug/Ascendcopdevg/docs/zh/guide/programming_guide/advanced_programming/hardware_implementation/basic_architecture.md)，AI Core 有两种工作模式（CANN 9.2 之前的文档称「耦合架构」「分离架构」，下面用现在的措辞）：
 
-- **耦合架构**：Cube 与 Vector 在同一个核里，共用一个 Scalar 和一份代码段。Atlas 推理系列、Atlas 训练系列是这种；
-- **分离架构**：Cube 与 Vector 拆成 **AI Cube**（AIC）与 **AI Vector**（AIV）两个独立的核，各有自己的 Scalar 与代码段。Atlas A2 训练系列 / Atlas 800I A2 推理产品、Atlas 200I/500 A2 推理产品是这种。
+- **耦合模式**：矩阵计算单元与矢量计算单元对应同一个 Scalar 调度单元，部署在一个 AI Core 上。Atlas 推理系列、Atlas 训练系列、Atlas 200I/500 A2 推理产品是这种——200I/500 A2 的硬件两种模式都支持，但文档写明「Ascend C 编程场景下，仅支持耦合模式」；
+- **分离模式**：两者各自对应独立的 Scalar 调度单元，分离部署在 **Cube Core**（AIC）与 **Vector Core**（AIV）上；两种核按 1∶N 的比例组合算作一个 AI Core，AI Core 的核数以 Cube Core 为准。Atlas A2 系列、Atlas A3 系列、Ascend 950PR & 950DT 系列是这种。
 
-对本篇的 Add 来说这个差异不重要——它只用 Vector。对融合算子就很重要：分离架构下 AIV 与 AIC 之间**通过 Global Memory 传数据**，所以把一个 Cube 算子和一个 Vector 算子「融合」进一个 kernel，中间结果可能仍要落回 GM，省掉的只是一次 launch 和一次读回 host 的往返，不是一次 HBM 往返。
+对本篇的 Add 来说这个差异不重要——它只用 Vector。对融合算子就很重要：分离模式下 AIV 与 AIC 之间**通过 Global Memory 传数据**，所以把一个 Cube 算子和一个 Vector 算子「融合」进一个 kernel，中间结果可能仍要落回 GM，省掉的只是一次 launch 和一次读回 host 的往返，不是一次 HBM 往返。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
-%% 图：耦合架构与分离架构下，一个 Cube 算子接一个 Vector 算子的中间结果各落在哪
+%% 图：耦合模式与分离模式下，一个 Cube 算子接一个 Vector 算子的中间结果各落在哪
 flowchart LR
-    subgraph CP["耦合架构：Cube 与 Vector 同核"]
+    subgraph CP["耦合模式：Cube 与 Vector 同核"]
         direction TB
         CP1["<b>一个 AI Core</b><br/>• Cube 算完，结果在 L0C<br/>• FixPipe 可以搬到 UB<br/>• Vector 接着在核内算<br/>• 中间结果不必回 GM"]
     end
-    subgraph SP["分离架构：AIC 与 AIV 是两个核"]
+    subgraph SP["分离模式：AIC 与 AIV 是两个核"]
         direction TB
         SP1["<b>AI Cube 核</b><br/>• 有 L1、L0A、L0B、L0C<br/>• 没有 Vector 单元<br/>• 结果只能经 FixPipe 写到 GM"]
         SP2["<b>Global Memory</b><br/>• 两个核之间唯一的共同存储<br/>• 融合算子的中间结果落在这里"]
@@ -242,7 +259,7 @@ flowchart LR
     end
 ```
 
-- **说明**：一个「GEMM 后接 bias + GELU」的融合算子，在耦合架构上真的省掉了中间矩阵的一次写回加一次读入；在分离架构上，中间矩阵仍要在 GM 上走一个来回，省的是 launch 开销和框架侧的调度，不是访存。[《融合与 MoE——GEMM 之外的 kernel》](/fused-and-moe-kernels.html)里算融合收益的那笔账（省几次 HBM 往返），换到分离架构上要先确认两个算子落在同一个核上。
+- **说明**：一个「GEMM 后接 bias + GELU」的融合算子，在耦合模式上真的省掉了中间矩阵的一次写回加一次读入；在分离模式上，中间矩阵仍要在 GM 上走一个来回，省的是 launch 开销和框架侧的调度，不是访存。[《融合与 MoE——GEMM 之外的 kernel》](/fused-and-moe-kernels.html)里算融合收益的那笔账（省几次 HBM 往返），换到分离模式上要先确认两个算子落在同一个核上。
 
 ### 3. 核内的存储层次
 
@@ -279,9 +296,9 @@ flowchart TB
     SC -. "指令流与同步信号" .-> L1
 ```
 
-分离架构下这两条路分属两个核：AI Vector 核只有 MTE2、MTE3、Vector、Scalar 四个执行单元和 GM、UB 两种存储；AI Cube 核有 MTE1、MTE2、Cube、Scalar 四个执行单元，以及 L1、L0A、L0B、L0C、BT Buffer、Fixpipe Buffer 加 GM（L0C 的结果由 FixPipe 搬出）。
+分离模式下这两条路分属两个核：AI Vector 核只有 MTE2、MTE3、Vector、Scalar 四个执行单元和 GM、UB 两种存储；AI Cube 核有 MTE1、MTE2、Cube、Scalar 四个执行单元，以及 L1、L0A、L0B、L0C、BT Buffer、Fixpipe Buffer 加 GM（L0C 的结果由 FixPipe 搬出）。
 
-各级存储的实际容量随型号不同，官方[存储单元文档](https://www.hiascend.com/doc_center/source/zh/canncommercial/800/developmentguide/opdevg/Ascendcopdevg/atlas_ascendc_10_0010.html)的说法是「不同类型的 AI 处理器，存储单元大小不同，开发者可通过 `GetCoreMemSize` 接口获取」——所以不要把某一款的容量当通用值，tile 大小也就不存在跨型号的推荐值。[第二章](#3-框架接入这条路从一次-python-调用到-ai-core)那个算子工程的 tiling 文件里，`GetCoreMemSize(UB, ubSize)` 正是这么用的。
+各级存储的实际容量随型号不同，官方[「基本架构」文档](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/920/programug/Ascendcopdevg/docs/zh/guide/programming_guide/advanced_programming/hardware_implementation/basic_architecture.md)的说法是「不同类型的 AI 处理器，存储单元大小不同，开发者可通过 `GetCoreMemSize` 接口获取」——所以不要把某一款的容量当通用值，tile 大小也就不存在跨型号的推荐值。要查某一款的数字，9.2.X 文档把规格单列成了一页，例如 Atlas A2 / A3 系列的[架构规格](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/920/programug/Ascendcopdevg/docs/zh/guide/programming_guide/advanced_programming/hardware_implementation/architecture_spec/npu_arch_2201.md)给的是 UB 192 KB、L1 512 KB、L0A / L0B 各 64 KB、L0C 128 KB。[第二章](#3-框架接入这条路从一次-python-调用到-ai-core)那个算子工程的 tiling 文件里，`GetCoreMemSize(UB, ubSize)` 正是这么用的。
 
 **Vector 与 Cube 的张量计算以核内 buffer 为输入输出**——这一句是整个编程模型的根。CUDA 里 `c[i] = a[i] + b[i]` 之所以能直接写全局地址，是因为硬件用 cache 和访存流水把搬运隐藏了；昇腾把搬运交给 MTE 单元，而指挥 MTE 的是你的代码。于是 CUDA 里一个线程「直接读一个全局地址再加一下」的写法在 Ascend C 里不存在，取而代之的是 `CopyIn → Compute → CopyOut` 三段，和一套管理核内 buffer 与段间同步的队列。一句话概括两边的差别：**普通 CUDA elementwise 用线程直接发全局 load/store，Ascend C 的 Vector Add 用显式搬运把 GM 数据送进核内再做向量运算**。这是迁移里唯一的结构性差异；其余概念（多核切分、分块、双缓冲、host 侧 launch）在 CUDA 里都有对应物，只是名字和显式程度不同。
 
@@ -462,7 +479,7 @@ Table: Ascend C 的逻辑位置与它们映射到的物理存储
 1. **空间管理**：`AllocTensor` / `FreeTensor` 是一对，像一个固定块大小的小型分配器；
 2. **执行序约束**：`EnQue` / `DeQue` 是一对，表达「生产者发出的搬运必须在消费者使用前完成」。
 
-这两对不是风格上的对称，而是对应两类不同的数据依赖。官方[编程范式文档](https://www.hiascend.com/doc_center/source/zh/canncommercial/800/developmentguide/opdevg/Ascendcopdevg/atlas_ascendc_10_0016.html)把它们展开成了硬件同步指令：`EnQue` 发一个 set 信号、`DeQue` 发一个 wait 并等它，解决的是对内存的**写后读**（搬运还没写完，计算就来读）；`AllocTensor` 发 wait 等这块内存被读完、`FreeTensor` 发 set 通知可以重复写，解决的是**读后写**（上一轮的消费者还在读，下一轮的搬运就来覆盖）。跟着一块 buffer 走一圈，四个调用各自卡在哪里：
+这两对不是风格上的对称，而是对应两类不同的数据依赖。官方[「TPipe-TQue 编程原理」文档](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/920/programug/Ascendcopdevg/asc-devkit/docs/zh/guide/programming_guide/programming_model/ai_core_simd_programming/tpipe_tque_programming/tpipe_tque_principles.md)把它们展开成了硬件同步指令：`EnQue` 发一个 set 信号、`DeQue` 发一个 wait 并等它，解决的是对内存的**写后读**（搬运还没写完，计算就来读）；`AllocTensor` 发 wait 等这块内存被读完、`FreeTensor` 发 set 通知可以重复写，解决的是**读后写**（上一轮的消费者还在读，下一轮的搬运就来覆盖）。跟着一块 buffer 走一圈，四个调用各自卡在哪里：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
@@ -503,17 +520,20 @@ Table: 本篇几个对象的分配者、所在存储、寿命与可见范围
 
 ### 1. 核间划分：`blockDim` 不是 CUDA 的 block
 
-host 侧 `uint32_t blockDim = 8;`，kernel 侧 `GetBlockIdx()` 返回 0–7。这里的 `block` 是**核间划分的逻辑任务**（本篇只讨论纯 Vector Add），不是 CUDA 里「一个 block 的若干线程」。按官方[核函数文档](https://www.hiascend.com/doc_center/source/zh/canncommercial/800/developmentguide/opdevg/Ascendcopdevg/atlas_ascendc_10_0014.html)，它是逻辑核的概念，取值范围 `[1, 65535]`，一般设成物理核数或其倍数；纯 Vector 算子设的是启动多少个 AIV 实例，纯 Cube 算子设的是多少个 AIC 实例，Vector/Cube 融合算子按「几个 AIV 加一个 AIC」的组合数来设，这时逻辑核数不能超过物理核数。物理核数本身由 `GetCoreNumAiv` / `GetCoreNumAic` 查，`GetBlockIdx()` 不是物理核 ID 的查询接口。所以：
+host 侧 `uint32_t blockDim = 8;`，kernel 侧 `GetBlockIdx()` 返回 0–7。这里的 `block` 是**核间划分的逻辑任务**（本篇只讨论纯 Vector Add），不是 CUDA 里「一个 block 的若干线程」。按官方[「SIMD BuiltIn 关键字」文档](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/920/programug/Ascendcopdevg/docs/zh/guide/programming_guide/language_extension/simd_builtin_keywords.md)，它是逻辑核的概念，取值范围 `[1, 65535]`，一般设成物理核数或其倍数；纯 Vector 算子设的是启动多少个 AIV 实例，纯 Cube 算子设的是多少个 AIC 实例，Vector/Cube 融合算子按「几个 AIV 加一个 AIC」的组合数来设，这时逻辑核数不能超过物理核数。物理核数本身由 `GetCoreNumAiv` / `GetCoreNumAic` 查，`GetBlockIdx()` 不是物理核 ID 的查询接口。所以：
 
 | CUDA | Ascend C | 说明 |
 |---|---|---|
 | `gridDim.x` | `blockDim`（launch 参数） | 都是「切成几份」 |
 | `blockIdx.x` | `GetBlockIdx()` | 都是「是第几份」 |
-| `blockDim.x` / `threadIdx.x` | 无对应物 | 核内并行由 Vector API 的向量长度表达 |
+| `blockDim.x` / `threadIdx.x` | SIMD 模型里无对应物 | 核内并行由 Vector API 的向量长度表达 |
 
 Table: CUDA 与 Ascend C 的并行维度对照
 
 一个直接后果是：CUDA kernel 里常见的 `int i = blockIdx.x * blockDim.x + threadIdx.x;` 在迁移时不是改个变量名的事，而是整段循环结构要换成「本核的一段 + 段内分块」。
+
+> [!NOTE] 这个参数在 CANN 9.2 改名叫 numBlocks
+> 9.2 起 SIMD 侧的 launch 参数叫 `numBlocks`，含义与这里的 `blockDim` 相同，取值范围也没变；核号则从 `GetBlockIdx()` 换成内置变量 `block_idx`。更要紧的是 9.2 另起了一套 SIMT 编程模型，那一套里的 `blockDim` 是 CUDA 的含义——一个线程块里有多少线程（上限 2048），核数由 `gridDim` 表达。两套模型的对照见[第十一章](#十一cann-92-之后变了什么)。
 
 ### 2. 核内分块：tile 大小的约束
 
@@ -571,7 +591,7 @@ flowchart LR
 
 Table: 10,000 个 half、8 核、tile 128 时的尾块算术
 
-两个数字在这里是硬的。一是 32 B：官方[计算单元文档](https://www.hiascend.com/doc_center/source/zh/canncommercial/800/developmentguide/opdevg/Ascendcopdevg/atlas_ascendc_10_0009.html)写明 Vector 的源数据与目标数据都要求存放在 Unified Buffer 中，指令的首地址和操作长度「通常要求 32B 对齐，具体对齐要求参考 API 的约束描述」；硬件搬运的基本单位 datablock 也是 32 B。二是「不能只把 count 改成余数」的后果：`DataCopy` 的[普通数据搬运接口说明](https://www.hiascend.com/doc_center/source/zh/canncommercial/800/apiref/ascendcopapi/atlasascendc_api_07_0102.html)要求 `calCount * sizeof(T)` 按 32 B 对齐，**不对齐时搬运量会对 32 B 向下取整**——传 98 个 half（196 B）进去，实际只搬 192 B 即 96 个元素，最后 2 个元素悄悄丢了，结果错但程序不报错。所以尾块要么补齐到 112 个元素并保证那 14 个位置在 host 侧真实分配过，要么走非对齐搬运接口 `DataCopyPad`（[API 说明](https://www.hiascend.com/doc_center/source/zh/canncommercial/800/apiref/ascendcopapi/atlasascendc_api_07_0265.html)，通路是 GM ↔ VECIN/VECOUT，按字节给长度），要么为尾块单独写一条路径。
+两个数字在这里是硬的。一是 32 B：官方[「基本架构」文档](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/920/programug/Ascendcopdevg/docs/zh/guide/programming_guide/advanced_programming/hardware_implementation/basic_architecture.md)写明 Vector 的源数据与目标数据都要求存放在 Unified Buffer 中，指令的首地址和操作长度「通常要求 32B 对齐，具体对齐要求参考 API 的约束描述」；硬件搬运的基本单位 datablock 也是 32 B。二是「不能只把 count 改成余数」的后果：`DataCopy` 的[普通数据搬运接口说明](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/920/API/ascendcopapi/docs/zh/api/SIMD-API/basic_api/memory_vector_compute/data_move/DataCopy_GMAndUB_continuous.md)要求 `calCount * sizeof(T)` 按 32 B 对齐，**不对齐时搬运量会对 32 B 向下取整**——传 98 个 half（196 B）进去，实际只搬 192 B 即 96 个元素，最后 2 个元素悄悄丢了，结果错但程序不报错。所以尾块要么补齐到 112 个元素并保证那 14 个位置在 host 侧真实分配过，要么走非对齐搬运接口 `DataCopyPad`（[API 说明](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/920/API/ascendcopapi/docs/zh/api/SIMD-API/basic_api/memory_vector_compute/data_move/DataCopyPad_GMToUB.md)，通路是 GM ↔ VECIN/VECOUT，按字节给长度），要么为尾块单独写一条路径。
 
 真实算子长什么样？`vllm-ascend` 的 `csrc/kernels/sgmv_shrink.cpp` 是个现成的例子——同样是一个 Ascend C 的 Vector 算子，`TILE_LENGTH` 和搬出方式都按型号分了两支：
 
@@ -654,7 +674,38 @@ Add 的切分是编译期常量，所以样例里看不出 tiling 的分量。�
 
 ### 1. 多出来的两级存储与一套布局要求
 
-Add 只用到 Vector。GEMM 要用 Cube，数据流从 `GM → UB → GM` 变成 `GM → L1 → L0A/L0B → Cube → L0C → FixPipe → GM`。如果照[第四章](#四一个-add-的全文)的方式手写，要管的 buffer 从 1 层变成 3 层，还要处理 Cube 对分形布局的要求——这正是 Ascend C 提供高阶 API 的原因。[同一 tag 的官方 Matmul 样例](https://gitee.com/ascend/samples/tree/v0.2-8.0.0.beta1/operator/ascendc/0_introduction/11_matmul_kernellaunch/MatmulInvocationNeo)的 kernel 主体是这样的：
+Add 只用到 Vector。GEMM 要用 Cube，数据流从 `GM → UB → GM` 变成 `GM → L1 → L0A/L0B → Cube → L0C → FixPipe → GM`。如果照[第四章](#四一个-add-的全文)的方式手写，要管的 buffer 从 1 层变成 3 层，还要处理 Cube 对分形布局的要求——下一节先把分形是什么讲清楚，再看高阶 API 为什么存在。
+
+### 2. 分形布局：Cube 要的不是一张行优先的矩阵
+
+Cube 不吃行优先的矩阵。官方[「数据排布格式」文档](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/920/programug/Ascendcopdevg/docs/zh/guide/technical_appendix/concepts_and_terms/neural_networks_and_operators/data_layout.md)写明，用 `Mmad` 做矩阵乘时，**A 矩阵（在 L0A）要 FRACTAL_ZZ，B 矩阵（在 L0B）要 FRACTAL_ZN，C 矩阵（在 L0C）是 FRACTAL_NZ**：
+
+> 这些格式将矩阵划分成了一些分形（Fractal Matrix），适配 Cube 计算单元每次读取 (16, 16) × (16, 16) 的数据进行计算的硬件特点（以 half 数据类型为例），从而提高矩阵计算的效率。
+
+「分形」就是把矩阵切成固定大小的小块，然后**按块重排内存里的先后顺序**。名字里两个字母说的是两级次序：`ZZ` 是块内行优先、块间也行优先，`ZN` 是块内列优先、块间行优先，`NZ` 是块内行优先、块间列优先。拿官方文档那个 4 × 4、分形 2 × 2 的例子走一遍最清楚：
+
+![ND 与 NZ：同一个 4×4 矩阵在内存里的两种先后顺序，以及 Cube 三块 buffer 各要什么格式](/img/in-post/ascend-cann-from-cuda-to-ascend-c-fractal.svg)
+
+分形的大小是**恒定的 512 字节**，形状随 dtype 变：`16 × (32 B / sizeof(T))`，所以 half 是 16 × 16、int8 是 16 × 32、float 是 16 × 8。只有 L0C 例外，它恒为 16 × 16 的 256 个元素（结果是 float 或 int32）。
+
+> [!NOTE] 分形不是 CUDA 的 fragment 布局
+> CUDA 侧和它对应的是 `ldmatrix` + swizzle 那一套：`mma.sync` 要求 A、B、C 的元素按固定规则分散在一个 warp 的 32 个 lane 的寄存器里（[《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html)讲过这张表）。差别在层次：CUDA 的 fragment 是**寄存器里 lane 与元素的映射**，shared memory 里的数据仍是你自己排的；昇腾的分形是**片上存储里真实的字节顺序**，L1 和 L0 里的数据就是按这个顺序摆的。
+
+谁来做 ND 到分形的转换？三跳各有各的单元，没有一跳需要 host 先把矩阵转好：
+
+| 这一跳 | 谁执行 | 转成什么 |
+|---|---|---|
+| GM → L1（`A1` / `B1`） | MTE2，`DataCopy` 带 `Nd2NzParams` 参数时随路转 | ND → NZ。注意目的地只能是 L1，不能直接 ND 搬到 L0A / L0B |
+| L1 → L0A / L0B（`A2` / `B2`） | MTE1，`LoadData` | NZ → ZZ（A）、NZ → ZN（B，`ifTranspose` 控制块内转置） |
+| L0C → GM | FixPipe，随路 | NZ → ND（默认的 `CFG_ROW_MAJOR` 就是开这个），顺带还能做 float → half / bf16 的 cast、int32 → int8 的量化、ReLU，以及删掉补齐出来的 dummy 数据 |
+
+Table: ND 到分形的三跳转换，各由哪个单元随路完成
+
+**这就是高阶 API 存在的理由**：手写的话，这三跳的参数（每跳搬多大、块内要不要转置、量化参数放哪）都要自己填，还要和 L1、L0A、L0B、L0C 四块 buffer 的分配与流水对上。`Matmul` 对象把它们收进了 tiling 参数。
+
+### 3. Matmul 高阶 API
+
+[同一 tag 的官方 Matmul 样例](https://gitee.com/ascend/samples/tree/v0.2-8.0.0.beta1/operator/ascendc/0_introduction/11_matmul_kernellaunch/MatmulInvocationNeo)的 kernel 主体是这样的：
 
 ```cpp title="Matmul 样例的 kernel 主体：注册 Matmul 对象、设置 A/B/尾块、迭代输出"
 Matmul<MatmulType<AscendC::TPosition::GM, CubeFormat::ND, A_T>,
@@ -670,7 +721,7 @@ mm.End();
 
 对照[《Tensor Core GEMM（下）——Hopper 与 CUTLASS》的「读一个 Hopper 实例：vLLM 的量化 GEMM」一节](/tensor-core-gemm-hopper-and-cutlass.html#3-读一个-hopper-实例vllm-的量化-gemm)读这段：模板参数里 `TPosition::GM` + `CubeFormat::ND` + dtype 描述三个矩阵「在哪、什么布局、什么类型」，和 CUTLASS 3.x 的 GEMM 模板参数（layout、element type、arch tag）是同一类信息；`tiling` 里的 `singleCoreM/N`、`baseM/baseN` 描述每核任务与基本分块，可与 CUTLASS 的分层 tile 思路类比，但不能把 `baseM/baseN` 机械等同于 WarpShape。`IterateAll` 把「按 K 维迭代、累加在 L0C、结果经 FixPipe 写出」这套循环收进了一次调用——换 CUDA 的话，相当于直接用 CUTLASS 的 collective API 而不是自己写 `mma.sync` 的主循环。
 
-### 3. host 侧的 tiling：按 shape 与型号算配置
+### 4. host 侧的 tiling：按 shape 与型号算配置
 
 host 侧的 tiling 给出了「按 shape 算配置」的具体形态：
 
@@ -699,7 +750,7 @@ tilingApi.GetTiling(tilingData);
 
 | CUDA 概念 | 昇腾侧 | 迁移性质 |
 |---|---|---|
-| `gridDim` / `blockIdx` | `blockDim` / `GetBlockIdx()` | 一对一 |
+| `gridDim` / `blockIdx` | `blockDim` / `GetBlockIdx()`（9.2 起叫 `numBlocks` / `block_idx`） | 一对一 |
 | host 运行时与 stream | AscendCL 与 `aclrtStream` | 一对一 |
 | Global Memory | GM，`GM_ADDR` | 一对一 |
 | Tensor Core | Cube 单元 | 功能角色类比，不是指令或布局一对一 |
@@ -710,7 +761,7 @@ tilingApi.GetTiling(tilingData);
 | 边界检查 `if (i < n)` | tiling 的尾块与对齐处理 | 要改写：本样例未提供通用尾块路径 |
 | `cp.async` 双缓冲 | 队列深度 `BUFFER_NUM` | 要改写（概念相同） |
 | Nsight Compute | msprof | 要改写（指标体系不同） |
-| `threadIdx` / warp / shuffle | 无对应物 | 没有对应物：核内并行由向量 API 表达 |
+| `threadIdx` / warp / shuffle | SIMD 模型里无对应物；9.2 的 SIMT 模型有（Ascend 950 架构） | 没有对应物：核内并行由向量 API 表达 |
 | 自动 cache 与显式暂存区 | `GlobalTensor` 不代表绕过硬件 cache；UB/L1 Buffer 需显式管理 | 不能把两边的 L1/L2 按同名等同 |
 | `__ldg` / 直接读全局地址做计算 | 必须先 `DataCopy` 进核内 | 没有对应物 |
 
@@ -720,7 +771,7 @@ Table: CUDA 与 Ascend C 的概念映射
 
 按本篇的顺序：
 
-1. 确认算子落在 Vector 还是 Cube，以及目标型号是耦合还是分离架构（[第三章](#三ai-corevectorcube-与核内的存储层次)）；
+1. 确认算子落在 Vector 还是 Cube，以及目标型号是耦合还是分离模式（[第三章](#三ai-corevectorcube-与核内的存储层次)）；
 2. 把「每线程一个元素」的循环改成「本核一段 + 段内分块」（[第四章](#四一个-add-的全文)、[第六章](#六切分blocktile双缓冲尾块与对齐)）；
 3. 把隐式的访存改成 `CopyIn / Compute / CopyOut` 三段，并为每段数据定好 `TQue` 的位置与深度（[第四章](#四一个-add-的全文)、[第五章](#五tpipe-与-tque核内-buffer-的分配器与段间同步)）；
 4. 把 shape 相关的切分从编译期常量挪到 host 侧 tiling，处理不整除与对齐（[第六章](#六切分blocktile双缓冲尾块与对齐)、[第七章](#七host-侧与三种运行模式)）；
@@ -857,7 +908,145 @@ Table: 九种写法在昇腾上有没有对应物
 
 两条结论。一是**[《Kernel DSL 的版图——同一个 GEMM 的九种写法》](/kernel-dsl-landscape-one-gemm-nine-ways.html)那张「七个决定各由谁做」的表在这边一样成立**，只是最下面那一层换了名字：block tile 形状、搬运、流水深度这些决定还是要有人做，手写 Ascend C 是全都自己做，CATLASS 是用模板参数做，`triton-ascend` 和 TileLang 是交给编译器。二是**选择面比 CUDA 那边窄**，而且窄在同一个地方：块级 DSL 的昇腾支持要么只覆盖最新型号（TileLang 只到 950），要么要用 nightly 构建（`triton-ascend`）。所以[第九章](#1-概念映射总表)的迁移清单仍然按手写 Ascend C 来列——它是唯一在全部型号上都走得通的路。
 
-## 十一、本文小结
+## 十一、CANN 9.2 之后变了什么
+
+前十章读的样例、术语和目录结构来自 CANN 8.0.0 那一代。到 9.2.1（2026 年 10 月）为止，编程模型的根没有动——Vector 的输入输出仍然只能在核内 buffer 里、GM 与核内之间仍然由 MTE 搬运、切分仍然是「核分段、段内分块」——但名字和样例形态改了，而且多出一套 SIMT 编程模型，直接牵涉到本篇「核内没有线程」这个结论。对着 9.2 的文档迁移，先对上这一章的三件事。
+
+### 1. 名字与样例形态：numBlocks、TPosition 与单文件 .asc
+
+9.2.1 的官方 Add 样例在 [`gitcode.com/cann/asc-devkit`](https://gitcode.com/cann/asc-devkit) 的 `v9.2.1` tag 下（`examples/01_simd_cpp_api/00_introduction/01_add/add/add.asc`），host 与 device 合在一个 `.asc` 文件里：
+
+```cpp title="CANN 9.2.1 的官方 Add 样例：单文件 .asc、numBlocks 与 LocalMemAllocator"
+template <uint32_t blockLength>
+__vector__ __global__ void add_custom(__gm__ float* x, __gm__ float* y, __gm__ float* z)
+{
+    AscendC::InitSocState();
+    AscendC::GlobalTensor<float> xGm, yGm, zGm;
+// !ref n-idx
+    xGm.SetGlobalBuffer(x + block_idx * blockLength, blockLength);
+    /* yGm、zGm 同理 */
+// !ref n-alloc +1
+    AscendC::LocalMemAllocator<AscendC::Hardware::UB> ubAllocator;
+    AscendC::LocalTensor<float> xLocal = ubAllocator.Alloc<float, blockLength>();
+    /* yLocal、zLocal 同理 */
+    AscendC::DataCopy(xLocal, xGm, blockLength);
+    AscendC::DataCopy(yLocal, yGm, blockLength);
+// !ref n-barrier
+    AscendC::PipeBarrier<PIPE_ALL>();
+    AscendC::Add(zLocal, xLocal, yLocal, blockLength);
+    AscendC::PipeBarrier<PIPE_ALL>();
+    AscendC::DataCopy(zGm, zLocal, blockLength);
+    AscendC::PipeBarrier<PIPE_ALL>();
+}
+// 同一个文件里的 host 侧
+// !ref n-launch +2
+constexpr uint32_t numBlocks = 8;
+constexpr uint32_t blockLength = 2048;
+add_custom<blockLength><<<numBlocks, 0, stream>>>(xDevice, yDevice, zDevice);
+```
+
+和[第四章](#四一个-add-的全文)那份逐行对照：核号从 `GetBlockIdx()` 换成[内置变量 `block_idx`](#n-idx)；核内 buffer 不再经 `TPipe` 的队列，而是用 [`LocalMemAllocator` 直接取三块空间](#n-alloc)；三段之间的次序交给 [`PipeBarrier<PIPE_ALL>` 这道全局栅栏](#n-barrier)；[host 侧的 `numBlocks` 与内核调用符](#n-launch)就在同一个文件里。改名的部分集中在这张表：
+
+| 8.0.0 的写法 | 9.2.1 的写法 | 说明 |
+|---|---|---|
+| launch 参数 `blockDim` | `numBlocks` | 都是「用几个核」，取值范围仍是 `[1, 65535]` |
+| `AscendC::GetBlockIdx()` | 内置变量 `block_idx`（核数是 `block_num`） | 都是「本核是第几份」 |
+| `AscendC::QuePosition::VECIN` | `AscendC::TPosition::VECIN` | 逻辑位置的枚举改名，取值不变 |
+| `<<<blockDim, nullptr, stream>>>`，第二个参数是保留参数 | `<<<numBlocks, 0, stream>>>`，第二个参数是动态 UB 大小 | 相当于 CUDA 内核调用符里动态 shared memory 那一项 |
+| kernel 包成一个类（`KernelAdd`），`Init` 与 `Process` 两个方法 | 整段写在 `__global__ __vector__` 函数里 | 核函数多一个 `__vector__` 修饰 |
+| host 与 device 分文件，配 `run.sh` 与样例工程 | 单个 `.asc` 文件，CMake 调 `bisheng` 编 | 样例工程的形态换了 |
+
+Table: 同一个 Add 在 CANN 8.0.0 与 9.2.1 的写法差异
+
+样例仓库也换了：`gitee.com/ascend/samples` 的仓库描述已写明停止维护，tag 止于 `v1.11-8.5.0.alpha001`，没有 9.x；9.2.1 的样例全在上面那个 `asc-devkit` 仓库里。官方还在[「基于样例工程完成核函数（Kernel）直调」](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/920/programug/Ascendcopdevg/docs/zh/guide/programming_guide/appendix/kernel_direct_call_from_sample.md)那页加了一句「本章节介绍的基于样例工程完成核函数（Kernel）直调的方式，后续不再演进」，推荐改用命令行或 CMake 编译（[「AI Core编译基本用法」](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/920/programug/Ascendcopdevg/docs/zh/guide/programming_guide/compilation_and_execution/operator_compilation/ai_core_operator_compilation.md)：`bisheng <source>.asc -o <out> --npu-arch=dav-<arch>`）。
+
+> [!NOTE] 旧名字没有失效
+> `vllm-ascend` v0.35.0rc1 的 README 要求 CANN 9.2.1，而它 `csrc/kernels/sgmv_shrink.cpp` 里写的仍是 `AscendC::TQue<AscendC::QuePosition::VECIN, BUFFER_NUM>` 和 `sgmv_shrink_half<<<blockDim, nullptr, stream>>>`——9.2.1 上编得过。所以上面这张表是「新写法叫什么」，不是「旧写法不能用了」。
+
+### 2. SIMT 编程模型：昇腾上现在也有 threadIdx
+
+[第六章](#1-核间划分blockdim-不是-cuda-的-block)说「核内没有线程」，这句话在 9.2 之后要加一个限定。Ascend C 现在并排放着两套编程模型：
+
+- **SIMD**：前十章那套。一个核跑一条指令流，`Add(dst, src0, src1, count)` 一条 API 处理一整段向量，并行度写在向量长度里；
+- **SIMT**：和 CUDA 一样的多线程模型。一个核上起一批线程，每个线程按 `threadIdx.x` 处理自己那一份数据。
+
+SIMT 的 hello world 几乎就是 CUDA 的 hello world（`examples/03_simt_api/00_introduction/00_quickstart/hello_world_simt/hello_world.asc`）：
+
+```cpp title="Ascend C SIMT 的 hello world：threadIdx、gridDim 与四个参数的内核调用符"
+__global__ void hello_world()
+{
+    if (threadIdx.x < 3) {
+        printf("[blockIdx (%u/%u)][threadIdx (%u/%u)]: Hello World!\n",
+               blockIdx.x, gridDim.x, threadIdx.x, blockDim.x);
+    }
+}
+// host 侧
+constexpr uint32_t blocks_per_grid = 2;
+constexpr uint32_t threads_per_block = 32;
+constexpr uint32_t dyn_ubuf_size = 0;
+hello_world<<<blocks_per_grid, threads_per_block, dyn_ubuf_size, stream>>>();
+```
+
+这里的 `blockDim` 和[第六章](#1-核间划分blockdim-不是-cuda-的-block)那个不是一回事：SIMD 侧的 `blockDim`（9.2 起叫 `numBlocks`）是核数，SIMT 侧的 `blockDim` 就是 CUDA 的含义——一个线程块里有多少线程，核数由 `gridDim` 表达。两套模型里同名不同义的参数只有这一个，但它正好是最容易混的那一个。
+
+SIMT 不是来替代 SIMD 的，它补的是 SIMD 不好写的那一类：**下标由数据决定的离散访存**。官方的混合样例就是一个 gather 接一个 adds——gather 的下标来自输入，用线程写一行就够；gather 的结果在 UB 上连续之后，加法又回到 SIMD：
+
+```cpp title="SIMD 与 SIMT 混合：线程做 gather，向量寄存器做连续计算"
+__simt_vf__ __launch_bounds__(THREAD_COUNT) inline void simt_gather(
+    __gm__ float* input, __gm__ uint32_t* index, __ubuf__ float* local_output, /* ... */)
+{
+    uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+    uint32_t gather_idx = index[idx];            // 下标由数据决定
+    local_output[threadIdx.x] = input[gather_idx];  // 离散读 GM，连续写 UB
+}
+
+__global__ __vector__ void gather_and_adds_kernel(/* ... */)
+{
+    uint32_t index_total_length_per_block = index_total_length / block_num;
+    extern __ubuf__ float local_output[];
+    asc_vf_call<simt_gather>(dim3(THREAD_COUNT), input, index, local_output, /* ... */);
+    asc_vf_call<simd_adds>(local_output, local_output, index_total_length_per_block, /* ... */);
+    asc_sync_notify(PIPE_V, PIPE_MTE3, EVENT_ID0);
+    asc_sync_wait(PIPE_V, PIPE_MTE3, EVENT_ID0);
+    asc_copy_ub2gm_align(output + index_total_length_per_block * block_idx,
+                         local_output, /* ... */);
+}
+```
+
+两段 VF 函数在同一个 `__vector__` 核函数里被依次调用，中间结果就留在 UB 上，不回 GM；`asc_sync_notify` / `asc_sync_wait` 挡的是 Vector 计算流水与 MTE3 搬出流水之间的依赖——和[第五章](#2-两对调用各挡住哪一种依赖)的 `EnQue` / `DeQue` 是同一件事的底层写法。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+%% 图：同一个 Vector Core 上 SIMD、SIMT 与混合三种编程模型各怎么分工
+flowchart TB
+    subgraph S1["SIMD：一条指令流处理一整段（本篇第四到六章）"]
+        A1["<b>一个 Vector Core</b><br/>• 核内没有线程，没有 threadIdx<br/>• 一条 Add 处理一个 tile 的全部元素<br/>• 并行度写在向量长度里<br/>• 连续、规则的访存最顺手"]
+    end
+    subgraph S2["SIMT：一个核上起一批线程（Ascend 950 架构）"]
+        A2["<b>同一个 Vector Core</b><br/>• 启动 threads_per_block 个线程<br/>• 每个线程按 threadIdx.x 取自己那一份<br/>• blockIdx、gridDim、blockDim 与 CUDA 同义<br/>• 离散、不规则的访存一行就能写"]
+    end
+    subgraph S3["混合：离散访存交给线程，连续计算交给向量"]
+        A3["<b>SIMT VF：gather</b><br/>• asc_vf_call 带 dim3(1024) 起线程<br/>• 线程按数据相关的下标离散读 GM<br/>• 按线程号连续写进 UB"]
+        A4["<b>SIMD VF：adds</b><br/>• 对 UB 上已经连续的数据做向量加<br/>• 中间结果不回 GM<br/>• 两段之间用 asc_sync_notify 与 asc_sync_wait 挡流水"]
+        A3 -->|"UB 上的 gather 结果"| A4
+    end
+    A1 ~~~ A2
+    A2 ~~~ A3
+```
+
+**说明**：SIMT 这套目前只覆盖 Ascend 950 架构——`asc-devkit` 里 SIMT 样例的 `CMakeLists.txt` 只给了 `--npu-arch=dav-3510`（Ascend 950PR / 950DT），而 SIMD 的 Add 样例给的是 `dav-2201, dav-3510`（Atlas A2 与 Ascend 950）；仓库 README 的原话是「Ascend 950PR/Ascend 950DT架构新增SIMD/SIMT混合编程模式支持」。手上是 Atlas A2 / A3 的话，这一节暂时用不上，但[第九章那张映射总表](#1-概念映射总表)里「`threadIdx` 没有对应物」这一条要记成「在 SIMD 模型下没有对应物」。
+
+### 3. 本篇为什么仍按 8.0.0 的样例讲
+
+一句话：9.2 的新样例讲不了第五、六章。
+
+- 新样例每个核一次把 2048 个 float 全搬进 UB，带队列那一版写的是 `pipe.InitBuffer(inQueueX, 1, blockLength * sizeof(float))`，队列深度是 1——没有 tile 循环，[「核内分块」](#2-核内分块tile-大小的约束)与[「双缓冲」](#3-双缓冲为什么它能重叠以及它不保证什么)两节就没有载体；
+- 基础版 `add.asc` 干脆不用 `TPipe` / `TQue`，三段之间用 `PipeBarrier<PIPE_ALL>` 全局栅栏挡住，而[第五章](#2-两对调用各挡住哪一种依赖)的主题恰恰是「怎么精确区分写后读与读后写这两类依赖」；带队列那一版虽然保留了三段，但 `EnQue` 的下一句就是 `DeQue`，中间没有可重叠的东西；
+- dtype 从 half 变成 float，[第九章那笔逻辑账本](#3-本篇的验证做到哪一步)要换成 4 B，和[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)那条低精度 memory-bound 的线也接不上了。
+
+而 9.2.1 上的生产代码仍在用本篇这套写法：`vllm-ascend` 的几个 LoRA kernel 都是 `TQue` 加 tile 循环，`sgmv_expand.cpp` 里 `BUFFER_NUM = 2` 就是双缓冲。所以这一篇的取舍是：**正文读的 Add 与 Matmul 源码停在 8.0.0 那一代的形态，文档链接、术语口径与型号映射全部按 9.2.X**；按本章第 1 节的对照表换名字，这份代码就是 9.2 上能编过的写法。
+
+## 十二、本文小结
 
 - CANN 对 CUDA 的工具链是层层对应的：Ascend C ↔ CUDA C++、AscendCL ↔ CUDA 运行时、msprof ↔ Nsight、`torch_npu` ↔ PyTorch CUDA 后端。写自定义算子有 Kernel Launch 与框架接入两条路，两条路的 kernel 源码是同一份，差的是外面那层壳：框架接入要多写 `op_host/` 下的算子定义、shape 推导与 tiling；
 - AI Core 内有 Scalar / Vector / Cube 三类计算单元，Cube 与 Vector 可能同核（耦合）或分核（分离）。**Vector/Cube 的张量运算依赖核内 buffer**，GM 与核内之间的搬运由 MTE 单元执行、由你的代码指挥——这是迁移里唯一真正的结构性改动；
@@ -867,9 +1056,10 @@ Table: 九种写法在昇腾上有没有对应物
 - 官方 Add 样例写死 `8 * 2048`，回避了核间不整除、核内尾块与对齐三件事；它们在泛化实现里是必须正面处理的，而且不能只把 CUDA 的单元素 if 换个名字；
 - GEMM 用 Cube，数据流是 `GM → L1 → L0A/L0B → Cube → L0C → FixPipe`。`Matmul` 高阶 API 把这套流水收进 `IterateAll`，优化空间从「写流水」变成「调 tiling」；tiling 依赖具体型号，换型号要重算；
 - 昇腾上手写 Ascend C 之外还有三种写法：`triton-ascend`（Triton kernel 体基本不改，约束换成昇腾的 32 B 对齐、UB 容量与 65535 个核）、TileLang 的昇腾后端（0.1.15 起，主仓只支持 Ascend 950，存储层级写成 `T.alloc_l1` / `T.alloc_l0c`）、CATLASS（对标 CUTLASS 的分层模板库，没有 warp 层，分块形状要给 L1 与 L0 两个）。选择面比 CUDA 那边窄，手写 Ascend C 是唯一全型号走得通的路；
+- CANN 9.2 改了名字也添了模型：SIMD 侧 `blockDim` 叫 `numBlocks`、`QuePosition` 叫 `TPosition`、样例成了单文件 `.asc`；更大的变化是多出一套 SIMT 编程模型（Ascend 950 架构），「核内没有线程」这句话此后只在 SIMD 模型下成立；
 - 迁移成本的分布很清楚：host 侧几乎不用重学，切分逻辑要改写，访存与同步要重写，核内并行的思维方式要换掉。
 
-## 十二、自测
+## 十三、自测
 
 1. CUDA kernel 里 `int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) z[i] = x[i] + y[i];` 迁到 Ascend C，这一行拆成了哪几部分？
 
@@ -935,5 +1125,13 @@ Table: 九种写法在昇腾上有没有对应物
 
    </details>
 
-[^q0]: 一对一的有：核间切分（`gridDim`/`blockIdx` ↔ `blockDim`/`GetBlockIdx()`）、host 运行时与 stream（AscendCL 与 CUDA 运行时逐个对应）、Global Memory、Tensor Core ↔ Cube、库调用 ↔ 算子库与高阶 API（[第二](#二cann-的分层与-cuda-工具链对照)、[三](#三ai-corevectorcube-与核内的存储层次)、[七章](#七host-侧与三种运行模式)）。**没有对应物**的有三件：`threadIdx` / warp / shuffle——Ascend C 里不存在线程维度，核内并行由向量 API 的长度表达；CUDA cache 与昇腾的 UB/L1 Buffer 不能按同名直译（这不意味着昇腾没有硬件 cache）；「直接读全局地址做计算」——这里的 Vector `Add` 操作 `LocalTensor`，必须先搬入（[第三](#三ai-corevectorcube-与核内的存储层次)、[六章](#六切分blocktile双缓冲尾块与对齐)）。**要改写但概念相同**的是 shared memory 分块 ↔ `TPipe`/`TQue`/`LocalTensor`、`__syncthreads()` ↔ `EnQue`/`DeQue`、向量化访存 ↔ `DataCopy` 的对齐要求、边界检查 ↔ tiling 的尾块处理、`cp.async` 双缓冲 ↔ 队列深度（[第四](#四一个-add-的全文)、[五](#五tpipe-与-tque核内-buffer-的分配器与段间同步)、[六章](#六切分blocktile双缓冲尾块与对齐)）。
+9. CANN 9.2 的文档里，SIMD 侧的 `numBlocks` 和 SIMT 侧的 `blockDim` 各是什么？本篇「核内没有线程」这个结论还成立吗？
+
+   <details markdown="1"><summary>答案</summary>
+
+   `numBlocks` 就是本篇讲的那个 `blockDim`（9.2 的新名字）——用几个核，取值范围 `[1, 65535]`，核号用内置变量 `block_idx` 取。SIMT 侧的 `blockDim` 是 CUDA 的含义：一个线程块里有多少线程（上限 2048），核数由 `gridDim` 表达。「核内没有线程」此后只在 SIMD 模型下成立：9.2 为 Ascend 950 架构加了 SIMT 模型，一个核上可以起一批线程，每个线程按 `threadIdx.x` 处理自己那一份，主要用来写下标由数据决定的离散访存；两套模型还能在一个核函数里混用（[第十一章](#2-simt-编程模型昇腾上现在也有-threadidx)）。
+
+   </details>
+
+[^q0]: 一对一的有：核间切分（`gridDim`/`blockIdx` ↔ `blockDim`/`GetBlockIdx()`）、host 运行时与 stream（AscendCL 与 CUDA 运行时逐个对应）、Global Memory、Tensor Core ↔ Cube、库调用 ↔ 算子库与高阶 API（[第二](#二cann-的分层与-cuda-工具链对照)、[三](#三ai-corevectorcube-与核内的存储层次)、[七章](#七host-侧与三种运行模式)）。**没有对应物**的有三件：`threadIdx` / warp / shuffle——Ascend C 的 SIMD 编程模型里不存在线程维度，核内并行由向量 API 的长度表达（CANN 9.2 为 Ascend 950 架构新增的 SIMT 模型是例外，见[第十一章](#2-simt-编程模型昇腾上现在也有-threadidx)）；CUDA cache 与昇腾的 UB/L1 Buffer 不能按同名直译（这不意味着昇腾没有硬件 cache）；「直接读全局地址做计算」——这里的 Vector `Add` 操作 `LocalTensor`，必须先搬入（[第三](#三ai-corevectorcube-与核内的存储层次)、[六章](#六切分blocktile双缓冲尾块与对齐)）。**要改写但概念相同**的是 shared memory 分块 ↔ `TPipe`/`TQue`/`LocalTensor`、`__syncthreads()` ↔ `EnQue`/`DeQue`、向量化访存 ↔ `DataCopy` 的对齐要求、边界检查 ↔ tiling 的尾块处理、`cp.async` 双缓冲 ↔ 队列深度（[第四](#四一个-add-的全文)、[五](#五tpipe-与-tque核内-buffer-的分配器与段间同步)、[六章](#六切分blocktile双缓冲尾块与对齐)）。
 [^q1]: 因为这里的 Vector/Cube 张量计算操作核内 buffer（UB、L0A/L0B/L0C 等），GM 与核内之间的搬运由独立的 MTE 搬运单元完成（[第三章](#三ai-corevectorcube-与核内的存储层次)）。CUDA 的 SM 可以直接对全局地址发访存指令，硬件用 cache 与访存流水把搬运隐藏起来，所以 `c[i] = a[i] + b[i]` 能一行写完；昇腾把这层交给程序，于是搬入、计算、搬出必须分段写出，段与段之间还要显式表达次序（`EnQue`/`DeQue`）。代价是代码变长，收益是搬运与计算的重叠由你控制——队列深度就是这个控制旋钮（[第六章](#六切分blocktile双缓冲尾块与对齐)）。
