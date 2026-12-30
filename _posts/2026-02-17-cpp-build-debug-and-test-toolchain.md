@@ -390,7 +390,7 @@ find_package_handle_standard_args(Torch DEFAULT_MSG TORCH_LIBRARY TORCH_INCLUDE_
 
 3. **动态库分支**（pip wheel 都是这个分支）：`find_package(Caffe2)` 加载同目录的 `Caffe2Config.cmake` 和 `Caffe2Targets.cmake`。后者是 PyTorch 构建时 `install(EXPORT Caffe2Targets ...)` 导出的文件（顶层 `CMakeLists.txt`），里面是一组 **IMPORTED 目标**——`c10`、`torch_cpu`、`torch_cuda`、`torch` 等——每个都记录了 `.so` 的绝对路径和它们之间的 `PUBLIC` 依赖关系。`Caffe2Config.cmake.in` 里 `set(Caffe2_MAIN_LIBS torch_library)`。于是 `TORCH_LIBRARIES` 是 `torch;torch_library;<c10 的路径>`。
 
-4. **静态库分支**：没有 `Caffe2Targets.cmake` 可用（顶层 `CMakeLists.txt` 明确说 "Generated cmake files are only available when building shared libs"），只能手工 `find_library` 每一个 `.a`，而且 `torch`/`torch_cpu` 要用 `--whole-archive`——[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)和[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲过原因：静态注册的算子所在的 `.o` 没有被任何符号引用，链接器会丢掉它们。这里对三个平台各写了一遍：Linux 的 `-Wl,--whole-archive`、macOS 的 `-Wl,-force_load`、MSVC 的 `-WHOLEARCHIVE:`。
+4. **静态库分支**：没有 `Caffe2Targets.cmake` 可用（顶层 `CMakeLists.txt` 明确说 "Generated cmake files are only available when building shared libs"），只能手工 `find_library` 每一个 `.a`，而且 `torch`/`torch_cpu` 要用 `--whole-archive`——[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)和[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)讲过原因：静态注册的算子所在的 `.o` 没有被任何符号引用，链接器会丢掉它们。这里对三个平台各写了一遍：Linux 的 `-Wl,--whole-archive`、macOS 的 `-Wl,-force_load`、MSVC 的 `-WHOLEARCHIVE:`。
 
 5. **给 `torch` 目标设属性**：`INTERFACE_INCLUDE_DIRECTORIES` 就是 2.3 节的 `INTERFACE` 传递——链接 `torch` 的目标自动拿到头文件路径；`CXX_STANDARD 17` 声明 PyTorch 2.10 的头文件需要 C++17——与本系列 mini-c10 用的标准一致。`TORCH_CXX_FLAGS` 在模板里只是"如果有就设上"——在 v2.10.0 的源码树里，这个模板文件本身并没有 `set(TORCH_CXX_FLAGS ...)`，也没有任何 `_GLIBCXX_USE_CXX11_ABI` 的字样。（PyTorch 2.x 中的变化：早期版本的 `TorchConfig.cmake.in` 会写 `set(TORCH_CXX_FLAGS "-D_GLIBCXX_USE_CXX11_ABI=@GLIBCXX_USE_CXX11_ABI@")`，让下游自动继承 ABI 设置；2.6/2.7 Linux wheel 统一切到 CXX11 ABI 后，2.8 起这一行从 CMake 模板里删除（同时 `cpp_extension.py` 也不再传 `-D_GLIBCXX_USE_CXX11_ABI`）——v2.10.0 的 `cmake/` 目录下已经找不到它。老教程里 `set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TORCH_CXX_FLAGS}")` 这一行在 2.10 上是无害的空操作。）
 
@@ -524,7 +524,7 @@ vLLM 的 `setup.py` 只是这些 CMake 的驱动器：它计算并发数、选 c
 
 PyTorch 的一次干净构建在几十核的机器上也要几十分钟到一小时以上，原因可以拆成四层：
 
-1. **翻译单元数量**。`build_variables.bzl` 里列出的 `.cpp` 有几千个，加上 torchgen 生成的（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)：`VariableType_0.cpp` 到 `VariableType_9.cpp`、`RegisterCPU.cpp`、`RegisterCUDA.cpp` 等等）。每个都是一次独立的编译器进程。
+1. **翻译单元数量**。`build_variables.bzl` 里列出的 `.cpp` 有几千个，加上 torchgen 生成的（[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)：`VariableType_0.cpp` 到 `VariableType_9.cpp`、`RegisterCPU.cpp`、`RegisterCUDA.cpp` 等等）。每个都是一次独立的编译器进程。
 
 2. **每个翻译单元很大**。[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)讲过头文件是文本拼接：一个 `#include <ATen/ATen.h>` 展开后是几十万行。几千个翻译单元各自展开一遍同样的头文件，这是 C++ 编译模型固有的重复劳动——Java 的 `javac` 读一次 `.class` 就能复用，C++ 没有模块化的头文件（C++20 的 modules 在这些项目里还没有用起来）。
 
@@ -841,7 +841,7 @@ if(NOT MSVC)
 **说明**：
 
 - **`-O2 -fPIC` 写进全局 `CMAKE_CXX_FLAGS`**：`-fPIC`（位置无关代码）是动态库的硬要求。`-O2` 放在全局 flags 里，而 CMake 把 `CMAKE_CXX_FLAGS` 排在 `CMAKE_CXX_FLAGS_<TYPE>` 前面，所以 Release 构建的命令行是 `... -O2 ... -O3 -DNDEBUG`，后出现的 `-O3` 胜出；Debug 构建是 `... -O2 ... -g -fno-omit-frame-pointer -O0`，`-O0` 胜出。`cmake/Dependencies.cmake` 末尾还对 `NDEBUG` 做了一次显式的加/删，保证 Release 有、其他没有。
-- **`-Wall -Wextra` 加一组 `-Werror=<specific>`**：不是全局 `-Werror`，而是把少数几类**几乎一定是 bug** 的警告升级为错误——函数没有返回值（`return-type`）、有虚函数但析构不虚（`non-virtual-dtor`，[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)讲过后果）、printf 格式串与参数不匹配（`format`）。其他警告保留为警告。
+- **`-Wall -Wextra` 加一组 `-Werror=<specific>`**：不是全局 `-Werror`，而是把少数几类**几乎一定是 bug** 的警告升级为错误——函数没有返回值（`return-type`）、有虚函数但析构不虚（`non-virtual-dtor`，[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)讲过后果）、printf 格式串与参数不匹配（`format`）。其他警告保留为警告。
 - **`-Wno-*` 关掉一批噪音**：`unused-parameter`（接口实现里未用的参数太常见）、`missing-field-initializers`、`unknown-pragmas`（`#pragma omp` 在没有 OpenMP 时会警告）、`maybe-uninitialized`（GCC 的这个警告误报多）。
 - **`WERROR` 是一个 option，默认 OFF**（`option(WERROR "Build with -Werror supported by the compiler" OFF)`），CI 打开。原因是编译器版本不同警告集合不同：在 gcc 11 上干净的代码，gcc 13 可能多出几个新警告，如果默认 `-Werror`，用户用新编译器从源码构建就会失败。这就是核心问题里"不会在别的编译器上炸"的一个方面——**警告是编译器相关的，`-Werror` 让编译器升级变成构建失败**。
 - **`-fno-omit-frame-pointer`**：Debug 构建必开，和 `-O0`（aarch64 GCC 上是 `-Og`，注释说是为了绕开一个编译器内部错误）一起追加到 `CMAKE_CXX_FLAGS_DEBUG`。第七章讲它和 backtrace 的关系。
@@ -909,7 +909,7 @@ function(torch_compile_options libname)
 **说明**：
 
 - **`PRIVATE`**：这些是"PyTorch 自己怎么编"，不传给下游。扩展作者不会因为链接 `torch` 而被迫接受 `-Werror`。
-- **`-fvisibility=hidden` 且 `NOT USE_ASAN`**：[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲过这个选项让所有没标 `C10_API`/`TORCH_API` 的符号不导出。注释给了两个理由：一是模拟 Windows 的 dllexport 语义，让 Linux 上就能发现漏标 `TORCH_API` 的问题；二是 UBSan 下要关掉——跨库的模板实例会各有一份定义，隐藏可见性让它们无法合并，UBSan 的 vptr 检查会认为是不同类型（开头 `test.sh` 那段注释说的正是同一件事）。
+- **`-fvisibility=hidden` 且 `NOT USE_ASAN`**：[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)讲过这个选项让所有没标 `C10_API`/`TORCH_API` 的符号不导出。注释给了两个理由：一是模拟 Windows 的 dllexport 语义，让 Linux 上就能发现漏标 `TORCH_API` 的问题；二是 UBSan 下要关掉——跨库的模板实例会各有一份定义，隐藏可见性让它们无法合并，UBSan 的 vptr 检查会认为是不同类型（开头 `test.sh` 那段注释说的正是同一件事）。
 
 `c10/CMakeLists.txt` 在 `WERROR` 下还追加 `-Werror=sign-compare` 和 `-Werror=shadow`——c10 是最底层、最被广泛 include 的库，对它要求更严。
 
@@ -983,7 +983,7 @@ IDE 打开 PyTorch 的源码树，什么都不知道：`#include <c10/core/Devic
 
 clangd 是 LLVM 的语言服务器（LSP）。VS Code、Neovim、Emacs、CLion 都能作为它的客户端。它在项目根目录（或上级）找 `compile_commands.json`，按里面的命令行对当前打开的文件做完整的语法和语义分析，于是：
 
-- 跳转到定义能穿过宏和模板：点 `TORCH_CHECK`，跳到 `c10/util/Exception.h` 里的定义；点 `at::add`，跳到 build 目录里生成的 `ATen/ops/add.h`（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲过它是 torchgen 生成的）；
+- 跳转到定义能穿过宏和模板：点 `TORCH_CHECK`，跳到 `c10/util/Exception.h` 里的定义；点 `at::add`，跳到 build 目录里生成的 `ATen/ops/add.h`（[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)讲过它是 torchgen 生成的）；
 - 悬停显示推导出的类型：`auto out = at::empty_like(x_c)` 上悬停显示 `at::Tensor`；`AT_DISPATCH` lambda 里的 `scalar_t` 显示当前实例化的类型（[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)的问题）；
 - 实时显示编译错误和 clang-tidy 警告（clangd 内置了 clang-tidy，读同一个 `.clang-tidy` 文件，第十章）；
 - 补全知道哪些成员函数是 `const`、哪些参数是 `const Tensor&`。
@@ -1263,7 +1263,7 @@ core dump 是崩溃时的内存快照。gdb 加载它之后可以 `bt`、切帧�
 #14 0x00005555... in _PyEval_EvalFrameDefault () from libpython3.11.so
 ```
 
-读法：从 `#0` 往下找**第一个属于你的代码的帧**。中间的 `wrap_kernel_functor_unboxed_`、`Dispatcher::call` 是[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)讲的类型擦除和分发机制，`RegisterCPU.cpp` 的 wrapper 是[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)的生成代码，`THPVariable_add` 是[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)的 Python 绑定——读过前面几篇，这个栈里的每一层都是熟悉的。
+读法：从 `#0` 往下找**第一个属于你的代码的帧**。中间的 `wrap_kernel_functor_unboxed_`、`Dispatcher::call` 是[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)讲的类型擦除和分发机制，`RegisterCPU.cpp` 的 wrapper 是[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)的生成代码，`THPVariable_add` 是[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)的 Python 绑定——读过前面几篇，这个栈里的每一层都是熟悉的。
 
 **如果栈里只有地址没有函数名**（`#0 0x00007f8a3c2b1e40 in ?? ()`），有两种可能：那个库没有符号（strip 过），或者栈被破坏了。前者用 `addr2line`：
 
@@ -1320,7 +1320,7 @@ void kernel(...) {
 > [!NOTE] 与 Java 对照：栈上放不下大数组
 > Java 的数组按语言语义都是堆对象，局部变量里只有一个引用，`StackOverflowError` 基本只来自递归过深。C++ 的局部数组整个放在栈帧里，一个 4 MB 的 `float buffer[1 << 20]` 不需要任何递归就能撞穿线程栈。
 
-一个 PyTorch 特有的栈溢出源：[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)的 boxed 调用路径和 autograd 的递归结构，在极深的计算图或 `torch.compile` 生成的巨大函数上可能耗尽栈。调试时的第一条线索是 `bt` 输出几千帧重复的模式。
+一个 PyTorch 特有的栈溢出源：[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)的 boxed 调用路径和 autograd 的递归结构，在极深的计算图或 `torch.compile` 生成的巨大函数上可能耗尽栈。调试时的第一条线索是 `bt` 输出几千帧重复的模式。
 
 ### 4. 没崩但不对：use-after-free 与越界
 
@@ -1560,7 +1560,7 @@ fi
 
 测试侧就是开头那段 `.ci/pytorch/test.sh`：
 
-- `ASAN_OPTIONS=detect_leaks=0:...`：**关掉泄漏检测**。`CONTRIBUTING.md` 直说："Python leaks a lot of memory. Possibly we could configure a suppression file, but we haven't gotten around to it." Python 解释器退出时故意不释放很多东西，LSan 会报几千条假泄漏。`detect_stack_use_after_return=true` 开启栈上 use-after-return 检测（默认关，有额外开销）；`strict_init_order=true` 和 `check_initialization_order=true` 抓[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲的静态初始化顺序问题；`detect_odr_violation=1` 抓 ODR 违反（[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)）——同一个符号在两个 `.so` 里有不同定义；`detect_container_overflow=0` 关掉 libstdc++ 容器的额外标注检查（误报多）。
+- `ASAN_OPTIONS=detect_leaks=0:...`：**关掉泄漏检测**。`CONTRIBUTING.md` 直说："Python leaks a lot of memory. Possibly we could configure a suppression file, but we haven't gotten around to it." Python 解释器退出时故意不释放很多东西，LSan 会报几千条假泄漏。`detect_stack_use_after_return=true` 开启栈上 use-after-return 检测（默认关，有额外开销）；`strict_init_order=true` 和 `check_initialization_order=true` 抓[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)讲的静态初始化顺序问题；`detect_odr_violation=1` 抓 ODR 违反（[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)）——同一个符号在两个 `.so` 里有不同定义；`detect_container_overflow=0` 关掉 libstdc++ 容器的额外标注检查（误报多）。
 - `UBSAN_OPTIONS=print_stacktrace=1:suppressions=$PWD/ubsan.supp`：UBSan 报告带栈；抑制文件 `ubsan.supp` 在仓库根，只有一行 `vptr:pybind11::detail::translate_exception`——pybind11 的异常翻译里有一处已知的 vptr 误报。
 - `TORCH_USE_RTLD_GLOBAL=1` 和那一大段注释：[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)讲过 `_C.so` 默认用 `RTLD_LOCAL` 加载。C++ 扩展测试会加载多个依赖 libtorch 的 `.so`，`RTLD_LOCAL` 下每个 `.so` 看到的 `std::_Sp_counted_base` 类型信息是不同的拷贝，UBSan 的 vptr 检查按地址比较 `type_info`，就报"member call on address which does not point to an object of type ..."。用 `RTLD_GLOBAL` 让所有库共享同一份符号就解决了。注释还诚实地说 "UBSAN is kind of right here: if we relied on RTTI across C++ extension modules they would indeed do the wrong thing"。
 - `LD_PRELOAD=$(clang --print-file-name=libclang_rt.asan-x86_64.so)`：8.3 节解释过。`clang --print-file-name` 让 clang 报告它自带的运行时库的路径，比硬编码版本号可靠。
@@ -1639,7 +1639,7 @@ TEST(IntrusivePtrTest, givenPtr_whenDestructed_thenDestructsObject) {
 
 写法之外，有三处与 JUnit 的习惯不同：
 
-1. **测试是编成可执行文件的。** 没有"测试运行器扫描 classpath 找 `@Test`"这回事。每个测试文件（或一组文件）链接 `gtest_main` 编成一个二进制，运行它就跑测试。`TEST` 宏靠[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲的**静态注册**把测试函数登记到全局列表——`TEST(A, B)` 展开成一个类和一个静态对象，静态对象的构造函数把测试注册进 gtest 的注册表；`gtest_main` 提供的 `main()` 遍历注册表。这也是为什么测试文件可以放在一个静态库里却"消失"——《宏、静态注册与代码生成》的 `--whole-archive` 问题对测试同样成立。
+1. **测试是编成可执行文件的。** 没有"测试运行器扫描 classpath 找 `@Test`"这回事。每个测试文件（或一组文件）链接 `gtest_main` 编成一个二进制，运行它就跑测试。`TEST` 宏靠[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)讲的**静态注册**把测试函数登记到全局列表——`TEST(A, B)` 展开成一个类和一个静态对象，静态对象的构造函数把测试注册进 gtest 的注册表；`gtest_main` 提供的 `main()` 遍历注册表。这也是为什么测试文件可以放在一个静态库里却"消失"——《宏与静态注册（下）》的 `--whole-archive` 问题对测试同样成立。
 2. **过滤靠命令行。** `./test_binary --gtest_filter='IntrusivePtrTest.*'` 只跑一个套件；`--gtest_filter='-*Slow*'` 排除；`--gtest_repeat=100` 重复跑（抓偶发问题）；`--gtest_output=xml:report.xml` 输出 CI 能读的报告。
 3. **宏的副作用。** `EXPECT_EQ(a, b)` 是宏，参数里的逗号会被当成参数分隔符：`EXPECT_EQ(42, k.call<int, int>(21))` 编译失败，要写成 `EXPECT_EQ(42, (k.call<int, int>(21)))`。第十三章写 mini-c10 的测试时实际踩到了这个坑。
 
@@ -1832,7 +1832,7 @@ TabWidth:        8
 UseTab:          Never
 ```
 
-这份配置里的主要规则：两空格缩进（`IndentWidth: 2`）、80 列、大括号不换行（`Attach`）、`T* p` 而不是 `T *p`（`PointerAlignment: Left`）、`public:` 比类体缩进少一格（`AccessModifierOffset: -1`，这就是源码里 ` public:` 前面那一个空格）、参数一行放不下就**每个参数一行**（`BinPackParameters: false`，所以 `KernelFunction.h` 里的长签名都是竖排的）、`template <...>` 单独一行（`AlwaysBreakTemplateDeclarations`）、include 按"带 `.h` 的尖括号 → 不带 `.h` 的尖括号（标准库） → 其他"三组排序。`StatementMacros` 告诉 clang-format 哪些宏像语句一样以分号结束，否则它会把 `C10_DEFINE_bool(...)` 后面的代码格式弄乱——这是宏（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)）给工具链带来的麻烦之一。`Standard: c++17` 只影响格式化器对语法的理解（例如 `>>` 是不是模板闭合），它不是编译选项——这里恰好与 CMake 里的 `CMAKE_CXX_STANDARD 17` 一致，但两者互不影响。
+这份配置里的主要规则：两空格缩进（`IndentWidth: 2`）、80 列、大括号不换行（`Attach`）、`T* p` 而不是 `T *p`（`PointerAlignment: Left`）、`public:` 比类体缩进少一格（`AccessModifierOffset: -1`，这就是源码里 ` public:` 前面那一个空格）、参数一行放不下就**每个参数一行**（`BinPackParameters: false`，所以 `KernelFunction.h` 里的长签名都是竖排的）、`template <...>` 单独一行（`AlwaysBreakTemplateDeclarations`）、include 按"带 `.h` 的尖括号 → 不带 `.h` 的尖括号（标准库） → 其他"三组排序。`StatementMacros` 告诉 clang-format 哪些宏像语句一样以分号结束，否则它会把 `C10_DEFINE_bool(...)` 后面的代码格式弄乱——这是宏（[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)）给工具链带来的麻烦之一。`Standard: c++17` 只影响格式化器对语法的理解（例如 `>>` 是不是模板闭合），它不是编译选项——这里恰好与 CMake 里的 `CMAKE_CXX_STANDARD 17` 一致，但两者互不影响。
 
 vLLM 的 `.clang-format` 更短，`BasedOnStyle: Google` 打底，只覆盖几项（也是两空格、80 列、`PointerAlignment: Left`），并关掉了 include 排序（`SortIncludes: false`，注释说排序会引入错误——CUDA 头文件的包含顺序有时是有意义的）。
 
@@ -2510,7 +2510,7 @@ IntArrayRefRepr()
 DispatchKeysetRepr()
 ```
 
-`int_array_ref_string` 和 `dispatch_keyset_string` 返回 `std::string`（不是 `char*`），gdb 打印 `std::string` 的结果形如 `"[2, 3, 4]"` 带引号，所以用字符串切片去掉引号。文件末尾三个构造函数调用就是注册——和[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)的静态注册是同一个思路，只是在 Python 里。
+`int_array_ref_string` 和 `dispatch_keyset_string` 返回 `std::string`（不是 `char*`），gdb 打印 `std::string` 的结果形如 `"[2, 3, 4]"` 带引号，所以用字符串切片去掉引号。文件末尾三个构造函数调用就是注册——和[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)的静态注册是同一个思路，只是在 Python 里。
 
 lldb 版 `tools/lldb/pytorch_lldb.py` 用的是 lldb 的"类型摘要提供器"（summary provider）：给 `at::Tensor`、`c10::IntArrayRef`、`c10::DispatchKeySet` 三个类型各注册一个 Python 函数，lldb 在打印这些类型的值时自动调用它——同样是 `target.EvaluateExpression(f"torch::gdb::tensor_repr({tensor})")` 在目标进程里调那三个 C++ 函数。两个脚本共用同一组 C++ 端函数，这是把"调试辅助"的逻辑放在 C++ 里而不是调试器脚本里的好处。
 
@@ -2544,7 +2544,7 @@ PyTorch 保证几百万行 C++ 的质量，靠的是这三个文件代表的三�
 
 ## 十三、mini-c10：补齐工程
 
-按系列约定，本篇给 mini-c10 补上：完整的 `CMakeLists.txt`（库、算子、Python 模块、gtest、ASan 选项、`compile_commands.json`）、`test/intrusive_ptr_test.cpp`、`test/dispatcher_test.cpp`、`.clang-format`，以及一个 lldb 会话。**先说清边界**：这些文件是按前面各篇的接口**设计**出来的骨架，没有在一个仓库里整体配置、编译、跑通过——已知的接缝包括：`CMakeLists.txt` 引用的 `Dispatcher.cpp` / `RegisterSchema.cpp` 前面各篇只给了头文件；[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)的 `IValue` 只装 `Tensor` / `int64` / `double` / `bool`，`dispatcher_test.cpp` 里若对 `int` 做 boxed 调用会因 `to<int>()` 未实例化而编译失败；sanitizer 选项要 `PUBLIC` 才能传给测试目标；导出的 `targets` 文件不是 `find_package` 的 Config 文件，还缺 `Config.cmake.in` 与 `find_dependency(Threads)`。把它当"照着补齐就能编"的清单读，而不是当已交付的可运行工程。
+按系列约定，本篇给 mini-c10 补上：完整的 `CMakeLists.txt`（库、算子、Python 模块、gtest、ASan 选项、`compile_commands.json`）、`test/intrusive_ptr_test.cpp`、`test/dispatcher_test.cpp`、`.clang-format`，以及一个 lldb 会话。**先说清边界**：这些文件是按前面各篇的接口**设计**出来的骨架，没有在一个仓库里整体配置、编译、跑通过——已知的接缝包括：`CMakeLists.txt` 引用的 `Dispatcher.cpp` / `RegisterSchema.cpp` 前面各篇只给了头文件；[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)的 `IValue` 只装 `Tensor` / `int64` / `double` / `bool`，`dispatcher_test.cpp` 里若对 `int` 做 boxed 调用会因 `to<int>()` 未实例化而编译失败；sanitizer 选项要 `PUBLIC` 才能传给测试目标；导出的 `targets` 文件不是 `find_package` 的 Config 文件，还缺 `Config.cmake.in` 与 `find_dependency(Threads)`。把它当"照着补齐就能编"的清单读，而不是当已交付的可运行工程。
 
 **关于验证的说明。** 验证在 macOS arm64、Apple clang 21 上做。所有 C++ 文件（从[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)到[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)五篇约定的头文件的最小版本 + 本篇的两个测试文件）都用 `clang++ -std=c++17 -Wall -Wextra` 实际编译并运行过；gtest 用一个 40 行的桩头文件（只提供 `TEST`/`EXPECT_*`/`ASSERT_*`/`EXPECT_THROW` 宏和一个最简 `main`）代替，以验证测试文件的语法和逻辑，两个测试文件共 21 个测试全部通过；`CMakeLists.txt` **未经 cmake 实际配置**，它只用了本文第二章和第九章从 `c10/CMakeLists.txt`、`c10/test/CMakeLists.txt` 里读到的命令，逐条对照过；`.clang-format` 内容取自 PyTorch 的同名文件的子集。lldb 会话只执行到设断点这一步（13.4 节）。
 
@@ -2589,7 +2589,7 @@ endif()
 # ---- 库：libminic10 ----------------------------------------------------------
 set(MINIC10_SRCS
     minic10/core/Version.cpp        # 《工程布局》
-    minic10/ops/add.cpp             # 《模板与泛型编程》起；《宏、静态注册与代码生成》改为 MINI_LIBRARY_IMPL 自注册
+    minic10/ops/add.cpp             # 《模板与泛型编程》起；《宏与静态注册（下）》改为 MINI_LIBRARY_IMPL 自注册
     minic10/ops/mul.cpp
 )
 file(GLOB_RECURSE MINIC10_HEADERS CONFIGURE_DEPENDS minic10/*.h)   # 与 c10 一样只是给 IDE 看
@@ -2600,7 +2600,7 @@ target_include_directories(minic10 PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
     $<INSTALL_INTERFACE:include>)
 
-# 《宏、静态注册与代码生成》：隐藏可见性 + 导出宏；与 c10 的 -DC10_BUILD_MAIN_LIB / -fvisibility=hidden 对应
+# 《宏与静态注册（下）》：隐藏可见性 + 导出宏；与 c10 的 -DC10_BUILD_MAIN_LIB / -fvisibility=hidden 对应
 target_compile_definitions(minic10 PRIVATE MINIC10_BUILD_MAIN_LIB)
 if(NOT WIN32 AND NOT USE_ASAN)   # torch_compile_options 里同样在 USE_ASAN 时不开 hidden
   target_compile_options(minic10 PRIVATE -fvisibility=hidden)
@@ -2873,7 +2873,7 @@ TEST(IntrusivePtrTest, givenSharedPtr_whenCopiedFromManyThreads_thenUseCountRetu
 
 ### 3. `test/dispatcher_test.cpp`
 
-测[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)的 Dispatcher 和[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)的静态注册。这个文件依赖《多态与类型擦除》的 `Dispatcher::singleton()`、`registerOp`/`registerKernel`、`findOp`/`findOpOrThrow`、`call<Return, Args...>(op, args...)`，`OperatorHandle::hasKernelForDispatchKey`，`KernelFunction::makeFromUnboxedFunction<&fn>()`/`isValid`/`call<Return, Args...>(op, args...)`，以及 `minic10/ops/ops.h` 里声明的 `add`/`mul`（《宏、静态注册与代码生成》的自注册算子）。
+测[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)的 Dispatcher 和[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)的静态注册。这个文件依赖《多态（下）》的 `Dispatcher::singleton()`、`registerOp`/`registerKernel`、`findOp`/`findOpOrThrow`、`call<Return, Args...>(op, args...)`，`OperatorHandle::hasKernelForDispatchKey`，`KernelFunction::makeFromUnboxedFunction<&fn>()`/`isValid`/`call<Return, Args...>(op, args...)`，以及 `minic10/ops/ops.h` 里声明的 `add`/`mul`（《宏与静态注册（下）》的自注册算子）。
 
 ```cpp title="test/dispatcher_test.cpp"
 // test/dispatcher_test.cpp
@@ -2995,9 +2995,9 @@ TEST(DispatcherTest, OutputIsFreshTensor) {
 }
 ```
 
-第一个测试是这个文件的重点：**测试代码没有 include `add.cpp`、没有调用任何注册函数**，`add.cpp` 和 `mul.cpp` 只是被链进了 `libminic10.so`；如果 `hasKernel`（`findOp` + `hasKernelForDispatchKey`）为真，说明[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)的 `MINI_LIBRARY_IMPL` 静态初始化在 `main` 之前跑了。这个测试在 `BUILD_SHARED_LIBS=OFF` 时会揭示《宏、静态注册与代码生成》讨论的 `--whole-archive` 问题：静态库里 `add.o` 没有被任何符号引用，链接器丢掉它，测试失败——这正是 `TorchConfig.cmake.in` 静态分支里那些 `-Wl,--whole-archive` 存在的原因，用一个测试把它复现出来。
+第一个测试是这个文件的重点：**测试代码没有 include `add.cpp`、没有调用任何注册函数**，`add.cpp` 和 `mul.cpp` 只是被链进了 `libminic10.so`；如果 `hasKernel`（`findOp` + `hasKernelForDispatchKey`）为真，说明[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)的 `MINI_LIBRARY_IMPL` 静态初始化在 `main` 之前跑了。这个测试在 `BUILD_SHARED_LIBS=OFF` 时会揭示《宏与静态注册（下）》讨论的 `--whole-archive` 问题：静态库里 `add.o` 没有被任何符号引用，链接器丢掉它，测试失败——这正是 `TorchConfig.cmake.in` 静态分支里那些 `-Wl,--whole-archive` 存在的原因，用一个测试把它复现出来。
 
-`MissingKernelThrows` 里的 `(Dispatcher::singleton().call<...>(...))` 外层括号和 `UnboxedRoundTrip` 里的同理：`EXPECT_THROW`、`EXPECT_EQ` 是宏，`call<Tensor, const Tensor&, const Tensor&>` 里的逗号会被预处理器当成宏参数分隔符，报 "too many arguments provided to function-like macro invocation"。本篇验证时先写的是不带括号的版本，clang 报了这个错——[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲宏的局限时提过这一点，这是它在测试代码里最常见的表现。
+`MissingKernelThrows` 里的 `(Dispatcher::singleton().call<...>(...))` 外层括号和 `UnboxedRoundTrip` 里的同理：`EXPECT_THROW`、`EXPECT_EQ` 是宏，`call<Tensor, const Tensor&, const Tensor&>` 里的逗号会被预处理器当成宏参数分隔符，报 "too many arguments provided to function-like macro invocation"。本篇验证时先写的是不带括号的版本，clang 报了这个错——[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)讲宏的局限时提过这一点，这是它在测试代码里最常见的表现。
 
 用桩 gtest 头文件跑的结果（macOS）：
 
@@ -3024,7 +3024,7 @@ clang++ -std=c++17 -g -O0 -fno-omit-frame-pointer -I. \
     minic10/ops/add.cpp minic10/ops/mul.cpp examples/hello.cpp -o build/hello
 ```
 
-验证用的 `minic10/ops/add.cpp` 是[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)、[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)三篇约定接口的最小版本，kernel 部分（文件第 10–21 行，下面的行号以它为准）：
+验证用的 `minic10/ops/add.cpp` 是[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)、[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)三篇约定接口的最小版本，kernel 部分（文件第 10–21 行，下面的行号以它为准）：
 
 ```cpp title="验证用的 minic10/ops/add.cpp kernel 部分（带行号）"
 Tensor add_cpu(const Tensor& a, const Tensor& b) {                        // 10

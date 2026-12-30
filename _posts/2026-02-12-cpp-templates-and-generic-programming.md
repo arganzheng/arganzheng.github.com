@@ -733,7 +733,7 @@ caught: expected Double but found Float
 - 第四行来自宏的 `default` 分支：没有为 `Long` 编译 kernel。
 - 第五行来自 `data_ptr`：对一个 `Float` 的 tensor 写了 `data_ptr<double>()`。
 
-`add` 和 `mul` 的代码几乎重复，只差一个运算符。[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)会接着处理：怎样按设备选择实现，以及怎样把算子当成值来传。
+`add` 和 `mul` 的代码几乎重复，只差一个运算符。[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)会接着处理：怎样按设备选择实现，以及怎样把算子当成值来传。
 
 ## 八、变参模板与编译期约束（进阶，可先跳过）
 

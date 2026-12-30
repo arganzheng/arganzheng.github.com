@@ -1043,7 +1043,7 @@ struct TORCH_API AutoDispatchBelowADInplaceOrView {
 > you never go back to a kernel on same dispatch key until
 > you finish the current op.
 
-[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讨论过代码生成；这是生成代码依赖运行时守卫来维持正确性的一个例子。
+[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)讨论过代码生成；这是生成代码依赖运行时守卫来维持正确性的一个例子。
 
 ### 4. 守卫的分类
 
@@ -1245,7 +1245,7 @@ C10_API void tls_set_dispatch_key_included(DispatchKey x, bool desired_state);
 
 ## 八、回到源码：`c10::DeviceGuard` 的两层设计
 
-设备守卫管理的上下文不在 PyTorch 自己的 TLS 里，而在 CUDA runtime 里——`cudaSetDevice` 设置的"当前设备"本身就是 CUDA runtime 维护的线程局部状态。这带来一个额外的设计约束：`c10/` 是不依赖 CUDA 的基础库，`libc10.so` 里不能出现 `cudaSetDevice` 的调用，但 `c10::DeviceGuard` 又必须能切换 CUDA 设备。PyTorch 用"虚接口 + 内联模板"两层结构解决这个矛盾，[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)讨论的两种多态（虚函数与模板）在这里同时出场。
+设备守卫管理的上下文不在 PyTorch 自己的 TLS 里，而在 CUDA runtime 里——`cudaSetDevice` 设置的"当前设备"本身就是 CUDA runtime 维护的线程局部状态。这带来一个额外的设计约束：`c10/` 是不依赖 CUDA 的基础库，`libc10.so` 里不能出现 `cudaSetDevice` 的调用，但 `c10::DeviceGuard` 又必须能切换 CUDA 设备。PyTorch 用"虚接口 + 内联模板"两层结构解决这个矛盾，[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)讨论的两种多态（虚函数与模板）在这里同时出场。
 
 ### 1. 第一层：`DeviceGuardImplInterface`——虚接口
 
@@ -1307,7 +1307,7 @@ inline const DeviceGuardImplInterface* getDeviceGuardImpl(DeviceType type) {
 }
 ```
 
-注册表是一个按 `DeviceType` 索引的定长数组，元素是 `std::atomic<const DeviceGuardImplInterface*>`——本篇讲的原子在这里的用途是"让注册（写）和查询（读）在任意交错下都没有数据竞争"。上面那段注释也解释了为什么不用 `c10/util/Registry.h` 的通用注册表（要做 `unordered_map` 查找，而 `DeviceGuard` 构造是热路径）。`C10_REGISTER_GUARD_IMPL` 是[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲的静态注册宏：一个静态对象的构造函数在库加载时把实现指针写进数组。
+注册表是一个按 `DeviceType` 索引的定长数组，元素是 `std::atomic<const DeviceGuardImplInterface*>`——本篇讲的原子在这里的用途是"让注册（写）和查询（读）在任意交错下都没有数据竞争"。上面那段注释也解释了为什么不用 `c10/util/Registry.h` 的通用注册表（要做 `unordered_map` 查找，而 `DeviceGuard` 构造是热路径）。`C10_REGISTER_GUARD_IMPL` 是[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)讲的静态注册宏：一个静态对象的构造函数在库加载时把实现指针写进数组。
 
 CUDA 的实现在 `c10/cuda/impl/CUDAGuardImpl.h`，编进 `libc10_cuda.so`：
 
@@ -1874,7 +1874,7 @@ OpenMP 是编译器扩展而不是库：`#pragma` 在预处理后由编译器生
 
 ### 4. 执行层 B：原生线程池（`aten/src/ATen/ParallelNative.h/.cpp`）
 
-不用 OpenMP 时（`AT_PARALLEL_NATIVE`），`invoke_parallel` 不是模板而是普通函数，接受 `std::function`（[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)讨论过的类型擦除）：
+不用 OpenMP 时（`AT_PARALLEL_NATIVE`），`invoke_parallel` 不是模板而是普通函数，接受 `std::function`（[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)讨论过的类型擦除）：
 
 ```cpp title="ParallelNative.h 的 invoke_parallel 声明：接 std::function"
 TORCH_API void invoke_parallel(
@@ -2308,7 +2308,7 @@ Vectorized<float> inline fmadd(
 inline namespace CPU_CAPABILITY {
 ```
 
-同一个 kernel 源文件（如 `aten/src/ATen/native/cpu/BinaryOpsKernel.cpp`）会被编译多次，每次用不同的 `-mavx2`/`-mavx512f` 标志和不同的 `CPU_CAPABILITY` 宏值（`DEFAULT`、`AVX2`、`AVX512`……）。如果两份编译结果里的 `at::vec::Vectorized<float>` 名字相同，链接器会认为它们是同一个符号（[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)讲的 ODR），随机选一个——可能在不支持 AVX512 的机器上执行 AVX512 指令。`inline namespace AVX2 { ... }` 让符号变成 `at::vec::AVX2::Vectorized<float>`，各版本互不冲突，同时 `inline` 让用户写 `at::vec::Vectorized<float>` 就能访问。运行时由 `DispatchStub` 根据 CPU 检测结果选一份——这是[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)和[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲的运行时分发在 ISA 维度上的应用。
+同一个 kernel 源文件（如 `aten/src/ATen/native/cpu/BinaryOpsKernel.cpp`）会被编译多次，每次用不同的 `-mavx2`/`-mavx512f` 标志和不同的 `CPU_CAPABILITY` 宏值（`DEFAULT`、`AVX2`、`AVX512`……）。如果两份编译结果里的 `at::vec::Vectorized<float>` 名字相同，链接器会认为它们是同一个符号（[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)讲的 ODR），随机选一个——可能在不支持 AVX512 的机器上执行 AVX512 指令。`inline namespace AVX2 { ... }` 让符号变成 `at::vec::AVX2::Vectorized<float>`，各版本互不冲突，同时 `inline` 让用户写 `at::vec::Vectorized<float>` 就能访问。运行时由 `DispatchStub` 根据 CPU 检测结果选一份——这是[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)和[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)讲的运行时分发在 ISA 维度上的应用。
 
 以 x86 构建为例（`cmake/Codegen.cmake` 为每个 `CPU_CAPABILITY` 生成一份只有一行 `#include` 的包装源文件，配上各自的编译选项）：
 

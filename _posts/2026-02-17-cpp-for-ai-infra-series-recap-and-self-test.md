@@ -14,8 +14,8 @@ updated: 2026-11-23
 - [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)与[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)：一个 `.cpp` 怎么变成 `.so`、`import torch` 拉起哪几个库
 - [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)、[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)：`at::Tensor` 为什么是一个 8 字节的句柄、数据什么时候释放
 - [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)：`AT_DISPATCH` 里的 `scalar_t` 从哪里来
-- [《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)：Dispatcher 用什么机制调到 kernel
-- [《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)：算子怎么在没有任何显式调用的情况下登记进 `torch.ops`
+- [《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)：Dispatcher 用什么机制调到 kernel
+- [《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)：算子怎么在没有任何显式调用的情况下登记进 `torch.ops`
 - [《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)：`no_grad` 为什么对其他线程不生效
 - [《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)：一个 Tensor 跨过 Python/C++ 边界经过了什么
 - [《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)：一个改动从写完到能提 PR 要跑哪些东西
@@ -68,8 +68,8 @@ flowchart TB
 | [第一篇（上）：编译模型](/cpp-compilation-model-from-cpp-to-shared-object.html) · [第一篇（下）：工程布局](/cpp-project-layout-namespaces-libraries-and-cmake.html) | `import torch` 加载了哪些 `.so`？依赖关系是什么？扩展链接到哪一个？ | 编译器只看得见一个翻译单元，符号由链接器与动态加载器在两个时刻解析；每类"找不到"只出现在一个阶段 | 四阶段 + 加载第五步<br/>20 行源文件预处理后 40222 行<br/>四种链接属性<br/>`ld.so` 搜索顺序 RPATH → `LD_LIBRARY_PATH` → RUNPATH<br/>`libtorch_global_deps.so`（`RTLD_GLOBAL`）→ `_C` → `torch_python` → `torch` → `torch_cpu` → `c10` |
 | [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)、[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html) | `at::Tensor y = x;` 之后 `y` 与 `x` 是什么关系？数据什么时候释放？ | `Tensor` 是 8 字节值句柄，`=` 拷贝句柄、计数 +1；数据在最后一个 `TensorImpl` 与所有 view 的 `StorageImpl` 计数归零那一刻同步释放 | `Tensor` 8 字节 vs `shared_ptr` 16 字节 + 控制块<br/>400M 个活 tensor 每加一个字多 3.2 GB<br/>`y = x` / view / clone 三种关系<br/>`del` 后显存未降的四步排查<br/>`const` 五个位置且 `Tensor` 的 `const` 是浅的 |
 | [第三篇：模板与泛型编程](/cpp-templates-and-generic-programming.html) | `AT_DISPATCH` 里的 `scalar_t` 从哪里来？lambda 被编译了几次？ | 模板为每组参数生成一份代码；`AT_DISPATCH` 是一个 `switch`，每个 `case` 里 `using scalar_t = ...` 再粘贴 lambda，N 个 dtype 就编 N 份 | 浮点两份、`ALL_TYPES_AND_HALF` 十几份<br/>不从返回值推导 → `data_ptr<T>()` 必须显式<br/>`DimVector` 内联 5 维<br/>vLLM 3 dtype × 2 width = 6 份 kernel<br/>`[&]` 同步不逃逸才安全 |
-| [第四篇：多态与类型擦除](/cpp-polymorphism-and-type-erasure.html) | Dispatcher 用什么机制调到 CPU kernel？为什么既有 boxed 又有 unboxed？ | 不是虚函数，是函数指针 + 模板生成的适配器；unboxed 为快，boxed（`Stack*` 上的 `IValue`）为通用层写一次 | `KernelFunction` = `intrusive_ptr<OperatorKernel>` + boxed 指针 + `void*` unboxed<br/>`std::function` 32 / `function_ref` 16 / 函数指针 8 字节<br/>`IValue` 16 字节（4 tag + 8 payload）<br/>`lookup` 一次数组下标、全程无虚调用 |
-| [第五篇：宏、静态注册与代码生成](/cpp-macros-static-registration-and-codegen.html) | 一个 `.so` 被 `import` 后，算子怎么出现在 `torch.ops.myops` 下？ | `TORCH_LIBRARY` 展开成静态对象，`dlopen` 执行 `.init_array` 时其构造函数向 `Dispatcher` 登记；调用者是加载器，不是用户代码 | 宏三种用途<br/>`TORCH_CHECK` 必须是宏的两个理由<br/>四种链接方式里只有"静态库直接链"注册表为空<br/>`native_functions.yaml` 2666 条目、一条生成十几处<br/>跨库类型要 `C10_API` 导出 typeinfo |
+| [《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html) | Dispatcher 用什么机制调到 CPU kernel？为什么既有 boxed 又有 unboxed？ | 不是虚函数，是函数指针 + 模板生成的适配器；unboxed 为快，boxed（`Stack*` 上的 `IValue`）为通用层写一次 | `KernelFunction` = `intrusive_ptr<OperatorKernel>` + boxed 指针 + `void*` unboxed<br/>`std::function` 32 / `function_ref` 16 / 函数指针 8 字节<br/>`IValue` 16 字节（4 tag + 8 payload）<br/>`lookup` 一次数组下标、全程无虚调用 |
+| [《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html) | 一个 `.so` 被 `import` 后，算子怎么出现在 `torch.ops.myops` 下？ | `TORCH_LIBRARY` 展开成静态对象，`dlopen` 执行 `.init_array` 时其构造函数向 `Dispatcher` 登记；调用者是加载器，不是用户代码 | 宏三种用途<br/>`TORCH_CHECK` 必须是宏的两个理由<br/>四种链接方式里只有"静态库直接链"注册表为空<br/>`native_functions.yaml` 2666 条目、一条生成十几处<br/>跨库类型要 `C10_API` 导出 typeinfo |
 | [第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-memory-model-tls-and-guards.html) | `with torch.no_grad():` 在 C++ 层做了什么？为什么对其他线程不生效？ | 改的是一个 `thread_local` 变量；`thread_local` 每线程一份、新线程不继承，要跨线程必须用 `ThreadLocalState` 显式传播 | 六种 memory order<br/>计数 relaxed 增、acq_rel 减<br/>64 位合并计数（低 32 强、高 31 弱、第 63 位 PyObject）<br/>守卫三步骨架<br/>线程数优先级 `set_num_threads` > `MKL_NUM_THREADS` > `OMP_NUM_THREADS` > 核数<br/>`GRAIN_SIZE` 32768 |
 | [第七篇：与 Python 之间](/cpp-pybind11-python-c-api-and-abi.html) | 一个 Tensor 从 Python 到 C++ 再回来，几次转换、几次计数变化、GIL 状态如何？ | 输入 3 次、输出 2 次类型转换，无一步拷贝数据<br/>C++ 计数 1 → 2 → 1 联动一次 `Py_INCREF`/`Py_DECREF`<br/>GIL 转参数时持有、跑 kernel 时释放 | new / borrowed / stolen 三种引用<br/>1 → 2 `Py_INCREF`、2 → 1 `Py_DECREF`<br/>ABI 三层（CPython、libstdc++、PyTorch）<br/>2.7 起 Linux wheel 全部 CXX11 ABI，v2.10.0 开关已删<br/>`cpp_extension` 检查 GCC ≥ 5、不检查 PyTorch 版本 |
 | [第八篇：构建、调试与测试工具链](/cpp-build-debug-and-test-toolchain.html) | 一个 C++ 改动，从写完到确认正确、无内存错误、不在别的编译器上炸，要跑哪些东西？ | 八步清单：clangd → clang-format → Debug 构建 → gtest/pytest → clang-tidy → ASan+UBSan → TSan → CI 矩阵；"不靠推理，靠矩阵" | `-O0` 比 `-O2` 慢 3–10 倍、`-g` 不影响速度<br/>ASan 约 2× 时间、TSan 5–15×、二者互斥<br/>`detect_leaks=0`<br/>三张栈<br/>GCC ≥ 9.3、CUDA ≥ 12.0、C++17<br/>`intrusive_ptr_test.cpp` 325 个测试 |
@@ -148,7 +148,7 @@ Table: 本文的章节安排
 
 ### 4. 第四篇：多态与类型擦除——运行时如何选择实现
 
-原文：[第四篇：多态与类型擦除](/cpp-polymorphism-and-type-erasure.html)
+原文：[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)
 
 **核心问题**：Dispatcher 拿到一个 `OperatorHandle` 和一组参数后，用什么 C++ 机制调到 CPU kernel？为什么既有 boxed 又有 unboxed？
 
@@ -166,7 +166,7 @@ Table: 本文的章节安排
 
 ### 5. 第五篇：宏、静态注册与代码生成
 
-原文：[第五篇：宏、静态注册与代码生成](/cpp-macros-static-registration-and-codegen.html)
+原文：[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)
 
 **核心问题**：一个 `.so` 被 `import` 后，里面的算子怎么就出现在 `torch.ops.myops` 下了？没有任何函数被显式调用。
 
@@ -244,7 +244,7 @@ Table: 本文的章节安排
 
 ### 1. 引用计数：一个数字穿过五篇
 
-[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)建立起 `intrusive_ptr`：计数放进对象、8 字节句柄、`release`/`reclaim` 可与裸指针互转；`at::Tensor y = x;` 就是这个计数从 1 变 2。[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)的 `KernelFunction` 里 `functor_` 是一个 `intrusive_ptr<OperatorKernel>`，`OperatorKernel` 继承 `intrusive_ptr_target` 并只有一个虚析构——同一套所有权语义被用来持有类型擦除后的 kernel。
+[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)建立起 `intrusive_ptr`：计数放进对象、8 字节句柄、`release`/`reclaim` 可与裸指针互转；`at::Tensor y = x;` 就是这个计数从 1 变 2。[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)的 `KernelFunction` 里 `functor_` 是一个 `intrusive_ptr<OperatorKernel>`，`OperatorKernel` 继承 `intrusive_ptr_target` 并只有一个虚析构——同一套所有权语义被用来持有类型擦除后的 kernel。
 
 [《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)给这个计数加上并发语义：+1 用 relaxed、−1 用 acq_rel，v2.10.0 把强、弱计数合并进一个 64 位字段，低 32 位强、高 31 位弱、第 63 位标记是否有 Python 包装对象。[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)解释这一位的用途：C++ 计数在 1 与 2 之间变化时联动一次 `Py_INCREF`/`Py_DECREF`，让 Python 与 C++ 的两套计数互相托住；一次 `torch.ops` 调用里 C++ 计数 1 → 2 → 1 的每一步都对应[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)里的一次拷贝或析构。
 
@@ -252,7 +252,7 @@ Table: 本文的章节安排
 
 ### 2. RAII：从资源到上下文到 GIL
 
-[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的 RAII 讲的是资源——`unique_ptr`、`DataPtr` 的删除器、显存在最后一个句柄析构那条语句里同步释放；比 `try-with-resources` 强在可以作为成员、被移动、放进容器。[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)借它替代 Java 的 `finally`：异常没有 checked/unchecked 之分、不能穿 C 边界，清理全靠析构。
+[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的 RAII 讲的是资源——`unique_ptr`、`DataPtr` 的删除器、显存在最后一个句柄析构那条语句里同步释放；比 `try-with-resources` 强在可以作为成员、被移动、放进容器。[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)借它替代 Java 的 `finally`：异常没有 checked/unchecked 之分、不能穿 C 边界，清理全靠析构。
 
 [《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)把 RAII 推广到"上下文"：`NoGradGuard`、`InferenceMode`、`DeviceGuard`、`CUDAStreamGuard`、`ThreadLocalStateGuard`、`lock_guard` 全是同一个三步骨架——保存旧值、设新值、析构恢复——并且删掉拷贝与移动、要求有名字的局部变量，因为守卫必须与作用域一一对应、不能跨线程。[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)在另一个运行时上再用一次：`py::object` 是 `Py_INCREF`/`Py_DECREF` 的 RAII 化，`gil_scoped_release`/`gil_scoped_acquire` 是 `PyEval_SaveThread`/`RestoreThread` 的守卫。
 
@@ -260,31 +260,31 @@ Table: 本文的章节安排
 
 ### 3. 编译期与运行期的分派：dtype、device、注册
 
-[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)解决"按 dtype 选 kernel"：`dtype` 是运行期值，kernel 需要编译期类型，`AT_DISPATCH` 用一个 `switch` 把有限个运行期值映射到有限个编译期实例——每个 `case` 一份闭包、一份 `parallel_for`、一份向量化循环。[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)解决"按 device 选 kernel"：这必须是运行期的事，PyTorch 没有用虚函数，而是把任意签名的 kernel 用 `KernelFunction` 擦成两个函数指针（另有带 `SymInt` 的一个）加一个基类指针，`OperatorEntry` 按 `DispatchKey` 一次数组下标查到它。
+[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)解决"按 dtype 选 kernel"：`dtype` 是运行期值，kernel 需要编译期类型，`AT_DISPATCH` 用一个 `switch` 把有限个运行期值映射到有限个编译期实例——每个 `case` 一份闭包、一份 `parallel_for`、一份向量化循环。[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)解决"按 device 选 kernel"：这必须是运行期的事，PyTorch 没有用虚函数，而是把任意签名的 kernel 用 `KernelFunction` 擦成两个函数指针（另有带 `SymInt` 的一个）加一个基类指针，`OperatorEntry` 按 `DispatchKey` 一次数组下标查到它。
 
-[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)解释这张表是怎么填的：`TORCH_LIBRARY_IMPL(myops, CPU, m)` 展开成静态对象，`dlopen` 时其构造函数把 `KernelFunction` 塞进 `OperatorEntry` 对应 key 的槽位；`torchgen` 从 2666 个 yaml 条目生成 `RegisterCPU.cpp` 等十几处样板，对原生算子做同样的事。[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)则是这张表的 Python 入口：`torch.ops.myops.op(t)` 把参数装进 `IValue` 走 boxed 路径，这正是[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)里"通用层写一次"的用途。
+[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)解释这张表是怎么填的：`TORCH_LIBRARY_IMPL(myops, CPU, m)` 展开成静态对象，`dlopen` 时其构造函数把 `KernelFunction` 塞进 `OperatorEntry` 对应 key 的槽位；`torchgen` 从 2666 个 yaml 条目生成 `RegisterCPU.cpp` 等十几处样板，对原生算子做同样的事。[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)则是这张表的 Python 入口：`torch.ops.myops.op(t)` 把参数装进 `IValue` 走 boxed 路径，这正是[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)里"通用层写一次"的用途。
 
 三段合起来是一条完整的路：Python 值 → `IValue`（运行期、类型擦除）→ `KernelFunction`（运行期、按 device）→ `AT_DISPATCH`（运行期到编译期的桥）→ `scalar_t` 专用循环（编译期）。每一段的"份数"都是代价：dtype 集合越大二进制越大，`case` 之外用 `data_ptr<T>()` 就要在运行期检查。
 
 ### 4. 符号、链接与 ABI：为什么"在开发机上能跑"不成立
 
-[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)给出全部基本概念：翻译单元、ODR、四种链接属性、name mangling、`-fvisibility=hidden` 与 `C10_API`、`.a` 的链接期裁剪与 `.so` 的 `DT_NEEDED`、RUNPATH 与 `$ORIGIN`。[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)把它们用在静态注册的失效条件上：静态库丢弃没被引用的 `.o` 让注册消失，`--whole-archive` 是解药；跨 `.so` 的 `catch (const c10::Error&)` 要求 typeinfo 同一份，所以异常类必须 `C10_API` 导出。
+[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)给出全部基本概念：翻译单元、ODR、四种链接属性、name mangling、`-fvisibility=hidden` 与 `C10_API`、`.a` 的链接期裁剪与 `.so` 的 `DT_NEEDED`、RUNPATH 与 `$ORIGIN`。[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)把它们用在静态注册的失效条件上：静态库丢弃没被引用的 `.o` 让注册消失，`--whole-archive` 是解药；跨 `.so` 的 `catch (const c10::Error&)` 要求 typeinfo 同一份，所以异常类必须 `C10_API` 导出。
 
 [《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)把符号问题推进到 ABI：`__cxx11` inline namespace 让 `std::string` 在两种 ABI 下 mangled 名不同，`GLIBCXX_3.4.x` 符号版本让新编译器编的库在旧运行时上找不到，CPython 的 `PyObject` 布局公开可解引用所以扩展对解释器版本敏感——三层 ABI 每一层都能让 `import` 失败，而 `cpp_extension.py` 只能检查其中一部分。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)给它工程化的兜底：`TORCH_USE_RTLD_GLOBAL=1` 让 UBSan 的 vptr 检查不因跨库重复 typeinfo 误报（[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)里的 `RTLD_LOCAL` 在这里露面），`detect_odr_violation=1` 抓同一符号在两个 `.so` 里的不同定义，版本矩阵与 Docker 镜像把编译器、CUDA、标准库 ABI 三个轴钉死。
 
 ### 5. 错误从抛出到 Python：一条穿过六篇的路
 
-[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲 `TORCH_CHECK` 为什么必须是宏：在调用点捕获 `__FILE__`/`__LINE__` 与条件文本，`msg` 惰性求值。[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)讲它抛的是什么：`c10::Error : std::exception`，子类 `IndexError`/`ValueError`/`TypeError`/`NotImplementedError` 决定跨到 Python 后的异常类型；异常不能穿过 C 边界、析构函数、`noexcept` 函数。
+[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)讲 `TORCH_CHECK` 为什么必须是宏：在调用点捕获 `__FILE__`/`__LINE__` 与条件文本，`msg` 惰性求值。同一篇也讲它抛的是什么：`c10::Error : std::exception`，子类 `IndexError`/`ValueError`/`TypeError`/`NotImplementedError` 决定跨到 Python 后的异常类型；异常不能穿过 C 边界、析构函数、`noexcept` 函数。
 
-[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲边界上怎么翻译：pybind11 的调用桩自动 `catch` 并按注册的翻译器设置 Python 异常；C API 风格的 `THPVariable_xxx` 用 `HANDLE_TH_ERRORS`/`END_HANDLE_TH_ERRORS` 手工 `catch`、`PyErr_SetString`、`return nullptr`。[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)与[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)给出它跨库成立的前提：`class C10_API Error` 导出 typeinfo，否则 `-fvisibility=hidden` 下两个 `.so` 各有一份 typeinfo，`catch` 匹配失败直接 `terminate`。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)给出观察它的工具：`TORCH_SHOW_CPP_STACKTRACES=1` 让 `c10::Error` 附上 C++ 栈，`.clang-tidy` 的 `hicpp-exception-baseclass` 保证凡 `throw` 出去的都派生自 `std::exception`。[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)也在这条路上：`AT_DISPATCH` 的 `default` 分支抛的 `NotImplementedError`、`data_ptr<T>()` 类型不匹配抛的 `TORCH_CHECK` 错误，都沿这条路到达 Python。
+[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲边界上怎么翻译：pybind11 的调用桩自动 `catch` 并按注册的翻译器设置 Python 异常；C API 风格的 `THPVariable_xxx` 用 `HANDLE_TH_ERRORS`/`END_HANDLE_TH_ERRORS` 手工 `catch`、`PyErr_SetString`、`return nullptr`。[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)与[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)给出它跨库成立的前提：`class C10_API Error` 导出 typeinfo，否则 `-fvisibility=hidden` 下两个 `.so` 各有一份 typeinfo，`catch` 匹配失败直接 `terminate`。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)给出观察它的工具：`TORCH_SHOW_CPP_STACKTRACES=1` 让 `c10::Error` 附上 C++ 栈，`.clang-tidy` 的 `hicpp-exception-baseclass` 保证凡 `throw` 出去的都派生自 `std::exception`。[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)也在这条路上：`AT_DISPATCH` 的 `default` 分支抛的 `NotImplementedError`、`data_ptr<T>()` 类型不匹配抛的 `TORCH_CHECK` 错误，都沿这条路到达 Python。
 
 | 概念 | 出现的篇 | 各篇与它的关系 |
 |---|---|---|
-| `intrusive_ptr` 引用计数 | [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)、[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)、[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《值、引用与所有权》定义所有权<br/>《多态与类型擦除》用它持有 `OperatorKernel`<br/>《并发、内存模型、TLS 与守卫》给内存序与 64 位合并字段<br/>《与 Python 之间》让它与 `Py_INCREF` 联动<br/>《构建、调试与测试工具链》用 325 个测试与 ASan 三张栈观察它 |
-| RAII / 守卫 | [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)、[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)、[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html) | 《值、引用与所有权》管资源<br/>《模板与泛型编程》的 `[&]` 以"同步调用完"为安全条件<br/>《多态与类型擦除》用它替代 `finally`<br/>《并发、内存模型、TLS 与守卫》推广到上下文并删掉拷贝移动<br/>《与 Python 之间》里变成 `py::object` 与 `gil_scoped_release` |
-| 编译期 vs 运行期分派 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)、[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html) | 《模板与泛型编程》按 dtype（`switch` 到编译期）<br/>《多态与类型擦除》按 device（类型擦除）<br/>《宏、静态注册与代码生成》填表（静态注册、torchgen）<br/>《与 Python 之间》从 Python 经 boxed 路径进表 |
-| 符号可见性与链接 | [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)、[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《编译模型》给概念<br/>《宏、静态注册与代码生成》给静态注册的失效条件与 typeinfo 导出<br/>《与 Python 之间》推进到三层 ABI<br/>《构建、调试与测试工具链》用 `RTLD_GLOBAL`、ODR 检测与版本矩阵兜底 |
-| `TORCH_CHECK` 与 `c10::Error` | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)、[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《宏、静态注册与代码生成》说为什么是宏<br/>《多态与类型擦除》说抛的是什么<br/>《与 Python 之间》说怎么翻译到 Python<br/>《模板与泛型编程》的 `default`/`data_ptr` 走同一条路<br/>《构建、调试与测试工具链》给 `TORCH_SHOW_CPP_STACKTRACES` 与 lint 规则 |
+| `intrusive_ptr` 引用计数 | [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)、[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)、[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《值、引用与所有权》定义所有权<br/>《多态（下）》用它持有 `OperatorKernel`<br/>《并发、内存模型、TLS 与守卫》给内存序与 64 位合并字段<br/>《与 Python 之间》让它与 `Py_INCREF` 联动<br/>《构建、调试与测试工具链》用 325 个测试与 ASan 三张栈观察它 |
+| RAII / 守卫 | [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)、[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)、[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html) | 《值、引用与所有权》管资源<br/>《模板与泛型编程》的 `[&]` 以"同步调用完"为安全条件<br/>《宏与静态注册（上）》用它替代 `finally`<br/>《并发、内存模型、TLS 与守卫》推广到上下文并删掉拷贝移动<br/>《与 Python 之间》里变成 `py::object` 与 `gil_scoped_release` |
+| 编译期 vs 运行期分派 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)、[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html) | 《模板与泛型编程》按 dtype（`switch` 到编译期）<br/>《多态（下）》按 device（类型擦除）<br/>《宏与静态注册（下）》填表（静态注册、torchgen）<br/>《与 Python 之间》从 Python 经 boxed 路径进表 |
+| 符号可见性与链接 | [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)、[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《编译模型》给概念<br/>《宏与静态注册（下）》给静态注册的失效条件与 typeinfo 导出<br/>《与 Python 之间》推进到三层 ABI<br/>《构建、调试与测试工具链》用 `RTLD_GLOBAL`、ODR 检测与版本矩阵兜底 |
+| `TORCH_CHECK` 与 `c10::Error` | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《宏与静态注册（上）》说为什么是宏、抛的是什么<br/>《与 Python 之间》说怎么翻译到 Python<br/>《模板与泛型编程》的 `default`/`data_ptr` 走同一条路<br/>《构建、调试与测试工具链》给 `TORCH_SHOW_CPP_STACKTRACES` 与 lint 规则 |
 | `thread_local` 与 TLS 传播 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html) | 《模板与泛型编程》说 `parallel_for` 的 lambda 只碰裸指针<br/>《并发、内存模型、TLS 与守卫》说新线程不继承、`ThreadLocalState` 显式传播<br/>《与 Python 之间》的 GIL 是"全局一把"与 TLS 的对照 |
 | C++17 与 v2.10.0 基线 | [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)、[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)、[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)、[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《编译模型》与《工程布局》在 `CMakeLists.txt` 确认 `CMAKE_CXX_STANDARD 17`<br/>《值、引用与所有权》的 mini-c10 用 `-std=c++17` 编译<br/>《模板与泛型编程》说 concepts 源码树未用<br/>《与 Python 之间》说 `cpp_extension` 传 `-std=c++17`<br/>《构建、调试与测试工具链》说扩展的标准要跟 PyTorch 走 |
 
@@ -301,8 +301,8 @@ Table: 贯穿八篇的概念及其关系
 | `const Tensor&` 保证函数不改数据 | `const` 只看句柄自己的字节，不追踪指针指向的地方 | `Tensor` 的 `const` 是浅的；in-place 算子的输出参数就是 `const Tensor&` | [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html) |
 | `AT_DISPATCH` 里的 lambda 只编译一份，运行时按 dtype 分支 | lambda 文本被复制进每个 `case`，每个 `case` 一个闭包类型、一份机器码 | 浮点两份、`ALL_TYPES_AND_HALF` 十几份；运行期只有一个 `switch` | [第三篇：模板与泛型编程](/cpp-templates-and-generic-programming.html) |
 | `TORCH_CHECK(x.is_floating_point())` 之后 `AT_DISPATCH_FLOATING_TYPES` 一定能处理 | `Half`/`BFloat16` 也是浮点，但不在 `FLOATING_TYPES` 的两个 `case` 里 | 要支持它们换 `AT_DISPATCH_FLOATING_TYPES_AND2(kHalf, kBFloat16, ...)` | [第三篇：模板与泛型编程](/cpp-templates-and-generic-programming.html) |
-| Dispatcher 是 `Map<DispatchKey, Kernel>` 加接口虚调用 | `KernelFunction` 是函数指针 + 模板适配器的手工类型擦除，`lookup` 是一次数组下标 | 全程无虚调用；签名一致性靠 `CppSignature` 校验 | [第四篇：多态与类型擦除](/cpp-polymorphism-and-type-erasure.html) |
-| 算子编译链接都没报错，所以一定注册上了 | 静态库里没被引用的注册 `.o` 被链接器静默丢弃 | 用 `--whole-archive`/`-force_load` 或动态库；`nm -C` 看 `TORCH_LIBRARY` 符号在不在 | [第五篇：宏、静态注册与代码生成](/cpp-macros-static-registration-and-codegen.html) |
+| Dispatcher 是 `Map<DispatchKey, Kernel>` 加接口虚调用 | `KernelFunction` 是函数指针 + 模板适配器的手工类型擦除，`lookup` 是一次数组下标 | 全程无虚调用；签名一致性靠 `CppSignature` 校验 | [《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html) |
+| 算子编译链接都没报错，所以一定注册上了 | 静态库里没被引用的注册 `.o` 被链接器静默丢弃 | 用 `--whole-archive`/`-force_load` 或动态库；`nm -C` 看 `TORCH_LIBRARY` 符号在不在 | [《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html) |
 | 主线程 `no_grad` 里启动的线程也在 `no_grad` 下 | `thread_local` 新线程不继承，worker 读到默认值 `True` | 用 `at::ThreadLocalState` + `ThreadLocalStateGuard` 显式传播 | [第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-memory-model-tls-and-guards.html) |
 | 放掉 GIL 后不能再用参数里的 Tensor | GIL 保护的是解释器状态不是 C++ 内存；`at::Tensor` 是 C++ 对象 | 不能碰 `PyObject*`、不能 `Py_INCREF/DECREF`、不能让 `py::object` 析构；C++ 值随便用 | [第七篇：与 Python 之间](/cpp-pybind11-python-c-api-and-abi.html) |
 | 在 PyTorch 2.10 上要给扩展传 `-D_GLIBCXX_USE_CXX11_ABI=1` 才安全 | v2.10.0 已删掉这个开关，只有编译器默认一种 ABI；显式传 `=0` 反而制造 `__cxx11` 类 undefined symbol | 不传；≤ 2.7 才需要与 `torch._C._GLIBCXX_USE_CXX11_ABI` 一致 | [第七篇：与 Python 之间](/cpp-pybind11-python-c-api-and-abi.html) |
@@ -400,9 +400,8 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   - [《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)：`TORCH_CHECK` 是宏，在调用点捕获位置并惰性拼消息。
-   - [《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)：它抛的是 `c10::Error : std::exception`，子类决定 Python 异常类型。
-   - [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)与《宏、静态注册与代码生成》：`c10::Error` 必须 `class C10_API Error` 导出，否则两个 `.so` 各有一份 typeinfo，`catch (const c10::Error&)` 匹配失败直接 `terminate`——`-fvisibility=hidden` 藏的不只是函数。
+   - [《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)：`TORCH_CHECK` 是宏，在调用点捕获位置并惰性拼消息；它抛的是 `c10::Error : std::exception`，子类决定 Python 异常类型。
+   - [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)与[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)：`c10::Error` 必须 `class C10_API Error` 导出，否则两个 `.so` 各有一份 typeinfo，`catch (const c10::Error&)` 匹配失败直接 `terminate`——`-fvisibility=hidden` 藏的不只是函数。
    - [《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)：边界上由 pybind11 的翻译器或 `HANDLE_TH_ERRORS` 把它 `catch` 住、`PyErr_SetString`、`return nullptr`，C++ 异常绝不能穿过 C API 边界。
    - [《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)：`TORCH_SHOW_CPP_STACKTRACES=1` 让它附上 C++ 栈。
 
@@ -420,7 +419,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   [《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)：`TORCH_LIBRARY` 靠静态对象的构造函数在 `dlopen` 时登记，注册所在的 `.o` 没有任何符号被引用，链接器从 `.a` 里取文件时把它丢掉——无编译错误、无链接错误、注册表为空（mini-c10 的四种链接方式里的 B）。[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)：`.a` 是链接期按需拷贝、`.so` 才是整体加载，这是两种库的本质差别。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)与《宏、静态注册与代码生成》的验证：`nm -C myops.so` 里搜 `TORCH_LIBRARY`，看注册符号在不在；`torch.ops.loaded_libraries` 看 `.so` 是否真的加载了；`LD_DEBUG=libs` 看加载过程。修法：`-Wl,--whole-archive`（macOS `-force_load`）或直接把算子实现编进动态库。
+   [《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)：`TORCH_LIBRARY` 靠静态对象的构造函数在 `dlopen` 时登记，注册所在的 `.o` 没有任何符号被引用，链接器从 `.a` 里取文件时把它丢掉——无编译错误、无链接错误、注册表为空（mini-c10 的四种链接方式里的 B）。[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)：`.a` 是链接期按需拷贝、`.so` 才是整体加载，这是两种库的本质差别。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)与《宏与静态注册（下）》的验证：`nm -C myops.so` 里搜 `TORCH_LIBRARY`，看注册符号在不在；`torch.ops.loaded_libraries` 看 `.so` 是否真的加载了；`LD_DEBUG=libs` 看加载过程。修法：`-Wl,--whole-archive`（macOS `-force_load`）或直接把算子实现编进动态库。
 
    </details>
 
@@ -428,7 +427,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)：`const at::Tensor&` 是只读输入的零开销传法，返回 `at::Tensor` 按值靠 NRVO 不拷数据。[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)：pybind11 的 `type_caster<at::Tensor>::load` 用 `THPVariable_Unpack` 从 `THPVariable::cdata` 拷贝一个 `Tensor` 句柄（C++ 计数 +1，可能触发 1 → 2 钩子的 `Py_INCREF`），参数转换完后第一行 `py::gil_scoped_release`，否则解释器其他线程全停 2 秒；释放期间不能碰任何 `PyObject`，但 `Tensor` 是 C++ 对象随便用；返回时 `THPVariable_Wrap` 生成新引用。[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)与[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)：pybind11 直绑的函数不在 Dispatcher 的表里，不能按 `DispatchKey` 分发、不能注册 Meta/Autograd、不能被 `torch.compile` trace；进计算图的算子要用 `TORCH_LIBRARY` 注册，让它经 `KernelFunction` 走 boxed/unboxed 路径。[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)：用了 pybind11 的 Tensor caster 就要链 `libtorch_python.so`，也就放弃了 `abi3`。
+   [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)：`const at::Tensor&` 是只读输入的零开销传法，返回 `at::Tensor` 按值靠 NRVO 不拷数据。[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)：pybind11 的 `type_caster<at::Tensor>::load` 用 `THPVariable_Unpack` 从 `THPVariable::cdata` 拷贝一个 `Tensor` 句柄（C++ 计数 +1，可能触发 1 → 2 钩子的 `Py_INCREF`），参数转换完后第一行 `py::gil_scoped_release`，否则解释器其他线程全停 2 秒；释放期间不能碰任何 `PyObject`，但 `Tensor` 是 C++ 对象随便用；返回时 `THPVariable_Wrap` 生成新引用。[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)与[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)：pybind11 直绑的函数不在 Dispatcher 的表里，不能按 `DispatchKey` 分发、不能注册 Meta/Autograd、不能被 `torch.compile` trace；进计算图的算子要用 `TORCH_LIBRARY` 注册，让它经 `KernelFunction` 走 boxed/unboxed 路径。[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)：用了 pybind11 的 Tensor caster 就要链 `libtorch_python.so`，也就放弃了 `abi3`。
 
    </details>
 

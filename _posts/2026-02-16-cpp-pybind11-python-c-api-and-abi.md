@@ -491,7 +491,7 @@ void pybind11_init__minic10(pybind11::module_& m)   // 宏后面跟的 { ... } �
   }
 ```
 
-它用 C API 创建了一个**空模块**——没有任何函数、任何类。vLLM 的算子并不通过这个模块暴露，而是靠 `.so` 加载时的静态初始化（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)）把自己注册进 `torch.ops._C`。`REGISTER_EXTENSION` 存在的唯一目的是让 `import vllm._C` 这条 Python 语句合法。第九章会展开这个选择。
+它用 C API 创建了一个**空模块**——没有任何函数、任何类。vLLM 的算子并不通过这个模块暴露，而是靠 `.so` 加载时的静态初始化（[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)）把自己注册进 `torch.ops._C`。`REGISTER_EXTENSION` 存在的唯一目的是让 `import vllm._C` 这条 Python 语句合法。第九章会展开这个选择。
 
 ### 2. `py::handle` 与 `py::object`：borrowed 与 owned 的 C++ 化
 
@@ -747,7 +747,7 @@ PyTorch 的异常是 `c10::Error` 及其子类（`c10::IndexError`、`c10::Value
 #define END_HANDLE_TH_ERRORS END_HANDLE_TH_ERRORS_RET(nullptr)
 ```
 
-双层 `try`：内层负责在异常路径上标记 warning 缓冲区（C++ 层 `TORCH_WARN` 出来的警告要在返回 Python 前统一变成 Python `warnings`），外层把任何 `std::exception` 翻译成 Python 异常并 `return nullptr`。所以每个 C API 风格的 `THPVariable_xxx` 函数第一行和最后一行都是这对宏——[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)说的"宏用来生成重复代码"在这里非常直观。
+双层 `try`：内层负责在异常路径上标记 warning 缓冲区（C++ 层 `TORCH_WARN` 出来的警告要在返回 Python 前统一变成 Python `warnings`），外层把任何 `std::exception` 翻译成 Python 异常并 `return nullptr`。所以每个 C API 风格的 `THPVariable_xxx` 函数第一行和最后一行都是这对宏——[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)说的"宏用来生成重复代码"在这里非常直观。
 
 > [!NOTE] 与 Java 对照：异常在两个方向上都要有人接
 > JNI 和 Python C API 在最底层是同一个模型：native 函数不能让 C++ 异常飞出去（调用它的 JVM 或解释器不会替你 `catch`，结果是未定义行为，通常直接崩溃），只能"登记一个待抛出的异常，然后正常返回"——JNI 是 `env->ThrowNew(cls, msg)`，C API 是 `PyErr_SetString` 加 `return nullptr`。反方向也一样：调回托管代码后要自己检查有没有异常挂起，JNI 用 `ExceptionCheck`，C API 看返回值是不是空指针。不同的是 JNI 这两步都靠手写，而 pybind11 的翻译器和 `HANDLE_TH_ERRORS` 把 C++ → Python 自动化了，`error_already_set` / `python_error` 把 Python → C++ 也变成了普通的 C++ 异常。
@@ -1027,7 +1027,7 @@ inline at::Tensor PythonArgs::tensor(int i) {
 // are torch/csrc/autograd/generated/python_*.cpp
 ```
 
-签名字符串在第一次调用时解析一次（`static` 局部变量），之后每次调用只做匹配。这些 `python_*.cpp` 由[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲的 `torchgen` 从 `native_functions.yaml` 生成，所以每个 `torch.xxx` 函数的 Python 绑定都是"一个 `PythonArgParser` + 一个 `dispatch_xxx` + `THPVariable_Wrap`"这个三件套。
+签名字符串在第一次调用时解析一次（`static` 局部变量），之后每次调用只做匹配。这些 `python_*.cpp` 由[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)讲的 `torchgen` 从 `native_functions.yaml` 生成，所以每个 `torch.xxx` 函数的 Python 绑定都是"一个 `PythonArgParser` + 一个 `dispatch_xxx` + `THPVariable_Wrap`"这个三件套。
 
 **6. 历史：这套绑定比 pybind11 进入 PyTorch 更早。** 前面五条解释的是"为什么不换"，这一条解释"为什么一开始就是这样"。PyTorch 的前身 Torch7 是 Lua 项目，底层张量库是纯 C 的 `TH`（TorcH）、`THC`（CUDA 版）、`THNN`；2016 年做 Python 前端时，团队在 `TH` 之上用 Python C API 手写了一层绑定，按同一命名法叫 `THP`——**TorcH Python**。本文里到处出现的 `THPVariable`、`THPVariable_Wrap`、`THPVariable_Unpack`、`THPDtype`、`THPStorage`，以及 `HANDLE_TH_ERRORS` 里的 `TH`，都是这个前缀的遗留。pybind11 是 2017 年之后随着 JIT、分布式等新模块引入的，新代码用它，但 `Tensor` 的绑定已经承载了元类、双向持有、GC、参数解析这几件事（第 1–5 条），重写的风险和收益完全不成比例，所以两条路线一直并存到今天。`TH`/`THC` 这些 C 库本身在 1.x 后期已被迁进 `aten/src/ATen/native/` 并删除，只有 `THP` 这个前缀留在了 `torch/csrc/` 里。
 
@@ -1297,7 +1297,7 @@ bool TensorImpl::try_incref_pyobject() const noexcept {
 }
 ```
 
-这是[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)讲的"用虚接口做依赖倒置"：底层库定义接口，上层库提供实现，底层通过接口回调上层，编译期依赖方向不变（`libtorch_python → libc10`），运行期调用方向可以反过来。`PyInterpreter.h` 开头那段 Note [Python interpreter tag] 解释了为什么用一个 vtable 对象而不是直接函数指针：`.so` 可能被 `dlclose`，需要能把 vtable 换成一个"全部空操作"的版本（`disarm()`）来避免调用已卸载代码。
+这是[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)讲的"用虚接口做依赖倒置"：底层库定义接口，上层库提供实现，底层通过接口回调上层，编译期依赖方向不变（`libtorch_python → libc10`），运行期调用方向可以反过来。`PyInterpreter.h` 开头那段 Note [Python interpreter tag] 解释了为什么用一个 vtable 对象而不是直接函数指针：`.so` 可能被 `dlclose`，需要能把 vtable 换成一个"全部空操作"的版本（`disarm()`）来避免调用已卸载代码。
 
 `std::atomic_thread_fence(std::memory_order_acquire)` 是[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)的内容：`intrusive_ptr` 加计数用 `relaxed`，要确保另一个线程设置的 `kHasPyObject` 位和 `pyobj_` 指针都被看到，需要一个 acquire 栅栏。
 
@@ -1529,7 +1529,7 @@ handle type_caster<at::Tensor>::cast(
 3. `convert` 参数被忽略：`torch.Tensor` 不接受隐式转换（不会把 Python `float` 自动变成 tensor）。`toIValue` 里那个 `allow_numbers_as_tensors` 的宽松逻辑是 JIT/`torch.ops` 路径自己做的，不在这个 caster 里。
 4. 为什么是"without unwrapping"：注释指的是不处理 `__torch_function__` 子类——caster 只认 `THPVariable_Check`，子类实例照样按基类取 `cdata`。
 
-`TORCH_PYTHON_API` 是[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)里的可见性宏：这个特化的成员函数定义在 `libtorch_python.so` 里，其他 `.so`（扩展）用它时要能链接到。
+`TORCH_PYTHON_API` 是[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)里的可见性宏：这个特化的成员函数定义在 `libtorch_python.so` 里，其他 `.so`（扩展）用它时要能链接到。
 
 ### 2. `at::Device`、`at::ScalarType`：值类型的直接读取
 
@@ -1665,7 +1665,7 @@ Table: pybind.h 里五个 caster 的对照
 
 ## 八、回答核心问题：一次 `torch.ops.myops.op(t)` 的完整路径
 
-这一章走的路径是：用户在 Python 里调用一个自定义算子 `torch.ops.myops.scale(t, 2.0)`，它由 `TORCH_LIBRARY(myops, m) { m.def("scale(Tensor x, float alpha) -> Tensor"); }` 定义、`TORCH_LIBRARY_IMPL(myops, CPU, m)` 注册（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)）。
+这一章走的路径是：用户在 Python 里调用一个自定义算子 `torch.ops.myops.scale(t, 2.0)`，它由 `TORCH_LIBRARY(myops, m) { m.def("scale(Tensor x, float alpha) -> Tensor"); }` 定义、`TORCH_LIBRARY_IMPL(myops, CPU, m)` 注册（[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)）。
 
 ### 1. Python 侧：`torch.ops.myops.scale` 是什么
 
@@ -1786,7 +1786,7 @@ IValue toIValue(py::handle obj, const TypePtr& type, std::optional<int32_t> N) {
   }
 ```
 
-`getOperation()` 返回的是 JIT `Operator` 的 boxed 调用函数，内部走 `Dispatcher::callBoxed` → 按 `t` 的 dispatch key 找到 CPU kernel → `KernelFunction` 的 boxed 路径（[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)）把 `IValue` **解包**成 `const at::Tensor&` 和 `double`（**第三次类型转换：`IValue` → `const Tensor&`**，这里是引用，不改计数），调用用户写的 `at::Tensor scale_cpu(const at::Tensor& x, double alpha)`。kernel 返回一个新 `at::Tensor`（计数 1，没有 Python 对象），boxed 路径先把输入参数从 `stack` 里弹掉，再把它包成 `IValue` 推回 `stack`（**第四次类型转换**）。
+`getOperation()` 返回的是 JIT `Operator` 的 boxed 调用函数，内部走 `Dispatcher::callBoxed` → 按 `t` 的 dispatch key 找到 CPU kernel → `KernelFunction` 的 boxed 路径（[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)）把 `IValue` **解包**成 `const at::Tensor&` 和 `double`（**第三次类型转换：`IValue` → `const Tensor&`**，这里是引用，不改计数），调用用户写的 `at::Tensor scale_cpu(const at::Tensor& x, double alpha)`。kernel 返回一个新 `at::Tensor`（计数 1，没有 Python 对象），boxed 路径先把输入参数从 `stack` 里弹掉，再把它包成 `IValue` 推回 `stack`（**第四次类型转换**）。
 
 输入 `IValue` 析构时 `TensorImpl` 的 C++ 计数从 2 回到 1——**触发 2 → 1 钩子，`decref_pyobject`**。注意此刻 GIL 已经释放，所以 4.3 节 `ConcretePyInterpreterVTable::decref` 里那个 `gil_scoped_acquire` 在这里真的会执行：短暂拿回 GIL、`Py_DECREF(t)`、放掉。这就是"释放后不能碰 PyObject"和"计数钩子要碰 PyObject"之间的调和方式，也是一个真实的性能考量点——如果 kernel 内部反复拷贝/销毁输入 tensor 的句柄使计数在 1 和 2 之间来回跳，每次都要争一次 GIL。实践中 kernel 拿到的是 `const Tensor&`，通常不会这样。
 
@@ -1953,7 +1953,7 @@ def rms_norm(
     torch.ops._C.rms_norm(out, input, weight, epsilon)
 ```
 
-`import vllm._C` 这一步只做一件事：`dlopen` 那个 `.so`，让 `TORCH_LIBRARY` 宏生成的静态对象（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)）在加载时把 schema 和 kernel 登记进 Dispatcher。`REGISTER_EXTENSION` 提供的空模块（3.1 节）从来没有被访问过任何属性。
+`import vllm._C` 这一步只做一件事：`dlopen` 那个 `.so`，让 `TORCH_LIBRARY` 宏生成的静态对象（[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)）在加载时把 schema 和 kernel 登记进 Dispatcher。`REGISTER_EXTENSION` 提供的空模块（3.1 节）从来没有被访问过任何属性。
 
 ### 2. 为什么 vLLM 选 `TORCH_LIBRARY`
 
@@ -2036,7 +2036,7 @@ class Tensor {
 > [!NOTE] 与 Java 对照：JNI 天生就是那层稳定的 C 接口
 > `AtenTensorHandle` 加一组 `aoti_torch_*` 函数，和 `jobject` 加 `JNIEnv` 函数表是同一种设计：调用方只拿不透明句柄，所有访问都经过一张签名不变的 C 函数表，表后面的实现和对象布局可以随版本更换。JVM 从一开始就只给 native 代码这一个入口，所以同一个 JNI 库通常能跨多个 JDK 版本使用；PyTorch 先有的是直接暴露 C++ 类型的 `TORCH_LIBRARY`，stable ABI 是事后在它旁边补的一层，CPython 的 limited API（第十章的 `abi3`）也是同样的补法。
 
-注册宏 `STABLE_TORCH_LIBRARY` 的展开和[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)的 `TORCH_LIBRARY` 同构——一个静态对象的构造函数在加载时运行——只是构造函数体里调的是 C 函数 `aoti_torch_library_init_def`（`torch/csrc/stable/library.h`）：
+注册宏 `STABLE_TORCH_LIBRARY` 的展开和[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)的 `TORCH_LIBRARY` 同构——一个静态对象的构造函数在加载时运行——只是构造函数体里调的是 C 函数 `aoti_torch_library_init_def`（`torch/csrc/stable/library.h`）：
 
 ```cpp title="StableLibrary 的构造函数：调 C 函数注册"
 class StableLibrary final {
@@ -2061,7 +2061,7 @@ class StableLibrary final {
 };
 ```
 
-`impl` 接收的 kernel 签名是固定的 `void(StableIValue*, uint64_t, uint64_t)`——一个"boxed"函数：参数是一个 `uint64_t` 数组（`using StableIValue = uint64_t;`），每个 8 字节要么直接放 `int64_t`/`double`/`bool`，要么放一个句柄。用户写的是普通 C++ 签名的函数，`TORCH_BOX(&fn)` 宏用[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)的模板元编程（`infer_function_traits_t` 推出参数类型包，`unbox_to_tuple` 逐个转换，`std::apply` 调用）自动生成这个 boxed 包装。[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)讲的 boxed/unboxed 双路径，在 stable ABI 里只剩 boxed 一条。
+`impl` 接收的 kernel 签名是固定的 `void(StableIValue*, uint64_t, uint64_t)`——一个"boxed"函数：参数是一个 `uint64_t` 数组（`using StableIValue = uint64_t;`），每个 8 字节要么直接放 `int64_t`/`double`/`bool`，要么放一个句柄。用户写的是普通 C++ 签名的函数，`TORCH_BOX(&fn)` 宏用[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)的模板元编程（`infer_function_traits_t` 推出参数类型包，`unbox_to_tuple` 逐个转换，`std::apply` 调用）自动生成这个 boxed 包装。[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)讲的 boxed/unboxed 双路径，在 stable ABI 里只剩 boxed 一条。
 
 PyTorch 源码树里自带一个用这套写的示例扩展 `test/cpp_extensions/libtorch_agnostic_2_9_extension/`，它的 `csrc/kernel.cpp` 是 9.1 节 vLLM 写法的 stable 版本：
 
@@ -2739,7 +2739,7 @@ after: True
 
 - `use_count = 1`：Python 对象的 holder 里那一个 `Tensor` 是 `TensorImpl` 的唯一持有者。`d = c` 是 Python 层的别名，不新建 `Tensor`，计数不变——这和 `torch.Tensor` 一样：Python 侧多一个变量名，C++ 计数不变。
 - `mc.add([...], [...])` 成功：两个 list 参数走了 caster 的第二条路径。`TypeError` 那条里 `'not a tensor'` 是 `str`，两条路径都失败，pybind11 报错并打印它从 `type_caster<Tensor>::name` 拿到的类型名 `_minic10.Tensor`。
-- Meta tensor 的 `add` 返回 Meta tensor，不碰数据——[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)的 Meta 后端。
+- Meta tensor 的 `add` 返回 Meta tensor，不碰数据——[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)的 Meta 后端。
 - `ticks ... 26`：300ms 里另一个 Python 线程跑了 26 次循环（每次 sleep 10ms），证明 `busy_wait_ms` 确实放掉了 GIL。把 `gil_scoped_release` 那行注释掉重编再跑，同一环境（macOS，Apple clang）实测 `ticks` 是 2——只有线程刚启动时和 `busy_wait_ms` 返回后各一次，300ms 的 sleep 期间 `ticker` 一次都没拿到 GIL。
 - `no_grad` 三行：TLS 状态在 `with` 内外正确切换。
 

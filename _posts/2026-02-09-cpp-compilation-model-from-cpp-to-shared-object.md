@@ -728,7 +728,7 @@ flowchart LR
     class LK lk
 ```
 
-`nm -C` 看生成的程序，里面确实没有 `mul`。平时这是好事，程序更小。但如果一个 `.o` 里的代码没有人直接调用，要靠启动时自己运行，它也会被一起丢掉，算子「注册不上」就常常是这个原因，见[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)。
+`nm -C` 看生成的程序，里面确实没有 `mul`。平时这是好事，程序更小。但如果一个 `.o` 里的代码没有人直接调用，要靠启动时自己运行，它也会被一起丢掉，算子「注册不上」就常常是这个原因，见[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)。
 
 ### 4. 符号可见性：动态库对外提供什么
 
@@ -788,7 +788,7 @@ Table: PyTorch 各个库的导出宏
 
 在 Linux 上它们都展开成 `__attribute__((visibility("default")))`，读代码时当成「导出」就行。所以 `struct C10_API Device` 的意思是：`Device` 的成员函数由 `libc10.so` 提供给别人用。
 
-写扩展时，头文件里能看到某个函数，却报 `undefined reference`，先看它的声明前面有没有这类宏。没有，就说明它只供 PyTorch 内部使用。这些宏为什么分成好几个、在 Windows 上又怎样展开，见[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)。
+写扩展时，头文件里能看到某个函数，却报 `undefined reference`，先看它的声明前面有没有这类宏。没有，就说明它只供 PyTorch 内部使用。这些宏为什么分成好几个、在 Windows 上又怎样展开，见[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)。
 
 #### 4.3 `PyInit__C` 是怎么导出的
 

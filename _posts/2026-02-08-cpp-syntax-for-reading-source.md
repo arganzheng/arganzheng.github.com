@@ -450,7 +450,7 @@ Table: 冒号的三种用法
 
 | 关键字 | 大意 | 在哪展开 |
 |---|---|---|
-| `virtual`、`override` | 子类可以改写这个函数、这里正在改写。Java 的方法默认就能改写，C++ 要写明 | [《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html) |
+| `virtual`、`override` | 子类可以改写这个函数、这里正在改写。Java 的方法默认就能改写，C++ 要写明 | [《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html) |
 | `= default` | 让编译器生成这个函数 | [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html) |
 | `= delete` | 禁止使用这个函数，用了就编译失败 | ^^ |
 | `explicit` | 不允许用这个构造函数悄悄做类型转换 | ^^ |
@@ -669,7 +669,7 @@ if (!(size == 4)) {
 
 `__LINE__` 换成了所在的行号，`#cond` 把条件的原文变成了字符串。普通函数拿到的只是 `true` 或 `false`，看不到条件是怎么写的，这就是这里用宏的原因。
 
-C++ 的习惯是宏名全用大写，所以看到 `TORCH_CHECK(…)`、`AT_DISPATCH_FLOATING_TYPES(…)`，先当成「这里会展开成一段代码」。宏还能定义出新的名字：`AT_DISPATCH_FLOATING_TYPES` 展开后有一句 `using scalar_t = …;`，所以 `scalar_t` 在你写的代码里找不到定义。宏怎么写、怎么看它展开的结果，在[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)里讲。
+C++ 的习惯是宏名全用大写，所以看到 `TORCH_CHECK(…)`、`AT_DISPATCH_FLOATING_TYPES(…)`，先当成「这里会展开成一段代码」。宏还能定义出新的名字：`AT_DISPATCH_FLOATING_TYPES` 展开后有一句 `using scalar_t = …;`，所以 `scalar_t` 在你写的代码里找不到定义。宏怎么写、怎么看它展开的结果，在[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)里讲。
 
 ### 3. 两种 cast
 
@@ -832,8 +832,8 @@ expected floating point tensor
 | `return out;` | 按值返回，为什么不会复制整块数据？ | [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html) |
 | `auto out = …` | `out` 的内存什么时候释放？ | [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html) |
 | `AT_DISPATCH_FLOATING_TYPES` | 函数体抄两份，怎样做到类型各不相同？ | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html) |
-| `at::empty_like(x_c)` | 怎样找到 CPU 或 GPU 的实现？ | [《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html) |
-| `TORCH_CHECK` | 为什么一定要用宏？ | [《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html) |
+| `at::empty_like(x_c)` | 怎样找到 CPU 或 GPU 的实现？ | [《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html) |
+| `TORCH_CHECK` | 为什么一定要用宏？ | [《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html) |
 | `at::parallel_for` | 线程从哪来？几个线程同时写 `out` 为什么不出错？ | [《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html) |
 
 Table: scale_shift_cpu 留给后面各篇的问题

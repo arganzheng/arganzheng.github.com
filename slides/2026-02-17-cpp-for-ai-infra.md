@@ -195,7 +195,7 @@ AT_DISPATCH_FLOATING_TYPES_AND2(kHalf, kBFloat16, self.scalar_type(), "my_op", [
 | `IValue` | 16 字节（4 tag + 8 payload） |
 
 <aside class="notes" markdown="1">
-原文 /cpp-polymorphism-and-type-erasure.html。
+原文 /cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html。
 结论原文：`KernelFunction` = `intrusive_ptr<OperatorKernel>` + boxed 指针 + `void*` unboxed——**函数指针 + 模板生成的适配器**的手工类型擦除；`lookup` 一次数组下标，全程无虚调用；unboxed 为快，boxed（`Stack*` 上的 `IValue`）为通用层写一次。
 补充要点：虚函数 / CRTP / 类型擦除 / `std::variant` 四种多态各在 PyTorch 哪里用
 </aside>
@@ -204,10 +204,10 @@ AT_DISPATCH_FLOATING_TYPES_AND2(kHalf, kBFloat16, self.scalar_type(), "my_op", [
 
 ### 一次虚调用：读 vptr、取槽、间接跳转
 
-![Square 的 vtable：通过 Shape* 调 area()、name() 与 delete 的终态](/img/in-post/cpp-polymorphism-and-type-erasure-vcall-steps.svg){: style="max-height: 460px"}
+![Square 的 vtable：通过 Shape* 调 area()、name() 与 delete 的终态](/img/in-post/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp-vcall-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /cpp-polymorphism-and-type-erasure.html 第二章第 2 节，原文里这张图可以逐步播放。Itanium C++ ABI（Linux、macOS 的 clang 和 gcc）：vtable for Square 6 项，vptr 指向第 [0] 槽，前面是 offset_to_top 和 RTTI；虚析构占 [0] complete、[1] deleting 两个槽，所以 area 是第 2 槽（偏移 16）、name 是第 3 槽（偏移 24，Square 没覆盖，放的是 Shape::name）。s->area() 编译成 movq (%rdi), %rax；callq *16(%rax)，Square(2.0) 得 4.0；delete s 判空后 callq *8(%rax) 进 deleting 析构：先 ~Square → ~Shape，再 operator delete 释放 16 字节。
+原文 /cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html 第二章第 2 节，原文里这张图可以逐步播放。Itanium C++ ABI（Linux、macOS 的 clang 和 gcc）：vtable for Square 6 项，vptr 指向第 [0] 槽，前面是 offset_to_top 和 RTTI；虚析构占 [0] complete、[1] deleting 两个槽，所以 area 是第 2 槽（偏移 16）、name 是第 3 槽（偏移 24，Square 没覆盖，放的是 Shape::name）。s->area() 编译成 movq (%rdi), %rax；callq *16(%rax)，Square(2.0) 得 4.0；delete s 判空后 callq *8(%rax) 进 deleting 析构：先 ~Square → ~Shape，再 operator delete 释放 16 字节。
 </aside>
 
 <!-- v -->
@@ -234,17 +234,17 @@ flowchart LR
 ```
 
 <aside class="notes" markdown="1">
-原文 /cpp-polymorphism-and-type-erasure.html 第六章第 2 节的图。注册时模板知道 `KernelFunctor`，实例化两个静态适配函数并存下地址；之后外壳只拿地址，调用时由调用方显式给出的 `Args...` 把 `void*` cast 回原签名。四种组合里只有「unboxed 注册 + unboxed 调用」「boxed 注册 + boxed 调用」两格没有装箱 / 拆箱开销。
+原文 /cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html 第二章第 4 节。注册时模板知道 `KernelFunctor`，实例化两个静态适配函数并存下地址；之后外壳只拿地址，调用时由调用方显式给出的 `Args...` 把 `void*` cast 回原签名。四种组合里只有「unboxed 注册 + unboxed 调用」「boxed 注册 + boxed 调用」两格没有装箱 / 拆箱开销。
 </aside>
 
 <!-- v -->
 
 ### boxed 路径：`Stack` 怎么变
 
-![add.Tensor 两个方向的装箱 / 拆箱里 Stack 变化的终态（演示值）](/img/in-post/cpp-polymorphism-and-type-erasure-boxed-stack-steps.svg){: style="max-height: 460px"}
+![add.Tensor 两个方向的装箱 / 拆箱里 Stack 变化的终态（演示值）](/img/in-post/cpp-polymorphism-part-2-type-erasure-and-tagged-unions-boxed-stack-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /cpp-polymorphism-and-type-erasure.html 第六章第 4 节，原文里这张图可以逐步播放。演示值 self = [1, 2]、other = [10, 20]、alpha = 1，结果 [11, 22]，num_inputs = 3。boxed 调用方 → unboxed kernel：peek 让 const Tensor& 形参绑到栈内 IValue，kernel 返回后才 drop 3 个，再 push result，栈从「…, self, other, alpha」变成「…, result」；先 drop 后调用会让引用悬垂。unboxed 调用方 → boxed kernel：boxArgs 新建 vector（reserve(3)，一次堆分配、3 次 IValue 构造），callBoxed 后只剩 result，PopResult 移出 Tensor，stack 随函数返回析构。源码 PyTorch v2.10.0 make_boxed_from_unboxed_functor.h、boxing.h。
+原文 /cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html 第四章第 3 节，原文里这张图可以逐步播放。演示值 self = [1, 2]、other = [10, 20]、alpha = 1，结果 [11, 22]，num_inputs = 3。boxed 调用方 → unboxed kernel：peek 让 const Tensor& 形参绑到栈内 IValue，kernel 返回后才 drop 3 个，再 push result，栈从「…, self, other, alpha」变成「…, result」；先 drop 后调用会让引用悬垂。unboxed 调用方 → boxed kernel：boxArgs 新建 vector（reserve(3)，一次堆分配、3 次 IValue 构造），callBoxed 后只剩 result，PopResult 移出 Tensor，stack 随函数返回析构。源码 PyTorch v2.14.0 make_boxed_from_unboxed_functor.h、boxing.h。
 </aside>
 
 <!-- v -->
@@ -273,7 +273,7 @@ flowchart TB
 ```
 
 <aside class="notes" markdown="1">
-原文 /cpp-macros-static-registration-and-codegen.html。
+原文 /cpp-macros-part-2-static-registration-and-codegen.html。
 结论原文：`TORCH_LIBRARY` 展开成**静态对象**，`dlopen` 执行 `.init_array` 时其构造函数向 `Dispatcher` 登记——**调用者是加载器，不是用户代码**。
 </aside>
 
@@ -287,27 +287,27 @@ flowchart TB
 |---|---|
 | 四种链接方式里只有「静态库直接链」注册表为空 | 未被引用的 .o 被链接器静默丢弃 |
 | 宏三种用途：粘贴代码、拿源码位置、生成标识符 | `TORCH_CHECK` 必须是宏的两个理由（`__FILE__/__LINE__`、惰性求值消息） |
-| `native_functions.yaml` 2,666 条目、一条生成十几处代码 | 跨库类型要 `C10_API` 导出 typeinfo |
+| `native_functions.yaml` 2,585 条目、一条生成十几处代码 | 跨库类型要 `C10_API` 导出 typeinfo |
 | 排查：`nm -C libmyops.so &#124; grep TORCH_LIBRARY` | 静态库用 `--whole-archive` / `-force_load` |
 
 <!-- v -->
 
-### 静态库里的注册器：链接器只挑 Dispatcher.o
+### 静态库里的注册器：链接器只取有人引用的 .o
 
-![链接器处理 libminic10.a：main.o 只要 Dispatcher.o，三个带注册器的成员被跳过；加 -force_load 后四个成员全部进入](/img/in-post/cpp-macros-static-registration-and-codegen-link-scan-steps.svg){: style="max-height: 460px"}
+![链接器处理 libminic10.a：取出 ops.o 和 Dispatcher.o，三个带注册器的成员被跳过；用 whole-archive 后全部成员进入](/img/in-post/cpp-macros-part-2-static-registration-and-codegen-link-scan-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /cpp-macros-static-registration-and-codegen.html 十二.5，原文里这张图可以逐步播放。main.o 的未定义集合 U 只有 realSingleton、registeredOps、findOpOrThrow 三个，全在 Dispatcher.o；RegisterSchema.o、add.o、mul.o 自己定义的都是小写 t / b，被跳过，五个注册器（RegisterSchema.o 一个，add.o、mul.o 各两个）跟着丢掉。demo_static 的 registered ops 为空，add 抛 `Could not find schema for minic10::add`。`-force_load` 后四个成员全部进入，输出 `minic10::mul minic10::add`、add[5]=15、mul[5]=50。扫描按 GNU ld 的模型画，ld64、lld 不看归档位置，本例结果相同。
+原文 /cpp-macros-part-2-static-registration-and-codegen.html 第四章第 1 节，原文里这张图可以逐步播放。main.o 缺 singleton、add、mul，链接器从归档里取出 ops.o，它又缺 lookup，再取出 Dispatcher.o，这时什么都不缺了；RegisterSchema.o、add.o、mul.o 没人要它们的符号，被跳过，四个注册器跟着留在库里。运行时表里 0 个算子，add(a, b) 能调用，但查表找不到 "add"。换成 `--whole-archive`（macOS 是 `-force_load`）后成员全部进入，注册器在 main 之前运行，表里 2 个算子，2 + 5 = 7、2 × 5 = 10。
 </aside>
 
 <!-- v -->
 
 ### 静态初始化顺序：全零的 map 与 guard 变量
 
-![foo.o 先初始化时往全零的 g_registry 里插入而崩溃；改成函数内静态 registry() 后 guard 变量让第一次调用先构造](/img/in-post/cpp-macros-static-registration-and-codegen-init-order-steps.svg){: style="max-height: 460px"}
+![foo.o 先初始化时往全零的 g_registry 里插入而崩溃；改成函数内静态 registry() 后 guard 变量让第一次调用先构造](/img/in-post/cpp-macros-part-2-static-registration-and-codegen-init-order-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /cpp-macros-static-registration-and-codegen.html 七.1–2，原文里这张图可以逐步播放。按 foo.cpp registry.cpp 链接，reg_foo 先往 bss 里全零的 g_registry 插入；libc++ 挂上节点后读 `__begin_node()->__left_`，`__begin_node_` 为 0，SIGSEGV，退出码 139（Apple clang 14，-O0、-O2 都一样）。即便不崩，registry.o 的构造函数也会把表重置为空。改成 `registry()`：guard 为 0 → `__cxa_guard_acquire` → 构造 r → `__cxa_guard_release`，guard 为 1，插入后 size 为 1。
+原文 /cpp-macros-part-2-static-registration-and-codegen.html 第五章第 1–2 节，原文里这张图可以逐步播放。按 foo.cpp registry.cpp 链接，reg_foo 先往 bss 里全零的 g_registry 插入；libc++ 挂上节点后读 `__begin_node()->__left_`，`__begin_node_` 为 0，SIGSEGV，退出码 139（Apple clang 14，-O0、-O2 都一样）。即便不崩，registry.o 的构造函数也会把表重置为空。改成 `registry()`：guard 为 0 → `__cxa_guard_acquire` → 构造 r → `__cxa_guard_release`，guard 为 1，插入后 size 为 1。
 </aside>
 
 ---

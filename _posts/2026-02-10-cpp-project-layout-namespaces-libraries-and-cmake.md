@@ -588,7 +588,7 @@ libtorch_python.so
 _C.cpython-312-x86_64-linux-gnu.so
 ```
 
-几千个算子就在 `libtorch_cpu.so` 这一步登记好，比 `_C` 早。这是怎么做到的，在[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)里讲。
+几千个算子就在 `libtorch_cpu.so` 这一步登记好，比 `_C` 早。这是怎么做到的，在[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)里讲。
 
 #### 7.2 为什么分成两次（进阶，可先跳过）
 
