@@ -570,7 +570,7 @@ class function_ref<Ret(Params...)> {
 flowchart TB
     subgraph OWN["std::function：拥有闭包"]
         direction LR
-        SF["<b>std::function 对象</b><br/>32 字节，可以存起来、可以拷贝"]
+        SF["<b>std::function 对象</b><br/>32 或 48 字节，可以存起来、可以拷贝"]
         HC["<b>闭包的副本</b><br/>在内部小缓冲区里，放不下就在堆上"]
         SF -- "拥有，析构时一并销毁" --> HC
     end
