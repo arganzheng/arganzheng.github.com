@@ -1,0 +1,67 @@
+# 改前 / 改后 for /versions/ai-platform-engine-requirements-and-architecture/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图：只讲资源层"
+    old: main-old.webp
+    new: main-new.webp
+    what: "第七章从「平台两层拆分」换成「资源层六块」，每框写 2–4 条要点，箭头写出为什么接着看下一章。"
+    why: "这一篇排在集群与资源系列里，只需要问到资源层；交付层由后两个系列讲。"
+  - title: "prefill 与 decode：从四段文字换成时间轴"
+    old: prefill-old.webp
+    new: prefill-new.webp
+    what: "新增一张时间轴图：一个请求的两个阶段、混跑时谁被拖慢、拆开后各在哪种 Pod 里。"
+    why: "读者第一次见这两个词，先看它们在时间上的样子，再看它们为什么会变成两种 Pod。"
+  - title: "device plugin 的计数模型：新图"
+    old: count-old.webp
+    new: count-new.webp
+    what: "新增一张图：H100 与 A100 两台差别很大的节点，经 device plugin 上报后都是 `nvidia.com/gpu: 8`。"
+    why: "原来只有文字，看不出上报这一步丢了型号、显存和 NVLink。"
+  - title: "要活多久：虚线不再穿过文字"
+    old: long-old.webp
+    new: long-new.webp
+    what: "昼夜虚线只画在推理那一行。"
+    why: "原图里虚线压住了上下两行的字。"
+  - title: "全局图：资源层是主角"
+    old: global-old.webp
+    new: global-new.webp
+    what: "交付层与可观测改成灰色背景；补上可靠性组件 NVSentinel；去掉图里的版本号。"
+    why: "版本号在图里会过期；可靠性是本系列的一块，原图没有。"
+  - title: "资源层六块组件"
+    new: blocks-new.webp
+    what: "新增一节：驱动、设备、调度、网络、存储、可靠性各做什么、在哪一篇讲。"
+    why: "原来直接给一张 23 行的组件表，一次出现太多没见过的名字。"
+  - title: "推理服务的需求表：只留问到资源层的"
+    old: infer-old.webp
+    new: infer-new.webp
+    what: "从 15 条收到 5 条，新增「一个副本跨两台节点」；其余 10 条属于交付层。"
+    why: "按 CPU 还是按引擎指标扩容、按什么路由，都不是资源层要回答的。"
+removed:
+  - item: "推理服务对交付层的 10 条需求（按引擎指标扩缩、排空、按内容路由、灰度、租户配额）"
+    status: 挪走
+    to: "《模型服务》系列总纲（交接稿已给那边的会话，上线前核对落地）"
+    why: "不是资源层要回答的。"
+  - item: "Serving 与网关组件各补哪处空缺（LWS、KServe、llm-d、KEDA、GIE）"
+    status: 挪走
+    to: "《模型服务》系列总纲（同上）"
+    why: "属于交付层。"
+  - item: "引擎的扩缩容指标表"
+    status: 挪走
+    to: "《模型服务》系列（同上）"
+    why: "回答的是按什么扩缩。"
+  - item: "平台两层拆分的完整说明"
+    status: 合并
+    to: "[《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)第七章第 3 节"
+    why: "收成「资源层交给交付层什么」。"
+  - item: "Deployment、Service 与 HPA 的空缺"
+    status: 合并
+    to: "[《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)第六章第 5 节"
+    why: "只留「副本只能是一个 Pod」；Service 与 HPA 归交付层。"
+  - item: "术语表 21 条"
+    status: 挪走
+    to: "[总纲](/gpu-cluster-and-resources.html)「缩写」下的「平台对象」折叠表"
+    why: "资源层 12 条合到一处，其余随交付层移走。"
+  - item: "引擎需求 → 空缺 → 机制 → 代价的全局四栏表"
+    status: 删了
+    why: "资源层各行在 02、03、05 与存储各篇的四栏表里都有。"
+  - item: "示意的 Events 输出"
+    status: 删了
+    why: "没有在真集群上跑过，改成「看哪一段、说明什么」。"
