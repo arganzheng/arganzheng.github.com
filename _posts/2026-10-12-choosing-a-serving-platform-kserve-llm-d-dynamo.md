@@ -282,7 +282,7 @@ vllm serve /mnt/models
 
 #### 4.4 嵌入的 llm-d 路由
 
-`config-llm-scheduler.yaml` 里 EPP（Endpoint Picker，替网关决定请求发给哪个 Pod）的镜像是 `ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.10.0`，参数 `--pool-name` / `--pool-namespace` 指向控制器创建的 InferencePool——**这就是 llm-d 被嵌入 KServe 的方式**。KServe 不自己实现调度器，它生成 llm-d Router 的 EPP Deployment、GIE 的 `InferencePool`（一组可以互换的模型服务 Pod）与 Gateway API 的 `HTTPRoute`，把 Gateway → EPP → Pod 这条链接起来。[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)会从网关的角度再看这条链。
+`config-llm-scheduler.yaml` 里 EPP（Endpoint Picker，替网关决定请求发给哪个 Pod）的镜像是 `ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.10.0`，参数 `--pool-name` / `--pool-namespace` 指向控制器创建的 InferencePool——**这就是 llm-d 被嵌入 KServe 的方式**。KServe 不自己实现调度器，它生成 llm-d Router 的 EPP Deployment、GIE 的 `InferencePool`（一组可以互换的模型服务 Pod）与 Gateway API 的 `HTTPRoute`，把 Gateway → EPP → Pod 这条链接起来。[《模型网关》](/model-gateway-replica-routing-and-canary.html)会从网关的角度再看这条链。
 
 #### 4.5 多节点
 
@@ -453,7 +453,7 @@ spec:
 - 停掉的成员会从 `backendRefs` 里整个去掉，不是把权重写成 0，因为有的网关在权重为 0 时仍会漏流量过去。
 - 每个成员另有自己的路径 `/<命名空间>/<名字>/…`，不参与分流，可以用来单独验证新版本。
 
-分流之外的会话保持、按 header 定向，见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)；放量看哪些指标、什么时候退回，见[《模型评测与发布》](/model-evaluation-and-release.html)。
+分流之外的会话保持、按 header 定向，见[《模型网关》](/model-gateway-replica-routing-and-canary.html#2-按会话哈希与按-header-定向)；放量看哪些指标、什么时候退回，见[《模型评测与发布》](/model-evaluation-and-release.html)。
 
 ## 三、llm-d：自己拼装的同一套组件
 
@@ -495,12 +495,12 @@ flowchart TB
 **说明**：
 
 - **llm-d Router**：请求的入口，做 LLM 感知的负载均衡、排队与策略执行。它由两部分组成——**Proxy**（`router/proxy.md`）是一个符合 GIE 规范的 L7 代理，接收请求后通过 `ext-proc` 协议咨询 EPP；**EPP（Endpoint Picker）**（`router/epp.md`）是路由引擎，按实时指标、KV cache 亲和与配置的策略给模型服务器 Pod 打分并选出目标。EPP 的代码在 llm-d-router 仓库的 `pkg/epp/` 目录。
-- **InferencePool**：来自 GIE 的 API（`inference.networking.k8s.io/v1`，GIE 仓库只保留 InferencePool API、`apix/v1alpha1` 扩展 API、轻量参考 EPP `pkg/lwepp` 与 conformance），用标签选择器把服务同一基础模型的 Pod 归为一组，文档称之为 "LLM-optimized Service"。pool 内可以再按 Pod 标签区分角色（`llm-d.ai/role` 区分 prefill 与 decode）；不同精度或成本档位（如 BF16 与 FP8）则是两个独立的 pool，用 `HTTPRoute` 权重在池间切流（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#1-池间灰度httproute-权重)）。
-- **Model Server**：vLLM 或 SGLang。引擎要按 model server protocol 暴露排队数、运行数、KV 使用率等指标，EPP 才能打分；这份接口清单与各引擎的指标对应名见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#3-引擎给了什么model-server-protocol)。
+- **InferencePool**：来自 GIE 的 API（`inference.networking.k8s.io/v1`，GIE 仓库只保留 InferencePool API、`apix/v1alpha1` 扩展 API、轻量参考 EPP `pkg/lwepp` 与 conformance），用标签选择器把服务同一基础模型的 Pod 归为一组，文档称之为 "LLM-optimized Service"。pool 内可以再按 Pod 标签区分角色（`llm-d.ai/role` 区分 prefill 与 decode）；不同精度或成本档位（如 BF16 与 FP8）则是两个独立的 pool，用 `HTTPRoute` 权重在池间切流（[《模型网关》](/model-gateway-replica-routing-and-canary.html#1-池间按权重httproute)）。
+- **Model Server**：vLLM 或 SGLang。引擎要按 model server protocol 暴露排队数、运行数、KV 使用率等指标，EPP 才能打分；这份接口清单与各引擎的指标对应名见[《模型网关》](/model-gateway-replica-routing-and-canary.html#3-引擎给了什么model-server-protocol)。
 
-三个概念在一条请求上怎样协作——EPP 的请求控制流水线、filter / scorer / picker 的插件链、PD 分离时一次选出 prefill 与 decode 两个 Pod 的时序——属于路由，在[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#四eppllm-d-router-的调度框架)展开。部署这一侧只需要记住一点：**EPP 的所有评分输入都来自 Model Server 的指标约定**——引擎不导出 `vllm:kv_cache_usage_perc` 或不发 KV 事件，对应的打分器就给所有副本同分，选择只由其余打分器决定。
+三个概念在一条请求上怎样协作——EPP 的请求控制流水线、filter / scorer / picker 的插件链、PD 分离时一次选出 prefill 与 decode 两个 Pod 的时序——属于路由，在[《模型网关》](/model-gateway-replica-routing-and-canary.html#四epp-怎样挑副本)展开。部署这一侧只需要记住一点：**EPP 的所有评分输入都来自 Model Server 的指标约定**——引擎不导出 `vllm:kv_cache_usage_perc` 或不发 KV 事件，对应的打分器就给所有副本同分，选择只由其余打分器决定。
 
-高级模式在此之上叠加：KV cache 管理（前缀感知路由的近似与精确两种、`KVEvents` 驱动的 KV-Cache Indexer、CPU/SSD 分层卸载、P2P 前缀共享）、PD 分离（Router 同时选 prefill 与 decode 端点，decode Pod 上的 sidecar 协调 KV 传输，见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#5-pd-分离的-profile-与-sidecar)）、预测延迟路由（XGBoost 在线训练的 latency predictor sidecar）、批处理、自动扩缩容。
+高级模式在此之上叠加：KV cache 管理（前缀感知路由的近似与精确两种、`KVEvents` 驱动的 KV-Cache Indexer、CPU/SSD 分层卸载、P2P 前缀共享）、PD 分离（Router 同时选 prefill 与 decode 端点，decode Pod 上的 sidecar 协调 KV 传输，见[《模型网关》](/model-gateway-replica-routing-and-canary.html#5-pd-分离一次选两个-pod)）、预测延迟路由（XGBoost 在线训练的 latency predictor sidecar）、批处理、自动扩缩容。
 
 ### 2. 交付物
 
@@ -533,7 +533,7 @@ Table: llm-d 的交付物
 
 Table: llm-d 的 well-lit paths
 
-每条路径两件东西：Router 的 Helm values（EPP 的 `EndpointPickerConfig` 插件链）与模型服务器的 Kustomize overlay。PD 路径的 `router/pd-disaggregation.values.yaml` 用两个 `schedulingProfiles` 分别选出 prefill 与 decode 端点，插件链见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#5-pd-分离的-profile-与-sidecar)。什么时候该用 PD，`docs/architecture/disaggregation/pd-disaggregation.md` 说得清楚：中大模型、长输入（10k ISL 而不是 200）、稀疏 MoE（mixture of experts，混合专家模型） 才值得分离；prefill 用少并行多副本、decode 用多并行少副本；调 xPyD 比例，例如 5k 输入、250 输出的 gpt-oss-120b 用 8 个 TP=1 的 prefill 配 2 个 TP=4 的 decode。
+每条路径两件东西：Router 的 Helm values（EPP 的 `EndpointPickerConfig` 插件链）与模型服务器的 Kustomize overlay。PD 路径的 `router/pd-disaggregation.values.yaml` 用两个 `schedulingProfiles` 分别选出 prefill 与 decode 端点，插件链见[《模型网关》](/model-gateway-replica-routing-and-canary.html#5-pd-分离一次选两个-pod)。什么时候该用 PD，`docs/architecture/disaggregation/pd-disaggregation.md` 说得清楚：中大模型、长输入（10k ISL 而不是 200）、稀疏 MoE（mixture of experts，混合专家模型） 才值得分离；prefill 用少并行多副本、decode 用多并行少副本；调 xPyD 比例，例如 5k 输入、250 输出的 gpt-oss-120b 用 8 个 TP=1 的 prefill 配 2 个 TP=4 的 decode。
 
 ### 4. 与 KServe 的关系
 
@@ -697,7 +697,7 @@ Table: DGD 展开成哪种工作负载
 
 ### 4. 路由器怎样选 worker
 
-`--router-mode kv` 下，路由器给每个 worker 算一个成本，选最小的。成本是两部分之和，单位都是 KV 块：还要算多少块 prefill（排队的加上这次没命中的），以及 decode 会有多挤（在途的块加上新请求的块）。所以命中多的 worker 不一定被选中，它也可能太忙。公式、例子和怎样调系数，和 llm-d 的打分方式放在一起讲，见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)。
+`--router-mode kv` 下，路由器给每个 worker 算一个成本，选最小的。成本是两部分之和，单位都是 KV 块：还要算多少块 prefill（排队的加上这次没命中的），以及 decode 会有多挤（在途的块加上新请求的块）。所以命中多的 worker 不一定被选中，它也可能太忙。公式、例子和怎样调系数，和 llm-d 的打分方式放在一起讲，见[《模型网关》](/model-gateway-replica-routing-and-canary.html#五dynamo-的路由器把取舍写成一个公式)。
 
 部署时只要记住一件事：**worker 要带 `--kv-events-config` 并打开事件**。漏了它，路由器不知道谁有缓存，只按负载选；服务不报错，只是缓存命中率一直上不去。
 
@@ -985,7 +985,7 @@ Table: KServe、llm-d 与 Dynamo 的对比
 
 Dynamo 目前属于第一梯队，但不是唯一的标准：NVIDIA 列出的用户有字节跳动、美团、Pinterest、Baseten 等，AWS、Azure、Google Cloud、阿里云的托管 K8s 都有集成（[Dynamo 1.0 发布稿](https://nvidianews.nvidia.com/news/dynamo-1-0)）。这是厂商自己公布的名单，没有第三方的份额统计；「快几倍」一类的数字同样来自厂商，要用自己的流量测过再信。
 
-**不要把两套路由叠在一起。**Dynamo 接到 Gateway API 后面时，选 worker 只能由一处来做，另一处要改成直接转发，做法见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)。Dynamo 在更大的 AI Serving 版图里处在什么位置，见[《从推理引擎到 AI Serving OS》](/from-inference-engine-to-ai-serving-os.html)。
+**不要把两套路由叠在一起。**Dynamo 接到 Gateway API 后面时，选 worker 只能由一处来做，另一处要改成直接转发，做法见[《模型网关》](/model-gateway-replica-routing-and-canary.html#3-接到推理网关后面)。Dynamo 在更大的 AI Serving 版图里处在什么位置，见[《从推理引擎到 AI Serving OS》](/from-inference-engine-to-ai-serving-os.html)。
 
 ### 3. AIBrix：面向多模型、多 LoRA 的一套
 
@@ -1024,7 +1024,7 @@ Table: 三套平台各要写什么、生成什么
 - **选哪个都绕不开的**：冷启动 8 分钟、drain 要配合引擎、阈值要自己压测。平台替你生成对象，不替你定这些数。
 - **Triton 与 Ray Serve**：一个进程服务很多个小模型，用 Triton；Python 逻辑重、多阶段，用 Ray Serve。只跑一个 vLLM，两者都不需要。
 
-平台把请求送到副本，靠的是中间那层路由。它怎样选副本、怎样在新旧版本之间分流，见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)。
+平台把请求送到副本，靠的是中间那层路由。它怎样选副本、怎样在新旧版本之间分流，见[《模型网关》](/model-gateway-replica-routing-and-canary.html)。
 
 本文涉及的源码位置：
 

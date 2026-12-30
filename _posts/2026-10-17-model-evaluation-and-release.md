@@ -96,7 +96,7 @@ Table: 四类改动各自要查的东西
 如果改动只在 LoRA adapter 里，底座权重不动，发布就轻得多：
 
 - adapter 只有几百 MB 量级，运行中的引擎可以直接加载，不用重启副本，也就没有「卡不够两套」的问题。
-- 新旧 adapter 装在同一个引擎里，按模型名分流；回滚就是把名字指回旧的。做法见[《模型网关》](/model-gateway-multi-tenancy-and-quota.html)的 LoRA 路由一节。
+- 新旧 adapter 装在同一个引擎里，按模型名分流；回滚就是把名字指回旧的。做法见[《模型网关》](/model-gateway-replica-routing-and-canary.html#4-lora加载与按-adapter-选副本)的 LoRA 路由一节。
 
 有一点和换整个模型一样：**前缀缓存要重新热起来**。adapter 会改变每层算出的 K 和 V，所以 vLLM 计算前缀块的哈希时，把 adapter 的名字和路径也算进去。同一段系统提示词，旧 adapter 算好的 KV，新 adapter 用不上。
 
@@ -489,7 +489,7 @@ $$h$$ 是命中率，$$v$$ 是单个请求的 Prefill 速度。假设输入 3000
 
 长对话受影响的比例比 1/16 大得多。每一轮都有 1/16 的概率去新版本，到第 5 轮时，前 4 轮里至少有一轮去过新版本的概率是 1 − (15/16)⁴ = 23%；第 10 轮是 44%。
 
-所以灰度要**按会话或按用户分流**：对会话 ID 做哈希，落在前 1/16 的去新版本。网关怎样配置，见[《模型网关》](/model-gateway-multi-tenancy-and-quota.html)的按 header 定向一节。
+所以灰度要**按会话或按用户分流**：对会话 ID 做哈希，落在前 1/16 的去新版本。网关怎样配置，见[《模型网关》](/model-gateway-replica-routing-and-canary.html#2-按会话哈希与按-header-定向)的按 header 定向一节。
 
 按用户分流还有一个好处：同一个人看到的回答前后一致。代价是出问题时，总是同一批用户受影响。
 

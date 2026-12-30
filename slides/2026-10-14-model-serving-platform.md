@@ -114,7 +114,7 @@ DGD 是 DynamoGraphDeployment。两三个单机副本三套都不需要，Deploy
 
 **要算的 prefill 块 + decode 块，取最小**
 
-![Dynamo 路由器按块数算成本：三个 worker 的例子](/img/in-post/serving-platforms-dynamo-routing-cost.svg){: style="max-height: 420px"}
+![Dynamo 路由器按块数算成本：三个 worker 的例子](/img/in-post/model-gateway-replica-routing-and-canary-dynamo-routing-cost.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
 只看命中选 W1，只看负载选 W2，两项相加选 W3。worker 不发 KV 事件时没有命中信息，只按负载选，也不报错。
@@ -166,10 +166,10 @@ C = 64，r = 6.25 并发/分钟，信号 1 分钟加就绪 8 分钟，余量要 
 
 **能不能进看 token 桶，先服务谁看优先级和权重，去哪个副本看缓存**
 
-![两个租户同时打满：能不能进、先服务谁、排到哪个副本](/img/in-post/model-gateway-two-tenants.svg){: style="max-height: 420px"}
+![两个租户同时打满：能不能进、先服务谁、排到哪个副本](/img/in-post/multi-tenancy-and-token-quotas-two-tenants.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文 /model-gateway-multi-tenancy-and-quota.html。
+原文 /model-gateway-replica-routing-and-canary.html。
 A 的配额是 B 的三倍。外层认证层按 RPM、TPM、并发返回 429；内层 EPP 优先级之间严格优先，同级轮转，或按权重 3 : 1 分（Alpha，只在排队时、单个 EPP 副本内生效）；TPM 限绝对用量，空闲时也限，所以不能省；选副本与租户无关。
 </aside>
 
@@ -177,7 +177,7 @@ A 的配额是 B 的三倍。外层认证层按 RPM、TPM、并发返回 429；�
 
 ### 一个请求走过网关
 
-![一次请求走过模型网关：Envoy 在数据路径上，EPP 在旁路](/img/in-post/model-gateway-request-path.svg){: style="max-height: 440px"}
+![一次请求走过模型网关：Envoy 在数据路径上，EPP 在旁路](/img/in-post/model-gateway-replica-routing-and-canary-request-path.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 网关经 ext_proc 问 EPP 该发给谁，EPP 用请求头把选中的 Pod 告诉网关。
@@ -207,7 +207,7 @@ EPP 的打分权重：前缀 3、队列 2、KV 2、LoRA 1
 
 **配额是 token，不是请求数，也不是 GPU 时间**
 
-![租户 B 的 TPM 桶：预扣、结算与两种 429](/img/in-post/model-gateway-quota-bucket-timeline.svg){: style="max-height: 400px"}
+![租户 B 的 TPM 桶：预扣、结算与两种 429](/img/in-post/multi-tenancy-and-token-quotas-quota-bucket-timeline.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
 预扣 = 输入估算 + min(max_completion_tokens, 单请求上限)，按 usage 结算。一个 TPM 桶，输入和输出合计，计价时再分单价。流式请求要由网关强制打开 include_usage。

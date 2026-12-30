@@ -11,7 +11,7 @@ date: 2026-10-14 20:00:00
 《模型服务》系列回答了一个问题：**一个模型已经能在一台机器上响应请求，怎样把它变成很多团队和客户都能用、按用量收费的 API**。三篇从里到外各包一层：
 
 - [《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html)管副本：一个副本是什么，要几个，提前多久加；
-- [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)管请求：发给哪个副本，谁先谁后，谁超了额度；
+- [《多租户与配额》](/multi-tenancy-and-token-quotas.html)管请求：发给哪个副本，谁先谁后，谁超了额度；
 - [《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html)管供应商端点：发给哪一家，断了怎么办，账对不对。
 
 本文不讲新内容，做三件事：把三篇压成一张表并逐篇回顾，拎出贯穿三篇的几条线，再给一套通关自测。各篇末尾的自测检验一篇读懂了没有，这里检验三篇能不能连起来用。
@@ -25,7 +25,7 @@ date: 2026-10-14 20:00:00
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
 | [《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html) | TP=4 的 70B 服务，晚高峰 2 → 6 副本，就绪要 8 分钟。指标、阈值、提前多久？ | 看引擎的在途请求数和 KV 占用，不看 CPU<br/>只靠指标反应，提前量就变成高峰时的过配<br/>可预测的高峰用定时触发 | 饱和点 64，只靠指标的阈值 41<br/>定时提前 12 分钟，阈值抬到 56<br/>每天多占约 13、112、329 卡时 |
-| [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) | 两个租户共用 4 个副本，配额 3 : 1，同时打满时谁排队、排在哪？配额是什么？ | 能不能进看 token 桶，先服务谁看优先级和权重，排在哪个副本看缓存和负载<br/>三件事由不同的组件决定 | 未命中一轮 0.5 秒，命中几十毫秒<br/>打分权重 3 / 2 / 2 / 1<br/>预扣 = 输入估算 + min(最大输出, 单请求上限) |
+| [《多租户与配额》](/multi-tenancy-and-token-quotas.html) | 两个租户共用 4 个副本，配额 3 : 1，同时打满时谁排队、排在哪？配额是什么？ | 能不能进看 token 桶，先服务谁看优先级和权重，排在哪个副本看缓存和负载<br/>三件事由不同的组件决定 | 未命中一轮 0.5 秒，命中几十毫秒<br/>打分权重 3 / 2 / 2 / 1<br/>预扣 = 输入估算 + min(最大输出, 单请求上限) |
 | [《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html) | 47 个同名端点发给谁？第 700 个 token 断了能不能接着写、谁付钱？怎样知道没有多收？ | 先过滤，再算这一次的实际花费<br/>按客户收到了什么决定重发、续写还是报错<br/>每次尝试记一条账 | 47 个端点过滤到 13 个<br/>命中缓存 0.042，换一家 0.132 美元<br/>取消付 0.127，比写完还贵 |
 
 Table: 三篇的问题、结论与必记数字
@@ -141,7 +141,7 @@ flowchart TB
 **说明**：
 
 - 在自己的集群里，缓存丢了付出的是**时间**；到了供应商那里，付出的是**钱**。
-- 三层的做法相同：优先留在有缓存的地方，但不能死守。副本过载时 [EPP 会把它淘汰](/model-gateway-multi-tenancy-and-quota.html#四eppllm-d-router-的调度框架)，端点出错时[会话粘性会换到下一个](/maas-multi-provider-routing-failover-and-reconciliation.html#5-会话粘性)。
+- 三层的做法相同：优先留在有缓存的地方，但不能死守。副本过载时 [EPP 会把它淘汰](/model-gateway-replica-routing-and-canary.html#四epp-怎样挑副本)，端点出错时[会话粘性会换到下一个](/maas-multi-provider-routing-failover-and-reconciliation.html#5-会话粘性)。
 - 知道缓存在哪的办法越来越弱：副本自己完全清楚；EPP 靠记账猜，或者订阅引擎的 KV 事件；聚合层只能记住上一次发给了谁，看响应里的命中数。
 
 ### 2. 一个 token 的账
@@ -150,7 +150,7 @@ flowchart TB
 
 | 时刻 | 算什么 | 数从哪来 | 哪一篇 |
 |---|---|---|---|
-| 到达 | 预扣额度 | 自己估的输入 + 最大输出 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
+| 到达 | 预扣额度 | 自己估的输入 + 最大输出 | [《多租户与配额》](/multi-tenancy-and-token-quotas.html) |
 | 结束 | 结算，多退少补 | 引擎或上游报的 `usage` | ^^ |
 | 每次尝试之后 | 记账，算花费 | 归一后的四项 × 单价 | [《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html) |
 | 第二天和月底 | 与上游核对 | 上游的用量导出和账单 | ^^ |
@@ -166,7 +166,7 @@ Table: 同一个请求的 token 数在四个时刻的用途
 | 谁断开的 | 客户看到什么 | 谁来处理 | 怎样记账 |
 |---|---|---|---|
 | 自己的副本被缩容或升级 | 排空做对了就没有感觉，否则流提前结束 | [《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html#五按组-drain缩容与升级时排空在途请求)：按组排空 | 建议只记不扣，并告警 |
-| 客户自己 | — | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#3-流式断开与-usage-的可靠性)：中止引擎里的请求 | 输入全额，输出按已生成的计 |
+| 客户自己 | — | [《多租户与配额》](/multi-tenancy-and-token-quotas.html#3-流式响应用量从哪来)：中止引擎里的请求 | 输入全额，输出按已生成的计 |
 | 上游供应商 | 重发、续写，或收到一个错误事件 | [《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html#五失败后切换)：按已转发的内容决定 | 失败的那次单独记一条，等账单来了再确认 |
 
 Table: 流中断的三种来源、处理与记账
@@ -176,10 +176,10 @@ Table: 流中断的三种来源、处理与记账
 每一层都要用一种资源换另一种，没有两头都占的配置：
 
 - **就绪时间 vs 常驻成本**：副本就绪要 8 分钟，要么平时多留副本，要么提前预测。缩零省钱，但把冷启动留给了用户。见[《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html#七核心问题的数值推演)。
-- **隔离 vs 利用率**：两个租户共用一个池，隔离只在排队顺序上；要 B 的突发完全不影响 A，就要拆成两个池，A 空闲时 B 也用不上。见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#九回答核心问题两个租户同时打满)。
+- **隔离 vs 利用率**：两个租户共用一个池，隔离只在排队顺序上；要 B 的突发完全不影响 A，就要拆成两个池，A 空闲时 B 也用不上。见[《多租户与配额》](/multi-tenancy-and-token-quotas.html#七回答核心问题两个租户同时打满)。
 - **便宜 vs 有保证**：Spot 半价，但高负载时吞吐可能降到零；KT 不用缓存也便宜，但没有公开的校验成绩。见[《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html#四选一个端点)。
 
-| 概念 | [《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html) | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) | [《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html) |
+| 概念 | [《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html) | [《模型网关》](/model-gateway-replica-routing-and-canary.html) | [《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html) |
 |---|---|---|---|
 | 决策的单位 | 副本 | 请求 → Pod | 请求 → 端点 |
 | 看得到什么 | 副本的指标，每 30 秒抓一次 | 副本的指标，每 50 毫秒抓一次 | 上游的响应 |
@@ -197,7 +197,7 @@ Table: 五个概念在三篇里的样子
 | 用排队长度当扩容的主指标 | 出现排队时副本已经满了，新副本还要 9 分钟 | 排队长度只做兜底 | ^^ |
 | 阈值调准了就不会过配 | 为就绪时间留的余量在稳态高峰也还在 | 可预测的高峰用定时触发，阈值抬到接近饱和 | ^^ |
 | 节点维护直接 `kubectl drain` | 驱逐的如果是 worker，整组会立刻重建，在途请求全断 | 先 cordon，再删这些组的 leader，最后 drain | ^^ |
-| 给 A 更高优先级就是 3 : 1 的配额 | 优先级之间是严格优先，A 不空 B 就不动 | 绝对用量用外层的 TPM 和并发桶限；排队时的比例，把两个租户放进同一优先级、按权重分 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
+| 给 A 更高优先级就是 3 : 1 的配额 | 优先级之间是严格优先，A 不空 B 就不动 | 绝对用量用外层的 TPM 和并发桶限；排队时的比例，把两个租户放进同一优先级、按权重分 | [《多租户与配额》](/multi-tenancy-and-token-quotas.html) |
 | 请求数可以当配额 | 500 token 与 30,000 token 的请求差 60 倍 | token、并发、RPM 三个维度一起限 | ^^ |
 | 同一个基座的两个 LoRA 版本可以共用前缀缓存 | 前缀缓存按 adapter 分开 | 换了版本就要重新 prefill，会话要固定在一个版本上 | ^^ |
 | 同一个模型名，哪家都一样 | 量化、最大输出、对话模板、工具调用解析都可能不同 | 先过滤，再用官方校验集测试 | [《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html) |
@@ -301,7 +301,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   - **在网关上排队或拒绝**（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）：让高优先级先过，尽力而为的请求快速返回 429。代价是一部分租户用不了。
+   - **在网关上排队或拒绝**（[《多租户与配额》](/multi-tenancy-and-token-quotas.html)）：让高优先级先过，尽力而为的请求快速返回 429。代价是一部分租户用不了。
    - **溢出到外部端点**（[《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html)）：几秒就能生效，但会话的缓存不在那边，长输入要按未命中付钱；还要先确认是同一个模型版本，并支持请求用到的参数。优先溢出新会话和短输入。
    - **平时多留副本**（[《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html)）：不解决这一次，但能决定下一次。阈值 41 的方案爬升期不排队，每天多占约 112 卡时。
 

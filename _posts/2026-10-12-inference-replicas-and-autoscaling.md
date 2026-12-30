@@ -764,7 +764,7 @@ Table: 扩缩容结论：指标、阈值、提前多久
 
 ### 1. 完整的 ScaledObject
 
-目标是一个 LWS（核心问题的 70B TP=4 单节点服务，写成 `size: 1`，名字 `vllm-70b`，命名空间 `serve`；Pod 模板带 `app: vllm-llama-70b`、`variant: bf16` 两个标签，[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)的 `InferencePool` 用它们选 Pod）。三个触发器：领先指标 `num_requests_running`、滞后兜底 `num_requests_waiting`、以及一个按预测高峰的 cron。56、4、19:48 和 8 都来自[第七章](#七核心问题的数值推演)。
+目标是一个 LWS（核心问题的 70B TP=4 单节点服务，写成 `size: 1`，名字 `vllm-70b`，命名空间 `serve`；Pod 模板带 `app: vllm-llama-70b`、`variant: bf16` 两个标签，[《模型网关》](/model-gateway-replica-routing-and-canary.html)的 `InferencePool` 用它们选 Pod）。三个触发器：领先指标 `num_requests_running`、滞后兜底 `num_requests_waiting`、以及一个按预测高峰的 cron。56、4、19:48 和 8 都来自[第七章](#七核心问题的数值推演)。
 
 ```yaml title="serve/keda-scaledobject.yaml：三个触发器"
 # mini-platform/serve/keda-scaledobject.yaml

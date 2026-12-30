@@ -88,7 +88,7 @@ flowchart TB
 引擎对可观测层的要求，和它对 GPU、网络、存储的要求一样具体：
 
 - **训练框架**要求平台知道"这个任务此刻在算还是在等"。它自己知道 step 时间、loss、MFU、每个 rank 的前向 / 反向 / 通信时间，但这些数字只在它的日志与 TensorBoard 里；平台需要它们以指标形式暴露（每 rank 一份、带 rank 与 job 标签），才能回答"这 32 张卡里哪一张在拖后腿"。反过来，训练框架不知道自己所在的卡温度多高、有没有 XID、NVLink 有没有重传——这些只有 DCGM 知道。**两边的数据要在同一个时间轴上对齐**，否则 straggler 的根因永远查不到硬件层。
-- **推理引擎**要求平台按它的指标而不是 CPU 利用率做决策。vLLM 暴露的 `vllm:num_requests_waiting`、`vllm:kv_cache_usage_perc`、TTFT / TPOT 直方图是扩缩容与路由的输入（[《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)），也是 SLO 的定义域。它还要求平台把 token 数记账：`vllm:prompt_tokens_total` 与 `vllm:generation_tokens_total` 按模型累计，但**按租户**的计数只能在网关做——引擎不知道请求属于谁。
+- **推理引擎**要求平台按它的指标而不是 CPU 利用率做决策。vLLM 暴露的 `vllm:num_requests_waiting`、`vllm:kv_cache_usage_perc`、TTFT / TPOT 直方图是扩缩容与路由的输入（[《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html)、[《模型网关》](/model-gateway-replica-routing-and-canary.html)），也是 SLO 的定义域。它还要求平台把 token 数记账：`vllm:prompt_tokens_total` 与 `vllm:generation_tokens_total` 按模型累计，但**按租户**的计数只能在网关做——引擎不知道请求属于谁。
 - **两类引擎共同要求**：一张卡的硬件指标能归到一个 Pod、一个队列、一个团队。没有这条映射，利用率只能按节点看，账单只能按集群算。
 
 不满足会发生什么：
@@ -349,7 +349,7 @@ vLLM 的指标在 `vllm/v1/metrics/loggers.py` 的 `PrometheusStatLogger` 里定
 
 | 组 | 指标 | 类型 / 说明 |
 |---|---|---|
-| 状态 | `vllm:num_requests_running` · `vllm:num_requests_waiting` | Gauge；扩缩容（[《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html)）与路由（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）的输入 |
+| 状态 | `vllm:num_requests_running` · `vllm:num_requests_waiting` | Gauge；扩缩容（[《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html)）与路由（[《模型网关》](/model-gateway-replica-routing-and-canary.html)）的输入 |
 | | `vllm:num_requests_waiting_by_reason{reason}` | Gauge；`capacity`（等调度容量）还是 `deferred`（LoRA 预算、KV 传输等暂时性约束），两者之和等于 `num_requests_waiting` |
 | | `vllm:kv_cache_usage_perc` | Gauge，0–1；"KV-cache usage. 1 means 100 percent usage." |
 | | `vllm:engine_sleep_state{sleep_state}` | Gauge；缩容到"睡眠"而非零的形态 |
@@ -373,9 +373,9 @@ Table: vllm:* 指标分组
 
 ### 6. 请求层：EPP 与网关
 
-请求层的指标出自 Endpoint Picker。llm-d-router v1.1.0 的 `pkg/epp/metrics/llm_d_router_metrics.go` 以 `llm_d_epp` 为 Subsystem 定义了一组带租户维度的指标：`llm_d_epp_request_total`、`llm_d_epp_request_error_total`、`llm_d_epp_request_duration_seconds`、`llm_d_epp_request_input_tokens`、`llm_d_epp_request_output_tokens`、`llm_d_epp_request_cached_tokens`、`llm_d_epp_request_ttft_seconds`、`llm_d_epp_request_streaming_tpot_seconds`、`llm_d_epp_request_streaming_itl_seconds`，标签为 `model_name`、`target_model_name`、`fairness_id`、`priority`、`api_surface`（请求走的是哪种 API；部分指标再加 `streaming`）。`fairness_id` 来自请求头 `x-llm-d-inference-fairness-id`（`pkg/epp/metadata/consts.go` 的 `FlowFairnessIDKey`；别名 `x-gateway-inference-fairness-id` 也接受，标为 deprecated），是[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)多租户里的租户标识——**按租户计 token 的数据源就是 `llm_d_epp_request_input_tokens_sum` 与 `llm_d_epp_request_output_tokens_sum` 按 `fairness_id` 求和**。池级视图是 `llm_d_epp_average_kv_cache_utilization`、`llm_d_epp_average_queue_size`、`llm_d_epp_average_running_requests`、`llm_d_epp_ready_endpoints`，它们是 EPP 从各副本的 `vllm:*` 拉来再聚合的，是引擎层指标在请求层的投影。
+请求层的指标出自 Endpoint Picker。llm-d-router v1.1.0 的 `pkg/epp/metrics/llm_d_router_metrics.go` 以 `llm_d_epp` 为 Subsystem 定义了一组带租户维度的指标：`llm_d_epp_request_total`、`llm_d_epp_request_error_total`、`llm_d_epp_request_duration_seconds`、`llm_d_epp_request_input_tokens`、`llm_d_epp_request_output_tokens`、`llm_d_epp_request_cached_tokens`、`llm_d_epp_request_ttft_seconds`、`llm_d_epp_request_streaming_tpot_seconds`、`llm_d_epp_request_streaming_itl_seconds`，标签为 `model_name`、`target_model_name`、`fairness_id`、`priority`、`api_surface`（请求走的是哪种 API；部分指标再加 `streaming`）。`fairness_id` 来自请求头 `x-llm-d-inference-fairness-id`（`pkg/epp/metadata/consts.go` 的 `FlowFairnessIDKey`；别名 `x-gateway-inference-fairness-id` 也接受，标为 deprecated），是[《多租户与配额》](/multi-tenancy-and-token-quotas.html)多租户里的租户标识——**按租户计 token 的数据源就是 `llm_d_epp_request_input_tokens_sum` 与 `llm_d_epp_request_output_tokens_sum` 按 `fairness_id` 求和**。池级视图是 `llm_d_epp_average_kv_cache_utilization`、`llm_d_epp_average_queue_size`、`llm_d_epp_average_running_requests`、`llm_d_epp_ready_endpoints`，它们是 EPP 从各副本的 `vllm:*` 拉来再聚合的，是引擎层指标在请求层的投影。
 
-网关（Envoy / Istio / kgateway）自身的访问日志与 `envoy_cluster_upstream_rq_*` 一类指标补充了 EPP 看不到的部分：被限流拒绝的请求（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)的配额）不会到 EPP，只在网关有记录；流式响应中途断开的请求，EPP 记录的 `output_tokens` 是断开前已生成的数。**租户账单以网关侧为准、引擎侧为对账**：两边的 token 总数差不应超过几个百分点，差得多说明有请求绕过网关直连了引擎——这本身就是一个要告警的事。
+网关（Envoy / Istio / kgateway）自身的访问日志与 `envoy_cluster_upstream_rq_*` 一类指标补充了 EPP 看不到的部分：被限流拒绝的请求（[《多租户与配额》](/multi-tenancy-and-token-quotas.html)的配额）不会到 EPP，只在网关有记录；流式响应中途断开的请求，EPP 记录的 `output_tokens` 是断开前已生成的数。**租户账单以网关侧为准、引擎侧为对账**：两边的 token 总数差不应超过几个百分点，差得多说明有请求绕过网关直连了引擎——这本身就是一个要告警的事。
 
 ## 三、三个数字：分配率、使用率、有效利用率
 
@@ -501,7 +501,7 @@ sequenceDiagram
 
 - 三方各自导出 span，靠同一个 `traceparent` 在 Collector 里拼成一棵树；指标只给每一段的分布，trace 给出某一个请求在哪一段慢。
 - vLLM 的几个时间都从请求到达引擎算起，不含网关与 EPP 那两跳；网关侧的总耗时要看 Envoy 的访问日志或它自己的 span。
-- EPP 的两个指标量的是「选副本花了多久」，不是请求在池里排队的时间；flow control 排队见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)。
+- EPP 的两个指标量的是「选副本花了多久」，不是请求在池里排队的时间；flow control 排队见[《多租户与配额》](/multi-tenancy-and-token-quotas.html)。
 
 trace 的采样率要低（1%–5%）——每个请求一个 span 树的存储成本远高于指标；但**慢请求要全采**：tail-based sampling 在 Collector 里按"端到端超过 SLO"的条件保留。trace 与指标的关系是：指标发现 TTFT p95 越线 → trace 找到越线请求都卡在哪一跳 → 回到那一跳的指标看原因。
 
@@ -763,7 +763,7 @@ FinOps 的"回路"指成本数据改变集群和服务的参数，而不是只�
 | 某服务 E 有明显日夜周期、低峰 U < 15% | `minReplicaCount` 降到 1 或 0，缩零前算冷启动成本<br/>阈值定得过低的要调高：副本数 = 总量 / 阈值，往下调只会加副本 | [《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html)：扩缩容与冷启动 |
 | 某 namespace 全天 A 不变、E ≈ 0 | 开发环境改时间片；notebook 加空闲超时回收 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)时间片；[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)配额与超时 |
 | 训练 job 的 checkpoint 竖条宽度 × 频率 > 5% 时间 | 异步 checkpoint<br/>存储带宽扩容<br/>间隔拉长 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
-| 某租户 token 占比高但 SLO 达成率低 | 提高该租户的 priority 或独立 InferencePool | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)：租户优先级与配额 |
+| 某租户 token 占比高但 SLO 达成率低 | 提高该租户的 priority 或独立 InferencePool | [《多租户与配额》](/multi-tenancy-and-token-quotas.html)：租户优先级与配额 |
 
 Table: 成本回流到配置的观察与动作
 
@@ -1072,7 +1072,7 @@ spec:
 ```
 {% endraw %}
 
-看板上先看第一块：三条线之间的两段空隙就是第十章要分解的东西。把训练任务（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的 DDP）与推理服务（[《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) 里的 vLLM 加网关）跑起来，第一块会出现明显的形状——训练任务启动的几分钟里 A 上升而 E 不动，推理服务在压测停止后 A 不变而 E 落到接近零。
+看板上先看第一块：三条线之间的两段空隙就是第十章要分解的东西。把训练任务（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的 DDP）与推理服务（[《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html)、[《模型网关》](/model-gateway-replica-routing-and-canary.html) 里的 vLLM 加网关）跑起来，第一块会出现明显的形状——训练任务启动的几分钟里 A 上升而 E 不动，推理服务在压测停止后 A 不变而 E 落到接近零。
 
 **`cost/allocate.py`**——从 Prometheus 拉一个时间窗内按 label 的分配时序与 token 计数，配一张单价表，输出每团队的 GPU 小时、成本、闲置比例，以及每模型 / 每租户的每百万 token 成本。它做的是 OpenCost 分配模型的一个子集（按分配计费、按 label 聚合），加上 OpenCost 没有的三样：`SM_UTIL_RATIO` 作为使用率、队列维度、按租户的二次分摊。
 

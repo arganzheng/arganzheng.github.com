@@ -41,7 +41,7 @@ Table: 三篇各自的起点和产出
 
 - [《分布式 checkpoint：格式、异步保存与重分片》](/distributed-checkpoint-format-async-save-and-resharding.html)讲训练怎样把状态存下来、怎样接着训。存好的 checkpoint 怎样交给推理引擎，它没有讲。
 - [《评测：基准、裁判与污染》](/evaluating-llms-benchmarks-judges-and-contamination.html)讲题目集怎样选、分数怎样算才可信。两个版本差 0.8 个点能不能上线、评测占哪几张卡，它没有讲。
-- [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)讲两个版本之间怎样按比例分流。卡已经占满、起不了第二套副本时怎么办，它没有讲。
+- [《模型网关》](/model-gateway-replica-routing-and-canary.html)讲两个版本之间怎样按比例分流。卡已经占满、起不了第二套副本时怎么办，它没有讲。
 - [《集群与资源》](/gpu-cluster-and-resources.html)和[《模型服务》](/model-serving-platform.html)的每个机制都有代价：隔离换利用率，排队换碎片，常驻副本换冷启动。这些代价加起来是多少钱，要有一篇统一来算。
 
 另一头，讲 MLOps 的材料多以传统机器学习为例，模型小，副本多起几个就是。换成 70B 的模型，一个副本占 2 到 4 张卡，重新加载一次以分钟计，很多做法要重新算一遍。
