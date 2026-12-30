@@ -72,7 +72,7 @@ Table: 本文的章节安排
 
 - 单个 kernel 的理论时间，[《Kernel 剖析、测试与贡献》](/kernel-profiling-testing-and-contribution.html#二先算理论剖析之前要有一个参照数)已经讲过；本篇只用结论，把它扩到一整步和一个请求。
 - 单进程内的六类瓶颈和 profiler 的读法，见[《PyTorch 性能优化与调试》](/pytorch-performance-optimization-and-debugging.html#四度量3profiler-与-nsight怎么看出瓶颈属于哪一类)；本篇从「该不该打开 profiler」讲起。
-- GPU 利用率为什么会误导，[《可观测与成本》](/ai-platform-observability-cost-and-finops.html#二四层指标从-dcgm-到网关)已经讲过，本篇用一句话带过。
+- GPU 利用率为什么会误导，[《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html#1-gpu_util_ratio-为什么不是利用率)已经讲过，本篇用一句话带过。
 
 ## 二、把现象写成一个数
 
@@ -331,7 +331,7 @@ Table: 排除一层的证据，从弱到强
 
 ### 3. 容易误导的四个指标
 
-1. **GPU 利用率 100%**。它只表示采样期间有 kernel 在跑，不表示跑得快。SysOM-AI 的案例 1 里，一张卡从 1,410 MHz 降到 1,200 MHz，`nvidia-smi` 显示的利用率和别的卡一样是 100%。原因见[《可观测与成本》](/ai-platform-observability-cost-and-finops.html#二四层指标从-dcgm-到网关)。
+1. **GPU 利用率 100%**。它只表示采样期间有 kernel 在跑，不表示跑得快。SysOM-AI 的案例 1 里，一张卡从 1,410 MHz 降到 1,200 MHz，`nvidia-smi` 显示的利用率和别的卡一样是 100%。原因见[《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html#1-gpu_util_ratio-为什么不是利用率)。
 2. **平均带宽正常**。网卡一分钟的平均流量没变，只说明总量没变。同样多的数据可能是平稳传完的，也可能是停一下、再猛传一阵。
 3. **没有丢包，所以不是主机的网络问题**。SysOM-AI 的案例 2 里，网络没有丢包，延迟也正常，但处理网络中断的 CPU 核正好是通信线程用的那个核，通信线程被挤走，每次都晚 0.6 ms。
 4. **CPU 利用率不高**。整机 172 个核只用了 5%，某个容器的配额可能已经用完了，某一个关键线程也可能正占满一个核。要按容器和按线程看。

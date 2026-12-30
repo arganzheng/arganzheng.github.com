@@ -1,14 +1,14 @@
 ---
 layout: post
 series: model-release-and-operations
-title: "模型上线与运维（04）：系列总结与通关自测"
+title: "模型上线与运维（05）：系列总结与通关自测"
 subtitle: "Model Release and Operations: Series Recap and Final Self-Test"
 tags: [MLOps, vLLM, Observability, FinOps, AI, AI-Infra]
 catalog: true
 date: 2026-10-18 20:00:00
 ---
 
-三篇正文跟着一个模型版本走完了一生：[《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html)把训练 checkpoint 做成引擎能读、内容不会再变的版本；[《评测与发布》](/model-evaluation-and-release.html)在占满的 GPU 上把它换上线，或者退回去；[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)看它跑得怎样、花了多少钱。
+三篇正文跟着一个模型版本走完了一生：[《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html)把训练 checkpoint 做成引擎能读、内容不会再变的版本；[《评测与发布》](/model-evaluation-and-release.html)在占满的 GPU 上把它换上线，或者退回去；[《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html)看它跑得怎样、花了多少钱。
 
 本文不讲新内容，只做三件事：把三篇压成一张表并逐篇回顾，整理贯穿三篇的几条线，再给一套分三段的自测。各篇末尾的自测检查一篇读懂了没有，这里检查三篇能不能连起来用。
 
@@ -20,7 +20,7 @@ date: 2026-10-18 20:00:00
 |---|---|---|---|
 | [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html) | 能启动、能聊天，怎样确认就是训练出来的那个模型？ | 引擎加载时只核对名字和形状，内容错了照样返回 200，要靠四级检查去查 | 四级：文件、装载、输入输出、数值<br/>量化模型默认不查漏装<br/>FP8 目录 1283 个张量、72.67 GB |
 | [《评测与发布》](/model-evaluation-and-release.html) | 差 0.8 个点算不算退化？卡占满时怎样换？换坏了多久能退？ | 先测自己的噪声再逐题比；换掉的个数决定回滚是秒级还是十分钟级 | 2000 题的区间 −0.3 到 +1.9<br/>$$k \le M - m$$<br/>高峰最多换 2 个，低峰 10 个 |
-| [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) | 分配率 85%、`SM_UTIL_RATIO` 35%，50 个点去了哪里？ | `GPU_UTIL_RATIO` 只表示有 kernel 在跑；按分配计费，闲置才有主 | $$E \approx A \times U$$<br/>利用率从 100% 到 40%，每百万 token 贵 2.5 倍（1.39 → 3.47 美元） |
+| [《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html) | 分配率 85%、`SM_UTIL_RATIO` 35%，50 个点去了哪里？ | `GPU_UTIL_RATIO` 只表示有 kernel 在跑；按分配计费，闲置才有主 | $$E \approx A \times U$$<br/>利用率从 100% 到 40%，每百万 token 贵 2.5 倍（1.39 → 3.47 美元） |
 
 Table: 三篇的问题、结论和必记
 
@@ -112,7 +112,7 @@ Table: 本文的章节安排
 |---|---|---|---|
 | [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html) | 服务启动了，返回 200 | 缺 scale、旧模板、导错了步数 | 四级检查 |
 | [《评测与发布》](/model-evaluation-and-release.html) | 错误率没变，总分差不多 | 工具调用这一类明显退化，被其他题盖住 | 分类的逐题比较，按版本分开的指标 |
-| [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) | `GPU_UTIL_RATIO` 接近 100% | 在等通信，或只用了几个 SM | `SM_UTIL_RATIO`，decode 再看 `DRAM_UTIL_RATIO` |
+| [《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html) | `GPU_UTIL_RATIO` 接近 100% | 在等通信，或只用了几个 SM | `SM_UTIL_RATIO`，decode 再看 `DRAM_UTIL_RATIO` |
 
 Table: 三个「看起来正常」的信号
 
@@ -139,7 +139,7 @@ Table: 三个「看起来正常」的信号
 
 ### 4. 一次发布怎样走到账单上
 
-「回答变长 10%」看起来只是模型的风格变了。把[《评测与发布》](/model-evaluation-and-release.html)的算例接上[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的单价（每卡每小时 2.5 美元，假设值），可以一直算到钱：
+「回答变长 10%」看起来只是模型的风格变了。把[《评测与发布》](/model-evaluation-and-release.html)的算例接上[《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html)的单价（每卡每小时 2.5 美元，假设值），可以一直算到钱：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -192,7 +192,7 @@ Table: 同一个概念在三篇里各管什么
 | 区间包含 0，说明没有退化 | 只说明分不出来 | 事先定好区间上限，或加题 | ^^ |
 | 新副本 TTFT 高，新模型就慢 | 前缀缓存是冷的 | 和同时重启的旧版本副本比 | ^^ |
 | 把 LWS 的 `partition` 调大就能回滚 | 它只管哪些编号可以更新 | 把模板改回旧版本 | ^^ |
-| GPU 利用率高，卡就用满了 | `GPU_UTIL_RATIO` 只表示有 kernel 在跑 | 看 `SM_UTIL_RATIO`，A、U、E 分开算 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
+| GPU 利用率高，卡就用满了 | `GPU_UTIL_RATIO` 只表示有 kernel 在跑 | 看 `SM_UTIL_RATIO`，A、U、E 分开算 | [《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html) |
 | 出现 XID 就该 page | 13、31、43 多为程序错误 | 按编号分级 | ^^ |
 | 按使用率计费更公平 | 闲置变成公共成本，没人处理 | 按分配计费，使用率作展示列 | ^^ |
 
@@ -288,7 +288,7 @@ Table: 常见误区
 
    <details markdown="1"><summary>答案</summary>
 
-   [《评测与发布》](/model-evaluation-and-release.html)：高峰需要的副本从 14 个变成 16 个，正好用完现有的 16 个。[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)：按分配计费，32 张卡早已分配，账单不变，请求数也没变，每个请求的成本不变；输出 token 多了 10%，每百万 token 的成本反而降到约 91%。所以每百万 token 变便宜，不代表这次发布省了钱：余量没有了，补回 2 个副本每小时多 10 美元。
+   [《评测与发布》](/model-evaluation-and-release.html)：高峰需要的副本从 14 个变成 16 个，正好用完现有的 16 个。[《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html)：按分配计费，32 张卡早已分配，账单不变，请求数也没变，每个请求的成本不变；输出 token 多了 10%，每百万 token 的成本反而降到约 91%。所以每百万 token 变便宜，不代表这次发布省了钱：余量没有了，补回 2 个副本每小时多 10 美元。
 
    </details>
 

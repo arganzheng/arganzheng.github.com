@@ -353,7 +353,7 @@ Table: 用 BF16 基线把退化分到训练或量化
 
 $$\text{在途请求} = \lambda \cdot \left( \mathrm{TTFT} + L_{\mathrm{out}} \cdot \mathrm{TPOT} \right), \qquad \text{副本数} = \left\lceil \frac{\text{在途请求}}{\text{单副本饱和点}} \right\rceil$$
 
-[TTFT](# "tip: time to first token，从发出请求到收到第一个 token 的时间") 是首 token 延迟，[TPOT](# "tip: time per output token，之后每个 token 平均用多少时间") 是之后每个 token 的间隔，单副本饱和点是延迟仍然达标时最多能同时处理的请求数。它要用压测得到：一个副本，并发从小往大加，TTFT 或 TPOT 的 P95 超标之前的那个并发数就是。饱和点还能用来定扩缩容阈值和算每百万 token 的成本，见[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)。
+[TTFT](# "tip: time to first token，从发出请求到收到第一个 token 的时间") 是首 token 延迟，[TPOT](# "tip: time per output token，之后每个 token 平均用多少时间") 是之后每个 token 的间隔，单副本饱和点是延迟仍然达标时最多能同时处理的请求数。它要用压测得到：一个副本，并发从小往大加，TTFT 或 TPOT 的 P95 超标之前的那个并发数就是。饱和点还能用来定扩缩容阈值和算每百万 token 的成本，见[《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html)。
 
 训练会改变 $$L_{\mathrm{out}}$$，也就是回答的平均长度。模型结构、量化、引擎都没变，单个 token 的速度也没变，需要的副本却变多了。例子的数（都是假设）：高峰每秒 40 个请求，TTFT 0.5 秒，TPOT 40 毫秒，单副本饱和点 48 个请求。
 

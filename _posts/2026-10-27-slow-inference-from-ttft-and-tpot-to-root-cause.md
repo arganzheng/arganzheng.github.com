@@ -66,7 +66,7 @@ Table: 本文的章节安排
 
 - 从症状找到该调的参数，见[《线上调优》](/tuning-from-symptoms-to-parameters.html#三从症状定位到限制)。那一篇查到碰上了哪道限制为止，本篇第三章引用它的结论，第四章起讲四道限制都没碰到的情况。
 - 指标的定义和压测的办法，见[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html#二一个请求等了多久)。
-- 一个请求经过网关和引擎的 trace，见[《可观测与成本》](/ai-platform-observability-cost-and-finops.html#四指标管线)。
+- 一个请求经过网关和引擎的 trace，见[《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html#4-trace这一个请求为什么慢)。
 - 怎样确认实际跑的是哪个 kernel，见[《算子的运行时与排障》](/operator-runtime-and-troubleshooting.html#八确认实际跑的是谁)；本篇第六章讲什么时候该去查它。
 
 ## 二、给延迟分段

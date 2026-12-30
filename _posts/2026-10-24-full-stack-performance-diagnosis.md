@@ -102,7 +102,7 @@ Table: 一次跨层排查的记录（案例出自 SysOM-AI 论文 2.2、5.4.2 �
 | [《线上调优》](/tuning-from-symptoms-to-parameters.html) | 从症状找到该调的参数 | 参数都没碰到上限，仍然慢 |
 | [《RL 后训练的可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)、[《多模态训练的配置与排障》](/multimodal-training-configuration-and-troubleshooting.html) | 两类负载特有的故障表 | 只引用，不重复 |
 | [《调优配置与性能回归》](/tuning-configs-and-performance-regression.html) | 一个 kernel 的回归：噪声判断、`git bisect run` | 整个软件栈一起升级时，先分清是哪个部件 |
-| [《可观测与成本》](/ai-platform-observability-cost-and-finops.html) | 四层指标、一个请求的 trace | 指标采上来以后按什么顺序看 |
+| [《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html) | 四层指标、一个请求的 trace | 指标采上来以后按什么顺序看 |
 
 Table: 已有文章讲过的内容与本系列的分工
 

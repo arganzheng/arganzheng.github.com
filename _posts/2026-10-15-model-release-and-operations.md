@@ -27,7 +27,7 @@ date: 2026-10-15
 |---|---|---|
 | [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html) | 训练存下的分片 checkpoint | 一个通过四级检查、内容不会再变的版本 |
 | [《评测与发布》](/model-evaluation-and-release.html) | 登记好的候选版本 | 全部副本换成新版本，或者退回旧版本 |
-| [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) | 跑着服务和训练的集群 | 看板、告警、账单，和下个月要改的配置 |
+| [《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html) | 跑着服务和训练的集群 | 看板、告警、账单，和下个月要改的配置 |
 
 Table: 三篇各自的起点和产出
 
@@ -83,7 +83,7 @@ flowchart TB
 
 - [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html)：只确认一件事，上线的就是训练出来的那一个。它不回答这个模型好不好。
 - [《评测与发布》](/model-evaluation-and-release.html)：回答好不好，再决定换不换、换多少、什么时候停。
-- [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)：版本上线之后一直要用的那套数。它的范围比另外两篇大，同一个集群上的训练任务和开发环境也在账里。
+- [《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html)：版本上线之后一直要用的那套数。它的范围比另外两篇大，同一个集群上的训练任务和开发环境也在账里。
 - **两条虚线是往回走的路**。评测发现退化，要能分清是训练、导出还是量化带来的，所以《从 checkpoint 到可上线的模型》要留下 BF16 的基线。压测得到的饱和点和成本，决定下一个版本上线前要备几张卡。
 
 有三样东西从头跟到尾：
@@ -129,7 +129,7 @@ Table: 贯穿三篇的三条线索
 
 ### 3. 可观测、成本与 FinOps
 
-[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)把从硬件到请求的指标串成一条线，再把指标变成账单：
+[《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html)把从硬件到请求的指标串成一条线，再把指标变成账单：
 
 - 四层指标：硬件（DCGM）、容器与 Pod（kube-state-metrics、Kueue）、引擎（`vllm:*` 和训练框架的约定指标）、请求（网关和 Endpoint Picker）；
 - 为什么 `DCGM_FI_DEV_GPU_UTIL_RATIO` 不能说明利用率，分配率、使用率、有效利用率三个数怎样算；
@@ -154,9 +154,9 @@ Table: 贯穿三篇的三条线索
 |---|---|---|
 | 模型训完了，要交给别人上线 | [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html)第二、四、七、八章 | [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html)第三章第 2、3 节：导出工具已经替你做了 |
 | 负责换版本和回滚 | [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html)第八章<br/>[《评测与发布》](/model-evaluation-and-release.html)第四、六、七、八章 | [《评测与发布》](/model-evaluation-and-release.html)第三章，等要自己搭评测再读 |
-| 值班，看监控和告警 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)第二、三、六章<br/>[《评测与发布》](/model-evaluation-and-release.html)第七章 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)第七、八、九章 |
-| 管 GPU 预算 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)第三、七、九、十章 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)第四章：指标怎样采集和存放 |
-| 没有急事，想看完整的流程 | [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html)第二、七章<br/>[《评测与发布》](/model-evaluation-and-release.html)第四、六、八章<br/>[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)第三、十章 | 各篇的命令和配置 |
+| 值班，看监控和告警 | [《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html)第二、三、六章<br/>[《评测与发布》](/model-evaluation-and-release.html)第七章 | [《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html)第七、八、九章 |
+| 管 GPU 预算 | [《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html)第三、七、九、十章 | [《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html)第四章：指标怎样采集和存放 |
+| 没有急事，想看完整的流程 | [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html)第二、七章<br/>[《评测与发布》](/model-evaluation-and-release.html)第四、六、八章<br/>[《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html)第三、十章 | 各篇的命令和配置 |
 
 Table: 按手上的情况选第一遍读什么
 
@@ -170,7 +170,7 @@ Table: 按手上的情况选第一遍读什么
 |---|---|---|
 | [《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html) | `check_release_dir.py` 只读文件头，查一个发布目录<br/>`make_manifest.py` 算出版本编号<br/>`score.py`、`compare.py` 比较 logprob | 前两个不要 GPU<br/>比较 70B 的 BF16 要 4 张 H100，可以换小模型练 |
 | [《评测与发布》](/model-evaluation-and-release.html) | `vllm run-batch` 跑一轮评测<br/>`paired.py` 逐题比较，算出区间<br/>用 LWS 的 `partition` 只换一个副本 | `paired.py` 不要 GPU<br/>其余要能跑两个副本 |
-| [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) | `obs/`：DCGM Exporter、recording rules、告警和看板<br/>`cost/`：`allocate.py` 按标签分摊 GPU 小时 | 有 GPU 节点的 K8s 集群 |
+| [《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html) | `obs/`：DCGM Exporter、recording rules、告警和看板<br/>`cost/`：`allocate.py` 按标签分摊 GPU 小时 | 有 GPU 节点的 K8s 集群 |
 
 Table: 三篇的练手内容和硬件要求
 
@@ -206,7 +206,7 @@ Table: 三篇的练手内容和硬件要求
 | 评测分数掉了一点，能不能上 | [《评测与发布》](/model-evaluation-and-release.html) | 翻转的题数和 95% 区间 |
 | 新副本的首 token 比旧副本慢 | ^^ | 前缀缓存命中率，和对照副本比 |
 | 能不能再多换几个副本 | ^^ | 剩下的旧副本接不接得住全部流量 |
-| 监控说利用率很高，吞吐却上不去 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) | `SM_UTIL_RATIO`，而不是 `GPU_UTIL_RATIO` |
+| 监控说利用率很高，吞吐却上不去 | [《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html) | `SM_UTIL_RATIO`，而不是 `GPU_UTIL_RATIO` |
 | 钱花在哪个团队，哪些是闲置 | ^^ | 按分配计费的账单和闲置列 |
 
 Table: 从看到的情况到要读的篇
@@ -225,4 +225,4 @@ Table: 从看到的情况到要读的篇
 
 [^q2]: 0.8 个点：例子（示意数据）的 2000 题里 74 题变错、58 题变对，95% 区间是 −0.3 到 +1.9 个点，包含 0，分不出来。灰度：先复制流量，再原地换 1 个副本接 1/16 的会话，低峰再成批换。首 token 变慢：先和同时重启的旧版本副本比，两者相近就是缓存没热。回滚：高峰要 14 个副本，最多换 2 个还能秒级切回；换到 8 个时，低峰仍能切回，高峰要分 3 批重新加载，推算 12 到 16 分钟。详见[《评测与发布》](/model-evaluation-and-release.html)。
 
-[^q3]: 一种典型的构成：推理低峰空转约 15 个点，开发环境长期占用约 10，训练的通信与数据等待约 10，排队占位约 5，checkpoint 写入停顿约 3，启动与冷启动约 2；另有约 5 个点是 `SM_UTIL_RATIO` 低估了受显存带宽限制的负载，不是浪费。每个团队的比例不同，但每一项都有能单独测的指标。详见[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)。
+[^q3]: 一种典型的构成：推理低峰空转约 15 个点，开发环境长期占用约 10，训练的通信与数据等待约 10，排队占位约 5，checkpoint 写入停顿约 3，启动与冷启动约 2；另有约 5 个点是 `SM_UTIL_RATIO` 低估了受显存带宽限制的负载，不是浪费。每个团队的比例不同，但每一项都有能单独测的指标。详见[《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html)。

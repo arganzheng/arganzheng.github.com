@@ -205,10 +205,10 @@ Llama-3.3-70B：BF16 目录 723 个张量，FP8 目录 723 + 7 × 80 = 1283 个�
 
 **`GPU_UTIL_RATIO` 只表示有 kernel 在跑，自旋也算 100%**
 
-![50 个百分点的去向：从有效利用率 35 到 100 的瀑布](/img/in-post/ai-platform-observability-cost-and-finops-fifty-points.svg){: style="max-height: 440px"}
+![50 个百分点的去向：从有效利用率 35 到 100 的瀑布](/img/in-post/gpu-utilization-where-did-fifty-points-go-fifty-points.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /ai-platform-observability-cost-and-finops.html。
+原文 /gpu-utilization-where-did-fifty-points-go.html。
 分配率 A = 85%，有效利用率 E = 35%，已分配卡上的 SM_UTIL_RATIO U ≈ 41%，$$E \approx A \times U$$。
 前三层指标靠 pod / namespace 接起来，请求层靠 target_model_name 接到引擎层的 model_name。按分配计费，闲置才有主。
 </aside>
@@ -233,7 +233,7 @@ Llama-3.3-70B：BF16 目录 723 个张量，FP8 目录 723 + 7 × 80 = 1283 个�
 
 ### 几个「利用率」逐级变小
 
-![分配率、GPU_UTIL_RATIO、SM_UTIL_RATIO、TENSOR_UTIL_RATIO 的逐级差距](/img/in-post/ai-platform-observability-cost-and-finops-utilization-levels.svg){: style="max-height: 440px"}
+![分配率、GPU_UTIL_RATIO、SM_UTIL_RATIO、TENSOR_UTIL_RATIO 的逐级差距](/img/in-post/gpu-utilization-where-did-fifty-points-go-utilization-levels.svg){: style="max-height: 440px"}
 
 <!-- v -->
 
