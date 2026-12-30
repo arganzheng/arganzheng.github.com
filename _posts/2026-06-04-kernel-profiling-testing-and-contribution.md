@@ -1034,7 +1034,7 @@ def test_rms_norm_opcheck(rows, d, layout):
 2. shared memory 的竞争，在这一次调度里恰好没发生；
 3. 读了没初始化的显存，而它恰好是个像样的数。
 
-它们能通过上面整份测试，换一个 shape、一块卡或一个进程里的分配顺序再出错。`compute-sanitizer` 按访问记录查这些错误，不看结果对不对。它的基本用法（加 `-lineinfo` 后报出线程坐标与源码行）见[《CUDA 编程模型与第一个 kernel》的「compute-sanitizer」一节](/cuda-programming-model-and-first-kernel.html#3-compute-sanitizer)。
+它们能通过上面整份测试，换一个 shape、一块卡或一个进程里的分配顺序再出错。`compute-sanitizer` 按访问记录查这些错误，不看结果对不对。报告怎么读、漏了同步的例子，见[《CUDA 编程模型与第一个 kernel》的「调试 kernel」一章](/cuda-programming-model-and-first-kernel.html#九调试-kernel)；这里讲怎样把它放进测试。
 
 | 工具（`--tool`） | 查什么 | tolerance 比对为什么看不出来 |
 |---|---|---|

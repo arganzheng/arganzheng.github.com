@@ -167,8 +167,8 @@ flowchart LR
     B["<b>本步 batch 的形状</b><br/>• num_tokens：本步 token 总数<br/>• num_seqs：请求数<br/>• 有没有 prefill"]
     K1["<b>rms_norm 的线程数</b><br/>• num_tokens &lt; 256：512 个线程<br/>• 否则：256 个线程"]
     K2["<b>QKV 投影 GEMM 切不切 K</b><br/>• M = num_tokens<br/>• 输出块少于 132 个 SM 时可能切"]
-    K3["<b>Triton attention 切不切 KV</b><br/>• num_seqs ≤ 16 且全是 decode：切 16 段<br/>• 否则不切"]
-    K4["<b>all-reduce 用哪个实现</b><br/>• 消息 = num_tokens × 8 KiB<br/>• 不超过 2 MiB：FlashInfer<br/>• 不到 8 MiB：custom all-reduce<br/>• 再大：对称内存、NCCL"]
+    K3["<b>Triton attention 切不切 KV</b><br/>• 最长的 query 不超过 8 个 token，且 Q 块总数不超过 16：切 16 段<br/>• 否则不切<br/>• 全是 decode 时，Q 块总数就是请求数"]
+    K4["<b>all-reduce 用哪个实现</b><br/>• 消息 = num_tokens × 8 KiB<br/>• 四卡时不超过 2 MiB：FlashInfer<br/>• 不到 8 MiB：custom all-reduce<br/>• 再大：对称内存、NCCL"]
     R["<b>某个 token 的一行</b><br/>• 4096 个 bf16 数<br/>• 两种 batch 里一个字节不变"]
     O["<b>这一行的规约顺序</b><br/>• 部分和怎样分组<br/>• 按什么顺序合并"]
     B --> K1 & K2 & K3 & K4
@@ -400,7 +400,8 @@ use_3d = not (
 
 - 3D kernel 把每个请求的 KV 切成 `NUM_PAR_SOFTMAX_SEGMENTS = 16` 段并行算，再合并；2D kernel 不切；
 - 阈值 `seq_threshold_3D` 是 `128 // num_kv_heads`：Llama 3 8B 有 8 个 KV 头，阈值是 16。开了 CUDA Graph 时取捕获尺寸里离它最近的那个；
-- 于是同一个请求：batch 里只有它一个、全是 decode 时走 3D（切 16 段）；batch 里有 17 个以上的请求，或者混进了一个 8 个 token 以上的 prefill，就走 2D（不切）。**这个请求本身什么都没变，变的是和它同批的请求**；
+- 和阈值比的是 `num_seqs × ceil(max_seqlen_q / BLOCK_Q)`，即按最长的 query 估的 Q 块总数。全是 decode 时每个请求 1 个 token，这个数就是请求数；不超过 8 个 token 的短 prefill 只要块数不超过阈值，也会走 3D；
+- 于是同一个请求：batch 里只有它一个、全是 decode 时走 3D（切 16 段）；batch 里有 17 个以上的请求，或者混进了一个超过 8 个 token 的 prefill，就走 2D（不切）。**这个请求本身什么都没变，变的是和它同批的请求**；
 - 批不变模式打开时，第 4 个条件让它永远走 2D。
 
 H100 上默认的 FlashAttention 后端也是同样的问题：`num_splits` 传 0 表示交给 FA3 自己的启发式按形状选切分数；开 CUDA Graph、且本步 token 数不超过最大捕获尺寸时，上限是 `flash_attn_max_num_splits_for_cuda_graph`（默认 32）。批不变模式把它固定为 1。
@@ -503,7 +504,8 @@ Table: 同样 4 个部分和在三种合并方式下的结果（bf16）
 
 1. **同一个 batch 跑两次**。结果不同，是确定性问题，先找 atomic 加法；
 2. **同一个请求单独跑一次，再混进一个大 batch 跑一次**，比较逐 token 的 logprob。vLLM 的 `test_logprobs_bitwise_batch_invariance_bs1_vs_bsN` 就是这个做法：32 个 prompt 各自单独生成，再成批生成，逐步比较 logprob；
-3. **打开 `VLLM_BATCH_INVARIANT=1` 重复第 2 步**。差异消失，说明它是第一种不一致，属于默认契约允许的范围，不是 bug；打开后仍有差异，才是 bug：有一个算子没有被批不变模式覆盖，或者覆盖得不对。
+3. **打开 `VLLM_BATCH_INVARIANT=1` 重复第 2 步**。打开后仍有差异，是 bug：有一个算子没有被批不变模式覆盖，或者覆盖得不对。差异消失，说明它随 batch 变，还要看第 4 步；
+4. **回头看第 2 步原来差了多少**。差在容忍度之内，是第一种不一致，属于默认契约允许的范围，不是 bug；超出容忍度，仍然是 bug。批不变模式会换掉一批 kernel，只在某种 batch 形状下出错的 kernel 也会跟着被换走，所以「打开后就好了」不能证明原来的 kernel 没错。
 
 ## 四、不同实现之间
 
@@ -1326,7 +1328,9 @@ flowchart TB
     Q1{"同一个 batch 跑两次相同吗"}
     A1["<b>确定性问题</b><br/>• 找 atomic 加法<br/>• 打开确定性开关"]
     Q2{"打开批不变模式后，单独跑与成批跑相同吗"}
+    Q5{"默认模式下的差在容忍度内吗"}
     A2["<b>第一种：随 batch 组成变</b><br/>• 默认契约允许，不是 bug<br/>• 需要时打开批不变模式"]
+    A7["<b>某种 batch 形状下的 bug</b><br/>• 批不变模式只是换走了出错的 kernel<br/>• 固定这种形状，逐层比对"]
     A3["<b>批不变模式的缺口</b><br/>• 有算子未被覆盖<br/>• 这是 bug"]
     Q3{"两边的精度格式相同吗"}
     A4["<b>第三种：精度格式</b><br/>• 看误差均值是否偏离 0<br/>• 用分布级指标验收"]
@@ -1336,8 +1340,10 @@ flowchart TB
     S --> Q1
     Q1 -- "不相同" --> A1
     Q1 -- "相同，比较的是同一个引擎" --> Q2
-    Q1 -- "相同，比较的是两个实现" --> Q3
-    Q2 -- "相同" --> A2
+    Q1 -- "相同，比较的是两个实现（两边用同样的 batch）" --> Q3
+    Q2 -- "相同" --> Q5
+    Q5 -- "是" --> A2
+    Q5 -- "否" --> A7
     Q2 -- "仍不同" --> A3
     Q3 -- "不同" --> A4
     Q3 -- "相同" --> Q4
@@ -1347,7 +1353,7 @@ flowchart TB
 
 **说明**：
 
-- 回到开头的第一个例子：同一个 prompt 单独跑和混在 64 个请求里跑，走中间那条线。默认配置下输出不同，是第一种不一致，不是 bug；打开批不变模式后仍然不同，才是 bug；
+- 回到开头的第一个例子：同一个 prompt 单独跑和混在 64 个请求里跑，走中间那条线。默认配置下输出不同、差在容忍度内，是第一种不一致，不是 bug；差得超出容忍度，或者打开批不变模式后仍然不同，才是 bug；
 - 回到第二个例子：训练器和推理引擎是两个实现，走右边那条线。先确认两边都是 bf16（否则是第三种），再各自和高精度参考比。
 - 第四章第 4 节那个 4 层小模型从头走一遍：同一个输入在 CPU 上跑两次逐位相同（Q1 相同）；比较的是训练侧与推理侧两个实现（走右边）；两边都是 bf16（Q3 相同）；逐模块回放后推理侧的 `layers.2.norm` 是容差的 2.303 倍（Q4 否）。结论落在最右下角：推理侧这个模块有 bug，去读它的累加精度。
 
@@ -1519,7 +1525,7 @@ ref fp32 atol=1e-05 rtol=1.3e-06: out of 8208384 -> [392262, 8208384, 8208240]
 ref fp32 atol=0.0001 rtol=0: out of 8208384 -> [0, 8208384, 8207223]
 ```
 
-[^q0]: 默认配置下不是 bug。vLLM 默认只承诺容忍度级的一致：`rms_norm` 的 CUDA kernel 按 token 数选线程上限 1024 或 256（hidden 4096 时实际 512 或 256 个线程），Triton attention 在请求少、全是 decode 时把 KV 切成 16 段，cuBLAS 按形状选不选 split-K，同一个请求的同一行在不同 batch 里按不同顺序规约，末位不同；两个候选 token 的 logit 足够接近时，贪心解码的 argmax 会翻转，之后的输出全部分叉。vLLM 自己的测试 `test_logprobs_without_batch_invariance_should_fail` 要求默认模式下出现这种差异。打开 `VLLM_BATCH_INVARIANT=1` 后仍然不同，才是 bug。详见[第三章](#三同一实现不同-batch-组成)。
+[^q0]: 默认配置下不是 bug。vLLM 默认只承诺容忍度级的一致：`rms_norm` 的 CUDA kernel 按 token 数选线程上限 1024 或 256（hidden 4096 时实际 512 或 256 个线程），Triton attention 在请求少、每个请求的 query 都很短（例如全是 decode）时把 KV 切成 16 段，cuBLAS 按形状选不选 split-K，同一个请求的同一行在不同 batch 里按不同顺序规约，末位不同；两个候选 token 的 logit 足够接近时，贪心解码的 argmax 会翻转，之后的输出全部分叉。vLLM 自己的测试 `test_logprobs_without_batch_invariance_should_fail` 要求默认模式下出现这种差异。差得超出容忍度，或者打开 `VLLM_BATCH_INVARIANT=1` 后仍然不同，才是 bug。详见[第三章](#三同一实现不同-batch-组成)。
 
 [^q1]: 按顺序排除三种来源。先固定 batch 组成（或两边都打开批不变模式），排除随 batch 变的差异；再确认两边的精度格式相同，FP8 对 bf16 这类差异有方向、均值不为 0，只能按分布级指标验收；剩下的是实现不同：让两边各自和 fp32 或 fp64 的参考比，都在数据类型的容忍度内就是规约顺序的噪声，超出的一边有 bug，用逐层导出激活找第一个出差的算子。要不要修取决于用途：dense 模型上规约顺序带来的逐 token 差在 1e-4 到 1e-3，RL 可以用重算或截断的重要性采样处理；需要逐位相同时，只能让两边逐算子用同一个 kernel。详见[第四章](#四不同实现之间)、[第五章](#五精度格式与量化)。
 

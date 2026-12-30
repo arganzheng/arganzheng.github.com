@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 318" width="740" height="318" role="img" aria-labelledby="t d">
+<title id="t">63 个 rank 的队列里都有一项，唯独 rank 5 是空的</title>
+<desc id="d">卡住第 5 分钟时，63 个 rank 的 watchdog 队列里都有 step 3001 的 all_reduce，rank 5 的 CPU 停在 torch.save，队列为空</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="740" height="318" fill="#fff" />
+<text class="title" x="20" y="28">第 5 分钟：每个 rank 的 watchdog 队列里有什么</text>
+<text class="sub" x="20" y="56">rank</text>
+<text class="sub" x="110" y="56">CPU 停在哪</text>
+<text class="sub" x="330" y="56">watchdog 队列</text>
+<text class="sub" x="560" y="56">watchdog 的判断</text>
+<text class="sub" x="20" y="90">rank 0</text>
+<rect x="110" y="68" width="200" height="34" fill="#fde3bf" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="210.0" y="88.96" text-anchor="middle">等 step 3001 的梯度</text>
+<rect x="330" y="68" width="210" height="34" fill="#cfe2f3" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="435.0" y="88.96" text-anchor="middle">step 3001 的 all_reduce</text>
+<text class="note" x="560" y="90">已等 5 分钟，再等 5 分钟</text>
+<text class="sub" x="20" y="134">rank 4</text>
+<rect x="110" y="112" width="200" height="34" fill="#fde3bf" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="210.0" y="132.96" text-anchor="middle">等 step 3001 的梯度</text>
+<rect x="330" y="112" width="210" height="34" fill="#cfe2f3" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="435.0" y="132.96" text-anchor="middle">step 3001 的 all_reduce</text>
+<text class="note" x="560" y="134">已等 5 分钟，再等 5 分钟</text>
+<text class="sub r" x="20" y="178">rank 5</text>
+<rect x="110" y="156" width="200" height="34" fill="#f8d0d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="210.0" y="176.96" text-anchor="middle">torch.save 写不完</text>
+<rect x="330" y="156" width="210" height="34" fill="#fff" stroke="#9aa7b4" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text class="note" x="435" y="177" text-anchor="middle">空</text>
+<text class="sub r" x="560" y="178">没有要等的，一切正常</text>
+<text class="sub" x="20" y="222">rank 6</text>
+<rect x="110" y="200" width="200" height="34" fill="#fde3bf" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="210.0" y="220.96" text-anchor="middle">等 step 3001 的梯度</text>
+<rect x="330" y="200" width="210" height="34" fill="#cfe2f3" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="435.0" y="220.96" text-anchor="middle">step 3001 的 all_reduce</text>
+<text class="note" x="560" y="222">已等 5 分钟，再等 5 分钟</text>
+<text class="sub" x="20" y="266">rank 63</text>
+<rect x="110" y="244" width="200" height="34" fill="#fde3bf" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="210.0" y="264.96" text-anchor="middle">等 step 3001 的梯度</text>
+<rect x="330" y="244" width="210" height="34" fill="#cfe2f3" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="435.0" y="264.96" text-anchor="middle">step 3001 的 all_reduce</text>
+<text class="note" x="560" y="266">已等 5 分钟，再等 5 分钟</text>
+<text class="note" x="20" y="302">省略的 rank 与 rank 0 相同。真正卡住的 rank 5，自己什么也不会报。</text>
+</svg>

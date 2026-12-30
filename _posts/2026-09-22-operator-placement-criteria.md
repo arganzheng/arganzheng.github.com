@@ -307,7 +307,7 @@ Table: 两个算子在 H100 SXM 上的算术强度与时间下限（字节按每
 
 **决策例子**：新模型带来一种新的 KV 量化方式，算子要在模型发布当周可用，只能放在引擎里，合入之后可以专门发一个补丁版本，不用等别人；FP8 块量化 GEMM 的契约已经定了，新模型上线不需要改它，DeepGEMM 慢几周发版也不耽误谁，放在领域库没有损失。
 
-**放错的代价**：契约还在变的算子放进下层，每改一次都付一遍图里的等待。vLLM 一年多加了 18 种 KV 存储类型，如果写入 kernel 在 FlashInfer，按最坏情况每次多等 38 − 23 = 15 天，18 次累计 270 天「已经写好但用户用不上」。
+**放错的代价**：契约还在变的算子放进下层，每改一次都付一遍图里的等待。vLLM 一年多加了 18 种 KV 存储类型，如果写入 kernel 在 FlashInfer，按最坏情况每一种都要多等 38 − 23 = 15 天，期间代码写好了、用户用不上。
 
 读数用「这个算子跟着谁变」来定：跟着新模型、新 KV 格式变的算子要按引擎的两周节奏发；契约稳定的算子可以接受领域库的节奏，再晚一些也不影响新模型上线。
 
@@ -865,7 +865,7 @@ vLLM 开编译时默认的优先级 `["native"]` 就是这个结论。
 ### 5. custom all-reduce：留在引擎
 
 - **谁定义**：vLLM `csrc/custom_all_reduce.cuh`，注册在 `_C_custom_ar` 命名空间；Python 侧是 `vllm/distributed/device_communicators/custom_all_reduce.py` 的 `CustomAllreduce`；
-- **谁调用**：`CudaCommunicator.all_reduce` 按消息大小逐个尝试（[《推理侧算子》](/inference-side-operators.html)），不开编译时 decode 的小消息走它；
+- **谁调用**：`CudaCommunicator.all_reduce` 逐个问每种实现接不接（[《推理侧算子》](/inference-side-operators.html)），FlashInfer 排在它前面。H100 上它主要接四卡时 2 到 8 MiB 的消息；FlashInfer 用不了时（例如 A100）也由它接；
 - **依赖的私有结构**：引擎的张量并行进程组、各卡之间共享的 IPC 缓冲区、CUDA Graph 捕获时用到的缓冲区地址；
 - **结论**：引擎专属，正在被领域库的融合 all-reduce 取代。
 
@@ -929,7 +929,7 @@ sequenceDiagram
 
 硬件亲和度指向下层，状态耦合指向引擎，按第四章的规则留在引擎。
 
-但 v0.35.0 里已经能看到它往下走，办法正是把状态拆出来：FlashInfer 的融合 all-reduce 在创建工作区时接收一次引擎的进程组，**状态在初始化时传一次，之后每次调用只传张量**。于是 H100、TP=2 的默认配置下，Llama 的 all-reduce 都和后面的 RMSNorm 一起换成了 FlashInfer 的融合 kernel，vLLM 自己的 custom all-reduce 只在不开编译或融合条件不满足时用到。
+但 v0.35.0 里已经能看到它往下走，办法正是把状态拆出来：FlashInfer 的融合 all-reduce 在创建工作区时接收一次引擎的进程组，**状态在初始化时传一次，之后每次调用只传张量**。于是 H100、TP=2 的默认配置下，Llama 的 all-reduce 都和后面的 RMSNorm 一起换成了 FlashInfer 的融合 kernel，不开编译时，单独的 all-reduce 也先问 FlashInfer。vLLM 自己的 custom all-reduce 只剩 FlashInfer 不接的那一段，例如四卡时 2 到 8 MiB 的消息。
 
 ### 6. MoE：框架留在引擎，专家 GEMM 交给领域库
 
@@ -1068,7 +1068,7 @@ sequenceDiagram
 
 **说明**：
 
-- 每种新存储类型最多多等 15 天；一年多 18 种，最坏情况下累计 270 天「代码写好了、用户用不上」；
+- 每种新存储类型最多多等 15 天；vLLM 一年多加了 18 种，最坏情况下每一种都要这样等一次；
 - 更难补的是正确性：补齐行和上下文并行的条件来自 vLLM 的调度器。FlashInfer 自己的通用测试不保证覆盖 `-1` 和 DCP 的约定；vLLM 要用集成测试守住这些边界，两边也可以共享同一份契约样例；
 - 出了错还要两边对账：问题在 FlashInfer 的 kernel 里，还是 vLLM 传错了参数，要两个仓库的人一起查。
 
@@ -1100,7 +1100,7 @@ Table: vLLM 与 SGLang 之间互相复制的算子（vLLM v0.35.0、SGLang v1.0.
 | 症状 | 怎么定位 | 怎么修 |
 |---|---|---|
 | FP8 块量化线性层没用上预期的库 | 启动日志里找 `Selected <类名> for Fp8LinearMethod`（`init_fp8_linear_kernel` 打一次）：H100 上应该是 `FlashInferFp8DeepGEMMDynamicBlockScaledKernel` 或 `DeepGemmFp8BlockScaledMMKernel`；候选全部不可用时启动报 `Failed to find a kernel ...`，后面逐个列出每个候选的原因 | 用 `--linear-backend deep_gemm` 只留 DeepGEMM；这个后端对某类层没有 kernel 时打 `--linear-backend=... was requested, but no ... kernel exists` 警告，回到正常的候选顺序 |
-| decode 的小消息 all-reduce 没走 custom all-reduce | 日志找 `Custom allreduce is disabled ...`：world size 不受支持、两块以上只有 PCIe 的卡、没有 P2P 或 P2P 测试失败；没有这条日志时看 `should_custom_ar` 的条件：TP 不超过 8、消息字节数是 16 的倍数、两卡或全互联、小于缓冲区上限 | 硬件条件不满足时这是正确的回退（NCCL）；确认不需要时显式设 `disable_custom_all_reduce=True` 消掉警告 |
+| all-reduce 没走 custom all-reduce | 先看是不是 FlashInfer 接走了：它默认排在前面，H100 两卡接 64 MiB 以内、四卡接 2 MiB 以内的消息，日志有 `Initialized FlashInfer Allreduce norm fusion workspace`。不是，再找 `Custom allreduce is disabled ...`：world size 不受支持、两块以上只有 PCIe 的卡、没有 P2P 或 P2P 测试失败；没有这条日志时看 `should_custom_ar` 的条件：TP 不超过 8、消息字节数是 16 的倍数、两卡或全互联、小于缓冲区上限 | 由 FlashInfer 接是默认行为，不用处理；硬件条件不满足时退到 NCCL 也是正确的回退；确认不需要时显式设 `disable_custom_all_reduce=True` 消掉警告 |
 | 采样比预期慢，没走 FlashInfer | 没有日志；条件在 `Sampler.sample`：整批里有一个请求设了 `seed`、有贪心请求，或 logprobs 模式要处理后的 logits，就整批改走 vLLM 自己的实现 | 不需要可复现时请求里不传 `seed`；需要时接受这条路径的开销 |
 | 下层库的修复已经发版，引擎还没用上 | 查引擎钉的版本：`flashinfer-python==`、`torch==`，NCCL 跟着 PyTorch wheel 的 `nvidia-nccl-cu13==` | NCCL 可以用 `VLLM_NCCL_SO_PATH` 让 vLLM 加载指定的 `libnccl.so`，兼容性由部署者负责；其他库等引擎改钉版本 |
 

@@ -131,7 +131,7 @@ flowchart LR
 跨步状态：KV 写入用 `slot_mapping`，读取用 `block_table`；slot 号 = 块号 × block_size（默认 64）+ 块内偏移，补齐行写 -1，`reshape_and_cache_flash` 见 -1 跳过。逐个 token 的算法在《算子开发》的 /attention-backends-and-kv-cache-operators.html。
 低比特：组大小 128 的 4 bit 权重每个摊 4.125 bit，15.0 GB → 3.87 GB，读权重下限 1.15 ms。显存里的权重格式属于选中的 kernel：H100 上 GPTQ 4 bit、组 128、bf16 激活选 Machete（CutlassW4A8 要 FP8 激活，被拒），加载后重排权重。量化与打包在 /low-bit-linear-layer-operators.html。
 CUDA Graph：默认按 51 个 token 数捕获，最大 512；50 个请求的 decode 步补齐到 56。
-两卡 all-reduce：decode 512 KiB、8K prefill 64 MiB，一步 65 次；融合 pass 启用且编译区间上界不超过 8192 token（64 MiB）时，匹配点走 FlashInfer 的 `allreduce_fusion`；不开编译时逐个问：FlashInfer 单独的 all-reduce（不超过 2 MiB，decode 走它）→ vLLM custom（小于 8 MiB）→ PyTorch 对称内存（不超过 64 MiB，prefill 走它）→ NCCL。
+两卡 all-reduce：decode 512 KiB、8K prefill 64 MiB，一步 65 次；融合 pass 启用且编译区间上界不超过 8192 token（64 MiB）时，匹配点走 FlashInfer 的 `allreduce_fusion`；不开编译时 FlashInfer 单独的 all-reduce 上限也是 64 MiB，两步都走它；四卡时逐个问：FlashInfer（不超过 2 MiB）→ vLLM custom（小于 8 MiB）→ PyTorch 对称内存（不超过 32 MiB）→ NCCL。
 误区：「logits 对每个 token 都算」——只对每个请求的最后一个 token 算。
 </aside>
 
@@ -613,7 +613,7 @@ FP8 块量化线性层的选择分两次：启动时按 8 项候选表挑类（H
 原文 /operators-flowing-between-libraries.html。
 2025-06-18 移植进 FlashInfer，vLLM 2026-02-11 在 `-O2` 下默认打开。2026-02-15 发现 DeepSeek V3 NVFP4 上出错，vLLM 对未显式设置的用户关掉默认，02-20 升 FlashInfer 后重新打开。
 来源是 TensorRT-LLM 的内部 kernel；SGLang 07-02、vLLM 07-11 接入。止血的前提是引擎留着不融合的路径（FlashInfer 0.6.3 → 0.6.4）。
-PagedAttention 走完三步（2026-07-02 删除 1472 行，ROCm 的一份还在）；custom all-reduce 被复制进 SGLang 与 FlashInfer，没有引擎切过去，是复制不是下沉。顶替它的是 FlashInfer 的 `allreduce_fusion`（只做 all-reduce 的模式）：`VLLM_ALLREDUCE_USE_FLASHINFER` 2026-02-26 加入时默认 0，08-20 改成 1（v0.29.0）；H100 上只接不超过 2 MiB 的消息，再往上到 8 MiB 仍是 custom all-reduce，只顶替了一半。
+PagedAttention 走完三步（2026-07-02 删除 1472 行，ROCm 的一份还在）；custom all-reduce 被复制进 SGLang 与 FlashInfer，没有引擎切过去，是复制不是下沉。顶替它的是 FlashInfer 的 `allreduce_fusion`（只做 all-reduce 的模式）：`VLLM_ALLREDUCE_USE_FLASHINFER` 2026-02-26 加入时默认 0，08-20 改成 1（v0.29.0）；H100 两卡接 64 MiB 以内，四卡只接 2 MiB 以内、再往上到 8 MiB 仍是 custom all-reduce，只顶替了一半。
 跨引擎复用：kernel 一份、接入代码两份（vLLM 在编译 pass 里替换，SGLang 在模型层调用）。
 沉到框架：torchtitan 改用 `nn.RMSNorm`，吞吐 5233 → 5173，约 1.1%。
 </aside>
@@ -719,7 +719,7 @@ Table: 迁移五步（判断何时迁之后）
 
 ![同一行 8 个数在三种分段下的求和顺序与结果（bf16 累加，示意）](/img/in-post/numerical-contracts-and-train-inference-consistency-reduction-orders.svg){: style="max-height: 400px"}
 
-- 同一请求单独跑与成批跑输出不同，默认不是 bug；开了 `VLLM_BATCH_INVARIANT=1` 仍不同才是
+- 同一请求单独跑与成批跑输出不同，差在容忍度内默认不是 bug；超出容忍度，或者开了 `VLLM_BATCH_INVARIANT=1` 仍不同才是
 
 <aside class="notes" markdown="1">
 原文 /numerical-contracts-and-train-inference-consistency.html。
@@ -1269,7 +1269,7 @@ mycard：`TORCH_LIBRARY(_mycard)` 定义与 `_C.rms_norm` 同样的 schema，`TO
 算得对：`forward_oot` 与 `forward_native` 比（bf16 atol 1e-3、rtol 1.6e-2）；bf16 累加平方和的 kernel 在 hidden 4096、全 1 输入上输出 4 而不是 1，hidden 8 时发现不了。
 真被选中：测试里断言 `_forward_method` 是 `forward_oot`，配置要写 `custom_ops=["all"]`；整机上 `enabled custom ops` 里有 `RMSNorm`，profiler 里是 `_mycard::rms_norm`。
 `register_linear_kernel` 认 8 种 kernel_type，只有 WFP8A16 一张表插件登记不进去。
-五条设计原则各有反例：attention 没有参考实现，启动即报错；`is_rocm()` 345 行特判对插件平台全为假；`silu` 退回 CPU，decode 每步多约 2.8 ms。
+五条设计原则各有反例：attention 没有参考实现，启动即报错；`is_rocm()` 345 行特判对插件平台全为假；`silu` 退回 CPU，decode 每步多约 1.8 ms。
 </aside>
 
 <!-- v -->

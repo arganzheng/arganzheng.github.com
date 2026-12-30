@@ -246,6 +246,25 @@ flowchart LR
 
 <!-- v -->
 
+### 写错了怎样找
+
+| 现象 | 用什么 |
+|---|---|
+| 报错，不知道是哪个 kernel | `CUDA_LAUNCH_BLOCKING=1` |
+| `illegal address`，不知道哪一行 | `compute-sanitizer`（编译加 `-lineinfo`） |
+| 结果时对时错 | `--tool racecheck` |
+| 要看中间值 | `cuda-gdb`（编译加 `-g -G`），单步以 warp 为单位 |
+| 卡住 | `cuda-gdb -p <pid>`，`info cuda kernels` |
+| 重现不了 | GPU core dump |
+
+Table: 从现象到工具
+
+<aside class="notes" markdown="1">
+原文 /cuda-programming-model-and-first-kernel.html 「调试 kernel」一章。越界几十个字节通常不报错，因为硬件按页检查；memcheck 记住每次 cudaMalloc 的地址和大小，所以能报。PyTorch 里要设 PYTORCH_NO_CUDA_MEMORY_CACHING=1，否则越界到旁边的 Tensor 查不出来。漏了 __syncthreads() 时结果可能碰巧正确，racecheck 只看读写之间有没有同步。
+</aside>
+
+<!-- v -->
+
 ### 没跑满带宽的四个来源
 
 | 来源 | 量级 | 能不能消除 |

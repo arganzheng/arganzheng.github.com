@@ -122,8 +122,8 @@ Table: LLM 训练的五个并行维度
 
 | 负载 | 每层一样重 | 每个 micro-batch 一样重 | 一个样本放得进一张卡 |
 |---|---|---|---|
-| VLM（Qwen3-VL-8B） | **否**：ViT 27 层（每层 1152 宽）在语言模型前面，处理的 patch 数是语言模型 token 数的 4 倍 | **否**：ViT 前向随图像数从 0 到 17.4 TFLOPs | 是：4096 个 token 的样本 |
-| 图像 DiT（FLUX.1-dev） | 是：57 个块 | 分辨率分桶后是 | 是：1024² 一个样本 4,608 个 token |
+| VLM（Qwen3-VL-8B） | **否**：ViT 27 层（每层 1152 宽）在语言模型前面，每个图像 token 对应 4 个 patch | **否**：ViT 前向随图像数从 0 到 17.4 TFLOPs | 是：4096 个 token 的样本 |
+| 图像 DiT（FLUX.1-dev） | 近似是：57 个块（19 个双流、38 个单流），参数量不同，每 token 的算量相近 | 分辨率分桶后是 | 是：1024² 一个样本 4,608 个 token |
 | 视频 DiT（Wan2.1-14B） | 是：40 层 | 打包后近似是 | **否**：一个样本 75,600 个 token，不重算激活 415 GiB |
 
 Table: 三类负载对 LLM 切法三个前提的符合情况
@@ -626,25 +626,25 @@ if cp_size > 1 and self.config.vision_dp_when_cp:
 
 | 段 | 内容 | `vision_dp_when_cp = False` | `vision_dp_when_cp = True` |
 |---|---|---:|---:|
-| 第一段 | 5 层 + 视觉编码器 | 19.9 T | 15.5 T |
+| 第一段 | 5 层 + 视觉编码器 | 19.9 T | 17.0 T（较忙的 rank） |
 | 中间段 | 6 层 | 13.4 T | 13.4 T |
 | 最后一段 | 5 层 + `lm_head` | 16.3 T | 16.3 T |
 
 Table: Qwen3-VL-235B-A22B 第一阶段每个 CP rank 每个 micro-batch 的算量（按公式估算）
 
-**CP 把语言模型的活减半，却没有把视觉编码器的活减半**：默认设置下第一段是中间段的 1.48 倍，打开 `vision_dp_when_cp` 后降到 1.16 倍，最慢的段变成带 `lm_head` 的最后一段。第一段只剩 5 层，按方案一再让也只能让到 3 层，所以 235B 这种段数多、每段薄的配置，视觉编码器要么按 CP 分摊，要么单独一组卡。
+**CP 把语言模型的活减半，却没有把视觉编码器的活减半**：默认设置下第一段是中间段的 1.48 倍。打开 `vision_dp_when_cp` 后，图像按整张分，图像数为 3、0、2、1 时较忙的 rank 分到 2、0、1、1 张，平均 1 张而不是 0.75 张，第一段降到 1.27 倍，仍是最慢的段，只比带 `lm_head` 的最后一段多 4%。第一段只剩 5 层，按方案一再让也只能让到 3 层，所以 235B 这种段数多、每段薄的配置，视觉编码器要么按 CP 分摊，要么单独一组卡。
 
 ### 5. 小结
 
 1. **视觉编码器是稠密的**，只按语言模型的 TP 切、只在第一段；**专家按 EP 摊在每一段的同一组卡上**，Megatron-Bridge 默认 ETP = 1，EP 组与 TP × CP 组重叠。
 2. **MoE 让视觉编码器相对变重**：30B-A3B 的语言模型每 token 只过 3.35B 参数，三张图的 ViT 前向是它的 54%。
-3. **235B 配方的 94 层要靠 embedding / loss 计入切分才能分成 16 段**；CP 2 下默认每个 CP rank 都编码全部图像，第一段是中间段的 1.48 倍，`vision_dp_when_cp` 降到 1.16 倍。
+3. **235B 配方的 94 层要靠 embedding / loss 计入切分才能分成 16 段**；CP 2 下默认每个 CP rank 都编码全部图像，第一段是中间段的 1.48 倍，开 `vision_dp_when_cp` 降到 1.27 倍。
 
 ## 六、DiT：图像用 FSDP，视频切序列
 
 ### 1. FLUX：12B 用 FSDP 就够
 
-FLUX.1-dev 是 57 个结构相同的块，样本按分辨率分桶后形状一致，LLM 的三个前提都成立。torchtitan 默认用 FSDP 8 训它（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)的例子），Megatron-Bridge 的 FLUX 配方用 TP 2、CP 1。
+FLUX.1-dev 是 19 个双流块加 38 个单流块，两种块参数量不同、每 token 的算量相近；样本按分辨率分桶后形状一致，LLM 的三个前提基本成立。torchtitan 默认用 FSDP 8 训它（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)的例子），Megatron-Bridge 的 FLUX 配方用 TP 2、CP 1。
 
 上下文并行在这里没必要，也不划算：
 
@@ -670,21 +670,21 @@ Table: Wan2.1-14B 一个 720p 81 帧样本的账（按公式估算）
 
 ### 3. 加流水线段还是切序列
 
-Megatron-Bridge 的 Wan 14B 配方是 8 张卡 TP 2 × CP 4、开 SP、全量重算，`global_batch_size = 1`；1.3B 的预训练配方（`wan_1_3b_pretrain_8gpu_h100_bf16_config`）是 CP 8、不重算，1.3B 的文生视频配方（`seq_length = 43008`）是 CP 4。把 14B 的几种 8 卡切法放在一起（训练状态按分布式优化器算：bf16 参数 2 字节、fp32 梯度 4 字节，优化器状态 12 字节分到数据并行 × CP 上；激活按全量重算）：
+Megatron-Bridge 的 Wan 14B 配方是 8 张卡 TP 2 × CP 4、开 SP、全量重算，`global_batch_size = 1`；1.3B 的预训练配方（`wan_1_3b_pretrain_8gpu_h100_bf16_config`）是 CP 8、不重算，1.3B 的文生视频配方（`seq_length = 43008`）是 CP 4。把 14B 的几种 8 卡切法放在一起（训练状态按分布式优化器算：bf16 参数 2 字节、bf16 梯度 2 字节（配方设了 `grad_reduce_in_fp32=False`），优化器状态 12 字节分到数据并行 × CP 上；激活按全量重算）：
 
 | 8 卡切法 | 每卡训练状态 | 每卡激活 | 每卡合计 | 气泡 |
 |---|---:|---:|---:|---|
-| TP 2 × CP 4（配方） | 59.9 GiB | 4.9 GiB | 64.8 GiB | 无 |
-| TP 2 × 数据并行 4 | 59.9 GiB | 19.6 GiB | 79.5 GiB | 无 |
-| TP 2 × PP 4 | 30.0 GiB | 8.8 GiB | 38.8 GiB | 一步 1 个样本时 75% |
-| TP 1 × CP 8 | 99.9 GiB | 4.9 GiB | 104.8 GiB | 无 |
+| TP 2 × CP 4（配方） | 46.6 GiB | 4.9 GiB | 51.5 GiB | 无 |
+| TP 2 × 数据并行 4 | 46.6 GiB | 19.6 GiB | 66.2 GiB | 无，但一步要 4 个样本 |
+| TP 2 × PP 4 | 26.6 GiB | 8.8 GiB | 35.4 GiB | 一步 1 个样本时 75% |
+| TP 1 × CP 8 | 73.2 GiB | 4.9 GiB | 78.1 GiB | 无 |
 
 Table: Wan2.1-14B 一个 720p 81 帧样本在 8 张 H100 上的几种切法（全量重算，按公式估算）
 
 **说明**：
 
-1. **只用 TP 2 放不下**：每卡 79.5 GiB 已经顶到 80 GB，还没算 attention 的工作区与通信缓冲；激活里 14.4 GiB 是 40 层的输入、5.2 GiB 是正在重算的那一层。
-2. **TP 2 是为了权重，CP 4 是为了序列**：TP 1 × CP 8 的激活与配方相同，但每卡要放 14.3B 参数的 bf16 权重与 fp32 梯度，训练状态 99.9 GiB。
+1. **换成数据并行，放得下但用不上**：每卡 66.2 GiB，H100 的 79.6 GiB 放得下；可配方一步只有 1 个样本，4 个数据并行组分不到 4 个样本。就算一步凑够 4 个，激活也没有被切开：14.4 GiB 是 40 层的输入、5.2 GiB 是正在重算的那一层，按 72 GiB 的预算只剩约 6 GiB，至多能关掉一层的重算（一层约 5 GiB）。CP 4 把激活再除以 4，每卡 51.5 GiB，省下的显存可以少重算一些层。
+2. **TP 2 是为了权重，CP 4 是为了序列**：TP 1 × CP 8 的激活与配方相同，但每卡要放 14.3B 参数的 bf16 权重与梯度，训练状态 73.2 GiB，合计 78.1 GiB，几乎占满整张卡。
 3. **流水线放得下，但气泡太大**：PP 4 每卡只放 10 层，显存最省；可配方一步只有 1 个样本，流水线里只有一个 micro-batch，任何时刻只有一段在干活，75% 的时间在等。Megatron-Bridge 公布的 H100 实测配置是 128 卡、全局 batch 128、TP 2 × CP 4，每个数据并行组一步 8 个样本；换成 PP 4，$$m = 8$$ 时空闲仍有 $$\frac{3}{11} = 27\%$$。
 4. **CP 的通信藏得住**：CP 4 时每卡 18,900 个 token（TP 2 再把 40 个头分成两半）。环形交换的每一步，本卡算一块 attention $$4 \times 18900^2 \times 2560$$ = 3.66 TFLOPs，约 9.2 ms；传一块 K/V $$18900 \times 2 \times 2560 \times 2$$ 字节 = 194 MB，在 NVLink 上约 0.65 ms，**算的时间是搬的 14 倍**。
 
@@ -697,7 +697,7 @@ Megatron-Bridge 公布的 Wan 2.1 14B 实测（`examples/models/wan/performance-
 ### 4. 小结
 
 1. **图像 DiT 用 FSDP 就够**：256² 一个样本 768 个 token，CP 2 时搬 K/V 比算 attention 慢 3 倍。
-2. **视频 DiT 一个样本 75,600 个 token、一层激活 10.4 GiB**：Wan 14B 的配方用 TP 2 放权重、CP 4 切序列，每卡 64.8 GiB。
+2. **视频 DiT 一个样本 75,600 个 token、一层激活 10.4 GiB**：Wan 14B 的配方用 TP 2 放权重、CP 4 切序列，每卡 51.5 GiB。
 3. **不加流水线段是因为样本少**：一步 1 个样本时 4 段流水线空闲 75%，8 个样本时仍有 27%；CP 没有气泡，每步算的时间是搬 K/V 的 14 倍。
 
 ## 七、双向 attention 下的上下文并行
@@ -1088,7 +1088,7 @@ for frozen in (False, True):
 
    <details markdown="1">
    <summary>答案</summary>
-   默认（假）时两个 CP rank 都编码这个 micro-batch 的全部图像，再各取自己那一半 token 的词向量，视觉编码器的活没有被 CP 分摊。打开后图像按个数分：`img_num // cp_size`，余数给前面的 rank，3 张图分成 2 + 1，编码后 all-gather。按第一阶段训练、平均 1.5 张图，第一段从中间段的 1.48 倍降到 1.16 倍。详见[第五章](#五moe-的-vlm专家并行与视觉编码器)。
+   默认（假）时两个 CP rank 都编码这个 micro-batch 的全部图像，再各取自己那一半 token 的词向量，视觉编码器的活没有被 CP 分摊。打开后图像按个数分：`img_num // cp_size`，余数给前面的 rank，3 张图分成 2 + 1，编码后 all-gather。按第一阶段训练、平均 1.5 张图，第一段从中间段的 1.48 倍降到 1.27 倍（按较忙的 rank 算）。详见[第五章](#五moe-的-vlm专家并行与视觉编码器)。
    </details>
 
 6. Wan2.1-14B 训练一个 720p 81 帧样本，8 张 H100、TP 2。为什么用 CP 4 而不是 PP 4？用气泡和通信各给一个数。
@@ -1109,9 +1109,9 @@ for frozen in (False, True):
 
 [^q1]: 三种。方案一，少给第一段几层：用 `num_layers_in_first/last_pipeline_stage` 按平均图像数重新切（Qwen3-VL-8B 重切成 6 / 11 / 11 / 8，$$m = 32$$ 时一步从 6.53 s 降到 5.27 s；Qwen3.5-VL 35B-A3B 配方用 16 / 24 层），修掉均值，修不掉方差，第一段至少留 deepstack 要的 3 层，在途激活不变。方案二，视觉编码器单独一组卡：Megatron-Bridge 的 `DistTrainConfig`（或更通用的 MegatronMIMO），视觉组经点对点把视觉 token 与 deepstack 特征送给语言组，`vision_to_llm_dp_ratio` 调两组的数据并行比；第一段回到纯语言模型（例子里一步 4.64 s，接近纯文本），代价是视觉卡按图像算量配不好就闲着（1 张视觉卡配 4 段时闲 55%），且 `DistTrainConfig` 不支持视觉编码器开 CP 与 Energon 打包。方案三，不用流水线：每卡编码自己的图像，不均变成数据并行各卡之间每步一次，交给按算量打包，前提是模型靠 TP / EP / FSDP 放得下。例子里方案一每卡吞吐最高。详见[第四章](#四让视觉编码器离开关键路径)。
 
-[^q2]: 视觉编码器是稠密的，只在流水线第一段，只按语言模型的 TP 切（`num_moe_experts = None`、EP 1），在 CP 与数据并行方向上复制。专家在每一段都有，按 EP 摊开；Megatron-Bridge 在 EP > 1 时默认 ETP = 1，专家不切开，EP 组与 TP（× CP）组是同一批卡。30B-A3B（TP 4 × PP 2 × EP 4，8 卡）：第一段 4 张卡各持有 ViT 的 1/4 与每层 32 个专家；235B-A22B（TP 4 × PP 16 × CP 2 × EP 8，256 卡）：EP 组是 TP 4 × CP 2 的 8 张卡，每卡每层 16 个专家。MoE 让视觉编码器相对变重：30B-A3B 三张图的 ViT 前向是语言模型前向的 54%（8B 是 26%）。235B 的 94 层按源码读要靠 embedding / loss 计入切分（96 = 16 × 6）才能分成 16 段；CP 2 下默认每个 CP rank 编码全部图像，第一段是中间段的 1.48 倍，开 `vision_dp_when_cp` 后 1.16 倍。详见[第五章](#五moe-的-vlm专家并行与视觉编码器)。
+[^q2]: 视觉编码器是稠密的，只在流水线第一段，只按语言模型的 TP 切（`num_moe_experts = None`、EP 1），在 CP 与数据并行方向上复制。专家在每一段都有，按 EP 摊开；Megatron-Bridge 在 EP > 1 时默认 ETP = 1，专家不切开，EP 组与 TP（× CP）组是同一批卡。30B-A3B（TP 4 × PP 2 × EP 4，8 卡）：第一段 4 张卡各持有 ViT 的 1/4 与每层 32 个专家；235B-A22B（TP 4 × PP 16 × CP 2 × EP 8，256 卡）：EP 组是 TP 4 × CP 2 的 8 张卡，每卡每层 16 个专家。MoE 让视觉编码器相对变重：30B-A3B 三张图的 ViT 前向是语言模型前向的 54%（8B 是 26%）。235B 的 94 层按源码读要靠 embedding / loss 计入切分（96 = 16 × 6）才能分成 16 段；CP 2 下默认每个 CP rank 编码全部图像，第一段是中间段的 1.48 倍，开 `vision_dp_when_cp` 后 1.27 倍。详见[第五章](#五moe-的-vlm专家并行与视觉编码器)。
 
-[^q3]: 流水线切的是层，每段仍要处理整条 75,600-token 序列，而视频样本少：Megatron-Bridge 的 Wan 14B 配方一步 1 个样本，4 段流水线只有一个 micro-batch，空闲 75%；128 卡、全局 batch 128 时每个数据并行组 8 个样本，空闲仍有 27%。上下文并行切的是序列，每张卡只持有 18,900 个 token（CP 4），没有气泡；attention 时交换 K / V，每步算 3.66 TFLOPs、搬 194 MB，算的时间是搬的 14 倍，通信藏得住。显存上，8 卡只用 TP 2 每卡 79.5 GiB 放不下，TP 2 × CP 4 每卡 64.8 GiB；TP 2 放权重、CP 4 放序列。图像 DiT 不需要：FLUX 256² 一个样本 768 个 token，CP 2 时搬 K/V 比算 attention 慢 3 倍。详见[第六章](#六dit图像用-fsdp视频切序列)。
+[^q3]: 流水线切的是层，每段仍要处理整条 75,600-token 序列，而视频样本少：Megatron-Bridge 的 Wan 14B 配方一步 1 个样本，4 段流水线只有一个 micro-batch，空闲 75%；128 卡、全局 batch 128 时每个数据并行组 8 个样本，空闲仍有 27%。上下文并行切的是序列，每张卡只持有 18,900 个 token（CP 4），没有气泡；attention 时交换 K / V，每步算 3.66 TFLOPs、搬 194 MB，算的时间是搬的 14 倍，通信藏得住。显存上，TP 2 × CP 4 每卡 51.5 GiB；换成 TP 2 × 数据并行 4 是 66.2 GiB，激活没有切开，而且一步 1 个样本分不到 4 组；TP 1 × CP 8 是 78.1 GiB，几乎占满；TP 2 放权重、CP 4 放序列。图像 DiT 不需要：FLUX 256² 一个样本 768 个 token，CP 2 时搬 K/V 比算 attention 慢 3 倍。详见[第六章](#六dit图像用-fsdp视频切序列)。
 
 [^q4]: 单个样本不需要：双向 attention 里每个 Q 都看全部 K/V，顺序切的各卡算量相等；因果掩码下顺序切是 1 : 3 : 5 : 7，才需要头尾配对。PyTorch 的环形 attention 对双向 attention 打开负载均衡直接报错，torchtitan 的 FLUX 只允许顺序切。打包了多个样本的序列要按文档切：一包 32,760-token 视频加 6 张 1,560-token 图在 CP 4 下顺序切，最慢的卡是平均的 1.27 倍；Megatron 的 THD 路径对每个文档各自切分（TE 的 `thd_get_partitioned_indices` 还做了头尾配对，对双向 attention 多余但无害），所以 Wan 的每个样本要补齐到 $$2 \cdot \text{CP}$$ 的倍数。Megatron-Bridge 还把 Wan 的 512 个文本 token 也按 CP 切开，cross-attention 每层多走一遍环。详见[第七章](#七双向-attention-下的上下文并行)。
 

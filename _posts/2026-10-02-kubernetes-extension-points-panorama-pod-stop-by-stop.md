@@ -76,9 +76,9 @@ flowchart TB
 
 1. ❶ `team-a` 用 `kubectl apply` 提交 `TrainJob`；
 2. ❷ kube-apiserver 按 `TrainJob` 的 CRD 校验字段；Kueue 的准入 webhook 把 `suspend` 设成 `true`，作业先排队（第三、四章）；
-3. ❸ Trainer Controller 把 `TrainJob` 翻成 JobSet（由几组 Job 组成的一个作业），JobSet 也带着 `suspend: true`（第三章）；
+3. ❸ Trainer Controller 把 `TrainJob` 翻成 JobSet（由几组 Job 组成的一个作业），JobSet Controller 再建出 Job；两层都带着 `suspend: true`，还没有 Pod（第三章）；
 4. ❹ 队列 `team-a` 的配额够了，Kueue 的控制器把 `suspend` 改回 `false`（第五章）；
-5. ❺ JobSet Controller 建出 Job，Job Controller 再建出 4 个 Pod（第三章、第二章）；
+5. ❺ JobSet Controller 把 Job 的 `suspend` 也改成 `false`，Job Controller 建出 4 个 Pod（第三章、第二章）；
 6. ❻ kube-scheduler 按各节点上报的 `nvidia.com/gpu` 数量过滤，再按打分插件给 4 个 Pod 各选一台节点（第五、六章）；
 7. ❼ 每台节点的 kubelet 经 device plugin 分到 8 张卡、经 CSI 挂上 checkpoint 卷；containerd 经 CNI（Multus）接上 RDMA 网卡，经 CDI 把卡放进容器（第六、七章）；
 8. ❽ 这些节点侧插件，早在节点加入集群时就由 GPU Operator 用 DaemonSet 按节点标签装好了（第八章）。
@@ -127,9 +127,10 @@ JobSet Controller 发来 `POST /apis/batch/v1/namespaces/default/jobs`，kube-ap
 
 1. **认证**：这个请求是谁发的。JobSet Controller 用的是它的 ServiceAccount `jobset-system/jobset-controller-manager` 的令牌；
 2. **鉴权**：RBAC 规则里，这个身份有没有在 `default` 命名空间建 Job 的权限；
-3. **变更准入与校验准入**：内置的准入插件和第四章讲的 webhook 依次过一遍，可以改写或拒绝；
-4. **schema 校验**：字段类型对不对，必填的有没有；
-5. **写 etcd**：键是 `/registry/jobs/default/llama-sft-node-0`，值是序列化后的对象。
+3. **变更准入**：内置的准入插件和第四章讲的 mutating webhook 依次过一遍，可以改写对象；
+4. **schema 校验**：改写之后的对象，字段类型对不对，必填的有没有；
+5. **校验准入**：内置的准入插件、准入策略和 validating webhook 再看一遍，只能放行或拒绝；
+6. **写 etcd**：键是 `/registry/jobs/default/llama-sft-node-0`，值是序列化后的对象。
 
 写成功后，etcd 给这次写入一个全局递增的版本号，kube-apiserver 把它填进对象的 `metadata.resourceVersion`。kube-apiserver 自己也 watch 着 etcd，在内存里维护一份 watch 缓存；客户端的 watch 都从这份缓存里取变化，不直接压到 etcd 上。
 
@@ -182,7 +183,7 @@ kube-scheduler 也 watch 所有 Pod：`nodeName` 为空、`schedulerName` 是 `d
 
 **说明**：
 
-- **kube-apiserver 在一次原子更新里检查并改写 Pod。**[`setPodNodeAndMetadata`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/registry/core/pod/storage/storage.go) 依次检查：Pod 没在删除、`nodeName` 还是空的、`schedulingGates` 为空；都满足才写入 `nodeName`，并把 `PodScheduled` 设为 True。
+- **kube-apiserver 在一次原子更新里检查并改写 Pod。**[`setPodNodeAndMetadata`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/registry/core/pod/storage/storage.go) 依次检查：① Pod 没在删除；② `nodeName` 还是空的；③ `schedulingGates` 为空。三条都满足才写入 `nodeName`，并把 `PodScheduled` 设为 True。
 - **`nodeName` 写一次就不能改。**一个 Pod 一旦绑定，只能删了重建，不能"迁移"到别的节点。两个调度器先后绑定同一个 Pod，后到的会被拒绝。
 - **"已绑定"等于"`nodeName` 已写入"。**后面讲 Volcano、Kueue 时说"Pod 还没绑定"，就是停在这一步之前。
 - **过滤和打分的每一步都是扩展点。**第五章讲调度框架。
@@ -253,8 +254,9 @@ metadata:
   name: llama-sft
 spec:
   clusterIP: None        # headless：不分配虚拟 IP，只给每个 Pod 一个 DNS 名字
+  publishNotReadyAddresses: true  # Pod 还没 Ready 时名字也能解析
   selector:
-    job-name: llama-sft
+    batch.kubernetes.io/job-name: llama-sft
 ```
 
 **第二块：Indexed Job，起 4 个带编号的 Pod。**
@@ -313,7 +315,7 @@ env:
 
 ### 2. CRD：让 API server 认识 TrainJob
 
-CRD 本身也是一个对象。Kubeflow Trainer 安装时会建 `trainjobs.trainer.kubeflow.org` 这个 CRD，去掉 6000 多行的字段说明，骨架是这样：
+CRD 本身也是一个对象。Kubeflow Trainer 安装时会建 `trainjobs.trainer.kubeflow.org` 这个 CRD，去掉 5000 多行的字段定义和说明，骨架是这样：
 
 ```yaml title="TrainJob 的 CRD 骨架（省略 schema 正文）"
 apiVersion: apiextensions.k8s.io/v1
@@ -360,6 +362,7 @@ spec:
   runtimeRef:
     name: torch-distributed   # 一个 ClusterTrainingRuntime，里面是 torchrun 的模板
   trainer:
+    image: pytorch/pytorch:2.16.0-cuda13.2-cudnn9-runtime   # 覆盖模板里的镜像
     numNodes: 4
     resourcesPerNode:
       limits:
@@ -368,7 +371,7 @@ spec:
 
 | 同一件事 | 只用原生对象 | 用 `TrainJob` |
 |---|---|---|
-| 要写的 YAML | Service + Indexed Job + 5 个环境变量，共 40 行 | 一个 `TrainJob`，15 行 |
+| 要写的 YAML | Service + Indexed Job + 5 个环境变量，共 41 行 | 一个 `TrainJob`，16 行 |
 | 节点数改成 8 | 改 `completions`、`parallelism`、`PET_NNODES` 三处 | 改 `numNodes` 一处 |
 | `torchrun` 的会合地址 | 自己拼 `llama-sft-0.llama-sft` | torch 插件按作业名算出来，注入 `PET_MASTER_ADDR` |
 | 一个节点失败 | Job 只重建那一个 Pod，整组重来要自己写脚本 | runtime 模板里的 JobSet 可以设 `failurePolicy.maxRestarts`：任一 Job 失败就整组重建 |
@@ -386,7 +389,7 @@ Table: 同一个 llama-sft：只用原生对象与用 TrainJob
 
 **说明**：API server 对 CRD 只做存和校验。`TrainJob` 里写的"4 个节点、每节点 8 卡"是期望，要有一个程序把它变成 Pod，这就是控制器。
 
-**CRD 在第二章那条路上的位置。**提交 `TrainJob` 走的是第二章 kube-apiserver 那一站：认证、鉴权、准入、schema 校验、写 etcd，五步一步不少，只是 URL 换成了 `/apis/trainer.kubeflow.org/v1alpha1/namespaces/default/trainjobs`。CRD 不是一个组件，不发任何请求；它提供的是这个 URL 和第 4 步用的 schema。
+**CRD 在第二章那条路上的位置。**提交 `TrainJob` 走的是第二章 kube-apiserver 那一站：认证、鉴权、变更准入、schema 校验、校验准入、写 etcd，六步一步不少，只是 URL 换成了 `/apis/trainer.kubeflow.org/v1alpha1/namespaces/default/trainjobs`。CRD 不是一个组件，不发任何请求；它提供的是这个 URL 和第 4 步用的 schema。
 
 | | 内置的 Job | `TrainJob` |
 |---|---|---|
@@ -450,7 +453,7 @@ spec:
           spec:
             containers:
             - name: node
-              image: pytorch/pytorch:2.16.0-cuda13.2-cudnn9-runtime
+              image: pytorch/pytorch:2.16.0-cuda13.2-cudnn9-runtime   # 来自 TrainJob 的 trainer.image
               env:             # torch 插件注入，这里只列两个
               - name: PET_NNODES
                 value: "4"
@@ -484,7 +487,7 @@ Table: JobSet 补上的缺口
 
 **说明**：
 
-- **Trainer Controller 管 TrainJob → JobSet。**它读 `runtimeRef` 指向的 `ClusterTrainingRuntime` `torch-distributed`，把里面的 JobSet 模板和 `TrainJob` 的字段合在一起：`numNodes: 4` 变成 Job 的 `parallelism` 和 `completions`，`resourcesPerNode` 变成容器的 `resources`，再注入 `PET_` 环境变量。
+- **Trainer Controller 管 TrainJob → JobSet。**它读 `runtimeRef` 指向的 `ClusterTrainingRuntime` `torch-distributed`，把里面的 JobSet 模板和 `TrainJob` 的字段合在一起：`numNodes: 4` 变成 Job 的 `parallelism` 和 `completions`，`image` 换掉模板里的镜像，`resourcesPerNode` 变成容器的 `resources`，再注入 `PET_` 环境变量。
 - **JobSet Controller 管 JobSet → Job 和 Service。**`replicatedJobs` 里每一项、每个副本建一个 Job，名字是 `<JobSet 名>-<replicatedJob 名>-<副本号>`，所以是 `llama-sft-node-0`；同时建一个和 JobSet 同名的 headless Service。
 - **Job Controller 管 Job → Pod。**就是第二章的第 ② 步。Pod 的 hostname 是 `llama-sft-node-0-<编号>`，加上 `subdomain` 就是 DNS 名 `llama-sft-node-0-0.llama-sft`，这正是 `PET_MASTER_ADDR` 的值。
 - **`ownerReferences` 把四层串起来。**删 `llama-sft`，垃圾回收器沿这条链把 JobSet、Service、Job、Pod 都删掉。反过来，每个控制器都 watch 自己建出的对象：Pod 失败，Job 的 status 变，JobSet 的 status 变，`TrainJob` 的 status 跟着变。
@@ -493,7 +496,7 @@ Table: JobSet 补上的缺口
 
 ### 6. Operator 模式：以 Kubeflow Trainer 为例
 
-Trainer Controller 的 Reconcile 去掉日志和截止时间的处理，是这样的：
+Trainer Controller 的 Reconcile 主干如下，省略了日志、截止时间的处理、交给外部控制器管理的作业的跳过，以及出错时写 `Failed` 条件和记事件：
 
 ```go title="TrainJobReconciler.Reconcile（Kubeflow Trainer v2.4.0，节选）"
 func (r *TrainJobReconciler) Reconcile(
@@ -810,7 +813,12 @@ profiles:
           weight: 1
 ```
 
-在上表的情况下再来一个 4 卡的小作业：默认的 `LeastAllocated` 会把它放到 node-1 这样的空节点上，整机又少一台；`MostAllocated` 把它放到 node-4，正好用满，3 台整机留给多机作业。
+在上表的情况下再来一个 4 卡的小作业：
+
+- 默认的 `LeastAllocated` 只按 CPU 和内存打分，不看 GPU。空节点的 CPU、内存通常也最空，所以小作业多半落到 node-1 这样的空节点上，整机又少一台。
+- 换成上面的 `MostAllocated`，这一项按放下之后的 GPU 占用率打分：node-4 是 (4 + 4) / 8，得 100 分；node-1 是 4 / 8，得 50 分。小作业倾向于放到 node-4，正好用满，3 台整机留给多机作业。
+
+节点的总分是几个打分插件的加权和，`NodeResourcesFit` 只是其中一项；要让装箱压过其他打分项，还要调高它的权重。
 
 ### 3. 三条路的对比
 
@@ -932,9 +940,9 @@ sequenceDiagram
 
 Table: 扩展资源的三种写法
 
-device plugin 这条路只能说"要 8 张"，不能说"要 8 张显存不小于 80 GiB 的"。DRA 把设备的属性交给调度器，`llama-sft` 可以这样申请：
+device plugin 这条路只能说"要 8 张"，不能说"要 8 张显存不小于 75 GiB 的"。DRA 把设备的属性交给调度器，`llama-sft` 可以这样申请：
 
-```yaml title="用 DRA 申请 8 张显存不小于 80 GiB 的卡"
+```yaml title="用 DRA 申请 8 张显存不小于 75 GiB 的卡"
 apiVersion: resource.k8s.io/v1
 kind: ResourceClaimTemplate
 metadata:
@@ -951,8 +959,10 @@ spec:
           - cel:
               expression: >-
                 device.capacity['gpu.nvidia.com'].memory
-                  .compareTo(quantity('80Gi')) >= 0
+                  .compareTo(quantity('75Gi')) >= 0
 ```
+
+阈值写 75Gi 而不是 80Gi：驱动上报的是 NVML 读到的显存总量，标称 80 GB 的 H100 约为 79.6 GiB，写 80Gi 会一张也选不中。
 
 Pod 在 `spec.resourceClaims` 里引用这个模板，每个 Pod 得到一个自己的 `ResourceClaim`。调度器的 `DynamicResources` 插件拿 CEL 表达式去匹配各节点发布的 `ResourceSlice`，选中节点的同时选中具体的 8 个设备，把结果写进 `ResourceClaim` 的 `status.allocation`；kubelet 再让 DRA 驱动按这个结果准备设备。DRA 的四个对象（`DeviceClass`、`ResourceSlice`、`ResourceClaim`、`ResourceClaimTemplate`）和调度器插件 `DynamicResources`，以及两者的时序与数据结构，都在[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)的[「Pod 一直 Pending」](/gpu-in-containers-driver-cuda-device-plugin.html#二pod-一直-pendingdevice-plugin-让-kubelet-数得清-gpu)和[「卡分错了」](/gpu-in-containers-driver-cuda-device-plugin.html#三卡分错了节点标签按规格拆资源名与-dra)两章展开。
 
@@ -1013,7 +1023,7 @@ flowchart TB
 
 - **网络在沙箱里配，不在容器里配。**一个 Pod 的几个容器共享一个沙箱（一个网络命名空间），所以 CNI 只在建沙箱时调一次；CNI 由 containerd 调用，kubelet 并不直接接触网络插件。
 - **设备在建容器时进去。**挂卷就绪后，[kubelet 的容器运行时 `SyncPod`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/kuberuntime/kuberuntime_manager.go) 在建沙箱前准备 DRA 设备；device plugin 路径不是这里的同一个 RPC。设备的注入配置最终随 `CreateContainer` 交给 containerd。
-- **RuntimeClass 选底层运行时。**Pod 写 `runtimeClassName: nvidia`，containerd 就用名为 `nvidia` 的运行时配置，通常指向 NVIDIA 的容器运行时包装器；走 CDI 时不再需要它（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)的[「容器起不来」](/gpu-in-containers-driver-cuda-device-plugin.html#四容器起不来四层栈与-container-toolkit)一章）。
+- **RuntimeClass 选底层运行时。**Pod 写 `runtimeClassName: nvidia`，containerd 就用名为 `nvidia` 的运行时配置，通常指向 NVIDIA 的容器运行时包装器；走 CDI 时不用写，下一节的例子就没有这一行；GPU Operator v26.7.3 默认开 CDI（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)的[「容器起不来」](/gpu-in-containers-driver-cuda-device-plugin.html#四容器起不来四层栈与-container-toolkit)一章）。
 
 ### 3. llama-sft 的 Pod 怎样把卷、网卡和卡要进来
 
@@ -1025,7 +1035,6 @@ metadata:
     # Multus：按 NetworkAttachmentDefinition rdma-net 再接一张网卡
     k8s.v1.cni.cncf.io/networks: rdma-net
 spec:
-  runtimeClassName: nvidia               # containerd 用名为 nvidia 的运行时
   containers:
   - name: node
     resources:
@@ -1166,9 +1175,9 @@ flowchart TB
 | 接手方 | 读什么 | 写什么；谁接手 |
 |---|---|---|
 | API server 与准入 webhook | 提交的 `TrainJob` `llama-sft` | 按 CRD 校验；Kueue 的 webhook 把 `suspend` 设成 `true`；存进 etcd |
-| Trainer Controller | `llama-sft` 与 `ClusterTrainingRuntime` `torch-distributed` | 建出挂起的 JobSet `llama-sft`；Kueue 为作业建 `Workload`，排进队列 `team-a` |
-| Kueue Controller | `Workload` 与队列配额 | 配额够时准入，把 `suspend` 改回 `false`；JobSet 跟着恢复 |
-| JobSet Controller | JobSet `llama-sft` | 建 Job `llama-sft-node-0` 和 headless Service `llama-sft`；Job Controller 接手 |
+| Trainer Controller | `llama-sft` 与 `ClusterTrainingRuntime` `torch-distributed` | 建出挂起的 JobSet `llama-sft`，JobSet Controller 接手；Kueue 为作业建 `Workload`，排进队列 `team-a` |
+| Kueue Controller | `Workload` 与队列配额 | 配额够时准入，把 `TrainJob` 的 `suspend` 改回 `false`；Trainer Controller 让 JobSet 跟着恢复 |
+| JobSet Controller | JobSet `llama-sft` | 建 headless Service `llama-sft` 和 Job `llama-sft-node-0`，Job 先带着 `suspend: true`；JobSet 恢复后把 Job 的 `suspend` 改成 `false`，Job Controller 接手 |
 | Job Controller | Job `llama-sft-node-0` | 按编号 0–3 建 4 个 Pod，`nodeName` 为空；调度器接手 |
 | kube-scheduler | Pod、Node；DRA 路径另看 Claim 与设备 | 提交 Binding，`nodeName` 写成 node-1 … node-4；各节点的 kubelet 接手 |
 | kubelet → containerd | 已绑定 Pod 的卷、设备与容器配置 | 挂卷、分卡、建沙箱（CNI 配两张网卡）、建并启动容器；kubelet 回写 Pod 状态 |

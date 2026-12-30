@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 152" width="760" height="152" role="img" aria-labelledby="t d">
+<title id="t">IntArrayRef r = {1, 2, 3}; 这一行结束后，r 就悬垂了</title>
+<desc id="d">分号之前，r 的指针指向临时数组 1 2 3；分号之后临时数组销毁，指针仍指着原处</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.r{fill:#c62828;font-weight:700}</style></defs>
+<rect width="760" height="152" fill="#fff" />
+<rect x="12" y="36" width="352" height="102" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="12" y="26">分号之前</text>
+<text class="mono12" x="28" y="58">IntArrayRef r</text>
+<rect x="28" y="68" width="110" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="83.0" y="86.96" text-anchor="middle">指针</text>
+<rect x="28" y="98" width="110" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="83.0" y="116.96" text-anchor="middle">长度 = 3</text>
+<rect x="212" y="68" width="44" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="234.0" y="86.96" text-anchor="middle">1</text>
+<rect x="256" y="68" width="44" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="278.0" y="86.96" text-anchor="middle">2</text>
+<rect x="300" y="68" width="44" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="322.0" y="86.96" text-anchor="middle">3</text>
+<path class="arr" d="M138,83 L212,83" marker-end="url(#ar)" />
+<text class="tick" x="212" y="120">临时数组</text>
+<rect x="396" y="36" width="352" height="102" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="396" y="26">分号之后</text>
+<text class="mono12" x="412" y="58">IntArrayRef r</text>
+<rect x="412" y="68" width="110" height="30" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="467.0" y="86.96" text-anchor="middle">指针</text>
+<rect x="412" y="98" width="110" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="467.0" y="116.96" text-anchor="middle">长度 = 3</text>
+<rect x="596" y="68" width="44" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="618.0" y="86.96" text-anchor="middle">1</text>
+<rect x="640" y="68" width="44" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="662.0" y="86.96" text-anchor="middle">2</text>
+<rect x="684" y="68" width="44" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="706.0" y="86.96" text-anchor="middle">3</text>
+<path class="arr" d="M522,83 L596,83" marker-end="url(#ar)" />
+<text class="cellt r" x="596" y="120">临时数组已销毁</text>
+</svg>

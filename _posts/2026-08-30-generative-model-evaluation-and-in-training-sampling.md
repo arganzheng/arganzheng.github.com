@@ -36,7 +36,7 @@ flowchart TB
     end
     C5["<b>指标的账（第五章）</b><br/>• FID、CLIP score、GenEval、VBench<br/>• 算力几乎全在生成，FID-10K 要 7.3 GPU 时"]
     C6["<b>三种放法（第六章）</b><br/>• 同步：训练停下等<br/>• 异步：存 checkpoint，另一组卡生成<br/>• 代理：只算验证 loss"]
-    C7["<b>EMA 权重还是训练权重（第七章）</b><br/>• EMA 落后训练约 s/9 步<br/>• diffusers 的交换要搬 2 × 48 GB"]
+    C7["<b>EMA 权重还是训练权重（第七章）</b><br/>• EMA 落后训练约 s/10 步<br/>• diffusers 的交换要搬 2 × 48 GB"]
     C8["<b>练习（第八章）</b><br/>• 评测账本脚本<br/>• 把 torchtitan 的验证改成异步"]
     C2 -- "扩散模型的验证要生成，看一个框架怎么做" --> C3
     C4 -- "从 400 张验证图到上万张的正式指标" --> C5
@@ -524,7 +524,7 @@ def fid(feat_real, feat_gen):
 
 1. **协方差有 $$2048 \times 2049 / 2 \approx 210$$ 万个独立元素**，样本少于 2049 张时协方差矩阵连满秩都做不到。torchtitan 一次验证生成的 400 张图算不出有意义的 FID。
 2. **FID 的估计值随样本数变**：同一个模型，样本越少 FID 越高（Chong 与 Forsyth，CVPR 2020 的分析），所以不同样本数的 FID 不能比，论文里写 FID-10K、FID-30K 是在说明样本数。
-3. FID 对单张图的细节和多样性下降都不敏感（推理系列[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html#2-fid-为什么不够)一节），它适合比较两个 checkpoint 的整体分布，常和 CLIP score、GenEval 一起看。
+3. FID 看不出单张图的细节变化，但对多样性下降很敏感（推理系列[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html#3-fid-能看出什么看不出什么)一节），它适合比较两个 checkpoint 的整体分布，常和 CLIP score、GenEval 一起看。
 
 ### 4. 图像与视频指标的 GPU 时
 
@@ -545,7 +545,7 @@ Table: 各评测的生成算力（H100，MFU 0.4，按公式估算）
 **说明**：
 
 1. **一次 FID-10K 约等于 870 步训练**，在 256² 的训练配置下接近一个 checkpoint 间隔（1000 步）。分辨率升到 1024²，一张图的算量涨 7 倍，FID-30K 要 157 GPU 时。
-2. **视频的评测是另一个量级。**Wan2.1-14B 生成一段 720p 81 帧的视频 652 P（推理系列[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html#六秒的账为什么单请求就-compute-bound)给的单卡时间约 24 分钟），等于 33 个训练样本；一次完整的 VBench 2,166 GPU 时，64 卡也要 34 小时，相当于训练约 15 万个样本（一个样本 51 GPU 秒）。视频模型训练中不会跑完整的 VBench，只跑少量 prompt、低分辨率的子集。
+2. **视频的评测是另一个量级。**Wan2.1-14B 生成一段 720p 81 帧的视频 652 P（推理系列[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html#5-五个模型的每步账)的每步 6.5 P 乘 100 次前向），等于 33 个训练样本；一次完整的 VBench 2,166 GPU 时，64 卡也要 34 小时，相当于训练约 15 万个样本（一个样本 51 GPU 秒）。视频模型训练中不会跑完整的 VBench，只跑少量 prompt、低分辨率的子集。
 3. 表里的 MFU 0.4 是 compute-bound 的批量生成才有的；第四章那种 batch 2、FSDP 分片的生成，同样的图要慢三成以上。
 
 ### 5. 小结
@@ -657,7 +657,7 @@ Table: diffusers EMAModel 默认设置下 EMA 的有效窗口
 
 **说明**：
 
-- 在 89,990 步之前，EMA 平均的是最近约 $$s / 9$$ 步的权重，相当于落后训练权重 $$s / 18$$ 步左右（平均窗口的中点）；
+- 在 89,990 步之前，EMA 平均的是最近约 $$s / 9$$ 步的权重，按各步权重的占比加权，这些权重的平均年龄约 $$s / 10$$ 步，EMA 就落后训练权重这么多（指数平均的平均年龄约等于整个窗口，不是一半）；
 - 之后固定在约 10,000 步。学习率一变、数据一换，EMA 权重生成的图要过几千步才反映出来。
 
 ### 2. diffusers 的交换：三份权重

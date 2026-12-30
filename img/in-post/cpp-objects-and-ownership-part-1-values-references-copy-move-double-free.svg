@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 178" width="760" height="178" role="img" aria-labelledby="t d">
+<title id="t">两个 Buffer 指向同一块内存，析构时释放了两次</title>
+<desc id="d">逐成员拷贝之后 a.p 与 b.p 相同；main 结束时 b 先析构释放一次，a 再析构又释放同一地址，程序中止</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.r{fill:#c62828;font-weight:700}</style></defs>
+<rect width="760" height="178" fill="#fff" />
+<text class="sub" x="12" y="26">Buffer b = a; 之后</text>
+<text class="mono12" x="24" y="76">a.p</text>
+<rect x="64" y="56" width="96" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="112.0" y="74.96" text-anchor="middle">0x…c00</text>
+<text class="mono12" x="24" y="146">b.p</text>
+<rect x="64" y="126" width="96" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="112.0" y="144.96" text-anchor="middle">0x…c00</text>
+<rect x="270" y="88" width="120" height="36" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="330.0" y="109.96" text-anchor="middle">堆内存 0x…c00</text>
+<path class="arr" d="M160,71 L215,71 L215,100 L270,100" marker-end="url(#ar)" />
+<path class="arr" d="M160,141 L215,141 L215,114 L270,114" marker-end="url(#ar)" />
+<text class="sub" x="450" y="26">main 结束时</text>
+<rect x="450" y="56" width="180" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="540.0" y="76.96" text-anchor="middle">b 析构：delete 0x…c00</text>
+<text class="tick" x="642" y="78">第一次，正常</text>
+<rect x="450" y="126" width="180" height="34" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="540.0" y="146.96" text-anchor="middle">a 析构：delete 0x…c00</text>
+<text class="tick" x="642" y="148">第二次，程序中止</text>
+<path class="arr" d="M540,90 L540,126" marker-end="url(#ar)" />
+</svg>

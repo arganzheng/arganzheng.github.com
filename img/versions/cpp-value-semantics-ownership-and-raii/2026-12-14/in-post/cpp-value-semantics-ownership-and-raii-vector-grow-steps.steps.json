@@ -1,0 +1,121 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "g.reserve(2) 分配容量 2 的块 A，两次 emplace_back 把 g0、g1 放进去：size 2 = capacity 2，A 已满。",
+   "code": "std::vector<Good> g; g.reserve(2); g.emplace_back(); g.emplace_back();",
+   "show": [
+    "ga-cap",
+    "ga0",
+    "ga1",
+    "ga-st"
+   ]
+  },
+  {
+   "caption": "第三次 emplace_back 放不下，走 _M_realloc_insert：_M_check_len 算出 2 + max(2, 1) = 4，先分配容量 4 的新块 B，A 还原样不动。",
+   "code": "const size_type __len = size() + (std::max)(size(), __n);",
+   "show": [
+    "gb-cap",
+    "gb-st"
+   ]
+  },
+  {
+   "caption": "先在 B[2] 构造新元素 g2，再搬旧元素：参数可能引用旧块里的元素，先搬会把它掏空。",
+   "code": "_Alloc_traits::construct(this->_M_impl,",
+   "show": [
+    "gb2"
+   ]
+  },
+  {
+   "caption": "Good 的移动构造和析构都是 noexcept，_S_use_relocate() 为真，走 _S_relocate：g0 移动到 B[0]，紧接着析构 A[0] 里那个空壳，打印 Good move。",
+   "code": "__traits::construct(__alloc, __dest, std::move(*__orig));",
+   "show": [
+    "gb0",
+    "gd0",
+    "go0"
+   ],
+   "move": {
+    "gb0": "ga0"
+   }
+  },
+  {
+   "caption": "同样处理 g1：移动到 B[1]，立刻析构 A[1]，再打印一行 Good move。libstdc++ 的 relocate 是逐个「移动 + 析构」交错进行，不是先全部移动再统一析构。",
+   "code": "__traits::destroy(__alloc, std::__addressof(*__orig));",
+   "show": [
+    "gb1",
+    "gd1",
+    "go1"
+   ],
+   "move": {
+    "gb1": "ga1"
+   }
+  },
+  {
+   "caption": "释放 A，begin 指向 B：size 3，capacity 4。_S_relocate 是 noexcept 的，搬的过程不会抛异常，不需要留着 A 作后路。",
+   "code": "_M_deallocate(__old_start,",
+   "show": [
+    "gd-free",
+    "g-final"
+   ],
+   "merge": {
+    "g-final": [
+     "gb0",
+     "gb1",
+     "gb2"
+    ]
+   }
+  },
+  {
+   "caption": "Bad 走同样的开头：A 里 b0、b1，分配容量 4 的 B，先在 B[2] 构造 b2。",
+   "code": "std::vector<Bad> b;  b.reserve(2); b.emplace_back(); b.emplace_back();",
+   "show": [
+    "ba-cap",
+    "ba0",
+    "ba1",
+    "bb-cap",
+    "bb2",
+    "bb-st"
+   ]
+  },
+  {
+   "caption": "Bad(Bad&&) 没有 noexcept：_S_use_relocate() 为假，__uninitialized_move_if_noexcept_a 用 move_if_noexcept 取出 const Bad&，b0、b1 逐个拷贝到 B，打印两行 Bad copy。A 里的 b0、b1 一点没变。",
+   "code": "= std::__uninitialized_move_if_noexcept_a",
+   "show": [
+    "bb0",
+    "bo0",
+    "bb1",
+    "bo1",
+    "ba-ok"
+   ],
+   "move": {
+    "bb0": "ba0",
+    "bb1": "ba1"
+   }
+  },
+  {
+   "caption": "全部拷完、没有异常，才 _Destroy A 里的两个旧元素，然后释放 A。",
+   "code": "std::_Destroy(__old_start, __old_finish, _M_get_Tp_allocator());",
+   "show": [
+    "bd0",
+    "bd1",
+    "bd-free"
+   ]
+  },
+  {
+   "caption": "假设拷贝 b1 时抛异常：__uninit_copy 先析构已拷好的 B[0]，_M_realloc_insert 的 catch 再析构新建的 B[2]、释放 B 后重抛。A 和 vector 的 size、capacity 都没变，这就是强异常保证；拷贝不动源对象才做得到。",
+   "code": "_M_deallocate(__new_start, __len);",
+   "show": [
+    "bx0",
+    "bx1",
+    "bx2",
+    "bx-st"
+   ],
+   "merge": {
+    "bx-st": [
+     "ba0",
+     "ba1"
+    ]
+   }
+  }
+ ]
+}

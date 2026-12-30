@@ -1,0 +1,38 @@
+# 去掉的内容去了哪里 for /versions/cpp-pybind11-python-c-api-and-abi/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "Python C API、引用计数约定、pybind11 的工作方式"
+    status: 合并
+    to: "[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)第二章至第四章"
+    why: "拆成上篇；同一个模块用两种方式各写一遍。"
+  - item: "GIL 的释放与获取、死锁"
+    status: 合并
+    to: "[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)第五章"
+    why: "同上。"
+  - item: "`THPVariable`、两个引用计数的联动、循环引用"
+    status: 合并
+    to: "[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)第六、七章"
+    why: "同上，源码换成 v2.14.0。"
+  - item: "`torch.ops` 调用的完整路径"
+    status: 合并
+    to: "[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)第八章"
+    why: "五次类型转换合成一张汇总表。"
+  - item: "修饰名"
+    status: 挪走
+    to: "[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)第五章"
+    why: "链接时就要用到，提前讲。"
+  - item: "`std::string` 的两种布局、`GLIBCXX`、manylinux、`abi3`、Windows"
+    status: 合并
+    to: "[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)第二章至第五章"
+    why: "拆成下篇，先复现再排查。"
+  - item: "`cpp_extension` 的编译器检查与 CUDA 检查"
+    status: 合并
+    to: "[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)第六章"
+    why: "两段源码改成两条说明，留下结论和跳过检查的环境变量。"
+  - item: "`TORCH_LIBRARY` 还是 pybind11、libtorch stable ABI"
+    status: 合并
+    to: "[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)第七、八章"
+    why: "补上用 stable ABI 写同一个算子。"
+  - item: "ABI 事故复现"
+    status: 合并
+    to: "[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)第四章"
+    why: "换成更小的例子，一条命令就能跑。"

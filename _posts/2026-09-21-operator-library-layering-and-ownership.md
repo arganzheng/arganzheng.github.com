@@ -299,7 +299,7 @@ Table: 各库钉住的 kernel 工具链版本
 | RoPE | Inductor 生成的 Triton kernel | 同左 | vLLM 的 `_C.rotary_embedding` |
 | KV 写入 | vLLM 的 `_C_cache_ops.reshape_and_cache_flash` | 同左 | 同左 |
 | attention | vLLM 的 FlashAttention 分支：`flash_attn_varlen_func` | 同左 | 同左 |
-| all-reduce + 加残差 + RMSNorm | FlashInfer 的 `allreduce_fusion`（一个融合 kernel） | 没有 all-reduce；加残差与 RMSNorm 由 Inductor 生成 | vLLM 的 custom all-reduce + vLLM 的 `_C.fused_add_rms_norm` |
+| all-reduce + 加残差 + RMSNorm | FlashInfer 的 `allreduce_fusion`（一个融合 kernel） | 没有 all-reduce；加残差与 RMSNorm 由 Inductor 生成 | FlashInfer 的 `allreduce_fusion`（只做 all-reduce）+ vLLM 的 `_C.fused_add_rms_norm` |
 | SiluAndMul | Inductor 生成的 Triton kernel | 同左 | vLLM 的 `_C.silu_and_mul` |
 | logits 汇集 | all-gather → NCCL | 没有 | 同左列一 |
 | 采样（top-k / top-p） | FlashInfer 的 `top_k_top_p_sampling_from_logits` | 同左 | 同左 |
@@ -588,7 +588,7 @@ Table: 各层代表库的发版间隔（tag 所指提交的日期，2026 年除�
 
 **说明**：
 
-1. **越往下越慢**：厂商库约 14 周一个小版本，框架约 8 周，领域库 1.5 到 4 周，引擎 2 周出头；
+1. **厂商库和框架明显更慢**：厂商库约 14 周一个小版本，框架约 8 周；领域库 1.5 到 4 周，引擎 2 周出头，这两层差不多；
 2. **领域库内部差别很大**：TE 跟训练框架的节奏，一个月一版；FlashInfer 跟推理引擎的节奏，常常一周一版，中间还插 `.post` 补丁（vLLM v0.35.0 钉的 0.7.6.post1 就是 12-03 的一个补丁）；
 3. 两个推理引擎平时都是两周一版，最近一版都隔得更久：vLLM v0.35.0 用了 23 天，SGLang 的 1.0 用了 32 天。
 
@@ -662,7 +662,7 @@ Table: 一个改动落在不同层时，到达 vLLM 用户的路径与等待
 
 ### 4. 小结
 
-- 发版间隔越往下越长：厂商约 14 周、框架约 8 周、领域库 1.5 到 4 周、引擎 2 周出头；
+- 发版间隔：厂商约 14 周、框架约 8 周，领域库 1.5 到 4 周、引擎 2 周出头；
 - 下层版本到达引擎的延迟是沿途钉版本延迟之和：vLLM v0.35.0 默认的 NCCL 已经发布 186 天；
 - 改动落在哪一层，决定它多久能到用户手里；修复写在出错的那一层，止血写在离用户最近的那一层：部署者当天就能用 `-cc` 关掉出错的 pass，vLLM 下一版再默认关掉。
 
@@ -1090,7 +1090,7 @@ SGLang v1.0.0 把这一条写成了硬性要求。它的统一算子契约 `Base
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：一个新算子从原生实现开始，按收益逐层下沉
+%% 图：一个新算子从原生实现开始：先交给编译器，不够快再手写并逐层下沉
 flowchart TB
     N["<b>PyTorch 原生实现：模型代码里的原语组合</b><br/>• 语义定义<br/>• 回退<br/>• Fake 实现<br/>• 编译器的输入"]
     C["<b>框架与编译器</b><br/>• 开编译时 Inductor 把它和前后算子融成一个 kernel"]
@@ -1106,14 +1106,15 @@ flowchart TB
     class D dom
     class V ven
     N -- "开编译就有" --> C
-    C -- "编译器融合后仍不够快" --> E
+    N -- "编译器生成的不够快：手写一个" --> E
     E -- "别的引擎也要、接口稳定了" --> D
     D -- "成为行业标准原语" --> V
 ```
 
 **说明**：
 
-- 每往下一步，作用范围变大、发版变慢、改动变贵；所以只在上一层确实不够时才往下走；
+- 从原生实现分出两条路。左边交给编译器，不写 kernel，开编译就有；右边手写 kernel，从引擎开始；
+- 手写 kernel 这条路上，每往下一步，作用范围变大，改动要经过更多人、等更久才到用户手里；所以只在这一步的条件确实满足时才往下走；
 - 每条边上的条件只是提示，完整的判据（与引擎私有状态的耦合、跨框架复用、算法收敛程度、硬件亲和度、发版与交付节奏、维护归属）在[《算子的放置判据》](/operator-placement-criteria.html)；每一步要过哪些关口，在[《算子的准入与生命周期》](/operator-admission-and-lifecycle.html)；
 - 下沉之后原生实现不删：它继续当语义定义和回退。
 
@@ -1236,7 +1237,7 @@ flowchart TB
 2. **依赖只指向作用范围更大的层**：FlashInfer 的 kernel 核心通过 TVM FFI 导出、不包含任何 PyTorch 头文件，TE 的核心是 `extern "C"` 的 `nvte_*` 函数，框架只出现在薄薄的 Python 绑定里。
 3. **工具链与分层正交**：每层都用 CUTLASS，版本从 2025-09 的提交到 v4.7.1 各不相同；编译期消费的工具链可以各钉各的，Triton、CuTe DSL 这类运行期消费的工具链一个环境只能有一个版本。谁维护定义决定层，谁生成代码只是工具链。
 4. **归属要按调用点和配置说**：给一次调用定层，问实际代码在哪个 wheel、谁维护、几个使用方。同一个 RMSNorm，TP=2 融合成功时是 FlashInfer 的，没融合时由 Inductor 生成，不开编译时是 vLLM 自己的。认错了层，改的代码不生效，报的问题找错团队。
-5. **发版越往下越慢**：NCCL 约 14 周、PyTorch 约 8 周、TE 约 4 周、两个引擎 2 周出头、FlashInfer 约 1.5 周。下层版本到引擎的延迟是沿途钉版本延迟之和，NCCL 2.30.7 发布 149 天后才第一次进 vLLM，到 v0.35.0 时已发布 186 天。
+5. **厂商库和框架发版最慢**：NCCL 约 14 周、PyTorch 约 8 周、TE 约 4 周、两个引擎 2 周出头、FlashInfer 约 1.5 周。下层版本到引擎的延迟是沿途钉版本延迟之和，NCCL 2.30.7 发布 149 天后才第一次进 vLLM，到 v0.35.0 时已发布 186 天。
 6. **层间契约有四种形式**：精确的 wheel 版本、版本范围加运行时探测、C ABI、算子 schema 与 Python API。厂商库版本由框架用 `==` 拥有，领域库只能在运行时探测；把 NCCL 下限写进 FlashInfer 的安装依赖，pip 会把 `torch` 换成 CPU 版。契约越松越要靠测试补。
 7. **承诺签在契约层**：正确性基准是 PyTorch 原生实现，性能承诺是契约层上固定硬件、固定形状、带阈值、自动执行的基准；vLLM 的 `bench_ir_ops.py` 有形状集合和各实现的对比，但没有阈值、不进 CI，还不是承诺。
 
@@ -1252,7 +1253,7 @@ flowchart TB
 1. vLLM v0.35.0、两块 H100、TP=2、默认配置下做 decode，`post_attention_layernorm` 这次 RMSNorm 实际由哪一层的代码执行？改成 `--enforce-eager` 呢？
 
    <details markdown="1"><summary>答案</summary>
-   编译时若 `AllReduceFusionPass` 已启用，且编译区间上界不超过融合上限，匹配的 o_proj 后 all-reduce 与带残差 RMSNorm 一起换成 FlashInfer 的 `allreduce_fusion`（独立领域库）；否则 RMSNorm 由 Inductor 生成。`--enforce-eager` 时不编译，这个 pass 不存在，all-reduce 走 vLLM 的 custom all-reduce，RMSNorm 由 `vllm_c` provider 调 `torch.ops._C.fused_add_rms_norm`，都在引擎专属层。
+   编译时若 `AllReduceFusionPass` 已启用，且编译区间上界不超过融合上限，匹配的 o_proj 后 all-reduce 与带残差 RMSNorm 一起换成 FlashInfer 的 `allreduce_fusion`（独立领域库）；否则 RMSNorm 由 Inductor 生成。`--enforce-eager` 时不编译，这个 pass 不存在，all-reduce 仍由 FlashInfer 的 `allreduce_fusion` 做（只做 all-reduce 的模式，独立领域库），RMSNorm 由 `vllm_c` provider 调 `torch.ops._C.fused_add_rms_norm`，在引擎专属层。
    </details>
 
 2. 同样的模型改用 TP=8，batch 128 的 decode 步里，all-reduce 后面那次 RMSNorm 由谁执行？为什么和 batch 64 不同？
@@ -1305,7 +1306,7 @@ flowchart TB
 
 [^q0]: 四层，按作用范围从大到小：硬件厂商库（cuBLAS、cuDNN、NCCL，NVIDIA 维护，NCCL 约 14 周一个小版本，二进制交付）；独立领域库（FlashInfer、FlashAttention、DeepGEMM、TE，领域团队或社区维护，FlashInfer 约 1.5 周、TE 约 4 周一版，自己的 wheel 或被上层按 commit 编进二进制）；框架与编译器（PyTorch 的 ATen、SDPA、FlexAttention、Inductor，PyTorch 团队维护，约 8 周一版）；引擎专属（vLLM 的 `csrc`、SGLang 的 `sglang-kernel`、Megatron-LM 的 `fusions`，随引擎 2 周出头一版）。写 kernel 的工具链（CUTLASS、Triton、CuTe DSL）与分层正交。依赖只指向作用范围更大的层。契约按边界签成不同形式：厂商库与框架之间是 C ABI 加精确的 wheel 版本（PyTorch 2.14.0 钉 `nvidia-nccl-cu13==2.30.7`）；领域库与上层之间是 Python API 加版本约束（vLLM 钉 `flashinfer-python==0.7.6.post1`，Megatron-LM 用 142 处 `is_te_min_version` 探测）；框架与引擎之间是精确的 `torch==` 加算子 schema 与 stable ABI 审计。正确性与性能的承诺签在算子契约这一层。详见[第二章](#二四层与正交的工具链)、[第四章](#四各层的维护者与发版节奏)、[第五章](#五层间的契约签成什么形式)。
 
-[^q1]: 推理表（vLLM v0.35.0，H100，默认 `-O2`，TP=2，融合 pass 已启用且编译区间上界不超过融合上限）：投影的 cuBLAS、logits 汇集的 NCCL 属厂商库（NVIDIA）；attention 的 FlashAttention 分支（vLLM 组织维护、随 vLLM wheel 交付）、all-reduce 连同加残差和 RMSNorm 的 FlashInfer 融合 kernel、FlashInfer 的 top-k / top-p 采样属独立领域库；嵌入的 ATen kernel、Inductor 生成的 RoPE 与 SiluAndMul 属框架与编译器（PyTorch）；KV 写入 `reshape_and_cache_flash` 属引擎专属（vLLM）。`--enforce-eager` 时 RoPE、RMSNorm、SiluAndMul 与 all-reduce 都换成 vLLM 自己的 kernel；TP=1 时没有 all-reduce，RMSNorm 由 Inductor 生成。训练表：torchtitan 的归一化、激活、损失、优化器都在框架层，投影与通信在厂商层，attention 由框架调 cuDNN 或自带的 FlashAttention；Megatron-LM 的归一化加投影、attention、优化器前两级（TE、Apex）在领域库，SwiGLU 与 `fused_vocab_parallel_cross_entropy` 在引擎专属层，通信在厂商层。详见[第三章](#三逐算子归属一步-decode-与一步训练)。
+[^q1]: 推理表（vLLM v0.35.0，H100，默认 `-O2`，TP=2，融合 pass 已启用且编译区间上界不超过融合上限）：投影的 cuBLAS、logits 汇集的 NCCL 属厂商库（NVIDIA）；attention 的 FlashAttention 分支（vLLM 组织维护、随 vLLM wheel 交付）、all-reduce 连同加残差和 RMSNorm 的 FlashInfer 融合 kernel、FlashInfer 的 top-k / top-p 采样属独立领域库；嵌入的 ATen kernel、Inductor 生成的 RoPE 与 SiluAndMul 属框架与编译器（PyTorch）；KV 写入 `reshape_and_cache_flash` 属引擎专属（vLLM）。`--enforce-eager` 时 RoPE、RMSNorm、SiluAndMul 都换成 vLLM 自己的 kernel，all-reduce 仍由 FlashInfer 做，只是不再和 RMSNorm 融合；TP=1 时没有 all-reduce，RMSNorm 由 Inductor 生成。训练表：torchtitan 的归一化、激活、损失、优化器都在框架层，投影与通信在厂商层，attention 由框架调 cuDNN 或自带的 FlashAttention；Megatron-LM 的归一化加投影、attention、优化器前两级（TE、Apex）在领域库，SwiGLU 与 `fused_vocab_parallel_cross_entropy` 在引擎专属层，通信在厂商层。详见[第三章](#三逐算子归属一步-decode-与一步训练)。
 
 [^q2]: 写在算子契约这一层，由框架一方持有：schema、PyTorch 原生的参考实现、按数据类型的容忍度、来自真实模型的形状集合，再加指定的硬件、性能基线与退化阈值；kernel 团队交付的任何实现都在这份契约上由测试与回归体系自动验收。不写在某个 kernel 的实现细节里，因为那样无法对比、无法自动验收、换实现就丢。vLLM v0.35.0 的 `bench_ir_ops.py` 已有各实现的对比和 189 组形状，但缺硬件约定、阈值，也不进 CI，还不构成承诺。详见[第六章](#六组织边界正确性与性能的承诺签在哪一层)。
 

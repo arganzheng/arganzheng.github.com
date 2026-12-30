@@ -1,0 +1,14 @@
+# 去掉的内容去了哪里 for /versions/cpp-for-ai-infra/2026-12-11/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "八篇的分章导读"
+    status: 合并
+    to: "[《总纲》](/cpp-for-ai-infra.html)"
+    why: "按十七篇、六段语言主题重写。"
+  - item: "四类读者的阅读路线"
+    status: 合并
+    to: "[《总纲》](/cpp-for-ai-infra.html)"
+    why: "合成一节「适合哪些读者」。"
+  - item: "语言标准与版本基线、关于工具链"
+    status: 合并
+    to: "[《总纲》](/cpp-for-ai-infra.html)"
+    why: "并进「前置要求与说明」，版本换成 PyTorch v2.14.0 / vLLM v0.35.0 / C++20。"

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 402" width="760" height="402" role="img" aria-labelledby="t d">
+<title id="t">先到同号 GPU，再在节点内转发</title>
+<desc id="d">t5 的两个专家都在节点 0，只过一次网卡到同号的 rank0，再经 NVLink 到 rank1。t1 去 rank3，先到同号的 rank2 再转发。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="402" fill="#fff" />
+<rect x="20" y="36" width="330" height="300" fill="#fafbfc" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center="" stroke-dasharray="5 4"/>
+<text class="sub" x="185" y="56" text-anchor="middle">节点 0</text>
+<rect x="410" y="36" width="330" height="300" fill="#fafbfc" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center="" stroke-dasharray="5 4"/>
+<text class="sub" x="575" y="56" text-anchor="middle">节点 1</text>
+<text class="sub" x="20" y="24">把小例子的 4 张卡放进 2 个节点，只看两个 token</text>
+<rect x="40" y="76" width="160" height="86" fill="#fff" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="120" y="94" text-anchor="middle">rank0（节点内 0 号）</text>
+<rect x="40" y="226" width="160" height="86" fill="#fff" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="120" y="244" text-anchor="middle">rank1（节点内 1 号）</text>
+<rect x="560" y="76" width="160" height="86" fill="#fff" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="640" y="94" text-anchor="middle">rank2（节点内 0 号）</text>
+<rect x="560" y="226" width="160" height="86" fill="#fff" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="640" y="244" text-anchor="middle">rank3（节点内 1 号）</text>
+<rect x="60" y="112" width="34" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="77.0" y="128.96" text-anchor="middle">t1</text>
+<text class="cellt" x="100" y="130">要去 e7</text>
+<rect x="666" y="112" width="34" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="683.0" y="128.96" text-anchor="middle">t5</text>
+<text class="cellt" x="658" y="130" text-anchor="end">要去 e0、e2</text>
+<path class="arr" d="M200,96 L560,96" marker-end="url(#ar)" />
+<text class="cellt" x="210" y="88">t1 先到同号的 rank2</text>
+<path class="arr" d="M700,162 L700,226" marker-end="url(#ar)" />
+<text class="cellt" x="692" y="198" text-anchor="end">t1 走 NVLink</text>
+<rect x="620" y="262" width="34" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="637.0" y="278.96" text-anchor="middle">t1</text>
+<text class="cellt" x="662" y="280">到 e7</text>
+<path class="arr" d="M560,146 L200,146" marker-end="url(#ar)" />
+<text class="cellt" x="550" y="138" text-anchor="end">t5 只过一次网卡</text>
+<path class="arr" d="M80,162 L80,226" marker-end="url(#ar)" />
+<text class="cellt" x="90" y="198">t5 走 NVLink</text>
+<rect x="150" y="120" width="34" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="167.0" y="136.96" text-anchor="middle">t5</text>
+<text class="cellt" x="142" y="152" text-anchor="end">留一份给 e0</text>
+<rect x="60" y="262" width="34" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="77.0" y="278.96" text-anchor="middle">t5</text>
+<text class="cellt" x="102" y="280">到 e2</text>
+<text class="cellt" x="20" y="364">t5 的两个专家都在节点 0：直发要过两次网卡，这里一次。t1 只去一张卡，网卡次数没省，还多走一段 NVLink。</text>
+<text class="cellt" x="20" y="386">整个例子跨节点的份数从 8 份变成 7 份。专家选得越多、节点越少，重合越多，省得越多。</text>
+</svg>

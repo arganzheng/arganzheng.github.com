@@ -2,7 +2,7 @@
  "version": 1,
  "steps": [
   {
-   "caption": "第 1 步：token 预算 8192，这个请求 num_new_tokens = 8192。get_mm_features_in_window 用二分找出和 [0, 8192) 重叠的图：lo = 0，hi = 6。图6 占 token 7045–8413，跨过窗口末尾，也整张算进来，6 张共 8214 个 embed。",
+   "caption": "第 1 步：token 预算 8192，这个请求 num_new_tokens = 8192。get_mm_features_in_window 用二分找出和 [0, 8192) 重叠的图：lo = 0，hi = 8。图8 占 token 7368–8391，跨过窗口末尾，也整张算进来，8 张共 8192 个 embed。",
    "code": "lo, hi = get_mm_features_in_window(",
    "show": [
     "h1",
@@ -14,14 +14,14 @@
    ],
    "move": {
     "pk-a": "tk-a",
-    "pk-b": "tk-6"
+    "pk-b": "tk-8"
    },
    "fx": [
     "wl1"
    ]
   },
   {
-   "caption": "can_allocate 对每张图查两样：encoder 预算和 encoder cache 的空闲槽。预算是 compute_mm_encoder_budget 算的 max(max_num_batched_tokens, 单个图片或视频的最大 token 数)，Qwen2.5-VL 默认还收视频，一段视频最多 114,688 个 token，预算就是 114,688（只收图片时是单图上限 16,384），放得下 8214。若只有 8192，第 6 张会被拒，本步截到 token 7045。",
+   "caption": "can_allocate 对每张图查两样：encoder 预算和 encoder cache 的空闲槽。两者都取 max(8192, 单个图片或视频的最大 token 数)，Qwen3-VL 单图最多 16,384 个 token，所以都是 16,384，放得下 8 张。",
    "code": "if not self.encoder_cache_manager.can_allocate(",
    "show": [
     "b1-0",
@@ -38,7 +38,7 @@
    }
   },
   {
-   "caption": "Worker 的 execute_model 先跑 _execute_mm_encoder：6 张图过视觉编码器，输出按 mm_hash 存进 encoder_cache。这一段约 104 ms，同批的其他请求都在等。",
+   "caption": "Worker 的 execute_model 先跑 _execute_mm_encoder：8 张图过视觉编码器，输出按 mm_hash 存进 encoder_cache。这一段约 104 ms，同批的其他请求都在等。",
    "code": "self._execute_mm_encoder(scheduler_output)",
    "show": [
     "e-a",
@@ -51,7 +51,7 @@
    }
   },
   {
-   "caption": "再跑 LLM 前向：_gather_mm_embeddings 按本步窗口从 encoder_cache 里切出 embed，替换占位 token，prefill token 0–8191，约 271 ms。图6 只用到前 1147 个。",
+   "caption": "再跑 LLM 前向：_gather_mm_embeddings 按本步窗口从 encoder_cache 里切出 embed，替换占位 token，prefill token 0–8191，约 300 ms。图8 只用到前 824 个。",
    "code": "mm_embeds, is_mm_embed = self._gather_mm_embeddings(scheduler_output)",
    "show": [
     "p1",
@@ -66,7 +66,7 @@
    }
   },
   {
-   "caption": "update_from_output 里 _free_encoder_inputs：整张图都已进 KV 的才放手。图 1–5 结束于 7045 ≤ 8192，引用清空，进 freeable，num_freeable_slots 变成 113,319；图6 结束于 8414，还被这个请求引用。freeable 的数据还在显存里，等缺槽时才驱逐。",
+   "caption": "update_from_output 里 _free_encoder_inputs：整张图都已进 KV 的才放手。图 1–7 结束于 7368 ≤ 8192，引用清空，进 freeable，num_freeable_slots 变成 15,360；图8 结束于 8392，还被这个请求引用。freeable 的数据还在显存里，等缺槽时才驱逐。",
    "code": "self.encoder_cache_manager.free_encoder_input(request, input_id)",
    "show": [
     "fr-a",
@@ -79,25 +79,29 @@
    }
   },
   {
-   "caption": "第 2 步：窗口 [8192, 11152)，num_new_tokens = 2960，lo = 5、hi = 8，只扫图 6–8。图6 的 mm_hash 已在 cache，check_and_update_cache 返回 True，跳过，不重编码；图7、图8 不在 cache，排进本步。",
+   "caption": "第 2 步：窗口 [8192, 12488)，num_new_tokens = 4296，lo = 7、hi = 12，只扫图 8–12。图8 的 mm_hash 已在 cache，check_and_update_cache 返回 True，跳过，不重编码；图 9–12 不在 cache，排进本步。",
    "code": "if self.encoder_cache_manager.check_and_update_cache(request, i):",
    "show": [
     "h2",
     "w2",
     "n6",
-    "sk6",
-    "pk-7",
-    "pk-8",
+    "sk8",
+    "pk-9",
+    "pk-10",
+    "pk-11",
+    "pk-12",
     "n7"
    ],
    "move": {
-    "sk6": "fr-b",
-    "pk-7": "tk-7",
-    "pk-8": "tk-8"
+    "sk8": "fr-b",
+    "pk-9": "tk-9",
+    "pk-10": "tk-10",
+    "pk-11": "tk-11",
+    "pk-12": "tk-12"
    }
   },
   {
-   "caption": "图7、图8 各 1369，共 2738。can_allocate 照样查两样：预算每步重置为 114,688，扣完剩 111,950；cache 空闲槽 106,474 扣完剩 103,736，不用动 freeable 里的图 1–5。",
+   "caption": "图 9–12 各 1024，共 4096。can_allocate 照样查两样：预算每步重置为 16,384，扣完剩 12,288；cache 空闲槽 8,192 扣完剩 4,096，不用动 freeable 里的图 1–7。",
    "code": "encoder_compute_budget -= num_encoder_embeds",
    "show": [
     "b2-0",
@@ -109,30 +113,38 @@
    ],
    "merge": {
     "b2-1": [
-     "pk-7",
-     "pk-8"
+     "pk-9",
+     "pk-10",
+     "pk-11",
+     "pk-12"
     ],
     "c2-1": [
-     "pk-7",
-     "pk-8"
+     "pk-9",
+     "pk-10",
+     "pk-11",
+     "pk-12"
     ]
    }
   },
   {
-   "caption": "Worker 同样先编码：图7、图8 约 35 ms，结果进 encoder_cache。",
+   "caption": "Worker 同样先编码：图 9–12 约 52 ms，结果进 encoder_cache。",
    "code": "self._execute_mm_encoder(scheduler_output)",
    "show": [
-    "e-7",
-    "e-8",
+    "e-9",
+    "e-10",
+    "e-11",
+    "e-12",
     "n8"
    ],
    "move": {
-    "e-7": "pk-7",
-    "e-8": "pk-8"
+    "e-9": "pk-9",
+    "e-10": "pk-10",
+    "e-11": "pk-11",
+    "e-12": "pk-12"
    }
   },
   {
-   "caption": "再 prefill token 8192–11151，约 113 ms：图6 剩下的 222 个 embed 直接从 cache 取，加上图7、图8 的。两步合计约 520 ms，编码占 139 ms。之后图 6–8 也进 freeable。",
+   "caption": "再 prefill token 8192–12487，约 193 ms：图8 剩下的 200 个 embed 直接从 cache 取，加上图 9–12 的。两步合计约 649 ms，编码占 156 ms。之后图 8–12 也进 freeable。",
    "code": "mm_embeds, is_mm_embed = self._gather_mm_embeddings(scheduler_output)",
    "show": [
     "p2",
@@ -142,9 +154,11 @@
    "merge": {
     "p2": [
      "w2",
-     "sk6",
-     "e-7",
-     "e-8"
+     "sk8",
+     "e-9",
+     "e-10",
+     "e-11",
+     "e-12"
     ]
    }
   }

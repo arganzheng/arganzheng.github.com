@@ -477,7 +477,7 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 > **把一个只有前向的 RMSNorm 变成能训练的算子，要多交哪几样东西？[^q21] 反向有哪几种写法，各在什么时候选？[^q22]**
 
-实践：`backward-operators/` 下六个脚本：`autograd_graph.py`（节点与保存的张量）、`rmsnorm_backward.py`（原语版与 Function 版、手算核对、`gradcheck`）、`rmsnorm_custom_op.py`（custom_op 版与 `opcheck`，需要 PyTorch 2.4 及以上）、`inplace_after_save.py`（保存之后原地修改）、`recompute_rng.py`（带 dropout 的一段在重计算下恢复与不恢复 RNG 状态）、`triton_rmsnorm_fwd_bwd.py`（前向、反向各一个 Triton kernel 接成 custom_op，与原语版对拍）。
+实践：`backward-operators/` 下七个脚本：`backward_steps.py`（各张图上的数：反向的两部分、7 行求 dw、加法顺序、dropout 重算）、`autograd_graph.py`（节点与保存的张量）、`rmsnorm_backward.py`（原语版与 Function 版、手算核对、`gradcheck`）、`rmsnorm_custom_op.py`（custom_op 版与 `opcheck`，需要 PyTorch 2.4 及以上）、`inplace_after_save.py`（保存之后原地修改）、`recompute_rng.py`（带 dropout 的一段在重计算下恢复与不恢复 RNG 状态）、`triton_rmsnorm_fwd_bwd.py`（前向、反向各一个 Triton kernel 接成 custom_op，与原语版对拍）。
 
 文章：[《带反向的算子》](/operators-with-backward.html)
 
@@ -487,7 +487,7 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 这一篇会讨论：
 
-- AdamW 的一步：公式和 2 个参数的两步手算；状态是每个参数张量一份 `exp_avg`、`exp_avg_sq` 和一个 `step`，是参数的两倍，Llama 3 8B 用 float32 时占 64.2 GB；
+- AdamW 的一步：公式和 4 个参数的两步手算；状态是每个参数张量一份 `exp_avg`、`exp_avg_sq` 和一个 `step`，是参数的两倍，Llama 3 8B 用 float32 时占 64.2 GB；
 - 三种实现算同一个公式，差在循环体拆成几遍：for-loop 每个参数张量 9 次运算；foreach 每个（设备，类型）组 9 次算子调用，每个参数仍读写 80 字节；fused 2 次调用，每个参数读写 28 字节；
 - `_fused_adamw_` 是张量列表上的原地算子，schema 里 `Tensor(a!)[]` 标出会被写的列表；一次调用按 65536 个元素一块、每次启动最多 320 块（CUDA 13 构建时 2240 块）分批；
 - 默认不是 fused：`fused`、`foreach` 都不指定时，参数在 CUDA 上用 foreach，在 CPU 上用 for-loop；

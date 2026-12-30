@@ -1,12 +1,12 @@
 ---
 layout: slides
 title: "通信与互联：从 NCCL 到 RDMA"
-subtitle: "系列精华 · 八篇正文每篇一页，每页算两本账：带宽的账与延迟的账"
+subtitle: "系列精华 · 每篇正文一页，每页算两本账：带宽的账与延迟的账"
 permalink: /slides/communication-and-interconnect.html
 series: communication-and-interconnect
 date: 2026-07-03 23:30:00 +0800
 author: arganzheng
-description: "《通信与互联：从 NCCL 到 RDMA》系列的分享用幻灯片：α-β 模型与 ring all-reduce、PCIe / NVLink / IB 的真实带宽、RDMA 与 GPUDirect 的三条路径、NCCL 的拓扑探测与调优表、ProcessGroupNCCL 的 stream 语义、nccl-tests 曲线与六类 hang、custom all-reduce 与 KV 传输、MoE 的 all-to-all 与 DeepEP。"
+description: "《通信与互联：从 NCCL 到 RDMA》系列的分享用幻灯片：α-β 模型与 ring all-reduce、PCIe / NVLink / IB 的真实带宽、RDMA 与 GPUDirect 的三条路径、NCCL 的初始化与执行、ProcessGroupNCCL 的 stream 语义、nccl-tests 曲线与六类 hang、小消息 all_reduce 的后端与 KV 传输、MoE 的 all-to-all 与 DeepEP。"
 theme: white
 transition: slide
 ---
@@ -25,7 +25,7 @@ $$
 | 带宽 $$\beta$$ | 链路速率、算法的带宽效率、协议的有效载荷比例 |
 | 延迟 $$\alpha$$ | 步数、握手次数、kernel 启动、proxy 线程响应；MoE decode 再加**发起速率** |
 
-八篇同一个四段法：算一算 → 看一看 → 测一测 → 比一比；留下诊断工具集 comm-probe。
+各篇同一个四段法：算一算 → 看一看 → 测一测 → 比一比；留下诊断工具集 comm-probe。
 
 <aside class="notes" markdown="1">
 总纲：/communication-and-interconnect-for-ai-infra.html。
@@ -33,19 +33,22 @@ $$
 
 ---
 
-## 八篇怎么连起来：先造尺子，再填数
+## 各篇怎么连起来：先造尺子，再填数
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 180}}}%%
 flowchart TB
-    N1["01 α-β 模型与 ring all-reduce"]
+    N1["01 α-β 模型"]
     N1 --> N2["02 硬件互联"]
     N1 --> N3["03 RDMA 与 GPUDirect"]
-    N2 & N3 --> N4["04 NCCL 架构"]
-    N4 --> N5["05 PyTorch 的通信栈"]
-    N5 --> N6["06 nccl-tests 与排障"]
-    N4 & N5 --> N7["07 推理侧的通信"]
-    N4 & N5 --> N8["08 MoE 的通信"]
+    N2 & N3 --> N4["04 NCCL（上）初始化"]
+    N4 --> N5["05 NCCL（下）执行"]
+    N5 --> N6["06 PyTorch 的通信栈"]
+    N6 --> N7["07 排障（上）慢"]
+    N6 --> N8["08 排障（下）卡住与出错"]
+    N6 --> N9["09 推理（上）小消息"]
+    N3 --> N10["10 推理（下）KV 传输"]
+    N5 --> N11["11 MoE 的通信"]
 ```
 
 <!-- v -->
@@ -55,14 +58,14 @@ flowchart TB
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 140}}}%%
 flowchart LR
-    PY["<b>dist.all_reduce</b><br/>c10d、Work、stream（05）"]
-    H["<b>NCCL host 侧</b><br/>查调优表选算法与协议（04）"]
-    D["<b>NCCL kernel</b><br/>每 channel 一个 block（04）"]
+    PY["<b>dist.all_reduce</b><br/>c10d、Work、stream（06）"]
+    H["<b>NCCL host 侧</b><br/>查调优表选算法与协议（04、05）"]
+    D["<b>NCCL kernel</b><br/>每 channel 一个 block（05）"]
     NVL["<b>节点内 NVLink</b><br/>单向 450 GB/s（02）"]
     NET["<b>proxy 上网卡</b><br/>RDMA + GDR，单向 50 GB/s（02、03）"]
     ACC{"落在 α-β 拐点哪一侧（01）"}
     BW["<b>带宽的账</b><br/>换链路、换算法、合并消息"]
-    LAT["<b>延迟的账</b><br/>减步数，逼出 custom AR（07）与 IBGDA（08）"]
+    LAT["<b>延迟的账</b><br/>减等待，逼出直接读写对端（09）与 GPU 自己发（11）"]
     PY --> H --> D
     D --> NVL --> ACC
     D --> NET --> ACC
@@ -71,7 +74,7 @@ flowchart LR
 ```
 
 <aside class="notes" markdown="1">
-总纲「一次 all_reduce 的数据路径」那张全篇机制图的精简版：每一篇负责这条路径上的一段，[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)的测量与排障贯穿全程。
+总纲「一次 all_reduce 的数据路径」那张全篇机制图的精简版：每一篇负责这条路径上的一段，[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)与[下篇](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html)的测量与排障贯穿全程；KV cache 跨机传输（10）走的是网卡那一支，点对点。
 </aside>
 
 ---
@@ -142,7 +145,7 @@ TCP：系统调用、拷进内核、协议栈、中断与 NAPI、唤醒、拷给
 <aside class="notes" markdown="1">
 原文 /collective-communication-primitives-and-cost-model.html。`busbw` = `algbw` × $$2(n-1)/n$$；8 卡 IB 拐点约 2 MB；tree 2⌈log₂n⌉ 步。「通信慢就换更快的网卡」——延迟主导的小消息对 β 不敏感。
 结论原文：$$T_{ring} = 2(n-1)\alpha + \frac{2(n-1)}{n}\frac{S}{\beta}$$——带宽项与 n 无关、延迟项随 n 线性增长；8 卡 IB 上 **1 GB 约 70 ms（延迟占 0.2%）、64 KB 约 145 µs（带宽占 3%）**。
-各篇关键词：01 造一把尺子 T = α + S/β；02 给 β 填真实数字 PCIe / NVLink / IB；03 给 α 填真实数字——绕过 CPU；04 在探测到的拓扑上选 ring / tree、channel、协议；05 ProcessGroupNCCL、stream、重叠；07 custom all-reduce、KV 传输；08 all-to-all、DeepEP、GPU 发起。
+各篇关键词：01 造一把尺子 T = α + S/β；02 给 β 填真实数字 PCIe / NVLink / IB；03 给 α 填真实数字——绕过 CPU；04 看清机器、建 channel、填调优表；05 查表选算法、切分、搬数据；06 ProcessGroupNCCL、stream、重叠；07 曲线与参数；08 Flight Recorder；09 小消息 all_reduce；10 KV 传输；11 all-to-all、DeepEP、GPU 发起。
 </aside>
 
 <!-- v -->
@@ -396,25 +399,9 @@ flowchart LR
 
 ---
 
-## 04 · NCCL 架构：决策全在 init 里做完
+## 04 · NCCL 架构（上）：初始化看清机器、填好表
 
-**init 建调优表、调用只查表——同一 all_reduce 换台机器换算法**
-
-| 机器 | 选择 | 为什么 |
-|---|---|---|
-| NVSwitch（H100 ×8） | NVLS + Simple | 交换机做归约，带宽项最优 |
-| NVLink 直连（A100 ×8） | Ring + LL128 | LL128 有效载荷约 94%，只在 NVLink 路径启用 |
-| PCIe 机 | Simple / LL | LL 50% 载荷，小消息延迟低 |
-| 32 节点 | Tree | ring 510 步 vs tree 2 × (7 + 5) 步 |
-
-<aside class="notes" markdown="1">
-原文 /nccl-architecture-topology-channels-algorithms-and-protocols.html。T = lat × latCount + S / (1000 × bw)。
-结论原文：`ncclCommInitRank` 里拓扑 → 路径 → 图搜索 → channel → **调优表**；`ncclAllReduce` 只查表；调优表就是 α-β 模型按算法 × 协议 × 拓扑算出的 lat 与 bw——所以同一次 8 卡 all_reduce 在不同机器选不同算法。
-</aside>
-
-<!-- v -->
-
-### 初始化期做完决策，执行期只查表
+**跟消息大小无关的事只做一次，执行时代入 S 就能比较**
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 160}}}%%
@@ -442,14 +429,12 @@ flowchart TB
 
 <!-- v -->
 
-### 32 节点：每个消息大小取最低的那条线
+### 连接与 buffer：8 个 slot、两个计数器
 
-**Tree+LL → Tree+LL128 → NVLSTree+Simple，交叉点 0.6 / 15 MB**
-
-![机器三（32 节点 × 8 卡）各算法 × 协议的预估时间 T(S)](/img/in-post/nccl-architecture-tuning-curves.svg){: style="max-height: 440px"}
+![一条连接的 Simple buffer：8 个 slot 与 head 和 tail 计数器](/img/in-post/nccl-architecture-steps-fifo.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-T(S) = lat + S / (1000 × bw)，七个组合的 lat 与算法带宽都是原文「回答核心问题」机器三那张表的模型值，非实测。ring 的 510 步让它的 lat 高出一个量级；NVLSTree 带宽与 ring 相同、lat 只有 234 µs，所以 ring 在任何大小上都不是最快的。
+原文 /nccl-architecture-initialization-topology-channels-and-tuning-table.html 第七章。一条连接就是三样东西的地址：buffer、tail（写了多少）、head（读走了多少）。Simple 的 4 MiB 分成 8 个 slot；tail − head 小于 8 就能写，大于 0 就能读。连接到第一次用时才建，所以第一次集合通信慢是正常的。
 </aside>
 
 <!-- v -->
@@ -459,7 +444,66 @@ T(S) = lat + S / (1000 × bw)，七个组合的 lat 与算法带宽都是原文�
 ![8 卡 A100 + NVSwitch 的 ring 搜索：6 条 40 GB/s 复制成 12 条 20 GB/s](/img/in-post/nccl-architecture-search-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /nccl-architecture-topology-channels-algorithms-and-protocols.html 五.2，原文里这张图可以逐步播放。每卡 12 条 NVLink × 20 = 240 GB/s，totalBw = 240。speed 从 40 开始，每条 ring 在每条链路上扣 40，余量 200、160、120、80、40、0，共 6 条；6 × 40 = 240 ≥ totalBw，第一个 pass 结束。`ncclTopoDupChannels`（bwIntra 40 ≥ 25）复制成 12 条、每条 20。第二个 pass 试 30，最多 8 条不到 12 条，不采用。日志里的 `nChannels 12, bw 20.0/20.0` 就是这么来的。
+原文 /nccl-architecture-initialization-topology-channels-and-tuning-table.html 五.2，原文里这张图可以逐步播放。每卡 12 条 NVLink × 20 = 240 GB/s，totalBw = 240。speed 从 40 开始，每条 ring 在每条链路上扣 40，余量 200、160、120、80、40、0，共 6 条；6 × 40 = 240 ≥ totalBw，第一个 pass 结束。`ncclTopoDupChannels`（bwIntra 40 ≥ 25）复制成 12 条、每条 20。第二个 pass 试 30，最多 8 条不到 12 条，不采用。日志里的 `nChannels 12, bw 20.0/20.0` 就是这么来的。
+</aside>
+
+<!-- v -->
+
+### 8 卡 A100 的调优表：每格一对 lat 与 bw
+
+![8 卡 A100 的调优表：操作、算法、协议三维数组，Tree 和 Ring 两行填了延迟和带宽](/img/in-post/nccl-architecture-tuning-table.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /nccl-architecture-initialization-topology-channels-and-tuning-table.html 第九章。T = lat + S / (1000 × bw)。lat 由步数和每步延迟决定，bw 由搜出来的条数、每条带宽和协议效率决定，都跟 S 无关，所以能提前填。
+</aside>
+
+---
+
+## 05 · NCCL 架构（下）：换台机器就换算法
+
+**公式只有一个，输入不同：有没有 NVSwitch、NVLink，几台机器**
+
+| 机器 | 选择 | 为什么 |
+|---|---|---|
+| NVSwitch（H100 ×8） | 1.15 MB 以上 NVLS + Simple | 交换机做归约，带宽最高 |
+| NVLink 直连 | LL → LL128 → Simple，1.3 / 8.2 MB 换手 | LL128 约 94% 载荷，靠 NVLink 写序 |
+| 纯 PCIe | LL → Simple，约 1 MB 换手 | 不保证写序，没有 LL128 |
+| 32 台 × 8 卡 | Tree，约 25 MB 以上 NVLSTree | ring 510 步 vs tree 24 步 |
+
+<aside class="notes" markdown="1">
+原文 /nccl-architecture-execution-how-one-all-reduce-runs.html 第三章。T = lat + S / (1000 × bw)，代入消息大小取最快的一格，数字都是调优模型的估算。
+</aside>
+
+<!-- v -->
+
+### 32 节点：每个消息大小取最低的那条线
+
+**Tree+LL → Tree+LL128 → NVLSTree+Simple，交叉点 0.5 / 25 MB**
+
+![机器四（32 节点 × 8 卡）各算法 × 协议的预估时间 T(S)](/img/in-post/nccl-architecture-tuning-curves.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+T(S) = lat + S / (1000 × bw)，七个组合的 lat 与 bw 是原文「机器四」那张表的模型值，非实测。ring 的 510 步让它的 lat 高出一个量级；NVLSTree 带宽与 ring 相同、lat 只有 234 µs，所以 ring 在任何大小上都不是最快的。算上 treeCorrectionFactor，两个交叉点提前到 0.24 和 20 MB。
+</aside>
+
+<!-- v -->
+
+### 1 MB 怎样切：按 channel，再按 rank
+
+![1 MiB 数据的三层切分：按 channel 切成 128 KiB，按 rank 切成 16 KiB，一步写进对端的一个 slot](/img/in-post/nccl-architecture-data-split.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /nccl-architecture-execution-how-one-all-reduce-runs.html 第四章。8 条 channel 各拿 128 KiB，每段按 8 个 rank 切成 16 KiB，一步搬一块，一共 14 步；channel 之间不同步。
+</aside>
+
+<!-- v -->
+
+### 对端怎样知道数据到了：三种协议
+
+![同一份 120 B 数据在三种协议下的摆法：Simple 占 120 B 另加计数器，LL 占 240 B，LL128 占 128 B](/img/in-post/nccl-architecture-protocol-cells.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /nccl-architecture-execution-how-one-all-reduce-runs.html 第六章。Simple 写完整块、过内存屏障再加计数器，效率接近 100%、延迟最高；LL 每 8 字节数据配 8 字节标记，一次 16 字节原子写，效率 50%、延迟最低；LL128 每 128 字节留 8 字节标记，约 94%，依赖 NVLink 按顺序送达。
 </aside>
 
 <!-- v -->
@@ -469,15 +513,19 @@ T(S) = lat + S / (1000 × bw)，七个组合的 lat 与算法带宽都是原文�
 ![发送侧一个 sub 的 posted、transmitted、done 逐步推进](/img/in-post/nccl-architecture-proxy-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /nccl-architecture-topology-channels-algorithms-and-protocols.html 九.5，原文里这张图可以逐步播放。Tree + Simple（sliceSteps = 1），专用 buffer，base = 16、nsteps = 10，maxDepth = min(8, 16 / nsubs) = 8。proxy 先把 posted 推到 8，窗口满；GPU 先填 connFifo size 再写 tail = 17；proxy 看到 size ≠ −1 且 tail 前进才 isend；GPU 写到 tail = 24 后在 step 8 等 head；test 完成后 size 复位、done = 1、head = base + done = 17，slot 0 交回 GPU 装 step 8，slot 1 随后装 step 9。Ring + Simple 的 all_reduce 每次走 2 个 slot。
+原文 /nccl-architecture-execution-how-one-all-reduce-runs.html 七.5，原文里这张图可以逐步播放。Tree + Simple（sliceSteps = 1），专用 buffer，base = 16、nsteps = 10，maxDepth = min(8, 16 / nsubs) = 8。proxy 先把 posted 推到 8，窗口满；GPU 先填 connFifo size 再写 tail = 17；proxy 看到 size ≠ −1 且 tail 前进才 isend；GPU 写到 tail = 24 后在 step 8 等 head；test 完成后 size 复位、done = 1、head = base + done = 17，slot 0 交回 GPU 装 step 8，slot 1 随后装 step 9。Ring + Simple 的 all_reduce 每次走 2 个 slot。
 </aside>
 
 <!-- v -->
 
+### 强行 Ring 的代价
 
-### 要点
-
-- 强行 Ring：NVSwitch 1 GB 慢 1.3 倍（带宽的账）、32 节点 25 MB 慢 2.2 倍、64 KB 慢 8.6 倍（延迟的账）
+| 机器 | 消息 | 慢多少（模型值） | 损失的是 |
+|---|---|---|---|
+| 单机 H100 | 25 MiB / 1 GiB | 1.48 / 1.33 倍 | 带宽：放弃交换机累加 |
+| 32 台 | 64 KB | 8.6 倍 | 延迟：510 步对 24 步 |
+| 32 台 | 25 MiB / 1 GiB | 3.4 / 1.37 倍 | 延迟为主 |
+| 没有 NVSwitch 的单机 | 任意 | 没有 | 本来就选 Ring |
 
 <!-- v -->
 
@@ -488,7 +536,7 @@ T(S) = lat + S / (1000 × bw)，七个组合的 lat 与算法带宽都是原文�
 
 ---
 
-## 05 · PyTorch 的通信栈：三个「不一定」
+## 06 · PyTorch 的通信栈：三个「不一定」
 
 **`wait()` 不是等通信完成，是当前 stream 等 end event；CPU 全程不停**
 
@@ -540,12 +588,22 @@ block 不会被抢占，优先级只决定下一个空出来的 SM 给谁。`TOR
 
 <!-- v -->
 
+### 同步 2.34 ms，异步 1.46 ms
+
+![同一次 all_reduce 与 GEMM：同步要 2.34 ms，异步要 1.46 ms](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-sync-async-timeline.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /pytorch-communication-stack-processgroupnccl-and-streams.html 四.4。25 MB 跨机 all_reduce 的带宽项约 875 µs，一个 8192³ 的 BF16 GEMM 约 1.46 ms。同步模式排在同一条 stream 上，两段相加；异步模式各在一条 stream 上，通信藏在计算后面。按典型值推算。
+</aside>
+
+<!-- v -->
+
 ### async all_reduce 逐时刻：两条 stream 与块 B 的持有者
 
 ![async all_reduce 时 CPU、当前 stream、NCCL stream 与块 B 持有者的逐时刻变化](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-stash-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /pytorch-communication-stack-processgroupnccl-and-streams.html 四.3，原文里这张图可以逐步播放。块 B = 0x7f3a00000000、4 MB。all_reduce 返回时 B 有 3 个持有者：t、work（`outputs_`）、shelf；`del t` 后剩 2 个，u 拿到另一块 C。`wait()` 先在当前 stream 上插对 `ncclEndEvent_` 的等待，再清空 shelf，剩 work 1 个；`del work` 后 B 才回池，v 拿到 B，v.fill_ 排在屏障后，NCCL kernel 完成才执行。
+原文 /pytorch-communication-stack-processgroupnccl-and-streams.html 四.3，原文里这张图可以逐步播放。块 B = 0x7f3a00000000、4 MB。all_reduce 返回时 B 有 3 个持有者：t、work（`outputs_`）、shelf；`del t` 后剩 2 个，u 拿到另一块 C。`wait()` 先在当前 stream 上插对 end event 的等待，再清空 shelf，剩 work 1 个；`del work` 后 B 才回池，v 拿到 B，v.fill_ 排在屏障后，NCCL kernel 完成才执行。
 </aside>
 
 <!-- v -->
@@ -578,15 +636,14 @@ block 不会被抢占，优先级只决定下一个空出来的 SM 给谁。`TOR
 
 ---
 
-## 06 · nccl-tests、调优与排障：曲线怎么读，hang 怎么找
+## 07 · 通信调优与排障（上）：慢在哪一层
 
-**左端 α 右端 β、拐点 $$n\alpha\beta$$；Flight Recorder 按 seq_id 指 culprit**
+**左端看 α、右端看 β；一次只改一处，比整条曲线**
 
 ![ring 模型下的 busbw 曲线：延迟主导区、拐点区、带宽主导区，以及 α 翻倍、β 减半、中段凹陷三种偏差的形状](/img/in-post/nccl-tests-tuning-and-debugging-hangs-busbw-curve.svg){: style="max-height: 360px"}
 
 <aside class="notes" markdown="1">
-原文 /nccl-tests-tuning-and-debugging-hangs.html。8×H100 节点内拐点约 9 MB（Ring，β≈370；开 NVLS 约 12 MB）、64 卡跨机约 92 MB（α≈3.9 µs、β≈370）；参考线 8×H100 单机 350–480 GB/s、2 节点 ×8 H100 NDR 的跨机 busbw 330–470 GB/s。讲的时候务必点一句口径：α 是每跳（NCCL 另有整次调用的 baseLatencies），β 是 ring 上每一跳的总带宽，跨机时等于整节点网卡之和（8 张 NDR 是 400 GB/s），不是一张网卡的 50；两节点选 Tree 时打印值可以超过它。
-结论原文：曲线**左端看 α、右端看 β**、拐点 $$S_{knee} = n\alpha\beta$$，到 90% 平台约 9 倍拐点；hang 分六类，前四类各 rank 最后一次操作不一致、后两类一致；**Flight Recorder 按 `collective_seq_id` 对齐给出 culprit**。
+原文 /communication-tuning-finding-the-slow-layer-with-nccl-tests.html。慢从下往上查：先硬件上限，再 NCCL 拿到多少，最后框架有没有浪费。8×H100 节点内拐点约 9 MB（Ring，β≈370；开 NVLS 约 12 MB）、64 卡跨机约 92 MB（α≈3.9 µs、β≈370），到 90% 平台约 9 倍拐点。讲的时候务必点一句口径：α 是每跳（NCCL 另有整次调用的 baseLatencies），β 是 ring 上每一跳的总带宽，跨机时等于整节点网卡之和（8 张 NDR 是 400 GB/s），不是一张网卡的 50；两节点选 Tree 时打印值可以超过它。
 </aside>
 
 <!-- v -->
@@ -602,12 +659,42 @@ block 不会被抢占，优先级只决定下一个空出来的 SM 给谁。`TOR
 
 <!-- v -->
 
+### 跨机时 α 取平均：7 跳 NVLink 配 1 跳网络
+
+![两台机器一圈 16 跳：7 跳 NVLink 配 1 跳网络](/img/in-post/communication-tuning-two-node-ring-hops.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /communication-tuning-finding-the-slow-layer-with-nccl-tests.html 第四章。(7 × 3 + 10) / 8 ≈ 3.9 µs；机器内约 370 GB/s，比网络的 400 还窄，所以 β 取 370。典型参数，非实测。
+</aside>
+
+<!-- v -->
+
 ### 跨机 ring 的 busbw 上限 = 整节点网卡之和
 
 ![跨机 ring all_reduce：每节点出网卡的字节与 busbw 上限](/img/in-post/nccl-tests-tuning-and-debugging-hangs-hier-bytes.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 每条 ring 在节点边界过一次网卡，每节点出网卡 2(n−1)/n · S，正好和 busbw 的校正系数约掉。8 张 NDR 是 400 GB/s，打掉协议开销通常 330–370；公开数据里的 469 是两节点选了 Tree，每节点只发约 S。
+</aside>
+
+<!-- v -->
+
+
+### 常见误区
+
+- 「reduce_scatter 比 nccl-tests 基线慢两成，是 NCCL 慢」——TP 占满节点时 DP / PP / CP 共用一张网卡，窗口下限是字节总和 / β
+- 「容器里 NCCL 初始化失败，设 `NCCL_SHM_DISABLE=1`」——proxy 的操作池也在 `/dev/shm`，Docker 默认 64 MB 不够，要 `--shm-size=1g`
+
+---
+
+## 08 · 通信调优与排障（下）：找出没到的 rank
+
+**报错的是在等的 63 个 rank，出问题的那个一声不响**
+
+![63 个 rank 的队列里都有一项，唯独 rank 5 是空的](/img/in-post/communication-debugging-rank-queues.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文 /communication-debugging-finding-the-missing-rank-with-flight-recorder.html 第二章。rank 5 在存 checkpoint，手里没有未完成的集合通信，watchdog 没有东西可判；其余 63 个在下一次 all_reduce 上等满 10 分钟，各自写 dump、等 15 s、退出。kernel 自旋无超时，唯一计时器是 c10d 的 watchdog。
 </aside>
 
 <!-- v -->
@@ -627,12 +714,28 @@ block 不会被抢占，优先级只决定下一个空出来的 SM 给谁。`TOR
 
 <!-- v -->
 
+### 每样工具什么时候能用
+
+![从卡住到进程退出：每样工具什么时候能用](/img/in-post/communication-debugging-tool-window.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /communication-debugging-finding-the-missing-rank-with-flight-recorder.html 第四章。py-spy、gdb、ncclras（默认端口 28028）、调试服务 torch.distributed.debug（默认端口 25999，要提前在脚本里打开）都不用等超时；进程退出以后只剩 Flight Recorder 的文件。
+</aside>
+
+<!-- v -->
+
+### 按序号对齐：三种一眼能认的样子
+
+![把各 rank 的记录按序号对齐：三种一眼能认的样子](/img/in-post/communication-debugging-fr-align-grid.svg){: style="max-height: 440px"}
+
+<!-- v -->
+
 ### rank 2 少调一次：账本、hang 与 fr_trace 配对
 
 ![rank 2 少调一次 all_reduce：Flight Recorder 账本、hang、dump 与 fr_trace 配对](/img/in-post/nccl-tests-tuning-and-debugging-hangs-fr-skip-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /nccl-tests-tuning-and-debugging-hangs.html 六.5，原文里这张图可以逐步播放。seq 4 = [1M]、5 = [2M]、6 = [3M]；rank 2 跳过 [2M]，它的 [3M] 记在 seq 5。NCCL kernel 不带序号，三个 [2M] 与 [3M] 配成第 5 次，字节数对不上，全体自旋；10 分钟后各 rank 超时，各写各的 dump。fr_trace 从 rank 0 的第一条起按 `collective_seq_id` 找对手：seq 4 FULLY_MATCHED，seq 5 SIZE_OR_SYNTAX_MISMATCH，culprit = rank 2，之后不再配对。每次都是 [1M] 时一路配对成功（数据已错位），到 seq 7 rank 2 缺条目才 hang。
+原文 /communication-debugging-finding-the-missing-rank-with-flight-recorder.html 第五章。seq 4 = [1M]、5 = [2M]、6 = [3M]；rank 2 跳过 [2M]，它的 [3M] 记在 seq 5。NCCL kernel 不带序号，三个 [2M] 与 [3M] 配成第 5 次，字节数对不上，全体自旋；10 分钟后各 rank 超时，各写各的 dump。fr_trace 从 rank 0 的第一条起按 `collective_seq_id` 找对手：seq 4 FULLY_MATCHED，seq 5 SIZE_OR_SYNTAX_MISMATCH，culprit = rank 2，之后不再配对。每次都是 [1M] 时一路配对成功（数据已错位），到 seq 7 rank 2 缺条目才 hang。
 </aside>
 
 <!-- v -->
@@ -661,51 +764,20 @@ flowchart LR
 
 ### 常见误区
 
-- 「所有 rank 停在 all_reduce 是 NCCL 的 bug」——kernel 自旋无超时，唯一计时器是 c10d 的 watchdog；任何 rank 掉队都表现为全体 timeout
-- 「reduce_scatter 比 nccl-tests 基线慢两成，是 NCCL 慢」——TP 占满节点时 DP / PP / CP 共用一张网卡，窗口下限是字节总和 / β
-- 「容器里 NCCL 初始化失败，设 `NCCL_SHM_DISABLE=1`」——proxy 的操作池也在 `/dev/shm`，Docker 默认 64 MB 不够，要 `--shm-size=1g`
+- 「所有 rank 停在 all_reduce 是 NCCL 的 bug」——任何一个 rank 掉队，其余在等的都会 timeout
+- 「把 timeout 调大就好」——它只是计时器，checkpoint、数据加载卡住也算在里面
+- 「每个 rank 都有 dump」——掉队的 rank 可能没有，缺的那份就是线索
 
 ---
 
-## 07 · 推理侧的通信：decode TP 是纯 $$\alpha$$ 的账
+## 09 · 推理侧的通信（上）：省的是等待
 
-**custom all-reduce 约 17 → 10 µs（对照传统 NCCL ring，模型推算）：14 步握手 → 2 次 barrier**
+**14 次握手 → 2 次 → 0 次：多读字节，换少等几次**
 
-| 量 | 数 |
-|---|---|
-| 128 KB | 8 × 8192 × 2 B（TP8、d = 8192、BF16） |
-| NCCL Ring + LL 模型 | 6.6 + 14 × 0.6 ≈ 15 µs |
-| custom AR | 最多 36 个 block；8 卡 < 256 KB one-shot；上限 8 MB；只能节点内 |
-| 开 NCCL 对称内存后 | 8 卡 custom AR 的优势区间只剩 (16 KiB, 128 KiB) |
-| Llama-3-70B KV | 每 token 320 KB；4096 token 1.25 GiB；TP8 每 rank 160 MiB，400 Gb/s 约 3.4 ms |
+![两本账：梯度 bucket 与 decode 的 all_reduce 时间各由什么决定](/img/in-post/inference-communication-two-books.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文 /inference-communication-custom-all-reduce-and-kv-transfer.html。
-结论：8 卡 TP decode 每层两次 128 KB 的 all_reduce，按 NCCL 调优常数推算，NCCL 约 17 µs、custom all-reduce 约 10 µs，差额来自 **14 步握手 → 2 次 barrier**；kernel 启动两边一样，CUDA Graph 回放时都不付；**KV 传输是纯 β 的点对点账**，单边 RDMA 比 NCCL 更自然。
-讲这页要加一句前提：这组数字对应的是**未启用 symmetric memory 的传统 NCCL ring**。开了 symmetric memory 之后，8 卡上 custom all-reduce 只在 32–64 KB 这一段占优，**128 KB 起就交回 NCCL**。依据是 vLLM v0.23.0 的 `all_reduce_utils.py` 里的 8 卡基准：2K–16K 对称内存更快（1.35–1.48 倍）、32K–64K custom AR 更快、128K–1G 对称内存快 1.12–6.14 倍；配置里 8 卡的 `custom_ar_preferred_ranges` 就是 (16 KiB, 128 KiB)。所以本页反复举的那个 128 KB，在开了对称内存的 8 卡机器上已经交回 NCCL；这页讲的是「传统 ring 路径为什么慢」的机制。
-</aside>
-
-<!-- v -->
-
-### 一次 all_reduce 要问六个后端：谁接
-
-`tensor_model_parallel_all_reduce(x)` 进 `CudaCommunicator`，六个后端按固定顺序各自回答「这一次我接不接」，第一个接的就执行：
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 110}}}%%
-flowchart LR
-    Q1{"NCCL<br/>对称内存"}
-    Q2{"quick AR<br/>与 FlashInfer"}
-    Q3{"custom<br/>all-reduce"}
-    Q4{"torch<br/>对称内存"}
-    B["<b>PyNccl</b><br/>兜底"]
-    Q1 -->|"不接"| Q2 -->|"不接"| Q3 -->|"不接"| Q4 -->|"不接"| B
-```
-
-8 卡 H100 默认：≤ 256 KB 走 custom AR 的 one-shot，256 KB～64 MB 走对称内存的 NVSwitch 多播归约，更大交给 PyNccl。
-
-<aside class="notes" markdown="1">
-六个后端按固定顺序各自回答"这一次我接不接"，`CUSTOM_ALL_REDUCE_MAX_SIZES` 这张表（H100 8 卡 256 KB、6 卡 512 KB、4 卡 32 MB、2 卡 64 MB）决定交接点；`NCCL_SYMM_MEM_ALL_REDUCE_CONFIG` 定义 custom AR 的优势区间：8 卡 (16 KB, 128 KB)、4 卡 (16 KB, 512 KB)。
+原文 /inference-communication-small-all-reduce-bypassing-nccl.html。8 卡 TP decode 每层两次 128 KB（8 × 8192 × 2 B）的 all_reduce，搬数据只要 0.5 到 2 µs，其余全是固定开销。custom all-reduce 把 NCCL ring 的 14 次握手变成 2 次，FlashInfer 用 NVSwitch 多播连这 2 次也不要。对照的是 NCCL 默认的 ring，数字按调优常数推算，不是实测。
 </aside>
 
 <!-- v -->
@@ -722,35 +794,90 @@ decode 每层两次一百多 KB 的 all_reduce，主要是固定开销和串行�
 
 ### flag 同步：start 与 end 为什么要两组
 
-![custom all-reduce 的 flag 同步：barrier_at_start 与 barrier_at_end](/img/in-post/inference-communication-custom-all-reduce-and-kv-transfer-flag-barrier-steps.svg){: style="max-height: 460px"}
+![custom all-reduce 的 flag 同步：barrier_at_start 与 barrier_at_end](/img/in-post/inference-communication-flag-barrier-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /inference-communication-custom-all-reduce-and-kv-transfer.html 三.2，原文里这张图可以逐步播放。world_size = 4、block 0，进入时 _flag = 6：start 用 7、end 用 8。每个 rank 写一行、读一列；rank 2 迟到时其余三列卡在残留的 5。rank 0 先进 barrier_at_end 写 8：若与 start 共用数组，会把 rank 2 还没读到的 7 盖成 8，rank 2 永远自旋，所以要两组计数器。一次调用 _flag 加 2，start 里残留的是 f − 2。
+原文 /inference-communication-small-all-reduce-bypassing-nccl.html 三.2，原文里这张图可以逐步播放。world_size = 4、block 0，进入时 _flag = 6：start 用 7、end 用 8。每个 rank 写一行、读一列；rank 2 迟到时其余三列卡在残留的 5。rank 0 先进 barrier_at_end 写 8：若与 start 共用数组，会把 rank 2 还没读到的 7 盖成 8，rank 2 永远自旋，所以要两组计数器。一次调用 _flag 加 2，start 里残留的是 f − 2。
 </aside>
 
 <!-- v -->
 
-### KV 传输：8 张网卡并行还是挤一张
+### FlashInfer one-shot：数据到了就是信号
 
-![KV 传输的账：8 张网卡并行 3.4 ms，挤到一张 27 ms](/img/in-post/inference-communication-kv-transfer-budget.svg){: style="max-height: 440px"}
+![FlashInfer one-shot：4 张卡各写一次多播地址，在自己显存的接收区里等齐后相加](/img/in-post/inference-communication-fi-oneshot-slots.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /inference-communication-small-all-reduce-bypassing-nccl.html 第四章。写一次多播地址，交换机送到每张卡的接收区；接收区事先填成 −0.0，变了就说明数据到了，不用单独交换 flag。消息更大时，PyTorch 对称内存让交换机把和算好再返回。
+</aside>
+
+<!-- v -->
+
+### 每次调用由谁做：按消息大小
+
+![按消息大小看 TP all_reduce 落到哪个后端（8×H100）](/img/in-post/inference-communication-backend-by-size.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文 /inference-communication-small-all-reduce-bypassing-nccl.html 第五章。八个后端按固定顺序判断接不接。8 卡 H100、vLLM 0.35.0 默认：128 KB 以内 FlashInfer one-shot，到 512 KB two-shot，到 64 MB torch 对称内存，再大 PyNccl。custom all-reduce（8 卡 < 256 KB）在 FlashInfer 用不了或开了 VLLM_BATCH_INVARIANT 时接手。紧跟 RMSNorm 的 all_reduce 默认融合成一个 kernel，不经过这条链。
+</aside>
 
 <!-- v -->
 
 
-### 要点
+### 要点与误区
 
-- 不能用在梯度同步上：只能节点内、地址要固定、消息上限 8 MB，而 25 MB bucket 在带宽账上
-
-<!-- v -->
-
-
-### 常见误区
-
-- 「custom all-reduce 在所有小消息上都赢」——vLLM 记下的 8 卡基准里，2K–16K 是 NCCL 对称内存更快，优势区间只有 (16 KB, 128 KB)
+- 不能用在梯度同步上：消息小、一台机器、地址固定、只求和、出错就重启，五个前提一条都不满足
+- 「vLLM 的小消息都走 custom all-reduce」——8 卡 H100 默认先归 FlashInfer，看启动日志里实际启用的后端
 
 ---
 
-## 08 · MoE 的通信：prefill 是网卡带宽的账，decode 是发起速率的账
+## 10 · 推理侧的通信（下）：KV cache 跨机传输
+
+**4096 token 是 1.25 GiB：8 张网卡 3.4 ms，挤到一张 27 ms**
+
+![KV 传输的账：8 张网卡并行 3.4 ms，挤到一张 27 ms](/img/in-post/inference-communication-kv-transfer-budget.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文 /inference-communication-kv-cache-transfer-across-machines.html。Llama-3-70B 每 token 320 KB，TP8 每 rank 160 MiB，一张 400 Gb/s 网卡约 3.4 ms，不到 prefill 本身的 3%。纯 β 的点对点账。
+</aside>
+
+<!-- v -->
+
+### 为什么不用 NCCL
+
+![为什么 KV 传输不用 NCCL：成员变化与失败隔离](/img/in-post/inference-communication-why-not-nccl.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第四章。对端随时变、不求和、不能打扰正在跑的计算、出错不能连累别的请求，四条 NCCL 都做不到，单边 RDMA 都满足。
+</aside>
+
+<!-- v -->
+
+### 两边卡数不同：按 KV head 对应
+
+![异构 TP 下的 KV head 映射（8 个 KV head）](/img/in-post/inference-communication-kv-head-mapping.svg){: style="max-height: 440px"}
+
+<!-- v -->
+
+### 一个请求从头到尾：decode 侧来读
+
+![NixlConnector 一个请求的生命周期：1～3 握手，4～7 prefill，8～17 decode 侧读取、通知、开始生成](/img/in-post/inference-communication-nixl-request-timeline.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文第五章。默认 pull：decode 侧 READ，读完自动通知，prefill 侧数够所有读的 rank 才释放；没有心跳则 30 s 租约到期收回。也可以由 prefill 侧来写（push）：NixlPushConnector 或 MooncakeConnector。
+</aside>
+
+<!-- v -->
+
+
+### 传得慢，先查什么
+
+- 走了哪条路：UCX 退到 `tcp` / `cuda_copy`、经主机内存中转，都不报错，只是慢
+- 每张卡是不是用了自己的网卡（`topo -mp`、`UCX_NET_DEVICES`）
+- 对照 `ib_write_bw --use_cuda`：低一两成正常，低一倍以上就是走错了路
+
+---
+
+## 11 · MoE 的通信：网卡带宽与发起速率
 
 **decode 逐份直写 = 1024 条 7.4 KB 消息——IBGDA 让 warp 自己发**
 
@@ -826,7 +953,9 @@ flowchart LR
 
 ### 要点
 
-- NCCL 的 all_to_all 在 decode 不够用：CPU proxy 每条消息一次响应
+- NCCL 的 all_to_all 在 decode 不够用：先交换份数、CPU 等一次，录不进 CUDA Graph；发送都由一个 CPU 线程提交
+- DeepEP V2 把 normal 与 low-latency 合成一个接口，底座换成 NCCL 的 GIN
+- vLLM 的 `auto` 不会选 DeepEP：多台机器要自己指定
 
 <!-- v -->
 
@@ -837,18 +966,22 @@ flowchart LR
 
 ---
 
-## 两本账在八篇里
+## 两本账在各篇里
 
 | 篇 | 带宽的账 β | 延迟的账 α |
 |---|---|---|
 | 01 | ring 带宽项与 n 无关 | 延迟项随 n 线性；拐点 nαβ |
-| 02 | 单向 450 GB/s、PCIe 78%、整机 9 倍 | 路径等级 PIX / PXB / SYS |
-| 03 | 上限 min(NIC, PCIe) | IB 单向约 1 µs、TCP RTT 约 20–50 µs；0 拷贝 |
-| 04 | LL 50% / LL128 94% / Simple 100% 载荷 | ring 510 步 vs tree 24 步 |
-| 05 | bucket 25 MiB | 1000 次 vs 1 次差 1000 倍 |
-| 06 | 曲线右端、参考线 | 曲线左端、六类 hang |
-| 07 | KV 传输 3.4 ms | custom AR 14 → 2 步 |
-| 08 | prefill 去重 7 → 3.2 | decode 发起速率、IBGDA |
+| 02 | 单向 450 GB/s、PCIe 78% | 路径等级 PIX / PXB / SYS |
+| 03 | 上限 min(NIC, PCIe) | IB 单向约 1 µs；0 拷贝 |
+| 04、05 | LL 50% / LL128 94% / Simple 100% | ring 510 步 vs tree 24 步 |
+| 06 | bucket 25 MiB | 1000 次 vs 1 次差 1000 倍 |
+| 07 | 曲线右端、参考线 | 曲线左端 |
+| 09、10 | KV 传输 3.4 ms | 握手 14 → 2 → 0 次 |
+| 11 | prefill 去重 7 → 3.2 | decode 发起速率 |
+
+<aside class="notes" markdown="1">
+08（卡住与出错）不算账，查的是谁没到。
+</aside>
 
 ---
 
@@ -862,30 +995,29 @@ flowchart LR
 - 「Ring 是 all_reduce 的最优算法」——只在带宽账上
 - 「`work.wait()` 阻塞 CPU」——只是 stream 等 event
 - 「NCCL kernel 很长 = 带宽不够」——是在等 straggler
-- 「所有 rank 停在 all_reduce 是 NCCL 的 bug」——找 culprit
+- 「所有 rank 停在 all_reduce 是 NCCL 的 bug」——找没到的 rank
 - 「MoE decode 通信是纯延迟问题」——3/4 是字节，瓶颈是发起速率
 {: .fragments}
 
 ---
 
-## 八个出口
+## 带走这几条
 
 | 篇 | 一个公式 / 一个数 |
 |---|---|
 | 01 | $$T_{ring} = 2(n-1)\alpha + \frac{2(n-1)}{n}\frac{S}{\beta}$$；$$S^* = n\alpha\beta$$ |
-| 02 | NVLink 单向 300 / 450 / 900；PCIe 5.0 x16 64 GB/s；NDR 50 |
-| 03 | 拷贝 2 / 1 / 0 次；IB 单向约 1 µs；上限 min(NIC, PCIe) |
-| 04 | 决策在 init；LL 50% / LL128 94%；tree 2⌈log₂n⌉ |
-| 05 | NCCL stream 等 event、wait() 等 end event；watchdog 10 分钟 |
-| 06 | 左 α 右 β；90% 平台 ≈ 9 S_knee；Flight Recorder |
-| 07 | 128 KB：约 17 → 10 µs（对照传统 ring，模型推算）；14 步握手 → 2 次 barrier；KV 320 KB / token |
-| 08 | 去重 7 → 3.2；decode 487 µs，3/4 是字节 |
+| 02、03 | NVLink 单向 300 / 450 / 900；NDR 50；拷贝 2 / 1 / 0 次 |
+| 04、05 | T = lat + S / (1000 × bw)；LL 50% / LL128 94% |
+| 06 | `wait()` 是 stream 等 end event；watchdog 10 分钟 |
+| 07、08 | 左 α 右 β，90% 平台 ≈ 9 倍拐点；找没到的 rank |
+| 09、10 | 128 KB 约 17 → 10 µs（模型推算）；KV 320 KB / token |
+| 11 | 去重 7 → 3.2；decode 487 µs，3/4 是字节 |
 
 ---
 
 ## 下一步
 
-- **往上**：《大规模训练工程》——这些原语怎么组成 DP / TP / PP / EP；《大模型推理系统揭秘》——TP decode 与 PD 分离里的 custom AR 与 KV 传输
+- **往上**：《大规模训练工程》——这些原语怎么组成 DP / TP / PP / EP；《大模型推理系统揭秘》——TP decode 的 all_reduce 后端与 PD 分离的 KV 传输
 - **往下**：《GPU Kernel 工程》——通信 kernel 也是 kernel
 - **实践**：comm-probe 在任何新机器上跑一遍
 - 原文总纲：`/communication-and-interconnect-for-ai-infra.html`；通关自测在系列总结

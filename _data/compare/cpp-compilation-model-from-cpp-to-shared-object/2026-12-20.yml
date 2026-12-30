@@ -1,0 +1,34 @@
+# 去掉的内容去了哪里 for /versions/cpp-compilation-model-from-cpp-to-shared-object/2026-12-20/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "四个阶段、链接、编译选项表"
+    status: 合并
+    to: "[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)第二章"
+    why: "例子换成只用 `int` 的三个小文件，从头用到尾。"
+  - item: "`Device.h` 里 Java 没有的记号"
+    status: 挪走
+    to: "[《读 C++ 源码需要的语法》](/cpp-syntax-for-reading-source.html)"
+    why: "语法统一在 01 讲。"
+  - item: "前向声明什么时候够用、`extern` 与全局变量"
+    status: 合并
+    to: "[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)第三章"
+    why: "并进「头文件里放什么」和「改一个头文件，谁要重编」。"
+  - item: "修饰名逐段拆解、二进制工具箱"
+    status: 合并
+    to: "[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)第五章"
+    why: "跟着同一个 `add` 讲，工具收成一张表。"
+  - item: "加载时找库的顺序图"
+    status: 合并
+    to: "[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)第六章"
+    why: "按「启动时找库、填地址 → 找不到怎么修」重排。"
+  - item: "`import torch` 时的两种符号作用域"
+    status: 挪走
+    to: "[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)第三章"
+    why: "要先知道 PyTorch 有哪些库。"
+  - item: "同一块内存在新旧头文件下的两种解释"
+    status: 挪走
+    to: "[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)第二章"
+    why: "属于 ABI，那里有能跑的例子。"
+  - item: "手写 g++ 参数与 CMake 的对应"
+    status: 挪走
+    to: "[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)"
+    why: "CMake 统一在 03 讲。"

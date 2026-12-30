@@ -1,0 +1,14 @@
+# 去掉的内容去了哪里 for /versions/diffusion-inference-infra-series-recap-and-self-test/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "十篇的总览表"
+    status: 合并
+    to: "「十二篇各回答什么」"
+    why: "篇目和数字已变。"
+  - item: "有损优化与质量预算一条线"
+    status: 合并
+    to: "「画面变了，不等于变差」"
+    why: "去掉没有依据的 dB 门限。"
+  - item: "概念关系表"
+    status: 合并
+    to: "「两个根，和它们的关系」的图与说明"
+    why: "表和图内容相同。"

@@ -1,0 +1,18 @@
+# 改前 / 改后 for /versions/pytorch-communication-stack-processgroupnccl-and-streams/2026-12-29/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "第一章的七步清单"
+    status: 合并
+    to: "第四章「all_reduce 逐步读」"
+    why: "同一件事讲了两遍。"
+  - item: "第一章的对象表"
+    status: 挪走
+    to: "小结「一次 all_reduce 牵着的对象」"
+    why: "读到第一章时，表里的名字大多还没讲过。"
+  - item: "多 root 建组的正文"
+    status: 合并
+    to: "第二章的提示块"
+    why: "超过 128 个 rank 才会用到。"
+  - item: "对称内存 one-shot、two-shot 的细讲"
+    status: 挪走
+    to: "[《推理侧的通信（上）》](/inference-communication-small-all-reduce-bypassing-nccl.html)"
+    why: "那一篇用真实数值走了一遍。"
