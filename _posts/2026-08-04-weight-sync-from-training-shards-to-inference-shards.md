@@ -1,7 +1,7 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（03）：权重同步——从训练分片到推理分片"
+title: "RL 后训练基础设施（04）：权重同步——从训练分片到推理分片"
 subtitle: "Weight Synchronization: From Training Shards to Inference Shards"
 tags: [RL, verl, vLLM, Megatron, NCCL, AI, AI-Infra]
 catalog: true

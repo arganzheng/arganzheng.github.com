@@ -37,22 +37,22 @@ transition: slide
 flowchart LR
     subgraph P1["一步怎么跑"]
         direction TB
-        R1["01 一步的结构"] -- "同步 ①" --> R2["02 样本通路"]
-        R1 -- "同步 ②" --> R3["03 权重同步"]
+        R1["01 一步的结构"] -- "同步 ①" --> R2["03 样本通路"]
+        R1 -- "同步 ②" --> R3["04 权重同步"]
     end
     subgraph P2["放到卡上"]
         direction TB
-        R4["04 负载画像"] -- "记账" --> R5["05 系统形态"]
-        R5 -- "只有共置" --> R6["06 共置"]
-        R5 -- "只有异步" --> R7["07 异步"]
+        R4["05 负载画像"] -- "记账" --> R5["06 系统形态"]
+        R5 -- "只有共置" --> R6["07 共置"]
+        R5 -- "只有异步" --> R7["08 异步"]
     end
     subgraph P3["负载升级"]
         direction TB
-        R8["08 Agentic rollout"]
+        R8["09 Agentic rollout"]
     end
     subgraph P4["落地"]
         direction TB
-        R9["09 verl 源码"] --> R10["10 配置与排障"]
+        R9["11 verl 源码"] --> R10["12 配置与排障"]
     end
     P1 --> P2
     P2 --> P3
@@ -155,10 +155,10 @@ Driver 是执行 python main.py 的进程。两个 lengths Task 各借一个池�
 
 **三个作业用法相反、显存互斥，中间隔着两道墙**
 
-![一步 RL 的三个作业与两次同步：推理引擎、打分组件、训练器各自的组件和显存](/img/in-post/rl-step-anatomy-three-jobs.svg){: style="max-height: 420px"}
+![一步 RL 的三个作业与两次同步：推理引擎、打分组件、训练器各自的组件和显存](/img/in-post/rl-step-anatomy-from-one-prompt-to-two-syncs-three-jobs.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文 /rl-step-anatomy-rollout-reward-train.html。
+原文 /rl-step-anatomy-from-one-prompt-to-two-syncs.html。
 生成是 serving 作业（decode，受 HBM 带宽限制，按序列数扩展），打分是 prefill 形态的前向或外部服务，训练是受算力限制的分布式训练步。同步 ① 样本进训练器，8B 推理场景最少约 0.5 GB、verl 实存 3.3–5.0 GB；同步 ② 新权重回推理引擎，verl 的 FSDP 训练侧默认按 fp32 发，4N 字节。一步里产生十样东西：同一批 token 上挂着三份 logprob（采样时的、重算的、参考模型的）；唯一按 token 数线性增长、又放不下的是 KV。这一步写成程序时由单控制器指挥三个作业，见「单控制器与 worker 组」子页。
 </aside>
 
@@ -166,7 +166,7 @@ Driver 是执行 python main.py 的进程。两个 lengths Task 各借一个池�
 
 ### 一步的时间线与两道墙
 
-![GRPO 严格 on-policy 的一步](/img/in-post/rl-step-anatomy-grpo-step-timeline.svg){: style="max-height: 420px"}
+![GRPO 严格 on-policy 的一步](/img/in-post/rl-step-anatomy-from-one-prompt-to-two-syncs-grpo-step-timeline.svg){: style="max-height: 420px"}
 
 墙 ①（t2）训练器等样本生成并打完分；墙 ②（t3）推理引擎等新权重
 
@@ -207,7 +207,7 @@ flowchart LR
 控制面与数据面逐步分离：先集中控制，再拿掉样本，最后拿掉逐步驱动
 
 <aside class="notes" markdown="1">
-原文 /rl-step-anatomy-rollout-reward-train.html#三编程模型从多控制器到控制面与数据面分离。
+原文 /rl-programming-model-separating-control-plane-and-data-plane.html。
 控制面：谁决定下一步做什么；数据面：张量走哪条路。多控制器里每个 rank 两者兼任。单控制器把控制集中到 driver，但样本仍随调用经过 driver（一步约 14 GB），每次调用还是一个同步点。之后两步依次拆掉这两个代价。权重从单控制器起就不经过 driver。到 ④ 时 driver 接近控制面，但仍是命令式、按步推进的，不像 SDN、Kubernetes 那样下发一次期望状态就不管。
 </aside>
 
@@ -224,7 +224,7 @@ flowchart LR
 | 改流程 | 改每个 rank 的代码 | 控制器：只改作业流 |
 
 <aside class="notes" markdown="1">
-原文 /rl-step-anatomy-rollout-reward-train.html#1-多控制器控制面与数据面合一。
+原文 /rl-programming-model-separating-control-plane-and-data-plane.html#二多控制器控制面与数据面合一。
 多控制器是预训练的写法：torchrun 每卡一个进程，跑同一份脚本，靠 rank 分工、集合通信交换数据。DeepSpeed-Chat 在每个 rank 上建 `DeepSpeedRLHFEngine`（actor、ref、critic、reward），用 Hybrid Engine 每步把 actor 在 ZeRO-3 训练布局与推理布局之间切换。多控制器没有退出：TRL v1.21.0 的 `GRPOTrainer` 仍是这种写法，适合单机、只训 actor 的场景。大规模 RL 框架（verl、OpenRLHF、NeMo RL、slime、AReaL）都是单控制器管作业流、组内保留 SPMD。
 </aside>
 
@@ -243,7 +243,7 @@ flowchart LR
 代价两个：数据经过控制器、每次调用是一个同步点
 
 <aside class="notes" markdown="1">
-原文 /rl-step-anatomy-rollout-reward-train.html#2-单控制器控制面集中到-driver。
+原文 /rl-programming-model-separating-control-plane-and-data-plane.html#三单控制器控制面集中到-driver。
 HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank 判断角色）在 RL 里每加一个角色、换一种算法都要重写 rank 逻辑；单控制器把作业流放在 driver 里，每个作业的分布式计算留在各自的 worker 组里。对组的一次调用由 `@register(dispatch_mode=...)` 展开：`ONE_TO_ALL` 广播、`make_nd_compute_dataproto_dispatch_fn(mesh_name)` 按 device mesh 的数据并行切再收回；只在 rank 0 执行用 `execute_mode=Execute.RANK_ZERO`。共置是训练进程（actor、ref 加一个推理引擎的句柄）与推理引擎进程在同一张卡上轮流用显存；分离是给 rollout 单开一个池。两个代价由下一篇的样本通路处理：TransferQueue 让调用里只传键与标签，server 模式让生成常驻。
 </aside>
 
@@ -261,7 +261,7 @@ HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank
 | 数据回不回控制进程 | 只有 `collect()` 才回 | 阶段 ② 每次调用都回 |
 
 <aside class="notes" markdown="1">
-原文 /rl-step-anatomy-rollout-reward-train.html#2-单控制器控制面集中到-driver。
+原文 /rl-programming-model-separating-control-plane-and-data-plane.html#三单控制器控制面集中到-driver。
 相同的是分层：控制集中在一个进程，执行分散在一组进程，资源向下一层要（cluster manager ↔ Ray placement group）。不同有三处：一次组调用相当于 Spark 2.4 的 barrier 执行模式，组内 rank 必须同时在场；worker 组常驻权重和优化器状态，不能像 Executor 那样动态增减；阶段 ② 的单控制器相当于每步对整批样本 `collect()` 再切回去，「样本离开 driver」就是改成 driver 只拿键或引用。
 </aside>
 
@@ -280,13 +280,13 @@ HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank
 | NeMo RL v0.8.0 | 默认经过控制器，可选 TransferQueue | 同步，或 `async_grpo_train` |
 
 <aside class="notes" markdown="1">
-原文 /rl-step-anatomy-rollout-reward-train.html#5-主流框架走到了哪一步。
+原文 /rl-programming-model-separating-control-plane-and-data-plane.html#六主流框架走到了哪一步。
 权重各家都在 worker 组之间直连。verl 的时间线：v0.5.0 引入 AgentLoop 与 server 化的异步 rollout，v0.7.0 起 rollout 默认 server 模式，v0.8.0 引入带 TransferQueue 的 sync trainer（发布说明原话 "decouple control flow and data flow in the single controller"），v0.9.0 把 V1 trainer 设为默认，v0.10.0 起只剩它。AReaL：v0.5.0 从 SPMD 改为单控制器，v0.5.1 加入 `RTensor`。NVIDIA：NeMo-Aligner（多控制器 actor + PyTriton 服务）停止维护，改用 Ray 上的单控制器 NeMo RL。slime 一步只有 `generate`、`train`、`update_weights` 三次调用，控制器最薄。
 </aside>
 
 ---
 
-## 02 · 样本通路：调用里只传键
+## 03 · 样本通路：调用里只传键
 
 **样本张量不随调用走：调用里只传键与标签，按 GRPO 组取样**
 
@@ -353,7 +353,7 @@ HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank
 
 ---
 
-## 03 · 权重同步：从训练分片到推理分片
+## 04 · 权重同步：从训练分片到推理分片
 
 **「谁持有完整模型」比链路快慢重要——分片直写和增量同步都不需要**
 
@@ -432,7 +432,7 @@ flowchart LR
 
 ---
 
-## 04 · 负载画像：FLOP、字节、秒三本账
+## 05 · 负载画像：FLOP、字节、秒三本账
 
 **FLOP 训练占一半、时间上生成占四分之三；全步 MFU 13%**
 
@@ -469,7 +469,7 @@ flowchart LR
 
 ---
 
-## 05 · 系统形态：同一张账上的三种交换
+## 06 · 系统形态：同一张账上的三种交换
 
 **同步分离比共置更差；异步 ≈ 共置 − 长尾**
 
@@ -497,7 +497,7 @@ flowchart LR
 
 <!-- v -->
 
-## 05 · separate_async：训练器不等长尾
+## 06 · separate_async：训练器不等长尾
 
 **只取已完成的组，按提交步从旧到新；长尾跨过权重同步续接。**
 {: .concl}
@@ -510,7 +510,7 @@ flowchart LR
 
 <!-- v -->
 
-## 05 · colocate_async：取够就中断，训练后续接
+## 06 · colocate_async：取够就中断，训练后续接
 
 **同一组卡轮流用：取够 B 个组就 abort + sleep，没生成完的下一步续接。**
 {: .concl}
@@ -523,7 +523,7 @@ flowchart LR
 
 ---
 
-## 06 · 共置：两次显存换手搬多少字节
+## 07 · 共置：两次显存换手搬多少字节
 
 **让渡切换 < 3%，真实代价是挤掉的 KV 池**
 
@@ -578,7 +578,7 @@ fp32 参数、梯度各 16.4 GB，Adam 状态 32.8 GB 只在 update_actor 期间
 
 ---
 
-## 07 · 异步：样本在三处偏离当前策略
+## 08 · 异步：样本在三处偏离当前策略
 
 **样本在三处偏离当前策略；修正要的是 logprob 的份数**
 
@@ -647,7 +647,7 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 
 ---
 
-## 08 · Agentic rollout：rollout 变成分布式系统
+## 09 · Agentic rollout：rollout 变成分布式系统
 
 **500 任务 = 8 万次容器执行、1300–1800 并发沙箱**
 
@@ -683,7 +683,7 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 
 ---
 
-## 09 · verl 源码导读：一步在 verl 里走一整圈
+## 11 · verl 源码导读：一步在 verl 里走一整圈
 
 **一步走一整圈：样本进训练器、权重回推理引擎，四类进程三条链路**
 
@@ -702,7 +702,7 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 
 ---
 
-## 10 · 配置、可观测与排障：全步 MFU 瀑布
+## 12 · 配置、可观测与排障：全步 MFU 瀑布
 
 **reward 平台的排查顺序：数据 → 版本 → 异步 → 实现**
 

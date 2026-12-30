@@ -1,7 +1,7 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（09）：verl 源码导读——从一个 GRPO 配置追到每个 worker"
+title: "RL 后训练基础设施（11）：verl 源码导读——从一个 GRPO 配置追到每个 worker"
 subtitle: "Reading verl: From One GRPO Config to Every Worker"
 tags: [RL, verl, Ray, vLLM, FSDP, Source Code, AI, AI-Infra]
 catalog: true
@@ -33,7 +33,7 @@ flowchart TB
         C2["<b>入口：从配置到 trainer（第二章）</b><br/>• 一条命令<br/>• main_ppo<br/>• PPOTrainer 的初始化"]
         C3["<b>单控制器：RayWorkerGroup 与 @register（第三章）</b><br/>• 三个类<br/>• @register 做什么<br/>• 代价与绕开它的地方"]
         C4["<b>资源池与共置（第四章）</b><br/>• ResourcePoolManager<br/>• placement group<br/>• create_colocated_worker_cls"]
-        C5["<b>hybrid worker（第五章）</b><br/>• ActorRolloutRefWorker 的三层<br/>• @register 方法与前八篇的对应<br/>• 引擎的边界"]
+        C5["<b>hybrid worker（第五章）</b><br/>• ActorRolloutRefWorker 的三层<br/>• @register 方法与前面各篇的对应<br/>• 引擎的边界"]
         C6["<b>rollout server（第六章）</b><br/>• RolloutReplica 与 LLMServerManager<br/>• 负载均衡与客户端<br/>• sleep / wake 的调用链"]
         C2 -- "trainer 初始化时建 worker 组" --> C3
         C3 -- "worker 组落到哪些卡" --> C4
@@ -193,12 +193,12 @@ Table: verl 里的十三类对象：住在哪个进程、谁创建、活多久�
 
 | 章 | 内容 | 对应前文 |
 |---|---|---|
-| 二 | 入口：配置到 trainer | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#三编程模型从多控制器到控制面与数据面分离)的编程模型 |
-| 三 | 单控制器：`RayWorkerGroup` 与 `@register` | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#三编程模型从多控制器到控制面与数据面分离) |
+| 二 | 入口：配置到 trainer | [《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html)的编程模型 |
+| 三 | 单控制器：`RayWorkerGroup` 与 `@register` | [《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html) |
 | 四 | 资源池与共置：worker 怎样落到卡上 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 五 | hybrid worker：`ActorRolloutRefWorker` 与 model engine | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 六 | rollout server：实例、负载均衡、sleep / wake | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
-| 七 | 一步的数据流：`_step_once` 的九个阶段 | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)、[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html) |
+| 七 | 一步的数据流：`_step_once` 的九个阶段 | [《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)、[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html) |
 | 八 | 权重同步：checkpoint engine 的三条路 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
 | 九 | 样本通路与异步：TransferQueue、replay buffer、agent loop | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
 | 十 | 对照：slime 与 AReaL 在哪里分道 | — |
@@ -255,7 +255,7 @@ main_ppo.main(config)
 
 ### 1. 三个类
 
-`verl/single_controller/` 只有几个文件，是 HybridFlow 编程模型（[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#三编程模型从多控制器到控制面与数据面分离)）的全部实现：
+`verl/single_controller/` 只有几个文件，是 HybridFlow 编程模型（[《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html)）的全部实现：
 
 | 文件 | 内容 |
 |---|---|
@@ -407,7 +407,7 @@ ActorRolloutRefWorker（verl/workers/engine_workers.py）        —— 角色�
 
 `ActorRolloutRefWorker.init_model()`（`@register(ONE_TO_ALL)`，每个 worker 并行执行）：先建 ref（若有，配置从 actor 派生、MTP 强制关）、再建 actor（`TrainingWorker(config)` → `engine.initialize()` 建 FSDP 模型与优化器，然后设 loss）、接着建 rollout 句柄、最后建 checkpoint engine——**server 模式下这里不启动 vLLM**，只是 `ServerAdapter`（`vllm_rollout/vllm_rollout.py`）对象记下 `replica_rank / rollout_rank`，真正的 server 由 `LLMServerManager` 在 `_setup` 的后半段起（第六章），起好后 `_ensure_server_handle()` 按名字（`vllm_server_<replica>_<node>`）找到它。
 
-### 3. `@register` 方法与前八篇的对应
+### 3. `@register` 方法与前面各篇的对应
 
 | 方法 | 分发 | 做什么 | 对应 |
 |---|---|---|---|
@@ -418,9 +418,9 @@ ActorRolloutRefWorker（verl/workers/engine_workers.py）        —— 角色�
 | save_model_to_cpu / restore_model_from_cpu（DetachActorWorker） | ONE_TO_ALL | decoupled PPO 的 π_prox 快照 | [《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) |
 | execute_checkpoint_engine(method) | DP_COMPUTE（不等结果） | 转发给 checkpoint engine（prepare / init_process_group / finalize） | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
 
-Table: @register 方法的分发方式与前八篇的对应
+Table: @register 方法的分发方式与前面各篇的对应
 
-「分发」一列的 `ONE_TO_ALL`、`nd_compute` 是[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#三编程模型从多控制器到控制面与数据面分离)里单控制器的分发方式；`data` 参数在 v1 里是 `KVBatchMeta`，张量由 worker 按键自取。
+「分发」一列的 `ONE_TO_ALL`、`nd_compute` 是[《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html)里单控制器的分发方式；`data` 参数在 v1 里是 `KVBatchMeta`，张量由 worker 按键自取。
 
 ### 4. 引擎的边界
 
@@ -767,7 +767,7 @@ Table: verl 源码索引
 
 ### 3. 下一篇
 
-代码追完，剩下的是把前九篇变成决策与运维，五个问题：
+代码追完，剩下的是把前面各篇变成决策与运维，五个问题：
 
 1. 给定模型、GPU 数与任务形态，按什么顺序推出系统形态、配比、两套并行配置、同步方式；
 2. 跑起来后全步 MFU 怎么算、损失拆到哪几项；

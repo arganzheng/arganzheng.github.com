@@ -1,7 +1,7 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（07）：异步与 off-policy——把同步的墙拆掉之后要补什么"
+title: "RL 后训练基础设施（08）：异步与 off-policy——把同步的墙拆掉之后要补什么"
 subtitle: "Asynchrony and Off-Policy: What You Owe After Tearing Down the Synchronization Wall"
 tags: [RL, verl, AReaL, GRPO, Distributed Training, AI, AI-Infra]
 catalog: true
@@ -78,7 +78,7 @@ flowchart TB
 
 **说明**：
 
-- 底图是[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)的三个作业加两次同步；异步形态下同步 ① 多了样本缓冲。
+- 底图是[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)的三个作业加两次同步；异步形态下同步 ① 多了样本缓冲。
 - 偏离 1（时间）：推理引擎的权重副本是 $$\theta_{t-k}$$，训练器已经是 $$\theta_t$$。
 - 偏离 2（实现）：推理引擎的 $$\log \pi_{rollout}$$ 与训练器重算的 $$\log \pi_{train}$$ 不同，同步形态下也存在。
 - 偏离 3（筛选）：过期 drop、DAPO 过滤、失败组淘汰改变了进入训练的样本分布。

@@ -1,7 +1,7 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（10）：配置、可观测与排障——从一张卡的比例到一条 hang 的排查"
+title: "RL 后训练基础设施（12）：配置、可观测与排障——从一张卡的比例到一条 hang 的排查"
 subtitle: "Configuration, Observability and Troubleshooting for RL Post-Training Systems"
 tags: [RL, verl, vLLM, Observability, Distributed Training, AI, AI-Infra]
 catalog: true
@@ -30,13 +30,13 @@ updated: 2026-12-29
 
 它们在 reward 曲线上长得一样。十分钟内区分它们，靠的不是这十分钟里的机智，是开训前采集了哪些信号。
 
-前九篇讲了一步怎么跑（[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)、[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)、[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）、这一步的账（[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)）、把这一步放到卡上的三种形态（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）、多了环境的生成作业（[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)）和代码（[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)）。这一篇把它们变成两件可以照着做的事：**开训前**——给定模型、GPU 数、任务形态，按固定顺序推出系统形态、配比、两套并行配置、同步方式与异步参数，算出全步 MFU 的预期值并逐项拆解损失，为 RL 特有的状态设计 checkpoint，决定要不要为确定性付吞吐的代价，在真实部署上做一轮冒烟检查（同步校验、一致性基线、确定性回归、恢复与告警演练），列出必须采集的指标；**开训后**——一张故障表，每一类只有 RL 系统才有的故障（跨引擎的 NCCL hang、同步中途的 OOM、sleep 之后的静默错误、训推差异导致的 reward 崩塌、沙箱泄漏、Ray 对象存储溢出）的信号与排查路径，以及回到开头那十分钟的排查顺序。引擎对平台的要求接在配置推导之后：形态和配比定了，向平台要哪些资源也就定了。
+前面各篇讲了一步怎么跑（[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)、[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)、[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）、这一步的账（[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)）、把这一步放到卡上的三种形态（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）、多了环境的生成作业（[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)）和代码（[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)）。这一篇把它们变成两件可以照着做的事：**开训前**——给定模型、GPU 数、任务形态，按固定顺序推出系统形态、配比、两套并行配置、同步方式与异步参数，算出全步 MFU 的预期值并逐项拆解损失，为 RL 特有的状态设计 checkpoint，决定要不要为确定性付吞吐的代价，在真实部署上做一轮冒烟检查（同步校验、一致性基线、确定性回归、恢复与告警演练），列出必须采集的指标；**开训后**——一张故障表，每一类只有 RL 系统才有的故障（跨引擎的 NCCL hang、同步中途的 OOM、sleep 之后的静默错误、训推差异导致的 reward 崩塌、沙箱泄漏、Ray 对象存储溢出）的信号与排查路径，以及回到开头那十分钟的排查顺序。引擎对平台的要求接在配置推导之后：形态和配比定了，向平台要哪些资源也就定了。
 
 本篇的核心问题：
 
 > **凌晨两点告警：reward 曲线从上升变成平台，步时间没变，没有报错。十分钟内你要判断是 staleness 涨了、是训推不一致、是某个沙箱池挂了导致 reward 全为零、还是权重同步漏了一部分参数。你需要的每一个信号，在开训前有没有采集？[^q0]**
 
-版本：verl v0.10.0（`docs/advance/determinism.md`、`skip_manager.rst`、`rl_insight.md`、`grafana_prometheus.md`、`checkpoint.rst`；`trainer/ppo/metric_utils.py`）、vLLM v0.35.0。数字沿用前八篇的场景。
+版本：verl v0.10.0（`docs/advance/determinism.md`、`skip_manager.rst`、`rl_insight.md`、`grafana_prometheus.md`、`checkpoint.rst`；`trainer/ppo/metric_utils.py`）、vLLM v0.35.0。数字沿用前面各篇的场景。
 
 ## 一、总览
 

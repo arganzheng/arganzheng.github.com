@@ -1,7 +1,7 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（06）：共置——训练器与推理引擎在同一组 GPU 上共存"
+title: "RL 后训练基础设施（07）：共置——训练器与推理引擎在同一组 GPU 上共存"
 subtitle: "Colocation: Handing GPU Memory Back and Forth Between Trainer and Rollout Engine"
 tags: [RL, verl, vLLM, FSDP, CUDA, AI, AI-Infra]
 catalog: true
