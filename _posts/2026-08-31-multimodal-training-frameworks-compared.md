@@ -25,13 +25,13 @@ updated: 2026-12-29
 
 ## 一、总览
 
-本文按**一个训练步的路径**来组织。第二章先把三个框架共同的骨架拿出来：十个环节、同一行加噪公式、三个配置对象；第三到五章各沿这条骨架走一个框架，三章互相独立，可以只读关心的那一个；第六章处理训练之外的一环：权重怎样从 Hugging Face 进来、怎样回去；第七章把十个环节摊成一张对照表；第八章从对照里归纳出分歧点，给出选型表。
+本文按**一个训练步的路径**来组织。第二章先说三个框架相同的骨架和不同的几处，再看三种配置对象；第三到五章各沿这条骨架走一个框架，三章互相独立，可以只读关心的那一个；第六章处理训练之外的一环：权重怎样从 Hugging Face 进来、怎样回去；第七章把十个环节摊成一张对照表；第八章从对照里归纳出分歧点，给出选型表。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：从共同骨架出发，三个框架各走一遍，再汇到权重转换、逐环节对照与选型
 flowchart TB
-    C2["<b>一个训练步的共同骨架（第二章）</b><br/>• 十个环节，比 LLM 多出编码、加噪、EMA、采样验证<br/>• 同一行加噪公式，三个配置对象"]
+    C2["<b>共同的骨架与三种配置对象（第二章）</b><br/>• 十个环节、加噪公式都相同<br/>• 同一个任务，写在三种配置对象里"]
     subgraph FW["三个框架各走一遍（第三至五章）"]
         direction TB
         C3["<b>torchtitan（第三章）</b><br/>• 通用训练步，FLUX 只加一个 preprocess_inputs<br/>• 编码器每步现算，FSDP、HSDP、CP"]
@@ -61,7 +61,7 @@ flowchart TB
 
 **说明**：
 
-- **一个训练步的共同骨架**：一个训练步的十个环节，三个框架的加噪与 loss 并排放在一起，再看同一个训练任务在三个框架里写在哪个配置对象的哪个字段（[第二章](#二一个训练步的共同骨架)）。
+- **共同的骨架与三种配置对象**：骨架相同，差异在哪几处；再看同一个训练任务在三个框架里写在哪个配置对象的哪个字段（[第二章](#二共同的骨架与三种配置对象)）。
 - **torchtitan**：通用训练器加一个预处理：构建顺序、一步的代码、并行、验证与 checkpoint（[第三章](#三torchtitan通用训练器加一个预处理)）。
 - **Megatron-Bridge**：配方、provider 与 step 函数，编码离线（[第四章](#四megatron-bridge配方provider-与-step-函数)）。
 - **diffusers**：一个脚本加 accelerate，EMA 与主进程采样验证（[第五章](#五diffusers一个脚本加-accelerate)）。
@@ -84,7 +84,7 @@ Table: 三个框架的定位对照
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 一个训练步的共同骨架 | LLM 与生成模型的一步<br/>三个框架的加噪与 loss<br/>三个配置对象 |
+| 二 | 共同的骨架与三种配置对象 | 十个环节与三家的差异<br/>三个配置对象 |
 | 三 | torchtitan | 构建顺序<br/>`preprocess_inputs` 与通用的训练步<br/>并行：FSDP、HSDP、CP<br/>验证、checkpoint 与 EMA |
 | 四 | Megatron-Bridge | 配方与 `ConfigContainer`<br/>provider<br/>`forward_backward_func` 与 step 函数<br/>离线编码与 Energon<br/>Qwen3-VL 的冻结开关<br/>验证与 checkpoint |
 | 五 | diffusers | `main(args)` 的结构<br/>循环体<br/>冻结编码器与精度<br/>EMA 与验证<br/>accelerate 的并行 |
@@ -96,91 +96,18 @@ Table: 三个框架的定位对照
 
 Table: 本文的章节安排
 
-## 二、一个训练步的共同骨架
+## 二、共同的骨架与三种配置对象
 
-### 1. LLM 训练的一步与生成模型训练的一步
+### 1. 骨架相同：十个环节，同一行加噪公式
 
-LLM 训练的一步只有五个环节：取一批 token、前向、交叉熵 loss、反向、优化器更新；每隔一段时间存 checkpoint、算一次验证 loss。[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)在 Megatron-LM、DeepSpeed 与 torchtitan 里对照的就是这五个环节。文生图与视频生成的一步多出四个：
+生成模型的一个训练步有十个环节：取数据、冻结编码、加噪、前向、loss、反向、优化器、EMA、验证、checkpoint。逐项的说明，以及三个框架加噪与 loss 的代码，在[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)的[「一个训练步的十个环节」](/multimodal-training-workload-anatomy-and-cost-ledger.html#二一个训练步的十个环节)一章。本篇看三家的差异，落在这几处：
 
-| # | 环节 | LLM 训练里 | 生成模型训练里多了什么 |
-|---:|---|---|---|
-| 1 | 取数据 | 一串整数 | 像素或预先算好的 latent 与文本嵌入，见[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html) |
-| 2 | 冻结编码 | 无 | T5、CLIP、VAE 编码器，放法见[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html) |
-| 3 | 采时间步、加噪 | 无 | 每个样本随机取 $$\sigma$$，$$x_t = (1-\sigma)x_0 + \sigma\varepsilon$$ |
-| 4 | 前向 | Transformer | DiT，多两个输入：时间步与文本条件 |
-| 5 | loss | 交叉熵 | 对 $$\varepsilon - x_0$$ 的 MSE，可按 $$\sigma$$ 加权 |
-| 6 | 反向 | 相同 | 相同 |
-| 7 | 优化器 | 相同 | 相同 |
-| 8 | EMA | 无 | 每步对参数做一次滑动平均，见[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html) |
-| 9 | 验证 | 验证 loss | 验证 loss 说明不了生成质量，要真的采样出图，见[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html) |
-| 10 | checkpoint | 相同 | 相同，另有 Hugging Face 格式的进出 |
+1. **冻结编码放在哪**：训练卡上每步现算，还是离线算好；
+2. **加噪与 loss 归谁管**：模型的预处理方法、step 函数，还是用户脚本；
+3. **EMA 与采样验证有没有**：Megatron-Bridge 都没有，它只算验证 loss；torchtitan 两样都有，`flux_dev` 都没打开，而且验证时不会换上 EMA 权重；diffusers 的脚本都有采样验证，EMA 是 SDXL 等脚本有、FLUX 脚本没有；
+4. **反向、优化器与 checkpoint**：各自沿用训练 LLM 的那一套，torchtitan 是 FSDP2 与 [DCP](# "tip: Distributed Checkpoint，PyTorch 的分布式 checkpoint：每个 rank 写自己那一片，加载时可以按新的切分重排。")，Megatron 是分布式优化器与 `torch_dist` 格式，diffusers 用 accelerate 包装的 DDP、DeepSpeed 或 FSDP。
 
-Table: 一个训练步的十个环节：LLM 与生成模型的对照
-
-**说明**：
-
-1. **第 6、7、10 项与 LLM 训练相同**，三个框架在这几项上沿用各自 LLM 那一套：torchtitan 的 FSDP2 与 [DCP](# "tip: Distributed Checkpoint，PyTorch 的分布式 checkpoint：每个 rank 写自己那一片，加载时可以按新的切分重排。")，Megatron 的分布式优化器与 `torch_dist` 格式，accelerate 包装的 DDP / DeepSpeed / FSDP；
-2. **第 2、3、5 项是本文的主线**：三个框架的分歧主要在第 2 项放哪、第 3 和 5 项归谁管；
-3. **第 8 项的采样验证与第 9 项 EMA，Megatron-Bridge 都没有**，它只算验证 loss；torchtitan 两样都有，`flux_dev` 都没打开，而且验证时不会换上 EMA 权重；diffusers 的脚本都有采样验证，EMA 是 SDXL 等脚本有、FLUX 脚本没有。
-
-### 2. 加噪与 loss：三个框架是同一行公式
-
-第 3、5 项在三个框架里的代码：
-
-<div class="code-tabs" data-labels="torchtitan|Megatron-Bridge|diffusers" markdown="1">
-
-```python title="torchtitan/models/flux/model.py：FluxModel.preprocess_inputs（v0.5.0，节选）"
-with torch.no_grad(), torch.device(image_encodings.device):
-    noise = torch.randn_like(image_encodings)
-    timesteps = torch.rand((batch_size,))
-    sigmas = timesteps.view(-1, 1, 1, 1)
-    latents = (1 - sigmas) * image_encodings + sigmas * noise
-    ...
-    target = pack_latents(noise - image_encodings)
-# loss 在通用的 training_engine.py 里：
-# loss, self.loss_metrics = self.loss_fn(pred, labels, **loss_kwargs)
-```
-
-```python title="megatron/bridge/diffusion/common/flow_matching/flow_matching_pipeline.py：FlowMatchingPipeline.step（v0.8.0，节选）"
-sigma, timesteps, sampling_method = self.sample_timesteps(batch_size, device)
-noise = torch.randn_like(latents, dtype=torch.float32)
-noisy_latents = self.noise_schedule.forward(latents.float(), noise, sigma)
-...
-model_pred = self.model_adapter.forward(model, inputs)
-target = noise - latents.float()
-weighted_loss, average_weighted_loss, ... = self.compute_loss(
-    model_pred, target, sigma, batch
-)
-```
-
-```python title="examples/dreambooth/train_dreambooth_flux.py：训练循环（v0.44.0，节选）"
-noise = torch.randn_like(model_input)
-u = compute_density_for_timestep_sampling(
-    weighting_scheme=args.weighting_scheme, ...
-)
-indices = (u * noise_scheduler_copy.config.num_train_timesteps).long()
-timesteps = noise_scheduler_copy.timesteps[indices].to(device=model_input.device)
-sigmas = get_sigmas(timesteps, n_dim=model_input.ndim, dtype=model_input.dtype)
-noisy_model_input = (1.0 - sigmas) * model_input + sigmas * noise
-...
-target = noise - model_input
-loss = torch.mean(
-    (weighting.float() * (model_pred.float() - target.float()) ** 2).reshape(
-        target.shape[0], -1
-    ),
-    1,
-)
-```
-
-</div>
-
-**说明**：
-
-1. **三行公式一样**：都是 $$x_t = (1-\sigma)x_0 + \sigma\varepsilon$$、目标 $$\varepsilon - x_0$$、逐元素平方误差。Megatron-Bridge 的 `noise_schedule` 是 `LinearInterpolationSchedule`，`forward` 里就是 `(1.0 - sigma) * x0 + sigma * x1`；
-2. **不同的是 $$\sigma$$ 怎样采**：torchtitan 是 `torch.rand`，均匀；Megatron-Bridge 的 FLUX 默认 logit-normal（均值 0、标准差 1，`flow_shift` 1.0），每个 micro batch 以 10% 的概率整批改用均匀，Wan 预训练是标准差 1.5、`flow_shift` 2.5、整批改均匀的概率 20%；diffusers 由 `--weighting_scheme` 选，默认 `none` 就是均匀。时间步分布对系统没有代价，它只改变学到什么，细节在[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)；
-3. **同一行代码归谁管不同**：torchtitan 写在模型类的预处理方法里，Megatron-Bridge 写在用户传进训练循环的 step 函数里，diffusers 写在脚本的 `for` 循环里。后面三章就是沿着这条线走。
-
-### 3. 配置写在哪：三个配置对象
+### 2. 配置写在哪：三个配置对象
 
 同一个 FLUX.1-dev 训练任务，在三个框架里写在三种对象上：
 
@@ -192,11 +119,10 @@ loss = torch.mean(
 2. **Megatron-Bridge 的并行度写在模型上**：`model` 字段是一个 provider（第四章），`tensor_model_parallel_size`、`context_parallel_size` 是它的字段，和层数、宽度放在一起；没有冻结编码一项，因为编码在训练之前就做完了；加噪与 loss 不在 `ConfigContainer` 里，由命令行的 `--step_func flux_step` 选；
 3. **diffusers 的并行不在脚本参数里**：脚本只认 `accelerator` 对象，DDP、DeepSpeed 还是 FSDP 由 `accelerate config` 生成的配置文件决定；五个组件（transformer、VAE、两个文本编码器、调度器）都从 `--pretrained_model_name_or_path` 指向的一个目录读。
 
-### 4. 小结
+### 3. 小结
 
-1. **生成模型训练的一步比 LLM 多四个环节**：冻结编码、采时间步加噪、EMA、采样验证；反向、优化器与 checkpoint 和 LLM 训练相同。
-2. **三个框架的加噪与 loss 是同一行公式**，不同的是 $$\sigma$$ 的分布与这行代码归谁管：模型的预处理方法、step 函数、用户脚本。
-3. **配置对象的形状反映了分工**：torchtitan 一个 dataclass 管全部，Megatron-Bridge 把并行度放在模型 provider 上、把训练目标交给 step 函数，diffusers 把并行交给 accelerate。
+1. **三个框架的骨架与加噪公式相同**，差别在冻结编码放在哪、这一步的代码归谁管、EMA 与采样验证有没有。
+2. **配置对象的形状反映了分工**：torchtitan 一个 dataclass 管全部，Megatron-Bridge 把并行度放在模型 provider 上、把训练目标交给 step 函数，diffusers 把并行交给 accelerate。
 
 ## 三、torchtitan：通用训练器加一个预处理
 
@@ -794,7 +720,7 @@ Table: 按任务选框架
 
    <details markdown="1">
    <summary>答案</summary>
-   加噪都是 $$x_t = (1-\sigma)x_0 + \sigma\varepsilon$$，目标都是 $$\varepsilon - x_0$$，loss 都是 MSE。不同的是 $$\sigma$$ 的分布：torchtitan 均匀（`torch.rand`）；Megatron-Bridge 的 FLUX 是 logit-normal（均值 0、标准差 1，每个 micro batch 以 10% 的概率整批改均匀），Wan 预训练是标准差 1.5、`flow_shift` 2.5、整批改均匀的概率 20%；diffusers 由 `--weighting_scheme` 选，默认均匀。详见[第二章](#二一个训练步的共同骨架)。
+   加噪都是 $$x_t = (1-\sigma)x_0 + \sigma\varepsilon$$，目标都是 $$\varepsilon - x_0$$，loss 都是 MSE。不同的是 $$\sigma$$ 的分布：torchtitan 均匀（`torch.rand`）；Megatron-Bridge 的 FLUX 是 logit-normal（均值 0、标准差 1，每个 micro batch 以 10% 的概率整批改均匀），Wan 预训练是标准差 1.5、`flow_shift` 2.5、整批改均匀的概率 20%；diffusers 由 `--weighting_scheme` 选，默认均匀。详见[第二章](#二共同的骨架与三种配置对象)。
    </details>
 
 2. 在 Megatron-Bridge 里训 FLUX，反向传播是谁调的？step 函数返回什么？
@@ -833,6 +759,6 @@ Table: 按任务选框架
    </details>
 
 [^q0]: 编码器：torchtitan 放在训练卡上每步现算，T5 按 block 用 FSDP 分片、CLIP 与 VAE 每卡一份；Megatron-Bridge 的 FLUX 与 Wan 在训练前离线算好，训练进程不加载编码器，Qwen3-VL 的 ViT 在模型里、用 provider 的 `freeze_*` 开关冻结；diffusers 放在训练卡上，只有一个 prompt 时编码一次后删掉，FLUX.2 的脚本还有 `--offload`、`--fsdp_text_encoder`、`--remote_text_encoder`。数据管线：torchtitan 用 HF datasets 流式读 WebDataset，在 CPU 上解码裁剪；Megatron-Bridge 用 Energon（WebDataset 加索引），Wan 在线打包；diffusers 读图像目录或 HF datasets。并行：torchtitan 的 FLUX 有 FSDP、HSDP、CP 三种；Megatron-Bridge 有数据并行（分布式优化器）、TP、SP、PP、CP、EP，可以全部组合；diffusers 由 accelerate 决定，只有数据并行一维（DDP、DeepSpeed ZeRO、FSDP）。详见[第三章](#三torchtitan通用训练器加一个预处理)、[第四章](#四megatron-bridge配方provider-与-step-函数)、[第五章](#五diffusers一个脚本加-accelerate)。
-[^q1]: torchtitan：`Trainer.train` → `Trainer.train_step` → `TrainingEngine.forward_backward`（先调 `FluxModel.preprocess_inputs`：`preprocess_data` 编码，`torch.rand` 采 σ 加噪，CP 切分；再 `FluxModel` 前向，`MSELoss`，`backward`）→ `optim_step`（优化器、学习率调度、EMA）→ `save_checkpoint`（DCP）→ `FluxValidator.validate`，后两步和 EMA 要在配方里配上才有。Megatron-Bridge：`run_recipe.py` → `pretrain` → `setup`（`provide_distributed_model`）→ `train` → `train_step` → Megatron-Core 的 `forward_backward_func` → 每个 micro batch 调 `FluxForwardStep.__call__`（`flux_data_step`，`FlowMatchingPipeline.step`，返回 `masked_next_token_loss`）→ 分布式优化器 step → `evaluate_and_print_results`、`save_checkpoint`（torch_dist）。diffusers：`train_dreambooth_flux.py` 的 `main(args)` → `accelerator.prepare` → 循环里 `accelerator.accumulate`（`vae.encode`，`compute_density_for_timestep_sampling`，`FluxTransformer2DModel` 前向，MSE，`accelerator.backward`，`optimizer.step`）→ `accelerator.save_state` → 主进程 `log_validation`。详见[第二章](#二一个训练步的共同骨架)、[第七章](#七逐环节对照)。
+[^q1]: torchtitan：`Trainer.train` → `Trainer.train_step` → `TrainingEngine.forward_backward`（先调 `FluxModel.preprocess_inputs`：`preprocess_data` 编码，`torch.rand` 采 σ 加噪，CP 切分；再 `FluxModel` 前向，`MSELoss`，`backward`）→ `optim_step`（优化器、学习率调度、EMA）→ `save_checkpoint`（DCP）→ `FluxValidator.validate`，后两步和 EMA 要在配方里配上才有。Megatron-Bridge：`run_recipe.py` → `pretrain` → `setup`（`provide_distributed_model`）→ `train` → `train_step` → Megatron-Core 的 `forward_backward_func` → 每个 micro batch 调 `FluxForwardStep.__call__`（`flux_data_step`，`FlowMatchingPipeline.step`，返回 `masked_next_token_loss`）→ 分布式优化器 step → `evaluate_and_print_results`、`save_checkpoint`（torch_dist）。diffusers：`train_dreambooth_flux.py` 的 `main(args)` → `accelerator.prepare` → 循环里 `accelerator.accumulate`（`vae.encode`，`compute_density_for_timestep_sampling`，`FluxTransformer2DModel` 前向，MSE，`accelerator.backward`，`optimizer.step`）→ `accelerator.save_state` → 主进程 `log_validation`。详见[第二章](#二共同的骨架与三种配置对象)、[第七章](#七逐环节对照)。
 [^q2]: diffusers 训练的就是 Hugging Face 上那个类，`save_pretrained` 直接是原格式。torchtitan 用 `FluxStateDictAdapter`：改名，把融合的 `qkv` 与 single block 的 `linear1` 按 `[3072, 3072, 3072, 12288]` 拆成 `to_q`、`to_k`、`to_v`、`proj_mlp`，最后一层 adaLN 的 shift 与 scale 对调；`initial_load_in_hf` 与 `last_save_in_hf` 控制进出。Megatron-Bridge 用 `MegatronModelBridge` 的映射表，FLUX、Wan 用 `convert_checkpoints.py import / export`，VLM 可直接从 HF 目录加载，训练中 `also_save_hf_checkpoint` 另存一份；导出只含 DiT，要和原 pipeline 的其余组件拼回去。交错的原因：TP 沿 dim 0 等分 `linear_qkv`，按 query group 交错成 `[4 个 q 头, k, v] × 8` 之后，TP 4 的每一段正好是两个完整的组，各 rank 的 attention 互不依赖；首尾相接存放的话，rank 0、1 全是 q，rank 2 是 q 与 k 各一截，rank 3 是 k 的后半与全部 v，没法算。FSDP 的分片只是存储，前向前收齐，所以 torchtitan 不需要对齐。详见[第六章](#六hugging-face-权重怎样进出)。
 [^q3]: Megatron-Bridge 适合模型放不进一张卡做前向反向的任务：大规模 VLM（Qwen3-VL 235B 配方 256 卡）、MoE（要 EP 与 PP）、视频 DiT（Wan 14B 一条序列 TP 2 × CP 4 用满 8 卡），代价是上手成本最高，扩散配方没有 EMA 与采样验证、默认不做 CFG 置空。torchtitan 适合单机到几台机、FSDP 能放下的文生图预训练（12B DiT FSDP 8 每卡约 22 GiB）与读懂机制、试验 PyTorch 原生并行，代码短，EMA 与采样验证现成（默认关），但 FLUX 没有 TP、PP。diffusers 适合微调、LoRA、DreamBooth，冻结编码器的省显存开关最全、输出直接可用，只有数据并行一维，全量微调 12B 要 ZeRO-2 以上。详见[第八章](#八分歧点与选型)。

@@ -709,7 +709,7 @@ def _deepstack_process(self, hidden_states, visual_pos_masks, visual_embeds):
 | A. 第一阶段 | merger | 1 倍：16.4 | 3 倍：3.0 | 线性 2 倍、attention 3 倍：138.8 | 158 TFLOPs | 62% |
 | B. 冻结 ViT | merger + 语言模型 | 1 倍：16.4 | 3 倍：3.0 | 3 倍：200.8 | 220 TFLOPs | 87% |
 | C. 全量 | 全部 | 3 倍：49.2 | 3 倍：3.0 | 3 倍：200.8 | 253 TFLOPs | 100% |
-| D. 冻结语言模型 | ViT + merger | 3 倍：49.2 | 3 倍：3.0 | 线性 2 倍、attention 3 倍：138.8 | 191 TFLOPs | 75% |
+| D. 冻结语言模型 | ViT + merger | 3 倍：49.2 | 3 倍：3.0 | 线性 2 倍、attention 3 倍：138.8 | 191 TFLOPs | 76% |
 
 Table: Qwen3-VL-8B 四种冻结组合的每样本算量（按公式估算，与《负载画像》同口径）
 

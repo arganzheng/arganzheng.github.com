@@ -301,7 +301,7 @@ FSDP2 对根模块默认不在前向后重新分片，冻结模块没有反向�
 <aside class="notes" markdown="1">
 冻结在源码里只改一个布尔值 `requires_grad=False`：autograd 不建图、Megatron 的 DDP 不分配梯度 buffer、优化器参数组不收它，都在构造时推出，所以换阶段要重建。
 漏关一个参数不报错：torchtitan 的 VAE 编码不在 `no_grad` 里，编码那一刻每卡多存约 15 GiB 激活，整步峰值高约 3 GiB。
-四种冻结组合（三张图）：只训 merger 158 T（62%），冻结 ViT 220 T，冻结语言模型约 191 T（75%）。
+四种冻结组合（三张图）：只训 merger 158 T（62%），冻结 ViT 220 T，冻结语言模型约 191 T（76%）。
 </aside>
 
 <!-- v -->
