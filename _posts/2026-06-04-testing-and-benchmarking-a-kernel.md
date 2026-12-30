@@ -238,7 +238,7 @@ TORCH_LIBRARY_IMPL(my_ops, CUDA, m) {
 **说明**：
 
 - [两段注册](#op-schema)写在文件末尾，`.so` 一加载就执行。第一段声明 schema，[第二段](#op-impl)把 CUDA 实现挂上去。schema 里的 `float` 对应 C++ 的 `double`。
-- **会改动的参数要写成 `Tensor!`**。vLLM 的写法是 `rms_norm(Tensor! result, Tensor input, Tensor? weight, float epsilon) -> ()`，输出写进 `result`。漏写感叹号，编译器会以为输入没变，可能把后面的读提到前面去。
+- **会改动的参数要写成 `Tensor!`**。vLLM 的写法是 `rms_norm(Tensor! result, Tensor input, Tensor? weight, float epsilon) -> ()`，输出写进 `result`。漏写感叹号，编译器会以为输入没变，可能把后面的读提到前面去。这种写法由 Python 侧先分配好输出，方便反复用同一块显存。它没有返回值，连 fake 都不用写。
 - [先检查输入](#op-checks)，不支持的类型直接报错。算出一个错的结果比报错糟糕得多。
 - [行数为 0 时提前返回](#op-empty)，grid 为 0 的发射是非法的。
 
@@ -683,7 +683,7 @@ for (long long row = blockIdx.x; row < rows; row += gridDim.x) {
 | 工具 | 查什么 | 为什么比数值查不出来 | 要不要关缓存分配器 |
 |---|---|---|---|
 | `memcheck`（默认） | 越界、没对齐的访问；加 `--leak-check full` 还查没释放的显存 | 多读到的是相邻的数据，或者没用上 | 要 |
-| `racecheck` | shared memory 上的竞争，不查全局显存 | 这一次没撞上 | 不用 |
+| `racecheck` | shared memory 上的竞争，也就是 [WAW、WAR、RAW](# "tip: 写后写、读后写、写后读：同一地址被两个线程访问，至少一次是写，中间没有同步，结果取决于谁先到")；不查全局显存 | 这一次没撞上 | 不用 |
 | `initcheck` | 读了没写过的全局显存 | 里面恰好是 0 | 要 |
 | `synccheck` | `__syncthreads()` 这类同步用错，比如只有一部分线程会走到 | 行为没有定义，这张卡上可能照常跑完 | 不用 |
 
@@ -768,6 +768,8 @@ m = Timer(stmt="torch.ops.my_ops.rms_norm(x, w, 1e-6)",
           globals={"x": x, "w": w}).blocked_autorange(min_run_time=1.0)
 print(m.median * 1e6, "us, iqr", m.iqr * 1e6)     # iqr：中间一半结果的宽度
 ```
+
+要并排看几个结果，用同一个包里的 `Compare` 排成表。
 
 vLLM 的 `benchmarks/kernels/benchmark_layernorm.py` 也用 CPU 时钟加同步，再取平均。kernel 有几十微秒以上，这样够用。
 
@@ -920,6 +922,7 @@ if __name__ == "__main__":
         sys.exit(1 if confirmed else 0)
 ```
 
+- **[中位数和 p90](#bench-quantiles)** 由 `do_bench` 给出，它每次都会冲 L2，单位是毫秒。
 - **[对手](#bench-baseline)**是 `torch.compile` 过的 `F.rms_norm`，不是 eager。
 - **[交替](#bench-alternate)**：每轮先测对手再测自己，5 轮取中位数。
 - **[`spread`](#bench-spread)**：5 轮里最慢比最快多百分之几。它比你要分清的差距还大，这组结果就不能用。
