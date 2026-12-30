@@ -1436,7 +1436,7 @@ CHECK_THRESHOLDS = {
 
 ### 4. 动手：一个最小的门禁
 
-把上面几点合起来，一百行以内就能写出来。阈值用 Megatron 那个脚本的算法，方向上慢了就拦、快了只提醒：
+把上面几点合起来，一百行以内就能写出来。阈值用 Megatron 那个脚本的算法，方向上慢了就拦、快了只提醒。脚本在 [`operator-engineering/performance-gate/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-engineering/performance-gate)，同目录的 `demo.sh` 跑出下面的输出：
 
 ```python title="perf_gate.py（完整脚本）"
 """一个最小的性能门禁：按机型存基线，阈值由重复运行的波动定，退化时以非零状态退出。

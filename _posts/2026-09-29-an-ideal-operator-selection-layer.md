@@ -690,7 +690,7 @@ Table: 现状与主张的逐项对照（现状一列为 vLLM v0.35.0 的事实�
 
 > **把主张落到一张真实的候选表上，部署者和插件作者能多做什么？[^q6]**
 
-选低比特线性层的 `mixed precision` 表来改，它就是 `qkv_proj` 用的那一张。候选照 v0.35.0 的 CUDA 表简化：七个留四个，条件只留形状和激活类型。[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#六自己写一个选择层)写过一个最小的选择层，已经能留下拒绝理由、禁用候选、点名要某一个；这里在它上面补有序名单、名字校验、插件的位置和契约。
+选低比特线性层的 `mixed precision` 表来改，它就是 `qkv_proj` 用的那一张。候选照 v0.35.0 的 CUDA 表简化：七个留四个，条件只留形状和激活类型。[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#六自己写一个选择层)写过一个最小的选择层，已经能留下拒绝理由、禁用候选、点名要某一个；这里在它上面补有序名单、名字校验、插件的位置和契约。完整脚本是 [`operator-engineering/ideal-selection-layer/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-engineering/ideal-selection-layer) 里的 `one_point_refactor.py`。
 
 ### 1. 改造前后各选中谁
 

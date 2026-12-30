@@ -714,7 +714,7 @@ NVTE_SCOPED_GIL_RELEASE({ nvte_quantize_v2(input.data(), out.data(), quant_confi
 >
 > 一个 1 × 128 的 scale 复制成 4 个 1 × 32 的。MXFP8 的 scale 只有指数，所以这时关掉「取 2 的幂」会直接报错。
 
-### 3. 第四章的麻烦还在不在
+### 3. 有记忆带来的麻烦，换一种 recipe 还在不在
 
 | 事情 | delayed | current | 按块、MXFP8 |
 |---|---|---|---|
