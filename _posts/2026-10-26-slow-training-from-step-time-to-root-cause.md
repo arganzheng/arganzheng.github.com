@@ -65,7 +65,7 @@ Table: 本文的章节安排
 - 一份 trace 怎样拆成七项损失，见[《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html#二七项各在时间线上什么样)；本篇从「哪一项变大了」接着往下追到机器和进程。
 - 渐渐变慢的六种常见原因（显存碎片、日志过多、数据源变慢、降频、checkpoint 变慢、主机内存泄漏），见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#5-渐渐变慢三天里从-12-秒到-135-秒)；本篇第七章讲这些都排除以后怎么办。
 - 慢卡的成因表和两种检测器，见[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html#三慢的卡定位是谁为什么慢)；本篇第三章直接用检测结果。
-- 通信本身慢，进[《NCCL 测试、调优与排查 hang》](/nccl-tests-tuning-and-debugging-hangs.html#九决策树)的「慢」那棵树；本篇第六章只负责判断该不该进。
+- 通信本身慢，进[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html#八慢的判别树)的「慢」那棵树；本篇第六章只负责判断该不该进。
 - 样本轻重不均的判别，见[《多模态训练的配置与排障》](/multimodal-training-configuration-and-troubleshooting.html#六常见问题的信号与排查路径)。
 
 ## 二、一步慢了多少，是什么形状
@@ -359,7 +359,7 @@ $$
 t = \frac{2 \times 7}{8} \times \frac{1\ \text{GB}}{50\ \text{GB/s}} = 35\ \text{ms}
 $$
 
-实测 40 ms，说明网络正常；实测 100 ms，就往下查。这个公式只对大张量有用。小张量的时间主要是启动延迟，要拿 `nccl-tests` 的实测值作参照，见[《NCCL 测试、调优与排查 hang》](/nccl-tests-tuning-and-debugging-hangs.html)。
+实测 40 ms，说明网络正常；实测 100 ms，就往下查。这个公式只对大张量有用。小张量的时间主要是启动延迟，要拿 `nccl-tests` 的实测值作参照，见[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)。
 
 ### 2. 传得慢，还是来得晚
 
@@ -408,7 +408,7 @@ done
 
 要看的是增量，不是绝对值：这些计数从驱动加载起一直累加。正常的机器增量应该是 0 或接近 0。
 
-确认通信本身慢以后，拓扑、算法和参数怎么查，见[《NCCL 测试、调优与排查 hang》](/nccl-tests-tuning-and-debugging-hangs.html#九决策树)。
+确认通信本身慢以后，拓扑、算法和参数怎么查，见[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html#八慢的判别树)。
 
 ## 七、主机
 

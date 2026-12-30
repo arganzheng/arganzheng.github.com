@@ -100,18 +100,18 @@ sequenceDiagram
   loop 每一步训练
     P->>P: ⑨ 发 NCCL kernel；proxy 线程自旋推进网卡，靠 flag 与内存序和 GPU 交接（第六、七章）
   end
-  P->>P: ⑩ 某次集合通信超时，watchdog 抛异常（第八章）
+  P->>P: ⑩ 某次集合通信超时，watchdog 写诊断文件后终止进程（第八章）
   P->>K: ⑪ std::abort → SIGABRT，进程结束，驱动回收资源（第八章）
   K-->>L: 子进程退出码 -6，torchrun 给其余 rank 发 SIGTERM（第八章）
 ```
 
 | 步骤 | 本文哪一章 | 后面哪篇展开 |
 |---|---|---|
-| ① 启动、环境变量 | 第二章 | 《nccl-tests、调优与排障》 |
-| ② ⑤ ⑧ 亲和与线程继承 | 第六章 | 《硬件互联》第六章、《NCCL 架构》 |
+| ① 启动、环境变量 | 第二章 | 《通信调优与排障（上）》 |
+| ② ⑤ ⑧ 亲和与线程继承 | 第六章 | 《硬件互联》第九章、《NCCL 架构》 |
 | ③ 缺页与 first touch | 第三章 | 《机器》第三章 |
-| ④ 共享内存 | 第五、九章 | 《NCCL 架构》、《nccl-tests、调优与排障》 |
-| ⑥ 注册与 memlock | 第四、九章 | 《RDMA 与 GPUDirect》第七章 |
+| ④ 共享内存 | 第五、九章 | 《NCCL 架构》、《通信调优与排障（上）》 |
+| ⑥ 注册与 memlock | 第四、九章 | 《RDMA 与 GPUDirect》第四章 |
 | ⑦ 跨进程传显存 | 第五章 | 《NCCL 架构》、《推理侧的通信》 |
 | ⑨ 自旋、不进内核、flag 与内存序 | 第二、六、七章 | 《NCCL 架构》、《推理侧的通信》、《MoE 的通信》 |
 | ⑩ ⑪ 超时、信号与退出 | 第八章 | 《PyTorch 通信栈》 |
@@ -129,8 +129,8 @@ Table: 一个 rank 一生中的各步：本文哪一章讲、后面哪篇展开
 **说明**：
 
 - **主线程**：跑 Python 训练循环，调用 `dist.all_reduce`，把 NCCL kernel 发到 GPU 上。
-- **NCCL 的 proxy 线程**：替 GPU 推进网卡，一直在轮询（[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)）；还有一个 proxy service 线程处理连接建立这类请求。
-- **NCCL 的 RAS 线程**：每个进程一个，线程名 `NCCL RAS`，和其他 rank 的 RAS 线程互相连着，汇报各 communicator 的状态，`ncclras` 命令查的就是它（[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)）。
+- **NCCL 的 proxy 线程**：替 GPU 推进网卡，一直在轮询（[《NCCL 架构（下）》的「proxy：跨机时谁来操作网卡」一章](/nccl-architecture-execution-how-one-all-reduce-runs.html#七proxy跨机时谁来操作网卡)）；还有一个 proxy service 线程处理连接建立这类请求。
+- **NCCL 的 RAS 线程**：每个进程一个，线程名 `NCCL RAS`，和其他 rank 的 RAS 线程互相连着，汇报各 communicator 的状态，`ncclras` 命令查的就是它（[《通信调优与排障（下）》](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html)）。
 - **PyTorch 的 watchdog 线程**：每个进程组一个，每秒检查一次集合通信有没有超时（[《PyTorch 通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)）。
 - **pid 与 tid**：进程号 pid，线程号 tid；主线程的 tid 等于 pid。NCCL 日志每行开头的 `hostname:pid:tid` 就是这两个号，靠 tid 能分出一行是主线程还是 proxy 线程打的。
 
@@ -159,7 +159,7 @@ flowchart TB
 
 **说明**：
 
-- **环境变量是继承的**：父进程的环境变量原样复制给子进程，所以在启动命令前 `export NCCL_DEBUG=INFO`，每个 rank 都能看到。mpirun 把变量带到别的机器要显式用 `-x`，这些在[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)里。
+- **环境变量是继承的**：父进程的环境变量原样复制给子进程，所以在启动命令前 `export NCCL_DEBUG=INFO`，每个 rank 都能看到。mpirun 把变量带到别的机器要显式用 `-x`，这些在[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)里。
 - **读取时机**：NCCL 在初始化时读参数并缓存，进程跑起来以后再改 `os.environ` 对已经初始化的 communicator 不起作用。要改，得在初始化之前改。
 - **用的是哪个 libnccl**：PyTorch wheel 自带一个 libnccl，系统里可能还装着另一个。`ldd` 或 `/proc/<pid>/maps` 里能看到进程实际加载的是哪个文件，版本不对时先查这里。
 - **`CUDA_VISIBLE_DEVICES`**：也是一个环境变量，CUDA 初始化时读，决定这个进程能看到哪几张 GPU、按什么顺序编号。
@@ -186,7 +186,7 @@ flowchart TB
 **说明**：
 
 - **只读文件就能回答的**：内存占用和锁住的量（`status`），地址空间里映射了什么（`maps`），打开了哪些文件和设备（`fd/`），memlock、fd 数这些上限（`limits`），每个线程在哪个核上、处于什么状态（`task/<tid>/stat`）。
-- **要看调用栈时**：[py-spy](# "tip: Python 程序的采样分析器，能不停进程打印每个线程的 Python 栈")、[gdb](# "tip: GNU 调试器，能附着到运行中的进程看 C/C++ 调用栈") 要「附着」到进程上读它的内存和寄存器，用的是 **ptrace** 系统调用。ptrace 受权限控制：一般只能附着自己的进程，`/proc/sys/kernel/yama/ptrace_scope` 可能进一步收紧；容器里还需要 `SYS_PTRACE` 权限（第九章）。py-spy 和 gdb 怎样看 hang 的栈，在[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)。
+- **要看调用栈时**：[py-spy](# "tip: Python 程序的采样分析器，能不停进程打印每个线程的 Python 栈")、[gdb](# "tip: GNU 调试器，能附着到运行中的进程看 C/C++ 调用栈") 要「附着」到进程上读它的内存和寄存器，用的是 **ptrace** 系统调用。ptrace 受权限控制：一般只能附着自己的进程，`/proc/sys/kernel/yama/ptrace_scope` 可能进一步收紧；容器里还需要 `SYS_PTRACE` 权限（第九章）。py-spy 和 gdb 怎样看 hang 的栈，在[《通信调优与排障（下）》](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html)。
 - **线程状态**：`R` 是在跑或在等核，`S` 是睡着等事件（可被信号打断），`D` 是在内核里等 I/O、不可打断。一个在自旋轮询的 proxy 线程总是 `R`，一个等锁的线程是 `S`。
 
 ## 三、拿到内存：虚拟地址怎样变成物理地址
@@ -364,7 +364,7 @@ CPU 访问内存要经过 MMU 翻译；设备做 DMA 时，也可以经过一个
 - **查不到不会缺页**：表里没有的地址，这次 DMA 直接被丢弃，内核日志里记一条 [DMAR](# "tip: DMA Remapping，Intel 对 IOMMU 地址翻译的叫法") fault，设备那边看到的是一个错误（网卡的完成队列报错、GPU 报 Xid）。和 CPU 的缺页不同，这里没有「补上一页再重来」的机制，这也是给设备用的内存要先钉住、先映射好的原因。
 - **例外**：有两种机制能让设备「缺页」。一种是 PASID / SVA（Shared Virtual Addressing），IOMMU 直接用某个进程的 CPU 页表，按进程区分，缺页时设备经 PCIe 的 PRI（Page Request Interface）请内核补页，主要用在 Intel DSA 这类加速器上。另一种是 mlx5 网卡的 ODP（On-Demand Paging），由网卡自己发现 MTT 缺项、找驱动补。本系列的 NCCL 路径两种都不用。
 - **隔离**：一块设备只能访问驱动给它映射过的物理页，写错地址也写不到别人的内存。虚拟机直通设备也靠它。
-- **对通信的影响**：设备之间直接 DMA 的 P2P 流量如果被强制送到 root complex 去查 IOMMU，就会变慢甚至不通。这和 [ACS](# "tip: Access Control Services：决定 PCIe switch 能不能直接转发设备之间的请求") 一起，在[《硬件互联》第二章](/hardware-interconnect-pcie-nvlink-and-topology.html#二pcielane代际root-complex-与-p2p)展开。
+- **对通信的影响**：设备之间直接 DMA 的 P2P 流量如果被强制送到 root complex 去查 IOMMU，就会变慢甚至不通。这和 [ACS](# "tip: Access Control Services：决定 PCIe switch 能不能直接转发设备之间的请求") 一起，在[《硬件互联》第六章](/hardware-interconnect-pcie-nvlink-and-topology.html#2-为什么跨-root-complex-的-p2p-可能不可用acs-与-iommu)展开。
 - **关掉或直通**：`iommu=pt`（passthrough）让主机上的设备 IOVA 直接等于物理地址，省掉翻译，IOMMU 本身仍然开着，可以留给要直通进虚拟机的设备用。
 
 实际部署时 IOMMU 的设置大致是这几种：
@@ -413,7 +413,7 @@ ls /sys/kernel/iommu_groups/ | wc -l       # IOMMU 分组数，0 表示没开
 
 - **虚拟地址不同**：两个进程把同一个文件映射在各自地址空间的不同位置，所以共享区里不能存指针，只能存「相对共享区开头的偏移」。
 - **NCCL 的用法**：同机两个 rank 之间走不了 P2P 时，[SHM transport](# "tip: NCCL 在同机 rank 之间经主机共享内存传数据的通道") 经 `/dev/shm` 里的共享 buffer 传数据；proxy 线程的操作池也放在 `/dev/shm/nccl-XXXXXX` 里。NCCL 用 `mkstemp` 在 `/dev/shm` 下建文件，`fallocate` 把它撑到需要的大小，再 `mmap`（[`src/misc/shmutils.cc`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/misc/shmutils.cc)）。
-- **P2P 不一定是 NVLink**：NCCL 的 P2P 指一张 GPU 直接读写同机另一张 GPU 的显存。有 NVLink 就走 NVLink；没有的话，两张卡在同一个 PCIe switch 下时走 PCIe。路径要绕到 CPU 的 root complex（比如跨 CPU socket），或者容器里两个 rank 互相看不到，才退到 SHM。判定规则在[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html#3-p2p-与-gdr-的-level-判定)。
+- **P2P 不一定是 NVLink**：NCCL 的 P2P 指一张 GPU 直接读写同机另一张 GPU 的显存。有 NVLink 就走 NVLink；没有的话，两张卡在同一个 PCIe switch 下时走 PCIe。路径要绕到 CPU 的 root complex（比如跨 CPU socket），或者容器里两个 rank 互相看不到，才退到 SHM。判定规则在[《NCCL 架构（上）》的「P2P 与 GDR 的判定」一节](/nccl-architecture-initialization-topology-channels-and-tuning-table.html#4-p2p-与-gdr-的判定)。
 - **大小受限**：`/dev/shm` 的容量是挂载时定的。Docker 默认只给 64 MB，NCCL 撑文件时就会失败，这是第九章容器限额里最常见的一条。
 - **共享区里的锁**：放在共享内存里的锁和计数器，要声明成进程间共享的（`PTHREAD_PROCESS_SHARED`），或者干脆用原子操作（第七章）。
 
@@ -494,7 +494,7 @@ sequenceDiagram
 - **逻辑核与超线程**：开了超线程（SMT，Simultaneous Multithreading，同时多线程）时，一个物理核对外是两个逻辑核，它们共用执行单元和缓存。`lscpu` 里的 CPU 编号都是逻辑核；`/sys/devices/system/cpu/cpu0/topology/thread_siblings_list` 列出和 0 号共用一个物理核的是谁。两个忙线程放在一对超线程上，各自只能拿到大约一半的算力。
 - **设亲和的几种方式**：命令行用 `taskset -c 0-31 <命令>`；按 NUMA 节点绑用 `numactl --cpunodebind=0 --membind=0 <命令>`（同时把内存分配限制在节点 0）；程序里用 `sched_setaffinity`；容器的 cpuset（第九章）是外面再套一层。
 - **继承**：新建的线程继承创建它的线程的亲和，子进程也继承父进程的。所以 NCCL 在初始化时临时切换亲和，这期间建出来的线程（比如 proxy 线程）就落在 GPU 附近的核上（[《机器》第三章](/gpu-server-how-the-parts-work-together.html#三cpu内存与-numa)）。
-- **NCCL 怎样读亲和**：NCCL 取进程当前亲和与 GPU 所在节点的核的交集，细节在[《硬件互联》第六章](/hardware-interconnect-pcie-nvlink-and-topology.html#六numa-与亲和)。
+- **NCCL 怎样读亲和**：NCCL 取进程当前亲和与 GPU 所在节点的核的交集，细节在[《硬件互联》第九章](/hardware-interconnect-pcie-nvlink-and-topology.html#九numa-与亲和)。
 
 ```bash title='看和设 CPU 亲和'
 taskset -cp <pid>                      # 进程当前允许的核
@@ -553,7 +553,7 @@ sequenceDiagram
 **说明**：
 
 - **进程内**：线程 1 拿着锁 A 等锁 B，线程 2 拿着锁 B 等锁 A。常见的版本是 Python 的 GIL（下一节）和某个 C++ 库里的锁：一个线程拿着 GIL 去等那把锁，另一个线程拿着那把锁、回调 Python 时要拿 GIL。
-- **跨 rank**：两个 rank 都先调用阻塞的 `recv` 等对方，再 `send`，谁也走不到 `send`；集合通信里各 rank 调用顺序不一致（rank 0 先 all_reduce A 再 B，rank 1 反过来），也是同一种「等待成环」。NCCL 的 group 语义怎样避免 send/recv 配对出错，在[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)。
+- **跨 rank**：两个 rank 都先调用阻塞的 `recv` 等对方，再 `send`，谁也走不到 `send`；集合通信里各 rank 调用顺序不一致（rank 0 先 all_reduce A 再 B，rank 1 反过来），也是同一种「等待成环」。NCCL 的 group 语义怎样避免 send/recv 配对出错，在[《NCCL 架构（下）》的「send 和 recv 要放进同一个 group」一节](/nccl-architecture-execution-how-one-all-reduce-runs.html#3-send-和-recv-要放进同一个-group)。
 - **看出来**：只在进程内互相等锁时，CPU 占用往往是 0（线程都睡着）；跨 rank 互相等通信时，GPU 上的通信 kernel 在自旋，`nvidia-smi` 的 GPU-Util 可以一直是 100%。两种都用 py-spy 或 gdb 看每个线程的栈，能看到它们各自停在哪个锁或哪个通信调用上。
 
 ### 3. GIL：Python 里同一时刻只有一个线程在跑字节码

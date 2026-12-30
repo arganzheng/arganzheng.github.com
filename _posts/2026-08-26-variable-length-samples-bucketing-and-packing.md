@@ -156,7 +156,7 @@ def smart_resize(h, w, factor=32, min_px=65536, max_px=16777216):
 |---|---:|---:|---:|---:|
 | 512² | 1,024 | 256 | 1.06 TFLOPs | 0.13 TFLOPs |
 | 1024² | 4,096 | 1,024 | 5.80 TFLOPs | 2.09 TFLOPs |
-| 1920×1080（缩放到 1088×1920） | 8,160 | 2,040 | 15.6 TFLOPs | 8.3 TFLOPs |
+| 1920×1080（缩放到 1088×1920） | 8,160 | 2,040 | 15.7 TFLOPs | 8.3 TFLOPs |
 | 2048² | 16,384 | 4,096 | 48.2 TFLOPs | 33.4 TFLOPs |
 
 Table: Qwen3-VL-8B 视觉编码器的 patch 数、token 数与前向算量（含 merger）
@@ -165,7 +165,7 @@ Table: Qwen3-VL-8B 视觉编码器的 patch 数、token 数与前向算量（含
 
 Megatron-Bridge 的 Energon 数据路径会收紧这个区间：`QwenVLTaskEncoder` 默认 `min_pixels=200704`、`max_pixels=1003520`，按上面的规则，1024² 和 2048² 都缩到 992²，变成 961 个 token。配方里改这两个值，就是在改每张图的 token 上限，也就是在改一个样本的最大算量。
 
-一条 VLM 样本可以有 0 到 10 张图（`max_num_images=10`），视觉 token 合计不超过 16,384（`max_visual_tokens=16384`），超了就整条跳过。所以同一个数据集里，一条 512 token 的纯文本对话和一条带三张 1024² 图的样本并存：前者全量训练约 22 TFLOPs，后者约 253 TFLOPs（第七章算），**差 11 倍以上**。
+一条 VLM 样本可以有 0 到 10 张图（`max_num_images=10`），视觉 token 合计不超过 16,384（`max_visual_tokens=16384`），超了就整条跳过。所以同一个数据集里，一条 512 token 的纯文本对话和一条带三张 1024² 图的样本并存：前者全量训练约 23.5 TFLOPs，后者约 253 TFLOPs（第七章算），**差近 11 倍**。
 
 ### 4. 同一张照片的三种结局
 
@@ -648,7 +648,7 @@ def varlen_attention(q, k, v, cu_seqlens):      # q, k, v: [T, D]
 
 | 包的组成 | $$\sum_i s_i^2$$ | attention 前向 | 线性层前向 | 合计前向 |
 |---|---:|---:|---:|---:|
-| 1 个 4096-token 样本 | 16,777,216 | 4.95 TFLOPs | 62.0 TFLOPs | 66.9 TFLOPs |
+| 1 个 4096-token 样本 | 16,777,216 | 4.95 TFLOPs | 62.0 TFLOPs | 67.0 TFLOPs |
 | 8 个 512-token 样本 | 2,097,152 | 0.62 TFLOPs | 62.0 TFLOPs | 62.6 TFLOPs |
 
 Table: Qwen3-8B 一包 4096 个 token 的语言模型前向算量：一个长样本与 8 个短样本
@@ -759,14 +759,14 @@ $$
 
 | 包 | 样本 | $$T$$ | $$\sum_i s_i^2$$ | patch 数 | 语言模型前向 | 视觉编码器前向 | 训练合计 |
 |---|---|---:|---:|---:|---:|---:|---:|
-| 图像包 | 1 个：3 张 1024² + 文字 | 4,096 | $$4096^2$$ | 12,288 | 66.9 T | 17.4 T | 253.0 T |
+| 图像包 | 1 个：3 张 1024² + 文字 | 4,096 | $$4096^2$$ | 12,288 | 67.0 T | 17.4 T | 253.0 T |
 | 文本包 | 8 个 512-token 对话 | 4,096 | $$8 \times 512^2$$ | 0 | 62.6 T | 0 | 187.8 T |
 
 Table: Qwen3-VL-8B 一包 4096 个 token、全量训练时两种包的算量（按公式估算，单位 FLOPs）
 
 **token 数相同，图像包的算量是文本包的 1.35 倍。**多出的 65 TFLOPs 里，52 TFLOPs 是视觉编码器的前向加反向，13 TFLOPs 是语言模型 attention 的差（一个长样本对 8 个短样本）。
 
-冻结视觉编码器时（例如只训 merger 的第一阶段），视觉编码器只做前向、不做反向，图像包多出的视觉部分从 52 降到 17 TFLOPs；语言模型的部分不变。冻结不消除不均，只改变它的大小。
+只冻结视觉编码器时（merger 与语言模型照常训练），视觉编码器只做前向、不做反向，图像包多出的视觉部分从 52 降到约 19 TFLOPs（ViT 前向 16.4，merger 仍按 3 倍算 3.0）；语言模型的部分不变。冻结不消除不均，只改变它的大小。
 
 ### 2. 8 卡上差多少
 
@@ -778,7 +778,7 @@ Table: Qwen3-VL-8B 一包 4096 个 token、全量训练时两种包的算量（�
 
 - 上半是一种按 token 数分配的结果（示意）：每张卡都是 4 包、16,384 个 token，图像包数从 1 到 4 不等，各卡算量 816 到 1,012 TFLOPs；H100 上按 MFU 0.4 算，最慢的卡 2.56 s，最快的 2.06 s；
 - 下半按算量分配：每张卡 2 个图像包、2 个文本包，都是 882 TFLOPs、2.23 s；
-- 两种分配的总算量相同，步时间由最慢的卡决定：前者 2.56 s，后者 2.23 s，**按 token 数分配多花 15% 的时间**，相当于各卡平均有约 13% 的时间在空等。
+- 两种分配的总算量相同，步时间由最慢的卡决定：前者 2.56 s，后者 2.23 s，**按 token 数分配多花 15% 的时间**，相当于各卡平均有约 13% 的时间在空等。15% 对应图里这一种分法；把 32 包随机分给 8 张卡，平均多花约 10%（第 7 节的脚本）。
 
 每卡只做 1 个 micro-batch 时更极端：只要 8 包里有一个图像包，步时间就是 253.0 TFLOPs 的时间，文本包的卡空等 26%。
 
@@ -837,16 +837,16 @@ Wan 的打包也只看 token 数。43,008 容量的包里：
 
 | 包 | token 数 | 一次前向（Wan2.1-14B） |
 |---|---:|---:|
-| 1 条 480p 81 帧 + 6 张 480p 图 | 42,120 | 1.91 PFLOPs |
-| 27 张 480p 图 | 42,120 | 1.07 PFLOPs |
+| 1 条 480p 81 帧 + 6 张 480p 图 | 42,120 | 1.92 PFLOPs |
+| 27 张 480p 图 | 42,120 | 1.08 PFLOPs |
 
 Table: Wan 两个 token 数相同的包的算量（按公式估算）
 
-**token 数完全相同，算量差 1.8 倍**，原因是视频那一段的 $$s^2$$。视频训练的步时间以分钟计，这个差别在 8 卡、64 卡上同样表现为快卡等慢卡。
+**token 数完全相同，算量差 1.8 倍**，原因是视频那一段的 $$s^2$$。视频训练一步要几秒到几十秒，这个差别在 8 卡、64 卡上同样表现为快卡等慢卡。
 
 ### 7. 练习：比较两种分配的各卡算量
 
-下面的脚本按第 1 节的公式估算每包算量，生成一份图文混合的样本分布，先在每个「卡」本地用 FFD 按 token 数装包，再比较两种分配：按包的顺序轮流分给各卡（只看 token），与按算量的 LPT。只需要 Python 标准库，可以在任何机器上跑。
+下面的脚本按第 1 节的公式估算每包算量，比较两种分配：按 token 数（各包 token 数相近，等于不看算量、谁先来谁先取），与按算量的 LPT。先用第 2 节的 16 个图像包加 16 个文本包，再用一份长短、图像大小都随机的图文混合样本，每张「卡」在本地用 FFD 装包。只需要 Python 标准库，可以在任何机器上跑。
 
 ```python title="pack_balance.py：按 token 数与按算量分配的各卡算量对比"
 import random
@@ -896,52 +896,87 @@ def ffd(samples, cap):
     return bins
 
 
-def by_order(costs, ranks, per_rank):
-    loads = [0.0] * ranks
-    for i, c in enumerate(costs[: ranks * per_rank]):
-        loads[i % ranks] += c
-    return loads
+def split_loads(costs, ranks, per_rank):
+    """按 token 数分配：各包 token 数相近，等于不看算量，按到来的次序每卡取 per_rank 包。"""
+    return [sum(costs[r * per_rank:(r + 1) * per_rank]) for r in range(ranks)]
 
 
 def lpt(costs, ranks, per_rank):
+    """按算量分配：从重到轻，每次给当前总算量最小、包数还没满的卡。"""
     loads, counts = [0.0] * ranks, [0] * ranks
-    for c in sorted(costs[: ranks * per_rank], reverse=True):
+    for c in sorted(costs, reverse=True):
         r = min((r for r in range(ranks) if counts[r] < per_rank), key=lambda r: loads[r])
         loads[r] += c
         counts[r] += 1
     return loads
 
 
-def report(name, loads):
-    tf = [x / 1e12 for x in loads]
-    print(f"{name:8s} max {max(tf):8.1f} TFLOPs  mean {statistics.mean(tf):8.1f}"
-          f"  std {statistics.pstdev(tf):6.1f}  idle {1 - statistics.mean(tf) / max(tf):.1%}")
+def report(name, by_token, by_cost):
+    """步时间由最重的卡决定，比较两种分配各步最重的卡。"""
+    extra = statistics.mean(max(t) / max(c) - 1 for t, c in zip(by_token, by_cost))
+    idle_t = statistics.mean(1 - statistics.mean(t) / max(t) for t in by_token)
+    idle_c = statistics.mean(1 - statistics.mean(c) / max(c) for c in by_cost)
+    print(f"{name}: 步时间多 {extra:.1%}，空等 {idle_t:.1%} -> {idle_c:.1%}")
 
 
-def main(steps=20, seed=0):
-    rng = random.Random(seed)
-    for step in range(steps):
-        packs = []
+def two_kinds(steps, rng):
+    """第 2 节的 16 个图像包 + 16 个文本包。"""
+    img = pack_cost([{"tokens": SEQ, "patches": [4096] * 3}])
+    txt = pack_cost([{"tokens": 512, "patches": []}] * 8)
+    # !ref fixed +1
+    n_img = [4, 3, 2, 2, 2, 1, 1, 1]             # 图里那种分法：每卡的图像包数
+    fixed = [n * img + (MB_PER_RANK - n) * txt for n in n_img]
+    costs = [img] * 16 + [txt] * 16
+    even = lpt(costs, RANKS, MB_PER_RANK)
+    report("图里的分法", [fixed], [even])
+    by_token = []
+    for _ in range(steps):
+        # !ref shuffle
+        rng.shuffle(costs)
+        by_token.append(split_loads(costs, RANKS, MB_PER_RANK))
+    report("随机分配  ", by_token, [even] * steps)
+
+
+def mixed(steps, rng):
+    """样本长短、图像大小都随机：先各卡本地装包，再比较两种分配。"""
+    by_token, by_cost = [], []
+    for _ in range(steps):
+        costs = []
         for _ in range(RANKS):                   # 每张卡本地攒样本、装包
-            samples = [make_sample(rng) for _ in range(40)]
-            packs += ffd(samples, SEQ)[:MB_PER_RANK]
-        rng.shuffle(packs)
-        costs = [pack_cost(p) for p in packs]
-        print(f"step {step}")
-        report("by-order", by_order(costs, RANKS, MB_PER_RANK))
-        report("lpt", lpt(costs, RANKS, MB_PER_RANK))
+            bins = ffd([make_sample(rng) for _ in range(40)], SEQ)
+            # !ref bins +1
+            rng.shuffle(bins)                    # FFD 先装长样本，不打乱就总取到带图的重箱
+            costs += [pack_cost(b) for b in bins[:MB_PER_RANK]]
+        by_token.append(split_loads(costs, RANKS, MB_PER_RANK))
+        by_cost.append(lpt(costs, RANKS, MB_PER_RANK))
+    report("混合样本  ", by_token, by_cost)
 
 
 if __name__ == "__main__":
-    main()
+    two_kinds(2000, random.Random(0))
+    mixed(200, random.Random(0))
 ```
 
-可以改的地方：把 `make_sample` 里纯文本的比例从 0.5 改成 0.9 或 0.1，看空等比例怎样变；把 `pack_cost` 换成只算 token 数，确认 LPT 退化成和按顺序分配差不多；把 `vit_fwd` 的 `3 *` 改成冻结视觉编码器时的写法（视觉部分只乘 1），看不均缩小多少。
+输出（Python 3.9，只用标准库，结果与硬件无关）：
+
+```text title="pack_balance.py 的输出"
+图里的分法: 步时间多 14.8%，空等 12.9% -> 0.0%
+随机分配  : 步时间多 9.9%，空等 8.9% -> 0.0%
+混合样本  : 步时间多 6.0%，空等 8.6% -> 3.2%
+```
+
+**说明**：
+
+1. **[图里的分法](#fixed)**：最重的卡有 4 个图像包，比按算量分配多花约 15%，就是第 2 节的数。
+2. **[随机分配](#shuffle)**：同样 32 包打乱后分，2,000 步平均多花约 10%；一张卡恰好拿到 4 个图像包的步不多见。
+3. **混合样本**：多花 6%。包里图像有大有小、短文本能填进图像包的空位，各包算量不像 253.0 对 187.8 那样两极分化；LPT 之后也还剩 3.2% 的空等，因为包不能再拆。[箱子先打乱再取](#bins)是必要的一步：FFD 按长度降序装，前几箱几乎都带图，直接取前 4 箱就看不到纯文本包。
+
+可以改的地方：把 `make_sample` 里纯文本的比例从 0.5 改成 0.9 或 0.1，看多花的时间怎样变；把 `pack_cost` 里视觉部分的 3 倍改成 1 倍（冻结视觉编码器），看不均缩小多少。
 
 ### 8. 小结
 
 1. 一包的算量 = 语言模型的线性项（随 token 数）+ 语言模型的 attention（随 $$\sum_i s_i^2$$）+ 视觉编码器（随各图 patch 数与其平方）。token 数相同的包，算量可以差 1.35 倍（VLM）到 1.8 倍（视频）。
-2. 8 卡每卡 4 包时，按 token 数分配比按算量分配多花 15% 的步时间。
+2. 8 卡每卡 4 包时，按 token 数分配比按算量分配多花的步时间，随机分平均约 10%，有一张卡分到 4 个图像包时 15%。
 3. Megatron-Bridge v0.8.0 的打包都按 token 数，Energon 打包不跨卡；FLOPs 统计已经有算量的全部输入。按算量均衡的两个方案：分包时按算量 LPT（跨卡、要通信），或装包时把算量当约束（本地、只能统计均衡）。
 4. torchtitan 有两个现成的均衡器：`LocalBalancer` 只重排本卡窗口、不通信；`GlobalBalancer` 跨卡排好再搬微批。默认都关，默认的算量不含视觉 patch。
 
@@ -964,7 +999,7 @@ Table: 变长样本在三个框架里的处理
 3. **分桶**（diffusers）：11 个等像素预算的宽高比桶，token 数相差不到 1.2%，所以各卡拿到不同的桶也近似等量；跨分辨率档、跨时长档时不再等量。桶数乘以 batch 大小是缓冲区大小，视频分桶时它是内存瓶颈。
 4. **打包**（Megatron-Bridge 的 Qwen3-VL 与 Wan）：Energon 在每个数据加载进程里攒 `packing_buffer_size` 个样本，FFD 装箱，一箱拼成一条 THD 序列，`micro_batch_size = 1`、loss 按 token 平均。Wan 一包只采一个时间步。
 5. **样本边界**：`cu_seqlens` 与 `cu_seqlens_padded` 两套前缀和，`position_ids` 每段从 0 数，每段最后一个 label 是 -100；视觉编码器按帧另有一套；Wan 的 cross-attention 的 Q、K 用两套不同的边界。变长 attention 的算量是 $$\sum_i s_i^2$$。
-6. **均衡要按算量**：token 数相同的两包，VLM 差 1.35 倍、视频差 1.8 倍；8 卡每卡 4 包时，按 token 数分配多花 15% 的步时间。Megatron-Bridge 的打包都按 token 数。按算量均衡，要么在分包时用 LPT，要么在装包时把算量当约束；torchtitan 的 `GlobalBalancer` 在窗口内按算量排序、跨卡搬微批，是现成的实现。
+6. **均衡要按算量**：token 数相同的两包，VLM 差 1.35 倍、视频差 1.8 倍；8 卡每卡 4 包时，按 token 数分配平均多花约 10% 的步时间，一张卡分到 4 个图像包时 15%。Megatron-Bridge 的打包都按 token 数。按算量均衡，要么在分包时用 LPT，要么在装包时把算量当约束；torchtitan 的 `GlobalBalancer` 在窗口内按算量排序、跨卡搬微批，是现成的实现。
 
 ## 十、自测
 

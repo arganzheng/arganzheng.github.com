@@ -91,7 +91,7 @@ Table: Qwen2.5-VL-7B 在 H100 上四种请求的账（MFU 0.45，按公式推算
 
 **结论**：
 
-- **编码器约占首 token 前计算的四分之一**，这个比例对一张图、八张图、一段视频都差不多，因为编码器的 FLOPs 与 image token 数大致成正比。剩下四分之三是 LLM 对 image token 的 prefill——一张图真正贵的地方在 LLM 里。
+- **编码器约占首 token 前计算的四分之一**，这个比例对一张图、八张图、一段视频都差不多，因为编码器的 FLOPs 与 image token 数大致成正比。这是按 ViT 与 LLM 的 MFU 相同（0.45）算的；ViT 的 MFU 若只有 0.3 或 0.2，它的时间占比是 36% 或 45%。剩下四分之三是 LLM 对 image token 的 prefill——一张图真正贵的地方在 LLM 里。
 - **图片把一个请求的 prefill 和 KV 放大了一个量级**：8 张图的请求，首 token 前的计算是 1000 token 纯文本请求的 17 倍，KV 是 11 倍。
 - **三项都是 compute-bound 的大块计算**，夹在 memory-bound 的 decode 中间：这是第六、七章两种办法要对付的东西。
 
@@ -224,7 +224,7 @@ Table: 两个模型在三种分辨率下的编码账（H100，MFU 0.45，按公�
 
 1. **Qwen3-VL 的 patch 大一圈，同一张图 token 少。**1024² 图在 Qwen3-VL 里是 1024 个 image token，比 Qwen2.5-VL 的 1369 少 25%，LLM 侧的 prefill 与 KV 都跟着少。
 2. **全注意力让编码器在高分辨率下变成 attention 负载。**Qwen3-VL 编码 2048² 图时 attention 占 69%，编码时间反而超过 Qwen2.5-VL。这和[《视频：长序列 attention》](/video-diffusion-long-sequence-attention-and-sparsity.html)里视频 DiT 的情况同理：序列长度到了几千以上，$$n_p^2$$ 那一项追上线性项。Qwen2.5-VL 把 32 层里的 28 层改成 window attention，就是为了让编码器的算量随像素线性增长。
-3. **一张图的「价格」由分辨率决定，不由图片内容决定。**同样是 2048² 的截图，编码与 prefill 的算量都是 1024² 的四倍左右。所以服务端限制分辨率（第四章）是最直接的降本手段。
+3. **一张图的「价格」由分辨率决定，不由图片内容决定。**同样是 2048² 的截图，image token 数约是 1024² 的四倍，编码的算量涨得更多：Qwen2.5-VL 4.8 倍，Qwen3-VL 8.3 倍（全注意力层随 patch 数的平方涨）。所以服务端限制分辨率（第四章）是最直接的降本手段。
 
 ## 四、多图与视频让 prefill 膨胀
 
@@ -443,7 +443,7 @@ Table: 理解类多模态推理的机制在三个引擎里的位置
 |---|---|---|
 | 一张图的对象 | processor 输出（CPU）→ encoder 输出（GPU，几步）→ 占位 token → KV（整个请求） | 25 MiB → 9.4 MiB → 1369 个 → 75 MiB |
 | 编码器算量 | $$2P_v n_p$$ + 各层 attention + 合并 MLP | 1024² 图 7.7 T、17 ms，相当于 590 个 prefill token |
-| 编码器占比 | 约占首 token 前计算的四分之一 | 1 图 27%、8 图 27%、视频 24% |
+| 编码器占比 | 约占首 token 前计算的四分之一 | 1 图 27%、8 图 27%、视频 24%（ViT 与 LLM 的 MFU 相同时） |
 | 分辨率 | token 数随像素线性；全注意力编码器的 attention 随像素平方 | Qwen3-VL 2048² 编码 attention 占 69% |
 | 视频 | $$n = \frac{F}{2}\cdot\frac{H}{28}\cdot\frac{W}{28}$$；编码按帧组线性 | 1 分钟 2 fps 448²：15,360 token |
 | 多图 | chunked prefill 下每步只编码与窗口重叠的图，整张编码 | 8 图分两步：374 ms + 147 ms |

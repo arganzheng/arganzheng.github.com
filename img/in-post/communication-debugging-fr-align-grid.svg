@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 618" width="740" height="618" role="img" aria-labelledby="t d">
+<title id="t">把各 rank 的记录按序号对齐：三种一眼能认的样子</title>
+<desc id="d">三组格子：rank 3 在序号 6 上形状不同；rank 5 缺少序号 6；所有 rank 在序号 6 上一致且未完成</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="740" height="618" fill="#fff" />
+<text class="title" x="20" y="28">形状不同：类 A</text>
+<text class="note" x="160" y="50" text-anchor="middle">序号 4</text>
+<text class="note" x="280" y="50" text-anchor="middle">序号 5</text>
+<text class="note" x="400" y="50" text-anchor="middle">序号 6</text>
+<text class="sub" x="20" y="77">rank 0</text>
+<rect x="102" y="58" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="160.0" y="75.96" text-anchor="middle">1M</text>
+<rect x="222" y="58" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="280.0" y="75.96" text-anchor="middle">2M</text>
+<rect x="342" y="58" width="116" height="28" fill="#fde3bf" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="75.96" text-anchor="middle">3M</text>
+<text class="sub" x="20" y="109">rank 1</text>
+<rect x="102" y="90" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="160.0" y="107.96" text-anchor="middle">1M</text>
+<rect x="222" y="90" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="280.0" y="107.96" text-anchor="middle">2M</text>
+<rect x="342" y="90" width="116" height="28" fill="#fde3bf" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="107.96" text-anchor="middle">3M</text>
+<text class="sub" x="20" y="141">rank 3</text>
+<rect x="102" y="122" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="160.0" y="139.96" text-anchor="middle">1M</text>
+<rect x="222" y="122" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="280.0" y="139.96" text-anchor="middle">2M</text>
+<rect x="342" y="122" width="116" height="28" fill="#f8d0d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="139.96" text-anchor="middle">3M+1K</text>
+<text class="sub" x="20" y="173">rank 7</text>
+<rect x="102" y="154" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="160.0" y="171.96" text-anchor="middle">1M</text>
+<rect x="222" y="154" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="280.0" y="171.96" text-anchor="middle">2M</text>
+<rect x="342" y="154" width="116" height="28" fill="#fde3bf" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="171.96" text-anchor="middle">3M</text>
+<text class="sub r" x="478" y="92">查 rank 3</text>
+<text class="note" x="478" y="114">只有它在序号 6 上不同</text>
+<text class="note" x="478" y="133">去看这一条的 Python 栈</text>
+<text class="title" x="20" y="220">少了一条：类 E，卡在通信之外</text>
+<text class="note" x="160" y="242" text-anchor="middle">序号 4</text>
+<text class="note" x="280" y="242" text-anchor="middle">序号 5</text>
+<text class="note" x="400" y="242" text-anchor="middle">序号 6</text>
+<text class="sub" x="20" y="269">rank 0</text>
+<rect x="102" y="250" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="160.0" y="267.96" text-anchor="middle">1M</text>
+<rect x="222" y="250" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="280.0" y="267.96" text-anchor="middle">2M</text>
+<rect x="342" y="250" width="116" height="28" fill="#fde3bf" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="267.96" text-anchor="middle">3M</text>
+<text class="sub" x="20" y="301">rank 1</text>
+<rect x="102" y="282" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="160.0" y="299.96" text-anchor="middle">1M</text>
+<rect x="222" y="282" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="280.0" y="299.96" text-anchor="middle">2M</text>
+<rect x="342" y="282" width="116" height="28" fill="#fde3bf" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="299.96" text-anchor="middle">3M</text>
+<text class="sub" x="20" y="333">rank 5</text>
+<rect x="102" y="314" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="160.0" y="331.96" text-anchor="middle">1M</text>
+<rect x="222" y="314" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="280.0" y="331.96" text-anchor="middle">2M</text>
+<rect x="342" y="314" width="116" height="28" fill="#fff" stroke="#c62828" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text class="sub r" x="400" y="332" text-anchor="middle">没有这条</text>
+<text class="sub" x="20" y="365">rank 7</text>
+<rect x="102" y="346" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="160.0" y="363.96" text-anchor="middle">1M</text>
+<rect x="222" y="346" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="280.0" y="363.96" text-anchor="middle">2M</text>
+<rect x="342" y="346" width="116" height="28" fill="#fde3bf" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="363.96" text-anchor="middle">3M</text>
+<text class="sub r" x="478" y="284">查 rank 5</text>
+<text class="note" x="478" y="306">最后一条已完成，没发起序号 6</text>
+<text class="note" x="478" y="325">没开调试服务时，它整行都缺</text>
+<text class="title" x="20" y="412">完全一致：类 F，网络或硬件</text>
+<text class="note" x="160" y="434" text-anchor="middle">序号 4</text>
+<text class="note" x="280" y="434" text-anchor="middle">序号 5</text>
+<text class="note" x="400" y="434" text-anchor="middle">序号 6</text>
+<text class="sub" x="20" y="461">rank 0</text>
+<rect x="102" y="442" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="160.0" y="459.96" text-anchor="middle">1M</text>
+<rect x="222" y="442" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="280.0" y="459.96" text-anchor="middle">2M</text>
+<rect x="342" y="442" width="116" height="28" fill="#fde3bf" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="459.96" text-anchor="middle">3M</text>
+<text class="sub" x="20" y="493">rank 1</text>
+<rect x="102" y="474" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="160.0" y="491.96" text-anchor="middle">1M</text>
+<rect x="222" y="474" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="280.0" y="491.96" text-anchor="middle">2M</text>
+<rect x="342" y="474" width="116" height="28" fill="#fde3bf" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="491.96" text-anchor="middle">3M</text>
+<text class="sub" x="20" y="525">…</text>
+<rect x="102" y="506" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="160.0" y="523.96" text-anchor="middle">1M</text>
+<rect x="222" y="506" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="280.0" y="523.96" text-anchor="middle">2M</text>
+<rect x="342" y="506" width="116" height="28" fill="#fde3bf" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="523.96" text-anchor="middle">3M</text>
+<text class="sub" x="20" y="557">rank 63</text>
+<rect x="102" y="538" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="160.0" y="555.96" text-anchor="middle">1M</text>
+<rect x="222" y="538" width="116" height="28" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="280.0" y="555.96" text-anchor="middle">2M</text>
+<rect x="342" y="538" width="116" height="28" fill="#fde3bf" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="555.96" text-anchor="middle">3M</text>
+<text class="sub r" x="478" y="476">不怪任何 rank</text>
+<text class="note" x="478" y="498">大家都发起了，都没完成</text>
+<text class="note" x="478" y="517">去看 dmesg、ibstat、NCCL WARN</text>
+<rect x="102" y="586" width="26" height="18" fill="#d5ecd0" stroke="#607d8b" stroke-width="1.2" />
+<text class="note" x="136" y="600">已完成</text>
+<rect x="200" y="586" width="26" height="18" fill="#fde3bf" stroke="#607d8b" stroke-width="1.2" />
+<text class="note" x="234" y="600">已下发，没完成</text>
+<rect x="340" y="586" width="26" height="18" fill="#f8d0d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="note" x="374" y="600">与别人不同。格内是元素个数</text>
+</svg>

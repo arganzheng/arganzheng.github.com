@@ -5,7 +5,7 @@ subtitle: "Training Infrastructure for Multimodal and Generative Models: From On
 date: 2026-08-23
 tags: [Multimodal, VLM, Diffusion, DiT, Video Generation, Training, torchtitan, Megatron, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
 

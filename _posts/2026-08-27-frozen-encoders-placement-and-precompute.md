@@ -202,7 +202,7 @@ flowchart TB
 
 | 模块 | 参数 | bf16 权重 | 每样本前向 | 每卡每步（32 样本） | 时间 |
 |---|---:|---:|---:|---:|---:|
-| T5-XXL 编码器 | 4.76B | 8.87 GiB | 4.85 TFLOPs | 155 TFLOPs | 0.39 s |
+| T5-XXL 编码器 | 4.76B | 8.87 GiB | 4.84 TFLOPs | 155 TFLOPs | 0.39 s |
 | CLIP-L 文本编码器 | 0.12B | 0.23 GiB | 0.01 TFLOPs | 0.4 TFLOPs | 约 1 ms |
 | VAE（编码器 34M + 解码器） | 0.08B | 0.16 GiB | 0.27 TFLOPs | 8.7 TFLOPs | 0.04 s |
 | DiT（训练，全量重算 = 4 次前向） | 11.9B | — | 10.3 TFLOPs | 1321 TFLOPs | 3.34 s |
@@ -238,7 +238,7 @@ Table: torchtitan flux_dev 一步里三个冻结模块与 DiT 的账（每卡，
 
 把 T5 的每个 block 用 FSDP 分到 8 卡，每卡只存 1/8；前向算到某个 block 时，先 all-gather 收齐这个 block 的完整参数，算完立刻释放。冻结模块没有反向，所以这一来一回只有前向这一次。用 Python 循环写出来：
 
-```python title="FSDP 下冻结编码器的一次前向（示意：省略了 CUDA stream 与预取的实现）"
+```python title="FSDP 下冻结编码器的一次前向（示意：省略了 CUDA stream 的实现）"
 def frozen_forward(blocks, shards, x):
     for i, block in enumerate(blocks):
         # !ref gather
@@ -249,7 +249,7 @@ def frozen_forward(blocks, shards, x):
     return x
 ```
 
-[第 3 行](#gather)每块每卡要收的字节是这一块 bf16 参数的 7/8，[第 5 行](#free)释放之后显存里只剩分片。FSDP2 会在算第 i 块时提前发出第 i+1 块的 all-gather（预取），所以只要**每块的计算时间比 all-gather 长**，通信就藏在计算后面。这个条件可以写成一个数：
+[第 3 行](#gather)每块每卡要收的字节是这一块 bf16 参数的 7/8，[第 5 行](#free)释放之后显存里只剩分片。GPU 上算第 i 块时，第 i+1 块的 all-gather 已经在另一条 stream 上开始了：CPU 下发 kernel 比 GPU 执行快，不等第 i 块算完就走到第 i+1 块。这是 FSDP2 的默认重叠，前提是 T5 的前向里没有让 CPU 停下来等 GPU 的操作；显式预取要调用 `set_modules_to_forward_prefetch`，torchtitan 只给 DiT 这类训练的模型设了，没有给 T5 设。所以只要**每块的计算时间比 all-gather 长**，通信就藏在计算后面。这个条件可以写成一个数：
 
 $$
 \frac{\text{每块计算时间}}{\text{每块搬运时间}}
@@ -274,7 +274,7 @@ Table: 搬运藏在计算后面所需的每卡每步 token 数（按公式估算
 
 **算一下 T5**：每卡每步 32 个样本 × 512 个 token，$$T = 16{,}384$$，是 [NVLink](# "tip: NVIDIA 的卡间高速互联；H100 SXM 每卡 NVLink 带宽 900 GB/s（双向合计）。") 门槛的 12 倍。每块参数 1.93 亿、bf16 386 MB，每卡收 7/8 即 338 MB，在 300 GB/s 上 1.1 ms；每块的计算 155 TFLOPs ÷ 24 块 ÷（0.4 × 989 TFLOPS）= 16 ms。一步合计收 8.1 GB，只有第一块的 1.1 ms 露在外面。
 
-- **显存**：分片 4.76B ÷ 8 × 2 字节 = 1.11 GiB，加上第四章要讲的根模块 0.25 GiB，常驻 1.35 GiB；前向时临时多出正在算和正在预取的两块，约 0.7 GiB，但这时 VAE 还没有开始编码，DiT 的激活也还没有产生，不抬高这一步的峰值；
+- **显存**：分片 4.76B ÷ 8 × 2 字节 = 1.11 GiB，加上第四章要讲的根模块 0.25 GiB，常驻 1.35 GiB；前向时临时多出正在算和提前收的两块，约 0.7 GiB，但这时 VAE 还没有开始编码，DiT 的激活也还没有产生，不抬高这一步的峰值；
 - **通信**：每步每卡经 NVLink 收 8.1 GB；
 - **时间**：几乎不变。
 
@@ -465,7 +465,7 @@ def _reshard_after_forward(self) -> bool:
 **说明**：
 
 1. **前向之前**：25 个 `FSDPParamGroup` 各只有 1/8 分片在本卡，合计 1.11 GiB。
-2. **算 `block[5]` 时**：`block[5]` 收齐、`block[6]` 正在预取，`block[0]` 到 `block[4]` 已经重新分片，根已经收齐；本卡 2.07 GiB。
+2. **算 `block[5]` 时**：`block[5]` 收齐、`block[6]` 正在提前收，`block[0]` 到 `block[4]` 已经重新分片，根已经收齐；本卡 2.07 GiB。
 3. **前向之后**：block 都回到 1/8，根保持收齐，本卡 1.35 GiB，并一直保持到训练结束。
 
 对 T5 来说这只多出 0.25 GiB。换成词表 25.6 万的 umT5，根的 embedding 有 1.05B 参数，每卡就常驻 2 GiB。想让冻结编码器的根也重新分片，对它显式传 `reshard_after_forward=True` 即可：显式指定时 `_auto_reshard_after_forward` 为假，上面那段不会执行。
@@ -698,7 +698,7 @@ def _deepstack_process(self, hidden_states, visual_pos_masks, visual_embeds):
 1. **ViT 在训练模块之前**：只做前向，不建图、不存激活，反向不进入。27 块的激活在前向里用完即释放。
 2. **merger 在中间**：照常训练。它的输入来自 ViT、不需要梯度，所以反向只算它自己的 dW，不算 dX。
 3. **语言模型在训练模块之后**：反向要从 loss 穿过全部 36 层和 `lm_head`，才能把梯度送到第 0 到 2 层（deepstack）与输入（merger）；每层只算 dX，不算 dW。
-4. **三类参数里只有 merger 进 DDP 梯度 buffer 与优化器**，每参数 18 字节；ViT 与语言模型每参数 2 字节。全模型的参数与优化器状态从全量训练的 147 GiB（8.77B × 18 字节）降到 18.7 GiB。
+4. **三类参数里只有 merger 进 DDP 梯度 buffer 与优化器**，每参数 18 字节；ViT 与语言模型每参数 2 字节。全模型的参数与优化器状态从全量训练的 147 GiB（8.77B × 18 字节，按 fp32 梯度；[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)按 bf16 梯度记 16 字节，是 131 GiB）降到 18.7 GiB。
 
 ### 3. 四种冻结组合的算量与显存
 
@@ -812,7 +812,7 @@ NVLINK, PCIE = 300e9, 50e9       # 有效带宽，单向，字节/秒
 
 
 def step_time(compute, n_blocks, bytes_per_block, bw):
-    """逐块预取：第一块的搬运露在外面，之后每块只露出比计算慢的部分。"""
+    """逐块搬、与上一块的计算重叠：第一块的搬运露在外面，之后每块只露出比计算慢的部分。"""
     if bytes_per_block == 0:
         return compute
     move = bytes_per_block / bw
@@ -860,7 +860,7 @@ ledger("CLIP-L", clip_blk, 49408 * 768, 12, clip_flops, gpus=8, batch=32, tokens
 **说明**：
 
 - 「FSDP 分片」的常驻显存把根的 embedding 算成收齐的（第四章第 3 节）；
-- `step_time` 假设逐块预取，主机侧不成为瓶颈；整份 offload 在 8 卡并发时实际会更慢；
+- `step_time` 假设下一块的搬运总能和这一块的计算重叠（CPU 下发领先于 GPU），主机侧不成为瓶颈；整份 offload 在 8 卡并发时实际会更慢；
 - 把 `batch` 改成 4、T5 的 FLOPs 不变，就是第三章 1024² 的情形。
 
 ### 3. 实践建议
@@ -898,7 +898,7 @@ ledger("CLIP-L", clip_blk, 49408 * 768, 12, clip_flops, gpus=8, batch=32, tokens
 
    <details markdown="1">
    <summary>答案</summary>
-   $$T = 4 \times 512 = 2{,}048$$，低于 PCIe 门槛 7,912。每块计算 $$4 \times 4.85 / 24$$ TFLOPs ÷ 396 TFLOPS ≈ 2.0 ms；整份 offload 每块搬 386 MB，50 GB/s 下 7.7 ms，T5 那一段从 0.05 s 变成约 0.19 s，多出约 0.14 s（第一块 7.7 ms 加上其余 23 块各露出 5.7 ms）。FSDP 分片 + offload 每块 PCIe 只搬 1/8（48 MB，1.0 ms），NVLink 收 338 MB（1.1 ms），都短于 2.0 ms，藏得住。详见[第三章](#三四种放法的账)。
+   $$T = 4 \times 512 = 2{,}048$$，低于 PCIe 门槛 7,912。每块计算 $$4 \times 4.84 / 24$$ TFLOPs ÷ 396 TFLOPS ≈ 2.0 ms；整份 offload 每块搬 386 MB，50 GB/s 下 7.7 ms，T5 那一段从 0.05 s 变成约 0.19 s，多出约 0.14 s（第一块 7.7 ms 加上其余 23 块各露出 5.7 ms）。FSDP 分片 + offload 每块 PCIe 只搬 1/8（48 MB，1.0 ms），NVLink 收 338 MB（1.1 ms），都短于 2.0 ms，藏得住。详见[第三章](#三四种放法的账)。
    </details>
 
 3. torchtitan 为什么不分片 CLIP 文本编码器？用每卡每步 token 数与省下的显存回答。

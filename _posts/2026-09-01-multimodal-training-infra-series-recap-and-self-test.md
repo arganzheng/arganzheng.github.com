@@ -6,7 +6,7 @@ subtitle: "Multimodal and Generative Model Training: Series Recap and Final Self
 date: 2026-09-01 20:00:00
 tags: [Multimodal, VLM, Diffusion, DiT, Video Generation, Training, torchtitan, Megatron, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
 > **更新 @2026-12-29**：全系列升到 torchtitan v0.5.0、Megatron-Bridge v0.8.0、diffusers v0.44.0。结论变了四处：torchtitan 有了内置的 EMA（默认关）；它用一个后台线程取数据；它的验证要自己写进配方；VAE 漏关梯度多出的约 15 GiB 只在编码那一刻，整步峰值高约 3 GiB。
@@ -57,7 +57,7 @@ $$(k_\text{lin}, k_\text{attn})$$ 由冻结的位置决定（训练 (3, 3)、冻
 |---|---|---|---|
 | [第一篇：负载画像](/multimodal-training-workload-anatomy-and-cost-ledger.html) | FLUX.1-dev 一张 1024² 图，[DiT](# "tip: Diffusion Transformer，用 Transformer 做去噪网络的扩散模型主干。") 与 T5、[VAE](# "tip: Variational Autoencoder，变分自编码器：训练时用编码器把图像压成 latent。") 编码各多少 FLOPs？换成 Wan 的 5 秒 720p，哪一项变了几个量级？VLM 第一阶段只训投影层，算量为什么还有六成？ | 一步 = 数据 + 冻结编码 + 主干，LLM 只有第三段<br/>视频涨的是 attention 项<br/>算量看梯度要穿过多少层，不看多少参数在更新 | FLUX 1024²：$$N$$ = 4608、前向 74.4 T、训练 223 T、编码算力占 4.2%（256² 按配方全量重算占一步时间 12%）<br/>LLM 4096 token 201 T<br/>Wan：75,600 token、attention 72%、19.6 P、主干 49.5 s、含 VAE 编码约 51 s<br/>Qwen3-VL 三张图：全量 253 T、第一阶段 158 T（62%）<br/>$$k$$：(3, 3)、(2, 3)、(1, 1) |
 | [第二篇：数据管线](/multimodal-training-data-pipeline-decoding-and-latent-caching.html) | torchtitan 256² 训 FLUX 时把 latent 与 T5 嵌入预先算好，每样本存储从多少变成多少？省下的是算力还是显存？哪些增强做不了？ | 处理放得越靠前，训练越省、存储越贵、能每轮重新随机的越少<br/>预先算好总省显存与编码时间，算力只在数据用一次以上时才省 | 105 KiB → 4.03 MiB（39 倍），T5 嵌入是 latent 的 128 倍<br/>cc12m 1.07 → 42 TiB，读带宽 45 倍<br/>81 帧 720p 解码 213.6 MiB，预先算好每样本 11 MiB<br/>$$W \ge B \cdot t_\text{cpu} / t_\text{step}$$<br/>0.7 轮时预先算好多花约 12 GPU·h |
-| [第三篇：变长样本](/variable-length-samples-bucketing-and-packing.html) | 一半纯文本、一半带三张 1024² 图，按 token 数打成等长序列后各卡视觉编码器算量差多少？怎样打包才能各卡一样忙？ | token 数决定显存，算量还看 patch 数与各段长度<br/>装包按 token 数，分包按算量 | 1920×1080：256 / 4,080 / 2,040 token<br/>1024² 图 1,024 token、视觉编码器前向 5.8 T<br/>11 个桶 token 数差不到 1.2%<br/>图像包 253.0 T 对文本包 187.8 T（1.35 倍），视频 1.8 倍；8 卡多花 15%<br/>`cu_seqlens_padded` 补齐到 $$2 \cdot \text{CP}$$ |
+| [第三篇：变长样本](/variable-length-samples-bucketing-and-packing.html) | 一半纯文本、一半带三张 1024² 图，按 token 数打成等长序列后各卡视觉编码器算量差多少？怎样打包才能各卡一样忙？ | token 数决定显存，算量还看 patch 数与各段长度<br/>装包按 token 数，分包按算量 | 1920×1080：256 / 4,080 / 2,040 token<br/>1024² 图 1,024 token、视觉编码器前向 5.8 T<br/>11 个桶 token 数差不到 1.2%<br/>图像包 253.0 T 对文本包 187.8 T（1.35 倍），视频 1.8 倍；8 卡最坏多花 15%<br/>`cu_seqlens_padded` 补齐到 $$2 \cdot \text{CP}$$ |
 | [第四篇：冻结模块放在哪](/frozen-encoders-placement-and-precompute.html) | 8 卡 [FSDP](# "tip: Fully Sharded Data Parallel，完全分片数据并行：参数、梯度、优化器状态按卡切开，用到某层时再 all-gather 收齐。") 训 FLUX，T5-XXL 四种放法各占多少显存、每步多花多少时间？为什么只分片 T5、不分片 CLIP？ | 冻结参数只剩权重、前向与搬运三项<br/>token 数够时分片与 offload 藏得住，只有预先算好省时间<br/>冻结在后省参数侧，不省激活侧 | T5 4.76B：每卡一份 8.87 GiB、分片常驻 1.35 GiB、分片加 offload 0.25 GiB<br/>藏得住：$$T > \eta \cdot \text{峰值} / \text{带宽}$$，NVLink 约 1,300、PCIe 约 7,900<br/>预先算好省 0.44 s / 3.78 s（12%）<br/>CLIP 分片只省 0.2 GiB<br/>VAE 漏关梯度：编码时多约 15 GiB，整步峰值高约 3 GiB |
 | [第五篇：异构模型怎样切](/heterogeneous-model-parallelism-vlm-and-video-dit.html) | 4 段流水线、视觉编码器在第一段、图像数 0 到 3，空闲怎样变？是波动还是平均变重？视频为什么切序列而不加流水线段？ | LLM 切法默认三件事：每层一样重、每个 micro-batch 一样重、一个样本放得进一张卡<br/>VLM 打破前两件，修均值；视频打破第三件，切序列 | 第一段 130 ms + 每张图 44 ms<br/>$$m$$ = 32：纯文本 10.4%、带图 29.7%；方差只值一两个点<br/>重切 6 / 11 / 11 / 8：6.53 → 5.27 s<br/>Wan：[PP](# "tip: Pipeline Parallel，流水线并行：按层把模型切成几段，micro-batch 依次流过。") 4 空闲 75%，[CP](# "tip: Context Parallel，上下文并行：把一条序列按 token 切到几张卡，attention 时交换 K / V。") 4 算是搬的 14 倍<br/>30B-A3B 的视觉编码器是语言模型的 54% |
 | [第六篇：扩散训练目标](/diffusion-training-objective-system-costs.html) | 12B DiT 加 EMA，8 卡 FSDP 每卡多占多少、每步多花多少？EMA 放卡上、放 CPU 还是只在保存时算？ | 三样附加项都不改 FLOP 账<br/>时间步改 loss 方差，要数独立 $$\sigma$$ 的个数<br/>EMA 按字节记 | 独立 $$\sigma$$：torchtitan 256 个，Megatron-Bridge 默认不随 [DP](# "tip: Data Parallel，数据并行。") 增长，Wan 一包 1 个<br/>置空 0.447、两路都空 20%<br/>EMA 44.3 GiB，分片每卡 5.54 GiB、5.3 / 10.7 ms<br/>checkpoint 133 → 177 GiB<br/>bf16 时间步在 [0.5, 1) 只有 128 个值 |
@@ -94,7 +94,7 @@ Table: 本文的章节安排
 - 256² 时 $$N = 768$$，主干训练 31.0 T，torchtitan 配方开全量激活重算后 41.3 T；冻结编码 5.1 T，约占一步时间的 12%（每卡 0.44 s / 3.78 s）：文本编码只看文本长度，不随分辨率降。
 - 每样本字节：LLM 16 KiB、FLUX 1024² 解码裁剪后 12 MiB（fp32）、Wan 81 帧解码后 214 MiB、Qwen3-VL 三张图的 `pixel_values` 72 MiB。
 - 显存：训练参数 16 字节、冻结参数 2 字节；Wan 一个样本激活不重算 415 GiB、全量重算 39 GiB。
-- [MFU](# "tip: Model FLOPs Utilization，模型 FLOPs 利用率：实际有效 FLOPs ÷ 峰值 FLOPs。") 0.4 时每样本：LLM 0.51 s、FLUX 1024² 0.60 s、Qwen3-VL 全量 0.64 s（第一阶段 0.40 s）、Wan 约 51 s（主干 49.5 s 加 3D VAE 编码约 1.9 s）；FLUX 256² 每卡每秒要供给 10.9 个样本。
+- [MFU](# "tip: Model FLOPs Utilization，模型 FLOPs 利用率：实际有效 FLOPs ÷ 峰值 FLOPs。") 0.4 时每样本：LLM 0.51 s、FLUX 1024² 0.60 s、Qwen3-VL 全量 0.64 s（第一阶段 0.40 s）、Wan 约 51 s（主干 49.5 s 加 3D VAE 编码约 1.9 s）；FLUX 256² 按默认配方（全量重算）每卡每秒要供给 8.5 个样本。
 - 放大器：2048² 每样本是 1024² 的 5.6 倍；121 帧是 17 帧的 18 倍；图像数不进 DiT 的 token 数，进 VLM 的。
 
 **常见误解**：「扩散训练和推理一样，每个样本要走几十步」——训练每个样本只取一个时间步，FLUX 是推理的 1/9、Wan 是 1/33，时间步只改输入数值、不改算量。另一个：「冻结了 98% 的参数，算力就省了九成多」——算量看梯度要穿过多少层，第一阶段只训 1.8% 的参数，算量仍有 62%。
@@ -151,13 +151,13 @@ Table: 本文的章节安排
 
 **核心问题**：VLM 用 4 段流水线训练，视觉编码器放在第一段，一个 batch 里每个样本的图像数从 0 到 3 不等，流水线的空闲比例怎样变化？是图像数的波动还是第一段平均变重造成的？视频 DiT 的一条 75,600-token 样本，为什么要切序列而不是加流水线段？
 
-**结论**：LLM 的切法默认了三件事：每层一样重、每个 micro-batch 一样重、一个样本放得进一张卡。VLM 打破前两件，视频 DiT 打破第三件，图像 DiT 一条都没打破。Megatron-Bridge 的 Qwen3-VL 把视觉编码器整个建在流水线第一段、只按 TP 切；Qwen3-VL-8B 按 10 / 10 / 10 / 6 切，第一段每个 micro-batch 130 ms 加每张图 44 ms（按公式估算，MFU 0.4）。8 个 micro-batch 纯文本时一步 1.41 s、空闲 27.8%；图像数依次 3、0、2、1、0、3、1、2 时一步 1.82 s、空闲 36.8%，算量只多 13%，时间多 29%。$$m = 32$$ 时纯文本降到 10.4%，带图停在 29.7%：稳态下流水线按最慢一段的节拍走，第一段平均 196 ms，其余 130、130、117 ms，每拍都空等，约 27%，与 $$m$$ 无关。**大头是图像数的均值**，同样 12 张图平均分只比随机分快 1% 到 3%。出路有三种：少给第一段几层（重切 6 / 11 / 11 / 8，一步 6.53 → 5.27 s；Qwen3.5-VL 35B-A3B 配方用 16 / 24），修均值不修方差，第一段至少留 deepstack 要的 3 层；视觉编码器单独一组卡（`DistTrainConfig`，一步 4.64 s，视觉卡配不好就闲，不支持 CP 与 Energon 打包）；不用流水线，把不均交给数据并行与按算量打包。视频 DiT 的问题在单个样本太大：Wan 14B 一个 720p 样本一层激活 10.4 GiB，配方一步 1 个样本，PP 4 只有一个 micro-batch，空闲 75%，128 卡、每个数据并行组 8 个样本时仍有 27%；CP 4 没有气泡，每步算 3.66 TFLOPs、搬 194 MB 的 K/V，算是搬的 14 倍，只用 TP 2 每卡 79.5 GiB 放不下，TP 2 × CP 4 每卡 64.8 GiB。
+**结论**：LLM 的切法默认了三件事：每层一样重、每个 micro-batch 一样重、一个样本放得进一张卡。VLM 打破前两件，视频 DiT 打破第三件，图像 DiT 一条都没打破。Megatron-Bridge 的 Qwen3-VL 把视觉编码器整个建在流水线第一段、只按 TP 切；Qwen3-VL-8B 按 10 / 10 / 10 / 6 切，第一段每个 micro-batch 130 ms 加每张图 44 ms（按公式估算，MFU 0.4）。8 个 micro-batch 纯文本时一步 1.41 s、空闲 27.8%；图像数依次 3、0、2、1、0、3、1、2 时一步 1.82 s、空闲 36.8%，算量只多 13%，时间多 29%。$$m = 32$$ 时纯文本降到 10.4%，带图停在 29.7%：稳态下流水线按最慢一段的节拍走，第一段平均 196 ms，其余 130、130、117 ms，每拍都空等，约 27%，与 $$m$$ 无关。**大头是图像数的均值**，同样 12 张图平均分只比随机分快 1% 到 3%。出路有三种：少给第一段几层（重切 6 / 11 / 11 / 8，一步 6.53 → 5.27 s；Qwen3.5-VL 35B-A3B 配方用 16 / 24），修均值不修方差，第一段至少留 deepstack 要的 3 层；视觉编码器单独一组卡（`DistTrainConfig`，一步 4.64 s，视觉卡配不好就闲，不支持 CP 与 Energon 打包）；不用流水线，把不均交给数据并行与按算量打包。视频 DiT 的问题在单个样本太大：Wan 14B 一个 720p 样本一层激活 10.4 GiB，配方一步 1 个样本，PP 4 只有一个 micro-batch，空闲 75%，128 卡、每个数据并行组 8 个样本时仍有 27%；CP 4 没有气泡，每步算 3.66 TFLOPs、搬 194 MB 的 K/V，算是搬的 14 倍，TP 2 × CP 4 每卡 51.5 GiB，TP 2 × 数据并行 4 是 66.2 GiB，且激活没有切开。
 
 **必记**：
 
 - 只训 merger 时视觉编码器没有反向，每张图从 44 ms 降到 14.7 ms，但第一段仍是瓶颈：$$m = 32$$ 时一步多 21%（全量训练多 44%）。
 - [MoE](# "tip: Mixture of Experts，混合专家：每层有多个 FFN 专家，每个 token 只经过路由选中的几个。")：视觉编码器稠密、只在第一段、只按 TP 切；专家按 EP 摊在每一段，默认 ETP = 1、EP 组与 TP（× CP）组重叠。30B-A3B 是 8 卡 TP 4 × PP 2 × EP 4，每卡每层 32 个专家；三张图的视觉编码器前向是语言模型的 54%（8B 是 26%）。
-- 235B-A22B 是 256 卡 TP 4 × PP 16 × CP 2 × EP 8；94 层要靠 embedding / loss 计入切分（96 = 16 × 6）才能分成 16 段；CP 2 下默认每个 CP rank 编码全部图像，第一段是中间段的 1.48 倍，开 `vision_dp_when_cp` 后 1.16 倍。
+- 235B-A22B 是 256 卡 TP 4 × PP 16 × CP 2 × EP 8；94 层要靠 embedding / loss 计入切分（96 = 16 × 6）才能分成 16 段；CP 2 下默认每个 CP rank 编码全部图像，第一段是中间段的 1.48 倍，开 `vision_dp_when_cp` 后 1.27 倍。
 - 双向 attention 顺序切就均衡（因果是 1 : 3 : 5 : 7）；打包后要按文档切，顺序切最慢的卡是平均的 1.27 倍。CP 藏得住的条件 $$n \cdot d_q / d_{kv} > \eta \cdot \text{峰值} / \text{带宽}$$。
 - 图像 DiT：FLUX 12B 用 FSDP 就够；256² 一个样本 768 个 token，CP 2 时搬 K/V 比算 attention 慢 3 倍。
 - 视频 CP 与 LLM 长上下文 CP 同一个量级：Qwen3-8B 的 128K 序列与 Wan 720p 前向都在 7 P 上下、attention 都占 72%；不同在掩码、K/V 宽度（Wan 是 MHA，同样 token 数多搬 4 倍字节）、cross-attention 的文本也被切开，以及视频从第一步起就要 CP。
@@ -435,7 +435,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   $$11.9\text{B} \times 4$$ 字节 = 47.6 GB = 44.3 GiB；分片每卡 5.54 GiB。每卡 1.49B 参数：$$1.49\text{B} \times 12 / 3.35\ \text{TB/s} \approx 5.3$$ ms，24 字节约 10.7 ms，不到一步 3.78 s 的 0.4%。完整副本每卡 44.3 GiB，加上默认配置约 36.4 GiB 的峰值，超过 80 GB 卡的 74.5 GiB。
+   $$11.9\text{B} \times 4$$ 字节 = 47.6 GB = 44.3 GiB；分片每卡 5.54 GiB。每卡 1.49B 参数：$$1.49\text{B} \times 12 / 3.35\ \text{TB/s} \approx 5.3$$ ms，24 字节约 10.7 ms，不到一步 3.78 s 的 0.4%。完整副本每卡 44.3 GiB，加上默认配置约 36.4 GiB 的峰值，超过 H100 的 79.6 GiB。
 
    </details>
 
@@ -535,7 +535,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 一个样本放不进一张卡：激活不重算 415 GiB、全量重算 39 GiB，加训练状态；(2) 切序列不切层：PP 切的是层、每段仍处理整条序列，一步样本少，PP 4 空闲 27% 到 75%；CP 4 没有气泡，每步算 3.66 TFLOPs、搬 194 MB，算是搬的 14 倍；(3) Wan 14B 配方 TP 2 放权重、CP 4 放序列（只用 TP 2 每卡 79.5 GiB 放不下，加 CP 4 后 64.8 GiB）；(4) 双向 attention 顺序切就均衡，不要头尾配对；打包后按文档切，每个样本补齐到 $$2 \cdot \text{CP}$$；文本 token 也被切开，cross-attention 多走一遍环；(5) 与 LLM 128K 相同的是机制与量级（前向约 7 P、attention 72%）；不同在掩码、K/V 宽度（MHA 多搬 4 倍字节）、视频从第一步就要 CP；(6) 图像 DiT 不需要：256² 一个样本 768 个 token，CP 2 时搬比算慢 3 倍，FSDP 就够。
+   **答案要点**：(1) 一个样本放不进一张卡：激活不重算 415 GiB、全量重算 39 GiB，加训练状态；(2) 切序列不切层：PP 切的是层、每段仍处理整条序列，一步样本少，PP 4 空闲 27% 到 75%；CP 4 没有气泡，每步算 3.66 TFLOPs、搬 194 MB，算是搬的 14 倍；(3) Wan 14B 配方 TP 2 放权重、CP 4 放序列（每卡 51.5 GiB；换成 TP 2 × 数据并行 4 是 66.2 GiB，激活没有切开，一步 1 个样本也分不到 4 组）；(4) 双向 attention 顺序切就均衡，不要头尾配对；打包后按文档切，每个样本补齐到 $$2 \cdot \text{CP}$$；文本 token 也被切开，cross-attention 多走一遍环；(5) 与 LLM 128K 相同的是机制与量级（前向约 7 P、attention 72%）；不同在掩码、K/V 宽度（MHA 多搬 4 倍字节）、视频从第一步就要 CP；(6) 图像 DiT 不需要：256² 一个样本 768 个 token，CP 2 时搬比算慢 3 倍，FSDP 就够。
    **追问方向**：CP 通信藏得住的条件；打包后一包一个时间步对 loss 方差的影响；为什么扩到 32 卡要打开 `data_parallel_random_init`。
    **好答案与一般答案的区别**：一般答案说「序列长所以用序列并行」；好答案用气泡与通信两个数说明 CP 胜过 PP，并说清双向与因果在负载均衡上的差别。
 

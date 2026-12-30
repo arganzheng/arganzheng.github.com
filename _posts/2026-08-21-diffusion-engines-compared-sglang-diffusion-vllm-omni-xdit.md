@@ -230,7 +230,7 @@ DecodingStage 调 VAE（tiling 配置来自 `--vae-config.*` 一组参数），`
   - offload：`offloader/`（sequential / layerwise / distributed layerwise）
   - 因果模型：`diffusion_kv/`（KV manager、PagedAttention 适配）
 
-stage 是 vLLM-Omni 的核心抽象：一个全模态请求（比如 Qwen3-Omni：文本 + 图 → LLM → 语音）经过多个 stage，每个 stage 是一个独立的引擎（<span class="inline-tip" data-tip="autoregressive，自回归文本生成">AR</span> 的用 vLLM 本体，扩散的用 `DiffusionEngine`），stage 间用 OmniConnector 传张量、可以放在不同的 GPU 上独立扩缩。对纯扩散模型这套结构看起来"过重"（只有一个 stage，默认还 inline 在 API 进程里），但它让[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)的三段分离几乎免费：把文本编码器或 VAE 做成另一个 stage 就是加一段 yaml。
+stage 是 vLLM-Omni 的核心抽象：一个全模态请求（比如 Qwen3-Omni：文本 + 图 → LLM → 语音）经过多个 stage，每个 stage 是一个独立的引擎（<span class="inline-tip" data-tip="autoregressive，自回归文本生成">AR</span> 的用 vLLM 本体，扩散的用 `DiffusionEngine`），stage 间用 OmniConnector 传张量、可以放在不同的 GPU 上独立扩缩。对纯扩散模型这套结构看起来"过重"（只有一个 stage，默认还 inline 在 API 进程里），但它让[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)的三段分离容易得多：模型侧注册一条多 stage 的 pipeline 之后，每个 stage 放到哪张卡由 yaml 决定。
 
 ### 2. 引擎
 
@@ -395,7 +395,7 @@ Table: 三个引擎的一句话小结
 
    <details markdown="1">
    <summary>答案</summary>
-   （1）[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)的三段分离：把文本编码器或 VAE 做成独立 stage 只是改 `deploy/` 的 yaml，stage 间用 OmniConnector 传 embedding / latent，可以放到不同 GPU / 主机独立扩缩；（2）全模态请求：LLM → DiT → TTS 串成一条流水线，每个 stage 用各自的引擎（AR 用 vLLM 本体，扩散用 DiffusionEngine）。纯单模型单卡时它确实只是开销。详见[第四章](#四vllm-omni-的一条路)、[第七章](#七分歧点)。
+   （1）[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)的三段分离：模型侧注册了多 stage 的 pipeline 之后，文本编码器或 VAE 放到哪张卡由 `deploy/` 的 yaml 决定，stage 间用 OmniConnector 传 embedding / latent，可以放到不同 GPU / 主机独立扩缩；（2）全模态请求：LLM → DiT → TTS 串成一条流水线，每个 stage 用各自的引擎（AR 用 vLLM 本体，扩散用 DiffusionEngine）。纯单模型单卡时它确实只是开销。详见[第四章](#四vllm-omni-的一条路)、[第七章](#七分歧点)。
    </details>
 
 4. 三个引擎的序列并行实现为什么高度相似？相似的部分具体是哪几块？
@@ -409,7 +409,7 @@ Table: 三个引擎的一句话小结
 
    <details markdown="1">
    <summary>答案</summary>
-   以太网跨节点只有 PipeFusion 可行（[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)）。xDiT 有 PipeFusion + Ulysses 的混合并行，但没有服务层（要自己包 API、队列、job）。SGLang Diffusion 有完整服务层与跨节点 SP（Ring），但没有 PipeFusion——跨节点 Ring 在以太网上每步 1.6 GB 不可行，只能节点内 8 卡 USP、两节点各自独立成实例（DP）。vLLM-Omni 有 PP（`pipeline_parallel.py`）与服务层，PP 是否达到 PipeFusion 的 patch 流水线效果要实测。实际最常见的选择：放弃跨节点切请求，两节点各 8 卡 USP 独立服务，吞吐反而更高（《多卡并行》里的结论：DP 是吞吐最优）。详见[第七章](#七分歧点)。
+   以太网跨节点只有 PipeFusion 可行（[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)）。xDiT 有 PipeFusion + Ulysses 的混合并行，但没有服务层（要自己包 API、队列、job）。SGLang Diffusion 有完整服务层与跨节点 SP（Ring），但没有 PipeFusion——跨节点 Ring 在以太网上每步 1.6 GB 不可行，只能节点内 8 卡 USP、两节点各自独立成实例（DP）。vLLM-Omni 有 PP（`pipeline_parallel.py`）与服务层，但 v0.28.0 里只有 Wan2.2 的 pipeline 接了 PP，FLUX 用不上。实际最常见的选择：放弃跨节点切请求，两节点各 8 卡 USP 独立服务，吞吐反而更高（《多卡并行》里的结论：DP 是吞吐最优）。详见[第七章](#七分歧点)。
    </details>
 
 [^q0]: SGLang Diffusion：`openai/image_api.py` 的 `/generations` 路由构造 `Req` → `AsyncSchedulerClient`（ZMQ）→ rank 0 的 `Scheduler`（合批准入、warmup，再广播给其它 rank）→ 各 rank 的 `GPUWorker` → `ComposedPipelineBase` 顺序执行 `TextEncodingStage` / `LatentPreparationStage` / `DenoisingStage`（每步经 CFG policy、缓存决策、`runtime/models` 的原生 DiT、`USPAttention`）/ `DecodingStage` → `OutputBatch` 回 HTTP → `save_outputs` 编码成文件 → b64 或经 `storage.py` 上传返回 URL。vLLM-Omni：OpenAI 层 → `AsyncOmni` → Orchestrator → `InlineStageDiffusionClient`（或 `StageDiffusionClient` → `StageDiffusionProc`）→ `DiffusionEngine`（`RequestScheduler` / `StepScheduler`）→ `MultiprocDiffusionExecutor` → `WorkerProc` / `DiffusionWorker` → `DiffusionModelRunner` → `models/flux/pipeline_flux.py` + `flux_transformer.py`（并行组、缓存 hook、offloader）→ `output_formatter` → OpenAI 层返回。xDiT：无 HTTP；`torchrun` 每个 rank 跑脚本 → `xFuserArgs` → `xDiTParallel` → `xFuserFluxPipeline` 包装 diffusers 的 `FluxPipeline`（`initialize_model_parallel`、把每个 `attn` 包成 `xFuserFluxAttentionWrapper`、processor 换成 `xFuserFluxAttnProcessor`、`prepare_run` warmup）→ 调用 → `save`。详见[第三章](#三sglang-diffusion-的一条路)、[第四章](#四vllm-omni-的一条路)、[第五章](#五xdit-的一条路)。

@@ -701,16 +701,17 @@ Ray 决定的是这些进程放在哪，不替 vLLM 的 Scheduler 选本轮处�
 
 verl v0.10.0 的 [`RayResourcePool.get_placement_groups`](https://github.com/verl-project/verl/blob/v0.10.0/verl/single_controller/ray/base.py) 用每个节点的进程数构造一组 placement group。例如配置 `[2, 2]` 时有两个组，每组两个单卡 bundle；默认对**组内**使用 `STRICT_PACK`，不是对两个组使用 `STRICT_SPREAD`。这样每组的两个进程一定在同一台机器上，组内通信可以走机内的高速互联。
 
-RayWorkerGroup 持有一组 Actor 句柄，每个句柄对应一个 rank。控制器调用一次组方法，例如生成一批回答，RayWorkerGroup 就按这个方法声明的分发方式，把输入切开或原样分给各 rank 的 Actor，等它们都返回后合并结果，或者直接返回各 rank 结果的引用。
+RayWorkerGroup 持有一组 Actor 句柄，每个句柄对应一个 rank。控制器调用一次组方法，例如更新一次策略，RayWorkerGroup 就按这个方法声明的分发方式，把输入切开或原样分给各 rank 的 Actor，等它们都返回后合并结果，或者直接返回各 rank 结果的引用。
 
 ![verl 的资源池与 Worker 组](/img/in-post/ray-actors-placement-groups-and-kuberay-verl.svg)
 
 **说明**：
 
-- 图里的组方法用 `DP_COMPUTE_PROTO` 分发：`dispatch_fn` 按 rank 数把一个 `DataProto` 切成 4 份，`collect_fn` 把 4 份输出 concat 回一个（[`decorator.py`](https://github.com/verl-project/verl/blob/v0.10.0/verl/single_controller/base/decorator.py)）。
+- 图里画的是 `update_actor`、`compute_log_prob` 这类方法，用 `make_nd_compute_dataproto_dispatch_fn` 分发：`dispatch_fn` 按 rank 在数据并行里的编号，把这批样本的键切成 4 份；每个 rank 按自己那份键从样本存储里取张量，算完写回；`collect_fn` 把返回的键拼回一批。张量不经过控制器（[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)，[`decorator.py`](https://github.com/verl-project/verl/blob/v0.10.0/verl/single_controller/base/decorator.py)）。
+- 每个 bundle 是 `{CPU: 3, GPU: 1}`：3 是 `max_colocate_count` 的默认值，一张卡最多给 3 组 Worker 共用，每个 Actor 占一个 CPU。
 - 两个 placement group 各占一台节点，是 `STRICT_PACK` 的结果：同组的两个 bundle 必须落在同一台机器上。两个组之间没有约束，资源够时也可能落在同一台机器上。
 
-共置（colocate）指训练和生成等多个角色共用同一组 GPU，不是给同一个 bundle 再分配一张卡。verl 可以把多个角色放进同一个 Worker 进程，例如同一个进程既持有训练用的模型分片，也持有 vLLM 推理引擎。哪些进程能看到哪张卡，由启动与放置决定；训练状态、推理权重和 KV cache 怎样轮流使用显存，由框架的换手协议决定。placement group 不负责搬权重或腾显存。
+共置（colocate）指训练和生成等多个角色共用同一组 GPU，不是给同一个 bundle 再分配一张卡。verl 里一张卡上有两个进程：Worker 进程持有训练用的模型分片和一个指向推理引擎的句柄，vLLM 推理引擎跑在另一个进程里；训练侧的几个角色（如策略模型与价值模型）则可以放进同一个 Worker 进程。哪些进程能看到哪张卡，由启动与放置决定；训练状态、推理权重和 KV cache 怎样轮流使用显存，由框架的换手协议决定。placement group 不负责搬权重或腾显存。
 
 ### 7. 服务副本、Worker Pod 与节点扩容
 

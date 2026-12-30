@@ -11,7 +11,7 @@ removed:
     why: "按层拆开。"
   - item: "Flight Recorder 的 Entry 字段表、环形数组图"
     status: 合并
-    to: "[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)的字段表与环形缓冲图"
+    to: "[《通信调优与排障（下）》](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html)的字段表与环形缓冲图"
     why: "通信系列已有。"
   - item: "Flight Recorder 的环境变量与默认值"
     status: 合并
@@ -35,11 +35,11 @@ removed:
     why: "开了 PP 去 rank 0 找日志会找不到，放进「容易误会」的列表。"
   - item: "py-spy 与 TORCH_DISTRIBUTED_DEBUG"
     status: 合并
-    to: "[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)四.4、四.5 各一句；用法在[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)"
+    to: "[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)四.4、四.5 各一句；用法在[《通信调优与排障（下）》](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html)"
     why: "通信系列已有。"
   - item: "两个 Java 提示块（JFR、jstack）"
     status: 删了
-    to: "[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)有 jstack 对照"
+    to: "[《通信调优与排障（下）》](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html)有 jstack 对照"
     why: "重复。"
   - item: "导出器、告警规则、面板清单、值班手册全文"
     status: 挪走

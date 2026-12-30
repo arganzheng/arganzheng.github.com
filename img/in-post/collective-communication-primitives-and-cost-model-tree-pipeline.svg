@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 316" width="760" height="316" role="img" aria-labelledby="t d">
+<title id="t">一条数据在树上逐跳上传：整段发与切块流水</title>
+<desc id="d">数据切成 4 块，从 r1 经 r2、r4 到 r0 共 3 跳。整段发要 3×4=12 拍；切块流水每跳只晚一拍，要 3+4−1=6 拍。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="316" fill="#fff" />
+<text class="sub" x="20" y="26">整段发：上一跳收齐 4 块才往上送，12 拍</text>
+<text class="tick" x="174.0" y="48" text-anchor="middle">1</text>
+<text class="tick" x="222.0" y="48" text-anchor="middle">2</text>
+<text class="tick" x="270.0" y="48" text-anchor="middle">3</text>
+<text class="tick" x="318.0" y="48" text-anchor="middle">4</text>
+<text class="tick" x="366.0" y="48" text-anchor="middle">5</text>
+<text class="tick" x="414.0" y="48" text-anchor="middle">6</text>
+<text class="tick" x="462.0" y="48" text-anchor="middle">7</text>
+<text class="tick" x="510.0" y="48" text-anchor="middle">8</text>
+<text class="tick" x="558.0" y="48" text-anchor="middle">9</text>
+<text class="tick" x="606.0" y="48" text-anchor="middle">10</text>
+<text class="tick" x="654.0" y="48" text-anchor="middle">11</text>
+<text class="tick" x="702.0" y="48" text-anchor="middle">12</text>
+<text class="mono" x="138" y="73" text-anchor="end">r1 → r2</text>
+<rect x="150" y="56" width="48" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="174.0" y="72.96" text-anchor="middle">块 0</text>
+<rect x="198" y="56" width="48" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="222.0" y="72.96" text-anchor="middle">块 1</text>
+<rect x="246" y="56" width="48" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="270.0" y="72.96" text-anchor="middle">块 2</text>
+<rect x="294" y="56" width="48" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="318.0" y="72.96" text-anchor="middle">块 3</text>
+<rect x="342" y="56" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="390" y="56" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="438" y="56" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="486" y="56" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="534" y="56" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="582" y="56" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="630" y="56" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="678" y="56" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<text class="mono" x="138" y="105" text-anchor="end">r2 → r4</text>
+<rect x="150" y="88" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="198" y="88" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="246" y="88" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="294" y="88" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="342" y="88" width="48" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="366.0" y="104.96" text-anchor="middle">块 0</text>
+<rect x="390" y="88" width="48" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="414.0" y="104.96" text-anchor="middle">块 1</text>
+<rect x="438" y="88" width="48" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="462.0" y="104.96" text-anchor="middle">块 2</text>
+<rect x="486" y="88" width="48" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="510.0" y="104.96" text-anchor="middle">块 3</text>
+<rect x="534" y="88" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="582" y="88" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="630" y="88" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="678" y="88" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<text class="mono" x="138" y="137" text-anchor="end">r4 → r0</text>
+<rect x="150" y="120" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="198" y="120" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="246" y="120" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="294" y="120" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="342" y="120" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="390" y="120" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="438" y="120" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="486" y="120" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="534" y="120" width="48" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="558.0" y="136.96" text-anchor="middle">块 0</text>
+<rect x="582" y="120" width="48" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="606.0" y="136.96" text-anchor="middle">块 1</text>
+<rect x="630" y="120" width="48" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="654.0" y="136.96" text-anchor="middle">块 2</text>
+<rect x="678" y="120" width="48" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="702.0" y="136.96" text-anchor="middle">块 3</text>
+<text class="sub" x="20" y="182">切块流水：收到一块就送一块，6 拍</text>
+<text class="tick" x="174.0" y="204" text-anchor="middle">1</text>
+<text class="tick" x="222.0" y="204" text-anchor="middle">2</text>
+<text class="tick" x="270.0" y="204" text-anchor="middle">3</text>
+<text class="tick" x="318.0" y="204" text-anchor="middle">4</text>
+<text class="tick" x="366.0" y="204" text-anchor="middle">5</text>
+<text class="tick" x="414.0" y="204" text-anchor="middle">6</text>
+<text class="tick" x="462.0" y="204" text-anchor="middle">7</text>
+<text class="tick" x="510.0" y="204" text-anchor="middle">8</text>
+<text class="tick" x="558.0" y="204" text-anchor="middle">9</text>
+<text class="tick" x="606.0" y="204" text-anchor="middle">10</text>
+<text class="tick" x="654.0" y="204" text-anchor="middle">11</text>
+<text class="tick" x="702.0" y="204" text-anchor="middle">12</text>
+<text class="mono" x="138" y="229" text-anchor="end">r1 → r2</text>
+<rect x="150" y="212" width="48" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="174.0" y="228.96" text-anchor="middle">块 0</text>
+<rect x="198" y="212" width="48" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="222.0" y="228.96" text-anchor="middle">块 1</text>
+<rect x="246" y="212" width="48" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="270.0" y="228.96" text-anchor="middle">块 2</text>
+<rect x="294" y="212" width="48" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="318.0" y="228.96" text-anchor="middle">块 3</text>
+<rect x="342" y="212" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="390" y="212" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="438" y="212" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="486" y="212" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="534" y="212" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="582" y="212" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="630" y="212" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="678" y="212" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<text class="mono" x="138" y="261" text-anchor="end">r2 → r4</text>
+<rect x="150" y="244" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="198" y="244" width="48" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="222.0" y="260.96" text-anchor="middle">块 0</text>
+<rect x="246" y="244" width="48" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="270.0" y="260.96" text-anchor="middle">块 1</text>
+<rect x="294" y="244" width="48" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="318.0" y="260.96" text-anchor="middle">块 2</text>
+<rect x="342" y="244" width="48" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="366.0" y="260.96" text-anchor="middle">块 3</text>
+<rect x="390" y="244" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="438" y="244" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="486" y="244" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="534" y="244" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="582" y="244" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="630" y="244" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="678" y="244" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<text class="mono" x="138" y="293" text-anchor="end">r4 → r0</text>
+<rect x="150" y="276" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="198" y="276" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="246" y="276" width="48" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="270.0" y="292.96" text-anchor="middle">块 0</text>
+<rect x="294" y="276" width="48" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="318.0" y="292.96" text-anchor="middle">块 1</text>
+<rect x="342" y="276" width="48" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="366.0" y="292.96" text-anchor="middle">块 2</text>
+<rect x="390" y="276" width="48" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="414.0" y="292.96" text-anchor="middle">块 3</text>
+<rect x="438" y="276" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="486" y="276" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="534" y="276" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="582" y="276" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="630" y="276" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+<rect x="678" y="276" width="48" height="26" fill="#fff" stroke="#e3e8ec" stroke-width="1.2" />
+</svg>

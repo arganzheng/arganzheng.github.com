@@ -1,84 +1,98 @@
 ---
 layout: post
 series: communication-and-interconnect
-title: "通信与互联（05）：PyTorch 的通信栈——ProcessGroupNCCL、stream 语义与计算通信重叠"
+title: "通信与互联（06）：PyTorch 的通信栈——ProcessGroupNCCL、stream 语义与计算通信重叠"
 subtitle: "PyTorch's Communication Stack: ProcessGroupNCCL, Stream Semantics, and Compute-Communication Overlap"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
-> **更新 @2026-12-29**：源码升到 PyTorch 2.16.0、NCCL 2.32.3、vLLM 0.35.0。`nccl` 后端换成 `c10d/nccl2/` 的实现，变了的结论有：communicator 在建组时就创建；`*_coalesced` 不再省 kernel launch；超时后由发现它的 rank 自己写 dump，再以 SIGABRT 退出，没有跨 rank 广播，也没有 heartbeat 线程。
+[《NCCL 架构（下）》](/nccl-architecture-execution-how-one-all-reduce-runs.html)讲完了 `ncclAllReduce` 内部怎样搬数据。它的最后一个参数是 `stream`，决定这次通信的 kernel 排进 GPU 上的哪条队列。
 
-[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)沿着 `ncclAllReduce` 走完了 NCCL 内部的全部路径：bootstrap、拓扑探测、ring/tree 搜索、transport 建连、调优表、enqueue、一个 kernel 里 nChannels 个 block 各跑一条环，跨机时由 proxy 线程替 GPU 驱动网卡。那一篇的结论可以压缩成一句话：**NCCL 是一个把集合通信编译成 CUDA kernel 的库，`ncclAllReduce(sendbuf, recvbuf, count, dtype, op, comm, stream)` 的最后一个参数决定了这个 kernel 排进哪条队列**。这一篇就从这最后一个参数开始。
-
-绝大多数人不直接调 NCCL，而是写 `dist.all_reduce(t)`。这一行 Python 与 `ncclAllReduce` 之间隔着 PyTorch 的 c10d 层：`distributed_c10d.py` → `ProcessGroup` → `Backend` → `ProcessGroupNCCL`。这一层做的事情不多，但每一件都直接决定性能与正确性：communicator 什么时候创建、NCCL kernel 排到哪条 stream、返回的 `Work` 对象里存了什么、`wait()` 等的是谁、输入 tensor 在通信结束前会不会被 Caching Allocator 回收、超时由谁发现、发现之后做什么。这些机制在文档里各有一两句话，但要把"重叠为什么没发生"、"为什么 hang 到 10 分钟才报错"这类问题解释清楚，只能去读 `ProcessGroupNCCL` 的源码。
-
-本篇只讲通信层的视角。DDP 的 bucket 怎么划、FSDP 怎么分片、流水线怎么排 micro-batch，都不在范围内——它们决定"发什么、发多大、什么时候发"，本篇讨论的是"发出去之后 PyTorch 与 GPU 之间发生了什么"。DDP 的 bucket 会作为例子出现一次，用来说明合并小消息为什么能把[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)的 α-β 模型里的延迟项变成带宽项。
-
-总纲给本篇的核心问题是：
+绝大多数人不直接调 NCCL，而是写 `dist.all_reduce(t)`。中间这一层是 PyTorch 的 c10d，它替你决定：kernel 排到哪条队列、谁等谁、输入的显存什么时候能回收、超时由谁发现。训练里常见的两个疑问，「通信和计算为什么没有重叠」「为什么卡了 10 分钟才报错」，答案都在这一层。本篇回答：
 
 > **`work = dist.all_reduce(t, async_op=True)` 返回时，通信开始了吗？[^q0] `work.wait()` 返回时，通信完成了吗？[^q1] 在此期间修改 `t` 会发生什么？[^q2]**
 
-三个问题的标准答案都是"不一定"，但"不一定"不是可操作的答案。本篇要用 stream 与 event 把它们换成精确的陈述：哪条 stream 上排了什么、哪个 event 被谁等待、CPU 在哪一行真的停下来。
+DDP 的 bucket 怎样划、FSDP 怎样分片，决定的是发什么、发多大，不在本篇范围里；bucket 只作为例子出现一次。
 
-依照系列惯例，本文的性能数字要么是可推导的理论值（标称带宽、α-β 模型），要么是"通常能达到"的区间，均标注"非实测"；带宽数字每次出现都区分"单向"与"双向合计"。源码以 PyTorch 2.16.0（v2.16.0）为准，`ProcessGroupNCCL` 指 `torch/csrc/distributed/c10d/nccl2/` 下的实现；NCCL 以它固定的 2.32.3 为准，vLLM 的对照部分以 v0.35.0 为准。c10d 这一层在 2.x 各版本之间改动不小，在 2.14 及更早的版本上读到的类名和线程会与本文不同。
+本文的源码以 PyTorch 2.16.0、它固定的 NCCL 2.32.3、vLLM v0.35.0 为准。`ProcessGroupNCCL` 指 `torch/csrc/distributed/c10d/nccl2/` 下的实现，它移植自 [torchcomms](# "tip: Meta 开源的通信库，和 PyTorch 分开发布。它的 NCCL 后端被移植进 PyTorch，从 2.15 起成为默认实现")，从 2.15 起是默认的 NCCL 后端，类名和线程与 2.14 及更早的版本不同。性能数字是用标称带宽和 α-β 模型推算的，或者是公开的常见区间，都不是本文实测；带宽都注明单向或双向。
 
-## 一、总览：从 `dist.all_reduce` 到 `ncclAllReduce` 的四层
+## 一、总览：从 `dist.all_reduce` 到 `ncclAllReduce`
 
-本篇沿着一次 `dist.all_reduce` 走：第二、三章是调用到达 `ProcessGroupNCCL` 之前要建好的分层与对象，第四章是它在 stream 上做了什么，核心问题在那里回答；第五、六章是 kernel 排出去之后输入 tensor 何时能回收、通信能不能与计算重叠，第七章是 `torch.compile` 用的另一套入口，第八章是出错与超时，第九章换掉后端做对照。
+本篇沿着一次 `dist.all_reduce` 走，分四段：先建组，把要用的对象准备好；再看一次调用里谁等谁，三个问题在这里回答；然后看怎样让通信藏到计算后面；最后看出错时谁来发现。换一个后端，同样几个问题会有不同的答案，放在末尾对照。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：一次 dist.all_reduce 先经 c10d 分层到 ProcessGroupNCCL，再看它在 stream 上的排法，以及之后的 tensor 回收、重叠、编译入口、超时与其他后端
+%% 图：本篇主线：建组时准备好对象，一次调用里用 event 排出先后，再看怎样与计算重叠、出错时谁来发现，最后换后端对照
 flowchart TB
-    subgraph PRE["调用到达之前要建好的（第二、三章）"]
+    subgraph PRE["建组：调用之前要准备好什么（第二、三章）"]
         direction TB
-        A["<b>c10d 的分层（第二章）</b><br/>• init_process_group 与 Store<br/>• ncclUniqueId 经 Store 分发<br/>• new_group 与 ncclCommSplit"]
-        B["<b>ProcessGroupNCCL 的对象模型（第三章）</b><br/>• 一个组一个 communicator，建组时就建好<br/>• WorkNCCL 的起止 event 与状态<br/>• 内部 stream 从全局池借来"]
-        A -->|"调用到达 ProcessGroupNCCL"| B
+        A["<b>c10d 的分层（第二章）</b><br/>• 四层各决定一件事<br/>• Store 把 ncclUniqueId 发给每个 rank<br/>• new_group 从大组里切出小组"]
+        B["<b>ProcessGroupNCCL 的对象模型（第三章）</b><br/>• 一个组：一个 communicator、一条内部 stream<br/>• 每次调用：一个 WorkNCCL、两个 event<br/>• 有 rank 不来时，建组会停在哪"]
+        A -->|"uniqueId 到齐，才能建 communicator"| B
     end
-    C["<b>stream 语义（第四章）</b><br/>• all_reduce 的七步<br/>• 同步模式排在当前 stream，异步模式排在内部 stream<br/>• wait() 等的是 event，CPU 何时真的阻塞"]
-    subgraph POST["kernel 排出去之后（第五、六章）"]
+    subgraph CALL["一次调用：谁等谁（第四、五章）"]
         direction TB
-        D["<b>输入 tensor 的生命周期（第五章）</b><br/>• Caching Allocator 跨 stream 回收的危险<br/>• recordStream 换成 InputTensorShelf"]
-        E["<b>计算通信重叠（第六章）</b><br/>• GPU 上并发的条件与重叠杀手<br/>• profiler 里怎么看<br/>• 合并小消息与 DDP bucket"]
-        D -->|"回收安全了，再看能不能与计算并行"| E
+        C["<b>stream 语义（第四章）</b><br/>• 同步：kernel 排在当前 stream<br/>• 异步：排在内部 stream，用 event 连起来<br/>• wait() 停的是 stream，不是 CPU"]
+        D["<b>输入 tensor 的生命周期（第五章）</b><br/>• 另一条 stream 还在读，块却分给了别人<br/>• shelf 多持有一份引用<br/>• 回答三个问题"]
+        C -->|"两条 stream 用同一块显存"| D
     end
-    F["<b>函数式集合通信（第七章）</b><br/>• AsyncCollectiveTensor 与 wait_tensor<br/>• torch.compile 重排通信"]
-    G["<b>错误处理与超时（第八章）</b><br/>• watchdog 每 1 s 查一遍 work<br/>• abort hook 写 Flight Recorder<br/>• 超时后的四种处置"]
-    H["<b>对照（第九章）</b><br/>• Gloo、UCC<br/>• vLLM 的 PyNccl<br/>• 对称内存"]
-    B -->|"对象在一次调用里怎么配合"| C
-    C -->|"kernel 还没跑完，输入能不能回收"| D
-    E -->|"由编译器而不是用户来排通信"| F
-    C -->|"work 交给 watchdog 之后"| G
-    A -->|"换掉 Backend 这一层"| H
-    classDef pre fill:#f5f5f5,stroke:#616161;
-    classDef core fill:#e3f2fd,stroke:#1565c0;
-    classDef post fill:#e8f5e9,stroke:#2e7d32;
-    classDef comp fill:#f3e5f5,stroke:#7b1fa2;
-    classDef err fill:#fff3e0,stroke:#ef6c00;
-    classDef alt fill:#fff8e1,stroke:#f9a825;
+    subgraph USE["用好它：让通信藏到计算后面（第六、七章）"]
+        direction TB
+        E["<b>自己写：计算通信重叠（第六章）</b><br/>• 能省多少，GPU 上并发要什么条件<br/>• 重叠杀手，在 trace 里怎样认<br/>• 小梯度拼成 bucket 才省延迟"]
+        F["<b>交给编译器：函数式集合通信（第七章）</b><br/>• 通信返回 tensor，不返回 Work<br/>• torch.compile 把通信提前、把等待推后"]
+        E -->|"改由编译器安排 wait"| F
+    end
+    G["<b>出错：谁发现、怎样退出（第八章）</b><br/>• GPU 上的 kernel 不报错，只有 watchdog 在计时<br/>• 超时后的四种处置<br/>• 哪些 rank 会留下记录"]
+    H["<b>换一个后端（第九章）</b><br/>• Gloo、UCC、vLLM 的 PyNccl、对称内存<br/>• 同样几个问题，各怎样回答"]
+    B -->|"对象齐了，发起一次 all_reduce"| C
+    D -->|"结果对了，再求快"| E
+    C -->|"work 交给 watchdog 盯着"| G
+    F --> H
+    G --> H
+    classDef pre fill:#e3f2fd,stroke:#1565c0;
+    classDef core fill:#fff8e1,stroke:#f9a825;
+    classDef use fill:#e8f5e9,stroke:#2e7d32;
+    classDef err fill:#ffebee,stroke:#c62828;
+    classDef alt fill:#f3e5f5,stroke:#7b1fa2;
     class A,B pre;
-    class C core;
-    class D,E post;
-    class F comp;
+    class C,D core;
+    class E,F use;
     class G err;
     class H alt;
 ```
 
 **说明**：
 
-- **c10d 的分层**：Python、`ProcessGroup`、`Backend`、`ProcessGroupNCCL` 四层各决定一件事，Store 在控制面上把 `ncclUniqueId` 发给所有 rank（[第二章](#二c10d-的分层python--processgroup--backend--processgroupnccl)）。
-- **对象模型**：communicator、内部 stream、event 每个 process group 只建一次，之后每次调用复用（[第三章](#三processgroupnccl-的对象模型)）。
-- **stream 语义**：`async_op` 决定 kernel 排在哪条 stream、要不要两次 event 同步，「通信开始了吗、完成了吗」的答案都落在这里（[第四章](#四stream-语义一次-all_reduce-的-streamevent-之舞)）。
-- **输入 tensor 的生命周期**：通信 stream 还在读的块，不能被计算 stream 上的分配复用，`WorkNCCL` 用多持有一份引用的办法解决（[第五章](#五输入-tensor-的生命周期与-caching-allocator)）。
-- **计算通信重叠**：异步模式只是让两条 stream 有机会并行，真正重叠还要 SM、依赖和调用顺序都允许（[第六章](#六async_optrue-与计算通信重叠)）。
-- **函数式集合通信**：通信返回一个 tensor 而不是 `Work`，编译器才能把它当成图里的节点来移动（[第七章](#七函数式集合通信与-torchcompile)）。
-- **错误处理与超时**：GPU 上的 kernel 自己不会超时，计时和处置都在 watchdog 线程里（[第八章](#八错误处理与超时watchdog-与-abort-hook)）。
-- **对照**：其他后端在同样几个问题上的不同答案，反过来说明 `ProcessGroupNCCL` 每个设计是为了什么（[第九章](#九对照gloouccpynccl-与对称内存)）。
+- **c10d 的分层**：Python、`ProcessGroup`、`Backend`、`ProcessGroupNCCL` 四层各决定一件事，Store 负责把 `ncclUniqueId` 发给所有 rank（[第二章](#二c10d-的分层python--processgroup--backend--processgroupnccl)）。
+- **对象模型**：communicator、内部 stream 每个组只建一次，之后反复用；每次调用只新建一个 `WorkNCCL`（[第三章](#三processgroupnccl-的对象模型)）。
+- **stream 语义**：`async_op` 决定 kernel 排在哪条 stream、要不要两次 event 同步（[第四章](#四stream-语义一次-all_reduce-里谁等谁)）。
+- **输入 tensor 的生命周期**：通信还在读的显存，不能分给别人；讲完这一章，三个问题就都能回答了（[第五章](#五输入-tensor-的生命周期与-caching-allocator)）。
+- **计算通信重叠**：异步只是让两条 stream 有机会并行，真正重叠还要 SM、依赖和调用顺序都允许（[第六章](#六async_optrue-与计算通信重叠)）。
+- **函数式集合通信**：通信返回一个 tensor，编译器才能把它当成图里的节点来移动（[第七章](#七函数式集合通信与-torchcompile)）。
+- **出错**：GPU 上的 kernel 自己不会超时，计时和处置都在 watchdog 线程里（[第八章](#八错误处理与超时watchdog-与-abort-hook)）。
+- **换一个后端**：别的后端答案不同，反过来说明 `ProcessGroupNCCL` 的每个设计是为了什么（[第九章](#九对照gloouccpynccl-与对称内存)）。
 
-### 1. 一次调用穿过的层次
+### 1. stream 与 event：GPU 上怎样排先后
+
+后面每一章都在讲「谁等谁」，先把两个词说清楚：
+
+- **stream** 是 GPU 上的一条先进先出队列。CPU 把 kernel 放进队列就返回，不等它执行。同一条 stream 里的 kernel 按入队顺序一个接一个执行；两条 stream 之间没有先后，可以同时跑。
+- **event** 是插进队列里的一个标记。`record(e)` 把标记放进一条 stream，排在它前面的 kernel 都做完，标记就触发；`wait(e)` 让另一条 stream 停在这里，直到标记触发。
+
+例如 stream B 上的 K3 要读 K1 算出来的 `t`，K1 在 stream A 上：
+
+![stream 与 event：两条队列怎样排出先后](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-stream-event-basics.svg)
+
+**说明**：
+
+- CPU 依次入队五项就走了。这时 GPU 可能连 K1 都还没开始。
+- K1 做完，标记 e 触发，stream B 才开始执行 K3，所以 K3 读到的一定是算好的 `t`。
+- K2 和 K3 之间没有标记，谁也不等谁，能同时执行。这就是「重叠」。
+- `wait(e)` 停的是 stream B 这条队列，不是调用它的 CPU 线程。
+
+### 2. 一次调用穿过的层次
 
 ![dist.all_reduce 一次调用穿过的层次](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-call-layers.svg)
 
@@ -87,62 +101,30 @@ flowchart TB
 - **Python `dist.all_reduce`**（`torch/distributed/distributed_c10d.py`）：组装 `AllreduceOptions{reduceOp, asyncOp}`，并在 `async_op=False` 时替用户调一次 `work.wait()`。进程组、Store、rendezvous 都在这一层建起来，见[第二章](#二c10d-的分层python--processgroup--backend--processgroupnccl)。
 - **`ProcessGroup`**（`ProcessGroup.hpp`）：不是后端，是按 tensor 的 device 类型路由的外壳。它经 dispatcher 查 `c10d::allreduce_` 算子，所以集合通信是 dispatcher 里的一等算子，autograd、profiler、`torch.compile` 才能看见它（[第二章](#二c10d-的分层python--processgroup--backend--processgroupnccl)、[第七章](#七函数式集合通信与-torchcompile)）。
 - **`Backend`**（`Backend.hpp`）：一组虚函数加能力查询（`supportsCoalescing`、`supportsSplitting`）。换后端只换这一层的实现，用户代码不动，见[第九章](#九对照gloouccpynccl-与对称内存)。
-- **`ProcessGroupNCCL::all_reduce`**（`nccl2/ProcessGroupNCCL.cpp`）：本篇的主角，也是全部机制所在。communicator 从哪来（[第三章](#三processgroupnccl-的对象模型)）、kernel 排到哪条 stream、谁等谁的 event（[第四章](#四stream-语义一次-all_reduce-的-streamevent-之舞)）、输入 tensor 什么时候才能被回收（[第五章](#五输入-tensor-的生命周期与-caching-allocator)）、这条 stream 能不能与计算并行（[第六章](#六async_optrue-与计算通信重叠)）、超时由谁发现（[第八章](#八错误处理与超时watchdog-与-abort-hook)），都由它的七步决定。
-- **NCCL**：`ncclAllReduce` 之后的 enqueue、kernel、proxy 线程属于[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)。本篇只关心最后一个参数 `stream` 把 kernel 排进了哪条队列。
+- **`ProcessGroupNCCL::all_reduce`**（`nccl2/ProcessGroupNCCL.cpp`）：本篇的主角，也是全部机制所在。communicator 从哪来（[第三章](#三processgroupnccl-的对象模型)）、kernel 排到哪条 stream、谁等谁的 event（[第四章](#四stream-语义一次-all_reduce-里谁等谁)）、输入 tensor 什么时候才能被回收（[第五章](#五输入-tensor-的生命周期与-caching-allocator)）、这条 stream 能不能与计算并行（[第六章](#六async_optrue-与计算通信重叠)）、超时由谁发现（[第八章](#八错误处理与超时watchdog-与-abort-hook)），都由它决定。
+- **NCCL**：`ncclAllReduce` 之后的 enqueue、kernel、proxy 线程属于[《NCCL 架构（下）》](/nccl-architecture-execution-how-one-all-reduce-runs.html)。本篇只关心最后一个参数 `stream` 把 kernel 排进了哪条队列。
 
-`ProcessGroupNCCL::all_reduce` 里的 7 步：
+### 3. 两条 stream、两个 event、一个 Work
 
-1. `checkInitialized`、`checkAndAbortIfTimedOutOrError`：communicator 建好了吗，之前的 work 有没有超时或出错
-2. `getOperationStream(async_op)`：选 stream；`async_op=True` 时顺带让内部 stream 等当前 stream 的 event
-3. `createWork`：创建 `WorkNCCL`，`async_op=True` 时把输入 tensor 放进它的 shelf
-4. `recordStart`：在选中的 stream 上 record start event
-5. `ncclAllReduce(..., nccl_comm_, stream)`
-6. `recordEnd`：在同一条 stream 上 record end event
-7. `enqueueWork`：把 work 的状态交给 watchdog 线程监视
-
-七步全部是 host 侧的异步操作：没有一步会等待 GPU。communicator 不在这条热路径上创建，建组时就建好了。第 7 步把 work 的状态放进 `WorkNCCLQueue`，由一条独立线程每 1 s 检查一次，这是超时与异步错误检测的基础。
-
-### 2. 两条 stream、两个 event、一个 Work
+异步的 all_reduce 就是把第 1 小节的标记用两次。计算排在**当前 stream**（用户代码正在用的那条），通信排在进程组自己的**内部 stream**：
 
 ![async_op=True 时两条 stream、两个 event 与一个 Work](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-async-streams-events.svg)
 
-三件事各自独立：**NCCL stream 等当前 stream**（保证输入已算好）、**当前 stream 等 NCCL stream**（保证输出被用前已归约完）、**CPU 不等任何人**（除非显式配置）。所谓"异步"就是第三件事；所谓"重叠"就是两条 stream 之间没有依赖的那一段时间里 GPU 同时跑两个 kernel。
+三件事各自独立：**NCCL stream 等当前 stream**（保证输入已算好）、**当前 stream 等 NCCL stream**（保证输出被用前已归约完）、**CPU 不等任何人**（除非显式配置）。所谓「异步」就是第三件事；所谓「重叠」就是两条 stream 之间没有依赖的那一段时间里，GPU 同时跑两个 kernel。`all_reduce` 返回的 `Work` 记着这次通信的标记，`work.wait()` 就是在当前 stream 上等它。
 
-图里这几个名字分属四个很不一样的世界：Python 对象、host 侧的 C++ 成员、设备上的队列与 event、另一条线程手里的状态。"`async_op=True` 返回后 `t` 能不能释放"这类问题之所以难答，就是因为同一次 all_reduce 牵着的这些东西生命周期各不相同：
-
-| 对象 | 谁创建 | 活在哪 | 活多久 | 谁能看见 |
-|---|---|---|---|---|
-| `ProcessGroup` / `ProcessGroupNCCL` | `init_process_group` / `new_group` 调 `_new_process_group_helper` | host C++ 对象，Python 持引用 | 到 `destroy_process_group()` 或进程退出 | 用户 Python 代码（`dist.group.WORLD`、`new_group` 的返回值） |
-| `nccl_comm_`（`ncclComm_t`） | 建组时绑定设备就创建：`setBoundDeviceId` → `ensureInitialized` → `init`<br/>`Options.lazy_init` 为真时推迟到第一次操作 | host 侧是个句柄<br/>真正的 channel buffer、建好的连接在设备和网卡上 | 每个 PG 只有一个，直到 `shutdown()` / `abort()` / PG 析构 | 只有 `ProcessGroupNCCL` 自己 |
-| 内部 stream `internal_stream_` | `initNcclResources` 调 `at::cuda::getStreamFromPool` | host 侧句柄 + 设备上一条队列 | stream 本身属于每设备、每优先级 32 条的全局池（`c10/cuda/CUDAStream.cpp` 的 `kStreamsPerPool = 1 << 5`），进程内创建一次、round-robin 发放、从不销毁；PG 只是借用其中一条 | `ProcessGroupNCCL`；用户在 profiler 里按 stream 行看到它 |
-| `dependency_event_` | `initNcclResources`，`cudaEventDisableTiming` | 设备上的 event，host 持句柄 | 每个 PG 一个，**每次异步集合通信复用同一个**（record 再 block） | 只在 `getOperationStream()` 内部用 |
-| `WorkNCCL` | 每次调用 `createWork` | host C++；作为 `Work` 返回给 Python | 用户手上那份活到引用归零；它的 `State` 与 shelf 是 `shared_ptr`，`WorkNCCLQueue` 里另有一份引用，完成后由 watchdog 或下一次集合通信出队 | 用户（`work.wait()` / `work.is_completed()`）与 watchdog 线程 |
-| start / end event | `WorkNCCL::State` 构造时从 `NCCLEventPool` 借，两个都一定创建 | 设备上的 event | 与 `State` 同寿，析构时还回池子<br/>`TORCH_NCCL_CUDA_EVENT_CACHE`（默认开）控制池子是否复用 | `wait()`（`block(current_stream)`）与 `checkStatus()`（`query()`） |
-| 输入 / 输出 tensor 的 allocator block | 用户代码分配，块归 CUDA Caching Allocator，记在"分配它的那条 stream"名下 | 设备显存 | `async_op=True` 时输入放进 `InputTensorShelf`，`wait()` 里清空；用户不 `wait()`，完成后由下一次集合通信清空<br/>输出由用户手里的 `work.outputs_` 持有 | 用户的 Python 引用 + `WorkNCCL` 与队列共享的 shelf |
-| `TCPStore` | `init_process_group` 的 rendezvous：rank 0 起 server，其余做 client | host 侧的 key-value 服务，只在控制面 | 与 PG 同在，整个训练期间 | 所有 rank 的 c10d 代码；Python 侧也能直接拿到 `store` |
-| watchdog 线程 | `initNcclResources` 起 `timeout_thread_` | 本进程的一条 host 线程，**每个 PG 一条** | 到 `shutdown_` 被置位（`shutdown()`、`abort()` 或析构） | 自己读 `WorkNCCLQueue` 与 communicator 的异步错误；用户只能从 C++ 栈里的 `timeoutWatchdog` 认出它 |
-
-Table: 一次 all_reduce 牵着的对象：谁创建、活在哪、活多久、谁能看见
-
-这张表的行分三组，分别对应后面三章：
-
-1. **上面四行每个 process group 只建一次、之后每次集合通信反复复用**（[第三章](#三processgroupnccl-的对象模型)）；
-2. **中间三行是每次调用一份、生命周期由 event 和 `wait()` 决定的**（[第四章](#四stream-语义一次-all_reduce-的-streamevent-之舞)、[第五章](#五输入-tensor-的生命周期与-caching-allocator)）；
-3. **下面两行在控制面，不碰一个字节的数据，但决定出错时你能看到什么**（[第二章](#二c10d-的分层python--processgroup--backend--processgroupnccl)、[第八章](#八错误处理与超时watchdog-与-abort-hook)）。
-
-### 3. 本文的章节安排
+### 4. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | c10d 的分层 | `init_process_group` 做了什么<br/>Store 与 rendezvous<br/>ncclUniqueId 如何分发<br/>`new_group` 与 ncclCommSplit |
 | 三 | 对象模型 | 一个组一个 communicator，send / recv 也用它<br/>建组时创建与非阻塞初始化<br/>WorkNCCL 的两个 event 与五个状态<br/>内部 stream 从哪来 |
-| 四 | stream 语义 | `all_reduce` 逐步读<br/>同步与异步两种模式<br/>`wait()` 等的是谁<br/>CPU 何时真的阻塞<br/>回答核心问题 |
-| 五 | tensor 生命周期 | Caching Allocator 的跨 stream 危险<br/>recordStream 与 shelf 两种方案<br/>不调 `wait()` 会怎样 |
+| 四 | stream 语义 | `all_reduce` 逐步读<br/>同步与异步两种模式<br/>`wait()` 等的是谁<br/>同步与异步各用多久<br/>CPU 何时真的阻塞 |
+| 五 | tensor 生命周期 | Caching Allocator 的跨 stream 危险<br/>recordStream 与 shelf 两种方案<br/>不调 `wait()` 会怎样<br/>回答三个问题 |
 | 六 | 重叠 | 重叠能省多少（α-β）<br/>GPU 并发的硬件条件<br/>重叠杀手清单<br/>profiler 里怎么看<br/>合并与 DDP bucket 的账 |
 | 七 | 函数式集合通信 | AsyncCollectiveTensor 与 `wait_tensor`<br/>WorkRegistry<br/>`torch.compile` 如何重排通信 |
 | 八 | 错误处理与超时 | watchdog 每 1 s 做什么<br/>超时后的四种处置<br/>哪些 rank 会留下 dump<br/>timeout 参数到底约束什么 |
 | 九 | 对照 | Gloo、UCC、vLLM 的 PyNccl；对称内存与 NCCL 的关系 |
-| 十 | 小结 | 要点、检查项、源码位置、comm-probe 的 `overlap_bench.py` |
+| 十 | 小结 | 要点、牵着的对象、检查项、源码位置、comm-probe 的 `overlap_bench.py` |
 | 十一 | 自测 | 5 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
@@ -161,7 +143,7 @@ Table: 本文的章节安排
 
 **4、把默认组注册到 `_world`**，后面 `dist.all_reduce(t)` 不传 `group` 时就用它。
 
-所以 `init_process_group` 返回时，[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html#二初始化uniqueid-与-bootstrap)讲的 bootstrap 与拓扑探测已经做完，所有 rank 都到齐过一次。channel 的建连还没有：NCCL 默认 `NCCL_RUNTIME_CONNECT=1`，某个算法第一次被用到时才建它要的连接。benchmark 的 warmup 仍然必须把第一次集合通信排除在外。
+所以 `init_process_group` 返回时，[《NCCL 架构（上）》的「bootstrap：各个 rank 怎样互相找到」一章](/nccl-architecture-initialization-topology-channels-and-tuning-table.html#二bootstrap各个-rank-怎样互相找到)讲的 bootstrap 与拓扑探测已经做完，所有 rank 都到齐过一次。channel 的建连还没有：NCCL 默认 `NCCL_RUNTIME_CONNECT=1`，某个算法第一次被用到时才建它要的连接。benchmark 的 warmup 仍然必须把第一次集合通信排除在外。
 
 ![communicator 初始化落在哪一次调用里](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-init-timeline.svg)
 
@@ -197,7 +179,7 @@ auto work = std::get<1>(op.call(tensors, /*this*/, /*reduceOp*/, opts.sparseIndi
 
 ### 3. Store 与 `ncclUniqueId` 的分发
 
-[《NCCL 架构》的「初始化：uniqueId 与 bootstrap」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#二初始化uniqueid-与-bootstrap)讲过 `ncclCommInitRank` 需要所有 rank 拿到同一个 `ncclUniqueId`（本质是 rank 0 bootstrap socket 的地址），NCCL 自己不负责把它送到其他 rank。PyTorch 用 Store 做这件事，`NCCLBootstrap::exchangeUniqueIds`：
+[《NCCL 架构（上）》的「bootstrap：各个 rank 怎样互相找到」一章](/nccl-architecture-initialization-topology-channels-and-tuning-table.html#二bootstrap各个-rank-怎样互相找到)讲过 `ncclCommInitRank` 需要所有 rank 拿到同一个 `ncclUniqueId`（本质是 rank 0 bootstrap socket 的地址），NCCL 自己不负责把它送到其他 rank。PyTorch 用 Store 做这件事，`NCCLBootstrap::exchangeUniqueIds`：
 
 ```cpp title="exchangeUniqueIds：Store 分发 ncclUniqueId"
 // nccl2/NCCLBootstrap.cpp, exchangeUniqueIds（删节）
@@ -216,8 +198,6 @@ auto values = store->multiGet(keys);
 ```
 
 `store->wait` 是带超时的阻塞调用，用的就是这个组的 `timeout`：如果 rank 0 在 `ncclGetUniqueId` 之前就崩了，其他 rank 会在这里等满超时，报 `wait timeout after …ms, keys: …`，key 名里带着 `nccl_storekey_`。这是训练启动阶段 hang 的第一个常见位置。
-
-规模大时一个 root 不够。`TORCH_NCCL_RANKS_PER_ROOT`（默认 128）决定每多少 rank 配一个 root：`comm_size_ > ranksPerRoot` 时，多个 root 各自 `ncclGetUniqueId`、各写一个 key，所有 rank 用 `multiGet` 一次收齐，再调 `ncclCommInitRankScalable`。多 root bootstrap 缩短的是万卡规模下 rank 0 被所有人连接的排队时间。
 
 `TCPStore`（`TCPStore.hpp/.cpp`）本身是一个 key-value 服务，默认走 libuv（`TCPStoreOptions::useLibUV = true`），支持 `set/get/add/check/wait/multiGet`。它在 NCCL 后端里只承担两种角色：rendezvous 与 `ncclUniqueId` 分发。出错时各 rank 不经它互相通知，这一点决定了超时之后谁会留下 dump（[第八章](#八错误处理与超时watchdog-与-abort-hook)）。数据面的每个字节都不经过它。
 
@@ -256,7 +236,10 @@ flowchart TB
     class Post fin;
 ```
 
-**例子**：第二条路上的 root 怎么挑——`world_size = 1024`、`ranksPerRoot = 128` 时 `numRoots = 1024 / 128 = 8`，`getRootIndex(rank, 1024, 8)` 里 `rpr = 128`、`rmr = 0`，于是 `rank % 128 == 0` 的 rank 才是 root，也就是 rank 0、128、256、……、896 这 8 个；其余 rank 的 `rootIndex` 是 −1，只参与 `multiGet`。1024 个 rank 从只连 rank 0 变成分摊到 8 个 root，省下的是 bootstrap 阶段 rank 0 被所有人连接的排队时间。
+> [!NOTE] 超过 128 个 rank：多个 root 分担
+> 规模大时一个 root 不够，所有 rank 都要连它，要排队。`TORCH_NCCL_RANKS_PER_ROOT`（默认 128）决定每多少 rank 配一个 root：超过这个数，多个 root 各自 `ncclGetUniqueId`、各写一个 key，所有 rank 用 `multiGet` 一次收齐，再调 `ncclCommInitRankScalable`。
+>
+> 例如 1024 个 rank：root 数是 1024 / 128 = 8，`getRootIndex(rank, 1024, 8)` 选出 rank 0、128、256、……、896 这 8 个；其余 rank 的 `rootIndex` 是 −1，只参与 `multiGet`。1024 个 rank 从只连 rank 0，变成分摊到 8 个 root。
 
 ## 三、ProcessGroupNCCL 的对象模型
 
@@ -402,7 +385,7 @@ start event 触发只说明本 rank 的 stream 轮到了这次通信，不说明
 
 ![NCCL 内部 stream 从哪来：两个优先级池，各 32 条轮流分配](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-stream-pool.svg)
 
-多个 process group（比如 DP 组与 TP 组）各有自己的 NCCL stream，它们之间互不等待。这是"多 communicator 多 stream 数据竞争"（[《nccl-tests、调优与排障》的「多 communicator 与多 stream 的数据竞争」一节](/nccl-tests-tuning-and-debugging-hangs.html#4-多-communicator-与多-stream-的数据竞争)的排障项之一）的来源：两个组的集合通信如果读写同一块显存，PyTorch 不会自动加依赖。
+多个 process group（比如 DP 组与 TP 组）各有自己的 NCCL stream，它们之间互不等待。这是"多 communicator 多 stream 数据竞争"（[《通信调优与排障（下）》的「多 communicator 与多 stream 的数据竞争」一节](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html#4-多-communicator-与多-stream-的数据竞争)的排障项之一）的来源：两个组的集合通信如果读写同一块显存，PyTorch 不会自动加依赖。
 
 两个组在同一进程、同一张卡上，有些东西是共享的，有些是每组一份的：
 
@@ -436,67 +419,11 @@ flowchart TB
 
 一个进程里开多个 NCCL 组（流水线并行 + TP + DP 是常见配置），watchdog 线程就有多条。PyTorch 没有给它们起线程名，在 `gdb` 或 `py-spy dump --native` 里要按 C++ 栈里的 `timeoutWatchdog` 认。
 
-## 四、stream 语义：一次 all_reduce 的 stream/event 之舞
+## 四、stream 语义：一次 all_reduce 里谁等谁
 
 ### 1. `all_reduce` 逐步读
 
-每个原语各有一个实现函数，骨架相同，只有中间调的 NCCL API 不一样。以 all_reduce 为例（`TracingGuard` 等日志相关的行省略）：
-
-```cpp title="ProcessGroupNCCL::all_reduce 主干"
-// nccl2/ProcessGroupNCCL.cpp, ProcessGroupNCCL::all_reduce（删节）
-checkInitialized();
-checkAndAbortIfTimedOutOrError();          // 顺带回收已完成的 work，发现超时就走第八章的处置
-ensureTensorContiguous(tensor);
-checkTensorDevice(tensor);
-
-c10::cuda::CUDAGuard device_guard(device_);
-cudaStream_t stream = getOperationStream(async_op);
-auto work = async_op ? createWork(stream, timeout, tensor)   // 异步：输入放进 shelf
-                     : createWork(stream, timeout);          // 同步：不需要生命周期管理
-
-// Record start event before NCCL operation
-work->recordStart("all_reduce", tensor);
-
-waitForNcclOperation(
-    nccl_api_->allReduce(
-        tensor.data_ptr(),
-        tensor.data_ptr(), // In-place operation
-        tensor.numel(),
-        dataType,
-        getNcclReduceOp(op, nccl_comm_, tensor),
-        nccl_comm_,
-        stream,
-        native_config),
-    timeout,
-    "NCCL AllReduce failed");
-
-// Record end event after NCCL operation
-work->recordEnd();
-
-// Enqueue the work after events have been recorded
-enqueueWork(work, stream);
-return work;
-```
-
-选 stream 的 `getOperationStream`：
-
-```cpp title="getOperationStream：同步用当前 stream，异步 record 再 block"
-// nccl2/ProcessGroupNCCLUtils.cpp, getOperationStream（删去 CUDA graph 捕获的分支）
-auto current_stream = at::cuda::getCurrentCUDAStream(device);
-if (!async_op) {
-  return current_stream.stream();
-}
-auto sync_stream = [&](const at::cuda::CUDAStream& stream) {
-  dependency_event.record(current_stream);
-  dependency_event.block(stream);          // cudaStreamWaitEvent(internal_stream, event)
-  return stream.stream();
-};
-return sync_stream(internal_stream);
-```
-
-`waitForNcclOperation` 的名字容易误会：它等的是 NCCL **把 kernel 排进 stream**（非阻塞 communicator 会先返回 `ncclInProgress`），不是等 kernel 跑完。整个函数里没有任何 `cudaStreamSynchronize` / `cudaDeviceSynchronize` / `cudaEventSynchronize`，全部是入队操作。
-
-以 `cuda:0` 上的一次 `dist.all_reduce(t, async_op=True)` 为例，依次碰到的对象：
+以 `cuda:0` 上的一次 `dist.all_reduce(t, async_op=True)` 为例，走七步：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 380}}}%%
@@ -524,6 +451,61 @@ flowchart TB
     class C,A1,A0,W,R0,F,E,N step;
     class R fin;
 ```
+
+七步全部在 CPU 上完成，没有一步等 GPU。communicator 不在这里创建，建组时就建好了。
+
+每个原语各有一个实现函数，骨架相同，只有第 ⑤ 步调的 NCCL API 不一样。all_reduce 的主干如下，注释里的编号和图对应（`TracingGuard` 等日志相关的行省略）：
+
+```cpp title="ProcessGroupNCCL::all_reduce 主干"
+// nccl2/ProcessGroupNCCL.cpp, ProcessGroupNCCL::all_reduce（删节）
+checkInitialized();
+checkAndAbortIfTimedOutOrError();          // ① 顺带回收已完成的 work，发现超时就走第八章的处置
+ensureTensorContiguous(tensor);
+checkTensorDevice(tensor);
+
+c10::cuda::CUDAGuard device_guard(device_);
+cudaStream_t stream = getOperationStream(async_op);          // ②
+auto work = async_op ? createWork(stream, timeout, tensor)   // ③ 异步：输入放进 shelf
+                     : createWork(stream, timeout);          // 同步：不需要生命周期管理
+
+work->recordStart("all_reduce", tensor);   // ④
+
+waitForNcclOperation(                      // ⑤
+    nccl_api_->allReduce(
+        tensor.data_ptr(),
+        tensor.data_ptr(), // In-place operation
+        tensor.numel(),
+        dataType,
+        getNcclReduceOp(op, nccl_comm_, tensor),
+        nccl_comm_,
+        stream,
+        native_config),
+    timeout,
+    "NCCL AllReduce failed");
+
+work->recordEnd();                         // ⑥
+
+enqueueWork(work, stream);                 // ⑦
+return work;
+```
+
+第 ② 步选 stream 的 `getOperationStream`：
+
+```cpp title="getOperationStream：同步用当前 stream，异步 record 再 block"
+// nccl2/ProcessGroupNCCLUtils.cpp, getOperationStream（删去 CUDA graph 捕获的分支）
+auto current_stream = at::cuda::getCurrentCUDAStream(device);
+if (!async_op) {
+  return current_stream.stream();
+}
+auto sync_stream = [&](const at::cuda::CUDAStream& stream) {
+  dependency_event.record(current_stream);
+  dependency_event.block(stream);          // cudaStreamWaitEvent(internal_stream, event)
+  return stream.stream();
+};
+return sync_stream(internal_stream);
+```
+
+第 ⑤ 步外面包的 `waitForNcclOperation`，名字容易误会：它等的是 NCCL **把 kernel 排进 stream**（非阻塞 communicator 会先返回 `ncclInProgress`），不是等 kernel 跑完。整个函数里没有任何 `cudaStreamSynchronize` / `cudaDeviceSynchronize` / `cudaEventSynchronize`，全部是入队操作。
 
 ### 2. 同步模式（`async_op=False`）：kernel 就在当前 stream 上
 
@@ -576,9 +558,22 @@ sequenceDiagram
 
 {% include anim.html name="pytorch-communication-stack-processgroupnccl-and-streams-stash-steps" title="async all_reduce 期间 CPU、当前 stream、NCCL stream 与块 B 持有者的逐步演示（缩小为单个 rank、一块 4 MB）" %}
 
-NCCL kernel "开始执行"还有一层：即使本 rank 的 NCCL stream 轮到了它，kernel 内部的第一步是与 peer 握手（[《NCCL 架构》的「transport 与 channel」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#六transport-与-channel)讲的 channel 上的 flag 等待），如果其他 rank 的同一次集合通信还没被启动，本 rank 的 kernel 会占着 SM 自旋等待。这是 "straggler 拖慢全局" 与 "一个 rank hang 导致全体 hang" 的物理机制。
+NCCL kernel "开始执行"还有一层：即使本 rank 的 NCCL stream 轮到了它，kernel 内部的第一步是与 peer 握手（[《NCCL 架构（下）》的「kernel：GPU 怎样执行一步 ring」一章](/nccl-architecture-execution-how-one-all-reduce-runs.html#五kernelgpu-怎样执行一步-ring)讲的 channel 上的 flag 等待），如果其他 rank 的同一次集合通信还没被启动，本 rank 的 kernel 会占着 SM 自旋等待。这是 "straggler 拖慢全局" 与 "一个 rank hang 导致全体 hang" 的物理机制。
 
-### 4. `work.wait()` 等的是谁
+### 4. 放在一起看：同步与异步各用多久
+
+发起一次跨机的 25 MB all_reduce（约 0.875 ms），再算一个大矩阵乘法 GEMM（约 1.46 ms），两者没有依赖。只把 `async_op` 换一下：
+
+![同一次 all_reduce 与 GEMM：同步要 2.34 ms，异步要 1.46 ms](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-sync-async-timeline.svg)
+
+**说明**：
+
+- **CPU 那一行两边一样**：入队完就去跑后面的代码。同步和异步的区别不在 CPU 等不等。
+- **同步**：两个 kernel 排在一条队列里，只能一个接一个，0.875 + 1.46 ≈ 2.34 ms。
+- **异步**：各排一条队列，all_reduce 先做完，总时间就是 GEMM 的 1.46 ms，通信等于没花时间。
+- 两个时间的来历在[第六章](#1-重叠的两本账)。图里 CPU 入队的几格是示意，实际每次只要几微秒到几十微秒。
+
+### 5. `work.wait()` 等的是谁
 
 ```cpp title="WorkNCCL::wait 与 synchronizeInternal"
 // nccl2/WorkNCCL.cpp（删节）
@@ -621,7 +616,7 @@ bool WorkNCCL::wait(std::chrono::milliseconds timeout) {
 
 ![wait() 插错 stream：A 上发起、B 上等待](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-wait-wrong-stream.svg)
 
-### 5. 什么时候 CPU 才真的阻塞
+### 6. 什么时候 CPU 才真的阻塞
 
 在 `ProcessGroupNCCL` 的路径上，CPU 线程真正停下来等的只有这几种情形：
 
@@ -639,28 +634,6 @@ Table: ProcessGroupNCCL 路径上 CPU 线程真正阻塞的情形
 最后一类不是 c10d 的，但它们决定了程序的实际节奏，第六章的"重叠杀手"全在这一类。
 
 `dist.barrier()` 在 NCCL 后端上的实现是一次 1 元素的 all_reduce 加一次 `cudaStreamSynchronize`，所以它确实阻塞 CPU；同时它只保证"所有 rank 都执行到了 barrier 这一行"，并不保证此前所有 rank 的其他 stream 上的工作都已完成。
-
-### 6. 回答核心问题
-
-**`work = dist.all_reduce(t, async_op=True)` 返回时，通信开始了吗？** 不一定，且大概率没有。返回时能保证的只有三件事：
-
-1. NCCL kernel 已经入队到这个组的内部 stream；
-2. 这条 stream 上插了一个 `cudaStreamWaitEvent`，kernel 不会在当前 stream 上此前的操作完成之前开始；
-3. `t` 的引用已被 shelf 持有，不会被 allocator 回收。
-
-kernel 何时真正开始，取决于当前 stream 的积压、GPU 的 SM 空闲情况、以及其他 rank 何时启动同一次集合通信。C++ 侧的状态能区分"还在排队"（`NOT_STARTED`）和"轮到了"（`INPROGRESS`），但没有暴露到 Python 的 `Work` 上，用户侧只能靠 profiler 看。
-
-**`work.wait()` 返回时，通信完成了吗？** 不一定。默认配置下 `wait()` 只往当前 stream 插入对 end event 的等待，CPU 立即返回，此时 NCCL kernel 可能还在跑、甚至还没开始。它保证的是**因果关系**：此后在当前 stream 上排入的任何 kernel，都会在 NCCL kernel 完成之后执行。只有 `TORCH_NCCL_BLOCKING_WAIT=1`、显式 `timeout`、或随后自己做一次 `torch.cuda.synchronize()`，"返回"才等于"完成"。`work.is_completed()` 是那个可以随时问的非阻塞探针。
-
-**在此期间修改 `t` 会发生什么？** 分三种情况：
-
-- 在 `wait()` 之前、当前 stream 上对 `t` 发一个 kernel（`t.add_(1)`、`t.zero_()`）：当前 stream 与 NCCL stream 之间此时**没有任何依赖**，两个 kernel 可能并发读写同一块显存，结果是未定义的——可能归约的是改过的值、可能改写被归约结果覆盖、可能两边各改一半。NCCL 的 in-place all_reduce 既读 `t` 又写 `t`，所以"只读 `t`"同样不安全：`t.sum().item()` 读到的可能是归约前、归约中或归约后的值。
-- 在 `wait()` 之前 `del t` 或让 `t` 出作用域：安全。shelf 持有引用，块不会归还给 allocator；`wait()` 先让当前 stream 等 end event、再清空 shelf，后续复用这块显存的 kernel 必然排在 NCCL kernel 之后。
-- 在 `wait()` 之后、当前 stream 上修改：安全。这正是 `wait()` 的用途。
-
-`async_op=True` 之后、`wait()` 之前，`t` 属于 NCCL stream，当前 stream 不得碰它——既不能写，也不能读。
-
-![async all_reduce 期间动 t 的三种情形](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-modify-t-cases.svg)
 
 ## 五、输入 tensor 的生命周期与 Caching Allocator
 
@@ -754,6 +727,28 @@ sequenceDiagram
 
 ![通信输入在副 stream 上算出来时，要先让当前 stream 等它](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-input-side-stream.svg)
 
+### 6. 回答三个问题
+
+**1、`work = dist.all_reduce(t, async_op=True)` 返回时，通信开始了吗？** 不一定，且大概率没有。返回时能保证的只有三件事：
+
+1. NCCL kernel 已经入队到这个组的内部 stream；
+2. 这条 stream 上插了一个 `cudaStreamWaitEvent`，kernel 不会在当前 stream 上此前的操作完成之前开始；
+3. `t` 的引用已被 shelf 持有，不会被 allocator 回收。
+
+kernel 何时真正开始，取决于当前 stream 的积压、GPU 的 SM 空闲情况、以及其他 rank 何时启动同一次集合通信。C++ 侧的状态能区分"还在排队"（`NOT_STARTED`）和"轮到了"（`INPROGRESS`），但没有暴露到 Python 的 `Work` 上，用户侧只能靠 profiler 看。
+
+**2、`work.wait()` 返回时，通信完成了吗？** 不一定。默认配置下 `wait()` 只往当前 stream 插入对 end event 的等待，CPU 立即返回，此时 NCCL kernel 可能还在跑、甚至还没开始。它保证的是**因果关系**：此后在当前 stream 上排入的任何 kernel，都会在 NCCL kernel 完成之后执行。只有 `TORCH_NCCL_BLOCKING_WAIT=1`、显式 `timeout`、或随后自己做一次 `torch.cuda.synchronize()`，"返回"才等于"完成"。`work.is_completed()` 是那个可以随时问的非阻塞探针。
+
+**3、在此期间修改 `t` 会发生什么？** 分三种情况：
+
+- 在 `wait()` 之前、当前 stream 上对 `t` 发一个 kernel（`t.add_(1)`、`t.zero_()`）：当前 stream 与 NCCL stream 之间此时**没有任何依赖**，两个 kernel 可能并发读写同一块显存，结果是未定义的——可能归约的是改过的值、可能改写被归约结果覆盖、可能两边各改一半。NCCL 的 in-place all_reduce 既读 `t` 又写 `t`，所以"只读 `t`"同样不安全：`t.sum().item()` 读到的可能是归约前、归约中或归约后的值。
+- 在 `wait()` 之前 `del t` 或让 `t` 出作用域：安全。shelf 持有引用，块不会归还给 allocator；`wait()` 先让当前 stream 等 end event、再清空 shelf，后续复用这块显存的 kernel 必然排在 NCCL kernel 之后。
+- 在 `wait()` 之后、当前 stream 上修改：安全。这正是 `wait()` 的用途。
+
+`async_op=True` 之后、`wait()` 之前，`t` 属于 NCCL stream，当前 stream 不得碰它——既不能写，也不能读。
+
+![async all_reduce 期间动 t 的三种情形](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-modify-t-cases.svg)
+
 ## 六、`async_op=True` 与计算通信重叠
 
 ### 1. 重叠的两本账
@@ -784,7 +779,7 @@ $$
 
 **没有隐式序列化。** 同一进程内两条 stream 之间只要没有 event 依赖、没有 device 级同步、没有跨 stream 的内存操作，硬件就可以并发。下一节列的"杀手"全部是在无意中制造了这种序列化。
 
-**NCCL 侧没有阻塞。** [《NCCL 架构》的「proxy 线程：GPU 不能驱动网卡」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#5-proxy-线程gpu-不能驱动网卡)说过跨机时 NCCL kernel 依赖 proxy 线程推动网络请求，如果 proxy 线程被抢占（CPU 绑核不当、CPU 过载），kernel 在 GPU 上自旋、看起来"在跑"其实在等，SM 被占着但没有进度。
+**NCCL 侧没有阻塞。** [《NCCL 架构（下）》的「proxy：跨机时谁来操作网卡」一章](/nccl-architecture-execution-how-one-all-reduce-runs.html#七proxy跨机时谁来操作网卡)说过跨机时 NCCL kernel 依赖 proxy 线程推动网络请求，如果 proxy 线程被抢占（CPU 绑核不当、CPU 过载），kernel 在 GPU 上自旋、看起来"在跑"其实在等，SM 被占着但没有进度。
 
 ### 3. 重叠杀手清单
 
@@ -868,16 +863,16 @@ Table: 独立 all_reduce、coalesced 与 bucket 的对比
 
 所以要省延迟项，得自己把小 tensor 拼成一块连续显存（`torch._utils._flatten_dense_tensors` 或预分配的 bucket），再做一次 all_reduce。
 
-真正进同一个 `ncclGroup` 的是 send / recv：`batch_isend_irecv` 走 `startCoalescing` → 每个 send / recv 只记进 `coalescing_batch_` → `endCoalescing` 里 `batch_op_issue` 一次 `ncclGroupStart/End` 发出。`ncclGroupStart/End` 之间的多个操作会被 NCCL 合并进同一个 kernel plan（[《NCCL 架构》的「group 语义与 send/recv 配对」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#6-group-语义与-sendrecv-配对)）。对 send / recv 来说，放进一个 group 首先是为了不互相等死（[第三章](#1-一个组一个-communicator)），省一次 launch 是附带的。
+真正进同一个 `ncclGroup` 的是 send / recv：`batch_isend_irecv` 走 `startCoalescing` → 每个 send / recv 只记进 `coalescing_batch_` → `endCoalescing` 里 `batch_op_issue` 一次 `ncclGroupStart/End` 发出。`ncclGroupStart/End` 之间的多个操作会被 NCCL 合并进同一个 kernel plan（[《NCCL 架构（下）》的「send 和 recv 要放进同一个 group」一节](/nccl-architecture-execution-how-one-all-reduce-runs.html#3-send-和-recv-要放进同一个-group)）。对 send / recv 来说，放进一个 group 首先是为了不互相等死（[第三章](#1-一个组一个-communicator)），省一次 launch 是附带的。
 
 ## 七、函数式集合通信与 `torch.compile`
 
 ### 1. 为什么需要另一套 API
 
-`dist.all_reduce(t)` 是 in-place 的、有副作用的、返回一个不透明 `Work`；`torch.compile` 的 tracer 处理不了这三点：它要求算子是函数式的（输入不变、输出是新 tensor）、依赖通过数据流表达而不是通过 `Work` 句柄。`torch/distributed/_functional_collectives.py` 提供了这套函数式版本：
+`dist.all_reduce(t)` 是 in-place 的、有副作用的、返回一个不透明 `Work`；`torch.compile` 的 tracer 处理不了这三点：它要求算子是函数式的（输入不变、输出是新 tensor）、依赖通过数据流表达而不是通过 `Work` 句柄。`torch.distributed.functional_collectives` 提供了这套函数式版本，它从 2.16 起是公开的稳定模块，实现在 `_functional_collectives.py`：
 
-```python title="_functional_collectives 的函数式 all_reduce"
-from torch.distributed import _functional_collectives as fcol
+```python title="函数式 all_reduce"
+from torch.distributed import functional_collectives as fcol
 y = fcol.all_reduce(x, "sum", group)   # 不修改 x，返回新 tensor（或 AsyncCollectiveTensor）
 z = y * 2                               # 首次使用时自动 wait
 ```
@@ -988,7 +983,7 @@ if (comm_state_ == CommState::NORMAL) {
 
 **说明**：
 
-**1、超时是 host 时钟**：`checkStatus` 比较的是 `workStartTime`（`WorkNCCL` 构造时的 `steady_clock::now()`，即入队时刻）到现在的流逝时间，不是 GPU 上的执行时间。一个集合通信如果因为当前 stream 前面积压了 10 分钟的计算而迟迟不开始，同样会超时——这就是[《nccl-tests、调优与排障》的「为什么 checkpoint 保存或数据加载卡住会表现为 NCCL timeout」一节](/nccl-tests-tuning-and-debugging-hangs.html#2-为什么-checkpoint-保存或数据加载卡住会表现为-nccl-timeout)要讲的事：不是通信慢，是通信前面有东西把 stream 或 CPU 占了 10 分钟。
+**1、超时是 host 时钟**：`checkStatus` 比较的是 `workStartTime`（`WorkNCCL` 构造时的 `steady_clock::now()`，即入队时刻）到现在的流逝时间，不是 GPU 上的执行时间。一个集合通信如果因为当前 stream 前面积压了 10 分钟的计算而迟迟不开始，同样会超时——这就是[《通信调优与排障（下）》开头的 checkpoint 例子](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html#二一个例子rank-5-存-checkpoint报错的却是另外-63-个-rank)要讲的事：不是通信慢，是通信前面有东西把 stream 或 CPU 占了 10 分钟。
 
 **2、异步错误的来源是 `ncclCommGetAsyncError`**：网络断了、对端进程死了，NCCL 的 proxy 线程会把错误记到 communicator 上，这个函数取出来；kernel 本身不会报错，它只会一直自旋。
 
@@ -1086,7 +1081,13 @@ std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
 
 rank 0～2 的队头是 seq 42，10 分钟后各自超时、各写一个文件。rank 3 的 seq 41 早已完成并出队，队列是空的，watchdog 每轮都认为一切正常，**它可能不会留下 dump**（按代码推出，未实测）。随后 rank 0～2 退出，torchrun 发现有 worker 失败，把同节点的 rank 3 也杀掉。
 
-因此读 dump 时，**缺文件的 rank 本身就是线索**：它多半就是掉队者。要在它被杀之前拿到现场，得在 10 分钟内主动去取：对它 `py-spy dump`，或者用 `torch.distributed.debug` 的调试服务取它的 Flight Recorder。两种做法见[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)。
+因此读 dump 时，**缺文件的 rank 本身就是线索**：它多半就是掉队者。要拿到它的现场，得在它被杀之前去取。PyTorch 自带的调试服务 `torch.distributed.debug` 能替你做这件事：
+
+- **谁来问**：每个 rank 起一个小 HTTP 服务，rank 0 的前端进程挨个去问。
+- **问到什么**：abort hook 里除了 `FlightRecorderHook`，还有一个 `HealthCheckHook`，它把本进程标成不健康。前端发现有 rank 不健康，就让**所有** rank 各写一份 Flight Recorder 文件，掉队的 rank 也在内。
+- **要提前打开**：默认不开，每个 rank 都要在脚本里调 `start_debug_server`。
+
+怎样配置、没开时怎样手动取，见[《通信调优与排障（下）》的「定期落盘」一节](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html#4-定期落盘让掉队的-rank-也留下记录)。
 
 watchdog 线程自己也可能卡住：它每轮都要调 `cudaEventQuery` 和 `ncclCommGetAsyncError`，这两个调用在驱动或 NCCL 出问题时可能不返回。没有另一条线程盯着它，这时进程既不报错也不退出。所以生产环境要在作业层面再加一道与 c10d 无关的检查，例如"连续 N 分钟 step 没有前进就重启"。
 
@@ -1103,7 +1104,7 @@ watchdog 线程自己也可能卡住：它每轮都要调 `cudaEventQuery` 和 `
 
 Table: 一个 hang 的默认时间线
 
-总纲留给[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)的问题"为什么会等到 timeout 才暴露"，答案的一半在这里：NCCL kernel 在 GPU 上自旋没有任何错误可报，唯一的信号就是时间。
+卡住的作业为什么要等到 timeout 才报错，原因就在这里：NCCL kernel 在 GPU 上自旋，没有任何错误可报，唯一的信号就是时间。怎样在这 10 分钟里找到掉队的 rank，见[《通信调优与排障（下）》](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html)。
 
 ### 5. `init_process_group(timeout=)` 到底约束什么
 
@@ -1142,9 +1143,15 @@ Table: ProcessGroupNCCL 与 Flight Recorder 的环境变量速查
 
 `TORCH_FR_*` 是主名。以前的 `TORCH_NCCL_TRACE_BUFFER_SIZE`、`TORCH_NCCL_DUMP_ON_TIMEOUT`、`TORCH_NCCL_DEBUG_INFO_TEMP_FILE` 仍作别名读取。另有一批变量设了不报错，也没有任何作用，照搬启动脚本时要清掉：`TORCH_NCCL_NAN_CHECK`、`TORCH_NCCL_DESYNC_DEBUG`、`TORCH_NCCL_ENABLE_MONITORING`、`TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC`、`TORCH_NCCL_PROPAGATE_ERROR`、`TORCH_NCCL_DEBUG_INFO_PIPE_FILE`、`TORCH_NCCL_NONBLOCKING_TIMEOUT`。
 
-[《nccl-tests、调优与排障》的「Flight Recorder：记录什么、怎么开、怎么 dump」一节](/nccl-tests-tuning-and-debugging-hangs.html#4-flight-recorder记录什么怎么开怎么-dump)会展开 Flight Recorder 的用法。
+Flight Recorder 记录了什么、怎样读，见[《通信调优与排障（下）》的「Flight Recorder」一章](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html#五flight-recorder按序号对齐各-rank-的记录)。
 
 ## 九、对照：Gloo、UCC、PyNccl 与对称内存
+
+> [!NOTE] 同是 NCCL，PyTorch 2.16.0 里还有两个后端
+> 名字传给 `init_process_group` 就能换：
+>
+> - **nccl-lazy**：集合通信照旧走主 communicator；第一次 send / recv 时，为这对 rank 另建一个两成员的 communicator 和 stream。适合流水线并行。
+> - **nccl4py**：用 Python 写的后端，建在 NVIDIA 官方的 nccl4py 绑定上，超时由 Python 侧的 watchdog 检测。适合改后端、做实验。
 
 本篇讲的那套机制（内部 stream、两个 event、`Work`、watchdog）里，有些是 c10d 的要求，有些只是 NCCL 后端的选择，与旁边几个实现对照：
 
@@ -1174,7 +1181,7 @@ Table: 五种实现在 stream、Work 与超时检测上的对照
 
 vLLM v0.35.0 的 `vllm/distributed/device_communicators/pynccl_wrapper.py` 用 `ctypes.CDLL(so_file)` 直接加载 `libnccl.so`（路径由 `VLLM_NCCL_SO_PATH` 或 `find_nccl_library()` 决定），声明 `ncclCommInitRank`、`ncclAllReduce`、`ncclGroupStart` 等函数签名；`pynccl.py` 的 `PyNcclCommunicator.all_reduce(in_tensor, out_tensor=None, op=ReduceOp.SUM, stream=None)` 在 `stream is None` 时取 `current_stream()` 作为 NCCL kernel 的 stream；`bind_stream(stream)` 可以给某条 stream 单独建一个 communicator，两条 stream 上的集合通信就不会共用一个。它仍然用 PyTorch 的 `ProcessGroup`（构造函数里断言 `dist.get_backend(group) != dist.Backend.NCCL`，实践中是 Gloo）或 vLLM 自己的 `StatelessProcessGroup` 做 rendezvous 与 uniqueId 广播，但数据面完全不经过 `ProcessGroupNCCL`。
 
-为什么推理引擎要这么做，本篇只给结论，[《推理侧的通信：custom all-reduce 与 KV 传输》](/inference-communication-custom-all-reduce-and-kv-transfer.html)展开：
+为什么推理引擎要这么做，本篇只给结论，[《推理侧的通信（上）》](/inference-communication-small-all-reduce-bypassing-nccl.html)展开：
 
 - **stream 控制。** 推理引擎自己管理 stream，希望 all_reduce 就排在当前 stream 上（与本篇第四章的同步模式相同），不需要 `WorkNCCL`、event、shelf 这些为"异步 + 重叠"设计的机制；decode 阶段每层一次几十 KB 的 all_reduce，每次多几微秒的 host 开销都算钱。
 - **CUDA Graph 捕获。** vLLM 把整个 decode step 捕获成 CUDA Graph 回放；`ProcessGroupNCCL` 在捕获时不把 work 放进队列，而是让它的 event 跟着 graph 一起存活，这些回放里的集合通信没有超时检测；既然用不上，直接调 `ncclAllReduce` 更简单。
@@ -1188,38 +1195,69 @@ vLLM v0.35.0 的 `vllm/distributed/device_communicators/pynccl_wrapper.py` 用 `
 
 `torch/csrc/distributed/c10d/symm_mem/` 是 PyTorch 自己的低延迟通信原语层。`SymmetricMemory.hpp` 的注释定义了它：每个 rank 分配同样大小的一块显存，`rendezvous()` 一次性交换句柄，之后每张卡拿到所有 peer 的 buffer 指针（`get_buffer_ptrs` / `get_buffer_ptrs_dev`）与 signal pad 指针，任何 CUDA kernel 都可以直接对对端显存做 load/store，用 signal pad 上的 `put_signal` / `wait_signal` / `barrier` 做同步。CUDA 后端的实现（`CUDASymmetricMemory.cu`）用 `cuMemCreate` + `cuMemExportToShareableHandle` / `cuMemImportFromShareableHandle`（POSIX fd 或 FABRIC 句柄）建立跨进程映射，支持 NVLink 上的 multicast（`cuMulticastCreate`，NVLS 硬件归约）。Python 侧 `torch.distributed._symmetric_memory` 提供 `empty()`、`rendezvous()`、`set_backend("CUDA" | "NCCL" | "NVSHMEM")`，以及一组算子：`one_shot_all_reduce`、`two_shot_all_reduce_`、`multimem_all_reduce_`、`multimem_one_shot_all_reduce`（`CUDASymmetricMemoryOps.cu` 里注册）。
 
-它与 NCCL 的关系是**互补而非替代**。NCCL 的 all_reduce 是一个通用 kernel：握手、按 channel 切分、ring/tree 多步、协议 flag，对几十 KB 的消息这些固定开销就是全部时间（[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)的 α）。对称内存提供的三个变体，按消息从小到大各管一段：
+它和 NCCL 互补，不是替代。NCCL 的 all_reduce 是一个通用 kernel：握手、按 channel 切分、ring / tree 多步、协议 flag，对几十 KB 的消息，这些固定开销就是全部时间。对称内存让一个小 kernel 直接读对端，一两步做完，三种做法各管一段大小：
 
-1. **one-shot**：一步做完——每张卡直接读所有 peer 的输入、本地求和、写自己的输出，没有多步、没有 proxy、没有 channel 调度，延迟接近一次 NVLink 往返加一次 barrier。代价是每张卡都要读满 n 份数据，所以只在节点内、NVLink 全互联、消息小到"多读几倍数据比多走几步更便宜"时占优。
-2. **two-shot**：先 reduce_scatter 再 all_gather，把每张卡搬的数据量降到与 ring 相同，适合稍大的消息。
-3. **multimem**：用 NVLS 硬件在 NVSwitch 上归约，进一步省掉 SM 上的求和。
+- **one-shot**：每张卡直接读所有 peer 的输入，本地求和。步数最少，但每张卡要读满 n 份数据，适合小消息。
+- **two-shot**：先 reduce_scatter 再 all_gather，每张卡搬的数据量和 ring 相同，适合稍大的消息。
+- **multimem**：用 NVLS 在 NVSwitch 上求和，GPU 不用再自己加。
 
-![对称内存的 one-shot 与 two-shot all_reduce：r0 各读多少](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-one-shot-vs-two-shot.svg)
+三种做法用真实数值走一遍，见[《推理侧的通信（上）》的「one-shot 与 two-shot」](/inference-communication-small-all-reduce-bypassing-nccl.html#三custom-all-reduce直接读对端显存)和[「让 NVSwitch 帮忙」](/inference-communication-small-all-reduce-bypassing-nccl.html#四让-nvswitch-帮忙多播和交换机求和)两处。
 
 `set_backend("NCCL")` 则让对称内存的分配走 NCCL 的 window 注册接口（`NCCLSymmetricMemory.cu` 里的 `ncclMemAlloc` + `ncclCommWindowRegister(..., NCCL_WIN_COLL_SYMMETRIC)`；`nccl_dev_cap.hpp` 规定 `NCCL_VERSION_CODE >= NCCL_VERSION(2, 27, 0)` 才定义 `NCCL_HAS_SYMMEM_SUPPORT`，2.28 起再加 `NCCL_HAS_SYMMEM_DEVICE_SUPPORT`），把 NCCL 自己的设备端能力暴露出来。
 
-[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html#三看一看custom-all-reduce-的实现)会拿 vLLM 的 custom all-reduce、对称内存、NCCL 三者在 decode 阶段的延迟做对照。**它们都在打 α 的账**，而 NCCL 的 α 里，ProcessGroupNCCL 那一层（Python 调用、`Work` 构造、event record、watchdog 入队）通常只占几微秒，大部分在 NCCL kernel 内部。
+走对称内存省下的主要是 NCCL kernel 内部的握手；`ProcessGroupNCCL` 这一层（Python 调用、构造 `Work`、记 event、入队）通常只占几微秒。
 
 ## 十、本文小结
 
 ### 1. 要点回顾
 
-- **分层**：dist.all_reduce → ProcessGroup（dispatcher 算子 c10d::allreduce_）→ Backend → ProcessGroupNCCL::all_reduce → ncclAllReduce
-- **Store**：TCPStore 只做控制面：rendezvous、ncclUniqueId 分发（root set、所有 rank wait）；出错时不经它互相通知
-- **建组即创建**：绑定设备时就建 communicator，超过 TORCH_NCCL_RANKS_PER_ROOT 走多 root；new_group 默认用 ncclCommSplit；channel 建连仍在第一次集合通信
-- **对象**：每个组一个 communicator、一条内部 stream、一个 dependency_event_，send / recv 也用它们；每次操作一个 WorkNCCL，带 start / end event
-- **同步模式**：async_op=False：kernel 排在当前 stream，CPU 不阻塞，靠 stream 顺序保证正确
-- **异步模式**：async_op=True：NCCL stream 等当前 stream 的 event → kernel → record end event；wait() = 当前 stream 等 end event
-- **CPU 阻塞**：只有建组、TORCH_NCCL_BLOCKING_WAIT、显式 timeout、barrier、用户自己的同步才阻塞 CPU
-- **核心问题**：返回 ≠ 开始，wait 返回 ≠ 完成；wait 前碰 t（读或写）= 数据竞争；del t 安全（shelf 持有）
-- **生命周期**：输入放进 InputTensorShelf，wait() 里先 block 再清空；不 wait 则由下一次集合通信清空
-- **重叠**：条件：不同 stream + 无隐式同步 + SM 有余量；杀手：.item()、synchronize、cudaFree、wait 放早、同 stream
-- **合并**：只有拼成一块连续显存（DDP bucket）才省 α；_coalescing_manager 仍是 N 次 kernel launch，只合并句柄；send / recv 用 batch_isend_irecv
-- **函数式**：_functional_collectives 让通信成为算子；AsyncCollectiveTensor 首次使用时 wait；compile 默认就会做不增加峰值显存的重排
-- **超时**：watchdog 每 1 s 查异步错误与 host 时钟超时；发现的 rank 写 Flight Recorder，等 15 s，SIGABRT；没有超时 work 的 rank 可能不留 dump
-- **对照**：Gloo 是 CPU 线程池；PyNccl 直接调 libnccl 拿 stream 控制权；对称内存打 α 的账，与 NCCL 互补
+- **建组**
+  - 分层：`dist.all_reduce` → `ProcessGroup`（dispatcher 算子 `c10d::allreduce_`）→ `Backend` → `ProcessGroupNCCL::all_reduce` → `ncclAllReduce`
+  - `TCPStore` 只做控制面：rendezvous、分发 `ncclUniqueId`；出错时各 rank 不经它互相通知
+  - communicator 在建组时就创建；`new_group` 默认用 `ncclCommSplit`；channel 建连仍在第一次集合通信
+  - 每个组一个 communicator、一条内部 stream、一个 `dependency_event_`，send / recv 也用它们；每次操作一个 `WorkNCCL`
+- **一次调用**
+  - 同步：kernel 排在当前 stream，CPU 不阻塞，靠队列顺序保证正确
+  - 异步：内部 stream 等当前 stream 的 event → kernel → 记 end event；`wait()` 是当前 stream 等 end event
+  - 三个问题：返回 ≠ 开始；`wait()` 返回 ≠ 完成；`wait()` 之前读或写 `t` 是数据竞争，`del t` 安全
+  - CPU 只在建组、`TORCH_NCCL_BLOCKING_WAIT`、显式 timeout、`barrier`、用户自己的同步这几处真的停
+  - 输入放进 `InputTensorShelf`，`wait()` 里先 block 再清空；不调 `wait()` 就由下一次集合通信清空
+- **重叠**
+  - 条件：不同 stream、没有隐式同步、SM 有余量
+  - 杀手：`.item()`、`synchronize`、`cudaFree`、`wait()` 放早、同一条 stream
+  - 只有拼成一块连续显存（DDP bucket）才省 α；`_coalescing_manager` 仍是 N 次 kernel launch，只合并句柄；send / recv 用 `batch_isend_irecv`
+  - 函数式集合通信让通信成为图里的节点；`torch.compile` 默认就会做不增加峰值显存的重排
+- **出错**
+  - watchdog 每 1 s 查一遍超时和 NCCL 的异步错误；计时从入队开始，用的是主机时钟
+  - 发现的 rank 写 Flight Recorder，等 15 s，以 SIGABRT 退出；没有超时 work 的 rank 可能不留文件，要靠调试服务去取
+- **换后端**
+  - Gloo 是 CPU 线程池；PyNccl 直接调 `libnccl`，拿到 stream 的控制权；对称内存少几次握手，与 NCCL 互补
 
-### 2. 排障检查项
+### 2. 一次 all_reduce 牵着的对象
+
+前面各章的对象放到一起看。它们有的是 Python 对象，有的是 C++ 成员，有的在 GPU 上，有的在另一条线程手里，活多久各不相同。「`async_op=True` 返回后 `t` 能不能释放」难答，原因就在这里：
+
+| 对象 | 谁创建 | 活在哪 | 活多久 | 谁能看见 |
+|---|---|---|---|---|
+| `ProcessGroup` / `ProcessGroupNCCL` | `init_process_group` / `new_group` 调 `_new_process_group_helper` | host C++ 对象，Python 持引用 | 到 `destroy_process_group()` 或进程退出 | 用户 Python 代码（`dist.group.WORLD`、`new_group` 的返回值） |
+| `nccl_comm_`（`ncclComm_t`） | 建组时绑定设备就创建：`setBoundDeviceId` → `ensureInitialized` → `init`<br/>`Options.lazy_init` 为真时推迟到第一次操作 | host 侧是个句柄<br/>真正的 channel buffer、建好的连接在设备和网卡上 | 每个 PG 只有一个，直到 `shutdown()` / `abort()` / PG 析构 | 只有 `ProcessGroupNCCL` 自己 |
+| 内部 stream `internal_stream_` | `initNcclResources` 调 `at::cuda::getStreamFromPool` | host 侧句柄 + 设备上一条队列 | stream 本身属于每设备、每优先级 32 条的全局池（`c10/cuda/CUDAStream.cpp` 的 `kStreamsPerPool = 1 << 5`），进程内创建一次、round-robin 发放、从不销毁；PG 只是借用其中一条 | `ProcessGroupNCCL`；用户在 profiler 里按 stream 行看到它 |
+| `dependency_event_` | `initNcclResources`，`cudaEventDisableTiming` | 设备上的 event，host 持句柄 | 每个 PG 一个，**每次异步集合通信复用同一个**（record 再 block） | 只在 `getOperationStream()` 内部用 |
+| `WorkNCCL` | 每次调用 `createWork` | host C++；作为 `Work` 返回给 Python | 用户手上那份活到引用归零；它的 `State` 与 shelf 是 `shared_ptr`，`WorkNCCLQueue` 里另有一份引用，完成后由 watchdog 或下一次集合通信出队 | 用户（`work.wait()` / `work.is_completed()`）与 watchdog 线程 |
+| start / end event | `WorkNCCL::State` 构造时从 `NCCLEventPool` 借，两个都一定创建 | 设备上的 event | 与 `State` 同寿，析构时还回池子<br/>`TORCH_NCCL_CUDA_EVENT_CACHE`（默认开）控制池子是否复用 | `wait()`（`block(current_stream)`）与 `checkStatus()`（`query()`） |
+| 输入 / 输出 tensor 的 allocator block | 用户代码分配，块归 CUDA Caching Allocator，记在"分配它的那条 stream"名下 | 设备显存 | `async_op=True` 时输入放进 `InputTensorShelf`，`wait()` 里清空；用户不 `wait()`，完成后由下一次集合通信清空<br/>输出由用户手里的 `work.outputs_` 持有 | 用户的 Python 引用 + `WorkNCCL` 与队列共享的 shelf |
+| `TCPStore` | `init_process_group` 的 rendezvous：rank 0 起 server，其余做 client | host 侧的 key-value 服务，只在控制面 | 与 PG 同在，整个训练期间 | 所有 rank 的 c10d 代码；Python 侧也能直接拿到 `store` |
+| watchdog 线程 | `initNcclResources` 起 `timeout_thread_` | 本进程的一条 host 线程，**每个 PG 一条** | 到 `shutdown_` 被置位（`shutdown()`、`abort()` 或析构） | 自己读 `WorkNCCLQueue` 与 communicator 的异步错误；用户只能从 C++ 栈里的 `timeoutWatchdog` 认出它 |
+
+Table: 一次 all_reduce 牵着的对象：谁创建、活在哪、活多久、谁能看见
+
+这张表的行分三组：
+
+1. **上面四行每个 process group 只建一次、之后每次集合通信反复复用**（[第三章](#三processgroupnccl-的对象模型)）；
+2. **中间三行是每次调用一份、生命周期由 event 和 `wait()` 决定的**（[第四章](#四stream-语义一次-all_reduce-里谁等谁)、[第五章](#五输入-tensor-的生命周期与-caching-allocator)）；
+3. **下面两行在控制面，不碰一个字节的数据，但决定出错时你能看到什么**（[第二章](#二c10d-的分层python--processgroup--backend--processgroupnccl)、[第八章](#八错误处理与超时watchdog-与-abort-hook)）。
+
+### 3. 排障检查项
 
 框架这一层出问题时先看这些：
 
@@ -1242,7 +1280,9 @@ vLLM v0.35.0 的 `vllm/distributed/device_communicators/pynccl_wrapper.py` 用 `
   - 过了 10 分钟仍不报错、不退出 → 这个 rank 没有未完成的集合通信，或 watchdog 自己卡在 CUDA / NCCL 调用里：`py-spy dump --native` 看栈
   - 退出时不想调 `ncclCommAbort` → torchrun 下要显式设 `TORCH_NCCL_ASYNC_ERROR_HANDLING=3`
 
-### 3. 本篇涉及的源码与工具位置
+### 4. 源码与工具位置
+
+<details markdown="1"><summary>展开：本篇涉及的源码文件与工具</summary>
 
 | 主题 | 路径 | 函数 / 类 / 符号 |
 |---|---|---|
@@ -1261,7 +1301,7 @@ vLLM v0.35.0 的 `vllm/distributed/device_communicators/pynccl_wrapper.py` 用 `
 | 选项与环境变量名 | `torch/csrc/distributed/c10d/NCCLCommon.hpp` | `NCCLOptions`、`ErrorHandlingMode`、`kProcessGroupNCCLDefaultTimeout`、`TORCH_NCCL_*` 声明 |
 | 钩子 | `torch/csrc/distributed/c10d/hooks/` | `FlightRecorderHook`、`HealthCheckHook`、`NanCheckHook` |
 | Store | `torch/csrc/distributed/c10d/TCPStore.hpp` / `.cpp` | `TCPStore`、`TCPStoreOptions`（`isServer`、`useLibUV`、`waitWorkers`） |
-| 函数式集合通信 | `torch/distributed/_functional_collectives.py`、`torch/csrc/distributed/c10d/Functional.cpp` | `all_reduce`、`wait_tensor`、`AsyncCollectiveTensor`、`_maybe_wrap_tensor`、`allow_inflight_collective_as_graph_input_ctx`、`c10d::all_reduce_` |
+| 函数式集合通信 | `torch/distributed/functional_collectives.py`、`_functional_collectives.py`、`torch/csrc/distributed/c10d/Functional.cpp` | `all_reduce`、`wait_tensor`、`AsyncCollectiveTensor`、`_maybe_wrap_tensor`、`allow_inflight_collective_as_graph_input_ctx`、`c10d::all_reduce_` |
 | 编译重排 | `torch/_inductor/config.py`、`torch/_inductor/comms.py` | `aten_distributed_optimizations.enable_simple_overlap`、`simple_overlap`、`reorder_for_compute_comm_overlap_passes` |
 | Caching Allocator | `c10/cuda/CUDACachingAllocator.cpp` | `recordStream`、`release_cached_blocks`、`synchronize_and_free_events`、`expandable_segments` |
 | 对称内存 | `torch/csrc/distributed/c10d/symm_mem/` | `SymmetricMemory.hpp`（`get_buffer_ptrs`、`barrier`、`put_signal`、`wait_signal`、`rendezvous`、`set_backend`）、`CUDASymmetricMemory.cu`、`CUDASymmetricMemoryOps.cu`（`one_shot_all_reduce`、`two_shot_all_reduce_`、`multimem_all_reduce_`、`multimem_one_shot_all_reduce`）、`NCCLSymmetricMemory.cu`、`nccl_dev_cap.hpp`（`NCCL_HAS_SYMMEM_SUPPORT`） |
@@ -1272,7 +1312,9 @@ vLLM v0.35.0 的 `vllm/distributed/device_communicators/pynccl_wrapper.py` 用 `
 
 Table: 本篇涉及的源码与工具位置
 
-### 4. comm-probe 本篇增量：`overlap_bench.py`
+</details>
+
+### 5. comm-probe 本篇增量：`overlap_bench.py`
 
 **做什么。** 用 `torchrun` 在 n 张卡上跑：单独 GEMM、单独 all_reduce、两者在两条 stream 上重叠，报告三者的 GPU 时间与重叠率；然后逐个开启"重叠杀手"（`.item()` 读归约结果、`cudaFree`、`wait()` 放早、`torch.cuda.synchronize()`）重跑，对比重叠率掉了多少；每种模式各录一份 `torch.profiler` trace 供对照。
 
@@ -1395,9 +1437,7 @@ torchrun --nproc_per_node=8 overlap_bench.py --killer sync
 
 **与理论对照。** 把 `ar_ms` 与[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html#4-comm-probe-本篇增量cost_modelpy)的 `cost_model.py` 给出的 ring 预测比：8 卡 NVSwitch 上 25 MB 的 all_reduce 理论带宽项约 97 µs（450 GB/s 单向），走 NCCL ring（PyNccl）路径时公开实测约 0.13～0.2 ms，即理论项的 1.3～1.6 倍；开 NCCL 对称内存的多播归约还能更低（小消息端则更接近 α 主导）；`gemm_ms` 与 $$2 \cdot 8192^3 / (990 \times 10^{12})\ \text{s} \approx 1.1\ \text{ms}$$ 比。若 `none` 模式下 `both_ms` 明显大于 `max(gemm_ms, ar_ms)` 而 trace 上确实重叠，差额就是 SM 竞争的代价，可以用 `TORCH_NCCL_HIGH_PRIORITY=1` 或调 `NCCL_MAX_CTAS` 观察变化。
 
-到这里，comm-probe 有了检查框架层的工具：`cost_model.py` 说通信该多快、`topo_map.py` 说链路能多快、`nccl_log_reader.py` 说 NCCL 选了什么、`overlap_bench.py` 说框架有没有把通信藏起来。[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)把这些工具和 nccl-tests 一起用到完整的测量与排障流程上：带宽曲线怎么读、哪个环境变量动哪一层、一个 64 卡任务在第 3000 步 hang 住时怎么在一小时内找到掉队的 rank。
-
-> **一个 64 卡训练任务在第 3000 步 hang 住，所有 rank 的日志都停在 all_reduce。是谁的问题、是哪一次 all_reduce、为什么会等到 timeout 才暴露？**
+到这里，comm-probe 有了检查框架层的工具：`cost_model.py` 说通信该多快，`topo_map.py` 说链路能多快，`nccl_log_reader.py` 说 NCCL 选了什么，`overlap_bench.py` 说框架有没有把通信藏起来。[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)把它们和 nccl-tests 一起用到「慢」的排查上，[《通信调优与排障（下）》](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html)接着查卡住和出错。
 
 ## 十一、自测
 
@@ -1441,6 +1481,6 @@ torchrun --nproc_per_node=8 overlap_bench.py --killer sync
 
    </details>
 
-[^q0]: 不一定。`ProcessGroupNCCL::all_reduce` 让内部的 NCCL stream 等待当前计算 stream 的 event，把 `ncclAllReduce` 的 kernel 排进 NCCL stream，记录 end event，返回 `WorkNCCL`——CPU 只是把工作入队；kernel 何时真的跑取决于计算 stream 上此前的工作何时完成以及 SM 是否有余量。详见[第三章](#三processgroupnccl-的对象模型)、[第四章](#四stream-语义一次-all_reduce-的-streamevent-之舞)。
-[^q1]: 也不一定。`wait()` = 让**当前 stream** `cudaStreamWaitEvent` 那个 end event——它在 GPU 侧建立顺序：当前 stream 后续的 kernel 会等通信完成；CPU 不阻塞、立刻返回。只有 `TORCH_NCCL_BLOCKING_WAIT`、显式 timeout、`barrier` 或用户自己的 `synchronize` 才阻塞 CPU。详见[第四章](#四stream-语义一次-all_reduce-的-streamevent-之舞)、[第六章](#六async_optrue-与计算通信重叠)。
+[^q0]: 不一定。`ProcessGroupNCCL::all_reduce` 让内部的 NCCL stream 等待当前计算 stream 的 event，把 `ncclAllReduce` 的 kernel 排进 NCCL stream，记录 end event，返回 `WorkNCCL`——CPU 只是把工作入队；kernel 何时真的跑取决于计算 stream 上此前的工作何时完成以及 SM 是否有余量。详见[第四章](#四stream-语义一次-all_reduce-里谁等谁)、[第五章第 6 小节](#6-回答三个问题)。
+[^q1]: 也不一定。`wait()` = 让**当前 stream** `cudaStreamWaitEvent` 那个 end event——它在 GPU 侧建立顺序：当前 stream 后续的 kernel 会等通信完成；CPU 不阻塞、立刻返回。只有 `TORCH_NCCL_BLOCKING_WAIT`、显式 timeout、`barrier` 或用户自己的 `synchronize` 才阻塞 CPU。详见[第四章](#四stream-语义一次-all_reduce-里谁等谁)、[第六章](#六async_optrue-与计算通信重叠)。
 [^q2]: 在 `wait()` 之前在当前 stream 上读或写 `t` 是数据竞争——那些 kernel 与 NCCL kernel 在两条 stream 上并行，结果未定义；`wait()` 之后再碰是安全的。`del t` 反而安全：`WorkNCCL` 把输入放进 `InputTensorShelf`，`wait()` 里先让当前 stream 等通信、再清空它；不 wait 则等 kernel 完成后由下一次集合通信清空，显存不会在 kernel 跑完前被释放。这套 stream + event 编排正是重叠的来源，也是它失效的来源：同 stream、`.item()`、`synchronize`、`cudaFree`、`wait()` 放太早都会把重叠杀掉。详见[第五章](#五输入-tensor-的生命周期与-caching-allocator)、[第六章](#六async_optrue-与计算通信重叠)。

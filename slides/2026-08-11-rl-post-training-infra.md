@@ -159,7 +159,7 @@ Driver 是执行 python main.py 的进程。两个 lengths Task 各借一个池�
 
 <aside class="notes" markdown="1">
 原文 /rl-step-anatomy-rollout-reward-train.html。
-生成是 serving 作业（decode，受 HBM 带宽限制，按序列数扩展），打分是 prefill 形态的前向或外部服务，训练是受算力限制的分布式训练步。同步 ① 样本进训练器，8B 推理场景几百 MB；同步 ② 新权重回推理引擎，verl 的 FSDP 训练侧默认按 fp32 发，4N 字节。一步里产生十样东西：同一批 token 上挂着三份 logprob（采样时的、重算的、参考模型的）；唯一按 token 数线性增长、又放不下的是 KV。这一步写成程序时由单控制器指挥三个作业，见「单控制器与 worker 组」子页。
+生成是 serving 作业（decode，受 HBM 带宽限制，按序列数扩展），打分是 prefill 形态的前向或外部服务，训练是受算力限制的分布式训练步。同步 ① 样本进训练器，8B 推理场景最少约 0.5 GB、verl 实存 3.3–5.0 GB；同步 ② 新权重回推理引擎，verl 的 FSDP 训练侧默认按 fp32 发，4N 字节。一步里产生十样东西：同一批 token 上挂着三份 logprob（采样时的、重算的、参考模型的）；唯一按 token 数线性增长、又放不下的是 KV。这一步写成程序时由单控制器指挥三个作业，见「单控制器与 worker 组」子页。
 </aside>
 
 <!-- v -->
@@ -225,7 +225,7 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /rl-step-anatomy-rollout-reward-train.html#1-多控制器控制面与数据面合一。
-多控制器是预训练的写法：torchrun 每卡一个进程，跑同一份脚本，靠 rank 分工、集合通信交换数据。DeepSpeed-Chat 在每个 rank 上建 `DeepSpeedRLHFEngine`（actor、ref、critic、reward），用 Hybrid Engine 每步把 actor 在 ZeRO-3 训练布局与推理布局之间切换。多控制器没有退出：TRL v1.10.0 的 `GRPOTrainer` 仍是这种写法，适合单机、只训 actor 的场景。大规模 RL 框架（verl、OpenRLHF、NeMo RL、slime、AReaL）都是单控制器管作业流、组内保留 SPMD。
+多控制器是预训练的写法：torchrun 每卡一个进程，跑同一份脚本，靠 rank 分工、集合通信交换数据。DeepSpeed-Chat 在每个 rank 上建 `DeepSpeedRLHFEngine`（actor、ref、critic、reward），用 Hybrid Engine 每步把 actor 在 ZeRO-3 训练布局与推理布局之间切换。多控制器没有退出：TRL v1.21.0 的 `GRPOTrainer` 仍是这种写法，适合单机、只训 actor 的场景。大规模 RL 框架（verl、OpenRLHF、NeMo RL、slime、AReaL）都是单控制器管作业流、组内保留 SPMD。
 </aside>
 
 <!-- v -->
@@ -244,7 +244,7 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /rl-step-anatomy-rollout-reward-train.html#2-单控制器控制面集中到-driver。
-HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank 判断角色）在 RL 里每加一个角色、换一种算法都要重写 rank 逻辑；单控制器把作业流放在 driver 里，每个作业的分布式计算留在各自的 worker 组里。对组的一次调用由 `@register(dispatch_mode=...)` 展开：`ONE_TO_ALL` 广播、`make_nd_compute_dataproto_dispatch_fn(mesh_name)` 按 device mesh 的数据并行切再收回；只在 rank 0 执行用 `execute_mode=Execute.RANK_ZERO`。共置是 `create_colocated_worker_cls` 把 actor、rollout、ref 合进同一组进程；分离是给 rollout 单开一个池。两个代价由下一篇的样本通路处理：TransferQueue 让调用里只传键与标签，server 模式让生成常驻。
+HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank 判断角色）在 RL 里每加一个角色、换一种算法都要重写 rank 逻辑；单控制器把作业流放在 driver 里，每个作业的分布式计算留在各自的 worker 组里。对组的一次调用由 `@register(dispatch_mode=...)` 展开：`ONE_TO_ALL` 广播、`make_nd_compute_dataproto_dispatch_fn(mesh_name)` 按 device mesh 的数据并行切再收回；只在 rank 0 执行用 `execute_mode=Execute.RANK_ZERO`。共置是训练进程（actor、ref 加一个推理引擎的句柄）与推理引擎进程在同一张卡上轮流用显存；分离是给 rollout 单开一个池。两个代价由下一篇的样本通路处理：TransferQueue 让调用里只传键与标签，server 模式让生成常驻。
 </aside>
 
 <!-- v -->
@@ -357,9 +357,9 @@ HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank
 
 **「谁持有完整模型」比链路快慢重要——分片直写和增量同步都不需要**
 
-| Megatron TP4 / PP2 / EP8 → vLLM TP8 / EP4，671B FP8 | 时间 |
+| Megatron TP4 / PP8 / EP32 → vLLM TP8 / DP4 / EP32，671B FP8 | 时间 |
 |---|---|
-| 朴素：全模型经 rank 0 一张网卡并在它上面物化 | 60–80 s（理论下界 13 s） |
+| 朴素：全模型经 rank 0 一张网卡并在它上面物化 | 30–80 s（理论下界 13 s） |
 | 235B、bf16：经 rank 0 vs 分片直写（`sharded_nixl`） | 21.7 s vs **6.35 s** |
 | 235B、fp32：全量 vs delta | 246–266 s vs **11–15 s（21×）** |
 | 全量线上字节 | verl 的 FSDP / VeOmni 默认 fp32 发 4N（32B 131 GB，14–18 s）；Megatron bf16 2N |
@@ -379,15 +379,15 @@ HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 flowchart LR
     A["<b>注意力 / dense</b><br/>TP = 4 切分"] --> AG["TP 组内 all-gather<br/>→ mcore → HF 拆 QKV"]
-    E["<b>路由专家</b><br/>每 EP rank 32 个完整专家"] --> M2["只改编号<br/>不用 all-gather"]
+    E["<b>路由专家</b><br/>每 EP rank 每层 8 个完整专家"] --> M2["只改编号<br/>不用 all-gather"]
     AG & M2 --> Q["bf16 → FP8<br/>分桶传输"]
-    Q --> V["<b>vLLM TP = 8 × EP = 4</b><br/>取自己的 TP 切片<br/>专家 8 组重分成 4 组"]
+    Q --> V["<b>vLLM TP = 8、DP = 4、EP = 32</b><br/>取自己的 TP 切片<br/>专家从 8 个 PP stage 收齐全部层"]
 ```
 
 专家占 95% 以上的参数，本来就没有人需要持有完整模型——天然多源
 
 <aside class="notes" markdown="1">
-注意力一侧必须有人 gather 出完整张量才能拆交错的 QKV；专家一侧每个训练 EP rank 可以直接把自己的 32 个专家发给需要它们的推理 rank，每个推理 EP 组从两个训练 EP rank 各收一半。
+注意力一侧必须有人 gather 出完整张量才能拆交错的 QKV；专家一侧每个训练 EP rank 可以直接把自己每层的 8 个专家发给需要它们的推理 rank；推理侧没有 PP，一张卡要全部层，所以它的专家散在 8 个 PP stage 上。
 </aside>
 
 <!-- v -->
@@ -491,7 +491,7 @@ flowchart LR
 
 ### 要点
 
-- 长尾占比 f 从 10% 到 70%：异步 / 共置 1.07× → 2.55×；verl 实验 1.55–1.62×（35B MoE）、2.35–2.67×（7B、28K 上限）
+- 长尾占比 f 从 10% 到 70%：异步 / 共置 1.07× → 2.55×；verl 实验 1.55–1.62×（35B MoE）、1.92–2.66×（7B、28K 上限，不全来自长尾）
 - 配比 $$n_r / n_t = T_{gen}^{(n)} / T_{train}^{(n)}$$；FLOP 上训练是生成的 3 倍、时间上生成是训练的 2 倍——且随回答变长而漂
 
 
@@ -584,10 +584,10 @@ fp32 参数、梯度各 16.4 GB，Adam 状态 32.8 GB 只在 update_actor 期间
 
 | 量 | 数 |
 |---|---|
-| staleness $$s \approx \lfloor(\text{生成用时} + \text{等待}) / T_{sync}\rfloor$$ | 长回答 s 更大；阈值默认 8；s ≤ 2–4 配修正无损 |
+| staleness $$s \approx \lfloor(\text{生成用时} + \text{等待}) / T_{int}\rfloor$$（同步间隔） | 长回答 s 更大；阈值默认 8；s ≤ 2–4 配修正无损 |
 | 训推不一致（logprob 差） | dense $$10^{-3}$$、FP8 $$10^{-2}$$、MoE 路由翻转单 token > 1 |
 | TIS 修正 | $$\min(w, 2)$$ |
-| 部分 rollout 重 prefill | ≈ 一步 FLOP 的 6% |
+| 部分 rollout 重 prefill | 每次同步 ≈ 一步 FLOP 的 4%，4 次约 15% |
 | decoupled PPO | 3 份 logprob（推理引擎记的、训练器重算的、当前的） |
 
 <aside class="notes" markdown="1">
@@ -602,10 +602,10 @@ fp32 参数、梯度各 16.4 GB，Adam 状态 32.8 GB 只在 update_actor 期间
 
 ![staleness 与回答长度：不做部分 rollout 与做部分 rollout](/img/in-post/async-rl-staleness-and-partial-rollout.svg){: style="max-height: 420px"}
 
-越长越晚完成、跨越的同步越多；部分 rollout 让一条回答分段由 v0–v3 生成，每段先重 prefill
+越长越晚完成、跨越的同步越多；部分 rollout 让一条回答分段由 v0–v3 生成，每段先重 prefill；整条的跨度不变
 
 <aside class="notes" markdown="1">
-8B 推理场景，T_sync ≈ 150 s：2K s = 0、8K s = 1、32K s = 4；阈值 2 + drop 只丢 32K。部分 rollout 的代价是重 prefill（约一步 FLOP 的 6%）和分段的 π_old。
+8B 推理场景，T_int ≈ 150 s：2K s = 0、8K s = 1、32K s = 4；阈值 2 + drop 只丢 32K。部分 rollout 的代价是重 prefill（每次同步约一步 FLOP 的 4%）和分段的 π_old。
 </aside>
 
 <!-- v -->
@@ -643,7 +643,7 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 
 ### 常见误区
 
-- 「drop 掉过期样本是中性随机丢弃」——staleness 与回答长度正相关，drop 系统性地丢长回答；用 wait 或部分 rollout
+- 「drop 掉过期样本是中性随机丢弃」——staleness 与回答长度正相关，drop 系统性地丢长回答；用 wait 或放宽阈值
 
 ---
 
@@ -651,12 +651,12 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 
 **500 任务 = 8 万次容器执行、1300–1800 并发沙箱**
 
-| 32 卡 30 分钟 | 数 |
+| 32 卡，目标 30 分钟 | 数 |
 |---|---|
-| decode | ≈ 500 s |
+| decode | ≈ 1880 s——光这一项就超过 30 分钟 |
 | prefill | 160 s（KV 命中）—— **1600 s**（默认配置接近全重算） |
-| 每卡 | 650 token/s |
-| 训练侧 | 15 EFLOP |
+| 每卡 | 14 条在生成，530 token/s |
+| 训练侧 | 12.8 EFLOP |
 | token 来源 | 八成来自环境 |
 
 <aside class="notes" markdown="1">
@@ -691,13 +691,13 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 |---|---|
 | 角色 → 组方法 | `@register` 只挂属性，`_bind_worker_method` 生成组方法 |
 | 一步的九个阶段 | `_step_once` |
-| 共置 | `create_colocated_worker_cls` + `spawn` |
+| 共置 | 训练进程与 vLLM 进程同卡，sleep / wake 换手 |
 | 权重同步（non-naive） | 七步：gather → 重命名 → bucket → 传 → load → 唤醒 |
 | 解耦点 | TransferQueue |
 
 <aside class="notes" markdown="1">
 原文 /verl-source-walkthrough-from-a-grpo-config-to-every-worker.html。
-结论原文：一步在 verl 里走一整圈——样本从推理引擎经 TransferQueue 进训练器，一个参数从优化器更新完成到推理引擎用它生成下一个 token：**十二步、四类进程、三条链路**；共置 = 一个进程持有多个角色对象；TransferQueue 是同步与异步统一的解耦点；slime 薄、AReaL 异步优先——**三家趋同的四段是必然**。
+结论原文：一步在 verl 里走一整圈——样本从推理引擎经 TransferQueue 进训练器，一个参数从优化器更新完成到推理引擎用它生成下一个 token：**十二步、四类进程、三条链路**；共置 = 同一张卡上两个进程轮流用显存；TransferQueue 是同步与异步统一的解耦点；slime 薄、AReaL 异步优先——**三家趋同的四段是必然**。
 </aside>
 
 ---
@@ -709,7 +709,7 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 | 32B / 128 卡算例 | 数 |
 |---|---|
 | 配比 | 80 : 48 |
-| 一步 | ≈ 1170 s，MFU ≈ 20% |
+| 一步 | ≈ 1170 s（比共置快 1.28×），MFU ≈ 20% |
 | MFU 瀑布 | 100 − 48.0（decode）− 24.2（长尾）− 14.5（前向与训练）− 0.1 ≈ 13% |
 | 671B checkpoint | 10.7 TB 写 18 分钟 |
 | 确定性 | 端到端对不齐；回放同一批轨迹，只比训练侧 |
@@ -822,11 +822,11 @@ flowchart TB
 | 00 | 两个单卡 bundle：全局两卡不等于单机两卡 |
 | 01 | 三个作业 + 两次同步；墙 ① 在 t2、墙 ② 在 t3；三份 logprob；单控制器 + worker 组 |
 | 02 | 8192 条 × 8K token；每条 token id 32 KB；调用里只传 `KVBatchMeta` |
-| 03 | 671B FP8 60–80 s；235B 直写 21.7 → 6.35 s；delta 21×；bucket 2048 MB |
+| 03 | 671B FP8 30–80 s；235B 直写 21.7 → 6.35 s；delta 21×；bucket 2048 MB |
 | 04 | 602 + 72 + 136 = 810 s；MFU 13%；每 token 12N_a |
 | 05 | 共置 810 / 分离 1500 / 异步 618 s；配比按时间 2 : 1 |
 | 06 | 换手 164 GB、9 s、< 3%；0.5 → 745 s；16N/n ≤ 70 GB |
-| 07 | $$s \approx \lfloor(\text{gen} + \text{wait})/T_{sync}\rfloor$$；TIS min(w, 2)；3 份 logprob |
+| 07 | $$s \approx \lfloor(\text{gen} + \text{wait})/T_{int}\rfloor$$；TIS min(w, 2)；3 份 logprob |
 | 08 | 8 万次执行；1300–1800 沙箱；prefill 160 vs 1600 s |
 | 09 | 十二步、四类进程、三条链路；TransferQueue |
 | 10 | 瀑布 100 − 48.0 − 24.2 − 14.5 ≈ 13%；数据 → 版本 → 异步 → 实现 |

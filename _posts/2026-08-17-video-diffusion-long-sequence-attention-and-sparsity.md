@@ -106,7 +106,7 @@ Table: Wan2.1-14B 720p 不同帧数的账
 >
 > 「帧数 6.6 倍、attention 44 倍」在后端看就是一个 $$O(n^2)$$ 的接口被当成 $$O(n)$$ 的在用——像嵌套循环里的 N+1 查询，数据量小时没人发现，一上量就塌。
 >
-> 两处不一样。一是**改不掉**：N+1 查询可以改成一次 `IN` 查询，而这里的 $$N^2$$ 来自全 3D attention，它换来的是时间一致性，是模型结构的选择（[第五章](#五全-3d-attention-与它的替代)），系统侧只能压系数不能降阶。二是**调用方看不见**：用户把视频从 5 秒改成 20 秒，直觉是贵 4 倍，实际是 16 倍。所以生成服务的计费和限流必须建立在形状上（分辨率 × 帧数 × 步数），不能建立在请求数上——这一点一直通到[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)的成本一节。
+> 两处不一样。一是**改不掉**：N+1 查询可以改成一次 `IN` 查询，而这里的 $$N^2$$ 来自全 3D attention，它换来的是时间一致性，是模型结构的选择（[第五章](#五全-3d-attention-与它的替代)），系统侧只能压系数不能降阶。二是**调用方看不见**：用户把视频从 5 秒改成 20 秒，直觉是贵 4 倍，实际每步约贵 12 倍：attention 项接近 16 倍，线性项 4 倍。所以生成服务的计费和限流必须建立在形状上（分辨率 × 帧数 × 步数），不能建立在请求数上——这一点一直通到[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)的成本一节。
 
 稀疏化的收益受 Amdahl 定律约束：attention 占比 $$a$$、稀疏后 attention 时间变为 $$1/s$$，端到端加速 $$= 1 / \big((1-a) + a/s\big)$$：
 
@@ -171,7 +171,7 @@ Table: 本文的章节安排
 
 ### 1. 3D VAE
 
-图像 VAE 把 $$H \times W \times 3$$ 压到 $$\frac{H}{8} \times \frac{W}{8} \times 16$$；视频 3D VAE 在此之上把时间压 $$f_t = 4$$ 倍：$$F$$ 帧 → $$\frac{F - 1}{4} + 1$$ 个 latent 帧。"+1"来自**因果卷积**：第一帧单独编码（不看后面的帧），之后每 4 帧压成 1 个 latent 帧。因果性有两个系统上的好处：图像可以当作单帧视频（图像与视频联合训练）；解码可以按 chunk 顺序进行（[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)的时间分块、[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)的流式）。Wan、HunyuanVideo、CogVideoX 都自训了 3D VAE，压缩率 4 × 8 × 8 = 256 倍（每个 latent 值对应 256 个像素值，再乘 16 通道 / 3 通道 → 48 倍的数据压缩）。
+图像 VAE 把 $$H \times W \times 3$$ 压到 $$\frac{H}{8} \times \frac{W}{8} \times 16$$；视频 3D VAE 在此之上把时间压 $$f_t = 4$$ 倍：$$F$$ 帧 → $$\frac{F - 1}{4} + 1$$ 个 latent 帧。"+1"来自**因果卷积**：第一帧单独编码（不看后面的帧），之后每 4 帧压成 1 个 latent 帧。因果性有两个系统上的好处：图像可以当作单帧视频（图像与视频联合训练）；解码可以按 chunk 顺序进行（[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)的时间分块、[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)的流式）。Wan、HunyuanVideo、CogVideoX 都自训了 3D VAE，压缩率 4 × 8 × 8 = 256 倍（一个 latent 位置对应 256 个像素位置；像素 3 通道、latent 16 通道，按数值个数算是 $$256 \times 3 / 16 = 48$$ 倍的压缩）。
 
 ### 2. 时空 patch
 
@@ -258,8 +258,8 @@ FlashAttention 下每层的激活随 $$N$$ 线性：10 份 $$[N, d]$$ 的 bf16 �
 | **Sparse VideoGen（SVG）** | 2025.02 | 每个 head 二选一：spatial 掩码（对角块）或 temporal 掩码（斜线） | **在线 profiling**：每步每 head 用少量 token 采样算一下两种掩码下的误差，选误差小的 | 无 | attention 2.3×，端到端 CogVideoX-1.5 2.28×、HunyuanVideo 2.33× |
 | **SVG2** | 2025.05 | 语义相关 token 聚成簇、簇内稠密 | k-means 把 token 按 Q / K 的语义聚类，**置换**使同簇 token 连续，再算簇间的 top-k 块 | 无 | 比 SVG 更准（同稀疏度下 PSNR 更高），端到端约 2× |
 | **Radial Attention** | 2025.06 | 静态掩码：时间距离 ≤ 1 的帧块全算，时间距离每翻倍、计算密度减半（$$O(n \log n)$$）；块内空间窗口随距离收缩 | 掩码由 $$(F, H, W)$$ 决定，与内容无关 | 默认长度下无需训练（1.9×）；扩到 2–4× 长度需 LoRA 微调 | HunyuanVideo 默认长度 1.9×；4× 长度下比稠密快 3.7×、训练成本降 4.4× |
-| **Sliding Tile Attention（STA）** | 2025.02 | 每个 token 只看时空局部窗口（3D 滑窗），窗口对齐到 tile | 静态，按 head 配窗口大小（有配置文件） | 无（可选微调） | HunyuanVideo attention 58–91% 稀疏、attention 1.4–3.5×，端到端约 1.6–2× |
-| **VSA（Video Sparse Attention）** | 2025 | 粗粒度：把 token 分成 cube，先在 cube 级算一遍 attention 选 top-k cube，再在选中的 cube 里算细粒度 | **可训练**：粗粒度分支参与训练 | 需要（FastWan 用它训练） | attention 2.5×，训练与推理同用 |
+| **Sliding Tile Attention（STA）** | 2025.02 | 每个 token 只看时空局部窗口（3D 滑窗），窗口对齐到 tile | 静态，按 head 配窗口大小（有配置文件） | 无（可选微调） | HunyuanVideo：58% 稀疏时 attention 2.4×、端到端 1.8×；91%（微调后）attention 10.4×、端到端 3.5× |
+| **VSA（Video Sparse Attention）** | 2025 | 粗粒度：把 token 分成 cube，先在 cube 级算一遍 attention 选 top-k cube，再在选中的 cube 里算细粒度 | **可训练**：粗粒度分支参与训练 | 需要（FastWan 用它训练） | 训练 FLOPs 降到 1/2.5，训练与推理同用 |
 | **SageAttention** | 2024 | 不稀疏：INT8 / FP8 的 Q·K | — | 无 | attention 2–3×（[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)） |
 
 Table: 视频稀疏 attention 的四类方法
@@ -268,7 +268,7 @@ Table: 视频稀疏 attention 的四类方法
 
 - **内容相关 vs 静态**：SVG / SVG2 按内容在线决定（SVG 每步每 head 都要 profiling，SVG2 每步都要重新分簇，有开销，但对不同视频自适应）；Radial / STA 是静态掩码（零开销、可预知、但对快速大运动可能漏掉远处的相关 token）。
 - **训练无关 vs 需微调**：SVG / STA / Radial 默认长度可以直接套在预训练模型上；Radial 的长度外推与 VSA 需要训练——VSA 的思路是**训练时就用稀疏 attention**，让模型学会在稀疏结构下工作，推理时不再是近似。这是稀疏化的终局形态：FastVideo 的 FastWan 系列就是用 VSA 训练（再加步数蒸馏）的。
-- **稀疏度**：都在 70–90%，因为再高质量掉；所以 attention 的加速上限约 3–5×，端到端按 Amdahl 打折到 2× 上下。
+- **稀疏度**：不微调时多在 60–80%，再高质量掉；attention 加速约 2–3.5×，端到端按 Amdahl 打折到 2× 上下。要更高就得微调，STA 微调到 91% 稀疏后端到端 3.5×。
 
 ### 3. 长度外推
 
@@ -301,7 +301,9 @@ FlashAttention 把 $$Q$$ 与 $$K / V$$ 各切成 $$B_q \times B_k$$ 的块（FA2
 
 Table: 12 个 token 在两种排布下的下标与所在的块
 
-$$12 \times 12$$ 的分数矩阵被切成 $$4 \times 4 = 16$$ 个块。原顺序下 36 个非零散在全部 16 个块里，每块只有四分之一有用——一个块都跳不掉，稀疏度 75% 换不来任何加速；置换后它们正好填满对角线上的 4 个块，其余 12 个块整块跳过，kernel 只做原来 25% 的工作。真实尺寸下同理：Wan 720p 一帧 3,600 个 token，同一位置跨 21 帧的 token 相隔 3,600 个下标，原顺序里 temporal head 的非零是一条条斜线，穿过的每个 $$128 \times 128$$ 块都只用到其中一条对角线。
+$$12 \times 12$$ 的分数矩阵被切成 $$4 \times 4 = 16$$ 个块。原顺序下 36 个非零散在全部 16 个块里，每块只有四分之一有用——一个块都跳不掉，在这个例子里稀疏度 75% 换不来任何加速；置换后它们正好填满对角线上的 4 个块，其余 12 个块整块跳过，kernel 只做原来 25% 的工作。
+
+真实尺寸下没有这么极端，因为帧长远大于块长。Wan 720p 一帧 3,600 个 token，同一位置跨 21 帧的 token 相隔 3,600 个下标，原顺序里 temporal head 的非零是一条条斜线。按 128 的块长逐块数，这些斜线只碰到 $$591 \times 591$$ 个块里的 6.6%，其余能跳过，但碰到的每个 $$128 \times 128$$ 块里只有一条对角线有用。置换之后非零聚成对角块，要算的块降到 0.5%，再少约 13 倍。
 
 {% include anim.html name="video-diffusion-long-sequence-attention-and-sparsity-layout-permute-steps" title="temporal head 的斜线掩码经 (h, w, t) 置换变成对角块、kernel 只算 4 块再逆置换回原顺序的逐步演示（12 个 token、块大小 3）" %}
 
@@ -393,7 +395,7 @@ Table: 视频扩散的规则与数字小结
 
    <details markdown="1">
    <summary>答案</summary>
-   FlashAttention 按 128×128 的块跳过计算；temporal 模式（同一空间位置跨帧）在 $$(t,h,w)$$ 顺序下是相隔 $$N_\text{frame}$$ 的斜线，每个 128 块里都有几个要算的 token，没有一个块能整块跳过，稀疏度落到 kernel 上是 0。置换成 $$(h,w,t)$$ 顺序后同位置跨帧的 token 连续，斜线变成对角块，才能跳块。详见[第七章](#七稀疏怎样落到-kernel)。
+   FlashAttention 按 128×128 的块跳过计算；temporal 模式（同一空间位置跨帧）在 $$(t,h,w)$$ 顺序下是相隔 $$N_\text{frame}$$ 的斜线，斜线碰到的每个块都要整块算，块里却只有一条对角线有用。Wan 720p 上原顺序要算 6.6% 的块，置换后只要 0.5%；帧长和块长接近时更糟，12 个 token、块大小 3 的例子里一个块也跳不掉。置换成 $$(h,w,t)$$ 顺序后同位置跨帧的 token 连续，斜线变成对角块，算的块几乎都有用。详见[第七章](#七稀疏怎样落到-kernel)。
    </details>
 
 4. 视频 DiT 为什么"没有 FlashAttention 就不能推理"，而不只是"慢"？给出 Wan 720p 81 帧的数字。
@@ -410,15 +412,15 @@ Table: 视频扩散的规则与数字小结
    静态掩码按 $$(F, H, W)$$ 在请求开始时生成一次，每步的计算量完全可预知（服务可精确估时长、可与 CUDA graph / 编译配合，不需要每步的动态决策）；也没有各卡决策不一致的问题。差的场景：快速大范围运动或相机大幅移动的片段——相关 token 在时空上相距远，被静态的局部 / 衰减窗口截掉，而 SVG 的在线 profiling 会为这些 head 选 temporal 模式。详见[第六章](#六稀疏-attention-的四条路)。
    </details>
 
-6. 一个 temporal head 的掩码稀疏度是 75%，但在 $$(t, h, w)$$ 的原顺序上调 block-sparse FlashAttention，attention 一点没变快。为什么？置换成 $$(h, w, t)$$ 之后要跳过多少块？
+6. 正文 12 个 token、块大小 3 的例子里，一个 temporal head 的掩码稀疏度是 75%，但在 $$(t, h, w)$$ 的原顺序上调 block-sparse FlashAttention，attention 一点没变快。为什么？置换成 $$(h, w, t)$$ 之后要跳过多少块？
 
    <details markdown="1">
    <summary>答案</summary>
-   kernel 只能整块跳过。原顺序下同一空间位置跨帧的 token 相隔一整帧的下标，非零分数散成斜线，穿过几乎每个块，每块都有一部分有用，于是每块都得算。置换后同一位置的各帧 token 连续，非零集中在对角块里：12 个 token、块大小 3 的例子里，16 个块只剩对角线 4 个要算，跳过 75%。详见[第七章](#七稀疏怎样落到-kernel)。
+   kernel 只能整块跳过。原顺序下同一空间位置跨帧的 token 相隔一整帧的下标，非零分数散成斜线，例子里帧长 4 与块长 3 接近，斜线穿过每个块，于是每块都得算。置换后同一位置的各帧 token 连续，非零集中在对角块里：12 个 token、块大小 3 的例子里，16 个块只剩对角线 4 个要算，跳过 75%。详见[第七章](#七稀疏怎样落到-kernel)。
    </details>
 
 [^q0]: $$N = 45 \times 80 \times 21 = 75{,}600$$；attention $$4 L N^2 d = 4 \times 40 \times 75600^2 \times 5120 = 4.7$$ PFLOPs，线性项 $$2 \times 12\text{B} \times 75600 = 1.8$$ P，attention 占 72%；一步（CFG ×2）13 PFLOPs，H100 $$\eta$$ 0.45 下 29 s，50 步 24 分钟。详见[第一章](#一总览)、[第三章](#三attention-占比的翻转)。
 
 [^q1]: Amdahl：$$1 / \big((1-a) + a/s\big)$$，$$a = 0.72$$。稀疏 80% 理想下 attention 5×：2.36×；kernel 效率 70%（3.5×）：2.06×；attention 时间为零的上限 3.57×。剩余的 28% 线性项要靠 FA3 / 编译 / FP8 / 多卡。详见[第八章](#八8-bit-attention-与叠加表)。
 
-[^q2]: 帧数 17 → 129 时 latent 帧 5 → 33（6.6 倍，不是 4 倍——因果 VAE 的 "+1"），$$N$$ 从 18,000 到 118,800；线性项 6.6×、attention $$6.6^2 = 44\times$$、每步 21×。严格 4 倍的 $$N$$（如 33 → 129 帧的 latent 帧 9 → 33）下 attention 恰好 16×。同样的规律对分辨率也成立：边长翻倍 → $$N$$ 4× → attention 16×。详见[第二章](#二视频的-token-账)、[第三章](#三attention-占比的翻转)。
+[^q2]: 帧数 17 → 129 时 latent 帧 5 → 33（6.6 倍，不是 4 倍——因果 VAE 的 "+1"），$$N$$ 从 18,000 到 118,800；线性项 6.6×、attention $$6.6^2 = 44\times$$、每步 21×。严格 4 倍的 $$N$$（如 33 → 141 帧，latent 帧 9 → 36）下 attention 恰好 16×。同样的规律对分辨率也成立：边长翻倍 → $$N$$ 4× → attention 16×。详见[第二章](#二视频的-token-账)、[第三章](#三attention-占比的翻转)。

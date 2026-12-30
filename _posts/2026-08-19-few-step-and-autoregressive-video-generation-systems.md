@@ -116,7 +116,7 @@ Table: FLUX.1-dev 与 schnell 的账
 | | 双向 Wan 1.3B 480p 81 帧 50 步 | 自回归 4 步，21 个 latent 帧 = 7 个 chunk |
 |---|---|---|
 | 每次前向的 $$N$$ | 32,760（全部） | 4,680（一个 chunk）+ 看前面 chunk 的 KV |
-| 前向次数 | 50 × 2（CFG） | 7 chunk × 4 步 = 28 |
+| 前向次数 | 50 × 2（CFG） | 7 chunk ×（4 步去噪 + 1 次写缓存）= 35 |
 | attention | 双向，$$N^2$$ | 因果，chunk 内 + 对缓存的 K / V |
 | KV cache | 无 | **每 chunk 0.86 GB**；21 帧满窗口 6 GB |
 | 输出 | 全部完成后一次输出 | 每 chunk 完成即输出（流式）；首 chunk 延迟亚秒 |
@@ -165,7 +165,7 @@ $$
 | 模型 | 蒸馏前 | 蒸馏后 | DiT 段 FLOPs | 单卡 H100 时间 |
 |---|---|---|---|---|
 | FLUX.1-dev → schnell | 28 步 $$g$$=1 | 4 步 $$g$$=1 | 2.08 P → 0.30 P | 4.7 s → 0.67 s（+0.12 s 另两段） |
-| SD3-medium → SD3-Turbo | 28 步 $$g$$=2 | 4 步 $$g$$=1 | 0.50 P → 36 T | 1.1 s → 0.16 s（+0.14 s） |
+| SD3-medium → SD3-Turbo | 28 步 $$g$$=2 | 4 步 $$g$$=1 | 0.50 P → 36 T | 1.1 s → 0.08 s（+0.14 s） |
 | Wan2.1-14B → FastWan（VSA + DMD） | 50 步 $$g$$=2 | 3 步 $$g$$=1，VSA 稀疏 | 650 P → 20 P（再稀疏） | 24 min → ~40 s；FastVideo 报告 1.3B 480p 5 秒视频在 H200 上去噪约 1 s |
 | Wan2.1-1.3B → Self-Forcing | 50 步 $$g$$=2 | 4 步 $$g$$=1，自回归 | — | 分钟级 → 实时流式 |
 
@@ -173,11 +173,11 @@ Table: 步数蒸馏前后的账
 
 ### 3. 文本编码器与 VAE 浮出来
 
-FLUX 的文本编码器 22 ms + VAE 102 ms 在 dev 上是 2.6%，在 schnell 上是 15.6%；SD3-Turbo 上是 47%。少步模型的优化对象转移：
+FLUX 的文本编码器 22 ms + VAE 102 ms 在 dev 上是 2.6%，在 schnell 上是 15.6%；SD3-Turbo 上是 63%。少步模型的优化对象转移：
 
 - **VAE 解码**：fp32 卷积链的 100 ms 变成主项之一——bf16 VAE（有损）、融合的 GroupNorm + SiLU、TAESD 一类的**轻量解码器**（几 MB、几毫秒、质量略降，实时预览用）；
 - **文本编码器**：prompt embedding 缓存（[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)）命中时直接省 22 ms；
-- **采样器与 Python 开销**：4 步里每步的 Python 调度、采样器的逐元素运算、kernel launch 从"每步 150 ms 里的几毫秒"变成"每步 170 ms 里的几毫秒"再变成"每步 40 ms（SD3-Turbo）里的几毫秒"——10% 以上，CUDA graph 的理由。
+- **采样器与 Python 开销**：4 步里每步的 Python 调度、采样器的逐元素运算、kernel launch 从"每步 150 ms 里的几毫秒"变成"每步 170 ms 里的几毫秒"再变成"每步 20 ms（SD3-Turbo）里的几毫秒"——10% 以上，CUDA graph 的理由。
 
 ## 三、失效与不变
 
@@ -283,7 +283,7 @@ Table: 3 个 chunk 的块因果掩码
 |---|---|---|---|---|
 | **CausVid** | 2024.12 | 双向 DiT（Wan 一类） | 把双向教师改成因果学生：先用教师的 ODE 轨迹初始化学生，再用 DMD（分布匹配蒸馏）以双向教师监督因果学生（"非对称蒸馏"）<br/>4 步<br/>chunk 级 KV cache | VBench-Long 84.27<br/>单卡 9.4 fps 流式<br/>支持 I2V、流式 V2V、动态改 prompt |
 | **Self-Forcing** | 2025.06 | Wan2.1-1.3B | 训练时按**推理的方式**自回归 rollout（用自己生成的前 chunk 作条件、带 KV cache），消掉 teacher-forcing 与推理的分布差（exposure bias）<br/>整段视频级的损失<br/>**rolling KV cache** 支持无限延长<br/>数据无关（不需要视频数据） | 单卡实时流式，首 chunk 亚秒；质量匹配慢得多的双向模型 |
-| **Causal Forcing** | 2025 | 同 | 指出 Self-Forcing 用双向教师做 ODE 初始化的理论问题，先把双向底座微调成因果扩散模型再作教师 | 质量与运动优于 Self-Forcing，同样实时 |
+| **Causal Forcing** | 2026 | 同 | 指出 Self-Forcing 用双向教师做 ODE 初始化的理论问题，先把双向底座微调成因果扩散模型再作教师 | 质量与运动优于 Self-Forcing，同样实时 |
 | **LingBot World / 世界模型一类** | 2026 | 因果 DMD | 交互式：每 chunk 接收动作 / 相机控制信号 | SGLang 有专门的 causal DMD pipeline 与 realtime 会话 |
 
 Table: 自回归视频生成的代表工作
@@ -333,7 +333,7 @@ Table: 自回归 Wan 1.3B 480p 每个 chunk 的 FLOPs
 
 ### 1. 字节数
 
-一个 token 的 K + V：每层 $$2 d$$ 个数，bf16：$$2 \times 1536 \times 2 = 6$$ KB / 层，30 层 **184 KB / token**（Wan 1.3B 没有 GQA——DiT 通常不用 GQA，因为训练时是双向、每个 head 的 K / V 都被全序列用到）。
+一个 token 的 K + V：每层 $$2 d$$ 个数，bf16：$$2 \times 1536 \times 2 = 6$$ KB / 层，30 层 **184 KB / token**（Wan 1.3B 没有 GQA——DiT 通常不用 GQA：GQA 省的是 KV cache，双向模型推理时没有 KV cache，没有东西可省）。
 
 | | token 数 | KV 字节 |
 |---|---|---|
@@ -396,7 +396,7 @@ Table: 一个自回归视频会话里住着的八样东西
 
 Table: vLLM 系列的概念在自回归少步视频上回来了什么
 
-[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)那张"08 的机制在扩散上大半用不上"的表，在自回归视频上要重新画：大半又用得上了。**因果化让视频生成在系统形态上向 LLM serving 收敛**——这是 SGLang 与 vLLM 两个 LLM 引擎恰好适合承载它的原因之一。
+[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)那张 vLLM 系列的机制在扩散上大半用不上的对照表，在自回归视频上要重新画：大半又用得上了。**因果化让视频生成在系统形态上向 LLM serving 收敛**——这是 SGLang 与 vLLM 两个 LLM 引擎恰好适合承载它的原因之一。
 
 > [!NOTE] Java 经验参照：把会话外置就能无状态
 >
@@ -435,7 +435,7 @@ Table: 少步与自回归视频在四个引擎里的实现对照
 | 步数是最大的乘数 | 采样器 2×<br/>步数蒸馏 7–25×<br/>guidance 蒸馏 2× | FLUX dev → schnell：DiT 2.08 P → 0.30 P，4.7 s → 0.67 s |
 | 失效 | 依赖"相邻步相似"的：跨步缓存、PipeFusion、DistriFusion；依赖 CFG 的：CFG 并行、CFG gating | schnell 上缓存零命中 |
 | 不变 | attention 后端、编译、量化、稀疏 attention、SP、Parallel VAE | 编译与 CUDA graph 更重要 |
-| 浮出来的 | 文本编码器 + VAE、launch 与 Python 开销 | 2.6% → 15.6%；SD3-Turbo 47% |
+| 浮出来的 | 文本编码器 + VAE、launch 与 Python 开销 | 2.6% → 15.6%；SD3-Turbo 63% |
 | 批处理 | 小模型 × 低分辨率的 GEMM 不饱和时有意义；FLUX 1024² 仍无意义 | SD3-Turbo 512² batch 4 近 3× |
 | 多卡 | 少步模型默认 DP（吞吐）；SP 留给高分辨率与视频 | xDiT schnell 8×A100 1024² 0.82 s |
 | StreamDiffusion | stream batch（不同步的帧拼 batch）、residual CFG、相似性过滤、tiny VAE | 4090 SD-Turbo 约 90 fps |
@@ -454,7 +454,7 @@ Table: 少步与自回归视频的规则与数字小结
 
    <details markdown="1">
    <summary>答案</summary>
-   TeaCache：0×——4 步之间相对差 50% 以上，没有步会命中（或命中即坏），schnell 上零收益。VAE bf16：总时间 0.80 → 0.75 s，约 7%——在 dev 上同样的改动只有 1%。少步模型的优化对象转移到另两段。详见[第二章](#二少步的账)、[第三章](#三失效与不变)。
+   TeaCache：1×，没有加速——4 步之间相对差 50% 以上，没有步会命中（或命中即坏），schnell 上零收益。VAE bf16：总时间 0.80 → 0.75 s，约 7%——在 dev 上同样的改动只有 1%。少步模型的优化对象转移到另两段。详见[第二章](#二少步的账)、[第三章](#三失效与不变)。
    </details>
 
 2. [《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)说"batch 对扩散几乎不提吞吐"，第五章说 StreamDiffusion 用 stream batch 把吞吐提到接近 $$T$$ 倍。两者矛盾吗？
@@ -468,7 +468,7 @@ Table: 少步与自回归视频的规则与数字小结
 
    <details markdown="1">
    <summary>答案</summary>
-   每层 K + V $$2 d$$ 个 bf16 = $$2 \times 1536 \times 2 = 6$$ KB，30 层 184 KB / token。Llama-3-8B 用 GQA（8 个 KV head × 128 = 1024 维，而不是 4096），每层 4 KB × 32 层 = 128 KB。DiT 不用 GQA（双向训练下每个 head 的 K / V 都被全序列用到，没有压缩的动机），所以尽管模型小（1.3B vs 8B），每 token 的 KV 更大。详见[第七章](#七kv-cache-的回归)。
+   每层 K + V $$2 d$$ 个 bf16 = $$2 \times 1536 \times 2 = 6$$ KB，30 层 184 KB / token。Llama-3-8B 用 GQA（8 个 KV head × 128 = 1024 维，而不是 4096），每层 4 KB × 32 层 = 128 KB。DiT 不用 GQA（双向模型推理时没有 KV cache，GQA 要省的东西不存在），所以尽管模型小（1.3B vs 8B），每 token 的 KV 更大。详见[第七章](#七kv-cache-的回归)。
    </details>
 
 4. 自回归视频的滑动窗口 $$W$$ 从 21 帧改成 42 帧，显存与每 chunk 的时间各怎么变？它解决了什么、没解决什么？

@@ -105,7 +105,7 @@ Table: FLUX 各跨步缓存方法的加速与质量
 
 **结论**：
 
-- **这一族的收益上限是 2× 左右**，因为：首末几步必须全算（构图与细节的决定期，变化大）；连续跳太多步误差累积；加速比 $$= T / T_\text{full}$$，从 28 步跳到 14 步就是 2×，再往下质量掉得快。视频模型上可以更高（TeaCache 在 Open-Sora-Plan 上 4.4×），因为视频的步与步更相似、步数更多（50–100）。
+- **这一族的收益上限是 2× 左右**，因为：首末几步必须全算（构图与细节的决定期，变化大）；连续跳太多步误差累积；加速比 $$= T / T_\text{full}$$，从 28 步跳到 14 步就是 2×，再往下质量掉得快。视频模型上可以更高（TeaCache 在 Open-Sora-Plan 的 150 步基线上 4.4×，该档 PSNR 只有 21 dB），因为视频的步与步更相似、步数更多（50–100）。
 - **它是有损的、可调的、与"步数"这个乘数直接相关**：它实际上是一种自适应的"少步采样"——在变化小的区段自动减少步数。所以它与步数蒸馏（[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)）**互斥**：4 步模型的每一步都在变化大的区段，没有步可跳。
 - **实现全是 hook**：不改模型代码，在 transformer 的 forward 外面包一层，拦截输入、算信号、决定走哪条路。三个引擎与 diffusers 的实现都是这个形态，差别只在 hook 挂在哪一层、状态怎么管。
 
@@ -184,7 +184,7 @@ FLUX 28 步里，相邻步网络输出（残差）的相对 L1 差 $$\frac{\lVer
 | **Cache-DiT DBCache** | 2025 | 前 $$F_n$$ 个 block 之后的残差 | 前 $$F_n$$ 个 block 的残差差 | 第 $$F_n$$+1 到 $$L - B_n$$ 个 block（$$B_n$$ 个尾块仍算） | 原样 | 无 |
 | **TaylorSeer** | 2025 | 残差及其对 $$t$$ 的差分（一阶 / 二阶） | 同 DBCache 或固定间隔 | 同 | **泰勒外推**：$$r_t \approx r_{t_0} + (t - t_0) \dot r_{t_0}$$ | 无 |
 | **MagCache** | 2025 | 残差 | 残差**幅度比**随 $$t$$ 的曲线（离线校准一次，与 prompt 无关） | 整个 | 原样 | 无（离线校准） |
-| **AdaCache** | 2024 | 逐层的残差 | 逐层的变化率 | 每层独立决定 | 原样 | 无 |
+| **AdaCache** | 2024 | 残差 | 相邻两次计算的残差变化率 | 整个 DiT 一起（论文称逐层独立决定会让生成不稳定） | 原样 | 无 |
 | **PAB**（Pyramid Attention Broadcast） | 2024 | attention 输出（按空间 / 时间 / 交叉三类） | 固定的广播间隔（三类不同） | attention 子层 | 原样 | 无 |
 
 Table: 跨步缓存方法的谱系
@@ -245,7 +245,7 @@ diffusers `FirstBlockCacheConfig` 的默认阈值 0.05（保守），社区常�
 
 ### 3. MagCache：离线校准
 
-MagCache 观察到残差的**幅度比** $$\lVert r_t \rVert / \lVert r_{t-1} \rVert$$ 随 $$t$$ 的曲线在不同 prompt 之间几乎相同——它是模型与采样调度的性质，不是输入的性质。所以可以离线跑几十个 prompt 把曲线校准一次，推理时按曲线与累积误差预算决定跳哪些步，完全不需要在线算信号。它的优点是零开销、决策可预知（服务侧可以提前知道这个请求会全算几步——[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)的调度用得上）；缺点是不自适应，对离分布的 prompt 可能跳错。
+MagCache 观察到残差的**幅度比** $$\lVert r_t \rVert / \lVert r_{t-1} \rVert$$ 随 $$t$$ 的曲线在不同 prompt 之间几乎相同——它是模型与采样调度的性质，不是输入的性质。所以可以离线用一个样本把曲线校准一次，推理时按曲线与累积误差预算决定跳哪些步，完全不需要在线算信号。它的优点是零开销、决策可预知（服务侧可以提前知道这个请求会全算几步——[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)的调度用得上）；缺点是不自适应，对离分布的 prompt 可能跳错。
 
 ### 4. 对照
 
@@ -301,7 +301,7 @@ FLUX 28 步命中 12 步：$$28 / 16 = 1.75\times$$；命中 14 步：2×。**�
 
 ### 1. 度量
 
-与[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)的量化相同：对**同 seed 基线图**的 PSNR / SSIM / LPIPS 度量"变了多少"，ImageReward / GenEval / VBench 度量"整体好不好"。这一族的典型数字：TeaCache 阈值 0.4 在 FLUX 上 PSNR 约 30 dB、LPIPS 约 0.1；VBench 在视频上掉 0.07%（TeaCache 论文，Open-Sora-Plan 4.4× 时）。**FID 在这里几乎无用**：跳步改变的是单张图的细节与颜色，不是分布。
+与[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)的量化相同：对**同 seed 基线图**的 PSNR / SSIM / LPIPS 度量"变了多少"，ImageReward / GenEval / VBench 度量"整体好不好"。这一族的典型数字：TeaCache 阈值 0.4 在 FLUX 上 PSNR 约 30 dB、LPIPS 约 0.1；VBench 在视频上掉 0.07%（TeaCache 论文，Open-Sora-Plan 150 步、4.4× 时；同一档对基线视频的 PSNR 是 21.0 dB、LPIPS 0.21，画面与基线已经明显不同）。**FID 在这里几乎无用**：跳步改变的是单张图的细节与颜色，不是分布。
 
 ### 2. 伪影的形态
 
@@ -438,7 +438,7 @@ Table: 跨步缓存的规则与数字小结
 
    <details markdown="1">
    <summary>答案</summary>
-   加速比 ≈ $$T / T_\text{full}$$，首末几步必须全算（构图与细节的决定期），28 步里全算 14 步就是 2×，再少中段撑不住。视频的步与步更相似（大部分 token 是跨帧跨步不变的背景）、步数更多（50–100，中段更长），可以跳掉三分之二以上（TeaCache 在 Open-Sora-Plan 上 4.4×）。详见[第二章](#二为什么相邻步相似)、[第五章](#五命中率--加速比)。
+   加速比 ≈ $$T / T_\text{full}$$，首末几步必须全算（构图与细节的决定期），28 步里全算 14 步就是 2×，再少中段撑不住。视频的步与步更相似（大部分 token 是跨帧跨步不变的背景）、步数更多（50–100，中段更长），可以跳掉三分之二以上（TeaCache 在 Open-Sora-Plan 的 150 步基线上 4.4×）。详见[第二章](#二为什么相邻步相似)、[第五章](#五命中率--加速比)。
    </details>
 
 3. 一个 CFG 模型开了 TeaCache 后图片整体饱和、发灰，关掉就正常。最可能的实现错误是什么？

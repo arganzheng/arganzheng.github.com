@@ -152,7 +152,7 @@ processor cache 省预处理；encoder cache 省 17 ms 编码，只活到 prefil
 
 **编译是最大的无损收益；量化收益来自峰值不来自字节**
 
-| FLUX 每步 | 时间 | η |
+| FLUX 28 步 | 时间 | η |
 |---|---|---|
 | eager | 6.71 s | 0.31 |
 | + `torch.compile` | **4.30 s（1.56×）** | 0.49 |
@@ -190,7 +190,7 @@ processor cache 省预处理；encoder cache 省 17 ms 编码，只活到 prefil
 ### 要点
 
 - 可见性门限：PSNR > 35 dB 不可见、30–35 细看可见
-- 逐层 offload：Wan 免费（每层算 0.7 s vs 搬 27 ms）、FLUX 慢 6×（2.7 ms vs 16 ms）
+- 逐层 offload：Wan 免费（每层算 0.7 s vs 搬 27 ms）、FLUX 在 H100 上慢 6×（2.7 ms vs 16 ms）
 
 <!-- v -->
 
@@ -210,7 +210,7 @@ processor cache 省预处理；encoder cache 省 17 ms 编码，只活到 prefil
 | 0.25 | 1.5× | |
 | **0.4** | **1.8×**（约 16 全算、12 复用） | 约 30 dB |
 | 0.6 | 2.0× | |
-| 视频 | 到 4.4× | |
+| 视频（150 步基线） | 到 4.4× | |
 
 <aside class="notes" markdown="1">
 原文 /timestep-redundancy-caching-and-step-skipping.html。
@@ -288,14 +288,14 @@ $$
 
 | FLUX，p = 4，每步通信 | 量 |
 |---|---|
-| TP $$4\frac{p-1}{p}Nd$$ | 4.8 GB，关键路径 |
+| TP $$4\frac{p-1}{p}Nd$$ | 3.2 GB，关键路径 |
 | Ulysses $$4\frac{p-1}{p^2}Nd$$ | **1.2 GB** |
 | CFG 并行 | 0.5 MB |
 | PipeFusion | 28 MB |
 
 <aside class="notes" markdown="1">
 原文 /multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html。
-结论原文：扩散多卡**为延迟**（切一个请求），**吞吐永远是 DP 最优**；SP 通信是 TP 的 $$1/p$$，PipeFusion 是 TP 的 $$1/L$$；NVLink 用 USP、弱互联加 PipeFusion。
+结论原文：扩散多卡**为延迟**（切一个请求），**吞吐永远是 DP 最优**；Ulysses 通信是 TP 的 $$1/p$$，PipeFusion 与层数无关；NVLink 用 USP、弱互联加 PipeFusion。
 </aside>
 
 <!-- v -->
@@ -330,7 +330,7 @@ $$
 
 ### 常见误区
 
-- 「用 SP 切请求能减少服务的卡数」——SP 只减延迟，GPU·秒不变、效率不到线性；只要吞吐就 DP
+- 「用 SP 切请求能减少服务的卡数」——SP 只减延迟；效率不到线性，GPU·秒上涨；只要吞吐就 DP
 
 ---
 
@@ -458,7 +458,7 @@ $$
 
 ### 常见误区
 
-- 「评优化用 FID」——FID 对单图细节与模式坍缩不敏感、需几千张；用 PSNR / SSIM / LPIPS + 偏好模型 + 人工 A/B
+- 「评优化用 FID」——FID 对单图细节不敏感、需几千张；用 PSNR / SSIM / LPIPS + 偏好模型 + 人工 A/B
 
 ---
 
@@ -500,7 +500,7 @@ flowchart TB
 ## 常见误区（二）
 
 - 「稀疏 80% 端到端 5×」——Amdahl 2.06×
-- 「多卡默认 TP」——SP 通信是 TP 的 $$1/p$$
+- 「多卡默认 TP」——Ulysses 通信是 TP 的 $$1/p$$
 - 「SP 能减少卡数」——只减延迟
 - 「少步模型照搬前几篇优化」——缓存、PipeFusion、CFG 并行失效
 - 「吞吐不随并发增长是 bug」——compute-bound 的正常现象
@@ -518,7 +518,7 @@ flowchart TB
 | 03 | compile 1.56×<br/>FP8 1.3–1.5×<br/>PSNR > 35 dB |
 | 04 | 阈值 0.4 → 1.8×、30 dB；上限 2× |
 | 05 | N ≈ 6d<br/>Amdahl 2.06× / 3.57×<br/>24 min → 40 s |
-| 06 | TP 4.8 GB vs Ulysses 1.2 GB；乘积 = 卡数 |
+| 06 | TP 3.2 GB vs Ulysses 1.2 GB；乘积 = 卡数 |
 | 07 | 1/7 FLOPs；KV 184 KB / token |
 | 08 | 100 QPS：670 → 80 张；\$0.0047 → \$0.0006 |
 | 09 | 三种进程模型、共用 diffusers |

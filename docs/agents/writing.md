@@ -7,6 +7,8 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 ## Post structure
 
 - Length is not a target; rigor and organisation are.
+- 取舍只看两件事：这个内容要不要讲，是不是该在这篇讲。都是就讲清楚，不因为篇幅长而压缩；不是就移走或去掉，
+  写明去处和理由。
 - Order: (update note) → intro with the post's core question → `## 一、总览` (ends with
   本文的章节安排) → body (`##` Chinese numerals, `###` Arabic) → `## N、本文小结` →
   `## N+1、自测` → `[^qN]:` footnote definitions.
@@ -112,6 +114,11 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 - Dates and times in posts are Beijing time (北京时间, UTC+8): never write 上海时间 or UTC.
 - Pin an explicit tag (「NCCL 2.28.9」, 「PyTorch 2.12」, 「vLLM v0.23.0」), never 「近期主线」 or a
   local checkout. Per-series pins and checkout paths: `docs/agents/series.md`.
+  - Exception: what the post must explain is in no tag (the project stopped tagging, or the pinned framework
+    itself locks a commit). Pin the full commit hash, preferably the one the series' framework locks, and put a
+    note where that material starts: which version / commit each part uses, its date, and why. The same note is
+    required when one post uses two versions of one project (an older one for the principle, a newer one for
+    what replaced it).
 - Self-contained post: the companion script is for reproducing, not understanding. Never
   「脚本里的 X」 / 「见 train.py 第 N 行」 / "see the lab to learn what X is". Paste the code the
   prose needs (the 20-line loop, the model definition, `get_batch`) and refer to those blocks.

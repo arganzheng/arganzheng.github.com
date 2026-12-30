@@ -326,7 +326,7 @@ Table: 主流扩散模型的 latent 与 token 数
 
 这一列决定了 $$N$$ 里要不要加 $$N_\text{txt}$$，也决定了文本编码器输出在每步里怎样被用：
 
-- **联合 attention（MMDiT，SD3 / FLUX / Qwen-Image / HunyuanVideo）**：文本 token 与图像 token 拼成一个序列做 self-attention。文本 token 也过线性层（双流块里过自己那套权重），也参与 $$N^2$$ 的 attention。FLUX 固定 pad 到 512 个 T5 token，所以 $$N = 4608$$ 而不是 4096——多了 12.5% 的序列、26% 的 attention。
+- **联合 attention（MMDiT，SD3 / FLUX / Qwen-Image / HunyuanVideo）**：文本 token 与图像 token 拼成一个序列做 self-attention。文本 token 也过线性层（双流块里过自己那套权重），也参与 $$N^2$$ 的 attention。FLUX 固定 pad 到 512 个 T5 token，所以 $$N = 4608$$ 而不是 4096——多了 12.5% 的序列、27% 的 attention。
 - **cross-attention（SD 1.x / SDXL 的 U-Net、Wan、CogVideoX 的部分层）**：图像 token 做 self-attention，另有一层 cross-attention 把文本作为 K / V。文本不进 $$N$$；cross-attention 的 FLOPs 是 $$4 N_\text{img} N_\text{txt} d$$，与 self-attention 的 $$4 N_\text{img}^2 d$$ 相比可忽略（Wan：512 vs 75,600）。**cross-attention 的 K / V 可以跨步缓存**——它是全流程里唯一一份"KV cache"，每层 $$2 N_\text{txt} d$$ 个数，Wan 40 层共 400 MiB，SGLang 与 vLLM-Omni 都缓存了它。
 
 ### 3. 视频：token 数的三个乘数
@@ -466,7 +466,7 @@ Table: 五个模型的每步账
 **说明**：
 
 - **图像模型的 attention 占 20–30%**，是 GEMM 负载。SD3 的占比比 FLUX 高，因为它的 $$d$$ 小（1536）——线性项 $$\propto P_\text{tok} \propto L d^2$$，attention 项 $$\propto L d$$，$$d$$ 越小 attention 相对越大。
-- **视频模型的 attention 占 70–90%**。Wan 一步 6.5 PFLOPs 里 4.7 P 是 attention；HunyuanVideo 129 帧的 attention 是线性项的 6.5 倍。按 $$4 L N^2 d$$ 算：$$4 \times 60 \times 119{,}056^2 \times 3072 = 10.5$$ P，一步 12.1 P，50 步 604 P（算法地图 《[多模态（08）：Latent diffusion、DiT 与文生图配方](/latent-diffusion-dit-and-text-to-image-recipes.html)》的成本一节给出的就是这笔账的粗略版本）。视频生成的 attention 比直觉更重——早期的粗估常把它当作"与线性项相当"，差了一个 6 倍。
+- **视频模型的 attention 占 70–90%**。Wan 一步 6.5 PFLOPs 里 4.7 P 是 attention；HunyuanVideo 129 帧的 attention 是线性项的 6.5 倍。按 $$4 L N^2 d$$ 算：$$4 \times 60 \times 119{,}056^2 \times 3072 = 10.5$$ P，一步 12.1 P，50 步 604 P（算法地图 《[多模态（08）：Latent diffusion、DiT 与文生图配方](/latent-diffusion-dit-and-text-to-image-recipes.html)》的成本一节给出的就是这笔账的粗略版本）。视频生成的 attention 比直觉更重：它不是与线性项相当，而是线性项的 6.5 倍。
 
 ### 5. 三段合计
 
@@ -496,7 +496,7 @@ VAE 解码的 FLOPs 按 SD 一族 $$f = 8$$ 解码器的经验密度 4.8 MFLOP /
 
 Table: 五个模型的权重显存
 
-文本编码器占了权重的三分之一到一半，而它只在开头跑一次——**三段不必同时在卡上**。文本编码器算完把它搬到 CPU（或干脆放在 CPU / 另一张卡上跑），VAE 只在最后加载，那么 DiT 段的显存需求就只有 DiT 自己的权重加激活：FLUX 22.5 GiB，24 GB 的 4090 勉强放得下。这是[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html) offload 一节的起点，也是[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)"三段分离"的起点。
+文本编码器占了权重的三成上下（SD3-medium 高达七成），而它只在开头跑一次——**三段不必同时在卡上**。文本编码器算完把它搬到 CPU（或干脆放在 CPU / 另一张卡上跑），VAE 只在最后加载，那么 DiT 段的显存需求就只有 DiT 自己的权重加激活：FLUX 22.5 GiB，24 GB 的 4090 勉强放得下。这是[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html) offload 一节的起点，也是[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)"三段分离"的起点。
 
 ### 2. 激活：为什么没有 KV cache
 
@@ -510,17 +510,19 @@ LLM decode 的显存里，KV cache 常常比权重还大（[《大模型推理�
 | 模型 | $$N$$ | DiT 激活峰值（× CFG batch） | 说明 |
 |---|---|---|---|
 | FLUX.1-dev | 4,608 | 270 MiB | 可忽略 |
-| Qwen-Image | 4,608 | 540 MiB（×2） | 可忽略 |
-| Wan2.1-14B | 75,600 | **14.4 GiB**（×2） | 与权重同量级 |
+| Qwen-Image | 4,608 | 540 MiB（×2，两个分支拼成 batch 2 时） | 可忽略 |
+| Wan2.1-14B | 75,600 | **14.4 GiB**（×2，同上） | 与权重同量级 |
 | HunyuanVideo | 119,056 | 6.8 GiB | $$d$$ 小、无 CFG |
 
 Table: DiT 激活峰值
+
+CFG 的 ×2 只在条件与无条件分支拼成一个 batch 时成立。diffusers 的 Wan 与 Qwen-Image pipeline 是先后做两次前向，峰值只有一份：Wan 7.2 GiB、Qwen-Image 270 MiB。本系列后面写的 Wan 激活 14.4 GiB 都按拼 batch 算。
 
 没有 FlashAttention 时分数矩阵是 $$h \times N^2$$ 个数——Wan 的 $$40 \times 75600^2 \times 2$$ 字节 = 425 GiB，一层就放不下。**视频 DiT 的推理在 FlashAttention 之前是不可能的**，这也是为什么[《视频：长序列 attention》](/video-diffusion-long-sequence-attention-and-sparsity.html)讨论的稀疏 attention 都要落到 block 粒度的 kernel 上：任何物化分数矩阵的做法在 $$N = 10^5$$ 上都不成立。
 
 ### 3. VAE 解码的峰值
 
-解码器把 $$[16, 128, 128]$$ 的 latent 逐级上采样，最后几层在全分辨率 $$1024 \times 1024$$ 上以 128 个通道工作，一份 fp32 特征图 512 MiB，同时存活约 4 份（输入、卷积输出、残差、归一化的中间）——2 GiB。它随**像素数 × 帧数**线性：
+解码器把 $$[16, 128, 128]$$ 的 latent 逐级上采样，最后几层在全分辨率 $$1024 \times 1024$$ 上以 128 个通道工作，一份 fp32 特征图 512 MiB，同时存活约 4 份（输入、卷积输出、残差、归一化的中间）——2 GiB。Wan 的 VAE 最后几层是 96 个通道，下表的 107 GiB 按 96 算。峰值随**像素数 × 帧数**线性：
 
 | 输出 | VAE 解码激活峰值（不分块） |
 |---|---|
@@ -540,7 +542,7 @@ Table: VAE 解码的激活峰值
 一次 DiT 前向读一遍权重（22.2 GiB）、做 74.3 TFLOPs：
 
 $$
-\text{算术强度} = \frac{\text{FLOPs}_\text{fwd}}{\text{权重字节}} = \frac{2 P_\text{tok} N + 4 L N^2 d}{2 P} \approx \frac{P_\text{tok}}{P} \cdot N \approx 3{,}100 \ \text{FLOP/字节}
+\text{算术强度} = \frac{\text{FLOPs}_\text{fwd}}{\text{权重字节}} = \frac{2 P_\text{tok} N + 4 L N^2 d}{2 P} = \frac{74.3 \text{ T}}{23.8 \text{ GB}} \approx 3{,}100 \ \text{FLOP/字节}
 $$
 
 H100 的拐点是 $$989 \text{ TFLOPS} / 3.35 \text{ TB/s} = 295$$。3,100 在拐点右边十倍——**算力屋顶**。对照 LLM decode：每生成一个 token 读一遍权重、做 $$2P$$ FLOPs、读 $$2P$$ 字节（BF16 每参数 2 字节），强度 $$= 1 \cdot (\text{batch})$$，batch 1 时是 1，要到 batch 约 295 才到拐点。
@@ -553,7 +555,7 @@ flowchart TB
         direction TB
         A["<b>LLM decode，batch 1</b><br/>• 强度 1<br/>• 带宽屋顶：读 14 GB 权重 = 4 ms / token"] --- K["拐点 295 FLOP/字节（989 T / 3.35 TB/s）"]
         K --- B["<b>DiT 一次前向，batch 1</b><br/>• 强度 3,100（FLUX）<br/>• 算力屋顶：74 T / 989 T = 75 ms（100% MFU）"]
-        B --- C["<b>视频 DiT 一次前向</b><br/>• 强度 240,000（Wan）<br/>• attention 主导，更深地在算力屋顶上"]
+        B --- C["<b>视频 DiT 一次前向</b><br/>• 强度 227,000（Wan）<br/>• attention 主导，更深地在算力屋顶上"]
     end
     classDef mem fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef comp fill:#fff7e0,stroke:#c98a00,color:#222
@@ -589,7 +591,7 @@ FLUX 一步 74.3 T，H100 峰值 989 T，$$\eta = 0.45$$ 时 167 ms，28 步 4.6
 
 - **eager 的 MFU 约 0.3**：几十个小算子（归一化、调制、RoPE、gate、残差加）各自一次 kernel launch、各自读写一遍 $$[N, d]$$，GEMM 之外的时间占了近半；
 - **编译后约 0.5**：小算子融合、launch 开销摊掉，GEMM 与 attention 本身各在 60–70% 的效率上；
-- 再往上是[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)的内容：FA3、FP8、融合 kernel，SGLang 的 benchmark 在 Qwen-Image 上把每步从 125 ms 压到 83 ms。
+- 再往上是[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)的内容：FA3、FP8、融合 kernel，SGLang 的 benchmark 用 breakable CUDA graph 在 Qwen-Image 上把每步从 125 ms 压到 83 ms（2×H200、TP 2、不开 CFG，不能与下表的单卡时间直接比）。
 
 | 模型 | 每前向 | $$g$$ | 每步（$$\eta = 0.45$$） | $$T$$ | DiT 段时间 | 实测参考 |
 |---|---|---|---|---|---|---|
@@ -629,12 +631,12 @@ Table: 五个模型三段的时间
 | | 7B LLM，1000 token | FLUX.1-dev，1024² 28 步 | 比值 |
 |---|---|---|---|
 | FLOPs | $$2 \times 7\text{B} \times 1000 = 14$$ T | 2.1 P | **150×** |
-| 权重 | 14 GiB | 31.5 GiB（DiT 22 GiB） | 2× |
+| 权重 | 13 GiB（14 GB） | 31.5 GiB（DiT 22 GiB） | 2× |
 | 跨步状态 | KV cache，随上下文线性增长 | 无 | — |
 | 每步形态 | 1 个 token，读一遍权重 | 4608 个 token，读一遍权重 | — |
 | 算术强度 | 1 | 3,100 | 3100× |
 | 瓶颈 | 带宽 | 算力 | — |
-| 每步时间 | 6 ms（14 GiB / 3.35 TB/s / 0.7） | 167 ms | — |
+| 每步时间 | 6 ms（14 GB / 3.35 TB/s / 0.7） | 167 ms | — |
 | 步数 | 1000 | 28 | — |
 | 总时间 | 6.0 s | 4.8 s | **0.8×** |
 | 时长可预测性 | 不可预测（不知道要生成几个 token） | **完全可预测**（分辨率 × 步数 × CFG） |
@@ -774,7 +776,7 @@ FLUX 默认账的输出（节选）：
 | 视频 | attention 占比随 $$N$$ 翻转 | Wan 72%、HunyuanVideo 87%；一步 6.5–12 P |
 | 显存 | 权重 + 激活（随 $$N$$ 线性，无 KV）+ VAE 解码峰值 | 31.5 GiB + 270 MiB + 2.0 GiB；Wan 激活 14 GiB、VAE 107 GiB |
 | 三段不必同时在卡 | 文本编码器算完可让出；VAE 最后才要 | DiT 段只需 22.5 GiB |
-| roofline | 强度 $$\approx \frac{P_\text{tok}}{P} N$$，单请求就 compute-bound | 3,100 vs 拐点 295；LLM decode 是 1 |
+| roofline | 强度 $$= \frac{P_\text{tok} N + 2 L N^2 d}{P}$$，单请求就 compute-bound | 3,100 vs 拐点 295；LLM decode 是 1 |
 | 每步时间 | $$g \cdot \text{FLOPs}_\text{fwd} / (\text{峰值} \cdot \eta)$$ | 167 ms（$$\eta$$ 0.45）；实测 eager 0.31、compile 0.49 |
 | 与 LLM | FLOPs 高两个量级、时间相近、瓶颈相反、时长可预测 | 150× FLOPs，0.8× 时间 |
 | 放大器 | 分辨率（$$N^2$$）、帧数（$$N^2$$）、步数（线性）、CFG（×2） | 2048² 是 1024² 的 5.6×<br/>129 帧是 17 帧的 21×<br/>4 步是 28 步的 1/7 |
@@ -834,14 +836,14 @@ $$
 
    <details markdown="1">
    <summary>答案</summary>
-   DiT 一次前向的算术强度约 3,100 FLOP/字节，在 H100 拐点（295）之上，时间由 FLOPs / (峰值 × MFU) 决定；LLM decode 的强度是 1，时间由每步读 14 GiB 权重的带宽决定，1000 步 × 6 ms。batch 2：LLM 每步仍读一遍权重、服务两个请求，吞吐约 2 倍；DiT 每个请求的 FLOPs 独立、已在算力屋顶，batch 2 ≈ 2 倍时间，吞吐不变。详见[第六章](#六秒的账为什么单请求就-compute-bound)、[第七章](#七与-llm-推理的对照)。
+   DiT 一次前向的算术强度约 3,100 FLOP/字节，在 H100 拐点（295）之上，时间由 FLOPs / (峰值 × MFU) 决定；LLM decode 的强度是 1，时间由每步读 14 GB 权重的带宽决定，1000 步 × 6 ms。batch 2：LLM 每步仍读一遍权重、服务两个请求，吞吐约 2 倍；DiT 每个请求的 FLOPs 独立、已在算力屋顶，batch 2 ≈ 2 倍时间，吞吐不变。详见[第六章](#六秒的账为什么单请求就-compute-bound)、[第七章](#七与-llm-推理的对照)。
    </details>
 
 5. HunyuanVideo 720p 129 帧的 VAE 解码只有 571 TFLOPs（不到总 FLOPs 的 0.1%），为什么它是最容易 OOM 的一段？不分块时峰值大约多少？
 
    <details markdown="1">
    <summary>答案</summary>
-   解码器在全分辨率 720×1280 上以 128 通道 fp32 工作，一帧一份特征图 472 MiB，129 帧 59 GiB，同时存活约 4 份 → 约 227 GiB，比 DiT 段的权重 + 激活（24 + 7 GiB）大一个量级。FLOPs 小是因为卷积核小、通道少；显存大是因为特征图在像素分辨率上。必须时间分块 / 空间 tiling 或多卡 Parallel VAE。详见[第五章](#五字节账权重激活与没有-kv-cache)。
+   解码器在全分辨率 720×1280 上以 128 通道 fp32 工作，一帧一份特征图 450 MiB，129 帧 57 GiB，同时存活约 4 份 → 约 227 GiB，比 DiT 段的权重 + 激活（24 + 7 GiB）大一个量级。FLOPs 小是因为卷积核小、通道少；显存大是因为特征图在像素分辨率上。必须时间分块 / 空间 tiling 或多卡 Parallel VAE。详见[第五章](#五字节账权重激活与没有-kv-cache)。
    </details>
 
 6. FLUX.1-dev 的调用默认带 `guidance_scale=3.5`，为什么它的 $$g$$ 仍是 1？什么设置会让它变成 2，每步 FLOPs 变成多少？
