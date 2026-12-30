@@ -48,11 +48,11 @@ class TORCH_API KernelFunction final {
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：本篇主线：先把函数装进同一种类型，再把参数装进同一种类型，最后查表
 flowchart TB
-    C2["<b>类型擦除：KernelFunction（第二章）</b><br/>• 存的时候擦掉签名<br/>• 调用方报出签名，再转回去"]
-    C3["<b>带标签的联合体：IValue（第三章）</b><br/>• 一个盒子，能装 Tensor、整数、浮点数……<br/>• 旁边记着现在装的是哪一种"]
-    C4["<b>boxed 调用：Stack（第四章）</b><br/>• 参数都装进盒子，排成一列<br/>• 所有 kernel 的签名变成一样"]
-    C5["<b>分发表与 at::add 的完整链路（第五章）</b><br/>• 从参数算出 key<br/>• 用 key 查表，再调用"]
-    C6["<b>mini-c10 的 Dispatcher（第六章）</b>"]
+    C2["<b>类型擦除：KernelFunction（第二章）</b><br/>• 签名各不相同，虚函数用不上<br/>• 存的时候擦掉签名，只留地址<br/>• 调用方报出签名，再转回去；报错了会怎样"]
+    C3["<b>带标签的联合体：IValue（第三章）</b><br/>• 一个盒子，能装 Tensor、整数、浮点数……<br/>• 旁边记着现在装的是哪一种<br/>• 一共 16 字节"]
+    C4["<b>boxed 调用：Stack（第四章）</b><br/>• 参数都装进盒子，排成一列<br/>• 所有 kernel 的签名变成一样<br/>• 一段代码就能处理所有算子"]
+    C5["<b>分发表与 at::add 的完整链路（第五章）</b><br/>• 从参数算出 key<br/>• 每个算子两张表，用 key 查<br/>• 走完一次 at::add"]
+    C6["<b>mini-c10 的 Dispatcher（第六章）</b><br/>• 盒子、KernelFunction、一张表<br/>• 登记 kernel，再从表里调用"]
     C2 -- "调用方不知道签名怎么办" --> C3
     C3 -- "盒子有了，用它传参" --> C4
     C4 -- "函数和参数都能统一，放进表里" --> C5

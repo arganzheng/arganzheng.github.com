@@ -37,17 +37,17 @@ allocator->allocate(size_bytes)
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：多态两篇的主线：先讲签名固定时怎样存函数，再讲签名各不相同时怎样存
 flowchart TB
-    subgraph UP["上篇：函数签名都一样"]
+    subgraph UP["上篇：函数签名都一样，差别只在何时选定、能不能带数据"]
         direction TB
-        A1["<b>运行时选定</b><br/>• 虚函数：记在对象里<br/>• 函数指针、std::function：记在变量里"]
-        A2["<b>编译时选定</b><br/>• 模板参数、CRTP<br/>• 不用存，能内联"]
+        A1["<b>运行时选定</b><br/>• 虚函数：跑哪个，记在对象里<br/>• 函数指针：记在变量里，不能带数据<br/>• std::function、function_ref：能带数据"]
+        A2["<b>编译时选定</b><br/>• 模板参数、CRTP<br/>• 不用存，能内联<br/>• 代价：不能放进同一个容器"]
         A1 -- "内层循环里，每次跳转太慢" --> A2
     end
-    subgraph DOWN["下篇：函数签名各不相同"]
+    subgraph DOWN["下篇：函数签名各不相同，要先统一成一种，才能放进一张表"]
         direction TB
-        B1["<b>把函数变成同一种类型</b><br/>• KernelFunction：擦掉签名，只存地址"]
-        B2["<b>把参数变成同一种类型</b><br/>• IValue 和 Stack"]
-        B3["<b>放进一张表</b><br/>• Dispatcher：按 key 查表再调用"]
+        B1["<b>把函数变成同一种类型</b><br/>• KernelFunction：擦掉签名，只存地址<br/>• 调用时报出签名，再转回去"]
+        B2["<b>把参数变成同一种类型</b><br/>• IValue：一个盒子，旁边记着装的是哪一种<br/>• Stack：参数都装进盒子，排成一列"]
+        B3["<b>放进一张表</b><br/>• Dispatcher：从参数算出 key，查表再调用<br/>• 走完一次 at::add"]
         B1 -- "调用方也不知道签名" --> B2
         B2 -- "函数和参数都统一了" --> B3
     end
@@ -73,16 +73,16 @@ Table: 多态两篇的分工
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：本篇主线：先讲运行时才定的三种写法，再讲编译时就定好的两种
 flowchart TB
-    subgraph RT["运行时才知道跑哪个函数"]
+    subgraph RT["运行时才知道跑哪个函数：先存下来，调用时再跳过去（第二至四章）"]
         direction TB
-        C2["<b>虚函数（第二章）</b><br/>• 对象里有一个指针，指向所属类的函数表<br/>• Tensor 为什么没有虚函数"]
-        C3["<b>函数指针（第三章）</b><br/>• 变量里存着函数的地址<br/>• 不能带数据"]
-        C4["<b>std::function 与 function_ref（第四章）</b><br/>• 函数加数据<br/>• 一个拥有数据，一个只是借用"]
+        C2["<b>虚函数（第二章）</b><br/>• 对象里有一个指针，指向所属类的函数表<br/>• 四种常见错误<br/>• Tensor 为什么没有虚函数"]
+        C3["<b>函数指针（第三章）</b><br/>• 变量里存着函数的地址<br/>• PyTorch 用它存删除器<br/>• 不能带数据"]
+        C4["<b>std::function 与 function_ref（第四章）</b><br/>• 函数加上它要用的数据<br/>• std::function 拥有一份，function_ref 只是借用"]
         C2 -- "不想为一个函数写一个类" --> C3
         C3 -- "想带上数据" --> C4
     end
-    C5["<b>模板参数与 CRTP（第五章）</b><br/>• 编译时就知道是谁，可以内联<br/>• 不能放进同一个容器"]
-    C6["<b>怎么选（第六章）</b>"]
+    C5["<b>模板参数与 CRTP（第五章）</b><br/>• 编译时就知道是谁，可以内联<br/>• CRTP：基类知道子类是谁<br/>• 不能放进同一个容器"]
+    C6["<b>怎么选（第六章）</b><br/>• 何时选定、带不带数据、快不快"]
     C4 -- "编译时就知道是谁" --> C5
     C5 --> C6
     classDef base fill:#eef4fb,stroke:#5b8dc9,color:#222

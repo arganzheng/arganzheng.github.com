@@ -48,17 +48,17 @@ TORCH_CHECK(self.dim() == 1, "expected 1-D, got ", self.dim());
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：宏与静态注册两篇的主线：先看宏变成什么代码，再看没有人调用的代码什么时候运行
 flowchart TB
-    subgraph UP["上篇：宏变成什么代码"]
+    subgraph UP["上篇：宏变成什么代码？先会看展开结果，再看它替你写了什么"]
         direction TB
-        A1["<b>编译之前的文本替换</b><br/>• 用 -E 看展开结果"]
-        A2["<b>展开后在原地运行</b><br/>• X-macro、条件编译<br/>• TORCH_CHECK 展开成一个 if"]
+        A1["<b>编译之前的文本替换</b><br/>• 只替换文本，不懂类型<br/>• 用 -E 看展开结果"]
+        A2["<b>展开后在原地运行</b><br/>• X-macro：一张表，展开多次<br/>• 条件编译：同一份文件编出几种结果<br/>• TORCH_CHECK：一个 if，失败时抛异常"]
         A1 -- "会看了，用来干什么" --> A2
     end
-    subgraph DOWN["下篇：没有人调用的代码什么时候运行"]
+    subgraph DOWN["下篇：没有人调用的代码什么时候运行？库加载时，由构造函数运行"]
         direction TB
-        B1["<b>展开成一个全局变量</b><br/>• TORCH_LIBRARY<br/>• 库加载时，构造函数自动运行"]
+        B1["<b>展开成一个全局变量</b><br/>• TORCH_LIBRARY 展开成什么<br/>• 从 import 到 torch.ops 能找到"]
         B2["<b>两种失效</b><br/>• 目标文件被链接器丢掉<br/>• 初始化的先后没有保证"]
-        B3["<b>批量生成</b><br/>• 两千多个算子由 torchgen 写出来"]
+        B3["<b>批量生成</b><br/>• 两千多个算子写在 yaml 里<br/>• 注册代码由 torchgen 生成"]
         B1 -- "没有人引用它会怎样" --> B2
         B2 -- "算子很多时怎么办" --> B3
     end
@@ -84,15 +84,15 @@ Table: 宏与静态注册两篇的分工
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：本篇主线：先学会看宏的展开结果，再看它的三种用途，最后读懂 TORCH_CHECK 抛出的异常
 flowchart TB
-    C2["<b>预处理器（第二章）</b><br/>• 用 -E 看展开结果<br/>• #、## 和两层宏"]
-    subgraph USE["宏的三种用途"]
+    C2["<b>预处理器（第二章）</b><br/>• 用 -E 看展开结果<br/>• #、## 和两层宏<br/>• 宏的报错怎么读"]
+    subgraph USE["宏替你写代码：生成重复的、挑选要编译的、带上出错位置（第三至五章）"]
         direction TB
-        C3["<b>一张表，展开多次（第三章）</b><br/>• 枚举、字符串、大小保持一致"]
-        C4["<b>条件编译（第四章）</b><br/>• 同一份头文件给 CPU 和 GPU 用<br/>• 同一个文件按指令集编几遍"]
-        C5["<b>TORCH_CHECK（第五章）</b><br/>• 拿到条件原文和行号<br/>• 消息只在失败时才拼"]
+        C3["<b>一张表，展开多次（第三章）</b><br/>• X-macro：表只写一次<br/>• 枚举、字符串、大小保持一致"]
+        C4["<b>条件编译（第四章）</b><br/>• 同一份头文件给 CPU 和 GPU 用<br/>• 同一个文件按指令集编几遍<br/>• Vectorized：一条指令算一组数"]
+        C5["<b>TORCH_CHECK（第五章）</b><br/>• 函数做不到：拿到条件原文和行号<br/>• 消息只在失败时才拼<br/>• 几个变体怎么选"]
     end
     C6["<b>异常：c10::Error（第六章）</b><br/>• 抛出去之后谁接住<br/>• 哪里不能抛"]
-    C7["<b>mini-c10 的 MINI_CHECK（第七章）</b>"]
+    C7["<b>mini-c10 的 MINI_CHECK（第七章）</b><br/>• 写出 MINI_CHECK 和 dtype 表"]
     C2 -- "会看了，用来干什么" --> C3
     C3 --> C4
     C4 --> C5

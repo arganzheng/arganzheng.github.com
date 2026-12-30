@@ -37,13 +37,13 @@ AT_DISPATCH_FLOATING_TYPES(input.scalar_type(), "log_sigmoid_cpu", [&] {
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 %% 图：本篇主线：模板、类型映射、lambda 三样合起来，就是 AT_DISPATCH_FLOATING_TYPES
 flowchart TB
-    C2["<b>函数模板与实例化（第二章）</b><br/>• 一份模板，每个类型一份代码<br/>• 类型怎样推导、何时要写出来"]
-    C3["<b>枚举到类型的映射（第三章）</b><br/>• 枚举值也能当模板参数<br/>• 为每个值写一份特化"]
-    C4["<b>lambda（第四章）</b><br/>• 捕获列表里装了什么<br/>• 什么时候会悬垂"]
-    C5["<b>AT_DISPATCH_FLOATING_TYPES（第五章）</b><br/>• 先手写 switch<br/>• 再用宏收起重复<br/>• 最后读真实的宏"]
-    C6["<b>ArrayRef：不拥有数据的视图（第六章）</b>"]
-    C7["<b>mini-c10：按 dtype 选 kernel（第七章）</b>"]
-    C8["<b>变参模板与编译期约束（第八章，进阶）</b>"]
+    C2["<b>函数模板与实例化（第二章）</b><br/>• 一份模板，每个类型一份代码<br/>• 类型怎样推导、何时要写出来<br/>• 为什么写在头文件里，报错怎么读"]
+    C3["<b>枚举到类型的映射（第三章）</b><br/>• 枚举值也能当模板参数<br/>• 为每个值写一份特化，查出对应的类型<br/>• 限制：参数必须在编译时确定"]
+    C4["<b>lambda（第四章）</b><br/>• lambda 是一个对象，捕获的变量装在里面<br/>• 按引用捕获，什么时候会悬垂"]
+    C5["<b>AT_DISPATCH_FLOATING_TYPES（第五章）</b><br/>• 先手写 switch<br/>• 再用宏收起重复<br/>• 最后读真实的宏，选该用哪一个"]
+    C6["<b>ArrayRef：不拥有数据的视图（第六章）</b><br/>• 一个指针加一个长度<br/>• 当参数用，不要存起来"]
+    C7["<b>mini-c10：按 dtype 选 kernel（第七章）</b><br/>• 写出宏和 data_ptr<br/>• 用它们写 add kernel"]
+    C8["<b>变参模板与编译期约束（第八章，进阶）</b><br/>• if constexpr：编译时选分支<br/>• 任意个参数；限制 T 能是什么"]
     C2 -- "模板参数从哪来" --> C3
     C3 --> C5
     C4 -- "kernel 的函数体" --> C5

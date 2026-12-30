@@ -51,29 +51,34 @@ struct C10_API NoGradGuard : public AutoGradMode {
 
 ### 1. 两篇的主线与分工
 
-并发分上下两篇，合起来回答一个问题：**几个线程同时跑 C++ 代码，哪些数据各有一份，哪些大家共用，共用的怎样才不出错？**
+并发分上下两篇，合起来回答一个问题：**几个线程同时跑 C++ 代码，怎样才不互相干扰？**
+
+两篇按数据归谁来分：
+
+- **上篇：每个线程各有一份**。梯度开关、当前设备都是这样。别的线程看不到，也改不到，所以不用加锁。要解决的是另外两件事：改完怎样恢复，换一个线程怎样带过去。
+- **下篇：几个线程共用一份**。任务队列、`Tensor` 的引用计数都是这样。几个线程同时改会出错，要用锁或者原子操作保护。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：并发两篇的主线：先看每个线程各有一份的数据，再看大家共用的数据怎样保护
 flowchart TB
-    subgraph UP["上篇：各有一份，互不影响"]
+    subgraph UP["上篇：每个线程各有一份，不用加锁，只管改完恢复、换线程时带上"]
         direction TB
-        A1["<b>thread_local</b><br/>• 每个线程一份，不用保护<br/>• 新线程从初始值开始"]
-        A2["<b>守卫</b><br/>• 进入时改，离开时恢复<br/>• no_grad、当前设备"]
-        A3["<b>带到另一个线程</b><br/>• 拍快照，传过去，再装上"]
+        A1["<b>thread_local：每个线程一份</b><br/>• 同一个变量名，各线程读写自己的那份<br/>• 新线程从初始值开始，不继承<br/>• 梯度开关、当前设备都存在这里"]
+        A2["<b>守卫：改完自动恢复</b><br/>• 构造时记下旧值、写入新值，析构时恢复<br/>• 抛异常也会恢复，可以嵌套<br/>• no_grad、InferenceMode、DeviceGuard"]
+        A3["<b>ThreadLocalState：带到另一个线程</b><br/>• 拍快照，传过去，再装上<br/>• at::launch 会带，parallel_for 不带"]
         A1 -- "谁来改，改完怎么恢复" --> A2
         A2 -- "另一个线程也想要" --> A3
     end
-    subgraph DOWN["下篇：大家共用，需要保护"]
+    subgraph DOWN["下篇：几个线程共用一份，同时改会出错，要保护"]
         direction TB
-        B1["<b>加锁</b><br/>• 同一时刻只让一个线程进来<br/>• 任务队列、线程池"]
-        B2["<b>原子操作与内存序</b><br/>• 一个整数，不用锁也能改对<br/>• 引用计数"]
-        B3["<b>用在哪里</b><br/>• parallel_for 分块计算<br/>• CUDA kernel 的提交"]
+        B1["<b>加锁：保护任意多的数据</b><br/>• 不保护，两个线程各加一次，结果会少<br/>• mutex：同一时刻只让一个线程进来<br/>• 条件变量：队列空了就睡着等"]
+        B2["<b>原子操作与内存序：只保护一个数</b><br/>• atomic：读、改、写一步完成<br/>• release / acquire：看到标志，就能看到数据<br/>• 引用计数：relaxed 加，acq_rel 减"]
+        B3["<b>尽量不共用：算子里的做法</b><br/>• parallel_for：各线程写自己的那一段<br/>• CUDA kernel：各线程向自己的当前 stream 提交"]
         B1 -- "只改一个数，锁太重" --> B2
         B2 -- "回到算子" --> B3
     end
-    A3 -- "任务队列和 Tensor 是共用的" --> B1
+    A3 -- "任务队列、Tensor 没法各有一份" --> B1
     classDef up fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef down fill:#fde7c8,stroke:#c98a00,color:#222
     class A1,A2,A3 up
@@ -95,27 +100,27 @@ Table: 并发两篇的分工
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：本篇主线：先备齐两个零件，再用它们解释 no_grad，最后看同样的写法用在哪里
 flowchart TB
-    subgraph PART["零件"]
+    subgraph PART["准备两个零件：每个线程一份的变量，会自动恢复的守卫（第二至四章）"]
         direction TB
-        C2["<b>std::thread（第二章）</b><br/>• 启动、等待<br/>• 参数是拷贝进去的"]
-        C3["<b>thread_local（第三章）</b><br/>• 每个线程一份"]
-        C4["<b>守卫（第四章）</b><br/>• 记下旧值，改成新值，离开时恢复"]
+        C2["<b>std::thread（第二章）</b><br/>• 启动一个线程，用 join 等它结束<br/>• 忘了 join，程序直接终止<br/>• 参数是拷贝进去的，要引用就写 std::ref"]
+        C3["<b>thread_local（第三章）</b><br/>• 同一个名字，每个线程一份数据<br/>• 新线程从初始值开始<br/>• PyTorch 里哪些状态是这样存的"]
+        C4["<b>守卫（第四章）</b><br/>• 构造时记下旧值、写入新值，析构时恢复<br/>• 两个常见错误：没起名字、恢复成固定的值<br/>• 为什么禁止拷贝和移动"]
         C2 -- "几个线程用同一个变量名" --> C3
         C3 -- "改完要恢复" --> C4
     end
-    subgraph ANSWER["回答核心问题"]
+    subgraph ANSWER["用两个零件解释 no_grad：为什么不影响别的线程，怎样带过去（第五、六章）"]
         direction TB
-        C5["<b>torch.no_grad() 的完整链路（第五章）</b><br/>• 从 Python 到一个 thread_local<br/>• 哪些代码不受影响"]
-        C6["<b>ThreadLocalState（第六章）</b><br/>• 把状态带到另一个线程"]
+        C5["<b>torch.no_grad() 的完整链路（第五章）</b><br/>• 写：从 with 语句到一个 thread_local 变量<br/>• 读：算子靠它决定要不要建反向图<br/>• 影响谁，不影响谁"]
+        C6["<b>ThreadLocalState（第六章）</b><br/>• 拍快照，传过去，再装上<br/>• 真实的快照里有哪些状态<br/>• 哪些地方会自动带，哪些不会"]
         C5 -- "想让它在另一个线程生效" --> C6
     end
-    subgraph SAME["同样的写法"]
+    subgraph SAME["同样的写法还管着什么：分发用的 key、当前设备（第七、八章）"]
         direction TB
-        C7["<b>分发时跳过哪些 key（第七章）</b><br/>• LocalDispatchKeySet<br/>• InferenceMode"]
-        C8["<b>当前设备与 stream（第八章）</b><br/>• DeviceGuard"]
+        C7["<b>LocalDispatchKeySet（第七章）</b><br/>• 用守卫排除一组 key，分发时跳过<br/>• InferenceMode：一次改两份状态<br/>• 进阶：为什么存成异或"]
+        C8["<b>DeviceGuard（第八章）</b><br/>• 切换当前设备，离开时切回<br/>• 两层设计：设备类型何时才知道<br/>• CUDAStreamGuard：设备和 stream 一起切"]
         C7 --> C8
     end
-    C9["<b>mini-c10 的 GradMode（第九章）</b>"]
+    C9["<b>mini-c10（第九章）</b><br/>• 写出 GradMode 和 NoGradGuard<br/>• 验证两个线程互不影响"]
     C4 -- "零件齐了" --> C5
     C6 -- "PyTorch 还有哪些守卫" --> C7
     C8 -- "自己写一遍" --> C9

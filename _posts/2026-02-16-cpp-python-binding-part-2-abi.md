@@ -35,24 +35,24 @@ torch 2.11.0: classic -> OSError: classic.so: undefined symbol: _ZNR5torch7Libra
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：本篇主线：先看 ABI 由什么组成，再看各种不一致的报错，最后看怎样减少依赖
 flowchart TB
-    subgraph WHAT["ABI 是什么"]
+    subgraph WHAT["ABI 约定了什么：对象长什么样，函数叫什么名字（第二、三章）"]
         direction TB
-        C2["<b>内存布局（第二章）</b><br/>• 字段的偏移写死在机器码里"]
-        C3["<b>符号名（第三章）</b><br/>• std::string 有两种布局，两个名字"]
+        C2["<b>内存布局（第二章）</b><br/>• 字段的偏移写死在机器码里<br/>• 库里加一个字段，旧扩展就读错数<br/>• 还有哪些东西会编进调用方"]
+        C3["<b>符号名（第三章）</b><br/>• 参数类型编进了函数名<br/>• std::string 有两种布局，也就有两个名字<br/>• __cxx11 是怎么来的"]
         C2 -- "布局变了，名字也要跟着变" --> C3
     end
-    subgraph BREAK["不一致时怎样报错"]
+    subgraph BREAK["两边不一致时：看报错，判断是哪一层对不上（第四至六章）"]
         direction TB
-        C4["<b>undefined symbol（第四章）</b><br/>• 复现一次，学会排查"]
-        C5["<b>系统库与 Python（第五章）</b><br/>• GLIBCXX、manylinux、cp312"]
-        C6["<b>扩展与 PyTorch（第六章）</b><br/>• 哪些有人检查，哪些要自己保证"]
+        C4["<b>undefined symbol（第四章）</b><br/>• 复现一次，读懂开头的报错<br/>• 按什么顺序排查<br/>• 更糟的情形：不报错，结果是错的"]
+        C5["<b>系统库与 Python（第五章）</b><br/>• GLIBCXX not found：系统的 C++ 库太旧<br/>• manylinux：wheel 承诺的最低系统<br/>• cp312 与 abi3：能用在哪些 Python 上"]
+        C6["<b>扩展与 PyTorch（第六章）</b><br/>• cpp_extension 自动加了哪些选项<br/>• 契约清单：哪些有人检查，哪些自己保证"]
         C4 -- "不只是 PyTorch 会对不上" --> C5
         C5 -- "全部列出来" --> C6
     end
-    subgraph LESS["怎样少依赖一点"]
+    subgraph LESS["怎样少依赖：先去掉 Python 的版本，再去掉 PyTorch 的（第七、八章）"]
         direction TB
-        C7["<b>TORCH_LIBRARY 还是 pybind11（第七章）</b><br/>• 不依赖 Python 的版本"]
-        C8["<b>libtorch stable ABI（第八章）</b><br/>• 不依赖 PyTorch 的版本"]
+        C7["<b>TORCH_LIBRARY 还是 pybind11（第七章）</b><br/>• TORCH_LIBRARY 不依赖 Python 的版本<br/>• 两种写法各适合什么<br/>• vLLM 的选择"]
+        C8["<b>libtorch stable ABI（第八章）</b><br/>• 中间隔一层 extern &quot;C&quot; 函数<br/>• 编一次，几个 PyTorch 版本都能用<br/>• vLLM 怎样用它，什么时候用"]
         C7 -- "再往前一步" --> C8
     end
     C3 -- "名字对不上" --> C4

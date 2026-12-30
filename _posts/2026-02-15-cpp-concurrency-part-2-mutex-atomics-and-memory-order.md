@@ -37,33 +37,33 @@ inline uint64_t atomic_combined_refcount_decrement(
 
 ## 一、总览
 
-先看不保护会怎样，再依次讲两种工具：锁能保护任意多的数据，原子操作只管一个数，但更轻。最后看它们在算子里的两处应用。
+本篇的数据都是几个线程共用的。先看不保护会怎样，再依次讲两种工具：锁能保护任意多的数据，原子操作只管一个数，但更轻。最后看算子里的两处做法：想办法少共用，锁就用得少。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：本篇主线：先用锁保护共享数据，再用原子操作代替锁，最后看算子里的并行
 flowchart TB
-    subgraph LOCK["加锁"]
+    subgraph LOCK["用锁保护：能管任意多的数据，代价是要排队（第二、三章）"]
         direction TB
-        C2["<b>数据竞争与 std::mutex（第二章）</b><br/>• 两个线程同时 ++n，结果会少<br/>• 一次只让一个线程进来"]
-        C3["<b>条件变量与线程池（第三章）</b><br/>• 没有任务时睡着等<br/>• c10::ThreadPool"]
+        C2["<b>数据竞争与 std::mutex（第二章）</b><br/>• 两个线程同时 ++n，结果会少<br/>• 用 ThreadSanitizer 找出来<br/>• 加锁：一次只让一个线程进来"]
+        C3["<b>条件变量与线程池（第三章）</b><br/>• 没有任务时睡着等，wait 一定带条件<br/>• 四十行写一个线程池<br/>• 对照真实的 c10::ThreadPool"]
         C2 -- "队列空了怎么等" --> C3
     end
-    subgraph ATOM["不加锁"]
+    subgraph ATOM["用原子操作保护：只管一个数，不用排队（第四至六章）"]
         direction TB
-        C4["<b>std::atomic（第四章）</b><br/>• 一个数，读改写一步完成"]
-        C5["<b>内存序（第五章）</b><br/>• 看到了标志，能不能看到数据"]
-        C6["<b>引用计数（第六章）</b><br/>• relaxed 加，acq_rel 减"]
+        C4["<b>std::atomic（第四章）</b><br/>• 读、改、写一步完成<br/>• 两个一步合起来，不是一步<br/>• 什么时候用锁，什么时候用 atomic"]
+        C5["<b>内存序（第五章）</b><br/>• 看到了标志，不一定能看到数据<br/>• 写标志用 release，读标志用 acquire<br/>• 真实的例子：只初始化一次"]
+        C6["<b>引用计数（第六章）</b><br/>• 加：只要数得准，用 relaxed<br/>• 减：最后一个负责 delete，用 acq_rel"]
         C4 -- "旁边还有别的数据" --> C5
         C5 -- "用在 Tensor 上" --> C6
     end
-    subgraph OP["用在算子里"]
+    subgraph OP["算子里怎样少共用：CPU 上分块，GPU 上排队（第七、八章）"]
         direction TB
-        C7["<b>at::parallel_for（第七章）</b><br/>• 切成几块，几个线程各做一块"]
-        C8["<b>CUDA kernel 的提交（第八章）</b><br/>• 为什么不用锁"]
+        C7["<b>at::parallel_for（第七章）</b><br/>• 循环切成几块，各线程写自己的那一段<br/>• no_grad 在里面还生效吗<br/>• 用几个线程，由谁决定"]
+        C8["<b>CUDA kernel 的提交（第八章）</b><br/>• stream 是一条队列，入队由 CUDA 保证<br/>• 默认情况下，所有线程用同一条<br/>• 哪里还有锁"]
         C7 -- "换成 GPU" --> C8
     end
-    C9["<b>mini-c10 的 atomic 与 parallel_for（第九章）</b>"]
+    C9["<b>mini-c10（第九章）</b><br/>• 引用计数改成 atomic，只动四行<br/>• 写一个 parallel_for"]
     C3 -- "只改一个数，锁太重" --> C4
     C6 -- "回到算子" --> C7
     C8 -- "自己写一遍" --> C9

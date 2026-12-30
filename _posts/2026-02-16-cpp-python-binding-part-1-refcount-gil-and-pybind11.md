@@ -48,19 +48,19 @@ C++ 与 Python 之间的内容分上下两篇，合起来回答一个问题：**
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：与 Python 之间两篇的主线：先看一次调用里发生什么，再看编译好的文件能不能在别的环境里加载
 flowchart TB
-    subgraph UP["上篇：一次调用里发生什么"]
+    subgraph UP["上篇：一次调用里发生什么，怎样不泄漏、不死锁、不崩溃"]
         direction TB
-        A1["<b>写一个能 import 的模块</b><br/>• 参数转进来，结果转出去"]
-        A2["<b>调用时的两条规矩</b><br/>• 引用计数归谁管<br/>• 什么时候放开 GIL"]
-        A3["<b>Tensor 怎样穿过边界</b><br/>• 两边各有一个计数<br/>• torch.ops 调用的完整路径"]
+        A1["<b>写一个能 import 的模块</b><br/>• 参数从 PyObject* 转进来，结果转回去<br/>• 先用 C API 手写，再用 pybind11 生成"]
+        A2["<b>调用时的两条规矩</b><br/>• 引用计数：谁拿着，谁负责减<br/>• GIL：计算时放开，碰 Python 对象前拿回<br/>• 异常：C++ 的 throw 变成 Python 的 raise"]
+        A3["<b>Tensor 怎样穿过边界</b><br/>• Python 对象里装着一个 at::Tensor<br/>• 两边各有一个计数，怎样联动<br/>• 一次 torch.ops 调用的完整路径"]
         A1 -- "不泄漏，不卡住" --> A2
         A2 -- "用在 Tensor 上" --> A3
     end
-    subgraph DOWN["下篇：编译好的 .so 能不能加载"]
+    subgraph DOWN["下篇：编译好的 .so 换个环境，还能不能加载、能不能算对"]
         direction TB
-        B1["<b>ABI 是什么</b><br/>• 内存布局、符号名"]
-        B2["<b>不一致时怎样报错</b><br/>• undefined symbol、GLIBCXX、cp312"]
-        B3["<b>怎样减少依赖</b><br/>• extern &quot;C&quot;<br/>• libtorch stable ABI"]
+        B1["<b>ABI 是什么</b><br/>• 内存布局：字段的偏移写进了机器码<br/>• 符号名：参数类型编进了函数名"]
+        B2["<b>不一致时怎样报错</b><br/>• 对不上 PyTorch：undefined symbol<br/>• 对不上系统库：GLIBCXX not found<br/>• 对不上 Python：cp312、abi3"]
+        B3["<b>怎样减少依赖</b><br/>• TORCH_LIBRARY：不依赖 Python 的版本<br/>• libtorch stable ABI：不依赖 PyTorch 的版本"]
         B1 -- "编译选项或版本不同" --> B2
         B2 -- "不想每个版本都重编" --> B3
     end
@@ -86,26 +86,26 @@ Table: 与 Python 之间两篇的分工
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：本篇主线：先用整数把调用跑通，再学两条规矩，最后换成 Tensor
 flowchart TB
-    subgraph CALL["写一个模块"]
+    subgraph CALL["先用整数把调用跑通：转换参数、数清计数、放开 GIL（第二至五章）"]
         direction TB
-        C2["<b>一个能 import 的模块（第二章）</b><br/>• C API 写一遍，pybind11 写一遍"]
-        C3["<b>PyObject 与引用计数（第三章）</b><br/>• 用完要不要减一"]
-        C4["<b>pybind11（第四章）</b><br/>• 类型转换、重载、异常"]
-        C5["<b>GIL（第五章）</b><br/>• 什么时候放开，放开后不能碰什么"]
+        C2["<b>一个能 import 的模块（第二章）</b><br/>• 同一个 add：C API 五段，pybind11 一行<br/>• 两种常见的报错"]
+        C3["<b>PyObject 与引用计数（第三章）</b><br/>• 每个 Python 对象开头都是同样的 16 字节<br/>• 三种约定：这个计数算在谁头上<br/>• 记错了，会泄漏或者崩溃"]
+        C4["<b>pybind11（第四章）</b><br/>• type_caster：两个方向的类型转换<br/>• 重载：先注册的先试<br/>• 绑定类；C++ 异常变成 Python 异常"]
+        C5["<b>GIL（第五章）</b><br/>• 计算前放开，放开后不能碰 Python 对象<br/>• C++ 线程回调 Python，要先拿回<br/>• 两把锁怎样造成死锁"]
         C2 -- "PyObject* 是什么" --> C3
         C3 -- "让 C++ 自动数" --> C4
         C4 -- "算得久，别挡住别的线程" --> C5
     end
-    subgraph TENSOR["换成 Tensor"]
+    subgraph TENSOR["再换成 Tensor：两边各有一个对象、一个计数，怎样配合（第六至八章）"]
         direction TB
-        C6["<b>torch.Tensor 的内存（第六章）</b><br/>• Python 头部 + 一个 at::Tensor"]
-        C7["<b>两个计数怎样联动（第七章）</b><br/>• C++ 还拿着，Python 对象就不能释放"]
-        C8["<b>一次 torch.ops 调用（第八章）</b><br/>• 回答核心问题"]
+        C6["<b>torch.Tensor 的内存（第六章）</b><br/>• THPVariable：Python 头部 + 一个 at::Tensor<br/>• 包装、取出、释放各做什么<br/>• 为什么不用 pybind11 绑定"]
+        C7["<b>两个计数怎样联动（第七章）</b><br/>• del t 之后，C++ 还拿着，对象要留住<br/>• 1 变 2 时加，2 变 1 时减<br/>• 进阶：循环引用"]
+        C8["<b>一次 torch.ops 调用（第八章）</b><br/>• 拿着 GIL 转参数，放开 GIL 跑算子<br/>• 拿回 GIL，把结果包装成 Python 对象<br/>• 回答核心问题：转换、计数、GIL 逐步对上"]
         C6 -- "两边各有一个计数" --> C7
         C7 -- "合起来走一遍" --> C8
     end
-    C9["<b>mini-c10 的 Python 模块（第九章）</b>"]
-    C5 --> C6
+    C9["<b>mini-c10（第九章）</b><br/>• 从 Python 创建 Tensor、调用算子<br/>• 实现 with no_grad()"]
+    C5 -- "规矩都有了，换成真正的 Tensor" --> C6
     C8 -- "自己写一遍" --> C9
     classDef base fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef key fill:#fde7c8,stroke:#c98a00,color:#222

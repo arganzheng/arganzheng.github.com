@@ -22,7 +22,11 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   how one chapter leads to the next; a lead paragraph saying why the post is organised this way;
   then **说明** with a linked item per box. Chapters that belong together (the post's own
   grouping) sit in a `subgraph` titled with the group and its chapter range, coloured by
-  `classDef` per group (template: `2026-06-28-rdma-and-gpudirect`). Exception: chapters that
+  `classDef` per group (template: `2026-06-28-rdma-and-gpudirect`). The figure is the post's
+  outline and must carry information: 2–4 `• ` points per box, each naming what the chapter shows
+  or concludes; never a bare title or one vague word. A `subgraph` title states the group's own
+  line (what it covers and what it settles: 「用锁保护：能管任意多的数据，代价是要排队（第二、三章）」),
+  not a label (「零件」, 「加锁」). Exception: chapters that
   are parallel alternatives (strategies, frameworks or methods covered one by one, e.g. TP /
   PP / EP / CP) are not chained, which would read as a sequence: they share one box titled with
   the group and its chapter range, one `• ` item per chapter with `（第N章）`, its points as `◦ `

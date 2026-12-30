@@ -46,7 +46,7 @@ Python 调 `PyInit__C`，它转手调 `initModule`，就这么多（`PyObject*` 
 %% 图：本篇主线：先走一遍全过程，再按先后讲每一段的规则，最后链接一个 libtorch 程序
 flowchart TB
     C2["<b>四个阶段（第二章）</b><br/>• 三个小文件走一遍<br/>• 预处理、编译、汇编、链接<br/>• 八条常见报错怎么读"]
-    subgraph RULES["沿途的规则（第三至六章）"]
+    subgraph RULES["每一段的规则：谁能重复、名字怎样变成地址、库何时接上（第三至六章）"]
         direction TB
         C3["<b>翻译单元、声明与定义、头文件（第三章）</b><br/>• 一个类怎样分写在 .h 和 .cpp<br/>• 改一个头文件，谁要重编"]
         C4["<b>One Definition Rule（第四章）</b><br/>• 两种链接错误<br/>• inline：允许多份相同的定义<br/>• static：只在本文件用"]

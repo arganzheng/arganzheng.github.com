@@ -40,14 +40,14 @@ torch/
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：先讲名字，再讲库，然后看 PyTorch 怎样构建，最后自己建一个
 flowchart TB
-    subgraph DIM["名字与库（第二、三章）"]
+    subgraph DIM["名字和库是两回事：名字由命名空间定，进哪个库由 CMake 定（第二、三章）"]
         direction TB
         C2["<b>命名空间（第二章）</b><br/>• low、mid、top 三层小例子<br/>• 对应 c10、at、torch<br/>• 前缀不说明它在哪个库"]
         C3["<b>目录怎样编成库（第三章）</b><br/>• CMake 的两步<br/>• 小工程 layers 分三步搭<br/>• PUBLIC 与 PRIVATE<br/>• 扩展链接哪一个"]
         C2 -- "名字说明不了，那由谁决定" --> C3
     end
-    C4["<b>PyTorch 的构建与打包（第四章）</b><br/>• 每条命令在 PyTorch 里的写法<br/>• _C 怎么编出来<br/>• 从源码到 wheel"]
-    C5["<b>mini-c10 的第一个库（第五章）</b><br/>• 四个文件<br/>• 最小的 CMakeLists.txt"]
+    C4["<b>PyTorch 的构建与打包（第四章）</b><br/>• 小工程的每条命令，在 PyTorch 里的写法<br/>• _C 怎么编出来<br/>• 从源码到 wheel"]
+    C5["<b>mini-c10 的第一个库（第五章）</b><br/>• 四个文件，编成一个库<br/>• 最小的 CMakeLists.txt"]
     C3 -- "同样的命令，放大几千倍" --> C4
     C4 -- "照这个结构自己建" --> C5
     classDef dim fill:#eef4fb,stroke:#5b8dc9,color:#222

@@ -114,7 +114,8 @@ Facts that live in the repo are not repeated here. Read them there:
     stem and 上 / 下. Posts that each stand as a topic of their own get their own titles, with no
     上 / 下 and no cross-post mainline.
   - First part: 「一、总览」 opens with a subsection on the whole topic: the question all parts
-    answer together, a mainline Mermaid across all parts (one `subgraph` per part, edges saying
+    answer together, the criterion the split follows (why this goes in 上 and that in 下) in plain
+    words, a mainline Mermaid across all parts (one `subgraph` per part, edges saying
     what leads from one to the next), and a table of what each part answers. This part's own
     主线 figure and 章节安排 come after it.
   - Every later part: the intro opens with a 承接 paragraph before the new question: what the
