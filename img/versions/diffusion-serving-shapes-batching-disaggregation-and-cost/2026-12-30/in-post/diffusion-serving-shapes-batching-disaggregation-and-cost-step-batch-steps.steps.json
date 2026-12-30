@@ -1,0 +1,114 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "A（1024²，4 步）到达，running 为空，_can_schedule_waiting 直接放行。A 是批里第一个请求，批的兼容键取自 A：1024²。",
+   "code": "self._running_sampling_params_key = state.sampling_params_key",
+   "show": [
+    "run-1-A",
+    "key-1"
+   ],
+   "move": {
+    "run-1-A": "arr-1-A"
+   }
+  },
+  {
+   "caption": "B（1024²，2 步）在步边界到达。键里没有步数，B 与批的键相同，加入 running。本轮 A 走第 2 步、B 走第 1 步：步数不同、进度不同，同在一批。",
+   "code": "return current_key is not None and current_key == state.sampling_params_key",
+   "show": [
+    "run-2-A",
+    "run-2-B",
+    "key-2"
+   ],
+   "move": {
+    "run-2-A": "run-1-A",
+    "run-2-B": "arr-2-B"
+   }
+  },
+  {
+   "caption": "C（768²）和 D（1024²）先后到达。队头 C 与批的键 1024² 不同，while 循环 break；D 与批兼容、running 还空 1 个槽，也轮不到检查。B 走完 2/2 步，单独离开。",
+   "code": "if not self._can_schedule_waiting(state):",
+   "show": [
+    "wait-3-C",
+    "wait-3-D",
+    "run-3-A",
+    "run-3-B",
+    "fin-3-B",
+    "key-3"
+   ],
+   "move": {
+    "wait-3-C": "arr-3-C",
+    "wait-3-D": "arr-3-D",
+    "run-3-A": "run-2-A",
+    "run-3-B": "run-2-B"
+   }
+  },
+  {
+   "caption": "C 仍挡在队头，D 继续等，running 空着 2 个槽。A 走完 4/4 步离开，running 空了，批的键清空。",
+   "code": "self._running_sampling_params_key = None",
+   "show": [
+    "wait-4-C",
+    "wait-4-D",
+    "run-4-A",
+    "fin-4-A",
+    "key-4"
+   ],
+   "move": {
+    "wait-4-C": "wait-3-C",
+    "wait-4-D": "wait-3-D",
+    "run-4-A": "run-3-A"
+   }
+  },
+  {
+   "caption": "running 为空，C 直接放行，批的键换成 768²。D 排到队头，与 768² 不同，又停下。",
+   "code": "if not self._running:",
+   "show": [
+    "wait-5-D",
+    "run-5-C",
+    "key-5"
+   ],
+   "move": {
+    "wait-5-D": "wait-4-D",
+    "run-5-C": "wait-4-C"
+   }
+  },
+  {
+   "caption": "C 走完 2/2 步离开，批的键再次清空。D 已经等了 4 轮。",
+   "code": "if req_output.finished:",
+   "show": [
+    "wait-6-D",
+    "run-6-C",
+    "fin-6-C",
+    "key-6"
+   ],
+   "move": {
+    "wait-6-D": "wait-5-D",
+    "run-6-C": "run-5-C"
+   }
+  },
+  {
+   "caption": "running 为空，D 进 running，批的键回到 1024²，D 走第 1 步。",
+   "code": "self._running.append(request_id)",
+   "show": [
+    "run-7-D",
+    "key-7"
+   ],
+   "move": {
+    "run-7-D": "wait-6-D"
+   }
+  },
+  {
+   "caption": "D 走完 2/2 步离开。D 若在第 3 轮与 A 同批，第 4 轮就能走完；队头阻塞让它晚了 4 轮，而上限 3 个槽从没用满。",
+   "code": "while self._waiting and len(self._running) < self.max_num_running_reqs:",
+   "show": [
+    "run-8-D",
+    "fin-8-D",
+    "key-8",
+    "sum"
+   ],
+   "move": {
+    "run-8-D": "run-7-D"
+   }
+  }
+ ]
+}

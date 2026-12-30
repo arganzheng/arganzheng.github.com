@@ -1,0 +1,13 @@
+# 去掉的内容去了哪里 for /versions/few-step-and-autoregressive-video-generation-systems/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "自回归视频、实时会话的各章"
+    status: 挪走
+    to: "[《自回归视频》](/autoregressive-video-generation-kv-cache-and-sessions.html)"
+    why: "它有 KV cache 和会话，是另一种负载，单独成篇。"
+  - item: "三种改步数的方式表"
+    status: 合并
+    to: "[《少步模型》](/few-step-diffusion-models-after-distillation.html)讲蒸馏的一章"
+    why: "改成先画出去噪路线，再讲各种蒸馏。"
+  - item: "「少步必须用 CUDA graph」"
+    status: 删了
+    why: "SGLang 的实测里多数组合没有收益，改成看 GPU 有没有在等 CPU。"

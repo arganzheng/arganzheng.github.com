@@ -1,0 +1,220 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "chunk 1 第 1 步去噪：缓存是空的，带噪输入算出的 K / V 追加进槽位 0（local_end 0 → 4,680）。attention 读 4,680 个 token，就是 chunk 1 自己。",
+   "code": "local_end_index = local_end_index_prev + appended_tokens",
+   "show": [
+    "r0lab",
+    "r0s0",
+    "r0s1",
+    "r0s2",
+    "r0n"
+   ]
+  },
+  {
+   "caption": "第 2–4 步：chunk 末端没超过 global_end，走「窗口不动」分支，新的带噪 K / V 写回槽位 0，不再追加。4 步的时间步 [1000, 750, 500, 250] 经 warp 换成调度器上的取值。",
+   "code": "local_start_index = current_chunk_start - window_start",
+   "show": [
+    "r0a1",
+    "r0o"
+   ],
+   "move": {
+    "r0o": "r0s0"
+   },
+   "fx": [
+    "r0a1"
+   ]
+  },
+  {
+   "caption": "4 步去噪完，用 clean latent、t = context_noise（默认 0）再前向一遍：输出丢弃，只为把 clean 的 K / V 覆盖到槽位 0。每个 chunk 共 5 次前向。",
+   "code": "context_noise = getattr(server_args.pipeline_config, \"context_noise\", 0)",
+   "show": [
+    "r0a2",
+    "r0q"
+   ],
+   "move": {
+    "r0q": "r0o"
+   },
+   "fx": [
+    "r0a2"
+   ]
+  },
+  {
+   "caption": "chunk 2 第 1 步：槽位 1 还空着，直接追加。attention 读 N_kv = 9,360：前面 1 个 chunk 的 clean K / V 加 chunk 2 自己的带噪 K / V。",
+   "code": "local_end_index = local_end_index_prev + appended_tokens",
+   "show": [
+    "r1lab",
+    "r1s0",
+    "r1s1",
+    "r1s2",
+    "r1n"
+   ],
+   "move": {
+    "r1s0": "r0q"
+   }
+  },
+  {
+   "caption": "第 2–4 步原地覆盖槽位 1，N_kv 仍是 9,360。",
+   "code": "local_start_index = current_chunk_start - window_start",
+   "show": [
+    "r1a1",
+    "r1o"
+   ],
+   "move": {
+    "r1o": "r1s1"
+   },
+   "fx": [
+    "r1a1"
+   ]
+  },
+  {
+   "caption": "clean 一遍覆盖槽位 1：后面的 chunk 读到的是 C2 的 clean K / V。",
+   "code": "context_noise = getattr(server_args.pipeline_config, \"context_noise\", 0)",
+   "show": [
+    "r1a2",
+    "r1q"
+   ],
+   "move": {
+    "r1q": "r1o"
+   },
+   "fx": [
+    "r1a2"
+   ]
+  },
+  {
+   "caption": "chunk 3 第 1 步：槽位 2 还空着，直接追加。attention 读 N_kv = 14,040：前面 2 个 chunk 的 clean K / V 加 chunk 3 自己的带噪 K / V。窗口到这里填满。",
+   "code": "local_end_index = local_end_index_prev + appended_tokens",
+   "show": [
+    "r2lab",
+    "r2s0",
+    "r2s1",
+    "r2s2",
+    "r2n"
+   ],
+   "move": {
+    "r2s0": "r1s0",
+    "r2s1": "r1q"
+   }
+  },
+  {
+   "caption": "第 2–4 步原地覆盖槽位 2，N_kv 仍是 14,040。",
+   "code": "local_start_index = current_chunk_start - window_start",
+   "show": [
+    "r2a1",
+    "r2o"
+   ],
+   "move": {
+    "r2o": "r2s2"
+   },
+   "fx": [
+    "r2a1"
+   ]
+  },
+  {
+   "caption": "clean 一遍覆盖槽位 2：后面的 chunk 读到的是 C3 的 clean K / V。",
+   "code": "context_noise = getattr(server_args.pipeline_config, \"context_noise\", 0)",
+   "show": [
+    "r2a2",
+    "r2q"
+   ],
+   "move": {
+    "r2q": "r2o"
+   },
+   "fx": [
+    "r2a2"
+   ]
+  },
+  {
+   "caption": "chunk 4 第 1 步：14,040 + 4,680 放不下，先把槽位 1–2 整体左移到 0–1，C1 被挤掉，新的带噪 K / V 写进槽位 2。驱逐发生在第 1 步，不在 clean 那一遍。N_kv 停在 14,040。",
+   "code": "self.k[:, sink_tokens : sink_tokens + num_rolled_tokens] = (",
+   "show": [
+    "r3lab",
+    "r3ev",
+    "r3s0",
+    "r3s1",
+    "r3s2",
+    "r3n"
+   ],
+   "move": {
+    "r3ev": "r2s0",
+    "r3s0": "r2s1",
+    "r3s1": "r2q"
+   }
+  },
+  {
+   "caption": "第 2–4 步不再移动：chunk 末端没超过 global_end，原地覆盖槽位 2。",
+   "code": "local_start_index = current_chunk_start - window_start",
+   "show": [
+    "r3a1",
+    "r3o"
+   ],
+   "move": {
+    "r3o": "r3s2"
+   },
+   "fx": [
+    "r3a1"
+   ]
+  },
+  {
+   "caption": "clean 一遍覆盖槽位 2。缓存仍是 3 个 chunk、14,040 个 token。",
+   "code": "context_noise = getattr(server_args.pipeline_config, \"context_noise\", 0)",
+   "show": [
+    "r3a2",
+    "r3q"
+   ],
+   "move": {
+    "r3q": "r3o"
+   },
+   "fx": [
+    "r3a2"
+   ]
+  },
+  {
+   "caption": "chunk 5 第 1 步：14,040 + 4,680 放不下，先把槽位 1–2 整体左移到 0–1，C2 被挤掉，新的带噪 K / V 写进槽位 2。驱逐发生在第 1 步，不在 clean 那一遍。N_kv 停在 14,040。",
+   "code": "self.k[:, sink_tokens : sink_tokens + num_rolled_tokens] = (",
+   "show": [
+    "r4lab",
+    "r4ev",
+    "r4s0",
+    "r4s1",
+    "r4s2",
+    "r4n"
+   ],
+   "move": {
+    "r4ev": "r3s0",
+    "r4s0": "r3s1",
+    "r4s1": "r3q"
+   }
+  },
+  {
+   "caption": "第 2–4 步不再移动：chunk 末端没超过 global_end，原地覆盖槽位 2。",
+   "code": "local_start_index = current_chunk_start - window_start",
+   "show": [
+    "r4a1",
+    "r4o"
+   ],
+   "move": {
+    "r4o": "r4s2"
+   },
+   "fx": [
+    "r4a1"
+   ]
+  },
+  {
+   "caption": "clean 一遍覆盖槽位 2。窗口满后每个 chunk 都是这 5 次前向、读 14,040 个 token，真实规模下是 32,760 个、6.0 GB，成本按 chunk 数线性增长。",
+   "code": "context_noise = getattr(server_args.pipeline_config, \"context_noise\", 0)",
+   "show": [
+    "r4a2",
+    "r4q",
+    "sum"
+   ],
+   "move": {
+    "r4q": "r4o"
+   },
+   "fx": [
+    "r4a2"
+   ]
+  }
+ ]
+}

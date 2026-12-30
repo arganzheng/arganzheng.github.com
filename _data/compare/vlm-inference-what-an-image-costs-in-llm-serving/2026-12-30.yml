@@ -1,0 +1,10 @@
+# 去掉的内容去了哪里 for /versions/vlm-inference-what-an-image-costs-in-llm-serving/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "Qwen2.5-VL-7B 编码一张图的 FLOPs 拆分表"
+    status: 合并
+    to: "「编码一张图」一章的各模型对照表"
+    why: "主例换成 Qwen3-VL-8B，旧模型作为对照的一行保留。"
+  - item: "8 张图的算例"
+    status: 合并
+    to: "「四种请求的总账」，换成 12 张图"
+    why: "12 张图正好要分两步编码，能把调度一起讲清。"
