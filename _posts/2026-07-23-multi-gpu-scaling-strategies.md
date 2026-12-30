@@ -357,13 +357,13 @@ N 张卡时数据切成 N 段，每个阶段每张卡都要从另外 N − 1 张
 
 | 一次的大小 | 相当于 | 谁来做 | 怎么做 |
 |---|---|---|---|
-| 小于 256 KiB | 不到 16 个 token | `CustomAllreduce` | 各卡直接读对方的显存，省掉通用库的准备工作 |
-| 256 KiB 到 64 MiB | 16 到 4096 个 token | PyTorch 的 Symmetric Memory | 让 NVSwitch 在交换机里做加法 |
+| 不超过 0.5 MiB | 最多 32 个 token | FlashInfer | 每张卡把数据往多播地址写一次，由 NVSwitch 送到所有卡，各卡自己相加 |
+| 0.5 MiB 到 64 MiB | 32 到 4096 个 token | PyTorch 的 Symmetric Memory | 让 NVSwitch 在交换机里做加法 |
 | 大于 64 MiB | 更大的 prefill | NCCL | 英伟达的通用通信库，自己选走法 |
 
 Table: H100、TP = 8 时按大小选择 All-Reduce 实现（v0.35.0 默认配置）
 
-平时不用管这些选择。分界会随显卡和卡数变化，例如 TP = 4 时 `CustomAllreduce` 能管到 32 MiB。它们各自怎样实现，见[《推理侧的通信（上）》](/inference-communication-small-all-reduce-bypassing-nccl.html)。
+平时不用管这些选择。分界会随显卡和卡数变化，例如 TP = 4 时，FlashInfer 管到 2 MiB，2 到 8 MiB 由 vLLM 自己的 `CustomAllreduce` 接手（各卡直接读对方的显存），再往上才是对称内存。TP = 8 时没装 FlashInfer，256 KiB 以下的小消息也归 `CustomAllreduce`。它们各自怎样实现，见[《推理侧的通信（上）》](/inference-communication-small-all-reduce-bypassing-nccl.html)。
 
 #### 7.2 从模型代码到具体实现
 
