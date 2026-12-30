@@ -889,7 +889,7 @@ Table: 常见的坑：现象、原因、定位
 | ^^ | 第二张网卡在但不通：IPAM 冲突、子网不同、交换机 VLAN | 握手超时，报错 | 两 Pod 之间 `ping net1`<br/>`ib_write_bw` | 修 NAD 的 `ipam`<br/>IPoIB 的 `pkey`<br/>RoCE 的 VLAN |
 | ^^ | NCCL 的 OOB 走了 overlay | 握手慢，数据仍走 IB，带宽不变 | 日志 `"OOB eth0:10.244…"` | `NCCL_SOCKET_IFNAME=net1` |
 | device plugin 的分配 | Pod 根本没请求 `rdma/…` | **变慢**：回落 Socket | `ls /dev/infiniband` 为空 | 加 `resources.limits` |
-| ^^ | 请求了但节点上报 0 | Pod 停在 Pending | `describe node` 的 Allocatable | 修 selector（`vendors/deviceIDs/ifNames`）<br/>确认 `DaemonSet` 跑在这些节点 |
+| ^^ | 请求了但节点上报 0 | Pod 停在 Pending | `describe node` 的 Allocatable | 修 selector（`vendors`、`deviceIDs`、`ifNames`）<br/>确认 `DaemonSet` 跑在这些节点 |
 | ^^ | 只分到了一部分网卡（selector 按 `ifNames` 只选了几张） | **变慢**：只用这几张 | `"NET/IB : Using"` 列出的 HCA 少于 8 | 一个资源覆盖全部网卡，或按 GPU 亲和拆资源并让 Pod 请求全部 |
 | ^^ | 少了 `IPC_LOCK`，memlock 上限又小 | 报错退出 | `"Call to ibv_reg_mr failed"` | `securityContext` |
 | ^^ | 节点是 exclusive 模式但用了 shared plugin | Pod 停在 Pending | plugin 启动即退出 | 统一 netns 模式与插件类型 |

@@ -946,7 +946,7 @@ flowchart TB
 |---|---|---|
 | 驱动 580 + CUDA 13.1 的 PyTorch，常规使用 | 规则二（13.x 基线 580.65.06 ≤ 580） | **能跑**。`torch.cuda.is_available()` 为 `True`，kernel 走 SASS。`nvidia-smi` 仍显示 `CUDA Version: 13.0`，这不是错 |
 | 驱动 580 + CUDA 13.1 的 PyTorch + 代码调用 13.1 新增的驱动侧 API | 规则二不覆盖新入口 | **那一处调用失败**：`cudaErrorCallRequiresNewerDriver`（36）。其余功能正常。解法是把驱动升到 13.1 对应的 ≥ 590.44.01，或在数据中心 GPU 上装 `cuda-compat-13-1` 转入规则三——compat 的 `libcuda.so` 是 13.1 对应的 590 驱动，新入口就有了 |
-| 驱动 570 + CUDA 13.x 的 PyTorch | 规则二不适用（570 < 580.65.06，跨大版本）；只剩规则三 | **数据中心 GPU + 镜像含 `cuda-compat-13-x` + 570 在它支持的分支内**：能跑，容器内 `ldconfig -p` 看到 `libcuda.so` 来自 `/usr/local/cuda/compat/`。**其他情况**：不能跑，报错出现的时机看注入方式。<br/>• 默认的 CDI / jit-cdi：容器能起来，`torch.cuda.is_available()` 为 `False`；没有可用的 compat 库时是 `cudaErrorInsufficientDriver`（35），有 compat 库但显卡不支持时是 `cudaErrorCompatNotSupportedOnDevice`（804）<br/>• legacy 且镜像声明了 `NVIDIA_REQUIRE_CUDA`：建容器时就被拒绝（`unsatisfied condition: cuda>=13.1`） |
+| 驱动 570 + CUDA 13.x 的 PyTorch | 规则二不适用（570 < 580.65.06，跨大版本）；只剩规则三 | **数据中心 GPU + 镜像含 `cuda-compat-13-x` + 570 在它支持的分支内**：能跑，容器内 `ldconfig -p` 看到 `libcuda.so` 来自 `/usr/local/cuda/compat/`。<br/>**其他情况**：不能跑，报错出现的时机看注入方式<br/>默认的 CDI / jit-cdi：容器能起来，`torch.cuda.is_available()` 为 `False`；没有可用的 compat 库时是 `cudaErrorInsufficientDriver`（35），有 compat 库但显卡不支持时是 `cudaErrorCompatNotSupportedOnDevice`（804）<br/>legacy 且镜像声明了 `NVIDIA_REQUIRE_CUDA`：建容器时就被拒绝（`unsatisfied condition: cuda>=13.1`） |
 
 Table: 核心问题三个组合的兼容结果
 
