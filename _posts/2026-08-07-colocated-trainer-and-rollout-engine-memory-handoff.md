@@ -353,7 +353,7 @@ flowchart TB
 
 地址和非参数状态由 vLLM 自己恢复，新映射的 KV 页也已清零，剩下两件事要调用方做：
 
-1. **每个参数都要重新写一遍**。level 2 之后参数内容未定，权重同步漏掉一个就是难查的静默错误（见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html#2-权重之外的权重)的「权重之外的权重」一节）。由参数算出来的张量（例如量化的派生表）保留的是旧值，要等重载结束时重算。训练中不变、也不想重发的参数，用 `sleep_preserve_parameter_names` 列出来，level 2 会给它们留 CPU 副本。
+1. **每个参数都要重新写一遍**。level 2 之后参数内容未定，权重同步漏掉一个就是难查的静默错误（见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html#4-权重之外的权重)的「权重之外的权重」一节）。由参数算出来的张量（例如量化的派生表）保留的是旧值，要等重载结束时重算。训练中不变、也不想重发的参数，用 `sleep_preserve_parameter_names` 列出来，level 2 会给它们留 CPU 副本。
 2. **prefix cache 要重置**。`sleep()` 在 level 1 以上会先中断请求、清空 prefix cache；verl 在每次 `wake_up()` 之后再调一次 `reset_prefix_cache()`，保证旧权重算出的块不会被命中。
 
 ### 4. SGLang：`torch_memory_saver`
@@ -625,7 +625,7 @@ Table: 隐性代价的合计
 
 ## 七、共置下的权重同步
 
-共置下训练器与推理引擎在同一张卡上，新权重不走网络：训练器逐参数 all-gather 成完整张量，装进 bucket（默认 2048 MB），经 CUDA IPC 交给同卡的推理 worker。这条同卡的路径（all-gather + CUDA IPC 分桶）见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html#2-cuda-ipc同卡)的「CUDA IPC（同卡）」一节，这里只算它在共置下的代价。
+共置下训练器与推理引擎在同一张卡上，新权重不走网络：训练器逐参数 all-gather 成完整张量，装进 bucket（默认 2048 MB），经 CUDA IPC 交给同卡的推理 worker。这条同卡的路径（all-gather + CUDA IPC 分桶）见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html#3-同一张卡cuda-ipc)的「CUDA IPC（同卡）」一节，这里只算它在共置下的代价。
 
 verl 的 bucket 按训练器参数的 dtype 原样发送（`BucketedWeightSender` 的注释：不在这里强转 bf16，由推理侧 `load_weights` 按需转换），默认 fp32 下字节数是 bf16 的两倍：8B 场景全模型 32 GB，all-gather + IPC 约 0.6 秒；32B 131 GB，约 2 秒；DeepSeek-V3 规格 1.34 TB bf16 要几十秒——这时 all-gather 本身成了瓶颈（每卡接收 1.3 TB 的 31/32），MoE 的专家权重要再按 EP 布局 gather 再重切（这层布局映射[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)讲过）。共置的"同步在卡内"这个优点，在几百 B 的 MoE 上打了折扣。
 

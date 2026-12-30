@@ -426,7 +426,7 @@ flowchart TB
 
 ### 1. 权重同步校验
 
-同步日志里的「成功」只说明字节传完了，不说明名字映射覆盖了全部参数。漏掉的参数在推理侧保持原值，不报错，输出却是错的（第九章故障④）。[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html#2-权重之外的权重)列过最常漏的几样：量化 scale、MTP 草稿头、tied embedding。校验分三层，从便宜到贵：
+同步日志里的「成功」只说明字节传完了，不说明名字映射覆盖了全部参数。漏掉的参数在推理侧保持原值，不报错，输出却是错的（第九章故障④）。[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html#4-权重之外的权重)列过最常漏的几样：量化 scale、MTP 草稿头、tied embedding。校验分三层，从便宜到贵：
 
 **1、名字与字节数对账。**推理侧在 `load_weights` 里记下收到的每个参数名，和推理模型自己的 `named_parameters()` 比，差集就是映射漏掉的；收到的总字节数与桶数，和「推理侧全部参数的元素数 × 每元素字节」比。verl delta 同步里每个 flush 带的校验和（`verl/checkpoint_engine/delta_sync/encode.py` 的 `checksum`）是另一回事：发送端和接收端对同一块字节各算一次，查的是传输中损坏，查不出映射漏了谁；`sharded_nixl` 给每个切片带的哈希也是这个用途。
 

@@ -375,7 +375,7 @@ while True:
 - 一次同步：$$2 \times 8 \times 10^9 \times 1.6 \times 10^7 \approx 0.25$$ EFLOP，是一步 6.8 EFLOP 的 4%；
 - 训完 8192 条要同步 4 次：约 1 EFLOP，占 15%。
 
-prefill 能把算力用满，一次十几秒。**单次不大，但每次同步都付**，同步越频繁付得越多。同步频率不能无限调高，这是一个原因；另一个是同步本身让 rollout 空转（[《权重同步》第八章「一次同步多少秒」](/weight-sync-from-training-shards-to-inference-shards.html#八一次同步多少秒)）。
+prefill 能把算力用满，一次十几秒。**单次不大，但每次同步都付**，同步越频繁付得越多。同步频率不能无限调高，这是一个原因；另一个是同步本身让 rollout 空转（[《权重同步》第八章「同步频率与空转」](/weight-sync-from-training-shards-to-inference-shards.html#3-同步频率与空转)）。
 
 > [!NOTE] 另一种选择：KV 留着不清
 >

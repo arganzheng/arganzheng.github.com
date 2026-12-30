@@ -162,15 +162,18 @@ Table: 本文的章节安排
 
 **核心问题**：训练器是 Megatron TP=4、PP=8、EP=32 的 671B MoE，推理引擎是 vLLM TP=8、DP=4、EP=32 的 FP8 副本，两边在不同机器。一次同步要做哪几步映射、传多少字节、走哪条链路、至少几秒？增量同步能省多少？
 
-**结论**：同步是两件事。**布局**把训练分片翻译成 HF 名字与形状的张量流——Megatron-Bridge 做 mcore → HF（拆交错的 QKV、拆 gate / up、专家本地编号 → 全局编号、PP 层号偏移），FSDP 只需 concat；专家在 EP rank 上本来就完整，天然是点对点的形态。**传输**把这个 `(name, tensor)` 流送到每张推理卡：CUDA IPC（同卡）、NCCL 广播（固定集群、临时进程组）、NIXL / Mooncake 的 RDMA 环（弹性、异构，仍是单源）、`sharded_nixl` 分片直写（每个训练 rank 直接写给需要的推理 worker，没有人收齐完整张量）、经 CPU 的 P2P + 节点内广播（MoonshotAI checkpoint-engine）、经 checkpoint 中转。朴素路径"逐参数 all-gather → rank 0 广播"的代价是全模型经过一个点：一张网卡加 rank 0 物化，235B 在 VeOmni、fp32 下要四分多钟，Megatron、bf16 下约 21 秒，加训练卡也不会变快。分桶（默认 2048 MB）让通信次数与峰值显存都与模型大小无关，双缓冲让填 / 传 / 装重叠。量化传输在训练侧按推理 scheme 在线量化，字节减半，scale 是必须一起传的权重。增量同步 `delta_sharded` 让每个 rank 对自己的分片做 bit-exact diff、稀疏 gather、原地覆盖——省的不只是字节，是"没有人持有完整模型"。推理侧是 FP8 时，分片直写和增量都用不了，只能走全量。
+**结论**：同步是两件事。**布局**把训练分片翻译成 HF 名字与形状的张量流——Megatron-Bridge 做 mcore → HF（拆交错的 QKV、拆 gate / up、专家本地编号 → 全局编号、PP 层号偏移），FSDP 只需 concat；专家在 EP rank 上本来就完整，天然是点对点的形态。**传输**把这个 `(name, tensor)` 流送到每张推理卡：CUDA IPC（同卡）、NCCL 广播（固定集群、进程组默认复用）、NIXL / Mooncake 的 RDMA 环（弹性、异构，仍是单源）、`sharded_nixl` 分片直写（每个训练 rank 直接写给需要的推理 worker，没有人收齐完整张量）、经 CPU 的 P2P + 节点内广播（MoonshotAI checkpoint-engine）、经 checkpoint 中转。默认的路「逐参数收齐 → rank 0 广播」的代价是全模型经过一个点：一张网卡加 rank 0 物化，235B 在 VeOmni、fp32 下要四分多钟，Megatron、bf16 下约 21 秒，加训练卡也不会变快。分桶（默认 2048 MB）让通信次数与峰值显存都与模型大小无关，双缓冲让填 / 传 / 装重叠。量化传输在训练侧按推理 scheme 在线量化，字节减半，scale 是必须一起传的权重。增量同步 `delta_sharded` 让每个 rank 对自己的分片做 bit-exact diff、稀疏 gather、原地覆盖——省的不只是字节，是"没有人持有完整模型"。verl v0.10.0 里推理侧是 FP8 时，分片直写和增量都用不了，只能走全量；这是实现的限制，已有公开实现在 1T 模型上直接发给 FP8 推理侧，1.3 秒完成。训练和推理不在同一个机房时，增量可以经对象存储发布。
 
 **必记**：
 
 - 671B FP8 传 $$N$$ ≈ 671 GB（bf16 是 $$2N$$ = 1.34 TB）；朴素经 rank 0 30–80 s（理论下界 671 / 50 = 13 s，实测有效 8.5–21.7 GB/s）；经 CPU 中转的 P2P 约 20 s（checkpoint-engine 报告 1T 模型、几千张 GPU 约 20 s）；改用 bf16 副本，分片直写外推 8–9 s。
 - verl 基准：Qwen3-30B-A3B 61 GB 跨 4 节点 IB，NCCL 与 NIXL 各约 7 s（8–9 GB/s）。
 - delta vs 全量：7B 3.9–4.9 vs 5.5–6.0 s；32B 11.2–11.9 vs 17.7–18.1 s；72B 12–13 vs 28.5–29.1 s；235B 11.4–14.9 vs 246–266 s（约 21×）；32B 到 235B 几乎持平。
-- 变化比例：dense 每步 1–3%，235B MoE 早期 0.02–0.05%（bf16 尾数 8 位，更新小于 $$2^{-8}$$ 被舍掉）。
+- 变化比例：dense 每步 1–3%，235B MoE 早期 0.02–0.05%（bf16 在 0.5 附近相邻两个数差 0.0039，一步的改动约 $$10^{-6}$$，舍入后不变；fp32 主权重照样累积）。
 - 同步形态下占步时间 10% 以上就该上分片直写或增量（671B 全量 30–80 s 对 650 s 的步是 5%–12%）；异步空转 $$= T_{sync} / (k T_{mb} + T_{sync})$$：32B 全量 15 s、$$T_{mb} = 60$$ s，$$k = 1$$ 时 20%、增量 6 s 时 9%。
+- 桶：2048 MB 装 Qwen3-32B 一层多一点；总时间 ≈ 桶数 × 最慢的一步 + 首尾。
+- QKV 按 query group 交错（`q0 q1 k0 v0 q2 q3 k1 v1`），按顺序切不报错但内容是错的。
+- LoRA adapter：层数 × rank × $$\sum(d_{in} + d_{out})$$，8B、rank 64 约 1.68 亿个参数、bf16 约 340 MB。
 - 权重之外的权重：量化 scale、MTP 草稿、LoRA 合并态、tied embeddings、MLA 吸收后的张量、KV / prefix cache；版本号只在同步成功后推进。
 
 **常见误解**："同步慢是因为网络慢"——换更快的网只快一张卡，瓶颈是谁持有完整张量。另一个："增量同步只在大模型上有意义"——0.5B 上也快 1.3 倍，因为全量 all-gather 与 rank 0 物化这两项固定开销消失了。
@@ -342,7 +345,7 @@ Table: 本文的章节安排
 
 ### 5. 推理引擎的三个接口
 
-[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)划定边界：本系列只用推理引擎的三个接口——批量生成、让渡显存、加载权重——与它的吞吐特性。[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html#五从一次调用到常驻服务rollout-的-server-模式)让"批量生成"变成 server 模式的持续服务，绕开单控制器的同步点。[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)是"让渡显存"：sleep / wake_up 按 `weights` / `kv_cache` 标签分区，`CuMemAllocator` 保虚拟地址，SGLang 的 `torch_memory_saver` 同一机制。[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)是"加载权重"：`load_weights` 接 HF 名字的张量流、按自己的 TP / EP 切出分片，加上 `reset_prefix_cache` 与版本号。[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)让"批量生成"再长出 OpenAI / Anthropic 兼容的一面，现成 harness 接进来，网关重建 token 序列。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)的结论是这三个接口在三家框架里写法趋同——是必然，不是 verl 的选择；[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)说趋势是 vLLM 与 SGLang 把它们做成一等 API，训练框架的适配层会变薄。
+[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)划定边界：本系列只用推理引擎的三个接口——批量生成、让渡显存、加载权重——与它的吞吐特性。[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html#四样本怎样一条一条写进来server-模式)让"批量生成"变成 server 模式的持续服务，绕开单控制器的同步点。[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)是"让渡显存"：sleep / wake_up 按 `weights` / `kv_cache` 标签分区，`CuMemAllocator` 保虚拟地址，SGLang 的 `torch_memory_saver` 同一机制。[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)是"加载权重"：`load_weights` 接 HF 名字的张量流、按自己的 TP / EP 切出分片，加上 `reset_prefix_cache` 与版本号。[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)让"批量生成"再长出 OpenAI / Anthropic 兼容的一面，现成 harness 接进来，网关重建 token 序列。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)的结论是这三个接口在三家框架里写法趋同——是必然，不是 verl 的选择；[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)说趋势是 vLLM 与 SGLang 把它们做成一等 API，训练框架的适配层会变薄。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%

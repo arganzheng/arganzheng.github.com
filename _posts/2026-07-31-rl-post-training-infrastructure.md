@@ -97,7 +97,7 @@ verl 的核心目录是本系列的源码阅读线。读完后你应该能在 `v
 | 一、一步怎么跑 | [《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html) | 一步 RL 在算什么，三个作业与两次同步各在什么时候发生、谁等谁（一道题四条回答手算一遍 · 十样东西各活多久 · 时间线与两道墙 · 三个作业为什么互斥） |
 | ^^ | [《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html) | 谁来指挥三个作业，样本和权重走哪条路（多控制器 → 单控制器 → 控制面与数据面分离 · 一次组调用怎样切、发、收 · 九个框架走到了哪一步） |
 | ^^ | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html) | 样本怎样进训练器，即同步 ①（一条样本的字段与字节数 · TransferQueue 与 ReplayBuffer · rollout 的 server 模式） |
-| ^^ | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) | 新权重怎样回推理引擎，即同步 ②（布局映射与重分片 · NCCL 广播 / CUDA IPC / NIXL · 量化传输与增量同步 · 一次同步多少秒） |
+| ^^ | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) | 新权重怎样回推理引擎，即同步 ②（名字与切法 · 收齐、分桶、发送 · 每个训练 rank 直接写 · 量化与增量 · 几秒、选哪种 · 怎样安全地换） |
 | 二、放到卡上 | [《负载画像》](/rl-step-ledger-flops-bytes-seconds.html) | 三个作业各做多少 FLOP、占多少显存、花多少秒（FLOP、字节、秒三本账 · KV 放不下与分波 · 为什么生成占四分之三 · 全步 MFU） |
 | ^^ | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) | 共置、分离、异步三种形态的时间模型、长尾与配比（时分复用 vs 空分复用 · 利用率、气泡与正确性代价 · rollout : train 的 GPU 配比） |
 | ^^ | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) | 只有共置才有的显存换手（显存归属切换 · sleep / wake_up 与 memory saver · CUDA graph 与 KV 池的重建代价） |
@@ -279,9 +279,9 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 
 - 一条样本的字段与字节数：token id、推理引擎算的 $$\log \pi_{old}$$、reward、长度与结束原因，以及训练前几次前向往上添的列，8192 条 × 8K token 合计多少；
 - 对照：样本随调用走时，整批张量是调用的参数和返回值，一步经过 driver 约 14 GB；用 TransferQueue 约 8 GB，只剩 driver 自己要用的结果列；
-- TransferQueue：样本以键值存进存储单元，控制器调用 worker 组时只传键与标签，张量由各 worker 按键自取；一步里谁读写哪一列；
-- ReplayBuffer 按组取样：两种键上存什么，一个组的状态由谁改，同一个 prompt 的 $$G$$ 条回答怎样作为一组进入训练，为什么样本通路不区分形态；
-- rollout 的 server 模式：推理引擎作为独立服务常驻，driver 提交 prompt 后立即返回，agent loop 经负载均衡器以 Ray actor 调用请求推理服务，样本完成一条进一条；driver 的等待挪到取样上；
+- TransferQueue：样本以键值存进存储单元，控制器调用 worker 组时只传键与标签，张量由各 worker 按键自取；一个键落在哪个存储单元，一步里谁读写哪一列；
+- rollout 的 server 模式：推理引擎作为独立服务常驻，driver 提交 prompt 后立即返回，agent loop 经负载均衡器以 Ray actor 调用请求推理服务，样本完成一条进一条；driver 的等待挪到取样上；两种键上存什么，一个组的状态由谁改；
+- 取样与分发：ReplayBuffer 怎样让同一个 prompt 的 $$G$$ 条回答作为一组进入训练，一批键怎样按长度分给各个训练 rank，为什么样本通路不区分形态；
 - 同步 ① 的账：字节多少、走哪里，它贵在等最后一条回答；TransferQueue 要放多少主机内存。
 
 核心问题是：
@@ -297,13 +297,13 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 这一篇会覆盖：
 
 - 问题的两半：**布局**（训练器按 FSDP 的 DTensor 或 Megatron 的 TP / PP / EP 切分，推理引擎按自己的 TP / EP 切分，两边的切法、rank 数、甚至参数名都不同）与**传输**（字节从训练卡到推理卡走哪条链路）；
-- 名字与形状的映射：Hugging Face 的参数名 ↔ Megatron 的融合权重（QKV 合并、gate/up 合并、专家堆叠）；Megatron-Bridge 做的就是这层映射；FSDP 一侧 `full_state_dict` 与 sharded state dict 的区别，为什么"先 all-gather 成完整权重再广播"在大模型上不可行；
-- 传输方式：共置下的 CUDA IPC；分离下的 **NCCL 广播**（训练 rank 0 → 所有推理 rank，或按分片点对点）、**NIXL / Mooncake** 的 RDMA 传输、经磁盘或对象存储的 checkpoint 中转；各自的带宽、对进程组的要求、与训练 / 推理各自 NCCL 通信的冲突；
-- 分桶与流水：权重按 bucket 逐个 gather → 传输 → 加载，让三步重叠、并把峰值显存限制在一个 bucket；bucket 大小的选择；
+- 名字与形状的映射：Hugging Face 的参数名 ↔ Megatron 的融合权重（QKV 合并、gate/up 合并、专家堆叠）；Megatron-Bridge 做的就是这层映射；交错的 QKV 为什么不能按顺序切；
+- 默认的路：逐个参数收成完整张量、分桶、发送；一个桶里装着什么，双缓冲怎样让填、传、装重叠；同卡走 CUDA IPC，跨机走 **NCCL 广播**、**NIXL / Mooncake** 环、CPU 或 checkpoint 中转；为什么「全模型经过 rank 0」在大模型上太慢；
+- **不收齐**：每个训练 rank 怎样算出自己手里的哪几段是谁要的，直接写过去（`sharded_nixl`）；1T 级模型几秒换完权重的公开结果；
 - **量化传输**：推理引擎用 FP8 / MXFP4 权重时，同步路径上要做在线量化——scale 怎么算、与推理侧的量化格式怎样对齐；
-- **增量同步**：每步只有一部分权重变化明显（LoRA 时更极端——只传 adapter）；verl 的 `delta_sharded` checkpoint engine 让每个训练 rank 只对自己的分片做字节 diff、只传变化的位置，报告 7B–72B 上比全量 NCCL 广播快 1.3–2.3 倍；
+- **增量同步**：每步只有一部分权重变化明显（LoRA 时更极端——只传 adapter）；verl 的 `delta_sharded` checkpoint engine 让每个训练 rank 只对自己的分片做字节 diff、只传变化的位置，7B–72B 上比全量 NCCL 广播快 1.3–2.3 倍、235B 上快 21 倍；训练和推理不在同一个机房时怎样经对象存储发增量；
 - 一次同步多少秒：8B 按 verl 的 FSDP 默认 fp32 发是 32 GB，NVLink 内一秒以内、跨机 InfiniBand 几秒；405B（Megatron，bf16）的 810 GB、DeepSeek-V3 规格的 671B MoE 经 rank 0 发是几十秒到几分钟，每个训练 rank 直接写给推理 worker 能压到几秒（要求推理侧是 bf16）——与步时间相比值不值、异步下同步频率怎么定；
-- 正确性：同步中途推理引擎不能生成（或必须知道自己在用哪个版本）；MTP 草稿模型、LoRA 合并、量化 scale 这些"权重之外的权重"漏同步的后果。
+- 怎样安全地换：同步中途推理引擎不能生成，换到一半失败怎么办，怎样确认换对了；MTP 草稿模型、LoRA 合并、量化 scale 这些"权重之外的权重"漏同步的后果。
 
 核心问题是：
 

@@ -346,6 +346,8 @@ Only what the repo does not show. Series are named by key.
   三个池的配比, 选型) → 11 verl 源码, 12 配置与排障. 分离 has no
   post of its own. Links about numbers go to 05; links about the step's structure to 01; links about the
   programming model / single controller to 02; links about samples / TransferQueue / ReplayBuffer to 03.
+  Links about buckets / NCCL / CUDA IPC go to 04 chapter 四, `sharded_nixl` to 五, FP8 scale / LoRA to 六, delta to 七,
+  seconds and backend choice to 八, pausing / `_weights_dirty` / version to 九.
   Basic symbols (B, G, S, P, L̄) and logprob / π_old / π_ref are defined in 01; the full symbol table is
   in 05. Eviction lives in 08, code in 11.
   Links about 沙箱 / 判分 / 环境耗时 / 环境账 go to 10; links about KV 驻留 / 粘性路由 / agent loop / GPU 账 to 09.

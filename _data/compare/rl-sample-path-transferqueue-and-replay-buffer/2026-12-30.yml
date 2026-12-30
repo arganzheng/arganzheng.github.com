@@ -1,0 +1,62 @@
+# 改前 / 改后 for /versions/rl-sample-path-transferqueue-and-replay-buffer/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：跟着一条样本走"
+    old: main-old.webp
+    new: main-new.webp
+    what: "新主线：长什么样 → 存在哪 → 谁写进来 → 谁取走、怎样分给各个 rank → 记账。server 模式提到取样之前。"
+    why: "原文先讲怎样取样、再讲样本怎样写进来，顺序和样本走的方向相反。"
+  - title: "二：一条样本长什么样"
+    old: one-old.webp
+    new: one-new.webp
+    what: "新增一张图：两条回答、每条 3 个 token，把轨迹、分数、几份 logprob、优势逐列填上数，再放大到 8192 条。"
+    why: "原文只有列名和字节数，看不到每一列里装的是什么。"
+  - title: "三：样本随调用走，一步约 14 GB"
+    old: flow-old.webp
+    new: flow-new.webp
+    what: "补上 14 GB 的加法表：每次调用进出各多少。"
+    why: "原文只给总数，算不出来。"
+  - title: "三：一次写入、一次读取的代码"
+    new: code-new.webp
+    what: "新增一段能运行的简化代码，演示键值怎样存、怎样取，再对上 verl 里的六处调用。"
+    why: "原文只有名词，没有调用长什么样。"
+  - title: "三：一个键落在哪个存储单元"
+    old: unit-old.webp
+    new: unit-new.webp
+    what: "新增一张图：键、元数据服务、存储单元三者怎样对应。"
+    why: "「元数据和数据分开放」原来只有文字。"
+  - title: "四：一条 prompt 的一程"
+    old: server-old.webp
+    new: server-new.webp
+    what: "图上的 ①–⑥ 和说明逐条对齐，阻塞调用单独成节。"
+    why: "原图和说明的编号对不上。"
+  - title: "四：组的状态记在 prompt 键上"
+    old: state-old.webp
+    new: state-new.webp
+    what: "两种键的表从「取样」移到这一章。和主线对比页略有出入：状态是写入时改的，在这里先讲清，后面取样直接用。"
+    why: "先定义后使用。"
+  - title: "五：键怎样分给各个 rank"
+    old: sample-old.webp
+    new: sample-new.webp
+    what: "新增一节和一张图：8 条样本长度 13、11、9、8、5、3、5、6，按到达顺序对半切是 41 对 19，按长度重排后 30 对 30。"
+    why: "原文没有讲一批键怎样分到各个训练 rank，而这决定各 rank 的活是否一样多。"
+  - title: "六：搬得快，等得久"
+    old: acct-old.webp
+    new: acct-new.webp
+    what: "保留搬运与等待的比较；两次同步的对照表归《一步 RL 的结构》，这里给链接。"
+    why: "同一张表在两篇里重复。"
+removed:
+  - item: "图：组的状态机"
+    status: 合并
+    to: "[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)第四章第 3 节，以及一条 prompt 的一程图和逐步动画"
+    why: "三处讲同一件事。"
+  - item: "表：两次同步的对照"
+    status: 挪走
+    to: "[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)"
+    why: "那一篇专门讲两次同步。"
+  - item: "表：verl 源码位置里的六行（路由、请求客户端、推理服务等）"
+    status: 挪走
+    to: "[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)"
+    why: "本篇只留样本存取相关的六行。"
+  - item: "节：下一篇"
+    status: 删了
+    why: "系列导航已经自动生成。"

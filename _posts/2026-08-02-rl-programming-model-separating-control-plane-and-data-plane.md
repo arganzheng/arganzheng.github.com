@@ -390,7 +390,7 @@ Table: 样本离开 driver 的三种做法
 
 > [!NOTE] driver 不是完全不碰张量
 >
-> verl 的 driver 不再替 worker 转手模型的输入，但仍读回、写回算优势和指标要用的列。8B 推理场景一步约 8 GB，样本随调用走则约 14 GB（都是估算）。这些列随批大小增长，所以它只是不再转手，并没有离开数据。逐个调用的字节账在[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html#三张量不随调用走transferqueue)。
+> verl 的 driver 不再替 worker 转手模型的输入，但仍读回、写回算优势和指标要用的列。8B 推理场景一步约 8 GB，样本随调用走则约 14 GB（都是估算）。这些列随批大小增长，所以它只是不再转手，并没有离开数据。逐个调用的字节账在[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html#三样本存在哪transferqueue)。
 
 > [!NOTE] 各家是什么时候做到的
 >
@@ -406,7 +406,7 @@ Table: 样本离开 driver 的三种做法
 1. **推理引擎做成常驻服务**（server 模式）：driver 提交 prompt 就返回，样本完成一条就进一条缓冲，训练从缓冲里按组取。等待从 driver 的一次阻塞调用，挪到了「从缓冲里取够一批」。
 2. **取多少、等不等，由取样的规则决定**：同步形态仍然等这一步的样本全到齐，长尾照样要等；异步形态只要缓冲里够一批就训，生成一直在跑，driver 只管权重的版本号和取样。
 
-所以 server 模式本身不消除长尾，它是异步能成立的前提。verl 的三种模式各在哪里等，见[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html#五从一次调用到常驻服务rollout-的-server-模式)；异步带来的样本过期和修正，见[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)。
+所以 server 模式本身不消除长尾，它是异步能成立的前提。verl 的三种模式各在哪里等，见[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html#四样本怎样一条一条写进来server-模式)；异步带来的样本过期和修正，见[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)。
 
 | 框架 | 生成怎样离开逐步驱动 |
 |---|---|

@@ -367,6 +367,16 @@ driver 只写一行调用，不知道组里有几张卡。切法由 worker 方�
 
 <!-- v -->
 
+### 一条样本：各个进程先后填上的列
+
+![两条回答、每条 3 个 token：轨迹、分数、几份 logprob、优势逐列填上数](/img/in-post/rl-sample-path-two-responses.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /rl-sample-path-transferqueue-and-replay-buffer.html 二.1。同一个 prompt 的两条回答，token 级的列在 mask 为 1 的位置上才有意义；分数和优势按组算。
+</aside>
+
+<!-- v -->
+
 ### 样本随调用走与 TransferQueue：一步经过 driver 的字节
 
 **字节只少四成多，变化在模型输入不经过 driver、生成不必整批收回**
@@ -379,7 +389,7 @@ driver 只写一行调用，不知道组里有几张卡。切法由 worker 方�
 | 生成 | 整批写完才返回 | 完成一条写一条 |
 
 <aside class="notes" markdown="1">
-原文 /rl-sample-path-transferqueue-and-replay-buffer.html#三张量不随调用走transferqueue。
+原文 /rl-sample-path-transferqueue-and-replay-buffer.html#三样本存在哪transferqueue。
 8B 推理场景估算：样本随调用走时，生成收回整批约 3.1 GB，old logprob、ref、更新三次调用各发出整批约 3 GB 起，再收回结果列；用 TransferQueue 时 driver 只读回、写回 logprob、mask、优势等结果列。存储单元一步的样本写入时约 3.3 GB、步末约 5.0 GB，默认不限条数。
 </aside>
 
@@ -390,7 +400,7 @@ driver 只写一行调用，不知道组里有几张卡。切法由 worker 方�
 ![TransferQueue 键 × 列表在一步里的读写：两条回答 u2_0_0、u2_1_0，各阶段写入的列与被覆盖、删除的格子](/img/in-post/rl-sample-path-transferqueue-and-replay-buffer-columns-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /rl-sample-path-transferqueue-and-replay-buffer.html 三.3，原文里这张图可以逐步播放。一个组 2 条回答 u2_0_0、u2_1_0，prompt 2 个 token、回答 3 个 token。rollout 时 AgentLoopWorker 写轨迹列和 rm_scores；取样返回只含两个键的 KVBatchMeta；阶段 4 hybrid worker 写 log_probs、entropy（[2+3]），driver 截回答段 [3] 写 old_log_probs、改写 entropy；阶段 5 ref 的结果覆盖 log_probs，driver 写 ref_log_prob；阶段 7 driver 读 7 列，用同组两条的 rm_scores 写 advantages、returns；阶段 9 update_actor 只读；指标阶段读回结果列；步末 kv_clear 删掉两个键。
+原文 /rl-sample-path-transferqueue-and-replay-buffer.html 三.5，原文里这张图可以逐步播放。一个组 2 条回答 u2_0_0、u2_1_0，prompt 2 个 token、回答 3 个 token。rollout 时 AgentLoopWorker 写轨迹列和 rm_scores；取样返回只含两个键的 KVBatchMeta；阶段 4 hybrid worker 写 log_probs、entropy（[2+3]），driver 截回答段 [3] 写 old_log_probs、改写 entropy；阶段 5 ref 的结果覆盖 log_probs，driver 写 ref_log_prob；阶段 7 driver 读 7 列，用同组两条的 rm_scores 写 advantages、returns；阶段 9 update_actor 只读；指标阶段读回结果列；步末 kv_clear 删掉两个键。
 </aside>
 
 <!-- v -->
@@ -400,7 +410,7 @@ driver 只写一行调用，不知道组里有几张卡。切法由 worker 方�
 ![sync 模式下两个 GRPO 组从提交到被取走：prompt 键的状态、轨迹键的写入与删除、ReplayBuffer 的两次轮询](/img/in-post/rl-sample-path-transferqueue-and-replay-buffer-group-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /rl-sample-path-transferqueue-and-replay-buffer.html 四.2，原文里这张图可以逐步播放。sync 模式，B = 2 个组 u1、u2，G = 4，global_steps = 5。driver 写两个 pending 的 prompt 键；_run_prompt 改成 running；session 结束一个写一个轨迹键；u1 先 finished，轮询（每 2 秒）时终态组 1 个 < 2，继续等；u2 finished 后下一次轮询按 global_steps 从旧到新取 u1、u2，删掉两个 prompt 键，返回含 8 个轨迹键的 KVBatchMeta；on_sample_end 调 sleep_replicas；步末 kv_clear 删掉 8 个轨迹键。
+原文 /rl-sample-path-transferqueue-and-replay-buffer.html 五.2，原文里这张图可以逐步播放。sync 模式，B = 2 个组 u1、u2，G = 4，global_steps = 5。driver 写两个 pending 的 prompt 键；_run_prompt 改成 running；session 结束一个写一个轨迹键；u1 先 finished，轮询（每 2 秒）时终态组 1 个 < 2，继续等；u2 finished 后下一次轮询按 global_steps 从旧到新取 u1、u2，删掉两个 prompt 键，返回含 8 个轨迹键的 KVBatchMeta；on_sample_end 调 sleep_replicas；步末 kv_clear 删掉 8 个轨迹键。
 </aside>
 
 <!-- v -->
@@ -410,8 +420,18 @@ driver 只写一行调用，不知道组里有几张卡。切法由 worker 方�
 ![一条 prompt 在 server 模式下的一程：driver 提交即返回，G 个 session 各自请求推理服务、各自写进 TransferQueue](/img/in-post/rl-sample-path-one-prompt-server-mode.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /rl-sample-path-transferqueue-and-replay-buffer.html#五从一次调用到常驻服务rollout-的-server-模式。
+原文 /rl-sample-path-transferqueue-and-replay-buffer.html#四样本怎样一条一条写进来server-模式。
 ① driver 写 pending；② 派出任务，调用立即返回；③ AgentLoopWorkerTQ 写 running，起 G 个 session；④ 每个 session 结束写一个轨迹键；⑤ G 个都结束写 finished（有一个出错写 failure）；⑥ ReplayBuffer.sample 每 2 秒读标签，读到 finished 取走。请求是对 vLLMHttpServer 的 Ray actor 调用，不走 HTTP。
+</aside>
+
+<!-- v -->
+
+### 一批键怎样分给各个训练 rank
+
+![8 条样本按长度重排后切给两个 rank，两边的 token 数相等](/img/in-post/rl-sample-path-keys-to-ranks.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /rl-sample-path-transferqueue-and-replay-buffer.html 五.3。长度 13、11、9、8、5、3、5、6：按到达顺序对半切是 41 对 19，重排后 30 对 30。driver 只重排、切分键，张量由各个 rank 自己去取。
 </aside>
 
 ---
@@ -422,7 +442,7 @@ driver 只写一行调用，不知道组里有几张卡。切法由 worker 方�
 
 | Megatron TP4 / PP8 / EP32 → vLLM TP8 / DP4 / EP32，671B FP8 | 时间 |
 |---|---|
-| 朴素：全模型经 rank 0 一张网卡并在它上面物化 | 30–80 s（理论下界 13 s） |
+| 默认的路：全模型收齐到 rank 0 再发 | 30–80 s（理论下界 13 s） |
 | 235B、bf16：经 rank 0 vs 分片直写（`sharded_nixl`） | 21.7 s vs **6.35 s** |
 | 235B、fp32：全量 vs delta | 246–266 s vs **11–15 s（21×）** |
 | 全量线上字节 | verl 的 FSDP / VeOmni 默认 fp32 发 4N（32B 131 GB，14–18 s）；Megatron bf16 2N |
@@ -430,7 +450,7 @@ driver 只写一行调用，不知道组里有几张卡。切法由 worker 方�
 
 <aside class="notes" markdown="1">
 原文 /weight-sync-from-training-shards-to-inference-shards.html。
-结论原文：同步 = **布局 + 传输**两半，中间是 HF 名字的 `(name, tensor)` 流；「**谁持有完整模型**」比链路快慢重要；**分片直写和增量同步让没有人持有完整模型**。FP8 的推理副本这两种都用不了，只能走全量。两组 235B 数据的训练后端、精度和机器都不同，不能互相比。
+结论原文：同步 = **布局 + 传输**两半，中间是 HF 名字的 `(name, tensor)` 流；「**谁持有完整模型**」比链路快慢重要；**分片直写和增量同步让没有人持有完整模型**。verl v0.10.0 里 FP8 的推理副本这两种都用不了，只能走全量。两组 235B 数据的训练后端、精度和机器都不同，不能互相比。
 </aside>
 
 <!-- v -->
@@ -441,30 +461,53 @@ driver 只写一行调用，不知道组里有几张卡。切法由 worker 方�
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 flowchart LR
-    A["<b>注意力 / dense</b><br/>TP = 4 切分"] --> AG["TP 组内 all-gather<br/>→ mcore → HF 拆 QKV"]
-    E["<b>路由专家</b><br/>每 EP rank 每层 8 个完整专家"] --> M2["只改编号<br/>不用 all-gather"]
-    AG & M2 --> Q["bf16 → FP8<br/>分桶传输"]
+    A["<b>注意力 / dense</b><br/>TP = 4 切分"] --> AG["跨 PP 广播<br/>TP 组内 all-gather<br/>→ 拆 QKV"]
+    E["<b>路由专家</b><br/>每 EP rank 每层 8 个完整专家"] --> M2["跨 PP 广播<br/>EP 组内 all-gather<br/>→ 改编号"]
+    AG & M2 --> Q["bf16 → FP8<br/>rank 0 分桶传输"]
     Q --> V["<b>vLLM TP = 8、DP = 4、EP = 32</b><br/>取自己的 TP 切片<br/>专家从 8 个 PP stage 收齐全部层"]
 ```
 
-专家占 95% 以上的参数，本来就没有人需要持有完整模型——天然多源
+专家占 95% 以上的参数，单个专家本来就完整，默认的路却照样收齐；直写（`sharded_nixl`）才用上这一点
 
 <aside class="notes" markdown="1">
-注意力一侧必须有人 gather 出完整张量才能拆交错的 QKV；专家一侧每个训练 EP rank 可以直接把自己每层的 8 个专家发给需要它们的推理 rank；推理侧没有 PP，一张卡要全部层，所以它的专家散在 8 个 PP stage 上。
+注意力一侧必须有人 gather 出完整张量才能拆交错的 QKV；专家一侧本可以由每个训练 EP rank 直接发给需要的推理 rank，但全量路径仍在 EP 组内收齐，推理侧是 FP8 时只能走这条；推理侧没有 PP，一张卡要全部层，所以它的专家散在 8 个 PP stage 上。
 </aside>
 
 <!-- v -->
 
 ### 要点
 
-- bucket 默认 2048 MB、峰值 2 bucket；bubble = $$T_{sync} / (kT_{mb} + T_{sync})$$
+- 默认的桶 2048 MB、峰值 2 个桶，总时间 ≈ 桶数 × 最慢的一步 + 首尾
+- LoRA 只传 adapter：8B、rank 64 约 340 MB
+- 换权重时引擎要停；失败就停着，版本号只在成功后推进
+- rollout 池空转 = $$T_{sync} / (kT_{mb} + T_{sync})$$
 
 <!-- v -->
 
 
+### QKV 是交错的：按顺序切不报错，内容是错的
+
+![同样 8 行权重在 Megatron、HF、vLLM 里的顺序](/img/in-post/weight-sync-qkv-interleave.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文 /weight-sync-from-training-shards-to-inference-shards.html 二.2。2 个 query group，每组 2 行 q、1 行 k、1 行 v。先还原出组这一维再拆；TP = 2 时一个 rank 拿一组，HF 的 q_proj 横跨两个 rank，所以要先收齐。
+</aside>
+
+<!-- v -->
+
 ### 一个参数的三种样子
 
 ![同一个权重参数的三种样子：FSDP2 的行分片、完整张量、vLLM 的列分片](/img/in-post/weight-sync-one-param-three-forms.svg){: style="max-height: 400px"}
+
+<!-- v -->
+
+### 一个桶里装着什么
+
+![2048 MiB 的桶：Qwen3-32B 第 0 层七个矩阵加第 1 层的 q 与 k，以及随桶发出的 bucket_meta](/img/in-post/weight-sync-bucket-layout.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /weight-sync-from-training-shards-to-inference-shards.html 四.2。桶里只有裸字节，接收侧靠 bucket_meta 的 offset、shape、dtype 切出每个张量。装到 2040 MiB 时下一个是 20 MiB 的 v，放不下，就发走。
+</aside>
 
 <!-- v -->
 
@@ -473,7 +516,44 @@ flowchart LR
 ![NCCL 引擎的双缓冲：发送侧 A / B、接收侧 X / Y 上填、传、装轮换，传首尾相接](/img/in-post/weight-sync-from-training-shards-to-inference-shards-double-buffer-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /weight-sync-from-training-shards-to-inference-shards.html 五.2，原文里这张图可以逐步播放。5 个桶，填 2 格、传 3 格、装 2 格：b0 填满（t = 2）后 synchronize、发起广播、交换缓冲，b1 填进 B；之后每个桶填满都要先等上一次广播完成才发起，所以传 b0–b4 从 t = 2 到 17 首尾相接，整次到 t = 19。接收侧收完一桶先 synchronize 再交出张量、交换缓冲，装 b(k) 与收 b(k+1) 重叠。真实每桶 2048 MB，32B 按 verl 默认的 fp32 是 131 GB、62 个桶。
+原文 /weight-sync-from-training-shards-to-inference-shards.html 四.2，原文里这张图可以逐步播放。5 个桶，填 2 格、传 3 格、装 2 格：b0 填满（t = 2）后 synchronize、发起广播、交换缓冲，b1 填进 B；之后每个桶填满都要先等上一次广播完成才发起，所以传 b0–b4 从 t = 2 到 17 首尾相接，整次到 t = 19。接收侧收完一桶先 synchronize 再交出张量、交换缓冲，装 b(k) 与收 b(k+1) 重叠。真实每桶 2048 MB，32B 按 verl 默认的 fp32 是 131 GB、62 个桶。
+</aside>
+
+<!-- v -->
+
+### 不收齐：每个训练 rank 直接写
+
+![sharded_nixl：2 个训练 rank 各写两段，2 个推理 TP rank 各收两段](/img/in-post/weight-sync-sharded-nixl-slices.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /weight-sync-from-training-shards-to-inference-shards.html 五.1。两边的切法都写成在完整张量里占哪些字节，求交集得到写入计划。235B 从 21.7 秒降到 6.35 秒，瓶颈转到推理侧装桶。
+</aside>
+
+<!-- v -->
+
+### 1T 级模型几秒换完权重：公开结果
+
+**去掉单点之后都是几秒；机器与口径不同，不能互相比**
+
+| 来源 | 规模 | 原来 | 之后 |
+|---|---|---|---|
+| Perplexity fabric-lib | Kimi-K2，256 → 128 张 GPU（FP8） | 未给 | **1.3 s** |
+| Prime Intellect | GLM-5.2，8 → 4 节点 | 86.1 s | **3.9 s** |
+| SGLang P2P | Kimi-K2 FP8，32 + 32 节点 | 53.3 s | **7.2 s** |
+| vLLM RDT | Kimi K2 bf16，32 + 16 节点 | 未给 | **7.53 s** |
+
+<aside class="notes" markdown="1">
+原文 /weight-sync-from-training-shards-to-inference-shards.html 五.5。fabric-lib 直接发给 FP8 推理侧，说明 verl v0.10.0 不支持只是还没有实现。传得够快之后，瓶颈转到让所有推理实例一致地暂停。
+</aside>
+
+<!-- v -->
+
+### FP8 块量化：scale 是权重的一部分
+
+![4 × 4 的权重按 2 × 2 分四块，每块除以自己的 scale](/img/in-post/weight-sync-fp8-block-scale.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /weight-sync-from-training-shards-to-inference-shards.html 六.1。e4m3 最大 448，scale = 块内最大绝对值 ÷ 448。漏传 scale 不报错，输出全是噪声。真实的块是 128 × 128，scale 约占万分之二。
 </aside>
 
 <!-- v -->
