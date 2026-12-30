@@ -89,7 +89,7 @@
    ]
   },
   {
-   "caption": "放回 A100：一个请求是一个 warp 的一条加载。11 KB ÷ 512 B ≈ 22 个 warp；32-bit 加载只有 128 B，要 88 个，超过每 SM 64 个 warp 的上限；每 warp 两条 128-bit 在飞，11 个就够。",
+   "caption": "放回 A100，以只读一个数组的 kernel 为例：一个请求是一个 warp 的一条加载。11 KB ÷ 512 B ≈ 22 个 warp；32-bit 加载只有 128 B，要 88 个，超过每 SM 64 个 warp 的上限；每 warp 两条 128-bit 在飞，11 个就够。",
    "show": [
     "real-0",
     "real-1",

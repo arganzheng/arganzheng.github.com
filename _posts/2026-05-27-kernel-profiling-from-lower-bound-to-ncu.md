@@ -420,7 +420,7 @@ warp 数不够，可以让每个 warp 手里在飞的读更多。上一篇算过
 
 16 个 warp 各有一条 512 字节的读在飞，合计 8 KB，最多喂到 73%。同样 16 个 warp，每个先连发 4 条互不依赖的读再用数据，合计 32 KB，就有近 3 倍余量。这叫提高**指令级并行**（Instruction-Level Parallelism，ILP）。对 vector add 这类只搬数据的 kernel，写法有两种：
 
-- **把读集中到前面**：循环里「读一个、用一个」改成「先读 4 个，再依次用」。展开循环并给指针加 `__restrict__` 后，编译器常常会自己这样排。
+- **把读集中到前面**：循环里「读一个、用一个」改成「先读 4 个，再依次用」。循环次数在编译时已知、指针又加了 `__restrict__` 时，编译器展开后会自己这样排；次数要到运行时才知道，就得自己写成先读后用，[下一篇](/memory-coalescing-and-elementwise-kernels.html#4-每个-warp-多发几条读)有编译结果。
 - **每条读多搬一些**：每个线程一次取 16 字节，而不是 2 或 4 字节。
 
 计算量大的 kernel 还有第三种办法：**边算边搬**。算这一块数据的同时，让硬件把下一块从显存搬进 shared memory，等待就藏在计算后面。Ampere 用 `cp.async` 指令，Hopper 用专门的硬件 TMA，[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)和[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)会写。

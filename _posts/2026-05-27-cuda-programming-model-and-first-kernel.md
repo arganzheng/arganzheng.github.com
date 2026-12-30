@@ -197,7 +197,7 @@ block 大小影响一个 SM 能同时放下多少线程：
 
 - **必须是 32 的倍数。** block 按 32 个线程一组切成 warp，不是 32 的倍数时最后一个 warp 有一部分 lane 空着（[本章第 5 节](#5-block-怎样切成-warp)）。
 - **128–256 是最常见的选择。** 上限是 1024。太小（比如 32）会让每个 SM 上驻留的 block 数触到每 SM 最多 32 个 block 的限制，从而无法填满每 SM 2048 线程的容量；太大则让 block 成为粗粒度的调度单位，寄存器和 shared memory 的分配也更难与 SM 的容量匹配。
-- **与 occupancy 的关系。** occupancy 是一个 SM 上实际驻留的 warp 数占上限 64 的比例（[《GPU 为什么这样设计》的「一个 SM 能驻留多少 warp」一节](/gpu-architecture-and-roofline.html#5-一个-sm-能驻留多少-warp)）。一个 SM 能同时驻留多少个 block，由寄存器（65536 个 / SM）、shared memory、最大 32 block/SM、最大 2048 线程/SM 四个上限中最紧的那个决定；block 大小是这个计算的输入之一，具体展开留给[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的[「grid-stride loop 与占用率」一章](/memory-coalescing-and-elementwise-kernels.html#四grid-stride-loop-与占用率)。
+- **与 occupancy 的关系。** occupancy 是一个 SM 上实际驻留的 warp 数占上限 64 的比例（[《GPU 为什么这样设计》的「一个 SM 能驻留多少 warp」一节](/gpu-architecture-and-roofline.html#5-一个-sm-能驻留多少-warp)）。一个 SM 能同时驻留多少个 block，由寄存器（65536 个 / SM）、shared memory、最大 32 block/SM、最大 2048 线程/SM 四个上限中最紧的那个决定；block 大小是这个计算的输入之一，具体展开留给[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的[「grid-stride loop 与占用率」一章](/memory-coalescing-and-elementwise-kernels.html#5-grid-stride-loopgrid-不必等于元素数)。
 
 对一维 elementwise kernel，从 256 开始就行。
 
