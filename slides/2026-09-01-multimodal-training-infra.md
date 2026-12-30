@@ -521,7 +521,7 @@ EMA：`_foreach_lerp_` 5.3 ms、diffusers 的 foreach 写法 10.7 ms，不到一
 
 **学生的梯度 = 教师与 fake 两个回答的差**
 
-![更新 fake 与更新学生，各走几次前向](/img/in-post/few-step-distillation-training-three-networks-two-updates.svg){: style="max-height: 440px"}
+![更新 fake 与更新学生，各走几次前向](/img/in-post/few-step-distillation-training-three-networks-two-updates.svg){: style="max-height: 405px"}
 
 更新 fake 5 次前向，更新学生 7 次；学生更新一次合计 27–44 次，是普通训练一步的 7–11 倍
 

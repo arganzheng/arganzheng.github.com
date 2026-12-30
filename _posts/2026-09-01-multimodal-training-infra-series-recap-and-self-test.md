@@ -27,7 +27,7 @@ updated: 2026-12-31
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：全系列的主线，每个方框是那一篇的结论
 flowchart TB
-    P01["<b>01 负载画像</b><br/>• 算量看梯度穿过多少层，不看多少参数在更新<br/>• 视频涨的是 attention"]
+    P01["<b>01 负载画像</b><br/>• 算量看梯度穿过多少层<br/>• 更新的参数少，算量不一定少<br/>• 视频涨的是 attention"]
     subgraph S1["第一段：数据（02–03）"]
         direction LR
         P02["<b>02 数据管线</b><br/>• 预先算好总省显存<br/>• 数据用一遍以上才省算力"]
