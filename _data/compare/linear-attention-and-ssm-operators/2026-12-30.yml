@@ -1,0 +1,89 @@
+# 改前 / 改后 for /versions/linear-attention-and-ssm-operators/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "拆成上、下两篇：总览与主线"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "上篇讲怎样算（递推式、prefill 与 decode 两套 kernel、怎样选），下篇讲状态怎样管（存放、回退、接入）。上篇开头放两篇合起来的主线图和分工表，再放本篇主线。"
+    why: "原来一篇回答两个问题：为什么要两套 kernel，状态被覆盖了怎么办。下篇只用到上篇的两样东西，切开后不用来回翻。"
+  - title: "上篇第三章第 2 节：块内为什么要解方程组"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "先拿两个 token 手算：u0 = 10，u1 = 20 − 0.3 × 10 = 17，新增图把逐 token 和方程组并排；再给一般形式和代码。"
+    why: "原来只有一句「满足下三角方程组」，要去另一篇才看得懂。"
+  - title: "上篇第三章第 4 节：先掩码再取指数"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "正文留结论、图和四条说明；块长 64 的实验、反向的问题、FLA 与 SSD 的写法移到附录第 2 节。"
+    why: "约 110 行的数值实验插在 prefill 主线中间。"
+  - title: "上篇第三章第 5 节：u 和 w 的数值例子"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "拆成「为什么拆、两个 token、代码」三小节，新增图：初始状态从 (0, 0) 换成 (4, 10)，u、w 不变，只重做一次乘法和减法。"
+    why: "只有公式，看不出「与状态无关」省掉了什么。"
+  - title: "上篇第三章第 6 节：prefill 的 Triton 版（新增）"
+    new: a5-new.webp
+    what: "新写三个 kernel：块内解方程组、沿块传状态、算输出，配 program 分工图、解释器对拍输出、和 FLA 的差别表。"
+    why: "核心问题是为什么要两套 kernel，原来自己写的 GPU 版只有 decode 一套。"
+  - title: "上篇第五章第 1 节：一批 token 怎样分到两套 kernel"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "分派表改成纯 prefill、纯 decode、混合三行；图重画：混合批的短卷积整批一次做完，之后才分两段。"
+    why: "四种情况挤在一格。原来还写错了：混合批里 decode 的短卷积用的是 causal_conv1d_fn，不是 causal_conv1d_update。"
+  - title: "上篇第五章第 2 节：每块开始时的状态"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "单独成一小节，新增图：第 5 步写数组 h，第 6 步各块各取一份；2050 个 token 是 33 块、33 MiB。对应表加一列「最小 Triton 版」。"
+    why: "第 6 步能并行靠的是这个数组，原来只有一句话。"
+  - title: "上篇第七章：选择规则与判断表"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "判断表补 SM110、SM120 和 gfx1151 三行；AMD 的规则单独成表；CPU 导入时换函数进提示块。"
+    why: "12.x 在满足条件时选 FlashInfer，gfx1151 选 HIP，原表没有，和正文的源码对不上。"
+  - title: "下篇第二章第 3 节：和 KV cache 共用块池"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "原第四章第 5 节和第八章第 4 节合并。先算 ⌈1,097,728 ÷ (64 × 2048)⌉ = 9，9 × 64 = 576，配对齐图，再看源码。加提示块：SGLang 默认给状态单开一个池。"
+    why: "同一件事讲了两遍，而且先看源码才看到算式。"
+  - title: "下篇第三章第 1 节：prefix caching 的五处配合"
+    old: a10-old.webp
+    new: a10-new.webp
+    what: "五条长句改成表：谁、做什么、源码在哪；「最后一段可以不切」单独说明，补上各套 kernel 的对齐粒度。"
+    why: "行号夹在句子里，五个角色混在一起。"
+  - title: "下篇第三章第 3 节：ReplaySSM 拆成五小节"
+    old: a11-old.webp
+    new: a11-new.webp
+    what: "拆成记什么、怎样重建、何时写回、省了多少、有哪些限制；重建用 R0 的数代一遍；省与花改成表；补 Kimi Linear、Kimi K3 的 RecoverSSM。"
+    why: "一节里放了五个问题；支持的模型列表漏了 KDA 一类。"
+removed:
+  - item: "开头直接给答案的引用块"
+    status: 合并
+    to: "两篇的小结与脚注"
+    why: "读者还没有背景。"
+  - item: "能按块的前提：Mamba-1 与 Mamba-2 的衰减形状（图与表）"
+    status: 挪走
+    to: "上篇附录第 1 节，第二章第 5 节留一句"
+    why: "反例，不影响往下读。"
+  - item: "先掩码再取指数的实验与两种 kernel 写法"
+    status: 挪走
+    to: "上篇附录第 2 节"
+    why: "数值陷阱，不在主线上。"
+  - item: "状态占多少字节"
+    status: 挪走
+    to: "下篇第二章第 1 节"
+    why: "讲的是存储，不是算法。"
+  - item: "「状态在显存里怎么放」与「和 KV cache 共用一个块池」"
+    status: 合并
+    to: "下篇第二章第 2、3 节"
+    why: "同一件事讲了两遍。"
+  - item: "autotune 要先跑一遍假输入、CPU 导入时把函数换掉、prefix caching 默认开不开"
+    status: 挪走
+    to: "原处的提示块"
+    why: "旁支。"
+  - item: "句中约 100 处源码行号"
+    status: 合并
+    to: "表的「源码」列和「源码位置」提示块；次要的只留文件名和函数名"
+    why: "打断阅读。"
+  - item: "旧的分派图（混合批里 decode 走 causal_conv1d_update）"
+    status: 删了
+    to: "上篇第五章第 1 节的新图"
+    why: "画错了。"
