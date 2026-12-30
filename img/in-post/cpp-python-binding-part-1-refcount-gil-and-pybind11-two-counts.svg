@@ -47,5 +47,5 @@
 <text class="num" x="702.0" y="95.96" text-anchor="middle">0</text>
 <text class="cellt" x="12" y="54">C++ 计数</text>
 <text class="cellt" x="12" y="96">Python 计数</text>
-<text class="tick" x="12" y="128">谁拿着 Python 对象</text>
+<text class="tick" x="12" y="128">谁持有 Python 对象</text>
 </svg>

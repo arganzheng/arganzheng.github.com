@@ -72,7 +72,7 @@ flowchart TB
 | 篇 | 回答的问题 | 读完能做的事 |
 |---|---|---|
 | 上篇（本文） | 宏展开后是什么？`TORCH_CHECK` 为什么必须是宏？ | 看懂一个陌生的宏；弄清自己读的是哪个条件编译分支 |
-| [下篇](/cpp-macros-part-2-static-registration-and-codegen.html) | `TORCH_LIBRARY` 没有人调用，为什么会执行？ | 登记自己的算子；算子找不到时，知道按什么顺序查 |
+| [下篇](/cpp-macros-part-2-static-registration-and-codegen.html) | `TORCH_LIBRARY` 没有人调用，为什么会执行？ | 注册自己的算子；算子找不到时，知道按什么顺序查 |
 
 Table: 宏与静态注册两篇的分工
 
@@ -456,7 +456,7 @@ flowchart TB
 
 选中的指针会缓存下来，之后的调用不再检测。
 
-`mul_stub` 不只有 CPU 的版本。同一个宏写在 `.cu` 文件里，nvcc 编译时会展开成另一个版本，登记的是 CUDA 的 kernel：
+`mul_stub` 不只有 CPU 的版本。同一个宏写在 `.cu` 文件里，nvcc 编译时会展开成另一个版本，注册的是 CUDA 的 kernel：
 
 ```cpp title="aten/src/ATen/native/cuda/BinaryMulKernel.cu（节选）"
 REGISTER_DISPATCH(mul_stub, &mul_kernel_cuda)
@@ -464,8 +464,8 @@ REGISTER_DISPATCH(mul_stub, &mul_kernel_cuda)
 
 所以 `mul_stub(device_type(), …)` 的第一个参数是设备：先按设备选，是 CPU 再按指令集选。找一个 stub 的 GPU 实现，就到 `aten/src/ATen/native/cuda/` 下搜 `REGISTER_DISPATCH(mul_stub`。
 
-> [!NOTE] AVX512 那一遍默认不登记
-> 编 `AVX512` 时，`REGISTER_DISPATCH` 登记的是空指针，这个 kernel 仍使用 `AVX2` 的版本。确实想用 AVX512 的 kernel，要改写成 `ALSO_REGISTER_AVX512_DISPATCH`。所以看到文件编了三遍，不能就认定它有 AVX512 版本。
+> [!NOTE] AVX512 那一遍默认不注册
+> 编 `AVX512` 时，`REGISTER_DISPATCH` 注册的是空指针，这个 kernel 仍使用 `AVX2` 的版本。确实想用 AVX512 的 kernel，要改写成 `ALSO_REGISTER_AVX512_DISPATCH`。所以看到文件编了三遍，不能就认定它有 AVX512 版本。
 
 > [!NOTE] Java 经验参照：谁来适配 CPU
 > Java 的字节码只有一份，JIT 在运行时看到 CPU 支持 AVX2，就生成 AVX2 的机器码。C++ 是提前编译好的，只能把各个版本都准备好，带着一起发布。

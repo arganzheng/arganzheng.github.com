@@ -293,8 +293,9 @@ Only what the repo does not show. Series are named by key.
   installed, npu misspells `infer`.
 - Python 16–17 share one small service with an unbounded retry queue: 16 (上) catches it with a test, 17 (下)
   finds it in the running process. 18 uses one project, `inference-service`, from declaration to image.
-- C++: seventeen body posts numbered continuously, recap is 18. Four parts in the overview / recap / deck: read and
-  compile (01–03), inside an operator (04–08), plugged into the running system (09–14), safe to change (15–17).
+- C++: seventeen body posts numbered continuously, recap is 18. Six parts in the overview / recap / deck,
+  named after language topics: 语法与编译模型 (01–03), 对象与所有权 (04–05), 泛型、多态与静态注册 (06–10), 并发 (11–12),
+  与 Python 互操作 (13–14), 工具链 (15–17).
   Every post goes small runnable example → real source → how to read the errors.
 - C++ ownership of topics: 02 owns symbols, linking and loading; 03 libraries and CMake targets; 05 reference counts;
   06 dtype dispatch; 08 the Dispatcher table; 10 static registration; 11 locks and atomics; 12 TLS, guards,

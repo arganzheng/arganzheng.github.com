@@ -9,7 +9,7 @@ date: 2026-02-16 18:00:00
 updated: 2026-12-30
 ---
 
-[上篇](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)讲清了一次调用里发生的事：参数转进去，放开 GIL 计算，结果转回来，计数一个不差。那些例子有个共同的前提：扩展在哪里编译，就在哪里运行。
+[上篇](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)讲清了一次调用里发生的事：参数转进去，释放 GIL 计算，结果转回来，计数一个不差。那些例子有个共同的前提：扩展在哪里编译，就在哪里运行。
 
 真实的情况往往不是这样。扩展在一台机器上编译，打成 wheel，装到别人的环境里，那边的 PyTorch、Python、系统库都可能是另一个版本。本篇接着讲这一半：**编译好的 `.so` 换个环境，为什么会坏，怎样少坏**。先看一次真实的失败。一个只有一行的算子，用 PyTorch 2.14.0 编译，拿到 2.11.0 里加载：
 
@@ -394,7 +394,7 @@ Table: 扩展能正常工作的条件
 // 写法一：一个 Python 函数，恰好用 C++ 实现
 PYBIND11_MODULE(my_ext, m) { m.def("scale", &scale); }           // my_ext.scale(t, 2.0)
 
-// 写法二：向 PyTorch 登记一个算子
+// 写法二：向 PyTorch 注册一个算子
 TORCH_LIBRARY(myops, m) { m.def("scale(Tensor x, float alpha) -> Tensor", &scale); }
                                                                  // torch.ops.myops.scale(t, 2.0)
 ```
@@ -601,13 +601,13 @@ REGISTER_EXTENSION(_C_stable_libtorch)
 %% 图：一次 Python 调用穿过 Python / C++ 边界的全链，与扩展 .so 要匹配的三层 ABI
 flowchart TB
     OBJ["<b>Python 对象 torch.Tensor（上篇第三、六章）</b><br/>内存里是 THPVariable：PyObject 头部 + at::Tensor cdata"]
-    IN["<b>入口：参数转换（上篇第四章）</b><br/>• pybind11 的 type_caster，或 C API 手写的解析<br/>• PyObject* → at::Tensor，全程拿着 GIL"]
-    REL["<b>gil_scoped_release（上篇第五章）</b><br/>进 kernel 前放开 GIL，离开作用域时拿回"]
+    IN["<b>入口：参数转换（上篇第四章）</b><br/>• pybind11 的 type_caster，或 C API 手写的解析<br/>• PyObject* → at::Tensor，全程持有 GIL"]
+    REL["<b>gil_scoped_release（上篇第五章）</b><br/>进 kernel 前释放 GIL，离开作用域时重新获取"]
     K["<b>Dispatcher → C++ kernel（上篇第八章）</b><br/>只见 at::Tensor / IValue，不碰任何 PyObject"]
-    OUT["<b>出口：包装返回值、翻译异常（上篇第四、六章）</b><br/>• THPVariable_Wrap：at::Tensor → PyObject*<br/>• C++ 异常 → 登记 Python 异常，返回空指针"]
+    OUT["<b>出口：包装返回值、翻译异常（上篇第四、六章）</b><br/>• THPVariable_Wrap：at::Tensor → PyObject*<br/>• C++ 异常 → 设置 Python 异常，返回空指针"]
     RET["<b>回到 Python</b><br/>得到新的 torch.Tensor，或看到一个 Python 异常"]
     TI["<b>TensorImpl（上篇第七章）</b><br/>• 在 C++ 堆上，有自己的引用计数<br/>• pyobj_slot_ 记着对应的 Python 对象"]
-    OBJ -- "进入扩展，此时拿着 GIL" --> IN
+    OBJ -- "进入扩展，此时持有 GIL" --> IN
     IN --> REL
     REL --> K
     K -- "返回 at::Tensor，或 throw" --> OUT
@@ -626,7 +626,7 @@ flowchart TB
 
 - **写一个模块**：[上篇](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)从 C API 的五段开始，再看 pybind11 怎样从函数的类型生成它们。
 - **计数不乱**：三种引用约定，用 `py::object` 交给析构函数去减。
-- **不挡住别人**：参数转成 C++ 类型之后放开 GIL，放开后不碰 Python 对象。
+- **不挡住别人**：参数转成 C++ 类型之后释放 GIL，释放后不碰 Python 对象。
 - **`Tensor` 过边界**：进去 3 次转换，出来 2 次，只动指针；C++ 计数 1 → 2 时替 Python 对象加一，2 → 1 时减一。
 - **换个环境还能加载**：本篇的内容，内存布局、符号名、系统库、Python 标签都要对得上。
 - **少依赖一点**：`TORCH_LIBRARY` 加 abi3，不挑 Python；stable ABI，不挑 PyTorch。

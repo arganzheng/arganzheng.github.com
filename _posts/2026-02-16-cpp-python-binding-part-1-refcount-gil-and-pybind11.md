@@ -30,7 +30,7 @@ static PyObject * THPVariable_contiguous(PyObject* self, PyObject* args, PyObjec
 ```
 
 - 参数和返回值都是 `PyObject*`，这是什么？一个 `Tensor` 怎么变成它？[^q0]
-- `gil_scoped_release` 放开了什么？放开之后，为什么还能用 `self`？[^q1]
+- `gil_scoped_release` 释放了什么？释放之后，为什么还能用 `self`？[^q1]
 - `HANDLE_TH_ERRORS` 和 `END_HANDLE_TH_ERRORS` 夹住整个函数，防的是什么？[^q2]
 - `Tensor` 在 Python 和 C++ 两边都有引用计数，谁说了算？[^q3]
 
@@ -51,7 +51,7 @@ flowchart TB
     subgraph UP["上篇：一次调用里发生什么，怎样不泄漏、不死锁、不崩溃"]
         direction TB
         A1["<b>写一个能 import 的模块</b><br/>• 参数从 PyObject* 转进来，结果转回去<br/>• 先用 C API 手写，再用 pybind11 生成"]
-        A2["<b>调用时的规矩</b><br/>• 引用计数：谁拿着，谁负责减<br/>• GIL：计算时放开，碰 Python 对象前拿回<br/>• 异常：C++ 的 throw 变成 Python 的 raise"]
+        A2["<b>调用时的规矩</b><br/>• 引用计数：谁持有，谁负责减<br/>• GIL：计算时释放，碰 Python 对象前重新获取<br/>• 异常：C++ 的 throw 变成 Python 的 raise"]
         A3["<b>Tensor 怎样穿过边界</b><br/>• Python 对象里装着一个 at::Tensor<br/>• 两边各有一个计数，怎样联动<br/>• 一次 torch.ops 调用的完整路径"]
         A1 -- "不泄漏，不卡住" --> A2
         A2 -- "用在 Tensor 上" --> A3
@@ -73,25 +73,25 @@ flowchart TB
 
 | 篇 | 回答的问题 | 读完能做的事 |
 |---|---|---|
-| 上篇（本文） | 一个 `Tensor` 进到 C++ 再回来，经过几次转换，计数和 GIL 怎样变化？ | 写一个能 `import` 的扩展；判断一个 `PyObject*` 要不要减计数；知道什么时候放开 GIL |
+| 上篇（本文） | 一个 `Tensor` 进到 C++ 再回来，经过几次转换，计数和 GIL 怎样变化？ | 写一个能 `import` 的扩展；判断一个 `PyObject*` 要不要减计数；知道什么时候释放 GIL |
 | [下篇](/cpp-python-binding-part-2-abi.html) | 编译通过了，为什么 `import` 时才报 `undefined symbol`？ | 看懂加载时的报错，按顺序排查；知道哪种写法不用每个版本都重编 |
 
 Table: 与 Python 之间两篇的分工
 
 ### 2. 本篇主线
 
-不管用什么工具，从 Python 调一次 C++ 都是三步：**把参数转过去，算，把结果转回来**。转换时要数清引用计数，计算时要放开 GIL。本篇先用整数把这三步做一遍，再换成 `Tensor`。
+不管用什么工具，从 Python 调一次 C++ 都是三步：**把参数转过去，算，把结果转回来**。转换时要数清引用计数，计算时要释放 GIL。本篇先用整数把这三步做一遍，再换成 `Tensor`。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：本篇主线：先用整数把调用跑通，再学两条规矩，最后换成 Tensor
 flowchart TB
-    subgraph CALL["先用整数把调用跑通：转换参数、数清计数、放开 GIL（第二至五章）"]
+    subgraph CALL["先用整数把调用跑通：转换参数、数清计数、释放 GIL（第二至五章）"]
         direction TB
         C2["<b>一个能 import 的模块（第二章）</b><br/>• 同一个 add：C API 五段，pybind11 一行<br/>• 两种常见的报错"]
         C3["<b>PyObject 与引用计数（第三章）</b><br/>• 每个 Python 对象开头都是同样的 16 字节<br/>• 三种约定：这个计数算在谁头上<br/>• 记错了，会泄漏或者崩溃"]
         C4["<b>pybind11（第四章）</b><br/>• type_caster：两个方向的类型转换<br/>• 重载：先注册的先试<br/>• 绑定类；C++ 异常变成 Python 异常"]
-        C5["<b>GIL（第五章）</b><br/>• 计算前放开，放开后不能碰 Python 对象<br/>• C++ 线程回调 Python，要先拿回<br/>• 两把锁怎样造成死锁"]
+        C5["<b>GIL（第五章）</b><br/>• 计算前释放，释放后不能碰 Python 对象<br/>• C++ 线程回调 Python，要先重新获取<br/>• 两把锁怎样造成死锁"]
         C2 -- "PyObject* 是什么" --> C3
         C3 -- "让 C++ 自动数" --> C4
         C4 -- "算得久，别挡住别的线程" --> C5
@@ -99,8 +99,8 @@ flowchart TB
     subgraph TENSOR["再换成 Tensor：两边各有一个对象、一个计数，怎样配合（第六至八章）"]
         direction TB
         C6["<b>torch.Tensor 的内存（第六章）</b><br/>• THPVariable：Python 头部 + 一个 at::Tensor<br/>• 包装、取出、释放各做什么<br/>• 为什么不用 pybind11 绑定"]
-        C7["<b>两个计数怎样联动（第七章）</b><br/>• del t 之后，C++ 还拿着，对象要留住<br/>• 1 变 2 时加，2 变 1 时减<br/>• 进阶：循环引用"]
-        C8["<b>一次 torch.ops 调用（第八章）</b><br/>• 拿着 GIL 转参数，放开 GIL 跑算子<br/>• 拿回 GIL，把结果包装成 Python 对象<br/>• 回答核心问题：转换、计数、GIL 逐步对上"]
+        C7["<b>两个计数怎样联动（第七章）</b><br/>• del t 之后，C++ 还持有，对象要留住<br/>• 1 变 2 时加，2 变 1 时减<br/>• 进阶：循环引用"]
+        C8["<b>一次 torch.ops 调用（第八章）</b><br/>• 持有 GIL 转参数，释放 GIL 跑算子<br/>• 重新获取 GIL，把结果包装成 Python 对象<br/>• 回答核心问题：转换、计数、GIL 逐步对上"]
         C6 -- "两边各有一个计数" --> C7
         C7 -- "合起来走一遍" --> C8
     end
@@ -118,7 +118,7 @@ flowchart TB
 - **一个能 `import` 的模块**：同一个 `add`，手写五段，pybind11 写一行（[第二章](#二一个能-import-的模块)）。
 - **引用计数**：三种约定，记错了会泄漏或者崩溃（[第三章](#三pyobject-与引用计数)）。
 - **pybind11**：转换代码从函数的参数类型生成（[第四章](#四pybind11类型转换重载与异常)）。
-- **GIL**：计算时放开，放开后不能碰 Python 对象（[第五章](#五gil什么时候放开什么时候拿回)）。
+- **GIL**：计算时释放，释放后不能碰 Python 对象（[第五章](#五gil什么时候释放什么时候重新获取)）。
 - **`torch.Tensor` 的内存**：一个 Python 对象，里面装着一个 `at::Tensor`（[第六章](#六thpvariabletorchtensor-在内存里的样子)）。
 - **两个计数的联动**：`del t` 之后对象为什么还在（[第七章](#七两个引用计数怎样联动)）。
 - **一次 `torch.ops` 调用**：把前面的内容串起来（[第八章](#八一次-torchops-调用的完整路径)）。
@@ -130,7 +130,7 @@ flowchart TB
 | 二 | 一个能 `import` 的模块 | C API 的五段、pybind11 的一行、两种常见报错 |
 | 三 | `PyObject` 与引用计数 | 对象头部、三种引用约定、泄漏与崩溃、自动管理 |
 | 四 | pybind11 | `py::object`、`type_caster`、重载、默认参数、类、异常 |
-| 五 | GIL | 放开与拿回、不能碰什么、C++ 线程回调 Python、死锁、没有 GIL 的 Python |
+| 五 | GIL | 释放与重新获取、不能碰什么、C++ 线程回调 Python、死锁、没有 GIL 的 Python |
 | 六 | `THPVariable` | 内存布局、`Wrap` 与 `Unpack`、释放、为什么不用 pybind11 |
 | 七 | 两个引用计数 | 1 变 2 时加、2 变 1 时减；循环引用（进阶） |
 | 八 | 一次 `torch.ops` 调用 | 五次转换、计数、GIL 的完整过程 |
@@ -237,7 +237,7 @@ ImportError: dynamic module does not define module export function (PyInit_wrong
 
 在 C 的层面，任何 Python 对象，不管是整数、列表还是 `torch.Tensor`，开头都是同样的两个字段：
 
-- **`ob_refcnt`**：引用计数，现在有几处拿着它。减到 0 就释放。
+- **`ob_refcnt`**：引用计数，现在有几处持有它。减到 0 就释放。
 - **`ob_type`**：指向它的类型，解释器靠它知道这是一个整数还是一个列表。
 
 自己定义的类型，也是先放这两个字段，再接自己的数据。`torch.Tensor` 就是这样一个结构体：
@@ -311,7 +311,7 @@ Py_DECREF(list): list is gone      refcount = 1
 Table: C API 的三种引用约定
 
 > [!TIP] Java 经验参照：JNI 的 local 与 global reference
-> 看起来也是「临时用」和「长期拿着」两类，但不能直接对应。JNI 的 local reference 由 JVM 登记，native 方法返回之前，对象一定还在，返回时自动释放。Python 的借用只是一个没有加过计数的指针，**不保证对象还在**；新引用也不会自动释放，每一个都要有人去减。
+> 看起来也是「临时用」和「长期持有」两类，但不能直接对应。JNI 的 local reference 由 JVM 登记，native 方法返回之前，对象一定还在，返回时自动释放。Python 的借用只是一个没有加过计数的指针，**不保证对象还在**；新引用也不会自动释放，每一个都要有人去减。
 
 PyTorch 把一组 `Tensor` 转成 Python 列表，用的就是「新引用 + 接管」：
 
@@ -340,9 +340,9 @@ static PyObject* leaky(PyObject*, PyObject*) {
 }
 ```
 
-用 `sys.getrefcount` 对比，正常的函数返回的对象是 2（变量一个，`getrefcount` 自己的参数一个），`leaky` 返回的是 3。多出来的那一个没有主人，永远减不掉。程序不报错，只是内存只增不减。
+用 `sys.getrefcount` 对比，正常的函数返回的对象是 2（变量一个，`getrefcount` 自己的参数一个），`leaky` 返回的是 3。多出来的那一个没有所有者，永远减不掉。程序不报错，只是内存只增不减。
 
-**多减一次，程序崩溃。** 计数提前到 0，对象被释放，别处还拿着它的地址。表现是 `Segmentation fault`，没有 Python 的错误信息，而且往往不在出错的那一行，要等下一次有人用到这块内存才崩。用 `python -X faulthandler` 运行，至少能看到崩溃时停在哪一行 Python 代码。
+**多减一次，程序崩溃。** 计数提前到 0，对象被释放，别处还持有它的地址。表现是 `Segmentation fault`，没有 Python 的错误信息，而且往往不在出错的那一行，要等下一次有人用到这块内存才崩。用 `python -X faulthandler` 运行，至少能看到崩溃时停在哪一行 Python 代码。
 
 > [!TIP] 有些对象的计数大得离谱
 > 从 Python 3.12 起，`None`、`True`、小整数这类对象永远不会释放，计数是一个固定的大数，加减对它们不起作用。所以上面的例子用 `123456789`，不用 `1`。
@@ -585,7 +585,7 @@ py::class_<Tensor>(m, "Tensor")
 
 创建一个实例时，会有两块内存：一块是 Python 对象，一块是堆上的 C++ 对象。前者里面放着一个智能指针，指向后者，pybind11 叫它 **holder**，默认是 `std::unique_ptr<T>`。Python 对象释放，holder 析构，C++ 对象跟着释放。
 
-如果 C++ 那边也要拿着这个对象，就把 holder 换成有引用计数的，写在第二个模板参数里：
+如果 C++ 那边也要持有这个对象，就把 holder 换成有引用计数的，写在第二个模板参数里：
 
 ```cpp title="换 holder"
 py::class_<Session, std::shared_ptr<Session>>(m, "Session");
@@ -607,7 +607,7 @@ PYBIND11_DECLARE_HOLDER_TYPE(T, c10::intrusive_ptr<T>, true)
 
 ### 7. 异常：C++ 的 `throw` 变成 Python 的 `raise`
 
-Python 解释器是 C 程序，不认识 C++ 异常。异常如果飞出绑定函数，进程就直接终止。所以必须在边界上接住，换成 C API 的办法报告：先用 `PyErr_SetString` 登记一个 Python 异常，再返回 `nullptr`。
+Python 解释器是 C 程序，不认识 C++ 异常。异常如果飞出绑定函数，进程就直接终止。所以必须在边界上接住，换成 C API 的办法报告：先用 `PyErr_SetString` 设置一个 Python 异常，再返回 `nullptr`。
 
 pybind11 已经替你做好了：
 
@@ -680,14 +680,14 @@ sequenceDiagram
 
 C++ 异常只在右边三列之间传播，回到解释器的那条箭头是普通的返回值。
 
-**反方向也有同样的问题**：C++ 调用 Python 函数，用的是 `PyObject_Call`，Python 那边抛了异常，C++ 只会得到一个 `nullptr`。pybind11 写 `callback(1, 2)` 时替你检查，失败就抛出 C++ 异常 `py::error_already_set`。这个异常带着原来的 Python 异常，如果没人处理，一路传回边界，会原样还给 Python。PyTorch 里手写 C API 的地方，对应的类型叫 `python_error`。它可能穿过放开了 GIL 的代码，所以拷贝和析构时会自己去拿 GIL。
+**反方向也有同样的问题**：C++ 调用 Python 函数，用的是 `PyObject_Call`，Python 那边抛了异常，C++ 只会得到一个 `nullptr`。pybind11 写 `callback(1, 2)` 时替你检查，失败就抛出 C++ 异常 `py::error_already_set`。这个异常带着原来的 Python 异常，如果没人处理，一路传回边界，会原样还给 Python。PyTorch 里手写 C API 的地方，对应的类型叫 `python_error`。它可能穿过释放了 GIL 的代码，所以拷贝和析构时会自己去获取 GIL。
 
 同样的道理，C++ 异常也不能飞出 `extern "C"` 的回调函数，因为调用它的往往是 C 代码。析构函数和标了 `noexcept` 的函数也不行，异常一飞出来，进程就终止。
 
 > [!TIP] Java 经验参照：ThrowNew 与 ExceptionCheck
-> JNI 也不允许 C++ 异常飞出 native 方法，要用 `env->ThrowNew` 登记，再正常返回；调回 Java 之后要用 `ExceptionCheck` 检查。Python 这边是同一套规矩，只是两步都有人替你写好了。
+> JNI 也不允许 C++ 异常飞出 native 方法，要用 `env->ThrowNew` 设置异常，再正常返回；调回 Java 之后要用 `ExceptionCheck` 检查。Python 这边是同一套规矩，只是两步都有人替你写好了。
 
-## 五、GIL：什么时候放开，什么时候拿回
+## 五、GIL：什么时候释放，什么时候重新获取
 
 ### 1. 为什么要有这把锁
 
@@ -695,14 +695,14 @@ C++ 异常只在右边三列之间传播，回到解释器的那条箭头是普�
 
 它在 Python 线程之间怎样交接，[《并发：线程与进程》](/python-concurrency-threads-and-processes.html)讲过。写 C++ 扩展时要记住的是：**从 Python 调进来时，GIL 已经在你手里；你不放，别的 Python 线程就都停着。**
 
-### 2. 放开：`gil_scoped_release`
+### 2. 释放：`gil_scoped_release`
 
 用睡 300 毫秒代替一次耗时的计算，两个版本只差一行：
 
 ```cpp title="gil.cpp（节选）"
 void hold() { compute(); }
 void release() {
-  py::gil_scoped_release no_gil;         // 构造时放开，析构时拿回
+  py::gil_scoped_release no_gil;         // 构造时释放，析构时重新获取
   compute();
 }
 ```
@@ -715,10 +715,10 @@ void release() {
 class gil_scoped_release {
 public:
     explicit gil_scoped_release(bool disassoc = false) {
-        tstate = PyEval_SaveThread();        // 放开
+        tstate = PyEval_SaveThread();        // 释放
     }
     ~gil_scoped_release() {
-        PyEval_RestoreThread(tstate);        // 拿回，拿不到就等
+        PyEval_RestoreThread(tstate);        // 重新获取，获取不到就等
     }
 private:
     PyThreadState *tstate;
@@ -727,16 +727,16 @@ private:
 
 不用 pybind11 的代码里，会看到一对宏 `Py_BEGIN_ALLOW_THREADS` / `Py_END_ALLOW_THREADS`，展开后就是这两个函数。
 
-该放开的有三种情况：
+该释放的有三种情况：
 
-- **算得久**。一次矩阵乘法可能几十毫秒，不放开，主进程里的其他线程（日志、监控、DataLoader 的 `pin_memory` 线程）都停着。
-- **会等待**。等 GPU、等网络、等另一个线程。如果对方要先拿到 GIL 才能往下走，不放开就是死锁。
-- **释放很大的内存**。PyTorch 释放一个 `torch.Tensor` 时，专门先放开 GIL 再释放数据，因为归还一大块 mmap 的内存可能要几毫秒。
+- **算得久**。一次矩阵乘法可能几十毫秒，不释放，主进程里的其他线程（日志、监控、DataLoader 的 `pin_memory` 线程）都停着。
+- **会等待**。等 GPU、等网络、等另一个线程。如果对方要先获取到 GIL 才能往下走，不释放就是死锁。
+- **释放很大的内存**。PyTorch 释放一个 `torch.Tensor` 时，专门先释放 GIL 再释放数据，因为归还一大块 mmap 的内存可能要几毫秒。
 
 > [!NOTE] 不知道会在哪个线程上释放
-> 一个 C++ 对象被两边共用，最后一次释放可能发生在 Python 线程，也可能在 C++ 线程，事先不知道手里有没有 GIL。PyTorch 的 `torch::impl::destroy_without_gil<T>` 专门用作 `shared_ptr` 的删除器：先看有没有拿着 GIL，拿着就放开，再 `delete`。
+> 一个 C++ 对象被两边共用，最后一次释放可能发生在 Python 线程，也可能在 C++ 线程，事先不知道手里有没有 GIL。PyTorch 的 `torch::impl::destroy_without_gil<T>` 专门用作 `shared_ptr` 的删除器：先看是否持有 GIL，持有就释放，再 `delete`。
 
-PyTorch 为每个 `Tensor` 方法生成的 `dispatch_xxx`，第一行都是它。`torch.ops` 的入口也是，前后各转换一次，中间放开：
+PyTorch 为每个 `Tensor` 方法生成的 `dispatch_xxx`，第一行都是它。`torch.ops` 的入口也是，前后各转换一次，中间释放：
 
 ```cpp title="torch/csrc/jit/python/pybind_utils.cpp（裁短）"
   auto [found_op, stack] = getOpWithStack(operations, args, kwargs);   // 持有 GIL：转换参数
@@ -750,19 +750,19 @@ PyTorch 为每个 `Tensor` 方法生成的 `dispatch_xxx`，第一行都是它�
 放到时间轴上，中间那段正是别的 Python 线程能跑的时候：
 
 ```mermaid
-%% 图：一次 torch.ops 调用里 GIL 的交接：中间算子执行的那段，其他 Python 线程拿到 GIL 继续运行
+%% 图：一次 torch.ops 调用里 GIL 的交接：中间算子执行的那段，其他 Python 线程获取到 GIL 继续运行
 sequenceDiagram
     participant M as 调用 torch.ops 的线程
     participant G as GIL
     participant W as 另一个 Python 线程
     Note over M: 持 GIL：getOpWithStack 把 Python 参数转成 IValue 栈
     M->>G: gil_scoped_release 构造：PyEval_SaveThread 交出 GIL
-    G->>W: W 拿到 GIL，继续执行 Python 字节码
+    G->>W: W 获取到 GIL，继续执行 Python 字节码
     Note over M: 不持 GIL：Dispatcher 跑算子，可能几十毫秒
     M->>G: 守卫析构：PyEval_RestoreThread 请求 GIL
     G->>W: 切换间隔到期，要求 W 让出
     W->>G: W 交还 GIL
-    G->>M: M 拿回 GIL
+    G->>M: M 重新获取 GIL
     Note over M: 持 GIL：createPyObjectForStack 把结果转回 Python 对象
 ```
 
@@ -772,18 +772,18 @@ sequenceDiagram
 m.def("release", &compute, py::call_guard<py::gil_scoped_release>());
 ```
 
-pybind11 会先转换好参数再放开，拿回之后才转换返回值。
+pybind11 会先转换好参数再释放，重新获取之后才转换返回值。
 
-### 3. 放开之后不能碰什么
+### 3. 释放之后不能碰什么
 
-放开之后，这个线程不能再碰任何 Python 对象，连加减计数都不行。最容易踩的坑是看不见的那次减一：
+释放之后，这个线程不能再碰任何 Python 对象，连加减计数都不行。最容易踩的坑是看不见的那次减一：
 
 ```cpp title="gil.cpp：bad"
 void bad(py::object arg) {
   py::gil_scoped_release no_gil;
   py::object obj = std::move(arg);
   compute();
-}                                        // 先析构 obj：减计数，可这时 GIL 还没拿回来
+}                                        // 先析构 obj：减计数，可这时 GIL 还没重新获取
 ```
 
 局部变量按声明的逆序析构。`obj` 后声明，先析构，那时 `no_gil` 还在。pybind11 能查出来，进程直接终止：
@@ -794,22 +794,22 @@ pybind11::handle::dec_ref() is being called while the GIL is either not held or 
 The failing pybind11::handle::dec_ref() call was triggered on a list object.
 ```
 
-编译时定义了 `NDEBUG`（CMake 的 Release 模式就会定义），这个检查就没有了，换成偶尔出现的崩溃。改法是给放开的那一段单独加一层花括号，`py::object` 都放在外面：
+编译时定义了 `NDEBUG`（CMake 的 Release 模式就会定义），这个检查就没有了，换成偶尔出现的崩溃。改法是给释放的那一段单独加一层花括号，`py::object` 都放在外面：
 
 ```cpp title="正确的写法"
 void good(py::object obj) {
   {
     py::gil_scoped_release no_gil;
     compute();
-  }                                      // 先拿回 GIL
+  }                                      // 先重新获取 GIL
 }                                        // 再析构 obj
 ```
 
-**那么开头的 `dispatch_contiguous`，放开之后为什么能用 `self`？** `self` 是 `const Tensor&`，引用的是 `THPVariable` 里的 `cdata`。这块内存虽然在 Python 对象里，但它是一个 C++ 对象，读它不需要动 `ob_refcnt`。而且调用方的 Python 代码还拿着这个 `Tensor`，调用没返回，它就不会被释放。
+**那么开头的 `dispatch_contiguous`，释放之后为什么能用 `self`？** `self` 是 `const Tensor&`，引用的是 `THPVariable` 里的 `cdata`。这块内存虽然在 Python 对象里，但它是一个 C++ 对象，读它不需要动 `ob_refcnt`。而且调用方的 Python 代码还持有这个 `Tensor`，调用没返回，它就不会被释放。
 
-规则可以这样记：**先把要用的东西全部转成 C++ 类型，再放开。**
+规则可以这样记：**先把要用的东西全部转成 C++ 类型，再释放。**
 
-### 4. 拿回：C++ 线程调用 Python
+### 4. 重新获取：C++ 线程调用 Python
 
 反过来，一个 C++ 自己启动的线程想调 Python 函数，手里没有 GIL，要先拿：
 
@@ -817,19 +817,19 @@ void good(py::object obj) {
 void call_from_thread(py::function callback) {
   std::thread t([&callback] {
     compute();
-    py::gil_scoped_acquire gil;                 // 先拿 GIL
+    py::gil_scoped_acquire gil;                 // 先获取 GIL
     callback("hello from a C++ thread");
   });
-  py::gil_scoped_release no_gil;                // 等的时候放开，否则那个线程永远拿不到
+  py::gil_scoped_release no_gil;                // 等的时候释放，否则那个线程永远拿不到
   t.join();
 }
 ```
 
-两行都不能少。少了 `gil_scoped_acquire`，是没有锁就碰 Python 对象；少了 `gil_scoped_release`，主线程拿着 GIL 等 `t`，`t` 等 GIL，两边都不动。
+两行都不能少。少了 `gil_scoped_acquire`，是没有锁就碰 Python 对象；少了 `gil_scoped_release`，主线程持有 GIL 等 `t`，`t` 等 GIL，两边都不动。
 
-`gil_scoped_acquire` 可以嵌套，已经拿着 GIL 时再构造一个也没有问题。不确定现在有没有 GIL，直接写上就行。
+`gil_scoped_acquire` 可以嵌套，已经持有 GIL 时再构造一个也没有问题。不确定现在有没有 GIL，直接写上就行。
 
-还要留意异常。`callback` 里抛出的 Python 异常，到了 C++ 这边是 `py::error_already_set`。它要是飞出线程函数，整个进程就终止了。这个例子为了短没有处理，真实的代码要在 `gil` 还在的时候就用 `try` / `catch` 接住，因为读取异常的内容也要拿着 GIL。
+还要留意异常。`callback` 里抛出的 Python 异常，到了 C++ 这边是 `py::error_already_set`。它要是飞出线程函数，整个进程就终止了。这个例子为了短没有处理，真实的代码要在 `gil` 还在的时候就用 `try` / `catch` 接住，因为读取异常的内容也要持有 GIL。
 
 vLLM 的 sleep 模式里有一处真实的例子。它替换了 PyTorch 的显存分配函数，分配显存时要通知 Python，而分配可能发生在任何地方，也不知道当时有没有 GIL，于是先拿再说。这个文件用的是 C API，拿和放要手工配对：
 
@@ -842,20 +842,20 @@ vLLM 的 sleep 模式里有一处真实的例子。它替换了 PyTorch 的显�
 
   if (!py_result) {
     PyErr_Print();
-    PyGILState_Release(gstate);      // 提前返回，也要先放开
+    PyGILState_Release(gstate);      // 提前返回，也要先释放
     return nullptr;
   }
 
   PyGILState_Release(gstate);
 ```
 
-中间那个提前返回也要记得放开，漏掉一处就会卡死整个进程。用守卫就没有这个问题。
+中间那个提前返回也要记得释放，漏掉一处就会卡死整个进程。用守卫就没有这个问题。
 
 > [!NOTE] 进程退出时
 > C++ 的全局对象可能比解释器活得更久。它们析构时如果还要减 Python 的计数，解释器已经不在了。PyTorch 的做法是先问 `Py_IsInitialized()`，已经关闭就什么都不做，宁可不减。
 
 > [!TIP] Java 经验参照：AttachCurrentThread
-> JNI 里，C++ 自己的线程要先 `AttachCurrentThread` 才能调 Java，`gil_scoped_acquire` 也会为新线程做类似的登记。不同的是，附着之后的 Java 线程互不影响；而拿着 GIL 时，别的 Python 线程都停着，所以这一段要尽量短。
+> JNI 里，C++ 自己的线程要先 `AttachCurrentThread` 才能调 Java，`gil_scoped_acquire` 也会为新线程做类似的登记。不同的是，附着之后的 Java 线程互不影响；而持有 GIL 时，别的 Python 线程都停着，所以这一段要尽量短。
 
 ### 5. 两把锁的死锁
 
@@ -874,9 +874,9 @@ flowchart TB
     TB -.->|"等待 lock(m)"| MU
 ```
 
-粗线是已经拿着的，虚线是在等的，连成一圈，谁也动不了。
+粗线是已经持有的，虚线是在等的，连成一圈，谁也动不了。
 
-办法和其他多把锁的情形一样，固定顺序：**先拿 GIL，再拿 C++ 的锁**。已经拿着 C++ 的锁又要回调 Python，就先放开 C++ 的锁。线程 B 在等 C++ 的锁之前先放开 GIL，也能打破这个圈。
+办法和其他多把锁的情形一样，固定顺序：**先获取 GIL，再获取 C++ 的锁**。已经持有 C++ 的锁又要回调 Python，就先释放 C++ 的锁。线程 B 在等 C++ 的锁之前先释放 GIL，也能打破这个圈。
 
 比起普通的锁，GIL 更容易让人中招，因为它常常是隐式的：析构一个 `py::object`、写一条转发到 Python 的日志，都在要它。
 
@@ -886,8 +886,8 @@ flowchart TB
 
 从 3.13 起，CPython 另有一种不带 GIL 的构建（free-threaded，可执行文件叫 `python3.14t`）。规则要说得更准确一些：
 
-- **碰 Python 对象的条件，是这个线程已经附着（attached）到解释器**。普通构建里，附着就是拿着 GIL，两者是一回事。没有 GIL 的构建里，多个线程可以同时附着，但没附着的线程仍然不能碰。
-- 所以 **`gil_scoped_release` 和 `gil_scoped_acquire` 照样要写**。长时间计算不放开，垃圾回收要让所有线程停下来时，就得等你。
+- **碰 Python 对象的条件，是这个线程已经附着（attached）到解释器**。普通构建里，附着就是持有 GIL，两者是一回事。没有 GIL 的构建里，多个线程可以同时附着，但没附着的线程仍然不能碰。
+- 所以 **`gil_scoped_release` 和 `gil_scoped_acquire` 照样要写**。长时间计算不释放，垃圾回收要让所有线程停下来时，就得等你。
 - 原来靠 GIL 保护的 C++ 数据，比如一个全局的 `std::vector`，现在要自己加锁。
 
 扩展要声明自己支持，否则一导入，解释器就会重新打开 GIL，并打印一条警告：
@@ -966,7 +966,7 @@ static PyObject* THPVariable_WrapWithType(
 ```cpp title="torch/csrc/autograd/python_variable.cpp"
 static void THPVariable_dealloc(PyObject* self) {
   PyObject_GC_UnTrack(self);                    // 告诉垃圾回收，不用再管它了
-  THPVariable_clear((THPVariable*)self);        // 放掉它拿着的所有引用
+  THPVariable_clear((THPVariable*)self);        // 放掉它持有的所有引用
   ((THPVariable*)self)->cdata.~Variable();      // 手工调析构函数，和 placement new 配对
   Py_TYPE(self)->tp_free(self);                 // 归还内存
 }
@@ -980,7 +980,7 @@ static void THPVariable_dealloc(PyObject* self) {
       TORCH_INTERNAL_ASSERT(self->cdata.use_count() == 1);
 ```
 
-Python 对象释放时，C++ 计数一定是 1，也就是只剩 `cdata` 自己。换句话说，只要 C++ 那边还有人拿着，Python 对象就不会走到这里。这是怎么保证的，下一章讲。
+Python 对象释放时，C++ 计数一定是 1，也就是只剩 `cdata` 自己。换句话说，只要 C++ 那边还有人持有，Python 对象就不会走到这里。这是怎么保证的，下一章讲。
 
 ### 4. 为什么不用 pybind11 绑定 `Tensor`
 
@@ -988,7 +988,7 @@ Python 对象释放时，C++ 计数一定是 1，也就是只剩 `cdata` 自己�
 
 `Tensor` 要手写，有三个原因：
 
-1. **两边要互相拿着。** `py::class_` 的 holder 只有一个方向：Python 对象拥有 C++ 对象。`Tensor` 还要求反过来，C++ 那边还拿着时，Python 对象不能释放，而且永远是同一个。
+1. **两边要互相持有。** `py::class_` 的 holder 只有一个方向：Python 对象拥有 C++ 对象。`Tensor` 还要求反过来，C++ 那边还持有时，Python 对象不能释放，而且永远是同一个。
 2. **参数解析要快。** 每次方法调用都要解析参数。PyTorch 用自己的 `PythonArgParser`，签名写成字符串，第一次调用时解析一次，之后只做匹配；遇到真正的 `torch.Tensor`，只比较一次类型指针。它还要顺便处理 `__torch_function__`。
 3. **垃圾回收和子类。** 哪些引用要报告给 Python 的垃圾回收，取决于 C++ 那边的计数（第七章）；`torch.nn.Parameter` 这样的子类，也要能直接当成 `Tensor` 用。`Tensor` 还有自己的元类 `_TensorMeta`，每定义一个子类，都会检查它有没有写 `__torch_dispatch__`。
 
@@ -1015,7 +1015,7 @@ Python 对象释放时，C++ 计数一定是 1，也就是只剩 `cdata` 自己�
 
 ### 1. 问题：`del t` 之后，对象还要不要
 
-`cdata` 让 Python 对象拿着 `TensorImpl`，这个方向很简单。难的是反方向。写一个扩展，在 C++ 里存一个 `Tensor`：
+`cdata` 让 Python 对象持有 `TensorImpl`，这个方向很简单。难的是反方向。写一个扩展，在 C++ 里存一个 `Tensor`：
 
 ```cpp title="tensors.cpp（节选）"
 static std::vector<at::Tensor> kept;
@@ -1039,11 +1039,11 @@ print(u.my_tag)          # 还应该是 hello
 
 `my_tag` 存在 Python 对象里，不在 `TensorImpl` 里。如果 `del t` 时 Python 对象就释放了，`get()` 只能新建一个，`my_tag` 就丢了。用户会觉得，明明是同一个 `Tensor`，怎么属性没了。
 
-所以规则是：**只要 C++ 那边还有别人拿着，Python 对象就必须活着。**
+所以规则是：**只要 C++ 那边还有别人持有，Python 对象就必须活着。**
 
 ### 2. 办法：1 变 2 时加，2 变 1 时减
 
-C++ 计数是 1，说明只有 `cdata` 拿着。变成 2，说明 C++ 那边有了第二个主人，这时给 Python 对象加一次计数，相当于 C++ 也拿着它。变回 1，再减掉。看实际运行的结果：
+C++ 计数是 1，说明只有 `cdata` 持有。变成 2，说明 C++ 那边有了第二个所有者，这时给 Python 对象加一次计数，相当于 C++ 也持有它。变回 1，再减掉。看实际运行的结果：
 
 ```text title="输出（torch 2.14.0）"
 t = torch.ones(3)                C++ = 1  Python = 1
@@ -1054,12 +1054,12 @@ same object: True  my_tag: hello
 clear()                          C++ = 1  Python = 1
 ```
 
-![创建、keep、del t、get、clear、del u 六步里，C++ 计数和 Python 计数各是多少，以及谁拿着 Python 对象](/img/in-post/cpp-python-binding-part-1-refcount-gil-and-pybind11-two-counts.svg)
+![创建、keep、del t、get、clear、del u 六步里，C++ 计数和 Python 计数各是多少，以及谁持有 Python 对象](/img/in-post/cpp-python-binding-part-1-refcount-gil-and-pybind11-two-counts.svg)
 
 - **`keep(t)`**：C++ 计数 1 → 2，顺带把 Python 计数也加一。
-- **`del t`**：Python 计数减一，停在 1。这一个是 C++ 替它拿着的，所以对象没有释放。
+- **`del t`**：Python 计数减一，停在 1。这一个是 C++ 替它持有的，所以对象没有释放。
 - **`get()`**：`pyobj_slot_` 里有现成的对象，加一次计数返回，还是原来那个。
-- **`clear()`**：C++ 计数 2 → 1，减掉替它拿着的那一个。
+- **`clear()`**：C++ 计数 2 → 1，减掉替它持有的那一个。
 - **`del u`**（图中最后一步）：Python 计数到 0，对象释放，`cdata` 析构，C++ 计数到 0，`TensorImpl` 也释放。
 
 > [!TIP] 在 C++ 里长期保存一个 Tensor
@@ -1081,7 +1081,7 @@ clear()                          C++ = 1  Python = 1
       }
 ```
 
-`decref_pyobject` 最后走到的函数，会自己去拿 GIL：
+`decref_pyobject` 最后走到的函数，会自己去获取 GIL：
 
 ```cpp title="torch/csrc/PyInterpreter.cpp"
 void ConcretePyInterpreterVTable::decref(PyObject* pyobj) const {
@@ -1095,20 +1095,20 @@ void ConcretePyInterpreterVTable::decref(PyObject* pyobj) const {
 }
 ```
 
-拷贝和销毁 `Tensor` 可能发生在任何线程，包括已经放开 GIL 的算子里。库替你处理好了，所以第五章的规则只管你自己的代码：放开 GIL 之后可以放心拷贝 `at::Tensor`，不能碰 `py::object`。
+拷贝和销毁 `Tensor` 可能发生在任何线程，包括已经释放 GIL 的算子里。库替你处理好了，所以第五章的规则只管你自己的代码：释放 GIL 之后可以放心拷贝 `at::Tensor`，不能碰 `py::object`。
 
 代价是有的。计数每次在 1 和 2 之间变化，都要争一次 GIL。如果在 kernel 的循环里反复拷贝、销毁输入的 `Tensor`，其他 Python 线程又很忙，就会变慢。kernel 的参数写成 `const at::Tensor&`，里面也不拷贝，就没有这个问题。
 
 `TensorImpl` 在 `libc10.so` 里，这个库不依赖 Python，怎么能调 `Py_DECREF`？它只定义了一个接口 `PyInterpreterVTable`，由 `libtorch_python.so` 加载时把实现填进去。这是[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)讲过的依赖倒置：下层定义接口，上层提供实现。
 
-> [!NOTE] 进阶：新建对象时怎样登记
+> [!NOTE] 进阶：新建对象时怎样写入 slot
 > `get_or_init` 新建之后，要把地址写进 `pyobj_slot_`，并设置 `kHasPyObject`。
 > - **C++ 计数是 1**：没有别的线程能看到这个 `Tensor`，直接写，不用原子操作。
-> - **C++ 计数大于 1**：可能有两个线程同时在新建，用 CAS（[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)）写，只有一个成功，输的那个丢掉自己的，用对方的。赢的那个还要先给 Python 对象加一次计数，再设置 `kHasPyObject`，补上「计数大于 1 时，C++ 替它拿着一个」。读的一方也有配合：计数加一用的是 `relaxed`，所以取地址之前先放一道 acquire 栅栏，保证看到 `kHasPyObject` 时，地址已经写好了。
+> - **C++ 计数大于 1**：可能有两个线程同时在新建，用 CAS（[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)）写，只有一个成功，输的那个丢掉自己的，用对方的。赢的那个还要先给 Python 对象加一次计数，再设置 `kHasPyObject`，补上「计数大于 1 时，C++ 替它持有一个」。读的一方也有配合：计数加一用的是 `relaxed`，所以取地址之前先放一道 acquire 栅栏，保证看到 `kHasPyObject` 时，地址已经写好了。
 
 ### 4. 进阶：循环引用
 
-引用计数处理不了环。`t` 的 hook 是一个闭包，闭包里又用到了 `t`，两边互相拿着，计数永远到不了 0。Python 另有一个垃圾回收器专门找这种环，它需要每个类型回答：**你拿着哪些 Python 对象？** 这就是类型表里的 `tp_traverse`：
+引用计数处理不了环。`t` 的 hook 是一个闭包，闭包里又用到了 `t`，两边互相持有，计数永远到不了 0。Python 另有一个垃圾回收器专门找这种环，它需要每个类型回答：**你持有哪些 Python 对象？** 这就是类型表里的 `tp_traverse`：
 
 ```cpp title="torch/csrc/autograd/python_variable.cpp（裁短）"
 static int THPVariable_traverse(PyObject* self, visitproc visit, void* arg) {
@@ -1126,14 +1126,14 @@ static int THPVariable_traverse(PyObject* self, visitproc visit, void* arg) {
           // ...
 ```
 
-自己的字段直接报告。经过 C++ 对象间接拿着的，要先确认是独占的才报告：`tensor` 的计数是 1，说明只有这个 Python 对象拿着它；`grad_fn` 的计数是 2，一个来自 `tensor`，另一个来自 `grad_fn` 自己的 Python 对象。如果 C++ 那边还有别人在用，却报告成「归我管」，垃圾回收就可能清掉别人正在用的对象。
+自己的字段直接报告。经过 C++ 对象间接持有的，要先确认是独占的才报告：`tensor` 的计数是 1，说明只有这个 Python 对象持有它；`grad_fn` 的计数是 2，一个来自 `tensor`，另一个来自 `grad_fn` 自己的 Python 对象。如果 C++ 那边还有别人在用，却报告成「归我管」，垃圾回收就可能清掉别人正在用的对象。
 
 为了速度，PyTorch 不会遍历整张计算图，所以有些环是回收不了的，表现就是显存不释放。
 
-自己写的类如果拿着 Python 对象（比如存了一个回调），也会遇到环。pybind11 的类默认不参与垃圾回收，要用 `py::custom_type_setup` 补上 `tp_traverse` 和 `tp_clear`；更简单的办法是提供一个 `close()`，用完时主动放掉回调。
+自己写的类如果持有 Python 对象（比如存了一个回调），也会遇到环。pybind11 的类默认不参与垃圾回收，要用 `py::custom_type_setup` 补上 `tp_traverse` 和 `tp_clear`；更简单的办法是提供一个 `close()`，用完时主动放掉回调。
 
 > [!TIP] Java 经验参照：跨边界的环
-> JVM 能回收 Java 堆里的任何环，但看不进 C++ 堆。C++ 通过 global reference 拿着一个 Java 对象，它就一直活着，只能靠人去 `DeleteGlobalRef`。Python 把这件事交给扩展：`tp_traverse` 报告对了，穿过 C++ 的环也能回收。
+> JVM 能回收 Java 堆里的任何环，但看不进 C++ 堆。C++ 通过 global reference 持有一个 Java 对象，它就一直活着，只能靠人去 `DeleteGlobalRef`。Python 把这件事交给扩展：`tp_traverse` 报告对了，穿过 C++ 的环也能回收。
 
 ## 八、一次 `torch.ops` 调用的完整路径
 
@@ -1155,7 +1155,7 @@ after the call: input            C++ = 1  Python = 1
 after the call: output           C++ = 1  Python = 1
 ```
 
-kernel 里 C++ 计数是 2，GIL 没有拿着；调用结束，输入和输出的计数都是 1。下面看这几个数字是怎么来的。
+kernel 里 C++ 计数是 2，不持有 GIL；调用结束，输入和输出的计数都是 1。下面看这几个数字是怎么来的。
 
 ### 1. 找到入口
 
@@ -1185,16 +1185,16 @@ kernel 里 C++ 计数是 2，GIL 没有拿着；调用结束，输入和输出�
 RuntimeError: myops::scale() Expected a value of type 'Tensor' for argument 'x' but instead found type 'str'.
 ```
 
-### 3. 跑算子：放开 GIL
+### 3. 跑算子：释放 GIL
 
 `gil_scoped_release` 构造之后，Dispatcher 找到 CPU 的 kernel，再把栈里的 `IValue` 拆成函数的参数：
 
 - **第 3 次转换**：`IValue` → `const at::Tensor&`，只是一个引用，计数不变。所以 kernel 里看到的是 2：`cdata` 一个，栈上的 `IValue` 一个。
 - kernel 返回一个新的 `at::Tensor`，计数 1，还没有对应的 Python 对象。
-- 输入从栈里弹出，**C++ 计数 2 → 1**，触发 `decref_pyobject`。这时 GIL 是放开的，所以它临时拿回来，减一，再放开。
+- 输入从栈里弹出，**C++ 计数 2 → 1**，触发 `decref_pyobject`。这时 GIL 是释放的，所以它临时重新获取，减一，再释放。
 - **第 4 次转换**：结果 → `IValue`，压栈，靠移动，计数不变。
 
-### 4. 转换结果：拿回 GIL
+### 4. 转换结果：重新获取 GIL
 
 `createPyObjectForStack` 把结果从 `IValue` 里移出来，放在局部变量 `tensor` 里，再转成 Python 对象：
 
@@ -1227,9 +1227,9 @@ flowchart TD
 |---|---|
 | 几次类型转换 | 输入 3 次：`PyObject*` → `at::Tensor` → `IValue` → `const at::Tensor&`<br/>输出 2 次：`at::Tensor` → `IValue` → `PyObject*`<br/>都只动指针，不拷贝数据 |
 | 输入的 C++ 计数 | 1 → 2（转换参数）→ 1（出栈） |
-| 输入的 Python 计数 | 跟着加一次、减一次；减的那次临时拿回 GIL |
+| 输入的 Python 计数 | 跟着加一次、减一次；减的那次临时重新获取 GIL |
 | 输出的 C++ 计数 | kernel 返回时 1，新建 Python 对象时短暂到 2，回到 1 |
-| GIL | 转换参数时持有，跑算子时放开，转换结果时持有 |
+| GIL | 转换参数时持有，跑算子时释放，转换结果时持有 |
 
 Table: 一次算子调用穿过边界的汇总
 
@@ -1258,10 +1258,10 @@ PYBIND11_MODULE(_minic10, m) {
 
 这里用的是 `py::class_`，和 PyTorch 不同。Python 对象单向拥有 C++ 对象，没有 `pyobj_slot_`，也没有计数联动。传参时 pybind11 直接引用 holder 里的那个 `Tensor`，不拷贝，所以 C++ 计数一直是 1，不会像第八章那样变成 2。
 
-### 2. 算子：放开 GIL
+### 2. 算子：释放 GIL
 
 ```cpp title="python/minic10_python.cpp（节选）"
-// 参数已经转成 C++ 类型，计算时不再碰 Python 对象，所以可以放开 GIL
+// 参数已经转成 C++ 类型，计算时不再碰 Python 对象，所以可以释放 GIL
 static Tensor py_add(const Tensor& a, const Tensor& b) {
   py::gil_scoped_release no_gil;
   return add(a, b);
@@ -1324,14 +1324,14 @@ d = c                       # Python 里多一个名字，C++ 的计数不变
 
 - **转换**：进去 3 次，出来 2 次，每次只动一个指针，数据不拷贝。
 - **引用计数**：输入的 C++ 计数 1 → 2 → 1，Python 计数跟着加一次、减一次；调用结束，和没调过一样。
-- **GIL**：转换参数和结果时持有，跑算子时放开。
+- **GIL**：转换参数和结果时持有，跑算子时释放。
 
 写扩展时记住五条：
 
 1. 拿到 `PyObject*`，先查清是新引用还是借用，马上包成 `py::object`。
-2. 先把参数全部转成 C++ 类型，再放开 GIL；`py::object` 不要声明在放开的范围里。
-3. C++ 自己的线程调 Python，先 `gil_scoped_acquire`；等这个线程时，先放开 GIL。
-4. 先拿 GIL，再拿 C++ 的锁。
+2. 先把参数全部转成 C++ 类型，再释放 GIL；`py::object` 不要声明在释放的范围里。
+3. C++ 自己的线程调 Python，先 `gil_scoped_acquire`；等这个线程时，先释放 GIL。
+4. 先获取 GIL，再获取 C++ 的锁。
 5. 要在 C++ 里保存 `Tensor`，就存 `at::Tensor`，不存 `PyObject*`，也不存 `IntArrayRef`。
 
 本篇的例子都是编译完就在同一个环境里运行。换一个 PyTorch 版本、换一个 Python 版本，同一个 `.so` 就可能在 `import` 时报 `undefined symbol`，甚至加载成功却算错。为什么会这样，由[下篇](/cpp-python-binding-part-2-abi.html)来讲。
@@ -1348,11 +1348,11 @@ d = c                       # Python 里多一个名字，C++ 的计数不变
 
    </details>
 
-2. 一个 C++ 函数要算 2 秒，没有放开 GIL，会有什么现象？放开之后还能用传进来的 `py::list` 吗？
+2. 一个 C++ 函数要算 2 秒，没有释放 GIL，会有什么现象？释放之后还能用传进来的 `py::list` 吗？
 
    <details markdown="1"><summary>答案</summary>
 
-   这 2 秒里进程中其他 Python 线程都不动。放开后不能碰 `py::list`，包括拷贝和析构。应该先把内容转成 `std::vector`，再放开。
+   这 2 秒里进程中其他 Python 线程都不动。释放后不能碰 `py::list`，包括拷贝和析构。应该先把内容转成 `std::vector`，再释放。
 
    </details>
 
@@ -1373,7 +1373,7 @@ d = c                       # Python 里多一个名字，C++ 的计数不变
 
    <details markdown="1"><summary>答案</summary>
 
-   pybind11 会接住，变成 Python 的 `RuntimeError`。手写的函数没人接，进程终止；要自己写 `try` / `catch`，用 `PyErr_SetString` 登记异常，返回 `nullptr`。PyTorch 用 `HANDLE_TH_ERRORS` 做这件事。
+   pybind11 会接住，变成 Python 的 `RuntimeError`。手写的函数没人接，进程终止；要自己写 `try` / `catch`，用 `PyErr_SetString` 设置异常，返回 `nullptr`。PyTorch 用 `HANDLE_TH_ERRORS` 做这件事。
 
    </details>
 
@@ -1394,7 +1394,7 @@ d = c                       # Python 里多一个名字，C++ 的计数不变
    </details>
 
 [^q0]: 指向任意 Python 对象的指针。每个 Python 对象开头都是引用计数和类型指针，`torch.Tensor` 在这 16 字节后面接了一个 `at::Tensor`。`THPVariable_Wrap` 新建或找到这样一个对象，`THPVariable_Unpack` 从里面读出 `at::Tensor`。详见[第三章](#三pyobject-与引用计数)和[第六章](#六thpvariabletorchtensor-在内存里的样子)。
-[^q1]: 放开了 GIL，让其他 Python 线程能继续运行。`self` 引用的是一个 C++ 对象，读它不需要改 Python 的引用计数；调用方还拿着这个 `Tensor`，调用期间它不会释放。详见[第五章](#五gil什么时候放开什么时候拿回)。
-[^q2]: 防止 C++ 异常飞进 Python 解释器。解释器是 C 程序，接不住，进程会终止。这对宏把异常接住，登记成对应的 Python 异常，再返回 `nullptr`。详见[第四章](#四pybind11类型转换重载与异常)。
-[^q3]: 两个都算数，而且会联动：C++ 计数从 1 变 2 时，给 Python 对象加一；从 2 变 1 时减一。所以只要 C++ 那边还有别人拿着，Python 对象就不会释放。详见[第七章](#七两个引用计数怎样联动)。
-[^q4]: 进去 3 次转换，出来 2 次，都不拷贝数据；输入的 C++ 计数 1 → 2 → 1，Python 计数跟着加一次、减一次；GIL 在转换时持有，跑算子时放开。详见[第八章](#八一次-torchops-调用的完整路径)。
+[^q1]: 释放了 GIL，让其他 Python 线程能继续运行。`self` 引用的是一个 C++ 对象，读它不需要改 Python 的引用计数；调用方还持有这个 `Tensor`，调用期间它不会释放。详见[第五章](#五gil什么时候释放什么时候重新获取)。
+[^q2]: 防止 C++ 异常飞进 Python 解释器。解释器是 C 程序，接不住，进程会终止。这对宏把异常接住，翻译成对应的 Python 异常，再返回 `nullptr`。详见[第四章](#四pybind11类型转换重载与异常)。
+[^q3]: 两个都算数，而且会联动：C++ 计数从 1 变 2 时，给 Python 对象加一；从 2 变 1 时减一。所以只要 C++ 那边还有别人持有，Python 对象就不会释放。详见[第七章](#七两个引用计数怎样联动)。
+[^q4]: 进去 3 次转换，出来 2 次，都不拷贝数据；输入的 C++ 计数 1 → 2 → 1，Python 计数跟着加一次、减一次；GIL 在转换时持有，跑算子时释放。详见[第八章](#八一次-torchops-调用的完整路径)。

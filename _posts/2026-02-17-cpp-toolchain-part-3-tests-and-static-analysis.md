@@ -161,7 +161,7 @@ Expected equality of these values:
 
 ### 2. 没有 `main`，gtest 怎么知道有哪些测试
 
-一个测试文件编译成一个可执行文件，运行它就是跑测试。`TEST` 宏展开后，是一个类和一个静态对象，静态对象的构造函数在 `main` 之前把测试登记到一张表里，`gtest_main` 的 `main` 再逐个执行。这就是[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)里算子注册的办法。
+一个测试文件编译成一个可执行文件，运行它就是跑测试。`TEST` 宏展开后，是一个类和一个静态对象，静态对象的构造函数在 `main` 之前把测试注册进一张表，`gtest_main` 的 `main` 再逐个执行。这就是[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)里算子注册的办法。
 
 所以那里的坑在这里也有：把测试文件编进**静态库**再链接，没有人引用它，链接器会把它丢掉，测试就悄悄少了，还显示全部通过。测试文件要直接写进 `add_executable`。
 
@@ -177,7 +177,7 @@ Expected equality of these values:
 
 Table: 运行测试的常用命令
 
-`ctest` 是 CMake 自带的，它只认识 `add_test` 登记过的程序。一个程序算一个，所以上面的例子里两个测试通过了一个，`ctest` 报的仍然是：
+`ctest` 是 CMake 自带的，它只认识 `add_test` 注册过的程序。一个程序算一个，所以上面的例子里两个测试通过了一个，`ctest` 报的仍然是：
 
 ```text title="ctest 的输出（节选）"
 0% tests passed, 1 tests failed out of 1

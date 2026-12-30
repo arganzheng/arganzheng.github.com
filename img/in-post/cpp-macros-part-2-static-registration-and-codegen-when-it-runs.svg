@@ -35,5 +35,5 @@
 <text class="cellt" x="680.0" y="154.96" text-anchor="middle">dlopen 返回</text>
 <path class="arr" d="M600,151 L628,151" marker-end="url(#ar)" />
 <text class="cellt" x="100" y="94">main 之前运行</text>
-<text class="cellt" x="364" y="188">dlopen 内部运行，返回之前已经登记好</text>
+<text class="cellt" x="364" y="188">dlopen 内部运行，返回之前已经注册好</text>
 </svg>

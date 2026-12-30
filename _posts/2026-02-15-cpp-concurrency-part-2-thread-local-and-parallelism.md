@@ -1267,7 +1267,7 @@ flowchart TB
 | <span style="white-space:nowrap">要带过去</span> | 上面这些 | 拍快照、传过去、装上。`at::launch` 会带，`parallel_for` 不带 | [第五章](#五threadlocalstate把状态带到另一个线程)、[第六章](#六atparallel_for把循环切成几段) |
 | <span style="white-space:nowrap">各写一段</span> | `Tensor` 的数据 | 循环切成几段；要写同一处就自己加锁 | [第六章](#六atparallel_for把循环切成几段) |
 | <span style="white-space:nowrap">大家共用</span> | 任务队列、显存分配器的表 | `std::mutex`、`std::recursive_mutex` | 上篇[第三章](/cpp-concurrency-part-1-locks-and-atomics.html#三stdmutex一次只让一个线程进来)、[第四章](/cpp-concurrency-part-1-locks-and-atomics.html#四条件变量与-future等另一个线程) |
-| <span style="white-space:nowrap">大家共用</span> | 通信组登记表、算子表 | 读写锁、`LeftRight` | 上篇[第三章](/cpp-concurrency-part-1-locks-and-atomics.html#三stdmutex一次只让一个线程进来)、[第五章](/cpp-concurrency-part-1-locks-and-atomics.html#五stdatomic不可分割的读改写) |
+| <span style="white-space:nowrap">大家共用</span> | 通信组注册表、算子表 | 读写锁、`LeftRight` | 上篇[第三章](/cpp-concurrency-part-1-locks-and-atomics.html#三stdmutex一次只让一个线程进来)、[第五章](/cpp-concurrency-part-1-locks-and-atomics.html#五stdatomic不可分割的读改写) |
 | <span style="white-space:nowrap">大家共用</span> | 引用计数、停止标志、全局的线程数设置 | `std::atomic` | 上篇[第五章](/cpp-concurrency-part-1-locks-and-atomics.html#五stdatomic不可分割的读改写)、[第六章](/cpp-concurrency-part-1-locks-and-atomics.html#六内存序看到标志就能看到数据) |
 | <span style="white-space:nowrap">大家共用</span> | stream 池 | 只创建一次：`call_once` | 上篇[第七章](/cpp-concurrency-part-1-locks-and-atomics.html#七只初始化一次) |
 | <span style="white-space:nowrap">大家共用</span> | CUDA 的 stream | CUDA 自己保证 | [第七章](#七cuda-kernel-的提交为什么不用锁) |
@@ -1276,7 +1276,7 @@ Table: PyTorch 里多线程用到的数据，分别怎样保护
 
 读到一段多线程的代码，先问每个变量属于哪一种，再看保护它的是什么。自己写的时候反过来：先想能不能各有一份、各写一段，不行再加锁。
 
-还有一把锁没有讲：Python 的 GIL。C++ 代码被 Python 调用时，什么时候要拿着它，什么时候可以放开，由[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)来讲。那里放开和拿回 GIL 用的，还是守卫。
+还有一把锁没有讲：Python 的 GIL。C++ 代码被 Python 调用时，什么时候要持有它，什么时候可以释放，由[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)来讲。那里释放和重新获取 GIL 用的，还是守卫。
 
 **配套代码**：小例子在 [`cpp-for-ai-infra/12-concurrency-2/`](https://github.com/arganzheng/ai-learning-labs/tree/main/cpp-for-ai-infra/12-concurrency-2)，`./run.sh` 编译、运行并核对输出，`no_grad_threads.py` 和 `num_threads.sh` 需要 `torch==2.14.0`；这一步的 mini-c10 在 [`mini-c10/12-grad-mode-and-parallel/`](https://github.com/arganzheng/ai-learning-labs/tree/main/cpp-for-ai-infra/mini-c10/12-grad-mode-and-parallel)。
 

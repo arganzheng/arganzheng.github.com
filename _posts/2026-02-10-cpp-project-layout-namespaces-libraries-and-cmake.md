@@ -563,7 +563,7 @@ sequenceDiagram
     Note over LD: 加载它依赖的第三方库：libgomp、cudart 等
     PY->>LD: dlopen torch/_C.*.so，RTLD_LOCAL
     Note over LD: 按 rpath $ORIGIN/lib 找到，一层层加载<br/>libtorch_python → libtorch → libtorch_cpu、libtorch_cuda → libc10、libc10_cuda、libshm
-    LD->>LPY: 运行各库的启动代码，算子登记到一张表里
+    LD->>LPY: 运行各库的启动代码，算子注册进 Dispatcher
     LD-->>PY: 返回 _C 的句柄
     PY->>CEXT: dlsym PyInit__C 并调用
     CEXT->>LPY: initModule()
@@ -588,7 +588,7 @@ libtorch_python.so
 _C.cpython-312-x86_64-linux-gnu.so
 ```
 
-几千个算子就在 `libtorch_cpu.so` 这一步登记好，比 `_C` 早。这是怎么做到的，在[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)里讲。
+几千个算子就在 `libtorch_cpu.so` 这一步注册好，比 `_C` 早。这是怎么做到的，在[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)里讲。
 
 #### 7.2 为什么分成两次（进阶，可先跳过）
 
@@ -680,7 +680,7 @@ nm -DC libtorch_python.so | grep 'T THPVariable_Wrap'
 
 以 `at::empty_like` 为例：
 
-1. `at::` 开头，是一个算子。算子都登记在 `aten/src/ATen/native/native_functions.yaml` 里，查到 `CompositeExplicitAutograd: empty_like`，冒号后面是实现它的函数名。
+1. `at::` 开头，是一个算子。算子都声明在 `aten/src/ATen/native/native_functions.yaml` 里，查到 `CompositeExplicitAutograd: empty_like`，冒号后面是实现它的函数名。
 2. 实现都在 `at::native` 里，在 `aten/src/ATen/native/` 下搜 `Tensor empty_like(`，找到 `TensorFactories.cpp`。
 3. 文件进哪个库，查 `build_variables.bzl`。`TensorFactories.cpp` 在 CPU 的清单里，所以是 `libtorch_cpu.so`。
 

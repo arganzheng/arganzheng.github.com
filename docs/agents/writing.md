@@ -72,6 +72,9 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 - Version baselines (C++20, PyTorch v2.14.0, vLLM v0.35.0 …) are stated once, in the overview.
 - Overview posts have no 自测.
 
+- The parts of a language series are named after language topics (对象与所有权, 并发, 工具链), like a language book's
+  table of contents, not after the journey of an example (看清算子内部, 接进运行中的系统).
+
 ## Guiding questions (`[^qN]`) and 自测
 
 - Every guiding question the post raises is answered in a `q` footnote: `[^q0]`, `[^q1]`, …
@@ -164,6 +167,16 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 - Java analogies only when exact (tensor = flat buffer + strides, broadcasting = stride 0,
   backprop = error attribution down the call stack, dropout = chaos engineering). Do not add
   gradient descent = PID / rate limiter or weight decay = pool eviction.
+
+## Technical terms stay technical
+
+- Use the established term, never an everyday paraphrase in its place, in prose, figures, tables and decks:
+  注册 (not 登记), 释放 / 获取 / 持有 GIL or a lock (not 放开 / 拿 / 拿着), 所有者 (not 主人),
+  拷贝 / 引用 / 移动 (not 复制 / 借用 / 搬走), 引用计数归零 (not 最后一个离开), and API names such as
+  `DispatchKeySet`, `thread_local` 守卫, `KernelFunction` as they are.
+- A term too hard for the reader at that point gets a one-line explanation next to its first use (a sentence, a tip,
+  or a short list under the figure). It is not removed.
+- An everyday word is fine where no term exists (watchdog 往表里登记一条通信).
 
 ## Voice: no AI / lecturer phrasing
 

@@ -42,7 +42,7 @@ updated: 2026-12-29
 %% 图：本篇主线：析构函数负责释放，计数决定何时释放，两者沿着持有链一路接到内存
 flowchart TB
     C2["<b>析构函数与 RAII（第二章）</b><br/>• 离开作用域就运行析构函数<br/>• 抛异常也一样<br/>• 几个对象按什么顺序析构"]
-    C3["<b>标准智能指针（第三章）</b><br/>• unique_ptr：一个主人<br/>• shared_ptr：多个主人，计数<br/>• weak_ptr：只看不拥有"]
+    C3["<b>标准智能指针（第三章）</b><br/>• unique_ptr：一个所有者<br/>• shared_ptr：多个所有者，计数<br/>• weak_ptr：只看不拥有"]
     C4["<b>c10::intrusive_ptr（第四章）</b><br/>• 二十行写一个，再与 shared_ptr 对比<br/>• 计数放进对象里，句柄只有 8 字节<br/>• 真实的 retain_() 与 reset_()"]
     C5["<b>从 Tensor 到内存的持有链（第五章）</b><br/>• 四层结构，两级计数，一层层放手<br/>• 删除器决定最后一步做什么<br/>• del x 之后，显存为什么没降"]
     C6["<b>mini-c10：第一个 Tensor（第六章）</b><br/>• 把四层自己写一遍<br/>• 逐行看计数和释放"]
@@ -63,7 +63,7 @@ flowchart TB
 **说明**：
 
 - **析构函数与 RAII**：对象离开作用域时自动运行析构函数，把释放写在里面，就不会漏（[第二章](#二析构函数与-raii)）。
-- **标准智能指针**：用析构函数管理堆上的对象，按「有几个主人」分成三种（[第三章](#三标准智能指针)）。
+- **标准智能指针**：用析构函数管理堆上的对象，按「有几个所有者」分成三种（[第三章](#三标准智能指针)）。
 - **`c10::intrusive_ptr`**：PyTorch 自己的共享指针，`Tensor` 里就是它（[第四章](#四c10intrusive_ptr把计数放进对象里)）。
 - **持有链**：`Tensor`、`TensorImpl`、`StorageImpl` 到内存，一层放手，下一层才放手（[第五章](#五从-tensor-到内存的持有链)）。
 - **mini-c10**：把上面的东西写成能运行的代码，逐行打印（[第六章](#六mini-c10第一个-tensor)）。
@@ -178,9 +178,9 @@ int main() { Derived d; }
 
 ## 三、标准智能指针
 
-把 RAII 用在堆对象上，就是**智能指针**：一个小对象，析构时负责释放它指向的堆对象。用哪一种，取决于这个堆对象有几个主人。
+把 RAII 用在堆对象上，就是**智能指针**：一个小对象，析构时负责释放它指向的堆对象。用哪一种，取决于这个堆对象有几个所有者。
 
-### 1. `std::unique_ptr`：一个主人
+### 1. `std::unique_ptr`：一个所有者
 
 ```cpp title="ex03_unique.cpp"
 void my_free(void* p) { std::printf("my_free\n"); std::free(p); }
@@ -201,7 +201,7 @@ end of main
 my_free
 ```
 
-`unique_ptr` 禁止拷贝，只能移动：移动之后，主人从 `a` 换成 `b`。它和裸指针一样是 8 字节，也没有计数。默认用它，只有确实需要共享时才换别的。
+`unique_ptr` 禁止拷贝，只能移动：移动之后，所有者从 `a` 换成 `b`。它和裸指针一样是 8 字节，也没有计数。默认用它，只有确实需要共享时才换别的。
 
 `TensorImpl` 用它持有 autograd 需要的信息，每个 `TensorImpl` 有自己的一份，也可以没有：
 
@@ -217,7 +217,7 @@ my_free
 
 **怎样释放，在分配的时候就定好，之后跟着指针走。** PyTorch 用这一点让同一个类型既能管 CPU 内存，也能管显存，第五章会用到。
 
-### 2. `std::shared_ptr`：多个主人
+### 2. `std::shared_ptr`：多个所有者
 
 ```cpp title="ex04_shared_weak.cpp（前半）"
 struct Node {
@@ -238,7 +238,7 @@ count = 1
 count = 2
 ```
 
-`shared_ptr` 用**引用计数**记住有几个主人：拷贝加一，析构减一，减到零就释放对象。
+`shared_ptr` 用**引用计数**记住有几个所有者：拷贝加一，析构减一，减到零就释放对象。
 
 计数放在哪里？`shared_ptr` 可以管理任何类型，不能要求对象里留位置，所以另外准备了一个**控制块**。每个 `shared_ptr` 存两个指针，一个指向对象，一个指向控制块：
 
@@ -302,14 +302,14 @@ struct D { std::weak_ptr<C> c;   ~D() { std::printf("~D\n"); } };   // 反向用
 
 ### 4. 怎么选
 
-| 这个对象有几个主人 | 用什么 | PyTorch 里的例子 |
+| 这个对象有几个所有者 | 用什么 | PyTorch 里的例子 |
 |---|---|---|
 | 一个 | `unique_ptr` | `TensorImpl` 持有 autograd 信息 |
 | 多个，最后一个负责释放 | `shared_ptr` 或 `intrusive_ptr` | `Tensor` 持有 `TensorImpl` |
 | 我只是看，不想延长它的寿命 | `weak_ptr` 或 `weak_intrusive_ptr` | 叶子 tensor 记录累加梯度的节点 |
 | 不归我管，它一定比我活得久 | 裸指针或引用 | `StorageImpl` 里的 `Allocator*` |
 
-Table: 按主人的个数选智能指针
+Table: 按所有者的个数选智能指针
 
 ## 四、`c10::intrusive_ptr`：把计数放进对象里
 
@@ -461,7 +461,7 @@ flowchart TB
 | `Tensor` | 句柄，8 字节 | 想拷贝几个就几个 |
 | `TensorImpl` | 形状、步长、dtype、autograd 信息 | 每个独立的 tensor 一份；每个 view 也有自己的一份 |
 | `Storage` | 又一个 8 字节的句柄，按值放在 `TensorImpl` 里 | 每个 `TensorImpl` 一个 |
-| `StorageImpl` | 一段内存的主人 | 几个 view 共用一份 |
+| `StorageImpl` | 一段内存的所有者 | 几个 view 共用一份 |
 | `DataPtr` | 内存地址，加上怎样释放它 | 每个 `StorageImpl` 一个 |
 
 Table: 持有链的每一层
@@ -536,7 +536,7 @@ CUDA 分配器的写法一样，只是删除器不同：
 ![x、y、v 三个 Tensor 的两级计数：拷贝只动 TensorImpl 的计数，view 新建一个 TensorImpl 并让 StorageImpl 的计数加一](/img/in-post/cpp-objects-and-ownership-part-2-raii-and-reference-counting-two-level-count.svg)
 
 - `y = x`：只有 `x` 的 `TensorImpl` 加一，下面的 `StorageImpl` 不知道多了一个句柄。
-- `v = x.view({3, 2})`：新建一个 `TensorImpl`，所以 `StorageImpl` 有了两个主人。
+- `v = x.view({3, 2})`：新建一个 `TensorImpl`，所以 `StorageImpl` 有了两个所有者。
 - 建 view 时 `x` 的计数也加了一。autograd 要知道 `v` 是从谁来的，`v` 的 autograd 信息里存着一个 `Variable base_`，它就是一个 `Tensor`。
 
 于是 `x`、`y` 都没了，只要 `v` 还在，数据就还在。
@@ -565,7 +565,7 @@ Table: 拷贝句柄、view 与 clone 各共用哪一层
 
 先看第 4 条的两个数字：`memory_allocated()` 没有降，再去查前三条。
 
-在 C++ 里，可以直接问还有几个主人：
+在 C++ 里，可以直接问还有几个所有者：
 
 | 写法 | 查什么 |
 |---|---|
@@ -573,7 +573,7 @@ Table: 拷贝句柄、view 与 clone 各共用哪一层
 | `x.storage().use_count()` | 有几个 `TensorImpl` 共用这块内存；大于 1，多半是还有 view |
 | `x.is_same(y)` | `x` 和 `y` 是不是同一个 `TensorImpl` |
 
-Table: 在 C++ 里查谁还拿着数据
+Table: 在 C++ 里查谁还持有数据
 
 ### 6. 一次完整的创建
 
@@ -769,7 +769,7 @@ C 接口和 Python 的 C API 只认裸指针，`intrusive_ptr` 要能变成裸�
 
 > [!NOTE] 其他几种从裸指针恢复的方法
 > - `reclaim_copy(p)`：裸指针继续负责它那一份，另外再加一，得到一个新的 `intrusive_ptr`。
-> - `unsafe_reclaim_from_nonowning(p)`：手里的裸指针本来就不负责计数，加一得到一个新的 `intrusive_ptr`。要求对象此刻至少还有一个主人。
+> - `unsafe_reclaim_from_nonowning(p)`：手里的裸指针本来就不负责计数，加一得到一个新的 `intrusive_ptr`。要求对象此刻至少还有一个所有者。
 
 ### 2. `weak_intrusive_ptr`：断开 autograd 里的环
 
@@ -811,7 +811,7 @@ Table: 空 Tensor 的几个查询结果
 
 ### 4. `reset_()` 的完整流程
 
-第四章的 `reset_not_null_()` 是裁短的。完整版还要处理三件事：弱引用、Python 对象，以及只有一个主人时的快速路径。
+第四章的 `reset_not_null_()` 是裁短的。完整版还要处理三件事：弱引用、Python 对象，以及只有一个所有者时的快速路径。
 
 强计数和弱计数放在同一个 64 位整数里，一次原子操作就能同时看到两个：
 
@@ -896,7 +896,7 @@ inline c10::MaybeOwned<Tensor> borrow_from_optional_tensor(
 自己写代码时，照这几条做：
 
 1. 先用局部变量和成员，尽量不写 `new`。
-2. 必须放在堆上，默认 `unique_ptr`；确实有多个主人，才用计数。
+2. 必须放在堆上，默认 `unique_ptr`；确实有多个所有者，才用计数。
 3. 类里直接管着资源，就写析构函数，并处理好拷贝和移动。
 4. 两个类型互相引用，选一边用弱引用。
 5. 函数只是用一下 `Tensor`，参数写 `const Tensor&`；要留一份，按值接收再 `std::move`。
@@ -908,11 +908,11 @@ inline c10::MaybeOwned<Tensor> borrow_from_optional_tensor(
 1. **创建**：`at::Tensor x = at::ones({2, 3});`。`x` 是栈上的句柄，数据在堆上。函数按值返回，通常不拷贝也不移动（[上篇第五章](/cpp-objects-and-ownership-part-1-values-references-copy-move.html#五右值引用与移动)）。
 2. **复制**：`at::Tensor y = x;`。复制做什么由类型定义，`Tensor` 只复制句柄，计数加一；`std::vector` 则复制全部元素（[上篇第四章](/cpp-objects-and-ownership-part-1-values-references-copy-move.html#四六大特殊成员函数)）。
 3. **借用**：`f(x)`，参数是 `const at::Tensor&`。没有新的句柄，计数不变，但 `x` 要活得比借用者久（[上篇第三章](/cpp-objects-and-ownership-part-1-values-references-copy-move.html#三引用指针与-const)）。
-4. **搬走**：`z = std::move(y);`。句柄换了主人，计数不变，`y` 变空（[上篇第五章](/cpp-objects-and-ownership-part-1-values-references-copy-move.html#五右值引用与移动)）。
+4. **移动**：`z = std::move(y);`。句柄换了所有者，计数不变，`y` 变空（[上篇第五章](/cpp-objects-and-ownership-part-1-values-references-copy-move.html#五右值引用与移动)）。
 5. **放手**：句柄离开作用域，析构函数一定运行，计数减一（[第二章](#二析构函数与-raii)、[第四章](#四c10intrusive_ptr把计数放进对象里)）。
 6. **释放**：计数减到零，`TensorImpl`、`StorageImpl`、`DataPtr` 依次析构，删除器归还内存（[第五章](#五从-tensor-到内存的持有链)）。
 
-读任何一段 C++ 代码，都可以依次问三句：这里是复制、借用还是搬走？现在有几个主人？最后一个主人在哪一行离开？第一句用上篇回答，后两句用本篇回答。
+读任何一段 C++ 代码，都可以依次问三句：这里是拷贝、引用还是移动？现在有几个所有者？最后一个所有者在哪一行离开？第一句用上篇回答，后两句用本篇回答。
 
 **配套代码**：小例子在 [ai-learning-labs 的 `cpp-for-ai-infra/05-objects-and-ownership-2/`](https://github.com/arganzheng/ai-learning-labs/tree/main/cpp-for-ai-infra/05-objects-and-ownership-2)，第六章的 `Tensor` 在同一仓库的 `mini-c10/05-first-tensor/`。有 C++20 编译器的笔记本就能跑。
 
@@ -946,7 +946,7 @@ inline c10::MaybeOwned<Tensor> borrow_from_optional_tensor(
 
    <details markdown="1"><summary>答案</summary>
 
-   3。主人是 `a`、`c` 和 `v[0]`。移动不改计数，`b` 已经空了。
+   3。所有者是 `a`、`c` 和 `v[0]`。移动不改计数，`b` 已经空了。
 
    </details>
 

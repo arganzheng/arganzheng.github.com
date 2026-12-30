@@ -46,7 +46,7 @@ Watchdog caught collective operation timeout: ... ran for ... milliseconds befor
 
 先要会启动线程、等它、拿回它的结果，再解决互相干扰的问题。办法有两类，一篇讲一类：
 
-- **上篇：多线程与同步**。从 `std::thread` 讲起。任务队列、登记表、`Tensor` 的引用计数，几个线程都要读写同一份，就用锁和原子操作保护；要等别的线程，就用条件变量和 `future`。
+- **上篇：多线程与同步**。从 `std::thread` 讲起。任务队列、注册表、`Tensor` 的引用计数，几个线程都要读写同一份，就用锁和原子操作保护；要等别的线程，就用条件变量和 `future`。
 - **下篇：线程隔离与并行**。能不共用，就不共用：每个线程自己存一份，循环切成几块各写各的，GPU 任务排进队列。没有共用，就不用加锁。
 
 两篇都是讲完一种机制，马上看 PyTorch 或 vLLM 里用它的地方。
@@ -58,7 +58,7 @@ flowchart TB
     subgraph UP["上篇：多线程与同步，几个线程一起干活，共用数据而不出错"]
         direction TB
         A0["<b>启动线程：std::thread</b><br/>• 参数怎样传进去，join 等它结束<br/>• 数据竞争：同时改一个数，结果会少"]
-        A1["<b>加锁：保护任意多的数据</b><br/>• mutex：同一时刻只让一个线程进来<br/>• 读写锁：读的可以一起进来<br/>• 显存分配器、通信组登记表"]
+        A1["<b>加锁：保护任意多的数据</b><br/>• mutex：同一时刻只让一个线程进来<br/>• 读写锁：读的可以一起进来<br/>• 显存分配器、通信组注册表"]
         A2["<b>等另一个线程</b><br/>• 条件变量：队列空了就睡着等<br/>• future：拿回结果或者异常<br/>• 线程池、PyTorch 的 Future"]
         A3["<b>原子操作：只保护一个数</b><br/>• 读、改、写一步完成<br/>• 内存序：看到标志，就能看到数据<br/>• 引用计数、只初始化一次"]
         A4["<b>合起来用</b><br/>• ProcessGroupNCCL 的后台线程"]
@@ -100,7 +100,7 @@ flowchart TB
     C2["<b>std::thread 与数据竞争（第二章）</b><br/>• 启动线程，用 join 等它结束<br/>• 两个线程同时 ++n，结果会少<br/>• 用 ThreadSanitizer 找出来"]
     subgraph LOCK["用锁：能保护任意多的数据，代价是要排队（第三、四章）"]
         direction TB
-        C3["<b>几种锁（第三章）</b><br/>• mutex 和三种锁守卫<br/>• 显存分配器：能重入的锁，怎样避开死锁<br/>• 通信组登记表：读写锁"]
+        C3["<b>几种锁（第三章）</b><br/>• mutex 和三种锁守卫<br/>• 显存分配器：能重入的锁，怎样避开死锁<br/>• 通信组注册表：读写锁"]
         C4["<b>条件变量与 future（第四章）</b><br/>• 没有任务时睡着等：c10::ThreadPool<br/>• 拿回另一个线程的结果或异常<br/>• PyTorch 自己的 Future"]
         C3 -- "要的东西还没好，怎么等" --> C4
     end
@@ -143,7 +143,7 @@ flowchart TB
 | 章 | 机制 | 用在哪里 |
 |---|---|---|
 | 二 | `std::thread`、数据竞争 | 用 ThreadSanitizer 检查 |
-| 三 | `mutex`、三种锁守卫、`recursive_mutex`、`shared_mutex` | 显存分配器<br/>通信组登记表 |
+| 三 | `mutex`、三种锁守卫、`recursive_mutex`、`shared_mutex` | 显存分配器<br/>通信组注册表 |
 | 四 | 条件变量、`promise` 与 `future` | `c10::ThreadPool`<br/>`c10::ivalue::Future` |
 | 五 | `atomic`、`compare_exchange` | Dispatcher 的算子表 `LeftRight` |
 | 六 | 内存序 | `intrusive_ptr` 的引用计数<br/>vLLM 的共享内存（进阶） |
@@ -333,7 +333,7 @@ void add() {
 | 守卫 | 特点 | 什么时候用 |
 |---|---|---|
 | `std::lock_guard` | 构造时锁，析构时解锁 | 默认用它 |
-| `std::unique_lock` | 中途可以 `unlock()` 再 `lock()` | 要配合下一章的条件变量，或者中途要放开 |
+| `std::unique_lock` | 中途可以 `unlock()` 再 `lock()` | 要配合下一章的条件变量，或者中途要释放 |
 | `std::scoped_lock` | 一次锁住几个 mutex | 要同时拿两把锁。它内部会避免「你等我、我等你」的死锁 |
 
 Table: 三种锁守卫
@@ -361,15 +361,15 @@ class DeviceCachingAllocator {
   }
 ```
 
-它用的是 `std::recursive_mutex`，因为 `std::mutex` **不能重入**：一个线程已经拿着锁，再锁一次是未定义行为，通常表现为卡死。分配器里就有这种情况：`setCheckpointPoolState()` 要把一个显存池恢复成以前的样子，加锁之后，会调用上面的 `free()` 逐块释放，`free()` 又加一次锁。
+它用的是 `std::recursive_mutex`，因为 `std::mutex` **不能重入**：一个线程已经持有锁，再锁一次是未定义行为，通常表现为卡死。分配器里就有这种情况：`setCheckpointPoolState()` 要把一个显存池恢复成以前的样子，加锁之后，会调用上面的 `free()` 逐块释放，`free()` 又加一次锁。
 
-`recursive_mutex` 记着是哪个线程拿着它、拿了几次。同一个线程再锁只是把次数加一，解锁到 0 次才真正放开。
+`recursive_mutex` 记着是哪个线程持有它、拿了几次。同一个线程再锁只是把次数加一，解锁到 0 次才真正释放。
 
 不过它不是默认选择。另一种更常见的写法是拆成两个函数：对外的 `free()` 只管加锁，干活的 `free_locked()` 假定锁已经拿到了，内部互相调用时用后一个。上面的代码里两种都有。
 
 锁成员前面的 `mutable`，表示它在 `const` 函数里也可以改。`getStats() const` 只读不改，但也要加锁，而加锁会修改 `mutex`。锁不算对象的内容，这是 `mutable` 最常见的用途。
 
-### 3. 死锁：拿着一把锁，去等另一把
+### 3. 死锁：持有一把锁，去等另一把
 
 `free()` 的第一行 `maybeGatherContext()` 写在加锁**之前**，这是故意的。`malloc()` 里同样的地方有一段注释：
 
@@ -386,11 +386,11 @@ class DeviceCachingAllocator {
 
 | 线程 1 | 线程 2 |
 |---|---|
-| 拿到分配器的锁 | 拿到 GIL |
+| 拿到分配器的锁 | 获取到 GIL |
 | 要记调用栈，**等 GIL** | 要分配显存，**等分配器的锁** |
 | 永远等不到 | 永远等不到 |
 
-Table: 两个线程各拿着一把锁，等对方手里的那把
+Table: 两个线程各持有一把锁，等对方手里的那把
 
 这就是**死锁**。没有报错，CPU 占用是 0，程序就停在那里。PyTorch 的另一处注释画的正是这张表：
 
@@ -402,14 +402,14 @@ Table: 两个线程各拿着一把锁，等对方手里的那把
 避免它有三条：
 
 - **能不同时拿两把就不拿**：像上面这样，把要用别的锁的事挪到加锁之前。
-- **拿着锁的时候，不要调用别人传进来的函数**：你不知道它里面会拿什么锁。
+- **持有锁的时候，不要调用别人传进来的函数**：你不知道它里面会拿什么锁。
 - **必须同时拿两把时，所有地方按同一个顺序拿**，或者用 `std::scoped_lock lock(a, b);` 一次拿到。
 
 C++ 代码和 GIL 之间的死锁最常见，[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)会专门讲。
 
 ### 4. 读写锁 `std::shared_mutex`
 
-有的数据查得多、改得少，例如一张登记表：启动时写进去，之后一直在查。两个线程都只是查，本来不会互相影响，用 `mutex` 却要一个等一个。**读写锁**让读的人可以一起进来：
+有的数据查得多、改得少，例如一张注册表：启动时写进去，之后一直在查。两个线程都只是查，本来不会互相影响，用 `mutex` 却要一个等一个。**读写锁**让读的人可以一起进来：
 
 ```cpp title="ex05_shared_mutex.cpp（节选）"
 std::map<std::string, int> registry;     // 名字 -> 通信组编号
@@ -437,7 +437,7 @@ writer can enter: 0
 
 ![普通的 mutex 让读者一个一个来，shared_mutex 让读者同时进来，写者都要独占](/img/in-post/cpp-concurrency-part-1-locks-and-atomics-rwlock.svg)
 
-PyTorch 用它保护通信组的登记表。能被 `torch.compile` 编译的那一套通信算子，参数里只写通信组的名字，执行时再按名字查出对象，所以查得很频繁：
+PyTorch 用它保护通信组的注册表。能被 `torch.compile` 编译的那一套通信算子，参数里只写通信组的名字，执行时再按名字查出对象，所以查得很频繁：
 
 ```cpp title="torch/csrc/distributed/c10d/GroupRegistry.cpp（裁短）"
 class GroupRegistry {
@@ -472,7 +472,7 @@ class GroupRegistry {
 读写锁自己也要记「里面有几个读者」，比 `mutex` 慢一点。只有读远多于写、每次读的时间又不太短时才划算。
 
 > [!NOTE] Java 经验参照：ReentrantReadWriteLock
-> 用法相同，少了「可重入」：同一个线程拿着读锁再去拿写锁，在 C++ 里会卡住；拿着写锁再拿读锁也不行。
+> 用法相同，少了「可重入」：同一个线程持有读锁再去获取写锁，在 C++ 里会卡住；持有写锁再获取读锁也不行。
 
 ## 四、条件变量与 `future`：等另一个线程
 
@@ -512,7 +512,7 @@ class ThreadPool {
       std::function<void()> task = std::move(tasks_.front());
       tasks_.pop();
       // !ref unlock +2
-      lock.unlock();                     // 执行任务时不拿着锁
+      lock.unlock();                     // 执行任务时不持有锁
       task();
       lock.lock();
     }
@@ -558,7 +558,7 @@ sum=5050
 ```
 
 - **[取任务](#wait)**：队列非空，或者要停了，才继续往下走。
-- **[执行时放开锁](#unlock)**：拿着锁执行，别的线程就取不了任务，等于只有一个线程在工作。任务里如果又调 `pool.run()`，还会自己等自己。这就是上一章说的，拿着锁时不要调用别人传进来的函数。
+- **[执行时释放锁](#unlock)**：持有锁执行，别的线程就取不了任务，等于只有一个线程在工作。任务里如果又调 `pool.run()`，还会自己等自己。这就是上一章说的，持有锁时不要调用别人传进来的函数。
 - **[放任务](#run)**：改队列时加锁，`notify` 放在锁外面，这样被叫醒的线程能立刻拿到锁。
 - **[析构](#dtor)**：设标志，叫醒所有人，等它们结束。少了 `join`，`std::thread` 析构时会终止整个程序。
 
@@ -715,8 +715,8 @@ sequenceDiagram
   }
 ```
 
-- **[改状态时拿着锁](#set)**：值和「完成」标志一起变，等待的人不会看到一半。
-- **[先解锁，再通知、再跑回调](#swap)**：回调是别人传进来的函数，不能拿着锁调用。所以先把整个列表换到局部变量里，解了锁再逐个执行。
+- **[改状态时持有锁](#set)**：值和「完成」标志一起变，等待的人不会看到一半。
+- **[先解锁，再通知、再跑回调](#swap)**：回调是别人传进来的函数，不能持有锁调用。所以先把整个列表换到局部变量里，解了锁再逐个执行。
 
 `callbacks_` 是它比 `std::future` 多出来的东西：
 
@@ -814,9 +814,9 @@ Dispatcher 有一张表，从算子名查到算子（[《多态（下）》](/cp
       operatorLookupTable_;
 ```
 
-同一张表存左右两份，读者只看其中一份。要登记新算子 `mul` 时：
+同一张表存左右两份，读者只看其中一份。要注册新算子 `mul` 时：
 
-![LeftRight 登记一个新算子 mul：两份轮流改，读者一直有一份完整的可看](/img/in-post/cpp-concurrency-part-1-locks-and-atomics-left-right.svg)
+![LeftRight 注册一个新算子 mul：两份轮流改，读者一直有一份完整的可看](/img/in-post/cpp-concurrency-part-1-locks-and-atomics-left-right.svg)
 
 - **先改没人看的那份**，改好再让新读者看过来。
 - **等旧读者走完**，才去改另一份。每个读者进来时把计数加一，离开时减一，所以知道还有没有人。
@@ -911,7 +911,7 @@ Table: std::atomic 的内存序
 
 ### 3. 引用计数加一：`relaxed`
 
-`Tensor` 的引用计数是源码里最有名的例子。两个线程各拿着一个 `Tensor`，指向同一个 `TensorImpl`，拷贝时都去加同一个计数，销毁时都去减。加的时候用 `relaxed`：
+`Tensor` 的引用计数是源码里最有名的例子。两个线程各持有一个 `Tensor`，指向同一个 `TensorImpl`，拷贝时都去加同一个计数，销毁时都去减。加的时候用 `relaxed`：
 
 ```cpp title="c10/util/intrusive_ptr.h"
 // The only requirement for refcount increment is that it happens-before
@@ -971,7 +971,7 @@ refcount.cpp -DORDER=std::memory_order_relaxed: race
 
 Table: intrusive_ptr 里的其他内存序
 
-最后一行要求强引用和弱引用的计数都是 1。这时没有别人拿着任何一种引用，也就没有人能再加一，可以跳过减法。计数的布局见[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)。
+最后一行要求强引用和弱引用的计数都是 1。这时没有别人持有任何一种引用，也就没有人能再加一，可以跳过减法。计数的布局见[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)。
 
 > [!NOTE] 引用计数是安全的，内容不是
 > 几个线程可以放心地各自拷贝、销毁指向同一个对象的 `Tensor`。但同时往它的数据里写，或者一个写一个读，仍然是数据竞争，要自己加锁或分开写。另外，两个线程共用**同一个** `Tensor` 变量，一个给它赋值、一个在拷贝它，也是数据竞争，因为变量里的指针不是原子的。`std::shared_ptr` 也是这样。
@@ -1213,7 +1213,7 @@ main sees: work 2 failed
 watchdog is alive: 1
 ```
 
-- **[睡 10 毫秒](#sleep)**：和第四章的 `wait` 一样，睡着时锁是放开的，主线程可以往表里登记。`wait_for` 多了一个期限，到时间就醒，条件不成立也往下走。条件里只有「要不要停」，因为登记新通信不用叫醒它，反正马上就会查到。
+- **[睡 10 毫秒](#sleep)**：和第四章的 `wait` 一样，睡着时锁是释放的，主线程可以往表里登记。`wait_for` 多了一个期限，到时间就醒，条件不成立也往下走。条件里只有「要不要停」，因为登记新通信不用叫醒它，反正马上就会查到。
 - **[查表](#scan)**：醒来后重新拿到锁，检查、删除都在锁里。
 - **[退出条件](#while)**：要停了，而且表已经空了，才退出，不会漏掉最后几条。
 
@@ -1238,7 +1238,7 @@ watchdog is alive: 1
   }
 ```
 
-注释说的又是死锁：watchdog 删记录时如果顺带销毁了 `Tensor`，可能要去拿别的锁。所以登记的是一份不带 `Tensor` 的副本。
+注释说的又是死锁：watchdog 删记录时如果顺带销毁了 `Tensor`，可能要去获取别的锁。所以登记的是一份不带 `Tensor` 的副本。
 
 ### 4. 谁来看着 watchdog
 
@@ -1254,11 +1254,11 @@ watchdog 要调 CUDA 的函数去查通信有没有完成，这些函数自己�
       }
 ```
 
-watchdog 每查一轮、每查完一条，都把 `heartbeat_` 加一。隔 8 分钟来看，数字没变，就说明它卡住了。这里不能用锁：watchdog 很可能正是拿着锁卡住的，monitor 去等同一把锁，会跟着卡住。
+watchdog 每查一轮、每查完一条，都把 `heartbeat_` 加一。隔 8 分钟来看，数字没变，就说明它卡住了。这里不能用锁：watchdog 很可能正是持有锁卡住的，monitor 去等同一把锁，会跟着卡住。
 
 ### 5. 等一个可能回不来的结果
 
-程序卡死，常见的原因是某个线程拿着 GIL 不放。monitor 在终止进程之前，会试一下能不能拿到 GIL，好在日志里写明原因。可是如果真的被占着，去试的线程自己也会永远卡住，所以要另开一个线程去试，自己只等 300 毫秒：
+程序卡死，常见的原因是某个线程持有 GIL 不放。monitor 在终止进程之前，会试一下能不能获取到 GIL，好在日志里写明原因。可是如果真的被占着，去试的线程自己也会永远卡住，所以要另开一个线程去试，自己只等 300 毫秒：
 
 ```cpp title="ProcessGroupNCCL.cpp 的 launchAsyncGilCheck（裁短）"
 static std::future<bool> launchAsyncGilCheck() {
@@ -1308,7 +1308,7 @@ static std::future<bool> launchAsyncGilCheck() {
 3. **最后才销毁通信资源**：watchdog 还在用它们。
 
 > [!NOTE] 这里设标志没有加锁
-> 第四章的线程池是拿着锁改 `stop_` 的，这里没有。于是有一个很小的空隙：watchdog 刚查完条件、还没睡下，标志变了，`notify` 也发了，它却没听到。用 `wait` 就会一直睡下去；这里用的是 `wait_for`，最多晚 100 毫秒醒来，所以没有关系。自己写时，用 `wait` 就一定要拿着锁改条件里的变量，哪怕它是 `atomic`。
+> 第四章的线程池是持有锁改 `stop_` 的，这里没有。于是有一个很小的空隙：watchdog 刚查完条件、还没睡下，标志变了，`notify` 也发了，它却没听到。用 `wait` 就会一直睡下去；这里用的是 `wait_for`，最多晚 100 毫秒醒来，所以没有关系。自己写时，用 `wait` 就一定要持有锁改条件里的变量，哪怕它是 `atomic`。
 
 ## 九、mini-c10：原子引用计数
 
@@ -1347,7 +1347,7 @@ use_count after 800000 copies = 1
 | 情况 | 用什么 | PyTorch、vLLM 里的例子 |
 |---|---|---|
 | 几个数据要一起变，或者是容器 | `std::mutex` 加 `lock_guard` | 显存分配器、watchdog 的通信表 |
-| 读得多、改得少 | `std::shared_mutex` | 通信组登记表 |
+| 读得多、改得少 | `std::shared_mutex` | 通信组注册表 |
 | 要等某个条件成立 | 条件变量，`wait` 一定带条件 | `c10::ThreadPool` |
 | 要拿回另一个线程的结果或异常 | `promise` 和 `future` | `c10::ivalue::Future`、GIL 检查 |
 | 只有一个数，修改能写成一个操作 | `std::atomic` | 引用计数、停止标志、心跳 |
@@ -1356,7 +1356,7 @@ use_count after 800000 copies = 1
 
 Table: 线程之间怎样同步
 
-拿不准时用 `mutex`；`atomic` 拿不准内存序，就不写参数。用锁时记住三条：每一处访问都要加锁，拿着锁时不调用别人传进来的函数，不要拿着一把锁去等另一把。
+拿不准时用 `mutex`；`atomic` 拿不准内存序，就不写参数。用锁时记住三条：每一处访问都要加锁，持有锁时不调用别人传进来的函数，不要持有一把锁去等另一把。
 
 锁写对了也有代价：线程要排队，写漏一处就出错。更好的办法是一开始就不共用。`torch.no_grad()` 只影响自己的线程，`parallel_for` 让每个线程写自己的一段，两个线程可以同时往 GPU 提交任务，都没有用锁。它们怎样做到，由[下篇](/cpp-concurrency-part-2-thread-local-and-parallelism.html)来讲。
 
@@ -1400,7 +1400,7 @@ Table: 线程之间怎样同步
 
    <details markdown="1"><summary>答案</summary>
 
-   记调用栈可能要拿 GIL。拿着分配器的锁去等 GIL，而另一个线程拿着 GIL 在等分配器的锁，两边就都停住了。
+   记调用栈可能要获取 GIL。持有分配器的锁去等 GIL，而另一个线程持有 GIL 在等分配器的锁，两边就都停住了。
 
    </details>
 
@@ -1416,11 +1416,11 @@ Table: 线程之间怎样同步
 
    <details markdown="1"><summary>答案</summary>
 
-   watchdog 可能正是拿着这把锁卡住的，monitor 去等同一把锁，也会卡住。读一个 `atomic` 不需要等任何人。
+   watchdog 可能正是持有这把锁卡住的，monitor 去等同一把锁，也会卡住。读一个 `atomic` 不需要等任何人。
 
    </details>
 
 [^q0]: 登记和检查在两个线程上，都要改同一个链表。不加锁就是数据竞争：一个线程正在插入，另一个正在遍历或删除，链表的指针可能只改了一半。详见[第二章](#二stdthread-与数据竞争)、[第三章](#三stdmutex一次只让一个线程进来)。
-[^q1]: 等「要停了」这个条件，最多等 100 毫秒，到时间就醒来查一遍表。睡着时锁是放开的，醒来后重新加锁，所以训练线程可以照常登记。详见[第四章](#四条件变量与-future等另一个线程)、[第八章](#八综合processgroupnccl-的后台线程)。
-[^q2]: 它们各是一个数，每次修改都是一个操作，用 `std::atomic` 就够。`heartbeat_` 还不能用锁：读它的线程正是要判断 watchdog 是不是拿着锁卡住了。详见[第五章](#五stdatomic不可分割的读改写)、[第八章](#八综合processgroupnccl-的后台线程)。
+[^q1]: 等「要停了」这个条件，最多等 100 毫秒，到时间就醒来查一遍表。睡着时锁是释放的，醒来后重新加锁，所以训练线程可以照常登记。详见[第四章](#四条件变量与-future等另一个线程)、[第八章](#八综合processgroupnccl-的后台线程)。
+[^q2]: 它们各是一个数，每次修改都是一个操作，用 `std::atomic` 就够。`heartbeat_` 还不能用锁：读它的线程正是要判断 watchdog 是不是持有锁卡住了。详见[第五章](#五stdatomic不可分割的读改写)、[第八章](#八综合processgroupnccl-的后台线程)。
 [^q3]: 用 `std::thread` 启动，用 `join()` 等它结束。共用的数据：几个数据要一起变，或者是容器，用 `std::mutex`；只有一个数，每次修改都能写成一个操作，用 `std::atomic`。要等别的线程，用条件变量或 `future`。详见[第十章](#十本文小结)。

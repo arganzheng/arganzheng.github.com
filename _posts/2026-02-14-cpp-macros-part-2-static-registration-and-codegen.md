@@ -13,7 +13,7 @@ updated: 2026-12-30
 
 有一个宏却写在所有函数的外面。它展开成什么都好办，用 `-E` 就能看到；难懂的是展开之后，没有人调用它，它怎么会执行。这一篇就讲这个宏，写自定义算子时一定会遇到它：
 
-```cpp title="ext.cpp：登记一个算子"
+```cpp title="ext.cpp：注册一个算子"
 TORCH_LIBRARY(myops, m) {
   m.def("scale_shift(Tensor x, float alpha, float beta) -> Tensor");
 }
@@ -42,7 +42,7 @@ torch.ops.myops.scale_shift(x, 2.0, 1.0)
 
 ## 一、总览
 
-全局变量的构造函数在 `main` 之前就会运行。把登记的代码放进构造函数，再定义一个全局变量，登记就自动完成了。这叫**自注册**，`TORCH_LIBRARY` 就是用宏把这两步包了起来。它有两种失效的情况，都和「没有人调用」有关。
+全局变量的构造函数在 `main` 之前就会运行。把注册的代码放进构造函数，再定义一个全局变量，注册就自动完成了。这叫**自注册**，`TORCH_LIBRARY` 就是用宏把这两步包了起来。它有两种失效的情况，都和「没有人调用」有关。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
@@ -57,11 +57,11 @@ flowchart TB
     subgraph FAIL["什么时候会失效：没编进来，或者先后不对（第四、五章）"]
         direction TB
         C4["<b>目标文件被链接器丢掉（第四章）</b><br/>• 静态库只取有人引用的部分<br/>• 四种链接方式<br/>• 算子不见了，按什么顺序查"]
-        C5["<b>初始化的先后没有保证（第五章）</b><br/>• 表还没建好，就有人来登记<br/>• 把表放进函数里，第一次用时才建"]
+        C5["<b>初始化的先后没有保证（第五章）</b><br/>• 表还没建好，就有人来注册<br/>• 把表放进函数里，第一次用时才建"]
         C4 --> C5
     end
     C6["<b>代码生成（第六章）</b><br/>• 两千多个算子写在 yaml 里<br/>• 注册代码由 torchgen 生成<br/>• 在源码里怎样找到一个算子"]
-    C7["<b>mini-c10 的自注册（第七章）</b><br/>• 写出注册宏，登记时记下位置"]
+    C7["<b>mini-c10 的自注册（第七章）</b><br/>• 写出注册宏，注册时记下位置"]
     C3 -- "没有人引用它会怎样" --> C4
     C5 -- "算子很多时怎么办" --> C6
     C6 -- "自己写一遍" --> C7
@@ -89,7 +89,7 @@ flowchart TB
 | 四 | 失效一 | 静态库怎样挑选目标文件<br/>四种链接方式<br/>哪些符号要导出<br/>算子不见了怎么查 |
 | 五 | 失效二 | 跨文件的初始化顺序<br/>函数内的静态变量<br/>`Dispatcher::singleton()` |
 | 六 | 代码生成 | 一个 yaml 条目生成了什么 |
-| 七 | mini-c10 | 让算子文件自己登记 |
+| 七 | mini-c10 | 让算子文件自己注册 |
 | 八 | 本文小结 | 核心问题的答案<br/>两篇合起来的总结与全过程图、配套代码 |
 | 九 | 自测 | 六道题 |
 
@@ -145,13 +145,13 @@ main start, 2 ops
 
 ![构造 r1、构造 r2、进入 main 三个时刻表的内容](/img/in-post/cpp-macros-part-2-static-registration-and-codegen-self-register.svg)
 
-全局变量在程序启动时构造，早于 `main`。这一步叫**静态初始化**。于是每个算子的文件里写一个这样的变量，算子就自己登记了，不需要一个文件把所有算子列一遍。
+全局变量在程序启动时构造，早于 `main`。这一步叫**静态初始化**。于是每个算子的文件里写一个这样的变量，算子就自己注册了，不需要一个文件把所有算子列一遍。
 
 `table()` 为什么写成函数，不直接用一个全局的 `std::map`？第五章讲。
 
 ### 2. 放进 `.so` 之后
 
-把登记的代码单独编成 `plugin.so`，程序运行到一半再加载：
+把注册的代码单独编成 `plugin.so`，程序运行到一半再加载：
 
 ```cpp title="plugin/plugin.cpp"
 #include <cstdio>
@@ -190,13 +190,13 @@ dlopen returned ok
 `__GLOBAL__sub_I_plugin.cpp` 就是那个总的函数，下面两个分别构造 `r1` 和 `r2`。
 
 > [!NOTE] Java 经验参照：`ServiceLoader`
-> 目的相同：加一个实现，不改调用方。`ServiceLoader` 去读 jar 里的 `META-INF/services` 文件，用到哪个实现才创建哪个。C++ 没有这样的清单可读，只能靠库加载时运行构造函数；而且一加载就全部登记，不管用不用。
+> 目的相同：加一个实现，不改调用方。`ServiceLoader` 去读 jar 里的 `META-INF/services` 文件，用到哪个实现才创建哪个。C++ 没有这样的清单可读，只能靠库加载时运行构造函数；而且一加载就全部注册，不管用不用。
 
 ## 三、`TORCH_LIBRARY` 展开成什么
 
 ### 1. 缩小版
 
-给每个算子手写一个 `Reg` 变量有些啰嗦。宏能让登记代码看起来像一个普通的代码块：
+给每个算子手写一个 `Reg` 变量有些啰嗦。宏能让注册代码看起来像一个普通的代码块：
 
 ```cpp title="ex02_my_library.cpp"
 #include <cstdio>
@@ -281,8 +281,8 @@ class TorchLibraryInit final {
 
 它先造一个 `torch::Library` 对象，再调用你写的那一块。`m.def` 和 `m.impl` 是 `Library` 的成员函数，最后调用 `Dispatcher::singleton()` 的 `registerDef` 和 `registerImpl`，把 kernel 写进[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)讲过的那张表。
 
-> [!NOTE] 进程退出时，登记会撤销
-> 每次登记都会得到一个 RAII 句柄，存在 `lib_` 里。`TorchLibraryInit` 是全局变量，进程退出或库被卸载时析构，这些句柄随之析构，登记也就撤销了。所以卸载一个扩展不会在表里留下无效的函数地址。
+> [!NOTE] 进程退出时，注册会撤销
+> 每次注册都会得到一个 RAII 句柄，存在 `lib_` 里。`TorchLibraryInit` 是全局变量，进程退出或库被卸载时析构，这些句柄随之析构，注册也就撤销了。所以卸载一个扩展不会在表里留下无效的函数地址。
 
 ### 3. 三个注册宏
 
@@ -362,15 +362,15 @@ REGISTER_EXTENSION(_C_stable_libtorch)
 
 - 展开后同样是一个全局变量加一个函数。区别在于它只通过一组 C 语言的接口和 PyTorch 打交道，编译一次，能配多个版本的 PyTorch 使用。[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)会讲。
 - `TORCH_BOX` 把函数包装成 boxed 的 kernel，因为跨版本时只有这一种签名是固定的。
-- 最后一行 `REGISTER_EXTENSION` 生成一个空的 Python 模块，让 `import vllm._C_stable_libtorch` 不报错。模块里什么也没有，真正的登记在 `import` 内部的 `dlopen` 时就做完了。
+- 最后一行 `REGISTER_EXTENSION` 生成一个空的 Python 模块，让 `import vllm._C_stable_libtorch` 不报错。模块里什么也没有，真正的注册在 `import` 内部的 `dlopen` 时就做完了。
 
-有些算子在 `torch_bindings.cpp` 里只有 `def`，旁边一行注释 `conditionally compiled so impl registration is in source file`。它们的 `.cu` 文件不是每次都编译，所以 `impl` 写在各自的 `.cu` 里：没有编进来，就不登记，也不会有找不到符号的链接错误。在绑定文件里找不到实现时，拿算子名到 `csrc/` 下再搜一次。
+有些算子在 `torch_bindings.cpp` 里只有 `def`，旁边一行注释 `conditionally compiled so impl registration is in source file`。它们的 `.cu` 文件不是每次都编译，所以 `impl` 写在各自的 `.cu` 里：没有编进来，就不注册，也不会有找不到符号的链接错误。在绑定文件里找不到实现时，拿算子名到 `csrc/` 下再搜一次。
 
 ### 6. 其他用同样写法的地方
 
-「宏定义一个全局变量，由构造函数去登记」在 PyTorch 里到处都有，只是登记的东西和表不同：
+「宏定义一个全局变量，由构造函数去注册」在 PyTorch 里到处都有，只是注册的东西和表不同：
 
-| 宏 | 登记什么 | 按什么查 |
+| 宏 | 注册什么 | 按什么查 |
 |---|---|---|
 | `TORCH_LIBRARY`、`TORCH_LIBRARY_IMPL` | 算子和它的 kernel | 算子名加分发键 |
 | `REGISTER_DISPATCH` | 同一个 kernel 的 CPU 各指令集版本和 GPU 版本 | 设备、指令集 |
@@ -412,7 +412,7 @@ flowchart TB
 
 拿第七章的 mini-c10 实测，同一批 `.o`，用四种方式链接：
 
-| 方式 | 命令（略去无关的部分） | 登记了几个算子 |
+| 方式 | 命令（略去无关的部分） | 注册了几个算子 |
 |---|---|---|
 | A. 直接链接所有 `.o` | `c++ main.o *.o` | 2 |
 | B. 打成静态库 | `c++ main.o libminic10.a` | **0** |
@@ -480,13 +480,13 @@ ldd ext.so | grep torch_cpu
 不是找不到算子，而是加载时就报错的，常见的有两种：
 
 - **`libc10.so: cannot open shared object file`**：直接 `import` 扩展，却没有先 `import torch`。扩展依赖的 `libc10.so` 等在 torch 的安装目录里，系统不会去那里找；先 `import torch`，这些库就已经加载好了。
-- **`Only a single TORCH_LIBRARY can be used to register the namespace myops`**：同一个命名空间登记了两次。报错末尾会列出两次登记各在哪个文件的哪一行。如果是同一个位置，说明同一个扩展被加载了两遍，比如安装目录和源码目录里各有一份 `.so`。
+- **`Only a single TORCH_LIBRARY can be used to register the namespace myops`**：同一个命名空间注册了两次。报错末尾会列出两次注册各在哪个文件的哪一行。如果是同一个位置，说明同一个扩展被加载了两遍，比如安装目录和源码目录里各有一份 `.so`。
 
 第 3 步查的是 `torch::Library`，不是 `Dispatcher`。只用 `TORCH_LIBRARY` 的扩展并不直接调用 Dispatcher，中间隔着 `libtorch_cpu.so` 里的 `Library`：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 360}}}%%
-%% 图：Dispatcher 单例：两个扩展都经过 libtorch_cpu.so 里的 torch::Library，登记进同一个对象
+%% 图：Dispatcher 单例：两个扩展都经过 libtorch_cpu.so 里的 torch::Library，注册进同一个对象
 flowchart TB
     subgraph extA["ext_a.so"]
         IA["TorchLibraryInit 的构造函数"]
@@ -537,7 +537,7 @@ registry.cpp ops.cpp -> global: 2 ops, function static: 2 ops
 ops.cpp registry.cpp -> global: 0 ops, function static: 2 ops
 ```
 
-第二行里，`ops.cpp` 先初始化，把全局的 `num_ops` 加到了 2；接着轮到 `registry.cpp`，`num_ops = initial()` 又把它写回 0。登记过的内容没了。
+第二行里，`ops.cpp` 先初始化，把全局的 `num_ops` 加到了 2；接着轮到 `registry.cpp`，`num_ops = initial()` 又把它写回 0。注册过的内容没了。
 
 如果换成 `std::map`，后果更严重：往一个还没构造的表里插入，程序多半在 `main` 之前就崩溃了。
 
@@ -545,7 +545,7 @@ ops.cpp registry.cpp -> global: 0 ops, function static: 2 ops
 
 ### 2. 把表放进函数里
 
-`num_ops_fn()` 两次都是 2。函数里的 `static` 变量，第一次执行到这一行时才初始化。谁先来登记，谁就触发初始化，所以不会用到没建好的表。
+`num_ops_fn()` 两次都是 2。函数里的 `static` 变量，第一次执行到这一行时才初始化。谁先来注册，谁就触发初始化，所以不会用到没建好的表。
 
 第二章的 `table()` 就是这样写的。逐步看两种写法的内存：
 
@@ -594,20 +594,20 @@ C10_ALWAYS_INLINE static Dispatcher& singleton() {
 }
 ```
 
-为什么不把 `_singleton` 直接写在头文件里？那样每个包含这个头文件的 `.so` 都可能各有一份，登记进这一份的算子，在另一份里就查不到。现在真正的对象只在 `libtorch_cpu.so` 里有一个，头文件里那个 `s` 只是引用，有几份都指向同一个对象。
+为什么不把 `_singleton` 直接写在头文件里？那样每个包含这个头文件的 `.so` 都可能各有一份，注册进这一份的算子，在另一份里就查不到。现在真正的对象只在 `libtorch_cpu.so` 里有一个，头文件里那个 `s` 只是引用，有几份都指向同一个对象。
 
 ### 4. `def` 和 `impl` 谁先到都行
 
-算子的声明和实现常常在不同的文件甚至不同的库里，谁先登记也没有保证。Dispatcher 的办法是都接受：谁先到，谁就按名字建一个空的表项，另一个到了再补上。
+算子的声明和实现常常在不同的文件甚至不同的库里，谁先注册也没有保证。Dispatcher 的办法是都接受：谁先到，谁就按名字建一个空的表项，另一个到了再补上。
 
-| 到达顺序 | 第一次登记之后 | 第二次登记之后 |
+| 到达顺序 | 第一次注册之后 | 第二次注册之后 |
 |---|---|---|
 | `def` 先、`impl` 后 | 有声明，CPU 那格是空的 | 有声明，CPU 那格有 kernel |
 | `impl` 先、`def` 后 | 没有声明，CPU 那格有 kernel | 有声明，CPU 那格有 kernel |
 
 Table: def 与 impl 两种到达顺序下表项的状态
 
-> [!NOTE] 注册代码里只做登记
+> [!NOTE] 注册代码里只做注册
 > 这时 `main` 还没开始，出了异常没有人接，程序会直接终止。所以注册块里只写 `def` 和 `impl`，不要初始化 CUDA、读文件或启动线程。
 
 ## 六、代码生成：`torchgen`
@@ -783,7 +783,7 @@ python -m torchgen.gen -s aten/src/ATen -d /tmp/aten-out --per-operator-headers
 > [!NOTE] Java 经验参照：protobuf 的代码生成
 > 和 `.proto` 加 `protoc` 是同一种做法：声明写在单独的文件里，由外部程序在编译之前生成源码，结果放在构建目录里，不提交进仓库。
 
-## 七、mini-c10：让算子文件自己登记
+## 七、mini-c10：让算子文件自己注册
 
 [《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)的 mini-c10 要在 `main` 里先调 `register_add()` 和 `register_mul()`。现在去掉它们。
 
@@ -822,9 +822,9 @@ MINI_LIBRARY_IMPL(Meta, m) { m.impl("add", &add_meta); }
 
 以后加一个算子，只要加一个 `.cpp`，不用改任何已有的函数。
 
-### 3. 登记时记下位置
+### 3. 注册时记下位置
 
-每次登记都带着文件和行号。同一格登记两次，就能说清是哪两处冲突：
+每次注册都带着文件和行号。同一格注册两次，就能说清是哪两处冲突：
 
 ```cpp title="minic10/dispatch/Dispatcher.cpp（节选）"
 void Dispatcher::registerImpl(const std::string& name, DispatchKey key, KernelFunction kernel,
@@ -848,7 +848,7 @@ void Dispatcher::registerImpl(const std::string& name, DispatchKey key, KernelFu
   at minic10/dispatch/Dispatcher.cpp:31
 ```
 
-`main` 里没有一行登记代码，表里已经有两个算子。第四章的四种链接方式，用 `check.sh` 可以自己跑一遍。
+`main` 里没有一行注册代码，表里已经有两个算子。第四章的四种链接方式，用 `check.sh` 可以自己跑一遍。
 
 ## 八、本文小结
 
@@ -917,7 +917,7 @@ flowchart TB
 
    <details markdown="1"><summary>答案</summary>
 
-   能编译，也能链接，因为变量和函数都是 `static`。加载时第二个登记命名空间会报错。应该保留一个，其余改成 `TORCH_LIBRARY_FRAGMENT`。
+   能编译，也能链接，因为变量和函数都是 `static`。加载时第二个注册命名空间会报错。应该保留一个，其余改成 `TORCH_LIBRARY_FRAGMENT`。
 
    </details>
 

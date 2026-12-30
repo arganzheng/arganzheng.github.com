@@ -377,7 +377,7 @@ at::DataPtr allocate(size_t nbytes) override {     // CPU：申请普通内存
 DataPtr allocate(size_t size) override {           // CUDA：从缓存池里找
 ```
 
-`StorageImpl` 只拿着一个 `Allocator*`。它不知道、也不需要知道背后是哪一种，第三方设备照样可以写一个子类接进来。申请内存本身要花的时间远多于查表，所以这里用虚函数正合适。
+`StorageImpl` 只持有一个 `Allocator*`。它不知道、也不需要知道背后是哪一种，第三方设备照样可以写一个子类接进来。申请内存本身要花的时间远多于查表，所以这里用虚函数正合适。
 
 ### 5. `Tensor` 为什么没有虚函数
 

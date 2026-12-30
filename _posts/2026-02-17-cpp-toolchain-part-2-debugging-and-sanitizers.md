@@ -437,7 +437,7 @@ char* tensor_repr(const at::Tensor& tensor) {
 }
 ```
 
-- **先拿 GIL**：断点可能停在一个没有持有 GIL 的线程里，而下面都是 Python C API（[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)）。
+- **先获取 GIL**：断点可能停在一个没有持有 GIL 的线程里，而下面都是 Python C API（[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)）。
 - **返回 `malloc` 的内存**：字符串属于 `repr` 对象，下一行就要释放，所以先复制一份。用 `malloc` 而不是 `new[]`，因为在 gdb 里调用 `free` 比调用 `delete[]` 容易。
 
 一次执行的完整过程：

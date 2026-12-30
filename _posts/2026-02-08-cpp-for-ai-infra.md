@@ -11,24 +11,32 @@ updated: 2026-12-30
 
 《C++ 在 AI-Infra：从对象模型到算子扩展》包含**十七篇正文，另有一篇总结自测**，写给有 Java 或其他语言的工程经验、准备阅读和修改 PyTorch、vLLM 的 C++ 代码的工程师。不要求写过 C++。
 
-以 Python 里的一次 `z = x + y` 为例。Python 只负责把调用送到边界，之后选哪个实现、怎么算、内存何时释放，都发生在 C++ 里。这些 C++ 代码在 `import torch` 时就已经加载并登记好了：
+以 Python 里的一次 `z = x + y` 为例。Python 只负责把调用送到边界，之后选哪个实现、怎么算、内存何时释放，都发生在 C++ 里。这些 C++ 代码在 `import torch` 时就已经加载并注册好了：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
-%% 图：import torch 时的加载与登记，以及一次 x + y 在 C++ 层走过的路径
+%% 图：import torch 时的加载与注册，以及一次 x + y 在 C++ 层走过的路径
 flowchart TB
-    SRC["<b>源码编成库（02、03）</b><br/>编译、链接成 libc10、libtorch_cpu、_C 等 .so"]
-    REG["<b>加载时登记算子（09、10）</b><br/>全局变量的构造函数把算子写进一张表"]
-    PY["<b>Python 调用 x + y（13、14）</b><br/>• 把 Python 对象转成 C++ 的 at::Tensor<br/>• 放开 GIL，让其他 Python 线程能继续跑"]
-    DISP["<b>查表，选一个实现（07、08、12）</b><br/>• 按设备、是否要梯度等条件算出下标<br/>• 当前线程的开关也会影响选哪一个"]
-    KER["<b>执行 kernel（06、11、12）</b><br/>• float、double 各有一份编译好的循环<br/>• 循环切成几段，几个线程一起算"]
-    OWN["<b>返回结果，释放内存（04、05）</b><br/>Tensor 是句柄，最后一个句柄离开时释放数据"]
+    SRC["<b>编译与链接（02、03）</b><br/>源码编译、链接成 libc10、libtorch_cpu、_C 等 .so"]
+    REG["<b>静态注册（09、10）</b><br/>TORCH_LIBRARY 展开成静态对象，加载时把 kernel 写进 Dispatcher 的注册表"]
+    PY["<b>Python 调用 x + y（13、14）</b><br/>• 把 Python 对象转成 C++ 的 at::Tensor<br/>• 释放 GIL，让其他 Python 线程能继续跑"]
+    DISP["<b>Dispatcher 选择 kernel（07、08、12）</b><br/>• 按 DispatchKeySet 查分发表，取出 KernelFunction<br/>• thread_local 守卫决定哪些 DispatchKey 参与"]
+    KER["<b>执行 kernel（06、11、12）</b><br/>• 模板按 dtype 实例化，float、double 各一份循环<br/>• parallel_for 分块并行"]
+    OWN["<b>返回结果，释放内存（04、05）</b><br/>Tensor 是句柄（handle），引用计数归零时释放内存"]
     TOOL["<b>改代码、找错误（15–17）</b><br/>构建、调试器、sanitizer、测试"]
     SRC --> REG
     PY --> DISP --> KER --> OWN
-    REG -- "import torch 完成，表已填好" --> DISP
+    REG -- "import torch 完成，注册表就绪" --> DISP
     OWN -. "出错时从这里往回查" .-> TOOL
 ```
+
+图里几个词先认个大概，正文会逐个展开：
+
+- **kernel**：算子在某一种设备上的具体实现，例如 `add` 有 CPU 版和 CUDA 版。
+- **Dispatcher**：PyTorch 里负责挑选 kernel 的模块，手里有一张从算子名和 `DispatchKey` 到 kernel 的注册表。
+- **`DispatchKeySet`**：一次调用涉及的 `DispatchKey` 的集合，写着数据在哪种设备上、要不要记录梯度等，`Dispatcher` 据此查表。
+- **`thread_local` 守卫**：`torch.no_grad()` 这类功能的实现方式，在当前线程上临时改变状态，离开时恢复。
+- **GIL**：Python 的全局解释器锁，同一时刻只有持有它的线程能执行 Python 代码。
 
 括号里是篇号。开头两步在进程启动时发生一次，中间一列是每次算子调用都要走的路径。这个系列就是把路径上每一步用到的 C++ 拆开讲。
 
@@ -134,7 +142,7 @@ Table: 这 14 行引出的问题，分别由哪一篇回答
 | GC 决定何时回收 | 离开作用域就析构 | `try-with-resources` 与 RAII 目标相同 | 释放的时刻是确定的，资源还能当成员、放进容器 |
 | 泛型，编译后擦除 | 模板，每个类型一份代码 | 都写成 `<T>` | `vector<int>` 和 `vector<string>` 是两个不相干的类型 |
 | 接口方法默认是虚的 | 要写 `virtual` 才是虚的 | 类、继承、接口 | 没有统一的基类，选实现也不只有虚函数一种办法 |
-| `ServiceLoader`、注解扫描 | 全局变量的构造函数 | 都是让实现自己登记 | 链接方式不对，登记会悄悄消失 |
+| `ServiceLoader`、注解扫描 | 全局变量的构造函数 | 都是让实现自己注册 | 链接方式不对，注册会悄悄消失 |
 | `synchronized`、`volatile`、`ThreadLocal` | `std::mutex`、`std::atomic`、`thread_local` | 锁、可见性、happens-before 的概念 | 数据竞争是未定义行为，不只是读到旧值 |
 | 用到一个类时，类加载器去找 | 链接时、加载时按名字找函数 | 「找不到类」的排查经验 | 找不到就编不出来或加载不了，等不到业务代码捕获 |
 | JNI | Python C API、pybind11 | 都在两个运行时的边界上 | Python 有 GIL，引用计数要自己配对 |
@@ -161,55 +169,75 @@ CUDA 是 C++ 的扩展，本系列不讲 CUDA，但讲清 CUDA 代码依赖的 C
 
 ## 系列的整体主线
 
-十七篇沿着一个算子的经历展开：先看懂它、把它编出来，再弄清它内部怎样工作，然后把它接进运行中的系统，最后保证改了不坏：
+十七篇按语言主题分成六段。先学语法和编译，再学对象、模板、多态这些语言机制，然后是并发和与 Python 互操作，最后是工具链。后一段会用到前一段的结论：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
-%% 图：C++ 系列的主线：读懂并编译一个算子 → 看清内部 → 接进系统 → 改了不坏
+%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
+%% 图：C++ 系列的主线：六段语言主题，以及后一段为什么接在前一段之后
 flowchart TB
-    subgraph S1["一、先能读、能编译：认得每个符号，知道 .cpp 怎样变成 .so"]
-        direction TB
-        P01["<b>01 读源码需要的语法</b><br/>• 引用、类、尖括号、lambda、宏<br/>• 编译报错先看哪里<br/>• 逐行读 scale_shift_cpu"]
-        P02["<b>02–03 编译模型与工程布局</b><br/>• 预处理、编译、汇编、链接、加载<br/>• 报错出在哪一步<br/>• PyTorch 为什么分成几个库"]
-        P01 -- "认得字了，怎么编出来" --> P02
+    subgraph S1["一、语法与编译模型：读懂源码，知道 .cpp 怎样编译、链接成 .so"]
+        direction LR
+        P01["<b>01 读源码需要的语法</b><br/>• 引用、类、模板参数、lambda、宏<br/>• 编译报错先看哪里<br/>• 逐行读 scale_shift_cpu"]
+        P02["<b>02 编译模型</b><br/>• 预处理、编译、汇编、链接、加载<br/>• 声明与定义、ODR、符号<br/>• 报错出在哪一步"]
+        P03["<b>03 工程布局</b><br/>• 命名空间<br/>• CMake 的 target 与依赖<br/>• PyTorch 为什么分成几个库"]
+        P01 --> P02 --> P03
     end
-    subgraph S2["二、看清算子内部：数据归谁，代码怎样适配多种类型和设备"]
-        direction TB
-        P04["<b>04–05 对象与所有权</b><br/>• 赋值是复制、借用还是搬走<br/>• 引用计数，最后一个使用者释放<br/>• del x 之后，显存为什么没降"]
-        P06["<b>06 模板与泛型编程</b><br/>• 一份模板，每种 dtype 一份代码<br/>• AT_DISPATCH 展开成什么<br/>• 不支持的 dtype 在哪里报错"]
-        P07["<b>07–08 多态</b><br/>• 同一行调用怎样跑到不同的函数<br/>• 几种写法各要付出什么<br/>• Dispatcher 怎样装下几千种签名"]
-        P04 -- "数据有了，怎么算" --> P06
-        P06 -- "类型定了，设备呢" --> P07
+    subgraph S2["二、对象与所有权：对象怎样拷贝和移动，归谁所有，何时析构"]
+        direction LR
+        P04["<b>04 值、引用、拷贝与移动</b><br/>• 栈、堆与值语义<br/>• 引用、指针、const<br/>• 拷贝构造、移动构造"]
+        P05["<b>05 RAII 与引用计数</b><br/>• 析构函数与 RAII<br/>• unique_ptr、shared_ptr、intrusive_ptr<br/>• del x 之后，显存为什么没降"]
+        P04 --> P05
     end
-    subgraph S3["三、接进运行中的系统：登记进表，多个线程执行，被 Python 调用"]
-        direction TB
-        P09["<b>09–10 宏与静态注册</b><br/>• 宏变成什么代码<br/>• 没有人调用，算子怎样登记<br/>• 登记为什么会悄悄失效"]
-        P11["<b>11–12 并发</b><br/>• 共用数据：锁、条件变量、原子操作<br/>• 不共用：thread_local、parallel_for、stream<br/>• no_grad 为什么只影响自己的线程"]
-        P13["<b>13–14 与 Python 之间</b><br/>• 一个 Tensor 来回一趟：转换、计数、GIL<br/>• 用 C API、pybind11 还是 TORCH_LIBRARY<br/>• 换个环境为什么加载失败"]
-        P09 -- "能找到了，几个线程一起跑" --> P11
-        P11 -- "还有一把锁：GIL" --> P13
+    subgraph S3["三、泛型、多态与静态注册：同一个接口，怎样支持多种类型、多种实现"]
+        direction LR
+        P06["<b>06 模板：编译期按类型生成代码</b><br/>• 实例化，每种 dtype 一份<br/>• lambda 的捕获与生命周期<br/>• AT_DISPATCH 展开成什么"]
+        P07["<b>07–08 多态：运行期选择实现</b><br/>• 虚函数、std::function、CRTP<br/>• 类型擦除：KernelFunction、IValue<br/>• Dispatcher 按 DispatchKey 查表"]
+        P09["<b>09–10 宏与静态注册：写进注册表</b><br/>• 预处理器、条件编译、TORCH_CHECK<br/>• 静态初始化与 TORCH_LIBRARY<br/>• 注册为什么会悄悄失效"]
+        P06 --> P07 --> P09
     end
-    subgraph S4["四、改了不坏：编得快，找得到错，错误不再回来"]
-        P15["<b>15–17 工具链</b><br/>• 构建：只重编该编的<br/>• 调试：崩了看栈，没崩用 sanitizer<br/>• 测试：把实现改错一次，看它会不会失败"]
+    subgraph S4["四、并发：多个线程同时执行，怎样同步，怎样隔离"]
+        direction LR
+        P11["<b>11 多线程与同步</b><br/>• std::thread 与数据竞争<br/>• mutex、条件变量、future<br/>• atomic 与内存序"]
+        P12["<b>12 线程隔离与并行</b><br/>• thread_local 与守卫：no_grad<br/>• parallel_for 分块并行<br/>• CUDA stream"]
+        P11 --> P12
     end
-    P02 -- "编出来的代码在做什么" --> P04
-    P07 -- "表里的实现是谁填的" --> P09
-    P13 -- "轮到自己改" --> P15
+    subgraph S5["五、与 Python 互操作：跨语言调用，跨编译环境加载"]
+        direction LR
+        P13["<b>13 引用计数、GIL 与 pybind11</b><br/>• 参数和返回值的类型转换<br/>• 两边的引用计数怎样联动<br/>• 何时释放、何时重新获取 GIL"]
+        P14["<b>14 ABI</b><br/>• 符号名与内存布局<br/>• undefined symbol 怎样排查<br/>• extern &quot;C&quot; 与 stable ABI"]
+        P13 --> P14
+    end
+    subgraph S6["六、工具链：构建、调试、测试"]
+        direction LR
+        P15["<b>15 构建</b><br/>• CMake 与编译选项<br/>• 增量构建与 ccache<br/>• 版本矩阵"]
+        P16["<b>16 调试</b><br/>• gdb / lldb、core dump<br/>• 未定义行为<br/>• ASan、UBSan、TSan"]
+        P17["<b>17 测试与静态检查</b><br/>• gtest<br/>• clang-format、clang-tidy<br/>• 一个改动从写完到合入"]
+        P15 --> P16 --> P17
+    end
+    S1 -- "语法会读了，先弄清最基本的：变量、对象和内存" --> S2
+    S2 -- "会定义一个类型了，再让一份代码支持多种类型和实现" --> S3
+    S3 -- "算子能注册、能调用了，换成多个线程同时执行" --> S4
+    S4 -- "还有一把锁在 Python 那边：GIL" --> S5
+    S5 -- "机制讲完，动手修改时要用的工具" --> S6
     classDef a fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef b fill:#fde7c8,stroke:#c98a00,color:#222
-    classDef c fill:#f3e5f5,stroke:#8e24aa,color:#222
-    classDef d fill:#e8f5e9,stroke:#2e7d32,color:#222
-    class P01,P02 a
-    class P04,P06,P07 b
-    class P09,P11,P13 c
-    class P15 d
+    classDef c fill:#fff8e1,stroke:#b28704,color:#222
+    classDef d fill:#f3e5f5,stroke:#8e24aa,color:#222
+    classDef e fill:#e0f2f1,stroke:#00796b,color:#222
+    classDef f fill:#e8f5e9,stroke:#2e7d32,color:#222
+    class P01,P02,P03 a
+    class P04,P05 b
+    class P06,P07,P09 c
+    class P11,P12 d
+    class P13,P14 e
+    class P15,P16,P17 f
 ```
 
 每一篇的写法相同：先从源码里挑一段读不懂的代码，用能直接运行的小例子讲清背后的 C++，再回到真实源码，最后讲写错了会看到什么报错。多数篇末尾会给 mini-c10 加上一块。
 
 后面的篇会用到前面的结论，最重要的有四处：
 
-- **不清楚一行赋值有没有复制，后面每一篇都会读错**：04、05 → 全部。
+- **不清楚一行赋值有没有拷贝，后面每一篇都会读错**：04、05 → 全部。
 - **不知道模板在编译时生成代码，就看不懂分派宏和类型擦除**：06 → 08、10。
 - **不知道守卫和引用计数，就看不懂 GIL 和 `Tensor` 怎样过边界**：05、12 → 13。
 - **不知道符号和加载，就查不了算子消失和 `undefined symbol`**：02 → 10、14。
@@ -218,32 +246,40 @@ flowchart TB
 
 ## 章节结构与分章导读
 
-### 1. 先能读、能编译（01–03）
+### 1. 语法与编译模型（01–03）
 
 1. [《读 C++ 源码需要的语法》](/cpp-syntax-for-reading-source.html)：不查资料，怎样读懂 `scale_shift_cpu` 这 14 行？[^q1] 每种语法配一个十几行、有输出的例子，只要求读懂，不要求会写。
 2. [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)：一个 `.cpp` 经过哪几步变成能加载的 `.so`？报错时，怎样判断出在哪一步？[^q2] 用三个小文件走完五步，最后手写命令链接一个 libtorch 程序。
 3. [《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)：几千个源文件怎样组织成几个库？自己写的扩展该链接哪一个？[^q3]
 
-### 2. 看清算子内部（04–08）
+### 2. 对象与所有权（04–05）
 
 4. [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)：`at::Tensor y = x;` 之后，`y` 和 `x` 是什么关系？[^q4]
 5. [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)：一个 `Tensor` 的数据，在哪一行代码被真正释放？[^q5]
+
+04、05 是全系列的基础。Java 里对象都在堆上、变量都是引用、由 GC 回收，C++ 三样都不同。读完这两篇，看任何一段代码都能依次问：这里是拷贝、引用还是移动？现在有几个所有者？最后一个所有者在哪一行离开？
+
+### 3. 泛型、多态与静态注册（06–10）
+
+这一段的五篇回答同一个问题：接口只有一个，类型和实现有很多，怎样对上。模板在编译期按类型生成代码，多态在运行期选择实现，静态注册把各个实现写进 Dispatcher 的注册表。
+
 6. [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)：`scalar_t` 是哪一行定义的？`AT_DISPATCH` 里的那段 lambda 被编译了几次？[^q6]
 7. [《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)：同一行调用，怎样跑到不同的代码？几种写法各要付出什么？[^q7]
 8. [《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)：几千个签名各不相同的算子，怎样放进同一张表，又怎样正确地调出来？[^q8]
-
-04、05 是全系列的基础。Java 里对象都在堆上、变量都是引用、由 GC 回收，C++ 三样都不同。读完这两篇，看任何一段代码都能依次问：这里是复制、借用还是搬走？现在有几个主人？最后一个主人在哪一行离开？
-
-### 3. 接进运行中的系统（09–14）
-
 9. [《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)：一个宏展开后到底是什么？`TORCH_CHECK` 为什么必须是宏？[^q9]
 10. [《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)：`TORCH_LIBRARY` 块没有人调用，为什么会执行？什么时候会失效？[^q10]
+
+### 4. 并发（11–12）
+
 11. [《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)：怎样让几个线程一起干活？共用一份数据时，什么时候用锁，什么时候用 `std::atomic`？[^q11]
 12. [《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)：`torch.no_grad()` 为什么不影响别的线程？算子怎样用几个线程一起算，还不用加锁？[^q12]
+
+### 5. 与 Python 互操作（13–14）
+
 13. [《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)：一个 `Tensor` 从 Python 进到 C++ 再回来，经过几次转换，引用计数怎样变化，GIL 是什么状态？[^q13]
 14. [《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)：编译通过了，为什么 `import` 时才报 `undefined symbol`？怎样避免？[^q14]
 
-### 4. 改了不坏（15–17）
+### 6. 工具链（15–17）
 
 15. [《工具链（上）》](/cpp-toolchain-part-1-build.html)：一个 C++ 工程，怎样编得对，改一点又不用全部重来？[^q15]
 16. [《工具链（中）》](/cpp-toolchain-part-2-debugging-and-sanitizers.html)：程序崩了，或者结果不对，怎样找到出错的那一行？[^q16]
@@ -251,7 +287,7 @@ flowchart TB
 
 三篇合起来是一份清单：一个 C++ 改动从写完到合入，按成本从低到高依次跑哪八步。
 
-### 5. 系列总结与通关自测
+### 7. 系列总结与通关自测
 
 [最后一篇](/cpp-for-ai-infra-series-recap-and-self-test.html)不讲新内容：逐篇回顾必须会的事，拎出贯穿全系列的几条线，再逐行回答开头的 `scale_shift_cpu`，最后是一套通关自测。各篇末尾的自测检验一篇有没有读懂，这一篇检验十七篇能不能连起来用。
 
@@ -268,7 +304,7 @@ mini-c10 仿照 PyTorch 最底层的 `c10/`，再加一个最小的 Dispatcher�
 | `06-kernel-by-dtype` | `ArrayRef`、类型映射、分派宏、`add`、`mul` | 同一个 `add`，float 和 double 各跑一份代码 | `aten/src/ATen/Dispatch.h` |
 | `08-dispatcher` | `DispatchKey`、`KernelFunction`、`IValue`、`Dispatcher` | 同一行 `add(a, b)`，按参数跑到 CPU 或 Meta 的实现 | `aten/src/ATen/core/boxing/KernelFunction.h` |
 | `09-mini-check` | `MINI_CHECK`、`Error`，dtype 改由一张表展开 | 报错带着条件原文、文件和行号 | `c10/util/Exception.h` |
-| `10-self-register` | `MINI_LIBRARY`、导出宏 | `main` 之前算子已经登记好；四种链接方式的对照 | `torch/library.h` |
+| `10-self-register` | `MINI_LIBRARY`、导出宏 | `main` 之前算子已经注册好；四种链接方式的对照 | `torch/library.h` |
 | `11-atomic-refcount` | 引用计数改成 `std::atomic` | 8 个线程拷贝同一个 `Tensor`，计数不丢 | `c10/util/intrusive_ptr.h` |
 | `12-grad-mode-and-parallel` | `GradMode`、`NoGradGuard`、`parallel_for` | 守卫只影响自己的线程；循环切成几块 | `c10/core/GradMode.h`<br/>`aten/src/ATen/Parallel.h` |
 | `13-python-module` | pybind11 模块 | 从 Python 调 `add` | `torch/csrc/autograd/python_variable.cpp` |
@@ -329,7 +365,7 @@ mini-c10 还要 CMake，从 13 起要 Python 和 pybind11。01–14 的例子在
 2. **修改**：写出符合项目风格的代码，不引入内存错误和 ABI 问题。
 3. **排错**：面对编译错误、链接错误、段错误和 ABI 不匹配，知道用什么工具、看哪里。
 
-[^q0]: 因为 C++ 把很多事交给写代码的人决定，而且在编译时就要定下来：这里是复制还是借用，数据由谁释放，为哪些类型各生成一份代码，运行时怎样选实现，算子怎样登记，状态是每个线程一份还是大家共用，编成的库要和谁兼容。源码里看着奇怪的写法，都是在回答其中的一个。例如 `at::Tensor` 只有一个指针成员，是为了让拷贝足够便宜；`AT_DISPATCH` 是宏，是为了把一段代码按类型贴几份；`TORCH_LIBRARY` 写在函数外面，是为了在加载时自动执行。
+[^q0]: 因为 C++ 把很多事交给写代码的人决定，而且在编译时就要定下来：这里是拷贝还是引用，数据由谁释放，为哪些类型各生成一份代码，运行时怎样选实现，算子怎样注册，状态是每个线程一份还是大家共用，编成的库要和谁兼容。源码里看着奇怪的写法，都是在回答其中的一个。例如 `at::Tensor` 只有一个指针成员，是为了让拷贝足够便宜；`AT_DISPATCH` 是宏，是为了把一段代码按类型贴几份；`TORCH_LIBRARY` 写在函数外面，是为了在加载时自动执行。
 
 [^q1]: 先认符号：`const T&` 是只读引用，`a::b` 是 `a` 里的 `b`，`f<T>()` 是类型填 `T`，`[&]{}` 是等着被调用的函数，全大写的是宏。再看结构：检查输入，准备输出，写好一段循环，按数据类型选一份，分给几个线程执行，返回。详见[《读 C++ 源码需要的语法》](/cpp-syntax-for-reading-source.html)。
 
@@ -355,7 +391,7 @@ mini-c10 还要 CMake，从 13 起要 Python 和 pybind11。01–14 的例子在
 
 [^q12]: 梯度开关是 `thread_local` 变量，每个线程有自己的一份。算子把循环切成几段，各线程只写自己的那一段；GPU 任务排进 stream。没有两个线程写同一处，所以不用加锁。详见[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)。
 
-[^q13]: 进去 3 次转换，出来 2 次，都不拷贝数据；输入的 C++ 计数 1 → 2 → 1，Python 计数跟着加一次、减一次；GIL 在转换时持有，跑算子时放开。详见[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)。
+[^q13]: 进去 3 次转换，出来 2 次，都不拷贝数据；输入的 C++ 计数 1 → 2 → 1，Python 计数跟着加一次、减一次；GIL 在转换时持有，跑算子时释放。详见[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)。
 
 [^q14]: 动态链接器到加载时才按名字找符号，而名字里编进了参数类型，版本或编译选项不同就可能对不上。避免的办法是编译和运行用同一个 PyTorch 版本，或者改用只依赖 C 接口的 libtorch stable ABI。详见[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)。
 

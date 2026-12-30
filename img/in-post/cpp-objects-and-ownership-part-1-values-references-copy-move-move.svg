@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 250" width="760" height="250" role="img" aria-labelledby="t d">
-<title id="t">移动前、移动后、析构：同一块堆内存换了主人</title>
+<title id="t">移动前、移动后、析构：同一块堆内存换了所有者</title>
 <desc id="d">移动前 a.p 指向堆内存；移动构造把地址交给 c.p，并把 a.p 置空；析构时 c 释放内存，a 是空的，不释放</desc>
 <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
 <marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>

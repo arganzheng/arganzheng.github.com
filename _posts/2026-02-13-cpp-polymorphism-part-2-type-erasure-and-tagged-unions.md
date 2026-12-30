@@ -52,7 +52,7 @@ flowchart TB
     C3["<b>带标签的联合体：IValue（第三章）</b><br/>• 一个盒子，能装 Tensor、整数、浮点数……<br/>• 旁边记着现在装的是哪一种<br/>• 一共 16 字节"]
     C4["<b>boxed 调用：Stack（第四章）</b><br/>• 参数都装进盒子，排成一列<br/>• 所有 kernel 的签名变成一样<br/>• 一段代码就能处理所有算子"]
     C5["<b>分发表与 at::add 的完整链路（第五章）</b><br/>• 从参数算出 key<br/>• 每个算子两张表，用 key 查<br/>• 走完一次 at::add"]
-    C6["<b>mini-c10 的 Dispatcher（第六章）</b><br/>• 盒子、KernelFunction、一张表<br/>• 登记 kernel，再从表里调用"]
+    C6["<b>mini-c10 的 Dispatcher（第六章）</b><br/>• 盒子、KernelFunction、一张表<br/>• 注册 kernel，再从表里调用"]
     C2 -- "调用方不知道签名怎么办" --> C3
     C3 -- "盒子有了，用它传参" --> C4
     C4 -- "函数和参数都能统一，放进表里" --> C5
@@ -930,7 +930,7 @@ class KernelFunction {
 
   AnyFn fn_ = nullptr;                          // kernel 的地址，签名已经擦掉
   BoxedCaller boxed_ = nullptr;                 // 知道怎样从 Stack 取参数、再调用 fn_
-  const std::type_info* signature_ = nullptr;   // 登记时的签名；boxed kernel 没有，是空
+  const std::type_info* signature_ = nullptr;   // 注册时的签名；boxed kernel 没有，是空
 
  public:
   template <class R, class... Args>
@@ -961,7 +961,7 @@ class KernelFunction {
 };
 ```
 
-[`FromStack`](#fromstack) 是 `boxed2` 的任意参数个数版本，和 PyTorch 一样先运行再弹出参数。[`signature_` 为空](#tobox)说明登记的是 boxed kernel，要先装箱。
+[`FromStack`](#fromstack) 是 `boxed2` 的任意参数个数版本，和 PyTorch 一样先运行再弹出参数。[`signature_` 为空](#tobox)说明注册的是 boxed kernel，要先装箱。
 
 ### 3. 一个算子一张表
 
@@ -995,9 +995,9 @@ class Dispatcher {
 
 这里只有后端一种 key，所以不用位集合，取所有 `Tensor` 参数里最大的就行。
 
-### 4. 登记 kernel，改写入口
+### 4. 注册 kernel，改写入口
 
-```cpp title="minic10/ops/add.cpp 与 mul.cpp 的登记（节选）"
+```cpp title="minic10/ops/add.cpp 与 mul.cpp 的注册（节选）"
 void register_add() {
   Dispatcher& d = Dispatcher::singleton();
   d.registerImpl("add", DispatchKey::CPU, KernelFunction::make(&add_cpu));
@@ -1048,7 +1048,7 @@ print("   result", std::get<Tensor>(stack[0]));
    caught: no kernel for neg on CPU
 ```
 
-四组输出把第四章的四种组合都走到了：第 1 组和 `add, Meta` 是直接调用；`mul, Meta` 是 unboxed 调用 boxed 的 kernel；第 3 组是 boxed 调用 unboxed 的 kernel。第 4 组故意写错签名、调用没有登记的后端，两次都在运行 kernel 之前就拦住了。
+四组输出把第四章的四种组合都走到了：第 1 组和 `add, Meta` 是直接调用；`mul, Meta` 是 unboxed 调用 boxed 的 kernel；第 3 组是 boxed 调用 unboxed 的 kernel。第 4 组故意写错签名、调用没有注册的后端，两次都在运行 kernel 之前就拦住了。
 
 还有一处不方便：`main` 开头要先调 `register_add()` 和 `register_mul()`，每加一个算子都要记得加一行。PyTorch 不需要这样做，[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)讲它的办法。
 
