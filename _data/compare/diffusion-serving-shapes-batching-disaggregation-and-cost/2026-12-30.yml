@@ -1,0 +1,13 @@
+# 去掉的内容去了哪里 for /versions/diffusion-serving-shapes-batching-disaggregation-and-cost/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "异步加载 LoRA「前 4 步可以不带」"
+    status: 删了
+    why: "与论文对不上，换成论文的例子和量上限的办法。"
+  - item: "时长可预测带来的调度策略表"
+    status: 合并
+    to: "「调度」一章"
+    why: "每种做法各配一个算例。"
+  - item: "模型级联一章"
+    status: 合并
+    to: "「调度」一章的「小模型先试」"
+    why: "内容依附于调度。"

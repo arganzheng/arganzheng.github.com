@@ -1,0 +1,13 @@
+# 去掉的内容去了哪里 for /versions/single-gpu-diffusion-execution-attention-compile-quantization-offload/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "FLUX 逐层预取的时间表"
+    status: 合并
+    to: "同一节的逐步动画"
+    why: "动画里能看到每一刻搬哪层、算哪层。"
+  - item: "扩散负载对编译友好的性质表"
+    status: 合并
+    to: "「torch.compile」一节的正文"
+    why: "几条性质一句话就能说清。"
+  - item: "SVDQuant 约 30 dB、4090 INT4 峰值 660 T"
+    status: 删了
+    why: "与论文实测和硬件规格不符，已换成 21.0 dB 和 1321 T。"

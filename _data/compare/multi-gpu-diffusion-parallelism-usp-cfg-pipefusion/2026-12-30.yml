@@ -1,0 +1,14 @@
+# 去掉的内容去了哪里 for /versions/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "Ring 的分块 softmax 数值表"
+    status: 挪走
+    to: "[《并行策略》](/parallelism-strategies-which-state-to-shard.html)，本文留三句话的原理"
+    why: "那里有同一个例子和逐步动画。"
+  - item: "CFG 2 × Ulysses 4 的 rank 编组表"
+    status: 合并
+    to: "「CFG 并行」一章的编组图"
+    why: "图上直接看得出谁和谁通信。"
+  - item: "三种目的在 LLM 与扩散上的差别表"
+    status: 合并
+    to: "「要延迟还是要吞吐」一章"
+    why: "改成一张图加两个数字例子。"

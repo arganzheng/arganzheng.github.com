@@ -1,0 +1,13 @@
+# 去掉的内容去了哪里 for /versions/timestep-redundancy-caching-and-step-skipping/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "示意的变化率曲线和阈值曲线"
+    status: 合并
+    to: "「相邻两步」与「能快多少」两章的实测图"
+    why: "示意图没有出处，换成论文实测点。"
+  - item: "四种决策信号的对照表"
+    status: 合并
+    to: "讲其他方法的一章"
+    why: "每种方法先讲怎样算，再放到一起比。"
+  - item: "阈值 0.4 约 30 dB"
+    status: 删了
+    why: "没有出处；公开实测约 20 dB。"
