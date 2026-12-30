@@ -20,7 +20,7 @@
         "check:fast": "tools/check.sh --fast",
         "audit": "tools/audit.py",
         "review": "tools/env.sh tools/review.py",
-        "hooks": "git config core.hooksPath .githooks"
+        "hooks": "git config core.hooksPath \"$(cd \"$(git rev-parse --git-common-dir)/..\" && pwd)/.githooks\""
     },
     "devDependencies": {
         "@fortawesome/fontawesome-free": "^7.3.1",

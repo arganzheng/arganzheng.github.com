@@ -10,6 +10,12 @@ bulk, or when a check or deploy fails.
 - Where the tools live differs per machine: `~/.config/argan-blog/env` (`BLOG_PATH`, `PYFTSUBSET`;
   documented in `tools/env.example`), shared by all worktrees. New machine: `npm install`,
   `npm run setup` (detects and writes it), `npm run doctor` (verifies), `npm run hooks`.
+- `npm run hooks` sets `core.hooksPath` to the main checkout's `.githooks` as an absolute path, for all
+  worktrees. Do not make it relative: each worktree would then run the hook of its own branch, and
+  hooks older than #450 leak `GIT_DIR` into the tests, which write commits and `core.bare` into the
+  shared repository.
+- The hook runs the `tools/check.sh` of the branch being pushed. A push that takes minutes means the
+  branch predates the two tiers: commit, `git merge origin/master`, push again.
 - No machine-specific path (`/opt/homebrew`, `/Users/…`, `~/.local/…`) in any other script, hook or
   npm script: a bash script sources `tools/env.sh`, anything else runs as `tools/env.sh <cmd>`.
   Scripts that need `ws` use `require('./ws.cjs')`.

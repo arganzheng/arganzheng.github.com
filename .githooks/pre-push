@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installed via `npm run hooks` (git config core.hooksPath .githooks).
+# Installed via `npm run hooks` (core.hooksPath = the main checkout's .githooks, for every worktree).
 # Skip once with: git push --no-verify
 # GUI Git clients run hooks with a bare PATH; tools/check.sh loads this machine's
 # toolchain through tools/env.sh, so no path belongs here.
