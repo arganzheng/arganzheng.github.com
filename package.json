@@ -17,6 +17,7 @@
         "js": "tools/build-js.sh",
         "build": "tools/build-css.sh && tools/build-js.sh",
         "check": "tools/check.sh",
+        "check:fast": "tools/check.sh --fast",
         "audit": "tools/audit.py",
         "review": "tools/env.sh tools/review.py",
         "hooks": "git config core.hooksPath .githooks"
