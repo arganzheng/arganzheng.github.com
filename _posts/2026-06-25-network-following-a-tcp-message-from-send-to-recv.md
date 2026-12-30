@@ -184,7 +184,7 @@ flowchart TB
   - ⑤ 每个 rank 连下一个 rank 的 B，16 个 rank 连成一个环。
   - ⑥ 在环上做一次 AllGather，每个 rank 拿到所有 rank 的 proxy 线程地址等信息，后面的初始化都用得上。
 - **magic 防误连**：bootstrap 的每条连接建立时，双方先核对 magic，不一致就断开。同一台机器上另一个任务恰好连到这个端口，也不会被当成自己人。
-- **都是控制面**：这两套连接只传几十到几千字节的小消息：地址、句柄、拓扑信息。训练的数据走 NVLink 和 RDMA，不走它们；但它们连不通，训练就起不来。[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 bootstrap 之后的初始化，[《RDMA 与 GPUDirect》第五章](/rdma-and-gpudirect.html#五连接建立)讲怎样借这条 TCP 连接交换 RDMA 的连接信息。
+- **都是控制面**：这两套连接只传几十到几千字节的小消息：地址、句柄、拓扑信息。训练的数据走 NVLink 和 RDMA，不走它们；但它们连不通，训练就起不来。[《NCCL 架构（上）》的「bootstrap：各个 rank 怎样互相找到」一章](/nccl-architecture-initialization-topology-channels-and-tuning-table.html#二bootstrap各个-rank-怎样互相找到)讲 bootstrap 之后的初始化，[《RDMA 与 GPUDirect》第五章](/rdma-and-gpudirect.html#五连接建立)讲怎样借这条 TCP 连接交换 RDMA 的连接信息。
 
 ## 三、选路：network interface、IP 地址与路由表
 
@@ -211,7 +211,7 @@ IPv4 地址是 32 位，写成四个 0–255 的数。地址后面的 `/24` 是*
 **说明**：
 
 - **同一子网**：10.0.0.1/24 和 10.0.0.2/24 前 24 位相同，在同一个子网里。node-1 发给 node-0 的包直接交给交换机，交换机按 MAC 地址转发（第 4 节）。
-- **不同子网**：目的地址不在本机任何一个子网里时，包要先发给**网关**（一台路由器，或者三层交换机），由它往下一段转发。大规模 GPU 集群的计算网络常常每台 leaf 交换机下是一个子网，跨 leaf 就要经过路由（[《硬件互联》第八章](/hardware-interconnect-pcie-nvlink-and-topology.html#八集群级拓扑fat-tree-与-rail-optimized)）。
+- **不同子网**：目的地址不在本机任何一个子网里时，包要先发给**网关**（一台路由器，或者三层交换机），由它往下一段转发。大规模 GPU 集群的计算网络常常每台 leaf 交换机下是一个子网，跨 leaf 就要经过路由（[《硬件互联》第十章](/hardware-interconnect-pcie-nvlink-and-topology.html#十集群级拓扑fat-tree-与-rail-optimized)）。
 - **一个 network interface 可以有多个地址，一台机器有多个 network interface**：每个地址各自带一个前缀长度。`ip addr` 列出本机所有 network interface 和它们的地址。
 
 ### 3. 路由表决定从哪个 network interface 出去
@@ -249,7 +249,7 @@ sequenceDiagram
 - **邻居表**：结果缓存在内核的邻居表里，`ip neigh` 能看到每个地址对应的 MAC 地址和状态。过一段时间不用会重新确认。
 - **经网关时**：目的地址不在同一子网时，ARP 问的是网关的 MAC 地址。以太网帧只送到网关，IP 包里的目的地址不变，由网关接着往下送。
 - **ARP 失败**：对方不回答（地址写错、对方的 network interface 没起来、两边其实不在一个二层网络里），`connect` 最终报 `No route to host`。
-- **InfiniBand 不用 ARP 和 MAC**：IB 网络有自己的地址（LID、GID）和子网管理器，见[《RDMA 与 GPUDirect》第七章](/rdma-and-gpudirect.html#七链路层infiniband-与-roce-v2)。不过 IB 网卡上也能跑 IP（叫 IPoIB，network interface 的名字通常是 `ib0`、`ib1`），TCP 照样能走。
+- **InfiniBand 不用 ARP 和 MAC**：IB 网络有自己的地址（LID、GID）和子网管理器，见[《RDMA 与 GPUDirect》第七章](/rdma-and-gpudirect.html#七链路层与多路径infinibandroce-v2多-qp-与-mrc)。不过 IB 网卡上也能跑 IP（叫 IPoIB，network interface 的名字通常是 `ib0`、`ib1`），TCP 照样能走。
 
 ### 5. 多张网卡：NIC、NET 与 `NCCL_SOCKET_IFNAME`
 
@@ -280,7 +280,7 @@ Table: 同一个网卡端口在各层的名字
 
 - **硬件与 PCIe**：每个端口在 PCIe 上一般是一个独立的 function，有自己的地址（BDF：总线、设备、功能号，[《机器》第四章](/gpu-server-how-the-parts-work-together.html#四cpu-怎样找到设备怎样给它下命令)）。
 - **Linux 里，每个端口两个对象**：驱动在每个 function 上建一个 network interface（第 1 节），收发走内核的 TCP/IP；再建一个 RDMA 设备，收发走 verbs，绕过内核协议栈（[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)）。两者在 `/sys` 里都指回同一个 PCIe 设备（[《机器》第七章](/gpu-server-how-the-parts-work-together.html#七驱动sys-与-dev软件看到的机器)）。
-- **NCCL 里合并**：NCCL 按 PCIe 地址建 NIC 节点时忽略功能号，同一张卡的两个 function 落到同一个 NIC 上（[`src/graph/topo.cc`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/graph/topo.cc)）；每个端口先各报一个 NET。NCCL 默认再把同一张卡两个口的 NET 合成一个虚拟 NET，一条连接同时用两个口（`NCCL_NET_MERGE_LEVEL` 默认 `PORT`，`NCCL_IB_MERGE_NICS` 默认 1）；上面的表和图画的是合并之前。拓扑怎样用它们，见[《NCCL 架构》第三章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#三拓扑探测从-sys-和-nvml-到-xml-树)。
+- **NCCL 里合并**：NCCL 按 PCIe 地址建 NIC 节点时忽略功能号，同一张卡的两个 function 落到同一个 NIC 上（[`src/graph/topo.cc`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/graph/topo.cc)）；每个端口先各报一个 NET。NCCL 默认再把同一张卡两个口的 NET 合成一个虚拟 NET，一条连接同时用两个口（`NCCL_NET_MERGE_LEVEL` 默认 `PORT`，`NCCL_IB_MERGE_NICS` 默认 1）；上面的表和图画的是合并之前。拓扑怎样用它们，见[《NCCL 架构（上）》的「拓扑探测：把机器画成一张图」一章](/nccl-architecture-initialization-topology-channels-and-tuning-table.html#三拓扑探测把机器画成一张图)。
 
 一台 8 卡 GPU 服务器上通常有好几类 network interface，各在各的子网里：
 
@@ -435,7 +435,7 @@ TCP 切好的段交给 IP 层加上 IP 头，查好邻居表填上 MAC 地址，
 
 - **二层转发**：交换机记住每个源 MAC 地址是从哪个端口进来的（MAC 表），之后发往这个 MAC 的帧就只从那个端口出去。表里没有的目的地址（以及广播，比如 ARP 请求）往所有端口发一份。
 - **三层转发**：跨子网时，三层交换机（或路由器）按目的 IP 查自己的路由表，选下一跳，换上新的 MAC 头再发出去。
-- **ECMP**（Equal-Cost Multi-Path，等价多路径）：leaf 到 spine 有多条一样好的上行时，交换机对每个包的五元组算哈希，按哈希值选一条。同一条连接的包哈希值相同，总走同一条上行，不会乱序；代价是几条大流可能哈希到同一条上行上挤在一起，旁边的上行却空着。AI 训练的流少而大，这个问题很明显，[《硬件互联》第八章](/hardware-interconnect-pcie-nvlink-and-topology.html#1-fat-tree-与超额订阅)讲了缓解办法。
+- **ECMP**（Equal-Cost Multi-Path，等价多路径）：leaf 到 spine 有多条一样好的上行时，交换机对每个包的五元组算哈希，按哈希值选一条。同一条连接的包哈希值相同，总走同一条上行，不会乱序；代价是几条大流可能哈希到同一条上行上挤在一起，旁边的上行却空着。AI 训练的流少而大，这个问题很明显，[《硬件互联》第十章](/hardware-interconnect-pcie-nvlink-and-topology.html#1-fat-tree-与超额订阅)讲了缓解办法。
 - **一条连接只走一条路**：这也是 NCCL 的 Socket 传输、RDMA 传输都要开多条连接（多个 socket、多个 QP）的原因之一：流多了，哈希才分得开。
 
 ### 3. 排队与丢包
@@ -479,7 +479,7 @@ TCP 切好的段交给 IP 层加上 IP 头，查好邻居表填上 MAC 地址，
 - **每个队列一个中断**：每个接收队列有自己的 MSI-X 中断（[《机器》第六章](/gpu-server-how-the-parts-work-together.html#六做完了怎么告诉-cpu中断与轮询)），通常绑在不同的核上，于是不同连接的收包分摊到多个核（[内核文档 scaling](https://www.kernel.org/doc/html/v6.12/networking/scaling.html)）。
 - **一条连接只用一个核**：同一条连接的四元组不变，哈希不变，总落在同一个队列、同一个核上。单条 TCP 连接的接收速度因此受一个核的处理能力限制，这是第八章第 2 节那个「一个核驱动约 42 Gb/s」的来源，也是 NCCL Socket 传输用多条连接的另一个原因。
 - **缓冲区不够**：驱动来不及补空缓冲区，网卡收到帧没地方放，只能丢掉，计在网卡的统计里（mlx5 驱动叫 `rx_out_of_buffer`，第九章第 3 节）。
-- **中断绑在哪个核**：`/proc/interrupts` 列出每个中断在各核上的次数；中断核和接收进程不在同一个 NUMA 节点时，数据要跨 socket 搬（[《硬件互联》第六章](/hardware-interconnect-pcie-nvlink-and-topology.html#六numa-与亲和)）。
+- **中断绑在哪个核**：`/proc/interrupts` 列出每个中断在各核上的次数；中断核和接收进程不在同一个 NUMA 节点时，数据要跨 socket 搬（[《硬件互联》第九章](/hardware-interconnect-pcie-nvlink-and-topology.html#九numa-与亲和)）。
 
 ### 2. 中断与 NAPI 轮询
 

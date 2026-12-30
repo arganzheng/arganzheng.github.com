@@ -140,7 +140,7 @@ stream 是软件里的概念，个数不限；GPU 上真正接收命令的是有
 
 **说明**：
 
-- **stream 等 event**：`cudaStreamWaitEvent(s2, e)` 让 stream `s2` 后面排的工作等 `e` 完成再开始。这一步也是入队，CPU 不等。PyTorch 每次 `async_op=True` 的集合通信前都这样做一次：在计算 stream 上记一个 event，让 NCCL stream 等它（`syncStream`，[`ProcessGroupNCCL.cpp`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCL.cpp)），保证 all_reduce 读到的是 backward 算完的梯度；调用 `work.wait()` 时反过来，让计算 stream 等 NCCL stream 上的 event。
+- **stream 等 event**：`cudaStreamWaitEvent(s2, e)` 让 stream `s2` 后面排的工作等 `e` 完成再开始。这一步也是入队，CPU 不等。PyTorch 每次 `async_op=True` 的集合通信前都这样做一次：在计算 stream 上记一个 event，让 NCCL stream 等它（`getOperationStream`，[`ProcessGroupNCCLUtils.cpp`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCLUtils.cpp)），保证 all_reduce 读到的是 backward 算完的梯度；调用 `work.wait()` 时反过来，让计算 stream 等 NCCL stream 上的 event。
 - **CPU 等 event**：`cudaEventSynchronize` 阻塞到 event 完成；`cudaEventQuery` 只问一声、马上返回。PyTorch 的 watchdog 线程就是定期 `cudaEventQuery` 每个集合通信的结束 event，超过时限还没完成就判定超时（[《PyTorch 通信栈》第八章](/pytorch-communication-stack-processgroupnccl-and-streams.html#八错误处理与超时watchdog-与-abort-hook)）。
 - **整设备同步**：`cudaDeviceSynchronize` 等这张卡上所有 stream 的所有工作做完，代价最大。`cudaFree` 也隐含一次设备同步，这是 PyTorch 要用缓存分配器、不在训练中途频繁释放显存的原因之一（第四章第 3 节）。
 - **计时**：两个 event 之间的时间差（`cudaEventElapsedTime`）是 GPU 上的执行时间，不含 CPU 那边的排队；nccl-tests 和 profiler 都这样计时。
@@ -165,7 +165,7 @@ torch.cuda.current_stream().wait_event(done)     # 计算 stream 等通信完成
 
 - **捕获**：在一条 stream 上 `cudaStreamBeginCapture`，之后往这条 stream 上排的 kernel、拷贝、event 都不执行，而是记成图里的节点；`cudaStreamEndCapture` 得到一张图，实例化后可以反复 `cudaGraphLaunch`。PyTorch 里是 `torch.cuda.graph`。
 - **地址是录死的**：图里记的是每个 kernel 的参数，包括指针。回放时用的是同一批 buffer，所以输入要先拷进录图时用的那块内存，NCCL 的通信 buffer 也必须在录图前分配好。
-- **录图期间不能做的事**：会让 CPU 等 GPU 的调用（`cudaStreamSynchronize`、`cudaEventQuery`、同步的 `cudaMemcpy`）、`cudaMalloc` 这类会改设备状态的调用，在捕获期间是非法的。[vLLM](# "tip: 开源的大模型推理引擎") 录图时对通信的处理在[《推理侧的通信》第五章](/inference-communication-custom-all-reduce-and-kv-transfer.html#五cuda-graph-与通信)。
+- **录图期间不能做的事**：会让 CPU 等 GPU 的调用（`cudaStreamSynchronize`、`cudaEventQuery`、同步的 `cudaMemcpy`）、`cudaMalloc` 这类会改设备状态的调用，在捕获期间是非法的。[vLLM](# "tip: 开源的大模型推理引擎") 录图时对通信的处理在[《推理侧的通信（上）》](/inference-communication-small-all-reduce-bypassing-nccl.html#六录进-cuda-graph对端地址怎样填进去)。
 - **NCCL 可以被录进图**：`ncclAllReduce` 在捕获中的 stream 上调用时，通信 kernel 也成为图里的一个节点；但它的 proxy 线程推进网卡的那部分在 CPU 上，NCCL 要另外处理。
 
 ## 三、执行：block 落到 SM 上
@@ -236,7 +236,7 @@ GPU 由几十到上百个 **SM**（Streaming Multiprocessor，流式多处理器
 
 - **一个 block 只在一个 SM 上**：block 被放上某个 SM 后，一直在那里跑到结束，不会迁移，也不会被同一进程的别的 kernel 换下来。
 - **一个 SM 能放几个 block**：看四个上限哪个先到：寄存器（每个 SM 64K 个 32 位寄存器）、shared memory（H100 每个 SM 最多 228 KB，A100 最多 164 KB）、线程数（每个 SM 最多同时驻留 2048 个线程，即 64 个 warp）、block 数（每个 SM 最多 32 个）。比如 512 线程的 block，只看线程数一个 SM 能放 4 个；如果每个 block 要 100 KB shared memory，H100 上就只能放 2 个。一个 block 用的寄存器多、shared memory 大，一个 SM 就只放得下一个。这个比例叫**占用率**（occupancy）。
-- **`__launch_bounds__`**：kernel 上的这个声明告诉编译器「每个 block 最多多少线程、每个 SM 至少放几个 block」，编译器据此控制每个线程用多少寄存器。vLLM custom all-reduce 的 kernel 写的是 `__launch_bounds__(512, 1)`：每个 block 512 线程，一个 SM 放一个就够（[《推理侧的通信》第三章](/inference-communication-custom-all-reduce-and-kv-transfer.html#三看一看custom-all-reduce-的实现)）。
+- **`__launch_bounds__`**：kernel 上的这个声明告诉编译器「每个 block 最多多少线程、每个 SM 至少放几个 block」，编译器据此控制每个线程用多少寄存器。vLLM custom all-reduce 的 kernel 写的是 `__launch_bounds__(512, 1)`：每个 block 512 线程，一个 SM 放一个就够（[《推理侧的通信（上）》](/inference-communication-small-all-reduce-bypassing-nccl.html#三custom-all-reduce直接读对端显存)）。
 - **放不下就排队**：grid 里的 block 比 SM 能同时容纳的多时，剩下的 block 等前面的结束再上。GEMM 这类计算 kernel 通常一次启动成千上万个 block，一波一波地填满所有 SM。
 
 CPU 上的概念大多能在 GPU 上找到对应，差别在规模和由谁调度：
@@ -305,7 +305,7 @@ kernel 里的线程能读写的存储，从近到远是这几层：
 **说明**：
 
 - **寄存器**：每个线程私有，最快。一个线程用的寄存器越多，一个 SM 能放的线程就越少（第三章第 3 节）。
-- **shared memory**：每个 block 一块，由 block 里的线程共享，和 L1 缓存共用每个 SM 上的同一块片上存储，延迟是几十个周期。NCCL 的 kernel 一开始就把本 block 负责的 channel 的连接信息拷进 shared memory，之后反复读它不用走显存（[《NCCL 架构》第九章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#九执行期enqueuekernel-与-proxy)）。
+- **shared memory**：每个 block 一块，由 block 里的线程共享，和 L1 缓存共用每个 SM 上的同一块片上存储，延迟是几十个周期。NCCL 的 kernel 一开始就把本 block 负责的 channel 的连接信息拷进 shared memory，之后反复读它不用走显存（[《NCCL 架构（下）》的「kernel：GPU 怎样执行一步 ring」一章](/nccl-architecture-execution-how-one-all-reduce-runs.html#五kernelgpu-怎样执行一步-ring)）。
 - **L2**：全卡共享，几十 MB（A100 40 MB，H100 50 MB）。所有 SM 访问显存都经过它；别的 GPU 经 NVLink 写进来的数据也落在这一层之下的显存里。
 - **HBM**（High Bandwidth Memory，高带宽显存）：片外的显存，也就是 `nvidia-smi` 里的显存容量。带宽 A100 80 GB 版约 2.0 TB/s、H100 SXM 约 3.35 TB/s（读写合计），是同一张卡 NVLink 的三倍多（双向合计 600 GB/s 和 900 GB/s）。所以一次 all_reduce 里的 reduce 计算（读两份、加、写一份）在显存上不是瓶颈，瓶颈在链路上。
 - **全局内存**：CUDA 文档里的 global memory 指所有线程都能访问的那片地址，背后主要是 HBM，也可以是映射进来的主机内存和别的卡的显存（下一节）。
@@ -349,7 +349,7 @@ kernel 里的线程能读写的存储，从近到远是这几层：
 
 - **copy engine**（CE）：GPU 上独立于 SM 的 DMA 引擎，一张卡有好几个（[《机器》第五章](/gpu-server-how-the-parts-work-together.html#五dma设备自己读写内存)）。`cudaMemcpyAsync`、`cudaMemcpyPeerAsync` 都交给它：不占 SM，和计算 kernel 互不干扰，但只能原样搬，不能边搬边算。
 - **SM**：kernel 里的线程用普通的 load / store 搬数据。占 SM，但能在搬的同时做 reduce、类型转换、按 flag 分片，所以集合通信库几乎都用 kernel 搬。NCCL 的 all_reduce 每一步都是「读本地、读收到的、相加、写给下一个」，只能用 SM。
-- **测带宽时分开测**：[nvbandwidth](# "tip: NVIDIA 的带宽测试工具，分别测 copy engine 和 SM 搬运的带宽") 的测试项分 `_ce` 和 `_sm` 两类，就是这两种执行者（[《硬件互联》第九章](/hardware-interconnect-pcie-nvlink-and-topology.html#九测一测每段链路的实际带宽)）。
+- **测带宽时分开测**：[nvbandwidth](# "tip: NVIDIA 的带宽测试工具，分别测 copy engine 和 SM 搬运的带宽") 的测试项分 `_ce` 和 `_sm` 两类，就是这两种执行者（[《硬件互联》第五章](/hardware-interconnect-pcie-nvlink-and-topology.html#五测一测每段链路的实际带宽)）。
 
 ## 五、访问别的卡：把对方的显存映射进来
 
@@ -361,7 +361,7 @@ kernel 里的线程能读写的存储，从近到远是这几层：
 
 **说明**：
 
-- **先问能不能**：`cudaDeviceCanAccessPeer` 返回两张卡之间能不能开 P2P。NVLink 相连的卡总能开；只有 PCIe 时取决于拓扑和平台（[《硬件互联》第二章](/hardware-interconnect-pcie-nvlink-and-topology.html#二pcielane代际root-complex-与-p2p)）。PyTorch 里是 `torch.cuda.can_device_access_peer`。
+- **先问能不能**：`cudaDeviceCanAccessPeer` 返回两张卡之间能不能开 P2P。NVLink 相连的卡总能开；只有 PCIe 时取决于拓扑和平台（[《硬件互联》第六章](/hardware-interconnect-pcie-nvlink-and-topology.html#1-p2p-事务走-switch-与走-root-complex)）。PyTorch 里是 `torch.cuda.can_device_access_peer`。
 - **方向性**：开启是单向的，GPU 0 能访问 GPU 1，不代表反过来也行，两边各开一次。
 - **访问粒度**：kernel 的每次 load / store 都是一次跨链路的小事务。写是「发出去不等」，带宽高；读要等对方返回，延迟是微秒级。所以通信 kernel 尽量用写（把数据推给对方），少用读。
 - **分布式训练里的情形**：一个 rank 一个进程、一张卡，两张卡属于两个进程，单靠 peer access 不够，还要把对方进程的显存映射进来，这是下面两节。
@@ -387,7 +387,7 @@ sequenceDiagram
 **说明**：
 
 - **打开时顺带开 P2P**：`cudaIpcMemLazyEnablePeerAccess` 让驱动在打开时把对方显存映射进本卡页表，效果同上一节。两个进程要在同一个 IPC namespace 里，否则打开失败（[《操作系统》第九章](/os-following-a-rank-from-launch-to-exit.html#九放进容器隔离限额与权限)）。
-- **按整段导出**：句柄对应的是一次 `cudaMalloc` 的整段，不是段里的一块。PyTorch 共享 tensor 时把句柄和「块在段内的偏移」一起发过去（第四章第 3 节）；vLLM 的 custom all-reduce 也这样交换各 rank 的 buffer（[《推理侧的通信》第三章](/inference-communication-custom-all-reduce-and-kv-transfer.html#三看一看custom-all-reduce-的实现)）。
+- **按整段导出**：句柄对应的是一次 `cudaMalloc` 的整段，不是段里的一块。PyTorch 共享 tensor 时把句柄和「块在段内的偏移」一起发过去（第四章第 3 节）；vLLM 的 custom all-reduce 也这样交换各 rank 的 buffer（[《推理侧的通信（上）》](/inference-communication-small-all-reduce-bypassing-nccl.html#三custom-all-reduce直接读对端显存)）。
 - **只能同机**：句柄只在同一台机器、同一个驱动下有意义。
 
 ### 3. cuMem：先保留地址，再挂物理显存
@@ -412,8 +412,8 @@ CUDA 的虚拟内存管理接口（VMM，函数名以 `cuMem` 开头）把 `cuda
 **说明**：
 
 - **建法**：`cuMulticastCreate` 建一个多播对象，各卡 `cuMulticastAddDevice`、`cuMulticastBindMem` 把自己的一块显存绑进去，再把多播对象映射到一段地址。kernel 对这段地址用专门的 `multimem` 指令读写。
-- **NVLS**：NCCL 的 NVLS 算法（NVLink SHARP）就建立在多播上：reduce 在 NVSwitch 里做，每张卡只发一份、收一份，GPU 上省掉了 reduce 计算（[《NCCL 架构》第七章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)）。它要求有 NVSwitch 的 H100 及更新的机器，`nvidia-smi -q` 里能看到多播是否支持。
-- **对称内存**：另一种组织方式是每个 rank 在同样的偏移上分配同样大小的 buffer，组成一个对称堆，任何 rank 都能用「目标 rank + 偏移」算出对方 buffer 的地址，kernel 可以直接写任何一个 rank 的那一块。[NVSHMEM](# "tip: NVIDIA 的 GPU 版 OpenSHMEM 库：所有 GPU 共用一个对称堆，kernel 里直接读写别的 GPU") 的对称堆、PyTorch 的对称内存都是这样（[《PyTorch 通信栈》第九章](/pytorch-communication-stack-processgroupnccl-and-streams.html#九对照gloouccpynccl-与对称内存)、[《MoE 的通信》第五章](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#五deepep-的-low-latency-kernel-与-gpu-发起的通信)）。底层的映射仍然是本章前三节的机制。
+- **NVLS**：NCCL 的 NVLS 算法（NVLink SHARP）就建立在多播上：reduce 在 NVSwitch 里做，每张卡只发一份、收一份，GPU 上省掉了 reduce 计算（[《NCCL 架构（上）》的「候选：哪些算法和协议能用」一章](/nccl-architecture-initialization-topology-channels-and-tuning-table.html#八候选哪些算法和协议能用)）。它要求有 NVSwitch 的 H100 及更新的机器，`nvidia-smi -q` 里能看到多播是否支持。
+- **对称内存**：另一种组织方式是每个 rank 在同样的偏移上分配同样大小的 buffer，组成一个对称堆，任何 rank 都能用「目标 rank + 偏移」算出对方 buffer 的地址，kernel 可以直接写任何一个 rank 的那一块。[NVSHMEM](# "tip: NVIDIA 的 GPU 版 OpenSHMEM 库：所有 GPU 共用一个对称堆，kernel 里直接读写别的 GPU") 的对称堆、PyTorch 的对称内存都是这样（[《PyTorch 通信栈》第九章](/pytorch-communication-stack-processgroupnccl-and-streams.html#九对照gloouccpynccl-与对称内存)、[《MoE 的通信》第五章](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#五逐份直写deepep-的-low-latency-kernel)）。底层的映射仍然是本章前三节的机制。
 
 ## 六、和对端交接：flag 与 GPU 的内存模型
 
@@ -440,7 +440,7 @@ GPU 的内存模型和 CPU 一样允许重排：生产者先写的数据，可�
 
 - **四层作用域**：`cta`（同一个 block 的线程之间）、`cluster`（H100 的 thread block cluster）、`gpu`（同一张卡上的所有线程）、`sys`（整个系统：别的 GPU、CPU 线程、网卡）。作用域越大，fence 越贵，因为要等写操作传得更远。
 - **对应的写法**：`__threadfence_block()`、`__threadfence()`、`__threadfence_system()` 分别是 cta、gpu、sys 作用域的 fence；PTX 里可以写成 `fence.acq_rel.sys`、`ld.acquire.sys`、`st.release.sys`。CUDA C++ 的 `cuda::atomic_ref` 也带作用域参数。
-- **跨卡交接用 sys**：flag 的读者在另一张卡上，作用域必须是 `sys`。NCCL Simple 协议在写 `tail` 前用的就是 `fence_acq_rel_sys`（[《NCCL 架构》第七章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)），DeepEP 等 flag 用 `ld_acquire_sys`。用小了，同卡测试正常、跨卡偶尔读到旧数据，很难复现。
+- **跨卡交接用 sys**：flag 的读者在另一张卡上，作用域必须是 `sys`。NCCL Simple 协议在写 `tail` 前用的就是 `fence_acq_rel_sys`（[《NCCL 架构（下）》的「三种协议：对端怎样知道数据到了」一章](/nccl-architecture-execution-how-one-all-reduce-runs.html#六三种协议对端怎样知道数据到了)），DeepEP 等 flag 用 `ld_acquire_sys`。用小了，同卡测试正常、跨卡偶尔读到旧数据，很难复现。
 - **原子操作**：`atomicAdd`、`atomicCAS` 和 CPU 上的一样保证读改写不可分（[《操作系统》第七章](/os-following-a-rank-from-launch-to-exit.html#七训练循环线程之间怎样协作)），也有作用域版本（`atomicAdd_system`）。DeepEP 里多个 warp 抢网卡队列的槽位就靠它。
 
 ### 3. 原子写的粒度：LL 与 LL128 为什么不用 fence
@@ -453,7 +453,7 @@ fence 有代价：每一步都要等写操作传到对端再继续。NCCL 的 LL
 
 - **前提**：对齐的 16 字节 store 用一条向量指令（`st.volatile.global.v4.u32`）写下去时，不会被拆成几次、让对方看到一半。接收方用一条 16 字节的读，要么看到整行旧值，要么看到整行新值。
 - **代价**：16 字节里只有 8 字节是数据，带宽利用率 50%，所以 LL 只用于小消息，换的是最低的延迟。
-- **LL128**：把粒度放大到 128 字节，一个 warp 的 8 个线程各写 16 字节组成一行，其中 120 字节数据、8 字节 flag。8 次 16 字节的写之间本来没有顺序保证，LL128 依赖的是 NVLink 对同一个 warp 发出的这 128 字节按顺序整体送达。PCIe 不给这个保证，所以两张 GPU 之间直接通信时，LL128 只在 NVLink 路径上启用。跨机时 GPU 写的是 proxy 的 buffer，条件另算：GPU 到网卡不能经过 CPU 的 root complex（[《NCCL 架构》第七章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)）。
+- **LL128**：把粒度放大到 128 字节，一个 warp 的 8 个线程各写 16 字节组成一行，其中 120 字节数据、8 字节 flag。8 次 16 字节的写之间本来没有顺序保证，LL128 依赖的是 NVLink 对同一个 warp 发出的这 128 字节按顺序整体送达。PCIe 不给这个保证，所以两张 GPU 之间直接通信时，LL128 只在 NVLink 路径上启用。跨机时 GPU 写的是 proxy 的 buffer，条件另算：GPU 到网卡不能经过 CPU 的 root complex（[《NCCL 架构（下）》的「三种协议：对端怎样知道数据到了」一章](/nccl-architecture-execution-how-one-all-reduce-runs.html#六三种协议对端怎样知道数据到了)）。
 - **Simple**：大块数据用 fence 加计数器，数据占满整个 buffer，fence 的代价摊到 512 KB 的 slot 上就可以忽略。
 
 ### 4. 跨 NVLink、PCIe 与网卡的可见性
@@ -465,9 +465,9 @@ fence 有代价：每一步都要等写操作传到对端再继续。NCCL 的 LL
 **说明**：
 
 - **GPU 经 NVLink 写对端**：sys 作用域的 fence 或 release 写能保证对端先看到数据后看到 flag。LL128 还额外利用了 NVLink 对 128 字节的整体送达。
-- **GPU 经 PCIe 写对端或主机内存**：sys 作用域的 fence 加 flag 仍然正确，NCCL 的 Simple 和 LL 协议在 PCIe 上照常工作；但一个 warp 的 128 字节经 PCIe 不保证整体送达，两张 GPU 之间就不能用 LL128 这类依赖它的协议。DeepEP 的文档提醒 PCIe 连接会有内存序问题，也是这个原因（[《MoE 的通信》第八章](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#八测一测与比一比排障与调优)）。
+- **GPU 经 PCIe 写对端或主机内存**：sys 作用域的 fence 加 flag 仍然正确，NCCL 的 Simple 和 LL 协议在 PCIe 上照常工作；但一个 warp 的 128 字节经 PCIe 不保证整体送达，两张 GPU 之间就不能用 LL128 这类依赖它的协议。DeepEP 的文档提醒 PCIe 连接会有内存序问题，也是这个原因（[《MoE 的通信》第八章](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#5-配置速查)）。
 - **网卡把数据写进显存**：GPUDirect RDMA 时，网卡经 PCIe 把数据 DMA 进显存，再写完成记录。网卡的写和 GPU 自己的读之间没有 fence 可用。A100 及更早的 GPU，读数据之前要先做一次 flush（对显存发一次读，等前面的写都落地）；H100 起 GPU 的 PCIe 实现保证了这个顺序，NCCL 默认不再 flush，只有数据走 PCIe、flag 走 C2C 的平台等例外。细节在[《RDMA 与 GPUDirect》第八章](/rdma-and-gpudirect.html#八gpudirect-rdma)。
-- **GPU 写网卡的门铃**：DeepEP、NVSHMEM 的 [IBGDA](# "tip: InfiniBand GPUDirect Async：GPU 的 kernel 自己填网卡的描述符、敲门铃，不经 CPU") 让 GPU 自己往网卡的门铃页写，触发网卡发送；描述符和门铃之间同样要 sys 作用域的 fence（[《MoE 的通信》第五章](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#五deepep-的-low-latency-kernel-与-gpu-发起的通信)）。
+- **GPU 写网卡的门铃**：DeepEP、NVSHMEM 的 [IBGDA](# "tip: InfiniBand GPUDirect Async：GPU 的 kernel 自己填网卡的描述符、敲门铃，不经 CPU") 让 GPU 自己往网卡的门铃页写，触发网卡发送；描述符和门铃之间同样要 sys 作用域的 fence（[《MoE 的通信》第五章](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#五逐份直写deepep-的-low-latency-kernel)）。
 
 ## 七、完成、卡住或出错：从外面看 GPU
 
@@ -483,7 +483,7 @@ fence 有代价：每一步都要等写操作传到对端再继续。NCCL 的 LL
 - **显存占用**：驱动视角的已分配量，包括 PyTorch 缓存分配器留着没还的部分（第四章第 3 节）。
 - **时钟与功耗**：`nvidia-smi -q -d CLOCK,POWER` 能看到当前频率和降频原因（功耗墙、温度）。一张卡因为过热降频，整组 rank 都被它拖慢，集合通信里表现为这张卡总是最后一个到。
 - **[ECC](# "tip: Error Correcting Code，显存的纠错码：能纠正单比特错误、发现双比特错误") 与重映射**：`nvidia-smi -q -d ECC` 里的可纠正 / 不可纠正错误计数，以及显存行重映射的状态，硬件问题先看这里。
-- **topo**：`nvidia-smi topo -m` 是 GPU、网卡之间的连接矩阵，在[《硬件互联》第五章](/hardware-interconnect-pcie-nvlink-and-topology.html#五读拓扑nvidia-smi-topo--mlspci--tv-与-topo--mp)。
+- **topo**：`nvidia-smi topo -m` 是 GPU、网卡之间的连接矩阵，在[《硬件互联》第六章](/hardware-interconnect-pcie-nvlink-and-topology.html#六读拓扑两个设备之间走哪条路)。
 
 ```bash title='排查时常用的 nvidia-smi 查询'
 nvidia-smi --query-gpu=index,utilization.gpu,memory.used --format=csv -l 1   # 每秒一行
@@ -533,7 +533,7 @@ flowchart TB
 - **CPU 停在同步调用里**：Python 栈停在 `.item()`、`torch.cuda.synchronize()` 或某个隐式同步上，说明 CPU 在等 GPU（第二章第 1 节），真正的问题在 GPU 上排着的某个 kernel。
 - **GPU-Util 是 100% 还是 0%**：100% 说明有 kernel 赖在 SM 上不走，多数是通信 kernel 在等一个永远不来的 flag（第六章第 1 节）；0% 说明 GPU 没活干，问题在 CPU 侧，比如某个 rank 走了不同的分支、没有发出这次集合通信。
 - **[cuda-gdb](# "tip: NVIDIA 的 GPU 调试器，在 gdb 上加了查看 kernel、block、线程的命令")**：附着到进程后，`info cuda kernels` 列出这张卡上正在跑的 kernel 和它们的 grid，能确认卡住的是哪个。附着要求和 gdb 一样的 ptrace 权限（[《操作系统》第二章](/os-following-a-rank-from-launch-to-exit.html#二启动进程线程与环境变量)）。
-- **找到等的是谁**：同一次集合通信在各 rank 的序号、NCCL 的日志、PyTorch 的 Flight Recorder，这一套在[《nccl-tests、调优与排障》第六章](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)。
+- **找到等的是谁**：同一次集合通信在各 rank 的序号、NCCL 的日志、PyTorch 的 Flight Recorder，这一套在[《通信调优与排障（下）》的「Flight Recorder」一章](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html#五flight-recorder按序号对齐各-rank-的记录)。
 
 ## 八、本文小结
 

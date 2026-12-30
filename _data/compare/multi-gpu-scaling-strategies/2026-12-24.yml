@@ -158,11 +158,11 @@ removed:
     why: "属于训练侧的做法，推理不能丢 token。本篇第五章第 7 节留两句话和链接。"
   - item: "NCCL 的原语、算法、协议和 9 个环境变量"
     status: 删了
-    to: "[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)、[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)、[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)已有"
+    to: "[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)、[《NCCL 架构（上）》](/nccl-architecture-initialization-topology-channels-and-tuning-table.html)、[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)已有"
     why: "重复。本篇第三章第 7 节用一句话说明 NCCL 怎样选算法；第七章第 5 节留排查的四步、最常设的几个环境变量和应用侧症状表。"
   - item: "表：vLLM 通信后端的三层抽象"
     status: 删了
-    to: "[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)已有"
+    to: "[《推理侧的通信（上）》](/inference-communication-small-all-reduce-bypassing-nccl.html)已有"
     why: "重复。本篇第三章第 7 节用三条说明每一层做什么。"
   - item: "表：训练与推理的 PP 有什么不同"
     status: 删了

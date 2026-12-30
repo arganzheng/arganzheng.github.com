@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 292" width="760" height="292" role="img" aria-labelledby="t d">
+<title id="t">P 侧的 block 保留多久</title>
+<desc id="d">每个请求的 block 有 30 秒租约，decode 侧每 5 秒发一次心跳续期。没有心跳，也没有完成通知，到期就收回。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="292" fill="#fff" />
+<text class="sub" x="20" y="24">正常：D 每 5 秒发一次心跳，直到读完</text>
+<text class="cellt" x="108" y="58" text-anchor="end">到期时间</text>
+<rect x="120" y="40" width="210" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="225.0" y="57.96" text-anchor="middle">30 秒到期</text>
+<rect x="330" y="40" width="70" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="365.0" y="57.96" text-anchor="middle">35 秒</text>
+<rect x="400" y="40" width="70" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="435.0" y="57.96" text-anchor="middle">40 秒</text>
+<rect x="470" y="40" width="56" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="498.0" y="57.96" text-anchor="middle">放掉</text>
+<text class="cellt" x="108" y="94" text-anchor="end">D 的心跳</text>
+<rect x="187" y="82" width="6" height="16" fill="#b45309" stroke="#b45309" stroke-width="1.2" />
+<rect x="257" y="82" width="6" height="16" fill="#b45309" stroke="#b45309" stroke-width="1.2" />
+<rect x="327" y="82" width="6" height="16" fill="#b45309" stroke="#b45309" stroke-width="1.2" />
+<rect x="397" y="82" width="6" height="16" fill="#b45309" stroke="#b45309" stroke-width="1.2" />
+<rect x="467" y="82" width="6" height="16" fill="#2e7d32" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="480" y="95">第 25 秒读完，通知 P</text>
+<path class="arr" d="M120,112 L708,112" />
+<path class="arr" d="M120,112 L120,117" />
+<text class="tick" x="120" y="131" text-anchor="middle">0</text>
+<path class="arr" d="M190,112 L190,117" />
+<text class="tick" x="190" y="131" text-anchor="middle">5</text>
+<path class="arr" d="M260,112 L260,117" />
+<text class="tick" x="260" y="131" text-anchor="middle">10</text>
+<path class="arr" d="M330,112 L330,117" />
+<text class="tick" x="330" y="131" text-anchor="middle">15</text>
+<path class="arr" d="M400,112 L400,117" />
+<text class="tick" x="400" y="131" text-anchor="middle">20</text>
+<path class="arr" d="M470,112 L470,117" />
+<text class="tick" x="470" y="131" text-anchor="middle">25</text>
+<path class="arr" d="M540,112 L540,117" />
+<text class="tick" x="540" y="131" text-anchor="middle">30</text>
+<path class="arr" d="M610,112 L610,117" />
+<text class="tick" x="610" y="131" text-anchor="middle">35</text>
+<path class="arr" d="M680,112 L680,117" />
+<text class="tick" x="680" y="131" text-anchor="middle">40</text>
+<text class="tick" x="716" y="116">秒</text>
+<text class="sub" x="20" y="168">D 出了问题：没有心跳，也没有通知</text>
+<text class="cellt" x="108" y="202" text-anchor="end">到期时间</text>
+<rect x="120" y="184" width="420" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="330.0" y="201.96" text-anchor="middle">30 秒到期</text>
+<rect x="540" y="184" width="92" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="586.0" y="201.96" text-anchor="middle">到期，收回</text>
+<path class="arr" d="M120,228 L708,228" />
+<path class="arr" d="M120,228 L120,233" />
+<text class="tick" x="120" y="247" text-anchor="middle">0</text>
+<path class="arr" d="M190,228 L190,233" />
+<text class="tick" x="190" y="247" text-anchor="middle">5</text>
+<path class="arr" d="M260,228 L260,233" />
+<text class="tick" x="260" y="247" text-anchor="middle">10</text>
+<path class="arr" d="M330,228 L330,233" />
+<text class="tick" x="330" y="247" text-anchor="middle">15</text>
+<path class="arr" d="M400,228 L400,233" />
+<text class="tick" x="400" y="247" text-anchor="middle">20</text>
+<path class="arr" d="M470,228 L470,233" />
+<text class="tick" x="470" y="247" text-anchor="middle">25</text>
+<path class="arr" d="M540,228 L540,233" />
+<text class="tick" x="540" y="247" text-anchor="middle">30</text>
+<path class="arr" d="M610,228 L610,233" />
+<text class="tick" x="610" y="247" text-anchor="middle">35</text>
+<path class="arr" d="M680,228 L680,233" />
+<text class="tick" x="680" y="247" text-anchor="middle">40</text>
+<text class="tick" x="716" y="232">秒</text>
+<text class="cellt" x="20" y="276">每次心跳把到期时间改成「现在 + 20 秒」，但只会往后改：第 5、10 秒的心跳算出 25、30 秒，都不晚于原来的 30 秒。</text>
+</svg>

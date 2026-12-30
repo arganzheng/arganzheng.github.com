@@ -363,7 +363,7 @@ N 张卡时数据切成 N 段，每个阶段每张卡都要从另外 N − 1 张
 
 Table: H100、TP = 8 时按大小选择 All-Reduce 实现（v0.35.0 默认配置）
 
-平时不用管这些选择。分界会随显卡和卡数变化，例如 TP = 4 时 `CustomAllreduce` 能管到 32 MiB。它们各自怎样实现，见[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)。
+平时不用管这些选择。分界会随显卡和卡数变化，例如 TP = 4 时 `CustomAllreduce` 能管到 32 MiB。它们各自怎样实现，见[《推理侧的通信（上）》](/inference-communication-small-all-reduce-bypassing-nccl.html)。
 
 #### 7.2 从模型代码到具体实现
 
@@ -375,7 +375,7 @@ Table: H100、TP = 8 时按大小选择 All-Reduce 实现（v0.35.0 默认配置
 
 > [!NOTE] NCCL 自己也要再选一次
 >
-> 同样是 NCCL，它可以把卡连成环（Ring）、连成树（Tree），或者让 NVSwitch 做加法（NVLS），取决于消息大小和卡的连接方式，见[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)。
+> 同样是 NCCL，它可以把卡连成环（Ring）、连成树（Tree），或者让 NVSwitch 做加法（NVLS），取决于消息大小和卡的连接方式，见[《NCCL 架构（上）》的「候选：哪些算法和协议能用」一章](/nccl-architecture-initialization-topology-channels-and-tuning-table.html#八候选哪些算法和协议能用)。
 
 ### 8. 为什么 TP 要留在一台机器里
 
@@ -1080,7 +1080,7 @@ Table: DBO 重叠哪一种通信（v0.35.0）
 
 Table: 应用侧常见的通信现象
 
-最常要手动设的是选网卡的环境变量：`NCCL_IB_HCA` 指定传数据的网卡，`NCCL_SOCKET_IFNAME` 指定建立连接用的网口。用 RoCE 时还要看 `NCCL_IB_GID_INDEX`。`NCCL_ALGO`、`NCCL_PROTO` 用来做对照实验，不要在线上固定。日志怎样读、其余参数怎样调，见[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html#9-该动少动几乎不动)。
+最常要手动设的是选网卡的环境变量：`NCCL_IB_HCA` 指定传数据的网卡，`NCCL_SOCKET_IFNAME` 指定建立连接用的网口。用 RoCE 时还要看 `NCCL_IB_GID_INDEX`。`NCCL_ALGO`、`NCCL_PROTO` 用来做对照实验，不要在线上固定。日志怎样读、其余参数怎样调，见[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html#1-该动少动几乎不动)。
 
 ### 6. 怎样选组合
 
