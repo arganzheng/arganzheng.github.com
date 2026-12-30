@@ -202,7 +202,7 @@ Table: online softmax 里两处要单独处理的 −∞
 
 ### 4. FlashAttention 怎样用它
 
-attention 里 softmax 的结果还要乘 $$V$$。FlashAttention（Dao 等，2022）把同一个修正再用一次：不只 $$l$$ 可以乘系数修正，累加到一半的输出 $$O = \sum_j e^{x_j - m} v_j$$ 也可以乘同一个系数。于是 $$K$$、$$V$$ 分块读进来，每来一块就更新 $$(m, l, O)$$，分数矩阵和概率矩阵从头到尾不用写出来，输出也不用再读一遍，读 $$K$$、$$V$$ 只要一次。完整推导在[《Attention Kernel》的「FlashAttention」一章](/attention-kernels-flashattention-and-pagedattention.html#三flashattention分块--online-softmax--不物化-s)。
+attention 里 softmax 的结果还要乘 $$V$$。FlashAttention（Dao 等，2022）把同一个修正再用一次：不只 $$l$$ 可以乘系数修正，累加到一半的输出 $$O = \sum_j e^{x_j - m} v_j$$ 也可以乘同一个系数。于是 $$K$$、$$V$$ 分块读进来，每来一块就更新 $$(m, l, O)$$，分数矩阵和概率矩阵从头到尾不用写出来，输出也不用再读一遍，读 $$K$$、$$V$$ 只要一次。完整推导在[《Attention Kernel》的「FlashAttention」一章](/attention-kernels-flashattention-and-pagedattention.html#三flashattention中间结果只活一个-tile)。
 
 ## 四、短行：一行一个 warp
 

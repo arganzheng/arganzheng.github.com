@@ -780,7 +780,7 @@ inline __device__ void apply_token_rotary_embedding(
 
 ### 5. `reshape_and_cache`：把新 token 的 KV 写进分页 cache
 
-[《Attention Kernel》的「PagedAttention」一节](/attention-kernels-flashattention-and-pagedattention.html#六pagedattention分页-kv-cache-的-kernel-侧)讨论的 PagedAttention 从分页 cache 里读 KV；这一节是它的写入端。每个新 token 的 k、v（形状 `[num_tokens, num_kv_heads, head_size]`）要写到 cache 里由调度器指定的位置：`slot_mapping[token]` 给出一个全局 slot 编号，`block_idx = slot / block_size`、`block_offset = slot % block_size`。字节数：每 token 读 k、v 各 $$n_{kv} \cdot d_{head} \cdot 2$$ 字节、写同样多——Llama-3-8B 一层一个 token 是 4 KiB 读 4 KiB 写，纯拷贝。
+[《Attention Kernel》的「decode 怎样读分页的 KV」一章](/attention-kernels-flashattention-and-pagedattention.html#七decode-怎样读分页的-kv)讨论的 PagedAttention 从分页 cache 里读 KV；这一节是它的写入端。每个新 token 的 k、v（形状 `[num_tokens, num_kv_heads, head_size]`）要写到 cache 里由调度器指定的位置：`slot_mapping[token]` 给出一个全局 slot 编号，`block_idx = slot / block_size`、`block_offset = slot % block_size`。字节数：每 token 读 k、v 各 $$n_{kv} \cdot d_{head} \cdot 2$$ 字节、写同样多——Llama-3-8B 一层一个 token 是 4 KiB 读 4 KiB 写，纯拷贝。
 
 kernel 的全部复杂性来自 cache 的**布局**。v0.20.0 有两个 kernel：
 

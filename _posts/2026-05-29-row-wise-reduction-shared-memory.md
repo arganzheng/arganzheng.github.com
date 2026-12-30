@@ -1264,7 +1264,7 @@ Table: 同一行 8 个平方值在不同线程数下的 FP32 和
 
 这不是 RMSNorm 特有的。只要 host 侧按形状选拆法，就可能换掉加法的先后：
 
-- **行少时一行切给几个 block**：上一章 `Reduce.cuh` 的 `ctas_per_output` 就看行数。[GEMM 的 split-K](/gemm-from-naive-to-tiled.html#十一m-很小时) 和 [decode attention 的 split-KV](/attention-kernels-flashattention-and-pagedattention.html#3-v2partition-就是-split-kv) 是同一个做法。
+- **行少时一行切给几个 block**：上一章 `Reduce.cuh` 的 `ctas_per_output` 就看行数。[GEMM 的 split-K](/gemm-from-naive-to-tiled.html#十一m-很小时) 和 [decode attention 的 split-KV](/attention-kernels-flashattention-and-pagedattention.html#4-手写版-v2每-512-个-token-一段) 是同一个做法。
 - **按地址选快路径**：`fused_add_rms_norm` 对齐时一次把 8 个平方加成一个数再累加，没对齐时逐个累加，先后不同。它看的是地址和 $$d$$，一般不随 batch 变。
 
 ### 3. 怎样写才不随 batch 变

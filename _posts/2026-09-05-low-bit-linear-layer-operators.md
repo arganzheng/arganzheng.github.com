@@ -709,7 +709,7 @@ E4M3 表项数 / 最大值  : 127 448.0
 
 表：`BLOCK_K = 32` 时一个 K 块的 32 行在 `qweight` 和 `scales` 里的位置（`group_size` 是 `BLOCK_K` 的整数倍）
 
-完整代码（[`tl.program_id`、`tl.arange`、`tl.load` 的掩码](/triton-block-level-programming.html#2-四个原语program_idarangeloadstoremask)和 [`tl.dot` 的分块矩阵乘](/triton-block-level-programming.html#3-matmultldot-与-l2-swizzle)见《GPU Kernel 工程》系列）：
+完整代码（[`tl.program_id`、`tl.arange`、`tl.load` 的掩码](/triton-block-level-programming.html#2-四个原语program_idarangeloadstoremask)和 [`tl.dot` 的分块矩阵乘](/triton-block-level-programming.html#4-matmul60-行)见《GPU Kernel 工程》系列）：
 
 ```python title="triton_w4a16.py：W4A16 GEMM kernel 与启动函数"
 import torch

@@ -183,7 +183,7 @@ vLLM 目录名 `fused_moe` 里的 fused 指的就是这件事加上它前后的�
 #   MoE operation, i.e matmul + act_mul + optionally quant + matmul.
 ```
 
-即：第一次矩阵乘（乘 $$W_1$$）、激活与门控相乘、需要时把中间结果量化、第二次矩阵乘（乘 $$W_2$$）。块内的矩阵乘怎么写，[《Triton——块级编程与编译器的边界》的「vLLM 的 `fused_moe_kernel`：grouped GEMM」一节](/triton-block-level-programming.html#2-vllm-的-fused_moe_kernelgrouped-gemm)逐行讲过 Triton 版；排序和补齐的 CUDA kernel 在[《量化与融合 kernel——推理系统的其余部分》的「MoE 的 kernel 流水线」一章](/quantization-and-fused-kernels.html#六moe-的-kernel-流水线)。本文不重讲内层循环，讲这一层的其余部分。
+即：第一次矩阵乘（乘 $$W_1$$）、激活与门控相乘、需要时把中间结果量化、第二次矩阵乘（乘 $$W_2$$）。块内的矩阵乘怎么写，[《Triton——块级编程与编译器的边界》的「vLLM 的 `fused_moe_kernel`」一节](/triton-block-level-programming.html#2-vllm-的-fused_moe_kernel)逐行讲过 Triton 版；排序和补齐的 CUDA kernel 在[《量化与融合 kernel——推理系统的其余部分》的「MoE 的 kernel 流水线」一章](/quantization-and-fused-kernels.html#六moe-的-kernel-流水线)。本文不重讲内层循环，讲这一层的其余部分。
 
 ## 三、自己实现一个最小的
 
@@ -853,7 +853,7 @@ c_ptrs = c_ptr + stride_cm * c_rows[:, None] + stride_cn * offs_cn[None, :]
 - 加权求和在自己这一段做完，`finalize_weight_and_reduce_impl()` 返回 `TopKWeightAndReduceNoOP`；
 - 它声明的格式是 `PaddedStandard`，所以单卡（`Standard`）和 DeepEP v2 都能配。
 
-内层的乘加循环、`GROUP_SIZE_M` 怎样让相邻的块复用缓存里的权重，见[《Triton——块级编程与编译器的边界》的「vLLM 的 `fused_moe_kernel`：grouped GEMM」一节](/triton-block-level-programming.html#2-vllm-的-fused_moe_kernelgrouped-gemm)。
+内层的乘加循环、`GROUP_SIZE_M` 怎样让相邻的块复用缓存里的权重，见[《Triton——块级编程与编译器的边界》的「vLLM 的 `fused_moe_kernel`」一节](/triton-block-level-programming.html#2-vllm-的-fused_moe_kernel)。
 
 ### 3. `DeepGemmExperts`：把输入搬成连续的段
 

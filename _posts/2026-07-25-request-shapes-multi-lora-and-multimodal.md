@@ -217,7 +217,7 @@ Table: 一个 token 过一层时，基座与 LoRA 路径的乘加次数
 vLLM 用的是论文 *Punica: Multi-Tenant LoRA Serving* 的做法（`vllm/lora/punica_wrapper/punica_gpu.py`）：
 
 - 一次 launch 处理全部 adapter。kernel 的 grid（一次 launch 里所有计算单元的排列）多开一维，遍历 adapter；
-- 每个 program（grid 里的一个计算单元，见[《Triton》](/triton-block-level-programming.html#1-一个-program-对应一个-cuda-block)）只看自己 adapter 那一段行号，按行号从原始 x 里 **gather**（按索引取行）要算的几行，乘自己 adapter 的权重块，再把结果按同样的行号加回 y。
+- 每个 program（grid 里的一个计算单元，见[《Triton》](/triton-block-level-programming.html#1-一个-program-就是一个-block)）只看自己 adapter 那一段行号，按行号从原始 x 里 **gather**（按索引取行）要算的几行，乘自己 adapter 的权重块，再把结果按同样的行号加回 y。
 
 x 和 y 从头到尾都没有被重排。下图就是这个 6 token 的例子（`max_loras=3`，所以 grid 第三维有 `max_loras + 1 = 4` 格）：上半是 x 的 6 行及其归属，中间是按槽位排好的行号数组，下半是 4 个 program 各自按行号去 gather 哪些行：
 

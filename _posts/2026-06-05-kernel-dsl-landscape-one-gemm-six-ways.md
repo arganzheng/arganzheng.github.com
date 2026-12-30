@@ -575,7 +575,7 @@ flowchart TB
 
 - 生成 PTX 的有三家：`nvcc` / NVRTC 的 C++ 前端（CUDA C++、CUTLASS、ThunderKittens、TileLang）、MLIR 的下降流水线（CuTe DSL）、LLVM 的 NVPTX 后端（Triton）。**TileLang 是 JIT 的，但它生成的是 CUDA C++，最后仍走 C++ 编译器**；
 - 构建时编译的写法要为每个目标架构各出一份 SASS 放进 fatbin，wheel 随架构列表变大；JIT 的写法只在用到的那张卡上编，代价挪到了首次调用：vLLM 要在捕获 CUDA Graph 之前预热这些 kernel；
-- `ptxas` 是所有路径的最后一站，它做寄存器分配与指令调度。[《Triton——块级编程与编译器的边界》的「那 10% 在哪里」一节](/triton-block-level-programming.html#2-那-10-在哪里)讲过，PTX 的写法会影响 `ptxas` 能调度出什么。
+- `ptxas` 是所有路径的最后一站，它做寄存器分配与指令调度。[《Triton——块级编程与编译器的边界》的「差距从哪里来」一节](/triton-block-level-programming.html#2-差距从哪里来看哪个数)讲过，PTX 的写法会影响 `ptxas` 能调度出什么。
 
 ### 3. 换来什么、锁定什么
 

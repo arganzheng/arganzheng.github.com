@@ -593,12 +593,12 @@ flowchart TB
 
 TTIR 和 TTGIR 是 Triton 自己的两种中间表示。前几篇手写的东西，几乎都落在 TTGIR 这一层。影响写代码的是四步：
 
-| 编译器做的 | 改了什么 | 相当于手写版的 |
-|---|---|---|
-| 合并访存 | 读写显存的那块数，改成每线程拿连续几个 | `uint4` 向量化 |
-| 换成 Tensor Core | `tl.dot` 的操作数和结果，改成 `mma` 要的摆放 | fragment、`ldmatrix` |
-| 边搬边算 | 循环里的读提前几段，加上轮流用的共享内存和 `cp.async` | 三段轮转 |
-| 去掉多余的转换 | 两步要的 layout 能凑成一样，就不经过共享内存 | 手工安排下标 |
+| 编译器做的 | pass 的名字 | 改了什么 | 相当于手写版的 |
+|---|---|---|---|
+| 合并访存 | `tritongpu-coalesce` | 读写显存的那块数，改成每线程拿连续几个 | `uint4` 向量化 |
+| 换成 Tensor Core | `tritongpu-accelerate-matmul` | `tl.dot` 的操作数和结果，改成 `mma` 要的摆放 | fragment、`ldmatrix` |
+| 边搬边算 | `tritongpu-pipeline` | 循环里的读提前几段，加上轮流用的共享内存和 `cp.async` | 三段轮转 |
+| 去掉多余的转换 | `tritongpu-remove-layout-conversions` | 两步要的 layout 能凑成一样，就不经过共享内存 | 手工安排下标 |
 
 Table: TTGIR 上影响性能的四步
 

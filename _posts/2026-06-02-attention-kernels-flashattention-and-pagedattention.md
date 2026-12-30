@@ -1,561 +1,641 @@
 ---
 layout: post
 series: gpu-kernel-engineering
-title: "GPU Kernel 工程（08）：Attention Kernel——FlashAttention 与 PagedAttention"
-subtitle: "Attention Kernels: FlashAttention and PagedAttention from Derivation to Code"
-tags: [CUDA, Triton, GPU, AI, AI-Infra]
+title: "GPU Kernel 工程（11）：Attention Kernel——FlashAttention 与 PagedAttention"
+subtitle: "Attention Kernels: FlashAttention and PagedAttention"
+tags: [CUDA, Triton, FlashAttention, vLLM, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
-前七篇分别处理了 GPU 的硬件结构与 Roofline、CUDA 执行模型、访存合并、shared memory 与 reduction（其中包括 online softmax）、GEMM 的分块、Tensor Core 与 CUTLASS、Triton。这一篇是它们的汇合点：attention 同时包含两个 GEMM（$$QK^T$$ 与 $$PV$$）、一个逐行的 reduction（softmax），以及推理时特有的内存访问模式（分页的 KV cache）。它是 Transformer 推理里最重要、也最难写好的 kernel。
+attention 由前几篇写过的东西拼成：两个矩阵乘，中间夹一个按行的 softmax。每一个单独写都会了，拼在一起却慢得出奇：4096 个 token，中间结果有 64 MiB，输入输出加起来才 4 MiB。
 
-总纲给这一篇提的核心问题是：
+这一篇先解决这件事，也就是 FlashAttention。然后换到推理：每一步只有一行 Q，KV cache 又是一页一页散着放的，瓶颈和写法都变了。
 
-> **一个序列长度 4k、head dim 128 的 attention，标准实现和 FlashAttention 分别读写多少 HBM？[^q0] decode 阶段每生成一个 token 要读多少 KV cache，这决定了什么？[^q1]**
+> **序列长 4096、head dim 128 的 attention，标准实现和 FlashAttention 各要从显存读写多少？[^q0]**
+
+> **decode 每生成一个 token 要读多少 KV cache，这决定了什么？[^q1]**
+
+> **decode 只有一行 Q，怎样让 100 多个 SM 都有活干？[^q2]**
 
 ## 一、总览
 
-本文先训练后推理、先算法后实现：先算标准 attention 在 HBM 上读写多少（第二章），看 FlashAttention 怎样用分块和 online softmax 去掉 $$N \times N$$ 的中间结果（第三章），以及 FA2、FA3 怎样把它排得更贴合 GPU（第四章）。推理时 $$Q$$ 的行数变了，瓶颈随之从 Tensor Core 移到 HBM 带宽（第五章）；decode 读的 KV cache 是分页存放的（第六章），一个 batch 里的序列还长短不一、要加掩码（第七章）。最后对照 Triton 与 CUDA 两种写法（第八章），看 vLLM 在各家后端之间怎样选（第九章）。
+### 1. 本篇的主线
+
+第二章算账：标准实现的时间花在搬中间结果上。第三章的 FlashAttention 让中间结果不出 SM。第四章讲 FlashAttention-2 和 -3 怎样继续榨 Tensor Core。
+
+第五章开始讲推理。先是掩码和长短不一的 batch，再看 prefill 和 decode 为什么瓶颈相反，然后专门讲 decode 怎样读分页的 KV。第八章把前面的做法写成代码。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：从 HBM 流量账到 FlashAttention，再到推理的 decode、分页 KV、变长与掩码，最后是实现与后端
+%% 图：本篇主线：先让中间结果不进显存，再换到推理，最后写成代码
 flowchart TB
     subgraph G1["FlashAttention：算法与排布（第二到四章）"]
         direction TB
-        C2["<b>先算账（第二章）</b><br/>• 记号与两个需要重述的结论<br/>• 标准实现物化 S、P 的 HBM 流量"]
-        C3["<b>FlashAttention（第三章）</b><br/>• 分块与每个 tile 做什么<br/>• HBM 流量 $$O(N^2 d^2 / M)$$<br/>• 不省 FLOPs，甚至略多"]
-        C4["<b>FlashAttention-2 与 -3（第四章）</b><br/>• FA2：并行化与 warp 分工<br/>• FA3：Hopper 上的 TMA 与 warp specialization<br/>• 反向传播的 recompute<br/>• 源码结构"]
-        C2 -->|"S、P 往返 HBM 是主要开销"| C3
-        C3 -->|"同一算法怎样排得更贴合 GPU"| C4
+        C2["<b>先算账（第二章）</b><br/>• S、P 往返显存要多久<br/>• online softmax 回顾"]
+        C3["<b>FlashAttention（第三章）</b><br/>• 每个 tile 做什么，手算一行<br/>• K、V 要重读几遍<br/>• 重读的字节为什么不去显存"]
+        C4["<b>FlashAttention-2 与 -3（第四章）</b><br/>• 循环顺序与 warp 分工<br/>• 寄存器和共享内存怎样分<br/>• exp 成了瓶颈，ping-pong 盖住它<br/>• 反向怎样重算 P"]
+        C2 -->|"S、P 根本不必写回显存"| C3
+        C3 -->|"搬运不再是瓶颈，接着省别的"| C4
     end
-    subgraph G2["推理侧：decode、分页 KV、变长与掩码（第五到七章）"]
+    subgraph G2["推理：长短不一、只算一行、分页存放（第五到七章）"]
         direction TB
-        C5["<b>推理的两种形态（第五章）</b><br/>• prefill：GEMM 主导<br/>• decode：每 token 读全部 KV<br/>• GQA 在 kernel 层的含义"]
-        C6["<b>PagedAttention（第六章）</b><br/>• block table 间接寻址<br/>• vLLM 的 paged_attention_v1<br/>• v2：partition 就是 split-KV"]
-        C7["<b>变长 batch、因果掩码与 sliding window（第七章）</b><br/>• cu_seqlens 的 packed 布局<br/>• 因果掩码在分块中的处理<br/>• sliding window"]
-        C5 -->|"decode 读的 KV 是分页存的"| C6
-        C6 -->|"序列长短不一，还要掩码"| C7
+        C5["<b>掩码与变长 batch（第五章）</b><br/>• 因果掩码、滑动窗口：跳过整块<br/>• packed 布局"]
+        C6["<b>prefill 与 decode（第六章）</b><br/>• Q 很长：算力是瓶颈<br/>• Q 只有一行：带宽是瓶颈<br/>• GQA 帮了哪一边"]
+        C7["<b>decode 怎样读分页的 KV（第七章）</b><br/>• 地址：查 block table<br/>• 手写 CUDA：v1 一个 block 读到尾，v2 切段再合并<br/>• 现役的 Triton 版：一个 kernel 管两种阶段"]
+        C5 -->|"一批里既有长 Q 也有一行的 Q"| C6
+        C6 -->|"decode 只剩读 KV 这一件事"| C7
     end
-    subgraph G3["实现与后端（第八、九章）"]
+    subgraph G3["写成代码（第八章）"]
         direction TB
-        C8["<b>Triton 版与 CUDA 版的结构对照（第八章）</b><br/>• tutorial 06 的结构<br/>• 完整的 Triton FA 前向<br/>• triton_unified_attention<br/>• CUDA 核心循环骨架"]
-        C9["<b>后端生态与 vLLM 的选择（第九章）</b><br/>• FA2/3、FlashInfer、xFormers、cuDNN、Triton、SDPA<br/>• vLLM 按设备能力选后端"]
-        C8 -->|"实际用哪一个实现"| C9
+        C8["<b>实现（第八章）</b><br/>• 完整的 Triton 版，看编译结果，对答案<br/>• CUDA 核心循环，对照 FA2 源码<br/>• 各后端用了哪几个手段"]
     end
-    C4 -->|"推理时 Q 的行数变了"| C5
-    C7 -->|"把这些写成代码"| C8
+    C4 -->|"推理时输入的样子变了"| C5
+    C7 -->|"把这些拼成一个 kernel"| C8
     classDef algo fill:#e3f2fd,stroke:#1565c0
     classDef infer fill:#fff3e0,stroke:#b45309
     classDef impl fill:#e8f5e9,stroke:#2e7d32
     class C2,C3,C4 algo
     class C5,C6,C7 infer
-    class C8,C9 impl
+    class C8 impl
 ```
 
 **说明**：
 
-- **先算账**：$$N = 4096$$ 时标准实现让 $$N \times N$$ 的 $$S$$、$$P$$ 往返 HBM，流量远大于 $$Q, K, V, O$$ 本身（[第二章](#二先算账标准-attention-读写多少-hbm)）。
-- **FlashAttention**：按块遍历 $$K, V$$，online softmax 边算边修正，$$S$$、$$P$$ 只在寄存器里存在；它省的是 HBM 流量，不是 FLOPs（[第三章](#三flashattention分块--online-softmax--不物化-s)）。
-- **FlashAttention-2 与 -3**：FA2 换了循环顺序和 warp 分工，FA3 在 Hopper 上用 TMA 和 producer / consumer warpgroup 重叠搬运与计算；反向靠保存的 `lse` 重算 $$P$$（[第四章](#四flashattention-2-与-flashattention-3)）。
-- **推理的两种形态**：prefill 的 $$Q$$ 很长，Tensor Core 是瓶颈；decode 的 $$Q$$ 只有一行，每 token 读全部 KV，瓶颈是带宽，算术强度约等于 GQA 组大小（[第五章](#五推理的两种形态prefill-与-decode)）。
-- **PagedAttention**：KV 分页后 kernel 每读一个块先查 block table；v2 按序列切段并行，再用 reduce kernel 合并（[第六章](#六pagedattention分页-kv-cache-的-kernel-侧)）。
-- **变长 batch、因果掩码与 sliding window**：用前缀和数组定位每条序列，因果掩码跳过上三角块，sliding window 再裁掉左侧块（[第七章](#七变长-batch因果掩码与-sliding-window)）。
-- **Triton 版与 CUDA 版的结构对照**：同一个分块循环分别用 Triton 和 CUDA 写出来，附正确性与性能对照（[第八章](#八triton-版-flashattention-与-cuda-版的结构对照)）。
-- **后端生态与 vLLM 的选择**：各后端覆盖的硬件和特性不同，vLLM 按设备能力的优先级列表逐个校验，取第一个通过的（[第九章](#九后端生态与-vllm-的选择)）。
-
-prefill 与 decode 用的是同一套分块循环：$$Q$$ 的一个行块常驻寄存器，$$K, V$$ 一块一块经 shared memory 流过，$$S$$、$$P$$ 只在寄存器里存在，最后 $$O$$ 写回一次。两种形态的差别在于 $$Q$$ 有多少行，它决定了瓶颈落在 Tensor Core 还是 HBM 带宽。下图画的是一个 thread block 里的数据路径，并标出每个环节在哪一章展开：
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
-%% 图：attention kernel 里数据从 HBM 到寄存器的路径，以及 prefill 与 decode 各自的瓶颈
-flowchart TB
-    HBM["<b>HBM 上的输入</b><br/>• Q：prefill 每条序列 $$N_q$$ 行，decode 每个 head 只有 1 行<br/>• K、V：prefill 为 packed 的连续张量，decode 为分页的 KV cache"]
-    IDX["<b>cu_seqlens 与 block table</b><br/>把 program 编号映射到序列、行范围与物理块（第六章、第七章）"]
-    RANGE["<b>tile 范围裁剪</b><br/>因果跳过上三角块，sliding window 再裁掉左侧块（第七章）"]
-    QREG["<b>寄存器：$$Q_i$$ 行块</b><br/>从 HBM 读 1 次，整个循环常驻（第四章）"]
-    SMEM["<b>shared memory：$$K_j$$、$$V_j$$ tile</b><br/>cp.async 或 TMA 双缓冲搬入（第四章）"]
-    S["<b>寄存器：$$S_{ij} = Q_i K_j^T$$</b><br/>Tensor Core 计算，FP32 累加（第三章）"]
-    SM["<b>online softmax 一步</b><br/>• 更新 m、l，O 乘 $$e^{m - m_{\text{new}}}$$<br/>• exp 走 SFU，H100 上与 matmul 时间可比，FA3 用 ping-pong 重叠（第三章、第四章）"]
-    PV["<b>寄存器：$$O_i \mathrel{+}= P_{ij} V_j$$</b><br/>P 的累加器直接当下一个 mma 的 A 操作数（第八章）"]
-    OUT["<b>写回 HBM</b><br/>• O 与 lse 各写 1 次<br/>• lse 留给反向重算 P（第四章）"]
-    SPLIT["<b>decode：split-KV</b><br/>• Q 只有 1 行，每读 1 字节 KV 只做 g 次 FLOP，时间由带宽决定（第五章）<br/>• 序列切段并行，各段 (m, l, O) 由 reduce kernel 合并（第六章）"]
-
-    HBM -- "Q 行块" --> QREG
-    HBM -- "K、V tile：prefill 重读 N/B_r 遍、多命中 L2（第三章）" --> SMEM
-    IDX -.-> SMEM
-    RANGE -.-> SMEM
-    QREG --> S
-    SMEM -- "K tile" --> S
-    S --> SM --> PV
-    SMEM -- "V tile" --> PV
-    PV -- "下一个 j" --> S
-    PV -- "遍历完所有 j" --> OUT
-    PV -. "decode 并行度不够时" .-> SPLIT --> OUT
-
-    classDef hbm fill:#fde2e2,stroke:#c0392b
-    classDef chip fill:#dff5e1,stroke:#1e8449
-    class HBM,OUT hbm
-    class QREG,SMEM,S,SM,PV chip
-```
-
-- **HBM 上的输入**：标准实现在这里还要放 $$N \times N$$ 的 $$S$$、$$P$$，$$N = 4096$$ 时 128 MiB 的往返流量；FlashAttention 只剩 $$Q, K, V, O$$（[第二章](#二先算账标准-attention-读写多少-hbm)）。
-- **cu_seqlens 与 block table**：变长 batch 用前缀和数组定位每条序列的行（[「cu_seqlens：无 padding 的 packed 布局」一节](#1-cu_seqlens无-padding-的-packed-布局)），分页 KV 每读一个块先查一次表（[「block table 间接寻址」一节](#1-block-table-间接寻址)）；两者只改地址计算，不改字节数。
-- **tile 范围裁剪**：因果掩码让 FLOPs 与 KV 读取各省一半，只有对角块需要逐元素 mask；sliding window 把成本从 $$O(N^2)$$ 降到 $$O(NW)$$（[第七章](#七变长-batch因果掩码与-sliding-window)）。
-- **$$Q_i$$ 行块**：外层循环遍历 $$Q$$ 块是 FA2 的顺序，$$O_i, m_i, l_i$$ 因此全程留在寄存器，grid 按 (batch, head, Q 块) 三维展开（[「FlashAttention-2」一节](#1-flashattention-2dao-2023并行化与-warp-分工)）。
-- **$$K_j$$、$$V_j$$ tile**：每个 $$Q$$ 块都要把 $$K, V$$ 扫一遍，HBM 口径的流量是 $$\Theta(N^2 d^2 / M)$$（[「HBM 流量」一节](#3-hbm-流量ondm)）；Hopper 上由 TMA 搬运、producer warpgroup 专职发加载（[「FlashAttention-3」一节](#2-flashattention-3shah-等-2024hopper-only)）。
-- **$$S_{ij}$$**：$$B_r \times B_c$$ 的 tile，用完即弃，$$N \times N$$ 的矩阵从未出现（[「每个 tile 做什么」一节](#2-每个-tile-做什么)）。
-- **online softmax 一步**：旧的 $$l$$ 与 $$O$$ 在最大值变大时乘一个修正因子即可，不用回看旧数据（[「记号与两个需要重述的结论」一节](#1-记号与两个需要重述的结论)）；它不省 FLOPs，exp 反而成了新的瓶颈（[「FA 不省 FLOPs」一节](#4-一个重要修正fa-不省-flops甚至略多)）。
-- **$$O_i$$ 累加**：C 累加器与 A 操作数的 fragment 布局对得上，$$S \to P \to PV$$ 不经过 shared memory（[「实践二：CUDA 版核心循环骨架」一节](#5-实践二cuda-版核心循环骨架)）。
-- **写回 HBM**：$$O$$ 写一次；每行的 $$L = m + \log l$$ 让反向一步算出 $$P$$，用一次 $$QK^T$$ 重算换掉 $$N^2$$ 的显存（[「反向传播的 recompute」一节](#3-反向传播的-recompute)）。
-- **decode：split-KV**：Llama-3-8B 每 token 128 KiB KV，算术强度约等于 GQA 组大小 $$g$$（[第五章](#五推理的两种形态prefill-与-decode)）；batch × heads 填不满 SM 时按序列切段，vLLM 的 `paged_attention_v2`、FA 的 `num_splits` 都是这种做法（[「v2：partition 就是 split-KV」一节](#3-v2partition-就是-split-kv)）。
-
-图里的对象分属三级存储，寿命从一轮迭代到整个请求不等。下表按 FA2 风格的前向 kernel 与 vLLM 的 PagedAttention kernel 列出：
-
-| 对象 | 何时产生 | 存在哪里 | 活多久 | 谁能看见 |
-|---|---|---|---|---|
-| $$Q_i$$ 行块 | kernel 开头从 HBM 读入 | 寄存器（CUDA 版是 mma 的 A fragment） | 整个 program | 持有这些行的 warp |
-| $$K_j$$、$$V_j$$ tile | 每轮迭代由 `cp.async` / TMA 搬入 | shared memory，双缓冲 | 一轮迭代 | 同一 thread block 的所有 warp |
-| $$S_{ij}$$、$$P_{ij}$$ | 每轮迭代由 mma 算出 | 寄存器，FP32 累加器；$$P$$ 转 BF16 后当 A fragment | 一轮迭代 | 持有这些行的 warp |
-| $$m_i$$、$$l_i$$ | kernel 开头初始化为 $$-\infty$$、0 | 寄存器，每行一对 | 整个 program | 同一 quad 的 4 个 lane 用 shuffle 归约 |
-| $$O_i$$ 累加器 | kernel 开头初始化为 0 | 寄存器，FP32 | 整个 program，结束时除以 $$l_i$$ 写回 | 持有这些行的 warp |
-| $$O$$、`lse` | kernel 结束时写出 | HBM；`lse` 是 FP32 的 `[B, H, N]` | $$O$$ 交给后续层；训练时 `lse` 留到反向 | 后续 kernel |
-| KV cache 块 | 每个 token 第一次经过这一层时写入 | HBM，按固定大小的 block 分页 | 到请求结束、block 被调度层回收 | 所有通过 block table 引用它的 kernel |
-| block table | 调度层维护，每步可能追加新块 | HBM，int32 `[num_seqs, max_num_blocks_per_seq]`；kernel 读时多命中 L1 / L2 | 一步 | 本步的 attention kernel |
-| `logits[]`（`paged_attention_v1`） | QK 段写入 | shared memory，FP32，整条序列（或一个 partition）一份 | 一个 thread block 的执行期 | 本 thread block |
-| `max_logits`、`exp_sums`、`tmp_out`（v2） | 每个 partition 的 block 结束时写出 | HBM | 到 reduce kernel 读完 | reduce kernel |
-
-Table: attention kernel 里各对象的产生时机、存放位置、寿命与可见范围
-
-### 1. 方法论与硬件基线
-
-全文遵循同一个方法论：先算理论上应该多快（字节数 / FLOPs / Roofline），再看实现，再解释差距。硬件基线仍然是 A100 SXM 80GB 的公开标称值：显存为 HBM2e（HBM 即 High Bandwidth Memory，高带宽显存），带宽约 2.0 TB/s，BF16 Tensor Core 约 312 TFLOPS（dense），ridge point 约 156 FLOP/byte；Hopper 相关内容随文标注 H100（约 3.35 TB/s、约 989 TFLOPS、ridge 约 295）。没有 GPU 可供实测，所有性能数字要么是可推导的理论下界，要么用"通常能达到"的量级区间给出。
-
-### 2. 本文的边界
-
-本篇不讨论 KV cache 的分页**管理**（block 的分配、换入换出、prefix 共享属于推理引擎调度层），只讨论分页之后 kernel 如何**访问**它。
-
-### 3. 本文的章节安排
+- **先算账**：标准实现要 69 微秒，其中算只要 28 微秒，其余都在等显存（[第二章](#二先算账时间花在搬中间结果上)）。
+- **FlashAttention**：把 K、V 切成小块扫过去，每块算完就扔，只留下每行三个量（[第三章](#三flashattention中间结果只活一个-tile)）。
+- **FlashAttention-2 与 -3**：显存不再是瓶颈之后，依次解决并行度、线程间同步、exp 太慢（[第四章](#四flashattention-2-与--3让-tensor-core-不停)）。
+- **掩码与变长 batch**：看不到的块整个不算，长短不一的序列首尾相接（[第五章](#五掩码与变长-batch)）。
+- **prefill 与 decode**：同一个公式，Q 的行数不同，一个缺算力，一个缺带宽（[第六章](#六prefill-与-decode同一个公式两种瓶颈)）。
+- **分页的 KV**：先查表再读；一条序列切成几段，交给几个 block 一起读（[第七章](#七decode-怎样读分页的-kv)）。
+- **实现**：Triton 版能直接运行，CUDA 版给出核心循环，再对照 FA2 的源码（[第八章](#八实现)）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 先算账 | 记号与两个需要重述的结论、标准实现物化 S 与 P 的 HBM 流量 |
-| 三 | FlashAttention | 分块、每个 tile 做什么、`O(N²d²/M)` 的 HBM 流量、FA 不省 FLOPs 甚至略多 |
-| 四 | FlashAttention-2 与 -3 | 并行化与 warp 分工、Hopper only 的 FA3、反向传播的 recompute、源码结构 |
-| 五 | 推理的两种形态 | prefill 由 GEMM 主导、decode 每 token 读全部 KV、GQA 在 kernel 层的含义 |
-| 六 | PagedAttention | block table 间接寻址、vLLM 的 `paged_attention_v1`、v2 的 partition 就是 split-KV |
-| 七 | 变长 batch、因果掩码与 sliding window | `cu_seqlens` 的 packed 布局、因果掩码在分块中的处理、sliding window |
-| 八 | Triton 版与 CUDA 版的结构对照 | tutorial 06 的结构、完整 Triton FA 前向（因果 + GQA）、正确性与性能对照、`triton_unified_attention`、CUDA 核心循环骨架 |
-| 九 | 后端生态与 vLLM 的选择 | FA2/3、FlashInfer、xFormers、cuDNN、Triton、SDPA 各自的位置与 vLLM 的选择逻辑 |
-| 十 | 本文小结 |  |
-| 十一 | 自测 | 5 道题 |
+| 二 | 先算账 | attention 的三步<br/>标准实现搬 132 MiB<br/>online softmax 回顾 |
+| 三 | FlashAttention | 每个 tile 做什么<br/>手算一行<br/>K、V 重读几遍，从哪里读 |
+| 四 | FlashAttention-2 与 -3 | 循环顺序<br/>warp 分工<br/>寄存器与共享内存<br/>exp 与 ping-pong<br/>反向 |
+| 五 | 掩码与变长 batch | 因果掩码<br/>滑动窗口<br/>packed 布局 |
+| 六 | prefill 与 decode | 两种瓶颈<br/>GQA<br/>两种请求拼一批 |
+| 七 | decode 怎样读分页的 KV | block table<br/>手写版 v1、v2<br/>`triton_unified_attention` 与 `reduce_segments` |
+| 八 | 实现 | Triton 版、编译结果、对答案<br/>CUDA 核心循环与 FA2 源码<br/>各后端的手段 |
+| 九 | 本文小结 | 执行全貌、要点与速查表 |
+| 十 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
 
-## 二、先算账：标准 attention 读写多少 HBM
+### 2. 数字与版本
 
-### 1. 记号与两个需要重述的结论
+硬件按 A100：显存 2.0 TB/s，BF16 峰值 312 TFLOPS，拐点 156 FLOP/byte，108 个 SM，L2 40 MB。涉及 H100 时会写明。
 
-单个 head 的 attention 定义为：
+版本是 vLLM v0.35.0、Triton v3.8.0、PyTorch v2.14.0、FlashAttention v2.8.3.post2。**只有一处例外**：手写 CUDA 的 `paged_attention` 取自 vLLM v0.24.0。它在 v0.25.0 被删掉，v0.24.0 是最后带着它的稳定版。
 
-$$
-S = \frac{QK^T}{\sqrt{d}}, \quad P = \mathrm{softmax}(S), \quad O = PV
-$$
+本文没有 GPU 实测数据，时间都是推算，论文里的数字会注明。寄存器、共享内存和指令条数来自真实的编译产物，用 [Compiler Explorer](https://godbolt.org/) 上的 Triton 3.7.0 编译。
 
-其中 $$Q, K, V \in \mathbb{R}^{N \times d}$$，$$S, P \in \mathbb{R}^{N \times N}$$。$$N$$ 是序列长度，$$d$$ 是 head dim。本文的默认例子是 $$N = 4096$$、$$d = 128$$、BF16。
+KV cache 怎样分配、换出、共享前缀，是推理引擎调度层的事，本篇只讲 kernel 怎样**读**它。
 
-本篇会反复用到两个前面篇章的结论：Roofline 与 online softmax。
+## 二、先算账：时间花在搬中间结果上
 
-**Roofline。** 一个 kernel 的算术强度 $$I = \text{FLOPs} / \text{bytes}$$（对 HBM 而言），设备的 ridge point 是峰值算力除以峰值带宽。A100 BF16 的 ridge 是 $$312 / 2.0 \approx 156$$ FLOP/byte：$$I$$ 低于 156 的 kernel 受带宽限制（memory-bound），时间下界是字节数 / 2.0 TB/s；高于 156 的受算力限制（compute-bound），时间下界是 FLOPs / 312 TFLOPS。
+### 1. attention 的三步
 
-**Online softmax。** 对一行 $$x_1, \dots, x_N$$，朴素 softmax 要三遍：先求最大值 $$m$$，再求 $$l = \sum_i e^{x_i - m}$$，最后写出 $$e^{x_i - m} / l$$。online softmax 把前两遍合成一遍，维护一对运行统计量 $$(m, l)$$，每来一个新元素（或一批新元素）就更新：
+一个 head 的 attention 是三步：
 
 $$
-m_{\text{new}} = \max(m, x_i), \qquad l_{\text{new}} = l \cdot e^{m - m_{\text{new}}} + e^{x_i - m_{\text{new}}}
+S = \frac{QK^T}{\sqrt{d}}, \qquad P = \mathrm{softmax}(S), \qquad O = PV
 $$
 
-**例子**：四个数 $$x = [2, 1, 4, 3]$$，初值 $$m = -\infty$$、$$l = 0$$。
+$$Q$$、$$K$$、$$V$$、$$O$$ 都是 $$N \times d$$。$$S$$ 是分数，$$P$$ 是概率，都是 $$N \times N$$，softmax 按行做。
 
-| 来的元素 | $$m_{\text{new}}$$ | 修正因子 $$e^{m - m_{\text{new}}}$$ | $$l_{\text{new}}$$ |
-|---:|---:|---:|---:|
-| 2 | 2 | 0 | $$0 + e^{0} = 1$$ |
-| 1 | 2 | 1 | $$1 + e^{-1} = 1.3679$$ |
-| 4 | 4 | $$e^{-2} = 0.1353$$ | $$1.3679 \times 0.1353 + e^{0} = 1.1851$$ |
-| 3 | 4 | 1 | $$1.1851 + e^{-1} = 1.5530$$ |
+本文的例子固定为 $$N = 4096$$、$$d = 128$$、BF16，一个 head。于是：
 
-Table: online softmax 逐个更新 (m, l) 的手算例子
+- $$Q$$、$$K$$、$$V$$、$$O$$ 各 $$4096 \times 128 \times 2$$ 字节，**1 MiB**。
+- $$S$$、$$P$$ 各 $$4096 \times 4096 \times 2$$ 字节，**32 MiB**。
 
-一次性算的结果是 $$e^{-2} + e^{-3} + e^{0} + e^{-1} = 1.5530$$，相同。第三行最大值从 2 变成 4，之前累积的 1.3679 是以 2 为基准的，乘 $$e^{-2}$$ 就换到了以 4 为基准。
+中间结果一个就顶输入的 32 倍。序列再长一倍，它涨四倍，输入只涨一倍。
 
-关键性质是：**已经累积好的 $$l$$ 可以在最大值变化时用一个因子 $$e^{m - m_{\text{new}}}$$ 修正**，不需要重新看一遍旧数据。FlashAttention 的全部数学，就是把这个修正因子同时施加到 $$O$$ 上。
+### 2. 标准实现要搬 132 MiB
 
-### 2. 标准实现：物化 S 与 P
-
-标准的 attention 实现（就是 PyTorch 里 `q @ k.transpose(-1, -2)`、`softmax`、`@ v` 三行代码所做的事）要把 $$S$$ 和 $$P$$ 完整地写进 HBM 再读回来：
-
-- $$Q, K, V, O$$ 各是 $$4096 \times 128 \times 2$$ B = **1 MiB**；
-- $$S = QK^T$$ 有 $$N^2 = 4096^2 = 16{,}777{,}216$$（约 16M）个元素，BF16 下是 **32 MiB**，若用 FP32 存放则是 64 MiB；
-- 第一个 GEMM 写 $$S$$（32 MiB），softmax 读 $$S$$ 写 $$P$$（32 + 32 MiB），第二个 GEMM 读 $$P$$（32 MiB）：**与 $$N^2$$ 成正比的流量至少 $$4 \times 32 = 128$$ MiB**；
-- 加上 $$Q, K, V, O$$ 的 4 MiB，共约 **132 MiB**。如果 softmax 之前还要加 mask、之后还有 dropout，每一步都再来一次 32 MiB 的读写。
-
-两个 GEMM 形状分别是 $$[N, d] \times [d, N]$$ 和 $$[N, N] \times [N, d]$$，FLOPs 各 $$2 N^2 d$$，合计：
-
-$$
-\text{FLOPs} = 4 N^2 d = 4 \times 16.78\text{M} \times 128 \approx 8.6\ \text{GFLOP}
-$$
-
-算术强度：
-
-$$
-I \approx \frac{8.6 \times 10^9}{132 \times 1.05 \times 10^6\ \text{B}} \approx 62\ \text{FLOP/byte}
-$$
-
-62 低于 A100 的 ridge 156：**标准 attention 在 A100 上是 memory-bound 的**。它的时间下界由 HBM 决定：$$138\ \text{MB} / 2.0\ \text{TB/s} \approx 69\ \mu s$$；而如果只看算力，$$8.6\ \text{G} / 312\ \text{T} \approx 28\ \mu s$$。中间那 40 µs 的差距，就是 $$S$$ 和 $$P$$ 在 HBM 上往返的代价。$$N$$ 越大情况越糟：$$N^2$$ 项随 $$N$$ 平方增长，而 $$Q, K, V, O$$ 只线性增长，序列到 32k 时 $$S$$ 一个矩阵就是 2 GiB。
-
-这就是 FlashAttention 要解决的问题：**不是 FLOPs 太多，而是一个 $$N \times N$$ 的中间结果不该被写出去。**
+直接写就是 PyTorch 的三行：`q @ k.transpose(-1, -2)`、`softmax`、`@ v`。这是三个 kernel，前一个写回显存，后一个再读出来：
 
 ```mermaid
-%% 图：标准 attention 与 FlashAttention：前者三个 kernel 让 N² 的 S、P 往返 HBM，后者一个 kernel 让它们只存在于片上
+%% 图：标准实现与 FlashAttention：前者三个 kernel 让 S、P 往返显存，后者一个 kernel 让它们只留在 SM 里
 flowchart LR
-    subgraph std["标准实现：三个 kernel，S 与 P 往返 HBM"]
+    subgraph std["标准实现：三个 kernel"]
         direction TB
-        q1["Q, K（HBM，各 1 MiB）"] --> g1["GEMM #1"]
-        g1 -- "写 S 32 MiB" --> s1["S（HBM）"]
+        q1["Q、K（显存，各 1 MiB）"] --> g1["第一个矩阵乘"]
+        g1 -- "写 S，32 MiB" --> s1["S（显存）"]
         s1 -- "读 32 MiB" --> sm1["softmax"]
-        sm1 -- "写 P 32 MiB" --> p1["P（HBM）"]
-        p1 -- "读 32 MiB" --> g2["GEMM #2"]
-        v1["V（HBM，1 MiB）"] --> g2
-        g2 -- "写 O 1 MiB" --> o1["O（HBM）"]
+        sm1 -- "写 P，32 MiB" --> p1["P（显存）"]
+        p1 -- "读 32 MiB" --> g2["第二个矩阵乘"]
+        v1["V（显存，1 MiB）"] --> g2
+        g2 -- "写 O，1 MiB" --> o1["O（显存）"]
     end
-    subgraph fa["FlashAttention：一个 kernel，S/P 只存在于片上"]
+    subgraph fa["FlashAttention：一个 kernel"]
         direction TB
-        q2["<b>$$Q_i, K_j, V_j$$ tile</b><br/>（HBM → smem / 寄存器）"] --> g3["<b>GEMM #1 → $$S_{ij}$$</b><br/>寄存器（FP32）"]
-        g3 --> sm2["<b>online softmax → $$\tilde P_{ij}$$</b><br/>寄存器，同时更新 m, l"]
-        sm2 --> g4["<b>GEMM #2：$$O_i \mathrel{+}= \tilde P_{ij} V_j$$</b><br/>寄存器累加器"]
-        g4 -- "遍历完所有 j 后写 1 次" --> o2["O（HBM，1 MiB）"]
+        q2["<b>Q、K、V 的一小块</b><br/>从显存搬进共享内存"] --> g3["<b>第一个矩阵乘</b><br/>S 的一小块，在寄存器里"]
+        g3 --> sm2["<b>online softmax</b><br/>P 的一小块，在寄存器里"]
+        sm2 --> g4["<b>第二个矩阵乘</b><br/>累加到 O，在寄存器里"]
+        g4 -- "全部扫完写一次，1 MiB" --> o2["O（显存）"]
     end
     std ~~~ fa
 
     classDef hbm fill:#fde2e2,stroke:#c0392b
     classDef chip fill:#dff5e1,stroke:#1e8449
     classDef k fill:#dde9f7,stroke:#2e6da4
-    class q1,s1,p1,v1,o1,q2,o2 hbm
-    class g3,sm2,g4 chip
+    class q1,s1,p1,v1,o1,o2 hbm
+    class q2,g3,sm2,g4 chip
     class g1,sm1,g2 k
 ```
 
-红色是 HBM 上的张量：左边 N² 大小的 S、P 各进出 HBM 两次（128 MiB），右边只剩 Q、K、V、O 四个 N·d 大小的张量。
+先看左边。红色是显存里的数据，$$S$$ 和 $$P$$ 各写一次、读一次，一共 $$4 \times 32 = 128$$ MiB。加上 $$Q$$、$$K$$、$$V$$、$$O$$ 的 4 MiB，合计 **132 MiB**。中间还要加掩码、做 dropout 的话，每一步再多一次读写。
 
-## 三、FlashAttention：分块 + online softmax + 不物化 S
+要算多少？两个矩阵乘各 $$2N^2d$$，一共 $$4N^2d = 8.6$$ GFLOP。
 
-### 1. 分块
+| | 数量 | 除以 | 时间 |
+|---|---:|---:|---:|
+| 搬 | 132 MiB（138 MB） | 2.0 TB/s | **69 微秒** |
+| 算 | 8.6 GFLOP | 312 TFLOPS | **28 微秒** |
 
-把 $$Q$$ 沿行切成大小为 $$B_r$$ 的块 $$Q_1, \dots, Q_{N/B_r}$$，把 $$K, V$$ 沿行切成大小为 $$B_c$$ 的块 $$K_1, \dots, K_{N/B_c}$$ 与 $$V_1, \dots, V_{N/B_c}$$。对于 $$Q$$ 的第 $$i$$ 块，它需要的输出是：
+Table: 标准 attention 的两个下界（N = 4096，d = 128，单 head，A100）
 
-$$
-O_i = \mathrm{softmax}\big( Q_i K^T \big) V = \frac{\sum_j e^{S_{ij} - m_i} V_j}{\sum_j \mathbf{1}^T e^{S_{ij} - m_i}}, \qquad S_{ij} = Q_i K_j^T \in \mathbb{R}^{B_r \times B_c}
-$$
+每搬 1 字节只算 62 次，低于拐点 156，卡在显存带宽上。Tensor Core 有一大半时间在等。
 
-这里 $$m_i$$ 是每一行的全局最大值（一个 $$B_r$$ 维向量），$$e^{\cdot}$$ 逐元素。分子和分母都是**对 $$j$$ 的求和**——这正是 online softmax 能处理的形式。
+**所以问题不是算得太多，而是一个 $$N \times N$$ 的中间结果不该写出去。** 上图右边就是 FlashAttention 的做法。
 
-### 2. 每个 tile 做什么
+### 3. 先回顾 online softmax
 
-![一个 block 沿 K/V 块扫过去做了什么](/img/in-post/attention-kernels-flash-tile-scan.svg)
+$$S$$ 不写出去，就只能算一块、用一块、扔一块。麻烦在 softmax：它要先知道整行的最大值，才能算指数；要先知道整行的指数和，才能归一化。只看到一块，怎么往下算？
 
-一个 thread block 拿到 $$Q_i$$（放进 shared memory 或直接进寄存器），维护三个运行量：行最大值 $$m_i \in \mathbb{R}^{B_r}$$（初值 $$-\infty$$）、行分母 $$l_i \in \mathbb{R}^{B_r}$$（初值 0）、未归一化的输出累加器 $$O_i \in \mathbb{R}^{B_r \times d}$$（初值 0）。然后依次遍历 $$K_j, V_j$$：
-
-1. 把 $$K_j$$ 载入 shared memory，用 Tensor Core 算 $$S_{ij} = Q_i K_j^T$$，结果留在寄存器里（FP32）；
-2. 求 $$S_{ij}$$ 每行的最大值 $$\tilde m_{ij}$$，更新 $$m_{\text{new}} = \max(m_i, \tilde m_{ij})$$；
-3. 算 $$\tilde P_{ij} = e^{S_{ij} - m_{\text{new}}}$$（寄存器里，逐元素 exp），行和 $$\tilde l_{ij}$$；
-4. **rescale 并累加**：
+[《按行归约（下）》](/row-wise-reduction-softmax-and-layernorm.html#三online-softmax一遍求出最大值与指数和)讲过办法：一行只留两个数，$$m$$ 是目前的最大值，$$l$$ 是目前的指数和。来了新的 $$x$$：
 
 $$
-l_i \leftarrow l_i \cdot e^{m_i - m_{\text{new}}} + \tilde l_{ij}, \qquad
-O_i \leftarrow \mathrm{diag}\!\left(e^{m_i - m_{\text{new}}}\right) O_i + \tilde P_{ij} V_j
+m_{\text{new}} = \max(m, x), \qquad l_{\text{new}} = l \cdot e^{m - m_{\text{new}}} + e^{x - m_{\text{new}}}
 $$
 
-5. $$m_i \leftarrow m_{\text{new}}$$。
+最大值变大时，旧的 $$l$$ 乘一个系数 $$e^{m - m_{\text{new}}}$$ 就能修正，不用回头看旧数据。
 
-遍历完所有 $$j$$ 后，$$O_i \leftarrow O_i / l_i$$（逐行除），写回 HBM。
+**FlashAttention 就是把同一个系数也乘到输出 $$O$$ 上。** 下一章只讲这一件事。
 
-对照[「记号与两个需要重述的结论」一节](#1-记号与两个需要重述的结论)的 online softmax 递推，$$l_i$$ 的更新一模一样；$$O_i$$ 的更新只是把标量 $$e^{x_i - m_{\text{new}}}$$ 换成了矩阵 $$\tilde P_{ij}$$，把"加一个数"换成了"加一个 GEMM 结果 $$\tilde P_{ij} V_j$$"。旧的 $$O_i$$ 是以旧最大值 $$m_i$$ 为基准算出来的，最大值变大后需要乘上 $$e^{m_i - m_{\text{new}}} \le 1$$ 修正——这就是 `diag(...)`。
+## 三、FlashAttention：中间结果只活一个 tile
 
-{% include anim.html name="attention-kernels-flash-online-tiles" title="一个 block 沿 K/V tile 更新 (m, l, O) 的逐步演示（缩小为 2 行 Q、2 个 tile、d = 1）" %}
+### 1. 每个 tile 做什么
 
-整个过程中，$$S_{ij}$$ 和 $$\tilde P_{ij}$$ 只在寄存器与 shared memory 中存在，从未写到 HBM。$$N \times N$$ 的矩阵被压成了 $$B_r \times B_c$$ 的 tile，用完即弃。
+把 $$Q$$ 按行切成 $$B_r$$ 行一块，$$K$$、$$V$$ 按行切成 $$B_c$$ 行一块。一个 block 拿 $$Q$$ 的一块 $$Q_i$$，沿着 $$K$$、$$V$$ 的块 $$j = 1, 2, 3, \dots$$ 扫过去：
 
-### 3. HBM 流量：O(N²d²/M)
+![一个 block 沿 K、V 的块扫过去，每一块做了什么](/img/in-post/attention-kernels-flash-tile-scan.svg)
 
-FlashAttention 的字节数：$$Q$$ 读一次、$$O$$ 写一次，各 1 MiB。每个 $$Q$$ 块都要把 $$K, V$$ 从头到尾读一遍，所以 $$K, V$$ 各被读 $$N / B_r$$ 次：
+它一路只带着三样东西，每行一份：最大值 $$m$$（从 $$-\infty$$ 开始）、指数和 $$l$$（从 0 开始）、还没归一化的输出 $$O$$（从 0 开始）。每来一块 $$K_j$$、$$V_j$$，做五步：
+
+1. **算分数**：$$S = Q_i K_j^T$$，$$B_r \times B_c$$ 大小，留在寄存器里。
+2. **更新最大值**：每行取 $$m_{\text{new}} = \max(m, S \text{ 的行最大值})$$。
+3. **算指数**：$$\tilde P = e^{S - m_{\text{new}}}$$，修正系数 $$\alpha = e^{m - m_{\text{new}}}$$。
+4. **先修正，再累加**：$$l \leftarrow \alpha l + \tilde P \text{ 的行和}$$，$$O \leftarrow \alpha O + \tilde P V_j$$。
+5. **换上新的最大值**：$$m \leftarrow m_{\text{new}}$$，丢掉 $$S$$ 和 $$\tilde P$$。
+
+扫完所有块，$$O$$ 除以 $$l$$，写回显存。
+
+第 4 步的两个式子是同一个道理。$$l$$ 是「指数的和」，$$O$$ 是「指数乘 $$V$$ 的和」，都是以旧的最大值为基准加起来的，换基准时乘同一个 $$\alpha$$。
+
+写成公式，每一块 $$Q_i$$ 要的结果是：
 
 $$
-\text{bytes}_{\text{FA}} = \underbrace{2 N d}_{Q, O} + \underbrace{\frac{N}{B_r} \cdot 2 N d}_{K, V} \ \text{（元素数）}
+O_i = \frac{\sum_j e^{S_{ij} - m_i}\, V_j}{\sum_j e^{S_{ij} - m_i}\, \mathbf{1}}
 $$
 
-$$B_r$$ 由 shared memory 大小 $$M$$ 决定：一个 tile 要同时放下 $$Q_i, K_j, V_j$$ 和 $$S_{ij}$$（或它们中的一部分），Dao 等 2022 论文的选择是 $$B_c = M / (4d)$$，$$B_r = \min(B_c, d)$$，于是 $$N/B_r \approx 4Nd/M$$，K/V 的流量约为 $$4Nd/M \cdot 2Nd = 8N^2d^2/M$$，即 **$$\Theta(N^2 d^2 / M)$$**。对比标准实现的 $$\Theta(N^2)$$：多了一个 $$d^2/M$$ 的因子，$$d = 128$$、$$M = 100$$ KB 时 $$d^2 / M = 16384 / 102400 \approx 0.16$$，再除以 FP32 的 4 字节或 BF16 的 2 字节，就是数量级上的节省。
+分子分母都是对 $$j$$ 求和，所以能一块一块加。
 
-**例子**：取 FlashAttention-2 常用的 $$B_r = 128$$：
+### 2. 手算一行
 
-- $$K, V$$ 各被读 $$4096 / 128 = 32$$ 次，每次 1 MiB，共 **64 MiB**；
-- 加 $$Q$$ 读、$$O$$ 写 2 MiB，合计 **66 MiB**；
-- 标准实现是 132 MiB，**约 2 倍**；$$B_r = 256$$ 时 K/V 只读 16 次，合计 34 MiB，约 4 倍。
+缩小到 $$d = 1$$，$$Q$$ 取 2 行，$$K$$、$$V$$ 各 4 行，每次扫 2 行：
 
-这 2 倍之外还有两点：
+{% include anim.html name="attention-kernels-flash-online-tiles" title="一个 block 沿 K、V 的块更新 (m, l, O) 的逐步演示（2 行 Q、2 个 tile、d = 1）" %}
 
-**1、FlashAttention 这一项随 $$B_r$$ 增大而缩小。**
+把其中第 0 行单独列出来。它的四个分数是 $$[1, 3, 2, 5]$$，对应的 $$V$$ 是 $$[10, 20, 30, 40]$$：
 
-标准实现的 128 MiB 是 $$N^2$$ 项，FlashAttention 的 64 MiB 是 $$N^2 d / B_r$$ 项——$$B_r$$ 随硬件（shared memory、寄存器）增大而增大，$$N$$ 翻倍时前者翻 4 倍、后者也翻 4 倍，但常数因子相差 $$B_r / d \times$$（字节比）。
-
-**2、K、V 的重读大多落在 L2。**
-
-**这里 K、V 总共只有 2 MiB，A100 有 40 MB L2**——32 次"重读"绝大部分命中 L2，真正到 HBM 的流量接近 4 MiB 的下界。标准实现的 32 MiB 中间矩阵则不可能待在 L2 里。因此对 4k 序列，FlashAttention 实际接近 memory 下界的 $$4\ \text{MiB} / 2.0\ \text{TB/s} \approx 2\ \mu s$$，远低于计算下界 28 µs：**它把 attention 从 memory-bound 推进了 compute-bound 区域**。这才是 IO-aware 的真正收益。
-
-算一下算术强度确认：以 66 MiB 计，$$I = 8.6\ \text{G} / 69\ \text{MB} \approx 125$$；以实际 HBM 流量 4 MiB 计，$$I \approx 2000$$。无论哪种口径都在 156 附近或远高于它。
-
-循环顺序也影响这笔账。上面按 "外层遍历 $$Q$$ 块、内层遍历 $$K, V$$ 块" 来数，这是 FlashAttention-2 的顺序；FlashAttention-1 论文里是反过来的——外层遍历 $$K_j, V_j$$（每块只从 HBM 载入一次），内层遍历 $$Q_i$$，于是 $$Q$$ 以及运行量 $$O_i, m_i, l_i$$ 要被反复从 HBM 读进来、更新、写回去，共 $$N / B_c$$ 遍。两种顺序的渐近流量都是 $$\Theta(N^2 d^2 / M)$$，但 v2 的顺序让 $$O_i$$ 全程留在寄存器，少了一份 $$N / B_c$$ 倍的 $$O$$ 读写，也少了它带来的同步——这是 [FA2](#1-flashattention-2dao-2023并行化与-warp-分工) 第一项改动的动机。
-
-| 项 | FA1：外层 K/V 块、内层 Q 块 | FA2：外层 Q 块、内层 K/V 块 |
+| | tile 1 | tile 2 |
 |---|---|---|
-| 一个 thread block 负责 | 一个 (batch, head) | 一个 (batch, head, $$i$$) |
-| $$K_j$$、$$V_j$$ | 载入 smem，每块从 HBM 读 1 次 | 载入 smem，共读 $$N / B_r$$ 遍（多命中 L2） |
-| $$Q_i$$ | 每个 $$(i, j)$$ 都从 HBM 读，共 $$N / B_c$$ 遍 | 读 1 次进寄存器 |
-| $$O_i$$、$$m_i$$、$$l_i$$ | 每个 $$(i, j)$$ 都从 HBM 读、更新、写回，共 $$N / B_c$$ 遍 | 初始化为 0 / $$-\infty$$ 后常驻寄存器，最后写 $$O_i / l_i$$ 1 次 |
-| $$S_{ij} \to P_{ij} \to$$ rescale $$\to O_i$$ 累加 | 寄存器 | 寄存器 |
-| 往返 HBM 的量 | $$O$$（$$N \times d$$） | 只剩 $$K$$、$$V$$ |
-| 并行度 | batch × heads，block 内串行扫 $$j$$ | batch × heads × $$N / B_r$$ |
+| $$S$$ | 1，3 | 2，5 |
+| $$m_{\text{new}}$$ | 3 | 5 |
+| $$\alpha$$ | 0（第一块，没有旧的） | $$e^{3-5} = 0.1353$$ |
+| $$\tilde P$$ | 0.1353，1 | 0.0498，1 |
+| $$l$$ | 1.1353 | $$1.1353 \times 0.1353 + 1.0498 = 1.2034$$ |
+| $$O$$ | $$1.353 + 20 = 21.35$$ | $$21.35 \times 0.1353 + 1.494 + 40 = 44.38$$ |
 
-Table: FA1 与 FA2 循环顺序下的 HBM 读写
+Table: Q 第 0 行逐块更新的过程
 
-### 4. 一个重要修正：FA 不省 FLOPs，甚至略多
+最后 $$44.38 \div 1.2034 = 36.88$$。
 
-FlashAttention 的 FLOPs 比标准实现**略多**：每个 tile 多了 $$B_r \times d$$ 次乘法做 rescale（$$\mathrm{diag}(e^{m - m_{\text{new}}}) O_i$$），以及最后的 $$O_i / l_i$$。这些相对于 $$4N^2 d$$ 的 GEMM 只是 $$O(N^2 d / B_c)$$ 的小项，但确实存在。它的收益全部来自 IO，不来自算法上少算了什么。
+核对：整行一次算 softmax，得 $$[0.0152, 0.1125, 0.0414, 0.8310]$$，和 $$V$$ 相乘再加起来，也是 36.88。
 
-另一项开销是 $$N^2$$ 次 exp。Tensor Core 极快而 SFU（special function unit，做 exp、rsqrt 等）很慢。A100 每 SM 每周期能做 1024 次 dense BF16 FMA（Tensor Core），但 SFU 只有 16 次/周期。每个 $$S$$ 元素对应 $$4d = 512$$ FLOP = 256 次 FMA，用 Tensor Core 需要 $$256/1024 = 0.25$$ 周期；1 次 exp 需要 $$1/16 \approx 0.06$$ 周期——**exp 占到了 matmul 时间的 1/4**。H100 上 Tensor Core 快了 3 倍多而 SFU 没有同比例提升（Shah 等 2024 给的数字是约 989 TFLOPS matmul 对约 3.9 TFLOPS 特殊函数），这个比例进一步恶化到接近 1:2。所以从 FlashAttention-2 起，"减少非矩阵运算"和"让 exp 与 matmul 重叠"成了主要优化方向，而不是继续省 HBM 流量。
+从头到尾，寄存器里最多只有 2 个分数。真实的 kernel 里，这个数是 $$B_r \times B_c$$，和 $$N$$ 无关。
 
-## 四、FlashAttention-2 与 FlashAttention-3
+### 3. K、V 要重读几遍
 
-### 1. FlashAttention-2（Dao 2023）：并行化与 warp 分工
-
-FlashAttention-1 的外层循环遍历 $$K, V$$ 块，内层遍历 $$Q$$ 块，每个 thread block 负责一个 (batch, head)。这有两个问题：
-
-1. $$O_i, m_i, l_i$$ 要在 HBM 上反复读写（因为内层换 $$Q$$ 块）；
-2. 并行度只有 batch × heads，长序列、小 batch 时（推理常态）填不满 108 个 SM。
-
-FA2 做了三处改动：
-
-**外循环改为 Q 块，并按 (batch, head, Q block) 三维并行。** 每个 thread block 负责一个 $$Q_i$$，遍历全部 $$K_j, V_j$$。$$O_i, m_i, l_i$$ 全程留在寄存器，只在最后写一次。grid 大小变为 $$\text{batch} \times \text{heads} \times N / B_r$$：单序列、32 head、4k 长度、$$B_r = 128$$ 时有 $$32 \times 32 = 1024$$ 个 block，足够填满 SM。这就是[「每个 tile 做什么」一节](#2-每个-tile-做什么)按 $$Q_i$$ 讨论的版本。
-
-**warp 分工从 "split K" 改为 "split Q"。** 一个 block 里通常有 4 个 warp。FA1 让 4 个 warp 各持有 $$K_j$$ 的一段（沿 $$B_c$$ 切），每个 warp 算出 $$S_{ij}$$ 的一个列切片；但 softmax 是按**行**归约的，行最大值和行和需要跨 4 个 warp 通过 shared memory 同步，各 warp 的 $$\tilde P V$$ 部分和最后也要跨 warp 相加——每个 tile 都要 `__syncthreads()` 加 shared 读写。FA2 让 4 个 warp 各持有 $$Q_i$$ 的若干行（$$B_r = 128$$ 时每 warp 32 行，或用 16 行的 mma 形状），每个 warp 独立算出自己那些行对完整 $$K_j$$ 的 $$S$$、独立做行 softmax、独立累加 $$O$$——**warp 之间零通信**。代价是 $$K_j, V_j$$ 要被 4 个 warp 各读一遍（从 shared memory，不是 HBM），但这比每 tile 一次跨 warp 归约便宜得多。
-
-![FA1 split-K 与 FA2 split-Q 的 warp 分工](/img/in-post/attention-kernels-split-k-vs-split-q.svg)
-
-**延迟 rescale，减少非 matmul 运算。** [「每个 tile 做什么」一节](#2-每个-tile-做什么)的算法每个 tile 都对 $$O_i$$ 乘 $$\mathrm{diag}(e^{m - m_{\text{new}}})$$，FA1 还在每个 tile 里除 $$l$$。FA2 只做前者（这是不可省的），除法只在最后做一次；同时用 exp2 替代 exp、把 $$1/\sqrt d$$ 和 $$\log_2 e$$ 预先合并成一个 scale 乘进 $$S$$，让每个元素只剩一次乘法和一次 `ex2` 指令。
-
-FA2 在 A100 上通常能达到 BF16 峰值的 50%–73%（论文数字），即前向大约 160–230 TFLOPS 量级；这已经是 GEMM 级别的效率。
-
-### 2. FlashAttention-3（Shah 等 2024，Hopper only）
-
-FA3 只针对 sm_90。它把 Hopper 的三项硬件特性（wgmma、TMA、更大的 shared memory）用在 attention 上，并用 warp specialization 解决 exp 慢的问题：
-
-- **wgmma + TMA**：$$QK^T$$ 与 $$PV$$ 用 warpgroup 级的异步 `wgmma`（形状 `m64nNk16`），$$K_j, V_j$$ 用 [TMA](# "tip: Tensor Memory Accelerator，Hopper 引入的异步拷贝引擎，在 global memory 与 shared memory 之间搬运 1D 到 5D 的 tensor") 一条指令搬进 shared memory，地址计算与搬运不再占用线程；
-- **producer/consumer warp specialization**：一个 producer warpgroup 只负责发 TMA 加载、维护 pipeline 的 barrier；两个 consumer warpgroup 做计算。生产者用 `setmaxnreg` 让出寄存器给消费者；
-- **两个 consumer warpgroup 的 ping-pong**：当 warpgroup 1 在做 $$S = QK^T$$ 的 GEMM 时，warpgroup 2 在做上一 tile 的 softmax（exp、max、sum）；然后互换。Tensor Core 与 SFU 同时忙碌，把[「FA 不省 FLOPs」一节](#4-一个重要修正fa-不省-flops甚至略多)说的 "exp 占 matmul 时间的一半" 隐藏掉；
-- **块内 GEMM–softmax 流水**：单个 warpgroup 内也把第 $$j$$ 块的 softmax 与第 $$j+1$$ 块的 $$QK^T$$ 重叠（软件流水，需要多一套 $$S$$ 的寄存器）；
-- **FP8**：$$Q, K, V$$ 用 FP8 e4m3 喂给 FP8 wgmma（H100 上约 1979 TFLOPS 标称）；为控制精度做块级量化（per-block scale）以及"非相干处理"（用随机正交矩阵把离群值摊平）；FP8 wgmma 要求 $$V$$ 是 k-major 布局，需要在 shared memory 里做一次转置/布局重排。
-
-![有无 ping-pong 时 Tensor Core 与 SFU 的忙闲](/img/in-post/attention-kernels-fa3-pingpong.svg)
-
-FA3 论文报告 H100 上 BF16 前向达到 ~740 TFLOPS（约 75% 峰值），FP8 接近 1.2 PFLOPS。sm_80 上用不了这些，A100 上的最优解仍然是 FA2。
-
-### 3. 反向传播的 recompute
-
-训练时反向需要 $$P$$ 来算 $$dV = P^T dO$$ 和 $$dS$$。标准实现把 $$N^2$$ 的 $$P$$ 存下来（4k 序列、32 head、batch 8 就是 8 GiB）。FlashAttention 只保存 $$O$$ 与每行的 logsumexp：
+$$S$$ 和 $$P$$ 不用搬了，代价是 $$K$$、$$V$$ 要多读。每一块 $$Q_i$$ 都要把 $$K$$、$$V$$ 从头扫到尾，所以它们各被读 $$N / B_r$$ 遍：
 
 $$
-L_i = m_i + \log l_i
+\text{搬的元素数} = \underbrace{2Nd}_{Q、O} + \underbrace{\frac{N}{B_r} \cdot 2Nd}_{K、V}
 $$
 
-反向时按同样的分块重新算 $$S_{ij} = Q_i K_j^T$$，然后 $$P_{ij} = e^{S_{ij} - L_i}$$——因为 $$L_i$$ 已知，一步到位，不需要再做 online 归约。代价是反向多算一次 $$QK^T$$（$$2N^2 d$$ FLOPs），换来 $$N^2$$ 的显存节省。这是典型的"用 FLOPs 换字节"：反向从 5 个 GEMM 变成 5 个 GEMM 加一次重算，总 FLOPs 从 $$2.5\times$$ 前向变为约 $$2.5\times$$ 前向再加 0.5，但全部 compute-bound，实际时间反而比读写 $$P$$ 更短。前向输出的 `lse` 就是为此保留的接口，后面 Triton 版会照此存下 $$L_i$$。
+取常用的 $$B_r = 128$$：$$4096 \div 128 = 32$$ 遍，每遍 2 MiB，共 64 MiB。加上 $$Q$$、$$O$$ 是 **66 MiB**，标准实现的一半。
 
-### 4. FlashAttention 源码的结构
+$$B_r$$ 越大，重读越少：取 256 就是 16 遍，合计 34 MiB。但 $$B_r$$ 受片上空间限制，[第四章](#3-寄存器和共享内存怎样分)会看到 128 已经很满。
 
-FlashAttention-2 的 CUDA 源码在仓库的 `csrc/flash_attn/src/` 目录。核心文件是 `flash_fwd_kernel.h`，其中 `compute_attn_1rowblock` 这个 device 函数就是"一个 thread block 处理一个 $$Q$$ 行块"的实现（以下对照 FlashAttention v2.8.3，2025-08-14 发布）：
+> [!NOTE] 论文里的写法
+> FlashAttention 论文（Dao 等，2022）把片上能放的元素数记为 $$M$$，搬运量写成 $$\Theta(N^2 d^2 / M)$$，标准实现是 $$\Theta(Nd + N^2)$$。$$d^2$$ 比 $$M$$ 小，所以省。
+>
+> 它的取法是 $$B_c = M / (4d)$$，$$B_r = \min(B_c, d)$$。代进去带上常数，两者的比是 $$8d^2/M$$ 比 4。$$M$$ 取 100 KiB 的 BF16，也就是 51200 个，比值 0.64，只省三分之一。**省得多不多，主要不看这个公式，要看下一节。**
 
-1. 用 `binfo`（`BlockInfo`）从 `cu_seqlens_q/k` 取得当前序列的起止，算出这个 $$Q$$ 块需要遍历的 KV 块范围 `n_block_min..n_block_max`（因果或 sliding window 时缩小范围）；
-2. 用 CuTe 的 `Tensor` 与 `Layout` 把 gmem 上的 $$Q, K, V$$ 切成 tile，`cp.async` 搬到 smem 的双缓冲；
-3. 主循环分两段：先处理需要 mask 的块（对角块，`n_masking_steps` 次），再处理不需要 mask 的块；两段共用同一套 "gemm → softmax rescale → gemm" 逻辑，只是 mask 那段多调一次 `mask.apply_mask<Is_causal, …>`（`mask.h` 的 `Mask` 结构体；同一文件里的 `apply_mask_causal` 等函数把越界位置置成 $$-\infty$$）；
-4. `flash::gemm` 用 `mma.sync m16n8k16` 算 $$S$$，`Softmax` 结构体（在 `softmax.h`）里的 `softmax_rescale_o` 完成 $$m, l, O$$ 的更新——正是[「每个 tile 做什么」一节](#2-每个-tile-做什么)的步骤 2–4；
-5. $$P$$ 由 `convert_type<Element>` 从 FP32 累加器转成 BF16 后，**直接作为下一个 mma 的 A 操作数**交给 `gemm_rs`（A 在寄存器、B 在 shared memory；fragment 布局是兼容的，不需要经过 shared memory）；
-6. 收尾：$$O / l$$，写 $$O$$ 与 $$L$$。
+### 4. 重读的字节从哪里来
 
-[「实践二：CUDA 版核心循环骨架」一节](#5-实践二cuda-版核心循环骨架)就是这个结构的浓缩。
+66 MiB 要是都从显存读，要 35 微秒，仍然比算（28 微秒）慢。FlashAttention 能快，靠的是**重读大多在 L2 里命中**。
 
-## 五、推理的两种形态：prefill 与 decode
+单个 head 很明显：$$K$$、$$V$$ 一共 2 MiB，L2 有 40 MB，第一遍从显存读进来，后面 31 遍都在 L2 里。
 
-### 1. prefill：Q 很长，GEMM 主导
+真实情况是 32 个 head 一起算，$$K$$、$$V$$ 共 64 MiB，超过了 40 MB。这时要看哪些 block 同时在跑。grid 的第一维是 $$Q$$ 的块，同一个 head 的 32 个 block 挨着启动：
 
-prefill 处理 prompt 的全部 token，$$Q$$ 有 $$N_q$$ 行、$$K, V$$ 有 $$N_k = N_q$$ 行（或加上已缓存的前缀）。这就是训练前向的形状，$$4N_q N_k d$$ 的 FLOPs 配 $$O(N d)$$ 级的 HBM 流量，compute-bound。FlashAttention-2/3 是为这个场景设计的，效率与 GEMM 同级。
+![1024 个 block 按启动顺序排，同时在跑的只跨 7 个 head](/img/in-post/attention-kernels-launch-order.svg)
 
-现代推理引擎还有一种混合形态：chunked prefill 把一个长 prompt 切成若干 chunk，每步只 prefill 一个 chunk，并与其他请求的 decode token 拼进同一个 batch。此时一个 batch 里既有 $$N_q$$ 为几百上千的请求，也有 $$N_q = 1$$ 的请求，它们的 $$K, V$$ 都是 "已缓存的前缀 + 本步新 token"。这正是 [`cu_seqlens`](#1-cu_seqlens无-padding-的-packed-布局) 与[统一 prefill/decode 的 kernel](#4-vllm-的-triton_unified_attention一个-kernel-统一-prefill-与-decode) 存在的原因：kernel 不能假设 $$Q$$ 是长是短，只能按每个序列各自的 `query_len` 与 `context_len` 工作。
+一个 block 用 64 KiB 共享内存，一个 SM 放 2 个，108 个 SM 同时跑 216 个，只涉及 7 个 head，14 MiB，L2 放得下。如果 grid 换个顺序，让 32 个 head 的第一块先跑，就会同时要 64 MiB。**grid 哪一维在前，决定了 L2 帮不帮得上忙。**
 
-![一个 chunked-prefill batch 的 Q 行与可见 key](/img/in-post/attention-kernels-chunked-prefill-batch.svg)
+L2 都命中的话，显存流量就只剩 $$Q$$、$$K$$、$$V$$、$$O$$ 各一次，4 MiB：
 
-同一个 kernel 里，各序列只是 (q_len, ctx_len) 两个数不同；A 的 4 行就是一个因果块。
+| | 标准实现 | FlashAttention，重读都去显存 | FlashAttention，重读都在 L2 |
+|---|---:|---:|---:|
+| 从显存搬 | 132 MiB | 66 MiB | 4 MiB |
+| 搬要多久 | 69 微秒 | 35 微秒 | 2 微秒 |
+| 算要多久 | 28 微秒 | 28 微秒 | 28 微秒 |
+| 每字节算几次 | 62 | 124 | 约 2000 |
+| 瓶颈 | 显存带宽 | 显存带宽 | **算力** |
 
-### 2. decode：Q 只有一行，每 token 读全部 KV
+Table: L2 命中与否，瓶颈完全不同（单 head，A100，推算）
 
-decode 每步只生成一个 token：$$Q$$ 是 $$1 \times d$$（每个 head），但要对整个上下文的 $$K, V$$ 做 attention。Llama-3-8B（32 层、8 个 KV head、$$d_{\text{head}} = 128$$、BF16）每个 token 的 KV cache 是：
+真实情况在后两列之间，跑起来以后可以用 ncu 看 L2 命中率。但方向很清楚：显存让出来了，接下来要让 Tensor Core 一直有活干。
+
+> [!NOTE] FlashAttention 不省计算
+> 它算的比标准实现还多一点：每个 tile 要多做 $$B_r \times d$$ 次乘法来修正 $$O$$，最后还要除以 $$l$$。这些和两个矩阵乘比是小头。它省的全是搬运。
+
+## 四、FlashAttention-2 与 -3：让 Tensor Core 不停
+
+### 1. 循环顺序：让 O 留在寄存器里
+
+两层循环，谁在外？上一章是固定 $$Q$$ 的一块，去扫 $$K$$、$$V$$。这其实是 FlashAttention-2（Dao，2023）的顺序。第一版正好相反：固定 $$K$$、$$V$$ 的一块，去扫 $$Q$$。
+
+第一版的问题在 $$O$$。每换一块 $$Q$$，手里的 $$m$$、$$l$$、$$O$$ 就要写回显存，把下一块的读进来。
+
+| | FlashAttention（1） | FlashAttention-2 |
+|---|---|---|
+| 外层固定 | $$K$$、$$V$$ 的一块 | $$Q$$ 的一块 |
+| 一个 block 负责 | 一个 head | 一个 head 里 $$Q$$ 的一块 |
+| $$K$$、$$V$$ | 每块读 1 次 | 读 $$N / B_r$$ 遍，多在 L2 命中 |
+| $$Q$$ | 读 $$N / B_c$$ 遍 | 读 1 次 |
+| $$m$$、$$l$$、$$O$$ | 每一步都从显存读出、更新、写回 | **一直在寄存器里，最后写 1 次** |
+| block 数（1 条序列，32 head） | 32 | $$32 \times 32 = 1024$$ |
+
+Table: 两种循环顺序
+
+最后一行同样重要。推理时经常只有一两条序列，32 个 block 填不满 108 个 SM。按 $$Q$$ 切开就有 1024 个。
+
+### 2. warp 分工：按 Q 的行切
+
+一个 block 里有几个 warp，一块 $$S$$ 怎么分给它们？
+
+![第一版按 K 的列分给 warp，第二版按 Q 的行分](/img/in-post/attention-kernels-split-k-vs-split-q.svg)
+
+softmax 按行做，关键是**一行在不在同一个 warp 手里**：
+
+- **按列分**：每个 warp 只有一行的四分之一。求行最大值、行和都要跨 warp，每个 tile 都要写共享内存、`__syncthreads()`、再读回来。$$\tilde P V$$ 的部分和也要跨 warp 加。
+- **按行分**：一行完整地在一个 warp 里，用 shuffle 就能归约，warp 之间完全不用通信。代价是每个 warp 都要读完整的 $$K_j$$、$$V_j$$，但那是从共享内存读，比同步便宜得多。
+
+FlashAttention-2 改成了按行分。
+
+更细一点，`mma` 的输出里一行 8 个数在同一个 quad 的 4 个线程手里（[《Tensor Core GEMM（上）》](/tensor-core-gemm-from-mma-to-bf16-gemm.html#2-为什么这样分)），横着接多少个小块都是这 4 个线程。所以每行的归约只要两次 `__shfl_xor_sync`。
+
+### 3. 寄存器和共享内存怎样分
+
+$$B_r$$ 为什么取 128，不取 256？看 FlashAttention-2 在 A100 上的真实配置：$$d = 128$$，tile 128×64，4 个 warp，每个 warp 管 32 行。
+
+![FA2 一个 block 的寄存器、共享内存，以及 K、V 两块缓冲怎样交替](/img/in-post/attention-kernels-fa2-budget.svg)
+
+**寄存器几乎用满了。** 一个 warp 的 32 行，$$O$$ 要 $$32 \times 128 \div 32 = 128$$ 个，$$S$$ 要 64 个，加起来 192 个。$$Q$$ 要是也放进来，再加 64 个就是 256 个，超过上限 255。
+
+所以 $$Q$$ 留在共享内存里，每个 tile 重新 `ldmatrix` 一次。源码里对应的开关叫 `Is_Q_in_regs`，这个配置下是 `false`。只有行数少、寄存器有富余时，$$Q$$ 才值得常驻。
+
+**共享内存放 $$Q$$ 的 32 KiB，$$K$$、$$V$$ 各一块 16 KiB**，共 64 KiB，一个 SM 正好放 2 个 block。
+
+$$K$$、$$V$$ 各只有一块缓冲，也能边搬边算：算 $$S$$ 时只用 $$K$$，$$V$$ 的缓冲就可以接收数据；$$S$$ 一算完，$$K$$ 的缓冲空了，立刻发下一块 $$K$$。两块缓冲轮流用，搬运和计算就叠在了一起。
+
+> [!NOTE] 共享内存大一点，tile 就换一种选法
+> FlashAttention-2 对 $$d = 256$$ 写了两套配置。A100 每个 SM 最多 164 KB，用 128×64 的 tile，一个 block 128 KiB，一个 SM 放 1 个。H100 有 228 KB，改用 64×64，一个 block 96 KiB，一个 SM 就放得下 2 个。
+>
+> 共享内存越大，每次能装进来的 $$Q$$、$$K$$、$$V$$ 越多，或者能同时跑的 block 越多。同一个 kernel 换到新一代硬件上，往往先要重新选 tile。
+
+论文报告 FlashAttention-2 在 A100 上能到 BF16 峰值的 50%–73%。
+
+### 4. exp 成了瓶颈
+
+搬运和同步都解决了，剩下的是 softmax 自己。每个分数要做一次 `exp`，由专门的特殊函数单元（SFU）来算，它比 Tensor Core 慢得多。
+
+算一个 $$S$$ 的元素，矩阵乘要 $$4d = 512$$ FLOP，也就是 256 次乘加；`exp` 要 1 次。按每个 SM 每周期的能力算：
+
+| | Tensor Core | 矩阵乘要几个周期 | SFU | `exp` 要几个周期 | `exp` 相当于矩阵乘的 |
+|---|---:|---:|---:|---:|---:|
+| A100 | 1024 次乘加 | 0.25 | 16 次 | 0.0625 | 1/4 |
+| H100 | 2048 次乘加 | 0.125 | 16 次 | 0.0625 | **1/2** |
+
+Table: 每个分数的矩阵乘与 exp 各要多少周期（BF16，d = 128）
+
+H100 的 Tensor Core 快了一倍，SFU 每周期还是 16 次，`exp` 的份量就翻了倍。做 `exp` 的时候 Tensor Core 要是闲着，三分之一的时间就没了。
+
+FlashAttention-3（Shah 等，2024，只用于 Hopper）的办法是**让两组线程错开**：
+
+![没有 ping-pong 和有 ping-pong 时，Tensor Core 与 SFU 的忙闲](/img/in-post/attention-kernels-fa3-pingpong.svg)
+
+一个 block 里有两组算的线程，各管 $$Q$$ 的一块。一组做 softmax 时，另一组在用 Tensor Core。这就是[《Tensor Core GEMM（下）》](/tensor-core-gemm-hopper-and-cutlass.html#4-两个-consumer-怎么配合)讲过的 ping-pong，那里盖住的是写回，这里盖住的是 `exp`。
+
+其余的手段也都是那一篇讲过的：
+
+- 一组线程专门用 TMA 搬数据，并把寄存器让给算的两组。
+- 矩阵乘换成异步的 `wgmma`，直接从共享内存读 $$K$$、$$V$$。
+- 单独一组线程内部也重叠：这一块在做 softmax，下一块的 $$QK^T$$ 已经发出去了。代价是要多放一份 $$S$$。
+
+论文报告 H100 上 BF16 前向约 740 TFLOPS，是峰值的 75%。
+
+怎样知道自己的 kernel 是不是卡在这里？看 ncu 的 `sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active`，它是 Tensor Core 的利用率。Compute 的 Speed of Light 很高，这个数却很低，说明时间花在了 Tensor Core 外面。attention 里多半就是 `exp` 所在的 XU pipe，其次是类型转换和地址计算（[《剖析一个 kernel》](/kernel-profiling-from-lower-bound-to-ncu.html#6-尾部执行单元与源码行)）。
+
+> [!NOTE] FP8 的 attention
+> H100 上 FP8 的峰值是 BF16 的两倍，FlashAttention-3 用它能接近 1.2 PFLOPS（论文数字）。多出两件事：
+>
+> - **控制误差**：每一块单独取 scale，还用随机正交矩阵把离群的大值摊平。
+> - **V 要换存放方式**：FP8 的 `wgmma` 只接受按 $$k$$ 连续存放的 B，而 $$PV$$ 里 $$V$$ 是反过来的，要先在共享内存里重排一次。BF16 的 `wgmma` 两种都接受。
+
+### 5. 反向：P 不存，重算
+
+训练时反向要用到 $$P$$。标准实现把它存下来：4096 长、32 个 head、batch 8，一层就是 8 GiB。
+
+FlashAttention 只存两样：输出 $$O$$，和每行一个数
 
 $$
-32 \times 8 \times 128 \times 2\ (K, V) \times 2\ \text{B} = 131072\ \text{B} = 128\ \text{KiB}
+L = m + \ln l
 $$
 
-上下文长度 $$s$$ 时，每生成一个 token 要读 $$128\ \text{KiB} \times s$$：$$s = 4096$$ 是 512 MiB，$$s = 8192$$ 是 1 GiB。
+它是整行的 logsumexp，代码里叫 `lse`。有了它，反向重算一遍 $$S$$，就能**一步得到** $$P = e^{S - L}$$，不用再一块一块地修正。
 
-它的算术强度这样算：对一个 KV head、一个 token 位置，读 $$K$$ 和 $$V$$ 各 $$d$$ 个元素（BF16 共 $$4d$$ 字节），做 $$QK$$ 的 $$2d$$ FLOPs 加 $$PV$$ 的 $$2d$$ FLOPs。若 $$g$$ 个 query head 共享这一份 KV（GQA，Grouped-Query Attention，分组查询注意力；Llama-3-8B 是 32/8 = 4），FLOPs 乘 $$g$$：
+接着用上面的第 0 行：$$L = 5 + \ln 1.2034 = 5.185$$。于是 $$e^{1 - 5.185} = 0.0152$$，$$e^{3 - 5.185} = 0.1125$$，$$e^{2 - 5.185} = 0.0414$$，$$e^{5 - 5.185} = 0.8310$$，和直接算的一样。
+
+代价是多一个矩阵乘。反向本来有 4 个：
+
+| 要算的 | 怎么算 |
+|---|---|
+| $$V$$ 的梯度 | $$P^T\, dO$$ |
+| $$P$$ 的梯度 | $$dO\, V^T$$ |
+| $$Q$$ 的梯度 | $$dS\, K$$ |
+| $$K$$ 的梯度 | $$dS^T\, Q$$ |
+
+Table: attention 反向的 4 个矩阵乘
+
+加上重算的 $$QK^T$$ 是 5 个，从前向的 2 倍变成 2.5 倍。多算四分之一，省下 8 GiB 显存，也省掉了读写它的时间。
+
+## 五、掩码与变长 batch
+
+### 1. 因果掩码：看不到的块整个跳过
+
+语言模型里第 $$i$$ 个 token 只能看前面的，$$S$$ 只有左下三角有用。分块之后，大部分判断可以整块做：
+
+![因果掩码与滑动窗口下，S 的块分成哪几类](/img/in-post/attention-kernels-causal-sliding-window.svg)
+
+看左图。右上的块整个跳过，$$K$$、$$V$$ 也不用读，计算和搬运都省一半。左下的块全都有用，不用掩码。只有对角线上的块，要逐个元素把看不到的设成 $$-\infty$$。
+
+所以主循环写成**两段**：一段跑不用掩码的块，一段跑对角块。绝大多数迭代里就没有判断和多余的指令。FlashAttention-2 和 Triton 的教程都这样写。
+
+### 2. 滑动窗口：左边也跳过
+
+Mistral 一类的模型只看最近的 $$W$$ 个 token。这时左边也能裁掉，见上图右半边：右上和左下都空着，只剩中间一条带。
+
+一块 $$Q$$ 有 $$B_r$$ 行，它们要看的列加起来是 $$W + B_r - 1$$ 列。边界对齐时，要扫 $$(W + B_r) / B_c$$ 块。$$W = 512$$、$$B_r = 128$$、$$B_c = 64$$，就是 10 块，和序列多长没有关系；边界没对齐时多一块。总的计算量从 $$N^2$$ 级降到 $$NW$$ 级。
+
+> [!WARNING] 整行都被遮住时会出 NaN
+> 裁剪之后，一行在某一块里可能一个有效的都没有。要是它前面也没有，$$m$$ 还是 $$-\infty$$，$$S - m$$ 就成了 $$(-\infty) - (-\infty)$$，得 NaN。
+>
+> 办法是算指数时换一个有限的数。vLLM 的 `softmax_step` 写的是 `safe_m_j = tl.where(m_j > float("-inf"), m_j, 0.0)`，只在指数里用它，$$m$$ 本身仍然保留 $$-\infty$$。
+
+### 3. 一批里长短不一：首尾相接
+
+一个 batch 里各条序列长度不同。补齐到最长，短的那些就白占显存、白算。FlashAttention 的 `varlen` 接口把它们首尾相接，另给一个前缀和数组 `cu_seqlens`：
+
+![补齐的布局与首尾相接的布局](/img/in-post/attention-kernels-padded-vs-packed.svg)
+
+第 $$b$$ 条序列就是第 `cu_seqlens[b]` 到 `cu_seqlens[b+1]` 行。
+
+grid 怎么开？每条序列的块数不一样，有两种做法：
+
+- **按最长的开**：grid 是「最长序列的块数 × 序列数」，超出自己长度的 block 一进来就返回。FlashAttention-2 这样做。
+- **所有块排成一排**：grid 只有一维，block 拿着自己的编号，在 `cu_seqlens` 上二分查找，得出是哪条序列的第几块。vLLM 的 Triton 版这样做，函数叫 `find_seq_idx`。
+
+第二种不怕长短悬殊。推理时一条 2000、七条只有 1，按最长的开就几乎全是空的。
+
+推理时 $$K$$、$$V$$ 不在这一批里，在 KV cache 里。所以 vLLM 调用 FlashAttention 时，$$K$$、$$V$$ 传整个 cache，另给两个参数：`seqused_k` 说每条序列用到多长，`block_table` 说它放在哪些块里（[第七章](#1-地址先查-block-table)）。这是 vLLM 维护的分支加上的。
+
+## 六、prefill 与 decode：同一个公式，两种瓶颈
+
+### 1. prefill：Q 很长，缺算力
+
+prefill 一次处理整个 prompt。$$Q$$ 有几百到几千行，形状和训练一样，前面几章的结论都适用：一份 $$K$$、$$V$$ 被很多行 $$Q$$ 用到，瓶颈在 Tensor Core。
+
+### 2. decode：Q 只有一行，缺带宽
+
+decode 每一步只送进一个新 token。每个 head 的 $$Q$$ 只有一行，却要和整个上下文的 $$K$$、$$V$$ 算一遍。
+
+以 Llama-3-8B 为例：32 层，8 个 KV head，head dim 128，BF16。每个 token 存的 KV 是
 
 $$
-I_{\text{decode}} = \frac{4 d g}{4 d} = g\ \text{FLOP/byte（BF16 KV）}
+32 \times 8 \times 128 \times 2\,(K, V) \times 2\ \text{字节} = 128\ \text{KiB}
 $$
 
-KV cache 用 FP8 存时分母减半，$$I \approx 2g$$。所以 decode attention 的算术强度约为 $$1\sim 2 \cdot g$$ FLOP/byte，$$g = 4$$ 时是 4–8，与 A100 的 ridge 156 相差一个半数量级以上——**彻底 memory-bound**，无论 kernel 写得多好，时间都等于 KV 字节数 / 带宽。
+上下文有 4096 个 token，**每生成一个 token 就要读 512 MiB**；8192 个就是 1 GiB。
 
-一步 decode 的时间下界是：
-
-$$
-t_{\text{decode}} \ge \frac{\text{权重字节}}{\text{BW}} + \frac{\text{batch} \times s \times 128\ \text{KiB}}{\text{BW}}
-$$
-
-![一步 decode 读的权重字节与 KV 字节](/img/in-post/attention-kernels-decode-bytes.svg)
-
-能动的杠杆：
-
-- KV 量化 FP8：KV 条减半；
-- GQA：KV 缩小 g 倍；
-- 权重量化 INT4：权重条缩到 1/4。
-
-Llama-3-8B 的 BF16 权重约 16 GB，在 A100 上读一遍约 8 ms。KV 那一项随 batch 与上下文线性增长：batch 1、$$s = 4096$$ 时 512 MiB 只占权重的 3%；但当 $$\text{batch} \times s$$ 超过 $$16\ \text{GB} / 128\ \text{KiB} \approx 131\text{k}$$ 个 token（例如 batch 32、$$s = 4096$$）时，**KV 的读取时间超过权重的读取时间**。这就是为什么推理引擎在长上下文、大 batch 时会把 KV cache 量化到 FP8、为什么 GQA/MQA 直接缩小 $$g$$ 倍的 KV、以及为什么 decode attention kernel 的全部目标就是"以接近峰值带宽的速度把 KV 读一遍"。
-
-### 3. GQA 在 kernel 层的含义
-
-GQA 让 $$g$$ 个 query head 共享一个 KV head，在参数与 KV cache 层面的节省是显然的。kernel 层的问题是：**怎么保证 KV 真的只从 HBM 读一次，而不是 $$g$$ 个 query head 各读一次？**
-
-![GQA：朴素 block 分配与按 KV head 打包](/img/in-post/attention-kernels-gqa-packing.svg)
-
-vLLM unified attention 里 tile 的第 `offs_m` 行对应 `query_pos = offs_m // g`、`head = kv_head*g + offs_m % g`。
-
-做法是把共享同一 KV head 的 $$g$$ 个 query head 放进同一个 thread block（或同一个 tile）。对 decode，$$g$$ 个 $$1 \times d$$ 的 query 恰好可以 pack 成一个 $$g \times d$$ 的矩阵，作为 mma 的 M 维——原本 $$M = 1$$ 的 GEMV 变成 $$M = g$$ 的 GEMM，$$K_j$$ 载入一次被 $$g$$ 行复用，算术强度乘 $$g$$。vLLM 的 Triton unified attention 正是这么做的：`BLOCK_M = 16`（或 `num_queries_per_kv` 向上取到 2 的幂）、`BLOCK_Q = BLOCK_M // num_queries_per_kv`——一个 tile 的 16 行由 `BLOCK_Q` 个 token 位置 × $$g$$ 个 query head 拼成。对 prefill，FA2 里 GQA 的处理是 grid 仍按 query head 展开、kernel 内部用 `h_k = h_q / g` 映射到 KV head，K/V 的复用交给 L2；FA3 与 FlashInfer 则会显式把同一 KV head 的 query head 打包进同一 tile。
-
-## 六、PagedAttention：分页 KV cache 的 kernel 侧
-
-### 1. block table 间接寻址
-
-Kwon 等 2023 的 PagedAttention 把每个序列的 KV cache 切成固定大小的 block（vLLM 从 v0.34.0 起默认每 block 64 个 token，更早是 16；下面的算例取 16，数字小、好算），按需分配，物理上不连续；一张 block table 记录 "序列 $$s$$ 的第 $$b$$ 个逻辑块在第几个物理块"。kernel 读第 $$t$$ 个 token 的 K 时：
+读这么多，算得却很少。一个 KV head、一个位置，$$K$$ 和 $$V$$ 共 $$4d$$ 字节，每行 $$Q$$ 只做 $$4d$$ 次计算。Llama-3-8B 有 32 个 query head 分享 8 个 KV head，每份 KV 被 $$g = 4$$ 行 $$Q$$ 用到：
 
 $$
-\text{physical} = \text{block\_table}[s][\lfloor t / B \rfloor], \qquad \text{addr} = \text{physical} \times \text{block\_stride} + \text{head} \times \text{head\_stride} + (t \bmod B) \times \ldots
+\frac{4d \cdot g}{4d} = g = 4\ \text{FLOP/byte}
 $$
+
+拐点是 156，差了 39 倍。KV 改用 FP8 存，字节减半，也只到 8。kernel 写得再好，时间也就是「KV 的字节数除以带宽」。prefill 同样按 KV 的字节算，是 $$N_q \cdot g$$，$$Q$$ 有几百行，就越过拐点了。
+
+再把权重算进来。decode 每一步还要把 15.0 GB 权重读一遍（[《FLOPs、字节与 Roofline》](/transformer-flops-bytes-and-roofline.html#四访存量每一步要从-hbm-读什么)）：
+
+![batch 乘上下文越大，KV 占的份量越重](/img/in-post/attention-kernels-decode-bytes.svg)
+
+「batch × 上下文」到 11.4 万个 token 时，例如 batch 28、每条 4096，读 KV 和读权重一样久。再往上，时间主要花在读 KV 上。
+
+能动的地方只有两类。一类是让字节变少：KV 量化到 FP8 减半，GQA 直接少存几份。另一类是让带宽用满，这是 kernel 的事，[第七章](#七decode-怎样读分页的-kv)专讲。
+
+### 3. GQA：把同一份 KV 的几个 head 放进一个 tile
+
+GQA 让 $$g$$ 个 query head 共用一个 KV head，显存里只存一份。但 kernel 要是给每个 query head 开一个 block，同一份 KV 还是会被读 $$g$$ 次，只能指望 L2：
+
+![GQA 的两种分法：每个 query head 一个 block，或者几个 head 拼进同一个 tile](/img/in-post/attention-kernels-gqa-packing.svg)
+
+下半部分是更好的办法：把这 $$g$$ 个 head 的 $$Q$$ 拼成 $$g$$ 行，放进同一个 tile。KV 读进来一次，$$g$$ 行都用上。FlashAttention-2 是上半部分的分法，靠 L2；vLLM 的 Triton 版是下半部分的。
+
+decode 特别受益。原来是一行乘一个矩阵，`mma` 的 16 行里只有 1 行有用；现在有 4 行。
+
+### 4. 一批里两种都有
+
+推理引擎会把长 prompt 切成几段（chunk），每一步算一段，和其他请求的 decode 拼在一起：
+
+![一个 batch 里，A 在 prefill 第二段，B、C 在 decode](/img/in-post/attention-kernels-chunked-prefill-batch.svg)
+
+A 这一步送进 4 行 $$Q$$，前面已有 8 个 token；B、C 各送进 1 行。对 kernel 来说，它们没有本质区别，都是两个数：**这一步有几行 $$Q$$，前面有多少上下文。** 第 $$q$$ 行的绝对位置是「上下文长度 + $$q$$」，它能看到的 key 就到这里为止，要扫几块也由此算出。按这两个数去写，一个 kernel 就能同时处理 prefill 和 decode。下一章最后会看到 vLLM 就是这样做的。
+
+## 七、decode 怎样读分页的 KV
+
+decode 只剩一件事：把 KV 尽快读进来。先看它放在哪里，再看两代 kernel 怎样读。
+
+### 1. 地址：先查 block table
+
+每条序列最后会有多长，事先不知道。按最大长度预留，大部分显存会空着。PagedAttention（Kwon 等，2023）把 KV cache 切成固定大小的块，每块放 $$B$$ 个 token，用到时才分配。一条序列的块在显存里东一个西一个，由一张 **block table** 记着第几个逻辑块在哪个物理块：
 
 ![block table：逻辑块到物理块](/img/in-post/attention-kernels-block-table.svg)
 
-读 token t 的 K：
+图里 $$B = 16$$。要读 token 37 的 $$K$$：
 
-- `physical = block_table[s][t / 16]`：一次 int32 查表（L1/L2 命中）；
-- `addr = physical × block_stride + head × head_stride + (t % 16) × ...`；
-- 块内 16 个 token 连续（合并访问），块与块之间随机跳。
+1. $$37 \div 16$$，商 2 余 5，它在逻辑块 2 的第 5 个位置。
+2. 查表，`block_table[s][2] = 5`，在物理块 5。
+3. 从物理块 5 的开头，跳到第 5 个 token 的位置去读。
 
-即多一次查表（一个 int32 读，几乎总在 L1/L2 里），然后按物理块地址读连续的 $$B$$ 个 token。对 kernel 而言，KV 不再是一个 $$[N, d]$$ 的连续矩阵，而是 $$N/B$$ 个通过指针数组间接访问的 $$[B, d]$$ 小矩阵——这也是为什么 block size 不能太小：每个 block 内的读是连续合并的，块间是随机跳转。
+比连续存放多了一次查表，读一个 `int32`，几乎总在缓存里。**要读的 KV 字节数一点没变，所以瓶颈还是带宽。**
 
-block size 的取舍按字节数算：一个 block、一个 KV head 的 K 是 $$B \times d \times 2$$ 字节，$$B = 16$$、$$d = 128$$ 时是 4 KiB（V 同样 4 KiB），正好是 32 条 128 字节 cache line——每次跳转之后至少有 4 KiB 的连续读，DRAM 的页开销与 TLB 开销被摊薄到可以忽略。$$B$$ 再大一些（32、64）对 kernel 更友好（tile 边界与 block 边界更容易对齐，查表次数更少），但调度层的内部碎片会增加：每个序列最后一个块平均浪费 $$B/2$$ 个 token 的空间。常见取值在 16 到 64 之间，vLLM 从 v0.34.0 起默认 64（每个序列平均浪费 32 个 token 的空间）；FlashAttention 的 paged 接口要求 block size 是 16 的倍数（与其 tile 的 k16 对齐有关）。
+块取多大，是 kernel 和显存之间的取舍：
 
-### 2. vLLM 的 CUDA kernel：paged_attention_v1
+| 每块 token 数 | 一个 KV head 的 $$K$$ 连续多长 | 4096 个 token 查几个表项 | 每条序列最后一块平均空着 |
+|---:|---:|---:|---:|
+| 16 | 4 KiB | 256 | 8 个 token，1 MiB |
+| 32 | 8 KiB | 128 | 16 个 token，2 MiB |
+| 64 | 16 KiB | 64 | 32 个 token，4 MiB |
 
-vLLM 的 `csrc/attention/attention_kernels.cuh` 里的 `paged_attention_kernel`（改写自 FasterTransformer 的 decoder masked MHA）是最早的 PagedAttention 实现。它是一个 decode 专用 kernel（$$Q$$ 一行），不用 Tensor Core。以 v0.20.0 为准，模板参数与 grid：
+Table: 块大小的取舍（Llama-3-8B，BF16，空位按 32 层合计）
 
-```cpp title="paged_attention_kernel 的模板参数与 grid"
-// csrc/attention/attention_kernels.cuh (vLLM v0.20.0)
-// Grid: (num_heads, num_seqs, max_num_partitions).
-template <typename scalar_t, typename cache_t, int HEAD_SIZE, int BLOCK_SIZE,
-          int NUM_THREADS, vllm::Fp8KVCacheDataType KV_DTYPE,
-          bool IS_BLOCK_SPARSE,
-          int PARTITION_SIZE = 0>  // Zero means no partitioning.
-__device__ void paged_attention_kernel(
-    float* __restrict__ exp_sums,    // [num_seqs, num_heads, max_num_partitions]
-    float* __restrict__ max_logits,  // [num_seqs, num_heads, max_num_partitions]
-    scalar_t* __restrict__ out,      // [num_seqs, num_heads, max_num_partitions, head_size]
-    const scalar_t* __restrict__ q,       // [num_seqs, num_heads, head_size]
-    const cache_t* __restrict__ k_cache,  // [num_blocks, num_kv_heads, head_size/x, block_size, x]
-    const cache_t* __restrict__ v_cache,  // [num_blocks, num_kv_heads, head_size, block_size]
-    const int num_kv_heads, const float scale,
-    const int* __restrict__ block_tables,  // [num_seqs, max_num_blocks_per_seq]
-    const int* __restrict__ seq_lens,      // [num_seqs]
-    const int max_num_blocks_per_seq, ...)
-```
+最小的 4 KiB 也有 32 条 cache line，跳一次的开销已经摊得很薄。块再大，对 kernel 的好处就不多了，主要是表短一些，管理起来省事。vLLM 现在默认 64。
 
-`paged_attention_v1.cu` 的 launcher 用 `dim3 grid(num_heads, num_seqs, 1)`、`NUM_THREADS = 128`：**一个 thread block 处理一个 (seq, head)**，4 个 warp。kernel 内部分三段。
+### 2. 手写版 v1：一个 block 从头读到尾
 
-**第一段：QK。** 线程被组织成 thread group，`THREAD_GROUP_SIZE = max(32 / BLOCK_SIZE, 1)`：BLOCK_SIZE = 16 时每组 2 个线程，一个 warp 的 16 个 group 正好对应一个 block 的 16 个 token——**每个 warp 一次处理一个 KV block**，4 个 warp 轮转（`block_idx += NUM_WARPS`）。每个 group 负责一个 token 的完整 $$d = 128$$ 维点积，组内线程各拿一半维度，每个线程每次读 8 字节（`VEC_SIZE = 16 / (THREAD_GROUP_SIZE × sizeof(scalar_t))` = 4 个 BF16），一组两个线程合起来是 16 字节：
+先看 vLLM 早期手写的 CUDA kernel，叫 `paged_attention`。它只做 decode，不用 Tensor Core：$$Q$$ 只有一行，算得本来就少。
 
-```cpp title="paged_attention_kernel：QK 段的 block 轮转"
-// csrc/attention/attention_kernels.cuh (vLLM v0.20.0), QK 段节选
-const int* block_table = block_tables + seq_idx * max_num_blocks_per_seq;
-for (int block_idx = start_block_idx + warp_idx; block_idx < end_block_idx;
-     block_idx += NUM_WARPS) {
-  const int64_t physical_block_number =
-      static_cast<int64_t>(block_table[block_idx]);
-  for (int i = 0; i < NUM_TOKENS_PER_THREAD_GROUP; i++) {
-    const int physical_block_offset = (thread_group_idx + i * WARP_SIZE) % BLOCK_SIZE;
-    const int token_idx = block_idx * BLOCK_SIZE + physical_block_offset;
-    K_vec k_vecs[NUM_VECS_PER_THREAD];
+> [!NOTE] 为什么还要看一个已经删掉的 kernel
+> 从 v0.25.0 起，vLLM 的源码里不再有它。但它把线程、warp、块的对应关系全写在明面上，最容易看清分页的 KV 是怎样被读的。后面现役的版本由 Triton 编译，这些细节都藏了起来。
+>
+> 这一节和第 4 节的代码取自 v0.24.0，本文只有这两节例外。
+
+grid 是 `(num_heads, num_seqs, 1)`：**一条序列的一个 query head 交给一个 block**，每个 block 128 个线程，4 个 warp。它分三段，第一段算 $$QK^T$$：
+
+```cpp title="csrc/libtorch_stable/attention/attention_kernels.cuh：QK 段"
+  const int* block_table = block_tables + seq_idx * max_num_blocks_per_seq;
+...
+  // !ref v1-loop +1
+  for (int block_idx = start_block_idx + warp_idx; block_idx < end_block_idx;
+       block_idx += NUM_WARPS) {
+...
+    // !ref v1-table +1
+    const int64_t physical_block_number =
+        static_cast<int64_t>(block_table[block_idx]);
+...
+    for (int i = 0; i < NUM_TOKENS_PER_THREAD_GROUP; i++) {
+      const int physical_block_offset =
+          (thread_group_idx + i * WARP_SIZE) % BLOCK_SIZE;
+      const int token_idx = block_idx * BLOCK_SIZE + physical_block_offset;
+      K_vec k_vecs[NUM_VECS_PER_THREAD];
+
 #pragma unroll
-    for (int j = 0; j < NUM_VECS_PER_THREAD; j++) {
-      const cache_t* k_ptr = k_cache + physical_block_number * kv_block_stride +
-                             kv_head_idx * kv_head_stride + physical_block_offset * x;
-      const int vec_idx = thread_group_offset + j * THREAD_GROUP_SIZE;
-      const int offset1 = (vec_idx * VEC_SIZE) / x;
-      const int offset2 = (vec_idx * VEC_SIZE) % x;
-      k_vecs[j] = *reinterpret_cast<const K_vec*>(k_ptr + offset1 * BLOCK_SIZE * x + offset2);
-    }
-    float qk = scale * Qk_dot<scalar_t, THREAD_GROUP_SIZE>::dot(q_vecs[thread_group_offset], k_vecs);
-    if (thread_group_offset == 0) {
-      const bool mask = token_idx >= seq_len;
-      logits[token_idx - start_token_idx] = mask ? 0.f : qk;
-      qk_max = mask ? qk_max : fmaxf(qk_max, qk);
+      for (int j = 0; j < NUM_VECS_PER_THREAD; j++) {
+        // !ref v1-addr +2
+        const cache_t* k_ptr =
+            k_cache + physical_block_number * kv_block_stride +
+            kv_head_idx * kv_head_stride + physical_block_offset * x;
+        const int vec_idx = thread_group_offset + j * THREAD_GROUP_SIZE;
+        const int offset1 = (vec_idx * VEC_SIZE) / x;
+        const int offset2 = (vec_idx * VEC_SIZE) % x;
+
+        if constexpr (KV_DTYPE == Fp8KVCacheDataType::kAuto) {
+          // !ref v1-load +1
+          k_vecs[j] = *reinterpret_cast<const K_vec*>(
+              k_ptr + offset1 * BLOCK_SIZE * x + offset2);
+        } else {
+...
+        }
+      }
+...
+      // !ref v1-dot +1
+      float qk = scale * Qk_dot<scalar_t, THREAD_GROUP_SIZE>::dot(
+                             q_vecs[thread_group_offset], k_vecs);
+...
+      if (thread_group_offset == 0) {
+...
+        const bool mask = token_idx >= seq_len;
+        // !ref v1-logits
+        logits[token_idx - start_token_idx] = mask ? 0.f : qk;
+...
+        qk_max = mask ? qk_max : fmaxf(qk_max, qk);
+      }
     }
   }
-}
 ```
+
+以 $$B = 16$$、BF16、$$d = 128$$ 为例，跟着一个 warp 走：
+
+- **4 个 warp 轮流领块**：[warp 0 拿逻辑块 0、4、8……](#v1-loop)，warp 1 拿 1、5、9……
+- 领到一块，[查一次表](#v1-table)，[算出地址](#v1-addr)。
+- **两个线程管一个 token**，一个 warp 正好管 16 个。每个线程[一次读 8 字节](#v1-load)，两个合起来是这个 token 的 8 个维度，读 16 次读完 128 维。
+- 两个线程把各自的点积[加到一起](#v1-dot)，再乘 scale，[写进共享内存的 `logits`](#v1-logits)。
 
 {% include anim.html name="attention-kernels-paged-v1-qk-steps" title="QK 段两个 warp 轮流查 block table、跳到物理块读 K 的逐步演示（缩小为 2 个 warp、seq_len = 60）" %}
 
+32 个线程每人只读 8 字节，怎样才不浪费？靠 $$K$$ 的存放顺序。形状是 `[num_blocks, num_kv_heads, head_size/x, block_size, x]`，BF16 时 `x` 是 8：
+
 ![K cache 一个 (block, kv_head) 内的布局](/img/in-post/attention-kernels-kcache-layout.svg)
 
-注意 K cache 的布局 `[num_blocks, num_kv_heads, head_size/x, block_size, x]`，其中 `x = 16 / sizeof(cache_t)`（BF16 时 8）。它把 head dim 拆成 `head_size/x` 组，每组 `x` 个元素，**同一 token 的 `x` 个连续元素放在一起**（最内维），而 `block_size` 个 token 在倒数第二维。这样一个 thread group 读一个 token 的第 `offset1` 组时，读到的是 16 字节连续数据；同一个 warp 的 16 个 group 读 16 个 token 的同一组，地址是连续的 16 × 16 = 256 字节——正好是 2 条 cache line，完美合并。这是 KV cache 布局要服从 kernel 访存模式的直接例子，也是为什么这个布局被叫作 "x-major"。
+16 个 token 的同一段维度排在一起。32 个线程的 32 段 8 字节，连成 256 字节，正好两条 cache line。**数据怎样存，由 kernel 怎样读来定。**
 
-`Qk_dot::dot` 在组内做 shuffle 归约得到完整点积（`attention_utils.cuh`）。每个 group 的 0 号线程把 logit 写进 shared memory 的 `logits[]`（FP32），并更新自己的 `qk_max`。
+> [!NOTE] 后两段：softmax 与 PV
+> **softmax** 用的是普通的三遍做法，不是 online。一个 block 手里有整条序列的分数，都在共享内存里，先求最大值，再求指数和，再归一化。求最大值和求和都是 warp 内 shuffle，再经共享内存跨 warp（[《按行归约（上）》](/row-wise-reduction-shared-memory.html)的两级归约）。
+>
+> **PV** 把块再走一遍。$$V$$ 的形状是 `[num_blocks, num_kv_heads, head_size, block_size]`，token 在最里面，每个线程一次读 16 字节，是 8 个 token 的同一个维度，乘上概率，加进寄存器。最后同样两级归约，由 warp 0 写出。
 
-**第二段：softmax。** 先 warp 内 shuffle 归约 `qk_max`，再通过 `red_smem` 跨 warp 归约得到全序列最大值；然后所有线程 strided 遍历 `logits[]`，原地替换为 $$e^{x - m}$$ 并累加 `exp_sum`（`block_sum`），再乘 `inv_sum` 归一化。这是标准的 shared memory 两级 reduction，不是 online softmax——因为一个 block 拿到了整个序列的 logits（最长 `padded_max_seq_len × 4` 字节的 shared memory，这也限制了 v1 能处理的序列长度）。
+`logits` 有多长，共享内存就要多大，每个 token 4 字节。A100 每个 SM 最多 164 KB，约 4 万个 token 就到顶了。
 
-**第三段：PV。** 每个 warp 再次遍历自己负责的 KV block，读 V（布局 `[num_blocks, num_kv_heads, head_size, block_size]`，token 在最内维，每线程读 16 字节即 8 个 token 的同一个 head dim），乘上 `logits[]` 里对应的概率，累加到寄存器 `accs[NUM_ROWS_PER_THREAD]`（每线程负责 head dim 的 8 行）。最后 warp 内 shuffle 归约、跨 warp 通过 shared memory 二分归约、warp 0 写出。
+### 3. v1 慢在哪：在路上的字节不够
 
-### 3. v2：partition 就是 split-KV
+一个 memory-bound 的 kernel，要的是把带宽用满。[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html#1-要多少字节在飞littles-law)算过：带宽乘延迟，就是任何时刻必须在路上的字节数。A100 上是 2.0 TB/s 乘 600 纳秒，约 **1.2 MB**。
 
-v1 的并行度是 `num_seqs × num_heads` 个 block。decode 时 batch 8、32 head 只有 256 个 block，每个 128 线程；108 个 SM 每个能驻留 2048 线程（16 个这样的 block），也就是**只用到了硬件并发能力的 15% 左右**，带宽拉不满。而 memory-bound kernel 的唯一目标就是拉满带宽。
+v1 在 batch 1 时有多少？
+
+- 一个 warp 读完一块才去读下一块，最多有一块的 $$K$$ 在路上，4 KiB。
+- 一个 block 有 4 个 warp，16 KiB。
+- 32 个 query head 就是 32 个 block，但 4 个 head 读的是同一份 KV，真正从显存来的只有 8 份。
+
+一共 $$8 \times 16 = 128$$ KiB，除以 600 纳秒，**0.22 TB/s，只有峰值的 11%**。108 个 SM 里，有 76 个根本没分到 block。
+
+这是上限的推算，实际只会更低。batch 大了会好转，因为 block 数按序列数增加。
+
+### 4. 手写版 v2：每 512 个 token 一段
+
+办法和[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html#1-block-不够split-k)里的 split-K 一样：block 不够，就把一条序列切成几段，各算各的，最后合起来。
+
+v2 每 512 个 token 切一段，grid 变成 `(num_heads, num_seqs, 段数)`：
 
 ```mermaid
-%% 图：paged attention v1 与 v2：v1 一个 block 走完整个序列，v2 按 512 token 分 partition 再用 reduce kernel 合并
+%% 图：v1 与 v2：v1 一个 block 走完整条序列，v2 按 512 个 token 切段，再用另一个 kernel 合并
 flowchart LR
-    subgraph v1["v1：grid (heads, seqs)，一个 block 走完整个序列"]
+    subgraph v1["v1：一条序列、一个 head，一个 block"]
         direction TB
-        a1["<b>block (h, s)</b><br/>遍历 KV block 0 … n"] --> b1["<b>整序列 logits 进 smem</b><br/>两级 reduction 得 m, l"] --> c1["PV 累加 → O"]
+        a1["<b>block (h, s)</b><br/>从第一个 token 读到最后一个"] --> b1["<b>整条序列的分数进共享内存</b><br/>两级归约得 m、l"] --> c1["累加 PV，写 O"]
     end
-    subgraph v2["v2：grid (heads, seqs, partitions)，每 512 token 一个 block"]
+    subgraph v2["v2：每 512 个 token 一个 block"]
         direction TB
-        p0["<b>block (h, s, 0)</b><br/>token 0–511"] --> r0["$$(m_0, l_0, O_0)$$"]
-        p1["<b>block (h, s, 1)</b><br/>token 512–1023"] --> r1["$$(m_1, l_1, O_1)$$"]
-        p2["<b>block (h, s, 2)</b><br/>…"] --> r2["$$(m_2, l_2, O_2)$$"]
-        r0 & r1 & r2 --> red["<b>reduce kernel</b><br/>$$m = \max m_i$$<br/>$$l = \sum l_i \cdot e^{m_i - m}$$<br/>$$O = \sum O_i \cdot l_i \cdot e^{m_i - m} / l$$"]
+        p0["<b>block (h, s, 0)</b><br/>token 0–511"] --> r0["m₀、l₀、O₀"]
+        p1["<b>block (h, s, 1)</b><br/>token 512–1023"] --> r1["m₁、l₁、O₁"]
+        p2["<b>block (h, s, 2)</b><br/>剩下的"] --> r2["m₂、l₂、O₂"]
+        r0 & r1 & r2 --> red["<b>合并的 kernel</b><br/>• m 取最大的<br/>• l、O 换到同一个 m 再相加"]
     end
     v1 ~~~ v2
 
@@ -565,102 +645,245 @@ flowchart LR
     class p0,p1,p2,r0,r1,r2,red hi
 ```
 
-v1 的并行度是 seqs × heads 个 block；v2 乘上 partition 数，用一个额外的小 kernel 把各段的 $$(m, l, O)$$ 按 online softmax 的合并公式拼回来。`paged_attention_v2.cu` 的解法是 `PARTITION_SIZE = 512`：把序列按 512 个 token 切成 `max_num_partitions` 段，grid 变成 `(num_heads, num_seqs, max_num_partitions)`，每个 block 只处理自己那 512 个 token（32 个 KV block），各自算出局部的 $$(m, l, O)$$ 写进 `max_logits`、`exp_sums`、`tmp_out`。然后 `paged_attention_v2_reduce_kernel` 合并：
+4096 个 token 切 8 段，在路上的字节也变成 8 倍，1 MiB，上限约 1.75 TB/s，峰值的 87%。共享内存也不再随序列变长，每段最多 512 个分数，2 KiB。
 
-```cpp title="paged_attention_v2_reduce_kernel 合并各 partition"
-// csrc/attention/attention_kernels.cuh (vLLM v0.20.0), reduce kernel 节选
-// 全局最大值 max_logit 已由两级归约得到
-float global_exp_sum = 0.0f;
-for (int i = threadIdx.x; i < num_partitions; i += blockDim.x) {
-  float l = shared_max_logits[i];
-  float rescaled_exp_sum = exp_sums_ptr[i] * expf(l - max_logit);
-  global_exp_sum += rescaled_exp_sum;
-  shared_exp_sums[i] = rescaled_exp_sum;
-}
-__syncthreads();
-global_exp_sum = block_sum<NUM_WARPS>(&red_smem[NUM_WARPS], global_exp_sum);
-const float inv_global_exp_sum = __fdividef(1.0f, global_exp_sum + 1e-6f);
-// Aggregate tmp_out to out.
-for (int i = threadIdx.x; i < HEAD_SIZE; i += NUM_THREADS) {
-  float acc = 0.0f;
-  for (int j = 0; j < num_partitions; ++j) {
-    acc += to_float(tmp_out_ptr[j * HEAD_SIZE + i]) * shared_exp_sums[j] * inv_global_exp_sum;
+每段各算出自己的 $$m_i$$、$$l_i$$ 和 $$O_i$$，怎样合？[《按行归约（下）》](/row-wise-reduction-softmax-and-layernorm.html#2-两份-m-l-怎样合成一份)讲过两份 $$(m, l)$$ 怎样合，再带上 $$O$$ 就行：
+
+$$
+m = \max_i m_i, \qquad l = \sum_i l_i\, e^{m_i - m}, \qquad O = \frac{1}{l}\sum_i O_i\, l_i\, e^{m_i - m}
+$$
+
+$$O_i$$ 是各段已经归一化过的，所以先乘回 $$l_i$$。
+
+拿[第三章的第 0 行](#2-手算一行)验证，分数 $$[1, 3]$$ 和 $$[2, 5]$$ 各为一段：
+
+| | 第 0 段 | 第 1 段 | 合并 |
+|---|---:|---:|---:|
+| $$m$$ | 3 | 5 | 5 |
+| $$l$$ | 1.1353 | 1.0498 | $$1.1353 \times 0.1353 + 1.0498 = 1.2034$$ |
+| $$O$$ | 18.81 | 39.53 | $$(18.81 \times 0.1536 + 39.53 \times 1.0498) \div 1.2034 = 36.88$$ |
+
+Table: 两段各自算完再合并，和一块一块扫的结果相同
+
+合并的 kernel 照公式写：
+
+```cpp title="csrc/libtorch_stable/attention/attention_kernels.cuh：合并各段"
+  float global_exp_sum = 0.0f;
+  for (int i = threadIdx.x; i < num_partitions; i += blockDim.x) {
+    float l = shared_max_logits[i];
+    // !ref v2-rescale
+    float rescaled_exp_sum = exp_sums_ptr[i] * expf(l - max_logit);
+    global_exp_sum += rescaled_exp_sum;
+    shared_exp_sums[i] = rescaled_exp_sum;
   }
-  from_float(out_ptr[i], acc);
-}
+  __syncthreads();
+  global_exp_sum = block_sum<NUM_WARPS>(&red_smem[NUM_WARPS], global_exp_sum);
+  const float inv_global_exp_sum = __fdividef(1.0f, global_exp_sum + 1e-6f);
+...
+  for (int i = threadIdx.x; i < HEAD_SIZE; i += NUM_THREADS) {
+    float acc = 0.0f;
+    for (int j = 0; j < num_partitions; ++j) {
+      // !ref v2-merge +1
+      acc += to_float(tmp_out_ptr[j * HEAD_SIZE + i]) * shared_exp_sums[j] *
+             inv_global_exp_sum;
+    }
+    from_float(out_ptr[i], acc);
+  }
 ```
 
-这就是 online softmax 的**合并公式**：两段各有 $$(m_a, l_a, O_a)$$、$$(m_b, l_b, O_b)$$（$$O$$ 已归一化或未归一化都可以推），合并后 $$m = \max(m_a, m_b)$$，$$l = l_a e^{m_a - m} + l_b e^{m_b - m}$$，$$O = (O_a l_a e^{m_a - m} + O_b l_b e^{m_b - m}) / l$$。它与[「每个 tile 做什么」一节](#2-每个-tile-做什么)里 tile 间的 rescale 是同一个公式，只是两个操作数换成了两个并行 block 的结果。
+注意名字：代码里的 `l` 是某一段的最大值，对应公式的 $$m_i$$。[第一处](#v2-rescale)算 $$l_i e^{m_i - m}$$，[第二处](#v2-merge)按它加权求和。
 
-![paged_attention v1 与 v2 的 shared memory，以及 HBM 上 max_logits、exp_sums、tmp_out 的下标](/img/in-post/attention-kernels-v1-v2-memory.svg)
+三个量要从一个 kernel 交到另一个 kernel，中间放在显存里：
 
-**说明**：
+![paged_attention v1 与 v2 的共享内存，以及显存里 max_logits、exp_sums、tmp_out 的下标](/img/in-post/attention-kernels-v1-v2-memory.svg)
 
-- 例子取 `seq_len` = `max_seq_len` = 1300、`BLOCK_SIZE` = 16、`HEAD_SIZE` = 128、4 个 warp，所以 `max_num_partitions` = 3，v1 的 `logits` 补齐到 82 个 KV block = 1312 个 float。
-- v1 的 `logits` 随序列变长；v2 每个 block 最多 512 个 float（2048 字节），与序列长度无关。最后一个 partition 有 276 个 token，用到 18 个 KV block，补齐到 288。
-- PV 段算完后，`logits` 那段 shared memory 改作 `out_smem`，给跨 warp 二分归约用；大小按 `max(logits_size, outputs_size)` 申请。
-- 同一个 `(s, h)` 的 3 个 partition 在三个中间数组里相邻，reduce kernel 从下标 `b` 起连续读：`max_logits` 和缩放后的 `exp_sums` 放进 shared memory，`tmp_out` 直接从 HBM 读。
-- v1 没有 `max_logits` 和 `exp_sums`（传入的是空指针），$$O$$ 直接写进 `out`。
-
-拿[「记号与两个需要重述的结论」一节](#1-记号与两个需要重述的结论)的四个数 $$[2, 1, 4, 3]$$ 验证：前一段 $$[2, 1]$$ 得 $$(m_a, l_a) = (2, 1.3679)$$，后一段 $$[4, 3]$$ 得 $$(m_b, l_b) = (4, 1.3679)$$；合并后 $$m = 4$$，$$l = 1.3679 \times e^{-2} + 1.3679 \times e^{0} = 1.5530$$，与逐个更新的结果一致。
+图里的序列长 1300，切成 512、512、276 三段。同一个（序列，head）的三段挨着放，合并时连续读。每段只写 130 个数，相比它读的 512 个 token，可以忽略。
 
 > [!NOTE] Java 经验参照：并行 stream 的 combiner
-> `Stream.reduce(identity, accumulator, combiner)` 在并行时把流切成几段，每段从 `identity` 开始用 `accumulator` 逐个吸收元素，再用 `combiner` 两两合并各段的部分结果；Javadoc 要求两者都满足结合律，且 `combiner(u, accumulator(identity, t))` 等于 `accumulator(u, t)`。这里对得上：$$(m, l, O)$$ 就是部分结果，`identity` 是 $$(-\infty, 0, 0)$$，online softmax 的逐块更新是 `accumulator`，上面的合并公式是 `combiner`，正因为两者相容，v2 才能按 partition 任意切分。浮点也一样：`DoubleStream.sum()` 的文档说明加法顺序不确定、同样的输入结果可能不同，partition 数变了，输出在最后几位上也会变。对不上的地方：Java 的部分结果在堆上直接交给 combiner，这里各 partition 的结果要先写进 HBM 的 `tmp_out` 等缓冲，再由另一个 kernel 读回来合并。
+> `Stream.reduce(identity, accumulator, combiner)` 并行时把流切成几段，每段从 `identity` 开始用 `accumulator` 逐个吸收，再用 `combiner` 两两合并。
+>
+> 这里一一对应：$$(m, l, O)$$ 是部分结果，`identity` 是 $$(-\infty, 0, 0)$$，逐块更新是 `accumulator`，上面的公式是 `combiner`。Javadoc 要求两者相容，这里也因为相容，才能随意切段。浮点加法的顺序变了，最后几位会不同，`DoubleStream.sum()` 的文档也这样提醒。
+>
+> 不同的是，Java 的部分结果留在堆上直接交过去；这里要写进显存，再由另一个 kernel 读回来。
 
-这个思路在 FlashAttention 仓库里叫 **Flash-decoding**（split-KV）：decode 时 $$\text{batch} \times \text{heads}$$ 不够填满 SM，就把 KV 序列切成 $$S$$ 段，$$S$$ 倍的 block 并行，最后一个小 kernel 合并。FA2/FA3 的 `num_splits` 参数、FlashInfer 的 split-KV plan、vLLM Triton kernel 的 "3D" 模式（`NUM_SEGMENTS_PER_SEQ`）都是同一个东西。vLLM 还有一个通用的 `merge_attn_states` kernel（`csrc/attention/merge_attn_states.cu`）专门做两段结果的合并，接口是 `(prefix_output, prefix_lse, suffix_output, suffix_lse)`——以 logsumexp 形式传 $$(m, l)$$，用 `p_scale = e^{lse_p - lse_{max}} / (e^{lse_p - lse_{max}} + e^{lse_s - lse_{max}})` 加权。它被用在 cascade attention（多个请求共享前缀时，前缀部分算一次、后缀各算一次再 merge）和 chunked prefill 中。
+> [!NOTE] 同一个办法的其他名字
+> FlashAttention 仓库叫它 Flash-decoding，参数是 `num_splits`；FlashInfer 叫 split-KV。
+>
+> 合并公式还有一个用处：结果分两处算出来时。vLLM 的 `merge_attn_states` 就做这件事，用在 KV 分散在几张卡上的时候（decode context parallel）：旧的上下文算一份，这一步新来的 token 算一份，再合并。它传的是 $$L = m + \ln l$$，一个数代替两个，两份的权重就是 $$e^{L_1 - L_{\max}}$$ 和 $$e^{L_2 - L_{\max}}$$ 归一化。
 
-在 v0.20.0 的 CUDA 路径上，V1 引擎的 attention 已经交给 FlashAttention、FlashInfer 或 Triton 后端；ROCm 路径（`rocm_aiter_fa.py`）调用的是 AMD 的 AITER 库。这套 CUDA 版 `paged_attention_v1/v2` 的源码还在 `csrc/attention` 里，但引擎已经不再调用。它仍然是理解"分页 KV 如何被 kernel 访问"最直接的教材。
+### 5. 现役的 Triton 版：一个 kernel 管两种阶段
 
-## 七、变长 batch、因果掩码与 sliding window
+vLLM v0.35.0 里，对应的 kernel 是 `kernel_unified_attention`，用 Triton 写。它和 v2 的思路相同，都是查表、切段、合并，但多做了三件事：prefill 也归它管，几个 query head 一起算，用上了 Tensor Core。
 
-### 1. cu_seqlens：无 padding 的 packed 布局
+**一块 Q 怎样拼。** `BLOCK_M` 是 16 行，$$g = 4$$ 时装 4 个 token、每个 4 个 head：
 
-推理时一个 batch 里各请求长度不同。如果按最长的 pad 成 `[B, N_max, d]`，短序列的 padding 位置白白浪费计算和显存。FlashAttention 的 `varlen` 接口改用 **packed 布局**：所有序列的 token 首尾相接排成 `[total_tokens, H, d]`，另给一个前缀和数组：
+```python title="vllm/v1/attention/ops/triton_unified_attention.py：一块 Q 是谁的"
+    q_block_global_idx = tl.program_id(0)
+    kv_head_idx = tl.program_id(1)
+    segm_idx = tl.program_id(2) if IS_3D else 0
 
-![padded 布局与 packed + cu_seqlens 布局](/img/in-post/attention-kernels-padded-vs-packed.svg)
+    (
+        seq_idx,
+        q_block_local_idx,
+        cur_batch_in_all_start_index,
+        cur_batch_query_len,
+        seq_len,
+    # !ref ua-seq
+    ) = resolve_seq_and_query_len(
+        query_start_len_ptr, seq_lens_ptr, q_block_global_idx, num_seqs, BLOCK_Q
+    )
 
-kernel 里一个 block 拿到序列编号 $$b$$ 后，用 `cu_seqlens[b]` 和 `cu_seqlens[b+1]` 找到自己 $$Q$$ 的起止行、用 `cu_seqlens_k` 找到 $$K, V$$ 的起止；grid 的 Q-block 维要覆盖 $$\sum_b \lceil N_b / B_r \rceil$$。vLLM 的 Triton kernel 用 `query_start_len_ptr` 上的二分查找（`find_seq_idx`）把一个一维的 `program_id(0)` 映射回 `(seq_idx, q_block_local_idx)`；FA2 的 `flash_attn_varlen_func` 则把 grid 按 `max_seqlen_q / B_r × batch` 开、越界的 block 直接返回。vLLM 调用 FA 时，`k`/`v` 传的是整个 paged KV cache，KV 侧的长度用 `seqused_k` 而非 `cu_seqlens_k` 给出，再配 `block_table` 做分页寻址（`vllm/v1/attention/backends/flash_attn.py`）——这是 vLLM 维护的 vllm-flash-attn fork 加进 FA 的能力。
+    if q_block_local_idx * BLOCK_Q >= cur_batch_query_len:
+        return
 
-### 2. 因果掩码在分块中的处理
+    if IS_3D:
+        # !ref ua-segm
+        segm_base_tile, tiles_per_segment, num_active_segments = split_k_segment_layout(
+            seq_len, NUM_SEGMENTS_PER_SEQ, SLIDING_WINDOW, TILE_SIZE, WINDOW_SEGMENTS
+        )
+        if segm_idx >= num_active_segments:
+            return
+...
+    offs_m = tl.arange(0, BLOCK_M)
+    offs_d = tl.arange(0, HEAD_SIZE_PADDED)
+    offs_t = tl.arange(0, TILE_SIZE)
+    # !ref ua-pos
+    query_pos = q_block_local_idx * BLOCK_Q + offs_m // num_queries_per_kv
+```
 
-![分块因果掩码与 sliding window 下的 tile 分类](/img/in-post/attention-kernels-causal-sliding-window.svg)
+- grid 的第二维是 **KV head**，不是 query head。同一份 KV 只有一个 program 去读。
+- 第 `m` 行[属于第 `m // g` 个 token](#ua-pos)、组里第 `m % g` 个 head，就是上一章 GQA 图里的拼法。
+- [`resolve_seq_and_query_len`](#ua-seq) 查出这一块属于哪条序列、这一步有几行 $$Q$$、整条序列多长。decode 和 prefill 的差别只在这几个数上：decode 时 16 行里只有 4 行有效，其余遮掉。
 
-因果 attention 里第 $$i$$ 行只看 $$j \le i$$ 列。对分块实现，这意味着 $$Q$$ 块 $$i$$ 只需要遍历 $$K$$ 块 $$j \le i$$（上三角的块整个跳过），**FLOPs 与 KV 读取量都省一半**；只有对角块（$$j = i$$，或 $$B_r \ne B_c$$ 时的几个跨对角块）内部才需要逐元素 mask。所以实现上主循环分成两段：先跑 off-diagonal 的块（无 mask，纯 GEMM + softmax），再跑对角块（有 mask）。把 mask 分支从主循环里拿掉，让编译器为绝大多数迭代生成无分支的代码，这是 FA2 和 Triton tutorial 都采用的结构。
+**怎样读分页的 KV。** 主循环沿 KV 一次走一个 tile，decode 时 16 个 token，prefill 时 32 个：
 
-在 vLLM 这类 "context + 新 query" 的形态下，第 $$q$$ 个新 token 的绝对位置是 `context_len + q`，它能看到的 key 范围是 `[0, context_len + q]`；一个 $$Q$$ 块能看到的最长前缀是块内最后一行的位置加一，kernel 据此算出要遍历的 tile 数（`compute_tile_loop_bounds` 里的 `max_seq_prefix_len`）。
+```python title="vllm/v1/attention/ops/triton_unified_attention.py：主循环"
+    for j in range(loop_lo, loop_hi):
+        seq_offset = j * TILE_SIZE + offs_t
+        tile_mask = seq_offset < max_seq_prefix_len
 
-### 3. sliding window
+        # !ref ua-table +2
+        physical_block_idx = tl.load(
+            block_tables_ptr + block_table_offset + seq_offset // BLOCK_SIZE
+        ).to(tl.int64)
+...
+            # !ref ua-koff +5
+            k_offset = (
+                physical_block_idx[None, :] * stride_k_cache_0
+                + kv_head_idx * stride_k_cache_2
+                + offs_d[:, None] * stride_k_cache_3
+                + (seq_offset % BLOCK_SIZE)[None, :] * stride_k_cache_1
+            )
+            # K : (HEAD_SIZE, TILE_SIZE)
+            K_load = tl.load(
+                key_cache_ptr + k_offset,
+                mask=dim_mask[:, None] & tile_mask[None, :],
+                other=0.0,
+            )
+...
+            S += score_scale * tl.dot(Q, K)
+...
+        S = tl.where(
+            query_mask_1[:, None] & query_mask_0[:, None] & seq_mask, S, float("-inf")
+        )
+...
+        # !ref ua-step +1
+        M, L, P, alpha = softmax_step(S, M, L)
+        acc = acc * alpha[:, None]
+...
+            acc += tl.dot((P * p_scale).to(V.dtype), V) / p_scale
+```
 
-sliding window（Mistral 等模型用，窗口 $$W$$）让第 $$i$$ 行只看 $$[i - W + 1, i]$$。分块上就是**同时裁掉左边的块**：只遍历与 $$[i_{\min} - W + 1, i_{\max}]$$ 相交的 KV 块（$$i_{\min}, i_{\max}$$ 是本 $$Q$$ 块的行范围），块内再逐元素 mask 掉 $$j < i - W + 1$$ 的部分。vLLM 的 `compute_tile_loop_bounds` 里 `tile_start = max(0, first_allowed_key // TILE_SIZE)`、`tile_end = (last_allowed_key // TILE_SIZE) + 1` 就是这个裁剪；FA2 的 `window_size=(left, right)` 参数在 `n_block_min` 上做同样的事。上下文远长于 $$W$$ 时，每个 $$Q$$ 块只做约 $$W / B_c + 1$$ 次 tile 迭代（窗口左端一般不和块边界对齐，多出一个左边界块），attention 成本从 $$O(N^2)$$ 降为 $$O(NW)$$。
+[查表](#ua-table)是对 tile 里的每个 token 各查一次，得到一排物理块号，再[算出一排地址](#ua-koff)。写法上不要求一个 tile 落在同一块里。[最后两步](#ua-step)就是第三章的 online softmax。
 
-window 裁剪后，一行的某个 tile 可能整行被 mask（全 $$-\infty$$），此时 $$m_{\text{new}}$$ 若仍是 $$-\infty$$ 会让 $$e^{S - m_{\text{new}}}$$ 变成 NaN。vLLM 的 `softmax_step` 里 `m_j = tl.where(m_j > -inf, m_j, 0.0)` 就是防这个。后面自己写的 kernel通过保证"每行访问的第一个 tile 至少有一个合法列"来规避，但在窗口场景下必须显式处理。
+**什么时候切段。** decode 的 block 太少时，grid 加上第三维，固定 16 段，源码里叫 3D：
 
-## 八、Triton 版 FlashAttention 与 CUDA 版的结构对照
+- 条件是 $$Q$$ 的块数不超过 `128 // num_kv_heads`。Llama-3-8B 是 $$128 \div 8 = 16$$，也就是**不超过 16 条序列就切段**。
+- 超过了，光靠序列数和 head 数已经有 128 个以上的 program，超过 108 个 SM，切段反而白白多一次合并。
+- 一条序列一步送进好几个 token 时（投机解码），不超过 8 个也可以切。
 
-### 1. Triton tutorial 06 的结构
+一条序列切成几段，由 [`split_k_segment_layout`](#ua-segm) 算：
 
-Triton 官方 tutorial 06（fused attention）是最容易读懂的 FlashAttention-2 实现，结构如下：
+![一条 1300 个 token 的序列，v1 不切，v2 每 512 个切一段，unified 最多切 16 段](/img/in-post/attention-kernels-segments.svg)
 
-- `_attn_fwd`：一个 program 处理一个 (batch, head, $$Q$$ 块)，载入 $$q$$，初始化 `m_i = -inf`、`l_i`、`acc`；因果模式下调两次 `_attn_fwd_inner`——`STAGE=1` 跑 off-diagonal 块（无 mask），`STAGE=2` 跑对角块（有 mask）；最后 `acc / l_i`，写 `O` 与 `lse`；
-- `_attn_fwd_inner`：`for start_n in range(lo, hi, BLOCK_N)`，每步 `tl.dot(q, k)` → mask → `m_ij = max(m_i, max(qk))` → `p = exp2(qk - m_ij)` → `alpha = exp2(m_i - m_ij)` → `l_i = l_i * alpha + sum(p)` → `acc = acc * alpha[:, None]` → `acc = tl.dot(p.to(bf16), v, acc)` → `m_i = m_ij`；
-- 两个数值技巧：用 `tl.math.exp2` 而非 `exp`（直接映射到 `ex2.approx` 指令，省一次乘法），并把 $$\log_2 e$$ 提前乘进 `qk_scale = sm_scale * 1.44269504`，这样 $$e^{x \cdot s} = 2^{x \cdot s \cdot \log_2 e}$$，全程在 log2 域工作；`lse` 输出时再换回自然对数。
+v2 是**每段长度固定**，短序列切不出几段。unified 是**段数固定**：1300 个 token 是 82 个 tile，每段 6 个 tile，切出 14 段。1300 个 token 时，v2 只有 3 个 block 去读，unified 有 14 个。
 
-它和 CUDA 版的对应关系：Triton 的 `tl.dot(q, k)` 对应 CuTe 的 `gemm(tiled_mma, tSrQ, tSrK, acc_s)`；`tl.max(qk, 1)` 对应 `quad_allreduce_` 那种 warp 内按行的 shuffle 归约；`acc * alpha[:, None]` 对应 `softmax_rescale_o`；`p.to(bf16)` 后直接 `tl.dot(p, v)` 对应 CUDA 里把 $$S$$ 的累加器 fragment 重解释为下一个 mma 的 A fragment。Triton 隐藏了 shared memory 的搬运、双缓冲、`cp.async`、fragment 布局与 bank conflict，代价是 FA3 那种 producer/consumer warp specialization 与两个 warpgroup 的 ping-pong 只能依赖编译器自动调度（Triton 3.x 在 Hopper 上能自动用 wgmma 与 TMA，也在推进自动 warp specialization），程序员没有像 CUDA 那样的手工控制权。
+滑动窗口的模型只切窗口里的那一段，免得前面几段一个有用的 token 都没有。
 
-### 2. 实践一：完整的 Triton FlashAttention 前向（因果 + GQA）
+### 6. `reduce_segments`：把各段合起来
 
-这个实践是一个支持因果掩码与 GQA 的 FlashAttention-2 风格前向 kernel。输入布局 `[B, H, N, d]`，$$K, V$$ 的 head 数 $$H_{kv}$$ 可以小于 $$H_q$$，query head `h` 映射到 KV head `h // g`（$$g = H_q / H_{kv}$$）。要求 `BLOCK_M % BLOCK_N == 0`、head dim 为 2 的幂。
+各段把 `acc`、$$m$$、$$l$$ 写进显存，由第二个 kernel 合并，每个（token，query head）一个 program：
 
-```python title="flash_attn_triton.py：因果 + GQA 的 FA2 前向"
-# flash_attn_triton.py
+```python title="vllm/v1/attention/ops/triton_unified_attention.py：reduce_segments 的合并"
+    segm_max = tl.load(segm_max_ptr + segm_offset, mask=segm_mask, other=float("-inf"))
+    segm_expsum = tl.load(segm_expsum_ptr + segm_offset, mask=segm_mask, other=0.0)
+    # Empty segments must not set the maximum. Unvisited segments retain
+    # the M=-inf,L=1 initial state.
+    # !ref rs-valid
+    valid_segment = segm_mask & (segm_expsum > 0) & (segm_max != float("-inf"))
+    segm_max = tl.where(valid_segment, segm_max, float("-inf"))
+    # !ref rs-max
+    overall_max = tl.max(segm_max)
+
+    # load and rescale segment exp sums
+    # !ref rs-scale
+    segment_scale = tl.where(valid_segment, tl.exp(segm_max - overall_max), 0.0)
+    segm_expsum = segm_expsum * segment_scale
+    # !ref rs-sum
+    overall_expsum = tl.sum(segm_expsum)
+...
+    # !ref rs-out +1
+    segm_output *= segment_scale[:, None]
+    acc_sum = tl.sum(segm_output, axis=0)
+    # safely divide by overall_expsum, returning 0.0 if overall_expsum is 0
+    # !ref rs-div
+    acc = tl.where(overall_expsum == 0.0, 0.0, acc_sum / overall_expsum)
+```
+
+和 v2 逐步对照：
+
+- [求全局的 $$m$$](#rs-max)，[每段的系数 $$e^{m_i - m}$$](#rs-scale)，[求全局的 $$l$$](#rs-sum)。
+- [各段的输出乘系数再相加](#rs-out)，[最后除一次](#rs-div)。这里存的是**还没归一化**的 `acc`，所以不用像 v2 那样乘回 $$l_i$$。
+- 多了[一步检查](#rs-valid)：没有任何有效 token 的段，$$m$$ 还是 $$-\infty$$，要先排除，否则会算出 NaN。
+
+用刚才的数字：两段的 `acc` 是 21.35 和 41.49，系数是 0.1353 和 1。$$(21.35 \times 0.1353 + 41.49) \div 1.2034 = 36.88$$，还是同一个数。
+
+### 7. 两代放在一起
+
+KV 的存放顺序也变了：
+
+![同一个物理块里，token 3 的 K 在两种存放顺序下的位置](/img/in-post/attention-kernels-kv-layouts.svg)
+
+v1 为自己的读法专门排了一种顺序。unified 用的是普通的 `[num_blocks, block_size, num_kv_heads, head_size]`，一个 token 的 128 维连着放，256 字节。Triton 编译出来是每个线程读 16 字节，同样能合并。写入也简单：新 token 的 8 个 head 连成 2 KiB，一次写完。
+
+| | v1 | v2 | unified（v0.35.0） |
+|---|---|---|---|
+| 写法 | CUDA | CUDA | Triton |
+| 管哪个阶段 | decode | decode | prefill 与 decode |
+| 一个 block 负责 | 一个 query head | 一个 query head 的一段 | 一个 KV head，$$g$$ 个 query head 一起，切段时是其中一段 |
+| 怎样切段 | 不切 | 每段 512 个 token | 最多 16 段，序列多时不切 |
+| softmax | 整条序列三遍 | 每段三遍 | online |
+| 矩阵乘 | 普通乘加 | 普通乘加 | Tensor Core |
+| 共享内存 | 随序列变长 | 固定 | 固定 |
+| 同一份 KV 被读几次 | $$g$$ 次，靠 L2 挡 | $$g$$ 次，靠 L2 挡 | 1 次 |
+| batch 1、4096 个 token 的 block 数 | 32 | 256 | 128 |
+
+Table: vLLM 三个读分页 KV 的 kernel（block 数按 Llama-3-8B 算）
+
+**没变的是思路：查表找到块，切段让更多 SM 一起读，再用同一个公式合起来。**
+
+## 八、实现
+
+### 1. 完整的 Triton 版前向
+
+下面是一个能运行的 FlashAttention 前向，支持因果掩码和 GQA。输入是连续存放的 `[B, H, N, d]`，不带分页：
+
+```python title="flash_attn_triton.py：带因果掩码与 GQA 的前向"
 import math
 import torch
 import torch.nn.functional as F
 import triton
 import triton.language as tl
-
-LOG2E = 1.4426950408889634
-LN2 = 0.6931471805599453
 
 
 @triton.jit
@@ -672,30 +895,30 @@ def _attn_fwd_inner(
     BLOCK_N: tl.constexpr,
     MASKED: tl.constexpr,
 ):
-    # 遍历 [lo, hi) 范围内的 KV 块；lo 是 BLOCK_N 的倍数
+    # 遍历 [lo, hi) 里的 KV 块，lo 是 BLOCK_N 的倍数
     for start_n in range(lo, hi, BLOCK_N):
         start_n = tl.multiple_of(start_n, BLOCK_N)
         offs_n = start_n + tl.arange(0, BLOCK_N)
         kv_mask = offs_n < N_CTX
-        # K^T tile: [HEAD_DIM, BLOCK_N]
+        # K 的转置：[HEAD_DIM, BLOCK_N]
         k = tl.load(K_base + offs_n[None, :] * stride_kn + offs_d[:, None],
                     mask=kv_mask[None, :], other=0.0)
-        # S = Q K^T，FP32 累加，已含 1/sqrt(d) 与 log2(e)
-        qk = tl.dot(q, k) * qk_scale
+        # !ref tf-s
+        qk = tl.dot(q, k) * qk_scale          # 已含 1/sqrt(d) 与 log2(e)
         if MASKED:
             allowed = (offs_m[:, None] >= offs_n[None, :]) & kv_mask[None, :]
         else:
             allowed = kv_mask[None, :]
         qk = tl.where(allowed, qk, float("-inf"))
-        # online softmax：新的行最大值、本块概率、修正因子
+        # !ref tf-soft +4
         m_ij = tl.maximum(m_i, tl.max(qk, 1))
         p = tl.math.exp2(qk - m_ij[:, None])
         alpha = tl.math.exp2(m_i - m_ij)
         l_i = l_i * alpha + tl.sum(p, 1)
         acc = acc * alpha[:, None]
-        # V tile: [BLOCK_N, HEAD_DIM]；P 转成 V 的 dtype 后直接进第二个 GEMM
         v = tl.load(V_base + offs_n[:, None] * stride_vn + offs_d[None, :],
                     mask=kv_mask[:, None], other=0.0)
+        # !ref tf-pv
         acc = tl.dot(p.to(v.dtype), v, acc)
         m_i = m_ij
     return acc, l_i, m_i
@@ -715,11 +938,13 @@ def _attn_fwd(
     BLOCK_N: tl.constexpr,
     IS_CAUSAL: tl.constexpr,
 ):
+    # !ref tf-grid +1
     start_m = tl.program_id(0)
     off_hz = tl.program_id(1)
     off_z = off_hz // H_Q
     off_hq = off_hz % H_Q
-    off_hk = off_hq // GROUP     # GQA：query head -> kv head
+    # !ref tf-gqa
+    off_hk = off_hq // GROUP     # query head -> KV head
 
     Q_base = Q + off_z * stride_qz + off_hq * stride_qh
     K_base = K + off_z * stride_kz + off_hk * stride_kh
@@ -738,13 +963,14 @@ def _attn_fwd(
     qk_scale = sm_scale * 1.4426950408889634
 
     if IS_CAUSAL:
+        # !ref tf-diag
         diag_lo = start_m * BLOCK_M
-        # 阶段一：对角线左侧的块，无 mask
+        # 第一段：对角线左边的块，不用掩码
         acc, l_i, m_i = _attn_fwd_inner(
             acc, l_i, m_i, q, K_base, V_base, stride_kn, stride_vn,
             offs_m, offs_d, qk_scale, 0, diag_lo, N_CTX,
             BLOCK_N=BLOCK_N, MASKED=False)
-        # 阶段二：对角块，逐元素 mask
+        # 第二段：对角线上的块，逐个元素遮
         acc, l_i, m_i = _attn_fwd_inner(
             acc, l_i, m_i, q, K_base, V_base, stride_kn, stride_vn,
             offs_m, offs_d, qk_scale, diag_lo, tl.minimum(diag_lo + BLOCK_M, N_CTX), N_CTX,
@@ -756,7 +982,7 @@ def _attn_fwd(
             BLOCK_N=BLOCK_N, MASKED=False)
 
     acc = acc / l_i[:, None]
-    # logsumexp（自然对数），供反向 recompute 使用
+    # !ref tf-lse
     lse = (m_i + tl.math.log2(l_i)) * 0.6931471805599453
     tl.store(Lse + off_hz * N_CTX + offs_m, lse, mask=q_mask)
     tl.store(O_base + offs_m[:, None] * stride_om + offs_d[None, :],
@@ -765,7 +991,7 @@ def _attn_fwd(
 
 def flash_attn_fwd(q, k, v, causal=True, sm_scale=None,
                    BLOCK_M=128, BLOCK_N=64, num_warps=8, num_stages=3):
-    """q: [B, Hq, N, d]; k, v: [B, Hkv, N, d]; 返回 (o, lse)。"""
+    """q: [B, Hq, N, d]；k, v: [B, Hkv, N, d]；返回 (o, lse)。"""
     B, Hq, N, D = q.shape
     Hkv = k.shape[1]
     assert k.shape == v.shape and k.shape[0] == B and k.shape[2] == N and k.shape[3] == D
@@ -791,19 +1017,44 @@ def flash_attn_fwd(q, k, v, causal=True, sm_scale=None,
     return o, lse
 ```
 
-**说明**：
+- **[grid](#tf-grid)** 是（$$Q$$ 的块，batch × head），$$Q$$ 的块在前，同一个 head 挨着启动。[GQA 只要一次整除](#tf-gqa)。
+- **[第一个矩阵乘](#tf-s)、[online softmax](#tf-soft)、[第二个矩阵乘](#tf-pv)** 就是第三章的五步。
+- **用 `exp2` 不用 `exp`**：硬件有以 2 为底的指令 `ex2.approx`，用 `exp` 要多乘一次。所以把 $$\log_2 e$$ 提前乘进 scale，全程以 2 为底，最后[把 `lse` 换回自然对数](#tf-lse)。
+- **不会出 NaN**：每行遇到的第一个 tile 里，至少有一列看得到，因为[对角块的起点](#tf-diag)不超过这一行的编号。
 
-- **grid 与索引**：`program_id(1)` 遍历 $$B \times H_q$$，`off_hk = off_hq // GROUP` 完成 GQA 映射；`Lse` 是 `[B, Hq, N]` 连续张量，所以 `off_hz * N_CTX + offs_m` 正确。
-- **不会出现 NaN**：因果模式下每行访问的第一个 tile 是 `start_n = 0`（阶段一）或 `start_n = diag_lo`（阶段二，此时阶段一为空），而 `diag_lo <= offs_m` 对块内所有行成立且 `diag_lo < N_CTX`，所以每行至少有一个合法列，`m_ij` 有限。后续 tile 整行被 mask 时 `p = exp2(-inf) = 0`、`alpha = exp2(0) = 1`，安全。`N_CTX` 以外的 padding 行不写回。
-- **$$P$$ 直接进第二个 GEMM**：`p.to(v.dtype)` 后 `tl.dot(p, v, acc)`，$$S$$、$$P$$ 从未离开寄存器。
-- **`tl.dot(a, b, acc)`** 的三参数形式把累加融合进 mma，Triton 3.x 支持。
-- **数值域**：`qk_scale` 已含 $$\log_2 e$$，全程 `exp2`；输出 `lse` 时乘 $$\ln 2$$ 换回自然对数，与 FlashAttention 的 `softmax_lse` 语义一致。
+### 2. 编译出来什么样
 
-### 3. 正确性与性能对照
+Triton 没有提「按行分还是按列分」，编译器会怎样选？P 又有没有在寄存器里直接接着用？把上面的 kernel 换几组参数编译，看主循环里有什么：
 
-对照 PyTorch 的 `F.scaled_dot_product_attention`（下文简称 SDPA；PyTorch 2.5 起支持 `enable_gqa=True`，v2.10.0 当然支持）：
+| tile，warp 数 | warp 怎样分 | 循环里读写共享内存换手 | 循环里的 `bar.sync` | 寄存器溢出 |
+|---|---|---|---:|---:|
+| 128×64，8 个 | 按行 | 没有 | 2 | 0 |
+| 128×64，4 个 | 按行 | 没有 | 2 | 90 |
+| 64×64，4 个 | **按列** | 36 次写，20 次读 | 9 | 0 |
+| 64×64，2 个 | **按列** | 52 次写，20 次读 | 9 | 37 |
 
-```python title="与 F.scaled_dot_product_attention 对照并计时"
+Table: 同一个 kernel 换 tile 与 warp 数的编译结果（d = 128，sm_80，非因果，Triton 3.7.0）
+
+**第一行是最好的一组**，也是函数的默认值。softmax 和 P 都没有经过共享内存，和 FlashAttention-2 手写的一样。$$Q$$ 也留在共享内存里，每个 tile 用 `ldmatrix` 重装。
+
+**把 `BLOCK_M` 减到 64，编译器就改成按列分了。** 每个 tile 的最大值、行和、$$P$$ 都要经共享内存换手，多出 7 次同步，正是第四章说要避免的。
+
+原因在编译器选 warp 分法的规则（v3.8.0 的 `warpsPerTileV2`）：两个 `tl.dot` 首尾相接时，结果的行数不少于列数就按行分，否则按列分。第二个矩阵乘的结果是 $$O$$，形状 `BLOCK_M × HEAD_DIM`。所以 A100 上要记住一条：**`BLOCK_M` 不要小于 head dim。**
+
+第二行说明另一头也有边界：4 个 warp 时每个线程的累加器太多，寄存器放不下，溢出了 90 处。换到 H100（`sm_90`）没有这个问题，编译器总是按行分。
+
+> [!NOTE] 为什么 $$P$$ 能直接接着用
+> `mma` 的输出 C 和输入 A，每个线程拿的位置是对得上的。两个相邻的 16×8 输出，正好拼成一个 16×16 的输入：
+>
+> ![C 累加器到 A fragment 的寄存器复用](/img/in-post/attention-kernels-c-to-a-fragment.svg)
+>
+> 线程手里的 4 个 FP32 转成 BF16，两两装进一个寄存器，就是下一条 `mma` 的 A 的一半。一次共享内存都不用碰。
+
+### 3. 对答案与计时
+
+和 PyTorch 的 `F.scaled_dot_product_attention` 对照：
+
+```python title="flash_attn_triton.py：与 PyTorch 对照并计时"
 def check(B=2, Hq=32, Hkv=8, N=4096, D=128, causal=True, dtype=torch.bfloat16):
     torch.manual_seed(0)
     q = torch.randn(B, Hq, N, D, device="cuda", dtype=dtype)
@@ -811,11 +1062,8 @@ def check(B=2, Hq=32, Hkv=8, N=4096, D=128, causal=True, dtype=torch.bfloat16):
     v = torch.randn(B, Hkv, N, D, device="cuda", dtype=dtype)
     ref = F.scaled_dot_product_attention(q, k, v, is_causal=causal, enable_gqa=True)
     out, lse = flash_attn_fwd(q, k, v, causal=causal)
-    # BF16 输出、FP32 累加，两边 P 都在 BF16 下喂入第二个 GEMM，
-    # 逐元素误差量级约 1e-2，故 atol 从默认的 1e-5 放宽到 1e-2
     torch.testing.assert_close(out, ref, rtol=1.6e-2, atol=1e-2)
-    # lse 与 FP32 参考对照：逐 (batch, head) 物化一个 N x N 的 S（64 MiB），
-    # 避免一次性分配 [B, Hq, N, N]
+    # lse 和 FP32 参考对照：每次只为一个 head 存下 N x N 的 S（64 MiB）
     g = Hq // Hkv
     causal_mask = torch.ones(N, N, device="cuda", dtype=torch.bool).triu(1)
     for b in range(B):
@@ -842,106 +1090,59 @@ def bench(B=1, Hq=32, Hkv=8, N=4096, D=128, causal=True, dtype=torch.bfloat16):
 
 if __name__ == "__main__":
     check()
+    check(N=4000)                 # 不是 128 的倍数，走到补齐的行
+    check(causal=False)
     bench()
 ```
 
-`lse` 的对照代码里每个 `s` 是一个 `[N, N]` 的 FP32 矩阵——就是[「标准实现：物化 S 与 P」一节](#2-标准实现物化-s-与-p)说不该物化的那 64 MiB；测试代码恰好用最笨的方式把它物化出来做参考，这没问题，因为测试只跑一次。容差方面：输出 `out` 是 BF16，两边的 $$P$$ 都在 BF16 下喂给第二个 GEMM，但块的划分不同（SDPA 后端的 tile 大小与本 kernel 不一定一致），累加顺序不同带来的差异在 $$10^{-2}$$ 量级，所以 `atol` 从系列默认的 `1e-5` 放宽到 `1e-2`；`lse` 是 FP32 累加得到的标量，与 FP32 参考对照可以用严格得多的 `1e-3`。如果 `out` 的误差明显超过 `1e-2`，通常不是容差问题，而是 mask 边界或 GQA 映射写错了。
+**容差**：两边的 $$P$$ 都转成了 BF16，分块不同，加的顺序也不同，差到百分之一是正常的，所以 `out` 的容差放到 `1e-2`。`lse` 全程 FP32，可以严得多。`out` 的误差明显超过它，多半是掩码边界或 GQA 的对应写错了。
 
-关于结果的预期：A100 上 `N = 4096`、causal、32 head、$$d = 128$$，FLOPs 为 $$4 \times 32 \times 4096^2 \times 128 / 2 \approx 137$$ GFLOP，compute 下界 $$137 / 312 \approx 0.44$$ ms。SDPA 在 A100 上走 FlashAttention-2 后端，文献与经验中通常达到 50%–70% 的 BF16 峰值，即 0.6–0.9 ms 的量级；未调参的 Triton 版本通常落在 FA2 的 70%–90%，自动调优 `BLOCK_M/BLOCK_N/num_warps/num_stages` 后可以接近。差距来源是[《Triton——块级编程与编译器的边界》的「编译器的边界：那 10% 在哪里」一节](/triton-block-level-programming.html#六编译器的边界那-10-在哪里)讨论过的那些：Triton 的软件流水与寄存器分配不如手写 CuTe 精细、对角块的 mask 分支、以及 $$P$$ 转 BF16 的布局转换。
+**该有多快**：32 个 head、因果，计算量是 137 GFLOP，除以 312 TFLOPS，下界 **0.44 毫秒**。`F.scaled_dot_product_attention` 在 A100 上这种输入通常走 FlashAttention-2，按论文的 50%–73% 算，是 0.6–0.9 毫秒。Triton 版没有实测，预计略慢一些。计时后先看溢出是不是 0，再看 Tensor Core 利用率。
 
-### 4. vLLM 的 triton_unified_attention：一个 kernel 统一 prefill 与 decode
+> [!NOTE] 和 Triton 官方教程的差别
+> 官方教程的 06 号就是 fused attention，还带反向。结构相同，有三处不同：
+>
+> - 用 tensor descriptor 读写，H100 上会编译成 TMA。
+> - 看不到的位置加 $$-10^6$$，不是设成 $$-\infty$$，免得出 NaN。
+> - 循环写成 `tl.range(..., warp_specialize=...)`，打开后编译器自动分出专门搬数据的线程，对应第四章 FlashAttention-3 的分工。
 
-vLLM 的 `vllm/v1/attention/ops/triton_unified_attention.py` 把上面这个 kernel 推广到了推理引擎需要的全部形态——分页 KV、变长、GQA 打包、sliding window、split-KV——而且**用同一个 kernel 同时处理 prefill 和 decode**。它的 grid 是 `(total_num_q_blocks, num_kv_heads[, num_segments])`，`program_id(1)` 是 **KV head** 而不是 query head，一个 tile 的 `BLOCK_M` 行由 `BLOCK_Q` 个 token × `num_queries_per_kv` 个 query head 拼成：
+### 4. CUDA 版的核心循环
 
-```python title="triton_unified_attention：grid 与 tile 的拼法"
-# vllm/v1/attention/ops/triton_unified_attention.py (vLLM v0.20.0), 节选
-q_block_global_idx = tl.program_id(0)
-kv_head_idx = tl.program_id(1)
-segm_idx = tl.program_id(2) if IS_3D else 0
+手写时，上面的一轮循环要写成什么样？下面是骨架，**不能直接编译**，省略了搬运、寄存器对应和边界处理。取 64×64 的 tile，4 个 warp，每个 warp 16 行：
 
-(seq_idx, q_block_local_idx, cur_batch_in_all_start_index,
- cur_batch_query_len, seq_len) = resolve_seq_and_query_len(
-    query_start_len_ptr, seq_lens_ptr, q_block_global_idx, num_seqs, BLOCK_Q)
-
-offs_m = tl.arange(0, BLOCK_M)
-offs_d = tl.arange(0, HEAD_SIZE_PADDED)
-offs_t = tl.arange(0, TILE_SIZE)
-query_pos = q_block_local_idx * BLOCK_Q + offs_m // num_queries_per_kv
-
-query_offset_0 = cur_batch_in_all_start_index + query_pos
-query_offset_1 = kv_head_idx * num_queries_per_kv + offs_m % num_queries_per_kv
-```
-
-`offs_m // num_queries_per_kv` 是 token 位置、`offs_m % num_queries_per_kv` 是组内的 query head——这就是[「GQA 在 kernel 层的含义」一节](#3-gqa-在-kernel-层的含义)说的"把 $$g$$ 个 query head pack 进 mma 的 M 维"。host 侧 `BLOCK_M = 16 if num_queries_per_kv <= 16 else next_power_of_2(num_queries_per_kv)`，`BLOCK_Q = BLOCK_M // num_queries_per_kv`：Llama-3-8B（$$g = 4$$）时一个 tile 是 4 个 token × 4 个 head；decode 的 `cur_batch_query_len = 1` 时 tile 里只有 4 行有效，其余被 `query_mask_0` 屏蔽，但 $$K, V$$ 无论如何只读一次。
-
-KV 侧的分页寻址在主循环里：
-
-```python title="triton_unified_attention：主循环里的分页寻址"
-# 同文件，主循环节选
-for j in range(loop_lo, loop_hi):
-    seq_offset = j * TILE_SIZE + offs_t
-    tile_mask = seq_offset < max_seq_prefix_len
-    physical_block_idx = tl.load(
-        block_tables_ptr + block_table_offset + seq_offset // BLOCK_SIZE
-    ).to(tl.int64)
-    k_offset = (physical_block_idx[None, :] * stride_k_cache_0
-                + kv_head_idx * stride_k_cache_2
-                + offs_d[:, None] * stride_k_cache_3
-                + (seq_offset % BLOCK_SIZE)[None, :] * stride_k_cache_1)
-    K_load = tl.load(key_cache_ptr + k_offset,
-                     mask=dim_mask[:, None] & tile_mask[None, :], other=0.0)
-    ...
-    S = tl.zeros(shape=(BLOCK_M, TILE_SIZE), dtype=tl.float32)
-    S += scale * tl.dot(Q, K)
-    S = tl.where(query_mask_1[:, None] & query_mask_0[:, None] & seq_mask, S, float("-inf"))
-    M, L, P, alpha = softmax_step(S, M, L)
-    acc = acc * alpha[:, None]
-    acc += tl.dot(P.to(V.dtype), V)
-```
-
-一个 `TILE_SIZE`（prefill 32、decode 16）个 token 的 tile 可能跨多个 KV block，所以 `physical_block_idx` 是一个向量：**每个 token 各自查表**，然后 `seq_offset % BLOCK_SIZE` 给出块内偏移——这是 Triton 里表达 block table 间接寻址最直接的写法（gather 式 load）。`softmax_step` 就是本文的 online softmax 一步。prefill/decode 的统一在于：`cur_batch_query_len` 是多少行、`context_len` 是多少、要遍历多少 tile，全部是运行时量，由 `cu_seqlens`（`query_start_len_ptr`）与 `seq_lens` 决定；kernel 代码不区分两种形态。
-
-decode 时它还有 "3D" 模式（`IS_3D`）：当 batch 里没有 prefill 且序列数不超过阈值时，grid 加第三维 `num_par_softmax_segments`，每个 program 只处理自己 segment 内的 tile（`compute_tile_loop_bounds` 里的 `loop_lo/loop_hi` 裁剪），把未归一化的 `acc` 和 `(M, L)` 写进 `segm_*` 缓冲，再由 `reduce_segments` kernel 合并——与 paged_attention_v2 的 partition + reduce 完全同构。
-
-### 5. 实践二：CUDA 版核心循环骨架
-
-CUDA 版本这里只给核心循环的骨架（**不是完整可编译代码**，省略了 include、shared memory 的搬运与双缓冲、fragment 的具体寄存器映射与边界处理）。目的是标出 FA2 的关键决策在 CUDA 层面对应到哪些指令与布局：
-
-```cpp title="CUDA 版 FA2 核心循环骨架（mma.sync）"
-// 骨架：一个 block 4 个 warp，处理 BLOCK_M = 64 行 Q（每 warp 16 行），
-// 每次迭代处理 BLOCK_N = 64 列 K/V，d = 128。mma.sync m16n8k16 BF16。
-// 每个 warp 持有：
-//   Q fragment  : 16 x 128，A 操作数，整个 kernel 常驻寄存器（8 个 k16 片）
-//   S/P 累加器  : 16 x 64  FP32，8 个 n8 片，每线程 4 个 float/片 -> 32 个 float
-//   O 累加器    : 16 x 128 FP32，16 个 n8 片 -> 64 个 float
-//   m[2], l[2]  : 本线程负责的两行（mma 累加器布局里每线程覆盖 row=lane/4 和 row+8）
-__device__ void attn_1rowblock_warp(/* ... */) {
-  float acc_o[16][4] = {0};                    // O 累加器 fragment
+```cpp title="flash_attn_skeleton.cu：一个 warp 的核心循环（骨架）"
+// 每个线程手里：
+//   Q       ：16 x 128，BF16，32 个寄存器，一直留着
+//   S / P   ：16 x 64，FP32，32 个寄存器
+//   O       ：16 x 128，FP32，64 个寄存器
+//   m、l    ：各 2 个，本线程负责第 lane/4 行和第 lane/4 + 8 行
+__device__ void attn_one_warp(/* ... */) {
+  float acc_o[16][4] = {0};
   float m_row[2] = {-INFINITY, -INFINITY};
   float l_row[2] = {0.f, 0.f};
 
   for (int n_block = n_block_min; n_block < n_block_max; ++n_block) {
-    // (0) K_j, V_j 已由 cp.async 搬进 smem（双缓冲，另一组在飞）
-    // (1) S = Q K^T：8 个 n8 片 x 8 个 k16 片 = 64 条 mma
+    // (0) K_j、V_j 已经由 cp.async 搬进共享内存
+    // (1) S = Q K^T：8 x 8 = 64 条 mma
     float acc_s[8][4] = {0};
-    for (int kk = 0; kk < 8; ++kk)             // 沿 d 的 k16 片
-      for (int nn = 0; nn < 8; ++nn)           // 沿 BLOCK_N 的 n8 片
+    for (int kk = 0; kk < 8; ++kk)
+      for (int nn = 0; nn < 8; ++nn)
         mma_m16n8k16_bf16(acc_s[nn], frag_q[kk], ldmatrix_k(smem_k, nn, kk));
 
-    // (2) 先乘 scale 换到 log2 域，后面的 m、alpha、P 都在这个域里算
+    // (2) 先乘 scale，再求行最大值
+    // !ref sk-scale +1
     for (int nn = 0; nn < 8; ++nn)
       for (int e = 0; e < 4; ++e) acc_s[nn][e] *= scale_log2e;
-    //     mask（仅对角块）+ 行最大值：本线程 4 个 float/片 覆盖两行各两列，
-    //     先在线程内取 max，再与同一行的另外 3 个 lane 用 shfl_xor(1), (2) 归约
     float m_new[2];
     for (int r = 0; r < 2; ++r) {
       float mx = m_row[r];
       for (int nn = 0; nn < 8; ++nn) mx = fmaxf(mx, fmaxf(acc_s[nn][2*r], acc_s[nn][2*r+1]));
+      // !ref sk-quad +1
       mx = fmaxf(mx, __shfl_xor_sync(0xffffffff, mx, 1));
       mx = fmaxf(mx, __shfl_xor_sync(0xffffffff, mx, 2));
       m_new[r] = mx;
     }
-    // (3) P = exp2(S - m_new)，行和；同时用 alpha 缩放 O 与 l（延迟归一化）
+    // (3) 修正 l 和 O，算 P 和行和
     for (int r = 0; r < 2; ++r) {
       float alpha = exp2f(m_row[r] - m_new[r]);
       l_row[r] *= alpha;
@@ -956,206 +1157,280 @@ __device__ void attn_1rowblock_warp(/* ... */) {
       rs += __shfl_xor_sync(0xffffffff, rs, 2);
       l_row[r] += rs;  m_row[r] = m_new[r];
     }
-    // (4) P 累加器 -> A fragment：m16n8k16 的 C 布局（每线程 2 行 x 2 列）与
-    //     A 布局（每线程 2 行 x 2x2 列）在 n8 片两两拼接后恰好对齐，
-    //     只需把相邻两个 n8 片的 FP32 pack 成 4 个 bf16x2，无需经过 smem
-    uint32_t frag_p[4][4];                      // 4 个 k16 片（BLOCK_N = 64 = 4 x 16）
+    // (4) P 从 C 的摆法换成 A 的摆法，只在寄存器里转 BF16
+    // !ref sk-pack +1
+    uint32_t frag_p[4][4];
     pack_c_to_a_bf16(acc_s, frag_p);
-    // (5) O += P V：4 个 k16 片 x 16 个 n8 片 = 64 条 mma
+    // (5) O += P V：4 x 16 = 64 条 mma
+    // !ref sk-v +2
     for (int kk = 0; kk < 4; ++kk)
       for (int nn = 0; nn < 16; ++nn)
         mma_m16n8k16_bf16(acc_o[nn], frag_p[kk], ldmatrix_v_trans(smem_v, nn, kk));
-    // (6) __syncthreads() + 切换 smem 双缓冲、发起下一块的 cp.async
+    // (6) 发起下一块的 cp.async，同步，换缓冲
   }
-  // 收尾：O /= l（每行一次除法），写回；lse = (m + log2(l)) * ln2
+  // O /= l，写回；lse = (m + log2(l)) * ln2
 }
 ```
 
-步骤 (4) 的 C→A fragment 复用是 $$S \to P \to PV$$ 能全程留在寄存器的原因。
+- **[两次 shuffle](#sk-quad) 就求出行最大值**：一行的数都在同一个 quad 手里。
+- **[先乘 scale 再求最大值](#sk-scale)**：反过来就错了。某一行最大是 200，scale 是 0.1，先求最大值得 200，指数变成 $$20 - 200 = -180$$，下溢成 0，整行的 $$l$$ 是 0，最后 0 除以 0 得 NaN。
+- **[`pack_c_to_a_bf16`](#sk-pack)** 就是上面那张 C 到 A 的图，寄存器号这样对应：
 
-![C 累加器到 A fragment 的寄存器复用](/img/in-post/attention-kernels-c-to-a-fragment.svg)
-
-S 的 8 个 n8 片 → P 的 4 个 k16 片：相邻两片拼一片，寄存器内 pack 成 bf16x2：
-
-```cpp
-frag_p[kk].reg0 = pack(acc_s[2kk][0],   acc_s[2kk][1]);    // 行 g,   列 0-7
-frag_p[kk].reg1 = pack(acc_s[2kk][2],   acc_s[2kk][3]);    // 行 g+8, 列 0-7
-frag_p[kk].reg2 = pack(acc_s[2kk+1][0], acc_s[2kk+1][1]);  // 行 g,   列 8-15
-frag_p[kk].reg3 = pack(acc_s[2kk+1][2], acc_s[2kk+1][3]);  // 行 g+8, 列 8-15
+```cpp title="flash_attn_skeleton.cu：pack_c_to_a_bf16 的对应关系"
+frag_p[kk][0] = pack(acc_s[2*kk][0],     acc_s[2*kk][1]);      // 行 g，    列 0-7 里的两个
+frag_p[kk][1] = pack(acc_s[2*kk][2],     acc_s[2*kk][3]);      // 行 g + 8，列 0-7 里的两个
+frag_p[kk][2] = pack(acc_s[2*kk + 1][0], acc_s[2*kk + 1][1]);  // 行 g，    列 8-15 里的两个
+frag_p[kk][3] = pack(acc_s[2*kk + 1][2], acc_s[2*kk + 1][3]);  // 行 g + 8，列 8-15 里的两个
 ```
 
-同一 lane 在 C 里持有的 (行, 列) 与它要为 A 提供的 (行, k) 重合，所以不经 smem。
+- **[$$V$$ 要转置着装](#sk-v)**：$$PV$$ 里 $$V$$ 是 $$k \times n$$，和 $$K$$ 的方向相反，用 `ldmatrix` 的转置形式。
 
-**说明**：
+这里每个 warp 只有 16 行，$$Q$$ 常驻也只要 128 个寄存器。FlashAttention-2 是 32 行，就放不下了。
 
-- (a) $$Q$$ 的 A fragment 全程常驻寄存器，这是 "外循环遍历 Q 块" 的直接后果；
-- (b) 步骤 (4) 的 C→A fragment 复用是 FA2 能在寄存器内完成 $$S \to P \to PV$$ 的关键——`m16n8k16` 的累加器布局中每线程持有第 `lane/4` 行与第 `lane/4 + 8` 行的两对相邻元素，与 A 操作数布局中每线程持有的位置重合，只差一次 FP32→BF16 的 pack；
-- (c) scale 要在求行最大值之前乘。先求最大值再乘 scale，指数里减掉的就不是这一行真正的最大值：某行最大的分数是 200、scale 是 0.1 时，指数是 20 − 200 = −180，`exp2f` 下溢成 0，整行的 $$l$$ 也是 0，最后 $$O / l$$ 得到 NaN；
-- (d) 行归约只需 `shfl_xor` 1 和 2 两步，因为 mma 布局里一行的 8 列分布在同一 quad 的 4 个 lane 上（"split Q" 让归约不出 warp）；
-- (e) $$V$$ 需要转置载入（`ldmatrix.trans`），因为 $$PV$$ 的 B 操作数要求 k-major——这就是 FA3 在 FP8 下需要显式重排 $$V$$ 布局的原因（FP8 的 `ldmatrix` 没有对应的转置形式）。
+### 5. 对照 FlashAttention-2 的源码
 
-## 九、后端生态与 vLLM 的选择
+真实的主循环在 `flash_fwd_kernel.h`，用 CuTe 写，每一步都能和骨架对上：
 
-到 2026 年 5 月，生产环境里的 attention kernel 主要来自以下几家：
+```cpp title="csrc/flash_attn/src/flash_fwd_kernel.h：不用掩码的那一段循环"
+    for (; n_block >= n_block_min; --n_block) {
+        Tensor acc_s = partition_fragment_C(tiled_mma, Shape<Int<kBlockM>, Int<kBlockN>>{});  // (MMA=4, MMA_M, MMA_N)
+        clear(acc_s);
+        // !ref fa-waitk
+        FLASH_NAMESPACE::cp_async_wait<0>();
+        __syncthreads();
+...
+        // !ref fa-copyv
+        FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tVgV, tVsV, tKVcKV, tKVpKV);
+        cute::cp_async_fence();
 
-- **FlashAttention-2 / 3**（Dao AI Lab）：`flash_attn_func` / `flash_attn_varlen_func`，CUDA + CuTe 手写；FA2 支持 sm_80+，FA3 只支持 sm_90。原版不支持分页 KV，vLLM 维护的 **vllm-flash-attn** fork 给 varlen 接口加了 `block_table` 与 `seqused_k` 参数（[「cu_seqlens」一节](#1-cu_seqlens无-padding-的-packed-布局)引用的调用），并保留 FA3 的 `scheduler_metadata`（提前算好 split 策略，便于 CUDA graph）。
-- **FlashInfer**：面向推理的 attention 库，JIT 编译 kernel 变体，`plan()`/`run()` 两段式接口（`plan` 在 CPU 侧做 split-KV 的负载均衡与 workspace 分配，`run` 只发 kernel），decode 与 paged prefill 是它的专长；vLLM 的 `flashinfer.py` 后端用 `BatchPrefillWithPagedKVCacheWrapper` 与 `BatchDecodeWithPagedKVCacheWrapper`。
-- **xFormers**：Meta 的 `memory_efficient_attention`，早期 vLLM 的默认后端之一，现在主要用于视觉模型等场景。
-- **cuDNN attention**：NVIDIA 在 cuDNN 8.9+ 提供的 fused attention（Hopper 上很强），是 PyTorch `scaled_dot_product_attention` 的后端之一（与 FlashAttention-2 后端、memory-efficient 后端、math 后端并列，由 `torch.backends.cuda` 的开关和形状约束决定走哪个）。
-- **Triton 实现**：vLLM 的 `triton_unified_attention.py`（[「vLLM 的 triton_unified_attention」一节](#4-vllm-的-triton_unified_attention一个-kernel-统一-prefill-与-decode)）、SGLang 的 Triton 后端、Triton tutorial 06 及其衍生。可移植性最好（ROCm 直接可用），性能在 Ampere 上通常落后手写 FA2 一到三成，在 Hopper 上落后 FA3 更多。
-- **PyTorch 的 `scaled_dot_product_attention`**：不是一个独立 kernel 而是一个分发器，按输入的 dtype、head dim、是否有 mask、是否需要梯度等条件在 FlashAttention-2、cuDNN、memory-efficient（xFormers 派生）与 math 四个后端之间选择；`torch.nn.attention.sdpa_kernel` 可以强制指定。本篇实践里的 `F.scaled_dot_product_attention(..., is_causal=True, enable_gqa=True)` 在 A100 上通常走 FlashAttention-2 后端，所以它既是正确性参考也是一个有意义的性能基线。
+        // !ref fa-gemm +3
+        FLASH_NAMESPACE::gemm(
+            acc_s, tSrQ, tSrK, tSsQ, tSsK, tiled_mma, smem_tiled_copy_Q, smem_tiled_copy_K,
+            smem_thr_copy_Q, smem_thr_copy_K
+        );
+...
+        // !ref fa-waitv
+        FLASH_NAMESPACE::cp_async_wait<0>();
+        __syncthreads();
+        if (n_block > n_block_min) {
+...
+            // !ref fa-copyk
+            FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tKgK, tKsK, tKVcKV, tKVpKV);
+...
+            cute::cp_async_fence();
+        }
+...
+        // !ref fa-soft
+        softmax.template softmax_rescale_o</*Is_first=*/false, /*Check_inf=*/Is_local>(acc_s, acc_o, params.scale_softmax_log2);
 
-| 后端 | 实现方式 | 目标架构 | 分页 KV | 变长 / split-KV | 强项 | 在 vLLM v0.20.0 中 |
-|---|---|---|---|---|---|---|
-| FlashAttention-2 | CUDA + CuTe 手写，`mma.sync` | sm_80+ | 原版无；vllm-flash-attn 加 `block_table` + `seqused_k` | `cu_seqlens`；`num_splits` | prefill，Tensor Core 利用率 | `FLASH_ATTN`（sm_80 默认） |
-| FlashAttention-3 | CUDA + CuTe，wgmma / TMA / warp specialization | sm_90 only | 同上 | 同上，另有 `scheduler_metadata` 预先算 split | Hopper prefill，FP8 | `FLASH_ATTN`（sm_90 默认，ALiBi 等回退 FA2） |
-| FlashInfer | CUDA，JIT 编译变体，`plan()`/`run()` | sm_80+ | 原生 paged | `plan()` 在 CPU 侧做 split-KV 负载均衡 | decode、paged prefill | `FLASHINFER`（Blackwell 上排第一） |
-| xFormers | CUDA（CUTLASS） | Ampere 前后均可 | 无 | 有 varlen | 通用、老硬件 | 早期默认，现主要视觉模型 |
-| cuDNN attention | 闭源库，cuDNN 8.9+ | Ampere / Hopper，Hopper 上最强 | 无 | 有 | Hopper 训练 | 经 PyTorch SDPA 间接使用 |
-| Triton 实现 | Triton（`triton_unified_attention.py` 等） | 任意，含 ROCm | 每 token 查表的 gather load | `find_seq_idx` 二分；3D 模式 segments | 可移植、易改（新 mask / KV 格式） | `TRITON_ATTN`（prefill/decode 统一） |
-| PyTorch SDPA | 分发器，不是 kernel | 随后端 | 无 | 随后端 | 正确性参考 / 基线 | 本文测试的 reference |
+        Tensor rP = FLASH_NAMESPACE::convert_type<Element>(acc_s);
+...
+        // !ref fa-ptoa
+        Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
 
-Table: attention 后端对照与 vLLM 的选择
+        // !ref fa-pv
+        FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V);
+    }
+```
 
-选择的原则有三条：
+- **循环倒着走**，从最后一块到第一块。因果掩码的对角块在最后，先单独跑完（上面还有一段带掩码的循环），剩下的都不用掩码。
+- **$$K$$、$$V$$ 交替搬**：[等 $$K$$ 到](#fa-waitk)，[发 $$V$$](#fa-copyv)，[算 $$S$$](#fa-gemm)，[等 $$V$$ 到](#fa-waitv)，[发下一块 $$K$$](#fa-copyk)，再做 [softmax](#fa-soft) 和[第二个矩阵乘](#fa-pv)。就是第四章两块缓冲轮流用的那张图。
+- **[$$P$$ 当成 A 用](#fa-ptoa)**：`convert_layout_acc_Aregs` 只改 Layout，不动数据（[《Tensor Core GEMM（下）》](/tensor-core-gemm-hopper-and-cutlass.html#2-fragment-就是一个-layout)讲过 Layout 是什么）。
+- **三个文件分工**：循环在这里，`softmax.h` 更新 $$m$$、$$l$$、$$O$$，`mask.h` 把看不到的位置设成 $$-\infty$$。
+- **行和的 shuffle 推迟到最后**：每个 tile 只要各线程自己加，中途用不到完整的 $$l$$；最大值每个 tile 都要用，省不掉。
 
-1. prefill 追求 Tensor Core 利用率，优先 FA3（sm_90）或 FA2；
-2. decode 追求带宽利用率与并行度，split-KV 的策略质量比 GEMM 效率更重要，FlashInfer 与 FA3 的 scheduler 在这里下了最多功夫；
-3. 需要非标准特性（新的 mask 形状、bias、KV 量化格式）时，Triton 版本的修改成本远低于 CUDA 版本，这是它在生产系统里一直有一席之地的原因。
+### 6. decode 时，unified 编译出来什么样
+
+第七章的 `kernel_unified_attention`，按 Llama-3-8B 的 decode 编译（tile 16，切段），主循环是这样：
+
+- **warp 按列分**：一块只有 16 行，正好一条 `mma`，没法再按行分给 4 个 warp。所以每个 tile 都要跨 warp 归约，有 9 次 `bar.sync`。
+- **查表不妨碍合并**：$$K$$、$$V$$ 都用 `cp.async` 每线程 16 字节地搬。
+- **没有做到边搬边算**：查表要先读一次显存，占掉流水的一级。`num_stages` 取默认的 3 时，$$K$$、$$V$$ 只有一块缓冲，循环里是 `wait_group 0`，要等数据全到了才往下走。加到 5 才有两块缓冲。
+
+decode 受限于带宽，最后一条听上去很要紧。但切成 16 段之后，有 128 个 program 同时在读，一个在等，别的在搬。改成 5 快不快，要实测才知道。
+
+### 7. 各后端用了哪几个手段
+
+自己写 kernel 之前，先看看有没有现成的。vLLM v0.35.0 在 NVIDIA 卡上主要有三个后端：
+
+| | FlashAttention | FlashInfer | Triton |
+|---|---|---|---|
+| 写法 | CUDA 和 CuTe 手写 | CUDA，用到时现场编译 | Triton |
+| 按 $$Q$$ 的行分 warp | 有 | 有；$$Q$$ 不超过 16 行时改成按列 | 编译器选，见上 |
+| 专门搬数据的线程、ping-pong | H100 用 FlashAttention-3 时有 | H100 上有，改自 FlashAttention-3 | 没有 |
+| 分页的 KV | vLLM 维护的分支加了 `block_table` | 本来就支持 | 每个 token 查表 |
+| 切段 | `num_splits`，可以提前算好 | 在 CPU 上先规划，按各序列的长短分配 | 固定 16 段 |
+| 适合 | prefill，长 $$Q$$ | decode，长短不一的 batch | 新的掩码或 KV 格式，改起来最快；AMD 也能用 |
+
+Table: vLLM v0.35.0 三个主要 attention 后端用到的手段
+
+默认的先后顺序是 FlashAttention、FlashInfer、Triton，前面的不支持才用后面的。Blackwell 上做因果 attention 时 FlashInfer 提到最前。H100 用 FlashAttention-3，Blackwell 用 FlashAttention-4，其余用 FlashAttention-2。想自己指定，用 `--attention-backend`。
+
+> [!NOTE] 不在 vLLM 里时
+> PyTorch 的 `F.scaled_dot_product_attention` 自己不是 kernel，而是按输入在几种实现里挑：FlashAttention-2、cuDNN、xFormers 派生的省显存版，都不合适时用三步的普通写法。`torch.nn.attention.sdpa_kernel` 可以强制指定。
+>
+> cuDNN 是 NVIDIA 的闭源库，在 H100 上训练时很强。xFormers 是更早的省显存实现，现在多见于视觉模型。
+
+选哪个，看瓶颈在哪边：
+
+- **$$Q$$ 长**：看谁更能喂满 Tensor Core，用 FlashAttention。
+- **$$Q$$ 只有一行**：看谁更会切段、能把带宽用满，FlashInfer 的规划最细。
+- **要加新的掩码、偏置或 KV 格式**：改 Triton 最省事。
+
+## 九、本文小结
+
+### 1. 执行全貌回顾
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
-%% 图：vLLM 选 attention 后端的流程：用户指定优先，否则按设备能力的优先级列表逐个 validate_configuration
+%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
+%% 图：一个 attention kernel 从头到尾：数据从哪来，在片上怎么走，切段时怎样合
 flowchart TB
-    start["vLLM 启动：选 attention 后端"]
-    user{"--attention-backend /<br/>VLLM_ATTENTION_BACKEND 指定了？"}
-    forced["<b>用指定后端</b><br/>（不通过校验则报错）"]
-    cap{"设备能力"}
-    order80["<b>sm_80 / sm_90 优先级</b><br/>FLASH_ATTN → FLASHINFER → TRITON_ATTN → FLEX_ATTENTION"]
-    order100["<b>sm_100+（Blackwell）优先级</b><br/>FLASHINFER → FLASH_ATTN → TRITON_ATTN → FLEX_ATTENTION"]
-    val["<b>逐个调用 validate_configuration</b><br/>• dtype<br/>• head size<br/>• block size<br/>• KV 量化<br/>• ALiBi …"]
-    pick["取第一个通过的后端"]
-    fav{"FLASH_ATTN 内部：<br/>sm_90 且特性支持？"}
-    fa3["FA3"]
-    fa2["FA2"]
-
-    start --> user
-    user -- "是" --> forced
-    user -- "否" --> cap
-    cap -- "8.x / 9.x" --> order80 --> val
-    cap -- "10.x" --> order100 --> val
-    val --> pick --> fav
-    fav -- "是" --> fa3
-    fav -- "否（sm_80，或 ALiBi 等 FA3 不支持）" --> fa2
-
-    classDef d fill:#dde9f7,stroke:#2e6da4
-    classDef r fill:#dff5e1,stroke:#1e8449
-    class user,cap,fav d
-    class forced,pick,fa3,fa2 r
+    subgraph SRC["从哪里读"]
+        direction TB
+        QH["<b>Q</b><br/>• prefill：很多行<br/>• decode：每个 head 一行，g 个 head 拼一块"]
+        KVH["<b>K、V</b><br/>• 训练：连续存放<br/>• 推理：查 block table 找到物理块"]
+    end
+    subgraph LOOP["一个 block：沿 K、V 一块块扫"]
+        direction TB
+        SM["<b>共享内存</b><br/>Q 的一块，K、V 各一到两块缓冲"]
+        S["<b>S = QKᵀ</b><br/>Tensor Core，结果在寄存器"]
+        SOFT["<b>online softmax</b><br/>• 更新 m、l，得到 α<br/>• P = exp(S − m)"]
+        PV["<b>O = αO + PV</b><br/>P 直接当 A，O 一直在寄存器"]
+        SM --> S --> SOFT --> PV
+        PV -->|"S、P 丢掉，下一块"| SM
+    end
+    subgraph END["收尾"]
+        direction TB
+        ONE["<b>没切段</b><br/>O ÷ l，写回；训练再存一个 L"]
+        MANY["<b>切了段</b><br/>• 各段写出 O、m、l<br/>• 另一个 kernel 合并"]
+    end
+    SRC -->|"cp.async 或 TMA"| LOOP
+    PV -->|"一个 block 扫完整条"| ONE
+    PV -->|"一个 block 只扫一段"| MANY
 ```
 
-vLLM v0.20.0 的选择逻辑在 `vllm/platforms/cuda.py`：用户可用 `--attention-backend`（或环境变量 `VLLM_ATTENTION_BACKEND`）显式指定；不指定时按设备能力给出优先级列表，逐个调用各后端类的 `validate_configuration` 检查 dtype、head size、block size、KV cache 量化等约束，取第一个通过的。sm_80/sm_90 上的默认顺序是 FLASH_ATTN → FLASHINFER → TRITON_ATTN → FLEX_ATTENTION；Blackwell（compute capability 10.x）上把 FLASHINFER 提到最前。FLASH_ATTN 后端内部再由 `fa_utils.get_flash_attn_version` 决定 FA 版本：sm_90 优先 FA3，其余用 FA2（ALiBi 等 FA3 不支持的特性会回退到 FA2）。
-
-## 十、本文小结
-
-本篇把前七篇的工具用在了一个 kernel 上。回到核心问题：
-
-**标准 vs FlashAttention 的 HBM 读写（N = 4096、d = 128、单 head BF16）**：标准实现要物化 $$S$$ 与 $$P$$，$$N^2$$ 项的流量至少 128 MiB、合计约 132 MiB，算术强度约 62 FLOP/byte，在 A100 上 memory-bound；FlashAttention 只读 $$Q$$、写 $$O$$ 各 1 MiB，$$K, V$$ 各重读 $$N / B_r$$ 次，$$B_r = 128$$ 时 64 MiB，理论 HBM 流量 $$\Theta(N^2 d^2 / M)$$，而且这些重读大多命中 L2，实际 HBM 流量接近 4 MiB 的下界——attention 因此从 memory-bound 变成 compute-bound。它不省 FLOPs（还略多），省的是 IO。
-
-**decode 每 token 读多少 KV、这决定了什么**：Llama-3-8B 每 token 128 KiB，上下文 $$s$$ 时读 $$128\ \text{KiB} \times s$$；算术强度约 $$g$$ FLOP/byte（GQA 组大小），彻底 memory-bound。一步 decode 的时间下界是 (权重字节 + batch × s × 128 KiB) / 带宽：batch × s 超过约 131k token 时 KV 项超过权重项。这决定了 KV 量化、GQA、split-KV 这些手段的价值。
-
-| 项 | 标准实现 | FlashAttention（B_r = 128） |
-|---|---|---|
-| Q/K/V/O | 4 MiB | Q 读 1 MiB + O 写 1 MiB |
-| S（N²） | 写 32 + 读 32 MiB | 不物化 |
-| P（N²） | 写 32 + 读 32 MiB | 不物化（寄存器内） |
-| K/V 重读 | — | 32 次 × 2 MiB = 64 MiB（多数命中 L2） |
-| 合计（HBM 口径） | ~132 MiB | ~66 MiB（实际 HBM 接近 4 MiB） |
-| FLOPs | 8.6 GFLOP | 8.6 GFLOP + rescale 小项 |
-| 算术强度 | ~62 FLOP/byte | ≥125（实际 ~2000） |
-| Roofline | memory-bound（~69 µs） | compute-bound（~28 µs 下界） |
-
-Table: 标准 attention 与 FlashAttention 的字节对照（N = 4096、d = 128、单 head、BF16、A100）
-
-| 代 | 并行维度 | warp 分工 | 非 matmul 优化 | 硬件 |
+| 对象 | 谁产生、何时 | 存在哪里 | 活多久 | 谁能看见 |
 |---|---|---|---|---|
-| FA1 | (batch, head)，外循环 K/V | split-K | — | sm_75 / sm_80 |
-| FA2 | (batch, head, Q block) | split-Q | 延迟归一化、exp2 | sm_80+ |
-| FA3 | 同 FA2 + warp specialization | producer/consumer，2 warpgroup ping-pong | GEMM-softmax 重叠、FP8 块量化 + 布局重排 | sm_90 only |
+| $$S$$、$$P$$ 的一块 | 每个 tile 算出来 | 寄存器，同一组寄存器先放 $$S$$ 再放 $$P$$ | 一个 tile | 本线程 |
+| $$m$$、$$l$$ | 每个 tile 更新 | 寄存器，每行一个 | 整个扫描 | 管这一行的线程 |
+| $$O$$ 的累加器 | 开始时清零，每个 tile 累加 | 寄存器 | 整个扫描 | 本线程 |
+| $$Q$$ 的一块 | 开始时搬进来 | 共享内存，行数少时放寄存器 | 整个扫描 | 整个 block |
+| $$K$$、$$V$$ 的一块 | 每个 tile 搬一次 | 共享内存；重读时来自 L2 | 一个 tile | 整个 block |
+| $$L = m + \ln l$$ | 扫完时写出 | 显存，每行一个数 | 到反向用完 | 反向的 kernel |
+| 各段的 $$O$$、$$m$$、$$l$$ | 切段时各 block 写出 | 显存里的中间缓冲 | 到合并完 | 合并的 kernel |
+| block table | 推理引擎每一步更新 | 显存 | 一步 | 所有 block |
+
+Table: attention kernel 里各对象的产生者、存放位置、寿命与可见范围
+
+### 2. 要点回顾
+
+- **慢在搬中间结果**：标准实现搬 132 MiB，其中 128 MiB 是 $$S$$ 和 $$P$$。
+- **FlashAttention 省的是搬运，不省计算**。$$S$$ 和 $$P$$ 只活一个 tile，每行只留 $$m$$、$$l$$ 和 $$O$$。
+- **重读要靠 L2 接住**。不命中的话，66 MiB 仍然卡在显存带宽上。
+- **瓶颈一路在移动**：先是显存，然后是 warp 之间的同步，再是 `exp`。FlashAttention 三代各解决一个。
+- **`BLOCK_M` 不要小于 head dim**：A100 上 Triton 会改成按列分 warp，每个 tile 多 7 次同步。
+- **decode 只看带宽**：每个 token 每字节 KV 只算 $$g$$ 次，要做的是少存字节、多几个 SM 一起读。
+- **切段能成立，是因为 $$(m, l, O)$$ 可以合并**。v2、`reduce_segments`、Flash-decoding 是同一个公式。
+- **分页只改地址，不改字节数**。
+
+### 3. 速查表
+
+| | 标准实现 | FlashAttention（$$B_r = 128$$） |
+|---|---:|---:|
+| $$Q$$、$$K$$、$$V$$、$$O$$ 各一次 | 4 MiB | 4 MiB |
+| $$S$$、$$P$$ 往返 | 128 MiB | 0 |
+| $$K$$、$$V$$ 重读 | 0 | 62 MiB，多在 L2 命中 |
+| 合计 | 132 MiB | 66 MiB，显存实际接近 4 MiB |
+| 计算 | 8.6 GFLOP | 8.6 GFLOP，外加少量修正 |
+| 瓶颈 | 显存带宽，69 微秒 | 算力，28 微秒（L2 命中时） |
+
+Table: 标准实现与 FlashAttention（N = 4096，d = 128，单 head，BF16，A100）
+
+| | FlashAttention（1） | FlashAttention-2 | FlashAttention-3 |
+|---|---|---|---|
+| 解决什么 | $$S$$、$$P$$ 往返显存 | $$O$$ 往返显存，warp 间同步，block 太少 | `exp` 时 Tensor Core 空着 |
+| 外层循环 | $$K$$、$$V$$ | $$Q$$ | $$Q$$ |
+| warp 分工 | 按 $$K$$ 的列 | 按 $$Q$$ 的行 | 一组搬，两组算，ping-pong |
+| 硬件 | Turing、Ampere | Ampere 起 | 只有 H100 这一代 |
 
 Table: FlashAttention 三代
 
-反向三代都一样：只存 O 与 L = m + log l，重算 P = exp(S − L)，省 N² 显存，多 2N²d FLOPs。
+| | prefill | decode |
+|---|---|---|
+| $$Q$$ 的行数 | $$N_q$$，几百到几千 | 1 |
+| 每读 1 字节 KV 算几次 | $$N_q \cdot g$$ | $$g$$ |
+| 瓶颈 | Tensor Core | 显存带宽 |
+| 时间下界 | 计算量 ÷ 峰值 | （权重 + batch × 上下文 × 128 KiB）÷ 带宽 |
+| 主要手段 | 按行分 warp、流水、ping-pong | GQA 拼块、切段、KV 量化 |
 
-| 阶段 | Q 行数 | 每 token 读 KV | 算术强度 | 瓶颈 |
-|---|---|---|---|---|
-| prefill | N_q（长） | — | 约 N_q·g（按 KV 字节算），高 | Tensor Core |
-| decode | 1 | 128 KiB × s | 约 g（= 4） | HBM 带宽 |
+Table: prefill 与 decode（每 token 的 KV 按 Llama-3-8B，BF16）
 
-Table: prefill 与 decode（Llama-3-8B，BF16）
-
-decode 的下界是 (16 GB + batch × s × 128 KiB) / BW；batch × s > ~131k 时 KV 项占主导。
-
-| kernel | 做法 |
+| 出现什么 | 先查什么 |
 |---|---|
-| v1 | grid (heads, seqs)，128 线程，每 warp 一个 KV block，thread group 16 B 向量读 K |
-| ^^ | K 布局 `[blocks, kv_heads, d/x, block_size, x]`，`x = 16/sizeof(T)` |
-| ^^ | logits 放 shared（FP32），两级 reduction softmax，再遍历 V 累加 |
-| v2 | 在 v1 上加 `PARTITION_SIZE=512`，grid 加第三维，reduce kernel 用 online softmax 合并公式 |
-| `merge_attn_states` | 两段 (O, lse) 的通用合并；Flash-decoding / split-KV 同构 |
+| 输出有 NaN | 整行被遮住时减了 $$-\infty$$；scale 在求最大值之后才乘 |
+| 输出整体偏差大 | 掩码边界；query head 到 KV head 的对应 |
+| Compute 高，Tensor Core 利用率低 | 循环里有没有换手和多余的同步；`exp`、类型转换 |
+| 寄存器溢出 | 每个 warp 管的行数太多；$$Q$$ 是不是没必要常驻 |
+| decode 带宽上不去 | 同时在读的 block 够不够；要不要切段 |
 
-Table: vLLM PagedAttention kernel（v0.20.0，`csrc/attention`）
+Table: attention kernel 常见问题与检查顺序
 
-vLLM v0.20.0 在 CUDA 上的默认后端优先级：
+这一篇的 $$Q$$、$$K$$、$$V$$ 都是 BF16。把数换成 8 位、4 位，要读的字节还能再减，但 kernel 里多了 scale 和零点要处理。下一篇[《量化与融合 kernel——推理系统的其余部分》](/quantization-and-fused-kernels.html)讲这件事。
 
-1. `FLASH_ATTN`：sm_90 用 FA3，其余 FA2；vllm-flash-attn 加了 `block_table`；
-2. `FLASHINFER`：JIT，plan/run，decode 专长；Blackwell 上优先；
-3. `TRITON_ATTN`：`triton_unified_attention`，prefill/decode 统一；
-4. `FLEX_ATTENTION`。
+## 十、自测
 
-方法论上，这一篇再次验证了系列的主线：**先数字节、再数 FLOPs、放到 Roofline 上看瓶颈在哪，再决定优化方向**。FlashAttention 的每一代都对应瓶颈的一次转移——从 HBM 流量（FA1）到并行度与 warp 同步（FA2）再到 SFU 与 Tensor Core 的重叠（FA3）；decode 的瓶颈从来都是带宽，所以 PagedAttention、split-KV、GQA 打包做的都是同一件事：让 KV 只读一次、让足够多的 SM 同时读。
-
-## 十一、自测
-
-1. $$N = 8192$$、$$d = 128$$、32 个 head、BF16：标准 attention 每层物化的 $$S$$ 多大？FlashAttention 把它放在哪里？
+1. $$N = 8192$$、$$d = 128$$、32 个 head、BF16：标准实现每层的 $$S$$ 多大？FlashAttention 把它放在哪里？
 
    <details markdown="1"><summary>答案</summary>
 
-   $$32 \times 8192^2 \times 2 = 4$$ GiB；FlashAttention 每次只算一个 $$B_r \times B_c$$（如 128×64）的块，放在 shared / 寄存器里，用完丢弃。
+   $$32 \times 8192^2 \times 2 = 4$$ GiB。FlashAttention 每次只算一块，比如 128×64，放在寄存器里，用完就丢。
 
    </details>
 
-2. FlashAttention 里 $$K, V$$ 被重读多少次？$$B_r$$ 由什么限制？
+2. $$K$$、$$V$$ 要被重读几遍？既然要重读，为什么还快？
 
    <details markdown="1"><summary>答案</summary>
 
-   $$N / B_r$$ 次（$$Q$$ 的每个行块各扫一遍全部 $$K, V$$）；$$B_r$$ 受 shared memory 与寄存器限制——$$B_r \times d$$ 的 $$Q$$ 块、累加器 $$O$$ 块与 $$K, V$$ 块都要放进片上，A100 上 128 是常见值。
+   $$N / B_r$$ 遍，$$Q$$ 的每一块都要从头扫到尾。快是因为重读大多在 L2 命中：同一个 head 的 block 挨着启动，同时在跑的只涉及几个 head，KV 放得进 L2。$$B_r$$ 越大重读越少，但它受寄存器和共享内存限制。
 
    </details>
 
-3. FlashAttention-2 相比 FA-1 改了什么让 Tensor Core 利用率从约 25–40% 到 50–70%？
+3. FlashAttention-2 比第一版多用上了 Tensor Core，改了哪几处？
 
    <details markdown="1"><summary>答案</summary>
 
-   循环顺序换成外层 $$Q$$ 块、内层 $$K, V$$ 块（累加器留在寄存器，减少 shared 读写与重缩放次数）；warp 之间按 $$Q$$ 的行切分而不是按 $$K$$ 切（去掉 warp 间归约）；减少非 matmul 的 FLOPs（重缩放只在最后做）。
+   - 外层循环换成 $$Q$$ 的块，$$O$$、$$m$$、$$l$$ 一直留在寄存器里，不再每步往返显存。
+   - warp 按 $$Q$$ 的行分，一行归一个 warp，softmax 不用跨 warp 同步。
+   - 按 $$Q$$ 的块切开之后 block 多了，序列少的时候也能填满 SM。
 
    </details>
 
-4. decode 阶段 batch 32、每条 8K 上下文、Llama-3-8B：一步读多少 KV cache？与权重比？时间下界多少（H100 3.35 TB/s）？
+4. decode，batch 32，每条上下文 8192，Llama-3-8B，H100（3.35 TB/s）：一步至少多久？
 
    <details markdown="1"><summary>答案</summary>
 
-   $$32 \times 8192 \times 128$$ KiB = 32 GiB，是权重 16 GB 的两倍；一步下界 (16 + 34) GB / 3.35 TB/s ≈ 15 ms——KV 已经是主要开销。
+   KV 是 $$32 \times 8192 \times 128$$ KiB = 32 GiB，也就是 34.4 GB。加上权重 15.0 GB，共 49.4 GB，除以 3.35 TB/s，约 **14.7 毫秒**。KV 占了七成。
 
    </details>
 
-5. PagedAttention 的分页 KV 改变了什么、没改变什么？decode kernel 为什么要沿序列 split-K？
+5. 一段的 $$(m, l, O)$$ 是 $$(2,\ 1.5,\ 10)$$，另一段是 $$(4,\ 2,\ 20)$$，$$O$$ 都已经归一化。合并后是多少？
 
    <details markdown="1"><summary>答案</summary>
 
-   改变：KV 以固定大小的 block 存放、kernel 通过 block table 查物理地址，消灭了预分配连续显存的碎片；不变：读的字节数一样多，仍是 memory-bound。batch 小、head 少时 block 数填不满 SM，把每个序列的 KV 切成多段并行读再归约（split-K），才能压满带宽。
+   $$m = 4$$。第一段的系数是 $$e^{2-4} = 0.1353$$，所以 $$l = 1.5 \times 0.1353 + 2 = 2.203$$。
+
+   $$O = (10 \times 1.5 \times 0.1353 + 20 \times 2) \div 2.203 = 42.03 \div 2.203 = 19.08$$。
 
    </details>
 
-[^q0]: $$N = 4096$$、$$d = 128$$、单 head BF16：标准实现要物化 $$S = QK^T$$ 与 $$P = \text{softmax}(S)$$，两个 $$N^2$$ 矩阵各写一次读一次，至少 128 MiB，加上 $$Q, K, V, O$$ 共约 **132 MiB**；FLOPs $$4N^2 d = 8.6$$ GFLOP，算术强度约 62，在 A100 上 memory-bound。FlashAttention 分块：$$Q$$ 读一次、$$O$$ 写一次各 1 MiB，$$K, V$$ 各被重读 $$N / B_r$$ 次（$$B_r = 128$$ 时 32 次），共约 **66 MiB**、实际因 L2 更少；$$S$$、$$P$$ 只存在于 shared / 寄存器，靠 online softmax 的 $$(m, l)$$ 逐块累加、最后一次重缩放——从 memory-bound 变成接近 compute-bound。详见[第二章](#二先算账标准-attention-读写多少-hbm)、[第三章](#三flashattention分块--online-softmax--不物化-s)。
-[^q1]: Llama-3-8B 每 token 的 KV 是 128 KiB，上下文 $$s$$ 时每步读 $$128\ \text{KiB} \times s$$，每读一个 K/V 元素只做 $$g$$（GQA 组大小，4）次 FLOP，彻底 memory-bound。这决定了：一步 decode 的时间下界 =（权重字节 + $$B \times s \times 128$$ KiB）/ 带宽——$$B \times s$$ 超过约 131k token 时 KV 流量超过权重，此后 decode 时间随上下文线性涨、与模型大小无关；所以 decode attention kernel 的目标是带宽利用率（split-K 沿序列并行填满 SM），PagedAttention 的分页只改地址计算不改字节数，KV 量化与 GQA / MLA（multi-head latent attention，把 KV 压成低秩隐向量的 attention） 才能减字节。详见[第五章](#五推理的两种形态prefill-与-decode)、[第六章](#六pagedattention分页-kv-cache-的-kernel-侧)。
+6. 把第八章的 Triton kernel 改成 `BLOCK_M=64`、`num_warps=4`，$$d = 128$$，在 A100 上结果对不对，速度会怎样？
+
+   <details markdown="1"><summary>答案</summary>
+
+   结果是对的。但 `BLOCK_M` 小于 head dim，编译器会按列分 warp，每个 tile 的 softmax 和 $$P$$ 都要经共享内存换手，同步从 2 次变成 9 次。$$K$$、$$V$$ 的重读也多了一倍。预计会变慢，慢多少要实测。
+
+   </details>
+
+[^q0]: 标准实现约 **132 MiB**：$$S$$、$$P$$ 各 32 MiB，都要写出去再读回来，共 128 MiB，加上 $$Q$$、$$K$$、$$V$$、$$O$$ 的 4 MiB。FlashAttention 约 **66 MiB**：$$Q$$、$$O$$ 各 1 MiB，$$K$$、$$V$$ 按 $$B_r = 128$$ 重读 32 遍，64 MiB。重读大多在 L2 命中，真正到显存的接近 4 MiB，瓶颈就从显存带宽变成了算力。详见[第二章](#二先算账时间花在搬中间结果上)和[第三章](#三flashattention中间结果只活一个-tile)。
+[^q1]: Llama-3-8B 每个 token 的 KV 是 128 KiB，上下文有 $$s$$ 个 token，每步就要读 $$128\ \text{KiB} \times s$$，4096 个是 512 MiB。每字节只算 $$g = 4$$ 次，远低于拐点 156，所以一步的时间下界就是（权重 + batch × $$s$$ × 128 KiB）除以带宽。batch × $$s$$ 超过约 11.4 万，读 KV 就比读权重还久。能做的只有两类：让字节变少（GQA、KV 量化，或者换成 MLA 这样的压缩结构），让带宽用满（切段）。分页只改地址，不改字节数。详见[第六章](#六prefill-与-decode同一个公式两种瓶颈)。
+[^q2]: 把 KV 沿序列切成几段，每段交给一个 block，各自算出 $$(m, l, O)$$，再用一个小 kernel 合并。能这样做，是因为两份 $$(m, l, O)$$ 换到同一个最大值之后可以直接相加。vLLM 手写的 v2 每 512 个 token 一段；现役的 `triton_unified_attention` 最多切 16 段，由 `reduce_segments` 合并。batch 1、8 个 KV head 时是 128 个 block，够 108 个 SM 分。详见[第七章](#七decode-怎样读分页的-kv)。
