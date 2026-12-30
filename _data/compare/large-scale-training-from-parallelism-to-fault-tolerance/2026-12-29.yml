@@ -1,0 +1,15 @@
+# 改前 / 改后 for /versions/large-scale-training-from-parallelism-to-fault-tolerance/2026-12-29/compare.html; format: _plugins/versions.rb
+# 改动逐条写在 PR 说明里，这里只记删掉和挪走的内容
+removed:
+  - item: "分章导读里复述正文的要点（11 节）"
+    status: 合并
+    to: "各篇正文与[《系列总结与自测》](/large-scale-training-series-recap-and-self-test.html)"
+    why: "导读只负责指路。"
+  - item: "三个框架合在一节的导读"
+    status: 合并
+    to: "总纲的 3、4、5、6 四节"
+    why: "一篇一节。"
+  - item: "straggler 与拖垮栅栏的慢线程（Java 提示块）"
+    status: 合并
+    to: "[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html)二.1"
+    why: "那一篇才讲慢卡。"

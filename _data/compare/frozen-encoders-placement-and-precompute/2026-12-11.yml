@@ -1,0 +1,32 @@
+# 改前 / 改后 for /versions/frozen-encoders-placement-and-precompute/2026-12-11/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 3 节：编码与加噪的代码"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "`FluxTrainer.forward_backward_step` 的前半段换成 `FluxModel.preprocess_inputs`。"
+    why: "v0.5.0 里编码和加噪归模型的预处理，前向和反向归通用引擎。"
+  - title: "第三章第 5 节：四种放法在两个时刻的显存"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "图从一个时刻改成两个时刻（VAE 编码时、DiT 反向开始时），加一张数字表。默认配置的峰值是编码那一刻的 33.9 GiB，反向开始时是 30.8 GiB。DiT 的常驻部分从 22.2 改为 16.6 GiB：这两个时刻梯度都还没有。"
+    why: "旧图没有画 VAE 多存的激活，还把梯度算进了反向刚开始的时刻；torchtitan 每步开头把梯度清成 `None`。"
+  - title: "第四章第 1 节：编码器分片的代码"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "代码换成 `FluxTrainer._parallelize_encoders`，章标题改成「torchtitan 怎样放编码器」；offload 开关改名为 `parallelism.fsdp_enable_cpu_offloading`。"
+    why: "`parallelize_encoders` 这个函数已删，逻辑搬进了训练器；行为不变。"
+  - title: "第五章第 4 节：VAE 漏关梯度的后果"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "「多存的激活活过整个反向」改为只在编码那一刻出现的尖峰，加一张三个时刻的表；写明 15.5 GiB 的算法与上游修复作者测的 17.5 GiB；整步峰值只高约 3 GiB。"
+    why: "编码结果在 `preprocess_inputs` 返回时就释放，不再和 DiT 的激活同时存在。"
+removed:
+  - item: "第四章：源码注释「CLIP 的计算与通信比低，不必用 FSDP」"
+    status: "删了"
+    why: "v0.5.0 里没有这条注释；理由改用本文算出来的两件事（token 数少、只省 0.2 GiB）。"
+  - item: "第三章第 5 节：四种放法共有的部分占 35 GiB"
+    status: "删了"
+    why: "重算后反向开始时共有的是 29.0 GiB（参数与 Adam 16.6、激活 10.4、临时收齐 2.0）。"
+  - item: "第七章：编码器 dtype 代码前的六行英文注释"
+    status: "删了"
+    why: "注释的意思已写在代码后面那句话里。"

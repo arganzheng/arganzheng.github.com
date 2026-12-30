@@ -1,0 +1,32 @@
+# 改前 / 改后 for /versions/multimodal-training-frameworks-compared/2026-12-14/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "torchtitan 的一步：流程图重画"
+    old: flow-old.webp
+    new: flow-new.webp
+    what: "原图里 FLUX 重写了四个函数；新图里只有两个橙色框是 FLUX 专有的：构建编码器与 `preprocess_inputs`，其余都是通用代码。第三章的正文、贴码与小结一起重写。"
+    why: "v0.5.0 把训练步收进 `TrainingEngine`，`parallelize_flux`、`forward_backward_step` 都没有了。"
+  - title: "三个配置对象"
+    old: obj-old.webp
+    new: obj-new.webp
+    what: "torchtitan 一框改了五格：模型、并行度的写法、batch 按 token 数、validator 与 checkpointer 都要自己配。副标题改成「命令行只选配方」。"
+    why: "旧图写的「命令行可覆盖任一字段」已不成立。"
+  - title: "选型表"
+    old: pick-old.webp
+    new: pick-new.webp
+    what: "torchtitan 的 EMA 改成有（默认关），代码行数 4,600 改成 4,200，版本号更新。"
+    why: "EMA 是选型的一条理由，旧结论会误导选择。"
+removed:
+  - item: "「不支持梯度累积，大于 1 直接报错」"
+    status: 删了
+    why: "v0.5.0 用通用训练步，梯度累积可用，见三、2。"
+  - item: "逐 block 的 `torch.compile`"
+    status: 合并
+    to: "三、3：标准训练器不编译模型，只能编译 loss"
+    why: "v0.5.0 的标准训练器不再编译模型。"
+  - item: "`batch_generator` 按图像 patch 计 token"
+    status: 删了
+    why: "方法已删除，token 数由配方的 `num_tokens_per_microbatch_per_dp_rank` 给出。"
+  - item: "「torchtitan 没有 EMA，要自己在 `train_step` 末尾加」"
+    status: 合并
+    to: "三、4：`optim.ema`，默认关"
+    why: "v0.5.0 已经内置。"

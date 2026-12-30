@@ -97,7 +97,7 @@
   },
   {
    "caption": "第 3 步（t = 26）：先提交 i–l，再取样。已完成的只有 e、f（提交步 2，跨度 2），够 2 个就取走；g、h 还在跑，训练器不等它们。",
-   "code": "if self._has_enough_samples(global_steps, partition_id, batch_size, sampleable_keys):",
+   "code": "if self._has_enough_samples(global_steps, partition_id, target_count, sampleable_keys):",
    "show": [
     "sub-il",
     "seg-il",

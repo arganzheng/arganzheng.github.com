@@ -1,0 +1,66 @@
+# 改前 / 改后 for /versions/fault-tolerance-and-elastic-training/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第一章第 5 节：四个环节的时间线图"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "「重启」一格里的进程内重启（秒级）换成作业内重启（分钟级）；「加载」一格去掉「第八篇」。"
+    why: "NVRx 0.7.1 没有进程内重启；作业内重启仍重建全部进程。"
+  - title: "第三章第 3 节：NCCL 超时之后发生什么"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "按新的 NCCL 后端重写：watchdog 每 1 秒检查，超时的 rank 自己写 Flight Recorder 文件，等 15 秒后 `abort()`。加流程图，变量表从五个减到三个。"
+    why: "PyTorch 2.16 删除了旧 NCCL 后端，HeartbeatMonitor 和它的变量都没有了；「把异常抛给主线程」也不再成立。"
+  - title: "第二章第 4 节：场景 C 重算"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "T_d 60 → 120 秒，T_r 30 → 180 秒；16K 卡有效训练时间 94.5% → 92.6%，1024 卡 98.9% → 98.7%。补三个假设的来历和代入算式。"
+    why: "30 秒来自已删除的进程内重启。作业内重启没有公布时延，只能写成假设。"
+  - title: "第四章第 4 节：重启的时间账与三条恢复路径"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "「省它的办法」一列去掉进程内重启，补「等调度器补节点」一行；时间轴图改用第二章场景 B、C 的假设值，合计约 21 分钟对约 10 分钟。"
+    why: "原图的回退量（2.2 分钟）与第二章的 τ 对不上，三条路径的时长也和场景表不是同一组数。"
+  - title: "第五章：由进程内重启改讲作业内重启"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "六步：发现故障 → 判断还能不能重启 → 终止 worker 组 → 健康检查 → rendezvous → 拉起新进程读 checkpoint。"
+    why: "NVRx 0.7.1 删除了 `inprocess`，现在可用的是 `ft_launcher` 的作业内重启。"
+  - title: "第五章第 4 节：热备节点怎样顶上坏节点"
+    new: c6-new.webp
+    what: "新增 store 键的数据结构图（三个时刻）和同一个例子的时序图。"
+    why: "只有流程图看不出「谁是几号」记在哪、什么时候改。"
+  - title: "第五章第 5–6 节：与 torchrun 的差别、T_r 的假设"
+    new: c7-new.webp
+    what: "新增九行对照表；把 300 秒和 180 秒拆开给出；进程内重启缩成一个提示块。"
+    why: "两种重启都重建全部进程，差别要逐项写清；180 秒必须说明是怎么假设出来的。"
+  - title: "第六章第 7 节：三种恢复方式的对照表"
+    old: c8-old.webp
+    new: c8-new.webp
+    what: "中间一列换成作业内重启；torchft 的检测时间补上副本间 all-reduce 超时。"
+    why: "原表按进程内重启写；hang 时要先等 all-reduce 超时，只写心跳 5 秒偏小。"
+  - title: "第九章第 4 节：torchtitan 的 SDCReplayer"
+    new: c10-new.webp
+    what: "新增一节：按步数把前向反向原样重跑，逐项比 hash；写明默认关闭、代价和抓不到的情况。"
+    why: "torchtitan 0.5.0 新增，补上了「数值上看不出异常」这类 SDC 的检测。"
+  - title: "第十章演练 4：torchft 两个副本组"
+    old: c9-old.webp
+    new: c9-new.webp
+    what: "命令改成 0.5.0 的 recipe 写法，加一个每步同步的 recipe；预期日志分四步，并注明没有实跑。"
+    why: "`--fault_tolerance.*` 参数的写法已经不用；自带 recipe 每 10 步才同步，看不到每步 quorum。"
+removed:
+  - item: "第五章第 2 节：`inprocess.Wrapper` 的组件清单、超时顺序与重启循环图"
+    status: 删了
+    why: "NVRx 0.7.1 删除了这个模块。它想省什么、难在哪里，留在第五章末尾的提示块里。"
+  - item: "第五章第 3 节：Megatron `inprocess_restart.py` 的装配细节、`NestedRestarter`"
+    status: 删了
+    why: "取不到 NVRx 模块时这段代码只发警告，不起作用；提示块写了这一点。"
+  - item: "第三章第 3 节：HeartbeatMonitor 与 `TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC` 等四个变量"
+    status: 删了
+    why: "旧 NCCL 后端的机制，PyTorch 2.16 里没有。"
+  - item: "第六章第 5 节：杀掉一个 torchtitan 实例再拉起的过程"
+    status: 合并
+    to: "/fault-tolerance-fast-recovery.html"
+    why: "和第十章演练 4 的预期日志重复，并入演练 4。"
+  - item: "第一章第 6 节与源码表：DeepSpeed `elasticity/`"
+    status: 删了
+    why: "DeepSpeed 0.20.4 删除了这个目录。"

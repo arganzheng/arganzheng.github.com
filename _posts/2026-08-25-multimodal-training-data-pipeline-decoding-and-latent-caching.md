@@ -6,10 +6,10 @@ subtitle: "Data Pipeline: Decoding, Preprocessing and Precomputed Latents"
 date: 2026-08-25
 tags: [Multimodal, VLM, Diffusion, DiT, Video Generation, Training, torchtitan, Megatron, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 torchtitan v0.3.0（2026-09-02）、Megatron-Bridge v0.7.1（2026-11-19）发布于本文日期之后。
+> **更新 @2026-12-29**：torchtitan 从 v0.3.0 更新到 v0.5.0，Megatron-Bridge 从 v0.7.1 更新到 v0.8.0，diffusers 从 v0.40.0 更新到 v0.44.0。torchtitan 的结论变了三处：流式数据默认按窗口打乱（第二章）；取数据改由一个后台线程做（第四章）；断点恢复后，裁剪与置空能复现（第八章）。Energon 换 DP 大小有离线重分工具（第八章）。
 
 [《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)把一步训练拆成数据、冻结编码、主干三段。这一篇讲第一段：一个样本从对象存储到 GPU，路上经过哪些处理、每一步放在哪。
 
@@ -18,7 +18,7 @@ LLM 训练的这一段几乎为零：文本在离线阶段分好词，写成 `.b
 | 在哪 | 样子 | 每样本字节 |
 |---|---|---:|
 | 对象存储里的 WebDataset 分片 | 一张 JPEG + 一行 caption | 约 105 KiB |
-| 数据加载进程交出来的 | float32 图像 $$[3, 256, 256]$$ + 两串 token | 约 773 KiB |
+| 数据加载器交出来的 | float32 图像 $$[3, 256, 256]$$ + 两串 token | 约 773 KiB |
 | 训练步在卡上算出来的 | latent $$[16, 32, 32]$$ + T5 嵌入 $$[512, 4096]$$ + CLIP 池化向量 | 约 4.03 MiB |
 | 预先算好存盘的 | 同上一行 | 约 4.03 MiB |
 
@@ -54,7 +54,7 @@ flowchart TB
         C5 -- "选了预先算好" --> C6
         C6 -- "存下来的是固定值" --> C7
     end
-    C8["<b>断点续训的数据状态（第八章）</b><br/>• torchtitan：按 DP rank 存迭代器状态<br/>• Energon：位置加缓冲区里的样本键<br/>• 两者都不允许改 DP 大小后恢复"]
+    C8["<b>断点续训的数据状态（第八章）</b><br/>• torchtitan：按 DP rank 存迭代器状态<br/>• Energon：位置加缓冲区里的样本键<br/>• 改了 DP 大小，两者都不能直接恢复"]
     C9["<b>三个框架的对照（第九章）</b><br/>• torchtitan、Megatron-Bridge、diffusers"]
     C4 -- "像素进了训练进程" --> C5
     C7 -- "管线定了，中断后怎样接上" --> C8
@@ -92,13 +92,13 @@ flowchart TB
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 样本怎样存 | LLM 训练里的数据<br/>WebDataset 的 tar 分片<br/>torchtitan 的流式读<br/>Energon 的索引与按样本区间分 worker |
-| 三 | 解码与预处理放在哪 | torchtitan 的 `_process_cc12m_image`<br/>一个样本在数据加载进程里的字节<br/>视频解码后的大小<br/>视频解码的三种放法 |
+| 二 | 样本怎样存 | LLM 训练里的数据<br/>WebDataset 的 tar 分片<br/>torchtitan 的流式读与窗口打乱<br/>Energon 的索引与按样本区间分 worker |
+| 三 | 解码与预处理放在哪 | torchtitan 的 `_process_cc12m_image`<br/>一个样本在数据加载器里的字节<br/>视频解码后的大小<br/>视频解码的三种放法 |
 | 四 | 数据加载进程要几个 | $$W \ge B \cdot t_\text{cpu} / t_\text{step}$$<br/>torchtitan 默认配置算一遍<br/>TP、CP 组里的重复读取<br/>练习：量出 $$t_\text{cpu}$$ |
 | 五 | 编码现算还是预先算好 | torchtitan 的 `preprocess_data`<br/>`prepare_dataset_wan.py`<br/>diffusers 的两种缓存<br/>省下的算力、显存与时间 |
 | 六 | 预先算好的存储账 | 图像与视频的每样本字节<br/>文本嵌入怎样少存<br/>训练时的读带宽 |
 | 七 | 随机增强与 CFG 置空 | 现算时每步变的随机量<br/>随机增强的四种做法<br/>空文本的嵌入<br/>缓存什么时候作废 |
-| 八 | 断点续训的数据状态 | LLM 的整数位置<br/>torchtitan 的迭代器状态<br/>Energon 的位置与缓冲区样本键<br/>恢复代价 |
+| 八 | 断点续训的数据状态 | LLM 的整数位置<br/>torchtitan 的迭代器状态与窗口重放<br/>Energon 的位置与缓冲区样本键<br/>换 DP 大小<br/>恢复代价 |
 | 九 | 三个框架的对照 | 存储格式、解码、编码、置空、数据状态 |
 | 十 | 本文小结 |  |
 | 十一 | 自测 | 6 道题 |
@@ -111,7 +111,7 @@ Table: 本文的章节安排
 
 ### 1. LLM 训练里的数据：离线分词后的整数
 
-[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html#六数据管线上存储与索引)讲过 Megatron 的做法，这里只复述最小集：
+[《训练数据管线》](/training-data-pipeline-sample-to-token.html#二从样本号到文档)讲过 Megatron 的做法，这里只复述最小集：
 
 - 文本离线分词一次，所有 token 首尾相接写进一个 `.bin`，`.idx` 记每篇文档的起点；
 - 训练时由一个整数 `consumed_train_samples` 加上预先算好的打乱下标，直接算出这一步该读 `.bin` 的哪一段；
@@ -144,38 +144,61 @@ Table: cc12m-wds 的分片与样本（样本数、分片数取自数据卡，大
 2. **没有索引时只能从头顺序读**：想读第 3000 个样本，要先把前 2999 个样本的字节读过去。顺序读对对象存储最友好（一个分片一次大块读取），代价是不能随机访问。
 3. **Energon 给每个 tar 配一个 `.tar.idx`**，里面是每个样本起点的字节偏移；`.nv-meta/` 目录里有每个分片的样本数（`.info.json`）、训练 / 验证 / 测试的切分（`split.yaml`）和样本类型（`dataset.yaml`）。有了偏移，读第 $$k$$ 个样本就是一次 `seek`。第八章的断点续训靠的就是它。
 
-### 3. torchtitan：按 rank 分分片、顺序流式读
+### 3. torchtitan：按 rank 分分片，流式读出后按窗口打乱
 
-torchtitan 的 flux 用 Hugging Face `datasets` 的流式模式读 cc12m-wds：
+torchtitan 的数据加载器建在 [Grain](https://github.com/google/grain) 上。Grain 是 Google 的数据加载库，把读取、打乱、处理、组 batch 写成一串首尾相接的迭代器。FLUX 用哪份数据、怎样处理，写在一份配置里：
 
-```python title="torchtitan/models/flux/flux_datasets.py：数据集的构造（v0.3.0，节选）"
-DATASETS = {
-    "cc12m-wds": DatasetConfig(
-        path="pixparse/cc12m-wds",
-        # !ref streaming
-        loader=lambda path: load_dataset(path, split="train", streaming=True),
-        sample_processor=_cc12m_wds_data_processor,
+```python title="torchtitan/models/flux/data.py：cc12m-wds 的配置（v0.5.0，节选）"
+    "cc12m-wds": SingleDatasetConfig(
+        # !ref streaming +3
+        source=HuggingFaceStreamingSource.Config(
+            path="pixparse/cc12m-wds",
+            split="train",
+        ),
+        processor=FluxSampleProcessor.Config(
+            data_processor=_cc12m_wds_data_processor,
+            prompt_dropout_prob=0.447,
+        ),
+        post_filters=(lambda sample: sample is not None,),
     ),
-}
+```
 
-class FluxDataset(IterableDataset, Stateful):
-    def __init__(self, dataset_name, dataset_path, tokenizer, prompt_dropout_prob,
-                 img_size, dp_rank=0, dp_world_size=1, infinite=False):
-        path, dataset_loader, data_processor = _validate_dataset(dataset_name, dataset_path)
-        ds = dataset_loader(path)
-        # !ref split
-        self._data = split_dataset_by_node(ds, dp_rank, dp_world_size)
+`HuggingFaceStreamingSource` 先按 rank 分好数据，再交给下面这段代码串起打乱与处理：
+
+```python title="torchtitan/components/data/dataset.py：SingleDatasetConfig._build_iter_dataset（v0.5.0，节选）"
+        if dataset_iteration_policy.shuffle:
+            # !ref window +4
+            dataset = grain.experimental.WindowShuffleIterDataset(
+                dataset,
+                window_size=dataset_iteration_policy.streaming_shuffle_buffer_size,
+                seed=dataset_iteration_policy.seed,
+            )
+        ...
+        if self.processor is not None:
+            # !ref rmap +3
+            dataset = dataset.random_map(
+                self.processor.build(context=context),
+                seed=dataset_iteration_policy.seed + dataset_iteration_policy.dp_rank,
+            )
+        for filter_fn in self.post_filters:
+            dataset = dataset.filter(filter_fn)
+        return dataset
 ```
 
 **说明**：
 
-1. [`streaming=True`](#streaming)：不下载整个数据集，边读边处理，一个样本读出来是一个 dict：`jpg` 已解成 `PIL.Image`，`txt` 是字符串。
-2. [`split_dataset_by_node`](#split)：按 DP rank 分数据。2176 个分片能被 DP 大小整除时（8、16、32、64 都行），每个 rank 拿到不重叠的 $$2176 / \text{dp}$$ 个分片；
-3. 整段代码没有 `shuffle`：每个 rank 按分片顺序、分片内按样本顺序读。cc12m 是网页抓取数据，同一分片里的样本来源相近，不打乱时一个 batch 里的图偏向同一批网站。
+1. **[流式读](#streaming)**：不下载整个数据集，边读边处理。一个样本读出来是一个 dict：`jpg` 已解成 `PIL.Image`，`txt` 是字符串。
+2. **按 DP rank 分分片**：`HuggingFaceStreamingSource` 里调用 `split_dataset_by_node`。2176 个分片能被 DP 大小整除时（8、16、32、64 都行），每个 rank 拿到不重叠的 $$2176 / \text{dp}$$ 个分片。
+3. **[按窗口打乱](#window)**：读满一个窗口的样本，窗口内打乱，全部交出后再读下一个窗口。打乱默认开着，窗口默认 1000 个样本，`flux_dev` 配方设成 128。
+4. **[处理一个样本](#rmap)**：`random_map` 给每个样本一个随机数发生器，裁剪与置空都用它。它的种子是 42 加 DP rank，第八章会用到这一点。
+
+**窗口打乱只在局部混合**。128 个样本是 4 个 batch（每卡每步 32 个），而一个分片约 5041 个样本：相邻 4 个 batch 的图仍来自同一个分片。cc12m 是网页抓取数据，同一分片里的样本来源相近时，单个 rank 的 batch 会偏；各 rank 读的是不同分片，合起来的全局 batch 混得更开一些。
+
+**窗口里放的是解码后的图**。JPEG 在流式读取时就解码了，一张 683 × 512 的图约 1 MiB，128 个约 128 MiB，1000 个约 1 GiB，每个 rank 各一份。
 
 ### 4. Energon：给每个 tar 建索引，按样本区间分给 worker
 
-Megatron-Bridge 的 Wan、FLUX 配方与 Qwen-VL 的 Energon 配方用 Megatron-Energon 读数据（Megatron-Bridge v0.7.1 的锁文件钉在 Energon 7.4.1）。拿到一个目录后，先跑一次 `energon prepare` 生成上图里的 `.tar.idx` 与 `.nv-meta/`。训练时它这样把数据分下去：
+Megatron-Bridge 的 Wan、FLUX 配方与 Qwen-VL 的 Energon 配方用 Megatron-Energon 读数据（Megatron-Bridge v0.8.0 的锁文件钉在 Energon 7.4.1）。拿到一个目录后，先跑一次 `energon prepare` 生成上图里的 `.tar.idx` 与 `.nv-meta/`。训练时它这样把数据分下去：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -203,16 +226,21 @@ flowchart TB
 ### 5. 小结
 
 - WebDataset 用 tar 分片存样本，顺序读快、不能随机访问；Energon 用 `.tar.idx` 补上了按样本偏移随机访问。
-- torchtitan 按 DP rank 分分片、不打乱；Energon 把全局样本区间平均分给所有 worker，slice 顺序、16 个 slice 交错读、shuffle 缓冲三层打乱。
+- torchtitan 按 DP rank 分分片，流式读出后在 128 个样本的窗口内打乱；Energon 把全局样本区间平均分给所有 worker，slice 顺序、16 个 slice 交错读、shuffle 缓冲三层打乱。
 
 ## 三、解码与预处理放在 CPU 还是 GPU
 
 ### 1. torchtitan 的图像预处理：丢弃、缩放、随机裁剪
 
-`FluxDataset` 每读出一个样本，就在数据加载进程里调用下面这个函数：
+第二章的 `random_map` 对每个样本调用 `FluxSampleProcessor`，图像部分是下面这个函数：
 
-```python title="torchtitan/models/flux/flux_datasets.py：_process_cc12m_image（v0.3.0，节选）"
-def _process_cc12m_image(img: PIL.Image.Image, output_size: int = 256):
+```python title="torchtitan/models/flux/data.py：_process_cc12m_image（v0.5.0，节选）"
+def _process_cc12m_image(
+    img: PIL.Image.Image,
+    output_size: int = 256,
+    *,
+    rng: np.random.Generator,
+) -> torch.Tensor | None:
     width, height = img.size
     # !ref drop +1
     if width < output_size or height < output_size:
@@ -223,7 +251,7 @@ def _process_cc12m_image(img: PIL.Image.Image, output_size: int = 256):
         new_width, new_height = math.ceil(output_size / height * width), output_size
         img = img.resize((new_width, new_height))
         # !ref crop +1
-        left = int(torch.randint(0, new_width - output_size + 1, (1,)).item())
+        left = int(rng.integers(0, new_width - output_size + 1))
         resized_img = img.crop((left, 0, left + output_size, output_size))
     else:
         ...  # 竖图：宽缩到 256，在高方向随机裁
@@ -238,14 +266,14 @@ def _process_cc12m_image(img: PIL.Image.Image, output_size: int = 256):
 
 拿一张 683 × 512 的横图走一遍（裁掉的构图与分桶的取舍在[《变长样本》](/variable-length-samples-bucketing-and-packing.html)）：
 
-1. [丢弃](#drop)：宽高都不小于 256，留下。短边小于 256 的图直接返回 `None`，`FluxDataset.__iter__` 打一条 warning 后读下一个，这一个样本的读取与 JPEG 解码白做了；
+1. [丢弃](#drop)：宽高都不小于 256，留下。短边小于 256 的图直接返回 `None`，`FluxSampleProcessor` 打一条 warning，后面的 `filter` 把它去掉，这一个样本的读取与 JPEG 解码白做了；
 2. [缩放](#resize)：短边 512 → 256，长边 $$\lceil 256 / 512 \times 683 \rceil = 342$$，得到 342 × 256；
 3. [随机裁剪](#crop)：左边界在 $$[0, 86]$$ 里均匀取一个整数，裁出 256 × 256。同一张图下一轮再读到，裁的位置不同——这是现算管线自带的数据增强；
 4. [转成张量](#tofloat)：HWC 转 CHW，归一化到 $$[-1, 1]$$，dtype 是 **float32**。
 
-T5 与 CLIP 的分词也在这个进程里：`FluxTokenizer` 用的是 `transformers` 的 `T5Tokenizer` 与 `CLIPTokenizer`（纯 Python 的慢速版本，不是 Rust 实现的 Fast 版本），补齐到 512 与 77 个 token。
+T5 与 CLIP 的分词也在这一步：`FluxTokenizer` 用 `transformers` 的 `T5Tokenizer` 与 `CLIPTokenizer`（transformers 5 里这两个类由 Rust 的 `tokenizers` 实现），补齐到 512 与 77 个 token。
 
-### 2. 一个样本在数据加载进程里的字节
+### 2. 一个样本在数据加载器里的字节
 
 | 阶段 | 形状与 dtype | 字节 |
 |---|---|---:|
@@ -256,11 +284,11 @@ T5 与 CLIP 的分词也在这个进程里：`FluxTokenizer` 用的是 `transfor
 | T5 token | $$[1, 512]$$ int64 | 4 KiB |
 | CLIP token | $$[1, 77]$$ int64 | 616 B |
 
-Table: 一个 cc12m 样本在 torchtitan 数据加载进程里的大小
+Table: 一个 cc12m 样本在 torchtitan 数据加载器里的大小
 
 **说明**：
 
-- 交给训练步的图像是 float32，比 uint8 大 4 倍。每卡每步 32 个样本，就是 24 MiB 要从 CPU 拷到 GPU；`pin_memory` 默认关，拷贝走可分页内存。256² 时这点量无所谓，换成视频就不是了（下一节）。
+- 交给训练步的图像是 float32，比 uint8 大 4 倍。每卡每步 32 个样本，就是 24 MiB 要从 CPU 拷到 GPU；torchtitan 没有给图像用固定内存，拷贝走可分页内存。256² 时这点量无所谓，换成视频就不是了（下一节）。
 - CPU 上最贵的是 JPEG 解码与缩放，字节最多的是 float32 的输出。在 GPU 上解码（nvJPEG）能把这两样都挪走，但 torchtitan 没有这么做：256² 训练里一步的 GPU 时间有几秒（第四章），CPU 的这点活盖得住。
 
 ### 3. 视频：一段 81 帧 720p 解码后 214 MiB
@@ -362,7 +390,7 @@ $$
 
 1. **$$W = 2$$ 时，每 2 步停 1 个 $$t_\text{step}$$**：两个 worker 同时开工、同时交出第 0、1 个 batch，GPU 连跑两步之后，第 2 个 batch 要到 $$2T_b$$ 时刻才好。利用率是 $$W\,t_\text{step} / T_b = 2/3$$，曲线上是「两步满、一步空」的锯齿。
 2. **$$W = 3$$ 时没有空档**：每过一个 $$t_\text{step}$$ 正好有一个 batch 做完。
-3. **预取只能盖住开头**：预取缓冲开局是满的，前几步看不出问题；产不够时缓冲迟早排空，之后就是上面的锯齿。所以看数据瓶颈要看稳定之后的每步数据等待时间——torchtitan 的 `batch_generator` 每步记一次 `data_loading_times`，就是这个量。
+3. **预取只能盖住开头**：预取缓冲开局是满的，前几步看不出问题；产不够时缓冲迟早排空，之后就是上面的锯齿。所以看数据瓶颈要看稳定之后的每步数据等待时间——torchtitan 的 `Trainer.microbatch_generator` 每取一个微批记一次 `data_loading_times`，就是这个量。
 
 ### 2. torchtitan 默认配置算一遍
 
@@ -381,7 +409,19 @@ Table: torchtitan 默认配置下一步的算量与时间（按公式估算）
 
 $$t_\text{cpu}$$ 要实测（本章第 4 节）。**假设**一张 cc12m 的图解码、缩放、裁剪、分词合计 10 ms，则 $$T_b = 0.32$$ s，$$W \ge 0.32 / 3.78 = 0.085$$，一个 worker 就够。
 
-但 torchtitan 的 `ParallelAwareDataloader.Config` 默认 `num_workers=0`：不开 worker 进程，`next(data_iterator)` 在训练进程里同步执行。CPU 发射完一步的 kernel 之后如果还领先 GPU，这 0.32 s 能藏在 GPU 执行的时间里；只要某处让 CPU 等 GPU（打日志时取 loss 的值、检查 NaN），它就直接加进步时间，约 8%。开一个 worker（`num_workers=1`）就把它移出了关键路径。
+torchtitan 没有 worker 数可调。它把整条数据管线放进训练进程的**一个后台线程**，提前备好 2 个微批（`num_prefetch_microbatches=2`），相当于 $$W$$ 固定为 1。0.085 离 1 还远，默认配置下够用。换成 CPU 更重的处理时，有两件事会让这一个线程跟不上：
+
+- **线程受 GIL 限制**。Pillow 的解码与缩放在 C 里执行，会释放 GIL；其余的 Python 代码要和训练主线程抢。源码的 TODO 写着 CPU 重的处理应当用多个进程，目前还没有做。
+- **填窗口是成批的**。每交出一个窗口，下一个微批要等整个新窗口读满、解码完，这段时间靠队列里的 2 个微批顶着，约 $$2 \times 3.78 = 7.6$$ s。按每张 10 ms 粗算：
+
+| 打乱窗口 | 填满一次 | 2 个微批能顶住吗 | 多久填一次 |
+|---:|---:|---|---:|
+| 128（`flux_dev` 配方） | 1.3 s | 能 | 约 4 步 |
+| 1000（默认值） | 10 s | 可能顶不住，GPU 要等 | 约 31 步 |
+
+Table: 打乱窗口大小与填窗口的时间（每张图 10 ms 是假设值）
+
+所以在 torchtitan 里看到步时间每隔几十步长一次，先看打乱窗口的大小。
 
 假设换成算得快的负载，同一个公式会给出完全不同的答案：
 
@@ -393,7 +433,7 @@ $$t_\text{cpu}$$ 要实测（本章第 4 节）。**假设**一张 cc12m 的图�
 
 LLM 训练里，Megatron 只让张量并行组的第一个 rank 读数据，再广播给组里其余 rank。Megatron-Bridge 的 Wan 训练步不是这样：
 
-```python title="megatron/bridge/diffusion/models/wan/wan_step.py：wan_data_step（v0.7.1，节选）"
+```python title="megatron/bridge/diffusion/models/wan/wan_step.py：wan_data_step（v0.8.0，节选）"
 def wan_data_step(qkv_format, dataloader_iter):
     # !ref next
     batch = next(dataloader_iter)
@@ -413,7 +453,7 @@ Wan 14B 配方是 TP 2 × CP 4，一台 8 卡节点正好一个 DP 副本：
 
 ### 4. 练习：量出 t_cpu
 
-下面的脚本对本地一个 cc12m-wds 分片，按 torchtitan 的 `_process_cc12m_image` 做同样的处理，量出每样本的 CPU 时间并代入公式。分片可以用 `huggingface-cli download pixparse/cc12m-wds cc12m-train-0000.tar --repo-type dataset --local-dir .` 取一个。
+下面的脚本对本地一个 cc12m-wds 分片，按 torchtitan 的 `_process_cc12m_image` 做同样的处理，量出每样本的 CPU 时间并代入公式。分片可以用 `hf download pixparse/cc12m-wds cc12m-train-0000.tar --repo-type dataset --local-dir .` 取一个。
 
 ```python title="measure_tcpu.py：量一个 cc12m 分片的每样本 CPU 时间并算 worker 数"
 import io
@@ -427,6 +467,8 @@ import torch
 from PIL import Image
 from transformers import CLIPTokenizer, T5Tokenizer
 
+rng = np.random.default_rng(42)
+
 
 def process(img, size=256):
     w, h = img.size
@@ -435,12 +477,12 @@ def process(img, size=256):
     if w >= h:
         nw, nh = math.ceil(size / h * w), size
         img = img.resize((nw, nh))
-        left = int(torch.randint(0, nw - size + 1, (1,)).item())
+        left = int(rng.integers(0, nw - size + 1))
         img = img.crop((left, 0, left + size, size))
     else:
         nw, nh = size, math.ceil(size / w * h)
         img = img.resize((nw, nh))
-        top = int(torch.randint(0, nh - size + 1, (1,)).item())
+        top = int(rng.integers(0, nh - size + 1))
         img = img.crop((0, top, size, top + size))
     img = img.convert("RGB")
     return torch.tensor(np.array(img).transpose((2, 0, 1))).float() / 255.0 * 2.0 - 1.0
@@ -479,22 +521,22 @@ if __name__ == "__main__":
 
 做这个练习时看三样东西：
 
-1. `t_cpu` 里分词占多少（把两行分词注释掉再跑一次）：慢速分词器在短 caption 上也有可观的开销；
+1. `t_cpu` 里分词占多少（把两行分词注释掉再跑一次），剩下的是 JPEG 解码与缩放；
 2. `dropped` 的比例：这部分样本的读与解码白做了，有效的 $$t_\text{cpu}$$ 要除以保留比例；
 3. 把 `t_step` 换成你自己训练任务的每步时间，看 $$W$$ 要几个。
 
 ### 5. 小结
 
 - 数据加载进程数由 $$W \ge B \cdot t_\text{cpu} / t_\text{step}$$ 决定；不够时 GPU 利用率周期性掉底，周期是 $$W$$ 步。
-- torchtitan 默认 `num_workers=0`，取数据在训练进程里同步做；Megatron-Bridge 的 Wan 配方每 rank 16 个 worker，TP、CP 组里每个 rank 各读一遍，内存是 $$W$$ 的主要上限。
+- torchtitan 用一个后台线程取数据、预取 2 个微批，没有 worker 数可调；Megatron-Bridge 的 Wan 配方每 rank 16 个 worker，TP、CP 组里每个 rank 各读一遍，内存是 $$W$$ 的主要上限。
 
 ## 五、编码每步现算还是预先算好
 
 ### 1. torchtitan：编码器住在训练卡上，每步现算
 
-`FluxTrainer.forward_backward_step` 拿到数据加载进程交来的图像和 token，第一件事是调 `preprocess_data`：
+数据加载器交出图像和 token 之后，`FluxModel.preprocess_inputs` 第一件事是调 `preprocess_data`：
 
-```python title="torchtitan/models/flux/utils.py：preprocess_data（v0.3.0，节选）"
+```python title="torchtitan/models/flux/utils.py：preprocess_data（v0.5.0，节选）"
 def preprocess_data(device, dtype, *, autoencoder, clip_encoder, t5_encoder, batch):
     clip_tokens = batch["clip"].squeeze(1).to(device=device, dtype=torch.int)
     t5_tokens = batch["t5"].squeeze(1).to(device=device, dtype=torch.int)
@@ -519,13 +561,13 @@ def preprocess_data(device, dtype, *, autoencoder, clip_encoder, t5_encoder, bat
 
 1. [CLIP](#clip) 取的是 `pooler_output`，每样本一个 768 维向量；[T5](#t5) 取 `last_hidden_state`，每样本 $$[512, 4096]$$。T5 的调用传的是 `attention_mask=None`，补齐用的 pad 位置也参与 attention，输出不是零。
 2. [VAE 编码](#vae)的最后一层是 `DiagonalGaussian`，默认 `sample=True`：输出 `mean + std * randn_like(mean)`，同一张图每次编码出来的 latent 都略有不同。
-3. 三个编码器常驻每张卡。T5-XXL 约 4.7B 参数、bf16 约 9 GiB，用 FSDP 按 block 分片；CLIP 文本编码器不分片（源码注释：它的计算与通信比太低）；VAE 每卡一份。放法的账在[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)。
+3. 三个编码器常驻每张卡。T5-XXL 约 4.7B 参数、bf16 约 9 GiB，用 FSDP 按 block 分片；CLIP 文本编码器只有约 0.23 GiB，不分片；VAE 每卡一份。放法的账在[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)。
 
 ### 2. Megatron-Bridge 的 Wan：离线算一遍写成分片
 
 `examples/models/wan/prepare_dataset/prepare_dataset_wan.py` 用 `torch.distributed.run` 在多卡上并行跑，每个 rank 处理 `metadata_list[rank::world_size]`，写自己的一串分片：
 
-```python title="examples/models/wan/prepare_dataset/prepare_dataset_wan.py：文本与视频的编码和写分片（v0.7.1，节选）"
+```python title="examples/models/wan/prepare_dataset/prepare_dataset_wan.py：文本与视频的编码和写分片（v0.8.0，节选）"
 def _encode_text(tokenizer, text_encoder, device, caption, max_sequence_length=226):
     inputs = tokenizer(prompt_clean(caption), max_length=max_sequence_length,
                        padding="max_length", truncation=True, return_tensors="pt",
@@ -574,7 +616,7 @@ diffusers 的训练脚本里有两种预先算好的写法，正好代表两个�
 
 **写法一：整个数据集算一遍，落到 `datasets` 的磁盘缓存。** `examples/text_to_image/train_text_to_image_sdxl.py` 在训练前用 `dataset.map` 把文本嵌入和 VAE latent 都算出来：
 
-```python title="examples/text_to_image/train_text_to_image_sdxl.py：训练前算文本嵌入与 latent（v0.40.0，节选）"
+```python title="examples/text_to_image/train_text_to_image_sdxl.py：训练前算文本嵌入与 latent（v0.44.0，节选）"
     with accelerator.main_process_first():
         from datasets.fingerprint import Hasher
 
@@ -603,7 +645,7 @@ diffusers 的训练脚本里有两种预先算好的写法，正好代表两个�
 | 省下的 | 多少 | 条件 |
 |---|---|---|
 | 训练卡上的编码算力 | 编码占一步时间的 $$13.6 / 118 = 12\%$$；1024² 时编码的算力不到 5% | 数据要被用不止一次才是真省（见下） |
-| 训练卡上的显存 | T5-XXL 约 9 GiB（FSDP 分 8 卡时每卡常驻约 1.35 GiB）、CLIP 约 0.23 GiB、VAE 约 0.16 GiB | 总是省 |
+| 训练卡上的显存 | T5-XXL 约 9 GiB（FSDP 分 8 卡时每卡常驻约 1.35 GiB）、CLIP 约 0.23 GiB、VAE 约 0.16 GiB；还省掉 VAE 编码那一刻约 15 GiB 的瞬时峰值（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)） | 总是省 |
 | 每步的墙钟时间 | 约 0.44 s / 3.78 s；还省掉 T5 每步的 FSDP all-gather | 总是省 |
 | 训练进程的 CPU | JPEG 解码、缩放、分词都没了，worker 只读张量 | 总是省 |
 
@@ -706,11 +748,11 @@ torchtitan 的 FLUX 训练里，一个样本每次被读到都会重新抽这几
 
 | 随机量 | 在哪抽 | 预先算好之后 |
 |---|---|---|
-| 裁剪位置 | 数据加载进程，`_process_cc12m_image` 的 `torch.randint` | 被固定在编码那一次 |
+| 裁剪位置 | 数据加载器，`_process_cc12m_image` 的 `rng.integers` | 被固定在编码那一次 |
 | VAE 后验的采样 | 训练卡上，`DiagonalGaussian` 的 `randn_like` | 存均值则没有了，存一次采样则固定 |
-| T5 / CLIP 是否置空 | 数据加载进程，`torch.rand(1) < 0.447` | 取决于在哪一步决定（第 3 节） |
-| 时间步 $$t$$ | 训练卡上，`torch.rand((bsz,))` | 不受影响 |
-| 噪声 $$\epsilon$$ | 训练卡上，`torch.randn_like(labels)` | 不受影响 |
+| T5 / CLIP 是否置空 | 数据加载器，`rng.random() < 0.447` | 取决于在哪一步决定（第 3 节） |
+| 时间步 $$t$$ | 训练卡上，`torch.rand((batch_size,))` | 不受影响 |
+| 噪声 $$\epsilon$$ | 训练卡上，`torch.randn_like(image_encodings)` | 不受影响 |
 
 Table: torchtitan FLUX 训练里每步重新抽的随机量
 
@@ -744,7 +786,7 @@ Table: torchtitan FLUX 训练里每步重新抽的随机量
 
 | 框架 | 在哪决定置空 | 换成什么 | 每轮重新抽吗 |
 |---|---|---|---|
-| torchtitan（每步现算） | 数据加载进程，T5、CLIP 各自以 0.447 的概率 | `tokenizer.encode("")` 的 token，过编码器后是空文本的嵌入 | 是 |
+| torchtitan（每步现算） | 数据加载器，T5、CLIP 各自以 0.447 的概率 | `tokenizer.encode("")` 的 token，过编码器后是空文本的嵌入 | 是 |
 | diffusers SDXL 脚本（预先算好） | `map` 时，以 `--proportion_empty_prompts` 的概率 | caption 换成 `""` 再编码 | 否：同一批样本永远是空文本 |
 | Megatron-Bridge 的 FLUX | 训练步的适配器，`cfg_dropout_prob` | `torch.zeros_like`，全零张量 | 是；但 FLUX 训练步传的是 `cfg_dropout_prob=0.0` |
 | Megatron-Bridge 的 Wan | 不做 | — | — |
@@ -784,39 +826,52 @@ diffusers 用 `Hasher.hash((vae_path, args))` 当 VAE 缓存的键，把「什�
 
 ### 1. LLM：位置是一个整数
 
-[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html#七数据管线下加载与恢复)讲过：Megatron 的 GPT 数据集里，打乱下标是用固定种子预先算好的数组，「读到哪」就是 `consumed_train_samples` 这一个整数，随 checkpoint 存下。恢复时采样器从这个整数往后数；改 DP 大小也行，因为每个 rank 拿哪些样本是由这个整数现算出来的。
+[《训练数据管线》](/training-data-pipeline-sample-to-token.html#六怎样精确恢复)讲过：Megatron 的 GPT 数据集里，打乱下标是用固定种子预先算好的数组，「读到哪」就是 `consumed_train_samples` 这一个整数，随 checkpoint 存下。恢复时采样器从这个整数往后数；改 DP 大小也行，因为每个 rank 拿哪些样本是由这个整数现算出来的。
 
-流式读取的 WebDataset 没有这样的全局下标数组。「读到哪」分散在每个 rank、每个 worker 手里，而且打乱用的缓冲区里还有读出来、没交出去的样本。
+流式读取的 WebDataset 没有这样的全局下标数组。「读到哪」分散在每个 rank、每个 worker 手里，而且打乱用的窗口或缓冲区里还有读出来、没交出去的样本。
 
-### 2. torchtitan：按 DP rank 存迭代器状态
+### 2. torchtitan：存窗口的起点，恢复时重放一遍
 
-```python title="torchtitan/components/dataloader.py：ParallelAwareDataloader 的状态（v0.3.0，节选）"
+```python title="torchtitan/components/data/loader.py：GrainDataLoader 的状态（v0.5.0，节选）"
     def state_dict(self) -> dict[str, Any]:
         return {
+            "version": 1,
+            "dp_world_size": self._dp_world_size,
             # !ref per-rank
-            self._rank_id: pickle.dumps(super().state_dict()),
-            "world_size": self.dp_world_size,
+            self._rank_id: self._iterator.get_state(),
         }
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         ...
         # !ref same-dp +3
-        assert self.dp_world_size == state_dict["world_size"], (
-            "dp_degree is inconsistent before and after checkpoint, "
-            "dataloader resharding is not supported yet."
-        )
-        super().load_state_dict(pickle.loads(state_dict[self._rank_id]))
+        if state_dict["dp_world_size"] != self._dp_world_size:
+            raise ValueError(
+                "cannot resume after changing the effective data-parallel degree"
+            )
+        ...
+            self._iterator.set_state(state_dict[self._rank_id])
 ```
+
+[每个 DP rank 一个键](#per-rank)（`dp_rank_0`、`dp_rank_1`…），值是整串 Grain 迭代器的状态。其中与窗口打乱、逐样本处理有关的是四个数。窗口里的样本不用存：窗口的内容由起点决定，打乱的顺序由种子决定，恢复时重放一遍就得到同一个窗口。把窗口缩小到 4 个样本看：
+
+![窗口打乱怎样从 checkpoint 恢复](/img/in-post/multimodal-training-data-pipeline-decoding-and-latent-caching-window-resume.svg)
 
 **说明**：
 
-1. [每个 DP rank 一个键](#per-rank)（`dp_rank_0`、`dp_rank_1`…），值是 `torchdata` 的 `StatefulDataLoader` 状态，里面是数据集自己的 `state_dict`。cc12m-wds 走流式模式，存的是 Hugging Face `IterableDataset` 的状态：读到第几个分片、分片里第几个样本。这个状态进 DCP checkpoint 的 `dataloader` 键。
-2. [DP 大小必须不变](#same-dp)：分片是按 DP 大小分给各 rank 的，换了 DP 大小，各 rank 的分片集合全变，旧的位置没有意义。
-3. 随机裁剪与 CFG 置空用的是 torch 的全局 RNG，checkpoint 里没有 RNG 状态：恢复后同一个样本的裁剪框、置空与否和不中断时不同。统计上无所谓，逐步复现做不到。
+1. **存下的四个数**：窗口起点（流里读到哪，这里是 4）、第几个窗口（`window_index`）、窗口里已交出几个（`pos_in_window`）、`random_map` 处理过几个样本（`index_for_rng`）。
+2. **恢复时**：回到窗口起点重读 4、5、6、7，用「种子 + 窗口号」打乱出同样的 6、4、7、5，丢掉已交出的 6、4，从 7 接着交。代价是多读、多解码最多一个窗口的图。
+3. **裁剪与置空能复现**：`random_map` 每处理一个样本，都用（种子，样本序号）重设随机数发生器。样本 7 在不中断时是第 6 个，恢复后仍是第 6 个，裁剪框、是否置空都相同。
+4. **预取的微批不会丢**：后台线程把微批和取它时的状态一起放进队列，存下的是最后一个已交给训练的微批的状态；队列里还没用的 2 个恢复后重做。
+
+**不能复现的是训练卡上的随机量**。VAE 后验的采样、噪声、时间步用的是 torch 全局 RNG，它的状态不进 checkpoint，恢复后抽到的值和不中断时不同。统计上无所谓，要逐步对比 loss 时要记得这一点。
+
+[DP 大小必须不变](#same-dp)：分片是按 DP 大小分给各 rank 的，换了 DP 大小，各 rank 的分片集合全变，旧的位置没有意义，这时抛 `ValueError`。
+
+`flux_dev` 配方没有配 checkpoint（`checkpointer=None`），要断点续训得在自己的配方里加上。
 
 ### 3. Energon：位置加缓冲区里的样本键
 
-Energon 的状态多了缓冲区。两者的结构：
+Energon 的 shuffle 缓冲是随取随补的：每取走一个就补进一个，缓冲里的样本来自先后很远的位置，没有「窗口起点」可以重放，所以要把缓冲里有哪些样本记下来。两者的结构：
 
 ![torchtitan 与 Energon 存进 checkpoint 的数据加载器状态](/img/in-post/multimodal-training-data-pipeline-decoding-and-latent-caching-resume-state.svg)
 
@@ -847,23 +902,51 @@ flowchart TB
 
 - 保存时只让 TP、PP、CP 都为 0 的 rank 写，因为同一个 DP 副本里各 rank 的数据流相同（第四章第 3 节）；恢复时每个 rank 都要加载，因为它们各有一个加载器。
 - `dataset.dataloader_save` 不设时默认就是 `checkpoint.save` 下的 `energon/` 子目录，不用额外配置。
-- 改 DP 大小会被拒绝，理由写在报错里：「Resuming would silently change the training data order」。
+- 改了 DP 大小会被拒绝，理由写在报错里：「Resuming would silently change the training data order」。要换，先离线重分（本章第 4 节）。
 
 > [!NOTE] Java 经验参照：Kafka 消费者的 offset
 >
-> 对得上的部分：按分区记位置。Energon 按 worker 记 slice 与偏移，相当于每个分区一个 offset；torchtitan 按 DP rank 记分片与样本序号，也是一样的思路。改分区数（改 DP 大小）之后旧 offset 不能直接用，这一点也一样。
+> 对得上的部分：按分区记位置。Energon 按 worker 记 slice 与偏移，相当于每个分区一个 offset；torchtitan 按 DP rank 记窗口起点，也是一样的思路。改分区数（改 DP 大小）之后旧 offset 不能直接用，这一点也一样。
 >
 > 对不上的部分：Kafka 消费者提交的是「处理完的位置」，重启后从那里重新拉，拉过没处理的记录不用另存。Energon 的 shuffle 缓冲让「从磁盘读到哪」和「交给训练到哪」分开了，中间那一百多个样本要单独记下键，恢复时重读。
 
-### 4. 两种状态的恢复代价
+### 4. 换 DP 大小：Energon 的离线重分
 
-| | torchtitan（HF 流式） | Energon |
+任务从 16 个 DP 副本缩到 8 个时，torchtitan 没有办法接着原来的位置读。Energon 7.4.1 自带一个离线命令，把各 rank 的 worker 状态重新分组：
+
+```bash
+# 示意：16 个 DP rank × 16 个 worker → 8 个 DP rank × 32 个 worker
+energon checkpoint redist --new-world-size 8 \
+    energon/iter_N/train_dataloader_dprank*.pt  new/energon/iter_N/
+```
+
+| | 原来 | 重分之后 |
+|---|---:|---:|
+| DP 副本数 | 16 | 8 |
+| 每 rank 的 worker 数 | 16 | 32 |
+| 全局 worker 数 | 256 | 256 |
+
+Table: 重分前后的 worker 数（示意）
+
+**说明**：
+
+1. **能重分，是因为样本区间跟着全局 worker 走**（第二章第 4 节）：256 个 worker 的状态原封不动，只是换了归哪个 rank 管。所以全局 worker 数必须能被新的 DP 大小整除，训练配置里的 `num_workers` 也要跟着改成 32。
+2. **输出目录里只能有新文件**：Megatron-Bridge 恢复时数文件个数，新旧混在一起会对不上。
+3. 从源码看，这个命令认得 Megatron-Bridge 写的文件（外层的 `dataloader_state_dict` 键和 `train_dataloader_dprank000.pt` 这样的编号都保留）；本文没有实际运行过，用之前先拿小数据集试一遍。
+
+> [!NOTE] Energon 8.0.0 的逻辑 worker
+>
+> Energon 8.0.0 可以在训练开始时用 `WorkerConfig(logical_workers=…)` 固定一个逻辑 worker 数，状态按逻辑 rank 保存；之后换 rank 数或 worker 数，只要新的 worker 总数是逻辑 worker 数的整数倍，就能直接恢复，不用离线重分。7.x 存的 checkpoint 不能用 8.0.0 恢复。Megatron-Bridge v0.8.0 锁定的仍是 7.4.1，没有用上它。
+
+### 5. 两种状态的恢复代价
+
+| | torchtitan（HF 流式 + Grain） | Energon |
 |---|---|---|
-| 位置的粒度 | 分片号 + 分片内样本序号 | 每个活动 slice 的全局样本偏移 |
-| 回到位置 | 没有索引：从分片开头读到断点 | 按 `.tar.idx` 直接 `seek` |
-| 缓冲区 | 不打乱，没有缓冲 | 按键重读 shuffle 与打包缓冲里的样本 |
-| 改 DP 大小 | 断言失败 | `RuntimeError` |
-| RNG | 不存，恢复后裁剪与置空不同 | 按样本重设种子，逐样本相同 |
+| 位置的粒度 | 窗口起点（分片号 + 分片内样本序号）+ 窗口内第几个 | 每个活动 slice 的全局样本偏移 |
+| 回到位置 | 没有索引：从分片开头读到窗口起点 | 按 `.tar.idx` 直接 `seek` |
+| 打乱的缓冲 | 重读整个窗口，用同一个种子再打乱 | 按键重读 shuffle 与打包缓冲里的样本 |
+| 改 DP 大小 | `ValueError`，没有重分工具 | 直接恢复报 `RuntimeError`；可先用 `energon checkpoint redist` 离线重分 |
+| 裁剪、置空等逐样本的随机 | 由（种子，样本序号）决定，逐样本相同 | 按样本重设种子，逐样本相同 |
 
 Table: torchtitan 与 Energon 恢复数据位置的代价
 
@@ -872,23 +955,24 @@ Table: torchtitan 与 Energon 恢复数据位置的代价
 - **分片越大，没有索引的恢复越慢**。cc12m 的分片 518 MiB，从头读到中间几百 MiB，无所谓。`prepare_dataset_wan.py` 的 `--shard_maxcount` 默认 10,000：720p 的样本 11 MiB 时一个分片约 107 GiB，没有索引的话恢复一次平均要读几十 GiB——这就是视频数据要先 `energon prepare` 建索引的原因之一。
 - **有索引也要重填缓冲区**：Wan 配方每个 worker 最多 300 个缓冲样本（shuffle 100、打包 200），恢复时都要重读并重跑 `encode_sample`。这与冷启动时填满缓冲的读量相同，是一次性的。
 
-### 5. 小结
+### 6. 小结
 
-- LLM 的数据位置是一个整数；流式读取的多模态数据，位置是每个 rank、每个 worker 的迭代器状态，打乱时还要加上缓冲区里样本的键。
-- torchtitan 按 DP rank 存 `StatefulDataLoader` 的状态、不存 RNG；Energon 存位置与缓冲区的键、恢复时按样本重设种子，要求 task encoder 对每个样本确定。两者都不允许改 DP 大小后恢复。
+- LLM 的数据位置是一个整数；流式读取的多模态数据，位置是每个 rank、每个 worker 的迭代器状态，还要能还原打乱到一半的窗口或缓冲。
+- torchtitan 存窗口起点与窗口内的位置，恢复时重读窗口、用同一个种子打乱；Energon 存位置与缓冲区的键，恢复时按键重读。两者的逐样本随机都能复现，torchtitan 训练卡上的噪声与时间步不能。
+- 改了 DP 大小，两者都不能直接恢复；Energon 可以先离线重分。
 
 ## 九、三个框架的对照
 
-| | torchtitan v0.3.0（FLUX） | Megatron-Bridge v0.7.1（Wan） | diffusers v0.40.0（训练脚本） |
+| | torchtitan v0.5.0（FLUX） | Megatron-Bridge v0.8.0（Wan） | diffusers v0.44.0（训练脚本） |
 |---|---|---|---|
 | 存储格式 | WebDataset，HF `datasets` 流式读 | WebDataset + Energon 索引（`.tar.idx`、`.nv-meta/`） | HF `datasets`（图像文件夹或 Hub 数据集） |
-| 分给各 rank | 按 DP rank 分分片，不打乱 | 全局样本区间分给全局 worker；slice 顺序、16 个 slice 交错读、shuffle 缓冲三层打乱 | `accelerate` 的分布式采样器，`shuffle=True` |
-| 解码与预处理 | CPU 数据加载进程：丢弃短边 < 256、短边缩放、随机裁剪 | 离线：OpenCV 逐帧解码、缩放、默认居中裁剪 | CPU：缩放、随机或居中裁剪、随机翻转 |
-| 数据加载进程 | 默认 `num_workers=0` | 每 rank 16 个；TP、CP 组里每个 rank 各读一遍 | 命令行参数 `--dataloader_num_workers` |
+| 分给各 rank | 按 DP rank 分分片，128 个样本的窗口内打乱 | 全局样本区间分给全局 worker；slice 顺序、16 个 slice 交错读、shuffle 缓冲三层打乱 | `accelerate` 的分布式采样器，`shuffle=True` |
+| 解码与预处理 | CPU：丢弃短边 < 256、短边缩放、随机裁剪 | 离线：OpenCV 逐帧解码、缩放、默认居中裁剪 | CPU：缩放、随机或居中裁剪、随机翻转 |
+| 数据加载进程 | 一个后台线程，预取 2 个微批 | 每 rank 16 个；TP、CP 组里每个 rank 各读一遍 | 命令行参数 `--dataloader_num_workers` |
 | 冻结编码 | 每步在训练卡上现算（T5 FSDP 分片） | 离线算好；训练时只读 | 现算；SDXL 脚本可整集预先算好，`--cache_latents` 只缓存 latent 分布 |
 | VAE 随机性 | 每步重新采样 | 默认存均值 | `--cache_latents` 存分布，每步采样 |
-| CFG 置空 | 数据加载进程里换成空文本的 token，各编码器 0.447 | 不做 | SDXL 脚本在预先算好时决定，之后固定 |
-| 数据状态 | 每 DP rank 一份 `StatefulDataLoader` 状态，进 DCP | `energon/iter_N/` 下每 DP rank 一个文件 | SDXL 脚本按步数算出从第几轮开始，那一轮从头读 |
+| CFG 置空 | 数据加载器里换成空文本的 token，各编码器 0.447 | 不做 | SDXL 脚本在预先算好时决定，之后固定 |
+| 数据状态 | 每 DP rank 一份 Grain 迭代器状态，进 DCP | `energon/iter_N/` 下每 DP rank 一个文件 | SDXL 脚本按步数算出从第几轮开始，那一轮从头读 |
 
 Table: 三个框架的数据管线对照
 
@@ -896,13 +980,13 @@ Table: 三个框架的数据管线对照
 
 ## 十、本文小结
 
-1. **WebDataset 用 tar 分片存样本**，顺序读快、不能随机访问；Energon 给每个 tar 建 `.tar.idx` 字节偏移索引，补上了随机访问。torchtitan 按 DP rank 分 cc12m-wds 的 2176 个分片、不打乱；Energon 把全局样本区间分给全局 worker，三层打乱。
+1. **WebDataset 用 tar 分片存样本**，顺序读快、不能随机访问；Energon 给每个 tar 建 `.tar.idx` 字节偏移索引，补上了随机访问。torchtitan 按 DP rank 分 cc12m-wds 的 2176 个分片，在 128 个样本的窗口内打乱；Energon 把全局样本区间分给全局 worker，三层打乱。
 2. **图像在 CPU 上预处理**：torchtitan 丢掉短边小于 256 的图，短边缩放到 256 后随机裁成方块，交出 float32 的 768 KiB。**81 帧 720p 视频解码后 213.6 MiB**，VAE 编码后 9.23 MiB；冻结编码器又不要每轮重新随机时，视频的解码与编码放到离线。
-3. **数据加载进程数** $$W \ge B \cdot t_\text{cpu} / t_\text{step}$$，不够时 GPU 利用率每 $$W$$ 步掉一次底。torchtitan 默认 `num_workers=0`；Megatron-Bridge 的 Wan 在 TP、CP 组里每个 rank 各读一遍，内存是主要上限。
+3. **数据加载进程数** $$W \ge B \cdot t_\text{cpu} / t_\text{step}$$，不够时 GPU 利用率每 $$W$$ 步掉一次底。torchtitan 只有一个后台线程；Megatron-Bridge 的 Wan 在 TP、CP 组里每个 rank 各读一遍，内存是主要上限。
 4. **预先算好总是省显存和每步时间**（256² 时 T5-XXL 的 9 GiB 与每步约 0.44 s）；**算力只在数据被用一次以上时才省**，`flux_dev` 配方训 0.7 轮，预先算好全集反而多花约 12 GPU·h。
 5. **图像预先算好后存储几乎全是文本嵌入**：256² 时 T5 嵌入 4 MiB 是 latent 的 128 倍，每样本是原始数据的 39 倍，cc12m 全集 42 TiB，读带宽涨 45 倍。视频相反，latent 占大头，每样本 11 MiB，比解码后的像素小 19 倍。
 6. **预先算好不影响时间步与噪声**；裁剪位置、VAE 采样、置空会被固定，可以存分布、每样本存几份 latent（图像上几乎免费）、在 latent 上近似增强。**CFG 置空存一份空文本的嵌入、加载时按概率替换**，与现算等价；全零张量不是空文本的嵌入。
-7. **断点续训**：LLM 的位置是一个整数；torchtitan 按 DP rank 存迭代器状态、不存 RNG；Energon 存位置加缓冲区里的样本键，恢复时重读并按样本重设种子。两者都不允许改 DP 大小。
+7. **断点续训**：LLM 的位置是一个整数；torchtitan 按 DP rank 存窗口起点与窗口内的位置，恢复时重放窗口，裁剪与置空都能复现；Energon 存位置加缓冲区里的样本键，恢复时重读并按样本重设种子。改了 DP 大小，两者都不能直接恢复；Energon 自带离线重分工具。
 
 ## 十一、自测
 
@@ -936,17 +1020,17 @@ Table: 三个框架的数据管线对照
    把 T5 与 CLIP 对 `""` 的输出各算一次存一份（约 4 MiB，全数据集共用），数据加载进程对每个样本的 T5、CLIP 嵌入各以 0.447 的概率独立换成它，两个都换的概率是 20%。因为编码器对 `""` 的输出是确定的，这与现算逐位相同。全零张量不行：空文本的 T5 嵌入不是零，推理时的无条件分支喂的是空文本的嵌入，训练时用全零等于训练了一个推理时用不上的条件。详见[第七章](#七随机增强与-cfg-置空在预先算好之后)。
    </details>
 
-6. 一个 Megatron-Bridge 的 Wan 训练任务在 16 个 DP 副本上存了 checkpoint，想换成 8 个 DP 副本接着训，会发生什么？为什么不让这样做？
+6. 一个 Megatron-Bridge 的 Wan 训练任务在 16 个 DP 副本上存了 checkpoint，想换成 8 个 DP 副本接着训，会发生什么？为什么不让这样做？要换该怎么办？
 
    <details markdown="1"><summary>答案</summary>
-   `energon/iter_N/` 下有 16 个 `train_dataloader_dprank*.pt`，当前 DP 大小是 8，`maybe_load_dataloader_state` 抛 `RuntimeError`。每个文件记的是那个 DP rank 的 worker 各自的样本区间、slice 顺序与缓冲区样本键，而样本区间是按「worker 数 × DP 大小」切的；换了 DP 大小，区间全变，硬套旧状态会让训练数据的顺序静默改变（重复或遗漏样本）。详见[第八章](#八断点续训的数据状态)。
+   `energon/iter_N/` 下有 16 个 `train_dataloader_dprank*.pt`，当前 DP 大小是 8，`maybe_load_dataloader_state` 抛 `RuntimeError`。每个文件记的是那个 DP rank 的 worker 各自的样本区间、slice 顺序与缓冲区样本键，而样本区间是按「worker 数 × DP 大小」切的；换了 DP 大小，区间全变，硬套旧状态会让训练数据的顺序静默改变（重复或遗漏样本）。要换，先用 `energon checkpoint redist --new-world-size 8` 离线重分，并把每 rank 的 `num_workers` 从 16 改成 32，让全局 worker 数保持 256。详见[第八章](#八断点续训的数据状态)。
    </details>
 
 [^q0]: 每样本从约 105 KiB（JPEG 加 caption）变成约 4.03 MiB：T5 嵌入 $$512 \times 4096$$ bf16 是 4 MiB，latent $$16 \times 32 \times 32$$ bf16 是 32 KiB（文本是 latent 的 128 倍），CLIP 池化向量 1.5 KiB；cc12m 全集从 1.07 TiB 变成 42 TiB，读带宽涨约 45 倍。总是省下的是显存（T5-XXL 约 9 GiB 等三个编码器离开训练卡）和每步约 0.44 s 的编码时间；算力只在数据被用一次以上时才省，256² 时按配方的全量重算，编码占一步时间的 12%（1024² 时编码的算力不到 5%），不到一轮的训练里预先算好全集反而多花算力。做不了的是每轮重新随机的增强：随机裁剪与翻转被固定在编码那一次，VAE 后验的采样存均值则没有、存一次采样则固定；CFG 置空要单独存一份空文本的嵌入。时间步与噪声在训练步里抽，不受影响。详见[第五章](#五编码每步现算还是预先算好)、[第六章](#六预先算好的存储账)、[第七章](#七随机增强与-cfg-置空在预先算好之后)。
 
 [^q1]: 先问能不能离线：VAE 与文本编码器冻结、又不需要每轮重新裁剪或重采样帧时（Megatron-Bridge 的 Wan），解码与编码都放到离线，训练时只读每样本 11 MiB 的 latent 与嵌入。要在线解码时，按 $$W \ge B \cdot t_\text{cpu} / t_\text{step}$$ 算每 rank 的 worker 数，再算内存（每 worker 至少一段解码后的视频，81 帧 720p 是 213.6 MiB，乘预取深度与每节点读数据的 rank 数）；CPU 核数或内存不够时用 GPU 的 NVDEC（H100 有 7 个），代价是解出的帧占显存、编码格式受限。worker 不够时 GPU 利用率每 $$W$$ 步掉一次底。详见[第三章](#三解码与预处理放在-cpu-还是-gpu)、[第四章](#四数据加载进程要几个)。
 
-[^q2]: 要存每个 DP rank 的迭代器状态：torchtitan 存 `StatefulDataLoader` 的状态（HF 流式数据集读到第几个分片、分片里第几个样本），按 `dp_rank_k` 分键存进 DCP；Energon 存每个 worker 还没打开的 slice 顺序与 RNG、同时打开的各个 slice 各自的全局样本偏移，以及 shuffle 缓冲与打包缓冲里样本的键，Megatron-Bridge 把它写到 checkpoint 目录的 `energon/iter_N/` 下，每 DP rank 一个文件。不能只存一个整数，是因为流式读取的 WebDataset 没有全局的打乱下标数组：各 rank、各 worker 读的是不同的分片或样本区间，打乱缓冲里还有读出来没交出去的样本。两者都不允许改 DP 大小后恢复；Energon 恢复时按键重读缓冲区样本并按样本重设种子，所以 task encoder 必须对每个样本确定。详见[第八章](#八断点续训的数据状态)。
+[^q2]: 要存每个 DP rank 的迭代器状态：torchtitan 存 Grain 迭代器的状态（当前打乱窗口的起点、第几个窗口、窗口里交出了几个、处理过几个样本），按 `dp_rank_k` 分键存进 DCP；Energon 存每个 worker 还没打开的 slice 顺序与 RNG、同时打开的各个 slice 各自的全局样本偏移，以及 shuffle 缓冲与打包缓冲里样本的键，Megatron-Bridge 把它写到 checkpoint 目录的 `energon/iter_N/` 下，每 DP rank 一个文件。不能只存一个整数，是因为流式读取的 WebDataset 没有全局的打乱下标数组：各 rank、各 worker 读的是不同的分片或样本区间，打乱窗口或缓冲里还有读出来没交出去的样本。恢复时 torchtitan 重读窗口、用同一个种子打乱；Energon 按键重读缓冲区样本并按样本重设种子，所以 task encoder 必须对每个样本确定。改了 DP 大小，两者都不能直接恢复；Energon 可以先用 `energon checkpoint redist` 离线重分。详见[第八章](#八断点续训的数据状态)。
 
 [^q3]: LLM 的 `.bin` / `.idx` 能按下标随机读，是因为 token 定长、文档可以首尾相接、读到哪由一个整数决定。多模态样本是压缩过的图像或视频，长短不一，一个样本由图、caption、元数据几个文件组成，不能按字节偏移取出其中一部分；所以通用格式是 WebDataset 的 tar 分片，顺序读。要随机访问就得另建索引：Energon 的 `energon prepare` 给每个 tar 写 `.tar.idx`（每个样本起点的字节偏移），再在 `.nv-meta/` 里记每个分片的样本数与切分。详见[第二章](#二样本怎样存webdataset-分片与-energon)。
 

@@ -88,7 +88,7 @@ flowchart TB
 - **fused add + RMSNorm（+ 动态量化）**：三步分开是三次 launch、13 B/元素，合成一个 kernel 是 7 B/元素，中间的 BF16 张量不落 HBM（[「融合为什么赢：只有字节」一节](#1-融合为什么赢只有字节)、[「动态量化 kernel」一节](#5-动态量化-kernelabsmax-reduction--cast以及与-rmsnorm-的融合)）。
 - **离线量化好的权重**：INT4 没有硬件类型，8 个装进一个 `uint32`，scale 另存一张小矩阵；FP8 E4M3 最大 448、无 inf（[第二章](#二低精度格式在-kernel-层的含义)）。
 - **量化 GEMM 主循环**：W4A16 的权重在寄存器里用 magic number 解成 BF16，Tensor Core 做的仍是 BF16 `mma`（[「INT4 打包与 magic number 反量化」一节](#4-int4-打包与magic-number反量化)、[「Marlin 的结构」一节](#3-marlin-的结构)）；W8A8 的 Tensor Core 直接吃 FP8，128×128 块 scale 依赖 $$k$$，只能在 K 循环里乘（[「per-block 128×128 scale」一节](#3-per-block-128128-scale为什么不能放-epilogue)）。
-- **Roofline**：INT4 只减字节、不减 FLOPs，所以只在 memory-bound 一侧划算；A100 上 INT4 的交叉点约 $$M = 40$$，BF16 约 156（[「Roofline 两侧」一节](#2-roofline-两侧核心问题的答案)）。
+- **Roofline**：INT4 只减字节、不减 FLOPs，所以只在 memory-bound 一侧划算；A100 上 $$M$$ 小于约 40 时收益接近 4 倍，之后逐渐缩小，到约 156 归零（[「Roofline 两侧」一节](#2-roofline-两侧核心问题的答案)）。
 - **epilogue**：scale 只依赖 $$i$$ 或只依赖 $$j$$ 时可以提出求和号，最后每个输出元素乘两个数（[「scale 的三种粒度与 epilogue」一节](#2-scale-的三种粒度与-epilogue)）。
 - **GEMM 之间的小 kernel**：算术强度都在 1 FLOP/byte 以下，时间就是字节数除以带宽；RoPE 与 `reshape_and_cache` 的难点在索引与 cache 布局（[第五章](#五融合-kernel-的常见模式)）。
 - **MoE 层的 FFN**：先按 expert 计数排序、pad 到 tile 大小，再让每个 M-tile 查自己的 expert 权重；每个 expert 的有效 $$M$$ 只有 $$Tk/E$$，比 dense FFN 更靠 memory-bound 一侧（[第六章](#六moe-的-kernel-流水线)、[「为什么 grouped GEMM 的效率低」一节](#4-为什么-grouped-gemm-的效率低)）。
@@ -292,13 +292,25 @@ H100 上对应 4.8 ms 与 1.2 ms。理论上界是 4 倍（更准确是 $$16 / 4
 
 ![W4A16 与 BF16 GEMM 时间随 M 的变化](/img/in-post/quantization-and-fused-kernels-w4a16-roofline.svg)
 
-**交叉点**在哪里？INT4 GEMM 从 memory-bound 变 compute-bound 的 M 满足 $$4M \approx 156$$，即 $$M \approx 40$$；BF16 的交叉点是 $$M \approx 156$$。三个区域：
+**交叉点**在哪里？INT4 GEMM 从 memory-bound 变 compute-bound 的 M 满足 $$4M \approx 156$$，即 $$M \approx 40$$；BF16 的交叉点是 $$M \approx 156$$。图里的红线多算了约 20% 的反量化开销，所以 INT4 的转折点提前到 $$M \approx 33$$。不计这项开销，三个区域是：
 
-- $$M < 40$$：INT4 的收益随 M 减小而增大（趋近 4 倍）；
-- $$40 < M < 156$$：INT4 已经 compute-bound 而 BF16 还在 memory-bound，两者接近；
+- $$M < 40$$：两者都是 memory-bound，收益基本不变，理论上约 3.7–3.9 倍；
+- $$40 < M < 156$$：INT4 的时间由 FLOPs 决定、随 $$M$$ 增长，BF16 的时间仍由权重字节决定、几乎不变，收益从约 3.7 倍一路降到 1 倍；
 - $$M > 156$$：两者都 compute-bound，INT4 因反量化开销略慢。
 
-H100 上 ridge 是 295，交叉点约 $$M \approx 74$$。
+按上面的公式代入几个 $$M$$（$$b_w$$ 取 2 和 0.52，含激活字节，不含反量化开销）：
+
+| $$M$$ | BF16 下界 | W4A16 下界 | 倍数 |
+|---|---|---|---|
+| 1 | 16.8 µs | 4.4 µs | 3.9 |
+| 40 | 17.1 µs | 4.7 µs | 3.7 |
+| 64 | 17.3 µs | 6.9 µs | 2.5 |
+| 100 | 17.6 µs | 10.8 µs | 1.6 |
+| 156 | 18.1 µs | 16.8 µs | 1.1 |
+
+Table: K = N = 4096 时 W4A16 相对 BF16 的理论加速随 M 的变化（A100）
+
+H100 上 ridge 是 295，两个转折点约在 $$M \approx 74$$ 和 $$M \approx 295$$。
 
 所以答案是：**INT4 weight-only 量化是一个"把字节换指令"的交易，只在 memory-bound 一侧划得来。**这也解释了为什么推理引擎会按 M 选不同的 kernel（vLLM 的 AWQ 非 Marlin 路径在 token 数达到 256 时改为先把权重整体反量化成 FP16、再走 cuBLAS），以及为什么 FP8 W8A8 这种"FLOPs 也减半"的方案在 Hopper 上更受欢迎。
 
@@ -1108,7 +1120,7 @@ __global__ void silu_and_mul_kernel(__nv_bfloat16* __restrict__ out,       // [t
 
 ### 3. RoPE（NEOX 风格，q/k 就地）
 
-一个 token 一个 block；线程编号 $$i$$ 先覆盖 q 的 `num_heads × half` 个平面，再覆盖 k 的 `num_kv_heads × half` 个平面；每个线程读写一对 $$(x_j, x_{j + d/2})$$，互不重叠，所以就地更新没有竞争。
+一个 token 一个 block；线程编号 $$i$$ 先覆盖 q 的 `num_heads × half` 个平面，再覆盖 k 的 `num_kv_heads × half` 个平面；每个线程读写一对 $$(x_j, x_{j + d/2})$$，互不重叠，所以就地更新没有竞争。相邻两个 token 的 q 隔多远由 `q_stride` 给出：q 单独存放时是 `num_heads * head_size`；q 是 QKV GEMM 输出的切片时，中间还夹着 k 和 v，跨度是一整行 qkv 的 6144。
 
 ```cpp title="rope_neox_kernel：q/k 就地旋转"
 #include <cuda_bf16.h>
@@ -1122,6 +1134,7 @@ __global__ void rope_neox_kernel(const int64_t* __restrict__ positions,   // [to
                                  __nv_bfloat16* __restrict__ q,
                                  __nv_bfloat16* __restrict__ k,
                                  const float* __restrict__ cos_sin_cache,
+                                 int q_stride, int k_stride,   // 相邻 token 的距离（元素数）
                                  int num_heads, int num_kv_heads,
                                  int head_size, int rot_dim) {
   const int token = blockIdx.x;
@@ -1130,8 +1143,8 @@ __global__ void rope_neox_kernel(const int64_t* __restrict__ positions,   // [to
   const float* cos_ptr = cos_sin_cache + pos * rot_dim;
   const float* sin_ptr = cos_ptr + half;
 
-  __nv_bfloat16* q_tok = q + static_cast<size_t>(token) * num_heads * head_size;
-  __nv_bfloat16* k_tok = k + static_cast<size_t>(token) * num_kv_heads * head_size;
+  __nv_bfloat16* q_tok = q + static_cast<size_t>(token) * q_stride;
+  __nv_bfloat16* k_tok = k + static_cast<size_t>(token) * k_stride;
   const int nq = num_heads * half;
   const int nk = num_kv_heads * half;
 
@@ -1156,7 +1169,10 @@ __global__ void rope_neox_kernel(const int64_t* __restrict__ positions,   // [to
 }
 
 // launch：tokens 个 block，256 线程（Llama-3-8B：nq + nk = (32 + 8) * 64 = 2560 个平面）
-// rope_neox_kernel<<<tokens, 256, 0, stream>>>(positions, q, k, cos_sin_cache, 32, 8, 128, 128);
+// q、k 各自连续：stride 是 32 * 128 和 8 * 128
+// rope_neox_kernel<<<tokens, 256, 0, stream>>>(positions, q, k, cos_sin_cache, 4096, 1024, 32, 8, 128, 128);
+// q、k 是 qkv [tokens, 6144] 的切片：q = qkv，k = qkv + 4096，stride 都是 6144
+// rope_neox_kernel<<<tokens, 256, 0, stream>>>(positions, qkv, qkv + 4096, cos_sin_cache, 6144, 6144, 32, 8, 128, 128);
 ```
 
 `cos_sin_cache` 在 Python 侧构造：`inv_freq = 1 / base^(arange(0, rot_dim, 2) / rot_dim)`，`freqs = outer(arange(max_pos), inv_freq)`，`cache = cat([cos(freqs), sin(freqs)], dim=-1)`，形状 `[max_pos, rot_dim]`。与 HuggingFace `apply_rotary_pos_emb` 的 `rotate_half` 实现逐元素对照即可。
@@ -1286,7 +1302,7 @@ __global__ void w4a16_gemv_kernel(__nv_bfloat16* __restrict__ y,
 |---|---|---|---|---|
 | 1 | `fused_add_rms_norm` | x [T,4096], residual [T,4096] | xn [T,4096] | 本篇 §9.1（第 0 层第一次用普通 RMSNorm） |
 | 2 | QKV GEMM | xn [T,4096] × Wqkv [6144,4096]ᵀ | qkv [T,6144] | 《Tensor Core、CUTLASS 与 CuTe》的 BF16 GEMM，或 §9.4 INT4 GEMV（T 小） |
-| ^^ | split | qkv | q [T,32,128], k [T,8,128], v [T,8,128] | view，不拷贝 |
+| ^^ | split | qkv | q [T,32,128], k [T,8,128], v [T,8,128] | view，不拷贝；相邻 token 仍隔 6144 个元素，③ ④ ⑤ 的 kernel 要按这个跨度寻址 |
 | 3 | `rope_neox` | positions [T], q, k（就地） | q, k | 本篇 §9.3 |
 | 4 | `reshape_and_cache` | k, v, slot_mapping [T] | paged K/V cache | 《Attention Kernel》（写入端本篇 §5.5） |
 | 5 | attention | q, K cache, V cache, block_table | o [T,32,128] | 《Attention Kernel》（prefill: flash；decode: paged） |
@@ -1386,7 +1402,7 @@ def decoder_layer_ref(h, residual, p, pos, cos_sin, n_h=32, n_kv=8, d_head=128):
 
 ## 十、本文小结
 
-回到核心问题。INT4 W4A16 GEMM 在 decode 快 3 倍、prefill 反而慢，是因为它是一个"用指令换字节"的交易：字节除以 4，FLOPs 不变，还多了每元素约一条的反量化指令。decode 的 $$M$$ 小、算术强度 $$\approx 4M$$ 远低于 ridge 156，时间由字节决定，交易划得来；prefill 的 $$M$$ 大、两者都 compute-bound，时间由 FLOPs 决定，多出的指令与为小 M 调的 tile 配置让它比 cuBLAS 慢。交叉点在 $$M \approx \text{ridge}/4 \approx 40$$（A100）。FP8 W8A8 是不同的交易——字节与 FLOPs 同时减半——所以在 Hopper 上两侧都受益，代价是要动态量化激活并处理 scale 粒度。
+回到核心问题。INT4 W4A16 GEMM 在 decode 快 3 倍、prefill 反而慢，是因为它是一个"用指令换字节"的交易：字节除以 4，FLOPs 不变，还多了每元素约一条的反量化指令。decode 的 $$M$$ 小、算术强度 $$\approx 4M$$ 远低于 ridge 156，时间由字节决定，交易划得来；prefill 的 $$M$$ 大、两者都 compute-bound，时间由 FLOPs 决定，多出的指令与为小 M 调的 tile 配置让它比 cuBLAS 慢。A100 上 $$M$$ 小于 $$\text{ridge}/4 \approx 40$$ 时收益接近 4 倍，到 $$M \approx 156$$ 归零。FP8 W8A8 是不同的交易——字节与 FLOPs 同时减半——所以在 Hopper 上两侧都受益，代价是要动态量化激活并处理 scale 粒度。
 
 本篇其余部分的要点：
 
@@ -1413,7 +1429,7 @@ def decoder_layer_ref(h, residual, p, pos, cos_sin, n_h=32, n_kv=8, d_head=128):
 
 Table: 数值格式
 
-| Roofline（A100，N=K=4096） | 算术强度 I(M) | 交叉点 M | decode 下界（Llama-3-8B） | prefill |
+| Roofline（A100，N=K=4096） | 算术强度 I(M) | 转为 compute-bound 的 M | decode 下界（Llama-3-8B） | prefill |
 |---|---|---|---|---|
 | BF16 GEMM | 约 M | 约 156 | 16 GB / 2 TB/s = 8 ms | 0.44 ms/GEMM |
 | INT4 W4A16 | 约 4M | 约 40 | 约 4.1 GB → 约 2 ms | 略慢于 BF16 |

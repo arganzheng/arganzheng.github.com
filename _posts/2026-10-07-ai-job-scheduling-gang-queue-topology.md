@@ -9,7 +9,7 @@ updated: 2026-12-04
 date: 2026-10-07
 ---
 
-> **更新 @2026-12-29**：Kubernetes v1.37.0 → v1.38.0，Kueue v0.19.4 → v0.21.2，Volcano v1.15.2 → v1.16.1，KubeRay v1.7.0 → v1.8.0。变了的结论：Kubernetes 原生 `PodGroup` 能写一条拓扑约束（v1.38 Beta，默认关）；Kueue 只剩 `v1beta2` API；TAS 不论最细一级是什么都逐节点检查 taint，作业跑起来后坏了一个节点会换节点；开自动扩缩容的 RayJob 可以交给 Kueue。
+> **更新 @2026-12-30**：Kubernetes v1.37.0 → v1.38.0，Kueue v0.19.4 → v0.21.2，Volcano v1.15.2 → v1.16.1，KubeRay v1.7.0 → v1.8.0，Kubeflow Trainer v2.3.0 → v2.4.0，Slinky v1.2.2 → v1.3.0。变了的结论：Kubernetes 原生 `PodGroup` 能写一条拓扑约束（v1.38 Beta，默认关）；Kueue 只剩 `v1beta2` API；TAS 不论最细一级是什么都逐节点检查 taint，作业跑起来后坏了一个节点会换节点；开自动扩缩容的 RayJob 可以交给 Kueue；TrainJob 能直接用原生 `PodGroup` 做 gang（Alpha）。
 
 周一早上，集群里有 40 张空闲的 GPU。算法团队提交了一个 4 节点 32 卡的预训练任务，每节点一个 Pod、每个 Pod 8 张卡，`kubectl get pods` 显示 3 个 Pod `Running`、1 个 `Pending`。`describe` 那个 Pending 的 Pod，事件是 `0/12 nodes are available: 12 Insufficient nvidia.com/gpu`——剩下的 16 张卡分散在八台机器上，每台两张，而这个任务的每个 Pod 要 8 张。3 个已经起来的 Pod 在 `torchrun` 的 rendezvous 里等那个永远不会来的同伴，占着 24 张卡什么也不算。另一个团队的 8 卡任务也在 Pending：它要的整台空机本来有，现在被这 3 个 Pod 占了。集群分配率 83%，这个任务占着的 24 张卡利用率为零，而且没有任何一方会自己退让。
 
@@ -27,7 +27,7 @@ date: 2026-10-07
 2. 为一个多团队 GPU 集群选出 Volcano 或 Kueue 并写出配额定义。
 3. 把一个 `torchrun` 任务用 Kubeflow Trainer 的 `TrainJob` 表达出来并接到队列上。
 
-源码与 API 以下列版本为准：Volcano v1.16.1（`scheduling.volcano.sh/v1beta1`、`batch.volcano.sh/v1alpha1`、`topology.volcano.sh/v1alpha1`）、Kueue v0.21.2（`kueue.x-k8s.io/v1beta2`）、Kubeflow Trainer v2.3.0（`trainer.kubeflow.org/v1alpha1`）、KubeRay v1.8.0（`ray.io/v1`）、Slinky slurm-operator v1.2.2（`slinky.slurm.net/v1beta1`，仅对照）、Kubernetes v1.38.0。引用格式为"仓库 路径 的 类型/字段/函数"，不给行号。
+源码与 API 以下列版本为准：Volcano v1.16.1（`scheduling.volcano.sh/v1beta1`、`batch.volcano.sh/v1alpha1`、`topology.volcano.sh/v1alpha1`）、Kueue v0.21.2（`kueue.x-k8s.io/v1beta2`）、Kubeflow Trainer v2.4.0（`trainer.kubeflow.org/v1alpha1`）、KubeRay v1.8.0（`ray.io/v1`）、Slinky slurm-operator v1.3.0（`slinky.slurm.net/v1beta1`，仅对照）、Kubernetes v1.38.0。引用格式为"仓库 路径 的 类型/字段/函数"，不给行号。
 
 ## 一、总览：从一个 Pod 到一组 Pod
 
@@ -743,7 +743,7 @@ spec:
     podGroupName: pretrain-j
   containers:
   - name: node
-    image: pytorch/pytorch:2.13.0-cuda13.0-cudnn9-runtime
+    image: pytorch/pytorch:2.16.0-cuda13.2-cudnn9-runtime
     resources:
       limits:
         nvidia.com/gpu: "8"
@@ -878,7 +878,7 @@ Table: Torch.EnforceMLPolicy 注入的 PET_* 环境变量
 
 `PET_` 前缀是 torchrun 的约定：`pytorch torch/distributed/argparse_util.py` 的 `env` action 会用 `PET_<dest>` 环境变量作为对应命令行参数的默认值，所以用户的 `command` 只需要写 `torchrun train.py`，不用写 `--nnodes` / `--node-rank` / `--master-addr`。
 
-`PET_MASTER_ADDR` 里那个 `<trainjob>-node-0-0.<trainjob>` 是 rendezvous 在 K8s 里落地的关键。它是 JobSet 的命名规则：`<jobset>-<replicatedJob>-<replicaIdx>-<podIdx>` 是 Pod 的 hostname，`<jobset>` 是 JobSet 为自己创建的 headless Service 的名字（也是 Pod 的 subdomain；`trainer pkg/runtime/framework/plugins/jobset/jobset.go` 的 `JobSet.IdentifyPodNetwork` 按 `spec.Network.Subdomain` 或 JobSet 名生成每个 Pod 的 endpoint）。headless Service 加上 Pod 的 `hostname` / `subdomain`，让 `ddp-2node-node-0-0.ddp-2node.<ns>.svc` 这个名字在 Pod 创建之前就是确定的，且能被同命名空间的其他 Pod 解析——这就是"稳定的 DNS 名"。rank 0 的 Pod 在这个名字上监听 29500，其他 Pod 用 c10d 后端连过去交换 rank 与地址，之后 NCCL 的 bootstrap 走同一套地址。如果 rank 0 的 Pod 重启，名字不变，只是 IP 变了，DNS 会更新——这比把 IP 写进环境变量健壮得多。
+`PET_MASTER_ADDR` 里那个 `<trainjob>-node-0-0.<trainjob>` 是 rendezvous 在 K8s 里落地的关键。它是 JobSet 的命名规则：`<jobset>-<replicatedJob>-<replicaIdx>-<podIdx>` 是 Pod 的 hostname，`<jobset>` 是 JobSet 为自己创建的 headless Service 的名字（也是 Pod 的 subdomain；`trainer pkg/runtime/framework/plugins/jobset/jobset.go` 的 `JobSet.IdentifyPodNetwork` 按 `spec.Network.Subdomain` 或 JobSet 名生成每个 Pod 的 endpoint）。headless Service 加上 Pod 的 `hostname` / `subdomain`，让 `ddp-2node-node-0-0.ddp-2node.<ns>.svc` 这个名字在 Pod 创建之前就是确定的，且能被同命名空间的其他 Pod 解析——这就是"稳定的 DNS 名"。rank 0 的 Pod 在这个名字上监听 29500，其他 Pod 连过去组成进程组（没有写 `--rdzv-backend` 时是默认的 `static`，节点编号直接取 `PET_NODE_RANK`），之后 NCCL 的 bootstrap 走同一套地址。如果 rank 0 的 Pod 重启，名字不变，只是 IP 变了，DNS 会更新——这比把 IP 写进环境变量健壮得多。
 
 ![rendezvous 的落地：TrainJob 展开成 JobSet、Job、两个带序号的 Pod 和一个 headless Service](/img/in-post/ai-job-scheduling-gang-queue-topology-rendezvous.svg)
 
@@ -894,7 +894,13 @@ Volcano 的 `pytorch` 插件（`volcano pkg/controllers/job/plugins/distributed-
 
 `TrainingRuntimeSpec.PodGroupPolicy` 有两个互斥的来源（`PodGroupPolicySource`）：`coscheduling`（scheduler-plugins 的 `scheduling.x-k8s.io` PodGroup，`ScheduleTimeoutSeconds`）和 `volcano`（`VolcanoPodGroupPolicySource`，唯一字段是 `NetworkTopology`，类型直接复用 Volcano 的 `volcanov1beta1.NetworkTopologySpec`）。
 
-`trainer pkg/runtime/framework/plugins/volcano/volcano.go` 的 `Volcano.Build` 为 TrainJob 创建一个同名 `scheduling.volcano.sh/v1beta1` PodGroup：`minMember` 是所有 PodSet 的 count 之和（`totalMembers`），`minResources` 是各 PodSet 单 Pod 请求乘 count 的总和，`queue` 来自 runtime 模板或 TrainJob 上的 `scheduling.volcano.sh/queue-name` 注解（`QueueNameAnnotationKey`），`priorityClassName` 从 Pod 模板抄，`networkTopology` 从 `podGroupPolicy.volcano.networkTopology` 抄；`Volcano.EnforcePodGroupPolicy` 给每个 Pod 加 `scheduling.k8s.io/group-name` 注解。Pod 模板里还要写 `schedulerName: volcano`——这一行在 runtime 模板里。于是 Volcano 调度器看到的是一个标准的 PodGroup + 一组带注解的 Pod，和 vcjob 没有区别。
+`trainer pkg/runtime/framework/plugins/volcano/volcano.go` 的 `Volcano.Build` 为 TrainJob 创建一个同名 `scheduling.volcano.sh/v1beta1` PodGroup：`minMember` 是所有 PodSet 的 count 之和（`totalMembers`），`minResources` 是各 PodSet 单 Pod 请求乘 count 的总和，`queue` 来自 runtime 模板或 TrainJob 上的 `scheduling.volcano.sh/queue-name` 注解（`QueueNameAnnotationKey`），`priorityClassName` 从 Pod 模板抄，`networkTopology` 从 `podGroupPolicy.volcano.networkTopology` 抄；`Volcano.EnforcePodGroupPolicy` 给每个 Pod 加 `scheduling.k8s.io/group-name` 注解。Pod 模板里还要写 `schedulerName: volcano`——这一行在 runtime 模板里。于是 Volcano 调度器看到的是一个标准的 PodGroup + 一组带注解的 Pod，和 vcjob 没有区别。作业挂起或结束时，Trainer 会把这个 PodGroup 删掉（`Volcano.Delete`），不让它继续占着队列里的 `minResources`；恢复运行时再重建。
+
+**不装 Volcano 也能做 gang。**v2.4.0 可以改用 Kubernetes 原生的 `PodGroup`（[第六章第 4 节](#4-kubernetes-原生的-podgroup-拓扑约束)）：在 runtime 里写 `spec.scheduling`，Trainer 就为每个 TrainJob 建一个 `Workload` 和对应的 `PodGroup`，不写策略时默认是整个作业一个 gang。用之前注意三点：
+
+- 这是 Alpha 功能：Trainer 要打开 `TrainJobWorkloadAwareScheduling`，集群要在 kube-apiserver 和 kube-scheduler 上打开 `GenericWorkload`，并启用 `scheduling.k8s.io/v1beta1`；
+- `spec.scheduling` 与 `podGroupPolicy` 互斥，只能选一个；
+- 作业里有先后依赖（`dependsOn`，例如先下载数据再训练）时，不能整个作业一个 gang：后面的 Job 要等前面的跑完才建，永远凑不齐。这时按 `replicatedJobs` 分组写。
 
 ### 4. 与 Kueue 的对接：suspend 与 runtimePatches
 
@@ -907,7 +913,7 @@ Kueue 侧只需要 TrainJob 带 `kueue.x-k8s.io/queue-name` 标签，并在 Kueu
 
 ### 5. 弹性与故障恢复的边界
 
-`torch.go` 顶部的 TODO 写着 "Add support for PyTorch elastic when JobSet supports Elastic Jobs"——v2.3.0 的 TrainJob 是固定 `numNodes`，`PET_NNODES` 是一个数不是范围，`minMember` 等于全部成员。弹性训练（`--nnodes=2:4`、`--max-restarts`）在这一版还表达不出来。故障恢复靠 JobSet 的 failure policy 和 `batch/v1` Job 的 `backoffLimit` 重建 Pod，checkpoint 的保存与恢复是训练脚本的事。
+`torch.go` 顶部的 TODO 写着 "Add support for PyTorch elastic when JobSet supports Elastic Jobs"——v2.4.0 的 TrainJob 是固定 `numNodes`，`PET_NNODES` 是一个数不是范围，`minMember` 等于全部成员。弹性训练（`--nnodes=2:4`、`--max-restarts`）在这一版还表达不出来。故障恢复靠 JobSet 的 failure policy 和 `batch/v1` Job 的 `backoffLimit` 重建 Pod，checkpoint 的保存与恢复是训练脚本的事。
 
 ## 九、对照：Slurm 与 Ray
 
@@ -934,7 +940,7 @@ Slurm 的 backfill 之所以有效，是因为每个作业都声明了**时限**
 
 ### 2. Slinky：把 Slurm 搬进 K8s 的两种方式
 
-SchedMD 的 Slinky 项目有两个方向。检出里的 `slurm-operator` v1.2.2 是第一种：**在 K8s 里运行一个完整的 Slurm 集群**。`slurm-operator api/v1beta1/` 定义了 `slinky.slurm.net/v1beta1` 下的六个 CRD：`Controller`（slurmctld）、`NodeSet`（一组 slurmd Pod，即 Slurm 的计算节点；`NodeSetSpec.Replicas`、`Partition.Enabled` / `Partition.Config` 让每个 NodeSet 自动成为一个 partition）、`LoginSet`（登录节点，用户在这里 `sbatch`）、`Accounting`（slurmdbd）、`RestApi`（slurmrestd）、`Token`（JWT）。用户体验就是 `docs/usage/tutorial-pytorch.md` 里的样子：`kubectl cp` 一个 sbatch 脚本到 login Pod，`sbatch pytorch-sbatch.sh`，Slurm 在 NodeSet 的 Pod 里跑作业。K8s 在这里只是 Slurm 的"虚拟机管理器"：调度决定全部由 slurmctld 做，K8s 调度器只负责把 slurmd Pod 放到节点上——`NodeSetSpec.ScalingMode` 和 `docs/usage/autoscaling.md` 描述的 KEDA 联动让 NodeSet 按 Slurm 的排队指标伸缩，`docs/usage/topology.md` 描述 operator 如何按节点注解 `topology.slinky.slurm.net/spec` 更新已注册 Slurm 节点的拓扑（前提是 Slurm 侧已配置 `topology.yaml`）。
+SchedMD 的 Slinky 项目有两个方向。检出里的 `slurm-operator` v1.3.0 是第一种：**在 K8s 里运行一个完整的 Slurm 集群**。`slurm-operator api/v1beta1/` 定义了 `slinky.slurm.net/v1beta1` 下的六个 CRD：`Controller`（slurmctld）、`NodeSet`（一组 slurmd Pod，即 Slurm 的计算节点；`NodeSetSpec.Replicas`、`Partition.Enabled` / `Partition.Config` 让每个 NodeSet 自动成为一个 partition）、`LoginSet`（登录节点，用户在这里 `sbatch`）、`Accounting`（slurmdbd）、`RestApi`（slurmrestd）、`Token`（JWT）。用户体验就是 `docs/usage/tutorial-pytorch.md` 里的样子：`kubectl cp` 一个 sbatch 脚本到 login Pod，`sbatch pytorch-sbatch.sh`，Slurm 在 NodeSet 的 Pod 里跑作业。K8s 在这里只是 Slurm 的"虚拟机管理器"：调度决定全部由 slurmctld 做，K8s 调度器只负责把 slurmd Pod 放到节点上——`NodeSetSpec.ScaleStrategy`（按固定副本数，或每个匹配节点一个 Pod）和 `docs/usage/autoscaling.md` 描述的 KEDA 联动让 NodeSet 按 Slurm 的排队指标伸缩，`docs/usage/topology.md` 描述 operator 如何按节点注解 `topology.slinky.slurm.net/spec` 更新已注册 Slurm 节点的拓扑（前提是 Slurm 侧已配置 `topology.yaml`）。v1.3.0 声明支持的 Kubernetes 是 1.35–1.37，用到 1.38 之前先看它的发布说明。
 
 第二种方向是 `slurm-bridge`（不在检出里，`slurm-operator docs/versioning.md` 提到它是 Slinky 组件之一）：让 Slurm 的 slurmctld 充当 K8s 的调度器——Pod 作为 Slurm 作业排队，由 Slurm 决定放置，再回写到 K8s 绑定。它解决的是"团队已有 Slurm 的策略和习惯，但工作负载已经是容器"的问题。本文只到这一句为止，细节以该项目的文档为准。
 
@@ -1162,7 +1168,7 @@ spec:
 
 ### 2. TrainJob：2 节点 DDP
 
-安装 Kubeflow Trainer v2.3.0（它依赖 JobSet），随包安装的 `torch-distributed` ClusterTrainingRuntime 可以直接用。`sched/trainjob-ddp.yaml`：
+安装 Kubeflow Trainer v2.4.0（它依赖 JobSet），随包安装的 `torch-distributed` ClusterTrainingRuntime 可以直接用。`sched/trainjob-ddp.yaml`：
 
 ```yaml title="sched/trainjob-ddp.yaml：2 节点 DDP"
 apiVersion: trainer.kubeflow.org/v1alpha1
@@ -1177,7 +1183,7 @@ spec:
     name: torch-distributed
     kind: ClusterTrainingRuntime
   trainer:
-    image: pytorch/pytorch:2.13.0-cuda13.0-cudnn9-runtime
+    image: pytorch/pytorch:2.16.0-cuda13.2-cudnn9-runtime
     numNodes: 2
     numProcPerNode: 1
     command: ["torchrun"]
@@ -1312,7 +1318,7 @@ spec:
         restartPolicy: OnFailure
         containers:
         - name: pytorch
-          image: pytorch/pytorch:2.13.0-cuda13.0-cudnn9-runtime
+          image: pytorch/pytorch:2.16.0-cuda13.2-cudnn9-runtime
           command: ["sh", "-c"]
           args:
           - >-
@@ -1335,7 +1341,7 @@ spec:
         restartPolicy: OnFailure
         containers:
         - name: pytorch
-          image: pytorch/pytorch:2.13.0-cuda13.0-cudnn9-runtime
+          image: pytorch/pytorch:2.16.0-cuda13.2-cudnn9-runtime
           command: ["sh", "-c"]
           args:
           - >-
@@ -1428,17 +1434,17 @@ Running
 |  | `pkg/controller/jobs/trainjob/trainjob_controller.go`；`pkg/controller/jobs/{rayjob,raycluster}/` | `FrameworkName = trainer.kubeflow.org/trainjob`<br/>`TrainJob.PodSets`（渲染 JobSet）、`RunWithPodSetsInfo`（`runtimePatches`，`kueue.x-k8s.io/manager`）<br/>`ray.io/rayjob` / `ray.io/raycluster` |
 |  | `pkg/scheduler/scheduler.go`、`flavorassigner/{flavorassigner,tas_flavorassigner}.go`、`preemption/preemption.go`、`pkg/cache/scheduler/{tas_flavor_snapshot,tas_topology_tree}.go` | `Scheduler.schedule` / `nominate` / `processEntry`<br/>`FlavorAssigner.AssignFlavors` / `AssignTopology`<br/>`Preemptor.GetTargetsWithStrategy` / `IssuePreemptions`<br/>TAS 域容量快照、`newTopologyTree`（补 hostname 一级） |
 |  | `site/content/en/docs/concepts/topology_aware_scheduling.md`、`site/static/examples/tas/sample-gpu-queues.yaml`、`docs/tasks/run/trainjobs.md` | TAS 定义、示例标签名、TrainJob 用法 |
-| Kubeflow Trainer v2.3.0 | `pkg/apis/trainer/v1alpha1/trainjob_types.go` | `TrainJobSpec.RuntimeRef` / `Trainer` / `Initializer` / `RuntimePatches` / `Suspend` / `ManagedBy`<br/>`Trainer.Image` / `Command` / `Args` / `NumNodes` / `NumProcPerNode` / `ResourcesPerNode`<br/>`RuntimePatch.Manager`<br/>`PodSpecPatch.NodeSelector` / `Tolerations` / `SchedulingGates` |
-|  | `pkg/apis/trainer/v1alpha1/trainingruntime_types.go` | `TrainingRuntimeSpec.MLPolicy` / `PodGroupPolicy` / `Template`（`JobSetTemplateSpec.Spec` = `jobsetv1alpha2.JobSetSpec`）<br/>`PodGroupPolicySource.Coscheduling` / `Volcano`<br/>`VolcanoPodGroupPolicySource.NetworkTopology`<br/>`TorchMLPolicySource.EnvInjection` |
+| Kubeflow Trainer v2.4.0 | `pkg/apis/trainer/v1alpha1/trainjob_types.go` | `TrainJobSpec.RuntimeRef` / `Trainer` / `Initializer` / `RuntimePatches` / `Suspend` / `ManagedBy`<br/>`Trainer.Image` / `Command` / `Args` / `NumNodes` / `NumProcPerNode` / `ResourcesPerNode`<br/>`RuntimePatch.Manager`<br/>`PodSpecPatch.NodeSelector` / `Tolerations` / `SchedulingGates` |
+|  | `pkg/apis/trainer/v1alpha1/trainingruntime_types.go` | `TrainingRuntimeSpec.MLPolicy` / `PodGroupPolicy` / `Scheduling` / `Template`（`JobSetTemplateSpec.Spec` = `jobsetv1alpha2.JobSetSpec`）<br/>`PodGroupPolicySource.Coscheduling` / `Volcano`<br/>`VolcanoPodGroupPolicySource.NetworkTopology`<br/>`TorchMLPolicySource.EnvInjection` |
 |  | `pkg/constants/constants.go` | `PET_NNODES` / `PET_NPROC_PER_NODE` / `PET_NODE_RANK` / `PET_MASTER_ADDR` / `PET_MASTER_PORT`<br/>`ContainerTrainerPort = 29500`<br/>`Node`<br/>`LabelTrainJobAncestor` |
-|  | `pkg/runtime/framework/plugins/torch/torch.go`、`jobset/jobset.go`、`volcano/volcano.go`、`coscheduling/coscheduling.go`；`pkg/runtime/core/trainingruntime.go` | `Torch.EnforceMLPolicy`<br/>`JobSet.IdentifyPodNetwork`<br/>`Volcano.Build` / `EnforcePodGroupPolicy`<br/>`TrainingRuntime.newRuntimeInfo`（注解传播） |
+|  | `pkg/runtime/framework/plugins/torch/torch.go`、`jobset/jobset.go`、`volcano/volcano.go`、`coscheduling/coscheduling.go`；`pkg/runtime/core/trainingruntime.go` | `Torch.EnforceMLPolicy`<br/>`JobSet.IdentifyPodNetwork`<br/>`Volcano.Build` / `EnforcePodGroupPolicy` / `Delete`<br/>`TrainingRuntime.newRuntimeInfo`（注解传播） |
 |  | `manifests/base/runtimes/torch_distributed.yaml` | `torch-distributed` ClusterTrainingRuntime |
 | KubeRay v1.8.0 | `ray-operator/apis/ray/v1/{raycluster,rayjob}_types.go` | `RayClusterSpec.HeadGroupSpec` / `WorkerGroupSpecs` / `EnableInTreeAutoscaling` / `AutoscalerOptions` / `Suspend` / `ManagedBy`<br/>`WorkerGroupSpec.Replicas` / `MinReplicas` / `MaxReplicas`<br/>`RayJobSpec.RayClusterSpec` / `Entrypoint` / `SubmissionMode` / `Suspend` / `ShutdownAfterJobFinishes` |
 |  | `ray-operator/main.go`<br/>`controllers/ray/batchscheduler/volcano/volcano_scheduler.go` | `--batch-scheduler`（`volcano` / `yunikorn` / `kai-scheduler` / `scheduler-plugins`）<br/>`QueueNameLabelKey`（`volcano.sh/queue-name`）、PodGroup `MinMember` 计算 |
-| Slinky slurm-operator v1.2.2 | `api/v1beta1/groupversion_info.go`、`{controller,nodeset,loginset,accounting,restapi,token}_types.go` | `slinky.slurm.net/v1beta1`；`NodeSetSpec.Replicas` / `ScalingMode` / `Partition.Enabled` / `Partition.Config` |
+| Slinky slurm-operator v1.3.0 | `api/v1beta1/groupversion_info.go`、`{controller,nodeset,loginset,accounting,restapi,token}_types.go` | `slinky.slurm.net/v1beta1`；`NodeSetSpec.Replicas` / `ScaleStrategy.Mode` / `Partition.Enabled` / `Partition.Config` |
 |  | `docs/concepts/architecture.md`、`docs/usage/{tutorial-pytorch,topology,autoscaling}.md`、`docs/versioning.md` | 架构<br/>`sbatch` 用法<br/>`topology.slinky.slurm.net/spec` 注解<br/>KEDA 扩缩<br/>`slurm-bridge` 的存在 |
 | Kubernetes v1.38.0 | `pkg/scheduler/framework/plugins/noderesources/fit.go`<br/>`dynamicresources/dynamicresources.go`<br/>`gangscheduling/gangscheduling.go`、`topologyaware/topology_placement.go`<br/>`staging/src/k8s.io/api/scheduling/v1beta1/types.go` | `Fit.Filter` / `Score` / `ScorePlacement`<br/>`DynamicResources.Filter` / `Reserve` / `PreBind`<br/>`GangScheduling.PreEnqueue` / `PlacementFeasible`<br/>`TopologyPlacement.GeneratePlacements`<br/>`PodGroupSpec.SchedulingPolicy` / `SchedulingConstraints`、`TopologyConstraint.Key`<br/>feature gate `GenericWorkload` / `TopologyAwareWorkloadScheduling` |
-| PyTorch v2.13.0 | `torch/distributed/argparse_util.py`、`run.py` | `PET_<dest>` 环境变量作为 torchrun 参数默认值 |
+| PyTorch v2.16.0 | `torch/distributed/argparse_util.py`、`run.py` | `PET_<dest>` 环境变量作为 torchrun 参数默认值 |
 | k8s-device-plugin v0.20.2 | `internal/lm/imex.go` | `nvidia.com/gpu.clique` 标签 |
 
 Table: 本篇涉及的源码与 CRD 位置

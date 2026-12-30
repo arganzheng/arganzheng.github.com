@@ -6,14 +6,14 @@ subtitle: "Configuration and Troubleshooting: From a Model and a Dataset to a Tr
 date: 2026-09-01
 tags: [Multimodal, VLM, Diffusion, DiT, Video Generation, Training, torchtitan, Megatron, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 torchtitan v0.3.0（2026-09-02）、Megatron-Bridge v0.7.1（2026-11-19）发布于本文日期之后。
+> **更新 @2026-12-29**：Megatron-Bridge v0.7.1 → v0.8.0，torchtitan v0.3.0 → v0.5.0。两个算例的配置与数字不变；排障表里 torchtitan 的几行变了：验证时间不再摊进每步时间，VAE 多存的激活只在编码时出现，梯度累积报错与验证图互相覆盖两条已不存在。
 
 前八篇各处理一步训练里的一段：[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)记账，[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)、[《变长样本》](/variable-length-samples-bucketing-and-packing.html)、[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)、[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)分别处理数据、形状、冻结模块与并行，[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)和[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html)处理扩散多出来的几样东西，[《三个框架的对照》](/multimodal-training-frameworks-compared.html)把它们落到源码。这一篇把它们变成两件日常工作：**上线前**，给定模型、数据和 GPU，按什么顺序推出一份配置；**上线后**，吞吐上不去、显存突然爆了、恢复后 loss 跳了，各先看什么。
 
-LLM（Large Language Model，大语言模型）训练的这两件事，[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)和[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)讲过：配置按张量并行、流水线并行、数据并行、上下文并行、micro-batch 与重算的顺序推，排障看 step 时间、各 rank 的计时与 hang。多模态训练在这之上多出几个变量：样本的形状不齐，编码器住在哪，数据加载进程要几个，扩散模型的验证与 EMA。本文用两个算例各推一遍：
+LLM（Large Language Model，大语言模型）训练的这两件事，[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)和[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)讲过：配置按张量并行、流水线并行、数据并行、上下文并行、micro-batch 与重算的顺序推，排障看 step 时间、各 rank 的计时与 hang。多模态训练在这之上多出几个变量：样本的形状不齐，编码器住在哪，数据加载进程要几个，扩散模型的验证与 EMA。本文用两个算例各推一遍：
 
 1. **Qwen3-VL-8B 在 8 张 H100 上做全量 SFT**（Supervised Fine-Tuning，监督微调）：起点是 Megatron-Bridge 的 `qwen3_vl_8b_sft_2gpu_h100_bf16_config`，数据一半是 512 个 token 的纯文本对话，一半是带三张 1024² 图的样本；
 2. **Wan2.1-14B 在 32 张 H100 上预训练**：起点是 `wan_14b_pretrain_8gpu_h100_bf16_config`，数据以 720p、81 帧的视频为主，VAE latent 与文本嵌入离线算好。
@@ -83,7 +83,7 @@ flowchart TB
 
 Table: 本篇的两个算例
 
-硬件与记账口径沿用[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)：H100 SXM，BF16 稠密峰值 989 TFLOPS，80 GB 显存；MFU（Model FLOPs Utilization，模型算力利用率）取 0.4；节点内 NVLink 的有效带宽取 300 GB/s（单向），节点间每卡一块 400 Gb/s 的 [InfiniBand](# "tip: 数据中心常用的 RDMA 网络，这里按每卡一块 400 Gb/s 网卡、单向约 50 GB/s 估算") 网卡，取 50 GB/s（单向）。显存预算取每卡 72 GiB：H100 的 80 GB 约是 79.6 GiB，留出 CUDA 上下文、NCCL 缓冲与碎片。全篇数字按公式估算，不是实测；代码与配置字段以 Megatron-Bridge v0.7.1、torchtitan v0.3.0 为准。
+硬件与记账口径沿用[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)：H100 SXM，BF16 稠密峰值 989 TFLOPS，80 GB 显存；MFU（Model FLOPs Utilization，模型算力利用率）取 0.4；节点内 NVLink 的有效带宽取 300 GB/s（单向），节点间每卡一块 400 Gb/s 的 [InfiniBand](# "tip: 数据中心常用的 RDMA 网络，这里按每卡一块 400 Gb/s 网卡、单向约 50 GB/s 估算") 网卡，取 50 GB/s（单向）。显存预算取每卡 72 GiB：H100 的 80 GB 约是 79.6 GiB，留出 CUDA 上下文、NCCL 缓冲与碎片。全篇数字按公式估算，不是实测；代码与配置字段以 Megatron-Bridge v0.8.0、torchtitan v0.5.0 为准。
 
 ### 2. 本文的章节安排
 
@@ -106,7 +106,7 @@ Table: 本文的章节安排
 
 ### 1. LLM 训练的配置推导
 
-[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)给的顺序是：
+[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)给的顺序是：
 
 1. **TP**（Tensor Parallel，张量并行）：上限是一个 NVLink 域的卡数；
 2. **PP**（Pipeline Parallel，流水线并行）：决定每卡的参数份额与在途激活；
@@ -148,7 +148,7 @@ flowchart TB
 | ③ 编码器放法 | 冻结的编码器放卡上、分片、offload 还是预先算好 | 卡上剩下的显存；存储量 | [《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)、[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html) |
 | ④ 数据加载进程数 | 每个 rank 开几个 worker | `num_workers`；主机内存 | [《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第四章 |
 | ⑤ 分桶与打包 | 样本怎样组成 micro-batch，各卡怎样一样忙 | 打包容量；桶；均衡方式 | [《变长样本》](/variable-length-samples-bucketing-and-packing.html) |
-| ⑥ 并行方式 | TP、PP、CP、DP 与 micro-batch、重算 | 并行度；每卡显存；一步的时间 | [《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)、[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html) |
+| ⑥ 并行方式 | TP、PP、CP、DP 与 micro-batch、重算 | 并行度；每卡显存；一步的时间 | [《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)、[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html) |
 | ⑦ 验证、EMA 与随机种子 | 训练中怎样评测，EMA 放哪，随机数怎样分 | 验证频率与放法；EMA 的显存；种子设置 | [《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)、[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html) |
 
 Table: 配置推导七步的问题、输出与依据
@@ -229,7 +229,7 @@ Table: 每个 DP rank 8 个样本、一半是图文样本时，按随机分配�
 
 **随机分配时，各卡平均约 23% 的时间在梯度同步处等最慢的 rank**；某一步四个 rank 分到 6、4、3、3 个图文样本时，后三个 rank 的计算只占这一步的 68%、54%、54%。监控上看到的就是利用率在 50% 到 100% 之间每步乱跳。
 
-这批数据只有两类样本，最简单的均衡是**一图一文配对**：按样本元数据里的图像数把数据集分成两池，排成「图文、文本、图文、文本……」的顺序，再用顺序采样器（`dataloader_type="single"`）。`single` 只把数据读一遍、不循环（Megatron-Bridge v0.7.1 `loaders.py` 里只有 `cyclic` 与 `batch` 套 `cyclic_iter`），所以各轮次的顺序要事先拼成一个序列，长度够整个训练要读的样本数。`MegatronPretrainingSampler` 每次取连续的 `micro_batch_size × DP` 个下标，rank $$r$$ 拿其中第 $$2r$$、$$2r+1$$ 个，所以每个 micro-batch 恰好一个图文样本、一个文本样本：
+这批数据只有两类样本，最简单的均衡是**一图一文配对**：按样本元数据里的图像数把数据集分成两池，排成「图文、文本、图文、文本……」的顺序，再用顺序采样器（`dataloader_type="single"`）。`single` 只把数据读一遍、不循环（Megatron-Bridge v0.8.0 `loaders.py` 里只有 `cyclic` 与 `batch` 套 `cyclic_iter`），所以各轮次的顺序要事先拼成一个序列，长度够整个训练要读的样本数。`MegatronPretrainingSampler` 每次取连续的 `micro_batch_size × DP` 个下标，rank $$r$$ 拿其中第 $$2r$$、$$2r+1$$ 个，所以每个 micro-batch 恰好一个图文样本、一个文本样本：
 
 ```python title="一图一文配对的样本顺序（示意：两池各自打乱后交替排列；每轮换种子，各轮拼成一个序列）"
 import random
@@ -249,7 +249,7 @@ def paired_order(n_images, num_epochs, seed=1234):
 
 **说明**：
 
-- 示意代码省掉了两池样本数不相等时的处理（多出来的样本按比例插进去，或者在下一轮补上），也省掉了把 `order` 包成数据集的那一层；Megatron-Bridge v0.7.1 没有现成的按算量均衡，这一层要自己写。
+- 示意代码省掉了两池样本数不相等时的处理（多出来的样本按比例插进去，或者在下一轮补上），也省掉了把 `order` 包成数据集的那一层；Megatron-Bridge v0.8.0 没有现成的按算量均衡，这一层要自己写。
 - 它解决的是**跨 rank 的不均**；数据不只两类时，用[《变长样本》](/variable-length-samples-bucketing-and-packing.html)第七章的做法：按估算算量（token 数与各图 patch 数）分包、跨 rank 做 [LPT](# "tip: Longest Processing Time first，最长任务优先：任务按耗时从大到小排，每次分给当前总耗时最小的机器")。
 - 配对还顺带压低了最重的 micro-batch，下一节用得上。
 
@@ -287,7 +287,7 @@ VLM 不用 EMA，这一步只剩验证与 checkpoint：
 
 ### 8. 写成配置
 
-```bash title="Qwen3-VL-8B 在 8 张 H100 上全量 SFT（Megatron-Bridge v0.7.1，示意：省略了数据集路径与检查点路径）"
+```bash title="Qwen3-VL-8B 在 8 张 H100 上全量 SFT（Megatron-Bridge v0.8.0，示意：省略了数据集路径与检查点路径）"
 torchrun --nproc_per_node 8 scripts/training/run_recipe.py \
   --recipe qwen3_vl_8b_sft_2gpu_h100_bf16_config \
   --step_func qwen3_vl_step \
@@ -401,7 +401,7 @@ Table: Wan2.1-14B 在 TP 2 × CP 4 下三种重算的每卡显存与时间（按
 
 ### 8. 写成配置
 
-```bash title="Wan2.1-14B 在 32 张 H100 上预训练（Megatron-Bridge v0.7.1，每台机器上执行，示意：省略了多机启动参数与路径）"
+```bash title="Wan2.1-14B 在 32 张 H100 上预训练（Megatron-Bridge v0.8.0，每台机器上执行，示意：省略了多机启动参数与路径）"
 torchrun --nnodes 4 --nproc_per_node 8 scripts/training/run_recipe.py \
   --recipe wan_14b_pretrain_8gpu_h100_bf16_config \
   --step_func wan_step \
@@ -448,20 +448,20 @@ torchrun --nnodes 4 --nproc_per_node 8 scripts/training/run_recipe.py \
 | 段 | Megatron-Bridge（`timing_log_level`） | torchtitan | 多模态里多出什么 |
 |---|---|---|---|
 | 等数据 | `batch-generator`（2） | `time_metrics/data_loading(s)`、`data_loading(%)` | 解码、缩放、处理器；每个 TP、CP rank 各读一遍 |
-| 冻结编码 | 离线时没有；在线时在前向里 | 在 `forward_backward_step` 里，没有单独计时 | 文本编码器、VAE、冻结的视觉编码器 |
+| 冻结编码 | 离线时没有；在线时在前向里 | 在 `FluxModel.preprocess_inputs` 里，没有单独计时 | 文本编码器、VAE、冻结的视觉编码器 |
 | 前向、反向 | `forward-compute`、`backward-compute`（2） | 没有单独计时 | 随图像数、分辨率、帧数变 |
 | 等最慢的 rank | 在 `forward-backward`（1）里，屏障上 | 没有 | 负载不均时出现 |
 | 梯度同步 | `all-grads-sync`（1） | 没有单独计时 | 与 LLM 相同 |
 | 优化器 | `optimizer`（包住 `params-all-gather`）、`params-all-gather`（1） | 没有单独计时 | EMA 更新加在这之后 |
-| 周期性的活 | `eval-time`、`save-checkpoint`（0） | `end_to_end(s)` 在下一个日志窗口变大 | 验证要生成时最长 |
+| 周期性的活 | `eval-time`、`save-checkpoint`（0） | 验证只有 `validation_metrics/throughput(tps)`，保存没有单独计时 | 验证要生成时最长 |
 | 显存 | `log_memory_to_tensorboard` | `memory/max_reserved`、`num_alloc_retries`、`num_ooms` | 随样本形状突增 |
 
-Table: 一步训练各段在 Megatron-Bridge v0.7.1 与 torchtitan v0.3.0 里的计时器
+Table: 一步训练各段在 Megatron-Bridge v0.8.0 与 torchtitan v0.5.0 里的计时器
 
 **说明**：
 
 - Megatron-Bridge 的计时器默认按 min / max 跨 rank 汇总（`timing_log_option="minmax"`），**一行日志就能看出各 rank 是否一样**；`all` 选项逐 rank 打印。
-- torchtitan 的指标默认只有一个 rank 写（`metrics.save_for_all_ranks=False`），数据等待只看得到这一个 rank 的；`end_to_end(s)` 是一个日志窗口（`log_freq`，默认 10 步）的平均，一次 192 s 的验证在下一个窗口里显示成每步多 19 s。
+- torchtitan 的指标默认只有一个 rank 写（`metrics.save_for_all_ranks=False`），数据等待只看得到这一个 rank 的；`end_to_end(s)` 是一个日志窗口（`log_freq`，默认 10 步，`flux_dev` 设 100）的平均，写日志或验证之后的第一步重新开窗，所以**验证以及落在日志步上的保存都不算在里面**：指标平稳，墙钟时间却变长。验证的耗时可以由 `validation_metrics/throughput(tps)` 反推，FLUX 的这一项数的是 latent 元素：每卡 384 个样本 × 16,384 = 629 万个，除以 tps 就是秒数，读数 3.3 万对应约 192 s。
 - 两个框架都不记每个 rank 每步的**样本形状**（图像数、patch 数、token 数）。Megatron-Bridge 的 `qwen3_vl_step` 已经为 FLOPs 统计算出了 patch 的一次和与平方和，但只用于日志里的吞吐；把它们按 rank 记下来，是区分负载不均的关键一列（第八章）。
 
 ### 3. 小结
@@ -509,7 +509,7 @@ flowchart LR
 
 1. **数据加载跟不上：同一列一起掉。**每格是这个 rank 在这一步里真正在算的时间比例。worker 不够时（这里 $$W = 2$$、一个 worker 做一个 batch 要 3 步的时间），每 3 步所有 rank 一起等一步，那一列全是 49%，其余是 95%；`batch-generator` 的 min 与 max 同时变大。
 2. **负载不均：掉的格子每步换地方，跟着图像数走。**格子里括号中是这一步这个 rank 分到的图像数，忙碌比例与它同升同降；`forward-compute` 的 max 与 min 差很多，`batch-generator` 为零。
-3. **慢卡：总是同一行满、其他行一起低。**rank 2 每步都是 96%，其余三个都是 83%，与图像数无关；这时 rank 2 的 SM 时钟或温度通常有异常（[《容错与弹性》](/fault-tolerance-and-elastic-training.html)）。
+3. **慢卡：总是同一行满、其他行一起低。**rank 2 每步都是 96%，其余三个都是 83%，与图像数无关；这时 rank 2 的 SM 时钟或温度通常有异常（[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html#三慢的卡定位是谁为什么慢)）。
 
 对到两个算例：案例一如果 worker 降到 0（数据处理在训练进程里同步做），等数据的 0.36 s 会在每步出现，所有 rank 一起；案例一不配对时是第 2 种，利用率在 50% 到 100% 之间乱跳；案例二的 4 个副本拿到视频包与图像包混杂时也是第 2 种，只是周期以分钟计。
 
@@ -533,7 +533,7 @@ Table: 各卡步时间差大的三个原因与区分信号
 | 形态 | 原因 | 区分信号 | 修法 |
 |---|---|---|---|
 | 尖峰出现在少数步，那一步的样本最重 | 没有形状上限（案例一的手机照片）<br/>两个重样本进了同一个 micro-batch（案例一不配对时 78 GiB）<br/>超出打包容量的片段自成一包（案例二的 121 帧） | 峰值显存与这一步的最大 patch 数、最大 token 数同步 | 像素、帧数、图像数的上限（Energon 路径另有 `max_visual_tokens=16384`，超过就跳过样本）<br/>配对<br/>减 micro-batch、开 SP、加重算 |
-| 每步都比账高一个常数 | 不该有的激活：冻结模块没关梯度（torchtitan 的 VAE，第七章）<br/>编码器精度意外是 fp32 | 和样本无关；冻结编码器的输出 `requires_grad` 为真 | 关梯度或放进 `no_grad`；显式设精度 |
+| 每步都比账高一个常数 | 不该有的激活：冻结模块没关梯度（第七章）<br/>编码器精度意外是 fp32 | 和样本无关；冻结编码器的输出 `requires_grad` 为真 | 关梯度或放进 `no_grad`；显式设精度 |
 | 缓慢上涨 | 碎片 | `num_alloc_retries` 在涨，reserved 比 allocated 高很多 | `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`；减少形状种类 |
 
 Table: 显存突增的三种形态
@@ -542,7 +542,7 @@ Table: 显存突增的三种形态
 
 ### 4. 恢复训练后 loss 跳变
 
-LLM 的数据位置是一个整数，恢复几乎不会出错（[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)）。多模态的数据位置分散在每个 rank、每个 worker 的迭代器里（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第八章），出错的方式更多：
+LLM 的数据位置是一个整数，恢复几乎不会出错（[《训练数据管线》](/training-data-pipeline-sample-to-token.html#2-megatron位置是一个整数)）。多模态的数据位置分散在每个 rank、每个 worker 的迭代器里（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第八章），出错的方式更多：
 
 | 方向 | 可能的原因 | 区分信号 |
 |---|---|---|
@@ -550,32 +550,32 @@ LLM 的数据位置是一个整数，恢复几乎不会出错（[《训练稳定
 | 训练 loss 往上跳，grad norm 尖峰 | 优化器状态没加载（Adam 的两个矩从零开始） | grad norm 在恢复后头几步远高于中断前 |
 | 训练 loss 平移 | 学习率调度没接上（warmup 重来） | 日志里的 lr 与中断前不连续 |
 | 训练 loss 平滑，验证指标跳 | EMA 的步数没恢复，衰减从头预热 | 只有用 EMA 权重的评测变了；diffusers 的 `EMAModel` 要恢复 `optimization_step` |
-| 不跳，但逐步复现不了 | 随机数状态没存 | torchtitan 不存 RNG：恢复后裁剪与置空与不中断时不同，统计上无影响 |
+| 不跳，但逐步复现不了 | 随机数状态没存 | torchtitan 不存 torch 的 RNG：恢复后训练步里抽的时间步与噪声和不中断时不同，统计上无影响；裁剪与置空由 Grain 按样本位置给随机数，能接上 |
 
 Table: 恢复后 loss 变化的方向与原因
 
 **说明**：
 
 1. **最危险的是不报错的那两条**：Energon 状态目录不存在时只打一行日志、从头读；扩散数据模块加载状态失败时只打 warning。两者都要做成告警。
-2. **改 DP 大小时**，Energon 与 torchtitan 都会拒绝恢复（`RuntimeError` / 断言）；案例一用的 `cyclic` 采样器不拒绝，它按新的 DP 大小重新划分样本区间，这一轮里会有样本重复或跳过（读源码得出的结论），loss 看不出跳变。
+2. **改 DP 大小时**，Energon 与 torchtitan 都会拒绝恢复（`RuntimeError` / `ValueError`）；Energon 有离线命令 `energon checkpoint redist`，把一组状态文件重分到新的 rank 数（Megatron-Bridge 能不能直接读它的输出没有验证过）；案例一用的 `cyclic` 采样器不拒绝，它按新的 DP 大小重新划分样本区间，这一轮里会有样本重复或跳过（读源码得出的结论），loss 看不出跳变。
 3. **记下恢复后第一批样本的键**（Energon 的 restore key 是「数据集、全局样本序号」），和中断前日志里最后一批对一下，是唯一直接的证据。
 
 ### 5. 步时间周期性变长：验证、checkpoint、GC 与 EMA
 
 | 来源 | 案例一（Megatron-Bridge） | 案例二（Megatron-Bridge） | torchtitan `flux_dev` | 计时器 |
 |---|---|---|---|---|
-| 验证 | 每 500 步，约 3.3 步 | 每 2000 步，约 9.8 步 | 打开后每 1000 步，约 51 步；第 1 步也做 | `eval-time`；torchtitan 无单独计时 |
-| checkpoint | 每 500 步，114 GiB | 每 2000 步，186 GiB | 打开后每 1000 步 | `save-checkpoint` |
+| 验证 | 每 500 步，约 3.3 步 | 每 2000 步，约 9.8 步 | 配方不带；配成每 1000 步、每卡 50 张图时约 51 步，第 1 步也做 | `eval-time`；torchtitan 由验证的 tps 反推 |
+| checkpoint | 每 500 步，114 GiB | 每 2000 步，186 GiB | 配方不带；`interval` 默认 500 | `save-checkpoint` |
 | GC | 每 100 步 | 每 100 步 | 每 50 步（`gc_freq`） | 无 |
-| EMA | 无 | 无（加上后每步约 2 ms） | 无 | 无 |
+| EMA | 无 | 无（加上后每步约 2 ms） | `optim.ema`，默认关；打开后每步约 5 ms | 无 |
 
-Table: 两个算例与 torchtitan 默认配置里的周期性开销（按公式估算）
+Table: 两个算例与 torchtitan `flux_dev` 的周期性开销（按公式估算）
 
 **说明**：
 
-1. **周期对上了，就找到了来源**：步时间的尖峰每 500 步一次就是验证或保存，每 100 步一次就是 GC。验证与保存的间隔相同（案例一都是 500，torchtitan 都是 1000）时两者叠在同一步，要靠 `eval-time`、`save-checkpoint` 分开；torchtitan 没有这两个计时器，只能在两次日志的时间差里看到总和。
+1. **周期对上了，就找到了来源**：步时间的尖峰每 500 步一次就是验证或保存，每 100 步一次就是 GC。验证与保存的间隔相同（案例一都是 500）时两者叠在同一步，要靠 `eval-time`、`save-checkpoint` 分开；torchtitan 没有这两个计时器，`end_to_end(s)` 里又看不到验证，要用相邻两行日志的时间戳相减看总和。
 2. **EMA 每步更新时不是周期性的**，它是一个固定的增量（分片时几毫秒，[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)第六章）；放 CPU 时每步多一次 PCIe 往返，降频成每 $$k$$ 步一次时才变成周期性的尖峰。
-3. **生成是周期性开销里最大的一项**：torchtitan 打开验证后一次约 51 步训练；把生成移到另一组卡上异步做（[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html)第六章），训练只付保存 checkpoint 的时间。
+3. **生成是周期性开销里最大的一项**：torchtitan 按上表的参数验证，一次约 51 步训练；把生成移到另一组卡上异步做（[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html)第六章），训练只付保存 checkpoint 的时间。
 
 ### 6. 小结
 
@@ -597,15 +597,15 @@ Table: 五类症状的排查要点
 
 | 问题 | 在哪 | 后果 | 信号 | 修法 |
 |---|---|---|---|---|
-| VAE 没关梯度，编码不在 `no_grad` 里 | torchtitan `load_ae`、`preprocess_data`（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)第五章） | 每步为 VAE 编码建反向图、保存激活到整步结束；256²、每卡 32 个样本时按结构估算多约 15 GiB | 显存比账高一个常数；`img_encodings.requires_grad` 为真 | `autoencoder.requires_grad_(False)` 或把编码放进 `torch.no_grad()` |
+| VAE 没关梯度，编码不在 `no_grad` 里 | torchtitan `load_ae`、`preprocess_data`（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)第五章） | 每步为 VAE 编码建反向图；256²、每卡 32 个样本时按结构估算约 15 GiB，编码完、进 DiT 之前释放 | 编码那一刻的显存比账高；分辨率或 batch 大时在编码处 OOM；`img_encodings.requires_grad` 为真 | `autoencoder.requires_grad_(False)`；main 分支已经这样改，v0.5.0 里没有 |
 | 各 DP rank 抽到同一个时间步与噪声 | Megatron-Bridge 的种子只加 PP rank，`data_parallel_random_init` 默认关（[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)第二章） | 独立的 $$(\sigma, \epsilon)$$ 个数不随 DP 增长 | 各 rank 打印同一步的 $$\sigma$$，完全相同 | `rng.data_parallel_random_init=true`，或按 DP rank 播种的 `torch.Generator` |
 | 一包只采一个时间步 | Megatron-Bridge 流匹配的 `batch_size = latents.shape[0]`，打包后是 1（[《变长样本》](/variable-length-samples-bucketing-and-packing.html)第五章） | 包里的样本越多，独立的 $$\sigma$$ 越少 | 每步独立 $$\sigma$$ 的个数 = micro-batch 数 | 控制每包的样本数（视频阶段一包一段）；把每步独立 $$\sigma$$ 的个数记进日志 |
 | 打包容量比样本短 | Wan 配方 `seq_length=1024` | 每个样本自成一包，打包不起作用 | 每包的样本数恒为 1 | 容量设成最长样本（第四章） |
 | `mixed_precision` 覆盖 DDP 配置 | Wan 配方 DDP 写 `grad_reduce_in_fp32=True`，`mixed_precision` 写 `False`；`update_config_with_precision_overrides` 用后者覆盖，只打 debug 日志 | 实际按 bf16 归约梯度 | 打印最终的 `cfg.ddp` | 要改就改 `mixed_precision` 的字段 |
-| 编码器精度随并行方式变 | torchtitan `self._dtype`：开 FSDP 时 bf16，否则 fp32（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)第七章） | 单卡调试时 T5 权重 17.7 GiB，条件的数值与多卡不同 | 单卡与多卡的显存、loss 对不上 | 显式设编码器精度 |
-| 数据处理在训练进程里同步做 | torchtitan `num_workers=0`（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第四章） | CPU 一等 GPU，数据时间就加进步时间 | `data_loading(%)` 非零 | `num_workers` 至少 1 |
+| 编码器精度随并行方式变 | torchtitan `self._dtype`：FSDP 分片度大于 1 时 bf16，否则 fp32（[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)第七章） | 单卡调试时 T5 权重 17.7 GiB，条件的数值与多卡不同 | 单卡与多卡的显存、loss 对不上 | 显式设编码器精度 |
+| 数据处理只有一个后台线程 | torchtitan `GrainDataLoader`，预取 2 个 micro-batch，没有 worker 进程数可调（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第四章） | 解码、缩放重时，一个线程供不上，还与训练主线程抢 GIL | `data_loading(%)` 升高 | 把图像提前缩小或预先算好 latent；加大预取只能抹平抖动 |
 | CP 下视觉编码器重复算 | Qwen3-VL `vision_dp_when_cp` 默认关（[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)第五章） | 每个 CP rank 都编码全部图像 | 开 CP 后视觉编码器的时间不降 | `vision_dp_when_cp=True` |
-| 验证图互相覆盖 | torchtitan `image_rank{rank}_{step}.png`，`save_img_count` 按 rank 计（[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html)第三章） | 每个 rank 生成 50 张、只留最后 1 张 | 输出目录里每次验证只有 8 张图 | `save_img_count=1`，或文件名加序号 |
+| CP 组内各卡抽到不同的时间步与噪声 | torchtitan `FluxTrainer` 的种子按 `cp`、`dp_shard`、`dp_replicate` 都加偏移（[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)第二章） | CP 大于 1 时，同一张图的几段按不同的 $$\sigma$$ 加噪（读源码得出） | 同一 CP 组的各 rank 打印 $$\sigma$$，不相同 | 从 `distinct_seed_mesh_axes` 里去掉 `"cp"` |
 | 恢复时数据从头读 | Energon 状态目录不存在只打日志；扩散数据模块加载失败只打 warning（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第八章） | 重复训练见过的样本 | 第六章第 4 节 | 把这两行日志做成告警 |
 | 缓存按位置取 | diffusers `--cache_latents` 按 `latents_cache[step]` 取，数据加载器 `shuffle=True`（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第七章） | 每张图带自己的 caption 时，第二轮起 latent 与 caption 错开 | 只在多轮、逐图 caption 时出现，loss 不报错 | 按样本键取缓存 |
 
@@ -619,8 +619,7 @@ Table: 前面各篇在源码里发现的、不报错的问题
 |---|---|---|---|
 | `num_layers % pp` 断言 | Megatron-Core `get_num_layers_to_build` | Qwen3-VL-235B 配方 94 层、PP 16，没有设 embedding / loss 计入切分（[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)第五章，读源码得出） | 设 `account_for_embedding_in_pipeline_split` 与 `account_for_loss_in_pipeline_split`，或给首末段指定层数 |
 | deepstack 断言 | Qwen3-VL `pre_process` 段 | 流水线第一段的语言模型层少于 3 层 | 第一段至少 3 层 |
-| 数据状态的 DP 大小不符 | Energon：`RuntimeError`；torchtitan：断言 | 改了 DP 大小后恢复 | 不改 DP，或接受从头读 |
-| 梯度累积报错 | torchtitan `FluxTrainer.train_step` | `gradient_accumulation_steps > 1`（[《三个框架的对照》](/multimodal-training-frameworks-compared.html)第三章） | 全局 batch 只能靠卡数与每卡 batch |
+| 数据状态的 DP 大小不符 | Energon：`RuntimeError`；torchtitan：`ValueError` | 改了 DP 大小后恢复 | 不改 DP；Energon 可以试离线的 `energon checkpoint redist`；或接受从头读 |
 | Energon 打包的约束 | Megatron-Bridge 打包文档 | 要求物理 micro-batch 为 1、不支持 PP（[《变长样本》](/variable-length-samples-bucketing-and-packing.html)第五章） | 打包时用 TP、CP，不用 PP |
 | 分离部署的约束 | Megatron-Bridge `DistTrainConfig` | 视觉与语言分组时不支持 CP 与 Energon 打包（[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)第四章） | 二选一 |
 
@@ -833,4 +832,4 @@ if __name__ == "__main__":
 
 [^q2]: 七步：① 模型与分辨率（定像素、帧数、图像数上限）→ ② 单样本账（FLOPs、训练状态、激活、时间）→ ③ 编码器放法（每卡一份、分片、offload、预先算好）→ ④ 数据加载进程数（$$W \ge B \cdot t_\text{cpu} / t_\text{step}$$，再算主机内存）→ ⑤ 分桶与打包（容量、桶、按算量均衡）→ ⑥ 并行方式（按最重的 micro-batch 算显存）→ ⑦ 验证、EMA 与随机种子。Qwen3-VL-8B 在 8 张 H100 上全量 SFT：像素上限 1024²；没有冻结模块；worker 2 个；一图一文配对；TP 2 × DP 4、mbs 2，每卡约 59 GiB，一步约 1.46 s；每 500 步验证 loss 约 0.7%、checkpoint 114 GiB。Wan2.1-14B 在 32 张 H100 上预训练：编码离线；worker 从 16 降到 2；打包容量 75,600、按形状分阶段；TP 2 × CP 4 × DP 4，11 层重算，每卡约 72 GiB，一步约 54 s；打开 `data_parallel_random_init`；生成放到异步代理评测，约 0.8 张卡。详见[第二章](#二配置推导的七步)、[第三章](#三案例一qwen3-vl-8b-在-8-张-h100-上-sft)、[第四章](#四案例二wan21-14b-在-32-张-h100-上预训练)。
 
-[^q3]: 多数不报错，只能对着账本发现：torchtitan 的 VAE 没关梯度、编码不在 `no_grad` 里，每卡显存比账高一个常数（256²、32 个样本约 15 GiB），冻结编码器的输出 `requires_grad` 为真；Megatron-Bridge 各 DP rank 种子相同，各 rank 打印的 $$\sigma$$ 完全相同；扩散训练一包只采一个时间步，每步独立 $$\sigma$$ 的个数等于 micro-batch 数；Wan 配方 `seq_length=1024`，每包恒为一个样本；Wan 配方的 `mixed_precision` 把 DDP 的 fp32 梯度归约覆盖成 bf16，只打 debug 日志；torchtitan 编码器精度随是否开 FSDP 变；`num_workers=0` 时 `data_loading(%)` 非零；CP 下不开 `vision_dp_when_cp` 时视觉编码器的时间不随 CP 降；torchtitan 验证图互相覆盖；Energon 数据状态缺失或加载失败时只打日志、从头读。会报错的集中在流水线切分（94 层 / PP 16、deepstack 要求第一段至少 3 层）、恢复时改了 DP 大小与打包的约束。详见[第七章](#七前面各篇在源码里发现的问题)。
+[^q3]: 多数不报错，只能对着账本发现：torchtitan v0.5.0 的 VAE 没关梯度、编码不在 `no_grad` 里，编码那一刻多约 15 GiB（256²、32 个样本），进 DiT 前释放，冻结编码器的输出 `requires_grad` 为真；torchtitan 打开 CP 后同一样本的几段抽到不同的 $$\sigma$$；Megatron-Bridge 各 DP rank 种子相同，各 rank 打印的 $$\sigma$$ 完全相同；扩散训练一包只采一个时间步，每步独立 $$\sigma$$ 的个数等于 micro-batch 数；Wan 配方 `seq_length=1024`，每包恒为一个样本；Wan 配方的 `mixed_precision` 把 DDP 的 fp32 梯度归约覆盖成 bf16，只打 debug 日志；torchtitan 编码器精度随 FSDP 分片度是否大于 1 变，数据处理只有一个后台线程，解码重时 `data_loading(%)` 升高；CP 下不开 `vision_dp_when_cp` 时视觉编码器的时间不随 CP 降；Energon 数据状态缺失或加载失败时只打日志、从头读。会报错的集中在流水线切分（94 层 / PP 16、deepstack 要求第一段至少 3 层）、恢复时改了 DP 大小与打包的约束。详见[第七章](#七前面各篇在源码里发现的问题)。

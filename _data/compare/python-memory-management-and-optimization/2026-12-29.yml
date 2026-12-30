@@ -1,0 +1,108 @@
+# 改前 / 改后 for /versions/python-memory-management-and-optimization/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：顺着一块内存的一生来讲"
+    old: main-old.webp
+    new: main-new.webp
+    what: "十二章正文合并成八章：多大、何时释放、谁拿着、多出几份、峰值多少、释放后去哪、怎么查、查一次真的。"
+    why: "原文从总览起就在用引用计数和 pymalloc，到第八章才讲；第四、五、六章都在回答同一个问题。"
+  - title: "同样三个字段，四种存法各多大"
+    old: size-old.webp
+    new: size-new.webp
+    what: "给出实测数字和按字节画的图；补上 slots 类不能被弱引用、父类也要声明两个坑。"
+    why: "原文只说「通常减少占用」，没有数字；而且说普通类每个实例都带字典，在 3.12 里已经不对。"
+  - title: "循环 GC 的停顿怎么处理"
+    old: gc-old.webp
+    new: gc-new.webp
+    what: "换成 vLLM v0.35.0 启动后冻结对象的真实代码。"
+    why: "原文说「某些高性能框架会禁用循环 GC」，没有说是谁、怎么做。"
+  - title: "缓存要按字节数限额"
+    old: cache-old.webp
+    new: cache-new.webp
+    what: "用一个可以直接使用的 LRU 缓存代替两个列表。"
+    why: "张量大小不一，lru_cache 的条数上限管不住内存；原文的十二条注意事项没有一条展开。"
+  - title: "失败的 Task 会留住请求数据"
+    old: task-old.webp
+    new: task-new.webp
+    what: "保留引用链图，加一段能运行的验证：换成一句错误摘要后，4 MB 的数组才释放。"
+    why: "原文只有图和说明，读者没法自己确认。"
+  - title: "小视图钉住大数组"
+    old: share-old.webp
+    new: share-new.webp
+    what: "例子改用 np.ones，并给出每一步的 RSS。"
+    why: "改正错误：原文用 np.zeros，照着做会发现 RSS 几乎不涨，因为内存页还没有真正分配。"
+  - title: "一次请求的峰值账"
+    old: peak-old.webp
+    new: peak-new.webp
+    what: "用一百万个数逐步记账，画出每一步同时存活的内存。"
+    why: "改正错误：原文把 torch.tensor 换成 from_numpy 当作优化，两种写法送到 GPU 的复制次数其实相同。真正的大头是两份 Python 列表。"
+  - title: "怎么把峰值降下来：新增"
+    new: peak2-new.webp
+    what: "两种改法各测一次峰值：84 MB 分别降到 51.5 MB 和 8 MB。"
+    why: "原文「优先降低峰值」一节只有列表，没有说能省多少。"
+  - title: "对象释放了，arena 为什么还在"
+    old: arena-old.webp
+    new: arena-new.webp
+    what: "六步文字换成一组实测：五百万个对象只剩一千个，80 个 arena 一个也没有还。"
+    why: "文字步骤和下面的动画重复，看不出影响有多大。"
+  - title: "先分位置和状态"
+    old: class-old.webp
+    new: class-new.webp
+    what: "全文只用一张二维表：在哪个位置，是活跃的还是已释放未归还的，每一格对应一个工具。"
+    why: "原文先分三类增长，后面又分两种状态，最后变成四个地方，三套分法对不上。"
+  - title: "那 280 MB 到底是什么"
+    old: gap-old.webp
+    new: gap-new.webp
+    what: "用一个能运行的最小服务重现问题，从 RSS 查到 memray，再查到持有者，最后把 303.9 MiB 逐项对上。"
+    why: "原文开头提出问题，结尾只说「四个地方之一」，没有给出答案。"
+  - title: "修好之后再测一次"
+    old: end-old.webp
+    new: end-new.webp
+    what: "加上字节限额，处理 60,000 个请求，RSS 走平；再说明清空缓存后为什么 RSS 没有完全回去。"
+    why: "原文没有修复，也没有验证。"
+removed:
+  - item: "为什么 AI-Infra 需要理解 Python 内存（整章）"
+    status: 合并
+    to: "第六章第 1 节"
+    why: "两处讲的是同一个请求，合成一份带数字的账；六个问题分别由各章回答。"
+  - item: "图：三块内存各有各的量尺"
+    status: 合并
+    to: "第七章第 1 节的表"
+    why: "原来放在总览，图里的 arena、缓存池那时还没讲。改成表，放到讲分配器的地方。"
+  - item: "图：一个数值请求的内存路径"
+    status: 合并
+    to: "第六章的峰值图"
+    why: "新图走同样的步骤，还给出每一步的大小。"
+  - item: "表：缓冲区交接时的创建动作、消费者与所有权"
+    status: 合并
+    to: "第五章第 5 节的表"
+    why: "和「输出从设备回到响应」那张表合成一张，按写法查是共享还是复制。"
+  - item: "表：转置前后按行读到的缓冲区下标"
+    status: 删了
+    why: "这里只需要一个结论：转置只改步长，不搬数据。保留步长的数字和说明。"
+  - item: "dtype 转换、列表与数组的边界"
+    status: 合并
+    to: "第五章第 2 节、第 5 节的表"
+    why: "都是在问「这一步复制了没有」，按写法列成表。"
+  - item: "sys.getsizeof 的边界"
+    status: 合并
+    to: "第二章第 2 节的提示块"
+    why: "只需要记住它只算一层。"
+  - item: "小整数缓存的例子"
+    status: 合并
+    to: "第二章第 1 节的提示块"
+    why: "和主线无关。"
+  - item: "GPU 显存诊断"
+    status: 合并
+    to: "第七章第 4 节"
+    why: "三个读数原文讲了三遍，只留一处。"
+  - item: "设计原则与检查清单（整章）"
+    status: 合并
+    to: "本文小结的落地顺序"
+    why: "五个层面的条目都是前面各章的重复，留五步可以照着做的。"
+  - item: "memray stats、--trace-python-allocators"
+    status: 删了
+    why: "查这个问题用不到；memray 的文档里有。"
+  - item: "objgraph 的示例代码"
+    status: 合并
+    to: "第八章第 4 节"
+    why: "留一句说明；例子改成用 gc.get_referrers 查真实的持有者。"

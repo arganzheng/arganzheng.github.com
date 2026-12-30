@@ -28,7 +28,7 @@ transition: slide
 总纲：/multimodal-and-generative-model-training-infrastructure.html。
 一个能把 LLM 训练跑到 40% MFU 的团队，接手文生图或 VLM 训练，哪些经验还成立、哪些要换？并行策略、混合精度、FSDP、激活重算、分布式 checkpoint、容错原样适用。
 三处分歧：数据重（瓶颈常在数据）、形状不齐（负载不均）、模型异构（冻结部分只前向、不占优化器状态，却占显存、要通信）。
-例子：Qwen3-VL-8B（MoE 讨论用 30B-A3B）、FLUX.1-dev、Wan2.1-14B；框架 Megatron-Bridge v0.7.1、torchtitan v0.3.0、diffusers v0.40.0；硬件 H100 SXM。单样本 FLOPs 按公式估算，不是实测。
+例子：Qwen3-VL-8B（MoE 讨论用 30B-A3B）、FLUX.1-dev、Wan2.1-14B；框架 Megatron-Bridge v0.8.0、torchtitan v0.5.0、diffusers v0.44.0；硬件 H100 SXM。单样本 FLOPs 按公式估算，不是实测。
 </aside>
 
 ---
@@ -68,7 +68,7 @@ $$N$$ 在样本之间不一样大：03、05；$$2\,P_\text{冻结}$$ 放卡上�
 | 文本嵌入 512 × 4096、latent 32 × 32 × 16 | 一步 | **新的**：每步现算 |
 | 加噪 latent、时间步、目标 `noise - latent` | 一步 | **新的** |
 | 验证的采样状态（50 步去噪、CFG 5） | 一次验证 | **新的** |
-| EMA 权重（只有 diffusers 有） | 整次训练 | **新的** |
+| EMA 权重（torchtitan 默认关，Megatron-Bridge 没有） | 整次训练 | **新的** |
 
 **冻结编码器、每步现算的嵌入、验证与 EMA 是 LLM 训练里没有的**
 
@@ -168,8 +168,8 @@ flow matching 的 $$x_t$$ 在任意时间步都能由干净 latent 和噪声直�
 $$W \ge B \cdot t_\text{cpu} / t_\text{step}$$：不够时每 $$W$$ 步掉一次底，预取缓冲只盖住开头
 
 <aside class="notes" markdown="1">
-torchtitan 默认 `num_workers=0`，取数据在训练进程里同步做；Megatron-Bridge 的 Wan 每 rank 16 个 worker，TP、CP 组里每个 rank 各读一遍。
-断点续训：LLM 存一个整数；torchtitan 按 DP rank 存 `StatefulDataLoader` 的状态；Energon 存每个 worker 的 slice 顺序、位置与缓冲区里的样本键（`energon/iter_N/`）。两者都不允许改 DP 大小后恢复。
+torchtitan 用一个后台线程取数据，预取 2 个 micro-batch；Megatron-Bridge 的 Wan 每 rank 16 个 worker，TP、CP 组里每个 rank 各读一遍。
+断点续训：LLM 存一个整数；torchtitan 按 DP rank 存 Grain 迭代器的状态；Energon 存每个 worker 的 slice 顺序、位置与缓冲区里的样本键（`energon/iter_N/`）。改了 DP 大小两者都拒绝恢复，Energon 可先离线重分。
 </aside>
 
 <!-- v -->
@@ -206,7 +206,7 @@ checkpoint 存待开的 slice 列表、每个活动 slice 的 `SliceState`（ind
 原文 /variable-length-samples-bucketing-and-packing.html。
 token 数相同的两包：VLM 图像包是文本包的 1.35 倍，视频包 1.8 倍。
 一条 4096-token 序列装一个三图样本：视觉编码器 12,288 个 patch，前向 17.4 T、训练 52 T，外加长样本的 attention 约 13 T；装 8 个 512-token 对话时视觉为零。
-分包：按每包估算的算量（token 数、各段长度的平方和 $$\sum_i s_i^2$$、各图的 patch 数）用 LPT 分给各卡，或在装包时把算量也当约束。Megatron-Bridge v0.7.1 的 Energon 打包只看 token 数、不跨卡。
+分包：按每包估算的算量（token 数、各段长度的平方和 $$\sum_i s_i^2$$、各图的 patch 数）用 LPT 分给各卡，或在装包时把算量也当约束。Megatron-Bridge v0.8.0 的 Energon 打包只看 token 数、不跨卡。
 </aside>
 
 <!-- v -->
@@ -300,7 +300,7 @@ FSDP2 对根模块默认不在前向后重新分片，冻结模块没有反向�
 
 <aside class="notes" markdown="1">
 冻结在源码里只改一个布尔值 `requires_grad=False`：autograd 不建图、Megatron 的 DDP 不分配梯度 buffer、优化器参数组不收它，都在构造时推出，所以换阶段要重建。
-漏关一个参数不报错：torchtitan 的 VAE 编码不在 `no_grad` 里，按结构估算每卡多存约 15 GiB 激活。
+漏关一个参数不报错：torchtitan 的 VAE 编码不在 `no_grad` 里，编码那一刻每卡多存约 15 GiB 激活，整步峰值高约 3 GiB。
 四种冻结组合（三张图）：只训 merger 158 T（62%），冻结 ViT 220 T，冻结语言模型约 191 T（75%）。
 </aside>
 
@@ -394,7 +394,7 @@ LLM 的切法默认三件事：每层一样重、每个 micro-batch 一样重、
 <aside class="notes" markdown="1">
 原文 /diffusion-training-objective-system-costs.html。
 时间步：torchtitan 均匀；diffusers 默认均匀、提供 logit-normal 与 mode；Megatron-Bridge 用 logit-normal 加 shift 与混入均匀。loss 加权按 Kish 有效样本数 $$(\sum w)^2 / \sum w^2$$ 折算。
-CFG 置空：torchtitan 在数据加载进程里让 T5、CLIP 各以 0.447 换成空字符串；Megatron-Bridge 的 FLUX 默认不置空、打开时换成全零张量；Wan 不置空。
+CFG 置空：torchtitan 在数据处理里让 T5、CLIP 各以 0.447 换成空字符串；Megatron-Bridge 的 FLUX 默认不置空、打开时换成全零张量；Wan 不置空。
 EMA：`_foreach_lerp_` 5.3 ms、diffusers 的 foreach 写法 10.7 ms，不到一步 3.78 s 的 0.4%。从完整模型构造时每卡 44.3 GiB，加默认配置约 36.4 GiB 峰值超过 80 GB。放 CPU 时完整副本每步 PCIe 往返约 1.9 s。可以每 $$k$$ 步更新一次、衰减取 $$d^k$$。
 </aside>
 
@@ -435,7 +435,7 @@ EMA：`_foreach_lerp_` 5.3 ms、diffusers 的 foreach 写法 10.7 ms，不到一
 
 **生成模型的评测是一次推理：一次验证约 51 步训练**
 
-| torchtitan `flux_dev`，每 1000 步 | 时间 | 折合训练 |
+| torchtitan `flux_dev` 加上 validator，每 1000 步 | 时间 | 折合训练 |
 |---|---:|---|
 | 验证 loss（每卡 384 个样本） | 约 15 s | |
 | 生成 50 张 256²（50 步 × CFG） | 176 s | |
@@ -447,7 +447,7 @@ EMA：`_foreach_lerp_` 5.3 ms、diffusers 的 foreach 写法 10.7 ms，不到一
 原文 /generative-model-evaluation-and-in-training-sampling.html。
 验证 loss 只检查单步预测，测不到 50 步采样路径、CFG 与 VAE 解码；看生成质量就要真的生成——一张图 50 步 × CFG 2 = 100 次前向。
 生成时每次前向只有 1536 个 token，FSDP 收齐 20.8 GB 参数要 69 ms、比计算的 52 ms 长；按算量只值约 39 步，差的是 all-gather。藏住 all-gather 的门槛约 2,130 个 token：一次生成 2 个以上 prompt。
-validator 默认 `enable=False`。Megatron-Bridge 的 FLUX、Wan 每 2000 步、Qwen3-VL 每 500 步只算 32 个迭代的验证 loss，不生成图。
+`flux_dev` 不带 validator，要自己写进配方。Megatron-Bridge 的 FLUX、Wan 每 2000 步、Qwen3-VL 每 500 步只算 32 个迭代的验证 loss，不生成图。
 </aside>
 
 <!-- v -->
@@ -457,7 +457,7 @@ validator 默认 `enable=False`。Megatron-Bridge 的 FLUX、Wan 每 2000 步、
 ![FluxValidator.validate 一次验证的终态（缩小为 3 个 batch × 4 个样本、save_img_count = 6）](/img/in-post/generative-model-evaluation-and-in-training-sampling-validator-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /generative-model-evaluation-and-in-training-sampling.html 第三章第 2 节，原文里这张图可以逐步播放。缩小为 1 个 rank、3 个 batch × 4 个样本、save_img_count = 6（flux_dev 是 12 个 batch × 32 个样本、50 张、8 个 rank）。每次验证重建加载器，itertools.cycle 从 t0 = 0.0625 重新轮转 8 个分层时间步 (k + 0.5) / 8；4 个样本一 batch 时轮转跨 batch（t0–t3、t4–t7、t0–t3），真实 32 是 8 的倍数，每个 batch 排列相同。每个 prompt 先查计数，> 0 才生成一张、计数减 1：batch 0 生成 4 张（6 → 2），batch 1 生成 2 张后在 prompt 6 处 break，batch 2 一张不生成；六张都写进 image_rank0_1000.png，只留最后一张。break 只跳出生成，三个 batch 都算验证 loss；加载器交出 batch 3 后 num_steps = 3 才退出；loss 与元素数跨 rank 求和后相除。源码 torchtitan v0.3.0 models/flux/validate.py。
+原文 /generative-model-evaluation-and-in-training-sampling.html 第三章第 2 节，原文里这张图可以逐步播放。缩小为 1 个 rank、3 个 batch × 4 个样本、save_img_count = 6（正文的配方是 12 个 batch × 32 个样本、50 张、8 个 rank）。每次验证重建加载器，itertools.cycle 从 t0 = 0.0625 重新轮转 8 个分层时间步 (k + 0.5) / 8；4 个样本一 batch 时轮转跨 batch（t0–t3、t4–t7、t0–t3），真实 32 是 8 的倍数，每个 batch 排列相同。每个 prompt 先查计数，> 0 才生成一张、计数减 1：batch 0 生成 4 张（6 → 2），batch 1 生成 2 张后在 prompt 6 处 break，batch 2 一张不生成；六张都写进 image_rank0_1000.png，只留最后一张。break 只跳出生成，三个 batch 都算验证 loss；加载器交出 batch 3 后 num_steps = 3 才退出；loss 与元素数跨 rank 求和后相除。源码 torchtitan v0.3.0 models/flux/validate.py。
 </aside>
 
 <!-- v -->
@@ -489,7 +489,7 @@ validator 默认 `enable=False`。Megatron-Bridge 的 FLUX、Wan 每 2000 步、
 ![用 EMA 权重验证时 GPU 与 CPU 上的三份权重（终态，缩小为 3 个标量参数）](/img/in-post/generative-model-evaluation-and-in-training-sampling-ema-swap-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /generative-model-evaluation-and-in-training-sampling.html 第七章第 2 节，原文里这张图可以逐步播放。3 个标量参数：θ = 0.60、−0.20、1.30，影子按 d = 0.9 更新后 0.51、−0.11、1.21。store 把 θ detach().cpu().clone() 到主机内存；copy_to 把影子拷进 unet 参数的同一块显存；log_validation 用 EMA 权重生成；restore 拷回 θ，temp_stored_params 置 None 释放。11.9B 参数 fp32 每份 48 GB，store 加 restore 经 PCIe 2 × 48 GB，按 50 GB/s 约 2 s，验证时多占 48 GB 主机内存。--offload_ema 时影子在主机内存：训练每步 step 前后各搬一次，copy_to 再多一次 48 GB 上行。源码 diffusers v0.40.0 training_utils.py、examples/text_to_image/train_text_to_image.py。
+原文 /generative-model-evaluation-and-in-training-sampling.html 第七章第 2 节，原文里这张图可以逐步播放。3 个标量参数：θ = 0.60、−0.20、1.30，影子按 d = 0.9 更新后 0.51、−0.11、1.21。store 把 θ detach().cpu().clone() 到主机内存；copy_to 把影子拷进 unet 参数的同一块显存；log_validation 用 EMA 权重生成；restore 拷回 θ，temp_stored_params 置 None 释放。11.9B 参数 fp32 每份 48 GB，store 加 restore 经 PCIe 2 × 48 GB，按 50 GB/s 约 2 s，验证时多占 48 GB 主机内存。--offload_ema 时影子在主机内存：训练每步 step 前后各搬一次，copy_to 再多一次 48 GB 上行。源码 diffusers v0.44.0 training_utils.py、examples/text_to_image/train_text_to_image.py。
 </aside>
 
 <!-- v -->
@@ -509,7 +509,7 @@ validator 默认 `enable=False`。Megatron-Bridge 的 FLUX、Wan 每 2000 步、
 |---|---|---|---|
 | 编码器 | 训练卡上每步现算 | FLUX / Wan 离线算好 | 训练卡上，命令行开关 |
 | 并行 | FSDP / HSDP / CP | DP / TP / SP / PP / CP / EP | 只有数据并行一维 |
-| EMA | 无 | 无 | `EMAModel`（FLUX 脚本没有） |
+| EMA | `optim.ema`，默认关 | 无 | `EMAModel`（FLUX 脚本没有） |
 | 验证 | 采样验证，默认关 | 只算验证 loss | 主进程采样 |
 | 适合 | FSDP 放得下的预训练 | 大规模 VLM、MoE、视频 DiT | 微调、LoRA |
 
@@ -527,7 +527,7 @@ validator 默认 `enable=False`。Megatron-Bridge 的 FLUX、Wan 每 2000 步、
 ![同一个 FLUX.1-dev 训练任务在三个框架里的配置对象](/img/in-post/multimodal-training-frameworks-compared-config-objects.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-torchtitan：`FluxTrainer` 继承通用训练器，编码、加噪、前向、loss 都在 `forward_backward_step` 里。Megatron-Bridge：配方是返回 `ConfigContainer` 的函数，provider 把模型结构与并行度放在同一个 dataclass 里，反向与 micro-batch 归 Megatron-Core 的 `forward_backward_func`。diffusers：一个脚本加 accelerate。
+torchtitan：训练步是通用的 `TrainingEngine`，FLUX 只实现 `preprocess_inputs`（编码、加噪、CP 切分）。Megatron-Bridge：配方是返回 `ConfigContainer` 的函数，provider 把模型结构与并行度放在同一个 dataclass 里，反向与 micro-batch 归 Megatron-Core 的 `forward_backward_func`。diffusers：一个脚本加 accelerate。
 </aside>
 
 <!-- v -->
@@ -667,7 +667,7 @@ flowchart TB
 - 「加大 micro-batch 数能摊掉 VLM 的气泡」——带图仍 29.7%
 - 「视频太长就加流水线段」——PP 4 空闲 75%，CP 4 没有气泡
 - 「全局 batch 多大就有多少独立时间步」——数独立 $$\sigma$$
-- 「三个框架都有 EMA 与生成验证」——只有 diffusers 有 EMA
+- 「三个框架都有 EMA 与生成验证」——Megatron-Bridge 两样都没有，torchtitan 默认都关
 {: .fragments}
 
 ---

@@ -1,1364 +1,821 @@
 ---
 layout: post
 series: python-for-ai-infra
-title: Python 在 AI-Infra（16）：项目工程化与生产交付
+title: Python 在 AI-Infra（18）：项目工程化与生产交付
 subtitle: Python Project Engineering and Production Delivery
 tags: [Python]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
-前面几篇讨论的都是"代码本身"：语言机制、类型与数据契约、并发、元编程、内存、测试与调试。这一篇讨论一件不同的事——**怎么把这些代码变成一个可以交付的东西**。
+一个推理服务上线后一直正常。隔了很久，有人给它加了一行日志，重新构建镜像，服务启动就报错。报错的地方不是那行日志，而是一个没有人动过的依赖。
 
-对 Java 开发者来说，这套东西是现成的：
+项目的依赖声明里写着 `fastapi>=0.115`，两次构建时一个字都没有改。但第一次构建装进来的 Pydantic 是 2.10.5，第二次是 2.14.4。
 
-| 关注点 | Java | Python |
-|---|---|---|
-| 依赖管理与构建 | Maven / Gradle | pyproject.toml + pip / uv / Poetry |
-| 环境隔离 | JVM + classpath 天然隔离 | venv / conda（必须显式创建） |
-| 应用框架与依赖注入 | Spring | **没有等价物**（按需组合） |
-| 单元测试 | JUnit | pytest（见[《单元测试、问题定位与调试实践》](/python-unit-testing-troubleshooting-and-debugging.html)） |
-| 日志 | SLF4J + Logback | `logging`（同上文） |
-| 静态检查 | Checkstyle / SpotBugs | Ruff |
-| 类型检查 | 编译器内建 | mypy / pyright（见[《类型系统（中）——类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)） |
-| 打包产物 | jar / war | wheel / sdist |
-| 部署运行 | Docker / Kubernetes | Docker + ASGI server |
-
-Table: 工程化工具链：Java 与 Python 的对应
-
-表中应用框架一行写的是**"没有等价物"**：Python 没有 Spring 这样的单一核心框架来统摄一切，工程化是由若干相互独立的工具组合出来的。这意味着两件事：一是选择更自由，二是**没有人替你做决定**——项目的工程规范必须自己立。
-
-Java 开发者常有的一个错觉是"Python 简单，随便装装就能跑"。在单机脚本上确实如此，但 AI-Infra 的场景会迅速打破这个错觉：
-
-- 一个 `pip install torch` 装出来的版本，可能和线上 GPU 的 driver 不兼容；
-- 同一份 `requirements.txt`，今天装出来的环境和三个月后装出来的不是同一个；
-- 本地跑得好好的代码，打成包装到另一台机器上 `ImportError`；
-- 一个 Docker 镜像因为把 torch 放错了层，体积从 2GB 变成 12GB，每次 CI 都要重新推。
-
-这些问题都不是语言问题，而是**交付问题**。本文的核心问题就是：
-
-> **怎么把一个 AI-Infra Python 项目变成可以复现、可以交付的东西——依赖怎么声明和锁定、环境怎么隔离、质量怎么把关、制品怎么打包、镜像怎么分层？[^q0]**
+> **代码和依赖声明都没变，装出来的环境为什么会变？[^q0] 怎样让每一台机器、每一次构建都得到同一个服务？[^q1]**
 
 ## 一、总览
 
-本文的组织轴是**项目作为一个可交付物的生命周期**：声明依赖 → 隔离环境 → 锁定版本 → 检查质量 → 打成制品 → 交付运行。第二到第八章依次对应这条链上的每一步，分成两段：第二到五章管依赖与环境（其中第五章专门处理 AI-Infra 特有的 torch/CUDA 依赖难题），第六到八章把代码检查、打成制品、交付运行。第九章把它们串成一个可复现的项目骨架。第十章附一张 Java 与 Python 工程化工具链的对照表。
+从源码到线上运行的服务，中间要经过六步：声明依赖、隔离环境、锁定版本、检查代码、打包、构建镜像。每一步留下一个文件或目录，下一步只读这个结果，不读开发者电脑上装好的环境。
+
+全文用同一个项目 `inference-service`，每章给它加几行，第九章给出完整的文件。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：沿可交付物的生命周期，从声明依赖到交付运行，再串成一个项目骨架
+%% 图：本篇主线：一个项目从声明依赖到构建镜像，每一步解决上一步留下的问题
 flowchart TB
-    subgraph DEP["依赖与环境（第二至五章）"]
+    subgraph A["得到同一个环境（第二至五章）"]
         direction TB
-        C2["<b>pyproject.toml（第二章）</b><br/>• [project] 段与可选依赖<br/>• [project.scripts] 命令行入口<br/>• [build-system] 构建后端<br/>• 工具配置的聚合"]
-        C3["<b>虚拟环境（第三章）</b><br/>• 为什么比 Java 更依赖环境隔离<br/>• venv 基本操作<br/>• 虚拟环境解决不了什么<br/>• conda vs venv"]
-        C4["<b>依赖管理与可复现构建（第四章）</b><br/>• 抽象依赖与锁定依赖<br/>• requirements.txt 为什么不等于可复现<br/>• 工具选型与版本上界<br/>• 供应链安全"]
-        C5["<b>AI-Infra 的依赖难题（第五章）</b><br/>• +cu121 本地版本标识<br/>• index-url 与 extra-index-url<br/>• CUDA 兼容矩阵<br/>• 把 torch 从项目依赖里摘出去"]
-        C2 -- "声明好依赖，装进哪个环境" --> C3
-        C3 -- "环境隔离了，版本还会漂" --> C4
-        C4 -- "torch 与 CUDA 让锁定更难" --> C5
+        C2["<b>声明（第二章）</b><br/>• 项目需要哪些包<br/>• 哪些包不进生产"]
+        C3["<b>隔离（第三章）</b><br/>• 每个项目一个 .venv<br/>• 隔离不了 CUDA 驱动"]
+        C4["<b>锁定（第四章）</b><br/>• 版本为什么会变<br/>• uv.lock<br/>• --locked 与 --frozen"]
+        C5["<b>torch 与 CUDA（第五章）</b><br/>• 从哪个索引装<br/>• 驱动够不够新<br/>• 锁在项目里，还是由镜像提供"]
+        C2 -->|"包装到哪里"| C3
+        C3 -->|"环境分开了，版本仍会变"| C4
+        C4 -->|"torch 有很多种构建"| C5
     end
-    subgraph SHIP["检查、打包与交付（第六至八章）"]
+    subgraph B["得到同一个服务（第六至八章）"]
         direction TB
-        C6["<b>代码质量工具链（第六章）</b><br/>• Ruff<br/>• 渐进式引入与 noqa<br/>• pre-commit<br/>• 与类型检查的分工"]
-        C7["<b>打包与分发（第七章）</b><br/>• wheel 与 sdist<br/>• 纯 Python 包与带扩展的包<br/>• 类型信息随包分发<br/>• 版本号与发布"]
-        C8["<b>容器化（第八章）</b><br/>• 分层与缓存<br/>• torch 装在哪一层<br/>• 容器里仍然用虚拟环境<br/>• 镜像里启动几个 worker"]
-        C6 -- "检查通过，打成制品" --> C7
-        C7 -- "制品连同运行环境交付" --> C8
+        C6["<b>检查（第六章）</b><br/>• Ruff 与 mypy<br/>• 提交前与 CI"]
+        C7["<b>打包（第七章）</b><br/>• wheel 里有什么<br/>• 在干净环境里装一次"]
+        C8["<b>镜像（第八章）</b><br/>• 分层<br/>• 体积<br/>• 多阶段构建"]
+        C6 -->|"检查通过，做成安装包"| C7
+        C7 -->|"和解释器一起交付"| C8
     end
-    C9["<b>可复现的项目骨架（第九章）</b><br/>• 目录结构与 pyproject.toml<br/>• Dockerfile 与 Makefile<br/>• CI"]
-    C10["<b>附：Java 与 Python 工具链对照（第十章）</b><br/>• 项目描述、依赖解析、版本锁定<br/>• 环境隔离与多模块"]
-    C5 -- "依赖稳定了，检查代码" --> C6
-    C8 -- "把每一步串成一个骨架" --> C9
-    C9 -- "回头对照 Java 的工具链" --> C10
-    classDef dep fill:#eef4fb,stroke:#5b8dc9,color:#222
-    classDef ship fill:#fde7c8,stroke:#c98a00,color:#222
-    classDef sum fill:#e8f5e9,stroke:#2e7d32,color:#222
-    classDef appx fill:#f4f4f4,stroke:#888,color:#222
-    class C2,C3,C4,C5 dep
-    class C6,C7,C8 ship
-    class C9 sum
-    class C10 appx
+    C9["<b>完整骨架（第九章）</b><br/>• pyproject.toml<br/>• Dockerfile<br/>• CI"]
+    C5 -->|"环境固定了，再看代码"| C6
+    C8 -->|"放到一个项目里"| C9
+    classDef a fill:#e3f2fd,stroke:#1565c0,color:#222
+    classDef b fill:#fff3e0,stroke:#ef6c00,color:#222
+    classDef c fill:#e8f5e9,stroke:#2e7d32,color:#222
+    class C2,C3,C4,C5 a
+    class C6,C7,C8 b
+    class C9 c
 ```
 
 **说明**：
 
-- **pyproject.toml**：项目元数据、依赖、命令行入口、构建后端和各工具的配置都写在这一个文件里（[第二章](#二pyprojecttoml项目元数据的单一入口)）。
-- **虚拟环境**：Python 的包装在解释器的环境里，同一个包在一个环境中只能有一个版本，所以每个项目要有自己的环境；解释器版本、系统共享库和 CUDA driver 不在它的隔离范围内（[第三章](#三虚拟环境与解释器隔离)）。
-- **依赖管理与可复现构建**：`pyproject.toml` 写抽象的版本范围，锁文件记下解析结果和制品哈希，CI 按锁文件安装才可复现（[第四章](#四依赖管理与可复现构建)）。
-- **AI-Infra 的依赖难题**：torch 按 CUDA 版本分包、放在不同的索引上，同一份锁文件跨平台、跨 GPU 架构容易失效（[第五章](#五ai-infra-的依赖难题)）。
-- **代码质量工具链**：Ruff 管格式和 lint，pre-commit 把检查前移到提交前，类型检查另外分工（[第六章](#六代码质量工具链)）。
-- **打包与分发**：构建后端产出 wheel 和 sdist，带 C 扩展的包要按平台各出一份 wheel（[第七章](#七打包与分发)）。
-- **容器化**：依赖和代码分层安装以利用缓存，torch 所在的那一层决定镜像大小；服务用 uvicorn 跑 ASGI 应用（[第八章](#八容器化python-服务的交付形态)）。
-- **可复现的项目骨架**：目录结构、`pyproject.toml`、Dockerfile、Makefile 和 CI 合在一起，回答本文开头的几个问题（[第九章](#九串起来一个可复现的项目骨架)）。
-- **附：Java 与 Python 工具链对照**：按项目描述、依赖解析、版本锁定、环境隔离等关注点对照两边的工具（[第十章](#十附java-与-python-工程化工具链对照)）。
+- **声明**：`pyproject.toml` 写明项目需要什么，只写版本范围（[第二章](#二声明pyprojecttoml)）。
+- **隔离**：同一个环境里一个包只能有一个版本，所以每个项目用自己的 `.venv`（[第三章](#三隔离虚拟环境)）。
+- **锁定**：`uv.lock` 记下解析出的每个版本和文件哈希，开头的问题在这里解决（[第四章](#四锁定uvlock)）。
+- **torch 与 CUDA**：同一个 torch 版本有多种构建，装错了 GPU 就用不了（[第五章](#五torch-与-cuda)）。
+- **检查**：Python 没有编译器把关，要自己把 Ruff、mypy 和测试放进 CI（[第六章](#六检查ruff-与-mypy)）。
+- **打包**：wheel 可能漏文件，要在干净环境里装一次才知道（[第七章](#七打包wheel)）。
+- **镜像**：依赖和代码分层，torch 与 CUDA 库决定体积（[第八章](#八镜像分层体积与多阶段构建)）。
+- **完整骨架**：把前面加过的内容放到一起（[第九章](#九完整骨架)）。
 
-以 `inference-service` 为例：开发者修改依赖声明后生成锁文件，CI 按锁安装并检查代码，构建任务产出 wheel 和镜像，部署平台再启动服务进程。各阶段消费的是上一阶段留下的文件或制品，不是开发者电脑上那份“已经装好”的环境。
+### 1. 一个依赖在五个文件里的样子
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
-%% 图：从 pyproject 到运行：锁文件 → 虚拟环境 → 质量门 → wheel → 容器镜像
-flowchart TB
-    A["<b>开发者修改 pyproject.toml（第二章）</b><br/>元数据 + 依赖声明"] -- "uv lock，审查并提交" --> B["<b>uv.lock / poetry.lock（第四章）</b><br/>解析结果与制品哈希"]
-    B -- "CI：uv sync --locked" --> C["<b>虚拟环境（第三章）</b>"]
-    C --> D["<b>质量门（第六章）</b><br/>• ruff<br/>• mypy<br/>• pytest"]
-    D -- "构建任务" --> E["<b>产物（第七章）</b><br/>wheel / sdist"]
-    E --> F["<b>容器镜像（第八章）</b><br/>• 多阶段构建<br/>• CUDA 基础镜像"]
-    F -- "部署平台启动" --> G["<b>ASGI 服务进程</b><br/>加载模型，通过就绪检查后接流量"]
-    B -. "AI-Infra 的难点（第五章）：torch 的 CUDA 版本、flash-attn 的预编译轮子、同一份 lock 跨 GPU 架构" .-> F
+以 Pydantic 为例，看它从声明到进入镜像，每一步变成了什么：
 
-```
+![Pydantic 在 pyproject.toml、uv.lock、.venv、wheel 和镜像里分别记成什么](/img/in-post/python-engineering-and-production-delivery-five-files.svg)
 
-
-### 1. 组织轴：可交付物的生命周期
-
-| 交付对象 | 什么时候产生 | 谁消费 | 保存在哪里 | Java 对照 |
-|---|---|---|---|---|
-| `pyproject.toml` | 开发者声明项目与依赖时 | 解析器、构建后端和质量工具 | 源码仓库 | `pom.xml` 的部分职责 |
-| `uv.lock` | `uv lock` / `uv add` 解析后 | CI、开发环境、镜像构建 | 源码仓库 | 更接近 Gradle 依赖锁定；Maven BOM 只覆盖部分职责 |
-| `.venv/` | 创建环境并同步依赖后 | 本次环境里的 Python 进程 | 开发机或镜像文件系统，不提交 git | 应用 classpath 与依赖目录，隔离机制不同 |
-| wheel / sdist | 构建后端打包后 | 安装器；sdist 还交给构建后端 | `dist/`、制品仓库 | jar / 源码包，不包含完整运行环境 |
-| 容器镜像 | 镜像构建完成后 | 部署平台、容器运行时 | 镜像仓库与节点缓存 | Java 服务也常用容器交付 |
-
-Table: 从项目声明到运行环境的交付对象
+第四行最容易弄错：**wheel 里记的又是版本范围，锁文件没有跟着它走**。别人用 `pip install` 安装这个 wheel 时，会按当天的索引重新解析一遍。所以服务的交付物是镜像，不能只是一个 wheel：镜像里的环境已经按锁装好了。
 
 ### 2. 本文的章节安排
 
-| 章 | 主题 | 内容 |
+| 章 | 主题 | 小节 |
 |---|---|---|
-| 二 | `pyproject.toml`：项目元数据的单一入口 | 示例约定（工具链版本）、[project]、可选依赖与分组、scripts 入口、build-system、工具配置聚合、对照 Maven |
-| 三 | 虚拟环境与解释器隔离 | 为什么比 Java 更依赖隔离、venv 操作、隔离解决不了什么、conda vs venv |
-| 四 | 依赖管理与可复现构建 | 对照 Maven 的五件事、抽象依赖与锁定依赖、`requirements.txt` 的局限、工具选型、版本上界、供应链安全 |
-| 五 | AI-Infra 的依赖难题 | +cu121 本地版本、index-url 与 extra-index-url、CUDA 兼容矩阵、锁文件跨平台失效、把 torch 摘出去 |
-| 六 | 代码质量工具链 | Ruff、渐进式引入与 noqa、pre-commit、与类型检查的分工、对照 Checkstyle/SpotBugs |
-| 七 | 打包与分发 | wheel 与 sdist、纯 Python 包 vs 带扩展的包、类型信息随包分发、版本号与发布 |
-| 八 | 容器化：Python 服务的交付形态 | 分层与缓存、torch 装在哪一层、容器里为何仍用 venv、镜像里启动几个 worker |
-| 九 | 串起来：一个可复现的项目骨架 | 目录结构、`pyproject.toml`、Dockerfile、Makefile、CI |
-| 十 | 附：Java 与 Python 工程化工具链对照 |  |
-| 十一 | 本文小结 |  |
-| 十二 | 自测 | 5 道题 |
+| 二 | 声明：pyproject.toml | 1 项目信息与运行依赖<br/>2 哪些依赖不进生产<br/>3 命令行入口<br/>4 构建后端 |
+| 三 | 隔离：虚拟环境 | 1 两个项目共用一个环境会怎样<br/>2 .venv 怎样生效<br/>3 .venv 隔离不了什么<br/>4 什么时候需要 conda |
+| 四 | 锁定：uv.lock | 1 版本范围会漂移<br/>2 锁文件记了什么<br/>3 用哪个工具<br/>4 声明改了、锁没改<br/>5 要不要写版本上界<br/>6 包从哪个索引来 |
+| 五 | torch 与 CUDA | 1 +cu126 是什么<br/>2 装错构建的一条命令<br/>3 只让 torch 走 PyTorch 索引<br/>4 驱动够不够新<br/>5 一份锁覆盖两个平台<br/>6 torch 由谁提供 |
+| 六 | 检查：Ruff 与 mypy | 1 Ruff 查什么<br/>2 Ruff 查不出什么<br/>3 已有项目怎么开始用<br/>4 提交前检查与 CI |
+| 七 | 打包：wheel | 1 wheel 里有什么<br/>2 从文件名看能不能装<br/>3 在干净环境里装一次 |
+| 八 | 镜像：分层、体积与多阶段构建 | 1 依赖和代码分开装<br/>2 体积花在哪里<br/>3 运行镜像里只留 .venv<br/>4 启动几个 worker |
+| 九 | 完整骨架 | 1 目录<br/>2 pyproject.toml<br/>3 Dockerfile<br/>4 CI |
+| 十 | 本文小结 | |
+| 十一 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
 
-## 二、pyproject.toml：项目元数据的单一入口
+### 3. 与 Java 工具链的主要差别
 
-Python 曾经有过 `setup.py`、`setup.cfg`、`requirements.txt`、`Pipfile`、`MANIFEST.in` 并存的混乱时期。PEP 518 / 621 之后，`pyproject.toml` 成为标准的单一配置入口——它的地位相当于 Maven 的 `pom.xml`。
+| 关注点 | Java | Python |
+|---|---|---|
+| 依赖解析 | Maven / Gradle 内建 | `pyproject.toml` 只是声明，由 pip、uv、Poetry 等工具解析 |
+| 版本锁定 | 版本通常写死；Gradle 有依赖锁定 | 声明里通常写范围，另用锁文件记录结果 |
+| 多版本共存 | 按坐标存放，各进程有自己的 classpath | 一个环境里一个包只有一个版本，靠虚拟环境分开 |
+| 包名 | `groupId:artifactId` | 只有一个名字，先注册先得 |
+| 类型检查 | 编译时强制 | mypy / pyright 单独运行，不运行就没有检查 |
+| 安装包 | jar，多数与平台无关 | wheel，AI 库多数按 Python 版本和平台分别构建 |
+| 应用框架 | 常用 Spring 统一约定 | 没有对应的统一框架，规范由项目自己定 |
 
-### 1. 示例约定：工具链版本
+Table: Java 与 Python 工程化工具链的主要差别
 
-工具链以 Python 3.11–3.12、uv 0.5、PyTorch 2.4、setuptools 75 为基线；NGC 镜像示例使用镜像自带的 Python / torch，版本由镜像清单另行确定，不能把它当成 PyTorch 2.4 的同义物。GPU 兼容性仍需在目标节点验证。
+## 二、声明：pyproject.toml
 
-### 2. `[project]` 段：项目元数据
+本文以 **Python 3.12** 为准，用到的工具是 uv 0.14.0、Ruff 0.17.8、mypy 2.5.0。
 
-```toml title="[project] 段：名称、版本、依赖与 Python 版本"
+### 1. 项目信息与运行依赖
+
+`pyproject.toml` 是 Python 项目的统一配置文件，位置相当于 Maven 的 `pom.xml`。先写最基本的一段：
+
+```toml title="pyproject.toml：项目信息与运行依赖"
 [project]
 name = "inference-service"
 version = "0.1.0"
-description = "A model inference service"
+description = "Model inference service"
 readme = "README.md"
-requires-python = ">=3.11"
-license = { text = "Apache-2.0" }
-authors = [{ name = "Your Name", email = "you@example.com" }]
-
+requires-python = ">=3.12,<3.13"
+license = "Apache-2.0"
 dependencies = [
-    "fastapi>=0.115",
-    "pydantic>=2.9",
-    "httpx>=0.27",
-    "uvicorn[standard]>=0.32",
+    "fastapi>=0.170",
+    "pydantic>=2.14",
+    "pydantic-settings>=2.10",
+    "torch==2.14.0",
+    "uvicorn[standard]>=0.35",
 ]
 ```
 
-**关键字段**：
+- **`requires-python`**：项目支持哪些 Python 版本。它只用来判断能不能装，不会替你安装解释器。
+- **`dependencies`**：代码运行时直接用到的包。FastAPI 自己依赖的 Starlette 不用写，解析时会带进来。
+- **版本范围**：多数包只写下界。torch 写死，因为它的构建要和 CUDA 对应（第五章）。
 
-- **`requires-python`**：声明包支持的解释器版本，供安装器筛选发行版。Ruff 可以据此推断目标版本，mypy 则应显式配置 `python_version`（未配置时通常使用运行 mypy 的 Python 版本）。
-- **`dependencies`**：**抽象依赖**（abstract dependencies），只声明"需要什么"，不锁定具体版本。锁定是另一件事，见第四章。
-- **`version`**：也可以交给构建后端动态生成（`dynamic = ["version"]`），从 `__init__.py` 的 `__version__` 或 git tag 读取。
+### 2. 哪些依赖不进生产
 
-> [!NOTE] 与 Java 对照：依赖声明与解释器要求
-> `dependencies` 的职责接近 Maven 的 `<dependencies>`。`requires-python` 是安装兼容条件，不会安装解释器，也不等于 `maven.compiler.source`；Java 的源码级别、目标字节码和实际 JDK 同样需要分别配置。
+pytest 和 mypy 只在开发时用；从 S3 读模型的 `boto3` 只有一部分部署需要。这两种情况写在不同的地方：
 
-### 3. 可选依赖与依赖分组
-
-开发工具不应该进入生产环境。有两种表达方式，含义不同：
-
-```toml title="optional-dependencies 与 dependency-groups 的区别"
-# 方式一：optional-dependencies（PEP 621）
-# 这是"包的可选特性"，会随包发布，用户可以 pip install inference-service[gpu]
+```toml title="pyproject.toml：给使用者的选项与给开发者的工具"
 [project.optional-dependencies]
-gpu = ["nvidia-ml-py>=12.0"]
-s3 = ["boto3>=1.35"]
+s3 = ["boto3>=1.40"]                 # 使用者可以选：pip install inference-service[s3]
 
-# 方式二：dependency-groups（PEP 735，较新）
-# 这是"开发时才用的依赖"，不随包发布
 [dependency-groups]
-dev = [
-    "pytest>=8.3",
-    "pytest-asyncio>=0.24",
-    "pytest-cov>=6.0",
-    "ruff>=0.8",
-    "mypy>=1.13",
-]
+dev = ["pytest>=9.2", "ruff>=0.17"]  # 只给开发者用，不写进安装包
 ```
 
-区别在于**是否属于包的对外契约**：
+区别是**安装这个包的人能不能看到它**。`optional-dependencies`（也叫 extra）会写进 wheel 的元数据，`dependency-groups` 不会。
 
-- `optional-dependencies` 是给**用户**的选项——"你如果要用 GPU 监控功能，就多装这几个包"；
-- `dependency-groups` 是给**开发者**的——测试和 lint 工具，用户根本不需要知道。
+用一个只依赖 FastAPI 的小项目，加上面两段，`uv sync` 装的包是：
 
-不需要向用户公开的开发依赖，可以在工具支持 PEP 735 后放进 `dependency-groups`；它不会作为包的 extras 发布。
+| 命令 | fastapi 与它的依赖 | dev 组 | s3 | 包的总数 |
+|---|---|---|---|---|
+| `uv sync` | 装 | **装** | 不装 | 17 |
+| `uv sync --no-dev` | 装 | 不装 | 不装 | 11 |
+| `uv sync --no-dev --extra s3` | 装 | 不装 | **装** | 18 |
 
-> [!NOTE] 与 Java 对照：extras 与开发依赖
-> `dependency-groups` 和 Maven test scope 都能把测试工具与运行依赖分开，但 Python 分组由 uv 等工具消费。extras 是用户主动选择的一组附加依赖（`pkg[s3]`），不等于 Maven 用 `<optional>true</optional>` 限制依赖的传递。
+Table: uv sync 的三种写法各装哪些包
 
-### 4. `[project.scripts]`：命令行入口
+第一行要注意：`uv sync` **默认会装 `dev` 组**，构建生产镜像时必须加 `--no-dev`。
 
-```toml title="[project.scripts] 声明两个命令行入口"
+### 3. 命令行入口
+
+```toml title="pyproject.toml：声明一个命令"
 [project.scripts]
 inference-server = "inference_service.cli:main"
-inference-bench = "inference_service.bench:main"
 ```
 
-安装后会在环境的 `bin/` 目录生成可执行脚本，直接 `inference-server --port 8000` 即可运行。等号右边是 `模块路径:函数名`。
+等号右边是「模块:函数」。安装后，`.venv/bin/` 下会多一个 `inference-server` 脚本，运行它就是调用 `main()`：
 
-```python title="cli.py 里的 main：argparse 解析 --port"
-# 入口骨架：省略解析参数之后的服务启动
-# src/inference_service/cli.py
+```python title="src/inference_service/cli.py：命令的实现"
 import argparse
+
+import uvicorn
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
-    ...
+    uvicorn.run("inference_service.main:app", host=args.host, port=args.port)
 ```
 
-这个机制的底层是 Python 包的**入口点（entry points）**。除了生成 CLI，同一套机制还能用来做插件发现——让主程序自动找到已安装的第三方扩展。
+同一套入口点机制也用来发现插件，见[《动态机制（下）》的「入口点」一节](/python-dynamic-mechanisms-building-a-plugin-system.html#3-入口点)。
 
-> 入口点用于插件发现的完整做法（`[project.entry-points."my_ai.backends"]` 与 `importlib.metadata.entry_points()`），见[《Python 的动态机制及工程实践》](/python-reflection-metaprogramming-and-plugin-architecture.html)的"入口点：面向发行包的插件发现"一节。本文只关注它作为 CLI 入口的用法。
+### 4. 构建后端
 
-> [!NOTE] 与 Java 对照：命令入口
-> 用途接近 `Main-Class` 或 appassembler 生成的启动脚本；Python 安装器为命令生成包装脚本，调用指定的零参数函数，解释器仍来自安装它的环境。
+把源码做成 wheel 的程序叫**构建后端**。`pip` 和 `uv` 自己不会构建，它们按这一段去找后端：
 
-### 5. `[build-system]`：构建后端
-
-```toml title="[build-system] 用 setuptools"
+```toml title="pyproject.toml：用 setuptools 构建，包在 src/ 下"
 [build-system]
-requires = ["setuptools>=75", "wheel"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
-```
 
-这一段告诉 pip："要构建这个项目，先装 `requires` 里的东西，然后调用 `build-backend`"。常见的几个后端：
-
-| 后端 | 适用场景 |
-|---|---|
-| `setuptools` | 默认选择，生态最成熟，纯 Python 和简单 C 扩展都能应付 |
-| `hatchling` | 更现代、配置更简洁，纯 Python 项目的好选择 |
-| `flit_core` | 极简，适合单模块小库 |
-| `scikit-build-core` | **带 CMake 的 C++ / CUDA 扩展**，PyTorch 生态常用 |
-| `maturin` | Rust 扩展（Pydantic v2 的 `pydantic-core` 就是它构建的） |
-
-Table: 常见构建后端与适用场景
-
-AI-Infra 项目如果要编译 CUDA kernel，基本都是 `scikit-build-core` 或自定义的 setuptools 扩展。这部分见第七章。
-
-`src` 布局下还需要告诉 setuptools 去哪里找包：
-
-```toml title="src 布局下告诉 setuptools 去 src/ 找包"
 [tool.setuptools.packages.find]
 where = ["src"]
 ```
 
-> src 布局的原理和它与 `import` 机制的关系，见[《模块与导入系统》](/python-modules-and-the-import-system.html)的"项目布局、测试与 editable 安装"一章。
+写 `>=77`，是因为 `license = "Apache-2.0"` 这种写法从 setuptools 77 起才支持。包放在 `src/` 下的原因，见[《模块与导入系统》](/python-modules-and-the-import-system.html)讲项目布局的一章。
 
-### 6. 工具配置的聚合
+| 后端 | 适合 |
+|---|---|
+| `setuptools` | 用得最多，纯 Python 和简单的 C 扩展 |
+| `hatchling`、`uv_build` | 纯 Python，配置更少 |
+| `scikit-build-core` | 用 CMake 编译 C++ / CUDA 扩展 |
+| `maturin` | Rust 扩展，例如 `pydantic-core` |
 
-`pyproject.toml` 的另一个价值是把散落的工具配置集中起来。原先 Ruff 要 `.ruff.toml`、mypy 要 `mypy.ini`、pytest 要 `pytest.ini`，现在都能写在一处：
+Table: 常见的构建后端
 
-```toml title="Ruff、mypy、pytest 配置都集中在 pyproject.toml"
-[tool.ruff]
-line-length = 100
-target-version = "py311"
+## 三、隔离：虚拟环境
 
-[tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+### 1. 两个项目共用一个环境会怎样
 
-[tool.mypy]
-python_version = "3.11"
-strict = true
-warn_unreachable = true
+`import pydantic` 会到 `sys.path` 列出的目录里找。第三方包都装在其中的 `site-packages` 目录，一个包占一个子目录，目录名里没有版本号。所以**一个环境里，一个包只能有一个版本**。
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-asyncio_mode = "auto"
-markers = ["slow: marks tests as slow"]
+![共用 site-packages 时，后装的版本覆盖先装的；各用一个 .venv 时两个版本并存，但解释器、系统库和 CUDA 驱动仍是同一份](/img/in-post/python-engineering-and-production-delivery-shared-vs-venv.svg)
+
+左边是共用环境：项目 A 要 Pydantic 1.10，项目 B 装 2.14 时把它覆盖了，A 就坏了。右边给每个项目建一个**虚拟环境**，也就是一份独立的 `site-packages`，两个版本互不影响。
+
+> [!NOTE] 与 Java 对照：classpath
+> Maven 按坐标把每个版本存成单独的目录，运行时由 classpath 选一个，所以两个项目可以共用一个本地仓库。Python 的 `site-packages` 里没有版本这一层，只能给每个项目一个目录。uv 有全局缓存，`.venv` 里的文件会尽量链接到缓存，不会每个项目都占一份完整的空间。
+
+### 2. .venv 怎样生效
+
+```bash title="创建虚拟环境，用两种方式运行里面的 Python"
+uv venv --python 3.12              # 生成 .venv/
+
+source .venv/bin/activate          # 方式一：激活，把 .venv/bin 放到 PATH 最前面
+python -m pytest
+
+.venv/bin/python -m pytest         # 方式二：不激活，直接写路径
 ```
 
-> [!NOTE] 与 Java 对照：工具配置的聚合
-> 与把 Checkstyle、SpotBugs、Surefire 配置集中到 `pom.xml` 类似。`[tool.*]` 由各工具自己读取，写进同一个文件不代表它们会被自动执行。
+两种方式效果相同，因为决定环境的是**运行了哪个 `python`**，不是有没有激活。`.venv/bin/python` 启动时会读旁边的 `pyvenv.cfg`：
 
-> `[tool.mypy]` 的详细配置和渐进式引入策略见[《类型系统（中）——类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)；`[tool.pytest.ini_options]` 的 marker 与 `asyncio_mode` 见[《单元测试、问题定位与调试实践》](/python-unit-testing-troubleshooting-and-debugging.html)。
-
-### 7. 对照 Maven：像什么，不像什么
-
-**像的部分**：都是项目元数据 + 依赖声明 + 构建配置的单一入口，都用声明式格式，都支持插件/后端扩展。
-
-**不像的部分**，这几点是 Java 开发者最容易踩空的：
-
-| 维度 | Maven | pyproject.toml |
-|---|---|---|
-| 依赖解析 | Maven 内建，`mvn` 一个命令搞定 | **文件本身不含解析器**，靠 pip / uv / Poetry 去解析 |
-| 版本锁定 | 固定发布版本与配置后按规则仲裁；范围和 SNAPSHOT 仍会漂移 | 应用通常提交锁文件（见第四章） |
-| 继承与聚合 | parent pom、多模块 | **没有对应机制**，多包仓库靠工具（uv workspace）实现 |
-| 环境切换 | profile | 没有内建 profile，靠环境变量或多份配置文件 |
-| 传递依赖冲突 | 有明确的"最近优先"仲裁规则 | pip 的解析器会尽力求解，失败则报冲突 |
-| 仓库 | 中央仓库 + 严格坐标（groupId:artifactId） | PyPI，**只有扁平的包名**，无命名空间 |
-
-Table: pyproject.toml 与 Maven 不像的部分
-
-表中最后一行：PyPI 没有 groupId 这样的命名空间，包名是全局先到先得的扁平空间。这直接导致了**名称抢注**和**typosquatting**（把 `reqeusts` 注册成恶意包）这类供应链风险。所以企业项目应该：固定依赖版本、使用锁文件与 hash 校验、定期扫描漏洞——这些在第四章展开。
-
-## 三、虚拟环境与解释器隔离
-
-### 1. 为什么 Python 比 Java 更依赖环境隔离
-
-> [!NOTE] 与 Java 对照：classpath 与包环境
-> 两个独立 JVM 进程可以通过各自的 classpath 选不同依赖；同一 JVM 内还可以用不同 ClassLoader 隔离。普通 classpath 内若有同名类，也会发生遮蔽，不能把它理解成自动解决全部版本冲突。
-
-Python 没有 classpath 的概念。`import` 的查找路径是 `sys.path`，而它默认包含**解释器全局的 `site-packages` 目录**。也就是说：
-
-```text title="全局 site-packages：每个库只能装一个版本"
-/usr/lib/python3.11/site-packages/     ← 所有项目共用这一个目录
-├── pydantic/          版本只能有一个
-├── torch/             版本只能有一个
-└── ...
+```ini title=".venv/pyvenv.cfg：这个环境用哪个解释器、看不看得到全局的包"
+home = /Users/argan/.local/share/uv/python/cpython-3.12-macos-x86_64-none/bin
+version_info = 3.12
+include-system-site-packages = false
 ```
 
-在同一个普通安装环境里，通常只保留同一发行包的一个版本；同一进程按相同模块名导入时还会复用 `sys.modules`。于是：
+- **`home`**：真正的解释器在这里。`.venv` 里没有完整的 Python，不能单独拷到别的机器上用。
+- **`include-system-site-packages = false`**：看不到解释器全局安装的包。第五章用基础镜像里的 torch 时，要把它改成 `true`。
 
-- 项目 A 需要 pydantic 1.x
-- 项目 B 需要 pydantic 2.x
+脚本和 Dockerfile 里用第二种方式，或者用 `uv run pytest`，不依赖 shell 有没有激活过。
 
-在同一个解释器里，这两个项目无法共存。装了 B 就会破坏 A——这就是所谓的"依赖地狱"。
+### 3. .venv 隔离不了什么
 
-虚拟环境的作用就是给每个项目一份独立的 `site-packages`。
+上图右边的下半部分，两个项目仍然共用三样东西：
 
-### 2. venv 基本操作
+- **解释器**：`.venv` 绑定创建时的那个 Python。要换版本，就用 `uv python install 3.12` 装好，再重建 `.venv`。
+- **系统库**：glibc、libstdc++ 来自操作系统。
+- **CUDA 驱动**：整台机器只有一份。驱动太旧，换多少个 `.venv` 都没有用。
 
-```bash title="venv 创建、激活、退出"
-# 创建（会在当前目录生成 .venv/）
-python -m venv .venv
+前两样可以靠容器固定下来（第八章），驱动连容器也固定不了，要单独核对（第五章第 4 节）。
 
-# 激活
-source .venv/bin/activate           # Linux / macOS
-.venv\Scripts\Activate.ps1          # Windows PowerShell
+### 4. 什么时候需要 conda
 
-# 安装依赖
-python -m pip install -e .     # 包本身与运行依赖
-# 本文的 dev 使用 PEP 735 分组，用 uv sync 安装（第四章）
+conda 除了 Python 包，还能把 CUDA toolkit、MKL、GDAL、ffmpeg 和编译器装进环境。所以只看一条：**需要这些非 Python 的库，又没有别的办法提供它们时，用 conda**。
 
-# 退出
-deactivate
-```
+- **用得上**：共享的 HPC 集群，没有 root 权限，也不能用容器。
+- **用不上**：用容器交付的服务，系统库由镜像提供。本文是这一种，后面都用 uv。
 
-激活的本质很朴素——它只是改了几个环境变量：
+> [!NOTE] 在 conda 环境里用 pip
+> conda 不会管理 pip 装进来的包，之后再执行 `conda install` 可能覆盖它们的文件。必须混用时，先用 conda 装完能装的，最后再用 pip，之后要改动就重建环境。
 
-```bash title="激活前后 which python 的变化"
-# 激活前
-$ which python
-/usr/bin/python
+## 四、锁定：uv.lock
 
-# 激活后
-$ which python
-/path/to/project/.venv/bin/python
-```
+### 1. 版本范围会漂移
 
-`activate` 把 `.venv/bin` 插到 `PATH` 最前面，于是 `python` 优先找到环境里的解释器。用 `python -m pip` 可以明确选择同一个环境的安装器（Python 3.12+ 的 uv 环境默认不带 pip，可直接用 uv）。解释器依据 `pyvenv.cfg` 确定环境，默认保留标准库路径、使用本环境的 `site-packages`，不加入全局第三方包目录；`--system-site-packages` 是显式例外。
+回到开头的问题。依赖声明里只有一行 `fastapi>=0.115`，用 uv 的 `--exclude-newer` 选项模拟在三个日期解析：
 
-因为激活只是改 `PATH`，所以**不激活也完全可以用**——直接给出完整路径即可：
+![同一行 fastapi>=0.115 在三个日期解析出三组版本；只把 FastAPI 写死，Pydantic 仍然变化](/img/in-post/python-engineering-and-production-delivery-drift.svg)
 
-```bash title="不激活直接用 .venv/bin/python"
-.venv/bin/python -m pytest
-.venv/bin/python -m pip install httpx
-```
+上半部分三次的结果都不同，**因为「满足 `>=0.115` 的最新版本」每天都可能变**。
 
-在 CI 脚本和 Dockerfile 里，这种写法比 `source activate` 更可靠，因为不依赖 shell 的状态。
+下半部分把 FastAPI 写死成 `==0.115.6`。Starlette 不再变，因为这个版本的 FastAPI 给它写了上界。**Pydantic 仍从 2.10.5 变成 2.14.4**，因为 FastAPI 对它没有限制得那么紧。开头那次事故就是这样来的：变的是没有写进声明的**传递依赖**。
 
-> 用 uv 的话，`uv run pytest` 会自动使用项目的 `.venv`，连路径都不用写。见第四章。
+所以只写死直接依赖不够，要把解析出来的每一个包都记下来。
 
-### 3. 虚拟环境解决不了什么
+### 2. 锁文件记了什么
 
-虚拟环境隔离的只是 **Python 包**，以下东西一概不隔离：
+`uv lock` 解析一次，把结果写进 `uv.lock`。其中 Pydantic 的一段是：
 
-| 层次 | 是否被虚拟环境隔离 | 说明 |
-|---|---|---|
-| Python 包（纯 Python） | 隔离 | 各自的 `site-packages` |
-| Python 包（含 C 扩展的二进制部分） | 隔离 | wheel 里的 `.so` 也在 `site-packages` 里 |
-| **Python 解释器版本** | **不隔离** | `python -m venv` 用的是创建它的那个解释器 |
-| **系统共享库**（glibc、libstdc++） | **不隔离** | 由操作系统提供 |
-| **CUDA driver** | **不隔离** | 内核态驱动，全机唯一 |
-| **系统工具**（gcc、cmake、git） | **不隔离** | 由 PATH 上的系统安装提供 |
-
-Table: 虚拟环境隔离与不隔离的层次
-
-例如 driver 低于所选 CUDA 运行时要求的最低版本，或扩展依赖不兼容的系统共享库，换一个 venv 并不能解决。CUDA 12.x 内还有次要版本兼容规则，不能仅凭 `nvidia-smi` 显示的 12.1 / 12.4 就判定失败，见第五章。
-
-这是第五章的主题。而**解释器版本**的隔离需要额外工具：
-
-```bash title="用 uv 或 pyenv 管理解释器版本"
-# uv 可以直接管理解释器版本
-uv python install 3.11
-uv venv --python 3.11
-
-# 传统方案：pyenv
-pyenv install 3.11.10
-pyenv local 3.11.10
-```
-
-> [!NOTE] 与 Java 对照：选择实际解释器
-> uv / pyenv 管理 Python 版本的用途接近 SDKMAN / jenv 管理 JDK。声明兼容版本、安装解释器、让构建实际使用该解释器，是三个不同步骤。
-
-### 4. conda vs venv：什么时候真的需要 conda
-
-这是 AI 领域一个长期的选择困扰。区别在于**管理的范围**：
-
-| | venv + pip | conda |
-|---|---|---|
-| 管理 Python 包 | 是 | 是 |
-| 管理 Python 解释器本身 | 否（需 pyenv / uv） | **是** |
-| 管理非 Python 的二进制依赖 | **否** | **是**（cudatoolkit、MKL、gcc、ffmpeg） |
-| 包来源 | PyPI | conda-forge / defaults（也可混用 pip） |
-| 依赖解析 | 只解 Python 包 | 解整个环境（含 C 库） |
-| 环境体积 | 小 | 大 |
-
-Table: venv + pip 与 conda 管理范围的对比
-
-**真正需要 conda 的场景**，只有一个核心判据：**你需要环境自带非 Python 的二进制依赖，且无法通过系统包管理器或容器基础镜像提供**。典型情况：
-
-- 在没有 root 权限的共享 HPC 集群上，需要特定版本的 `cudatoolkit`、MKL、编译器；
-- 依赖 GDAL、GEOS、ffmpeg 这类系统库很难装对的科学计算包；
-- 需要在同一台机器上并存多套完全不同的 CUDA toolkit。
-
-**不需要 conda 的场景**（现在是多数）：
-
-- 用 Docker 交付——基础镜像已经提供了 CUDA toolkit 和系统库，conda 是多余的一层；
-- 纯粹的服务类项目，依赖都能从 PyPI 装上。
-
-一个常见的坑是 **conda 和 pip 混用**：在 conda 环境里 `pip install` 会绕过 conda 的依赖解析，conda 不知道 pip 装了什么，后续 `conda install` 可能覆盖掉 pip 装的文件，导致环境损坏。如果必须混用，原则是：**先 conda 装完所有能装的，最后再用 pip 装剩下的，之后不再动 conda**。
-
-**本文后续统一采用 venv + uv 的方案**，因为容器化交付是 AI-Infra 服务的主流形态，系统级依赖交给基础镜像更清晰。
-
-## 四、依赖管理与可复现构建
-
-### 1. 先对照 Maven：同样五件事，缺了一件
-
-Java 开发者对依赖管理的心智模型来自 Maven：写 `pom.xml`、`mvn install`、出问题看 `dependency:tree`。Python 做的是同样的五件事，工具与文件各有对应，但有一处结构性差别：
-
-| 事 | Maven | Python（uv / pip 生态） | 差别 |
-|---|---|---|---|
-| **声明**直接依赖 | `pom.xml` 的 `<dependencies>`，坐标 `groupId:artifactId:version`，版本几乎总是写死 | `pyproject.toml` 的 `dependencies = [...]`，只有包名（无命名空间），版本通常写范围 `>=2.9` | Python 没有 groupId：`requests` 全世界只有一个，谁先注册谁拿走（第二章末尾的扁平命名空间） |
-| **解析**传递依赖 | 对依赖冲突按“最近优先”等规则仲裁；版本范围、SNAPSHOT、profile 与仓库内容也会影响结果 | pip / uv 的解析器在约束下求可用解，结果还受索引、平台和工具配置影响 | 两边都要固定输入，不能把仲裁规则当成可复现保证 |
-| **锁定**解析结果 | `dependencyManagement` / BOM 集中约束版本；Gradle 另有依赖锁定 | `uv.lock` / `poetry.lock` / 带完整版本与 hash 的 requirements 文件 | Python 应用通常把解析结果单独提交；requirements 文件是否锁定，要看内容和生成方式 |
-| **安装**到环境 | 下载到 `~/.m2/repository`（全局缓存，按坐标隔离），运行时按 classpath 取 | 装进当前 venv 的 `site-packages`（每项目一份；uv 有全局缓存做硬链接） | Java 靠坐标天然隔离多版本；Python 同一个环境里一个包只能有一个版本，隔离靠 venv |
-| **审计** | `mvn dependency:tree`、`versions:display-dependency-updates`、OWASP dependency-check | `uv tree` / `pipdeptree`、`uv lock --upgrade`、`pip-audit` | 相同 |
-
-Table: 依赖管理的五件事：Maven 与 Python 的对应
-
-其余概念的用途对照：`jar` 与 `wheel` 都是分发制品（第七章），私有 Maven 仓库对应私有 index（本章 §6），BOM 和 constraints 都能集中约束版本。`uv sync --locked` 不等于 `mvn -o`：前者拒绝更改锁文件，仍可联网下载；离线还要加 `--offline`，并事先准备缓存。
-
-第三行的差别决定了本章其余内容的组织：先分清"声明"与"锁定"两种依赖（§2），说明为什么常见的 `requirements.txt` 做不到复现（§3），再看工具怎么选（§4）、版本范围怎么写（§5）、传递依赖与供应链怎么管（§6）。
-
-### 2. 抽象依赖与锁定依赖
-
-这是整章最重要的概念区分，也是 `pip install -r requirements.txt` 给人虚假安全感的根源。
-
-**抽象依赖**（abstract）回答"代码需要什么"：
-
-```toml title="抽象依赖：pyproject.toml 里只写下界"
-# pyproject.toml
+```toml title="uv.lock：Pydantic 的一段（省略 url 与上传时间）"
+[[package]]
+name = "pydantic"
+version = "2.14.4"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    "fastapi>=0.115",
-    "pydantic>=2.9",
+    { name = "annotated-types" },
+    { name = "pydantic-core" },
+    { name = "typing-extensions" },
+    { name = "typing-inspection" },
+]
+wheels = [
+    { url = "…/pydantic-2.14.4-py3-none-any.whl",
+      hash = "sha256:653a2ad9f6d8…", size = 494865 },
 ]
 ```
 
-**锁定依赖**（concrete / pinned）回答"这次实际装了什么"：
+它记了四件事：
 
-```text title="锁定依赖：每个包都钉到具体版本"
-# 锁文件（示意）
-annotated-types==0.7.0
-anyio==4.7.0
-click==8.1.7
-fastapi==0.115.6
-h11==0.14.0
-idna==3.10
-pydantic==2.10.4
-pydantic-core==2.27.2
-sniffio==1.3.1
-starlette==0.41.3
-typing-extensions==4.12.2
-```
+- **确切的版本**，包括传递依赖。
+- **从哪个索引来**。
+- **依赖哪些包**，所以能查出一个包是谁带进来的（`uv tree`）。
+- **每个文件的哈希**。安装时文件内容对不上，就会失败。
 
-注意锁文件里有一堆你从没听过的包——它们是**传递依赖**。`fastapi>=0.115` 这一行抽象依赖，展开后是十几个具体包。
+`inference-service` 声明了 5 个运行依赖，锁里有 81 个包。
 
-两者的职责不同，**都需要，且不能互相替代**：
-
-| | 抽象依赖 | 锁定依赖 |
+| | `pyproject.toml` | `uv.lock` |
 |---|---|---|
-| 写在哪 | `pyproject.toml` | `uv.lock` / `poetry.lock` / `requirements.lock` |
-| 谁维护 | 人手写 | 工具生成，**不要手改** |
-| 是否提交 git | 是 | 应用提交；库也可提交以复现自身开发环境 |
-| 作用 | 表达兼容范围 | 保证可复现 |
-| 库项目 | 对外声明兼容范围 | 可用于开发与 CI，不随库依赖元数据约束下游 |
-| 应用/服务 | 必须有 | **必须有** |
+| 内容 | 能接受的范围 | 这次选中的版本和文件 |
+| 谁来改 | 人 | 工具，不手改 |
+| 进 git | 是 | 服务必须提交 |
+| 随 wheel 发布 | 是 | **否** |
 
-Table: 抽象依赖与锁定依赖的职责
+Table: 声明与锁文件的分工
 
-**库和应用的区别很关键**：库发布的依赖元数据应表达兼容范围；仓库里的开发锁文件可以另外固定维护者的测试环境。下游安装 wheel 时读取包元数据，不会自动遵循库仓库中的 `uv.lock`。应用则需要固定实际部署的解析结果。
+库也可以提交锁文件，用来固定自己的开发环境，但使用这个库的人不会用到它。
 
-### 3. 为什么 requirements.txt 不等于可复现
+### 3. 用哪个工具
 
-一个典型的 `requirements.txt`：
+| 工具 | 锁文件 | 管理虚拟环境 | 安装 Python | 适合 |
+|---|---|---|---|---|
+| pip | 自己不维护项目锁；常配合 pip-tools 生成 `requirements.txt` | 否 | 否 | 只需要安装 |
+| Poetry | `poetry.lock` | 是 | 实验性支持 | 已经在用它的项目 |
+| **uv** | `uv.lock` | 是 | 是 | **新项目** |
+| conda | 需要 conda-lock 等工具 | 是 | 是 | 要管理系统库 |
 
-```text title="一个典型的 requirements.txt"
-fastapi>=0.115
-pydantic>=2.9
-httpx>=0.27
+Table: 依赖管理工具的选择
+
+选 uv，是因为解析、锁定、建环境和安装 Python 用一个工具就够，而且一份锁能覆盖多个平台（第五章第 5 节）。日常用到的命令：
+
+```bash title="uv 的常用命令"
+uv add httpx                 # 加依赖，同时改 pyproject.toml 和 uv.lock
+uv add --dev pytest          # 加到 dev 组
+uv lock --upgrade            # 主动升级，重新解析全部包
+uv sync                      # 让 .venv 与锁一致
+uv run pytest                # 在 .venv 里运行
+uv tree                      # 查看谁依赖谁
 ```
 
-它有三重不可复现：
+> [!NOTE] requirements.txt 能不能当锁文件
+> 要看内容。手写的 `fastapi>=0.115` 只是声明。`pip-compile --generate-hashes` 生成的文件列出全部版本和哈希，再用 `pip install --require-hashes` 安装，就能起到锁的作用。
+>
+> Python 也有了标准的锁文件格式 `pylock.toml`（PEP 751）。uv 平时用自己的 `uv.lock`，需要交给别的工具时用 `uv export --format pylock.toml` 导出。
 
-1. **版本范围**：`>=0.115` 今天解析成 0.115.6，三个月后是 0.118.0，行为可能已经变了；
-2. **传递依赖完全没约束**：即使你把直接依赖钉成 `==`，`starlette` 这类传递依赖仍然浮动；
-3. **没有制品哈希**：同一版本可能有多个平台的 wheel 和 sdist，仅版本号不足以指定被批准的文件集合；镜像源也需要完整性校验。PyPI 不允许重传同一个文件名，不能用“可覆盖上传”解释这个问题。
+### 4. 声明改了、锁没改
 
-即使把所有版本都写成 `==`（所谓 "fully pinned requirements"），仍缺第 3 点。真正的可复现需要 **hash 校验**：
+有人把声明从 `pydantic>=2.11` 改成 `pydantic>=2.14`，忘了更新锁，锁里还是 2.11.7。两个只差一个参数的命令，结果相反：
 
-```text title="带 --hash 的 requirements.lock"
-# requirements.lock（pip-compile --generate-hashes 生成）
-fastapi==0.115.6 \
-    --hash=sha256:9ec46f7addc14ea472958a96aae5b5de65f39721a46aaf5705c480d9a8b8...
-pydantic==2.10.4 \
-    --hash=sha256:597e135ea68be3a37552fb524bc7d0d66dcf93d395acd93a00682f1efcb8...
+```console title="--locked：发现锁过期，报错退出"
+$ uv sync --locked
+error: The lockfile at `uv.lock` needs to be updated, but `--locked` was provided.
+  cause: Requirements for `stale==0.1.0` changed from `pydantic>=2.11` to `pydantic>=2.14`
+
+hint: To update the lockfile, run `uv lock`.
 ```
 
-```bash title="pip install --require-hashes 严格校验"
-# 安装时严格校验，任何 hash 不匹配都会失败
-pip install --require-hashes -r requirements.lock
+```console title="--frozen：不检查，照旧锁安装 2.11.7，并且成功退出"
+$ uv sync --frozen
+Installed 5 packages in 36ms
+ + annotated-types==0.7.0
+ + pydantic==2.11.7
+ + pydantic-core==2.33.2
+ + typing-extensions==4.14.1
+ + typing-inspection==0.4.1
 ```
-
-`uv.lock` 和 `poetry.lock` 默认就带 hash，不需要额外开关。
-
-### 4. 工具选型
-
-Python 的依赖管理工具经历了长期的碎片化。当前的格局：
-
-| 工具 | 定位 | 锁文件 | 管解释器 | 速度 | 建议 |
-|---|---|---|---|---|---|
-| **pip** | 安装器（不是项目管理器） | 无 | 否 | 中 | 底层基础，人人都会用到 |
-| **venv** | 标准库虚拟环境 | — | 否 | — | 标准库，零依赖 |
-| **pip-tools** | 从抽象依赖编译锁文件 | `requirements.txt` | 否 | 中 | 想留在 pip 生态时的稳妥选择 |
-| **Poetry** | 全套项目管理 | `poetry.lock` | 否 | 慢 | 成熟但慢，早期项目多 |
-| **PDM** | 全套项目管理 | `pdm.lock` | 部分 | 中 | 标准兼容性好，用户较少 |
-| **uv** | 全套项目管理（Rust 实现） | `uv.lock` | **是** | **极快** | **新项目推荐** |
-| **conda** | 环境管理（含非 Python 依赖） | `environment.yml` 是环境声明；精确锁定可用 conda-lock 等 | 是 | 慢 | 需要管理系统级依赖时 |
-
-Table: Python 依赖管理工具的当前格局
-
-**推荐 uv 的理由**，不只是快（虽然快得很夸张，装 torch 这种大包的差距是分钟级 vs 十几秒）：
-
-- 一个工具覆盖 venv + pip + pip-tools + pyenv 的职责，减少工具链拼接；
-- 锁文件跨平台（同一份 `uv.lock` 记录多平台的解析结果，见第五章为什么这点对 AI 项目重要）；
-- 遵循 PEP 621 标准的 `pyproject.toml`，不像 Poetry 早期用自己的 `[tool.poetry]` 格式，迁移成本低；
-- 能直接管理解释器版本。
-
-常用命令：
-
-```bash title="uv 常用命令：venv、add、sync、lock"
-uv venv                        # 创建虚拟环境
-uv add fastapi                 # 加依赖（同时更新 pyproject.toml 和 uv.lock）
-uv add --dev pytest ruff       # 加开发依赖
-uv sync                        # 按锁文件精确安装
-uv sync --locked               # 锁文件与 pyproject 不一致就报错（CI 用这个）
-uv sync --frozen               # 按锁文件装、跳过一致性检查（镜像构建等确定锁已核过的地方）
-uv lock --upgrade              # 主动升级锁文件
-uv run pytest                  # 在项目环境里执行命令，无需激活
-```
-
-**CI 里该用 `uv sync --locked`**——它检查锁文件是否与 `pyproject.toml` 一致，不一致就失败（`uv lock --check` 是只检查不安装的版本）。`--frozen` **跳过**一致性检查、直接使用现有锁文件，适合镜像构建这类锁已经在 CI 核过的地方。两者都不会自动进入离线模式。
-
-例如只把 `pydantic>=2.9` 改成 `pydantic>=2.11`，忘了更新仍锁着 2.10.4 的 `uv.lock`，三条路径就会分开：
 
 ```mermaid
-%% 图：修改依赖声明后，更新锁、检查锁与冻结安装的不同路径
+%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
+%% 图：同一份过期的锁，三个命令各走到哪里
 flowchart TB
-    EDIT["<b>开发者修改 pyproject.toml</b><br/>pydantic 下界改为 2.11"] --> DEV["<b>开发路径：uv lock</b><br/>重新解析并写入 uv.lock"]
-    DEV --> REVIEW["<b>审查声明与锁文件</b><br/>一起提交 git"]
-    EDIT --> CI["<b>CI：uv sync --locked</b><br/>检查现有锁能否保持不变"]
-    CI --> CHECK{"旧锁仍为 2.10.4？"}
-    CHECK -- "是，与新下界冲突" --> STOP["<b>失败并停止构建</b><br/>由开发者更新锁文件"]
-    CHECK -- "否，锁与声明一致" --> INSTALL["<b>安装锁定依赖</b><br/>再运行质量检查"]
-    REVIEW --> CI
-    EDIT -. "若误用 --frozen" .-> SKIP["<b>跳过声明一致性检查</b><br/>可能仍按旧锁安装 2.10.4"]
+    E["<b>声明与锁不一致</b><br/>• 声明：pydantic>=2.14<br/>• 锁：2.11.7"]
+    E -->|"uv sync"| D["<b>更新锁，再安装</b><br/>• 装上 2.14.4<br/>• 用在开发机"]
+    E -->|"uv sync --locked"| L["<b>报错</b><br/>• 什么都不装<br/>• 用在 CI"]
+    E -->|"uv sync --frozen"| F["<b>不检查</b><br/>• 装上 2.11.7<br/>• 用在 CI 之后的镜像构建"]
+    classDef ok fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef bad fill:#fdecea,stroke:#c0392b,color:#222
+    classDef warn fill:#fff3e0,stroke:#ef6c00,color:#222
+    class D ok
+    class L bad
+    class F warn
 ```
 
-- 更新锁发生在开发阶段，应审查版本和来源的变化。
-- CI 检查锁是否过期，不替开发者接受新的解析结果。
-- 锁决定版本和候选制品，目标平台仍决定实际选择哪个 wheel。
+- **开发机用 `uv sync`**：改完声明，锁会一起更新，两个文件一起提交。
+- **CI 用 `uv sync --locked`**：锁过期就失败，不替开发者改。
+- **镜像构建用 `uv sync --frozen`**：CI 已经查过，这里只管照着锁装。如果镜像不经过 CI 就构建，这里也要用 `--locked`。
 
-> [!NOTE] 与 Java 对照：uv 的职责范围
-> uv 集中了依赖解析、环境管理和命令执行，部分职责类似 Maven / Gradle；pip 主要负责安装。锁文件一致性、离线和完整性校验是不同要求，应分别配置。
+### 5. 要不要写版本上界
 
-### 5. 版本约束：上界该不该加
+先看几种写法各接受哪些版本：
 
-这是个有争议的话题，判断是**分情况**：
+| 写法 | 2.9 | 2.10.0 | 2.10.4 | 2.11 | 3.0 |
+|---|---|---|---|---|---|
+| `>=2.10` | | ✓ | ✓ | ✓ | ✓ |
+| `>=2.10,<3` | | ✓ | ✓ | ✓ | |
+| `~=2.10` | | ✓ | ✓ | ✓ | |
+| `~=2.10.0` | | ✓ | ✓ | | |
+| `==2.10.4` | | | ✓ | | |
+| `!=2.10.0` | ✓ | | ✓ | ✓ | ✓ |
 
-```text title="常见版本约束写法的含义"
-# 以下是依赖字符串摘录，不是完整 TOML
-"pydantic>=2.9"           # 只有下界，接受未来任何版本
-"pydantic>=2.9,<3"        # 排除下一个大版本
-"pydantic~=2.9.0"         # 等价于 >=2.9.0,<2.10.0（锁到小版本）
-"pydantic~=2.9"           # 等价于 >=2.9,<3.0（锁到大版本）
-"pydantic==2.10.4"        # 完全钉死
-"pydantic!=2.10.0"        # 排除有 bug 的特定版本
+Table: 六种版本写法各接受哪些版本
+
+`~=` 只允许最后一位往上变，所以 `~=2.10` 和 `~=2.10.0` 差别很大。
+
+- **服务**：只写下界。版本由锁固定，写上界只会让升级多一道手续。
+- **库**：默认也不写。你的库写了 `<3`，别人的项目里另一个库要求 `>=3`，两个库就装不到一起，哪怕你的代码其实能用。
+- **已知某个版本有问题**：用 `!=` 排除那一个。
+
+### 6. 包从哪个索引来
+
+PyPI 的包名没有 groupId，谁先注册就是谁的。公司内部有个包叫 `acme-utils`，只放在私有索引上，这时有人在 PyPI 上注册了同名的 `acme-utils 99.0`：
+
+- **`pip install --extra-index-url <私有索引>`**：pip 把两个索引的候选放在一起，选版本最高的，装到 99.0，也就是别人的包。这种攻击叫 dependency confusion。
+- **uv 的默认行为**：按顺序找，在第一个有这个包的索引停下。私有索引写在前面，就不会再去看 PyPI。
+
+更明确的做法是写清楚每个包从哪里来，第五章第 3 节给 torch 这样配置。
+
+> [!NOTE] 检查已知漏洞
+> 锁文件固定了版本，也会把有漏洞的版本一直固定下去。用 `uv tool run pip-audit` 定期检查，发现问题后用 `uv lock --upgrade-package <包名>` 只升级那一个。
+
+## 五、torch 与 CUDA
+
+前面的方法对所有 Python 项目都适用，torch 要多考虑一层：**同一个版本号有好几种构建**，每一种针对一个 CUDA 版本，自带几个 GB 的 CUDA 库。版本锁对了，构建选错了，GPU 仍然用不了。
+
+### 1. +cu126 是什么
+
+```text title="同一个 torch 2.14.0 的几种构建"
+2.14.0+cu126      针对 CUDA 12.6 编译
+2.14.0+cu130      针对 CUDA 13.0 编译
+2.14.0+cpu        不带 CUDA
+2.14.0            PyPI 上的默认构建，Linux 上针对 CUDA 13.0
 ```
 
-**应用 / 服务**：抽象依赖用 `>=` 就够，因为可复现由锁文件保证，加上界只会让日后升级变麻烦。
+`+` 后面叫**本地版本标识**（local version）。关于它有三条规则：
 
-**库**：这里才是真问题。加上界（`<3`）看似安全，实际会造成**依赖地狱的传播**——如果你的库写 `pydantic<3`，而下游项目还依赖另一个库要求 `pydantic>=3`，那两个库就无法共存，即使你的代码其实兼容 v3。
+- **PyPI 不收带 `+` 的版本**，所以 `+cu126` 只能从 PyTorch 自己的索引装。
+- **`==2.14.0` 能匹配 `2.14.0+cu126`**：没有写 `+` 时，比较会忽略它。
+- **排序时，只有前面的版本号相同才看 `+`**：`2.14.0 < 2.14.0+cu126 < 2.15.0`。下一节的错误就来自这一条。
 
-建议：
+### 2. 装错构建的一条命令
 
-- **默认不加上界**；
-- 只在**已知**不兼容时加，且用 `!=` 排除具体版本而不是砍掉整个未来；
-- 依赖的库有明确破坏性历史（如 Pydantic v1→v2 那种级别）时，才加大版本上界；
-- 靠 CI 定期跑最新依赖来提前发现问题，而不是靠上界预防。
+想装 CUDA 12.6 的构建，两种写法只差几个字母：
 
-### 6. 直接依赖、传递依赖与供应链安全
+```bash title="追加索引与替换索引"
+# 追加一个索引：装到 2.16.0
+pip install torch --extra-index-url https://download.pytorch.org/whl/cu126
 
-回到第二章末尾提到的 PyPI 扁平命名空间问题。几条实践：
-
-**区分直接和传递依赖**。只把真正 `import` 的包写进 `pyproject.toml`。一个常见错误是把锁文件的内容抄进抽象依赖，导致一堆传递依赖变成直接依赖，日后无法自动升级。
-
-```bash title="uv tree 与 pipdeptree 看依赖树"
-# 看依赖树，确认谁引入了什么
-uv tree
-pip install pipdeptree && pipdeptree
+# 替换默认索引：装到 2.14.1+cu126
+pip install torch --index-url https://download.pytorch.org/whl/cu126
 ```
 
-**扫描漏洞**：
-
-```bash title="pip-audit 扫描已知漏洞"
-# 检查已知漏洞（对照 PyPI Advisory Database）
-uv tool run pip-audit --path .venv/lib/python3.11/site-packages
-# 上面是 Linux / Python 3.11 路径，按实际环境调整；也可以在目标环境安装后执行：
-python -m pip install pip-audit
-python -m pip_audit
-```
-
-**约束镜像源**。企业环境常用私有索引，注意 `--extra-index-url` 的**优先级陷阱**：pip 会在所有索引里找同名包并选版本最高的，这意味着公网上有人注册同名高版本包就可能被装进来（dependency confusion 攻击）。更安全的做法是用 `--index-url` 指定唯一索引，或用 uv 的 `index` 配置显式声明每个包的来源：
-
-```toml title="uv 里声明唯一的内部索引"
-[[tool.uv.index]]
-name = "internal"
-url = "https://pypi.internal.example.com/simple"
-default = true
-```
-
-> [!NOTE] 与 Java 对照：仓库与包来源
-> Maven 也要管理 `<repositories>`、mirrors 和仓库凭据；groupId 提供坐标命名空间，但不代表可以忽略仓库来源。Python 的扁平包名更需要明确索引选择，不能把多个源理解成有严格主备顺序的镜像。
-
-## 五、AI-Infra 的依赖难题
-
-前三章的内容对任何 Python 项目都适用。这一章讲的是 AI-Infra 特有的坑——它们是通用依赖管理知识覆盖不到的地方，也是新人最容易卡住的地方。
-
-根源在于：**PyTorch 这类框架不是纯 Python 包，它捆绑了几个 GB 的、针对特定 CUDA 版本编译的二进制**。整个 PEP 440 版本体系和 PyPI 的分发模型都不是为这种情况设计的。
-
-### 1. 本地版本标识：`+cu121` 是什么
-
-你会看到这样的版本号：
-
-```text title="torch 的四种本地版本标识"
-torch==2.4.0+cu121
-torch==2.4.0+cu124
-torch==2.4.0+cpu
-torch==2.4.0+rocm6.1
-```
-
-`+` 后面的部分叫**本地版本标识**（local version identifier，PEP 440）。它的语义是"同一个上游版本的本地变体"，原本设计给"打了私有补丁的重新构建"用，PyTorch 借用它来区分 CUDA 编译目标。
-
-**本地版本标识的性质**：
-
-- **PyPI 不接受带本地版本标识的包**。所以 `pip install torch==2.4.0+cu121` 从默认 PyPI 装不到，必须指定 PyTorch 自己的索引；
-- **`==2.4.0` 可以匹配 `2.4.0+cu121`**：约束没有本地版本段时，匹配时忽略候选的本地版本；`==2.4.0+cu121` 则要求这个具体变体。排序时 `2.4.0 < 2.4.0+cu121 < 2.5.0`，匹配与排序不是同一件事；
-- 锁里若只记录 `2.4.0+cu121`，它不会自动变成另一个 CUDA 目标；通用锁也可以按平台标记记录不同来源和构建，见本章 §4。
-
-那 `pip install torch` 从默认 PyPI 装到的是什么？在 Linux 上是**捆绑了 CUDA 运行时的默认变体**（当前默认对应某个 CUDA 版本，随 torch 发布而变），体积极大（2GB+），因为它把 `nvidia-*` 系列的 CUDA 库作为依赖一起拉下来了：
-
-```bash title="默认 PyPI 装 torch 会顺带拉进一堆 nvidia-* 库"
-$ pip install torch
-# 会顺带装进来一堆：
-#   nvidia-cublas-cu12
-#   nvidia-cudnn-cu12
-#   nvidia-cuda-nvrtc-cu12
-#   nvidia-cusparse-cu12
-#   ...
-```
-
-这就是为什么一个只写了 `torch` 的项目，装出来的虚拟环境有 5–8GB。
-
-### 2. `--index-url` 与 `--extra-index-url` 的区别
-
-这两个参数的差别在 AI 项目里会造成实际故障，必须分清：
-
-```bash title="--index-url 替换索引、--extra-index-url 追加索引"
-# --index-url：替换默认索引（只从这里找）
-pip install torch==2.4.0+cu121 --index-url https://download.pytorch.org/whl/cu121
-
-# --extra-index-url：追加索引（在多个索引里都找，取版本最高的）
-pip install torch --extra-index-url https://download.pytorch.org/whl/cu121
-```
-
-**`--extra-index-url` 在这里是危险的**：pip 不区分候选来自哪个索引，它把 PyPI 和 PyTorch 索引上的所有 `torch` 合成一个列表，再按 PEP 440 取满足约束的最高版本：
+第一种写法不会报错，但装到的不是 cu126 的构建：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：--extra-index-url 下 pip 怎样在两个索引的 torch 里选一个
+%% 图：追加索引时，pip 把两个索引的候选合在一起，选版本最高的
 flowchart TB
-    R["pip install torch<br/>--extra-index-url .../whl/cu121"] --> P["<b>PyPI</b><br/>• torch 2.4.0、2.5.0 …<br/>• 默认构建，CUDA 版本由该版本决定"]
-    R --> T["<b>PyTorch cu121 索引</b><br/>torch 2.4.0+cu121 …"]
-    P --> M["合并成一个候选列表"]
-    T --> M
-    M --> V{"取最高版本"}
-    V -- "PyPI 有更新的上游版本" --> W1["<b>2.5.0 > 2.4.0+cu121</b><br/>装上 PyPI 的默认构建"]
-    V -- "上游版本相同" --> W2["<b>2.4.0+cu121 > 2.4.0</b><br/>装上 cu121 构建"]
+    R["<b>pip install torch</b><br/>--extra-index-url …/whl/cu126"]
+    R --> P["<b>PyPI</b><br/>• 最高 2.16.0<br/>• CUDA 13 的构建"]
+    R --> T["<b>PyTorch cu126 索引</b><br/>• 最高 2.14.1+cu126<br/>• 后面的版本不再提供 cu126"]
+    P --> V{"比较版本号"}
+    T --> V
+    V -->|"2.16.0 > 2.14.1"| W["<b>装上 2.16.0</b><br/>CUDA 13 的构建"]
+    classDef bad fill:#fdecea,stroke:#c0392b,color:#222
+    class W bad
 ```
 
-本地版本标识只在上游版本相同时才参与比较，所以结果取决于 PyPI 当天有没有更新的版本：今天装到 cu121，PyTorch 发了新版之后，同一条命令就装到 PyPI 上的默认构建，你以为装的是 cu121 专版，实际装的是别的。这类"明明指定了却没生效"的问题非常难查。
+当两边的最高版本都是 2.14.1 时，`2.14.1+cu126` 排在前面，这条命令是对的。后来 PyPI 有了更高的版本，**同一条命令就换了结果**。
 
-**结论：装 PyTorch 时用 `--index-url`，不要用 `--extra-index-url`。**
+### 3. 只让 torch 走 PyTorch 索引
 
-但这带来新问题——用了 `--index-url` 就只能从 PyTorch 索引找包，而你的 `fastapi`、`pydantic` 在那里没有。解决办法是按包指定索引来源。uv 直接支持：
+替换索引也有问题：`fastapi` 不在 PyTorch 的索引上。所以要按包指定，只让 torch 从那里装：
 
-```toml title="uv 按包指定索引来源：torch 走 PyTorch 索引"
-[project]
-dependencies = ["torch==2.4.0", "fastapi>=0.115"]
-
+```toml title="pyproject.toml：Linux 上的 torch 从 cu126 索引装"
 [[tool.uv.index]]
-name = "pytorch-cu121"
-url = "https://download.pytorch.org/whl/cu121"
-explicit = true          # 只有显式指定的包才从这里找
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true          # 只有下面点名的包才用这个索引
 
 [tool.uv.sources]
-torch = { index = "pytorch-cu121" }    # 只有 torch 走这个索引
+torch = [
+    { index = "pytorch-cu126", marker = "sys_platform == 'linux'" },
+]
 ```
 
-`explicit = true` 是关键——它避免了上面那个 dependency confusion 式的问题：这个索引不参与其他包的解析，只服务于 `[tool.uv.sources]` 里点名的包。
+`marker` 限定只在 Linux 上这样做。macOS 没有 CUDA，torch 仍从 PyPI 安装。
 
-### 3. CUDA 兼容矩阵：三层，不是一层
+### 4. 驱动够不够新
 
-新人最常见的误解是"CUDA 版本"只有一个。实际有三层，各自的兼容规则不同：
+说到「CUDA 版本」时，可能指三样不同的东西：
 
-| 层 | 典型内容 | 来源与隔离 |
-|---|---|---|
-| 3. torch 与扩展的编译目标 | `torch 2.4.0+cu121`、GPU 架构、Python / C++ ABI | 安装到各自环境；同一 venv 通常只装一个 torch |
-| 2. 用户态 CUDA 库 / toolkit | `libcudart.so`、cuBLAS、cuDNN；toolkit 另含 `nvcc` 和头文件 | 由 wheel 依赖或镜像提供；只运行预编译 wheel 通常不需完整 toolkit |
-| 1. NVIDIA driver | 内核模块及用户态驱动接口 | 由宿主机及容器运行时提供，venv 无法隔离内核驱动 |
+![CUDA 的三层：驱动在宿主机上，CUDA 库和 torch 在 .venv 里；驱动 550 能用 cu126 的构建，用不了 CUDA 13 的构建](/img/in-post/python-engineering-and-production-delivery-cuda-layers.svg)
 
-Table: CUDA 兼容矩阵的三层（自上而下：上层依赖下层）
+上面两层都随 `pip install torch` 装进 `.venv`，它们之间已经配好。**需要自己核对的只有一条线：宿主机的驱动，够不够这套 CUDA 库的最低要求**。
 
-先查所选运行时的**最低 driver 要求**，再查 torch / 扩展的发布说明。CUDA 11 之后提供同一大版本内的**次要版本兼容性**，但有最低驱动门槛，PTX JIT 或新特性还可能要求更高驱动：
+图里的机器装的是 550 驱动：
 
-- 较新 driver 运行较旧 CUDA runtime，通常属于驱动的向后兼容路径；
-- `nvidia-smi` 显示 12.2 而 torch 是 cu124，不能仅凭两个数字下结论，需要核对次要版本兼容条件；
-- 仅支持 CUDA 11 的旧驱动通常不能直接运行 CUDA 12 构建；特定硬件上的 forward compatibility 包属于另外的受限机制。
+- **`2.14.0+cu126`**：CUDA 12.x 要求驱动不低于 525，550 够用。
+- **PyPI 上的默认构建**：CUDA 13.x 要求不低于 580，550 不够。
 
-诊断命令：
+所以上一节那条命令装错之后，会在这台机器上出问题。用两条命令核对：
 
-```bash title="三层 CUDA 版本各自的诊断命令"
-# 第 1 层：driver 支持的最高 CUDA 版本
-nvidia-smi                     # 右上角 "CUDA Version: 12.2"
-
-# 第 3 层：torch 实际链接的 CUDA 版本
+```bash title="查看驱动版本，以及 torch 用的 CUDA 版本"
+nvidia-smi
 python -c "import torch; print(torch.__version__, torch.version.cuda)"
-# 2.4.0+cu121 12.1
-
-# 能不能真的用起来
-python -c "import torch; print(torch.cuda.is_available(), torch.cuda.device_count())"
+python -c "import torch; print(torch.cuda.is_available())"
 ```
 
-`nvidia-smi` 显示的 CUDA Version 是**driver 能支持的最高版本**，不是"已安装的 toolkit 版本"——这是个经典的误读来源。
+`nvidia-smi` 里要看的是 Driver Version。旁边的 CUDA Version 是这个驱动支持的最高版本，不是已经安装的版本。
 
-典型报错与对应层次：
+| 现象 | 多半是哪一层 |
+|---|---|
+| `CUDA driver version is insufficient for CUDA runtime version` | 驱动太旧，升级驱动，或者换用更低 CUDA 版本的构建 |
+| `torch.cuda.is_available()` 是 `False` | 装成了 CPU 构建、容器没有挂上 GPU，或者驱动不可用 |
+| `undefined symbol: …` | 某个扩展是按另一个 torch 版本编译的 |
+| `no kernel image is available for execution` | 显卡的架构不在这个 wheel 的编译目标里 |
 
-| 报错 | 层次 | 原因 |
-|---|---|---|
-| `CUDA driver version is insufficient for CUDA runtime version` | 1 vs 3 | driver 太老，需升级 driver 或换低版本 torch wheel |
-| `torch.cuda.is_available() == False` 但有 GPU | 1 / 3 | 可能是 CPU 构建、容器没挂 GPU、驱动不可用等，需继续诊断 |
-| `undefined symbol: ...cudnn...` | 2 | cuDNN 版本与 torch 编译时不一致 |
-| `no kernel image is available for execution` | 3 | GPU 架构（compute capability）不在 wheel 的编译目标里 |
+Table: 常见报错对应哪一层
 
-Table: CUDA 兼容性典型报错与对应层次
+### 5. 一份锁覆盖两个平台
 
-表中最后一行：wheel 是针对特定的 GPU 架构列表编译的。很新的卡（如刚发布的架构）在旧 torch wheel 里可能没有对应的 kernel，即使 CUDA 版本都对得上也跑不了。
+开发用 Mac，部署用 Linux，不需要两份锁。`uv.lock` 会按平台分别记录。告诉它项目支持哪几种就行：
 
-### 4. 为什么 AI 项目的锁文件经常跨平台失效
-
-先区分**单平台导出的依赖清单**与 uv 的**通用锁文件**。在 macOS 上生成 `uv.lock`，并不意味着锁里只有 macOS 的结果；uv 默认会跨支持的 Python / 平台标记解析。但锁文件也不能凭空补出上游没有发布的 wheel，或替项目选择某种 CUDA 变体。
-
-根因是**同一份抽象依赖在不同平台解析出不同结果**，而这在 AI 项目里比普通项目严重得多：
-
-- torch 的变体取决于 CUDA 目标（`+cu121` / `+cpu` / `+rocm`）；
-- CUDA 相关依赖的 wheel 支持范围与 torch 版本、操作系统和架构有关，macOS 不使用 NVIDIA CUDA 这套依赖；
-- 某些版本的扩展只覆盖部分平台、Python 或 GPU 架构，其他组合需要现场编译，甚至不支持；
-- Apple Silicon 上 torch 走 MPS 后端，依赖集完全不同。
-
-应对方式：
-
-**方式一：使用通用锁，并显式限定支持范围。** uv 用环境标记记录必要的解析分支；下面的 `environments` 是缩小解析范围，**不是开启跨平台锁的开关，也不是选择 CUDA 变体**：
-
-```toml title="uv 的 environments：限定项目支持的目标环境"
+```toml title="pyproject.toml：项目支持的平台"
 [tool.uv]
 environments = [
     "sys_platform == 'linux' and platform_machine == 'x86_64'",
-    "sys_platform == 'darwin'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 ```
 
-**方式二：用环境标记声明平台差异**：
+重新执行 `uv lock`，锁里就有两个 torch：
 
-```toml title="用环境标记声明只在 Linux x86_64 装 flash-attn"
-dependencies = [
-    "torch==2.4.0",
-    "flash-attn>=2.6; sys_platform == 'linux' and platform_machine == 'x86_64'",
-]
+| 平台 | 锁里的 torch | 来源 |
+|---|---|---|
+| Linux x86_64 | `2.14.0+cu126`，以及它依赖的 CUDA 库 | PyTorch cu126 索引 |
+| macOS arm64 | `2.14.0` | PyPI |
+
+Table: 同一份 uv.lock 里两个平台各装哪个 torch
+
+不在列表里的平台不能安装。在 Intel 芯片的 Mac 上执行 `uv sync`，会得到：
+
+```text title="平台不在 environments 里时的报错"
+error: The current Python platform is not compatible with the lockfile's supported environments
 ```
 
-**方式三：只支持一个交付目标。** 可把上面的 `environments` 只保留 Linux x86_64，并在生产同构的镜像中验证安装和构建。单纯在 Linux 执行 `uv lock` 不会自动把通用锁限制为 Linux：
+### 6. torch 由谁提供
 
-```bash title="在与生产同构的容器里生成锁文件"
-# 在与生产同构的容器里生成锁文件
-docker run --rm -v "$PWD:/app" -w /app python:3.11-slim \
-    sh -c "pip install uv==0.5.31 && uv lock && uv sync --locked"
+torch 可以锁在项目里，也可以用镜像里已经装好的。NVIDIA 的 NGC 镜像（`nvcr.io/nvidia/pytorch`）就自带 torch 和一整套 CUDA 库。
+
+| | 锁在项目里 | 由基础镜像提供 |
+|---|---|---|
+| 版本记在哪 | `uv.lock` | 镜像的 digest |
+| 开发机与线上是否相同 | 同一份锁 | 要另外核对 |
+| 适合 | **多数服务，本文的默认做法** | 平台团队统一维护镜像；或者需要 NVIDIA 优化过的构建 |
+
+Table: 提供 torch 的两种做法
+
+用镜像里的 torch，要同时满足三个条件：
+
+- **镜像里的 Python 版本符合 `requires-python`**。
+- **`.venv` 能看到镜像里的包**：创建时加 `--system-site-packages`。
+- **镜像用 digest 固定**，不只写 tag。
+
+第一条不满足时没有明显的提示。项目要求 Python 3.12 以上，而镜像里是 3.10，结果是这样：
+
+```console title="解释器不符合要求时，uv 会重建 .venv（用本机的 Python 3.10 模拟）"
+$ uv venv --python 3.10 --system-site-packages .venv
+warning: The requested interpreter resolved to Python 3.10.22, which is
+  incompatible with the project's Python requirement: `>=3.12` …
+$ grep system .venv/pyvenv.cfg
+include-system-site-packages = true
+
+$ uv sync --frozen
+Using CPython 3.12.16
+Removed virtual environment at: .venv
+Creating virtual environment at: .venv
+$ grep system .venv/pyvenv.cfg
+include-system-site-packages = false
 ```
 
-### 5. 实践建议：把 torch 从项目依赖里摘出去
+`uv sync` 删掉了 3.10 的环境，换成自己找到的 3.12，`true` 也变回了 `false`。命令本身是成功的，要到运行时 `import torch` 才会失败。所以在 Dockerfile 里装完依赖后，要立刻导入一次：
 
-对固定运行在一套受控 GPU 镜像里的**应用**，可以让平台团队维护 torch / CUDA；可复用的库仍应正确声明运行依赖。这是与第八章容器化衔接的一种选择，另一种是把 torch 和指定索引一起锁在项目里，利用独立依赖层和下载缓存。
-
-**问题**：如果 `pyproject.toml` 里写着 `torch==2.4.0`，那么：
-
-- 冷缓存安装需要下载数 GB；缓存命中时不必每次重下；
-- 若先 `COPY . .` 再装依赖，改业务代码也会让依赖层失效；
-- 指定 CUDA 变体后，换交付目标需要审查依赖和镜像的兼容性。
-
-**做法**：把 torch 及其 CUDA 依赖交给**基础镜像**，普通运行依赖里不放 torch，本地 GPU 开发另选 extra。Python 包元数据没有通用的“需要它，但安装器别装”的 provided 标记；这个应用的运行约定必须由镜像与测试补足。
-
-```dockerfile title="Dockerfile 用自带 torch 的 NGC 基础镜像"
-# 基础镜像已经带好了对应 CUDA 版本的 torch
-FROM nvcr.io/nvidia/pytorch:24.10-py3
-```
-
-配合 uv 的方式之一是把 torch 放进可选依赖，日常开发装、镜像里不装：
-
-```toml title="torch 放进可选依赖，本地装、镜像里不装"
-[project]
-dependencies = ["fastapi>=0.115", "pydantic>=2.9"]   # 不含 torch
-
-[project.optional-dependencies]
-# Linux x86_64 本地开发用；还要使用本章 §2 的 torch 索引配置
-torch-cu121 = ["torch==2.4.0; sys_platform == 'linux' and platform_machine == 'x86_64'"]
-```
-
-```dockerfile title="镜像里 uv sync 只装业务依赖"
-# 结构摘录：在上述 NGC 镜像的 /app 中使用镜像自带的解释器
-# 默认隔离的 venv 看不到镜像预装 torch，需明确开放系统包可见性
+```dockerfile title="Dockerfile 片段：使用 NGC 镜像里的 torch（未实际构建）"
+# 26.11 自带 Python 3.12；生产中再加上 @sha256:<digest>
+FROM nvcr.io/nvidia/pytorch:26.11-py3
+ENV UV_PYTHON_DOWNLOADS=never
 RUN uv venv --python "$(command -v python)" --system-site-packages /app/.venv
-RUN uv sync --frozen --no-install-project --no-dev
+RUN uv sync --frozen --no-dev --no-install-project
 RUN /app/.venv/bin/python -c "import torch; print(torch.__version__, torch.version.cuda)"
 ```
 
-**代价要说清楚**：镜像中的 torch 不再由项目锁文件保证。固定发行 tag 便于辨认版本，**按 digest 固定镜像才约束到内容**；下面只展示 tag 选择，生产还应记录并使用实际 digest：
+用这种做法时，要把 `torch` 从 `dependencies` 里去掉，否则 `uv sync` 会在 `.venv` 里再装一份，挡住镜像里的那一份。
 
-```dockerfile title="基础镜像 tag 固定 vs latest"
-# 明确版本；生产再附加 @sha256:<实际摘要>
-FROM nvcr.io/nvidia/pytorch:24.10-py3
+## 六、检查：Ruff 与 mypy
 
-# 坏：不可复现，某天构建出来的东西就变了
-FROM nvcr.io/nvidia/pytorch:latest
+Java 代码有类型错误，编译就过不了。Python 只检查语法，类型写错的代码照样能启动，执行到那一行才报错。所以检查要自己加，放在代码合并之前。
+
+### 1. Ruff 查什么
+
+Ruff 做两件事：`ruff format` 统一格式，`ruff check` 按规则找问题。以前这些由 flake8、isort、Black 等几个工具分别完成。
+
+下面的接口能通过测试，但 `time.sleep` 会停住整个事件循环，这期间别的请求都得不到处理：
+
+```python title="retry.py：协程里用了同步的 sleep"
+import time
+
+
+async def wait_and_retry() -> None:
+    time.sleep(1)
 ```
 
-还要保证使用的是**预装 torch 的同一个 Python 安装**。若 torch 在另一个 conda 环境，`--system-site-packages` 也不会让任意解释器看到它。开放系统包后，项目 venv 中的同名依赖可能遮蔽镜像包；uv 的锁只管理项目安装的部分，需核对镜像清单，并在目标 GPU 节点验证导入、设备发现和最小推理。NGC 的镜像自带 torch 也未必等于本地 extra 的 2.4.0。
-
-> [!NOTE] 与 Java 对照：运行平台提供依赖
-> 思路类似 Java 的 provided scope：应用依赖运行环境提供某个组件。Python extras 不等于 provided，默认也没有容器替它校验约定，因此必须明确解释器路径、镜像 digest 和兼容性测试。
-
-## 六、代码质量工具链
-
-> [!NOTE] 与 Java 对照：编译检查与质量门
-> `javac` 强制检查类型和部分不可达语句，但未使用导入等问题通常交给 IDE、Checkstyle 或其他工具。Python 的注解不由解释器强制，Ruff 与 mypy / pyright 的分工要在 CI 中显式安排。
-
-Python 会检查语法，但不会在执行前根据注解拒绝所有类型不一致；导入、名称解析和业务路径也可能在运行时失败。因此静态检查与测试分别承担代码分析和行为验证，不能相互替代。
-
-### 1. Ruff：格式化与 Lint 二合一
-
-Python 的 lint 工具链曾经是这样拼起来的：
-
-- **flake8**：语法风格检查（PEP 8）
-- **pylint**：更严格的代码分析
-- **isort**：import 排序
-- **Black**：代码格式化
-- **pyupgrade**：升级过时语法
-- **autoflake**：删除无用导入
-
-六个工具，六份配置，还要处理它们互相冲突（Black 和 flake8 对行长的分歧是经典问题）。
-
-Ruff 用 Rust 实现，把上面这些的能力合并成一个工具，且快 10–100 倍：
-
-```bash title="ruff check、--fix、format、--watch"
-ruff check .              # Lint
-ruff check --fix .        # Lint 并自动修复
-ruff format .             # 格式化（兼容 Black 的风格）
-ruff check --watch .      # 监听模式
+```text title="ruff check 的结果"
+ASYNC251 Async functions should not call `time.sleep`
 ```
 
-配置集中在 `pyproject.toml`：
+`ASYNC251` 属于 `ASYNC` 这组规则。要用哪些组，写在 `pyproject.toml` 里：
 
-```toml title="pyproject.toml 里的 Ruff 配置：规则集与 per-file-ignores"
+```toml title="pyproject.toml：启用的 Ruff 规则"
 [tool.ruff]
 line-length = 100
-target-version = "py311"
-src = ["src", "tests"]          # 让 isort 规则知道哪些是第一方包
+src = ["src", "tests"]          # 哪些是自己的包，排序 import 时用
 
 [tool.ruff.lint]
 select = [
-    "E",      # pycodestyle 错误
-    "W",      # pycodestyle 警告
-    "F",      # Pyflakes（未使用变量、未定义名称）
-    "I",      # isort（import 排序）
-    "UP",     # pyupgrade（用新语法替换过时写法）
-    "B",      # flake8-bugbear（常见 bug 模式）
-    "SIM",    # flake8-simplify
-    "ASYNC",  # flake8-async（异步代码的常见错误）
-    "RUF",    # Ruff 自有规则
+    "E", "W", "F",   # 基本的语法和风格问题，未使用或未定义的名称
+    "I", "UP",       # import 排序，换成新语法
+    "B", "SIM",      # 常见的 bug 写法，可以简化的写法
+    "ASYNC",         # 协程里的阻塞调用等
+    "RUF", "PGH",    # Ruff 自带的规则，禁止不写规则码的忽略注释
 ]
-ignore = [
-    "E501",   # 行长交给 formatter 处理，不用 lint 报
-]
+ignore = ["E501"]    # 行长由 ruff format 处理
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101"]            # 测试里允许 assert
-"__init__.py" = ["F401"]        # __init__.py 里允许"未使用"的重导出
+"__init__.py" = ["F401"]        # 这里的 import 是为了重新导出，不算未使用
 ```
 
-对 AI-Infra 项目，`ASYNC` 和 `B` 这两组规则的价值特别高：
+不用再写 Python 版本，Ruff 会读 `requires-python`。
 
-- `ASYNC` 能查出在协程里调用阻塞函数（`time.sleep`、同步 `requests`）这类问题——这正是[《并发、异步与任务协作（中）》](/python-concurrency-asyncio.html)讲的事件循环阻塞陷阱，Ruff 可以在 CI 里自动拦住一部分；
-- `B008`（函数默认值里调用函数）、`B023`（闭包里的循环变量延迟绑定）都是 Python 特有的陷阱，靠 review 很难每次都发现。
+### 2. Ruff 查不出什么
 
-`__init__.py` 那条 per-file-ignore 的原因：`F401` 是"导入了但没使用"，但 `__init__.py` 里的导入往往是故意做**重导出**（对外暴露 API），并非无用。更规范的做法是配合 `__all__` 声明——见[《模块与导入系统》](/python-modules-and-the-import-system.html)的"模块是对象，包是带 `__path__` 的模块"一章。
+Ruff 一次看一个文件，不推导类型。下面的代码 Ruff 不会报类型问题，但用户不存在时会在最后一行抛 `AttributeError`：
 
-### 2. 渐进式引入与 noqa 的边界
+```python title="users.py：没有处理 None"
+from dataclasses import dataclass
 
-在已有代码库上一次性开全部规则，结果通常是几千条报错然后放弃。可行的路径：
 
-**第一步，只开自动修复的规则并全量修复。** `I`（import 排序）、`UP`（语法升级）几乎 100% 能自动修，一次提交搞定：
+@dataclass
+class User:
+    name: str
 
-```bash title="第一步：只开 I、UP 并全量自动修复"
-ruff check --select I,UP --fix .
-ruff format .
+
+def get_user(uid: int) -> User | None:
+    return User("Alice") if uid == 1 else None
+
+
+print(get_user(2).name)
 ```
 
-**第二步，开 `F` 和 `E`，把存量问题记录下来。** Ruff 支持生成基线：
-
-```bash title="第二步：ruff check --statistics 看存量"
-# 先看有多少
-ruff check --statistics .
+```text title="mypy 的结果"
+error: Item "None" of "User | None" has no attribute "name"  [union-attr]
 ```
 
-**第三步，新代码严格，旧代码宽松。** 用 `per-file-ignores` 给遗留模块开豁免，新模块不豁免。这比"全局降标准"好——至少新写的代码是干净的。
+mypy 知道 `get_user` 可能返回 `None`，因为它会跟着函数签名推导。反过来，它不管 import 有没有排序、协程里有没有 `time.sleep`。所以**两个都要跑**：Ruff 看写法，mypy 看类型。mypy 怎么逐步变严格，见[《类型系统（中）——类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)。
 
-**关于 `noqa`**：它是必要的逃逸舱，但要有纪律。
+### 3. 已有项目怎么开始用
 
-```python title="noqa 好坏对照：写规则码与理由"
-# 规则示意：torch 的导入副作用和 compute() 由具体项目决定
-# 好：说明了为什么
-import torch  # noqa: F401  # 需要导入以触发算子注册
+一次打开全部规则，老项目可能报出几千条。分三步：
 
-# 坏：无从判断能不能删
-value = compute()  # noqa
+| 步骤 | 命令 | 代码会怎样 |
+|---|---|---|
+| 1 自动修复 | `ruff check --select I,UP --fix .`<br/>`ruff format .` | 只改 import 顺序、语法和格式，单独提交 |
+| 2 给存量问题加标记 | `ruff check --add-noqa .` | 每条现有问题的行尾加上 `# noqa: F401` 这样的注释 |
+| 3 放进 CI | `ruff check .` | 老问题被忽略，新写的代码有问题就失败 |
+
+Table: 在已有项目里启用 Ruff 的三步
+
+只想知道每种问题有多少，用 `ruff check --statistics .`，它不改代码。
+
+以后手写 `# noqa` 时，要写规则码和原因：
+
+```python title="忽略一条规则：写明是哪条、为什么"
+import myops._C  # noqa: F401  导入时注册算子，去掉会找不到算子
 ```
 
-两条原则：**永远指定规则码**（`# noqa: F401` 而不是裸 `# noqa`），**永远写理由**。裸 `# noqa` 会屏蔽掉这一行所有现在和未来的规则，等于埋雷。可以用规则强制：
+只写 `# noqa` 会把这一行所有的规则都关掉，包括以后新增的。前面启用的 `PGH` 会拦住这种写法。
 
-```toml title="PGH004 禁止裸 noqa"
-[tool.ruff.lint]
-select = ["PGH004"]      # 禁止裸 noqa
-```
+### 4. 提交前检查与 CI
 
-这和[篇二](/python-type-expression-and-the-typing-toolbox.html)里对 `# type: ignore` 的建议是同一个道理——逃逸舱要窄、要有记录。
+同样的检查放在两个地方，作用不同：
 
-### 3. pre-commit：把检查前移
+| | pre-commit | CI |
+|---|---|---|
+| 什么时候 | 本机 `git commit` 时 | 推送之后 |
+| 作用 | 几秒内发现格式问题 | 不通过就不能合并 |
+| 能不能跳过 | 能，`git commit --no-verify` | 不能 |
 
-CI 里发现格式问题再修，一来一回要几分钟。pre-commit 在 `git commit` 时本地跑检查，问题当场暴露。
+Table: pre-commit 与 CI 的分工
 
-```yaml title=".pre-commit-config.yaml：ruff、mypy 与基础钩子"
-# .pre-commit-config.yaml
+```yaml title=".pre-commit-config.yaml：提交前运行 Ruff，并拦住大文件"
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.8.4
+    rev: v0.17.8
     hooks:
-      - id: ruff
+      - id: ruff-check
         args: [--fix]
       - id: ruff-format
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:
-      - id: trailing-whitespace
-      - id: end-of-file-fixer
-      - id: check-yaml
-      - id: check-toml
       - id: check-added-large-files
         args: [--maxkb=1000]
-      - id: check-merge-conflict
-
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.13.0
-    hooks:
-      - id: mypy
-        additional_dependencies: [pydantic>=2.9]
-        args: [--config-file=pyproject.toml]
 ```
 
-```bash title="安装 pre-commit 并首次全量运行"
-pip install pre-commit
-pre-commit install              # 安装 git hook
-pre-commit run --all-files      # 首次全量跑一遍
+- **`check-added-large-files`**：防止把模型权重提交进 git。文件一旦进了历史，就很难彻底删掉。
+- **mypy 没有放在这里**：pre-commit 给每个工具单独建环境，里面没有项目的依赖，mypy 看不到 Pydantic 和 torch 的类型。放在 CI 里，用项目自己的 `.venv` 运行。
+
+第一次使用时执行 `uv run pre-commit install`，把它装成 git 的钩子。
+
+## 七、打包：wheel
+
+### 1. wheel 里有什么
+
+`uv build` 会生成两个文件：**sdist** 是源码包（`.tar.gz`），**wheel** 是构建好的安装包（`.whl`）。安装 wheel 就是解压到 `site-packages`，不执行任何构建步骤。
+
+wheel 是一个 zip 文件，可以直接看里面有什么：
+
+```console title="构建并查看 wheel 的内容"
+$ uv build --wheel
+$ unzip -l dist/inference_service-0.1.0-py3-none-any.whl
+   Length  Name
+       31  inference_service/__init__.py
+      313  inference_service/cli.py
+      427  inference_service/main.py
+        0  inference_service/py.typed
+      ...  inference_service-0.1.0.dist-info/METADATA
+       91  inference_service-0.1.0.dist-info/WHEEL
+       64  inference_service-0.1.0.dist-info/entry_points.txt
+       18  inference_service-0.1.0.dist-info/top_level.txt
+      ...  inference_service-0.1.0.dist-info/RECORD
 ```
 
-对 AI 项目，`check-added-large-files` 特别值得开——防止有人把模型权重或数据集误提交进 git（几百 MB 的文件进了 git 历史就很难干净地移除了）。
+- **没有**：Python 解释器、FastAPI 等依赖、`uv.lock`、测试。
+- **`METADATA`**：记着依赖的版本范围，`pip` 按它去解析。
+- **`entry_points.txt`**：安装时按它生成 `inference-server` 命令。
+- **`py.typed`**：一个空文件，告诉 mypy 这个包带有类型注解。
 
-两个注意点：
+### 2. 从文件名看能不能装
 
-- **pre-commit 里的 mypy 有局限**。它跑在隔离环境里，看不到项目的全部依赖，所以要用 `additional_dependencies` 手动补关键依赖（Pydantic 尤其重要，它有 mypy 插件）。复杂项目里通常只在 CI 跑完整的 mypy，pre-commit 只做快速检查。
-- **pre-commit 不能替代 CI**。它可以被 `git commit --no-verify` 绕过，所以 CI 里必须再跑一遍同样的检查。pre-commit 是"提前反馈"，CI 是"强制门禁"。
+![两个 wheel 文件名逐段对齐：torch 只能装在 CPython 3.12、glibc 2.28 以上的 Linux x86_64；fastapi 不限平台](/img/in-post/python-engineering-and-production-delivery-wheel-name.svg)
 
-### 4. 与类型检查的分工
+安装时，`pip` 和 `uv` 用后三段判断这个文件适不适合当前环境。找不到合适的 wheel，就下载 sdist 在本机编译，这时才需要编译器和 CUDA toolkit。安装 `flash-attn` 会卡很久，就是因为它在 PyPI 上只有源码包。
 
-Ruff 和 mypy 的职责不重叠，都需要：
+> [!NOTE] 带 CUDA 扩展的包还要对上 torch
+> 用 PyTorch 普通 C++ 接口编译的扩展，和编译时用的 torch 版本绑在一起，而 wheel 的文件名里没有这项信息。装得上、导入时报 `undefined symbol`，多半是 torch 版本换了，要重新编译这个扩展。
 
-| | Ruff | mypy / pyright |
-|---|---|---|
-| 分析方式 | 单文件语法层面（AST） | **跨文件类型推导** |
-| 能查出 | 风格问题、未使用变量、已知 bug 模式 | 类型不匹配、`None` 未处理、签名不符 |
-| 查不出 | 类型错误 | 风格问题、代码异味 |
-| 速度 | 极快（毫秒级） | 慢（需构建类型图） |
-| 误报处理 | `# noqa: CODE` | `# type: ignore[code]` |
+### 3. 在干净环境里装一次
 
-Table: Ruff 与 mypy / pyright 的分工
+给 `inference-service` 加一个提示词模板文件，在代码里读取：
 
-**例子**：
+```python title="src/inference_service/prompt.py：读取包里的模板文件"
+from importlib.resources import files
 
-```python title="Ruff 通过、mypy 报错：Optional 未处理"
-from dataclasses import dataclass
-
-@dataclass
-class User:
-    name: str
-
-def get_user(uid: int) -> User | None:
-    return User("Alice") if uid == 1 else None
-
-user = get_user(1)
-print(user.name)        # Ruff 通过；mypy 报错：user 可能是 None
+TEMPLATE = files("inference_service").joinpath("templates/chat.jinja").read_text()
 ```
 
-反过来：
+开发机上一切正常，测试也通过。装 wheel 的机器上却启动失败：
 
-```python title="mypy 通过、Ruff 报错：一行多个 import"
-import os, sys         # mypy 通过；Ruff 报错 E401（一行多个 import）
+```text title="同一份代码，在两种安装方式下导入"
+开发机（editable 安装）   读到模板内容
+干净环境（安装 wheel）    FileNotFoundError: No such file or directory:
+                        '…/inference_service/templates/chat.jinja'
 ```
 
-CI 里的完整检查链：
+开发机用的是 **editable 安装**：`site-packages` 里只放一个指向 `src/` 的链接，读到的是源码目录里的文件。而 setuptools 默认只把 `.py`、`.pyi` 和 `py.typed`（69.0 起）打进 wheel，模板文件漏掉了。要在配置里写明：
 
-```bash title="CI 里的完整检查链：ruff、format、mypy、pytest"
-ruff check .           # 风格与 bug 模式
-ruff format --check .  # 格式（--check 只检查不改）
-mypy src/              # 类型
-pytest                 # 行为
-```
-
-> mypy 的详细配置和渐进引入策略，见[《类型系统（中）——类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)的“静态分析与推理”；测试相关见[《单元测试、问题定位与调试实践》](/python-unit-testing-troubleshooting-and-debugging.html)。
-
-### 5. 对照 Checkstyle / SpotBugs
-
-| 关注点 | Java | Python |
-|---|---|---|
-| 代码风格 | Checkstyle | Ruff（`E`、`W`） |
-| 缺陷模式 | SpotBugs / Error Prone | Ruff（`B`、`SIM`、`ASYNC`） |
-| 代码格式化 | google-java-format / spotless | Ruff format（或 Black） |
-| import 整理 | IDE / spotless | Ruff（`I`） |
-| 类型检查 | **编译器内建** | **mypy / pyright（外挂）** |
-| 提交前钩子 | git hook + spotless | pre-commit |
-| 强制手段 | 构建失败 | CI 失败 |
-
-Table: 代码质量工具：Checkstyle / SpotBugs 与 Ruff 的对照
-
-关键差异是 Java 编译器强制检查静态类型，Python 的注解检查需要项目主动运行 mypy / pyright。两边都要通过构建与 CI 规则，才能阻止未通过检查的代码交付。
-
-这也是为什么本系列反复强调工程规范：**Python 给了你更大的自由度，代价是纪律必须自己建立**。团队应该在项目层面统一：Python 版本、格式化工具与配置、import 规则、类型注解覆盖要求、异常处理规范、日志规范、目录结构、测试覆盖率门槛。这些一旦写进 `pyproject.toml` 和 CI，就从"口头约定"变成了"机器强制"。
-
-## 七、打包与分发
-
-如果你的项目是一个服务，通常直接做成容器镜像交付（第八章），不需要发布到 PyPI。但只要你要**给别人用**——发布内部库、贡献开源项目、或者让另一个团队 `pip install` 你的包——就需要理解打包。
-
-### 1. wheel 与 sdist
-
-Python 有两种分发格式：
-
-| | sdist（源码分发） | wheel（二进制分发） |
-|---|---|---|
-| 文件名 | `pkg-1.0.tar.gz` | `pkg-1.0-py3-none-any.whl` |
-| 内容 | 源码 + 构建脚本 | **已构建好**的文件树 |
-| 安装时 | **需要执行构建**（可能要编译器） | 解压 + 拷贝 |
-| 速度 | 慢 | 快 |
-| 平台相关性 | 源码包不编码 wheel 平台标签，但源码未必支持所有平台 | 可能与平台绑定 |
-
-Table: sdist 与 wheel 的对比
-
-```bash title="python -m build 产出 sdist 与 wheel"
-# 构建两种产物
-pip install build
-python -m build
-# 产物在 dist/
-#   inference_service-0.1.0.tar.gz          ← sdist
-#   inference_service-0.1.0-py3-none-any.whl ← wheel
-```
-
-wheel 的文件名编码了兼容性信息。以 `torch-2.4.0+cu121-cp311-cp311-linux_x86_64.whl` 为例，按 `-` 切开：
-
-| 段 | 取值 | 含义 |
-|---|---|---|
-| 包名 | `torch` | |
-| 版本 | `2.4.0+cu121` | 含本地版本标识 |
-| Python 标签 | `cp311` | Python 版本：CPython 3.11 |
-| ABI 标签 | `cp311` | CPython 3.11 ABI |
-| 平台标签 | `linux_x86_64` | Linux x86_64 |
-
-Table: torch wheel 文件名各段的含义
-
-对比一个纯 Python 包 `fastapi-0.115.6-py3-none-any.whl`：
-
-| 段 | 取值 | 含义 |
-|---|---|---|
-| Python 标签 | `py3` | 任意 Python 3 |
-| ABI 标签 | `none` | 无 ABI 要求 |
-| 平台标签 | `any` | 任意平台 |
-
-Table: 纯 Python 包的 py3-none-any wheel 文件名
-
-`py3-none-any` 不绑定平台和 CPython ABI，但仍受 `Requires-Python`、依赖和代码实际兼容性限制。`cp311-cp311-linux_x86_64` 则绑定 CPython 3.11 ABI 与 Linux x86_64；使用常规 CPython ABI 的扩展通常需按 Python 版本和平台分别构建，稳定 ABI 是例外。
-
-**实践建议**：发布时**两种都传**。wheel 让多数用户装得快，sdist 是兜底——如果用户的平台/Python 版本没有对应 wheel，至少还能从源码构建。
-
-### 2. 纯 Python 包 vs 带扩展的包
-
-**纯 Python 包**很简单，`setuptools` 或 `hatchling` 直接搞定，产出 `py3-none-any` 的 wheel：
-
-```toml title="纯 Python 包用 hatchling 构建"
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
-```
-
-**带 C / C++ / CUDA 扩展的包**要复杂得多，这是 AI-Infra 库的常见形态（`flash-attn`、`xformers`、自研算子库都是）。
-
-用 `scikit-build-core` + CMake 的骨架：
-
-```toml title="scikit-build-core 构建带 CUDA 扩展的包"
-[build-system]
-requires = ["scikit-build-core>=0.10", "torch"]
-build-backend = "scikit_build_core.build"
-
-[tool.scikit-build]
-cmake.version = ">=3.26"
-wheel.packages = ["src/myops"]
-```
-
-```cmake title="对应的 CMakeLists.txt 骨架"
-# CMakeLists.txt（示意）
-cmake_minimum_required(VERSION 3.26)
-project(myops LANGUAGES CXX CUDA)
-
-find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
-find_package(Torch REQUIRED)
-
-add_library(_C MODULE src/myops/csrc/fused_attention.cu)
-target_link_libraries(_C PRIVATE ${TORCH_LIBRARIES})
-install(TARGETS _C DESTINATION myops)
-```
-
-这里有几个 Java 开发者不熟悉的硬约束：
-
-**ABI 兼容性**。编译出的 `.so` 绑定了具体的 CPython ABI，`cp311` 的扩展不能在 3.12 上用。（有一个 `abi3` 稳定 ABI 方案可以跨版本，但用了 PyTorch C++ API 之后通常不可行。）
-
-**manylinux**。Linux 上的 wheel 如果链接了构建机的 glibc，拿到别的发行版可能因为 glibc 太老而跑不起来。解决方案是在标准化的 `manylinux` 容器里构建：
-
-```bash title="在 manylinux 容器里构建并用 auditwheel 修复"
-# 在 manylinux 容器里构建，保证 glibc 兼容性下限
-docker run --rm -v "$PWD:/io" quay.io/pypa/manylinux_2_28_x86_64 \
-    /io/scripts/build-wheels.sh
-
-# 检查/修复 wheel 的外部依赖
-pip install auditwheel
-auditwheel show dist/myops-0.1.0-cp311-cp311-linux_x86_64.whl
-auditwheel repair dist/*.whl --plat manylinux_2_28_x86_64
-```
-
-`auditwheel repair` 会把依赖的外部 `.so` 打进 wheel 并改写 rpath——但对 CUDA 库通常要显式排除（`--exclude libtorch.so` 等），否则 wheel 会膨胀到几 GB，而且和用户环境里的 torch 冲突。
-
-**与 torch 的 ABI 绑定**。链接了 `libtorch` 的扩展，必须和用户装的 torch 版本 ABI 一致。这就是为什么 `flash-attn` 的 wheel 名字里往往还带 torch 版本，以及为什么它经常需要用户现场编译（编译一次几十分钟）。
-
-> [!NOTE] 与 Java 对照：原生扩展的 ABI
-> JNI 同样要处理操作系统、CPU 架构和动态库依赖。Python AI 库大量使用 C++ / CUDA 扩展，除了系统 ABI，还要核对 CPython、torch 与 CUDA 的编译组合；JVM / Python 解释器都不能消除 native 库的兼容要求。
-
-### 3. 让类型信息随包分发
-
-包发布出去之后，下游用 mypy 检查代码时能不能看到你的类型注解？默认**不能**——需要显式声明。
-
-```text title="py.typed 与 _C.pyi 在包里的位置"
-src/myops/
-├── __init__.py
-├── py.typed              ← 空文件，声明本包提供类型信息
-├── core.py
-└── _C.pyi                ← C 扩展的类型存根
-```
-
-```toml title="package-data 把 py.typed 与 .pyi 打进 wheel"
+```toml title="pyproject.toml：把模板打进 wheel"
 [tool.setuptools.package-data]
-myops = ["py.typed", "*.pyi"]
+inference_service = ["templates/*.jinja"]
 ```
 
-这一步要检查最终 wheel。setuptools 69+ 默认尝试包含包内的 `.pyi` 和 `py.typed`，但其他后端、旧版本或排除配置可能不同；显式声明能表达意图，不能代替检查构建产物。
+这类问题在开发机上看不出来，所以 CI 里要加一步：**构建 wheel，装进一个新环境，导入一次**。
 
-> `py.typed`、PEP 561 和存根分发，见[《类型系统（中）——类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)的“类型载体与分发”一节。
-
-对带 CUDA 扩展的包，`.pyi` 存根几乎是必需的——类型检查器无法分析 `.so` 里的内容，只能靠存根知道 `myops._C.fused_attention` 的签名。
-
-### 4. 版本号与发布
-
-**版本号方案**。Python 的版本规范是 PEP 440，和 SemVer 大体兼容但有自己的预发布记法：
-
-- **1.0.0**：正式版
-- **1.0.0a1**：alpha
-- **1.0.0b2**：beta
-- **1.0.0rc1**：release candidate
-- **1.0.0.post1**：发布后修订（只改包装，不改代码）
-- **1.0.0.dev3**：开发版
-- **1.0.0+cu121**：本地版本标识（第五章）
-
-注意 PEP 440 的写法是 `1.0.0a1` 而不是 SemVer 的 `1.0.0-alpha.1`。
-
-**单一版本源**。版本号写在两个地方就会不一致，让构建后端从代码里读：
-
-```toml title="dynamic version 从代码里读版本号"
-[project]
-name = "myops"
-dynamic = ["version"]
-
-[tool.setuptools.dynamic]
-version = { attr = "myops.__version__" }
+```bash title="在新环境里安装 wheel 并导入"
+uv build --wheel
+uv run --isolated --no-project --with dist/*.whl \
+    python -c "import inference_service.main"
 ```
 
-```python title="__init__.py 里的 __version__"
-# src/myops/__init__.py
-__version__ = "0.1.0"
-```
+> [!NOTE] 把包发布给别人
+> - **两种文件都上传**：没有合适 wheel 的平台还能用 sdist 编译。
+> - **版本号按 PEP 440 写**：预发布版是 `1.0.0rc1`，不是 `1.0.0-rc.1`。
+> - **PyPI 不允许重传同名文件**：删掉也不行，改了内容就要升版本号，所以先发到 TestPyPI 试一次。
+> - **用 Trusted Publishing**：GitHub Actions 直接向 PyPI 证明身份，仓库里不用存密钥。
 
-或者从 git tag 推导（`setuptools-scm` / `hatch-vcs`），这样打 tag 就等于定版本，不会忘记改代码：
+## 八、镜像：分层、体积与多阶段构建
 
-```toml title="setuptools-scm 从 git tag 推导版本"
-# 与上一例的 [project] name / dynamic = ["version"] 配合使用
-[build-system]
-requires = ["setuptools>=75", "setuptools-scm>=8"]
-build-backend = "setuptools.build_meta"
+wheel 不带解释器和系统库，容器镜像把它们和 `.venv` 放在一起。镜像内容固定后，每个节点拿到的都是同一份。
 
-[tool.setuptools_scm]
-```
+### 1. 依赖和代码分开装
 
-**发布流程**：
-
-```bash title="构建、twine check、先发 TestPyPI 再正式发布"
-python -m build                          # 构建
-pip install twine
-twine check dist/*                       # 检查元数据和 README 渲染
-twine upload --repository testpypi dist/* # 先发到 TestPyPI 验证
-twine upload dist/*                      # 正式发布
-```
-
-两条纪律：
-
-- **先发 TestPyPI**。PyPI 不允许重用已上传的**文件名**，删除后也不能覆盖重传。已有版本下可以补传新的平台 wheel；修改同一个构建应递增版本，而不是试图覆盖旧文件。
-- **用 Trusted Publishing 而不是 API token**。GitHub Actions 可以通过 OIDC 直接向 PyPI 认证，不需要在仓库里存长期 token，避免密钥泄露风险。
-
-> [!NOTE] 与 Java 对照：包发布与试发布仓库
-> `twine upload` 的用途类似 `mvn deploy`，TestPyPI 是独立的试发布服务，不等于支持覆盖更新的 SNAPSHOT 仓库。Maven Central 的正式 release 也有不可变规则，不能把 Central 与私有仓库的 snapshot 策略混为一谈。
-
-## 八、容器化：Python 服务的交付形态
-
-> [!NOTE] 与 Java 对照：包产物与服务交付物
-> 普通 jar 不一定包含依赖，也依赖 JVM；可执行 fat jar 才把许多依赖一起打入。wheel 不含 Python 解释器，原生依赖还可能要求特定系统库。两种生态都可以用容器固定用户态运行环境。
-
-本文选择**容器镜像作为推理服务的交付单位**。Python 也能通过虚拟环境、系统包或独立应用打包工具部署；容器的价值是把解释器、依赖和启动方式一起交给部署平台。
-
-本章只讨论与 Python 直接相关的部分：镜像分层、依赖安装策略、进程模型。Kubernetes 层面的编排不在范围内。
-
-### 1. 分层与缓存：依赖和代码要分开装
-
-先看一个**反面例子**：
-
-```dockerfile title="反面例子：COPY . . 后再 pip install"
-FROM python:3.11-slim
-WORKDIR /app
-COPY . .                                  # ← 问题在这里
-RUN pip install -e .
-CMD ["uvicorn", "inference_service.main:app"]
-```
-
-问题是 `COPY . .` 把代码和依赖声明一起拷进来了。复制范围内业务代码变化，就会让这一层及后续依赖层失去缓存，于是 `pip install` 重新执行。若下载缓存也没保留，就可能重下数 GB；命中下载缓存只能省下载，仍省不了安装步骤。
-
-正确做法是**先拷依赖声明，装完依赖，再拷代码**：
-
-```dockerfile title="正确分层：先拷依赖声明装依赖，再拷代码"
-FROM python:3.11-slim
-WORKDIR /app
-
-# 第一层：只拷依赖声明。只有依赖变化时这一层才失效
-COPY pyproject.toml uv.lock ./
-RUN pip install --no-cache-dir uv==0.5.31 && \
-    uv sync --frozen --no-install-project --no-dev
-
-# 第二层：拷代码。改代码只失效这一层
-COPY src/ ./src/
-COPY README.md ./
-RUN uv sync --frozen --no-dev --no-editable
-
-CMD [".venv/bin/uvicorn", "inference_service.main:app", "--host", "0.0.0.0"]
-```
-
-只改了 `src/` 里一行代码时，两种写法要重建的层：
+Dockerfile 的每条指令生成一层。某一层的输入变了，**这一层和它后面的所有层都要重做**。改一行业务代码后，两种写法的差别是：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
-%% 图：改一行业务代码后，两种 Dockerfile 各有哪些层命中缓存、哪些要重建
+%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+%% 图：改一行业务代码后，两种 Dockerfile 各有哪些层要重做（绿色复用，红色重做）
 flowchart TB
-    subgraph GOOD["正确分层：依赖声明在前"]
+    subgraph BAD["先拷全部代码，再装依赖"]
         direction TB
-        G1["<b>FROM python:3.11-slim</b><br/>命中"] --> G2["<b>COPY pyproject.toml uv.lock</b><br/>没变，命中"] --> G3["<b>RUN uv sync --no-install-project</b><br/>命中：依赖层直接复用"] --> G4["<b>COPY src/ 与 README.md</b><br/>源码变了，失效"] --> G5["<b>RUN uv sync --no-editable</b><br/>重建：安装项目本身"]
+        B1["FROM python:3.12-slim"] --> B2["COPY . ."] --> B3["RUN uv sync<br/>重装全部依赖，包括 torch"]
     end
-    subgraph BAD["反面写法：COPY . . 在前"]
+    subgraph GOOD["先装依赖，再拷代码"]
         direction TB
-        B1["<b>FROM python:3.11-slim</b><br/>命中"] --> B2["<b>COPY . .</b><br/>内容变了，失效"] --> B3["<b>RUN pip install -e .</b><br/>重建：重新执行依赖安装"]
+        G1["FROM python:3.12-slim"] --> G2["COPY pyproject.toml uv.lock"] --> G3["RUN uv sync --no-install-project<br/>依赖层，直接复用"] --> G4["COPY src/"] --> G5["RUN uv sync<br/>只装项目自己"]
     end
     classDef hit fill:#e6f4ea,stroke:#4d9a5c,color:#1b4d2a
     classDef miss fill:#fdecea,stroke:#c0392b,color:#7a1f16
@@ -1366,219 +823,157 @@ flowchart TB
     class B2,B3,G4,G5 miss
 ```
 
-**说明**：
+右边把 `uv sync` 分成两次。第一次加 `--no-install-project`，只装依赖，这时还没有源码也能执行。第二次再装项目自己，只需要很短的时间：
 
-- `--no-install-project` 让第一步只装依赖、不装项目本身，这样项目代码还没拷进来也能跑；
-- `--frozen` 直接按锁文件装、不做一致性检查——镜像构建前 CI 已用 `--locked` 核过锁文件（对应第四章）；
-- `--no-dev` 排除测试和 lint 工具，它们不该进生产镜像；
-- 第二次同步用 `--no-editable` 把项目安装进环境，不让生产环境依赖指向源码树的 editable 链接；`README.md` 也是本文包元数据声明的构建输入；
-- `--no-cache-dir`（pip）避免把下载缓存留在镜像层里。
+```dockerfile title="Dockerfile 片段：先装依赖，再拷代码"
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
 
-如果用 BuildKit，还可以让 pip/uv 的缓存跨构建复用，同时不进镜像：
-
-```dockerfile title="BuildKit 缓存挂载让 uv 缓存跨构建复用"
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-install-project --no-dev
+COPY README.md ./
+COPY src/ ./src/
+RUN uv sync --frozen --no-dev --no-editable
 ```
 
-### 2. torch 装在哪一层：镜像 8GB 的来源
+`--no-editable` 把项目真正装进 `site-packages`，`.venv` 不再指向 `src/`。第 3 节只拷走 `.venv`，就靠它。
 
-一个装了 torch 的镜像轻松到 8–12GB。构成大致是：
+### 2. 体积花在哪里
 
-| 组成 | 大小 | 备注 |
-|---|---|---|
-| python:3.11-slim 基础镜像 | ~150 MB |  |
-| torch + nvidia-\* CUDA 库 | ~5-7 GB | 主要来源 |
-| 其他 Python 依赖 | ~200 MB |  |
-| 业务代码 | ~1 MB |  |
-| 模型权重（如果打进镜像） | ~几 GB | 应该避免 |
+按 `uv.lock` 里 Linux 的 49 个运行依赖计算：
 
-Table: 一个装了 torch 的镜像的体积构成
+![Linux 运行依赖的体积：torch、CUDA 库和 triton 占 99%](/img/in-post/python-engineering-and-production-delivery-sizes.svg)
 
-四条针对性建议：
+triton 也是 torch 带进来的，它用来在运行时生成 GPU 代码。这三部分占了 99%，解压后 FastAPI 等 29 个包加起来只有 77 MB，业务代码只有几 KB。所以精简业务依赖作用不大，应该做的是：
 
-**其一，让 torch 层独立复用。** 可以选受控的 PyTorch 基础镜像，也可以在独立且稳定的依赖层里安装锁定的 torch。
+- **让依赖层能复用**：上一节的分层，让这 6.6 GB 在改代码时不用重装，也不用重新推送。
+- **不把模型权重放进镜像**：启动时从挂载的卷或对象存储读取。换模型不用重新构建，一个镜像也能服务几个模型。
+- **写 `.dockerignore`**：不然 `COPY` 会把本机的 `.venv`、`.git` 和权重文件一起带进去。
+- **自带 torch 的镜像不会更小**：NGC 的 26.12 镜像压缩后是 12.2 GB，里面还有很多用不到的工具。
 
-```dockerfile title="用 NGC PyTorch 镜像或 CUDA runtime 镜像做基础"
-# 推荐：torch 和 CUDA 已在基础镜像里，且被多个镜像共享缓存
-FROM nvcr.io/nvidia/pytorch:24.10-py3
-
-# 或者用 CUDA 运行时镜像自己装
-FROM nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04
-```
-
-同一节点可按 digest 复用相同的镜像层，不同节点仍各需拉取。统一基础镜像更容易得到相同的 torch 层；自行安装时是否复用也取决于实际层内容和构建缓存，不能只看安装命令或包版本相同。
-
-这与第五章"把 torch 从项目依赖里摘出去"是同一个决策的两面。
-
-**其二，选对 CUDA 镜像变体。** `nvidia/cuda` 有三个变体：
-
-| 变体 | 内容 | 用途 |
-|---|---|---|
-| `base` | 最小 CUDA 运行时 | 很少直接用 |
-| `runtime` | CUDA 用户态运行库；cuDNN 取决于是否选择 `cudnn` tag | 无需编译扩展时的候选 |
-| `devel` | + nvcc 编译器、头文件 | 需要现场编译扩展时用 |
-
-Table: nvidia/cuda 镜像的三个变体
-
-`devel` 比 `runtime` 大好几 GB。如果需要编译自定义算子，用多阶段构建：`devel` 阶段编译，`runtime` 阶段只拷产物。
-
-**其三，模型权重不要打进镜像。** 权重应该在启动时从对象存储或挂载卷加载。理由：镜像不可变但模型要频繁换版本；几 GB 的权重让镜像推拉极慢；同一镜像应该能服务不同的模型。
-
-**其四，用 `.dockerignore`。** 否则 `.venv/`（几 GB）、`.git/`、模型文件、`__pycache__` 都会进构建上下文：
-
-```text title=".dockerignore：排除 .venv、.git、缓存与模型文件"
+```text title=".dockerignore"
 .venv/
 .git/
 __pycache__/
-*.pyc
-.pytest_cache/
 .mypy_cache/
 .ruff_cache/
-*.pt
 *.safetensors
+*.pt
 models/
-data/
 ```
 
-### 3. 为什么容器里仍然建议用虚拟环境
+### 3. 运行镜像里只留 .venv
 
-这是个常见疑问：容器本身就是隔离的，为什么还要 venv？
+构建需要 uv、下载缓存和源码，运行时都用不到。**多阶段构建**用两个 `FROM`：第一个阶段负责安装，第二个阶段从它那里只拷走 `.venv`。
 
-理由是**多阶段构建时便于整体拷贝项目环境**。venv 仍依赖基础解释器、系统库和绝对路径，并非任意机器间可搬运的自包含目录。下面两阶段必须使用兼容的同一基础镜像和 `/app/.venv` 路径，生产应按 digest 固定：
+![多阶段构建：builder 里有 uv、缓存、源码和 .venv，runtime 只拷走 .venv](/img/in-post/python-engineering-and-production-delivery-multi-stage.svg)
 
-```dockerfile title="多阶段构建：builder 里装 venv，运行阶段整体拷贝"
-# ---------- 构建阶段 ----------
-FROM python:3.11-slim AS builder
-WORKDIR /app
-RUN pip install --no-cache-dir uv==0.5.31
-COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-install-project --no-dev
-COPY src/ ./src/
-COPY README.md ./
-RUN uv sync --frozen --no-dev --no-editable
+容器已经隔离了，仍然要用 `.venv`，就是为了这一步：全部依赖都在一个目录里，拷起来不会漏。
 
-# ---------- 运行阶段 ----------
-FROM python:3.11-slim AS runtime
-WORKDIR /app
+第三章说过，`.venv` 不能单独搬家，所以两个阶段有两处必须一致：
 
-# 项目已非 editable 安装；运行时还依赖基础镜像提供解释器与系统库
-COPY --from=builder /app/.venv /app/.venv
+- **基础镜像相同**：`pyvenv.cfg` 里的 `home` 指向的解释器要在。
+- **路径相同**：`.venv/bin/` 下的脚本里写着绝对路径，都用 `/app/.venv`。
 
-ENV PATH="/app/.venv/bin:$PATH"
+> [!NOTE] 要在镜像里编译 CUDA 扩展时
+> `nvidia/cuda` 镜像有几种：`devel` 带 `nvcc` 和头文件，`runtime` 只有运行库，小几个 GB。用 `devel` 做构建阶段，用 `runtime` 做运行阶段，两边的 CUDA 版本和系统版本保持一致。
 
-# 不要用 root 跑服务
-RUN useradd --create-home --uid 10001 appuser
-USER appuser
+### 4. 启动几个 worker
 
-EXPOSE 8000
-CMD ["uvicorn", "inference_service.main:app", "--host", "0.0.0.0", "--port", "8000"]
-```
+启动命令写 `--workers 1`。每个 worker 是一个独立的进程，应用在启动时加载模型的话，开几个 worker 就有几份权重：一个 14 GB 的模型开 4 个 worker，要 56 GB 显存。
 
-如果装在系统 Python 里，跨阶段拷包时更容易漏掉脚本或数据文件。venv 让应用环境的拷贝范围明确；原生扩展要求的运行库仍须在 runtime 镜像中提供。使用 NGC 预装 torch 时，还要处理第五章提到的系统包可见性。
+worker 数怎么定、两种健康检查怎么写、收到停机信号后怎么退出，见[《并发、异步与任务协作（下）》的「启动与关闭」一章](/python-concurrency-combining-models-into-an-inference-service.html#七启动与关闭多进程-worker-与-lifespan)。
 
-注意 `ENV PATH="/app/.venv/bin:$PATH"` ——这就是第三章说的"激活只是改 PATH"，在 Dockerfile 里直接设 `PATH` 比 `source activate` 可靠，因为每条 `RUN` 都是新 shell，`source` 的效果不会保留。
+## 九、完整骨架
 
-### 4. 镜像里启动几个 worker
+把前面各章加过的内容放到一起。`pyproject.toml`、锁文件、测试和检查都实际运行过；Dockerfile 和 CI 没有实际构建，用之前先在自己的环境里跑一遍。
 
-镜像的启动命令写 `uvicorn inference_service.main:app --workers 1`。每个 worker 是一个独立进程，若应用在启动时自己加载模型，开几个 worker 就有几份权重。一份 14 GB 的模型开 4 个 worker 要 56 GB，一张 24 GB 的卡放不下。
+### 1. 目录
 
-worker 数怎么定、`/healthz` 与 `/readyz` 两种探针怎么写、收到停机信号后怎么退出，见[《并发、异步与任务协作（下）》的「启动与关闭」一章](/python-concurrency-combining-models-into-an-inference-service.html#七启动与关闭多进程-worker-与-lifespan)。
-
-## 九、串起来：一个可复现的项目骨架
-
-把前面各章的决策合到一起，得到一个应用骨架。它假设 Linux x86_64、镜像自带 torch、业务代码能把不依赖 torch 的单元测试与 GPU 测试分开；实际模型加载、路由与测试实现仍需补齐。
-
-### 1. 目录结构
-
-```text title="inference-service 的完整目录结构"
+```text title="inference-service 的目录"
 inference-service/
-├── pyproject.toml              # 元数据、依赖、工具配置（第二章）
-├── uv.lock                     # 锁文件，提交进 git（第四章）
-├── .python-version             # 解释器版本，uv 会读它（第三章）
+├── pyproject.toml              # 声明与工具配置（第二、五、六章）
+├── uv.lock                     # 锁，提交进 git（第四章）
 ├── .pre-commit-config.yaml     # 提交前检查（第六章）
-├── .dockerignore               # 排除 .venv、模型、缓存（第八章）
-├── Dockerfile                  # 多阶段构建（第八章）
-├── Makefile                    # 常用命令入口
+├── .dockerignore               # 第八章
+├── Dockerfile                  # 第八章
 ├── README.md
+├── .github/workflows/ci.yml
 ├── src/
-│   └── inference_service/      # src 布局，见执行模型篇的项目布局一节
+│   └── inference_service/
 │       ├── __init__.py
-│       ├── py.typed            # 类型信息随包分发（第七章）
-│       ├── config.py           # Pydantic BaseSettings，见数据契约篇
-│       ├── main.py             # FastAPI app
-│       ├── cli.py              # [project.scripts] 入口（第二章）
-│       ├── engine.py
-│       └── backends/
-│           ├── __init__.py
-│           └── torch_backend.py
-├── tests/
-│   ├── conftest.py             # 见《单元测试、问题定位与调试实践》
-│   ├── test_engine.py
-│   └── test_api.py
-└── scripts/
-    └── benchmark.py
+│       ├── py.typed            # 带有类型注解的标记（第七章）
+│       ├── cli.py              # inference-server 命令（第二章）
+│       ├── main.py             # FastAPI 应用
+│       ├── prompt.py
+│       └── templates/
+│           └── chat.jinja      # 要写进 package-data（第七章）
+└── tests/
+    └── test_api.py
 ```
 
 ### 2. pyproject.toml
 
-```toml title="完整的 pyproject.toml"
+```toml title="pyproject.toml：完整内容"
 [project]
 name = "inference-service"
 version = "0.1.0"
 description = "Model inference service"
 readme = "README.md"
-requires-python = ">=3.11,<3.13"
-
-# 抽象依赖：不含 torch，torch 由基础镜像提供（第五章）
+requires-python = ">=3.12,<3.13"
+license = "Apache-2.0"
 dependencies = [
-    "fastapi>=0.115",
-    "pydantic>=2.9",
-    "pydantic-settings>=2.6",
-    "uvicorn[standard]>=0.32",
-    "httpx>=0.27",
+    "fastapi>=0.170",
+    "pydantic>=2.14",
+    "pydantic-settings>=2.10",
+    "torch==2.14.0",
+    "uvicorn[standard]>=0.35",
 ]
 
 [project.optional-dependencies]
-# 本地开发时装：uv sync --extra torch-cu121
-torch-cu121 = ["torch==2.4.0; sys_platform == 'linux' and platform_machine == 'x86_64'"]
-
-[dependency-groups]
-dev = [
-    "pytest>=8.3",
-    "pytest-asyncio>=0.24",
-    "pytest-cov>=6.0",
-    "ruff>=0.8",
-    "mypy>=1.13",
-    "pre-commit>=4.0",
-]
+s3 = ["boto3>=1.40"]
 
 [project.scripts]
 inference-server = "inference_service.cli:main"
 
+[dependency-groups]
+dev = [
+    "httpx>=0.28",
+    "mypy>=2.5",
+    "pre-commit>=4.7",
+    "pytest>=9.2",
+    "pytest-asyncio>=1.5",
+    "ruff>=0.17",
+]
+
 [build-system]
-requires = ["setuptools>=75"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-inference_service = ["py.typed"]
+inference_service = ["templates/*.jinja"]
 
-# ---- torch 走 PyTorch 官方索引（第五章）----
+# ---- 支持的平台，以及 torch 从哪里来 ----
+[tool.uv]
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+
 [[tool.uv.index]]
-name = "pytorch-cu121"
-url = "https://download.pytorch.org/whl/cu121"
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
 explicit = true
 
 [tool.uv.sources]
-torch = { index = "pytorch-cu121" }
+torch = [
+    { index = "pytorch-cu126", marker = "sys_platform == 'linux'" },
+]
 
-# ---- 质量工具（第六章）----
+# ---- 检查 ----
 [tool.ruff]
 line-length = 100
-target-version = "py311"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
@@ -1586,253 +981,155 @@ select = ["E", "W", "F", "I", "UP", "B", "SIM", "ASYNC", "RUF", "PGH"]
 ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101"]
 "__init__.py" = ["F401"]
 
 [tool.mypy]
-python_version = "3.11"
 strict = true
 warn_unreachable = true
-
-# 轻量 CI 不安装 torch，仅允许这个可选后端缺少外部类型信息
-# GPU 作业应安装 torch 后检查后端，不能把这条豁免当成验证通过
-[[tool.mypy.overrides]]
-module = ["torch", "torch.*"]
-ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = "-q --cov=inference_service --cov-report=term-missing"
-markers = ["gpu: requires the production GPU runtime"]
-
-[tool.uv]
-environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+addopts = "-q --strict-markers"
+markers = ["gpu: requires a GPU"]
 ```
 
 ### 3. Dockerfile
 
-```dockerfile title="完整的多阶段 Dockerfile"
+```dockerfile title="Dockerfile：多阶段构建（未实际构建）"
 # syntax=docker/dockerfile:1
 
 # ---------- 构建阶段 ----------
-# 示例给出发行 tag；生产用同一个已验证 digest 固定两阶段内容（第五章）
-FROM nvcr.io/nvidia/pytorch:24.10-py3 AS builder
-
+FROM python:3.12-slim AS builder
 WORKDIR /app
-RUN pip install --no-cache-dir uv==0.5.31
-RUN uv venv --python "$(command -v python)" --system-site-packages /app/.venv
+RUN pip install --no-cache-dir uv==0.14.0
+# never：只用镜像里的 Python，版本不符就报错
+# copy：缓存和 .venv 不在同一个文件系统，不能用硬链接
+ENV UV_PYTHON_DOWNLOADS=never \
+    UV_LINK_MODE=copy
 
-# 先装依赖：只有声明或锁变化才重跑这一层（第八章）
+# 依赖层：声明和锁不变就复用
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-install-project --no-dev
+    uv sync --frozen --no-dev --no-install-project
 
-# 再拷代码
-COPY src/ ./src/
+# 代码层
 COPY README.md ./
+COPY src/ ./src/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable
-RUN /app/.venv/bin/python -c "import torch; print(torch.__version__, torch.version.cuda)"
+RUN /app/.venv/bin/python -c "import torch, inference_service.main"
 
 # ---------- 运行阶段 ----------
-FROM nvcr.io/nvidia/pytorch:24.10-py3 AS runtime
-
+FROM python:3.12-slim AS runtime
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
-
 ENV PATH="/app/.venv/bin:$PATH" \
-    PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONUNBUFFERED=1
 
 RUN useradd --create-home --uid 10001 appuser
 USER appuser
 
 EXPOSE 8000
-# 本例 API worker 自己加载模型，先用单 worker（第八章）
 CMD ["uvicorn", "inference_service.main:app", \
      "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
 ```
 
-`--system-site-packages` 让 venv 运行时可以读取该 NGC Python 预装的 torch；两阶段使用相同镜像、解释器与 venv 绝对路径。`--no-editable` 已把业务包装进 venv，因此 runtime 不需再复制 `src/`。NGC 基础镜像本身带的工具仍在，不能把此例称为最小 runtime 镜像。
+- **`--mount=type=cache`**：uv 的下载缓存留在构建机上，不进镜像。锁变了，也只下载变了的包。
+- **`ENV PATH`**：让 `uvicorn` 直接指向 `.venv/bin/uvicorn`，作用等于激活。
+- **`PYTHONUNBUFFERED=1`**：日志立刻输出，不会在进程崩溃时丢掉最后几行。
+- **`USER appuser`**：不用 root 运行服务。
+- **两个 `FROM` 在生产中都要加上 `@sha256:<digest>`**：`3.12-slim` 这个 tag 指向的镜像会更新。
 
-`PYTHONUNBUFFERED=1` 让 stdout / stderr 日志及时输出；`PYTHONDONTWRITEBYTECODE=1` 禁止运行时写 `.pyc`，避免只读目录写入和容器可写层增长。它不会删除构建阶段已有的 `.pyc`。构建时的导入检查不需要 GPU，也不能代替部署节点上的 GPU 最小推理检查。
+### 4. CI
 
-### 4. Makefile
-
-把常用命令固化下来，新人不用记一堆参数：
-
-```makefile title="Makefile：install、lint、test、build、docker"
-.PHONY: install lint format typecheck test check build docker
-
-install:
-	uv sync --locked
-	uv run pre-commit install
-
-lint:
-	uv run ruff check .
-
-format:
-	uv run ruff format .
-	uv run ruff check --fix .
-
-typecheck:
-	uv run mypy src/
-
-test:
-	uv run pytest
-
-# CI 入口：一条命令跑完所有门禁
-check: lint typecheck test
-	uv run ruff format --check .
-	uv lock --check
-
-build:
-	uv build
-
-docker:
-	docker build -t inference-service:$(shell git rev-parse --short HEAD) .
-```
-
-### 5. CI
-
-```yaml title=".github/workflows/ci.yml"
-# .github/workflows/ci.yml
+```yaml title=".github/workflows/ci.yml（未实际运行）"
 name: CI
-
 on: [push, pull_request]
 
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: astral-sh/setup-uv@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.5.31"
-          enable-cache: true
+          version: "0.14.0"
 
-      - run: uv python install 3.11
-      # --locked：需要改写锁文件就失败；默认不选 torch extra（第四章）
-      - run: uv sync --locked --python 3.11
-
-      # 使用已核对的环境，避免后续命令再次自动同步
+      - run: uv sync --locked                # 锁过期就失败（第四章）
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync ruff format --check .
       - run: uv run --no-sync mypy src/
       - run: uv run --no-sync pytest -m "not gpu"
+
+      # 在干净环境里装一次 wheel（第七章）
+      - run: uv build --wheel
+      - run: |
+          uv run --isolated --no-project --with dist/*.whl \
+            python -c "import inference_service.main"
 ```
 
-此作业不选择 `torch-cu121` extra，只跑不依赖 torch 的检查；CUDA 构建的 torch 并非必须有 GPU 才能安装。CPU 单元测试如果会导入 torch，应另配 CPU extra / 索引并安装，不能把“没有 GPU”当成“所有测试不需要 torch”。`-m "not gpu"` 也不会阻止 pytest 收集阶段导入模块：GPU 测试要延迟导入，或在缺依赖时用 `pytest.importorskip()` 跳过。
+没有 GPU 的机器也能安装和导入 cu126 的 torch，只是 `torch.cuda.is_available()` 是 `False`，所以这里只跑没有 `gpu` 标记的测试。**CI 通过不能说明 GPU 能用**。发布前还要在目标节点上启动镜像，跑一次最小的推理，核对第五章说的驱动版本。
 
-生产镜像还需要独立 GPU 作业，确认镜像 torch 与依赖兼容、设备可见、最小推理成功，并撤掉可选后端的类型检查豁免。GitHub Actions 中的 `@v4` 是可读示例，要求严格复现时也应锁定 action commit SHA。
+## 十、本文小结
 
-### 6. 这套骨架回答了什么
+- **版本会变**：范围每次解析的结果可能不同，变的常常是没有写进声明的传递依赖。锁文件记下全部版本和哈希。
+- **锁不随 wheel 走**：wheel 里只有版本范围，所以服务用镜像交付。
+- **torch 除了版本还有构建**：用 `explicit` 的索引指定 cu126，再核对宿主机的驱动。
+- **检查要自己加**：Ruff 看写法，mypy 看类型，两个都放进 CI。
+- **开发机上能跑不算数**：editable 安装读的是源码目录，wheel 漏了文件也发现不了。
+- **镜像的体积来自 torch 和它带来的库**：依赖单独一层，运行镜像只留 `.venv`。
 
-回到本文开头列的那几个问题：
+**落地顺序**：
 
-| 问题 | 由什么解决 |
-|---|---|
-| 依赖版本三个月后就变了 | 提交 `uv.lock`，CI 用 `uv sync --locked` 检查后安装 |
-| 装到的 torch 与 GPU driver 不兼容 | 明确 torch 来源与镜像 digest，在目标节点做 GPU 验证 |
-| 本地能跑、装到别的机器 `ImportError` | src 布局 + 安装产物测试；editable 安装不能覆盖所有漏打包问题 |
-| 改一行代码就重装几 GB 依赖 | Dockerfile 分层 + BuildKit 缓存 |
-| 镜像从 2GB 涨到 12GB | 基础镜像共享 torch 层 + `.dockerignore` + 权重外置 |
-| 类型错误上线才发现 | `mypy src/` 进 CI 门禁 |
-| 代码风格各写各的 | Ruff + pre-commit + `make check` |
+1. 写 `pyproject.toml`，用 `uv lock` 生成锁，一起提交。
+2. CI 里用 `uv sync --locked` 安装，再跑 Ruff、mypy、pytest。
+3. 写清楚 torch 从哪个索引来，在目标节点上核对驱动。
+4. CI 里构建 wheel，在新环境里安装并导入一次。
+5. 写多阶段 Dockerfile，先装依赖后拷代码，基础镜像用 digest 固定。
 
-Table: 工程骨架回答了开头的哪些问题
+## 十一、自测
 
-## 十、附：Java 与 Python 工程化工具链对照
-
-| 关注点 | Java | Python | 关键差异 |
-|---|---|---|---|
-| 项目描述文件 | `pom.xml` / `build.gradle` | `pyproject.toml` | Python 的文件本身不含依赖解析器 |
-| 依赖解析与安装 | Maven / Gradle 内建 | pip / uv / Poetry（外部工具） | 需自行选型 |
-| 版本锁定 | 固定依赖 / BOM；Gradle 也有锁定机制 | `uv.lock` / `poetry.lock` | 两边都要固定解析输入与制品来源 |
-| 包命名空间 | `groupId:artifactId` | **扁平包名** | PyPI 有抢注与混淆风险 |
-| 环境隔离 | 独立进程的 classpath、ClassLoader | venv / conda（显式创建） | Python 普通安装环境通常保留同包一个版本 |
-| 解释器/JDK 版本管理 | SDKMAN / jenv | uv / pyenv / conda | — |
-| 多模块 | parent pom | 无内建机制（uv workspace） | — |
-| 环境切换 | Maven profile | 环境变量 / 多份配置 | Python 无内建 profile |
-| 代码风格 | Checkstyle | Ruff（`E`/`W`） | — |
-| 缺陷模式 | SpotBugs / Error Prone | Ruff（`B`/`SIM`/`ASYNC`） | — |
-| 格式化 | spotless / google-java-format | Ruff format / Black | — |
-| **类型检查** | **编译器强制** | **mypy / pyright（可选外挂）** | **最根本的差异** |
-| 单元测试 | JUnit | pytest | 见《单元测试、问题定位与调试实践》 |
-| 日志 | SLF4J + Logback | `logging` | 同上文 |
-| 提交前检查 | git hook + spotless | pre-commit | — |
-| 构建产物 | jar / war（通常不含 JVM，普通 jar 也未必含依赖） | wheel / sdist（**不含解释器**） | 包产物与完整运行环境应分开 |
-| 平台相关产物 | 罕见（JNI） | 常见（`cp311-linux_x86_64`） | AI 库几乎都是平台相关的 |
-| 制品仓库 | Maven Central 的正式 release 不可覆盖；SNAPSHOT 使用其他仓库策略 | PyPI 不允许重用文件名 | 明确正式制品与试发布的规则 |
-| 实际交付单位 | 应用包或容器镜像 | 环境、应用包或容器镜像 | 本文选择容器交付推理服务 |
-| 应用框架 | Spring（统摄一切） | **无等价物** | 规范需自行建立 |
-
-Table: Java 与 Python 工程化工具链对照
-
-上表用于跨主题速查。版本锁定、环境隔离、质量检查和运行平台各有独立职责；具体差异见对应章节的就近说明。
-
-## 十一、本文小结
-
-这一篇和前六篇关注的东西不同。前面讲的是**代码怎么写对**——语言机制、类型与契约、并发、元编程、内存、测试；这一篇讲的是**代码怎么交付出去**。
-
-对 Java 开发者，迁移时需要显式安排几件事：
-
-- 没有 Maven 内建的依赖解析，所以要自己选工具、自己维护锁文件；
-- 没有 classpath 隔离，所以要自己创建虚拟环境；
-- 没有编译器把关类型，所以要自己把 mypy 装进 CI；
-- 没有 Spring 定义项目结构，所以要自己立目录约定和代码规范；
-- wheel 不包含解释器，原生扩展还有 ABI 要求，所以要处理运行环境和平台差异。
-
-这份自由度是 Python 能在 AI 领域胜出的原因之一——它让 Python 可以做薄薄的一层壳，把重活交给 CUDA、C++ 和专用引擎，而不被框架的假设绑住。但同样的自由度也意味着，**一个没有工程纪律的 Python 项目会比同等的 Java 项目腐化得更快**。
-
-如果这一篇只留三条，选：
-
-1. **锁文件要提交，CI 用 `uv sync --locked` 检查后安装。** 抽象依赖表达兼容范围，锁文件记录解析结果；`--frozen` 只适用于已核对声明的冻结安装。
-2. **明确 torch / CUDA 由谁交付。** 项目锁定或受控基础镜像都可行；使用镜像预装包时，要固定 digest、核对解释器可见性，并验证目标 GPU，不能仅靠 tag 推断兼容。
-3. **静态检查是 Python 的编译器替代品，不是可选项。** `ruff check` + `mypy src/` 进 CI 门禁。Java 里编译不过就交付不了，Python 里这道门得你自己装。
-
-## 十二、自测
-
-1. `pyproject.toml` 里写 `torch>=2.4` 与锁文件里写 `torch==2.5.1`，各表达什么？只留一个行不行？
+1. 直接依赖全部写成 `==`，重新构建时环境还会变吗？
 
    <details markdown="1"><summary>答案</summary>
 
-   前者声明兼容范围，后者记录本次解析的精确解。应用需要声明与锁共同工作，CI 用 `--locked` 检查一致性；库可以提交自身开发锁，但发布给下游的是依赖元数据，下游不自动使用库的锁。
+   会。传递依赖没有写死，例如只写死 `fastapi==0.115.6`，Pydantic 仍会从 2.10.5 变成 2.14.4。要用锁文件记下每一个包。
 
    </details>
 
-2. 把 torch 与 CUDA 交给基础镜像，有什么收益与代价？
+2. `uv sync --locked` 和 `uv sync --frozen` 遇到过期的锁，各会怎样？
 
    <details markdown="1"><summary>答案</summary>
 
-   平台团队可统一维护并复用较大的 torch / CUDA 层；代价是项目锁不再描述完整运行环境，必须固定镜像 digest、保证解释器看得到预装包、验证与项目依赖的兼容性。也可以把 torch 锁在项目中并独立分层，基础镜像不是唯一办法。
+   `--locked` 报错退出，什么都不装。`--frozen` 不检查，照旧锁安装，并且成功退出。所以 CI 用前者，已经在 CI 里查过之后才能用后者。
 
    </details>
 
-3. “本地测试全过、pip install 之后 import 报错”最常见的原因是什么？哪种项目布局能在本地就暴露它？
+3. 一台机器的驱动是 550，`pip install torch` 装完后 GPU 用不了。为什么？怎么改？
 
    <details markdown="1"><summary>答案</summary>
 
-   flat 布局下测试可能直接导入源码树，掩盖未安装项目的问题。src 布局促使测试使用已安装的包；editable 安装仍可能掩盖 wheel 漏掉数据文件等问题，因此还应构建 wheel，在干净环境中做安装与导入测试。
+   PyPI 上的默认构建用 CUDA 13，要求驱动不低于 580。升级驱动，或者从 PyTorch 的 cu126 索引装 `+cu126` 的构建，它只要求 525。
 
    </details>
 
-4. Docker 多阶段构建里三层各放什么、各在什么时候重建？
+4. 测试全部通过，把 wheel 装到另一台机器上却报 `FileNotFoundError`。怎样在合并之前发现？
 
    <details markdown="1"><summary>答案</summary>
 
-   基础层提供解释器、CUDA / torch；依赖层在声明或锁文件变化时重建；代码层在源码或构建输入变化时重建。先拷全部代码再装依赖，会让代码变化连带触发依赖重装。多阶段是选择保留哪些构建产物，分层则决定缓存如何复用，两者相关但不同。
+   开发机是 editable 安装，读的是源码目录，看不出 wheel 漏了数据文件。在 CI 里构建 wheel，装进一个新环境再导入一次。修复方法是把文件写进 `package-data`。
 
    </details>
 
-5. Java 项目里“编译不过就交付不了”，Python 项目里对应的门禁是什么？至少要哪几项？
+5. 只改了一行业务代码，重新构建镜像时却重装了 torch。Dockerfile 哪里写错了？
 
    <details markdown="1"><summary>答案</summary>
 
-   CI 里的静态检查与测试：`ruff check`（lint）、`ruff format --check`、`mypy src/`（类型）、`pytest`（含覆盖率阈值）、`uv lock --check`（锁文件一致）；任何一项失败就不产出制品。
+   在安装依赖之前就拷了全部源码，源码一变，后面的依赖层跟着重做。先只拷 `pyproject.toml` 和 `uv.lock`，用 `uv sync --no-install-project` 装依赖，再拷源码。
 
    </details>
 
-[^q0]: **依赖**：`pyproject.toml` 声明兼容范围，`uv.lock` 记录解析结果，CI 用 `uv sync --locked` 检查一致性后安装，`--frozen` 跳过该检查（[第四章](#四依赖管理与可复现构建)）。**环境**：项目通常用 venv 隔离；若读取镜像预装 torch，要明确使用同一 Python 的系统包、固定镜像 digest 并验证 GPU（[第三章](#三虚拟环境与解释器隔离)、[第五章](#五ai-infra-的依赖难题)）。**质量**：Ruff、mypy、pytest 分别检查代码规范、静态类型和运行行为（[第六章](#六代码质量工具链)）。**制品**：构建 wheel / sdist，再测试安装产物；解释器、系统 ABI 与 GPU 环境不由 wheel 单独解决（[第七章](#七打包与分发)）。**镜像**：按基础环境、依赖与源码的变化频率分层，多阶段只保留运行所需产物，进程数要与模型副本及 GPU 拓扑一起规划（[第八章](#八容器化python-服务的交付形态)）。[第九章](#九串起来一个可复现的项目骨架)给出应用骨架。
+[^q0]: 声明里写的是范围，每次构建都会按当天的索引重新解析。同一行 `fastapi>=0.115`，解析出的 Pydantic 可以是 2.10.5，也可以是 2.14.4；只写死 FastAPI 也拦不住它的传递依赖（[第四章](#四锁定uvlock)）。
+
+[^q1]: 用 `uv.lock` 记下全部版本和哈希，CI 用 `--locked` 检查（[第四章](#四锁定uvlock)）；写明 torch 的构建从哪里来，并核对驱动（[第五章](#五torch-与-cuda)）；检查通过后构建 wheel，在干净环境里装一次（[第七章](#七打包wheel)）；最后按锁装进镜像，每台机器运行同一个镜像（[第八章](#八镜像分层体积与多阶段构建)）。

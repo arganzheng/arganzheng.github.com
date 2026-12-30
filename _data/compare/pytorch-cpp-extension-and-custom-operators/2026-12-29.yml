@@ -1,0 +1,118 @@
+# 改前 / 改后 for /versions/pytorch-cpp-extension-and-custom-operators/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：只留「四个阶段」"
+    old: main-old.webp
+    new: main-new.webp
+    what: "先定 Schema，再分四个阶段填满一行，最后测试、打包。原来的三个概念、三步、两种接入方式并进各阶段。"
+    why: "原文同时用三套划分，读者要自己对应「第二步」「第二种方式」「阶段二」各指什么。"
+  - title: "扩展 PyTorch 的两个方向：新增"
+    new: dir-new.webp
+    what: "加一张上下两篇共用的总图：加一个算子是加一行，加一种设备是加一列。"
+    why: "先看清两件事的区别，再决定读哪一篇。"
+  - title: "先跑一遍，再讲概念"
+    old: first-old.webp
+    new: first-new.webp
+    what: "总览第 2 节就用六行 Python 定义算子并调用，给出实际输出。"
+    why: "原文讲完三步和两种接入方式的关系，才让读者动手。"
+  - title: "每个阶段填哪几格"
+    old: slots-old.webp
+    new: slots-new.webp
+    what: "把注册前后的格子变化画成一张图，四个阶段各填什么用橙色标出。"
+    why: "四个阶段的区别就是填的格子不同，画在同一行上一眼能看出来。"
+  - title: "最小骨架：注册代码先讲清一次"
+    old: skel-old.webp
+    new: skel-new.webp
+    what: "一个文件分三段：实现、定义、注册。后面换实现时不再重复注册代码，打包时才给全文。"
+    why: "原文的注册代码在多个章节反复出现，看不出哪一份才是要写进项目的。"
+  - title: "为什么不直接用 pybind11"
+    old: pybind-old.webp
+    new: pybind-new.webp
+    what: "补一张图：pybind11 只留下一个函数指针，`TORCH_LIBRARY` 留下 Operator Table 里的一行。"
+    why: "表里的每条差别都来自这一点，先看结构再看表。"
+  - title: "忽略 stride 会算出什么"
+    old: stride-old.webp
+    new: stride-new.webp
+    what: "用同一组输入的转置实际算一遍，标出放错位置的 4 个数。"
+    why: "原文只说元素会错位，看不到错成什么样，也没说程序不会报错。"
+  - title: "CUDA：线程怎样分工，为什么要用当前 stream"
+    old: gpu-old.webp
+    new: gpu-new.webp
+    what: "1000 个元素分给 4 个 block 画成格子；用时间轴对比提交到当前 stream 和另一条 stream。"
+    why: "原文的表用正好整除的 1024，看不出 `if (i < n)` 有什么用；stream 只有文字说明。"
+  - title: "反向：代入同一组数"
+    old: back-old.webp
+    new: back-new.webp
+    what: "从 x 里的 2 算到 y 里的 5，再算到 x.grad 里的 10，给出实际输出。"
+    why: "原文另换了一组输入，只用一句话带过，也没有实际输出可以核对。"
+  - title: "Fake 实现的 stride"
+    old: fake-old.webp
+    new: fake-new.webp
+    what: "并排画出真实输出和两种 Fake 写法，只有 stride 一格不同。"
+    why: "`contiguous_format` 这个参数容易漏，漏了以后形状和 dtype 都对，不容易发现。"
+  - title: "opcheck 查不出什么"
+    old: opcheck-old.webp
+    new: opcheck-new.webp
+    what: "写明四项检查各查什么，并列出三种查不出的错误。"
+    why: "改正错误：原文说 opcheck 检查反向是否已经注册，实际上漏注册时四项都通过，要靠 gradcheck。"
+  - title: "打包：六个文件的全文"
+    old: pack-old.webp
+    new: pack-new.webp
+    what: "给出目录和每个文件的全文，已照着拼出来安装并跑过测试（CPU 部分）。"
+    why: "原文的代码分散在好几章，打包时再说明哪里要改、哪里不带过来，照着拼容易漏。"
+removed:
+  - item: "总览里的「三步」「两种接入方式」"
+    status: 合并
+    to: "各阶段正文；第十章第 2 节保留 Python / C++ 的选型表"
+    why: "三套划分只留四个阶段一套。"
+  - item: "定义、注册、实现三步的关系图"
+    status: 合并
+    to: "第三章第 1 节的分步代码和说明"
+    why: "代码已经按这三步写，不必再画一张图。"
+  - item: "`torch.library`、`TORCH_LIBRARY` 各自能做与不能做的两张表"
+    status: 合并
+    to: "第十章第 2 节"
+    why: "合成一张选型表加两条说明。"
+  - item: "`TORCH_LIBRARY` 宏族与三步的对应表"
+    status: 合并
+    to: "第四章第 2 节"
+    why: "骨架代码下面逐条说明，`TORCH_LIBRARY_FRAGMENT` 单独一句。"
+  - item: "import 触发的静态初始化链图"
+    status: 合并
+    to: "第四章第 1 节的构建期与运行期图"
+    why: "两张图后半段相同。"
+  - item: "混合注册的分工表"
+    status: 合并
+    to: "第七章第 5 节「完成后的 Operator Table 这一行」"
+    why: "同一内容，多一列写在哪里。"
+  - item: "c10、at、torch 三个命名空间；编译参数"
+    status: 合并
+    to: "第四章第 2、3 节的提示块"
+    why: "属于查阅内容，不打断主线。"
+  - item: "普通 Python 函数与 custom_op 的区别表"
+    status: 合并
+    to: "第三章第 2 节"
+    why: "改成实际打印 Dispatcher 收到的算子，再列三点区别。"
+  - item: "`data_ptr` 的边界"
+    status: 合并
+    to: "第五章第 3 节的提示块"
+    why: "三条注意事项，放在第一次用到的地方。"
+  - item: "n = 1024 的元素分配表"
+    status: 合并
+    to: "第六章第 2 节的格子图"
+    why: "换成 n = 1000，能看到多余的线程。"
+  - item: "launch 函数里每段代码的作用表"
+    status: 合并
+    to: "第六章第 4 节代码下的说明"
+    why: "每条直接链到代码行。"
+  - item: "Operator Table 的真实 Tensor / Fake 分发图"
+    status: 合并
+    to: "第七章第 5 节的「从源码到被调用」图"
+    why: "两张图画的是同一次分发，合成一张。"
+  - item: "构建基础的核心事实"
+    status: 合并
+    to: "第四章第 1 节、第九章第 3 节"
+    why: "小结里重复正文的内容。"
+  - item: "一个算子完成的七条标准流程图"
+    status: 合并
+    to: "第十章第 4 节的七条清单"
+    why: "七条之间没有分支，列表就够。"

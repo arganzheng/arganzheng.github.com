@@ -482,7 +482,8 @@ $$
 
 - 一个 8K 上下文的请求是 $$8192 \times 128$$ KiB = 1 GiB。
 - 一张 80 GB 的卡放下 16 GB 权重之后，剩下的显存只够同时服务几十个这样的请求。
-- 如果 K、V 也像 Q 那样有 32 个头，每个 token 要 512 KiB。让 4 个 Q 头共用一组 K、V（GQA，grouped-query attention），就是为了省这块显存。
+- 如果 K、V 也像 Q 那样有 32 个头，每个 token 要 512 KiB。让 4 个 Q 头共用一组 K、V（GQA，grouped-query attention），就是为了省这块显存：从 512 KiB 降到 128 KiB，是原来的 1/4。
+- 还可以压得更小：DeepSeek-V2 提出的 MLA（multi-head latent attention）不再按头存 K、V，而是把每个 token 的 K、V 一起压成一个低维向量再存。
 
 ## 七、上下文长度：推理时序列能有多长
 

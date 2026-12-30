@@ -1,0 +1,126 @@
+# 改前 / 改后 for /versions/pytorch-distributed-training/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：一篇拆成两篇，（上）计算不切开"
+    old: main-old.webp
+    new: main1-new.webp
+    what: "（上）讲通信底座、DDP、DTensor、FSDP2、运行时，每一步说明为什么接下一步。"
+    why: "原文有两条线：DDP / FSDP2 是一条样本在一张卡上算完，TP / PP / CP / EP 是几张卡合算一条，混在一起读不出分界。"
+  - title: "主线：（下）把计算也切开"
+    old: main-old.webp
+    new: main2-new.webp
+    what: "TP、PP、CP、EP 是并列的四种切法，合成一个框；之后讲怎样组合、怎样选。"
+    why: "四种切法之间没有先后，原图和其他章串在一起，看不出这一点。"
+  - title: "（上）DTensor 独立成章"
+    old: dtensor-old.webp
+    new: dtensor-new.webp
+    what: "同一个 2×4 的 W 画出四种摆法，再讲换一种摆法用哪种通信、矩阵乘怎样推出结果的摆法；附一段 CPU 就能跑的脚本。"
+    why: "FSDP2、TP、checkpoint 都建立在 DTensor 上，原文只有一段话。"
+  - title: "（上）FSDP2 一步的六个阶段"
+    old: fsdp-old.webp
+    new: fsdp-new.webp
+    what: "保留状态循环图，接着用 W 走一遍：分片、凑齐、前向、反向、归约、更新，每个数都能手算。"
+    why: "原文只有流程，看不到「归约后每张卡只留 1/N」是什么样子。"
+  - title: "（上）Ring all_reduce 的数值例子"
+    old: ring-old.webp
+    new: ring-new.webp
+    what: "保留符号表，后面加四个 rank 的真实数字，橙色跟着一块数据走完全程。"
+    why: "表里全是 a₀、b₀，要自己代数字才看得懂。"
+  - title: "（上）案例：32 卡 FSDP2 与 HSDP"
+    old: case-old.webp
+    new: case-new.webp
+    what: "从公开的模型和硬件规格出发，每个数写出算式，只给时间下界，标明是推算；比较改成表和两张图。"
+    why: "改正错误：原文按一张网卡算跨节点的环，少算了其余 7 张，通信时间大了约 8 倍；吞吐和重叠比例也是假设出来的。"
+  - title: "（下）TP 前向与反向的数值例子：新增"
+    new: tp-new.webp
+    what: "接着用上篇的 W：两张卡各算什么、部分和是多少、相加后与单卡一致；反向另有一张图。"
+    why: "原文只有公式和结构图。"
+  - title: "（下）zigzag 切分的格子图：新增"
+    new: zigzag-new.webp
+    what: "8 个 token、4 个 rank，数出每个 rank 要算几格。"
+    why: "原文只有一句「后面的 rank 算得更多」，看不出差多少、zigzag 为什么能拉平。"
+  - title: "（下）EP 里 6 个 token 的往返：新增"
+    new: ep-new.webp
+    what: "2 个 rank、4 个 expert，跟着一个 token 送出去、算完、送回原位置。"
+    why: "原图里只有公式，没有具体的 token。"
+  - title: "（下）决策顺序"
+    old: decide-old.webp
+    new: decide-new.webp
+    what: "一个列表加两张图合成一张图，先看任务要求，再看状态和带宽。"
+    why: "同样的内容讲了两遍，列表的编号还显示成了「• 1.」。"
+  - title: "（下）统一表拆成两张"
+    old: tables-old.webp
+    new: tables-new.webp
+    what: "一张讲状态怎样放，一张讲通信什么、多少；通信量统一成字节。"
+    why: "原表 11 列，页面放不下；元素数和字节数混在一列，没法横向比较。"
+  - title: "（下）案例：70B 与 128k 序列"
+    old: case70-old.webp
+    new: case70-new.webp
+    what: "两段话展开成一章：三种方案用同一个设定比较，每个数写出算式。"
+    why: "原文直接给结论，没有比较别的方案；TP 的计算时间是从前面的假设外推的。"
+removed:
+  - item: "三层结构（总览第 5 节、小结第 2 节）"
+    status: 合并
+    to: "（上）总览的主线图和运行链图"
+    why: "与主线图、运行链图讲的是同一件事，总览和小结里又各讲一遍。"
+  - item: "训练与推理的对照表，以及各章零散的推理说明"
+    status: 挪走
+    to: "《大模型推理系统揭秘（09）：Multi-GPU：一张卡不够时如何扩展？》第一章的训练与推理对照表"
+    why: "引言说不讲推理，表里又出现没有解释过的名词。本文只留一句：推理没有反向和优化器状态，用不到 ZeRO / FSDP。"
+  - item: "8 卡、32 卡推算表里的吞吐、扩展效率和 step 时间"
+    status: 删了
+    why: "它们靠假设的重叠比例和有效算力得出，读起来像实测。改为时间下界，并写明在自己机器上怎样测。"
+  - item: "38M 小模型的 DDP 案例、优化报告表"
+    status: 合并
+    to: "（上）第七章第 2 节和两张汇总图"
+    why: "起点数字来自《性能优化与调试》里一组不可信的耗时，换成有公开规格的 1B 模型。"
+  - item: "Tree、NVLS、CollNet 与三种协议"
+    status: 合并
+    to: "（上）第二章的提示块「NCCL 还有哪些算法和协议」"
+    why: "后文不用，不该占主线。"
+  - item: "NCCL 环境变量列表"
+    status: 删了
+    why: "多数是排查硬件时才用的开关，对理解 DDP 和 FSDP2 没有帮助。`NCCL_DEBUG`、`NCCL_ALGO`、`NCCL_PROTO` 在用到的地方讲。"
+  - item: "通信压缩里 PowerSGD 的代码"
+    status: 合并
+    to: "（上）第三章的提示块「带宽很小时压缩梯度」"
+    why: "使用场景很窄，放在提示块里不打断主线；代码保留，并补一个压缩量的例子。"
+  - item: "BatchNorm、随机性、torch.compile 三段"
+    status: 合并
+    to: "（上）第三章的提示块"
+    why: "与 Reducer 没有直接关系。"
+  - item: "CPU offload 一节"
+    status: 合并
+    to: "（上）第五章的提示块「显存还不够时」"
+    why: "是旁支，留用法和代价。"
+  - item: "统一表里 ZeRO-1、ZeRO-2 两行"
+    status: 合并
+    to: "（上）第五章的 ZeRO 三级分片表和格子图"
+    why: "那里已经逐级讲过。"
+  - item: "PP 的负载均衡一节"
+    status: 合并
+    to: "（下）第三章「PyTorch 的 PP API」末尾"
+    why: "压成两句，推理侧的部分删去。"
+  - item: "Ring Attention 的编号步骤"
+    status: 合并
+    to: "（下）第四章的表和说明"
+    why: "步骤、表、说明把同一件事讲了三遍。"
+  - item: "启用异步 TP 的代码"
+    status: 合并
+    to: "（下）第二章的提示块，标明是私有接口"
+    why: "原理和动画留在正文。"
+  - item: "混合精度策略一节"
+    status: 挪走
+    to: "（上）第五章「fully_shard：给模型套上 FSDP2」"
+    why: "参数以什么 dtype 传，是 `fully_shard` 的参数，紧跟用法讲。"
+  - item: "FSDP1 的对比表、通信 Kernel 的命名规则"
+    status: 合并
+    to: "（上）第五章、第二章的提示块"
+    why: "读旧代码、看 Profiler 时才用到。"
+  - item: "FSDP2 执行流程的文字时间线"
+    status: 合并
+    to: "（上）第五章的六步数值图"
+    why: "同样的步骤，图里能看到每一步的数。"
+  - item: "多机拓扑、通信性能分析、为什么加卡不线性三节"
+    status: 合并
+    to: "（上）第六章「加卡后没有变快怎么查」"
+    why: "三节都在回答同一个问题，按先算效率、再找原因、再看极限的顺序合在一起。"

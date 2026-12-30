@@ -6,34 +6,26 @@ subtitle: "How Code Runs — Code Objects, Functions and Frames"
 tags: [Python]
 catalog: true
 date: 2026-01-25
-updated: 2026-11-18
+updated: 2026-12-30
 ---
 
-Python 常被认为是一门"简单易学"的语言。但在深度学习框架、推理服务和分布式训练系统里，真正需要掌握的不是语法，而是语法背后的运行时模型。下面这些在 AI-Infra 代码里随处可见的写法，每一行都依赖一个可以被替换、被拦截、被扩展的机制：
+Python 常被认为是一门"简单易学"的语言。但在深度学习框架、推理服务和分布式训练系统里，真正需要掌握的不是语法，而是语法背后的运行时模型。下面这些写法在 AI-Infra 代码里随处可见，每一行都依赖一个可以被替换、被拦截、被扩展的机制：
 
-- **import torch**：触发 .so 扩展加载、算子注册、后端初始化
-- **model(x)**：走的是 __call__，中间可能插入 hooks
-- **for batch in loader**：迭代协议 + 生成器的暂停与恢复
-- **with torch.inference_mode()**：上下文管理协议：进入时改状态、退出时恢复
-- **@register("cuda")**：装饰器在模块导入时执行，注册表能否填上取决于谁导入了它
-- **self.linear = nn.Linear(4, 4)**：__setattr__ 拦截赋值，把子模块登记到 _modules
-- **except Exception: log; raise**：异常是否重抛，决定 Worker 是否退出
+| 写法 | 背后的机制 | 讲它的那一篇 |
+| :--- | :--- | :--- |
+| `import torch` | 触发 `.so` 扩展加载、算子注册、后端初始化 | [《模块与导入系统》](/python-modules-and-the-import-system.html) |
+| `except Exception: log; raise` | 异常是否重抛，决定 Worker 是否退出 | [《异常处理与失败传播》](/python-exceptions-and-failure-propagation.html) |
+| `model(x)` | 走的是 `__call__`，中间可能插入 hooks | [《对象模型与协议》](/python-object-model-and-protocols.html) |
+| `self.linear = nn.Linear(4, 4)` | `__setattr__` 拦截赋值，把子模块登记到 `_modules` | [《对象模型与协议》](/python-object-model-and-protocols.html) |
+| `for batch in loader` | 迭代协议：先 `iter()`，再反复 `next()` | [《对象模型与协议》](/python-object-model-and-protocols.html) |
+| `with torch.inference_mode()` | 上下文管理协议：进入时改状态，退出时恢复 | [《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html) |
+| `@register("cuda")` | 装饰器在模块导入时执行，注册表能否填上取决于谁导入了它 | [《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html) |
 
-这七行分散在本系列的前六篇里：
-
-| 写法 | 讲它的那一篇 |
-| :--- | :--- |
-| `import torch` | [《模块与导入系统》](/python-modules-and-the-import-system.html) |
-| `model(x)`、`self.linear = nn.Linear(4, 4)` | [《对象模型与协议》](/python-object-model-and-protocols.html) |
-| `for batch in loader` | [《对象模型与协议》](/python-object-model-and-protocols.html)（迭代协议）、[《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html)（生成器） |
-| `with torch.inference_mode()`、`@register("cuda")` | [《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html) |
-| `except Exception: log; raise` | [《异常处理与失败传播》](/python-exceptions-and-failure-propagation.html) |
-
-Table: 开头七行代码各在哪一篇展开
+Table: 七行常见代码背后的机制
 
 不理解这些机制，读 PyTorch 或 vLLM 的源码就只能逐行翻译语法；理解之后，才能看出一个框架"为什么这样设计"，也才能解释那些经典故障——"本地能跑、换台机器就 `ImportError`"、"明明写了注册装饰器、运行时却找不到后端"、"`python -m` 能跑、`python script.py` 不能"。
 
-这六篇有一个共同的基础：代码在运行时以什么形态存在。本篇只回答这一个问题：
+这些机制有一个共同的基础：代码在运行时以什么形态存在。[闭包](/python-scopes-and-closures.html)依赖函数对象与帧，导入以"执行模块顶层代码"收尾，异常沿帧链传播，生成器是一个挂起的帧。本篇只回答这一个问题：
 
 > **一段 Python 源码从文本变成正在运行的代码，中间经过哪几种对象，它们各在什么时候产生？[^q0]**
 
@@ -61,115 +53,43 @@ flowchart TB
 - **执行帧与调用栈**：每次调用建一个帧，`f_back` 连成调用栈，traceback、装饰器的 `wrapper` 帧、生成器的暂停都看得见（[第四章](#四执行帧与调用栈)）。
 - **名称绑定**：帧里的名称只是指向对象的标签，几个名称可以指向同一个可变对象（[第五章](#五名称绑定名称不是变量盒子)）。
 
-### 1. 前六篇的主线
+### 1. 本文的章节安排
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 160, "rankSpacing": 35, "curve": "linear"}}}%%
-%% 图：Python 代码怎么跑：源码 → code object → 帧 → 名称解析 / import / 异常传播
-flowchart TB
-    S["源码 .py"] -- "编译（本篇）" --> CO["code object"]
-    CO -- "执行 def" --> FN["函数对象"]
-    FN -- "每次调用" --> FR["执行帧（frame）"]
-    FR -- "读一个名字（作用域与闭包）" --> LEGB["名称解析与闭包"]
-    FR -- "import torch（模块与导入系统）" --> IMP["<b>finder / loader</b><br/>查找并加载模块"]
-    IMP -- "执行顶层代码" --> EFFECT["注册表、类定义生效"]
-    FR -- "出错（异常处理与失败传播）" --> EXC["异常沿帧链向上传播"]
+| 章 | 主题 | 小节 |
+|---|---|---|
+| 二 | Python 不是"逐行解释" | 1 从源码到执行：一个 add 脚本<br/>2 什么时候编译，一次编译多少<br/>3 code object 里装着什么<br/>4 字节码怎么执行<br/>5 小结：源码、code object、函数对象、帧 |
+| 三 | 函数对象 | 1 函数对象带着什么<br/>2 每执行一次 def 造一个新对象<br/>3 默认值存在函数对象里，只算一次 |
+| 四 | 执行帧与调用栈 | 1 帧里有什么<br/>2 调用栈与 traceback<br/>3 装饰器多出一帧<br/>4 生成器的帧可以停住 |
+| 五 | 名称绑定 | 1 赋值是让名称指向对象<br/>2 比值用 ==，比身份用 is<br/>3 多个组件共用一个可变对象 |
+| 六 | 本文小结 |  |
+| 七 | 自测 | 5 道题 |
+
+Table: 本文的章节安排
+
+## 二、Python 不是"逐行解释"
+
+"解释器读一行、执行一行"是入门时的近似，但它解释不了为什么一个函数里的语法错误会让整个模块都无法导入，也解释不了为什么闭包能记住外层变量。解释器执行的是编译得到的字节码，不是源文件的文本。
+
+### 1. 从源码到执行：一个 add 脚本
+
+本章都用这个五行的脚本：
+
+```python title='script.py'
+def add(x, y):
+    return x + y
+
+
+print(add(2, 3))
 ```
 
-- **code object**：字节码、常量、名字表。导入源码模块时可缓存在 `__pycache__/*.pyc`；直接运行脚本不写这个缓存。
-- **执行帧**：这一次执行的局部变量与执行位置。一次普通函数调用一个帧，帧连成调用栈。
-- **名称解析与闭包**：名称按 Local → Enclosing → Global → Builtins 分类；查找位置在编译期决定。闭包通过 cell 保留外层变量，不必保留整个外层帧。
-- **模块查找与加载**：先查 `sys.modules`；未命中时由 finder 查找（路径查找用 `sys.path`，子模块用父包的 `__path__`），创建模块后先放进 `sys.modules`，再执行模块代码。`.so` 扩展也在加载时被 `dlopen`。
-- **异常传播**：异常沿帧链向上传播，每一层的 `except` 有机会接住；没人接住就到解释器顶层打印 traceback。
-
-- [《作用域与闭包》](/python-scopes-and-closures.html)：帧里的名称怎么解析，闭包怎么保留外层变量。
-- [《模块与导入系统》](/python-modules-and-the-import-system.html)：finder / loader 找到并加载模块，顶层代码执行后，注册表、类定义才生效。
-- [《异常处理与失败传播》](/python-exceptions-and-failure-propagation.html)：异常沿帧链向上传播，途经活动的 `finally` / `__exit__`。
-- [《对象模型与协议》](/python-object-model-and-protocols.html)、[《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html)：类、实例、方法、生成器这些对象怎么被创建和使用。
-
-后面五篇都依赖本篇：闭包依赖函数对象与帧，导入以"执行模块顶层代码"收尾，异常沿帧链传播，生成器是一个挂起的帧。
-
-### 2. 一个贯穿前六篇的例子
-
-
-为了让后面的机制讨论有一个共同的落点，先给出一个极简的推理组件。它没有任何真实的模型逻辑，但用到了本系列前六篇要讲的每一种机制：
-
-```python title='runner.py：贯穿前六篇的极简推理组件'
-# runner.py
-from contextlib import nullcontext
-
-REGISTRY = {}
-
-
-def registered(name):                        # 带参数的装饰器：registered("runner") 先被调用，返回下面的 decorator
-    def decorator(cls):                      # 真正的装饰器：拿到被装饰的类 Runner，登记后原样返回
-        if name in REGISTRY:
-            raise ValueError(f"duplicate registration: {name}")
-        REGISTRY[name] = cls
-        return cls
-
-    return decorator
-
-
-class InferenceContext:                      # 上下文管理器：进入/退出推理模式
-    def __enter__(self):
-        print("enter inference mode")
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        print("exit inference mode")
-        return False
-
-
-@registered("runner")
-class Runner:
-    def __init__(self, model, inference=True):
-        self.model = model
-        self.inference = inference
-
-    def __call__(self, batch):               # 可调用协议
-        context = InferenceContext() if self.inference else nullcontext()
-        with context:
-            return self.model(batch)
-
-    def stream(self, batch):                 # 生成器：流式输出
-        yield from self.model.generate(batch)
-```
-
-最容易看晕的是开头那个两层嵌套的 `registered` / `decorator`。`@registered("runner")` 是两步：先调用 `registered("runner")`——它什么都不登记，只是把 `name` 记住，**返回**内层函数 `decorator`；然后 Python 把紧跟其后的 `class Runner` 交给这个 `decorator(cls)`，它把类写进 `REGISTRY["runner"]`，再把类原样返回，于是名字 `Runner` 仍然指向那个类。所以"带参数的装饰器"其实是"一个返回装饰器的函数"；没有参数的装饰器只有 `decorator` 那一层。这里 `decorator` 能用到 `name`，靠的是闭包（[《作用域与闭包》](/python-scopes-and-closures.html)）。
-
-这段代码从写下到跑完，Python 运行时做了这些事：
-
-1. 另一个模块执行 `import runner`，导入系统找到文件、编译成字节码、执行模块顶层代码——`REGISTRY` 被创建，`@registered("runner")` 在这一刻把 `Runner` 写进注册表；
-2. `Runner(model)` 创建实例，经过 `__new__` 和 `__init__`；
-3. `runner(batch)` 触发 `__call__`，其中 `with context:` 进入并退出上下文；
-4. `for out in runner.stream(batch)` 创建生成器，逐步暂停与恢复；
-5. 任何一步抛出异常，异常沿执行帧向上传播，途经 `__exit__` 和调用方的 `try/except`。
-
-| 步骤 | 讲它的那一篇 |
-| :--- | :--- |
-| 编译成字节码、执行顶层代码、调用时创建帧 | 本篇 |
-| 第 1 步：找到并执行模块 | [《模块与导入系统》](/python-modules-and-the-import-system.html) |
-| 第 2、3 步：创建实例、`__call__` | [《对象模型与协议》](/python-object-model-and-protocols.html) |
-| 第 1 步里的装饰器，第 3 步的 `with`，第 4 步的生成器 | [《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html) |
-| 第 5 步：异常传播 | [《异常处理与失败传播》](/python-exceptions-and-failure-propagation.html) |
-
-Table: runner.py 的五步各在哪一篇展开
-
-[《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html)的最后一章会把五步串起来完整追踪一遍。
-
-### 3. 本篇的主线：从源码到帧
-
-Python 源码在运行前会先被编译成字节码，解释器执行的是字节码，不是源文件的文本。本篇讲清这条链路——源码怎么变成 code object、函数对象、执行帧，以及编译在什么时候发生——后面的导入、闭包、生成器都建在它上面。
-
-以一个定义了 `add(x, y)`、随后调用 `add(1, 2)` 的脚本为例，CPython 在进程启动后分两步处理：先编译，再执行。
+执行 `python script.py` 时，CPython 先编译，再执行：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440, "rankSpacing": 30, "curve": "linear"}}}%%
 %% 图：CPython 从源码编译到函数调用的执行链路
 flowchart TB
     subgraph COMPILE["编译：脚本启动 / 首次导入源码模块时"]
-        SRC["<b>源码 .py</b><br/>• def add(x, y): …<br/>• add(1, 2)"]
+        SRC["<b>源码 .py</b><br/>• def add(x, y): …<br/>• add(2, 3)"]
         AST["<b>抽象语法树 AST</b>"]
         CO["<b>模块 code object</b><br/>常量表里包含 add 的 code object"]
         SRC -- "parser：解析" --> AST
@@ -178,37 +98,20 @@ flowchart TB
     subgraph EXEC["解释器：在帧中执行字节码，维护调用栈"]
         MOD["<b>模块执行帧</b><br/>开始执行顶层代码"]
         FN["<b>add 函数对象</b><br/>• __code__ 指向已编译的函数体<br/>• __globals__ 指向模块字典"]
-        FR["<b>add 的执行帧</b><br/>• 局部变量 x = 1、y = 2<br/>• 执行函数体，返回 3"]
+        FR["<b>add 的执行帧</b><br/>• 局部变量 x = 2、y = 3<br/>• 执行函数体，返回 5"]
         MOD -- "执行 def：创建函数对象，绑定 add" --> FN
-        FN -- "执行 add(1, 2)：每次调用创建新帧" --> FR
+        FN -- "执行 add(2, 3)：每次调用创建新帧" --> FR
     end
     CO -- "交给解释器执行" --> MOD
 ```
+
+**说明**：
 
 - **编译器处理代码**：整个模块先编译，函数体也在这时编成嵌套的 code object；执行 `def` 和调用函数都不重新编译。
 - **解释器运行代码**：先在模块帧里执行顶层字节码，遇到 `def` 创建函数对象，遇到普通函数调用进入新帧，返回后继续调用者。它是执行这些步骤的运行时，不是链路上的另一份代码产物。
 - **缓存可以跳过编译**：导入源码模块时，若有有效的 `.pyc`，直接读回 code object，再从执行模块代码开始；同一进程已导入的模块通常连执行也跳过（[《模块与导入系统》](/python-modules-and-the-import-system.html)）。
 
-### 4. 本文的章节安排
-
-本篇按一段代码经过的形态排：先是编译的产物 code object，再是执行 `def` 得到的函数对象，然后是调用时创建的帧，最后是帧里的名称与对象的关系。
-
-| 章 | 主题 | 内容 |
-|---|---|---|
-| 二 | Python 不是"逐行解释" | 编译的触发时机、字节码、code object |
-| 三 | 函数对象 | `def` 是语句；`__code__`、`__defaults__`、`__globals__` |
-| 四 | 执行帧与调用栈 | 帧的字段、`f_back` 链、装饰器多出的一帧、生成器的帧 |
-| 五 | 名称绑定 | 名称与对象、`==` 与 `is`、别名 |
-| 六 | 本文小结 |  |
-| 七 | 自测 | 4 道题 |
-
-Table: 本文的章节安排
-
-## 二、Python 不是"逐行解释"
-
-"解释器读一行、执行一行"是入门时的近似，但它解释不了为什么一个函数里的语法错误会让整个模块都无法导入，也解释不了为什么闭包能记住外层变量。实际过程是：
-
-源代码（`.py`）经 parser 生成 AST，再经 compiler 生成 code object（含字节码），最后由解释器在执行帧中运行。
+### 2. 什么时候编译，一次编译多少
 
 Python 没有 `javac` 那样一个单独的编译步骤，但编译确实发生，而且有明确的触发时机：
 
@@ -221,12 +124,60 @@ Python 没有 `javac` 那样一个单独的编译步骤，但编译确实发生�
 
 Table: Python 编译的触发时机与产物
 
-所以说"运行时编译"是指：编译发生在**进程运行期间、第一次用到某个模块时**，而不是在一个独立的构建阶段；单位是**整个模块**——一个函数里的语法错误会让整个文件编译失败，于是 `import` 报 `SyntaxError`，哪怕那个函数从未被调用。编译的产物里，每个函数体、类体、生成器体各自是一个嵌套的 code object；`def` 语句执行时只是把已经编译好的 code object 包成函数对象（第三章），不再编译。
+编译的单位是**整个模块**。下面这个文件里，写错的那一行在一个从来没有被调用的函数里：
+
+```python title='bad.py：语法错误在没人调用的函数里'
+print("顶层第一行")
+
+
+def never_called():
+    return 1 +
+```
+
+```text title='import bad 的输出（省略前几行和目录名）'
+  File "bad.py", line 5
+    return 1 +
+              ^
+SyntaxError: invalid syntax
+```
+
+"顶层第一行"没有打印出来：整个文件要先编译成功，才会开始执行第一行。所以一个函数里的语法错误，会让整个模块都导入不了。
 
 > [!NOTE] 与 Java 对照：编译与执行
 > `javac` 通常在构建期把源码编成 `.class`，JVM 运行时加载字节码，解释执行，并可将热点代码 JIT 编译成机器码。这里讨论的 CPython 3.12 在脚本启动或源码模块导入时编译，之后解释执行字节码；`.pyc` 是编译缓存，不是必须预先构建的交付物。
 
-用 `dis` 可以看到函数的字节码：
+### 3. code object 里装着什么
+
+code object 是一个普通的 Python 对象，可以直接拿来看。`compile` 只编译、不执行，正好用来看 `script.py` 编译出了什么：
+
+```python title='只编译 script.py，看得到的 code object'
+source = open("script.py").read()
+module_code = compile(source, "script.py", "exec")   # 只编译，不执行
+add_code = module_code.co_consts[0]
+
+print("模块:", module_code.co_names, module_code.co_consts)
+print("add :", add_code.co_varnames, add_code.co_consts)
+```
+
+```text title='模块的常量表里装着 add 的 code object（地址用 0x… 代替）'
+模块: ('add', 'print') (<code object add at 0x…, file "script.py", line 1>, 2, 3, None)
+add : ('x', 'y') (None,)
+```
+
+![script.py 编译出的两个 code object](/img/in-post/python-execution-model-code-objects-functions-and-frames-code-objects.svg)
+
+**说明**：
+
+- **`co_code`** 是字节码。指令不直接带名字和常量，只带下标：`LOAD_CONST 1` 就是取 `co_consts` 的第 1 格，得到 2。
+- **`co_names`** 是按名字查找时用的字符串，**`co_varnames`** 是局部变量的名字，参数也在里面。
+- **`co_consts`** 是常量表。第 0 格就是 `add` 的 code object：函数体在编译模块时已经编好，放在这里等着用。
+- 执行 `def add` 对应前三条指令：取出第 0 格，用它造一个函数对象，绑定到名称 `add`。这里没有再编译一次。
+
+函数对象造好以后，用 `add.__code__` 可以拿到同一个 code object。
+
+### 4. 字节码怎么执行
+
+`dis` 把 `co_code` 里的字节翻译成指令名：
 
 ```python title='用 dis 看 add 的字节码'
 import dis
@@ -241,7 +192,7 @@ dis.dis(add)
 
 CPython 3.12 的输出：
 
-```text title='add 的字节码：四条指令'
+```text title='add 的字节码：五条指令'
   4           0 RESUME                   0
 
   5           2 LOAD_FAST                0 (x)
@@ -250,7 +201,7 @@ CPython 3.12 的输出：
              10 RETURN_VALUE
 ```
 
-四条指令：把两个局部变量压栈、做二元运算、返回。指令集会随 CPython 版本变化（3.11 起大量指令被重写以支持自适应特化），但读法是稳定的：左列是源码行号，中间是字节偏移，右边是指令名和参数。
+共五条指令。`RESUME` 是每个函数的第一条，检查有没有信号等事件要处理，不动局部变量和值栈；后面四条把两个局部变量压栈、做二元运算、返回。指令集会随 CPython 版本变化（3.11 起大量指令被重写以支持自适应特化），但读法是稳定的：左列是源码行号，中间是字节偏移，右边是指令名和参数。
 
 调用 `add(2, 3)` 时，这几条指令在 add 的帧里逐条执行，操作的是帧里的局部变量格子和值栈：
 
@@ -258,15 +209,9 @@ CPython 3.12 的输出：
 
 每步对应的解释器源码行取自 CPython v3.12.12 的 [`Python/bytecodes.c`](https://github.com/python/cpython/blob/v3.12.12/Python/bytecodes.c) 和 [`Python/ceval.c`](https://github.com/python/cpython/blob/v3.12.12/Python/ceval.c)。
 
-code object 本身是一个普通对象，函数只是它的一个引用：
+### 5. 小结：源码、code object、函数对象、帧
 
-```python title='code object 是普通对象，函数只是它的引用'
-c = add.__code__
-print(type(c))                                    # <class 'code'>
-print(c.co_varnames, c.co_argcount, c.co_consts)  # ('x', 'y') 2 (None,)
-```
-
-源代码、code object、函数对象、执行帧是四种不同的形态，后面每一章都会用到：
+源代码文本，加上它依次变成的三种对象，后面每一章都会用到：
 
 | 形态 | 是什么 | 什么时候产生 | 保存在哪里 | Java 对照 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -275,11 +220,13 @@ print(c.co_varnames, c.co_argcount, c.co_consts)  # ('x', 'y') 2 (None,)
 | 函数对象 | code object + 默认参数 + 全局命名空间 + 闭包 + 注解 | 执行到 `def` 时 | 进程内存中的对象，由模块字典、局部变量或容器等引用 | 方法本身不是函数对象；lambda 的函数式接口实例可类比，但不等同 |
 | 执行帧（frame） | 一次执行的局部变量、指令位置、调用者链 | 开始执行模块或调用函数时 | 线程的活动调用栈；返回后仍可被 traceback 等保留；生成器的暂停帧由生成器持有 | JVM 栈中的方法调用帧 |
 
-Table: 源代码、code object、函数对象与执行帧
+Table: 源代码文本与它变成的三种对象
 
 字节码格式和执行循环属于 CPython 实现细节，不属于语言规范。但 code object、函数对象、帧这三个概念在所有主流实现中都存在，理解它们不会被版本差异推翻。
 
 ## 三、函数对象：code object 的运行时封装
+
+### 1. 函数对象带着什么
 
 执行到 `def` 语句时，解释器用编译好的 code object 创建一个函数对象，并把名称绑定到它。函数对象携带了运行这段代码所需的全部上下文：
 
@@ -299,6 +246,8 @@ print(predict.__globals__ is globals())   # True
 
 `__globals__` 是函数定义所在模块的命名空间字典——这决定了函数里的全局名称在**定义它的模块**中查找，而不是在调用它的模块中。[《作用域与闭包》](/python-scopes-and-closures.html)的作用域规则、[《模块与导入系统》](/python-modules-and-the-import-system.html)里"模块的顶层代码执行后名称才存在"，都以 `__globals__` 这个字段为基础——查全局名称就是查这个字典。
 
+### 2. 每执行一次 def 造一个新对象
+
 `def` 是语句，每执行一次就创建一个新的函数对象。两个函数对象可以共享同一个 code object：
 
 ```python title='每执行一次 def 就是一个新函数对象，code object 可共享'
@@ -317,7 +266,40 @@ print(a is b, a.__code__ is b.__code__)   # False True
 > [!NOTE] 与 Java 对照：函数与方法
 > Java 的方法本身不是普通对象；lambda 和方法引用通过函数式接口实例来传递行为。Python 的 `def` 则是运行时语句，执行后得到的函数对象可以直接赋值、传参和返回。
 
+### 3. 默认值存在函数对象里，只算一次
+
+`__defaults__` 里的默认值是在执行 `def` 时算好的，不是每次调用时再算。默认值是数字、字符串时看不出区别，是列表、字典时就会出问题：
+
+```python title='两次调用用的是同一个列表'
+def add(x, seen=[]):
+    seen.append(x)
+    return seen
+
+
+print(add(1))                # [1]
+print(add(2))                # [1, 2]    —— 上一次的 1 还在
+print(add.__defaults__)      # ([1, 2],) —— 改的就是函数对象里存的那个列表
+```
+
+1. 执行 `def` 时，`[]` 求值一次，得到一个空列表，存进 `add.__defaults__`。
+2. `add(1)` 没有传 `seen`，局部变量 `seen` 就指向这个列表，追加 1。
+3. `add(2)` 也没有传，`seen` 指向的还是同一个列表，里面已经有 1。
+
+修法是用 `None` 作默认值，在函数体里新建列表。函数体每次调用都会执行，所以每次都是新的：
+
+```python title='用 None 作默认值，在函数体里新建'
+def add(x, seen=None):
+    if seen is None:
+        seen = []
+    seen.append(x)
+    return seen
+```
+
+在推理服务里，这种写法会让上一个请求的数据出现在下一个请求里。[《作用域与闭包》](/python-scopes-and-closures.html#五延迟绑定cell-是共享的)里 `lambda i=i: i` 反过来利用了这一点：默认值只算一次，正好用来把当时的值存下来。
+
 ## 四、执行帧与调用栈
+
+### 1. 帧里有什么
 
 每次调用函数，解释器创建一个执行帧，包含局部变量、当前执行到的指令位置、指向调用者帧的引用。帧对象可以被观察：
 
@@ -332,6 +314,23 @@ def show_frame():
 
 show_frame()    # show_frame ['frame'] <module>
 ```
+
+一帧里具体有什么，决定了后面几章的行为。帧对象上能直接读到的字段：
+
+| 字段 | 内容 | 后面哪里用到 |
+|---|---|---|
+| `f_code` | 正在执行的 code object | 上一章：同一个 code object 可以同时有多帧在跑（递归） |
+| `f_locals` | 当前作用域的局部名称映射 | [《作用域与闭包》](/python-scopes-and-closures.html)：普通函数的局部变量每次调用一份 |
+| `f_globals` / `f_builtins` | 函数定义所在模块的字典、内置名称的字典 | [《作用域与闭包》](/python-scopes-and-closures.html)：全局名称不存在帧里，帧只带着"去哪个字典找"的指针 |
+| `f_lineno` | 当前执行到哪一行 | 帧记着执行到哪条指令（行号由它换算），之后从那里继续——生成器靠的就是这个执行位置 |
+| `f_back` | 调用者的帧 | 调用栈就是沿 `f_back` 串起来的链；异常沿这条链往上找 `except` |
+
+Table: 帧对象的字段，以及各自在哪里起作用
+
+> [!NOTE] f_locals 在 3.13 的变化
+> CPython 把函数的局部变量放在帧内部的一排格子里，不放在字典里。3.12 及之前，函数帧的 `f_locals` 是从这些格子复制出来的字典，改它通常不会影响局部变量；3.13 起（PEP 667）它是一个代理，写进去会改到格子里。模块和类体不用这种格子，它们的 `f_locals` 就是命名空间字典本身。
+
+### 2. 调用栈与 traceback
 
 traceback 显示的调用链，就是异常发生时沿 `f_back` 串起来的帧：
 
@@ -361,31 +360,21 @@ inner 2
 
 三行各是一帧：模块顶层执行到第 10 行调用了 `outer`，`outer` 执行到第 6 行调用了 `inner`，`inner` 在第 2 行抛出异常。
 
-一帧里具体有什么，决定了后面几章的行为。帧对象上能直接读到的字段：
+### 3. 装饰器多出一帧
 
-| 字段 | 内容 | 后面哪里用到 |
-|---|---|---|
-| `f_code` | 正在执行的 code object | 上一章：同一个 code object 可以同时有多帧在跑（递归） |
-| `f_locals` | 当前作用域的局部名称映射 | [《作用域与闭包》](/python-scopes-and-closures.html)：普通函数的局部变量每次调用一份。CPython 在优化函数作用域中使用内部槽位；3.12 及之前的 `f_locals` 是从槽位同步出的字典，3.13 起（PEP 667）是可写回槽位的代理。模块和类体的命名空间另论 |
-| `f_globals` / `f_builtins` | 函数定义所在模块的字典、内置名称的字典 | [《作用域与闭包》](/python-scopes-and-closures.html)：全局名称不存在帧里，帧只带着"去哪个字典找"的指针 |
-| `f_lineno` | 当前执行到哪一行 | 帧记着执行到哪条指令（行号由它换算），之后从那里继续——生成器靠的就是这个执行位置 |
-| `f_back` | 调用者的帧 | 调用栈就是沿 `f_back` 串起来的链；异常沿这条链往上找 `except` |
+`logged` 是一个最简单的装饰器：它返回 `wrapper`，`wrapper` 再调用原函数。在 `handle` 里沿 `f_back` 把整个调用栈打印出来：
 
-Table: 帧对象的字段，以及各自在哪里起作用
-
-下面这段把其中两件事直接跑出来：装饰器为什么会在调用栈里多出一层，以及"生成器是一个可以暂停的帧"是什么意思。
-
-```python title="沿 f_back 打印调用栈；看生成器对象身上的帧"
+```python title="沿 f_back 打印调用栈"
 import functools
 import inspect
 
 
 def show_stack():
-    """从当前帧出发，沿 f_back 一路走到最外层，打印每一帧的函数名、局部变量名和正在执行的行号。"""
+    """从调用者的帧出发，沿 f_back 走到最外层，逐帧打印。"""
     frame = inspect.currentframe().f_back
     while frame:
         names = list(frame.f_locals)[:3]
-        print(f"  {frame.f_code.co_name:10s} 局部变量 {names}  第 {frame.f_lineno} 行")
+        print(f"{frame.f_code.co_name:10s} 局部变量 {names}  第 {frame.f_lineno} 行")
         frame = frame.f_back
 
 
@@ -401,32 +390,13 @@ def handle(request_id):
     show_stack()
 
 
-print("① 被装饰的函数调用时，栈里多一层 wrapper：")
 handle(42)
-
-
-def countdown(n):
-    while n > 0:
-        yield n
-        n -= 1
-
-
-gen = countdown(3)
-print("② 生成器对象自己带着一个帧：")
-print("  还没开始：第", gen.gi_frame.f_lineno, "行，局部变量", gen.gi_frame.f_locals)
-next(gen)
-next(gen)
-print("  取了两个值之后停在：第", gen.gi_frame.f_lineno, "行，局部变量", gen.gi_frame.f_locals)
 ```
 
-```text title="运行输出（Python 3.12）"
-① 被装饰的函数调用时，栈里多一层 wrapper：
-  handle     局部变量 ['request_id']  第 23 行
-  wrapper    局部变量 ['args', 'fn']  第 17 行
-  <module>   局部变量 ['__name__', '__doc__', '__package__']  第 27 行
-② 生成器对象自己带着一个帧：
-  还没开始：第 30 行，局部变量 {'n': 3}
-  取了两个值之后停在：第 32 行，局部变量 {'n': 2}
+```text title="handle 和模块之间多了一层 wrapper（Python 3.12）"
+handle     局部变量 ['request_id']  第 23 行
+wrapper    局部变量 ['args', 'fn']  第 17 行
+<module>   局部变量 ['__name__', '__doc__', '__package__']  第 26 行
 ```
 
 ```mermaid
@@ -449,6 +419,29 @@ flowchart LR
 
 装饰之后，名字 `handle` 指向的其实是 `wrapper`，调用要先进 `wrapper` 的帧，再由它调原函数。报错时 traceback 里多出来的那一行 `wrapper` 就是黄色这一帧（[《装饰器、生成器与上下文管理器》的「装饰器」一章](/python-decorators-generators-and-context-managers.html#二装饰器用闭包和描述符改写调用路径)）。
 
+### 4. 生成器的帧可以停住
+
+函数体里有 `yield` 的函数是生成器函数。调用它不会执行函数体，只得到一个生成器对象；每次 `next()` 才往下执行一段。生成器对象的 `gi_frame` 就是它的帧：
+
+```python title="看生成器对象带着的帧"
+def countdown(n):
+    while n > 0:
+        yield n
+        n -= 1
+
+
+gen = countdown(3)
+print("还没开始：第", gen.gi_frame.f_lineno, "行，局部变量", gen.gi_frame.f_locals)
+next(gen)
+next(gen)
+print("取了两个值之后停在：第", gen.gi_frame.f_lineno, "行，局部变量", gen.gi_frame.f_locals)
+```
+
+```text title="两次 next 之间，帧里的 n 和行号都留着（Python 3.12）"
+还没开始：第 1 行，局部变量 {'n': 3}
+取了两个值之后停在：第 3 行，局部变量 {'n': 2}
+```
+
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：生成器的帧不随返回销毁：每次 next() 让同一帧从上次的 yield 继续，跑到下一个 yield 再停住
@@ -461,14 +454,14 @@ flowchart TB
 
 普通函数的帧在 `return` 时就销毁了；生成器的帧挂在生成器对象上（`gi_frame`），局部变量和"停在第几行"都留着，所以能一次一次接着跑。`await` 的挂起与恢复用的是同一个机制（[《装饰器、生成器与上下文管理器》的「生成器与惰性执行」一章](/python-decorators-generators-and-context-managers.html#三生成器与惰性执行)）。
 
-另外两件事在后面两篇展开：局部变量、外层函数的变量、全局变量分别存在帧里、cell 里、模块字典里，所以取值方式不同（[《作用域与闭包》](/python-scopes-and-closures.html)）；异常传播是沿 `f_back` 一帧一帧往上找 `except`，上面那三行输出就是这条链（[《异常处理与失败传播》](/python-exceptions-and-failure-propagation.html)）。
-
 生产代码不应依赖 `inspect.currentframe()` 或修改帧对象，但调试器、profiler、`logging` 的调用位置记录都建立在帧之上。
 
 > [!NOTE] 与 Java 对照：观察调用栈
 > Java 也有调用帧，但通常通过 `StackTraceElement`、`StackWalker` 等有限视图观察调用栈，不能像 CPython 的 `inspect.currentframe()` 那样拿到包含局部状态的帧对象。
 
 ## 五、名称绑定：名称不是变量盒子
+
+### 1. 赋值是让名称指向对象
 
 Python 的赋值不是"把值放进一个盒子"，而是"让一个名称指向一个对象"。
 
@@ -484,6 +477,8 @@ print(x, y, x is y)     # [1] [1] True
 > [!NOTE] 与 Java 对照：名称与类型
 > Java 的对象变量同样持有引用，但变量有静态类型，赋值要经过编译期检查。Python 名称本身不固定类型，类型属于它绑定的对象。类型注解如何提供信息、由谁检查，见[《类型表达与 typing 工具箱》](/python-type-expression-and-the-typing-toolbox.html)。
 
+### 2. 比值用 ==，比身份用 is
+
 `==` 比较值，`is` 比较身份。
 
 > [!NOTE] 与 Java 对照：值相等与身份相同
@@ -497,9 +492,10 @@ print(x, y, x is y)     # [1] [1] True
 >
 > Table: 值相等与身份相同：Python 与 Java 的写法对照
 >
-> 对照只到这里。Python 的 `==` 是运算符协议，`__eq__` 可以返回任意对象：NumPy 数组、`torch.Tensor` 的 `a == b` 逐元素比较，返回布尔数组 / 张量，当结果包含多个元素时，`if a == b:` 会报“truth value is ambiguous”，要用 `torch.equal(a, b)` 或 `(a == b).all()`；Java 的 `equals()` 永远返回 `boolean`。Java 的 `==` 在两边是 `int` 这类基本类型时也比较值；Python 没有基本类型与包装类型之分。小整数缓存会让身份比较看起来像值比较：Java 的 `Integer a = 127, b = 127` 时 `a == b` 为 `true`，换成 1000 就不能依赖这个结果；Python 也有对象复用。两边都应把值比较与身份比较分开。
+> 对照只到这里：Java 的 `equals()` 永远返回 `boolean`，Python 的 `__eq__` 可以返回任意对象。Java 的 `==` 在两边是 `int` 这类基本类型时也比较值，Python 没有基本类型。
 
-回到 Python：对值做 `is` 判断结果不可预期：
+对值做 `is` 判断，结果不可预期：
+
 
 ```python title='== 比值、is 比身份：对值做 is 结果不可预期'
 a = 1000
@@ -510,19 +506,74 @@ q = int("1000")
 print(p == q, p is q)                         # True False  —— 运行时各自创建
 ```
 
-第一组为 `True` 只是因为 CPython 编译器把同一 code object 里相同的常量合并进了常量表——这是实现细节：同样两行在交互式解释器里逐行输入，各自编译，`a is b` 就是 `False`；第二组是运行时分别创建的两个对象。所以工程代码中 `is` 只用于单例：`is None`、`is True`、哨兵对象。
+第一组为 `True` 只是因为 CPython 编译器把同一 code object 里相同的常量合并进了常量表——这是实现细节：同样两行在交互式解释器里逐行输入，各自编译，`a is b` 就是 `False`；第二组是运行时分别创建的两个对象。所以工程代码中 `is` 只用于单例：`is None`，或者自己定义的哨兵对象。
 
-在 AI-Infra 中，名称绑定和别名会直接影响：
+`==` 也有要小心的地方：它的结果不一定是 `True` / `False`。NumPy 数组和 `torch.Tensor` 的 `a == b` 逐元素比较，得到的还是数组或张量：
 
-- 配置对象被传入多个组件后，某个组件的原地修改会被其他组件看到；
-- 一个 Batch 被 DataLoader、预处理器和模型共享时，谁做了原地操作；
-- 缓存里放的是可变对象时，缓存内容会随外部修改而"漂移"；
-- 多进程 Worker 各自持有的是**副本**（`fork` 后各自的地址空间），进程内的全局注册表并不共享——这一点在[《模块与导入系统》的「`sys.modules` 缓存、导入副作用与注册机制」一章](/python-modules-and-the-import-system.html#七sysmodules-缓存导入副作用与注册机制)会再遇到。
+```python title='张量的 == 逐元素比较，不能直接放进 if'
+import torch
+
+a = torch.tensor([1, 2])
+b = torch.tensor([1, 3])
+print(a == b)                 # tensor([ True, False])
+print(torch.equal(a, b))      # False —— 想问「整个相等吗」用它
+
+if a == b:                    # 报错：两个元素一真一假，不知道该算真还是假
+    ...
+```
+
+最后一句报 `RuntimeError: Boolean value of Tensor with more than one value is ambiguous`。
+
+> [!NOTE] 为什么不写 is True
+> 比较的结果不一定是 Python 自己的 `True` 这个对象。`np.int64(3) == 3` 得到的是 `np.bool_`，它为真，但 `(np.int64(3) == 3) is True` 是 `False`。直接写 `if ok:` 就可以，PEP 8 也这样建议。
+
+### 3. 多个组件共用一个可变对象
+
+把同一个配置字典传给两个组件，其中一个改了它：
+
+```python title='Trainer 改了 batch_size，Loader 读到的也变了'
+config = {"batch_size": 8}
+
+
+class Loader:
+    def __init__(self, config):
+        self.config = config            # 没有复制，只是多了一个名称
+
+
+class Trainer:
+    def __init__(self, config):
+        self.config = config
+        self.config["batch_size"] = 4   # Trainer 把 batch 调小
+
+
+loader = Loader(config)
+trainer = Trainer(config)
+print(loader.config["batch_size"])      # 4
+print(loader.config is trainer.config)  # True
+```
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：三个名称指向同一个字典，从哪一个改，另外两个都会看到
+flowchart LR
+    M["模块里的 config"] --> D["<b>同一个 dict 对象</b><br/>batch_size：8 → 4"]
+    L["loader.config"] -- "读到 4" --> D
+    T["trainer.config"] -- "写入 4" --> D
+    classDef hot fill:#fff7e0,stroke:#c98a00,stroke-width:2px,color:#222
+    class D hot
+```
+
+`Loader` 的代码一行都没有错，出问题的原因在另一个文件里，所以这种错误很难查。两种避免的办法：
+
+- 组件要改配置时先复制一份：`self.config = {**config, "batch_size": 4}`。
+- 用不可变的配置对象，谁改谁报错，见[《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)。
+
+DataLoader、预处理器和模型共用一个 Batch 时做原地操作，或者把可变对象放进缓存之后又去改它，原因都是同一个：名称有好几个，对象只有一个。
 
 ## 六、本文小结
 
 - **编译**：源码在脚本启动或第一次导入时，以整个模块为单位编译成 code object；函数体是其中嵌套的 code object。导入的模块会写 `.pyc` 缓存，直接运行的脚本不写。
-- **函数对象**：执行到 `def` 时创建，等于 code object + `__globals__` + 默认值 + cell；每执行一次 `def` 就是一个新的函数对象。
+- **函数对象**：执行到 `def` 时创建，等于 code object + `__globals__` + 默认值 + cell；每执行一次 `def` 就是一个新的函数对象。默认值在这时算好，之后每次调用共用。
 - **执行帧**：每次调用创建一个，存放局部变量与指令位置，用 `f_back` 指向调用者；traceback 就是这条链。
 - **名称绑定**：名称是绑定到对象的标签，不是盒子；`==` 比值，`is` 比身份。
 
@@ -530,10 +581,11 @@ print(p == q, p is q)                         # True False  —— 运行时各�
 | :--- | :--- |
 | 一个没被调用的函数里有语法错误，为什么整个模块导入失败 | 编译以整个模块为单位 |
 | 函数里的全局名称为什么不受调用方影响 | 函数对象的 `__globals__` 指向定义它的模块 |
+| 默认值写成 `[]`，为什么上次调用的内容还在 | 默认值在执行 `def` 时只算一次，存在函数对象里 |
 | 加了装饰器后 traceback 为什么多一行 | 调用先进入 `wrapper` 的帧 |
 | 配置对象传给多个组件后为什么互相影响 | 多个名称绑定的是同一个对象 |
 
-Table: 四个疑问与对应的机制
+Table: 五个疑问与对应的机制
 
 配套代码：本文验证各个结论用的小脚本（`dis` 与 code object）在 [ai-learning-labs/python-for-ai-infra/01-language-mechanisms](https://github.com/arganzheng/ai-learning-labs/tree/main/python-for-ai-infra/01-language-mechanisms)，只依赖标准库。
 
@@ -568,6 +620,14 @@ Table: 四个疑问与对应的机制
    <details markdown="1"><summary>答案</summary>
 
    `[1, 2]`：只有一个列表对象，`x` 和 `y` 是它的两个名称。`is` 比较的是身份，两个值相同的对象是不是同一个取决于实现细节（例如编译器是否合并了常量），结果不可预期。
+
+   </details>
+
+5. `def add(x, seen=[]): seen.append(x); return seen`，连续调用 `add(1)`、`add(2)`，第二次返回什么？怎么改？
+
+   <details markdown="1"><summary>答案</summary>
+
+   返回 `[1, 2]`。`[]` 在执行 `def` 时求值一次，存进 `add.__defaults__`，两次调用用的是同一个列表。改成 `seen=None`，在函数体里 `if seen is None: seen = []`。
 
    </details>
 

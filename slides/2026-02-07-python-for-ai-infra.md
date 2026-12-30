@@ -1,12 +1,12 @@
 ---
 layout: slides
 title: "Python 在 AI-Infra：从语言机制到生产交付"
-subtitle: "系列精华 · 七篇正文每篇一页，按 ↓ 看机制、数字与误区"
+subtitle: "系列精华 · 逐篇一页，按 ↓ 看机制、数字与误区"
 permalink: /slides/python-for-ai-infra.html
 series: python-for-ai-infra
 date: 2026-02-07 23:30:00 +0800
 author: arganzheng
-description: "《Python 在 AI-Infra》系列的分享用幻灯片：import 是运行时动作、属性查找算法、类型注解由谁消费、GIL 与线程 / 进程 / asyncio 的选择、插件系统的侵入性阶梯、三块内存的边界、按症状选调试工具、锁文件与 GPU 服务的 worker 数。"
+description: "《Python 在 AI-Infra》系列的分享用幻灯片：import 是运行时动作、属性查找算法、类型注解由谁消费、GIL 与线程 / 进程 / asyncio 的选择、插件系统怎样隔离坏插件、三块内存的边界、按症状选调试工具、锁文件与 GPU 服务的 worker 数。"
 theme: white
 transition: slide
 ---
@@ -20,15 +20,15 @@ transition: slide
 | 代码怎么运转 | 01–06 语言机制与运行时 |
 | 怎么写得健壮 | 07–09 类型系统与数据契约 |
 | 怎么协作 | 10–12 并发、异步与任务协作 |
-| 怎么扩展 | 13 动态机制与插件 |
-| 内存怎么优化 | 14 内存管理 |
-| 怎么确认没问题 | 15 测试、定位与调试 |
-| 怎么交付 | 16 工程化与生产交付 |
+| 怎么扩展 | 13–14 动态机制 |
+| 内存怎么优化 | 15 内存管理 |
+| 怎么确认没问题 | 16–17 测试与调试 |
+| 怎么交付 | 18 工程化与生产交付 |
 
 参照系是 Java；例子取自 PyTorch、vLLM、FastAPI、Pydantic。
 
 <aside class="notes" markdown="1">
-总纲：/python-for-ai-infra.html。链有依赖：不理解 import 的副作用就看不懂插件注册（一 → 四）；不理解注解如何被消费就说不清 Pydantic（二 → 七）；不理解 GIL 就定不了 worker 数（三 → 七）。
+总纲：/python-for-ai-infra.html。链有依赖：不理解 import 的副作用就看不懂插件注册（03 → 14）；不理解注解如何被消费就说不清 Pydantic（08 → 09）；不理解 GIL 就定不了 worker 数（10 → 12）。
 </aside>
 
 ---
@@ -40,10 +40,10 @@ transition: slide
 flowchart TB
     P1["01–06 语言机制"] --> P2["07–09 类型系统"]
     P1 --> P3["10–12 并发与异步"]
-    P1 --> P4["13 动态机制"]
-    P1 --> P5["14 内存管理"]
-    P3 & P4 & P5 --> P6["15 测试与调试"]
-    P2 --> P7["16 工程化交付"]
+    P1 --> P4["13–14 动态机制"]
+    P1 --> P5["15 内存管理"]
+    P3 & P4 & P5 --> P6["16–17 测试与调试"]
+    P2 --> P7["18 工程化交付"]
     P3 --> P7
     P6 --> P7
 ```
@@ -143,7 +143,7 @@ flowchart TB
 | `sys.path[0]` | 由启动方式决定：`python script.py` 是脚本目录，`python -m` 是当前目录 |
 | `sys.modules` | 每进程一份——spawn 的子进程要重新导入 |
 | 同一文件两个名字 | 执行两次，注册表重复、`isinstance` 为 `False` |
-| editable 安装 | 不复制文件，只改查找路径 |
+| editable 安装 | 不复制文件，只改查找路径；改了 `.py` 要重启进程才生效 |
 
 <!-- v -->
 
@@ -152,7 +152,7 @@ flowchart TB
 ![循环导入 a ↔ b 的失败过程：sys.modules、a.__dict__ 与调用栈](/img/in-post/python-modules-and-the-import-system-circular-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /python-modules-and-the-import-system.html 八，原文里这张图可以逐步播放。入口是别处的 `import a`。a 先登记进 `sys.modules`（`_initializing` 为真）再执行顶层；a 第 1 行导入 b，b 同样先登记；b 第 1 行 `from a import A` 命中 `sys.modules['a']`，模块锁由本线程持有、可重入，拿到停在第 1 行的半成品 a；`a.__dict__` 里没有 A，报 `cannot import name 'A' from partially initialized module 'a'`；异常回传时先删 `sys.modules['b']`，再删 `sys.modules['a']`。
+原文 /python-modules-and-the-import-system.html 九，原文里这张图可以逐步播放。入口是别处的 `import a`。a 先登记进 `sys.modules`（`_initializing` 为真）再执行顶层；a 第 1 行导入 b，b 同样先登记；b 第 1 行 `from a import A` 命中 `sys.modules['a']`，模块锁由本线程持有、可重入，拿到停在第 1 行的半成品 a；`a.__dict__` 里没有 A，报 `cannot import name 'A' from partially initialized module 'a'`；异常回传时先删 `sys.modules['b']`，再删 `sys.modules['a']`。
 </aside>
 
 ---
@@ -172,8 +172,8 @@ flowchart TB
 <aside class="notes" markdown="1">
 原文 /python-exceptions-and-failure-propagation.html。
 结论原文：异常沿帧链 `f_back` 向上传播，每离开一帧先执行这一帧里活动的 `finally` 和 `__exit__`；只记录不重抛是反模式。
-补充要点：`__exit__` 返回真值会抑制异常；只记录不重抛时 Worker 带着不一致的状态继续跑，分布式训练里表现为某个 rank 悄悄掉队。
-一组异常（第七章）：`TaskGroup` 里几个子任务同时失败，父协程收到 `ExceptionGroup`，`except BackendError:` 接不住；`except*` 每个子句最多执行一次，没认领的部分继续往外抛，子句里再抛的异常与剩余部分合并成新组；要交给调用方单个异常，在边界用普通 `except ExceptionGroup`，`split(BackendError)` 后 `raise NoBackendError(...) from eg`，不认识的裸 `raise`。
+补充要点：`__exit__` 返回真值会抑制异常；只记录不重抛时 rank 0 跳过一步后继续跑，all-reduce 按调用先后配对，之后相加的不是同一步的梯度，前面都不报错，最后是没出错的 rank 1 超时。
+一组异常（第七章）：`TaskGroup` 里几个子任务同时失败，父协程收到 `ExceptionGroup`，`except ShardError:` 接不住；`except*` 每个子句最多执行一次，没认领的部分继续往外抛，子句里再抛的异常与剩余部分合并成新组；要交给调用方单个异常，在边界用普通 `except ExceptionGroup`，`split(ShardError)` 后 `raise CheckpointLoadError(...) from eg`，不认识的裸 `raise`。
 </aside>
 
 <!-- v -->
@@ -193,7 +193,7 @@ flowchart TB
 ![except* 逐个子句拆组：TaskGroup 的四个失败经两次 split 后的对象](/img/in-post/python-exceptions-and-failure-propagation-except-star-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /python-exceptions-and-failure-propagation.html 七.2，原文里这张图可以逐步播放。TaskGroup 的四个失败：cuda、rocm（BackendUnavailableError）、cpu（BackendExecutionError）、npu（KeyError）。子句一 `split(BackendUnavailableError)` 拿走 cuda、rocm，打印 ①；子句二对剩余部分 `split(BackendExecutionError)` 拿走 cpu，打印 ②；剩下 `KeyError('npu')` 在 try 结束时由 `_PyExc_PrepReraiseStar` 按原组投影后重抛，外层打印 ③。新组 message 相同，成员和 `__traceback__` 是原来的对象。源码 CPython v3.12.0 `Python/ceval.c` `exception_group_match`、`Objects/exceptions.c`。
+原文 /python-exceptions-and-failure-propagation.html 七.2，原文里这张图可以逐步播放。TaskGroup 的四个失败：shard-0、shard-1（ShardUnavailableError）、shard-2（ShardCorruptError）、shard-3（KeyError）。子句一 `split(ShardUnavailableError)` 拿走 shard-0、shard-1，打印 ①；子句二对剩余部分 `split(ShardCorruptError)` 拿走 shard-2，打印 ②；剩下 `KeyError('shard-3')` 在 try 结束时由 `_PyExc_PrepReraiseStar` 按原组投影后重抛，外层打印 ③。新组 message 相同，成员和 `__traceback__` 是原来的对象。源码 CPython v3.12.0 `Python/ceval.c` `exception_group_match`、`Objects/exceptions.c`。
 </aside>
 
 ---
@@ -235,7 +235,7 @@ flowchart TB
 |---|---|---|
 | 装饰器 | 定义时一次，等于 `f = d(f)` | 模块没被导入，注册就不发生 |
 | 生成器 | `next()` 时才跑函数体 | `break` 不等于 `close()` |
-| `with` | 进入、退出各一次，异常时也执行 | `__exit__` 返回真值会吞掉异常 |
+| `with` | 进入、退出各一次，异常时也执行 | `__exit__` 返回真值会吞掉异常；退出时要恢复进入前的值 |
 
 <aside class="notes" markdown="1">
 原文 /python-decorators-generators-and-context-managers.html。
@@ -255,9 +255,45 @@ flowchart TB
 
 ---
 
-## 07–09 · 类型系统：注解由谁消费
+## 07 · 类型表达：先看想表达什么，再选工具
 
-**注解只是 `__annotations__`；Pydantic 在类创建时构建验证树**
+**解释器只保存注解，不检查；检查的是 mypy、pyright 或 Pydantic**
+
+| 想说清什么 | 用什么 |
+|---|---|
+| 一个值有几种可能 | 联合、`Literal`、收窄 |
+| 输出跟着输入变 | 泛型、`ParamSpec` |
+| 对象要有哪些方法 | `Protocol`（不用继承）、`ABC`（要继承） |
+| 字典要有哪些键 | `TypedDict` |
+| 给运行时的库留信息 | `Annotated` |
+
+<aside class="notes" markdown="1">
+原文 /python-type-expression-and-the-typing-toolbox.html。
+补充要点：3.13 及之前，注解在定义时求值；3.14 起第一次读取时才求值。FastAPI 的参数类型放进 `TYPE_CHECKING`，会被当成查询参数，每个请求返回 422。
+</aside>
+
+<!-- v -->
+
+### 一个值有几种可能：检查器沿着分支排除
+
+![检查器沿着分支排除可能，走完剩 Never](/img/in-post/python-type-expression-and-the-typing-toolbox-narrow.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文 /python-type-expression-and-the-typing-toolbox.html 第三章。每个分支排除一种可能，全部处理完就剩 `Never`；用 `assert_never` 可以让 mypy 报出漏掉的那一种。
+</aside>
+
+<!-- v -->
+
+### 常见误区
+
+- 「自己写的判断函数都用 `TypeIs`」：返回 `False` 时也必须一定不是那个类型，做不到就用 `TypeGuard`
+- 「`list[int]` 可以当 `list[float]` 传」：对方可能往里写；只读的 `Sequence` 才可以
+
+---
+
+## 08 · 类型信息：同一份注解，几个消费者
+
+**注解由谁读、什么时候读，决定了能查出什么**
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 210}}}%%
@@ -271,13 +307,36 @@ flowchart LR
 ```
 
 <aside class="notes" markdown="1">
-原文三篇：/python-type-expression-and-the-typing-toolbox.html、/python-type-information-distribution-and-consumption.html、/python-data-contract-design-dataclass-pydantic-and-settings.html。
-结论原文：**解释器只把注解存进 `__annotations__`**，谁读、怎么用由消费者决定——`@dataclass` 只当字段清单，**Pydantic 在类创建时构建验证树**。
+原文 /python-type-information-distribution-and-consumption.html。
+分发：`.pyi` 存根、`py.typed`。静态检查器不运行代码，看不到真实数据；运行时框架用 `get_type_hints()` 读注解，它会解析字符串注解、合并父类的注解。
 </aside>
 
 <!-- v -->
 
-## 契约演进：一次改名分三次发布
+### 常见误区
+
+- 「过了 mypy 就是被检查过了」：默认不检查没有标注的函数体，要打开 `check_untyped_defs` 或 `strict`
+- 「给关键模块在 `overrides` 里写 `strict = true`」：它是全局开关，整个项目都会变严格
+
+---
+
+## 09 · 数据契约：在边界校验一次
+
+**外部数据用 Pydantic，内部传递用 `@dataclass`**
+
+| 位置 | 用什么 | 出错时 |
+|---|---|---|
+| 启动时读配置 | `BaseSettings` | 服务不启动，一次报出全部错误 |
+| 请求进来 | Pydantic `BaseModel` | 返回 422 |
+| 引擎内部 | `@dataclass` | 不检查类型，靠 mypy |
+
+<aside class="notes" markdown="1">
+原文 /python-data-contract-design-dataclass-pydantic-and-settings.html。vLLM 也是这样分的：请求入口用 `BaseModel`，启动配置用 Pydantic dataclass，跨进程消息用 `msgspec.Struct`，引擎内部用普通 dataclass。补充要点：Pydantic 只在构造时校验，`model_copy(update=…)` 和直接赋值默认不校验。
+</aside>
+
+<!-- v -->
+
+### 契约演进：一次改名分三次发布
 
 **先双读，再写新名，最后删旧名；跳过双读，旧读方静默丢字段**
 
@@ -292,29 +351,11 @@ flowchart LR
 补充要点：新字段要带默认值，新客户端发给旧服务端时结果取决于旧服务端的 `extra` 策略（`ignore` 静默丢弃、`forbid` 报错、`allow` 收下）；废弃字段用 `Field(deprecated=...)`，读到它时发 `DeprecationWarning`；多版本并存用 `version` 字段做判别联合，入口处把旧版本升级成新版本。
 </aside>
 
-<!-- v -->
-
-## 要点
-
-**`get_type_hints()` 比 `__annotations__` 多做四件事（补 `Optional` 限 3.10 及之前）**
-
-| 要点 | 细节 |
-|---|---|
-| 版本：`Protocol` 3.8、`X &#124; Y` 3.10、`ParamSpec` 3.10、`Self` 3.11 | `get_type_hints()` 比 `__annotations__` 多做四件事（解析字符串、合并 MRO、去 `Annotated` 元数据、3.10 及之前补 `Optional`） |
-| `@runtime_checkable` 只查方法存在，不查签名 | |
-
-<!-- v -->
-
-
-### 常见误区
-
-- 「过了 mypy 就是被检查过了」——默认不检查没标注的函数体；`check_untyped_defs` 或 `strict`
-
 ---
 
-## 10–12 · 并发：按瓶颈选模型，不按 API 流行度
+## 10 · 并发（上）：按瓶颈选模型
 
-**线程管 I/O、进程绕 GIL、asyncio 管大量协作**
+**线程管等待，进程用多核，asyncio 管大量连接**
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 200}}}%%
@@ -328,27 +369,7 @@ flowchart TB
 ```
 
 <aside class="notes" markdown="1">
-原文分三篇：/python-concurrency-threads-and-processes.html（线程与进程）、/python-concurrency-asyncio.html（asyncio）、/python-concurrency-combining-models-into-an-inference-service.html（组合成推理服务）。
-线程：GIL 等待时释放；asyncio：事件循环；进程：每进程一把 GIL。
-结论原文：**线程管阻塞 I/O**，**进程绕开 GIL**，**asyncio 管大量 I/O 协作**；背压、超时、取消、批处理是过载时的稳定手段。
-</aside>
-
-<!-- v -->
-
-### 定位瓶颈：先拆延迟，再看资源，最后看栈
-
-**GPU 利用率 30% 不是算力瓶颈：七成时间没有 kernel 在跑**
-
-| 情形 | 涨的段 | 读数 |
-|---|---|---|
-| 纯 Python 占满 GIL | 预处理、后处理 | 一个核满；py-spy GIL% 近 100% |
-| 事件循环被占住 | 所有段一起涨 | loop lag 到秒级 |
-| GPU 算力满 | GPU 执行 | `utilization.gpu` 近 100% |
-| GPU 等 CPU | 排队 | GPU 利用率低，CPU 一个核满 |
-| 网络 / 下游 | 发送、下游调用 | 本进程都闲，下游延迟高 |
-
-<aside class="notes" markdown="1">
-原文 /python-concurrency-combining-models-into-an-inference-service.html 第八章。三步：把请求延迟拆成段看负载上来时哪段在涨 → 看那一段对应资源的读数 → 用 py-spy、asyncio debug 模式看栈确认，再进决策树选模型。CPU、GPU 都闲时也可能是自己的连接池、`Semaphore`、`max_workers` 太小，请求在上限前排队。
+原文 /python-concurrency-threads-and-processes.html。GIL：同一时刻只有一个线程执行 Python 字节码，等待 I/O 和许多原生计算会释放它。进程的代价是内存各一份、数据要序列化。
 </aside>
 
 <!-- v -->
@@ -371,16 +392,6 @@ flowchart TB
 
 <!-- v -->
 
-### 事件循环一轮：select → 到期定时器 → 执行 _ready
-
-![两个 fetch Task 经过 7 轮 _run_once 的挂起与恢复](/img/in-post/python-concurrency-asyncio-run-once-steps.svg){: style="max-height: 460px"}
-
-<aside class="notes" markdown="1">
-原文 /python-concurrency-asyncio.html 三.3，原文里这张图可以逐步播放。fetch_all([A, B])，B 30 ms、A 31 ms 响应：第 1 轮 M.__step 建 Task A、B（call_soon 排到下一轮）；第 2 轮 A、B 读未就绪，`Future.__await__` yield，分别挂在 fA、fB 上；第 3 轮 `_ready` 空，select 阻塞到 fd B 可读，读回调完成 fB，B.__wakeup 排到下一轮；第 4 轮 select(0) 拿到 fd A，B 完成、A 的读回调完成 fA；第 5、6 轮 gather 的 `_done_callback` 数到 2，`outer.set_result`；第 7 轮 M 恢复。Future 完成不单独检查，只是 call_soon 一个回调。源码 CPython v3.12.12 `Lib/asyncio/base_events.py` `_run_once`。
-</aside>
-
-<!-- v -->
-
 ### 数字与陷阱
 
 | 量 | 数 |
@@ -397,12 +408,85 @@ flowchart TB
 
 <!-- v -->
 
+### 常见误区
+
+- 「`Future.cancel()` 能停掉运行中的线程」：只对还没开始的任务有效
+
+---
+
+## 11 · 并发（中）：asyncio 用一个线程照看几千个请求
+
+**协程等待时让出线程；一个同步调用会停住整个循环**
+
+| 要做的事 | 怎么放 |
+|---|---|
+| 等网络 | 异步客户端，`await` |
+| 只有同步接口的 I/O | `asyncio.to_thread()` |
+| 纯 Python 计算 | `run_in_executor` + 进程池 |
+| 一组任务一起收场 | `TaskGroup` |
+
+<aside class="notes" markdown="1">
+原文 /python-concurrency-asyncio.html。补充要点：`await` 一个未完成的 Future 才会让出；`CancelledError` 是 `BaseException`；`cancel()` 之后要 `await`。
+</aside>
+
+<!-- v -->
+
+### 事件循环一轮：select → 到期定时器 → 执行 _ready
+
+![两个 fetch Task 经过 7 轮 _run_once 的挂起与恢复](/img/in-post/python-concurrency-asyncio-run-once-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-concurrency-asyncio.html 三.3，原文里这张图可以逐步播放。fetch_all([A, B])，B 30 ms、A 31 ms 响应：第 1 轮 M.__step 建 Task A、B（call_soon 排到下一轮）；第 2 轮 A、B 读未就绪，`Future.__await__` yield，分别挂在 fA、fB 上；第 3 轮 `_ready` 空，select 阻塞到 fd B 可读，读回调完成 fB，B.__wakeup 排到下一轮；第 4 轮 select(0) 拿到 fd A，B 完成、A 的读回调完成 fA；第 5、6 轮 gather 的 `_done_callback` 数到 2，`outer.set_result`；第 7 轮 M 恢复。Future 完成不单独检查，只是 call_soon 一个回调。源码 CPython v3.12.12 `Lib/asyncio/base_events.py` `_run_once`。
+</aside>
+
+<!-- v -->
+
 ### TaskGroup：一个子任务失败之后
 
 ![TaskGroup 子任务失败：取消兄弟任务与父 Task、清理、汇合后抛 ExceptionGroup](/img/in-post/python-concurrency-asyncio-taskgroup-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
 原文 /python-concurrency-asyncio.html 五.1，原文里这张图可以逐步播放。encode 让出一轮后抛 ValueError，load_metadata 停在 `Event().wait()`。`_on_task_done(E)` 记下错误，`_abort()` 取消 M，再 `_parent_task.cancel()` 取消父 Task（cancelling() = 1）。M 在 finally 打印 metadata cleaned、以取消结束；父 Task 在 `_on_completed_fut` 上醒来，`_aborting` 为真不传播，等 M 的完成回调把 `_tasks` 清空后抛 `ExceptionGroup([ValueError])`，`except*` 打印 failures: 1。3.12.12 的 uncancel 检查在等待之前，父 Task 退出后 cancelling() 仍为 1；3.13 移到等待之后。源码 Lib/asyncio/taskgroups.py（v3.12.12）。
+</aside>
+
+<!-- v -->
+
+### 常见误区
+
+- 「在协程里调 `requests.get()` 没问题」：事件循环停住，其他请求都得不到处理
+
+---
+
+## 12 · 并发（下）：把三种模型装成一个推理服务
+
+**每一段都设上限，满了立刻返回 429**
+
+| 段 | 用什么 | 上限 |
+|---|---|---|
+| 收发请求、攒批 | asyncio | 队列长度 = 每秒处理量 × 允许排队的秒数 |
+| 纯 Python 预处理 | 进程池 | 进程数 |
+| GPU 推理 | 一个专用线程 | 批大小、最多等多久 |
+
+<aside class="notes" markdown="1">
+原文 /python-concurrency-combining-models-into-an-inference-service.html。自己加载模型的服务先用 1 个 worker：4 个 worker × 14 GB = 56 GB 显存。
+</aside>
+
+<!-- v -->
+
+### 定位瓶颈：先拆延迟，再看资源，最后看栈
+
+**GPU 利用率 30% 不是算力瓶颈：七成时间没有 kernel 在跑**
+
+| 情形 | 涨的段 | 读数 |
+|---|---|---|
+| 纯 Python 占满 GIL | 预处理、后处理 | 一个核满；py-spy GIL% 近 100% |
+| 事件循环被占住 | 所有段一起涨 | loop lag 到秒级 |
+| GPU 算力满 | GPU 执行 | `utilization.gpu` 近 100% |
+| GPU 等 CPU | 排队 | GPU 利用率低，CPU 一个核满 |
+| 网络 / 下游 | 发送、下游调用 | 本进程都闲，下游延迟高 |
+
+<aside class="notes" markdown="1">
+原文 /python-concurrency-combining-models-into-an-inference-service.html 第八章。三步：把请求延迟拆成段看负载上来时哪段在涨 → 看那一段对应资源的读数 → 用 py-spy、asyncio debug 模式看栈确认，再进决策树选模型。CPU、GPU 都闲时也可能是自己的连接池、`Semaphore`、`max_workers` 太小，请求在上限前排队。
 </aside>
 
 <!-- v -->
@@ -415,72 +499,83 @@ flowchart TB
 原文 /python-concurrency-combining-models-into-an-inference-service.html 三.3，原文里这张图可以逐步播放。`@batched(max_batch_size=8, max_wait_seconds=0.1)`，gather 20 个 predict(i)：20 个 put 都不挂起（maxsize 1024）；worker 取 0、wait_for 连取 1–7 满 8 个，set_result 回填 0–14；再取 8–15 满 8 个，中间不让出。第三批取 16–19 后 get 挂起，调用方 0–15 这时才恢复；0.1 s 后 TimeoutError，[16..19] 回填 32–38。predict.batch 共 3 次，gather 返回 [0, 2, …, 38]。
 </aside>
 
+---
+
+## 13 · 动态机制（上）：启动时读懂函数和类，请求来了只查表
+
+**函数对象带着自己的签名；`class` 语句分步执行，每一步都能插手**
+
+| 一条 `class` 语句的顺序 | 能做什么 |
+|---|---|
+| 元类 `__prepare__` → 执行类体 | 类还不存在，只有命名空间 |
+| 创建类对象 → 描述符 `__set_name__` → 父类 `__init_subclass__` | 登记子类、检查子类 |
+| 类装饰器 | 拿到完整的类，还可以换成别的对象 |
+
+<aside class="notes" markdown="1">
+原文 /python-dynamic-mechanisms-reflection-and-class-creation.html。
+FastAPI 知道接口要什么参数，是因为 `inspect.signature` 能读出参数名、种类、注解和默认值。启动时读一次，生成绑定函数存进路由表。注册写法从轻到重：显式函数 → 类装饰器 → `__init_subclass__` → 元类。
+</aside>
+
 <!-- v -->
 
 ### 常见误区
 
-- 「`Future.cancel()` 能停掉运行中的线程」——线程不能取消、进程只能 kill、协程在下一个 `await` 点协作式取消
-- 「在协程里调 `requests.get()` 没问题」——事件循环整个停摆；用异步客户端或 `asyncio.to_thread()`
+- 「读属性没有代价」——`property` 会执行函数体；只看结构用 `inspect.getattr_static`
+- 「加了 `wraps`，traceback 就不会显示 `wrapper`」——它改的是函数对象，不是代码对象
+- 「普通装饰器能给 `async def` 计时」——只量到创建协程对象的时间
 
 ---
 
-## 13 · 动态机制与插件：只在启动时「选择」，热路径必须静态
+## 14 · 动态机制（下）：插件系统是一张表，加上启动时的检查
 
-**插件化 = 注册表 + 发现 + 契约 + 边界**
+**表里存「模块:类」字符串：缺一个依赖，不会让所有后端都起不来**
 
-| 操作 | 耗时 | 相对 |
-|---|---|---|
-| `obj.attr` | ≈ 10 ns | 1× |
-| `getattr(obj, name)` | ≈ 23 ns | 2.3× |
-| `inspect.signature` | ≈ 3700 ns | **约 370×** |
+| 问题 | 做法 |
+|---|---|
+| 谁来填表 | 内置的显式列出；自己仓库里很多小插件用包扫描；外部的包用入口点 |
+| 填进来的能不能用 | 启动时检查 `api_version`、方法、是否异步、参数 |
+| 坏了怎么办 | 必需的拒绝启动；可选的进降级清单，要看得见 |
+| 怎么升级 | 先启动新实例，再切换，等旧请求处理完才释放 |
+| 谁有权加载 | 用户输入能**选**名字、不能**拼**名字；入口点配允许名单 |
 
 <aside class="notes" markdown="1">
-原文 /python-reflection-metaprogramming-and-plugin-architecture.html。
-结论原文：反射观察、元编程改造、动态加载导入；**插件化 = 注册表 + 发现 + 契约 + 边界**；侵入性递增：显式注册 → 装饰器 → 描述符 → `__init_subclass__` → 元类——**元类几乎总是最后的选择**。
+原文 /python-dynamic-mechanisms-building-a-plugin-system.html。
+例子：三个后端，torch 正常，tensorrt 没安装，npu 把 infer 拼成了 inferr。启动后可用的只有 torch，另外两个进降级清单。vLLM 骨架相同：入口点 vllm.general_plugins 指向一个函数，函数里 `ModelRegistry.register_model(名字, "模块:类")`；每个进程各执行一次。
 </aside>
 
 <!-- v -->
 
-## 要点
+### 加载三个后端时，两张表怎样变化
 
-**三种发现机制：越灵活失败定位越难**
+![加载三个后端时两张表的变化](/img/in-post/python-dynamic-mechanisms-building-a-plugin-system-load-steps.svg)
 
-| 要点 | 细节 |
-|---|---|
-| 注册表为空 ⇔ 模块未被导入 | 《模块与导入系统》的 import 副作用在这里兑现 |
-| 用户输入能**选**名字、不能**造**名字（`getattr(module, user_input)` 是漏洞） | |
-
-<aside class="notes" markdown="1">
-补充要点：三种发现机制——显式导入（默认）→ 包扫描（多到难维护）→ 入口点（要让别人扩展）。
-</aside>
 ---
 
-## 14 · 内存管理：多数不是「泄漏」，是「被意外长期持有」
+## 15 · 内存管理：多数是被意外长期引用
 
-**对象释放 ≠ RSS 下降——arena 要等整个 pool 空**
+**该释放的没释放，找谁还拿着它；释放了 RSS 不降，是分配器留着**
 
-| 机制 | 数 |
+| 同样三个字段 | 一个对象 |
 |---|---|
-| 引用计数 | 归零立即释放；循环靠分代 GC，阈值 (700, 10, 10) |
-| pymalloc | 管 ≤ 512 字节；64 位 3.10+ arena 1 MiB / pool 16 KiB |
-| 小整数缓存 | −5 到 256 |
-| torch | `memory_reserved` ≥ `memory_allocated`；差值是缓存分配器 |
+| `dict` | 184 字节 |
+| 普通类 | 88 字节 |
+| `NamedTuple` | 72 字节 |
+| 带 `slots` 的类 | 56 字节 |
 
 <aside class="notes" markdown="1">
-原文 /python-memory-management-and-optimization.html。
-结论原文：三块内存——Python 对象、原生缓冲区（NumPy / torch CPU）、设备显存——边界不同、归还方式不同；**对象释放不等于 RSS 下降**（pymalloc 的 arena 只在全部 pool 释放后才归还 OS）。
+原文 /python-memory-management-and-optimization.html，数字是 CPython 3.12 实测。
+主线：对象多大 → 何时释放 → 谁让它活着 → 哪一步多出一份 → 峰值多少 → 释放后去了哪里 → 怎么找。3.12 的 GC 阈值是 (700, 10, 10)，按对象个数触发。
 </aside>
 
 <!-- v -->
 
-## 要点
+### 280 MB 在哪里
 
-**先分三类再找源——释放 ≠ RSS 下降**
+![RSS 与 tracemalloc 的差距随请求数增长](/img/in-post/python-memory-management-and-optimization-gap-timeline.svg){: style="max-height: 420px"}
 
-| 要点 | 细节 |
-|---|---|
-| 定位：**先分三类**（仍被引用 / 分配器保留 / 原生或设备持有）再找源 | `tracemalloc`、`gc.get_referrers`、`torch.cuda.memory_summary` |
-| RSS 涨、tracemalloc 不涨：看 memray 的 heap 与 resident | heap 跟着涨 = 原生活跃分配；heap 平、resident 涨 = 已释放未归还（Linux / glibc 用 `malloc_trim(0)` 验证） |
+<aside class="notes" markdown="1">
+原文 /python-memory-management-and-optimization.html 第九章。两万个请求之后 RSS 涨了 303.9 MiB，`tracemalloc` 只涨 19.8 MiB。差的部分是缓存里 PyTorch 张量的数据。缓存的 key 带着 `request_id`，永远不会命中。改法：key 去掉 `request_id`，缓存按字节限额。
+</aside>
 
 <!-- v -->
 
@@ -489,7 +584,7 @@ flowchart TB
 ![循环 GC 判断两个互相引用的 Node：两个都 del 时整组回收，只 del a 时 A 先进 unreachable 再被挪回](/img/in-post/python-memory-management-and-optimization-gc-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /python-memory-management-and-optimization.html 八.2，原文里这张图可以逐步播放。A.ref → B、B.ref → A。del a、del b 之后 ob_refcnt 都是 1：`update_refs` 复制到 gc_refs，`subtract_refs` 各减 1 到 0，`move_unreachable` 依次把 A、B 挪进 unreachable；`delete_garbage` 对 A 调 `tp_clear`，B 先归零释放，A 随后释放。只 del a 时 A = 1 − 1 = 0、B = 2 − 1 = 1：先扫 A 挪进 unreachable，扫 B 可达，遍历时把带 NEXT_MASK_UNREACHABLE 的 A 挪回 young 链尾、gc_refs 设为 1，最后 B、A 并入第 1 代。回收第 1、2 代时更年轻的代先并进来一起扫。源码 Modules/gcmodule.c（v3.12.12）。
+原文 /python-memory-management-and-optimization.html 第三章第 2 节，原文里这张图可以逐步播放。A.ref → B、B.ref → A。del a、del b 之后 ob_refcnt 都是 1：`update_refs` 复制到 gc_refs，`subtract_refs` 各减 1 到 0，`move_unreachable` 依次把 A、B 挪进 unreachable；`delete_garbage` 对 A 调 `tp_clear`，B 先归零释放，A 随后释放。只 del a 时 A = 1 − 1 = 0、B = 2 − 1 = 1：先扫 A 挪进 unreachable，扫 B 可达，遍历时把带 NEXT_MASK_UNREACHABLE 的 A 挪回 young 链尾、gc_refs 设为 1，最后 B、A 并入第 1 代。回收第 1、2 代时更年轻的代先并进来一起扫。源码 Modules/gcmodule.c（v3.12.12）。
 </aside>
 
 <!-- v -->
@@ -499,88 +594,139 @@ flowchart TB
 ![pymalloc 释放一批 48 B 小对象：block 回 freeblock 链表、空 pool 进 freepools、全空的 arena 才归还](/img/in-post/python-memory-management-and-optimization-pymalloc-free-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /python-memory-management-and-optimization.html 八.4，原文里这张图可以逐步播放。缩小为 2 个 arena × 4 个 pool × 4 个 48 B block（真实 arena 1 MiB、最多 64 个 16 KiB pool，48 B 档每个 pool 340 个 block）。block 挂回 pool 的 freeblock 链表、ref.count 减 1；满 pool 第一次有空位进 usedpools；pool 清空进 arena 的 freepools，nfreepools 加 1。arena 2 四个 pool 全空、后面还有 arena 1，整块 munmap，映射 2 MiB → 1 MiB；arena 1 只剩 1 个存活 block，整块不能还，RSS 不降。最后一个 block 也释放后，arena 1 是 usable_arenas 里最后一个，按 bpo-37257 仍保留。源码 Objects/obmalloc.c `pymalloc_free`、`insert_to_freepool`（v3.12.12）。
+原文 /python-memory-management-and-optimization.html 第七章，原文里这张图可以逐步播放。缩小为 2 个 arena × 4 个 pool × 4 个 48 B block（真实 arena 1 MiB、最多 64 个 16 KiB pool，48 B 档每个 pool 340 个 block）。block 挂回 pool 的 freeblock 链表、ref.count 减 1；满 pool 第一次有空位进 usedpools；pool 清空进 arena 的 freepools，nfreepools 加 1。arena 2 四个 pool 全空、后面还有 arena 1，整块 munmap，映射 2 MiB → 1 MiB；arena 1 只剩 1 个存活 block，整块不能还，RSS 不降。最后一个 block 也释放后，arena 1 是 usable_arenas 里最后一个，按 bpo-37257 仍保留。源码 Objects/obmalloc.c `pymalloc_free`、`insert_to_freepool`（v3.12.12）。
 </aside>
 
 <!-- v -->
 
-
 ### 常见误区
 
-- 「用 `__del__` 释放 GPU 句柄」——时机不可控、可能在解释器关闭时才调；用 `with` 或 `weakref.finalize`
+- 「用 `__del__` 释放 GPU 句柄」：什么时候调用不确定；用 `with` 或 `weakref.finalize`
+- 「RSS 不降就是泄漏」：arena 里只要还有一个对象，就不能归还
 
 ---
 
-## 15 · 测试、定位与调试：按症状选工具
+## 16 · 测试：让测试跑到真实路径
 
-**难在按症状选工具；`raise from` 与上下文日志是前提**
+**测试全绿仍然出事，因为假对象把要测的代码换掉了**
 
-| 症状 | 工具 |
-|---|---|
-| 协程没被等待 | `pytest -W error::RuntimeWarning`；`Mock` 不能 `await`，用 `AsyncMock` |
-| Mock 没生效 | 替换「被测模块里实际用的名字」，不是定义处 |
-| 段错误、卡死（预埋过） | `python -X faulthandler` |
-| 没预埋、不能重启 | `py-spy dump --pid` 看栈；`py-spy record --pid` 采样 |
-| 内存增长 | `PYTHONTRACEMALLOC=25` 记录分配栈 |
-| 动态调用看不到 | `inspect`、`sys.settrace`、结构化日志 |
-
-<!-- v -->
-
-### 常见误区
-
-- 「在库里 `logging.basicConfig()`」——它配置 root logger，篡改了应用的全局配置；库只 `getLogger(__name__)`，最多加 `NullHandler`
+![同一个超时测试，替换到两个层，运行到的代码不同](/img/in-post/python-testing-and-debugging-testing-the-real-code-path-mock-layer.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文 /python-unit-testing-troubleshooting-and-debugging.html。
-结论原文：工具不难，难在**按症状选工具**；`raise ... from` 与带上下文的日志是所有工具的前提；日志分调试期与生产期，logger 与 handler 两道级别关卡。
+原文 /python-testing-and-debugging-testing-the-real-code-path.html。
+替换整个 Client，重试队列一行都没有执行，测试通过；只替换网络层，得到 `assert 100 <= 8`，队列没有上限的问题就暴露了。假对象要放在自己代码的最外沿：网络、GPU、时钟。
 </aside>
 
 <!-- v -->
 
 ### fixture 的 scope：SetupState 栈上的 setup 与 teardown
 
-![test_1、test_2、test_3 依次 setup / teardown 时 SetupState 栈上的节点与 fixture](/img/in-post/python-unit-testing-troubleshooting-and-debugging-fixture-scope-steps.svg){: style="max-height: 460px"}
+![test_1、test_2、test_3 依次 setup / teardown 时 SetupState 栈上的节点与 fixture](/img/in-post/python-testing-and-debugging-testing-the-real-code-path-fixture-scope-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /python-unit-testing-troubleshooting-and-debugging.html 三.1，原文里这张图可以逐步播放。test_a.py 里 test_1、test_2，test_b.py 里 test_3，都用 model（session）、db_connection（module）、backend（function）。setup 按 scope 从高到低：model、db(a) 跑到 yield、backend#1，各自的 `FixtureDef.finish` 挂到 Session、Module、Function 节点。`teardown_exact(nextitem=test_2)` 只弹 Function(test_1)；test_2 命中 model、db(a) 的缓存，新建 backend#2；`teardown_exact(nextitem=test_3)` 先弹 Function(test_2)，再弹 Module(test_a)，conn.close()——setup 的逆序。test_3 新建 db(b)、backend#3；nextitem 为 None 时依次弹 Function、Module(test_b)、Session，栈清空。源码 `_pytest/runner.py` `SetupState`、`_pytest/fixtures.py` `FixtureDef.execute`（pytest 9.0.2）。
+原文 /python-testing-and-debugging-testing-the-real-code-path.html 第三章，原文里这张图可以逐步播放。test_a.py 里 test_1、test_2，test_b.py 里 test_3，都用 model（session）、db_connection（module）、backend（function）。setup 按 scope 从高到低：model、db(a) 跑到 yield、backend#1，各自的 `FixtureDef.finish` 挂到 Session、Module、Function 节点。`teardown_exact(nextitem=test_2)` 只弹 Function(test_1)；test_2 命中 model、db(a) 的缓存，新建 backend#2；`teardown_exact(nextitem=test_3)` 先弹 Function(test_2)，再弹 Module(test_a)，conn.close()——setup 的逆序。test_3 新建 db(b)、backend#3；nextitem 为 None 时依次弹 Function、Module(test_b)、Session，栈清空。源码 `_pytest/runner.py` `SetupState`、`_pytest/fixtures.py` `FixtureDef.execute`（pytest 9.0.2）。
+</aside>
+
+<!-- v -->
+
+### 常见误区
+
+- 「`patch` 定义它的模块就行」：要改被测代码查找的那个名字
+- 「行覆盖 100% 就没有遗漏」：`if` 不成立的那条路要用 `--cov-branch` 才看得到
+
+---
+
+## 17 · 调试：先分清现象，再选工具
+
+**内存在涨、卡住了、变慢了，第一条命令各不相同**
+
+| 现象 | 第一步 |
+|---|---|
+| 内存在涨 | 比较 RSS 与 `tracemalloc` 是否一起涨 |
+| 卡住了 | `py-spy dump --pid`，看每个线程停在哪一行 |
+| 变慢了 | `py-spy record --pid`，看时间花在哪里 |
+| 本地能复现 | `breakpoint()` 或 `pytest --pdb`，停下来看 |
+
+<aside class="notes" markdown="1">
+原文 /python-testing-and-debugging-from-symptom-to-a-line-of-code.html。
+`py-spy` 从进程外读，不用提前准备，但要有权限；`faulthandler` 必须提前写在代码里。找到原因后，先写能复现它的测试，再修。
+</aside>
+
+<!-- v -->
+
+### 训练卡死：没到场的 rank 才是原因
+
+![四个 rank：三个停在集合通信上，一个停在别处](/img/in-post/python-testing-and-debugging-from-symptom-to-a-line-of-code-four-ranks.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文 /python-testing-and-debugging-from-symptom-to-a-line-of-code.html 第五章。对每个 rank 执行 `py-spy dump`，多数停在同一个集合通信上，它们在等；没有出现在那里的那个才是原因。
 </aside>
 
 <!-- v -->
 
 ### logging：DEBUG 记录沿 logger 树向上传播
 
-![一条 DEBUG 记录沿 logger 树向上传播：两个 Handler 各输出一遍；整棵树没有 Handler 时交给 lastResort](/img/in-post/python-unit-testing-troubleshooting-and-debugging-logging-propagate-steps.svg){: style="max-height: 460px"}
+![一条 DEBUG 记录沿 logger 树向上传播：两个 Handler 各输出一遍；整棵树没有 Handler 时交给 lastResort](/img/in-post/python-testing-and-debugging-from-symptom-to-a-line-of-code-logging-propagate-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /python-unit-testing-troubleshooting-and-debugging.html 八.2，原文里这张图可以逐步播放。inference.backends.torch 设 DEBUG，inference 设 INFO，root 默认 WARNING。只有发出日志的 torch 的有效级别（10）参与判断；`callHandlers` 向上传播时只比较 Handler 的级别：inference 的 H1、root 的 H2 都是 NOTSET，同一条 DEBUG 输出两遍，INFO、WARNING 都不检查。整棵树没有 Handler 时 found = 0，记录交给 `lastResort`（`_StderrHandler(WARNING)`），DEBUG 10 < 30 被丢弃，warning() 照常输出到 stderr。源码 `Lib/logging/__init__.py` `Logger.callHandlers`（CPython v3.12.12）。
-</aside>
-
----
-
-## 16 · 工程化与生产交付：Java 里框架强制的事交还给你
-
-**锁文件进 CI；GPU 服务每 GPU 一个 worker**
-
-| 量 | 数 |
-|---|---|
-| `pip install torch` | 2 GB+；环境 5–8 GB；镜像 8–12 GB |
-| 装 torch | `--index-url`，**不用** `--extra-index-url`（pip 在多索引里选最高版本，PyPI 一有更新的上游版本就装成 PyPI 默认构建） |
-| CUDA 三层 | 驱动 / runtime / 库；同大版本向前兼容 |
-| 4 个 worker × 14 GB 模型 | 56 GB 显存——「多开 worker 提吞吐」的代价 |
-| tag | 不能是 `latest` |
-
-<aside class="notes" markdown="1">
-原文 /python-engineering-and-production-delivery.html。
-结论原文：**锁文件进 CI**（`uv sync --locked`）、**torch 交给固定 tag 的基础镜像**、静态检查是编译器的替代品；**GPU 服务每 GPU 一个 worker**，进程内靠 asyncio + 批处理。
-补充要点：镜像分层：基础镜像（CUDA + torch）→ 依赖层 → 代码层，改代码不重装 torch
+原文 /python-testing-and-debugging-from-symptom-to-a-line-of-code.html 第二章，原文里这张图可以逐步播放。inference.backends.torch 设 DEBUG，inference 设 INFO，root 默认 WARNING。只有发出日志的 torch 的有效级别（10）参与判断；`callHandlers` 向上传播时只比较 Handler 的级别：inference 的 H1、root 的 H2 都是 NOTSET，同一条 DEBUG 输出两遍，INFO、WARNING 都不检查。整棵树没有 Handler 时 found = 0，记录交给 `lastResort`（`_StderrHandler(WARNING)`），DEBUG 10 < 30 被丢弃，warning() 照常输出到 stderr。源码 `Lib/logging/__init__.py` `Logger.callHandlers`（CPython v3.12.12）。
 </aside>
 
 <!-- v -->
 
+### 常见误区
+
+- 「在库里 `logging.basicConfig()`」：它配置的是整个应用的 root logger；库只 `getLogger(__name__)`
+
+---
+
+## 18 · 工程化：声明写范围，锁文件记结果
+
+**代码没变，环境也会变；锁文件不随 wheel 走，服务用镜像交付**
+
+![一个依赖在五个文件里的样子](/img/in-post/python-engineering-and-production-delivery-five-files.svg){: style="max-height: 380px"}
+
+<aside class="notes" markdown="1">
+原文 /python-engineering-and-production-delivery.html。
+CI 用 `uv sync --locked`，锁过期就失败；CI 之后的镜像构建用 `--frozen`，不检查、照锁安装。
+</aside>
+
+<!-- v -->
+
+### 同一份声明，三个日期，三组版本
+
+![同一行 fastapi>=0.115 在三个日期解析出的版本](/img/in-post/python-engineering-and-production-delivery-drift.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第四章，用 `uv lock --exclude-newer` 真实解析。只写死 FastAPI，Pydantic 仍从 2.10.5 变成 2.14.4。
+</aside>
+
+<!-- v -->
+
+### torch：装对构建，再核对驱动
+
+![CUDA 的三层与驱动门槛](/img/in-post/python-engineering-and-production-delivery-cuda-layers.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文第五章。CUDA 12.x 要求驱动不低于 525，13.x 不低于 580。`--extra-index-url` 会让 pip 在两个索引里选版本最高的，装到 CUDA 13 的构建。
+</aside>
+
+<!-- v -->
+
+### 镜像体积：99% 是 torch 和它带来的库
+
+![Linux 运行依赖的体积](/img/in-post/python-engineering-and-production-delivery-sizes.svg){: style="max-height: 300px"}
+
+<aside class="notes" markdown="1">
+原文第八章，按 uv.lock 里 49 个 Linux wheel 计算。所以依赖单独一层，改代码时不用重装；模型权重不放进镜像。
+</aside>
+
+<!-- v -->
 
 ### 常见误区
 
-- 「`requirements.txt` 全写 `==` 就可复现」——传递依赖仍浮动、无 hash；锁文件带 hash，`--frozen` 不做一致性检查
+- 「`requirements.txt` 全写 `==` 就可复现」：只写直接依赖时，传递依赖仍然会变
+- 「开发机上能导入，wheel 就没问题」：editable 安装读的是源码目录；要在新环境里装一次 wheel
 
 ---
 
@@ -590,13 +736,13 @@ flowchart TB
 %%{init: {"flowchart": {"wrappingWidth": 220}}}%%
 flowchart TB
     A["import 是运行时动作（03）"] --> B["顶层副作用：注册 · CUDA 初始化（03）"]
-    B --> C["注册表为空 ⇔ 模块未导入（13）"]
-    C --> D["发现：显式导入 / 包扫描 / 入口点（13）"]
+    B --> C["注册表为空，先查模块有没有导入（13）"]
+    C --> D["发现：显式导入 / 包扫描 / 入口点（14）"]
     A --> H["spawn 重导主模块 → __main__（10）"]
-    E["GIL：同一刻一个线程跑字节码（10）"] --> F["多进程是唯一绕开（10）"]
+    E["GIL：同一刻一个线程跑字节码（10）"] --> F["纯 Python 计算常用多进程（10）"]
     F --> H
-    F --> G["每进程各自 sys.modules（10、14）"]
-    G --> I["每 GPU 一个 worker（16）"]
+    F --> G["每进程各自 sys.modules（10、15）"]
+    G --> I["常见起点：每 GPU 一个 worker（12）"]
 ```
 
 ---
@@ -617,17 +763,18 @@ flowchart TB
 
 ---
 
-## 七个出口
+## 每篇记一个判据
 
 | 篇 | 一个判据 / 一个数 |
 |---|---|
 | 01–06 | 属性查找四步；`super()` = MRO 下一个；`sys.modules` 每进程一份 |
-| 07–09 | 解释器只存 `__annotations__`；边界校验一次、内部零开销 |
-| 10 | 线程池 min(32, cpu + 4)；线程 8 MB / 协程几 KB；`/dev/shm` 64 MB |
-| 11 | `inspect.signature` 370×；能选名字不能造名字 |
-| 12 | GC 阈值 (700, 10, 10)；pymalloc ≤ 512 B、arena 256 KB |
-| 13 | `AsyncMock`；`-X faulthandler`；`PYTHONTRACEMALLOC=25` |
-| 14 | `uv sync --locked`；`--index-url`；每 GPU 一个 worker |
+| 07–09 | 解释器只存 `__annotations__`；边界校验一次，内部用 `@dataclass` |
+| 10–12 | 线程池 min(32, cpu + 4)；线程 8 MB / 协程几 KB；`/dev/shm` 64 MB |
+| 13–14 | 反射只放在启动时；表里存「模块:类」；能选名字不能拼名字 |
+| 15 | 先看 `tracemalloc` 是否跟着 RSS 涨；pymalloc arena 1 MiB / pool 16 KiB |
+| 16 | 假对象只放在网络、GPU 这样的最外沿；`--cov-branch` |
+| 17 | `py-spy dump --pid`；没到场的 rank 才是原因 |
+| 18 | `uv sync --locked`；CUDA 12 要驱动 ≥ 525，CUDA 13 要 ≥ 580 |
 
 ---
 

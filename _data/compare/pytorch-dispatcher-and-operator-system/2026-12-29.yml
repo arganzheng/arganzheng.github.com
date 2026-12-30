@@ -1,0 +1,99 @@
+# 改前 / 改后 for /versions/pytorch-dispatcher-and-operator-system/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：先走通一次 x + y，再看表怎样填、怎样查"
+    old: main-old.webp
+    new: main-new.webp
+    what: "总览之后马上走一遍 x + y；开发态、运行态的各章回头填这条路径上的零件；接入新硬件一章移出。"
+    why: "原文读完约八百行开发态细节，才知道一次加法经过哪几站。"
+  - title: "一次 x + y 的两次查表"
+    old: walk-old.webp
+    new: walk-new.webp
+    what: "同一行表画两遍，标出每次的 KeySet 和取到的格子，带真实数值算到结果。"
+    why: "原图只有部件名，看不出查了两次表、每次读的是哪一格。"
+  - title: "算子声明换成源码里的原文"
+    old: decl-old.webp
+    new: decl-new.webp
+    what: "拆字段改用 dot 的完整声明；全文的 add 用生成代码里的真名，例如 wrapper_CUDA_add_Tensor。"
+    why: "原文用的 at::native::add、add_meta 是示意名，在源码里搜不到。"
+  - title: "别名 Key 展开后的格子"
+    old: alias-old.webp
+    new: alias-new.webp
+    what: "加 add.Tensor 一行和 PrivateUse1 一列，格子里只写实现从哪里来。"
+    why: "新硬件上 add.Tensor 的格子不是空的，这一点下篇要用到。"
+  - title: "softmax 先手算一行：新增"
+    new: softmax-new.webp
+    what: "4 个数、2 个线程，走完两次归约和写出。"
+    why: "原文直接进源码，没有数值能对照 max_k 和 sumAll。"
+  - title: "mm 怎样把矩阵交给 cuBLAS"
+    old: mm-old.webp
+    new: mm-new.webp
+    what: "用 2×2 的例子画出内存、交换指针、按列计算、按行读回，再列出实际传入的参数。"
+    why: "改正错误：原文说两个矩阵各打上转置标记，实际上连续布局时两个标记都是不转置，靠的是交换指针。"
+  - title: "合并 DispatchKeySet"
+    old: keyset-old.webp
+    new: keyset-new.webp
+    what: "拆成四小节：公式、掩码、代入 x + y、位图；去掉流程图。"
+    why: "同一个结果原来用五种形式讲了四遍。"
+  - title: "广播加法怎样读内存"
+    old: bcast-old.webp
+    new: bcast-new.webp
+    what: "换成真实数值，画出 y 的三个数被读了两遍。"
+    why: "原表只有偏移，看不到读出来的是什么数。"
+  - title: "新硬件一章拆成《扩展 PyTorch（下）》"
+    old: main-old.webp
+    new: main9-new.webp
+    what: "单独成篇：先让张量能放到卡上，再让 x + y 算出来。"
+    why: "它问的是另一个问题，例子也不同；手写注册、加载扩展包要到《扩展 PyTorch（上）》才讲。"
+  - title: "（下）加一个算子与加一种设备：新增"
+    new: both-new.webp
+    what: "和《扩展 PyTorch（上）》用同一张总图：上篇加一行，下篇加一列，这里突出下篇的一列。"
+    why: "两篇是同一张表的两个方向，先看清各自要写哪些格子。"
+  - title: "（下）退回 CPU 的四次拷贝"
+    old: copy-old.webp
+    new: copy-new.webp
+    what: "跟着 x、y、out 三个张量，画出每次从哪里拷到哪里，并说明第三次为什么省不掉。"
+    why: "原文用一段文字概括四次拷贝，跟不上数据走到了哪里。"
+  - title: "（下）分配内存时当前设备怎样变：新增"
+    new: guard-new.webp
+    what: "在 1 号设备上分配 24 字节，画出当前设备从 0 切到 1 再切回。"
+    why: "原文只有代码，看不出为什么要先切设备再分配。"
+removed:
+  - item: "总览里关于同一个加法有不同实现的几段列表"
+    status: 合并
+    to: "《Dispatcher 与算子系统》第一章第 1 节的表"
+    why: "两组列表说的是同一件事。"
+  - item: "两个维度里「分发」「实现」含义对照表"
+    status: 合并
+    to: "第一章第 2 节的表"
+    why: "与它前面那张表重复，合成一张。"
+  - item: "入口（整章）"
+    status: 合并
+    to: "第二章第 1、2 节"
+    why: "入口是走一遍路径的头两步。"
+  - item: "串起来：add 的完整路径（前两节）"
+    status: 合并
+    to: "第二章"
+    why: "这条路径提到最前面讲，不再在末尾重复。"
+  - item: "换一个上下文；这是一条概念路径"
+    status: 合并
+    to: "第八章第 6 节"
+    why: "放在执行之后，作为全文的收尾；概念路径只留一句。"
+  - item: "合并 DispatchKeySet 的流程图、按优先级查表的流程图"
+    status: 删了
+    why: "内容已在代入表、位图和逐步演示里。"
+  - item: "no_grad 与 inference_mode 的完整合并表"
+    status: 合并
+    to: "第七章第 4.3 节"
+    why: "只留两种状态不同的几行。"
+  - item: "Codegen 的工程边界"
+    status: 合并
+    to: "第六章第 4 节"
+    why: "留下读源码时怎样跳过生成代码，其余是泛泛的说明。"
+  - item: "新硬件怎样接进算子系统：PrivateUse1（整章）"
+    status: 挪走
+    to: "《扩展 PyTorch（下）》"
+    why: "独立成篇。"
+  - item: "自测题：新卡上 x + y 的拷贝次数"
+    status: 挪走
+    to: "《扩展 PyTorch（下）》自测第 1、3 题"
+    why: "跟着那一章走。"

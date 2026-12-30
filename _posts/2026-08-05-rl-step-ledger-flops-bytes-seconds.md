@@ -5,6 +5,7 @@ title: "RL 后训练基础设施（04）：负载画像——FLOP、字节、秒
 subtitle: "Workload Profile of an RL Step: FLOPs, Bytes and Seconds"
 tags: [RL, verl, vLLM, GRPO, Distributed Training, AI, AI-Infra]
 catalog: true
+updated: 2026-12-29
 date: 2026-08-05
 ---
 
@@ -185,7 +186,7 @@ PPO 的重要性比需要 $$\log \pi_{old}$$——采样时策略的对数概率
 
 Table: 一步里的四份显存
 
-①的 16 字节来自[《大规模训练工程》的《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)。verl v0.9.0 的 FSDP 引擎默认 `model_dtype: fp32`，参数本身就是 fp32、没有另一份主参数，16 字节拆成参数 4 + 梯度 4 + Adam 两个矩 8；参考模型同样按 fp32 加载，所以是 $$4N$$。bf16 只用在 all-gather 之后的计算上。FSDP / ZeRO-3 把它均分到全部训练卡上，64 卡时每卡只有 2 GB——**训练状态在这个规模下不是问题**，问题是 ③ 和 ④。
+①的 16 字节来自[《大规模训练工程》的《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)。verl v0.10.0 的 FSDP 引擎默认 `model_dtype: fp32`，参数本身就是 fp32、没有另一份主参数，16 字节拆成参数 4 + 梯度 4 + Adam 两个矩 8；参考模型同样按 fp32 加载，所以是 $$4N$$。bf16 只用在 all-gather 之后的计算上。FSDP / ZeRO-3 把它均分到全部训练卡上，64 卡时每卡只有 2 GB——**训练状态在这个规模下不是问题**，问题是 ③ 和 ④。
 
 ③ 是推理引擎自己持有的一份权重，与训练器的分片是两份独立的拷贝（布局不同、可能精度不同），同步 ② 就是刷新它。TP = 1 时每张卡上完整一份 16 GB；32B 模型 TP = 2 每卡 33 GB；DeepSeek-V3 FP8 671 GB 分到 32 张卡每卡 21 GB。
 
@@ -242,7 +243,7 @@ $$t_{step} = \frac{\text{权重副本} + c \cdot (P + \bar L/2) \cdot k_{kv}}{t 
 
 ### 3. 前向与训练
 
-三个前向与训练是算力受限的常规负载，时间 = FLOP ÷（卡数 × 峰值 × MFU）。prefill 形态的前向 MFU 取 0.5（整条序列一次算、大 GEMM）；训练取 0.4（[《大规模训练工程》的《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)的水平；RL 的训练 batch 是变长序列打包，MFU 比预训练略低）。8B 推理场景：参考 + 旧策略前向 $$2.28 \text{ EFLOP} / (6.33 \times 10^{16} \times 0.5) = 72$$ 秒；训练 $$3.43 \text{ EFLOP} / (6.33 \times 10^{16} \times 0.4) = 136$$ 秒。
+三个前向与训练是算力受限的常规负载，时间 = FLOP ÷（卡数 × 峰值 × MFU）。prefill 形态的前向 MFU 取 0.5（整条序列一次算、大 GEMM）；训练取 0.4（[《大规模训练工程》的《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html#六预期-mfu七项各留多少)的水平；RL 的训练 batch 是变长序列打包，MFU 比预训练略低）。8B 推理场景：参考 + 旧策略前向 $$2.28 \text{ EFLOP} / (6.33 \times 10^{16} \times 0.5) = 72$$ 秒；训练 $$3.43 \text{ EFLOP} / (6.33 \times 10^{16} \times 0.4) = 136$$ 秒。
 
 ### 4. 两次同步
 
@@ -323,7 +324,7 @@ DeepSeek-V3 规格（671B 总参数、37B 激活）改变的是**FLOP 与字节�
 - 权重字节按 $$N = 671\text{B}$$ 算：训练状态 10.7 TB（256 卡每卡 42 GB——训练侧的 FP8 与 EP 是必需，[《大规模训练工程》的《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)），推理副本 FP8 671 GB 要 32 张卡一个实例；
 - decode 每步读的权重是被路由到的专家——并发几千条时几乎全部专家都被命中，等于读 671 GB / 32 卡 = 21 GB 每卡，与 dense 模型"读全部权重"相同；
 - MLA 把 $$k_{kv}$$ 压到约 70 KB，KV 总量 5 TB，是 GQA 8B 模型的一半——这是它能把 8192 条序列放进一波的原因；
-- 权重同步 1.34 TB（bf16 训练侧）或 671 GB（量化后），跨机几十秒——[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)的增量同步与量化传输就是为这个量级设计的；
+- 权重同步 1.34 TB（bf16 训练侧）或 671 GB（量化后），跨机几十秒——[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)的分片直写、增量同步与量化传输就是为这个量级设计的；
 - 推理侧的 EP 与训练侧的 EP 度不同，专家的布局映射是同步 ② 最复杂的部分。
 
 四个场景表里 DeepSeek-V3 一行的全步 MFU（19%）反而比 8B 推理高，来自两点：MLA 让并发大（1024 条 / 实例）、FP8 让权重读取少；MoE 的 decode 效率问题在别处——专家负载不均、all-to-all 通信——不在这张单卡带宽模型里，[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的可观测会讨论。

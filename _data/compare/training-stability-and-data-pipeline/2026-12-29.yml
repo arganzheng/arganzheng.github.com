@@ -1,0 +1,65 @@
+# 改前 / 改后 for /versions/training-stability-and-data-pipeline/2026-12-29/compare.html; format: _plugins/versions.rb
+# 改动逐条写在 PR 说明里，这里只记删掉和挪走的内容
+removed:
+  - item: "核心对象表（11 行）、符号表"
+    status: 合并
+    to: "稳定性几项在 [《训练稳定性》](/training-stability-loss-spikes.html)二、五章；数据几项在 [《训练数据管线》](/training-data-pipeline-sample-to-token.html)二.4、五.2、六.2"
+    why: "用到时再讲。"
+  - item: "「两条线为什么是一条」与交汇图"
+    status: 删了
+    to: "[《训练稳定性》](/training-stability-loss-spikes.html)五.4 与 [《训练数据管线》](/training-data-pipeline-sample-to-token.html)六.3 互相链接"
+    why: "拆篇之后不再成立。"
+  - item: "稳定性的三幕与数据管线的五环"
+    status: 删了
+    why: "与章节表重复。"
+  - item: "三框架在稳定性与数据面上的对照（大表）"
+    status: 合并
+    to: "[《训练稳定性》](/training-stability-loss-spikes.html)二.3、二.5、五.3、五.6；[《训练数据管线》](/training-data-pipeline-sample-to-token.html)六.6"
+    why: "用到时就近放。"
+  - item: "全局范数裁剪：方向不变（图与四个张量的输出）"
+    status: 合并
+    to: "[《训练稳定性》](/training-stability-loss-spikes.html)五.2 留一句，换成单参数 Adam 的图"
+    why: "原图看不出裁剪的效果。"
+  - item: "warmup、weight decay 例外、fp16 loss scale 三节"
+    status: 合并
+    to: "[《训练稳定性》](/training-stability-loss-spikes.html)五.6 的手段表与提示块；机理在《预训练：配方与训练稳定性》"
+    why: "旁支。"
+  - item: "坏 batch 注入与回退跳过后的恢复轨迹（图）"
+    status: 合并
+    to: "[《训练稳定性》](/training-stability-loss-spikes.html)五.3、五.4 的两张图"
+    why: "加了「只回退」和「跳过」的对照。"
+  - item: "`signals/logger.py`、`plot.py` 全文"
+    status: 挪走
+    to: "配套仓库 `train-ledger/signals/`；[《训练稳定性》](/training-stability-loss-spikes.html)六.1 留 20 行"
+    why: "代码放进配套仓库，正文只讲机制和用法。"
+  - item: "GPTDataset 的三个索引数组（表）、三次查表图"
+    status: 合并
+    to: "[《训练数据管线》](/training-data-pipeline-sample-to-token.html)二.2、二.3 的新图"
+    why: "换成样本 61 的数值。"
+  - item: "两种设置下的 attention mask 与 position ids（图）"
+    status: 合并
+    to: "[《训练数据管线》](/training-data-pipeline-sample-to-token.html)四.2 的两张 mask"
+    why: "换成同一个例子。"
+  - item: "样本号数轴的两张图与「对同一个整数的操作」表"
+    status: 合并
+    to: "[《训练数据管线》](/training-data-pipeline-sample-to-token.html)六.2、六.3 的 sampler 图"
+    why: "讲的是同一件事。"
+  - item: "GrainDataLoader 存进 checkpoint 的三个键（表）"
+    status: 合并
+    to: "[《训练数据管线》](/training-data-pipeline-sample-to-token.html)六.5"
+    why: "随迭代器状态一起讲。"
+  - item: "DeepSpeed 的课程学习、动态 batch、Random-LTD"
+    status: 合并
+    to: "[《训练数据管线》](/training-data-pipeline-sample-to-token.html)四.3 的提示块、六.5"
+    why: "压成一个提示块：三项各做什么、配置写在哪、怎样才生效。"
+  - item: "dataloader_type 的 cyclic、external，混合时多取的 0.5% 余量"
+    status: 删了
+    why: "主线用不到。"
+  - item: "开 CP 时每条补到 2 × CP 的倍数"
+    status: 合并
+    to: "[《变长样本：分桶与打包》](/variable-length-samples-bucketing-and-packing.html)讲过同一条规则"
+    why: "重复。"
+  - item: "`replay_check.py` 全文"
+    status: 挪走
+    to: "配套仓库 `train-ledger/data/`；[《训练数据管线》](/training-data-pipeline-sample-to-token.html)第八章留 14 行"
+    why: "代码放进配套仓库，正文只讲机制和用法。"

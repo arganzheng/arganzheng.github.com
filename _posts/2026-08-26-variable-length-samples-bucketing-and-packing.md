@@ -6,10 +6,10 @@ subtitle: "Variable-Length Samples: Bucketing, Packing and Load Balancing"
 date: 2026-08-26
 tags: [Multimodal, VLM, Diffusion, DiT, Video Generation, Training, torchtitan, Megatron, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 torchtitan v0.3.0（2026-09-02）、Megatron-Bridge v0.7.1（2026-11-19）发布于本文日期之后。
+> **更新 @2026-12-29**：torchtitan 从 v0.3.0 更新到 v0.5.0，Megatron-Bridge 从 v0.7.1 更新到 v0.8.0，diffusers 从 v0.40.0 更新到 v0.44.0。结论变了一处：按算量均衡各卡有了现成实现，是 torchtitan 的 `LocalBalancer` 与 `GlobalBalancer`（第七章第 5 节）。
 
 LLM 训练里，样本的形状不是问题：预训练把文档流切成一段段 4096 个 token，SFT 把长短不一的对话装进 4096 个位置的箱子，每条序列的 token 数相同，算量也相同，8 张卡各拿一条，同时算完、同时做梯度 all-reduce。
 
@@ -83,7 +83,7 @@ Table: 变长样本这一段，LLM 训练与多模态训练的差别
 | 四 | 分桶 | 等像素预算的桶<br/>样本进桶与组 batch<br/>桶与各卡负载<br/>桶分得越细凑得越慢 |
 | 五 | 序列打包 | LLM 里的打包<br/>Energon 在线打包的四步<br/>FFD 装箱<br/>Qwen3-VL 的打包<br/>Wan 的打包<br/>打包省了什么、多了什么 |
 | 六 | 文档边界与变长 attention | `cu_seqlens` 与 THD 布局<br/>拼包的代码<br/>变长 attention 省下的算量<br/>视觉塔的另一套边界<br/>DiT 的两套边界 |
-| 七 | 按算量均衡 | 一包的算量<br/>8 卡上差多少<br/>现有实现按什么均衡<br/>两种按算量均衡的做法<br/>视频的同一问题<br/>练习 |
+| 七 | 按算量均衡 | 一包的算量<br/>8 卡上差多少<br/>现有实现按什么均衡<br/>两种按算量均衡的做法<br/>torchtitan 的两个均衡器<br/>视频的同一问题<br/>练习 |
 | 八 | 三个框架的对照 | |
 | 九 | 本文小结 | |
 | 十 | 自测 | 6 道题 |
@@ -199,13 +199,13 @@ Table: 处理形状不齐的四种做法
 
 ### 1. `_process_cc12m_image`
 
-torchtitan 的 FLUX 训练读 CC12M 的 WebDataset 分片，每个样本在 CPU 的数据加载进程里经过 `_process_cc12m_image`。[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第三章逐行讲过这个函数，与形状有关的是三步：
+torchtitan 的 FLUX 训练读 CC12M 的 WebDataset 分片，每个样本在 CPU 上的数据加载器里经过 `_process_cc12m_image`。[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第三章逐行讲过这个函数，与形状有关的是三步：
 
 1. 宽或高小于 `output_size`（默认 256）的图返回 `None`，整个样本跳过；
 2. 短边缩放到 256，长边按比例缩放（`math.ceil`）；
-3. 在长边方向用 `torch.randint` 随机取一个起点，裁出 256²。同一张图每个 epoch 裁到的位置不同，相当于随机裁剪的数据增强。
+3. 在长边方向用 `rng.integers` 随机取一个起点，裁出 256²。同一张图每个 epoch 裁到的位置不同，相当于随机裁剪的数据增强。
 
-之后每个样本都是 `[3, 256, 256]` 的 float32 张量，DataLoader 直接 `torch.stack` 成 `[B, 3, 256, 256]`。
+之后每个样本都是 `[3, 256, 256]` 的 float32 张量，组 batch 时直接 `torch.stack` 成 `[B, 3, 256, 256]`。
 
 ### 2. 裁掉了什么
 
@@ -217,7 +217,7 @@ torchtitan 的 FLUX 训练读 CC12M 的 WebDataset 分片，每个样本在 CPU 
 
 ### 3. 换来了什么
 
-**1、拼张量只要一行 `torch.stack`**，不需要 padding，也不需要变长 attention。DiT 的输入是规整的 `[B, 256, 3072]`，FlashAttention 走定长路径。
+**1、拼张量只要一行 `torch.stack`**，不需要 padding。DiT 的输入是规整的 `[B, 256, 3072]`，attention 本可以走定长路径；torchtitan 为了与其他模型共用接口，仍走变长 attention，把每个样本当作一段。各段等长，算量与定长路径相同。
 
 **2、各卡等量。**每张卡的每个样本都是 256 个图像 token 加 512 个文本 token，8 张卡同时算完，梯度同步时没有谁等谁。
 
@@ -237,9 +237,9 @@ torchtitan 的 FLUX 是一个讲清机制的参考实现，256² 方块训练的
 
 ### 1. 等像素预算的桶
 
-diffusers v0.40.0 的 `training_utils.py` 给出了一组桶的生成规则：
+diffusers v0.44.0 的 `training_utils.py` 给出了一组桶的生成规则：
 
-```python title="src/diffusers/training_utils.py：generate_aspect_ratio_buckets（v0.40.0，节选）"
+```python title="src/diffusers/training_utils.py：generate_aspect_ratio_buckets（v0.44.0，节选）"
 _DEFAULT_BUCKET_ASPECT_RATIOS = [  # (宽, 高)
     (1, 1), (4, 5), (5, 4), (2, 3), (3, 2), (3, 4),
     (4, 3), (9, 16), (16, 9), (1, 2), (2, 1),
@@ -288,7 +288,7 @@ Table: diffusers 在 resolution = 1024 时生成的 11 个宽高比桶
 
 组 batch 的是训练脚本里的 `BucketBatchSampler`：
 
-```python title="examples/dreambooth/train_dreambooth_lora_flux_kontext.py：BucketBatchSampler（v0.40.0，节选）"
+```python title="examples/dreambooth/train_dreambooth_lora_flux_kontext.py：BucketBatchSampler（v0.44.0，节选）"
 class BucketBatchSampler(BatchSampler):
     def __init__(self, dataset, batch_size, drop_last=False):
         # !ref group +3
@@ -375,7 +375,7 @@ $$
 
 ### 1. LLM 里的打包
 
-LLM 训练已经有两种打包（[《大规模训练工程》的《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)第六章讲过）：
+LLM 训练已经有两种打包（[《大规模训练工程》的《训练数据管线》](/training-data-pipeline-sample-to-token.html#四打包与-mask)第四章讲过）：
 
 - 预训练把文档流切成定长段，样本天然跨文档，用 EOD token 与 `--reset-attention-mask` 决定 attention 能不能跨文档；
 - SFT 把对话装箱，记录每条对话的累计长度 `cu_seqlens`，构造 `PackedSeqParams(qkv_format="thd")` 交给 Transformer Engine 的变长 attention。
@@ -417,7 +417,7 @@ flowchart TB
 
 装箱用的是与 LLM 离线 SFT 打包共用的 `first_fit_decreasing`：
 
-```python title="src/megatron/bridge/data/packing/algorithms.py：first_fit 与 first_fit_decreasing（Megatron-Bridge v0.7.1，节选）"
+```python title="src/megatron/bridge/data/packing/algorithms.py：first_fit 与 first_fit_decreasing（Megatron-Bridge v0.8.0，节选）"
 def first_fit(seqlens, pack_size, *, item_lengths=None):
     lengths = seqlens if item_lengths is None else item_lengths
     tree = _SegmentTree(len(seqlens))   # 每个箱子的剩余容量，求区间最大值
@@ -466,7 +466,7 @@ def first_fit_decreasing(seqlens, pack_size, *, item_lengths=None):
 
 `QwenVLTaskEncoder.encode_sample` 在打开 Energon 打包时，在数据加载进程里就把处理器完整跑一遍：
 
-```python title="src/megatron/bridge/models/qwen_vl/data/energon.py：QwenVLTaskEncoder.encode_sample 的打包分支（Megatron-Bridge v0.7.1，节选）"
+```python title="src/megatron/bridge/models/qwen_vl/data/energon.py：QwenVLTaskEncoder.encode_sample 的打包分支（Megatron-Bridge v0.8.0，节选）"
 if self.enable_energon_packing:
     # !ref prep +6
     prepared_sequence = prepare_qwen_vl_sequence(
@@ -502,7 +502,7 @@ Wan 的数据是离线算好的：每个样本是一个 VAE latent（`.pth`）�
 
 装箱在公共基类 `DiffusionTaskEncoderWithSequencePacking` 里：
 
-```python title="src/megatron/bridge/diffusion/data/common/diffusion_task_encoder_with_sp.py：装箱与拼包（Megatron-Bridge v0.7.1，节选）"
+```python title="src/megatron/bridge/diffusion/data/common/diffusion_task_encoder_with_sp.py：装箱与拼包（Megatron-Bridge v0.8.0，节选）"
 def select_samples_to_pack(self, samples):
     # !ref ffd +1
     results = first_fit_decreasing(samples, self.seq_length,
@@ -554,10 +554,10 @@ $$
 | micro_batch_size | 任意 | 物理上必须是 1 |
 | 一步的样本数 | 固定 | 随装箱结果变化 |
 | loss 归约 | 按样本或按 token | 必须按 token（`calculate_per_token_loss=True`） |
-| 流水线并行 | 支持 | Energon 打包不支持（v0.7.1） |
+| 流水线并行 | 支持 | Energon 打包不支持（v0.8.0） |
 | 断点续训 | 记住读到哪个样本 | 还要记住缓冲区与已选的箱子；数据集、处理器、并行拓扑、`seq_length`、`packing_buffer_size` 都不能变，否则箱子的成员会变 |
 
-Table: Energon 在线打包的收益与约束（Megatron-Bridge v0.7.1）
+Table: Energon 在线打包的收益与约束（Megatron-Bridge v0.8.0）
 
 ### 7. 小结
 
@@ -586,7 +586,7 @@ THD 是 Transformer Engine 对打包序列的布局名：T（token）、H（head
 
 上图的前四行由 `build_mcore_thd_sequence_batch_from_rows` 生成，Qwen3-VL 的 Energon 打包、集合时（collate-time）打包和 GPT 的 SFT 打包都调它：
 
-```python title="src/megatron/bridge/data/packing/in_batch.py：build_mcore_thd_sequence_batch_from_rows（Megatron-Bridge v0.7.1，节选）"
+```python title="src/megatron/bridge/data/packing/in_batch.py：build_mcore_thd_sequence_batch_from_rows（Megatron-Bridge v0.8.0，节选）"
 unpadded_lengths = [row[token_key].numel() for row in normalized_rows]
 # !ref align
 padded_lengths = [_ceil_to_multiple(n, pad_to_multiple_of) for n in unpadded_lengths]
@@ -659,7 +659,7 @@ Table: Qwen3-8B 一包 4096 个 token 的语言模型前向算量：一个长样
 
 Qwen3-VL 的视觉编码器把一个 micro-batch 里所有图的 patch 拼成一条 THD 序列，边界按图（视频按帧）划分：
 
-```python title="src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/vision_model.py：build_packed_seq_params（Megatron-Bridge v0.7.1）"
+```python title="src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/vision_model.py：build_packed_seq_params（Megatron-Bridge v0.8.0）"
 def build_packed_seq_params(self, grid_thw):
     # NOTE: each frame is a sequence (rather than each grid)
     # !ref frame
@@ -684,20 +684,27 @@ def build_packed_seq_params(self, grid_thw):
 
 Wan 的 DiT 每层有两种 attention：视频 token 之间的 self-attention，视频 token 对文本 token 的 cross-attention。打包后两者的边界不同：
 
-```python title="src/megatron/bridge/diffusion/models/wan/wan_step.py：wan_data_step（Megatron-Bridge v0.7.1，节选）"
+```python title="src/megatron/bridge/diffusion/models/wan/wan_step.py：wan_data_step（Megatron-Bridge v0.8.0，节选）"
 zero = torch.zeros(1, dtype=torch.int32, device="cuda")
 
 cu_seqlens = batch["seq_len_q"].cumsum(dim=0).to(torch.int32)
 cu_seqlens = torch.cat((zero, cu_seqlens))
 
-cu_seqlens_padded = batch["seq_len_q_padded"].cumsum(dim=0).to(torch.int32)
-cu_seqlens_padded = torch.cat((zero, cu_seqlens_padded))
+# !ref qpad +4
+if q_is_unpadded:
+    cu_seqlens_padded = cu_seqlens
+else:
+    cu_seqlens_padded = batch["seq_len_q_padded"].cumsum(dim=0).to(torch.int32)
+    cu_seqlens_padded = torch.cat((zero, cu_seqlens_padded))
 
 cu_seqlens_kv = batch["seq_len_kv"].cumsum(dim=0).to(torch.int32)
 cu_seqlens_kv = torch.cat((zero, cu_seqlens_kv))
 
-cu_seqlens_kv_padded = batch["seq_len_kv_padded"].cumsum(dim=0).to(torch.int32)
-cu_seqlens_kv_padded = torch.cat((zero, cu_seqlens_kv_padded))
+if kv_is_unpadded:
+    cu_seqlens_kv_padded = cu_seqlens_kv
+else:
+    cu_seqlens_kv_padded = batch["seq_len_kv_padded"].cumsum(dim=0).to(torch.int32)
+    cu_seqlens_kv_padded = torch.cat((zero, cu_seqlens_kv_padded))
 
 batch["packed_seq_params"] = {
     # !ref self +6
@@ -725,6 +732,7 @@ batch["packed_seq_params"] = {
 
 - [self-attention](#self) 的 Q 与 K 用同一套视频 `cu_seqlens`，分段是方阵块对角；DiT 的 attention 是双向的，块内不做因果掩码；
 - [cross-attention](#cross) 的 Q 用视频的 `cu_seqlens`，K / V 用文本的 `cu_seqlens_kv`：样本 A 的视频 token 只看 A 的文本，块是长方形；
+- [没有对齐 padding 时](#qpad)，`cu_seqlens_padded` 直接用 `cu_seqlens` 同一个张量。Transformer Engine 看两个参数是不是同一个张量来判断有没有 padding；
 - 每个样本的文本都 pad 到 512 个 token，pad 出来的零向量也在 `seq_len_kv` 里，cross-attention 会看到它们，这与 Wan 原始实现的行为一致。
 
 ### 6. 小结
@@ -782,11 +790,11 @@ Table: Qwen3-VL-8B 一包 4096 个 token、全量训练时两种包的算量（�
 | 集合时打包（`enable_in_batch_packing`） | 一个 micro-batch 内 | token 数 | 不跨 |
 | 全局 batch 打包（`enable_global_batch_packing`，Megatron-Core 的 `dp_balanced`） | 每步训练开始时 | token 数（每包不超过 `max_seqlen_per_dp_cp_rank × CP`） | 跨：先 all-gather 各卡样本长度 |
 
-Table: Megatron-Bridge v0.7.1 的打包路径与它们的均衡依据
+Table: Megatron-Bridge v0.8.0 的打包路径与它们的均衡依据
 
 **说明**：
 
-- 只有全局 batch 打包能跨卡均衡，但它在 v0.7.1 里只接 GPT 的 SFT 数据集，不接 Energon；它的 `DpBalancedScheduler` 按原顺序把样本装到 token 上限、再让包数是 DP 大小的倍数，均衡的是**每包 token 数**；
+- 只有全局 batch 打包能跨卡均衡，但它在 v0.8.0 里只接 GPT 的 SFT 数据集，不接 Energon；它的 `DpBalancedScheduler` 按原顺序把样本装到 token 上限、再让包数是 DP 大小的倍数，均衡的是**每包 token 数**。离线打包好的行也能送进来：`enable_offline_packing` 与它同时打开时，每行先拆回原来的样本，再在全局 batch 里重新装；
 - FLOPs 统计已经知道算量：`qwen3_vl_step` 把 `cu_seqlens` 与 `image_grid_thw` 交给 `accumulate_flops_metadata`，算出 $$\sum_i s_i^2$$ 和 patch 的一次和与平方和（`vision_patch_stats_from_grid_thw`），但这些数只用于日志里的 MFU，不回到装包。
 
 ### 4. 两种按算量均衡的做法
@@ -797,7 +805,33 @@ Table: Megatron-Bridge v0.7.1 的打包路径与它们的均衡依据
 
 **两个方案都要先有一个可信的 $$C_\text{pack}$$**：它就是第 1 节的公式，输入是每个样本的 token 数和 `image_grid_thw`，这两样在 `encode_sample` 之后都已知。
 
-### 5. 视频的同一问题
+### 5. torchtitan 的两个均衡器：窗口内重排与跨卡搬
+
+方案一在 torchtitan v0.5.0 里有现成实现。它不改装包，改的是**哪一步训哪一包**：每张卡攒够一个窗口（默认 8 个微批），估出每个微批的算量，再决定次序。
+
+- `LocalBalancer`：每张卡把自己窗口里的微批从重到轻排。各卡同时开窗，于是第 $$k$$ 步大家都在跑各自第 $$k$$ 重的那个。没有通信；
+- `GlobalBalancer`：先 all-gather 各卡各微批的算量，把整个窗口的微批放在一起从重到轻排，每 $$N$$ 个（$$N$$ 是 DP 大小）归同一步，再把要换卡的微批点对点发过去。
+
+2 张卡、窗口 4 个微批，格子里的数是算量（取自 torchtitan 源码注释的例子）：
+
+![同样 8 个微批在三种次序下的步时间：按装包次序 23，LocalBalancer 20，GlobalBalancer 16](/img/in-post/variable-length-samples-bucketing-and-packing-balancers.svg)
+
+**说明**：
+
+1. **按装包次序**：第 2 步 rank 0 跑 8、rank 1 跑 1，rank 1 空等 7。四步合计 $$9 + 2 + 8 + 4 = 23$$。
+2. **`LocalBalancer`**：rank 0 排成 9、8、2、1，rank 1 排成 4、3、2、1，合计 20。9 和 8 都在 rank 0 手里，重排消不掉这两步的等待。
+3. **`GlobalBalancer`**：8 搬到 rank 1、3 搬到 rank 0，第 0 步变成 9 对 8，合计 16。总算量 30 由两张卡平分是 15，已经接近下限。
+
+用之前要知道四件事：
+
+- **默认关**：在数据加载器配置里写 `balancer=GlobalBalancer.Config()` 才生效；
+- **默认的算量不含视觉 patch**：`cost_fn` 默认取各段长度的平方和 $$\sum_i s_i^2$$。VLM 要换成自己的函数，把第 1 节公式里的 $$V(P_j)$$ 加进去；
+- **搬的是整个微批**：图像张量也一起走 gloo。它在取数据的后台线程里做，与训练重叠；窗口越大，占的主机内存越多；
+- **只对「每个微批都同步一次」的训练有用**：torchtitan 的 FSDP 默认如此。流水线并行，或者把梯度同步推迟到一步末尾时，要均衡的是每张卡一步的总算量，窗口内重排帮不上。第 2 节的例子（每卡 4 个 micro-batch 之后才 all-reduce）属于后一种，要用方案一的 LPT。
+
+一条占满整包的长样本，两个均衡器都拆不开。
+
+### 6. 视频的同一问题
 
 Wan 的打包也只看 token 数。43,008 容量的包里：
 
@@ -810,7 +844,7 @@ Table: Wan 两个 token 数相同的包的算量（按公式估算）
 
 **token 数完全相同，算量差 1.8 倍**，原因是视频那一段的 $$s^2$$。视频训练的步时间以分钟计，这个差别在 8 卡、64 卡上同样表现为快卡等慢卡。
 
-### 6. 练习：比较两种分配的各卡算量
+### 7. 练习：比较两种分配的各卡算量
 
 下面的脚本按第 1 节的公式估算每包算量，生成一份图文混合的样本分布，先在每个「卡」本地用 FFD 按 token 数装包，再比较两种分配：按包的顺序轮流分给各卡（只看 token），与按算量的 LPT。只需要 Python 标准库，可以在任何机器上跑。
 
@@ -904,20 +938,21 @@ if __name__ == "__main__":
 
 可以改的地方：把 `make_sample` 里纯文本的比例从 0.5 改成 0.9 或 0.1，看空等比例怎样变；把 `pack_cost` 换成只算 token 数，确认 LPT 退化成和按顺序分配差不多；把 `vit_fwd` 的 `3 *` 改成冻结视觉编码器时的写法（视觉部分只乘 1），看不均缩小多少。
 
-### 7. 小结
+### 8. 小结
 
 1. 一包的算量 = 语言模型的线性项（随 token 数）+ 语言模型的 attention（随 $$\sum_i s_i^2$$）+ 视觉编码器（随各图 patch 数与其平方）。token 数相同的包，算量可以差 1.35 倍（VLM）到 1.8 倍（视频）。
 2. 8 卡每卡 4 包时，按 token 数分配比按算量分配多花 15% 的步时间。
-3. Megatron-Bridge v0.7.1 的打包都按 token 数，Energon 打包不跨卡；FLOPs 统计已经有算量的全部输入。按算量均衡的两个方案：分包时按算量 LPT（跨卡、要通信），或装包时把算量当约束（本地、只能统计均衡）。
+3. Megatron-Bridge v0.8.0 的打包都按 token 数，Energon 打包不跨卡；FLOPs 统计已经有算量的全部输入。按算量均衡的两个方案：分包时按算量 LPT（跨卡、要通信），或装包时把算量当约束（本地、只能统计均衡）。
+4. torchtitan 有两个现成的均衡器：`LocalBalancer` 只重排本卡窗口、不通信；`GlobalBalancer` 跨卡排好再搬微批。默认都关，默认的算量不含视觉 patch。
 
 ## 八、三个框架的对照
 
-| 环节 | torchtitan v0.3.0（FLUX） | Megatron-Bridge v0.7.1 | diffusers v0.40.0 |
+| 环节 | torchtitan v0.5.0（FLUX） | Megatron-Bridge v0.8.0 | diffusers v0.44.0 |
 |---|---|---|---|
 | 形状处理 | 统一裁成 256² 方块，短边不足的丢掉 | Qwen3-VL：原始分辨率（`min_pixels` 到 `max_pixels`）<br/>Wan：离线缩放，保持宽高比<br/>FLUX：保持宽高比，`micro_batch_size = 1` | 宽高比分桶（`generate_aspect_ratio_buckets`、`BucketBatchSampler`），部分 DreamBooth / LoRA 脚本 |
 | 打包 | 无 | Energon 在线打包（Qwen3-VL、Wan），FFD；Wan 必须打包 | 无 |
-| 样本边界 | 无需（每个样本一条） | THD + `PackedSeqParams`；视觉塔按帧一套；Wan 的 self / cross 两套 | 无需 |
-| 各卡均衡 | 天然等量 | 按 token 数装包，不跨卡；Megatron-Core 的 `dp_balanced` 按 token 跨卡，但不接 Energon | 同一分辨率档内近似等量 |
+| 样本边界 | 每个样本一段，各段等长 | THD + `PackedSeqParams`；视觉塔按帧一套；Wan 的 self / cross 两套 | 无需 |
+| 各卡均衡 | 天然等量；打包的 token 模型可开 `LocalBalancer` / `GlobalBalancer`，按算量均衡 | 按 token 数装包，不跨卡；Megatron-Core 的 `dp_balanced` 按 token 跨卡，但不接 Energon | 同一分辨率档内近似等量 |
 | 主要代价 | 构图与数据 | 缓冲区内存、一包一个时间步、算量不均 | 冷门桶凑不满，数据集要能先过一遍 |
 
 Table: 变长样本在三个框架里的处理
@@ -929,7 +964,7 @@ Table: 变长样本在三个框架里的处理
 3. **分桶**（diffusers）：11 个等像素预算的宽高比桶，token 数相差不到 1.2%，所以各卡拿到不同的桶也近似等量；跨分辨率档、跨时长档时不再等量。桶数乘以 batch 大小是缓冲区大小，视频分桶时它是内存瓶颈。
 4. **打包**（Megatron-Bridge 的 Qwen3-VL 与 Wan）：Energon 在每个数据加载进程里攒 `packing_buffer_size` 个样本，FFD 装箱，一箱拼成一条 THD 序列，`micro_batch_size = 1`、loss 按 token 平均。Wan 一包只采一个时间步。
 5. **样本边界**：`cu_seqlens` 与 `cu_seqlens_padded` 两套前缀和，`position_ids` 每段从 0 数，每段最后一个 label 是 -100；视觉编码器按帧另有一套；Wan 的 cross-attention 的 Q、K 用两套不同的边界。变长 attention 的算量是 $$\sum_i s_i^2$$。
-6. **均衡要按算量**：token 数相同的两包，VLM 差 1.35 倍、视频差 1.8 倍；8 卡每卡 4 包时，按 token 数分配多花 15% 的步时间。现有打包都按 token 数，按算量均衡要么在分包时用 LPT，要么在装包时把算量当约束。
+6. **均衡要按算量**：token 数相同的两包，VLM 差 1.35 倍、视频差 1.8 倍；8 卡每卡 4 包时，按 token 数分配多花 15% 的步时间。Megatron-Bridge 的打包都按 token 数。按算量均衡，要么在分包时用 LPT，要么在装包时把算量当约束；torchtitan 的 `GlobalBalancer` 在窗口内按算量排序、跨卡搬微批，是现成的实现。
 
 ## 十、自测
 
@@ -969,7 +1004,7 @@ Table: 变长样本在三个框架里的处理
    约 253.0 与 187.8 TFLOPs，前者是后者的 1.35 倍。差额约 65 TFLOPs：视觉编码器的前向加反向约 $$3 \times 17.4 = 52$$ TFLOPs；语言模型 attention 的差约 13 TFLOPs（$$4096^2$$ 对 $$8 \times 512^2$$，因果 attention 前向差 4.3 TFLOPs，乘 3）。线性层部分两者相同。
    </details>
 
-[^q0]: 按 token 数打包时，一条 4096-token 的序列可以装一个带三张 1024² 图的样本（3,072 个图像 token 加文字），也可以装 8 个 512-token 的纯文本对话。前者的视觉编码器要处理 12,288 个 patch，前向约 17.4 TFLOPs、全量训练约 52 TFLOPs，后者为零；语言模型的线性层两者相同，attention 因为前者是一个长样本（$$\sum_i s_i^2 = 4096^2$$）、后者是 8 个短样本（$$8 \times 512^2$$），前者还多约 13 TFLOPs。合计训练算量约 253.0 对 187.8 TFLOPs，差 1.35 倍。8 卡每卡 4 包、图像包与文本包各半时，按 token 数分配可能让一张卡分到 4 个图像包、另一张 1 个，最慢的卡比按算量分配多花 15% 的时间，所有卡在梯度 all-reduce 处等它。让各卡一样忙要按算量而不是 token 数：装包仍按 token 数（它决定显存），再按每包估算的算量（token 数、各段长度的平方和、各图的 patch 数）用 LPT 把包分给各卡，或在装包时把算量也当约束。Megatron-Bridge v0.7.1 的 Energon 打包只看 token 数、不跨卡。详见[第七章](#七按算量而不是按-token-数均衡各卡)。
+[^q0]: 按 token 数打包时，一条 4096-token 的序列可以装一个带三张 1024² 图的样本（3,072 个图像 token 加文字），也可以装 8 个 512-token 的纯文本对话。前者的视觉编码器要处理 12,288 个 patch，前向约 17.4 TFLOPs、全量训练约 52 TFLOPs，后者为零；语言模型的线性层两者相同，attention 因为前者是一个长样本（$$\sum_i s_i^2 = 4096^2$$）、后者是 8 个短样本（$$8 \times 512^2$$），前者还多约 13 TFLOPs。合计训练算量约 253.0 对 187.8 TFLOPs，差 1.35 倍。8 卡每卡 4 包、图像包与文本包各半时，按 token 数分配可能让一张卡分到 4 个图像包、另一张 1 个，最慢的卡比按算量分配多花 15% 的时间，所有卡在梯度 all-reduce 处等它。让各卡一样忙要按算量而不是 token 数：装包仍按 token 数（它决定显存），再按每包估算的算量（token 数、各段长度的平方和、各图的 patch 数）用 LPT 把包分给各卡，或在装包时把算量也当约束。Megatron-Bridge v0.8.0 的 Energon 打包只看 token 数、不跨卡；torchtitan 的 `GlobalBalancer` 能跨卡按算量均衡，但默认的算量只算 attention、不含视觉 patch。详见[第七章](#七按算量而不是按-token-数均衡各卡)。
 
 [^q1]: torchtitan 的 FLUX 把短边缩到 256、长边随机裁出 256²，256 个 token；diffusers 的分桶（`resolution=1024`）把它放进 16:9 的桶 768×1360，4,080 个 token；Qwen3-VL 的处理器按默认上限把它缩到 1088×1920，2,040 个 token（Megatron-Bridge 的默认 `max_pixels` 下是 736×1312、943 个）。不分桶、统一裁方块的代价有三项：1920×1080 的图只剩 56% 的宽度，构图与文本描述可能对不上；模型只见过方图，生成其他宽高比要外推；短边不足 256 的图整条丢掉。换来的是规整的张量与各卡完全等量的负载。详见[第二章](#二形状不齐从哪来三类样本的-token-数与算量)与[第三章](#三统一裁成方块torchtitan-flux-的做法与代价)。
 

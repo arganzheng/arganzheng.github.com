@@ -5,10 +5,10 @@ title: "RL 后训练基础设施（01）：一步 RL 的结构——作业流与
 subtitle: "Anatomy of an RL Step: Job Flow and Programming Model"
 tags: [RL, verl, vLLM, GRPO, Distributed Training, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 verl v0.9.0（2026-08-14）、AReaL v2.1.0（2026-08-25）、OpenRLHF v0.11.0（2026-08-13）、TRL v1.10.0（2026-08-13）发布于本文日期之后。
+> **更新 @2026-12-29**：源码引用以 verl v0.10.0 为准，对照的框架是 slime v0.4.0、AReaL v2.1.2、OpenRLHF v0.12.0、NeMo RL v0.8.0、TRL v1.21.0，都发布于本文日期之后。verl 从这一版起只有一个 trainer（`verl/trainer/ppo/v1/`），`trainer.use_v1` 不再起作用。
 
 在线 RL 后训练（PPO、GRPO 及其一族）的一步要做三件事：用当前策略生成回答，给回答打分，用打过分的回答更新策略。放到系统里，这是**三个形态不同的作业加两次同步**——生成是 serving 作业、打分是一次或几次前向（或一个外部服务）、训练是常规的分布式训练步；两次同步是样本从推理引擎进训练器、新权重从训练器回推理引擎。本系列后面每一篇讨论的，都是这五样东西中的某一样，或者它们怎样放到同一组 GPU 上。
 
@@ -22,7 +22,7 @@ updated: 2026-12-11
 - 同步 ①：token id 与采样时的 $$\log \pi_{old}$$（每个 token 的对数概率，[第一章第 2 节](#2-符号与三份-logprob)解释）来自推理引擎，reward 来自打分，合计几百 MB 到几 GB。
 - 同步 ②：训练器的 fp32 参数原样发出，推理引擎写入时转成 bf16，线上 $$4N$$ 字节。
 
-这一篇分两部分。**作业流**与实现无关：三个作业与两次同步各在什么时候发生、谁等谁，一步里产生哪些东西、各活多久，三个作业对 GPU 的用法为什么互斥。**编程模型**是把作业流写成程序的方式：谁决定下一步做什么（控制面），张量走哪条路（数据面），以及主流框架怎样把两者一步步分开，以 verl 为主。每一段要多少 FLOP、字节和秒，在[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)里算。源码引用以 verl v0.9.0 为准。
+这一篇分两部分。**作业流**与实现无关：三个作业与两次同步各在什么时候发生、谁等谁，一步里产生哪些东西、各活多久，三个作业对 GPU 的用法为什么互斥。**编程模型**是把作业流写成程序的方式：谁决定下一步做什么（控制面），张量走哪条路（数据面），以及主流框架怎样把两者一步步分开，以 verl 为主。每一段要多少 FLOP、字节和秒，在[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)里算。源码引用以 verl v0.10.0 为准。
 
 本篇的核心问题：
 
@@ -227,9 +227,9 @@ Table: 生成、前向与训练三个作业的特征对照
 %% 图：编程模型的四个阶段：控制面与数据面逐步分离
 flowchart TB
     S1["<b>① 多控制器</b><br/>• 控制：每个 rank 各跑一份作业流<br/>• 样本：rank 之间集合通信<br/>• 权重：同一进程里换布局<br/>• DeepSpeed-Chat、TRL"]
-    S2["<b>② 单控制器</b><br/>• 控制：集中到 driver<br/>• 样本：随调用经过 driver<br/>• 权重：worker 组之间直连<br/>• verl 旧 trainer、OpenRLHF、NeMo RL"]
-    S3["<b>③ 样本离开 driver</b><br/>• 调用里只传键或引用<br/>• 张量留在产生它的进程<br/>• verl v1、slime、AReaL"]
-    S4["<b>④ 生成离开逐步驱动</b><br/>• 推理服务常驻，样本进缓冲<br/>• driver 只管版本与取样<br/>• verl 异步模式、AReaL"]
+    S2["<b>② 单控制器</b><br/>• 控制：集中到 driver<br/>• 样本：随调用经过 driver<br/>• 权重：worker 组之间直连<br/>• OpenRLHF、NeMo RL（默认配置）"]
+    S3["<b>③ 样本离开 driver</b><br/>• 调用里只传键或引用<br/>• 张量留在产生它的进程<br/>• verl、slime、AReaL"]
+    S4["<b>④ 生成离开逐步驱动</b><br/>• 推理服务常驻，样本进缓冲<br/>• driver 只管版本与取样<br/>• verl 异步模式、AReaL、slime 全异步"]
     S1 -- "三处问题" --> S2
     S2 -- "代价一：数据经过 driver" --> S3
     S3 -- "代价二：每次调用是同步点" --> S4
@@ -277,7 +277,7 @@ DeepSpeed-Chat 的第三阶段（`training/step3_rlhf_finetuning/main.py`）在�
 
 Table: 多控制器写一步 RL 的三处问题
 
-多控制器并没有退出。TRL v1.10.0 的 `GRPOTrainer` 仍是这种写法：经 accelerate 每卡一个进程，默认 `vllm_mode="colocate"`，vLLM 就在训练进程里；`"server"` 模式下，rank 0 用 `gather_object` 收齐各 rank 的 prompt，请求独立的 vLLM server，再用 `broadcast_object_list` 把结果发回各 rank（`trl/generation/vllm_generation.py`）。单机几张卡、只训练 actor 一个模型时，这种写法没有中心进程，启动最简单。DeepSpeed-Chat 的 RLHF 代码在 2025 年 7 月以后没有再更新。
+多控制器并没有退出。TRL v1.21.0 的 `GRPOTrainer` 仍是这种写法：经 accelerate 每卡一个进程，默认 `vllm_mode="colocate"`，vLLM 就在训练进程里；`"server"` 模式下，rank 0 用 `gather_object` 收齐各 rank 的 prompt，请求独立的 vLLM server，再用 `broadcast_object_list` 把结果发回各 rank（`trl/generation/vllm_generation.py`）。单机几张卡、只训练 actor 一个模型时，这种写法没有中心进程，启动最简单。DeepSpeed-Chat 的 RLHF 代码在 2025 年 7 月以后没有加过功能。
 
 ### 2. 单控制器：控制面集中到 driver
 
@@ -329,7 +329,7 @@ flowchart TB
 
 **说明**：
 
-- **控制器**只写算法：verl v0.9 的 v1 trainer 里，`PPOTrainer.step()` 先用 `_add_batch_to_generate()` 把一批 prompt 提交给推理服务，再调 `_step_once()`：`replay_buffer.sample → reward（没有独立奖励 worker 时）→ _balance_batch → old_log_prob → ref_log_prob → values → advantage → update_critic → update_actor`，ref、values、critic 三步视配置而有无，advantage 在 driver 上算，其余每一步是对某个 worker 组的一次调用。这十来行三种 trainer 模式**共享这一份**；权重同步 `update_weights` 在 `on_step_end` 钩子里，随模式不同。
+- **控制器**只写算法：verl v0.10.0 的入口 `verl/trainer/main_ppo.py` 起一个 Ray actor `TaskRunnerV1` 当 driver，按 `trainer.v1.trainer_mode` 选出 `PPOTrainer` 的一个子类，主循环在 `PPOTrainer.fit()`。每一步的 `PPOTrainer.step()` 先用 `prepare_step()` 把一批 prompt 提交给推理服务，再调 `_step_once()`：`replay_buffer.sample → reward（没有独立奖励 worker 时）→ _balance_batch → old_log_prob → ref_log_prob → values → advantage → update_critic → update_actor`，ref、values、critic 三步视配置而有无，advantage 在 driver 上算，其余每一步是对某个 worker 组的一次调用。这十来行三种 trainer 模式**共享这一份**；权重同步 `update_weights` 在 `on_step_end` 钩子里，随模式不同。
 - **worker 组**（`RayWorkerGroup`）是一组 Ray actor，每个 actor 是一个 GPU 进程；组内按 SPMD 跑 FSDP / Megatron 或推理引擎。控制器对组的一次调用被 `@register(dispatch_mode=...)` 装饰器展开：`ONE_TO_ALL` 把同一份参数广播给全组（比如"更新权重"），`make_nd_compute_dataproto_dispatch_fn(mesh_name="actor")` 按 actor 的 device mesh 把一个 batch 按数据并行切给各 rank 再收回来（比如"算这批的 logprob"，同一个 TP 组的 rank 拿同一份）；只在 rank 0 上执行另用 `execute_mode=Execute.RANK_ZERO` 声明。算法代码不知道组里有几张卡、什么并行。
 - **资源池**（`RayResourcePool`，底下是 Ray placement group）决定 worker 组落在哪些 GPU 上。**共置**就是几个角色映射到同一个资源池——verl 用 `create_colocated_worker_cls` 把 actor、rollout、ref 合成一个 worker 类放进同一组进程；**分离**就是给 rollout 单开一个池。三种形态的差别全部在这一层，[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)从这里接着讲。
 
@@ -391,16 +391,17 @@ flowchart TB
 
 | 角色 | 做什么 | 默认组 | 共置 / 分离 |
 |---|---|---|---|
-| ActorRolloutRef | actor 训练 + rollout 引擎 + ref | 同一个 hybrid worker | 共置：三者一组进程 |
+| ActorRolloutRef | actor 训练 + rollout 引擎 + ref | 同一个 hybrid worker | 共置：三者一组进程（`sync`、`colocate_async`） |
+| Actor | 只训练 actor；有 ref 时 ref 是单独的 RefPolicy 角色 | 训练池 | separate_async 的默认：训练卡上不建推理副本 |
 | Critic | 价值模型（PPO） | 独立 worker 组 | 与 actor 同池 |
 | RewardModel | 奖励模型（若有） | 独立池或共置 | separate_async 下必须独立池 |
 | Rollout（standalone） | 分离形态的推理实例 | 独立池，rollout.nnodes 指定 | 分离 / 异步 |
 
 Table: verl 的角色与默认所在的组
 
-`ActorRolloutRef` 是共置形态的具体形状：**一个进程里既有 FSDP 的 actor、又有 vLLM 引擎、还有 ref 模型**，三者轮流占显存，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)讲这一块显存怎么换手。分离形态多出的是独立池上的 standalone rollout 实例，通过 checkpoint engine 跨机接收权重，这是[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)的内容。
+`ActorRolloutRef` 是共置形态的具体形状：**一个进程里既有 FSDP 的 actor、又有 vLLM 引擎、还有 ref 模型**，三者轮流占显存，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)讲这一块显存怎么换手。分离形态的生成交给独立池上的 standalone rollout 实例，通过 checkpoint engine 跨机接收权重，这是[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)的内容。
 
-**这一阶段的数据面**：控制集中之后，样本还跟着调用走。verl 的旧 trainer（v0.9.0 里用 `trainer.use_v1=false` 选中）每次调用把整批 `DataProto`（底下是 `TensorDict`）作为参数切给各 rank，返回值收回 driver 再拼起来。8B 推理场景下，一步里约 14 GB 经过 driver。OpenRLHF v0.11.0 和 NeMo RL v0.7.0 的样本也经过控制器：前者把各组前向的结果 `ray.get` 回控制器，后者在控制器上切好数据再逐份 `ray.put`。NeMo RL 的设计文档写明，数据要么经过单控制器，要么走控制器建立的通信（NCCL 集合通信、多进程队列）。
+**这一阶段的数据面**：控制集中之后，样本还跟着调用走。最直接的写法是每次调用把整批样本作为参数切给各 rank，返回值收回 driver 再拼起来。按 8B 推理场景估算，一步里约 14 GB 经过 driver。OpenRLHF v0.12.0 和 NeMo RL v0.8.0 的默认配置都是这样：前者把各组前向的结果 `ray.get` 回控制器，后者在控制器上切好数据再逐份 `ray.put`。NeMo RL 的设计文档写明，数据要么经过单控制器，要么走控制器建立的通信（NCCL 集合通信、多进程队列）。
 
 这一阶段的写法有两个代价，后两步演进各拆掉一个：
 
@@ -421,17 +422,18 @@ NVIDIA 的两代框架正好跨过 ① 到 ②：NeMo-Aligner（v0.7.0）的 PPO
 
 | 框架 | 调用里传什么 | 张量在哪 | 何时做到 |
 |---|---|---|---|
-| verl | `KVBatchMeta`：键与标签 | TransferQueue 的存储单元，读写走 ZMQ | v0.8.0 引入带 TransferQueue 的 sync trainer，v0.9.0 的 V1 trainer 设为默认 |
-| slime | `ObjectRef` | `RolloutManager` 按数据并行切好后 `ray.put` 进 Ray 对象存储 | v0.3.0 已是这样 |
+| verl | `KVBatchMeta`：键与标签 | TransferQueue 的存储单元，读写走 ZMQ | v0.8.0 引入带 TransferQueue 的 sync trainer，v0.9.0 设为默认，v0.10.0 起是唯一的 trainer |
+| slime | `ObjectRef` | `RolloutManager` 按数据并行切好后 `ray.put` 进 Ray 对象存储；v0.4.0 可用 `--rollout-data-transport straw` 改放共享文件系统 | v0.3.0 已是这样 |
 | AReaL | `RTensor`：分片的元数据 | 产生它的 worker 上，用时经 HTTP 取 | v0.5.0 改为单控制器，v0.5.1 加入 `RTensor` |
 
 Table: 样本离开 driver 的三种做法
 
 **说明**：
 
-- verl v0.8.0 的发布说明把这一步写作 "decouple control flow and data flow in the single controller"。v1 里模型的输入一次也不经过 driver；driver 仍读回算优势和指标要用的结果列，一步约 6 GB，旧 trainer 是约 14 GB。逐个调用的字节账在[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html#三张量不随调用走transferqueue)。
+- verl v0.8.0 的发布说明把这一步写作 "decouple control flow and data flow in the single controller"。driver 不再替 worker 转手模型的输入；它仍读回、写回算优势和指标要用的列，一步约 8 GB，样本随调用走则约 14 GB（都是估算）。逐个调用的字节账在[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html#三张量不随调用走transferqueue)。
 - AReaL 的顺序是先集中控制、紧接着拿掉数据：v0.5.0 引入单控制器，下一个版本就加了 `RTensor`；v1.0.0 的发布说明写明从原来的 SPMD 架构转到单控制器。
-- 这一步之后，模型的输入不再经过 driver；driver 读回的结果列仍随批大小增长，所以 verl v1 的 driver 不是完全不碰张量，只是不再替 worker 转手。
+- NeMo RL v0.8.0 也带了一条 TransferQueue 通路（`nemo_rl/data_plane/`），`data_plane.enabled` 默认 `false`；打开后同步训练换成 `grpo_train_sync`，样本张量不再经过 driver。
+- 这一步之后，模型的输入不再经过 driver；driver 读回的结果列仍随批大小增长，所以 verl 的 driver 不是完全不碰张量，只是不再替 worker 转手。
 
 ### 4. 数据面分离之二：生成离开逐步驱动
 
@@ -439,11 +441,11 @@ Table: 样本离开 driver 的三种做法
 
 | 框架 | 生成怎样离开逐步驱动 |
 |---|---|
-| verl | v0.5.0 引入 AgentLoop 与基于 server 的异步 rollout，v0.7.0 起 rollout 默认是 server 模式；v0.9.0 的 `sync`、`colocate_async`、`separate_async` 共用一份 `PPOTrainer._step_once`，等待挪到 `ReplayBuffer.sample` |
+| verl | v0.5.0 引入 AgentLoop 与基于 server 的异步 rollout，v0.7.0 起 rollout 默认是 server 模式；`sync`、`colocate_async`、`separate_async` 三种模式共用一份 `PPOTrainer._step_once`，等待挪到 `ReplayBuffer.sample` |
 | AReaL | 默认就是异步：`RolloutController` 不断派发任务，派发时按版本落后量放行 |
 | OpenRLHF | `PPOTrainerAsync`：生成与训练是两个 Ray actor（`GenerateSamplesActor`、`TrainingActor`），经 Ray 的 `Queue` 交接 |
-| NeMo RL | `async_grpo_train`：轨迹收集器把轨迹放进 replay buffer（`nemo_rl/algorithms/async_utils/`），`max_trajectory_age_steps` 限制能用多旧的轨迹 |
-| slime | `train_async.py`：driver 在训练第 $$t$$ 步之前先发出第 $$t+1$$ 步的 `generate`，生成与训练重叠一步，但仍由 driver 逐步发起 |
+| NeMo RL | `async_grpo_train`：轨迹收集器把轨迹放进 replay buffer（`nemo_rl/algorithms/async_utils/`），`max_trajectory_age_steps` 限制能用多旧的轨迹。v0.8.0 另有 beta 的 Single Controller（`examples/run_grpo_single_controller.py`），rollout 与训练两个循环同时跑，经 TransferQueue 交接 |
+| slime | 仍用 `train.py`，把 `--rollout-function-path` 换成 `slime.rollout.fully_async_rollout.generate_rollout_fully_async`：后台 worker 跨步保持固定数量的在飞生成，driver 每步的 `generate` 只从完成队列里取够 `rollout_batch_size` 组 |
 
 Table: 生成离开逐步驱动的几种做法
 
@@ -456,20 +458,20 @@ Table: 生成离开逐步驱动的几种做法
 
 | 框架 | 控制 | 一步几次调用 | 样本 | 权重 | 生成 |
 |---|---|---|---|---|---|
-| TRL v1.10.0 | 每个 rank（多控制器） | — | 集合通信：rank 0 收齐再广播 | 同进程或发给 vLLM server | 每步由训练循环发起 |
-| verl v0.9.0 | driver | 每段一次 | v1：只传键（旧 trainer 经过 driver） | worker 组之间直连 | server 模式；两种异步模式 |
-| slime v0.3.0 | driver | 三次：生成、训练、同步权重 | 只传 `ObjectRef` | worker 组之间直连 | driver 逐步发起，可提前一步 |
-| AReaL v2.1.0 | driver | 每段一次，经 HTTP `/call` | 只传 `RTensor` | worker 组之间直连 | 默认异步 |
-| OpenRLHF v0.11.0 | 一个 Ray actor | 按段：生成、前向、训练、同步权重 | 经过控制器 | NCCL 广播到 vLLM | 同步，或 `PPOTrainerAsync` |
-| NeMo RL v0.7.0 | driver | 按段 | 经过控制器 | worker 组之间直连 | 同步，或 `async_grpo_train` |
+| TRL v1.21.0 | 每个 rank（多控制器） | — | 集合通信：rank 0 收齐再广播 | 同进程或发给 vLLM server | 每步由训练循环发起 |
+| verl v0.10.0 | driver | 每段一次 | 只传键 | worker 组之间直连 | server 模式；两种异步模式 |
+| slime v0.4.0 | driver | 三次：生成、训练、同步权重 | 只传 `ObjectRef` | worker 组之间直连 | 同步，或 `fully_async_rollout` |
+| AReaL v2.1.2 | driver | 每段一次，经 HTTP `/call` | 只传 `RTensor` | worker 组之间直连 | 默认异步 |
+| OpenRLHF v0.12.0 | 一个 Ray actor | 按段：生成、前向、训练、同步权重 | 经过控制器 | NCCL 发到 vLLM，同卡时走 CUDA IPC | 同步，或 `PPOTrainerAsync` |
+| NeMo RL v0.8.0 | driver | 按段 | 默认经过控制器，可选 TransferQueue | worker 组之间直连 | 同步，或 `async_grpo_train` |
 
 Table: 主流框架在控制面与数据面分离上走到了哪一步
 
 **说明**：
 
 - **作业流写在哪**：verl 是 `PPOTrainer._step_once`，slime 是 `train.py` 的主循环，AReaL 是 `areal/trainer/rl_trainer.py` 的 `PPOTrainer.train`，OpenRLHF 是 `openrlhf/trainer/ppo_trainer.py` 里加了 `@ray.remote` 的 `PPOTrainer`，NeMo RL 是 `nemo_rl/algorithms/grpo.py` 的 `grpo_train`。
-- **调用切多细**：slime 一步只有 `generate`、`train`、`update_weights` 三次调用，ref / old logprob、优势、更新都在 Megatron actor 的 `train` 里，ref 靠在同一个模型上换权重来算。控制器因此最薄，代价是换算法要改 actor。verl、AReaL 每段一次调用，换算法改控制器，和第 2 节说的分层一致。AReaL 的 `TrainController` 只把切好的 batch 发给每个 DP 组的首 rank。
-- **共同方向**：除了 TRL 这类单机写法，各家都已是单控制器；verl、slime、AReaL 已把样本从 driver 上拿掉，OpenRLHF、NeMo RL 的样本还经过控制器；生成的逐步驱动，verl、AReaL、OpenRLHF、NeMo RL 都提供了异步的拆法。
+- **调用切多细**：slime 一步的主要调用是 `generate`、`train`、`update_weights` 三次，ref / old logprob、优势、更新都在 Megatron actor 的 `train` 里，ref 靠在同一个模型上换权重来算。控制器因此最薄，代价是换算法要改 actor。verl、AReaL 每段一次调用，换算法改控制器，和第 2 节说的分层一致。AReaL 的 `TrainController` 只把切好的 batch 发给每个 DP 组的首 rank。
+- **共同方向**：除了 TRL 这类单机写法，各家都已是单控制器；verl、slime、AReaL 已把样本从 driver 上拿掉，OpenRLHF 的样本还经过控制器，NeMo RL 默认也是；生成的逐步驱动，verl、AReaL、slime、OpenRLHF、NeMo RL 都提供了异步的拆法。
 - 权重同步、异步与后端绑定上的实现差别，见[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html#十对照slime-与-areal-在哪里分道)的对照一章。
 
 ## 四、本文小结
@@ -489,7 +491,7 @@ Table: 主流框架在控制面与数据面分离上走到了哪一步
 - **演进主线**：控制面与数据面逐步分离，分四个阶段：多控制器（每个 rank 既是控制面也是数据面）→ 单控制器（控制集中到 driver，样本仍随调用经过 driver）→ 样本离开 driver（调用里只传键或引用）→ 生成离开逐步驱动（推理服务常驻，样本进缓冲）。权重从单控制器起就在 worker 组之间直连。
 - **多控制器**：预训练的写法（DeepSpeed-Chat、TRL `GRPOTrainer`）放进 RL 有三处问题：资源绑死、布局切换写进同一份代码、改流程要改每个 rank 的代码。单机、只训 actor 时它仍最简单。
 - **单控制器**（HybridFlow）：作业流写在 driver 里，每个作业的分布式计算在各自的 worker 组里，资源池决定落在哪些卡上。换算法只改控制器，换并行配置只改 worker 组，换形态只改资源池映射。留下两个代价：数据经过 driver，每次调用是一个同步点。
-- **两步分离**：verl v0.8.0 起用 TransferQueue 让调用里只传键（v0.9.0 默认），slime 传 `ObjectRef`，AReaL 传 `RTensor`；server 模式与异步模式让生成不再由 driver 逐步驱动。OpenRLHF、NeMo RL 的样本还经过控制器。
+- **两步分离**：verl 用 TransferQueue 让调用里只传键，slime 传 `ObjectRef`，AReaL 传 `RTensor`；server 模式与异步模式让生成不再由 driver 逐步驱动。OpenRLHF 的样本还经过控制器，NeMo RL 默认也是。
 
 ### 2. verl 源码位置
 
@@ -498,9 +500,11 @@ Table: 主流框架在控制面与数据面分离上走到了哪一步
 | `@register`、分发与收集模式 | `verl/single_controller/base/decorator.py` |
 | worker 组的句柄、组方法的绑定 | `verl/single_controller/base/worker_group.py` |
 | 资源池、Ray 上的 worker 组、角色合并 | `verl/single_controller/ray/base.py`（`RayResourcePool`、`RayWorkerGroup`、`create_colocated_worker_cls`） |
+| 入口与 driver | `verl/trainer/main_ppo.py` 的 `TaskRunnerV1` |
+| 主循环 | `verl/trainer/ppo/v1/trainer_base.py` 的 `PPOTrainer.fit` |
 | 一步的控制流 | `verl/trainer/ppo/v1/trainer_base.py` 的 `PPOTrainer._step_once` |
 
-Table: 编程模型在 verl v0.9.0 里的位置
+Table: 编程模型在 verl v0.10.0 里的位置
 
 ### 3. 本篇涉及的算法侧结论
 
@@ -578,7 +582,7 @@ Table: 编程模型在 verl v0.9.0 里的位置
 
    <details markdown="1"><summary>答案</summary>
 
-   控制都已集中到一个进程（OpenRLHF 是一个 Ray actor，其余是 driver）。样本：verl v1 只传键（TransferQueue），slime 只传 `ObjectRef`，AReaL 只传 `RTensor`；OpenRLHF、NeMo RL 的样本仍经过控制器。权重都在 worker 组之间直连。生成：verl（server 模式加两种异步模式）、AReaL（默认异步）、OpenRLHF（`PPOTrainerAsync`）、NeMo RL（`async_grpo_train`）都能让生成离开逐步驱动；slime 的 `train_async.py` 只把下一步的生成提前一步，仍由 driver 逐步发起。
+   控制都已集中到一个进程（OpenRLHF 是一个 Ray actor，其余是 driver）。样本：verl 只传键（TransferQueue），slime 只传 `ObjectRef`，AReaL 只传 `RTensor`；OpenRLHF 的样本仍经过控制器，NeMo RL 默认也是，可选 TransferQueue。权重都在 worker 组之间直连。生成：verl（server 模式加两种异步模式）、AReaL（默认异步）、OpenRLHF（`PPOTrainerAsync`）、NeMo RL（`async_grpo_train`）、slime（`fully_async_rollout`）都能让生成离开逐步驱动。
 
    </details>
 
@@ -593,4 +597,4 @@ Table: 编程模型在 verl v0.9.0 里的位置
 [^q0]: 三个作业加两次同步，按时间是：t0 推理引擎持有 $$\theta_t$$，先 prefill 再 decode，直到最后一条回答结束；t1 样本交给打分（规则 / 验证器几乎不占时间，代码沙箱几十秒到几分钟，奖励模型是一次前向）；t2 样本与 reward 交给训练器（同步 ①），做参考前向、旧策略前向、优势和更新；t3 新权重发回推理引擎（同步 ②）。两道墙：t2 之前训练器无事可做，t3 之前推理引擎无事可做。详见[第二章第 3 节](#3-一步的时间线与两道墙)。
 [^q1]: 十样东西。只活一步的：prompt、回答 token、推理侧与重算的 $$\log \pi_{old}$$、$$\log \pi_{ref}$$、reward 与 advantage、新权重；活得更短的：在飞序列的 KV（一条写完即释放）、梯度（更新完即释放）；活整个作业的只有优化器状态。8B 推理场景下回答 token 几百 MB、每份 logprob 约 270 MB、新权重按 fp32 发是 32 GB，全部序列的 KV 约 8 TiB，放不下，所以必须分波。详见[第二章第 2 节](#2-一步里产生的东西谁产生谁消费活多久)。
 [^q2]: 三点不同。瓶颈：decode 受 HBM 带宽限制，训练受算力限制；显存主体：生成要尽量大的 KV 池，训练要放下 $$16N$$ 训练状态与激活；并行配置：推理引擎与训练器的分片布局不一样，所以同步 ② 不是简单的拷贝。共置、分离、异步是三种不同的应对。详见[第二章第 6 节](#6-三个作业为什么互斥)。
-[^q3]: 按演进看分四个阶段。多控制器：每个 rank 跑同一份脚本，既是控制面也是数据面，放进 RL 有资源绑死、布局切换写进同一份代码、改流程要改每个 rank 的代码三处问题。单控制器（HybridFlow）：作业流集中到 driver，worker 组内部仍是 SPMD，资源池决定落卡；代价是数据经过 driver、每次调用是一个同步点。之后两步把数据面分出去：样本离开 driver（verl v1 的 TransferQueue、slime 的 `ObjectRef`、AReaL 的 `RTensor`），生成离开逐步驱动（server 模式与异步）。详见[第三章](#三编程模型从多控制器到控制面与数据面分离)。
+[^q3]: 按演进看分四个阶段。多控制器：每个 rank 跑同一份脚本，既是控制面也是数据面，放进 RL 有资源绑死、布局切换写进同一份代码、改流程要改每个 rank 的代码三处问题。单控制器（HybridFlow）：作业流集中到 driver，worker 组内部仍是 SPMD，资源池决定落卡；代价是数据经过 driver、每次调用是一个同步点。之后两步把数据面分出去：样本离开 driver（verl 的 TransferQueue、slime 的 `ObjectRef`、AReaL 的 `RTensor`），生成离开逐步驱动（server 模式与异步）。详见[第三章](#三编程模型从多控制器到控制面与数据面分离)。

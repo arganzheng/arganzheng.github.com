@@ -6,10 +6,10 @@ subtitle: "Parallelizing Heterogeneous Models: VLMs and Video DiTs"
 date: 2026-08-28
 tags: [Multimodal, VLM, Diffusion, DiT, Video Generation, Training, torchtitan, Megatron, AI, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 torchtitan v0.3.0（2026-09-02）、Megatron-Bridge v0.7.1（2026-11-19）、Megatron-LM f95792a（2026-11-03）发布于本文日期之后。
+> **更新 @2026-12-29**：Megatron-Bridge 从 v0.7.1 更新到 v0.8.0，Megatron-LM f95792a 更新到 Megatron Core 0.21.0，torchtitan 从 v0.3.0 更新到 v0.5.0，PyTorch 从 v2.14.0 更新到 v2.16.0。视觉编码器单独一组卡多了 MegatronMIMO 这条路（第四章）；torchtitan 的 FLUX 在 CP 下改为模型自己 all-gather K/V（第七章）。
 
 LLM 训练的并行方式都建在一个整齐的模型上：Qwen3-8B 是 36 个一模一样的 Transformer 层，每个 micro-batch 是一条 4096 个 token 的序列，前向加反向约 201 TFLOPs，换哪条序列都一样。[流水线并行](# "tip: Pipeline Parallelism，PP：把模型按层切成几段放到不同的卡上，micro-batch 依次流过各段。")按层数均分，[上下文并行](# "tip: Context Parallelism，CP：把一条序列按 token 切到几张卡上，attention 时在卡间交换 K / V。")只在序列长到放不下时才开。[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)里的每一条结论都默认了这种整齐。
 
@@ -18,7 +18,7 @@ LLM 训练的并行方式都建在一个整齐的模型上：Qwen3-8B 是 36 个
 - [VLM](# "tip: Vision-Language Model，视觉语言模型：视觉编码器 + 投影层 + LLM。") 的 Qwen3-VL-8B 是 0.41B 的 [ViT](# "tip: Vision Transformer，把图像切成 patch 当 token 的 Transformer 视觉编码器。") 接 8.19B 的语言模型。ViT 只在模型的最前面，算量随样本里的图像数变：一条 4096 个 token 的样本装三张 1024² 的图，ViT 前向 17.4 TFLOPs；纯文本样本为零；
 - 视频 [DiT](# "tip: Diffusion Transformer，用 Transformer 做去噪网络的扩散模型主干。") 的 Wan2.1-14B 结构整齐，但一段 720p 81 帧的视频是 75,600 个 token，训练一个样本约 19.6 PFLOPs，不重算时激活 415 GiB，一个样本就放不进一张卡（[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)的账）。
 
-本文的例子：前半篇是 Megatron-Bridge v0.7.1 的 Qwen3-VL 配方（8B 稠密，30B-A3B 与 235B-A22B 两个 [MoE](# "tip: Mixture of Experts，混合专家：每层有很多个 FFN 专家，每个 token 只经过路由选中的几个。")），用 4 段流水线训 Qwen3-VL-8B，每个 micro-batch 是一条 4096 个 token、带 0 到 3 张 1024² 图的样本；后半篇是 Megatron-Bridge 的 Wan 配方与 torchtitan v0.3.0 的 FLUX。硬件按 H100 SXM（bf16 稠密峰值 989 TFLOPS），[MFU](# "tip: Model FLOPs Utilization，模型 FLOPs 利用率：实际有效 FLOPs ÷ 峰值 FLOPs。") 取 0.4。本文的核心问题是：
+本文的例子：前半篇是 Megatron-Bridge v0.8.0 的 Qwen3-VL 配方（8B 稠密，30B-A3B 与 235B-A22B 两个 [MoE](# "tip: Mixture of Experts，混合专家：每层有很多个 FFN 专家，每个 token 只经过路由选中的几个。")），用 4 段流水线训 Qwen3-VL-8B，每个 micro-batch 是一条 4096 个 token、带 0 到 3 张 1024² 图的样本；后半篇是 Megatron-Bridge 的 Wan 配方与 torchtitan v0.5.0 的 FLUX。硬件按 H100 SXM（bf16 稠密峰值 989 TFLOPS），[MFU](# "tip: Model FLOPs Utilization，模型 FLOPs 利用率：实际有效 FLOPs ÷ 峰值 FLOPs。") 取 0.4。本文的核心问题是：
 
 > **VLM 用 4 段流水线训练，视觉编码器放在第一段，一个 batch 里每个样本的图像数从 0 到 3 不等，流水线的气泡怎样变化？[^q0] 让视觉编码器离开关键路径有哪几种做法，各付出什么？[^q1] MoE 的 VLM 用专家并行时，专家与视觉编码器各放在哪张卡上？[^q2] 视频 DiT 的一条 75,600-token 样本，为什么要切序列而不是加流水线段？[^q3]**
 
@@ -145,7 +145,7 @@ Table: 三类负载对 LLM 切法三个前提的符合情况
 
 Megatron-Bridge 给每个流水线段建一份模型时，只告诉它两件事：自己是不是第一段（`pre_process`）、是不是最后一段（`post_process`）：
 
-```python title="src/megatron/bridge/models/model_provider.py：_create_model 按流水线段建模型（Megatron-Bridge v0.7.1，节选：不开虚拟流水线的分支）"
+```python title="src/megatron/bridge/models/model_provider.py：_create_model 按流水线段建模型（Megatron-Bridge v0.8.0，节选：不开虚拟流水线的分支）"
 pre_process = is_pp_first_stage(pp_group)
 post_process = is_pp_last_stage(pp_group)
 model = model_provider.provide(
@@ -156,12 +156,12 @@ model = model_provider.provide(
 
 Qwen3-VL 的模型类拿 `pre_process` 决定建不建视觉编码器：
 
-```python title="src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/model.py：Qwen3VLModel.__init__（Megatron-Bridge v0.7.1，节选）"
+```python title="src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/model.py：Qwen3VLModel.__init__（Megatron-Bridge v0.8.0，节选）"
 # !ref build +1
 if self.pre_process and self.add_encoder:
     ...
     megatron_vision_transformer_config = get_vision_model_config(
-        vision_transformer_config, megatron_config=language_transformer_config
+        vision_transformer_config, megatron_config=settings
     )
     # !ref nopp +1
     megatron_vision_transformer_config.pipeline_model_parallel_size = 1
@@ -318,11 +318,14 @@ Table: 两种训练方式下图像让一步变慢多少（按公式估算）
 
 语言模型的层不必均分。Megatron-Core 的 `num_layers_in_first_pipeline_stage` / `num_layers_in_last_pipeline_stage` 指定首末两段的层数，其余平分。Megatron-Bridge 的 Qwen3.5-VL 35B-A3B 配方（40 层，16 张 H100，流水线 2 段）就是这样做的：
 
-```python title="src/megatron/bridge/recipes/qwen_vl/h100/qwen35_vl.py：35B-A3B 的流水线切分（Megatron-Bridge v0.7.1，节选）"
+```python title="src/megatron/bridge/recipes/qwen_vl/h100/qwen35_vl.py：35B-A3B 的流水线切分（Megatron-Bridge v0.8.0，节选）"
 def _apply_qwen35_vl_35b_a3b_16gpu_h100_execution_config(cfg):
     cfg.model.pipeline_model_parallel_size = 2
-    cfg.model.num_layers_in_first_pipeline_stage = 17
-    cfg.model.num_layers_in_last_pipeline_stage = 23
+    ...
+    # Hybrid counts the attention/GDN and MLP positions separately for each HF block.
+    # !ref half +1
+    cfg.model.num_layers_in_first_pipeline_stage = 34
+    cfg.model.num_layers_in_last_pipeline_stage = 46
     ...
 
 def qwen35_vl_35b_a3b_pretrain_config():
@@ -331,14 +334,15 @@ def qwen35_vl_35b_a3b_pretrain_config():
     # The first pipeline stage also owns the vision encoder. Move one language
     # layer to the loss stage to retain activation headroom for variable-shape
     # DataComp images without checkpointing the complete MoE forward.
-    cfg.model.num_layers_in_first_pipeline_stage = 16
-    cfg.model.num_layers_in_last_pipeline_stage = 24
+    cfg.model.num_layers_in_first_pipeline_stage = 32
+    cfg.model.num_layers_in_last_pipeline_stage = 48
 ```
 
 **说明**：
 
-- 合成数据的执行配置已经是 17 / 23：第一段少 3 层，抵视觉编码器的算量；
-- 换成图像尺寸不固定的真实数据（DataComp）后再挪一层到最后一段，注释给的理由是第一段要给可变形状图像的激活留余量，也就是第三章第 4 节那张表；
+- [数字除以 2 就是层数](#half)：Qwen3.5 的语言模型混用两种 attention，Megatron-Core 用混合架构来建，把每层的 attention 与 MLP 各记一个位置，40 层记成 80 个；
+- 合成数据的执行配置是 34 / 46，即 17 / 23 层：第一段少 3 层，抵视觉编码器的算量；
+- 换成图像尺寸不固定的真实数据（DataComp）后是 32 / 48，即 16 / 24 层，再挪一层到最后一段。注释给的理由是第一段要给可变形状图像的激活留余量，也就是第三章第 4 节那张表；
 - 同一个配方还关掉了视觉编码器的 CUDA graph（`vision_cuda_graph_impl = "none"`），因为图像形状每步在变。
 
 它解决的是**均值**：Qwen3-VL-8B 的例子重切成 6 / 11 / 11 / 8 后，$$m = 32$$ 时一步从 6.53 s 降到 5.27 s。它不解决的有三样：
@@ -349,9 +353,9 @@ def qwen35_vl_35b_a3b_pretrain_config():
 
 ### 2. 方案二：视觉编码器单独一组卡
 
-Megatron-Bridge v0.7.1 的 Qwen3-VL provider 带一个 `DistTrainConfig`：把一部分卡专门跑视觉编码器，其余的卡跑语言模型，视觉编码器的输出经点对点通信送给语言模型的第一段：
+Megatron-Bridge v0.8.0 的 Qwen3-VL provider 带一个 `DistTrainConfig`：把一部分卡专门跑视觉编码器，其余的卡跑语言模型，视觉编码器的输出经点对点通信送给语言模型的第一段：
 
-```python title="src/megatron/bridge/models/qwen_vl/qwen3_vl_provider.py：DistTrainConfig（Megatron-Bridge v0.7.1）"
+```python title="src/megatron/bridge/models/qwen_vl/qwen3_vl_provider.py：DistTrainConfig（Megatron-Bridge v0.8.0）"
 @dataclass
 class DistTrainConfig:
     use_dist_train: bool = False
@@ -366,7 +370,7 @@ class DistTrainConfig:
 
 `_create_dist_train_pgs` 把 rank 0 到 `vision_world_size - 1` 划成视觉组、其余划成语言组，各建一套 TP / PP / DP 进程组，再用 `MultiModulePipelineCommunicator` 按拓扑 `vision_module → language_module` 连起来；训练循环用的是普通的非交错 1F1B。视觉组的 rank 在前向里只做一件事：
 
-```python title="src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/model.py：Qwen3VLModel.forward 的 DistTrain 分支（Megatron-Bridge v0.7.1，节选）"
+```python title="src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/model.py：Qwen3VLModel.forward 的 DistTrain 分支（Megatron-Bridge v0.8.0，节选）"
 if self.use_dist_train:
     if self.vision_model is not None:              # 视觉组的 rank
         # !ref chunk +5
@@ -380,10 +384,12 @@ if self.use_dist_train:
             hidden_states=vision_data,
             grid_thw=vision_grid_thw,
         )
-        # !ref pack +1
-        return pack_dist_train_vision_module_output(
-            vision_embeds, deepstack_feature_lists
+        # !ref pack +3
+        output_vision_module = pack_dist_train_vision_module_output(
+            vision_embeds,
+            deepstack_feature_lists,
         )
+        return output_vision_module
     else:                                          # 语言组第一段：直接用收到的
         vision_embeds = self.vision_embeds
         deepstack_feature_lists = self.deepstack_feature_lists
@@ -425,6 +431,23 @@ flowchart TB
 
 它的限制写在源码里：DistTrain 断言 CP 为 1（"currently, dist train does not support context parallelism for encoder"），配置检查里不支持 Energon 的在线打包（[《变长样本》](/variable-length-samples-bucketing-and-packing.html)讲的那种）。
 
+**同一个思路的另一条路：MegatronMIMO。**`DistTrainConfig` 只管 Qwen3-VL 的视觉与语言两组。Megatron-Bridge 还有一套更通用的 MegatronMIMO：每个模块各写一份并行配置，占一段连续的 rank，框架负责在模块之间传激活和梯度。v0.8.0 里 Qwen3-VL 的稠密与 MoE 模型都能这样训。官方文档给 30B-A3B 的布局是 5 张卡：
+
+| 模块 | TP | PP | CP | DP | EP | 起始 rank | 占的 rank |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `language` | 1 | 1 | 1 | 4 | 4 | 0 | 0–3 |
+| `images` | 1 | 1 | 1 | 1 | — | 4 | 4 |
+
+Table: MegatronMIMO 训 Qwen3-VL-30B-A3B 的一种布局（取自 v0.8.0 的示例文档）
+
+**说明**：
+
+- 一个模块占的卡数是 TP × PP × CP × DP；EP 是在语言模型的这些卡里再分组，不另外占卡，所以语言模型是 4 张；
+- 各模块的 rank 区间要首尾相接、铺满全部卡；两个模块的 DP 要能整除，这里是 4 和 1；视觉编码器必须是稠密的；
+- 第一段的第一个分块必须包含全部 deepstack 层（Qwen3-VL 是前 3 层），和第三章讲的约束一样；
+- 文档写明它仍在开发中：Energon 数据集与打包序列还列在待支持里，训练效果的对照只在 Qwen3.5-VL 27B 上做过。选它之前先查自己的模型在不在支持列表里。
+
+
 ### 3. 方案三：不用流水线并行
 
 没有流水线，就没有「第一段」。Megatron-Bridge 的几个 Qwen3-VL 配方本来就是这样：
@@ -436,7 +459,7 @@ flowchart TB
 | 30B-A3B SFT | 8 | EP 8 | 全量 |
 | 235B-A22B SFT | 32 | TP 4、EP 32 | 全量 |
 
-Table: Megatron-Bridge v0.7.1 不用流水线并行的 Qwen3-VL 配方（`recipes/qwen_vl/h100/qwen3_vl.py`）
+Table: Megatron-Bridge v0.8.0 不用流水线并行的 Qwen3-VL 配方（`recipes/qwen_vl/h100/qwen3_vl.py`）
 
 每张卡上都有完整的视觉编码器（或它的 TP 分片），每个 micro-batch 的图像在本卡编码。不均从「流水线里第一段比别的段重」变成「数据并行里有的卡分到的图像多」，后者是[《变长样本》](/variable-length-samples-bucketing-and-packing.html#七按算量而不是按-token-数均衡各卡)按算量打包要解决的问题：各卡只在梯度同步处等一次，而不是每个 micro-batch 都等。代价是模型要靠 TP、EP、FSDP 或分布式优化器放进每组卡，流水线省下的显存要别处出。
 
@@ -484,7 +507,7 @@ flowchart TB
 
 ### 1. 两个预训练配方
 
-Megatron-Bridge v0.7.1 的两个 MoE 预训练配方（都冻结语言模型与 ViT、只训 merger，序列 4096）：
+Megatron-Bridge v0.8.0 的两个 MoE 预训练配方（都冻结语言模型与 ViT、只训 merger，序列 4096）：
 
 | 配方 | 卡数 | TP | PP | CP | EP | 数据并行 | 语言模型 |
 |---|---:|---:|---:|---:|---:|---:|---|
@@ -497,7 +520,7 @@ Table: Qwen3-VL 两个 MoE 预训练配方的并行度（`recipes/qwen_vl/h100/q
 
 专家的切法还有一个配方里没写的维度：专家内部的张量并行度 [ETP](# "tip: Expert Tensor Parallelism，专家张量并行：一个专家自己的权重再按 TP 的方式切开。")。Megatron-Core 不设时让它等于 TP，Megatron-Bridge 改了这个默认：
 
-```python title="src/megatron/bridge/models/transformer_config.py：_set_moe_expert_tensor_parallel_default（Megatron-Bridge v0.7.1）"
+```python title="src/megatron/bridge/models/transformer_config.py：_set_moe_expert_tensor_parallel_default（Megatron-Bridge v0.8.0）"
 def _set_moe_expert_tensor_parallel_default(config: MCoreTransformerConfig) -> None:
     if config.expert_tensor_parallel_size is None and config.expert_model_parallel_size > 1:
         config.expert_tensor_parallel_size = 1
@@ -546,9 +569,9 @@ Table: Qwen3-VL-30B-A3B 第一阶段每段每个 micro-batch 的算量（24 / 24
 
 235B 的配方有两处要看源码才知道的事。
 
-**1、94 层不能平分成 16 段。**配方只设了 `pipeline_model_parallel_size = 16`，没有给首末两段指定层数，也没有开 embedding / loss 计入切分。Megatron-Core f95792a 的 `get_num_layers_to_build` 在这种情况下要求层数整除段数：
+**1、94 层不能平分成 16 段。**配方只设了 `pipeline_model_parallel_size = 16`，没有给首末两段指定层数，也没有开 embedding / loss 计入切分。Megatron-Core 0.21.0 的 `get_num_layers_to_build` 在这种情况下要求层数整除段数：
 
-```python title="megatron/core/transformer/transformer_block.py：get_num_layers_to_build 的均分分支（Megatron-LM f95792a，节选）"
+```python title="megatron/core/transformer/transformer_block.py：get_num_layers_to_build 的均分分支（Megatron Core 0.21.0，节选）"
 num_layers = config.num_layers
 if config.account_for_embedding_in_pipeline_split:
     num_layers += 1
@@ -561,7 +584,7 @@ assert (
 
 94 ÷ 16 不是整数。同样是 TP 4 × PP 16 × CP 2 × EP 8 的纯文本 Qwen3-235B-A22B 配方（`recipes/qwen/h100/qwen3_moe.py`）设了这两个开关：
 
-```python title="src/megatron/bridge/recipes/qwen/h100/qwen3_moe.py：235B-A22B 的流水线切分（Megatron-Bridge v0.7.1，节选）"
+```python title="src/megatron/bridge/recipes/qwen/h100/qwen3_moe.py：235B-A22B 的流水线切分（Megatron-Bridge v0.8.0，节选）"
 cfg.model.pipeline_model_parallel_size = 16
 ...
 # Pipeline split accounting
@@ -573,7 +596,7 @@ cfg.model.account_for_loss_in_pipeline_split = True
 
 **2、CP 2 时每个 CP rank 都编码全部图像。**`vision_dp_when_cp` 默认为假，这时视觉编码器不按 CP 切：同一个 micro-batch 的两个 CP rank 各自对全部图像跑一遍视觉编码器，拼好整条序列的词向量，再各取自己那一半 token。打开它，图像按个数分给 CP rank，各自编码后 all-gather：
 
-```python title="src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/model.py：Qwen3VLModel.forward 里 CP 下的视觉编码（Megatron-Bridge v0.7.1，节选）"
+```python title="src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/model.py：Qwen3VLModel.forward 里 CP 下的视觉编码（Megatron-Bridge v0.8.0，节选）"
 if cp_size > 1 and self.config.vision_dp_when_cp:
     # !ref split +6
     vision_data, vision_grid_thw, cp_img_num, images_padded = qwen3vl_cp_split(
@@ -697,7 +720,7 @@ LLM 的因果掩码让 token 只看自己之前的 token。顺序切成 4 块时
 
 双向 attention 里每个 Q 都看全部 K/V，**顺序切的每张卡都要算自己的 Q 对整条序列，天然相等**，不需要头尾配对。PyTorch 的环形 attention 把这件事写在每一步的分支里：
 
-```python title="torch/distributed/tensor/experimental/_context_parallel/_attention.py：_is_causal_behavior（PyTorch v2.14.0）"
+```python title="torch/distributed/tensor/experimental/_context_parallel/_attention.py：_is_causal_behavior（PyTorch v2.16.0）"
 def _is_causal_behavior(
     rank: int, world_size: int, i: int, is_causal: bool
 ) -> _CausalBehavior:
@@ -720,7 +743,7 @@ def _is_causal_behavior(
 
 - 第 $$i$$ 步用的是来自第 $$(\text{rank} - i) \bmod \text{CP}$$ 张卡的 K/V；
 - [双向时](#noncausal)每一步都整块算，每张卡做 CP 次同样大小的 attention；
-- [因果且不做负载均衡时](#skip)，来自后面卡的 K/V 整块跳过：第 0 张卡只算 1 次，最后一张卡算 CP 次。`_templated_ring_attention` 里还有一行 `if not is_causal and _cp_options.enable_load_balance: raise RuntimeError("Load balancing requires is_causal=True.")`：双向 attention 打开负载均衡直接报错。
+- [因果且不做负载均衡时](#skip)，来自后面卡的 K/V 整块跳过：第 0 张卡只算 1 次，最后一张卡算 CP 次。`_templated_ring_attention` 开头还有一处检查：双向 attention 打开负载均衡，直接报错 ``Load balancing requires `is_causal=True`.``
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 380}}}%%
@@ -745,21 +768,49 @@ flowchart TB
     DIAG --> M
 ```
 
-torchtitan 的 FLUX 训练正是按双向处理的：
+torchtitan 的 FLUX 训练正是按双向处理的。切分在 `FluxModel.preprocess_inputs` 里，加噪之后、进模型之前：
 
-```python title="torchtitan/models/flux/trainer.py：FluxTrainer.forward_backward_step 里的 CP 切分（torchtitan v0.3.0，节选）"
-if self.parallel_dims.cp_enabled:
-    from torchtitan.distributed.context_parallel import cp_shard
-
-    (latents, latent_pos_enc, t5_encodings, text_pos_enc, target), _ = cp_shard(
-        self.parallel_dims.get_mesh("cp"),
-        (latents, latent_pos_enc, t5_encodings, text_pos_enc, target),
-        None,  # No attention masks for Flux
-        load_balancer_type=None,
+```python title="torchtitan/models/flux/model.py：FluxModel.preprocess_inputs 里的 CP 切分（torchtitan v0.5.0，节选）"
+if parallelism_context.cp_enabled:
+    cp_inputs = {
+        "img": latents,
+        "img_ids": latent_pos_enc,
+        "txt": t5_encodings,
+        "txt_ids": text_pos_enc,
+        "target": target,
+    }
+    ...
+    cp_inputs = context_parallel.shard_tensors(
+        cp_inputs,
+        input_shardings=input_sharding,
+        # !ref perm
+        permutation=permutation,
     )
 ```
 
-`load_balancer_type=None` 让 `_context_parallel_shard` 把 `enable_load_balance` 设成假，序列按原顺序切成 CP 块；图像 latent 与 T5 文本嵌入各自沿序列切开。torchtitan 对 LLM 默认用的是 `"headtail"`（头尾配对）。
+attention 里不走环，而是先把 K/V 沿序列收齐，再算本卡的 Q：
+
+```python title="torchtitan/models/flux/layers.py：_prepare_flux_attention_inputs（torchtitan v0.5.0，节选）"
+cp_group = spmd_mesh_group(CP)
+if cp_group is not None:
+    k_BLHK, v_BLHV = (
+        # !ref gather +6
+        spmd.redistribute(
+            x_BLHD,
+            cp_group,
+            src=spmd.S(1),
+            dst=spmd.R,
+            backward_options={"op_dtype": x_BLHD.dtype},
+        )
+        for x_BLHD in (k_BLHK, v_BLHV)
+    )
+return _pack_attention_inputs(q_BLHK, k_BLHK, v_BLHV)
+```
+
+**说明**：
+
+- [`permutation`](#perm) 是负载均衡用的重排。FLUX 只允许 `None`，即按原顺序切成 CP 块，图像 latent 与 T5 文本嵌入各自沿序列切开；CP 大于 1 时配了 `context_parallel_load_balancer`，构造配置时就报错；
+- [收齐 K/V](#gather)：从「按序列维切开」（`S(1)`）变成「每卡一份」（`R`）。每张卡用自己那 1/CP 的 Q 对整条序列的 K/V 算一次 attention。总字节数和环形一样，但要等收齐了才能算，不能和计算重叠。
 
 ### 3. 打包之后按文档切
 
@@ -775,17 +826,15 @@ if self.parallel_dims.cp_enabled:
 
 Megatron-Bridge 的 Wan 走的就是按文档切：`thd_split_inputs_cp` 用 `cu_seqlens_q_padded` 调 Megatron-Core 的 `get_batch_on_this_cp_rank`，有 `cu_seqlens` 时进入按文档切的分支：
 
-```python title="megatron/core/utils.py：_get_batch_on_this_cp_rank_per_document_balancing（Megatron-LM f95792a，节选）"
+```python title="megatron/core/utils.py：_get_batch_on_this_cp_rank_per_document_balancing（Megatron Core 0.21.0，节选）"
 cu_seqlens_for_te = (
     batch["cu_seqlens_padded"]
     if batch["cu_seqlens_padded"] is not None
     else batch["cu_seqlens"]
 )[0]
+...
 index = tex.thd_get_partitioned_indices(
-    cu_seqlens_for_te,
-    batch["tokens"].size(1) if batch["tokens"] is not None else batch["labels"].size(1),
-    cp_size,
-    cp_rank,
+    cu_seqlens_for_te, sequence_tensor.size(1), cp_size, cp_rank
 )
 ```
 
@@ -795,7 +844,7 @@ TE 的 `thd_get_partitioned_indices` 对每个文档各自做头尾配对。对�
 
 Wan 每层还有一个 cross-attention：视频 token 做 Q，文本嵌入（umT5，补齐到 512 个 token）做 K/V。Megatron-Bridge 在 CP 下把文本也切开：
 
-```python title="src/megatron/bridge/diffusion/models/wan/flow_matching/flow_matching_pipeline_wan.py：prepare_inputs 的 CP 切分（Megatron-Bridge v0.7.1，节选）"
+```python title="src/megatron/bridge/diffusion/models/wan/flow_matching/flow_matching_pipeline_wan.py：prepare_inputs 的 CP 切分（Megatron-Bridge v0.8.0，节选）"
 if parallel_state.get_context_parallel_world_size() > 1:
     noisy_latents = thd_split_inputs_cp(
         noisy_latents,
@@ -842,7 +891,7 @@ Table: 环形 CP 每步计算与搬运之比（H100、MFU 0.4，按公式估算�
 
 ### 6. 小结
 
-1. **双向 attention 顺序切就均衡**：每个 Q 都看全部 K/V，不需要因果掩码下的头尾配对；PyTorch 对双向 attention 打开负载均衡直接报错，torchtitan 的 FLUX 传 `load_balancer_type=None`。
+1. **双向 attention 顺序切就均衡**：每个 Q 都看全部 K/V，不需要因果掩码下的头尾配对；PyTorch 对双向 attention 打开负载均衡直接报错，torchtitan 的 FLUX 只允许顺序切。
 2. **打包后要按文档切**：一包视频加图像顺序切时最慢的卡是平均的 1.27 倍；Megatron 的 THD 路径对每个文档各自切分，要求每个样本补齐到 $$2 \cdot \text{CP}$$ 的倍数。
 3. **Wan 的文本条件也被切开**，cross-attention 每层多走一遍环，量小但次数多。
 4. **藏得住的条件是 $$n \cdot d_q / d_{kv} > \eta \cdot \text{峰值} / \text{带宽}$$**：Wan 720p 每卡 18,900 个 token，NVLink 与 IB 上都藏得住；FLUX 256² 只有 384。
@@ -869,7 +918,7 @@ Table: LLM 长上下文训练与视频 DiT 训练的上下文并行对照
 
 **说明**：
 
-1. **相同的是机制**：两者都用环形或按头 all-to-all 交换 K/V，都用 online softmax 合并，梯度都在数据并行 × CP 上归约（Megatron 的 `dp_cp_group`）。LLM 长上下文训练学到的 CP 配置方法（[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)的第四步）直接可用。
+1. **相同的是机制**：两者都用环形或按头 all-to-all 交换 K/V，都用 online softmax 合并，梯度都在数据并行 × CP 上归约（Megatron 的 `dp_cp_group`）。LLM 长上下文训练学到的 CP 配置方法（[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)的[「什么时候要 CP」](/thousand-gpu-configuration-deriving-parallelism.html#5-什么时候要-cp)）直接可用。
 2. **不同的是分配**：因果掩码要头尾配对，双向不要；但视频打包后要按文档切，这一点 LLM 的打包训练同样需要（Megatron 用的是同一个按文档切的函数）。
 3. **视频的 K/V 更宽**：MHA 让每步搬的字节是同样 token 数的 GQA 模型的 4 倍，CP 能开多大由它定。
 4. **视频的 CP 是常态**：LLM 只在最后的长上下文阶段开 CP，视频 DiT 从第一步就开；所以 CP 的通信效率在视频训练里直接决定 MFU。推理侧的同一个问题见扩散推理系列的[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)：视频生成推理同样以序列并行为主。
@@ -878,17 +927,19 @@ Table: LLM 长上下文训练与视频 DiT 训练的上下文并行对照
 
 ### 1. 实现对照
 
-| 机制 | Megatron-Bridge v0.7.1 | torchtitan v0.3.0（flux） | diffusers v0.40.0（训练脚本） |
+| 机制 | Megatron-Bridge v0.8.0 | torchtitan v0.5.0（flux） | diffusers v0.44.0（训练脚本） |
 |---|---|---|---|
-| VLM 的视觉编码器放在哪 | Qwen3-VL：流水线第一段（`pre_process`），只按 TP 切；`DistTrainConfig` 可放到单独一组卡 | 无 VLM | 无 VLM |
+| VLM 的视觉编码器放在哪 | Qwen3-VL：流水线第一段（`pre_process`），只按 TP 切；`DistTrainConfig` 或 MegatronMIMO 可放到单独一组卡 | flux 不涉及 | 无 VLM |
 | 流水线切分 | `num_layers_in_first/last_pipeline_stage`、`account_for_embedding/loss_in_pipeline_split` | flux 不用流水线 | 不支持 |
 | 专家并行 | EP，默认 ETP = 1；视觉编码器不参与 | 无 | 无 |
 | CP 下的视觉编码器 | 默认每个 CP rank 编码全部图像；`vision_dp_when_cp` 按图像个数分 | 无 | 无 |
 | DiT 的切法 | FLUX：TP 2；Wan：TP 2 × CP 4（14B）、CP 8（1.3B 预训练）、CP 4（1.3B 文生视频） | FSDP / HSDP，可加 CP | accelerate 的 DDP / FSDP / DeepSpeed |
-| CP 的实现 | TE 的 DotProductAttention，`cp_comm_type` 默认 p2p | PyTorch DTensor 的 SDPA 分发，默认 all-gather K/V | `ContextParallelConfig` 只用于推理 |
-| CP 的 token 分配 | 打包序列按文档头尾配对（`thd_get_partitioned_indices`） | `load_balancer_type=None`，顺序切 | — |
+| CP 的实现 | TE 的 DotProductAttention，`cp_comm_type` 默认 p2p | 模型自己沿序列 all-gather K/V（`_prepare_flux_attention_inputs`） | `ContextParallelConfig` 只用于推理 |
+| CP 的 token 分配 | 打包序列按文档头尾配对（`thd_get_partitioned_indices`） | `permutation=None`，顺序切 | — |
 
 Table: 异构模型的切法在三个框架里的实现对照
+
+torchtitan 一列只看 FLUX。它另有多模态的 Qwen3.5，视觉编码器同样放在流水线第一段，但没有附带训练配方。
 
 ### 2. 练习：流水线时间线模拟
 
@@ -1056,12 +1107,12 @@ for frozen in (False, True):
 
 [^q0]: 按公式估算（Qwen3-VL-8B 全量训练，H100、MFU 0.4，每个 micro-batch 4096 个 token）：Megatron-Bridge 把视觉编码器整个建在第一段，它只按 TP 切，第一段的前向加反向是 130 ms 加每张图 44 ms，3 张图时是第二段的 2 倍。纯文本按 10 / 10 / 10 / 6 切时，8 个 micro-batch 一步 1.41 s、空闲 27.8%；图像数依次 3、0、2、1、0、3、1、2 时一步 1.82 s、空闲 36.8%，算量只多 13%，时间多 29%。原因是稳态下流水线按最慢一段的节拍走：第一段平均每个 micro-batch 196 ms，其余各段 130 ms 上下，每拍都空等，这部分空闲约 27%，不随 micro-batch 数变小（$$m = 32$$ 时纯文本 10.4%、带图 29.7%）。大头是图像数的均值；同样 12 张图平均分只比随机分快 1% 到 3%。第一段的在途激活也随图像数涨，4 个在途 micro-batch 平均多 23.5 GiB（不切分）。详见[第三章](#三vlm-的流水线视觉编码器在第一段)。
 
-[^q1]: 三种。方案一，少给第一段几层：用 `num_layers_in_first/last_pipeline_stage` 按平均图像数重新切（Qwen3-VL-8B 重切成 6 / 11 / 11 / 8，$$m = 32$$ 时一步从 6.53 s 降到 5.27 s；Qwen3.5-VL 35B-A3B 配方用 16 / 24），修掉均值，修不掉方差，第一段至少留 deepstack 要的 3 层，在途激活不变。方案二，视觉编码器单独一组卡：Megatron-Bridge 的 `DistTrainConfig`，视觉组经点对点把视觉 token 与 deepstack 特征送给语言组，`vision_to_llm_dp_ratio` 调两组的数据并行比；第一段回到纯语言模型（例子里一步 4.64 s，接近纯文本），代价是视觉卡按图像算量配不好就闲着（1 张视觉卡配 4 段时闲 55%），且不支持 CP 与 Energon 打包。方案三，不用流水线：每卡编码自己的图像，不均变成数据并行各卡之间每步一次，交给按算量打包，前提是模型靠 TP / EP / FSDP 放得下。例子里方案一每卡吞吐最高。详见[第四章](#四让视觉编码器离开关键路径)。
+[^q1]: 三种。方案一，少给第一段几层：用 `num_layers_in_first/last_pipeline_stage` 按平均图像数重新切（Qwen3-VL-8B 重切成 6 / 11 / 11 / 8，$$m = 32$$ 时一步从 6.53 s 降到 5.27 s；Qwen3.5-VL 35B-A3B 配方用 16 / 24 层），修掉均值，修不掉方差，第一段至少留 deepstack 要的 3 层，在途激活不变。方案二，视觉编码器单独一组卡：Megatron-Bridge 的 `DistTrainConfig`（或更通用的 MegatronMIMO），视觉组经点对点把视觉 token 与 deepstack 特征送给语言组，`vision_to_llm_dp_ratio` 调两组的数据并行比；第一段回到纯语言模型（例子里一步 4.64 s，接近纯文本），代价是视觉卡按图像算量配不好就闲着（1 张视觉卡配 4 段时闲 55%），且 `DistTrainConfig` 不支持视觉编码器开 CP 与 Energon 打包。方案三，不用流水线：每卡编码自己的图像，不均变成数据并行各卡之间每步一次，交给按算量打包，前提是模型靠 TP / EP / FSDP 放得下。例子里方案一每卡吞吐最高。详见[第四章](#四让视觉编码器离开关键路径)。
 
 [^q2]: 视觉编码器是稠密的，只在流水线第一段，只按语言模型的 TP 切（`num_moe_experts = None`、EP 1），在 CP 与数据并行方向上复制。专家在每一段都有，按 EP 摊开；Megatron-Bridge 在 EP > 1 时默认 ETP = 1，专家不切开，EP 组与 TP（× CP）组是同一批卡。30B-A3B（TP 4 × PP 2 × EP 4，8 卡）：第一段 4 张卡各持有 ViT 的 1/4 与每层 32 个专家；235B-A22B（TP 4 × PP 16 × CP 2 × EP 8，256 卡）：EP 组是 TP 4 × CP 2 的 8 张卡，每卡每层 16 个专家。MoE 让视觉编码器相对变重：30B-A3B 三张图的 ViT 前向是语言模型前向的 54%（8B 是 26%）。235B 的 94 层按源码读要靠 embedding / loss 计入切分（96 = 16 × 6）才能分成 16 段；CP 2 下默认每个 CP rank 编码全部图像，第一段是中间段的 1.48 倍，开 `vision_dp_when_cp` 后 1.16 倍。详见[第五章](#五moe-的-vlm专家并行与视觉编码器)。
 
 [^q3]: 流水线切的是层，每段仍要处理整条 75,600-token 序列，而视频样本少：Megatron-Bridge 的 Wan 14B 配方一步 1 个样本，4 段流水线只有一个 micro-batch，空闲 75%；128 卡、全局 batch 128 时每个数据并行组 8 个样本，空闲仍有 27%。上下文并行切的是序列，每张卡只持有 18,900 个 token（CP 4），没有气泡；attention 时交换 K / V，每步算 3.66 TFLOPs、搬 194 MB，算的时间是搬的 14 倍，通信藏得住。显存上，8 卡只用 TP 2 每卡 79.5 GiB 放不下，TP 2 × CP 4 每卡 64.8 GiB；TP 2 放权重、CP 4 放序列。图像 DiT 不需要：FLUX 256² 一个样本 768 个 token，CP 2 时搬 K/V 比算 attention 慢 3 倍。详见[第六章](#六dit图像用-fsdp视频切序列)。
 
-[^q4]: 单个样本不需要：双向 attention 里每个 Q 都看全部 K/V，顺序切的各卡算量相等；因果掩码下顺序切是 1 : 3 : 5 : 7，才需要头尾配对。PyTorch 的环形 attention 对双向 attention 打开负载均衡直接报错，torchtitan 的 FLUX 传 `load_balancer_type=None`。打包了多个样本的序列要按文档切：一包 32,760-token 视频加 6 张 1,560-token 图在 CP 4 下顺序切，最慢的卡是平均的 1.27 倍；Megatron 的 THD 路径对每个文档各自切分（TE 的 `thd_get_partitioned_indices` 还做了头尾配对，对双向 attention 多余但无害），所以 Wan 的每个样本要补齐到 $$2 \cdot \text{CP}$$ 的倍数。Megatron-Bridge 还把 Wan 的 512 个文本 token 也按 CP 切开，cross-attention 每层多走一遍环。详见[第七章](#七双向-attention-下的上下文并行)。
+[^q4]: 单个样本不需要：双向 attention 里每个 Q 都看全部 K/V，顺序切的各卡算量相等；因果掩码下顺序切是 1 : 3 : 5 : 7，才需要头尾配对。PyTorch 的环形 attention 对双向 attention 打开负载均衡直接报错，torchtitan 的 FLUX 只允许顺序切。打包了多个样本的序列要按文档切：一包 32,760-token 视频加 6 张 1,560-token 图在 CP 4 下顺序切，最慢的卡是平均的 1.27 倍；Megatron 的 THD 路径对每个文档各自切分（TE 的 `thd_get_partitioned_indices` 还做了头尾配对，对双向 attention 多余但无害），所以 Wan 的每个样本要补齐到 $$2 \cdot \text{CP}$$ 的倍数。Megatron-Bridge 还把 Wan 的 512 个文本 token 也按 CP 切开，cross-attention 每层多走一遍环。详见[第七章](#七双向-attention-下的上下文并行)。
 
 [^q5]: 相同的是机制与量级：Qwen3-8B 的一条 128K 序列与 Wan 的一段 720p 视频前向都在 7 PFLOPs 上下、attention 都占 72%；都用环形或按头 all-to-all 交换 K/V、online softmax 合并、梯度在数据并行 × CP 上归约。不同有四处：一是掩码，LLM 因果要头尾配对，视频双向不要，但打包后要按文档切；二是 K/V 宽度，Wan 是 MHA，每步计算与搬运之比是 $$n$$，Qwen3-8B 是 GQA，比值 $$4n$$，同样 token 数下视频多搬 4 倍字节；三是视频还有 512 个文本 token 的 cross-attention 也被切开；四是 LLM 只在长上下文阶段开 CP，视频从第一步就开，CP 的通信效率直接决定 MFU。详见[第八章](#八与-llm-长上下文训练的对照)。

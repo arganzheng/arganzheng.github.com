@@ -6,11 +6,12 @@ subtitle: "Operator Engineering: Series Recap and Final Self-Test"
 tags: [Operator, Kernel, PyTorch, vLLM, SGLang, Megatron-LM, FlashInfer, AI, AI-Infra]
 catalog: true
 date: 2026-09-29 20:00:00
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-25**：本系列的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）；讲迁移、弃用、升级的例子保留事件当时的版本。
+> **更新 @2026-12-29**：本系列的源码引用基于 vLLM v0.35.0，训练侧是 torchtitan v0.5.0、Megatron-LM core_v0.21.0、TE v2.22.0，都晚于本文日期；讲迁移、弃用、升级的例子保留事件当时的版本。
 
-本系列的正文回答了[总纲](/operator-engineering-from-kernel-to-library-ecosystem.html)提出的一个问题：**几百个算子作为一个整体怎么组织、怎么管**。四部分依次回答有哪些算子、放在哪、怎样管住、换硬件会怎样：第一部分把一步推理与一步训练的每个算子追到来源（[《推理侧算子》](/inference-side-operators.html)、[《训练侧算子》](/training-side-operators.html)、[《训练算子与推理算子的对比》](/training-vs-inference-operators.html)）；第二部分讲每个算子现在在哪一层、应该在哪一层、怎样搬（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)、[《算子的放置判据》](/operator-placement-criteria.html)、[《算子在库之间的流动》](/operators-flowing-between-libraries.html)）；第三部分讲怎样保证一直正确、一直快、装得上，怎样进出（[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)到[《算子的准入与生命周期》](/operator-admission-and-lifecycle.html)四篇）；第四部分看多硬件生态（[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)），最后一篇[《一个理想的算子选择层》](/an-ideal-operator-selection-layer.html)从这些现状提出设计主张。单个算子怎样实现、怎样接进引擎、多个实现怎样选、上线后怎样排障，由前置的[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)讲，这里不回顾。源码基线是 vLLM v0.35.0、PyTorch v2.14.0、torchtitan v0.3.0、Megatron-LM core_v0.18.0、TE v2.18、SGLang v1.0.0、FlashInfer 0.7.6.post1，硬件默认 H100 SXM。
+本系列的正文回答了[总纲](/operator-engineering-from-kernel-to-library-ecosystem.html)提出的一个问题：**几百个算子作为一个整体怎么组织、怎么管**。四部分依次回答有哪些算子、放在哪、怎样管住、换硬件会怎样：第一部分把一步推理与一步训练的每个算子追到来源（[《推理侧算子》](/inference-side-operators.html)、[《训练侧算子》](/training-side-operators.html)、[《训练算子与推理算子的对比》](/training-vs-inference-operators.html)）；第二部分讲每个算子现在在哪一层、应该在哪一层、怎样搬（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)、[《算子的放置判据》](/operator-placement-criteria.html)、[《算子在库之间的流动》](/operators-flowing-between-libraries.html)）；第三部分讲怎样保证一直正确、一直快、装得上，怎样进出（[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)到[《算子的准入与生命周期》](/operator-admission-and-lifecycle.html)四篇）；第四部分看多硬件生态（[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)），最后一篇[《一个理想的算子选择层》](/an-ideal-operator-selection-layer.html)从这些现状提出设计主张。单个算子怎样实现、怎样接进引擎、多个实现怎样选、上线后怎样排障，由前置的[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)讲，这里不回顾。源码基线是 vLLM v0.35.0、PyTorch v2.14.0、torchtitan v0.5.0、Megatron-LM core_v0.21.0、TE v2.22.0、SGLang v1.0.0、FlashInfer 0.7.6.post1，硬件默认 H100 SXM。
 
 各篇自测考核单篇的机制，这里把各篇连起来：先用题目练归属、排查和取舍，再用 [RMSNorm 通关任务](#rmsnorm-capstone) 验收从注册到迁移的全过程。
 
@@ -23,9 +24,9 @@ date: 2026-09-29 20:00:00
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 结论 |
 |---|---|---|---|
 | [01 推理侧算子](/inference-side-operators.html) | 推理算子比前向 kernel 多出什么？ | prefill 与 decode 用同一批 kernel，差在形状<br/>五类契约：预分配输出、跨步状态、低比特格式、采样、可被 CUDA Graph 捕获 | decode batch 64 的 `down_proj` 62.7 FLOP/B，prefill 2294，拐点 295<br/>读一遍权重 15.0 GB、4.48 ms<br/>slot = 块号 × 块大小 + 块内偏移，默认块大小 64，补齐行 -1<br/>custom all-reduce 小于 8 MiB<br/>两卡张量并行一步 65 次 all-reduce（含嵌入层）<br/>组大小 128 的 4 bit 权重每个 4.125 bit，15.0 GB → 3.87 GB |
-| [02 训练侧算子](/training-side-operators.html) | 训练算子多出什么？换一种做法又变什么？ | 多出来的都是状态：保存给反向的张量、随机数状态、优化器的矩<br/>PyTorch 原生的一步几乎全用 PyTorch 自带的算子；换成 Megatron-LM + TE，这几样一个不少，换的是实现和位置 | SwiGLU 一层 672 MiB，32 层 21 GiB；Megatron-LM 的写法 448 MiB，FP8 保存 224 MiB<br/>重计算三档一层存 672 MiB 以上 / 约 512 MiB / 64 MiB<br/>`rstd` 32 KiB<br/>fused AdamW 28 B / 参数，foreach 80 B<br/>TE 的 amax 历史 [1024, 3] 与 [1024, 2]<br/>模型状态 16 B / 参数，8B 模型每卡约 16.1 GB<br/>bf16 主权重里 0.0003 的更新被舍入掉 |
+| [02 训练侧算子](/training-side-operators.html) | 训练算子多出什么？换一种做法又变什么？ | 多出来的都是状态：保存给反向的张量、随机数状态、优化器的矩<br/>PyTorch 原生的一步几乎全用 PyTorch 自带的算子；换成 Megatron-LM + TE，这几样一个不少，换的是实现和位置 | SwiGLU 一层逐算子 672 MiB（32 层 21 GiB），编译后 448 MiB；Megatron-LM 的写法 448 MiB，FP8 保存 224 MiB<br/>重计算四档一层存约 1088 / 736 / 288 / 64 MiB<br/>`rstd` 32 KiB<br/>fused AdamW 28 B / 参数，foreach 80 B<br/>TE 的 amax 历史 [1024, 3] 与 [1024, 2]<br/>模型状态 16 B / 参数，8B 模型每卡约 16.1 GB<br/>bf16 主权重里 0.0003 的更新被舍入掉 |
 | [03 训练算子与推理算子的对比](/training-vs-inference-operators.html) | 训练和推理的算子是不是分开的？ | 契约统一、实现分离<br/>分叉的根源：要不要反向，M 多大、变不变 | `gate_up` 训练 2493、decode 62.9<br/>209 条 `backward` 定义、688 条求导规则<br/>vLLM 按 51 个 token 数录 CUDA Graph<br/>同一个 RMSNorm 训练一步存约 4.06 GiB 给反向，推理存 0<br/>`gate_up` 由带宽受限转算力受限的交叉点 M ≈ 322 |
-| [04 算子库的分层与归属](/operator-library-layering-and-ownership.html) | 分几层、归谁、契约签在哪？ | 四层按作用范围分：厂商库、领域库、框架与编译器、引擎专属<br/>工具链与分层正交<br/>承诺签在算子契约这一层 | 发版间隔：NCCL 约 14 周、PyTorch 约 8 周、TE 约 4 周、引擎 2 周出头、FlashInfer 约 1.5 周<br/>NCCL 2.30.7 发布 149 天后才进 vLLM，到 v0.35.0 已 186 天<br/>Megatron-LM 120 处 `is_te_min_version`<br/>定层三问：代码在哪个 wheel、谁维护、几个使用方<br/>`==2.29.7` 与 `>=2.30.7` 无交集，pip 会换掉 torch |
+| [04 算子库的分层与归属](/operator-library-layering-and-ownership.html) | 分几层、归谁、契约签在哪？ | 四层按作用范围分：厂商库、领域库、框架与编译器、引擎专属<br/>工具链与分层正交<br/>承诺签在算子契约这一层 | 发版间隔：NCCL 约 14 周、PyTorch 约 8 周、TE 约 4 周、引擎 2 周出头、FlashInfer 约 1.5 周<br/>NCCL 2.30.7 发布 149 天后才进 vLLM，到 v0.35.0 已 186 天<br/>Megatron-LM 142 处 `is_te_min_version`<br/>定层三问：代码在哪个 wheel、谁维护、几个使用方<br/>`==2.29.7` 与 `>=2.30.7` 无交集，pip 会换掉 torch |
 | [05 算子的放置判据](/operator-placement-criteria.html) | 新算子放哪一层？ | 六条判据，状态耦合优先<br/>能拆先拆：读状态的 kernel 交出去，翻译层留下 | `reshape_and_cache_flash` 八个参数六个来自 vLLM 私有结构<br/>KV 存储类型 5 → 23 种<br/>DeepGEMM 按 `9.0a`、`10.0f`、`12.0f` 编译<br/>修复最晚多久到用户：引擎 23 天、FlashInfer 38 天、PyTorch 129 天、NCCL 310 天<br/>补齐行约定 vLLM 用 -1、SGLang 用 0 号 slot |
 | [06 算子在库之间的流动](/operators-flowing-between-libraries.html) | 什么时候下沉，什么时候拿回来？ | 下沉三步：库里有、引擎切过去、引擎删掉自己的<br/>拿回四种程度：钉上游、维护分支、打补丁、移植<br/>跨引擎复用时 kernel 一份、接入代码两份 | 融合 all-reduce + RMSNorm 从接入到默认 215 天<br/>FlashAttention 分支一年改 35 次钉的提交、106 个独有提交<br/>DeepGEMM 钉上游 160 天后改成分支<br/>torchtitan 换 `nn.RMSNorm` 损失约 1.1%<br/>FlashInfer 融合工作区每卡约 512 MiB；H100 两卡上限 8192 token，正好等于默认 `max_num_batched_tokens`<br/>迁移五步：接口适配、双实现对拍、切换开关、删旧实现 |
 | [07 数值契约与训推一致](/numerical-contracts-and-train-inference-consistency.html) | 对不上，是不是 bug？ | 根源是浮点加法不满足结合律<br/>三种不一致：同实现随 batch、不同实现、精度格式<br/>一致性四级，每升一级用性能换 | bf16 默认 atol 1e-3、rtol 1.6e-2；`rms_norm` 的 float16 放宽到 atol 1e-2<br/>`rms_norm` kernel 线程上限 1024 或 256（hidden 4096、bf16 时实际 512 或 256 个线程）<br/>Hopper 上 1 KiB cuBLASLt workspace 关 split-K，但线性层仍要换成 Triton 的矩阵乘<br/>逐位相同慢 2.4 到 2.9 倍<br/>fp32 `log_softmax` 拿 fp32 参考比，正确的 kernel 也有 39 万个元素判失败 |
@@ -75,21 +76,21 @@ Table: 本文的章节安排
 
 **核心问题**：训练算子比「一个前向 kernel」多出什么，换一种做法又会变什么？Llama 3 8B、seq 8192、bf16 训练时，SwiGLU 一层为反向保存多少字节，有哪些办法省，各花什么代价？换成 Megatron-LM + TE，哪些算子换了实现，换来什么、付出什么？
 
-**结论**：训练算子多出来的都是状态：反向要用的前向张量、重计算要用的随机数状态活到本步反向，优化器的矩和 FP8 的 scale 跨迭代、随 checkpoint 跨任务。SwiGLU 一段在 PyTorch 原生的写法里存三个 [8192, 14336] 的 bf16 张量：`w1(x)`、`silu(w1(x))`、`w3(x)`，各 224 MiB，一层 672 MiB，32 层在前向刚结束时叠到 21 GiB。省法有三类。不存、用时重算：torchtitan 默认的 `SelectiveAC` 只存 `w1(x)`，32 层 7 GiB，代价是多算约 12% 的投影 GEMM，并要求这一段能重放。搬到 CPU：走 PCIe，搬的时间约是前向计算的两倍，藏不进去。换格式：要自己写反向，Megatron-LM 的 `SwiGLUFunction` 只存一个输入，448 MiB，再用 FP8 存是 224 MiB，代价是梯度带误差。
+**结论**：训练算子多出来的都是状态：反向要用的前向张量、重计算要用的随机数状态活到本步反向，优化器的矩和 FP8 的 scale 跨迭代、随 checkpoint 跨任务。SwiGLU 一段逐算子执行时存三个 [8192, 14336] 的 bf16 张量：`gate`、`silu(gate)`、`up`，各 224 MiB，一层 672 MiB，32 层在前向刚结束时叠到 21 GiB。编译这一段（torchtitan 默认），`silu(gate)` 改在反向里重算，一层 448 MiB，32 层 14 GiB。再往下省有三类办法。不存、用时重算：连投影的输出也不存，代价是多算约 18% 的投影 GEMM，并要求这一段能重放。搬到 CPU：走 PCIe，搬的时间约是前向计算的两倍，藏不进去。换格式：要自己写反向，Megatron-LM 用 FP8 存输入，224 MiB，代价是梯度带误差。
 
-换掉的有：两处 RMSNorm 并进后面的线性层（TE 的 `TELayerNormColumnParallelLinear`），attention 换成 TE 的 `TEDotProductAttention`，SwiGLU 与交叉熵换成 Megatron 自己的融合算子，优化器依次尝试 TE、Apex、PyTorch 的实现，重计算从按算子切变成按模块切。没换的是矩阵乘和通信的底层，仍是 cuBLAS 一族与 NCCL。换来归一化与 GEMM 的融合、FP8 训练、自己定保存格式；代价是多一个要对齐版本的库，反向的正确性和状态的恢复要框架自己负责。
+换掉的有：两处 RMSNorm 并进后面的线性层（TE 的 `TELayerNormColumnParallelLinear`），attention 换成 TE 的 `TEDotProductAttention`，SwiGLU 与交叉熵换成 Megatron 自己的融合算子，优化器依次尝试 TE、Apex、PyTorch 的实现，重计算从按区域切变成按模块切。没换的是矩阵乘和通信的底层，仍是 cuBLAS 一族与 NCCL。换来归一化与 GEMM 的融合、FP8 训练、自己定保存格式；代价是多一个要对齐版本的库，反向的正确性和状态的恢复要框架自己负责。
 
 **必记**：
 
 - 一步训练是前向、反向、优化器三段，梯度累加把前两段重复多次；torchtitan 8 卡时每卡模型状态每个参数 16 字节、约 16.1 GB，不随序列长度变，能动的是保存的激活。
-- 逐元素写法存三个 [8192, 14336]，672 MiB 一层、32 层 21 GiB，峰值在前向刚结束时；换成 Megatron-LM 的 `SwiGLUFunction` 是 14 GiB，再用 FP8 保存是 7 GiB。
+- 逐算子执行存三个 [8192, 14336]，672 MiB 一层、32 层 21 GiB，峰值在前向刚结束时；编译这一段（torchtitan 默认）或换成 Megatron-LM 的 `TritonSwiGLUFunction` 都是 14 GiB，再用 FP8 保存是 7 GiB。
 - `derivatives.yaml` 688 条求导规则，公式引用了什么就保存什么；`_fused_rms_norm` 为此多返回 32 KiB 的 `rstd`。
 - 同一份保存的张量有三种省法：换格式（FP8）、换位置（CPU 卸载）、不存（重计算）；Megatron 不允许卸载与重计算同时打开。
-- 重计算：torchtitan 三档一层保存 672 MiB 以上、约 512 MiB（默认的 `SelectiveAC`）、64 MiB（`FullAC`）；被重算的一段要能重放，随机算子从 [RNG](# "tip: random number generator，随机数生成器。") tracker 取随机数，FP8 要暂存第一遍的 scale。
+- 重计算：torchtitan 按区域决定，四档一层保存约 1088 MiB（不重算）、736 MiB（默认，不多算 GEMM）、288 MiB（再重算 `w13`，多算约 18%）、64 MiB（整层，多算约 33%）；被重算的一段要能重放，随机算子从 [RNG](# "tip: random number generator，随机数生成器。") tracker 取随机数，FP8 要暂存第一遍的 scale。
 - 参数与两个矩用 float32 存：bf16 在 1.0 附近一格约 0.0078，一次 0.0003 的更新被舍入掉。优化器退到 PyTorch 时是 foreach（80 B / 参数，fused 是 28 B），`--use-precision-aware-optimizer` 抛 `RuntimeError`。
 - TE delayed scaling 的状态每个线性层前向 [1024, 3]、反向 [1024, 2]，每层约 80 KiB，经 `get_extra_state` 进 checkpoint；丢了它，恢复后第一步用 scale 1。
 
-**常见误解**：「Megatron 用了 `torch.compile` 生成的 kernel，所以 SwiGLU 属于框架层」——定义由 Megatron 维护、随它发版，属于引擎专属层，生成方式只是工具链。另一个：「FP8 保存只省显存、没有代价」——它没有 scale，饱和与下溢会进梯度。
+**常见误解**：「Megatron 的 SwiGLU 没装 Triton 时用 `torch.compile` 生成的 kernel，所以属于框架层」——定义由 Megatron 维护、随它发版，属于引擎专属层，生成方式只是工具链。另一个：「FP8 保存只省显存、没有代价」——它没有 scale，饱和与下溢会进梯度。
 
 原文：[《训练侧算子》](/training-side-operators.html)。
 
@@ -101,10 +102,10 @@ Table: 本文的章节安排
 
 **必记**：
 
-- 同一个 SwiGLU：Megatron 的 `SwiGLUFunction` 返回新张量、存 448 MiB 到反向；vLLM 的 `silu_and_mul(Tensor! result, Tensor input) -> ()` 由调用者分配输出、什么都不存。
+- 同一个 SwiGLU：Megatron 的 `TritonSwiGLUFunction` 返回新张量、存 448 MiB 到反向；vLLM 的 `silu_and_mul(Tensor! result, Tensor input) -> ()` 由调用者分配输出、什么都不存。
 - 训练的 dgrad、wgrad 与前向用同样三个维度，算术强度都是 2493，一层投影是前向的 3 倍计算量且全部算力受限；attention 训练约 3277（按最少读写量算）、decode 4。
 - 瓶颈相反：训练靠 FP8 Tensor Core 提算力，靠融合、FP8 保存、重计算省显存；decode 靠低比特少读字节，靠攒 batch、CUDA Graph、split-KV 补利用率。
-- CUDA Graph 两边都用：torchtitan 默认把前向 + 反向录成一张、形状变了抛 `ValueError`；vLLM 按 51 个 token 数各录一张并补齐。
+- CUDA Graph 两边都用：torchtitan 默认把一次更新的前向 + 反向录成一张、形状不许变；vLLM 按 51 个 token 数各录一张并补齐。
 - 确定性是两种问题：训练要两次运行相同（难点在反向），推理要批不变（难点在 split-K、split-KV）。
 
 **常见误解**：「训练和推理的算子是两套，应该各管各的」——契约也分两套，训推不一致就没有基准可比。另一个：「kernel 只留一套最省事」——瓶颈相反，一套 kernel 两边都不最优。
@@ -115,7 +116,7 @@ Table: 本文的章节安排
 
 **核心问题**：算子库分几层，每层由谁维护、按什么节奏发版，团队之间的契约签在哪一层？两个锚点表里的每一格，分别属于哪一层、由谁维护？框架团队要求 kernel 团队承诺性能，这个承诺应该写在哪一层、用什么验收？
 
-**结论**：四层，按作用范围从大到小：硬件厂商库（cuBLAS、cuDNN、NCCL，NVIDIA 维护，NCCL 约 14 周一个小版本，二进制交付）；独立领域库（FlashInfer、FlashAttention、DeepGEMM、TE，领域团队或社区维护，FlashInfer 约 1.5 周、TE 约 4 周一版，自己的 wheel 或被上层按 commit 编进二进制）；框架与编译器（PyTorch 的 ATen、SDPA、FlexAttention、Inductor，PyTorch 团队维护，约 8 周一版）；引擎专属（vLLM 的 `csrc`、SGLang 的 `sglang-kernel`、Megatron-LM 的 `fusions`，随引擎 2 周出头一版）。写 kernel 的工具链（CUTLASS、Triton、CuTe DSL）与分层正交。依赖只指向作用范围更大的层。契约按边界签成不同形式：厂商库与框架之间是 C ABI 加精确的 wheel 版本（PyTorch 2.14.0 钉 `nvidia-nccl-cu13==2.30.7`）；领域库与上层之间是 Python API 加版本约束（vLLM 钉 `flashinfer-python==0.7.6.post1`，Megatron-LM 用 120 处 `is_te_min_version` 探测）；框架与引擎之间是精确的 `torch==` 加算子 schema 与 stable ABI 审计。正确性与性能的承诺签在算子契约这一层。
+**结论**：四层，按作用范围从大到小：硬件厂商库（cuBLAS、cuDNN、NCCL，NVIDIA 维护，NCCL 约 14 周一个小版本，二进制交付）；独立领域库（FlashInfer、FlashAttention、DeepGEMM、TE，领域团队或社区维护，FlashInfer 约 1.5 周、TE 约 4 周一版，自己的 wheel 或被上层按 commit 编进二进制）；框架与编译器（PyTorch 的 ATen、SDPA、FlexAttention、Inductor，PyTorch 团队维护，约 8 周一版）；引擎专属（vLLM 的 `csrc`、SGLang 的 `sglang-kernel`、Megatron-LM 的 `fusions`，随引擎 2 周出头一版）。写 kernel 的工具链（CUTLASS、Triton、CuTe DSL）与分层正交。依赖只指向作用范围更大的层。契约按边界签成不同形式：厂商库与框架之间是 C ABI 加精确的 wheel 版本（PyTorch 2.14.0 钉 `nvidia-nccl-cu13==2.30.7`）；领域库与上层之间是 Python API 加版本约束（vLLM 钉 `flashinfer-python==0.7.6.post1`，Megatron-LM 用 142 处 `is_te_min_version` 探测）；框架与引擎之间是精确的 `torch==` 加算子 schema 与 stable ABI 审计。正确性与性能的承诺签在算子契约这一层。
 
 推理表（vLLM v0.35.0，H100，默认 `-O2`，TP=2，融合 pass 已启用且编译区间上界不超过融合上限）：投影的 cuBLAS、logits 汇集的 NCCL 属厂商库（NVIDIA）；attention 的 FlashAttention 分支（vLLM 组织维护、随 vLLM wheel 交付）、all-reduce 连同加残差和 RMSNorm 的 FlashInfer 融合 kernel、FlashInfer 的 top-k / top-p 采样属独立领域库；嵌入的 ATen kernel、Inductor 生成的 RoPE 与 SiluAndMul 属框架与编译器（PyTorch）；KV 写入 `reshape_and_cache_flash` 属引擎专属（vLLM）。`--enforce-eager` 时 RoPE、RMSNorm、SiluAndMul 与 all-reduce 都换成 vLLM 自己的 kernel；TP=1 时没有 all-reduce，RMSNorm 由 Inductor 生成。训练表：torchtitan 的归一化、attention、激活、损失、优化器都在框架层，投影与通信在厂商层；Megatron-LM 的归一化加投影、attention、优化器前两级（TE、Apex）在领域库，`swiglu` 与 `fused_vocab_parallel_cross_entropy` 在引擎专属层，通信在厂商层。
 
@@ -318,7 +319,7 @@ FlashAttention 的分支装着 vLLM 持续要改的东西：上游没有的接�
 | all-reduce + 加残差 + RMSNorm（TP=2） | `rms_norm` 的契约不变，只有融合 pass 启用且编译区间上界不超过融合上限，才替换匹配点 | 领域库 FlashInfer：进程组在创建工作区时传一次，耦合被拆开 | 从接入到默认 215 天<br/>DeepSeek V3 NVFP4 出错时引擎关掉默认，靠保留的不融合路径止血 | ROCm 上 `rms_norm` 优先用 AITER 的实现<br/>新卡：登记 `RMSNorm` 的子类，默认走参考实现 |
 | 采样 | 「对」按分布定义，FlashInfer 只保证统计上等价 | kernel 在领域库，请求状态与回退在引擎 | 有显式 seed 的请求让整批改用 vLLM 的实现 | `TopKTopPSampler` 按平台选；新卡走 `forward_native`（`aten::topk`、`softmax`） |
 | MoE | 整层大算子，经不透明的 `moe_forward` 调用 | 框架在引擎，专家 GEMM 在领域库 | 调优文件缺失只打警告<br/>kernel 改了旧配置照样加载 | ROCm 上由 AITER 提供<br/>插件平台的未量化 MoE 一律返回 `UnquantizedMoeBackend.OOT`，交给插件 |
-| 训练的 SwiGLU | `SwiGLUFunction` 返回新张量，保存 448 MiB（FP8 保存 224 MiB） | 引擎专属（Megatron-LM 的 `fusions`），代码由 `torch.compile` 生成也不改变归属 | FP8 保存带量化误差进梯度 | — |
+| 训练的 SwiGLU | `TritonSwiGLUFunction` 返回新张量，保存 448 MiB（FP8 保存 224 MiB） | 引擎专属（Megatron-LM 的 `fusions`），用 Triton 写还是由 `torch.compile` 生成都不改变归属 | FP8 保存带量化误差进梯度 | — |
 | 训练的优化器 | 融合优化器一次更新多个参数张量 | TE、Apex（领域库）→ PyTorch（框架层）三级回退 | 退到最后一级变成 foreach，80 B / 参数，precision-aware 选项报错 | — |
 
 Table: 锚点表的八格在各部分加上的层
@@ -354,7 +355,7 @@ Table: RMSNorm 在各篇里看到的那一面
 
 | 决定 | 《算子开发》：提出问题 | 第一部分：具体算子 | 第二、三部分：判据 | 在库与库、硬件与硬件之间是否成立 |
 |---|---|---|---|---|
-| 拆多细 | 不透明算子挡住融合（[《算子的实现路线》](/operator-implementation-routes.html)）<br/>原语与复合算子为主，整层只在 MoE（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)） | `silu_and_mul` 与 `SwiGLUFunction` 两种粒度 | MoE 这个整层算子分两处放：框架留在引擎，专家 GEMM 进领域库（[《算子的放置判据》](/operator-placement-criteria.html)） | 选择层没分出来，新卡就得改模型代码；torchtitan 沉到 `nn.RMSNorm` 时契约不变 |
+| 拆多细 | 不透明算子挡住融合（[《算子的实现路线》](/operator-implementation-routes.html)）<br/>原语与复合算子为主，整层只在 MoE（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)） | `silu_and_mul` 与 `TritonSwiGLUFunction` 两种粒度 | MoE 这个整层算子分两处放：框架留在引擎，专家 GEMM 进领域库（[《算子的放置判据》](/operator-placement-criteria.html)） | 选择层没分出来，新卡就得改模型代码；torchtitan 沉到 `nn.RMSNorm` 时契约不变 |
 | 放哪层 | 实现可以来自引擎之外（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)） | 推理五处来源，训练两种分层 | 四层 + 六条判据，状态耦合优先（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)、[《算子的放置判据》](/operator-placement-criteria.html)） | 下沉三步、拿回四种程度；ROCm 的领域库层由厂商提供 |
 | 谁先谁后 | 有序候选，沿表找第一个能做的<br/>好的选择层四个条件（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)） | attention 后端按 GPU 选，优化器三级回退 | 四种选择策略（[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)） | 默认顺序由平台对象给出，部署者可覆盖<br/>什么时候选由绑的东西决定，不统一；怎么选的接口形状该统一，这一条是主张（[《一个理想的算子选择层》](/an-ideal-operator-selection-layer.html)） |
 | 承诺到哪一级一致性 | 容忍度表 | RMSNorm 舍入一次对两次；确定性与批不变是两种问题 | 一致性四级（[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)）；承诺签在契约层；正确性由 CI 签字、性能靠人 | 跨引擎各钉各的版本、各自回滚；主仓库对插件的承诺只到接口 |
@@ -434,7 +435,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   `SwiGLUFunction` 存 [8192, 28672] bf16：8192 × 28672 × 2 字节 = 448 MiB；FP8 保存 224 MiB 一层，32 层从 14 GiB 降到 7 GiB，省 7 GiB。逐元素写法存三个 [8192, 14336] bf16，672 MiB 一层、32 层 21 GiB。
+   `TritonSwiGLUFunction` 存 [8192, 28672] bf16：8192 × 28672 × 2 字节 = 448 MiB；FP8 保存 224 MiB 一层，32 层从 14 GiB 降到 7 GiB，省 7 GiB。逐算子执行存三个 [8192, 14336] bf16，672 MiB 一层、32 层 21 GiB；编译这一段后 448 MiB、14 GiB。
 
    </details>
 
@@ -552,7 +553,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 契约统一、实现分离：schema、数学语义、PyTorch 原语写的参考实现、容忍度与测试共用一套；kernel 按负载分组，只有 cuBLAS 的 GEMM、NCCL 这类与负载无关的下层真正共用。(2) 分叉的根源两个：要不要反向（契约形式、保存什么、融合、验收），M 多大、变不变（`gate_up` 训练 2493、decode 62.9，拐点 295）。(3) 具体对照：同一个 SwiGLU，Megatron 返回新张量、存 448 MiB，vLLM 预分配输出、什么都不存；CUDA Graph 两边都用，训练录一张、形状不许变，推理按 51 个大小录多张；确定性在训练是跑两次相同，在推理是批不变。(4) 状态的时间尺度：训练以步和迭代为单位进 checkpoint，推理以请求为单位跨步、不进 checkpoint。(5) 代价：实现分离带来数值差，用容忍度与一致性模式管理。
+   **答案要点**：(1) 契约统一、实现分离：schema、数学语义、PyTorch 原语写的参考实现、容忍度与测试共用一套；kernel 按负载分组，只有 cuBLAS 的 GEMM、NCCL 这类与负载无关的下层真正共用。(2) 分叉的根源两个：要不要反向（契约形式、保存什么、融合、验收），M 多大、变不变（`gate_up` 训练 2493、decode 62.9，拐点 295）。(3) 具体对照：同一个 SwiGLU，Megatron 返回新张量、存 448 MiB，vLLM 预分配输出、什么都不存；CUDA Graph 两边都用，训练一次更新录一张、形状不许变，推理按 51 个大小录多张；确定性在训练是跑两次相同，在推理是批不变。(4) 状态的时间尺度：训练以步和迭代为单位进 checkpoint，推理以请求为单位跨步、不进 checkpoint。(5) 代价：实现分离带来数值差，用容忍度与一致性模式管理。
    **追问方向**：契约也分两套行不行；RL 的训推 logprob 差怎么处理；prefill 和训练前向能不能共用 kernel。
    **好答案与一般答案的区别**：一般答案说「训练要反向、推理不要」；好答案给出算术强度的数字说明瓶颈相反，并说清共享边界在契约层、为什么契约不能分两套。
 
@@ -562,7 +563,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 四层按作用范围：硬件厂商库、独立领域库、框架与编译器、引擎专属；依赖只指向作用范围更大的层。(2) 工具链（CUTLASS、Triton、CuTe DSL）与分层正交，层由谁维护定义决定。(3) 发版节奏从约 14 周到约 1.5 周，下层版本到引擎是沿途钉版本延迟之和（NCCL 149 天）。(4) 层间契约四种：精确 wheel 版本、版本范围加运行时探测（120 处 `is_te_min_version`）、C ABI、算子 schema 与 Python API；契约越松越要测试补。(5) 归属按调用点和配置说：同一个 RMSNorm 落在三层。(6) 团队契约签在算子契约层：参考实现、容忍度、形状集合、硬件、基线与阈值，自动验收。
+   **答案要点**：(1) 四层按作用范围：硬件厂商库、独立领域库、框架与编译器、引擎专属；依赖只指向作用范围更大的层。(2) 工具链（CUTLASS、Triton、CuTe DSL）与分层正交，层由谁维护定义决定。(3) 发版节奏从约 14 周到约 1.5 周，下层版本到引擎是沿途钉版本延迟之和（NCCL 149 天）。(4) 层间契约四种：精确 wheel 版本、版本范围加运行时探测（142 处 `is_te_min_version`）、C ABI、算子 schema 与 Python API；契约越松越要测试补。(5) 归属按调用点和配置说：同一个 RMSNorm 落在三层。(6) 团队契约签在算子契约层：参考实现、容忍度、形状集合、硬件、基线与阈值，自动验收。
    **追问方向**：领域库怎样声明对 NCCL 的版本要求；`bench_ir_ops.py` 为什么还不算承诺；新模型先用什么实现。
    **好答案与一般答案的区别**：一般答案按技术栈分层（CUDA / Triton / Python）；好答案按维护者与发版单位分，并能说出层间契约的形式和版本传递的延迟。
 

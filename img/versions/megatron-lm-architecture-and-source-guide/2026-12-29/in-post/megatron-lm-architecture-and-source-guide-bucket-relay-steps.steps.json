@@ -1,0 +1,130 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "最后一个 micro-batch 的反向从最后一层 WL 开始：post-hook 把 grad 加进 main_grad[0,12)，再 register_grad_ready。bucket0 只有 WL 一个参数，计数 1/1 等于 golden 计数，这个 bucket 收齐了。",
+   "code": "param.main_grad.add_(param.grad.data)",
+   "show": [
+    "ca1",
+    "sa1"
+   ]
+  },
+  {
+   "caption": "bucket0 收齐就调 start_grad_sync，在 NCCL stream 上异步发 reduce-scatter：[0,12) 均分，rank0 拿到 [0,6) 的归约结果，rank1 拿到 [6,12)。默认 stream 不等它。",
+   "code": "self.start_grad_sync(force_all_reduce=force_all_reduce)",
+   "show": [
+    "ra2"
+   ],
+   "merge": {
+    "ra2": [
+     "sa1"
+    ]
+   }
+  },
+  {
+   "caption": "默认 stream 接着算 W2 的反向，与 bucket0 的 reduce-scatter 同时进行；W2 的梯度加进 main_grad[12,16)，bucket1 也收齐。",
+   "code": "if self.per_param_grad_ready_counts == self.golden_per_param_grad_ready_counts:",
+   "show": [
+    "ca2",
+    "sa2"
+   ]
+  },
+  {
+   "caption": "bucket1 的 reduce-scatter 排进 NCCL stream（[12,14) 归 rank0），同时默认 stream 算第一层 W1 的反向，bucket2 收齐。",
+   "code": "grad_reduce_handle = dist_reduce_scatter_func(",
+   "show": [
+    "ra3",
+    "ca3",
+    "sa3"
+   ],
+   "merge": {
+    "ra3": [
+     "sa2"
+    ]
+   }
+  },
+  {
+   "caption": "bucket2 的 reduce-scatter 最后发出（[16,19) 归 rank0）。反向算完，finalize_model_grads 调 finish_grad_sync 逐个 wait；它同时把每个 bucket 的 param_gather_dispatched 清成 False。",
+   "code": "self.grad_reduce_handle.wait()",
+   "show": [
+    "ra4",
+    "ca4"
+   ],
+   "merge": {
+    "ra4": [
+     "sa3"
+    ]
+   }
+  },
+  {
+   "caption": "optimizer.step：rank0 用三个 bucket 里自己那段梯度更新 fp32 主参数分片（11 个元素），拷回 param_data 的同一段。overlap_param_gather 下 should_sync_params 为 False，这里不发 all-gather。",
+   "code": "should_sync_params = not self.ddp_config.overlap_param_gather and not getattr(",
+   "show": [
+    "opt",
+    "noag"
+   ],
+   "merge": {
+    "opt": [
+     "ra2",
+     "ra3",
+     "ra4"
+    ]
+   }
+  },
+  {
+   "caption": "下一 step 第一个 module 是 W1 所在层，它的 pre-hook 调 finish_param_sync(bucket2)：bucket2 还没发，当场 start_param_sync，把两个 rank 更新过的 [16,19)、[19,22) 拼回完整 W1，并等它完成。",
+   "code": "if not self.param_gather_dispatched:",
+   "show": [
+    "cb1",
+    "sb1",
+    "gb1"
+   ],
+   "merge": {
+    "gb1": [
+     "opt"
+    ]
+   }
+  },
+  {
+   "caption": "等完 bucket2，finish_param_sync 异步发出 next_param_gather_bucket_group 即 bucket1 的 all-gather；默认 stream 开始算第 1 层，这时第 2 层的 W2 还在路上。",
+   "code": "self.next_param_gather_bucket_group.start_param_sync()",
+   "show": [
+    "cb2",
+    "sb2",
+    "gb2"
+   ],
+   "merge": {
+    "cb2": [
+     "gb1"
+    ]
+   }
+  },
+  {
+   "caption": "W2 所在层的 pre-hook 只等 bucket1 的 all-gather（多半已经到了），等完再接力发出 bucket0（WL）的 all-gather，然后算第 2 层。",
+   "code": "self.param_gather_handle.wait()",
+   "show": [
+    "cb3",
+    "sb3",
+    "gb3"
+   ],
+   "merge": {
+    "cb3": [
+     "gb2"
+    ]
+   }
+  },
+  {
+   "caption": "WL 所在层的 pre-hook 等 bucket0，bucket0 的 next 是 None，链到头。之后的 micro-batch 里 pre-hook 发现 handle 已空，直接返回。",
+   "code": "self.param_to_bucket_group[param].finish_param_sync(",
+   "show": [
+    "cb4",
+    "sb4"
+   ],
+   "merge": {
+    "cb4": [
+     "gb3"
+    ]
+   }
+  }
+ ]
+}

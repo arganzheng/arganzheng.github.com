@@ -181,6 +181,9 @@ async function check(slug) {
     // a snapshot taken while the reload is still in flight has no images and no diagrams — keep waiting
     if (out.pending === 0 && out.ready === 'complete' && out.populated && !out.href.includes('about:blank')) break;
   }
+  // a 404 page keeps the requested URL and has nothing to complain about, so the checks below would pass it
+  const nav = await send('Runtime.evaluate', { returnByValue: true, expression: `(performance.getEntriesByType('navigation')[0]||{}).responseStatus` });
+  const httpStatus = nav.result && nav.result.value;
   // step-through animations (js/anim.js): every step of every img[data-steps] must draw
   let anim = { n: 0, errs: [] };
   {
@@ -217,9 +220,10 @@ async function check(slug) {
       } catch { /* lint unavailable — skip */ }
     }
   }
-  const status = out.href.endsWith(`/${slug}.html`) && !out.errs && !out.pending && out.ok === out.mermaid && !out.brokenImgs.length && !out.zeroImgs.length && !anim.errs.length && !out.katexErrors.length && !out.rawMd.length && !out.overflow.length && !out.hoverflow.length && !out.overlap.length && !out.smalltext.length && !(out.gap||[]).length && !contrast.length && !mlint.length ? 'PASS' : 'FAIL';
+  const status = out.href.endsWith(`/${slug}.html`) && httpStatus === 200 && !out.errs && !out.pending && out.ok === out.mermaid && !out.brokenImgs.length && !out.zeroImgs.length && !anim.errs.length && !out.katexErrors.length && !out.rawMd.length && !out.overflow.length && !out.hoverflow.length && !out.overlap.length && !out.smalltext.length && !(out.gap||[]).length && !contrast.length && !mlint.length ? 'PASS' : 'FAIL';
   console.log(`\n== ${slug} [${status}]`);
   if (!out.href.endsWith(`/${slug}.html`)) console.log(`page never loaded (${out.href || 'blank'}) — is ${SITE} up? start jekyll serve or set SITE=<url>`);
+  else if (httpStatus !== 200) console.log(`HTTP ${httpStatus} for ${url} — wrong slug, or ${SITE} serves an old build`);
   console.log(`mermaid=${out.mermaid} ok=${out.ok} errs=${out.errs} pending=${out.pending} brokenImgs=${out.brokenImgs.length} zeroImgs=${out.zeroImgs.length} katexErrors=${out.katexErrors.length}`);
   // reveal.js decks (slides/<name>/play): a slide taller than the 1280×720 canvas is cut off when presenting
   if (out.hoverflow.length) console.log('hoverflow (element wider than its slide — shorten the line or wrap it):', JSON.stringify(out.hoverflow));

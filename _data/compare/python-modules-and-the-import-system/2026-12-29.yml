@@ -1,0 +1,42 @@
+# 改前 / 改后 for /versions/python-modules-and-the-import-system/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "扩展模块单独成章"
+    old: ext-old.webp
+    new: ext-new.webp
+    what: "新增第五章：一个最小的 .so、能被导入的四个条件（表格，附实际报错）、import torch 怎样找到 torch._C。"
+    why: "原文夹在三层查找里，四个条件是四段长文字，也没有接到 torch 上。"
+  - title: "editable 安装改的是查找路径"
+    old: editable-old.webp
+    new: editable-new.webp
+    what: "分开讲追加路径、注册 finder、建链接目录三种做法，并说明改了 .py 要重启进程才生效。"
+    why: "改正错误：原文把 strict 模式归到 finder；「立即生效」容易让人以为正在运行的进程也会变。"
+  - title: "注册表不对的几种情形"
+    old: registry-old.webp
+    new: registry-new.webp
+    what: "五条列表改成表，每行写清现象和原因，并单独用一节演示。"
+    why: "原文五条挤在一起，读者遇到问题时不方便对照现象查。"
+  - title: "子进程里的注册表"
+    new: spawn-new.webp
+    what: "实跑 fork 和 spawn：主进程运行后才注册的后端，fork 的子进程有，spawn 的没有；配图画出四个时刻各进程的注册表。"
+    why: "原文只说了 fork 之后各有副本，没有讲 spawn。在 Linux 上正常的代码，换到 macOS 可能就找不到后端。"
+  - title: "循环导入为什么会失败"
+    old: circular-old.webp
+    new: circular-new.webp
+    what: "补上完整报错；说明直接运行 a.py 时报错的名字是 B；推迟导入一节补 TYPE_CHECKING 的例子。"
+    why: "读者照原文直接运行 a.py，看到的报错和文中不一样。"
+  - title: "查启动时导入了什么、慢在哪里"
+    old: time-old.webp
+    new: time-new.webp
+    what: "记录器之外补 python -X importtime 的真实输出和读法，并加上测试里模拟依赖没装的更简单写法。"
+    why: "改正错误：原文说记录器能查启动慢在哪里，但它只记录查找，不计时。"
+removed:
+  - item: "「动态导入」一章"
+    status: 合并
+    to: "第十章第 1 节"
+    why: "和另外三个用代码控制导入的入口放在一起。"
+  - item: "开头引用《代码如何被执行》里的 runner.py"
+    status: 删了
+    why: "那个例子已经移到《装饰器、生成器与上下文管理器》。"
+  - item: "指向 C++ 系列的链接"
+    status: 删了
+    why: "那个系列排在后面，需要的内容在第五章直接讲。"

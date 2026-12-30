@@ -78,7 +78,8 @@ Notes:
 - `check.yml` (push / PR touching posts, layouts, includes, data, img, js, css):
   `jekyll build --strict_front_matter`; lychee offline over `_site/**/*.html` (every internal link,
   image and `#fragment` must resolve); `tools/check-render.cjs` for the posts changed in the push
-  (the 15 newest when only infrastructure changed; `workflow_dispatch` takes explicit slugs).
+  (the 15 newest when only infrastructure changed; `published: false` posts are skipped, a non-200
+  page fails; `workflow_dispatch` takes explicit slugs).
 - Local link check: `lychee --offline --root-dir $PWD/_site --include-fragments --exclude '/tags/?#'
   '_site/**/*.html'` (`/tags/#x` excluded: lychee cannot check fragments on a directory index).
 - Never write a literal `<pre>` in inline script comments: lychee treats an unclosed `<pre>`

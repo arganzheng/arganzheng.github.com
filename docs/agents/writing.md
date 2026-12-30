@@ -11,7 +11,8 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   本文的章节安排) → body (`##` Chinese numerals, `###` Arabic) → `## N、本文小结` →
   `## N+1、自测` → `[^qN]:` footnote definitions.
 - No `## 下一篇` section. Write a transition paragraph only when it says something a link cannot
-  (what the next part picks up and why).
+  (what the next part picks up and why). Posts split into 上 / 中 / 下 always need
+  the whole-topic mainline, 承接 paragraphs and closing summary of `series.md`「Multi-part posts」.
 - Body-post 「一、总览」: keep the 本文的章节安排 table; open with a short paragraph on why the post
   is organised this way (the organising axis, e.g. 「按类型信息的流动：表达 → 分发 → 消费」). No
   overview material there: no 「本文的读者与读法」, no 「语言标准与版本基线」.
@@ -219,15 +220,33 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   question; a checklist item is a hypothesis, not a mandate.
 - "The prose doesn't cover it" is no reason to drop a valuable diagram: if the concept belongs to
   the post's topic, add prose and diagram together. Skip only when out of scope or no gain.
-- Mechanisms get a data-structure figure, not only a flowchart (程序 = 算法 + 数据结构): when a
-  section explains how something works underneath (a cache, a graph transform, fusion, memory
-  reuse, a runtime hook), draw the steps (Mermaid flowchart) and the objects they read / write
-  (hand SVG; how: `docs/agents/figures.md`). Follow the figure with 「**说明**：」
-  (list or numbered paragraphs: see "Lists, paragraphs, tables").
+- Mechanisms get a flowchart and a data-structure figure: next section.
 - Placement figures (MIG slices) also show why an excluded placement is illegal.
 - Series prerequisite posts (00·N) have at least one figure in every `###` section; the only
   exception is a section that is purely a lookup table.
 - Which form (Mermaid / SVG / table / ASCII) and how to draw: `docs/agents/figures.md`.
+
+## Mechanisms: flowchart + data-structure figure
+
+程序 = 算法 + 数据结构。只有流程图，读者知道有哪几步，但不知道每一步具体操作了什么。讲原理时两者搭配：
+
+- **流程图**（Mermaid）讲步骤：先做什么、后做什么、在哪里分支。
+- **数据结构图**（手写 SVG）讲步骤读写的对象：有哪些对象、关键字段和值、谁指向谁、在哪块内存
+  （显存、主机内存、共享内存）、谁写谁读；对象会变时画前 / 后。
+- **两张图对得上**：用同一个例子、同样的名字和数值；放在同一节，图后的「**说明**：」写清哪一步
+  改了哪个字段。
+- **形象好懂**：数组画成带下标的格子，记录画成带字段的行，填真实数值，不画空框，也不把结构体的
+  字段全抄上去。字段名用所钉版本源码里的真名。画法见 `docs/agents/figures.md`。
+
+适用于讲底层怎样工作的小节（缓存、队列、图变换、内存复用、连接与缓冲、线程协作等）。没有状态的
+判断流程、一两句能说清的步骤不用硬配。
+
+改稿、拆篇时：
+
+- 已有的内存 / 数据结构图和它的字段说明默认保留；要合并、挪走或删掉，按「no valuable content is
+  lost」写明去处。原来只有流程图的机制，借这次补上结构图。
+- 动笔前列一张「机制 | 流程图 | 数据结构图」表，空着的格子补上，或写明为什么不需要；汇报时附上。
+- 对比页两边截同一个机制，原有的结构图要截进去，不要让读者以为图丢了。
 
 ## Titles for figures and tables (all posts)
 
@@ -352,8 +371,48 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   post to the latest stable version in the same change (large ones: list them and ask first).
 - Nothing the post covers changed: leave the pin, and say in the report which versions were checked.
 - An implementation that is gone is replaced by the current mainstream one, not just deleted.
+- One version set per series. Never upgrade one post of a series alone: list what the whole series needs, ask, and
+  publish the upgrade in one go.
 - A refresh covers the whole series consistently: body posts, overview pins, recap, deck, and the
   pins listed in `docs/agents/series.md`.
+- Site-wide version set (series agree with each other, not only inside one series):
+  - vLLM v0.35.0 everywhere; vllm-ascend v0.35.0rc1. Move all series together, and only when vllm-ascend has the
+    matching release.
+  - Inference, kernel and operator series: PyTorch v2.14.0, Triton v3.8.0, CUTLASS v4.7.1, CUDA Toolkit 13.2.1 (the
+    set vLLM v0.35.0 is built with).
+  - Training, PyTorch and communication series: PyTorch v2.16.0 (torchtitan v0.5.0 needs a recent PyTorch). Their
+    overviews say why it differs from the inference series.
+  - A series still on an older version moves to this set when it is next revised, whole series at once.
+
+## Every revision: check whether the selection is still right
+
+- Separate from the version check: comparing pins only finds frameworks the post already covers, not a
+  mainstream one it misses. Do both whenever a post is revised, for any reason.
+- List the frameworks / approaches the post covers (chapters, comparison tables), then search the web for what
+  is mainstream in that area now; do not answer from memory. Cite the source of adoption claims, and say so
+  when the only source is the vendor.
+- Decide for each: abandoned or no longer mainstream → replace it or cut it to a sentence; mainstream but
+  missing → add it; the 「什么场景选哪个」 advice → still holds, or rewrite it.
+- A new chapter, a different main framework or a separate post: propose the options and where it goes, and
+  wait for the author's answer. Content worth keeping that is taken out moves to another post.
+- A changed selection updates the overview, recap, deck and the pins in `docs/agents/series.md` in the same
+  change.
+- The report says which alternatives were checked, which were added, and which were left out and why.
+
+## Every revision: no valuable content is lost
+
+- 原文有价值的内容不能丢：不一定留在本篇或本系列，但必须有去处。Every passage, figure, table and code
+  block of the old text ends in one of three ways: kept here; moved, to a named post; dropped, with
+  the reason (wrong, duplicate, or outdated and unimportant).
+- After the rewrite, go through the old version passage by passage. Candidates:
+  `ruby tools/versions-diff.rb <slug>/<date>` (matches wording only, so judge each one by reading).
+- Moved to a post that is not written yet: save the original text with a checkbox in a persistent
+  directory, tick it when it is moved in. "Moved" without a target post counts as lost.
+- Content that was wrong is not kept, but the report says what was wrong and what replaced it.
+- Valuable content with no fitting place, or doubt about keeping it: list it separately in the
+  report and let the user decide. Never drop it silently.
+- The report has a table: 补回 / 移到哪篇 / 不保留及原因 (`review.md`「Keep the old version」 has the
+  matching `removed` list).
 
 ## Version rule: update-note exception
 

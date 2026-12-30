@@ -178,15 +178,15 @@
    </text>
   </g>
  </g>
- <g class="mathtext" data-tex="$M$ ≈ 40（INT4 ridge）" data-x="321" data-y="519" data-size="11" data-anchor="start" data-fill="#555" fill="#555" data-family="Noto Sans SC, sans-serif" data-weight="400" aria-label="M≈40 (INT4 ridge)">
+ <g class="mathtext" data-tex="$M$ ≈ 33（INT4 ridge）" data-x="321" data-y="519" data-size="11" data-anchor="start" data-fill="#555" fill="#555" data-family="Noto Sans SC, sans-serif" data-weight="400" aria-label="M≈33 (INT4 ridge)">
   <g transform="translate(321.000 519.000)">
    <text font-size="0" text-anchor="start" style="text-anchor:start">
     <tspan x="0.000" y="-0.922" style="font-family:'cmmi10';font-size:13.31px;text-anchor:start;stroke:#555;stroke-width:0.283px;paint-order:stroke fill" text-anchor="start">M</tspan>
     <tspan x="13.000" y="-0.578" style="font-family:'NotoSansSC-Regular';font-size:11px;text-anchor:start" text-anchor="start"> </tspan>
     <tspan x="15.464" y="-0.578" style="font-family:'NotoSansSC-Regular';font-size:11px;text-anchor:start" text-anchor="start">≈</tspan>
     <tspan x="26.464" y="-0.578" style="font-family:'NotoSansSC-Regular';font-size:11px;text-anchor:start" text-anchor="start"> </tspan>
-    <tspan x="28.928" y="-0.578" style="font-family:'NotoSansSC-Regular';font-size:11px;text-anchor:start" text-anchor="start">4</tspan>
-    <tspan x="35.033" y="-0.578" style="font-family:'NotoSansSC-Regular';font-size:11px;text-anchor:start" text-anchor="start">0</tspan>
+    <tspan x="28.928" y="-0.578" style="font-family:'SvgSans';font-size:11px;text-anchor:start" text-anchor="start">3</tspan>
+    <tspan x="35.033" y="-0.578" style="font-family:'SvgSans';font-size:11px;text-anchor:start" text-anchor="start">3</tspan>
     <tspan x="41.138" y="-0.578" style="font-family:'NotoSansSC-Regular';font-size:11px;text-anchor:start" text-anchor="start">（</tspan>
     <tspan x="52.138" y="-0.578" style="font-family:'NotoSansSC-Regular';font-size:11px;text-anchor:start" text-anchor="start">I</tspan>
     <tspan x="55.361" y="-0.578" style="font-family:'NotoSansSC-Regular';font-size:11px;text-anchor:start" text-anchor="start">N</tspan>

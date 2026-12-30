@@ -12,7 +12,7 @@ date: 2026-10-01
 
 > **Kubernetes 怎样把一份 YAML 变成节点上运行的进程？[^q0] 两台节点上的 Pod，怎样直接用对方的 IP 通信？[^q1] Pod 在跑，为什么不接流量？[^q2] 两个有编号的 Pod 为什么不一定同时启动？[^q3] 换一个 Pod，原来的数据还在吗？[^q4] 改了 ConfigMap，容器里为什么还是旧值？[^q5]**
 
-示例使用 Kubernetes v1.37.0 的稳定 API。需要一个能运行普通 Linux 容器的集群，以及创建 Namespace（命名空间）、Deployment、Service、Job 和 PVC 的权限；不需要 GPU，也不需要集群额外安装网关或扩容组件。
+示例使用 Kubernetes v1.38.0 的稳定 API。需要一个能运行普通 Linux 容器的集群，以及创建 Namespace（命名空间）、Deployment、Service、Job 和 PVC 的权限；不需要 GPU，也不需要集群额外安装网关或扩容组件。
 
 ## 一、总览
 
@@ -477,7 +477,7 @@ Table: Job 的主要字段
 
 - **Job 直接建 Pod，中间没有 ReplicaSet。**Deployment 要 ReplicaSet 那一层，是为了滚动更新时新旧两版并存；Job 不做滚动更新，`spec.template` 提交后基本不能改，要换镜像就删了重建。第一条命令列出的 `ranks-0-…`、`ranks-1-…` 和 `web` 的 Pod 没有区别：`ownerReferences` 指向 Job，`NODE` 列是调度器逐个选的节点。
 - **标签和 selector 由 API server 补上。**`ranks.yaml` 里没写 selector；提交时 API server 给模板加上 `batch.kubernetes.io/job-name` 和 `batch.kubernetes.io/controller-uid` 两个标签，selector 按 `controller-uid` 选。Indexed Job 的 Pod 另带标签 `batch.kubernetes.io/job-completion-index`。
-- **编号从哪来。**[Indexed Job](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/api/batch/v1/types.go) 的每个 Pod 带注解 `batch.kubernetes.io/job-completion-index`，容器里是环境变量 `JOB_COMPLETION_INDEX`，Pod 名形如 `ranks-0-xxxxx`。分布式训练用它当 rank。
+- **编号从哪来。**[Indexed Job](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/api/batch/v1/types.go) 的每个 Pod 带注解 `batch.kubernetes.io/job-completion-index`，容器里是环境变量 `JOB_COMPLETION_INDEX`，Pod 名形如 `ranks-0-xxxxx`。分布式训练用它当 rank。
 - **Job Controller 按编号记账。**`status.completedIndexes` 里是成功过的编号，这里应为 `0,1`。某个编号失败了，只为这个编号重建 Pod，其余编号的 Pod 照常跑；所以同一编号可能先后有几个 Pod，甚至短暂同时存在两个，写外部结果要防重复。
 - **失败次数默认合在一起算。**所有编号的失败加起来超过 `backoffLimit`，整个 Job 判失败，还在跑的 Pod 也被删掉。想让每个编号各算各的，改写 `backoffLimitPerIndex`：一个编号用完次数，只有这个编号算失败，其余编号照跑。
 - **`parallelism: 2` 不是预留两个位置。**Job Controller 一次建出两个 Pod，但调度器逐个给 Pod 选节点。集群只放得下一个时，`ranks-0` 先跑起来，`ranks-1` 一直 Pending。对一个两进程的分布式训练，先起来的那个会一直等对方。要两个一起上，需要成组调度，见[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)。
@@ -850,7 +850,7 @@ CNI 规范本身允许一个容器有多张网卡：对同一个容器用不同�
 1. containerd 默认只加载 `/etc/cni/net.d/` 里的第一个配置，只建出 eth0；
 2. 上报给 kubelet 的只有 eth0 的地址，`status.podIPs`、Service、NetworkPolicy、DNS 都围着这一个地址转。
 
-多机训练偏偏需要第二张网卡：NCCL 要直接打开 RDMA 网卡的设备文件、在网卡上注册显存，跨机流量走 RDMA 网络而不是 overlay。常见做法是装 Multus（[Multus v4.3.1](https://github.com/k8snetworkplumbingwg/multus-cni/tree/v4.3.1)）：
+多机训练偏偏需要第二张网卡：NCCL 要直接打开 RDMA 网卡的设备文件、在网卡上注册显存，跨机流量走 RDMA 网络而不是 overlay。常见做法是装 Multus（[Multus v4.3.2](https://github.com/k8snetworkplumbingwg/multus-cni/tree/v4.3.2)）：
 
 - Multus 把自己的配置写成 `/etc/cni/net.d/00-multus.conf`，文件名排在最前，containerd 调到的就是它；
 - 它先按原来的默认配置（这里是 flannel）建出 eth0，再读 Pod 的注解 `k8s.v1.cni.cncf.io/networks`，按里面列的网络定义（NetworkAttachmentDefinition 对象）调别的插件，建出 net1、net2……；
@@ -1233,7 +1233,7 @@ flowchart TB
     class V,OK fresh;
 ```
 
-卷里的文件怎样在原地换掉，看目录里的符号链接（kubelet 的 [`AtomicWriter`](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/volume/util/atomic_writer.go)）：
+卷里的文件怎样在原地换掉，看目录里的符号链接（kubelet 的 [`AtomicWriter`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/volume/util/atomic_writer.go)）：
 
 ![改 train-config 前后，trainer 容器里环境变量、configMap 卷和 subPath 各看到什么](/img/in-post/kubernetes-native-baseline-configmap-update.svg)
 
@@ -1296,7 +1296,7 @@ flowchart TB
 
 - **API server 和 etcd**：`data` 只是 base64。etcd 里默认也是原样存放：API server 的 [`EncryptionConfiguration`](https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/)（`--encryption-provider-config`）默认的 `identity` 不加密，要配 `aescbc`、`aesgcm`、`secretbox` 或 `kms` 才落盘加密。
 - **谁能读到原文**：RBAC 里对 `secrets` 有 `get` 或 `list` 的身份能直接读。容易漏的是第二条：能在一个命名空间里建 Pod（包括建 Deployment、Job 让控制器去建 Pod）的人，可以把这个命名空间的任何 Secret 挂进自己的 Pod 读出来（[Kubernetes 文档](https://kubernetes.io/docs/concepts/configuration/secret/)的警告）。所以 Secret 的边界其实是命名空间：不同团队的密钥放在不同命名空间，再用下一章的 Role 限制谁能在里面建 Pod。
-- **节点**：kubelet 只拿本节点 Pod 引用的 Secret；`secret` 卷是内存里的 tmpfs（实现是 `medium: Memory` 的 `emptyDir`，见 [`secret.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/volume/secret/secret.go)），不写节点磁盘。作环境变量时，进程环境里一直有这个值，`kubectl exec … env` 能看到，子进程会继承。
+- **节点**：kubelet 只拿本节点 Pod 引用的 Secret；`secret` 卷是内存里的 tmpfs（实现是 `medium: Memory` 的 `emptyDir`，见 [`secret.go`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/volume/secret/secret.go)），不写节点磁盘。作环境变量时，进程环境里一直有这个值，`kubectl exec … env` 能看到，子进程会继承。
 - **更新语义同 ConfigMap**：环境变量不变，卷原地换，`subPath` 跟不上，也能设 `immutable: true`。
 
 Secret 还有几种带固定字段的类型：`kubernetes.io/dockerconfigjson` 存私有镜像仓库的登录信息，Pod 的 `imagePullSecrets` 引用它；`kubernetes.io/tls` 存证书和私钥，Ingress / Gateway 的 HTTPS 用它。不写 `type` 时是 `Opaque`，内容随意。

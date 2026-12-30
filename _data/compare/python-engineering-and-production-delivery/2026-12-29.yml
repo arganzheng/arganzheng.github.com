@@ -1,0 +1,125 @@
+# 改前 / 改后 for /versions/python-engineering-and-production-delivery/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：六步，每步解决上一步留下的问题"
+    old: main-old.webp
+    new: main-new.webp
+    what: "全文换成一个问题：代码没变，环境为什么变了。六步分成「得到同一个环境」「得到同一个服务」两段，一个 inference-service 项目用到底。"
+    why: "原文每章换一组零散配置，pyproject.toml 片段出现七次、Ruff 配置写了三遍，看不出是同一个项目。"
+  - title: "一个依赖在五个文件里的样子：新增"
+    new: five-new.webp
+    what: "一张图对齐声明、锁、.venv、wheel、镜像里 Pydantic 那一行。"
+    why: "很多人以为 wheel 会带着锁走，其实里面又变回了版本范围，原文没有讲。"
+  - title: "为什么要虚拟环境"
+    old: iso-old.webp
+    new: iso-new.webp
+    what: "画出共用环境时 1.10 被 2.14 覆盖，各用一个 .venv 时并存；同一张图下半部分标出隔离不了的三样。"
+    why: "原文是一段目录文本加一张六行的表，看不到「覆盖」这件事。"
+  - title: "版本范围为什么会漂移"
+    old: drift-old.webp
+    new: drift-new.webp
+    what: "用 uv --exclude-newer 真实解析三个日期的版本；再演示只写死 FastAPI，Pydantic 仍从 2.10.5 变成 2.14.4。"
+    why: "原文只列三条结论，版本号是举例写的，没有实际解析过。"
+  - title: "--locked 与 --frozen"
+    old: lock-old.webp
+    new: lock-new.webp
+    what: "贴同一份过期的锁在两个命令下的真实输出，再用图给出各用在哪里。"
+    why: "原文只有文字和流程图，看不到 --frozen 会安静地装上旧版本。"
+  - title: "CUDA 三层：用一台 550 驱动的机器走一遍"
+    old: cuda-old.webp
+    new: cuda-new.webp
+    what: "左边是通用的三层，右边代入 cu126（要求 ≥ 525）和 CUDA 13（要求 ≥ 580）两种构建。"
+    why: "原文的规则没有具体的驱动数字，读者判断不了自己的机器能不能用。"
+  - title: "用镜像里的 torch：讲清三个条件和失败过程"
+    old: who-old.webp
+    new: who-new.webp
+    what: "默认改成把 torch 锁在项目里；镜像方案列出三个条件，贴出 uv 删掉 .venv 重建的真实输出。"
+    why: "改正错误：原文的 24.10 镜像是 Python 3.10，项目要求 3.11 以上，照抄会在运行时找不到 torch。"
+  - title: "在已有项目里启用 Ruff"
+    old: lint-old.webp
+    new: lint-new.webp
+    what: "三步各写命令，以及代码会怎样改变。"
+    why: "改正错误：原文说 --statistics 能生成基线，它只统计数量；给存量问题加标记的是 --add-noqa。"
+  - title: "wheel 里有什么、文件名怎么读"
+    old: wheel-old.webp
+    new: wheel-new.webp
+    what: "先看 wheel 的真实内容，再把两个文件名逐段对齐成一张图。"
+    why: "原文用两张表分别解释两个文件名，没有给过 wheel 里到底有什么。"
+  - title: "在干净环境里装一次 wheel：新增"
+    new: clean-new.webp
+    what: "给一个真实的漏文件例子：开发机正常，装 wheel 后报 FileNotFoundError；CI 加一步检查。"
+    why: "原文开头提了「装到另一台机器上 ImportError」，正文没有演示过原因和检查办法。"
+  - title: "镜像体积"
+    old: size-old.webp
+    new: size-new.webp
+    what: "按锁文件逐个 wheel 计算：下载 3.67 GB，解压后 6.58 GB，99% 来自 torch、CUDA 库和 triton。"
+    why: "原文的 8–12 GB 等数字没有来源。"
+  - title: "多阶段构建：新增图"
+    new: stage-new.webp
+    what: "画出两个阶段各有什么、只拷走什么，并说明两处必须一致的地方。"
+    why: "原文只有 Dockerfile。"
+  - title: "完整骨架的 Dockerfile"
+    old: docker-old.webp
+    new: docker-new.webp
+    what: "python:3.12-slim 加锁定的 torch，并禁止 uv 另外下载 Python。没有 Docker，未实际构建，正文已写明。"
+    why: "原来的写法构建不出能用的镜像；CI、工具版本也停在 2024 年。"
+removed:
+  - item: "图：从 pyproject 到运行；表：从项目声明到运行环境的交付对象"
+    status: 合并
+    to: "第一章第 1 节「一个依赖在五个文件里的样子」"
+    why: "和主线图讲的是同一条链。"
+  - item: "第十章：Java 与 Python 工程化工具链对照（二十行）"
+    status: 合并
+    to: "第一章第 3 节"
+    why: "多数行正文已经讲过，留下真正不同的七行。"
+  - item: "表：pyproject.toml 与 Maven 不像的部分；依赖管理的五件事"
+    status: 合并
+    to: "第一章第 3 节"
+    why: "三张对照表互相重复。"
+  - item: "表：虚拟环境隔离与不隔离的层次"
+    status: 合并
+    to: "第三章第 1 节的图和第 3 节"
+    why: "图里已经标出。"
+  - item: "表：venv + pip 与 conda 管理范围的对比"
+    status: 合并
+    to: "第三章第 4 节"
+    why: "收成一条判断标准。"
+  - item: "带哈希的 requirements.lock 示例"
+    status: 合并
+    to: "第四章第 3 节的提示块"
+    why: "示例里的哈希是截断的，不能用；做法保留。"
+  - item: "表：依赖管理工具里的 venv、pip-tools、PDM 三行和速度一列"
+    status: 删了
+    why: "venv 不是同类工具，pip-tools 写在 pip 一行；速度没有数据。"
+  - item: "只支持一个交付目标、在容器里生成锁文件"
+    status: 删了
+    why: "挂载目录后在容器里执行 uv sync 会换掉本机的 .venv；uv.lock 本来就覆盖多个平台。"
+  - item: "表：Ruff 与 mypy 的分工；Checkstyle / SpotBugs 对照"
+    status: 合并
+    to: "第六章第 1、2 节的两个例子"
+    why: "例子已经说明各查什么。"
+  - item: "pre-commit 里的 mypy 配置"
+    status: 删了
+    why: "那里看不到项目的依赖，改在 CI 里运行，正文写明原因。"
+  - item: "scikit-build-core + CMake 骨架、manylinux 与 auditwheel、abi3"
+    status: 挪走
+    to: "C++ 系列的 pybind11 与 ABI 一篇"
+    why: "本篇的读者是做服务的；这里只留「扩展和 torch 版本绑定」一个提示块。"
+  - item: "版本号的七种记法、单一版本源、setuptools-scm、发布命令"
+    status: 合并
+    to: "第七章末尾的提示块「把包发布给别人」"
+    why: "服务用镜像交付，用不到完整的发布流程。"
+  - item: "py.typed 与 .pyi 的目录和配置"
+    status: 合并
+    to: "第七章第 1、3 节"
+    why: "细节在《类型系统（中）——类型信息的分发与消费》。"
+  - item: "表：nvidia/cuda 镜像的三个变体"
+    status: 合并
+    to: "第八章第 3 节末尾的提示块"
+    why: "只在需要编译扩展时用得到。"
+  - item: "Makefile"
+    status: 删了
+    why: "命令和 CI 里的相同，多维护一份。"
+  - item: "表：工程骨架回答了开头的哪些问题"
+    status: 合并
+    to: "第十章的小结"
+    why: "开头换成一个问题，小结直接回答。"

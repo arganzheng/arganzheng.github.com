@@ -1,0 +1,22 @@
+# 改前 / 改后 for /versions/megatron-lm-architecture-and-source-guide/2026-12-29/compare.html; format: _plugins/versions.rb
+# 改动逐条写在 PR 说明里，这里只记删掉和挪走的内容
+removed:
+  - item: "来龙去脉表里的 2023 拆库、2024 MoE、2026 Core 0.18 三行"
+    status: 删了
+    why: "正文没有用到。"
+  - item: "Megatron 核心对象表（原第三章）"
+    status: 挪走
+    to: "[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)六.4"
+    why: "三个对象都讲完再列。"
+  - item: "Megatron Core 的目录地图"
+    status: 合并
+    to: "[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)第十章的源码位置表，多一列章号"
+    why: "两张表大半重复。"
+  - item: "_ParamAndGradBuffer 图、DistributedOptimizer 引用关系图"
+    status: 合并
+    to: "[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)五.1 的 buffer-slices 图"
+    why: "两张图例子不同，换成同一个小模型。"
+  - item: "两段 toy 输出（22 个元素的 WL / W2 / W1）"
+    status: 合并
+    to: "[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)七.1 的格子图；脚本在配套仓库"
+    why: "输出只有「一致: True」这类结论。"

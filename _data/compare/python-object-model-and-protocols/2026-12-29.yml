@@ -1,0 +1,48 @@
+# 改前 / 改后 for /versions/python-object-model-and-protocols/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "属性查找：先讲顺序，再逐个核对结果"
+    old: lookup-old.webp
+    new: lookup-new.webp
+    what: "拆成四小节：MRO 决定先查哪个类、六步查找、三个同名属性各取到哪一个、为什么这样排。加一张图，标出类字典和实例字典里各有什么、最后取到哪一份。"
+    why: "原来伪代码、流程图、实验连在一起，实验的结果要读者自己回头对步骤。"
+  - title: "方法绑定与三个内建描述符"
+    old: bind-old.webp
+    new: bind-new.webp
+    what: "拆成四小节，「说明」列表里的长段各自成节；表去掉 Java 一列。"
+    why: "一节里同时回答四个问题；Java 的对照已有两个提示块，表里再放一列太挤。"
+  - title: "__getattr__ 与 nn.Module"
+    old: getattr-old.webp
+    new: getattr-new.webp
+    what: "拆成三小节，补一个例子：忘写 super().__init__() 就给子模块赋值，会报什么错。递归陷阱和模块级钩子放进提示块。"
+    why: "三个字典是 Module.__init__ 建的，原文没有说，读者遇到这个报错时对不上原因。"
+  - title: "MRO：先算出顺序，再讲 super()"
+    old: mro-old.webp
+    new: mro-new.webp
+    what: "C3 合并提到 super() 前面；新增「漏掉一个 super()」的可运行例子，结果里少了 base，而且不报错。"
+    why: "原来先用 MRO 的顺序讲 super()，后面才讲顺序怎么来；漏写的后果只有一句话。"
+  - title: "Mixin：补能运行的例子和反例"
+    old: mixin-old.webp
+    new: mixin-new.webp
+    what: "LoggingMixin 换成完整可运行的类，再给一个 __init__ 没有调 super() 的 TimingMixin，用在 nn.Module 上会报错。"
+    why: "原文只列了约束，没有让读者看到违反它会怎样。"
+  - title: "真值判断：改成三种易错写法的表"
+    old: truth-old.webp
+    new: truth-new.webp
+    what: "每行写清写法、实际行为、该怎么写。"
+    why: "原文是一整段，三种情况混在一起。"
+removed:
+  - item: "第一章的对象表（类对象、实例、函数、绑定方法等）"
+    status: 挪走
+    to: "第六章小结"
+    why: "表里的描述符、绑定方法、生成器在第一章还没有讲过，放到最后当速查更合适。"
+  - item: "描述符表里的「Java 对照」列"
+    status: 合并
+    to: "同一节的两个「与 Java 对照」提示块"
+    why: "内容重复。"
+  - item: "「热路径上 PyTorch 自己也会先把 self.linear 取到局部变量」"
+    status: 删了
+    why: "没有找到出处。"
+  - item: "小结里的「读代码时的这些疑问」三条"
+    status: 合并
+    to: "小结的表和各节正文"
+    why: "三条都是正文已经回答的问题，重复了一遍。"

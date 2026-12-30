@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-12-29
 ---
 
-> **本篇在系列中的位置。** 《Transformer 原理与实现》系列的最后一篇正文。[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)写好了模型，本篇把它训练到会续写。读完之后，用[《系列总结与通关自测》](/transformer-principles-series-recap-and-self-test.html)检查五篇学到的内容。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
+> **本篇在系列中的位置。** 《Transformer 原理与实现》系列的第五篇。[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)写好了模型，本篇把它训练到会续写。下一篇[《打开训好的 GPT-2》](/inside-a-trained-gpt2-heads-layers-and-ablation.html)打开一个训好的模型，看每一层实际在做什么。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
 
 [《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)逐行读过的 `model.py` 定义了一个 GPT，但它的参数是随机数，输出是乱码。这一篇用莎士比亚剧本训练它，让它写出像台词的文字。
 
@@ -1037,7 +1037,7 @@ model.to(device)
 - 最后 `model.to(device)` 把参数搬到训练用的设备上。
 
 > [!NOTE] 代码里的 _orig_mod. 前缀从哪来
-> `torch.compile` 包装模型之后，参数名前面会多出 `_orig_mod.`（[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）。没编译过的模型里没有这个前缀，名字对不上，所以读回来时先把它去掉。
+> `torch.compile` 包装模型之后，参数名前面会多出 `_orig_mod.`（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）。没编译过的模型里没有这个前缀，名字对不上，所以读回来时先把它去掉。
 
 > [!NOTE] Java 经验参照：checkpoint 不是对象序列化
 > Java 的 `ObjectOutputStream` 把对象连同类名一起写出，读回来就是那个对象。`ckpt.pt` 里没有 `GPT` 对象，只有一个字典：参数名到张量的有序 Map（`state_dict`）加几个数字和超参。恢复时必须先用代码按 `model_args` 把模型构造出来，再按名字把张量填进去——所以层数等六项结构超参对不上就加载失败，而 `model.py` 里只改 `forward` 的实现不影响已有的 checkpoint。
@@ -1127,13 +1127,13 @@ if compile:
     model = torch.compile(model) # requires PyTorch 2.0
 ```
 
-PyTorch 平时逐个执行算子；`torch.compile` 先把模型的计算过程整理成一张图，把能合并的算子合并，再执行。代价是启动时要多花约一分钟编译（[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）。nanoGPT 的 README 给出的数字是，每次迭代从约 250 ms 降到 135 ms。第二章的小模型训练时间短，用 `--compile=False` 关掉了。
+PyTorch 平时逐个执行算子；`torch.compile` 先把模型的计算过程整理成一张图，把能合并的算子合并，再执行。代价是启动时要多花约一分钟编译（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）。nanoGPT 的 README 给出的数字是，每次迭代从约 250 ms 降到 135 ms。第二章的小模型训练时间短，用 `--compile=False` 关掉了。
 
 ### 5. pinned memory 与预取
 
 GPU 训练时，数据在 CPU 这边准备，计算在 GPU 上做。如果取数据时 GPU 停着等，就浪费了。两处代码让它们同时进行：
 
-- **[pinned memory](#gb-pin)**：普通内存可能被操作系统换到磁盘上，GPU 不能直接从里面搬数据。`pin_memory()` 把数据放进一块不会被换走的内存（页锁定内存），配合 `non_blocking=True`，搬运在后台进行，CPU 不用等（[《PyTorch 深度实践》的《训练系统》的「从主机内存到 GPU」一节](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html#4-从主机内存到-gpu)）。
+- **[pinned memory](#gb-pin)**：普通内存可能被操作系统换到磁盘上，GPU 不能直接从里面搬数据。`pin_memory()` 把数据放进一块不会被换走的内存（页锁定内存），配合 `non_blocking=True`，搬运在后台进行，CPU 不用等（[《PyTorch 深度实践》的《训练系统（上）》的「从主机内存到 GPU」一章](/pytorch-training-system-dataloader-how-a-batch-is-made.html#五从主机内存到-gpu)）。
 - **[预取](#loop-prefetch)**：GPU 的计算是异步的，`model(X, Y)` 把任务提交出去就返回，不等算完。CPU 趁这段时间取下一个 batch。所以 `get_batch` 写在前向之后、`backward` 之前。
 
 ### 6. DDP：多卡各算一份梯度
@@ -1189,7 +1189,7 @@ if ddp:
 - **分工**：每个进程用自己的那张卡；只有 rank 0 打日志、存 checkpoint。
 - **[随机种子](#init-seed)**：种子固定为 1337，实验可以复现（[《算法工程师的工具箱（06）：GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)）。每个进程再加上自己的 rank，否则 8 张卡会抽到同样的 batch。
 - **累积次数按卡数分摊**：默认累积 40 次，8 张卡时每卡 5 次，合起来还是 40 个 micro-batch，[每次迭代的 token 数](#init-tokens)不变。改卡数不用改配方。
-- **[包装模型](#wrap-ddp)**：`DDP(model)` 在 `backward` 时自动做 all-reduce（[《PyTorch 深度实践》的《分布式 PyTorch》第三章「DDP」](/pytorch-distributed-training.html#三并行策略1ddp复制模型切分数据同步梯度)）。
+- **[包装模型](#wrap-ddp)**：`DDP(model)` 在 `backward` 时自动做 all-reduce（[《PyTorch 深度实践》的《分布式 PyTorch（上）》第三章「DDP」](/pytorch-distributed-ddp-and-fsdp2.html#三ddp复制模型切分数据同步梯度)）。
 
 ### 7. 这些代码在循环里的位置
 
@@ -1244,7 +1244,7 @@ if ddp:
 2. **[反向](#full-bwd)**：fp16 下先把 loss 放大再 `backward`。
 3. **[裁剪之前先还原](#full-unscale)**：`unscale_` 把放大过的梯度除回来，否则裁剪量的是放大后的范数。
 4. **[更新](#full-step)**：`scaler.step` 在 fp16 下先查梯度里有没有 inf 或 NaN（放大倍数太大时会溢出），有就跳过这一步；`scaler.update` 再调整放大倍数。
-5. **[日志](#full-log)**：`loss.item()` 要等 GPU 算完才能拿到数，会打断异步执行，所以每 `log_interval` 步才做一次（[《PyTorch 深度实践》的《性能优化与调试》第七章「Sync-bound」](/pytorch-performance-optimization-and-debugging.html#七时间维度3两侧之间sync-bound)）。MFU（model FLOPs utilization）是实际算力占硬件峰值的比例，以 A100 的峰值为准（[《手搓 GPT（上）》的「MFU」一节](/nanogpt-model-py-line-by-line.html#2-mfu用了硬件几成算力)）；前 5 步还没稳定，不算，之后做滑动平均。在笔记本上这个数接近 0，不用管它。
+5. **[日志](#full-log)**：`loss.item()` 要等 GPU 算完才能拿到数，会打断异步执行，所以每 `log_interval` 步才做一次（[《PyTorch 深度实践》的《性能优化与调试》第七章「Sync-bound 与 Data-bound」](/pytorch-performance-optimization-and-debugging.html#七时间维度3两侧之间与输入sync-bound-与-data-bound)）。MFU（model FLOPs utilization）是实际算力占硬件峰值的比例，以 A100 的峰值为准（[《手搓 GPT（上）》的「MFU」一节](/nanogpt-model-py-line-by-line.html#2-mfu用了硬件几成算力)）；前 5 步还没稳定，不算，之后做滑动平均。在笔记本上这个数接近 0，不用管它。
 
 把累积、预取、DDP 同步、裁剪放在一起，一次迭代的先后是这样，数字与[第八章](#八一次更新优化器梯度累积与裁剪)的图相同：
 
@@ -1285,7 +1285,7 @@ Table: nanoGPT 的各环节与真实预训练的对照
 
 配套代码：`nanogpt/`（nanoGPT 提交 `93a43d9a`（2024-12-09）原样的 `train.py`、`configurator.py`、`sample.py`、`data/shakespeare_char/prepare.py`）、`expected/train_shakespeare_char_{base,L2,L8}.txt`、`expected/sample_shakespeare_char_base.txt`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）。
 
-到这里，一个 GPT-2 结构的模型从零到能续写走完了：[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)画结构，[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)和[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)讲训练和推理时数据怎样流动，[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)写成代码，本篇把它训练出来。今天的 Llama、Qwen、DeepSeek 沿用同一个骨架，把其中的部件逐个换掉。
+到这里，一个 GPT-2 结构的模型从零到能续写走完了：[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)画结构，[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)和[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)讲训练和推理时数据怎样流动，[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)写成代码，本篇把它训练出来。训好的部件各自在做什么，关掉一个会怎样，见[《打开训好的 GPT-2》](/inside-a-trained-gpt2-heads-layers-and-ablation.html)。今天的 Llama、Qwen、DeepSeek 沿用同一个骨架，把其中的部件逐个换掉。
 
 ## 十四、自测
 

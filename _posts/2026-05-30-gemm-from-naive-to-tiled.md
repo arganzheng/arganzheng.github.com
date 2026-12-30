@@ -522,7 +522,7 @@ $$
 
 **向量化**。256 个线程要搬 $$128 \times 8 = 1024$$ 个 $$A$$ 元素和 1024 个 $$B$$ 元素，每人 4 + 4 个，正好一个 `float4`。128 位加载（`LDG.128`）把加载指令数降到 1/4，对 L1 的请求数也更少。前提是地址 16 字节对齐：$$K$$、$$N$$ 是 4 的倍数，基址来自 `cudaMalloc`（256 字节对齐），就满足。
 
-**转置**。计算阶段线程要读"同一列 $$k$$ 上连续 $$TM$$ 行"的 $$A$$。如果 shared 里 $$A$$ 按原样存 `As[BM][BK]`，这 8 个数的地址间隔是 $$BK$$ 个 float，不连续，只能用 8 条 32 位 `LDS`；而且按第 4 小节的线程铺法一个 warp 里有 **2 个**不同的 `tm`（`tid / 16`），它们读同一个 `kk` 时地址相差 $$8 \times BK \times 4$$ 字节，$$BK = 8$$ 时正好是 256 字节——同一个 bank、两个不同地址，同 `tm` 的 16 个线程是广播，两组之间是 **2 路** bank conflict（早期版本按"8 个不同 tm"写成 8 路，是把每线程的 8 行与 warp 内的 tm 数混了）。两个经典解法：一是 `As[BM][BK + 1]` 的 padding，行跨度变成 9 个 float，两个 `tm` 组的地址相差 $$8 \times 9 = 72$$ 个 float，错开 8 个 bank，conflict 消失，但 8 个数仍然不连续、不能用 `float4` 读；二是**转置存入** `As[BK][BM]`，同一 $$k$$ 的 $$BM$$ 个 $$A$$ 元素在 shared 里连续，读取阶段一条 `LDS.128` 取 4 个，两条取完 $$TM = 8$$，且 16 个共享同一个 `tm` 的线程读同一地址、是广播。转置的代价发生在写入端：`float4` 从全局读进来的 4 个 $$k$$ 连续元素要拆成 4 次标量写到 shared 的 4 个不同行。每个 tile 只写一次、读 $$BK$$ 次，把开销放在写这边是对的。
+**转置**。计算阶段线程要读"同一列 $$k$$ 上连续 $$TM$$ 行"的 $$A$$。如果 shared 里 $$A$$ 按原样存 `As[BM][BK]`，这 8 个数的地址间隔是 $$BK$$ 个 float，不连续，只能用 8 条 32 位 `LDS`；而且按第 4 小节的线程铺法一个 warp 里有 **2 个**不同的 `tm`（`tid / 16`），它们读同一个 `kk` 时地址相差 $$8 \times BK \times 4$$ 字节，$$BK = 8$$ 时正好是 256 字节——同一个 bank、两个不同地址，同 `tm` 的 16 个线程是广播，两组之间是 **2 路** bank conflict。两个经典解法：一是 `As[BM][BK + 1]` 的 padding，行跨度变成 9 个 float，两个 `tm` 组的地址相差 $$8 \times 9 = 72$$ 个 float，错开 8 个 bank，conflict 消失，但 8 个数仍然不连续、不能用 `float4` 读；二是**转置存入** `As[BK][BM]`，同一 $$k$$ 的 $$BM$$ 个 $$A$$ 元素在 shared 里连续，读取阶段一条 `LDS.128` 取 4 个，两条取完 $$TM = 8$$，且 16 个共享同一个 `tm` 的线程读同一地址、是广播。转置的代价发生在写入端：`float4` 从全局读进来的 4 个 $$k$$ 连续元素要拆成 4 次标量写到 shared 的 4 个不同行。每个 tile 只写一次、读 $$BK$$ 次，把开销放在写这边是对的。
 
 ![As 原样存放与转置存放的读取模式](/img/in-post/gemm-from-naive-to-tiled-as-layout.svg)
 
@@ -719,7 +719,7 @@ $$BM = BN = 128$$、$$BK = 8$$、$$S = 3$$ 时是 24 KB，在 48 KB 的静态上
 
 `cp.async` 一次搬 16 字节到 shared 的连续 16 字节，**无法在途中转置**。上一节把 $$A$$ 转置存成 `As[k][m]` 的技巧在这里用不了了，有三种选择：
 
-1. shared 里 $$A$$ 按原样存 `As[m][k]`，读取阶段用 $$TM$$ 条 32 位 `LDS`——在本文的线程映射下一个 warp 只有两个不同的 `tm`，是广播，没有 bank conflict，只是指令数多了（每个 $$k$$ 8 + 2 = 10 条 LDS 对 64 条 FFMA，FFMA 仍占 85% 以上）。
+1. shared 里 $$A$$ 按原样存 `As[m][k]`，读取阶段用 $$TM$$ 条 32 位 `LDS`——在本文的线程映射下一个 warp 有两个不同的 `tm`，行跨度 $$BK = 8$$ 时两组地址相差 $$8 \times 8 = 64$$ 个 float，落在同一个 bank，每条 LDS 是 **2 路 bank conflict**；指令数也多了（每个 $$k$$ 8 + 2 = 10 条 LDS 对 64 条 FFMA，FFMA 仍占 85% 以上）。这里加 padding 消不掉：`cp.async` 的目标要 16 字节对齐，行跨度只能是 4 的倍数，两组地址的差就总是 32 个 float 的倍数。
 2. $$A$$ 走寄存器预取并转置、$$B$$ 走 `cp.async`，两种流水线混用。
 3. 要求 $$A$$ 本身按 $$K$$ 主序存放（即传入 $$A^T$$）。
 
@@ -830,7 +830,7 @@ sgemm_v5_cp_async(int M, int N, int K,
     for (int kk = 0; kk < BK; ++kk) {
 #pragma unroll
       for (int i = 0; i < TM; ++i) {
-        a_frag[i] = as[(tm * TM + i) * BK + kk];        // scalar LDS, warp-broadcast
+        a_frag[i] = as[(tm * TM + i) * BK + kk];        // scalar LDS, 2 tm groups on one bank
       }
 #pragma unroll
       for (int j = 0; j < TN; j += 4) {
@@ -963,7 +963,7 @@ Table: GEMM 各版本的算术强度、主要瓶颈与占 FP32 峰值的经验�
 v5 与 cuBLAS 之间还有 10–20 个百分点，分散在几个地方：
 
 - **LDS 与 FFMA 的配比**。每个 warp 调度器每周期只发一条指令。v5 每个 $$k$$ 发 10 条 LDS 对 64 条 FFMA，FFMA 占 86%；cuBLAS/CUTLASS 的 SIMT kernel 用更大的 warp tile（比如每 warp 64×32 或 32×64）与更精细的 lane 映射，把 LDS 压到 4 条 LDS.128 对 64 条 FFMA，再配合双缓冲的寄存器片段（读下一个 $$k$$ 的片段时算当前 $$k$$），让 FFMA 占到 $$64 / (64 + 4) \approx 94\%$$（指令发射的占比；执行吞吐上 LDS.128 与 FFMA 又不是同一条管线，这个百分比只是发射侧的估计）。
-- **残余 bank conflict**。[「代码」一节](#4-代码)指出的 $$B$$ 片段 4 个 wavefront 对 2 个理想值，以及 v5 里 $$A$$ 的标量读。修法是调整 lane 到片段的映射（把 8 列拆成两段 4 列）或对 shared 地址做 XOR swizzle，让一个 warp 的 32 次访问恰好覆盖 32 个 bank。[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)里的 CuTe 会把这类布局变换变成可组合的代数。
+- **残余 bank conflict**。[「代码」一节](#4-代码)指出的 $$B$$ 片段 4 个 wavefront 对 2 个理想值，以及 v5 里 $$A$$ 的标量读（两个 `tm` 组 2 路 conflict）。修法是调整 lane 到片段的映射（把 8 列拆成两段 4 列）或对 shared 地址做 XOR swizzle，让一个 warp 的 32 次访问恰好覆盖 32 个 bank。[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)里的 CuTe 会把这类布局变换变成可组合的代数。
 - **epilogue**。$$C$$ 的写回是 64 MiB，理论 33 µs，占 7 ms 的 0.5%；但 v5 的 epilogue 是每线程 8 行各一个 `float4`，一个 warp 一次写 2 行各 256 字节，合并度尚可但不完美。cuBLAS 会先把累加器经 shared memory 重排，再以完整 128 字节 cache line 写回，并在这里融合 $$\alpha$$、$$\beta$$、bias、激活。
 - **wave quantization** 与 tile 启发式，上一节已述。
 

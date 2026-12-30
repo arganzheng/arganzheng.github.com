@@ -327,8 +327,10 @@ asyncio.run(main())
 
 **开发时打开调试模式**：`asyncio.run(main(), debug=True)`。执行超过 0.1 秒的回调会打出一条警告，写明是哪个协程：
 
-```text title="调试模式的慢回调警告（中间的创建位置略去）"
-Executing <Task finished name='Task-2' coro=<bad() done, defined at dbg.py:2> result=None created at …> took 0.644 seconds
+```text title="调试模式的慢回调警告（折成三行，中间的创建位置略去）"
+Executing <Task finished name='Task-2' coro=<bad() done, defined at dbg.py:2>
+          result=None created at …>
+          took 0.644 seconds
 ```
 
 **线上常驻一个心跳协程**：睡 0.5 秒，醒来看实际过了多久，多出来的就是循环被堵的时间。

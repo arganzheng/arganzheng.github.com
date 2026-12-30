@@ -16,11 +16,11 @@ vLLM 对这两个场景给出了两套完全不同的答案。对前者，它绕
 
 本篇要回答总纲提出的核心问题：
 
-> **8 卡 TP 的 decode，每层一次 128 KB 的 all_reduce，NCCL 要 30 微秒，custom all-reduce 要 10 微秒。这 20 微秒省在哪里？[^q0] 为什么这个方法不能用在训练的梯度同步上？[^q1]**
+> **8 卡 TP 的 decode，每层两次 128 KB 的 all_reduce。按模型估算，NCCL 一次约 17 微秒，custom all-reduce 约 10 微秒。这 7 微秒省在哪里？[^q0] 为什么这个方法不能用在训练的梯度同步上？[^q1]**
 
 以及第二个同等重要的问题：KV cache 该用什么传、能传多快、为什么不是 NCCL。
 
-本文的源码以 **vLLM v0.23.0（2026-06-14 发布）** 为准，NCCL 以 2.28.9 为准，PyTorch 以 2.12 为准，nccl-tests 以 2.18.3 为准。vLLM 的通信后端迭代很快，all_reduce 后端的选择顺序、阈值表、NIXL connector 的接口在几个月内都可能变化，正文提到的文件与函数名请以你手上的版本核对。文中所有性能数字都是理论下界、公开标称值或 NCCL 自己调优表里的模型常数，明确标注"非实测"；总纲核心问题里的 30 µs 与 10 µs 是量级示意，不是某台机器的测量结果。
+本文的源码以 **vLLM v0.23.0（2026-06-14 发布）** 为准，NCCL 以 2.28.9 为准，PyTorch 以 2.12 为准，nccl-tests 以 2.18.3 为准。vLLM 的通信后端迭代很快，all_reduce 后端的选择顺序、阈值表、NIXL connector 的接口在几个月内都可能变化，正文提到的文件与函数名请以你手上的版本核对。文中所有性能数字都是理论下界、公开标称值或 NCCL 自己调优表里的模型常数，明确标注"非实测"；核心问题里的 17 µs 与 10 µs 是用 NCCL 调优常数推算出来的（算法见[第二章第 4 节](#4-17-µs-与-10-µs7-µs-省在哪里)），不是某台机器的测量结果。
 
 ## 一、总览：两种相反的通信需求
 
@@ -32,7 +32,7 @@ vLLM 对这两个场景给出了两套完全不同的答案。对前者，它绕
 flowchart TB
     subgraph TP["线一：decode 的 TP all_reduce，延迟的账（第二到五章）"]
         direction TB
-        A["<b>算一算：每层多少字节（第二章）</b><br/>• 128 KB 在 NVLink 上不到 1 µs<br/>• NCCL 的固定开销在哪几项<br/>• 30 µs 与 10 µs 的差"]
+        A["<b>算一算：每层多少字节（第二章）</b><br/>• 128 KB 在 NVLink 上不到 1 µs<br/>• NCCL 的固定开销在哪几项<br/>• 17 µs 与 10 µs 的差"]
         B["<b>custom all-reduce 的实现（第三章）</b><br/>• CUDA IPC 共享缓冲区<br/>• 两次 flag barrier，one-shot 与 two-shot<br/>• 为什么不能用于训练"]
         C["<b>后端选择链与 PyNccl（第四章）</b><br/>• CudaCommunicator.all_reduce 的顺序<br/>• PyNccl 绕开 ProcessGroupNCCL<br/>• 对称内存与 NVLS 的区间"]
         D["<b>CUDA Graph 与通信（第五章）</b><br/>• 捕获 all_reduce 的条件<br/>• register_graph_buffers"]
@@ -123,7 +123,7 @@ KV 传输回到带宽的账，但和梯度 all_reduce 又不一样：
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 算一算：decode 的 TP all_reduce | 每层多少字节、为什么是纯延迟、NCCL 在这个区间的固定开销有哪些、30 µs 与 10 µs 的差在哪里 |
+| 二 | 算一算：decode 的 TP all_reduce | 每层多少字节、为什么是纯延迟、NCCL 在这个区间的固定开销有哪些、17 µs 与 10 µs 的差在哪里 |
 | 三 | 看一看：custom all-reduce 的实现 | CUDA IPC 共享缓冲区、Signal 与 flag 同步、one-shot 与 two-shot kernel、启用条件、为什么不能用于训练 |
 | 四 | 后端选择链与 PyNccl | GroupCoordinator 与 device communicator、`CudaCommunicator.all_reduce` 的精确顺序、PyNccl 为什么绕开 ProcessGroupNCCL、对称内存与 NVLS 的适用区间 |
 | 五 | CUDA Graph 与通信 | `all_reduce` 被捕获需要满足什么、`register_graph_buffers` 在做什么 |
@@ -168,9 +168,9 @@ $$
 \frac{224\ \text{KB}}{450\ \text{GB/s}} \approx 0.5\ \mu\text{s}
 $$
 
-用 one-shot（每张卡直接读所有人的数据），每个 rank 读 7 份远端的 128 KB 共 896 KB，带宽项约 2 µs。两个数字都远小于任何一次同步的固定开销。[《集合通信原语与代价模型》的「α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#二α-β-模型)给的判据是：当 $$S/\beta \ll \alpha$$ 时时间由 α 决定；这里 α 是十几微秒量级，128 KB 的消息离拐点差两个数量级。结论是：**decode TP all_reduce 的优化目标只有一个，压低每次调用的固定开销，带宽怎样都无关**。
+用 one-shot（每张卡直接读所有人的数据），每个 rank 读 7 份远端的 128 KB 共 896 KB，带宽项约 2 µs。两个数字都远小于任何一次同步的固定开销。[《集合通信原语与代价模型》的「α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#二α-β-模型)给的判据是：当 $$S/\beta \ll \alpha$$ 时时间由 α 决定；这里固定开销是十几微秒，带宽项只有零点几到两微秒，差一个数量级左右。结论是：**decode TP all_reduce 的优化目标只有一个，压低每次调用的固定开销，带宽怎样都无关**。
 
-放回 decode step 的总时间里看，70B 模型 TP8 每张卡放 17.5 GB 权重，每步至少要把权重从 HBM 读一遍，H100 HBM3 约 3.35 TB/s（标称），下界约 5.2 ms。如果 160 次 all_reduce 每次 30 µs，通信 4.8 ms，与读权重的下界同量级；每次 10 µs，通信 1.6 ms。这就是 vLLM 愿意为此维护一个自己的 kernel 的原因（这两个数字的前提见本章第 4 小节：30 µs 对应的是传统 NCCL ring 路径，开了 NCCL 对称内存之后账要重算）。
+放回 decode step 的总时间里看，70B 模型 TP8 每张卡放 17.5 GB 权重，每步至少要把权重从 HBM 读一遍，H100 HBM3 约 3.35 TB/s（标称），下界约 5.2 ms。如果 160 次 all_reduce 每次 17 µs，通信 2.7 ms，是读权重下界的一半；每次 10 µs，通信 1.6 ms，每步省约 1.1 ms。这就是 vLLM 愿意为此维护一个自己的 kernel 的原因（两个数字怎么来的见本章第 4 小节：17 µs 对应的是传统 NCCL ring 路径，开了 NCCL 对称内存之后账要重算）。
 
 ![decode 的 all_reduce 是纯延迟：带宽项、α 与一个 step 的分量](/img/in-post/inference-communication-decode-budget.svg)
 
@@ -209,33 +209,32 @@ Table: 8 卡单节点各算法与协议组合的 all_reduce 延迟估算（按 `
 
 ![NCCL 在小消息上的固定开销：基础开销加 14 步串行握手](/img/in-post/inference-communication-nccl-latency-parts.svg)
 
-### 4. 30 µs 与 10 µs：20 µs 省在哪里
+### 4. 17 µs 与 10 µs：7 µs 省在哪里
 
-把总纲核心问题里的两个数字当作量级：NCCL 路径约 30 µs，custom all-reduce 约 10 µs。
+两边用同一套常数来估。NCCL 一侧直接用上一小节的调优表；custom all-reduce 没有现成的模型，借用同样的基础开销 6.6 µs 和同样的每次握手 0.6 µs。都是推算，不是实测。
 
-这两个数字有个前提：**它们对应的是未启用 symmetric memory 的传统 NCCL ring**。开了 symmetric memory 之后，8 卡上 custom all-reduce 只在 32–64 KB 这一段占优，**128 KB 起就交回 NCCL**。依据是 vLLM v0.23.0 的 `all_reduce_utils.py` 在 `NCCL_SYMM_MEM_ALL_REDUCE_CONFIG` 上方记下的 8 卡基准：2K–16K 是 NCCL 对称内存更快（1.35–1.48 倍），32K–64K 是 custom AR 更快，128K–1G 又是 NCCL 对称内存更快（1.12–6.14 倍）；配置里给 8 卡的 `custom_ar_preferred_ranges` 因此正是 `(16 KiB, 128 KiB)`，`always_use_above_world_size` 是 8。也就是说本章反复举的那个 128 KB，在开了对称内存的 8 卡机器上已经交回 NCCL 了。下面这张表拆的是"传统 ring 路径为什么慢"，它解释的是机制；具体某一次调用走谁，看[第四章的后端选择链](#四后端选择链与-pynccl)。
+这笔账有个前提：**NCCL 一侧是未启用 symmetric memory 的传统 ring**。开了 symmetric memory 之后，8 卡上 custom all-reduce 只在 32–64 KB 这一段占优，**128 KB 起就交回 NCCL**。依据是 vLLM v0.23.0 的 `all_reduce_utils.py` 在 `NCCL_SYMM_MEM_ALL_REDUCE_CONFIG` 上方记下的 8 卡基准：2K–16K 是 NCCL 对称内存更快（1.35–1.48 倍），32K–64K 是 custom AR 更快，128K–1G 又是 NCCL 对称内存更快（1.12–6.14 倍）；配置里给 8 卡的 `custom_ar_preferred_ranges` 因此正是 `(16 KiB, 128 KiB)`，`always_use_above_world_size` 是 8。也就是说本章反复举的那个 128 KB，在开了对称内存的 8 卡机器上已经交回 NCCL 了。下面这张表拆的是传统 ring 路径慢在哪，它解释的是机制；具体某一次调用走谁，看[第四章的后端选择链](#四后端选择链与-pynccl)。
 
-差的 20 µs 分布在四处：
+一次 128 KB 的 all_reduce，逐项对比：
 
-| | NCCL（Ring + LL，经 ProcessGroupNCCL） | custom all-reduce |
-|---|---|---|
-| kernel 启动与入队 | 每次 collective 一次完整 launch 路径<br/>+ Work / event（数 µs CPU 侧） | 一个普通 CUDA kernel，<br/>与模型其他算子同一 stream 顺序启动 |
-| 同步步数 | 2(n-1) = 14 步串行，每步一次 flag 握手 | one-shot：2 次 barrier（起始、结束）<br/>two-shot：2 次 barrier + 一轮中间缓冲区读写 |
-| 数据搬运方式 | 每步经 channel buffer 中转，LL 拆成 16 B 数据 + flag | 直接 `ld.global` 读对端显存（IPC 映射），<br/>16 B 向量化 load，fp32 累加后一次写回 |
-| CUDA Graph | 可捕获，但 launch 路径与 comm 状态有约束 | 天然可捕获（普通 kernel + 固定地址） |
+| 开销 | NCCL（Ring + LL） | custom all-reduce（one-shot） | NCCL 多付 |
+|---|---:|---:|---:|
+| 基础开销 | 6.6 µs | 6.6 µs（假设与 NCCL 相同） | 0 |
+| 同步 | 14 步握手 × 0.6 = 8.4 µs | 2 次 barrier × 0.6 = 1.2 µs | 7.2 µs |
+| 搬数据 | 128 KB ÷ 80.6 GB/s ≈ 1.6 µs | 读 7 × 128 KB，÷ 450 GB/s ≈ 2.0 µs | −0.4 µs |
+| 合计 | 约 17 µs | 约 10 µs | 约 7 µs |
 
-Table: NCCL 路径与 custom all-reduce 的 20 µs 差在哪
+Table: 8 卡 128 KB all_reduce 的开销逐项对比（按 NCCL 调优常数推算，非实测）
 
-四项的分量很不一样：
+**说明**：
 
-1. **kernel 启动与入队**：host 侧的启动成本，几微秒的 CPU 时间。
-2. **同步步数**：最大的一块，14 步串行握手换成 2 次 barrier。
-3. **数据搬运方式**：custom all-reduce 没有中间 buffer，每个线程读 8 个地址各 16 字节就完成了归约。
-4. **CUDA Graph**：在 vLLM 里是决定性的。decode 阶段几乎全部在 CUDA Graph 里回放，host 侧启动成本都在捕获时付掉，回放时只剩 GPU 上的步数——第 1 项消失，第 2 项的 14 步与 2 步之差就是全部差距。
+- **同步是差额的全部来源**：ring 的第 k 步要等第 k−1 步的结果，14 次握手只能一次接一次。one-shot 里 8 张卡的数据都已经在自己的显存里，每张卡在起始 barrier 一次等齐 7 个对端，读完、加完，再过一次结束 barrier。
+- **搬数据上 custom all-reduce 反而多付一点**：它每张卡要读 7 份完整数据，共 896 KB；ring 每张卡只收 224 KB。80.6 GB/s 是 NCCL 给 Ring + LL 估的算法带宽。custom all-reduce 直接用 `ld.global` 读对端显存，中间不经过 channel buffer，按 NVLink 单向 450 GB/s 算，才把多读的字节补回来。
+- **host 侧的启动不在差额里**：vLLM 走 NCCL 时用的是 PyNccl，直接调 `ncclAllReduce`，不经 ProcessGroupNCCL，两边都是启动一个 kernel。decode 阶段又几乎全部在 CUDA Graph 里回放，启动成本两边都在捕获时付掉了。只有经 ProcessGroupNCCL 调用时，NCCL 一侧才会多出 Work 对象和 event 的几微秒，而且那些调用不能被捕获，这是 vLLM 不用它的原因（[第四章](#四后端选择链与-pynccl)）。
 
-这 20 µs 里没有"带宽"这一项。这是核心问题的第一半答案；第二半——为什么不能用到训练上——放到[第三章](#三看一看custom-all-reduce-的实现)看完实现之后回答。
+所以这 7 µs 是用"多读字节"换"少等几次"：消息小的时候划算，消息大了就倒过来。这是核心问题的第一半答案；第二半——为什么不能用到训练上——放到[第三章](#三看一看custom-all-reduce-的实现)看完实现之后回答。
 
-![NCCL 路径与 custom all-reduce：时间花在哪几段](/img/in-post/inference-communication-thirty-vs-ten.svg)
+![8 卡 128 KB all_reduce：NCCL 与 custom all-reduce 的时间各花在哪几段](/img/in-post/inference-communication-nccl-vs-custom-time.svg)
 
 ## 三、看一看：custom all-reduce 的实现
 
@@ -374,7 +373,7 @@ if (world_size_ == 2) {
 
 用两本账解释这个阈值。one-shot 每个 rank 读 $$(n-1) S$$ 字节远端数据，two-shot 读 $$\frac{n-1}{n} S$$ 两次共 $$\frac{2(n-1)}{n} S$$；n = 8 时前者是后者的 4 倍。但 one-shot 的两次 barrier 都是便宜的 volatile 版本，数据只经过一次"读—归约—写"；two-shot 的第二次 barrier 带 release/acquire 语义（要等 reduce_scatter 的结果对所有对端可见），数据还要多经过一轮中间缓冲区的写与远端读。S 小时同步占主导选 one-shot，S 大时读量占主导选 two-shot；8 卡的切换点 256 KB 对应"多读 $$\frac{7 \cdot 256 - 1.75 \cdot 256}{450} \approx 3\ \mu\text{s}$$ 字节的时间开始超过一次 barrier"。这和[《集合通信原语与代价模型》的「六、tree all_reduce 与 double binary tree」一节](/collective-communication-primitives-and-cost-model.html#六tree-all_reduce-与-double-binary-tree)里 ring 与 tree 的取舍是同一个道理：步数换带宽。
 
-kernel 只用 36 个 block × 512 线程（`kMaxBlocks = 36`，`defaultBlockLimit = 36`，ROCm 为 16）。源码注释说这是在 A100 / A10 / A30 / T4 / V100 上网格搜索的结果，猜测是太多 SM 同时发 NVLink 请求会造成争用。这也意味着 all_reduce 期间绝大多数 SM 空闲——对 decode 这种 memory-bound 的场景没有损失。
+kernel 最多用 36 个 block，每个 512 线程（`kMaxBlocks = 36`，`defaultBlockLimit = 36`，ROCm 为 16）。每个线程处理 16 字节，所以 block 数是 min(36, 字节数 ÷ 16 ÷ 512)：16 KB 用 2 个，128 KB 用 16 个，288 KB 起才用满 36 个。源码注释说这是在 A100 / A10 / A30 / T4 / V100 上网格搜索的结果，猜测是太多 SM 同时发 NVLink 请求会造成争用。这也意味着 all_reduce 期间绝大多数 SM 空闲——对 decode 这种 memory-bound 的场景没有损失。
 
 ### 4. 启用条件
 
@@ -437,7 +436,7 @@ flowchart TB
 
 custom all-reduce 的每一个设计选择都以"小消息、节点内、固定地址、延迟优先"为前提，梯度同步逐条违反：
 
-- **消息大小。** 梯度 bucket 25 MB 量级，超过 `max_size`（默认 8 MB）；即使放宽，one-shot 每 rank 要读 $$(n-1)S = 175\ \text{MB}$$，two-shot 也没有 pipeline，36 个 block 跑不满 NVLink 带宽。NCCL 的多 channel、chunk 流水、LL128/Simple 协议就是为这个区间设计的，[《NCCL 架构》的「八、调优模型：NCCL 如何估算时间」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#八调优模型nccl-如何估算时间)算过它能逼近链路上限。
+- **消息大小。** 梯度 bucket 25 MB 量级，超过 `max_size`（默认 8 MB）；即使放宽，one-shot 每 rank 要读 $$(n-1)S = 175\ \text{MB}$$，two-shot 也没有 pipeline，最多 36 个 block，跑不满 NVLink 带宽。NCCL 的多 channel、chunk 流水、LL128/Simple 协议就是为这个区间设计的，[《NCCL 架构》的「八、调优模型：NCCL 如何估算时间」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#八调优模型nccl-如何估算时间)算过它能逼近链路上限。
 - **只能节点内。** 数据通道是 `ld.global` 解引用 IPC 映射的对端地址，这要求所有参与者在同一个 PCIe/NVLink 地址域里。跨节点没有这个能力（`CustomAllreduce.__init__` 用 `in_the_same_node_as` 直接拒绝跨节点的 group），而训练几乎总是跨节点。
 - **内存注册与 IPC 约束。** 输入必须是 IPC 注册过的地址：eager 模式先拷到 `buffer_ptrs`，多一次 `cudaMemcpyAsync`（源码注释估计 ≤ 1% 延迟，对 128 KB 成立，对 25 MB 不成立）；CUDA Graph 模式要求捕获期间的地址固定并在捕获后集体交换句柄。训练的梯度 buffer 由 Caching Allocator 管理，地址随迭代变化，[《PyTorch 的通信栈》的「五、输入 tensor 的生命周期与 caching allocator」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#五输入-tensor-的生命周期与-caching-allocator)讲过这正是 `recordStream` 问题的来源。
 - **缓冲区上限。** two-shot 的中间结果放在 `Signal` 后面那块 `max_size` 大小的区域里，`rank_data` 一共 8 MB，按每组 8 × 8 字节算最多存 131072 组地址（Python 侧源码注释，并说最大的模型也只用到不到 10000 组）。这些都是为"一个模型几千次 all_reduce、每次几百 KB"设计的容量。
@@ -542,7 +541,7 @@ Using ['CUSTOM', 'SYMM_MEM', 'PYNCCL'] all-reduce backends (in dispatch order) f
 
 这是排障时第一个要看的东西：列表里没有 `CUSTOM`，就去查[第三章的「启用条件」一节](#4-启用条件)。注意这个列表是"可能被选中"的集合，每一次调用具体走哪个还取决于输入大小——比如 `CUSTOM` 在列表里，但输入超过 `max_size` 时这一次仍会落到 `SYMM_MEM` 或 `PYNCCL`。
 
-`vllm/distributed/device_communicators/all_reduce_utils.py` 里的注释记录了 NCCL symmetric memory 与 custom AR 的实测对比（H100 与 GB200，vLLM 团队的 benchmark，非本文实测）：8 卡时 2K–16K 与 128K 以上 NCCL symm mem 更快，32K–64K custom AR 更快；4 卡时 32K–256K custom AR 更快。对应的 `NCCL_SYMM_MEM_ALL_REDUCE_CONFIG` 定义了 custom AR 的"优势区间"：8 卡 (16 KB, 128 KB)，4 卡 (16 KB, 512 KB)，区间内不走 NCCL symm mem。这个表说明 custom all-reduce 不是在所有小消息上都赢，最小的消息（几 KB）上 NCCL 的对称内存路径反而更快，因为 custom AR 的 36 个 block 启动和两次 all-to-all flag 交换也是固定成本。
+`vllm/distributed/device_communicators/all_reduce_utils.py` 里的注释记录了 NCCL symmetric memory 与 custom AR 的实测对比（H100 与 GB200，vLLM 团队的 benchmark，非本文实测）：8 卡时 2K–16K 与 128K 以上 NCCL symm mem 更快，32K–64K custom AR 更快；4 卡时 32K–256K custom AR 更快。对应的 `NCCL_SYMM_MEM_ALL_REDUCE_CONFIG` 定义了 custom AR 的"优势区间"：8 卡 (16 KB, 128 KB)，4 卡 (16 KB, 512 KB)，区间内不走 NCCL symm mem。这个表说明 custom all-reduce 不是在所有小消息上都赢，最小的消息（几 KB）上 NCCL 的对称内存路径反而更快。注释里只记了数字，没有写原因。
 
 ### 3. PyNccl：ctypes 直调 libnccl.so
 
@@ -605,7 +604,7 @@ else:
 
 H100（9.0）上 4/6/8 卡用 `multimem_all_reduce_`（NVSwitch 归约），2 卡用 `two_shot_all_reduce_`（P2P 读写的 reduce_scatter + all_gather，与 custom AR 的 two-shot 同构）。它的 `max_size` 来自 `SYMM_MEM_ALL_REDUCE_MAX_SIZES`：H100 8 卡 64 MB，4 卡 32 MB。只接受 BF16。
 
-它和 custom AR 的分工由 `CUSTOM_ALL_REDUCE_MAX_SIZES` 决定：`CustomAllreduce.__init__` 在 `symm_mem_enabled` 为真时把自己的 `max_size` 收紧到这张表的值——H100 8 卡 256 KB、6 卡 512 KB、4 卡 32 MB、2 卡 64 MB。也就是说在 8 卡 H100 上：≤ 256 KB 走 custom AR 的 one-shot，256 KB～64 MB 走对称内存的 NVSwitch 多播归约，更大走 PyNccl。上一小节的 NCCL symm mem 表加上这一张，就是 vLLM 目前对"哪个区间用哪个后端"的全部经验。
+它和 custom AR 的分工由 `CUSTOM_ALL_REDUCE_MAX_SIZES` 决定：`CustomAllreduce.__init__` 在 `symm_mem_enabled` 为真时把自己的 `max_size` 收紧到这张表的值——H100 8 卡 256 KB、6 卡 512 KB、4 卡 32 MB、2 卡 64 MB。也就是说在 8 卡 H100 上：< 256 KB 走 custom AR 的 one-shot，256 KB～64 MB 走对称内存的 NVSwitch 多播归约，更大走 PyNccl。上一小节的 NCCL symm mem 表加上这一张，就是 vLLM 目前对"哪个区间用哪个后端"的全部经验。
 
 **NCCL symmetric memory**（`pynccl_allocator.py` + `pynccl.py` 的 `register_nccl_symmetric_ops`，需 `VLLM_USE_NCCL_SYMM_MEM=1`）：用 NCCL 2.27+ 的 `ncclMemAlloc` 分配、`ncclCommWindowRegister` 注册窗口，让 NCCL 自己的 kernel 直接用对端地址（省掉 channel buffer 中转）并启用 NVLS。它是"让 NCCL 少付固定开销"的路线，而不是绕开 NCCL；`all_reduce_symmetric_with_copy` 里先 `copy_` 到对称内存张量再调 `pynccl_comm.all_reduce`。
 
@@ -618,7 +617,7 @@ H100（9.0）上 4/6/8 卡用 `multimem_all_reduce_`（NVSwitch 归约），2 �
 | 消息大小 | 默认走的后端 | 机制 | 两本账 |
 |---|---|---|---|
 | < 16 KB | custom AR one-shot（若开 NCCL symm mem 则 NCCL symm mem 更快） | 2 次 barrier + 直接读 | 纯 α；barrier 往返是全部成本 |
-| 16 KB ～ 256 KB | custom AR one-shot | 同上 | 纯 α；decode batch 1～16 的典型区间 |
+| 16 KB ～ 256 KB | custom AR one-shot | 同上 | 纯 α；Llama-3-70B decode batch 2～15 的区间 |
 | 256 KB ～ 64 MB | torch symm mem `multimem_all_reduce_` | NVSwitch 多播归约 | α 与 β 各占一部分；NVLS 一步完成 |
 | > 64 MB | PyNccl（NCCL 自选算法，NVSwitch 上通常 NVLS） | 多 channel 流水 | 纯 β；prefill 大 batch 的区间 |
 
@@ -630,7 +629,7 @@ Table: 按消息大小看 TP all_reduce 各后端的默认落点
 
 | 拓扑 | custom AR | torch symm mem | PyNccl |
 |---|---|---|---|
-| 8 卡 NVSwitch（默认节点） | 可用，≤ 256 KB | 可用（多播），256 KB ～ 64 MB | 兜底 |
+| 8 卡 NVSwitch（默认节点） | 可用，< 256 KB | 可用（多播），256 KB ～ 64 MB | 兜底 |
 | 8 卡 PCIe 直连（无 NVLink） | 禁用（>2 卡非全互联） | 禁用（无多播） | 全部 |
 | 2 卡 PCIe | 可用（例外） | two-shot 版本，若 rendezvous 成功 | 兜底 |
 | TP 跨节点 | 禁用（`nnodes > 1` 时 `ParallelConfig` 置 `disable_custom_all_reduce`，`CustomAllreduce.__init__` 也按 `in_the_same_node_as` 拒绝） | 禁用 | 全部，走 IB + proxy，每步几十 µs |
@@ -705,7 +704,7 @@ flowchart TB
 
 `parallel_state.py` 的 `GroupCoordinator.graph_capture` 把这些串起来：创建（或接收）一条捕获用的 stream，取出 `device_communicator.ca_comm`，进入 `ca_comm.capture()`，让调用者在 `torch.cuda.graph(...)` 里跑前向；退出时触发上面的注册。`CustomAllreduce.custom_all_reduce` 在 `_IS_CAPTURING` 为真且 `torch.cuda.is_current_stream_capturing()` 为真时走 `all_reduce(input, registered=True)`（不拷贝、直接用输入地址）；`_IS_CAPTURING` 为真但当前 stream 没在捕获（warmup 阶段）时只返回 `torch.empty_like(input)` 模拟分配模式，让 Caching Allocator 的地址序列与正式捕获一致。
 
-PyNccl 的 `ncclAllReduce` 被捕获时，NCCL 内部的启动路径分成 `ncclLaunchKernelBefore_NoUncapturedCuda` / `ncclLaunchKernel` / `ncclLaunchKernelAfter_NoCuda` 几段（`src/enqueue.cc`，函数名本身就标出了哪些段不能有未被捕获的 CUDA 调用），kernel 与它的参数进入 graph，回放时 NCCL 的 host 侧不再参与——这时 NCCL 剩下的成本就只有 GPU 上的步数，[第二章那张对比表](#4-30-µs-与-10-µs20-µs-省在哪里)里"CUDA Graph 消除 launch 成本、不消除步数"就是这个意思。
+PyNccl 的 `ncclAllReduce` 被捕获时，NCCL 内部的启动路径分成 `ncclLaunchKernelBefore_NoUncapturedCuda` / `ncclLaunchKernel` / `ncclLaunchKernelAfter_NoCuda` 几段（`src/enqueue.cc`，函数名本身就标出了哪些段不能有未被捕获的 CUDA 调用），kernel 与它的参数进入 graph，回放时 NCCL 的 host 侧不再参与——这时 NCCL 剩下的成本就只有 GPU 上的步数，[第二章那张对比表](#4-17-µs-与-10-µs7-µs-省在哪里)里"CUDA Graph 消除 launch 成本、不消除步数"就是这个意思。
 
 ```mermaid
 %% 图：graph_capture 一次走完：warmup 只模拟分配，正式捕获用输入地址，退出时注册对端地址，之后回放
@@ -1072,9 +1071,9 @@ flowchart LR
   - 调优表模型：Ring+LL 8 卡 ≈ 6.6 + 14 × 0.6 = 15 µs；launch、2(n-1) 步串行握手、LL 协议
   - 节点内 P2P 数据路径不经 proxy，跨节点每步经 proxy
 - **custom all-reduce**
-  - IPC 映射对端显存 + Signal flag 同步 + 一个 36 block 的 kernel；one-shot 2 次 barrier
+  - IPC 映射对端显存 + Signal flag 同步 + 一个最多 36 个 block 的 kernel；one-shot 2 次 barrier
   - two-shot 2 次 barrier + 中间缓冲区一轮读写；8 卡 < 256 KB 用 one-shot；bit 级一致的累加顺序
-- **20 µs 省在哪里**：launch 路径、14 步 → 2 步、无 channel buffer 中转、天然可捕获进 CUDA Graph；没有"带宽"这一项
+- **7 µs 省在哪里**（17 µs 对 10 µs，模型推算）：14 步串行握手变成 2 次 barrier，省 7.2 µs；多读的字节多付 0.4 µs；kernel 启动两边一样，CUDA Graph 回放时都不付
 - **为什么不能用于训练**：消息上限 8 MB、只能节点内、地址必须 IPC 注册且固定、中间缓冲区容量有限、无重叠 / 无容错
 - **后端选择链（v0.23.0）**
   - NCCL symm mem（可选）→ quick reduce（ROCm）→ FlashInfer（可选）→ custom AR → torch symm mem → PyNccl → torch.distributed
@@ -1100,7 +1099,7 @@ flowchart LR
 - KV 传输慢：→ 理论值（字节 / 每 rank 网卡带宽）→ kv_buffer_device → UCX transport（UCX_LOG_LEVEL）→ GDR 可用性 → GPU–NIC 亲和（topo -mp、UCX_NET_DEVICES）→ 注册日志 → 描述符数量 → 与 ib_write_bw --use_cuda 对照
 - 决策：TP 放哪里：→ 节点内、NVLink 全互联；跨节点用 PP
 - 决策：KV 用什么传：→ 默认 NixlConnector（UCX），显存直传；GDR 不可用时 kv_buffer_device=cpu；已有 Mooncake 生态用 Mooncake
-- 决策：何时自己写原语：→ 消息 < 几百 KB、节点内、地址固定、每步上百次、失败可整体重启——四条都满足才值得
+- 决策：何时自己写原语：→ 消息 < 几百 KB、节点内、地址固定、每步上百次、失败可整体重启——五条都满足才值得
 
 ### 3. 本篇涉及的源码与工具位置
 
@@ -1186,7 +1185,7 @@ if __name__ == "__main__":
 
 读法：`eager_us` 一列在 custom AR 开启时应明显低于 `pynccl_us`，且随字节数几乎不变（纯 α）；`graph_us` 进一步去掉 launch 成本，是 decode 真实看到的数字；`tokens` 增大到 custom AR 的 `max_size` 之上（默认 8 MB，开 symm mem 时 H100 8 卡为 256 KB，即 tokens = 16）后 `eager_us` 会跳到另一个后端的水平——这个跳变点就是[第四章那张区间表](#5-一张表按消息大小与拓扑看各后端的适用区间)的实测版。`pynccl_us` 应与同机 `all_reduce_perf` 相同字节数的 `time(us)` 列接近；两者差得远，先查 nccl-tests 那边的环境（[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)）。
 
-**`kv_xfer/`**：一个 `run_pd.sh` 启动两个 vLLM 实例（prefill 用 `kv_role=kv_producer`、decode 用 `kv_consumer`，都用 `NixlConnector`），一个 `probe.py` 发一批固定长度的请求，然后从 decode 实例的日志或 `/metrics` 里取 `vllm:nixl_xfer_time_seconds` 与 `vllm:nixl_bytes_transferred` 算出实际带宽，与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)的 `ib_write_bw --use_cuda` 结果、[第六章](#六算一算pd-分离的-kv-传输)的理论值并排打印。关键的启动参数：
+**`kv_xfer/`**：一个 `run_pd.sh` 启动两个 vLLM 实例（prefill 用 `kv_role=kv_producer`、decode 用 `kv_consumer`，都用 `NixlConnector`），请求经一个 PD 代理转发：先发给 prefill 实例，再带着返回的 KV 位置发给 decode 实例，decode 侧才会去拉 KV。跑完一批固定长度的请求后，`probe.py` 从 decode 实例的 `/metrics` 里取 `vllm:nixl_xfer_time_seconds` 与 `vllm:nixl_bytes_transferred` 算出实际带宽，与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)的 `ib_write_bw --use_cuda` 结果、[第六章](#六算一算pd-分离的-kv-传输)的理论值并排打印。关键的启动参数：
 
 ```bash title="comm-probe/kv_xfer/run_pd.sh"
 # comm-probe/kv_xfer/run_pd.sh —— 单机两实例示意；跨机时把 kv_ip / side channel host 换成对端地址
@@ -1201,6 +1200,18 @@ CUDA_VISIBLE_DEVICES=0,1,2,3 UCX_NET_DEVICES=${P_NICS:-all} VLLM_NIXL_SIDE_CHANN
 CUDA_VISIBLE_DEVICES=4,5,6,7 UCX_NET_DEVICES=${D_NICS:-all} VLLM_NIXL_SIDE_CHANNEL_PORT=5601 \
   vllm serve $MODEL --port 8200 --tensor-parallel-size 4 --kv-transfer-config "$KV_D" &
 wait
+```
+
+两个实例起来以后，在另一个终端起代理、发请求、读指标。代理用 vLLM 仓库里的 `tests/v1/kv_connector/nixl_integration/toy_proxy_server.py`：
+
+```bash title="comm-probe/kv_xfer/send.sh：经代理发请求，再读 decode 侧的指标"
+MODEL=${MODEL:-meta-llama/Llama-3.1-70B-Instruct}
+python toy_proxy_server.py --port 8000 --prefiller-hosts localhost --prefiller-ports 8100 \
+  --decoder-hosts localhost --decoder-ports 8200 &
+until curl -sf localhost:8000/healthcheck >/dev/null; do sleep 1; done
+vllm bench serve --model $MODEL --port 8000 --dataset-name random \
+  --random-input-len 4096 --random-output-len 64 --num-prompts 32
+python probe.py localhost:8200 400 45.2      # 网卡 Gb/s、ib_write_bw --use_cuda 实测的 GB/s
 ```
 
 {% raw %}
@@ -1223,7 +1234,7 @@ print(f"efficiency:  {byts/secs/1e9/(nic_gbps/8)*100:.0f}% of NIC, {byts/secs/1e
 
 到这里，comm-probe 的推理侧部分齐了：`tp_ar_bench.py` 用同一套 all_reduce 输入在 vLLM 的各后端之间切换，`kv_xfer/` 用一对 PD 实例把 NIXL 的传输带宽和《RDMA 与 GPUDirect》的 `ib_write_bw` 放在一起比。两个脚本都只做一件事——把本篇算出来的理论值（[第二章](#二算一算decode-阶段-tp-all_reduce-的账)的 α、[第六章](#六算一算pd-分离的-kv-传输)的字节数除以网卡带宽）和机器上实际跑出来的数字并排打印，差距就是[第八章](#八测一测与比一比推理侧的排障)两张清单要查的东西。
 
-推理侧还剩一种通信没有讲：MoE 模型的专家并行。它和本篇的两个场景都不一样——既不是几十 KB 的节点内归约，也不是点对点的大块搬运，而是每层两次、目标由路由结果决定、跨节点、消息大小从 decode 的几 KB 到 prefill 的几 MB 的 all_to_all；NCCL 的 send/recv 经 proxy 线程逐条发起，在 decode 的上千条小消息面前付不起延迟的账，DeepEP 用 NVSHMEM 的 IBGDA 让 GPU 自己写网卡的工作队列。[《MoE 的通信：all-to-all、DeepEP 与 GPU 发起的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html)也是本系列的最后一篇，讨论它，并给出全系列的总结。
+推理侧还剩一种通信没有讲：MoE 模型的专家并行。它和本篇的两个场景都不一样——既不是几十 KB 的节点内归约，也不是点对点的大块搬运，而是每层两次、目标由路由结果决定、跨节点、消息大小从 decode 的几 KB 到 prefill 的几 MB 的 all_to_all；NCCL 的 all_to_all 要先交换每个对端的 token 数、做一次 host 同步，再由 CPU 的 proxy 线程逐条发起网络发送，decode 一层只有几百微秒，付不起这笔延迟的账；DeepEP 用 NVSHMEM 的 IBGDA 让 GPU 自己写网卡的工作队列。[《MoE 的通信：all-to-all、DeepEP 与 GPU 发起的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html)也是本系列的最后一篇，讨论它，并给出全系列的总结。
 
 > **一层 MoE 的 dispatch + combine，在 EP=64 跨 8 节点时，每个 token 要跨多少条链路、搬多少字节、走几步？为什么 NCCL 的 all_to_all 在 decode 时不够用，DeepEP 又是怎么把它做到几百微秒以内的？**
 
@@ -1233,7 +1244,7 @@ print(f"efficiency:  {byts/secs/1e9/(nic_gbps/8)*100:.0f}% of NIC, {byts/secs/1e
 
    <details markdown="1"><summary>答案</summary>
 
-   $$8 \times 8192 \times 2$$ B = 128 KB；每层 attention 与 MLP 各一次共 2 次，80 层 160 次——每次省 20 µs 就是每步省 3.2 ms。
+   $$8 \times 8192 \times 2$$ B = 128 KB；每层 attention 与 MLP 各一次共 2 次，80 层 160 次——按模型每次省约 7 µs，就是每步省约 1.1 ms。
 
    </details>
 
@@ -1241,7 +1252,7 @@ print(f"efficiency:  {byts/secs/1e9/(nic_gbps/8)*100:.0f}% of NIC, {byts/secs/1e
 
    <details markdown="1"><summary>答案</summary>
 
-   one-shot：每卡读全部 $$n-1$$ 个对端的完整 buffer 在本地归约，2 次 barrier；two-shot：先 reduce-scatter 各归约 $$1/n$$ 再 all-gather，多一轮中间缓冲区读写但流量 $$O(S)$$。8 卡 256 KB 以下 one-shot，以上 two-shot，到上限（约 8 MB）交给 NCCL。
+   one-shot：每卡读全部 $$n-1$$ 个对端的完整 buffer 在本地归约，2 次 barrier；two-shot：先 reduce-scatter 各归约 $$1/n$$ 再 all-gather，多一轮中间缓冲区读写但流量 $$O(S)$$。kernel 里 8 卡的切换点是 256 KB。但 vLLM 默认开着 torch 对称内存，8 卡 H100 上 custom all-reduce 的上限也正好收紧到 256 KB，所以默认只会走 one-shot，更大的交给对称内存；关掉它（`VLLM_ALLREDUCE_USE_SYMM_MEM=0`），256 KB ～ 8 MB 才走 two-shot，再大交给 NCCL。
 
    </details>
 
@@ -1269,5 +1280,5 @@ print(f"efficiency:  {byts/secs/1e9/(nic_gbps/8)*100:.0f}% of NIC, {byts/secs/1e
 
    </details>
 
-[^q0]: 128 KB 在 NVLink 上的传输时间 $$S/\beta < 1$$ µs，这次 all_reduce 的全部时间都是 $$\alpha$$。NCCL 的 15–30 µs 由固定开销构成：kernel launch 路径、Ring + LL 的 $$2(n-1) = 14$$ 步串行握手（每步约 0.6 µs）、经 channel buffer 中转的拷贝、以及不能捕获进 CUDA Graph 带来的每步 launch。vLLM 的 custom all-reduce 用 CUDA IPC 把 8 张卡的 buffer 互相映射进各自地址空间、用 `Signal` flag 做 barrier，one-shot 版本每张卡直接读 7 个对端的完整数据在本地归约——2 次 barrier、2 步、无中转、天然可捕获进 CUDA Graph；累加顺序固定所以 bit 级一致。省的就是 launch 路径、14 步 → 2 步、中转拷贝这三项。这笔账的前提是传统 NCCL ring 路径：开了 NCCL 的对称内存之后，8 卡上 custom AR 的优势区间只剩 16 KiB–128 KiB，128 KB 及以上又回到 NCCL 更快。详见[第二章](#二算一算decode-阶段-tp-all_reduce-的账)、[第三章](#三看一看custom-all-reduce-的实现)、[第四章](#四后端选择链与-pynccl)、[第五章](#五cuda-graph-与通信)。
+[^q0]: 128 KB 在 NVLink 上的传输时间 $$S/\beta < 1$$ µs，这次 all_reduce 的全部时间都是 $$\alpha$$。NCCL 的约 17 µs 按它自己的调优常数推算：6.6 µs 基础开销、Ring + LL 的 $$2(n-1) = 14$$ 步串行握手（每步 0.6 µs，共 8.4 µs）、搬数据约 1.6 µs。vLLM 的 custom all-reduce 用 CUDA IPC 把 8 张卡的 buffer 互相映射进各自地址空间、用 `Signal` flag 做 barrier，one-shot 版本每张卡直接读 7 个对端的完整数据在本地归约——6.6 µs 基础开销、2 次 barrier 约 1.2 µs、读 896 KB 约 2.0 µs，合计约 10 µs；累加顺序固定所以 bit 级一致。省下的约 7 µs 来自 14 步握手变成 2 次 barrier。kernel 启动不在差额里：vLLM 用 PyNccl 直接调 NCCL，两边都能捕获进 CUDA Graph，回放时都不付启动成本。这笔账的前提是传统 NCCL ring 路径：开了 NCCL 的对称内存之后，8 卡上 custom AR 的优势区间只剩 16 KiB–128 KiB，128 KB 及以上又回到 NCCL 更快。详见[第二章](#二算一算decode-阶段-tp-all_reduce-的账)、[第三章](#三看一看custom-all-reduce-的实现)、[第四章](#四后端选择链与-pynccl)、[第五章](#五cuda-graph-与通信)。
 [^q1]: 它是为「小消息、节点内、地址固定」专门设计的：消息上限约 8 MB（one-shot 每卡要读 $$(n-1)S$$，流量 $$O(nS)$$ 而 ring 是 $$O(S)$$，大消息带宽账立刻输给 NCCL）；只能节点内（依赖 IPC 映射对端显存）；buffer 地址必须预先 IPC 注册且固定（梯度桶每步地址、大小都不同）；没有与计算重叠的 stream 编排、没有容错。训练的梯度桶 25 MiB、跨节点、每步变化，全部踩在它的限制上。详见[第三章](#三看一看custom-all-reduce-的实现)、[第四章](#四后端选择链与-pynccl)。

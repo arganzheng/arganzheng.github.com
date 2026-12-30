@@ -9,7 +9,7 @@ date: 2026-03-27
 updated: 2026-12-29
 ---
 
-> **本篇在系列中的位置。** 《Transformer 原理与实现》系列的第一篇，讲静态结构：逐个打开 GPT-2 的部件，再拼成整个模型，最后回头看它从哪里来。[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)和[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)让一个 token 在这张图上动起来，[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)再把它写成代码。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
+> **本篇在系列中的位置。** 《Transformer 原理与实现》系列的第一篇，讲静态结构：逐个打开 GPT-2 的部件，再拼成整个模型，最后回头看它从哪里来。[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)和[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)让一个 token 在这张图上动起来，[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)再把它写成代码；[《打开训好的 GPT-2》](/inside-a-trained-gpt2-heads-layers-and-ablation.html)最后看训好的部件实际在做什么。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
 
 把 "The cat sat" 三个词交给 GPT-2，它会给出下一个词的概率：on 可能是多少，mat 可能是多少。本文讲中间的计算。
 
@@ -708,6 +708,8 @@ GPT-2 有一张 $$1024 \times 768$$ 的表（`wpe`，word position embedding）�
 
 GPT-2 的 `n_positions = 1024`，所以表有 1024 行；行数和上下文长度是同一个数。这种做法的代价是上限被**写死在参数里**：第 1025 个位置没有训练过的表行，推理时不能直接超过 1024；想加长，只能扩表并训练新增行。
 
+1024 在当时不算小：早一年的 BERT 是 512，晚一年的 GPT-3 是 2048，两者用的也是位置表。
+
 #### 2.2 方法二：不加向量，转角度
 
 Llama 之后的模型用 RoPE（旋转位置编码）：不改输入向量，而是在 attention 算 $$q \cdot k$$ 之前，把 $$q$$、$$k$$ 按各自的位置旋转一个角度（[《算法工程师的数学（03）：正交与旋转、特征值与 <span class="inline-tip" data-tip="singular value decomposition：奇异值分解">SVD</span>》](/orthogonal-rotation-svd-and-low-rank.html)的正交矩阵），使得两者的内积只依赖**位置差**。它不需要那张表。本篇的玩具模型和 GPT-2 都用方法一，下面的 2 维例子把两种方法各算一遍。
@@ -872,7 +874,7 @@ Table: 一层里 attention 与 FFN 两个子层的参数量
 %% 图：attention 与 FFN 的配合：attention 把主语凑齐，FFN 从参数里加进相关信息，后面的 attention 再把用得上的搬到最后一个 token
 flowchart TB
     A["<b>前几层的 attention：凑齐主语</b><br/>• Jordan 从左边取来 Michael 的信息<br/>• 它的向量现在代表 Michael Jordan 这个人"]
-    F["<b>中间层的 FFN：加进相关信息</b><br/>• 向量与 Michael Jordan 的 key 对上<br/>• 加进篮球、球员、公牛队等信息"]
+    F["<b>主语处的 FFN：加进相关信息</b><br/>• 向量与 Michael Jordan 的 key 对上<br/>• 加进篮球、球员、公牛队等信息"]
     B["<b>后面几层的 attention：搬运</b><br/>• 最后一个 token 前面有 sport，要找的是运动<br/>• 它从 Jordan 取来「篮球」这部分信息"]
     H["<b>lm_head：打分</b><br/>• 向量里有篮球的信息，basketball 的分数高"]
     A --> F --> B --> H
@@ -888,6 +890,7 @@ flowchart TB
 
 - **观察到了 key 和 value 的结构。** [Geva 等 2021《Transformer Feed-Forward Layers Are Key-Value Memories》](https://arxiv.org/abs/2012.14913)发现：许多单元只在输入出现特定模式时取大值，浅层多是某些词或短语，深层多是某类主题；它们对应的 value 会抬高某些词在输出里的分数。
 - **改 FFN 的参数，就能改掉一条知识。** [Meng 等 2022《Locating and Editing Factual Associations in GPT》](https://arxiv.org/abs/2202.05262)在 GPT-2 XL 上逐个部件测它对答案的影响：在主语的最后一个 token 处，起决定作用的是中间层的 FFN；在整句的最后一个 token 处，attention 更重要。论文用的例子是西雅图的地标 Space Needle（太空针塔）：只改其中一层 FFN 的 $$W_2$$，模型就改口说它在 Paris。上图的分工就是按这篇论文的结论画的。
+- **在 GPT-2 small 上，用同一句话测到了这三步。** [《打开训好的 GPT-2》](/inside-a-trained-gpt2-heads-layers-and-ablation.html)把三步逐个切断，看 basketball 的概率怎样变：凑齐主语在 0～2 层，主语处起作用的 FFN 也在前几层（论文用的 GPT-2 XL 有 48 层，在中间层），搬运在 7 层以后。
 
 > [!NOTE] 是「主要」，不是「全部」
 > attention 的四个矩阵、embedding 表也是训练出来的，也带有一部分知识。真实模型里也很少有哪个单元正好对应一条知识：一条知识由多层的许多单元一起写入，一个单元也会参与许多不相干的知识。上面一个单元存一条，是为了能手算。
@@ -1378,7 +1381,7 @@ GPT-2 结构完整，又足够小：
 
    <details markdown="1"><summary>答案</summary>
 
-   来自训练时学到的参数，主要是 FFN 的。前几层的 attention 把 Michael 的信息搬到 Jordan，让它的向量代表这个人；中间层的 FFN 用这个向量去对 $$W_1$$ 里的 key，对上后把 $$W_2$$ 里的 value 加进来，其中有篮球、球员等信息；后面几层的 attention 再把用得上的「篮球」搬到最后一个 token，供 lm_head 打分。
+   来自训练时学到的参数，主要是 FFN 的。前几层的 attention 把 Michael 的信息搬到 Jordan，让它的向量代表这个人；主语处的 FFN 用这个向量去对 $$W_1$$ 里的 key，对上后把 $$W_2$$ 里的 value 加进来，其中有篮球、球员等信息；后面几层的 attention 再把用得上的「篮球」搬到最后一个 token，供 lm_head 打分。
 
    不会触发。Jackson 那个位置的向量只有 Michael，内积是 1，减去门槛 1 得 0。见[第五章第 3 节](#3-知识主要存在-ffn-里)。
    </details>

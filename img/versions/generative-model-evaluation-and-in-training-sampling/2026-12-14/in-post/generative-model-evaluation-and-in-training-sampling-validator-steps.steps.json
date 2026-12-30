@@ -1,0 +1,184 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "训练循环在第 1 步和每第 1000 步之后调 validate；进 validate 先切 eval 模式，本地变量 save_img_count 从配置拿 6（真实是 50），每个 rank 各有一份。",
+   "code": "return step == 1 or step % self.config.freq == 0",
+   "show": [
+    "ent-0",
+    "ent-1",
+    "ent-2"
+   ]
+  },
+  {
+   "caption": "每次验证都重建验证数据加载器，FluxValidationDataset 的构造函数新建 itertools.cycle，时间步从 t0 = 0.0625 重新开始轮转，所以两次验证配的时间步完全相同。",
+   "code": "self.timestep_cycle = itertools.cycle(val_timesteps)",
+   "show": [
+    "cy-0",
+    "cy-1",
+    "cy-2",
+    "cy-3",
+    "cy-4",
+    "cy-5",
+    "cy-6",
+    "cy-7"
+   ]
+  },
+  {
+   "caption": "读 batch 0：流式读取、不打乱，每个样本取 cycle 的下一个值，prompt 0–3 配 t0–t3。",
+   "code": "sample_dict[\"timestep\"] = next(self.timestep_cycle)",
+   "show": [
+    "sm-0",
+    "sm-1",
+    "sm-2",
+    "sm-3"
+   ],
+   "move": {
+    "sm-0": "cy-0",
+    "sm-1": "cy-1",
+    "sm-2": "cy-2",
+    "sm-3": "cy-3"
+   }
+  },
+  {
+   "caption": "逐个 prompt 生成：先查 save_img_count 是否已经 ≤ 0，没有就对 prompt 0 调一次 generate_image（50 步去噪、每步 batch 2 的前向），存成 png，save_img_count 6 → 5。",
+   "code": "save_img_count -= 1",
+   "show": [
+    "gn-0",
+    "dk-0"
+   ],
+   "move": {
+    "gn-0": "sm-0"
+   }
+  },
+  {
+   "caption": "prompt 1、2、3 同样各生成一张，计数减到 2。文件名只含 rank 与训练步，四张图写进同一个 image_rank0_1000.png，后一张覆盖前一张。",
+   "code": "name=f\"image_rank{str(torch.distributed.get_rank())}_{step}.png\",",
+   "show": [
+    "gn-1",
+    "gn-2",
+    "gn-3",
+    "dk-1",
+    "dk-2",
+    "dk-3"
+   ],
+   "move": {
+    "gn-1": "sm-1",
+    "gn-2": "sm-2",
+    "gn-3": "sm-3"
+   }
+  },
+  {
+   "caption": "生成完才算这个 batch 的验证 loss：4 个样本一起过 T5、CLIP、VAE 编码，按各自的时间步加噪，一次前向、MSE 求和，累加到 accumulated_loss，num_steps = 1。",
+   "code": "loss, _ = self.loss_fn(latent_noise_pred, target)",
+   "show": [
+    "ls-0"
+   ],
+   "merge": {
+    "ls-0": [
+     "sm-0",
+     "sm-1",
+     "sm-2",
+     "sm-3"
+    ]
+   }
+  },
+  {
+   "caption": "读 batch 1：cycle 接着上一个 batch 往下走，prompt 4–7 配 t4–t7。真实 batch 是 32 个样本，正好转 4 圈，每个 batch 都从 t0 开始，排列相同。",
+   "code": "stratified_timesteps = input_dict.pop(\"timestep\")",
+   "show": [
+    "sm-4",
+    "sm-5",
+    "sm-6",
+    "sm-7"
+   ],
+   "move": {
+    "sm-4": "cy-4",
+    "sm-5": "cy-5",
+    "sm-6": "cy-6",
+    "sm-7": "cy-7"
+   }
+  },
+  {
+   "caption": "prompt 4、5 各生成一张，计数 2 → 0，文件又被覆盖两次。轮到 prompt 6 时计数已是 0，break 跳出 prompt 循环，prompt 7 不再检查。",
+   "code": "if save_img_count != -1 and save_img_count <= 0:",
+   "show": [
+    "gn-4",
+    "gn-5",
+    "gn-6",
+    "nc-7",
+    "dk-4",
+    "dk-5"
+   ],
+   "move": {
+    "gn-4": "sm-4",
+    "gn-5": "sm-5"
+   }
+  },
+  {
+   "caption": "break 只跳出生成，batch 1 的 4 个样本照样全部算验证 loss，num_steps = 2。",
+   "code": "accumulated_loss.add_(loss)",
+   "show": [
+    "ls-1"
+   ],
+   "merge": {
+    "ls-1": [
+     "sm-4",
+     "sm-5",
+     "sm-6",
+     "sm-7"
+    ]
+   }
+  },
+  {
+   "caption": "读 batch 2：cycle 转回 t0，prompt 8–11 配 t0–t3。第一个 prompt 就碰到计数 0，这个 batch 一张图也不生成。真实规模下 batch 1 生成前 18 张后停，batch 2–11 都只算 loss。",
+   "code": "break",
+   "show": [
+    "sm-8",
+    "gn-8",
+    "sm-9",
+    "nc-9",
+    "sm-10",
+    "nc-10",
+    "sm-11",
+    "nc-11"
+   ],
+   "move": {
+    "sm-8": "cy-0",
+    "sm-9": "cy-1",
+    "sm-10": "cy-2",
+    "sm-11": "cy-3"
+   }
+  },
+  {
+   "caption": "batch 2 只算验证 loss，num_steps = 3。",
+   "code": "num_steps += 1",
+   "show": [
+    "ls-2"
+   ],
+   "merge": {
+    "ls-2": [
+     "sm-8",
+     "sm-9",
+     "sm-10",
+     "sm-11"
+    ]
+   }
+  },
+  {
+   "caption": "加载器再交出 batch 3，循环头判断 num_steps ≥ steps 才 break，batch 3 读了但不用。所有 rank 的 loss 之和、元素数之和分别相加，相除得到平均验证 loss，记日志，切回 train 模式。",
+   "code": "global_avg_loss = global_loss_sum / int(total_global_elements.item())",
+   "show": [
+    "b3",
+    "fin"
+   ],
+   "merge": {
+    "fin": [
+     "ls-0",
+     "ls-1",
+     "ls-2"
+    ]
+   }
+  }
+ ]
+}

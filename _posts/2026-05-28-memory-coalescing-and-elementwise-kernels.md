@@ -184,7 +184,7 @@ GPU 不是按线程访问内存的，而是按 warp。一个 warp 的 32 个线�
 | 寄存器 | 256 KB / SM（65536 × 32 bit） | 直接作为操作数 | 0 | — |
 | L1（与共享内存合用） | 192 KB / SM | 128 B cache line = 4 个 sector | ~30 cycle | ~128 B / cycle / SM |
 | L2 | 40 MB（整卡） | 32 B sector（L1 ↔ L2） | ~200 cycle | 数 TB/s（整卡） |
-| HBM2e | 80 GB | 32 B sector（L2 ↔ HBM） | ~600 ns ≈ 800 cycle | 2.0 TB/s |
+| HBM2e | 80 GB | 32 B sector（L2 ↔ HBM） | ~600 ns ≈ 850 cycle | 2.0 TB/s |
 
 Table: A100 访存路径各级的粒度、延迟与带宽
 

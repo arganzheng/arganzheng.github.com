@@ -28,7 +28,7 @@ date: 2026-10-19
 前面的系列各自碰到过数据，但都只看到自己那一端：
 
 - [《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)讲清了漏斗每一级留下多少、去重和过滤的数学、配比换算成 epoch，并算过一笔 CPU 账：15T token 的正文抽取约 347 万核·小时。它没有讲这些步骤在集群上怎样调度、哪些搬上 GPU。
-- [《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)讲训练任务一侧：Megatron 的 `.bin` / `.idx`、三个索引、按权重混合、断点续训的数据位置。它从「数据已经是 `.bin` 了」开始。
+- [《训练数据管线》](/training-data-pipeline-sample-to-token.html)讲训练任务一侧：Megatron 的 `.bin` / `.idx`、三个索引、按权重混合、断点续训的数据位置。它从「数据已经是 `.bin` 了」开始。
 - [《多模态训练的数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)讲 WebDataset、Energon 与解码放在 CPU 还是 GPU，对象是图像和视频。
 - 《大模型推理系统揭秘》讲 vLLM 怎样服务在线请求，离线批量推理只用一句话带过。
 
@@ -145,7 +145,7 @@ Table: 第一遍必读的章节
 |---|---|---|
 | 漏斗每级留多少、规则与模型打分的标准、MinHash / LSH 数学、配比换算成 epoch、合成数据的动机与风险、管线 CPU 账 | [《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html) 第二至六章 | 只引用结论与数字；本系列讲同样的步骤在集群上怎样执行、哪些上 GPU |
 | MinHash 与 LSH 的概率推导 | 《LLM 时代的经典机器学习》的[《去重》](/deduplication-minhash-and-lsh-probabilities.html) | 不重推；《用 GPU 去重》讲这些步骤在多卡上的数据流 |
-| `.bin` / `.idx`、三个索引、按权重贪心混合、多阶段、打包、流式读取、断点续训的三条要求、Megatron / torchtitan / DeepSpeed 的数据位置 | [《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html) 第六、七章 | 《交付给训练》只讲它没讲的：分片怎样产出、比例在哪层实现、改变 DP 大小与数据版本变化 |
+| `.bin` / `.idx`、三个索引、按权重贪心混合、多阶段、打包、流式读取、断点续训的三条要求、Megatron / torchtitan / DeepSpeed 的数据位置 | [《训练数据管线》](/training-data-pipeline-sample-to-token.html) 第二到七章 | 《交付给训练》只讲它没讲的：分片怎样产出、比例在哪层实现、改变 DP 大小与数据版本变化 |
 | WebDataset、Energon 的索引与恢复、解码放 CPU 还是 GPU | [《多模态训练的数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html) 第二至四、八章 | 不再讲图像视频；《交付给训练》只补 Energon 8.0.0 的拓扑迁移 |
 | Ray 的 Task / Actor / 对象存储 / 所有权、KubeRay | RL 系列[《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html) 第三、四章（第二章只用一句话提到 Ray Data） | 《CPU 与 GPU 混合的数据流水线》从 block 和流式执行讲起，对象存储只给链接 |
 | vLLM 的离线入口 `LLM`、调度、调优 | vLLM 系列《架构总览》（离线入口一节）与《线上调优》 | 《合成数据的批量生成》只讲离线吞吐相关的旋钮和外层编排 |
@@ -159,7 +159,7 @@ Table: 本系列与已有文章的分工
 
 - 知道预训练数据管线有哪些步骤、各自的目的（[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)，算法地图）；
 - 知道 Ray 的 Task、Actor 与对象存储（RL 系列[《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html)）；
-- 知道训练任务怎样读数据、断点续训要存什么（[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)第六、七章）；
+- 知道训练任务怎样读数据、断点续训要存什么（[《训练数据管线》](/training-data-pipeline-sample-to-token.html)第二到六章）；
 - 知道 vLLM 的连续批处理与 KV cache（《大模型推理系统揭秘》前几篇）。
 
 ### 版本基线

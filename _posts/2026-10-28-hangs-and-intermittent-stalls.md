@@ -69,8 +69,8 @@ Table: 本文的章节安排
 
 ### 2. 本篇接在哪里
 
-- Flight Recorder 记录什么、怎样分析，见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#三hang-排查flight-recorder)；六类 hang 和决策树，见[《NCCL 测试、调优与排查 hang》](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)。本篇第三、四章讲它们的输入怎样收齐，以及结论怎样用别的记录检验。
-- 重启和恢复，见[《容错与弹性》](/fault-tolerance-and-elastic-training.html#四重启torchrunelastic-agent-与-rendezvous)。
+- Flight Recorder 记录什么、怎样分析，见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#四停住找到缺席的那个-rank)；六类 hang 和决策树，见[《NCCL 测试、调优与排查 hang》](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)。本篇第三、四章讲它们的输入怎样收齐，以及结论怎样用别的记录检验。
+- 重启和恢复，见[《容错与弹性（上）》](/fault-tolerance-fast-recovery.html#四重启torchrun-重新拉起全部进程)。
 - 抢占和大段 prompt 造成的 ITL 尖峰，见[《线上调优》](/tuning-from-symptoms-to-parameters.html#三从症状定位到限制)；本篇第六章只讲引擎以外的来源。
 
 ## 二、事先存好的证据
@@ -379,7 +379,7 @@ rank 7: 停在 tp1 的第 812 次，还没到的是 [6]
 torchfrtrace /shared/diag/$JOB_ID/fr -p rank_ --allow-incomplete-ranks
 ```
 
-它的输出怎样读、六类成因怎样分，见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#三hang-排查flight-recorder)和[《NCCL 测试、调优与排查 hang》](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)。
+它的输出怎样读、六类成因怎样分，见[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html#四停住找到缺席的那个-rank)和[《NCCL 测试、调优与排查 hang》](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)。
 
 ### 4. 它停在哪里
 
@@ -434,7 +434,7 @@ cuda-gdb -p <pid> -batch -ex "info cuda kernels" -ex "info cuda sms"
 
 然后找一条独立的证据来核对，就像第 1 节那样。这里是内核日志：rank 6 所在的机器，应该有一条 `Killed process`，时间早于所有 rank 停下的时间。找不到这一条，这句话就还是猜测。
 
-最后决定怎样恢复。原因在某台机器上，先隔离它再重启任务，否则任务可能又调度回去（怎样隔离、修好以后怎样放回，见[《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html#五隔离节点迁走任务)）；原因在代码里，重启之后还会在差不多的地方停下。重启和恢复本身，见[《容错与弹性》](/fault-tolerance-and-elastic-training.html#四重启torchrunelastic-agent-与-rendezvous)。
+最后决定怎样恢复。原因在某台机器上，先隔离它再重启任务，否则任务可能又调度回去（怎样隔离、修好以后怎样放回，见[《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html#五隔离节点迁走任务)）；原因在代码里，重启之后还会在差不多的地方停下。重启和恢复本身，见[《容错与弹性（上）》](/fault-tolerance-fast-recovery.html#四重启torchrun-重新拉起全部进程)。
 
 ## 五、抖动的形状
 

@@ -107,7 +107,7 @@
 </g>
 <g id="tk-t">
 <rect x="44" y="276" width="148" height="22" fill="#ffe0b2" stroke="#607d8b" stroke-width="1.2" />
-<text class="sub2" x="118.0" y="290.42" text-anchor="middle">"\n"（turn_separator）</text>
+<text class="sub2" x="118.0" y="290.42" text-anchor="middle">"\n"（轮间分隔）</text>
 <rect x="44" y="300" width="148" height="22" fill="#fff3e0" stroke="#607d8b" stroke-width="1.2" />
 <text class="sub2" x="118.0" y="314.42" text-anchor="middle">&lt;|im_start|&gt;user</text>
 <rect x="44" y="324" width="148" height="22" fill="#fff3e0" stroke="#607d8b" stroke-width="1.2" />
@@ -157,7 +157,7 @@
 <g id="st-1">
 <rect x="494" y="98" width="254" height="44" fill="#e8eaf6" stroke="#607d8b" stroke-width="1.2" data-no-center="" />
 <text class="num" x="621.0" y="114" text-anchor="middle">PENDING</text>
-<text class="note" x="621.0" y="134" text-anchor="middle">apply_chat_template → 4 个 token</text>
+<text class="note" x="621.0" y="134" text-anchor="middle">builder 渲染 → 4 个 token</text>
 </g>
 <g id="ar-1">
 <path class="arr" d="M621.0,143 L621.0,167" marker-end="url(#ar)" />

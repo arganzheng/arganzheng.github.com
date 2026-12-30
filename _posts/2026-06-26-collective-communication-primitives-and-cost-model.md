@@ -5,7 +5,7 @@ title: "通信与互联（01）：集合通信原语与代价模型——α-β �
 subtitle: "Collective Communication Primitives and the Alpha-Beta Cost Model: Deriving Ring All-Reduce"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-10
+updated: 2026-12-29
 ---
 
 总纲把这个系列要回答的问题定为一句话：一次 all_reduce 从调用到完成，数据在 PCIe、NVLink、InfiniBand 上是怎么流动的，为什么有时候是带宽的问题、有时候是延迟的问题。要回答它，先得有一把尺子。没有尺子，nccl-tests 打出来的 `busbw 23.1 GB/s` 只是一个数字，profiler 里 `ncclDevKernel_AllReduce` 的 145 µs 也只是一个数字，你不知道它们是好是坏、离上限多远、差的那部分该去哪一层找。
@@ -219,7 +219,7 @@ Table: 几种链路的 β、α 与拐点 S\*（量级估计）
 
 表里的 α 和 β 各有一个口径，看错了后面几章的数字会对不上。
 
-**1、表里的 α 是每一步（每一跳）的，不是整次集合通信的。** NCCL 自己的调优表就是这样分的：`src/graph/tuning.cc` 的 `hwLatencies` 按「硬件 × 算法 × 协议」给出每步的延迟——NVLink 上 Ring 是 LL 0.6 µs、LL128 1.9 µs、Simple 3.4 µs；PCIe 上 Ring Simple 5.7 µs；跨网卡（NET）上 Ring 是 LL 2.7 µs、LL128 4.0 µs、Simple 14 µs。整次操作在「步数 × 每步 α」之外还要再加一个与步数无关的基础项 `baseLatencies`（Ring 的 LL / LL128 / Simple 分别是 6.6 / 14.0 / 8.4 µs），它包含 kernel 启动路径与一次性的准备开销。所以本篇写「IB 上一步 5–20 µs」时，覆盖的是 NET 档三个协议再摊上基础项的范围；写「NVLink 上一步 2–5 µs」时对的是 Simple 档。
+**1、表里的 α 是每一步（每一跳）的，不是整次集合通信的。** NCCL 自己的调优表就是这样分的：`src/tuning/cost_model.cc` 的 `hwLatencies` 按「硬件 × 算法 × 协议」给出每步的延迟——NVLink 上 Ring 是 LL 0.6 µs、LL128 1.9 µs、Simple 3.4 µs；PCIe 上 Ring Simple 5.7 µs；跨网卡（NET）上 Ring 是 LL 2.7 µs、LL128 4.0 µs、Simple 14 µs。整次操作在「步数 × 每步 α」之外还要再加一个与步数无关的基础项 `baseLatencies`（Ring 的 LL / LL128 / Simple 分别是 6.6 / 14.0 / 8.4 µs），它包含 kernel 启动路径与一次性的准备开销。所以本篇写「IB 上一步 5–20 µs」时，覆盖的是 NET 档三个协议再摊上基础项的范围；写「NVLink 上一步 2–5 µs」时对的是 Simple 档。
 
 **2、表里 NVLink 的 β 是刻意取低的。** 200 GB/s 是 8 卡 ring 里每个 rank 能稳定用到的下限量级，不是上限：NCCL 自己按 `src/graph/topo.h` 的每链路常数估算可用带宽（`SM80_NVLINK_BW 20.0` × 12 链路 = A100 约 240 GB/s，`SM90_NVLINK_BW 20.6` × 18 链路 = H100 约 371 GB/s），而多 channel 并行时实际能用到的比单条 ring 更高，后面「一次训练迭代的通信账」一节给的 300–400 GB/s busbw 区间就在这个水平上。用 200 GB/s 算出来的时间是上界，结论偏保守而不会偏乐观。
 
@@ -254,7 +254,7 @@ $$
 集合通信（collective）是一组进程（rank）**同时参与**、语义上一次完成的数据交换。与点对点 send/recv 的区别在于：每个 rank 调用同一个函数，参数里没有"发给谁"，数据的流向由原语的定义决定。下面用 $$n = 4$$、每个 rank 持有一段数据的方式给出八个原语的语义。记 rank $$i$$ 的输入为 $$x_i$$。
 
 > [!NOTE] Java 经验参照：CyclicBarrier 的参与方必须一致
-> `new CyclicBarrier(8)` 要等 8 个线程都调用 `await()` 才放行：少一个，其余七个全部卡在那里——参与方有几个是建对象时定下的，调用处只管 `await()`，参数里没有"等谁"。集合通信是同一回事——communicator 里的 8 个 rank 必须都调用 `all_reduce`，而且多个集合操作在各 rank 上的调用顺序要一致，有一个 rank 漏调或两个 rank 把 `all_reduce` 和 `reduce_scatter` 的顺序对调，整个 communicator 就停住。PyTorch 2.12 的 `ProcessGroupNCCL.cpp` 在 watchdog 超时时打印的正是这几种原因："wrong sizes used across ranks, the order of collectives is not same for all ranks or the scheduled collective, for some reason, didn't run"。对不上的地方有两处：barrier 只同步、不搬数据，而原语还规定了每个 rank 的输入和输出；barrier 的带超时版本 `await(timeout, unit)` 会抛 `TimeoutException`，集合通信的卡住要等 watchdog 或 NCCL 的超时才暴露出来（[《PyTorch 的通信栈》的「错误处理与超时」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#八错误处理与超时watchdog-与-heartbeat-monitor)）。
+> `new CyclicBarrier(8)` 要等 8 个线程都调用 `await()` 才放行：少一个，其余七个全部卡在那里——参与方有几个是建对象时定下的，调用处只管 `await()`，参数里没有"等谁"。集合通信是同一回事——communicator 里的 8 个 rank 必须都调用 `all_reduce`，而且多个集合操作在各 rank 上的调用顺序要一致，有一个 rank 漏调或两个 rank 把 `all_reduce` 和 `reduce_scatter` 的顺序对调，整个 communicator 就停住。对不上的地方有两处：barrier 只同步、不搬数据，而原语还规定了每个 rank 的输入和输出；barrier 的带超时版本 `await(timeout, unit)` 会抛 `TimeoutException`，集合通信的卡住要等 watchdog 或 NCCL 的超时才暴露出来（[《PyTorch 的通信栈》的「错误处理与超时」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#八错误处理与超时watchdog-与-abort-hook)）。
 
 ![八个原语：每个 rank 的 buffer 在调用前后的内容（n = 4）。颜色表示数据来自哪个 rank，灰色是 ⊕ 归约结果，[j] 是第 j 块；前三行左右两个原语互为对偶](/img/in-post/collective-communication-primitives-and-cost-model-eight-primitives.svg)
 
@@ -373,11 +373,11 @@ Table: 每个原语每 rank 接收字节数的下界
 
 Table: 五种并行策略产生的通信：原语、消息大小、参与者、关键路径
 
-**DP 的 all_reduce 是带宽账的典型**：25 MiB 的桶、总量十几 GB，反向传播一边算一边发，通信时间能否被计算掩盖取决于带宽而不是延迟。`kDefaultBucketBytesCap = 25 * 1024 * 1024` 定义在 PyTorch 的 `torch/csrc/distributed/c10d/reducer.hpp`（以 PyTorch 2.12 为准），第一个桶更小（`kDefaultFirstBucketBytes` 为 1 MiB），目的是让反向刚开始就有东西可发。
+**DP 的 all_reduce 是带宽账的典型**：25 MiB 的桶、总量十几 GB，反向传播一边算一边发，通信时间能否被计算掩盖取决于带宽而不是延迟。`kDefaultBucketBytesCap = 25 * 1024 * 1024` 定义在 PyTorch 的 `torch/csrc/distributed/c10d/reducer.hpp`（以 PyTorch 2.16.0 为准），第一个桶更小（`kDefaultFirstBucketBytes` 为 1 MiB），目的是让反向刚开始就有东西可发。
 
 **TP 的 all_reduce 在关键路径上**。Megatron 风格的张量并行每一层有两次 all_reduce（attention 输出和 MLP 输出），下一步计算依赖它的结果，没有东西可以和它重叠。所以 TP 一般不出节点：8 卡 NVLink 上一次 32 MB 的 all_reduce 是几百 µs 量级，跨 IB 就是几 ms，乘以每层两次、几十层，差距直接体现在迭代时间上。
 
-**FSDP 把 all_reduce 拆成了 reduce_scatter + all_gather**——正好是第三章的第一条组合等式。它的通信总量与 DP 相同（每个参数被 all_gather 一次、梯度被 reduce_scatter 一次，合起来还是 $$\frac{2(n-1)}{n}S$$），只是把两半分开放在了前向和反向。
+**FSDP 把 all_reduce 拆成了 reduce_scatter + all_gather**——正好是第三章的第一条组合等式。每个参数 all_gather 一次、梯度 reduce_scatter 一次，合起来是 $$\frac{2(n-1)}{n}S$$，与 DP 相同，只是两半分别放在前向和反向。PyTorch 2.16.0 的 FSDP2（`fully_shard`）默认比这多一次：`reshard_after_forward=True`，每层前向算完就把拼出来的参数释放掉，反向前再 all_gather 一遍，总量是 $$\frac{3(n-1)}{n}S$$。多出来的这一半换的是显存：不用把全部层的完整参数留到反向。
 
 **MoE 的 all_to_all** 消息大小取决于路由结果，每次不一样，且 $$n(n-1)$$ 条流同时打满链路；它是目前训练里最考验网络的模式，后面几篇多处会回到它。
 
@@ -387,7 +387,7 @@ Table: 五种并行策略产生的通信：原语、消息大小、参与者、�
 
 **TP all_reduce**。prefill 阶段与训练的 TP 一样是几十 MB 的激活；decode 阶段每一步只处理每个序列一个 token，消息是 batch × hidden × 2 B。batch 8、hidden 8192 是 128 KB；batch 32 是 512 KB。每层两次，一个 80 层的模型每生成一个 token 要做 160 次这样的 all_reduce。这是**延迟账的典型**：按第五章的模型，8 卡 NVLink 上 128 KB 的 ring all_reduce 时间 97% 是 α，带宽多少无关紧要。[《推理侧的通信：custom all-reduce 与 KV 传输》](/inference-communication-custom-all-reduce-and-kv-transfer.html)的 custom all-reduce 就是为这个区间设计的。
 
-**PD 分离的 KV 传输**。prefill 实例算完一个请求的 KV cache 后要把它搬到 decode 实例。每个 token 每层的 KV 大小是 $$2 \times \text{kv\_heads} \times \text{head\_dim} \times \text{bytes}$$，乘以层数再乘以序列长度。以 80 层、8 个 KV head（GQA）、head_dim 128、bf16 为例：每 token $$2 \times 8 \times 128 \times 2 \times 80 = 327{,}680$$ 字节，即 320 KB；一个 4096 token 的 prompt 是 1.28 GB。它是点对点的、目标动态、不需要归约、要与 decode 的计算完全解耦——这些特征让它更适合单边 RDMA WRITE 而不是集合通信（见《推理侧的通信》的[「算一算：PD 分离的 KV 传输」一节](/inference-communication-custom-all-reduce-and-kv-transfer.html#六算一算pd-分离的-kv-传输)）。它是**带宽账的典型**：1.28 GB 在 50 GB/s 的 NDR 上是 26 ms，α 几乎可以忽略。
+**PD 分离的 KV 传输**。prefill 实例算完一个请求的 KV cache 后要把它搬到 decode 实例。每个 token 每层的 KV 大小是 $$2 \times \text{kv\_heads} \times \text{head\_dim} \times \text{bytes}$$，乘以层数再乘以序列长度。以 80 层、8 个 KV head（GQA）、head_dim 128、bf16 为例：每 token $$2 \times 8 \times 128 \times 2 \times 80 = 327{,}680$$ 字节，即 320 KiB；一个 4096 token 的 prompt 是 1.34 GB。它是点对点的、目标动态、不需要归约、要与 decode 的计算完全解耦——这些特征让它更适合单边 RDMA（WRITE 或 READ）而不是集合通信（见《推理侧的通信》的[「算一算：PD 分离的 KV 传输」一节](/inference-communication-custom-all-reduce-and-kv-transfer.html#六算一算pd-分离的-kv-传输)）。它是**带宽账的典型**：1.34 GB 在 50 GB/s 的 NDR 上是 27 ms，α 几乎可以忽略。
 
 那 320 KB 是这样数出来的：
 
@@ -560,7 +560,7 @@ $$
 
 ![double binary tree：两棵互补的树各处理一半数据。树 A 是 ncclGetBtree，树 B 是它的镜像（r → 7 − r），A 的内部节点在 B 里全是叶子，反之亦然](/img/in-post/collective-communication-primitives-and-cost-model-double-binary-tree.svg)
 
-（$$n$$ 为偶数时 NCCL 的第二棵树是第一棵树的镜像，rank $$r$$ 换成 $$n-1-r$$；奇数时把 rank 编号平移一位；见 NCCL 2.28.9 `src/graph/trees.cc` 里的 `ncclGetBtree` 与 `ncclGetDtree`，由[《NCCL 架构：拓扑探测、channel、算法与协议》的「图搜索：在拓扑上找 ring 与 tree」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#五图搜索在拓扑上找-ring-与-tree)展开。）
+（$$n$$ 为偶数时 NCCL 的第二棵树是第一棵树的镜像，rank $$r$$ 换成 $$n-1-r$$；奇数时把 rank 编号平移一位；见 NCCL 2.32.3 `src/graph/trees.cc` 里的 `ncclGetBtree` 与 `ncclGetDtree`，由[《NCCL 架构：拓扑探测、channel、算法与协议》的「图搜索：在拓扑上找 ring 与 tree」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#五图搜索在拓扑上找-ring-与-tree)展开。）
 
 现在算每个 rank 的链路负载。对树 A 来说 rank 3 是叶子，reduce 阶段入向 0、出向 $$S/2$$；对树 B 它是内部节点，入向 $$2 \times S/2 = S$$、出向 $$S/2$$。两棵树同时进行，rank 3 在 reduce 阶段的入向总量是 $$S$$、出向 $$S$$。反过来 rank 2 在 A 里是内部节点、在 B 里是叶子，账目一样。broadcast 阶段对称，也是入向 $$S$$、出向 $$S$$。每个 rank 都如此（两个根只有一个孩子，负载更轻，不构成瓶颈）。把单棵树和两棵树的每个方向的负载并排列出来，就能看到"补回一半"是怎么发生的：
 
@@ -613,24 +613,28 @@ tree 的曲线是台阶状的：步数 $$2\lceil\log_2 n\rceil$$ 只在 n 跨过
 
 ### 5. 看一看：NCCL 的调优模型里就是这几个公式
 
-NCCL 自己也用这几个公式。NCCL 2.28.9 的 `src/graph/tuning.cc` 里 `ncclTopoTuneModel` 为每种（原语 × 算法 × 协议）估算时间时，步数正是这样定义的：
+NCCL 自己也用这几个公式。NCCL 2.32.3 的代价模型在 `src/tuning/` 目录里，每种算法一个文件，为每种（原语 × 算法 × 协议）估算时间时，步数正是这样定义的：
 
-```cpp title='tuning.cc 里的 nsteps 与 tree 的 0.92 系数'
-// src/graph/tuning.cc, ncclTopoTuneModel (NCCL 2.28.9)
-int nsteps = coll == ncclFuncAllReduce ? 2*(nRanks-1) :
-  coll == ncclFuncReduceScatter || coll == ncclFuncAllGather ? nRanks-1 :
-  nRanks;
+```cpp title='src/tuning 里的步数与 tree 的 0.92 系数'
+// src/tuning/tuning_general.cc, ncclTuningGetNsteps（NCCL 2.32.3）
+if (coll == ncclFuncAllReduce) {
+  return 2 * (nRanks - 1);
+} else if (coll == ncclFuncReduceScatter || coll == ncclFuncAllGather) {
+  return nRanks - 1;
+} else {
+  return nRanks;
+}
+
+// src/tuning/tree.cc, ncclTuningTreeModelInit（NCCL 2.32.3，删节）
+if (c == ncclFuncAllReduce) busBw = std::min(busBw * .92, comm->graphs[algo].nChannels * perChMaxTreeBw);
 // ...
-if (a == NCCL_ALGO_TREE && coll == ncclFuncAllReduce) busBw = std::min(busBw*.92, ...);
-// ...
-} else if (a == NCCL_ALGO_TREE) {
-  if (coll == ncclFuncAllReduce) {
-    comm->latencies[coll][a][p] +=
-      2 * ((nRanks/nNodes-1) * intraLat + log2i(nNodes) * interLat);
-  }
+if (c == ncclFuncAllReduce) {
+  comm->tuningContext.generalLatencies[c][algo][proto] +=
+    2 * ((comm->nRanks / comm->nNodes - 1) * intraLat + log2i(comm->nNodes) * interLat);
+}
 ```
 
-ring all_reduce 走 $$2(n-1)$$ 步、reduce_scatter 与 all_gather 走 $$n-1$$ 步，与第五章一致；tree 的带宽乘 0.92 的经验系数，延迟按"节点内链 + 节点间树"算——后一条是第八章分层算法的内容。NCCL 用这套 α-β 模型给每个候选算法打分、选最快的那个，`NCCL_ALGO` / `NCCL_PROTO` 环境变量（在 `tuning.cc` 与 `src/enqueue.cc` 里以 `ncclGetEnv("NCCL_ALGO")` 读取）可以覆盖这个选择。《NCCL 架构》的[「调优模型：NCCL 如何估算时间」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#八调优模型nccl-如何估算时间)会把这张调优表整个读一遍。
+ring all_reduce 走 $$2(n-1)$$ 步、reduce_scatter 与 all_gather 走 $$n-1$$ 步，与第五章一致；tree 的带宽乘 0.92 的经验系数，延迟按"节点内链 + 节点间树"算——后一条是第八章分层算法的内容。NCCL 用这套 α-β 模型给每个候选算法打分、选最快的那个，`NCCL_ALGO` / `NCCL_PROTO` 环境变量（在 `src/tuning/cost_model.cc` 与 `src/tuning/tuning.cc` 里以 `ncclGetEnv("NCCL_ALGO")` 读取）可以覆盖这个选择。《NCCL 架构》的[「调优模型：NCCL 如何估算时间」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#八调优模型nccl-如何估算时间)会把这张调优表整个读一遍。
 
 ## 七、algbw 与 busbw
 
@@ -642,7 +646,7 @@ $$
 \text{algbw} = \frac{S}{T}
 $$
 
-"用户看到的带宽"——传了 $$S$$ 字节的数据、花了 $$T$$ 秒。**busbw**（bus bandwidth）把 algbw 乘上第三章那张表里的系数，换算成"每个 rank 的链路上实际流过的字节速率"。以 nccl-tests 2.18.3 的 `src/all_reduce.cu` 的 `AllReduceGetBw` 为准：
+"用户看到的带宽"——传了 $$S$$ 字节的数据、花了 $$T$$ 秒。**busbw**（bus bandwidth）把 algbw 乘上第三章那张表里的系数，换算成"每个 rank 的链路上实际流过的字节速率"。以 nccl-tests 2.22.0 的 `src/all_reduce.cu` 的 `AllReduceGetBw` 为准：
 
 ```cpp title='nccl-tests 的 AllReduceGetBw：algbw 与 busbw'
 // nccl-tests src/all_reduce.cu
@@ -782,7 +786,7 @@ Table: 两级与平坦 ring 的代价对比：16 ms 对 78 ms（N = 4、p = 8、
 
 ### 3. 延迟账上的分层
 
-分层对延迟账同样有效，且更明显。上面的两级算法步数是 $$2(p-1) + 2(N-1) = 14 + 6 = 20$$，平坦 ring 是 62；如果节点间用 tree，步数是 $$2(p-1) + 2\log_2 N = 14 + 4 = 18$$。更重要的是**哪些步付的是小 α、哪些步付的是大 α**：两级算法里 14 步付 $$\alpha_i = 3$$ µs、6 步付 $$\alpha_e = 10$$ µs，合计 102 µs；平坦 ring 的 62 步里虽然只有 8 步真正跨节点，但每一步所有 rank 要同步，实际每步都按最慢的算，合计 620 µs。
+分层对延迟账同样有效，且更明显。上面的两级算法步数是 $$2(p-1) + 2(N-1) = 14 + 6 = 20$$，平坦 ring 是 62；如果节点间用 tree，步数是 $$2(p-1) + 2\log_2 N = 14 + 4 = 18$$。更重要的是**哪些步付的是小 α、哪些步付的是大 α**：两级算法里 14 步付 $$\alpha_i = 3$$ µs、6 步付 $$\alpha_e = 10$$ µs，合计 102 µs；平坦 ring 要走 62 步，每一步都有 4 条边在跨节点、28 条边在节点内。最坏的估法是每一步都等最慢的那条边，62 步全按 $$\alpha_e$$ 算，合计 620 µs。这是上界：一块数据自己走的 62 跳里只有约 8 跳跨节点，NCCL 的调优模型就按这个混合来算。
 
 第六章第 5 节引用的 NCCL tree 延迟公式 $$2\,[(p-1)\,\alpha_i + \log_2 N \cdot \alpha_e]$$ 正是这个结构：节点内一条链（$$p - 1$$ 步）、节点间一棵树（$$\log_2 N$$ 步），reduce 与 broadcast 各一遍。NCCL 的 tree 算法本身就是分层的。
 
@@ -834,7 +838,7 @@ Table: 64 KB 到 1 GB：IB 与 NVLink 8 卡的时间与延迟占比
 
 Table: 7B 模型 64 卡 DDP 一次梯度 all_reduce 的账（8 节点 × 8 卡，节点间 NDR 50 GB/s、节点内 200 GB/s；非实测）
 
-节点内的两段各要在 NVLink 上搬 $$\frac{7}{8} \times 14$$ GB，与节点间的时间相当。真实的 NCCL 用多 channel 让节点内多条 ring 并行，实际 $$\beta_i$$ 能用到更高（H100 NVSwitch 上 all_reduce 的 busbw 通常能到 300–400 GB/s 量级，非实测），节点内的份额会缩小；但"节点内不是免费的"这一点在 FSDP 这种通信量与 DP 相同、却不能完全重叠的场合会体现出来。反向传播如果是 500 ms，183 ms 的通信能否藏进去，取决于[《PyTorch 的通信栈》的「async_op=True 与计算通信重叠」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#六async_optrue-与计算通信重叠)讲的重叠机制。
+节点内的两段各要在 NVLink 上搬 $$\frac{7}{8} \times 14$$ GB，与节点间的时间相当。真实的 NCCL 用多 channel 让节点内多条 ring 并行，实际 $$\beta_i$$ 能用到更高（H100 NVSwitch 上 all_reduce 的 busbw 通常能到 300–400 GB/s 量级，非实测），节点内的份额会缩小；但"节点内不是免费的"这一点在 FSDP 这种通信量不比 DP 少、又不能完全重叠的场合会体现出来。反向传播如果是 500 ms，183 ms 的通信能否藏进去，取决于[《PyTorch 的通信栈》的「async_op=True 与计算通信重叠」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#六async_optrue-与计算通信重叠)讲的重叠机制。
 
 ### 3. 比一比：从一个实测数字反推该查哪一层
 
@@ -932,8 +936,8 @@ Table: 核心问题（n=8，β=25 GB/s，α=10 µs）
 | nccl-tests `src/all_gather.cu`、`src/reduce_scatter.cu`、`src/alltoall.cu` | `AllGatherGetBw`、`ReduceScatterGetBw`、`AlltoAllGetBw`：baseBw 乘 `nranks` 得总量，系数 $$(n-1)/n$$ |
 | nccl-tests `src/broadcast.cu`、`src/reduce.cu` | `BroadcastGetBw`、`ReduceGetBw`：系数 1 |
 | nccl-tests `src/common.cu` | `BenchTime` 计时后调用 `collTest->getBw(...)`；`nranks = nProcs * nThreads * nGpus` |
-| NCCL 2.28.9 `src/graph/tuning.cc` | `ncclTopoTuneModel`：ring 步数 $$2(n-1)$$ / $$n-1$$，tree 带宽 ×0.92，tree 延迟 $$2[(p-1)\alpha_i + \log_2 N\,\alpha_e]$$；读取 `NCCL_ALGO` / `NCCL_PROTO` |
-| NCCL 2.28.9 `src/graph/trees.cc` | `ncclGetBtree`、`ncclGetDtree`：单棵与 double binary tree 的构造 |
+| NCCL 2.32.3 `src/tuning/` | `ncclTuningGetNsteps`、`ncclTuningTreeModelInit`：ring 步数 $$2(n-1)$$ / $$n-1$$，tree 带宽 ×0.92，tree 延迟 $$2[(p-1)\alpha_i + \log_2 N\,\alpha_e]$$；读取 `NCCL_ALGO` / `NCCL_PROTO` |
+| NCCL 2.32.3 `src/graph/trees.cc` | `ncclGetBtree`、`ncclGetDtree`：单棵与 double binary tree 的构造 |
 | PyTorch `torch/csrc/distributed/c10d/reducer.hpp` | `kDefaultBucketBytesCap = 25 MiB`、`kDefaultFirstBucketBytes = 1 MiB`（DDP bucket 默认值） |
 | comm-probe `cost_model.py` | 本篇增量，见下 |
 
@@ -1114,7 +1118,7 @@ all_gather     ring   n=8    S=   1G  T=    37651.0 us  lat=  0.2%  algbw=  28.5
 
    <details markdown="1"><summary>答案</summary>
 
-   algbw = $$S/T$$，随 $$n$$ 变，回答“这个张量多久同步完”；busbw = algbw × 系数，链路跑满时等于链路单向带宽、与 $$n$$ 无关。NVLS 让交换机做归约、每卡只发送 $$S/n$$，实际链路流量低于 ring 的假设，按 ring 系数折算出的 busbw 自然超过链路带宽——不是错，是系数不适用。
+   algbw = $$S/T$$，随 $$n$$ 变，回答“这个张量多久同步完”；busbw = algbw × 系数，链路跑满时等于链路单向带宽、与 $$n$$ 无关。NVLS 让交换机做归约，每张卡每个方向只走约 $$S$$ 多一点（自己的数据上去一次、结果下来一次），ring 每个方向要走 $$\frac{2(n-1)}{n}S$$，8 卡是 $$1.75S$$。实际链路流量低于 ring 的假设，按 ring 系数折算出的 busbw 自然超过链路带宽——不是错，是系数不适用。
 
    </details>
 

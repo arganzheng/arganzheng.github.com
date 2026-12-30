@@ -219,7 +219,7 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 > **在 AI-Infra 系统里，Python 并不承担最重的计算，那它到底承担什么？为此需要掌握它的哪些机制？**
 
-十四篇，分七个部分：语言机制与运行时 → 类型系统与数据契约 → 并发与异步 → 动态机制与插件架构 → 内存管理 → 测试与调试 → 工程化与交付。前六个部分解决"写对"，第七个部分解决"交付"。[算法地图](/ai-algorithm-engineer-learning-roadmap.html)的 L1 工具箱只讲 Python 的用法，想看语言机制与运行时的算法工程师可以读这里。
+十八篇，分七个部分：语言机制与运行时 → 类型系统与数据契约 → 并发与异步 → 动态机制与插件架构 → 内存管理 → 测试与调试 → 工程化与交付。前六个部分解决"写对"，第七个部分解决"交付"。[算法地图](/ai-algorithm-engineer-learning-roadmap.html)的 L1 工具箱只讲 Python 的用法，想看语言机制与运行时的算法工程师可以读这里。
 
 #### 02 C++ 在 AI-Infra：从对象模型到算子扩展
 
@@ -235,7 +235,7 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 > **PyTorch 如何把张量计算表达成可求导、可扩展、可优化、可分布式执行的深度学习系统？**
 
-十一篇：整体架构 → Tensor 与内存布局 → Autograd → nn.Module → 训练系统（Optimizer、DataLoader、checkpoint） → Dispatcher 与算子系统 → C++ 扩展与自定义算子 → 编译执行与图优化 → 性能优化与调试 → 分布式 PyTorch → 工程体系。它是整张地图的枢纽：向下接 C++ 和 kernel，向上接训练框架和推理引擎，向旁接通信。算法地图 L1 讲 PyTorch 的"用"（五个对象、二十行训练循环、显存的账），本系列讲"改"（Dispatcher、Autograd 引擎、编译、分布式）。
+十四篇：整体架构 → Tensor 与内存布局 → Autograd → nn.Module → 训练系统（上：DataLoader，下：Optimizer、混合精度与 checkpoint） → Dispatcher 与算子系统 → 扩展 PyTorch（上：自定义算子，下：接入新硬件） → 编译执行与图优化 → 性能优化与调试 → 分布式 PyTorch（上：DDP 与 FSDP2，下：TP、PP、CP、EP） → 工程体系。它是整张地图的枢纽：向下接 C++ 和 kernel，向上接训练框架和推理引擎，向旁接通信。算法地图 L1 讲 PyTorch 的"用"（五个对象、二十行训练循环、显存的账），本系列讲"改"（Dispatcher、Autograd 引擎、编译、分布式）。
 
 #### 前置知识：模型结构（算法地图的两个系列）
 
@@ -284,7 +284,7 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 > **一个千卡训练任务，怎么配、怎么跑满、怎么跑一个月不倒？**
 
-十一篇。Megatron-LM / DeepSpeed / torchtitan 的架构对比与源码导读；多维并行的实际配置与 MFU 计算；分布式 checkpoint 与恢复；容错、弹性、straggler 与 silent data corruption；训练稳定性（loss spike、梯度范数）；数据管线（tokenization、数据混合、shuffle、流式加载）；长时训练的可观测。
+十四篇。Megatron-LM / DeepSpeed / torchtitan 的架构对比与源码导读；多维并行的实际配置与 MFU 调优；分布式 checkpoint 与恢复；容错、弹性、straggler 与 silent data corruption；训练稳定性（loss spike、梯度范数）；数据管线（tokenization、数据混合、shuffle、流式加载）；长时训练的可观测。
 
 #### 08 大模型推理系统揭秘：从 vLLM 看 LLM Serving Infra 核心技术
 
@@ -363,7 +363,7 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 > **一个推理引擎怎样变成可以对外提供的 API？**
 
-Serving 平台（KServe / Triton Inference Server / Ray Serve）怎样部署副本、按什么指标扩缩；模型网关怎样路由请求，怎样按租户限额、按 token 计费。MaaS 怎样把一个请求在多家供应商之间路由、切换和对账。
+Serving 平台（KServe / Triton Inference Server / Ray Serve / llm-d / Dynamo）怎样部署副本、按什么指标扩缩；模型网关怎样路由请求，怎样按租户限额、按 token 计费。MaaS 怎样把一个请求在多家供应商之间路由、切换和对账。
 
 ### 支线：MLOps / LLMOps
 
@@ -459,7 +459,7 @@ flowchart LR
 - **01、02 → 03**：读 PyTorch 源码需要两门语言。Python 部分主要用到 01 的动态机制和内存管理；C++ 部分主要用到 02 的所有权、模板和静态注册。
 - **模型结构 → 04、08**：kernel 系列的 attention 和量化篇、vLLM 系列的 KV cache 篇，都把模型结构当作已知。两个前置系列的代码用 PyTorch 写，所以排在 03 之后。
 - **04 → 05（选修）**：编译器系列顺着 Triton 的编译流水线自上而下，把 04 的《Triton——块级编程与编译器的边界》那张六层图的每一层打开；读者要先会写 Triton kernel、读过 TTGIR 与 PTX。03 的《编译执行与图优化》（Dynamo → AOTAutograd → Inductor）是它的另一个入口，但不是必需。
-- **03 → 06、07**：通信系列假设读者知道并行策略需要哪些集合通信原语，训练系列假设读者用过分布式训练；03 的《分布式 PyTorch》建立了这两个基础。
+- **03 → 06、07**：通信系列假设读者知道并行策略需要哪些集合通信原语，训练系列假设读者用过分布式训练；03 的《分布式 PyTorch（上）》和《分布式 PyTorch（下）》建立了这两个基础。
 - **07、08 → 09**：RL 后训练把训练器与推理引擎放进同一个循环；它把两者当作黑盒使用，但读者必须知道黑盒里的状态放在哪、KV cache 有多大，才能理解显存切换与权重同步在搬什么。
 - **08 → 10**：理解类那一篇直接站在 08 的《请求形态的扩展》上，只补服务侧的账；生成类的每个结论都是对照 LLM serving 说的（没有 KV、compute-bound、batch 无益、时长可预测），读者必须先知道 08 的那一套是什么。算量规则 $$2PN + 4LN^2d$$ 来自《现代 LLM 结构》，10 在它上面加了"每 token 经过的参数"与序列长度这两个维度。
 - **07 → 11**：每篇都从 07 里 LLM 训练的做法出发，讲这里多了什么、变了什么。10 不是前置，但它算过的同一批模型（FLUX、Wan）的推理账可以对照着读。
@@ -487,7 +487,7 @@ flowchart LR
 | 2 | 08 vLLM：1–3、5、6 篇 | KV cache 为什么这么大？一次前向算了什么？ | 前置知识：模型结构 |
 | 3 | 《现代 LLM 结构》的算量与访存量、KV cache 两篇；没写过 Transformer 的先读《Transformer 原理与实现》 | 一张卡放不下怎么办？ | 08 的 9、10 篇，06 |
 | 4 | 06 通信与互联 | 一步里除了通信，时间都花在哪些 kernel 上？ | 08 的 7 篇，04 |
-| 5 | 04 GPU Kernel | 引擎的一行 Python 怎样调到这个 kernel？ | 03（6、7 篇），12 |
+| 5 | 04 GPU Kernel | 引擎的一行 Python 怎样调到这个 kernel？ | 03（7、8 篇），12 |
 | 6 | 03 PyTorch 与 12 算子开发 | C++ 源码读不懂 | 02 |
 
 Table: 自顶向下的阅读路线：每一步碰到的问题决定下一步读什么
@@ -502,14 +502,14 @@ Table: 自顶向下的阅读路线：每一步碰到的问题决定下一步读�
 
 | 目标 | 路径 | 说明 |
 |---|---|---|
-| 写 kernel，给 vLLM / SGLang / FlashInfer / PyTorch 贡献算子 | 02 → 03（2、6、7、9 篇）→ 模型结构 → 04 → 08（3、5–7 篇）→ 12 → 19 | 04 讲 kernel 怎样写快，12 讲怎样接进引擎 |
-| 分布式训练基础设施 | 03（4、5、9、10 篇）→ 模型结构 → 06 → 07 → 14 | 重心在状态、通信与容错 |
-| 推理系统与 LLM Serving | 03（2、4、9、10 篇）→ 模型结构 → 08 → 06 → 04（8、9 篇）→ 15 | 先建立系统视角，再向下到通信和 kernel，最后看怎样对外提供服务 |
+| 写 kernel，给 vLLM / SGLang / FlashInfer / PyTorch 贡献算子 | 02 → 03（2、7、8、11 篇）→ 模型结构 → 04 → 08（3、5–7 篇）→ 12 → 19 | 04 讲 kernel 怎样写快，12 讲怎样接进引擎 |
+| 分布式训练基础设施 | 03（4–6、11–13 篇）→ 模型结构 → 06 → 07 → 14 | 重心在状态、通信与容错 |
+| 推理系统与 LLM Serving | 03（2、4、11–13 篇）→ 模型结构 → 08 → 06 → 04（8、9 篇）→ 15 | 先建立系统视角，再向下到通信和 kernel，最后看怎样对外提供服务 |
 | 图像 / 视频生成的推理服务 | 《现代 LLM 结构》→ 08（1–3、5、6、9 篇）→ 10 → 04（8、9 篇）→ 06 | 08 只需读到知道 KV、批处理与 TP 在解决什么；10 的每一篇都对照它 |
-| 多模态与生成模型的训练 | 03（4、5、9、10 篇）→ 《现代 LLM 结构》→ 06 → 07 → 10（1、2 篇）→ 11 | 07 读完再进 11；10 的前两篇给出同一批模型的推理账，11 的算量直接沿用它的公式 |
-| RL 后训练基础设施 | 03（4、5、10 篇）→ 模型结构 → 07（1、2、8 篇）→ 08（1–3、5、6、9 篇）→ 09 | 训练与推理两条线会合的方向；07、08 只需读到能理解状态与 KV 的字节数 |
-| AI 平台与集群 | 01 → 03（1、4、5、9、10 篇）→ 08（1–3、5、6 篇）→ 07（8、9 篇）→ 14 → 15 → 16 | 平台工程师不写 kernel，但要知道引擎对资源层提出了什么要求 |
-| 训练框架 / 推理引擎的架构与算子团队 | 03（6–8 篇）→ 04 → 08 → 07 → 12 → 13 | 先知道单个算子怎样定义、写快、接进引擎，再看几百个算子怎样分层、归属、保证正确与性能 |
+| 多模态与生成模型的训练 | 03（4–6、11–13 篇）→ 《现代 LLM 结构》→ 06 → 07 → 10（1、2 篇）→ 11 | 07 读完再进 11；10 的前两篇给出同一批模型的推理账，11 的算量直接沿用它的公式 |
+| RL 后训练基础设施 | 03（4–6、12、13 篇）→ 模型结构 → 07（1、2、8 篇）→ 08（1–3、5、6、9 篇）→ 09 | 训练与推理两条线会合的方向；07、08 只需读到能理解状态与 KV 的字节数 |
+| AI 平台与集群 | 01 → 03（1、4–6、11–13 篇）→ 08（1–3、5、6 篇）→ 07（8、9 篇）→ 14 → 15 → 16 | 平台工程师不写 kernel，但要知道引擎对资源层提出了什么要求 |
+| 训练框架 / 推理引擎的架构与算子团队 | 03（7–10 篇）→ 04 → 08 → 07 → 12 → 13 | 先知道单个算子怎样定义、写快、接进引擎，再看几百个算子怎样分层、归属、保证正确与性能 |
 | 读懂源码，暂时不定方向 | 01 → 02 → 03 → 模型结构 | 到这里具备阅读这个领域几乎任何项目源码的基础，再按兴趣向下（04、06）或向上（07–16） |
 
 Table: 按目标选择的 Infra 学习路径
@@ -564,7 +564,7 @@ Table: 主线技术与同位替代品
 - **算法与训练方法**：预训练配方、数据配比、SFT、RLHF / DPO / GRPO、评测、多模态的对齐训练、扩散模型的数学与配方。这些属于[算法工程师的地图](/ai-algorithm-engineer-learning-roadmap.html)；10、11 只讲多模态与生成模型的推理与训练系统。
 - **数据平台与 MLOps 的通用部分**：数据集成与消息队列（Kafka）、流计算（Flink）、湖仓、Spark 作业，以及实验跟踪、流水线编排、特征平台。架构视图标出了它们的位置，但两条支线只写与计算栈直接相关的部分。
 - **经典机器学习与前 Transformer 时代的深度学习**：scikit-learn 一族、XGBoost、CNN / RNN 的模型谱系。AI-Infra 的负载以 Transformer 为主，CNN 时代的推理基础设施（TensorRT、Triton Inference Server）只在 15 作为 serving 平台出现。残差连接、LayerNorm 这些 Transformer 借用的部件，《Transformer 原理与实现》在需要处直接给出；想系统补的话，算法地图的 [L2 经典机器学习](/classical-machine-learning-in-the-llm-era.html)与 [L3 深度学习基础](/deep-learning-foundations.html)两个系列各十篇。
-- **NLP 基础与 tokenizer**：分词算法（BPE / SentencePiece）、词向量、n-gram。tokenizer 在本图中只以它对系统的影响出现：词表大小决定 embedding 与 lm_head 的参数量（现代 LLM 结构 01）、tokenize / detokenize 在推理引擎里留在 CPU 侧的进程（08 的《vLLM 设计理念与整体架构》）、离线 tokenization 与 `.bin / .idx` 索引（07 的《训练稳定性与数据管线》）。算法侧的完整讲法在预训练系列的[《分词与词表：BPE、词表大小与 token 效率》](/tokenizer-vocabulary-and-token-efficiency.html)。
+- **NLP 基础与 tokenizer**：分词算法（BPE / SentencePiece）、词向量、n-gram。tokenizer 在本图中只以它对系统的影响出现：词表大小决定 embedding 与 lm_head 的参数量（现代 LLM 结构 01）、tokenize / detokenize 在推理引擎里留在 CPU 侧的进程（08 的《vLLM 设计理念与整体架构》）、离线 tokenization 与 `.bin / .idx` 索引（07 的《训练数据管线》）。算法侧的完整讲法在预训练系列的[《分词与词表：BPE、词表大小与 token 效率》](/tokenizer-vocabulary-and-token-efficiency.html)。
 - **通用后端与云原生知识的系统课程**：Kubernetes、计算机网络、Linux 系统编程。地图假设读者有后端工程基础，只在用到的地方补最小集：06 的四篇前置篇讲机器、操作系统、GPU 与网络，14 的三篇前置篇讲 Kubernetes。
 - **端侧推理、推荐系统推理与 embedding / rerank 服务**：llama.cpp 一类端侧引擎、以稀疏特征和大 embedding 表为主的推荐模型、只做一次前向的向量化服务。它们的瓶颈与数据中心里的 LLM 训练和推理不同，本图不展开。
 - **数学的系统课程**：不从零讲线性代数、概率与优化。但 AI-Infra 用到的数学是一个很小的子集，列出来比一句"另有课程"更有用；每一条在算法地图的 [L0 数学系列](/math-for-ai-algorithm-engineers.html)里都有一篇从定义讲起：
@@ -635,13 +635,14 @@ Table: Infra 地图已有文章的系列：位置、篇数与时长
 | 09 | `rl-post-training-infra/` | 《负载画像》的账本，纯 Python；后续实验需 verl 与 8 卡 |
 | 10 | `diffusion-inference-infra/` | 《负载画像》的账本（三段 FLOPs / 显存 / 时间、五个模型预设），纯 Python |
 | 12 | `operator-development/` | 各篇算子的参考实现与检查，只依赖 PyTorch，CPU 可跑；`triton_*.py` 另要 Triton 3.8 |
+| 14 | `gpu-cluster-and-resources/` | 《集群可靠性》的备机数、熔断概率与检查开销，只用 Python 标准库 |
 | 17 | `training-data-engineering/` | 《CPU 与 GPU 混合的数据流水线》《交付给训练》的小脚本，CPU 可跑 |
 
 Table: 配套代码按系列的目录与依赖
 
-03、05、06、08、11、13–16、18、19 以源码走读和公开案例为主，04 的 CUDA 主线实验也还没有收录，示例直接给出命令与输出，暂无单独目录（05 的全部 IR 由文中给出的 `triton-opt` / `mlir-opt` / `llc` 命令在本地复现）。
+03、05、06、08、11、13、15、16、18、19 以源码走读和公开案例为主，04 的 CUDA 主线实验也还没有收录，示例直接给出命令与输出，暂无单独目录（05 的全部 IR 由文中给出的 `triton-opt` / `mlir-opt` / `llc` 命令在本地复现）。
 
-**哪些需要硬件，哪些不需要**：01、02、03、12、17、两个前置系列与两本账本（09 与 10 的《负载画像》）在笔记本上就能跑——Python、C++ 编译器、CPU 版 PyTorch 足够，03 的 Dispatcher 与 Autograd 走读也可以在 CPU 上打断点单步跟。04 GPU Kernel 与 06 通信必须有 NVIDIA 卡（Mac 的 MPS 不能跑 CUDA，FlashAttention、NCCL 也没有 Mac 实现），按小时租一张卡足以完成 04 的全部实验；07 大规模训练与 09 的 verl 实验要多卡，文中给的是源码走读与可以对照日志验算的账本。08 vLLM 在 CPU 上能装能跑（`VLLM_TARGET_DEVICE=cpu`），足够走读调度与 KV 管理的代码路径，但性能数字要在卡上看。没有卡不妨碍读完这张地图——所有"千卡""H100"的数字都是算出来的，读者可以用同一套公式验算。选修 05 特意全程不用 GPU：Homebrew 的 LLVM（`mlir-opt` / `opt` / `llc`）与 macOS 上从源码构建的 Triton 编译器（`triton-opt`、lit 测试、从 Python 编到 PTX 与 AMD ISA）足够跑出文中每一份 IR，只有最后把 cubin 跑起来那一步需要卡。
+**哪些需要硬件，哪些不需要**：01、02、03、12、17、14 的备机数脚本、两个前置系列与两本账本（09 与 10 的《负载画像》）在笔记本上就能跑——Python、C++ 编译器、CPU 版 PyTorch 足够，03 的 Dispatcher 与 Autograd 走读也可以在 CPU 上打断点单步跟。04 GPU Kernel 与 06 通信必须有 NVIDIA 卡（Mac 的 MPS 不能跑 CUDA，FlashAttention、NCCL 也没有 Mac 实现），按小时租一张卡足以完成 04 的全部实验；07 大规模训练与 09 的 verl 实验要多卡，文中给的是源码走读与可以对照日志验算的账本。08 vLLM 在 CPU 上能装能跑（`VLLM_TARGET_DEVICE=cpu`），足够走读调度与 KV 管理的代码路径，但性能数字要在卡上看。没有卡不妨碍读完这张地图——所有"千卡""H100"的数字都是算出来的，读者可以用同一套公式验算。选修 05 特意全程不用 GPU：Homebrew 的 LLVM（`mlir-opt` / `opt` / `llc`）与 macOS 上从源码构建的 Triton 编译器（`triton-opt`、lit 测试、从 Python 编到 PTX 与 AMD ISA）足够跑出文中每一份 IR，只有最后把 cubin 跑起来那一步需要卡。
 
 
 

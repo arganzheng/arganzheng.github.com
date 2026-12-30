@@ -1,0 +1,81 @@
+# 改前 / 改后 for /versions/pytorch-training-system-optimizer-dataloader-and-checkpoint/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "一篇拆成两篇，共用一张总图"
+    old: whole-old.webp
+    new: whole-new.webp
+    what: "（上）讲 DataLoader，（下）讲优化器、混合精度和 checkpoint。两篇第一章放同一张图，各自高亮自己讲的几行，并补上存盘这一列。"
+    why: "原文把 DataLoader 夹在优化器和训练循环中间，讲得很短；原图也没有画 checkpoint。"
+  - title: "（上）一个 batch 怎样从索引变成 Tensor"
+    old: batch-old.webp
+    new: batch-new.webp
+    what: "流程图保留，旁边加一张格子图：10 个样本的真实数值，跟着橙色的 [3, 7] 走完四步。全篇都用这 10 个样本。"
+    why: "原文只有流程和形状，看不到每一步里装的是哪几个数。"
+  - title: "（上）靠派发索引限量，不靠队列容量"
+    old: limit-old.webp
+    new: limit-new.webp
+    what: "单独成节：画出训练循环停着不取时 5 个 batch 各在哪里，再打印 `_send_idx` 验证，最后算出内存上限。逐步动画保留，换成同样的 10 个样本。"
+    why: "原文只在动画的标题里写了「最多 4 个」，没有说明这个上限是怎样做到的。"
+  - title: "（上）一个慢样本会卡住谁：新增"
+    new: slow-new.webp
+    what: "同一组任务，`in_order=True` 和 `False` 各画一条时间线。"
+    why: "原文只说慢样本会卡住后面的 batch，没有讲到别的 worker 也会停下来，也没有提 `in_order=False` 这个选择。"
+  - title: "（上）换 num_workers，结果为什么会变"
+    old: seed-old.webp
+    new: seed-new.webp
+    what: "随机性单独成章：谁决定样本顺序、每个 worker 的种子、按样本定种子的写法，都有实际输出。"
+    why: "原文只有一条讲样本顺序，没有讲数据增强用的随机数。"
+  - title: "（上）non_blocking 省的是谁的时间"
+    old: gpu-old.webp
+    new: gpu-new.webp
+    what: "阻塞和非阻塞各画一条时间线，标出 CPU 在哪里等、GPU 在哪里空闲。"
+    why: "原图画的是 worker 与 GPU 并行，看不出 `non_blocking` 有什么作用。"
+  - title: "（上）从中断处接着读：新增"
+    new: skip-new.webp
+    what: "说明要记哪两样东西，画出一种正确和三种错误的续读；给出可以运行的代码，在两轮的每个位置中断都验证了一遍。"
+    why: "原文只有一句「记下随机种子和已经读过的 batch 数」，照着做很容易记错。"
+  - title: "（下）AdamW 从一步改成连走两步"
+    old: adam-old.webp
+    new: adam-new.webp
+    what: "公式和第一步的手算分成两张表，再加第二步：梯度反号的数步长从 0.1 缩到 0.005，方向一致的仍是 0.1。"
+    why: "只看第一步，会以为 Adam 的步长永远等于学习率，也看不出 `state` 存着有什么用。"
+  - title: "（下）梯度累积为什么要除以 k"
+    old: accum-old.webp
+    new: accum-new.webp
+    what: "写出推导，用 4 个样本验算等分和不等分两种情况，并给出循环代码。"
+    why: "原文是一条列表里的一句话，「要按总数归一」没有说怎样做。"
+  - title: "（下）GradScaler：正常与溢出两条分支"
+    old: scaler-old.webp
+    new: scaler-new.webp
+    what: "图里补上溢出时跳过更新、倍数减半的分支；另加一张数值图，让 2e-8 和 1.5 两个梯度各走一遍。"
+    why: "原图只画了梯度正常的情况，看不出溢出之后怎样恢复。"
+  - title: "（下）优化器状态按位置对齐"
+    old: pos-old.webp
+    new: pos-new.webp
+    what: "用两个参数实际试一次：保存时是 [a, b]，恢复时写成 [b, a]，打印出动量对错了人。"
+    why: "原文只说统计量会对到别的参数上，没有例子。"
+  - title: "（下）完整的保存与恢复函数"
+    old: resume-old.webp
+    new: resume-new.webp
+    what: "给出能直接用的 `save_checkpoint` 和 `load_checkpoint`，含调度器、缩放器、随机数状态和数据位置；在一轮中间中断再恢复，参数与不中断时逐位相同。再分别漏掉一样，看差多少。"
+    why: "原文的实验只在内存里复制状态，没有写文件，也没有恢复数据位置。"
+removed:
+  - item: "图「CPU 准备数据与 GPU 计算重叠的训练流水线」"
+    status: 合并
+    to: "《训练系统（上）》第三章第 3、5 节，第五章第 2 节"
+    why: "worker 提前准备由限量和 `num_workers` 两节讲，GPU 一侧由新的时间线讲。"
+  - item: "表「主机内存到 GPU 的两个开关」"
+    status: 合并
+    to: "《训练系统（上）》第五章"
+    why: "两个开关各成一节，各有一张图。"
+  - item: "图「一次训练迭代里各对象的状态读写」"
+    status: 合并
+    to: "两篇第一章的总图"
+    why: "对象和步骤都保留，补上了 checkpoint 一列。"
+  - item: "用 20 个固定 batch 比较 A、B、C 三种恢复方式"
+    status: 合并
+    to: "《训练系统（下）》第五章第 4、5 节"
+    why: "换成从文件恢复、带数据位置的完整训练函数，结论不变。"
+  - item: "num_workers 按 0、2、4、8 逐档测量"
+    status: 合并
+    to: "《训练系统（上）》第三章第 5 节"
+    why: "改成先算出一个起点，再上下各试一档。"

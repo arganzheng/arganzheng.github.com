@@ -1,0 +1,166 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "过滤：W 按 TP 切开（tensor_model_parallel = True），两片都计入；γ 在两个 rank 上是同一份副本，只有 TP rank 0 计入，rank 1 上的那份跳过。PP 首尾共享的 embedding 由 param_is_not_shared() 同样只算一次。",
+   "code": "if grad_not_none and is_not_shared and is_not_tp_duplicate:",
+   "show": [
+    "ag-0-0",
+    "ag-0-1",
+    "ag-1-0",
+    "ag-1-1"
+   ],
+   "move": {
+    "ag-0-0": "p-0-0",
+    "ag-0-1": "p-0-1",
+    "ag-1-0": "p-1-0",
+    "ag-1-1": "p-1-1"
+   }
+  },
+  {
+   "caption": "每个 rank 用 multi_tensor_l2norm 一次算出本地范数，再取平方：rank 0 是 3² + 4² = 25，rank 1 是 12² = 144。要取平方是因为平方和可以跨 rank 相加，范数不行。",
+   "code": "total_norm = grad_norm**norm_type",
+   "show": [
+    "al-0",
+    "al-1"
+   ],
+   "merge": {
+    "al-0": [
+     "ag-0-0",
+     "ag-0-1"
+    ],
+    "al-1": [
+     "ag-1-0"
+    ]
+   }
+  },
+  {
+   "caption": "在模型并行组（TP × PP，这里就是 TP 组）上 all-reduce SUM：25 + 144 = 169，两个 rank 拿到同一个数。用分布式优化器时归约组换成整个 world。",
+   "code": "total_norm, op=torch.distributed.ReduceOp.SUM, group=grad_stats_parallel_group",
+   "show": [
+    "as-0",
+    "as-1"
+   ],
+   "merge": {
+    "as-0": [
+     "al-0",
+     "al-1"
+    ],
+    "as-1": [
+     "al-0",
+     "al-1"
+    ]
+   }
+  },
+  {
+   "caption": "开方得全局范数 ‖g‖ = √169 = 13。日志里的 grad norm 就是这个数，是裁剪之前的值。",
+   "code": "total_norm = total_norm.pow(1.0 / norm_type)",
+   "show": [
+    "an-0",
+    "an-1"
+   ],
+   "move": {
+    "an-0": "as-0",
+    "an-1": "as-1"
+   }
+  },
+  {
+   "caption": "系数 = max_norm / (‖g‖ + 1e-6) = 1.0 / 13 = 0.0769，再截到不超过 1：范数本来就小于阈值时不缩放。",
+   "code": "clip_coeff = max_norm / (total_norm + 1.0e-6)",
+   "show": [
+    "ac-0",
+    "ac-1"
+   ],
+   "move": {
+    "ac-0": "an-0",
+    "ac-1": "an-1"
+   }
+  },
+  {
+   "caption": "每个参数的梯度乘同一个系数 0.0769，方向不变；裁剪后 W 两片与 γ 合起来的范数正好是 1.0。缩放的是全部参数，γ 在 rank 1 上的副本也乘，两份副本保持一致。",
+   "code": "multi_tensor_scale_tensor_impl, dummy_overflow_buf, [grads, grads], clip_coeff",
+   "show": [
+    "ac2-0-0",
+    "ac2-0-1",
+    "ac2-1-0",
+    "ac2-1-1"
+   ],
+   "merge": {
+    "ac2-0-0": [
+     "ac-0"
+    ],
+    "ac2-0-1": [
+     "ac-0"
+    ],
+    "ac2-1-0": [
+     "ac-1"
+    ],
+    "ac2-1-1": [
+     "ac-1"
+    ]
+   }
+  },
+  {
+   "caption": "漏掉过滤：rank 1 把 γ 的副本也放进 grads_for_norm。没有报错，后面的计算照常进行。",
+   "show": [
+    "bg-0-0",
+    "bg-0-1",
+    "bg-1-0",
+    "bg-1-1"
+   ],
+   "move": {
+    "bg-0-0": "p-0-0",
+    "bg-0-1": "p-0-1",
+    "bg-1-0": "p-1-0",
+    "bg-1-1": "p-1-1"
+   }
+  },
+  {
+   "caption": "rank 1 的本地平方和变成 12² + 4² = 160，多出的 16 是 γ 的第二份。",
+   "code": "total_norm = grad_norm**norm_type",
+   "show": [
+    "bl-0",
+    "bl-1"
+   ],
+   "merge": {
+    "bl-0": [
+     "bg-0-0",
+     "bg-0-1"
+    ],
+    "bl-1": [
+     "bg-1-0",
+     "bg-1-1"
+    ]
+   }
+  },
+  {
+   "caption": "归约出 25 + 160 = 185，开方 13.60：全局范数被高估。",
+   "show": [
+    "bn-0",
+    "bn-1"
+   ],
+   "merge": {
+    "bn-0": [
+     "bl-0",
+     "bl-1"
+    ],
+    "bn-1": [
+     "bl-0",
+     "bl-1"
+    ]
+   }
+  },
+  {
+   "caption": "系数 1.0 / 13.60 = 0.0735，比正确的 0.0769 小 4.4%：这一步每个参数都多缩小 4.4%，没有 NaN、没有报错，曲线只是比应有的慢一点。",
+   "code": "clip_coeff = max_norm / (total_norm + 1.0e-6)",
+   "show": [
+    "bc-0",
+    "bc-1"
+   ],
+   "move": {
+    "bc-0": "bn-0",
+    "bc-1": "bn-1"
+   }
+  }
+ ]
+}

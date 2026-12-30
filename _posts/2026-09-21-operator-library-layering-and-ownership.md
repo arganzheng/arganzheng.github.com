@@ -7,7 +7,7 @@ tags: [Operator, Kernel, PyTorch, vLLM, SGLang, FlashInfer, Architecture, AI-Inf
 catalog: true
 ---
 
-> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期），版本号、发版日期与钉版本关系也取到这一天；对照的 SGLang 是同期的 v1.0.0，FlashInfer 是 v0.35.0 钉的 0.7.6.post1。
+> **更新 @2026-12-29**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期），版本号、发版日期与钉版本关系也取到这一天；对照的 SGLang 是同期的 v1.0.0，FlashInfer 是 v0.35.0 钉的 0.7.6.post1；训练侧是 torchtitan v0.5.0、Megatron-LM core_v0.21.0 与 Transformer Engine v2.22.0。
 
 [《训练算子与推理算子的对比》](/training-vs-inference-operators.html)把一步训练和一步推理的两张来源表逐行对齐，回答了训练和推理的算子在哪里共享、在哪里分叉。这一篇换一个角度看同样的两张表：每一格的算子由哪个库提供，那个库归谁维护、多久发一次版，上层又通过什么接口用它。
 
@@ -99,7 +99,7 @@ Table: 本文的章节安排
 | 层 | 作用范围 | 代表库与版本 | 维护者 | 交付形式 |
 |---|---|---|---|---|
 | 硬件厂商库 | 一种硬件上的全部软件 | cuBLAS / cuBLASLt（CUDA 13.0.3 工具包）<br/>cuDNN 9.24.0.43<br/>NCCL 2.30.7 | 硬件厂商（这里是 NVIDIA） | 二进制；pip 上是 `nvidia-*`、`cuda-toolkit` 这类 wheel。cuBLAS、cuDNN 闭源，NCCL 开源 |
-| 独立领域库 | 多个框架、多个引擎 | FlashInfer 0.7.6.post1<br/>FlashAttention（含 vLLM 的分支）<br/>DeepGEMM<br/>Transformer Engine（TE）v2.18 | 领域团队或社区：FlashInfer 团队、Dao-AILab、DeepSeek、NVIDIA 的 TE 团队 | 自己的 wheel（可带 JIT 编译），或被上层按 commit 拉源码编进自己的二进制 |
+| 独立领域库 | 多个框架、多个引擎 | FlashInfer 0.7.6.post1<br/>FlashAttention（含 vLLM 的分支）<br/>DeepGEMM<br/>Transformer Engine（TE）v2.22.0 | 领域团队或社区：FlashInfer 团队、Dao-AILab、DeepSeek、NVIDIA 的 TE 团队 | 自己的 wheel（可带 JIT 编译），或被上层按 commit 拉源码编进自己的二进制 |
 | 框架与编译器 | 一个框架上的全部模型 | PyTorch：ATen、SDPA、FlexAttention、Inductor | PyTorch 团队 | `torch` wheel；Inductor 生成的 kernel 在用户机器上现场编译 |
 | 引擎专属 | 一个引擎 | vLLM 的 `csrc`（`_C`、`_C_cache_ops`、`_C_custom_ar`）<br/>SGLang 的 `sglang-kernel` 0.4.11<br/>Megatron-LM 的 `megatron/core/fusions/` | 各引擎的维护者 | 随引擎的 wheel 发布 |
 
@@ -107,7 +107,7 @@ Table: 算子库的四层（厂商库版本取 PyTorch 2.14.0 的 CUDA 13.0 whee
 
 表里厂商库的三个版本，是 vLLM v0.35.0 钉住的 PyTorch 2.14.0、按 CUDA 13.0 构建的 wheel 声明的依赖（SGLang v1.0.0 钉的是它的补丁版 2.14.1），第五章第 2 节会看到它们写在哪里。
 
-![四层算子库与正交的工具链（vLLM v0.35.0、SGLang v1.0.0、Megatron-LM core_v0.18.0 一侧的真实版本）](/img/in-post/operator-library-layering-and-ownership-four-layers.svg)
+![四层算子库与正交的工具链（vLLM v0.35.0、SGLang v1.0.0、Megatron-LM core_v0.21.0 一侧的真实版本）](/img/in-post/operator-library-layering-and-ownership-four-layers.svg)
 
 **说明**：
 
@@ -159,7 +159,7 @@ flowchart TB
 | KV 写入 `reshape_and_cache_flash` | `vllm`（扩展模块 `_C_cache_ops`） | vLLM 维护者 | 只有 vLLM：它按 vLLM 的 `slot_mapping` 寻址 | 引擎专属 |
 | 采样 `top_k_top_p_sampling_from_logits` | `flashinfer-python` | FlashInfer 团队 | vLLM、SGLang 等多个引擎 | 独立领域库 |
 | 投影 `F.linear` 里的矩阵乘 | `cuda-toolkit` 的 `cublas` 部分 | NVIDIA | 所有用 CUDA 做线性代数的软件 | 硬件厂商库 |
-| Megatron-LM 的 `swiglu` | `megatron-core` | Megatron-LM 维护者 | 只有 Megatron-LM | 引擎专属（代码由 Inductor 生成也不变，本章第 3 节） |
+| Megatron-LM 的 `swiglu` | `megatron-core` | Megatron-LM 维护者 | 只有 Megatron-LM | 引擎专属（用什么工具写都不变，本章第 3 节） |
 | SDPA 的 FlashAttention 后端 | `torch`（上游 FlashAttention 的源码按提交编进来） | 交付：PyTorch 团队；代码：上游 Dao-AILab | 一个框架上的全部模型 | 框架与编译器 |
 
 Table: 五个算子调用按三个问题定层
@@ -250,7 +250,7 @@ CUTLASS、Triton、CuTe DSL 这类东西本身不放任何算子，它们是写 
 | `sglang-kernel` 0.4.11（引擎专属） | `57e3cfb`（2025-09-16 的提交） | `nvidia-cutlass-dsl[cu13]==4.8.0`（SGLang 的 `pyproject.toml`） |
 | PyTorch 2.14.0（框架与编译器） | v4.6.1（`third_party/cutlass`） | Triton 3.8.0（`.ci/docker/triton_version.txt`） |
 | FlashInfer 0.7.6.post1（独立领域库） | `b46b16d`（2026-04-21 的提交） | `nvidia-cutlass-dsl>=4.8.0` |
-| TE v2.18（独立领域库） | `57e3cfb`（2025-09-16 的提交） | — |
+| TE v2.22.0（独立领域库） | `cdcf8d8`（2026-08-26 的提交） | — |
 
 Table: 各库钉住的 kernel 工具链版本
 
@@ -272,7 +272,7 @@ Table: 各库钉住的 kernel 工具链版本
 - 右边是运行期消费：`site-packages` 里每个包名只有一个目录，装第二个版本会把第一个替换掉。vLLM v0.35.0 用的 Triton 3.8.0 来自 `torch==2.14.0`（PyTorch v2.14.0 的 `.ci/docker/triton_version.txt`），vLLM 自己不能另选；
 - 所以**两个都想用 CuTe DSL 的库必须在同一个版本上对齐**，这是工具链里唯一需要跨层协调的地方。vLLM v0.35.0 与 SGLang v1.0.0 钉同一个 `4.8.0`，FlashInfer 0.7.6.post1 写 `>=4.8.0`，在这一项上三者互不冲突。
 
-**谁写的定义决定层，谁生成代码只是工具链。** 例如 Megatron-LM 的 `swiglu`，定义在 Megatron 自己的仓库里，用 `torch.compile` 编译，最后跑的是 Inductor 生成的 Triton kernel。代码虽然由框架的编译器生成，这个算子仍归 Megatron（引擎专属层）。
+**谁写的定义决定层，谁生成代码只是工具链。** Megatron-LM 的 `swiglu` 就有两条路径：装了 Triton，跑 Megatron 手写的 Triton kernel；没装，用 `torch.compile` 编译同一个函数，由 Inductor 生成。后一种情况下代码由框架的编译器生成，但定义在 Megatron 自己的仓库里，两种情况都归 Megatron（引擎专属层）。
 
 ### 4. 小结
 
@@ -468,18 +468,18 @@ flowchart TB
 
 ### 3. 一步训练的两种分层
 
-[《训练侧算子》](/training-side-operators.html)里的两种做法，torchtitan 只用 PyTorch 自带的算子，Megatron-LM 再加一个 TE。把同一步训练按执行顺序排开，每一格涂上它所属那一层的颜色：
+[《训练侧算子》](/training-side-operators.html)里的两种做法，torchtitan 默认只用 PyTorch 提供的算子，Megatron-LM 再加一个 TE。把同一步训练按执行顺序排开，每一格涂上它所属那一层的颜色：
 
 ![同一步训练的两种分层：torchtitan 与 Megatron-LM + TE 每个算子归哪一层](/img/in-post/operator-library-layering-and-ownership-train-layers.svg)
 
 左边一列几乎全是框架的蓝色，右边一列绿色（领域库）和红色（引擎）占了大半，两列底下都落在同样的厂商库上。每一格具体是谁：
 
-| 计算 | PyTorch 原生：torchtitan v0.3.0 | 层 | Megatron-LM core_v0.18.0 + TE v2.18 | 层 |
+| 计算 | PyTorch 原生：torchtitan v0.5.0 | 层 | Megatron-LM core_v0.21.0 + TE v2.22.0 | 层 |
 |---|---|---|---|---|
 | 归一化 | ATen 的 `_fused_rms_norm` | 框架 | TE 的 `TELayerNormColumnParallelLinear`（和 QKV 投影融在一起） | 领域库 |
 | 投影 | `nn.Linear` → cuBLAS | 厂商 | TE 内部的 GEMM → cuBLASLt | 领域库调厂商 |
-| attention | FlexAttention：`torch.compile` 生成 Triton kernel；或 SDPA | 框架 | TE 的 `TEDotProductAttention`：FlashAttention、基于 cuDNN 的 FusedAttention、非融合实现三选一 | 领域库 |
-| MLP 激活 | ATen 的逐元素 kernel | 框架 | `swiglu`（`torch.compile` 生成） | 引擎 |
+| attention | PyTorch 的 `varlen_attn`：先试 cuDNN，再试 FlashAttention；可选 FlexAttention | 框架调厂商；FlashAttention 与 FlexAttention 在框架 | TE 的 `TEDotProductAttention`：FlashAttention、基于 cuDNN 的 FusedAttention、非融合实现三选一 | 领域库 |
+| MLP 激活 | `F.silu(gate) * up`，默认由 `torch.compile` 融合 | 框架 | `TritonSwiGLUFunction`（手写 Triton kernel） | 引擎 |
 | 损失 | `F.cross_entropy` | 框架 | `fused_vocab_parallel_cross_entropy` | 引擎 |
 | 优化器 | PyTorch 的 `AdamW`（`fused` 实现） | 框架 | TE 的 `FusedAdam` → Apex 的 `FusedAdam` → PyTorch 的 `AdamW` | 领域库 → 领域库 → 框架 |
 | 通信 | `torch.distributed` → NCCL | 厂商 | `torch.distributed` → NCCL | 厂商 |
@@ -488,8 +488,8 @@ Table: 一步训练的算子归属：PyTorch 原生与 Megatron-LM + TE
 
 **说明**：
 
-- **两种训练做法是两种分层策略**：torchtitan 几乎把一切放在框架层；Megatron-LM 把最重的三块（归一化加投影、attention、优化器）交给 TE，自己留下 SwiGLU、词表切分的交叉熵这类融合，`megatron/core` 下有 33 个文件导入 TE；
-- SDPA 这一格要拆开看：SDPA 的后端选择在框架层，它选中的 cuDNN 后端在厂商层，FlashAttention 后端是第二章第 2 节说的「领域库的代码、框架的交付」；
+- **两种训练做法是两种分层策略**：torchtitan 几乎把一切放在框架层；Megatron-LM 把最重的三块（归一化加投影、attention、优化器）交给 TE，自己留下 SwiGLU、词表切分的交叉熵这类融合，`megatron/core` 下有 47 个文件导入 TE；
+- torchtitan 的 attention 这一格要拆开看：`varlen_attn` 的后端选择在框架层，它选中的 cuDNN 后端在厂商层，FlashAttention 后端是第二章第 2 节说的「领域库的代码、框架的交付」；
 - Apex 是 NVIDIA 维护的 PyTorch 扩展库，被多个训练框架使用，归独立领域库。Megatron 的优化器三级回退，前两级都在领域库，最后一级才回到框架。
 
 两种分层各换来什么、付出什么：
@@ -497,7 +497,7 @@ Table: 一步训练的算子归属：PyTorch 原生与 Megatron-LM + TE
 | | torchtitan：全放框架层 | Megatron-LM + TE：重算子交给领域库 |
 |---|---|---|
 | 换来 | 算子的依赖只有一个 `torch`，出了问题先查一个仓库<br/>`torch.compile` 能跨算子融合，换激活、换归一化不用等别人<br/>PyTorch 支持的硬件都能跑 | 线性层和 attention 都有 FP8，scale 有几种定法可选<br/>归一化和投影并成一次调用，少一次中间结果的读写<br/>TE 约 4 周一版，新 GPU 的 kernel 不用等 PyTorch 的 8 周 |
-| 付出 | 归一化和投影不会并成一次调用，保存什么由自动求导和分区器决定<br/>FP8 要另装 torchao，只替换线性层<br/>改进要等 PyTorch 约 8 周一版 | `torch`、TE、Megatron-LM 三个版本要互相配得上，代码里 120 处 `is_te_min_version`<br/>TE 的 kernel 只面向 NVIDIA GPU<br/>融合边界由 TE 定，模型改一处归一化，就要等 TE 支持或退回不融合的写法<br/>checkpoint 多一份 `_extra_state` |
+| 付出 | 归一化和投影不会并成一次调用，保存什么由自动求导和分区器决定<br/>FP8 要另装 torchao，只替换线性层，要 Blackwell 及以后<br/>改进要等 PyTorch 约 8 周一版 | `torch`、TE、Megatron-LM 三个版本要互相配得上，代码里 142 处 `is_te_min_version`<br/>TE 的 kernel 只面向 NVIDIA GPU<br/>融合边界由 TE 定，模型改一处归一化，就要等 TE 支持或退回不融合的写法<br/>checkpoint 多一份 `_extra_state` |
 | 适合 | 模型结构还在变、要跨硬件、想读懂全部代码 | 结构固定的大规模预训练，单位时间的算力最值钱 |
 
 Table: 两种训练分层各换来什么、付出什么
@@ -511,7 +511,7 @@ Table: 两种训练分层各换来什么、付出什么
 
 优化器这一格由什么决定，看 Megatron-LM 的导入代码：
 
-```python title="megatron/core/optimizer/__init__.py：优化器的三级回退（core_v0.18.0，节选）"
+```python title="megatron/core/optimizer/__init__.py：优化器的三级回退（core_v0.21.0，节选）"
 try:
     # !ref opt-te +1
     from transformer_engine.pytorch.optimizers import FusedAdam as Adam
@@ -523,15 +523,14 @@ except ImportError:
         from apex.optimizers import FusedSGD as SGD
     except ImportError:
         warnings.warn(
-            f'Transformer Engine and Apex are not installed. '
-            f'Falling back to Torch optimizers.'
+            f'Transformer Engine and Apex are not installed. Falling back to Torch optimizers.'
         )
         # !ref opt-torch +2
         from torch.optim import SGD
         from torch.optim import AdamW as Adam
 ```
 
-节选去掉了 `USING_PYTORCH_OPTIMIZER` 的三处赋值和三行注释，警告字符串折成了两段。
+节选去掉了 `USING_PYTORCH_OPTIMIZER` 的三处赋值和三行注释。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -604,7 +603,7 @@ Table: 各层代表库的发版间隔（tag 所指提交的日期，2026 年除�
 - 圆点是版本线上的 tag，小竖线是补丁或 `.post` 版本；带圈的是被上层钉住的那一版，红字写明被谁钉，钉的版本在图左边界之外的用「←」标出；
 - vLLM v0.35.0（12-07）钉 `flashinfer-python==0.7.6.post1`（12-03），中间只隔 4 天。这个间隔时长时短：从 v0.28.0 到 v0.35.0 的八版，钉住的 FlashInfer 发布 3 到 18 天之后，vLLM 才发版。SGLang v1.0.0（11-30）钉 0.7.4（11-11），隔 19 天，当时更新的 0.7.6 已经发布 5 天，没有被采用；
 - vLLM v0.35.0 钉 `torch==2.14.0`（08-26），在图的左边界之外。2.15.0 在 10-28 就发布了，vLLM 隔了 40 天的这一版仍然没有换；SGLang v1.0.0 钉的 2.14.1 也不是最新；
-- NCCL 走得最远：PyTorch 2.14.0 的 CUDA 13.0 wheel 钉 `nvidia-nccl-cu13==2.30.7`，这一版的 tag 在 2026-06-04；图里 NCCL 那三个更新的版本，都还没有随 PyTorch 到引擎手里。TE 一行也一样：Megatron-LM core_v0.18.0 的开发环境钉的是 05-29 的 v2.16。
+- NCCL 走得最远：PyTorch 2.14.0 的 CUDA 13.0 wheel 钉 `nvidia-nccl-cu13==2.30.7`，这一版的 tag 在 2026-06-04；图里 NCCL 那三个更新的版本，都还没有随 PyTorch 到引擎手里。TE 一行是另一种情况：Megatron-LM core_v0.21.0（12-17）的开发环境钉的不是 tag，而是 11-17 的一个提交 `d05e4b8`，比 v2.22 的 tag 早 17 天，用的是还没发布的版本。
 
 把 NCCL 这条链算出来：
 
@@ -683,8 +682,8 @@ Table: 一个改动落在不同层时，到达 vLLM 用户的路径与等待
 
 | 契约形式 | 写在哪里 | 什么时候检查 | 例子 |
 |---|---|---|---|
-| 精确的 wheel 版本（`==`） | `requirements`、`pyproject.toml`、wheel 元数据 | 安装时，由 pip 解析 | PyTorch 2.14.0 钉 `nvidia-nccl-cu13==2.30.7`<br/>vLLM 钉 `torch==2.14.0`、`flashinfer-python==0.7.6.post1`<br/>TE 元包钉 `transformer_engine_torch==2.18.0` |
-| 版本范围加运行时探测 | 依赖里只写下限或不写；代码里查已安装的版本 | 安装时只查范围，其余到运行时 | Megatron-LM 的 `te` 可选依赖不写版本，代码里 120 处 `is_te_min_version`<br/>FlashInfer 的 `torch` 不写版本，NCCL 下限在运行时检查 |
+| 精确的 wheel 版本（`==`） | `requirements`、`pyproject.toml`、wheel 元数据 | 安装时，由 pip 解析 | PyTorch 2.14.0 钉 `nvidia-nccl-cu13==2.30.7`<br/>vLLM 钉 `torch==2.14.0`、`flashinfer-python==0.7.6.post1`<br/>TE 元包钉 `transformer_engine_torch==2.22.0` |
+| 版本范围加运行时探测 | 依赖里只写下限或不写；代码里查已安装的版本 | 安装时只查范围，其余到运行时 | Megatron-LM 的 `te` 可选依赖不写版本，代码里 142 处 `is_te_min_version`<br/>FlashInfer 的 `torch` 不写版本，NCCL 下限在运行时检查 |
 | C ABI | C 头文件里的函数签名 | 加载 `.so`、查找符号时 | vLLM 的 pynccl 用 ctypes 声明 21 个 NCCL 函数<br/>TE 的 `nvte_*` 函数<br/>FlashInfer 的 TVM FFI 导出 |
 | 算子 schema 与 Python API | schema 字符串；Python 函数签名 | schema 在注册时；Python API 在调用时 | `_C_cache_ops::reshape_and_cache_flash` 的 schema<br/>`flashinfer.sampling.top_k_top_p_sampling_from_logits` |
 
@@ -905,14 +904,19 @@ def flashinfer_sample(logits, k, p, generators={}):
 
 Megatron-LM 和 TE 之间是另一种做法：不钉版本，运行时再查。Megatron-LM 的几个类直接继承 TE 的类，可安装依赖里只写了包名，没写版本。兼容性靠代码里的探测，版本不够就不开某个功能：
 
-```python title="megatron/core/transformer/transformer_config.py：按 TE 版本开关功能（core_v0.18.0，节选）"
-if not is_te_min_version("2.14.0"):
+```python title="megatron/core/transformer/transformer_config.py：按 TE 版本开关功能（core_v0.21.0，节选）"
+if self.moe_single_grouped_weight or self.moe_single_grouped_bias:
     ...
+    if not is_te_min_version("2.14.0"):
+        raise ValueError(
+            "moe_single_grouped_weight and moe_single_grouped_bias require "
+            f"transformer-engine>=2.14.0, but your version is {get_te_version()}."
+        )
 ```
 
 `is_te_min_version` 本身只有一个比较：
 
-```python title="megatron/core/utils.py：get_te_version 与 is_te_min_version（core_v0.18.0，节选）"
+```python title="megatron/core/utils.py：get_te_version 与 is_te_min_version（core_v0.21.0，节选）"
 def get_te_version():
     def get_te_version_str():
         import transformer_engine as te
@@ -938,12 +942,12 @@ def is_te_min_version(version, check_equality=True):
 
 **例子**：打开 `moe_single_grouped_weight` 这个功能，要求 TE 不低于 2.14.0：
 
-- 环境里装的是 v2.16：按版本号规则比较，[`2.16 >= 2.14.0` 成立](#te-cmp)，通过；
+- 环境里装的是 v2.22：按版本号规则比较，[`2.22.0 >= 2.14.0` 成立](#te-cmp)，通过；
 - 装的是 v2.13：抛 `ValueError`，信息里写明要求的版本和实际的版本。
 
 版本号[只读一次、缓存](#te-cache)在模块级变量里，进程中途换不了。
 
-`megatron/core` 里这样的探测一共 120 处，要求的最低版本从 0.8.0 一直到 2.14.0。**一个宽松的版本约束，要用代码里分散的版本分支来补**：Megatron-LM 能同时跑在很多个 TE 版本上，代价是每个分支都要有人测试。Megatron-LM 自己的开发环境（`[tool.uv.sources]`）把 TE 钉在 git 提交 `4220403`，正是 TE v2.16 的 tag。
+`megatron/core` 里这样的探测一共 142 处，要求的最低版本从 0.8.0 一直到 2.21.0。**一个宽松的版本约束，要用代码里分散的版本分支来补**：Megatron-LM 能同时跑在很多个 TE 版本上，代价是每个分支都要有人测试。Megatron-LM 自己的开发环境（`[tool.uv.sources]`）把 TE 钉在 git 提交 `d05e4b8`（v2.21 与 v2.22 两个 tag 之间）。
 
 ### 5. 框架与引擎：精确版本加 stable ABI 审计
 
@@ -1009,7 +1013,7 @@ flowchart TB
 **说明**：
 
 - 越往下，发现问题越晚、代价越大。精确的 `==` 把不兼容挡在安装时；宽松的范围把检查推到调用时，甚至推到只能看结果；
-- **契约越松，越需要测试来补**。Megatron-LM 选宽松，靠的是 120 处版本分支各自有测试；vLLM 选精确，换来的是第四章那条长链。
+- **契约越松，越需要测试来补**。Megatron-LM 选宽松，靠的是 142 处版本分支各自有测试；vLLM 选精确，换来的是第四章那条长链。
 
 按这五个时刻，把本章出现过的症状和定位方法放在一起：
 
@@ -1275,7 +1279,7 @@ flowchart TB
    CUTLASS 不冲突：它是只有头文件的模板库，在各自的编译单元里展开、编进各自的 `.so`，运行时没有一个需要加载的「CUTLASS 库」。`nvidia-cutlass-dsl` 会冲突：它是运行时生成 kernel 的 Python 包，一个环境只能装一个版本，所以 vLLM v0.35.0 与 SGLang v1.0.0 都钉 4.8.0。
    </details>
 
-6. Megatron-LM 的 `swiglu` 最终跑的是 Inductor 生成的 Triton kernel，它属于框架与编译器层吗？
+6. 没装 Triton 的环境里，Megatron-LM 的 `swiglu` 会退到 `torch.compile` 生成的 kernel，这时它属于框架与编译器层吗？
 
    <details markdown="1"><summary>答案</summary>
    不属于，它属于引擎专属层。函数定义在 `megatron/core/fusions/fused_bias_swiglu.py`，由 Megatron-LM 维护、随 Megatron-LM 发版；`@jit_fuser` 在 PyTorch ≥ 2.2 时等于 `torch.compile`，只决定代码由谁生成。层由谁维护定义决定，生成方式属于与分层正交的工具链。
@@ -1299,9 +1303,9 @@ flowchart TB
    这个配置下有 64 处带残差和 1 处无残差的潜在匹配点。pass 启用且 batch 64 所在编译区间的上界不超过融合上限时，匹配到的节点走 FlashInfer，未匹配的 RMSNorm 仍由 Inductor 生成。用 `VLLM_LOGGING_LEVEL=DEBUG` 启动，日志里有 `Flashinfer max size: 64 MB, Maximal number of tokens used by Flashinfer Allreduce Fusion: 8192` 和 `Replaced N patterns`。要测自己的 kernel，加 `--enforce-eager`（不编译，走 `vllm_c` provider），只用 `--compilation-config '{"pass_config": {"fuse_allreduce_rms": false}}'` 关掉这个 pass 不够：编译还开着，RMSNorm 由 Inductor 生成，仍然测不到 `csrc` 里的 kernel。
    </details>
 
-[^q0]: 四层，按作用范围从大到小：硬件厂商库（cuBLAS、cuDNN、NCCL，NVIDIA 维护，NCCL 约 14 周一个小版本，二进制交付）；独立领域库（FlashInfer、FlashAttention、DeepGEMM、TE，领域团队或社区维护，FlashInfer 约 1.5 周、TE 约 4 周一版，自己的 wheel 或被上层按 commit 编进二进制）；框架与编译器（PyTorch 的 ATen、SDPA、FlexAttention、Inductor，PyTorch 团队维护，约 8 周一版）；引擎专属（vLLM 的 `csrc`、SGLang 的 `sglang-kernel`、Megatron-LM 的 `fusions`，随引擎 2 周出头一版）。写 kernel 的工具链（CUTLASS、Triton、CuTe DSL）与分层正交。依赖只指向作用范围更大的层。契约按边界签成不同形式：厂商库与框架之间是 C ABI 加精确的 wheel 版本（PyTorch 2.14.0 钉 `nvidia-nccl-cu13==2.30.7`）；领域库与上层之间是 Python API 加版本约束（vLLM 钉 `flashinfer-python==0.7.6.post1`，Megatron-LM 用 120 处 `is_te_min_version` 探测）；框架与引擎之间是精确的 `torch==` 加算子 schema 与 stable ABI 审计。正确性与性能的承诺签在算子契约这一层。详见[第二章](#二四层与正交的工具链)、[第四章](#四各层的维护者与发版节奏)、[第五章](#五层间的契约签成什么形式)。
+[^q0]: 四层，按作用范围从大到小：硬件厂商库（cuBLAS、cuDNN、NCCL，NVIDIA 维护，NCCL 约 14 周一个小版本，二进制交付）；独立领域库（FlashInfer、FlashAttention、DeepGEMM、TE，领域团队或社区维护，FlashInfer 约 1.5 周、TE 约 4 周一版，自己的 wheel 或被上层按 commit 编进二进制）；框架与编译器（PyTorch 的 ATen、SDPA、FlexAttention、Inductor，PyTorch 团队维护，约 8 周一版）；引擎专属（vLLM 的 `csrc`、SGLang 的 `sglang-kernel`、Megatron-LM 的 `fusions`，随引擎 2 周出头一版）。写 kernel 的工具链（CUTLASS、Triton、CuTe DSL）与分层正交。依赖只指向作用范围更大的层。契约按边界签成不同形式：厂商库与框架之间是 C ABI 加精确的 wheel 版本（PyTorch 2.14.0 钉 `nvidia-nccl-cu13==2.30.7`）；领域库与上层之间是 Python API 加版本约束（vLLM 钉 `flashinfer-python==0.7.6.post1`，Megatron-LM 用 142 处 `is_te_min_version` 探测）；框架与引擎之间是精确的 `torch==` 加算子 schema 与 stable ABI 审计。正确性与性能的承诺签在算子契约这一层。详见[第二章](#二四层与正交的工具链)、[第四章](#四各层的维护者与发版节奏)、[第五章](#五层间的契约签成什么形式)。
 
-[^q1]: 推理表（vLLM v0.35.0，H100，默认 `-O2`，TP=2，融合 pass 已启用且编译区间上界不超过融合上限）：投影的 cuBLAS、logits 汇集的 NCCL 属厂商库（NVIDIA）；attention 的 FlashAttention 分支（vLLM 组织维护、随 vLLM wheel 交付）、all-reduce 连同加残差和 RMSNorm 的 FlashInfer 融合 kernel、FlashInfer 的 top-k / top-p 采样属独立领域库；嵌入的 ATen kernel、Inductor 生成的 RoPE 与 SiluAndMul 属框架与编译器（PyTorch）；KV 写入 `reshape_and_cache_flash` 属引擎专属（vLLM）。`--enforce-eager` 时 RoPE、RMSNorm、SiluAndMul 与 all-reduce 都换成 vLLM 自己的 kernel；TP=1 时没有 all-reduce，RMSNorm 由 Inductor 生成。训练表：torchtitan 的归一化、attention、激活、损失、优化器都在框架层，投影与通信在厂商层；Megatron-LM 的归一化加投影、attention、优化器前两级（TE、Apex）在领域库，`swiglu` 与 `fused_vocab_parallel_cross_entropy` 在引擎专属层，通信在厂商层。详见[第三章](#三逐算子归属一步-decode-与一步训练)。
+[^q1]: 推理表（vLLM v0.35.0，H100，默认 `-O2`，TP=2，融合 pass 已启用且编译区间上界不超过融合上限）：投影的 cuBLAS、logits 汇集的 NCCL 属厂商库（NVIDIA）；attention 的 FlashAttention 分支（vLLM 组织维护、随 vLLM wheel 交付）、all-reduce 连同加残差和 RMSNorm 的 FlashInfer 融合 kernel、FlashInfer 的 top-k / top-p 采样属独立领域库；嵌入的 ATen kernel、Inductor 生成的 RoPE 与 SiluAndMul 属框架与编译器（PyTorch）；KV 写入 `reshape_and_cache_flash` 属引擎专属（vLLM）。`--enforce-eager` 时 RoPE、RMSNorm、SiluAndMul 与 all-reduce 都换成 vLLM 自己的 kernel；TP=1 时没有 all-reduce，RMSNorm 由 Inductor 生成。训练表：torchtitan 的归一化、激活、损失、优化器都在框架层，投影与通信在厂商层，attention 由框架调 cuDNN 或自带的 FlashAttention；Megatron-LM 的归一化加投影、attention、优化器前两级（TE、Apex）在领域库，SwiGLU 与 `fused_vocab_parallel_cross_entropy` 在引擎专属层，通信在厂商层。详见[第三章](#三逐算子归属一步-decode-与一步训练)。
 
 [^q2]: 写在算子契约这一层，由框架一方持有：schema、PyTorch 原生的参考实现、按数据类型的容忍度、来自真实模型的形状集合，再加指定的硬件、性能基线与退化阈值；kernel 团队交付的任何实现都在这份契约上由测试与回归体系自动验收。不写在某个 kernel 的实现细节里，因为那样无法对比、无法自动验收、换实现就丢。vLLM v0.35.0 的 `bench_ir_ops.py` 已有各实现的对比和 189 组形状，但缺硬件约定、阈值，也不进 CI，还不构成承诺。详见[第六章](#六组织边界正确性与性能的承诺签在哪一层)。
 

@@ -180,7 +180,7 @@ nvcc 12.9 -O3 -arch=sm_80：10 个寄存器，256 线程 block，每 SM 8 个 bl
 
 ## 02 · 第一个 kernel：五行 vector add 跑出多少带宽
 
-**五行 kernel 跑出标称带宽的 80–92%；可达带宽本身只有标称的 85–92%**
+**五行 kernel 估计跑出标称带宽的 80–90%；可达带宽本身只有标称的 85–92%**
 
 ```cuda
 __global__ void add(const float* a, const float* b, float* c, int n) {
@@ -192,14 +192,14 @@ __global__ void add(const float* a, const float* b, float* c, int n) {
 
 | 量 | 数 |
 |---|---|
-| 3 × 1 GiB 读写 | 下界 3 GiB / 2.0 TB/s = **1.6 ms**；实测 1.7–2.0 ms |
+| 3 × 1 GiB 读写 | 下界 3 GiB / 2.0 TB/s = **1.6 ms**；估计 1.8–2.0 ms |
 | block 大小 | 32 的倍数，常用 128–256 |
 | 计时 | `cudaEventRecord` 前后各一个 event——launch 立即返回，CPU 时钟量到的是提交时间 |
 | L2 flush | 128 MB ≥ 2 × 40 MB，否则测的是 L2 |
 
 <aside class="notes" markdown="1">
 原文 /cuda-programming-model-and-first-kernel.html。
-结论原文：五行 kernel 的实测等效带宽是标称的 **80–92%**；其中 DRAM 自身的物理开销让可达带宽只有标称的 85–92%，任何 kernel 都拿不到这部分。
+结论原文：五行 kernel 的等效带宽估计是标称的 **80–90%**；其中 DRAM 自身的物理开销让可达带宽只有标称的 85–92%，任何 kernel 都拿不到这部分。
 </aside>
 
 <!-- v -->
@@ -639,7 +639,7 @@ flowchart TB
 
 **INT4 字节 ÷4、FLOPs 不变——decode 8 → 约 2 ms**
 
-![W4A16 与 BF16 GEMM 时间随 M 的变化：M 小时 W4A16 在下方；交叉点 M ≈ 40 后 BF16 更快](/img/in-post/quantization-and-fused-kernels-w4a16-roofline.svg){: style="max-height: 340px"}
+![W4A16 与 BF16 GEMM 时间随 M 的变化：M 小时 W4A16 在下方；M ≈ 40 后差距缩小，M ≈ 156 后 BF16 略快](/img/in-post/quantization-and-fused-kernels-w4a16-roofline.svg){: style="max-height: 340px"}
 
 <aside class="notes" markdown="1">
 原文 /quantization-and-fused-kernels.html。BF16 I ≈ M、W4A16 I ≈ 4M；E4M3 max 448 无 inf。
@@ -683,7 +683,7 @@ flowchart TB
 
 ### 常见误区
 
-- 「INT4 量化全面提速」——只在 decode（M 小于约 40）赢；prefill 要 FP8
+- 「INT4 量化全面提速」——M 小于约 40 时接近 4 倍，到约 156 归零；prefill 要 FP8
 
 ---
 
@@ -845,7 +845,7 @@ Table: CUDA 与 Ascend C 的核心映射
 - 「GEMM 算术强度 683 所以怎么写都 compute-bound」——naive 实际 0.25
 - 「Tensor Core 只是更快的 FMA」——累加器归属、布局、装载、指令预算全变
 - 「FlashAttention 快是因为算得少」——FLOPs 略多，省的是 HBM 往返
-- 「INT4 量化全面提速」——只在 decode M < 40 赢
+- 「INT4 量化全面提速」——M < 40 接近 4 倍，到约 156 归零
 - 「CuTe DSL 比 CuTe C++ 抽象层次更高」——两者同构，换的是语言与编译方式
 - 「stall 原因是 profiler 最有用的信息」——先看 SOL
 {: .fragments}
@@ -857,14 +857,14 @@ Table: CUDA 与 Ascend C 的核心映射
 | 篇 | 一个公式 / 一个数 |
 |---|---|
 | 01 | $$T = \max(F/P,\ B/BW)$$；ridge 156 / 295 |
-| 02 | 3 GiB → 1.6 ms；80–92% |
+| 02 | 3 GiB → 1.6 ms；估计 80–90% |
 | 03 | 32 B sector；1.2 MB 在飞；≥ 22 warp / SM |
 | 04 | bank = (addr/4) mod 32；$$l = l_a e^{m_a - m} + l_b e^{m_b - m}$$ |
 | 05 | $$MNK(1/BM + 1/BN)$$；128×128 → I = 32 |
 | 06 | mma m16n8k16 = 4096 FLOP；swizzle |
 | 07 | 60 行 vs 200–300 行；80–95% |
 | 08 | 132 → 66 MiB（实际 4）；$$\Theta(N^2d^2/M)$$ |
-| 09 | W4A16 I ≈ 4M，交叉 M ≈ 40 |
+| 09 | W4A16 I ≈ 4M；收益到 M ≈ 156 归零 |
 | 10 | SOL > 80% 到顶；rtol 1.6e-2 |
 | 11 | 七个决定；PTX 由 nvcc / MLIR / LLVM 三家生成 |
 | 12 | 8 × 2048；16 × 128；1536 B 队列 payload；性能留待 NPU 实测 |
@@ -873,7 +873,7 @@ Table: CUDA 与 Ascend C 的核心映射
 
 ## 下一步
 
-- **往上**：《PyTorch 深度实践》的《C++ 扩展与自定义算子》《性能优化与调试》——自定义算子怎么接入、profiler 怎么读；《vLLM 源码》——FlashAttention / PagedAttention 在引擎里的位置
+- **往上**：《PyTorch 深度实践》的《扩展 PyTorch（上）》《性能优化与调试》——自定义算子怎么接入、profiler 怎么读；《vLLM 源码》——FlashAttention / PagedAttention 在引擎里的位置
 - **往旁**：《ML 编译器》——Triton 之后编译器还做了什么；《通信与互连》——kernel 之外的另一半时间
 - **算法侧**：《现代 LLM 结构》的《前向的算量与访存量》的 Roofline 是同一张图
 - 原文总纲：`/gpu-kernel-engineering.html`；通关自测在系列总结

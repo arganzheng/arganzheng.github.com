@@ -707,7 +707,7 @@ $$
 
 只需要一次归约（平方和），比 LayerNorm 少一个均值，这是它在 Llama 系模型里取代 LayerNorm 的工程理由之一。实现上要注意：
 
-- **累加必须用 FP32**。BF16 只有 8 位尾数（约 3 位十进制有效数字），4096 个平方项在 BF16 里累加，误差会累计到百分之几；在 FP32 里累加，再转回 BF16 输出，误差只来自最后一次舍入。输入和 $$\gamma$$ 从 BF16 转 FP32 是一条 `cvt` 指令（或者 `__bfloat1622float2` 一次转两个），代价可以忽略。
+- **累加必须用 FP32**。BF16 只有 8 位尾数（约 3 位十进制有效数字），4096 个平方项在 BF16 里逐个累加，和大到一定程度就停住了：到 256 时相邻两个可表示的数差 2，再加 1 会被舍入掉，所以 4096 个 1 加出来是 256 而不是 4096。在 FP32 里累加，再转回 BF16 输出，误差只来自最后一次舍入。输入和 $$\gamma$$ 从 BF16 转 FP32 是一条 `cvt` 指令（或者 `__bfloat1622float2` 一次转两个），代价可以忽略。
 - **$$\epsilon$$ 加在均方上再开方**，不是加在开方之后。Llama 用 $$10^{-5}$$ 或 $$10^{-6}$$，`rsqrtf` 是硬件近似指令，误差在 FP32 的 2 [ulp](# "tip: unit in the last place，末位单位：某个浮点数与相邻可表示数之间的间距") 之内，对 BF16 输出而言完全够。
 - **第二遍要么重读 global，要么把行留在寄存器**。d = 4096、256 线程时，每线程 16 个 BF16（两个 16 字节向量），留在寄存器毫无压力；vLLM 选择重读——8 KiB 的行刚被读过，一定在 L2 里（大概率也在 L1 里），代价是一次 L2 hit 的延迟而不是一次 HBM 访问。两种做法在带宽利用上差异很小。
 
@@ -982,7 +982,7 @@ flowchart TB
 
 ## 十、实践：RMSNorm 与 online softmax
 
-下面是完整可编译的实现（`nvcc -arch=sm_80`）。所有代码累加用 float，输入输出用 `__nv_bfloat16`。
+下面给出完整代码，按 `nvcc -arch=sm_80` 编写，没有在 GPU 上运行过。所有代码累加用 float，输入输出用 `__nv_bfloat16`。
 
 ### 1. `warp_reduce_sum` / `block_reduce_sum` 模板
 
@@ -1035,6 +1035,7 @@ __device__ __forceinline__ T block_reduce_sum(T v, T* shared) {
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include <cstdint>
+#include <stdexcept>
 #include "reduce_utils.cuh"
 
 // 一行一个 block。每线程每次加载 8 个 BF16（16 字节），共 ITERS 次；
@@ -1089,17 +1090,18 @@ rmsnorm_bf16_kernel(__nv_bfloat16* __restrict__ out,
   }
 }
 
-// host 侧：按 d 选模板实例。d 必须是 BLOCK*8 的倍数。
+// host 侧：按 d 选模板实例。只实例化了 2048 / 4096 / 8192，其他 d 直接报错。
 void rmsnorm_bf16(__nv_bfloat16* out, const __nv_bfloat16* in,
                   const __nv_bfloat16* gamma, int rows, int d, float eps,
                   cudaStream_t stream) {
+  if (rows == 0) return;                           // grid 为 0 是非法配置
   constexpr int BLOCK = 256;                       // 256 线程 × 8 = 2048 元素/次
   dim3 grid(rows), block(BLOCK);
   switch (d) {
     case 2048: rmsnorm_bf16_kernel<BLOCK, 1><<<grid, block, 0, stream>>>(out, in, gamma, d, eps); break;
     case 4096: rmsnorm_bf16_kernel<BLOCK, 2><<<grid, block, 0, stream>>>(out, in, gamma, d, eps); break;
     case 8192: rmsnorm_bf16_kernel<BLOCK, 4><<<grid, block, 0, stream>>>(out, in, gamma, d, eps); break;
-    default: /* 其他 d：回退到通用的 grid-stride + 重读版本，此处省略 */ break;
+    default: throw std::invalid_argument("rmsnorm_bf16: d must be 2048, 4096 or 8192");  // 不能静默不做
   }
 }
 ```
@@ -1120,6 +1122,7 @@ void rmsnorm_bf16(__nv_bfloat16* out, const __nv_bfloat16* in,
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include <cmath>
+#include <stdexcept>
 
 // 一行一个 warp；每 lane 持有 ITEMS 个元素在寄存器（ITEMS * 32 >= d）。
 // 要求 32 <= d <= ITEMS * 32；一个 block 含 blockDim.x / 32 个 warp，即处理这么多行。
@@ -1182,13 +1185,13 @@ __global__ void softmax_warp_online_kernel(__nv_bfloat16* __restrict__ out,
 
 void softmax_bf16(__nv_bfloat16* out, const __nv_bfloat16* in, int rows, int d,
                   cudaStream_t stream) {
+  if (rows == 0) return;                           // grid 为 0 是非法配置
   constexpr int THREADS = 128;                     // 4 个 warp = 4 行 / block
   const int grid = (rows + THREADS / 32 - 1) / (THREADS / 32);
   if      (d <= 1024) softmax_warp_online_kernel<32 ><<<grid, THREADS, 0, stream>>>(out, in, rows, d);
   else if (d <= 2048) softmax_warp_online_kernel<64 ><<<grid, THREADS, 0, stream>>>(out, in, rows, d);
   else if (d <= 4096) softmax_warp_online_kernel<128><<<grid, THREADS, 0, stream>>>(out, in, rows, d);
-  else TORCH_CHECK(false, "softmax_bf16: d > 4096 needs the block-per-row version");  // 不能静默不做
-  // rows == 0 时 grid 为 0：launch 前要 return，否则是非法配置
+  else throw std::invalid_argument("softmax_bf16: d > 4096 needs the block-per-row version");  // 不能静默不做
 }
 ```
 

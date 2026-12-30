@@ -108,9 +108,28 @@ Facts that live in the repo are not repeated here. Read them there:
   `[上篇第N章](/slug.html#anchor)`. kramdown ids: strip backticks and punctuation, spaces →
   `-`, lowercase. The 下 / 中 part is a new file on the same date with a later time (12:00 /
   20:00); each part takes a slug from its own title, no `redirect_from`.
+- Multi-part posts (上 / 下, 上 / 中 / 下): the parts are one topic, and the reader must always know
+  where they are on its mainline. Same title stem for all parts: 「主题（上）——本篇的问题」.
+  - Title test: parts of one topic, split only because one post would be too long, carry the
+    stem and 上 / 下. Posts that each stand as a topic of their own get their own titles, with no
+    上 / 下 and no cross-post mainline.
+  - First part: 「一、总览」 opens with a subsection on the whole topic: the question all parts
+    answer together, a mainline Mermaid across all parts (one `subgraph` per part, edges saying
+    what leads from one to the next), and a table of what each part answers. This part's own
+    主线 figure and 章节安排 come after it.
+  - Every later part: the intro opens with a 承接 paragraph before the new question: what the
+    previous part concluded (with its link), what it left open, which step of the mainline this
+    part takes; a middle part's 小结 also ends with what it leaves to the next.
+  - Last part: 本文小结 answers this part's question, then closes the whole topic in its own
+    subsection: the overall question answered in one line of reasoning that runs through all
+    parts, each step linked to the part that covers it.
+  - Changing one part's scope or conclusion updates the figure, the table, the 承接 paragraphs
+    and the closing summary in the same commit.
 - Split rule: one post answers one question a reader arrives with; mechanisms that cannot be
   explained apart stay together; dependencies point only to earlier posts; length is a
-  result, not a criterion.
+  result, not a criterion. A long post is split only at a sound cut point: the first part ends
+  on something complete, the later part has its own goal and rarely sends the reader back. No
+  such point: keep one post, however long.
 - Companion script names / numbers in the labs repo do not change when posts are split or
   renumbered.
 - Several agents push to master in parallel; after a renumbering, check a post's 「第 N 篇」
@@ -266,8 +285,13 @@ Only what the repo does not show. Series are named by key.
   deck group the posts into seven 部分. A practice post is never a stand-alone topic between two
   feature posts: it is the last part (下) of the feature it applies.
 - Python 10–12 share one example (a gateway at 200 requests/s, p99 8 s, GPU 30%). 10 owns threads and
-  processes, 11 owns asyncio, 12 owns batching, limits, worker count, probes and shutdown; 16
+  processes, 11 owns asyncio, 12 owns batching, limits, worker count, probes and shutdown; 18
   (engineering) keeps one paragraph + link for the last three.
+- Python 13 owns reflection, class-creation hooks and the four registration styles; 14 owns the plugin system
+  (registry, discovery, contract, failure, versions, trust) with one example: torch works, tensorrt is not
+  installed, npu misspells `infer`.
+- Python 16–17 share one small service with an unbounded retry queue: 16 (上) catches it with a test, 17 (下)
+  finds it in the running process. 18 uses one project, `inference-service`, from declaration to image.
 - C++: post 1 is split into 「01 上 / 01 下」; 讲 numbering is otherwise unchanged and the
   recap still says 第一篇 and links both parts.
 
@@ -304,10 +328,10 @@ Only what the repo does not show. Series are named by key.
   has no redirect.
 - Anchors into 03 (used by 05–07, 17, the deck): `#2-控制面与数据面过界的只有整数`, `#3-核心数据对象四个域两个-id`,
   `#六进程视图模块跑在哪怎样通信`, `#3-编译和打包一个-wheel-里有什么`.
-- Version plan: posts are upgraded to v0.35.0 one at a time as each is revised (11 already is); until then a post stays
-  on v0.27.1 and says so in its NOTE. The overview's 版本与硬件基线 lists which post is on which version. v0.35.0 has no
-  `gpu_model_runner.py`: executor-side material is written on
-  `vllm/v1/worker/gpu/`. An upgraded post gets the `> **更新 @…**` note.
+- Version pins: the whole series (overview, body, recap, deck) is on one set: vLLM v0.35.0, vllm-ascend v0.35.0rc1,
+  the rest in the overview's 版本与硬件基线. Never upgrade a single post; move to a newer vLLM only when vllm-ascend has a
+  matching release, all posts together. v0.35.0 has no `gpu_model_runner.py`: executor-side material is written on
+  `vllm/v1/worker/gpu/`.
 
 ### `rl-post-training-infra`, `diffusion-inference-infra`
 
@@ -322,7 +346,7 @@ Only what the repo does not show. Series are named by key.
   links about samples / TransferQueue / ReplayBuffer to 02 (《样本通路》). Basic symbols (B, G, S, P, L̄)
   and logprob / π_old / π_ref are defined in 01; the full symbol table is in 04. Eviction lives in 07,
   code in 09.
-- RL: in verl v0.9.0 the driver passes only `KVBatchMeta` in calls but reads result columns back
+- RL: in verl v0.10.0 the driver passes only `KVBatchMeta` in calls but reads result columns back
   itself (`_compute_old_log_prob`, `_compute_ref_log_prob`, `_compute_advantage`,
   `_compute_metrics`): never write 「控制器只拿元数据 / 只取两小列」.
 - Diffusion: no single deep-dive framework. Mechanisms first; each post ends with an
@@ -349,7 +373,7 @@ Only what the repo does not show. Series are named by key.
 - 14's posts name later posts (《Serving 平台》…) as plain text, without a link.
 - Ownership: the PD request sequence and the EPP plugin chain live in 模型网关, Serving 平台 keeps deployment
   shapes and a one-line definition of InferencePool / EPP; 推理侧的权重分发 lives in 存储 and Serving 平台 links to
-  it. Node health (Xid 分类, 隔离, 复验, 备机) lives in 集群可靠性; 任务侧的恢复 in 《容错与弹性》.
+  it. Node health (Xid 分类, 隔离, 复验, 备机) lives in 集群可靠性; 任务侧的恢复 in 《容错与弹性（上）》.
 - 需求 is the requirements inventory (what training and inference engines need → which needs
   native Kubernetes cannot meet → which layer and component fills each); it does not explain
   mechanisms or give 怎么查、怎么修.
@@ -400,24 +424,33 @@ Only what the repo does not show. Series are named by key.
 ## Pinned source checkouts
 
 - Pinned checkouts live next to the blog repo (git worktrees of `../pytorch` / `../vllm`):
-  `../nccl` (v2.28.9-1), `../nccl-tests` (v2.18.3), `../pytorch-v2.12.0`, `../vllm-v0.23.0`.
-- `large-scale-training`: `../pytorch-v2.13.0`, `../Megatron-LM` (core_v0.18.0), `../DeepSpeed` (v0.19.2),
-  `../torchtitan` (v0.3.0), `../torchft` (v0.2.0), `../nvidia-resiliency-ext` (v0.6.0).
-- `communication-and-interconnect` (MoE post): `../DeepEP` (v1.2.1). `deep-dive-into-vllm`: `../vllm-v0.27.1`, `../vllm-v0.35.0`.
+  `communication-and-interconnect`: `../nccl-v2.32.3`, `../nccl-tests-v2.22.0`, `../pytorch-v2.16.0`, `../vllm-v0.35.0`,
+  `../megatron-core-v0.21.0`, `../DeepEP` (v1.2.1). Two of its posts are still on the old baseline (`../nccl` v2.28.9-1,
+  `../nccl-tests` v2.18.3, `../pytorch-v2.12.0`, `../vllm-v0.23.0`): 《NCCL 架构》 and 《推理侧的通信》.
+- `deep-dive-into-pytorch`: `../pytorch-v2.16.0` for the whole series (overview, posts, recap, deck). The overview says why
+  it differs from the inference series.
+- `large-scale-training`: `../pytorch-v2.16.0`, `../megatron-core-v0.21.0`, `../deepspeed-v0.20.4`,
+  `../torchtitan-v0.5.0`, `../torchft-v0.3.1`, nvidia-resiliency-ext v0.7.1.
+- `multimodal-training-infra`: `../torchtitan-v0.5.0`, `../Megatron-Bridge-v0.8.0` (Megatron Core 0.21.0), `../diffusers-v0.44.0`,
+  Megatron Energon 7.4.1.
+- PyTorch: training series use v2.16.0, inference / operator series v2.14.0 (pinned by vLLM v0.35.0).
+- `deep-dive-into-vllm`: `../vllm-v0.27.1`, `../vllm-v0.35.0`.
 - The platform-side series (`gpu-cluster-and-resources`, `model-serving-platform`, `model-release-and-operations`, `performance-diagnosis`,
-  `training-data-engineering`): `../vllm-v0.35.0`, mostly CLI flags / metric names / OpenAI protocol fields. `performance-diagnosis` uses
+  `training-data-engineering`): `../vllm-v0.35.0`, mostly CLI flags / metric names / OpenAI protocol fields. `gpu-cluster-and-resources` also uses
+  PyTorch v2.16.0 (torchrun, DCP) and NCCL 2.32.3 (log lines); `performance-diagnosis` uses
   PyTorch v2.16.0 for training and v2.14.0 (pinned by vLLM v0.35.0) for inference. `contributing-to-ai-infra-open-source`: `../vllm-v0.28.0`. The contributing series also uses `../pytorch-v2.14.0`.
 - Platform-series components (stated once in the 14 overview's 组件与版本基线; newer posts state their own): Kubernetes v1.38.0, GPU Operator v26.7.3, k8s-device-plugin
   v0.20.2, Container Toolkit v1.20.2, DCGM Exporter 4.10.0, dra-driver-nvidia-gpu v0.5.1,
-  mig-parted v0.15.2, Network Operator v26.7.0, k8s-rdma-shared-dev-plugin v1.5.4, Multus
-  v4.3.1, Kueue v0.21.2, Volcano v1.16.1, Kubeflow Trainer v2.3.0, KubeRay v1.8.0, Slinky
-  slurm-operator v1.2.2, JobSet v0.12.0, HAMi v2.11.1, KServe v0.21.0, LWS v1.1.0, GIE v1.6.2,
-  llm-d v1.1.0, llm-d-router v1.1.0, Triton v2.76.0, KEDA v2.21.2, OpenCost v1.122.0,
+  mig-parted v0.15.2, Network Operator v26.10.1, k8s-rdma-shared-dev-plugin v1.5.4, Multus
+  v4.3.2, Kueue v0.21.2, Volcano v1.16.1, Kubeflow Trainer v2.4.0, KubeRay v1.8.0, Slinky
+  slurm-operator v1.3.0, JobSet v0.13.0, HAMi v2.11.1, KServe v0.21.0, LWS v1.1.0, GIE v1.6.2,
+  llm-d v1.1.0, llm-d-router v1.1.0, Triton v2.76.0, KEDA v2.21.2, Dynamo v1.8.0, OpenCost v1.122.0,
   containerd v2.3.5, CNI spec v1.3.1, CNI plugins v1.9.1, flannel v0.28.9 (+ its CNI plugin
   v1.9.1-flannel3). Shallow
   clones at `~/Code/<repo>-<tag>` (e.g. `~/Code/kueue-v0.21.2`, `~/Code/triton-server-v2.72.0`).
-- `rl-post-training-infra`: will pin verl v0.9.0; reuses `../vllm-v0.27.1` /
-  `../pytorch-v2.13.0` / `../Megatron-LM`.
+- `rl-post-training-infra`: `../verl-v0.10.0`, `../verl-recipe` (commit `fa64d1c`; fully async and one-step-off live there, pinned to verl v0.9.1),
+  `../vllm-v0.35.0`, `../pytorch-v2.14.0`, `../ray-v2.61.0`, `../kuberay-v1.8.0`, `../megatron-core-v0.21.0`; compared with slime v0.4.0,
+  AReaL v2.1.2, OpenRLHF v0.12.0, NeMo RL v0.8.0, TRL v1.21.0. verl ships vLLM 0.34.0 by default; the overview says so once.
 - `cpp-for-ai-infra` pins PyTorch v2.10.0 / vLLM v0.15.0, `gpu-kernel-engineering` pins vLLM v0.20.0; neither has a local
   worktree. Add one before re-verifying source citations:
   `git -C ../vllm worktree add ../vllm-v0.20.0 v0.20.0`.
@@ -477,7 +510,7 @@ Only what the repo does not show. Series are named by key.
 ## 《算子工程》
 
 - One baseline for the whole series: vLLM v0.35.0, SGLang v1.0.0, FlashInfer 0.7.6.post1, PyTorch v2.14.0, torchtitan
-  v0.3.0, Megatron-LM core_v0.18.0, TE v2.18. Examples about a migration, deprecation or upgrade keep the versions of the event.
+  v0.5.0, Megatron-LM core_v0.21.0, TE v2.22.0, Megatron-Bridge v0.8.0 (《算子开发》 uses the same set). Examples about a migration, deprecation or upgrade keep the versions of the event.
 - vLLM IR is being deprecated: use it only as a deprecation example, never as "how to add an operator".
 - 01 (inference) and 02 (training) stay separate posts, 03 compares them. Some redundancy is fine; each post must read on its
   own, so avoid forward links.

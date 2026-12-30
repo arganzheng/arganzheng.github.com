@@ -229,11 +229,6 @@
   zh: NVIDIA 的 GPU 监控套件
   say: D-C-G-M
   desc: NVIDIA 的数据中心 GPU 监控套件
-- term: AC
-  full: activation checkpointing
-  zh: 激活检查点
-  say: A-C
-  desc: 激活重算：不存中间激活、反向时重算省显存
 - term: FQN
   full: fully qualified name
   zh: 参数在 state_dict 里的完整路径名

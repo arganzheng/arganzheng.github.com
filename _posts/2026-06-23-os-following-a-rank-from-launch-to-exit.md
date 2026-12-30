@@ -6,6 +6,7 @@ subtitle: "The Operating System: Following a Rank from Launch to Exit"
 tags: [Linux, OS, Memory, Concurrency, AI-Infra]
 catalog: true
 date: 2026-06-23
+updated: 2026-12-29
 ---
 
 [《机器：一台 GPU 服务器里的部件怎样协作》](/gpu-server-how-the-parts-work-together.html)讲的是硬件：设备怎样被找到、怎样用 DMA 读写内存、做完以后怎样通知 CPU。本系列后面的正文还默认读者熟悉另一层：操作系统。一块 buffer 为什么要先「注册」网卡才能读，为什么 Docker 里 `/dev/shm` 太小 [NCCL](# "tip: NVIDIA Collective Communications Library，NVIDIA 的集合通信库") 就退回慢路径，proxy 线程被别的进程抢走一个时间片为什么会让 all_reduce 抖一下，一个 rank 超时以后进程是怎么死的，两张卡之间靠一个 flag 同步为什么要写 fence。这些都是操作系统的事。本文把它们讲清楚。
@@ -123,13 +124,14 @@ Table: 一个 rank 一生中的各步：本文哪一章讲、后面哪篇展开
 
 **进程**是资源的容器：一套地址空间（第三章）、一张 fd 表（第五章）、一组权限和限额。**线程**是执行的单位：每个线程有自己的寄存器和栈，同一进程里的线程共享地址空间和 fd 表。PyTorch 分布式训练里，**一个 rank 就是一个进程**，通常管一张 GPU；进程里有好几个线程：
 
-![一台 8 卡机器上的进程与线程：torchrun 启动 8 个 rank 进程，每个进程里有主线程、NCCL 的 proxy 线程、PyTorch 的 watchdog 与 heartbeat 线程](/img/in-post/os-basics-rank-threads.svg)
+![一台 8 卡机器上的进程与线程：torchrun 启动 8 个 rank 进程，每个进程里有主线程、NCCL 的 proxy 线程和 RAS 线程、PyTorch 的 watchdog 线程](/img/in-post/os-basics-rank-threads.svg)
 
 **说明**：
 
 - **主线程**：跑 Python 训练循环，调用 `dist.all_reduce`，把 NCCL kernel 发到 GPU 上。
 - **NCCL 的 proxy 线程**：替 GPU 推进网卡，一直在轮询（[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)）；还有一个 proxy service 线程处理连接建立这类请求。
-- **PyTorch 的 watchdog 与 heartbeat 线程**：每个进程组一对，watchdog 定期检查集合通信有没有超时，heartbeat 盯着 watchdog 自己有没有卡住（[《PyTorch 通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)）。线程名分别是 `pt_nccl_watchdg`、`pt_nccl_heartbt`。
+- **NCCL 的 RAS 线程**：每个进程一个，线程名 `NCCL RAS`，和其他 rank 的 RAS 线程互相连着，汇报各 communicator 的状态，`ncclras` 命令查的就是它（[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)）。
+- **PyTorch 的 watchdog 线程**：每个进程组一个，每秒检查一次集合通信有没有超时（[《PyTorch 通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)）。
 - **pid 与 tid**：进程号 pid，线程号 tid；主线程的 tid 等于 pid。NCCL 日志每行开头的 `hostname:pid:tid` 就是这两个号，靠 tid 能分出一行是主线程还是 proxy 线程打的。
 
 ```bash title='看一个 rank 进程里的线程'
@@ -410,7 +412,7 @@ ls /sys/kernel/iommu_groups/ | wc -l       # IOMMU 分组数，0 表示没开
 **说明**：
 
 - **虚拟地址不同**：两个进程把同一个文件映射在各自地址空间的不同位置，所以共享区里不能存指针，只能存「相对共享区开头的偏移」。
-- **NCCL 的用法**：同机两个 rank 之间走不了 P2P 时，[SHM transport](# "tip: NCCL 在同机 rank 之间经主机共享内存传数据的通道") 经 `/dev/shm` 里的共享 buffer 传数据；proxy 线程的操作池也放在 `/dev/shm/nccl-XXXXXX` 里。NCCL 用 `mkstemp` 在 `/dev/shm` 下建文件，`fallocate` 把它撑到需要的大小，再 `mmap`（[`src/misc/shmutils.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/misc/shmutils.cc)）。
+- **NCCL 的用法**：同机两个 rank 之间走不了 P2P 时，[SHM transport](# "tip: NCCL 在同机 rank 之间经主机共享内存传数据的通道") 经 `/dev/shm` 里的共享 buffer 传数据；proxy 线程的操作池也放在 `/dev/shm/nccl-XXXXXX` 里。NCCL 用 `mkstemp` 在 `/dev/shm` 下建文件，`fallocate` 把它撑到需要的大小，再 `mmap`（[`src/misc/shmutils.cc`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/misc/shmutils.cc)）。
 - **P2P 不一定是 NVLink**：NCCL 的 P2P 指一张 GPU 直接读写同机另一张 GPU 的显存。有 NVLink 就走 NVLink；没有的话，两张卡在同一个 PCIe switch 下时走 PCIe。路径要绕到 CPU 的 root complex（比如跨 CPU socket），或者容器里两个 rank 互相看不到，才退到 SHM。判定规则在[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html#3-p2p-与-gdr-的-level-判定)。
 - **大小受限**：`/dev/shm` 的容量是挂载时定的。Docker 默认只给 64 MB，NCCL 撑文件时就会失败，这是第九章容器限额里最常见的一条。
 - **共享区里的锁**：放在共享内存里的锁和计数器，要声明成进程间共享的（`PTHREAD_PROCESS_SHARED`），或者干脆用原子操作（第七章）。
@@ -461,7 +463,7 @@ sequenceDiagram
 **说明**：
 
 - **编号不同、对象相同**：发送方是 fd 12，接收方拿到的是 fd 7，两个数没有关系，指向的是内核里同一个对象。
-- **NCCL 的实现**：`src/proxy.cc` 里的 `proxyGetFd` 导出 fd，经 `src/misc/ipcsocket.cc` 的 Unix 域套接字发出，然后关掉自己那一份（[v2.28.9-1](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/proxy.cc)）。NCCL 的套接字用的是 Linux 的「抽象命名空间」地址（不在文件系统里建文件），它按网络 namespace 隔离，第九章会再提到。
+- **NCCL 的实现**：`src/proxy.cc` 里的 `proxyGetFd` 导出 fd，经 `src/os/linux_ipcsocket.cc` 的 Unix 域套接字发出，然后关掉自己那一份（[v2.32.3-1](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/proxy.cc)）。NCCL 的套接字用的是 Linux 的「抽象命名空间」地址（不在文件系统里建文件），它按网络 namespace 隔离，第九章会再提到。
 - **另一种句柄**：老的 `cudaIpcGetMemHandle` 导出的是一个 64 字节的不透明句柄，可以当普通数据随便传（PyTorch、[vLLM](# "tip: 开源的大模型推理引擎") 用 [Gloo](# "tip: PyTorch 自带的 CPU 通信后端，走 TCP") 或 TCP 把它发给别的进程），对方用 `cudaIpcOpenMemHandle` 打开。它在底层同样要求两个进程能看到彼此（同一个 IPC namespace，第九章）。
 - **显存那一侧**：cuMem 的「先保留虚拟地址、再挂物理显存」的模型，在[《GPU：一个通信 kernel 从发起到完成》第五章](/gpu-following-a-communication-kernel-from-launch-to-completion.html#五访问别的卡把对方的显存映射进来)。
 
@@ -508,10 +510,10 @@ lscpu -e                               # 每个逻辑核属于哪个物理核、
 
 **说明**：
 
-- **自旋**（busy polling）：循环读那个值，直到它变。延迟最低（亚微秒），代价是这个核一直 100% 忙。RDMA 的 `ibv_poll_cq`、NCCL proxy 线程的主循环、GPU kernel 等 flag 都是自旋。
-- **让出**（`sched_yield`）：每次没等到就让调度器看看有没有别人要跑，有就让一下。核没有完全浪费，但被让出去以后什么时候轮回来，取决于别人跑多久。
+- **自旋**（busy polling）：循环读那个值，直到它变。延迟最低（亚微秒），代价是这个核一直 100% 忙。反复调 RDMA 的 `ibv_poll_cq`、GPU kernel 等 flag 都是自旋。
+- **让出**（`sched_yield`）：每次没等到就让调度器看看有没有别人要跑，有就让一下。核没有完全浪费，但被让出去以后什么时候轮回来，取决于别人跑多久。NCCL proxy 线程的主循环是这一种：一轮下来没有新请求、也没有进展，就 `yield` 一次再查。核上没有别的线程时它马上又被选中，`top` 里看到的仍然是 100%。
 - **睡眠**：把线程挂起，由内核在事件发生时唤醒（锁、条件变量、[`epoll_wait`](# "tip: Linux 上同时等很多个 fd 的系统调用，任何一个可读可写就返回")、阻塞的 `read`、RDMA 的 `ibv_get_cq_event`）。不占核，但唤醒加调度要几微秒到几十微秒，系统忙时更久。
-- **通信库怎么选**：数据面在乎每一步的固定延迟（代价模型里的 α），几乎都选自旋，并给它一个专用的核；控制面（建连接、等超时）用睡眠。
+- **通信库怎么选**：数据面在乎每一步的固定延迟（代价模型里的 α），几乎都选不睡眠的办法（自旋，或者没进展时让出一次），并给它一个专用的核；控制面（建连接、等超时）用睡眠。
 
 ## 七、训练循环：线程之间怎样协作
 
@@ -552,7 +554,7 @@ sequenceDiagram
 
 - **进程内**：线程 1 拿着锁 A 等锁 B，线程 2 拿着锁 B 等锁 A。常见的版本是 Python 的 GIL（下一节）和某个 C++ 库里的锁：一个线程拿着 GIL 去等那把锁，另一个线程拿着那把锁、回调 Python 时要拿 GIL。
 - **跨 rank**：两个 rank 都先调用阻塞的 `recv` 等对方，再 `send`，谁也走不到 `send`；集合通信里各 rank 调用顺序不一致（rank 0 先 all_reduce A 再 B，rank 1 反过来），也是同一种「等待成环」。NCCL 的 group 语义怎样避免 send/recv 配对出错，在[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)。
-- **看出来**：死锁的进程 CPU 占用往往是 0（线程都睡着），用 py-spy 或 gdb 看每个线程的栈，能看到它们各自停在哪个锁或哪个通信调用上。
+- **看出来**：只在进程内互相等锁时，CPU 占用往往是 0（线程都睡着）；跨 rank 互相等通信时，GPU 上的通信 kernel 在自旋，`nvidia-smi` 的 GPU-Util 可以一直是 100%。两种都用 py-spy 或 gdb 看每个线程的栈，能看到它们各自停在哪个锁或哪个通信调用上。
 
 ### 3. GIL：Python 里同一时刻只有一个线程在跑字节码
 
@@ -590,7 +592,7 @@ CPython 有一把全局解释器锁 **GIL**（Global Interpreter Lock）：一�
 - **谁会重排**：编译器可能把两条写调换顺序；CPU 有写缓冲，一条写可能晚一点才对别的核可见；GPU 和 ARM 的内存模型比 x86 更宽松。只要两条访问在本线程看来互不依赖，就可能被重排。
 - **release / acquire**：生产者用 **release** 语义写 flag，保证它之前的所有写入在 flag 之前对别人可见；消费者用 **acquire** 语义读 flag，保证读到 flag 之后的读不会被提前。两者配对，数据就一定是新的。C++ 里是 `std::atomic` 的 `memory_order_release` / `memory_order_acquire`，Java 里 `volatile` 的写和读就有这个语义。
 - **fence**：一条单独的屏障指令，不附着在某个变量上，效果是「屏障前的访问不会和屏障后的访问交换顺序」。GPU 上的 `__threadfence_system()`、CPU 上的 `std::atomic_thread_fence` 都是。
-- **在本系列里**：NCCL 的 [LL](# "tip: Low Latency，NCCL 给小消息用的协议") 协议把 8 字节数据拆成两个 4 字节，各配一个 4 字节 flag，凑成 16 字节用一条写指令写下，读方看到两个 flag 都对上，数据也就一定到了，避免这个问题；Simple 协议用 fence 加 flag；vLLM custom all-reduce 的 barrier、DeepEP 的 head / tail 也都是这套写法。跨 PCIe 时还有一层：网卡写进显存的数据，GPU 不一定马上看到，所以 GPUDirect RDMA 接收完要再读一次做 flush（[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)）。
+- **在本系列里**：NCCL 的 [LL](# "tip: Low Latency，NCCL 给小消息用的协议") 协议把 8 字节数据拆成两个 4 字节，各配一个 4 字节 flag，凑成 16 字节用一条写指令写下，读方看到两个 flag 都对上，数据也就一定到了，避免这个问题；Simple 协议用 fence 加 flag；vLLM custom all-reduce 的 barrier、DeepEP 的 head / tail 也都是这套写法。跨 PCIe 时还有一层：网卡写进显存的数据，GPU 不一定马上看到，所以在 A100 及更早的 GPU 上，GPUDirect RDMA 接收完要再读一次做 flush，H100 起一般不需要（[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)）。
 
 ### 6. 缓存一致性与伪共享
 
@@ -612,16 +614,16 @@ CPython 有一把全局解释器锁 **GIL**（Global Interpreter Lock）：一�
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一个 rank 的几种死法：各自是谁发的什么信号，进程能不能拦住，留下什么痕迹
 flowchart TB
-  W["<b>watchdog 发现超时</b><br/>• 默认在 watchdog 线程里抛异常"]
+  W["<b>watchdog 发现超时</b><br/>• 先写 Flight Recorder 文件，等 15 秒<br/>• 再直接调 abort()"]
   T["<b>没人接住的 C++ 异常</b><br/>• std::terminate → std::abort()"]
-  AB["<b>SIGABRT</b><br/>• 进程结束，可以留下 core dump<br/>• 日志里有 terminate called after throwing…"]
+  AB["<b>SIGABRT</b><br/>• 进程结束，可以留下 core dump<br/>• C++ 异常那条路在日志里有 terminate called…"]
   O["<b>内存耗尽</b><br/>• 内核的 OOM killer 选中这个进程"]
   K["<b>SIGKILL</b><br/>• 进程拦不住，立刻结束，不跑任何清理代码<br/>• dmesg 里有 Killed process &lt;pid&gt;"]
   R["<b>别的 rank 先死了</b><br/>• torchrun 先给其余 rank 发 SIGTERM"]
   TE["<b>SIGTERM</b><br/>• 进程可以拦住、做清理后退出<br/>• 宽限期过了还不退，启动器再发 SIGKILL"]
   SV["<b>访问非法地址</b><br/>• 页表里没有，或权限不对"]
   SG["<b>SIGSEGV</b><br/>• Segmentation fault，可以留下 core dump"]
-  W --> T
+  W --> AB
   T --> AB
   O --> K
   R --> TE
@@ -635,7 +637,7 @@ flowchart TB
 
 - **OOM killer**：OOM 是 Out Of Memory。内存耗尽时内核挑一个进程杀掉腾出内存，挑的主要依据是占用多少。
 - **能不能拦**：SIGTERM、SIGINT（Ctrl-C）可以被进程捕获，用来做清理；SIGKILL 和 SIGSTOP 不能被捕获，进程没有机会做任何事。
-- **watchdog 的默认做法**：PyTorch 默认不调用 `ncclCommAbort`（它自己也可能卡住），而是让异常把进程带走，由驱动回收 GPU 和网卡资源。四种模式见[《PyTorch 通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)。
+- **watchdog 的默认做法**：PyTorch 默认不调用 `ncclCommAbort`（它自己也可能卡住），写完诊断文件就直接 `abort()`，由驱动回收 GPU 和网卡资源；用 torchrun 启动时，会先中止 communicator 再 `abort()`。几种模式见[《PyTorch 通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)。
 - **退出码**：被信号杀死的进程，shell 里的退出码是 128 加信号编号：134 是 SIGABRT（6），137 是 SIGKILL（9），139 是 SIGSEGV（11），143 是 SIGTERM（15）。torchrun 的报错里看到 `exitcode: -9` 就是被 SIGKILL 杀死。
 - **自定义用途**：信号也能被程序拿来做别的事，比如 NCCL 的 `NCCL_PROXY_DUMP_SIGNAL` 指定一个信号，收到时把 proxy 线程的状态打出来。
 
@@ -722,7 +724,7 @@ Table: 容器跑 GPU + RDMA 训练要放开的设备与权限
 ## 十、本文小结
 
 - **启动**
-  - 一个 rank 一个进程；里面有主线程、proxy 线程、watchdog 与 heartbeat 线程。
+  - 一个 rank 一个进程；里面有主线程、proxy 线程、RAS 线程、watchdog 线程。
   - 启动器 fork + exec，环境变量继承；NCCL 初始化时读参数并缓存。
   - 系统调用要切进内核，kernel bypass 绕开的就是它；`/proc/<pid>/` 和 ptrace 是从外面看进程的两条路。
 - **拿到内存**
@@ -824,11 +826,11 @@ Table: 容器跑 GPU + RDMA 训练要放开的设备与权限
 
     <details markdown="1"><summary>答案</summary>
 
-    -9 是被 SIGKILL 杀死，最常见的是 OOM killer（或 cgroup 内存超限），先看 `dmesg` 里的 `Killed process`。-6 是 SIGABRT，通常是 `std::abort`，比如 watchdog 超时后异常没人接住，先看这个 rank 的日志里 terminate 前的报错。
+    -9 是被 SIGKILL 杀死，最常见的是 OOM killer（或 cgroup 内存超限），先看 `dmesg` 里的 `Killed process`。-6 是 SIGABRT，通常是 `std::abort`，比如 watchdog 超时后主动调 `abort()`，或者 C++ 异常没人接住，先看这个 rank 的日志里最后的报错。
 
     </details>
 
-[^q0]: 一个 rank 是一个进程，管一张 GPU；里面有主线程、NCCL 的 proxy 线程、PyTorch 的 watchdog 与 heartbeat 线程等。它由启动器 fork + exec 建出来，继承环境变量；常见的死法是 watchdog 超时后 SIGABRT、OOM killer 的 SIGKILL，或别的 rank 先死后启动器发的 SIGTERM。详见[第二章](#二启动进程线程与环境变量)和[第八章](#八结束超时信号与退出)。
+[^q0]: 一个 rank 是一个进程，管一张 GPU；里面有主线程、NCCL 的 proxy 线程、PyTorch 的 watchdog 线程等。它由启动器 fork + exec 建出来，继承环境变量；常见的死法是 watchdog 超时后 SIGABRT、OOM killer 的 SIGKILL，或别的 rank 先死后启动器发的 SIGTERM。详见[第二章](#二启动进程线程与环境变量)和[第八章](#八结束超时信号与退出)。
 [^q1]: 指针是虚拟地址。CPU 的 MMU 按进程的页表（x86-64 四级，TLB 缓存最近的翻译）把它翻成物理地址。物理页在第一次写时由缺页处理分配，落在当时那个核的 NUMA 节点上；之后内核可能把它换出到磁盘，或迁移到别的位置再改页表，线程无感，但设备手里的旧物理地址就错了。详见[第三章](#三拿到内存虚拟地址怎样变成物理地址)。
 [^q2]: 网卡做 DMA 用的是物理地址（或 IOMMU 地址），不查进程的页表，也不知道页会被换出或迁移；它靠自己的翻译表 MTT 把虚拟地址翻成物理地址。所以要先钉住物理页（`pin_user_pages`），再把每一页的地址写进 MTT，这就是注册；钉住的总量受 memlock 上限约束，很慢，所以只在初始化时做。详见[第四章](#四给设备用的内存锁页注册与-iommu)。
 [^q3]: 共享内存：两个进程映射同一个 `/dev/shm` 文件，页表指向同一批物理页，虚拟地址可以不同，所以里面只存偏移。设备对象和显存：它们在进程里是一个 fd，要经 Unix 域套接字发 `SCM_RIGHTS` 消息，由内核在对方的 fd 表里新建一项指向同一个对象；NCCL 用这个办法传 cuMem 导出的显存。详见[第五章](#五和同机-rank-共享共享内存与文件描述符)。

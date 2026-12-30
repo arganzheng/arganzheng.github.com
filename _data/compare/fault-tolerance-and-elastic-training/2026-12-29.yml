@@ -1,0 +1,67 @@
+# 改前 / 改后 for /versions/fault-tolerance-and-elastic-training/2026-12-29/compare.html; format: _plugins/versions.rb
+# 改动逐条写在 PR 说明里，这里只记删掉和挪走的内容
+removed:
+  - item: "容错的核心对象及其生命周期（8 行表）"
+    status: 合并
+    to: "[《容错与弹性（上）》](/fault-tolerance-fast-recovery.html)四.1、五.2、七.2，用到时讲"
+    why: "放在第一章时，对象都还没讲。"
+  - item: "符号表与上一篇的结论"
+    status: 合并
+    to: "[《容错与弹性（上）》](/fault-tolerance-fast-recovery.html)二.2、二.3"
+    why: "用到时定义。"
+  - item: "故障之后的四个环节（时间线图）"
+    status: 合并
+    to: "[《容错与弹性（上）》](/fault-tolerance-fast-recovery.html)一.1 的总图"
+    why: "总图带上了时长。"
+  - item: "Young 公式的推导与间隔表"
+    status: 合并
+    to: "[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)三.3、三.5"
+    why: "只在一处推导。"
+  - item: "检测矩阵：三类 × 五层"
+    status: 合并
+    to: "[《容错与弹性（上）》](/fault-tolerance-fast-recovery.html)三.1 的两张小表；静默一列在[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html)四.3"
+    why: "拆篇。"
+  - item: "torchrun 的调用链、rendezvous 的类清单"
+    status: 合并
+    to: "[《容错与弹性（上）》](/fault-tolerance-fast-recovery.html)四.1 的提示块；类清单删去"
+    why: "机制用不到类名。"
+  - item: "torchft 副本组三格图、Manager 参数表（10 行）"
+    status: 合并
+    to: "[《容错与弹性（上）》](/fault-tolerance-fast-recovery.html)七.1 重画的图；七.3 提示块留四个参数"
+    why: "参数表盖过机制。"
+  - item: "torchtitan 的 torchft 四个文件逐项说明"
+    status: 合并
+    to: "[《容错与弹性（上）》](/fault-tolerance-fast-recovery.html)七.5 讲 HSDP 怎样归约"
+    why: "按文件讲看不到过程。"
+  - item: "LocalSGD / DiLoCo 一节"
+    status: 合并
+    to: "[《容错与弹性（上）》](/fault-tolerance-fast-recovery.html)七.5 的提示块"
+    why: "旁支。"
+  - item: "`availability.py` 全文与五组输出"
+    status: 挪走
+    to: "配套仓库 `train-ledger/ledger/`；数值在[《容错与弹性（上）》](/fault-tolerance-fast-recovery.html)二.5"
+    why: "代码放进配套仓库，正文只讲机制和用法。"
+  - item: "Megatron StragglerDetector、NVRx Detector 两节"
+    status: 合并
+    to: "[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html)三.3、三.4 的两张表"
+    why: "结构相同，合并后能直接比。"
+  - item: "toy 的三步累计输出"
+    status: 删了
+    to: "[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html)二.1、七.1 用演练的单步实测"
+    why: "两组数讲同一判据，容易混。"
+  - item: "straggler 与同步屏障的 Java 提示块"
+    status: 合并
+    to: "[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html)二.1 留了 CyclicBarrier 的类比"
+    why: "重复。"
+  - item: "FaultInjectorConfig 的参数清单"
+    status: 合并
+    to: "[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html)七.3，五行「想演练什么、注入哪种」"
+    why: "按用途查更快。"
+  - item: "NVRx 健康检查的八个类名"
+    status: 合并
+    to: "[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html)六.3 按默认查、按配置查、训练中查三类写"
+    why: "类名没有必要。"
+  - item: "演练 1–4 的完整脚本"
+    status: 挪走
+    to: "配套仓库 `train-ledger/chaos/`；[《容错与弹性（上）》](/fault-tolerance-fast-recovery.html)第九章、[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html)第七章留节选"
+    why: "代码放进配套仓库，正文只讲机制和用法。"

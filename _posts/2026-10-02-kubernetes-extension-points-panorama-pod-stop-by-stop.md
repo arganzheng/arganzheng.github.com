@@ -8,7 +8,7 @@ catalog: true
 date: 2026-10-02
 ---
 
-> **更新 @2026-12-29**：Kubernetes v1.37.0 → v1.38.0，Kueue v0.19.4 → v0.21.2，HAMi v2.10.0 → v2.11.1，GPU Operator v26.7.0 → v26.7.3，KServe v0.20.0 → v0.21.0。变了的结论：内置的 `GangScheduling` 插件不再挂在 Permit 上，改用 PreEnqueue 加新的 `PlacementFeasible` 扩展点。
+> **更新 @2026-12-30**：Kubernetes v1.37.0 → v1.38.0，Kueue v0.19.4 → v0.21.2，HAMi v2.10.0 → v2.11.1，GPU Operator v26.7.0 → v26.7.3，KServe v0.20.0 → v0.21.0，Kubeflow Trainer v2.3.0 → v2.4.0。变了的结论：内置的 `GangScheduling` 插件不再挂在 Permit 上，改用 PreEnqueue 加新的 `PlacementFeasible` 扩展点；Trainer 的 Reconcile 会删掉已结束或挂起的作业留下的 PodGroup。
 
 [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲了原生对象怎么用。本系列后面的组件，Kubeflow Trainer、Kueue、Volcano、HAMi、GPU Operator、Multus，都不改 Kubernetes 的代码，而是挂在它留出来的**扩展点**上。本文先用一张全景图把所有扩展点画在一个 Pod 走的路上，再沿这条路逐站讲：每个扩展点是什么、怎么工作、本系列的哪个组件用了它。Pod 停在某一站时怎么查，见[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)。
 
@@ -16,7 +16,7 @@ date: 2026-10-02
 
 全文用同一个例子：团队 `team-a` 要在 4 台 8 卡节点上用 `torchrun` 做一次 SFT，作业叫 `llama-sft`。它用 Kubeflow Trainer 的 `TrainJob` 提交，在 Kueue 的队列 `team-a` 里排队，每个 Pod 要 8 张卡、一张 RDMA 网卡和一个共享的 checkpoint 卷。每一章讲 `llama-sft` 走到这一站时，是哪个扩展点在起作用。
 
-源码以 Kubernetes v1.38.0 为准；例子里的组件版本与总纲一致：Kubeflow Trainer v2.3.0、Kueue v0.21.2、HAMi v2.11.1、NVIDIA GPU Operator v26.7.3、KServe v0.21.0。
+源码以 Kubernetes v1.38.0 为准；例子里的组件版本与总纲一致：Kubeflow Trainer v2.4.0、Kueue v0.21.2、HAMi v2.11.1、NVIDIA GPU Operator v26.7.3、KServe v0.21.0。
 
 ## 一、全景图：扩展点挂在哪一站
 
@@ -274,7 +274,7 @@ spec:
       restartPolicy: Never
       containers:
       - name: node
-        image: pytorch/pytorch:2.13.0-cuda13.0-cudnn9-runtime
+        image: pytorch/pytorch:2.16.0-cuda13.2-cudnn9-runtime
         command: ["torchrun", "train.py"]
         resources:
           limits:
@@ -422,7 +422,7 @@ Deployment、Job、DaemonSet 的控制器打包在 kube-controller-manager 里�
 
 ### 4. JobSet：把几组 Job 当成一个作业
 
-第 1 节列出的缺口里，有几个是 Job 这一层补不上的：一个 Pod 失败要整组重来，下载和训练要分先后，整个作业要有一个成败。[JobSet](https://github.com/kubernetes-sigs/jobset/tree/v0.12.0)（kubernetes-sigs 下的项目，本文用 v0.12.0）补的就是这一层。它本身也是 CRD 加控制器：一个 JobSet 由几组 Job（`replicatedJobs`）组成，JobSet Controller 按它建出 Job 和一个 headless Service，再把这些 Job 当成一个整体来重启、判成败和删除。JobSet Controller 跑在 `jobset-system` 命名空间的 Deployment `jobset-controller-manager` 里。
+第 1 节列出的缺口里，有几个是 Job 这一层补不上的：一个 Pod 失败要整组重来，下载和训练要分先后，整个作业要有一个成败。[JobSet](https://github.com/kubernetes-sigs/jobset/tree/v0.13.0)（kubernetes-sigs 下的项目，本文用 v0.13.0）补的就是这一层。它本身也是 CRD 加控制器：一个 JobSet 由几组 Job（`replicatedJobs`）组成，JobSet Controller 按它建出 Job 和一个 headless Service，再把这些 Job 当成一个整体来重启、判成败和删除。JobSet Controller 跑在 `jobset-system` 命名空间的 Deployment `jobset-controller-manager` 里。
 
 `llama-sft` 的 JobSet 不是 `team-a` 写的，是 Trainer Controller 按 runtime 模板渲染出来的：
 
@@ -450,7 +450,7 @@ spec:
           spec:
             containers:
             - name: node
-              image: pytorch/pytorch:2.13.0-cuda13.0-cudnn9-runtime
+              image: pytorch/pytorch:2.16.0-cuda13.2-cudnn9-runtime
               env:             # torch 插件注入，这里只列两个
               - name: PET_NNODES
                 value: "4"
@@ -495,7 +495,7 @@ Table: JobSet 补上的缺口
 
 Trainer Controller 的 Reconcile 去掉日志和截止时间的处理，是这样的：
 
-```go title="TrainJobReconciler.Reconcile（Kubeflow Trainer v2.3.0，节选）"
+```go title="TrainJobReconciler.Reconcile（Kubeflow Trainer v2.4.0，节选）"
 func (r *TrainJobReconciler) Reconcile(
 	ctx context.Context, req ctrl.Request,
 ) (ctrl.Result, error) {
@@ -512,16 +512,16 @@ func (r *TrainJobReconciler) Reconcile(
 	runtime, ok := r.runtimes[runtimeRefGK]
 	if !ok {
 		err = fmt.Errorf("unsupported runtime: %s", runtimeRefGK)
-	} else if !trainjob.IsTrainJobFinished(&trainJob) {
+	} else {
 		// !ref tj-objects
 		err = r.reconcileObjects(ctx, runtime, &trainJob)
+		// !ref tj-status
+		if statusErr := setTrainJobStatus(ctx, runtime, &trainJob); statusErr != nil {
+			err = errors.Join(err, statusErr)
+		}
 	}
 
 	setSuspendedCondition(&trainJob)
-	// !ref tj-status
-	if statusErr := setTrainJobStatus(ctx, runtime, &trainJob); statusErr != nil {
-		err = errors.Join(err, statusErr)
-	}
 	// !ref tj-patch +3
 	if !equality.Semantic.DeepEqual(trainJob.Status, prevTrainJob.Status) {
 		err = errors.Join(err, r.client.Status().Patch(
@@ -535,30 +535,44 @@ func (r *TrainJobReconciler) reconcileObjects(
 	runtime jobruntimes.Runtime,
 	trainJob *trainer.TrainJob,
 ) error {
-	// !ref tj-new
-	objects, err := runtime.NewObjects(ctx, trainJob)
-	if err != nil {
-		return err
-	}
-	for _, object := range objects {
-		// !ref tj-apply +1
-		err := r.client.Apply(ctx, object,
-			client.FieldOwner("trainer"), client.ForceOwnership)
+	var applyErr error
+	if !trainjob.IsTrainJobFinished(trainJob) {
+		// !ref tj-new
+		objects, err := runtime.NewObjects(ctx, trainJob)
 		if err != nil {
-			return err
+			applyErr = err
+		}
+		for _, object := range objects {
+			// !ref tj-apply +1
+			if err := r.client.Apply(ctx, object,
+				client.FieldOwner("trainer"), client.ForceOwnership); err != nil {
+				applyErr = err
+				break
+			}
 		}
 	}
-	return nil
+	// !ref tj-delete
+	toDelete, err := runtime.DeleteObjects(ctx, trainJob)
+	if err != nil {
+		return errors.Join(applyErr, err)
+	}
+	for _, object := range toDelete {
+		if err := client.IgnoreNotFound(r.client.Delete(ctx, object)); err != nil {
+			return errors.Join(applyErr, err)
+		}
+	}
+	return applyErr
 }
 ```
 
-一次 Reconcile 做五件事：
+一次 Reconcile 做六件事：
 
 1. [按键读出 `TrainJob`](#tj-get)：读的是本地缓存；对象已被删掉就直接返回；
 2. [按 `runtimeRef` 找到 runtime](#tj-runtime)：`torch-distributed` 对应 torch 这一套插件；
-3. [让 runtime 渲染出下游对象](#tj-new)：模板 + `TrainJob` 字段 + torch 插件注入的 `PET_` 环境变量（[`torch.go`](https://github.com/kubeflow/trainer/blob/v2.3.0/pkg/runtime/framework/plugins/torch/torch.go)），得到一个 JobSet；
+3. [让 runtime 渲染出下游对象](#tj-new)：模板 + `TrainJob` 字段 + torch 插件注入的 `PET_` 环境变量（[`torch.go`](https://github.com/kubeflow/trainer/blob/v2.4.0/pkg/runtime/framework/plugins/torch/torch.go)），得到一个 JobSet；
 4. [用 Server-Side Apply 提交](#tj-apply)：不管 JobSet 已经存在还是第一次建，都是"把它改成这个样子"，所以 Reconcile 跑多少次结果都一样；挂起时（第四章）JobSet 也带着 `suspend: true`，不会往下建 Pod；
-5. [从 JobSet 的状态算出 `TrainJob` 的状态](#tj-status)，[有变化才写回 `status` 子资源](#tj-patch)。
+5. [删掉用不着的对象](#tj-delete)：作业结束或挂起后不再需要成组调度，由插件指出要删哪些，例如 Volcano 插件会删掉它建的 PodGroup，免得继续占着队列的配额；
+6. [从 JobSet 的状态算出 `TrainJob` 的状态](#tj-status)，[有变化才写回 `status` 子资源](#tj-patch)。
 
 这就是 Operator 模式：**把某个领域里人工要做的操作，写成一个控制器的调和逻辑。**手写 Indexed Job 时，`team-a` 要自己算 `PET_MASTER_ADDR`、自己保证三处节点数一致、自己看 4 个 Pod 判断作业成没成功；Trainer 把这些都写进了 runtime 插件和 Reconcile，用户只描述"要什么"。判断一个组件是不是 Operator，看它有没有这样一个调和领域对象的控制器，和名字里带不带 Operator 无关。
 

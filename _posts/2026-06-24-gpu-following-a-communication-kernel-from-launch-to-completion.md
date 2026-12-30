@@ -6,13 +6,14 @@ subtitle: "The GPU: Following a Communication Kernel from Launch to Completion"
 tags: [CUDA, GPU, Memory, Concurrency, AI-Infra]
 catalog: true
 date: 2026-06-24
+updated: 2026-12-29
 ---
 
 [《机器：一台 GPU 服务器里的部件怎样协作》](/gpu-server-how-the-parts-work-together.html)讲了 GPU 作为一个 PCIe 设备的样子：BAR、DMA、copy engine。[《操作系统：一个 rank 从启动到退出》](/os-following-a-rank-from-launch-to-exit.html)讲了 rank 进程这一层：虚拟内存、钉住的内存、跨进程传 fd、CPU 上的内存序。本系列后面的正文还默认读者熟悉 GPU 内部的一层：NCCL 的一个 channel 为什么对应一个 block，「多开一个 channel 就多占一个 SM」是什么意思，通信 kernel 为什么能和 [GEMM](# "tip: General Matrix Multiply，矩阵乘法 kernel，训练里最主要的计算") 抢资源，`cudaIpcOpenMemHandle` 打开的是什么，NCCL 的 LL 协议为什么不需要 fence。本文把这一层讲清楚。
 
 > **CPU 调用 `ncclAllReduce` 返回的时候，数据传完了吗？两个 stream 之间怎样保证先后？[^q0] kernel 的 block 落在哪里，为什么通信 kernel 和计算 kernel 会互相拖慢？[^q1] kernel 里的一个指针可以指向哪些内存，搬数据的是 SM 还是 copy engine？[^q2] 一张卡上的 kernel，怎样直接读写另一张卡、另一个进程的显存？[^q3] 两张卡之间靠写一个 flag 交接，为什么有时要 fence、有时不要？[^q4]**
 
-一次 TCP 发送在主机和网络里经过什么，在[《网络：一条 TCP 消息从发出到收到》](/network-following-a-tcp-message-from-send-to-recv.html)。文中的命令在任何一台装了 NVIDIA 驱动的机器上都能执行；不展示命令输出，只说明字段的含义。硬件数字以 A100 和 H100 的 SXM 版本为例，CUDA 接口以 [CUDA 12.9 的编程指南](https://docs.nvidia.com/cuda/archive/12.9.0/cuda-c-programming-guide/index.html)为准，NCCL 源码以 [v2.28.9-1](https://github.com/NVIDIA/nccl/tree/v2.28.9-1) 为准，PyTorch 源码以 [v2.12.0](https://github.com/pytorch/pytorch/tree/v2.12.0) 为准。
+一次 TCP 发送在主机和网络里经过什么，在[《网络：一条 TCP 消息从发出到收到》](/network-following-a-tcp-message-from-send-to-recv.html)。文中的命令在任何一台装了 NVIDIA 驱动的机器上都能执行；不展示命令输出，只说明字段的含义。硬件数字以 A100 和 H100 的 SXM 版本为例，CUDA 接口以 [CUDA 12.9 的编程指南](https://docs.nvidia.com/cuda/archive/12.9.0/cuda-c-programming-guide/index.html)为准，NCCL 源码以 [v2.32.3-1](https://github.com/NVIDIA/nccl/tree/v2.32.3-1) 为准，PyTorch 源码以 [v2.16.0](https://github.com/pytorch/pytorch/tree/v2.16.0) 为准。
 
 ## 一、总览
 
@@ -67,7 +68,7 @@ flowchart TB
 Table: 本文的章节安排
 
 ```mermaid
-%% 图：一次 all_reduce 在 GPU 上的一生：入队、等计算、block 上 SM、读本卡写对端、flag 交接、完成后让计算 stream 接着跑；括号里是本文的章
+%% 图：一次 async_op=True 的 all_reduce 在 GPU 上的一生：入队、等计算、block 上 SM、读本卡写对端、flag 交接、完成后让计算 stream 接着跑；括号里是本文的章
 sequenceDiagram
   participant C as CPU 线程
   participant S1 as 计算 stream
@@ -114,7 +115,7 @@ CPU 上启动一个 kernel（`kernel<<<grid, block, 0, stream>>>(…)`），并�
 **说明**：
 
 - **同一条 stream 内保序**：所以只用一条 stream 的程序不用操心先后，kernel B 一定看到 kernel A 写完的结果。
-- **不同 stream 可以重叠**：PyTorch 把 NCCL 的集合通信放在单独的 NCCL stream 上，就是为了让通信和计算 stream 上的 backward 同时跑。能不能真的同时跑，还要看 SM 够不够（第三章第 4 节）。
+- **不同 stream 可以重叠**：用 `async_op=True` 发出集合通信时（DDP、FSDP 都这样），PyTorch 把它放在单独的 NCCL stream 上，就是为了让通信和计算 stream 上的 backward 同时跑；默认的 `async_op=False` 直接排在当前 stream 上，和前后的计算依次执行。能不能真的同时跑，还要看 SM 够不够（第三章第 4 节）。
 - **默认 stream**：不指定 stream 时用的是默认 stream。传统的默认 stream 会和同一设备上其他普通 stream 互相等待，用它就失去了并行；PyTorch 的「当前 stream」默认就是这条默认 stream，计算都排在它上面。
 - **优先级**：stream 可以带优先级。它只影响「两条 stream 都有 block 在排队时，先放谁的上 SM」，不会把已经在跑的 block 赶下来（第三章第 3 节）。
 - **copy 也排在 stream 里**：`cudaMemcpyAsync` 和 kernel 一样入队，由 copy engine 执行（第四章第 4 节），所以拷贝和计算也能重叠。
@@ -125,7 +126,7 @@ stream 是软件里的概念，个数不限；GPU 上真正接收命令的是有
 
 **说明**：
 
-- **谁创建、存在哪里**：`cudaStreamCreate` 建一条 stream，拿到的 `cudaStream_t` 是一个句柄，指向驱动在主机内存里维护的 stream 对象。建 stream 不占 GPU 资源。PyTorch 每张卡、每个优先级有一个 32 条 stream 的池，第一次取时一次建好，之后轮流分出去（[`c10/cuda/CUDAStream.cpp`](https://github.com/pytorch/pytorch/blob/v2.12.0/c10/cuda/CUDAStream.cpp)）；`ProcessGroupNCCL` 的 NCCL stream 就是从这个池里取的。
+- **谁创建、存在哪里**：`cudaStreamCreate` 建一条 stream，拿到的 `cudaStream_t` 是一个句柄，指向驱动在主机内存里维护的 stream 对象。建 stream 不占 GPU 资源。PyTorch 每张卡、每个优先级有一个 32 条 stream 的池，第一次取时一次建好，之后轮流分出去（[`c10/cuda/CUDAStream.cpp`](https://github.com/pytorch/pytorch/blob/v2.16.0/c10/cuda/CUDAStream.cpp)）；`ProcessGroupNCCL` 的 NCCL stream 就是从这个池里取的。
 - **硬件队列**：每条硬件队列是内存里的一个命令环，加 GPU 上的一个 doorbell 寄存器。条数由环境变量 `CUDA_DEVICE_MAX_CONNECTIONS` 决定，默认 8，最多 32。驱动把每条 stream 分到其中一条上；stream 比硬件队列多时，几条 stream 共用一条。具体怎样分，NVIDIA 没有公开。
 - **前端与调度硬件**：GPU 前端从各条硬件队列取命令；取到的是 kernel 启动，就交给调度硬件（NVIDIA 叫它 Compute Work Distributor），由它把 block 分给 SM（第三章第 3 节）。
 - **假依赖**：同一条硬件队列里的命令按顺序取。上图里 stream 3 的「等 event E」卡住时，排在它后面的 stream 4 的 kernel 也取不出来，虽然 stream 4 和 E 毫无关系。stream 一多，就可能出现这种 stream 语义里不存在的等待。
@@ -139,8 +140,8 @@ stream 是软件里的概念，个数不限；GPU 上真正接收命令的是有
 
 **说明**：
 
-- **stream 等 event**：`cudaStreamWaitEvent(s2, e)` 让 stream `s2` 后面排的工作等 `e` 完成再开始。这一步也是入队，CPU 不等。PyTorch 每次集合通信前都这样做一次：在计算 stream 上记一个 event，让 NCCL stream 等它（`syncStream`，[`ProcessGroupNCCL.cpp`](https://github.com/pytorch/pytorch/blob/v2.12.0/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp)），保证 all_reduce 读到的是 backward 算完的梯度；通信完成后反过来，让计算 stream 等 NCCL stream 上的 event。
-- **CPU 等 event**：`cudaEventSynchronize` 阻塞到 event 完成；`cudaEventQuery` 只问一声、马上返回。PyTorch 的 watchdog 线程就是定期 `cudaEventQuery` 每个集合通信的结束 event，超过时限还没完成就判定超时（[《PyTorch 通信栈》第八章](/pytorch-communication-stack-processgroupnccl-and-streams.html#八错误处理与超时watchdog-与-heartbeat-monitor)）。
+- **stream 等 event**：`cudaStreamWaitEvent(s2, e)` 让 stream `s2` 后面排的工作等 `e` 完成再开始。这一步也是入队，CPU 不等。PyTorch 每次 `async_op=True` 的集合通信前都这样做一次：在计算 stream 上记一个 event，让 NCCL stream 等它（`syncStream`，[`ProcessGroupNCCL.cpp`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCL.cpp)），保证 all_reduce 读到的是 backward 算完的梯度；调用 `work.wait()` 时反过来，让计算 stream 等 NCCL stream 上的 event。
+- **CPU 等 event**：`cudaEventSynchronize` 阻塞到 event 完成；`cudaEventQuery` 只问一声、马上返回。PyTorch 的 watchdog 线程就是定期 `cudaEventQuery` 每个集合通信的结束 event，超过时限还没完成就判定超时（[《PyTorch 通信栈》第八章](/pytorch-communication-stack-processgroupnccl-and-streams.html#八错误处理与超时watchdog-与-abort-hook)）。
 - **整设备同步**：`cudaDeviceSynchronize` 等这张卡上所有 stream 的所有工作做完，代价最大。`cudaFree` 也隐含一次设备同步，这是 PyTorch 要用缓存分配器、不在训练中途频繁释放显存的原因之一（第四章第 3 节）。
 - **计时**：两个 event 之间的时间差（`cudaEventElapsedTime`）是 GPU 上的执行时间，不含 CPU 那边的排队；nccl-tests 和 profiler 都这样计时。
 
@@ -179,7 +180,7 @@ kernel 怎样跑起来，要分两条线看：写代码时用的编程模型（g
 
 **说明**：
 
-- **NCCL 的 grid**：NCCL 启动一个集合通信 kernel 时，grid 就是 channel 数个 block，每个 block 负责一个 channel，用 `blockIdx.x` 找到自己的 channel；block 的线程数由协议决定，最多 640 个（`dim3 grid = {nChannels, 1, 1}`、`NCCL_MAX_NTHREADS`，[`src/enqueue.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/enqueue.cc)、[`src/include/device.h`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/include/device.h)）。所以「多开一个 channel」在 GPU 上就是「多一个 block」。
+- **NCCL 的 grid**：NCCL 启动一个集合通信 kernel 时，grid 就是 channel 数个 block，每个 block 负责一个 channel，用 `blockIdx.x` 找到自己的 channel；block 的线程数由协议决定，最多 640 个（`dim3 grid = {nChannels, 1, 1}`、`NCCL_MAX_NTHREADS`，[`src/enqueue/enqueue.cc`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/enqueue/enqueue.cc)、[`src/include/device.h`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/include/device.h)）。所以「多开一个 channel」在 GPU 上就是「多一个 block」。
 - **block 内能协作，block 之间不能直接协作**：同一个 block 的线程共享一块 shared memory（第四章第 1 节），能用 `__syncthreads()` 互相等；不同 block 之间没有这样的手段，只能经全局内存里的计数器和 flag 协调（第六章）。
 - **block 大小有上限**：一个 block 最多 1024 个线程。
 - **`<<<…>>>` 的四个参数**：`<<<grid 大小, block 大小, 动态 shared memory 字节数, stream>>>`。前两个可以是一到三维（`dim3`）；第三个是每个 block 在启动时额外申请的 shared memory，0 表示只用代码里静态声明的那些；第四个是排进哪条 stream（第二章第 2 节）。后两个可以省略，省略时是 0 和默认 stream。
@@ -207,7 +208,7 @@ GPU 由几十到上百个 **SM**（Streaming Multiprocessor，流式多处理器
 - **调度单位是 warp**：H100 和 A100 的每个 SM 有 4 个 warp 调度器，每个周期各挑一个就绪的 warp 发射一条指令。一个 warp 在等内存时，调度器换别的 warp 执行，靠大量 warp 轮流把访存延迟藏起来。
 - **branch divergence（分支发散）**：同一个 warp 里有的线程走 `if`、有的走 `else`，两条路径会依次执行，没走这条路的线程在旁边空等。怎么分都可能，不一定是一半：图里是 lane 0～9 走 `if`、10～31 走 `else`。只要不是整个 warp 都走同一边，耗时就是两条路径相加。
 - **怎么规避**：branch divergence 只发生在一个 warp 内部，不同 warp 走不同分支没有代价。
-  - **按 warp 分工**：让分支条件对整个 warp 取同一个值，比如按 warp 编号（`threadIdx.x / 32`）或 `blockIdx` 分支，而不是按 `threadIdx.x` 的奇偶。NCCL 的 send/recv kernel 就是这样分工的：一个 block 里的 warp 分成发送 warp 和接收 warp，以 warp 为单位划分，同一个 warp 走同一条路（[`src/device/sendrecv.h`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/device/sendrecv.h)）。
+  - **按 warp 分工**：让分支条件对整个 warp 取同一个值，比如按 warp 编号（`threadIdx.x / 32`）或 `blockIdx` 分支，而不是按 `threadIdx.x` 的奇偶。NCCL 的 send/recv kernel 就是这样分工的：一个 block 里的 warp 分成发送 warp 和接收 warp，以 warp 为单位划分，同一个 warp 走同一条路（[`src/device/sendrecv.h`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/device/sendrecv.h)）。
   - **先整理数据**：把要走同一分支的元素排到一起，让相邻的 32 个线程大多走同一边。
   - **短分支交给编译器**：分支很短时，编译器会把它改成两边都算、按条件挑结果，不跳转，也就没有依次执行的问题。
 - **warp 内的协作**：`__shfl_sync` 让一个 warp 的线程直接交换寄存器里的值，不经过内存；`__syncwarp` 让一个 warp 的线程互相等。[DeepEP](# "tip: DeepSeek 开源的 MoE 专家并行通信库") 让一个 warp 负责往网卡发一条请求，NCCL 的 LL128 让一个 warp 的线程合起来写一个 128 字节的 line（第六章第 3 节），都是以 warp 为单位分工。
@@ -306,7 +307,7 @@ kernel 里的线程能读写的存储，从近到远是这几层：
 - **寄存器**：每个线程私有，最快。一个线程用的寄存器越多，一个 SM 能放的线程就越少（第三章第 3 节）。
 - **shared memory**：每个 block 一块，由 block 里的线程共享，和 L1 缓存共用每个 SM 上的同一块片上存储，延迟是几十个周期。NCCL 的 kernel 一开始就把本 block 负责的 channel 的连接信息拷进 shared memory，之后反复读它不用走显存（[《NCCL 架构》第九章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#九执行期enqueuekernel-与-proxy)）。
 - **L2**：全卡共享，几十 MB（A100 40 MB，H100 50 MB）。所有 SM 访问显存都经过它；别的 GPU 经 NVLink 写进来的数据也落在这一层之下的显存里。
-- **HBM**（High Bandwidth Memory，高带宽显存）：片外的显存，也就是 `nvidia-smi` 里的显存容量。带宽 A100 80 GB 版约 2.0 TB/s、H100 SXM 约 3.35 TB/s（读写合计），比 NVLink（单向几百 GB/s）还高一个量级。所以一次 all_reduce 里的 reduce 计算（读两份、加、写一份）在显存上不是瓶颈，瓶颈在链路上。
+- **HBM**（High Bandwidth Memory，高带宽显存）：片外的显存，也就是 `nvidia-smi` 里的显存容量。带宽 A100 80 GB 版约 2.0 TB/s、H100 SXM 约 3.35 TB/s（读写合计），是同一张卡 NVLink 的三倍多（双向合计 600 GB/s 和 900 GB/s）。所以一次 all_reduce 里的 reduce 计算（读两份、加、写一份）在显存上不是瓶颈，瓶颈在链路上。
 - **全局内存**：CUDA 文档里的 global memory 指所有线程都能访问的那片地址，背后主要是 HBM，也可以是映射进来的主机内存和别的卡的显存（下一节）。
 
 ### 2. 统一地址空间：一个指针可以指向哪里
@@ -333,7 +334,7 @@ kernel 里的线程能读写的存储，从近到远是这几层：
 
 **说明**：
 
-- **大段拿、切块用**：分配器按需 `cudaMalloc` 一整段（segment），再切成块分给 tensor。小于 1 MB 的请求从 2 MB 的小段里切，按 512 字节取整；大的请求按 2 MB 取整（`kSmallSize`、`kSmallBuffer`、`kMinBlockSize`、`kRoundLarge`，[`c10/core/AllocatorConfig.h`](https://github.com/pytorch/pytorch/blob/v2.12.0/c10/core/AllocatorConfig.h)）。
+- **大段拿、切块用**：分配器按需 `cudaMalloc` 一整段（segment），再切成块分给 tensor。小于 1 MB 的请求从 2 MB 的小段里切，按 512 字节取整；大的请求按 2 MB 取整（`kSmallSize`、`kSmallBuffer`、`kMinBlockSize`、`kRoundLarge`，[`c10/core/AllocatorConfig.h`](https://github.com/pytorch/pytorch/blob/v2.16.0/c10/core/AllocatorConfig.h)）。
 - **释放只回缓存**：tensor 释放时，块回到分配器的空闲表，下次同样大小的请求直接复用，不调用 `cudaFree`。所以 `nvidia-smi` 看到的显存占用（驱动视角）总比 `torch.cuda.memory_allocated()`（tensor 实际用的）大，差额就是缓存。
 - **块和 stream 绑定**：一个块是在某条 stream 上分配的，释放后只会再分给这条 stream 上的请求，因为同一条 stream 内保序，复用是安全的。如果 tensor 还被另一条 stream 用着（比如 NCCL stream 在发它），释放时要等那条 stream 用完。这就是 `record_stream` 和 ProcessGroupNCCL 处理输入 tensor 生命周期的原因（[《PyTorch 通信栈》第五章](/pytorch-communication-stack-processgroupnccl-and-streams.html#五输入-tensor-的生命周期与-caching-allocator)）。
 - **和跨进程共享的冲突**：分配器给出的 tensor 只是某一段里的一块。跨进程共享显存的 IPC 句柄却是按整段导出的（第五章第 2 节），所以共享时对方映射到的是整段，要再加上块在段内的偏移。
@@ -398,7 +399,7 @@ CUDA 的虚拟内存管理接口（VMM，函数名以 `cuMem` 开头）把 `cuda
 **说明**：
 
 - **四步**：`cuMemCreate`（物理显存，按粒度取整，常见 2 MB，用 `cuMemGetAllocationGranularity` 查）→ `cuMemAddressReserve`（只占一段虚拟地址，不占显存）→ `cuMemMap`（挂上）→ `cuMemSetAccess`（给本卡和需要访问它的对端卡打开读写权限）。
-- **导出成 fd**：`cuMemExportToShareableHandle` 把物理显存导出成一个文件描述符，经 Unix 域套接字传给对方，对方 `cuMemImportFromShareableHandle` 导入，再按上面的步骤挂到自己保留的地址上。fd 怎样跨进程传，在[《操作系统》第五章](/os-following-a-rank-from-launch-to-exit.html#五和同机-rank-共享共享内存与文件描述符)。NCCL 默认在支持的平台上用这条路建 P2P 连接，日志里的 `P2P/CUMEM` 就是它（`NCCL_CUMEM_ENABLE`，[`src/misc/cudawrap.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/misc/cudawrap.cc)）。
+- **导出成 fd**：`cuMemExportToShareableHandle` 把物理显存导出成一个文件描述符，经 Unix 域套接字传给对方，对方 `cuMemImportFromShareableHandle` 导入，再按上面的步骤挂到自己保留的地址上。fd 怎样跨进程传，在[《操作系统》第五章](/os-following-a-rank-from-launch-to-exit.html#五和同机-rank-共享共享内存与文件描述符)。NCCL 默认在支持的平台上用这条路建 P2P 连接，日志里的 `P2P/CUMEM` 就是它（`NCCL_CUMEM_ENABLE`，[`src/misc/cudawrap.cc`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/misc/cudawrap.cc)）。
 - **比 IPC 句柄灵活的地方**：一段连续的虚拟地址可以挂好几块物理显存，物理显存可以先卸下再挂别的（训练和推理同卡切换时用它腾显存），还能导出成跨机的句柄（下一节）。
 - **fabric 句柄**：在 [NVL72](# "tip: NVIDIA 的机柜级系统：72 张 Blackwell GPU 经 NVLink Switch 连成一个 NVLink 域") 这样跨节点的 NVLink 域里，物理显存可以导出成 fabric 句柄（`CU_MEM_HANDLE_TYPE_FABRIC`），别的机器上的进程导入后经 NVLink 直接访问。这要求节点上运行 NVIDIA 的 [IMEX](# "tip: NVIDIA 的跨节点显存导入导出服务，在多节点 NVLink 域里授权进程访问别的节点的显存") 服务来做跨节点的授权。
 
@@ -452,20 +453,20 @@ fence 有代价：每一步都要等写操作传到对端再继续。NCCL 的 LL
 
 - **前提**：对齐的 16 字节 store 用一条向量指令（`st.volatile.global.v4.u32`）写下去时，不会被拆成几次、让对方看到一半。接收方用一条 16 字节的读，要么看到整行旧值，要么看到整行新值。
 - **代价**：16 字节里只有 8 字节是数据，带宽利用率 50%，所以 LL 只用于小消息，换的是最低的延迟。
-- **LL128**：把粒度放大到 128 字节，一个 warp 的 8 个线程各写 16 字节组成一行，其中 120 字节数据、8 字节 flag。8 次 16 字节的写之间本来没有顺序保证，LL128 依赖的是 NVLink 对同一个 warp 发出的这 128 字节按顺序整体送达。PCIe 不给这个保证，所以 LL128 只在 NVLink 路径上启用（[《NCCL 架构》第七章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)）。
+- **LL128**：把粒度放大到 128 字节，一个 warp 的 8 个线程各写 16 字节组成一行，其中 120 字节数据、8 字节 flag。8 次 16 字节的写之间本来没有顺序保证，LL128 依赖的是 NVLink 对同一个 warp 发出的这 128 字节按顺序整体送达。PCIe 不给这个保证，所以两张 GPU 之间直接通信时，LL128 只在 NVLink 路径上启用。跨机时 GPU 写的是 proxy 的 buffer，条件另算：GPU 到网卡不能经过 CPU 的 root complex（[《NCCL 架构》第七章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)）。
 - **Simple**：大块数据用 fence 加计数器，数据占满整个 buffer，fence 的代价摊到 512 KB 的 slot 上就可以忽略。
 
 ### 4. 跨 NVLink、PCIe 与网卡的可见性
 
 同一套「先写数据、再写 flag」，写的一方不同、链路不同，对端看到的顺序保证也不同：
 
-![三条路径上的可见性：GPU 经 NVLink 写对端，fence 保证顺序，128 字节整体送达；GPU 经 PCIe 写，fence 保证顺序，但没有 128 字节整体送达；网卡经 PCIe 把数据写进显存，GPU 读之前还要一次 flush](/img/in-post/gpu-basics-visibility.svg)
+![三条路径上的可见性：GPU 经 NVLink 写对端，fence 保证顺序，128 字节整体送达；GPU 经 PCIe 写，fence 保证顺序，但没有 128 字节整体送达；网卡经 PCIe 把数据写进显存，A100 及更早的 GPU 读之前还要一次 flush](/img/in-post/gpu-basics-visibility.svg)
 
 **说明**：
 
 - **GPU 经 NVLink 写对端**：sys 作用域的 fence 或 release 写能保证对端先看到数据后看到 flag。LL128 还额外利用了 NVLink 对 128 字节的整体送达。
-- **GPU 经 PCIe 写对端或主机内存**：sys 作用域的 fence 加 flag 仍然正确，NCCL 的 Simple 和 LL 协议在 PCIe 上照常工作；但一个 warp 的 128 字节经 PCIe 不保证整体送达，LL128 这类依赖它的协议不能用。DeepEP 的文档提醒 PCIe 连接会有内存序问题，也是这个原因（[《MoE 的通信》第八章](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#八测一测与比一比排障与调优)）。
-- **网卡把数据写进显存**：GPUDirect RDMA 时，网卡经 PCIe 把数据 DMA 进显存，再写完成记录。网卡的写和 GPU 自己的读之间没有 fence 可用，GPU 读数据之前要先做一次 flush（对显存发一次读，等前面的写都落地），细节在[《RDMA 与 GPUDirect》第八章](/rdma-and-gpudirect.html#八gpudirect-rdma)。
+- **GPU 经 PCIe 写对端或主机内存**：sys 作用域的 fence 加 flag 仍然正确，NCCL 的 Simple 和 LL 协议在 PCIe 上照常工作；但一个 warp 的 128 字节经 PCIe 不保证整体送达，两张 GPU 之间就不能用 LL128 这类依赖它的协议。DeepEP 的文档提醒 PCIe 连接会有内存序问题，也是这个原因（[《MoE 的通信》第八章](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#八测一测与比一比排障与调优)）。
+- **网卡把数据写进显存**：GPUDirect RDMA 时，网卡经 PCIe 把数据 DMA 进显存，再写完成记录。网卡的写和 GPU 自己的读之间没有 fence 可用。A100 及更早的 GPU，读数据之前要先做一次 flush（对显存发一次读，等前面的写都落地）；H100 起 GPU 的 PCIe 实现保证了这个顺序，NCCL 默认不再 flush，只有数据走 PCIe、flag 走 C2C 的平台等例外。细节在[《RDMA 与 GPUDirect》第八章](/rdma-and-gpudirect.html#八gpudirect-rdma)。
 - **GPU 写网卡的门铃**：DeepEP、NVSHMEM 的 [IBGDA](# "tip: InfiniBand GPUDirect Async：GPU 的 kernel 自己填网卡的描述符、敲门铃，不经 CPU") 让 GPU 自己往网卡的门铃页写，触发网卡发送；描述符和门铃之间同样要 sys 作用域的 fence（[《MoE 的通信》第五章](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#五deepep-的-low-latency-kernel-与-gpu-发起的通信)）。
 
 ## 七、完成、卡住或出错：从外面看 GPU
@@ -548,7 +549,7 @@ flowchart TB
   - 通信 kernel 要等 SM 空出来才能上，上去以后占着几个 SM 自旋；channel 数是通信带宽和计算 SM 之间的权衡。
   - 不同进程默认按时间片共享一张卡；MPS 合并上下文，MIG 切成硬件隔离的实例，后者不能做 P2P。
 - **读写内存**
-  - 寄存器、shared memory、L2、HBM 依次变大变慢；HBM 带宽比 NVLink 高一个量级。
+  - 寄存器、shared memory、L2、HBM 依次变大变慢；HBM 带宽是 NVLink 的三倍多。
   - UVA 下一个指针可能是本卡显存、对端显存、映射给 GPU 的 pinned 主机内存；GPU 有自己的页表。
   - PyTorch 的缓存分配器大段拿、切块用、释放只回缓存，块和 stream 绑定。
   - copy engine 不占 SM 但只能原样搬；集合通信用 SM 搬，才能边搬边 reduce。
@@ -559,8 +560,8 @@ flowchart TB
 - **和对端交接**
   - 等 flag 要 volatile 读，否则读的是寄存器里的旧值；等不到就一直占着 SM。
   - fence 和原子操作带作用域，跨卡交接要用 sys。
-  - LL 把数据和 flag 放进一次 16 字节写，不需要 fence；LL128 依赖 NVLink 的 128 字节整体送达，只在 NVLink 上用。
-  - 网卡写进显存的数据，GPU 读之前要 flush。
+  - LL 把数据和 flag 放进一次 16 字节写，不需要 fence；LL128 依赖 128 字节整体送达，机内只在 NVLink 上用，跨机要求 GPU 到网卡不经过 CPU。
+  - 网卡写进显存的数据，A100 及更早的 GPU 读之前要 flush，H100 起一般不需要。
 - **完成、卡住或出错**
   - GPU-Util 只说明有 kernel 在跑，分不出在算还是在自旋。
   - Xid 是驱动的错误编号，79（掉卡）、48 / 94 / 95（ECC）、74（NVLink）和通信直接相关。
@@ -572,7 +573,7 @@ flowchart TB
 
    <details markdown="1"><summary>答案</summary>
 
-   调用返回只说明通信 kernel 排进了队列，GPU 上可能还没做完。`print(t)` 要把 GPU 上的值拷回主机，这次拷贝排在计算 stream 上，而计算 stream 已经被设成等通信完成的 event，拷贝又要等它前面的工作做完，所以读到的总是做完以后的值。直接拿裸指针在 CPU 上读显存就没有这个保证。
+   调用返回只说明通信 kernel 排进了队列，GPU 上可能还没做完。`print(t)` 要把 GPU 上的值拷回主机，同步模式下通信 kernel 就排在当前 stream 上，拷贝也排在这条 stream 上、在它后面，要等它做完才执行，所以读到的总是做完以后的值。用 `async_op=True` 时通信在另一条 stream 上，要先 `work.wait()` 才有这个保证。直接拿裸指针在 CPU 上读显存就没有这个保证。
 
    </details>
 
@@ -648,7 +649,7 @@ flowchart TB
 
     </details>
 
-[^q0]: 没有。调用只是把通信 kernel 排进 NCCL stream，CPU 几微秒就返回，数据要等 GPU 执行到它才开始传。同一条 stream 里按顺序执行；不同 stream 之间靠 event：在一条 stream 上记 event，让另一条 stream 等它。详见[第二章](#二发起cpu-把工作排进-stream)。
+[^q0]: 没有。调用只是把通信 kernel 排进一条 stream（`async_op=True` 时是单独的 NCCL stream，默认是当前 stream），CPU 几微秒就返回，数据要等 GPU 执行到它才开始传。同一条 stream 里按顺序执行；不同 stream 之间靠 event：在一条 stream 上记 event，让另一条 stream 等它。详见[第二章](#二发起cpu-把工作排进-stream)。
 [^q1]: kernel 的每个 block 整个驻留在一个 SM 上跑到结束，不会被换下。通信 kernel 要等计算 kernel 腾出 SM 才能上，上去以后一直占着这几个 SM 自旋等数据，计算少了这些 SM 也变慢。详见[第三章](#三执行block-落到-sm-上)。
 [^q2]: 统一地址空间里，一个指针可能是本卡显存、开了 peer access 的对端显存，或映射给 GPU 的 pinned 主机内存；普通 pageable 主机内存不行。`cudaMemcpyAsync` 由 copy engine 搬，不占 SM；集合通信用 kernel 在 SM 上搬，才能边搬边 reduce。详见[第四章](#四读写内存kernel-的指针指向哪里)。
 [^q3]: 要把对方的显存映射进本卡的页表：同进程用 `cudaDeviceEnablePeerAccess`；跨进程用 `cudaIpcGetMemHandle` 导出句柄、对方打开，或用 cuMem 导出 fd、经 Unix 域套接字传过去再导入映射。之后 kernel 对这个地址的 load / store 经 NVLink 或 PCIe 落到对方显存。详见[第五章](#五访问别的卡把对方的显存映射进来)。

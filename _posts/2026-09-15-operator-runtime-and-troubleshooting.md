@@ -4,7 +4,7 @@ series: operator-development
 title: "算子开发（14）：算子的运行与排障"
 subtitle: "Operators at Runtime: Selection, the Compiler Interface and Troubleshooting by Symptom"
 date: 2026-09-15 08:00:00 +0800
-updated: 2026-12-24
+updated: 2026-12-29
 tags: [Operator, Kernel, PyTorch, vLLM, Dispatcher, Debugging, AI-Infra]
 catalog: true
 ---
@@ -560,7 +560,7 @@ flowchart TB
 
 ![三种情形在 profiler 时间线上的 kernel](/img/in-post/operator-runtime-and-troubleshooting-profiler-names.svg)
 
-用 `torch.profiler` 或 Nsight Systems 录几步就行，读法见[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html#3-时间线怎么读)。
+用 `torch.profiler` 或 Nsight Systems 录几步就行，读法见[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html#4-时间线怎么读)。
 
 ### 2. 各类算子看哪里
 
@@ -579,7 +579,7 @@ flowchart TB
 | [融合优化器](/fused-optimizer-operators.html#6-测试与验收) | 无 | `param_groups` 里的 `fused`、`foreach` |
 | [FP8 训练](/fp8-training-operators.html#2-验收清单) | 无 | `fp8_meta["recipe"]`，转出来的张量类型 |
 
-表：各类算子确认实际实现的办法（vLLM v0.35.0；后两行对着 PyTorch v2.14.0 与 Transformer Engine v2.18）
+表：各类算子确认实际实现的办法（vLLM v0.35.0；后两行对着 PyTorch v2.14.0 与 Transformer Engine v2.22.0）
 
 **说明**：
 

@@ -6,6 +6,7 @@ subtitle: "The Machine: How the Parts of a GPU Server Work Together"
 tags: [PCIe, DMA, Linux, GPU, AI-Infra]
 catalog: true
 date: 2026-06-22
+updated: 2026-12-29
 ---
 
 本系列后面每一篇都在同一台机器上做文章：数据从 GPU 显存出发，经过 PCIe（PCI Express：服务器里 CPU 与 GPU、网卡等设备之间的总线，第四章细讲）到网卡，再由网卡送出机箱；中途可能落在主机内存里，由 CPU 上的一个线程推进。[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html)讲这些链路各有多快，[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)讲网卡怎样绕过内核，[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 [NCCL](# "tip: NVIDIA Collective Communications Library，NVIDIA 的集合通信库：多张 GPU 之间的 all-reduce 等通信都由它完成") 怎样从 `/sys` 读出拓扑。它们都默认读者知道几件更底层的事：CPU 怎样找到一块设备、怎样给它下命令，设备怎样自己读写内存，做完以后怎样告诉 CPU。本文把这几件事讲清楚。
@@ -150,7 +151,7 @@ PCIe 在主板上是插槽和走线，在卡上是一排金手指：
 - **金手指与 PCIe**：网卡经这一侧和 GPU、CPU 交换数据，所以网卡的速率不会超过这条 PCIe 链路。
 - **网卡芯片**：NVIDIA（原 Mellanox）的 ConnectX 系列，一边接 PCIe，一边接网络端口；[RDMA](# "tip: Remote Direct Memory Access，远程直接内存访问：网卡直接读写另一台机器的内存，两端 CPU 都不参与数据搬运") 的队列和地址翻译都在这颗芯片里做，见[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)。
 - **端口、光模块与线缆**：端口有 [QSFP、OSFP](# "tip: 可插拔光模块的两种封装外形标准，OSFP 更大，用在 400 Gb/s 及以上") 等外形，插光模块接光纤；机柜内的短距离也可以用铜缆（[DAC](# "tip: Direct Attach Copper，两头带好接头的直连铜缆，不用光模块，便宜，只适合几米以内")）直连。线缆另一头插在 leaf 交换机前面板的一个口上。
-- **一个端口一个 function**：双口网卡在 PCIe 上一般是两个 function，设备号相同，功能号分别是 0 和 1（第四章第 1 节的 BDF），操作系统把它们当成两块设备。每个 function 在软件里又对应 network interface（network interface）和 RDMA 设备两个对象，见第七章第 2 节。
+- **一个端口一个 function**：双口网卡在 PCIe 上一般是两个 function，设备号相同，功能号分别是 0 和 1（第四章第 1 节的 BDF），操作系统把它们当成两块设备。每个 function 在软件里又对应[网络接口](# "tip: network interface，ip link 里看到的 eth0、ib0 这类对象，socket 走它")和 RDMA 设备两个对象，见第七章第 2 节。
 
 网卡的代际与速率、8 卡配 8 张网卡的原因，在[《硬件互联》第四章](/hardware-interconnect-pcie-nvlink-and-topology.html#四网卡与网络infinibandroce-与-8-卡-8-网卡)。
 
@@ -260,22 +261,23 @@ cat /sys/devices/system/node/node0/cpulist
 
 Linux 默认按 **first touch** 分配物理内存：`malloc`、`mmap` 只是在进程里划出一段虚拟地址，物理页要等某个线程第一次写这一页时才分配，而且分配在这个线程**当时**所在核的 NUMA 节点上。所以一块 buffer 落在哪个节点，取决于谁第一次写它，而不是谁调用了分配函数。锁页的分配（`cudaHostAlloc`）要在调用里就把物理页准备好，物理页落在调用线程当时所在的节点上，道理一样。
 
-看一个例子：一台双路服务器，GPU0 和它旁边的网卡都在节点 0；启动器把 rank 0 的进程绑在了节点 1 的核上（绑错了，或者根本没按 GPU 绑）。NCCL 要在主机内存里放一批 buffer，GPU0 和网卡会反复对它们做 DMA：
+看一个例子：一台双路服务器，GPU0 和它旁边的网卡都在节点 0；启动器没有绑核，rank 0 的进程允许用全部核，初始化时线程恰好跑在节点 1 上。NCCL 要在主机内存里放一批 buffer，GPU0 和网卡会反复对它们做 DMA：
 
 ![NCCL 先把线程切到 GPU 附近的核，再分配主机侧 buffer：buffer 落在哪个 NUMA 节点，取决于分配时线程在哪](/img/in-post/server-hardware-affinity-first-touch.svg)
 
 **说明**：
 
 - **不切亲和**（右上）：分配 buffer 的线程在节点 1，buffer 就落在节点 1 的内存里。之后网卡和 GPU0 每做一次 DMA，都要从节点 0 经 UPI 跨到节点 1。
-- **NCCL 的做法**（左边四步，右下）：初始化时先记下线程原来的亲和，切到 GPU0 所在节点的核上，在这期间分配主机侧的 buffer，最后恢复原来的亲和。buffer 落在节点 0，DMA 不出这颗 CPU。这段时间里创建的线程（比如 proxy 线程）也继承这组核。
+- **NCCL 的做法**（左边四步，右下）：初始化时先记下线程原来的亲和，切到「进程允许的核」和「GPU0 所在节点的核」的交集上，这里就是节点 0 的全部核，在这期间分配主机侧的 buffer，最后恢复原来的亲和。buffer 落在节点 0，DMA 不出这颗 CPU。这段时间里创建的线程（比如 proxy 线程）也继承这组核。
 - **恢复亲和**：第 ④ 步只改线程以后跑在哪里，已经分配的物理页不会搬家。
+- **进程被绑错节点时不管用**：如果启动器把进程绑死在节点 1 的核上，交集为空，NCCL 放弃切换，buffer 仍然落在节点 1，要靠改绑核或 `NCCL_IGNORE_CPU_AFFINITY=1` 解决（[《硬件互联》第六章](/hardware-interconnect-pcie-nvlink-and-topology.html#3-nccl-如何读取并使用亲和nccl_ignore_cpu_affinity)）。
 
-这四步写成代码是这样（示意，NCCL 的实际代码在 [`src/init.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/init.cc)，切亲和在拓扑探测之后，恢复在初始化结束时）：
+这四步写成代码是这样（示意，NCCL 的实际代码在 [`src/init.cc`](https://github.com/NVIDIA/nccl/blob/v2.32.3-1/src/init.cc)，切亲和在拓扑探测之后，恢复在初始化结束时）：
 
 ```c title='先切亲和，再分配（示意）'
 cpu_set_t saved, gpu_cpus;
 sched_getaffinity(0, sizeof(saved), &saved);       // ① 记下原来的亲和
-/* gpu_cpus = GPU0 所在节点的核，可以从 /sys/bus/pci/devices/<BDF>/local_cpulist 读出 */
+/* gpu_cpus = saved 与 GPU0 所在节点的核的交集；后者可以从 /sys/bus/pci/devices/<BDF>/local_cpulist 读出 */
 sched_setaffinity(0, sizeof(gpu_cpus), &gpu_cpus); // ② 切到节点 0 的核
 
 char *buf = malloc(size);    // 只划出虚拟地址，还没有物理页
@@ -368,7 +370,7 @@ Table: 配置空间里与本系列有关的字段
 
 CPU 访问内存用的是物理地址。一台机器的物理地址空间里，并不全是内存条：有一段一段的地址分给了设备。设备在配置空间的 BAR 里声明「我要一个多大的窗口」，枚举时固件或内核给它分一段物理地址，写回 BAR。从此以后，CPU 对这段地址的读写不会落到内存条上，而是变成发给这块设备的 PCIe 事务。这叫 **MMIO**（Memory-Mapped I/O，内存映射 I/O）。
 
-窗口大小是这样问出来的：软件往 BAR 写全 1，再读回来，设备把它不能改的低位保持为 0，读回值里低位 0 的个数就是窗口大小的对数。
+窗口大小是这样问出来的：软件往 BAR 写全 1，再读回来，设备把它不能改的低位保持为 0。BAR 最低几位是类型标志（内存窗口占 4 位：是不是内存、32 还是 64 位、能不能预取），先把它们清零，剩下的值里低位连续 0 的个数就是窗口大小的对数。
 
 ![配置空间里的 BAR 与物理地址空间：一段段地址分给内存条，另一些分给 GPU 和网卡的寄存器与显存窗口](/img/in-post/server-hardware-bar-address-map.svg)
 
@@ -424,7 +426,7 @@ CPU 怎样把「数据在哪里」告诉设备？靠放在主机内存里的一�
 - **门铃**：CPU 写完描述符，把新的 tail 写进网卡 BAR 里的门铃寄存器。网卡由此知道「从 head 到 tail 之间是新活」。
 - **head**：网卡处理到哪里了。网卡用 DMA 读出 head 处的描述符，再按描述符里的地址用 DMA 读出数据，发出去，然后 head 加一。
 - **完成队列**：网卡每做完一条，就用 DMA 往主机内存里另一个环（完成队列）写一条完成记录。CPU 读完成队列，就知道哪些描述符指向的 buffer 可以复用了。
-- **队列满**：tail 追上 head 时队列满了，CPU 要等网卡处理掉一些。两个下标只由各自的一方推进，所以不需要锁。
+- **队列满**：head 和 tail 只增不减，用的时候再对队列长度取模；tail − head 等于队列长度就是满了，等于 0 就是空的。满了以后 CPU 要等网卡处理掉一些。两个下标只由各自的一方推进，所以不需要锁。
 
 一次发送按时间顺序是这样的：
 

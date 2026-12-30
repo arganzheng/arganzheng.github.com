@@ -1,13 +1,13 @@
 ---
 layout: slides
 title: "Transformer 原理与实现：从 GPT-2 总览到手搓 GPT-2"
-subtitle: "系列精华 · 五篇正文，按 ↓ 看推导、代码与数字"
+subtitle: "系列精华 · 六篇正文，按 ↓ 看推导、代码与数字"
 permalink: /slides/transformer-and-llm.html
 series: transformer-and-llm
 date: 2026-03-30 23:30:00 +0800
 updated: 2026-12-29
 author: arganzheng
-description: "《Transformer 原理与实现：从论文到手搓 GPT-2》系列的分享用幻灯片：六种部件、训练与推理两种形态、nanoGPT 逐行、模型训练与验证。"
+description: "《Transformer 原理与实现：从论文到手搓 GPT-2》系列的分享用幻灯片：六种部件、训练与推理两种形态、nanoGPT 逐行、模型训练与验证、打开训好的模型。"
 theme: white
 transition: slide
 ---
@@ -18,7 +18,7 @@ transition: slide
 
 | 篇 | 内容 |
 |---|---|
-| 01–05 | 静态结构 → 训练的一步 → 推理与 KV cache → nanoGPT `model.py` → `train.py` 与实际训练 |
+| 01–06 | 静态结构 → 训练的一步 → 推理与 KV cache → nanoGPT `model.py` → `train.py` 与实际训练 → 打开训好的 GPT-2 |
 
 <aside class="notes" markdown="1">
 总纲：/transformer-and-llm-structure-implementation-and-evolution.html。现代 LLM 结构系列从这里的 GPT-2 基线继续展开。
@@ -26,12 +26,12 @@ transition: slide
 
 ---
 
-## 五篇怎么连起来：一个小模型从文本到续写
+## 六篇怎么连起来：一个小模型从文本到续写
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 flowchart TB
-    subgraph M["从文本到词表分数：训练与推理共用（01 结构 · 04 代码）"]
+    subgraph M["从文本到词表分数：训练与推理共用（01 结构 · 04 代码 · 06 看内部）"]
         direction LR
         TXT["<b>文本</b><br/>分词成 token 编号（05）"] --> EMB["<b>embedding</b><br/>编号 → 向量"] --> BLK["<b>N 个 block</b><br/>attention + FFN"] --> HEAD["<b>lm_head</b><br/>向量 → 词表分数"]
     end
@@ -48,7 +48,7 @@ flowchart TB
 ```
 
 <aside class="notes" markdown="1">
-同一套结构和参数，训练与推理共用。01 逐个打开模型里的部件，04 把它对到 nanoGPT model.py；02 讲训练一步的数据流，03 讲推理（prefill、decode、KV cache）；05 从 prepare.py 读到 train.py 的训练循环并实际训练。训练更新后的参数回到模型，循环很多步。
+同一套结构和参数，训练与推理共用。01 逐个打开模型里的部件，04 把它对到 nanoGPT model.py；02 讲训练一步的数据流，03 讲推理（prefill、decode、KV cache）；05 从 prepare.py 读到 train.py 的训练循环并实际训练。训练更新后的参数回到模型，循环很多步。06 打开训好的 GPT-2 small，看每一层在做什么。
 </aside>
 
 ---
@@ -138,13 +138,13 @@ flowchart TB
 ```mermaid
 %% 图：attention 凑齐主语，FFN 加进相关信息
 flowchart LR
-    A["<b>前几层 attention</b><br/>• 凑齐主语<br/>• Jordan 取来 Michael"] --> F["<b>中间层 FFN</b><br/>• 向量与 key 对上<br/>• 加进篮球、球员等信息"] --> B["<b>后几层 attention</b><br/>• 把篮球搬到最后的 token"] --> H["<b>lm_head</b><br/>• basketball 的分数高"]
+    A["<b>前几层 attention</b><br/>• 凑齐主语<br/>• Jordan 取来 Michael"] --> F["<b>主语处的 FFN</b><br/>• 向量与 key 对上<br/>• 加进篮球、球员等信息"] --> B["<b>后几层 attention</b><br/>• 把篮球搬到最后的 token"] --> H["<b>lm_head</b><br/>• basketball 的分数高"]
 ```
+
+**attention 搬运已有的信息，FFN 加进训练时学到的知识**
 
 - Michael Jordan plays the sport of …：输入里没有**篮球**，这条信息存在 FFN 的参数里
 - $$W_1$$ 的列是 key，$$W_2$$ 的行是 value；GELU 只留下对上的
-
-**attention 搬运已有的信息，FFN 加进训练时学到的知识**
 
 <aside class="notes" markdown="1">
 原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第五章第 3 节。FFN 同时提供非线性变换，占一层参数的三分之二。Geva 等 2021 观察到 key-value 结构；Meng 等 2022 在 GPT-2 XL 上只改一层 FFN 的 W_2，模型就改口说西雅图的地标 Space Needle 在 Paris。知识主要在 FFN，不是全部在 FFN。
@@ -221,7 +221,7 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 <aside class="notes" markdown="1">
 原文 /transformer-token-journey-training.html。随机初始化 loss ≈ ln V：16 词 2.78、GPT-2 词表 10.8、65 字符 4.17。反向要用前向中间量，激活与 B × T 成正比。
 取 batch：切 B 段、每段 T + 1 个连续 token，前 T 个是输入、后 T 个是目标，共 B × T 个预测，前文长度 1～T 都有。T 不超过上下文长度上限；nanoGPT 两者同为 block_size。
-上下文长度：上限是硬限制（wpe 只有 block_size 行），训练用过的最大 T 是软限制。玩具实验（上限 8）：可训练位置表、T = 5 训练，位置 5 只猜对 39.6%；同样结构 T = 8 训练全对；固定正弦位置、T = 5 训练在这个任务上也全对——超过训练长度是「没有保证」，不是「一定不行」。
+上下文长度：上限是硬限制（wpe 只有 block_size 行；BERT 512、GPT-2 1024、GPT-3 2048），训练用过的最大 T 是软限制。玩具实验（上限 8）：可训练位置表、T = 5 训练，位置 5 只猜对 39.6%；同样结构 T = 8 训练全对；固定正弦位置、T = 5 训练在这个任务上也全对——超过训练长度是「没有保证」，不是「一定不行」。
 teacher forcing 指的是每个位置的输入用真实文本，不用模型自己上一步的预测。
 算交叉熵前把 logits 拍平成 [B·T, V]、targets 拍平成 [B·T]：F.cross_entropy 按一行一个样本收输入，各位置的 loss 互不相干。
 训练不需要 KV cache：一段数据只前向一次，K、V 当场用完；下一步换了 batch、参数也变了，存下来也对不上。
@@ -247,7 +247,7 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 
 ### 采样：同一组分数，五种做法
 
-![同一组 16 个分数上的贪心、温度 1、温度 0.5、温度 2、top-k = 3：token 3 的概率依次是选中、0.244、0.548、0.131、0.545](/img/in-post/transformer-02-sampling-five-ways.svg){: style="max-height: 500px"}
+![同一组 16 个分数上的贪心、温度 1、温度 0.5、温度 2、top-k = 3：token 3 的概率依次是选中、0.244、0.548、0.131、0.545](/img/in-post/transformer-02-sampling-five-ways.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 原文 /transformer-token-journey-inference.html 第三章。温度除在 softmax 之前的分数上：小于 1 拉大差距，大于 1 缩小差距，趋近 0 就是贪心。top-k 把第 k 名之后的分数改成 −∞。
@@ -342,6 +342,7 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 
 <aside class="notes" markdown="1">
 加速比：256 + 256 时无 cache 前向 98,176 个位置、有 cache 512 个，差 192 倍，实测 4.2 倍——模型小，每次调用的固定开销占大头。同一次运行里生成 16 / 64 / 256 / 768 个是 2.6 / 3.1 / 4.2 / 9.1 倍：生成越长越大；也跟机器和线程数有关，重跑几遍 256 + 256 在 3.8～5.9 倍之间。有 cache 的耗时接近线性：每步 decode 从 0.69 ms 涨到 0.84 ms，其中 0.06 ms 是 torch.cat 每步复制整份 cache，推理引擎预先分配显存块、不复制。
+KV cache 做小：GQA 让 4 个 Q 头共用一组 K、V，每 token 从 512 KiB 降到 128 KiB；MLA 把每个 token 的 K、V 一起压成一个低维向量再存。
 裁左边：玩具模型上限 8，第 9 个 token 进来时留下的 7 个 token 位置各减 1，第 0 层 K 最大相差 0.1633，和 K 本身一样大；之后每步都要重算 8 个 token。
 decode 拼 batch：GPT-2 small 在 A100 上按峰值粗算，B 从 1 到 32，读权重仍约 0.12 ms，计算从 0.0008 ms 增到 0.026 ms。每个请求步末长度是 1,024 时，读历史 KV 加写新增 KV 从 0.019 ms 增到 0.604 ms：权重能摊，KV 随请求数增长。prefill 从空缓存写入 1,024 个 token 的 KV 约 0.019 ms。这些不是实测延迟。
 </aside>
@@ -557,5 +558,81 @@ flowchart LR
 - `get_batch`：`memmap` + 随机窗口 + `stack`，`y` 是 `x` 右移一位，没有 epoch
 - 累积时 loss 要除以 k：不除，SGD 下等于学习率放大 k 倍，AdamW 下总范数大 k 倍、会被误裁；DDP 只在最后一个 micro-batch 同步
 - checkpoint 六样：`model`、`optimizer`、`model_args`、`iter_num`、`best_val_loss`、`config`；续训若不读回优化器状态，前几百步会抖
+
+---
+
+## 06 · 打开训好的 GPT-2：每一层在做什么
+
+**单独关一个头几乎没有影响，关掉一整类就不能用**
+
+| 改动 | 平均 loss |
+|---|---:|
+| 不改动 | 3.58 |
+| 每个位置用同一个位置向量 | 7.64 |
+| 关掉全部 attention / 全部 FFN | 6.76 / 7.80 |
+| 去掉所有残差相加 | 12.82 |
+| 去掉所有 LayerNorm | 数值溢出 |
+
+<aside class="notes" markdown="1">
+原文 /inside-a-trained-gpt2-heads-layers-and-ablation.html 第六章。GPT-2 small，WikiText-2 验证集 50 段、每段 256 个 token。在词表里乱猜是 10.82。这里测的是训好之后拿掉，不是从头就不要。关掉的做法是换成另外 50 段文本上的平均输出；144 个头各关一次，只有 24 个让 loss 增加超过 0.01，最大 0.115。
+</aside>
+
+<!-- v -->
+
+### 144 个头各在看谁
+
+![GPT-2 small 的 144 个头在 50 段文本上的四种平均权重](/img/in-post/inside-a-trained-gpt2-heads-layers-and-ablation-head-grids.svg){: style="max-height: 520px"}
+
+<aside class="notes" markdown="1">
+原文 /inside-a-trained-gpt2-heads-layers-and-ablation.html 第三章。L4H11 有 0.994 的权重看前一个 token。68 个头把一半以上的权重放在第 0 个 token 上：softmax 每行必须加到 1，没有要找的内容时要有地方放（attention sink）。
+</aside>
+
+<!-- v -->
+
+### 答案从第几层开始出现
+
+![四句话在第 0 到 12 站各自概率最高的 token](/img/in-post/inside-a-trained-gpt2-heads-layers-and-ablation-lens-top1.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /inside-a-trained-gpt2-heads-layers-and-ablation.html 第四章。把每一层之后的残差流直接接上 ln_f 和 lm_head。先出现同类的词（London、baseball），最早第 8 站才排到最终答案。50 段文本平均，loss 从第 1 站的 11.59 逐站降到 3.58。
+</aside>
+
+<!-- v -->
+
+### 照抄前文：两层的头怎样配合
+
+![两个头前后配合：第 4 层的头让每个位置记下前一个 token，第 5 层的头据此找到上一次出现之后的那个 token](/img/in-post/inside-a-trained-gpt2-heads-layers-and-ablation-induction-two-heads.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文 /inside-a-trained-gpt2-heads-layers-and-ablation.html 第五章。50 个随机 token 重复两遍，第一遍 loss 13.18，第二遍 0.49。关掉 L4H11，五个 induction head 的得分从 0.83～0.93 降到 0.49～0.83；关掉别的头几乎不变。五个 induction head 一起关掉，第二遍 loss 升到 9.33，普通文本只增加 0.07。
+</aside>
+
+<!-- v -->
+
+### 每次只关一层
+
+![每次关掉一层里的一个子层，loss 增加多少](/img/in-post/inside-a-trained-gpt2-heads-layers-and-ablation-ablate-layers.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /inside-a-trained-gpt2-heads-layers-and-ablation.html 第六章第 3 节。第 0 层的 FFN 例外，+3.37：后面所有的层读到的都是经它加工过的向量。12 层 attention 每次关一层，增加量加起来 0.74，一起关是 3.18。
+</aside>
+
+<!-- v -->
+
+### 一条知识走哪条路
+
+![切断不同的层之后 basketball 的概率](/img/in-post/inside-a-trained-gpt2-heads-layers-and-ablation-fact-cuts.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /inside-a-trained-gpt2-heads-layers-and-ablation.html 第七章。Michael Jordan plays the sport of。左边 Michael 在第 0 个位置，切断它也拿走了存放多余权重的地方，结果不能信；右边句首加 endoftext 后：凑齐主语在 0～2 层，FFN 在前几层，搬运在 7 层以后。只试了两句话，Eiffel Tower 那句的 FFN 一步分不清是不是第 0 层 FFN 的普遍作用。
+</aside>
+
+<!-- v -->
+
+### 要点
+
+- 只看权重会猜错：权重高不等于重要
+- 关掉没变化不等于没用：可能有别的部件补上，也可能测的输入用不到它
+- 每次改动都要配对照：做同样的改动，但不碰想研究的东西
 
 ---

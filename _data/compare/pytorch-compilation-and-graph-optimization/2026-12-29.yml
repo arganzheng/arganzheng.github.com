@@ -1,0 +1,98 @@
+# 改前 / 改后 for /versions/pytorch-compilation-and-graph-optimization/2026-12-29/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：每个框写要回答的问题，末尾加整图导出"
+    old: main-old.webp
+    new: main-new.webp
+    what: "方框里的术语换成问题；新增第九章「整图导出：torch.export 与 AOTInductor」。"
+    why: "Guard、Dynamic Shape 这些词在主线图里还没有定义；导出原来只有两张表和两条列表，讲不清怎么用。"
+  - title: "总览：先看四次调用，再看三段加一层运行时"
+    old: overview-old.webp
+    new: overview-new.webp
+    what: "总览从两百五十多行压到约 120 行：两张三段表合成一张，全貌图只留必需的词，先讲清「编译产物」和「Guard」。"
+    why: "原来的总览把后面各章的结论先讲了一遍，读者还没有概念就要看完。"
+  - title: "存还是重算：补一个能手算的例子"
+    old: save-old.webp
+    new: save-new.webp
+    what: "用 cos(sin(x)) 画出 Eager 存两份、切分器只存一份，梯度每一步写出数值；另列出哪些算子不能重算。"
+    why: "f 里没有值得重算的值，原文只有一段抽象的取舍说明。"
+  - title: "f_val 怎样改成一张图"
+    old: where-old.webp
+    new: where-new.webp
+    what: "给出 torch.where 和 torch.cond 两种完整写法，用两个数画出改前改后各算了什么。"
+    why: "原文只用一句话提到两个函数名，看不出代价是什么。"
+  - title: "Dynamic Shape：batch 统一成 128、128、256、32"
+    old: state-old.webp
+    new: state-new.webp
+    what: "状态机改用总览里的四次调用。"
+    why: "原文这里是 128、256、512、32，与总览和第七章的四次调用对不上。"
+  - title: "再启动一次省掉哪几步"
+    old: cache-old.webp
+    new: cache-new.webp
+    what: "五种启动方式逐行画出捕获、追踪、生成、编译、执行哪几步要重做。"
+    why: "原文只列出各层缓存存什么，没有回答重启之后还要等多久、等的是哪一步。"
+  - title: "第四次调用：箭头列表改成有序步骤"
+    old: fourth-old.webp
+    new: fourth-new.webp
+    what: "第七章的步骤一律用有序列表；第四次调用的流程图删掉，由后面的逐步演示承担。"
+    why: "每行都以箭头开头，读不出是先后还是并列；流程图和演示画的是同一件事。"
+  - title: "自定义图 pass 单独成章，从头写一个能跑的 pass"
+    old: pass-old.webp
+    new: pass-new.webp
+    what: "新增第八章：把 mm、add、relu 换成手写的 linear_relu，依次讲什么时候需要、挂在哪个钩子、怎样写、怎样确认生效、训练时为什么不用另写反向、改了 pass 旧缓存怎么办。vLLM 的实例补上它在 pre-grad 钩子上的 pass。"
+    why: "原来是一节，只有接口说明和 vLLM 的类名，没有能跑的例子，也看不出图被改成了什么样。"
+  - title: "新章：同样四次调用，导出的图会怎样"
+    old: export-old.webp
+    new: export-new.webp
+    what: "把 f 写成模块导出，逐个比较不声明动态维、Dim(min=65)、torch.cond 三种做法。"
+    why: "原文只说「会报错」，没有代码，也没有说怎样让两种 batch 都能用。"
+  - title: "新章：JIT 与 AOT 两条路径"
+    new: jit-new.webp
+    what: "说明为什么 C++ 服务用不了 torch.compile 的产物，两条路径各在哪一步不同。"
+    why: "原文没有讲导出要解决什么问题。"
+  - title: "新章：ExportedProgram 里有什么"
+    new: ep-new.webp
+    what: "和前面讲过的 CacheEntry 逐项对照；之后讲 AOTInductor 的编译、C++ 加载、包里的文件和默认不检查 shape。"
+    why: "原文只出现过 ExportedProgram 这个名字。"
+removed:
+  - item: "教科书式编译器的三段（表）、编译器与运行时两个维度（表）"
+    status: 合并
+    to: "第一章 §2 的三段表和全貌图"
+    why: "两张表和后面的表内容重复。"
+  - item: "中间表示：FX Graph（第一章 §3）"
+    status: 挪走
+    to: "第二章 §5"
+    why: "要先知道 Graph 和 Node 是什么，才能讲三段之间的约定。"
+  - item: "从 Eager 到图（第一章 §1）"
+    status: 挪走
+    to: "第二章 §1"
+    why: "它回答「为什么需要图」，放在讲图的那一章开头。"
+  - item: "backend 参数与三个内置取值；Java 参照「重载」"
+    status: 合并
+    to: "第三章 §4"
+    why: "backend 参数到用它看图时才需要；重载与编译无关，删去。"
+  - item: "两个时间点（第三章 §6）"
+    status: 合并
+    to: "第一章 §1、第三章 §5"
+    why: "讲的是同一件事：包装时不编译，假设来自第一次调用的输入。"
+  - item: "自定义图 pass（第五章 §8）"
+    status: 挪走
+    to: "第八章"
+    why: "单独成章，先讲完标准流程和缓存，再讲怎样加入自己的改写。"
+  - item: "四个机制的共同点（第六章 §5）"
+    status: 合并
+    to: "第六章开头、第十章的运行时小结表"
+    why: "同样四个机制的表出现了三次。"
+  - item: "第四次调用的流程图"
+    status: 删了
+    why: "和紧接着的逐步演示画的是同一个过程。"
+  - item: "同一套组件可以组成的其他路径（表）"
+    status: 合并
+    to: "backend 在第三章 §4，mode 在第五章 §8，导出在第八章 §6"
+    why: "三类不同的选择混在一张表里。"
+  - item: "小结里重复的全貌图、同一条流水线的两个出口"
+    status: 合并
+    to: "第一章 §2 的图、第八章"
+    why: "与总览的图相同；两个出口现在有整章讲。"
+  - item: "各节末尾的「依据是某某源码」"
+    status: 删了
+    why: "只增加阅读负担；主要文件在第九章的源码位置表里。"

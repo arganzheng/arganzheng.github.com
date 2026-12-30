@@ -5,10 +5,10 @@ title: "算子开发（11）：带反向的算子"
 subtitle: "Operators with a Backward: Derivative Rules, Saved Tensors and Recomputation"
 tags: [Operator, Kernel, PyTorch, Autograd, Training, AI-Infra]
 catalog: true
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
-> **更新 @2026-12-20**：第五章 Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写，3.9.0 晚于本文日期）。
+> **更新 @2026-12-29**：文中的框架源码引用基于 PyTorch v2.14.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0 和 torchtitan v0.5.0，都晚于本文日期。第五章 Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写，3.9.0 晚于本文日期）。
 
 [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)写的 RMSNorm 只有前向：给一行 `x`，算出一行 `y`，推理到此结束。训练时还要倒着走一遍：后面的层告诉它「`y` 变大一点，损失会变多少」，它要算出「`x` 和 `weight` 变大一点，损失会变多少」。这叫**反向**。
 
@@ -89,7 +89,7 @@ flowchart TB
 
 表：本文的章节安排
 
-版本：PyTorch v2.14.0、Megatron-LM core_v0.18.0、[Transformer Engine](# "tip: NVIDIA 的 Transformer 训练算子库，简称 TE：融合的归一化与线性层、attention、FP8 训练配方。Megatron-LM 默认用它做底层算子。") v2.18、torchtitan v0.3.0。
+版本：PyTorch v2.14.0、Megatron-LM core_v0.21.0、[Transformer Engine](# "tip: NVIDIA 的 Transformer 训练算子库，简称 TE：融合的归一化与线性层、attention、FP8 训练配方。Megatron-LM 默认用它做底层算子。") v2.22.0、torchtitan v0.5.0。
 
 ## 二、反向算什么
 
@@ -582,59 +582,83 @@ PyTorch 自带的 RMSNorm（`_fused_rms_norm`）也返回两个张量，第二�
 
 ### 2. Megatron-LM 的 SwiGLU：`autograd.Function`
 
-```python title="megatron/core/fusions/fused_bias_swiglu.py：SwiGLUFunction 与它的两个融合函数（core_v0.18.0，节选）"
-@jit_fuser
-def swiglu(y):
-    y_1, y_2 = torch.chunk(y, 2, -1)
-    return F.silu(y_1) * y_2
+```python title="megatron/core/fusions/fused_swiglu_triton.py：TritonSwiGLUFunction 与它的反向 kernel（core_v0.21.0，节选）"
+class TritonSwiGLUFunction(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, fp8_input_store=False, cpu_offload_input=False, clamp=None):
+        # !ref fp8-cast
+        x_saved = x.to(torch.float8_e4m3fn) if fp8_input_store else x
+        if cpu_offload_input:
+            x_saved.activation_offloading = True
+        # !ref save
+        ctx.save_for_backward(x_saved)
+        ctx.x_dtype, ctx.clamp = x.dtype, clamp
+        # !ref fwd-call
+        return _kernels(x.shape[-1] // 2)[0](x, clamp=clamp)
+
+    @staticmethod
+    def backward(ctx, grad):
+        (x,) = ctx.saved_tensors
+        bwd = _kernels(x.shape[-1] // 2)[1]
+        # !ref nones
+        return bwd(grad, x, out_dtype=ctx.x_dtype, clamp=ctx.clamp), None, None, None
 
 
+# _bwd_kernel 的函数体
+row = tl.program_id(0).to(tl.int64)
+cols = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+mask = cols < n_cols
+x_row = x_ptr + row * x_row_stride
+# !ref tri-load +2
+g = tl.load(grad_ptr + row * grad_row_stride + cols, mask=mask, other=0.0).to(tl.float32)
+gate_raw = tl.load(x_row + cols, mask=mask, other=0.0).to(tl.float32)
+up_raw = tl.load(x_row + n_cols + cols, mask=mask, other=0.0).to(tl.float32)
+gate, up, sig = _act(gate_raw, up_raw, clamp, CLAMP)
+# !ref back-math +1
+d_gate = g * sig * (1.0 + gate * (1.0 - sig)) * up
+d_up = g * (gate * sig)
+# ...
+dx_row = dx_ptr + row * dx_row_stride
+out_ty = dx_ptr.dtype.element_ty
+# !ref tri-store +1
+tl.store(dx_row + cols, d_gate.to(out_ty), mask=mask)
+tl.store(dx_row + n_cols + cols, d_up.to(out_ty), mask=mask)
+```
+
+这里的输入 `x` 是把第二章的 `a`、`b` 拼在一起的一个张量，前一半叫 gate，后一半叫 up。代入第二章的数：
+
+![Megatron-LM 的 SwiGLU Triton kernel：前向和反向各读写什么](/img/in-post/operators-with-backward-swiglu-triton.svg)
+
+- [只存输入](#save)，不存 `silu(a)`；[反向时重算](#back-math)；
+- [前向调一个 kernel](#fwd-call)，反向调另一个。反向的 kernel [把 `g`、gate、up 各读一次](#tri-load)，[两半梯度直接写进同一个输出](#tri-store)；
+- 打开 `fp8_input_store` 时，[存的是 FP8 副本](#fp8-cast)，反向的 kernel 直接读它，读进来再转成 float32。存什么格式由自己定，这是 `derivatives.yaml` 做不到的；
+- 四个参数，[返回四个值](#nones)。
+
+上面是一个 program 只算一行里一段的版本，一段最多 2048 个数：Llama 3 8B 的 `a` 每行 14336 个数，要 7 个 program。每行不超过 1024 个数时，换成一个 program 算几行的版本，公式一样。
+
+**什么时候走到这里**。`bias_activation_fusion` 打开后（训练脚本默认打开，`--no-bias-swiglu-fusion` 关掉），Megatron-LM 自己判断，没有单独的开关：
+
+```python title="megatron/core/fusions/fused_bias_swiglu.py：选 Triton kernel 的条件（core_v0.21.0，节选）"
+def _use_triton_swiglu(input, gate_clamp_scale, linear_clamp_scale) -> bool:
+    return HAVE_TRITON and input.is_cuda and gate_clamp_scale is None and linear_clamp_scale is None
+```
+
+条件不满足时（最常见的是环境里没装 Triton），退到同一个文件里的 `SwiGLUFunction`。它也是 `autograd.Function`，也只存输入，但函数体是 PyTorch 的运算：
+
+```python title="megatron/core/fusions/fused_bias_swiglu.py：swiglu_back（core_v0.21.0，节选）"
 @jit_fuser
 def swiglu_back(g, y):
     y_1, y_2 = torch.chunk(y, 2, -1)
-    # !ref back-math +6
     return torch.cat(
-        (
-            g * torch.sigmoid(y_1) * (1 + y_1 * (1 - torch.sigmoid(y_1))) * y_2,
-            g * F.silu(y_1),
-        ),
-        -1,
+        (g * torch.sigmoid(y_1) * (1 + y_1 * (1 - torch.sigmoid(y_1))) * y_2, g * F.silu(y_1)), -1
     )
-
-
-class SwiGLUFunction(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, input, fp8_input_store, cpu_offload_input):
-        # !ref fp8-cast
-        input_for_backward = input.to(torch.float8_e4m3fn) if fp8_input_store else input
-        if cpu_offload_input:
-            input_for_backward.activation_offloading = True
-        # !ref save +3
-        ctx.save_for_backward(input_for_backward)
-        ctx.ori_input_dtype = input.dtype
-        ctx.fp8_input_store = fp8_input_store
-        return swiglu(input)
-
-    @staticmethod
-    def backward(ctx, grad_output):
-        input = ctx.saved_tensors[0]
-        # !ref cast-back
-        input = input.to(ctx.ori_input_dtype) if ctx.fp8_input_store else input
-        tmp = swiglu_back(grad_output, input)
-        # !ref nones
-        return tmp, None, None
 ```
 
-这里的输入 `y` 是把第二章的 `a`、`b` 拼在一起的一个张量。
-
-- [只存输入](#save)，不存 `silu(a)`；[反向时重算](#back-math)；
-- 打开 `fp8_input_store` 时，[存的是 FP8 副本](#fp8-cast)，[用之前再转回来](#cast-back)。存什么格式由自己定，这是 `derivatives.yaml` 做不到的；
-- 前向、反向的函数体还是 PyTorch 的运算，各套一个 `@jit_fuser`，让编译器把它们融成一个 kernel；
-- 三个参数，[返回三个值](#nones)。
+`@jit_fuser` 就是 `torch.compile`，由编译器把这几步融起来。这条路上存了 FP8 副本的话，要先整个转回原来的类型，再进 `swiglu_back`。线性层带 bias 时走 `BiasSwiGLUFunction`，写法相同，多存一个 bias。
 
 ### 3. Transformer Engine 的 RMSNorm：前向反向各一个 CUDA kernel
 
-```python title="transformer_engine/pytorch/ops/basic/rmsnorm.py：RMSNorm.op_forward 与 op_backward（v2.18，节选）"
+```python title="transformer_engine/pytorch/ops/basic/rmsnorm.py：RMSNorm.op_forward 与 op_backward（v2.22.0，节选）"
 # op_forward
 y, _, rstdevs = rmsnorm_fwd(
     x,
@@ -718,7 +742,7 @@ flowchart TB
 
 **例子 1：把激活换成 `relu(x)` 的平方**。能用自带运算拼。`relu` 的反向用输出，平方的反向用输入，正好是同一个张量，只存一份。不成问题，**什么都不写**。
 
-**例子 2：Megatron-LM 的 SwiGLU**。能拼，但自动求导每层多存 224 MiB；它又不编译整个模型，还想存成 FP8。只在自己的模型里用。所以是 **`autograd.Function`**。
+**例子 2：Megatron-LM 的 SwiGLU**。能拼，但自动求导每层多存 224 MiB；它又不编译整个模型，还想存成 FP8。只在自己的模型里用。所以是 **`autograd.Function`**。反向要读 `g`、`a`、`b`，写两半梯度，合成一个 kernel 就不用拼接，也没有临时张量，所以 `backward` 里再放一个 **Triton kernel**。
 
 **例子 3：把推理用的 CUDA RMSNorm 拿来训练**。前向是外部 kernel，开编译时要认得它，所以是 **`custom_op`**；RMSNorm 每层两次，反向也值得写成一个 kernel。推理版把结果写进传进来的张量，`register_autograd` 不接受，要改成返回新张量，并多返回一个 `r`。第五章做的就是这个组合。
 
@@ -746,7 +770,7 @@ RuntimeError: one of the variables needed for gradient computation has been modi
 
 ![SwiGLU 三种写法为反向保存的张量](/img/in-post/operators-with-backward-swiglu-saved.svg)
 
-第一种是 torchtitan 的 `F.silu(self.w1(x)) * self.w3(x)`；后两种是第六章 Megatron-LM 的 `SwiGLUFunction`，不开和打开 `fp8_input_store`。字节数按张量形状算：8192 个 token、每个 14336 维、每个数 2 字节，就是 224 MiB。
+第一种是 torchtitan 的 `F.silu(gate) * up`，不编译时的情形（它自带的 Llama 3 配方默认编译这一段，存什么就由编译器定）；后两种是第六章 Megatron-LM 的 SwiGLU，不开和打开 `fp8_input_store`，走不走 Triton 存的都一样。字节数按张量形状算：8192 个 token、每个 14336 维、每个数 2 字节，就是 224 MiB。
 
 **存还是重算**，看两头：
 
@@ -755,7 +779,7 @@ RuntimeError: one of the variables needed for gradient computation has been modi
 
 ### 3. 存低精度
 
-打开 `fp8_input_store` 后，2 字节的数压成 1 字节再存，反向时转回来。代价是数变了：
+打开 `fp8_input_store` 后，2 字节的数压成 1 字节再存，反向的 kernel 读进来时再转回去。代价是数变了：
 
 ![fp8_input_store 存进 ctx 的 FP8 副本与反向取回的值](/img/in-post/training-side-operators-fp8-store-toy.svg)
 
@@ -785,7 +809,7 @@ Llama 3 8B 一层的 SwiGLU，8192 个 token：
 |---|---:|---|---|
 | 自动求导 | 672 MiB | 无 | 无 |
 | 只存输入 | 448 MiB | 反向多算一次 sigmoid | 反向要自己写、自己测 |
-| 只存输入，转 FP8 | 224 MiB | 转两次，各约 0.21 ms | 梯度有误差<br/>反向时临时多 448 MiB |
+| 只存输入，转 FP8 | 224 MiB | 前向时转一次，约 0.21 ms | 梯度有误差<br/>没装 Triton 时，反向要先转回来，再花约 0.21 ms，临时多 448 MiB |
 | 只存输入，搬到 CPU | 0 | 来回各约 7.3 ms | 占 CPU 内存<br/>要和计算同时进行 |
 | 整段重算（下一章） | 0 | 约 2.9 ms | 这一段要能原样再算一遍 |
 
@@ -808,7 +832,7 @@ h = block(x)                                    # 照常：block 里的节点各
 h = checkpoint(block, x, use_reentrant=False)   # 只留 x，反向时用它把 block 再跑一遍
 ```
 
-重算哪些层、对速度影响多大，见[《千卡配置实战》的「激活重计算与 offload」一章](/thousand-gpu-configuration-and-mfu-tuning.html#四激活重计算与-offload)。这里只讲它对算子的要求：**两遍必须算得一样**。
+重算哪些层、对速度影响多大，见[《千卡配置与调优（上）》的「放不下时：重计算与 offload」一章](/thousand-gpu-configuration-deriving-parallelism.html#五放不下时重计算与-offload)。这里只讲它对算子的要求：**两遍必须算得一样**。
 
 ### 2. 有随机数时，要先恢复
 
@@ -871,7 +895,7 @@ flowchart TB
 
 **1、有名字的随机数状态。** 张量并行时，各卡切到的是不同的部分，dropout 要各丢各的；切开之外的地方，各卡又要丢得一样。所以 Megatron-LM 管着几套各有名字的随机数状态，用哪套由代码指定。它自己写了一个 `CheckpointFunction`，前向时把几套都记下，重算前都写回：
 
-```python title="megatron/core/tensor_parallel/random.py：CheckpointFunction（core_v0.18.0，节选）"
+```python title="megatron/core/activation_policy/recompute/checkpointing.py：CheckpointFunction（core_v0.21.0，节选）"
 class CheckpointFunction(torch.autograd.Function):
     """Checkpoint Function
 
@@ -881,10 +905,17 @@ class CheckpointFunction(torch.autograd.Function):
     """
 
     @staticmethod
-    def forward(ctx, run_function, distribute_saved_activations, *args):
+    def forward(
+        ctx: Any,
+        run_function: Callable[[Unpack[_Ts]], _R],
+        distribute_saved_activations: bool,
+        *args: Unpack[_Ts],
+    ) -> _R:
+        # ...
         ctx.run_function = run_function
+        # ...
         # !ref mg-get
-        ctx.rng_states = _get_all_rng_states()
+        ctx.rng_states = _tp_random()._get_all_rng_states()
 
         with torch.no_grad():
             outputs = run_function(*args)
@@ -895,17 +926,18 @@ class CheckpointFunction(torch.autograd.Function):
     @staticmethod
     def backward(ctx, *args):
         inputs = ctx.saved_tensors
-        with _fork_rng():
+        with _tp_random()._fork_rng():
             # !ref mg-set
-            _set_all_rng_states(*ctx.rng_states)
+            _tp_random()._set_all_rng_states(*ctx.rng_states)
 
             detached_inputs = detach_variable(inputs)
-            with torch.enable_grad():
+            # ...
+            with torch.enable_grad(), autocast_context, suspend_tensor_observations():
                 outputs = ctx.run_function(*detached_inputs)
         # ...
 ```
 
-[记下](#mg-get)和[写回](#mg-set)各一行。对写算子的人，这就是一条规矩：在 Megatron-LM 里，随机数要从它的 tracker 取。
+[记下](#mg-get)和[写回](#mg-set)各一行。`autocast_context` 用同样的办法，恢复第一遍前向时的混合精度设置。对写算子的人，这就是一条规矩：在 Megatron-LM 里，随机数要从它的 tracker 取。
 
 **2、FP8 的缩放系数。** FP8 训练里，量化用的系数每步前向结束时会更新。重算发生在反向，那时系数已经是新的，直接用就和第一遍不同。TE 在第一遍存一份副本，重算前换回去，算完再换回来。所以 Megatron-LM 打开 FP8 时，改用 TE 自己的 `checkpoint`。
 
@@ -966,12 +998,13 @@ w.grad max diff   : 4.768e-07
 | RMSNorm | `te.pytorch.RMSNorm` | 前向反向各一个 CUDA kernel | 默认（`transformer_impl` 是 `transformer_engine`） |
 | ^^ | `torch.nn.RMSNorm` | `derivatives.yaml` | `transformer_impl` 是 `local` |
 | SwiGLU | TE 的激活算子 | `autograd.Function` | `use_te_activation_func` 打开 |
-| ^^ | `SwiGLUFunction` | `autograd.Function` | `bias_activation_fusion` 打开 |
+| ^^ | `TritonSwiGLUFunction` | 前向反向各一个 Triton kernel | `bias_activation_fusion` 打开，没有 bias，装了 Triton |
+| ^^ | `SwiGLUFunction` | `autograd.Function` | 同上，但没装 Triton |
 | ^^ | `activation_func(x_glu) * x_linear` | 什么都不写 | 两个都没开 |
 
-表：Megatron-LM core_v0.18.0 里两个层算子的几种实现
+表：Megatron-LM core_v0.21.0 里两个层算子的几种实现
 
-选择分两处：构造模型时，按 `transformer_impl` 决定整套层用 TE 的还是 PyTorch 的；前向时，按配置开关走 `if` 分支。
+选择分两处：构造模型时，按 `transformer_impl` 决定整套层用 TE 的还是 PyTorch 的；前向时，按配置开关走 `if` 分支。SwiGLU 还多看一样：环境里有没有 Triton。同一份配置换个镜像，跑的可能就是另一个 kernel。
 
 算出来的 `y` 一样，存的东西却不同，所以**换实现会改变显存占用**。「同一个模型换了后端，显存不一样」，先查每个层算子用的是表里哪一行。
 
@@ -1043,7 +1076,7 @@ w.grad max diff   : 4.768e-07
    因为 `setup_context` 只看得到输入和输出，想留下 `r` 就得把它交出来。只返回 `y` 也行：反向时从 `x` 重算 `r`，代价是把 `x` 多读一遍。
    </details>
 
-5. Llama 3 8B、8192 个 token，SwiGLU 从自动求导换成 `SwiGLUFunction` 加 `fp8_input_store`，32 层一共省多少？
+5. Llama 3 8B、8192 个 token，SwiGLU 从自动求导换成 Megatron-LM 的融合版，再打开 `fp8_input_store`，32 层一共省多少？
 
    <details markdown="1"><summary>答案</summary>
    每层从 672 MiB 降到 224 MiB，省 448 MiB；32 层省 14 GiB。
@@ -1139,7 +1172,7 @@ Table: Megatron-LM 的 RNG tracker 里的三个命名状态
 
 ### 6. LayerNorm 在 Megatron-LM 里的回退
 
-`transformer_impl` 是 `local` 时，LayerNorm 装了 Apex 就用它的融合 kernel，没装就退到 `torch.nn.LayerNorm`，只留一条警告。RMSNorm 没有这一层，因为 Apex 的融合 kernel 只有 LayerNorm。TE 后端没有退路：没装 TE 直接报错。
+`transformer_impl` 是 `local` 时，LayerNorm 装了 Apex 就用它的融合 kernel，没装就退到 `torch.nn.LayerNorm`，不报错。RMSNorm 没有这一层，因为 Apex 的融合 kernel 只有 LayerNorm。TE 后端没有退路：没装 TE 直接报错。
 
 [^q0]: 三样。一是反向：给定损失对 y 的梯度 g，算出对 weight 的梯度 g·x·r（所有行加起来），和对 x 的梯度（直接的一份减去经过 r 的一份）。二是从前向留到反向的数据：x、weight 和每行一个 r；为了不重算 r，前向通常多返回它；存的是同一块内存，所以算子不能原地改别人存着的张量。三是能原样再算一遍：开了重计算，前向会跑两次，随机数要能恢复，不能有只该发生一次的动作。测试上再加 `gradcheck`，所以还要有一条 float64 的路。详见[第二章](#二反向算什么)、[第七章](#七为反向保存的张量)、[第八章](#八重计算不存用时再算)。
-[^q1]: 五种。能用自带运算拼出来、存得不多，就什么都不写；要进 PyTorch 主仓库，写 `derivatives.yaml`；存得太多而编译器解决不了，写 `torch.autograd.Function`，自己定存什么；前向是外部 kernel、又要让编译器认得，用 `custom_op` 加 `register_autograd`；反向的几次读写值得合并，就把 `backward` 换成一个 kernel，如 TE 的 RMSNorm。详见[第六章第 4 节](#4-什么时候选哪种)。
+[^q1]: 五种。能用自带运算拼出来、存得不多，就什么都不写；要进 PyTorch 主仓库，写 `derivatives.yaml`；存得太多而编译器解决不了，写 `torch.autograd.Function`，自己定存什么；前向是外部 kernel、又要让编译器认得，用 `custom_op` 加 `register_autograd`；反向的几次读写值得合并，就把 `backward` 换成一个 kernel，如 TE 的 RMSNorm、Megatron-LM 的 SwiGLU。详见[第六章第 4 节](#4-什么时候选哪种)。

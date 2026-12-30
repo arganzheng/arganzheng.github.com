@@ -1,0 +1,46 @@
+# 改前 / 改后 for /versions/nccl-tests-tuning-and-debugging-hangs/2026-12-12/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 3 节：多机怎么启动"
+    old: c1-old.webp
+    new: c1-new.webp
+    what: "补上不装 MPI 的多机启动方式。"
+    why: "nccl-tests 2.22.0 自带这个能力，原文只有 MPI 路线。"
+  - title: "第三章第 2 节：拐点预测"
+    old: c2-old.webp
+    new: c2-new.webp
+    what: "β 改用 ring 每一跳的总带宽，重算表格：16 卡拐点约 23 MB、64 卡约 92 MB。"
+    why: "原来跨机的 β 取单张网卡的 45 GB/s，漏了一个节点有 8 张网卡，拐点偏小（7 MB、29 MB）。"
+  - title: "第三章第 3 节：三条参考线"
+    old: c3-old.webp
+    new: c3-new.webp
+    what: "跨机 busbw 的上限改成整节点网卡的单向总带宽（8 张 NDR 400 是 400 GB/s），推导重写。"
+    why: "原来写成 0.94 × 整节点网卡带宽，这个系数推不出来，会把正常结果当成超过上限。"
+  - title: "第六章第 4 节：Flight Recorder"
+    old: c4-old.webp
+    new: c4-new.webp
+    what: "dump 的触发、文件由谁写、字段名都按 2.16.0 重写，补上 `torch.distributed.debug` 调试服务。"
+    why: "旧的命名管道触发与跨 rank 广播已经没有了。"
+  - title: "第七章第 3 节：watchdog 管不到的地方"
+    old: c5-old.webp
+    new: c5-new.webp
+    what: "heartbeat 一节换成 watchdog 的两个盲区，以及作业层面该补的检查。"
+    why: "没有第二条线程盯着 watchdog，生产环境要自己补。"
+  - title: "第九章第 2 节：hang 的判别树"
+    old: c6-old.webp
+    new: c6-new.webp
+    what: "在「数进程」之后加一步「数 dump 文件」。"
+    why: "掉队的 rank 可能没有文件，先数文件就能缩小范围。"
+removed:
+  - item: "`TORCH_NCCL_DESYNC_DEBUG` 一节与 TCPStore key 的图"
+    status: 删了
+    why: "2.16.0 没有这个功能；第六章第 6 节改为按 hang 的类别选工具"
+  - item: "heartbeat monitor 一节与它的时间线"
+    status: 删了
+    why: "2.16.0 没有这条线程"
+  - item: "用命名管道触发 dump"
+    status: 删了
+    why: "新实现不读管道，改用调试服务"
+  - item: "`TORCH_NCCL_NAN_CHECK`"
+    status: 合并
+    to: "第八章第 3 节"
+    why: "换成 2.16.0 的 `TORCH_DIST_NAN_CHECK`"

@@ -10,7 +10,7 @@ updated: 2026-12-11
 
 ## 内容简介
 
-> **更新 @2026-12-11**：本系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Megatron Core 0.18.0（2026-06-22）发布于本文日期之后。
+> **更新 @2026-12-29**：六篇升到 PyTorch 2.16.0、NCCL 2.32.3、vLLM 0.35.0、Megatron Core 0.21.0；[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)与[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)仍按 NCCL 2.28.9、vLLM 0.23.0 讲。变化最大的是 PyTorch 换了新的 NCCL 后端：communicator 在建组时创建，超时后各 rank 自己写 dump 再退出。
 
 《通信与互联：从 NCCL 到 RDMA》是一组八篇正文的系列文章，正文之前有四篇前置篇，面向已经跑过多卡训练或多卡推理、准备向下进入通信层的工程师，系统讲解 GPU 之间的数据是怎么流动的：经过哪些硬件链路、由哪些软件层驱动、每一层的代价是什么、出问题时到哪里去看。
 
@@ -178,7 +178,7 @@ flowchart TB
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 哪一篇 |
 |---|---|---|---|---|---|
-| `ncclComm`（communicator） | 每个 rank 自己调 `ncclCommInitRank`；PyTorch 里由 ProcessGroupNCCL 首次用到该设备时懒创建 | host 进程里的句柄，背后同时有 host 元数据与设备端状态 | 到 `ncclCommDestroy` 或 `ncclCommAbort` | 只有本进程；同一组 rank 靠同一个 `ncclUniqueId` 配成一个 comm | [《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)<br/>[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html) |
+| `ncclComm`（communicator） | 每个 rank 自己调 `ncclCommInitRank`；PyTorch 里由 ProcessGroupNCCL 在建组时创建 | host 进程里的句柄，背后同时有 host 元数据与设备端状态 | 到 `ncclCommDestroy` 或 `ncclCommAbort` | 只有本进程；同一组 rank 靠同一个 `ncclUniqueId` 配成一个 comm | [《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)<br/>[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html) |
 | channel | communicator 初始化时由图搜索与建连阶段产生，条数上限是源码里的 `MAXCHANNELS`（64） | host 侧元数据，加两端的收发 buffer，buffer 大小由 `NCCL_BUFFSIZE` 定 | 与 communicator 同寿 | communicator 内部；kernel 按自己的 block 号取一条 | [《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html) |
 | ring 与 tree 结构 | `src/graph/search.cc` 在探测出的拓扑上搜出来 | host 侧的 graph，随 kernel 参数下发到设备 | 与 communicator 同寿 | `NCCL_GRAPH_DUMP_FILE` 可以导出来看 | [《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html) |
 | proxy 线程 | NCCL 在 communicator 建立时起的 CPU 线程（`src/proxy.cc` 的 `ncclProxyProgress`） | host | 与 communicator 同寿 | 用户 API 里没有它，只在日志、调试器的栈和 CPU 占用里看得到 | [《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)<br/>[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html) |
@@ -376,7 +376,7 @@ Table: 一次 ncclAllReduce 的完整路径与对应源码文件
 
 核心问题是：
 
-> **同一次 8 卡 all_reduce，NCCL 在 NVSwitch 机器上选了 NVLS + Simple，在没有 NVSwitch 的 NVLink 机器上选了 Ring + LL128，在纯 PCIe 机器上只剩 Simple / LL，跨 32 台机器时选了 Tree。它是根据什么做出这三个不同决定的？强行用 `NCCL_ALGO=Ring` 会付出什么？[^q8]**
+> **同一次 8 卡 all_reduce，NCCL 在 NVSwitch 机器上选了 NVLS + Simple，在没有 NVSwitch 的 NVLink 机器上选了 Ring + LL128，在纯 PCIe 机器上只剩 Simple / LL，跨 32 台机器时小消息选了 Tree、大消息选了 NVLSTree。它是根据什么做出这些不同决定的？强行用 `NCCL_ALGO=Ring` 会付出什么？[^q8]**
 
 实践：用 `NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,GRAPH,TUNING` 跑一次 all_reduce，逐行解读日志里的拓扑、ring/tree 结构、channel 数与算法协议选择，并与《集合通信原语与代价模型》《硬件互联》的理论预测对照；导出 `NCCL_TOPO_DUMP_FILE` 和 `NCCL_GRAPH_DUMP_FILE`，改写拓扑文件观察 NCCL 的决策如何变化。
 
@@ -390,22 +390,22 @@ Table: 一次 ncclAllReduce 的完整路径与对应源码文件
   - Python 的 `torch.distributed.distributed_c10d` → C++ 的 `ProcessGroup` / `Backend` → `ProcessGroupNCCL`；
   - Store（TCPStore）承担 rendezvous 与 `ncclUniqueId` 的分发；
 - ProcessGroupNCCL 的对象模型：
-  - 每个 device 一个 `ncclComm`，每个 collective 返回一个 `WorkNCCL`，`Work` 上记录了起止 CUDA event；
-  - communicator 的懒创建与 `ncclCommInitRankConfig` 的非阻塞初始化；
+  - 每个组一个 communicator，每个 collective 返回一个 `WorkNCCL`，`Work` 上记录了起止 CUDA event；
+  - communicator 在建组时创建，以及 `ncclCommInitRankConfig` 的非阻塞初始化；
 - stream 语义：
-  - `async_op=True` 时 NCCL 操作在 ProcessGroupNCCL 自己的内部 stream 上执行，与当前计算 stream 通过 event 建立依赖（PyTorch 2.12 里 `async_op=False` 则直接在当前 stream 上发起，不返回 `Work`）；
+  - `async_op=True` 时 NCCL 操作在 ProcessGroupNCCL 自己的内部 stream 上执行，与当前计算 stream 通过 event 建立依赖（`async_op=False` 则直接在当前 stream 上发起，Python 侧返回 `None`）；
   - `work.wait()` 是 stream 级等待，不阻塞 CPU；
   - 什么时候才真的阻塞 CPU；
-- 输入 tensor 的生命周期：为什么需要 `recordStream` 或 `TORCH_NCCL_AVOID_RECORD_STREAMS` 的替代方案，Caching Allocator 与跨 stream 使用的冲突；
+- 输入 tensor 的生命周期：为什么不用 `recordStream`、改用 `InputTensorShelf` 多持有一份引用，Caching Allocator 与跨 stream 使用的冲突；
 - `async_op=True` 与重叠：
   - 通信 kernel 与计算 kernel 在不同 stream 上并发的条件：SM 资源、`NCCL_NTHREADS`、`TORCH_NCCL_HIGH_PRIORITY`；
   - 重叠被打断的常见原因：隐式同步、`.item()`、显存分配触发的 `cudaFree`；
-- 合并（coalescing）：`all_reduce_coalesced`、`_coalescing_manager`、DDP 的 bucket 为什么能把延迟主导的小消息变成带宽主导的大消息；
+- 合并（coalescing）：DDP 的 bucket 为什么能把延迟主导的小消息变成带宽主导的大消息；`_coalescing_manager` 为什么省不掉 kernel launch；
 - 函数式集合通信：`torch.distributed._functional_collectives` 让通信成为可编译的算子，`wait_tensor` 的语义，`torch.compile` 如何对通信做重排；
 - 错误处理与超时：
   - 两个开关：`TORCH_NCCL_ASYNC_ERROR_HANDLING`、`TORCH_NCCL_BLOCKING_WAIT`；
-  - watchdog 线程如何检测 timeout，检测到之后做什么（abort communicator、抛异常、`ncclCommAbort`）；
-  - heartbeat monitor（`TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC`）监视 watchdog 自己；
+  - watchdog 线程如何检测 timeout，检测到之后做什么（写 Flight Recorder、等 15 s、终止进程）；
+  - 出错时各 rank 不互相通知，哪些 rank 会留下 dump；
 - 与 NCCL 之外后端的对照：Gloo（CPU）、UCC、以及 vLLM 用 ctypes 直接调用 NCCL 的 PyNccl 为什么绕开 ProcessGroupNCCL；
 - 对称内存（`torch/csrc/distributed/c10d/symm_mem/`）：让 GPU 直接读写对端显存的低延迟通信原语，它和 NCCL 的关系。
 
@@ -455,12 +455,11 @@ Table: 一次 ncclAllReduce 的完整路径与对应源码文件
   - 网络真的断了；
 - 排查工具：
   - 看栈：`py-spy dump` 看每个 rank 的 Python 栈、`gdb -p` 看 C++ 栈、`cuda-gdb` 看 kernel 是否在自旋；
-  - PyTorch 的 Flight Recorder（`TORCH_NCCL_TRACE_BUFFER_SIZE`、`TORCH_NCCL_DUMP_ON_TIMEOUT`，PyTorch 2.12 默认开启，dump 到 `~/.cache/torch/comm_lib_trace_rank_<rank>`，分析工具是 `torch/distributed/flight_recorder/fr_trace.py`）把所有 rank 最近的集合通信记录汇总对齐，直接指出哪个 rank 在哪一次操作上掉了队；
-  - `TORCH_NCCL_DESYNC_DEBUG`；
+  - PyTorch 的 Flight Recorder（`TORCH_FR_BUFFER_SIZE`、`TORCH_FR_DUMP_ON_TIMEOUT`，默认开启，每个超时的 rank 各写一份到 `~/.cache/torch/comm_lib_trace_rank_<rank>`，分析工具是 `torch/distributed/flight_recorder/fr_trace.py`）把所有 rank 最近的集合通信记录汇总对齐，直接指出哪个 rank 在哪一次操作上掉了队；
 - timeout 的语义：`init_process_group(timeout=...)` 到底约束什么、为什么 checkpoint 保存或数据加载卡住会表现为 NCCL timeout；
 - 正确性问题：
   - 结果不一致：浮点归约顺序、`NCCL_ALGO` 不同导致数值不同；
-  - NaN 的来源与 `TORCH_NCCL_NAN_CHECK`；
+  - NaN 的来源与 `TORCH_DIST_NAN_CHECK`；
   - 多 communicator 与多 stream 下的数据竞争；
 - 一棵决策树：从现象（慢 / hang / 错）到检查项到处理方式。
 
@@ -473,7 +472,7 @@ Table: 一次 ncclAllReduce 的完整路径与对应源码文件
 | ^^ | 各 rank 停在不同处 | 调用不一致：Flight Recorder 对齐序号<br/>`py-spy` 看栈 |
 | ^^ | 只有部分 rank 停 | send / recv 不配对<br/>多 communicator 交叉等待 |
 | 错 | 结果不稳定 | 浮点归约顺序<br/>算法差异<br/>数据竞争（多 stream 未同步） |
-| ^^ | 出现 NaN | `TORCH_NCCL_NAN_CHECK` 定位首次出现的 rank 与操作 |
+| ^^ | 出现 NaN | `TORCH_DIST_NAN_CHECK` 定位首次出现的 rank 与操作 |
 
 Table: 从现象到检查项的排障决策树
 
@@ -521,7 +520,7 @@ Table: 从现象到检查项的排障决策树
 
 核心问题是：
 
-> **8 卡 TP 的 decode，每层一次 128 KB 的 all_reduce，走传统 NCCL ring（未开 symmetric memory）要 30 微秒，custom all-reduce 要 10 微秒。这 20 微秒省在哪里？为什么这个方法不能用在训练的梯度同步上？[^q11]**
+> **8 卡 TP 的 decode，每层两次 128 KB 的 all_reduce。按模型估算，传统 NCCL ring（未开 symmetric memory）一次约 17 微秒，custom all-reduce 约 10 微秒。这 7 微秒省在哪里？为什么这个方法不能用在训练的梯度同步上？[^q11]**
 
 实践：在 vLLM 上用同一模型分别开关 custom all-reduce，用 profiler 测每层 all_reduce 的延迟并与 nccl-tests 对照；搭一个两实例的 PD 分离部署，用 NIXL 传 KV，测传输带宽并与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)里的 `ib_write_bw` 结果比较。
 
@@ -536,7 +535,7 @@ Table: 从现象到检查项的排障决策树
   - prefill（几百 MB、网卡带宽的账）与 decode（几 MB 切成上千条小消息、发起速率的账）两种形态；
   - EP 与 TP / DP 叠加时通信怎样相加；
 - NCCL 路径：
-  - 2.28.9 的 `ncclAlltoAll`（只有等长版本）在 `src/enqueue.cc` 的 `taskAppend` 里展开成 $$n$$ 对 send/recv、由 `ncclP2pSchedule` 轮转调度、跨节点每条消息经 proxy 线程发起；
+  - `ncclAlltoAll`（只有等长版本）在 `src/enqueue/enqueue.cc` 的 `taskAppend` 里展开成 $$n$$ 对 send/recv、由 `ncclP2pSchedule` 轮转调度、跨节点每条消息经 proxy 线程发起；
   - PyTorch `all_to_all_single` 与 `input_split_sizes` / `output_split_sizes` 的语义，等长走 `ncclAlltoAll`、变长走 send/recv group；
   - 为什么变长 split 要先做一次 counts 交换加一次 host 同步（两次 α、不可捕获进 CUDA Graph），以及这在 decode 上为什么不够用；
 - Megatron-LM 的三种 token dispatcher（`megatron/core/transformer/moe/token_dispatcher.py`）：
@@ -551,10 +550,10 @@ Table: 从现象到检查项的排障决策树
   - `ibgda_device.cuh` 里 warp 自己写 WQE、更新 doorbell record、写映射进 GPU 地址空间的网卡 doorbell；
   - 它拿掉的是 proxy 的通知延迟、CPU 软件路径与串行化，留下的是硬件的 α；
   - IBRC / proxy 与 IBGDA 的对照，以及与《RDMA 与 GPUDirect》里 GPUDirect RDMA、《NCCL 架构》里 NCCL proxy 的对照表；
-  - NCCL 2.28.9 自己的设备端 API 与 GIN（`src/include/nccl_device/`、GDAKI 后端）；
-- 对称内存的一般化：PyTorch 2.12 NVSHMEM 后端的 `all_to_all_vdev` / `all_to_all_vdev_2d`——splits 在设备端、一个 kernel 交换 counts、用 get 拉数据，是"GPU 发起的变长 all_to_all"作为 torch 算子的形态；
+  - NCCL 自己的设备端 API 与 GIN（`src/include/nccl_device/`、GDAKI 后端在 `src/transport/net_ib/gdaki/`），以及建在它上面的 `nccl_ep`；
+- 对称内存的一般化：PyTorch NVSHMEM 后端的 `all_to_all_vdev` / `all_to_all_vdev_2d`——splits 在设备端、一个 kernel 交换 counts、用 get 拉数据，是"GPU 发起的变长 all_to_all"作为 torch 算子的形态；
 - vLLM 的 all2all 后端：
-  - `--all2all-backend` 的可选值：`allgather_reducescatter`（默认）、`deepep_high_throughput`、`deepep_low_latency`、`nixl_ep`、FlashInfer、MoRI；
+  - `--all2all-backend` 的可选值：`auto`（默认，多数机器上落到 `allgather_reducescatter`）、`deepep_high_throughput`、`deepep_low_latency`、`nixl_ep`、FlashInfer、MoRI；
   - `all2all.py` 各 manager 的 `dispatch` / `combine`、`prepare_finalize/deepep_*.py` 对 DeepEP 的调用；
   - EP = DP × TP 的组合与 `use_sequence_parallel_moe`、与[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)里 custom all-reduce 的分工、EPLB；
 - 排障与调优：
@@ -592,19 +591,19 @@ Table: comm-probe 逐篇生长的工具
 
 八篇走完，读者手上有一套能在任何一台新机器上跑一遍的工具：先画出拓扑，再测每段链路，再跑 nccl-tests 与理论对照，再检查框架侧的重叠与后端选择，MoE 模型再算一遍 all_to_all 的账。它不是一个通信库，但每一次"通信慢了"或"通信卡了"，都能用它在一小时内把问题定位到某一层。
 
-与它平行的源码阅读线（NCCL 以 2.28.9 的源码树为准；2.29 起 `transport/net_ib.cc` 拆为目录，更新版本的目录调整随文标注）：
+与它平行的源码阅读线（NCCL 以 2.32.3 的源码树为准；第四篇仍按 2.28.9，那时 `enqueue.cc`、`graph/tuning.cc` 还是单个文件）：
 
 | 篇 | 项目 | 源码位置 |
 |---|---|---|
 | [第一篇：集合通信原语与代价模型](/collective-communication-primitives-and-cost-model.html) | nccl-tests | `src/all_reduce.cu`、`src/common.cu`（algbw / busbw 的计算） |
 | [第二篇：硬件互联](/hardware-interconnect-pcie-nvlink-and-topology.html) | NCCL | `src/graph/xml.cc`、`src/graph/topo.cc`、`src/graph/paths.cc`（拓扑的发现与路径带宽） |
-| [第三篇：RDMA 与 GPUDirect](/rdma-and-gpudirect.html) | NCCL | `src/transport/net_ib.cc`、`src/misc/ibvwrap.cc`、`src/misc/gdrwrap.cc`（verbs 与 GDRCopy 的封装） |
+| [第三篇：RDMA 与 GPUDirect](/rdma-and-gpudirect.html) | NCCL | `src/transport/net_ib/`、`src/misc/ibvwrap.cc`、`src/misc/gdrwrap.cc`（verbs 与 GDRCopy 的封装） |
 | [第四篇：NCCL 架构](/nccl-architecture-topology-channels-algorithms-and-protocols.html) | NCCL | `src/init.cc`、`src/bootstrap.cc`<br/>`src/graph/{search,rings,trees,connect,tuning}.cc`<br/>`src/transport/{p2p,shm,net,coll_net,nvls}.cc`<br/>`src/enqueue.cc`、`src/proxy.cc`、`src/group.cc`<br/>`src/device/{all_reduce.h,primitives.h,prims_simple.h,prims_ll.h,prims_ll128.h}` |
-| [第五篇：PyTorch 的通信栈](/pytorch-communication-stack-processgroupnccl-and-streams.html) | PyTorch | `torch/csrc/distributed/c10d/ProcessGroupNCCL.{hpp,cpp}`、`NCCLUtils.cpp`、`Work.cpp`、`TCPStore.cpp`<br/>`torch/distributed/distributed_c10d.py`、`torch/distributed/_functional_collectives.py`<br/>`torch/csrc/distributed/c10d/symm_mem/` |
-| [第六篇：nccl-tests、调优与排障](/nccl-tests-tuning-and-debugging-hangs.html) | PyTorch | `torch/csrc/distributed/c10d/FlightRecorder.cpp`、`torch/distributed/flight_recorder/fr_trace.py` |
+| [第五篇：PyTorch 的通信栈](/pytorch-communication-stack-processgroupnccl-and-streams.html) | PyTorch | `torch/csrc/distributed/c10d/nccl2/`（`ProcessGroupNCCLBackend.cpp`、`ProcessGroupNCCL.cpp`、`ProcessGroupNCCLUtils.cpp`、`WorkNCCL.cpp`）、`Work.cpp`、`TCPStore.cpp`<br/>`torch/distributed/distributed_c10d.py`、`torch/distributed/_functional_collectives.py`<br/>`torch/csrc/distributed/c10d/symm_mem/` |
+| [第六篇：nccl-tests、调优与排障](/nccl-tests-tuning-and-debugging-hangs.html) | PyTorch | `torch/csrc/distributed/c10d/FlightRecorder.hpp`、`hooks/FlightRecorderHook.cpp`、`torch/distributed/flight_recorder/fr_trace.py` |
 | ^^ | NCCL | `src/debug.cc`、`src/misc/param.cc`（环境变量如何被读取） |
 | [第七篇：推理侧的通信](/inference-communication-custom-all-reduce-and-kv-transfer.html) | vLLM | `csrc/custom_all_reduce.cuh`<br/>`vllm/distributed/device_communicators/{custom_all_reduce,cuda_communicator,pynccl,pynccl_wrapper,symm_mem}.py`<br/>`vllm/distributed/parallel_state.py`<br/>`vllm/distributed/kv_transfer/kv_connector/v1/{base.py,nixl/,mooncake/}` |
-| [第八篇：MoE 的通信](/moe-communication-all-to-all-deepep-and-gpu-initiated.html) | NCCL | `src/enqueue.cc`（`taskAppend` 对 `ncclAlltoAll` 的展开）、`src/init.cc`（`ncclP2pSchedule`）、`src/include/nccl_device/{gin.h,ll_a2a.h}` |
+| [第八篇：MoE 的通信](/moe-communication-all-to-all-deepep-and-gpu-initiated.html) | NCCL | `src/enqueue/enqueue.cc`（`taskAppend` 对 `ncclAlltoAll` 的展开）、`src/init.cc`（`ncclP2pSchedule`）、`src/include/nccl_device/{gin.h,ll_a2a.h}` |
 | ^^ | PyTorch | `torch/csrc/cuda/nccl.cpp`（`all2all_single_*`）、`torch/csrc/distributed/c10d/symm_mem/nvshmem_extension.cu`（`all_to_all_vdev`） |
 | ^^ | Megatron-LM | `megatron/core/transformer/moe/{token_dispatcher.py,fused_a2a.py,moe_utils.py}` |
 | ^^ | DeepEP | `deep_ep/buffer.py`、`csrc/deep_ep.cpp`、`csrc/config.hpp`<br/>`csrc/kernels/{intranode.cu,internode.cu,internode_ll.cu,ibgda_device.cuh,runtime.cu}` |
@@ -632,7 +631,9 @@ Table: 与实践线平行的源码阅读线
 ### 硬件与版本基线
 
 - 硬件：以 **8 卡 A100 / H100 加 NVSwitch 的服务器** 为节点内的默认分析对象（NVLink 每 GPU 单向 A100 300 GB/s、H100 450 GB/s；PCIe 4.0 / 5.0 x16），节点间以 **InfiniBand HDR 或 NDR（单向 25 / 50 GB/s，规格名 200 / 400 Gb/s）、每 GPU 一张网卡** 为默认；RoCE v2 的差异随文标注；Blackwell（第五代 NVLink、NVL72）在涉及处标注。文中带宽数字为公开标称值，且明确区分"单向"与"双向合计"；实测会因固件、拓扑、功耗与配置有差异；
-- 软件：NCCL 2.28.9（源码路径以此为准，2.29 的目录调整随文标注）、nccl-tests 2.18.3、CUDA 12.x、PyTorch 2.12（环境变量名以此为准，2.4 之前的早期版本无 `TORCH_` 前缀）、vLLM v0.23.0（**更新 @2026-06-24**：v0.23.0 发布于 2026-06-14，仅[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)与[《MoE 的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html)引用其源码，本条随前者发布补记）、Megatron-LM core_v0.18.0（**更新 @2026-06-27**：发布于 2026-06-22，仅《MoE 的通信》引用其 `megatron/core/transformer/moe/`，随该篇补记）、DeepEP v1.2.1（**更新 @2026-06-27**：发布于 2025-09-15，仅《MoE 的通信》引用；其依赖的 NVSHMEM 本地无源码，只按 DeepEP 源码与公开文档描述概念，随该篇补记）、rdma-core 与 `libibverbs`、`nvidia-peermem` 或 DMA-BUF；
+- 软件：PyTorch 2.16.0、NCCL 2.32.3、nccl-tests 2.22.0、CUDA 12.x、vLLM v0.35.0、Megatron Core 0.21.0、DeepEP v1.2.1（其依赖的 NVSHMEM 本地无源码，只按 DeepEP 源码与公开文档描述概念）、rdma-core 与 `libibverbs`、`nvidia-peermem` 或 DMA-BUF；
+- 两篇例外：[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)以 NCCL 2.28.9 为准，[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)以 vLLM v0.23.0、NCCL 2.28.9、PyTorch 2.12 为准；
+- 训练类系列（含本系列）用 PyTorch 2.16.0，推理类系列用 2.14.0，因为 vLLM v0.35.0 依赖的是那一版；
 - 版本敏感处随文标注：NCCL 的算法集合（NVLS、PAT 的加入版本）与 `NCCL_ALGO` 的可选值、ProcessGroupNCCL 的 `TORCH_NCCL_*` 环境变量（早期版本无 `TORCH_` 前缀）、Flight Recorder 的接口、vLLM all_reduce 后端的选择顺序与 `--all2all-backend` 的可选值、NIXL 与 Mooncake 的接口、DeepEP 的 `Buffer` 接口与它设置的 `NVSHMEM_*` 环境变量、Megatron 的 `moe_token_dispatcher_type`。
 
 ### 关于替代硬件
@@ -698,9 +699,9 @@ Table: 读完本系列后应该能回答的问题，以及答案在哪一篇
 [^q4]: 网络本身一跳空载只有 1 µs 左右，大头在两端主机：系统调用、拷进拷出内核缓冲区、协议栈处理、中断与软中断、唤醒应用线程。RDMA 让应用在用户态直接给网卡下命令、网卡直接读写应用的 buffer、分段确认重传都由网卡做，拿掉的就是主机里这几段；网络里的排队和丢包没有拿掉。见[《网络》](/network-following-a-tcp-message-from-send-to-recv.html)第八章。
 [^q5]: 用 α-β 模型 $$T_{\text{ring}} = 2(n-1)\alpha + \frac{2(n-1)}{n}\cdot\frac{S}{\beta}$$，取 $$n = 8$$、$$\beta = 25$$ GB/s、$$\alpha = 10$$ µs。**1 GB**：带宽项 $$\frac{14}{8}\times 1\,\text{GB} / 25\,\text{GB/s} = 70$$ ms，延迟项 $$14\times 10$$ µs = 0.14 ms，合计约 **70 ms**，延迟只占 0.2%。**64 KB**：带宽项 4.5 µs，延迟项 140 µs，合计约 **145 µs**，带宽只占 3%。同一个公式、同一组参与者，两项的比例倒了过来：大消息的时间几乎全在 $$S/\beta$$ 上，所以对链路带宽和算法的带宽效率敏感；小消息的时间几乎全在 $$2(n-1)\alpha$$ 上，所以对步数、握手和启动开销敏感。详见[《集合通信原语与代价模型》的「α-β 模型」](/collective-communication-primitives-and-cost-model.html#二α-β-模型)与[「ring all_reduce 的推导」两节](/collective-communication-primitives-and-cost-model.html#五ring-all_reduce-的推导)。
 [^q6]: **`NV12`**：GPU0 与 GPU1 之间有 12 条 NVLink 链路（A100 经 NVSwitch 任意两卡都是 12），单向约 300 GB/s，不经 PCIe、不经 CPU，是节点内 $$\beta$$ 的上限。**`PIX`**：GPU0 与 NIC0 挂在同一个 PCIe switch 下，流量在 switch 内转发、一跳到达，带宽是 PCIe x16 单向（4.0 约 32 GB/s），GPUDirect RDMA 可用。**`SYS`**：GPU0 到 NIC4 要穿过 PCIe root complex 并跨 socket，带宽打折、延迟高，P2P 还可能不被支持；NCCL 的 GDR 等级默认是 `PXB`（源码 `src/graph/paths.cc` 的 `ncclTopoCheckGdr`），这条路径上不开 GDR，数据要经主机内存中转。NCCL 为 GPU0 选 NIC0 不是看编号：初始化时它算出每个 GPU 到每张网卡的路径类型与带宽，取类型最好、带宽最大的那条——8 卡配 8 网卡、每张 GPU 与自己的网卡同 switch，就是为了让每个 GPU 都有一条 `PIX` 路径。详见[《硬件互联》的「读拓扑」](/hardware-interconnect-pcie-nvlink-and-topology.html#五读拓扑nvidia-smi-topo--mlspci--tv-与-topo--mp)与[「网卡与网络」两节](/hardware-interconnect-pcie-nvlink-and-topology.html#四网卡与网络infinibandroce-与-8-卡-8-网卡)。
-[^q7]: **走 TCP**：每端 2 次拷贝（PCIe 上的 D2H / H2D 加一次 CPU memcpy），主机内存每字节被访问 4 次，GPU 的 x16 与网卡的 x16 都上行到 root complex；单流受单核限制，开满卸载（TSO/GRO、jumbo frame、packet steering）后一个核最好情况约 5 GB/s（40 Gb/s），与短流混跑时掉一半。**RDMA 不开 GDR**：每端 1 次拷贝（显存到 pinned staging），主机内存每字节访问 2 次，PCIe 链路同上；上限约 min(网卡, PCIe, 主机内存)，但 D2H 与网卡 DMA 争同一份主机内存带宽，实际常低于网卡标称值。**RDMA 加 GPUDirect**：0 次拷贝，主机内存不在数据面上，GPU 的 x16 与网卡的 x16 在 PCIe switch 内转发、不到 root complex，上限是 min(网卡, PCIe)，延迟 1–2 µs（InfiniBand）。详见[《RDMA 与 GPUDirect》的「为什么需要 RDMA」](/rdma-and-gpudirect.html#二为什么需要-rdma)与[「GPUDirect RDMA」两节](/rdma-and-gpudirect.html#八gpudirect-rdma)。
-[^q8]: 这三个决定都在 `ncclCommInitRank` 里做完，与单次消息无关：探测拓扑 → 算出每对设备的路径类型与带宽 → 图搜索出若干条 ring 与 tree → 建 transport → 用调优模型为每个（算法, 协议, 消息大小）组合估一个时间、填成一张表；`ncclAllReduce` 只是查表取最小的那个。NVSwitch 机器上 NVLS 可用——归约发生在交换机里，每卡的 NVLink 流量约 $$2S/n$$ 而 ring 是 $$1.75S$$，所以 8 卡 NVSwitch 机器上 1 MB 以上选 NVLS。有 NVLink 无 NVSwitch 时 LL128 可用（它依赖 NVLink 的写序保证，效率约 94%），几 MB 以下 Ring + LL128 最快。纯 PCIe 上 LL128 被禁（PCIe 不保证写序），只剩带宽好延迟高的 Simple 与效率 50% 但延迟低的 LL。跨 32 台机器时 ring 要 510 步、tree 只要两层各十几步，延迟差一个数量级而带宽只差三成，所以直到两百多 MB 都选 Tree。强行 `NCCL_ALGO=Ring` 的代价按场景分：8 卡单机 NVSwitch 上大消息慢约 2 倍（输给 NVLS），32 节点上中小消息慢 2–9 倍（输给 Tree）——这两个倍数是调优模型为这两种机型估出的时间比，换机型就会变。详见[《NCCL 架构》的「算法与协议」](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)与[「调优模型」两节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#八调优模型nccl-如何估算时间)。
-[^q9]: 三个答案都是"不一定"。**返回时通信开始了吗**：不一定。`ProcessGroupNCCL::collective` 让内部的 NCCL stream 等一个记在当前计算 stream 上的 event，把 kernel 排进 NCCL stream，记下 end event，返回 `WorkNCCL`——CPU 只是入队，kernel 何时真的跑取决于计算 stream 上此前的工作和 SM 有没有余量。**`wait()` 返回时完成了吗**：也不一定。`wait()` 是让**当前 stream** 去 `cudaStreamWaitEvent` 那个 end event，它建立的是 GPU 侧的顺序——当前 stream 后续的 kernel 会等通信完成，而 CPU 不阻塞、立刻返回；只有 `TORCH_NCCL_BLOCKING_WAIT`、显式 `synchronize` 或 `barrier` 才阻塞 CPU。**期间改 `t`**：在 `wait()` 之前于当前 stream 上读写 `t` 是数据竞争，那些 kernel 与 NCCL kernel 在两条 stream 上并行，结果未定义；`wait()` 之后再碰是安全的。详见[《PyTorch 的通信栈》的「stream 语义」](/pytorch-communication-stack-processgroupnccl-and-streams.html#四stream-语义一次-all_reduce-的-streamevent-之舞)与[「输入 tensor 的生命周期」两节](/pytorch-communication-stack-processgroupnccl-and-streams.html#五输入-tensor-的生命周期与-caching-allocator)。
-[^q10]: **为什么等到 timeout 才暴露**：NCCL 的 kernel 在 GPU 上自旋等对端数据，自己没有任何超时；CPU 早在入队时就返回了；唯一的计时器是 c10d watchdog 的超时（从入队起算，默认 10 分钟），所以现象必然是所有 rank 都停在 all_reduce、十分钟后一起报 NCCL timeout，哪怕根因与 NCCL 无关。**是谁的问题**：hang 分六类——集合通信参数不一致、调用次数不一致、send / recv 不配对、多个 communicator 交叉等待、某个 rank 崩了或卡在别处（checkpoint、dataloader、`.item()`）、网络硬件；前四类的特征是各 rank 最后一次操作不一致，后两类一致。**是哪一次**：Flight Recorder 记下每次集合通信的序号、形状、dtype、调用栈与状态，超时时全体 dump，`fr_trace.py` 按序号对齐各 rank，直接指出哪个 rank 在第几次操作上掉了队；没有它就靠 `py-spy dump` 看 Python 栈、`gdb` 看 C++ 栈、`NCCL_DEBUG=INFO` 数各 rank 的 opCount。第 3000 步而不是第 1 步，最常见的是数据相关的不一致（某个 rank 的 batch 触发了不同分支或空 tensor）或硬件间歇故障。详见[《nccl-tests、调优与排障》的「hang 的分类与定位工具」](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)与[「timeout 的语义」两节](/nccl-tests-tuning-and-debugging-hangs.html#七timeout-的语义)。
-[^q11]: 128 KB 在 NVLink 上的传输时间 $$S/\beta$$ 不到 1 µs，这次 all_reduce 的时间全是 $$\alpha$$。NCCL 那几十微秒由固定开销构成：kernel launch 路径、Ring 加 LL 的 $$2(n-1) = 14$$ 步串行握手、数据经 channel buffer 中转的拷贝、以及不能捕获进 CUDA Graph 带来的每步 launch。custom all-reduce 用 CUDA IPC 把 8 张卡的 buffer 互相映射进各自地址空间、用 flag 做 barrier，one-shot 版本每张卡直接读 7 个对端的完整数据在本地归约——2 次 barrier、2 步、无中转，而且天然可以捕获进 CUDA Graph。省下的就是 launch 路径、14 步变 2 步、中转拷贝这三项。**这个倍数对的是未开 symmetric memory 的 NCCL ring**：开了之后适用区间要重划——vLLM v0.23.0 的 `vllm/distributed/device_communicators/all_reduce_utils.py` 里，`custom_ar_preferred_ranges` 给 8 卡的区间是 16 KiB 到 128 KiB，同一文件记的 8 卡基准是 2K–16K 与 128K–1G 都由 NCCL 的对称内存实现胜出（1.35x–1.48x、1.12x–6.14x），只有 32K–64K 由 custom all-reduce 胜出，128 KB 正好在交回 NCCL 的边界上。它不能用在训练的梯度同步上，是因为三个前提全不成立：one-shot 每卡要读 $$(n-1)S$$，流量是 $$O(nS)$$ 而 ring 是 $$O(S)$$，大消息上带宽的账立刻输给 NCCL；它依赖 IPC 映射对端显存，只能在节点内；buffer 地址必须预先注册且固定，而梯度桶每步的地址和大小都在变。详见[《推理侧的通信》的「custom all-reduce 的实现」](/inference-communication-custom-all-reduce-and-kv-transfer.html#三看一看custom-all-reduce-的实现)与[「后端选择链与 PyNccl」两节](/inference-communication-custom-all-reduce-and-kv-transfer.html#四后端选择链与-pynccl)。
-[^q12]: EP = 64 跨 8 节点（每节点 8 卡），均匀路由下一个 token 的 8 个专家有 $$1 - 1/8 = 87.5\%$$ 落在其他节点；平坦 all_to_all 每 token 发 $$k = 8$$ 份拷贝，其中约 7 份要走网卡；按节点去重（先 RDMA 到目标节点的同号 GPU、再由它 NVLink 转发）加上限制目标节点数的路由，可以把跨节点份数压到约 3 份。每份是 hidden × dtype 加 scale，一层两次（dispatch 与 combine 互为转置），每次是一轮 $$n-1$$ 条并发流，时间取网卡与 NVLink 两段的较大者；变长 split 还要多一次 counts 交换和一次 host 同步。**NCCL 为什么不够用**：decode 时每条消息的字节少、条数多，NCCL 把 all_to_all 展开成 $$n$$ 对 send / recv 由单个 CPU proxy 线程逐条发起，EP 64 一层上千条消息要在几百微秒内发完，proxy 给不了这个发起速率；变长还要先交换 counts 再做 D2H 同步，不可捕获进 CUDA Graph。**DeepEP 怎么做到**：normal 模式用 NVSHMEM 对称堆加 IBGDA，kernel 里的 warp 直接写 WQE、敲映射进 GPU 地址空间的网卡 doorbell，GPU 自己发起 RDMA，拿掉 proxy 的通知延迟与 CPU 软件路径；low-latency 模式预留最坏情况的接收槽位、计数随数据原子加、没有 host 同步、可以捕获进 CUDA Graph，并把 FP8 转换做进 kernel。详见[《MoE 的通信》的「算一算：dispatch 与 combine 的账」](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#二算一算dispatch-与-combine-的账)与[「low-latency kernel 与 GPU 发起的通信」两节](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#五deepep-的-low-latency-kernel-与-gpu-发起的通信)。
+[^q7]: **走 TCP**：每端 2 次拷贝（PCIe 上的 D2H / H2D 加一次 CPU memcpy），主机内存每字节被访问 4 次，GPU 的 x16 与网卡的 x16 都上行到 root complex；单流受单核限制，开满卸载（TSO/GRO、jumbo frame、packet steering）后一个核最好情况约 5 GB/s（40 Gb/s），与短流混跑时掉一半。**RDMA 不开 GDR**：每端 1 次拷贝（显存到 pinned staging），主机内存每字节访问 2 次，PCIe 链路同上；只有一张卡在发时上限约 min(网卡, PCIe)；整机一起发时，同一个 PCIe switch 下的两张卡分一条到 CPU 的 x16 上行，PCIe 5.0 上每卡最多 32 GB/s，低于 NDR 网卡的 50 GB/s。**RDMA 加 GPUDirect**：0 次拷贝，主机内存不在数据面上，GPU 的 x16 与网卡的 x16 在 PCIe switch 内转发、不到 root complex，上限是 min(网卡, PCIe)，延迟 1–2 µs（InfiniBand）。详见[《RDMA 与 GPUDirect》的「为什么需要 RDMA」](/rdma-and-gpudirect.html#二为什么需要-rdma)与[「GPUDirect RDMA」两节](/rdma-and-gpudirect.html#八gpudirect-rdma)。
+[^q8]: 这些决定都在 `ncclCommInitRank` 里做完，与单次消息无关：探测拓扑 → 算出每对设备的路径类型与带宽 → 图搜索出若干条 ring 与 tree → 建 transport → 用调优模型为每个（算法, 协议, 消息大小）组合估一个时间、填成一张表；`ncclAllReduce` 只是查表取最小的那个。NVSwitch 机器上 NVLS 可用——归约发生在交换机里，每卡每个方向的 NVLink 流量约 $$1.125S$$，ring 是 $$1.75S$$，所以 8 卡 NVSwitch 机器上约 1 MB 以上选 NVLS，更小的选 Ring + LL。有 NVLink 无 NVSwitch 时 LL128 可用（它依赖 NVLink 的写序保证，效率约 94%），约 1.3 到 8 MB 之间 Ring + LL128 最快。纯 PCIe 上 LL128 被禁（PCIe 不保证写序），只剩带宽好延迟高的 Simple 与效率 50% 但延迟低的 LL。跨 32 台机器时 ring 要 510 步、tree 只要两层各十几步，延迟差一个数量级，所以约 15 MB 以下选 Tree；再大选 NVLSTree（节点内 NVLS、节点间 tree），带宽与 ring 相同、延迟少一个数量级。强行 `NCCL_ALGO=Ring` 的代价按场景分：8 卡单机 NVSwitch 上大消息慢约 1.3 倍（输给 NVLS），32 节点上 25 MB 慢约 2.2 倍（输给 NVLSTree）、64 KB 慢约 8.6 倍（输给 Tree）——这几个倍数是调优模型为这两种机型估出的时间比，换机型就会变。详见[《NCCL 架构》的「算法与协议」](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)与[「调优模型」两节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#八调优模型nccl-如何估算时间)。
+[^q9]: 三个答案都是"不一定"。**返回时通信开始了吗**：不一定。`ProcessGroupNCCL::all_reduce` 让内部的 NCCL stream 等一个记在当前计算 stream 上的 event，把 kernel 排进 NCCL stream，记下 end event，返回 `WorkNCCL`——CPU 只是入队，kernel 何时真的跑取决于计算 stream 上此前的工作和 SM 有没有余量。**`wait()` 返回时完成了吗**：也不一定。`wait()` 是让**当前 stream** 去 `cudaStreamWaitEvent` 那个 end event，它建立的是 GPU 侧的顺序——当前 stream 后续的 kernel 会等通信完成，而 CPU 不阻塞、立刻返回；只有 `TORCH_NCCL_BLOCKING_WAIT`、显式 timeout、`synchronize` 或 `barrier` 才阻塞 CPU。**期间改 `t`**：在 `wait()` 之前于当前 stream 上读写 `t` 是数据竞争，那些 kernel 与 NCCL kernel 在两条 stream 上并行，结果未定义；`wait()` 之后再碰是安全的。详见[《PyTorch 的通信栈》的「stream 语义」](/pytorch-communication-stack-processgroupnccl-and-streams.html#四stream-语义一次-all_reduce-的-streamevent-之舞)与[「输入 tensor 的生命周期」两节](/pytorch-communication-stack-processgroupnccl-and-streams.html#五输入-tensor-的生命周期与-caching-allocator)。
+[^q10]: **为什么等到 timeout 才暴露**：NCCL 的 kernel 在 GPU 上自旋等对端数据，自己没有任何超时；CPU 早在入队时就返回了；唯一的计时器是 c10d watchdog 的超时（从入队起算，默认 10 分钟），所以现象必然是所有 rank 都停在 all_reduce、十分钟后一起报 NCCL timeout，哪怕根因与 NCCL 无关。**是谁的问题**：hang 分六类——集合通信参数不一致、调用次数不一致、send / recv 不配对、多个 communicator 交叉等待、某个 rank 崩了或卡在别处（checkpoint、dataloader、`.item()`）、网络硬件；前四类的特征是各 rank 最后一次操作不一致，后两类一致。**是哪一次**：Flight Recorder 记下每次集合通信的序号、形状、dtype、调用栈与状态，每个超时的 rank 各写一份 dump（掉队的 rank 可能没有文件，缺谁本身就是线索），`fr_trace.py` 按序号对齐各 rank，直接指出哪个 rank 在第几次操作上掉了队；没有它就靠 `py-spy dump` 看 Python 栈、`gdb` 看 C++ 栈、`NCCL_DEBUG=INFO` 数各 rank 的 opCount。第 3000 步而不是第 1 步，最常见的是数据相关的不一致（某个 rank 的 batch 触发了不同分支或空 tensor）或硬件间歇故障。详见[《nccl-tests、调优与排障》的「hang 的分类与定位工具」](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)与[「timeout 的语义」两节](/nccl-tests-tuning-and-debugging-hangs.html#七timeout-的语义)。
+[^q11]: 128 KB 在 NVLink 上的传输时间 $$S/\beta$$ 不到 1 µs，这次 all_reduce 的时间全是 $$\alpha$$。NCCL 的约 17 µs 按它自己的调优常数推算：6.6 µs 基础开销、Ring 加 LL 的 $$2(n-1) = 14$$ 步串行握手共 8.4 µs、搬数据约 1.6 µs。custom all-reduce 用 CUDA IPC 把 8 张卡的 buffer 互相映射进各自地址空间、用 flag 做 barrier，one-shot 版本每张卡直接读 7 个对端的完整数据在本地归约——同样 6.6 µs 基础开销，加 2 次 barrier 约 1.2 µs、读 7 份数据约 2.0 µs，合计约 10 µs。省下的约 7 µs 来自 14 步握手变成 2 次 barrier；kernel 启动两边一样，在 CUDA Graph 里回放时都不付。**这笔账对的是未开 symmetric memory 的 NCCL ring**：开了之后适用区间要重划——vLLM v0.23.0 的 `vllm/distributed/device_communicators/all_reduce_utils.py` 里，`custom_ar_preferred_ranges` 给 8 卡的区间是 16 KiB 到 128 KiB，同一文件记的 8 卡基准是 2K–16K 与 128K–1G 都由 NCCL 的对称内存实现胜出（1.35x–1.48x、1.12x–6.14x），只有 32K–64K 由 custom all-reduce 胜出，128 KB 正好在交回 NCCL 的边界上。它不能用在训练的梯度同步上，是因为三个前提全不成立：one-shot 每卡要读 $$(n-1)S$$，流量是 $$O(nS)$$ 而 ring 是 $$O(S)$$，大消息上带宽的账立刻输给 NCCL；它依赖 IPC 映射对端显存，只能在节点内；buffer 地址必须预先注册且固定，而梯度桶每步的地址和大小都在变。详见[《推理侧的通信》的「custom all-reduce 的实现」](/inference-communication-custom-all-reduce-and-kv-transfer.html#三看一看custom-all-reduce-的实现)与[「后端选择链与 PyNccl」两节](/inference-communication-custom-all-reduce-and-kv-transfer.html#四后端选择链与-pynccl)。
+[^q12]: EP = 64 跨 8 节点（每节点 8 卡），均匀路由下一个 token 的 8 个专家有 $$1 - 1/8 = 87.5\%$$ 落在其他节点；平坦 all_to_all 每 token 发 $$k = 8$$ 份拷贝，其中约 7 份要走网卡；按节点去重（先 RDMA 到目标节点的同号 GPU、再由它 NVLink 转发）加上限制目标节点数的路由，可以把跨节点份数压到约 3 份。每份是 hidden × dtype 加 scale，一层两次（dispatch 与 combine 互为转置），每次是一轮 $$n-1$$ 条并发流，时间取网卡与 NVLink 两段的较大者；变长 split 还要多一次 counts 交换和一次 host 同步。**NCCL 为什么不够用**：变长的 all_to_all 要先打包 token、交换 counts、做一次 D2H 同步才能发数据，不可捕获进 CUDA Graph；数据按对端合并后展开成 $$n$$ 对 send / recv，EP 64 时每方向约 224 次网络发送（按源码推出），由单个 CPU proxy 线程串行发起。要省掉打包与同步，就得把每份 token 直接写到对端，一次 dispatch 1024 条、173 µs 内发完，约 6 条 / µs，proxy 给不了这个发起速率。**DeepEP 怎么做到**：normal 模式用 NVSHMEM 对称堆加 IBGDA，kernel 里的 warp 直接写 WQE、敲映射进 GPU 地址空间的网卡 doorbell，GPU 自己发起 RDMA，拿掉 proxy 的通知延迟与 CPU 软件路径；low-latency 模式预留最坏情况的接收槽位、计数随数据原子加、没有 host 同步、可以捕获进 CUDA Graph，并把 FP8 转换做进 kernel。详见[《MoE 的通信》的「算一算：dispatch 与 combine 的账」](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#二算一算dispatch-与-combine-的账)与[「low-latency kernel 与 GPU 发起的通信」两节](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#五deepep-的-low-latency-kernel-与-gpu-发起的通信)。

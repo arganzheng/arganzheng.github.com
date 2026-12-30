@@ -343,7 +343,7 @@ Table: 掌握程度的判据
 
 - **数据怎么选**：规则与模型打分的标准、去重的阈值、配比与课程，是算法问题。本系列只用它们的结论，在[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)里讲。
 - **MinHash 与 LSH 的概率推导**：S 曲线从哪来、band 数怎样选。本系列只用公式算阈值，推导在[《去重：MinHash 与 LSH 的概率》](/deduplication-minhash-and-lsh-probabilities.html)。
-- **训练侧的加载与恢复**：`.bin` / `.idx` 的布局、GPTDataset 的三个索引、可恢复的三条要求。本系列只补了产出这一端和缩容、换数据两类变化，原理在[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)。
+- **训练侧的加载与恢复**：`.bin` / `.idx` 的布局、GPTDataset 的三个索引、可恢复的三条要求。本系列只补了产出这一端和缩容、换数据两类变化，原理在[《训练数据管线》](/training-data-pipeline-sample-to-token.html)。
 - **图像与视频数据**：WebDataset、解码放 CPU 还是 GPU、预先算好的 latent。本系列只处理文本，多模态在[《多模态训练的数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)。
 - **推理引擎内部**：调度器、KV cache 的分块与驱逐、投机解码的实现。本系列只讲它们在离线批量生成里怎样取值，机制在[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)。
 - **存储层**：对象存储、并行文件系统与缓存层怎样选、怎样部署，见[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)。
