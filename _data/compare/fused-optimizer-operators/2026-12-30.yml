@@ -1,0 +1,63 @@
+# 改前 / 改后 for /versions/fused-optimizer-operators/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "新增第十一章：Muon"
+    new: a1-new.webp
+    what: "先讲原理和公式，再用一个 2 × 3 的梯度手算一次迭代、看五次的结果，然后讲怎样写成算子、参数怎样分给两个优化器、矩阵切在几张卡上时怎样算，最后对照 PyTorch、torchtitan、Megatron-LM 的实现，并估一步多做多少运算。"
+    why: "原来只有逐个数更新的 AdamW。Muon 已是主流训练在用的优化器，更新要做矩阵乘，前面「融合成一个 kernel」「多卡不用通信」两条结论对它都不成立。"
+  - title: "新增第八章：接进 torchtitan"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "原来只有一节讲分布式张量的要求。现在给出切分规则的代码、可以按配置建出来的优化器类和启动命令，并说明为什么要继承 torch.optim.AdamW。"
+    why: "原来讲到「要自己注册切分方式」就停了，没有代码，也没讲怎样让框架用上自己写的优化器。"
+  - title: "主线图：先写成优化器，再看现成的实现"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "「接成一个 Optimizer」从第七章提到第五章；原第七章拆成「优化器的状态」和「测试与验收」两章。说明列表、章节表跟着改。"
+    why: "第四章的输出已经用到 MyAdamW，它却到第七章才写；原第七章一章讲了六件事。"
+  - title: "第四章第 2 节：多个张量怎样装进一次启动"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "补上切块、装表的代码和三个张量的输出；第二种办法「拼成一整块」补一张内存图。"
+    why: "原来只有图和文字，看不出表是怎样装出来的。"
+  - title: "第五章：参数组和状态各放什么"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "补一张图：参数组里放什么，状态在第一次更新前后各是什么，数字用第二章的例子。"
+    why: "原来直接给代码，param_groups 和 state 两个概念没有先讲。"
+  - title: "第二章第 4 节：为什么要除以 1 − 0.9ᵗ"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "设梯度恒为 g，写出第 1、2 步的 m 是 0.1g、0.19g，所以分别除以 0.1、0.19。"
+    why: "原来直接给结论，看不出除数从哪来。"
+  - title: "第六章第 4 节：溢出时步数为什么先加再减"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "说明 kernel 要用新步数做修正，而有没有溢出要等 kernel 读到 found_inf 才知道。"
+    why: "原来只说减回去，没说为什么不先判断。"
+  - title: "第六章第 5 节：一步的账"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "表里只留 CUDA 12 构建的一列，CUDA 13 的数移进提示块。"
+    why: "两种构建并列，读者要同时比两个维度，主要结论被盖住。"
+  - title: "第十章：没有梯度的一步、溢出的一步"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "在清单之外补三项检查的写法，其中没有梯度的一步有 CPU 实跑输出。"
+    why: "原来只有一张清单，没有说怎样写。"
+removed:
+  - item: "开头直接给答案的引用块"
+    status: 合并
+    to: "第十二章本文小结的第一段"
+    why: "读者还没有背景时看不懂。"
+  - item: "第五章第 5 节表里 CUDA 13 构建的一列"
+    status: 挪走
+    to: "第六章第 5 节的提示块「用 CUDA 13 构建的 PyTorch」"
+    why: "主表只比三种实现。"
+  - item: "第六章第 4 节「分布式张量对优化器算子的要求」"
+    status: 挪走
+    to: "第八章第 1 节，图和文字都在"
+    why: "它是接入自己写的算子时才遇到的问题。"
+  - item: "第七章第 6 节「测试与验收」"
+    status: 挪走
+    to: "第十章，清单原样保留并扩写"
+    why: "和「状态怎样存」是两件事。"

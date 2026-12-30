@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 260" width="760" height="260" role="img" aria-labelledby="t d">
+<title id="t">把三个张量搬进一整块连续内存</title>
+<desc id="d">张量 0、1、2 分别占第 0–4、5–14、15–17 个数；梯度、m、v 按同样的排法各占一条内存。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="260" fill="#fff" />
+<text class="title" x="12" y="22">先拼成一整块：3 个张量变成同一条内存上的三段</text>
+<text class="sub" x="64" y="75" text-anchor="end">参数</text>
+<text class="sub" x="64" y="121" text-anchor="end">梯度</text>
+<text class="sub" x="64" y="155" text-anchor="end">m</text>
+<text class="sub" x="64" y="189" text-anchor="end">v</text>
+<text class="cellt" x="159.0" y="48" text-anchor="middle">张量 0：从第 0 个起，5 个</text>
+<rect x="74" y="58" width="34" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="91.0" y="74.96" text-anchor="middle">0</text>
+<rect x="108" y="58" width="34" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="125.0" y="74.96" text-anchor="middle">1</text>
+<rect x="142" y="58" width="34" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="159.0" y="74.96" text-anchor="middle">2</text>
+<rect x="176" y="58" width="34" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="193.0" y="74.96" text-anchor="middle">3</text>
+<rect x="210" y="58" width="34" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="227.0" y="74.96" text-anchor="middle">4</text>
+<rect x="74" y="104" width="170" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="159.0" y="120.96" text-anchor="middle">第 0–4 个</text>
+<rect x="74" y="138" width="170" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="159.0" y="154.96" text-anchor="middle">第 0–4 个</text>
+<rect x="74" y="172" width="170" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="159.0" y="188.96" text-anchor="middle">第 0–4 个</text>
+<text class="cellt" x="414.0" y="48" text-anchor="middle">张量 1：从第 5 个起，10 个</text>
+<rect x="244" y="58" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="261.0" y="74.96" text-anchor="middle">5</text>
+<rect x="278" y="58" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="295.0" y="74.96" text-anchor="middle">6</text>
+<rect x="312" y="58" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="329.0" y="74.96" text-anchor="middle">7</text>
+<rect x="346" y="58" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="363.0" y="74.96" text-anchor="middle">8</text>
+<rect x="380" y="58" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="397.0" y="74.96" text-anchor="middle">9</text>
+<rect x="414" y="58" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="431.0" y="74.96" text-anchor="middle">10</text>
+<rect x="448" y="58" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="465.0" y="74.96" text-anchor="middle">11</text>
+<rect x="482" y="58" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="499.0" y="74.96" text-anchor="middle">12</text>
+<rect x="516" y="58" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="533.0" y="74.96" text-anchor="middle">13</text>
+<rect x="550" y="58" width="34" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="567.0" y="74.96" text-anchor="middle">14</text>
+<rect x="244" y="104" width="340" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="414.0" y="120.96" text-anchor="middle">第 5–14 个</text>
+<rect x="244" y="138" width="340" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="414.0" y="154.96" text-anchor="middle">第 5–14 个</text>
+<rect x="244" y="172" width="340" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="414.0" y="188.96" text-anchor="middle">第 5–14 个</text>
+<text class="cellt" x="635.0" y="48" text-anchor="middle">张量 2：从第 15 个起，3 个</text>
+<rect x="584" y="58" width="34" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="601.0" y="74.96" text-anchor="middle">15</text>
+<rect x="618" y="58" width="34" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="635.0" y="74.96" text-anchor="middle">16</text>
+<rect x="652" y="58" width="34" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="669.0" y="74.96" text-anchor="middle">17</text>
+<rect x="584" y="104" width="102" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="635.0" y="120.96" text-anchor="middle">第 15–17 个</text>
+<rect x="584" y="138" width="102" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="635.0" y="154.96" text-anchor="middle">第 15–17 个</text>
+<rect x="584" y="172" width="102" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="635.0" y="188.96" text-anchor="middle">第 15–17 个</text>
+<text class="cellt" x="12" y="224">四条内存的排法完全一样，kernel 只要一个地址加一个总数 18，一次启动就能更新全部</text>
+<text class="cellt" x="12" y="244">模型里的参数还在，只是各自指着这条内存上的一段</text>
+</svg>

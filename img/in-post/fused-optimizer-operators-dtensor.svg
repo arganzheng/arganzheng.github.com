@@ -64,5 +64,5 @@
 <text class="cellt" x="624" y="104">同一个 kernel</text>
 <text class="cellt" x="624" y="124">只更新第 2、3 个</text>
 <text class="cellt g" x="624" y="146">不用通信</text>
-<text class="cellt" x="12" y="216">每个数只看自己的 p、g、m、v，所以切开来算和合起来算一样。这叫「逐元素」的分片策略，自己写的算子要向 DTensor 登记</text>
+<text class="cellt" x="12" y="216">每个数只看自己的 p、g、m、v，所以切开来算和合起来算一样。自己写的算子要把这条规则注册给 DTensor</text>
 </svg>

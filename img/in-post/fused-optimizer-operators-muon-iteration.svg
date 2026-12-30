@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 202" width="760" height="202" role="img" aria-labelledby="t d">
+<title id="t">Newton–Schulz 的一次迭代：三次矩阵乘</title>
+<desc id="d">X 乘自己的转置得 2×2 的 S；T = bS + cS²；新 X = aX + TX，左上角由 0.787 变成 0.534。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="202" fill="#fff" />
+<text class="title" x="12" y="22">一次迭代是三次矩阵乘：X 从左边进，右边出</text>
+<text class="sub" x="20" y="50">X（除过 5.08 的 G）</text>
+<rect x="20" y="58" width="50" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="45.0" y="74.96" text-anchor="middle">0.787</text>
+<rect x="70" y="58" width="50" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="95.0" y="74.96" text-anchor="middle">0.393</text>
+<rect x="120" y="58" width="50" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="145.0" y="74.96" text-anchor="middle">0.197</text>
+<rect x="20" y="84" width="50" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="45.0" y="100.96" text-anchor="middle">0.393</text>
+<rect x="70" y="84" width="50" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="95.0" y="100.96" text-anchor="middle">0.118</text>
+<rect x="120" y="84" width="50" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="145.0" y="100.96" text-anchor="middle">0.138</text>
+<path class="arr" d="M172,84 L222,84" marker-end="url(#ar)" />
+<text class="cellt" x="197" y="78" text-anchor="middle">①</text>
+<text class="sub" x="224" y="50">S = X 乘 X 的转置</text>
+<rect x="224" y="58" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="251.0" y="74.96" text-anchor="middle">0.812</text>
+<rect x="278" y="58" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="305.0" y="74.96" text-anchor="middle">0.383</text>
+<rect x="224" y="84" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="251.0" y="100.96" text-anchor="middle">0.383</text>
+<rect x="278" y="84" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="305.0" y="100.96" text-anchor="middle">0.188</text>
+<path class="arr" d="M334,84 L384,84" marker-end="url(#ar)" />
+<text class="cellt" x="359" y="78" text-anchor="middle">②</text>
+<text class="sub" x="386" y="50">T = b × S + c × S × S</text>
+<rect x="386" y="58" width="54" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="413.0" y="74.96" text-anchor="middle">−2.24</text>
+<rect x="440" y="58" width="54" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="467.0" y="74.96" text-anchor="middle">−1.05</text>
+<rect x="386" y="84" width="54" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="413.0" y="100.96" text-anchor="middle">−1.05</text>
+<rect x="440" y="84" width="54" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="467.0" y="100.96" text-anchor="middle">−0.53</text>
+<path class="arr" d="M496,84 L546,84" marker-end="url(#ar)" />
+<text class="cellt" x="521" y="78" text-anchor="middle">③</text>
+<text class="sub" x="548" y="50">新 X = a × X + T × X</text>
+<rect x="548" y="58" width="50" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="573.0" y="74.96" text-anchor="middle">0.534</text>
+<rect x="598" y="58" width="50" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="623.0" y="74.96" text-anchor="middle">0.350</text>
+<rect x="648" y="58" width="50" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="673.0" y="74.96" text-anchor="middle">0.092</text>
+<rect x="548" y="84" width="50" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="573.0" y="100.96" text-anchor="middle">0.321</text>
+<rect x="598" y="84" width="50" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="623.0" y="100.96" text-anchor="middle">−0.069</text>
+<rect x="648" y="84" width="50" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="673.0" y="100.96" text-anchor="middle">0.195</text>
+<text class="note" x="224" y="132">2 × 2：只和短的一边有关</text>
+<text class="note" x="386" y="132">2 × 2</text>
+<text class="note" x="548" y="132">和 X 一样大</text>
+<text class="cellt" x="12" y="166">a = 3.4445，b = −4.7750，c = 2.0315。看左上角：3.4445 × 0.787 + (−2.24 × 0.787 − 1.05 × 0.393) = 0.534</text>
+<text class="cellt g" x="12" y="186">每个新的数都要用到整行整列。AdamW 的一个数只用自己的 p、g、m、v，这是两者最大的差别</text>
+</svg>

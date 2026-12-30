@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 252" width="760" height="252" role="img" aria-labelledby="t d">
+<title id="t">参数按列切在两张卡上时怎样算 Muon</title>
+<desc id="d">两张卡各算自己的 gram 矩阵再相加，得到与整个矩阵相同的 [[0.812,0.383],[0.383,0.188]]；不通信时结果最大差 0.66。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="252" fill="#fff" />
+<text class="title" x="12" y="22">矩阵按列切在两张卡上：只要把小小的 S 加起来，就和不切时一样</text>
+<text class="sub" x="12" y="82">卡 0</text>
+<text class="cellt" x="60" y="52">自己那几列 X</text>
+<rect x="60" y="58" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="87.0" y="74.96" text-anchor="middle">0.787</text>
+<rect x="114" y="58" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="141.0" y="74.96" text-anchor="middle">0.393</text>
+<rect x="60" y="84" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="87.0" y="100.96" text-anchor="middle">0.393</text>
+<rect x="114" y="84" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="141.0" y="100.96" text-anchor="middle">0.118</text>
+<path class="arr" d="M168,84 L260,84" marker-end="url(#ar)" />
+<text class="cellt" x="262" y="52">自己的 S</text>
+<rect x="262" y="58" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="289.0" y="74.96" text-anchor="middle">0.774</text>
+<rect x="316" y="58" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="343.0" y="74.96" text-anchor="middle">0.356</text>
+<rect x="262" y="84" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="289.0" y="100.96" text-anchor="middle">0.356</text>
+<rect x="316" y="84" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="343.0" y="100.96" text-anchor="middle">0.169</text>
+<path class="arr" d="M370,84 L448,124" marker-end="url(#ar)" />
+<text class="sub" x="12" y="166">卡 1</text>
+<text class="cellt" x="60" y="136">自己那几列 X</text>
+<rect x="60" y="142" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="87.0" y="158.96" text-anchor="middle">0.197</text>
+<rect x="60" y="168" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="87.0" y="184.96" text-anchor="middle">0.138</text>
+<path class="arr" d="M114,168 L260,168" marker-end="url(#ar)" />
+<text class="cellt" x="262" y="136">自己的 S</text>
+<rect x="262" y="142" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="289.0" y="158.96" text-anchor="middle">0.039</text>
+<rect x="316" y="142" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="343.0" y="158.96" text-anchor="middle">0.027</text>
+<rect x="262" y="168" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="289.0" y="184.96" text-anchor="middle">0.027</text>
+<rect x="316" y="168" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="343.0" y="184.96" text-anchor="middle">0.019</text>
+<path class="arr" d="M370,168 L448,124" marker-end="url(#ar)" />
+<text class="sub" x="450" y="84">两张卡相加（通信 4 个数）</text>
+<rect x="450" y="98" width="54" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="477.0" y="114.96" text-anchor="middle">0.812</text>
+<rect x="504" y="98" width="54" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="531.0" y="114.96" text-anchor="middle">0.383</text>
+<rect x="450" y="124" width="54" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="477.0" y="140.96" text-anchor="middle">0.383</text>
+<rect x="504" y="124" width="54" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="531.0" y="140.96" text-anchor="middle">0.188</text>
+<text class="cellt g" x="570" y="120">和不切时的 S 相同</text>
+<text class="cellt" x="570" y="140">后两步各卡拿自己的 X 去乘</text>
+<text class="cellt r" x="12" y="236">各卡只管自己那片、不通信：结果和整个算的最大差 0.66，等于换了一条更新规则</text>
+</svg>

@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 222" width="760" height="222" role="img" aria-labelledby="t d">
+<title id="t">五次迭代里各方向的奇异值</title>
+<desc id="d">0.997 依次变成 0.703、1.111、0.718、1.094、0.700；0.076 依次变成 0.260、0.814、0.955、0.744、1.059；0.001 五次后是 0.471。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="222" fill="#fff" />
+<text class="title" x="12" y="22">五次迭代里，两个方向的大小怎样变</text>
+<text class="tick" x="251.0" y="48" text-anchor="middle">除过之后</text>
+<text class="tick" x="333.0" y="48" text-anchor="middle">第 1 次</text>
+<text class="tick" x="415.0" y="48" text-anchor="middle">第 2 次</text>
+<text class="tick" x="497.0" y="48" text-anchor="middle">第 3 次</text>
+<text class="tick" x="579.0" y="48" text-anchor="middle">第 4 次</text>
+<text class="tick" x="661.0" y="48" text-anchor="middle">第 5 次</text>
+<text class="cellt" x="200" y="73" text-anchor="end">强的方向</text>
+<rect x="210" y="56" width="82" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="251.0" y="72.96" text-anchor="middle">0.997</text>
+<rect x="292" y="56" width="82" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="333.0" y="72.96" text-anchor="middle">0.703</text>
+<rect x="374" y="56" width="82" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="415.0" y="72.96" text-anchor="middle">1.111</text>
+<rect x="456" y="56" width="82" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="497.0" y="72.96" text-anchor="middle">0.718</text>
+<rect x="538" y="56" width="82" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="579.0" y="72.96" text-anchor="middle">1.094</text>
+<rect x="620" y="56" width="82" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="661.0" y="72.96" text-anchor="middle">0.700</text>
+<text class="cellt" x="200" y="107" text-anchor="end">弱的方向</text>
+<rect x="210" y="90" width="82" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="251.0" y="106.96" text-anchor="middle">0.076</text>
+<rect x="292" y="90" width="82" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="333.0" y="106.96" text-anchor="middle">0.260</text>
+<rect x="374" y="90" width="82" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="415.0" y="106.96" text-anchor="middle">0.814</text>
+<rect x="456" y="90" width="82" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="497.0" y="106.96" text-anchor="middle">0.955</text>
+<rect x="538" y="90" width="82" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="579.0" y="106.96" text-anchor="middle">0.744</text>
+<rect x="620" y="90" width="82" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="661.0" y="106.96" text-anchor="middle">1.059</text>
+<text class="cellt" x="200" y="149" text-anchor="end">再弱 76 倍的方向</text>
+<rect x="210" y="132" width="82" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="251.0" y="148.96" text-anchor="middle">0.001</text>
+<rect x="292" y="132" width="82" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="333.0" y="148.96" text-anchor="middle">0.003</text>
+<rect x="374" y="132" width="82" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="415.0" y="148.96" text-anchor="middle">0.012</text>
+<rect x="456" y="132" width="82" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="497.0" y="148.96" text-anchor="middle">0.041</text>
+<rect x="538" y="132" width="82" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="579.0" y="148.96" text-anchor="middle">0.140</text>
+<rect x="620" y="132" width="82" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="661.0" y="148.96" text-anchor="middle">0.471</text>
+<text class="cellt" x="12" y="186">小的数每次约乘 3.4，很快追上来；到了 1 附近就在 0.7 到 1.1 之间来回跳，不会正好停在 1</text>
+<text class="cellt" x="12" y="206">太弱的方向 5 次还追不上。要不要管它，看需不需要：多迭代几次就行，代价是每次再做三次矩阵乘</text>
+</svg>

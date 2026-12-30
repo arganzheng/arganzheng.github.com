@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 284" width="760" height="284" role="img" aria-labelledby="t d">
+<title id="t">AdamW 与 Muon 对同一个梯度矩阵的第一步</title>
+<desc id="d">梯度的两个奇异值 5.07 与 0.387 差 13 倍；AdamW 逐元素归一化得到全 1；Muon 把它们变成 0.70 与 1.06。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="284" fill="#fff" />
+<text class="title" x="12" y="22">同一个 2 × 3 的梯度，AdamW 和 Muon 第一步各往哪走</text>
+<text class="sub" x="20" y="50">梯度 G</text>
+<rect x="20" y="58" width="52" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="46.0" y="74.96" text-anchor="middle">4</text>
+<rect x="72" y="58" width="52" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="98.0" y="74.96" text-anchor="middle">2</text>
+<rect x="124" y="58" width="52" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="150.0" y="74.96" text-anchor="middle">1</text>
+<rect x="20" y="84" width="52" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="46.0" y="100.96" text-anchor="middle">2</text>
+<rect x="72" y="84" width="52" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="98.0" y="100.96" text-anchor="middle">0.6</text>
+<rect x="124" y="84" width="52" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="150.0" y="100.96" text-anchor="middle">0.7</text>
+<text class="cellt" x="20" y="134">它有两个方向，一强一弱：</text>
+<rect x="20" y="144" width="150" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="95.0" y="159.96" text-anchor="middle">强：5.07</text>
+<rect x="20" y="172" width="12" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="40" y="189">弱：0.387</text>
+<text class="cellt r" x="20" y="218">差 13 倍</text>
+<path class="arr" d="M178,84 L270,84" marker-end="url(#ar)" />
+<text class="tick" x="224" y="78" text-anchor="middle">AdamW</text>
+<text class="sub" x="272" y="50">每个数各除以自己的大小</text>
+<rect x="272" y="58" width="52" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="298.0" y="74.96" text-anchor="middle">1</text>
+<rect x="324" y="58" width="52" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="350.0" y="74.96" text-anchor="middle">1</text>
+<rect x="376" y="58" width="52" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="402.0" y="74.96" text-anchor="middle">1</text>
+<rect x="272" y="84" width="52" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="298.0" y="100.96" text-anchor="middle">1</text>
+<rect x="324" y="84" width="52" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="350.0" y="100.96" text-anchor="middle">1</text>
+<rect x="376" y="84" width="52" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="402.0" y="100.96" text-anchor="middle">1</text>
+<text class="cellt" x="272" y="134">第一步只剩正负号</text>
+<text class="cellt" x="272" y="156">只看单个数，不知道有「方向」</text>
+<path class="arr" d="M178,98 L200,98 L200,238 L514,238 L514,84 L536,84" marker-end="url(#ar)" />
+<text class="tick" x="360" y="232" text-anchor="middle">Muon</text>
+<text class="sub" x="538" y="50">把两个方向拉到差不多大</text>
+<rect x="538" y="58" width="52" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="564.0" y="74.96" text-anchor="middle">0.45</text>
+<rect x="590" y="58" width="52" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="616.0" y="74.96" text-anchor="middle">0.63</text>
+<rect x="642" y="58" width="52" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="668.0" y="74.96" text-anchor="middle">−0.09</text>
+<rect x="538" y="84" width="52" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="564.0" y="100.96" text-anchor="middle">0.49</text>
+<rect x="590" y="84" width="52" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="616.0" y="100.96" text-anchor="middle">−0.66</text>
+<rect x="642" y="84" width="52" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="668.0" y="100.96" text-anchor="middle">0.58</text>
+<text class="cellt" x="538" y="134">强弱变成：</text>
+<rect x="538" y="144" width="99" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="587.5" y="159.96" text-anchor="middle">0.70</text>
+<rect x="538" y="172" width="150" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="613.0" y="187.96" text-anchor="middle">1.06</text>
+<text class="cellt g" x="538" y="218">差 1.5 倍</text>
+<text class="cellt" x="12" y="268">方向的强弱用奇异值量：条的长度就是奇异值的大小（左右两边各按自己最大的那个画）</text>
+</svg>

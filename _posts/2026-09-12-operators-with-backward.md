@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-development
-title: "算子开发（11）：带反向的算子"
+title: "算子开发（14）：带反向的算子"
 subtitle: "Operators with a Backward: Derivative Rules, Saved Tensors and Recomputation"
 tags: [Operator, Kernel, PyTorch, Autograd, Training, AI-Infra]
 catalog: true
@@ -16,13 +16,11 @@ updated: 2026-12-29
 
 > **把一个只有前向的 RMSNorm 变成能训练的算子，要多交哪几样东西？[^q0] 反向有哪几种写法，各在什么时候选？[^q1]**
 
-> **多三样：一个反向；一份从前向留到反向的数据；还有「能原样再算一遍」。反向写错了，`gradcheck` 一查就知道；后两样出了错，程序不报，只是显存不够，或者梯度悄悄变错。**
-
-读完本文，应该能给一个算子写出反向，用 CPU 验证，再写成 GPU kernel；能算出它为反向占多少显存，知道有哪几种省法；也能判断一段前向能不能放心地重算。
+读完本文，应该能给一个算子写出反向，用 CPU 验证，再写成 GPU kernel；能算出它为反向占多少显存，知道有哪几种省法；能判断一段前向能不能放心地重算；还能把它换进 torchtitan 或 Megatron-LM 的一个模型里，并确认真的换上了。
 
 ## 一、总览
 
-本文按**把一个推理算子改成训练算子的先后**组织：先弄清反向算什么，再自己写一遍，写成 GPU kernel，然后看 PyTorch、Megatron-LM 和 Transformer Engine 是怎么写的；最后讲反向带来的两笔代价：占显存，或者重算。
+本文按**把一个推理算子改成训练算子的先后**组织：先弄清反向算什么，再自己写一遍，写成 GPU kernel，然后看 PyTorch、Megatron-LM 和 Transformer Engine 是怎么写的；再讲反向带来的两笔代价：占显存，或者重算；最后把它测好，换进一个训练框架的模型层。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -36,22 +34,27 @@ flowchart TB
     end
     subgraph GB["反向怎么写（第四至六章）"]
         direction TB
-        C4["<b>自己写反向（第四章）</b><br/>• autograd.Function<br/>• gradcheck<br/>• 登记成一个算子"]
+        C4["<b>自己写反向（第四章）</b><br/>• autograd.Function<br/>• gradcheck<br/>• 注册成一个算子"]
         C5["<b>GPU 上的反向 kernel（第五章）</b><br/>• 跨行相加的难点<br/>• 分两步加"]
-        C6["<b>现有的写法（第六章）</b><br/>• derivatives.yaml<br/>• Megatron-LM、TE<br/>• 什么时候选哪种"]
+        C6["<b>现有的写法（第六章）</b><br/>• derivatives.yaml<br/>• Megatron-LM、TE<br/>• 什么时候选哪种<br/>• 框架里怎样选实现"]
         C4 -- "合成一个 kernel" --> C5
         C5 -- "别人是怎么写的" --> C6
     end
     subgraph GC["两笔代价（第七、八章）"]
         direction TB
-        C7["<b>为反向保存的张量（第七章）</b><br/>• 原地修改会被发现<br/>• 三种省法"]
+        C7["<b>为反向保存的张量（第七章）</b><br/>• 原地修改会被发现<br/>• 三种省法<br/>• 挂上 LoRA 多存一份输入"]
         C8["<b>重计算（第八章）</b><br/>• 不存，用时再算<br/>• 两遍必须一样"]
         C7 -- "干脆不存" --> C8
     end
-    C9["<b>测试与接进训练框架（第九章）</b><br/>• 三类检查<br/>• 和推理算子各交什么"]
+    subgraph GD["验过再换进模型（第九、十章）"]
+        direction TB
+        C9["<b>测试（第九章）</b><br/>• 公式、注册、数值、重计算四类检查<br/>• 开了编译会怎样"]
+        C10["<b>接进训练框架（第十章）</b><br/>• 参数不动，只换 forward<br/>• torchtitan 用 override<br/>• Megatron-LM 用 spec<br/>• 确认真的换上了"]
+        C9 -- "测过了，换进模型" --> C10
+    end
     GA -- "自己来写" --> GB
     GB -- "一层的代价乘 32 层" --> GC
-    GC -- "怎样确认没写错" --> C9
+    GC -- "怎样确认没写错" --> GD
     classDef a fill:#e3f2fd,stroke:#1565c0
     classDef b fill:#fff3e0,stroke:#b45309
     classDef c fill:#e8f5e9,stroke:#2e7d32
@@ -59,7 +62,7 @@ flowchart TB
     class C2,C3 a
     class C4,C5,C6 b
     class C7,C8 c
-    class C9 d
+    class C9,C10 d
 ```
 
 **说明**：
@@ -68,24 +71,26 @@ flowchart TB
 - **反向是什么 ② 怎样串起来**：前向时记下谁是谁算的，反向时倒着走（[第三章](#三pytorch-怎样把反向串起来)）。
 - **反向怎么写 ① 自己写**：先在 CPU 上写对（[第四章](#四自己写反向)）。
 - **反向怎么写 ② 写成 kernel**：前向没有的一个难点（[第五章](#五gpu-上的反向-kernel)）。
-- **反向怎么写 ③ 现有的写法**：五种写法，各在什么时候选（[第六章](#六现有的几种写法)）。
-- **代价 ① 保存**：存多少、怎样省（[第七章](#七为反向保存的张量)）。
+- **反向怎么写 ③ 现有的写法**：五种写法，各在什么时候选，Megatron-LM 又怎样在几种实现里挑（[第六章](#六现有的几种写法)）。
+- **代价 ① 保存**：存多少、怎样省，挂上 LoRA 后为什么又多一份（[第七章](#七为反向保存的张量)）。
 - **代价 ② 重算**：不存就要再算一遍，算子要满足什么（[第八章](#八重计算不存用时再算)）。
-- **测试**：三类检查各查什么（[第九章](#九测试与接进训练框架)）。
+- **换进模型 ① 测试**：四类检查各查什么（[第九章](#九测试)）。
+- **换进模型 ② 接进框架**：把写好的 RMSNorm 换进一个模型层，从注册到确认选中（[第十章](#十接进训练框架)）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 反向算什么 | 前向和反向各读写什么<br/>对 x 的梯度有两份<br/>weight 的梯度跨行相加<br/>不用公式核对<br/>SwiGLU |
 | 三 | PyTorch 怎样串起来 | 前向时建图<br/>梯度往回走<br/>保存的张量活多久 |
-| 四 | 自己写反向 | 靠自动求导<br/>`autograd.Function`<br/>各存多少<br/>`gradcheck`<br/>登记成一个算子 |
+| 四 | 自己写反向 | 靠自动求导<br/>`autograd.Function`<br/>各存多少<br/>`gradcheck`<br/>注册成一个算子 |
 | 五 | GPU 上的反向 kernel | 前向 kernel<br/>跨行相加的难点<br/>分两步加<br/>接成算子 |
-| 六 | 现有的几种写法 | `derivatives.yaml`<br/>Megatron-LM 的 SwiGLU<br/>Transformer Engine 的 RMSNorm<br/>什么时候选哪种 |
-| 七 | 为反向保存的张量 | 存的是同一块内存<br/>SwiGLU 存多少<br/>存低精度<br/>搬到 CPU<br/>几种省法的账 |
+| 六 | 现有的几种写法 | `derivatives.yaml`<br/>Megatron-LM 的 SwiGLU<br/>Transformer Engine 的 RMSNorm<br/>什么时候选哪种<br/>Megatron-LM 怎样选实现 |
+| 七 | 为反向保存的张量 | 存的是同一块内存<br/>SwiGLU 存多少<br/>存低精度<br/>搬到 CPU<br/>几种省法的账<br/>挂上 LoRA 多存什么 |
 | 八 | 重计算 | 用时再算<br/>随机数要恢复<br/>三条要求<br/>PyTorch 的实现<br/>Megatron-LM 与 TE 补的两样 |
-| 九 | 测试与接进训练框架 | 三类检查<br/>`gradcheck` 怎样用<br/>`opcheck`<br/>和编译的关系<br/>Megatron-LM 怎样选<br/>和推理算子的对照 |
-| 十 | 本文小结 |  |
-| 十一 | 自测 | 8 道题 |
-| 十二 | 附录 | 几张接口与参数表 |
+| 九 | 测试 | 四类检查<br/>`gradcheck` 怎样用<br/>`opcheck`<br/>和编译的关系 |
+| 十 | 接进训练框架 | 换的时候什么不能动<br/>在小模型里换一遍<br/>torchtitan 的 override<br/>Megatron-LM 的 spec<br/>确认换上了<br/>和推理算子的对照 |
+| 十一 | 本文小结 |  |
+| 十二 | 自测 | 10 道题 |
+| 十三 | 附录 | 几张接口与参数表<br/>LoRA 的摆法与融合 |
 
 表：本文的章节安排
 
@@ -113,7 +118,13 @@ flowchart TB
 
 ![对 x 的梯度由两份相减得到](/img/in-post/operators-with-backward-two-paths.svg)
 
-写成公式：
+第二份里 `r` 随 `x[k]` 变多少，分三步得到。记 $$m$$ 是这一行平方的均值（加上 eps）：
+
+1. `x[k]` 变大一点，均值变多少：$$\partial m / \partial x_k = 2 x_k / n$$；
+2. $$r = m^{-1/2}$$，均值变大一点，`r` 变多少：$$\partial r / \partial m = -\tfrac{1}{2} m^{-3/2} = -\tfrac{1}{2} r^3$$；
+3. 两步相乘：$$\partial r / \partial x_k = -r^3 x_k / n$$。负号就是「`x[k]` 变大，`r` 变小」。
+
+而 `r` 变一点，每个 `y[i]` 变 $$x_i w_i$$，乘上 `g[i]` 加起来就是对损失的影响。两份合在一起：
 
 $$\frac{\partial L}{\partial x_k} = \underbrace{g_k \, w_k \, r}_{\text{直接的一份}} \; - \; \underbrace{\frac{r^3}{n} \, x_k \sum_{i} g_i \, w_i \, x_i}_{\text{经过 } r \text{ 的一份}}$$
 
@@ -211,13 +222,21 @@ y = x * r * weight
 
 ![梯度沿 RMSNorm 的图从 y 走回 x](/img/in-post/operators-with-backward-graph-walk.svg)
 
-两份给 `x` 的梯度，正好就是第二章的「直接的一份」和「经过 r 的一份」。
+从上往下，每一步只用到上一步的结果和这个节点自己存的张量：
+
+1. **第二次乘法**：`g` 乘 `w`，得 `[1, 0, −1.7, 2]`，传给 `u`；`g` 乘 `u` 是对 `weight` 的梯度，到头了；
+2. **第一次乘法**：传来的 `[1, 0, −1.7, 2]` 乘 `r`，得到给 `x` 的第一份；它再乘 `x` 加起来，1 + 0 − 5.1 + 8 = 3.9，传给 `r`；
+3. **开方取倒数**：−0.5 × 3.9 × 0.365³ = −0.095；
+4. **求均值**：4 个数平分，每个位置拿到 −0.095 ÷ 4 = −0.024；
+5. **平方**：乘 `2x`，得 `[−0.047, −0.095, −0.142, −0.190]`，这是给 `x` 的第二份。
+
+两份加起来就是对 `x` 的梯度。第一份是第二章的「直接的一份」，第二份是「经过 `r` 的一份」，负号已经带在里面。
 
 ### 3. 保存的张量活到什么时候
 
 ![四层模型里保存的张量在各时刻还剩几份](/img/in-post/operators-with-backward-alive.svg)
 
-节点保存的张量，要等反向走到这个节点、用完，才释放。所以算显存要看**一层存多少，再乘层数**。释放之后再反向一次会报错；确实要走两次，就传 `retain_graph=True`。
+节点保存的张量，要等反向走到这个节点、用完，才释放。所以算显存要看**一层存多少，再乘层数**。Llama 3 8B 每层有两个 RMSNorm，每个用自带运算写都多存一份 `u`。释放之后再反向一次会报错；确实要走两次，就传 `retain_graph=True`。
 
 自动求导的更多细节见[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)。
 
@@ -280,6 +299,11 @@ class RMSNormFn(torch.autograd.Function):
 
 这些数是从图上读出来的：从 `y.grad_fn` 出发走遍整张图，把每个节点保存的张量列出来，同一块内存只算一次。
 
+输出里的数和第三章的图对不上，是因为例子换了：
+
+- **节点**：图里只画了 6 个运算节点，这里的 8 个还包括两个 `AccumulateGrad`，一个给 `x`，一个给 `weight`；
+- **字节数**：图里的输入是 4 个 float64，这里是 8 行 16 列的 float32。
+
 ```text title="rmsnorm_backward.py 在 PyTorch 2.2.2 CPU 上的输出（节选）"
 == (a) 原语版
   MulBackward0         _saved_other       (16,)        64 B
@@ -323,7 +347,7 @@ gradcheck (b)： True
 
 如果漏写了「经过 `r` 的一份」，前向完全正常，训练也照样跑，只是损失降得慢，很难从曲线上看出来。`gradcheck` 会直接报 `Jacobian mismatch`，并打印两边的数。
 
-### 5. 登记成 PyTorch 的一个算子
+### 5. 注册成 PyTorch 的一个算子
 
 `autograd.Function` 只是一段 Python，编译器和导出工具不认识它。要让它们把这个算子当成一个整体，用 `torch.library.custom_op`：
 
@@ -397,11 +421,16 @@ opcheck test_faketensor: SUCCESS
 opcheck test_aot_dispatch_dynamic: SUCCESS
 ```
 
-`opcheck` 查的是登记得对不对，第九章再讲。
+`opcheck` 查的是注册得对不对，第九章再讲。
 
 ## 五、GPU 上的反向 kernel
 
 上一章的 `backward` 里还是好几个小运算，每个都要把数据读一遍、写一遍。这一章把前向、反向各写成**一个** Triton kernel。
+
+kernel 里有两个新名字：
+
+- `RSTD` 就是前面的 `r`，每行一个数。TE 和 PyTorch 的源码也叫它 rstd；
+- `ACC` 是中间累加用的类型。输入是 bf16 或 float32 时取 float32，输入是 float64 时取 float64。
 
 ### 1. 前向：一个 program 算一行
 
@@ -479,15 +508,56 @@ def rms_bwd_kernel(DY, X, W, RSTD, DX, DW_PART, stride, M, N, ROWS_PER_PROG,
 - [几行都加完，写进自己那一行](#tb-part)，这是第一步。第二步在外面，一句 `dw_part.sum(0)`；
 - [`ATOMIC` 那个分支](#tb-atomic)是原子加的写法，只用来对照。
 
-别人也是这样做的。TE 的反向 kernel 每个线程块写一行部分和，再由第二个 kernel 按列加起来。Triton 自带的 LayerNorm 教程用的是另一种：几个 program 共用一份部分和，靠加锁排队，这样先后还是不定。
+> [!NOTE] TE 和 Triton 教程怎样处理跨行相加
+>
+> - **Transformer Engine**：和这里一样。反向 kernel 的每个线程块写一行部分和，再由第二个 kernel 按列加起来；
+> - **Triton 自带的 LayerNorm 教程**：几个 program 共用一份部分和，靠加锁排队，所以先后还是不定。
 
 「每次结果一样」只说同一张卡、同样的输入。换一张 SM 数不同的卡，每个 program 分到的行数变了，最后几位还是可能不同。
 
 ### 4. 接成一个算子
 
-照第四章的 `custom_op` 写，函数体换成启动 kernel：
+照第四章的 `custom_op` 写，函数体换成启动 kernel。先是前向：
 
-```python title="triton_rmsnorm_fwd_bwd.py：反向算子与登记（节选）"
+```python title="triton_rmsnorm_fwd_bwd.py：前向算子（节选）"
+# !ref tw-acc +1
+def _acc(dtype):
+    return (tl.float64, torch.float64) if dtype == torch.float64 else (tl.float32, torch.float32)
+
+
+@torch.library.custom_op("lab::rms_norm_triton", mutates_args=())
+def rms_norm_triton_op(x: Tensor, weight: Tensor, eps: float) -> tuple[Tensor, Tensor]:
+    N = x.shape[-1]
+    # !ref tw-flat
+    x2 = x.reshape(-1, N).contiguous()
+    M = x2.shape[0]
+    y = torch.empty_like(x2)
+    rstd = torch.empty(M, dtype=_acc(x.dtype)[1], device=x.device)
+    # !ref tw-launch +1
+    rms_fwd_kernel[(M,)](x2, weight, y, rstd, N, N, eps,
+                         BLOCK_N=triton.next_power_of_2(N), ACC=_acc(x.dtype)[0])
+    # !ref tw-ret
+    return y.view(x.shape), rstd.view(*x.shape[:-1], 1)
+
+
+@rms_norm_triton_op.register_fake
+def _(x, weight, eps):
+    return x.new_empty(x.shape), x.new_empty(*x.shape[:-1], 1, dtype=_acc(x.dtype)[1])
+
+
+def rms_norm_triton(x, weight, eps=1e-5):
+    y, _ = rms_norm_triton_op(x, weight, eps)
+    return y
+```
+
+- [把前面的维都摊平](#tw-flat)，kernel 只认「M 行、每行 N 个数」；
+- [M 行就启动 M 个 program](#tw-launch)。两个 N，一个是相邻两行隔多少个数，一个是一行多少个数，摊平之后相等；
+- [`rstd` 按累加类型存](#tw-acc)：输入是 bf16，它也是 float32，反向用它时不会先丢一截精度；
+- [`rstd` 当第二个输出交出来](#tw-ret)，和第四章的 `r` 是同一个道理。
+
+再是反向：
+
+```python title="triton_rmsnorm_fwd_bwd.py：反向算子与注册（节选）"
 @torch.library.custom_op("lab::rms_norm_triton_bwd", mutates_args=())
 def rms_norm_triton_bwd(dy: Tensor, x: Tensor, weight: Tensor, rstd: Tensor,
                         num_programs: int, atomic: bool = False) -> tuple[Tensor, Tensor]:
@@ -506,6 +576,13 @@ def rms_norm_triton_bwd(dy: Tensor, x: Tensor, weight: Tensor, rstd: Tensor,
     return dx.view(x.shape), dw_part.sum(0).to(weight.dtype)
 
 
+# !ref to-programs +3
+def default_programs(device):
+    if device.type == "cuda":
+        return torch.cuda.get_device_properties(device).multi_processor_count
+    return 3
+
+
 def backward(ctx, grad_y, grad_rstd):
     x, weight, rstd = ctx.saved_tensors
     # !ref to-backward
@@ -519,7 +596,8 @@ rms_norm_triton_op.register_autograd(backward, setup_context=setup_context)
 - **反向自己也要做成一个算子**，在 [`backward` 里调它](#to-backward)。编译时 PyTorch 会用没有数据的假张量把 `backward` 走一遍，kernel 直接写在里面就跑不动；做成算子，编译器只看它报的形状；
 - [传回来的梯度先变成连续的](#to-dy)。`y.sum().backward()` 传回来的 `g` 是一个 1 撑开的，内存里只有一个数，kernel 按整行去读会读错；
 - [第二步相加](#to-sum)；
-- program 数在 GPU 上取 SM 数，在解释器里取 3，故意让 7 行分不匀。
+- [program 数](#to-programs)在 GPU 上取 SM 数，在解释器里取 3，故意让 7 行分不匀；
+- `setup_context` 和第四章的一样，存 `x`、`weight`、`rstd`。
 
 ```text title="triton_rmsnorm_fwd_bwd.py 在 TRITON_INTERPRET=1 下的输出（PyTorch 2.14.0 CPU、Triton 3.9.0，节选）"
 (d) Triton 版
@@ -573,8 +651,11 @@ PyTorch 自己的算子不手写节点，每个算子在 `tools/autograd/derivat
 
 - [`rsqrt`](#dy-rsqrt) 用输出表示，比用输入表示省一次开方；
 - [`mul`](#dy-mul) 对一个乘数的梯度要用另一个乘数，所以两个都存。第三章多存的 `u` 就是这样来的；
-- [`silu`](#dy-silu) 放了两个反向：平时用专门的 kernel；要对梯度再求梯度时，换成一个能继续求导的版本；
-- [以 `result:` 开头的行](#dy-fwd)是另一种求导方式用的，和反向无关。
+- [`silu`](#dy-silu) 放了两个反向：平时用专门的 kernel；要对梯度再求梯度时，换成一个能继续求导的版本。
+
+> [!NOTE] 冒号左边是 result 的行
+>
+> [这些行](#dy-fwd)写的是前向模式求导的公式：从输入往输出推「输入变一点，输出变多少」。训练用的反向不经过它，读规则时可以跳过。
 
 PyTorch 自带的 RMSNorm（`_fused_rms_norm`）也返回两个张量，第二个就是 `r`，规则里写成 `result1`：
 
@@ -600,6 +681,8 @@ PyTorch 自带的 RMSNorm（`_fused_rms_norm`）也返回两个张量，第二�
 这种写法只对进 PyTorch 主仓库的算子开放。规则里各个名字的含义见[附录](#1-derivativesyaml-里的名字)。
 
 ### 2. Megatron-LM 的 SwiGLU：`autograd.Function`
+
+#### 2.1 前向和反向各调一个 Triton kernel
 
 ```python title="megatron/core/fusions/fused_swiglu_triton.py：TritonSwiGLUFunction 与它的反向 kernel（core_v0.21.0，节选）"
 class TritonSwiGLUFunction(torch.autograd.Function):
@@ -648,19 +731,27 @@ tl.store(dx_row + n_cols + cols, d_up.to(out_ty), mask=mask)
 
 ![Megatron-LM 的 SwiGLU Triton kernel：前向和反向各读写什么](/img/in-post/operators-with-backward-swiglu-triton.svg)
 
-- [只存输入](#save)，不存 `silu(a)`；[反向时重算](#back-math)；
-- [前向调一个 kernel](#fwd-call)，反向调另一个。反向的 kernel [把 `g`、gate、up 各读一次](#tri-load)，[两半梯度直接写进同一个输出](#tri-store)；
-- 打开 `fp8_input_store` 时，[存的是 FP8 副本](#fp8-cast)，反向的 kernel 直接读它，读进来再转成 float32。存什么格式由自己定，这是 `derivatives.yaml` 做不到的；
-- 四个参数，[返回四个值](#nones)。
+- [前向调一个 kernel](#fwd-call)，反向调另一个；
+- 反向的 kernel [把 `g`、gate、up 各读一次](#tri-load)，[算出两半梯度](#back-math)，[直接写进同一个输出](#tri-store)；
+- `forward` 有四个参数，所以 `backward` [返回四个值](#nones)，后三个是开关，给 `None`。
 
 上面是一个 program 只算一行里一段的版本，一段最多 2048 个数：Llama 3 8B 的 `a` 每行 14336 个数，要 7 个 program。每行不超过 1024 个数时，换成一个 program 算几行的版本，公式一样。
 
-**什么时候走到这里**。`bias_activation_fusion` 打开后（训练脚本默认打开，`--no-bias-swiglu-fusion` 关掉），Megatron-LM 自己判断，没有单独的开关：
+#### 2.2 只存输入，还可以存成 FP8
+
+- [只存输入](#save)，不存 `silu(a)`，反向的 kernel 从 gate 重算它；
+- 打开 `fp8_input_store` 时，[存的是 FP8 副本](#fp8-cast)，反向的 kernel 直接读它，读进来再转成 float32。存什么格式由自己定，这是 `derivatives.yaml` 做不到的。
+
+#### 2.3 什么时候走到这个 kernel
+
+`bias_activation_fusion` 打开后（训练脚本默认打开，`--no-bias-swiglu-fusion` 关掉），Megatron-LM 自己判断，没有单独的开关：
 
 ```python title="megatron/core/fusions/fused_bias_swiglu.py：选 Triton kernel 的条件（core_v0.21.0，节选）"
 def _use_triton_swiglu(input, gate_clamp_scale, linear_clamp_scale) -> bool:
     return HAVE_TRITON and input.is_cuda and gate_clamp_scale is None and linear_clamp_scale is None
 ```
+
+#### 2.4 没装 Triton 时退到哪
 
 条件不满足时（最常见的是环境里没装 Triton），退到同一个文件里的 `SwiGLUFunction`。它也是 `autograd.Function`，也只存输入，但函数体是 PyTorch 的运算：
 
@@ -722,6 +813,8 @@ clear_tensor_data(rstdevs)
 
 ### 4. 什么时候选哪种
 
+#### 4.1 五种写法的差别
+
 | 写法 | 存什么 | 反向几个 kernel | 对不对由谁保证 |
 |---|---|---|---|
 | 什么都不写 | 每个运算各存各的，常有多余 | 和运算个数差不多 | PyTorch |
@@ -731,6 +824,8 @@ clear_tensor_data(rstdevs)
 | 前向反向各一个 kernel | 自己定 | 一个 | 自己，kernel 还要另测 |
 
 表：五种写反向的方式
+
+#### 4.2 从「能不能拼出来」问起
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -759,11 +854,32 @@ flowchart TB
     Q5 -- "值得" --> A5
 ```
 
+#### 4.3 三个例子
+
 **例子 1：把激活换成 `relu(x)` 的平方**。能用自带运算拼。`relu` 的反向用输出，平方的反向用输入，正好是同一个张量，只存一份。不成问题，**什么都不写**。
 
 **例子 2：Megatron-LM 的 SwiGLU**。能拼，但自动求导每层多存 224 MiB；它又不编译整个模型，还想存成 FP8。只在自己的模型里用。所以是 **`autograd.Function`**。反向要读 `g`、`a`、`b`，写两半梯度，合成一个 kernel 就不用拼接，也没有临时张量，所以 `backward` 里再放一个 **Triton kernel**。
 
 **例子 3：把推理用的 CUDA RMSNorm 拿来训练**。前向是外部 kernel，开编译时要认得它，所以是 **`custom_op`**；RMSNorm 每层两次，反向也值得写成一个 kernel。推理版把结果写进传进来的张量，`register_autograd` 不接受，要改成返回新张量，并多返回一个 `r`。第五章做的就是这个组合。
+
+### 5. Megatron-LM 怎样选实现
+
+同一个层算子，Megatron-LM 里常有几种实现：
+
+| 层算子 | 实现 | 反向是哪种写法 | 什么时候用 |
+|---|---|---|---|
+| RMSNorm | `te.pytorch.RMSNorm` | 前向反向各一个 CUDA kernel | 默认（`transformer_impl` 是 `transformer_engine`） |
+| ^^ | `torch.nn.RMSNorm` | `derivatives.yaml` | `transformer_impl` 是 `local` |
+| SwiGLU | TE 的激活算子 | `autograd.Function` | `use_te_activation_func` 打开 |
+| ^^ | `TritonSwiGLUFunction` | 前向反向各一个 Triton kernel | `bias_activation_fusion` 打开，没有 bias，装了 Triton |
+| ^^ | `SwiGLUFunction` | `autograd.Function` | 同上，但没装 Triton |
+| ^^ | `activation_func(x_glu) * x_linear` | 什么都不写 | 两个都没开 |
+
+表：Megatron-LM core_v0.21.0 里两个层算子的几种实现
+
+选择分两处：构造模型时，按 `transformer_impl` 决定整套层用 TE 的还是 PyTorch 的；前向时，按配置开关走 `if` 分支。SwiGLU 还多看一样：环境里有没有 Triton。同一份配置换个镜像，跑的可能就是另一个 kernel。
+
+算出来的 `y` 一样，存的东西却不同，所以**换实现会改变显存占用**。「同一个模型换了后端，显存不一样」，先查每个层算子用的是表里哪一行。
 
 ## 七、为反向保存的张量
 
@@ -808,7 +924,9 @@ RuntimeError: one of the variables needed for gradient computation has been modi
 
 2.9% 能不能接受，从这个数看不出来，要训练一段比损失曲线。
 
-在 CPU 上复现时要注意版本：PyTorch 2.13 之前，CPU 上超出范围的数转出来是 NaN，不是 448；GPU 上一直是 448。
+> [!NOTE] 在 CPU 上复现时超出范围的数
+>
+> PyTorch 2.13 之前，CPU 上超出 FP8 范围的数转出来是 NaN，不是 448；GPU 上一直是 448。
 
 TE 做 FP8 训练时存的也是 FP8，但会先乘一个系数，把数放大或缩小到 FP8 合适的范围，不会像这里直接变 0 或顶到头。见[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html)。
 
@@ -817,6 +935,8 @@ TE 做 FP8 训练时存的也是 FP8，但会先乘一个系数，把数放大�
 内容不变，换个地方放：前向时搬到 CPU，反向用到时再搬回来。
 
 PyTorch 提供一对钩子 `saved_tensors_hooks(pack_hook, unpack_hook)`：节点每存一个张量，先过 `pack_hook`；每取一个，过 `unpack_hook`。TE 的 CPU 卸载就建在这上面：256 × 1024 个元素以上、不是参数的才搬。
+
+![三层模型保存的张量在 GPU 与 CPU 之间的来去](/img/in-post/operators-with-backward-offload-hooks.svg)
 
 对写算子的人只有一条要求：**张量要用 `ctx.save_for_backward` 存**。直接写成 `ctx.x = x`，钩子看不到，原地修改也查不出来。
 
@@ -906,11 +1026,16 @@ y.sum().backward()
 
 | 要求 | 违反时会怎样 | 会报错吗 |
 |---|---|---|
-| 随机数从默认发生器取 | 两遍丢的位置不同，梯度对不上 | 不会 |
+| 随机数从会被恢复的发生器取 | 两遍丢的位置不同，梯度对不上 | 不会 |
 | 前向不能有「只该发生一次」的动作 | BatchNorm 的滑动平均更新两次；计数器多加一次 | 不会 |
 | 不原地修改这一段的输入 | 第二遍读到的输入已经变了 | 会，靠上一章的版本号 |
 
 表：重计算对段内算子的三条要求
+
+「会被恢复的发生器」是哪个，看重算由谁来做：
+
+- `torch.utils.checkpoint` 恢复 CPU 和当前 GPU 的默认发生器；
+- Megatron-LM 恢复的是它自己管的几套，见本章第 5 节。
 
 ### 4. PyTorch 的实现
 
@@ -929,13 +1054,23 @@ flowchart TB
     B1 --> B2 --> B3 --> B4
 ```
 
-核对时**不比数值**，所以上面的 dropout 例子不会报错。`checkpoint` 的其他参数见[附录](#3-checkpoint-的参数)。
+拿上面的 dropout 例子看这张占位表。这一段里有三次乘法，一共要存 4 个张量：
+
+![checkpoint 的占位表：前向后为空，重算时按顺序填回](/img/in-post/operators-with-backward-checkpoint-slots.svg)
+
+核对时**不比数值**，所以没恢复随机数也不会报错。`checkpoint` 的其他参数见[附录](#3-checkpoint-的参数)。
 
 ### 5. Megatron-LM 与 TE 补上的两样
 
 有两样状态 `torch.utils.checkpoint` 不认识，要框架自己恢复。
 
-**1、有名字的随机数状态。** 张量并行时，各卡切到的是不同的部分，dropout 要各丢各的；切开之外的地方，各卡又要丢得一样。所以 Megatron-LM 管着几套各有名字的随机数状态，用哪套由代码指定。它自己写了一个 `CheckpointFunction`，前向时把几套都记下，重算前都写回：
+#### 5.1 有名字的随机数状态
+
+张量并行时，各卡切到的是不同的部分，dropout 要各丢各的；切开之外的地方，各卡又要丢得一样。所以 Megatron-LM 管着三套各有名字的随机数状态，用哪套由代码指定：
+
+![Megatron-LM 两张卡上的三套随机数状态](/img/in-post/operators-with-backward-rng-tracker.svg)
+
+它自己写了一个 `CheckpointFunction`，前向时把三套都记下，重算前都写回：
 
 ```python title="megatron/core/activation_policy/recompute/checkpointing.py：CheckpointFunction（core_v0.21.0，节选）"
 class CheckpointFunction(torch.autograd.Function):
@@ -981,20 +1116,24 @@ class CheckpointFunction(torch.autograd.Function):
 
 [记下](#mg-get)和[写回](#mg-set)各一行。`autocast_context` 用同样的办法，恢复第一遍前向时的混合精度设置。对写算子的人，这就是一条规矩：在 Megatron-LM 里，随机数要从它的 tracker 取。
 
-**2、FP8 的缩放系数。** FP8 训练里，量化用的系数每步前向结束时会更新。重算发生在反向，那时系数已经是新的，直接用就和第一遍不同。TE 在第一遍存一份副本，重算前换回去，算完再换回来。所以 Megatron-LM 打开 FP8 时，改用 TE 自己的 `checkpoint`。
+#### 5.2 FP8 的缩放系数
 
-**凡是两遍前向之间会变的东西，都要有人在重算前换回去。**
+FP8 训练里，量化用的系数每步前向结束时会更新。重算发生在反向，那时系数已经是新的，直接用就和第一遍不同。TE 在第一遍存一份副本，重算前换回去，算完再换回来。所以 Megatron-LM 打开 FP8 时，改用 TE 自己的 `checkpoint`。
 
-## 九、测试与接进训练框架
+#### 5.3 一条通用的规矩
 
-### 1. 三类检查
+**凡是两遍前向之间会变的东西，都要有人在重算前换回去。** 自己写的算子带了状态，这件事就归写算子的人。
+
+## 九、测试
+
+### 1. 四类检查
 
 | 检查 | 查什么 | 查不出什么 |
 |---|---|---|
-| `gradcheck` | 反向的公式对不对 | bf16 下的数值误差，登记对不对 |
-| `opcheck` | 登记对不对，编译后结果变没变 | 公式对不对 |
-| 和参考答案比数值 | kernel 算得准不准 | 前两样 |
-| 开、关重计算比梯度 | 能不能原样再算一遍 | 前三样 |
+| `gradcheck` | 反向的公式对不对 | bf16 下的数值误差，注册对不对 |
+| `opcheck` | 注册对不对，编译后结果变没变 | 公式对不对，数值误差 |
+| 和参考答案比数值 | kernel 在 bf16、float32 下算得准不准 | 注册对不对，编译后变没变 |
+| 开、关重计算比梯度 | 能不能原样再算一遍 | 公式、注册、精度都查不出 |
 
 表：带反向的算子要做的检查
 
@@ -1009,7 +1148,7 @@ class CheckpointFunction(torch.autograd.Function):
 
 ### 3. `opcheck` 里和反向有关的两项
 
-- **`test_autograd_registration`**：反向是不是正经登记的。如果没登记，但实现里碰巧用了可求导的运算，平时梯度也对，换个设备或开了编译就变了。这一项专查它。样例输入里要有需要梯度的张量，否则没法查；
+- **`test_autograd_registration`**：反向是不是正经注册的。如果没注册，但实现里碰巧用了可求导的运算，平时梯度也对，换个设备或开了编译就变了。这一项专查它。样例输入里要有需要梯度的张量，否则没法查；
 - **`test_aot_dispatch_dynamic`**：放进编译流程跑一遍，结果和梯度都要和不编译时一致。
 
 其余两项见[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#1-模型层的比对与-opcheck)。
@@ -1031,24 +1170,217 @@ w.grad max diff   : 4.768e-07
 
 整个函数是一张图，没有断开；RMSNorm 在里面是一个节点。前向和不编译时逐位相同，反向差在 float32 的最后一两位，因为 `backward` 里的几步被融成了一个 kernel，运算次序变了。
 
-### 5. Megatron-LM 怎样选实现
+## 十、接进训练框架
 
-同一个层算子，Megatron-LM 里常有几种实现：
+到这里，自己写的 RMSNorm 还只在测试脚本里跑过。这一章把它换进一个模型，换的步骤在哪个框架里都一样：
 
-| 层算子 | 实现 | 反向是哪种写法 | 什么时候用 |
-|---|---|---|---|
-| RMSNorm | `te.pytorch.RMSNorm` | 前向反向各一个 CUDA kernel | 默认（`transformer_impl` 是 `transformer_engine`） |
-| ^^ | `torch.nn.RMSNorm` | `derivatives.yaml` | `transformer_impl` 是 `local` |
-| SwiGLU | TE 的激活算子 | `autograd.Function` | `use_te_activation_func` 打开 |
-| ^^ | `TritonSwiGLUFunction` | 前向反向各一个 Triton kernel | `bias_activation_fusion` 打开，没有 bias，装了 Triton |
-| ^^ | `SwiGLUFunction` | `autograd.Function` | 同上，但没装 Triton |
-| ^^ | `activation_func(x_glu) * x_linear` | 什么都不写 | 两个都没开 |
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
+%% 图：把自写的算子换进训练框架的一个模型层
+flowchart TB
+    S1["<b>注册算子</b><br/>• custom_op：前向、反向各一个<br/>• register_autograd 把反向挂上"]
+    S2["<b>包成模块</b><br/>• 继承原来的 RMSNorm<br/>• 参数不动，只换 forward"]
+    S3["<b>告诉框架用它</b><br/>• torchtitan：@override 加启动参数<br/>• Megatron-LM：--spec 指向自己的函数"]
+    S4["<b>框架构造模型</b><br/>• 每处 RMSNorm 都建成自己的模块"]
+    S5{"图上的节点是自己的算子吗"}
+    S6["<b>比第一步</b><br/>• 损失、每个参数的梯度<br/>• 开、关重计算"]
+    S7["<b>回头查第三步</b><br/>• 匹配到了几处<br/>• 路径写对没有"]
+    S1 --> S2 --> S3 --> S4 --> S5
+    S5 -- "是" --> S6
+    S5 -- "不是" --> S7
+    S7 --> S3
+```
 
-表：Megatron-LM core_v0.21.0 里两个层算子的几种实现
+### 1. 换的时候，什么不能动
 
-选择分两处：构造模型时，按 `transformer_impl` 决定整套层用 TE 的还是 PyTorch 的；前向时，按配置开关走 `if` 分支。SwiGLU 还多看一样：环境里有没有 Triton。同一份配置换个镜像，跑的可能就是另一个 kernel。
+| 要保住的 | 不保住会怎样 | 怎样保住 |
+|---|---|---|
+| 参数的名字和形状 | 旧 checkpoint 读不进来 | 继承原来的模块，沿用它的 `weight` |
+| 初始化 | 第一步的损失就对不上 | 不写自己的初始化 |
+| 输出的数据类型 | 后面的层收到 float32，显存和速度都变 | kernel 里算完转回输入的类型 |
+| 参数上的标记 | 张量并行时梯度少一次求和；权重衰减分错组 | 把框架挂在 `weight` 上的属性照样挂上 |
+| 不支持时的行为 | 悄悄换回旧实现，自己不知道 | 构造时就报错，不在前向里绕开 |
 
-算出来的 `y` 一样，存的东西却不同，所以**换实现会改变显存占用**。「同一个模型换了后端，显存不一样」，先查每个层算子用的是表里哪一行。
+表：换掉一个层算子时要保住的五样东西
+
+### 2. 在一个小模型里换一遍
+
+先在 CPU 上走通。模型两层，每层两个归一化，末尾还有一个，一共 5 处：
+
+![把小模型里 5 处 RMSNorm 换成自己的实现](/img/in-post/operators-with-backward-swap-layer.svg)
+
+```python title="swap_into_layer.py：换掉每个 RMSNorm（节选）"
+class MyRMSNorm(RMSNorm):
+    """参数、名字、初始化都沿用父类，只换 forward。"""
+
+    # !ref sw-kernel
+    kernel = staticmethod(RMSNormFn.apply)
+
+    def forward(self, x):
+        return self.kernel(x, self.weight, self.eps)
+
+
+def swap_rmsnorm(model):
+    """把每个 RMSNorm 换成 MyRMSNorm，沿用原来那个 weight；返回换掉的名字。"""
+    swapped = []
+    for name, module in list(model.named_modules()):
+        for child_name, child in list(module.named_children()):
+            # !ref sw-type
+            if type(child) is RMSNorm:
+                new = MyRMSNorm(child.weight.numel(), child.eps)
+                # !ref sw-weight
+                new.weight = child.weight
+                setattr(module, child_name, new)
+                swapped.append(f"{name}.{child_name}".lstrip("."))
+    return swapped
+```
+
+- [换进去的是第四章的 `RMSNormFn`](#sw-kernel)。加 `--impl triton` 时换成第五章的 `rms_norm_triton`，别的一行不用改；
+- [指向原来那个 `weight`](#sw-weight)，不新建。优化器里拿着的也是它，不用重建；
+- [只换类型正好是 `RMSNorm` 的](#sw-type)。它的子类可能另有做法，不能一起换掉。
+
+```text title="swap_into_layer.py 在 PyTorch 2.2.2 CPU 上的输出"
+换掉的模块： ['norm', 'layers.0.attention_norm', 'layers.0.ffn_norm', 'layers.1.attention_norm', 'layers.1.ffn_norm']
+参数名不变： True
+换之前的节点： MulBackward0
+换之后的节点： RMSNormFnBackward
+logits 最大差：0.0e+00
+15 个参数的梯度最大差：1.1e-08
+开、关重计算，梯度逐位相同：True
+为反向保存：换之前 52412 B，换之后 49212 B
+第 1 步损失：换之前 3.710876  换之后 3.710876
+第 2 步损失：换之前 3.228206  换之后 3.228206
+第 3 步损失：换之前 2.807763  换之后 2.807763
+第 4 步损失：换之前 2.442879  换之后 2.442879
+第 5 步损失：换之前 2.123406  换之后 2.123406
+```
+
+- **节点名变了**，说明模型里走的真是自己的算子；
+- **前向逐位相同**，因为 `RMSNormFn` 的前向和原来是同样几步。**梯度差在最后一两位**，因为反向合成了一个公式，运算次序变了；
+- **少存 3200 字节**，正好是 5 份 `u`，和图里算的一样。
+
+损失曲线几乎重合只能说明没有大错。能查出问题的是前面几行：第一步的梯度、节点名、保存的字节数。
+
+### 3. torchtitan：注册算子，再用 override 换掉
+
+torchtitan 的模型先写成一棵**配置树**，再按配置逐个建出模块。Llama 3 每层的两处归一化，配置都是 `RMSNorm.Config`。它提供一个 `@override`：在建模块之前，把树上某一类配置换成另一类，模型和配方的代码都不用改。
+
+```python title="triton_rms_norm.py：把 torchtitan 的 RMSNorm 换成第五章的算子（没有运行）"
+from dataclasses import dataclass, replace
+
+import torch
+from torchtitan.config import derive, override
+from torchtitan.models.common.nn_modules import RMSNorm
+
+from triton_rmsnorm_fwd_bwd import rms_norm_triton
+
+
+class TritonRMSNorm(RMSNorm):
+    # !ref tt-config +2
+    @dataclass(kw_only=True, slots=True)
+    class Config(RMSNorm.Config):
+        pass
+
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        return rms_norm_triton(input, self.weight, self.eps)
+
+
+# !ref tt-override +5
+@override(
+    target=RMSNorm.Config,
+    exact=True,
+    description="RMSNorm：前向、反向各一个 Triton kernel",
+)
+def triton_rms_norm(cfg: RMSNorm.Config) -> TritonRMSNorm.Config:
+    # !ref tt-check +1
+    if not cfg.elementwise_affine:
+        raise ValueError("triton_rms_norm 只支持带 weight 的 RMSNorm")
+    sharding_config = cfg.sharding_config
+    if sharding_config is not None:
+        # !ref tt-local
+        sharding_config = replace(sharding_config, local_spmd=True)
+    # !ref tt-derive
+    return derive(cfg, TritonRMSNorm.Config, sharding_config=sharding_config)
+```
+
+- [`Config` 要自己定义一个](#tt-config)，哪怕是空的：框架靠它找到该建哪个类；
+- [`@override`](#tt-override) 声明要换的是 `RMSNorm.Config`。`exact=True` 表示它的子类不换；
+- [`derive`](#tt-derive) 把原配置的维度、`eps`、初始化都抄过来，只改点名的字段；
+- [`local_spmd=True`](#tt-local) 用在张量并行时。torchtitan 要推导每个张量怎样切在各卡上，而 Triton 算子对它是黑盒，这一项让它按配置里写明的输入、输出布局来，不去看里面；
+- [不支持的情形在这里就报错](#tt-check)，不等到前向。
+
+写好了还不会生效，要在启动参数里点名：
+
+```bash title="启动 torchtitan 时点名要用的 override"
+python -m torchtitan.train --module torchtitan_recipes.models.llama3 --config llama3_8b \
+    --override triton_rms_norm.triton_rms_norm
+```
+
+参数是「模块路径.函数名」。启动时框架导入这个模块，找出树上所有 `RMSNorm.Config`，逐个交给这个函数，把返回的配置换上去，再开始建模型。
+
+> [!TIP] 可以直接照着读的完整例子
+>
+> torchtitan 自带一个同样结构的 `torchtitan_recipes/overrides/higher_precision_rms_norm.py`：平方和用补偿求和或 float64 累加，对 `weight` 的梯度也是分两步加、不用原子加；前向、反向各注册成一个 `custom_op`，反向用 `register_autograd` 挂上。它的测试 `tests/unit_tests/gpu/recipes/test_higher_precision_rms_norm_override.py` 查了和 float64 参考比、两次结果相同、和原模块比、编译不断图、`opcheck`，正是第九章那几类。
+
+### 4. Megatron-LM：用 `--spec` 换掉两个归一化
+
+Megatron-LM 的一层由一份 **spec** 描述：每个位置（归一化、attention、MLP）放哪个类。构造一层时，它按 spec 里的类逐个建。`--spec 模块 函数` 让它改用自己写的函数返回的那一份：
+
+```python title="lab_megatron_spec.py：换掉一层里的两个归一化（没有运行）"
+import torch
+from megatron.core.models.gpt.gpt_layer_specs import get_gpt_layer_local_spec
+
+from triton_rmsnorm_fwd_bwd import rms_norm_triton
+
+
+class TritonRMSNorm(torch.nn.RMSNorm):
+    # !ref mg-residual
+    returns_residual = False
+
+    # !ref mg-init
+    def __init__(self, config, hidden_size, eps=1e-5):
+        super().__init__(hidden_size, eps=eps)
+        # !ref mg-marks +1
+        self.weight.is_rmsnorm_weight = True
+        self.weight.sequence_parallel = config.sequence_parallel
+
+    def forward(self, x):
+        return rms_norm_triton(x, self.weight, self.eps)
+
+
+def layer_spec(model_config):
+    spec = get_gpt_layer_local_spec(normalization="RMSNorm")
+    # !ref mg-slots +1
+    spec.submodules.input_layernorm = TritonRMSNorm
+    spec.submodules.pre_mlp_layernorm = TritonRMSNorm
+    return spec
+```
+
+```bash title="启动 Megatron-LM 时指定自己的 spec（只列相关参数）"
+python pretrain_gpt.py --spec lab_megatron_spec layer_spec --normalization RMSNorm ...
+```
+
+- [换的是两个位置](#mg-slots)：attention 之前的和 MLP 之前的。构造一层时，Megatron-LM 用 `config`、`hidden_size`、`eps` 三个参数去建它，所以 [`__init__` 要收这三个](#mg-init)；
+- [两个标记](#mg-marks)：`is_rmsnorm_weight` 用来单独设权重衰减；`sequence_parallel` 告诉框架，序列并行时这个参数的梯度要跨卡求和。漏了第二个不报错，各卡的 `weight` 会慢慢变得不一样；
+- [`returns_residual`](#mg-residual) 说明只返回 `y`。TE 有的归一化会把输入也一起返回，给残差用。
+
+这份 spec 有两处没管到：
+
+- **最后一个归一化**。它不在层里，由外面的 `TransformerBlock` 决定，装了 TE 就仍是 TE 的；要一起换，得返回整个 block 的 spec；
+- **整套层变成 PyTorch 版**。`get_gpt_layer_local_spec` 里线性层也不是 TE 的，用不了 TE 的 FP8。只想换归一化又要留着 TE，就从 `get_gpt_layer_with_transformer_engine_spec` 出发，但那里的归一化已经和后面的线性层合成了一个算子，没有单独的位置可换。
+
+### 5. 怎样确认换上了
+
+| 看什么 | 换上了是什么样 | 没换上是什么样 |
+|---|---|---|
+| 启动日志 | torchtitan 打印 `[Override] triton_rms_norm.triton_rms_norm: RMSNorm.Config -> TritonRMSNorm.Config matched=65`，65 是 Llama 3 8B 的 32 层 × 2 加末尾 1 个 | 只有一条警告：没有匹配到任何节点 |
+| 模块类型 | `print(model)` 里是自己的类 | 还是原来的类 |
+| `y.grad_fn` 的名字 | 自己的节点 | 自带运算的节点 |
+| profiler 里的 kernel 名 | `rms_fwd_kernel`、`rms_bwd_kernel` | 别的归一化 kernel |
+
+表：确认自写算子已经换进模型的四处证据
+
+前两处只说明模块换了；后两处才说明前向真的走到了自己的 kernel。
 
 ### 6. 同一个算子，推理和训练各交什么
 
@@ -1079,7 +1411,9 @@ w.grad max diff   : 4.768e-07
 
 两边的重心不同。PyTorch 的契约是大量用户代码依赖的公共接口，每个算子要有 schema、别名标注、求导规则和标签，这一样最重；选择交给 DispatchKey 机械地完成，最薄。推理引擎正相反：契约多是内部接口（`torch.ops._C.*` 不对外承诺），选择最厚。
 
-## 十、本文小结
+## 十一、本文小结
+
+一个推理算子要能训练，多交三样：一个反向，一份从前向留到反向的数据，还有「能原样再算一遍」。反向写错了，`gradcheck` 一查就知道；后两样出了错，程序不报，只是显存不够，或者梯度悄悄变错。
 
 - **反向算什么**：给定损失对 `y` 的梯度，算出对 `x` 和 `weight` 的梯度。对 `x` 有两份，漏掉经过 `r` 的那份是最常见的错；对 `weight` 要把所有行加起来。
 - **怎样串起来**：前向时建图，反向时倒着走。节点保存的张量从前向活到反向，最满的时刻在前向刚结束时。
@@ -1087,27 +1421,31 @@ w.grad max diff   : 4.768e-07
 - **GPU 上的难点**：很多 program 要往同一个 `weight` 梯度里加。先各加各的，再按固定顺序合起来，每次结果都一样。
 - **保存的代价**：存的是同一块内存，原地改了会报错。SwiGLU 一层三种写法是 672、448、224 MiB。
 - **省法**：能便宜重算的不存；存成低精度；搬到 CPU；整段重算。
+- **挂上 LoRA**：基座冻结后本来不用存输入，A 的梯度又要用它，于是整个 `x` 又存回来，一层 2048 个 token 就是 16 MiB。
 - **重计算**：两遍必须一样。默认的随机数会恢复，自建的不会；不一样也不报错。
-- **测试**：`gradcheck` 查公式，`opcheck` 查登记，和参考答案比数值，再开、关重计算比梯度。
+- **测试**：`gradcheck` 查公式，`opcheck` 查注册，和参考答案比数值，再开、关重计算比梯度。
+- **换进模型**：参数的名字、形状和初始化不动，只换 `forward`。torchtitan 用 `@override` 换掉配置，Megatron-LM 用 `--spec` 换掉层里的两个归一化；换完看图上的节点名，确认走的是自己的算子。
 
 **落地顺序**：
 
 1. 先用自带运算写一版，手算几个数核对，它就是参考答案；
-2. 数一数它为反向存了什么，换成真实大小，乘层数；
+2. 列出它为反向存了什么，换成真实大小，乘层数；
 3. 存得太多或 kernel 太多，编译器又解决不了，再自己写反向，只存公式里出现的；
 4. 用小的 float64 输入跑 `gradcheck`；用 `custom_op` 的再跑 `opcheck`；
 5. 需要更快，把前向、反向各换成一个 kernel，跨行相加分两步；
-6. 有随机数或状态的，开、关重计算各跑一次。
+6. 有随机数或状态的，开、关重计算各跑一次；
+7. 换进模型：沿用原来的参数，先比第一步的损失和每个参数的梯度，再看节点名和保存的字节数。
 
 **配套代码**：[`operator-development/backward-operators/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/backward-operators)。
 
 - `rmsnorm_backward.py`、`autograd_graph.py`、`backward_steps.py`、`inplace_after_save.py`、`recompute_rng.py`：只要 PyTorch，笔记本 CPU 上就能跑；
+- `swap_into_layer.py`：默认换进 `autograd.Function` 版，只要 PyTorch；加 `--impl triton` 换进 Triton 版；
 - `rmsnorm_custom_op.py`：要 PyTorch 2.4 及以上，CPU 即可；
 - `triton_rmsnorm_fwd_bwd.py`：没有 GPU 时加 `TRITON_INTERPRET=1` 用解释器跑。
 
-文中 TE、Megatron-LM 的融合 kernel、FP8 保存和 CPU 卸载要 NVIDIA 显卡，本文只读了源码，没有运行。
+文中 TE、Megatron-LM 的融合 kernel、FP8 保存和 CPU 卸载要 NVIDIA 显卡，本文只读了源码，没有运行；第十章接进 torchtitan 和 Megatron-LM 的两段代码也没有运行。
 
-## 十一、自测
+## 十二、自测
 
 1. `x = [3, 4]`，`weight = [1, 1]`，`eps` 取 0，`g = [1, 0]`。对 `x` 的梯度是多少？
 
@@ -1148,7 +1486,7 @@ w.grad max diff   : 4.768e-07
 7. `gradcheck` 通过了，`opcheck` 的 `test_autograd_registration` 没过。说明什么？
 
    <details markdown="1"><summary>答案</summary>
-   公式是对的，但反向没有正式登记，梯度是从实现里碰巧漏出来的。现在能用，换设备或开编译后可能变。用 `register_autograd` 登记即可。
+   公式是对的，但反向没有正式注册，梯度是从实现里碰巧漏出来的。现在能用，换设备或开编译后可能变。用 `register_autograd` 注册即可。
    </details>
 
 8. 反向 kernel 处理 10 行，`num_programs` 取 4。每个 program 几行？部分和是几行？
@@ -1157,7 +1495,19 @@ w.grad max diff   : 4.768e-07
    10 ÷ 4 向上取整是 3，所以是 3、3、3、1 行，正好 4 个 program，部分和 4 行。
    </details>
 
-## 十二、附录
+9. LoRA 微调时基座冻结，挂了 A、B 的线性层为什么还要存整个 `x`？`h = xA` 存着不够吗？
+
+   <details markdown="1"><summary>答案</summary>
+   不够。`h` 只够算 B 的梯度（`s * h.T @ G`）；A 的梯度是 `x.T @ dh`，要用 `x`。`x` 是 T × in，`h` 是 T × r，所以多出来的显存几乎都是 `x`。
+   </details>
+
+10. 用 `@override` 把 torchtitan 的 RMSNorm 换成自己的，启动日志里没有报错，但显存和速度都没变。先查什么？
+
+    <details markdown="1"><summary>答案</summary>
+    先看日志里有没有 `[Override] …: RMSNorm.Config -> … matched=…` 这一行。没有匹配到任何节点时只打一条警告，训练照样用原来的实现跑。再打印归一化输出的 `grad_fn`，看节点是不是自己的算子。
+    </details>
+
+## 十三、附录
 
 查资料时用，顺着读可以跳过。
 
@@ -1251,5 +1601,5 @@ A 一侧只通信 `[T, r]`，是基座同一位置 `[T, in]` 或 `[T, out]` 的 
 - 这条路径还不支持张量并行，列、行并行都抛 `NotImplementedError`。LoRA 支路在 `te.fp8_autocast(enabled=False)` 下运行，基座用 FP8 训练时，LoRA 也按高精度算；
 - MoE 的专家层换成 `TEFusedLoRAMergeLinear`：基座线性层照常算，只把 LoRA 支路融合进它的输出，也就是只有上面的第二条。
 
-[^q0]: 三样。一是反向：给定损失对 y 的梯度 g，算出对 weight 的梯度 g·x·r（所有行加起来），和对 x 的梯度（直接的一份减去经过 r 的一份）。二是从前向留到反向的数据：x、weight 和每行一个 r；为了不重算 r，前向通常多返回它；存的是同一块内存，所以算子不能原地改别人存着的张量。三是能原样再算一遍：开了重计算，前向会跑两次，随机数要能恢复，不能有只该发生一次的动作。测试上再加 `gradcheck`，所以还要有一条 float64 的路。详见[第二章](#二反向算什么)、[第七章](#七为反向保存的张量)、[第八章](#八重计算不存用时再算)。
+[^q0]: 三样。一是反向：给定损失对 y 的梯度 g，算出对 weight 的梯度 g·x·r（所有行加起来），和对 x 的梯度（直接的一份减去经过 r 的一份）。二是从前向留到反向的数据：x、weight 和每行一个 r；为了不重算 r，前向通常多返回它；存的是同一块内存，所以算子不能原地改别人存着的张量。三是能原样再算一遍：开了重计算，前向会跑两次，随机数要能恢复，不能有只该发生一次的动作。测试上再加 `gradcheck`，所以还要有一条 float64 的路。写完以后不动参数，只把模型里那个模块的 forward 换成它。详见[第二章](#二反向算什么)、[第七章](#七为反向保存的张量)、[第八章](#八重计算不存用时再算)、[第十章](#十接进训练框架)。
 [^q1]: 五种。能用自带运算拼出来、存得不多，就什么都不写；要进 PyTorch 主仓库，写 `derivatives.yaml`；存得太多而编译器解决不了，写 `torch.autograd.Function`，自己定存什么；前向是外部 kernel、又要让编译器认得，用 `custom_op` 加 `register_autograd`；反向的几次读写值得合并，就把 `backward` 换成一个 kernel，如 TE 的 RMSNorm、Megatron-LM 的 SwiGLU。详见[第六章第 4 节](#4-什么时候选哪种)。

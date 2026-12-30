@@ -229,7 +229,7 @@ Table: vLLM IR 的三项收益（vLLM v0.35.0）
 | 调用路径多一层 | H100 上不开编译时，一次 RMSNorm 调用经过三层选择：`CustomOp` 选方法、IR 选实现、PyTorch Dispatcher 选设备上的 kernel |
 | 多一批编译 pass | `vllm/compilation/passes/ir/` 下有三个 pass 文件：`lowering_pass.py`、`inplace_functionalization.py`、`clone_elimination.py` |
 | 别的机制要跟着它改 | `passes/fusion/` 下 9 个文件引用 IR 算子：8 个融合 pass 的匹配模式写在它上面，外加辅助的 `matcher_utils.py`<br/>编译缓存键要把各算子的优先级表和每个实现所在源文件的哈希算进去 |
-| 迁移慢 | 这层机制 2026-03-31 加入<br/>v0.28.0（2026-08-24）时 `vllm/ir/ops/` 下有 2 个算子<br/>v0.35.0（2026-12-08）时有 5 个；同一版本里 `CustomOp` 的子类是 48 个 |
+| 迁移慢 | 这层机制 2026-03-31 加入<br/>v0.28.0（2026-08-24）时 `vllm/ir/ops/` 下有 2 个算子<br/>v0.35.0（2026-12-08）时有 5 个；同一版本里 `CustomOp` 的子类是 46 个 |
 
 Table: vLLM IR 这一层的代价（vLLM v0.35.0）
 

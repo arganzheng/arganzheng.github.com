@@ -1,0 +1,64 @@
+# 改前 / 改后 for /versions/operators-with-backward/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "新增第十章：接进训练框架"
+    new: a1-new.webp
+    what: "先列换的时候不能动的五样东西，再在两层的小模型里把 5 处 RMSNorm 换掉并给出 CPU 实跑输出，然后写 torchtitan 的 override 和 Megatron-LM 的 spec 两段接入代码，最后给出确认换上了的四处证据。"
+    why: "原来只讲框架怎样选现成的实现，没有讲自己写的算子怎样进到一个模型层里。"
+  - title: "主线图：测试与接进框架分成两章"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "第九章只讲测试，新增第十章；第六章补「框架里怎样选实现」，第七章补「挂上 LoRA 多存一份输入」。说明列表和章节表跟着改。"
+    why: "原来一章答两个问题；LoRA 那一节在主线图、章节表、小结和自测里都没有出现。"
+  - title: "第二章第 2 节：第二份梯度怎样推出来"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "补上均值、开方取倒数、两步相乘三步，说明 r³/n 从哪来、负号是什么意思。"
+    why: "原来公式里直接出现 r³/n，没有推导。"
+  - title: "第三章第 2 节：梯度往回走的五步"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "照图里的数字逐步写：3.9 → −0.095 → 每格 −0.024 → 乘 2x → 和直接的一份相加。"
+    why: "原来只有一张图加一句话，每一步用到什么没有说。"
+  - title: "第三章第 3 节：最满时多占多少"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "图里改成每层两个 RMSNorm、32 层共 4 GiB。"
+    why: "原来写 2 GiB，和第四章「各存多少」图里的 4 GiB 对不上：前者每层只算了一个。"
+  - title: "第五章第 4 节：补上前向算子"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "补前向的注册、累加类型 _acc 和 program 数 default_programs，逐条说明；章首先说明 RSTD 就是 r、ACC 是累加类型。"
+    why: "原来只贴了反向，前向算子和两个辅助函数都没给，拼不成一个完整的算子。"
+  - title: "第六章第 2 节：Megatron-LM 的 SwiGLU 拆成四小节"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "拆成：两个 Triton kernel、存什么、什么时候走到这里、没装 Triton 时退到哪。"
+    why: "一节里放了四个问题。"
+  - title: "第七章第 4 节：张量在 GPU 和 CPU 之间怎样来去"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "新增图：三层模型前向时经 pack 搬到 CPU，反向时经 unpack 搬回。"
+    why: "原来只有文字，看不出什么时刻哪边放着什么。"
+  - title: "第八章第 4 节：checkpoint 的占位表"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "新增图：沿用 dropout 的例子，4 个格子从空到填好，恢复和不恢复随机数各填回什么。"
+    why: "「不比数值，所以查不出来」只有一句话，看了图才知道填进去的是另一组数。"
+  - title: "第八章第 5 节：三套随机数状态"
+    old: a10-old.webp
+    new: a10-new.webp
+    what: "拆成随机数、FP8 的系数、通用规矩三小节；新增两张卡 × 三套状态的图。"
+    why: "原来说「几套各有名字的随机数状态」，哪套各卡相同、哪套不同要到附录里找。"
+removed:
+  - item: "开头直接给答案的引用块"
+    status: 合并
+    to: "第十一章本文小结的第一段"
+    why: "读者还没有背景时看不懂。"
+  - item: "第九章第 5 节「Megatron-LM 怎样选实现」"
+    status: 挪走
+    to: "第六章第 5 节"
+    why: "讲的是选择，不是测试。"
+  - item: "第九章第 6 节「同一个算子，推理和训练各交什么」"
+    status: 挪走
+    to: "第十章第 6 节"
+    why: "是接进框架之后的对照。"

@@ -1,0 +1,59 @@
+# 改前 / 改后 for /versions/fp8-training-operators/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第八章：补上反向"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "新增五节：反向要量化什么、乘什么；一个 1 × 3 输入的手算；CPU 上带反向的最小实现和输出；三次矩阵乘共用的 Triton kernel；注册成算子、装进模块。原来的两节布局接在后面。"
+    why: "原来只写了量化 kernel，没有矩阵乘和反向，写出来的东西不能训练。"
+  - title: "第十章第 4 节：用 CustomRecipe 接进 TE"
+    new: a2-new.webp
+    what: "把自己的量化 kernel 包成 TE 的量化器，写一个按量化点返回量化器的函数，传给 autocast；Megatron-LM 用 --fp8-recipe custom。"
+    why: "原来只讲怎样换 TE 自带的方案，没讲自己写的 kernel 怎样用上。"
+  - title: "第十一章：反向和重计算怎样测"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "说明为什么不能用 gradcheck、改比什么；给出重计算开、关各跑一次的代码和输出：delayed 的梯度差 9.1%，不报错。清单加「反向」一行。"
+    why: "原来只有一张清单，没有针对反向的检查，也没有跑过。"
+  - title: "主线图：第八章从「布局」改成「反向」"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "第七至十一章的方框补要点，箭头写明承接关系；说明列表和章节表跟着改。"
+    why: "原来第七至十章只有箭头，看不出为什么这样排。"
+  - title: "第四章第 1 节：状态怎样打包进 checkpoint"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "补一张图：五样东西打包成一个 uint8 张量，读的时候要先设环境变量。"
+    why: "原来只有文字，看不出存进去的是什么。"
+  - title: "第八章第 7 节：MXFP8 的两份数据"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "补一张图：同一个数，按行存成 224，按列存成 112，所以第二份不能由第一份转置得到。"
+    why: "原来只说「要重新量化」，没有说为什么转置不行。"
+  - title: "第七章第 4 节：E8M0 的那一个字节怎样算"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "用最大值是 3 的一块，把指数位、进一档、取倒数逐步写出来；解释器的误差移进提示块。"
+    why: "代码里的位运算没有数字对照。"
+  - title: "第九章：硬件条件与选择"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "MXFP8 的条件写成 SM 10.0 以上、12.0 以下；选择表写明是数据中心的 Blackwell 和 Rubin。"
+    why: "原来有的地方把 SM 10.x 全说成 Blackwell，10.7 其实是 Rubin。"
+  - title: "第三章第 1 节：第 4 步为什么会截断"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "补上 3.0 × 179.2 = 537.6 > 448，截断后还原成 2.5。"
+    why: "原来要到下一节才看得到结果，中间的算式没有写。"
+removed:
+  - item: "开头直接给答案的引用块"
+    status: 合并
+    to: "第十二章本文小结的第一段"
+    why: "读者还没有背景时看不懂。"
+  - item: "第六章第 4 节末尾讲 DeepSeek-V3 累加的一段"
+    status: 挪走
+    to: "同一节的提示块「这些实验没有算进去的误差」"
+    why: "它不影响选哪种格式。"
+  - item: "第九章第 2 节「按块缩放在 SM 10.0 以上换成 MXFP8 来算」一条"
+    status: 挪走
+    to: "同一节的提示块"
+    why: "主线只需要知道哪种 GPU 能用哪种。"
