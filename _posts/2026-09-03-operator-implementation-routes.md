@@ -45,7 +45,7 @@ hidden_states = self.mlp(hidden_states)
 
 前两章各回答一个问题：第二章看一个 kernel 从哪来，第三章看它怎样和前后的算子合在一起。两个问题的答案可以自由组合，所以第四章把它们放进一张表，再给出一段计算怎么选的判断。
 
-有三件事不在这一篇。kernel 写好之后怎样接进 PyTorch 和 vLLM，在[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html)；用哪种语言写，在 GPU Kernel 工程系列的[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html)；接进去以后运行时还要付哪些代价，在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
+有三件事不在这一篇。kernel 写好之后怎样接进 PyTorch 和 vLLM，在[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html)；用哪种语言写，在 GPU Kernel 工程系列的[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-nine-ways.html)；接进去以后运行时还要付哪些代价，在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -136,7 +136,7 @@ Table: H100 的存储层次（量级）
 
 一个 kernel 结束，寄存器和共享内存里的东西就没了，要交给下一个 kernel 的结果只能写回 HBM。**融合省的就是这一写一读**：几步合在一个 kernel 里，中间结果留在寄存器和共享内存里。
 
-grid、block、thread 的细节见 GPU Kernel 工程系列的[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html#三线程层级gridblockthread)，共享内存与 block 内同步见[《共享内存与 reduction——softmax、LayerNorm 与 online softmax》](/shared-memory-reduction-and-softmax.html#三shared-memoryblock-内的公共草稿纸)。
+grid、block、thread 的细节见 GPU Kernel 工程系列的[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html#三线程层级gridblockthread)，共享内存与 block 内同步见[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html#三共享内存跨-warp-交换数据)。
 
 #### 2.2 算得慢，还是搬得慢
 
@@ -146,7 +146,7 @@ GPU 自己也有一个比值：峰值算力 ÷ 显存带宽。H100 SXM 不用 Te
 
 本文的三步每个元素只做 8 次左右浮点运算，却要搬几个到几十个字节，算术强度在 1 FLOP/B 上下，远低于 20。所以这段计算的快慢几乎只取决于搬多少字节。decode 的输入小，kernel 启动本身的开销也要算，这一项用 kernel 个数来看。矩阵乘、attention 是另一类，它们由运算量决定，第四章选做法时会先分清这一点。
 
-模型的完整讲法见[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html#六roofline-模型)，融合为什么只省字节见[《量化与融合 kernel——推理系统的其余部分》](/quantization-and-fused-kernels.html#1-融合为什么赢只有字节)。
+模型的完整讲法见[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html#六roofline-与硬件代际)，融合为什么只省字节见[《融合与 MoE——GEMM 之外的 kernel》](/fused-and-moe-kernels.html#三融合省的是往返显存)。
 
 ### 3. 例子：加残差、RMSNorm、量化三步
 
@@ -370,7 +370,7 @@ vLLM v0.35.0 里手写 kernel 用到的语言有这些：
 - **按数据块写，线程分工交给编译器**：Triton、TileLang、Helion；
 - **CPU**：向量指令加 OpenMP（[《无状态小算子》](/stateless-operators-rmsnorm-activation-and-rope.html#8-cpu-上的手写向量指令openmp-与现成的库)有一个例子）。
 
-越靠前，要自己决定的越多，新硬件的特性也越早能用；越靠后写得越快，性能越依赖编译器。各种语言的写法、编译方式、换来什么和锁定什么，见[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html)。
+越靠前，要自己决定的越多，新硬件的特性也越早能用；越靠后写得越快，性能越依赖编译器。各种语言的写法、编译方式、换来什么和锁定什么，见[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-nine-ways.html)。
 
 **后面几类算子里的例子**：低比特线性层的 Marlin（`csrc/quantization/marlin/`，CUDA C++，[《低比特线性层》](/low-bit-linear-layer-operators.html)）；MoE 的 Triton 专家实现（`fused_moe/experts/triton_moe.py`，[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)）；自定义 all-reduce（`csrc/custom_all_reduce.cu`，[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)）。训练侧「前向、反向各一个手写融合 kernel」是写反向的五种方式之一（[《带反向的算子》](/operators-with-backward.html)）。
 

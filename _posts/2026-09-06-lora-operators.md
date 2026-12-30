@@ -652,7 +652,7 @@ split-K 把一行的求和拆给几个 program。t0 的 $$xA_0$$ 切成两份，
 1. 原子加的先后不固定，同样的输入两次结果可能差最后一位；
 2. expand 要用完整的 `h`，而一个 kernel 里等不到「所有 program 都加完」。所以 shrink 和 expand 是两次启动，kernel 的边界就是全局同步。
 
-split-K 的一般讨论见[《GEMM——从 naive 到分块》的「split-K、stream-K 与 GEMV」](/gemm-from-naive-to-tiled.html#十split-kstream-k-与-gemv)，分块、`tl.dot`、掩码这些 Triton 的基本写法见[《Triton——块级编程与编译器的边界》的「四个原语」](/triton-block-level-programming.html#2-四个原语program_idarangeloadstoremask)和[「`tl.dot` 与 L2 swizzle」](/triton-block-level-programming.html#3-matmultldot-与-l2-swizzle)。
+split-K 的一般讨论见[《GEMM——从 naive 到分块》的「split-K、stream-K 与 GEMV」](/gemm-from-naive-to-tiled.html#十一m-很小时)，分块、`tl.dot`、掩码这些 Triton 的基本写法见[《Triton——块级编程与编译器的边界》的「四个原语」](/triton-block-level-programming.html#2-四个原语program_idarangeloadstoremask)和[「matmul」一节](/triton-block-level-programming.html#4-matmul60-行)。
 
 #### 7.4 expand 为什么不用原子加
 
@@ -1001,7 +1001,7 @@ ram = tl.load(cta_lora_seq_indices + offset_m)
 
 表：第三章的 Triton 版与 vLLM 的 kernel 差在哪
 
-块内的矩阵乘（`tl.dot` 的分块、L2 swizzle）和普通 Triton [GEMM](# "tip: General Matrix Multiply，通用矩阵乘。") 一样，不在这里重讲，见[《Triton——块级编程与编译器的边界》的「`tl.dot` 与 L2 swizzle」](/triton-block-level-programming.html#3-matmultldot-与-l2-swizzle)；按排好的行号从原矩阵取行、不搬数据的写法，和 MoE 的 `fused_moe_kernel` 是同一个思路，见同篇的[「vLLM 的 `fused_moe_kernel`：grouped GEMM」](/triton-block-level-programming.html#2-vllm-的-fused_moe_kernelgrouped-gemm)。
+块内的矩阵乘（`tl.dot` 的分块、L2 swizzle）和普通 Triton [GEMM](# "tip: General Matrix Multiply，通用矩阵乘。") 一样，不在这里重讲，见[《Triton——块级编程与编译器的边界》的「matmul」一节](/triton-block-level-programming.html#4-matmul60-行)；按排好的行号从原矩阵取行、不搬数据的写法，和 MoE 的 `fused_moe_kernel` 是同一个思路，见同篇的[「vLLM 的 `fused_moe_kernel`」](/triton-block-level-programming.html#2-vllm-的-fused_moe_kernel)。
 
 ### 5. shrink 与 expand：为什么分开、各怎样分块
 

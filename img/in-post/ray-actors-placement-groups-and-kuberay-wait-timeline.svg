@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 396" width="760" height="396" role="img" aria-labelledby="t d">
+<title id="t">按提交顺序处理与用 ray.wait 处理的时间轴</title>
+<desc id="d">批 1 要 10 秒，批 2 要 1 秒。按提交顺序时，批 2 的结果第 1 秒就绪，却要等到第 10 秒以后才处理。用 ray.wait 时，第 1 秒处理批 2，第 10 秒处理批 1；pending 列表从 [ref1, ref2] 变成 [ref1] 再变成空。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11.5px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11.5px;font-weight:700}.b{font-size:12px}.ob{stroke:#d2691e;stroke-width:2.2;fill:none}.bb{stroke:#1565c0;stroke-width:2.2;fill:none}.gd{stroke:#7a8b9c;stroke-width:1.4;fill:none;stroke-dasharray:4 3}.wall{stroke:#d79a45;stroke-width:1.4;stroke-dasharray:5 4;fill:none}.ax{stroke:#7a8b9c;stroke-width:1.4;fill:none}</style></defs>
+<rect width="760" height="396" fill="#fff" />
+<defs><marker id="mo" markerWidth="9" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L9,4 L0,8 Z" fill="#d2691e" /></marker><marker id="mb" markerWidth="9" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L9,4 L0,8 Z" fill="#1565c0" /></marker><marker id="mg" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#7a8b9c" /></marker></defs>
+<text class="b" x="150" y="22">按提交顺序：add(ref1)、add(ref2)</text>
+<text class="cellt" x="140" y="53" text-anchor="end">Task 1（批 1）</text>
+<rect x="150" y="34" width="540" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="420.0" y="52.14" text-anchor="middle">10 秒</text>
+<text class="cellt" x="140" y="87" text-anchor="end">Task 2（批 2）</text>
+<rect x="150" y="68" width="54" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="177.0" y="86.14" text-anchor="middle">1 秒</text>
+<text class="cellt" x="140" y="121" text-anchor="end">Actor</text>
+<rect x="204" y="68" width="486" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" data-no-center="" stroke-dasharray="4 3"/>
+<text class="cellt" x="447.0" y="86.0" text-anchor="middle">结果第 1 秒就好了，一直等到第 10 秒</text>
+<rect x="150" y="102" width="540" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" data-no-center="" stroke-dasharray="4 3"/>
+<text class="cellt" x="420.0" y="120.0" text-anchor="middle">空等：add(ref1) 还没有参数</text>
+<rect x="690" y="102" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="710.0" y="120.14" text-anchor="middle">1、2</text>
+<path class="ax" d="M150,142 H733.2"/>
+<path class="ax" d="M150,142 v5"/>
+<text class="num" x="150" y="161" text-anchor="middle">0</text>
+<path class="ax" d="M204,142 v5"/>
+<text class="num" x="204" y="161" text-anchor="middle">1</text>
+<path class="ax" d="M258,142 v5"/>
+<text class="num" x="258" y="161" text-anchor="middle">2</text>
+<path class="ax" d="M312,142 v5"/>
+<text class="num" x="312" y="161" text-anchor="middle">3</text>
+<path class="ax" d="M366,142 v5"/>
+<text class="num" x="366" y="161" text-anchor="middle">4</text>
+<path class="ax" d="M420,142 v5"/>
+<text class="num" x="420" y="161" text-anchor="middle">5</text>
+<path class="ax" d="M474,142 v5"/>
+<text class="num" x="474" y="161" text-anchor="middle">6</text>
+<path class="ax" d="M528,142 v5"/>
+<text class="num" x="528" y="161" text-anchor="middle">7</text>
+<path class="ax" d="M582,142 v5"/>
+<text class="num" x="582" y="161" text-anchor="middle">8</text>
+<path class="ax" d="M636,142 v5"/>
+<text class="num" x="636" y="161" text-anchor="middle">9</text>
+<path class="ax" d="M690,142 v5"/>
+<text class="num" x="690" y="161" text-anchor="middle">10</text>
+<text class="cellt" x="140" y="161" text-anchor="end">秒</text>
+<text class="b" x="150" y="202">用 ray.wait：谁先就绪，先提交谁的 add</text>
+<text class="cellt" x="140" y="233" text-anchor="end">Task 1（批 1）</text>
+<rect x="150" y="214" width="540" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="420.0" y="232.14" text-anchor="middle">10 秒</text>
+<text class="cellt" x="140" y="267" text-anchor="end">Task 2（批 2）</text>
+<rect x="150" y="248" width="54" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="177.0" y="266.14" text-anchor="middle">1 秒</text>
+<text class="cellt" x="140" y="301" text-anchor="end">Actor</text>
+<rect x="150" y="282" width="54" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" data-no-center="" stroke-dasharray="4 3"/>
+<rect x="204" y="282" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="224.0" y="300.14" text-anchor="middle">批 2</text>
+<rect x="244" y="282" width="446" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" data-no-center="" stroke-dasharray="4 3"/>
+<text class="cellt" x="467.0" y="300.0" text-anchor="middle">空闲</text>
+<rect x="690" y="282" width="40" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="710.0" y="300.14" text-anchor="middle">批 1</text>
+<path class="ax" d="M150,322 H733.2"/>
+<path class="ax" d="M150,322 v5"/>
+<text class="num" x="150" y="341" text-anchor="middle">0</text>
+<path class="ax" d="M204,322 v5"/>
+<text class="num" x="204" y="341" text-anchor="middle">1</text>
+<path class="ax" d="M258,322 v5"/>
+<text class="num" x="258" y="341" text-anchor="middle">2</text>
+<path class="ax" d="M312,322 v5"/>
+<text class="num" x="312" y="341" text-anchor="middle">3</text>
+<path class="ax" d="M366,322 v5"/>
+<text class="num" x="366" y="341" text-anchor="middle">4</text>
+<path class="ax" d="M420,322 v5"/>
+<text class="num" x="420" y="341" text-anchor="middle">5</text>
+<path class="ax" d="M474,322 v5"/>
+<text class="num" x="474" y="341" text-anchor="middle">6</text>
+<path class="ax" d="M528,322 v5"/>
+<text class="num" x="528" y="341" text-anchor="middle">7</text>
+<path class="ax" d="M582,322 v5"/>
+<text class="num" x="582" y="341" text-anchor="middle">8</text>
+<path class="ax" d="M636,322 v5"/>
+<text class="num" x="636" y="341" text-anchor="middle">9</text>
+<path class="ax" d="M690,322 v5"/>
+<text class="num" x="690" y="341" text-anchor="middle">10</text>
+<text class="cellt" x="140" y="341" text-anchor="end">秒</text>
+<text class="cellt" x="150" y="372">pending 列表：</text>
+<rect x="234" y="356" width="110" height="26" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="289.0" y="373.14" text-anchor="middle">[ref1, ref2]</text>
+<text class="cellt" x="356" y="373">第 1 秒 →</text>
+<rect x="422" y="356" width="70" height="26" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="457.0" y="373.14" text-anchor="middle">[ref1]</text>
+<text class="cellt" x="504" y="373">第 10 秒 →</text>
+<rect x="578" y="356" width="50" height="26" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="603.0" y="373.14" text-anchor="middle">[ ]</text>
+</svg>

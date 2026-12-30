@@ -270,13 +270,13 @@ Table: CPU 与 GPU 执行模型的对照
 
 上一节说的是同一个进程里的 kernel。不同进程的 kernel 默认不会同时在一张卡上跑：每个进程在 GPU 上有自己的**上下文**（context，包括它的地址空间和资源），GPU 在上下文之间按时间片切换。
 
-![一张卡给几个进程用的三种方式：默认按时间片轮流，同一时刻只有一个进程的 kernel 在跑；MPS 把多个进程的 kernel 合进一个上下文同时跑；MIG 把卡切成几个硬件隔离的小卡](/img/in-post/gpu-basics-sharing.svg)
+![一张卡给几个进程用的三种方式：默认按时间片轮流，同一时刻只有一个进程的 kernel 在跑；MPS 让多个进程的 kernel 同时跑在不同的 SM 上；MIG 把卡切成几个硬件隔离的小卡](/img/in-post/gpu-basics-sharing.svg)
 
 **说明**：
 
 - **时间片**：两个训练进程放在同一张卡上，它们的 kernel 轮流执行，互相拖慢；切换时要保存和恢复正在跑的 kernel 的状态。所以分布式训练里一张卡只给一个 rank。
-- **MPS**（Multi-Process Service）：一个服务进程替多个客户进程提交工作，它们的 kernel 落在同一个上下文里，可以同时占用不同的 SM。推理服务常用来把多个小模型挤在一张卡上。
-- **MIG**（Multi-Instance GPU）：A100 起可以把一张卡在硬件上切成最多 7 个实例，每个实例有自己的 SM、L2 和显存，互不影响。切开后每个实例对外像一张小卡；NVLink 和 P2P 在 MIG 实例之间不可用，所以 MIG 不用于多卡训练。
+- **MPS**（Multi-Process Service）：多个进程各有自己的地址空间，kernel 直接提交给 GPU，可以同时占用不同的 SM；另有一个服务进程管理连接和上限，不经手 kernel（Volta 起）。推理服务常用来把多个小模型挤在一张卡上。
+- **MIG**（Multi-Instance GPU）：A100 起可以把一张卡在硬件上切成最多 7 个实例，每个实例有自己的 SM、L2 和显存，互不影响。切开后每个实例对外像一张小卡；跨卡的 MIG 实例之间没有 NVLink 和 P2P（同一张卡上的实例之间，R570 驱动起支持 P2P），所以 MIG 不用于多卡训练。
 - 这些共享方式在平台侧怎样配置，在[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)。
 
 ### 6. 计算能力：各代 GPU 的编号
@@ -532,7 +532,7 @@ flowchart TB
 
 - **CPU 停在同步调用里**：Python 栈停在 `.item()`、`torch.cuda.synchronize()` 或某个隐式同步上，说明 CPU 在等 GPU（第二章第 1 节），真正的问题在 GPU 上排着的某个 kernel。
 - **GPU-Util 是 100% 还是 0%**：100% 说明有 kernel 赖在 SM 上不走，多数是通信 kernel 在等一个永远不来的 flag（第六章第 1 节）；0% 说明 GPU 没活干，问题在 CPU 侧，比如某个 rank 走了不同的分支、没有发出这次集合通信。
-- **[cuda-gdb](# "tip: NVIDIA 的 GPU 调试器，在 gdb 上加了查看 kernel、block、线程的命令")**：附着到进程后，`info cuda kernels` 列出这张卡上正在跑的 kernel 和它们的 grid，能确认卡住的是哪个。附着要求和 gdb 一样的 ptrace 权限（[《操作系统》第二章](/os-following-a-rank-from-launch-to-exit.html#二启动进程线程与环境变量)）。
+- **[cuda-gdb](# "tip: NVIDIA 的 GPU 调试器，在 gdb 上加了查看 kernel、block、线程的命令")**：附着到进程后，`info cuda kernels` 列出这张卡上正在跑的 kernel 和它们的 grid，能确认卡住的是哪个，用法见[《CUDA 编程模型与第一个 kernel》的「调试 kernel」一章](/cuda-programming-model-and-first-kernel.html#九出错了怎么查)。附着要求和 gdb 一样的 ptrace 权限（[《操作系统》第二章](/os-following-a-rank-from-launch-to-exit.html#二启动进程线程与环境变量)）。
 - **找到等的是谁**：同一次集合通信在各 rank 的序号、NCCL 的日志、PyTorch 的 Flight Recorder，这一套在[《通信调优与排障（下）》的「Flight Recorder」一章](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html#五flight-recorder按序号对齐各-rank-的记录)。
 
 ## 八、本文小结
@@ -547,7 +547,7 @@ flowchart TB
   - 硬件：SM 是执行单元，以 32 个线程的 warp 为单位发射指令（SIMT），靠很多 warp 轮流藏访存延迟。
   - 映射：调度硬件把 block 分给 SM，一个 block 整个驻留在一个 SM 上跑到结束，不会被换下；寄存器、shared memory、线程数决定一个 SM 能放几个 block。
   - 通信 kernel 要等 SM 空出来才能上，上去以后占着几个 SM 自旋；channel 数是通信带宽和计算 SM 之间的权衡。
-  - 不同进程默认按时间片共享一张卡；MPS 合并上下文，MIG 切成硬件隔离的实例，后者不能做 P2P。
+  - 不同进程默认按时间片共享一张卡；MPS 让几个进程的 kernel 同时跑，MIG 切成硬件隔离的实例，跨卡的实例之间不能做 P2P。
 - **读写内存**
   - 寄存器、shared memory、L2、HBM 依次变大变慢；HBM 带宽是 NVLink 的三倍多。
   - UVA 下一个指针可能是本卡显存、对端显存、映射给 GPU 的 pinned 主机内存；GPU 有自己的页表。

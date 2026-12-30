@@ -82,7 +82,7 @@ Table: 本系列的总账（推算）
 **说明**：
 
 - **打分放在去重之后**，与 FineWeb-Edu 相同。反过来先打分，GPU 要给 4.97 亿篇打分（约 153 H100 小时，是 1.8 倍，多约 80%），而且抽取和打分在一个作业里，每张卡要配约 287 个核。两种顺序的完整对比在[《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html)第二章。
-- **去重前的 4.97 亿篇是推算的**：按 FineWeb 论文 96 个快照合计的去重留存比例 20/36 反推。
+- **去重前的 4.97 亿篇是推算的**：按 FineWeb 论文 96 个快照合计的去重留存比例 20/36 反推，对应 `fineweb.py` 里规则全部在去重之前的顺序；按论文的顺序（去重之后还有两组规则）约 6.6 亿篇。
 - **合成改写的每卡每秒 9200 token** 来自 FinePhrase 论文（vLLM 0.8.4 加 suffix 投机解码），不是本系列测的。
 
 ## 章节结构与分章导读
@@ -145,7 +145,7 @@ Table: 第一遍必读的章节
 |---|---|---|
 | 漏斗每级留多少、规则与模型打分的标准、MinHash / LSH 数学、配比换算成 epoch、合成数据的动机与风险、管线 CPU 账 | [《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html) 第二至六章 | 只引用结论与数字；本系列讲同样的步骤在集群上怎样执行、哪些上 GPU |
 | MinHash 与 LSH 的概率推导 | 《LLM 时代的经典机器学习》的[《去重》](/deduplication-minhash-and-lsh-probabilities.html) | 不重推；《用 GPU 去重》讲这些步骤在多卡上的数据流 |
-| `.bin` / `.idx`、三个索引、按权重贪心混合、多阶段、打包、流式读取、断点续训的三条要求、Megatron / torchtitan / DeepSpeed 的数据位置 | [《训练数据管线》](/training-data-pipeline-sample-to-token.html) 第二到七章 | 《交付给训练》只讲它没讲的：分片怎样产出、比例在哪层实现、改变 DP 大小与数据版本变化 |
+| `.bin` / `.idx`、三个索引、按权重贪心混合、多阶段、打包、流式读取、断点续训的三条要求、Megatron / torchtitan / DeepSpeed 的数据位置 | [《训练数据管线》](/training-data-pipeline-sample-to-token.html) 第二到七章 | 《交付给训练》从交付数据的一方讲：分片怎样产出、比例在哪层实现。换卡数、换数据之后怎样接着读，那篇以 Megatron 为主，这里把 Megatron、Streaming、Energon、torchtitan 放在一起对照 |
 | WebDataset、Energon 的索引与恢复、解码放 CPU 还是 GPU | [《多模态训练的数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html) 第二至四、八章 | 不再讲图像视频；《交付给训练》只补 Energon 8.0.0 的拓扑迁移 |
 | Ray 的 Task / Actor / 对象存储 / 所有权、KubeRay | RL 系列[《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html) 第三、四章（第二章只用一句话提到 Ray Data） | 《CPU 与 GPU 混合的数据流水线》从 block 和流式执行讲起，对象存储只给链接 |
 | vLLM 的离线入口 `LLM`、调度、调优 | vLLM 系列《架构总览》（离线入口一节）与《线上调优》 | 《合成数据的批量生成》只讲离线吞吐相关的旋钮和外层编排 |

@@ -1,0 +1,37 @@
+# 去掉的内容去了哪里 for /versions/cpp-value-semantics-ownership-and-raii/2026-12-14/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "读本文需要的 C++ 语法最小集"
+    status: 挪走
+    to: "[《读 C++ 源码需要的语法》](/cpp-syntax-for-reading-source.html)第四章、第五章"
+    why: "语法单独成一篇，后面各篇都用得上。"
+  - item: "引用、`const`、悬垂、六大函数、移动、引用限定符"
+    status: 合并
+    to: "[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)"
+    why: "拆成上篇，每个概念先给一个能跑的小例子。"
+  - item: "RAII、析构顺序、`unique_ptr` / `shared_ptr` / `weak_ptr`、异常时也会释放"
+    status: 合并
+    to: "[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)第二、三章"
+    why: "拆成下篇。"
+  - item: "`intrusive_ptr` 逐节精读：计数的位置、`make_intrusive`、`release` / `reclaim`、`UndefinedTensorImpl`"
+    status: 合并
+    to: "[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)第四章、第七章"
+    why: "先写二十行的版本，再读真实源码；互转和空 Tensor 标为进阶。"
+  - item: "Python 对象钩子"
+    status: 挪走
+    to: "[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)第七章"
+    why: "两个引用计数怎样联动，要先讲 `PyObject` 才说得清。"
+  - item: "从 `Tensor` 到显存的持有链、`DataPtr`、`MaybeOwned`"
+    status: 合并
+    to: "[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)第五章、第七章"
+    why: "合成四层结构一张图，再逐行看计数。"
+  - item: "mini-c10 第一版 `Tensor` 与逐步演示"
+    status: 合并
+    to: "[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)第六章"
+    why: "改成一步一个完整工程。"
+  - item: "工程实践建议与常见错误"
+    status: 合并
+    to: "[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)"
+    why: "拆开放进对应的小节，全系列的误区汇总在总结篇。"
+  - item: "`c10::ExclusivelyOwned`"
+    status: 删了
+    why: "日常读写算子用不到，借用的写法用 `MaybeOwned` 一个例子就够。"

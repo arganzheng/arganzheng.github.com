@@ -81,7 +81,7 @@ flowchart TB
 
 ## 常见误区
 
-- 引言案例：四十分钟得出「已在 v2.10.0 修复」
+- 引言案例：不用构建就得出「已在 v2.10.0 修复」
 - 「`rg` 找不到 `def`、头文件不存在，说明仓库不完整」——是生成代码；回登记表
 
 <!-- v -->
@@ -113,7 +113,7 @@ flowchart LR
 | 标签 | 682 个，`actionable` 396 占不到 3%；四种状态标签 | 63 个；`closed-as-slop` 已打在 97 个 PR 上 |
 | RFC 门槛 | 设计决策 | > 500 LOC（不含 kernel / data / config / test） |
 | stale | 90 + 30 天 | |
-| 查重 | #191394 下挂着 5 个 open PR | |
+| 查重 | #191394 下挂着 16 个 open PR | |
 
 <aside class="notes" markdown="1">
 原文 /finding-your-entry-point-in-open-source.html。
@@ -239,7 +239,7 @@ flowchart TB
 | PR 历时 | 5 天 6 小时 | 49 天 18 小时 |
 
 <aside class="notes" markdown="1">
-PR 阶段 49 天 18 小时：等 review 约 49 天、往返约 8 小时、CI 约 4 小时、作者工作不到 1 天。PyTorch #185344 正好相反：5 天里最长的一段是作者在 CUDA 13.2 上补做的 fp64 验证（3 天 22 小时）。原文 /two-real-prs-pytorch-and-vllm.html 第六章。
+PR 阶段 49 天 18 小时：等 review 约 49 天、往返约 8 小时、CI 约 3 小时、作者工作不到 1 天。PyTorch #185344 正好相反：5 天里最长的一段是作者在 CUDA 13.2 上补做的 fp64 验证（3 天 22 小时）。原文 /two-real-prs-pytorch-and-vllm.html 第六章。
 </aside>
 
 ---
@@ -283,6 +283,6 @@ PR 阶段 49 天 18 小时：等 review 约 49 天、往返约 8 小时、CI 约
 
 ## 下一步
 
-- **往下**：《C++ 在 AI-Infra：构建、调试与测试工具链》、《ML 编译器内部：编译器开发者的工作台》
+- **往下**：《C++ 在 AI-Infra：工具链（上 / 中 / 下）》、《ML 编译器内部：编译器开发者的工作台》
 - **往旁**：《PyTorch 深度实践：PyTorch 的工程体系》——被贡献的那个工程体系长什么样；《大模型推理系统揭秘》——被贡献的那个引擎
 - 原文总纲：`/contributing-to-ai-infra-open-source.html`；通关自测在系列总结

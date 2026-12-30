@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 406" width="760" height="406" role="img" aria-labelledby="t d">
+<title id="t">一次调用的结果走哪条路</title>
+<desc id="d">左边小结果：Worker 把 [2, 1] 随回复返回，值存进 Driver 进程的内存，对象存储没有用到。右边大结果：Worker 把 1 MB 数组写进节点一的对象存储，Driver 只记下位置 locations = {节点一}；节点二的 Actor 用到时，对象在两个节点的对象存储之间复制，不经过 Driver。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11.5px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11.5px;font-weight:700}.b{font-size:12px}.ob{stroke:#d2691e;stroke-width:2.2;fill:none}.bb{stroke:#1565c0;stroke-width:2.2;fill:none}.gd{stroke:#7a8b9c;stroke-width:1.4;fill:none;stroke-dasharray:4 3}.wall{stroke:#d79a45;stroke-width:1.4;stroke-dasharray:5 4;fill:none}.ax{stroke:#7a8b9c;stroke-width:1.4;fill:none}</style></defs>
+<rect width="760" height="406" fill="#fff" />
+<defs><marker id="mo" markerWidth="9" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L9,4 L0,8 Z" fill="#d2691e" /></marker><marker id="mb" markerWidth="9" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L9,4 L0,8 Z" fill="#1565c0" /></marker><marker id="mg" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#7a8b9c" /></marker></defs>
+<path class="gd" d="M380,12 V392"/>
+<text class="b" x="190" y="24" text-anchor="middle">小结果：不超过 100 KiB</text>
+<text class="cellt" x="190" y="44" text-anchor="middle">例：[2, 1]，几十字节</text>
+<text class="b" x="570" y="24" text-anchor="middle">大结果：超过 100 KiB</text>
+<text class="cellt" x="570" y="44" text-anchor="middle">例：1 MB 的数组</text>
+<rect x="12" y="60" width="356" height="96" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="24" y="80">Driver 进程的内存</text>
+<rect x="24" y="92" width="100" height="36" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="numb" x="74.0" y="114.14" text-anchor="middle">ref1</text>
+<rect x="124" y="92" width="232" height="36" fill="#fff8e1" stroke="#c9971c" stroke-width="1.2" />
+<text class="num" x="240.0" y="114.14" text-anchor="middle">[2, 1]</text>
+<rect x="392" y="60" width="356" height="96" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="404" y="80">Driver 进程的内存</text>
+<rect x="404" y="92" width="100" height="36" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="numb" x="454.0" y="114.14" text-anchor="middle">ref1</text>
+<rect x="504" y="92" width="232" height="36" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="620.0" y="114.14" text-anchor="middle">locations = {节点一}</text>
+<text class="cellt" x="190" y="146" text-anchor="middle">值就在这里，ray.get 不用再去取</text>
+<text class="cellt" x="570" y="146" text-anchor="middle">只有位置，没有字节</text>
+<rect x="12" y="232" width="356" height="148" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="24" y="252">节点一</text>
+<rect x="24" y="264" width="150" height="40" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="99.0" y="288.14" text-anchor="middle">执行 Task 的 Worker</text>
+<rect x="24" y="326" width="332" height="40" fill="#fff" stroke="#90a4ae" stroke-width="1.2" data-no-center="" stroke-dasharray="4 3"/>
+<text class="cellt" x="190.0" y="350.0" text-anchor="middle">对象存储：没有用到</text>
+<rect x="392" y="232" width="170" height="148" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="404" y="252">节点一</text>
+<rect x="404" y="260" width="146" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="477.0" y="281.14" text-anchor="middle">执行 Task 的 Worker</text>
+<rect x="404" y="326" width="146" height="40" fill="#f3e5f5" stroke="#8e24aa" stroke-width="1.2" />
+<text class="cellt" x="477.0" y="350.14" text-anchor="middle">对象存储：1 MB</text>
+<rect x="578" y="232" width="170" height="148" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="590" y="252">节点二</text>
+<rect x="590" y="260" width="146" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="663.0" y="281.14" text-anchor="middle">用到它的 Actor</text>
+<rect x="590" y="326" width="146" height="40" fill="#f3e5f5" stroke="#8e24aa" stroke-width="1.2" />
+<text class="cellt" x="663.0" y="350.14" text-anchor="middle">对象存储：副本</text>
+<path class="arr" d="M99,264 L99,156" marker-end="url(#ar)" />
+<text class="cellt" x="109" y="200">结果随「执行完成」的回复一起返回</text>
+<path class="arr" d="M490,260 L490,156" marker-end="url(#ar)" />
+<text class="cellt" x="500" y="200">回复里只说「已写好，在节点一」</text>
+<path class="arr" d="M477,294 L477,326" marker-end="url(#ar)" />
+<path class="arr" d="M550,346 L590,346" marker-end="url(#ar)" />
+<path class="arr" d="M663,326 L663,294" marker-end="url(#ar)" />
+<text class="cellt" x="570" y="394" text-anchor="middle">用到时才复制到节点二，不经过 Driver</text>
+</svg>

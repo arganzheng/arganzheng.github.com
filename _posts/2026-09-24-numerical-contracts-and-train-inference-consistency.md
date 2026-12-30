@@ -237,7 +237,7 @@ RL 后训练里，同一个 token 的 logprob 算两遍：推理引擎按旧策�
 
 [PPO](# "tip: Proximal Policy Optimization：一种策略梯度算法，用新旧策略的概率比给每个 token 的梯度加权，并把比值截断在 [1 − ε, 1 + ε] 里，防止一步更新太大。") 一类算法逐 token 算**重要性比** $$\rho = \exp(\log \pi_{train} - \log \pi_{rollout})$$，用它给这个 token 的梯度加权，并把它截断在 $$[1 - \varepsilon, 1 + \varepsilon]$$ 里（常取 ε = 0.2）。
 
-权重刚从训练器同步过来时，两边是同一份权重，ρ 本应恰好是 1，**偏离 1 的部分全是数值差**。差有多大，[《RL 后训练基础设施（07）：异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)估计过量级：dense 模型上逐 token 差 1e-4 到 1e-3，MoE 上路由翻转可以让单个 token 差到 1 以上。代进去算：
+权重刚从训练器同步过来时，两边是同一份权重，ρ 本应恰好是 1，**偏离 1 的部分全是数值差**。差有多大，[《RL 后训练基础设施（08）：异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)估计过量级：dense 模型上逐 token 差 1e-4 到 1e-3，MoE 上路由翻转可以让单个 token 差到 1 以上。代进去算：
 
 | 逐 token 的 logprob 差 Δ | 逐 token 的 ρ = exp(Δ) | 一条 2000 token 序列的比连乘（序列级的重要性权重） |
 |---|---:|---|
@@ -930,7 +930,7 @@ Table: 同一个点积在六种分段下的误差：bf16 权重与 FP8 权重（
 
 还有一个原因让 RL 里的量化差**系统地**偏向一边。推理引擎更容易采到它自己打分偏高的 token，所以拿采到的 token 来比，推理侧的 logprob 平均总是偏高。写成式子，$$\log \pi_{rollout} - \log \pi_{train}$$ 的平均就是 KL 散度 $$\text{KL}(\pi_{rollout} \Vert \pi_{train})$$，它不会小于 0。两个分布差得越多，偏得越多；规约顺序带来的差太小，这一项可以忽略。
 
-块量化给每一小块权重配一个缩放因子，误差比整张量一个缩放因子小，但方向性还在。这也是为什么[《RL 后训练基础设施（07）》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)把「推理 FP8、训练 bf16」单独列为一个来源：它造成的 logprob 差在 1e-2 到 1e-1，比规约顺序的差大一到两个数量级，而且是系统性的偏移。
+块量化给每一小块权重配一个缩放因子，误差比整张量一个缩放因子小，但方向性还在。这也是为什么[《RL 后训练基础设施（08）》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)把「推理 FP8、训练 bf16」单独列为一个来源：它造成的 logprob 差在 1e-2 到 1e-1，比规约顺序的差大一到两个数量级，而且是系统性的偏移。
 
 批不变模式对这一种不一致不起作用：它只固定规约顺序，不改变权重格式。vLLM v0.35.0 的 `Fp8LinearMethod.apply` 在批不变模式下优先走直接的 FP8 GEMM，不支持时把 FP8 权重反量化成 bf16 再做 GEMM；两种做法用的都是量化后的权重，和 bf16 训练的权重本来就不是同一组数。
 

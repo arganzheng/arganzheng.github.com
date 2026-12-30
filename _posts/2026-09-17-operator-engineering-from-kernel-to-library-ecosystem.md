@@ -91,7 +91,7 @@ updated: 2026-12-29
 
 地图上和算子有关的内容已经很多，但都停在「一个算子」或「一个框架」的粒度上：怎样定义和注册一个算子、怎样写一个快的 kernel、怎样把它接进 vLLM，以及《算子开发》讲的一个算子从需求到交付、多个实现怎样选。这些系列合起来给出了所有机制，但有三处只能给结论、给不出体系：
 
-1. **一个算子放在哪一层、归谁**。[《GPU Kernel 工程（10）：剖析、测试与贡献》](/kernel-profiling-testing-and-contribution.html)讲了一个 kernel 怎样接进 vLLM，[《大模型推理系统揭秘（16）：硬件形态的扩展：Platform 与硬件插件》](/hardware-shapes-platform-and-plugins.html)讲了 Platform 与 Attention Backend 的选择，《算子开发》的[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)讲了同一处的多个实现怎样选，但都没有讲一个新写的 kernel 该留在引擎里、贡献给独立的库，还是交给编译器，也没有讲各层由谁维护、团队之间的契约签在哪一层。
+1. **一个算子放在哪一层、归谁**。[《测试与 benchmark——证明一个 kernel 又对又快》](/testing-and-benchmarking-a-kernel.html)讲了一个 kernel 怎样注册成 PyTorch 算子、怎样证明它又对又快，[《大模型推理系统揭秘（16）：硬件形态的扩展：Platform 与硬件插件》](/hardware-shapes-platform-and-plugins.html)讲了 Platform 与 Attention Backend 的选择，《算子开发》的[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)讲了同一处的多个实现怎样选，但都没有讲一个新写的 kernel 该留在引擎里、贡献给独立的库，还是交给编译器，也没有讲各层由谁维护、团队之间的契约签在哪一层。
 2. **正确与性能怎样持续地保证**。容忍度、确定性、批不变、调优配置、性能回归各在不同的系列里出现过一次，没有作为一个体系讲：谁定标准、谁签字、换了实现之后哪些缓存和 CUDA Graph 要失效。
 3. **算子库之间的关系**。没有一篇讲过 FlashInfer、TE、DeepGEMM 这类独立算子库在生态里的位置，引擎什么时候该把外部实现 fork 回来，两个引擎依赖同一个库的不同版本意味着什么。
 
@@ -407,7 +407,7 @@ flowchart TB
 - 按数据类型分档的容忍度：`vllm/ir/tolerances.py` 的默认表（float16 atol 1e-3、rtol 1e-3，bfloat16 rtol 放宽到 1.6e-2，float8_e4m3fn 1e-1），以及 RMSNorm 在 32768×16384 这类大形状上为什么要单独放宽；
 - 不一致的根子是规约顺序：浮点加法不满足结合律，末位差在两个候选 token 的 logit 足够接近时会翻转贪心解码的 argmax；
 - 三种不一致：同一实现在不同 batch 组成下不同（`rms_norm` 按 token 数选线程数、attention 按 batch 组成切分 KV、cuBLAS 按形状选 split-K）、不同实现之间不同（同一引擎里的手写 kernel 与编译路径，训练器与推理引擎）、精度格式不同（FP8 对 bf16，偏差有方向）；同一输入多次运行不同（非确定性）作为对照，与批不变分开判别；
-- RL 后训练作为核心案例：rollout 用推理引擎、训练用训练框架，同一份权重算出的 logprob 在 dense 模型上因规约顺序每 token 差 1e-4 到 1e-3，「推理 FP8、训练 bf16」再大一到两个数量级（[《RL 后训练基础设施（07）：异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）；
+- RL 后训练作为核心案例：rollout 用推理引擎、训练用训练框架，同一份权重算出的 logprob 在 dense 模型上因规约顺序每 token 差 1e-4 到 1e-3，「推理 FP8、训练 bf16」再大一到两个数量级（[《RL 后训练基础设施（08）：异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）；
 - 批不变模式：非量化线性层与 LM head 在所有 CUDA 架构上直接调用 Triton 的 persistent matmul，因为关掉 split-K 还不能让 cuBLAS 在所有形状上都批不变；其余经 ATen 的矩阵乘，在 Ampere 上换成 Triton 实现，在 Hopper 与 Blackwell 上只关 split-K；attention 后端要声明支持批不变，KV 方向不切分；all-reduce 只用 custom all-reduce，按 GPU 编号的先后相加；
 - 四级一致性（跨实现逐位相同、同实现批不变、容忍度内、分布一致）各要付出的性能，框架默认承诺到哪一级，谁来签字。
 
@@ -566,7 +566,7 @@ flowchart TB
 - 会用 Roofline 判断一个 kernel 是算力受限还是带宽受限（[《GPU Kernel 工程（01）：GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)；本系列在用到 GEMM 算术强度的地方会复述所需的最小集）；
 - 理解 PyTorch 的算子系统：schema、DispatchKey、自定义算子、Meta 与 Fake 实现（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)、[《扩展 PyTorch（上）——C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)）；
 - 知道 `torch.compile` 的三段与融合的收益来源（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）；
-- 见过推理引擎里的算子：融合、量化 GEMM、attention 后端、CUDA Graph（[《大模型推理系统揭秘（07）：GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《GPU Kernel 工程（09）：量化与融合 kernel》](/quantization-and-fused-kernels.html)）；
+- 见过推理引擎里的算子：融合、量化 GEMM、attention 后端、CUDA Graph（[《大模型推理系统揭秘（07）：GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html)、[《融合与 MoE——GEMM 之外的 kernel》](/fused-and-moe-kernels.html)）；
 - 见过训练引擎的显存账与重计算（[《大规模训练工程（01）：训练任务的状态解剖——显存账与 MFU》](/training-state-anatomy-memory-and-mfu.html)）。
 
 不要求：

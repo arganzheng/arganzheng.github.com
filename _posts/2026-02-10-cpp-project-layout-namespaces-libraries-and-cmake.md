@@ -1,279 +1,502 @@
 ---
 layout: post
 series: cpp-for-ai-infra
-title: "C++ 在 AI-Infra（01 下）：工程布局——命名空间、库的分层与 CMake"
+title: "C++ 在 AI-Infra（03）：工程布局——命名空间、库的分层与 CMake"
 subtitle: "Project Layout: Namespaces, Library Layering and CMake"
 tags: [C++, AI, AI-Infra]
 catalog: true
 date: 2026-02-10
-updated: 2026-11-18
+updated: 2026-12-29
 ---
 
-[上篇](/cpp-compilation-model-from-cpp-to-shared-object.html)讲的是**一个**翻译单元怎么变成一个 `.so`：预处理、编译、汇编、链接四个阶段，声明与定义、ODR、符号与可见性、动态链接。PyTorch 有几千个翻译单元，最终编成的不是一个 `.so` 而是十几个——`libc10.so`、`libtorch_cpu.so`、`libtorch_cuda.so`、`libtorch.so`、`libtorch_python.so`、`torch/_C.cpython-*.so`……本篇讲**几千个翻译单元怎么组织成几个库**：靠什么划分层次（命名空间）、每一层编成什么（库的分层）、谁来描述这些规则（CMake），以及自己动手搭一个同样结构的最小骨架。
+[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)用三个小文件编出了一个程序。PyTorch 有几千个 `.cpp`，它们没有编进一个大库，而是分成了好几个：
 
-Java 工程师在这里要放弃的直觉是**"一个包就是一个 jar"**。Java 里包名决定目录，一个构建模块的源码又通常打成一个 `.jar`，名字、目录、产物大体对齐；C++ 里命名空间、目录、库是三个**独立的维度**——`torch::` 命名空间横跨两个 `.so`，`c10/` 目录编成一个库但 `aten/` 目录编进 `torch_cpu`，而库与库之间的依赖写在 CMake 里而不是源码里。PyTorch 只是让这三个维度**大致**对齐，读懂它的目录结构就是读懂这三个维度各自的规则。
-
-上篇开头那个 15 行的 `torch/csrc/stub.c` 在这里再贴一遍——它是 `import torch` 加载的第一个 C 文件，本篇第四章会逐行解释它编成什么、链到哪：
-
-```c title='torch/csrc/stub.c：import torch 加载的第一个 C 文件'
-#include <Python.h>
-
-extern PyObject* initModule(void);
-
-#ifndef _WIN32
-#ifdef __cplusplus
-extern "C"
-#endif
-__attribute__((visibility("default"))) PyObject* PyInit__C(void);
-#endif
-
-PyMODINIT_FUNC PyInit__C(void)
-{
-  return initModule();
-}
+```text title="pip install torch==2.14.0（CPU 版）之后的 site-packages/torch/，只列主要的库"
+torch/
+├── _C.cpython-312-x86_64-linux-gnu.so     11 KB
+└── lib/
+    ├── libc10.so                         1.6 MB
+    ├── libtorch_cpu.so                   438 MB
+    ├── libtorch.so                         8 KB
+    ├── libtorch_python.so                 33 MB
+    └── libtorch_global_deps.so             8 KB
 ```
+
+看到这几个文件，自然会问：
+
+- `import torch` 加载了其中哪几个，先后顺序是什么？[^q0]
+- 它们之间谁依赖谁？[^q1]
+- 名字最像主角的 `libtorch.so` 只有 8 KB。代码里的 `torch::Tensor` 在它里面吗？[^q2]
 
 本文要回答的核心问题是：
 
-> **`import torch` 时加载了哪些 `.so`？[^q0] 它们之间是什么依赖关系？[^q1] 自定义扩展链接到哪一个？[^q2]**
-
-PyTorch 在本篇里是被拆开看的样本，与系列其他篇一样——目的不是记住它的目录，而是学会看任何一个大 C++ 项目的目录时该问的三个问题：这个命名空间对应哪些库？这个目录编进哪个 `.so`？代码要用它，得链接哪一个？
+> **几千个源文件怎样组织成几个库？自己写的扩展该链接哪一个？[^q3]**
 
 ## 一、总览
 
-本篇按一个翻译单元身上的三个维度组织：名字（命名空间，第二章）、目录与库（CMake 把哪些目录编进哪个库，第三章）、以及这些库在 PyTorch 里怎样编出来、打进 wheel（第四章）；第五章动手搭一个同样结构的 mini-c10，第六章是读写大 C++ 项目时按阶段定位错误的办法。
+一个 `.cpp` 有三个互不相干的属性：代码写在哪个**命名空间**里，文件放在哪个**目录**下，编出来进了哪个**库**。Java 里包名决定目录，一个模块又打成一个 jar，三者基本对齐；C++ 里它们各由一套机制决定。本文先讲名字，再讲目录怎样变成库，然后看 PyTorch 的真实做法，最后自己建一个。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：名字、目录与库、PyTorch 的构建与打包，再亲手搭一遍，最后是定位错误
+%% 图：本篇主线：先讲名字，再讲库，然后看 PyTorch 怎样构建，最后自己建一个
 flowchart TB
-    subgraph DIM["三个维度：名字、目录与库、构建与打包（第二至四章）"]
+    subgraph DIM["名字和库是两回事：名字由命名空间定，进哪个库由 CMake 定（第二、三章）"]
         direction TB
-        C2["<b>命名空间（第二章）</b><br/>• c10::、at::、torch:: 对应三个层次<br/>• torch:: 如何「包含」at::<br/>• 一个命名空间可以横跨多个库"]
-        C3["<b>源码布局与库布局（第三章）</b><br/>• 目录 → 库：用一个小工程实现<br/>• PUBLIC 与 PRIVATE<br/>• import torch 时加载了什么<br/>• 自定义扩展链接到哪一个"]
-        C4["<b>PyTorch 的构建与打包（第四章）</b><br/>• 小工程的每条命令在 PyTorch 里的写法<br/>• stub.c 与 setup.py：_C 怎么编出来<br/>• 从 setup.py 到 wheel 再到下游扩展"]
-        C2 -- "名字不决定符号进哪个库" --> C3
-        C3 -- "小工程的写法在 PyTorch 里对应哪几行" --> C4
+        C2["<b>命名空间（第二章）</b><br/>• low、mid、top 三层小例子<br/>• 对应 c10、at、torch<br/>• 前缀不说明它在哪个库"]
+        C3["<b>目录怎样编成库（第三章）</b><br/>• CMake 的两步<br/>• 小工程 layers 分三步搭<br/>• PUBLIC 与 PRIVATE<br/>• 扩展链接哪一个"]
+        C2 -- "名字说明不了，那由谁决定" --> C3
     end
-    C5["<b>实践二：mini-c10（第五章）</b><br/>• 目录结构<br/>• 第一个符号：Version.h / Version.cpp<br/>• 手工走一遍四个阶段<br/>• CMake 骨架"]
-    C6["<b>工程实践建议与常见错误（第六章）</b><br/>• 按阶段定位错误<br/>• 头文件卫生<br/>• 链接与部署<br/>• 读 PyTorch 源码的定位技巧"]
-    C4 -- "照同样的结构自己搭一个" --> C5
-    C5 -- "搭的过程中会遇到的错误" --> C6
+    C4["<b>PyTorch 的构建与打包（第四章）</b><br/>• 小工程的每条命令，在 PyTorch 里的写法<br/>• _C 怎么编出来<br/>• 从源码到 wheel"]
+    C5["<b>mini-c10 的第一个库（第五章）</b><br/>• 四个文件，编成一个库<br/>• 最小的 CMakeLists.txt"]
+    C3 -- "同样的命令，放大几千倍" --> C4
+    C4 -- "照这个结构自己建" --> C5
     classDef dim fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef real fill:#fde7c8,stroke:#c98a00,color:#222
     classDef prac fill:#e8f5e9,stroke:#2e7d32,color:#222
-    classDef tips fill:#f4f4f4,stroke:#888,color:#222
-    class C2,C3,C4 dim
+    class C2,C3 dim
+    class C4 real
     class C5 prac
-    class C6 tips
 ```
 
 **说明**：
 
-- **命名空间**：`c10::`、`at::`、`torch::` 对应三个层次，但命名空间只是语言特性，编译后只剩符号名里的一段前缀，一个命名空间可以分布在好几个库里（[第二章](#二命名空间c10attorch-的分工)）。
-- **源码布局与库布局**：哪个目录编进哪个库由 CMake target 的源文件清单决定，依赖通过 `PUBLIC` / `PRIVATE` 传给下游；`import torch` 加载的是这些库组成的一条链，扩展按用到的符号决定链接哪一个（[第三章](#三pytorch-的源码布局与库布局)）。
-- **PyTorch 的构建与打包**：小工程的每条命令在 PyTorch 的 CMake 文件里都有对应的一行；`_C` 由 setuptools 从 `stub.c` 编出，`setup.py` 再把库、头文件和 CMake 配置打进 wheel，供下游扩展使用（[第四章](#四回到源码)）。
-- **实践二**：建出 mini-c10 的目录和 CMake 骨架，手工走一遍四个阶段，编出第一个能被链接的 `libminic10.so`（[第五章](#五实践二mini-c10-的目录结构与第一个可链接的库)）。
-- **工程实践建议与常见错误**：按报错出现的阶段定位原因，头文件、链接与部署各自的注意点，以及读 PyTorch 源码时怎样找到一个名字所在的目录和库（[第六章](#六工程实践建议与常见错误)）。
+- **命名空间**：给名字分层，避免重名。它只影响名字，不影响代码进哪个库（[第二章](#二命名空间)）。
+- **目录怎样编成库**：由 CMake 的描述文件决定。用一个小工程做出 PyTorch 用到的每一种情况（[第三章](#三目录怎样编成库cmake-与-pytorch-的库布局)）。
+- **PyTorch 的构建与打包**：小工程的每条命令在 PyTorch 里都能找到对应的一行（[第四章](#四pytorch-的构建与打包)）。
+- **mini-c10**：本系列的练手项目，从这里开始建（[第五章](#五mini-c10-的第一个库)）。
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
-%% 图：一个翻译单元的名字、目录与库：从源码到 wheel 再到下游扩展
-flowchart TB
-    TU["<b>翻译单元（一个 .cpp）</b><br/>• 代码写在哪个 namespace 里<br/>• 文件放在哪个目录下"]
-    SYM["<b>修饰后的符号名</b><br/>c10::、at::、torch:: 只留下名字前缀"]
-    TGT["<b>CMake target</b><br/>• add_library 的源文件清单<br/>• target_link_libraries 的依赖"]
-    subgraph LIBS["torch/lib/ 里的库与扩展模块：每一层只依赖右边更低的层"]
-        direction LR
-        CEXT["_C.cpython-*.so"] --> LPY["libtorch_python.so"]
-        LPY --> LCPU["libtorch_cpu.so<br/>（经空壳 libtorch.so）"]
-        LCPU --> LC10["libc10.so"]
-    end
-    WHEEL["<b>wheel：site-packages/torch/</b><br/>• _C.cpython-*.so<br/>• lib/<br/>• include/<br/>• share/cmake/"]
-    RUN["<b>import torch</b><br/>dlopen _C，ld.so 沿 DT_NEEDED 把整条链加载进来"]
-    EXT["<b>下游扩展</b><br/>• cpp_extension<br/>• vLLM 的 find_package(Torch)"]
-    TU -- "namespace 关键字（第二章）" --> SYM
-    TU -- "目录由谁收进清单（第三章）" --> TGT
-    SYM -- "符号进哪个库与前缀无关（第二章）" --> LIBS
-    TGT -- "编译、链接（第四章）" --> LIBS
-    LIBS -- "setup.py 打包（第四章）" --> WHEEL
-    WHEEL -- "加载（第三章）" --> RUN
-    WHEEL -- "链接哪一个库（第三章）" --> EXT
-```
-
-- **翻译单元**：一个 `.cpp` 连同它包含的头文件。它身上有两个互不相关的属性：代码写在哪个命名空间里，文件放在哪个目录下。PyTorch 有几千个。
-- **修饰后的符号名**：命名空间是语言特性，编译后只剩符号名里的一段前缀（`c10::GetCPUAllocator()` 修饰成 `_ZN3c1015GetCPUAllocatorEv`）。它不决定这个符号进哪个库。
-- **CMake target**：`add_library(名字 源文件清单)` 定义一个库，清单里列了哪些文件，哪些翻译单元就进这个库；`target_link_libraries` 写它依赖哪些别的 target。目录本身不决定任何事，决定的是哪个 target 把它收进了清单。
-- **库的分层**：`libc10.so` 在最底层，`libtorch_cpu.so`（CUDA 构建还有 `libtorch_cuda.so`）依赖它，`libtorch.so` 是把 CPU 与 CUDA 两个库包在一起的空壳，`libtorch_python.so` 是 Python 绑定。依赖关系在链接时写进每个 `.so` 的 `DT_NEEDED`。
-- **`torch/_C.cpython-*.so`**：Python 扩展模块，由 15 行的 `stub.c` 编成，只依赖 `libtorch_python.so`。它是这条链上唯一不由 CMake 而由 setuptools 编译的二进制。
-- **wheel**：`setup.py` 先运行 CMake 把库装进 `torch/lib/`，再编 `_C`，最后连同 `include/`、`share/cmake/` 一起打包。装好之后的 `site-packages/torch/` 就是一份完整的 C++ SDK。
-- **`import torch` 与下游扩展**：wheel 的两种用法。`import torch` 是加载：`dlopen` `_C`，动态链接器沿 `DT_NEEDED` 把整条链拉起来。扩展是链接：按自己用到的符号在哪个库，决定链 `libc10.so`、`libtorch_cpu.so` 还是 `libtorch_python.so`。
-
-### 1. 三个独立的维度：命名空间、目录、库
-
-总览图左右两条支路对应三套互不相关的机制：**命名空间**是语言特性，只影响名字（与修饰后的符号名）；**目录**是构建系统的约定，CMake 决定哪些目录编进哪个库；**库**是链接器的产物，依赖关系写在 `target_link_libraries` 里。本篇按这个顺序展开，最后用 mini-c10 把三者亲手搭一遍。
-
-> [!NOTE] 与 Java 对照：一个维度与三个维度
-> Java 的 `package com.foo.bar` 一句声明同时给出类的全名和 class 文件的目录 `com/foo/bar/`，按 Maven / Gradle 的惯例，一个模块目录又打成一个 jar。C++ 里名字、目录、库各由一套机制决定：知道一个类型叫 `torch::autograd::Node`，推不出它在哪个目录，也推不出要链接哪个 `.so`。
-
-### 2. 本文的章节安排
+### 1. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 命名空间 | c10::、at::、torch:: 的分工；一个命名空间可以横跨多个库 |
-| 三 | PyTorch 的源码布局与库布局 | 目录怎样编成库：用一个小工程实现<br/>`PUBLIC` 与 `PRIVATE`<br/>import torch 加载了什么<br/>扩展链接到哪一个 |
-| 四 | 回到源码 | 小工程的每条命令在 PyTorch 三个 CMake 文件里的写法<br/>`stub.c` 与 `setup.py`<br/>wheel |
-| 五 | 实践二 | mini-c10 的目录结构与第一个可链接的库 |
-| 六 | 工程实践建议与常见错误 | 按阶段定位错误、头文件卫生、链接与部署、读源码的定位技巧 |
-| 七 | 本文小结 |  |
-| 八 | 自测 | 5 道题 |
+| 一 | 总览 | 主线与章节安排 |
+| 二 | 命名空间 | 名字怎样查找<br/>`c10`、`at`、`torch` 三层<br/>一个命名空间分在几个库里 |
+| 三 | 目录怎样编成库 | CMake 是什么<br/>一个库 → 库依赖库 → 空壳库<br/>`PUBLIC` 与 `PRIVATE`<br/>PyTorch 的库布局、`import torch`<br/>扩展链接哪一个 |
+| 四 | PyTorch 的构建与打包 | 命令对照、`_C`、wheel |
+| 五 | mini-c10 的第一个库 | 目录、`Version.h`、最小的 `CMakeLists.txt` |
+| 六 | 本文小结 | 一张全图、开头几个问题的答案、配套代码 |
+| 七 | 自测 | 六道题 |
 
 Table: 本文的章节安排
 
-## 二、命名空间：`c10::`、`at::`、`torch::` 的分工
+## 二、命名空间
 
-### 1. 命名空间的语法
+### 1. 名字怎样查找
 
-`namespace` 的作用是避免名字冲突、给名字分层：
+命名空间把名字分组，不同组里可以有同名的函数。下面三个命名空间一层套一层：
 
-```cpp title='namespace 的语法：重新打开、嵌套简写、using'
-namespace c10 {
-struct Device { /* ... */ };
-}                          // 可以在任意文件、任意多次“重新打开”同一个命名空间
+```cpp title="names.cpp：三层命名空间"
+#include <cstdio>
 
-namespace at::native {     // C++17：嵌套命名空间的简写
-Tensor add(const Tensor& self, const Scalar& other, const Scalar& alpha);
+namespace low { int size() { return 1; }  int ones() { return 10; } }
+namespace mid { using namespace low; }
+namespace top { using namespace mid;      int ones() { return 30; } }
+
+int main() {
+  std::printf("%d %d\n", top::size(), top::ones());
 }
-
-c10::Device d(c10::DeviceType::CPU);   // 限定名
-using c10::Device;                      // using 声明：引入一个名字
-using namespace at;                     // using 指令：引入整个命名空间的所有名字
-namespace ptx = ::cuda::ptx;            // 命名空间别名
 ```
 
-这段代码里有三条规则：
+```text title="输出"
+1 30
+```
 
-1. **命名空间与文件、目录无关。** 一个文件可以打开任意多个命名空间，一个命名空间可以在任意多个文件里重新打开。PyTorch 让 `c10::` 的代码大致都在 `c10/` 下，这是约定，编译器不检查。
-2. **`using` 是纯编译期的名字查找规则。** `using` 声明、`using` 指令和命名空间别名只改变"这个名字去哪里找"，不产生任何代码，不影响二进制。
-3. **命名空间在运行时不存在。** 它只进入修饰后的符号名：`c10::GetCPUAllocator()` 的符号是 `_ZN3c1015GetCPUAllocatorEv`，其中 `3c10` 就是命名空间留下的全部痕迹。运行时没有"命名空间"这种对象可以查询或遍历。
+`using namespace low;` 的意思是：在这里找不到的名字，再去 `low` 里找。于是：
 
-> [!NOTE] 与 Java 对照：package 与文件、目录
-> Java 的一个源文件只能有一条 `package` 声明，class 文件必须放在与包名对应的目录下，否则类加载器找不到它。C++ 的 `namespace` 是一个可以随处打开的代码块，和文件路径没有任何约束关系：`#include <c10/core/Device.h>` 里的 `c10/` 是头文件搜索路径下的目录，`c10::Device` 里的 `c10::` 是命名空间，两者同名只是 PyTorch 的约定。
+![top::size 与 top::ones 的查找：size 在 top、mid 里都没有，到 low 找到；ones 在 top 里就有，low 里的那个用不到](/img/in-post/cpp-project-layout-namespaces-libraries-and-cmake-name-lookup.svg)
 
-> [!NOTE] 与 Java 对照：名字在运行时还在不在
-> Java 的全限定类名是运行时身份的一部分：`Class.getName()` 能拿到，`Class.forName("com.foo.Bar")` 能按名字加载，反射可以列出成员。C++ 的命名空间编译完只剩符号名前缀，没有按名字加载或枚举的运行时入口；PyTorch 要"按名字找到算子"，靠的是自己建的注册表（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)）。
+- `top::size()`：`top` 里没有，`mid` 里也没有，到 `low` 找到，返回 1。
+- `top::ones()`：`top` 自己有，就用自己的，返回 30。`low` 里的那个被挡住了。
 
-匿名命名空间（[上篇第四章](/cpp-compilation-model-from-cpp-to-shared-object.html#四one-definition-rule同一个名字只能有一个定义)）是 Java 完全没有的：它的目的不是组织名字，而是控制链接属性。
+PyTorch 的 `torch`、`at`、`c10` 就是这三层。
 
-### 2. 三个命名空间对应三个层次
+> [!NOTE] 忘写命名空间时的报错
+> 把 `low::size()` 写成 `size()`，`clang++` 会提示 `use of undeclared identifier 'size'; did you mean 'low::size'?`。名字对，只是少了前缀，照提示补上。
 
-PyTorch 的 C++ 源码分三层，每层一个主命名空间、一个主目录、一个（或一组）`.so`：
+### 2. 符号里记的是定义它的命名空间
 
-| 命名空间 | 目录 | 库 | 职责 | 典型类型 |
+编译之后，命名空间只剩下符号名里的一段：
+
+```bash title="names 的符号"
+nm names | grep -E 'size|ones'
+# T _ZN3low4onesEv
+# T _ZN3low4sizeEv
+# T _ZN3top4onesEv
+```
+
+`3low` 是 3 个字符的 `low`，`4size` 是 4 个字符的 `size`。代码里写的是 `top::size()`，符号却是 `low::size`，里面没有 `top`。**符号记的是在哪里定义，不是从哪里叫它。**
+
+所以在 `nm` 的输出里找 `torch::Device` 是找不到的，要找 `c10::Device`。
+
+> [!NOTE] Java 经验参照：package 与 namespace
+> - 一个 Java 源文件只能属于一个包，class 文件的目录必须和包名一致。C++ 的 `namespace` 是一对花括号，一个文件里可以写几个，同一个命名空间也可以分散在很多文件里，和目录没有关系。
+> - Java 的 `import` 只对写它的那个文件有效。头文件里的 `using namespace` 会影响每一个包含它的文件，所以自己写头文件时不要在最外层写 `using namespace`。
+
+### 3. `c10`、`at`、`torch` 三层
+
+| 命名空间 | 主要目录 | 主要的库 | 放什么 | Python 里见过的 |
 |---|---|---|---|---|
-| `c10::` | `c10/` | `libc10.so`（CUDA 部分 `libc10_cuda.so`） | 最底层的核心抽象：Tensor 的元数据实现、设备、dtype、分配器、Dispatcher 的键、智能指针、错误处理。**不依赖任何算子**，不知道 `add` 是什么 | `c10::TensorImpl`、`c10::StorageImpl`、`c10::Device`、`c10::ScalarType`、`c10::intrusive_ptr`、`c10::DispatchKey`、`c10::Error` |
-| `at::` | `aten/src/ATen/` | `libtorch_cpu.so`（CUDA 部分 `libtorch_cuda.so`） | "A Tensor library"：`Tensor` 句柄类、所有算子（`at::add`、`at::empty_like`）、Dispatcher 本体、CPU/CUDA kernel | `at::Tensor`、`at::TensorIterator`、`at::native::*`、`at::parallel_for`、`at::Dispatcher`（实际定义在 `c10::` 里，`at::` 有别名） |
-| `torch::` | `torch/csrc/` | `libtorch_cpu.so`（Python 无关部分）+ `libtorch_python.so`（Python 绑定） | 面向用户的 C++ API（`torch::nn`、`torch::optim`）、Autograd 引擎、JIT、分布式、Python 绑定 | `torch::Tensor`（就是 `at::Tensor`）、`torch::autograd::Node`、`torch::jit::Graph`、`torch::Library` |
+| `c10` | `c10/` | `libc10.so` | 设备、dtype、内存分配，不含任何算子 | `torch.device`、`torch.dtype` |
+| `at` | `aten/src/ATen/` | `libtorch_cpu.so`、`libtorch_cuda.so` | `Tensor` 类和全部算子 | `torch.Tensor`、`torch.add` |
+| `torch` | `torch/csrc/` | `libtorch_cpu.so`、`libtorch_python.so` | 自动求导、`torch::nn`、Python 绑定 | `torch.nn`、`torch.autograd` |
 
-Table: PyTorch 的三个命名空间、目录与库
+Table: PyTorch 的三层命名空间
 
-名字里的历史：c10 是 "Caffe2 + ATen → C-ten" 的谐音（Caffe2 是 PyTorch 1.0 时期合并进来的另一个框架），`caffe2/CMakeLists.txt` 这个文件名也是那时留下的——今天它是构建 `libtorch_cpu.so` 的主 CMake 文件，和 Caffe2 框架已经没有关系。
+依赖只有一个方向：`torch` 用 `at`，`at` 用 `c10`，反过来不行。`c10` 是 Caffe2 和 ATen 合起来的谐音（C-ten），Caffe2 是早年并入 PyTorch 的另一个框架。
 
-依赖方向是单向的：`torch::` 依赖 `at::` 依赖 `c10::`。`c10/CMakeLists.txt` 开头的注释说得很直接：
+连接三层的就是上一节的写法。两行分别在两个头文件里：
 
-```cmake title='c10/CMakeLists.txt 开头的注释：C10 保持最小依赖'
-# Main build file for the C10 library.
-#
-# Note that the C10 library should maintain minimal dependencies - especially,
-# it should not depend on any library that is implementation specific or
-# backend specific. It should in particular NOT be dependent on any generated
-# protobuf header files, because protobuf header files will transitively force
-# one to link against a specific protobuf version.
+```cpp title="三层命名空间的两处连接（torch/headeronly/macros/Macros.h 与 torch/types.h）"
+namespace at { using namespace c10; }      // at::Device 找到 c10::Device
+namespace torch { using namespace at; }    // torch::Tensor 找到 at::Tensor
 ```
 
-### 3. `torch::` 如何"包含"`at::`
+和小例子对照：
 
-读 libtorch C++ 代码时会看到 `torch::Tensor`、`torch::ones`、`torch::kFloat`，读 ATen 代码时看到的是 `at::Tensor`、`at::ones`、`at::kFloat`。它们是同一个东西。`torch/csrc/api/include/torch/types.h`：
+| 写法 | 实际找到的 | 小例子里的对应 |
+|---|---|---|
+| `torch::Device` | `c10::Device` | `top::size` |
+| `torch::Tensor` | `at::Tensor` | 在 `mid` 找到 |
+| `torch::ones` | `torch::ones` 自己的版本 | `top::ones` |
 
-```cpp title='torch/types.h：用 using namespace at 把 at:: 暴露到 torch::'
-namespace torch {
+Table: torch:: 前缀的名字实际来自哪里
 
-// NOTE [ Exposing declarations in `at::` to `torch::` ]
-//
-// The following line `using namespace at;` is responsible for exposing all
-// declarations in `at::` namespace to `torch::` namespace.
-//
-// ...
-// This means that if both `at::` and `torch::` namespaces have a function with
-// the same signature (e.g. both `at::func()` and `torch::func()` exist), after
-// `namespace torch { using namespace at; }`, when we call `torch::func()`, the
-// `func()` function defined in `torch::` namespace will always be called, and
-// the `func()` function defined in `at::` namespace is always hidden.
-using namespace at; // NOLINT
+`torch::ones` 是有意挡住 `at::ones` 的：前者会记录自动求导需要的信息，后者不会。写 C++ 前端代码时用 `torch::` 前缀，就能拿到支持求导的那一个。
 
-// ...
+> [!NOTE] 读源码时会遇到的其他命名空间
+>
+> | 命名空间 | 含义 |
+> |---|---|
+> | `at::native` | 算子的实现，`add`、`empty_like` 的函数体在这里 |
+> | `at::cuda`、`c10::cuda` | CUDA 相关 |
+> | 名字里有 `impl`、`detail` | 实现细节，外面不要用 |
+> | `torch::stable` | 给扩展用的稳定接口，可以跨 PyTorch 版本 |
+>
+> Table: 其他常见的命名空间
+>
+> 老代码里的 `Variable` 就是 `Tensor`，两个类早已合并，只留下别名。vLLM 的 `csrc/` 主要用 `vllm` 这个命名空间，移植来的量化 kernel 保留了原来的名字。
 
-using Dtype = at::ScalarType;
+### 4. 一个命名空间可以分在几个库里
 
-/// Fixed width dtypes.
-constexpr auto kUInt8 = at::kByte;
-constexpr auto kInt8 = at::kChar;
-// ...
-constexpr auto kFloat32 = at::kFloat;
-constexpr auto kFloat64 = at::kDouble;
+命名空间不决定代码进哪个库。`torch::autograd` 里的两个类就分在两个库里：
+
+| 类 | 源文件 | 库 |
+|---|---|---|
+| `torch::autograd::Engine` | `torch/csrc/autograd/engine.cpp` | `libtorch_cpu.so` |
+| `torch::autograd::PyNode` | `torch/csrc/autograd/python_function.cpp` | `libtorch_python.so` |
+
+Table: 同一个命名空间、同一个目录，两个库
+
+命名空间相同，连目录都相同。区别在于第二个文件用到了 Python 对象：**包含 `Python.h` 的进 `libtorch_python.so`，不包含的进 `libtorch_cpu.so`**。这样不带 Python 的 C++ 程序也能用 PyTorch。
+
+那么，一个文件进哪个库，写在哪里？
+
+## 三、目录怎样编成库：CMake 与 PyTorch 的库布局
+
+### 1. CMake 是什么
+
+《编译模型》里手写的命令，文件一多就写不过来了。CMake 让你在 `CMakeLists.txt` 里描述有哪些库、各由哪些文件组成、谁依赖谁，再由它生成编译命令。它自己不编译，所以构建分两步：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：CMake 构建的两步：先生成构建文件，再由 Make 或 Ninja 调用编译器
+flowchart LR
+    A["<b>CMakeLists.txt</b><br/>手写的描述"] -- "① 配置<br/>cmake -S . -B build" --> B["<b>build/</b><br/>Makefile 或 build.ninja"]
+    B -- "② 构建<br/>cmake --build build" --> C["<b>库和程序</b><br/>由 g++ 编出来"]
 ```
 
-`namespace torch { using namespace at; }` 让所有 `at::` 里的名字可以通过 `torch::` 找到。注释解释了一个微妙之处：如果 `torch::` 自己也定义了同名函数，`torch::func()` 优先——这被用来让 `torch::ones(...)` 指向 `torch/csrc/autograd/generated/variable_factories.h` 里带 Autograd 支持的版本，而不是 `at::ones`。这是 `using namespace` 作为**接口分层手段**的用法。
+`-S` 是源码目录，`-B` 是放产物的目录。改了 `.cpp` 只需要重做第 ② 步。
 
-> [!NOTE] 与 Java 对照：import 与 using 指令
-> Java 的 `import` 和 C++ 的 `using` 都只在编译期简化名字，但 `import` 的效果只限于写它的那个源文件，别的文件不会因此"通过你的包"看到那些类。`namespace torch { using namespace at; }` 写在头文件里，改的是 `torch` 这个命名空间的查找规则：任何包含这个头文件的代码写 `torch::Tensor`，在 `torch::` 里找不到同名声明时就会继续到 `at::` 里找。Java 没有把一个包的全部名字再经另一个包暴露出去的手段，只能逐个写转发类或转发方法。
+CMake 把一个库或一个可执行文件叫一个 **target**（目标）。每条命令都能对上一个手写的参数：
 
-类似地，`c10/core/DeviceType.h` 末尾：
+| CMake 命令 | 作用 | 手写时的参数 |
+|---|---|---|
+| `add_library(base SHARED a.cpp)` | 用这些文件编一个动态库 | `g++ -shared -fPIC a.cpp -o libbase.so` |
+| `add_executable(app main.cpp)` | 编一个程序 | `g++ main.cpp -o app` |
+| `target_include_directories(base … 目录)` | 头文件在哪找 | `-I目录` |
+| `target_link_libraries(app … base)` | 链接哪个库 | `-L. -lbase`，外加 rpath |
+| `set(CMAKE_CXX_STANDARD 20)` | 语言标准 | `-std=c++20` |
 
-```cpp title='c10/core/DeviceType.h 末尾：using c10::DeviceType 到 torch::'
-namespace torch {
-// NOLINTNEXTLINE(misc-unused-using-decls)
-using c10::DeviceType;
-} // namespace torch
+Table: CMake 命令与手写 g++ 参数的对应
+
+> [!NOTE] Java 经验参照：CMake 不管下载依赖
+> Maven 一条命令既下载依赖，又编译、打包。CMake 只管描述和生成，依赖要事先装好，或者作为源码放进仓库。
+
+### 2. 小工程第一步：一个库，一个程序
+
+下面用一个小工程 `layers` 做出 PyTorch 用到的每一种情况，分三步搭。第一步只有一个库和一个程序：
+
+<div class="code-tabs" data-labels="base/device.h|base/device.cpp|main.cpp" markdown="1">
+
+```cpp title="step1/base/device.h"
+#pragma once
+#include <string>
+namespace base { std::string device_name(); }
 ```
 
-以及 `torch/csrc/autograd/variable.h` 里 `using Variable = at::Tensor;`——早年 `Variable` 和 `Tensor` 是两个类，合并后留下这个别名。读老代码看到 `Variable` 就当 `Tensor`。
+```cpp title="step1/base/device.cpp"
+#include <base/device.h>
+namespace base { std::string device_name() { return "cpu"; } }
+```
 
-### 4. 其他常见子命名空间
+```cpp title="step1/main.cpp"
+#include <base/device.h>
+#include <iostream>
+int main() { std::cout << base::device_name() << '\n'; }
+```
 
-| 命名空间 | 含义 |
+</div>
+
+```cmake title="step1/CMakeLists.txt"
+cmake_minimum_required(VERSION 3.25)
+project(layers CXX)
+set(CMAKE_CXX_STANDARD 20)
+
+add_library(base SHARED base/device.cpp)
+target_include_directories(base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_executable(app main.cpp)
+target_link_libraries(app PRIVATE base)
+```
+
+前三行每个工程都有。`${CMAKE_CURRENT_SOURCE_DIR}` 是 `CMakeLists.txt` 所在的目录。`PUBLIC` 和 `PRIVATE` 在第 5 节讲。
+
+```bash title="配置、构建、运行"
+cmake -S . -B build
+cmake --build build
+./build/app        # cpu
+```
+
+> [!WARNING] 新加的 .cpp 要写进清单
+> Maven 会自动扫描源码目录，`add_library` 只编译清单里列出的文件。新建了 `.cpp` 却忘了写进去，编译器根本不知道有它，链接时报 `undefined reference`，指向新写的那个函数。
+
+### 3. 第二步：库依赖库
+
+加两个目录，合成第二个库 `core`。它调用 `base` 里的函数：
+
+<div class="code-tabs" data-labels="ops/add.h|ops/add.cpp|front/engine.h|front/engine.cpp|main.cpp" markdown="1">
+
+```cpp title="step2/ops/add.h"
+#pragma once
+namespace ops { int add(int a, int b); }
+```
+
+```cpp title="step2/ops/add.cpp"
+#include <ops/add.h>
+namespace ops { int add(int a, int b) { return a + b; } }
+```
+
+```cpp title="step2/front/engine.h"
+#pragma once
+#include <string>
+namespace front { std::string run(); }
+```
+
+```cpp title="step2/front/engine.cpp"
+#include <front/engine.h>
+#include <base/device.h>
+#include <ops/add.h>
+namespace front {
+std::string run() {
+  return "1 + 2 = " + std::to_string(ops::add(1, 2)) + " on " + base::device_name();
+}
+}  // namespace front
+```
+
+```cpp title="step2/main.cpp"
+#include <front/engine.h>
+#include <iostream>
+int main() { std::cout << front::run() << '\n'; }
+```
+
+</div>
+
+```cmake title="step2/CMakeLists.txt 新增和改动的几行"
+add_library(core SHARED ops/add.cpp front/engine.cpp)
+target_link_libraries(core PUBLIC base)
+
+add_executable(app main.cpp)
+target_link_libraries(app PRIVATE core)
+```
+
+运行输出 `1 + 2 = 3 on cpu`。这一步出现了两种新情况：
+
+1. **两个目录合进一个库**：`core` 的清单里，一个文件来自 `ops/`，一个来自 `front/`。目录和库没有固定关系，只看清单。
+2. **库依赖库**：`core` 用到 `base`，依赖记在 `libcore.so` 里。《编译模型》讲过，这条记录叫 `NEEDED`，运行时加载器按它去找库。
+
+### 4. 第三步：空壳库与拆开的目录
+
+第三步再加两个库，把 PyTorch 用到的情况补齐。`front/` 多了一个文件，`main.cpp` 改成只调用它：
+
+<div class="code-tabs" data-labels="front/bind.h|front/bind.cpp|main.cpp" markdown="1">
+
+```cpp title="step3/front/bind.h"
+#pragma once
+namespace front { void print_result(); }
+```
+
+```cpp title="step3/front/bind.cpp"
+#include <front/bind.h>
+#include <front/engine.h>
+#include <iostream>
+namespace front { void print_result() { std::cout << run() << '\n'; } }
+```
+
+```cpp title="step3/main.cpp"
+#include <front/bind.h>
+int main() { front::print_result(); }
+```
+
+</div>
+
+```cmake title="step3/CMakeLists.txt 从 base 开始的部分"
+# !ref lay-base +1
+add_library(base SHARED base/device.cpp)
+target_include_directories(base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+# !ref lay-core
+add_library(core SHARED ops/add.cpp front/engine.cpp)
+target_link_libraries(core PUBLIC base)
+
+file(WRITE ${CMAKE_BINARY_DIR}/empty.cpp "")
+# !ref lay-shell +1
+add_library(shell SHARED ${CMAKE_BINARY_DIR}/empty.cpp)
+target_link_libraries(shell PUBLIC core)
+
+# !ref lay-binding
+add_library(binding SHARED front/bind.cpp)
+target_include_directories(binding PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# !ref lay-private
+target_link_libraries(binding PRIVATE shell)
+
+add_executable(app main.cpp)
+# !ref lay-app
+target_link_libraries(app PRIVATE binding)
+```
+
+```mermaid
+%% 图：小工程 layers：每条边由哪一条 CMake 命令产生
+flowchart TD
+    subgraph SRC["源码目录"]
+        F1["base/device.cpp"]
+        F2["ops/add.cpp"]
+        F3["front/engine.cpp"]
+        F4["front/bind.cpp"]
+        F5["main.cpp"]
+    end
+    subgraph OUT["build/ 里的产物"]
+        L1["libbase"]
+        L2["libcore"]
+        L3["<b>libshell</b><br/>空壳，没有符号"]
+        L4["libbinding"]
+        APP["app"]
+    end
+    F1 -->|"add_library(base …)"| L1
+    F2 -->|"add_library(core …)"| L2
+    F3 -->|"add_library(core …)"| L2
+    F4 -->|"add_library(binding …)"| L4
+    F5 -->|"add_executable(app …)"| APP
+    L2 -.->|"core PUBLIC base"| L1
+    L3 -.->|"shell PUBLIC core"| L2
+    L4 -.->|"binding PRIVATE shell"| L3
+    APP -.->|"app PRIVATE binding"| L4
+```
+
+新增的两种情况：
+
+- **一个目录拆进两个库**：`front/` 的 `engine.cpp` 在 [`core`](#lay-core) 里，`bind.cpp` 在 [`binding`](#lay-binding) 里。`front::` 这个命名空间也就分在了两个库里。
+- **空壳库**：[`shell`](#lay-shell) 由一个空文件编成，里面没有任何函数，只有一条对 `core` 的依赖。它的用处是当一个统一的入口：下游只写 `shell`，将来背后换成别的库，下游不用改。
+
+> [!NOTE] Linux 上空壳需要 --no-as-needed
+> Linux 的链接器默认很节省：链接了一个动态库，却没用到它的任何函数，就不记进 `NEEDED`。空壳恰好什么都没用，依赖会被丢掉。实测 `layers` 在两种设置下的 `NEEDED`：
+>
+> | | 默认 | 加 `-Wl,--no-as-needed` |
+> |---|---|---|
+> | `libshell.so` | 没有 | `libcore.so`、`libbase.so` |
+> | `libbinding.so` | `libcore.so` | `libshell.so`、`libcore.so`、`libbase.so` |
+>
+> Table: 链接器默认设置下，空壳的依赖被丢掉
+>
+> 所以第三步的 `CMakeLists.txt` 开头还有一句 `add_link_options(-Wl,--no-as-needed)`。PyTorch 顶层的 `CMakeLists.txt` 也为 Linux 加了这个选项。
+
+### 5. 依赖怎样传给下游：`PUBLIC` 与 `PRIVATE`
+
+#### 5.1 依赖会不会传下去
+
+构建时加上 `VERBOSE=1`，可以看到 CMake 实际发出的链接命令。去掉和依赖无关的参数，`binding` 和 `app` 的是：
+
+```text title="libbinding 与 app 的链接命令（VERBOSE=1 cmake --build build）"
+g++ -shared -o libbinding.so bind.cpp.o  libshell.so libcore.so libbase.so
+g++ main.cpp.o -o app  libbinding.so
+```
+
+`binding` 在 `CMakeLists.txt` 里[只写了 `shell`](#lay-private)，命令里却有三个库。`app` [写了 `binding`](#lay-app)，命令里就只有一个。规则是：**`PUBLIC` 的依赖会传给链接它的下游，`PRIVATE` 的到此为止。**
+
+- `binding` 链接 `shell`。`shell PUBLIC core`，`core PUBLIC base`，一路传了过来。
+- `app` 链接 `binding`。`binding PRIVATE shell`，到这里就断了。
+
+把 `binding PRIVATE shell` 改成 `PUBLIC` 再构建，`app` 的命令就变成四个库：
+
+| `binding` 对 `shell` 的关键字 | `app` 的链接命令里的库 |
 |---|---|
-| `at::native::` | 算子的"原生"实现（`aten/src/ATen/native/`），即 `native_functions.yaml` 里 `dispatch:` 指向的函数 |
-| `at::cuda::`、`c10::cuda::` | CUDA 相关（stream、guard、allocator） |
-| `c10::impl::`、`at::impl::`、`torch::detail::` | 实现细节，用户不应直接依赖 |
-| `torch::autograd::` | Autograd 引擎 |
-| `torch::jit::` | TorchScript |
-| `torch::nn::`、`torch::optim::`、`torch::data::` | C++ 前端 |
-| `torch::headeronly::` | 2.x 新增，不依赖 libtorch 的纯头文件工具（`torch/headeronly/`） |
-| `torch::stable::` | 2.x 新增的稳定 ABI 层（`torch/csrc/stable/`），供扩展跨 PyTorch 版本使用；vLLM 0.15 尚未使用 |
+| `PRIVATE` | `libbinding` |
+| `PUBLIC` | `libbinding`、`libshell`、`libcore`、`libbase` |
 
-Table: 其他常见子命名空间
+Table: 改一个关键字之后，app 的链接命令
 
-vLLM 的 `csrc/` 没有自己的顶层命名空间约定，大部分 kernel 直接写在 `namespace vllm { ... }` 里，调用 PyTorch 时用 `torch::Tensor`。
+#### 5.2 传下去的还有头文件路径
 
-### 5. 一个命名空间可以横跨多个库
+[`base` 的头文件目录](#lay-base)写成 `PUBLIC`，于是 `core`、`shell`、`binding` 都不用再写。到了 `app`，被 `PRIVATE` 挡住了，所以 `binding` 自己又写了一遍。去掉那一行，`main.cpp` 就编译不过：
 
-命名空间和库没有对应关系。`torch::` 命名空间里的 `torch::autograd::Engine` 在 `libtorch_cpu.so`（`torch/csrc/autograd/engine.cpp` 在 `build_variables.bzl` 的 `libtorch_core_sources` 列表里），而 `torch::autograd::PyNode` 在 `libtorch_python.so`（`torch/csrc/autograd/python_function.cpp` 在 `libtorch_python_core_sources` 里）。同一个目录 `torch/csrc/autograd/`、同一个命名空间，两个库。区分它们的规则是**是否 `#include <Python.h>`**：碰 Python 对象的进 `libtorch_python.so`，不碰的进 `libtorch_cpu.so`。`torch/csrc/README.md` 开头一句话说明了这个分界：
-
-```text title='torch/csrc/README.md：csrc 依赖 lib，反之不然'
-The csrc directory contains all of the code concerned with integration
-with Python.  This is in contrast to lib, which contains the Torch
-libraries that are Python agnostic.  csrc depends on lib, but not vice
-versa.
+```text title="去掉 binding 的 target_include_directories 之后"
+main.cpp:1:10: fatal error: front/bind.h: No such file or directory
 ```
 
-（这段话是老的：如今 `torch/csrc/` 里也有大量 Python 无关代码，但"Python 相关依赖 Python 无关，反之不成立"这条原则没变。）
+文件明明就在那里。遇到这种报错，先查上游的关键字是不是 `PRIVATE`。
 
-> [!NOTE] 与 Java 对照：名字找不到对应的库时
-> Java 的一个包也可以分散在 classpath 上的几个 jar 里（JPMS 模块才禁止），所以"命名空间横跨多个库"本身并不陌生。不同的是后果出现的位置：Java 代码只写类名，少放一个 jar 要到运行时首次用到那个类才报 `NoClassDefFoundError`；C++ 在链接时就必须为每个符号指明库，用了 `torch::autograd::PyNode` 却只链了 `-ltorch_cpu`，得到的是链接期的 `undefined reference`。所以读 PyTorch 代码要多记一件 Java 里不用记的事：这个名字的定义编进了哪个 `.so`。
+#### 5.3 三个关键字怎么选
 
-## 三、PyTorch 的源码布局与库布局
+判断方法只有一条：**别人包含我的头文件时，需不需要它？**
 
-### 1. 目录 → 库
+| 关键字 | 自己用 | 传给下游 | 什么时候选 | PyTorch 里的例子 |
+|---|---|---|---|---|
+| `PRIVATE` | 是 | 否 | 只在自己的 `.cpp` 里用到 | `c10` 用 `fmt` 拼字符串 |
+| `PUBLIC` | 是 | 是 | 自己的头文件里也用到 | `torch_cpu` 的头文件包含 `c10` 的头文件 |
+| `INTERFACE` | 否 | 是 | 自己没有东西要编 | `headeronly` 只有头文件，但用它的人需要头文件路径 |
+
+Table: 三个关键字的选择
+
+#### 5.4 关键字不影响运行时
+
+`app` 只链接了 `libbinding`，运行时四个库照样全部加载：
+
+```text title="ldd build/app，只留 layers 自己的库"
+libbinding.so => .../build/libbinding.so
+libshell.so => .../build/libshell.so
+libcore.so => .../build/libcore.so
+libbase.so => .../build/libbase.so
+```
+
+加载器会顺着每个库自己的 `NEEDED` 往下找。`PRIVATE` 只是不让下游在编译和链接时看见它，**运行时这个库仍然必须找得到**。
+
+> [!NOTE] Java 经验参照：api 与 implementation
+> `PUBLIC` 像 Gradle 的 `api`，`PRIVATE` 像 `implementation`：都在决定我的依赖要不要出现在下游的编译环境里，运行时则都需要。
+
+### 6. PyTorch 的库布局
+
+`layers` 放大几千倍，就是 PyTorch：
+
+| 小工程 | PyTorch | 情况 |
+|---|---|---|
+| `base/` → `libbase` | `c10/` → `libc10.so` | 一个目录一个库 |
+| `ops/`、`front/engine.cpp` → `libcore` | `aten/`、`torch/csrc/` 里不含 `Python.h` 的 → `libtorch_cpu.so` | 两个目录合进一个库 |
+| `front/bind.cpp` → `libbinding` | `torch/csrc/` 里含 `Python.h` 的 → `libtorch_python.so` | 一个目录拆进两个库 |
+| `libshell` | `libtorch.so` | 空壳 |
+| `main.cpp` → `app` | `stub.c` → `_C.cpython-*.so` | 只依赖最上面的库 |
+
+Table: 小工程 layers 与 PyTorch 的对应
+
+CUDA 版还多两个库，完整的图如下。实线是源码编进哪个库，虚线是库依赖哪个库：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 200}}}%%
@@ -313,263 +536,21 @@ flowchart TD
     CEXT -.->|NEEDED| LPY
 ```
 
-实线是"源码编进哪个库"，虚线是"库依赖哪个库"（`DT_NEEDED`）。图中省略了 `libshm.so`（`torch/lib/libshm/`，共享内存管理，`libtorch_python.so` 依赖它）以及 MKL、OpenMP、cudart、cuDNN、NCCL 等第三方库。
+`libtorch.so` 是空壳，所以只有 8 KB，`torch::Tensor` 不在里面。空壳的好处也在图上：下游只写一个 `-ltorch`，装的是 CPU 版还是 CUDA 版都一样写。
 
-> [!NOTE] 与 Java 对照：目录与构建产物
-> Maven / Gradle 的惯例是一个模块目录（带一份 `pom.xml` 或 `build.gradle`）产出一个 jar，看目录树基本就知道有哪些产物。CMake 的产物由 `add_library` 的源文件清单定义，清单可以来自任何目录：图里 `aten/` 与 `torch/csrc/` 的一部分合进同一个 `libtorch_cpu.so`，`torch/csrc/` 自己又被拆进两个库，而 `aten/src/ATen/CMakeLists.txt` 只把 ATen 的源文件收进 `ATen_CPU_SRCS` 交给上层，`torch_cpu` 这个库定义在 `caffe2/CMakeLists.txt` 里。判断一个 `.cpp` 进哪个库，要看哪个 target 的清单里有它，不能看它在哪个目录。
+用 `readelf` 看装好的 CPU 版，每个库的 `NEEDED` 和图上的虚线一致：
 
-### 2. 用 CMake 实现这张图
-
-上图的两种箭头各对应一条 CMake 命令：`add_library(库名 源文件清单)` 画实线，`target_link_libraries(库 关键字 被依赖的库)` 画虚线。下面用一个只有五个源文件的小工程，把图里出现的每一种情况都做一遍。
-
-```text title='小工程 layers 的目录：三个目录、五个源文件'
-layers/
-├── CMakeLists.txt
-├── base/device.cpp     # base::device_name()：返回 "cpu"
-├── ops/add.cpp         # ops::add(a, b)
-├── front/engine.cpp    # front::run()：调用上面两个函数
-├── front/bind.cpp      # front::print_result()：打印 run() 的结果
-└── main.cpp            # main()：只调用 front::print_result()
+```text title="PyTorch v2.14.0 CPU 版：各个库的 NEEDED，只留 PyTorch 自己的库"
+_C.cpython-312-x86_64-linux-gnu.so   libtorch_python.so
+libtorch_python.so                   libtorch.so  libshm.so  libtorch_cpu.so  libc10.so
+libtorch.so                          libtorch_cpu.so
+libtorch_cpu.so                      libc10.so
+libc10.so                            （没有）
 ```
 
-每个 `.cpp` 旁边有一个同名的 `.h`，里面只有一行声明。
+### 7. `import torch` 时加载了什么
 
-五个源文件和四个头文件的完整内容如下，点文件名切换：
-
-<div class="code-tabs" data-labels="base/device.h|base/device.cpp|ops/add.h|ops/add.cpp|front/engine.h|front/engine.cpp|front/bind.h|front/bind.cpp|main.cpp" markdown="1">
-
-```cpp title='layers/base/device.h'
-#pragma once
-#include <string>
-namespace base { std::string device_name(); }
-```
-
-```cpp title='layers/base/device.cpp'
-#include <base/device.h>
-namespace base { std::string device_name() { return "cpu"; } }
-```
-
-```cpp title='layers/ops/add.h'
-#pragma once
-namespace ops { int add(int a, int b); }
-```
-
-```cpp title='layers/ops/add.cpp'
-#include <ops/add.h>
-namespace ops { int add(int a, int b) { return a + b; } }
-```
-
-```cpp title='layers/front/engine.h'
-#pragma once
-#include <string>
-namespace front { std::string run(); }
-```
-
-```cpp title='layers/front/engine.cpp'
-#include <front/engine.h>
-#include <base/device.h>
-#include <ops/add.h>
-namespace front {
-std::string run() {
-  return "1 + 2 = " + std::to_string(ops::add(1, 2)) + " on " + base::device_name();
-}
-}
-```
-
-```cpp title='layers/front/bind.h'
-#pragma once
-namespace front { void print_result(); }
-```
-
-```cpp title='layers/front/bind.cpp'
-#include <front/bind.h>
-#include <front/engine.h>
-#include <iostream>
-namespace front { void print_result() { std::cout << run() << '\n'; } }
-```
-
-```cpp title='layers/main.cpp'
-#include <front/bind.h>
-int main() { front::print_result(); }
-```
-
-</div>
-
-整个构建规则是一份二十来行的 `CMakeLists.txt`：
-
-```cmake title='layers/CMakeLists.txt：三个库、一个空壳、一个可执行文件'
-cmake_minimum_required(VERSION 3.18)
-project(layers CXX)
-set(CMAKE_CXX_STANDARD 17)
-set(BUILD_SHARED_LIBS ON)
-
-# !ref lay-base
-add_library(base base/device.cpp)
-target_include_directories(base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-
-# !ref lay-core
-add_library(core ops/add.cpp front/engine.cpp)
-# !ref lay-dep
-target_link_libraries(core PUBLIC base)
-
-file(WRITE ${CMAKE_BINARY_DIR}/empty.cpp "")
-# !ref lay-shell +1
-add_library(shell ${CMAKE_BINARY_DIR}/empty.cpp)
-target_link_libraries(shell PUBLIC core)
-
-# !ref lay-binding
-add_library(binding front/bind.cpp)
-target_include_directories(binding PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-# !ref lay-private
-target_link_libraries(binding PRIVATE shell)
-
-add_executable(app main.cpp)
-# !ref lay-app
-target_link_libraries(app PRIVATE binding)
-```
-
-把这份文件画出来，每条边上标的是产生它的那条命令：
-
-```mermaid
-%% 图：小工程 layers：每条边由哪一条 CMake 命令产生
-flowchart TD
-    subgraph SRC["源码目录"]
-        F1["base/device.cpp"]
-        F2["ops/add.cpp"]
-        F3["front/engine.cpp"]
-        F4["front/bind.cpp"]
-        F5["main.cpp"]
-    end
-    subgraph OUT["build/ 里的产物"]
-        L1["libbase"]
-        L2["libcore"]
-        L3["<b>libshell</b><br/>空壳，没有符号"]
-        L4["libbinding"]
-        APP["app"]
-    end
-    F1 -->|"add_library(base …)"| L1
-    F2 -->|"add_library(core …)"| L2
-    F3 -->|"add_library(core …)"| L2
-    F4 -->|"add_library(binding …)"| L4
-    F5 -->|"add_executable(app …)"| APP
-    L2 -.->|"core PUBLIC base"| L1
-    L3 -.->|"shell PUBLIC core"| L2
-    L4 -.->|"binding PRIVATE shell"| L3
-    APP -.->|"app PRIVATE binding"| L4
-```
-
-图里的五种情况：
-
-1. **一个目录编成一个库**：[`add_library(base …)`](#lay-base) 的清单里只有 `base/` 的文件。库里有什么只由这份清单决定；`BUILD_SHARED_LIBS ON` 让没写 `SHARED` / `STATIC` 的库都编成动态库。
-2. **两个目录合进一个库**：[`add_library(core …)`](#lay-core) 的清单里一个文件来自 `ops/`，一个来自 `front/`。
-3. **一个目录拆进两个库**：`front/` 的另一个文件写在 [`add_library(binding …)`](#lay-binding) 的清单里，于是 `front::` 这一个命名空间也横跨了两个库。
-4. **库依赖库**：[`target_link_libraries(core PUBLIC base)`](#lay-dep) 让链接 `libcore` 的命令带上 `libbase`，这条依赖被记进 `libcore` 的依赖表（Linux 上就是 `DT_NEEDED`）。
-5. **空壳**：[`shell`](#lay-shell) 的源文件是一个空文件，库里没有任何符号，只有一条对 `core` 的依赖。
-
-配置、构建、运行：
-
-```bash title='配置、构建并运行 layers'
-cmake -S . -B build
-cmake --build build
-./build/app
-```
-
-在一台 Intel Mac（macOS 12.7、Apple clang 14、CMake 4.4）上实际运行，`app` 输出 `1 + 2 = 3 on cpu`。再看每个产物记录的依赖（macOS 的 `otool -L` 相当于 Linux 的 `ldd`；下面删掉了系统库和每个库自己的名字，也删掉了行尾的版本号）：
-
-```text title='layers 各产物的依赖表与空壳的符号表'
-$ otool -L build/libcore.dylib
-	@rpath/libbase.dylib
-$ otool -L build/libshell.dylib
-	@rpath/libcore.dylib
-	@rpath/libbase.dylib
-$ otool -L build/libbinding.dylib
-	@rpath/libshell.dylib
-	@rpath/libcore.dylib
-	@rpath/libbase.dylib
-$ otool -L build/app
-	@rpath/libbinding.dylib
-$ nm -g build/libshell.dylib
-libshell.dylib: no symbols
-```
-
-依赖表和图上的虚线一一对上，`libshell` 确实一个符号都没有。`libshell`、`libbinding` 的依赖表比 `CMakeLists.txt` 里写的多出几行，`app` 却只有一行，原因在下一节。
-
-PyTorch 的库布局就是这个小工程放大几千倍：
-
-| 小工程 | PyTorch | 情况 |
-|---|---|---|
-| `base/` → `libbase` | `c10/` → `libc10.so` | 一个目录一个库（`c10/cuda/` 不在清单里，另编成 `libc10_cuda.so`） |
-| `ops/` + `front/engine.cpp` → `libcore` | `aten/` + `torch/csrc/` 里不含 `Python.h` 的部分 → `libtorch_cpu.so` | 两个目录合进一个库 |
-| `front/bind.cpp` → `libbinding` | `torch/csrc/` 里含 `Python.h` 的部分 → `libtorch_python.so` | 一个目录拆进两个库 |
-| `libshell` | `libtorch.so` | 空壳：下游只写一个 `-ltorch`，就同时拿到 `libtorch_cpu.so` 和 `libtorch_cuda.so`，不用关心装的是哪种 build |
-| `main.cpp` → `app` | `stub.c` → `torch/_C.cpython-*.so` | 只依赖最上层的一个库 |
-
-Table: 小工程 layers 与 PyTorch 库布局的对应
-
-### 3. 依赖怎么传给下游：`PUBLIC` 与 `PRIVATE`
-
-构建 `layers` 时加 `VERBOSE=1`（`cmake --build build -- VERBOSE=1`），能看到 CMake 实际发出的链接命令。下面是其中两条，删掉了与依赖无关的参数：
-
-```text title='libbinding 与 app 的链接命令'
-c++ -dynamiclib -o libbinding.dylib bind.cpp.o  libshell.dylib libcore.dylib libbase.dylib
-c++ main.cpp.o -o app  libbinding.dylib
-```
-
-`CMakeLists.txt` 里 [`binding` 只写了 `shell`](#lay-private)，命令里却有三个库；[`app` 写了 `binding`](#lay-app)，命令里只有一个。规则是：**一个 target 的 `PUBLIC` 依赖会传给链接它的下游，`PRIVATE` 依赖不传。**
-
-- `binding` 链接 `shell`，`shell PUBLIC core`、`core PUBLIC base` 一路传上来，所以 `binding` 的命令里是三个库。
-- `app` 链接 `binding`，而 `binding PRIVATE shell` 到此为止，所以 `app` 的命令里只有 `libbinding`。
-
-把这一个关键字改掉再构建一次：
-
-| `binding` 对 `shell` 的关键字 | `app` 的链接命令里的库 | `otool -L build/app` 里的库 |
-|---|---|---|
-| `PRIVATE`（上面的写法） | `libbinding` | `libbinding` |
-| 改成 `PUBLIC` | `libbinding`、`libshell`、`libcore`、`libbase` | 同左，四个 |
-
-Table: binding 对 shell 的依赖从 PRIVATE 改成 PUBLIC 前后，app 链接了哪些库（实测）
-
-传下去的不只是链接项，还有头文件搜索路径和编译定义。[`base` 的 `target_include_directories(… PUBLIC …)`](#lay-base) 沿 `PUBLIC` 边传给了 `core`、`shell`、`binding`，它们都不用再写；传到 `app` 之前被 `PRIVATE` 挡住，所以 [`binding` 自己又声明了一次](#lay-binding)。去掉那一行，`main.cpp` 就编不过：
-
-```text title='去掉 binding 的头文件路径后编译 main.cpp 的报错'
-main.cpp:1:10: error: 'front/bind.h' file not found with <angled> include; use "quotes" instead
-```
-
-关键字一共三个，区别只在两个问题上：
-
-| 关键字 | 构建本目标时使用 | 传给链接本目标的下游 | PyTorch 里的例子 |
-|---|---|---|---|
-| `PRIVATE` | 是 | 否 | `c10 PRIVATE fmt::fmt-header-only`<br/>`torch_python PRIVATE ${TORCH_LIB}` |
-| `INTERFACE` | 否 | 是 | `torch_cuda INTERFACE torch::cudart`<br/>`add_library(headeronly INTERFACE ...)`（整个库没有自己要编的东西） |
-| `PUBLIC` | 是 | 是 | `c10 PUBLIC headeronly`<br/>`torch_cpu PUBLIC c10` |
-
-Table: target_link_libraries 三个关键字的传播规则
-
-**关键字只管构建期，不管加载期。** `app` 的依赖表里只有 `libbinding`，运行时四个库照样全部加载，因为动态加载器会沿每个库自己的依赖表递归下去：
-
-```text title='DYLD_PRINT_LIBRARIES=1 ./build/app 的输出'
-dyld[26693]: layers/build/app
-dyld[26693]: layers/build/libbinding.dylib
-dyld[26693]: layers/build/libshell.dylib
-dyld[26693]: layers/build/libcore.dylib
-dyld[26693]: layers/build/libbase.dylib
-1 + 2 = 3 on cpu
-```
-
-（只留了 `layers` 自己的库，删掉了每行的 UUID 和路径前缀。Linux 上对应的是 `LD_DEBUG=libs ./build/app`。）
-
-三个关键字的完整语义在[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)。
-
-> [!NOTE] 与 Java 对照：target 传播与 Maven / Gradle 的依赖范围
-> 最接近的是 Gradle `java-library` 插件的 `api`（≈ `PUBLIC`）与 `implementation`（≈ `PRIVATE`）：都在回答"我的依赖要不要出现在使用者的编译环境里"。Maven 的 `compile` / `provided` / `runtime` / `test` 划分的是另一件事：依赖在哪个阶段的 classpath 上。套用时有三处对不上：
->
-> | | Maven / Gradle | CMake target |
-> |---|---|---|
-> | 传播的内容 | 构件（jar）本身 | 链接项，加上头文件搜索路径、编译定义、编译选项 |
-> | 依赖从哪来 | 按坐标和版本从仓库下载，冲突时做版本仲裁 | 不下载、不仲裁：target 必须已在本工程里定义，或由 `find_package` 从已安装的位置找到 |
-> | 运行期是否需要 | 由 scope 决定是否进运行时 classpath | 与关键字无关：`PRIVATE` 链接的动态库照样记进依赖表，加载时照样要找到 |
-
-### 4. `import torch` 时加载了什么
+#### 7.1 两次加载
 
 ```mermaid
 %% 图：import torch 的加载时序
@@ -579,141 +560,229 @@ sequenceDiagram
     participant CEXT as torch/_C.*.so
     participant LPY as libtorch_python.so
     PY->>LD: dlopen libtorch_global_deps.so，RTLD_GLOBAL
-    Note over LD: 递归加载 DT_NEEDED：MKL、OpenMP、CUDA runtime
+    Note over LD: 加载它依赖的第三方库：libgomp、cudart 等
     PY->>LD: dlopen torch/_C.*.so，RTLD_LOCAL
-    Note over LD: 按 RPATH $ORIGIN/lib 递归加载<br/>libtorch_python → libtorch → libtorch_cpu、libtorch_cuda → libc10、libc10_cuda、libshm
-    LD->>LPY: 运行各库的静态初始化（算子注册进 Dispatcher）
+    Note over LD: 按 rpath $ORIGIN/lib 找到，一层层加载<br/>libtorch_python → libtorch → libtorch_cpu、libtorch_cuda → libc10、libc10_cuda、libshm
+    LD->>LPY: 运行各库的启动代码，算子注册进 Dispatcher
     LD-->>PY: 返回 _C 的句柄
     PY->>CEXT: dlsym PyInit__C 并调用
     CEXT->>LPY: initModule()
     LPY-->>PY: torch._C 模块对象
 ```
 
-`torch/__init__.py` 里有两次 `dlopen`，分工不同：
+`torch/__init__.py` 先后加载了两个库：
 
-1. **第一次**（`_load_global_deps()`）：以 `RTLD_GLOBAL` 加载空壳 `libtorch_global_deps.so`，只为把 MKL、OpenMP、CUDA runtime 这些第三方库放进全局符号空间。
-2. **第二次**（`from torch._C import *`）：以 `RTLD_LOCAL` 加载 `_C`，PyTorch 自己的库全部挂在它的依赖链上，和小工程里 `app` 拉起四个库是同一件事。
+1. `libtorch_global_deps.so`，又是一个空壳，只为带进第三方库。CPU 版带进的是 OpenMP 的 `libgomp`，CUDA 版还有 CUDA runtime。
+2. `_C`，它一层层带进 PyTorch 自己的全部库，和 `app` 带进四个库是同一回事。
 
-静态初始化发生在第二次 `dlopen` 返回**之前**，几千个算子就在这时注册进 Dispatcher（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)），所以 `PyInit__C` 被调用时算子已经注册完。
+库加载时要运行自己的启动代码。被依赖的先运行，所以顺序和依赖方向相反：
 
-在一台装了 CPU wheel 的 Linux 机器上可以这样验证：
-
-```bash title='在 CPU wheel 上验证 import torch 加载了哪些库的命令'
-cd $(python -c 'import torch, os; print(os.path.dirname(torch.__file__))')
-ls lib/
-ldd _C.cpython-*.so
-ldd lib/libtorch_python.so | grep torch
-readelf -d lib/libtorch.so | grep NEEDED
+```text title="LD_DEBUG=files python -c 'import torch'：各库启动代码的运行顺序（CPU 版）"
+libgomp.so.1
+libtorch_global_deps.so
+libc10.so
+libtorch_cpu.so
+libshm.so
+libtorch.so
+libtorch_python.so
+_C.cpython-312-x86_64-linux-gnu.so
 ```
 
-在一份 macOS 的 CPU wheel（`torch==2.14.0`）上实际看到的（`ldd` 换成 `otool -L`；Linux 上文件名是 `.so`、`ldd` 会直接印出解析后的绝对路径，其余相同）：
+几千个算子就在 `libtorch_cpu.so` 这一步注册好，比 `_C` 早。这是怎么做到的，在[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)里讲。
 
-```text title='macOS CPU wheel 上实际看到的 lib/ 内容与依赖链'
-$ ls lib/
-libc10.dylib  libomp.dylib  libshm.dylib  libtorch.dylib  libtorch_cpu.dylib
-libtorch_global_deps.dylib  libtorch_python.dylib
+#### 7.2 为什么分成两次（进阶，可先跳过）
 
-$ otool -L _C.cpython-312-darwin.so
-	@loader_path/lib/libtorch_python.dylib
-	/usr/lib/libSystem.B.dylib
+`dlopen` 加载一个库时，可以选择它的符号给谁看：
 
-$ otool -L lib/libtorch_python.dylib | grep -E 'torch|c10|shm'
-	@loader_path/libtorch.dylib
-	@loader_path/libshm.dylib
-	@loader_path/libtorch_cpu.dylib
-	@loader_path/libc10.dylib
+- `RTLD_LOCAL`：只有它自己和它的依赖能看到。
+- `RTLD_GLOBAL`：之后加载的所有库都能看到。
 
-$ otool -L lib/libtorch.dylib | grep -E 'torch|c10'
-	@loader_path/libtorch_cpu.dylib
-	@loader_path/libc10.dylib
+两类库的需要正好相反：
 
-$ nm -C _C.cpython-312-darwin.so | grep -E 'PyInit|initModule'
-0000000000000d48 T _PyInit__C
-                 U _initModule
+- **OpenMPI 这类库**会在运行中再去加载插件，插件要回头找它们的符号，所以必须全局可见。
+- **PyTorch 自己的库**有大量 C++ 符号。如果全局可见，可能和进程里别的 C++ 库重名，互相顶替，造成难查的崩溃。
+
+于是第一次用 `RTLD_GLOBAL`，第二次用 `RTLD_LOCAL`：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：import torch 时两种符号作用域：运行时依赖库进全局作用域，libtorch 自己留在局部作用域
+flowchart TB
+    PY["<b>torch/__init__.py</b><br/>1. _load_global_deps()<br/>2. from torch._C import *"]
+    subgraph GS["全局作用域（RTLD_GLOBAL）"]
+        GD["<b>libtorch_global_deps.so</b><br/>• 空文件 empty.c 编成<br/>• 只有 DT_NEEDED"]
+        DEPS["libgomp、cudart 等第三方库"]
+        GD -->|"DT_NEEDED"| DEPS
+    end
+    subgraph LS["局部作用域（RTLD_LOCAL）"]
+        EXT["<b>torch/_C.cpython-312-….so</b><br/>stub.c 编成，导出 PyInit__C"]
+        TP["libtorch_python.so"]
+        TC["libtorch_cpu.so"]
+        C10["libc10.so"]
+        EXT -->|"DT_NEEDED"| TP
+        TP -->|"DT_NEEDED"| TC
+        TC -->|"DT_NEEDED"| C10
+    end
+    PY -->|"第 1 步：ctypes.CDLL(…, RTLD_GLOBAL)"| GD
+    PY -->|"第 2 步：import 按 RTLD_LOCAL 做 dlopen"| EXT
+    TC -.->|"已加载，直接复用"| DEPS
+    DEPS --> PLUG["<b>OpenMPI 等库自己加载的插件</b><br/>在全局作用域里找宿主库的符号：找得到"]
+    C10 ~~~ OTHER["<b>进程里其他带 C++ 符号的库（如 OpenCV）</b><br/>解析不到 libtorch 的符号，互不覆盖"]
+    classDef glob fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef loc fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef note fill:#f6f6f6,stroke:#999,color:#222
+    class GD,DEPS glob
+    class EXT,TP,TC,C10 loc
+    class PLUG,OTHER note
 ```
 
-三段 `otool -L` 和小工程的输出是同一个形状：
+源码里的注释写明了两个原因，分别在 `caffe2/CMakeLists.txt` 的 `Note [Global dependencies]` 和 `torch/__init__.py`：
 
-| PyTorch wheel | 依赖表里的库 | 小工程里的对应 |
+```python title="torch/__init__.py：先加载第三方依赖，再导入 _C"
+    # Easy way.  You want this most of the time, because it will prevent
+    # C++ symbols from libtorch clobbering C++ symbols from other
+    # libraries, leading to mysterious segfaults.
+    # ...
+    if USE_GLOBAL_DEPS:
+        _load_global_deps()
+    from torch._C import *  # noqa: F403
+```
+
+### 8. 自己的扩展链接哪一个
+
+原则很简单：**用了谁的函数，就链接谁。**
+
+| 用到的 | 在哪个库 | 链接参数 |
 |---|---|---|
-| `_C` | 只有 `libtorch_python` | `app` 只有 `libbinding` |
-| `libtorch_python` | `libtorch`、`libtorch_cpu`、`libc10`（另有 `libshm`） | `libbinding` 有 `libshell`、`libcore`、`libbase` |
-| `libtorch`（空壳） | `libtorch_cpu`、`libc10` | `libshell` 有 `libcore`、`libbase` |
+| `c10::Device` 的函数、`c10::Error` | `libc10.so` | `-lc10` |
+| `at::Tensor` 的方法、`at::empty_like`、`TORCH_LIBRARY` 注册算子 | `libtorch_cpu.so` | `-ltorch_cpu` |
+| CUDA 的 stream 和设备切换 | `libc10_cuda.so`、`libtorch_cuda.so` | `-lc10_cuda -ltorch_cuda` |
+| 在 C++ 和 Python 之间传 `torch.Tensor` | `libtorch_python.so` | `-ltorch_python` |
 
-Table: PyTorch wheel 与小工程 layers 的依赖表对照
+Table: 扩展用到的东西在哪个库
 
-`_C` 的符号表里只有一个定义 `PyInit__C` 和一个引用 `initModule`，就是 `stub.c` 那 15 行。`@loader_path/lib` 是 macOS 上的 `$ORIGIN/lib`（[上篇「搜索路径」一节](/cpp-compilation-model-from-cpp-to-shared-object.html#2-搜索路径ld_library_pathrpathrunpathorigin)）。CUDA wheel 会多出 `libtorch_cuda.so`、`libc10_cuda.so`，以及指向独立的 `nvidia-*-cu12` 包的 `libcudart.so.12` 等条目。
+不确定时直接问库。`T` 表示这个库里有它的定义：
 
-### 5. 自定义扩展链接到哪一个
-
-一个 C++ 扩展（用 `torch.utils.cpp_extension` 编出来的 `.so`）会引用四类符号：
-
-| 用到的东西 | 符号在哪个库 | 需要的 `-l` |
-|---|---|---|
-| `c10::Device`、`c10::intrusive_ptr`、`TORCH_CHECK` 抛的 `c10::Error` | `libc10.so` | `-lc10` |
-| `at::Tensor` 的方法、`at::empty_like`、`at::parallel_for`、`torch::Library`（`TORCH_LIBRARY` 宏） | `libtorch_cpu.so` | `-ltorch_cpu`（或 `-ltorch` 间接） |
-| CUDA stream、`c10::cuda::CUDAGuard` | `libc10_cuda.so`、`libtorch_cuda.so` | `-lc10_cuda -ltorch_cuda` |
-| pybind11 的 `at::Tensor` 类型转换器、`THPVariable_Wrap` | `libtorch_python.so` | `-ltorch_python` |
-
-Table: C++ 扩展引用的四类符号所在的库
-
-`torch/utils/cpp_extension.py` 的 `CppExtension` 函数替你把前两类和第四类加上（`CUDAExtension` 再加 `cudart`、`c10_cuda`、`torch_cuda`）：
-
-```python title='CppExtension 自动加上的库：c10、torch、torch_cpu、torch_python'
-    libraries = kwargs.get('libraries', [])
-    libraries.append('c10')
-    libraries.append('torch')
-    libraries.append('torch_cpu')
-    if not kwargs.get('py_limited_api', False):
-        # torch_python uses more than the python limited api
-        libraries.append('torch_python')
+```bash title="查一个函数在哪个库"
+cd $(python -c 'import torch, os; print(os.path.dirname(torch.__file__))')/lib
+nm -DC libtorch_cpu.so | grep 'T at::_ops::empty_like::call'
+# 0000000002ccbf00 T at::_ops::empty_like::call(at::Tensor const&, ...)
+nm -DC libtorch_python.so | grep 'T THPVariable_Wrap'
+# 000000000086d440 T THPVariable_Wrap(at::TensorBase&&)
 ```
 
-`torch_python` 是有条件的：扩展声明了 `py_limited_api=True`（只用 Python 稳定 ABI，一个 `.so` 能跑在多个 Python 版本上）就不能链接 `libtorch_python.so`，因为后者用了非稳定 API。代价是扩展里不能用 pybind11 的 `at::Tensor` 转换器，只能用 `TORCH_LIBRARY` 注册算子、由 `torch.ops` 调用。
+用 `torch.utils.cpp_extension` 编译扩展时，不用自己写这些参数，`CppExtension` 默认加上 `c10`、`torch`、`torch_cpu`、`torch_python`。
 
-vLLM 走的就是这条路。它的 `CMakeLists.txt` 先 `find_package(Torch REQUIRED)`，在 wheel 的 `share/cmake/` 下找到 `TorchConfig.cmake`，得到导入目标 `torch`；然后 `cmake/utils.cmake` 的 `define_extension_target` 只链接这一个目标：
+> [!NOTE] 进阶：vLLM 不链接 libtorch_python
+> `libtorch_python.so` 用到了随 Python 版本变化的接口，链接了它，扩展就只能用在一个 Python 版本上。vLLM 的扩展只链接 `torch` 这一个 CMake 目标，由它带进 `libtorch_cpu.so`、`libtorch_cuda.so` 和 `libc10.so`，算子全部通过 `TORCH_LIBRARY` 注册，不直接传 Python 对象。[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)会讲这种做法。
 
-```cmake title='vLLM define_extension_target：稳定 ABI，只链接导入目标 torch'
-  Python_add_library(${MOD_NAME} MODULE USE_SABI ${ARG_USE_SABI} ${SOABI_KEYWORD} "${ARG_SOURCES}")
-  # ...
-  target_link_libraries(${MOD_NAME} PRIVATE torch ${ARG_LIBRARIES})
-```
+### 9. 看到一个名字，怎样找到它的源文件和库
 
-`torch` 的 `PUBLIC` 依赖把 `libtorch_cpu.so`、`libtorch_cuda.so`、`libc10.so` 带进来，**`libtorch_python.so` 不在其中**。所以 vLLM 的 `_C.abi3.so` 和 PyTorch 的交互只有 `TORCH_LIBRARY` 注册算子这一条路（[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)）。
+以 `at::empty_like` 为例：
 
-PyTorch 2.8 之后还多了一个不产生 `.so` 的层 `torch/headeronly/`：它是一个只有头文件的 `INTERFACE` 库，扩展可以在不链接任何 PyTorch 库的前提下使用其中的 `ScalarType`、`Half` 等工具。
+1. `at::` 开头，是一个算子。算子都声明在 `aten/src/ATen/native/native_functions.yaml` 里，查到 `CompositeExplicitAutograd: empty_like`，冒号后面是实现它的函数名。
+2. 实现都在 `at::native` 里，在 `aten/src/ATen/native/` 下搜 `Tensor empty_like(`，找到 `TensorFactories.cpp`。
+3. 文件进哪个库，查 `build_variables.bzl`。`TensorFactories.cpp` 在 CPU 的清单里，所以是 `libtorch_cpu.so`。
 
-## 四、回到源码
+不是算子时，从第 2 步开始：按命名空间猜目录，搜到 `.cpp`，再查清单。源码里找不到 `ATen/ops/*.h` 这样的头文件是正常的，它们在构建时才生成。
 
-小工程的每一条命令，在 PyTorch 的 CMake 文件里都有对应的一行。本章先把它们对上，再看 CMake 之外的两样东西：`_C` 怎么编出来，这些 `.so` 怎么进 wheel。
+## 四、PyTorch 的构建与打包
 
 ### 1. 小工程的每条命令在 PyTorch 里的写法
 
-| 小工程 | PyTorch v2.10.0 的写法 | 所在文件 |
+| 小工程 | PyTorch v2.14.0 | 文件 |
 |---|---|---|
-| `add_library(base base/device.cpp)` | `add_library(c10 ${C10_SRCS} ${C10_HEADERS})` | `c10/CMakeLists.txt` |
-| `add_library(core ops/add.cpp front/engine.cpp)` | `add_library(torch_cpu ${Caffe2_CPU_SRCS})` | `caffe2/CMakeLists.txt` |
+| `add_library(base …)` | `add_library(c10 ${C10_SRCS} ${C10_HEADERS})` | `c10/CMakeLists.txt` |
+| `add_library(core …)` | `add_library(torch_cpu ${Caffe2_CPU_SRCS})` | `caffe2/CMakeLists.txt` |
 | `target_link_libraries(core PUBLIC base)` | `target_link_libraries(torch_cpu PUBLIC c10)` | `caffe2/CMakeLists.txt` |
-| `add_library(shell empty.cpp)`<br/>`target_link_libraries(shell PUBLIC core)` | `add_library(torch ${DUMMY_EMPTY_FILE})`<br/>`target_link_libraries(torch PUBLIC torch_cpu_library)`<br/>CUDA 构建再加 `torch_cuda_library` | `caffe2/CMakeLists.txt` |
-| `add_library(binding front/bind.cpp)` | `add_library(torch_python SHARED ${TORCH_PYTHON_SRCS})` | `torch/CMakeLists.txt` |
-| `target_link_libraries(binding PRIVATE shell)` | `target_link_libraries(torch_python PRIVATE ${TORCH_LIB} ${TORCH_PYTHON_LINK_LIBRARIES})`<br/>`${TORCH_LIB}` 就是 `torch` | `torch/CMakeLists.txt` |
-| `target_include_directories(base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})` | `target_include_directories(c10 PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../> ...)` | `c10/CMakeLists.txt` |
+| `add_library(shell … empty.cpp)`<br/>`target_link_libraries(shell PUBLIC core)` | `add_library(torch ${DUMMY_EMPTY_FILE})`<br/>`target_link_libraries(torch PUBLIC torch_cpu_library)` | `caffe2/CMakeLists.txt` |
+| `target_link_libraries(binding PRIVATE shell)` | `target_link_libraries(torch_python PRIVATE ${TORCH_LIB} …)` | `torch/CMakeLists.txt` |
+| `add_executable(app main.cpp)`<br/>`target_link_libraries(app PRIVATE binding)` | `Python_add_library(_C MODULE WITH_SOABI "…/stub.c")`<br/>`target_link_libraries(_C PRIVATE torch_python)` | `torch/CMakeLists.txt` |
 
-Table: 小工程 layers 的每条命令在 PyTorch 里的写法
+Table: 小工程的命令与 PyTorch 的对应
 
-`caffe2/CMakeLists.txt` 这个文件名是 PyTorch 合并 Caffe2 时留下的，今天它是 `libtorch_cpu.so` 的主构建脚本。PyTorch 比小工程多出来的是四样：
+真实文件比小工程多出三样东西：
 
-1. **源文件清单不是手写的。** `c10` 用 `file(GLOB C10_SRCS *.cpp core/*.cpp util/*.cpp …)` 按通配符收集，`c10/cuda/` 不在通配符里，所以它是另一个库。`torch_cpu` 与 `torch_python` 的清单来自 `build_variables.bzl` 里的 `libtorch_cmake_sources` 和 `libtorch_python_core_sources`，再加上 ATen 的源文件和 torchgen 生成的代码。
-2. **头文件路径是源码树根。** 表里最后一行的 `/../` 指向 `c10/` 的父目录，所以 PyTorch 所有 `#include` 都从仓库根写起：`#include <c10/core/Device.h>`。
-3. **只导出标了宏的符号。** 每个库编译自己的源文件时加 `-fvisibility=hidden` 和一个 `PRIVATE` 的宏定义（`c10` 是 `-DC10_BUILD_MAIN_LIB`，`torch_cpu` 是 `CAFFE2_BUILD_MAIN_LIB`，`torch_python` 是 `THP_BUILD_MAIN_LIB`），让 `C10_API` / `TORCH_API` / `TORCH_PYTHON_API` 在库内展开成导出（[上篇「符号可见性」一节](/cpp-compilation-model-from-cpp-to-shared-object.html#4-符号可见性so-导出了什么)）。
-4. **语言标准写死 C++17。** `c10/CMakeLists.txt` 与顶层 `CMakeLists.txt` 都是 `set(CMAKE_CXX_STANDARD 17 ...)`，`torch/utils/cpp_extension.py` 给扩展传的也是 `-std=c++17`，vLLM v0.15.0 同样。编译扩展时的 `-std=` 要跟 PyTorch 保持一致。
+1. **清单不是手写的。** `c10` 用 `file(GLOB C10_SRCS CONFIGURE_DEPENDS *.cpp core/*.cpp …)` 按通配符收集文件。`c10/cuda/` 不在通配符里，所以它是另一个库。`torch_cpu` 和 `torch_python` 的清单来自 `build_variables.bzl`，外加构建时生成的代码。
+2. **默认不导出符号。** 每个库都加了 `-fvisibility=hidden`，只导出标了 `C10_API`、`TORCH_API` 这类宏的函数。
+3. **头文件路径是仓库根目录。** 所以 PyTorch 里的包含都从根写起：`#include <c10/core/Device.h>`。
 
-把三个文件里的 `target_link_libraries` 画在一张图上（CUDA build；箭头从依赖者指向被依赖者）：
+### 2. `_C` 怎么编出来
+
+`_C` 就是[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)开头的那个扩展模块，只有 `stub.c` 一个源文件：
+
+```cmake title="torch/CMakeLists.txt：_C 只有 stub.c 一个源文件（节选）"
+  # !ref c-lib
+  Python_add_library(_C MODULE WITH_SOABI "${TORCH_SRC_DIR}/csrc/stub.c")
+  # !ref c-link
+  target_link_libraries(_C PRIVATE torch_python)
+  set_target_properties(_C PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/torch"
+    # ...
+    # !ref c-rpath
+    INSTALL_RPATH "${_rpath_portable_origin}/lib"
+  )
+```
+
+- [`Python_add_library`](#c-lib) 是 CMake 自带的命令，专门编 Python 扩展。`MODULE` 表示只供运行时加载，不给别人链接；`WITH_SOABI` 给文件名加上 `.cpython-312-x86_64-linux-gnu` 这样的后缀。
+- [链接 `torch_python`](#c-link)，真正的初始化函数 `initModule` 在那里。
+- [`INSTALL_RPATH`](#c-rpath) 在 Linux 上就是 `$ORIGIN/lib`：到自己旁边的 `lib/` 里找库。
+
+为什么不直接把 `libtorch_python.so` 当作模块？因为对文件名的要求不同：
+
+| 文件 | 文件名的要求 |
+|---|---|
+| Python 扩展模块 | 要带 Python 版本：`_C.cpython-312-x86_64-linux-gnu.so` |
+| 供别的扩展链接的库 | 要有固定的名字：`libtorch_python.so`，才能写 `-ltorch_python` |
+
+Table: 两种用途对文件名的要求
+
+15 行的 `stub.c` 把两个要求分开了。
+
+### 3. 从源码到 wheel
+
+执行 `pip install .` 时，pip 读 `pyproject.toml`，把构建交给 `scikit-build-core`。它是一个用 CMake 构建 Python 包的工具，做三件事：运行 CMake 的两步，安装到临时目录，打成 wheel。
+
+```mermaid
+%% 图：从 PyTorch 源码到 wheel，再到下游扩展
+flowchart TB
+    PIP["<b>pip install .</b><br/>pyproject.toml 指定 scikit-build-core"]
+    CM["<b>CMake：配置、构建、安装</b><br/>编出全部的库和 _C"]
+    subgraph W["wheel 里的 torch/"]
+        WC["<b>_C.cpython-*.so</b>"]
+        WLIB["<b>lib/</b><br/>libc10.so、libtorch_cpu.so 等"]
+        WINC["<b>include/</b><br/>c10、ATen、torch 的头文件"]
+        WCM["<b>share/cmake/</b><br/>TorchConfig.cmake"]
+    end
+    PY["<b>import torch</b>"]
+    CPPEXT["<b>cpp_extension</b><br/>用 include/ 和 lib/ 拼出编译命令"]
+    VLLM["<b>CMake 工程，比如 vLLM</b><br/>find_package(Torch)"]
+    PIP --> CM
+    CM --> W
+    WC --> PY
+    WLIB --> PY
+    WLIB --> CPPEXT
+    WINC --> CPPEXT
+    WINC --> VLLM
+    WLIB --> VLLM
+    WCM --> VLLM
+    classDef wheel fill:#fff7e0,stroke:#c9a227
+    class WC,WLIB,WINC,WCM wheel
+```
+
+所以装好的 `site-packages/torch/` 不只能给 Python 用，它也是一份完整的 C++ 开发包：头文件、库和 CMake 描述都在。编译扩展时，不管用哪种工具，找的都是这几个目录。
+
+> [!NOTE] setup.py 还在，但不参与构建
+> v2.14.0 的 `setup.py` 只把 `install` 和 `develop` 转给 pip，其他命令会报错并给出替代写法。网上用 `python setup.py develop` 编译 PyTorch 的教程，要换成 `pip install --no-build-isolation -v -e .`。
+
+### 4. 各个目标的 `PUBLIC` 与 `PRIVATE`（进阶，可先跳过）
+
+把 CUDA 版的 `target_link_libraries` 画在一张图上。粗实线是 `PUBLIC`，虚线是 `PRIVATE`，箭头指向被依赖的一方：
 
 ```mermaid
 %% 图：PyTorch 各 CMake target 之间的 PUBLIC 与 PRIVATE 依赖
 flowchart TB
-    CEXT["<b>torch._C</b><br/>setuptools Extension，不是 CMake target"]
+    CEXT["<b>_C</b><br/>MODULE，stub.c"]
     TPY["<b>torch_python</b><br/>SHARED"]
     PYDEPS["Python::Module、pybind::pybind11、shm 等"]
     TORCH["<b>torch</b><br/>空壳"]
@@ -723,7 +792,7 @@ flowchart TB
     C10["c10"]
     HO["<b>headeronly</b><br/>INTERFACE 库，只有头文件"]
     C10PRIV["fmt、nlohmann、moodycamel、dl"]
-    CEXT -.->|"libraries=#91;torch_python#93;"| TPY
+    CEXT -.->|PRIVATE| TPY
     TPY -.->|PRIVATE| TORCH
     TPY -.->|PRIVATE| PYDEPS
     TORCH ==>|PUBLIC| TCUDA
@@ -736,472 +805,185 @@ flowchart TB
     C10 -.->|PRIVATE| C10PRIV
 ```
 
-粗实线是 `PUBLIC`，虚线是 `PRIVATE`，读法和小工程一样：从任何一个 target 出发，沿粗实线能走到的都会自动进入下游的链接命令和头文件搜索路径，到虚线为止。链接 `torch` 的扩展不用再写 `torch_cpu`、`c10`；`fmt` 不会出现在 `torch_cpu` 的使用者那里；`torch._C` 的链接命令里只有 `-ltorch_python`。（`torch` → `torch_cpu`、`torch_cuda` 等三条边在源码里经过 `torch_cpu_library`、`torch_cuda_library` 两个接口目标，图里合并到了真实的库上。）
+从任何一个目标出发，沿粗实线能走到的都会进入下游的链接命令，遇到虚线为止：
 
-### 2. `stub.c` 与 `setup.py`：`_C` 是怎么编出来的
+- 扩展链接 `torch`，就自动得到 `torch_cpu`、`torch_cuda` 和 `c10`。
+- `_C` 链接 `torch_python`，后面是虚线，所以命令里没有 `torch_cpu`。这和 `app` 链接 `binding` 一样。
+- `fmt` 只有 `c10` 自己用，下游不会看到它。
 
-`_C` 是 PyTorch 里唯一不由 CMake 编译的二进制。它写在 `setup.py` 的 `configure_extension_build()` 里，是一个 setuptools 的 `Extension`：
+`torch` 到 `torch_cpu`、`torch_cuda` 之间，源码里还隔着 `torch_cpu_library` 这样的中间目标，图里省去了。
 
-```python title='setup.py 的 configure_extension_build：_C 只有 stub.c'
-    main_libraries: list[str] = ["torch_python"]
-    main_sources: list[str] = ["torch/csrc/stub.c"]
-    # ...
-    C = Extension(
-        "torch._C",
-        libraries=main_libraries,
-        sources=main_sources,
-        language="c",
-        # ...
-        library_dirs=library_dirs,
-        extra_link_args=[
-            *extra_link_args,
-            *main_link_args,
-            *make_relative_rpath_args("lib"),
-        ],
-    )
+## 五、mini-c10 的第一个库
+
+mini-c10 是贯穿本系列的练手项目：仿照 `c10` 和算子分发，自己写一个能跑的小版本。后面每讲完一组机制，就往里加几个文件。这一步只建目录，编出第一个库：
+
+```text title="mini-c10 的第一步"
+03-first-library/
+├── CMakeLists.txt
+├── minic10/core/Version.h
+├── minic10/core/Version.cpp
+└── examples/demo.cpp
 ```
 
-翻译成编译命令就是：用 C 编译器编 `stub.c`，`-L torch/lib -ltorch_python`，再加 `-Wl,-rpath,$ORIGIN/lib`，产物自动带上 `.cpython-312-x86_64-linux-gnu` 这样的后缀。相当于小工程里的 `add_executable(app main.cpp)` 加 `target_link_libraries(app PRIVATE binding)`。
+目录仿照 `c10/core/`，命名空间叫 `minic10`。
 
-回到开头的 `stub.c`：
+<div class="code-tabs" data-labels="Version.h|Version.cpp|demo.cpp" markdown="1">
 
-```c title='stub.c 逐行注释：每一行编成什么、链到哪'
-#include <Python.h>                         // PyObject、PyMODINIT_FUNC 的声明
-
-extern PyObject* initModule(void);          // 声明：定义在 libtorch_python.so 的 Module.cpp 里，
-                                            // 那边用 extern "C" 保证符号名就是 initModule
-
-#ifndef _WIN32                              // 预处理：非 Windows 才需要显式 visibility
-#ifdef __cplusplus                          // 预处理：如果被当 C++ 编译（实际是 .c，不会）
-extern "C"
-#endif
-__attribute__((visibility("default"))) PyObject* PyInit__C(void);   // 声明并标记导出
-#endif
-
-PyMODINIT_FUNC PyInit__C(void)              // 定义：Python 解释器 dlsym 的入口
-{
-  return initModule();                      // 转发。链接期解析到 libtorch_python.so 的 initModule
-}
-```
-
-为什么要一个 stub，而不是把 `libtorch_python.so` 直接当成 `_C`？两个文件名的要求冲突：
-
-| 文件 | 文件名的要求 | 放在哪 |
-|---|---|---|
-| Python 扩展模块 | 必须带 ABI tag：`_C.cpython-312-x86_64-linux-gnu.so` | 包目录 `torch/` |
-| 供其他 C++ 扩展链接的库 | 要一个稳定的名字：`libtorch_python.so`，才能写 `-ltorch_python` | `torch/lib/` |
-
-Table: _C 与 libtorch_python.so 对文件名的不同要求
-
-一个 15 行的 stub 把两个要求分开：它叫 `_C.cpython-*.so`，里面只有一条到 `libtorch_python.so` 的转发。
-
-### 3. 从 `setup.py` 到 wheel 再到下游扩展
-
-`setup.py` 分两步：先调 `build_deps()` 运行 CMake，把所有库编好并安装到 `torch/` 下；再交给 setuptools 编上一节的 `_C`，并按 `package_data` 把文件打进 wheel。
-
-```mermaid
-%% 图：从 setup.py 到 wheel 再到下游扩展的构建流水线
-flowchart TB
-    CM["<b>setup.py 第一步：build_deps()</b><br/>运行 CMake，构建并安装到 torch/ 下"]
-    WINC["<b>torch/include/</b><br/>c10/、ATen/、torch/ 的头文件"]
-    WLIB["<b>torch/lib/</b><br/>• libc10.so、libtorch_cpu.so、libtorch.so<br/>• libtorch_python.so"]
-    WCM["<b>torch/share/cmake/</b><br/>• Torch/TorchConfig.cmake<br/>• Caffe2/Caffe2Config.cmake<br/>• Caffe2/Caffe2Targets.cmake"]
-    EXT["<b>setup.py 第二步：setuptools build_ext</b><br/>cc stub.c -L torch/lib -ltorch_python<br/>加上 -Wl,-rpath,$ORIGIN/lib"]
-    WC["<b>torch/_C.cpython-*.so</b><br/>和上面三个目录一起打进 wheel"]
-    CPPEXT["<b>torch.utils.cpp_extension</b><br/>-I include、-L lib、-lc10 -ltorch ..."]
-    VLLM["<b>下游 CMake（vLLM）</b><br/>find_package(Torch) 得到导入目标 torch"]
-    CM -->|"install(DIRECTORY ...)"| WINC
-    CM -->|"install(TARGETS ...)"| WLIB
-    CM -->|"install(EXPORT Caffe2Targets)"| WCM
-    WLIB -.->|"先装好，第二步才能链接"| EXT
-    EXT --> WC
-    WINC --> CPPEXT
-    WLIB --> CPPEXT
-    WLIB --> VLLM
-    WCM --> VLLM
-    classDef wheel fill:#fff7e0,stroke:#c9a227
-    class WINC,WLIB,WCM,WC wheel
-```
-
-**说明**（黄色的四个框是最终进 wheel 的内容）：
-
-1. **两步有先后。** CMake 先把库装进 `torch/lib/`，setuptools 才能拿 `-ltorch_python` 去链接 `_C`（虚线）。
-2. **CMake 的 `install` 命令决定三个目录里有什么。** 以 `c10` 为例：`install(TARGETS c10 EXPORT Caffe2Targets DESTINATION lib)` 把库装进 `lib/`，同时把 `c10` 这个 target 登记进导出集合 `Caffe2Targets`；`install(DIRECTORY ... FILES_MATCHING PATTERN "*.h")` 把头文件拷进 `include/c10/`。
-3. **下游有两个入口。** `cpp_extension` 直接用 `include/` 和 `lib/` 拼编译命令；CMake 项目读 `share/cmake/`，`TorchConfig.cmake` 经 `Caffe2Targets.cmake` 把 `c10`、`torch_cpu`、`torch` 这些 target 原样交给 vLLM 的 `find_package(Torch)`。
-
-所以 `site-packages/torch/` 是一份自带 `include/`、`lib/`、`share/cmake/` 的完整 C++ SDK。任何扩展——不管用 `torch.utils.cpp_extension`、vLLM 那样的 CMake，还是[上篇第七章](/cpp-compilation-model-from-cpp-to-shared-object.html#七实践一手写编译命令链接一个-libtorch-程序)手写的 `g++`——找的都是这三个目录。
-
-**补充**：
-
-- `setup.py` 还支持把一个 wheel 拆成两个（环境变量 `BUILD_LIBTORCH_WHL` 与 `BUILD_PYTHON_ONLY`）：`libtorch.so` 及其依赖打成不带 `_C` 的 `torch_no_python`，Python 部分打成另一个。
-- vLLM 的 `setup.py` 是这条流水线的下游：它调 CMake 构建自己的 `_C.abi3.so`，对 PyTorch 的依赖全部经 `find_package(Torch)` 解析，所以 vLLM 的 wheel 必须和特定的 PyTorch 版本配对（[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)）。
-
-## 五、实践二：mini-c10 的目录结构与第一个可链接的库
-
-mini-c10 是贯穿全系列的练手项目，模仿 `c10/` 和 ATen Dispatcher 的核心结构。本篇只做三件事：
-
-1. 建目录；
-2. 写 CMake 骨架；
-3. 编出第一个能被链接的 `libminic10.so`。
-
-后面每一篇往里加文件。
-
-### 1. 目录结构
-
-```text title='mini-c10 的目录结构与各篇对应'
-mini-c10/
-├── CMakeLists.txt                # 本篇：骨架；《构建、调试与测试工具链》补 gtest、ASan
-├── minic10/                      # 库：libminic10.so，namespace minic10
-│   ├── core/
-│   │   ├── Version.h             # 本篇：第一个符号
-│   │   ├── Version.cpp
-│   │   ├── Allocator.h           # 《值、引用与所有权》
-│   │   ├── StorageImpl.h         # 《值、引用与所有权》
-│   │   ├── TensorImpl.h          # 《值、引用与所有权》
-│   │   ├── Tensor.h              # 《值、引用与所有权》
-│   │   ├── ScalarType.h          # 《模板与泛型编程》
-│   │   ├── Dispatch.h            # 《模板与泛型编程》
-│   │   ├── DispatchKey.h         # 《多态与类型擦除》
-│   │   └── GradMode.h            # 《并发、内存模型、TLS 与守卫》
-│   ├── util/
-│   │   ├── intrusive_ptr.h       # 《值、引用与所有权》
-│   │   └── ArrayRef.h            # 《模板与泛型编程》
-│   ├── macros/Macros.h           # 《宏、静态注册与代码生成》：MINI_API、MINI_CHECK、...
-│   ├── dispatch/                 # 《多态与类型擦除》：KernelFunction.h、OperatorEntry.h、Dispatcher.h
-│   ├── library.h                 # 《宏、静态注册与代码生成》：MINI_LIBRARY 宏
-│   ├── Parallel.h                # 《并发、内存模型、TLS 与守卫》
-│   └── ops/                      # 《模板与泛型编程》起：add.cpp、mul.cpp
-├── examples/
-│   └── hello.cpp                 # 本篇：链接 libminic10 的最小可执行文件
-├── python/minic10_python.cpp     # 《与 Python 之间》
-└── test/                         # 《构建、调试与测试工具链》
-```
-
-
-| 维度 | mini-c10 | PyTorch |
-|---|---|---|
-| 目录：核心抽象 | `minic10/` | `c10/` + `aten/src/ATen/core/` |
-| 目录：算子实现 | `minic10/ops/` | `aten/src/ATen/native/` |
-| 目录：Python 绑定 | `python/` | `torch/csrc/` 中含 `Python.h` 的部分 |
-| 命名空间 | 统一 `minic10` | `c10` / `at` |
-| 库 | 一个 `libminic10.so` | `libc10.so` + `libtorch_cpu.so` |
-
-Table: mini-c10 与 PyTorch 在目录、命名空间、库三个维度上的对应
-
-mini-c10 把 PyTorch 的两层目录、两个命名空间、两个库压成了一层，只保留"头文件从根写起、Python 绑定单独放"这两条约定。头文件路径从项目根开始写（`#include <minic10/core/Version.h>`），和 PyTorch 的 `#include <c10/core/Device.h>` 同一个约定。
-
-### 2. 第一个符号：`Version.h` / `Version.cpp`
-
-内容在 [上篇 2.1 节](/cpp-compilation-model-from-cpp-to-shared-object.html)已经给出，这里解释设计上的四个选择，每个都对应本文的一个概念：
-
-```cpp title='minic10/core/Version.h 逐行注释：四个设计选择'
-// minic10/core/Version.h
-#pragma once                                  // 上篇 3.3 节：防止重复包含
-
-#include <cstdint>
-#include <string>
-
-namespace minic10 {                           // 第二章：所有东西在 minic10:: 下
-
-constexpr int kVersionMajor = 0;              // 上篇 4.3 节：constexpr 变量隐含 inline，
-constexpr int kVersionMinor = 1;              //         放头文件不违反 ODR
-
-std::string version_string();                 // 上篇 3.2 节：声明；定义在 Version.cpp，编进 .so
-
-inline int version_number() {                 // 上篇 4.3 节：头文件里的函数定义必须 inline
-  return kVersionMajor * 1000 + kVersionMinor;
-}
-
-} // namespace minic10
-```
-
-```cpp title='minic10/core/Version.cpp 逐行注释'
-// minic10/core/Version.cpp
-#include <minic10/core/Version.h>             // 先包含自己的头文件，保证声明与定义一致
+```cpp title="minic10/core/Version.h"
+#pragma once
 
 namespace minic10 {
 
-namespace {                                   // 上篇 4.4 节：内部链接，不导出，不与别的 .cpp 冲突
-const char* build_flavor() {
-#ifdef NDEBUG                                 // 上篇 2.2 节：预处理条件编译；CMake Release 构建定义 NDEBUG
-  return "release";
-#else
-  return "debug";
-#endif
-}
-} // namespace
+const char* version();   // 声明；定义在 Version.cpp，编进库里
 
-std::string version_string() {                // 上篇 3.2 节：定义
-  return std::to_string(kVersionMajor) + "." + std::to_string(kVersionMinor) +
-      " (" + build_flavor() + ")";
-}
-
-} // namespace minic10
+}  // namespace minic10
 ```
 
-```cpp title='examples/hello.cpp：调用 libminic10 的小程序'
-// examples/hello.cpp
-#include <minic10/core/Version.h>
+```cpp title="minic10/core/Version.cpp"
+#include "minic10/core/Version.h"
 
-#include <iostream>
+namespace minic10 {
+
+const char* version() { return "0.1"; }
+
+}  // namespace minic10
+```
+
+```cpp title="examples/demo.cpp"
+#include <cstdio>
+#include "minic10/core/Version.h"
 
 int main() {
-  std::cout << "mini-c10 " << minic10::version_string()
-            << ", number=" << minic10::version_number() << '\n';
-  return 0;
+  std::printf("mini-c10 %s\n", minic10::version());
 }
 ```
 
-"`.cpp` 第一行先包含自己的头文件"是 PyTorch 的惯例（`c10/core/Device.cpp` 第一行 `#include <c10/core/Device.h>`），目的是让编译器在编译 `.cpp` 时就能对照头文件里的声明检查签名——如果头文件里写 `std::string version_string();` 而 `.cpp` 里写 `const char* version_string()`，编译期就报错，而不是等到链接期出现莫名的 undefined reference。
+</div>
 
-### 3. 手工走一遍四个阶段
+`Version.cpp` 的第一行就包含自己的头文件，PyTorch 的 `.cpp` 也多是这样写，有两个好处：
 
-在 `mini-c10/` 目录下：
+- **头文件漏包含了什么，立刻就能发现。** 它前面没有别的 `#include` 替它补上，漏了就编译失败，而不是等到别人单独包含它时才出错。
+- **声明和定义对不上时，编译器能查出来。** 比如返回类型改了一边，忘了另一边，就会报错。参数类型不一致查不出来，编译器会当成重载，要到链接时才报。
 
-```bash title='手工走一遍编译、链接动态库、链接可执行文件'
-# 编译（预处理 + 编译 + 汇编）：-fPIC 是动态库的要求，-I. 让 <minic10/...> 能找到
-clang++ -std=c++17 -Wall -Wextra -fPIC -I. -c minic10/core/Version.cpp -o Version.o
-
-# 链接成动态库
-clang++ -std=c++17 -shared -o libminic10.so Version.o          # macOS 用 .dylib
-
-# 编译并链接可执行文件
-clang++ -std=c++17 -Wall -Wextra -I. examples/hello.cpp -L. -lminic10 -Wl,-rpath,'$ORIGIN' -o hello
-
-./hello
-```
-
-以上命令用 Apple clang 21 在 macOS 上实际运行（把 `.so` 换成 `.dylib`、`-Wl,-rpath,'$ORIGIN'` 换成 `DYLD_LIBRARY_PATH=.`），`-Wall -Wextra` 无警告，输出：
-
-```text title='hello 的输出：mini-c10 0.1 (debug), number=1'
-mini-c10 0.1 (debug), number=1
-```
-
-再看符号（[上篇 5.1 节](/cpp-compilation-model-from-cpp-to-shared-object.html)给的是 Linux 的输出，这里是 macOS 的，去掉了 libc++ 的内部符号）：
-
-```text title='macOS 上 Version.o、libminic10.dylib、hello.o 的符号'
-$ nm -C Version.o | grep minic10
-0000000000000218 t minic10::(anonymous namespace)::build_flavor()
-0000000000000000 T minic10::version_string()
-
-$ nm -gC libminic10.dylib | grep minic10
-0000000000000498 T minic10::version_string()
-
-$ nm -C hello.o | grep minic10
-0000000000000190 T minic10::version_number()
-                 U minic10::version_string()
-
-$ otool -L hello        # Linux: ldd hello
-hello:
-	libminic10.dylib (compatibility version 0.0.0, current version 0.0.0)
-	/usr/lib/libc++.1.dylib (...)
-	/usr/lib/libSystem.B.dylib (...)
-```
-
-把三段 `nm` 输出按符号对齐（`—` 表示该文件里没有这个符号）：
-
-| 符号 | `Version.o` | `libminic10.dylib` 的导出表（`nm -g`） | `hello.o` | 原因 |
-|---|---|---|---|---|
-| `build_flavor()` | `t`（内部链接） | — | — | 定义在匿名命名空间，不导出 |
-| `version_string()` | `T`（定义） | `T`（导出） | `U`（未定义，等链接） | 头文件只有声明，定义在 `Version.cpp` |
-| `version_number()` | — | — | `T`（定义；Linux 上是 `W`） | `inline` 函数，谁调用谁的目标文件里有一份 |
-
-Table: mini-c10 三个函数在各文件符号表里的状态
-
-`hello.o` 里唯一的 `U` 由 `libminic10` 的导出表满足，所以 `hello` 的依赖表（`otool -L`）里有 `libminic10`；`Version.o` 没有调用 `version_number`，因此不含它的定义。这和 `libc10.so`/`libtorch_cpu.so`/`_C.so` 之间的关系是同一个模型，只是规模差了五个数量级。
-
-### 4. CMake 骨架
-
-```cmake title='mini-c10/CMakeLists.txt 骨架：库、可执行文件、安装规则'
-# mini-c10/CMakeLists.txt
+```cmake title="CMakeLists.txt"
 cmake_minimum_required(VERSION 3.18)
 project(minic10 CXX)
 
-# 与 PyTorch 2.10 / vLLM 0.15 一致（两者的 CMakeLists.txt 都是 CMAKE_CXX_STANDARD 17）
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)            # 与 PyTorch v2.14.0 一致
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
 
-# 《构建、调试与测试工具链》会用到 compile_commands.json（clangd）
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-
-# 默认构建动态库，与 PyTorch 的 BUILD_SHARED_LIBS 默认值一致
-option(BUILD_SHARED_LIBS "Build minic10 as a shared library" ON)
-
-# ---- 库：libminic10 ----------------------------------------------------------
-# 后续各篇往这个列表里加 .cpp；头文件不需要列出（只要能被 include 到即可），
-# 列出是为了让 IDE 显示它们，与 c10/CMakeLists.txt 的做法一致
-set(MINIC10_SRCS
-    minic10/core/Version.cpp
+# 库：libminic10.so（macOS 上是 libminic10.dylib）
+add_library(minic10 SHARED
+  minic10/core/Version.cpp
 )
-set(MINIC10_HEADERS
-    minic10/core/Version.h
-)
-
-add_library(minic10 ${MINIC10_SRCS} ${MINIC10_HEADERS})
-
-# 头文件从项目根开始写：#include <minic10/core/Version.h>
-# PUBLIC：链接 minic10 的目标自动获得这个 include 路径（对应 c10 的 $<BUILD_INTERFACE:.../..>）
-target_include_directories(minic10 PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
-    $<INSTALL_INTERFACE:include>)
-
-# 与 c10 相同的警告级别起点；《构建、调试与测试工具链》再加 -Werror、sanitizer
+# PUBLIC：链接 minic10 的目标也得到这个头文件目录
+target_include_directories(minic10 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(minic10 PRIVATE -Wall -Wextra)
 
-# 《宏、静态注册与代码生成》会在这里加 -fvisibility=hidden 和 -DMINIC10_BUILD_MAIN_LIB，
-# 并给需要导出的符号加 MINI_API。本篇先用默认可见性（全部导出）。
-
-# ---- 示例可执行文件 ---------------------------------------------------------
-add_executable(hello examples/hello.cpp)
-target_link_libraries(hello PRIVATE minic10)
-
-# 让 build 目录里的 hello 能直接跑（RPATH 指向 libminic10.so 所在目录）
-set_target_properties(hello PROPERTIES
-    BUILD_RPATH "${CMAKE_CURRENT_BINARY_DIR}")
-
-# ---- 安装 -------------------------------------------------------------------
-install(TARGETS minic10 DESTINATION lib)
-install(DIRECTORY minic10/ DESTINATION include/minic10 FILES_MATCHING PATTERN "*.h")
+# 程序：链接上面的库
+add_executable(demo examples/demo.cpp)
+target_link_libraries(demo PRIVATE minic10)
 ```
 
-使用：
+和小工程的第一步相比，只多了一行 `target_compile_options`：打开编译器的常见警告。它写成 `PRIVATE`，因为用什么警告选项是自己的事，不该影响下游。
 
-```bash title='用 CMake 配置、构建并运行 hello'
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -G Ninja
+```bash title="构建并运行"
+cmake -S . -B build
 cmake --build build
-./build/hello
-# mini-c10 0.1 (release), number=1      （Release 构建定义了 NDEBUG，所以 build_flavor 是 release）
+./build/demo      # mini-c10 0.1
 ```
 
-这份 `CMakeLists.txt` 只用了 CMake 最基础的命令，每一条都与 `c10/CMakeLists.txt` 中的对应项一一对照：
+现在它只有一个返回版本号的函数。写出第一个 Tensor 之前，要先弄清 C++ 的对象什么时候被复制、什么时候被释放，这是接下来两篇[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)、[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)的内容。
 
-| mini-c10 | `c10/CMakeLists.txt` |
-|---|---|
-| `add_library(minic10 ${MINIC10_SRCS} ${MINIC10_HEADERS})` | `add_library(c10 ${C10_SRCS} ${C10_HEADERS})` |
-| `target_include_directories(minic10 PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}> ...)` | `target_include_directories(c10 PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../> ...)`（c10 的根在上一级） |
-| `target_compile_options(minic10 PRIVATE -Wall -Wextra)` | `torch_compile_options(c10)` |
-| （[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)加）`-fvisibility=hidden`、`-DMINIC10_BUILD_MAIN_LIB` | `-fvisibility=hidden`、`-DC10_BUILD_MAIN_LIB` |
-| `install(TARGETS minic10 DESTINATION lib)` | `install(TARGETS c10 EXPORT Caffe2Targets DESTINATION lib)` |
-| `install(DIRECTORY minic10/ DESTINATION include/minic10 ...)` | `install(DIRECTORY ${CMAKE_CURRENT_LIST_DIR} DESTINATION include FILES_MATCHING PATTERN "*.h")` |
+## 六、本文小结
 
-Table: mini-c10 与 c10/CMakeLists.txt 的逐条对照
+名字、目录、库各走各的路，最后在 wheel 里会合：
 
-[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)会把 `EXPORT`、`find_package` 支持、gtest、sanitizer 补齐。
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+%% 图：一个 .cpp 的名字、目录与库：从源码到 wheel，再到下游扩展
+flowchart TB
+    TU["<b>一个 .cpp</b><br/>• 代码写在哪个 namespace 里<br/>• 文件放在哪个目录下"]
+    SYM["<b>修饰后的符号名</b><br/>c10::、at::、torch:: 只留下名字前缀"]
+    TGT["<b>CMake target</b><br/>• add_library 的源文件清单<br/>• target_link_libraries 的依赖"]
+    subgraph LIBS["torch/lib/ 里的库与扩展模块：每一层只依赖右边更低的层"]
+        direction LR
+        CEXT["_C.cpython-*.so"] --> LPY["libtorch_python.so"]
+        LPY --> LCPU["libtorch_cpu.so<br/>（经空壳 libtorch.so）"]
+        LCPU --> LC10["libc10.so"]
+    end
+    WHEEL["<b>wheel：site-packages/torch/</b><br/>• _C.cpython-*.so<br/>• lib/<br/>• include/<br/>• share/cmake/"]
+    RUN["<b>import torch</b><br/>加载 _C，加载器沿 NEEDED<br/>把整条链加载进来"]
+    EXT["<b>下游扩展</b><br/>• cpp_extension<br/>• vLLM 的 find_package(Torch)"]
+    TU -- "namespace 关键字（第二章）" --> SYM
+    TU -- "目录由谁收进清单（第三章）" --> TGT
+    SYM -- "符号进哪个库与前缀无关（第二章）" --> LIBS
+    TGT -- "编译、链接（第四章）" --> LIBS
+    LIBS -- "scikit-build-core 打包（第四章）" --> WHEEL
+    WHEEL -- "加载（第三章）" --> RUN
+    WHEEL -- "链接哪一个库（第三章）" --> EXT
+```
 
-### 5. 本篇留下的问题
+回到开头的几个问题：
 
-mini-c10 现在只有一个函数，但它已经是一个"库"：有头文件和实现的分离，有导出和不导出的符号，有一个链接它的可执行文件。接下来的问题是往里放东西——[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)要放的是 `intrusive_ptr`、`TensorImpl`、`StorageImpl` 和 `Tensor` 句柄，那时候"对象放在哪里、活多久、谁负责释放"就成了主题。
+- **`import torch` 加载了哪几个库**：先是 `libtorch_global_deps.so`，带进第三方依赖；再是 `_C`，它带进 `libtorch_python.so`、`libtorch.so`、`libtorch_cpu.so`、`libc10.so`。
+- **谁依赖谁**：`_C` → `libtorch_python` → `libtorch`（空壳）→ `libtorch_cpu` → `libc10`，只有这一个方向。
+- **`torch::Tensor` 在 `libtorch.so` 里吗**：不在。它其实是 `at::Tensor`，在 `libtorch_cpu.so` 里。
+- **扩展链接哪一个**：用了谁的函数就链接谁，不确定就用 `nm -DC` 查。
 
-## 六、工程实践建议与常见错误
+**配套代码**：本文的例子在 [ai-learning-labs 的 `cpp-for-ai-infra/03-project-layout/`](https://github.com/arganzheng/ai-learning-labs/tree/main/cpp-for-ai-infra/03-project-layout)，`./run.sh` 会构建 `layers` 的三步并打印链接命令和依赖，Linux 和 macOS 的笔记本都能跑；`wheel.sh` 查看 PyTorch 的库，需要 Linux 和 `torch==2.14.0`，CPU 版即可。mini-c10 在旁边的 `mini-c10/03-first-library/`。
 
-### 1. 按阶段定位错误
+## 七、自测
 
-| 错误信息（节选） | 阶段 | 常见原因 |
-|---|---|---|
-| `fatal error: torch/torch.h: No such file or directory` | 预处理 | 少 `-I`；`torch/torch.h` 需要 `include/torch/csrc/api/include` 这个额外路径 |
-| `error: 'Tensor' was not declared in this scope` / `'at' has not been declared` | 编译 | 少 `#include`，或者只有前向声明却用了完整定义 |
-| `error: invalid use of incomplete type 'class at::Tensor'` | 编译 | 前向声明了但没包含完整定义（[上篇 3.4 节](/cpp-compilation-model-from-cpp-to-shared-object.html)） |
-| `undefined reference to 'at::xxx'` | 链接 | 少 `-ltorch_cpu`/`-lc10`<br/>或函数声明了没定义<br/>或声明上没有 `TORCH_API`（符号没导出） |
-| `multiple definition of 'xxx'` | 链接 | 头文件里的函数定义忘了 `inline`；或同一个 `.cpp` 被加进两个目标 |
-| `error while loading shared libraries: libtorch.so: cannot open shared object file` | 加载 | 没有 RPATH 也没设 `LD_LIBRARY_PATH` |
-| `undefined symbol: _ZN2at...` （`import` 时） | 加载 | 编译扩展用的 PyTorch 头文件和运行时加载的 `.so` 版本不一致<br/>或 ABI 不匹配（`[abi:cxx11]`）<br/>或 `-std=` 不一致导致某些 inline 函数签名不同 |
-| `dynamic module does not define module export function (PyInit_xxx)` | 加载 | 扩展用了 `-fvisibility=hidden` 却没给 `PyInit_xxx` 加默认可见性；或模块名和 `PYBIND11_MODULE`/`TORCH_EXTENSION_NAME` 不一致 |
-| 运行时算子"不存在"，但 `nm` 里能看到注册代码 | 链接/加载 | 静态库没用 `--whole-archive`，注册所在的 `.o` 被丢弃（[上篇 5.3 节](/cpp-compilation-model-from-cpp-to-shared-object.html)，[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)） |
-
-Table: 按编译阶段定位错误
-
-### 2. 头文件卫生
-
-- 每个头文件 `#pragma once`；每个头文件自包含（单独 `#include` 它就能编译，不依赖包含顺序）。PyTorch 的 lint 会检查这一点。
-- 能前向声明就不要 `#include`；头文件里不要 `using namespace`（`torch/types.h` 那种是在自己的命名空间里做接口设计，是例外，不是范例）。
-- 头文件里定义的函数必须 `inline`（或是模板/`constexpr`/类内成员）；头文件里的变量必须 `extern`、`inline`（C++17）或 `constexpr`。
-- `.cpp` 第一行包含自己的头文件。
-- 只在 `.cpp` 里用的辅助函数放匿名命名空间。
-
-### 3. 链接与部署
-
-- 扩展的编译选项（`-std=`、`-D_GLIBCXX_USE_CXX11_ABI`、编译器大版本）要和 PyTorch 一致。`torch.utils.cpp_extension` 会替你做；手写 CMake 时用 `find_package(Torch)` 的 `TORCH_CXX_FLAGS`。
-- 用 RPATH（`$ORIGIN`）而不是 `LD_LIBRARY_PATH` 部署。
-- 不要把 `libtorch_*.so` 拷到系统目录或另一个 Python 环境里"共享"——它们和特定的 wheel 版本、CUDA 版本、Python 版本（`libtorch_python.so`）绑定。
-- 出链接问题时，`ninja -v` 或 `make VERBOSE=1` 拿到完整命令，用 `nm -DC lib.so | grep symbol` 确认符号到底在不在、是不是导出的、修饰名是否一致。
-- 出加载问题时，`LD_DEBUG=libs python -c 'import torch'` 让 `ld.so` 打印每一个库的查找过程。
-
-### 4. 阅读 PyTorch 源码时的定位技巧
-
-- 看到一个类型，先看它的命名空间猜它在哪个目录、哪个库：`c10::` → `c10/` → `libc10.so`；`at::` → `aten/` → `libtorch_cpu.so`；`torch::` → `torch/csrc/` → 看是否碰 Python 决定 `libtorch_cpu.so` 还是 `libtorch_python.so`。
-- 看到 `C10_API`/`TORCH_API`/`TORCH_PYTHON_API`，它就是这个库的"公开 API"标记。
-- `build_variables.bzl` 是"哪个 `.cpp` 进哪个库"的权威清单，比读 CMake 快。
-- `aten/src/ATen/templates/` 是 torchgen 的模板，`ATen/core/TensorBody.h`、`ATen/Functions.h`、`ATen/ops/*.h` 这些在源码树里找不到的头文件由它们生成到 build 目录（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)）。
-- 找一个函数的定义：先在同名 `.h` 的同目录找同名 `.cpp`；找不到，看 `native_functions.yaml` 的 `dispatch:` 字段（`at::empty_like` → `aten/src/ATen/native/TensorFactories.cpp` 的 `empty_like`）。
-
-## 七、本文小结
-
-回到开头的问题。
-
-**`import torch` 时加载了哪些 `.so`？** 先是 `libtorch_global_deps.so`（`RTLD_GLOBAL`，只为把 MKL/OpenMP/CUDA runtime 带进全局符号空间），然后是 `torch/_C.cpython-*.so`（`RTLD_LOCAL`），后者通过 `$ORIGIN/lib` 的 RPATH 递归拉起 `libtorch_python.so` → `libtorch.so` → `libtorch_cpu.so`（+ `libtorch_cuda.so`）→ `libc10.so`（+ `libc10_cuda.so`）和 `libshm.so`。
-
-**它们之间是什么依赖关系？** 单向的四层：`c10` 不依赖任何 PyTorch 代码；`torch_cpu` 依赖 `c10`；`torch_cuda` 依赖 `torch_cpu` 和 `c10_cuda`；`torch` 是把 CPU 和 CUDA 打包的空壳；`torch_python` 依赖 `torch` 和 Python；`_C` 是 15 行 stub 到 `torch_python` 的转接头。命名空间 `c10::`/`at::`/`torch::` 大致对应前三层，但 `torch::` 横跨 `libtorch_cpu.so` 和 `libtorch_python.so`。
-
-**自定义扩展链接到哪一个？** 用了 `c10::` 的类型链 `-lc10`；用了 `at::Tensor`、算子、`TORCH_LIBRARY` 链 `-ltorch_cpu`（或 `-ltorch`）；用了 CUDA 链 `-lc10_cuda -ltorch_cuda`；用了 pybind11 的 Tensor 转换链 `-ltorch_python`。`torch.utils.cpp_extension` 默认全加；vLLM 为了 Python 稳定 ABI 只链 `torch`，不链 `torch_python`。
-
-上篇的机制表里还差一行，本篇补上：
-
-| 机制 | 一句话 | 在 PyTorch 里的体现 |
-|---|---|---|
-| 命名空间 | 组织名字、决定修饰名，与目录和库无对应关系 | `c10::`/`at::`/`torch::`；`namespace torch { using namespace at; }` |
-| 目录 → 库 | 哪些目录编进哪个库由 CMake 决定，不由目录层级决定 | `c10/` → `libc10.so`；`aten/` + `torch/csrc/` 的大部分 → `libtorch_cpu.so` |
-| 库的分层 | 每层只依赖更低的层，只导出标了 `*_API` 的符号 | `c10` ← `torch_cpu` ← `torch` ← `torch_python` ← `_C` |
-| `setup.py` 与 wheel | `.so` 与 RPATH 一起进 wheel，`$ORIGIN/lib` 让它们在任何安装位置都能互相找到 | `-Wl,-rpath,$ORIGIN/lib` |
-
-Table: 本篇补上的机制：命名空间
-
-Java 工程师需要放弃的第三个直觉：**"一个包就是一个 jar"**——命名空间、目录、库是三个独立的维度，PyTorch 只是让它们大致对齐。
-
-[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)进入对象模型：`at::Tensor y = x;` 之后 `y` 和 `x` 是什么关系，数据什么时候被释放。
-
-## 八、自测
-
-1. `torch::` 命名空间里的东西都在 `libtorch.so` 里吗？`c10/` 目录下的代码都编进 `libc10.so` 吗？
+1. 代码里写 `torch::Device`，用 `nm -C` 在库里应该搜哪个名字？
 
    <details markdown="1"><summary>答案</summary>
 
-   都不是。`torch::` 横跨 `libtorch_cpu.so`（`torch::jit`、`torch::autograd` 的大部分）与 `libtorch_python.so`（`torch::` 下的 Python 绑定），`libtorch.so` 本身几乎是空壳；`c10/` 下的 `c10/cuda/` 单独编成 `libc10_cuda.so`。命名空间、目录、库是三个独立的维度，对应关系由 CMake 决定。
+   搜 `c10::Device`。`torch` 里没有这个名字，经过 `at` 在 `c10` 找到。符号记的是定义它的命名空间，不是代码里写的前缀。
 
    </details>
 
-2. 一个只用了 `at::Tensor` 与 `TORCH_LIBRARY` 注册算子的 CPU 扩展，最少要链接哪些库？加了 pybind11 的 Tensor 转换之后呢？
+2. `c10/` 目录下的代码都编进 `libc10.so` 吗？`torch::` 里的东西都在 `libtorch.so` 里吗？
 
    <details markdown="1"><summary>答案</summary>
 
-   `-lc10 -ltorch_cpu`（或 `-ltorch`，它会拉起 `torch_cpu`）；pybind11 的 `at::Tensor` ↔ `torch.Tensor` 转换在 `libtorch_python.so` 里，要再加 `-ltorch_python`，同时扩展就绑死了 Python 版本——vLLM 为了 Python 稳定 ABI 只链 `torch`、不链 `torch_python`。
+   都不是。`c10/cuda/` 不在 `c10` 的通配符清单里，另外编成 `libc10_cuda.so`。`libtorch.so` 是空壳，`torch::` 的代码分在 `libtorch_cpu.so` 和 `libtorch_python.so` 里，看它用不用 Python 对象。
 
    </details>
 
-3. `import torch` 为什么先以 `RTLD_GLOBAL` 加载 `libtorch_global_deps.so`，再以默认的 `RTLD_LOCAL` 加载 `torch/_C.*.so`？
+3. 新建了 `ops/mul.cpp`，在 `engine.cpp` 里调用 `ops::mul`，构建时报 `undefined reference to 'ops::mul(int, int)'`。函数明明写了，错在哪？
 
    <details markdown="1"><summary>答案</summary>
 
-   前者只为把 MKL / OpenMP / CUDA runtime 这类第三方库的符号放进**全局**符号空间，让之后加载的任何 `.so`（包括用户扩展）都能解析到同一份；`_C` 及其 `DT_NEEDED` 链上的 PyTorch 自己的库则保持 `RTLD_LOCAL`，符号只在依赖链内可见，避免与别的扩展模块冲突。
+   没有把 `ops/mul.cpp` 写进 `add_library(core …)` 的清单，它没有被编译。`engine.cpp` 能编译通过，是因为头文件里有声明。
 
    </details>
 
-4. `torch/CMakeLists.txt` 里写的是 `target_link_libraries(torch_python PRIVATE ${TORCH_LIB} ...)`。`setup.py` 链接 `torch._C` 时只写了 `libraries=["torch_python"]`，为什么 `import torch` 时 `libtorch_cpu.so`、`libc10.so` 仍然会被加载？如果这里把 `PRIVATE` 改成 `PUBLIC`，`torch._C` 的链接命令会变吗？
+4. `layers` 里把 `binding PRIVATE shell` 改成 `PUBLIC`，`app` 的链接命令有什么变化？运行时加载的库有变化吗？
 
    <details markdown="1"><summary>答案</summary>
 
-   `PRIVATE` / `PUBLIC` 只决定 CMake 是否把依赖传给**构建期**的下游 target；加载期看的是 `.so` 里的 `DT_NEEDED`，`ld.so` 会递归加载：`_C` → `libtorch_python.so` → `libtorch.so` → `libtorch_cpu.so` → `libc10.so`。改成 `PUBLIC` 也不会影响 `torch._C`：它由 setuptools 而不是 CMake 链接，不读 CMake target 的传播属性，链接命令仍然只有 `-ltorch_python`。
+   链接命令从一个库变成四个：`PUBLIC` 的依赖传给了 `app`，`shell PUBLIC core`、`core PUBLIC base` 也一路传了过来。运行时没有变化，两种写法都加载四个库，因为加载器看的是每个库自己的 `NEEDED`。
 
    </details>
 
-5. 小工程 `layers` 里，把 `target_link_libraries(binding PRIVATE shell)` 的 `PRIVATE` 改成 `PUBLIC`，`app` 的链接命令和依赖表各有什么变化？`app` 运行时加载的库会变吗？
+5. 你的库在 `.cpp` 里用了 `fmt`，头文件里没有用到。链接 `fmt` 时写 `PUBLIC` 还是 `PRIVATE`？如果后来头文件里也 `#include` 了它呢？
 
    <details markdown="1"><summary>答案</summary>
 
-   链接命令从只有 `libbinding` 变成 `libbinding`、`libshell`、`libcore`、`libbase` 四个，`app` 的依赖表也从一行变成四行：`PUBLIC` 依赖会传给下游，`shell PUBLIC core`、`core PUBLIC base` 一路传到 `app`。运行时加载的库不变，两种写法下都是四个，因为加载器会沿每个库自己的依赖表递归加载。
+   只在 `.cpp` 里用，写 `PRIVATE`。头文件里也用到之后要改成 `PUBLIC`：别人包含你的头文件时，编译器也要能找到 `fmt` 的头文件，否则下游会报 `file not found`。
 
    </details>
 
-[^q0]: `import torch` 先由 `_load_global_deps()` 以 `RTLD_GLOBAL` `dlopen` `libtorch_global_deps.so`（把 CUDA runtime、cuDNN、NCCL 的符号放进全局命名空间），再导入扩展模块 `torch/_C.*.so`，它的 `DT_NEEDED` 链上是 `libtorch_python.so` → `libtorch.so` → `libtorch_cpu.so` / `libtorch_cuda.so` → `libc10.so` / `libc10_cuda.so`。详见[第三章](#三pytorch-的源码布局与库布局)、[第四章](#四回到源码)。
-[^q1]: `c10` 是最底层（Tensor 元数据、Device、Allocator、Dispatcher 核心），`torch_cpu` / `torch_cuda` 是算子与 kernel，`torch` 是把两者拼起来的空壳，`torch_python` 是 Python 绑定；每一层只导出标了 `C10_API` / `TORCH_API` 的符号，其余在 `-fvisibility=hidden` 下不可见。详见[第二章](#二命名空间c10attorch-的分工)、[第三章](#三pytorch-的源码布局与库布局)。
-[^q2]: 用 `torch.utils.cpp_extension` 构建的扩展链接 `libc10.so`、`libtorch.so`、`libtorch_cpu.so`（CUDA 扩展再加 `libc10_cuda.so`、`libtorch_cuda.so`），用了 pybind11 / Python API 时再加 `libtorch_python.so`，并用 `-Wl,-rpath` 把搜索路径烧进去。符号在加载期由动态链接器解析，所以扩展的 ABI（`_GLIBCXX_USE_CXX11_ABI`、编译器版本）必须与这些库一致。详见[第四章](#四回到源码)、[上篇第七章](/cpp-compilation-model-from-cpp-to-shared-object.html#七实践一手写编译命令链接一个-libtorch-程序)。
+6. 一个 CPU 扩展用到了 `at::Tensor` 的方法，并用 `TORCH_LIBRARY` 注册算子，最少要链接哪些库？改用 pybind11 直接接收 `torch.Tensor` 之后呢？
+
+   <details markdown="1"><summary>答案</summary>
+
+   `-ltorch_cpu -lc10`。`at::Tensor` 的方法和注册用的类在 `libtorch_cpu.so`，头文件里展开的代码还会用到 `libc10.so` 的函数。《编译模型》里去掉 `-lc10` 的实验就是这种情况。用 pybind11 传 `torch.Tensor` 时，转换函数在 `libtorch_python.so`，要再加 `-ltorch_python`。
+
+   </details>
+
+[^q0]: 先以 `RTLD_GLOBAL` 加载空壳 `libtorch_global_deps.so`，带进 `libgomp`、CUDA runtime 等第三方库；再导入 `_C`，按 `NEEDED` 依次带进 `libtorch_python.so`、`libtorch.so`、`libtorch_cpu.so`、`libc10.so`，CUDA 版还有 `libtorch_cuda.so` 和 `libc10_cuda.so`。详见[第三章](#三目录怎样编成库cmake-与-pytorch-的库布局)。
+[^q1]: 单向依赖：`_C` → `libtorch_python` → `libtorch` → `libtorch_cpu` → `libc10`。`c10` 最底层，不含算子；`torch_cpu` 是 `Tensor` 和算子；`torch` 是空壳；`torch_python` 是 Python 绑定。详见[第三章](#三目录怎样编成库cmake-与-pytorch-的库布局)和[第四章](#四pytorch-的构建与打包)。
+[^q2]: 不在。`torch::Tensor` 经 `using namespace at;` 找到 `at::Tensor`，定义在 `libtorch_cpu.so`。`libtorch.so` 是没有代码的空壳。命名空间不决定代码在哪个库。详见[第二章](#二命名空间)和[第三章](#三目录怎样编成库cmake-与-pytorch-的库布局)。
+[^q3]: 由 CMake 的 `add_library` 清单决定哪些文件进哪个库，`target_link_libraries` 决定库之间的依赖。扩展用了谁的函数就链接谁：`c10::` 的在 `libc10.so`，`at::Tensor` 和算子在 `libtorch_cpu.so`，传 Python 的 `torch.Tensor` 要 `libtorch_python.so`。详见[第三章](#三目录怎样编成库cmake-与-pytorch-的库布局)。

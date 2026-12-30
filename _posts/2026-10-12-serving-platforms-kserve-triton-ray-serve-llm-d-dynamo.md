@@ -337,8 +337,8 @@ spec:
   rolloutStrategy:
     type: RollingUpdate
     rollingUpdateConfiguration:
-      maxUnavailable: 1
-      maxSurge: 1                      # 先起新 group 再删旧 group，滚动期间容量不降
+      maxUnavailable: 0                # 默认是 1：更新一开始就允许先停 1 个 group，容量会少一半
+      maxSurge: 1                      # 先起 1 个新 group，就绪后再换旧的，滚动期间容量不降
   networkConfig:
     subdomainPolicy: Shared
   leaderWorkerTemplate:
@@ -596,7 +596,10 @@ spec:
       storageUri: hf://Qwen/Qwen2.5-7B-Instruct
       args: ["--tensor-parallel-size=1", "--max-model-len=8192"]
       resources:
+        requests: {cpu: "8", memory: 32Gi}
         limits:
+          cpu: "8"
+          memory: 32Gi                  # 不写就沿用 runtime 自带的 cpu 1、memory 2Gi，加载 7B 权重时很可能被 OOM 杀掉
           nvidia.com/gpu: "1"
 ```
 
@@ -713,7 +716,7 @@ vllm serve /mnt/models
 ```
 {% endraw %}
 
-中间三组参数由脚本按 vLLM 版本决定加不加，其中 `SHUTDOWN_TIMEOUT_ARGS` 就是[第三章第 6 节](#6-按组-drain缩容与升级时排空在途请求)的 `--shutdown-timeout`。模板变量由 `ReplaceVariables`（同文件）代入。`config-llm-scheduler.yaml` 里 EPP 的镜像是 `ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.10.0`，参数 `--pool-name` / `--pool-namespace` 指向控制器创建的 InferencePool——**这就是 llm-d 被嵌入 KServe 的方式**：KServe 不自己实现调度器，它生成 llm-d Router 的 EPP Deployment、GIE 的 `InferencePool`（`inference.networking.k8s.io`）与 Gateway API 的 `HTTPRoute`，把 Gateway → EPP → Pod 这条链接起来。[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)会从网关的角度再看这条链。
+中间三组参数由脚本按 vLLM 版本决定加不加，其中 `SHUTDOWN_TIMEOUT_ARGS` 就是[第三章第 6 节](#6-按组-drain缩容与升级时排空在途请求)的 `--shutdown-timeout`。它的值由控制器算：宽限期 − 15 秒 `preStop` − 5 秒余量。模板的宽限期默认是 60 秒，所以只给在途请求 **40 秒**，更长的流式回答仍会被切断；要写完它们，得在 `template` 里把 `terminationGracePeriodSeconds` 调大。模板变量由 `ReplaceVariables`（同文件）代入。`config-llm-scheduler.yaml` 里 EPP 的镜像是 `ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.10.0`，参数 `--pool-name` / `--pool-namespace` 指向控制器创建的 InferencePool——**这就是 llm-d 被嵌入 KServe 的方式**：KServe 不自己实现调度器，它生成 llm-d Router 的 EPP Deployment、GIE 的 `InferencePool`（`inference.networking.k8s.io`）与 Gateway API 的 `HTTPRoute`，把 Gateway → EPP → Pod 这条链接起来。[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)会从网关的角度再看这条链。
 
 多节点走 `workload_multi_node.go`：`expectedMainMultiNodeLWS` / `expectedPrefillMultiNodeLWS` 生成 `LeaderWorkerSet`，`reconcileMultiNodeWorkload` 用 `PreserveLWSReplicas` 选项保留外部扩缩容器改过的副本数。也就是说，LLMInferenceService 多节点形态的底层仍是第三章的 LWS。
 
@@ -1310,7 +1313,7 @@ spec:
     kind: LeaderWorkerSet
     name: vllm-70b                       # 也可以是 apps/v1 Deployment，或 disaggregatedset.x-k8s.io/v1 DisaggregatedSetRoleScaler
   minReplicaCount: 2                     # ≥ 1 又没有 idleReplicaCount：不用写 pollingInterval / cooldownPeriod，写了也不起作用
-  maxReplicaCount: 6
+  maxReplicaCount: 8                     # 比预测的高峰多留 2 个；写成 6，流量超出预测时就扩不动了
   fallback:
     failureThreshold: 4                  # 连续失败超过 4 次 → 保持当前副本数（不要因为监控挂了而缩容）
     replicas: 2
@@ -1340,7 +1343,7 @@ spec:
     metadata:
       serverAddress: http://prometheus-k8s.monitoring.svc:9090
       query: sum(vllm:num_requests_running{namespace="serve", model_name="llama-70b"})
-      threshold: "56"                    # 每副本 56 个在途请求 ≈ 饱和点 64 的 88%；没有 cron 触发器时取 41，见第九章
+      threshold: "56"                    # 每副本 56 个在途请求 ≈ 饱和点 64 的 88%；没有 cron 触发器时取 41，推导见第九章
       activationThreshold: "1"
   - type: prometheus
     name: waiting
@@ -1367,7 +1370,7 @@ spec:
 - `scaleUp` 的稳定窗口取 0，而 llm-d 的示例扩容窗口也取 300 秒。它防的是启动期间请求积压、在途总数虚高，多扩出几个副本；本例的阈值留了余量，爬升期不排队，等 5 分钟反而会错过提前量；
 - **扩出来的副本不一定接得到流量**。路由按前缀缓存亲和选副本时，新副本缓存是空的，请求可能继续挤在老副本上。llm-d 文档里的一次实测（Qwen3-30B-A3B，512 个并发共享 8 个前缀，2 扩到 8 个副本），默认路由配置下新副本就绪后一个请求也没分到，换成按预测延迟路由后分到约 74%。扩容后要看每个副本各自的 `num_requests_running`，不能只看副本数。
 
-副本由 KServe 的 `LLMInferenceService` 生成时，不要再手写 `ScaledObject`，把同一组触发器写进 `scaling.keda`，并去掉 `replicas`：
+副本由 KServe 的 `LLMInferenceService` 生成时，不要再手写 `ScaledObject`，把上面的 `fallback`、`advanced` 和三个触发器写进 `scaling.keda`，并去掉 `replicas`。下面的服务不做 PD 分离，所以阈值 56 可以照用：
 
 ```yaml title="LLMInferenceService 里的 scaling.keda"
 apiVersion: serving.kserve.io/v1alpha2
@@ -1376,14 +1379,19 @@ metadata:
   name: llama-70b
   namespace: serve
 spec:
-  # model、router、template、prefill 同第四章第 4 节
-  scaling:                               # 顶层是 decode；prefill 另写 prefill.scaling
+  # model、router、template 同第四章第 4 节，去掉 prefill
+  scaling:
     minReplicas: 2
-    maxReplicas: 6
+    maxReplicas: 8
     keda:
+      fallback: { failureThreshold: 4, replicas: 2, behavior: currentReplicasIfHigher }
       advanced:
         horizontalPodAutoscalerConfig:
           behavior:
+            scaleUp:
+              stabilizationWindowSeconds: 0
+              policies:
+              - { type: Pods, value: 4, periodSeconds: 60 }
             scaleDown:
               stabilizationWindowSeconds: 900
               policies:
@@ -1395,9 +1403,16 @@ spec:
         metadata:
           serverAddress: http://prometheus-k8s.monitoring.svc:9090
           query: >-
-            sum(vllm:num_requests_running{namespace="serve",
-            pod=~"llama-70b-kserve-.*", pod!~"llama-70b-kserve-prefill-.*"})
+            sum(vllm:num_requests_running{namespace="serve", pod=~"llama-70b-kserve-.*"})
           threshold: "56"
+      - type: prometheus
+        name: waiting
+        metricType: AverageValue
+        metadata:
+          serverAddress: http://prometheus-k8s.monitoring.svc:9090
+          query: >-
+            sum(vllm:num_requests_waiting{namespace="serve", pod=~"llama-70b-kserve-.*"})
+          threshold: "4"
       - type: cron
         name: evening-peak
         metadata:
@@ -1407,7 +1422,7 @@ spec:
           desiredReplicas: "6"
 ```
 
-控制器据此生成名为 `llama-70b-kserve-keda` 的 `ScaledObject`，目标是 decode 的 Deployment `llama-70b-kserve`（有 `worker` 时是 LWS）；prefill 那一侧是 `llama-70b-kserve-prefill-keda`。PD 分离时 prefill 也上报 `num_requests_running`，所以查询里要用 Pod 名把两边分开。
+控制器据此生成名为 `llama-70b-kserve-keda` 的 `ScaledObject`，目标是 Deployment `llama-70b-kserve`（有 `worker` 时是 LWS）。做 PD 分离时，这里的 `scaling` 只管 decode，prefill 另写 `prefill.scaling`，生成 `llama-70b-kserve-prefill-keda`。那时要改两处：prefill 也上报 `num_requests_running`，查询要加 `pod!~"llama-70b-kserve-prefill-.*"` 把两边分开；56 来自不分离的副本，decode 副本要重新压测饱和点。
 
 ### 4. 缩零与冷启动
 
@@ -1421,7 +1436,7 @@ spec:
 
 ### 5. PD 分离下的独立扩缩
 
-prefill 与 decode 的饱和信号不同：prefill 是算力受限，合适的指标是 prefill 副本自己的 `vllm:num_requests_waiting` 与输入 token 到达率（EPP 侧的 `llm_d_epp_inflight_requests`、`llm_d_epp_flow_control_queue_size` 是池级的，不分角色，只能做整体需求信号）；decode 是并发与 KV 受限，指标是 `vllm:num_requests_running` 或 `vllm:kv_cache_usage_perc`。对象层需要两个独立的 `/scale` 目标：两个 Deployment / LWS 各挂一个 ScaledObject；`DisaggregatedSet` 用 `scaling.mode: External` 为每个角色生成 `DisaggregatedSetRoleScaler`；`LLMInferenceService` 的 `prefill.scaling` 与顶层 `scaling` 各自生成一个 `ScaledObject`。
+prefill 与 decode 的饱和信号不同：prefill 是算力受限，主指标用输入 token 到达率，除以单副本的 prefill 吞吐就是需要的副本数；prefill 副本自己的 `vllm:num_requests_waiting` 只做兜底，理由和不分离时一样，它非零时已经在排队了（EPP 侧的 `llm_d_epp_inflight_requests`、`llm_d_epp_flow_control_queue_size` 是池级的，不分角色，只能做整体需求信号）；decode 是并发与 KV 受限，指标是 `vllm:num_requests_running` 或 `vllm:kv_cache_usage_perc`。对象层需要两个独立的 `/scale` 目标：两个 Deployment / LWS 各挂一个 ScaledObject；`DisaggregatedSet` 用 `scaling.mode: External` 为每个角色生成 `DisaggregatedSetRoleScaler`；`LLMInferenceService` 的 `prefill.scaling` 与顶层 `scaling` 各自生成一个 `ScaledObject`。
 
 一个约束：xPyD 的比例不是任意的。prefill 副本产生的 KV 要能被 decode 副本吸收，NixlConnector 还要求 decode 的 TP 不小于 prefill 的 TP，反过来多数模型不支持（llm-d `docs/operations/disaggregation/vllm.md`）。实践中通常固定比例、按同一比例扩缩，或者只让一侧弹性、另一侧按容量上限配死。
 
@@ -1445,7 +1460,7 @@ Table: 一个 70B TP=4 副本扩容时间的分解
 
 - 每段取上表区间的中值。第一条是镜像未缓存、权重从对象存储拉：1.5 + 2.5 + 2 + 2 = 8 分钟就绪，加上 1 分钟信号链路，从决策算起 9 分钟，就是第九章用的 T\_ready 与 T\_signal。
 - 第二、三条把平台能缩短的两段压掉：镜像预拉、权重放并行文件系统或节点本地缓存，就绪时间降到 4.5 和 4 分钟。
-- 加载到显存和预热共 4 分钟由引擎决定，平台再怎么优化也是这个下限。
+- 剩下的加载到显存和预热共 4 分钟，换存储、预拉镜像都缩短不了，要靠引擎一侧的办法：换更快的加载格式、持久化编译缓存，或者用第 4 节的 sleep/wake 跳过这两段。
 
 五段加起来正是题设的 8 分钟量级。前三段是平台能优化的（调度、镜像和权重分发，机制在[《集群与资源》](/gpu-cluster-and-resources.html)里），后两段是引擎的。**扩缩容策略的所有"提前多久"都是这个总时间加上信号链路的延迟**：Prometheus 抓取间隔（15–30 秒）+ HPA 同步周期（15 秒，同步时经 KEDA 现查 Prometheus）+ 控制器建 Pod 的几秒，取整约 1 分钟。
 
@@ -1501,8 +1516,8 @@ Table: 三种扩缩容策略的卡时账（每天一个 3.5 小时的高峰）
 每天固定时间的高峰是**可预测**的，可预测的负载不应该用反应式指标去追。第八章第 3 节 YAML 里的组合：
 
 - **cron 触发器**在 19:48 把期望副本抬到 6：20:00 开始爬升、20:40 到峰值。新 Pod 19:49 创建、19:57 就绪，比第一个额外副本被需要的时刻（D 超过 128，约 20:04）早 7 分钟。代价是从 19:49 起 6 个副本就占着卡，而需要的副本数要到 20:35 才涨到 6：这段多占约 8 卡时/天。cron 的 `end: 23:30` 之后地板回到 `minReplicaCount: 2`，但实际缩容由 HPA 的 `scaleDown` behavior 控制。
-- **`num_requests_running` 触发器**仍然保留，负责 cron 没覆盖的意外流量，但阈值不能沿用 41：它在正常高峰里算出的 desired 是 ceil(350 / 41) = 9——**这会覆盖 cron 的 6**（HPA 取最大值）。所以在有 cron 的方案里，反应式阈值抬到接近饱和：取 **56**（88%），此时它在预期高峰内不动（350 / (6 × 56) ≈ 1.04，落在容忍度内，保持 6 个副本），只在 D 超过 1.1 × 6 × 56 ≈ 370、即比预测高出约 6% 时介入。
-- **预测失败时**（那天 cron 没覆盖，只有 2 个副本，running 56、waiting 4、`maxReplicaCount: 6`）：running 在 D ≈ 123 时触发；新副本 9 分钟后才就绪，这期间排队一直在涨，waiting 触发器在 20:08 前就把副本抬到上限 6。之后 waiting 归零，HPA 按 running 56 在爬升途中又缩掉一个、20:33 再扩回来，又排了几分钟。整个爬升期累计约 16 分钟在排队。作为"预测失败时的代价"可以接受，但它说明 running 阈值贴近饱和时只能当兜底，不能单独承担爬升。
+- **`num_requests_running` 触发器**仍然保留，负责 cron 没覆盖的意外流量，但阈值不能沿用 41：它在正常高峰里算出的 desired 是 ceil(350 / 41) = 9——**这会覆盖 cron 的 6**（HPA 取最大值）。所以在有 cron 的方案里，反应式阈值抬到接近饱和：取 **56**（88%），此时它在预期高峰内不动（350 / (6 × 56) ≈ 1.04，落在容忍度内，保持 6 个副本），只在 D 超过 1.1 × 6 × 56 ≈ 370、即比预测高出约 6% 时介入，往上最多扩到 `maxReplicaCount: 8`。
+- **预测失败时**（那天 cron 没覆盖，只有 2 个副本，running 56、waiting 4、`maxReplicaCount: 8`）：running 在 D ≈ 123 时触发；新副本 9 分钟后才就绪，这期间排队一直在涨，waiting 触发器在 20:10 左右就把副本抬到上限 8。第一批新副本就绪后 waiting 归零，多扩的 2 个过了稳定窗口再缩掉，高峰期停在 6 个。整个爬升期累计约 9 分钟在排队。作为"预测失败时的代价"可以接受，但它说明 running 阈值贴近饱和时只能当兜底，不能单独承担爬升。
 - **缩容慢**：`scaleDown.stabilizationWindowSeconds: 900` 加每 5 分钟缩 1 个。稳定窗口取过去 15 分钟里最大的期望副本数，所以每一档都比负载晚 15 分钟：23:30 之后负载用 30 分钟回落，6 → 2 约在 00:14 走完，比紧跟负载缩容多留约 1.2 副本·时，即约 5 卡时/天，换来的是回落期一次二次高峰不需要再等 8 分钟。
 
 ![三种扩缩方案在同一时间轴上的对照](/img/in-post/serving-platforms-scaling-timeline.svg)
@@ -1540,7 +1555,7 @@ Table: 扩缩容结论：指标、阈值、提前多久
 | 声明式的"一个模型服务"，含路由与调度器 | 只有 Deployment + Service | KServe `InferenceService` / `LLMInferenceService` + well-known config；生成 LWS、InferencePool、EPP、HTTPRoute | 控制器与模板隐藏细节，排障要读生成物<br/>API 仍是 alpha（v1alpha2），升级有迁移成本<br/>依赖 Gateway API 与 GIE |
 | 多模型、DAG、异构后端一个进程服务 | 无 | Triton model repository、`config.pbtxt`、dynamic batching、ensemble、vLLM backend | 张量协议对 LLM 不自然<br/>vLLM 作为 backend 少一层原生能力（多节点、指标）<br/>ensemble 内阶段不能独立扩缩 |
 | Python 逻辑重、多阶段、进程间传大对象 | 无 | Ray Serve deployment 图 + `RayService`（`serveConfigV2`、`rayClusterConfig`、`upgradeStrategy`） | 多一个 Ray 控制面（head、GCS、autoscaler）<br/>升级是整集群切换<br/>三层扩缩容延迟叠加 |
-| 从入口到扩缩容要一套统一的栈，自动定配置 | 无 | Dynamo：Frontend + 路由器、DGD / DGDR、Planner、NIXL | 多一套 operator 和运行时，worker 要用它的镜像<br/>默认宽限期 60 秒、请求迁移关闭，上线前要改<br/>迭代快，API 还在换版本（v1beta1 与 v1beta2 并存） |
+| 从入口到扩缩容要一套统一的栈，自动定配置 | 无 | Dynamo：Frontend + 路由器、DGD / DGDR、Planner、NIXL | 多一套 operator 和运行时，worker 要用它的镜像<br/>默认宽限期 60 秒、请求迁移关闭，上线前要改<br/>迭代快，API 还在换版本（DGD 仍是 v1beta1，DGDR 已有 v1beta2） |
 | 按引擎内部状态扩缩 | HPA 只认 CPU/内存；缩零从 v1.37 起是 beta | KEDA `ScaledObject`：prometheus / cron 触发、`AverageValue`、behavior、fallback；EPP 汇总指标 | 领先阈值 = 峰值过配<br/>滞后阈值 = 排队<br/>缩零 = 冷启动暴露给用户<br/>多一个 KEDA 与 Prometheus 依赖 |
 | 140 GB 权重在 Pod 起来前到位 | 镜像不含权重；无原生预取 | storage-initializer（`s3://` `hf://`）、`pvc://` 直挂、`oci://` modelcar / image volume、`LocalModelCache` | 下载路径每副本重复拉<br/>PVC 依赖并行文件系统<br/>OCI 镜像巨大、版本管理复杂<br/>预热占用节点盘 |
 | 请求是有状态的流，缩容、升级要先排空 | Pod 删除即发 SIGTERM，不知道还有几条流在写；按 Pod 驱逐会拆散一个组 | 一个组的 drain 顺序：`preStop` sleep 等入口摘除，vLLM `--shutdown-timeout` 排空，`terminationGracePeriodSeconds` 兜底；worker StatefulSet 的 owner 引用让 worker 活到 leader 删除之后 | 排空中的组占卡不接请求，缩容要多等几分钟<br/>宽限期按最长请求定，节点维护要先按组迁走、不能直接 drain |
@@ -1567,11 +1582,13 @@ Table: 引擎需求、K8s 空缺、平台机制与代价
 # 用法：python3 scale-bench.py --url http://<gateway-or-svc>:8000 --model llama-70b \
 #          --target vllm-70b --kind lws --namespace serve --ramp-min 40 --peak 200 --base 40
 # 只依赖标准库；副本状态通过 kubectl 读取（kind: lws | deploy | dsrs）。
-import argparse, json, subprocess, threading, time, urllib.request
+import argparse, json, random, subprocess, threading, time, urllib.request
 
 def chat(url, model, prompt_tokens=512, max_tokens=128):
+    # 每个请求的词都不同：prompt 相同会命中前缀缓存，prefill 的压力就测不出来
+    words = " ".join(random.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(prompt_tokens))
     body = json.dumps({"model": model, "max_tokens": max_tokens,
-                       "messages": [{"role": "user", "content": "x " * prompt_tokens}]}).encode()
+                       "messages": [{"role": "user", "content": words}]}).encode()
     req = urllib.request.Request(f"{url}/v1/chat/completions", data=body,
                                  headers={"Content-Type": "application/json"})
     t0 = time.time()
@@ -1625,7 +1642,7 @@ def main():
     t_start = time.time(); ramp_s = args.ramp_min * 60; hold_s = args.hold_min * 60
     scale_events = {}                            # spec.replicas 增加的时刻 → readyReplicas 追上的时刻
     last_spec = None
-    print(f"{'t_min':>6} {'conc':>5} {'spec':>4} {'cur':>4} {'ready':>5} {'waiting':>8} {'kv%':>6} {'p50_s':>6} {'err':>4}")
+    print(f"{'t_min':>6} {'conc':>5} {'spec':>4} {'cur':>4} {'ready':>5} {'running':>8} {'waiting':>8} {'kv%':>6} {'p50_s':>6} {'err':>4}")
     while True:
         el = time.time() - t_start
         if el > ramp_s + hold_s:
@@ -1639,11 +1656,12 @@ def main():
             if v[1] is None and ready >= k:
                 v[1] = el                        # 记录就绪时刻
         last_spec = spec
+        running = scrape(args.url, "vllm:num_requests_running", args.model)
         waiting = scrape(args.url, "vllm:num_requests_waiting", args.model)
         kv = scrape(args.url, "vllm:kv_cache_usage_perc", args.model)
         with lock:
             s = sorted(lat[-200:]); p50 = s[len(s) // 2] if s else float("nan"); ne = len(errs); errs.clear()
-        print(f"{el/60:6.1f} {conc:5d} {spec:4d} {cur:4d} {ready:5d} {waiting:8.0f} {kv*100:6.1f} {p50:6.1f} {ne:4d}")
+        print(f"{el/60:6.1f} {conc:5d} {spec:4d} {cur:4d} {ready:5d} {running:8.0f} {waiting:8.0f} {kv*100:6.1f} {p50:6.1f} {ne:4d}")
         time.sleep(15)
     stop.set()
     print("\nscale-out events (spec.replicas -> minutes from decision to all ready):")

@@ -1,0 +1,10 @@
+# 去掉的内容去了哪里 for /versions/diffusion-inference-workload-anatomy-and-cost-ledger/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "一步的时间线表"
+    status: 合并
+    to: "「一次生成怎样从噪声走到图」一章的数值图和 diffusers 循环"
+    why: "内容相同，换成能跟着数字走的图。"
+  - item: "Wan2.1-14B 算例"
+    status: 合并
+    to: "Wan2.2-A14B 的账"
+    why: "每步算量不变，换成当前主流的版本。"

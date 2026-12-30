@@ -12,11 +12,15 @@ date: 2026-10-01
 
 > **Kubernetes 怎样把一份 YAML 变成节点上运行的进程？[^q0] 两台节点上的 Pod，怎样直接用对方的 IP 通信？[^q1] Pod 在跑，为什么不接流量？[^q2] 两个有编号的 Pod 为什么不一定同时启动？[^q3] 换一个 Pod，原来的数据还在吗？[^q4] 改了 ConfigMap，容器里为什么还是旧值？[^q5]**
 
-示例使用 Kubernetes v1.38.0 的稳定 API。需要一个能运行普通 Linux 容器的集群，以及创建 Namespace（命名空间）、Deployment、Service、Job 和 PVC 的权限；不需要 GPU，也不需要集群额外安装网关或扩容组件。
+示例使用 Kubernetes v1.38.0 的稳定 API。需要一个能运行普通 Linux 容器的集群，以及创建 Namespace（命名空间）、Deployment、Service、Job 和 PVC 的权限；不需要 GPU，也不需要集群额外安装网关或扩容组件。有几个例子对集群另有要求：
+
+- 默认的 StorageClass：`kv`（第四章）和 `ckpt`（第八章）的 PVC 靠它建卷，没有时 PVC 一直 Pending。kubeadm 装好的集群不自带。
+- 执行 NetworkPolicy 的网络插件：第五章的 `web-policy.yaml` 要它才生效，flannel 不执行。
+- 两台能放业务 Pod 的工作节点：`node-probe`（第四章）和跨节点通信（第五章）要用到。
 
 ## 一、总览
 
-本文按概念之间的依赖排序：先讲所有对象共有的结构和让对象生效的控制器，再讲最小的运行单位 Pod；然后是管理 Pod 的工作负载、Pod 的 IP 从哪来和包怎样走、给 Pod 引流量的 Service、决定 Pod 放在哪台节点的调度、Pod 用的存储、Pod 读的配置与密钥；最后是身份权限和扩缩容。后一章只用到前面讲过的概念。
+本文按概念之间的依赖排序：先讲所有对象共有的结构和让对象生效的控制器，再讲最小的运行单位 Pod；然后是管理 Pod 的工作负载、Pod 的 IP 从哪来和包怎样走、给 Pod 引流量的 Service、决定 Pod 放在哪台节点的调度、Pod 用的存储、Pod 读的配置与密钥；最后是身份权限和扩缩容。少数要提前用到的概念（如第四章用到的节点标签和污点），用到时给出讲它的章节。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -96,7 +100,7 @@ Table: 本文的章节安排
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：Kubernetes 的组件，以及它们之间唯一的通信方式
+%% 图：Kubernetes 的组件，以及它们经 kube-apiserver 的通信
 flowchart TB
     U["<b>kubectl / 平台组件</b><br/>• 提交、查询、修改对象"]
     CM["<b>kube-controller-manager</b><br/>• Deployment、ReplicaSet、Job 等控制器<br/>• 把实际状态推向期望状态"]
@@ -121,7 +125,7 @@ flowchart TB
 
 **说明**：
 
-- **组件之间不直接调用。**控制器、调度器、kubelet 都只和 API server 打交道：用 watch 订阅对象的变化，把决定写回对象。调度器不会通知 kubelet "去建这个 Pod"，它只把节点名写进 Pod；kubelet 看到写着自己名字的 Pod，自己接手。
+- **组件之间靠对象协作，不直接下命令。**控制器、调度器、kubelet 都只和 API server 打交道：用 watch 订阅对象的变化，把决定写回对象。调度器不会通知 kubelet "去建这个 Pod"，它只把节点名写进 Pod；kubelet 看到写着自己名字的 Pod，自己接手。
 - **etcd 里的对象是唯一的事实。**组件重启后，从 API server 重新读一遍对象就能接着干，自己不保存要紧的状态。
 - **蓝色是控制面，绿色在每台节点上。**kubelet 每台节点一个，它不是 Pod，是节点上的系统进程；containerd 也是。
 
@@ -134,7 +138,8 @@ flowchart TB
 - **控制面也是跑在节点上的 Pod。**kubeadm 把 kube-apiserver、etcd、kube-scheduler、kube-controller-manager 的清单放在 `cp-1` 的 `/etc/kubernetes/manifests/` 里，kubelet 直接按这些文件起 Pod，不经过调度器，这种 Pod 叫静态 Pod。`cp-1` 带污点，业务 Pod 不会被调度上来（污点见第七章）。生产集群一般有 3 台控制面节点，etcd 也是 3 份。托管集群（EKS、GKE 等）把控制面藏在云厂商那边，用户只看到工作节点。
 - **kubelet 和 containerd 不是 Pod。**它们是 systemd 管的系统进程，每台节点（包括 `cp-1`）都有：Pod 要靠它们才能跑起来，它们自己不能是 Pod。
 - **每台节点一份的组件用 DaemonSet 部署。**kube-proxy 和网络插件 flannel 每台节点一个 Pod（第四章、第五章）。集群 DNS（CoreDNS）是普通的 Deployment，这里两个副本分在 `node-1`、`node-2` 上。
-- **所有连接都指向 `cp-1` 的 6443 端口。**节点上的 kubelet、kube-proxy、flannel 都经 HTTPS 连 kube-apiserver；节点之间、节点和 etcd 之间没有控制连接。
+- **watch 和写对象的连接都指向 `cp-1` 的 6443 端口。**节点上的 kubelet、kube-proxy、flannel 都经 HTTPS 连 kube-apiserver；节点之间、节点和 etcd 之间没有控制连接。
+- **`logs`、`exec`、`port-forward` 反过来走 kubelet 的 10250 端口。**这几个命令要的数据在节点上，不在对象里：kubectl 仍然只连 6443，由 kube-apiserver 去连那台节点上 kubelet 的 10250。防火墙只放行 6443 时，`kubectl get` 正常，`kubectl logs` 和 `kubectl exec` 会失败。
 
 ### 2. 对象的三部分：metadata、spec、status
 
@@ -331,12 +336,10 @@ flowchart TB
     R["<b>Running</b><br/>• 已绑定节点，所有容器都已创建<br/>• 至少一个容器在运行或正在重启"]
     S["<b>Succeeded</b><br/>• 所有容器以退出码 0 结束，不再重启"]
     F["<b>Failed</b><br/>• 所有容器都已结束，至少一个失败"]
-    UK["<b>Unknown</b><br/>• 节点失联，拿不到状态"]
     P --> R
     R --> S
     R --> F
     P --> F
-    R -.-> UK
     classDef ok fill:#e6f4ea,stroke:#2e7d32;
     classDef bad fill:#fdecea,stroke:#c62828;
     class S ok;
@@ -345,7 +348,7 @@ flowchart TB
 
 | 层 | 字段 | 取值 | 谁写 |
 |---|---|---|---|
-| phase | `status.phase` | Pending、Running、Succeeded、Failed、Unknown | kubelet（还没节点时由 API server 设为 Pending） |
+| phase | `status.phase` | Pending、Running、Succeeded、Failed | kubelet（还没节点时由 API server 设为 Pending） |
 | conditions | `status.conditions[]` | `PodScheduled`<br/>`PodReadyToStartContainers`<br/>`Initialized`<br/>`ContainersReady`<br/>`Ready` | `PodScheduled` 由调度器写<br/>其余由 kubelet 写 |
 | 容器状态 | `status.containerStatuses[].state` | `waiting`（带 reason，如 `ContainerCreating`、`ImagePullBackOff`、`CrashLoopBackOff`）<br/>`running`<br/>`terminated`（带退出码） | kubelet |
 
@@ -356,6 +359,7 @@ Table: Pod 状态的三层
 - **phase 很粗。**"还没选到节点"和"镜像拉了十分钟"都是 Pending，要看 `PodScheduled` 和容器的 `waiting.reason` 才分得开。
 - **Running 不等于能接流量。**能不能接流量看 `Ready`，它要求所有容器都通过 readiness probe（`ContainersReady`）。
 - **`STATUS` 列显示的往往是容器的 reason。**看到 `ContainerCreating`、`CrashLoopBackOff`，它们都不是 phase。
+- **节点失联时 phase 不变。**kubelet 连不上 API server，没有人更新 phase，它停在 Running；节点控制器把 `Ready` 改成 False。默认约 6 分钟后（50 秒判定失联，再加 300 秒容忍）Pod 被删除，`STATUS` 显示 `Terminating`，要等节点恢复或人工处理才消失。API 里还留着 `Unknown` 这个 phase 值，但早已弃用，不会再出现。
 
 ### 3. 三种 probe
 
@@ -385,13 +389,13 @@ startupProbe 成功之前，另外两种都不运行。加载模型要几分钟�
 - **④ 容器启动**：容器进入 running，phase 变为 Running；startupProbe 成功后，readinessProbe 开始跑，但 `/tmp/ready` 还没出现，`Ready` 仍为 False。
 - **⑤ 就绪**：5 秒后 readinessProbe 成功，`ContainersReady` 和 `Ready` 变为 True。EndpointSlice 把这个地址标成 ready，Service 开始转发流量（第六章）。
 
-后面讲调度器的文章说"Pod 还没绑定"，指的就是停在 ① 和 ② 之间；Kueue 让作业排队时，Pod 根本还没走到 ①。
+后面讲调度器的文章说"Pod 还没绑定"，指的就是停在 ① 和 ② 之间；Kueue 让 Job、`TrainJob` 这类能挂起的作业排队时，Pod 根本还没走到 ①；它管单独的 Pod 时，Pod 已经建出来，带着调度门停在 ① 和 ② 之间。
 
 ### 5. 重启与终止
 
 **重启**：`spec.restartPolicy` 管容器退出后要不要在原地重启：`Always`（Deployment 的 Pod 只能用它）、`OnFailure`、`Never`。重启发生在同一个 Pod 里，节点、IP 和 `emptyDir` 都不变；连续崩溃时重启间隔按指数退避，`STATUS` 显示 `CrashLoopBackOff`。
 
-**终止**：删除 Pod 时，kubelet 先执行 `preStop` 钩子（如果有），再给容器发 SIGTERM，等最多 `terminationGracePeriodSeconds`（默认 30 秒）后发 SIGKILL。与此同时，这个 Pod 从 EndpointSlice 里被标成正在终止，Service 不再给它新流量。训练进程要在 SIGTERM 后保存 checkpoint，就要把宽限期设得比保存时间长。
+**终止**：删除 Pod 时，kubelet 先执行 `preStop` 钩子（如果有），再给容器发 SIGTERM，到时间还没退出就发 SIGKILL。宽限期 `terminationGracePeriodSeconds`（默认 30 秒）从开始终止算起，`preStop` 用掉的时间也算在内：`preStop` 跑了 20 秒，SIGTERM 之后就只剩 10 秒。与此同时，这个 Pod 从 EndpointSlice 里被标成正在终止，Service 不再给它新流量。训练进程要在 SIGTERM 后保存 checkpoint，就要把宽限期设得比 `preStop` 加保存的时间长。
 
 ### 6. 小结
 
@@ -552,7 +556,7 @@ Table: StatefulSet 的主要字段
 - **按序号逐个建、倒序删。**默认 `kv-0` Ready 之后才建 `kv-1`；缩容从序号最大的开始删。
 - **PVC 不随 Pod 删除。**删 Pod、缩容、甚至删掉 StatefulSet，PVC 默认都留着，数据不丢；确实不要了，要自己删 PVC。这个例子要求集群有默认的 StorageClass，PVC 怎样变成一块真的盘，见[八、存储](#八存储换一个-pod数据还在不在)。
 - **不记录"完成"。**StatefulSet 维持的是长期运行的副本，序号是身份，不是任务编号；跑完就结束的分片任务仍用 Indexed Job。
-- **在 AI 平台里。**多机推理用的 LeaderWorkerSet 是在 StatefulSet 之上做的：leader 是一个 StatefulSet，每组的 worker 又各是一个 StatefulSet，见《Serving 平台》。
+- **在 AI 平台里。**多机推理用的 LeaderWorkerSet 是在 StatefulSet 之上做的：leader 默认是一个 StatefulSet（v1.1.0 起也可以改用 Deployment），每组的 worker 又各是一个 StatefulSet，见《Serving 平台》。
 
 ### 4. DaemonSet：每台节点一个
 
@@ -590,7 +594,8 @@ spec:
         hostPath: {path: /proc}
 ```
 
-```bash title="看每台选中的节点各有一个，再选中一台"
+```bash title="先选中一台节点，看它上面有一个，再选中另一台"
+kubectl label node <一台节点> accelerator=nvidia
 kubectl apply -f node-probe.yaml
 kubectl -n ai-basics get daemonset node-probe
 kubectl -n ai-basics get pods -l app=node-probe -o wide
@@ -772,7 +777,7 @@ ls /var/lib/cni/networks/cbr0/
 
 - `bridge link show` 列出插在 cni0 上的 veth，本节点有几个 Pod（不含 `hostNetwork` 的）就有几个。
 - `ip -d link show flannel.1` 里能看到 `vxlan id 1` 和本机地址，`subnet.env` 里是本节点网段和 MTU。
-- 节点上的命令要登录节点执行；不方便登录时，可以用 `kubectl debug node/node-1 -it --image=busybox:1.37.0` 起一个共享节点网络的调试 Pod。
+- 节点上的命令要登录节点执行；不方便登录时，可以用 `kubectl debug node/node-1 -it --image=nicolaka/netshoot:v0.17` 起一个共享节点网络的调试 Pod（镜像里要有 iproute2，busybox 没有 `bridge` 命令）。节点的根文件系统挂在 Pod 的 `/host`，后两条要写成 `/host/run/flannel/subnet.env` 和 `/host/var/lib/cni/networks/cbr0/`。
 
 ### 4. 同节点与跨节点：一个包怎么走
 
@@ -792,15 +797,16 @@ ls /var/lib/cni/networks/cbr0/
 
 **说明**：
 
-- **内层地址一路不变。**`web` 看到的源地址就是 10.244.2.4，这正是网络模型的第 2 条：Pod 之间不做 NAT。物理网络只看到外层的 192.168.1.12 → 192.168.1.11。
-- **封装有开销。**外层以太网头、IP 头、UDP 头、VXLAN 头一共 50 字节，物理网卡 MTU 是 1500 时，Pod 的 eth0 只能用 1450，flannel 把它写在 `subnet.env` 的 `FLANNEL_MTU` 里。每个包还要多一次封装和解封装的 CPU 开销。
+- **内层 IP 地址一路不变。**内层以太网头的 MAC 地址每过一次路由会换，IP 地址不换。`web` 看到的源地址就是 10.244.2.4，这正是网络模型的第 2 条：Pod 之间不做 NAT。物理网络只看到外层的 192.168.1.12 → 192.168.1.11。
+- **封装有开销。**每个包多出外层以太网头 14、IP 头 20、UDP 头 8、VXLAN 头 8，一共 50 字节，还要多一次封装和解封装的 CPU 开销。
+- **Pod 的 MTU 也要小 50。**MTU 只算以太网头后面的部分。物理网卡 MTU 是 1500 时，这 1500 里要放外层 IP 头 20、UDP 头 8、VXLAN 头 8 和内层以太网头 14，留给内层 IP 包的是 1450；flannel 把它写在 `subnet.env` 的 `FLANNEL_MTU` 里。
 - **端口和 VNI。**flannel 的 VXLAN 默认 VNI 是 1，设备名因此叫 flannel.1；Linux 上默认用内核的 VXLAN 端口 8472/UDP（[flannel 的后端说明](https://github.com/flannel-io/flannel/blob/v0.28.9/Documentation/backends.md)）。节点之间的防火墙要放行它。
 
 不封装也可以，前提是物理网络能把 Pod 网段送到对的节点：
 
 | 方案 | 跨节点怎么走 | 要求 | 代价 |
 |---|---|---|---|
-| 方案一：overlay（flannel VXLAN、Calico 的 VXLAN / IPIP 模式） | 节点间用 UDP 或 IP 封装 | 节点之间三层可达就行 | 每包 50 字节左右的头部，MTU 变小，多一次封装 |
+| 方案一：overlay（flannel VXLAN、Calico 的 VXLAN / IPIP 模式） | 节点间用 UDP 或 IP 封装 | 节点之间三层可达就行 | 每包多一段头部（VXLAN 50 字节，IPIP 20 字节），MTU 变小，多一次封装 |
 | 方案二：直接路由（flannel host-gw、Calico BGP） | 每台节点的路由表里写「10.244.2.0/24 下一跳 192.168.1.12」 | host-gw 要求节点在同一个二层网络；BGP 要能和机房路由器互通 | 没有封装开销；依赖底层网络配合 |
 | 方案三：云 VPC 原生（如 AWS VPC CNI） | Pod 直接用 VPC 子网里的地址 | 在对应的云上 | 每台节点能放的 Pod 数受网卡和地址配额限制 |
 
@@ -969,7 +975,17 @@ spec:
   publishNotReadyAddresses: true
 ```
 
-在 `ranks.yaml` 的 Pod 模板 `spec` 下加一行 `subdomain: ranks`，重新提交后，编号 0 的 Pod 可以用 `ranks-0.ranks.ai-basics.svc.cluster.local` 找到。
+在 `ranks.yaml` 的 Pod 模板 `spec` 下加一行 `subdomain: ranks`，再把 `sleep 5` 改成 `sleep 300`，让 Pod 多活一会儿好查名字。Job 的模板提交后不能改，要先删掉旧的再提交；之后编号 0 的 Pod 可以用 `ranks-0.ranks.ai-basics.svc.cluster.local` 找到：
+
+```bash title="重建 ranks，从编号 1 解析编号 0 的名字"
+kubectl -n ai-basics delete job ranks
+kubectl apply -f ranks-dns.yaml -f ranks.yaml
+kubectl -n ai-basics get pods -l batch.kubernetes.io/job-name=ranks
+kubectl -n ai-basics wait --for=condition=Ready pod \
+  -l batch.kubernetes.io/job-name=ranks --timeout=120s
+kubectl -n ai-basics exec <ranks-1 的 Pod 名> -- \
+  nslookup ranks-0.ranks.ai-basics.svc.cluster.local
+```
 
 **说明**：
 
@@ -999,7 +1015,7 @@ Table: 从集群外访问 Service 的三种方式
 
 ### 1. requests、limits 与节点的 allocatable
 
-调度器给 Pod 选节点时，只看两样数：Pod 的 `requests`，和节点的 `status.allocatable` 减去已在这台节点上的 Pod 的 `requests` 之和。它不看节点的实时利用率。
+调度器判断一台节点放不放得下一个 Pod 时，只看两样数：Pod 的 `requests`，和节点的 `status.allocatable` 减去已在这台节点上的 Pod 的 `requests` 之和。它不看节点的实时利用率。
 
 ![两台节点的 CPU 装箱：剩余总量够，但单台都放不下](/img/in-post/kubernetes-native-baseline-bin-packing.svg)
 
@@ -1033,7 +1049,7 @@ spec:
 |---|---|---|---|
 | `nodeSelector` | Pod | 只选带这些标签的节点 | 标签全部匹配才行 |
 | node affinity | Pod | 必须（`required…`）或偏好（`preferred…`）某类节点，可写 In / NotIn 等表达式 | `preferred` 只影响打分，选不到也会放到别处 |
-| 污点 taint | 节点 | `NoSchedule`：没有容忍的 Pod 不调度上来；`NoExecute`：已在上面的也驱逐 | — |
+| 污点 taint | 节点 | `NoSchedule`：没有容忍的 Pod 不调度上来；`PreferNoSchedule`：尽量不调度上来；`NoExecute`：已在上面的也驱逐 | — |
 | 容忍 toleration | Pod | 允许被调度到带匹配污点的节点 | 只是"允许"，不会把 Pod 吸到这台节点上；要配合 ① 才能选中 |
 
 Table: 选节点的四种机制
@@ -1046,12 +1062,12 @@ Table: 选节点的四种机制
 
 ResourceQuota 限制一个命名空间里所有对象的 requests 总和或对象个数，在**创建对象时**检查，和节点上有没有空位无关。
 
-```yaml title="ai-basics 命名空间的配额"
+```yaml title="团队命名空间 team-a 的配额"
 apiVersion: v1
 kind: ResourceQuota
 metadata:
   name: compute
-  namespace: ai-basics
+  namespace: team-a
 spec:
   hard:
     requests.cpu: "2"
@@ -1068,7 +1084,10 @@ spec:
 
 Table: 一个 Pod 从创建到调度要过的四关
 
-**说明**：配额拒绝时，Pod 根本建不出来，`kubectl get pods` 看不到它；要去看 Job 或 ReplicaSet 的事件。已有 Pending 的 Pod，才看 `kubectl describe pod` 里的调度事件。
+**说明**：
+
+- **配额拒绝时，Pod 根本建不出来。**`kubectl get pods` 看不到它，要去看 Job 或 ReplicaSet 的事件。已有 Pending 的 Pod，才看 `kubectl describe pod` 里的调度事件。
+- **配额里有 CPU 或内存时，每个容器都必须写这一项的 requests。**没写的 Pod 直接被拒，消息里有 `must specify requests.cpu for: <容器名>`。前面的 `pair` 没写 requests，放进 `team-a` 就建不出来。
 
 ### 5. 小结
 
@@ -1161,7 +1180,7 @@ checkpoint 写入带宽、权重分发这些问题在[《存储与 checkpoint I/
 
 ### 1. 两种注入方式：环境变量与卷
 
-给第八章的 `trainer` 加一份配置（下面只写和配置有关的部分）：日志级别走环境变量，训练超参数是一个 YAML 文件，以卷挂到 `/etc/train`。
+给第八章的 `trainer` 加一份配置（下面的 Pod 只写和配置有关的部分，省去了 `/ckpt` 的挂载）：日志级别走环境变量，训练超参数是一个 YAML 文件，以卷挂到 `/etc/train`。
 
 ```yaml title="trainer-config.yaml：一个 ConfigMap，两种方式注入同一个 Pod"
 apiVersion: v1
@@ -1398,7 +1417,7 @@ Table: 三个扩缩容组件的分工
 
 推理服务按排队请求数扩容、GPU 节点扩容慢这些问题，在《Serving 平台》展开。
 
-实验结束，确认没有往 `ai-basics` 放入其他对象后，运行 `kubectl delete namespace ai-basics`；第七章打过的节点标签和污点用 `kubectl label node <节点名> accelerator-` 和 `kubectl taint node <节点名> dedicated-` 去掉。
+实验结束，确认没有往 `ai-basics` 放入其他对象后，运行 `kubectl delete namespace ai-basics`；第四、七章打过的节点标签和污点，在每台打过的节点上用 `kubectl label node <节点名> accelerator-` 和 `kubectl taint node <节点名> dedicated-` 去掉。
 
 ## 十二、本文小结
 

@@ -24,7 +24,11 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   how one chapter leads to the next; a lead paragraph saying why the post is organised this way;
   then **说明** with a linked item per box. Chapters that belong together (the post's own
   grouping) sit in a `subgraph` titled with the group and its chapter range, coloured by
-  `classDef` per group (template: `2026-06-28-rdma-and-gpudirect`). Exception: chapters that
+  `classDef` per group (template: `2026-06-28-rdma-and-gpudirect`). The figure is the post's
+  outline and must carry information: 2–4 `• ` points per box, each naming what the chapter shows
+  or concludes; never a bare title or one vague word. A `subgraph` title states the group's own
+  line (what it covers and what it settles: 「用锁保护：能管任意多的数据，代价是要排队（第二、三章）」),
+  not a label (「零件」, 「加锁」). Exception: chapters that
   are parallel alternatives (strategies, frameworks or methods covered one by one, e.g. TP /
   PP / EP / CP) are not chained, which would read as a sequence: they share one box titled with
   the group and its chapter range, one `• ` item per chapter with `（第N章）`, its points as `◦ `
@@ -65,8 +69,11 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 - Not in an overview: 「阅读路径建议」; 「怎么学 / 材料 / 顺序」; a 「下一步做什么」 paragraph at
   the end of 最终目标 and 「本系列的边界」 (both belong to the recap's 下一步); a history paragraph
   (「这一层原来是一篇导读 / 这个系列的前身」); a 前置要求 row for something the series itself teaches.
-- Version baselines (C++17, PyTorch v2.10.0, vLLM v0.15.0 …) are stated once, in the overview.
+- Version baselines (C++20, PyTorch v2.14.0, vLLM v0.35.0 …) are stated once, in the overview.
 - Overview posts have no 自测.
+
+- The parts of a language series are named after language topics (对象与所有权, 并发, 工具链), like a language book's
+  table of contents, not after the journey of an example (看清算子内部, 接进运行中的系统).
 
 ## Guiding questions (`[^qN]`) and 自测
 
@@ -160,6 +167,16 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 - Java analogies only when exact (tensor = flat buffer + strides, broadcasting = stride 0,
   backprop = error attribution down the call stack, dropout = chaos engineering). Do not add
   gradient descent = PID / rate limiter or weight decay = pool eviction.
+
+## Technical terms stay technical
+
+- Use the established term, never an everyday paraphrase in its place, in prose, figures, tables and decks:
+  注册 (not 登记), 释放 / 获取 / 持有 GIL or a lock (not 放开 / 拿 / 拿着), 所有者 (not 主人),
+  拷贝 / 引用 / 移动 (not 复制 / 借用 / 搬走), 引用计数归零 (not 最后一个离开), and API names such as
+  `DispatchKeySet`, `thread_local` 守卫, `KernelFunction` as they are.
+- A term too hard for the reader at that point gets a one-line explanation next to its first use (a sentence, a tip,
+  or a short list under the figure). It is not removed.
+- An everyday word is fine where no term exists (watchdog 往表里登记一条通信).
 
 ## Voice: no AI / lecturer phrasing
 
@@ -411,6 +428,8 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 - 原文有价值的内容不能丢：不一定留在本篇或本系列，但必须有去处。Every passage, figure, table and code
   block of the old text ends in one of three ways: kept here; moved, to a named post; dropped, with
   the reason (wrong, duplicate, or outdated and unimportant).
+- 内容归哪篇只看它属于哪个主题，不看哪边写得全。Check both directions: move out what belongs to
+  another post's topic, and move in what another post wrote about this one's.
 - After the rewrite, go through the old version passage by passage. Candidates:
   `ruby tools/versions-diff.rb <slug>/<date>` (matches wording only, so judge each one by reading).
 - Moved to a post that is not written yet: save the original text with a checkbox in a persistent

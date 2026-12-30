@@ -1,0 +1,29 @@
+# 去掉的内容去了哪里 for /versions/cpp-macros-static-registration-and-codegen/2026-12-29/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "宏的运算符、预定义宏、条件编译、平台与编译器宏"
+    status: 合并
+    to: "[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)第二章至第四章"
+    why: "拆成上篇；平台宏收成一张表。"
+  - item: "`TORCH_CHECK` 逐层展开、`C10_UNLIKELY`、`TORCH_INTERNAL_ASSERT`、宏族"
+    status: 合并
+    to: "[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)第五章"
+    why: "先用函数写一遍，看出为什么必须是宏。"
+  - item: "静态注册、`TORCH_LIBRARY`、`m.def` 与 `m.impl`、vLLM 的注册方式"
+    status: 合并
+    to: "[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)第二、三章"
+    why: "拆成下篇。"
+  - item: "初始化顺序、符号可见性、四种链接方式、常见错误速查"
+    status: 合并
+    to: "[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)第四、五章"
+    why: "合成两种失效：目标文件被丢掉、初始化先后没有保证。"
+  - item: "`-fvisibility=hidden` 与导出宏"
+    status: 合并
+    to: "[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)第五章"
+    why: "可见性的原理在 02 讲，这里只讲和注册有关的部分。"
+  - item: "torchgen 的入口、产物、读生成代码的技巧"
+    status: 合并
+    to: "[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)第六章"
+    why: "围绕「在源码里找一个算子」讲。"
+  - item: "`Macros.h` 按行号的整体结构表、CMake 驱动 torchgen 的命令"
+    status: 删了
+    why: "行号随版本变；常见的宏已在正文各处讲到，手动运行 torchgen 的命令保留。"

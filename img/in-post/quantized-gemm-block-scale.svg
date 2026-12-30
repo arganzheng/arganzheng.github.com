@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 334" width="760" height="334" role="img" aria-labelledby="t d">
+<title id="t">按块的 scale 必须在每块算完时乘</title>
+<desc id="d">块 0 部分和 1 乘 0.5，块 1 部分和 −2 乘 0.1，相加得 0.3。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="760" height="334" fill="#fff" />
+<text class="title" x="12" y="24">一行 A 乘一列 B，K 分两块，每块各有自己的 scale</text>
+<text class="sub" x="146" y="54" text-anchor="middle">块 0</text>
+<rect x="96" y="64" width="50" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="121.0" y="81.96" text-anchor="middle">3</text>
+<rect x="96" y="104" width="50" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="121.0" y="121.96" text-anchor="middle">2</text>
+<rect x="146" y="64" width="50" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="171.0" y="81.96" text-anchor="middle">−1</text>
+<rect x="146" y="104" width="50" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="171.0" y="121.96" text-anchor="middle">5</text>
+<path class="arr" d="M146,132 L146,166" marker-end="url(#ar)" />
+<rect x="96" y="168" width="100" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="146.0" y="185.96" text-anchor="middle">部分和 1</text>
+<text class="sub" x="208" y="186">× 0.5</text>
+<path class="arr" d="M146,196 L146,230" marker-end="url(#ar)" />
+<rect x="96" y="232" width="100" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono12" x="146.0" y="249.96" text-anchor="middle">0.5</text>
+<text class="sub" x="506" y="54" text-anchor="middle">块 1</text>
+<rect x="456" y="64" width="50" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono12" x="481.0" y="81.96" text-anchor="middle">2</text>
+<rect x="456" y="104" width="50" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono12" x="481.0" y="121.96" text-anchor="middle">−3</text>
+<rect x="506" y="64" width="50" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono12" x="531.0" y="81.96" text-anchor="middle">4</text>
+<rect x="506" y="104" width="50" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono12" x="531.0" y="121.96" text-anchor="middle">1</text>
+<path class="arr" d="M506,132 L506,166" marker-end="url(#ar)" />
+<rect x="456" y="168" width="100" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="506.0" y="185.96" text-anchor="middle">部分和 −2</text>
+<text class="sub" x="568" y="186">× 0.1</text>
+<path class="arr" d="M506,196 L506,230" marker-end="url(#ar)" />
+<rect x="456" y="232" width="100" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono12" x="506.0" y="249.96" text-anchor="middle">−0.2</text>
+<text class="sub" x="84" y="82" text-anchor="end">A</text>
+<text class="sub" x="84" y="122" text-anchor="end">B</text>
+<path class="arr" d="M196,246 L326,246" marker-end="url(#ar)" />
+<path class="arr" d="M456,246 L406,246" marker-end="url(#ar)" />
+<rect x="328" y="232" width="76" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="monob" x="366.0" y="249.96" text-anchor="middle">0.3</text>
+<text class="note" x="366" y="222" text-anchor="middle">相加</text>
+<text class="cellt" x="12" y="296">对：先乘各自的 scale 再加，0.5 + (−0.2) = 0.3</text>
+<text class="cellt" x="12" y="318">错：先把部分和加起来，1 + (−2) = −1，之后乘哪个 scale 都得不到 0.3</text>
+</svg>

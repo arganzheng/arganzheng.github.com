@@ -1,0 +1,174 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "链接器先读 main.o。它用到了 singleton()、add(…)、mul(…)，但自己没有定义，记进「还缺什么」的清单 U。",
+   "code": "c++ main.o libminic10.a -o b",
+   "show": [
+    "u-lab",
+    "u0",
+    "u1",
+    "u2"
+   ],
+   "merge": {
+    "u0": [
+     "main"
+    ],
+    "u1": [
+     "main"
+    ],
+    "u2": [
+     "main"
+    ]
+   }
+  },
+  {
+   "caption": "打开 libminic10.a，先看索引：每个能被别人引用的符号在哪个成员里。add.o 的 kernel 是匿名命名空间里的，注册器是 static，都不在索引里。",
+   "code": "ar rcs libminic10.a *.o",
+   "show": [
+    "index"
+   ],
+   "merge": {
+    "index": [
+     "m0",
+     "m1",
+     "m2",
+     "m3"
+    ]
+   }
+  },
+  {
+   "caption": "ops.o 定义了 add 和 mul，取出。它又带进来新的需要：lookup(…)。",
+   "show": [
+    "v0"
+   ],
+   "merge": {
+    "v0": [
+     "m0",
+     "index"
+    ]
+   }
+  },
+  {
+   "caption": "Dispatcher.o 定义了 singleton 和 lookup，取出。现在什么都不缺了。",
+   "show": [
+    "u2-lab",
+    "u-empty",
+    "v1"
+   ],
+   "merge": {
+    "u-empty": [
+     "u0",
+     "u1",
+     "u2",
+     "m1"
+    ],
+    "v1": [
+     "m1",
+     "index"
+    ]
+   }
+  },
+  {
+   "caption": "RegisterSchema.o 用到了别人的 registerDef，但没有人要它的符号，跳过。它里面的注册器一起留在了库里。",
+   "show": [
+    "v2"
+   ],
+   "merge": {
+    "v2": [
+     "m2",
+     "u-empty"
+    ]
+   }
+  },
+  {
+   "caption": "add.o 和 mul.o 也一样，跳过。四个注册器都没有进入产物。没有编译错误，也没有链接错误。",
+   "show": [
+    "v3"
+   ],
+   "merge": {
+    "v3": [
+     "m3",
+     "u-empty"
+    ]
+   }
+  },
+  {
+   "caption": "产物里没有任何注册器，程序启动时没有登记代码要运行。",
+   "show": [
+    "exe"
+   ],
+   "merge": {
+    "exe": [
+     "main",
+     "v0"
+    ]
+   }
+  },
+  {
+   "caption": "运行：表里 0 个算子。add(a, b) 这个入口在 ops.o 里，所以能调用，但它去查表时找不到 \"add\"。",
+   "code": "static const OperatorHandle op = Dispatcher::singleton().findOp(\"add\");",
+   "show": [
+    "run-b"
+   ],
+   "merge": {
+    "run-b": [
+     "exe"
+    ]
+   }
+  },
+  {
+   "caption": "换成 C：--whole-archive 要求库里的成员全部放进来，不管有没有人用（macOS 上是 -force_load）。",
+   "code": "c++ main.o -Wl,--whole-archive libminic10.a -Wl,--no-whole-archive -o c",
+   "show": [
+    "f0",
+    "f1",
+    "f2",
+    "f3"
+   ],
+   "move": {
+    "f0": "m0",
+    "f1": "m1",
+    "f2": "m2",
+    "f3": "m3"
+   }
+  },
+  {
+   "caption": "注册器都在了。进入 main 之前，它们的构造函数依次运行，登记算子和 kernel。",
+   "code": "MINI_LIBRARY_IMPL(CPU, m) { m.impl(\"add\", &add_cpu); }",
+   "show": [
+    "r0",
+    "r1",
+    "r2",
+    "r3",
+    "n-r"
+   ],
+   "merge": {
+    "r0": [
+     "f0"
+    ],
+    "r1": [
+     "f1"
+    ],
+    "r2": [
+     "f2"
+    ],
+    "r3": [
+     "f3"
+    ]
+   }
+  },
+  {
+   "caption": "运行：2 个算子，2 + 5 = 7，2 × 5 = 10。",
+   "show": [
+    "run-c"
+   ],
+   "merge": {
+    "run-c": [
+     "r2",
+     "r3"
+    ]
+   }
+  }
+ ]
+}

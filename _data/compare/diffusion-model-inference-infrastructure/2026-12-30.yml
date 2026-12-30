@@ -1,0 +1,17 @@
+# 去掉的内容去了哪里 for /versions/diffusion-model-inference-infrastructure/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "「一次生成跑起来时，卡上住着什么」大表"
+    status: 挪走
+    to: "[《系列总结与通关自测》](/diffusion-inference-infra-series-recap-and-self-test.html)的对象总表"
+    why: "读者还没读正文，看不懂表里的名字。"
+  - item: "LLM 的机制逐条为什么用不上"
+    status: 合并
+    to: "「LLM 的经验，一半能用，一半用不上」的对照表"
+    why: "列表和表说的是同一件事。"
+  - item: "章节目录、十个问题表"
+    status: 合并
+    to: "分章导读和「最终目标」"
+    why: "同一批内容列了三遍。"
+  - item: "2024 年以来生成类负载的变化、现有材料的断层"
+    status: 删了
+    why: "讲的是为什么写，不影响读懂系列；材料的问题改用四个具体例子说明。"

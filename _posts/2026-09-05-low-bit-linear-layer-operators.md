@@ -18,7 +18,7 @@ updated: 2026-12-30
 
 > **低比特线性层的实现由三部分组成：权重在显存里的布局、把 checkpoint 排成这个布局的重排函数、按这个布局读权重的 kernel。三者是一起设计的，选了 kernel 就等于选了布局，所以选择只能发生在权重重排之前。**
 
-量化算法本身（GPTQ、AWQ 怎样求出量化后的整数）不在本文范围，见[《高效推理与压缩（03）：训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)。kernel 内层循环（解包与乘加的指令怎样排）也不重讲，指向《GPU Kernel 工程》的[《量化与融合 kernel——推理系统的其余部分》](/quantization-and-fused-kernels.html)。
+量化算法本身（GPTQ、AWQ 怎样求出量化后的整数）不在本文范围，见[《高效推理与压缩（03）：训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)。kernel 内层循环（解包与乘加的指令怎样排）也不重讲，指向《GPU Kernel 工程》的[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html)。
 
 ## 一、总览
 
@@ -329,7 +329,7 @@ FP8 和 int8 的区别在格子的疏密：int8 的 255 个格子等距，E4M3 �
 
 下图里 A 是激活、B 是权重：
 
-![FP8 的四种 scale 粒度，以及各自在 kernel 的哪里乘](/img/in-post/quantization-and-fused-kernels-scale-granularity.svg)
+![FP8 的四种 scale 粒度，以及各自在 kernel 的哪里乘](/img/in-post/quantized-gemm-scale-granularity.svg)
 
 **说明**：
 
@@ -510,7 +510,7 @@ def w4a16_linear(x, packed, scale, group_size, unpack):
 - **`unpack` 是当作参数传进来的函数**：第 3 节调用时传 `unpack_along_k`（只写函数名，不带括号），函数里的 `unpack(packed)` 执行的就是它。这样写，第 4 节换一种打包布局时只要传另一个解包函数，前向不用改；
 - 四步依次是[解包](#fwd-unpack)、[减偏置](#fwd-bias)、[乘 scale](#fwd-scale)、[矩阵乘](#fwd-mm)；
 - `repeat_interleave` 把每组的 scale 沿 K 重复 `group_size` 次，展开成和权重一样大。真实的 kernel 不展开：它知道「第 k 行属于第 `k // group_size` 组」，直接去读那一个 scale；
-- 这个实现把整块权重解成了浮点矩阵 `w_hat` 再相乘，占用和未量化一样多的内存。**真实 kernel 的难点就在不这样做**：一小块一小块地读 int32，在寄存器里解包、乘 scale，直接参加乘加，解量化后的权重从不落到显存里。这部分见[《量化与融合 kernel——推理系统的其余部分》的「Weight-only 量化 GEMM（W4A16）」](/quantization-and-fused-kernels.html#三weight-only-量化-gemmw4a16)。
+- 这个实现把整块权重解成了浮点矩阵 `w_hat` 再相乘，占用和未量化一样多的内存。**真实 kernel 的难点就在不这样做**：一小块一小块地读 int32，在寄存器里解包、乘 scale，直接参加乘加，解量化后的权重从不落到显存里。这部分见[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html#三在寄存器里解包-int4)。
 
 ### 3. 和未量化的 `F.linear` 比
 
@@ -735,7 +735,7 @@ E4M3 表项数 / 最大值  : 127 448.0
 
 表：`BLOCK_K = 32` 时一个 K 块的 32 行在 `qweight` 和 `scales` 里的位置（`group_size` 是 `BLOCK_K` 的整数倍）
 
-完整代码（[`tl.program_id`、`tl.arange`、`tl.load` 的掩码](/triton-block-level-programming.html#2-四个原语program_idarangeloadstoremask)和 [`tl.dot` 的分块矩阵乘](/triton-block-level-programming.html#3-matmultldot-与-l2-swizzle)见《GPU Kernel 工程》系列）：
+完整代码（[`tl.program_id`、`tl.arange`、`tl.load` 的掩码](/triton-block-level-programming.html#2-四个原语program_idarangeloadstoremask)和 [`tl.dot` 的分块矩阵乘](/triton-block-level-programming.html#4-matmul60-行)见《GPU Kernel 工程》系列）：
 
 ```python title="triton_w4a16.py：W4A16 GEMM kernel 与启动函数"
 import torch
@@ -954,59 +954,11 @@ vLLM v0.35.0 把线性层的 kernel 放在 `vllm/model_executor/kernels/linear/`
 
 `MarlinLinearKernel` 是 NVIDIA GPU 上适用面最广的 W4A16 kernel：`get_min_capability` 返回 75，从 Turing（T4）起都能用。kernel 源码在 `csrc/quantization/marlin/`（`marlin.cu`、`marlin_template.h`），重排在 `gptq_marlin_repack.cu`。
 
-**Marlin 要的布局**：先看 Tensor Core 怎么用权重。它的一条矩阵乘指令由一个 [warp](# "tip: GPU 上一起执行同一条指令的 32 个线程。")（32 个线程）共同执行，每个线程在自己的寄存器里持有矩阵的固定几个元素。Marlin 让每个线程从显存读进来的那一个 int32 里，正好就是它自己要持有的 8 个权重：
+**Marlin 要的布局**：权重按 16（输入维）× 64（输出维）切成 tile，一个 tile 由 4 个 warp 分，每个 warp 管 16 列。warp 是 GPU 上 32 个一起执行的线程；Tensor Core 的一条矩阵乘指令由一个 warp 执行，每个线程持有固定的几个元素。Marlin 让每个线程读进来的那一个 int32，正好装着它自己要的 8 个权重，运行时不用再换位置。
 
-![Marlin 的一个 tile：两个线程各拿哪 8 个权重（按 gptq_marlin_repack.cu 推出）](/img/in-post/low-bit-linear-layer-operators-marlin-tile.svg)
+和第三章的布局 A 对照：GPTQ checkpoint 里，一个 int32 是同一列的 8 个相邻位置；这里是两列、四个不相邻的位置，还交错着放。**4 bit 数还是那些，字节数也一样，顺序完全不同。**[第 11 节](#11-同一层在各-kernel-下的布局)的图里能找到第 0 个 int32 装的是哪 8 格。
 
-**说明**：
-
-- 权重按 16（输入维）× 64（输出维）切成 tile，每个 tile 由 4 个 warp 分；
-- 对照第三章的布局 A：GPTQ checkpoint 里一个 int32 是同一列的 8 个相邻位置；这里是两列、四个不相邻的位置。**4 bit 数还是那些，字节数也一样，顺序完全不同**；
-- 8 个数在 int32 里还是交错放的（先第 0、8 行，再第 1、9 行），为的是 kernel 里解包能少用几条指令，见[《量化与融合 kernel——推理系统的其余部分》的「INT4 打包与 magic number 反量化」](/quantization-and-fused-kernels.html#4-int4-打包与magic-number反量化)。
-
-图里的位置来自重排函数的这一段：
-
-```cpp title="csrc/quantization/marlin/gptq_marlin_repack.cu：一个线程从 tile 里取 8 个数拼成一个 int32（v0.35.0，节选）"
-auto warp_id = threadIdx.x / 32;
-auto th_id = threadIdx.x % 32;
-...
-int tc_col = th_id / 4;
-int tc_row = (th_id % 4) * 2;
-
-constexpr int tc_offsets[4] = {0, 1, 8, 9};
-
-// !ref m-curn
-int cur_n = warp_id * 16 + tc_col;
-...
-for (int i = 0; i < 4; i++) {
-  // !ref m-elem
-  int cur_elem = tc_row + tc_offsets[i];
-  int cur_int = cur_elem / pack_factor;
-  int cur_pos = cur_elem % pack_factor;
-
-  vals[i] = (b1_vals[cur_int] >> (cur_pos * num_bits)) & mask;
-  vals[4 + i] = (b2_vals[cur_int] >> (cur_pos * num_bits)) & mask;
-}
-...
-if constexpr (num_bits == 4) {
-  // !ref m-idx
-  int pack_idx[8] = {0, 2, 4, 6, 1, 3, 5, 7};
-
-  uint32_t res = 0;
-  for (int i = 0; i < 8; i++) {
-    res |= vals[pack_idx[i]] << (i * 4);
-  }
-
-  // !ref m-out
-  out_ptr[out_offset + th_id * 4 + warp_id] = res;
-```
-
-**说明**：
-
-- [`cur_n`](#m-curn)：warp 号决定在 64 列里的哪 16 列，`tc_col` 决定其中哪一列；`b1_vals` 读第 `cur_n` 列，`b2_vals` 读第 `cur_n + 8` 列；
-- [`cur_elem`](#m-elem)：每个线程取 `tc_row`、`tc_row + 1`、`tc_row + 8`、`tc_row + 9` 四个输入位置。图里 5 号线程的 `tc_row` 是 $$(5 \bmod 4) \times 2 = 2$$，所以是 2、3、10、11；
-- [`pack_idx`](#m-idx) 决定 8 个数的交错顺序；
-- [写出位置](#m-out)是 `th_id * 4 + warp_id`：warp 2 的 5 号线程写到第 $$5 \times 4 + 2 = 22$$ 个。
+哪个线程拿哪 8 个、为什么要交错、重排的 CUDA 代码怎样算出这些位置，见[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html#1-权重预先重排)。
 
 `process_weights_after_loading` 做四件事：
 
@@ -1072,7 +1024,7 @@ Marlin 的适用范围写在 `can_implement` 里：
 
 表：MarlinLinearKernel.can_implement 的条件（v0.35.0）
 
-权重类型一行里有 FP8 和 FP4：Marlin 的模板也能处理权重是 FP8、FP4 而激活是 16 bit 的情况，所以 `scaled_mm/`、`mxfp4/`、`mxfp8/`、`nvfp4/` 下各有一个 Marlin 的包装类。Marlin 的线程分工、流水线与内层循环见[《量化与融合 kernel——推理系统的其余部分》的「Marlin 的结构」](/quantization-and-fused-kernels.html#3-marlin-的结构)。
+权重类型一行里有 FP8 和 FP4：Marlin 的模板也能处理权重是 FP8、FP4 而激活是 16 bit 的情况，所以 `scaled_mm/`、`mxfp4/`、`mxfp8/`、`nvfp4/` 下各有一个 Marlin 的包装类。Marlin 怎样把权重分给各个线程块、怎样边搬边算，见[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html#2-斜着切给各个-block)。
 
 ### 4. Machete：为 Hopper 预打包
 
@@ -1271,7 +1223,7 @@ replace_parameter(layer, weight_name, padded_weight.data)
 
 包装类在 `scaled_mm/marlin.py`。类的说明是「给没有 FP8 硬件支持的 GPU 用」：它把 FP8 权重按 Marlin 的布局重排，激活不量化，按 W8A16 来算。`executed_activation_key` 返回 `None`，告诉选择函数「checkpoint 要求的激活量化我不做」。第六章第 1 节讲这个声明怎样变成一条告警或一个拒绝。
 
-FP8 的 Tensor Core、scale 的三种粒度和 epilogue 的写法见[《量化与融合 kernel——推理系统的其余部分》的「FP8 GEMM（W8A8）与动态量化」](/quantization-and-fused-kernels.html#四fp8-gemmw8a8与动态量化)。
+FP8 的 Tensor Core、scale 的三种粒度和 epilogue 的写法见[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html#六fp8激活也量化)。
 
 ### 9. 新格式与模拟实现
 
@@ -1393,7 +1345,7 @@ Humming 还有一个不经过自动选择的入口：`--quantization humming` �
 
 表：第三章的最小 kernel 与 vLLM v0.35.0 的 W4A16 kernel 的差别
 
-前三行说的是同一件事：**解包的指令数和读 int32 的方式由布局决定**，所以真实 kernel 都在加载时把权重重排成自己的布局。寄存器里解包、乘加的内层细节见[《量化与融合 kernel——推理系统的其余部分》的「结构：INT4 tile → 寄存器解包 → mma fragment」](/quantization-and-fused-kernels.html#1-结构int4-tile--寄存器解包--mma-fragment)，M 很小时矩阵乘退化成矩阵向量乘、受访存限制的分析见[《GEMM——从 naive 到分块》的「GEMV：GEMM 的 memory-bound 极限」](/gemm-from-naive-to-tiled.html#2-gemvgemm-的-memory-bound-极限)。
+前三行说的是同一件事：**解包的指令数和读 int32 的方式由布局决定**，所以真实 kernel 都在加载时把权重重排成自己的布局。寄存器里解包、乘加的内层细节见[《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html#三在寄存器里解包-int4)，M 很小时矩阵乘退化成矩阵向量乘、受访存限制的分析见[《GEMM——从 naive 到分块》的「GEMV：GEMM 的 memory-bound 极限」](/gemm-from-naive-to-tiled.html#3-gemv只剩带宽限制)。
 
 ## 五、部署者怎样选量化格式
 
@@ -1480,7 +1432,7 @@ W8A8 FP8   M = 366
 **说明**：
 
 - 输出里的「交叉点」是一种格式**自己**从受访存限制转为受算力限制的 M，也就是图里每条线的拐弯处：W4A16 在 87，BF16 在 336，FP8 在 366。它不是换格式的门槛：M 在 87 到 164 之间，W4A16 已经受算力限制，仍比 FP8 快；
-- [《量化与融合 kernel——推理系统的其余部分》的「Roofline 两侧」](/quantization-and-fused-kernels.html#2-roofline-两侧核心问题的答案)只算权重字节，得到 W4A16 的拐弯处约 74；这里多算了激活和输出的字节，所以大一些；
+- [《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html#4-交叉点在哪)只算权重字节，得到 W4A16 的拐弯处约 74；这里多算了激活和输出的字节，所以大一些；
 - 图里没有画 int8 和 NVFP4。int8 W8A8 的字节数和 FP8 相同，H100 上 int8 的标称峰值也是 1979 TOPS，曲线和 FP8 重合；NVFP4 在 H100 上没有对应的 Tensor Core，只能当 W4A16 算；
 - W8A8 每次前向要多一次激活量化（第三章的 `quant_fp8`，vLLM 里是单独的算子），图里没有算进去。
 

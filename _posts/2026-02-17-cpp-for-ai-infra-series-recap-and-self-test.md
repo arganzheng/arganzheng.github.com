@@ -1,87 +1,98 @@
 ---
 layout: post
 series: cpp-for-ai-infra
-title: "C++ 在 AI-Infra（09）：系列总结与通关自测"
+title: "C++ 在 AI-Infra（18）：系列总结与通关自测"
 subtitle: "C++ for AI-Infra: Series Recap and Final Self-Test"
-tags: [C++, AI, AI-Infra]
+tags: [C++, AI-Infra]
 catalog: true
 date: 2026-02-17 20:00:00
-updated: 2026-11-23
+updated: 2026-12-30
 ---
 
-八篇正文回答了一个问题：**PyTorch 和 vLLM 的 C++ 源码里，这段代码为什么这样写**。每一篇各答其中一段：
+十七篇正文回答了一个问题：**PyTorch 和 vLLM 的 C++ 源码里，这段代码为什么这样写**。答案在各篇里反复出现：C++ 把很多事交给写代码的人决定，而且多数要在编译时就定下来。
 
-- [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)与[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)：一个 `.cpp` 怎么变成 `.so`、`import torch` 拉起哪几个库
-- [《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)：`at::Tensor` 为什么是一个 8 字节的句柄、数据什么时候释放
-- [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)：`AT_DISPATCH` 里的 `scalar_t` 从哪里来
-- [《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)：Dispatcher 用什么机制调到 kernel
-- [《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)：算子怎么在没有任何显式调用的情况下登记进 `torch.ops`
-- [《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)：`no_grad` 为什么对其他线程不生效
-- [《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)：一个 Tensor 跨过 Python/C++ 边界经过了什么
-- [《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)：一个改动从写完到能提 PR 要跑哪些东西
+以最常见的 `<T>` 为例。Java 的 `List<Integer>` 和 `List<String>` 运行时是同一份代码；C++ 的 `vector<int>` 和 `vector<string>` 是两个不相干的类型，各编译一份。于是「支持哪些类型」必须在编译前写清楚，这才有了 `AT_DISPATCH` 这样的宏。
 
-八篇合起来，是[系列总纲](/cpp-for-ai-infra.html)开篇那段 `scale_shift_cpu` 的逐行注解。
+本文不讲新内容，做三件事：把十七篇压成一张表并逐篇回顾，找出贯穿全系列的几条线，再给一套通关自测。各篇末尾的自测检验一篇有没有读懂，这里检验十七篇能不能连起来用。
 
-本文不讲新内容，做三件事：
-
-1. 把八篇压成一张表与八段回顾。
-2. 把贯穿八篇的几条线拎出来。
-3. 给一套三段式的通关自测：判断与计算、跨篇综合、面试题。
-
-各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"八篇能不能连起来用"。
-
-> **读完这八篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
-
-下图的箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 150}}}%%
-%% 图：C++ 系列全景：语言核心四篇与工程实践四篇之间的依赖
-flowchart TB
-    subgraph L["语言核心（前四篇）"]
-        direction TB
-        C1a["<b>01 上 编译模型</b><br/>• 四阶段<br/>• ODR<br/>• 符号<br/>• .so"] --> C1b["<b>01 下 工程布局</b><br/>• 命名空间<br/>• 库分层<br/>• CMake"]
-        C1a --> C2["<b>02 值、引用与所有权</b><br/>• at::Tensor 是 8 字节句柄<br/>• RAII"]
-        C2 --> C3["<b>03 模板与泛型</b><br/>• AT_DISPATCH<br/>• 编译期实例化"]
-        C2 --> C4["<b>04 多态与类型擦除</b><br/>Dispatcher 怎么选实现"]
-    end
-    subgraph E["工程实践（后四篇）"]
-        direction TB
-        C5["<b>05 宏、静态注册与代码生成</b><br/>TORCH_LIBRARY 怎么把算子登记进去"]
-        C6["<b>06 并发、内存模型、TLS</b><br/>no_grad 的 thread_local 位"]
-        C7["<b>07 与 Python 之间</b><br/>• pybind11<br/>• refcount<br/>• ABI"]
-        C8["<b>08 构建、调试与测试</b><br/>• CMake<br/>• ASan<br/>• gdb"]
-    end
-    C3 & C4 --> C5
-    C2 --> C6
-    C2 & C4 --> C7
-    C1a --> C8
-
-```
+> **读完全系列，应该能回答哪些问题？[^q0] 哪些结论必须能脱口而出？[^q1] 怎样判断自己是「读过」还是「掌握」了？[^q2]**
 
 ## 一、总览：系列回答的问题与主线
 
-系列的主张：**C++ 把 Java 交给运行时的决定——对象放在哪里、活多久、类型是什么、调哪个实现、线程状态怎么传、怎么与另一个运行时对话、编成什么——全部前移到了编译期和链接期，由程序员显式做出。** 这带来了性能和确定性，也带来了八篇讨论的全部复杂性。八篇按"读懂一个大型 C++ 项目需要的知识"的依赖顺序展开：前四篇是语言核心（编译模型、对象模型、模板、多态），后四篇是工程实践（宏与注册、并发、Python 边界、工具链），每篇都从 PyTorch v2.10.0 或 vLLM v0.15.0 的一段真实源码出发，以 Java 为参照系，在 mini-c10 里把机制再实现一遍。
+各篇之间的依赖如下，箭头上写的是后面要用到的结论：
 
-| 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 判据 |
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：C++ 系列全景：十七篇之间谁用到谁的结论
+flowchart TB
+    subgraph S1["一、语法与编译模型"]
+        direction LR
+        P1["<b>01 语法</b><br/>• 引用、类、模板参数<br/>• lambda、宏"]
+        P2["<b>02–03 编译模型、工程布局</b><br/>• 五步，报错在哪一步<br/>• 符号、库、依赖"]
+        P1 --> P2
+    end
+    subgraph S2["二、对象与所有权"]
+        direction LR
+        P4["<b>04 值、引用、拷贝与移动</b><br/>• 赋值做什么由类型定义<br/>• 移动只换所有者"]
+        P5["<b>05 RAII 与引用计数</b><br/>• 离开作用域就析构<br/>• 计数归零才释放"]
+        P4 --> P5
+    end
+    subgraph S3["三、泛型、多态与静态注册"]
+        direction LR
+        P6["<b>06 模板</b><br/>• 编译期，每种类型一份<br/>• AT_DISPATCH"]
+        P7["<b>07–08 多态</b><br/>• 运行期选择实现<br/>• 类型擦除、KernelFunction"]
+        P9["<b>09–10 宏与静态注册</b><br/>• 预处理器文本替换<br/>• 加载时写进注册表"]
+        P6 --> P7 --> P9
+    end
+    subgraph S4["四、并发"]
+        direction LR
+        P11["<b>11 多线程与同步</b><br/>• mutex、条件变量<br/>• atomic 与内存序"]
+        P12["<b>12 线程隔离与并行</b><br/>• thread_local 与守卫<br/>• parallel_for、stream"]
+        P11 --> P12
+    end
+    subgraph S5["五、与 Python 互操作"]
+        direction LR
+        P13["<b>13 引用计数、GIL、pybind11</b><br/>• 类型转换、两个计数<br/>• 释放与重新获取 GIL"]
+        P14["<b>14 ABI</b><br/>• 符号名、内存布局<br/>• undefined symbol"]
+        P13 --> P14
+    end
+    P15["<b>六、工具链：15–17</b><br/>• 构建、调试、sanitizer、测试"]
+    S1 -- "认得符号，知道代码在哪个库" --> S2
+    S2 -- "句柄、引用计数、对象的生命周期" --> S3
+    S3 -- "注册表和引用计数会被多个线程访问" --> S4
+    S4 -- "守卫：释放和重新获取 GIL 也靠它" --> S5
+    S1 -- "符号与加载：14 靠它" --> S5
+    S5 -- "动手修改时要用的工具" --> P15
+```
+
+| 篇 | 问题 | 一句话结论 | 必记 |
 |---|---|---|---|
-| [第一篇（上）：编译模型](/cpp-compilation-model-from-cpp-to-shared-object.html) · [第一篇（下）：工程布局](/cpp-project-layout-namespaces-libraries-and-cmake.html) | `import torch` 加载了哪些 `.so`？依赖关系是什么？扩展链接到哪一个？ | 编译器只看得见一个翻译单元，符号由链接器与动态加载器在两个时刻解析；每类"找不到"只出现在一个阶段 | 四阶段 + 加载第五步<br/>20 行源文件预处理后 40222 行<br/>四种链接属性<br/>`ld.so` 搜索顺序 RPATH → `LD_LIBRARY_PATH` → RUNPATH<br/>`libtorch_global_deps.so`（`RTLD_GLOBAL`）→ `_C` → `torch_python` → `torch` → `torch_cpu` → `c10` |
-| [第二篇：值、引用与所有权](/cpp-value-semantics-ownership-and-raii.html) | `at::Tensor y = x;` 之后 `y` 与 `x` 是什么关系？数据什么时候释放？ | `Tensor` 是 8 字节值句柄，`=` 拷贝句柄、计数 +1；数据在最后一个 `TensorImpl` 与所有 view 的 `StorageImpl` 计数归零那一刻同步释放 | `Tensor` 8 字节 vs `shared_ptr` 16 字节 + 控制块<br/>400M 个活 tensor 每加一个字多 3.2 GB<br/>`y = x` / view / clone 三种关系<br/>`del` 后显存未降的四步排查<br/>`const` 五个位置且 `Tensor` 的 `const` 是浅的 |
-| [第三篇：模板与泛型编程](/cpp-templates-and-generic-programming.html) | `AT_DISPATCH` 里的 `scalar_t` 从哪里来？lambda 被编译了几次？ | 模板为每组参数生成一份代码；`AT_DISPATCH` 是一个 `switch`，每个 `case` 里 `using scalar_t = ...` 再粘贴 lambda，N 个 dtype 就编 N 份 | 浮点两份、`ALL_TYPES_AND_HALF` 十几份<br/>不从返回值推导 → `data_ptr<T>()` 必须显式<br/>`DimVector` 内联 5 维<br/>vLLM 3 dtype × 2 width = 6 份 kernel<br/>`[&]` 同步不逃逸才安全 |
-| [第四篇：多态与类型擦除](/cpp-polymorphism-and-type-erasure.html) | Dispatcher 用什么机制调到 CPU kernel？为什么既有 boxed 又有 unboxed？ | 不是虚函数，是函数指针 + 模板生成的适配器；unboxed 为快，boxed（`Stack*` 上的 `IValue`）为通用层写一次 | `KernelFunction` = `intrusive_ptr<OperatorKernel>` + boxed 指针 + `void*` unboxed<br/>`std::function` 32 / `function_ref` 16 / 函数指针 8 字节<br/>`IValue` 16 字节（4 tag + 8 payload）<br/>`lookup` 一次数组下标、全程无虚调用 |
-| [第五篇：宏、静态注册与代码生成](/cpp-macros-static-registration-and-codegen.html) | 一个 `.so` 被 `import` 后，算子怎么出现在 `torch.ops.myops` 下？ | `TORCH_LIBRARY` 展开成静态对象，`dlopen` 执行 `.init_array` 时其构造函数向 `Dispatcher` 登记；调用者是加载器，不是用户代码 | 宏三种用途<br/>`TORCH_CHECK` 必须是宏的两个理由<br/>四种链接方式里只有"静态库直接链"注册表为空<br/>`native_functions.yaml` 2666 条目、一条生成十几处<br/>跨库类型要 `C10_API` 导出 typeinfo |
-| [第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-memory-model-tls-and-guards.html) | `with torch.no_grad():` 在 C++ 层做了什么？为什么对其他线程不生效？ | 改的是一个 `thread_local` 变量；`thread_local` 每线程一份、新线程不继承，要跨线程必须用 `ThreadLocalState` 显式传播 | 六种 memory order<br/>计数 relaxed 增、acq_rel 减<br/>64 位合并计数（低 32 强、高 31 弱、第 63 位 PyObject）<br/>守卫三步骨架<br/>线程数优先级 `set_num_threads` > `MKL_NUM_THREADS` > `OMP_NUM_THREADS` > 核数<br/>`GRAIN_SIZE` 32768 |
-| [第七篇：与 Python 之间](/cpp-pybind11-python-c-api-and-abi.html) | 一个 Tensor 从 Python 到 C++ 再回来，几次转换、几次计数变化、GIL 状态如何？ | 输入 3 次、输出 2 次类型转换，无一步拷贝数据<br/>C++ 计数 1 → 2 → 1 联动一次 `Py_INCREF`/`Py_DECREF`<br/>GIL 转参数时持有、跑 kernel 时释放 | new / borrowed / stolen 三种引用<br/>1 → 2 `Py_INCREF`、2 → 1 `Py_DECREF`<br/>ABI 三层（CPython、libstdc++、PyTorch）<br/>2.7 起 Linux wheel 全部 CXX11 ABI，v2.10.0 开关已删<br/>`cpp_extension` 检查 GCC ≥ 5、不检查 PyTorch 版本 |
-| [第八篇：构建、调试与测试工具链](/cpp-build-debug-and-test-toolchain.html) | 一个 C++ 改动，从写完到确认正确、无内存错误、不在别的编译器上炸，要跑哪些东西？ | 八步清单：clangd → clang-format → Debug 构建 → gtest/pytest → clang-tidy → ASan+UBSan → TSan → CI 矩阵；"不靠推理，靠矩阵" | `-O0` 比 `-O2` 慢 3–10 倍、`-g` 不影响速度<br/>ASan 约 2× 时间、TSan 5–15×、二者互斥<br/>`detect_leaks=0`<br/>三张栈<br/>GCC ≥ 9.3、CUDA ≥ 12.0、C++17<br/>`intrusive_ptr_test.cpp` 325 个测试 |
+| [01 读源码需要的语法](/cpp-syntax-for-reading-source.html) | 不查资料，怎样读懂 `scale_shift_cpu`？ | 先认每个符号属于哪一类，再看整体结构 | `const T&` 只读、不拷贝<br/>全大写的多半是宏 |
+| [02 编译模型](/cpp-compilation-model-from-cpp-to-shared-object.html) | `.cpp` 怎样变成 `.so`，报错出在哪一步？ | 预处理、编译、汇编、链接，运行时再加载；每一步的报错长相不同 | `undefined reference` 是链接<br/>`undefined symbol` 是加载 |
+| [03 工程布局](/cpp-project-layout-namespaces-libraries-and-cmake.html) | 源文件怎样组织成库，扩展链接哪一个？ | CMake 的清单决定文件进哪个库，和命名空间无关 | `_C` → `torch_python` → `torch`（空壳）→ `torch_cpu` → `c10` |
+| [04 对象与所有权（上）](/cpp-objects-and-ownership-part-1-values-references-copy-move.html) | `at::Tensor y = x;` 之后是什么关系？ | 两个 8 字节的句柄，指向同一个 `TensorImpl` | 赋值做什么由类型定义<br/>要独立的数据，写 `clone()` |
+| [05 对象与所有权（下）](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html) | 数据在哪一行释放？ | 最后一个能找到它的句柄析构的那一行 | view 会让数据活着<br/>CUDA 的删除器还给缓存池 |
+| [06 模板与泛型编程](/cpp-templates-and-generic-programming.html) | `scalar_t` 从哪来，lambda 编译几次？ | 宏在每个 `case` 里定义它；列几种 dtype 就编几份 | `FLOATING_TYPES` 是 2 份，没有 `Half` |
+| [07 多态（上）](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html) | 同一行调用，怎样跑到不同的代码？ | 把函数地址存起来，运行时取；或者编译时就选好 | 当场用 `function_ref`，要存用 `std::function` |
+| [08 多态（下）](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html) | 签名不同的算子怎样放进同一张表？ | 擦掉签名只存地址，由知道签名的一方转回去 | `KernelFunction` 没有虚调用<br/>不知道签名就走 `Stack` |
+| [09 宏与静态注册（上）](/cpp-macros-part-1-preprocessor-and-torch-check.html) | 宏展开后是什么，`TORCH_CHECK` 为什么是宏？ | 编译前替换进来的文字；函数做不到失败才拼消息 | 拿不准就用 `-E` 看 |
+| [10 宏与静态注册（下）](/cpp-macros-part-2-static-registration-and-codegen.html) | 没人调用的 `TORCH_LIBRARY` 为什么会执行？ | 全局变量的构造函数，在库加载时运行 | 直接链静态库，注册会消失，不报错 |
+| [11 并发（上）](/cpp-concurrency-part-1-locks-and-atomics.html) | 共用数据时，用锁还是用 `atomic`？ | 几个数据一起变用锁；一个数、一步改完用 `atomic` | 计数加用 `relaxed`，减用 `acq_rel` |
+| [12 并发（下）](/cpp-concurrency-part-2-thread-local-and-parallelism.html) | `no_grad` 为什么不影响别的线程？ | 开关是 `thread_local`，每个线程一份 | `parallel_for` 不带线程状态<br/>守卫要起名字 |
+| [13 与 Python 之间（上）](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html) | 一个 `Tensor` 来回一趟发生什么？ | 进 3 次、出 2 次转换，不拷贝数据；跑算子时释放 GIL | 释放后不碰 Python 对象 |
+| [14 与 Python 之间（下）](/cpp-python-binding-part-2-abi.html) | 为什么 `import` 时才报 `undefined symbol`？ | 加载时才按名字找，名字里编进了参数类型 | 能加载不等于没问题 |
+| [15 工具链（上）](/cpp-toolchain-part-1-build.html) | 怎样编得对，又不用全部重来？ | Ninja 比时间，ccache 比内容 | 换环境就删掉构建目录 |
+| [16 工具链（中）](/cpp-toolchain-part-2-debugging-and-sanitizers.html) | 怎样找到出错的那一行？ | 崩了看栈，没崩用 sanitizer | 先故意写错一次，确认工具生效 |
+| [17 工具链（下）](/cpp-toolchain-part-3-tests-and-static-analysis.html) | 怎样保证错误不再出现？ | 写成测试，放进 CI，每次都跑 | 把实现改错一次，看测试会不会失败 |
 
-Table: 八篇的核心问题、结论与必记判据
+Table: 十七篇的核心问题、结论与必记判据
 
 ### 1. 本文的章节安排
 
 | 章 | 内容 |
 |---|---|
 | 二 | 逐篇回顾：核心问题、结论、必记、常见误解 |
-| 三 | 贯穿八篇的五条线：引用计数、RAII 从资源到上下文、编译期与运行期分派、符号与 ABI、错误从抛出到 Python |
+| 三 | 贯穿全系列的五条线，mini-c10 怎样一步步长大，以及逐行回答 `scale_shift_cpu` |
 | 四 | 常见误区表 |
 | 五 | 通关自测：A 判断与计算 10 题、B 跨篇综合 5 题、C 面试题 7 题、D 掌握判据 |
 | 六 | 下一步 |
@@ -90,223 +101,488 @@ Table: 本文的章节安排
 
 ## 二、逐篇回顾
 
-### 1. 第一篇：从源码到二进制——编译模型与项目布局
+### 1. 读源码需要的语法
 
-原文：[第一篇（上）：编译模型](/cpp-compilation-model-from-cpp-to-shared-object.html) · [第一篇（下）：工程布局](/cpp-project-layout-namespaces-libraries-and-cmake.html)
+**核心问题**：不查资料，怎样读懂 `scale_shift_cpu` 这 14 行？
 
-**核心问题**：`import torch` 时加载了哪些 `.so`？它们之间是什么依赖关系？自定义扩展链接到哪一个？
-
-**结论**：一个 `.cpp` 经预处理、编译、汇编、链接四个阶段变成二进制，加载是运行时的第五步；编译器只看得见一个翻译单元（一个 20 行的例子预处理后是 40222 行），符号的地址由链接器（链接期）与 `ld.so`（加载期）两次解析，所以每类错误只在一个阶段出现：`not declared` 是编译期、`undefined reference` 是链接期、`undefined symbol` 是加载期。ODR 规定非 inline 实体全程序一个定义，`inline`、模板、类可多份但必须逐字相同，`static` 与匿名命名空间是真正没有外部名字的内部链接。`-fvisibility=hidden` 加逐库的 `C10_API`/`TORCH_API` 决定 `.so` 导出什么；`.a` 在链接期裁剪拷贝、`.so` 只记一条 `DT_NEEDED` 到加载期递归解析——不管用不用，找不到任何一个就整个失败。`import torch` 先以 `RTLD_GLOBAL` 加载空壳 `libtorch_global_deps.so`，再加载 15 行 stub 编成的 `torch/_C.cpython-*.so`，后者沿 `$ORIGIN/lib` 的 RUNPATH 拉起 `libtorch_python.so` → `libtorch.so`（空壳）→ `libtorch_cpu.so`（+ `libtorch_cuda.so`）→ `libc10.so`（+ `libc10_cuda.so`）。命名空间 `c10::`/`at::`/`torch::` 大致对应前三层，但 `torch::` 横跨两个库——命名空间、目录、库是三个独立维度。
+**结论**：分两步。先认出每个符号属于哪一类，再看整体在做什么：检查输入，准备输出，写好一段循环，按数据类型选一份代码，分给几个线程执行，返回。
 
 **必记**：
 
-- 四阶段 + 加载第五步；三类"找不到"分别落在编译期、链接期、加载期。
-- 四种链接属性：普通函数 = 外部链接（多份 multiple definition）；`inline`/模板/类内成员/`constexpr` = 允许重复但必须相同；`static`/匿名命名空间 = 内部链接；`extern` 声明不算定义。
-- `ld.so` 搜索顺序：`DT_RPATH`（无 RUNPATH 时）→ `LD_LIBRARY_PATH` → `DT_RUNPATH` → `ld.so.cache` → `/lib`、`/usr/lib`；现代链接器默认写 RUNPATH，`$ORIGIN` 是部署的正解。
-- 扩展链接：用 `c10::` 链 `-lc10`；用 `at::Tensor`、算子、`TORCH_LIBRARY` 链 `-ltorch_cpu`（或 `-ltorch`）；CUDA 加 `-lc10_cuda -ltorch_cuda`；pybind11 的 Tensor 转换加 `-ltorch_python`。GNU ld 默认 `--no-copy-dt-needed-entries`，`libc10.so` 里的符号必须显式 `-lc10`。
-- 定位技巧：`c10::` → `c10/` → `libc10.so`；`at::` → `aten/` → `libtorch_cpu.so`；`build_variables.bzl` 是"哪个 `.cpp` 进哪个库"的权威清单。
+- `T& x` 是别人的另一个名字，改它会改到外面；`const T& x` 只读、不拷贝；`T x` 是独立的对象。
+- `&` 跟在类型后面是引用，放在变量前面是取地址。
+- `[&](…) { … }` 是一个函数，写下它的时候不执行。
+- 对象在花括号结束时销毁，后创建的先销毁。
+- 编译报错先看第一条，后面的多半是连带的。
 
-**常见误解**："编译器能看到整个项目"——它只能看到一个翻译单元，头文件是手写的接口；"找不到类是运行时异常"——在 C++ 里它是构建失败或进程起不来，三个阶段都在业务代码运行之前。
+**常见误解**：「`f<float>(x)` 里的 `<float>` 只是给编译器检查用的」。它会让编译器专门生成一份 `float` 的代码。
 
-### 2. 第二篇：值、引用与所有权——对象模型与 RAII
+→ [《读 C++ 源码需要的语法》](/cpp-syntax-for-reading-source.html)
 
-原文：[第二篇：值、引用与所有权](/cpp-value-semantics-ownership-and-raii.html)
+### 2. 编译模型
 
-**核心问题**：`at::Tensor y = x;` 之后 `y` 和 `x` 是什么关系？什么时候数据真正被释放？
+**核心问题**：一个 `.cpp` 经过哪几步变成能加载的 `.so`？报错时怎样判断出在哪一步？
 
-**结论**：C++ 变量默认就是对象，`=` 与按值传参、返回默认是拷贝；`const T&` 是只读输入的零开销传法，`T*` 表达非拥有或可空，引用不延长寿命。编译器默认逐成员生成六大特殊成员函数，直接持有裸资源的类逐成员拷贝会 double free，要么 Rule of Five 六个都想一遍，要么 Rule of Zero 一个都不写；`= default` 的是值类型（`Tensor`、`Storage`），`= delete` 的是实体（`TensorImpl`、`StorageImpl`）。右值是马上要死的临时对象，`std::move` 只是类型转换，NRVO 让 `return out;` 零成本。RAII 把资源生命周期绑到对象上，析构确定、同步、逆序、异常时也运行，比 `try-with-resources` 强在可以作为成员、被移动、放进容器。PyTorch 自己造 `intrusive_ptr` 是因为 `Tensor` 是最高频被拷贝的对象：计数放进对象，8 字节、无控制块、可与裸指针互转（`release`/`reclaim` 是穿越 C/Python 边界的桥），`make_intrusive` 直接写计数不用原子加。持有链是 `Tensor`（值）→ `intrusive_ptr<TensorImpl>` → `TensorImpl`（实体）→ `Storage`（值）→ `intrusive_ptr<StorageImpl>` → `StorageImpl` → `DataPtr` → 删除器 → `free`/`cudaFree`/缓存池，整条链没有一处手工 `delete`。`y = x` 让两个 8 字节句柄指向同一个 `TensorImpl`（计数 1 → 2，共享一切包括形状与 autograd 状态）；view 新建 `TensorImpl` 只共享 `StorageImpl`；clone 什么都不共享。
-
-**必记**：
-
-- `sizeof`：`Tensor`/`unique_ptr`/裸指针 8 字节，`shared_ptr` 16 字节 + 单独分配的控制块，带函数指针删除器的 `unique_ptr` 16 字节；`TensorImpl.h` 注释：400M 个活 tensor，每加一个 64 位字多 3.2 GB。
-- 传参三条：只读 `Tensor` 用 `const at::Tensor&`（按值多两次原子操作，`at::Tensor&` 拒绝临时对象）；`double`、`Device`、`ScalarType` 等小值按值；要存下来的按值接收再 `std::move`。
-- 数据释放当且仅当：所有指向该 `TensorImpl` 的句柄析构 → 没有别的 view 持有同一 `StorageImpl` → `DataPtr` 析构调删除器 → CPU `free_cpu`、CUDA 默认还给缓存池。
-- "`del` 了显存没降"四步排查：别的 Python 引用 → autograd `SavedVariable` → view 还活着 → 在缓存池里。
-- `const Tensor&` 保护的是句柄不是数据：in-place 算子的输出参数写成 `const Tensor&` 照样能写数据。
-- 移动构造/移动赋值/析构标 `noexcept`，否则 `std::vector` 扩容退回拷贝；不要在构造函数里从 `this` 创建 `intrusive_ptr`（计数还是 0）。
-
-**常见误解**："`=` 是起别名"——它是拷贝，要别名用引用或指针；"拷贝一个大对象一定贵"——`Tensor` 看起来大拷起来只是 8 字节，`std::vector<int64_t>` 看起来小拷起来要分配，要看它是句柄还是值。
-
-### 3. 第三篇：模板与泛型编程
-
-原文：[第三篇：模板与泛型编程](/cpp-templates-and-generic-programming.html)
-
-**核心问题**：`AT_DISPATCH_FLOATING_TYPES(x.scalar_type(), "name", [&] { ... scalar_t ... })` 里的 `scalar_t` 从哪里来？这个 lambda 被编译了几次？
-
-**结论**：模板是生成代码的配方，一个模板 + N 组参数 = N 份独立机器码，各有各的符号；Java 泛型擦除类型、只有一份字节码，C++ 恰恰相反，所以能用基本类型、能按类型换实现、能把值当参数，代价是编译慢、二进制大、错误信息长。函数模板从实参推 `T`、不能从返回值推，所以 `data_ptr<scalar_t>()` 必须显式写。非类型模板参数（`std::array<T, N>`、`SmallVector<T, N>`、CUDA kernel 的 `BLOCK_SIZE`）必须是编译期常量，运行期的值要经过一组分支才能进入模板——这是 `AT_DISPATCH` 与 vLLM if 链的共同本质。`AT_DISPATCH_FLOATING_TYPES` 是三层宏：外层生成 `case` 列表，`AT_DISPATCH_SWITCH` 是一个 IIFE 里的 `switch`（`default` 抛 `NotImplementedError`），每个 `case` 里 `using scalar_t = ScalarTypeToCPPTypeT<enum_type>;` 然后 `return lambda();`。`scalar_t` 是 `case` 块作用域里的类型别名，名字由宏硬编码、类型由 `ScalarTypeToCPPType` 全特化表查出；lambda 的文本被复制到每个 `case`，N 个 dtype 就是 N 个闭包类型各编译一次。`ArrayRef` 是指针 + 长度的不拥有视图，只做参数和返回值；`DimVector` 是 5 维内联的 shape 容器。lambda 的闭包类型唯一、可内联，`[&]` 不延长寿命，同步且不逃逸时安全，要存起来或异步执行时按值或初始化捕获。
+**结论**：预处理把头文件粘贴进来，编译和汇编生成 `.o`，链接把几个 `.o` 和库合起来，运行时由加载器装入依赖的 `.so`。编译器一次只看一个文件，所以只需要声明；函数体在哪里，到链接甚至加载时才去找。
 
 **必记**：
 
-- `AT_DISPATCH_FLOATING_TYPES` 两个 `case`（`Double`、`Float`），lambda 文本复制两份各编译一次；传 `Half`/`BFloat16` 走 `default` 抛错，要支持它们用 `_AND2(kHalf, kBFloat16, ...)`——`TORCH_CHECK(x.is_floating_point())` 挡不住它们。
-- 外层两个 `case` 意味着内层 `parallel_for` 也有两份实例（`F` 分别是 `double` 版与 `float` 版闭包类型）。
-- vLLM `VLLM_DISPATCH_FLOATING_TYPES` 是 Float/Half/BFloat16 三种，乘 `width` 两种 = 6 份 kernel，运行期两层分支选一份。
-- `C10_SIZES_AND_STRIDES_MAX_INLINE_SIZE` 是 5，`DimVector = SmallVector<int64_t, 5>`，5 维以内不分配。
-- 一个 256 位寄存器装 8 个 `float` 或 4 个 `double`，`Vectorized<float>` 与 `Vectorized<double>` 是不同的类——dtype 判断不能放进最内层循环。
-- 接受可调用对象：热路径、要内联 → 模板参数 `const F&`；要跨 `.so`、要存起来 → `std::function`。
+| 报错 | 哪一步 | 查什么 |
+|---|---|---|
+| `fatal error: x.h: No such file` | 预处理 | 头文件目录 |
+| `not declared`、类型不对 | 编译 | 声明和类型 |
+| `undefined reference`、`multiple definition` | 链接 | `nm -C` 看函数在哪个文件里 |
+| `cannot open shared object file` | 加载 | `ldd`、rpath |
+| `undefined symbol` | 加载 | 库的版本和编译选项 |
 
-**常见误解**："C++ 模板就是 Java 泛型"——`vector<int>` 与 `vector<string>` 没有共同基类、不能向上转型，`instanceof T` 不存在，按类型分支用 `if constexpr`；"`[&]` 总是安全"——只在 lambda 于被捕获变量的生命周期内被调用完时安全，扔进线程池后函数返回就是悬垂。
+Table: 从报错判断出在哪一步
 
-### 4. 第四篇：多态与类型擦除——运行时如何选择实现
+- 参数类型编进了符号名，`add(int, int)` 是 `_Z3addii`。用 `extern "C"` 可以关掉。
+- `-L` 只告诉链接器去哪里找，运行时还要 rpath 或 `LD_LIBRARY_PATH`。
+- 头文件里的函数要加 `inline`，否则几个 `.cpp` 都包含它时，链接报重复定义。
 
-原文：[第四篇：多态与类型擦除](/cpp-polymorphism-and-type-erasure.html)
+**常见误解**：「`-ltorch_cpu` 已经依赖 `libc10.so`，不用再写 `-lc10`」。自己的代码直接用到了 `c10::` 的函数，就要自己写上。
 
-**核心问题**：Dispatcher 拿到一个 `OperatorHandle` 和一组参数后，用什么 C++ 机制调到 CPU kernel？为什么既有 boxed 又有 unboxed？
+→ [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)
 
-**结论**：C++ 方法默认不虚，`virtual`/`override`/`final`/`= 0` 各有职责；每个有虚函数的对象多一个 vptr，每次虚调用一次不可内联的间接跳转；通过基类指针删除必须有虚析构，这是 `intrusive_ptr_target` 与 `OperatorKernel`（只有一个虚析构的空结构体）存在的理由。`TensorImpl` 用"policy 字节快路径 + `*_custom` 虚定制点"兼顾速度与扩展，`Tensor` 作为值句柄没有任何虚函数。运行期选实现有五种以上做法——虚函数、函数指针、`std::function`/`function_ref`、模板参数、CRTP、类型擦除、`std::variant`——虚函数只是其中开销最大、最灵活的一种。`KernelFunction` 是手工类型擦除：`intrusive_ptr<OperatorKernel> functor_` + `boxed_kernel_func_`（永远有效）+ `void* unboxed_kernel_func_`（可能为空）；注册时模板把具体签名包成统一形态，调用时 `call<Return, Args...>` 把 `void*` cast 回精确签名做一次间接调用，全程无虚调用，签名一致性由 `CppSignature` 在注册与 `typed<>()` 时双重校验。unboxed 保留 C++ 签名、零装箱、可内联，是热路径；boxed 用 `Stack*`（`IValue` 向量）作统一约定，让 autograd、tracing、fallback、Python 这些"不知道具体签名"的通用层写一次即可，两者可互转。`IValue` 是手工的 tagged union，不是基类、类型集合封闭。`TORCH_CHECK` 抛 `c10::Error : std::exception`，子类决定跨到 Python 后的异常类型。
+### 3. 工程布局
 
-**必记**：
+**核心问题**：几千个源文件怎样组织成几个库？自己写的扩展该链接哪一个？
 
-- 三种可调用抽象：`std::function` 拥有、32 字节、可能堆分配；`c10::function_ref` 借用、16 字节、无分配、不能存；函数指针 8 字节、不能带状态；模板参数零开销可向量化。
-- `IValue` = 4 字节 tag + 8 字节 payload = 16 字节值类型，无堆分配；`Tensor` 是 union 里唯一的非平凡成员；`toTensor()` 三个 ref-qualifier 重载区分"借"与"搬"。
-- `Dispatcher::call` 算 `DispatchKeySet` → `OperatorEntry::lookup` 一次数组下标 → `KernelFunction::call` 一次间接调用 → 内联的包装链直达 kernel。
-- 把函数指针存成 `void*` 后 cast 回来的签名必须一字不差，否则是 UB 不是编译错误；注册优先 `TORCH_FN(fn)`（编译期函数指针可内联）。
-- 用 `TORCH_CHECK` 系列不手写 `throw`；`TORCH_CHECK_INDEX`/`_VALUE`/`_TYPE`/`_NOT_IMPLEMENTED` 对应 Python 的 `IndexError`/`ValueError`/`TypeError`/`NotImplementedError`。
-
-**常见误解**："运行期选实现只能用接口 + 虚方法"——PyTorch 的 Dispatcher 全程没有虚调用；"`IValue` 就是 Java 的 `Object`"——它不是所有类型的基类，类型集合封闭，`toX()` 不做转换（`IValue(1).toDouble()` 会抛）。
-
-### 5. 第五篇：宏、静态注册与代码生成
-
-原文：[第五篇：宏、静态注册与代码生成](/cpp-macros-static-registration-and-codegen.html)
-
-**核心问题**：一个 `.so` 被 `import` 后，里面的算子怎么就出现在 `torch.ops.myops` 下了？没有任何函数被显式调用。
-
-**结论**：预处理器是编译前的文本变换，`#` 字符串化、`##` 拼接、`__VA_ARGS__` 变参；参数紧挨 `#`/`##` 时不先展开，所以要两层间接（`C10_STRINGIZE`、vLLM 的 `TORCH_LIBRARY_EXPAND`）。宏承担三种职责：条件编译、生成重复代码（X-macro `AT_FORALL_SCALAR_TYPES`）、在调用点捕获信息。`TORCH_CHECK` 必须是宏，因为函数拿不到调用点的 `__FILE__`/`__LINE__` 与条件表达式文本，且 `msg` 要惰性求值。静态注册的机制是：`TORCH_LIBRARY(myops, m) { ... }` 展开成一个函数定义加一个静态存储期对象 `TorchLibraryInit`，`import` 是 `dlopen`，`dlopen` 返回前执行 `.init_array`，这个对象的构造函数向 `Dispatcher::singleton()` 登记命名空间并调用函数体，`m.def`/`m.impl` 落到 `registerDef`/`registerImpl`；`torch.ops.myops.foo` 由 `_OpNamespace.__getattr__` 用字符串 `"myops::foo"` 惰性查表。让它可靠的三个配套：注册表容忍任意顺序（`impl` 可先于 `def`，`OperatorEntry::schema_` 是 `optional`）、单例用函数内静态规避初始化顺序问题、静态库要 `--whole-archive` 否则没被引用的注册 `.o` 被裁掉——这是 Java 里完全不存在的失效条件。宏做不了跨文件、读外部数据的生成，PyTorch 用 `torchgen` 从 `native_functions.yaml` 生成 C++。
+**结论**：`add_library` 的清单决定哪些文件进哪个库，`target_link_libraries` 决定库之间的依赖。命名空间只影响名字，不说明代码在哪个库里。
 
 **必记**：
 
-- `TORCH_CHECK` 是宏的两个理由：调用点捕获 `__FILE__`/`__LINE__`/`__func__`；`msg` 只在 `cond` 为假时才拼字符串。
-- 四种链接方式：直接链 `.o` 正常；打成静态库直接链——**无编译错误、无链接错误、注册表为空**；静态库 + `--whole-archive`（macOS `-force_load`）正常；动态库正常（加载时全部 `.init_array` 执行）。
-- 函数内静态单例 `static Registry& instance() { static Registry r; return r; }`——第一次调用时构造、线程安全，`Dispatcher::realSingleton()` 就是这样。
-- 跨库使用的类型必须导出：不只函数，还有异常类（`class C10_API Error`）、多态基类的 vtable/typeinfo；漏掉一个，Linux 可能链接错误、macOS 可能 `catch` 失效。
-- `native_functions.yaml` 16000 多行、2666 个 `- func:` 条目（v2.10.0）；一个 `bincount` 条目至少产出 `Functions.h`、`RegisterCPU.cpp`、`TensorBody.h` 等十几处代码；PyTorch 2600 多个算子，vLLM 百来个所以胶水手写。
-- 注册器构造函数只做登记：不初始化 CUDA、不读配置、不打日志。
+- 依赖只有一个方向：`_C` → `libtorch_python` → `libtorch`（空壳）→ `libtorch_cpu` → `libc10`。
+- 用了谁的函数就链接谁。传 Python 的 `torch.Tensor` 时要加 `libtorch_python`；不确定就用 `nm -DC` 查。
+- 头文件里用到的依赖写 `PUBLIC`，只在 `.cpp` 里用到的写 `PRIVATE`。
 
-**常见误解**："宏只是文本替换，能不用就不用"——`TORCH_CHECK` 与 `TORCH_LIBRARY` 做的事函数与模板做不到；"登记了就一定在"——静态库会把没被引用的目标文件整个扔掉，算子"消失"时要看链接命令而不是代码。
+**常见误解**：「`torch::Tensor` 在 `libtorch.so` 里」。它其实是 `at::Tensor`，在 `libtorch_cpu.so` 里；`libtorch.so` 里没有代码。
 
-### 6. 第六篇：并发、内存模型、TLS 与守卫
+→ [《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)
 
-原文：[第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-memory-model-tls-and-guards.html)
+### 4. 对象与所有权（上）
 
-**核心问题**：`with torch.no_grad():` 在 C++ 层做了什么？为什么它对其他线程不生效？
+**核心问题**：`at::Tensor y = x;` 之后，`y` 和 `x` 是什么关系？
 
-**结论**：`__enter__` 调 `torch._C._set_grad_enabled(False)` → `GradMode::set_enabled(false)`，改的是 `thread_local AutogradState autograd_state_tls` 里的 grad-mode 位；每个 autograd kernel 建图前读 `GradMode::is_enabled()`；`__exit__` 写回旧值。Python 的 `no_grad` 与 C++ 的 `NoGradGuard` 是同一个东西：保存旧值、设新值、退出时恢复。`thread_local` 是语言级存储类别，每线程一份、访问通常一条指令、新线程不继承创建者的值，所以主线程 `no_grad` 里启动的 worker 读到的是默认值 `True`；要跨线程生效必须显式传递——`at::ThreadLocalState` 打包 grad mode、dispatch key 集合、当前 stream 等，`ThreadLocalStateGuard` 在工作线程里恢复，`at::launch`、autograd 引擎、`torch.jit.fork` 都这样做，`at::parallel_for` 的工作线程则不传播。C++ 内存模型借鉴了 Java 内存模型的词汇，但每次原子操作可以单独指定六档 memory order 之一；`intrusive_ptr` 计数 +1 用 relaxed（对象已被持有，不需要发布或获取任何数据），−1 用 acq_rel（每次减都可能是最后一次，要同时扮演 release 与 acquire 才能安全析构）。守卫是 RAII 从"管资源"推广到"管上下文"：三步骨架，删掉拷贝与移动，可作为成员组合；`DeviceGuard` 用"虚接口 + 内联模板"两层在不依赖 CUDA 的 `libc10` 里切换 CUDA 设备。CUDA launch 不用锁，因为 runtime 线程安全、同一 stream 按入队顺序执行、"当前设备"与"当前 stream"都是 TLS。
+**结论**：两个对象，指向同一个 `TensorImpl`，数据共享。`=` 调用的是拷贝构造，做什么由类型定义：`Tensor` 只拷贝一个计数指针，`std::vector` 会复制全部元素。
 
 **必记**：
 
-- 六种 memory order；`relaxed` 只保证原子性，release 写与 acquire 读配对建立 happens-before；不确定就用默认 `seq_cst`。
-- v2.10.0 把强、弱计数合并成一个 64 位 `combined_refcount_`：低 32 位强引用、高 31 位弱引用、第 63 位 `kHasPyObject`；一条原子指令同时操作两个计数。
-- 守卫三步骨架：构造保存旧值并设新值、析构恢复；`= delete` 拷贝与移动；守卫必须是有名字的局部变量（`c10::InferenceMode();` 立刻析构等于没生效）。
-- `parallel_for` 并行的三个条件：元素数超过 `grain_size`、不在并行区域内、线程数大于 1；不能嵌套；多数 ATen 算子用 `GRAIN_SIZE` 32768；线程数优先级 `torch.set_num_threads()` > `MKL_NUM_THREADS` > `OMP_NUM_THREADS` > 核数（源码先读 OMP 再让 MKL 覆盖）。
-- `std::mutex` 不可重入（重入是 UB）；`condition_variable::wait` 一律带谓词、配 `unique_lock`；不在持锁时调用户回调（`ThreadPool::main_loop` 先 `unlock` 再执行任务）。
-- CUDA host 代码用 `c10::cuda::CUDAGuard`（模板实例化、去虚化）而不是 `c10::DeviceGuard`（多一次虚调用和注册表查找）；launch 后紧跟 `C10_CUDA_KERNEL_LAUNCH_CHECK()`。
+- 只读参数写 `const T&`；要改调用方的对象写 `T&`；要自己留一份就写 `T`，再 `std::move` 进去。
+- `std::move` 不移动任何东西，只是标明「可以拿走」。
+- 返回局部变量直接写 `return out;`，加 `std::move` 反而多一次移动。
+- 引用不延长对象的寿命：容器扩容、函数返回之后，旧的引用就悬垂了。
+- 类里管着资源又没写拷贝，默认的拷贝会让两个对象释放同一块内存。
 
-**常见误解**："C++ `volatile` 像 Java 一样提供可见性与顺序"——它与线程无关，同步用 `std::atomic`；"守卫对象可以传给别的线程去析构"——它恢复的是构造线程的状态，PyTorch 通过删除移动构造从根本上杜绝这条路。
+**常见误解**：「参数是 `const Tensor&`，函数就不会改数据」。`const` 只保护里面的指针不换对象，数据照样能改。
 
-### 7. 第七篇：与 Python 之间——pybind11、Python C API 与 ABI
+→ [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)
 
-原文：[第七篇：与 Python 之间](/cpp-pybind11-python-c-api-and-abi.html)
+### 5. 对象与所有权（下）
 
-**核心问题**：一个 `at::Tensor` 从 Python 传到 C++ 又返回 Python，经过了几次类型转换、几次引用计数变化？中间 GIL 状态是什么？
+**核心问题**：一个 `Tensor` 的数据，在哪一行代码被真正释放？
 
-**结论**：`PyObject_HEAD` 是每个 Python 对象开头的引用计数与类型指针，`THPVariable` 以它为前缀、后面跟一个 `at::Tensor cdata`——"嵌"就是内存布局上的前缀兼容。引用分 new/borrowed/stolen 三种约定，`THPVariable_Wrap` 返回新引用，`THPVariable_Unpack` 返回借用。GIL 保护的是解释器状态而非 C++ 内存：`gil_scoped_release` 是 `PyEval_SaveThread/RestoreThread` 的 RAII，进 kernel 前释放、参数转换必须在此之前，释放后不能碰任何 `PyObject`（包括让 `py::object` 析构），但可以随便用已取出的 C++ 值。PyTorch 两条绑定路线并存：普通类型走 pybind11，`Tensor` 用手写 C API，因为需要透明子类化、双向持有与同一性（`pyobj_slot`）、GC 集成、`PythonArgParser` 的性能；双向持有靠 `kHasPyObject` 位加"C++ 计数 1 → 2 时 `Py_INCREF`、2 → 1 时 `Py_DECREF`"，环靠 `tp_traverse` 报告给 CPython GC。以 `torch.ops.myops.op(t)` 为例：输入 3 次转换（`PyObject*` → `at::Tensor` → `IValue` → `const at::Tensor&`），输出 2 次（`Tensor` → `IValue` → `PyObject*`），全是句柄级操作；C++ 计数 1 → 2 → 1，Python 计数经钩子 +1/−1；GIL 在参数与结果转换时持有、kernel 执行时释放、出栈时 `decref_pyobject` 在无 GIL 区间短暂拿回。进计算图的算子必须走 `TORCH_LIBRARY`（可 trace、可注册 Meta/Autograd、不依赖 `libtorch_python`），vLLM 全部如此。ABI 有三层：CPython、C++ 标准库、PyTorch 自身，每一层都能让 `import` 失败。
-
-**必记**：
-
-- 一次往返：输入 3 次、输出 2 次类型转换；C++ 计数 1 → 2 → 1；一次 `Py_INCREF` 一次 `Py_DECREF`；没有一步拷贝数据；原生 `torch.add` 不经 `IValue`，少两次转换。
-- 三条 GIL 规则：进 kernel 前 `gil_scoped_release`；作用域内不声明 `py::object`、不调 C API；C++ 线程回调 Python 先 `Py_IsInitialized()` 再 `gil_scoped_acquire`。
-- `_GLIBCXX_USE_CXX11_ABI`：2.6 部分 wheel 切到 `=1`（同时切 manylinux_2_28）、2.7 起所有 Linux wheel 与 libtorch 都是 `=1`、v2.10.0 开关已不存在（`torch._C._GLIBCXX_USE_CXX11_ABI` 恒 `True`，`cpp_extension.py` 不再传 `-D`）——在 v2.10.0 上 `__cxx11` 类的 undefined symbol 只在你自己显式加了 `=0` 时出现。
-- `cpp_extension.py` 自动处理头文件、链接库、`-std=c++17`、`TORCH_EXTENSION_NAME`，检查编译器种类、GCC ≥ 5、CUDA 与 host 编译器区间；不检查也检查不了"PyTorch 版本一致"；`TORCH_DONT_CHECK_COMPILER_ABI=1` 是关警告不是修问题。
-- `undefined symbol` 三步：`c++filt`，看符号在不在目标库（`nm -D`）、参数里有没有 `__cxx11`、函数在这个 PyTorch 版本里是否存在；`GLIBCXX_3.4.x not found` 是运行时 `libstdc++.so.6` 太旧。
-- 需要 `abi3` 就不能用 `libtorch_python.so`，也就不能用 pybind11 里的 PyTorch caster，只能走 `TORCH_LIBRARY`。
-
-**常见误解**："放掉 GIL 就不能碰任何东西"——不能碰的是 `PyObject`，`self` 那个 `at::Tensor` 是 C++ 对象，只要有人持有它的计数就活着；"PyTorch 全用 pybind11"——`Tensor` 用手写 C API，两者在同一个文件里并存。
-
-### 8. 第八篇：构建、调试与测试工具链
-
-原文：[第八篇：构建、调试与测试工具链](/cpp-build-debug-and-test-toolchain.html)
-
-**核心问题**：一个 C++ 改动，从写完到确认正确、没有内存错误、不会在别的编译器上炸，需要跑哪些东西？
-
-**结论**："确认正确"靠 Debug 构建加 gtest/pytest——Debug 构建让 gdb/lldb 看到真实变量，gtest 测语言层面的契约，pytest 测能从 Python 观察到的行为；"没有内存错误"靠 ASan+UBSan 构建再跑一遍测试——越界与 use-after-free 默认什么都不发生，只有插桩构建能把它们变成带三张栈（访问、释放、分配）的确定报告，改了并发代码再加 TSan；"不会在别的编译器上炸"靠 CI 矩阵——gcc 与 clang 各编一遍、x86 与 aarch64 各跑一遍，不靠推理靠矩阵。CMake 描述目标与属性，`PUBLIC`/`PRIVATE`/`INTERFACE` 决定传递，`find_package(Torch)` 给的 `torch` 目标一行带来头文件、库与 `-std=c++17`；PyTorch 全量构建慢在翻译单元多且每个展开几十万行、`.cu` 编译约为 `.cpp` 十倍，日常靠 Ninja、ccache、`USE_CUDA=0`、`USE_CUSTOM_DEBINFO` 把增量控制在分钟级。`-O2` 下变量被优化掉、帧被内联，`<optimized out>` 不是调试器的错。CI 在 ASan 构建下先用 `_crash_if_csrc_asan(3)` 这类函数故意让进程崩、确认崩了再跑测试，是对检测工具本身的自检。版本矩阵三个轴——C++ 标准、主机编译器、CUDA——加上[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)里的标准库 ABI 第四轴，没有 `--release` 这样的开关能屏蔽差异。
+**结论**：在最后一个能找到它的句柄析构的那一行。`TensorImpl` 计数归零，放掉 `StorageImpl`；`StorageImpl` 计数归零，`DataPtr` 调用分配时填进去的删除器。
 
 **必记**：
 
-- 八步清单：clangd 无红线 → clang-format → Debug 构建 `-Wall -Wextra` 无新警告 → 相关 gtest/pytest → clang-tidy → 改了内存代码跑 ASan+UBSan → 改了并发代码跑 TSan → CI（gcc 11 + clang 12/18 + aarch64 + CUDA）。1–4 每次做，5 提交前，6、7 按改动性质，8 由 CI 承担。
-- `-O0` 比 `-O2` 慢 3–10 倍是常态；`-g` 对运行速度无影响。
-- Sanitizer 开销：ASan 约 2× 时间、2–3× 内存；UBSan 很小、可与 ASan 同开；TSan 5–15× 时间、5–10× 内存、与 ASan 互斥；只检查插了桩的代码；嵌入 Python 一律 `detect_leaks=0`。
-- 32 核机器 CPU-only Debug 干净构建二三十分钟；改一个 `.cpp` 到 `import torch` 一两分钟（瓶颈是链接）；改 `TensorImpl.h` 回到十几分钟；ccache 对头文件改动命中率接近 0。
-- 版本矩阵：C++17、GCC ≥ 9.3、CUDA ≥ 12.0；`CUDA_GCC_VERSIONS` 里 CUDA 11.7 支持 gcc 6 到 gcc 11（上界 12 不含），表只维护到 11.7，12.x 只警告放行。
-- `c10/test/util/intrusive_ptr_test.cpp` 3500 多行、325 个 `TEST`；`TORCH_SHOW_CPP_STACKTRACES=1` 是最便宜的诊断；头文件路径用 `PUBLIC`、编译选项用 `PRIVATE`。
+- `Tensor` 8 字节；`shared_ptr` 16 字节，另有一个控制块。4 亿个活着的 tensor，每多 8 字节就多占 3.2 GB。
+- 拷贝句柄动的是 `TensorImpl` 的计数；建 view 新建一个 `TensorImpl`，动的是 `StorageImpl` 的计数。
+- 显存没降，依次问：还有句柄吗，计算图保存了吗，还有 view 吗，是不是在缓存池里。
+- 默认用 `unique_ptr`，确实有多个所有者才计数；互相引用时，一边改成弱引用。
 
-**常见误解**："越界写会崩"——它是未定义行为，多数情况下落在填充或邻居对象上程序继续跑，只有 ASan 的红区与影子内存能把它变成确定报告；"Release 也能调试"——在 `-O2` 构建里调试是在读汇编，先 `DEBUG=1` 或 `USE_CUSTOM_DEBINFO` 再打断点。
+**常见误解**：「`del x` 之后显存马上还给系统」。CUDA 的删除器把它还给 PyTorch 的缓存池，`nvidia-smi` 的数字可以不变。
+
+→ [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)
+
+### 6. 模板与泛型编程
+
+**核心问题**：`scalar_t` 是哪一行定义的？`AT_DISPATCH` 里的 lambda 被编译了几次？
+
+**结论**：宏展开成 `switch`，每个 `case` 里有一行 `using scalar_t = …`，再把 lambda 的文本贴一份。列了几种 dtype 就编译几份，运行时只做一次选择。
+
+**必记**：
+
+- `AT_DISPATCH_FLOATING_TYPES` 是 `double` 和 `float` 两份；要半精度，用带 `HALF` 或 `AND2` 的版本。
+- 模板参数必须在编译时确定，运行时的值要先用 `switch` 或 `if` 分到有限的几种。
+- `data_ptr<T>()` 的 `T` 推导不出来，必须写明；和 dtype 不一致会在运行时报错。
+- 当场用完的 lambda 写 `[&]`；会晚于当前函数运行的，按值捕获。
+- `IntArrayRef` 只当参数用，要保存就 `.vec()`。
+
+**常见误解**：「`TORCH_CHECK(x.is_floating_point())` 通过了，`AT_DISPATCH_FLOATING_TYPES` 就一定能处理」。`float16` 也是浮点，但没有对应的 `case`，会走到报错的分支。
+
+→ [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)
+
+### 7. 多态（上）
+
+**核心问题**：同一行调用，怎样跑到不同的代码？几种写法各要付出什么？
+
+**结论**：要么把函数地址存起来、运行时取出再跳转，要么在编译时就选好。前者灵活，每次调用有一点代价；后者能内联，但不能放进同一个容器。
+
+**必记**：
+
+- 虚函数：每个对象多 8 字节，指向类的函数表；基类的析构函数要写成虚的。
+- 函数指针 8 字节，不能带数据；`function_ref` 16 字节，只借用；`std::function` 32 或 48 字节，拥有一份。
+- 选的顺序：内层循环用模板参数；当场调用用 `function_ref`；要存起来用 `std::function`；希望别人扩展一组函数，用虚函数。
+- `at::Tensor` 没有虚函数，会变的行为放在 `TensorImpl` 里。
+
+**常见误解**：「把子类对象放进 `std::vector<Base>`，调用时会跑到子类的函数」。放进去时子类的部分就被切掉了，要放指针。
+
+→ [《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)
+
+### 8. 多态（下）
+
+**核心问题**：几千个签名各不相同的算子，怎样放进同一张表，又怎样正确地调出来？
+
+**结论**：存的时候擦掉签名，只留地址，所有 kernel 都成了同一种类型 `KernelFunction`。调用方知道签名，就把地址转回去直接调；不知道签名，就把参数装进 `IValue`、压进 `Stack`，由注册时生成的包装函数取出来。
+
+**必记**：
+
+- 选 kernel：合并所有参数的分发键，取优先级最高的一个，作为下标查这个算子的 `dispatchTable_`。
+- `IValue` 固定 16 字节，一个标签加一个值；装不下的放在堆上，里面存指针。
+- 普通 tensor 先进 Autograd 的 kernel，再查一次表，才到 CPU 或 CUDA 的实现。
+
+**常见误解**：「Dispatcher 靠虚函数选实现」。成员模板不能是虚函数，签名又各不相同，所以它存的是函数地址，查表只是一次数组下标。
+
+→ [《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)
+
+### 9. 宏与静态注册（上）
+
+**核心问题**：一个宏展开后到底是什么？`TORCH_CHECK` 为什么必须是宏？
+
+**结论**：宏是编译之前替换进来的一段文字。`TORCH_CHECK` 展开成一个 `if`，这样才能做到三件事：检查通过时不拼消息，拿到调用处的文件和行号，拿到条件的原文。
+
+**必记**：
+
+- `#x` 变成字符串，`a##b` 拼成一个名字；参数要先展开，就写两层。
+- `#ifdef` 去掉的那一段，编译器看不到，里面有错也不会报。
+- 一张表展开几遍（X-macro），能让枚举、`switch` 等几处始终一致。
+- 除了这几种用途，用函数、模板和 `constexpr`。
+- 从 Python 看不出是哪个 C++ 文件报的错时，设 `TORCH_SHOW_CPP_STACKTRACES=1`。
+
+**常见误解**：「在 CPU 上编译通过，`.cu` 也没问题」。`#ifdef __CUDACC__` 里的代码，只有用 `nvcc` 编译时才看得到。
+
+→ [《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)
+
+### 10. 宏与静态注册（下）
+
+**核心问题**：`TORCH_LIBRARY` 块没有人调用，为什么会执行？什么时候会失效？
+
+**结论**：宏把花括号变成一个函数，再定义一个全局变量，变量的构造函数调用它。放在 `.so` 里，加载时就会运行。放进静态库又没有人引用时，链接器会把它丢掉；依赖别的文件里的全局变量时，会因为初始化先后不定而出错。
+
+**必记**：
+
+- 四种链接方式：直接链 `.o`、动态库、静态库加 `--whole-archive` 都能注册；只有直接链静态库是 0 个算子。
+- 算子不见了，依次查：库加载了吗（`torch.ops.loaded_libraries`），库里有没有注册代码（`nm -C` 搜 `TORCH_LIBRARY`），引用的符号和依赖的库对不对。
+- 要共用的全局对象，写成函数里的 `static`，第一次用到时再构造。
+- 内置算子写在 `native_functions.yaml` 里，2585 个条目，注册代码由 `torchgen` 生成。
+
+**常见误解**：「编译、链接都没报错，算子就一定注册上了」。注册代码可能根本没有链接进去，而链接器不会提示。
+
+→ [《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)
+
+### 11. 并发（上）
+
+**核心问题**：怎样让几个线程一起干活？共用一份数据时，什么时候用锁，什么时候用 `std::atomic`？
+
+**结论**：`std::thread` 启动，`join()` 等它结束。几个数据要一起变，或者是容器，用 `std::mutex`；只有一个数，每次修改都是一个操作，用 `std::atomic`。要等别的线程，用条件变量或 `future`。
+
+**必记**：
+
+- 每一处访问都要加锁，只在写的时候加不够。
+- 持有锁时，不调用别人传进来的函数，不去等另一把锁。
+- `cv.wait` 一定要带条件，醒来不等于条件成立。
+- 引用计数加一用 `relaxed`，只要数得准；减一用 `acq_rel`，因为最后一个要负责 `delete`。
+- 拿不准内存序就不写参数，默认的最严格。
+
+**常见误解**：「每个操作都是原子的，合起来就是安全的」。先检查再写入是两步，中间别的线程可以插进来。
+
+→ [《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)
+
+### 12. 并发（下）
+
+**核心问题**：`torch.no_grad()` 为什么不影响别的线程？算子怎样用几个线程一起算，还不用加锁？
+
+**结论**：梯度开关是 `thread_local` 变量，每个线程有自己的一份，新线程从初始值 `true` 开始。算子把循环切成几段，每个线程只写自己的那一段；GPU 任务排进 stream，由 CUDA 保证入队安全。
+
+**必记**：
+
+- 守卫：构造时记下旧值再改，析构时写回旧值；要起名字，不能拷贝。
+- `at::launch` 和反向传播会把线程状态带过去，`at::parallel_for` 不会，循环体里只做算术。
+- 不超过 `grain_size` 就不并行，默认的 `GRAIN_SIZE` 是 32768。
+- 线程数：`set_num_threads` 优先，其次 `MKL_NUM_THREADS`，再次 `OMP_NUM_THREADS`，最后是物理核数。
+
+**常见误解**：「两个线程各自提交 GPU 任务，就会同时执行」。默认用的是同一条 stream，仍然一个接一个。
+
+→ [《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)
+
+### 13. 与 Python 之间（上）
+
+**核心问题**：一个 `Tensor` 从 Python 进到 C++ 再回来，经过几次转换，引用计数怎样变化，GIL 是什么状态？
+
+**结论**：进去 3 次转换，出来 2 次，每次只动指针，不拷贝数据。输入的 C++ 计数 1 → 2 → 1，Python 计数跟着加一次、减一次。GIL 在转换时持有，跑算子时释放。
+
+**必记**：
+
+- 拿到 `PyObject*`，先查清是新引用还是借用，马上包成 `py::object`，由析构函数去减。
+- 先把参数全部转成 C++ 类型，再释放 GIL；释放后不能拷贝、析构任何 `py::object`。
+- C++ 线程要调 Python，先 `gil_scoped_acquire`；先获取 GIL，再获取 C++ 的锁。
+- C++ 异常不能飞进解释器：pybind11 会接住，手写的 C API 要用 `HANDLE_TH_ERRORS`。
+
+**常见误解**：「释放 GIL 之后，参数里的 `at::Tensor` 也不能用」。它是 C++ 对象，GIL 管不着。
+
+→ [《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)
+
+### 14. 与 Python 之间（下）
+
+**核心问题**：编译通过了，为什么 `import` 时才报 `undefined symbol`？怎样避免？
+
+**结论**：链接动态库时允许留下没找到的符号，到加载时才按名字去找。名字里编进了参数类型，版本或编译选项不同就可能对不上。要么编译和运行用同一个 PyTorch 版本，要么改用只依赖 C 函数的 libtorch stable ABI。
+
+**必记**：
+
+- 要对上三层：Python（`cp312`、`abi3`）、C++ 标准库（`__cxx11`、`GLIBCXX_3.4.x`）、PyTorch。
+- 先用 `c++filt` 还原符号，再去库里看同名的函数差在哪里。
+- `GLIBCXX_3.4.x not found` 和 PyTorch 无关，是运行时的 libstdc++ 太旧。
+- 用 `TORCH_LIBRARY` 注册的算子可以编成 abi3，不挑 Python 的小版本；pybind11 不行。
+
+**常见误解**：「能加载就说明版本配上了」。结构体的布局变了、函数名没变时，不会报错，只会读到错误的数据。
+
+→ [《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)
+
+### 15. 工具链（上）
+
+**核心问题**：一个 C++ 工程，怎样编得对，改一点又不用全部重来？
+
+**结论**：编得对靠三件事：`find_package` 找到依赖，按用途选构建类型，标准、编译器、CUDA 三个版本配套。不用全部重来靠两件事：Ninja 按时间挑出要重编的文件，ccache 按内容取回编过的结果。
+
+**必记**：
+
+- PyTorch v2.14.0 要求 C++20、GCC 11.3 或 Clang 16 以上、CUDA 12.6 以上。
+- 调试用 `-O0 -g`；线上想看到行号又不损失速度，用 `RelWithDebInfo`。
+- 同一个循环，`-O0` 774 ms，`-O2` 135 ms，`-O3` 39 ms：测性能不能用 Debug 版。
+- 给别人用的程序不写 `-march=native`；自己的警告选项写 `PRIVATE`。
+- 开关不生效、换过环境，删掉构建目录重新配置。
+
+**常见误解**：「加了 `-g` 程序会变慢」。`-g` 只让文件变大，变慢的是 `-O0`。
+
+→ [《工具链（上）》](/cpp-toolchain-part-1-build.html)
+
+### 16. 工具链（中）
+
+**核心问题**：程序崩了，或者结果不对，怎样找到出错的那一行？
+
+**结论**：崩了，用 gdb 或 core dump 拿到栈，从里往外找第一个自己写的函数。没崩但结果不对，用 ASan 和 UBSan 重编一份，让错误当场报告；怀疑多线程就用 TSan。
+
+**必记**：
+
+- 退出码 139 是段错误：128 + 11。
+- use-after-free 的报告有三张栈：在哪里访问，在哪里释放，在哪里分配。
+- `<optimized out>` 表示变量此刻没有存放的位置，不是缺少调试信息。
+- ASan 约 2 倍时间；TSan 5–15 倍时间，不能和 ASan 一起开。
+- TSan 认识原子操作，`relaxed` 的计数不会误报；它报了，先当成真的错误查。
+
+**常见误解**：「越界一定会崩」。越界一个字节通常还在自己的页里，操作系统看不出问题，结果悄悄算错。
+
+→ [《工具链（中）》](/cpp-toolchain-part-2-debugging-and-sanitizers.html)
+
+### 17. 工具链（下）
+
+**核心问题**：修好的错误，怎样保证以后不再出现？
+
+**结论**：写成测试，并把实现改错一次，确认测试真的会失败；不用运行就能发现的，交给 clang-tidy；然后放进 CI，每次改动都重跑。
+
+**必记**：
+
+- 从 Python 能看到的行为写 Python 测试；看不到的，例如何时析构、计数怎样变，写 gtest。
+- 后面的语句依赖前面的结果，用 `ASSERT`；其余用 `EXPECT`。
+- 一个改动按成本从低到高：clangd → clang-format → Debug 编译 → 测试 → clang-tidy → ASan + UBSan → TSan → CI。
+
+**常见误解**：「测试全过，就没有内存错误」。越界和 use-after-free 默认不影响结果，要用 ASan 编一份再跑同样的测试。
+
+→ [《工具链（下）》](/cpp-toolchain-part-3-tests-and-static-analysis.html)
 
 ## 三、贯穿全系列的几条线
 
-### 1. 引用计数：一个数字穿过五篇
+### 1. 一个 `Tensor`，九篇都在讲它
 
-[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)建立起 `intrusive_ptr`：计数放进对象、8 字节句柄、`release`/`reclaim` 可与裸指针互转；`at::Tensor y = x;` 就是这个计数从 1 变 2。[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)的 `KernelFunction` 里 `functor_` 是一个 `intrusive_ptr<OperatorKernel>`，`OperatorKernel` 继承 `intrusive_ptr_target` 并只有一个虚析构——同一套所有权语义被用来持有类型擦除后的 kernel。
+十七篇里出现次数最多的是这几个对象。同一张图，每一部分由不同的篇讲：
 
-[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)给这个计数加上并发语义：+1 用 relaxed、−1 用 acq_rel，v2.10.0 把强、弱计数合并进一个 64 位字段，低 32 位强、高 31 位弱、第 63 位标记是否有 Python 包装对象。[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)解释这一位的用途：C++ 计数在 1 与 2 之间变化时联动一次 `Py_INCREF`/`Py_DECREF`，让 Python 与 C++ 的两套计数互相托住；一次 `torch.ops` 调用里 C++ 计数 1 → 2 → 1 的每一步都对应[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里的一次拷贝或析构。
+![x、y 两个句柄指向同一个 TensorImpl，再到 StorageImpl 和数据；每一部分下面标出由哪几篇讲](/img/in-post/cpp-for-ai-infra-series-recap-and-self-test-object-chain.svg)
 
-[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)给它验证与观察的手段：`intrusive_ptr_test.cpp` 的 325 个测试全部是"计数何时变、对象何时死"这类语言层面的契约；ASan 报告的三张栈里，释放栈就是[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的析构链 `~TensorImpl` → `~StorageImpl` → `free` 一层不差地展开；TSan 在这个计数上的报告通常是 relaxed 原子操作的假阳性。
+读到一段操作 `Tensor` 的代码，先在图上找到它动的是哪一格，就知道该回到哪一篇。
 
-### 2. RAII：从资源到上下文到 GIL
+其中引用计数走得最远：
 
-[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的 RAII 讲的是资源——`unique_ptr`、`DataPtr` 的删除器、显存在最后一个句柄析构那条语句里同步释放；比 `try-with-resources` 强在可以作为成员、被移动、放进容器。[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)借它替代 Java 的 `finally`：异常没有 checked/unchecked 之分、不能穿 C 边界，清理全靠析构。
+1. [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)里，它决定数据何时释放。
+2. [《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)里，它要能被几个线程同时加减，所以是 `std::atomic`，加用 `relaxed`，减用 `acq_rel`。
+3. [《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)里，它和 Python 的计数联动：C++ 计数从 1 变 2，替 Python 对象加一；从 2 变 1，再减回去。
+4. [《工具链（中）》](/cpp-toolchain-part-2-debugging-and-sanitizers.html)和[《工具链（下）》](/cpp-toolchain-part-3-tests-and-static-analysis.html)里，它出错时表现为 use-after-free，由 ASan 报告；PyTorch 用 325 个 gtest 守着它。
 
-[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)把 RAII 推广到"上下文"：`NoGradGuard`、`InferenceMode`、`DeviceGuard`、`CUDAStreamGuard`、`ThreadLocalStateGuard`、`lock_guard` 全是同一个三步骨架——保存旧值、设新值、析构恢复——并且删掉拷贝与移动、要求有名字的局部变量，因为守卫必须与作用域一一对应、不能跨线程。[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)在另一个运行时上再用一次：`py::object` 是 `Py_INCREF`/`Py_DECREF` 的 RAII 化，`gil_scoped_release`/`gil_scoped_acquire` 是 `PyEval_SaveThread`/`RestoreThread` 的守卫。
+### 2. 进入时做，离开时恢复
 
-[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)的 lambda 捕获与 RAII 是一体两面：`[&]` 引用捕获不延长寿命，所以只有在 lambda 被同步调用完（`AT_DISPATCH` 的 IIFE、`parallel_for` 返回前 join）时才安全；要异步就按值捕获一个 8 字节的 `Tensor` 句柄，让所有权跟着闭包走。
+同一种写法出现在五篇里，都是在构造函数里做一件事，在析构函数里撤销：
 
-### 3. 编译期与运行期的分派：dtype、device、注册
+| 在哪一篇 | 类 | 构造时 | 析构时 |
+|---|---|---|---|
+| [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html) | `unique_ptr`、`DataPtr` | 接管内存 | 归还内存 |
+| [《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html) | `std::lock_guard` | 加锁 | 解锁 |
+| [《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html) | `NoGradGuard`、`DeviceGuard` | 记下旧值，设成新值 | 写回旧值 |
+| [《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html) | `py::object` | 接管一个 Python 引用 | 计数减一 |
+| [《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html) | `gil_scoped_release` | 释放 GIL | 重新获取 GIL |
 
-[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)解决"按 dtype 选 kernel"：`dtype` 是运行期值，kernel 需要编译期类型，`AT_DISPATCH` 用一个 `switch` 把有限个运行期值映射到有限个编译期实例——每个 `case` 一份闭包、一份 `parallel_for`、一份向量化循环。[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)解决"按 device 选 kernel"：这必须是运行期的事，PyTorch 没有用虚函数，而是把任意签名的 kernel 用 `KernelFunction` 擦成两个函数指针（另有带 `SymInt` 的一个）加一个基类指针，`OperatorEntry` 按 `DispatchKey` 一次数组下标查到它。
+Table: 用构造和析构成对做事的类
 
-[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)解释这张表是怎么填的：`TORCH_LIBRARY_IMPL(myops, CPU, m)` 展开成静态对象，`dlopen` 时其构造函数把 `KernelFunction` 塞进 `OperatorEntry` 对应 key 的槽位；`torchgen` 从 2666 个 yaml 条目生成 `RegisterCPU.cpp` 等十几处样板，对原生算子做同样的事。[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)则是这张表的 Python 入口：`torch.ops.myops.op(t)` 把参数装进 `IValue` 走 boxed 路径，这正是[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)里"通用层写一次"的用途。
+它代替了 Java 的 `finally`：中途 `return` 或者抛异常，析构函数照样运行。共同的纪律也只有两条：要起名字，不然当场就析构；不要拷贝，不然会恢复两次。
 
-三段合起来是一条完整的路：Python 值 → `IValue`（运行期、类型擦除）→ `KernelFunction`（运行期、按 device）→ `AT_DISPATCH`（运行期到编译期的桥）→ `scalar_t` 专用循环（编译期）。每一段的"份数"都是代价：dtype 集合越大二进制越大，`case` 之外用 `data_ptr<T>()` 就要在运行期检查。
+### 3. 什么时候决定跑哪一份代码
 
-### 4. 符号、链接与 ABI：为什么"在开发机上能跑"不成立
+从 Python 调用一次算子，要做几次选择，每次用的办法不同：
 
-[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)给出全部基本概念：翻译单元、ODR、四种链接属性、name mangling、`-fvisibility=hidden` 与 `C10_API`、`.a` 的链接期裁剪与 `.so` 的 `DT_NEEDED`、RUNPATH 与 `$ORIGIN`。[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)把它们用在静态注册的失效条件上：静态库丢弃没被引用的 `.o` 让注册消失，`--whole-archive` 是解药；跨 `.so` 的 `catch (const c10::Error&)` 要求 typeinfo 同一份，所以异常类必须 `C10_API` 导出。
+| 选什么 | 什么时候知道 | 用什么 | 在哪一篇 |
+|---|---|---|---|
+| CPU 还是 CUDA，要不要先过 Autograd | 运行时，看参数 | 分发键当下标，查函数地址 | [《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html) |
+| 当前线程关没关梯度 | 运行时，看线程 | `thread_local` 变量 | [《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html) |
+| `float` 还是 `double` | 运行时，但代码要提前编好 | `switch` 到编译好的几份 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html) |
+| 每个元素做什么运算 | 编译时 | 模板参数，直接展开 | [《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html) |
 
-[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)把符号问题推进到 ABI：`__cxx11` inline namespace 让 `std::string` 在两种 ABI 下 mangled 名不同，`GLIBCXX_3.4.x` 符号版本让新编译器编的库在旧运行时上找不到，CPython 的 `PyObject` 布局公开可解引用所以扩展对解释器版本敏感——三层 ABI 每一层都能让 `import` 失败，而 `cpp_extension.py` 只能检查其中一部分。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)给它工程化的兜底：`TORCH_USE_RTLD_GLOBAL=1` 让 UBSan 的 vptr 检查不因跨库重复 typeinfo 误报（[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)里的 `RTLD_LOCAL` 在这里露面），`detect_odr_violation=1` 抓同一符号在两个 `.so` 里的不同定义，版本矩阵与 Docker 镜像把编译器、CUDA、标准库 ABI 三个轴钉死。
+Table: 一次算子调用里的几次选择
 
-### 5. 错误从抛出到 Python：一条穿过六篇的路
+越靠外，调用次数越少，用灵活的办法；越靠内，次数越多，提前在编译时选好。这张表里的函数地址，是[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)讲的注册代码在加载时填进去的。
 
-[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲 `TORCH_CHECK` 为什么必须是宏：在调用点捕获 `__FILE__`/`__LINE__` 与条件文本，`msg` 惰性求值。[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)讲它抛的是什么：`c10::Error : std::exception`，子类 `IndexError`/`ValueError`/`TypeError`/`NotImplementedError` 决定跨到 Python 后的异常类型；异常不能穿过 C 边界、析构函数、`noexcept` 函数。
+### 4. 名字对不上，会在哪里出错
 
-[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲边界上怎么翻译：pybind11 的调用桩自动 `catch` 并按注册的翻译器设置 Python 异常；C API 风格的 `THPVariable_xxx` 用 `HANDLE_TH_ERRORS`/`END_HANDLE_TH_ERRORS` 手工 `catch`、`PyErr_SetString`、`return nullptr`。[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)与[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)给出它跨库成立的前提：`class C10_API Error` 导出 typeinfo，否则 `-fvisibility=hidden` 下两个 `.so` 各有一份 typeinfo，`catch` 匹配失败直接 `terminate`。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)给出观察它的工具：`TORCH_SHOW_CPP_STACKTRACES=1` 让 `c10::Error` 附上 C++ 栈，`.clang-tidy` 的 `hicpp-exception-baseclass` 保证凡 `throw` 出去的都派生自 `std::exception`。[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)也在这条路上：`AT_DISPATCH` 的 `default` 分支抛的 `NotImplementedError`、`data_ptr<T>()` 类型不匹配抛的 `TORCH_CHECK` 错误，都沿这条路到达 Python。
+在一台机器上能跑，换一台就不行，多半是名字或布局没对上。四篇各讲了一段：
 
-| 概念 | 出现的篇 | 各篇与它的关系 |
+1. **名字从哪来**：[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)。编译器把函数名和参数类型编成一个符号。
+2. **符号在哪个库**：[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)。看 CMake 的清单，不看命名空间。
+3. **不需要名字也会丢**：[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)。静态库里没有人引用的文件，链接器不要。
+4. **换了版本，名字变了**：[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)。参数类型变了，符号就变了；布局变了而名字没变，连报错都没有。
+
+排查用的工具一共就几个：`nm -C` 看有没有这个符号，`c++filt` 还原名字，`ldd` 看加载了哪个库，`readelf -d` 看它需要什么。
+
+### 5. 一个错误怎样从 C++ 走到 Python
+
+用户在 Python 里看到一句 `RuntimeError: expected 1-D, got 2`，背后经过四步：
+
+1. `TORCH_CHECK` 的条件不成立，拼好消息，记下文件和行号，抛出 `c10::Error`。见[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)。
+2. 异常一层层离开函数，途中的局部变量逐个析构：锁释放，GIL 重新获取，临时的 `Tensor` 释放。见[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)、[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)。
+3. 到了边界，由 pybind11 或 `HANDLE_TH_ERRORS` 接住，翻译成对应的 Python 异常。见[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)。
+4. 要看 C++ 那边的位置，设 `TORCH_SHOW_CPP_STACKTRACES=1`。见[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)、[《工具链（中）》](/cpp-toolchain-part-2-debugging-and-sanitizers.html)。
+
+中间有一处容易断：异常跨过两个 `.so` 时，要靠类的类型信息来匹配，所以 `c10::Error` 必须导出。见[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)。
+
+### 6. mini-c10 怎样一步步长大
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+%% 图：mini-c10 十二步各加了什么，加完能做什么
+flowchart LR
+    subgraph A["一个能用的 Tensor"]
+        direction TB
+        A1["<b>03 第一个库</b><br/>能链接"]
+        A2["<b>05 Tensor</b><br/>会计数，会释放"]
+        A3["<b>06 add、mul</b><br/>每种 dtype 一份"]
+        A1 --> A2 --> A3
+    end
+    subgraph B["一个能扩展的系统"]
+        direction TB
+        B1["<b>08 Dispatcher</b><br/>按设备选实现"]
+        B2["<b>09 MINI_CHECK</b><br/>报错带位置"]
+        B3["<b>10 自动注册</b><br/>main 之前填好表"]
+        B1 --> B2 --> B3
+    end
+    subgraph C["能多线程，能从 Python 用"]
+        direction TB
+        C1["<b>11 原子计数</b><br/>8 个线程不丢"]
+        C2["<b>12 GradMode、parallel_for</b><br/>各线程一份状态"]
+        C3["<b>13 Python 模块</b><br/>从 Python 调 add"]
+        C1 --> C2 --> C3
+    end
+    subgraph D["能放心地改"]
+        direction TB
+        D1["<b>15 完整的 CMake</b>"]
+        D2["<b>16 sanitizer</b><br/>找到 use-after-free"]
+        D3["<b>17 测试</b><br/>两组 gtest"]
+        D1 --> D2 --> D3
+    end
+    A --> B --> C --> D
+```
+
+前三步写的 `Tensor`、`StorageImpl`、`intrusive_ptr`，到最后一步仍在用，只是计数换成了原子的。复习某一篇时，把对应的那一步和前一步比较一下（`diff -r`），改动就是那一篇的内容。
+
+### 7. 回到 `scale_shift_cpu`
+
+总纲开头的 14 行，现在可以逐行回答：
+
+```cpp title="scale_shift_cpu"
+at::Tensor scale_shift_cpu(const at::Tensor& x, double alpha, double beta) {
+  TORCH_CHECK(x.is_floating_point(), "expected floating point tensor");
+  auto x_c = x.contiguous();
+  auto out = at::empty_like(x_c);
+  AT_DISPATCH_FLOATING_TYPES(x_c.scalar_type(), "scale_shift_cpu", [&] {
+    const scalar_t* in = x_c.data_ptr<scalar_t>();
+    scalar_t* o = out.data_ptr<scalar_t>();
+    at::parallel_for(0, x_c.numel(), 4096, [&](int64_t begin, int64_t end) {
+      for (int64_t i = begin; i < end; ++i)
+        o[i] = static_cast<scalar_t>(alpha) * in[i] + static_cast<scalar_t>(beta);
+    });
+  });
+  return out;
+}
+```
+
+| 哪一行 | 为什么这样写 | 出处 |
 |---|---|---|
-| `intrusive_ptr` 引用计数 | [《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)、[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)、[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《值、引用与所有权》定义所有权<br/>《多态与类型擦除》用它持有 `OperatorKernel`<br/>《并发、内存模型、TLS 与守卫》给内存序与 64 位合并字段<br/>《与 Python 之间》让它与 `Py_INCREF` 联动<br/>《构建、调试与测试工具链》用 325 个测试与 ASan 三张栈观察它 |
-| RAII / 守卫 | [《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)、[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)、[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html) | 《值、引用与所有权》管资源<br/>《模板与泛型编程》的 `[&]` 以"同步调用完"为安全条件<br/>《多态与类型擦除》用它替代 `finally`<br/>《并发、内存模型、TLS 与守卫》推广到上下文并删掉拷贝移动<br/>《与 Python 之间》里变成 `py::object` 与 `gil_scoped_release` |
-| 编译期 vs 运行期分派 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)、[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html) | 《模板与泛型编程》按 dtype（`switch` 到编译期）<br/>《多态与类型擦除》按 device（类型擦除）<br/>《宏、静态注册与代码生成》填表（静态注册、torchgen）<br/>《与 Python 之间》从 Python 经 boxed 路径进表 |
-| 符号可见性与链接 | [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)、[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《编译模型》给概念<br/>《宏、静态注册与代码生成》给静态注册的失效条件与 typeinfo 导出<br/>《与 Python 之间》推进到三层 ABI<br/>《构建、调试与测试工具链》用 `RTLD_GLOBAL`、ODR 检测与版本矩阵兜底 |
-| `TORCH_CHECK` 与 `c10::Error` | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)、[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《宏、静态注册与代码生成》说为什么是宏<br/>《多态与类型擦除》说抛的是什么<br/>《与 Python 之间》说怎么翻译到 Python<br/>《模板与泛型编程》的 `default`/`data_ptr` 走同一条路<br/>《构建、调试与测试工具链》给 `TORCH_SHOW_CPP_STACKTRACES` 与 lint 规则 |
-| `thread_local` 与 TLS 传播 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html) | 《模板与泛型编程》说 `parallel_for` 的 lambda 只碰裸指针<br/>《并发、内存模型、TLS 与守卫》说新线程不继承、`ThreadLocalState` 显式传播<br/>《与 Python 之间》的 GIL 是"全局一把"与 TLS 的对照 |
-| C++17 与 v2.10.0 基线 | [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)、[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)、[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)、[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)、[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html) | 《编译模型》与《工程布局》在 `CMakeLists.txt` 确认 `CMAKE_CXX_STANDARD 17`<br/>《值、引用与所有权》的 mini-c10 用 `-std=c++17` 编译<br/>《模板与泛型编程》说 concepts 源码树未用<br/>《与 Python 之间》说 `cpp_extension` 传 `-std=c++17`<br/>《构建、调试与测试工具链》说扩展的标准要跟 PyTorch 走 |
+| `const at::Tensor& x` | 借用，不拷贝句柄，省掉一次计数加减。它不保证数据不被改 | [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html) |
+| `TORCH_CHECK(…)` | 必须是宏：条件不成立时才拼消息，还要带上文件、行号和条件原文 | [《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html) |
+| `auto x_c = x.contiguous();` | 要起名字存下来：后面取的裸指针不持有数据，没有 `x_c`，数据可能先释放 | [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html) |
+| `at::empty_like(x_c)` | 经过 Dispatcher，按 `x_c` 所在的设备选实现 | [《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html) |
+| `AT_DISPATCH_FLOATING_TYPES` | dtype 运行时才知道，代码要提前编好，所以用 `switch` 选。传 `float16` 会报错 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html) |
+| 外层 `[&]` | 在同一条语句里就用完，按引用捕获是安全的 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html) |
+| `data_ptr<scalar_t>()` | 类型推导不出来，必须写明 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html) |
+| `at::parallel_for(…, 4096, …)` | 各线程只写自己的一段，不用加锁。不超过 4096 个元素就不分 | [《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html) |
+| 循环体里只有算术 | 工作线程没有调用方的线程状态，不能调 tensor 算子 | [《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html) |
+| `static_cast<scalar_t>(alpha)` | 先转成 `scalar_t`，不然 `float` 的数据会提升成 `double` 来算 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html) |
+| `return out;` | 直接建在调用方的位置，不拷贝数据 | [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html) |
 
-Table: 贯穿八篇的概念及其关系
+Table: scale_shift_cpu 每一行为什么这样写
+
+要让 Python 能调用它，还差三件事：用 `TORCH_LIBRARY` 声明、用 `TORCH_LIBRARY_IMPL` 注册到 CPU（[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)）；编成链接了 `libtorch_cpu` 和 `libc10` 的 `.so`（[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)）；编译和运行用同一个 PyTorch 版本（[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)）。
+
+### 8. 反复出现的概念
+
+| 概念 | 在各篇里的角色 |
+|---|---|
+| 引用计数 | [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)：决定何时释放<br/>[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)：原子加减<br/>[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)：和 Python 的计数联动 |
+| 句柄 | [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)：拷贝只复制一个指针<br/>[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)：`IValue` 里装的也是句柄<br/>[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)：stable ABI 只传句柄 |
+| 函数指针 | [《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)：删除器<br/>[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)：`KernelFunction`<br/>[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)：Python 类型对象里的函数表 |
+| 分发键 | [《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)：选 kernel 的下标<br/>[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)：注册到哪一格<br/>[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)：守卫可以排除几个 |
+| 符号 | [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)：名字怎样编成<br/>[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)：没人引用就丢掉<br/>[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)：版本不同就找不到 |
+| 未定义行为 | [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)：悬垂引用<br/>[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)：数据竞争<br/>[《工具链（中）》](/cpp-toolchain-part-2-debugging-and-sanitizers.html)：用 sanitizer 让它报错 |
+
+Table: 贯穿十七篇的概念
 
 ## 四、常见误区
 
 | 误区 | 为什么错 | 正确的说法 | 出处 |
 |---|---|---|---|
-| 找不到符号是运行时异常，像 `NoClassDefFoundError` | 三类"找不到"分别在编译期、链接期、加载期，都在业务代码运行之前 | 按错误信息判断阶段：`not declared` / `undefined reference` / `undefined symbol` | [第一篇（上）：编译模型](/cpp-compilation-model-from-cpp-to-shared-object.html) |
-| `-ltorch_cpu` 已经依赖 `libc10.so`，不用再写 `-lc10` | GNU ld 默认 `--no-copy-dt-needed-entries`，不通过依赖的依赖满足引用 | 引用了 `c10::` 的符号就显式 `-lc10` | [第一篇（上）：编译模型](/cpp-compilation-model-from-cpp-to-shared-object.html) |
-| `Tensor y = x;` 是起别名，和 Java 一样不花钱 | 它是值拷贝，拷的是带引用计数的 8 字节句柄，一次原子加、将来一次原子减 | 只读参数用 `const Tensor&` 省掉这两次原子操作 | [第二篇：值、引用与所有权](/cpp-value-semantics-ownership-and-raii.html) |
-| `del x` 之后显存立刻回来 | 数据只在最后一个 `TensorImpl` 与所有 view 的 `StorageImpl` 计数归零时释放，CUDA 默认还给缓存池 | 四步排查：别的 Python 引用 → autograd 保存 → view 活着 → 在缓存池 | [第二篇：值、引用与所有权](/cpp-value-semantics-ownership-and-raii.html) |
-| `const Tensor&` 保证函数不改数据 | `const` 只看句柄自己的字节，不追踪指针指向的地方 | `Tensor` 的 `const` 是浅的；in-place 算子的输出参数就是 `const Tensor&` | [第二篇：值、引用与所有权](/cpp-value-semantics-ownership-and-raii.html) |
-| `AT_DISPATCH` 里的 lambda 只编译一份，运行时按 dtype 分支 | lambda 文本被复制进每个 `case`，每个 `case` 一个闭包类型、一份机器码 | 浮点两份、`ALL_TYPES_AND_HALF` 十几份；运行期只有一个 `switch` | [第三篇：模板与泛型编程](/cpp-templates-and-generic-programming.html) |
-| `TORCH_CHECK(x.is_floating_point())` 之后 `AT_DISPATCH_FLOATING_TYPES` 一定能处理 | `Half`/`BFloat16` 也是浮点，但不在 `FLOATING_TYPES` 的两个 `case` 里 | 要支持它们换 `AT_DISPATCH_FLOATING_TYPES_AND2(kHalf, kBFloat16, ...)` | [第三篇：模板与泛型编程](/cpp-templates-and-generic-programming.html) |
-| Dispatcher 是 `Map<DispatchKey, Kernel>` 加接口虚调用 | `KernelFunction` 是函数指针 + 模板适配器的手工类型擦除，`lookup` 是一次数组下标 | 全程无虚调用；签名一致性靠 `CppSignature` 校验 | [第四篇：多态与类型擦除](/cpp-polymorphism-and-type-erasure.html) |
-| 算子编译链接都没报错，所以一定注册上了 | 静态库里没被引用的注册 `.o` 被链接器静默丢弃 | 用 `--whole-archive`/`-force_load` 或动态库；`nm -C` 看 `TORCH_LIBRARY` 符号在不在 | [第五篇：宏、静态注册与代码生成](/cpp-macros-static-registration-and-codegen.html) |
-| 主线程 `no_grad` 里启动的线程也在 `no_grad` 下 | `thread_local` 新线程不继承，worker 读到默认值 `True` | 用 `at::ThreadLocalState` + `ThreadLocalStateGuard` 显式传播 | [第六篇：并发、内存模型、TLS 与守卫](/cpp-concurrency-memory-model-tls-and-guards.html) |
-| 放掉 GIL 后不能再用参数里的 Tensor | GIL 保护的是解释器状态不是 C++ 内存；`at::Tensor` 是 C++ 对象 | 不能碰 `PyObject*`、不能 `Py_INCREF/DECREF`、不能让 `py::object` 析构；C++ 值随便用 | [第七篇：与 Python 之间](/cpp-pybind11-python-c-api-and-abi.html) |
-| 在 PyTorch 2.10 上要给扩展传 `-D_GLIBCXX_USE_CXX11_ABI=1` 才安全 | v2.10.0 已删掉这个开关，只有编译器默认一种 ABI；显式传 `=0` 反而制造 `__cxx11` 类 undefined symbol | 不传；≤ 2.7 才需要与 `torch._C._GLIBCXX_USE_CXX11_ABI` 一致 | [第七篇：与 Python 之间](/cpp-pybind11-python-c-api-and-abi.html) |
-| 越界一个字节程序会崩，测试过了就没有内存错误 | 未定义行为默认什么都不发生，数据悄悄错；只检查插了桩的代码 | ASan 构建跑一遍相关测试，CI 里先跑"故意崩"自检确认 ASan 生效 | [第八篇：构建、调试与测试工具链](/cpp-build-debug-and-test-toolchain.html) |
+| 找不到函数是运行时异常，像 `NoClassDefFoundError` | 编译、链接、加载三步各有自己的「找不到」，都在函数被调用之前 | 看报错的格式，先判断是哪一步 | [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html) |
+| `-ltorch_cpu` 已经依赖 `libc10.so`，不用再写 `-lc10` | 链接器不会用「依赖的依赖」来补自己缺的符号 | 直接用到谁的函数，就链接谁 | [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html) |
+| 命名空间说明代码在哪个库里 | 进哪个库由 CMake 的清单决定 | `torch::Tensor` 是 `at::Tensor`，在 `libtorch_cpu.so` | [《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html) |
+| `Tensor y = x;` 是起别名，和 Java 一样 | 它新建了一个 8 字节的句柄，计数加一，将来还要减一 | 只读参数写 `const Tensor&`，省掉这两次原子操作 | [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html) |
+| 参数是 `const Tensor&`，数据就不会被改 | `const` 只保护里面的指针 | 数据能不能改，要看函数里做了什么 | [《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html) |
+| `del x` 之后显存马上还给系统 | 可能还有别的句柄、计算图或 view；都没有了，也只是还给缓存池 | 沿着持有链一层层查 | [《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html) |
+| `AT_DISPATCH` 里的 lambda 只编译一份 | 每个 `case` 里都贴了一份文本 | 列几种 dtype 就编译几份，运行时只选一次 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html) |
+| 检查过是浮点，`AT_DISPATCH_FLOATING_TYPES` 就一定能处理 | `float16`、`bfloat16` 也是浮点，但没有对应的 `case` | 换成带 `HALF` 或 `AND2` 的版本 | [《模板与泛型编程》](/cpp-templates-and-generic-programming.html) |
+| Dispatcher 靠虚函数选实现 | 签名各不相同，成员模板又不能是虚函数 | 它存函数地址，查表是一次数组下标 | [《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html) |
+| 编译链接都没报错，算子就注册上了 | 静态库里没有人引用的目标文件会被丢掉 | 用动态库，或者加 `--whole-archive` | [《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html) |
+| 主线程在 `no_grad` 里启动的线程，也在 `no_grad` 下 | 开关是 `thread_local`，新线程从初始值开始 | 在新线程里自己写，或者用 `ThreadLocalState` 带过去 | [《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html) |
+| 释放 GIL 后不能用参数里的 `Tensor` | GIL 保护的是 Python 对象，`at::Tensor` 是 C++ 对象 | 不能碰的是 `PyObject*` 和 `py::object` | [《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html) |
+| 给扩展加 `-D_GLIBCXX_USE_CXX11_ABI=0` 更兼容 | 现在的 PyTorch 只有新布局 | 不要加这个宏，加了反而找不到符号 | [《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html) |
+| TSan 报在引用计数附近，是误报 | TSan 认识原子操作，`relaxed` 不会引起报告 | 看两张栈各在访问什么，多半有一次是普通读写 | [《工具链（中）》](/cpp-toolchain-part-2-debugging-and-sanitizers.html) |
+| 测试全过，就没有内存错误 | 越界、use-after-free 默认不影响结果 | 用 ASan 编一份，跑同样的测试 | [《工具链（下）》](/cpp-toolchain-part-3-tests-and-static-analysis.html) |
 
 Table: 常见误区与正确说法
 
@@ -314,201 +590,319 @@ Table: 常见误区与正确说法
 
 ### A. 判断与计算（10 题）
 
-1. `x` 是一个 1 GB 的 CUDA tensor，`y = x[0]` 之后 `del x`：显存释放了多少？`y = x.clone()[0]` 之后 `del x` 呢？
+1. 下面四条报错各出现在哪一步，先查什么？`error: 'foo' was not declared in this scope`、`undefined reference to 'ops::mul(int, int)'`、`libfoo.so: cannot open shared object file`、`undefined symbol: _ZN3c105Error…`
 
    <details markdown="1"><summary>答案</summary>
 
-   第一种 0：`x[0]` 是 view，新建 `TensorImpl` 但共享同一个 `StorageImpl`（计数 +1），只要 `y` 活着 1 GB 就活着。第二种：`clone` 新建了 `StorageImpl` 并拷贝数据，`del x` 后原来那 1 GB 的 `StorageImpl` 计数归零、`DataPtr` 析构，CUDA 默认还给缓存池——`nvidia-smi` 上不一定立刻下降，但可供下一个 tensor 复用。
+   - 第一条是编译：少了声明，查有没有包含头文件。
+   - 第二条是链接：有声明没有函数体，多半是 `.cpp` 没写进 `add_library`，或者少链接一个库。
+   - 第三条是加载：库在，但加载器找不到它的目录，查 rpath 和 `LD_LIBRARY_PATH`。
+   - 第四条也是加载：库找到了，里面没有这个名字，查版本和编译选项。
+
+   回看[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)、[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)、[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)。
 
    </details>
 
-2. 一个 struct 有三个 `at::Tensor` 成员和一个 `std::shared_ptr<Foo>` 成员，没有虚函数：`sizeof` 至少多少？若把 `shared_ptr` 换成 `c10::intrusive_ptr<Foo>` 呢？
+2. `x` 是一个 1 GB 的 CUDA tensor。`y = x[0]` 之后 `del x`，这 1 GB 能给别的 tensor 用了吗？换成 `y = x[0].clone()` 呢？
 
    <details markdown="1"><summary>答案</summary>
 
-   三个 `Tensor` 各 8 字节（只含一个 `intrusive_ptr<TensorImpl>`），`shared_ptr` 16 字节（两个指针），至少 40 字节；换成 `intrusive_ptr` 是 8 字节，共 32 字节。这正是[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里 `Tensor` 不用 `shared_ptr` 的理由之一：一个 cache line 对两个 cache line。
+   第一种不能。`x[0]` 是 view，和 `x` 共用同一个 `StorageImpl`，`y` 还在，1 GB 就还在。第二种能，`y` 有自己的一小块；原来的 1 GB 没有所有者了，还给缓存池，可以给下一个 tensor 用，但 `nvidia-smi` 的数字不一定降。
+
+   回看[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)。
 
    </details>
 
-3. 按 `TensorImpl.h` 注释里的规模（4 亿个活 tensor），给 `TensorImpl` 加两个 `int64_t` 字段会多占多少内存？
+3. 一个结构体有三个 `at::Tensor` 成员和一个 `std::shared_ptr<Foo>` 成员，没有虚函数，占多少字节？把 `shared_ptr` 换成 `c10::intrusive_ptr<Foo>` 呢？再加一个虚函数呢？
 
    <details markdown="1"><summary>答案</summary>
 
-   注释说每加一个 64 位字多 3.2 GB，两个字就是 6.4 GB。这是 `AutogradMeta` 做成可为空的 `unique_ptr`（不需要梯度的 tensor 不分配它）而不是内嵌成员的原因。
+   3 × 8 + 16 = 40 字节；换成 `intrusive_ptr` 是 4 × 8 = 32 字节；再加虚函数，多一个 8 字节的指针，是 40 字节。
+
+   回看[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)、[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)。
 
    </details>
 
-4. `AT_DISPATCH_FLOATING_TYPES_AND2(kHalf, kBFloat16, x.scalar_type(), "f", [&] { ... at::parallel_for(0, n, 4096, [&](int64_t b, int64_t e) { ... }); })`：外层 lambda 被实例化几次？`parallel_for` 有几份实例？
+4. 执行完下面的代码，`TensorImpl` 的计数是多少？
+
+   ```cpp title="拷贝、移动、借用"
+   void read(const at::Tensor& t);
+
+   at::Tensor a = at::ones({4});
+   at::Tensor b = a;
+   at::Tensor c = std::move(b);
+   read(a);
+   auto f = [c] { return c.numel(); };
+   ```
 
    <details markdown="1"><summary>答案</summary>
 
-   四个 `case`（`Double`、`Float`、`Half`、`BFloat16`），外层 lambda 的文本被复制四份、四个闭包类型各编译一次；每个外层实例里的内层 lambda 也是一个独立的闭包类型，所以 `parallel_for(const F&)` 有四份实例。[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)讨论两个 `case` 时是两份，规律是一样的。
+   3。所有者是 `a`、`c` 和 lambda 里按值捕获的那一份。移动不改计数，`b` 已经空了；`read(a)` 是借用，也不改。
+
+   回看[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)、[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)。
 
    </details>
 
-5. vLLM 某个 kernel 用 `VLLM_DISPATCH_FLOATING_TYPES` 分派 dtype，再用一条 if 链把运行期的 `width` 映射到 1、2、4 三个编译期常量：编译产物里有几份这个 kernel？运行期做几次选择？
+5. 一个 kernel 写成 `AT_DISPATCH_FLOATING_TYPES_AND2(kHalf, kBFloat16, x.scalar_type(), "f", [&] { … })`，函数体里再用一个 `if`，按地址是否对齐调用 `run<scalar_t, 8>` 或 `run<scalar_t, 0>`。`run` 编译几份？运行时选几次？
 
    <details markdown="1"><summary>答案</summary>
 
-   3 种 dtype（Float/Half/BFloat16）× 3 种 `width` = 9 份，全部在编译期生成；运行期两层分支（一个 `switch`、一条 if 链）选一份。[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)里 `width` 两种时是 6 份。每加一个分支就多一份代码与编译时间，所以 if 链要有兜底、不能为每个可能的值都开分支。
+   dtype 有 `double`、`float`、`Half`、`BFloat16` 四种，宽度有两种，共 8 份。运行时选两次：一次 `switch`，一次 `if`。每多一种取值，份数就成倍增加，所以只列真正用得到的。
+
+   回看[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)。
 
    </details>
 
-6. 用 `DimVector` 存一个 7 维 tensor 的 `sizes`，会堆分配吗？5 维呢？
+6. 在 x86 的 Linux 上，机器有 8 个物理核，设了 `OMP_NUM_THREADS=8`、`MKL_NUM_THREADS=4`，没有调用 `torch.set_num_threads`。`at::parallel_for` 用几个线程？对 2 万个元素、用默认的 `GRAIN_SIZE`，会并行吗？
 
    <details markdown="1"><summary>答案</summary>
 
-   会：`DimVector = SmallVector<int64_t, 5>`，内联缓冲区放 5 个 `int64_t`，第 6 个元素起转到堆上；5 维不分配。`C10_SIZES_AND_STRIDES_MAX_INLINE_SIZE` 取 5 是因为绝大多数 tensor 不超过 5 维。
+   4 个，两个环境变量都设时以 `MKL_NUM_THREADS` 为准。2 万个元素不会并行：不超过 32768，直接在当前线程上算完。
+
+   回看[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)。
 
    </details>
 
-7. 没有调用 `torch.set_num_threads`，环境里 `OMP_NUM_THREADS=16`、`MKL_NUM_THREADS=4`，机器 8 核：`at::parallel_for` 用几个线程？一个 2 万元素的 tensor 用默认 `GRAIN_SIZE` 会并行吗？
+7. 循环里调用一百万次 `void f(at::Tensor t)`，传的都是同一个变量。改成 `const at::Tensor&` 之后，少了多少次原子操作？
 
    <details markdown="1"><summary>答案</summary>
 
-   4——`intraop_default_num_threads()` 先读 `OMP_NUM_THREADS` 得 16，再用 `MKL_NUM_THREADS` **覆盖**得 4（`ParallelCommon.cpp`，两者同时设时 MKL 赢），核数只是两者都没设时的兜底（这也是多进程训练要显式设 `OMP_NUM_THREADS` 的原因——否则每个进程默认开满核数）。不会：默认 `GRAIN_SIZE` 是 32768，2 万元素没超过阈值，直接串行。
+   两百万次。按值传时，每次进入加一，离开减一；按引用传，一次都没有。
+
+   回看[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)、[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)。
 
    </details>
 
-8. 一个热循环里每次迭代调用一次 `void f(at::Tensor t)`，改成 `void f(const at::Tensor& t)` 后，一百万次迭代少了多少次原子操作？
+8. 一个对象有 3 个强引用、1 个弱引用，还有对应的 Python 对象。它的 64 位计数 `combined_refcount_` 是多少？
 
    <details markdown="1"><summary>答案</summary>
 
-   按值传拷贝一个 `intrusive_ptr`，进入时原子 +1（relaxed）、参数析构时原子 −1（acq_rel），每次两次；`const&` 零次。一百万次迭代少两百万次原子操作。[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)说这就是 PyTorch 内部默认 `const Tensor&` 的原因。
+   `0x8000'0002'0000'0003`。低 32 位是强计数 3；从第 32 位起是弱计数，只要还有强引用就多算 1，所以是 2；第 63 位表示有 Python 对象。
+
+   回看[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)第七章。
 
    </details>
 
-9. 在 v2.10.0 的 `combined_refcount_` 里，一个对象强引用 3、弱引用 1、有 Python 包装对象：这个 64 位字段的哪些位是 1？
+9. 一次 `torch.ops.myops.op(t)` 来回经过几次类型转换？内置的一元算子呢？哪一步拷贝了数据？
 
    <details markdown="1"><summary>答案</summary>
 
-   低 32 位存强引用 3（第 0、1 位为 1）。弱引用要注意 `intrusive_ptr.h` 的不变量：`refcount > 0 ⇒ weakcount > 0`——所有强引用合起来算作**一个**弱引用，所以外部弱引用 1 个时 `weakcount` 字段是 2，二进制 10，从第 32 位起放就是**第 33 位**为 1（第 32 位为 0）；第 63 位是 `kHasPyObject`。所以是第 0、1、33、63 位，整个字段 `0x8000'0002'0000'0003`。`weakcount()` 读取时要先屏蔽掉 `kHasPyObject` 再右移 32。
+   `torch.ops` 是 5 次：进去 3 次，`PyObject*` → `at::Tensor` → `IValue` → 参数的 `const at::Tensor&`；出来 2 次，`at::Tensor` → `IValue` → `PyObject*`。内置算子不经过 `IValue`，少两次。没有一步拷贝数据，动的都是指针。
+
+   回看[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)。
 
    </details>
 
-10. `torch.ops.myops.op(t)` 一次往返经过几次类型转换？原生的 `torch.add(t, t)` 对一个输入呢？两者哪一步会拷贝数据？
+10. 服务退出，日志最后是退出码 139。另一次没有退出，但偶尔算出错误的数。两种情况第一步各做什么？
 
     <details markdown="1"><summary>答案</summary>
 
-    自定义算子 5 次：输入 3 次（`PyObject*` → `at::Tensor` → `IValue` → `const at::Tensor&`）加输出 2 次（`Tensor` → `IValue` → `PyObject*`）；原生算子不经过 `IValue`，少两次，是 3 次。没有一步拷贝数据——全是句柄级操作，`THPVariable_Unpack` 是前缀 cast 加借用，`THPVariable_Wrap` 是查 `pyobj_slot` 或新建包装对象。
+    139 = 128 + 11，是段错误：打开 core dump，用 gdb 看栈，找第一个自己写的函数。没有崩、结果不固定：用 ASan 和 UBSan 重编一份，跑同样的输入；没有报告又用了多线程，换 TSan。
+
+    回看[《工具链（中）》](/cpp-toolchain-part-2-debugging-and-sanitizers.html)。
 
     </details>
 
 ### B. 跨篇综合（5 题）
 
-1. 扩展 `.so` 用 `-fvisibility=hidden` 编译，里面 `TORCH_CHECK` 失败抛出的错误在 Python 侧要变成 `RuntimeError`。从抛出到 Python，哪几件事必须成立？各在哪一篇？
+1. 扩展里 `TORCH_CHECK` 失败，Python 侧应该看到 `RuntimeError`，结果进程直接终止了。从抛出到 Python，哪几件事必须成立？
 
    <details markdown="1"><summary>答案</summary>
 
-   - [《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)：`TORCH_CHECK` 是宏，在调用点捕获位置并惰性拼消息。
-   - [《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)：它抛的是 `c10::Error : std::exception`，子类决定 Python 异常类型。
-   - [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)与《宏、静态注册与代码生成》：`c10::Error` 必须 `class C10_API Error` 导出，否则两个 `.so` 各有一份 typeinfo，`catch (const c10::Error&)` 匹配失败直接 `terminate`——`-fvisibility=hidden` 藏的不只是函数。
-   - [《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)：边界上由 pybind11 的翻译器或 `HANDLE_TH_ERRORS` 把它 `catch` 住、`PyErr_SetString`、`return nullptr`，C++ 异常绝不能穿过 C API 边界。
-   - [《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)：`TORCH_SHOW_CPP_STACKTRACES=1` 让它附上 C++ 栈。
+   - **有人接住**：pybind11 绑定的函数会自动接；用 C API 手写的，要自己写 `try` / `catch`，PyTorch 用 `HANDLE_TH_ERRORS`（[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)）。
+   - **接得住**：异常跨 `.so` 时靠类的类型信息匹配，`c10::Error` 必须是导出的，自己定义的异常类也一样（[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)）。
+   - **不是从析构函数里抛的**：析构函数里抛异常，进程直接终止（[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)）。
+   - **不是在别的线程里抛的**：自己启动的 `std::thread` 里没人接的异常，也会终止进程。要用 `promise` 和 `future` 把异常带回来（[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)）。
 
    </details>
 
-2. 在 `with torch.no_grad():` 里调用一个自定义 CPU 算子，它的 `at::parallel_for` 循环体里调了一个 tensor 算子。会发生什么？改法是什么？
+2. 在 `with torch.no_grad():` 里调用一个自定义 CPU 算子，它的 `at::parallel_for` 循环体里又调了 `at::add`。会发生什么？怎样改？
 
    <details markdown="1"><summary>答案</summary>
 
-   [《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)：`parallel_for` 的工作线程来自 OpenMP 线程池，不继承调用线程的 `thread_local`，在 worker 上 `GradMode::is_enabled()` 读到的是默认值 `True`，那个 tensor 算子会建 autograd 图；PyTorch 自己在进入 kernel 前用 `ThreadLocalState` 打包、worker 里用 `ThreadLocalStateGuard` 恢复，但循环体里的算子调用不在这条保护下。[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)：`parallel_for` 的 lambda 体只应碰裸指针和标量，不调 tensor 算子。[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)：把 `data_ptr` 取出来在循环体里用——裸指针是借用，`parallel_for` 返回前 `x_c` 还活着所以安全。改法是把算子调用移到 `parallel_for` 外面，循环体只做逐元素运算。
+   - **现象**：循环切成几段，第 0 段在调用方的线程上跑，梯度开关是关的；其余在工作线程上跑，开关是初始值 `true`。同一次调用里，各段的行为不一样（[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)）。
+   - **原因**：`parallel_for` 不带线程状态，会带的是 `at::launch` 和反向传播。
+   - **改法**：把 `at::add` 移到循环外面。循环体只用裸指针和标量做算术（[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)）。取指针的那个 `Tensor` 要在外面存着，活到 `parallel_for` 返回（[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)）。
 
    </details>
 
-3. 一个 Python 扩展把算子实现编成静态库 `libmyops.a`，再链进 `myops.so`；`import` 成功、`torch.ops.myops.foo` 却报 `AttributeError`。用三篇的知识给出原因、验证手段与修法。
+3. 算子编成静态库 `libmyops.a`，再链接进 `myops.so`。加载成功，访问 `torch.ops.myops.foo` 却报没有这个属性。原因是什么？怎样验证，怎样修？
 
    <details markdown="1"><summary>答案</summary>
 
-   [《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)：`TORCH_LIBRARY` 靠静态对象的构造函数在 `dlopen` 时登记，注册所在的 `.o` 没有任何符号被引用，链接器从 `.a` 里取文件时把它丢掉——无编译错误、无链接错误、注册表为空（mini-c10 的四种链接方式里的 B）。[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)：`.a` 是链接期按需拷贝、`.so` 才是整体加载，这是两种库的本质差别。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)与《宏、静态注册与代码生成》的验证：`nm -C myops.so` 里搜 `TORCH_LIBRARY`，看注册符号在不在；`torch.ops.loaded_libraries` 看 `.so` 是否真的加载了；`LD_DEBUG=libs` 看加载过程。修法：`-Wl,--whole-archive`（macOS `-force_load`）或直接把算子实现编进动态库。
+   - **原因**：注册靠一个全局变量的构造函数，没有别的代码引用它所在的 `.o`，链接器就没有从 `.a` 里取出来，也不提示（[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)）。
+   - **验证**：先看 `torch.ops.loaded_libraries` 里有没有 `myops.so`；再用 `nm -C myops.so` 搜 `TORCH_LIBRARY`，搜不到就是被丢掉了。
+   - **修法**：加 `--whole-archive`（macOS 是 `-force_load`），或者把源文件直接编进 `myops.so`（[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)）。
+   - **以后不再出现**：写一个 Python 测试，加载之后调用一次这个算子（[《工具链（下）》](/cpp-toolchain-part-3-tests-and-static-analysis.html)）。
 
    </details>
 
-4. 一个 pybind11 绑定的函数接收 `const at::Tensor&`，内部跑 2 秒的 CPU 计算并返回新 tensor。指出这个签名与实现里分别涉及哪几篇的规则，以及为什么进计算图的算子不该这样绑。
+4. 用 pybind11 绑定一个函数，接收 `const at::Tensor&`，算 2 秒，返回新的 `Tensor`。实现时要注意什么？为什么参与训练的算子不该这样绑定？
 
    <details markdown="1"><summary>答案</summary>
 
-   [《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)：`const at::Tensor&` 是只读输入的零开销传法，返回 `at::Tensor` 按值靠 NRVO 不拷数据。[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)：pybind11 的 `type_caster<at::Tensor>::load` 用 `THPVariable_Unpack` 从 `THPVariable::cdata` 拷贝一个 `Tensor` 句柄（C++ 计数 +1，可能触发 1 → 2 钩子的 `Py_INCREF`），参数转换完后第一行 `py::gil_scoped_release`，否则解释器其他线程全停 2 秒；释放期间不能碰任何 `PyObject`，但 `Tensor` 是 C++ 对象随便用；返回时 `THPVariable_Wrap` 生成新引用。[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)与[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)：pybind11 直绑的函数不在 Dispatcher 的表里，不能按 `DispatchKey` 分发、不能注册 Meta/Autograd、不能被 `torch.compile` trace；进计算图的算子要用 `TORCH_LIBRARY` 注册，让它经 `KernelFunction` 走 boxed/unboxed 路径。[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)：用了 pybind11 的 Tensor caster 就要链 `libtorch_python.so`，也就放弃了 `abi3`。
+   - **参数和返回值**：`const&` 不多拷贝句柄；`return out;` 不拷贝数据（[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)）。
+   - **GIL**：参数已经转成 C++ 类型，进函数就释放 GIL，否则其他 Python 线程停 2 秒。释放后不碰任何 Python 对象（[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)）。
+   - **链接**：转换 `torch.Tensor` 的函数在 `libtorch_python.so` 里（[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)）。
+   - **为什么要用 `TORCH_LIBRARY`**：直接绑定的函数不在 Dispatcher 的表里，不能按设备选实现，也没有地方注册反向（[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)、[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)）。用 `TORCH_LIBRARY` 还能编成 abi3，不挑 Python 的小版本（[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)）。
 
    </details>
 
-5. ASan 报告一段 use-after-free：访问栈在你的 kernel 里对一个 `float*` 读，释放栈是 `~TensorImpl` → `~StorageImpl` → `free_cpu`，分配栈是 `at::empty` → `alloc_cpu`。用三篇的知识说出这个 bug 是什么、为什么普通构建下测试都过了。
+5. ASan 报告一处 use-after-free：访问的栈在自己的 kernel 里，正在读一个 `float*`；释放的栈是 `~TensorImpl` → `~StorageImpl` → `free_cpu`；分配的栈是 `at::empty`。错在哪里？为什么普通的测试都过了？
 
    <details markdown="1"><summary>答案</summary>
 
-   [《模板与泛型编程》](/cpp-templates-and-generic-programming.html)：`data_ptr<float>()` 返回的裸指针是借用，不持有 `Storage`。[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)：释放栈就是持有链反向析构——最后一个 `Tensor` 句柄析构让 `TensorImpl` 计数归零、`StorageImpl` 归零、`DataPtr` 的删除器 `free_cpu`——说明持有那块数据的最后一个 tensor 在指针使用前已经死了；[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)里 `uaf.cpp` 的形状是"取了 `data_ptr` 之后把句柄重新赋值成 `Tensor()`"，实际代码里更常见的是从 `x.contiguous()` 这样的临时对象上取指针而没有把返回的 `Tensor` 存下来。《构建、调试与测试工具链》：越界与 use-after-free 是未定义行为，普通构建下那块内存多半还没被复用、读出来的值恰好是对的，测试全过；只有 ASan 的红区与影子内存能在第一次访问时给出确定报告，所以改了生命周期相关代码必须跑 ASan。
+   - **错在哪里**：裸指针是借用，不会让数据活着（[《对象与所有权（上）》](/cpp-objects-and-ownership-part-1-values-references-copy-move.html)）。释放栈就是持有链从上往下放手，说明最后一个 `Tensor` 句柄已经析构（[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)）。常见的写法是 `float* p = x.contiguous().data_ptr<float>();`：临时的 `Tensor` 活到分号就没了。
+   - **为什么测试没发现**：那块内存刚还回去，往往还没有被别人用，读出来的数恰好是对的（[《工具链（中）》](/cpp-toolchain-part-2-debugging-and-sanitizers.html)）。
+   - **怎么改**：把 `x.contiguous()` 存进一个变量，再取指针。然后用 ASan 重跑同样的测试（[《工具链（下）》](/cpp-toolchain-part-3-tests-and-static-analysis.html)）。
 
    </details>
 
 ### C. 面试题（7 题）
 
-1. PyTorch 为什么自己实现 `intrusive_ptr` 而不用 `std::shared_ptr`？给出数字与它带来的额外能力。
+1. PyTorch 为什么自己写 `intrusive_ptr`，不用 `std::shared_ptr`？
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 大小：`shared_ptr` 16 字节加单独分配的控制块，`intrusive_ptr` 8 字节、计数在对象里、无额外分配——`Tensor` 是最高频被拷贝的对象，4 亿个活 tensor 时每个字 3.2 GB；(2) 缓存局部性：一个 cache line 对两个；(3) 从裸指针恢复：`reclaim`/`release` 让 `TensorImpl*` 能穿越 C/Python 边界，`shared_ptr` 做不到（除非 `enable_shared_from_this` 再多 16 字节）；(4) `make_intrusive` 直接写计数不用原子加；(5) 可定制：`NullType` 让 undefined `Tensor` 不是空指针，`release_resources()` 让弱引用不拖住显存，64 位合并计数把强、弱与 `kHasPyObject` 放进一条原子指令，`pyobj_slot` 实现与 Python 对象的双向持有。
-   **追问方向**：+1 为什么 relaxed、−1 为什么 acq_rel；`weak_intrusive_ptr` 在 autograd 图里断什么环；不能在构造函数里从 `this` 创建它的原因（计数为 0）。
-   **好答案与一般答案的区别**：一般答案说"省一次分配、少 8 字节"；好答案说出 `reclaim`/`release` 与 Python 双向持有——这才是标准库给不了、PyTorch 必须自己造的部分。
+   **答案要点**：
+
+   1. 句柄小一半：8 字节对 16 字节。`Tensor` 是拷贝最频繁的对象。
+   2. 计数放在对象里，不需要另外的控制块。4 亿个活着的 tensor，每多 8 字节就是 3.2 GB。
+   3. 从裸指针能找到计数。`release()` 把引用交给裸指针，`reclaim()` 再接回来，这样才能把对象交给 Python 或 C 接口，再拿回来。
+   4. 能按自己的需要改：空的 `Tensor` 指向一个单例；只剩弱引用时先放掉数据；计数里留一位记录有没有 Python 对象。
+   5. 代价：被管理的类型必须继承 `intrusive_ptr_target`；栈上的对象不能交给它管理。
+
+   **追问方向**：加一为什么用 `relaxed`，减一为什么用 `acq_rel`；两个对象互相引用怎么办；view 动的是哪一级计数。
+
+   **好答案与一般答案的区别**：一般答案说「省 8 字节」；好答案能说出从裸指针找回计数，以及它和 Python 对象怎样互相托住。
+
+   回看[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)、[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)、[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)。
 
    </details>
 
-2. 从 Python 写 `torch.add(a, b)` 到 CPU kernel 的循环体，中间经过了哪些 C++ 机制？每一跳为什么用那种机制而不是别的？
+2. 从 Python 写 `torch.add(a, b)`，到 CPU 上的循环开始执行，中间经过哪些 C++ 机制？每一步为什么用它？
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) Python → C++：`THPVariable_Unpack` 前缀 cast 借出 `at::Tensor`，`PythonArgParser` 解析参数，持有 GIL；(2) torchgen 生成的 `at::add` 入口拿到 `TypedOperatorHandle`，`Dispatcher::call` 从参数算 `DispatchKeySet`；(3) `OperatorEntry::lookup` 一次数组下标拿到 `KernelFunction`——类型擦除而不是虚函数，因为要把任意签名装进一张表且不付虚调用；(4) unboxed 路径 `call<Return, Args...>` 把 `void*` cast 回精确签名，热路径零装箱；autograd 等通用层走 boxed 的 `IValue` 栈；(5) 进 kernel 后 `AT_DISPATCH` 的 `switch` 把运行期 dtype 变成编译期 `scalar_t`，每个 dtype 一份向量化循环；(6) `parallel_for` 按 `grain_size` 切给 OpenMP 线程，TLS 用 `ThreadLocalState` 传播；(7) 返回 `Tensor` 按值、NRVO，`THPVariable_Wrap` 包回 Python。
-   **追问方向**：boxed 与 unboxed 怎么互转；`TORCH_LIBRARY_IMPL(aten, CPU, m)` 什么时候把 kernel 填进表；为什么原生 `torch.add` 比 `torch.ops.myops.op` 少两次类型转换（不经过 `IValue`）。
-   **好答案与一般答案的区别**：一般答案背"Dispatcher 按 DispatchKey 查表"；好答案在每一跳说出"为什么不是虚函数 / 为什么不是运行期 if"，把编译期分派与运行期分派的边界画清楚。
+   **答案要点**：
+
+   1. 进入 C++：从 Python 对象里读出 `at::Tensor`，此时持有 GIL；参数转完就释放。
+   2. 选 kernel：合并两个参数的分发键和当前线程的状态，取优先级最高的，当下标查表。
+   3. 调用 kernel：`at::add` 知道签名，把存着的地址转回函数指针，直接调。不用虚函数，因为几千种签名要放进同一张表。
+   4. 先进 Autograd 的 kernel，再查一次表，到 CPU 的实现。
+   5. 选 dtype：`switch` 跳到已经编译好的 `float` 或 `double` 那一份。
+   6. 切块：`parallel_for` 分给几个线程，块内的循环用模板参数，加法直接展开。
+   7. 返回：重新获取 GIL，包成 Python 对象，数据不拷贝。
+
+   **追问方向**：什么时候走 `Stack`；`torch.no_grad()` 影响哪一步；这张表是什么时候填好的。
+
+   **好答案与一般答案的区别**：一般答案说「Dispatcher 按 key 查表」；好答案说清越靠外越灵活、越靠内越早定下来，以及每次选择的代价。
+
+   回看[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)、[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)、[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)、[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)、[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)。
 
    </details>
 
-3. Java 泛型与 C++ 模板都写 `<T>`，为什么 PyTorch 需要 `AT_DISPATCH` 这样的宏而 Java 不需要？代价是什么，怎么控制？
+3. Java 泛型和 C++ 模板都写 `<T>`，为什么 PyTorch 需要 `AT_DISPATCH` 这样的宏？代价是什么，怎样控制？
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) Java 擦除类型，`List<Integer>` 与 `List<String>` 是一份字节码、元素装箱；C++ 为每组参数生成一份代码，`vector<int>` 与 `vector<string>` 是两个类型；(2) kernel 需要编译期类型——`float*` 与 `double*` 的解引用是不同指令，`Vectorized<float>` 装 8 个、`Vectorized<double>` 装 4 个——而 dtype 是运行期值，中间需要一座桥；(3) `AT_DISPATCH` 就是这座桥：一个 `switch`，每个 `case` 里 `using scalar_t = ...` 再粘贴 lambda，N 个 dtype 编 N 份；(4) 代价是编译时间与二进制体积：`.cu` 约为 `.cpp` 十倍，vLLM 3 dtype × 2 width 就是 6 份 kernel；(5) 控制手段：只列真正需要的 dtype（推理 kernel 不要 `Double`）、if 链有兜底、`if constexpr` 在一份函数体内做局部差异、显式实例化把模板定义放 `.cpp`。
-   **追问方向**：为什么 `data_ptr<T>()` 必须显式写 `<T>`；`AT_DISPATCH_V2` 的 `AT_WRAP` 解决什么；模板错误信息怎么读（找第一条 `error:`，顺 `note: in instantiation of` 找自己的帧）。
-   **好答案与一般答案的区别**：一般答案说"C++ 模板会代码膨胀"；好答案说出运行期值到编译期常量必须经过有限个分支，并给出份数怎么算。
+   **答案要点**：
+
+   1. Java 擦除类型，运行时只有一份代码；C++ 为用到的每个类型各生成一份。
+   2. `float*` 和 `double*` 的读写是不同的指令，必须编译时定下来；而 dtype 运行时才知道。
+   3. 于是用 `switch` 列出支持的每一种，每个 `case` 里类型是确定的。宏只是省掉重复书写。
+   4. 代价是编译时间和文件大小，份数是各个维度相乘。
+   5. 控制：只列用得到的 dtype；差别很小的地方用 `if constexpr`；不能为每个运行时的取值都生成一份。
+
+   **追问方向**：`data_ptr<T>()` 为什么要写明类型；模板的定义为什么放在头文件里；几百行的模板报错从哪里看起。
+
+   **好答案与一般答案的区别**：一般答案说「模板会让代码膨胀」；好答案说清运行时的值怎样变成编译时的类型，并能算出份数。
+
+   回看[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)。
 
    </details>
 
-4. `import myext` 报 `undefined symbol: _ZN3c105Error...`，符号明明在 `libc10.so` 里。你的排查顺序是什么？每一步用什么工具？
+4. `import myext` 报 `undefined symbol: _ZN3c105Error…`，而 `libc10.so` 明明在。按什么顺序查？
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 先定位阶段：`undefined symbol` 在 `import` 时出现是加载期，链接期已过，说明链接时看到的头文件与运行时加载的 `.so` 不一致；(2) `c++filt` 还原符号，看参数类型里有没有 `__cxx11`——有就是 libstdc++ ABI 不一致（v2.10.0 上只可能是自己显式传了 `=0`；≤ 2.7 上是没和 `torch._C._GLIBCXX_USE_CXX11_ABI` 对齐）；(3) `nm -DC libc10.so` 看目标库里到底有没有这个签名、是否导出（`C10_API`）、修饰名是否一致——函数可能在这个 PyTorch 版本里不存在或签名变了；(4) `ldd myext.so`、`LD_DEBUG=libs` 看加载的是哪一份 `libc10.so`，是否有第二份 libtorch 或 `LD_LIBRARY_PATH` 把库换掉了；(5) `GLIBCXX_3.4.x not found` 则是运行时 `libstdc++.so.6` 太旧，`strings` 对比；(6) 最后核对版本矩阵：编译扩展的 PyTorch 版本、GCC 版本不低于 wheel 所用版本、CUDA 与 host 编译器区间。
-   **追问方向**：`cpp_extension.py` 替你检查了什么、不检查什么；为什么 vLLM 的 wheel 要钉死 PyTorch 版本；`torch/csrc/stable/` 的 C shim 想解决哪一层。
-   **好答案与一般答案的区别**：一般答案说"重编一下"；好答案按加载期 → 符号 → ABI 三层 → 版本矩阵的顺序逐层排除，每步给工具与判据。
+   **答案要点**：
+
+   1. 这是加载时的错误：编译和链接都过了，说明编译时看到的头文件，和现在加载的库对不上。
+   2. 用 `c++filt` 还原完整的符号，看参数类型。
+   3. 用 `nm -DC libc10.so` 找同名的函数，逐个参数比较。参数里的 `std::string` 是旧布局，就去掉 `-D_GLIBCXX_USE_CXX11_ABI=0`；类型名或参数个数不同，就是 PyTorch 版本不同。
+   4. 用 `ldd` 看实际加载的是哪一份 `libc10.so`，环境里会不会有两份。
+   5. 修法：用现在这个 PyTorch 重新编译，并在依赖里写死版本；想一次编译多个版本都能用，改用 libtorch stable ABI。
+
+   **追问方向**：为什么链接时不报；能加载但结果不对，可能是什么；`cpp_extension` 检查了什么、没检查什么。
+
+   **好答案与一般答案的区别**：一般答案说「重新编译一下」；好答案能从符号里读出差别，说清是哪一层没对上。
+
+   回看[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)、[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)。
 
    </details>
 
-5. 让你在 C++ 里实现一个像 `torch.no_grad()` 那样的开关，你会怎么设计？为什么它必须删掉拷贝与移动、为什么对其他线程不生效？
+5. 让你实现一个 `torch.no_grad()` 这样的开关，怎样设计？
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 状态放 `thread_local`——语言级存储类别、每线程一份、访问一条指令，让一个线程的开关不影响并发跑的 DataLoader worker；(2) 守卫类三步骨架：构造保存旧值并设新值、析构恢复，业务逻辑全在这两处，异常路径也生效；(3) `= delete` 拷贝与移动，因为两份副本说不清谁在析构时恢复、恢复成什么，守卫必须与作用域一一对应，也从根本上杜绝跨线程传递；(4) 守卫必须是有名字的局部变量，临时对象立刻析构等于没生效；(5) 新线程的 TLS 是初始值不是父线程的值，跨线程要 `ThreadLocalState` 打包、`ThreadLocalStateGuard` 恢复；(6) Python 上下文管理器在 C++ 侧只能用非 RAII 的 `set`/`get` API，因为 `__enter__` 与 `__exit__` 之间 C++ 栈已展开。
-   **追问方向**：`LocalDispatchKeySet` 为什么零初始化 + XOR；`DeviceGuard` 为什么分虚接口与内联模板两层；`gil_scoped_release` 与它有什么共同之处。
-   **好答案与一般答案的区别**：一般答案说"用 RAII 恢复旧值"；好答案解释删掉拷贝移动与"有名字的局部变量"这两条纪律各防什么，并把 TLS 不继承与 `ThreadLocalState` 说成同一件事的两面。
+   **答案要点**：
+
+   1. 开关用 `thread_local`：每个线程一份，不用加锁，也不影响别的线程。
+   2. 写一个守卫：构造时记下旧值、设成新值，析构时写回旧值。写回旧值而不是固定的值，嵌套时才对。
+   3. 禁止拷贝和移动，否则会恢复两次，或者在别的线程上恢复。
+   4. 使用时要起名字，没有名字的临时对象当场就析构了。
+   5. 任务要交给别的线程时，在调用方拍下快照，到工作线程上装好。
+   6. 从 Python 用时，进入和退出是两次独立的调用，C++ 的局部变量活不到退出那一次，旧值要存在 Python 对象里。
+
+   **追问方向**：守卫的作用域里能不能 `await`；`InferenceMode` 比它多做了什么；`gil_scoped_release` 和它有什么相同。
+
+   **好答案与一般答案的区别**：一般答案说「用 RAII 恢复」；好答案能说出每条限制各防止哪一种错误。
+
+   回看[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)。
 
    </details>
 
-6. 解释 `TORCH_LIBRARY(myops, m) { ... }` 在没有任何显式调用的情况下是怎么生效的，以及它有哪些 Java 里不存在的失效条件。
+6. `TORCH_LIBRARY(myops, m) { … }` 没有人调用，是怎样生效的？有哪些情况会失效？
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 宏展开成一个函数定义加一个静态存储期对象 `TorchLibraryInit`，构造函数参数就是那个函数；(2) `import` 是 `dlopen`，`dlopen` 返回前执行 `.so` 的 `.init_array`，静态对象此刻构造，向 `Dispatcher::singleton()` 登记命名空间并调用函数体，`m.def`/`m.impl` 落到 `registerDef`/`registerImpl`——调用者是加载器；(3) `torch.ops.myops.foo` 是 `_OpNamespace.__getattr__` 按字符串惰性查表；(4) 失效条件一：静态库丢弃没被引用的 `.o`，注册消失且无任何报错，要 `--whole-archive`；(5) 失效条件二：静态初始化顺序跨翻译单元未定义，注册器不能依赖别处的全局对象，单例用函数内静态；(6) 失效条件三：注册表必须容忍 `impl` 先于 `def`（不同 `.so` 的初始化顺序不受控）；(7) 配套纪律：注册器构造函数只做登记，`import torch` 必须先于 `load_library`。
-   **追问方向**：`TORCH_LIBRARY_FRAGMENT` 解决什么；`C10_USED` 与 `--gc-sections` 的关系；`TORCH_EXTENSION_NAME` 为什么要套一层 `TORCH_LIBRARY_EXPAND`。
-   **好答案与一般答案的区别**：一般答案说"静态变量的构造函数在 main 之前跑"；好答案说出"链接方式会静默取消登记"——这是 `ServiceLoader` 使用者从未遇到过、也是算子"消失"时该去看链接命令的原因。
+   **答案要点**：
+
+   1. 宏展开成一个函数加一个全局变量，花括号是函数体，变量的构造函数调用这个函数。
+   2. 加载 `.so` 时，加载器先运行所有全局变量的构造函数，算子就注册进了 Dispatcher。
+   3. Python 第一次访问 `torch.ops.myops.foo` 时，按名字去查。
+   4. 失效一：放进静态库又没有人引用，链接器不取它，也不提示。
+   5. 失效二：用到了别的文件里的全局变量，那个变量可能还没有构造。改成函数里的 `static`。
+   6. 注册顺序不受控制，所以 `def` 和 `impl` 谁先到都要能处理。
+
+   **追问方向**：同一个命名空间写了两次 `TORCH_LIBRARY` 会怎样；开了 `-fvisibility=hidden` 还能注册吗；和 Java 的 `ServiceLoader` 有什么不同。
+
+   **好答案与一般答案的区别**：一般答案说「构造函数在 `main` 之前运行」；好答案知道链接方式会让它悄悄消失，并说得出怎样查。
+
+   回看[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)。
 
    </details>
 
-7. 你改了 `c10` 里一个与引用计数相关的函数，提 PR 之前要跑什么？按成本排序，并说明每一步在抓什么、为什么前一步抓不到。
+7. 你改了 `c10` 里一个和引用计数有关的函数，提 PR 之前要跑什么？为什么每一步都不能省？
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) clangd 无红线、clang-format 过——零成本；(2) Debug 构建 `-Wall -Wextra` 无新警告，`-O0` 让 gdb/lldb 看得到变量，`-O2` 下会 `<optimized out>`；(3) 相关 gtest：`intrusive_ptr_test.cpp` 有 325 个测试专测计数契约，析构时序用布尔指针断言而非打印；再跑能从 Python 观察的 pytest；(4) clang-tidy（需要 `compile_commands.json`）；(5) 引用计数是生命周期代码，必须单独一个 `build-asan` 目录跑 ASan+UBSan——use-after-free 与 double free 在普通构建下默认什么都不发生，只有插桩能给出三张栈，约 2× 时间；`detect_leaks=0`，CI 先跑"故意崩"自检；(6) 计数是并发代码，再单独一个 `build-tsan` 跑 TSan（与 ASan 互斥，5–15×），并会区分 relaxed 原子操作的假阳性与非原子读写的真竞争；(7) 交给 CI 矩阵：gcc 11 + clang 12/18 + aarch64 + CUDA，警告集与 UB 的表现是编译器相关的。
-   **追问方向**：为什么 `-fvisibility=hidden` 在 sanitizer 构建里要关；`TORCH_USE_RTLD_GLOBAL=1` 与 UBSan vptr 误报；改了 `TensorImpl.h` 这类头文件为什么增量构建回到十几分钟。
-   **好答案与一般答案的区别**：一般答案说"跑测试、跑 CI"；好答案按成本排序并对每一步说出"上一步为什么抓不到"，尤其是 ASan 不是可选项。
+   **答案要点**，按成本从低到高：
+
+   1. clangd 和 clang-format：写的时候就有结果，格式不用人来看。
+   2. Debug 编译：看有没有新的警告。
+   3. 测试：计数何时变、对象何时析构，从 Python 看不全，要跑 `intrusive_ptr_test.cpp`，再加一个覆盖这次改动的测试。
+   4. clang-tidy：找出可疑的写法，例如移动之后又使用。
+   5. ASan + UBSan：测试通过不说明没有 use-after-free，它默认不影响结果。
+   6. TSan：引用计数会被几个线程同时改。它不能和 ASan 一起开，要另编一份。
+   7. CI：换编译器、换平台。
+
+   **追问方向**：怎样确认 ASan 真的生效了；怎样确认新写的测试有用；改了 `TensorImpl.h` 这样的头文件，为什么要重编很多文件。
+
+   **好答案与一般答案的区别**：一般答案说「跑测试，再看 CI」；好答案能说出每一步发现的是前一步发现不了的哪一类错误。
+
+   回看[《工具链（上）》](/cpp-toolchain-part-1-build.html)、[《工具链（中）》](/cpp-toolchain-part-2-debugging-and-sanitizers.html)、[《工具链（下）》](/cpp-toolchain-part-3-tests-and-static-analysis.html)。
 
    </details>
 
@@ -516,50 +910,28 @@ Table: 常见误区与正确说法
 
 | 水平 | 表现 |
 |---|---|
-| 读过 | 能说出八篇各讲什么；知道 `intrusive_ptr`、`AT_DISPATCH`、`KernelFunction`、`TORCH_LIBRARY`、`thread_local`、GIL、ASan 这些名词，能把[系列总纲](/cpp-for-ai-infra.html)那段 `scale_shift_cpu` 的每一行指到对应的篇 |
-| 掌握 | A 组能不翻书算出 8 题以上<br/>B 组能说出每题用了哪几篇的什么<br/>打开 `c10/core/TensorImpl.h` 或 `Dispatcher.h` 能认出每一行的机制<br/>遇到 `undefined symbol`、算子"消失"、`del` 后显存不降能按篇里的步骤排查 |
-| 能教人 | C 组每题能给出全部要点并预判追问；能解释八篇里每个反直觉结论（Dispatcher 无虚调用、静态库会取消注册、越界不崩、放掉 GIL 还能用 Tensor、`const Tensor&` 能写数据）为什么成立，并用 Java 的对照说清类比在哪里失效 |
+| 读过 | 能说出每篇回答什么问题；能把 `scale_shift_cpu` 的每一行对应到一篇 |
+| 掌握 | A 组不翻书答对 8 题以上，B 组能说出用到了哪几篇的什么<br/>打开 `c10/core/TensorImpl.h`，能认出每一行用了哪种写法<br/>遇到 `undefined symbol`、算子不见了、显存不降，能按步骤查下去 |
+| 能教人 | C 组每题能说全要点，接得住追问<br/>能用一个小例子讲清反直觉的结论：静态库会丢掉注册，越界不一定崩，`const Tensor&` 能改数据，释放 GIL 仍能用 `at::Tensor` |
 
 Table: 掌握程度的判据
 
-通关标准：A 组至少 8 题、B 组至少 4 题、C 组每题能说出一半以上要点。没过的部分回到第二章对应篇的"必记"，再回该篇正文的相应章节；mini-c10 的对应文件是最直接的复习材料。
+通关标准：A 组至少 8 题，B 组至少 4 题，C 组每题说出一半以上的要点。没过的题，先回到第二章对应篇的「必记」，再看那一篇的正文；最直接的办法是把 mini-c10 对应的那一步重新写一遍。
 
 ## 六、下一步
 
-八篇讲的是 C++ 这门语言在 AI-Infra 项目里的用法，以及读懂这些项目 C++ 层所需的工程知识。以下内容与本系列的源码阅读对象紧密相关，但不在范围内：
+本系列讲的是 PyTorch 和 vLLM 大量使用的那一部分 C++。下面这些相邻的主题只讲到够用为止：
 
-- **PyTorch 的机制本身**：Autograd 如何构图、Dispatcher 的分发规则、`torch.compile` 的工作方式。本系列只借它们的 C++ 代码作为语言特性的例子，读者不需要事先理解这些机制；完整原理在[《PyTorch 深度实践：从 Tensor 到深度学习运行时》](/deep-dive-into-pytorch.html)。
-- **CUDA 编程**：kernel 的写法、GPU 内存层次、性能优化。本系列停在 host 侧，只覆盖 CUDA 代码所依赖的 C++（模板参数化 tile、RAII 管理 stream、宏做多架构分发），kernel 本身在[《GPU Kernel 工程：从 CUDA 执行模型到 FlashAttention》](/gpu-kernel-engineering.html)。
-- **Python 语言本身**：[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讨论 C++ 与 Python 的边界，假设读者已经了解 CPython 的引用计数和 GIL 是什么；它们的来历与 Python 侧的工程实践在[《Python 在 AI-Infra：从语言机制到生产交付》](/python-for-ai-infra.html)。
-- **通用 C++ 知识的完整覆盖**：STL 算法库、iostream、正则、文件系统、协程等在这些项目里很少出现的部分，不在任何一篇里——本系列只讲 AI-Infra 项目真正大量使用的那个子集。
-- **地图定位**：这一层在整张地图上的位置，以及语言层之后往哪走，见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)。
+- **PyTorch 本身**：Autograd 怎样构图、`torch.compile` 怎样工作，本系列没有讲。它们在后面的《PyTorch 深度实践》系列。
+- **CUDA kernel**：本系列停在 CPU 这一侧，只讲到 CUDA 代码用到的 C++，以及任务怎样提交进 stream。kernel 怎样写、怎样调试，在后面的《GPU Kernel 工程》系列。
+- **Python 这一侧**：GIL、引用计数和扩展模块的导入，在[《Python 在 AI-Infra：从语言机制到生产交付》](/python-for-ai-infra.html)里从 Python 的角度讲过。
+- **C++ 的其余部分**：协程、标准库的算法和文件系统等，在这些项目里很少出现，需要时查 cppreference。
+- **本系列在整张地图上的位置**：见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)。
 
 回到总纲：[《C++ 在 AI-Infra：从对象模型到算子扩展》](/cpp-for-ai-infra.html)。
 
-[^q0]: 八个，每篇一个：
+[^q0]: 每一篇对应一个问题，列在[第一章](#一总览系列回答的问题与主线)的表里。连起来是六段：语法与编译模型（01–03）；对象与所有权（04–05）；泛型、多态与静态注册（06–10）；并发（11–12）；与 Python 互操作（13–14）；工具链（15–17）。
 
-    1. `import torch` 加载了哪些 `.so`、依赖关系是什么、扩展链接到哪一个（编译模型与库布局）
-    2. `at::Tensor y = x;` 之后两者是什么关系、数据什么时候释放（句柄、`intrusive_ptr`、持有链）
-    3. `AT_DISPATCH` 里的 `scalar_t` 从哪里来、lambda 编译了几次（模板与编译期分派）
-    4. Dispatcher 用什么机制调到 kernel、为什么既有 boxed 又有 unboxed（类型擦除、`IValue`）
-    5. 一个 `.so` 被 `import` 后算子怎么出现在 `torch.ops` 下（静态注册、链接方式）
-    6. `no_grad` 在 C++ 层做了什么、为什么对其他线程不生效（`thread_local`、守卫、`ThreadLocalState`）
-    7. 一个 Tensor 跨过 Python/C++ 边界经过几次转换与计数变化、GIL 状态如何（C API、pybind11、ABI）
-    8. 一个改动从写完到能提 PR 要跑什么（构建、调试、sanitizer、矩阵）
+[^q1]: 最重要的八条：赋值做什么由类型定义，`Tensor` 只复制句柄；最后一个句柄析构时释放数据；列几种 dtype 就编译几份；Dispatcher 存函数地址，按下标取；直接链静态库，注册会消失；`thread_local` 的开关不影响别的线程；跑算子时释放 GIL，释放后不碰 Python 对象；没崩不等于没错，用 ASan 查。其余在[第二章](#二逐篇回顾)每篇的「必记」里。
 
-    详见[第二章](#二逐篇回顾)。
-
-[^q1]: 按主题分八组：
-
-    - `Tensor` 8 字节、`shared_ptr` 16 字节、每个字 3.2 GB
-    - `y = x` / view / clone 三种关系与 `del` 后的四步排查
-    - `AT_DISPATCH_FLOATING_TYPES` 两个 `case` 编两份、`DimVector` 内联 5 维
-    - `std::function` 32 / `function_ref` 16 / 函数指针 8 字节、`IValue` 16 字节、`lookup` 一次数组下标无虚调用
-    - `TORCH_CHECK` 是宏的两个理由、四种链接方式里静态库直接链注册表为空、`native_functions.yaml` 2666 条目
-    - relaxed 增 acq_rel 减、64 位合并计数低 32 强高 31 弱第 63 位 PyObject、线程数优先级 `set_num_threads` > `MKL_NUM_THREADS` > `OMP_NUM_THREADS` > 核数、`GRAIN_SIZE` 32768
-    - 一次往返输入 3 次输出 2 次转换、C++ 计数 1 → 2 → 1、ABI 三层、2.7 起全部 CXX11 ABI 且 v2.10.0 开关已删
-    - `-O0` 慢 3–10 倍、ASan 约 2×、TSan 5–15× 且与 ASan 互斥、GCC ≥ 9.3、CUDA ≥ 12.0、C++17、325 个测试
-
-    详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
-
-[^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 7 道面试题（每题说出一半以上要点）；D 组的表给出"读过 / 掌握 / 能教人"三级的表现。详见[第五章](#五通关自测)。
+[^q2]: 用[第五章](#五通关自测)的三组题：A 组至少对 8 题，B 组至少 4 题，C 组每题说出一半以上的要点。D 组的表给出三个水平各有什么表现。
