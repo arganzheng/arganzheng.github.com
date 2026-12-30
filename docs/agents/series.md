@@ -417,13 +417,14 @@ Only what the repo does not show. Series are named by key.
 - PyTorch: training series use v2.16.0, inference / operator series v2.14.0 (pinned by vLLM v0.35.0).
 - `deep-dive-into-vllm`: `../vllm-v0.27.1`, `../vllm-v0.35.0`.
 - The platform-side series (`gpu-cluster-and-resources`, `model-serving-platform`, `model-release-and-operations`, `performance-diagnosis`,
-  `training-data-engineering`): `../vllm-v0.35.0`, mostly CLI flags / metric names / OpenAI protocol fields. `performance-diagnosis` uses
+  `training-data-engineering`): `../vllm-v0.35.0`, mostly CLI flags / metric names / OpenAI protocol fields. `gpu-cluster-and-resources` also uses
+  PyTorch v2.16.0 (torchrun, DCP) and NCCL 2.32.3 (log lines); `performance-diagnosis` uses
   PyTorch v2.16.0 for training and v2.14.0 (pinned by vLLM v0.35.0) for inference. `contributing-to-ai-infra-open-source`: `../vllm-v0.28.0`. The contributing series also uses `../pytorch-v2.14.0`.
 - Platform-series components (stated once in the 14 overview's 组件与版本基线; newer posts state their own): Kubernetes v1.38.0, GPU Operator v26.7.3, k8s-device-plugin
   v0.20.2, Container Toolkit v1.20.2, DCGM Exporter 4.10.0, dra-driver-nvidia-gpu v0.5.1,
-  mig-parted v0.15.2, Network Operator v26.7.0, k8s-rdma-shared-dev-plugin v1.5.4, Multus
-  v4.3.1, Kueue v0.21.2, Volcano v1.16.1, Kubeflow Trainer v2.3.0, KubeRay v1.8.0, Slinky
-  slurm-operator v1.2.2, JobSet v0.12.0, HAMi v2.11.1, KServe v0.21.0, LWS v1.1.0, GIE v1.6.2,
+  mig-parted v0.15.2, Network Operator v26.10.1, k8s-rdma-shared-dev-plugin v1.5.4, Multus
+  v4.3.2, Kueue v0.21.2, Volcano v1.16.1, Kubeflow Trainer v2.4.0, KubeRay v1.8.0, Slinky
+  slurm-operator v1.3.0, JobSet v0.13.0, HAMi v2.11.1, KServe v0.21.0, LWS v1.1.0, GIE v1.6.2,
   llm-d v1.1.0, llm-d-router v1.1.0, Triton v2.76.0, KEDA v2.21.2, OpenCost v1.122.0,
   containerd v2.3.5, CNI spec v1.3.1, CNI plugins v1.9.1, flannel v0.28.9 (+ its CNI plugin
   v1.9.1-flannel3). Shallow

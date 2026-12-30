@@ -127,7 +127,7 @@ Job 和 Pod 之间没有 ReplicaSet：Job 不做滚动更新。失败次数默�
 <aside class="notes" markdown="1">
 原文 /kubernetes-extension-points-panorama-pod-stop-by-stop.html。
 全文围绕一张全景图：左列是一个 Pod 走的基础路径，每一站挂着扩展点，接入方式分三类——自定义资源（CRD + 控制器）、插件 / 钩子、控制字段，节点侧插件另由 DaemonSet 部署；llama-sft 的路线 ❶–❽ 标在图上，后面各章逐站讲。
-贯穿例子 llama-sft：4 节点 × 8 卡的 TrainJob，经 Trainer Controller → JobSet Controller → Job Controller 三个控制器变成 4 个 Pod，ownerReferences 把各层串起来。JobSet（kubernetes-sigs，v0.12.0）把几组 Job 当成一个作业：自动建 headless Service，failurePolicy 整组重建，dependsOn 定先后，successPolicy 判成败；它不懂 torchrun，PET_ 变量由 Trainer 填。
+贯穿例子 llama-sft：4 节点 × 8 卡的 TrainJob，经 Trainer Controller → JobSet Controller → Job Controller 三个控制器变成 4 个 Pod，ownerReferences 把各层串起来。JobSet（kubernetes-sigs，v0.13.0）把几组 Job 当成一个作业：自动建 headless Service，failurePolicy 整组重建，dependsOn 定先后，successPolicy 判成败；它不懂 torchrun，PET_ 变量由 Trainer 填。
 一个 Pod 依次经过 API server → 控制器 → 调度器（提交 Binding，API server 检查没在删除、nodeName 为空、调度门为空后写入 nodeName）→ kubelet → containerd，组件只连 kube-apiserver、各自 watch 自己关心的对象；每一站都有扩展点。扩展组件靠 suspend、调度门、schedulerName 等字段让 Pod 在某一站停下或换人。
 Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不是 API 对象类型；准入先改后验、都在写 etcd 之前；控制器的队列只存键、Reconcile 水平触发；改变调度三条路：加插件、换调度器、调度前排队；扩展资源只是名字 + 整数；kubelet 建 Pod 依次调 CSI、CRI，containerd 调 CNI、CDI。
 </aside>

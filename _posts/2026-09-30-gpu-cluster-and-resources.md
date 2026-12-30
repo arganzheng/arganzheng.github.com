@@ -472,12 +472,12 @@ Table: 与实践线平行的源码与文档阅读线
 正文所有 CRD 字段、资源名、指标名与配置项均按以下版本核对：
 
 - Kubernetes **v1.38.0**（DRA 的 `resource.k8s.io/v1` 自 1.34 GA）；device plugin 路径对更早版本同样适用，随文标注；
-- NVIDIA 侧：GPU Operator **v26.7.3**、k8s-device-plugin **v0.20.2**、Container Toolkit **v1.20.2**、DCGM Exporter **4.10.0**、Network Operator **v26.7.0**、k8s-rdma-shared-dev-plugin **v1.5.4**、DRA driver dra-driver-nvidia-gpu **v0.5.1**、mig-parted / k8s-mig-manager **v0.15.2**；CUDA 12.x 为默认基线，CUDA 13.x 的驱动要求随文标注；
-- 调度：Kueue **v0.21.2**（API 只有 `kueue.x-k8s.io/v1beta2`，Topology-Aware Scheduling 的 `Topology` CRD 也是）、Volcano **v1.16.1**、Kubeflow Trainer **v2.3.0**（`TrainJob` API）、JobSet **v0.12.0**（`TrainJob` 底下的多 Job 编排）、KubeRay **v1.8.0**、Slinky slurm-operator **v1.2.2**、Multus CNI **v4.3.1**；
+- NVIDIA 侧：GPU Operator **v26.7.3**、k8s-device-plugin **v0.20.2**、Container Toolkit **v1.20.2**、DCGM Exporter **4.10.0**、Network Operator **v26.10.1**、k8s-rdma-shared-dev-plugin **v1.5.4**、DRA driver dra-driver-nvidia-gpu **v0.5.1**、mig-parted / k8s-mig-manager **v0.15.2**；CUDA 12.x 为默认基线，CUDA 13.x 的驱动要求随文标注；
+- 调度：Kueue **v0.21.2**（API 只有 `kueue.x-k8s.io/v1beta2`，Topology-Aware Scheduling 的 `Topology` CRD 也是）、Volcano **v1.16.1**、Kubeflow Trainer **v2.4.0**（`TrainJob` API）、JobSet **v0.13.0**（`TrainJob` 底下的多 Job 编排）、KubeRay **v1.8.0**、Slinky slurm-operator **v1.3.0**、Multus CNI **v4.3.2**；
 - 节点与网络基础：containerd **v2.3.5**、CNI 规范 **v1.3.1**、CNI plugins **v1.9.1**、flannel **v0.28.9**（Pod 网络的例子）；
 - 切分：HAMi **v2.11.1**；
 - 可靠性：NVSentinel **v1.38.0**、DCGM **4.7.0**；
-- 引擎作为被服务对象：PyTorch **v2.13.0**、vLLM **v0.35.0**，正文只使用它们对外暴露的接口，不依赖内部实现。
+- 引擎作为被服务对象：PyTorch **v2.16.0**、NCCL **2.32.3**、vLLM **v0.35.0**（它自带 PyTorch v2.14.0），正文只使用它们对外暴露的接口，不依赖内部实现。
 
 这一层的组件版本变化比引擎更快，尤其是 DRA，仍在快速演进。正文的原则是：**先讲机制和取舍，再讲当前的 API 形态**，API 变化时机制部分仍然成立。版本敏感处随文标注。
 

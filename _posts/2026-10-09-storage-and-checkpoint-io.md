@@ -15,7 +15,7 @@ date: 2026-10-09
 
 > **一个 8 节点 64 卡的训练任务，训练状态约 1 TB，每 30 分钟写一次 checkpoint，要求训练为此停顿不超过 1 分钟。存储要提供多少聚合写带宽？每个 rank 各写自己的分片、先拷到主机内存再后台写，这两种做法各自改变了哪个数字，代价是什么？[^q0]**
 
-依照系列惯例，本篇不讲存储系统的内部实现，只讨论三类负载各自要什么、带宽怎么算、卷怎么进 Pod。PyTorch v2.13.0 只用到 `torch.distributed.checkpoint` 的公开 API；GPUDirect Storage 的开关以 NVIDIA GPU Operator v26.7.0 为准。存储产品（Lustre、Storage Scale、WEKA、BeeGFS、JuiceFS、Alluxio、Fluid、GPUDirect Storage）按公开文档描述定位，本篇不给任何实测数字。
+依照系列惯例，本篇不讲存储系统的内部实现，只讨论三类负载各自要什么、带宽怎么算、卷怎么进 Pod。PyTorch v2.16.0 只用到 `torch.distributed.checkpoint` 的公开 API；GPUDirect Storage 的开关以 NVIDIA GPU Operator v26.7.3 为准。存储产品（Lustre、Storage Scale、WEKA、BeeGFS、JuiceFS、Alluxio、Fluid、GPUDirect Storage）按公开文档描述定位，本篇不给任何实测数字。
 
 ## 一、总览
 
@@ -372,7 +372,7 @@ def run_async(state, path, threads):
     t0 = barrier_time()
     fut = dcp.async_save(state, storage_writer=writer)
     t_stage = time.perf_counter() - t0  # 训练线程被阻塞的时间（stage）
-    # v2.13.0：返回 Future 或 AsyncSaveResponse（有 upload_completion）
+    # v2.16.0：返回 Future 或 AsyncSaveResponse（有 upload_completion）
     upload = getattr(fut, "upload_completion", fut)
     upload.result()
     t1 = barrier_time()
@@ -541,12 +541,12 @@ Table: 引擎需求 → K8s 空缺 → 平台机制 → 代价：存储
 
 | 项目 | 路径 | 关键符号 / 内容 |
 |---|---|---|
-| PyTorch v2.13.0 | `torch/distributed/checkpoint/state_dict_saver.py` | `save` · `async_save` · `AsyncCheckpointerType`（`THREAD/PROCESS`）· `AsyncSaveResponse` |
+| PyTorch v2.16.0 | `torch/distributed/checkpoint/state_dict_saver.py` | `save` · `async_save` · `AsyncCheckpointerType`（`THREAD/PROCESS`）· `AsyncSaveResponse` |
 | ^^ | `torch/distributed/checkpoint/filesystem.py` | `FileSystemWriter`（`single_file_per_rank/sync_files/thread_count/per_thread_copy_ahead`） |
 | ^^ | `torch/distributed/checkpoint/staging.py` | `BlockingAsyncStager` · `DefaultStager` · `StagingOptions` |
 | ^^ | `torch/distributed/checkpoint/state_dict.py` | `get_state_dict` · `StateDictOptions`（`full_state_dict/cpu_offload`） |
 | ^^ | `torch/distributed/checkpoint/resharding.py` | 恢复时按元数据重新分片 |
-| NVIDIA GPU Operator v26.7.0 | `api/nvidia/v1/clusterpolicy_types.go` | `GPUDirectStorageSpec`（`gds`） |
+| NVIDIA GPU Operator v26.7.3 | `api/nvidia/v1/clusterpolicy_types.go` | `GPUDirectStorageSpec`（`gds`） |
 | ^^ | `controllers/object_controls.go` · `assets/state-driver/0500_daemonset.yaml` | `GDS_ENABLED` / `MOFED_ENABLED`；`nvidia-fs-ctr` |
 
 Table: 本篇涉及的源码位置

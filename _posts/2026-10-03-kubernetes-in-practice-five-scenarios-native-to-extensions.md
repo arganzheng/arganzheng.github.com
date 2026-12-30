@@ -12,7 +12,7 @@ date: 2026-10-03
 
 > **用原生 Kubernetes 跑一个多机训练作业、上线一个推理服务、让几个团队共用一批 GPU，各要配哪些对象、哪些字段？[^q0] 配完以后怎样确认它生效了？[^q1] 出了问题，信息存在哪几处，怎样从 `kubectl get pods` 的 `STATUS` 判断 Pod 停在哪一站？[^q2] 换成 TrainJob、InferenceService、Kueue 这些扩展组件以后，少写了什么，出错时又多出哪几处要看？[^q3]**
 
-每个场景先只用 Kubernetes 自带的对象：扩展组件最后生成的也是这些对象，Pod 出了问题，还是在这一层查。再换成扩展组件做一遍，看它替你写了哪些东西、多出哪几层对象。各组件的原理和更多用法（成组调度、拓扑感知、GPU 切分、RDMA 网络等）在后面讲对应组件的文章里，第九章列出了各去哪一篇。源码以 Kubernetes v1.37.0 为准，扩展组件是 Kubeflow Trainer v2.3.0、JobSet v0.12.0、KServe v0.20.0、GPU Operator v26.7.0、Kueue v0.19.4；文中的事件消息按源码里的格式写出，节点名、Pod 名是示意。
+每个场景先只用 Kubernetes 自带的对象：扩展组件最后生成的也是这些对象，Pod 出了问题，还是在这一层查。再换成扩展组件做一遍，看它替你写了哪些东西、多出哪几层对象。各组件的原理和更多用法（成组调度、拓扑感知、GPU 切分、RDMA 网络等）在后面讲对应组件的文章里，第九章列出了各去哪一篇。源码以 Kubernetes v1.38.0 为准，扩展组件是 Kubeflow Trainer v2.4.0、JobSet v0.13.0、KServe v0.21.0、GPU Operator v26.7.3、Kueue v0.21.2；文中的事件消息按源码里的格式写出，节点名、Pod 名是示意。
 
 ## 一、总览
 
@@ -206,7 +206,7 @@ spec:
         tolerationSeconds: 60         # 节点失联 60 秒就把 Pod 赶走，默认是 300
       containers:
       - name: trainer
-        image: pytorch/pytorch:2.13.0-cuda13.0-cudnn9-runtime
+        image: pytorch/pytorch:2.16.0-cuda13.2-cudnn9-runtime
         command: ["torchrun", "/workspace/train.py"]
         env:
         - name: PET_NNODES
@@ -360,7 +360,7 @@ Table: Pod 卡在 Terminating 的三种情况
 
 ### 7. 换成 TrainJob：平台写一次 runtime，每个作业十几行
 
-`sft-2node.yaml` 有 70 多行，其中 headless Service、`PET_*` 环境变量、`/dev/shm`、容忍和失败策略，每个训练作业都一样。装上 Kubeflow Trainer v2.3.0（它依赖 JobSet v0.12.0）后，这些由平台写进一个 runtime，团队每次只写一个 `TrainJob`。`TrainJob` 怎样一层层变成 Pod，见[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)第三章。
+`sft-2node.yaml` 有 70 多行，其中 headless Service、`PET_*` 环境变量、`/dev/shm`、容忍和失败策略，每个训练作业都一样。装上 Kubeflow Trainer v2.4.0（它依赖 JobSet v0.13.0）后，这些由平台写进一个 runtime，团队每次只写一个 `TrainJob`。`TrainJob` 怎样一层层变成 Pod，见[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)第三章。
 
 Trainer 随包装的 `torch-distributed` runtime 只有一个容器和镜像，不带 `/dev/shm`、容忍和失败策略。平台照第 1 节的写法另做一个 `torch-gpu`：
 
@@ -410,7 +410,7 @@ spec:
                   tolerationSeconds: 60
                 containers:
                 - name: node                  # 训练容器必须叫 node
-                  image: pytorch/pytorch:2.13.0-cuda13.0-cudnn9-runtime
+                  image: pytorch/pytorch:2.16.0-cuda13.2-cudnn9-runtime
                   volumeMounts:
                   - name: shm
                     mountPath: /dev/shm
@@ -471,7 +471,7 @@ kubectl -n team-a get trainjob sft-2node -o jsonpath='{.status.jobsStatus}'
 | 错误消息的样子 | 原因 | 查什么 |
 |---|---|---|
 | `no matches for kind "TrainJob" in version "trainer.kubeflow.org/v1alpha1"`<br/>`ensure CRDs are installed first` | kubectl 从 API server 的发现接口里找不到这种对象 | `kubectl api-resources | grep -i trainjob`；CRD 没装，或 `apiVersion` 写错了版本 |
-| `admission webhook "…" denied the request: spec.RuntimeRef: Invalid value: …`<br/>`clustertrainingruntimes.trainer.kubeflow.org "torch-gpu" not found: specified clusterTrainingRuntime must be created before the TrainJob is created` | Trainer 的 webhook 找不到引用的 runtime | `kubectl get clustertrainingruntimes`；名字写错，或 runtime 还没建 |
+| `admission webhook "…" denied the request: spec.runtimeRef: Invalid value: …`<br/>`clustertrainingruntimes.trainer.kubeflow.org "torch-gpu" not found: specified clusterTrainingRuntime must be created before the TrainJob is created` | Trainer 的 webhook 找不到引用的 runtime | `kubectl get clustertrainingruntimes`；名字写错，或 runtime 还没建 |
 
 Table: 提交 TrainJob 时多出来的两类错误
 
@@ -636,7 +636,7 @@ Table: Service 访问不通时按顺序检查的四项
 
 ### 7. 换成 KServe：一个 InferenceService
 
-`qwen-chat.yaml` 里的 Deployment 和 Service，KServe 在 Standard 模式下会替你生成。装上 KServe v0.20.0 后，团队只写一个 `InferenceService`，镜像、启动参数、probe 和 `/dev/shm` 由平台装好的 runtime `kserve-vllmserver` 给出：
+`qwen-chat.yaml` 里的 Deployment 和 Service，KServe 在 Standard 模式下会替你生成。装上 KServe v0.21.0 后，团队只写一个 `InferenceService`，镜像、启动参数、probe 和 `/dev/shm` 由平台装好的 runtime `kserve-vllmserver` 给出：
 
 ```yaml title="qwen-chat-isvc.yaml：同一个服务，用 InferenceService 写"
 apiVersion: serving.kserve.io/v1beta1
@@ -770,7 +770,7 @@ Table: 节点上 GPU 数不对的三种情况
 
 ### 4. 换成 GPU Operator：新节点上的组件自动装齐
 
-只用 DaemonSet 时，新 GPU 节点要先在系统镜像里装好驱动和 NVIDIA Container Toolkit；device plugin、GFD、DCGM exporter 各是一个要自己维护的 DaemonSet，平台每加一个污点，都要逐个补容忍。装上 GPU Operator v26.7.0 后，这些组件都由一个 `ClusterPolicy` 描述，Operator 按它在每台 GPU 节点上部署：
+只用 DaemonSet 时，新 GPU 节点要先在系统镜像里装好驱动和 NVIDIA Container Toolkit；device plugin、GFD、DCGM exporter 各是一个要自己维护的 DaemonSet，平台每加一个污点，都要逐个补容忍。装上 GPU Operator v26.7.3 后，这些组件都由一个 `ClusterPolicy` 描述，Operator 按它在每台 GPU 节点上部署：
 
 ```yaml title="ClusterPolicy 里与新节点有关的字段（节选）"
 apiVersion: nvidia.com/v1
@@ -1139,7 +1139,7 @@ Table: 多团队共用时最常见的三类报错
 
 ### 4. 换成 Kueue：配额满了排队，空闲的可以借
 
-第 3 节最后说的两个缺口：ResourceQuota 只拒绝、不排队；`team-b` 的卡闲着，`team-a` 也借不过来。装上 Kueue v0.19.4 后，GPU 配额改由 Kueue 的队列管：
+第 3 节最后说的两个缺口：ResourceQuota 只拒绝、不排队；`team-b` 的卡闲着，`team-a` 也借不过来。装上 Kueue v0.21.2 后，GPU 配额改由 Kueue 的队列管：
 
 ```yaml title="kueue-team-a.yaml：team-a 的队列（team-b 照写一份）"
 apiVersion: kueue.x-k8s.io/v1beta2
