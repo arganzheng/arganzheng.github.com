@@ -1,8 +1,8 @@
 ---
 layout: post
 series: cpp-for-ai-infra
-title: "C++ 在 AI-Infra（12）：并发（下）——怎样做到不共用：thread_local、分块并行与 stream"
-subtitle: "Concurrency, Part 2: Avoiding Sharing with thread_local, Chunked Loops and Streams"
+title: "C++ 在 AI-Infra（12）：并发（下）——线程隔离与并行：thread_local、parallel_for 与 CUDA stream"
+subtitle: "Concurrency, Part 2: Thread Isolation and Parallelism with thread_local, parallel_for and CUDA Streams"
 tags: [C++, AI, AI-Infra]
 catalog: true
 date: 2026-02-15 18:00:00
@@ -1237,7 +1237,7 @@ void parallel_for(int64_t begin, int64_t end, int64_t grain_size,
 
 ### 2. 两篇合起来：哪些各有一份，哪些大家共用
 
-上篇讲多线程与同步，本篇讲怎样不共用。真实的程序里两类总是同时出现，以 `torch.no_grad()` 为线索，连起来是这样一张图：
+上篇讲多线程与同步，本篇讲线程隔离与并行。真实的程序里两类总是同时出现，以 `torch.no_grad()` 为线索，连起来是这样一张图：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%

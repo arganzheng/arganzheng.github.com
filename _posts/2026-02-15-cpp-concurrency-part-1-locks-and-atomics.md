@@ -47,13 +47,13 @@ Watchdog caught collective operation timeout: ... ran for ... milliseconds befor
 先要会启动线程、等它、拿回它的结果，再解决互相干扰的问题。办法有两类，一篇讲一类：
 
 - **上篇：多线程与同步**。从 `std::thread` 讲起。任务队列、登记表、`Tensor` 的引用计数，几个线程都要读写同一份，就用锁和原子操作保护；要等别的线程，就用条件变量和 `future`。
-- **下篇：怎样做到不共用**。每个线程自己存一份，循环切成几块各写各的，GPU 任务排进队列。没有共用，就不用加锁。
+- **下篇：线程隔离与并行**。能不共用，就不共用：每个线程自己存一份，循环切成几块各写各的，GPU 任务排进队列。没有共用，就不用加锁。
 
 两篇都是讲完一种机制，马上看 PyTorch 或 vLLM 里用它的地方。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
-%% 图：并发两篇的主线：上篇讲线程怎样启动、互斥和等待，下篇讲怎样避免共用
+%% 图：并发两篇的主线：上篇讲线程怎样启动、互斥和等待，下篇讲线程隔离与并行
 flowchart TB
     subgraph UP["上篇：多线程与同步，几个线程一起干活，共用数据而不出错"]
         direction TB
@@ -67,7 +67,7 @@ flowchart TB
         A2 -- "只改一个数，锁太重" --> A3
         A3 --> A4
     end
-    subgraph DOWN["下篇：能不共用就不共用，从源头上避免加锁"]
+    subgraph DOWN["下篇：线程隔离与并行，能不共用就不共用，从源头上避免加锁"]
         direction TB
         B1["<b>每个线程一份：thread_local</b><br/>• 用守卫改，离开时自动恢复<br/>• no_grad、分发的 key、当前设备<br/>• 需要时拍快照，带到另一个线程"]
         B2["<b>切成几块：parallel_for</b><br/>• 各线程写自己的那一段"]
