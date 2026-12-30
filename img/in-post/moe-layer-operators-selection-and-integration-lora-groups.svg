@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 188" width="760" height="188" role="img" aria-labelledby="t d">
+<title id="t">同样 4 个（token，专家）对，基座按专家分 3 组，LoRA 按（槽位，专家）分 4 组</title>
+<desc id="d">t0 挂槽位 0、选 e0 和 e1；t1 挂槽位 1、选 e1 和 e2。基座里 t0、t1 在 e1 组共用一份权重；LoRA 里它们落在槽位 0 和槽位 1 两格，各用各的 A、B。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.tick{font-size:10.5px;fill:#5b6b7b}</style></defs>
+<rect width="760" height="188" fill="#fff" />
+<text class="title" x="12" y="22">两个 token、每个选 2 个专家：基座按专家分组，LoRA 按（槽位，专家）分组</text>
+<text class="sub" x="12" y="54">这一批</text>
+<rect x="12" y="66" width="40" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="32.0" y="85.96" text-anchor="middle">t0</text>
+<rect x="52" y="66" width="64" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="84.0" y="85.96" text-anchor="middle">槽位 0</text>
+<rect x="116" y="66" width="72" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="152.0" y="85.96" text-anchor="middle">e0、e1</text>
+<rect x="12" y="106" width="40" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="32.0" y="125.96" text-anchor="middle">t1</text>
+<rect x="52" y="106" width="64" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="84.0" y="125.96" text-anchor="middle">槽位 1</text>
+<rect x="116" y="106" width="72" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="152.0" y="125.96" text-anchor="middle">e1、e2</text>
+<text class="note" x="12" y="170">4 个（token，专家）对</text>
+<text class="sub" x="250" y="54">基座：3 组，每组一份专家权重</text>
+<text class="num" x="288" y="76" text-anchor="middle">e0</text>
+<rect x="250" y="84" width="76" height="58" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="258" y="90" width="60" height="20" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="288.0" y="103.96" text-anchor="middle">t0</text>
+<text class="num" x="372" y="76" text-anchor="middle">e1</text>
+<rect x="334" y="84" width="76" height="58" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="342" y="90" width="60" height="20" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="372.0" y="103.96" text-anchor="middle">t0</text>
+<rect x="342" y="114" width="60" height="20" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="372.0" y="127.96" text-anchor="middle">t1</text>
+<text class="num" x="456" y="76" text-anchor="middle">e2</text>
+<rect x="418" y="84" width="76" height="58" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="426" y="90" width="60" height="20" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="456.0" y="103.96" text-anchor="middle">t1</text>
+<text class="note" x="250" y="170">e1 组里 t0、t1 乘同一份 W</text>
+<text class="sub" x="530" y="54">LoRA：2 × 3 格，每格一对 A、B</text>
+<text class="num" x="616" y="76" text-anchor="middle">e0</text>
+<text class="num" x="668" y="76" text-anchor="middle">e1</text>
+<text class="num" x="720" y="76" text-anchor="middle">e2</text>
+<text class="cellt" x="582" y="104" text-anchor="end">槽位 0</text>
+<rect x="590" y="84" width="52" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="616.0" y="104.96" text-anchor="middle">t0</text>
+<rect x="642" y="84" width="52" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="668.0" y="104.96" text-anchor="middle">t0</text>
+<rect x="694" y="84" width="52" height="34" fill="#f1f3f4" stroke="#90a4ae" stroke-width="1.2" />
+<text class="tick" x="720.0" y="104.96" text-anchor="middle">空</text>
+<text class="cellt" x="582" y="138" text-anchor="end">槽位 1</text>
+<rect x="590" y="118" width="52" height="34" fill="#f1f3f4" stroke="#90a4ae" stroke-width="1.2" />
+<text class="tick" x="616.0" y="138.96" text-anchor="middle">空</text>
+<rect x="642" y="118" width="52" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="668.0" y="138.96" text-anchor="middle">t1</text>
+<rect x="694" y="118" width="52" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="720.0" y="138.96" text-anchor="middle">t1</text>
+<text class="note" x="530" y="170">e1 那一列分成两格：t0、t1 的 A、B 不同</text>
+</svg>

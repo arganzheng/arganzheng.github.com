@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-12-29
 ---
 
-> **更新 @2026-12-29**：文中的框架源码引用基于 PyTorch v2.14.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0 和 torchtitan v0.5.0，都晚于本文日期。第五章 Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写，3.9.0 晚于本文日期）。
+> **更新 @2026-12-29**：文中的框架源码引用基于 PyTorch v2.14.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0、torchtitan v0.5.0 和 Megatron-Bridge v0.8.0，都晚于本文日期。第五章 Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写，3.9.0 晚于本文日期）。
 
 [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)写的 RMSNorm 只有前向：给一行 `x`，算出一行 `y`，推理到此结束。训练时还要倒着走一遍：后面的层告诉它「`y` 变大一点，损失会变多少」，它要算出「`x` 和 `weight` 变大一点，损失会变多少」。这叫**反向**。
 
@@ -836,6 +836,29 @@ Llama 3 8B 一层的 SwiGLU，8192 个 token：
 
 时间的算法：0.21 ms 是读写 672 MiB 除以 H100 的显存带宽 3.35 TB/s；7.3 ms 是 448 MiB 除以 PCIe Gen5 x16 的单向带宽 64 GB/s；2.9 ms 是两个线性层的运算量除以 H100 的 bf16 峰值 989 TFLOPS。
 
+### 6. 挂上 LoRA：多存一份输入
+
+LoRA 微调时基座的 $$W$$ 冻结，只训旁边一条低秩支路的 A、B：$$y = xW + s \cdot (xA)B$$。整批用同一对 A、B，前向就是多两次普通矩阵乘。变化在反向要存的东西：基座冻结之后，本来用不到输入 $$x$$；挂上 LoRA，又得把它整个存下来。
+
+![挂上 LoRA 后，反向为什么又要存整个 x](/img/in-post/lora-operators-train-memory.svg)
+
+设 $$G = \partial L / \partial y$$：
+
+```python title="LoRA 线性层的前向与反向（基座冻结）"
+h = x @ A                      # 前向：[T, in] × [in, r]，存 h
+y = x @ W + s * (h @ B)        # 前向：存 x
+dB = s * h.T @ G               # [r, out]：要 h，T × r，很小
+dh = s * G @ B.T               # [T, r]
+dA = x.T @ dh                  # [in, r]：要 x，T × in，大
+dx = G @ W.T + dh @ A.T        # 传给前一层；W 冻结，没有 dW = x.T @ G
+```
+
+多出来的主要就是这一份 $$x$$：2048 个 token、4096 维、bf16 时是 16 MiB，$$h$$ 在 rank 16 时只有 64 KiB。
+
+**张量并行加序列并行时，这一份更大**。[序列并行](# "tip: Sequence Parallel：张量并行时把 LayerNorm、dropout 这些逐 token 的计算按序列维切到各卡，进入线性层前再 all-gather。")打开后，列并行层的输入是 all-gather 之后的完整序列，A 要存的就是完整的一份，每张卡都存。Megatron-Bridge v0.8.0 的 `sequence_parallel_input_regather`（默认关）用通信换显存：前向临时 gather、算完 A 就释放，反向算 $$dA$$ 时再 gather 一次。它只对 `linear_qkv`、`linear_fc1` 这类列并行层生效，开了 CUDA Graph 或整层重算时退回原来的做法。
+
+A、B 在各卡上怎样摆、怎样和基座融合，见附录第 7 节。
+
 ## 八、重计算：不存，用时再算
 
 ### 1. 反向走到这一层时，把前向再跑一遍
@@ -1207,6 +1230,26 @@ Table: Megatron-LM 的 RNG tracker 里的三个命名状态
 ### 6. LayerNorm 在 Megatron-LM 里的回退
 
 `transformer_impl` 是 `local` 时，LayerNorm 装了 Apex 就用它的融合 kernel，没装就退到 `torch.nn.LayerNorm`，不报错。RMSNorm 没有这一层，因为 Apex 的融合 kernel 只有 LayerNorm。TE 后端没有退路：没装 TE 直接报错。
+
+### 7. 训练侧 LoRA 的摆法与融合（Megatron-Bridge v0.8.0）
+
+**张量并行时 A、B 怎样摆**。`ParallelLinearAdapter`（`src/megatron/bridge/peft/utils.py`）跟着基座层的切法走：
+
+| 基座层 | A（`linear_in`） | B（`linear_out`） | A 一侧的通信 |
+|---|---|---|---|
+| 行并行（输入已按卡切开） | `RowParallelLinear`：每张卡乘自己那段输入维，得到 `[T, r]` 的部分和 | `ColumnParallelLinear`，`gather_output=True`：各卡算一段输出维，再 all-gather 成完整的输出 | `[T, r]` 的部分和求和 |
+| 列并行 | `ColumnParallelLinear`，`gather_output=True`：rank 维按卡切，算完 gather 回完整的 `r` | `ColumnParallelLinear`：输出维和基座一样按卡切 | `[T, r]` 的 all-gather |
+
+Table: LoRA 的 A、B 按基座层的张量并行方式摆放
+
+A 一侧只通信 `[T, r]`，是基座同一位置 `[T, in]` 或 `[T, out]` 的 $$r / H$$ 量级（$$H$$ 是隐藏维）；行并行时 B 的输出还要 all-gather 一次，这一次是 `[T, out]`。推理侧 vLLM 的做法不同，行并行层把 LoRA 增量直接加进基座的部分和，跟着基座一起 all-reduce，见[《LoRA》的「层的替换」](/lora-operators.html#2-层的替换withlora-怎样包住基座层)。
+
+**和基座融合**。`use_transformer_engine_op_fuser`（默认关）打开时，LoRA 层换成 `TEFusedLoRALinear`（`peft/lora_layers.py`），用 Transformer Engine 的 `te.ops.Sequential` 把两条支路各拼成一串可融合的算子：
+
+- **主支路**：（LayerNorm 或 RMSNorm）→ `MakeExtraOutput`（把归一化后的输入分一份给 LoRA 支路）→ 基座线性层。LoRA 支路传回的 $$dx$$ 在反向的矩阵乘里直接累加，不另开一次加法；
+- **LoRA 支路**：`Linear`（A）→ `Linear`（B）→ `ConstantScale`（乘 $$s$$）→ `AddExtraInput(in_place=True)`。LoRA 的输出在前向的矩阵乘里直接加到基座输出上；
+- 这条路径还不支持张量并行，列、行并行都抛 `NotImplementedError`。LoRA 支路在 `te.fp8_autocast(enabled=False)` 下运行，基座用 FP8 训练时，LoRA 也按高精度算；
+- MoE 的专家层换成 `TEFusedLoRAMergeLinear`：基座线性层照常算，只把 LoRA 支路融合进它的输出，也就是只有上面的第二条。
 
 [^q0]: 三样。一是反向：给定损失对 y 的梯度 g，算出对 weight 的梯度 g·x·r（所有行加起来），和对 x 的梯度（直接的一份减去经过 r 的一份）。二是从前向留到反向的数据：x、weight 和每行一个 r；为了不重算 r，前向通常多返回它；存的是同一块内存，所以算子不能原地改别人存着的张量。三是能原样再算一遍：开了重计算，前向会跑两次，随机数要能恢复，不能有只该发生一次的动作。测试上再加 `gradcheck`，所以还要有一条 float64 的路。详见[第二章](#二反向算什么)、[第七章](#七为反向保存的张量)、[第八章](#八重计算不存用时再算)。
 [^q1]: 五种。能用自带运算拼出来、存得不多，就什么都不写；要进 PyTorch 主仓库，写 `derivatives.yaml`；存得太多而编译器解决不了，写 `torch.autograd.Function`，自己定存什么；前向是外部 kernel、又要让编译器认得，用 `custom_op` 加 `register_autograd`；反向的几次读写值得合并，就把 `backward` 换成一个 kernel，如 TE 的 RMSNorm、Megatron-LM 的 SwiGLU。详见[第六章第 4 节](#4-什么时候选哪种)。

@@ -936,6 +936,66 @@ class MyPlatform(Platform):
 
 `CustomOp` 和 `PluggableLayer` 在整个引擎里的分工，见[《算子的运行与排障》的「四个选择点」一节](/operator-runtime-and-troubleshooting.html#1-四个选择点)。
 
+### 6. 让它支持 LoRA
+
+[LoRA](/lora-operators.html) 给权重矩阵加一条低秩支路 $$xW + (xA)B$$，同一批里每个请求可以挂自己的 adapter，也就是用显存里自己那个**槽位**的 A、B。到了 MoE 层，每个专家各有一对 A、B，于是「用哪一对」由两样东西一起定：这个 token 的请求在哪个槽位，这个 token 选了哪个专家。
+
+**1、分组要多一维。**
+
+![同样 4 个（token，专家）对，基座按专家分 3 组，LoRA 按（槽位，专家）分 4 组](/img/in-post/moe-layer-operators-selection-and-integration-lora-groups.svg)
+
+- t0、t1 都选了 e1。基座那一半它们在同一组，乘同一份 $$W$$；LoRA 那一半它们的槽位不同，各乘各的；
+- 权重也照这样存，比普通线性层的 LoRA 多一维专家（下表）；
+- 排序、每组补齐到块大小，和基座是同一件事（上篇[「补齐到块大小」](/moe-layer-operators-computation-and-implementations.html#4-补齐到块大小)），只是键从专家换成（槽位，专家），由 `moe_lora_align_block_size` 做。
+
+| 矩阵 | A 的形状 | B 的形状 |
+|---|---|---|
+| `w13`，gate 和 up 各一片 | `[max_loras, 专家数, rank, hidden]` | `[max_loras, 专家数, intermediate, rank]` |
+| `w2` | `[max_loras, 专家数, rank, intermediate]` | `[max_loras, 专家数, hidden, rank]` |
+
+表：MoE 层的 LoRA 权重（`vllm/lora/layers/fused_moe.py` 的 `FusedMoEWithLoRA`，rank 用 `max_expert_lora_rank`，默认等于 `max_lora_rank`）
+
+**2、增量要插进专家计算的中间。** 以 `TritonExperts.apply` 为例：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
+%% 图：TritonExperts.apply 里两处 LoRA 增量的插入位置
+flowchart TB
+    S["<b>排序与补齐</b><br/>• 按专家把（token，专家）对排好<br/>• LoRA 另按（槽位，专家）再排一次"]
+    G1["<b>w13 矩阵乘</b><br/>• 写进 intermediate_cache1"]
+    L1["<b>w13 的 LoRA 增量</b><br/>• apply_w13_lora → add_lora_w13<br/>• 原地加到 intermediate_cache1"]
+    ACT["<b>激活</b><br/>• silu(gate) × up"]
+    G2["<b>w2 矩阵乘</b><br/>• 写进 intermediate_cache3"]
+    L2["<b>w2 的 LoRA 增量</b><br/>• apply_w2_lora → add_lora_w2<br/>• 复用 w13 那一步排好的索引"]
+    SUM["<b>moe_sum</b><br/>• 按路由权重加权求和"]
+    S --> G1 --> L1 --> ACT --> G2 --> L2 --> SUM
+```
+
+- **w13 的增量必须在激活之前加**：激活是非线性的，$$\text{silu}(xW_1 + \Delta_1)$$ 不等于 $$\text{silu}(xW_1)$$ 加上某个量，不能等专家算完再补；
+- **w2 的增量在加权求和之前加**，和基座的输出一起乘路由权重。
+
+**3、专家类要改两处。**
+
+1. 基类列表里加上 `LoRAExpertsMixin`（`fused_moe/experts/lora_experts_mixin.py`）。它把 `supports_lora()` 改成 `True`，并提供 `apply_w13_lora`、`apply_w2_lora` 两个方法；
+2. 在 `apply` 里读 `self._lora_context`，不是空就在上图两处各调一个方法。第二次调用用第一次返回的排序索引。
+
+没有混入它的专家类，第三章的能力检查就过不去；`FusedMoEWithLoRA` 构造时也会再断言一次，不支持就报错。
+
+v0.35.0 里混入它的有五个：`TritonExperts`、`MarlinExperts`、`XPUExperts`、`UnfusedOAITritonExperts`，以及 FlashInfer TRT-LLM 的 `_TrtLlmLoRAExpertsBase`（BF16 与 MXFP4 两个子类）。
+
+> [!NOTE] 不量化的 MoE 开了 LoRA 选哪种
+> `oracle/unquantized.py` 依次看：
+>
+> - 激活格式必须是 Standard，否则报错；
+> - FlashInfer TRT-LLM 的 BF16 LoRA 专家类支持这个配置（Blackwell、门控的 SwiGLU 等），并且每卡的 intermediate 维是 128 的倍数时选它。它把 w13 的增量作为 `gemm1_lora_delta` 融进第一次矩阵乘，w2 的增量另算；
+> - XPU 上没有用 `--moe-backend triton` 指定时，优先 `XPUExperts`；
+> - 其余用 `TritonExperts`。
+
+> [!NOTE] LoRA 增量自己的几条 kernel 路径
+> - **不排序**：不全分片、没开专家并行，且 token 很少（`token 数 × top_k × 8 ≤ 本卡专家数 × max_loras`）时，每个（token，专家）对直接当一组；
+> - **一次启动做完 shrink 和 expand**：不开批不变模式、不全分片、rank ≤ 128 且 token 数大于 64。其中不排序、rank ≤ 64、对数 × rank ≤ 1024 时再换成小批专用的 kernel；
+> - 其余走 shrink、expand 两个 kernel（`ops/triton_ops/fused_moe_lora_op.py` 的 `_fused_moe_lora`）。
+
 ## 八、测试与验收
 
 ### 1. 组合测试

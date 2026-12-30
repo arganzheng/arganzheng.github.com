@@ -1,0 +1,63 @@
+# 改前 / 改后 for /versions/lora-operators/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第三章第 7 节：Triton 版拆成五小节"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "拆成 grid 怎样开、shrink、为什么要 split-K、expand 为什么不用原子加、对拍。九条长说明改成跟着槽位 0 那一组走五步：找组、取行号、读 x、读 A、写 h；四种掩码单独成表。"
+    why: "一节约 230 行里放了五个问题，代码和解释隔得很远。"
+  - title: "第三章：split-K 只在这里讲一遍"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "原理集中到 7.3，补一张表：不切时 4 个 program 各走 256 块，切 16 份后 64 个各走 16 块。第四、六章只留 vLLM 的取值。"
+    why: "原文讲了三遍，后两遍没有新内容。"
+  - title: "第四章第 5 节：多片的层怎样一次做完"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "单独成一小节，新增图：同一个 x 进三对 A、B，结果落到 y 从 0、4096、5120 开始的三段。"
+    why: "原文只有一句「各片的输出宽度不同」，看不出结果写到哪里。"
+  - title: "第四章第 5 节：固定归约的顺序"
+    new: a4-new.webp
+    what: "单独成一小节，补上原来漏掉的例外：加载了 shrink 的调优文件时，两个开关都不起作用，仍用原子加。"
+    why: "照原文设了开关，结果仍可能不能逐位复现。"
+  - title: "第五章：SGLang 与 FlashInfer 分成两节"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "一家一节；夹在句子里的行号去掉，文件位置收进提示块。"
+    why: "两家做法不同，原来挤在一节；几十处行号打断阅读。"
+  - title: "第七章第 3 节：槽位怎样换出"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "改成 max_loras = 2、依次来 adapter 5、9、7 的例子，新增图。两级 LRU 与调度限制的细节链到《大模型推理系统揭秘（12）》。"
+    why: "找空槽、写入、清零、换出挤在一段里，看不出槽位地址没有变这个关键点。"
+  - title: "第七章第 5 节：组数选到哪一档 CUDA Graph"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "用 max_loras = 4 列表：本步几组、两种配置各选哪一档。"
+    why: "三个概念连着出现，没有例子。"
+  - title: "MoE 层上的 LoRA：移到《MoE 层（下）》"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "移到《MoE 层（下）》第七章第 6 节，新增图：同样 4 个（token，专家）对，基座分 3 组，LoRA 分 4 组。本篇留三句话和链接。"
+    why: "它讲的是一种专家实现怎样支持 LoRA，用到的概念在 MoE 篇才定义。"
+  - title: "训练侧的 LoRA：移到《带反向的算子》"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "反向为什么又要存 x 移到《带反向的算子》第七章第 6 节，张量并行摆法与 TE 融合移到那篇附录第 7 节。"
+    why: "训练时只有一个 adapter，没有「每行用不同的 A、B」，不属于本篇主题。"
+removed:
+  - item: "开头的「答案」引用块"
+    status: 合并
+    to: "第二章第 6 节"
+    why: "开头直接给答案，读者还没有背景。"
+  - item: "BGMV 名字的来历、FP8 的三个 LoRA kernel、两个 stream 同时算、按 GPU 调分块参数"
+    status: 挪走
+    to: "原处的提示块"
+    why: "旁支，不影响读懂主线。"
+  - item: "第三章末尾「和 vLLM 的 kernel 差在哪」"
+    status: 挪走
+    to: "第四章第 4 节，改成表"
+    why: "讲完 vLLM 的 kernel 再比。"
+  - item: "调度器跳过请求、worker 的二次检查、主机内存一层 LRU 的字段名"
+    status: 合并
+    to: "《大模型推理系统揭秘（12）》第二章第 3、6 节已有"
+    why: "属于调度，不属于算子。"
