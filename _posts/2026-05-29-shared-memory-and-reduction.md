@@ -41,7 +41,7 @@ flowchart TB
         B2["<b>LayerNorm：每份三个数</b><br/>• 个数、均值、离差平方和<br/>• 方差怎样算才准"]
         B1 --> B2
     end
-    A3 -->|"骨架不变，合并不再是一次加法"| B1
+    P1 -->|"骨架不变，合并的内容换掉"| P2
     classDef cur fill:#e3f2fd,stroke:#1565c0
     classDef nxt fill:#f5f5f5,stroke:#9e9e9e
     class A1,A2,A3 cur
