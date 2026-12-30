@@ -440,6 +440,35 @@ char* tensor_repr(const at::Tensor& tensor) {
 - **先拿 GIL**：断点可能停在一个没有持有 GIL 的线程里，而下面都是 Python C API（[《与 Python 之间（上）》](/cpp-python-binding-part-1-refcount-gil-and-pybind11.html)）。
 - **返回 `malloc` 的内存**：字符串属于 `repr` 对象，下一行就要释放，所以先复制一份。用 `malloc` 而不是 `new[]`，因为在 gdb 里调用 `free` 比调用 `delete[]` 容易。
 
+一次执行的完整过程：
+
+```mermaid
+%% 图：torch-tensor-repr 的一次执行：gdb 里的脚本两次让被调试进程执行函数
+sequenceDiagram
+    participant U as 用户
+    participant G as pytorch-gdb.py
+    participant T as tensor_repr
+    participant P as CPython
+    Note over G: gdb 进程
+    Note over T,P: 被调试进程
+    U->>G: torch-tensor-repr self
+    G->>G: 关掉所有断点
+    G->>T: parse_and_eval 调用
+    T->>P: PyGILState_Ensure
+    T->>P: THPVariable_Wrap
+    T->>P: PyObject_Repr
+    P-->>T: repr 字符串
+    T->>T: malloc 并拷入字符串
+    T->>P: 释放引用与 GIL
+    T-->>G: char*
+    G->>G: res.string() 读出并打印
+    G->>T: parse_and_eval 调用 free
+    G->>G: 恢复断点
+    G-->>U: Tensor 的 repr
+```
+
+从 `pytorch-gdb.py` 指向 `tensor_repr` 的两条实线，就是脚本里的两次 `parse_and_eval`。字符串在被调试进程的堆上，gdb 用 `res.string()` 跨进程读出来，再让那个进程自己 `free`。
+
 给自己的类型写一条 gdb 命令，照这个样子做就行：C++ 里写一个返回字符串的函数，脚本里调用它。
 
 ### 5. `-O2` 下变量为什么消失
