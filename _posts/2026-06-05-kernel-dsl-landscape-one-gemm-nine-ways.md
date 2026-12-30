@@ -551,7 +551,7 @@ flowchart TB
 - 注意顺序：**流水先排，布局后推**。源码里的注释写明，PipelinePlanning 与 InjectSoftwarePipeline 放在 LayoutInference 之前，是为了让推布局时看到的就是排好流水之后的结构；
 - 推出来的布局不满意可以自己写：同一个目录的 `example_gemm_intrinsics.py` 用 `T.annotate_layout({A_shared: make_swizzle_layout(A_shared), …})` 指定 shared 的 swizzle，用 `T.use_swizzle(panel_size=10)` 调整 block 的光栅化顺序以提高 L2 命中；
 - 还可以一路写到指令：同一个示例用 `TensorCoreIntrinEmitter` 的 `ldmatrix_a`、`ldmatrix_b`、`mma`、`stmatrix` 逐条发指令，A、B、C 都从 `T.alloc_local` 的寄存器数组里取。**TileLang 的程序员可以从 block 级一直写到线程级**，Triton 不行，这一点和 Gluon 相同；
-- 生成的是 CUDA C++ 源码而不是直接生成 PTX，`kernel.get_kernel_source()` 可以打印出来；它 `#include` 的模板头文件（`src/tl_templates/cuda/`）里用到 CuTe 的 `mma_atom` 等组件。同一个前端还有 HIP（AMD）、Metal 与 CuTe DSL 后端，昇腾的后端在单独的仓库里（[《从 CUDA 到昇腾——用 Ascend C 重写一个算子》](/ascend-cann-from-cuda-to-ascend-c.html)第十章）。
+- 生成的是 CUDA C++ 源码而不是直接生成 PTX，`kernel.get_kernel_source()` 可以打印出来；它 `#include` 的模板头文件（`src/tl_templates/cuda/`）里用到 CuTe 的 `mma_atom` 等组件。同一个前端还有 HIP（AMD）、Metal 与 CuTe DSL 后端；昇腾的后端从 v0.1.15 起进了主仓，但只覆盖 Ascend 950，Atlas A2 / A3 仍在单独的仓库里（[《从 CUDA 到昇腾——用 Ascend C 重写一个算子》的「昇腾上的其他写法」一章](/ascend-cann-from-cuda-to-ascend-c.html#十昇腾上的其他写法triton-ascendtilelang-与-catlass)）。
 
 ### 2. 在 vLLM 里：DeepSeek V4 的 mHC
 
