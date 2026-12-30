@@ -7,6 +7,7 @@
 #
 # Installed as the git pre-push hook by `npm run hooks` (core.hooksPath=.githooks).
 #
+# 0. merge conflict markers left in a tracked file (they build fine and show up on the page)
 # 1. Liquid-looking {{ / {% inside code blocks not wrapped in {% raw %}
 #    (one such draft aborts the whole build, and _site silently stays stale under jekyll serve)
 # 1b. Q&A footnotes: every [^qN] marker has exactly one definition, numbered in reading order
@@ -28,6 +29,10 @@ fail=0
 step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 ok()   { printf '\033[32mok\033[0m  %s\n' "$1"; }
 bad()  { printf '\033[31mFAIL\033[0m %s\n' "$1"; fail=1; }
+
+step "Merge conflict markers"
+conflicts=$(git grep -nIE '^(<{7}|\|{7}|>{7})( |$)'); rc=$?   # 0 found, 1 none, >1 git error; a lone ======= is legal Markdown (setext heading)
+if [ "$rc" = 1 ]; then ok "no leftover <<<<<<< / >>>>>>> in tracked files"; else printf '%s\n' "$conflicts" | cut -c1-200; bad "resolve the merge conflict above"; fi
 
 step "Liquid in code blocks"
 python3 tools/liquid-scan.py && ok "no unescaped {{ / {% in code blocks" || bad "wrap the block in {% raw %} … {% endraw %}"
