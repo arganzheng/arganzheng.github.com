@@ -661,7 +661,7 @@ attention 也是这样：`Attention.forward` 先 `torch.empty` 出 `output`，�
 **说明**：
 
 - `output` 按补齐后的 56 行分配，attention 只写真实的 50 行；补齐的 6 行内容未定义，后面的 `o_proj` 照样把它们算一遍，结果在采样前被 `logits_indices` 丢掉；
-- 调用者分配、算子只写，和[《无状态小算子——RMSNorm、激活与 RoPE》的「schema：调用者分配输出」](/stateless-operators-rmsnorm-activation-and-rope.html#2-schema调用者分配输出)里 `_C.rms_norm` 的 `Tensor! result` 是同一种 schema；不同的是这里的输出缓冲区还要在 CUDA Graph 重放之间保持地址不变。
+- 调用者分配、算子只写，和[《算子接入——把 kernel 接进 PyTorch 和 vLLM》的「schema：调用者分配输出」](/operator-integration-pytorch-and-vllm.html#2-schema调用者分配输出)里 `_C.rms_norm` 的 `Tensor! result` 是同一种 schema；不同的是这里的输出缓冲区还要在 CUDA Graph 重放之间保持地址不变。
 
 ### 2. 跨步的持久状态：原地写 KV cache
 

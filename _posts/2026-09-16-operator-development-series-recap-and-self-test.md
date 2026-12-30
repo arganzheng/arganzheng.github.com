@@ -72,7 +72,7 @@ Table: 本文的章节安排
 - 判断一段计算走哪条：先问它在不在每步都跑的热路径上，再看耗时由搬多少字节决定（归一化、激活、量化）还是由运算量决定（矩阵乘、attention）。
 - 这些做法都是算子级的；把整个模型导出给 TensorRT、ONNX Runtime 是整图级的另一类，vLLM 不走。
 
-**常见误解**：「手写 kernel 一定比编译器生成的快」——只在它单独跑的时候成立；一个不透明的手写 kernel 会挡住编译器的跨算子融合，「快不快」要放到整张图上算，这笔账在[《无状态小算子——RMSNorm、激活与 RoPE》的第五章](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)。另一个：「Python 要调一个 kernel，先得把它注册成 PyTorch 算子」——Triton 写的 kernel 直接启动，`SwigluStepAndMul.forward_cuda` 用的 `_swiglustep_and_mul_kernel` 就没有注册。
+**常见误解**：「手写 kernel 一定比编译器生成的快」——只在它单独跑的时候成立；一个不透明的手写 kernel 会挡住编译器的跨算子融合，「快不快」要放到整张图上算，这笔账在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#六什么时候选哪种实现)。另一个：「Python 要调一个 kernel，先得把它注册成 PyTorch 算子」——Triton 写的 kernel 直接启动，`SwigluStepAndMul.forward_cuda` 用的 `_swiglustep_and_mul_kernel` 就没有注册。
 
 原文：[《算子的实现路线》](/operator-implementation-routes.html)。
 
@@ -383,7 +383,7 @@ Table: 本文的章节安排
 
 | 算子（机制） | 绑什么 | 什么时候定 | 结果存在哪 | 运行中能换吗 | 没被选中的实现占资源吗 | 详见 |
 |---|---|---|---|---|---|---|
-| RMSNorm、激活、RoPE（`CustomOp`） | 不绑 | 构造层时 | 层对象的 `_forward_method`，一个方法引用 | 原理上能；机制只在构造时选一次 | 不占 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-customop-的机制注册构造时选方法调用) |
+| RMSNorm、激活、RoPE（`CustomOp`） | 不绑 | 构造层时 | 层对象的 `_forward_method`，一个方法引用 | 原理上能；机制只在构造时选一次 | 不占 | [《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#2-注册构造时选方法调用) |
 | RMSNorm、RoPE 等五个算子（vLLM IR 的优先级表，已弃用） | 不绑 | 装表在 worker 启动时<br/>选择在编译时；不开编译则每次调用 | `IrOp._priority_impls`，每个算子进程内一份 | 能：不开编译时每次调用都沿表重选 | 不占 | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#3-候选表怎样来) |
 | 低比特线性层 | 各 kernel 互不兼容的权重布局 | 构造层时选<br/>权重加载后按选中的 kernel 重排 | 层上的 `quant_method.kernel`，和重排过的权重 | 不能：换 kernel 要重排权重<br/>候选内部共用一份权重的可以：`RDNAHybridW4A16LinearKernel` | 不占 | [《低比特线性层》](/low-bit-linear-layer-operators.html#六vllm-怎样选-kernel) |
 | LoRA，第一行（选 wrapper） | 平台；不绑 adapter 的数值 | 构造 LoRA 管理器时（`load_lora_model`，基座权重处理完之后），一次 | 交给每个 `*WithLoRA` 层的 wrapper；槽位张量 `[max_loras, …]` 同时分配 | 进程内不换：一个平台只有一种实现 | 不占；槽位按 `max_loras` 常驻，和加载了几个 adapter 无关 | [《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html#2-v0350-里的选择点) |
@@ -444,7 +444,7 @@ Table: 实现路线与融合办法在各类算子上的对应（「无」表示�
 
 ### 3. 每类算子在 RMSNorm 的基础上多交什么
 
-[《无状态小算子——RMSNorm、激活与 RoPE》的第十章](/stateless-operators-rmsnorm-activation-and-rope.html#十别的算子多交什么)列了一张「多交什么」的表。后面各篇把每一行兑现成具体的接口：
+[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#八别的算子多交什么)列了一张「多交什么」的表。后面各篇把每一行兑现成具体的接口：
 
 | 算子 | 绑什么 | 在 RMSNorm 的基础上多交的 | 兑现成的接口 | 详见 |
 |---|---|---|---|---|
@@ -524,12 +524,12 @@ Table: 各篇里出现的状态，按存活时间由短到长排
 | 概念 | 一句话 | 详见 |
 |---|---|---|
 | 实现路线与融合办法 | kernel 从哪来：原语组合、直接手写、调外部库；怎样和前后的算子融合：编译器自动融合、图上按模式替换、在模型代码里直接调融合算子 | [《算子的实现路线》](/operator-implementation-routes.html#二三条实现路线) |
-| Python 入口 | 手写的 kernel 让 Python 调到的三种办法：注册成 PyTorch 算子、直接调 Triton 这类 Python 函数、import 外部库的包 | [《算子的实现路线》](/operator-implementation-routes.html#五手写的-kernel-怎样让-python-调到) |
+| Python 入口 | 手写的 kernel 让 Python 调到的三种办法：注册成 PyTorch 算子、直接调 Triton 这类 Python 函数、import 外部库的包 | [《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#二python-怎样调到一个-kernel) |
 | 融合、不透明 | 相邻几步放进一个 kernel，中间结果不写回显存；编译器只知道形状、看不到里面算什么 | [《算子的实现路线》](/operator-implementation-routes.html)、[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#六手写-kernel-在编译里的代价) |
 | 契约 | 公式加容忍度：与基准的差不超过 atol + rtol × 基准值 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#4-什么样的输出算对atol-与-rtol) |
-| 参考实现 | 只用 PyTorch 原语写的那一份：语义、对拍基准、兜底 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#三最小实现用-pytorch-原语写的参考实现) |
-| schema、DispatchKey、Fake 实现 | 参数和哪些会被改写；按设备挂实现的键；编译时只推形状的实现 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#六pytorch-算子的注册与交付) |
-| `CustomOp` | vLLM 放在模型层和 PyTorch 算子之间、按平台分方法的一层，构造时选一个方法 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-customop-的机制注册构造时选方法调用) |
+| 参考实现 | 只用 PyTorch 原语写的那一份：语义、对拍基准、兜底 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#四最小实现用-pytorch-原语写的参考实现) |
+| schema、DispatchKey、Fake 实现 | 参数和哪些会被改写；按设备挂实现的键；编译时只推形状的实现 | [《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#三注册成-pytorch-算子) |
+| `CustomOp` | vLLM 放在模型层和 PyTorch 算子之间、按平台分方法的一层，构造时选一个方法 | [《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#2-注册构造时选方法调用) |
 | 权重布局、重排 | 权重在显存里怎么排是实现的一部分；`process_weights_after_loading` 把 checkpoint 排成 kernel 要的布局 | [《低比特线性层》](/low-bit-linear-layer-operators.html#四现有实现的做法) |
 | 候选表 | 按格式分、按平台列、按性能排的 kernel 类列表，从前往后取第一个能用的 | [《低比特线性层》](/low-bit-linear-layer-operators.html#3-候选表与排序的依据) |
 | 访存受限、算力受限 | 一次矩阵乘的时间不低于「字节 ÷ 带宽」和「FLOPs ÷ 峰值算力」中大的那个；decode 小 batch 在前者，prefill 大 batch 在后者 | [《低比特线性层》](/low-bit-linear-layer-operators.html#1-这一步受访存限制还是受算力限制) |
@@ -570,10 +570,10 @@ Table: 系列概念与对应文章
 
 | 误区 | 事实 | 详见 |
 |---|---|---|
-| 手写 kernel 总比编译器生成的快 | 只在单独跑时成立；不透明的调用会挡住跨算子融合 | [《算子的实现路线》](/operator-implementation-routes.html#六一段计算怎么选) |
+| 手写 kernel 总比编译器生成的快 | 只在单独跑时成立；不透明的调用会挡住跨算子融合 | [《算子的实现路线》](/operator-implementation-routes.html#四一段计算怎么选) |
 | 三条路线只能选一条 | 不互斥：同一张图里各段可以走不同的路线 | [《算子的实现路线》](/operator-implementation-routes.html#二三条实现路线) |
-| Python 要调一个 kernel，先得把它注册成 PyTorch 算子 | Triton 写的 kernel 直接启动；只有 C++ / CUDA 写的，或要带着 schema 进编译图的才需要注册 | [《算子的实现路线》](/operator-implementation-routes.html#2-什么情况下才需要注册成-pytorch-算子) |
-| 写算子就是写 kernel | kernel 只是六样里「实现」的一步，之前要定契约，之后要测试、打包 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#十别的算子多交什么) |
+| Python 要调一个 kernel，先得把它注册成 PyTorch 算子 | Triton 写的 kernel 直接启动；只有 C++ / CUDA 写的，或要带着 schema 进编译图的才需要注册 | [《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#2-什么情况下才需要注册成-pytorch-算子) |
+| 写算子就是写 kernel | kernel 只是六样里「实现」的一步，之前要定契约，之后要测试、打包 | [《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#八别的算子多交什么) |
 | 两个实现的输出不逐位相同，就有一个错了 | 两种舍入顺序差一格，都符合公式；对不对看容忍度 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-两个都对的实现差一格) |
 | 同一种量化格式的 kernel 可以运行时互换 | 每个 kernel 的权重布局不同，重排之后别的 kernel 读不了；能切换的只有读同一份权重的两个 kernel | [《低比特线性层》](/low-bit-linear-layer-operators.html#11-同一层在各-kernel-下的布局) |
 | 量化 kernel 的测试和未量化的 `F.linear` 比 | 和「激活 × 解量化后的权重」比，量化误差不算 kernel 的错 | [《低比特线性层》](/low-bit-linear-layer-operators.html#八测试与验收) |
@@ -727,7 +727,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   RMSNorm 与激活：可以什么都不做。`CustomOp` 的 `forward_oot` 在基类里转调 `forward_native`，原语能跑就能用（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-rmsnorm-的几个方法各写了什么)）。量化线性层：必须做。候选表里没有这个平台的键，选择函数取到空表直接抛 `ValueError`；要用 `register_linear_kernel` 登记一个 kernel，实现四个方法（[《低比特线性层》](/low-bit-linear-layer-operators.html#3-登记树内与树外)）。attention：必须做。它没有兜底，平台的 `get_attn_backend_cls` 返回空串时抛 `ValueError`；要交一个后端的三个类，`_cudagraph_support` 可以先设 `NEVER`（[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html#6-rocmcpuxpu-的做法)）。all-reduce：单卡不需要；多卡时树外平台换掉整个 communicator（[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#3-不改-vllm-仓库换掉整个-communicator)）。LoRA：必须做，但没有候选表可插：在平台类的 `get_punica_wrapper()` 里返回自己的 `PunicaWrapperBase` 子类，至少实现六个方法，`PunicaWrapperCPU` 用 PyTorch 原语写成，可以当起点（[《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html#6-加一种-lora-kernel)）。GDN 层：非 CUDA 平台上 `_resolve_gdn_prefill_backend` 直接返回 Triton，有 Triton 写的通用实现兜底，Triton 能在这块硬件上跑就能先用（[《线性注意力与 SSM：带定长递推状态的算子》](/linear-attention-and-ssm-operators.html#2-gdn-prefill-的-kernel)）。更大的替换用 `PluggableLayer.register_oot` 换整个层的类（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#6-pluggablelayer-与按硬件分开的模型目录)）。先做哪个的依据是有没有兜底：有原语或通用实现兜底的可以后做，绑持久布局的两类没有兜底，必须先做。
+   RMSNorm 与激活：可以什么都不做。`CustomOp` 的 `forward_oot` 在基类里转调 `forward_native`，原语能跑就能用（[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#3-每个平台的方法里写什么)）。量化线性层：必须做。候选表里没有这个平台的键，选择函数取到空表直接抛 `ValueError`；要用 `register_linear_kernel` 登记一个 kernel，实现四个方法（[《低比特线性层》](/low-bit-linear-layer-operators.html#3-登记树内与树外)）。attention：必须做。它没有兜底，平台的 `get_attn_backend_cls` 返回空串时抛 `ValueError`；要交一个后端的三个类，`_cudagraph_support` 可以先设 `NEVER`（[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html#6-rocmcpuxpu-的做法)）。all-reduce：单卡不需要；多卡时树外平台换掉整个 communicator（[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#3-不改-vllm-仓库换掉整个-communicator)）。LoRA：必须做，但没有候选表可插：在平台类的 `get_punica_wrapper()` 里返回自己的 `PunicaWrapperBase` 子类，至少实现六个方法，`PunicaWrapperCPU` 用 PyTorch 原语写成，可以当起点（[《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html#6-加一种-lora-kernel)）。GDN 层：非 CUDA 平台上 `_resolve_gdn_prefill_backend` 直接返回 Triton，有 Triton 写的通用实现兜底，Triton 能在这块硬件上跑就能先用（[《线性注意力与 SSM：带定长递推状态的算子》](/linear-attention-and-ssm-operators.html#2-gdn-prefill-的-kernel)）。更大的替换用 `PluggableLayer.register_oot` 换整个层的类（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#6-pluggablelayer-与按硬件分开的模型目录)）。先做哪个的依据是有没有兜底：有原语或通用实现兜底的可以后做，绑持久布局的两类没有兜底，必须先做。
 
    </details>
 
@@ -735,7 +735,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   [《采样算子——每步按请求选实现》的「四项代价」](/sampling-operators.html#2-四项代价)给了两处：和不同的请求拼批，token 数不同，all-reduce 走的实现不同，浮点加法顺序不同，隐藏状态的末位可能不同；和一个带 seed 或贪心的请求拼在一批，采样从融合换到分步，随机数来源不同，抽到的 token 可能不同（分布相同）。开了投机解码时，同一批里只要有一个请求带草稿 token，整批走 `RejectionSampler`（[「每步怎样选中它」](/sampling-operators.html#4-每步怎样选中它)）。挂了 LoRA 时，shrink 默认用原子加累加 split-K 的各份，顺序不固定，同样的输入两次结果可能差最后一位（[《LoRA》的「shrink 与 expand」](/lora-operators.html#5-shrink-与-expand为什么分开各怎样分块)）。固定的办法：`VLLM_BATCH_INVARIANT=1` 把顺序不固定的 all-reduce 候选关掉，all-reduce + RMSNorm 的融合也随之关闭，LoRA 的 split-K 改成先写进临时张量、再按固定顺序相加；给请求带上 `seed`，它所在的批都走由（seed，位置）决定噪声的 Gumbel kernel。同一个开关还会影响别的算子：RMSNorm 的 `forward_cuda` 在批不变模式下调专门的 kernel（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-rmsnorm-的几个方法各写了什么)），attention 的选择会筛掉没声明支持批不变的后端，线性注意力的后端不支持时直接报错。代价是放弃按消息大小选最快的实现和融合采样。排查时先按[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#2-各类算子看哪里)确认两次请求实际走的实现。
+   [《采样算子——每步按请求选实现》的「四项代价」](/sampling-operators.html#2-四项代价)给了两处：和不同的请求拼批，token 数不同，all-reduce 走的实现不同，浮点加法顺序不同，隐藏状态的末位可能不同；和一个带 seed 或贪心的请求拼在一批，采样从融合换到分步，随机数来源不同，抽到的 token 可能不同（分布相同）。开了投机解码时，同一批里只要有一个请求带草稿 token，整批走 `RejectionSampler`（[「每步怎样选中它」](/sampling-operators.html#4-每步怎样选中它)）。挂了 LoRA 时，shrink 默认用原子加累加 split-K 的各份，顺序不固定，同样的输入两次结果可能差最后一位（[《LoRA》的「shrink 与 expand」](/lora-operators.html#5-shrink-与-expand为什么分开各怎样分块)）。固定的办法：`VLLM_BATCH_INVARIANT=1` 把顺序不固定的 all-reduce 候选关掉，all-reduce + RMSNorm 的融合也随之关闭，LoRA 的 split-K 改成先写进临时张量、再按固定顺序相加；给请求带上 `seed`，它所在的批都走由（seed，位置）决定噪声的 Gumbel kernel。同一个开关还会影响别的算子：RMSNorm 的 `forward_cuda` 在批不变模式下调专门的 kernel（[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#3-每个平台的方法里写什么)），attention 的选择会筛掉没声明支持批不变的后端，线性注意力的后端不支持时直接报错。代价是放弃按消息大小选最快的实现和融合采样。排查时先按[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#2-各类算子看哪里)确认两次请求实际走的实现。
 
    </details>
 
@@ -751,7 +751,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   [《无状态小算子——RMSNorm、激活与 RoPE》的第五章](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)：默认时三步全是原语，Inductor 融成一个 kernel，每元素 7 字节。换成 `vllm_c` 后，图里是一个不透明的外部调用，Inductor 对它前后都不融；没有融合 kernel 时是两个 kernel、11 字节。但优先级表首项不是 `native` 正是打开 RMSNorm 与量化融合 pass 的条件之一，`RMSNormQuantFusionPass` 会把「`fused_add_rms_norm` 后接静态 FP8 量化」换成手写的融合 kernel，回到一个 kernel；模式匹配不上时才停在两个 kernel。确认办法见[《算子的运行与排障》的「确认融合有没有生效」](/operator-runtime-and-troubleshooting.html#6-确认融合有没有生效)：info 日志里最终的优先级表，debug 日志里 `fusion pass matches` 的匹配数（命中编译缓存时没有），最后用 profiler 看这一段实际启动了几个 kernel、名字是不是 `triton_` 开头。优先级表进编译缓存键，改了它会重新编译。两条路：保持默认交给 Inductor（对任何后继操作都适用），或者手写融合 kernel 加融合 pass（每种组合都要人写）。另外 `--ir-op-priority` 已弃用，用了会打警告（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#4-满足了三条仍被弃用)）。
+   [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#六什么时候选哪种实现)：默认时三步全是原语，Inductor 融成一个 kernel，每元素 7 字节。换成 `vllm_c` 后，图里是一个不透明的外部调用，Inductor 对它前后都不融；没有融合 kernel 时是两个 kernel、11 字节。但优先级表首项不是 `native` 正是打开 RMSNorm 与量化融合 pass 的条件之一，`RMSNormQuantFusionPass` 会把「`fused_add_rms_norm` 后接静态 FP8 量化」换成手写的融合 kernel，回到一个 kernel；模式匹配不上时才停在两个 kernel。确认办法见[《算子的运行与排障》的「确认融合有没有生效」](/operator-runtime-and-troubleshooting.html#6-确认融合有没有生效)：info 日志里最终的优先级表，debug 日志里 `fusion pass matches` 的匹配数（命中编译缓存时没有），最后用 profiler 看这一段实际启动了几个 kernel、名字是不是 `triton_` 开头。优先级表进编译缓存键，改了它会重新编译。两条路：保持默认交给 Inductor（对任何后继操作都适用），或者手写融合 kernel 加融合 pass（每种组合都要人写）。另外 `--ir-op-priority` 已弃用，用了会打警告（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#4-满足了三条仍被弃用)）。
 
    </details>
 
@@ -763,7 +763,7 @@ Table: 常见误区与事实
 
    **答案要点**：(1) 六样：契约（公式加容忍度，一份原语写的参考实现）、实现、选择、与编译器的接口（schema、Fake 实现）、测试（和参考实现比、`opcheck`）、交付（`.so`、wheel、stable ABI）。C++ / CUDA 写的 kernel 要注册成 PyTorch 算子，Python 里才调得到；Triton 写的可以直接启动，但要带着 schema 进编译图时也得登记。(2) 先问它绑了什么：什么都不绑的走 `CustomOp`；绑权重布局的要交重排函数和能力声明，进候选表；绑每个请求 adapter 的要写一个 `PunicaWrapper`，从平台类返回；绑 KV cache 的要交整个后端；绑定长递推状态的要写 `MambaBase` 的层和 builder，prefill、decode 各一套 kernel；绑本步属性的要交 `should_*`。(3) 绑什么决定什么时候被选：构造时、加载时还是每次调用。(4) 开编译时一个不透明的 kernel 会挡住融合，要算整张图的账。(5) 最后确认线上真的选中了它。
    **追问方向**：没有 Fake 实现会怎样；容忍度怎么定；开编译时默认为什么不用你的 kernel；kernel 用 Triton 写时还要不要注册。
-   **好答案与一般答案的区别**：一般答案说「注册成 PyTorch 算子，在模型里调」；好答案先按绑什么分类，再说每一类多交什么、错了在什么时候暴露。依据：[《无状态小算子——RMSNorm、激活与 RoPE》的「别的算子多交什么」](/stateless-operators-rmsnorm-activation-and-rope.html#十别的算子多交什么)。
+   **好答案与一般答案的区别**：一般答案说「注册成 PyTorch 算子，在模型里调」；好答案先按绑什么分类，再说每一类多交什么、错了在什么时候暴露。依据：[《算子接入——把 kernel 接进 PyTorch 和 vLLM》的「别的算子多交什么」](/operator-integration-pytorch-and-vllm.html#八别的算子多交什么)。
 
    </details>
 
@@ -870,7 +870,7 @@ Table: 掌握程度的判据
 | 用 Triton 写一类算子的最小 GPU kernel | 选一类：低比特线性层、LoRA、分页 attention、线性注意力的 decode 一步、RMSNorm 的前向与反向<br/>一页说明：一个 program 负责什么、grid 怎么开、掩码管什么、哪一步对应 CPU 参考的哪一行<br/>和 CPU 参考对拍的脚本 | [边读边解包的 W4A16 GEMM](/low-bit-linear-layer-operators.html#7-triton-版二一轮-k-循环做什么)<br/>[按组取行的 shrink 与 expand](/lora-operators.html#7-用-triton-写-gpu-版按组取行的-shrink-与-expand)<br/>[按 block_table 逐页读的 decode kernel](/attention-backends-and-kv-cache-operators.html#6-用-triton-写-gpu-版按-block_table-逐页读的-decode-kernel)<br/>[decode 一步](/linear-attention-and-ssm-operators.html#7-用-triton-写-gpu-版decode-一步)<br/>[Triton 版的反向](/operators-with-backward.html#3-分两步加每次结果都一样) | 用 `TRITON_INTERPRET=1` 在 CPU 上跑通<br/>覆盖边界：形状不整除块长、补齐或空的行、最后一块不满<br/>最大绝对误差在容忍度内，累加用 fp32 |
 | 把一个推理算子改成能训练的 | 函数式的前向<br/>反向<br/>保存哪些张量、多少字节<br/>是否可重放的结论 | [什么时候选哪种](/operators-with-backward.html#4-什么时候选哪种)<br/>[自己写反向](/operators-with-backward.html#四自己写反向)<br/>[重计算](/operators-with-backward.html#八重计算不存用时再算)<br/>[有记忆带来的麻烦](/fp8-training-operators.html#四有记忆带来的麻烦) | `gradcheck` 通过<br/>`opcheck` 通过<br/>有随机数或状态时，开、关重计算梯度一致 |
 | 在 FP8 训练里按 GPU 和数据选缩放方式 | 一页说明：GPU 的 SM 与 CUDA 版本、数据有没有尖峰或量级差很多的部分、选哪种 recipe<br/>换掉 delayed scaling 后去掉不再需要的特殊处理 | [四种做法对照](/fp8-training-operators.html#4-四种做法对照)<br/>[突然变大的那一步](/fp8-training-operators.html#3-大多数时候没有区别)<br/>[有记忆的麻烦在四种 recipe 下还在不在](/fp8-training-operators.html#3-第四章的麻烦还在不在)<br/>[什么时候选哪种](/fp8-training-operators.html#4-什么时候选哪种) | 两组输入（带尖峰、宽动态范围）上的误差对照<br/>量化后张量的类型对<br/>无状态 recipe 的 `_extra_state` 是空张量 |
-| 在几种实现方式之间做选择并说出理由 | 一页说明：这个算子绑什么、最晚什么时候定、走哪条实现路线、怎样融合、选不到时怎么办 | [路线与融合办法的组合](/operator-implementation-routes.html#1-路线与融合办法的组合)<br/>[押注几种](/operator-implementation-routes.html#12-押注几种)<br/>[开不开编译时的账](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)<br/>[各套机制绑什么、什么时候选](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)<br/>[评判选择层的四个条件](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足四条)<br/>[什么时候该静默、什么时候该报错](/multiple-implementations-selection-and-fallback.html#5-三个问题走到底) | 每个结论有读写字节数、硬件条件或源码依据<br/>说得出换一个条件（开不开编译、换一代 GPU）结论怎样变 |
+| 在几种实现方式之间做选择并说出理由 | 一页说明：这个算子绑什么、最晚什么时候定、走哪条实现路线、怎样融合、选不到时怎么办 | [路线与融合办法的组合](/operator-implementation-routes.html#1-路线与融合办法的组合)<br/>[选哪种 kernel 语言](/kernel-dsl-landscape-one-gemm-six-ways.html#九怎么选)<br/>[开不开编译时的账](/stateless-operators-rmsnorm-activation-and-rope.html#六什么时候选哪种实现)<br/>[各套机制绑什么、什么时候选](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)<br/>[评判选择层的四个条件](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足四条)<br/>[什么时候该静默、什么时候该报错](/multiple-implementations-selection-and-fallback.html#5-三个问题走到底) | 每个结论有读写字节数、硬件条件或源码依据<br/>说得出换一个条件（开不开编译、换一代 GPU）结论怎样变 |
 
 Table: 与系列目标对应的动手任务
 

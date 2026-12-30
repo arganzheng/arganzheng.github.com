@@ -593,7 +593,7 @@ flowchart TB
 
 vLLM IR（`vllm/ir/`）是 vLLM 在模型层和各家 kernel 之间加过的一层：一个算子有一份用 PyTorch 原语写的参考实现，各家实现登记在它名下，由一张优先级表决定用哪个。上游在 2026-10 把它标为弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），v0.35.0 里 `rms_norm` 等五个算子仍走它，但不再接收新算子。
 
-本系列只在三处用到它：《数值契约与训推一致》引用它的容忍度表，《算子的准入与生命周期》把这次弃用当作一个例子，《一个理想的算子选择层》看它的收益与代价。新写一个算子的做法见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#1-为什么要有-customop)。
+本系列只在三处用到它：《数值契约与训推一致》引用它的容忍度表，《算子的准入与生命周期》把这次弃用当作一个例子，《一个理想的算子选择层》看它的收益与代价。新写一个算子的做法见[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#1-为什么要有-customop)。
 
 ### 关于其他硬件
 

@@ -1,0 +1,67 @@
+# 改前 / 改后 for /versions/stateless-operators-rmsnorm-activation-and-rope/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图：三种算子都讲，接入另成一篇"
+    old: s1-old.webp
+    new: s1-new.webp
+    what: "本篇只讲算什么、kernel 怎样写、用哪一份；注册、CustomOp、测试、交付移到新篇《算子接入》。"
+    why: "标题写着 RMSNorm、激活与 RoPE，原文只有 RMSNorm 是完整的，后两种合起来只有一张表。"
+  - title: "第三章第 1 节：SwiGLU 的激活算什么"
+    new: s2-new.webp
+    what: "新增：公式和一行 8 个数的手算图。"
+    why: "原文没有讲激活算什么。"
+  - title: "第三章第 2 节：RoPE 算什么"
+    new: s3-new.webp
+    what: "新增：公式、一个 4 维向量在位置 0、1、2 上旋转的数值图、cos / sin 表里装着什么、两种配对方式。"
+    why: "原文只在表里说「每两维一组旋转一个角度」。"
+  - title: "第四章第 3 节：激活与 RoPE 的参考实现"
+    new: s4-new.webp
+    what: "新增：两段能在 CPU 上直接跑的代码和真实输出，数值和第三章的图一致。"
+    why: "三种算子都要有一份最小实现。"
+  - title: "第五章第 6 节：激活的几种实现"
+    new: s5-new.webp
+    what: "新增：手写 kernel 的源码和线程分工图，和 RMSNorm 对照着看少了哪几步。"
+    why: "看到没有规约时，kernel 里就不需要共享内存和同步。"
+  - title: "第五章第 7 节：RoPE 的几种实现"
+    new: s6-new.webp
+    what: "新增：手写 kernel 的源码、一行怎样分给线程、融合版和外部库。"
+    why: "原文只列了类名和文件名。"
+  - title: "第六章第 4 节：三种算子的默认选择"
+    new: s7-new.webp
+    what: "新增一张表：开编译与不开编译时，三种算子各默认用哪一份。"
+    why: "原文只算了 RMSNorm 的账。"
+  - title: "新篇《算子接入》：Dispatcher 查表"
+    old: s8-old.webp
+    new: s8-new.webp
+    what: "例子从 rms_norm 换成 silu_and_mul（在 CustomOp 下面没有别的层）；图里画出一次调用怎样认出键、查到哪一格、这一格由哪段代码填。"
+    why: "RMSNorm 下面还有一层已弃用的 vLLM IR，第一次讲注册就要解释两套机制。"
+  - title: "新篇《算子接入》：CustomOp 里装着什么"
+    old: s9-old.webp
+    new: s9-new.webp
+    what: "新增一张图：两张注册表的键和值，一个层实例里存着哪个方法。"
+    why: "原来只有流程图，看不到注册表里的内容。"
+  - title: "新篇《算子接入》：测试先确认比的是哪两份代码"
+    old: s10-old.webp
+    new: s10-new.webp
+    what: "新增一小节：test_act_and_mul 默认配置下两边跑的是同一份参考实现，要先打开 custom_ops 才测得到手写 kernel；RoPE 的测试是反过来的例子。"
+    why: "原文写成「和参考实现比」，读者会以为手写 kernel 已经比过了。"
+removed:
+  - item: "第六章「PyTorch 算子的注册与交付」、第七章「接进 vLLM」、第八章「测试与验收」、第十章第 2 节「缺一步会怎样」"
+    status: 挪走
+    to: "[《算子接入》](/operator-integration-pytorch-and-vllm.html) 第三、四、六、七、八章"
+    why: "接入对每种算子都一样，单独成篇。"
+  - item: "第五章第 4 节「融合交给编译器，还是写进模型代码」"
+    status: 挪走
+    to: "[《算子的实现路线》](/operator-implementation-routes.html) 第三章第 3 节、第四章第 2 节"
+    why: "讲的是融合办法的取舍，和 RMSNorm 无关。"
+  - item: "第十章第 1 节「训练侧的算子多交一个反向」：六样东西的对应表、_fused_rms_norm 的 schema 与求导规则、两边重心的比较"
+    status: 挪走
+    to: "[《带反向的算子》](/operators-with-backward.html) 第六章第 1 节、第九章第 6 节；反向公式那一篇第二章本来就有"
+    why: "那一篇讲的就是反向。"
+  - item: "第九章的表「从 RMSNorm 换成 SiluAndMul，六块各改什么」"
+    status: 合并
+    to: "本篇第三到六章，三种算子都直接讲"
+    why: "激活已经完整讲过，不用再列一张差异表。"
+  - item: "GeluAndMul、带截断的 SwiGLU、稀疏激活几行"
+    status: 合并
+    to: "本篇第五章第 6 节"
+    why: "都是激活，放在激活的实现里讲。"

@@ -496,6 +496,9 @@ Only what the repo does not show. Series are named by key.
   8/28/4/40/15/5 %, top-p .8; R2 [1,2,0,1.5,−1,.5] top-p .9, seed 42; R3 [.5,0,3,1,−1,2] greedy; R4 [3,1,2.5,2,0,−1] top-k 3,
   grammar allows 1, 3, 4 (bitmask 26). Speculative: R1 with drafts [3, 2]. Values: `sampling.py`, `logits_pipeline.py`,
   `spec_decode_rejection.py`.
+- Stateless operators: RMSNorm on x [1,2,3,4], weight [1,.5,1.7,1] (2 threads: t0 takes indices 0, 2 → 10, t1 takes 1, 3 → 20);
+  SwiGLU activation on gate [1,0,−1,2], up [2,3,4,.5] → [1.4621, 0, −1.0758, .8808]; RoPE on q [1,2,3,4], d 4, base 10000,
+  NeoX pairs, positions 0–2. Real size: Llama 3 8B, decode of 4 tokens. Values: `small_ops_min.py`.
 - Backward operators: RMSNorm on x [1,2,3,4], weight [1,.5,1.7,1], g [1,0,−1,2]; the 7 tokens split 3/3/1 over 3 programs give
   weight gradient [4.58, 2.76, −1.76, 5.52]. Recomputed dropout: input 1–6. Values: `backward_steps.py`.
 - Optimizer: continues with that weight and gradient; step 2 gradient [4,−2,−2,1], lr .01, β .9 / .95, decay .1. Values: `adamw_steps.py`.

@@ -193,7 +193,7 @@ Table: 绑的东西与做决定的时间点（vLLM v0.35.0，依据《多实现�
 
 | 壳 | v0.35.0 里的数量 | 做什么 | 现在的状态 |
 |---|---|---|---|
-| `CustomOp` | 44 个子类 | 一个平台一个 `forward_*` 方法，构造层时选一个 | 在用；RFC #42770 说它留给已有的模型 |
+| `CustomOp` | 48 个子类 | 一个平台一个 `forward_*` 方法，构造层时选一个 | 在用；RFC #42770 说它留给已有的模型 |
 | vLLM IR | 5 个算子 | 参考实现加优先级表，可推迟到编译时选 | 已弃用，计划迁回 `CustomOp` 分发后删除 |
 | `PluggableLayer` | 20 处 `@PluggableLayer.register` | 层实例化时把整个类换成插件登记的 | 在用 |
 | `vllm/model_executor/hw_agnostic/` 下的另一个 `CustomOp` | 2 个子类（`RMSNorm`、`SiluAndMul`） | 同名的基类，带自己的一张树外注册表；`VLLM_USE_HW_AGNOSTIC=1` 时 [Transformers 建模后端](# "tip: vLLM 加载模型的一条路径：不用 vLLM 自己重写的模型文件，直接复用 Hugging Face Transformers 里的模型定义。")从这里取层 | 在建 |
@@ -202,7 +202,7 @@ Table: 把层接到各平台实现上的四套壳（vLLM v0.35.0）
 
 **说明**：
 
-- 数量的出处是[《无状态小算子——RMSNorm、激活与 RoPE》的「CustomOp 的机制」](/stateless-operators-rmsnorm-activation-and-rope.html#2-customop-的机制注册构造时选方法调用)和[《多实现的选择与回退》的「PluggableLayer 与按硬件分开的模型目录」](/multiple-implementations-selection-and-fallback.html#6-pluggablelayer-与按硬件分开的模型目录)；
+- 数量的出处是[《算子接入——把 kernel 接进 PyTorch 和 vLLM》的「注册、构造时选方法、调用」](/operator-integration-pytorch-and-vllm.html#2-注册构造时选方法调用)和[《多实现的选择与回退》的「PluggableLayer 与按硬件分开的模型目录」](/multiple-implementations-selection-and-fallback.html#6-pluggablelayer-与按硬件分开的模型目录)；
 - 四套壳并存，一部分是过渡期的状态：H100 上不开编译时，一次 RMSNorm 调用要穿过 `CustomOp` 选方法、IR 选实现、PyTorch Dispatcher 选设备上的 kernel 三层，中间那层正在被拆掉；
 - 另一部分是有意的隔离。第四套壳来自 [RFC #44219](https://github.com/vllm-project/vllm/issues/44219)，它要求硬件无关的模型定义不影响硬件专属的模型定义，所以另起了一套基类和注册表；
 - 隔离的代价落在[树外](# "tip: out-of-tree，简称 OOT，指不在 vLLM 主仓库里、以插件形式提供的硬件平台，例如昇腾的 vllm-ascend、Intel Gaudi 的 vllm-gaudi。")插件上。两张注册表都用类名作键，互不相通：插件给树内的 `RMSNorm` 登记的替换类，在硬件无关的路径上不会被用到。`hw_agnostic/custom_op.py` 的 `_class_to_instantiate` 遇到这种情况只打一条警告，文档字符串写的是这个替换类「would never be used」。
@@ -237,13 +237,13 @@ v0.35.0 里没有一套机制试图覆盖全部时间点。离「统一」最近
 
 ### 2. vLLM IR 统一了什么
 
-vLLM IR（`vllm/ir/`）在 `CustomOp` 和各家 kernel 之间加了一层，做了三件事（[《无状态小算子——RMSNorm、激活与 RoPE》的「vLLM IR 的思想」](/stateless-operators-rmsnorm-activation-and-rope.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)）：
+vLLM IR（`vllm/ir/`）在 `CustomOp` 和各家 kernel 之间加了一层，做了三件事（[《算子接入——把 kernel 接进 PyTorch 和 vLLM》的「多一层的写法：vLLM IR」](/operator-integration-pytorch-and-vllm.html#4-多一层的写法vllm-ir已弃用)）：
 
 1. 每个算子一份只用 PyTorch 原语写的参考实现，它同时是这个算子的语义；
 2. 各家实现用 `register_impl` 登记在算子名下，登记时声明在哪些平台可用、能处理哪些参数；
 3. 一张按平台给默认值的优先级表决定用哪个，开编译时在图上逐节点替换（[lowering](# "tip: 把高一层的表示换成低一层的具体实现。这里指把图里的 IR 算子节点换成某个实现的调用。")），不开编译时每次调用沿表找一遍。
 
-按[四个条件](/multiple-implementations-selection-and-fallback.html#2-各套机制对照四个条件)衡量，它是 v0.35.0 里满足得最多的一套：有序候选、部署者能写完整顺序，实现自声明能力且两类检查分开，表尾必有 `native`，最终的优先级表打在 info 级。它的测试也是各套里最省事的：`tests/kernels/ir/test_layernorm.py` 的 `test_impls` 遍历当前平台可用的每个实现，新实现登记上就自动进入四项比对（[「每个实现和参考实现做的四项比对」](/stateless-operators-rmsnorm-activation-and-rope.html#2-每个实现和参考实现做的四项比对)）。
+按[四个条件](/multiple-implementations-selection-and-fallback.html#2-各套机制对照四个条件)衡量，它是 v0.35.0 里满足得最多的一套：有序候选、部署者能写完整顺序，实现自声明能力且两类检查分开，表尾必有 `native`，最终的优先级表打在 info 级。它的测试也是各套里最省事的：`tests/kernels/ir/test_layernorm.py` 的 `test_impls` 遍历当前平台可用的每个实现，新实现登记上就自动进入四项比对（[「每个实现与参考实现比」](/operator-integration-pytorch-and-vllm.html#2-每个实现与参考实现比)）。
 
 ### 3. 这一层的代价
 
@@ -252,7 +252,7 @@ vLLM IR（`vllm/ir/`）在 `CustomOp` 和各家 kernel 之间加了一层，做�
 | 调用路径多一层 | H100 上不开编译时，一次 RMSNorm 调用经过三层选择：`CustomOp` 选方法、IR 选实现、PyTorch Dispatcher 选设备上的 kernel |
 | 多一批编译 pass | `vllm/compilation/passes/ir/` 下有三个 pass 文件：`lowering_pass.py`、`inplace_functionalization.py`、`clone_elimination.py` |
 | 别的机制要跟着它改 | `passes/fusion/` 下 8 个文件的匹配模式写在 IR 算子上<br/>编译缓存键要把各算子的优先级表和每个实现所在源文件的哈希算进去 |
-| 迁移慢 | 这层机制 2026-03-31 加入<br/>v0.28.0（2026-08-24）时 `vllm/ir/ops/` 下有 2 个算子<br/>v0.35.0（2026-12-08）时有 5 个；同一版本里 `CustomOp` 的子类是 44 个 |
+| 迁移慢 | 这层机制 2026-03-31 加入<br/>v0.28.0（2026-08-24）时 `vllm/ir/ops/` 下有 2 个算子<br/>v0.35.0（2026-12-08）时有 5 个；同一版本里 `CustomOp` 的子类是 48 个 |
 
 Table: vLLM IR 这一层的代价（vLLM v0.35.0）
 
@@ -313,7 +313,7 @@ Table: vLLM IR 这一层的代价（vLLM v0.35.0）
 
 Table: 各类算子的参考语义、容忍度与比对方式（vLLM v0.35.0）
 
-出处：[《无状态小算子——RMSNorm、激活与 RoPE》的「测试与验收」](/stateless-operators-rmsnorm-activation-and-rope.html#八测试与验收)、[《低比特线性层》的「容忍度」](/low-bit-linear-layer-operators.html#2-容忍度)、[《LoRA》的「和谁比、容忍度」](/lora-operators.html#2-和谁比容忍度)、[《线性注意力与 SSM》的「和逐 token 递推比」](/linear-attention-and-ssm-operators.html#1-和逐-token-递推比)、[《attention 后端与 KV cache》的「正确性：和连续历史上的参考实现比」](/attention-backends-and-kv-cache-operators.html#1-正确性和连续历史上的参考实现比)、[《MoE 层（下）：选择、调参与接入》的「差多少算对」](/moe-layer-operators-selection-and-integration.html#2-差多少算对)、[《通信算子——all-reduce 及其与计算的重叠》的「和谁比，差多少算对」](/communication-operators-all-reduce-and-overlap.html#1-和谁比差多少算对)与[「测试怎么写」](/sampling-operators.html#3-测试怎么写)。
+出处：[《算子接入——把 kernel 接进 PyTorch 和 vLLM》的「测试与验收」](/operator-integration-pytorch-and-vllm.html#六测试与验收)、[《低比特线性层》的「容忍度」](/low-bit-linear-layer-operators.html#2-容忍度)、[《LoRA》的「和谁比、容忍度」](/lora-operators.html#2-和谁比容忍度)、[《线性注意力与 SSM》的「和逐 token 递推比」](/linear-attention-and-ssm-operators.html#1-和逐-token-递推比)、[《attention 后端与 KV cache》的「正确性：和连续历史上的参考实现比」](/attention-backends-and-kv-cache-operators.html#1-正确性和连续历史上的参考实现比)、[《MoE 层（下）：选择、调参与接入》的「差多少算对」](/moe-layer-operators-selection-and-integration.html#2-差多少算对)、[《通信算子——all-reduce 及其与计算的重叠》的「和谁比，差多少算对」](/communication-operators-all-reduce-and-overlap.html#1-和谁比差多少算对)与[「测试怎么写」](/sampling-operators.html#3-测试怎么写)。
 
 **说明**：
 
@@ -576,7 +576,7 @@ RFC #42770 提出不再发展 `CustomOp` 之后，几家树外插件的维护者
 
 kernel 怎样打包和登记是两件事。v0.35.0 里 kernel 的交付方式有随 wheel 发布的扩展库（CUDA 的算子在 [stable ABI](# "tip: PyTorch 提供的一组跨版本保留的 C 接口。扩展只通过这组接口访问张量，编一次就能配多个 PyTorch 版本。") 的 `_C_stable_libtorch` 里）、运行时编译的 Triton 与 FlashInfer 的 [JIT](# "tip: just-in-time，运行时第一次用到才编译；对应的 AOT 是 ahead-of-time，构建时提前编译好。") 模块、pip 钉版本的外部包，各自的构建链和缓存方式不同（本系列[《依赖、构建与交付》](/dependencies-build-and-delivery.html#四jit-与-aot二进制在什么时候编出来)）。这些差异来自工具链，属于「必然」的一类，本文不主张统一。
 
-要保持的只有一条已经成立的事实：CUDA 算子从 `_C` 扩展迁到 `_C_stable_libtorch` 时，命名空间仍然叫 `_C`，`torch.ops._C.rms_norm` 这个名字和它的 schema 没有动，调用它的代码一行不用改（[《无状态小算子——RMSNorm、激活与 RoPE》的「交付」](/stateless-operators-rmsnorm-activation-and-rope.html#6-交付sowheel-与-stable-abi)）。**契约和登记用的名字不随交付方式变**，是交付方式可以各自演化的前提。
+要保持的只有一条已经成立的事实：CUDA 算子从 `_C` 扩展迁到 `_C_stable_libtorch` 时，命名空间仍然叫 `_C`，`torch.ops._C.rms_norm` 这个名字和它的 schema 没有动，调用它的代码一行不用改（[《算子接入——把 kernel 接进 PyTorch 和 vLLM》的「交付」](/operator-integration-pytorch-and-vllm.html#七交付sowheel-与-stable-abi)）。**契约和登记用的名字不随交付方式变**，是交付方式可以各自演化的前提。
 
 ### 5. 代价与阻力
 
@@ -634,7 +634,7 @@ flowchart TB
 
 **说明**：
 
-- 目录数的出处是[《无状态小算子——RMSNorm、激活与 RoPE》的「融合交给编译器，还是写进模型代码」](/stateless-operators-rmsnorm-activation-and-rope.html#4-融合交给编译器还是写进模型代码)。20 个模型一共 37 个厂商子目录；
+- 目录数的出处是[《算子的实现路线》的「融合交给编译器，还是写进模型代码」](/operator-implementation-routes.html#2-融合交给编译器还是写进模型代码)。20 个模型一共 37 个厂商子目录；
 - 「仍然取用」是那份进展说明的原话：「The flat models also include model and hardware specific layers and ops, but they do still consume these shared layers.」
 - 两头对共用的层要求相反。同一份说明写道，按硬件分开的这一路想改掉层的实现、不再保证能被 `torch.compile` 编译，因为这样做头部模型的优化更快；树外插件和 Transformers 建模后端却靠编译得到性能。所以另起了一套硬件无关的层，要求可编译、可定制、与硬件专属的路径隔离；
 - 长尾这一路的去向也在变。说明里写的是：之后模型要么走按硬件分开的目录，要么走 Transformers 建模后端，`vllm/model_executor/models/` 下的定义会逐步移除；

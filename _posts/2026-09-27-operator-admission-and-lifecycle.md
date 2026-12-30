@@ -235,7 +235,7 @@ flowchart TB
 - [`forward_native`](#cop-native) 是参考实现：它用 PyTorch 原语写出语义，也是没打开时的兜底；
 - 用 Inductor 编译时 `custom_ops` 默认是 `none`，全部走 `forward_native`，交给编译器融合；不编译时默认是 `all`，按平台走手写 kernel；
 - [`forward_cuda`](#cop-cuda) 和 [`forward_hip`](#cop-hip) 的签名与 `forward_native` 相同，但没有机器检查这一点：基类不比对签名，写错了要到调用时才报错；
-- v0.35.0 里用 `@CustomOp.register` 注册的名字有 44 个。写法的细节见[《无状态小算子——RMSNorm、激活与 RoPE》的「为什么要有 CustomOp」一节](/stateless-operators-rmsnorm-activation-and-rope.html#1-为什么要有-customop)。
+- v0.35.0 里用 `@CustomOp.register` 注册的名字有 45 个（一共 48 个类，有三个名字各用了两次）。写法的细节见[《算子接入——把 kernel 接进 PyTorch 和 vLLM》的「为什么要有 CustomOp」一节](/operator-integration-pytorch-and-vllm.html#1-为什么要有-customop)。
 
 **怎样选接法**：各平台有自己的 kernel、语义又是一个完整的算子，用 `CustomOp`；新 kernel 只覆盖一部分输入（某个数据类型、某种批次），用层里的条件函数；要融合的几步分散在不同的层里，用编译 pass。
 

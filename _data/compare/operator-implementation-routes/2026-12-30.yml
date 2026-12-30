@@ -1,0 +1,64 @@
+# 改前 / 改后 for /versions/operator-implementation-routes/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图：从五章收成三章"
+    old: r1-old.webp
+    new: r1-new.webp
+    what: "只留三件事：kernel 从哪来，怎样和前后的算子融合，一段计算怎么选。每框写出这一章的要点，标题里带章号。「手写的技术栈」归 GPU Kernel 系列，「怎样让 Python 调到」归新篇《算子接入》。"
+    why: "原来一篇里夹着三个主题：路线、kernel 语言、接入。第四章一章占了三分之一，讲的是另一个系列的主题。"
+  - title: "第二章第 2 节：GPU 怎样执行一个 kernel，为什么数字节"
+    old: r2-old.webp
+    new: r2-new.webp
+    what: "原来分在两个提示块里的内容提成正文一节，拆成「线程怎样分组，数据放在哪」和「算得慢，还是搬得慢」，放在例子之前。"
+    why: "后面每一节都在数 kernel 个数和字节，这是主线要用的前置知识，不是旁支。原来第二个提示块还排在第一次用到它之后。"
+  - title: "第二章第 4 节：原语组合拆成四小节"
+    old: r3-old.webp
+    new: r3-new.webp
+    what: "拆成：三步的参考实现、量化的 scale 有三种粒度、不融合时要读写多少、哪些硬件能跑。内容不变，顺序重排。"
+    why: "原来一节里连着讲代码、物化、硬件支持、scale 粒度、算术强度、16 次调用，读者不知道每一段在回答什么。"
+  - title: "第二章第 5 节：线程图里规约结果的颜色"
+    old: r4-old.webp
+    new: r4-new.webp
+    what: "30 和 0.36515 两格改成线程 0 的颜色；第三章讲融合的流程图里，两个线程的分工改成和这张图一致（下标 0、2 与 1、3，部分和 10 与 20）。"
+    why: "源码里这两步由线程 0 做，原图涂成了线程 1 的颜色。融合一节原来写的是 5 和 25，和前面的图对不上。"
+  - title: "第二章第 6 节：一层封装的三步"
+    old: r5-old.webp
+    new: r5-new.webp
+    what: "先画封装的三步（整理张量、调库函数、结果写回引擎的缓冲区），再看源码；源码去掉几个只描述 scale 布局的参数。条件也改对了：平台、数据类型、FlashInfer 可用这三条决定算子注册不注册，「GPU 是 Blackwell」只决定融合模式注册不注册。"
+    why: "原来先贴 40 行代码，图在最后，读者要自己从代码里找出哪一句是调库；原文还把四个条件说成了一回事，和源码对不上。"
+  - title: "第三章第 2 节：FUSED_OPS 的查表图"
+    new: r6-new.webp
+    what: "新增一张图：表里的键和值，以及图里的节点在替换前后各有哪几个。「什么时候匹配得上」单独成一小节，列成四个条件。"
+    why: "原来只有流程图和源码，看不到表里装着什么，也看不到替换前后少了哪个中间张量。"
+  - title: "第三章第 3 节：在模型代码里直接调融合算子"
+    old: r7-old.webp
+    new: r7-new.webp
+    what: "从《无状态小算子》收进 maybe_fused_act_quant 的源码，配一张查表图；补一张表，列出哪些线性层 kernel 能直接接收量化好的输入。"
+    why: "第三种融合办法原来在这里只有一段话，源码在另一篇。原文列的 kernel 不全：AITER 是三个不是两个，还漏了 FP8 的两个 CUTLASS kernel、NVFP4 的 CUTLASS 和 FlashInfer，以及 MXFP8 一组。"
+  - title: "第四章第 2 节：融合交给编译器，还是写进模型代码"
+    new: r8-new.webp
+    what: "从《无状态小算子》移来：RFC #42770 的两条调整、v0.35.0 里的落地情况、两种做法的代价对比。"
+    why: "这是「怎么选」的一部分，和 RMSNorm 本身无关。"
+removed:
+  - item: "第四章「手写的技术栈」：七种语言、写 kernel 的六个决定、五种 RMSNorm 写法、编译时机、押注几种"
+    status: 挪走
+    to: "[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html)；五份 RMSNorm 源码不保留。本篇第二章第 5 节留一段语言清单"
+    why: "kernel 语言是 GPU Kernel 系列的主题。那一篇改写上线并核对之前，本分支不合并。"
+  - item: "第四章第 9 节「CPU 上的手写」"
+    status: 挪走
+    to: "[《无状态小算子》](/stateless-operators-rmsnorm-activation-and-rope.html) 第五章第 8 节"
+    why: "例子就是 CPU 版的 RMSNorm，和 CUDA 版放在一起对照。"
+  - item: "第五章「手写的 kernel 怎样让 Python 调到」"
+    status: 挪走
+    to: "[《算子接入》](/operator-integration-pytorch-and-vllm.html) 第二章、第三章第 6 节"
+    why: "接入单独成篇。"
+  - item: "第二章第 6 节「由什么开关选到哪种实现」与两张默认值表"
+    status: 挪走
+    to: "[《算子接入》](/operator-integration-pytorch-and-vllm.html) 第五章"
+    why: "同上。"
+  - item: "第三章第 2 节「延迟展开」的注册源码、流程图和两处辨析"
+    status: 挪走
+    to: "[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html) 第五章第 2 节；本篇留一段结论"
+    why: "讲的是 pass 的先后，属于运行时的主题。"
+  - item: "自测里的 Helion、Triton BLOCK、CuTe DSL 线程数三问"
+    status: 删了
+    why: "对应的内容移出本篇。Triton 注册和 attention 节点两问移到《算子接入》。"

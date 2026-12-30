@@ -576,7 +576,26 @@ PyTorch 自己的算子不手写节点，每个算子在 `tools/autograd/derivat
 - [`silu`](#dy-silu) 放了两个反向：平时用专门的 kernel；要对梯度再求梯度时，换成一个能继续求导的版本；
 - [以 `result:` 开头的行](#dy-fwd)是另一种求导方式用的，和反向无关。
 
-PyTorch 自带的 RMSNorm（`_fused_rms_norm`）也返回两个张量，第二个就是 `r`，规则里写到了它。和第四章的 `custom_op` 版是同一个办法。
+PyTorch 自带的 RMSNorm（`_fused_rms_norm`）也返回两个张量，第二个就是 `r`，规则里写成 `result1`：
+
+```yaml title="aten/src/ATen/native/native_functions.yaml 与 tools/autograd/derivatives.yaml：_fused_rms_norm（v2.14.0，节选）"
+# native_functions.yaml
+- func: _fused_rms_norm(Tensor input, int[] normalized_shape,
+    Tensor? weight, float? eps) -> (Tensor, Tensor)
+  dispatch:
+    CUDA: _fused_rms_norm_cuda
+    MPS: _fused_rms_norm_mps
+    XPU: _fused_rms_norm_xpu
+    CompositeImplicitAutograd: rms_norm_composite
+
+# derivatives.yaml
+- name: _fused_rms_norm(Tensor input, int[] normalized_shape,
+    Tensor? weight, float? eps) -> (Tensor, Tensor)
+  input, weight: "... _fused_rms_norm_backward(grads[0], input,
+    normalized_shape, result1, weight, grad_input_mask) ..."
+```
+
+节选把源文件里的长行折开了，求导公式只留了用到的部分。它和第四章的 `custom_op` 版是同一个办法。vLLM 的 `rms_norm` 只返回一个张量，也没有求导规则：推理不做反向。
 
 这种写法只对进 PyTorch 主仓库的算子开放。规则里各个名字的含义见[附录](#1-derivativesyaml-里的名字)。
 
@@ -970,7 +989,7 @@ class CheckpointFunction(torch.autograd.Function):
 - **`test_autograd_registration`**：反向是不是正经登记的。如果没登记，但实现里碰巧用了可求导的运算，平时梯度也对，换个设备或开了编译就变了。这一项专查它。样例输入里要有需要梯度的张量，否则没法查；
 - **`test_aot_dispatch_dynamic`**：放进编译流程跑一遍，结果和梯度都要和不编译时一致。
 
-其余两项见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#1-模型层的比对与-_crms_norm-的-opcheck)。
+其余两项见[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#1-模型层的比对与-opcheck)。
 
 ### 4. 和编译的关系
 
@@ -1021,6 +1040,21 @@ w.grad max diff   : 4.768e-07
 | 测试 | 比数值、`opcheck` | 再加 `gradcheck` 和开关重计算 |
 
 表：同一个算子在推理与训练里各交什么
+
+放到整个框架上看也是这样。一个算子要交六样东西，PyTorch 和 vLLM 各把它们放在这些地方：
+
+| 组成部分 | PyTorch v2.14.0 | vLLM v0.35.0 |
+|---|---|---|
+| 契约 | `native_functions.yaml` 的 2585 个 schema 条目<br/>`derivatives.yaml` 的 688 条求导规则<br/>`tags.yaml` 的标签（193 个条目带 [`core`](# "tip: core 标签标出 core ATen 算子集：编译器后端只需支持的一小组基础算子，其余算子都能分解成它们。")） | 原语写的参考实现<br/>`STABLE_TORCH_LIBRARY_FRAGMENT` 里的 schema 字符串 |
+| 实现 | `aten/src/ATen/native/` 下各设备的 kernel<br/>cuBLAS、cuDNN 调用<br/>`CompositeImplicitAutograd` 的组合实现 | `csrc/` 下的 CUDA kernel<br/>`vllm/kernels/` 下包着各家 kernel 的 Python 函数 |
+| 选择 | Dispatcher（按 DispatchKey）<br/>cuBLAS、cuDNN 内部的启发式 | `CustomOp`、IR 优先级表（已弃用）、[`choose_mp_linear_kernel`](# "tip: vLLM 给量化权重的线性层选 kernel 的函数：按 GPU 的 compute capability 和量化格式，在本平台的候选 kernel 列表里取第一个能实现的。") |
+| 与编译器的接口 | Meta / Fake 实现<br/>[decomposition 表](# "tip: 算子到分解函数的对照表：编译时把一个算子换成用更基础的算子写成的版本。")<br/>core ATen 算子集 | Fake 实现<br/>`VllmIRLoweringPass`<br/>编译缓存键 |
+| 测试 | [OpInfo](# "tip: PyTorch 测试用的算子描述库：每个算子一条记录，带样例输入的生成函数、支持的数据类型等，各类测试按它自动生成用例。") 测试数据库<br/>`torch.library.opcheck`、[`gradcheck`](# "tip: 用有限差分数值地验证求导规则算出的梯度对不对。") | `vllm/ir/tolerances.py` 的容忍度表<br/>`tests/kernels/` |
+| 交付 | 按 CUDA 版本分别构建的 wheel<br/>`torch/csrc/stable/` 的 stable ABI | `_C_stable_libtorch` 扩展 |
+
+表：六样东西在 PyTorch 与 vLLM 里的对应物
+
+两边的重心不同。PyTorch 的契约是大量用户代码依赖的公共接口，每个算子要有 schema、别名标注、求导规则和标签，这一样最重；选择交给 DispatchKey 机械地完成，最薄。推理引擎正相反：契约多是内部接口（`torch.ops._C.*` 不对外承诺），选择最厚。
 
 ## 十、本文小结
 

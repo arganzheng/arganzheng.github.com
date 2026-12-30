@@ -43,11 +43,11 @@
 <text class="mono12" x="656.0" y="186.96" text-anchor="middle">20</text>
 <text class="mono12" x="12" y="242">BlockReduce(...).Reduce</text>
 <text class="note" x="12" y="262">block 内规约：两个部分和加成一个</text>
-<rect x="498.4" y="232" width="123.19999999999999" height="30" fill="#fff3e0" stroke="#607d8b" stroke-width="1.2" />
+<rect x="498.4" y="232" width="123.19999999999999" height="30" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
 <text class="mono12" x="560.0" y="250.96" text-anchor="middle">30</text>
 <text class="mono12" x="12" y="306">s_variance = rsqrtf(30 / 4 + ε)</text>
 <text class="note" x="12" y="326">线程 0 计算，写进共享内存，__syncthreads()</text>
-<rect x="498.4" y="296" width="123.19999999999999" height="30" fill="#fff3e0" stroke="#607d8b" stroke-width="1.2" />
+<rect x="498.4" y="296" width="123.19999999999999" height="30" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
 <text class="mono12" x="560.0" y="314.96" text-anchor="middle">0.36515</text>
 <text class="mono12" x="12" y="370">out_norm = bf16(x * s_variance * w)</text>
 <text class="note" x="12" y="390">第二遍循环：重新读 residual，fp32 连乘后舍入</text>

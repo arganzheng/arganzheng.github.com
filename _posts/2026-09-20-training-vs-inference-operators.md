@@ -541,7 +541,7 @@ PyTorch v2.14.0 的 `native_functions.yaml` 有 2585 条算子定义，其中名
 - 求导规则里，反向要用 `output` 和 `softmax_logsumexp`，所以训练调用时这两个张量会被保存；反向的签名里没有 `block_table`，分页 KV 只在前向有意义；
 - `torch.nn.attention.varlen.varlen_attn` 包了这个算子和对应的 cuDNN 算子：torchtitan 默认的 `varlen` attention 用它训练，它也接受 `block_table` 做推理。
 
-推理引擎自己定义的算子，参考语义同样用 PyTorch 原语写：vLLM 的 `rms_norm` 是转 float32、`pow`、`mean`、`rsqrt`、乘 weight 这几个原语（[《无状态小算子——RMSNorm、激活与 RoPE》的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/stateless-operators-rmsnorm-activation-and-rope.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)），`SiluAndMul.forward_native` 和 Megatron 的 `swiglu` 是同样两个原语。**两边的「算什么」最终都落在同一套 PyTorch 原语上**。
+推理引擎自己定义的算子，参考语义同样用 PyTorch 原语写：vLLM 的 `rms_norm` 是转 float32、`pow`、`mean`、`rsqrt`、乘 weight 这几个原语（[《算子接入——把 kernel 接进 PyTorch 和 vLLM》的「多一层的写法：vLLM IR」](/operator-integration-pytorch-and-vllm.html#4-多一层的写法vllm-ir已弃用)），`SiluAndMul.forward_native` 和 Megatron 的 `swiglu` 是同样两个原语。**两边的「算什么」最终都落在同一套 PyTorch 原语上**。
 
 拿 RMSNorm 看同一套定义被两边各用掉哪一部分：
 
@@ -987,7 +987,7 @@ dim3 block(std::min(hidden_size, max_block_size));
 **推理侧**只看前向，能和下游的量化、上游的通信融在一起：
 
 - SwiGLU + FP8 量化写在模型代码里，开不开编译都生效；
-- RMSNorm + FP8 量化、all-reduce + RMSNorm 由编译 pass 替换（[《算子的实现路线》的「图上按模式替换：认出一段子图，换成手写的融合 kernel」](/operator-implementation-routes.html#3-图上按模式替换认出一段子图换成手写的融合-kernel)）。
+- RMSNorm + FP8 量化、all-reduce + RMSNorm 由编译 pass 替换（[《算子的实现路线》的「图上按模式替换：认出一段子图，换成手写的融合 kernel」](/operator-implementation-routes.html#2-图上按模式替换认出一段子图换成手写的融合-kernel)）。
 
 同一个 RMSNorm，两边各自和谁融在一起：
 

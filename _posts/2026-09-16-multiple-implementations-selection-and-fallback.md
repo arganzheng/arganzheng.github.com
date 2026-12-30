@@ -171,7 +171,7 @@ flowchart TB
 
 | 机制 | 绑什么 | 什么时候选 | 能在运行中换吗 |
 |---|---|---|---|
-| [`CustomOp`](/stateless-operators-rmsnorm-activation-and-rope.html#2-customop-的机制注册构造时选方法调用) | 不绑 | 构造层时 | 原理上能 |
+| [`CustomOp`](/operator-integration-pytorch-and-vllm.html#2-注册构造时选方法调用) | 不绑 | 构造层时 | 原理上能 |
 | [低比特线性层](/low-bit-linear-layer-operators.html) | 权重的排法 | 构造层时 | 不能 |
 | [LoRA](/lora-operators.html#2-v0350-里的选择点) | 平台 | 加载时定 kernel<br/>每步重建编号表 | kernel 不换，只换数据 |
 | [attention 后端](/attention-backends-and-kv-cache-operators.html#六什么时候选哪种后端) | KV cache 的排法 | 构造层时 | 不能 |

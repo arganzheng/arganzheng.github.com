@@ -1019,7 +1019,7 @@ Table: 批不变模式在 init_batch_invariance 之外改动的地方（vLLM v0.
 
 ### 2. ATen 层替换的算子
 
-`enable_batch_invariant_mode` 用 `torch.library.Library("aten", "IMPL")` 在当前平台的 DispatchKey 上重新注册了一批 ATen 算子的实现。DispatchKey 的机制在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-dispatcher-与-dispatchkey按设备挂实现)讲过：一个键上只能挂一个实现，后注册的覆盖先注册的。
+`enable_batch_invariant_mode` 用 `torch.library.Library("aten", "IMPL")` 在当前平台的 DispatchKey 上重新注册了一批 ATen 算子的实现。DispatchKey 的机制在[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#3-dispatcher按设备找到函数)讲过：一个键上只能挂一个实现，后注册的覆盖先注册的。
 
 ```python title="vllm/model_executor/determinism/batch_invariant.py：enable_batch_invariant_mode（v0.35.0，节选）"
 _batch_invariant_LIB = torch.library.Library("aten", "IMPL")

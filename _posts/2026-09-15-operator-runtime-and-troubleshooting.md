@@ -33,7 +33,7 @@ hidden_states = self.input_layernorm(hidden_states)
 >
 > - **provider**：vLLM 日志里对「一个实现」的叫法。RMSNorm 有 `native`（参考实现，一串 PyTorch 原语）、`vllm_c`（手写 CUDA kernel）、`oink`、`aiter`；
 > - **候选表**：同一个算子的几个实现排成一队，从前往后问，取第一个接得了的。源码里叫 priority（优先级表）；
-> - **`CustomOp`**：`RMSNorm` 这类层的基类，给每个平台留一个 `forward_*` 方法，见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#七接进-vllmcustomop-与分发)；
+> - **`CustomOp`**：`RMSNorm` 这类层的基类，给每个平台留一个 `forward_*` 方法，见[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#四接进-vllmcustomop)；
 > - **vLLM IR**：`vllm/ir/` 这一层，候选表就在这里。上游已经弃用它（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），但 v0.35.0 里 RMSNorm、RoPE 等五个算子仍然经过它，排障绕不开；
 > - **prefill 与 decode**：一次算完整段 prompt 叫 prefill，之后每步每个请求算一个 token 叫 decode。
 
@@ -248,7 +248,7 @@ flowchart TB
 
 ![三种登记方式在编译图里的节点](/img/in-post/operator-runtime-and-troubleshooting-node-kinds.svg)
 
-vLLM 用的是第二种。三种登记方式的写法见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-dispatcher-与-dispatchkey按设备挂实现)。
+vLLM 用的是第二种。三种登记方式的写法见[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#3-dispatcher按设备找到函数)。
 
 ### 2. 换成选中的实现
 
@@ -279,7 +279,7 @@ vLLM 用的是第二种。三种登记方式的写法见[《无状态小算子�
 
 ## 五、vLLM 自己的融合 pass
 
-这一章换一段计算：FP8 量化的 Llama 里，加残差、RMSNorm、量化三步连在一起，来自[《算子的实现路线》](/operator-implementation-routes.html#2-例子加残差rmsnorm量化三步)。
+这一章换一段计算：FP8 量化的 Llama 里，加残差、RMSNorm、量化三步连在一起，来自[《算子的实现路线》](/operator-implementation-routes.html#3-例子加残差rmsnorm量化三步)。
 
 ### 1. 编译器已经会融合，为什么还要自己写
 
@@ -304,6 +304,27 @@ v0.35.0 一共有 18 个这样的 pass，其中 9 个只给 AMD 显卡用，清�
 - 左边是默认配置：量化也是原语，全部交给编译器，最后是一个生成的 kernel；
 - 右边打开了手写的量化（`quant_fp8`），编译器看不进去，就由融合 pass 把两步换成一个手写的融合 kernel；
 - **融合 pass 排在替换之前**，这时图里还是完整的 `rms_norm` 节点。所以候选表里写谁，都不影响它找得到。
+
+参考实现也是原语写的，为什么到这时还没有被拆开？因为拆不拆看**注册方式**，不看函数体里写了什么。编译器的中端 AOTAutograd 只拆挂在 `CompositeImplicitAutograd` 键上的算子，vLLM 特意把它挂在另一个键上：
+
+```python title="vllm/ir/op.py：IrOp.__init__ 里登记 PyTorch 算子（v0.35.0，节选）"
+# !ref ir-key +3
+lib.define(self.name + self._schema_str)
+# CompositeExplicitAutograd is not decomposed
+# by ATen IR normalization in AOTAutograd
+lib.impl(self.name, self._inner_call, dispatch_key="CompositeExplicitAutograd")
+lib._register_fake(self.name, self._fake_call)
+```
+
+展开这一步没有取消，只是从 AOTAutograd 推迟到了 vLLM 自己的 pass 里，中间留出一段时间给融合 pass 认节点：
+
+![fused_add_rms_norm 节点从 AOTAutograd 之后到 Inductor 的变化：整节点保留、融合 pass 认领、没认领的展开](/img/in-post/operator-implementation-routes-deferred-lowering.svg)
+
+**说明**：
+
+- **先后不能反**：先展开再融合，融合 pass 面对的就是十来个散开的 `add`、`pow`、`mean`，而且参考实现、`_C` 版各是一个样子，每种都要另写一个模式；
+- **模型里实际调的是会改写输入的版本** `fused_add_rms_norm.maybe_inplace`。`VllmIRInplaceFunctionalizationPass` 在 AOTAutograd **之前**就把它换成签名相同、不改写输入的默认版本，所以它进 AOTAutograd 时已经没有副作用；
+- 最后还有一个名字相近的 `FixFunctionalizationPass`，和推迟展开无关：它处理的是 `_C.xxx` 这类手写算子，[第六章](#2-多出来的拷贝)讲。
 
 全部 pass 的先后见[附录](#4-各个-pass-的先后)。
 
@@ -429,7 +450,7 @@ x = maybe_fused_act_quant(self.act_fn, x, self.down_proj)
 - 不开编译时它照样生效；
 - 它融过的地方，融合 pass 就找不到东西可融了。查「pass 为什么没匹配上」，先看是不是这个原因。
 
-上游为什么这样改，见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#4-融合交给编译器还是写进模型代码)。
+上游为什么这样改，见[《算子的实现路线》](/operator-implementation-routes.html#2-融合交给编译器还是写进模型代码)。
 
 ### 6. 确认融合有没有生效
 
@@ -657,7 +678,7 @@ flowchart TB
 
 表：数值问题查到后修哪里
 
-最后把出错的输入加进测试，写法见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-每个实现和参考实现做的四项比对)。
+最后把出错的输入加进测试，写法见[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#2-每个实现与参考实现比)。
 
 ### 4. 症状四：变慢
 
