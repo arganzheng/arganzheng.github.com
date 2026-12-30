@@ -72,10 +72,10 @@ flowchart LR
 
 **只靠指标反应，提前量就变成高峰时的过配**
 
-![三种扩缩方案在同一时间轴上的对照](/img/in-post/serving-platforms-scaling-timeline.svg){: style="max-height: 440px"}
+![三种扩缩方案在同一时间轴上的对照](/img/in-post/inference-replicas-and-autoscaling-scaling-timeline.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html。
+原文 /inference-replicas-and-autoscaling.html。
 TP=4 的 70B，晚高峰 2 → 6 副本，就绪 8 分钟。CPU 没有意义；在途请求数和 KV 占用在饱和之前就上升，排队长度只能兜底。可预测的高峰用定时触发提前。
 </aside>
 
@@ -85,7 +85,7 @@ TP=4 的 70B，晚高峰 2 → 6 副本，就绪 8 分钟。CPU 没有意义；�
 
 **一个副本 = 一份完整权重 + 服务它的进程组**
 
-![Serving 平台的控制面、副本形态与扩缩容回路](/img/in-post/serving-platforms-control-plane-replicas-and-scaling.svg){: style="max-height: 420px"}
+![Serving 平台的控制面、副本形态与扩缩容回路](/img/in-post/choosing-a-serving-platform-kserve-llm-d-dynamo-control-plane-replicas-and-scaling.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
 一个 Pod 装得下用 Deployment；一个副本要多个 Pod 用 LeaderWorkerSet；PD 分离用两组对象。KServe 的 LLMInferenceService 按形状生成这些对象，加上 InferencePool、EPP 和 HTTPRoute。
@@ -142,7 +142,7 @@ C = 64，r = 6.25 并发/分钟，信号 1 分钟加就绪 8 分钟，余量要 
 
 **前三段平台能压，后两段归引擎**
 
-![扩容时间的五段分解](/img/in-post/serving-platforms-scaleup-time-breakdown.svg){: style="max-height: 420px"}
+![扩容时间的五段分解](/img/in-post/inference-replicas-and-autoscaling-scaleup-time-breakdown.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
 调度、拉镜像、拉权重、加载到显存、预热。预拉镜像、把权重缓存到节点本地，都是把东西从 Pod 搬到节点。
@@ -154,7 +154,7 @@ C = 64，r = 6.25 并发/分钟，信号 1 分钟加就绪 8 分钟，余量要 
 
 **vLLM 默认不等在途请求**
 
-![缩掉 group 1 时一组 Pod 的排空时间线](/img/in-post/serving-platforms-group-drain-timeline.svg){: style="max-height: 420px"}
+![缩掉 group 1 时一组 Pod 的排空时间线](/img/in-post/inference-replicas-and-autoscaling-group-drain-timeline.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
 --shutdown-timeout 默认 0，SIGTERM 即中止。要 preStop 等几秒让入口摘除，再排空，宽限期大于两者之和。节点维护先 cordon，再删 leader，最后 drain。

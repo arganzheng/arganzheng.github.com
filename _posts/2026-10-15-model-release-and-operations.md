@@ -180,7 +180,7 @@ Table: 三篇的练手内容和硬件要求
 
 - 知道 vLLM 怎样启动、TTFT 和 TPOT 是什么（[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)）；
 - 知道 chat template 怎样把对话拼成 token（[《从 messages 到 token：chat template》](/messages-to-tokens-chat-template.html)）；
-- 知道一个推理副本由几个 Pod 组成、怎样扩缩容（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html)）；
+- 知道一个推理副本由几个 Pod 组成、怎样扩缩容（[《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html)）；
 - 读《可观测、成本与 FinOps》之前，知道 Kueue 的队列与配额（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）和 MIG、时间片的区别（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）。
 
 ### 版本基线

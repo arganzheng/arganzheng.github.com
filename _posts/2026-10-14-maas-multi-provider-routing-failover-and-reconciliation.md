@@ -112,7 +112,7 @@ Table: 本文的章节安排
 
 Table: 两种 MaaS 的对比
 
-自己运行模型的一侧，部署和扩缩容见[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo.html)，副本前面的路由和配额见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)。本文后面都站在聚合这一侧。它看不到上游内部，只能从响应推断，由此有第四、五章的问题；它的成本按上游报的 token 数结算，由此有第六、七章的问题。
+自己运行模型的一侧，部署和扩缩容见[《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html)，副本前面的路由和配额见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)。本文后面都站在聚合这一侧。它看不到上游内部，只能从响应推断，由此有第四、五章的问题；它的成本按上游报的 token 数结算，由此有第六、七章的问题。
 
 ### 2. 端点是路由的单位
 
