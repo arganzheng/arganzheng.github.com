@@ -11,7 +11,8 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   本文的章节安排) → body (`##` Chinese numerals, `###` Arabic) → `## N、本文小结` →
   `## N+1、自测` → `[^qN]:` footnote definitions.
 - No `## 下一篇` section. Write a transition paragraph only when it says something a link cannot
-  (what the next part picks up and why).
+  (what the next part picks up and why). Posts split into 上 / 中 / 下 always need
+  the whole-topic mainline, 承接 paragraphs and closing summary of `series.md`「Multi-part posts」.
 - Body-post 「一、总览」: keep the 本文的章节安排 table; open with a short paragraph on why the post
   is organised this way (the organising axis, e.g. 「按类型信息的流动：表达 → 分发 → 消费」). No
   overview material there: no 「本文的读者与读法」, no 「语言标准与版本基线」.

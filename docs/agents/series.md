@@ -108,6 +108,20 @@ Facts that live in the repo are not repeated here. Read them there:
   `[上篇第N章](/slug.html#anchor)`. kramdown ids: strip backticks and punctuation, spaces →
   `-`, lowercase. The 下 / 中 part is a new file on the same date with a later time (12:00 /
   20:00); each part takes a slug from its own title, no `redirect_from`.
+- Multi-part posts (上 / 下, 上 / 中 / 下): the parts are one topic, and the reader must always know
+  where they are on its mainline. Same title stem for all parts: 「主题（上）——本篇的问题」.
+  - First part: 「一、总览」 opens with a subsection on the whole topic: the question all parts
+    answer together, a mainline Mermaid across all parts (one `subgraph` per part, edges saying
+    what leads from one to the next), and a table of what each part answers. This part's own
+    主线 figure and 章节安排 come after it.
+  - Every later part: the intro opens with a 承接 paragraph before the new question: what the
+    previous part concluded (with its link), what it left open, which step of the mainline this
+    part takes; a middle part's 小结 also ends with what it leaves to the next.
+  - Last part: 本文小结 answers this part's question, then closes the whole topic in its own
+    subsection: the overall question answered in one line of reasoning that runs through all
+    parts, each step linked to the part that covers it.
+  - Changing one part's scope or conclusion updates the figure, the table, the 承接 paragraphs
+    and the closing summary in the same commit.
 - Split rule: one post answers one question a reader arrives with; mechanisms that cannot be
   explained apart stay together; dependencies point only to earlier posts; length is a
   result, not a criterion.
