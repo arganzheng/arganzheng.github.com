@@ -127,7 +127,7 @@ Table: 本文的章节安排
 >     print(swiglu([1., -2., 2., 0.5]).grad_fn)
 > ```
 >
-> PyTorch 2.14.0（CPU）上第一行打印 `<MulBackward0 object at 0x…>`，第二行打印 `None`。
+> PyTorch 2.2.2（CPU）上第一行打印 `<MulBackward0 object at 0x…>`，第二行打印 `None`。
 
 ### 2. RMSNorm 的两种签名
 
