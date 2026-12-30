@@ -366,7 +366,7 @@ $$f$$ 由三样东西决定，各对应一种放大器（[《负载画像》第�
 
 - **回答长度分布的形状**：推理模型的回答长度是重尾的（多数题几 K，难题打满 $$L_{max}$$），且**随训练推进变长**——R1 论文里从几百 token 涨到上万。同一任务 $$f$$ 从 0.2 涨到 0.6 是正常的。
 - **$$G$$ 与 $$B$$**：一步的序列数越多，最长的那条越长（极值统计），$$f$$ 越大；同时吞吐部分也更长，$$f$$ 的变化取决于分布尾部。
-- **环境**：Agent 训练里一条轨迹的墙钟由环境耗时决定（几十秒的测试 × 几十轮），方差比生成长度的方差大一个量级，$$f$$ 轻易到 0.8 以上——所以 Agent 训练几乎只能异步（[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)）。
+- **环境**：Agent 训练里一条轨迹的墙钟由环境耗时决定（几十秒的测试 × 几十轮），方差比生成长度的方差大一个量级，$$f$$ 轻易到 0.8 以上——所以 Agent 训练几乎只能异步（[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)）。
 
 ## 六、配比：怎么定，为什么会变
 
@@ -532,7 +532,7 @@ Table: verl v1 配置项速查
 | 同上但长尾占比 > 40%（$$L_{max} \ge 32\text{K}$$、DAPO 过滤） | 共置异步（`colocate_async`） | 改一个配置就拿到吞长尾的收益，不改资源布局 |
 | 32B–70B dense，≥ 128 卡，回答长度重尾 | 分离异步（`separate_async`） | 训练侧要 TP × PP、推理侧要 TP = 2–4 的多实例，两侧配置分开；卡多时共置的长尾浪费按卡数放大 |
 | MoE（几百 B 总参数） | 分离异步 + `sharded_nixl` 或增量同步 | 训练侧与推理侧的 EP 度不同，共置几乎不可能；权重同步经 rank 0 是几十秒到几分钟，每个训练 rank 直接写能压到几秒（要求推理侧是 vLLM bf16） |
-| Agent 训练（环境等待方差大） | 分离异步 + 部分 rollout | $$f > 0.7$$，共置不可用；环境的 CPU 集群是第三个池（[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)） |
+| Agent 训练（环境等待方差大） | 分离异步 + 部分 rollout | $$f > 0.7$$，共置不可用；环境的 CPU 集群是第三个池（[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)） |
 | PPO（有价值模型） | 共置或分离，配比往训练侧挪 | 训练侧 FLOP 翻倍，2 : 1 变 1 : 1 |
 | 严格 on-policy 的算法研究、复现论文 | 共置同步 | 任何异步都改变样本分布，比较实验要先排除它 |
 | 异构集群（训练卡 + 推理卡） | 分离 | 只有分离能让推理跑在没有 NVLink / IB 的卡上 |

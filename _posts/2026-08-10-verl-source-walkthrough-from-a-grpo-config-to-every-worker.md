@@ -197,10 +197,10 @@ Table: verl 里的十三类对象：住在哪个进程、谁创建、活多久�
 | 三 | 单控制器：`RayWorkerGroup` 与 `@register` | [《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html) |
 | 四 | 资源池与共置：worker 怎样落到卡上 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 五 | hybrid worker：`ActorRolloutRefWorker` 与 model engine | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
-| 六 | rollout server：实例、负载均衡、sleep / wake | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
+| 六 | rollout server：实例、负载均衡、sleep / wake | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html) |
 | 七 | 一步的数据流：`_step_once` 的九个阶段 | [《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)、[《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html)、[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html) |
 | 八 | 权重同步：checkpoint engine 的三条路 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
-| 九 | 样本通路与异步：TransferQueue、replay buffer、agent loop | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
+| 九 | 样本通路与异步：TransferQueue、replay buffer、agent loop | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html) |
 | 十 | 对照：slime 与 AReaL 在哪里分道 | — |
 | 十一 | 小结 | — |
 | 十二 | 自测 | — |
@@ -466,7 +466,7 @@ Table: RolloutReplica 的三种初始化方式
 
 ### 2. 负载均衡与客户端
 
-`LLMServerManager.get_client(client_cls)` 返回 `LLMServerClient`（sync）或 `FullyAsyncLLMServerClient`（async，带 abort 后的重试）。客户端自己不记 server 列表：`generate(request_id, prompt_ids, sampling_params)` 先向一个 **global load balancer**（Ray actor，默认类 `GlobalRequestLoadBalancer`，在 `workers/rollout/router.py`）要一个 server，拿到 handle 后直接调它，结束时归还。第一轮选在飞请求最少的 server，同一 `request_id` 之后的轮次粘到同一个 server（[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)的粘性路由）；要换策略，用 `rollout.router_config_path` 指到自己的类。`separate_async` 开了 `trainer.v1.separate_async.hybrid_rollout.enable_switch`（默认关）时，训练卡上也有一组 replica，它的 `add_servers / remove_servers` 就是训练池兼职 rollout 的开关（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)）。
+`LLMServerManager.get_client(client_cls)` 返回 `LLMServerClient`（sync）或 `FullyAsyncLLMServerClient`（async，带 abort 后的重试）。客户端自己不记 server 列表：`generate(request_id, prompt_ids, sampling_params)` 先向一个 **global load balancer**（Ray actor，默认类 `GlobalRequestLoadBalancer`，在 `workers/rollout/router.py`）要一个 server，拿到 handle 后直接调它，结束时归还。第一轮选在飞请求最少的 server，同一 `request_id` 之后的轮次粘到同一个 server（[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)的粘性路由）；要换策略，用 `rollout.router_config_path` 指到自己的类。`separate_async` 开了 `trainer.v1.separate_async.hybrid_rollout.enable_switch`（默认关）时，训练卡上也有一组 replica，它的 `add_servers / remove_servers` 就是训练池兼职 rollout 的开关（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)）。
 
 ### 3. sleep / wake 的调用链
 

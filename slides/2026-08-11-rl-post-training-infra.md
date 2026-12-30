@@ -723,7 +723,7 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 | token 来源 | 八成来自环境 |
 
 <aside class="notes" markdown="1">
-原文 /agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html。
+原文 /agentic-rollout-what-changes-on-the-gpu-side.html。
 结论原文：500 任务 × G = 8 × 20 轮 = **8 万次容器执行、667–1300 CPU·h、1300–1800 并发沙箱**；KV 驻留决定 prefill 是二次还是线性；**沙箱是第三个池**；环境方差让异步成必需。
 </aside>
 
@@ -731,10 +731,10 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 
 ### 一条轨迹在 ToolAgentLoop 里怎样长出来
 
-![ToolAgentLoop 跑一条两轮轨迹：状态机与 prompt_ids、response_mask、response_logprobs 一起增长](/img/in-post/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services-tool-agent-loop-steps.svg){: style="max-height: 460px"}
+![ToolAgentLoop 跑一条两轮轨迹：状态机与 prompt_ids、response_mask、response_logprobs 一起增长](/img/in-post/agentic-rollout-what-changes-on-the-gpu-side-tool-agent-loop-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html 二.1，原文里这张图可以逐步播放。缩小示意：prompt 4 个 token，第 1 轮生成 3 个（含 tool_call），工具输出 = turn_separator 1 个 + 3 个，第 2 轮生成 2 个后结束；真实规模 prompt 约 2K、每轮生成约 400、工具输出约 1600、20 轮。PENDING → GENERATING → PROCESSING_TOOLS → GENERATING → TERMINATED；response_mask = 1,1,1,0,0,0,0,1,1，环境 token 的 logprob 补 0.0；第 1 轮负载均衡器选在飞请求最少的实例并记下 request_id，第 2 轮回到同一实例；收尾按 len(response_mask) = 9 切出 4 个 prompt_ids、9 个 response_ids，num_turns = 1 + 2 + 1 = 4，extra_fields 只记 min / max_global_steps。源码 verl v0.10.0 tool_agent_loop.py、router.py。
+原文 /agentic-rollout-what-changes-on-the-gpu-side.html 二.1，原文里这张图可以逐步播放。缩小示意：prompt 4 个 token，第 1 轮生成 3 个（含 tool_call），工具输出 = turn_separator 1 个 + 3 个，第 2 轮生成 2 个后结束；真实规模 prompt 约 2K、每轮生成约 400、工具输出约 1600、20 轮。PENDING → GENERATING → PROCESSING_TOOLS → GENERATING → TERMINATED；response_mask = 1,1,1,0,0,0,0,1,1，环境 token 的 logprob 补 0.0；第 1 轮负载均衡器选在飞请求最少的实例并记下 request_id，第 2 轮回到同一实例；收尾按 len(response_mask) = 9 切出 4 个 prompt_ids、9 个 response_ids，num_turns = 1 + 2 + 1 = 4，extra_fields 只记 min / max_global_steps。源码 verl v0.10.0 tool_agent_loop.py、router.py。
 </aside>
 
 <!-- v -->
