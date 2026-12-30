@@ -357,7 +357,7 @@ pybind11 用了很多 limited API 之外的东西，所以用它写的扩展不�
 它也会做两项检查：
 
 - **编译器**：GCC 低于 5 时给出警告，仅此而已。
-- **CUDA**：`nvcc` 的大版本必须和 PyTorch 的一样，不一样直接报错；只差小版本，给出警告。
+- **CUDA**：`nvcc` 的大版本必须和 PyTorch 的一样，不一样直接报错；只差小版本，给出警告。`nvcc` 支持的 GCC / clang 有版本范围，超出也报错。设置环境变量 `TORCH_DONT_CHECK_COMPILER_ABI=1` 能跳过编译器的检查，但只是不再提醒，问题还在。
 
 它没法检查运行时会用哪个版本的 PyTorch，因为那时扩展早就编完了。
 
@@ -412,7 +412,7 @@ Table: pybind11 与 TORCH_LIBRARY 的对比
 
 vLLM 的算子全部用注册的方式，因为它要被 `torch.compile` 整图编译，还要在图里找出特定的节点做融合。例如 `act_quant_fusion.py` 里直接写着 `SILU_MUL_OP = torch.ops._C.silu_and_mul.default`，拿它去匹配。
 
-签名只支持固定的几种类型，自定义的结构体传不过去。vLLM 的办法是用整数代替：跨卡通信的 C++ 对象，把指针转成 `int64_t` 传给 Python，下次再传回来。
+签名只支持固定的几种类型，自定义的结构体传不过去。vLLM 的办法是用整数代替：跨卡通信的 C++ 对象，把指针转成 `int64_t` 传给 Python，下次再传回来；自己定义的量化数据类型（例如带偏移的 4 bit），也编码成一个整数，Python 那边的 `vllm/scalar_type.py` 用同样的规则解码。
 
 不是算子的部分，vLLM 仍然直接用 Python C API，比如上篇看过的 `cumem_allocator.cpp`。它只用了 limited API，所以也能编成 abi3。
 
@@ -461,6 +461,11 @@ class Tensor {                                    // torch::stable::Tensor
 
 > [!TIP] Java 经验参照：JNI 本来就是这样
 > `jobject` 加上 `JNIEnv` 里的函数，就是「不透明句柄 + 一组不变的 C 函数」，所以同一个 JNI 库能跨很多个 JDK 版本使用。PyTorch 是先直接暴露了 C++ 类型，后来才补上这一层。
+
+> [!NOTE] 去哪里找这些头文件
+> - **`torch/csrc/stable/`**：`library.h` 注册，`tensor.h` 是 `Tensor`，`ops.h` 是能调用的算子，`accelerator.h` 有 `DeviceGuard` 和取当前 stream 的函数。
+> - **`torch/csrc/inductor/aoti_torch/c/shim.h`** 和 **`torch/csrc/stable/c/shim.h`**：底层的 C 函数。
+> - **`torch/headeronly/`**：完全不依赖 libtorch 的部分，例如 `ScalarType`、`Half`。
 
 ### 2. 用它写同一个算子
 

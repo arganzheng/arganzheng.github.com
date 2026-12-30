@@ -421,7 +421,7 @@ Restore: after the inner guard, grad=0
 
 如果能拷贝，就有两个对象在析构时各写一次旧值，后一次可能把别人刚设好的值覆盖掉。如果能移动，被移走的那个对象析构时该不该恢复，还得多记一个标志。干脆都不允许：**一个守卫对应一段作用域**。
 
-守卫也不能交给别的线程去析构，那样恢复的是那个线程自己的变量。删掉移动构造能挡住直接移动，但挡不住有人把守卫放在堆上，再把 `unique_ptr` 传过去，这要靠写代码的人自己避免。
+守卫也不能交给别的线程去析构：`AutoGradMode` 析构时改的是「当前线程」的变量，那就成了别的线程的那一份。删掉移动构造能挡住直接移动，但挡不住有人把守卫放在堆上，再把 `unique_ptr` 传过去，这要靠写代码的人自己避免。
 
 ### 5. PyTorch 里的守卫
 
@@ -680,7 +680,21 @@ sequenceDiagram
     Note over Worker: TLS：grad_mode = true
 ```
 
-自己写线程池时，同一个头文件里的 `at::wrapPropagateTLSState(callback)` 可以直接用，它返回包好的回调，相当于上面的 `wrap`。
+自己写线程池时，同一个头文件里的 `at::wrapPropagateTLSState(callback)` 可以直接用，它返回包好的回调，相当于上面的 `wrap`：
+
+```cpp title="aten/src/ATen/ThreadLocalState.h"
+template <typename T>
+auto wrapPropagateTLSState(T callback) {
+  return [tls_state = ThreadLocalState(),
+          callback = std::move(callback)](auto&&... args) {
+    ThreadLocalStateGuard g(tls_state);
+    // Propagate value returned by callback().
+    return callback(std::forward<decltype(args)>(args)...);
+  };
+}
+```
+
+快照在调用 `wrapPropagateTLSState` 的线程上拍，lambda 在别的线程上运行。`auto&&... args` 表示任意多个、任意类型的参数，`std::forward` 把它们原样转给 `callback`，临时对象仍然是移动进去的（[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)）。
 
 ### 3. 哪些地方会带，哪些不会
 
@@ -770,7 +784,9 @@ inline DispatchKeySet computeDispatchKeySet(DispatchKeySet ks, DispatchKeySet ke
 
 `ks` 是所有参数的 key 合在一起。并上 `included_`（这个线程要额外加上的），减去 `excluded_`（要跳过的），剩下的取最高位。两个集合都有同一个 key 时，跳过优先。
 
-生成的 autograd kernel 里，调用下一层之前都声明了这样一个守卫：
+`included_` 用来临时打开一层本来没有的功能，例如 `torch.jit.trace` 录制期间，会加上 `Tracer` 这个 key，让每个算子先经过记录的那一层。Python 的上下文管理器不能用 C++ 的守卫（第五章讲过，进入和退出是两次独立的调用），所以另有一组普通函数 `tls_set_dispatch_key_included` / `tls_set_dispatch_key_excluded`，进入时设置，退出时自己还原。
+
+生成的 autograd kernel 里，调用下一层之前都声明了这一类守卫。多数算子用的是下面这个，直接跳到真正的计算；原地修改和视图类的算子用 `AutoDispatchBelowAutograd`，只跳过 Autograd，还要经过 `ADInplaceOrView` 那一层：
 
 ```cpp title="aten/src/ATen/core/LegacyTypeDispatch.h"
 struct TORCH_API AutoDispatchBelowADInplaceOrView {
@@ -856,7 +872,7 @@ Table: 用异或让全 0 代表默认集合
 
 ![守卫的 saved_state_ 存着旧集合，tls_ 指向构造它的线程，另一个线程的那一份不变](/img/in-post/cpp-concurrency-part-1-thread-local-and-guards-key-set-guards.svg)
 
-守卫的 `tls_` 指向构造它的那个线程的变量。如果把守卫交给别的线程去析构，改的还是原来那个线程的，这也是它不能跨线程的原因。
+守卫的 `tls_` 指向构造它的那个线程的变量。这一点和 `AutoGradMode` 不同：交给别的线程去析构，改的仍是原来那个线程的变量，而那个线程可能正在读它，成了数据竞争，甚至可能已经结束，指针悬空。所以两种守卫都不能跨线程。
 
 > [!NOTE] 守卫只恢复自己管的那一半
 > `ExcludeDispatchKeyGuard` 只存、只恢复 `excluded`，不碰 `included`。如果它把两个都存下来再整份写回，中间有人用普通函数 `tls_set_dispatch_key_included` 改了另一半，就会被它抹掉。`InferenceMode` 和 `ThreadLocalStateGuard` 是整份恢复的，走的是 `_force_tls_local_dispatch_key_set`。
@@ -879,7 +895,12 @@ CUDA 有一个「当前设备」：分配显存、提交 kernel，都发生在�
 vLLM 用的这个 `DeviceGuard` 属于 PyTorch 的稳定接口，[《与 Python 之间（下）》](/cpp-python-binding-part-2-abi.html)会讲。PyTorch 自己的代码用的是 `c10::DeviceGuard` 和 `c10::cuda::CUDAGuard`，两者写法一样，差别在下一节。
 
 > [!NOTE] tensor 可能是空的
-> `OptionalCUDAGuard device_guard(device_of(t));` 用在可选的输入上：`t` 没有定义时，`device_of` 返回 `nullopt`，守卫什么都不做。注意 CPU 上的 tensor 不属于这种情况，它有设备，`OptionalCUDAGuard` 会报错。
+> 除了上面两个，还有 `Optional` 开头的守卫。`OptionalCUDAGuard device_guard(device_of(t));` 用在可选的输入上：`t` 没有定义时，`device_of` 返回 `nullopt`，守卫什么都不做。注意 CPU 上的 tensor 不属于这种情况，它有设备，`OptionalCUDAGuard` 会报错。
+>
+> 要在循环里处理一组 tensor，也用它：循环外声明一个 `OptionalDeviceGuard g;`，循环里 `g.set_device(t.device());`。每次切过去就行，不用反复切回来，循环结束才恢复一次。
+
+> [!NOTE] targetDeviceIndex 是做什么的
+> `cudaSetDevice` 会初始化那张卡，比较慢。PyTorch 有时先把想用的设备记在 `targetDeviceIndex` 里，真正要用时才去切换。它和当前设备一样，每个线程一份。
 
 ### 2. 两层设计：什么时候知道是哪种设备
 

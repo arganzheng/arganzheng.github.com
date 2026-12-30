@@ -724,6 +724,9 @@ private:
 - **会等待**。等 GPU、等网络、等另一个线程。如果对方要先拿到 GIL 才能往下走，不放开就是死锁。
 - **释放很大的内存**。PyTorch 释放一个 `torch.Tensor` 时，专门先放开 GIL 再释放数据，因为归还一大块 mmap 的内存可能要几毫秒。
 
+> [!NOTE] 不知道会在哪个线程上释放
+> 一个 C++ 对象被两边共用，最后一次释放可能发生在 Python 线程，也可能在 C++ 线程，事先不知道手里有没有 GIL。PyTorch 的 `torch::impl::destroy_without_gil<T>` 专门用作 `shared_ptr` 的删除器：先看有没有拿着 GIL，拿着就放开，再 `delete`。
+
 PyTorch 为每个 `Tensor` 方法生成的 `dispatch_xxx`，第一行都是它。`torch.ops` 的入口也是，前后各转换一次，中间放开：
 
 ```cpp title="torch/csrc/jit/python/pybind_utils.cpp（裁短）"
@@ -976,7 +979,7 @@ Python 对象释放时，C++ 计数一定是 1，也就是只剩 `cdata` 自己�
 
 1. **两边要互相拿着。** `py::class_` 的 holder 只有一个方向：Python 对象拥有 C++ 对象。`Tensor` 还要求反过来，C++ 那边还拿着时，Python 对象不能释放，而且永远是同一个。
 2. **参数解析要快。** 每次方法调用都要解析参数。PyTorch 用自己的 `PythonArgParser`，签名写成字符串，第一次调用时解析一次，之后只做匹配；遇到真正的 `torch.Tensor`，只比较一次类型指针。它还要顺便处理 `__torch_function__`。
-3. **垃圾回收和子类。** 哪些引用要报告给 Python 的垃圾回收，取决于 C++ 那边的计数（第七章）；`torch.nn.Parameter` 这样的子类，也要能直接当成 `Tensor` 用。
+3. **垃圾回收和子类。** 哪些引用要报告给 Python 的垃圾回收，取决于 C++ 那边的计数（第七章）；`torch.nn.Parameter` 这样的子类，也要能直接当成 `Tensor` 用。`Tensor` 还有自己的元类 `_TensorMeta`，每定义一个子类，都会检查它有没有写 `__torch_dispatch__`。
 
 ```cpp title="torch/csrc/utils/python_arg_parser.h 开头的注释（节选）"
 //   static PythonArgParser parser({
@@ -1187,6 +1190,8 @@ RuntimeError: myops::scale() Expected a value of type 'Tensor' for argument 'x' 
 - 局部变量 `tensor` 析构，C++ 计数 2 → 1，Python 计数跟着 2 → 1。
 
 于是 `y` 拿到一个全新的 `torch.Tensor`，两个计数都是 1。
+
+如果传给 `THPVariable_Wrap` 的是临时对象，`cdata` 用移动构造，C++ 计数一直是 1，上面这一加一减都省了。内置算子生成的绑定就是这样写的。
 
 ### 5. 汇总
 

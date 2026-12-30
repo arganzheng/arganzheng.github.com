@@ -478,7 +478,7 @@ message.cpp -DWRITE=std::memory_order_relaxed -DREAD=std::memory_order_relaxed: 
 
 锁也遵守同一条规则：解锁相当于 `release`，加锁相当于 `acquire`。所以用锁的时候不需要考虑内存序。
 
-### 2. 六种内存序，常用的四种
+### 2. 六种内存序，常用的五种
 
 `std::atomic` 的每个操作都可以带一个内存序参数：
 
@@ -617,13 +617,13 @@ refcount.cpp -DORDER=std::memory_order_relaxed: race
 
 | 操作 | 内存序 | 为什么够用 |
 |---|---|---|
-| 刚 `new` 出来，计数写成 1 | `relaxed` | 还没有别的线程知道这个对象 |
+| 刚 `new` 出来，计数写成 1 | `relaxed` | 还没有别的线程知道这个对象。直接写也比原子加便宜，在 x86 上就是一次普通的写入 |
 | `use_count()` | `relaxed` | 只用来看看，读到的下一刻就可能过时 |
 | 放手时先读一次，发现只有自己持有 | `acquire` | 相当于「减到 0」的那一次，要看到别人之前的写入。之后直接 `delete`，省掉一次较慢的原子减 |
 
 Table: intrusive_ptr 里的其他内存序
 
-最后一行为什么可以跳过减法？只有自己持有，就没有别人能再加一，因为要加一得先有一个引用。计数的布局见[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)。
+最后一行要求强引用和弱引用的计数都是 1。这时没有别人拿着任何一种引用，也就没有人能再加一，可以跳过减法。计数的布局见[《对象与所有权（下）》](/cpp-objects-and-ownership-part-2-raii-and-reference-counting.html)。
 
 > [!NOTE] 引用计数是安全的，内容不是
 > 几个线程可以放心地各自拷贝、销毁指向同一个对象的 `Tensor`。但同时往它的数据里写，或者一个写一个读，仍然是数据竞争，要自己加锁或分开写。另外，两个线程共用**同一个** `Tensor` 变量，一个给它赋值、一个在拷贝它，也是数据竞争，因为变量里的指针不是原子的。`std::shared_ptr` 也是这样。
@@ -664,7 +664,7 @@ at::parallel_for(0, n, /*grain_size=*/32768, [&](int64_t begin, int64_t end) {
 
 ### 2. 分块：OpenMP
 
-官方的 Linux 安装包用 **OpenMP** 来分。它是编译器的扩展，加上 `-fopenmp` 就能用：
+官方的 Linux 安装包用 **OpenMP** 来分。它是编译器的扩展，加上 `-fopenmp` 就能用；忘了加，`#pragma omp` 会被忽略，程序照样正确，只是一个线程从头跑到尾：
 
 ```cpp title="openmp.cpp（节选）"
   omp_set_num_threads(4);
@@ -737,7 +737,7 @@ body of your function, only data pointers.
 
 ![no_grad 里的 parallel_for(0, 1000, 300)：四块，只有第 0 块在调用线程上](/img/in-post/cpp-concurrency-part-2-mutex-atomics-and-memory-order-chunks.svg)
 
-同一次调用里，四块读到的都不一样。如果在循环体里调用 `at::add`，第 0 块不记梯度，其余三块会记，排除的 key、当前设备也都对不上。
+同一次调用里，四块读到的不一致：第 0 块是 0，其余三块是 1。如果在循环体里调用 `at::add`，第 0 块不记梯度，其余三块会记，排除的 key、当前设备也都对不上。
 
 **循环体里只用裸指针做算术，不调算子**，这个问题就不存在：要不要记梯度，在进 `parallel_for` 之前就已经决定好了。不传递也是有意的，这是最内层的循环，每次都拷贝十几项状态不划算。真的需要传递时，用上篇的 `at::launch`。
 
@@ -747,7 +747,7 @@ body of your function, only data pointers.
 
 | 设置 | 线程数 | 说明 |
 |---|---|---|
-| 什么都不设 | 2 | 默认是物理核数，不是逻辑核数 |
+| 什么都不设 | 2 | 默认是物理核数，不是逻辑核数；Apple 芯片上只算性能核 |
 | `OMP_NUM_THREADS=1` | 1 | |
 | `OMP_NUM_THREADS=1 MKL_NUM_THREADS=2` | 2 | 两个都设，`MKL_NUM_THREADS` 优先 |
 | `OMP_NUM_THREADS=2 MKL_NUM_THREADS=1` | 1 | 同上 |
@@ -757,7 +757,7 @@ body of your function, only data pointers.
 
 Table: 几种设置下 torch.get_num_threads() 的值
 
-一台机器上跑几个进程时要特别注意：每个进程都默认用满所有的核，八个进程就是八倍的线程，互相抢，反而更慢。所以多进程训练通常设 `OMP_NUM_THREADS=1`，`torchrun` 在没有设置时也会替你设成 1。
+一台机器上跑几个进程时要特别注意：每个进程都默认用满所有的核，八个进程就是八倍的线程，互相抢，反而更慢。所以多进程训练通常设 `OMP_NUM_THREADS=1`，`torchrun` 在每台机器启动多于一个进程、而你又没有设置时，也会替你设成 1。
 
 容器用 CPU 配额（例如 `docker run --cpus=2`）来限制时，程序看到的仍然是整台机器的核数，也要自己设。
 
@@ -969,7 +969,7 @@ void parallel_for(int64_t begin, int64_t end, int64_t grain_size,
 }
 ```
 
-分块的算法和 OpenMP 版相同。为了简单，每次都新建线程，没有用线程池；`add` 和 `mul` 的循环也换成了它。`demo.cpp` 的输出：
+分块的算法和 OpenMP 版相同。为了简单，每次都新建线程，没有用线程池。新建一个线程要几十微秒，循环很短时比计算本身还贵，真实的实现都会复用线程；`add` 和 `mul` 的循环也换成了它。`demo.cpp` 的输出：
 
 ```text title="输出"
 1. use_count after 800000 copies = 1
@@ -998,6 +998,29 @@ void parallel_for(int64_t begin, int64_t end, int64_t grain_size,
 引用计数是第一种，外加一个「用完了」的标志：加一只要数得准，`relaxed` 就够；减一既是标志，又可能是最后一次，所以用 `acq_rel`。
 
 ### 2. 两篇合起来：哪些各有一份，哪些大家共用
+
+上篇从 `torch.no_grad()` 出发，讲到状态怎样留在自己的线程里；下篇讲任务和 `Tensor` 跨线程之后，靠什么保护。连起来是这样一张图：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 280}}}%%
+%% 图：torch.no_grad() 背后的并发机制：守卫改写 thread_local，Dispatcher 读它，以及跨线程时的三种处理
+flowchart TB
+    PY["<b>with torch.no_grad():</b><br/>Python 上下文管理器"] -- "进入 / 退出" --> G["<b>RAII 守卫（上篇第四章）</b><br/>• 进入：存旧值、设新值<br/>• 离开：恢复旧值"]
+    G -- "读写当前线程那一份" --> TLS["<b>thread_local 状态（上篇第三章）</b><br/>• autograd_state_tls：梯度开关<br/>• raw_local_dispatch_key_set<br/>• current_streams"]
+    TLS -- "每次算子调用读取" --> DISP["<b>Dispatcher 与 autograd kernel（上篇第五、七章）</b><br/>• included / excluded 参与选 dispatch key<br/>• GradMode::is_enabled() 决定是否建反向图"]
+    TLS -- "新线程从初始值开始，不继承" --> BND{"任务交给另一个线程"}
+    BND -- "at::launch、autograd 引擎" --> TS["<b>ThreadLocalState（上篇第六章）</b><br/>调用方拍快照，工作线程用守卫装上"]
+    BND -- "at::parallel_for" --> PF["<b>并行循环（第七章）</b><br/>• OpenMP 或原生线程池<br/>• 不传递状态，循环体只做算术"]
+    BND -- "提交 CUDA kernel" --> CU["<b>当前 stream（第八章）</b><br/>• 各线程向自己的当前 stream 入队<br/>• 提交不加锁"]
+    PF -- "任务队列大家共用" --> TP["<b>c10::ThreadPool（第三章）</b><br/>mutex + condition_variable + 队列"]
+    TS -- "任务里的 Tensor 跨线程拷贝、销毁" --> RC["<b>引用计数（第六章）</b><br/>std::atomic：relaxed 加、acq_rel 减"]
+    classDef tls fill:#e8f4f8,stroke:#00788f;
+    classDef shared fill:#fdf2e3,stroke:#c98a2b;
+    class TLS,G,CU tls;
+    class TP,RC shared;
+```
+
+蓝色的各有一份，橙色的大家共用。逐项列出来：
 
 | | 数据 | 怎么保证不出错 | 在哪里讲 |
 |---|---|---|---|
