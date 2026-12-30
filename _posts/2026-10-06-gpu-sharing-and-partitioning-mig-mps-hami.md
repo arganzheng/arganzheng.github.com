@@ -20,7 +20,7 @@ date: 2026-10-06
 
 > [!NOTE] 这两个指标名从哪个版本起能用
 >
-> dcgm-exporter 4.9.0 起用这套名字，GPU Operator v26.7.3 起自带；更早的版本名字和单位不同。`DCGM_FI_PROF_SM_UTIL_RATIO` 在 4.10.0 默认的 `etc/default-counters.csv` 里是注释掉的，要自己在 counters CSV 里打开，做法见《可观测、成本与 FinOps》。
+> dcgm-exporter 4.9.0 起用这套名字，GPU Operator v26.7.3 起自带；更早的版本名字和单位不同。`DCGM_FI_PROF_SM_UTIL_RATIO` 在 4.10.0 默认的 `etc/default-counters.csv` 里是注释掉的，要自己在 counters CSV 里打开，做法见《GPU 利用率》。
 
 于是有人把两个服务塞到同一张卡上——直接在 Pod 里不声明 GPU、用 `hostPath` 挂上 `/dev/nvidia*`。省了一半的钱，也带来了新的事故：后启动的服务没设 `--gpu-memory-utilization`，vLLM 启动时把剩下的显存全划给 [KV cache](# "tip: 推理时每个请求每一层的 Key / Value 张量，按 token 累积，生成越长占的显存越多。vLLM 启动时就把剩余显存整块预留给它。")，整卡用到 79 GB，先启动的那个服务下一次 `cudaMalloc` 就抛出 [OOM](# "tip: Out Of Memory，这里指显存不够：cudaMalloc 返回 out of memory。") 崩掉；两个服务的进程在同一张卡上轮转，尾延迟从 80 ms 涨到 300 ms，而且没人能说清楚哪个服务该为这 220 ms 负责。
 
@@ -1110,7 +1110,7 @@ Table: 四种切分各自留下的配置对象，以及改一次要付什么
 | 共卡但显存上限要被强制、邻居 OOM 不能波及自己 | kubelet 不理解显存，无法表达"20 GB" | MPS（`sharing.mps`，1/N pinned memory limit）；HAMi（`nvidia.com/gpumem` + `libvgpu.so` 拦截） | MPS 实验性、均分、独占计算模式；HAMi 软件隔离、故障域整卡、替换调度器与 device plugin |
 | 有 SLA 的服务要硬隔离：算力、带宽、故障都不受邻居影响 | 无任何硬件分区概念 | MIG：MIG Manager + `nvidia.com/mig.config` + mig-parted；device plugin `migStrategy=single/mixed` 上报 `nvidia.com/mig-<profile>` | 几何枚举与碎片<br/>改配置要排空节点<br/>跨卡无 P2P，NCCL 支持是实验性的，多卡并行仍用整卡<br/>仅数据中心卡 |
 | 调度器按"剩余显存 ≥ X"选卡 | 默认调度器只计数 | HAMi scheduler extender（Filter / Bind，binpack / spread） | extender 是额外的调度跳与单点；DRA 的做法见[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html) |
-| 训练要整卡与 NCCL | — | 不切分；MIG 节点池与训练池分开 | 训练卡的利用率问题只能靠调度与排队解决（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)、《可观测、成本与 FinOps》） |
+| 训练要整卡与 NCCL | — | 不切分；MIG 节点池与训练池分开 | 训练卡的利用率问题只能靠调度与排队解决（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)、《GPU 利用率》） |
 
 Table: 引擎需求、K8s 空缺、平台机制与代价
 
@@ -1139,8 +1139,8 @@ Table: 引擎需求、K8s 空缺、平台机制与代价
 
 - **训练不切分**：所有方案对多卡 NCCL 负载都没有意义。
 - **共享策略是节点级的**：时间片 / MPS 的 ConfigMap、MIG 的几何、HAMi 的 device plugin 都以节点为单位生效，所以一个节点池一种策略。
-- **利用率的收益上限由负载的互补性决定**：两个都在高峰打满算力的服务共卡，任何机制都只是让它们各拿一半；共享的收益来自负载的时间错峰与资源维度互补（一个吃显存不吃算力，一个反之）。决定切分之前，先用《可观测、成本与 FinOps》的 `SM_UTIL_RATIO` 与 `FB_USED_BYTES` 曲线确认这种互补确实存在。
-- **成本分摊与容量规划变复杂**：账单要按 GI、按 `gpumem` 而不是按卡算，队列配额要按 profile 或按显存 MB 设（Kueue 的写法见[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html#2-五个对象)）。这些都要在调度器的队列配置与《可观测、成本与 FinOps》的成本模型里同步改。
+- **利用率的收益上限由负载的互补性决定**：两个都在高峰打满算力的服务共卡，任何机制都只是让它们各拿一半；共享的收益来自负载的时间错峰与资源维度互补（一个吃显存不吃算力，一个反之）。决定切分之前，先用《GPU 利用率》的 `SM_UTIL_RATIO` 与 `FB_USED_BYTES` 曲线确认这种互补确实存在。
+- **成本分摊与容量规划变复杂**：账单要按 GI、按 `gpumem` 而不是按卡算，队列配额要按 profile 或按显存 MB 设（Kueue 的写法见[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html#2-五个对象)）。这些都要在调度器的队列配置与《GPU 成本与 FinOps》的成本模型里同步改。
 
 ### 4. 虚拟机场景：商业 vGPU
 

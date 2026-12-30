@@ -1338,7 +1338,7 @@ Table: 机制线上的这一段：调度
 
 **抢占与 checkpoint 的耦合。** 平台开启抢占之后，训练脚本必须处理 SIGTERM、checkpoint 间隔必须适配、`terminationGracePeriodSeconds` 必须够长——这三件事分属训练代码、训练配置和平台配置三个地方，任何一个没跟上，抢占就从"提高集群利用率"变成"浪费 GPU 时"。
 
-**这一层不该做的事。** 调度器不负责 GPU 的切分（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）、不负责 RDMA 网卡的分配（[《RDMA 进容器》](/rdma-networking-in-containers.html)，那是 device plugin 和 Multus 的事，调度器只看资源计数）、不负责推理服务的扩缩容（《Serving 平台》，那是 HPA/KEDA）。把这些塞进调度器插件是常见的过度设计。
+**这一层不该做的事。** 调度器不负责 GPU 的切分（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）、不负责 RDMA 网卡的分配（[《RDMA 进容器》](/rdma-networking-in-containers.html)，那是 device plugin 和 Multus 的事，调度器只看资源计数）、不负责推理服务的扩缩容（《推理副本与扩缩容》，那是 HPA/KEDA）。把这些塞进调度器插件是常见的过度设计。
 
 ## 十三、实践：在 kind 里跑一遍
 

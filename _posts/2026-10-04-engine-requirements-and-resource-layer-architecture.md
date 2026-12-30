@@ -270,7 +270,7 @@ flowchart TB
 - 随时增减：→ 卡要能很快拿到，也要能很快还回来
 - 等它答完：→ 缩容不是立刻的，卡什么时候收回由在途请求决定
 
-按什么信号增减副本、一个请求发给哪个副本，是交付层的事：这两个决定要看引擎内部的队列和 KV cache，分别由《Serving 平台》和《模型网关与多租户》讲。
+按什么信号增减副本、一个请求发给哪个副本，是交付层的事：这两个决定要看引擎内部的队列和 KV cache，分别由《推理副本与扩缩容》和《模型网关》讲。
 
 ### 1. 一个副本的三种形态
 
@@ -284,7 +284,7 @@ flowchart TB
 
 Table: 一个副本的三种形态
 
-第三种形态与训练任务的形状一样：一组 Pod 强耦合、同时起、同时停、有 leader 有 worker。但它是**长驻服务**而不是批处理，需要滚动升级、按组重启、按组扩缩。Deployment 的副本是单 Pod，StatefulSet 的序号是单 Pod——原生对象里没有"多 Pod 一个副本"的概念，这是 LeaderWorkerSet 存在的原因（《Serving 平台》）。
+第三种形态与训练任务的形状一样：一组 Pod 强耦合、同时起、同时停、有 leader 有 worker。但它是**长驻服务**而不是批处理，需要滚动升级、按组重启、按组扩缩。Deployment 的副本是单 Pod，StatefulSet 的序号是单 Pod——原生对象里没有"多 Pod 一个副本"的概念，这是 LeaderWorkerSet 存在的原因（《推理副本与扩缩容》）。
 
 本文核心问题里的 TP=2 服务属于第二种：每个副本是一个 Pod，请求 2 张卡，最好在 NVLink 相连的一对上。
 
@@ -300,7 +300,7 @@ Table: 一个副本的三种形态
 - **混在一张卡上会互相干扰**：长 prompt 的 prefill 和别人的 decode 挤进同一步，那一步变长，用户看到的是输出突然卡一下。
 - **PD 分离**就是把两个阶段放到两组 Pod 里跑，中间传 KV cache，两组各自增减副本。
 
-资源层只需要知道结果：**一个服务可能有两种 Pod**，要的卡不一样多，也可能不一样型号，两组之间还要一条传 KV cache 的高带宽网络。两组 Pod 怎样部署、请求怎样在中间转手，见《Serving 平台》和《模型网关与多租户》。
+资源层只需要知道结果：**一个服务可能有两种 Pod**，要的卡不一样多，也可能不一样型号，两组之间还要一条传 KV cache 的高带宽网络。两组 Pod 怎样部署、请求怎样在中间转手，见《Serving 平台选型》和《模型网关》。
 
 ### 3. 显存是硬约束
 
@@ -318,12 +318,12 @@ KV cache 决定同时能服务多少 token；两张图的 KV 段差 4 倍多，�
 
 ### 4. 扩容一个副本要多久
 
-一个 Web 服务的副本扩容以秒计：调度、拉一个几百 MB 的镜像、进程起来、就绪探针通过。推理副本的扩容多了一个主项：**把几十到几百 GB 的权重从存储读进显存**（70B 是 140 GB）。调度、拉镜像、拉权重、加载到显存、预热五段各要多久、哪几段平台能缩短，在《Serving 平台》逐段拆开。
+一个 Web 服务的副本扩容以秒计：调度、拉一个几百 MB 的镜像、进程起来、就绪探针通过。推理副本的扩容多了一个主项：**把几十到几百 GB 的权重从存储读进显存**（70B 是 140 GB）。调度、拉镜像、拉权重、加载到显存、预热五段各要多久、哪几段平台能缩短，在《推理副本与扩缩容》逐段拆开。
 
 一个 70B 模型的副本从"决定扩容"到"能接流量"以分钟计，常见的数字是 5–10 分钟。这对资源层有三个后果：
 
 - **存储要按并发读来选**。一次扩 5 个副本，就是 5 个 Pod 同时读同一份权重；带宽不够时，每个副本的加载时间都跟着变长（[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)）。
-- **扩容必须提前触发，卡要提前空出来**。等队列已经排起来再扩，新副本就绪时高峰已经过了。提前多久、看什么信号，由《Serving 平台》决定；资源层要保证那时有卡可给。
+- **扩容必须提前触发，卡要提前空出来**。等队列已经排起来再扩，新副本就绪时高峰已经过了。提前多久、看什么信号，由《推理副本与扩缩容》决定；资源层要保证那时有卡可给。
 - **缩容到零很贵**。省下的是空闲时的 GPU 费用，付出的是下一个请求要等几分钟。
 
 就绪探针要等到权重加载与预热完成才能返回成功，否则请求会被发给一个还在加载的副本。
@@ -426,7 +426,7 @@ Table: 引擎要的每样东西，以及平台要保证它活多久
 
 **3、「活多久」这一列解释了原生对象为什么不够用。**Deployment 和 Job 都是按"Pod 的一生"设计的，而这张表里只有 RDMA 设备和显存两行的寿命等于一个 Pod 或一个副本；其余五行是整个作业、一次 rendezvous、一次 checkpoint、一次扩容。单位不对，就要在原生对象外面再包一层，或者在选型时单独算一笔。
 
-推理侧还有两样活得更短的东西：一个在途请求，一个采样间隔内的负载信号。它们决定交付层怎样排空和扩缩容，见《Serving 平台》。
+推理侧还有两样活得更短的东西：一个在途请求，一个采样间隔内的负载信号。它们决定交付层怎样排空和扩缩容，见《推理副本与扩缩容》。
 
 ## 六、原生 Kubernetes 的假设与空缺
 
@@ -495,7 +495,7 @@ A 的 24 张卡在 rendezvous 里等 A-3，B 的 24 张卡在等 B-3；两边都
 
 **Deployment** 假设副本是一个 Pod，Pod 之间可互换、无序、独立就绪。跨节点的推理副本是 $$M$$ 个 Pod、有 leader / worker 角色、组内要稳定寻址、要一起重启和滚动。**StatefulSet** 给了序号与稳定 DNS，但序号是 Pod 级的：`replicas: 4` 是 4 个 Pod，不是 2 组 × 2。
 
-所以"一组 Pod"这个概念在两处都缺：调度时没有"一起放行"，工作负载对象里也没有"一起算一个副本"。前一处由[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)补，后一处由第三章提到的 LeaderWorkerSet 补，见《Serving 平台》。
+所以"一组 Pod"这个概念在两处都缺：调度时没有"一起放行"，工作负载对象里也没有"一起算一个副本"。前一处由[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)补，后一处由第三章提到的 LeaderWorkerSet 补，见《推理副本与扩缩容》。
 
 ## 七、资源层的整体架构
 
@@ -636,7 +636,7 @@ Table: 训练任务的需求与原生 K8s 能否满足
 
 13 条里原生满足的是第 3（整节点独占时）、第 13 两条。第 1、2、7、11、12 条是"接口有、能力缺"——Kubernetes 提供了字段，但字段背后的东西（设备上报、节点标签、存储带宽）要平台补。其余 6 条是模型层面的缺失，集中在调度（4–6、8、9）与网络（10）。
 
-训练任务还需要任务级的利用率、每个 rank 的 step 时间和按团队分摊的成本，这些由《可观测、成本与 FinOps》讲。
+训练任务还需要任务级的利用率、每个 rank 的 step 时间和按团队分摊的成本，这些由《GPU 利用率》和《GPU 成本与 FinOps》讲。
 
 ### 2. TP=2、副本数动态变化的推理服务
 
@@ -652,7 +652,7 @@ Table: 训练任务的需求与原生 K8s 能否满足
 | 2 | 显存独占：这 2 张卡上不能有别的进程 | 是（整卡分配时）；一旦切分共享，隔离由切分方案决定 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | 3 | 小流量时段该模型用不满 2 张 80 GB 卡，想让别人用剩余部分 | 否：device plugin 不能把一张卡的一部分给别人；DRA 的 API 能表达一张卡的一部分，能不能用取决于驱动 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)<br/>[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html) |
 | 4 | 从 1 个副本扩到 6 个时，5 个新 Pod 并发读同一份 60 GB 权重 | 接口是（PVC）；带宽否：K8s 不做存储容量规划 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
-| 5 | 一个副本跨两台节点时，两个 Pod 同时调度、一起重启，之间走 RDMA | 否：Deployment 和 StatefulSet 的副本都是单 Pod，没有"组" | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《RDMA 进容器》](/rdma-networking-in-containers.html)<br/>《Serving 平台》 |
+| 5 | 一个副本跨两台节点时，两个 Pod 同时调度、一起重启，之间走 RDMA | 否：Deployment 和 StatefulSet 的副本都是单 Pod，没有"组" | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《RDMA 进容器》](/rdma-networking-in-containers.html)<br/>《推理副本与扩缩容》 |
 
 Table: 推理服务对资源层的需求与原生 K8s 能否满足
 
@@ -667,7 +667,7 @@ Table: 推理服务对资源层的需求与原生 K8s 能否满足
 | 组 | 训练表 | 推理表 | 机制 | 篇 |
 | --- | --- | --- | --- | --- |
 | GPU 属性：GPU 是不透明整数，无型号、无拓扑、不可分 | 1、2 | 1、3 | device plugin 上报 + GFD 标签<br/>切分<br/>DRA | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)<br/>[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html) |
-| 成组：没有"一组 Pod"，无 gang、无组级重启 | 4、7、8 | 5 | Kueue / Volcano<br/>TrainJob<br/>LeaderWorkerSet | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>《Serving 平台》 |
+| 成组：没有"一组 Pod"，无 gang、无组级重启 | 4、7、8 | 5 | Kueue / Volcano<br/>TrainJob<br/>LeaderWorkerSet | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>《推理副本与扩缩容》 |
 | 队列：没有配额借用、整组拓扑与抢占策略 | 5、6、9 | — | [ClusterQueue](# "tip: Kueue 的集群级队列对象：定义一组配额，团队的作业从这里排队准入。") / [cohort](# "tip: Kueue 中一组 ClusterQueue 的集合，成员之间可以借用彼此的空闲配额。") / [TAS](# "tip: Topology-Aware Scheduling：Kueue 的拓扑感知调度，按机柜、交换机的层级把一组 Pod 放得尽量紧凑。")<br/>[PodGroup](# "tip: Volcano 的调度单位：一组 Pod，凑齐 minMember 个才一起调度。") 与 Queue | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | 网络与存储：只有一张网卡；存储只有接口没有规划 | 10、11、12 | 4 | Multus + RDMA plugin<br/>CSI 与存储选型 | [《RDMA 进容器》](/rdma-networking-in-containers.html)<br/>[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
 
@@ -695,7 +695,7 @@ Table: 原生满足不了的四组需求
 
 - **单团队、固定负载、几台机器**。三台 8 卡机跑一个团队的训练，`torchrun` 直接上 SSH 或用 Slurm 就够了，gang 与配额没有多租户就没有意义。
 - **只有推理、只有小模型、副本数固定**。装上 device plugin，一个 Deployment 加 Service 可能就足够：整卡分配、副本不增减，用不上队列、切分和预热。
-- **云上托管服务能接受黑盒**。各云的 GPU 节点池替你做了[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)（驱动与插件），托管推理服务替你做了《Serving 平台》与《模型网关与多租户》的大部分；代价是排障时看不到内部、换厂商时经验不迁移。本系列讨论的是自建路线，托管服务在相关处会标注"替你做了哪一步"。按层看，托管方案替掉的主要是两头（设备层与交付层的黑盒部分），中间的调度、切分与规划仍然留在你手上：
+- **云上托管服务能接受黑盒**。各云的 GPU 节点池替你做了[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)（驱动与插件），托管推理服务替你做了交付层的大部分；代价是排障时看不到内部、换厂商时经验不迁移。本系列讨论的是自建路线，托管服务在相关处会标注"替你做了哪一步"。按层看，托管方案替掉的主要是两头（设备层与交付层的黑盒部分），中间的调度、切分与规划仍然留在你手上：
 
 | 层 | 自建要装的 | 托管方案替你做了什么 | 仍然留给你的 |
 |---|---|---|---|

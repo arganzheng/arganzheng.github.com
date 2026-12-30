@@ -539,7 +539,7 @@ func (r *TrainJobReconciler) reconcileObjects(
 | Kubeflow Trainer | `TrainJob`<br/>`TrainingRuntime` / `ClusterTrainingRuntime` | 按 runtime 模板把 `TrainJob` 翻成 JobSet，填好 `torchrun` 的参数 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | Kueue | `ClusterQueue` / `LocalQueue`<br/>`Workload` | 给每个作业建一个 `Workload`，配额够时放行 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | NVIDIA Network Operator | `NicClusterPolicy` | 在节点上装 [RDMA](# "tip: Remote Direct Memory Access，远程直接内存访问：网卡直接读写另一台机器的内存，不经过对方 CPU，多机训练的 NCCL 通信靠它。") 驱动、RDMA device plugin、[Multus](# "tip: 一个 CNI 插件：本身不配网络，而是依次调用几个别的 CNI 插件，让一个 Pod 有多张网卡。") | [《RDMA 进容器》](/rdma-networking-in-containers.html) |
-| KServe | `LLMInferenceService` | 把一个模型服务翻成推理副本、Service 和路由 | 《Serving 平台》 |
+| KServe | `LLMInferenceService` | 把一个模型服务翻成推理副本、Service 和路由 | 《Serving 平台选型》 |
 
 Table: 本系列用到的 Operator
 
@@ -1134,7 +1134,7 @@ Table: llama-sft 的对象交接：谁读、谁写、谁接手
 
 | 扩展点 | 全景图上的站 | 解决什么 | 本系列的例子 | 在哪篇展开 |
 |---|---|---|---|---|
-| 自定义资源：CRD + 控制器 | kube-apiserver、控制器 | 新的对象类型及其行为 | TrainJob、ClusterPolicy、LLMInferenceService | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>《Serving 平台》 |
+| 自定义资源：CRD + 控制器 | kube-apiserver、控制器 | 新的对象类型及其行为 | TrainJob、ClusterPolicy、LLMInferenceService | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>《Serving 平台选型》 |
 | 准入 webhook / 准入策略 | kube-apiserver | 写进去之前改写或拒绝 | Kueue 挂起作业<br/>HAMi 改调度器、拒绝特权容器 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | 调度器插件 / 第二调度器 | kube-scheduler | 成组调度、拓扑、按属性选设备 | Volcano、DynamicResources | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | device plugin / DRA | kubelet | 让调度器数得出设备、按设备分配 | NVIDIA device plugin、RDMA device plugin、NVIDIA DRA 驱动 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html)<br/>[《RDMA 进容器》](/rdma-networking-in-containers.html) |

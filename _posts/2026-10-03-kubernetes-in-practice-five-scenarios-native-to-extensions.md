@@ -1288,7 +1288,7 @@ Table: 从现象到第一条命令
 | 作业的 Pod 部分 Running、部分 Pending；队列不放行 | `Pending`，或作业一直 suspended | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | NCCL 初始化超时、走了错误的网卡、带宽只有预期的几分之一 | 所有 Pod 都 `Running`，训练不前进或很慢 | [《RDMA 进容器》](/rdma-networking-in-containers.html) |
 | checkpoint 写得慢 | 训练步之间长时间停顿 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
-| 训练 hang、某个 rank 拖慢整体 | 所有 Pod 都 `Running`、没有任何事件 | 《可观测、成本与 FinOps》 |
+| 训练 hang、某个 rank 拖慢整体 | 所有 Pod 都 `Running`、没有任何事件 | 《GPU 利用率》 |
 
 Table: AI 作业特有的问题，以及讲它们的文章
 

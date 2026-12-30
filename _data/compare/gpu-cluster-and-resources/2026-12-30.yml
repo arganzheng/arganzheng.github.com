@@ -1,10 +1,5 @@
 # 改前 / 改后 for /versions/gpu-cluster-and-resources/2026-12-30/compare.html; format: _plugins/versions.rb
 changes:
-  - title: "系列目录和分部"
-    old: dir-old.webp
-    new: dir-new.webp
-    what: "新增 DRA（06），存储、可靠性、总结顺延；01 收窄到资源层。"
-    why: "跟着正文走。"
   - title: "新增 DRA 的导读"
     new: dra-new.webp
     what: "覆盖范围、核心问题、实践。"

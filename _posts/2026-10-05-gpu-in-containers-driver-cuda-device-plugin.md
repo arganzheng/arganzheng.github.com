@@ -945,7 +945,7 @@ devel 到 base 通常能去掉 5 GB 以上；`--no-cache-dir` 与清理 apt 列�
 - **一台节点**：传输 20 s，解压 50 s，合计 70 s；加上写盘、元数据与校验，**1–2 分钟**是常见量级。大头是解压，换 zstd 或让各层并行解压才有用（containerd 默认的并发有限）。
 - **30 台同时拉**：registry 出口被分摊，传输从 20 s 变成 600 s，即十分钟；解压在各自节点上做，还是 50 s。大头换成了传输，要靠预热和 P2P。
 
-对比《Serving 平台》会讲的推理扩容时间分解——调度 + 拉镜像 + 拉权重 + 加载显存 + 预热——拉镜像在冷节点上是第一或第二大项。训练侧类似：千卡任务按每节点一个 Pod 是 125 个节点同时拉 12 GB 的 NGC 镜像，registry 总共要送出 125 × 12 GB = 1.5 TB，按 500 MB/s 的出口是 3000 s，即 50 分钟，所以才需要下面的预热和 P2P。
+对比《推理副本与扩缩容》会讲的推理扩容时间分解——调度 + 拉镜像 + 拉权重 + 加载显存 + 预热——拉镜像在冷节点上是第一或第二大项。训练侧类似：千卡任务按每节点一个 Pod 是 125 个节点同时拉 12 GB 的 NGC 镜像，registry 总共要送出 125 × 12 GB = 1.5 TB，按 500 MB/s 的出口是 3000 s，即 50 分钟，所以才需要下面的预热和 P2P。
 
 四个层次的对策：
 
@@ -991,7 +991,7 @@ Operator 的控制器（`controllers/`）按固定顺序推进各组件的 Daemo
 | `toolkit` | `enabled`<br/>`container-toolkit` 镜像（默认 v1.20.2，见下）<br/>`env`（如 `CONTAINERD_CONFIG`） |
 | `devicePlugin` | `enabled`<br/>`k8s-device-plugin` 镜像（默认 v0.20.2）<br/>`config`：ConfigMap 名与默认项，内容即第二章的配置文件<br/>`mps` |
 | `gfd` | `enabled`；GFD 与 device plugin 同一镜像 |
-| `dcgmExporter` | `enabled`<br/>`dcgm-exporter` 镜像（默认 4.7.0-4.9.0；从 exporter 4.9.0 起指标换了一套名字和单位）<br/>`serviceMonitor`（《可观测、成本与 FinOps》） |
+| `dcgmExporter` | `enabled`<br/>`dcgm-exporter` 镜像（默认 4.7.0-4.9.0；从 exporter 4.9.0 起指标换了一套名字和单位）<br/>`serviceMonitor`（《GPU 利用率》） |
 | `dcgm` | 独立 `nv-hostengine`，默认关闭（exporter 内嵌） |
 | `mig` | `strategy`：`none` \| `single` \| `mixed`，同时喂给 GFD 与 device plugin |
 | `migManager` | `enabled`<br/>`k8s-mig-manager` 镜像（默认 v0.15.2）<br/>`config`：MIG 几何的 ConfigMap，见[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
@@ -1134,7 +1134,7 @@ Table: 引擎需求、K8s 空缺、平台机制与代价
 
 - **单租户、节点已装驱动、卡型单一的小集群**：不需要 GPU Operator。装 Container Toolkit 与 device plugin 两个包，配一个 `RuntimeClass`，比多维护一个 Operator 便宜。Operator 的价值在多节点组、多驱动版本、需要 MIG 与监控一起管的时候。
 - **消费级 GPU（开发机、边缘）**：forward compat 不可用，跨大版本的 CUDA 镜像只能靠升驱动。选镜像时以节点驱动为上限，而不是反过来。
-- **要求秒级冷启动的推理场景**：任何镜像方案都不够，问题要从镜像转到"节点常驻 + 权重预加载"（《Serving 平台》）。
+- **要求秒级冷启动的推理场景**：任何镜像方案都不够，问题要从镜像转到"节点常驻 + 权重预加载"（《推理副本与扩缩容》）。
 
 ## 九、实践：装 GPU Operator，复现版本不匹配
 
@@ -1168,7 +1168,7 @@ devicePlugin:
 gfd:
   enabled: true
 dcgmExporter:
-  enabled: true                 # 《可观测、成本与 FinOps》要用；现在装上不碍事
+  enabled: true                 # 《GPU 利用率》要用；现在装上不碍事
 migManager:
   enabled: false                # 单卡云实例没有 MIG；《GPU 共享与切分》再开
 mig:
