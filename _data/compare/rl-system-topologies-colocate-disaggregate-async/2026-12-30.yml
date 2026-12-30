@@ -1,0 +1,72 @@
+# 改前 / 改后 for /versions/rl-system-topologies-colocate-disaggregate-async/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：先建时间模型，再比长尾，再落到 verl"
+    old: main-old.webp
+    new: main-new.webp
+    what: "第二到四章依次讲共置、分离、异步；异步分别放到一个池和两个池上。"
+    why: "原来写成「异步是分离之上再拆掉同步墙」，主线图里看不到共置也能异步。"
+  - title: "一：五种排法各几分钟"
+    old: five-old.webp
+    new: five-new.webp
+    what: "新增一张图：五种排法画在同一根 0–1500 秒的轴上，空着的卡用虚线框出来。表里加「共置异步」一行，613 秒。"
+    why: "原来只有表，看不出时间花在哪、哪些卡空着。"
+  - title: "一：两个独立的选择"
+    old: two-old.webp
+    new: two-new.webp
+    what: "流程图改成 2 × 2：等不等最长的回答，分不分两个池。原来方框里的数字和代价都保留。"
+    why: "原图把三个动作串成一条线，会让人以为必须先分离才能异步。"
+  - title: "三：同步分离为什么更慢"
+    old: disagg-old.webp
+    new: disagg-new.webp
+    what: "写出两个池各要几秒的算式，并算出就算换成最好的配比，同步分离仍要 1390 秒。"
+    why: "原来只有结论。"
+  - title: "三：两个池各要几张卡"
+    old: ratio-old.webp
+    new: ratio-new.webp
+    what: "配比的算法从第六章前移到这里，新增一张图：两条曲线在 46.4 张卡处相交。"
+    why: "第三章就用到 46 : 18，原来到第六章才讲怎么来。"
+  - title: "四：不等最长的回答"
+    old: async-old.webp
+    new: async-new.webp
+    what: "新增一张图：同样几条回答在共置同步、共置异步、分离异步下怎样排。写清最长的那条仍在生成，只是别的槽位不空着。"
+    why: "原文说「长尾消失了」，没说它去了哪里。"
+  - title: "四：放在同一组卡上"
+    old: colo-old.webp
+    new: colo-new.webp
+    what: "`colocate_async` 从第七章前移，单独成节；动画跟着移过来。新增提示块介绍 CTRL（2026 年 11 月，让两个引擎同时在一张卡上跑）。"
+    why: "它和分离异步并列，不该到讲 verl 时才出现。"
+  - title: "五：仍然同步，也能缩短长尾"
+    old: tail-old.webp
+    new: tail-new.webp
+    what: "新增一节：RollPacker 把容易写长的 prompt 集中到少数几轮，同步训练也能减轻长尾。"
+    why: "原来只给了「换异步」这一条路。"
+  - title: "七：换形态时哪些东西会变"
+    old: map-old.webp
+    new: map-new.webp
+    what: "从总览移到第七章开头，配一张 worker 组映射到资源池的图；八行对象表和 Java 提示块保留。"
+    why: "表里的术语在总览时还没讲。"
+  - title: "七：选形态要写的配置"
+    old: conf-old.webp
+    new: conf-new.webp
+    what: "只留形态、资源、异步节奏和过期上限，其余配置链到讲它们的文章。"
+    why: "同一张配置表在几篇里重复。"
+removed:
+  - item: "表：权重同步后端、`free_cache_engine` 两行配置"
+    status: 挪走
+    to: "[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)与[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)"
+    why: "归讲它们的文章。"
+  - item: "表：预热批数、丢弃还是等待、`gen_batch_size` 三行配置"
+    status: 挪走
+    to: "[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)"
+    why: "那里讲怎么选。"
+  - item: "节：共享的样本通路"
+    status: 合并
+    to: "[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)；本篇第七章第 2 节留一句加链接"
+    why: "《样本通路》已经细讲。"
+  - item: "图：共置同步的一步时间线"
+    status: 挪走
+    to: "[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)第四章第 5 节；本篇改用五种排法并排的图"
+    why: "同一条时间线，两篇重复。"
+  - item: "节：下一篇"
+    status: 删了
+    why: "系列导航已经自动生成；其中的实践建议改成「落地顺序」。"

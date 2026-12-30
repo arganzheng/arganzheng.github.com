@@ -1,0 +1,72 @@
+# 改前 / 改后 for /versions/colocated-trainer-and-rollout-engine-memory-handoff/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：先算账，再看两方怎样让，再算代价"
+    old: main-old.webp
+    new: main-new.webp
+    what: "总览大幅缩短，正文七章变六章。只有两段的「共置下的权重同步」并进一次切换的时间线。"
+    why: "原来总览里已经用到四个还没解释的概念。"
+  - title: "二：十样东西，换手时各怎么处理"
+    old: ten-old.webp
+    new: ten-new.webp
+    what: "这张表和「让渡的三种做法」从总览移到第二章。"
+    why: "它就是这一章的账。"
+  - title: "二：常驻的部分"
+    old: resident-old.webp
+    new: resident-new.webp
+    what: "补一张表：每样常驻的东西默认占着、有没有开关可以让。"
+    why: "原来只列了有哪些。"
+  - title: "三：为什么不能直接 free"
+    new: addr-new.webp
+    what: "新增一节和一张图：CUDA graph 里记着地址，地址不变、地址变了、睡醒之后三种情形各会怎样。"
+    why: "原文没讲「为什么怕地址变」，读者不知道 sleep mode 在解决什么。"
+  - title: "三：虚拟地址与物理页分开管"
+    old: va-old.webp
+    new: va-new.webp
+    what: "先放通用原理图，再放 vLLM 两个分配器的图；源码缩成十来行伪代码，记录结构图和映射状态图保留。"
+    why: "原来直接进源码，先要懂的原理反而没讲。"
+  - title: "三：常驻部分也能让出去"
+    new: ckpt-new.webp
+    what: "新增一节：vLLM v0.35.0 的实验特性 `CUDACheckpointExecutor`，写清怎么用、效果和限制。"
+    why: "2026 年底的新做法，直接针对「常驻部分让不掉」。verl v0.10.0 还没有接。"
+  - title: "四：主机内存里停着的东西"
+    old: hostmem-old.webp
+    new: hostmem-new.webp
+    what: "图里的动作编号改成和 14 个动作一致。"
+    why: "全篇原来有三套编号。"
+  - title: "五：一步的 14 个动作与先后的理由"
+    old: steps-old.webp
+    new: steps-new.webp
+    what: "「谁先谁后」和「时间线」两节合并，一张表加逐步动画，后面逐条说明为什么是这个顺序。"
+    why: "同一串动作讲了两遍，编号还不一样。"
+  - title: "六：两个 allocator、一块 HBM"
+    old: alloc-old.webp
+    new: alloc-new.webp
+    what: "新增一张图：80 格代表 80 GB，训练器放掉张量后仍占着 20 格，vLLM 要 30 格就拿不到。"
+    why: "原来只有一句「保留段是黑洞」。"
+  - title: "六：隐性代价的合计"
+    old: layers-old.webp
+    new: layers-new.webp
+    what: "三层代价图从总览移到第六章末尾当总结。"
+    why: "在总览里，每一层都还没讲。"
+  - title: "五：夹在中间的权重同步"
+    old: sync-old.webp
+    new: sync-new.webp
+    what: "原来的第七章并进来，三种模型的字节数和秒数做成表。"
+    why: "它就是 14 个动作里的第 10–12 步。"
+  - title: "七：适用边界"
+    old: edge-old.webp
+    new: edge-new.webp
+    what: "三条硬边界、决策表和换分离的信号都保留。DeepSeek-V3 一步的时间按 1002 秒重算，切换占 0.4%。"
+    why: "《负载画像》的 V3 数字改了。"
+removed:
+  - item: "代码：vLLM sleep / wake 的源码节选（18 行）"
+    status: 合并
+    to: "本篇第三章第 2 节的伪代码和两张图"
+    why: "逐行读源码不如看清楚谁还了物理页、谁留着地址。"
+  - item: "节：谁先谁后"
+    status: 合并
+    to: "本篇第五章第 2 节"
+    why: "和时间线讲的是同一串动作。"
+  - item: "节：下一篇"
+    status: 删了
+    why: "系列导航已经自动生成；其中的实践建议改成「落地顺序」。"

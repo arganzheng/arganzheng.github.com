@@ -591,7 +591,7 @@ Table: 选形态要写的配置
 
 预热批数、过期后丢弃还是等待见[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)，权重同步后端见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)，完整的配置清单见[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)。
 
-> [!NOTE] `fully_async_policy` 的参数名
+> [!NOTE] 旧 trainer `fully_async_policy` 的参数名
 >
 > 第五章按卡数对比的实验来自 verl-recipe 的 `fully_async_policy`，它用的是 verl v0.9.1 的旧 trainer，参数名不同：`staleness_threshold`、`trigger_parameter_sync_step`、`use_dynamic_resource_scheduling` 分别对应这里的 `max_off_policy_threshold`、`parameter_sync_step`、`enable_switch`。新任务直接用 v1 的内置模式。
 
