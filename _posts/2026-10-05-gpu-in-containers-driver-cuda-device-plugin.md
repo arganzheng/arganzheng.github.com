@@ -29,7 +29,7 @@ date: 2026-10-05
 
 ## 一、总览：GPU Pod 一路上会遇到的五个问题
 
-本篇按问题组织：一个要 GPU 的 Pod 从提交到跑起来，团队先后会遇到五个问题，第二到六章各回答一个，需要哪个机制就在那一章讲；第七章是这些机制合起来的副作用，组件多到每台节点都要装一遍；第八章把五个问题放回一个 Pod 的七步里回顾，第九章在 `mini-platform/gpu/` 里动手。
+本篇按问题组织：一个要 GPU 的 Pod 从提交到跑起来，团队先后会遇到五个问题，第二到六章各回答一个，需要哪个机制就在那一章讲；第七章是这些机制合起来的副作用，组件多到每台节点都要装一遍；第八章把五个问题放回一个 Pod 的七步里回顾，第九章动手。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -52,7 +52,7 @@ C8["<b>回顾（第八章）</b><br/>• 一个 Pod 从 Pending 到用上 GPU �
 C9["<b>实践（第九章）</b><br/>• 装 GPU Operator，看节点上多了什么<br/>• 复现版本不匹配"]
 C6 -->|"组件太多，每台节点都要装一遍"| C7
 C7 -->|"装齐之后走一遍全程"| C8
-C8 -->|"在 mini-platform 里动手"| C9
+C8 -->|"动手做一遍"| C9
 
 classDef a fill:#f5f5f5,stroke:#616161;
 classDef b fill:#e3f2fd,stroke:#1565c0;
@@ -74,7 +74,7 @@ class C8,C9 a;
 - **问题 ⑤ 迟迟不运行**：10 GB 的镜像决定冷节点上的启动时间，分层、多阶段构建、预热和 P2P 分发各省一部分（[第六章](#六pod-迟迟不运行镜像的分层体积与拉取时间)）。
 - **GPU Operator**：驱动、Toolkit、device plugin、GFD 各是一个 DaemonSet，`ClusterPolicy` 把它们作为一套装到每台节点上（[第七章](#七每台节点都要装一遍gpu-operator)）。
 - **回顾**：把开篇的 Pod 放回装好全部组件的节点上走一遍七步，每种现象出在哪一步；再列问题、机制与代价总表（[第八章](#八回顾一个-pod-从-pending-到用上-gpu)）。
-- **实践**：在 `mini-platform/gpu/` 里装 GPU Operator、复现版本不匹配（[第九章](#九实践mini-platformgpu)）。
+- **实践**：装 GPU Operator、复现版本不匹配（[第九章](#九实践装-gpu-operator复现版本不匹配)）。
 
 ### 1. 五个问题
 
@@ -122,7 +122,7 @@ flowchart TB
 | 六 | 迟迟不运行 | 镜像分层、多阶段构建<br/>预热、P2P 分发、按需加载 | 预热占节点磁盘 |
 | 七 | 每台节点都要装一遍 | GPU Operator 与 `ClusterPolicy`<br/>节点标签的三个来源 | 驱动容器与节点内核绑在一起<br/>节点上多出的东西寿命各不相同 |
 | 八 | 回顾 | 七步全局图<br/>问题、机制与代价总表<br/>什么场景不该用 | — |
-| 九 | 实践：`mini-platform/gpu/` | 装 GPU Operator<br/>复现版本不匹配 | — |
+| 九 | 实践 | 装 GPU Operator<br/>复现版本不匹配 | — |
 | 十 | 本文小结 | 要点、源码与 CRD 位置 | — |
 | 十一 | 自测 | 6 道题 | — |
 
@@ -1136,12 +1136,12 @@ Table: 引擎需求、K8s 空缺、平台机制与代价
 - **消费级 GPU（开发机、边缘）**：forward compat 不可用，跨大版本的 CUDA 镜像只能靠升驱动。选镜像时以节点驱动为上限，而不是反过来。
 - **要求秒级冷启动的推理场景**：任何镜像方案都不够，问题要从镜像转到"节点常驻 + 权重预加载"（《Serving 平台》）。
 
-## 九、实践：`mini-platform/gpu/`
+## 九、实践：装 GPU Operator，复现版本不匹配
 
-[《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)留下的是一个 1 台控制面加 3 台单卡 GPU worker、没装任何 GPU 组件的集群和一个 Pending 的 Pod。本篇加两样东西：
+[《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)留下的是一个 1 台控制面加 3 台单卡 GPU worker、没装任何 GPU 组件的集群和一个 Pending 的 Pod。本篇加两样东西，文件在 [`ai-learning-labs/gpu-cluster-and-resources/gpu`](https://github.com/arganzheng/ai-learning-labs/tree/main/gpu-cluster-and-resources/gpu)：
 
-```text title="mini-platform/gpu/ 目录"
-mini-platform/
+```text title="gpu/ 目录"
+gpu-cluster-and-resources/
 └── gpu/
     ├── values.yaml            GPU Operator v26.7.3 的 Helm values（最小覆盖）
     ├── clusterpolicy.yaml     Helm 渲染出的 ClusterPolicy 的关键字段（对照阅读；实际由 Helm 创建）
@@ -1156,7 +1156,7 @@ mini-platform/
 **（1）装 GPU Operator。** 前提：节点是 containerd，内核版本有对应的驱动容器镜像（云上 Ubuntu 22.04 / 24.04 LTS 通用内核一般都有；不确定就先在节点上装好驱动并把 `driver.enabled` 设为 `false`）。
 
 ```yaml title="gpu/values.yaml：GPU Operator 的最小覆盖"
-# mini-platform/gpu/values.yaml —— 只覆盖与默认不同的键；其余取 chart v26.7.3 默认
+# gpu/values.yaml —— 只覆盖与默认不同的键；其余取 chart v26.7.3 默认
 driver:
   enabled: true                 # 节点已自装驱动时改为 false
   version: "595.91.07"          # chart 默认；改成你要的分支时确认该内核有对应镜像
@@ -1188,7 +1188,7 @@ kubectl -n gpu-operator get pods -w                       # 顺序：nfd → gpu
 kubectl get clusterpolicy cluster-policy -o jsonpath='{.status.state}'   # ready
 kubectl get node -o json | jq '.items[].status.allocatable["nvidia.com/gpu"]'
 kubectl get node -L nvidia.com/gpu.product,nvidia.com/gpu.memory,nvidia.com/cuda.driver.major
-kubectl apply -f probes/pending-gpu-pod.yaml && kubectl get pod -w    # 开篇那个 Pending Pod 现在应 Running
+kubectl apply -f cluster/pending-gpu-pod.yaml && kubectl get pod -w    # 开篇那个 Pending Pod 现在应 Running
 ```
 
 装完之后逐项看：
@@ -1205,7 +1205,7 @@ Table: 装好 GPU Operator 之后看哪几个字段
 `gpu/clusterpolicy.yaml` 是 `kubectl get clusterpolicy cluster-policy -o yaml` 的关键字段（省略 `status`、镜像拉取策略与 `validator` / `nodeStatusExporter` / `dcgm` 等以默认值渲染的段），用来对照第七章第 1 节的字段表：
 
 ```yaml title="gpu/clusterpolicy.yaml：Helm 渲染出的关键字段"
-# mini-platform/gpu/clusterpolicy.yaml —— 由 Helm 渲染；此处保留与本篇相关的字段，其余段落省略
+# gpu/clusterpolicy.yaml —— 由 Helm 渲染；此处保留与本篇相关的字段，其余段落省略
 apiVersion: nvidia.com/v1
 kind: ClusterPolicy
 metadata:
@@ -1268,7 +1268,7 @@ spec:
 两份 values 只差注入方式，先后各装一次（第二次用 `helm upgrade -f`）：
 
 ```yaml title="gpu/mismatch/values-cdi.yaml：驱动 570，默认的 CDI"
-# mini-platform/gpu/mismatch/values-cdi.yaml —— 只用于测试集群
+# gpu/mismatch/values-cdi.yaml —— 只用于测试集群
 driver:
   version: "570.211.01"         # 570 分支，原生支持到 CUDA 12.8
 cdi:
@@ -1276,7 +1276,7 @@ cdi:
 ```
 
 ```yaml title="gpu/mismatch/values-legacy.yaml：驱动 570，Toolkit 用 legacy"
-# mini-platform/gpu/mismatch/values-legacy.yaml —— 只用于测试集群
+# gpu/mismatch/values-legacy.yaml —— 只用于测试集群
 driver:
   version: "570.211.01"
 cdi:
@@ -1290,7 +1290,7 @@ toolkit:
 探针和镜像：
 
 ```c title="gpu/mismatch/probe.cu：打印第 2 层与第 3 层版本"
-// mini-platform/gpu/mismatch/probe.cu —— 打印第 2 层与第 3 层的版本，再做一次会触发 context 初始化的调用
+// gpu/mismatch/probe.cu —— 打印第 2 层与第 3 层的版本，再做一次会触发 context 初始化的调用
 #include <cstdio>
 #include <cuda_runtime.h>
 
@@ -1312,7 +1312,7 @@ int main() {
 ```
 
 ```dockerfile title="gpu/mismatch/Dockerfile"
-# mini-platform/gpu/mismatch/Dockerfile —— 一次编译，两个运行镜像；nvcc 默认静态链接 cudart
+# gpu/mismatch/Dockerfile —— 一次编译，两个运行镜像；nvcc 默认静态链接 cudart
 FROM nvidia/cuda:13.0.0-devel-ubuntu24.04 AS build
 COPY probe.cu /src/probe.cu
 RUN nvcc -O2 -o /src/cuda-probe /src/probe.cu
@@ -1330,19 +1330,18 @@ CMD ["cuda-probe"]
 ```
 
 ```yaml title="gpu/mismatch/pod.yaml：两个镜像各跑一个 Pod"
-# mini-platform/gpu/mismatch/pod.yaml
+# gpu/mismatch/pod.yaml
 # 先构建并推送：docker build --target with-compat -t …/cuda-probe:13.0-compat gpu/mismatch
 #              docker build --target no-compat   -t …/cuda-probe:13.0-plain  gpu/mismatch
 apiVersion: v1
 kind: Pod
 metadata:
   name: mismatch-with-compat
-  namespace: mini-platform
 spec:
   restartPolicy: Never
   containers:
   - name: probe
-    image: registry.example.com/mini-platform/cuda-probe:13.0-compat
+    image: registry.example.com/cuda-probe:13.0-compat
     resources:
       limits:
         nvidia.com/gpu: 1
@@ -1351,16 +1350,24 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: mismatch-no-compat
-  namespace: mini-platform
 spec:
   restartPolicy: Never
   containers:
   - name: probe
-    image: registry.example.com/mini-platform/cuda-probe:13.0-plain
+    image: registry.example.com/cuda-probe:13.0-plain
     resources:
       limits:
         nvidia.com/gpu: 1
 ```
+
+两个镜像在 GitHub Actions 里构建过。那台机器没有 GPU 也没有驱动，直接 `docker run`，两个镜像的输出都是：
+
+```text title="没有 GPU 的机器上运行探针（实测）"
+runtime 13.0  driver-supports 0.0
+cudaFree(0): CUDA driver version is insufficient for CUDA runtime version (35)
+```
+
+`driver-supports 0.0` 是没有找到可用的驱动。所以看到 35 时先看这一行：是 0.0，查驱动有没有注入容器；是 12.8 这样的数，才是版本不匹配。
 
 两份 values 各装一次，每次都提交这两个 Pod，对照下表。表里的结论由第四、五章的规则和 Toolkit v1.20.3 的源码推出，没有在这套环境上实跑，错误码以你的节点上看到的为准：
 

@@ -216,7 +216,7 @@ Table: device plugin 与 DRA 在一次分配里的分工
 apiVersion: resource.k8s.io/v1
 kind: DeviceClass
 metadata:
-  name: gpu-full.mini-platform.io
+  name: gpu-full.example.com
 spec:
   selectors:
   - cel:
@@ -228,14 +228,14 @@ apiVersion: resource.k8s.io/v1
 kind: ResourceClaimTemplate
 metadata:
   name: one-gpu-40gi
-  namespace: mini-platform
+  namespace: team-a
 spec:
   spec:
     devices:
       requests:
       - name: gpu
         exactly:
-          deviceClassName: gpu-full.mini-platform.io
+          deviceClassName: gpu-full.example.com
           allocationMode: ExactCount
           count: 1
           selectors:
@@ -246,7 +246,7 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: dra-probe
-  namespace: mini-platform
+  namespace: team-a
 spec:
   restartPolicy: Never
   resourceClaims:

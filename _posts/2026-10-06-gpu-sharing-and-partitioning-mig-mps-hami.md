@@ -75,7 +75,7 @@ class C8,C9 r;
 - **[第二章](#二共享的四个层次)是后面几章的底子**：一个进程在 GPU 上的状态都挂在 CUDA context 上，几种共享方式的差别，就是各自改了 context 的什么。
 - **[第三章](#三mig硬件分区与-k8s-的接线)、[第四章](#四时间片与-mpsdevice-plugin-的-sharing-配置)、[第五章](#五hami软件层的显存与算力配额)是并列的选项**：一台节点只会用其中一种，可以只读用得上的那一章。
 - **[第六章](#六切分对引擎的影响)、[第七章](#七回答核心问题三个小模型与一张-a100)把几种方式放到一起比**：先看引擎的吞吐和显存怎样变，再用三个小模型比出结论，最后给决策树。
-- **[第八章](#八代价与边界)、[第九章](#九实践mini-platformshare)是用起来以后的事**：改一次配比要停多少东西，以及同一张卡上三种方案的配置与压测。
+- **[第八章](#八代价与边界)、[第九章](#九实践同一张卡上比三种方案)是用起来以后的事**：改一次配比要停多少东西，以及同一张卡上三种方案的配置与压测。
 
 ### 1. 引擎的需求
 
@@ -1154,9 +1154,9 @@ NVIDIA vGPU（含面向计算的 vCS/vComputeServer 许可）在 hypervisor 层�
 
 GPU Operator 对它的支持面向 [KubeVirt](# "tip: 在 K8s 上以 Pod 的形式运行虚拟机的项目。") 这类"K8s 上跑虚拟机"的场景：`ClusterPolicy.spec.sandboxWorkloads`、`spec.vgpuManager`，节点标签 `nvidia.com/gpu.workload.config` 取 `container` / `vm-passthrough` / `vm-vgpu`；device plugin 侧的 GFD 会在虚拟机内打出 `nvidia.com/vgpu.present`、`nvidia.com/vgpu.host-driver-version` 标签（README "Catalog of Labels"）。如果平台的租户边界是虚拟机而不是命名空间，vGPU 是那一层的答案；本系列的主线是容器，不再展开。
 
-## 九、实践：`mini-platform/share/`
+## 九、实践：同一张卡上比三种方案
 
-本篇给 `mini-platform/` 加 `share/` 目录，包含 MIG、HAMi、时间片三份配置与一个压测脚本。三种方案用**同一张卡、同一个模型、同样两个服务**，这样结果可以横着比：
+[`ai-learning-labs/gpu-cluster-and-resources/share`](https://github.com/arganzheng/ai-learning-labs/tree/main/gpu-cluster-and-resources/share) 里有 MIG、HAMi、时间片三份配置与一个压测脚本。三种方案用**同一张卡、同一个模型、同样两个服务**，这样结果可以横着比：
 
 - **卡**：节点 `a100-1` 上的一张 A100 40 GB。节点名是占位，换成你集群里的。
 - **服务**：`svc-a`、`svc-b`，都跑 `Qwen/Qwen2.5-3B-Instruct`。

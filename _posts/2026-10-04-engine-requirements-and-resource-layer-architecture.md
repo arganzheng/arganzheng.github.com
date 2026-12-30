@@ -84,7 +84,7 @@ flowchart TB
 - **资源层的整体架构**：六块组件把裸节点变成能跑的 Pod；「Pod 能跑了」就是资源层与交付层的分界线（[第七章](#七资源层的整体架构)）。
 - **核心问题：两张需求表**：32 卡训练任务 13 条、TP=2 推理服务 5 条，逐条标出原生能否满足、由哪一篇补（[第八章](#八核心问题两张需求表)）。
 - **代价与边界**：每叠一层多付什么、什么时候不该上这一层、托管服务替你做了哪一步（[第九章](#九代价与边界)）。
-- **实践**：搭起集群，提交一个注定 Pending 的 GPU Pod 并读懂它的事件（[第十章](#十实践mini-platformcluster-与-probes)）。
+- **实践**：搭起集群，提交一个注定 Pending 的 GPU Pod 并读懂它的事件（[第十章](#十实践一个注定-pending-的-gpu-pod)）。
 
 ### 1. 本文的章节安排
 
@@ -98,7 +98,7 @@ flowchart TB
 | 七 | 资源层的整体架构 | 全局图<br/>六块组件各做什么<br/>交给交付层的是什么<br/>训练任务的三个等待点<br/>组件表<br/>Slurm 与 Ray 的位置 |
 | 八 | 核心问题：两张需求表 | 32 卡训练任务与 TP=2 推理服务各一张表，"原生 K8s 能否满足"列与补缺的篇目 |
 | 九 | 代价与边界 | 每叠一层的代价<br/>什么时候不该上这一层（含自建与托管的分工）<br/>本系列的边界 |
-| 十 | 实践 | `mini-platform/` 的第一批文件：节点清单与一个注定 Pending 的 GPU Pod |
+| 十 | 实践 | 节点清单与一个注定 Pending 的 GPU Pod |
 | 十一 | 小结 | 要点、源码与 [CRD](# "tip: CustomResourceDefinition：在 K8s 里注册新的资源类型，配合控制器扩展出原生没有的对象，如 TrainJob、ClusterQueue。") 位置 |
 | 十二 | 自测 | 六道题 |
 
@@ -718,15 +718,13 @@ Table: 自建与托管方案各层的分工
 - **GPU 硬件与 kernel 性能**：[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)用到"SM 与显存带宽被分区"这个事实，不展开它对 kernel 的影响。
 - **Kubernetes 一般原理**：Pod、Deployment、CRD、Operator、CNI、CSI 假定已知；不熟的话，本系列前三篇从[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲起。
 
-## 十、实践：`mini-platform/cluster/` 与 `probes/`
+## 十、实践：一个注定 Pending 的 GPU Pod
 
-练手项目 `mini-platform/` 是一个从零搭起的最小 AI 平台，后面每篇各加一批文件。本篇只做两件事：把集群搭起来，提交一个注定 Pending 的 GPU Pod 并读懂它的事件。**不装任何 GPU 相关组件**——[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)装上 GPU Operator 之后，同一份 manifest 会变成 Running，前后对照是理解 device plugin 的最短路径。
+配套文件在 [`ai-learning-labs/gpu-cluster-and-resources/cluster`](https://github.com/arganzheng/ai-learning-labs/tree/main/gpu-cluster-and-resources/cluster)，这一章的命令没有在真集群上跑过。只做两件事：把集群搭起来，提交一个注定 Pending 的 GPU Pod 并读懂它的事件。**不装任何 GPU 相关组件**——[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)装上 GPU Operator 之后，同一份 manifest 会变成 Running，前后对照是理解 device plugin 的最短路径。
 
-`cluster/nodes.md`——节点清单与约束：
+节点清单与约束：
 
 ```text title="cluster/nodes.md：节点清单与约束"
-mini-platform / cluster/nodes.md -- node inventory for the whole series
-
 角色            数量   建议规格                            说明
 ──────────────  ────  ─────────────────────────────────  ──────────────────────────────────────────────
 control-plane    1    4 vCPU / 8 GB，无 GPU                 kubeadm init；带 node-role.kubernetes.io/control-plane 污点
@@ -753,10 +751,9 @@ kubeadm 的最小命令序列（控制面节点）：
   # 看有没有 nvidia.com/gpu 这个键：没装 device plugin 时应当没有
 ```
 
-`probes/pending-gpu-pod.yaml`——一个请求 GPU 的最小 Pod：
+一个请求 GPU 的最小 Pod：
 
-```yaml title="probes/pending-gpu-pod.yaml"
-# mini-platform / probes/pending-gpu-pod.yaml
+```yaml title="cluster/pending-gpu-pod.yaml"
 # 在裸集群（未装 device plugin）上提交，预期 Pending；《容器里的 GPU》装完 GPU Operator 后同一份 manifest 预期 Running。
 apiVersion: v1
 kind: Pod
@@ -784,7 +781,7 @@ spec:
 提交并观察：
 
 ```bash title="提交并观察 gpu-probe"
-kubectl apply -f probes/pending-gpu-pod.yaml
+kubectl apply -f cluster/pending-gpu-pod.yaml
 kubectl get pod gpu-probe            # 看 STATUS
 kubectl describe pod gpu-probe       # 看末尾的 Events
 ```
@@ -816,7 +813,7 @@ GPU 这一列是 `<none>`，就说明节点对象里根本没有这个键。这�
 清理：
 
 ```bash title="删掉探针 Pod"
-kubectl delete -f probes/pending-gpu-pod.yaml
+kubectl delete -f cluster/pending-gpu-pod.yaml
 ```
 
 ## 十一、本文小结
