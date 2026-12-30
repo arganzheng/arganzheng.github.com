@@ -2275,7 +2275,7 @@ VLLM_DISABLED_KERNELS=MacheteLinearKernel,HummingLinearKernel,MarlinLinearKernel
   vllm serve <GPTQ 4 bit 的 Llama 3 8B> --dtype float16
 ```
 
-- **改 vLLM 源码**：把类插到 `_POSSIBLE_KERNELS` 里想要的位置，位置按第六章第 3 节的排序依据定。
+- **改 vLLM 源码**：把类插到 `_POSSIBLE_KERNELS` 里想要的位置，位置按第六章第 4 节末尾的原则定。
 
 禁用对整个进程生效：每个 W4A16 层都会走它，形状或分组不满足的层没有别的候选可用，启动时报 `ValueError`。有没有真的选中，用[第八章第 3 节](#3-怎样确认每一层选中了哪个-kernel)的办法确认。
 
@@ -2288,7 +2288,7 @@ VLLM_DISABLED_KERNELS=MacheteLinearKernel,HummingLinearKernel,MarlinLinearKernel
 | kernel 本身 | `csrc/quantization/<名字>/`，或 Python 文件里的 Triton kernel，或外部包 | 按自己的布局读权重、解量化、乘加。内层循环见《GPU Kernel 工程》 |
 | 重排函数 | kernel 旁边（CUDA kernel 或 PyTorch 代码） | 输入是约定的布局（沿输入维打包的 `[K // 8, N]`），输出是 kernel 的布局。直接读约定布局的 kernel 不用写 |
 | 包装类 | `kernels/linear/mixed_precision/<名字>.py`，继承 `MPLinearKernel` | `get_min_capability`、`can_implement`、`process_weights_after_loading`、`apply_weights`；调 Python 写的 kernel 时先注册成算子 |
-| 登记 | `kernels/linear/__init__.py`：导入、加进 `_POSSIBLE_KERNELS` 的某个位置、加进 `_LINEAR_BACKEND_KERNEL_MAP`、加进 `__all__`；树外用 `register_linear_kernel` | 位置按第六章第 3 节的排序依据定 |
+| 登记 | `kernels/linear/__init__.py`：导入、加进 `_POSSIBLE_KERNELS` 的某个位置、加进 `_LINEAR_BACKEND_KERNEL_MAP`、加进 `__all__`；树外用 `register_linear_kernel` | 位置按第六章第 4 节末尾的原则定 |
 | 测试 | `tests/kernels/quantization/` | 第八章的三类 |
 
 表：给 vLLM v0.35.0 加一个 W4A16 kernel 要交的东西
