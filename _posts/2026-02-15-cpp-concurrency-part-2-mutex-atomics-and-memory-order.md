@@ -1008,12 +1008,12 @@ flowchart TB
     PY["<b>with torch.no_grad():</b><br/>Python 上下文管理器"] -- "进入 / 退出" --> G["<b>RAII 守卫（上篇第四章）</b><br/>• 进入：存旧值、设新值<br/>• 离开：恢复旧值"]
     G -- "读写当前线程那一份" --> TLS["<b>thread_local 状态（上篇第三章）</b><br/>• autograd_state_tls：梯度开关<br/>• raw_local_dispatch_key_set<br/>• current_streams"]
     TLS -- "每次算子调用读取" --> DISP["<b>Dispatcher 与 autograd kernel（上篇第五、七章）</b><br/>• included / excluded 参与选 dispatch key<br/>• GradMode::is_enabled() 决定是否建反向图"]
-    TLS -- "新线程从初始值开始，不继承" --> BND{"任务交给另一个线程"}
+    TLS -- "新线程不继承" --> BND{"任务交给另一个线程"}
     BND -- "at::launch、autograd 引擎" --> TS["<b>ThreadLocalState（上篇第六章）</b><br/>调用方拍快照，工作线程用守卫装上"]
     BND -- "at::parallel_for" --> PF["<b>并行循环（第七章）</b><br/>• OpenMP 或原生线程池<br/>• 不传递状态，循环体只做算术"]
     BND -- "提交 CUDA kernel" --> CU["<b>当前 stream（第八章）</b><br/>• 各线程向自己的当前 stream 入队<br/>• 提交不加锁"]
     PF -- "任务队列大家共用" --> TP["<b>c10::ThreadPool（第三章）</b><br/>mutex + condition_variable + 队列"]
-    TS -- "任务里的 Tensor 跨线程拷贝、销毁" --> RC["<b>引用计数（第六章）</b><br/>std::atomic：relaxed 加、acq_rel 减"]
+    TS -- "Tensor 跨线程拷贝" --> RC["<b>引用计数（第六章）</b><br/>std::atomic：relaxed 加、acq_rel 减"]
     classDef tls fill:#e8f4f8,stroke:#00788f;
     classDef shared fill:#fdf2e3,stroke:#c98a2b;
     class TLS,G,CU tls;
@@ -1024,13 +1024,13 @@ flowchart TB
 
 | | 数据 | 怎么保证不出错 | 在哪里讲 |
 |---|---|---|---|
-| 各有一份 | 梯度开关、排除的 key | `thread_local`，不用保护；用守卫改，离开时恢复 | 上篇[第三章](/cpp-concurrency-part-1-thread-local-and-guards.html#三thread_local每个线程一份)、[第四章](/cpp-concurrency-part-1-thread-local-and-guards.html#四守卫进入时改离开时恢复) |
-| 各有一份 | 当前设备、当前 stream | 同上。初始值都指向同一条默认 stream | 上篇[第八章](/cpp-concurrency-part-1-thread-local-and-guards.html#八deviceguard切换当前设备与-stream)、[第八章](#八cuda-kernel-的提交为什么不用锁) |
-| 要带过去 | 上面这些 | 拍快照、传过去、装上。`at::launch` 会带，`parallel_for` 不带 | 上篇[第六章](/cpp-concurrency-part-1-thread-local-and-guards.html#六threadlocalstate把状态带到另一个线程)、[第七章](#七atparallel_for把循环分给几个线程) |
-| 大家共用 | 任务队列、显存分配器的表 | `std::mutex` | [第二章](#二数据竞争与-stdmutex)、[第三章](#三条件变量与线程池) |
-| 大家共用 | 引用计数、全局的线程数设置 | `std::atomic` | [第四章](#四stdatomic不可分割的读改写)、[第六章](#六引用计数relaxed-加acq_rel-减) |
-| 大家共用 | `Tensor` 的数据 | 各写各的一段；要写同一处就自己加锁 | [第六章](#六引用计数relaxed-加acq_rel-减)、[第七章](#七atparallel_for把循环分给几个线程) |
-| 大家共用 | CUDA 的 stream | CUDA 自己保证 | [第八章](#八cuda-kernel-的提交为什么不用锁) |
+| <span style="white-space:nowrap">各有一份</span> | 梯度开关、排除的 key | `thread_local`，不用保护；用守卫改，离开时恢复 | 上篇[第三章](/cpp-concurrency-part-1-thread-local-and-guards.html#三thread_local每个线程一份)、[第四章](/cpp-concurrency-part-1-thread-local-and-guards.html#四守卫进入时改离开时恢复) |
+| <span style="white-space:nowrap">各有一份</span> | 当前设备、当前 stream | 同上。初始值都指向同一条默认 stream | 上篇[第八章](/cpp-concurrency-part-1-thread-local-and-guards.html#八deviceguard切换当前设备与-stream)、本篇[第八章](#八cuda-kernel-的提交为什么不用锁) |
+| <span style="white-space:nowrap">要带过去</span> | 上面这些 | 拍快照、传过去、装上。`at::launch` 会带，`parallel_for` 不带 | 上篇[第六章](/cpp-concurrency-part-1-thread-local-and-guards.html#六threadlocalstate把状态带到另一个线程)、本篇[第七章](#七atparallel_for把循环分给几个线程) |
+| <span style="white-space:nowrap">大家共用</span> | 任务队列、显存分配器的表 | `std::mutex` | [第二章](#二数据竞争与-stdmutex)、[第三章](#三条件变量与线程池) |
+| <span style="white-space:nowrap">大家共用</span> | 引用计数、全局的线程数设置 | `std::atomic` | [第四章](#四stdatomic不可分割的读改写)、[第六章](#六引用计数relaxed-加acq_rel-减) |
+| <span style="white-space:nowrap">大家共用</span> | `Tensor` 的数据 | 各写各的一段；要写同一处就自己加锁 | [第六章](#六引用计数relaxed-加acq_rel-减)、[第七章](#七atparallel_for把循环分给几个线程) |
+| <span style="white-space:nowrap">大家共用</span> | CUDA 的 stream | CUDA 自己保证 | [第八章](#八cuda-kernel-的提交为什么不用锁) |
 
 Table: PyTorch 里多线程用到的数据，分别怎样保护
 

@@ -53,7 +53,7 @@ flowchart TB
         A1["<b>写一个能 import 的模块</b><br/>• 参数转进来，结果转出去"]
         A2["<b>调用时的两条规矩</b><br/>• 引用计数归谁管<br/>• 什么时候放开 GIL"]
         A3["<b>Tensor 怎样穿过边界</b><br/>• 两边各有一个计数<br/>• torch.ops 调用的完整路径"]
-        A1 -- "写对了，还要不泄漏、不卡住" --> A2
+        A1 -- "不泄漏，不卡住" --> A2
         A2 -- "用在 Tensor 上" --> A3
     end
     subgraph DOWN["下篇：编译好的 .so 能不能加载"]
@@ -61,10 +61,10 @@ flowchart TB
         B1["<b>ABI 是什么</b><br/>• 内存布局、符号名"]
         B2["<b>不一致时怎样报错</b><br/>• undefined symbol、GLIBCXX、cp312"]
         B3["<b>怎样减少依赖</b><br/>• extern &quot;C&quot;<br/>• libtorch stable ABI"]
-        B1 -- "两边用了不同的编译选项或版本" --> B2
+        B1 -- "编译选项或版本不同" --> B2
         B2 -- "不想每个版本都重编" --> B3
     end
-    A3 -- "同一份源码，换个环境就 import 失败" --> B1
+    A3 -- "换个环境就加载失败" --> B1
     classDef up fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef down fill:#fde7c8,stroke:#c98a00,color:#222
     class A1,A2,A3 up
@@ -535,7 +535,7 @@ pybind11 不像 C++ 那样挑最合适的一个，它按注册的先后，逐个
 %% 图：pybind11 胶水函数处理一次调用的分支
 flowchart TB
     PYCALL["Python 调用 mc.add(a, b)，此时持有 GIL"]
-    GLUE["<b>cpp_function 生成的胶水函数</b><br/>C API 签名：参数数组、关键字的名字"]
+    GLUE["<b>cpp_function 的胶水函数</b><br/>C API 签名：参数数组、关键字的名字"]
     PICK["按注册顺序取下一个重载"]
     LOADOK{"每个参数的 type_caster::load<br/>都返回 true？"}
     MORE{"还有重载没试？"}
