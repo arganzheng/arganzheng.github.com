@@ -685,6 +685,18 @@ add 和 relu 都是按下标算一个元素的函数，复合成一个循环体 
 
 <!-- v -->
 
+### 自定义图 pass：把手写的算子换进图里
+
+**匹配不到时不报错，所以要数替换了几处**
+
+![自定义图 pass 改写前后的图与每个节点的输出](/img/in-post/pytorch-compilation-and-graph-optimization-graph-pass-rewrite.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /pytorch-compilation-and-graph-optimization.html 第八章。Inductor 不知道 mm、add、relu 合起来等于手写的 linear_relu，要由写算子的人写成 pass。默认挂在 post-grad 钩子上：这时反向图已经生成，手写算子不用另注册反向。CPU 上内置 pass 会先把 mm 和 add 合成 addmm，所以要用 post_grad_custom_pre_pass。uuid 从源文件算，否则改了 pass 还会加载旧代码。
+</aside>
+
+<!-- v -->
+
 ### 整图导出：C++ 服务里没有 Python 可以退
 
 **`torch.export` 捕获不了就报错，调用时不再编译**
@@ -692,7 +704,7 @@ add 和 relu 都是按下标算一个元素的函数，复合成一个循环体 
 ![同样四次调用：torch.compile 按需编译，导出的图或执行或报错](/img/in-post/pytorch-compilation-and-graph-optimization-export-four-calls.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /pytorch-compilation-and-graph-optimization.html 第八章。默认导出用 FakeTensor 执行一遍 forward，if 只留下示例输入走到的那一支。batch 会变要声明 Dim("batch", min=65)；想两支都留在图里，把 if 换成 torch.cond。
+原文 /pytorch-compilation-and-graph-optimization.html 第九章。默认导出用 FakeTensor 执行一遍 forward，if 只留下示例输入走到的那一支。batch 会变要声明 Dim("batch", min=65)；想两支都留在图里，把 if 换成 torch.cond。
 </aside>
 
 <!-- v -->
@@ -708,7 +720,7 @@ add 和 relu 都是按下标算一个元素的函数，复合成一个循环体 
 | 在哪里运行 | Python 进程 | Python 或 C++，加载 `.pt2` |
 
 <aside class="notes" markdown="1">
-原文 /pytorch-compilation-and-graph-optimization.html 第八章第 1、5、6 节。ExportedProgram 自带参数，不需要原来的 Python 类；它里面没有 Kernel，ep.module()(x) 逐个算子按 Eager 执行。AOTInductor 的产物默认不检查输入 shape，要由调用方保证。
+原文 /pytorch-compilation-and-graph-optimization.html 第九章第 1、5、6 节。ExportedProgram 自带参数，不需要原来的 Python 类；它里面没有 Kernel，ep.module()(x) 逐个算子按 Eager 执行。AOTInductor 的产物默认不检查输入 shape，要由调用方保证。
 </aside>
 
 <!-- v -->

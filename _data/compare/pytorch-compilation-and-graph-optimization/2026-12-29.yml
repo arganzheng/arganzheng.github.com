@@ -3,7 +3,7 @@ changes:
   - title: "主线：每个框写要回答的问题，末尾加整图导出"
     old: main-old.webp
     new: main-new.webp
-    what: "方框里的术语换成问题；新增第八章「整图导出：torch.export 与 AOTInductor」。"
+    what: "方框里的术语换成问题；新增第九章「整图导出：torch.export 与 AOTInductor」。"
     why: "Guard、Dynamic Shape 这些词在主线图里还没有定义；导出原来只有两张表和两条列表，讲不清怎么用。"
   - title: "总览：先看四次调用，再看三段加一层运行时"
     old: overview-old.webp
@@ -35,6 +35,11 @@ changes:
     new: fourth-new.webp
     what: "第七章的步骤一律用有序列表；第四次调用的流程图删掉，由后面的逐步演示承担。"
     why: "每行都以箭头开头，读不出是先后还是并列；流程图和演示画的是同一件事。"
+  - title: "自定义图 pass 单独成章，从头写一个能跑的 pass"
+    old: pass-old.webp
+    new: pass-new.webp
+    what: "新增第八章：把 mm、add、relu 换成手写的 linear_relu，依次讲什么时候需要、挂在哪个钩子、怎样写、怎样确认生效、训练时为什么不用另写反向、改了 pass 旧缓存怎么办。vLLM 的实例补上它在 pre-grad 钩子上的 pass。"
+    why: "原来是一节，只有接口说明和 vLLM 的类名，没有能跑的例子，也看不出图被改成了什么样。"
   - title: "新章：同样四次调用，导出的图会怎样"
     old: export-old.webp
     new: export-new.webp
@@ -71,11 +76,11 @@ removed:
     why: "讲的是同一件事：包装时不编译，假设来自第一次调用的输入。"
   - item: "自定义图 pass（第五章 §8）"
     status: 挪走
-    to: "第六章 §5"
-    why: "难点是 pass 的 uuid 怎样进缓存的 key，要先讲缓存。"
+    to: "第八章"
+    why: "单独成章，先讲完标准流程和缓存，再讲怎样加入自己的改写。"
   - item: "四个机制的共同点（第六章 §5）"
     status: 合并
-    to: "第六章开头、第九章的运行时小结表"
+    to: "第六章开头、第十章的运行时小结表"
     why: "同样四个机制的表出现了三次。"
   - item: "第四次调用的流程图"
     status: 删了

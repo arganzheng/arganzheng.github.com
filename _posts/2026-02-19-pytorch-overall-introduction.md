@@ -862,7 +862,7 @@ Table: torch.add(x, y) 的七步各在哪个目录
 
 Table: 组件、源码位置与系列篇章的对照
 
-整图导出与部署（`torch.export`、AOTInductor）在[《编译执行与图优化》的「整图导出」一章](/pytorch-compilation-and-graph-optimization.html#八整图导出torchexport-与-aotinductor)里。
+整图导出与部署（`torch.export`、AOTInductor）在[《编译执行与图优化》的「整图导出」一章](/pytorch-compilation-and-graph-optimization.html#九整图导出torchexport-与-aotinductor)里。
 
 **本系列有意不覆盖的部分**：
 
@@ -1086,7 +1086,7 @@ Table: 三张地图各回答什么
 [^q2]: 因为算子的约定和实现是分开的：约定（Schema）只有一份，CPU 与 CUDA 各登记一份实现到自己的 DispatchKey 上。调用时 Dispatcher 从输入 Tensor 携带的键算出该查哪一格，`x`、`y` 在 GPU 上就取到 CUDA 的实现，Python 代码不变。新硬件通过 PrivateUse1 在同一张表里填上自己的一列。详见[第五章「算子与分发运行时」](#3-第三层算子与分发运行时)、[第六章「第二次查表」](#5-第五步第二次查表选中后端实现)。
 [^q3]: 因为 Eager 执行到哪一行就有哪一行的数值，编译时却只知道 Tensor 的形状和类型。两类代码会把图切开：一类是依赖数值的分支（`if z.sum() > 0`），`if` 之前编成一张图，判断由 Python 在运行时做，两个分支各自在第一次走到时编成一张图；另一类是 `.item()`、默认配置下的 `print` 等要立刻取值或不支持的调用，前后各编一段，中间由 Python 执行。结果仍然正确，只是切口两边的算子不能合并。详见[第八章「灵活性与可分析性的边界」](#3-灵活性与可分析性的边界)。
 [^q4]: 数据和计算用 **Tensor** 及其运算；求导用 `requires_grad` 和 `backward()`；模型用 **`nn.Module`**；数据加载用 **Dataset** 和 **DataLoader**；参数更新用 **Optimizer**，保存和恢复用 `state_dict()`、`torch.save()`。`backward()` 只算梯度，`optimizer.step()` 才修改参数。详见[第五章「编程接口与应用表达」](#1-第一层编程接口与应用表达)。
-[^q5]: **TorchDynamo** 从 Python 字节码捕获计算，得到 **FX** 图，并记下有效条件（Guard）；**AOTAutograd** 在需要梯度时提前生成反向图；**TorchInductor** 决定融合哪些算子，生成 Triton（GPU）或 C++（CPU）代码。部署到没有 Python 的环境时，用 **`torch.export`** 导出整张图，再由 **AOTInductor** 编译成 C++ 程序能加载的共享库。例如 `(x + y) * 2` 融合后只用一个 Kernel，读写的元素从 5N 降到 3N。详见[第五章「图表示与编译」](#2-第二层图表示与编译)和[《编译执行与图优化》的「整图导出」一章](/pytorch-compilation-and-graph-optimization.html#八整图导出torchexport-与-aotinductor)。
+[^q5]: **TorchDynamo** 从 Python 字节码捕获计算，得到 **FX** 图，并记下有效条件（Guard）；**AOTAutograd** 在需要梯度时提前生成反向图；**TorchInductor** 决定融合哪些算子，生成 Triton（GPU）或 C++（CPU）代码。部署到没有 Python 的环境时，用 **`torch.export`** 导出整张图，再由 **AOTInductor** 编译成 C++ 程序能加载的共享库。例如 `(x + y) * 2` 融合后只用一个 Kernel，读写的元素从 5N 降到 3N。详见[第五章「图表示与编译」](#2-第二层图表示与编译)和[《编译执行与图优化》的「整图导出」一章](/pytorch-compilation-and-graph-optimization.html#九整图导出torchexport-与-aotinductor)。
 [^q6]: 契约由 **Operator Schema** 定义：算子名、重载、参数、返回值，以及是否修改输入。各个实现在加载时登记到算子名下的某个 DispatchKey（CPU、CUDA、Autograd 等）。调用时 **Dispatcher** 用输入 Tensor 携带的键和当前线程的状态算出一个键集合，取其中优先级最高、又有事可做的键对应的函数；这个函数可以在处理完自己的事之后，再分发给下一个键。详见[第五章「算子与分发运行时」](#3-第三层算子与分发运行时)、[第六章「第一次查表」](#4-第四步第一次查表选中-autograd-包装)。
 [^q7]: 存储靠**内存分配器**，它为 Tensor 分配、缓存和释放内存或显存；设备任务靠 **Stream** 排队、靠 **Event** 在队列之间等待；跨进程通信靠**进程组**，底下是 NCCL（GPU）或 Gloo（CPU）。详见[第五章「设备与通信支撑」](#4-第四层设备与通信支撑)。
 [^q8]: 三类：PyTorch 自己的 CPU、CUDA **原生 Kernel**，如逐元素加法；**外部计算库**，如矩阵乘法用的 cuBLAS、卷积用的 cuDNN；编译器**生成的 Kernel**，如 TorchInductor 融合几个算子得到的 Triton 或 C++ 代码。用户也可以登记自己写的 Kernel。Eager 下由 Dispatcher 决定用哪一份；编译得到的融合 Kernel 在编译时就定了，运行时由 Guard 决定能不能复用。详见[第五章「计算内核与底层库」](#5-第五层计算内核与底层库)。

@@ -313,6 +313,7 @@ Table: 本文的章节安排
 - 一个函数默认最多 8 个缓存条目，超过就退回 Eager。
 - `add` 加 `relu` 融合后，访存从约 4N 降到约 2N，launch 从 2 次降到 1 次；`mm` 是外部 Kernel，不参与融合。
 - 整个编译区域在 Eager 的反向图里只是一个 `grad_fn` 节点。
+- 手写的算子用自定义图 pass 换进图里，挂在 post-grad 钩子上就不用另写反向；匹配不到时不报错，要数替换了几处。
 - 导出的图只有示例输入走到的那一支；两支都要，用 `torch.cond`，并把那一维声明成动态。
 
 **常见误解**：「`torch.compile` 把 Python 翻译成 CUDA」：它只取出 Tensor 计算，其余仍由 Python 执行。另一个：「编译后的函数换了 shape 会算错」：Guard 不通过就不会进入那份产物；AOTInductor 的共享库才默认不检查 shape。
