@@ -1,0 +1,61 @@
+# 改前 / 改后 for /versions/operator-development-series-recap-and-self-test/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总览表"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "按正文现在的篇目重排，每篇的问题、结论、必记数字逐行核对；加《算子接入》一行，attention、线性注意力各拆成两行。"
+    why: "原表的篇目、顺序和部分结论已经对不上正文。"
+  - title: "回顾：新增《算子接入》"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "六样、三种入口、CustomOp、测试先断言选中的是谁，单成一节。"
+    why: "正文分成了两篇。"
+  - title: "回顾：MoE（下）"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "E8M0 默认开着时固定用 DeepGEMM，设成 0 才每步选；选中了谁看默认日志的汇总表。"
+    why: "原来写成每步切换、要开 debug 才看得到，和源码不符。"
+  - title: "回顾：通信算子"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "融合 all-reduce 的上限按 2、4、8 张卡分别写。"
+    why: "原来的分界只对 4 张卡成立，却没有写明。"
+  - title: "回顾：融合优化器"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "加 Muon：更新要做矩阵乘，瓶颈和写法都换了。"
+    why: "正文新增一章。"
+  - title: "回顾：FP8 训练算子"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "加反向：只新量化梯度，再做两次矩阵乘；验收不能用 gradcheck。"
+    why: "正文第八章补了反向。"
+  - title: "回顾：运行与排障"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "两张候选表；隔离实验按现在的运行方式分两套；加 65 → 712 个 kernel 的案例。"
+    why: "原来只写「先单关 CUDA Graph，再切 eager」，没提切 eager 会顺带换掉实现，也没讲本来就不开编译时怎么办。"
+  - title: "概念表"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "加上新增的概念，链接改到现在的章节。"
+    why: "正文新增了内容，锚点有变。"
+  - title: "常见误区"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "改掉日志级别、E8M0 两处说法；新增隔离实验、Muon、FP8 反向的验收等几条。"
+    why: "旧条目与正文结论不一致，新章节各有容易误解的地方。"
+  - title: "动手任务清单"
+    old: a10-old.webp
+    new: a10-new.webp
+    what: "篇目与链接对齐，加两项新任务。"
+    why: "正文新增了可以动手的内容。"
+removed:
+  - item: "排障里「线性层、attention、MoE 选中了谁要开 debug 日志」"
+    status: 删了
+    to: ""
+    why: "说反了：选中了谁在默认日志的汇总表里，debug 里是没选上的理由。"
+  - item: "手写 kernel 技术栈的几种选择"
+    status: 挪走
+    to: "《Kernel DSL 的版图》"
+    why: "正文已移到那一篇。"

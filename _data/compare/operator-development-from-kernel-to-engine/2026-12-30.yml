@@ -1,0 +1,61 @@
+# 改前 / 改后 for /versions/operator-development-from-kernel-to-engine/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图：加进新篇，多实现排到排障之前"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "主线图按正文现在的篇目重画：第一部分加《算子接入》，attention、线性注意力各分上下两框，最后一段是先选择、后排障。每框的要点按正文现在的内容重写。"
+    why: "正文拆篇、加篇、换过顺序，原图对不上。"
+  - title: "导读：新增《算子接入》一节"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "「怎样注册、CustomOp、测试、交付、别的算子多交什么」从《无状态小算子》一节移出，单成第 3 节；《无状态小算子》只留算什么、算对、现有实现、怎么选。"
+    why: "正文已经分成两篇。"
+  - title: "导读：attention 分成上、下两节"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "上篇讲怎样排、写、读，下篇讲怎样选、怎样接；核心问题按两篇各自回答的内容分开。"
+    why: "节号与篇号一致，读者能直接对上。"
+  - title: "导读：线性注意力与 SSM 分成上、下两节"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "上篇加「一块里的 token 怎么同时算」和 prefill 的三个 Triton kernel；下篇讲状态的存放、三种回到过去的办法、接入。"
+    why: "正文拆成两篇，并补了 Triton prefill。"
+  - title: "导读：MoE（下）"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "写明 DeepGEMM 与 Triton 默认不是每步切换（E8M0 默认打开）；加上让专家实现支持 LoRA。"
+    why: "原来的说法漏了默认开关；LoRA 的 MoE 部分现在在这篇。"
+  - title: "导读：带反向的算子"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "三类检查改为四类；加上接进 torchtitan 与 Megatron-LM、挂上 LoRA 多存一份输入。"
+    why: "正文新增「接进训练框架」一章。"
+  - title: "导读：融合优化器"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "加上「接进 torchtitan」和 Muon 两章的问题与内容。"
+    why: "正文新增两章。"
+  - title: "导读：FP8 训练算子"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "加上反向的五个量化点、两次矩阵乘，和用 CustomRecipe 换量化器。"
+    why: "正文第八章补了反向，第十章补了 CustomRecipe。"
+  - title: "实践线与配套代码表"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "按正文现在的篇目和脚本逐行重排，补上接入、Triton prefill、反向、Muon 等练习。"
+    why: "脚本增加、改名，原表缺行。"
+  - title: "章节目录"
+    old: a10-old.webp
+    new: a10-new.webp
+    what: "篇目、顺序、链接与正文一致。"
+    why: "多实现排在排障之前，另有新篇和拆篇。"
+removed:
+  - item: "一行数据怎样分给线程、各技术栈的对比"
+    status: 挪走
+    to: "《Kernel DSL 的版图》"
+    why: "正文《算子的实现路线》已把这部分移到那一篇，总纲留链接。"
+  - item: "Python 调到 kernel 的三种入口"
+    status: 挪走
+    to: "《算子接入》一节"
+    why: "正文移到了那一篇。"

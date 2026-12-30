@@ -6,7 +6,7 @@ permalink: /slides/operator-development.html
 series: operator-development
 date: 2026-09-16 23:30:00 +0800
 author: arganzheng
-description: "《算子开发》系列的分享用幻灯片：实现路线、无状态小算子、低比特线性层、LoRA、attention 后端与 KV cache、线性注意力与 SSM、MoE 层、通信算子、采样算子、带反向的算子、融合优化器、FP8 训练算子、运行与排障、多实现的选择与回退。"
+description: "《算子开发》系列的分享用幻灯片：实现路线、无状态小算子、算子接入、低比特线性层、LoRA、attention 后端与 KV cache、线性注意力与 SSM、MoE 层、通信算子、采样算子、带反向的算子、融合优化器、FP8 训练算子、多实现的选择与回退、运行与排障。"
 theme: white
 transition: slide
 ---
@@ -18,11 +18,11 @@ transition: slide
 | 算子 | 它的实现绑了什么 | 篇 |
 |---|---|---|
 | RMSNorm、激活、RoPE | 不绑任何状态 | 02 |
-| 低比特线性层、LoRA | 权重布局；LoRA 再加每步的「行 → 槽位」编号表 | 03、04 |
-| attention、线性注意力与 SSM | 跨步的 KV cache；定长、原地改写的递推状态 | 05、06 |
-| MoE 层 | 专家权重布局、跨卡通信方式、本步的 token 数 | 07、08 |
-| all-reduce、采样 | 本步的消息大小、本步各请求的采样参数 | 09、10 |
-| 训练算子 | 为反向保存的张量；优化器与 FP8 的跨步状态 | 11–13 |
+| 低比特线性层、LoRA | 权重布局；LoRA 再加每步的「行 → 槽位」编号表 | 04、05 |
+| attention、线性注意力与 SSM | 跨步的 KV cache；定长、原地改写的递推状态 | 06–09 |
+| MoE 层 | 专家权重布局、跨卡通信方式、本步的 token 数 | 10、11 |
+| all-reduce、采样 | 本步的消息大小、本步各请求的采样参数 | 12、13 |
+| 训练算子 | 为反向保存的张量；优化器与 FP8 的跨步状态 | 14–16 |
 
 <aside class="notes" markdown="1">
 总纲：/operator-development-from-kernel-to-engine.html，「锚点：一步 decode 里碰到的算子」与「这些算子为什么不能用同一套办法接」。
@@ -37,19 +37,19 @@ transition: slide
 
 | 部分 | 篇 | 绑什么 |
 |---|---|---|
-| 实现路线与无状态小算子 | 01 实现路线 · 02 无状态小算子 | 不绑 |
-| 绑布局或请求的线性层 | 03 低比特线性层 · 04 LoRA | 权重布局；每个请求的 adapter |
-| 绑跨步状态的序列算子 | 05 attention 后端 · 06 线性注意力与 SSM | 随序列增长的 KV cache；定长递推状态 |
-| 整层算子 | 07 MoE 层（上）· 08 MoE 层（下） | 专家权重布局、通信方式、本步 token 数 |
-| 每步才定的算子 | 09 通信算子 · 10 采样算子 | 本次消息大小；这一批的采样参数 |
-| 训练侧 | 11 带反向 · 12 融合优化器 · 13 FP8 训练 | 为反向保存的张量；优化器状态；scale |
-| 运行、排障与选择 | 14 运行与排障 · 15 选择与回退 | 横向：各类都见过之后 |
+| 实现路线、无状态小算子与接入 | 01 实现路线 · 02 无状态小算子 · 03 算子接入 | 不绑 |
+| 绑布局或请求的线性层 | 04 低比特线性层 · 05 LoRA | 权重布局；每个请求的 adapter |
+| 绑跨步状态的序列算子 | 06、07 attention 后端（上、下）· 08、09 线性注意力与 SSM（上、下） | 随序列增长的 KV cache；定长递推状态 |
+| 整层算子 | 10、11 MoE 层（上、下） | 专家权重布局、通信方式、本步 token 数 |
+| 每步才定的算子 | 12 通信算子 · 13 采样算子 | 本次消息大小；这一批的采样参数 |
+| 训练侧 | 14 带反向 · 15 融合优化器 · 16 FP8 训练 | 为反向保存的张量；优化器状态；scale |
+| 选择、运行与排障 | 17 选择与回退 · 18 运行与排障 | 横向：各类都见过之后 |
 
-本系列主线：先讲实现路线，再按算子绑的东西由少到多分篇，最后讲排障与选择
+本系列主线：先讲实现路线与接入，再按算子绑的东西由少到多分篇，最后讲选择与排障
 
 <aside class="notes" markdown="1">
-总纲「系列的整体主线」。01 讲三条实现路线和三种融合办法，后面各篇讲「现有几种实现」时都用这些名字；02 起每篇同一个骨架：算什么（公式加一个能手算的小例子）→ 自己实现一个最小的（CPU 上能跑；03 到 13 再用 Triton 写一个只抓这类算子 GPU 难点的最小 kernel，和 CPU 参考对拍）→ 现有几种实现各是怎么做的 → 什么时候选哪种 → 接进引擎要实现哪些接口、怎么被选中 → 测试与验收。拿到一类新算子，按这六块逐项回答，就是它的开发计划。
-分组之间的过渡：同样的步骤，多绑一样东西（权重布局 → 槽位与编号表 → KV cache → 定长递推状态）；再到几样都绑的整层算子和每步才能定的算子；再多一个反向和跨步的状态；最后各类都有多个实现，讲选完怎么查、多个实现怎么选。排障与横向比较放最后，要等读者把每一类都见过。
+总纲「系列的整体主线」。01 讲三条实现路线和三种融合办法，后面各篇讲「现有几种实现」时都用这些名字；03 讲把 kernel 接进 PyTorch 和 vLLM 的完整过程，每一类算子都要做；02 起讲一类算子的各篇用同一个骨架：算什么（公式加一个能手算的小例子）→ 自己实现一个最小的（CPU 上能跑；04 到 16 再用 Triton 写一个只抓这类算子 GPU 难点的最小 kernel，和 CPU 参考对拍）→ 现有几种实现各是怎么做的 → 什么时候选哪种 → 接进引擎要实现哪些接口、怎么被选中 → 测试与验收。attention、线性注意力、MoE 分上下篇，两篇合起来走完这个骨架。拿到一类新算子，按这六块逐项回答，就是它的开发计划。
+分组之间的过渡：同样的步骤，多绑一样东西（权重布局 → 槽位与编号表 → KV cache → 定长递推状态）；再到几样都绑的整层算子和每步才能定的算子；再多一个反向和跨步的状态；最后各类都有多个实现，先横向比较怎样选，再讲跑起来以后怎样确认和排障。这两篇放最后，要等读者把每一类都见过；排障要先知道各类算子的选择结果记在哪里，所以排在选择之后。
 没有 NVIDIA 显卡也能做完全部练习；性能数字只引用上游源码注释、PR 和基准里有出处的；真实实现通过读源码讲做法和数据布局，内层循环指向《GPU Kernel 工程》。
 </aside>
 
@@ -62,10 +62,10 @@ transition: slide
 ![三条实现路线与融合办法的组合：加残差、RMSNorm、量化三步的 kernel 数与读写量](/img/in-post/operator-implementation-routes-routes-grid.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /operator-implementation-routes.html，图在第六章第 1 节。
+原文 /operator-implementation-routes.html，图在第四章第 1 节。
 两个问题（第二章第 1 节）：kernel 从哪来，三条路线（原语组合、直接手写、调外部库）；怎样和前后融合，三种办法（编译器自动融合、图上按模式替换、在模型代码里直接调融合算子）。编译器自动融合不算实现路线：交出的还是那份原语代码，开不开编译是部署时的开关。「图上按模式替换」自己不产出 kernel。
-例子是「加残差、RMSNorm、静态 FP8 量化」三步（第二章第 2 节）：玩具那一行用原语（融合或不融合）和手写 kernel（两个或一个融合 kernel）各走一遍，FP8 结果都是 [88, 88, 448, 352]。CPU eager 追踪到 16 次 ATen 调用，逐步物化每元素 87 字节，融成一个 kernel 是 7 字节；约 1.1 FLOP/B，远小于 H100 的约 20 FLOP/B，这段带宽受限，融合比单点快重要（第二章第 3 节、第三章第 1 节）。
-同一张图里 RMSNorm 由 Inductor 生成、没量化的矩阵乘由 cuBLAS 做、attention 调 FlashAttention 或 FlashInfer，三者共存。把整个模型导出给 TensorRT、ONNX Runtime 是整图级的另一类，vLLM 不走（第六章第 3 节）。
+例子是「加残差、RMSNorm、静态 FP8 量化」三步（第二章第 3 节）：玩具那一行用原语（融合或不融合）和手写 kernel（两个或一个融合 kernel）各走一遍，FP8 结果都是 [88, 88, 448, 352]。CPU eager 追踪到 16 次 ATen 调用，逐步物化每元素 87 字节，融成一个 kernel 是 7 字节；约 1.1 FLOP/B，远小于 H100 的约 20 FLOP/B，这段带宽受限，融合比单点快重要（第二章第 2、4 节，第三章第 1 节）。
+同一张图里 RMSNorm 由 Inductor 生成、没量化的矩阵乘由 cuBLAS 做、attention 调 FlashAttention 或 FlashInfer，三者共存。把整个模型导出给 TensorRT、ONNX Runtime 是整图级的另一类，vLLM 不走（第四章第 4 节）。
 </aside>
 
 <!-- v -->
@@ -83,9 +83,9 @@ transition: slide
 **kernel 有三个来源，融合有三种办法**
 
 <aside class="notes" markdown="1">
-原文第六章第 1 节。字节数按主体张量每次读写只计一遍，是数据搬运模型，不是实测。
+原文第四章第 1 节。字节数按主体张量每次读写只计一遍，是数据搬运模型，不是实测。
 图上按模式替换的例子：`RMSNormQuantFusionPass` 把子图换成 `_C.fused_add_rms_norm_static_fp8_quant`。调外部库的例子：ROCm 上 AITER 的加残差与 RMSNorm；Blackwell 上 FlashInfer 的 `add_rmsnorm_fp4quant`。
-直接手写交的是 kernel、Python 入口、对拍测试，每块硬件、每种组合各一份。调外部库交的是封装、版本钉和能力声明（第二章第 5 节）；换来不用随硬件换代写 kernel，锁定的是库的布局约定、版本和功能边界。
+直接手写交的是 kernel、Python 入口、对拍测试，每块硬件、每种组合各一份。调外部库交的是封装、版本钉和能力声明（第二章第 6 节）；换来不用随硬件换代写 kernel，锁定的是库的布局约定、版本和功能边界。
 融合的第三种办法不依赖编译：v0.35.0 的 `LlamaMLP.forward` 在模型代码里直接调「激活 + 量化」的融合 kernel。
 </aside>
 
@@ -98,32 +98,7 @@ transition: slide
 **拆不拆看注册方式，不看函数体里写了什么**
 
 <aside class="notes" markdown="1">
-原文第三章第 2 节。`fused_add_rms_norm` 注册在 `CompositeExplicitAutograd` 键上，AOTAutograd 只拆 `CompositeImplicitAutograd` 键上的算子，所以它留成一个整节点。融合 pass 先按整节点匹配，匹配不上的由 `VllmIRLoweringPass` 展开：选中 `native` 时变成原语，再由 Inductor 和量化一起融合；选中 `vllm_c` 时是一次外部调用。
-</aside>
-
-<!-- v -->
-
-### 同一行数据，几种技术栈怎样分给线程
-
-![一行 32 个元素分给线程的四种写法：CUDA C++ 轮流认领、CuTe DSL 用布局描述、Triton 整行一个张量、Helion 按块循环](/img/in-post/operator-implementation-routes-row-to-threads.svg){: style="max-height: 400px"}
-
-**写 RMSNorm 要做同一批决定，差别在由人做还是由编译器做**
-
-<aside class="notes" markdown="1">
-原文第四章第 2 到 8 节，五份 vLLM v0.35.0 的真实源码。六个决定：一行交给谁、行内元素怎么分、一次读写多宽、部分和怎么合并、系数怎么交回、怎么编译启动。CUDA C++ 和 CuTe DSL 写到线程一级；Triton、TileLang 按块写；Helion 只写 PyTorch 操作和切块，先生成 Triton 源码。CUTLASS 用来拼矩阵乘，不用来写 RMSNorm。
-</aside>
-
-<!-- v -->
-
-### 七种手写技术栈：人决定多少、锁定什么
-
-![七种手写技术栈：人决定多少、锁定什么、何时编译](/img/in-post/operator-implementation-routes-stack-spectrum.svg){: style="max-height: 440px"}
-
-**每多一种技术栈，多一套构建或预热、测试、调优配置和人**
-
-<aside class="notes" markdown="1">
-原文第四章第 1、10、11、12 节。vLLM v0.35.0 在 GPU 上用到七种：CUDA C++（`csrc/` 下 145 个 `.cu`）、CUTLASS / CuTe、CuTe DSL、FlyDSL、Triton（1240 处 `@triton.jit`）、TileLang、Helion（只在测试中调用）。越往左换来控制力和新硬件特性最早可用，锁定一家厂商的架构和少数专家；越往右写得越快，锁定编译器版本和每种 GPU 型号一份的分块配置。JIT 类技术栈要在捕获 CUDA Graph 前预热。
-按场景押注：NVIDIA 的核心路径（GEMM、attention、MoE）先看库，自己写用 CUTLASS / CuTe 或 CuTe DSL；数量多、迭代快的融合算子先交给编译器，做不了再用 Triton 一类块级语言；AMD 上是 HIP、Triton 加 FlyDSL 与 AITER；CPU 上小算子先用原语，手写用向量类型加 OpenMP，矩阵乘先看 oneDNN、zentorch（第四章第 9 节）；其他硬件用厂商的 kernel 语言或算子库，经硬件插件接入。一个仓库用到七种是社区项目吸收各方贡献的结果，不等于一个算子团队也该同时维护七种。
+图在《算子的运行与排障》第四章，融合 pass 的做法在《算子的实现路线》第三章第 2 节。`fused_add_rms_norm` 注册在 `CompositeExplicitAutograd` 键上，AOTAutograd 只拆 `CompositeImplicitAutograd` 键上的算子，所以它留成一个整节点。融合 pass 先按整节点匹配，匹配不上的由 `VllmIRLoweringPass` 展开：选中 `native` 时变成原语，再由 Inductor 和量化一起融合；选中 `vllm_c` 时是一次外部调用。
 </aside>
 
 <!-- v -->
@@ -133,36 +108,28 @@ transition: slide
 - 先用 PyTorch 原语写出参考实现；不在每步都跑的热路径上的，到此为止
 - 分清耗时由什么决定：归一化、激活、量化看搬多少字节，矩阵乘、attention 看运算量
 - 搬字节的小算子，开编译时先看 Inductor 从原语生成的够不够
-- 不够、不开编译，或者是算运算量的大算子：先查现成的库，没有再选一种技术栈手写
+- 不够、不开编译，或者是算运算量的大算子：先查现成的库，没有再选一种[技术栈](/kernel-dsl-landscape-one-gemm-nine-ways.html)手写
 - kernel 前后有能并进来的小算子时，补一个融合 kernel
 {: .fragments}
 
 <aside class="notes" markdown="1">
-原文第六章第 2 节的判断图与小结的落地顺序。补融合 kernel 有两种接法：开编译时用融合 pass 换进图，不开编译时在模型代码里直接调。小算子开编译时先交给编译器，即使库里有它的 kernel 也一样：AITER 和 Oink 都有 RMSNorm，但 vLLM 开编译时把 `custom_ops` 设成 `none`、优先级表设成 `["native"]`。
-手写的 kernel 怎样让 Python 调到（第五章）：注册成 PyTorch 算子（`torch.ops._C.rms_norm`）、直接调 Python 函数（Triton 的 `kernel[grid](…)`）、import 外部库的包（`from flashinfer import …`）。只有 C++ / CUDA 写的，或要带 schema 进编译图的，才需要注册；调库的函数用 `direct_register_custom_op` 登记成不透明节点，`torch.library.triton_op` 登记的 Triton kernel 对编译器可见。
-本篇常见误区：「手写 kernel 总是更快」（开编译时挡住融合）；「三条路线只能选一条」；「Python 要调 kernel 先得注册」（Triton kernel 直接启动）；「调外部库就不用交东西」（要交封装、版本钉和能力声明）。
+原文第四章第 3 节的判断图与小结的落地顺序。CUDA C++、CUTLASS、CuTe DSL、Triton、Helion 等几种写法各由人决定多少、锁定什么，见《Kernel DSL 的版图》。补融合 kernel 有两种接法：开编译时用融合 pass 换进图，不开编译时在模型代码里直接调。小算子开编译时先交给编译器，即使库里有它的 kernel 也一样：AITER 和 Oink 都有 RMSNorm，但 vLLM 开编译时把 `custom_ops` 设成 `none`、候选表设成 `["native"]`。融合也在从编译器挪进模型代码（第四章第 2 节）。
+本篇常见误区：「手写 kernel 总是更快」（开编译时挡住融合）；「三条路线只能选一条」；「调外部库就不用交东西」（要交封装、版本钉和能力声明）。
 </aside>
 
 ---
 
 ## 02 · 无状态小算子——RMSNorm、激活与 RoPE
 
-**写一个算子要交六样，kernel 只是「实现」里的一步**
+**什么都不绑，耗时由搬多少字节决定**
 
-| 要交的 | RMSNorm 交的是什么 |
-|---|---|
-| 契约 | 公式，加按数据类型的容忍度 |
-| 实现 | 原语写的参考实现，加 CUDA kernel |
-| 选择 | `CustomOp` 的 `forward_*` 方法 |
-| 与编译器的接口 | schema 和 Fake 实现 |
-| 测试 | 与参考实现比对，加 `opcheck` |
-| 交付 | `.so` 和 wheel |
+![RMSNorm 在 4 × 4096 输入上的数据：每行一个缩放系数，weight 各行共用](/img/in-post/stateless-operators-rmsnorm-activation-and-rope-row-shapes.svg){: style="max-height: 380px"}
 
 <aside class="notes" markdown="1">
-原文 /stateless-operators-rmsnorm-activation-and-rope.html。RMSNorm、激活、RoPE 什么都不绑，「用哪个实现」哪个时间点定都行；每个元素只做几次运算，耗时由搬多少字节决定，能不能和前后融合比单个 kernel 快不快重要。例子是 Llama 解码层的 `self.input_layernorm(hidden_states)`。
+原文 /stateless-operators-rmsnorm-activation-and-rope.html，图在第二章第 1 节。RMSNorm、激活、RoPE 什么都不绑，「用哪个实现」哪个时间点定都行；每个元素只做几次运算，耗时由搬多少字节决定，能不能和前后融合比单个 kernel 快不快重要。例子是 Llama 解码层的 `self.input_layernorm(hidden_states)`，decode 这一步是 4 行。
 算什么（第二章第 2 节）：x = [1, 2, 3, 4]，平方均值 7.5；weight = [1, 0.5, 1.7, 1]；参考实现的四个输出是 0.365234375、0.365234375、1.859375、1.4609375。这组数《带反向的算子》沿用。
-最小实现（第三章）：七行原语，平方和在 fp32 里累加（bf16 只有 8 位有效位，逐个累加 4096 个 1 加到 256 就不再增长）；它就是 vLLM 里 `ir.ops.rms_norm` 的参考实现，是语义、兜底、融合的原料，也是后面每一种实现对拍的基准。
-缺一样会在什么时候暴露（第十章第 2 节）：没有参考实现，加实现时只能和老 kernel 对拍；选择写进实现，换平台时每个模型文件都要改；绕过编译器接口，开编译或 CUDA Graph 时报错；交付绑死版本，升 PyTorch 时要重编。
+激活与 RoPE（第三章）：SwiGLU 一半当门、乘到另一半上；RoPE 按位置把 query 和 key 两两旋转，多一张构造时算好的 cos/sin 表。
+最小实现（第四章）：七行原语，平方和在 fp32 里累加（bf16 只有 8 位有效位）；它就是 vLLM 里 `ir.ops.rms_norm` 的参考实现，是语义、兜底、融合的原料，也是后面每一种实现对拍的基准。
 </aside>
 
 <!-- v -->
@@ -193,8 +160,8 @@ vLLM 的默认取值在 `vllm/ir/tolerances.py`：fp32 是 1e-5、1.3e-6；fp16 
 | `oink`、`aiter` | 调外部库 | 不融合 | Blackwell 装了 Oink 插件；ROCm 打开 AITER |
 
 <aside class="notes" markdown="1">
-原文第四章。前两行是同一份原语代码，差别只在部署时开不开编译。`vllm_c` 不算外部库：kernel 在 vLLM 自己的 `csrc/` 里。`native`、`vllm_c`、`oink`、`aiter` 登记在同一个算子名 `rms_norm` 下，每个平台一份有序的名单（优先级表），调用时从前往后取第一个能用的。两个外部库交的东西和 `vllm_c` 一样少：一个转调的 Python 函数，加一条能力声明。AITER 的 kernel 只收稠密的二维输入，所以先判断「摊平是不是免费的」。
-同一类的激活与 RoPE（第九章）：`SiluAndMul` 的 `forward_cuda` 直接调 `_C.silu_and_mul`；`SwigluStepAndMul` 直接启动 Triton kernel、不注册；`GeluAndMulSparse` 经 vLLM IR，CUDA 上优先级表 `["triton", "native"]`；RoPE 多一张构造时算好的 cos/sin 表（由配置算出、不进 checkpoint，不算绑状态），融合由 `QKNormRoPEFusionPass`、`RopeKVCacheFusionPass` 换进图。换一个同类的算子：公式和 kernel 换掉，算对的定义、开不开编译的那笔账、接法都不变。
+原文第五章。前两行是同一份原语代码，差别只在部署时开不开编译。`vllm_c` 不算外部库：kernel 在 vLLM 自己的 `csrc/` 里。`native`、`vllm_c`、`oink`、`aiter` 登记在同一个算子名 `rms_norm` 下，每个平台一份有序的名单（候选表），调用时从前往后取第一个能用的。两个外部库交的东西和 `vllm_c` 一样少：一个转调的 Python 函数，加一条能力声明。AITER 的 kernel 只收稠密的二维输入，所以先判断「摊平是不是免费的」。
+同一类的激活与 RoPE（第五章第 6、7 节）：`SiluAndMul` 的 `forward_cuda` 直接调 `_C.silu_and_mul`；`SwigluStepAndMul` 直接启动 Triton kernel、不注册；`GeluAndMulSparse` 经 vLLM IR，CUDA 上候选表 `["triton", "native"]`；RoPE 多一张构造时算好的 cos/sin 表（由配置算出、不进 checkpoint，不算绑状态），融合由 `QKNormRoPEFusionPass`、`RopeKVCacheFusionPass` 换进图。换一个同类的算子：公式和 kernel 换掉，算对的定义、开不开编译的那笔账、接法都不变。
 </aside>
 
 <!-- v -->
@@ -206,14 +173,71 @@ vLLM 的默认取值在 `vllm/ir/tolerances.py`：fp32 是 1e-5、1.3e-6；fp16 
 **开编译默认融成 1 个 kernel、7 B；手写挡住融合是 2 个、11 B**
 
 <aside class="notes" markdown="1">
-原文第五章第 1、2 节。不开编译时手写 kernel 单点快：`rms_norm` 的 `native` 是 8 个 kernel、每元素 36 字节，`vllm_c` 是 1 个、4 字节，所以默认名单是 `["vllm_c", "native"]`。
-图里四种配置：① 不开编译，两个手写 kernel，11 B；② 开编译默认，`custom_ops` 为 `none`、优先级表 `["native"]`，Inductor 生成一个 kernel，7 B；③ 开编译但把 `vllm_c` 排第一、又没有融合 kernel，回到 11 B、两次启动；④ 融合 pass 匹配成功，一个手写的融合 kernel，7 B。按 3.35 TB/s 估算：decode 64 个请求 0.86 µs 对 0.55 µs；prefill 8192 token 110 µs 对 70 µs，不是实测。
-例外（第五章第 3 节）：块量化 FP8 模型在 H100 上自动打开 `quant_fp8`，`RMSNormQuantFusionPass` 随之把融合补回来。融合也在从编译器挪进模型代码（第五章第 4 节）：`LlamaMLP.forward` 用 `maybe_fused_act_quant` 直接调融合 kernel，代价是每个模型、每种硬件各写一份。
+原文第六章第 1、2 节。不开编译时手写 kernel 单点快：`rms_norm` 的 `native` 是 8 个 kernel、每元素 36 字节，`vllm_c` 是 1 个、4 字节，所以默认名单是 `["vllm_c", "native"]`。
+图里四种配置：① 不开编译，两个手写 kernel，11 B；② 开编译默认，`custom_ops` 为 `none`、候选表 `["native"]`，Inductor 生成一个 kernel，7 B；③ 开编译但把 `vllm_c` 排第一、又没有融合 kernel，回到 11 B、两次启动；④ 融合 pass 匹配成功，一个手写的融合 kernel，7 B。按 3.35 TB/s 估算：decode 64 个请求 0.86 µs 对 0.55 µs；prefill 8192 token 110 µs 对 70 µs，不是实测。
+例外（第六章第 3 节）：块量化 FP8 模型在 H100 上自动打开 `quant_fp8`，`RMSNormQuantFusionPass` 随之把融合补回来。融合也在从编译器挪进模型代码（《算子的实现路线》第四章第 2 节）：`LlamaMLP.forward` 用 `maybe_fused_act_quant` 直接调融合 kernel，代价是每个模型、每种硬件各写一份。
+本篇常见误区：「两个实现不逐位相同就有一个错了」；「融合成一个 kernel 必须手写」；「放宽容忍度让测试通过」。
+</aside>
+
+---
+
+## 03 · 算子接入——把 kernel 接进 PyTorch 和 vLLM
+
+**写一个算子要交六样，kernel 只是「实现」里的一步**
+
+| 要交的 | RMSNorm 交的是什么 |
+|---|---|
+| 契约 | 公式，加按数据类型的容忍度 |
+| 实现 | 原语写的参考实现，加 CUDA kernel |
+| 选择 | `CustomOp` 的 `forward_*` 方法 |
+| 与编译器的接口 | schema 和 Fake 实现 |
+| 测试 | 与参考实现比对，加 `opcheck` |
+| 交付 | `.so` 和 wheel |
+
+<aside class="notes" markdown="1">
+原文 /operator-integration-pytorch-and-vllm.html，第三章第 1 节。全篇用 `SiluAndMul` 走一遍注册、接进 vLLM、测试、交付，这些步骤后面每一类算子都要做。
+缺一样会在什么时候暴露（第八章第 2 节）：没有参考实现，加实现时只能和老 kernel 对拍；选择写进实现，部署者配不了也看不到；选择写进模型代码，换平台时每个模型文件都要改；绕过编译器接口，开编译或 CUDA Graph 时报错；交付绑死版本，升 PyTorch 时要重编。
 </aside>
 
 <!-- v -->
 
-### 接进引擎：CustomOp 一个平台一个方法，构造时选一次
+### Python 调到一个 kernel：三种入口
+
+| 入口 | 例子 | 要不要注册 |
+|---|---|---|
+| 注册成 PyTorch 算子 | `torch.ops._C.silu_and_mul` | C++ / CUDA 写的必须注册 |
+| 直接调 Python 函数 | Triton 的 `kernel[grid](…)` | 不用，除非要带 schema 进编译图 |
+| import 外部库的包 | `from flashinfer import …` | 不用；要进编译图时登记成不透明节点 |
+
+<aside class="notes" markdown="1">
+原文第二章；三种入口在编译图里的样子在第三章第 6 节。调库的函数用 `direct_register_custom_op` 登记成不透明节点，`torch.library.triton_op` 登记的 Triton kernel 对编译器可见。
+常见误区：「Python 要调 kernel 先得注册」——Triton kernel 直接启动。
+</aside>
+
+<!-- v -->
+
+### 注册之后：Dispatcher 按设备找到函数
+
+![一次 silu_and_mul 调用怎样在 Dispatcher 的表里查到 C++ 函数](/img/in-post/operator-integration-pytorch-and-vllm-dispatch-row.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第三章第 3 节。每个算子一行，每个 DispatchKey 一列，一格最多放一个函数。同一块 GPU 上的多个实现没处放，所以还要在上面再加一层选择。
+PyTorch 算子的其余几样（第三章、第七章）：schema 写明类型，`!` 标出会被改写的参数，调用者分配输出；Fake 实现让编译器只推形状；交付是 `_C_stable_libtorch` 扩展，stable ABI 让 `.so` 不随 PyTorch 版本重编。
+</aside>
+
+<!-- v -->
+
+### CustomOp：两张登记表，一个存在层上的方法
+
+![op_registry、op_registry_oot 与一个 SiluAndMul 实例里的 _forward_method](/img/in-post/operator-integration-pytorch-and-vllm-customop-tables.svg){: style="max-height: 430px"}
+
+<aside class="notes" markdown="1">
+原文第四章第 2 节。`op_registry` 是注册名到类，部署者的 `custom_ops` 按这个名字开关；`op_registry_oot` 是类名到替换类，仓库外的硬件插件用 `register_oot` 填；`_forward_method` 是每个层实例自己的字段，Llama 3 8B 有 32 份。
+</aside>
+
+<!-- v -->
+
+### CustomOp：构造时选一个方法存起来
 
 | H100 上的配置 | `custom_ops` | `SiluAndMul` 选中的方法 |
 |---|---|---|
@@ -223,20 +247,30 @@ vLLM 的默认取值在 `vllm/ir/tolerances.py`：fp32 是 1e-5、1.3e-6；fp16 
 
 H100 上 SiluAndMul 在三种配置下选中的方法
 
-- 下面一层是 PyTorch 的规矩：schema、按 DispatchKey 挂实现、Fake 实现、`opcheck`、`.so`
-- 测试三类：和参考实现比数值，断言选择与能力声明，`opcheck`
+<aside class="notes" markdown="1">
+原文第四章第 2 节、第五章。构造时 `dispatch_forward` 先看 `custom_ops` 启不启用这个算子，再按平台选一个 `forward_*` 存进 `self._forward_method`，之后每次前向直接调它。开编译时打底是 `none`，把原语留给 Inductor；不开编译是 `all`。v0.35.0 的 `vllm/` 下有 46 个 `CustomOp` 子类。
+vLLM IR（第四章第 4 节）：v0.35.0 里 RMSNorm 的一次调用穿过三层：`CustomOp` 选方法，IR 选实现，Dispatcher 选设备上的 kernel。上游 PR #63371 标为弃用（「Do not port new ops to vLLM IR」），新算子照 `SiluAndMul` 的写法。
+</aside>
+
+<!-- v -->
+
+### 测试：每类检查挡一种错
+
+- **和参考实现比数值**：挡算错
+- **断言选中的是谁**：挡转发写错、能力声明写错
+- **`opcheck`**：挡编译期推出的元数据和真实输出不一致
+
+先断言选中的是谁，再比数值：否则测的可能是另一个实现
 
 <aside class="notes" markdown="1">
-原文第七章第 1、2 节。构造时 `dispatch_forward` 先看 `custom_ops` 启不启用这个算子，再按平台选一个 `forward_*` 存进 `self._forward_method`，之后每次前向直接调它。ROCm 默认用 `forward_cuda`，CPU、XPU、TPU、外部平台默认用 `forward_native`；外部平台用 `register_oot` 整类替换。v0.35.0 的 `vllm/` 下有 46 个 `CustomOp` 子类。这看着像 Dispatcher 的活，但依据是平台和配置定的策略：Dispatcher 的表一个 DispatchKey 只挂一个实现，同一块 GPU 上的多个实现没处放（第七章第 1、3 节；「一个键只挂一个实现」在第六章第 3 节）。
-PyTorch 算子的五个部分（第六章、第八章第 1 节）：schema `rms_norm(Tensor! result, Tensor input, Tensor? weight, float epsilon) -> ()`，`!` 标出会被改写的参数，调用者分配输出；CUDA 实现在 `csrc/layernorm_kernels.cu`；Fake 实现自动生成；交付是 `_C_stable_libtorch` 扩展，stable ABI 让 `.so` 不随 PyTorch 版本重编。`opcheck` 四项：`test_schema`、`test_autograd_registration`、`test_faketensor`、`test_aot_dispatch_dynamic`。
-vLLM IR（第七章第 4、5 节）：v0.35.0 里 RMSNorm 的一次调用穿过三层：`CustomOp` 选方法，IR 选实现，Dispatcher 选设备上的 kernel。上游 PR #63371 标为弃用（「Do not port new ops to vLLM IR」）；留下的两条做法：一份原语参考实现当基准；实现自己声明能力，选择的一方按顺序取第一个能用的。新算子照 `SiluAndMul` 的写法。
-测试（第八章）：`test_impls` 在 H100 上 180 组；数值比对挡算错，对选择的断言挡转发和能力声明的错，`opcheck` 挡编译期推出的元数据与真实输出不一致。
-本篇常见误区：「算子 = kernel」；「DispatchKey 能选出最快的实现」；「两个实现不逐位相同就有一个错了」；「融合成一个 kernel 必须手写」；「放宽容忍度让测试通过」。
+原文第六章。`test_impls` 在 H100 上 180 组。`opcheck` 四项：`test_schema`、`test_autograd_registration`、`test_faketensor`、`test_aot_dispatch_dynamic`。
+别的算子多交什么（第八章第 1 节）：绑权重布局的多交重排，绑 KV cache 的多交布局、写入与每步元数据，每步才选的多交「这个输入我接不接」，训练算子多交反向、保存的张量和可重放。
+本篇常见误区：「算子 = kernel」；「DispatchKey 能选出最快的实现」。
 </aside>
 
 ---
 
-## 03 · 低比特线性层
+## 04 · 低比特线性层
 
 **选了 kernel 就定了权重布局，所以只能在加载时选一次**
 
@@ -334,14 +368,14 @@ Humming（第四章第 10 节）：PyPI 包 `humming-kernels`（v0.35.0 的 CUDA
 
 <aside class="notes" markdown="1">
 原文第七章、第八章；选不到时与开关在第六章第 5、6 节。全部候选被拒时，这些理由就是部署者看到的错误信息：mixed precision、int8、FP8 的表没有兜底，构造模型时抛 `ValueError`，每个候选一条理由；NVFP4、MXFP4、MXFP8、MXFP6 退到模拟实现（NVFP4 打告警）。W4A16 不兜底是有意的：解量化再乘要读 4 倍的权重字节。部署者能动的开关 `VLLM_DISABLED_KERNELS`、`--linear-backend` 只能删，不能排。
-测试：重排和 Python 参考逐元素相等；矩阵乘和「激活 × 解量化后的权重」比（`test_marlin_gemm` 平均相对误差小于 0.04，`test_triton_w4a16` rtol、atol 0.01）；选择断言期望的类名。选中了谁在 DEBUG 日志里每种 kernel 一行，逐层读 `quant_method.kernel`（FP8 是 `quant_method.fp8_linear`）。
+测试：重排和 Python 参考逐元素相等；矩阵乘和「激活 × 解量化后的权重」比（`test_marlin_gemm` 平均相对误差小于 0.04，`test_triton_w4a16` rtol、atol 0.01）；选择断言期望的类名。选中了谁看默认日志里的汇总表 `Backends selected for …`；跳过的候选为什么被跳过不记日志；逐层读 `quant_method.kernel`（FP8 是 `quant_method.fp8_linear`）。
 落地顺序：先定布局 → PyTorch 写重排和解量化再乘的参考前向，在 CPU 上和 `F.linear` 对上 → 写 kernel 和 GPU 上的重排 → 包装类 → 登记、定位置、补选择测试 → 在真实 checkpoint 上读层对象确认。
 本篇常见误区：「候选都做不了会退到一个慢实现」；「权重读错布局会报错」；「`VLLM_DISABLED_KERNELS` 能调顺序」；「运行中可以按 batch 换 kernel」。
 </aside>
 
 ---
 
-## 04 · LoRA：按请求挂不同 adapter 的线性层
+## 05 · LoRA：按请求挂不同 adapter 的线性层
 
 **基座整批共用，A、B 每行不同：难在取权重，不在算力**
 
@@ -395,9 +429,9 @@ rank 不同的 adapter 补 0 到 `max_lora_rank`：补的 0 不改变结果，�
 | 合并进基座 $$W' = W + sAB$$ | 0 次 | 只服务一个 adapter | 多 adapter |
 
 <aside class="notes" markdown="1">
-原文第六章第 1 节；实现在第四、五章。原文判断表另有两行：SGLang 的 `csgmv`（排序后按组、组再切定长段，按真实 rank 屏蔽补 0 的列，省计算不省显存）和 S-LoRA 的统一分页。SGMV（Segmented Gather Matrix-Vector Multiplication）、BGMV（Batched Gather Matrix-Vector Multiplication）来自 Punica（arXiv 2310.18547）：SGMV 一段交给一组线程、段内共享一片权重；BGMV 每行独立去取。FlashInfer v0.7.6.post1 没有 SGMV kernel，`SegmentGEMMWrapper` 用 CUTLASS 的 grouped GEMM 做严格的按连续段矩阵乘。训练侧（第五章第 3 节）一个任务只训一个 adapter，没有槽位和编号表，重点换成反向（算 dA 要存整个 x）、按基座的张量并行切法摆 A、B、用 TE 的 op fuser 融合。`PunicaWrapperCPU` 是 prefill 走 `sgmv_*`、decode 走 `bgmv_*`。
+原文第六章第 1 节；实现在第四、五章。原文判断表另有两行：SGLang 的 `csgmv`（排序后按组、组再切定长段，按真实 rank 屏蔽补 0 的列，省计算不省显存）和 S-LoRA 的统一分页。SGMV（Segmented Gather Matrix-Vector Multiplication）、BGMV（Batched Gather Matrix-Vector Multiplication）来自 Punica（arXiv 2310.18547）：SGMV 一段交给一组线程、段内共享一片权重；BGMV 每行独立去取。FlashInfer v0.7.6.post1 没有 SGMV kernel，`SegmentGEMMWrapper` 用 CUTLASS 的 grouped GEMM 做严格的按连续段矩阵乘。训练侧在《带反向的算子》第七章第 6 节：一个任务只训一个 adapter，没有槽位和编号表，重点换成反向（算 dA 要存整个 x）；按基座的张量并行切法摆 A、B、用 TE 的 op fuser 融合在那篇附录第 7 节。`PunicaWrapperCPU` 是 prefill 走 `sgmv_*`、decode 走 `bgmv_*`。
 CUDA、ROCm 上 vLLM 用两个 Triton kernel：稳定排序得到按槽位排好的行号表，grid 第三维遍历组，每个线程块按行号从原矩阵取行，`x` 不搬动；prefill、decode 一套 kernel，只在分块上区分（M < 128 时 `split_k` 64）。shrink 沿 `in` 做 split-K、原子加进 float32 缓冲区，expand 沿 `out` 分块加回基座输出，两步之间要等 shrink 全部加完，所以分成两次启动。XPU 用外部包的 BGMV，整批一个 adapter 且 token 数 × rank ≥ 8192 时改用两次 dense GEMM。合并进基座是部署时的选择，vLLM 的 LoRA 层不动基座权重。
-MoE 层上的 LoRA（第四章第 7 节）：槽位多一维专家，增量插在专家实现内部，专家类混入 `LoRAExpertsMixin` 才能和 LoRA 一起用。
+MoE 层上的 LoRA（第四章第 7 节，完整的一节在《MoE 层（下）》第七章第 6 节）：槽位多一维专家，增量插在专家实现内部，专家类混入 `LoRAExpertsMixin` 才能和 LoRA 一起用。
 </aside>
 
 <!-- v -->
@@ -419,16 +453,16 @@ CUDA Graph 与编译（第七章第 5 节）：按 0 和 `max_loras + 1` 两档�
 
 ---
 
-## 05 · attention 后端与 KV cache
+## 06 · attention 后端与 KV cache（上）：怎样排、写、读
 
 **布局、写入、读取、元数据两两有约定，要换一起换**
 
 ![同一块 KV cache 在各后端下的显存排列（2 个 KV head、每块 4 个 token 的小例子）](/img/in-post/attention-backends-and-kv-cache-operators-layouts.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文上篇 /attention-backends-layout-write-and-read.html、下篇 /attention-backends-selection-and-integration.html，图在上篇第六章第 8 节。`self.attn(q, k, v)` 接到的只有本步新 token 的那几行，背后两个动作：先把本步的 K、V 写进 KV cache，再读出全部历史来算。vLLM 把「写 KV、读 KV、算 attention」这一组实现叫 attention 后端；v0.35.0 的 `AttentionBackendEnum` 里有 54 个名字。
+原文 /attention-backends-layout-write-and-read.html，图在第六章第 8 节。`self.attn(q, k, v)` 接到的只有本步新 token 的那几行，背后两个动作：先把本步的 K、V 写进 KV cache，再读出全部历史来算。vLLM 把「写 KV、读 KV、算 attention」这一组实现叫 attention 后端；v0.35.0 的 `AttentionBackendEnum` 里有 54 个名字。
 四样东西：一块形状约定好的显存、按 `slot_mapping` 写的函数、按 `block_table` 读并计算的 kernel、每步的元数据。把 `FLASH_ATTN` 的读取 kernel 单独换成 `ROCM_ATTN` 的，它会按「K 一个平面、V 一个平面」去读一块「K、V 拼在一起」的显存，读到的全是错的。
-统一约定（上篇第四章）：所有层的 KV cache 是一块一维字节缓冲区，每层拿到逻辑形状 `[B, H, N, C]` 的视图，物理布局六种之一、全模型统一。Llama 3 8B：H = 8，N = 64，C 是 K 接 V 共 512 字节，一个块在一层里占 256 KiB。后端通过 `customize_spec`、`supported_kv_cache_layouts`、`get_supported_kernel_block_sizes` 提要求。
+统一约定（第四章）：所有层的 KV cache 是一块一维字节缓冲区，每层拿到逻辑形状 `[B, H, N, C]` 的视图，物理布局六种之一、全模型统一。Llama 3 8B：H = 8，N = 64，C 是 K 接 V 共 512 字节，一个块在一层里占 256 KiB。后端通过 `customize_spec`、`supported_kv_cache_layouts`、`get_supported_kernel_block_sizes` 提要求。
 </aside>
 
 <!-- v -->
@@ -440,10 +474,10 @@ CUDA Graph 与编译（第七章第 5 节）：按 0 和 `max_loras + 1` 两档�
 **slot 号 = 块号 × `block_size` + 块内偏移**
 
 <aside class="notes" markdown="1">
-上篇第二章第 4、5 节。和 LoRA 一节是同一批：R0 prefill 3 个 token，R1 到 R4 各 decode 1 个；model runner 把 decode 的排在前面。R1 的位置 6：6 // 4 = 1，查 R1 行第 1 列得块 1，偏移 2，slot = 6；R3 的位置 4 落进新块 6，slot = 24。写的是本步的几个 token，按 token 给地址；读的是一个请求的全部历史，按块给地址。块 0 留作空块。v0.35.0 的 `block_size` 默认 64。
+原文第二章第 4、5 节。和 LoRA 一节是同一批：R0 prefill 3 个 token，R1 到 R4 各 decode 1 个；model runner 把 decode 的排在前面。R1 的位置 6：6 // 4 = 1，查 R1 行第 1 列得块 1，偏移 2，slot = 6；R3 的位置 4 落进新块 6，slot = 24。写的是本步的几个 token，按 token 给地址；读的是一个请求的全部历史，按块给地址。块 0 留作空块。v0.35.0 的 `block_size` 默认 64。
 每步的公共元数据（`CommonAttentionMetadata`）：`query_start_loc`（前缀和）、`seq_lens`、`block_table_tensor`、`slot_mapping`、`max_query_len`、`max_seq_len`；由 model runner 每步填好，再交给各后端加工。
-最小 Triton kernel（上篇第五章）抓的难点是「读」：CPU 版先把几块拷成连续历史再算，GPU 版不拷，一个 program 负责（请求，query head），在 kernel 里查 `block_table` 得物理块号、一页一页直接读 K、V；看不到全部分数就没法算 softmax，所以边读边维护 m、l、acc 三个量（online softmax）。GQA 按 `h // GROUP` 读 KV head，不复制；最后一页里超出 `seq_len` 的位置分数设成 −∞。
-滑动窗口与 prefix caching（上篇第八章）：滑动窗口层和全注意力层分在不同的 KV cache 组，每组一张块表、一份 `slot_mapping`；窗口外的块在块表里换成 0 号块，kernel 必须按窗口算。prefix caching 按整块命中、最后一个 token 一定重算，命中的 token 不进本步的 query，块表前几列和别的请求共用。
+最小 Triton kernel（第五章）抓的难点是「读」：CPU 版先把几块拷成连续历史再算，GPU 版不拷，一个 program 负责（请求，query head），在 kernel 里查 `block_table` 得物理块号、一页一页直接读 K、V；看不到全部分数就没法算 softmax，所以边读边维护 m、l、acc 三个量（online softmax）。GQA 按 `h // GROUP` 读 KV head，不复制；最后一页里超出 `seq_len` 的位置分数设成 −∞。
+滑动窗口与 prefix caching（第八章）：滑动窗口层和全注意力层分在不同的 KV cache 组，每组一张块表、一份 `slot_mapping`；窗口外的块在块表里换成 0 号块，kernel 必须按窗口算。prefix caching 按整块命中、最后一个 token 一定重算，命中的 token 不进本步的 query，块表前几列和别的请求共用。
 </aside>
 
 <!-- v -->
@@ -453,7 +487,7 @@ CUDA Graph 与编译（第七章第 5 节）：按 0 和 `max_loras + 1` 两档�
 ![一步 attention 的元数据在内存里是哪几个数组](/img/in-post/attention-backends-and-kv-cache-operators-metadata.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-上篇第二章第 5 节，那里有一张图，以 R1 为例画出写到哪、从哪读。写只用 `slot_mapping`；读用另外三个：`query_start_loc` 找到自己的 q，`seq_lens` 说读几个，`block_table` 说去哪几块读。第五章还有一个动画，看 Triton kernel 怎样逐页读、边读边更新 softmax。
+原文第二章第 5 节，那里有一张图，以 R1 为例画出写到哪、从哪读。写只用 `slot_mapping`；读用另外三个：`query_start_loc` 找到自己的 q，`seq_lens` 说读几个，`block_table` 说去哪几块读。第五章还有一个动画，看 Triton kernel 怎样逐页读、边读边更新 softmax。
 </aside>
 
 <!-- v -->
@@ -474,21 +508,23 @@ CUDA Graph 与编译（第七章第 5 节）：按 0 和 `max_loras + 1` 两档�
 - 读 FP8 KV 两种做法：读入时乘 scale 反量化，或把 Q 也量化、scale 并进分数；NVFP4 KV 只有 `FLASHINFER`
 
 <aside class="notes" markdown="1">
-上篇第六章第 1 到 7 节。另有 `FLEX_ATTENTION`（把整个 KV cache 当一条长序列，用 `BlockMask` 表达分页，写入同 `FLASH_ATTN`）和 `CPU_ATTN`（每个 head 里 K 一段、V 一段，写入读取都是 C++）。`TRITON_ATTN` 不依赖任何 C++ 扩展，数据类型支持最全，怀疑默认后端算错时换它对照。
-FP8 与 NVFP4 KV cache（上篇第七章）：按张量的 `k_scale`、`v_scale` 是静态的，没有就取 1.0，数值小的层误差会大很多；按 KV head 的只有 `FLASH_ATTN` 支持，按 token 按 head 的只有 `TRITON_ATTN`（写入时现算）。读入时反量化：`TRITON_MLA`、Q 不是 FP8 时的 `TRITON_ATTN`；Q 也量化成 FP8、把 scale 并进分数和输出：`FLASH_ATTN`、CUDA 上的 `TRITON_ATTN`、`FLASHMLA`、`FLASHINFER_MLA`，以及 Q 是 FP8 时的 `FLASHINFER`。
+原文第六章第 1 到 7 节。另有 `FLEX_ATTENTION`（把整个 KV cache 当一条长序列，用 `BlockMask` 表达分页，写入同 `FLASH_ATTN`）和 `CPU_ATTN`（每个 head 里 K 一段、V 一段，写入读取都是 C++）。`TRITON_ATTN` 不依赖任何 C++ 扩展，数据类型支持最全，怀疑默认后端算错时换它对照。
+FP8 与 NVFP4 KV cache（第七章）：按张量的 `k_scale`、`v_scale` 是静态的，没有就取 1.0，数值小的层误差会大很多；按 KV head 的只有 `FLASH_ATTN` 支持，按 token 按 head 的只有 `TRITON_ATTN`（写入时现算）。读入时反量化：`TRITON_MLA`、Q 不是 FP8 时的 `TRITON_ATTN`；Q 也量化成 FP8、把 scale 并进分数和输出：`FLASH_ATTN`、CUDA 上的 `TRITON_ATTN`、`FLASHMLA`、`FLASHINFER_MLA`，以及 Q 是 FP8 时的 `FLASHINFER`。
 </aside>
 
-<!-- v -->
+---
 
-### 怎么选：全部检查，取最靠前的
+## 07 · attention 后端与 KV cache（下）：怎样选、怎样接
 
 ![同一个模型在几种 GPU 上选到哪个后端](/img/in-post/attention-backends-and-kv-cache-operators-selection.svg){: style="max-height: 380px"}
 
-**一个都不合格，或指定的不合格，都是 `ValueError`，没有兜底**
+**每个后端都检查一遍，取合格里最靠前的**
+
+- 一个都不合格，或指定的不合格，都是 `ValueError`，没有兜底
 
 <aside class="notes" markdown="1">
-下篇第二章。层构造时，平台给优先级表，每个后端的 `validate_configuration` 说行不行。全部检查而不是遇到第一个合格的就停，是为了报错和日志里能列出每一个被拒的后端和原因；导入失败也算一条不合格的原因。激活是 float32、head 又只有 16 维时，前三个都出局，落到 `FLEX_ATTENTION`（测试里的 `test_fp32_fallback`）。
-B200 上表的第一项是 `FLASHINFER`；MLA 模型在 9.x 上是 `FLASH_ATTN_MLA`，10.x 上是 `FLASHINFER_MLA`；AMD 上是 `ROCM_ATTN`；CPU 上是 `CPU_ATTN`。优先级的依据（下篇第二章第 8 节）：源码里能找到的多是「某后端在某代硬件上不合格」，如 T4 上 `FLASH_ATTN` 要 8.0 起、`FLASHINFER` 因已知问题把下限提到 8.0，于是落到 `TRITON_ATTN`；「两个都合格时为什么这个在前」写明理由的只有 Blackwell 的因果 attention、`TOKENSPEED_MLA` 和稀疏 MLA 三处，H100 上 `FLASH_ATTN` 和 `FLASHINFER` 谁快只能自己测。手动指定用 `--attention-backend`。
+原文 /attention-backends-selection-and-integration.html，第二章。层构造时，平台给优先级表，每个后端的 `validate_configuration` 说行不行。全部检查而不是遇到第一个合格的就停，是为了报错和日志里能列出每一个被拒的后端和原因；导入失败也算一条不合格的原因。激活是 float32、head 又只有 16 维时，前三个都出局，落到 `FLEX_ATTENTION`（测试里的 `test_fp32_fallback`）。
+B200 上表的第一项是 `FLASHINFER`；MLA 模型在 9.x 上是 `FLASH_ATTN_MLA`，10.x 上是 `FLASHINFER_MLA`；AMD 上是 `ROCM_ATTN`；CPU 上是 `CPU_ATTN`。优先级的依据（第二章第 8 节）：源码里能找到的多是「某后端在某代硬件上不合格」，如 T4 上 `FLASH_ATTN` 要 8.0 起、`FLASHINFER` 因已知问题把下限提到 8.0，于是落到 `TRITON_ATTN`；「两个都合格时为什么这个在前」写明理由的只有 Blackwell 的因果 attention、`TOKENSPEED_MLA` 和稀疏 MLA 三处，H100 上 `FLASH_ATTN` 和 `FLASHINFER` 谁快只能自己测。手动指定用 `--attention-backend`。选中了谁看默认日志里的汇总表，被拒的后端和原因在 debug 日志里（第七章第 4 节）。
 </aside>
 
 <!-- v -->
@@ -507,47 +543,27 @@ B200 上表的第一项是 `FLASHINFER`；MLA 模型在 9.x 上是 `FLASH_ATTN_M
 - 测试：分页 KV cache（块号打乱）上的输出，和连续历史上的参考实现比
 
 <aside class="notes" markdown="1">
-下篇第三到七章。`AttentionBackend` 必须实现 `get_name()`（必须是 `AttentionBackendEnum` 的成员名）、`get_impl_cls()`、`get_builder_cls()`。Llama 3 8B 的 32 层是一组，共用一个 builder；`Attention` 层用两个自定义算子和一个假依赖保证先写后读。
-时间线（下篇第四章第 1 节）：构造模型时每层 `get_attn_backend` → worker 上报 spec 和接受的布局 → EngineCore 定物理布局和块数 → 建 builder、分配缓冲区并绑定视图 → 录 CUDA Graph；每步：调度、算 slot、填公共元数据、每组一次 `builder.build`、每层先写后读。后端类的类方法不能依赖实例或 KV cache 已经存在。
-CUDA Graph（下篇第五章）：每步变化的张量只能原地改写；补齐的行不能影响结果；看数据才能定的事放进 `build`。`FLASH_ATTN`（第 3、4 版）和 `TRITON_ATTN` 是 `ALWAYS`，`CPU_ATTN` 是 `NEVER`。
+原文第三到七章。`AttentionBackend` 必须实现 `get_name()`（必须是 `AttentionBackendEnum` 的成员名）、`get_impl_cls()`、`get_builder_cls()`。Llama 3 8B 的 32 层是一组，共用一个 builder；`Attention` 层用两个自定义算子和一个假依赖保证先写后读。
+时间线（第四章第 1 节）：构造模型时每层 `get_attn_backend` → worker 上报 spec 和接受的布局 → EngineCore 定物理布局和块数 → 建 builder、分配缓冲区并绑定视图 → 录 CUDA Graph；每步：调度、算 slot、填公共元数据、每组一次 `builder.build`、每层先写后读。后端类的类方法不能依赖实例或 KV cache 已经存在。
+CUDA Graph（第五章）：每步变化的张量只能原地改写；补齐的行不能影响结果；看数据才能定的事放进 `build`。`FLASH_ATTN`（第 3、4 版）和 `TRITON_ATTN` 是 `ALWAYS`，`CPU_ATTN` 是 `NEVER`。
 测试：参考结果在连续的 K、V 上用 `flex_attention` 加因果掩码算出；默认 `atol=1e-2`、`rtol=1e-2`，FP8 KV cache 放宽到 atol 不小于 6e-2、rtol 不小于 1e-1。
 落地顺序：先定 KV 的排法（能沿用「K、V 拼在最后一维」就沿用）→ `do_kv_cache_update` → 读取 kernel 与 `forward`，先纯 decode 再 prefill 和混合 batch → builder，`_cudagraph_support` 先设 `NEVER` → 声明与登记，用 `--attention-backend` 指定着跑通 → 逐级提高 CUDA Graph 级别 → 最后进优先级表、加量化。
-例子（下篇第六章）：把上篇的 Triton decode kernel 接成 `LAB_ATTN`，三个类都从 `TRITON_ATTN` 继承；纯 decode 的步用自己的 kernel，有 prefill 的步交给父类；父类声明过、自己没实现的能力要逐项改回假。
+例子（第六章）：把上篇的 Triton decode kernel 接成 `LAB_ATTN`，三个类都从 `TRITON_ATTN` 继承；纯 decode 的步用自己的 kernel，有 prefill 的步交给父类；父类声明过、自己没实现的能力要逐项改回假。
 本篇常见误区：「换后端只是换一个 kernel」；「指定的后端不合格会退回默认」；「遇到第一个合格的就停」；「CUDA Graph 支持各层各算」。
 </aside>
 
 ---
 
-## 06 · 线性注意力与 SSM：带定长递推状态的算子
+## 08 · 线性注意力与 SSM（上）：递推式与两套 kernel
 
-**状态定长、原地改写，不随序列增长**
+**状态定长、原地改写：每来一个 token，衰减、加新的、再读**
 
-| 上下文 | 12 层 attention 的 KV | 36 层 GDN 的状态 | 若 48 层全是 attention |
-|---|---|---|---|
-| 1024 | 24 MiB | 37.7 MiB | 96 MiB |
-| 4096 | 96 MiB | 37.7 MiB | 384 MiB |
-| 32768 | 768 MiB | 37.7 MiB | 3072 MiB |
-| 262144 | 6144 MiB | 37.7 MiB | 24576 MiB |
-
-Qwen3-Next 一个请求的 KV 与 GDN 状态（bf16，TP = 1）
-
-- 一个 GDN 层的状态 ≈ 一个 attention 层 536 个 token 的 KV：短请求不省，长上下文才省
-- 每个 token：先衰减旧状态，再写入，再读出
+![线性注意力逐 token 更新状态（衰减 0.5）](/img/in-post/linear-attention-and-ssm-operators-state-steps.svg){: style="max-height: 430px"}
 
 <aside class="notes" markdown="1">
-原文 /linear-attention-and-ssm-operators.html，表在第三章第 9 节。Qwen3-Next-80B-A3B：48 层，每 4 层 1 层 attention、3 层 Gated DeltaNet（GDN）；GDN 16 个 key head、32 个 value head，head 维 128，卷积宽 4。一个 GDN 层一个请求：conv_state `(3, 8192)` 49,152 B，ssm_state `(32, 128, 128)` 1,048,576 B，合计约 1.05 MiB；ssm_state 占 95.5%，可用 `--mamba-ssm-cache-dtype float32` 单独改成 fp32。
+原文 /linear-attention-and-ssm-prefill-and-decode-kernels.html，图在第二章第 1 节。R0 的 3 个 token，衰减取 0.5。状态一直是 2 × 2，不随 token 数变大；输出是用 q 对状态的两行加权。GDN 再多一步：写之前先减去这个 key 上的旧值，只写差额（第二章第 2 节）。
 算什么（第二章）：线性注意力 $$S_t = \gamma_t S_{t-1} + k_t v_t^\top$$，$$o_t = S_t^\top q_t$$；GDN 的衰减由当前 token 算出，写进状态的是「新值减去状态里已存的旧值」；Mamba2 的 $$C$$、$$B$$、$$\Delta x$$ 就是 q、k、v。递推前还有一个宽度 4 的短卷积，要留最近 3 个输入（conv_state）。
-Mamba-1 与 Mamba-2 的分界（第二章第 6 节，推导在附录）：Mamba-1（S6）的 $$A$$ 是 $$D \times N$$ 的矩阵，每个通道、每个状态维各有自己的衰减，块内项里 $$n$$ 同时出现在 $$C_i B_j$$ 和指数里，写不成矩阵乘，只能用并行前缀扫描，用不上 Tensor Core；Mamba-2 每个 head 一个标量衰减，块内是 $$(CB^\top) \circ \Gamma$$ 再乘 $$\Delta x$$，两次矩阵乘，这就是 SSD。代价是一个 head 共用一个衰减。
-</aside>
-
-<!-- v -->
-
-### 每来一个 token：旧状态衰减，加上新的，再读
-
-![线性注意力逐 token 更新状态（衰减 0.5）](/img/in-post/linear-attention-and-ssm-operators-state-steps.svg){: style="max-height: 460px"}
-
-<aside class="notes" markdown="1">
-原文第二章第 1 节。R0 的 3 个 token，衰减取 0.5。状态一直是 2 × 2，不随 token 数变大；输出是用 q 对状态的两行加权。GDN 再多一步：写之前先减去这个 key 上的旧值，只写差额（第二章第 2 节）。
+Mamba-1 与 Mamba-2 的分界（附录第 1 节）：Mamba-1（S6）的 $$A$$ 是 $$D \times N$$ 的矩阵，每个通道、每个状态维各有自己的衰减，块内项里 $$n$$ 同时出现在 $$C_i B_j$$ 和指数里，写不成矩阵乘，只能用并行前缀扫描，用不上 Tensor Core；Mamba-2 每个 head 一个标量衰减，块内是 $$(CB^\top) \circ \Gamma$$ 再乘 $$\Delta x$$，两次矩阵乘，这就是 SSD。代价是一个 head 共用一个衰减。
 </aside>
 
 <!-- v -->
@@ -573,9 +589,29 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文第二章第 5 节。3 个 token 的手算用递推、矩阵、按块（C = 2）三种算法各算一遍，块末状态就是递推的 $$S_2$$、$$S_3$$。按块：各块的块内项互不依赖，只有块间那条状态链是串行的，T 个 token 只串行 T/C 步；GDN 的块长是 64，一个 4096 token 的 prompt 串行 64 步。decode 每个请求只有 1 个 token，单步 kernel 一次把「读状态、更新、写回」做完，逐元素运算，没有矩阵乘。chunked prefill 时每段从槽位读出上一段留下的状态。
-最小实现（第三章）：逐 token 递推与按块在 fp64 下对到舍入误差；GDN 块内多一个 C × C 的下三角方程组。
-NaN 坑（第三章第 4 节）：块内衰减比要先掩码再取指数。先取指数时 $$j > i$$ 那一半是大于 1 的数，块长 64、每 token $$g = -2$$ 时 190 个上溢成 inf，乘掩码变 NaN；末状态是对的，输出第 0 到 18 行全成 NaN，只比末状态的测试抓不到；fp16 的上溢阈值只有 11.09。把块起点状态从方程组里拆出 u、w（第 5 节）后，解方程组的一步所有块并行，串行的只剩 $$U = u - wS$$。
-最小 Triton kernel（第 7 节）只做 decode 一步：按 `state_indices` 找槽位、补齐行早退；一个 program 负责（请求，value head，`BV` 行），`[BV, BK]` 的状态块读进寄存器、fp32 更新、原地写回，中间不落显存；$$d_k$$、$$d_v$$ 不是 2 的幂时靠掩码。
+最小实现（第三、四章）：逐 token 递推与按块在 fp64 下对到舍入误差；GDN 块内多一个 C × C 的下三角方程组。
+NaN 坑（第三章第 4 节）：块内衰减比要先掩码再取指数。先取指数时 $$j > i$$ 那一半是大于 1 的数，块长 64、每 token $$g = -2$$ 时 190 个上溢成 inf，乘掩码变 NaN；末状态是对的，输出第 0 到 18 行全成 NaN，只比末状态的测试抓不到（实验在附录第 2 节）；fp16 的上溢阈值只有 11.09。把块起点状态从方程组里拆出 u、w（第三章第 5 节）后，解方程组的一步所有块并行，串行的只剩 $$U = u - wS$$。
+decode 的最小 Triton kernel（第四章第 2 节）：按 `state_indices` 找槽位、补齐行早退；一个 program 负责（请求，value head，`BV` 行），`[BV, BK]` 的状态块读进寄存器、fp32 更新、原地写回，中间不落显存；$$d_k$$、$$d_v$$ 不是 2 的幂时靠掩码。
+</aside>
+
+<!-- v -->
+
+### 一块之内：不等前一个 token，解一个方程组
+
+![一块两个 token：逐 token 算和解方程组得到同样的 u](/img/in-post/linear-attention-and-ssm-prefill-and-decode-kernels-two-token-solve.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文第三章第 2 节。GDN 写进状态的是「新值减去状态里的旧值」，第二个 token 的旧值里有第一个刚写的，看起来只能排队。系数 0.3 只由 k 和衰减决定，不用等 u0 算出来，所以整块的系数先用矩阵乘算好，再解下三角方程组。线性注意力和 Mamba2 没有「减旧值」，不用解。
+</aside>
+
+<!-- v -->
+
+### prefill 的三个 Triton kernel：只有一个排队
+
+![三个 kernel 各开哪些 program：只有中间一个沿块排队](/img/in-post/linear-attention-and-ssm-prefill-and-decode-kernels-triton-prefill-programs.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第三章第 6 节。一个 40 token 的请求、块长 16。第一个 kernel 每块各算各的，解出 u、w；第二个沿块算 U = u − wS、把状态传给下一块，末状态写回槽位；第三个每块同时算输出。GDN 真实块长 64，4096 个 token 串行 64 步。
 </aside>
 
 <!-- v -->
@@ -585,18 +621,50 @@ NaN 坑（第三章第 4 节）：块内衰减比要先掩码再取指数。先�
 | 层与硬件 | prefill 用 | decode 用 |
 |---|---|---|
 | GDN，H100（$$d_k = d_v = 128$$） | FlashInfer（首次 JIT） | FLA packed decode |
-| GDN，B200 一类（CUDA ≥ 13） | FlashInfer；指定 `cutedsl` 时 CuTe DSL | 同上 |
+| GDN，SM 10.x（B200 一类）、12.x，CUDA ≥ 13 | FlashInfer；10.x 上指定 `cutedsl` 时 CuTe DSL | 同上 |
 | GDN，A100 等其他 NVIDIA | Triton/FLA | 同上 |
 | GDN，MI300 一类（AITER 可用） | AITER FlyDSL | AITER 的 Triton decode |
+| GDN，gfx1151（RDNA3.5） | HIP（编译时带了才有） | 同上 |
 | Mamba2，NVIDIA / AMD GPU | Triton SSD | Triton `selective_state_update` |
 | CPU | C++ 算子 | C++ 算子 |
 
 **都有 Triton 写的通用实现兜底，这一点和 attention 后端不同**
 
 <aside class="notes" markdown="1">
-原文第四到六章。GDN 的 kernel 拷自 flash-linear-attention（Triton，分块六步），Mamba2 的拷自 state-spaces/mamba（Triton，SSD 五步），另有 FlashInfer、CuTe DSL、AITER、SYCL、CPU 几套；不依赖 pip 上的 `fla`、`mamba_ssm`。ReplaySSM（第七章第 3 节，`--use-replayssm`，默认关、实验性）：槽位里的状态只在 flush 时写，平时把每步写进状态的 $$u_t$$、$$k_t$$、$$g_t$$ 追加进长 16 的环，用时从检查点重放。省的是每步整份状态的写回（读没有省，环还多占显存）；Mamba2 投机解码时不用给每个草稿 token 多留状态块，GDN 开投机解码则直接报错。
-两层选择（第六章第 1 节）：后端由层类型一对一定下，`MambaAttentionBackendEnum` 有 MAMBA2、SHORT_CONV、LINEAR、GDN_ATTN 四个成员（另有 CUSTOM 占位），`get_mamba_attn_backend` 没有候选、没有排序。kernel 在层的构造函数里按平台和开关选：`--gdn-prefill-backend` 不给时是 `auto`，硬件和维度满足 FlashInfer 就用它，否则 Triton；指定 `flashinfer` 或 `cutedsl` 而条件不满足时打 warning 退回 Triton。Mamba2 的 `--mamba-backend`、`--mamba-prefill-backend flashinfer` 条件更窄（SM100、SM103，head_dim 64、d_state 128、bf16），不满足时直接 `ValueError`。CPU 上在模块导入时把函数名整个替换掉。
+原文第五到七章。GDN 的 kernel 改写自 flash-linear-attention（Triton，分块六步），Mamba2 的改写自 state-spaces/mamba（Triton，SSD 五步），另有 FlashInfer、CuTe DSL、AITER、HIP、SYCL、CPU 几套；不依赖 pip 上的 `fla`、`mamba_ssm`。
+两层选择（第七章第 1 节）：后端由层类型一对一定下，`MambaAttentionBackendEnum` 有 MAMBA2、SHORT_CONV、LINEAR、GDN_ATTN 四个成员（另有 CUSTOM 占位），`get_mamba_attn_backend` 没有候选、没有排序。kernel 在层的构造函数里按平台和开关选：`--gdn-prefill-backend` 不给时是 `auto`，硬件和维度满足 FlashInfer 就用它，否则 Triton；指定 `flashinfer` 或 `cutedsl` 而条件不满足时打 warning 退回 Triton；SM 11.x 默认 Triton，指定 `cutedsl` 时用 CuTe DSL。Mamba2 的 `--mamba-backend`、`--mamba-prefill-backend flashinfer` 条件更窄（SM100、SM103，head_dim 64、d_state 128、bf16），不满足时直接 `ValueError`。CPU 上在模块导入时把函数名整个替换掉。
 选中谁：GDN prefill 打一行 `Using %s GDN prefill kernel (requested=%s, head_k_dim=%s).`。
+</aside>
+
+---
+
+## 09 · 线性注意力与 SSM（下）：状态的存放、回退与接入
+
+**状态大小和上下文长度无关，和 KV cache 共用一个块池**
+
+| 上下文 | 12 层 attention 的 KV | 36 层 GDN 的状态 | 若 48 层全是 attention |
+|---|---|---|---|
+| 1024 | 24 MiB | 37.7 MiB | 96 MiB |
+| 4096 | 96 MiB | 37.7 MiB | 384 MiB |
+| 32768 | 768 MiB | 37.7 MiB | 3072 MiB |
+| 262144 | 6144 MiB | 37.7 MiB | 24576 MiB |
+
+Qwen3-Next 一个请求的 KV 与 GDN 状态（bf16，TP = 1）
+
+- 一个 GDN 层的状态 ≈ 一个 attention 层 536 个 token 的 KV：短请求不省，长上下文才省
+
+<aside class="notes" markdown="1">
+原文 /linear-attention-and-ssm-state-and-integration.html，表在第二章第 1 节。Qwen3-Next-80B-A3B：48 层，每 4 层 1 层 attention、3 层 Gated DeltaNet（GDN）；GDN 16 个 key head、32 个 value head，head 维 128，卷积宽 4。一个 GDN 层一个请求：conv_state `(3, 8192)` 49,152 B，ssm_state `(32, 128, 128)` 1,048,576 B，合计约 1.05 MiB；ssm_state 占 95.5%，可用 `--mamba-ssm-cache-dtype float32` 单独改成 fp32。
+</aside>
+
+<!-- v -->
+
+### 页要一样大：attention 的一页加到 576 个 token
+
+![attention 的页每次加 64 个 token，加到装得下一份 GDN 状态为止](/img/in-post/linear-attention-and-ssm-state-and-integration-page-align.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文第二章第 3 节。块池里的页按归属的组解读：归 attention 组时是若干 token 的 K、V，归 GDN 组时是一个请求的 conv_state + ssm_state。GDN 状态 1,097,728 字节，不能拆；512 个 token 的页装不下，576 个的页是 1,179,648 字节，GDN 补齐 7.46%。
 </aside>
 
 <!-- v -->
@@ -606,7 +674,8 @@ NaN 坑（第三章第 4 节）：块内衰减比要先掩码再取指数。先�
 ![要回到处理完 t1 时的状态：三种办法](/img/in-post/linear-attention-and-ssm-operators-three-ways-back.svg){: style="max-height: 470px"}
 
 <aside class="notes" markdown="1">
-原文第七章。prefix caching 在块边界存一份快照：跨块之前把状态拷进新槽位，旧槽位就是快照，prefill 也切在块边界上。投机解码给每个草稿 token 留一个状态槽位，接受几个就从第几个槽位读。ReplaySSM 只存检查点和最近几步的输入，用时重放，Mamba2 的投机解码因此不用多留槽位。
+原文第三章。prefix caching 在块边界存一份快照：跨块之前把状态拷进新槽位，旧槽位就是快照，prefill 也切在块边界上。投机解码给每个草稿 token 留一个状态槽位，接受几个就从第几个槽位读。ReplaySSM 只存检查点和最近几步的输入，用时重放，Mamba2 的投机解码因此不用多留槽位。
+ReplaySSM（第三章第 3 节，`--use-replayssm`，默认关、实验性）：槽位里的状态只在 flush 时写，平时把每步写进状态的 $$u_t$$、$$k_t$$、$$g_t$$ 追加进长 16 的环，用时从检查点重放。省的是每步整份状态的写回（读没有省，环还多占显存）；Mamba2 投机解码时不用给每个草稿 token 多留状态块，GDN 开投机解码则直接报错。用 KDA 的 Kimi Linear、Kimi K3 上，这个开关只能和投机解码一起开，单独开会报错。
 </aside>
 
 <!-- v -->
@@ -624,16 +693,16 @@ NaN 坑（第三章第 4 节）：块内衰减比要先掩码再取指数。先�
 **状态是覆盖写的，要回到过去得提前另存**
 
 <aside class="notes" markdown="1">
-原文第八章，表在第八章第 1 节；状态布局图 `linear-attention-and-ssm-operators-state-layout.svg` 在第四章第 5 节。层继承 `MambaBase`（`AttentionLayerBase` 的子类），实现 `get_state_shape()`、`get_state_dtype()`、`mamba_type` 等；模型类实现 `IsHybrid`。
-和 KV cache 共用块池（第八章第 4 节）：一页按归属的组解读，归 attention 组时是若干 token 的 K、V，归 GDN 组时是一个请求的 conv_state + ssm_state、补零到同样大；混合模型为了让页一样大，把 attention 的 `block_size` 调大（Qwen3-Next 上 576）。不开 prefix caching 时一个请求在一个 GDN 组里只占 1 块。
-CUDA Graph（第八章第 5 节）只在纯 decode 的 batch 上整图重放。
-测试（第九章）：和逐 token 递推比；测单步（输出和状态）、分块（对参考、切段对不切段）、prefill 接 decode、整模型开关 prefix caching 输出一致。
+原文第四章，表在第 1 节；状态布局图在第二章第 3 节。层继承 `MambaBase`（`AttentionLayerBase` 的子类），实现 `get_state_shape()`、`get_state_dtype()`、`mamba_type` 等；模型类实现 `IsHybrid`。
+不开 prefix caching 时一个请求在一个 GDN 组里只占 1 块。
+CUDA Graph（第四章第 4 节）只在纯 decode 的 batch 上整图重放。
+测试（第五章）：和逐 token 递推比；测单步（输出和状态）、分块（对参考、切段对不切段）、prefill 接 decode、整模型开关 prefix caching 输出一致。
 落地顺序：递推参考 → 按块实现在 fp64 下对上 → decode 一步按槽位读写（补齐行指向 0 号槽位时跳过）→ 层类继承 `MambaBase`、把计算包成注册过的算子并加进断点列表 → 模型类实现 `IsHybrid` → 上面四类测试。
 </aside>
 
 ---
 
-## 07 · MoE 层（上）：算什么、怎样分段、现有实现
+## 10 · MoE 层（上）：算什么、怎样分段、现有实现
 
 **按专家排序，一个 kernel 做完所有专家的矩阵乘**
 
@@ -662,7 +731,7 @@ CUDA Graph（第八章第 5 节）只在纯 decode 的 batch 上整图重放。
 - 分段之后，17 个 prepare/finalize 类和专家类各写各的：组合数从相乘变成相加
 
 <aside class="notes" markdown="1">
-原文第四章第 1、3 节、第五章第 4 节。Monolithic 接口留给把路由和专家计算做进同一个 kernel 的外部库。如果不分段，「DeepEP low-latency + FP8 + DeepGEMM」和「单卡 + FP8 + DeepGEMM」是两个不同的整层实现，通信方式数乘以专家 kernel 数都要写一遍。加权求和由谁做，通过 `TopKWeightAndReduce` 对象商定（NoOP、Contiguous、NaiveBatched、Delegate）。v0.35.0 的 `fused_moe/` 下 `router/` 18 个文件，`prepare_finalize/` 15 个，`experts/` 44 个。
+原文第四章第 1、3、4 节，第五章第 4、5 节。Monolithic 接口留给把路由和专家计算做进同一个 kernel 的外部库。如果不分段，「DeepEP low-latency + FP8 + DeepGEMM」和「单卡 + FP8 + DeepGEMM」是两个不同的整层实现，通信方式数乘以专家 kernel 数都要写一遍。加权求和由谁做，通过 `TopKWeightAndReduce` 对象商定（NoOP、Contiguous、NaiveBatched、Delegate）。v0.35.0 的 `fused_moe/` 下 `router/` 18 个文件，`prepare_finalize/` 15 个，`experts/` 44 个。
 </aside>
 
 <!-- v -->
@@ -688,7 +757,7 @@ CUDA Graph（第八章第 5 节）只在纯 decode 的 batch 上整图重放。
 **专家声明的格式要包含 prepare 输出的格式**
 
 <aside class="notes" markdown="1">
-原文第五章第 2、3 节。两段能不能拼，由三样决定：接口同为 Modular 或 Monolithic；激活格式满足 `is_superset`；专家实现的 `_supports_parallel_config` 接受这种通信方式。前两条在 `make_moe_kernel` 和 `FusedMoEKernel` 构造时检查，第三条在选择时检查。17 个 prepare/finalize 类里，输出 Standard 的 11 个，BatchedExperts 的 5 个，PaddedStandard 的 1 个（DeepEP v2）。
+原文第五章第 2、4、5 节。两段能不能拼，由三样决定：接口同为 Modular 或 Monolithic；激活格式满足 `is_superset`；专家实现的 `_supports_parallel_config` 接受这种通信方式。前两条在 `make_moe_kernel` 和 `FusedMoEKernel` 构造时检查，第三条在选择时检查。17 个 prepare/finalize 类里，输出 Standard 的 11 个，BatchedExperts 的 5 个，PaddedStandard 的 1 个（DeepEP v2）。
 </aside>
 
 <!-- v -->
@@ -711,7 +780,7 @@ CUDA Graph（第八章第 5 节）只在纯 decode 的 batch 上整图重放。
 
 ---
 
-## 08 · MoE 层（下）：选择、调参与接入
+## 11 · MoE 层（下）：选择、调参与接入
 
 **同时绑三样，决定拆成两次：构造时选专家实现，每步查分块参数**
 
@@ -724,8 +793,8 @@ CUDA Graph（第八章第 5 节）只在纯 decode 的 batch 上整图重放。
 | 结果存在哪 | 层上的 `quant_method.moe_kernel` | 不存 |
 
 <aside class="notes" markdown="1">
-原文 /moe-layer-operators-selection-and-integration.html，第二、三、五章。第一次：`quant_method.__init__` 调对应量化格式的 `select_*_moe_backend`，按平台和配置排出候选，逐个 `try_backend`；每个专家类用 `is_supported_config` 的 14 项检查回答能不能做（第三章第 3 节）。选中之后才转换权重、拼 kernel，之后不能再换（第三章第 6 节）。手动指定用 `--moe-backend`，指定的后端不支持时报错，不退回自动选择；自动选择走完候选表没人答应也报错（第三章第 5 节）。
-跨卡通信方式经激活格式筛掉候选（附录第 7 节）：不用 all2all kernel、`allgather_reducescatter`、`deepep_high_throughput` 等是 Standard；`deepep_v2` 是 PaddedStandard；`deepep_low_latency`、`nixl_ep`、`mooncake_ep`、`alltoall_batched` 是 BatchedExperts，只剩各家的 batched 版。`_supports_parallel_config` 是第二道筛子。
+原文 /moe-layer-operators-selection-and-integration.html，第二、三、五章。第一次：`quant_method.__init__` 调对应量化格式的 `select_*_moe_backend`，按平台和配置排出候选，逐个问（候选的先后见第三章第 4 节）；每个专家类用 `is_supported_config` 的 14 项检查回答能不能做（第三章第 3 节）。选中之后才转换权重、拼 kernel，之后不能再换（第三章第 6 节）。手动指定用 `--moe-backend`，指定的后端不支持时报错，不退回自动选择；自动选择走完候选表没人答应也报错（第三章第 5 节）。
+跨卡通信方式经激活格式筛掉候选（第二章第 3 节、附录第 7 节）：不用 all2all kernel、`allgather_reducescatter`、`deepep_high_throughput` 等是 Standard；`deepep_v2` 是 PaddedStandard；`deepep_low_latency`、`nixl_ep`、`mooncake_ep`、`alltoall_batched` 是 BatchedExperts，只剩各家的 batched 版。`_supports_parallel_config` 是第二道筛子。
 每步的决定只能在不改变权重摆法和激活格式的范围内做；开了 CUDA Graph 时只在捕获时执行，M 是捕获尺寸（第五章第 6 节）。
 </aside>
 
@@ -775,8 +844,18 @@ H100 上 NVFP4 其实按 W4A16 跑：没有一个 9.0 上的后端执行 NVFP4 �
 {: .fragments}
 
 <aside class="notes" markdown="1">
-原文第五章第 3–5 节。入口是 `try_get_optimal_moe_config`；`VLLM_TUNED_CONFIG_FOLDER` 指向自己的调优文件。没有本机 GPU 的调优文件不报错，只有告警 `Using default MoE config. Performance might be sub-optimal!`。同样每步才定的还有要不要排序、DeepGEMM 还是 Triton（`TritonOrDeepGemmExperts`）、共享专家和谁重叠。
+原文第五章第 3–5 节。入口是 `try_get_optimal_moe_config`；`VLLM_TUNED_CONFIG_FOLDER` 指向自己的调优文件。没有本机 GPU 的调优文件不报错，只有告警 `Using default MoE config. Performance might be sub-optimal!`。同样每步才定的还有要不要排序、行数少时要不要对调 A、B、共享专家和谁重叠。DeepGEMM 还是 Triton（`TritonOrDeepGemmExperts`，第五章第 5 节）默认不是每步选：`VLLM_USE_DEEP_GEMM_E8M0` 默认为 1，只要 DeepGEMM 能用就固定用它；设成 0 才每步看形状。
 共享专家的重叠（第六章）：prepare/finalize 支持异步时，`_finalize` 发起合并之后、等它完成之前算共享专家。DeepEP high-throughput 的合并跑在通信 stream 上，和计算 stream 上的共享专家同时进行；DeepEP low-latency 把合并拆成「发」和「收」两次启动，共享专家排在中间。
+</aside>
+
+<!-- v -->
+
+### 行数少时把两个矩阵对调：swap-AB
+
+![手算例子的 14 行：不换时补到 256 行，换了 A、B 只补到 64 列](/img/in-post/moe-layer-operators-selection-and-integration-swap-ab.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第五章第 5 节。CUTLASS 的矩阵乘按固定大小的块算，H100 上默认一块 64 行 × 256 列。每个专家只有几行时 64 行里几乎全是空位；对调并转置之后，行变成列，列方向可以切得很细。`CutlassExpertsFp8` 在重排后的行数不超过 64 时换。它没有改权重的摆法，也没有改收到的数据的摆法，所以能每步再定。
 </aside>
 
 <!-- v -->
@@ -793,13 +872,24 @@ H100 上 NVFP4 其实按 W4A16 跑：没有一个 9.0 上的后端执行 NVFP4 �
 
 <aside class="notes" markdown="1">
 原文第七章、第八章。落地第一步：先用 PyTorch 原语把专家计算写成子类，声明 `Standard`、自己做加权求和，在组合测试里和 `torch_experts` 对上，再把 `apply` 里的计算换成自己的 kernel、写权重转换；kernel 有分块参数的，补默认值和目标 GPU 的调优配置；要支持 DeepEP low-latency 一类通信方式的，再写一个声明 `BatchedExperts` 的版本。
-`test_modular_kernel_combinations.py` 把登记的 prepare/finalize 类和专家类两两配对。树外插件用 `Platform.get_moe_backends()`（v0.35.0 只有 FP8 的 oracle 接了）、`CustomOp.register_oot` 或 `PluggableLayer.register_oot`。确认线上选中了谁，看 DEBUG 日志或读 `quant_method.moe_kernel`。
+`test_modular_kernel_combinations.py` 把登记的 prepare/finalize 类和专家类两两配对。树外插件用 `Platform.get_moe_backends()`（v0.35.0 只有 FP8 的 oracle 接了）、`CustomOp.register_oot` 或 `PluggableLayer.register_oot`。确认线上选中了谁，看默认日志里的汇总表（`moe` 一行），或读 `quant_method.moe_kernel`；别的类为什么被拒在 DEBUG 日志里。
+不经过 oracle 的一种（第四章第 4 节）：DeepGEMM MegaMoE，用 `--kernel-config '{"moe_backend": "deep_gemm_mega_moe"}'` 打开。
 MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退回自动选择」；「新 GPU 没有调优文件会报错」；「每步的决定可以换权重摆法」；「通信方式和专家 kernel 各自独立选」。
+</aside>
+
+<!-- v -->
+
+### 专家上挂 LoRA：按（槽位，专家）分组
+
+![同样 4 个（token，专家）对，基座按专家分 3 组，LoRA 按（槽位，专家）分 4 组](/img/in-post/moe-layer-operators-selection-and-integration-lora-groups.svg){: style="max-height: 380px"}
+
+<aside class="notes" markdown="1">
+原文第七章第 6 节。t0、t1 都选了 e1：基座那一半在同一组，乘同一份 W；LoRA 那一半槽位不同，各乘各的。权重比普通线性层的 LoRA 多一维专家，排序和补齐到块大小的办法与基座相同，键从专家换成（槽位，专家）。专家类要混入 `LoRAExpertsMixin` 才能和 LoRA 一起用。
 </aside>
 
 ---
 
-## 09 · 通信算子——all-reduce 及其与计算的重叠
+## 12 · 通信算子——all-reduce 及其与计算的重叠
 
 ![两张卡各算出 7 个 token 的部分和，相加得到完整结果](/img/in-post/communication-operators-all-reduce-and-overlap-partial-sums.svg){: style="max-height: 430px"}
 
@@ -854,7 +944,17 @@ MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退
 ![三段 token 数的 all-reduce 选择各在什么时候做](/img/in-post/communication-operators-all-reduce-and-overlap-when-chosen.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文第六章。4 张 H100、Llama 3 8B。256 是融合 kernel 的上限 2 MiB ÷ 每个 token 8 KiB；512 是 H100 上默认录到的最大 token 数。vLLM 按 token 数分段编译，每段一份，融合 pass 用 `is_applicable_for_range` 回答这一份换不换。录 CUDA Graph 时判断链跑一遍，重放时不再执行，所以「接不接」只能依赖形状、类型、卡数。
+原文第六章。4 张 H100、Llama 3 8B。256 是融合 kernel 的上限 2 MiB ÷ 每个 token 8 KiB；512 是 H100 上默认录到的最大 token 数。2 张卡时上限是 64 MiB，所有批都用融合 kernel；8 张卡是 0.5 MiB，只到 64 个 token。vLLM 按 token 数分段编译，每段一份，融合 pass 用 `is_applicable_for_range` 回答这一份换不换。录 CUDA Graph 时判断链跑一遍，重放时不再执行，所以「接不接」只能依赖形状、类型、卡数。
+</aside>
+
+<!-- v -->
+
+### 7、300、1000 个 token 各走一遍
+
+![7、300、1000 个 token 各用哪份编译结果、有没有录好的图、实际执行哪个 kernel](/img/in-post/communication-operators-all-reduce-and-overlap-three-token-counts.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文第六章第 1 节，4 张 H100、Llama 3 8B。7 个：all-reduce 编译时就和 RMSNorm 换成一个 kernel，补到 8 个 token 重放。300 个：补到 304，重放 304 那张图，图里是录图时选的 custom all-reduce。1000 个：没有图可放，真的执行 Python，走到 all-reduce 时问一遍判断链。所以默认部署里，判断链只在录图时和超过 512 个 token 的步里执行。
 </aside>
 
 <!-- v -->
@@ -899,7 +999,7 @@ MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退
 
 ---
 
-## 10 · 采样算子——每步按请求选实现
+## 13 · 采样算子——每步按请求选实现
 
 **最快的 kernel 能不能用，要看这一批请求各自带了什么参数**
 
@@ -975,6 +1075,16 @@ MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退
 
 <!-- v -->
 
+### 验证的四个 kernel 接力：全程不回 CPU
+
+![验证的四个 kernel 之间传的中间数组](/img/in-post/sampling-operators-four-kernels.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第八章第 3 节。第一个扫整行，每块出一个最大值和一个指数和；第二个从左到右验，找到停下的位置；第三个只在停下的那一行算「p 比 q 多出来的部分」，加噪声取最大；第四个挑出词，写进输出。拆成四个，是为了把「扫整行」分给很多 program。
+</aside>
+
+<!-- v -->
+
 ### 分布为什么不变：接受的加上补抽的，正好是目标
 
 ![接受的部分加上重抽的部分等于目标分布](/img/in-post/sampling-operators-verify-sum.svg){: style="max-height: 440px"}
@@ -1002,7 +1112,7 @@ MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退
 
 ---
 
-## 11 · 带反向的算子
+## 14 · 带反向的算子
 
 **训练算子多交三样：反向、留到反向的数据、能原样再算一遍**
 
@@ -1066,7 +1176,7 @@ MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退
 ![Megatron-LM 的 SwiGLU Triton kernel：前向和反向各读写什么](/img/in-post/operators-with-backward-swiglu-triton.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文第六章。反向把 grad、gate、up 各读一次，两半梯度直接写进同一个输出，不拼接，也没有临时张量。走这条路的条件：没有 bias、张量在 CUDA 上、装了 Triton、没用 tanh 软截断；没装 Triton 时退到 `SwiGLUFunction`，由 `torch.compile` 融合。
+原文第六章。反向把 grad、gate、up 各读一次，两半梯度直接写进同一个输出，不拼接，也没有临时张量。同一个层算子在 Megatron-LM 里有几种实现，怎样选见第六章第 5 节；换实现会改变显存占用。
 </aside>
 
 <!-- v -->
@@ -1078,6 +1188,7 @@ MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退
 <aside class="notes" markdown="1">
 原文第七章。最满的时刻在前向刚结束、反向刚开始（第三章第 3 节）。存的是同一块内存，原地改了会靠版本号发现并报错，所以训练算子默认写进新张量。
 存 FP8：随机输入上梯度误差 2.9%，只舍入到 bf16 是 0.17%。搬到 CPU 来回各约 7.3 ms，整段重算约 2.9 ms，都是按硬件峰值估的下限（第七章第 5 节）。
+挂上 LoRA 又多一份（第七章第 6 节）：算 A 的梯度要存整个 x，Llama 3 8B 一层 2048 个 token 多存 16 MiB。
 </aside>
 
 <!-- v -->
@@ -1104,13 +1215,25 @@ MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退
 
 <aside class="notes" markdown="1">
 原文第九章。`gradcheck` 要 float64，形状要小但要多行。`opcheck` 里和反向有关的是 `test_autograd_registration` 和 `test_aot_dispatch_dynamic`。
-Megatron-LM 里同一个层算子有几种实现，换实现会改变显存占用（第九章第 5 节）。
 本篇常见误区：「`gradcheck` 过了就验收完了」；「靠自动求导最省事也最省显存」；「`checkpoint` 会恢复全部随机状态」；「存 FP8 只省显存」。
+</aside>
+
+<!-- v -->
+
+### 接进训练框架：只换 `forward`，别的都沿用
+
+![把小模型里 5 处 RMSNorm 换成自己的实现](/img/in-post/operators-with-backward-swap-layer.svg){: style="max-height: 400px"}
+
+- torchtitan 用 `@override` 声明、启动时点名；Megatron-LM 用 `--spec`
+
+<aside class="notes" markdown="1">
+原文第十章。换的时候五样不能动：参数的名字和形状、初始化、输出类型、参数上的标记、不支持时直接报错。Megatron-LM 的 `sequence_parallel` 标记漏了不报错，各卡的 `weight` 会慢慢变得不一样。
+确认换上了：torchtitan 的启动日志写匹配到几处（Llama 3 8B 应是 65），再看 `y.grad_fn` 的名字和 profiler 里的 kernel 名。接两个框架的代码没有运行过。
 </aside>
 
 ---
 
-## 12 · 融合优化器
+## 15 · 融合优化器
 
 **一个有记忆的算子：这一步算出的 m、v，下一步还要用**
 
@@ -1158,7 +1281,7 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 ![把多个张量切块装进两次 kernel 启动](/img/in-post/fused-optimizer-operators-chunk-table.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文第四章第 2 节、第五章第 5 节。PyTorch 每块 65536 个数，一次最多 320 块（CUDA 13 构建时 2240 块）。Llama 3 8B 一步，fused 要启动 384 次或 55 次；for 循环 2328 次；foreach 约 3072 次或 440 次。账面数字，未在 GPU 上实测。另一种办法是先把参数拼成一整块内存，一步只启动一次。
+原文第四章第 2 节、第六章第 5 节。PyTorch 每块 65536 个数，一次最多 320 块（CUDA 13 构建时 2240 块）。Llama 3 8B 一步，fused 要启动 384 次或 55 次；for 循环 2328 次；foreach 约 3072 次或 440 次。账面数字，未在 GPU 上实测。另一种办法是先把参数拼成一整块内存，一步只启动一次。
 </aside>
 
 <!-- v -->
@@ -1171,7 +1294,7 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 - 退到 PyTorch 时没传 `fused`：名字还叫 Adam，读写从 28 字节变成 80
 
 <aside class="notes" markdown="1">
-原文第五章第 3 节、第六章。fused 配合 GradScaler 时，把「除回缩放系数」和「有 inf 就跳过」都放进 kernel，每参数 32 字节。Megatron-LM 的回退只有一条警告，看模块变量 `USING_PYTORCH_OPTIMIZER`。
+原文第六章第 3、4 节，第七章。fused 配合 GradScaler 时，把「除回缩放系数」和「有 inf 就跳过」都放进 kernel，每参数 32 字节。Megatron-LM 的回退只有一条警告，看模块变量 `USING_PYTORCH_OPTIMIZER`。
 </aside>
 
 <!-- v -->
@@ -1181,7 +1304,7 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 ![bf16 参数丢掉小更新与两种保存高精度副本的办法](/img/in-post/fused-optimizer-operators-remainder.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文第六章第 3 节。TE FusedAdam 的 `master_weights` 存整份 float32，`store_param_remainders` 只存差的 16 位。PyTorch 的 fused 没有这个功能。
+原文第七章第 3 节。TE FusedAdam 的 `master_weights` 存整份 float32，`store_param_remainders` 只存差的 16 位。PyTorch 的 fused 没有这个功能。
 </aside>
 
 <!-- v -->
@@ -1191,13 +1314,46 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 ![从 checkpoint 恢复后第 3 步的更新量](/img/in-post/fused-optimizer-operators-resume.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文第七章。state_dict 按参数的序号对应，恢复时顺序不能变。验收：存、读、再走一步，和不中断的一致；只恢复参数时应当不一致。CUDA Graph 回放时 Python 不执行，步数要在 GPU 上，设 `capturable=True`。上多卡前向 DTensor 登记切分方式。
-常见误区：「AdamW 默认就是 fused」；「foreach 一定更快」；「checkpoint 丢了优化器状态会报错」。
+原文第九章，验收在第十章。state_dict 按参数的序号对应，恢复时顺序不能变。验收：存、读、再走一步，和不中断的一致；只恢复参数时应当不一致。CUDA Graph 回放时 Python 不执行，步数要在 GPU 上，设 `capturable=True`。
+</aside>
+
+<!-- v -->
+
+### 接进 torchtitan：告诉它可以各算各的
+
+![参数切在两张卡上时各卡只更新自己的分片](/img/in-post/fused-optimizer-operators-dtensor.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文第八章。torchtitan 的参数是 DTensor。PyTorch 自带的优化器算子都有切分规则；自己写的没有，第一次调用就报错，要用 `register_sharding` 写一条。优化器类继承 `torch.optim.AdamW`、只换 `step`，状态的名字不变，框架的 checkpoint 照常用。代码没有在 torchtitan 里运行过。
+</aside>
+
+<!-- v -->
+
+### Muon：方向不动，把强度拉平
+
+![AdamW 与 Muon 对同一个梯度矩阵的第一步](/img/in-post/fused-optimizer-operators-muon-why.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文第十一章第 1 节。AdamW 逐个数调大小，看不见「方向」。Muon 把一个权重矩阵的梯度当成整体，把各方向的奇异值都推到 1 附近。只给隐藏层的权重矩阵用；归一化的 weight、偏置、embedding、输出层仍给 AdamW；合在一起的 q、k、v 要先切开（第 4 节）。
+</aside>
+
+<!-- v -->
+
+### Muon 的瓶颈是矩阵乘，合成一个 kernel 没有用
+
+![Newton–Schulz 的一次迭代：三次矩阵乘](/img/in-post/fused-optimizer-operators-muon-iteration.svg){: style="max-height: 340px"}
+
+- 5 次迭代、每次三次矩阵乘；快慢看低精度矩阵乘和成批
+
+<aside class="notes" markdown="1">
+原文第十一章第 2、3、7 节。Llama 3 8B 的隐藏层矩阵一步约 0.67 P 次运算，按 H100 bf16 峰值算 673 ms；同样这些参数，融合 AdamW 按带宽算 58 ms。都是估的下限，不是实测。运算量和 batch 无关，一步训练几十万个 token 时只占百分之几。
+矩阵切在几张卡上时（第 5 节），各卡只看自己那片算不对；每次迭代把短边 × 短边的 S 加起来就行。PyTorch、torchtitan、Megatron-LM 都带了实现，动量默认值不同（第 6 节）；TE v2.22.0 没有。
+常见误区：「AdamW 默认就是 fused」；「foreach 一定更快」；「checkpoint 丢了优化器状态会报错」；「Muon 写成一个融合 kernel 就快了」。
 </aside>
 
 ---
 
-## 13 · FP8 训练算子：缩放系数从哪来
+## 16 · FP8 训练算子：缩放系数从哪来
 
 **FP8 能表示的数少，转之前先乘一个 scale，把数挪进误差稳定的那一段**
 
@@ -1214,7 +1370,7 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 ![定 scale 的三种办法各看哪些数](/img/in-post/fp8-training-operators-three-sources.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文第二章第 3 节、第五章第 4 节。TE 的四种 recipe：delayed（看前几步）；current（这一步，整个张量）；按块（这一步，1×128 或 128×128，scale 取 2 的幂）；MXFP8（这一步，每 32 个一个，scale 存成 1 字节）。只有 delayed 有跨步状态。
+原文第二章第 3 节、第五章第 4 节。TE 的四种内置 recipe：delayed（看前几步）；current（这一步，整个张量）；按块（这一步，1×128 或 128×128，scale 取 2 的幂）；MXFP8（这一步，每 32 个一个，scale 存成 1 字节）。只有 delayed 有跨步状态。
 </aside>
 
 <!-- v -->
@@ -1259,12 +1415,32 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 
 <!-- v -->
 
+### 反向：只新量化梯度，再做两次矩阵乘
+
+![一个 FP8 线性层前向和反向的五个量化点与三次矩阵乘](/img/in-post/fp8-training-operators-backward-points.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文第八章第 1 节。x 和 w 前向时已经转成 FP8，存下来直接用，不留 float32 的那份。
+</aside>
+
+<!-- v -->
+
+### 手算一次反向：乘完再除回两个 scale
+
+![一个 1 × 3 输入、2 × 3 权重的 FP8 反向手算](/img/in-post/fp8-training-operators-backward-numbers.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文第八章第 2 节。梯度 g 用 E5M2，scale = 57344 ÷ 0.5 = 114688。dx 的第一个数：57344 × 224 − 24576 × 112 = 10092544，除以 114688 × 1120，得 0.0786。验收不能用 `gradcheck`：FP8 的输出一级一级，要和 float32 的梯度、和参考实现各比一次（第十一章第 3 节）。
+</aside>
+
+<!-- v -->
+
 ### 反向按列读，要另一份布局
 
 ![按行分块、按列分块与方块包含的数](/img/in-post/fp8-training-operators-two-layouts.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文第八章。一起相加的数要用同一个 scale，所以块沿求和的方向切。1×128、1×32 要从高精度数据再量化一份；128×128 转置就行，这是权重默认用方块的原因。
+原文第八章第 6、7 节。一起相加的数要用同一个 scale，所以块沿求和的方向切。1×128、1×32 要从高精度数据再量化一份；128×128 转置就行，这是权重默认用方块的原因。
 </aside>
 
 <!-- v -->
@@ -1273,20 +1449,104 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 
 | 情形 | 选 |
 |---|---|
-| Blackwell（SM 10.x） | MXFP8，TE 的默认 |
+| 数据中心的 Blackwell、Rubin（SM 10.x） | MXFP8，TE 的默认 |
 | SM ≥ 12.0 | current |
 | H100，数据大小差很多，CUDA ≥ 12.9 | 按块 |
 | 会突然出现很大的数，或要 `torch.compile` | 不选 delayed |
 | 量化的读写是瓶颈，能接受有记忆的麻烦 | delayed |
 
 <aside class="notes" markdown="1">
-原文第九、十章。H100 上不传 recipe，默认是 delayed。Megatron-LM 用 `--fp8-format` 打开、`--fp8-recipe` 选；用按块和 MXFP8 时要写 `--fp8-format e4m3`，写成 `hybrid` 梯度就成了 E5M2。哪种收敛更好要在自己的模型上比。
+原文第九、十章。H100 上不传 recipe，默认是 delayed。Megatron-LM 用 `--fp8-format` 打开、`--fp8-recipe` 选；用按块和 MXFP8 时要写 `--fp8-format e4m3`，写成 `hybrid` 梯度就成了 E5M2。只想换掉量化那一步，用 TE 的 `CustomRecipe` 给出自己的量化器（第十章第 4 节，代码没有运行过）。哪种收敛更好要在自己的模型上比。
 常见误区：「丢了 FP8 状态，加载会报错」；「换了 MXFP8 还要用 TE 的 checkpoint、关掉 torch.compile」（这些只为 delayed）。
 </aside>
 
 ---
 
-## 14 · 算子的运行与排障
+## 17 · 多实现的选择与回退
+
+**沿一张表问下去，第一个说「能做」的就选中**
+
+![同一个线性层在 H100 与 B200 上沿候选表的选择](/img/in-post/multiple-implementations-selection-and-fallback-same-layer-two-gpus.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文 /multiple-implementations-selection-and-fallback.html，第二章。Llama 3 8B 的 GPTQ 4 bit `qkv_proj`。拿五个问题去问每一套机制：候选在哪登记、谁说能不能做、取哪一个、都不行怎么办、怎样知道选了谁。
+</aside>
+
+<!-- v -->
+
+### 绑了什么，决定什么时候选
+
+![三类选择各在什么时候能定](/img/in-post/multiple-implementations-selection-and-fallback-when-decidable.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文第三章。选完要改写别的数据（重排权重、分配 KV cache）的只能做一次。MoE、LoRA 同时绑两样，拆成两次选。第 5 节的表列了 12 套机制。
+</aside>
+
+<!-- v -->
+
+### 共用一份布局，就能随时换
+
+![两个 kernel 读同一份 4 bit 权重](/img/in-post/multiple-implementations-selection-and-fallback-shared-layout.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文第三章第 1、2 节。看的是候选之间共不共用布局，不是这类算子有没有布局。同样的例子：`TritonOrDeepGemmExperts`（要把 `VLLM_USE_DEEP_GEMM_E8M0` 设成 0，默认固定用 DeepGEMM）、GDN 的 prefill 与 decode kernel。常见误区：「权重重排过，运行中就换不了实现」。
+</aside>
+
+<!-- v -->
+
+### CUDA Graph：每步选，变成每种大小选一次
+
+![不录与录 CUDA Graph 时各在什么时候选](/img/in-post/multiple-implementations-selection-and-fallback-capture-choice.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文第三章第 4 节。所以每次调用的判断只能看形状和类型。采样在图外，照旧每步选。
+</aside>
+
+<!-- v -->
+
+### 四个条件，没有一套全做到
+
+![七套选择机制对照四个条件](/img/in-post/multiple-implementations-selection-and-fallback-four-conditions.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文第四章。启动时选的，结果都在默认日志的汇总表里，差在理由：attention 和 MoE 在 debug 日志里写了每个候选为什么被拒，线性层选成功时把理由丢了。做到最多的 vLLM IR 已弃用：四条只评做得好不好，不评这里该不该有一层；上游改成每家硬件一份模型代码（RFC #42770）。常见误区：「部署者可以给候选重新排序」；「满足的条件多，这个选择层就该留着」。
+</aside>
+
+<!-- v -->
+
+### 选不到：三个问题走到底
+
+1. 部署者点名要的？→ **报错**
+2. 每次调用都可能发生？→ **悄悄换，记个数**
+3. 有一定能成的兜底？→ 有就**换过去并告警**，没有就**报错并列出理由**
+
+<aside class="notes" markdown="1">
+原文第五章。例子依次是：CUDA 上的 `--attention-backend`；all-reduce，关掉 E8M0 后 MoE 的 DeepGEMM 与 Triton；NVFP4 的模拟实现；4 bit 线性层。反例：`--linear-backend` 指定的后端没有对应 kernel 时，只告警一次就换。
+</aside>
+
+<!-- v -->
+
+### 兜底不免费
+
+![原生 4 bit kernel 与解量化兜底的读写量](/img/in-post/multiple-implementations-selection-and-fallback-dequant-bytes.svg){: style="max-height: 380px"}
+
+<aside class="notes" markdown="1">
+原文第五章第 4 节。按 H100 的 3.35 TB/s 估算。另一种代价：兜底越可靠，首选的坏了越没人发现。第六章自己写了一个选择层：候选返回「不能做的理由」，走到兜底就告警，点名的做不了就报错。
+</aside>
+
+<!-- v -->
+
+### 算子拆多细，决定要选多少次
+
+![原语、复合算子与整层算子](/img/in-post/multiple-implementations-selection-and-fallback-granularity.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文第七、八章。拆得细，换和退都容易；整层算子只在结构稳定、收益大时做，MoE 层的构造函数有 56 个参数。没写进选择层的选择会落在三处：模型代码、C++ 入口（`cutlass_scaled_mm` 按 GPU 版本和编译选项再选一次，日志看不到）、环境变量（`VLLM_ROCM_USE_AITER*` 有 18 个）。判断三问：不改代码能换吗、日志看得到吗、加实现要改调用方吗。
+</aside>
+
+---
+
+## 18 · 算子的运行与排障
 
 **先弄清实际跑的是谁，再查它算得对不对、快不快**
 
@@ -1343,17 +1603,17 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 ![三种情形在 profiler 时间线上的 kernel](/img/in-post/operator-runtime-and-troubleshooting-profiler-names.svg){: style="max-height: 360px"}
 
 <aside class="notes" markdown="1">
-原文第八章，第 2 节的表列了各类算子看哪条日志、读哪个对象。线性层、attention、MoE 选中了谁都是 debug 级，先带 `VLLM_LOGGING_LEVEL=DEBUG` 重启一次。同一条日志只打一次，不说是哪一层。
+原文第八章，第 2 节的表列了各类算子看哪条日志、读哪个对象。先看默认日志：模型加载完打一张汇总表，写着 attention、线性层、MoE 各选中了谁、是哪些层。再带 `VLLM_LOGGING_LEVEL=DEBUG` 重启一次，看没选上的理由，和不在表里的 RMSNorm。汇总表说的是构造时选了谁，这一步跑的是谁仍以时间线为准。
 </aside>
 
 <!-- v -->
 
 ### 数值不对：先看差多少，再一次改一样
 
-![四种隔离实验结果各指向哪里](/img/in-post/operator-runtime-and-troubleshooting-isolate.svg){: style="max-height: 400px"}
+![两种运行方式各自的隔离实验与每种结果指向哪里](/img/in-post/operator-runtime-and-troubleshooting-isolate.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文第九章第 3 节。允许差 = 0.001 + 0.016 × 参考值（bf16）；1.859375 与 1.8671875 只差 0.0078，不用修。`--enforce-eager` 会同时换候选表，要写死候选表再比。常见误区：「换成参考实现就好了，说明原 kernel 算错」——换实现也会改变融合。
+原文第九章第 3 节。允许差 = 0.001 + 0.016 × 参考值（bf16）；1.859375 与 1.8671875 只差 0.0078，不用修。从哪一步做起，看现在的运行方式。开着编译的：先只关 CUDA Graph（`-cc.cudagraph_mode=none`），再关编译；`--enforce-eager` 会同时换 `custom_ops` 和候选表，要把 `custom_ops` 写死成 `none`、`rms_norm` 与 `fused_add_rms_norm` 两张表写死成 `native`。本来不开编译的：只有实现可换，把两张表换成 `native`。常见误区：「换成参考实现就好了，说明原 kernel 算错」——换实现也会改变融合。
 </aside>
 
 <!-- v -->
@@ -1369,90 +1629,7 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 
 <aside class="notes" markdown="1">
 原文第九章。`--enforce-eager` 连预热一起关，头几个请求会特别慢，改用 `-cc.mode=none -cc.cudagraph_mode=none`。每次都重编，比较两个缓存目录里的 `cache_key_factors.json`。
-</aside>
-
----
-
-## 15 · 多实现的选择与回退
-
-**沿一张表问下去，第一个说「能做」的就选中**
-
-![同一个线性层在 H100 与 B200 上沿候选表的选择](/img/in-post/multiple-implementations-selection-and-fallback-same-layer-two-gpus.svg){: style="max-height: 400px"}
-
-<aside class="notes" markdown="1">
-原文 /multiple-implementations-selection-and-fallback.html，第二章。Llama 3 8B 的 GPTQ 4 bit `qkv_proj`。拿五个问题去问每一套机制：候选在哪登记、谁说能不能做、取哪一个、都不行怎么办、怎样知道选了谁。
-</aside>
-
-<!-- v -->
-
-### 绑了什么，决定什么时候选
-
-![三类选择各在什么时候能定](/img/in-post/multiple-implementations-selection-and-fallback-when-decidable.svg){: style="max-height: 400px"}
-
-<aside class="notes" markdown="1">
-原文第三章。选完要改写别的数据（重排权重、分配 KV cache）的只能做一次。MoE、LoRA 同时绑两样，拆成两次选。第 5 节的表列了 12 套机制。
-</aside>
-
-<!-- v -->
-
-### 共用一份布局，就能随时换
-
-![两个 kernel 读同一份 4 bit 权重](/img/in-post/multiple-implementations-selection-and-fallback-shared-layout.svg){: style="max-height: 400px"}
-
-<aside class="notes" markdown="1">
-原文第三章第 1、2 节。看的是候选之间共不共用布局，不是这类算子有没有布局。同样的例子：`TritonOrDeepGemmExperts`、GDN 的 prefill 与 decode kernel。常见误区：「权重重排过，运行中就换不了实现」。
-</aside>
-
-<!-- v -->
-
-### CUDA Graph：每步选，变成每种大小选一次
-
-![不录与录 CUDA Graph 时各在什么时候选](/img/in-post/multiple-implementations-selection-and-fallback-capture-choice.svg){: style="max-height: 420px"}
-
-<aside class="notes" markdown="1">
-原文第三章第 4 节。所以每次调用的判断只能看形状和类型。采样在图外，照旧每步选。
-</aside>
-
-<!-- v -->
-
-### 四个条件，没有一套全做到
-
-![七套选择机制对照四个条件](/img/in-post/multiple-implementations-selection-and-fallback-four-conditions.svg){: style="max-height: 480px"}
-
-<aside class="notes" markdown="1">
-原文第四章。做到最多的 vLLM IR 已弃用：四条只评做得好不好，不评这里该不该有一层；上游改成每家硬件一份模型代码（RFC #42770）。常见误区：「部署者可以给候选重新排序」；「满足的条件多，这个选择层就该留着」。
-</aside>
-
-<!-- v -->
-
-### 选不到：三个问题走到底
-
-1. 部署者点名要的？→ **报错**
-2. 每次调用都可能发生？→ **悄悄换，记个数**
-3. 有一定能成的兜底？→ 有就**换过去并告警**，没有就**报错并列出理由**
-
-<aside class="notes" markdown="1">
-原文第五章。例子依次是：CUDA 上的 `--attention-backend`；all-reduce 与 MoE 的 DeepGEMM；NVFP4 的模拟实现；4 bit 线性层。反例：`--linear-backend` 指定的后端没有对应 kernel 时，只告警一次就换。
-</aside>
-
-<!-- v -->
-
-### 兜底不免费
-
-![原生 4 bit kernel 与解量化兜底的读写量](/img/in-post/multiple-implementations-selection-and-fallback-dequant-bytes.svg){: style="max-height: 380px"}
-
-<aside class="notes" markdown="1">
-原文第五章第 4 节。按 H100 的 3.35 TB/s 估算。另一种代价：兜底越可靠，首选的坏了越没人发现。第六章用 40 行代码写了一个选择层：候选返回「不能做的理由」，走到兜底就告警，点名的做不了就报错。
-</aside>
-
-<!-- v -->
-
-### 算子拆多细，决定要选多少次
-
-![原语、复合算子与整层算子](/img/in-post/multiple-implementations-selection-and-fallback-granularity.svg){: style="max-height: 400px"}
-
-<aside class="notes" markdown="1">
-原文第七、八章。拆得细，换和退都容易；整层算子只在结构稳定、收益大时做，MoE 层的构造函数有 56 个参数。没写进选择层的选择会落在三处：模型代码、C++ 入口（`cutlass_scaled_mm` 按 GPU 版本和编译选项再选一次，日志看不到）、环境变量（`VLLM_ROCM_USE_AITER*` 有 18 个）。判断三问：不改代码能换吗、日志看得到吗、加实现要改调用方吗。
+完整案例（第九章第 5 节）：自己移植的模型权重留在 fp32，手写 kernel 不接，RMSNorm 每次都退到原语，每步从 65 个 kernel 变成 712 个。训练侧不报错但梯度错的几种在第 6 节。
 </aside>
 
 ---
@@ -1469,7 +1646,7 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 | 训练的跨步状态（优化器、delayed FP8） | 存在哪、谁更新、进 checkpoint、重放时怎么办 | 优化器在构造时；FP8 recipe 在进入 `autocast` 时 | 优化器实现原理上能换；状态丢了不报错 |
 
 <aside class="notes" markdown="1">
-《无状态小算子——RMSNorm、激活与 RoPE》第十章「别的算子多交什么」、《多实现的选择与回退》第三章的「各套机制一览」、《采样算子》第十章第 3 节的对比表。RMSNorm 交的六样（契约、实现、选择、与编译器的接口、测试、交付）每个算子都要交。
+《算子接入——把 kernel 接进 PyTorch 和 vLLM》第八章「别的算子多交什么」、《多实现的选择与回退》第三章的「各套机制一览」、《采样算子》第十章第 3 节的对比表。RMSNorm 交的六样（契约、实现、选择、与编译器的接口、测试、交付）每个算子都要交。
 定得越早，结果固化得越深（重排过的权重、按后端分配的 KV cache、编译缓存、CUDA Graph）；定得越晚，代价换成每步的判断、常驻的候选和随拼批而变的结果。同时绑两样的拆成两次定：MoE 构造时选专家实现、每步查分块参数；LoRA 启动时分槽位、每步建编号表。
 </aside>
 
@@ -1502,7 +1679,7 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 {: .fragments}
 
 <aside class="notes" markdown="1">
-另外几条：「INFO 日志里能看到每层选了哪个 kernel」——线性层、attention、MoE 的日志都是 debug 级；「`torch.optim.AdamW` 默认就是 fused」——默认是 foreach 或 for-loop；「`--enforce-eager` 只关编译」——连 CUDA Graph 和 JIT 预热一起关；「`torch.utils.checkpoint` 会恢复全部随机状态」——只恢复默认生成器。
+另外几条：「要知道每层选了哪个 kernel，得先开 debug 日志」——线性层、attention、MoE 选中了谁在默认日志的汇总表里，debug 看的是没选上的理由；「数值不对，先切到 `--enforce-eager`」——它同时改了编译、CUDA Graph 和 RMSNorm 的实现，先只关 CUDA Graph；「`torch.optim.AdamW` 默认就是 fused」——默认是 foreach 或 for-loop；「`--enforce-eager` 只关编译」——连 CUDA Graph 和 JIT 预热一起关；「`torch.utils.checkpoint` 会恢复全部随机状态」——只恢复默认生成器。
 </aside>
 
 ---
@@ -1511,13 +1688,14 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 
 | 篇 | 数字或线索 | 篇 | 数字或线索 |
 |---|---|---|---|
-| 01 | 87 B → 7 B；挡住融合 11 B；七种技术栈 | 05 | 54 个后端名；一块在一层里 256 KiB |
-| 02 | bf16：atol 1e-3、rtol 1.6e-2；8 个 kernel 对 1 个 | 06 | 36 层 GDN 状态 37.7 MiB；一层 ≈ 536 token 的 KV |
-| 03 | 九张表 110 个条目；M = 8 时 15.07 → 3.92 µs | 07 | 17 个 prepare/finalize 类；三个索引数组 |
-| 04 | 计算量 0.60%；每个槽位 80 MiB（rank 16） | 08 | 369 个 JSON；14 项检查 |
+| 01 | 87 B → 7 B；挡住融合 11 B | 06 | 一块在一层里 256 KiB；六种物理布局 |
+| 02 | bf16：atol 1e-3、rtol 1.6e-2；8 个 kernel 对 1 个 | 07 | 19 个配置字段；CUDA Graph 四个级别 |
+| 03 | 六样；46 个 `CustomOp`；三种入口 | 08 | GDN 块长 64；先掩码再取指数 |
+| 04 | 九张表 110 个条目；M = 8 时 15.07 → 3.92 µs | 09 | 36 层 GDN 状态 37.7 MiB；一页 576 个 token |
+| 05 | 计算量 0.60%；每个槽位 80 MiB（rank 16） | | |
 
 <aside class="notes" markdown="1">
-各篇小结里的数字，对着 vLLM v0.35.0。02：bf16 在 1.86 附近允许上下各 3 格。03：`qkv_proj` 的 `qweight` 约 12.6 MB；W4A16 在 M 小于 164 时最快。04：Llama 3 8B 一层、rank 16；32 层每个槽位 80 MiB，`max_loras` 设成 8 是 640 MiB。06：Qwen3-Next，混合模型 attention 的 `block_size` 调到 576。08：FP8 分块在 H100 只开 TP 时是 `TritonExperts`。
+各篇小结里的数字，对着 vLLM v0.35.0。02：bf16 在 1.86 附近允许上下各 3 格。04：`qkv_proj` 的 `qweight` 约 12.6 MB；W4A16 在 M 小于 164 时最快。05：Llama 3 8B 一层、rank 16；32 层每个槽位 80 MiB，`max_loras` 设成 8 是 640 MiB。06：`AttentionBackendEnum` 有 54 个名字。09：Qwen3-Next，一个 GDN 层的状态约等于一个 attention 层 536 个 token 的 KV。
 </aside>
 
 ---
@@ -1526,13 +1704,14 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 
 | 篇 | 数字或线索 | 篇 | 数字或线索 |
 |---|---|---|---|
-| 09 | 每步 65 次；8 KiB 到 64 MiB | 13 | 历史 [1024, 3]，约 20 KiB / 模块；44% 舍成 0 |
-| 10 | 不走融合的四个条件；拒绝采样四个 Triton kernel | 14 | 18 个 pass 类；51 档，上限 512 |
-| 11 | 672 / 448 / 224 MiB | 15 | 五个问题、四个条件；兜底约 8.8 倍 |
-| 12 | 状态 64.2 GB；80 B 对 28 B | | |
+| 10 | 17 个 prepare/finalize 类；三个索引数组 | 15 | 状态 64.2 GB；80 B 对 28 B；Muon 5 × 3 次矩阵乘 |
+| 11 | 369 个 JSON；14 项检查 | 16 | 0.0156 到 448，差 2.9 万倍；反向两次矩阵乘 |
+| 12 | 每步 65 次；8 KiB 到 64 MiB；4 卡融合到 256 个 token | 17 | 五个问题、四个条件；兜底约 8.8 倍 |
+| 13 | 不走融合的四个条件；拒绝采样四个 Triton kernel | 18 | 18 个 pass 类；51 档，上限 512；65 → 712 个 kernel |
+| 14 | 672 / 448 / 224 MiB | | |
 
 <aside class="notes" markdown="1">
-训练侧对着 PyTorch v2.14.0、TE v2.22.0、Megatron-LM core_v0.21.0、torchtitan v0.5.0。09：TP = 4 时 64 个请求 decode 走 FlashInfer，8192 token 的 prefill 走 pynccl。12：fused 一步 384 次（CUDA 12 构建）或 55 次（CUDA 13 构建）kernel 启动，账面数字。13：delayed 的尖峰那一步 −3.0 被截成 −2.5。14：CUDA 上 44 个模型架构默认不开编译。
+训练侧对着 PyTorch v2.14.0、TE v2.22.0、Megatron-LM core_v0.21.0、torchtitan v0.5.0。11：FP8 分块在 H100 只开 TP 时是 `TritonExperts`。12：4 张卡时 64 个请求 decode，all-reduce 在编译时就并进了后面的 RMSNorm；8192 个 token 的 prefill 走 NCCL。15：fused 一步 384 次（CUDA 12 构建）或 55 次（CUDA 13 构建）kernel 启动，账面数字。16：delayed 的尖峰那一步 −3.0 被截成 −2.5。18：CUDA 上 44 个模型架构默认不开编译。
 </aside>
 
 ---
@@ -1541,14 +1720,15 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 
 > 读者读完能够实现训练和推理引擎中的任何一类算子，包括低比特线性层算子，某个 attention 后端等。而且读者能够知道有哪些实现方式，知道什么时候该选择哪一种实现方式。
 
+- 把一个手写 kernel 接进 PyTorch 和 vLLM，让它被选中、测得到
 - 给 vLLM 加一种新的低比特线性层 kernel，或一个平台的 LoRA kernel
 - 给一块新硬件写一个 attention 后端，或一种带递推状态的层
 - 给 MoE 层加一种专家计算的实现，给 all-reduce 加一个候选
-- 把一个推理用的融合算子改成能训练的，写一个带跨步状态的训练算子
+- 把推理用的算子改成能训练的，写一个带跨步状态的训练算子，接进训练框架
 - 在一个算子的几种实现方式之间做选择，并说得出理由
 
 <aside class="notes" markdown="1">
-总纲「最终目标」。每一项对应的篇：03 与 04；05 与 06；07、08 与 09；11 到 13；01 与 15。各篇小结里的「落地顺序」就是这项任务的步骤，共同点是先用 PyTorch 在 CPU 上写出参考实现并对上，再写 kernel 和能力声明，最后在真实模型上确认选中的是它。出了问题按《算子的运行与排障》的顺序查：先确认实际跑的是哪个实现。
+总纲「最终目标」。每一项对应的篇：03；04 与 05；06 到 09；10 到 12；14 到 16；01 与 17。各篇小结里的「落地顺序」就是这项任务的步骤，共同点是先用 PyTorch 在 CPU 上写出参考实现并对上，再写 kernel 和能力声明，最后在真实模型上确认选中的是它。出了问题按《算子的运行与排障》的顺序查：先确认实际跑的是哪个实现。
 </aside>
 
 ---
@@ -1562,5 +1742,5 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 - [《系列总结与通关自测》](/operator-development-series-recap-and-self-test.html)
 
 <aside class="notes" markdown="1">
-本系列在 AI-Infra 学习地图计算栈的「框架与算子库」，排在《GPU Kernel 工程》和《大模型推理系统揭秘》之后；《算子工程》以本系列为前置。配套练习在 `ai-learning-labs` 仓库的 `operator-development/` 下，各篇一个目录，只依赖 PyTorch，在笔记本的 CPU 上就能跑；03 到 13 的 `triton_*.py` 另要 Triton 3.8，没有显卡时设 `TRITON_INTERPRET=1` 用解释器在 CPU 上跑。
+本系列在 AI-Infra 学习地图计算栈的「框架与算子库」，排在《GPU Kernel 工程》和《大模型推理系统揭秘》之后；《算子工程》以本系列为前置。配套练习在 `ai-learning-labs` 仓库的 `operator-development/` 下，各篇一个目录，只依赖 PyTorch，在笔记本的 CPU 上就能跑；04 到 16 的 `triton_*.py` 另要 Triton 3.8，没有显卡时设 `TRITON_INTERPRET=1` 用解释器在 CPU 上跑。
 </aside>
