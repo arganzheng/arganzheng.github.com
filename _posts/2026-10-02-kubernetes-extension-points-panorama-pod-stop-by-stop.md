@@ -1,7 +1,7 @@
 ---
 layout: post
 series: gpu-cluster-and-resources
-title: "集群与资源（00·中）：Kubernetes 扩展机制全景——顺着一个 Pod 从提交到运行逐站拆解"
+title: "集群与资源（00-2）：Kubernetes 扩展机制全景——顺着一个 Pod 从提交到运行逐站拆解"
 subtitle: "Kubernetes Extension Points: Tracing a Pod Stop-by-Stop from Submission to Running"
 tags: [Kubernetes, MLOps, AI-Infra]
 catalog: true
@@ -123,14 +123,14 @@ Table: 本文的章节安排：每章在全景图上的位置
 
 ### 2. kube-apiserver：认证、鉴权、准入，然后存进 etcd
 
-JobSet Controller 发来 `POST /apis/batch/v1/namespaces/default/jobs`，kube-apiserver 依次做：
+JobSet Controller 发来 `POST /apis/batch/v1/namespaces/team-a/jobs`，kube-apiserver 依次做：
 
 1. **认证**：这个请求是谁发的。JobSet Controller 用的是它的 ServiceAccount `jobset-system/jobset-controller-manager` 的令牌；
-2. **鉴权**：RBAC 规则里，这个身份有没有在 `default` 命名空间建 Job 的权限；
+2. **鉴权**：RBAC 规则里，这个身份有没有在 `team-a` 命名空间建 Job 的权限；
 3. **变更准入**：内置的准入插件和第四章讲的 mutating webhook 依次过一遍，可以改写对象；
 4. **schema 校验**：改写之后的对象，字段类型对不对，必填的有没有；
 5. **校验准入**：内置的准入插件、准入策略和 validating webhook 再看一遍，只能放行或拒绝；
-6. **写 etcd**：键是 `/registry/jobs/default/llama-sft-node-0`，值是序列化后的对象。
+6. **写 etcd**：键是 `/registry/jobs/team-a/llama-sft-node-0`，值是序列化后的对象。
 
 写成功后，etcd 给这次写入一个全局递增的版本号，kube-apiserver 把它填进对象的 `metadata.resourceVersion`。kube-apiserver 自己也 watch 着 etcd，在内存里维护一份 watch 缓存；客户端的 watch 都从这份缓存里取变化，不直接压到 etcd 上。
 
@@ -143,7 +143,7 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: llama-sft-node-0-0-x2v9q
-  namespace: default
+  namespace: team-a
   annotations:
     batch.kubernetes.io/job-completion-index: "0"
   ownerReferences:
@@ -241,65 +241,17 @@ status:
 
 本章讲全景图里蓝色的那一类，自定义资源：用 CRD 让 kube-apiserver 认识新对象，再用一个控制器把它翻成原生对象。`llama-sft` 走到这里是 ❷❸❺：kube-apiserver 按 CRD 收下 `TrainJob`，Trainer Controller 把它翻成 JobSet，JobSet 和 Job 两个控制器再接力建出 Pod。
 
-### 1. 用 Indexed Job 跑 torchrun 要自己写多少东西
+### 1. 只用原生对象时缺什么
 
-第二章的 Job `llama-sft-node-0` 不是 `team-a` 手写的。先看只用原生对象时，`team-a` 要自己写哪些东西：一共三块。
+第二章的 Job `llama-sft-node-0` 不是 `team-a` 手写的。如果只用原生对象，`team-a` 要自己写三块，完整的 YAML 见[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)的[「两机 16 卡的训练作业」](/kubernetes-in-practice-five-scenarios-native-to-extensions.html#三场景一跑一个两机-16-卡的训练作业)：
 
-**第一块：headless Service，给每个 Pod 一个固定的 DNS 名字。**`torchrun` 的各个节点要先到编号 0 那台上会合，需要一个事先就知道的地址；Pod 的 IP 每次重建都会变，所以用 headless Service 给 Pod 起名字：
+| 要写的 | 为什么要它 | `llama-sft` 里的取值 |
+|---|---|---|
+| headless Service | `torchrun` 的各个节点要先到编号 0 那台上会合，需要一个事先就知道的地址；Pod 的 IP 每次重建都会变，只能靠 DNS 名 | `llama-sft`，编号 0 是 `llama-sft-0.llama-sft` |
+| Indexed Job | 起 4 个带编号的 Pod | `completions: 4`、`parallelism: 4`、`subdomain: llama-sft` |
+| 容器的 5 个环境变量 | `torchrun` 从 `PET_` 开头的环境变量读参数 | `PET_NNODES=4`<br/>`PET_NPROC_PER_NODE=8`<br/>`PET_NODE_RANK` 取 Job 写在 Pod 上的编号注解<br/>`PET_MASTER_ADDR=llama-sft-0.llama-sft`<br/>`PET_MASTER_PORT=29500` |
 
-```yaml title="原生写法 1：headless Service"
-apiVersion: v1
-kind: Service
-metadata:
-  name: llama-sft
-spec:
-  clusterIP: None        # headless：不分配虚拟 IP，只给每个 Pod 一个 DNS 名字
-  publishNotReadyAddresses: true  # Pod 还没 Ready 时名字也能解析
-  selector:
-    batch.kubernetes.io/job-name: llama-sft
-```
-
-**第二块：Indexed Job，起 4 个带编号的 Pod。**
-
-```yaml title="原生写法 2：Indexed Job 的骨架"
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: llama-sft
-spec:
-  completionMode: Indexed  # 每个 Pod 带一个编号 0–3
-  completions: 4
-  parallelism: 4           # 4 个同时跑
-  template:
-    spec:
-      subdomain: llama-sft # 与 Service 同名：Pod 的 DNS 名是 llama-sft-<编号>.llama-sft
-      restartPolicy: Never
-      containers:
-      - name: node
-        image: pytorch/pytorch:2.16.0-cuda13.2-cudnn9-runtime
-        command: ["torchrun", "train.py"]
-        resources:
-          limits:
-            nvidia.com/gpu: 8
-```
-
-**第三块：`torchrun` 的参数，逐个用环境变量接上。**`torchrun` 从 `PET_` 开头的环境变量读参数，写在上面那个容器的 `env` 下：
-
-```yaml title="原生写法 3：容器的 env（接在 containers[0] 下）"
-env:
-- name: PET_NNODES          # 节点数，要和 completions 一致
-  value: "4"
-- name: PET_NPROC_PER_NODE  # 每节点进程数，一卡一个，要和卡数一致
-  value: "8"
-- name: PET_NODE_RANK       # 本节点编号：取 Job 写在 Pod 上的注解
-  valueFrom:
-    fieldRef:
-      fieldPath: metadata.annotations['batch.kubernetes.io/job-completion-index']
-- name: PET_MASTER_ADDR     # 编号 0 那台的 DNS 名，所有节点去那里会合
-  value: llama-sft-0.llama-sft
-- name: PET_MASTER_PORT
-  value: "29500"
-```
+Table: 只用原生对象跑 torchrun 要写的三块
 
 三块写完，还有几件事原生对象管不了：
 
@@ -355,7 +307,7 @@ apiVersion: trainer.kubeflow.org/v1alpha1
 kind: TrainJob
 metadata:
   name: llama-sft
-  namespace: default
+  namespace: team-a
   labels:
     kueue.x-k8s.io/queue-name: team-a   # 第四章：交给 Kueue 排队
 spec:
@@ -371,7 +323,7 @@ spec:
 
 | 同一件事 | 只用原生对象 | 用 `TrainJob` |
 |---|---|---|
-| 要写的 YAML | Service + Indexed Job + 5 个环境变量，共 41 行 | 一个 `TrainJob`，16 行 |
+| 要写的 YAML | Service + Indexed Job + 5 个环境变量，几十行 | 一个 `TrainJob`，16 行 |
 | 节点数改成 8 | 改 `completions`、`parallelism`、`PET_NNODES` 三处 | 改 `numNodes` 一处 |
 | `torchrun` 的会合地址 | 自己拼 `llama-sft-0.llama-sft` | torch 插件按作业名算出来，注入 `PET_MASTER_ADDR` |
 | 一个节点失败 | Job 只重建那一个 Pod，整组重来要自己写脚本 | runtime 模板里的 JobSet 可以设 `failurePolicy.maxRestarts`：任一 Job 失败就整组重建 |
@@ -383,13 +335,13 @@ Table: 同一个 llama-sft：只用原生对象与用 TrainJob
 这些活不是 `TrainJob` 自己干的，它只是一份描述。如果集群里只装了 CRD、没跑 Trainer Controller，提交后会是这样：
 
 1. API server 按 schema 校验，`numNodes` 写成字符串会被拒绝；
-2. 校验通过就存进 etcd，键是 `/registry/trainer.kubeflow.org/trainjobs/default/llama-sft`；
+2. 校验通过就存进 etcd，键是 `/registry/trainer.kubeflow.org/trainjobs/team-a/llama-sft`；
 3. `kubectl get trainjobs` 能看到它，`kubectl describe` 能看字段；
 4. 没有 JobSet，没有 Job，没有 Pod。
 
 **说明**：API server 对 CRD 只做存和校验。`TrainJob` 里写的"4 个节点、每节点 8 卡"是期望，要有一个程序把它变成 Pod，这就是控制器。
 
-**CRD 在第二章那条路上的位置。**提交 `TrainJob` 走的是第二章 kube-apiserver 那一站：认证、鉴权、变更准入、schema 校验、校验准入、写 etcd，六步一步不少，只是 URL 换成了 `/apis/trainer.kubeflow.org/v1alpha1/namespaces/default/trainjobs`。CRD 不是一个组件，不发任何请求；它提供的是这个 URL 和第 4 步用的 schema。
+**CRD 在第二章那条路上的位置。**提交 `TrainJob` 走的是第二章 kube-apiserver 那一站：认证、鉴权、变更准入、schema 校验、校验准入、写 etcd，六步一步不少，只是 URL 换成了 `/apis/trainer.kubeflow.org/v1alpha1/namespaces/team-a/trainjobs`。CRD 不是一个组件，不发任何请求；它提供的是这个 URL 和第 4 步用的 schema。
 
 | | 内置的 Job | `TrainJob` |
 |---|---|---|
@@ -434,7 +386,7 @@ apiVersion: jobset.x-k8s.io/v1alpha2
 kind: JobSet
 metadata:
   name: llama-sft
-  namespace: default
+  namespace: team-a
 spec:
   suspend: true                # 跟着 TrainJob 挂起，Kueue 放行后改成 false（第五章）
   network:
@@ -757,13 +709,11 @@ Table: llama-sft 放行时 4 台 GPU 节点的剩余卡数
 
 调度器依次处理 4 个 Pod：前 3 个各自找到一台有 8 张空卡的节点，绑定、建容器；编号 3 的 Pod 哪台都放不下，留在 Pending。`torchrun` 要等 4 个节点都到齐才开始，于是 3 台节点的 24 张卡被占着空等，直到 node-4 上那个用 4 张卡的 Pod 结束。Kueue 按配额放行时只算了总数（32 张卡的配额够），不知道剩余的卡分散在哪几台节点上。
 
-改变调度行为有三条路：
+改变调度行为有三条路，后面三节各讲一条：在 kube-scheduler 里加插件；让 Pod 在进调度器之前先排队；换一个调度器。
 
-1. **在 kube-scheduler 里加插件**：调度的每一步都是一个扩展点，插件可以在某一步否决、打分，或让 Pod 在绑定前等着；
-2. **另起一个调度器**：Pod 用 `spec.schedulerName` 指定由谁来调；
-3. **在调度器前面排队**：作业凑齐资源之前不建 Pod（`suspend`），或 Pod 建出来但带着调度门不进队列；放行以后仍由默认调度器放置。
+### 2. 第一条路：调度框架的插件
 
-### 2. 调度框架：一个 Pod 经过的扩展点
+#### 2.1 一个 Pod 经过的扩展点
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -790,11 +740,16 @@ flowchart TB
 **说明**：
 
 - **每一步都是一个接口。**插件实现某个接口，就在那一步被调用；内置的 `NodeResourcesFit`、`DynamicResources` 也是这样挂上去的。
-- **"一组一起上"有两种挂法。**
-  - 第三方插件用 Permit：让先到的 Pod 在这里等着，达到成组条件才放行，超时则全部退回。
-  - v1.38 内置的 `GangScheduling` 插件用 PreEnqueue 和 `PlacementFeasible`：Pod 数没到齐，整组不进调度队列；到齐后调度器把一组 Pod 放在同一轮里逐个试放，每试一个就调一次 `PlacementFeasible`，问这组还凑不凑得齐，凑不齐就提前结束，一个都不绑定。
-- **内置的成组调度默认是关的。**它属于 Workload-Aware Scheduling，在 v1.38 是 Beta、默认关闭（`GenericWorkload` 特性门），生产集群仍靠下面两条路（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）。
 - **加插件要重新编译 kube-scheduler。**插件是 Go 代码，编进调度器的二进制；能调的只有已编进去的插件的开关和参数（`KubeSchedulerConfiguration`）。
+
+#### 2.2 成组调度挂在哪
+
+调度器一次只处理一个 Pod，"一组一起上"要借别的扩展点做，有两种挂法：
+
+- **第三方插件用 Permit。**先到的 Pod 在绑定之前停在这里等着，达到成组条件才一起放行，超时则全部退回。等待期间它们在调度器的账上已经占着卡。
+- **v1.38 内置的 `GangScheduling` 插件用 PreEnqueue 和 `PlacementFeasible`。**Pod 数没到齐，整组不进调度队列；到齐后调度器把一组 Pod 放在同一轮里逐个试放，每试一个就调一次 `PlacementFeasible`，问这组还凑不凑得齐，凑不齐就提前结束，一个都不绑定。它属于 Workload-Aware Scheduling，是 Beta、默认关闭（`GenericWorkload` 特性门），过程见[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)。
+
+#### 2.3 不重新编译能改什么
 
 不重新编译时能改的是配置。比如想让调度器把 GPU 尽量往已经在用的节点上堆，给多机作业留出整台空节点，可以把 `NodeResourcesFit` 的打分策略改成 `MostAllocated`：
 
@@ -820,17 +775,7 @@ profiles:
 
 节点的总分是几个打分插件的加权和，`NodeResourcesFit` 只是其中一项；要让装箱压过其他打分项，还要调高它的权重。
 
-### 3. 三条路的对比
-
-| 做法 | 改了什么 | 本系列的例子 | 代价 |
-|---|---|---|---|
-| 调度器插件 | kube-scheduler 的二进制和配置 | `DynamicResources`（DRA）<br/>`GangScheduling`（v1.38 Beta，默认关闭） | 要自己编译、随 K8s 版本升级 |
-| 第二调度器 | Pod 的 `schedulerName` | Volcano<br/>HAMi 的调度器 | 和默认调度器争同一批节点 |
-| 调度前排队 | 作业的 `suspend`，或 Pod 的 `schedulingGates` | Kueue | 放行之后仍可能放不下（碎片、污点） |
-
-Table: 改变调度行为的三条路
-
-### 4. 调度前排队：`suspend` 与调度门
+### 3. 第二条路：调度前排队，`suspend` 与调度门
 
 排队的意思是：作业还没轮到时，不让它的 Pod 进调度器。Kueue 按作业类型用两个字段做到这一点。
 
@@ -846,9 +791,9 @@ spec:
 
 这样的 Pod 已经在 etcd 里，但调度器的 PreEnqueue 不让它进队列，`kubectl get pod` 显示 `SchedulingGated`；就算别的程序直接提交 Binding，kube-apiserver 也会因为 `schedulingGates` 不为空而拒绝（第二章第 4 节的检查 ③）。Kueue 放行时把这一项删掉，Pod 才进入调度队列。调度门只能删、不能加：Pod 创建之后，谁也不能再给它加一道门。
 
-两种做法放行以后，Pod 都还是交给默认调度器去选节点。上面那张表的情况仍会发生：Kueue 只按配额总数放行，不知道剩下的卡分散在哪几台节点上。
+两种做法放行以后，Pod 都还是交给默认调度器去选节点。第 1 节那张表的情况仍会发生：Kueue 只按配额总数放行，不知道剩下的卡分散在哪几台节点上。
 
-### 5. 第二调度器：`schedulerName`
+### 4. 第三条路：第二调度器，`schedulerName`
 
 Pod 的 `spec.schedulerName` 写着由哪个调度器处理，默认是 `default-scheduler`。默认调度器只处理指向自己的 Pod，别的调度器也一样，于是写一个字段就能换人。
 
@@ -866,15 +811,29 @@ spec:
   queue: default
 ```
 
-上面那种只剩 3 台节点放得下的情况，Volcano 一个 Pod 都不绑定，24 张卡留给别的作业。满足成组条件后，Pod 的 API 绑定仍是逐个进行，不是一次原子事务。成组调度、队列和拓扑感知在[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)展开。
+第 1 节那种只剩 3 台节点放得下的情况，Volcano 一个 Pod 都不绑定，24 张卡留给别的作业。满足成组条件后，Pod 的 API 绑定仍是逐个进行，不是一次原子事务。成组调度、队列和拓扑感知在[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)展开。
 
 **两个调度器各记一本账。**默认调度器和 Volcano 各自维护一份"哪台节点还剩多少"，彼此看不到对方刚做的决定。两边同时把最后一张卡分出去时，后到的 Pod 会在 kubelet 那里被拒绝。常见做法是把 GPU 节点整体交给一个调度器，或者只用一个调度器加插件。
+
+### 5. 三条路的对比
+
+第 1 节那批节点上，三种做法放 `llama-sft` 的 4 个 Pod，结果是这样：
+
+![同一批 4 台节点上，默认调度器、Kueue 放行后、Volcano 三种做法放 llama-sft 的结果](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-three-ways.svg)
+
+| 做法 | 改了什么 | 本系列的例子 | 代价 |
+|---|---|---|---|
+| 调度器插件 | kube-scheduler 的二进制和配置 | `DynamicResources`（DRA）<br/>`GangScheduling`（v1.38 Beta，默认关闭） | 要自己编译、随 K8s 版本升级 |
+| 第二调度器 | Pod 的 `schedulerName` | Volcano<br/>HAMi 的调度器 | 和默认调度器争同一批节点 |
+| 调度前排队 | 作业的 `suspend`，或 Pod 的 `schedulingGates` | Kueue | 放行之后仍可能放不下（碎片、污点） |
+
+Table: 改变调度行为的三条路
 
 ### 6. 小结
 
 - 调度框架把调度拆成队列、调度周期、绑定周期，每一步都是插件接口；第三方插件靠 Permit 让一组 Pod 等齐，内置的 `GangScheduling` 用 PreEnqueue 和 `PlacementFeasible`。
-- `schedulerName` 让 Pod 换一个调度器；两个调度器各记一本账，最好不要共用同一批节点。
 - `suspend` 和调度门让 Pod 在调度之前排队，但放行后能不能放下仍由调度器决定。
+- `schedulerName` 让 Pod 换一个调度器；两个调度器各记一本账，最好不要共用同一批节点。
 
 ## 六、设备资源：扩展资源、device plugin 与 DRA
 
@@ -925,7 +884,7 @@ sequenceDiagram
 
 **说明**：
 
-- **kubelet 记账，插件只管设备。**哪个设备分给了哪个容器，记在 kubelet 的检查点文件里；kubelet 重启后从这个文件恢复，不会把同一张卡再分一次。
+- **kubelet 记账，插件只管设备。**哪个设备分给了哪个容器，记在 kubelet 的检查点文件里；kubelet 重启后从这个文件恢复，不会把同一张卡再分一次。kubelet 手里的设备集合、节点状态和检查点文件各有哪些字段，《容器里的 GPU》有一张[对照图](/gpu-in-containers-driver-cuda-device-plugin.html#二pod-一直-pendingdevice-plugin-让-kubelet-数得清-gpu)。
 - **设备坏了会被扣掉。**插件在 `ListAndWatch` 里把某张卡报成 Unhealthy，kubelet 就把 `allocatable` 减 1，调度器之后不再往这里放需要 8 卡的 Pod。
 
 ### 2. 三种写法的对比
@@ -1089,19 +1048,7 @@ containerEdits:                    # 每张卡都要的公共部分
 
 ### 1. 三样原生机制
 
-前几章的扩展点，有一半要在每台节点上跑一个进程：device plugin、DRA 驱动的节点插件、CSI 节点插件、CNI 插件的安装器、Container Toolkit、监控 exporter。新加入的 GPU 节点上缺任何一个，它的卡、网卡或卷就用不了。比如 `llama-sft` 跑到一半，平台给集群加了一台 GPU 节点 node-5：上面没有 device plugin，node-5 的状态里就没有 `nvidia.com/gpu`，下一个 8 卡作业永远调度不上去。部署这些代理靠三样原生机制：
-
-1. **DaemonSet**：每台（符合条件的）节点上跑一个 Pod，节点加入集群时自动补上；
-2. **节点标签**：DaemonSet 用 `nodeSelector` 只选带某个标签的节点，比如只在有 NVIDIA 卡的节点上跑 GPU 组件；
-3. **污点与容忍**：给 GPU 节点打污点，普通 Pod 不会被调度上来；代理和 GPU 作业带上容忍，可以上来。
-
-| 机制 | 字段 | 作用 |
-|---|---|---|
-| DaemonSet | `spec.template`、`spec.updateStrategy` | 每台选中的节点一个 Pod；升级时按 `maxUnavailable` 滚动 |
-| 节点标签 | Pod 的 `nodeSelector` / `nodeAffinity` | 只在有某种硬件的节点上跑 |
-| 污点与容忍 | 节点的 `spec.taints`，Pod 的 `tolerations` | 不让无关的 Pod 占用 GPU 节点 |
-
-Table: 节点代理靠的三样原生机制
+前几章的扩展点，有一半要在每台节点上跑一个进程：device plugin、DRA 驱动的节点插件、CSI 节点插件、CNI 插件的安装器、Container Toolkit、监控 exporter。新加入的 GPU 节点上缺任何一个，它的卡、网卡或卷就用不了。比如 `llama-sft` 跑到一半，平台给集群加了一台 GPU 节点 node-5：上面没有 device plugin，node-5 的状态里就没有 `nvidia.com/gpu`，下一个 8 卡作业永远调度不上去。部署这些代理靠三样原生机制：DaemonSet、节点标签、污点与容忍，各自的含义见[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html#四工作负载谁来创建和替换-pod)。
 
 三样落到 node-5 和它上面的 Pod，是这样几段配置：
 
@@ -1143,7 +1090,6 @@ spec:
 
 - **污点挡的是"不该来的"。**普通 Web 服务的 Pod 没有这条容忍，不会被调度到 node-5，卡不会被它们的 CPU、内存占满后闲着。
 - **容忍不等于指定。**带着容忍的 Pod 也可以去别的节点；`llama-sft` 能落到 GPU 节点，是因为它请求了 `nvidia.com/gpu`，只有 GPU 节点的 `allocatable` 里有这一项。
-- **容忍常由准入自动加。**API server 启用 `ExtendedResourceToleration` 准入插件时，申请了 `nvidia.com/gpu` 的 Pod 会被自动加上 key 为 `nvidia.com/gpu` 的容忍，用户不用手写。
 
 ### 2. GPU Operator 怎样把三样组合起来
 
@@ -1218,7 +1164,7 @@ Table: 控制字段：作业、Pod 和节点上与扩展点相关的字段
 
 - **能用 CEL 准入策略写清楚的规则，就不写 webhook。**少一个在关键路径上的服务。
 - **能靠调度器配置解决的，就不写调度器插件。**profile、插件开关和参数能覆盖的需求，不值得维护一个自编译的调度器。
-- **有现成的 Operator，就不自己写控制器。**本系列的每个问题都有一个成熟的开源 Operator，自己写的控制器要处理升级、冲突和故障恢复，成本远高于看起来的那几百行 Reconcile。
+- **有现成的 Operator，就不自己写控制器。**本系列的每个问题都有一个成熟的开源 Operator，自己写的控制器要处理升级、冲突和故障恢复，这三件事的代码往往比建对象的那部分还多。
 - **一类设备只交给一个插件上报。**两个插件报同一批设备，调度器的账一定是错的。
 
 ## 十、本文小结

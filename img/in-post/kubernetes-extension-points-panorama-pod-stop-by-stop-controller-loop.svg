@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 486" width="760" height="486" role="img" aria-labelledby="t d">
 <title id="t">控制器读写的数据结构：informer 缓存、工作队列与 Reconcile</title>
-<desc id="d">API server 中的 TrainJob 经 Reflector 的 List 与 Watch 进入 RealFIFO，再落进本地缓存 threadSafeMap；事件回调把键 default/llama-sft 加入 workqueue 的 queue 与 dirty；worker 取出键，读缓存里的 spec，发现 JobSet 不存在，向 API server 创建 JobSet 并写回 status。</desc>
+<desc id="d">API server 中的 TrainJob 经 Reflector 的 List 与 Watch 进入 RealFIFO，再落进本地缓存 threadSafeMap；事件回调把键 team-a/llama-sft 加入 workqueue 的 queue 与 dirty；worker 取出键，读缓存里的 spec，发现 JobSet 不存在，向 API server 创建 JobSet 并写回 status。</desc>
 <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
 <marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
 <style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
@@ -24,7 +24,7 @@
 <rect x="20" y="196" width="180" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
 <text class="note" x="28" y="211">（Reconcile 前不存在）</text>
 <text class="note" x="110" y="250" text-anchor="middle">④ 之后由控制器创建</text>
-<text class="note" x="110" y="300" text-anchor="middle">命名空间都是 default</text>
+<text class="note" x="110" y="300" text-anchor="middle">命名空间都是 team-a</text>
 <rect x="240" y="16" width="310" height="200" fill="#fafbfc" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
 <text class="sub" x="395" y="38" text-anchor="middle">informer（在控制器进程里）</text>
 <rect x="252" y="52" width="96" height="52" fill="#e3f2fd" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
@@ -32,16 +32,16 @@
 <text class="note" x="300.0" y="92.0" text-anchor="middle">List + Watch</text>
 <text class="mono" x="366" y="56">RealFIFO.items</text>
 <rect x="366" y="62" width="172" height="20" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
-<text class="mono" x="452.0" y="75.96" text-anchor="middle">Added   default/llama-sft</text>
+<text class="mono" x="452.0" y="75.96" text-anchor="middle">Added   team-a/llama-sft</text>
 <rect x="366" y="82" width="172" height="20" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
-<text class="mono" x="452.0" y="95.96" text-anchor="middle">Updated default/qwen-dpo</text>
+<text class="mono" x="452.0" y="95.96" text-anchor="middle">Updated team-a/qwen-dpo</text>
 <text class="note" x="252" y="132">threadSafeMap.items（本地缓存）</text>
 <rect x="252" y="140" width="130" height="22" fill="#e6f4ea" stroke="#607d8b" stroke-width="1.2" />
-<text class="mono" x="317.0" y="154.96" text-anchor="middle">default/llama-sft</text>
+<text class="mono" x="317.0" y="154.96" text-anchor="middle">team-a/llama-sft</text>
 <rect x="382" y="140" width="156" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
 <text class="mono" x="460.0" y="154.96" text-anchor="middle">→ *TrainJob（副本）</text>
 <rect x="252" y="162" width="130" height="22" fill="#e6f4ea" stroke="#607d8b" stroke-width="1.2" />
-<text class="mono" x="317.0" y="176.96" text-anchor="middle">default/qwen-dpo</text>
+<text class="mono" x="317.0" y="176.96" text-anchor="middle">team-a/qwen-dpo</text>
 <rect x="382" y="162" width="156" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
 <text class="mono" x="460.0" y="176.96" text-anchor="middle">→ *TrainJob（副本）</text>
 <path class="arr" d="M210,78 L250,78" marker-end="url(#ar)" />
@@ -52,14 +52,14 @@
 <text class="sub" x="395" y="278" text-anchor="middle">workqueue（Typed[string]，只存键）</text>
 <text class="mono" x="248" y="305">queue</text>
 <rect x="318" y="290" width="116" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
-<text class="mono" x="376.0" y="304.96" text-anchor="middle">default/llama-sft</text>
+<text class="mono" x="376.0" y="304.96" text-anchor="middle">team-a/llama-sft</text>
 <rect x="434" y="290" width="116" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
-<text class="mono" x="492.0" y="304.96" text-anchor="middle">default/qwen-dpo</text>
+<text class="mono" x="492.0" y="304.96" text-anchor="middle">team-a/qwen-dpo</text>
 <text class="mono" x="248" y="331">dirty</text>
 <rect x="318" y="316" width="116" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
-<text class="mono" x="376.0" y="330.96" text-anchor="middle">default/llama-sft</text>
+<text class="mono" x="376.0" y="330.96" text-anchor="middle">team-a/llama-sft</text>
 <rect x="434" y="316" width="116" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
-<text class="mono" x="492.0" y="330.96" text-anchor="middle">default/qwen-dpo</text>
+<text class="mono" x="492.0" y="330.96" text-anchor="middle">team-a/qwen-dpo</text>
 <text class="mono" x="248" y="357">processing</text>
 <rect x="318" y="342" width="116" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
 <text class="note" x="376.0" y="356.96" text-anchor="middle">（空）</text>
