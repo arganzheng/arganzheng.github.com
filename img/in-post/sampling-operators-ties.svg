@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 304" width="760" height="304" role="img" aria-labelledby="t d">
+<title id="t">第 3 名有三个并列时，Triton 版正好留 3 个，排序版留 5 个</title>
+<desc id="d">logits 是 4、3、2、2、2、1，k = 3。大于 2 的有 2 个，大于 1.33 的有 5 个；Triton 版数着留第一个 2，排序版三个 2 都留。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="304" fill="#fff" />
+<text class="title" x="12" y="22">要留 3 个，第 3 名有三个并列：没有哪个门槛正好隔出 3 个</text>
+<text class="tick" x="180" y="50" text-anchor="middle">词 0</text>
+<text class="tick" x="240" y="50" text-anchor="middle">词 1</text>
+<text class="tick" x="300" y="50" text-anchor="middle">词 2</text>
+<text class="tick" x="360" y="50" text-anchor="middle">词 3</text>
+<text class="tick" x="420" y="50" text-anchor="middle">词 4</text>
+<text class="tick" x="480" y="50" text-anchor="middle">词 5</text>
+<text class="cellt" x="140" y="73" text-anchor="end">logits</text>
+<rect x="150" y="56" width="60" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="180.0" y="72.96" text-anchor="middle">4</text>
+<rect x="210" y="56" width="60" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="240.0" y="72.96" text-anchor="middle">3</text>
+<rect x="270" y="56" width="60" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="300.0" y="72.96" text-anchor="middle">2</text>
+<rect x="330" y="56" width="60" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="360.0" y="72.96" text-anchor="middle">2</text>
+<rect x="390" y="56" width="60" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="420.0" y="72.96" text-anchor="middle">2</text>
+<rect x="450" y="56" width="60" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="480.0" y="72.96" text-anchor="middle">1</text>
+<text class="cellt" x="140" y="117" text-anchor="end">大于 2.00 的</text>
+<rect x="150" y="100" width="60" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="180.0" y="116.96" text-anchor="middle">4</text>
+<rect x="210" y="100" width="60" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="240.0" y="116.96" text-anchor="middle">3</text>
+<rect x="270" y="100" width="60" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="off" x="300.0" y="116.96" text-anchor="middle">−∞</text>
+<rect x="330" y="100" width="60" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="off" x="360.0" y="116.96" text-anchor="middle">−∞</text>
+<rect x="390" y="100" width="60" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="off" x="420.0" y="116.96" text-anchor="middle">−∞</text>
+<rect x="450" y="100" width="60" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="off" x="480.0" y="116.96" text-anchor="middle">−∞</text>
+<text class="cellt" x="524" y="117">2 个：不够，门槛要更低</text>
+<text class="cellt" x="140" y="153" text-anchor="end">大于 1.33 的</text>
+<rect x="150" y="136" width="60" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="180.0" y="152.96" text-anchor="middle">4</text>
+<rect x="210" y="136" width="60" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="240.0" y="152.96" text-anchor="middle">3</text>
+<rect x="270" y="136" width="60" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="300.0" y="152.96" text-anchor="middle">2</text>
+<rect x="330" y="136" width="60" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="360.0" y="152.96" text-anchor="middle">2</text>
+<rect x="390" y="136" width="60" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="420.0" y="152.96" text-anchor="middle">2</text>
+<rect x="450" y="136" width="60" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="off" x="480.0" y="152.96" text-anchor="middle">−∞</text>
+<text class="cellt" x="524" y="153">5 个：多了。去掉最小的 3 个 2 就不够</text>
+<text class="cellt" x="150" y="186">所以第 3 名就是 2。它要留 3 − (5 − 3) = 1 个，按位置从左往右数</text>
+<text class="cellt" x="140" y="217" text-anchor="end">vLLM 的 Triton 版</text>
+<rect x="150" y="200" width="60" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="180.0" y="216.96" text-anchor="middle">4</text>
+<rect x="210" y="200" width="60" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="240.0" y="216.96" text-anchor="middle">3</text>
+<rect x="270" y="200" width="60" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="300.0" y="216.96" text-anchor="middle">2</text>
+<rect x="330" y="200" width="60" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="off" x="360.0" y="216.96" text-anchor="middle">−∞</text>
+<rect x="390" y="200" width="60" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="off" x="420.0" y="216.96" text-anchor="middle">−∞</text>
+<rect x="450" y="200" width="60" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="off" x="480.0" y="216.96" text-anchor="middle">−∞</text>
+<text class="cellt" x="524" y="217">正好 3 个</text>
+<text class="cellt" x="140" y="253" text-anchor="end">排序版</text>
+<rect x="150" y="236" width="60" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="180.0" y="252.96" text-anchor="middle">4</text>
+<rect x="210" y="236" width="60" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="240.0" y="252.96" text-anchor="middle">3</text>
+<rect x="270" y="236" width="60" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="300.0" y="252.96" text-anchor="middle">2</text>
+<rect x="330" y="236" width="60" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="360.0" y="252.96" text-anchor="middle">2</text>
+<rect x="390" y="236" width="60" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="420.0" y="252.96" text-anchor="middle">2</text>
+<rect x="450" y="236" width="60" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="off" x="480.0" y="252.96" text-anchor="middle">−∞</text>
+<text class="cellt" x="524" y="253">只删小于第 3 名的：并列的全留</text>
+<text class="note" x="12" y="288">两种都说得通，差别只在并列时。拿两个实现逐个比过滤结果时，要避开这种输入</text>
+</svg>

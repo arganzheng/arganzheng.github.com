@@ -5,7 +5,7 @@ title: "算子开发（10）：采样算子——每步按请求选实现"
 subtitle: "Sampling Operators: Choosing an Implementation per Step from the Batch's Requests"
 tags: [Operator, Kernel, vLLM, Sampling, Speculative Decoding, Structured Output, AI-Infra]
 catalog: true
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 > **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
@@ -15,8 +15,6 @@ updated: 2026-12-24
 最快的办法是一个 kernel 做完「删掉不要的 token」和「随机抽一个」。可是批里只要混进一个带 `seed` 的请求，或者一个要贪心的请求，这个 kernel 就用不了，整批都得换成另一套。而请求每一步都在进进出出。本文的核心问题是：
 
 > **采样为什么不能像线性层、attention 那样在启动时就定下实现？[^q0] 每步才能定的选择写在哪里，代价是什么？[^q1] 投机解码的验证怎样保证输出的分布和不投机时完全一样？[^q2]**
-
-> **能不能用最快的那个 kernel，要看这一批请求各自带了什么参数，而这一批每步都在变。所以启动时先查好机器上有没有它，每步再看这一批有没有谁不能用；有一个不能用，整批就分两步做。投机解码时，草稿多给的概率靠拒绝去掉，少给的靠重抽补上，两边正好抵消。**
 
 读完本文，应该能自己写一种采样 kernel 并接进 vLLM，说得出 vLLM v0.35.0 里几种采样实现各是怎么做的、每步怎样在它们之间选；也能写出语法约束的屏蔽和投机解码的验证，知道它们放在哪、会不会影响选择。
 
@@ -32,8 +30,8 @@ flowchart TB
         direction TB
         C2["<b>采样算什么（第二章）</b><br/>• 5 行 logits 变成 5 个 token<br/>• 温度、top-k、top-p、抽样<br/>• 加噪声取最大"]
         C3["<b>自己写（第三章）</b><br/>• 排序版的过滤<br/>• 每个请求自己的 seed<br/>• 最小的 Triton kernel"]
-        C4["<b>不排序的过滤（第四章）</b><br/>• 找一个门槛<br/>• 先抽再核对"]
-        C5["<b>每步怎样选（第五章）</b><br/>• 五个请求逐个加进来<br/>• 四个条件"]
+        C4["<b>不排序的过滤（第四章）</b><br/>• 找一个门槛<br/>• 先抽再核对<br/>• 请求少时一行切几段"]
+        C5["<b>每步怎样选（第五章）</b><br/>• 五个请求逐个加进来<br/>• 四个条件<br/>• 判断只读 CPU 上的数"]
         C6["<b>接进 vLLM（第六章）</b><br/>• 改四处<br/>• 要满足什么"]
         C2 -- "写成代码" --> C3
         C3 -- "排序太慢" --> C4
@@ -42,15 +40,15 @@ flowchart TB
     end
     subgraph GB["抽之前和投机解码（第七、八章）"]
         direction TB
-        C7["<b>抽之前的改写（第七章）</b><br/>• 语法约束的 bitmask<br/>• 惩罚、温度、min-p 的先后"]
-        C8["<b>投机解码的验证（第八章）</b><br/>• 接受、拒绝、重抽<br/>• 分布为什么不变"]
+        C7["<b>抽之前的改写（第七章）</b><br/>• 语法约束的 bitmask<br/>• 惩罚、温度、min-p 的先后<br/>• 整批一个 kernel"]
+        C8["<b>投机解码的验证（第八章）</b><br/>• 接受、拒绝、重抽<br/>• 分布为什么不变<br/>• 四个 kernel 接力"]
         C7 -- "一个请求有好几行 logits 时" --> C8
     end
-    subgraph GC["验收与比较（第九、十章）"]
+    subgraph GC["验收与代价（第九、十章）"]
         direction TB
-        C9["<b>测试（第九章）</b><br/>• 两种随机的实现怎么比"]
-        C10["<b>每步才选的代价（第十章）</b><br/>• 和 all-reduce 对照<br/>• 和启动时就定的算子对照"]
-        C9 -- "放回全系列看" --> C10
+        C9["<b>测试（第九章）</b><br/>• 两种随机的实现怎么比<br/>• 怎样确认走了哪条路"]
+        C10["<b>每步才选的代价（第十章）</b><br/>• 每步的判断、常备的候选<br/>• 结果会随拼批变<br/>• 要测的组合变多"]
+        C9 -- "要付什么" --> C10
     end
     C6 -- "抽之前还有一串改写" --> C7
     C8 -- "怎么验" --> C9
@@ -72,21 +70,21 @@ flowchart TB
 - **抽之前**：语法约束、惩罚、min-p 在哪里做（[第七章](#七抽之前对-logits-的改写)）。
 - **投机解码**：一次验几个草稿 token（[第八章](#八投机解码的验证)）。
 - **测试**：每次结果都不同的东西怎么测（[第九章](#九测试与验收)）。
-- **代价**：每步才选要付什么（[第十章](#十每步才选的代价)）。
+- **代价**：每步才选要付哪四样（[第十章](#十每步才选的代价)）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 采样算什么 | 5 行 logits<br/>四步<br/>加噪声取最大 |
 | 三 | 自己写 | 排序版过滤<br/>两种抽法<br/>每个请求的 seed<br/>Triton kernel |
-| 四 | 不排序的过滤 | 找一个门槛<br/>先抽再核对<br/>一行切成几段<br/>两条路的差别 |
+| 四 | 不排序的过滤 | 找一个门槛（甩掉大多数、并列、−∞、top-p）<br/>先抽再核对（中点、三个函数）<br/>一行切成几段<br/>两条路的差别 |
 | 五 | 每步怎样选 | 两次判断<br/>五个请求逐个加<br/>默认参数的影响<br/>按卡分开采样 |
 | 六 | 接进 vLLM | 要改的四处<br/>要满足什么<br/>测试怎么写 |
-| 七 | 抽之前的改写 | bitmask<br/>各步的先后<br/>怎样整批做<br/>对选择的影响 |
-| 八 | 投机解码的验证 | 逐个验<br/>分布为什么不变<br/>vLLM 的实现<br/>每步怎样选中 |
+| 七 | 抽之前的改写 | bitmask<br/>logit bias、惩罚、min-p 与先后<br/>怎样整批做<br/>对选择的影响 |
+| 八 | 投机解码的验证 | 逐个验<br/>分布为什么不变<br/>vLLM 的四个 kernel<br/>每步怎样选中 |
 | 九 | 测试与验收 | 四类测试<br/>确认走了哪条路 |
-| 十 | 每步才选的代价 | 和 all-reduce 对照<br/>四项代价<br/>三种时机 |
+| 十 | 每步才选的代价 | 四项代价 |
 | 十一 | 本文小结 |  |
-| 十二 | 自测 | 8 道题 |
+| 十二 | 自测 | 10 道题 |
 | 十三 | 附录 | 启动时的检查、过滤的几种实现、噪声的精度、CPU 与 XPU、验证方法、测试文件 |
 
 表：本文的章节安排
@@ -336,6 +334,8 @@ vLLM 的 `gumbel_sample`（`vllm/v1/worker/gpu/sample/gumbel.py`）也是这样�
 
 ### 1. 找一个门槛
 
+#### 1.1 三分法
+
 要留 3 个，就找一个数，恰好有 3 个比它大：
 
 ![用三分法给 R0 找 top-k = 3 的门槛](/img/in-post/sampling-operators-find-threshold.svg)
@@ -364,19 +364,58 @@ def topk_threshold(row, k):
             hi = b
 ```
 
-vLLM 的 Triton 过滤 `apply_top_k_top_p_triton` 就是这个办法，一行一个 program，算法出自论文 [Qrita](# "tip: Qrita: High-performance Top-k and Top-p Algorithm for GPUs using Pivot-based Truncation and Selection，arXiv 2602.01518。")。它比上面多做了几件事：
+vLLM 的 Triton 过滤 `apply_top_k_top_p_triton` 就是这个办法，一行一个 program，算法出自论文 [Qrita](# "tip: Qrita: High-performance Top-k and Top-p Algorithm for GPUs using Pivot-based Truncation and Selection，arXiv 2602.01518。")。照上面的代码写还有三个问题：每一轮都要扫整行；遇到相等的数会死循环；遇到 −∞ 会算错。下面逐个解决。
 
-1. **先甩掉绝大多数**。看前 8192 个词的平均值和标准差，估一个偏低的门槛，把超过它的抄进一个小缓冲区。之后的几轮只扫这个小缓冲区，不再扫整个词表。估高了、抄出来的不够 k 个，就退回去扫整行；
-2. **−∞ 不算进平均值**。不然有语法约束的行，平均值直接变成 −∞；
-3. **相等的数单独数**。第 k 名和第 k+1 名一样大时，门槛分不开它们，要数着留；
-4. **最多 18 轮**，防止死循环。
+#### 1.2 先甩掉绝大多数，之后只扫剩下的
 
-top-p 用同样的思路，只是把「数有几个比它大」换成「比它大的概率加起来多少」。
+词表有十几万个词，要的只有几十个。先扫一遍求出平均值和标准差，估一个**偏低**的门槛，把超过它的抄进一个小缓冲区：
+
+![先用均值和标准差估一个门槛，把超过它的 3 个数抄进缓冲区](/img/in-post/sampling-operators-pre-cut.svg)
+
+- **倍数怎样来**：把 logits 当成正态分布，「最大的那 k / V 比例从平均值往上几个标准差算起」是一张固定的表，按 k / V 查；
+- **为什么有意估低**：估低了只是多抄几个，估高了就会漏掉该留的。源码估低 15%（top-p 估低 25%）；
+- **平均值只看前 8192 个词**，不扫整行；
+- **抄出来的不够 k 个**，说明这一行不像正态分布，退回去，每一轮都扫整行。结果仍然对，只是慢。
+
+#### 1.3 相等的数：数着留
+
+第 k 名和第 k+1 名一样大时，没有哪个门槛能正好隔出 k 个：
+
+![第 3 名有三个并列时，Triton 版正好留 3 个，排序版留 5 个](/img/in-post/sampling-operators-ties.svg)
+
+所以源码数的时候多记两样：比门槛大的那些数里，最小的是几、有几个。设大于门槛的有 n 个，其中最小的有 m 个：
+
+- n ≥ k，而 n − m < k：第 k 名就是这个最小的数，它要留 m − (n − k) 个；
+- 其他情况：门槛高了或低了，继续三分。
+
+图里 n = 5、m = 3、k = 3，留 3 − (5 − 3) = 1 个。
+
+#### 1.4 −∞ 与轮数上限
+
+- **−∞ 不算进平均值，也不算进个数**。不然有语法约束的行，平均值直接变成 −∞，估不出门槛；
+- **不是 −∞ 的数本来就不到 k 个**：一个都不删，直接返回；
+- **最多 18 轮**。三分时区间每轮缩到原来的三分之一，18 轮后只剩约四亿分之一，再找下去没有意义；写死上限也保证不会死循环。
+
+#### 1.5 top-p：把「数个数」换成「加概率」
+
+top-p 用同样的框架，三处不同：
+
+| | top-k | top-p |
+|---|---|---|
+| 比门槛大的，统计什么 | 有几个 | 概率加起来多少 |
+| 够了的条件 | 达到 k | 达到 p |
+| 每轮取几个门槛 | 两个（三分） | 一个（取中点） |
+
+表：vLLM 的 Triton 过滤里，top-k 与 top-p 的差别
+
+一行两样都开时先做 top-k，留下的再做 top-p，次序和第二章的四步一致。
 
 > [!NOTE] 另一种找法：按位分桶
 > 一个数的高几位先决定它落在哪个桶里。数一遍每个桶有几个数，从大往小累加，就知道第 k 大的数在哪个桶，其余的桶整个丢掉，再按下面几位接着分。扫两三遍就找到门槛，同样不用排序。这叫 radix select。三分法每轮要看剩下的数重新取门槛，按位分桶的轮数由位数定死，和数据怎样分布无关。
 
 ### 2. 先抽再核对
+
+#### 2.1 做法，以及分布为什么不变
 
 另一种办法更省：反正最后只要一个词，干脆**先抽一个，再看它够不够格**。
 
@@ -419,7 +458,29 @@ def sample_then_check(probs, k, p, draws):
 10 万次  [0.0, 0.3404, 0.0, 0.4784, 0.1812, 0.0] 平均 1.18 轮
 ```
 
-[多试一个中点](#sc-mid)是为了快：词表里有几万个概率极小的词，一次只甩掉「不大于它的」可能要很多轮，试一个更高的门槛，能甩就一次甩掉。
+#### 2.2 多试一个中点，防的是运气差
+
+不够格时，上面的代码没有直接重抽，而是[多试了一个更高的门槛](#sc-mid)：抽中的概率和区间上限的中点。连这个中点都不够格，就一次把它以下的全部排除。
+
+R1 的词表太小，用不上它。换一行 10 个词的：
+
+![先抽再核对：第 3 轮的中点一次排除词 3 到词 7](/img/in-post/sampling-operators-midpoint.svg)
+
+- 第 1、2 轮的中点太高，比它大的加起来不到 60%，说明**中点以下还有该留的词**，不能跳，只能排除抽中的那个；但区间上限降到了中点，下一轮的中点就更低；
+- 第 3 轮的中点降到 0.146，比它大的已经有 70%，中点以下的都不该留，于是一次排除 5 个词。
+
+它对平均轮数几乎没有影响，压低的是最坏情况：
+
+```text title="threshold_details.py 的输出（Python 3.12，CPU；节选）"
+== 4. 随机抽时中点省多少（2000 个词，概率正比于 1/名次，各 400 次）==
+top-p = 0.9：不用中点平均 1.11 轮、最多 3 轮；用中点平均 1.11 轮、最多 3 轮
+top-p = 0.5：不用中点平均 1.73 轮、最多 5 轮；用中点平均 1.73 轮、最多 5 轮
+top-p = 0.1：不用中点平均 2.99 轮、最多 8 轮；用中点平均 2.92 轮、最多 5 轮
+```
+
+一批要等最慢的那一行，所以最坏情况也要管。真正决定轮数的是 p：每一轮抽中该留的词，概率不低于 p，p 越小越容易重抽。
+
+#### 2.3 vLLM 调的是哪个函数
 
 这是 [FlashInfer](# "tip: 一个外部的 GPU kernel 库，提供 attention、低比特矩阵乘、通信、采样等 kernel。") 的做法。vLLM 按这一批开了什么，调它三个函数中的一个：
 
@@ -446,7 +507,7 @@ else:
 return next_token_ids.view(-1)
 ```
 
-- **只有 top-p**：就是上面这个过程；
+- **只有 top-p**：就是 2.1 节的过程；
 - **只有 top-k**：核对的条件换成「比它大的不到 k 个」；
 - **两者都有**：FlashInfer 先用另一个 kernel 做掉 top-k，剩下的再按 top-p 先抽再核对。R0、R1、R4 拼在一批时就是这样。
 
@@ -480,7 +541,16 @@ def _topp_split_count(batch_size: int, vocab_size: int, num_sm: int) -> int:
 
 **融合采样**指过滤和抽样在一个调用里做完，用的是「先抽再核对」。**分步采样**是先用「找门槛」把该删的写成 −∞，再加噪声取最大。
 
-融合通常更快，但它有三件事做不到：按每个请求的 seed 出随机数、对某一行直接取最大、交出过滤后的 logits。下一章的四个条件，三个来自这里。
+融合通常更快。但**按 vLLM 现在的调法**，它有三件事做不到：
+
+- 按每个请求的 seed 出随机数；
+- 对某一行直接取最大；
+- 交出过滤后的 logits。
+
+下一章的四个条件，三个来自这里。
+
+> [!NOTE] 限制来自调法，不全是 FlashInfer 的能力
+> FlashInfer 0.7.6 的 `top_k_top_p_sampling_from_logits` 有一个 `batch_invariant=True` 的模式：随机数只由每行的 seed 和偏移决定，和行号、批大小无关；温度可以每行不同，还能一起返回 logprob。它只支持三种架构（SM100、SM103、SM107，即 Blackwell 一代），温度为 0 的行仍然不能算。vLLM v0.35.0 没有用这个模式。它要是用上了，下一章「带 seed」和「要处理后的 logprobs」两个条件在这些卡上就可以重新考虑，贪心那一条还在。
 
 ## 五、每步怎样选实现
 
@@ -520,7 +590,7 @@ use_fused_sampler = (
 
 [四个条件](#smp-elig)有一个成立，整批就不走融合；最后[再看一眼启动时的结果](#smp-use)。
 
-| 条件 | 说的是什么 | 融合采样为什么不行 |
+| 条件 | 说的是什么 | 现在的融合采样为什么不行 |
 |---|---|---|
 | `top_k` 和 `top_p` 都是 `None` | 没有一个请求要过滤 | 没有东西可融合，直接加噪声取最大就行 |
 | 要返回处理后的 logprobs | 用户要看过滤之后的概率 | `flashinfer_sample` 只交出抽到的词 |
@@ -529,7 +599,7 @@ use_fused_sampler = (
 
 表：一批请求不走融合采样的四个条件（vLLM v0.35.0）
 
-FlashInfer 的函数其实收得下每行的 seed。但它的 kernel 生成随机数时把**行号**也算了进去，同一个请求换一行，结果照样会变，做不到 R2 要的那种可复现。
+FlashInfer 的函数其实收得下每行的 seed。但在 vLLM 用的默认模式里，kernel 生成随机数时把**行号**也算了进去，同一个请求换一行，结果照样会变，做不到 R2 要的那种可复现。
 
 ### 3. 判断只读 CPU 上的数
 
@@ -541,7 +611,15 @@ def any_explicit_seed(self, idx_mapping_np: np.ndarray) -> bool:
     return bool(np.any(self.seeds_set[idx_mapping_np]))
 ```
 
-每个请求的参数存两份：一份在 GPU 上，给 kernel 读；一份在 CPU 上的 NumPy 数组里，给判断读。所以每步的判断不用等 GPU。请求进来时就把「有没有自己带 seed」记下：
+每个请求的参数放在 `SamplingStates` 里。它给每个参数开一个数组，长度是最多同时跑几个请求（`max_num_reqs`）。请求进来时领一格，用到结束；每一步的批里有谁、谁排第几行都会变，靠 `idx_mapping` 从行号查到格子：
+
+![SamplingStates 的数组：每个请求占一格，一批的各行通过 idx_mapping 找到自己的格子](/img/in-post/sampling-operators-states.svg)
+
+- **CPU 上的一面**（`.np`）是 NumPy 数组，以它为准，判断就读它；
+- **GPU 上的一面**（`.gpu`）给 kernel 读。它是一块 GPU 能直接访问的主机内存（没有这个能力的平台上是显存里的副本），只在有请求进出时从 `.np` 更新；
+- **格子从后往前发**，所以图里先来的 R1 占格 7。图上行的顺序照本文的 R0–R4 排，真实的一批会把正在生成的请求排在前面，不影响查表。
+
+所以每步的判断不用等 GPU。请求进来时就把「有没有自己带 seed」记下：
 
 ```python title="vllm/v1/worker/gpu/sample/states.py：SamplingStates.add_request（v0.35.0，节选）"
 seed = sampling_params.seed
@@ -719,7 +797,9 @@ tl.store(
 
 反过来做，top-k 的 3 个名额被不允许的词 0、2 占掉两个，本来允许的词 1、4 就没机会了。
 
-### 2. 各步的先后
+### 2. logit bias、惩罚与 min-p
+
+#### 2.1 一行 logits 依次经过哪几步
 
 除了语法，还有几种参数要改 logits。假设 R0 把它们都用上：
 
@@ -731,6 +811,10 @@ tl.store(
 
 ![一行 logits 依次经过 bitmask、logit bias、惩罚、温度、min-p、top-k 与 top-p](/img/in-post/sampling-operators-logits-chain.svg)
 
+#### 2.2 logit bias 与三种惩罚：直接加减乘除
+
+**logit bias** 给指定的词加一个数：词 3 从 0 变成 1.5。
+
 **三种惩罚**都是压低出现过的词，压法不同：
 
 - **重复惩罚** r：正数除以 r，负数乘以 r。prompt 里的也算；
@@ -739,9 +823,7 @@ tl.store(
 
 词 0 只在 prompt 里出现，2.0 ÷ 1.2 = 1.67。词 1 三种都占：1.0 ÷ 1.2 − 0.1 × 2 − 0.2 = 0.43。
 
-**min-p** 删掉概率不到「最大概率 × min-p」的词。不用真的算概率，在 logits 上减一个数就是门槛：3.33 + ln 0.1 = 1.03，比它小的都删。
-
-```python title="logit bias、惩罚与 min-p（PyTorch，CPU）"
+```python title="logit bias 与惩罚（PyTorch，CPU）"
 def apply_logit_bias(row, bias):                       # bias: {词的编号: 加多少}
     row = row.clone()
     for t, b in bias.items():
@@ -758,13 +840,18 @@ def apply_penalties(row, in_prompt, out_counts, rep, freq, pres):
             row[t] = row[t] / rep if row[t] > 0 else row[t] * rep
         row[t] -= freq * n + pres * (n > 0)
     return row
+```
 
+#### 2.3 min-p：按最大的那个定门槛
 
+**min-p** 删掉概率不到「最大概率 × min-p」的词。不用真的算概率，在 logits 上减一个数就是门槛：3.33 + ln 0.1 = 1.03，比它小的都删。
+
+```python title="min-p（PyTorch，CPU）"
 def apply_min_p(row, min_p):
     return row.masked_fill(row < row.max() + math.log(min_p), -INF)
 ```
 
-vLLM 里的先后顺序：
+#### 2.4 vLLM 里的先后顺序
 
 ```python title="vllm/v1/worker/gpu/sample/sampler.py：Sampler.apply_sampling_params（v0.35.0，节选）"
 # !ref ap-skip +1
@@ -806,10 +893,17 @@ if skip_top_k_top_p:
 
 每个请求的参数都不同，但每种改写都是**一个 kernel 处理整批**：
 
-- 每种参数在 GPU 上是一个数组，请求进来时把自己的值写进自己那一格；
-- kernel 处理某一行 logits 时，先查这行是哪个请求的，再去那一格取参数；
-- 某一行没开这个参数，program 读到后立刻返回，不碰 logits；
-- 整批都没开，CPU 上就能看出来，kernel 都不发起。
+- **参数放在槽位表里**。和[第五章的 `SamplingStates`](#3-判断只读-cpu-上的数)一样，每种改写一组数组，请求进来时把自己的值写进自己那一格；
+- **一个 program 管一行里的一块**。它先用 `idx_mapping` 查这行是哪一格，再去那一格取参数；
+- **某一行没开**：program 读到后立刻返回，不碰 logits；
+- **整批都没开**：CPU 上就能看出来，kernel 都不发起。
+
+惩罚要读的最多，除了三个系数，还要知道哪些词出现过：
+
+![惩罚 kernel 处理 R0 这一行时读的数组：三个系数、prompt 位图、输出计数](/img/in-post/sampling-operators-penalty-arrays.svg)
+
+- `prompt_bin_mask`：prompt 里出现过哪些词。只要知道有没有，所以一个词一位，和语法的 bitmask 一样 32 个拼一个；
+- `output_bin_counts`：每个词输出过几次。频率惩罚要次数，所以一个词一个计数，留在显存里，每步抽完词就加一。
 
 **自己加一种改写**，实现 `LogitsProcessor` 的两个方法：`add_request` 在请求进来时调，返回会不会改它的 logits；`apply` 每步对整批调一次。用 Python 包的 [entry point](# "tip: Python 包的插件登记机制：包在元数据里声明「某个组下有某个类」，别的程序用 importlib.metadata.entry_points 按组名找到它。") 登记在 `vllm.logits_processors` 组下，或者启动时写完整类名。它排在语法和惩罚之后、温度之前，不能把已经是 −∞ 的词改回来。
 
@@ -826,6 +920,8 @@ if skip_top_k_top_p:
 [投机解码](# "tip: Speculative Decoding：用便宜的小模型先猜几个 token，再让大模型一次前向把它们全部验一遍。猜对几个，就省下几次大模型的前向。")时，R1 不再是一步出一个词。便宜的草稿模型先往后猜两个，目标模型一次前向算出三个位置的分布，然后从左到右验：
 
 ![R1 的两个草稿词逐个验证](/img/in-post/sampling-operators-verify.svg)
+
+为了少一层数，这一章的 R1 不开 top-p，目标分布就是它那行 logits 直接换成的概率。
 
 1. 草稿 x 被接受的可能是 $$\min(1, p(x)/q(x))$$：p 是目标模型给的概率，q 是草稿模型给的。目标比草稿还看好它，一定接受；
 2. 第一个被拒的位置，在「目标比草稿多出来」的部分里重抽一个，后面的草稿全部作废；
@@ -886,13 +982,17 @@ u = [0.5, 0.1] 输出 [3, 2, 0] 最后一个抽自 [0.5, 0.1, 0.1, 0.1, 0.1, 0.1
 
 ### 3. vLLM 的实现
 
-有草稿时，一个请求占好几行 logits：
+#### 3.1 一个请求占好几行 logits
+
+有草稿时，每个草稿一行，再加多抽一个用的一行：
 
 ![投机解码时一批 5 个请求的 13 行 logits](/img/in-post/sampling-operators-spec-rows.svg)
 
 **先改写**。`RejectionSampler` 直接调用 `Sampler.apply_sampling_params`，把第七章的那一串原样做一遍，这次 top-k 和 top-p 也不跳过。得到的就是目标分布 p。
 
-**再验证**，四个 Triton kernel 接力：
+#### 3.2 四个 kernel 接力，中间传什么
+
+再验证。分成四个 kernel，是因为「扫整行词表」和「一个请求内从左到右验」要的并行方式不同：前者按块切，后者一个请求一个 program。
 
 | kernel | 一个 program 管什么 | 做什么 |
 |---|---|---|
@@ -903,7 +1003,33 @@ u = [0.5, 0.1] 输出 [3, 2, 0] 最后一个抽自 [0.5, 0.1, 0.1, 0.1, 0.1, 0.1
 
 表：`rejection_sample` 的四个 Triton kernel（vLLM v0.35.0）
 
-接受的判断写在第二个 kernel 里：
+R1 的例子走一遍（每块 3 个词；草稿模型那边的两个数组略去）：
+
+![验证的四个 kernel 之间传的中间数组](/img/in-post/sampling-operators-four-kernels.svg)
+
+1. **第一个 kernel** 只做「扫整行」的事。一个词的概率取对数，等于它的 logit 减去整行的「指数求和再取对数」（logsumexp）；每块先各出一个最大值和一个指数和，第二个 kernel 读几个数就能拼出整行的 3.22；
+2. **第二个 kernel** 得到词 3 的 ln p = 2.30 − 3.22 = −0.92，大于 ln 0.5 + ln 0.6 = −1.20，接受；词 2 的 −2.30 小于 ln 0.7 + ln 0.5 = −1.05，拒绝；
+3. **第三个 kernel** 只在停下的那一行算。0.40 − 0.10 = 0.30，0.20 − 0.10 = 0.10，其余的 p 不比 q 多，是 0。取对数、加噪声，每块出一个最大值。不用除以总和：各词同乘一个数，谁最大不变；
+4. **第四个 kernel** 挑出词 1，写进第二个位置。
+
+```text title="spec_decode_four_kernels.py 的输出（Python 3.12，CPU；节选）"
+== kernel 2：从左到右验 ==
+草稿 3：ln p = -0.92，ln u + ln q = -1.20 → 接受
+草稿 2：ln p = -2.30，ln u + ln q = -1.05 → 拒绝
+sampled [3, 2, None] num_sampled 1
+== kernel 3：在停下的那一行重抽 ==
+行 2 多出来的部分取对数 ['-inf', -1.2, '-inf', '-inf', -2.3, '-inf']
+加噪声             ['-inf', -1.39, '-inf', '-inf', -1.63, '-inf']
+每块最大值 [-1.39, -1.63] 在词 [1, 4]
+== kernel 4：比各块，写进输出 ==
+sampled [3, 1, None] num_sampled 2 → 输出 [3, 1]
+```
+
+没有保存草稿模型的整行 logits 时（草稿模型贪心，vLLM 的默认），第三步改成：拿目标模型那一行，把被拒的词写成 −∞，再加噪声取最大。
+
+#### 3.3 接受的判断怎样写
+
+判断在第二个 kernel 里：
 
 ```python title="vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py：_rejection_kernel（v0.35.0，节选）"
 pos = tl.load(pos_ptr + logit_idx)
@@ -931,15 +1057,17 @@ else:
         accepted = target_logprob > tl.log(u) + draft_logprob
 ```
 
-- [接受的条件](#rk-test)就是 $$u < p/q$$，两边取了对数。取对数后，一个词的概率只要用它的 logit 减去整行的一个和，不用把整行都换成概率；
+- [接受的条件](#rk-test)就是 $$u < p/q$$，两边取了对数；
 - [随机数 u](#rk-u) 也由 seed 和位置算出，所以 R2 开了投机解码照样可复现；
 - [贪心的请求](#rk-greedy)比对目标模型的第一名。
 
-**草稿模型抽词，和被拒后重抽，不能用同一组噪声**：
+#### 3.4 草稿和重抽不能用同一组噪声
+
+草稿模型抽词和被拒后重抽，都是加噪声取最大。两次共用一组噪声，分布就不对了：
 
 ![草稿和重抽共用噪声与各用各的噪声，输出频率的差别](/img/in-post/sampling-operators-noise-reuse.svg)
 
-两边的 seed 和位置都相同，不处理的话算出来的噪声就相同。vLLM 的办法是草稿模型采样时给位置加上 2 的 30 次方（`_DRAFT_NOISE_SALT`），真实的位置永远到不了那么大，两组噪声就错开了。
+原因是：草稿在位置 1 抽中词 3，说明词 3 的噪声大、别的词的噪声小；重抽再用这组噪声，等于在一组「偏小」的数里挑，不再是独立的随机。两边的 seed 和位置都相同，不处理的话算出来的噪声就相同。vLLM 的办法是草稿模型采样时给位置加上 2 的 30 次方（`_DRAFT_NOISE_SALT`），真实的位置永远到不了那么大，两组噪声就错开了。
 
 > [!NOTE] FlashInfer 把整条链写成一个 kernel
 > 最直接的写法是每个位置比一次，发射十几个小 kernel，还要把「接受了几个」读回 CPU，才知道在哪里重抽。时间大半花在发射和等待上。FlashInfer 的 `chain_speculative_sampling` 在一个 kernel 里从头验到尾，直接给出接受的长度和抽到的词，中间不用回 CPU。vLLM 的四个 kernel 也在 GPU 上接力，同样省掉了这次等待。
@@ -1003,56 +1131,25 @@ else:
 
 ## 十、每步才选的代价
 
-### 1. 和 all-reduce 对照
+1. **每步多几次判断**。都是读几个 NumPy 数组，但写在 Python 里，算进每一步的 CPU 时间。采样在 CUDA Graph 之外，每步都真的执行。
+2. **候选要一直备着**。采样的候选只是代码和预热，几乎不占显存。换成别的算子就不一定：all-reduce 的每个候选都占着自己的缓冲区，见[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#41-没用上的也占着显存)。
+3. **同一个请求，结果可能因为拼批而变**。R0 和 R1 一批时走融合，和 R2 一批时走分步，用的随机数不同，抽到的词就可能不同。分布没有变，但逐字比对会对不上。要避免，就给请求带上 `seed`：它在哪一批，哪一批就走 Gumbel。
+4. **要测的组合变多**。每个候选要测，混批也要测。
 
-[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)里的 all-reduce 也是每次调用才选。两者算的东西毫无关系，选的办法却一样：
-
-| | all-reduce | 采样 |
-|---|---|---|
-| 看什么来选 | 这次要传多少数据 | 这一批请求带了什么参数，有没有草稿 |
-| 启动时定什么 | 哪些实现在这台机器上能用 | 有没有融合采样可用 |
-| 每次怎么问 | 逐个问候选「你接不接」 | 调用方统一看四个条件 |
-| 都不行时用谁 | NCCL | 过滤 + Gumbel |
-| 判断读什么 | 张量的形状和大小 | CPU 上的 NumPy 数组 |
-
-表：all-reduce 与采样的选择
-
-共同的做法是**分两级**：能在启动时排除的先排除掉，留到每步的只有真正要看输入的那一点，而且这一点不碰 GPU。
-
-### 2. 四项代价
-
-**1、每步多几次判断。** 都是读几个 NumPy 数组，但写在 Python 里，算进每一步的 CPU 时间。采样在 CUDA Graph 之外，每步都真的执行；all-reduce 录进图之后就不再问了。
-
-**2、候选要一直备着。** 采样的候选只是代码和预热，几乎不占显存。all-reduce 的每个候选都占着自己的缓冲区。
-
-**3、同一个请求，结果可能因为拼批而变。** R0 和 R1 一批时走融合，和 R2 一批时走分步，用的随机数不同，抽到的词就可能不同。分布没有变，但逐字比对会对不上。要避免，就给请求带上 `seed`：它在哪一批，哪一批就走 Gumbel。
-
-**4、要测的组合变多。** 每个候选要测，混批也要测。
-
-### 3. 选择的三种时机
-
-| 算子 | 看什么来选 | 什么时候定 | 运行中能换吗 |
-|---|---|---|---|
-| RMSNorm、激活 | 平台 | 构造层时 | 不换 |
-| 低比特线性层 | 权重格式、硬件 | 构造层时 | 不能：权重已经按它重排 |
-| attention 后端 | 平台、模型配置 | 构造 attention 层时 | 不能：KV cache 已经按它分配 |
-| all-reduce | 这次消息的大小 | 每次调用，或录图、编译时 | 每次都可能换 |
-| 采样 | 这一批请求的参数 | 每步 | 每步都可能换 |
-
-表：几类算子各在什么时候选实现
-
-能不能换，看它有没有留下**按自己的格式存的东西**。线性层留下了权重，attention 留下了 KV cache，采样什么都不留，所以可以每步都换。MoE 层每步按 token 数查一次分块参数，也属于每步才定的一类，见[《MoE 层（下）：选择、调参与接入》](/moe-layer-operators-selection-and-integration.html#五每步按-token-数定分块参数)。
+采样能每步换，是因为它不留下任何按自己格式存的东西。线性层和 attention 为什么不能、all-reduce 和采样的选法有什么相同，见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#6-每次才选的两个例子all-reduce-与采样)。
 
 ## 十一、本文小结
+
+能不能用最快的融合采样，要看这一批请求各自带了什么参数，而这一批每步都在变。所以启动时先查好机器上有没有它，每步再看这一批有没有谁不能用；有一个不能用，整批就分两步做。
 
 - **采样算什么**：每个请求只有最后一个 token 的那行 logits 进采样，经过温度、top-k、top-p，再按概率抽一个词。
 - **加噪声取最大**：和按概率抽等价，但只扫一遍，切块就能并行，不加噪声就是贪心。
 - **每个请求的 seed**：噪声由（seed，位置，词的编号）算出，和谁拼批、排第几行都不影响。
-- **不排序的两种过滤**：找一个门槛，正好 k 个比它大（vLLM 的 Triton 过滤）；先抽一个，再核对够不够格（FlashInfer 的融合采样）。
-- **每步怎样选**：启动时查一次融合采样能不能用；每步看这一批有没有贪心的、带 seed 的、要处理后 logprobs 的，或者根本没人过滤。有一条成立，整批走分步。
+- **不排序的两种过滤**：找一个门槛，正好 k 个比它大，并列的数着留（vLLM 的 Triton 过滤）；先抽一个，再核对够不够格（FlashInfer 的融合采样）。
+- **每步怎样选**：每步只读 CPU 上的槽位表，看这一批有没有贪心的、带 seed 的、要处理后 logprobs 的，或者根本没人过滤。有一条成立，整批走分步。
 - **抽之前的改写**：bitmask 最先，然后是 logit bias、惩罚、温度、min-p。它们只改数，不影响选择。
-- **投机解码的验证**：按 $$\min(1, p/q)$$ 接受，被拒就在 p 比 q 多的部分里重抽，两块加起来正好是 p。有一个请求带草稿，整批都走它。
-- **代价**：每步都要判断；同一个请求的结果可能因为拼批而变，带 seed 可以避免。
+- **投机解码的验证**：按 $$\min(1, p/q)$$ 接受，被拒就在 p 比 q 多的部分里重抽，两块加起来正好是 p。vLLM 用四个 kernel 接力，中间不回 CPU。有一个请求带草稿，整批都走它。
+- **代价**：每步都要判断，候选要一直备着，要测的组合变多；同一个请求的结果可能因为拼批而变，带 seed 可以避免。
 
 **落地顺序**（加一种融合采样 kernel 时）：
 
@@ -1062,9 +1159,9 @@ else:
 4. 接进 `sample` 和 `_sample_random`，逐条核对四个条件对它还成不成立；
 5. 登记预热，再测混批。
 
-**配套代码**：[`operator-development/per-step-selection/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/per-step-selection) 下四个脚本。
+**配套代码**：[`operator-development/per-step-selection/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/per-step-selection) 下六个脚本。
 
-- `sampling.py`（第二至四章）、`logits_pipeline.py`（第七章）、`spec_decode_rejection.py`（第八章）：只要 PyTorch，笔记本 CPU 上就能跑；
+- `sampling.py`（第二至四章）、`threshold_details.py`（第四章）、`logits_pipeline.py`（第七章）、`spec_decode_rejection.py` 与 `spec_decode_four_kernels.py`（第八章）：只要 PyTorch，笔记本 CPU 上就能跑；
 - `triton_gumbel.py`（第三章）：没有 GPU 时用 Triton 的解释器跑。
 
 它们验证的是数值和分布，没有在 GPU 上跑过，也不说明快慢。真实的 Triton kernel 要一张能跑 Triton 的 GPU；FlashInfer 的采样要一张 SM 数多于 16 的 NVIDIA 卡。
@@ -1119,22 +1216,40 @@ else:
    不走。只要有一个请求带草稿，整批都交给 `RejectionSampler`，那里面没有融合采样。它只有一行 logits，直接加噪声取最大。
    </details>
 
+9. 一行 logits 是 [5, 2, 2, 1]，k = 2。vLLM 的 Triton 过滤留下哪几个？排序版呢？
+
+   <details markdown="1"><summary>答案</summary>
+   第 2 名是 2，有两个并列。大于 1.5 的有 3 个，其中最小的 2 有 2 个，所以留 2 − (3 − 2) = 1 个。Triton 版留 5 和第一个 2，也就是词 0、1；排序版留词 0、1、2。
+   </details>
+
+10. 第八章的例子里，把 u 换成 [0.9, 0.7]。第二个 kernel 写出的 `sampled` 和 `num_sampled` 是什么，第三个 kernel 在哪一行重抽？
+
+    <details markdown="1"><summary>答案</summary>
+    词 3 的 ln p = −0.92，ln 0.9 + ln 0.6 = −0.62，拒绝，验证到此停下。`sampled` 的第一格先写着 3，`num_sampled` 是 0。第三个 kernel 在行 1 重抽，多出来的部分是词 1 的 0.10 和词 4 的 0.10。
+    </details>
+
 ## 十三、附录
 
 查资料时用，顺着读可以跳过。都来自 vLLM v0.35.0 的源码。
 
 ### 1. 启动时检查什么
 
-`flashinfer_sampler_supported()` 按顺序检查：
+`flashinfer_sampler_supported()` 按顺序检查，前一项过了才看下一项：
 
-1. 平台是 CUDA；
-2. `VLLM_USE_FLASHINFER_SAMPLER` 没有设成 0（默认开）；
-3. FlashInfer 的 kernel 拿得到：装了预编译包 `flashinfer-cubin`，或者机器上有 `nvcc` 和 `ninja` 能现编；
-4. GPU 的架构在 FlashInfer 支持的范围内；
-5. SM 数多于 16；
-6. FlashInfer 能给当前的 GPU 和 CUDA 版本编译代码。
+| 查什么 | 不过时怎样 |
+|---|---|
+| 平台是 CUDA | 用分步 |
+| `VLLM_USE_FLASHINFER_SAMPLER` 没有设成 0（默认开） | 用分步，打一条 info |
+| FlashInfer 这个 Python 包能导入 | 直接抛 `ImportError`，**不会**退回分步 |
+| FlashInfer 的 kernel 拿得到：装了预编译包 `flashinfer-cubin`，或者机器上有 `nvcc` 和 `ninja` 能现编 | 用户自己设了 `=1`：报错<br/>没设：警告一条，用分步 |
+| GPU 的架构在 FlashInfer 支持的范围内 | ^^ |
+| SM 数多于 16 | ^^ |
+| FlashInfer 能给当前的 GPU 和 CUDA 版本编译代码 | ^^ |
 
-第 3 到 6 项不过时，用户**自己**设了 `VLLM_USE_FLASHINFER_SAMPLER=1` 就报错，没设就警告一条并改用分步。FlashInfer 这个 Python 包本身不在检查之列：它是 vLLM CUDA 版的必装依赖，真没装时，第 2 项过了之后的导入会直接抛 `ImportError`，不会退回分步。「默认值可以悄悄退回去，用户点名要的不行」这条规矩，见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)。
+表：`flashinfer_sampler_supported()` 的检查顺序（vLLM v0.35.0）
+
+- 包没装为什么不退回：它是 vLLM CUDA 版的必装依赖，缺了说明环境装坏了；
+- 后四项按「是不是用户点名要的」分开处理：默认值可以悄悄退回去，用户点名要的不行，见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)。
 
 另外两种情况也会关掉融合采样：启动时要求返回采样掩码（`return_sampling_mask`）；XPU 上要求用 fp64 的噪声。
 
@@ -1175,7 +1290,7 @@ fp32 在 0 附近分得很细，在 1 附近分得很粗。按 $$-\ln(-\ln u)$$ 
 
 ### 4. CPU 与 Intel GPU
 
-**CPU** 用另一套采样器（`vllm/v1/worker/cpu/sampler.py`），没有融合采样，固定走分步：过滤，再调 C++ 写的 `gumbel_sample_cpu`。`csrc/cpu/sampling_kernels.cpp` 里还有 `greedy_argmax` 和 `fused_gumbel_argmax` 两个算子，后者把生成噪声和取最大放进一个循环，省掉一块和 logits 一样大的内存；v0.35.0 的 `vllm/` 目录下没有 Python 代码调用它们。
+**CPU** 用另一套采样器（`vllm/v1/worker/cpu/sampler.py`），没有融合采样，固定走分步：过滤，再调 C++ 写的 `gumbel_sample_cpu`。`csrc/cpu/sampling_kernels.cpp` 里还有 `greedy_argmax` 和 `fused_gumbel_argmax` 两个算子，后者把生成噪声和取最大放进一个循环，省掉一块和 logits 一样大的内存；v0.35.0 的 `vllm/` 目录下没有 Python 代码调用它们，只有测试在用。`vllm/v1/worker/gpu/sample/greedy_argmax.py` 里还有一个同名的 `greedy_argmax`，那是另一个函数：GPU 上的 Triton 版，给草稿模型贪心抽词用。
 
 **Intel GPU** 有自己的融合采样 `xpu_sample`，四个条件和 FlashInfer 共用。它用设备默认的发生器出随机数，所以也不认每个请求的 seed。它其实会把过滤后的 logits 一起返回，不过 `Sampler` 没有用，要处理后 logprobs 时照样走分步。
 
@@ -1215,7 +1330,7 @@ fp32 在 0 附近分得很细，在 1 附近分得很粗。按 $$-\ln(-\ln u)$$ 
 
 表：采样相关的测试文件（vLLM v0.35.0）
 
-[^q0]: 线性层和 attention 都留下了按自己格式存的东西：重排过的权重、分配好的 KV cache，启动时就要定，定了就换不了。采样什么都不留，但最快的融合采样有几件事做不到：按每个请求的 seed 出随机数、对某一行直接取最大、交出过滤后的 logits。能不能用它，要看这一批请求带了什么参数；要不要走投机解码的验证，要看这一步有没有草稿。请求每步都在进出，启动时不知道。详见[第五章](#五每步怎样选实现)、[第八章](#八投机解码的验证)。
-[^q1]: 写在每步都会经过的代码里：`GPUModelRunner.sample` 先看这一批有没有草稿，决定交给 `Sampler` 还是 `RejectionSampler`；`Sampler.sample` 再看四个条件，决定走融合还是分步。判断只读 CPU 上的数组，不等 GPU。代价是每步多几次判断、同一个请求的结果可能因为拼批而变（带 seed 可以避免）、要测的组合变多。详见[第五章](#五每步怎样选实现)、[第十章](#十每步才选的代价)。
+[^q0]: 线性层和 attention 都留下了按自己格式存的东西：重排过的权重、分配好的 KV cache，启动时就要定，定了就换不了。采样什么都不留，但最快的融合采样按 vLLM 现在的调法有几件事做不到：按每个请求的 seed 出随机数、对某一行直接取最大、交出过滤后的 logits。能不能用它，要看这一批请求带了什么参数；要不要走投机解码的验证，要看这一步有没有草稿。请求每步都在进出，启动时不知道。详见[第五章](#五每步怎样选实现)、[第八章](#八投机解码的验证)。
+[^q1]: 写在每步都会经过的代码里：`GPUModelRunner.sample` 先看这一批有没有草稿，决定交给 `Sampler` 还是 `RejectionSampler`；`Sampler.sample` 再看四个条件，决定走融合还是分步。判断只读 CPU 上的数组，不等 GPU。代价是每步多几次判断、候选要一直备着、同一个请求的结果可能因为拼批而变（带 seed 可以避免）、要测的组合变多。详见[第五章](#五每步怎样选实现)、[第十章](#十每步才选的代价)。
 [^q2]: 草稿 x 按 min(1, p(x)/q(x)) 的可能接受，所以草稿抽中并接受 x 的概率是 min(p, q)；被拒之后只在 p 比 q 多的部分里重抽，补上的正好是 p 比 q 多的那一截。两块相加就是 p。R1 的例子里，草稿给词 3 的 60% 拒掉 20%，剩 40%；词 1、词 4 各补 10%，得到 28% 和 15%，都等于目标。50 万次模拟的频率也一致。草稿差只会拒得多，不会改变分布。详见[第八章](#八投机解码的验证)。
 [^q3]: 能。bitmask 在判断之前就把不允许的词改成了 −∞，四个条件里没有一条和它有关。前提是融合采样的 kernel 保证 −∞ 的词一次都抽不到。会改变选择的是贪心、`seed`、处理后的 logprobs、没人过滤这四个条件，还有这一步有没有草稿。详见[第七章](#七抽之前对-logits-的改写)。

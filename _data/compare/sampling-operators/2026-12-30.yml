@@ -1,0 +1,65 @@
+# 改前 / 改后 for /versions/sampling-operators/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第四章第 1 节：找门槛的四处细节拆开讲"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "原来四条要点各成一小节：先用均值和标准差甩掉绝大多数（新图，12 个词代入真实倍数）、相等的数数着留（新图）、−∞ 与 18 轮上限、top-p 与 top-k 的差别（新表）。"
+    why: "四条要点每条都是一个独立的问题，一句话说不清「怎样估」「数着留是留几个」。"
+  - title: "第四章第 2 节：中点什么时候起作用"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "新增一个 10 个词的例子和图：前两轮中点太高，第三轮一次排除 5 个词。补上模拟结果：平均轮数几乎不变，最坏情况从 8 轮降到 5 轮。"
+    why: "原文只说「为了快」。R1 的例子里中点一次都没起作用，读者看不出它在做什么；实测它省的也不是平均轮数。"
+  - title: "第四章第 4 节：「做不到」限定为 vLLM 现在的调法"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "三件事改成列表，加提示块：FlashInfer 0.7.6 有 batch_invariant 模式，按每行的 seed 出随机数，也能返回 logprob，但只支持三种架构，vLLM 没有用。"
+    why: "原文读起来像是 FlashInfer 本身没有这个能力。"
+  - title: "第五章第 3 节：每个请求的参数存在哪"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "新增 SamplingStates 的槽位表：五个请求各占哪一格，两个判断各看到哪个数。GPU 那一面改为「GPU 能直接访问的主机内存」。"
+    why: "原文只有一句「存两份」，并且说一份在 GPU 上，和源码不符。"
+  - title: "第七章第 2 节：拆成四小节"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "依次是经过哪几步、logit bias 与三种惩罚、min-p、vLLM 里的先后；代码跟着拆开。"
+    why: "一节里放了四个问题。"
+  - title: "第七章第 3 节：惩罚读哪些数组"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "新增图：行 0 查到格 3，取三个系数、prompt 位图、输出计数，改了词 0 和词 1。"
+    why: "「去那一格取参数」只有文字，看不到取的是什么。"
+  - title: "第八章第 3 节：四个 kernel 之间传什么"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "新增图和逐步说明：同一个 R1 例子走过四个 kernel，写出每个中间数组的值；配套脚本 spec_decode_four_kernels.py 的输出。"
+    why: "原来只有一张表列名字，看不出四个 kernel 怎样接上。"
+  - title: "第八章第 3 节：为什么不能共用噪声"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "单独成一小节，补上原因：草稿抽中的词噪声大，其余的偏小，重抽再用这组噪声就不再是独立的随机。"
+    why: "原文只给了现象和 vLLM 的办法。"
+  - title: "第十章：只留四项代价"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "和 all-reduce 的对照、几类算子各在什么时候选，移到《多实现的选择与回退》第三章。本章只讲采样自己付的四项代价。"
+    why: "横向比较属于《多实现》的主题。"
+  - title: "附录第 1 节：启动时的检查改成表"
+    old: a10-old.webp
+    new: a10-new.webp
+    what: "每一项写明不过时怎样：前两项用分步，Python 包没装直接抛 ImportError，后四项看是不是用户点名要的。"
+    why: "原来 ImportError 这个例外藏在列表后面的一段话里。"
+removed:
+  - item: "开头的「答案」引用块"
+    status: 合并
+    to: "第十一章「本文小结」的第一段"
+    why: "开头直接给答案，读者还没有背景。"
+  - item: "第十章第 1 节「和 all-reduce 对照」"
+    status: 挪走
+    to: "《多实现的选择与回退》第三章第 6 节"
+    why: "讲的是几种选择方式的比较。"
+  - item: "第十章第 3 节「选择的三种时机」"
+    status: 挪走
+    to: "《多实现的选择与回退》第三章第 5 节，与那篇原有的总表合并"
+    why: "同上。"

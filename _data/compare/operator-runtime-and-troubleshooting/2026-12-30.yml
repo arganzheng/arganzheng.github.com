@@ -1,0 +1,64 @@
+# 改前 / 改后 for /versions/operator-runtime-and-troubleshooting/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第二章第 2 节：流程图先说人话，类名挪到第四章"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "方框改成「挑方法」「沿候选表问」这类说法，源码里的名字在第四章第 2 节列成对照表。新增 2.1：forward_native 与 native 是两件事，两条调用链并排。"
+    why: "torch wrap、VllmIRLoweringPass 等到第四章才解释，读到这里还不认识。「forward_native 不等于 native」是最容易误判的一处，原来只是一条说明。"
+  - title: "第二章第 3 节：65 次调用分属两个算子"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "新增表：rms_norm 每步 1 次，fused_add_rms_norm 每步 64 次，各有一张候选表。全文的开关、自测、附录跟着改成两张表一起换。"
+    why: "原文只教人改 rms_norm 那一张，实际只换掉 65 次里的 1 次。"
+  - title: "第三章第 1 节：三组参数提前"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "流程图里的「调用一、二、三」先用一张表给出参数。"
+    why: "原来图在前、参数在下一节。"
+  - title: "第四章第 4 节：编译缓存"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "写出四样东西怎样算成目录名（三步），新增启动时命中与重编的流程图，每条路留下哪行日志。"
+    why: "原来只有一张图和两句话。"
+  - title: "第五章开头：FP8 三步的数值图"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "新增图：4 个数依次加残差、归一化、转 FP8。第 1 节标题改为「编译器做不到的三类融合」，并说明两种补法各在哪一节。"
+    why: "例子从 bf16 的 RMSNorm 换到 FP8 三步，原来没有交代数据怎样变。"
+  - title: "第六章第 2 节：多出来的拷贝"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "auto_functionalized 用伪代码写出：先拷贝再改，pass 之后变回原样。128 次的来历：64 次调用，每次两个张量。"
+    why: "原来一句话带过，128 没有来历。"
+  - title: "第七章第 1 节：CUDA Graph 里存什么"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "拆成存什么、三种用法、默认不编译的架构三小节。新增结构图（输入缓冲区、按形状取图、启动命令与地址、输出缓冲区），补两种用法的图各存在哪。"
+    why: "原来只讲录与放，没有讲图里是什么，也就说不清为什么地址变了会错。"
+  - title: "第八章第 2 节：选中了谁，默认日志就有"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "补 info 级的后端汇总表；debug 日志只用来看理由和 RMSNorm。"
+    why: "原文说线性层、attention、MoE 选中了谁默认级别看不到，和 v0.35.0 不符。"
+  - title: "第九章第 3 节：隔离实验分两种运行方式"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "开着编译：关 CUDA Graph，再关编译并写死候选表。本来不开编译：两张候选表换成 native。各给命令，图重画成两张表。"
+    why: "默认部署上候选表本来就只有 native，原来的第一步等于没做。"
+  - title: "第九章第 5 节：完整案例"
+    new: a10-new.webp
+    what: "新增：weight 是 fp32 导致手写 kernel 接不了，从症状、日志、条件、时间线查到那一行代码。每步 65 个 kernel 变成 712 个，由脚本数出。"
+    why: "原来只有症状表，没有一次从头走到尾的例子。"
+  - title: "第九章第 6 节：训练侧的症状"
+    new: a11-new.webp
+    what: "新增：重计算两遍不一致、状态没恢复、原子加、反向公式漏项、步数停住，各怎样确认、怎样修。"
+    why: "原来四类症状全是推理。"
+removed:
+  - item: "开头的「答案」引用块"
+    status: 合并
+    to: "第十章「本文小结」第一条"
+    why: "开头直接给答案，读者还没有背景。"
+  - item: "第一步先换成 native 的隔离顺序"
+    status: 合并
+    to: "第九章第 3 节的 3.1、3.2"
+    why: "只在不开编译时有用，按运行方式分开写。"

@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 332" width="760" height="332" role="img" aria-labelledby="t d">
+<title id="t">先抽再核对：第 3 轮的中点一次排除词 3 到词 7</title>
+<desc id="d">10 个词，top-p = 0.6。前两轮抽到词 9、词 8，各只排除一个；第三轮抽到词 7，中点 0.146 也不够格，一次排除词 3 到 7；第四轮抽到词 2，留下。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="332" fill="#fff" />
+<text class="title" x="12" y="22">运气不好、总抽到概率小的词时，中点一次跳过好几个</text>
+<text class="cellt" x="12" y="48">10 个词的概率（%），top-p = 0.6：该留的是词 0、1、2</text>
+<text class="tick" x="172" y="70" text-anchor="middle">词 0</text>
+<text class="tick" x="216" y="70" text-anchor="middle">词 1</text>
+<text class="tick" x="260" y="70" text-anchor="middle">词 2</text>
+<text class="tick" x="304" y="70" text-anchor="middle">词 3</text>
+<text class="tick" x="348" y="70" text-anchor="middle">词 4</text>
+<text class="tick" x="392" y="70" text-anchor="middle">词 5</text>
+<text class="tick" x="436" y="70" text-anchor="middle">词 6</text>
+<text class="tick" x="480" y="70" text-anchor="middle">词 7</text>
+<text class="tick" x="524" y="70" text-anchor="middle">词 8</text>
+<text class="tick" x="568" y="70" text-anchor="middle">词 9</text>
+<text class="sub" x="140" y="95" text-anchor="end">第 1 轮</text>
+<rect x="150" y="78" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="172.0" y="94.96" text-anchor="middle">30</text>
+<rect x="194" y="78" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="216.0" y="94.96" text-anchor="middle">24</text>
+<rect x="238" y="78" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="260.0" y="94.96" text-anchor="middle">16</text>
+<rect x="282" y="78" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="304.0" y="94.96" text-anchor="middle">8</text>
+<rect x="326" y="78" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="348.0" y="94.96" text-anchor="middle">7</text>
+<rect x="370" y="78" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="392.0" y="94.96" text-anchor="middle">5</text>
+<rect x="414" y="78" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="436.0" y="94.96" text-anchor="middle">4</text>
+<rect x="458" y="78" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="480.0" y="94.96" text-anchor="middle">3</text>
+<rect x="502" y="78" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="524.0" y="94.96" text-anchor="middle">2</text>
+<rect x="546" y="78" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="568.0" y="94.96" text-anchor="middle">1</text>
+<text class="note" x="150" y="120">抽到词 9，比它大的加起来 99%；中点 0.505，比中点大的加起来 0</text>
+<text class="cellt" x="602" y="95">只排除词 9</text>
+<text class="sub" x="140" y="151" text-anchor="end">第 2 轮</text>
+<rect x="150" y="134" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="172.0" y="150.96" text-anchor="middle">30</text>
+<rect x="194" y="134" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="216.0" y="150.96" text-anchor="middle">24</text>
+<rect x="238" y="134" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="260.0" y="150.96" text-anchor="middle">16</text>
+<rect x="282" y="134" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="304.0" y="150.96" text-anchor="middle">8</text>
+<rect x="326" y="134" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="348.0" y="150.96" text-anchor="middle">7</text>
+<rect x="370" y="134" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="392.0" y="150.96" text-anchor="middle">5</text>
+<rect x="414" y="134" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="436.0" y="150.96" text-anchor="middle">4</text>
+<rect x="458" y="134" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="480.0" y="150.96" text-anchor="middle">3</text>
+<rect x="502" y="134" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="524.0" y="150.96" text-anchor="middle">2</text>
+<rect x="546" y="134" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="note" x="150" y="176">抽到词 8，比它大的加起来 97%；中点 0.263，比中点大的加起来 30%</text>
+<text class="cellt" x="602" y="151">只排除词 8</text>
+<text class="sub" x="140" y="207" text-anchor="end">第 3 轮</text>
+<rect x="150" y="190" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="172.0" y="206.96" text-anchor="middle">30</text>
+<rect x="194" y="190" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="216.0" y="206.96" text-anchor="middle">24</text>
+<rect x="238" y="190" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="260.0" y="206.96" text-anchor="middle">16</text>
+<rect x="282" y="190" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="304.0" y="206.96" text-anchor="middle">8</text>
+<rect x="326" y="190" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="348.0" y="206.96" text-anchor="middle">7</text>
+<rect x="370" y="190" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="392.0" y="206.96" text-anchor="middle">5</text>
+<rect x="414" y="190" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="436.0" y="206.96" text-anchor="middle">4</text>
+<rect x="458" y="190" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="480.0" y="206.96" text-anchor="middle">3</text>
+<rect x="502" y="190" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="546" y="190" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="note" x="150" y="232">抽到词 7，比它大的加起来 94%；中点 0.146，比中点大的加起来 70%</text>
+<text class="cellt" x="602" y="207">中点也不够格：排除词 3–7</text>
+<text class="sub" x="140" y="263" text-anchor="end">第 4 轮</text>
+<rect x="150" y="246" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="172.0" y="262.96" text-anchor="middle">30</text>
+<rect x="194" y="246" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="216.0" y="262.96" text-anchor="middle">24</text>
+<rect x="238" y="246" width="44" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="260.0" y="262.96" text-anchor="middle">16</text>
+<rect x="282" y="246" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="326" y="246" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="370" y="246" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="414" y="246" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="458" y="246" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="502" y="246" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="546" y="246" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="note" x="150" y="288">抽到词 2，比它大的加起来 54%</text>
+<text class="cellt g" x="602" y="263">54% 不到 60%：留下词 2</text>
+<text class="note" x="12" y="316">不试中点，同样的手气要 8 轮：每轮只排除一个词</text>
+</svg>

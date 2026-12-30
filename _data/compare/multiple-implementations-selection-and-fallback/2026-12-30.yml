@@ -1,0 +1,67 @@
+# 改前 / 改后 for /versions/multiple-implementations-selection-and-fallback/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第三章第 2 节：共用一份字节的例外"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "标题点明说的是候选 kernel；补一张表，写出图里的 0x7b、0x8a 怎样算出来。"
+    why: "图里直接给十六进制，看不出两种读法为什么读到同样的数。"
+  - title: "第三章第 5 节：总表加「看什么来选」"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "多一列；LoRA 的 kernel 何时定，正文、流程图、表统一为「构造 LoRA 管理器时（基座权重处理完之后）」；表后补一句怎样判断能不能换。"
+    why: "同一件事原来有三种说法。"
+  - title: "第三章第 6 节：all-reduce 与采样放在一起看"
+    new: a3-new.webp
+    what: "从《采样算子》第十章移来对照表和「分两级」的结论，补上两者候选代价的不同。"
+    why: "横向比较属于本篇的主题。"
+  - title: "第四章第 1 节：四个条件各给一个例子"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "同一个 qkv_proj，每条写满足时看到什么、不满足时看到什么、v0.35.0 做到没有。"
+    why: "原来只有四条定义。"
+  - title: "第四章第 2 节：「查得到选了谁」一列更正"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "attention、MoE 改为满足（结果在 info，理由在 debug），线性层改为「结果有，理由丢」。"
+    why: "v0.35.0 加载完模型会在 info 级打印各层选中的后端，原文写成要开 debug 才有。"
+  - title: "第四章第 3 节：选了谁、为什么，分两步讲"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "先给出启动日志里的汇总表长什么样（用 vLLM 自己的格式函数生成），再讲选择循环的两种写法决定理由留不留得下。"
+    why: "这一节答的就是第四条，原来看不出和四个条件的关系。"
+  - title: "第五章第 4 节：兜底的三行账"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "正文列出 12.98 MB、100.66 MB、113.64 MB 各由什么组成。第 1 节补一句 DeepGEMM 的其他条件。"
+    why: "8.8 倍原来只在图里算。"
+  - title: "第六章第 1 节：选择层补全"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "补上配置、候选表、ONLY、Choice 的定义，新增一张流程图和一张结构图（三行候选怎样变成一个 Choice）。"
+    why: "代码用到的名字没有定义，照抄跑不起来。"
+  - title: "第六章第 4 节：接回 vLLM"
+    new: a9-new.webp
+    what: "新增：自己写的每一样对应 vLLM 的哪个方法或开关；register_linear_kernel 为什么只能加到表尾，怎样才会被选中。"
+    why: "自写的部分没有接回框架。"
+  - title: "附录第 1 节：四节合成「按机制查」"
+    old: a10-old.webp
+    new: a10-new.webp
+    what: "原来按问题分的四节（六张宽表）改成按机制分的三张三列表，每套机制的答案连在一起。"
+    why: "查一套机制原来要翻四节，宽表在页面上也要横着拖。"
+  - title: "第三章第 2 节：FP8 块量化线性层走一遍"
+    new: a11-new.webp
+    what: "新增：八个候选的表、从启动到每一步的流程图、按 32 行分的理由。同一节的 MoE 例子改对：默认开着 E8M0 时固定用 DeepGEMM，关掉才每步按形状选。"
+    why: "「共用一份布局就能随时换」原来没有完整例子，这段内容从《低比特线性层》移来；MoE 的说法和源码默认值不符。"
+removed:
+  - item: "开头的「答案」引用块"
+    status: 合并
+    to: "第九章「本文小结」和脚注"
+    why: "开头直接给答案，读者还没有背景。"
+  - item: "附录第 2 节「各套机制对照四个条件」的矩阵"
+    status: 合并
+    to: "附录第 1 节每套机制的「顺序」「部署者能改什么」「谁说能不能做」「兜底」「怎样查」几行"
+    why: "和附录第 3、4 节内容重复；七套主要机制的矩阵在第四章第 2 节的图里。"
+  - item: "vLLM IR 被弃用的理由"
+    status: 挪走
+    to: "第四章第 4 节的提示块"
+    why: "旁支。结论「四条不评该不该有」留在正文。"

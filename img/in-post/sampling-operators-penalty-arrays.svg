@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 336" width="760" height="336" role="img" aria-labelledby="t d">
+<title id="t">惩罚 kernel 处理 R0 这一行时读的数组：三个系数、prompt 位图、输出计数</title>
+<desc id="d">行 0 通过 idx_mapping 找到格 3，读到重复 1.2、频率 0.1、出现 0.2；prompt 位图标出词 0，输出计数标出词 1 为 2；词 0 变成 1.67，词 1 变成 0.43。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="336" fill="#fff" />
+<text class="title" x="12" y="22">惩罚 kernel 处理行 0（R0）：先查格子，再到各数组的同一格取数</text>
+<text class="sub" x="12" y="52">行 0 的 logits</text>
+<text class="tick" x="222" y="42" text-anchor="middle">词 0</text>
+<text class="tick" x="284" y="42" text-anchor="middle">词 1</text>
+<text class="tick" x="346" y="42" text-anchor="middle">词 2</text>
+<text class="tick" x="408" y="42" text-anchor="middle">词 3</text>
+<text class="tick" x="470" y="42" text-anchor="middle">词 4</text>
+<text class="tick" x="532" y="42" text-anchor="middle">词 5</text>
+<rect x="190" y="48" width="62" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="221.0" y="64.96" text-anchor="middle">2.0</text>
+<rect x="252" y="48" width="62" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="283.0" y="64.96" text-anchor="middle">1.0</text>
+<rect x="314" y="48" width="62" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="345.0" y="64.96" text-anchor="middle">0.5</text>
+<rect x="376" y="48" width="62" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="407.0" y="64.96" text-anchor="middle">1.5</text>
+<rect x="438" y="48" width="62" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="469.0" y="64.96" text-anchor="middle">−1.0</text>
+<rect x="500" y="48" width="62" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="off" x="531.0" y="64.96" text-anchor="middle">−∞</text>
+<text class="note" x="580" y="65">语法和 logit bias 已经做过</text>
+<text class="num" x="12" y="102">idx_mapping[0] = 3</text>
+<path class="arr" d="M140,98 L186,98" marker-end="url(#ar)" />
+<text class="cellt" x="192" y="102">下面每个数组都只看格 3</text>
+<text class="sub" x="12" y="134">三个惩罚系数</text>
+<text class="num" x="190" y="134">repetition</text>
+<rect x="278" y="118" width="60" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="308.0" y="133.96" text-anchor="middle">1.2</text>
+<text class="num" x="370" y="134">frequency</text>
+<rect x="458" y="118" width="60" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="488.0" y="133.96" text-anchor="middle">0.1</text>
+<text class="num" x="550" y="134">presence</text>
+<rect x="638" y="118" width="60" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="668.0" y="133.96" text-anchor="middle">0.2</text>
+<text class="sub" x="12" y="174">prompt_bin_mask</text>
+<text class="note" x="12" y="193">一个词一位</text>
+<rect x="190" y="162" width="62" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="221.0" y="178.96" text-anchor="middle">1</text>
+<rect x="252" y="162" width="62" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="283.0" y="178.96" text-anchor="middle">0</text>
+<rect x="314" y="162" width="62" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="345.0" y="178.96" text-anchor="middle">0</text>
+<rect x="376" y="162" width="62" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="407.0" y="178.96" text-anchor="middle">0</text>
+<rect x="438" y="162" width="62" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="469.0" y="178.96" text-anchor="middle">0</text>
+<rect x="500" y="162" width="62" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="531.0" y="178.96" text-anchor="middle">0</text>
+<text class="note" x="580" y="179">词 0 在 prompt 里</text>
+<text class="sub" x="12" y="222">output_bin_counts</text>
+<text class="note" x="12" y="241">一个词一个计数</text>
+<rect x="190" y="210" width="62" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="221.0" y="226.96" text-anchor="middle">0</text>
+<rect x="252" y="210" width="62" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="283.0" y="226.96" text-anchor="middle">2</text>
+<rect x="314" y="210" width="62" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="345.0" y="226.96" text-anchor="middle">0</text>
+<rect x="376" y="210" width="62" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="407.0" y="226.96" text-anchor="middle">0</text>
+<rect x="438" y="210" width="62" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="469.0" y="226.96" text-anchor="middle">0</text>
+<rect x="500" y="210" width="62" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="531.0" y="226.96" text-anchor="middle">0</text>
+<text class="note" x="580" y="227">词 1 输出过 2 次</text>
+<path class="arr" d="M221,236 L221,262" marker-end="url(#ar)" />
+<path class="arr" d="M283,236 L283,262" marker-end="url(#ar)" />
+<text class="sub" x="12" y="280">改写后的行 0</text>
+<rect x="190" y="264" width="62" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="221.0" y="280.96" text-anchor="middle">1.67</text>
+<rect x="252" y="264" width="62" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="283.0" y="280.96" text-anchor="middle">0.43</text>
+<rect x="314" y="264" width="62" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="345.0" y="280.96" text-anchor="middle">0.5</text>
+<rect x="376" y="264" width="62" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="407.0" y="280.96" text-anchor="middle">1.5</text>
+<rect x="438" y="264" width="62" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="469.0" y="280.96" text-anchor="middle">−1.0</text>
+<rect x="500" y="264" width="62" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="off" x="531.0" y="280.96" text-anchor="middle">−∞</text>
+<text class="note" x="580" y="281">只有词 0、1 变了</text>
+<text class="cellt" x="12" y="320">行 1–4 的三个系数是 1、0、0，表示没开：program 读到后立刻返回，不碰 logits</text>
+</svg>

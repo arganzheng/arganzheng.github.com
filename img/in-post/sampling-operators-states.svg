@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 412" width="760" height="412" role="img" aria-labelledby="t d">
+<title id="t">SamplingStates 的数组：每个请求占一格，一批的各行通过 idx_mapping 找到自己的格子</title>
+<desc id="d">8 格的数组里 R1、R2、R3、R4、R0 依次占格 7、6、5、4、3。temperature、top_k、top_p、min_p、seeds 在 CPU 和 GPU 上各有一面，seeds_set 只在 CPU 上。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="412" fill="#fff" />
+<text class="title" x="12" y="22">一批 5 行 logits 通过 idx_mapping 找到各自的那一格（max_num_reqs = 8）</text>
+<text class="sub" x="12" y="52">这一批的行</text>
+<rect x="120" y="36" width="80" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="160.0" y="53.96" text-anchor="middle">行 0：R0</text>
+<rect x="208" y="36" width="80" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="248.0" y="53.96" text-anchor="middle">行 1：R1</text>
+<rect x="296" y="36" width="80" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="336.0" y="53.96" text-anchor="middle">行 2：R2</text>
+<rect x="384" y="36" width="80" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="424.0" y="53.96" text-anchor="middle">行 3：R3</text>
+<rect x="472" y="36" width="80" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="cellt" x="512.0" y="53.96" text-anchor="middle">行 4：R4</text>
+<text class="sub" x="12" y="84">idx_mapping</text>
+<rect x="120" y="70" width="80" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="160.0" y="85.96" text-anchor="middle">3</text>
+<rect x="208" y="70" width="80" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="248.0" y="85.96" text-anchor="middle">7</text>
+<rect x="296" y="70" width="80" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="336.0" y="85.96" text-anchor="middle">6</text>
+<rect x="384" y="70" width="80" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="424.0" y="85.96" text-anchor="middle">5</text>
+<rect x="472" y="70" width="80" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="numb" x="512.0" y="85.96" text-anchor="middle">4</text>
+<text class="note" x="572" y="84">值是格子的编号</text>
+<text class="sub" x="12" y="124">SamplingStates：每个数组 8 格，一个请求固定占一格</text>
+<text class="tick" x="224.0" y="146" text-anchor="middle">格 0</text>
+<text class="tick" x="292.0" y="146" text-anchor="middle">格 1</text>
+<text class="tick" x="360.0" y="146" text-anchor="middle">格 2</text>
+<text class="tick" x="428.0" y="146" text-anchor="middle">格 3</text>
+<text class="tick" x="496.0" y="146" text-anchor="middle">格 4</text>
+<text class="tick" x="564.0" y="146" text-anchor="middle">格 5</text>
+<text class="tick" x="632.0" y="146" text-anchor="middle">格 6</text>
+<text class="tick" x="700.0" y="146" text-anchor="middle">格 7</text>
+<text class="cellt" x="180" y="169" text-anchor="end">哪个请求</text>
+<rect x="190" y="150" width="68" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="224.0" y="167.96" text-anchor="middle">空</text>
+<rect x="258" y="150" width="68" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="292.0" y="167.96" text-anchor="middle">空</text>
+<rect x="326" y="150" width="68" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="360.0" y="167.96" text-anchor="middle">空</text>
+<rect x="394" y="150" width="68" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="428.0" y="167.96" text-anchor="middle">R0</text>
+<rect x="462" y="150" width="68" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="cellt" x="496.0" y="167.96" text-anchor="middle">R4</text>
+<rect x="530" y="150" width="68" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="564.0" y="167.96" text-anchor="middle">R3</text>
+<rect x="598" y="150" width="68" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="632.0" y="167.96" text-anchor="middle">R2</text>
+<rect x="666" y="150" width="68" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="700.0" y="167.96" text-anchor="middle">R1</text>
+<text class="num" x="180" y="203" text-anchor="end">temperature</text>
+<rect x="190" y="186" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="258" y="186" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="326" y="186" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="394" y="186" width="68" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="428.0" y="201.96" text-anchor="middle">0.5</text>
+<rect x="462" y="186" width="68" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="496.0" y="201.96" text-anchor="middle">1.0</text>
+<rect x="530" y="186" width="68" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="564.0" y="201.96" text-anchor="middle">0.0</text>
+<rect x="598" y="186" width="68" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="632.0" y="201.96" text-anchor="middle">1.0</text>
+<rect x="666" y="186" width="68" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="700.0" y="201.96" text-anchor="middle">1.0</text>
+<text class="num" x="180" y="229" text-anchor="end">top_k</text>
+<rect x="190" y="212" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="258" y="212" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="326" y="212" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="394" y="212" width="68" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="428.0" y="227.96" text-anchor="middle">3</text>
+<rect x="462" y="212" width="68" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="496.0" y="227.96" text-anchor="middle">3</text>
+<rect x="530" y="212" width="68" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="564.0" y="227.96" text-anchor="middle">V</text>
+<rect x="598" y="212" width="68" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="632.0" y="227.96" text-anchor="middle">V</text>
+<rect x="666" y="212" width="68" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="700.0" y="227.96" text-anchor="middle">V</text>
+<text class="num" x="180" y="255" text-anchor="end">top_p</text>
+<rect x="190" y="238" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="258" y="238" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="326" y="238" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="394" y="238" width="68" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="428.0" y="253.96" text-anchor="middle">0.9</text>
+<rect x="462" y="238" width="68" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="496.0" y="253.96" text-anchor="middle">1.0</text>
+<rect x="530" y="238" width="68" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="564.0" y="253.96" text-anchor="middle">1.0</text>
+<rect x="598" y="238" width="68" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="632.0" y="253.96" text-anchor="middle">0.9</text>
+<rect x="666" y="238" width="68" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="700.0" y="253.96" text-anchor="middle">0.8</text>
+<text class="num" x="180" y="281" text-anchor="end">min_p</text>
+<rect x="190" y="264" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="258" y="264" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="326" y="264" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="394" y="264" width="68" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="428.0" y="279.96" text-anchor="middle">0.0</text>
+<rect x="462" y="264" width="68" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="496.0" y="279.96" text-anchor="middle">0.0</text>
+<rect x="530" y="264" width="68" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="564.0" y="279.96" text-anchor="middle">0.0</text>
+<rect x="598" y="264" width="68" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="632.0" y="279.96" text-anchor="middle">0.0</text>
+<rect x="666" y="264" width="68" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="700.0" y="279.96" text-anchor="middle">0.0</text>
+<text class="num" x="180" y="307" text-anchor="end">seeds</text>
+<rect x="190" y="290" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="258" y="290" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="326" y="290" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="394" y="290" width="68" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="428.0" y="305.96" text-anchor="middle">随机</text>
+<rect x="462" y="290" width="68" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="496.0" y="305.96" text-anchor="middle">随机</text>
+<rect x="530" y="290" width="68" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="564.0" y="305.96" text-anchor="middle">随机</text>
+<rect x="598" y="290" width="68" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="632.0" y="305.96" text-anchor="middle">42</text>
+<rect x="666" y="290" width="68" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="700.0" y="305.96" text-anchor="middle">随机</text>
+<text class="sub" x="12" y="336">只在 CPU 上</text>
+<text class="num" x="180" y="343" text-anchor="end">seeds_set</text>
+<rect x="190" y="326" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="258" y="326" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="326" y="326" width="68" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="394" y="326" width="68" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="428.0" y="341.96" text-anchor="middle">False</text>
+<rect x="462" y="326" width="68" height="24" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="496.0" y="341.96" text-anchor="middle">False</text>
+<rect x="530" y="326" width="68" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="564.0" y="341.96" text-anchor="middle">False</text>
+<rect x="598" y="326" width="68" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="632.0" y="341.96" text-anchor="middle">True</text>
+<rect x="666" y="326" width="68" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="700.0" y="341.96" text-anchor="middle">False</text>
+<text class="cellt" x="12" y="376">上面五行有两面：.np 给 CPU 上的判断读，.gpu 给 kernel 读，请求进出时才同步。V 是词表大小，表示不限</text>
+<text class="cellt" x="12" y="396">any_greedy 看 temperature.np 的格 3、7、6、5、4，在格 5 看到 0.0（R3）；any_explicit_seed 在格 6 看到 True（R2）</text>
+</svg>
