@@ -67,6 +67,8 @@ Notes:
 - `tools/check-render.cjs` (headless Chrome) is not part of it: run it by hand for posts with
   diagrams. It reads `SITE` / `CDP` from the environment.
 - Bypass once: `git push --no-verify`.
+- Git exports `GIT_DIR` to hooks. The hook unsets it, and a test that runs `git` in a temp directory
+  must clear it too (`GIT_CLEAN` in `tools/versions.test.rb`), or it commits into the real repository.
 - It starts with `tools/env.sh --check` and stops there when a tool is missing or has the wrong
   version. GUI Git clients run hooks with a bare PATH, so the paths must come from the config, not
   from `~/.zshrc`.

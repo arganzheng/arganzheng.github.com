@@ -3,4 +3,7 @@
 # Skip once with: git push --no-verify
 # GUI Git clients run hooks with a bare PATH; tools/check.sh loads this machine's
 # toolchain through tools/env.sh, so no path belongs here.
+# Git sets GIT_DIR for hooks; any `git` a test runs in a temp directory would then write to this
+# repository. tools/check.sh finds the repository from its own location, so drop them all.
+unset $(git rev-parse --local-env-vars)
 exec tools/check.sh

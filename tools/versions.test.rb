@@ -6,6 +6,10 @@ require 'json'
 require_relative '../_plugins/versions'
 require_relative 'versions-diff'
 
+# Git hooks run with GIT_DIR (and friends) set. Inherited, they would make the throwaway repo's
+# `git init` / `git commit` below write to the real repository instead.
+GIT_CLEAN = %w[GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_PREFIX].to_h { |k| [k, nil] }.freeze
+
 class VersionsTest < Minitest::Test
   OLD = <<~MD
     ## 一、调度
@@ -83,7 +87,7 @@ class VersionsTest < Minitest::Test
   def test_save_sync_restore_retire
     Dir.mktmpdir do |d|
       sh = lambda do |*cmd|
-        out, st = Open3.capture2e({ 'BLOG_ROOT' => d }, *cmd, chdir: d)
+        out, st = Open3.capture2e(GIT_CLEAN.merge('BLOG_ROOT' => d), *cmd, chdir: d)
         assert st.success?, "#{cmd.join(' ')}\n#{out}"
         out
       end
