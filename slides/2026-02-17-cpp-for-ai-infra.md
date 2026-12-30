@@ -100,20 +100,20 @@ AT_DISPATCH_FLOATING_TYPES(x_c.scalar_type(), "scale_shift_cpu", [&] {
 
 ### 链接：把引用接到定义上
 
-![链接做的两件事：链接前两个 .o 各有自己的符号表，hello.o 引用（U）version_string 而 Version.o 定义（T）它；链接后合并、重定位，地址填实](/img/in-post/cpp-linking-symbol-resolution-and-relocation.svg){: style="max-height: 340px"}
+![链接做的两件事：把 main.o 里对 add 的引用接到 add.o 的定义上，合并代码段，再把调用处的地址填实](/img/in-post/cpp-linking-symbol-resolution-and-relocation.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /cpp-compilation-model-from-cpp-to-shared-object.html。链接前 hello.o 里 version_string 是 U（引用），Version.o 里是 T（定义）；链接后合并、重定位，地址填实。
+原文 /cpp-compilation-model-from-cpp-to-shared-object.html。第二章。链接前 main.o 的符号表里 add 是 U（引用），add.o 里是 T（定义）；链接后两段代码合并进同一个地址空间，调用处原来是 0 的四个字节填成到 add 的距离。
 </aside>
 
 <!-- v -->
 
-### 惰性绑定：第一次调用才填 GOT 槽
+### 惰性绑定：第一次调用才填地址
 
-![version_string 的惰性绑定终态（ELF / glibc）：链接后 GOT[k+3] 指向 PLT 里的 push $k，启动时只加基址，第一次调用经 PLT0 进 ld.so 写成 B + st_value，第二次直接跳](/img/in-post/cpp-compilation-model-from-cpp-to-shared-object-lazy-plt-steps.svg){: style="max-height: 460px"}
+![add 的惰性绑定：链接后 GOT[k+3] 指向 PLT 里的 push $k，第一次调用进 ld.so 查到 add 并写回，第二次直接跳](/img/in-post/cpp-compilation-model-from-cpp-to-shared-object-lazy-plt-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /cpp-compilation-model-from-cpp-to-shared-object.html 第六章第 1 节，原文里这张图可以逐步播放。ELF / Linux x86-64 / glibc 2.35，链接时没有 -z now：hello 调 version_string 走 call version_string@plt；PLT[k+1] = jmp *GOT[k+3]、push $k、jmp PLT0；链接后 GOT[1]、GOT[2] 为 0，GOT[k+3] 指向 push $k；ld.so 启动时 GOT[1] = link_map、GOT[2] = _dl_runtime_resolve_xsavec，GOT[k+3] 只加基址 A；第一次调用经 PLT0 进 _dl_fixup，_dl_lookup_symbol_x 按名字在 libminic10.so 找到 _ZN7minic1014version_stringEv，写回 B + st_value；第二次调用 call → jmp *GOT[k+3] → version_string。-z now / LD_BIND_NOW=1 时启动即填完；Python 用 RTLD_NOW 加载扩展模块。
+原文 /cpp-compilation-model-from-cpp-to-shared-object.html。第六章的进阶小节，原文里这张图可以逐步播放。app2 链接 libadd.so：启动时 ld.so 只给 GOT[k+3] 加上基址，没有查 add；第一次调用经 PLT0 进 _dl_fixup，按名字 _Z3addii 找到地址并写回；第二次直接跳过去。只按名字查，不核对类型。-z now 或 LD_BIND_NOW=1 时启动就填完；Python 用 RTLD_NOW 加载扩展模块，也不推迟。
 </aside>
 
 ---
@@ -190,10 +190,10 @@ flowchart LR
 
 ### mini-c10：句柄、计数与释放时序
 
-![mini-c10 demo 的句柄、引用计数与释放时序](/img/in-post/cpp-objects-and-ownership-part-2-raii-and-reference-counting-release-steps.svg){: style="max-height: 460px"}
+![mini-c10 里三个句柄、两个引用计数与析构顺序](/img/in-post/cpp-objects-and-ownership-part-2-raii-and-reference-counting-release-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /cpp-objects-and-ownership-part-2-raii-and-reference-counting.html 第六章，原文里这张图可以逐步播放。x、y、z / w 三个句柄共享一个 TensorImpl：计数 1 → 2 → 3 → 2 → 1 → 1 → 0，移动不改计数；StorageImpl 计数全程 1。归零后 TensorImpl dtor → 成员 storage_ 让 StorageImpl 1 → 0、StorageImpl dtor → 成员 data_ 调删除器 free 0x101459c20（malloc 24 字节 = 2×3 个 float）。
+原文 /cpp-objects-and-ownership-part-2-raii-and-reference-counting.html。第六章，原文里这张图可以逐步播放。TensorImpl 的计数 1 → 2 → 3 → 2 → 1 → 1 → 0，移动不改计数；StorageImpl 的计数一直是 1。归零后先析构 TensorImpl，它的成员放掉 StorageImpl，最后由删除器 free 掉 24 字节。
 </aside>
 
 ---
@@ -386,12 +386,12 @@ flowchart LR
 
 <!-- v -->
 
-### 两个 Exclude 守卫嵌套：只记增量，逆序各减各的
+### 两个守卫嵌套：各存各的旧值，逆序写回
 
-![两个 Exclude 守卫嵌套时 T1 栈上的增量、TLS 的 excluded 集合与新调用落到的最高 key](/img/in-post/cpp-concurrency-part-2-thread-local-and-parallelism-exclude-guards-steps.svg){: style="max-height: 460px"}
+![两个 Exclude 守卫嵌套时，各自保存的旧集合与 excluded 集合的变化](/img/in-post/cpp-concurrency-part-2-thread-local-and-parallelism-exclude-guards-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /cpp-concurrency-part-2-thread-local-and-parallelism.html 第三章，原文里这张图可以逐步播放。CPU tensor 调 add_，excluded 按 Autocast、Autograd、ADInplaceOrView 三族画：进入前 1 0 0（TLS 存 0 0 0），新调用落到 AutogradCPU。外层 AutoDispatchBelowAutograd 增量 0 1 0，TLS 1 1 0，新调用落到 ADInplaceOrView；内层 AutoDispatchBelowADInplaceOrView 请求 0 1 1、增量只有 0 0 1，TLS 1 1 1，新调用落到 BackendSelect（fallthrough 到 CPU）。内层析构减 0 0 1，外层析构减 0 1 0，回到 1 0 0；另一线程 T2 始终 1 0 0。redispatch 本身不读 TLS，用 `ks & after_autograd_keyset` / `ks & after_ADInplaceOrView_keyset`；TLS 管 kernel 里嵌套发起的新调用。源码 c10/core/impl/LocalDispatchKeySet.cpp（v2.14.0）。
+原文 /cpp-concurrency-part-2-thread-local-and-parallelism.html。第三章，原文里这张图可以逐步播放。三位依次是 Autocast、Autograd、ADInplaceOrView。外层守卫存下 1 0 0，改成 1 1 0；内层存下 1 1 0，改成 1 1 1；内层先析构，写回 1 1 0，外层再写回 1 0 0。另一个线程 T2 有自己的一份，一直是 1 0 0。源码 c10/core/impl/LocalDispatchKeySet.cpp（v2.14.0）。
 </aside>
 
 <!-- v -->
