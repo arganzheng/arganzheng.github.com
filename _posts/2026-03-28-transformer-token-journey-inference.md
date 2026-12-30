@@ -6,14 +6,16 @@ subtitle: "A Token's Journey, Part 2: Inference, from Prompt to One Token at a T
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
 date: 2026-03-28 12:00:00
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 PyTorch 2.15（2026-10-28）、vLLM v0.27.1（2026-08-11）发布于本文日期之后。
+> **更新 @2026-12-30**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：实测用的 PyTorch 2.15（2026-10-28）、引用的 vLLM v0.35.0 发布于本文日期之后。
 
 > **本篇在系列中的位置。** 《Transformer 原理与实现》系列的第三篇。[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)讲参数怎样训练出来，本篇讲训练好之后怎样用它生成文字；[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)再把这两篇对应到代码。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
 
-参数训练好之后就不再变，模型只做前向。可是一次前向只给出一个词，一整句话怎么来？把给出的词接到末尾，再算一次，如此反复。这就是**推理**。
+[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)讲训练，得到的结论是：一段 $$T$$ 个 token 的文本前向一次，每个位置都有一行分数、一个答案，于是有 $$T$$ 个 loss；反向把它们变成每个参数的梯度，AdamW 据此改一步，反复很多步，参数就从随机数变成有用的值。
+
+它留下一个问题：**参数定下来之后，怎样用它写出一段话？** 一次前向只给出一个词，要写一整句，就得把给出的词接到末尾，再算一次，如此反复。这就是**推理**，也是一个 token 的旅程的后一半。
 
 它和训练用的是同一个模型、同一种前向，做法却差得很远。训练时几千个 token 一起进去，每个位置都要预测；推理时一个 token 一个 token 地往外给，而且第一个字慢、后面的字快。
 
@@ -102,7 +104,7 @@ Table: 本文的章节安排：每一章解决前一章留下的问题
 
 Table: GPT-2 small 续写 The meaning of life is 的前 5 步：每步抽出 1 个 token，接到序列末尾
 
-生成 12 个 token 之后的序列是 `The meaning of life is not the same as the meaning of death.\n\nThe`（输出取自[《手搓 GPT（上）》的「generate：温度、top-k、采样」一章](/nanogpt-model-py-line-by-line.html#九generate温度top-k采样)）。
+生成 12 个 token 之后的序列是 `The meaning of life is not the same as the meaning of death.\n\nThe`（输出取自[《手搓 GPT（上）》的「用 GPT-2 的权重生成一段文字」一节](/nanogpt-model-py-line-by-line.html#4-用-gpt-2-的权重生成一段文字)）。
 
 ### 2. 每一圈只用最后一行 logits
 
@@ -245,14 +247,14 @@ $$T = 3$$、$$k = 5$$ 时是 25；$$T = 256$$、$$k = 256$$ 时是 98,176。式�
 - $$k_i = x_i W_K$$、$$v_i = x_i W_V$$，位置 $$i$$ 的 K、V 只由它自己的向量 $$x_i$$ 算出，参数在推理时又不变。所以只要 $$x_i$$ 不变，K、V 就不变。
 - causal mask 让位置 $$i$$ 只能看左边，新 token 总是接在右边，所以 $$x_i$$ 也不会因为它而改变（[《算法工程师的数学（04）：概率入门》](/probability-basics-language-model-as-conditional-distribution.html)用图讲过这条因果性）。
 
-拿六步手算里 $$d = 4$$、3 个 token 的玩具验证一下：在末尾追加第 4 个 token $$t_3 = (0, 0, 1, 1)$$，再算一遍 attention，看前三行的输出变不变：
+拿六步手算里 $$d = 4$$、3 个 token 的玩具验证一下：在末尾追加第 4 个 token $$t_3 = (0, 1, 1, 0)$$，再算一遍 attention，看前三行的输出变不变：
 
 | | t0 的输出 | t1 的输出 | t2 的输出 | t3 的输出 |
 |---|---|---|---|---|
 | 有 mask，3 个 token | (1, 0, 1, 0) | (0.12, 0.88, 0.12, 0.88) | (0.73, 0.73, 0.27, 0.27) | — |
-| 有 mask，追加 t3 后 | (1, 0, 1, 0) | (0.12, 0.88, 0.12, 0.88) | (0.73, 0.73, 0.27, 0.27) | (0.62, 0.62, 0.38, 0.38) |
+| 有 mask，追加 t3 后 | (1, 0, 1, 0) | (0.12, 0.88, 0.12, 0.88) | (0.73, 0.73, 0.27, 0.27) | (0.67, 0.66, 0.54, 0.12) |
 | 无 mask，3 个 token | (0.92, 0.43, 0.57, 0.08) | (0.43, 0.92, 0.08, 0.57) | (0.73, 0.73, 0.27, 0.27) | — |
-| 无 mask，追加 t3 后 | (0.82, 0.38, 0.62, 0.18) | (0.38, 0.82, 0.18, 0.62) | (0.62, 0.62, 0.38, 0.38) | (0.62, 0.62, 0.38, 0.38) |
+| 无 mask，追加 t3 后 | (0.82, 0.49, 0.62, 0.07) | (0.32, 0.94, 0.32, 0.43) | (0.57, 0.78, 0.43, 0.22) | (0.67, 0.66, 0.54, 0.12) |
 
 Table: 追加一个 token：有 causal mask 时前三行输出一个数都不变，没有 mask 时全变了
 
@@ -345,7 +347,7 @@ KV cache 省掉的是「同一段前文在相邻两次前向里重复算」的�
 - decode 1 送进去的是 mat，抽出的是 because。每一步送进去的，都是上一步抽出来的那个。
 - 橙色的格子加起来，每个 token 只过了一次模型。
 
-玩具模型走同样的流程，prompt 是 `[3, 7, 1]`，生成 5 步，形状是这样变的：
+玩具模型走同样的流程，prompt 是 `[3, 7, 1]`，生成 5 个新 token。它们只需要 1 次 prefill 加 4 次 decode；配套脚本多做了 1 次 decode，把最后抽出的那个 token 也送了进去，所以 cache 最后有 8 行。形状是这样变的：
 
 ```text title='玩具模型贪心生成 5 步：prefill 与 decode 的形状'
   prefill：输入 (1, 3)，每层 cache 里 K 的形状 (1, 2, 3, 4)  [B, h, 已有 token 数, d_h]
@@ -362,7 +364,6 @@ KV cache 省掉的是「同一段前文在相邻两次前向里重复算」的�
 - 每行末尾是这一步**送入**的 token，也就是上一步抽出来的那个：14 由 prefill 抽出，在 decode 第 1 步送入。
 - 每次 decode 的输入形状都是 (1, 1)，送进模型的只有 1 个 token；cache 里 K 的第三维从 3 长到 8，就是序列的长度。
 - `[3, 7, 1]` 之后的第一个 token 14 来自 prefill 的 3 行 logits 里的最后一行，和[第二章第 2 节](#2-每一圈只用最后一行-logits)那张表的第 1 步相同。decode 第 1 步只有 1 行 logits，抽出 0，和那张表的第 2 步相同。
-- 5 个新 token 只需要 1 次 prefill 加 4 次 decode。配套脚本多做了 1 次 decode，把最后抽出的那个 token 也送了进去，所以 cache 长到 8。
 
 ### 2. decode 一步在 attention 里读写了什么
 
@@ -711,7 +712,7 @@ Table: 玩具模型上四种走法一次前向的计算量
 | 优化器状态（m、v） | 第一次 `optimizer.step()` 时为每个参数创建 | 优化器对象的 `state` 字典：每个参数两个同形状张量 `exp_avg`、`exp_avg_sq` | 整个训练过程，每步更新；续训要用，所以随 checkpoint 保存 | 训练 | 2 × 参数量；混合精度训练时再加一份 fp32 参数 |
 | KV cache | prefill 写入 $$T$$ 个 token 的份，decode 每步追加 1 个 | 每层一对张量，形状 $$[B, h, \text{已有 token 数}, d_h]$$；推理引擎里是专门管理的显存块 | 一次请求的生成过程；请求结束释放 | 推理 | 层数 × 已有 token 数（Llama-3-8B 128 KiB / token） |
 
-Table: 两条动态线上的六种中间量与状态：何时产生、存在哪里、活多久
+Table: 训练和推理中的六种中间量与状态：何时产生、存在哪里、活多久
 
 #### 4.2 各占多少：Llama-3-8B、上下文 8K
 
@@ -750,7 +751,7 @@ Table: 两条动态线上的六种中间量与状态：何时产生、存在哪�
 | 前向次数 | 每个训练步 1 次 | 每个请求 1 次 | 每生成一个 token 1 次 |
 | 一次前向的输入形状 | $$[B, T]$$，$$T$$ 几千 | $$[B, T]$$，$$T$$ = prompt 长度 | $$[B, 1]$$ |
 | causal mask | $$T \times T$$ 下三角 | 同左 | 新 token 看全部历史，天然满足，不需要 mask 矩阵 |
-| dropout | 配置了才开（`model.train()`）；nanoGPT 预训练默认 dropout = 0 | 关（`model.eval()`） | 关 |
+| dropout（训练时随机把一部分数置 0，防止过拟合） | 配置了才开（`model.train()`）；nanoGPT 预训练默认 dropout = 0 | 关（`model.eval()`） | 关 |
 | 有用的输出位置 | 全部 $$T$$ 个 | 只有最后 1 个 | 那 1 个 |
 | 保存的中间量 | 激活值（为反向，用完释放） | 每层的 K、V（存进 cache） | 追加 K、V |
 | 反向 / 更新 | 有 | 无 | 无 |
@@ -768,7 +769,20 @@ Table: 训练、prefill、decode 三种运转方式的差别
 - **KV cache**：causal 结构下旧 token 的 K、V 不随新 token 改变，算一次存下来；实测有 / 无 cache 输出完全一致、生成 256 个 token 快约 4 倍，生成越长加速比越大；代价是每层每 token 一份 K、V（Llama-3-8B 128 KiB / token）。
 - **prefill 与 decode**：prefill 一次算完 prompt（同训练的前向，只取最后位置），写满 cache，决定第一个字要等多久；之后每步 decode 只算 1 个 token。decode 一步读全部权重只算 1 个 token（GPT-2 small 在 A100 上读 0.12 ms、算 0.0008 ms），所以是访存密集。
 - **上下文长度**：推理时的序列不能超过上下文长度上限，不超过训练用过的最大 $$T$$ 效果才有保证（玩具模型 $$T = 5$$ 训练，位置 5 的 loss 是 5.031，比乱猜的 2.77 还高）。序列长到上限后裁掉最左边的 token，留下的 token 位置全变，cache 整体作废。
-- 训练、prefill、decode 是三种不同的运转形态，走的是同一张结构图、同一份参数。逐个方框看，差别集中在两处：位置 embedding 取第几行，attention 里 K、V 从哪里来、存到哪里去。此外还有 dropout、保存什么、瓶颈在哪的不同。KV cache 省掉的是旧 token 的 Q、K、V 和打分表里它们的那几行；训练的显存每一步涨落一次，峰值在前向结束时，推理的 KV cache 在一次请求里只涨不落（Llama-3-8B、8K：训练的一步峰值约 156 GB，一个请求的 KV cache 1 GiB）。
+- **训练与推理对照**：训练、prefill、decode 是三种不同的运转形态，走的是同一张结构图、同一份参数。逐个方框看，差别集中在两处：位置 embedding 取第几行，attention 里 K、V 从哪里来、存到哪里去。此外还有 dropout、保存什么、瓶颈在哪的不同。KV cache 省掉的是旧 token 的 Q、K、V 和打分表里它们的那几行；训练的显存每一步涨落一次，峰值在前向结束时，推理的 KV cache 在一次请求里只涨不落（Llama-3-8B、8K：训练的一步峰值约 156 GB，一个请求的 KV cache 1 GiB）。
+
+### 一个 token 的旅程两篇合起来
+
+开头的问题是：同一张结构图，训练时和推理时，数据各自怎样流过去？两篇连起来是这样一条线：
+
+1. **前向是共用的**：$$T$$ 个 token 进去，每个位置得到一行分数，causal mask 让每个位置只看左边（[《一个 token 的旅程（上）》第三章](/transformer-token-journey-training.html#三前向batch--logits)）。
+2. **训练用上全部 $$T$$ 行**：答案就在原文里，一次前向得到 $$T$$ 个 loss（[《一个 token 的旅程（上）》第四章](/transformer-token-journey-training.html#四teacher-forcinglogits--t-个-loss)）。
+3. **loss 变成参数的改动**：反向给每个参数一份梯度，AdamW 改一步；为此要保存激活值（[《一个 token 的旅程（上）》第五](/transformer-token-journey-training.html#五loss-与反向loss--每个参数的-grad)、[六章](/transformer-token-journey-training.html#六更新grad--新的参数)）。
+4. **参数定下来之后，推理只用最后一行**：抽一个 token、接到末尾、再前向，循环下去（[第二](#二生成是一个循环)、[三章](#三采样从分布里抽一个-token)）。
+5. **参数不变又只看左边，旧 token 的 K、V 就不会变**：存进 KV cache，之后每步只算 1 个 token（[第四](#四kv-cache为什么旧-token-不用重算)、[五章](#五prefill-与-decode生成分成两个阶段)）。
+6. **两边的花费因此不同**：训练的显存大头是参数的附带状态和激活值，每步涨落一次；推理是参数加 KV cache，一次请求里只涨不落（[第八章](#八训练与推理对照同一张结构图的三种走法)）。
+
+「causal mask 只让看左边」这一条贯穿两篇：训练靠它一次得到 $$T$$ 个不作弊的训练信号，推理靠它不用重算旧 token。
 
 配套脚本都在 [ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)，只用 CPU：
 
@@ -828,7 +842,7 @@ Table: 训练、prefill、decode 三种运转方式的差别
 
    <details markdown="1"><summary>答案</summary>
 
-   不能。没有 mask 时每个旧 token 都会看新来的 token，追加一个 token 后旧 token 这一层的输出全变（玩具例子里 t0 从 $$(0.92, 0.43, 0.57, 0.08)$$ 变成 $$(0.82, 0.38, 0.62, 0.18)$$），下一层的 K、V 随之全变，缓存失效。见[第四章第 2 节](#2-旧-token-的-kv-不随新-token-改变)。
+   不能。没有 mask 时每个旧 token 都会看新来的 token，追加一个 token 后旧 token 这一层的输出全变（玩具例子里 t0 从 $$(0.92, 0.43, 0.57, 0.08)$$ 变成 $$(0.82, 0.49, 0.62, 0.07)$$），下一层的 K、V 随之全变，缓存失效。见[第四章第 2 节](#2-旧-token-的-kv-不随新-token-改变)。
    </details>
 
 8. 训练 Llama-3-8B、$$T = 8192$$ 时，为什么显存里"激活值"比 16 GB 的参数还大？推理同样的上下文为什么没有这个问题？

@@ -4,7 +4,7 @@ title: Transformer 原理与实现：从论文到手搓 GPT-2（总纲）
 subtitle: "Transformer Principles and Implementation: From the Paper to GPT-2"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 > **系列总览。** 从 Transformer 的静态结构开始，沿着一个 token 的旅程，再亲手写出并训练 GPT-2 风格的小模型。本系列由六篇正文与一篇系列总结组成。
@@ -37,19 +37,25 @@ flowchart TB
         DEC["<b>decode</b><br/>• 每次只算 1 个新 token<br/>• 采样后接到末尾"]
         PRE --> DEC
     end
+    subgraph IN["看内部：打开训好的模型"]
+        direction TB
+        LOOK["<b>看</b><br/>• 每个头把权重放在哪<br/>• 每一层之后答案是什么"]
+        CUT["<b>关掉、切断</b><br/>• 少一个部件，loss 差多少<br/>• 一条知识走哪条路"]
+        LOOK --> CUT
+    end
     TXT --> M
     M --> TR
     M --> INF
+    M --> IN
 ```
 
-图里的四块分别由这几篇展开：
+图里的五块分别由这几篇展开：
 
 - **文本**：一段文本先变成整数数组才能进模型。[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)从 nanoGPT 的 `prepare.py` 读起。
 - **模型**：[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)逐个打开 embedding、attention、FFN、残差与 LayerNorm、lm_head，说明每个部件的作用和形状；[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)把同一套结构对到 nanoGPT `model.py` 的六个类上。
 - **训练**：[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)讲一步训练的数据流，包括 loss 怎么来、反向要保存什么、参数怎么更新；[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)读 `train.py` 的训练循环，并实际训出一个会续写的模型。
 - **推理**：[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)讲 prefill、decode 与 KV cache；nanoGPT 的生成代码 `generate` 在[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)，它是不带 KV cache 的写法，每生成一个 token 都把整段重算一遍。
-
-训好之后，[《打开训好的 GPT-2》](/inside-a-trained-gpt2-heads-layers-and-ablation.html)再回到「模型」这一块，看每一层、每个头实际在做什么。
+- **看内部**：[《打开训好的 GPT-2》](/inside-a-trained-gpt2-heads-layers-and-ablation.html)拿训好的 GPT-2 small，看每一层、每个头实际在做什么，再逐个关掉，看模型会差多少。
 
 ## 缩写
 

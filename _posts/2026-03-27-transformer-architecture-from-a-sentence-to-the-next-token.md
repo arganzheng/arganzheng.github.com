@@ -6,7 +6,7 @@ subtitle: "From the Original Transformer to the GPT-2 Decoder-only Stack"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
 date: 2026-03-27
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 > **本篇在系列中的位置。** 《Transformer 原理与实现》系列的第一篇，讲静态结构：逐个打开 GPT-2 的部件，再拼成整个模型，最后回头看它从哪里来。[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)和[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)让一个 token 在这张图上动起来，[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)再把它写成代码；[《打开训好的 GPT-2》](/inside-a-trained-gpt2-heads-layers-and-ablation.html)最后看训好的部件实际在做什么。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
@@ -550,6 +550,8 @@ Table: 把 d = 4 切成两个头：同一个 sat，两个头分出的权重不�
 
 拼起来的 4 个数里，前两个只来自头 0，后两个只来自头 1。乘 $$W_O$$ 之后，输出的第 1 个数是 $$0.752 \times 1 + 0.333 \times 1 = 1.085$$（图里写成 1.09），同时用到了两个头。
 
+这里的 $$W_O$$ 是为了看清「混合」挑的，第八章从头算一遍时用的是另一个 $$W_O$$，两处的结果不要对比。
+
 还可以换一种看法：把 $$W_O$$ 按行切成两块，前两行归头 0，后两行归头 1，各头用自己那块把 2 个数变回 4 个数，再相加：
 
 $$
@@ -592,8 +594,6 @@ Table: 多头和单头相比，多了什么、没多什么
 | **合计** | | | **2,362,368 ≈ 2.36M** |
 
 Table: GPT-2 small 一层 attention 子层的四个参数矩阵：来历、形状与数量
-
-打分需要 $$W_Q$$、$$W_K$$；传递内容需要 $$W_V$$；多头之后把各头结果合起来需要 $$W_O$$，见第 6 节。
 
 nanoGPT 把前三个矩阵拼成 `c_attn`（768 × 2304），把 $$W_O$$ 叫作 `c_proj`；参数表见第八章第 3 节。
 
@@ -766,6 +766,8 @@ Table: 上下文长度的三种限制：RoPE 只去掉了第一种
 
 Table: The cat sat 的 token 向量加上位置表的一行
 
+sat 的 token 向量和位置 2 的位置向量恰好都是 (1, 1, 0, 0)，相加看起来像乘了 2。这是手挑小整数的巧合，两行来自两张不同的表，训练好的模型里不会相同。
+
 相加的结果做一次 LayerNorm，就是第三章手算 attention 时用的 t0、t1、t2。LayerNorm 怎么算，第六章讲。
 
 ## 五、FFN 子层：让每个 token 自己想一想
@@ -918,14 +920,21 @@ $$
 
 把那条从 embedding 一直通到 lm_head 的 $$[T, d]$$ 主干叫**残差流**（residual stream），每个子层都是从主干上读一份、算出一个"修正量"、再加回主干。12 层 = 24 次修正。GPT-2 small 的一个 token 从进到出，它的 768 维向量被修正了 24 次。每个子层只需要学「在现有的向量上改多少」，不需要把整个向量重新算一遍；什么都不改时，输出 0 就行。
 
+看 sat 这一列的真实数值。它进入 block 时是 (2, 2, 0, 0)，两个子层各加一次（这几个数在[第八章第 2 节](#2-the-cat-sat从编号算到概率)一步步算出来）：
+
+![sat 的残差流过一个 block 被加了两次。进入时是 (2, 2, 0, 0)；加 attention 的输出 (0.73, 0.73, 0.27, 1.00)，得 (2.73, 2.73, 0.27, 1.00)；再加 FFN 的输出 (0.84, −2.87, 0.98, 3.21)，得 (3.57, −0.15, 1.25, 4.21)](/img/in-post/transformer-01-residual-stream-add.svg)
+
+第三行里原来的 2、2 还在，attention 的结果是**加**上去的，没有替换掉它。最后一位小数对不齐是四舍五入造成的。
+
 #### 1.2 每个 token 一列：attention 跨列读，FFN 只读本列
 
 残差流这个叫法出自 [Elhage 等 2021《A Mathematical Framework for Transformer Circuits》](https://transformer-circuits.pub/2021/framework/index.html)。$$[T, d]$$ 的主干有 $$T$$ 行，每个 token 一行；把它画成 $$T$$ 列，每列是一个 token 自己的残差流。下图是 The cat sat 三个 token 过两个 block 的情形，LayerNorm 没有画：
 
-![三个 token 各占一列残差流（只画 2 个 block，自下而上读）：每个 block 先过 attention 再过 FFN；attention 那一行有跨列的箭头，cat 那一列读 The，sat 那一列读 The 和 cat，只从左指向右；FFN 那一行每列只读自己；最上面是每列向量里含有的信息，第三列有 The、cat、sat 三个 token 的信息](/img/in-post/transformer-01-residual-stream-reads.svg)
+![三个 token 各有一条竖直的残差流（只画 2 个 block，自下而上读）：每个 block 先过 attention 再过 FFN，两个子层都在残差流旁边的支路上，从残差流读一份，输出由「+」加回；attention 有跨列的箭头，cat 那一列读 The，sat 那一列读 The 和 cat，只从左指向右；FFN 每列只读自己；最上面是每列向量里含有的信息，第三列有 The、cat、sat 三个 token 的信息](/img/in-post/transformer-01-residual-stream-reads.svg)
 
 **说明**：
 
+- **粗线从头到尾没有断过。** 子层都在旁边的支路上，读一份、算完、在「+」处加回来。哪个子层都不会把前面的内容抹掉。
 - **attention 往一列里加的是别的 token 的信息。** 位置 $$i$$ 的 attention 读位置 $$0..i$$ 的向量，按权重加权求和（[第三章](#三attention-子层让-token-互相看)）。图里跨列的箭头只出现在 attention 那一行，而且只从左指向右，这是 causal mask 的结果。
 - **FFN 往一列里加的是参数里存的信息。** 它只读本列的向量，向量与 $$W_1$$ 的哪些列对得上，就把 $$W_2$$ 里对应的行加进来（[第五章第 3 节](#3-知识主要存在-ffn-里)）。
 - **两种子层的差别在读什么，不在有没有参数。** attention 的 $$W_Q, W_K, W_V, W_O$$ 同样是训练出来的，决定读谁、把读到的向量变成什么。FFN 能取出什么，也取决于前面的 attention 往这一列里加过什么。
@@ -1045,7 +1054,7 @@ Table: 同一个 x 和同一个修正量，两种放法写回主干的值
 > [!NOTE] 为什么叫 head
 > lm_head 是 language model head 的缩写。深度学习里习惯把模型分成两段：
 >
-> - **主干**（backbone，也叫 body）：前面的绝大部分层，把输入变成向量，不管后面做什么任务。GPT-2 的主干是两张 embedding 表加 12 个 block。
+> - **主干**（backbone，也叫 body）：前面的绝大部分层，把输入变成向量，不管后面做什么任务。GPT-2 的主干是两张 embedding 表、12 个 block 和最后的 `ln_f`。第六章把残差流也叫主干，那是指 block 之间那条一直往上加的通路，和这里不是一个意思。
 > - **head**：接在主干最后的一两层，把向量变成某个任务要的结果。结构图通常输入在下、输出在上，接在最上面的一小段就叫头。
 >
 > 这样分是因为主干可以复用，换一个 head 就做另一个任务。Hugging Face 的 `GPT2LMHeadModel` 接的是 768 × 50257 的 `lm_head`，给下一个 token 打分；`BertForSequenceClassification` 接的是 768 × 类别数的 `classifier`，给类别打分。它和 attention 的「头」是两回事。
@@ -1414,18 +1423,18 @@ GPT-2 结构完整，又足够小：
    encoder 位置可以看源句中的前后位置；decoder 位置只能看目标序列中它左侧的已知 token。causal mask 避免训练预测位置时偷看未来目标 token，使生成时的可见信息与逐步解码一致。
    </details>
 
-8. 原始 Transformer decoder 的 cross-attention 中，Q、K、V 分别来自哪里？GPT-2 为什么没有这一子层？
+8. 原始 Transformer decoder 的 cross-attention 中，Q、K、V 分别来自哪里？GPT-2 为什么没有这一子层，它的功能由什么代替？
 
    <details markdown="1"><summary>答案</summary>
 
-   Q 来自 decoder 当前表示，K、V 来自 encoder 输出；GPT-2 没有单独的源序列 encoder，于是也没有 cross-attention，参考内容直接放进 causal self-attention 的输入上下文。
+   Q 来自 decoder 当前表示，K、V 来自 encoder 输出；GPT-2 没有单独的源序列 encoder，于是也没有 cross-attention，参考内容直接拼在输入前面（prompt），由 causal self-attention 去看。见[第九章第 2 节](#2-cross-attention-去哪了)。
    </details>
 
-9. 原始 Transformer 的 decoder 有三个子层，GPT 只有两个，少了哪个？它的功能在 GPT 里由什么代替？
+9. pre-norm 的一个子层，残差流上的向量是 $$(2, 2, 0, 0)$$，子层算出 $$(1, -1, 0, 3)$$。写回之后残差流上是多少？如果这个子层没有学到东西、输出全是 0 呢？LayerNorm 在这一步有没有改变残差流上的数？
 
    <details markdown="1"><summary>答案</summary>
 
-   少了 cross-attention（读 encoder 输出的那个）。GPT 把要参考的内容直接拼在输入前面（prompt），由 causal self-attention 去看——见[第九章第 2 节](#2-cross-attention-去哪了)。
+   写回之后是 $$(3, 1, 0, 3)$$。输出全是 0 时，残差流仍是 $$(2, 2, 0, 0)$$，前面各层的内容原样往后传。没有改变：pre-norm 只归一化送进子层的那一份，残差流本身一路只有加法。见[第六章第 1 节](#1-残差流)、[第 3 节](#3-pre-norm-与-post-norm)。
    </details>
 
 [^q0]: 依次是：**token embedding** 查表，把编号变成向量，没有它编号只是任意的整数；加上**位置 embedding**，没有它 attention 分不清词序；过 12 个 block，每个 block 里先是 **attention**（$$\text{softmax}(QK^\top/\sqrt d + M)V$$），没有它每个 token 只能看自己，再是 **FFN**，没有它模型基本只能用输入里写着的信息，取不到存在参数里的知识，也缺少逐 token 的非线性变换；两个子层都套着**残差连接与 LayerNorm**，没有残差深了训不动，没有 LayerNorm 向量的尺度会失控；最后 **lm_head** 给每个词打分，softmax 变成概率。完整的一遍计算见[第八章第 2 节](#2-the-cat-sat从编号算到概率)。

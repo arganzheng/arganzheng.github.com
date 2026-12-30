@@ -5,12 +5,14 @@ title: "Transformer 原理与实现（05）：手搓 GPT（下）——nanoGPT t
 subtitle: "Building GPT by Hand, Part 2: train.py Line by Line, Then Train One on Shakespeare"
 tags: [Transformer, LLM, AI, AI-Infra, PyTorch]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 > **本篇在系列中的位置。** 《Transformer 原理与实现》系列的第五篇。[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)写好了模型，本篇把它训练到会续写。下一篇[《打开训好的 GPT-2》](/inside-a-trained-gpt2-heads-layers-and-ablation.html)打开一个训好的模型，看每一层实际在做什么。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
 
-[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)逐行读过的 `model.py` 定义了一个 GPT，但它的参数是随机数，输出是乱码。这一篇用莎士比亚剧本训练它，让它写出像台词的文字。
+[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)读完了 `model.py`，得到两个结论：一个 GPT 的结构只要四个类、86 行；装入 GPT-2 的权重后，它和 HuggingFace 的输出对得上，说明写对了。
+
+它留下一个问题：**自己新建的模型，参数是随机数，输出是乱码。** 本篇走手搓 GPT 的后一半：用莎士比亚剧本训练它，让它写出像台词的文字。上一篇的 `forward` 在这里每步被调用一次，`configure_optimizers` 在训练开始前调用一次，`generate` 在最后续写时用到。
 
 先跑三条命令看结果，再写一个三十行的最小训练脚本，看清训练的五个步骤。nanoGPT 的 `train.py` 有 336 行，核心也是这五步，其余的代码都是为了解决最小脚本里的某个问题。后面几章按问题逐块读它，读完就改模型的层数再训练两次，看结果怎样变；换到 GPU、多卡才用得上的代码放在最后。
 
@@ -22,7 +24,7 @@ updated: 2026-12-29
 
 ## 一、总览：先跑起来，再看每一块加了什么
 
-本文先动手，后读代码。第二章跑通训练和续写；第三章把训练压缩成五步；第四至九章是单机训练要用到的代码，每一章补上最小脚本缺的一样东西；第十章改层数再训练；第十一章集中讲 GPU、多卡和续训才用得上的代码，第一遍可以跳过；第十二章看它离真实的大模型还差什么。
+本文先动手，后读代码。第二章跑通训练和续写；第三章把训练压缩成五步；第四至九章是单机训练要用到的代码，每一章补上最小脚本缺的一样东西；第十章改层数再训练；第十一章集中讲 GPU、多卡和续训才用得上的代码，第一遍可以跳过；第十二章看它离真实的大模型还差什么，后继者 nanochat 又补上了哪些。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -50,7 +52,7 @@ flowchart TB
     end
     C10["<b>改结构（第十章）</b><br/>• 只改 n_layer：2、4、8 层<br/>• 参数量、loss、耗时"]
     C11["<b>为 GPU、多卡和续训准备的代码（第十一章）</b><br/>• 模型的三种来源、断点续训<br/>• autocast、GradScaler、compile<br/>• pinned memory、DDP"]
-    C12["<b>离真实模型还差什么（第十二章）</b><br/>• 九个环节逐项对照"]
+    C12["<b>离真实模型还差什么（第十二章）</b><br/>• 九个环节逐项对照<br/>• 后继者 nanochat 改了什么"]
     C3 -->|"缺的东西逐样补上"| C4
     C9 -->|"循环读完了，动手改一个参数"| C10
     C10 -->|"模型再大，笔记本不够用了"| C11
@@ -77,7 +79,7 @@ flowchart TB
 - **训练循环**：前面各块放进一个 `while True`，并把训练状态存成 checkpoint（[第九章](#九训练循环逐行)）。
 - **改结构**：其他不动，只把层数改成 2、4、8 各训练一次（[第十章](#十改结构2-层4-层8-层)）。
 - **为 GPU、多卡和续训准备的代码**：在 CPU 上从零训练时这些代码不起作用（[第十一章](#十一为-gpu多卡和续训准备的代码)）。
-- **离真实模型还差什么**：nanoGPT 各环节都有，差别在规模带来的新问题（[第十二章](#十二从-nanogpt-到真实模型差什么)）。
+- **离真实模型还差什么**：nanoGPT 各环节都有，差别在规模带来的新问题；作者的后继项目 nanochat 补上了其中一部分（[第十二章](#十二从-nanogpt-到真实模型差什么)）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|
@@ -91,7 +93,7 @@ flowchart TB
 | 九 | 训练循环 | 逐行<br/>checkpoint 的六样内容 |
 | 十 | 改结构 | 2、4、8 层对比 |
 | 十一 | GPU、多卡和续训 | 模型的三种来源<br/>断点续训能接上什么<br/>低精度、编译、pinned memory、DDP |
-| 十二 | 离真实模型还差什么 | 九个环节逐项对照 |
+| 十二 | 离真实模型还差什么 | 九个环节逐项对照<br/>nanochat 改了什么 |
 | 十三、十四 | 小结、自测 | 九道题 |
 
 Table: 本文的章节安排
@@ -492,7 +494,13 @@ Table: 起点 i = 2、block_size = 4 时切出的 x 与 y
 
 ### 2. memmap：文件不用全部读进内存
 
-最小脚本用 `np.fromfile` 把 2 MB 的 `train.bin` 整个读进来。OpenWebText 的 `train.bin` 有 17 GB，很多机器的内存放不下。[`np.memmap`](#gb-memmap) 把文件当成一个数组来用：`data[i:i+64]` 只让操作系统从磁盘读进这 64 个数所在的那一小块（一页，通常 4 KB 或 16 KB），其余部分留在磁盘上。每次调用都重新 memmap 一次，是为了绕开一个已知的内存泄漏。
+最小脚本用 `np.fromfile` 把 2 MB 的 `train.bin` 整个读进来。OpenWebText 的 `train.bin` 有 17 GB，很多机器的内存放不下。[`np.memmap`](#gb-memmap) 把文件当成一个数组来用：`data[i:i+64]` 只让操作系统从磁盘读进这 64 个数所在的那一小块（一页，通常 4 KB 或 16 KB），其余部分留在磁盘上：
+
+![memmap 的数据结构。磁盘上的 train.bin 按 4 KB 分页，一页 2048 个 token；映射出来的数组 data 与它一一对应，但只有读到的第 p 页在内存里。从这一页里切出 data[i : i+64]，是 uint16，仍指向这一页；astype(np.int64) 把它复制成普通数组 x，和文件再没有关系](/img/in-post/nanogpt-train-py-and-training-a-model-that-writes-memmap.svg)
+
+- **数组有 90 亿个元素，内存里只有用到的几页。** 内存紧张时，操作系统可以把暂时不用的页丢掉，下次读到再从磁盘取。
+- **`astype(np.int64)` 复制出一份普通数组**：文件里是 `uint16`，模型的 embedding 要 `int64` 的编号。复制之后，`x`、`y` 就和文件无关了。
+- **每次调用都重新 memmap 一次**，是为了绕开一个已知的内存泄漏。
 
 最后的 [`if device_type == 'cuda'`](#gb-pin) 把 `x`、`y` 搬到训练用的设备上；CUDA 分支多了一步 `pin_memory`，见[第十一章第 5 节](#5-pinned-memory-与预取)。
 
@@ -690,7 +698,7 @@ Table: 三个配置变量依次被覆盖的过程
 
 ## 七、学习率与评估：`get_lr` 与 `estimate_loss`
 
-最小脚本的学习率一直是 1e-3，打印的 loss 只来自一个 batch。这两处各由一个小函数改进：
+最小脚本的学习率一直是 1e-3，打印的 loss 只来自一个 batch。这两处各由一个小函数改进。代码里的 `with ctx:` 是低精度计算的开关，在 CPU 上什么都不做，可以当它不存在，[第十一章第 3 节](#3-低精度autocast-与-gradscaler)再讲：
 
 ```python title='estimate_loss 与 get_lr'
 # helps estimate an arbitrarily accurate loss over either split using many batches
@@ -1136,6 +1144,12 @@ GPU 训练时，数据在 CPU 这边准备，计算在 GPU 上做。如果取数
 - **[pinned memory](#gb-pin)**：普通内存可能被操作系统换到磁盘上，GPU 不能直接从里面搬数据。`pin_memory()` 把数据放进一块不会被换走的内存（页锁定内存），配合 `non_blocking=True`，搬运在后台进行，CPU 不用等（[《PyTorch 深度实践》的《训练系统（上）》的「从主机内存到 GPU」一章](/pytorch-training-system-dataloader-how-a-batch-is-made.html#五从主机内存到-gpu)）。
 - **[预取](#loop-prefetch)**：GPU 的计算是异步的，`model(X, Y)` 把任务提交出去就返回，不等算完。CPU 趁这段时间取下一个 batch。所以 `get_batch` 写在前向之后、`backward` 之前。
 
+下图用三个 batch 比较（条的长短是示意）：
+
+![先搬再算与边算边搬的时间线。上：每一步依次取数、搬运、计算，GPU 在每批取数和搬运时都空闲。下：算第 k 批的同时，CPU 取好第 k+1 批、后台搬运，GPU 只在最开始空闲一次，三批更早算完](/img/in-post/nanogpt-train-py-and-training-a-model-that-writes-prefetch-timeline.svg)
+
+只要「取数 + 搬运」比「计算」短，GPU 除了第一批就不用等。反过来，取数太慢时预取也救不了，GPU 仍要等数据。
+
 ### 6. DDP：多卡各算一份梯度
 
 #### 6.1 各算各的，再求平均
@@ -1252,6 +1266,8 @@ if ddp:
 
 ## 十二、从 nanoGPT 到真实模型差什么
 
+### 1. 九个环节逐项对照
+
 nanoGPT 走通了一条完整的线：数据、模型、训练、续训、多卡、低精度、生成。真实的预训练和它的差别有两类：同一个环节，规模大了要换做法；还有几个环节，nanoGPT 里没有。规模的数字取自 [Llama 3 的论文](https://arxiv.org/abs/2407.21783)：
 
 | 环节 | nanoGPT | 真实预训练 | 为什么要变 |
@@ -1271,6 +1287,47 @@ Table: nanoGPT 的各环节与真实预训练的对照
 - **nanoGPT 有最小版本的**：分词、结构、并行、精度、稳定性、容错。真实系统在同一个骨架上换成能扛规模的实现，读它们的代码时，先在这张表里找到对应 nanoGPT 的哪几行。
 - **nanoGPT 没有的**：数据的去重和过滤、用小模型推算大模型的配方、后训练。这三件事都不在训练循环里，发生在它之前或之后。
 
+### 2. nanoGPT 的后继者 nanochat 改了什么
+
+nanoGPT 停止更新后，作者用 [nanochat](https://github.com/karpathy/nanochat) 接替它。nanoGPT 只管预训练和续写，nanochat 从训练分词器开始，经过预训练、问答微调、强化学习，一直做到能聊天，同样追求代码少、好改。下面按 2026 年 7 月 3 日的提交 [`92d63d4`](https://github.com/karpathy/nanochat/tree/92d63d4e8bb4df75c3b71618f31ddde2378b2bcd) 对照。
+
+先看模型。[`nanochat/gpt.py`](https://github.com/karpathy/nanochat/blob/92d63d4e8bb4df75c3b71618f31ddde2378b2bcd/nanochat/gpt.py) 仍是「embedding → 若干 block → 归一化 → lm_head」，block 里仍是 attention 和 FFN 各加回残差流一次，换的是部件：
+
+| 部件 | nanoGPT（GPT-2 的写法） | nanochat | 换掉的好处 |
+|---|---|---|---|
+| 位置 | 一张位置表，和 token 向量相加 | RoPE：按位置旋转 Q、K，没有表 | 打分直接反映相对距离，不占参数 |
+| 归一化 | LayerNorm，有 $$\gamma$$、$$\beta$$ | RMSNorm，没有参数；embedding 之后多做一次 | 更省，效果不差 |
+| attention 打分 | $$QK^\top / \sqrt{d_h}$$ | 打分前先把 Q、K 各自归一化（QK norm） | 分数不会越训越大，训练更稳 |
+| 看多远 | 每层都看全部前文 | 每 4 层里 3 层只看最近约四分之一，1 层看全部 | 长上下文算得更快 |
+| K、V 的头数 | 与 Q 相同 | 可以比 Q 少（GQA），默认配置没有减少 | 减少后推理时 KV cache 更小 |
+| FFN 的激活 | GELU | $$\text{relu}(x)^2$$ | 计算更简单 |
+| bias | 可选 | 全部去掉 | 参数少一点，效果不差 |
+| 输出层 | lm_head 与 token embedding 共用一张表 | 各用一张 | 两张表可以用不同的初值和学习率 |
+| 词表、上下文 | 50257（填到 50304）、1024 | 默认 32768、2048 | — |
+
+Table: nanoGPT 与 nanochat 的模型结构对照（nanochat 提交 92d63d4）
+
+它还加了几个实验性的小改动，例如每层残差带一个可学习的系数、每隔一层把 token 的 embedding 再送进 attention 的 V。这些还没有成为各家模型的通用做法，初学可以略过。
+
+再看训练脚本，本篇读过的几块也都换了：
+
+| 环节 | nanoGPT | nanochat |
+|---|---|---|
+| 分词 | 字符编号，或直接用 GPT-2 的分词器 | 自己训练一个 BPE 分词器 |
+| 优化器 | 全部参数用 AdamW | block 里的矩阵用 Muon（把整个矩阵的更新当成一个整体来调整，不像 AdamW 逐个数调），embedding 和 lm_head 用 AdamW |
+| 配置 | 33 个全局变量，各自填 | 主要只填一个 `--depth`（层数），宽度、头数、学习率、步数都由它推算 |
+| 低精度 | `with ctx:` 由 autocast 决定 | 不用 autocast，自己写的 `Linear` 在前向时把权重转成输入的精度 |
+| 预训练之后 | 没有 | 问答微调、强化学习、聊天界面 |
+| 推理 | 每步重算整段 | 有 KV cache |
+
+Table: nanoGPT 与 nanochat 的训练和推理对照（nanochat 提交 92d63d4）
+
+**说明**：
+
+- **骨架没有变。** 看懂了 `model.py` 和 `train.py`，再读 nanochat，每一处差别都能指出它替换的是哪一行。
+- **成本降了很多。** nanochat 的 README 给出的数字是：2019 年训练最大的 GPT-2（约 16 亿参数）花了约 4.3 万美元，用它在 8 张 H100 上训练约 2 小时、约 48 美元，就能在同一套测试上达到 GPT-2 的水平。这里面既有结构和优化器的改进，也有更好的数据和更快的 GPU。
+- **第 1 节那张表里，它仍然没有的**：把一个模型拆到多张卡上、上万卡的容错、大规模的数据清洗。它的目标是单台 8 卡机器。
+
 ## 十三、本文小结
 
 - **训练的核心是五步**：取 batch → 前向算 loss → `backward` → `step` → `zero_grad`。`train.py` 的其余代码都是在这五步周围解决具体问题。
@@ -1284,9 +1341,24 @@ Table: nanoGPT 的各环节与真实预训练的对照
 - **改层数**：参数量与每步耗时大致随层数线性增长；训练量只有 2000 步时，2、4、8 层的 val loss 只差 0.016。模型多大、训练多久要一起定。
 - **GPU、多卡和续训**：三种模型来源；autocast 与 GradScaler（仅 fp16）；`torch.compile`；pinned memory 与预取；DDP 只在最后一个 micro-step 同步。
 
+- **离真实模型的差距**：骨架相同，差在规模带来的问题。后继者 nanochat 把位置表、归一化、激活函数、优化器逐个换掉，还补上了分词器训练、后训练和 KV cache。
+
+### 手搓 GPT 两篇合起来
+
+开头的问题是：从零做出一个会续写的 GPT，要写哪些东西？两篇连起来是这样一条线：
+
+1. **写出一层**：归一化、attention、FFN 三个类，由 `Block` 拼起来，输入输出都是 $$[B, T, d]$$（[《手搓 GPT（上）》第四至六章](/nanogpt-model-py-line-by-line.html#四layernorm为什么自己写)）。
+2. **堆成模型**：两张 embedding 表、若干个 `Block`、`lm_head`；`forward` 给出 loss 或分数，`generate` 反复调用它（[《手搓 GPT（上）》第七至九章](/nanogpt-model-py-line-by-line.html#七gpt__init__拼结构共享权重两种初始化)）。
+3. **确认写对了**：装入 GPT-2 的权重，与 HuggingFace 对拍（[《手搓 GPT（上）》第十章](/nanogpt-model-py-line-by-line.html#十from_pretrained把-openai-的权重搬进来)）。
+4. **准备数据**：文本变成编号，每步随机切一批窗口，目标是右移一位（[第四](#四数据preparepy-把文本变成整数)、[五章](#五get_batch穷人的-dataloader)）。
+5. **反复更新**：前向、`backward`、`step`、`zero_grad`，外面套上学习率、累积、裁剪和 checkpoint（[第三](#三最小的训练循环)、[七](#七学习率与评估get_lr-与-estimate_loss)至[九章](#九训练循环逐行)）。
+6. **看结果**：0.80M 参数训练 2000 步，从乱码到写出剧本的格式；要写出意思，得有更大的模型和更多的数据（[第二](#二先跑通三条命令训出一个会续写的模型)、[十章](#十改结构2-层4-层8-层)）。
+
+`model.py` 和 `train.py` 合起来 666 行，加上准备数据和续写的两个小脚本，就是一个 GPT 从结构到会续写的全部代码。
+
 配套代码：`nanogpt/`（nanoGPT 提交 `93a43d9a`（2024-12-09）原样的 `train.py`、`configurator.py`、`sample.py`、`data/shakespeare_char/prepare.py`）、`expected/train_shakespeare_char_{base,L2,L8}.txt`、`expected/sample_shakespeare_char_base.txt`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）。
 
-到这里，一个 GPT-2 结构的模型从零到能续写走完了：[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)画结构，[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)和[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)讲训练和推理时数据怎样流动，[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)写成代码，本篇把它训练出来。训好的部件各自在做什么，关掉一个会怎样，见[《打开训好的 GPT-2》](/inside-a-trained-gpt2-heads-layers-and-ablation.html)。今天的 Llama、Qwen、DeepSeek 沿用同一个骨架，把其中的部件逐个换掉。
+到这里，一个 GPT-2 结构的模型从零到能续写走完了：[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)画结构，[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)和[《一个 token 的旅程（下）》](/transformer-token-journey-inference.html)讲训练和推理时数据怎样流动，[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)写成代码，本篇把它训练出来。训好的部件各自在做什么，关掉一个会怎样，见[《打开训好的 GPT-2》](/inside-a-trained-gpt2-heads-layers-and-ablation.html)。今天的 Llama、Qwen、DeepSeek 和 nanochat 一样，沿用同一个骨架，把其中的部件逐个换掉。
 
 ## 十四、自测
 

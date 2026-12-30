@@ -6,7 +6,7 @@ subtitle: "Inside a Trained GPT-2: Heads, Layers and Ablation"
 tags: [Transformer, LLM, AI, AI-Infra, 可解释性]
 catalog: true
 date: 2026-03-30 12:00:00
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 > **本篇在系列中的位置。** 《Transformer 原理与实现》系列的最后一篇正文。前五篇讲结构、数据流、代码和训练，本篇打开一个已经训好的 GPT-2 small，看里面的部件实际在做什么。读完之后，用[《系列总结与通关自测》](/transformer-principles-series-recap-and-self-test.html)检查六篇学到的内容。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
@@ -179,6 +179,10 @@ Table: 开始实验之前的三项核对
 
 Table: 给每个头求的四个平均值
 
+用一句 6 个 token 的话看，四个平均值取的是同一张权重表里不同的格子：
+
+![四个平均值各取权重表里的哪些格子，以 so we like what we like 为例。看前一个 token：对角线左下一格。看第 0 个 token：第 0 列。看自己：对角线。看前面出现过的同一个 token：只有第二个 we 看第一个 we、第二个 like 看第一个 like 这两格](/img/in-post/inside-a-trained-gpt2-heads-layers-and-ablation-four-averages.svg)
+
 第 0 行只能看自己，不参与统计。最后一项只在 token 确实出现过的位置上算，12,750 个位置里有 5,573 个。
 
 ### 2. 144 个头的四张表
@@ -239,6 +243,7 @@ $$x_0$$ 是刚过完 embedding 的向量，$$x_k$$ 是过完 $$k$$ 个 block 的
 
 ![50 段文本上每一站的平均。左：平均 loss 从第 1 站的 11.59 逐站降到第 12 站的 3.58。右：第一名与最终第一名相同的比例，第 1 站 7%，第 6 站 14%，第 9 站 33%，第 11 站 57%，第 12 站 100%](/img/in-post/inside-a-trained-gpt2-heads-layers-and-ablation-lens-average.svg)
 
+- 图从第 1 站画起。第 0 站的 loss 是 54.80，画进来的话，其余各点就挤成一条平线了。
 - 每过一层，平均 loss 都下降。这是 50 段文本的平均，单独一句话可以不降，例如上面最后一站的概率反而比第 11 站低。
 - 越靠后降得越快：从第 1 站到第 5 站降 1.97，从第 10 站到第 12 站降 2.64。
 - 过完 11 层时，仍有 43% 的位置还没有得到最终的第一名。
@@ -249,13 +254,21 @@ $$x_0$$ 是刚过完 embedding 的向量，$$x_k$$ 是过完 $$k$$ 个 block 的
 
 残差流是一路加出来的，所以最后一个位置的向量可以写成 26 项之和：token embedding、位置向量、12 个 attention 子层的输出、12 个 FFN 子层的输出。
 
-最后的 LayerNorm 会除以一个标准差。把这个数固定成实际运行时的值，剩下的运算都是线性的，于是**总分也能拆成 26 项，再加上 LayerNorm 自己的偏置，共 27 项**。每一项就是那个部件给某个词加的分。
+从这个向量到分数还有两步：`ln_f` 和 `lm_head`。其中只有「除以标准差」这一步不能拆开算。把标准差 $$\sigma$$ 固定成实际运行时的值，剩下的减均值、乘 $$\gamma$$、和 `lm_head` 的一行做内积，都满足「和的结果等于各项结果的和」。用 $$c_1, \dots, c_{26}$$ 表示这 26 项，$$w$$ 表示 `lm_head` 里某个词的那一行：
+
+$$
+\text{logit} = \sum_{i=1}^{26} \underbrace{w \cdot \Bigl(\gamma \odot \frac{c_i - \text{mean}(c_i)}{\sigma}\Bigr)}_{\text{第 } i \text{ 个部件加的分}} \;+\; \underbrace{w \cdot \beta}_{\text{LayerNorm 的偏置}}
+$$
+
+于是**总分拆成了 26 项，再加上 LayerNorm 自己的偏置，共 27 项**。每一项就是那个部件给某个词加的分。
 
 单看一个词的分数没有意义：这里 Paris 的 logit 是 −94.93，London 是 −95.25，都是很大的负数，softmax 只看它们的差。所以看**正确答案减去一个同类的错误答案**：
 
 ![27 个部件给分数差各加了多少。左边 Paris − London 合计 +0.32，加分最多的是 FFN L9 的 +0.42、L11 的 +0.34、L10 的 +0.30，LayerNorm 偏置是 −0.52。右边 basketball − football 合计 +0.45，加分最多的是 FFN L7 的 +0.42、attention L10 的 +0.34、attention L9 和 L11 各 +0.24，LayerNorm 偏置是 −1.00](/img/in-post/inside-a-trained-gpt2-heads-layers-and-ablation-contributions.svg)
 
-分数差可以换算成概率之比：$$e^{0.324} = 1.38$$，而 Paris 与 London 的概率正是 0.0638 与 0.0461，相除得 1.38。
+拿加分最多的 FFN L9 看这些数怎么来：它给 Paris 加 −1.147，给 London 加 −1.565，相减得 +0.418，就是图里的 +0.42。它给两个词都减了分，但给 London 减得更多，所以是在帮 Paris。
+
+27 项全部加起来是 0.324，正好等于两个词的 logit 之差。分数差可以换算成概率之比：$$e^{0.324} = 1.38$$，而 Paris 与 London 的概率正是 0.0638 与 0.0461，相除得 1.38。
 
 **说明**：
 
@@ -263,7 +276,7 @@ $$x_0$$ 是刚过完 embedding 的向量，$$x_k$$ 是过完 $$k$$ 个 block 的
 - **两句话用的部件不同。** Paris 主要靠第 9～11 层的 FFN，basketball 靠第 7 层的 FFN 和第 9～11 层的 attention。
 - **LayerNorm 的偏置固定偏向 London 和 football。** 它与输入无关，相当于模型对每个词的固定印象。前面的部件要先补上这个差距，Paris 才能领先。
 
-basketball 那句里，attention 的加分从哪里取来？第七章接着追这句话。
+这种拆法只看**最后一个位置**上直接加的分。别的位置上的部件，要等后面的 attention 把内容搬过来才起作用，这里看不到。basketball 那句里，attention 的加分从哪里取来？第七章接着追这句话。
 
 ## 五、照抄前文：induction head
 
@@ -344,6 +357,8 @@ Table: 关掉一个头之后，五个 induction head 的得分（其余五个头
 
 Table: 关掉一个部件的两种做法
 
+![置零与换成平均值各去掉了什么，数字是示意。原来的输出在三段文本上都接近 5、−3、0、2，只有小数随文本变。置零之后全是 0，固定的部分也没了，后面的层读到没见过的输入。换成平均值之后三段都是 5、−3、0、2，只去掉随文本变化的小数](/img/in-post/inside-a-trained-gpt2-heads-layers-and-ablation-zero-vs-mean.svg)
+
 两种做法的结果可以差很远。L0H10 置零，loss 增加 1.99；换成平均值，只增加 0.01。这说明 L0H10 的输出里，对 loss 有影响的是一份**几乎不随文本变化的固定量**。后面的层一直是在有这份固定量的条件下训练的，置零把它一起拿走，后面全乱了。
 
 想知道一个部件**针对输入做的事**有多重要，要看换成平均值的结果。下文没有说明时，都指这一种。
@@ -417,7 +432,9 @@ Table: 关掉五个 induction head 与关掉五个随机的头
 
 Table: 三步分工各自的切断办法
 
-「不让看」的做法和 causal mask 一样：把那一格的打分改成 $$-\infty$$，softmax 之后权重就是 0。每次切断连续 3 层，从 0～2 层试到 9～11 层，就能看出每一步发生在哪几层。
+「不让看」的做法和 causal mask 一样：把那一格的打分改成 $$-\infty$$，softmax 之后权重就是 0。每次切断连续 3 层，从 0～2 层试到 9～11 层，就能看出每一步发生在哪几层：
+
+![三种切断各在哪个位置、哪几层。横向是 7 个 token，纵向是 12 层。① 切断凑齐主语：Jordan 不看 Michael，图中是 0～2 层。② 换掉 Jordan 处的 FFN，图中是 1～3 层。③ 切断搬运：of 不看 Michael 和 Jordan，图中是 9～11 层](/img/in-post/inside-a-trained-gpt2-heads-layers-and-ablation-three-cuts.svg)
 
 ### 2. 第一次实验：一切就归零，但不能信
 
@@ -441,7 +458,9 @@ Table: 三步分工各自的切断办法
 
 **3、搬运从第 9 层开始。** 前面 7 组最后一个 token 看不看主语，概率都在 0.46～0.53；切断 7～9、8～10、9～11 层，才降到 0.266、0.166、0.128，这三组都含第 9 层。单独切断一层，第 8 层是 0.499，没有影响；第 9、10、11 层是 0.305、0.418、0.438。
 
-降下来是因为看不到主语，还是看不到什么都会降？再配两组对照，同样是最后一个 token，换成看不到别的：
+第 2 步和第四章的结果看起来对不上：那里给 basketball 加分最多的是 FFN L7，这里起作用的却是前几层的 FFN。两处量的不是同一个位置。第四章看的是**最后一个 token** 上的 FFN，它直接给答案加分；这里换掉的是 **Jordan 处**的 FFN，它写进去的内容要由后面的 attention 搬到最后，才影响答案。
+
+搬运这一步还要再确认：降下来是因为看不到主语，还是看不到什么都会降？再配两组对照，同样是最后一个 token，换成看不到别的：
 
 | 切断的层 | 看不到主语 | 对照：看不到第 0 个位置 | 对照：看不到 plays、the、sport |
 |---|---:|---:|---:|

@@ -5,7 +5,7 @@ subtitle: "系列精华 · 六篇正文，按 ↓ 看推导、代码与数字"
 permalink: /slides/transformer-and-llm.html
 series: transformer-and-llm
 date: 2026-03-30 23:30:00 +0800
-updated: 2026-12-29
+updated: 2026-12-30
 author: arganzheng
 description: "《Transformer 原理与实现：从论文到手搓 GPT-2》系列的分享用幻灯片：六种部件、训练与推理两种形态、nanoGPT 逐行、模型训练与验证、打开训好的模型。"
 theme: white
@@ -166,12 +166,12 @@ flowchart LR
 
 ### 残差流：attention 跨列读，FFN 只读本列
 
-![三个 token 各占一列残差流（只画 2 个 block）：attention 那一行有从左指向右的跨列箭头，FFN 那一行每列只读自己，最右一列含全部三个 token 的信息](/img/in-post/transformer-01-residual-stream-reads.svg){: style="max-height: 440px"}
+![三个 token 各有一条残差流（只画 2 个 block）：子层在支路上，输出由「+」加回；attention 有从左指向右的跨列箭头，FFN 只读本列，最右一列含全部三个 token 的信息](/img/in-post/transformer-01-residual-stream-reads.svg){: style="max-height: 440px"}
 
 **attention 加别的 token 的信息，FFN 加参数里存的信息**
 
 <aside class="notes" markdown="1">
-原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第六章第 1 节。两种子层的参数都是训练出来的，差别在读什么：attention 读本列和左边的列，FFN 只读本列。block 2 的 attention 读到的是各列过完 block 1 之后的向量，所以左边的列也要一层一层往上算。
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第六章第 1 节。粗线是残差流，中途只被加东西：sat 一列 (2, 2, 0, 0) 加 attention 的 (0.73, 0.73, 0.27, 1.00) 得 (2.73, 2.73, 0.27, 1.00)，再加 FFN 的输出。两种子层的参数都是训练出来的，差别在读什么：attention 读本列和左边的列，FFN 只读本列。block 2 的 attention 读到的是各列过完 block 1 之后的向量，所以左边的列也要一层一层往上算。
 </aside>
 
 <!-- v -->
@@ -263,7 +263,15 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 
 ## 03 · 一个 token 的旅程（下）：推理线
 
-**训练 / prefill / decode 是三种形态——KV cache = 算一次存下来**
+**参数不变、又只看左边，旧 token 的 K、V 就只用算一次**
+
+![prefill 把五个 token 一次算完只取最后位置，K、V 存进 cache；decode 每步只算新 token 的 Q、K、V 并追加](/img/in-post/transformer-02-prefill-decode-kv-cache.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /transformer-token-journey-inference.html。推理是一个循环：前向、从最后一行分数抽一个 token、接到末尾、再前向。prefill 一次算完整个 prompt，把每层的 K、V 写进 cache；之后每步 decode 只算 1 个新 token。训练、prefill、decode 是同一张结构图的三种走法。
+</aside>
+
+<!-- v -->
 
 ### 采样：同一组分数，五种做法
 
@@ -285,9 +293,7 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 
 <!-- v -->
 
-### prefill 与 decode：为什么前面的 token 不用重算
-
-![prefill 把五个 token 一次算完只取最后位置，K、V 存进 cache；decode 每步只算新 token 的 Q、K、V 并追加](/img/in-post/transformer-02-prefill-decode-kv-cache.svg){: style="max-height: 360px"}
+### 训练、prefill、decode：同一个前向，三种用法
 
 | 形态 | 输入 | 有反向 | 存什么 | 瓶颈 |
 |---|---|---|---|---|
@@ -302,7 +308,7 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 ![d = 4 单头玩具：prefill 把 t0–t2 的 K、V 写进 cache（3 行），decode 只算 t3 一行并追加成第 4 行，q3 与 4 行 K 打分得到 out3](/img/in-post/transformer-token-journey-inference-kv-append-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /transformer-token-journey-inference.html 第四章第 4 节，原文里这张图可以逐步播放。d = 4 单头、W_V = I：prefill 送入 t0–t2，K 行 (1, 0, 2, 0)、(0, 1, 0, 2)、(1, 1, 1, 1)，V = x 写进 cache（3 × 4），3 × 3 打分表遮 3 格，输出 (1, 0, 1, 0)、(0.12, 0.88, 0.12, 0.88)、(0.73, 0.73, 0.27, 0.27)。decode 送入 t3 = (0, 0, 1, 1)：q3 = (1, 1, 1, 1)，k3 = v3 = (0, 0, 1, 1)，torch.cat 追加成第 4 行（4 × 4），旧行不动；q3 · K = (3, 3, 4, 2)，除以 2 后 softmax 得 (0.235, 0.235, 0.387, 0.143)，out3 = (0.62, 0.62, 0.38, 0.38)。不用 cache 要算 4 × 4 表、遮 6 格，其中 3 行 prefill 已算过。真实形状：玩具模型每层 [1, 2, 3, 4] → [1, 2, 4, 4]；GPT-2 small 12 层 × 12 头 × 64 维。
+原文 /transformer-token-journey-inference.html 第四章第 4 节，原文里这张图可以逐步播放。d = 4 单头、W_V = I：prefill 送入 t0–t2，K 行 (1, 0, 2, 0)、(0, 1, 0, 2)、(1, 1, 1, 1)，V = x 写进 cache（3 × 4），3 × 3 打分表遮 3 格，输出 (1, 0, 1, 0)、(0.12, 0.88, 0.12, 0.88)、(0.73, 0.73, 0.27, 0.27)。decode 送入 t3 = (0, 1, 1, 0)：q3 = (1, 1, 1, 0)，k3 = (0, 1, 1, 1)，v3 = (0, 1, 1, 0)，torch.cat 追加成第 4 行（4 × 4），旧行不动；q3 · K = (3, 1, 3, 2)，除以 2 后 softmax 得 (0.336, 0.124, 0.336, 0.204)，out3 = (0.67, 0.66, 0.54, 0.12)。不用 cache 要算 4 × 4 表、遮 6 格，其中 3 行 prefill 已算过。真实形状：玩具模型每层 [1, 2, 3, 4] → [1, 2, 4, 4]；GPT-2 small 12 层 × 12 头 × 64 维。
 </aside>
 
 <!-- v -->
@@ -579,6 +585,24 @@ flowchart LR
 - 累积时 loss 要除以 k：不除，SGD 下等于学习率放大 k 倍，AdamW 下总范数大 k 倍、会被误裁；DDP 只在最后一个 micro-batch 同步
 - checkpoint 六样：`model`、`optimizer`、`model_args`、`iter_num`、`best_val_loss`、`config`；续训若不读回优化器状态，前几百步会抖
 
+<!-- v -->
+
+### nanoGPT 的后继者 nanochat 换掉了什么
+
+| 部件 | nanoGPT | nanochat |
+|---|---|---|
+| 位置 | 位置表 | RoPE |
+| 归一化 | LayerNorm | RMSNorm，无参数；Q、K 也归一化 |
+| FFN 激活 | GELU | relu² |
+| 优化器 | AdamW | block 里的矩阵用 Muon |
+| 训练之后 | 没有 | 问答微调、强化学习、聊天 |
+
+**骨架没变，换的是部件**
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-train-py-and-training-a-model-that-writes.html 第十二章第 2 节。nanoGPT 的 README 从 2025 年 11 月起写明已由 nanochat 接替。对照的是 nanochat 提交 92d63d4（2026-07-03）。仍以 nanoGPT 为主线：结构就是 01 讲的 GPT-2，能装入原版权重与 HuggingFace 对拍，一个文件 330 行。
+</aside>
+
 ---
 
 ## 06 · 打开训好的 GPT-2：每一层在做什么
@@ -656,3 +680,45 @@ flowchart LR
 - 每次改动都要配对照：做同样的改动，但不碰想研究的东西
 
 ---
+
+## 贯穿六篇的几条线
+
+| 线 | 出现的篇 | 一句话 |
+|---|---|---|
+| 形状 | 01、02、04、06 | 残差流从头到尾都是 [T, d]，所以能叠几十层，也能在任何一层接上 lm_head |
+| causal mask | 01、02、03、06 | 只看左边：训练一次得到 T 个信号，推理不用重算旧 token |
+| 残差流 | 01、04、06 | 子层只往上加修正量：深了也能训，单独关掉一层影响很小 |
+| 参数、算量、显存 | 01–05 | 都能从形状推出来：1.24 亿参数、每 token 855M FLOPs、每 token 128 KiB cache |
+| 对拍 | 01–06 | 每写一步，都和 PyTorch、HuggingFace 或一次真实训练核对 |
+
+<aside class="notes" markdown="1">
+总结篇 /transformer-principles-series-recap-and-self-test.html 第三章。1.24 亿参数和 855M FLOPs 是 GPT-2 small，128 KiB 是 Llama-3-8B。
+</aside>
+
+---
+
+## 常见误区
+
+- 「参数主要在 attention 里」：FFN 占一层的 2/3
+- 「有了 mask 就不用位置编码」：mask 只说谁在左边，不说隔几个
+- 「推理就是训练的前向」：decode 每步只送 1 个 token，慢在读权重
+- 「加深总是更好」：只训 2000 步时，2、4、8 层的 loss 只差 0.016
+- 「权重高的 token 就重要」：很多头把多余的权重放在第 0 个 token 上
+{: .fragments}
+
+<aside class="notes" markdown="1">
+总结篇 /transformer-principles-series-recap-and-self-test.html 第四章，每条都有出处。
+</aside>
+
+---
+
+## 下一步
+
+- **原文**：总纲 [/transformer-and-llm-structure-implementation-and-evolution.html](/transformer-and-llm-structure-implementation-and-evolution.html) · 总结与通关自测 [/transformer-principles-series-recap-and-self-test.html](/transformer-principles-series-recap-and-self-test.html)
+- **配套代码**：[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)，CPU 可跑
+- **动手**：训一个会续写的小 GPT，把层数改成 2 和 8 再各训一次
+- **往后读**：[现代 LLM 结构](/llm-architecture-evolution-roadmap-from-gpt2.html)逐个讲 Llama 之后换了哪些部件、为什么换
+
+<aside class="notes" markdown="1">
+收尾，留时间提问。
+</aside>
