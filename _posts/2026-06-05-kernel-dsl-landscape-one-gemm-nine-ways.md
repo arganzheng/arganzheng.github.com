@@ -743,7 +743,31 @@ Table: 九种写法的抽象层次、硬件覆盖与调优方式
 
 ## 十、什么时候编译：JIT 与 AOT
 
-### 1. 谁生成 PTX
+### 1. CuTe DSL：同一份 Python 跑两遍
+
+`@cute.jit` / `@cute.kernel` 装饰的函数不是普通 Python。CUTLASS v4.7.1 的文档 `cute_dsl_general/dsl_code_generation.rst` 把编译分成三个阶段：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：CuTe DSL 从 Python 函数到 GPU 机器码的三个阶段
+flowchart TB
+    SRC["<b>@cute.kernel 装饰的 Python 函数</b><br/>• for / if 是 kernel 的控制流<br/>• cute.copy、cute.gemm 是张量操作"]
+    PRE["<b>pre-staging：改写 AST</b><br/>• for、while、if 改写成回调<br/>• 控制流结构完整保留，不会被展开"]
+    META["<b>meta-stage：用代理参数执行一遍</b><br/>• 回调发出结构化的循环与分支<br/>• 张量操作被追踪成 IR<br/>• Constexpr 在这里折叠成常量"]
+    OBJ["<b>object-stage：编译后端</b><br/>• 逐级下降到硬件相关的 MLIR<br/>• 生成 PTX，再汇编成 SASS"]
+    RUN["<b>运行时</b><br/>• 加载编好的 kernel 并启动<br/>• cute.printf 在 GPU 上打印"]
+    SRC --> PRE --> META --> OBJ --> RUN
+```
+
+**说明**：
+
+- 控制流靠改写 [AST](# "tip: Abstract Syntax Tree，抽象语法树：Python 把源码解析成的树形结构。") 捕获，算术靠执行时追踪：只用追踪会把循环展开、把没走到的分支丢掉，只用 AST 改写又要理解全部 Python 语义；
+- **同一份 Python 跑两次**：一次在 host 上生成 kernel，此时 `print()` 打印的是代理对象；一次是编好的 kernel 在 GPU 上跑，此时要用 `cute.printf()`；
+- 编译后端是 [MLIR](# "tip: Multi-Level Intermediate Representation，LLVM 项目里的编译器基础设施，允许定义多层方言（dialect）并逐层下降。CuTe DSL 定义了 cute、cute_nvgpu 等方言。") 方言 `cute`、`cute_nvgpu` 逐级下降，FAQ 写明它编到 PTX、再用 `ptxas` 出 SASS，不需要 `nvcc` 或 [NVRTC](# "tip: NVIDIA Runtime Compilation，运行时把 CUDA C++ 源码编译成 PTX 的库。")。编译器随 wheel 发布，许可是 NVIDIA 的 [EULA](# "tip: End User License Agreement，最终用户许可协议。这里指 CuTe DSL 编译器组件的专有许可，与 BSD 许可的示例代码不同。")；GitHub 上的 Python 前端与示例是 BSD-3 许可，FAQ 说仓库代码主要用于提 issue 与 PR，推荐直接用 wheel。
+
+Triton、Gluon、TileLang、Helion 也都是「Python 跑两遍」：先在 host 上把源码变成 IR 或另一种源码，再把编出来的 kernel 发到 GPU 上跑。
+
+### 2. 谁生成 PTX
 
 九种写法最后都要变成 PTX，再由 `ptxas` 汇编成 SASS，区别在中间经过什么：
 
@@ -788,7 +812,7 @@ flowchart TB
 - **TileLang 是 JIT 的，但它生成的是 CUDA C++，最后仍走 C++ 编译器**；**Helion 是 JIT 的，但它生成的是 Triton 源码，最后走 Triton 那条路**。「什么时候编译」和「谁生成 PTX」是两个问题；
 - `ptxas` 是所有路径的最后一站，它做寄存器分配与指令调度。[《Triton——块级编程与编译器的边界》的「差距从哪里来」一节](/triton-block-level-programming.html#2-差距从哪里来看哪个数)讲过，PTX 的写法会影响 `ptxas` 能调度出什么。
 
-### 2. JIT 的代价与 AOT 的出口
+### 3. JIT 的代价与 AOT 的出口
 
 构建时编译的写法要为每个目标架构各出一份 SASS 放进 fatbin，wheel 随架构列表变大；JIT 的写法只在用到的那张卡上编，代价挪到了运行时：
 
