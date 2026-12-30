@@ -1,0 +1,61 @@
+# 改前 / 改后 for /versions/model-gateway-multi-tenancy-and-quota/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：拆成《模型网关》和《多租户与配额》"
+    old: main-old.webp
+    new: main-new.webp
+    what: "前半变成[《模型网关》](/model-gateway-replica-routing-and-canary.html)：选副本、分版本、网关自己怎样部署。"
+    why: "选副本与租户无关，是两个问题。"
+  - title: "主线：租户与配额单独成篇"
+    new: main2-new.webp
+    what: "后半变成[《多租户与配额》](/multi-tenancy-and-token-quotas.html)：先认出租户，再过额度和排队两道关。"
+    why: "核心问题「3 : 1 由谁执行」现在一条线讲到底。"
+  - title: "为什么轮询是错的"
+    old: rr-old.webp
+    new: rr-new.webp
+    what: "新增图：8 个对话在 4 个副本上各留下几份缓存。"
+    why: "原文只有推导和表。"
+  - title: "EPP 过滤和打分"
+    old: score-old.webp
+    new: score-new.webp
+    what: "逐步算分的表改成格子图，数字不变。"
+    why: "最后选谁一眼能看到，被过滤的副本不参加打分也看得出来。"
+  - title: "按会话哈希灰度"
+    old: sess-old.webp
+    new: sess-new.webp
+    what: "从《评测与发布》收回分流的做法，写在网关里。"
+    why: "这是网关的功能，原来两篇各写了一半。"
+  - title: "EPP 多副本时，状态会对不上"
+    old: late-old.webp
+    new: late-new.webp
+    what: "新增图：后启动的 EPP 缺哪些前缀记录。"
+    why: "原表只说「会不一致」。"
+  - title: "伪造优先级"
+    new: forge-new.webp
+    what: "新增图：先剥掉、再验证、再注入。"
+    why: "租户能自己写请求头，是配额失效最直接的原因。"
+  - title: "流式响应的用量在哪个 chunk"
+    old: usage-old.webp
+    new: usage-new.webp
+    what: "新增图：正常结束和中途断开时各能拿到什么。"
+    why: "原文三张表，读者要自己拼时间顺序。"
+removed:
+  - item: "每篇开头的「引擎的需求 / K8s 的空缺」"
+    status: 挪走
+    to: "《模型服务》总纲"
+    why: "每篇都讲一遍，重复"
+  - item: "打分过程表"
+    status: 合并
+    to: "[《模型网关》](/model-gateway-replica-routing-and-canary.html) 第四章的图"
+    why: "数字都在图里"
+  - item: "EPP 多副本的状态对照表"
+    status: 挪走
+    to: "[《模型网关》](/model-gateway-replica-routing-and-canary.html) 第七章"
+    why: "按主题归位"
+  - item: "多集群一章"
+    status: 合并
+    to: "[《模型网关》](/model-gateway-replica-routing-and-canary.html) 第七章第 4 节"
+    why: "各项目还在早期，能照做的内容不多"
+  - item: "token 记账一章"
+    status: 挪走
+    to: "[《多租户与配额》](/multi-tenancy-and-token-quotas.html) 第三、四章"
+    why: "按主题归位"
