@@ -7,7 +7,7 @@ review of a content change.
 
 - Content revisions (reader feedback, a `待修订` issue, a sweep over a series) are committed
   straight to `master` and pushed. The user checks the live site.
-- Before pushing: `npm run check`, plus `tools/check-render.cjs` for posts with diagrams.
+- Before pushing: `npm run check:fast` (`npm run check` for plugin / layout changes), plus `tools/check-render.cjs` for posts with diagrams.
 - Reply on each Discussion comment / Issue with what changed. Each commit message lists the reader
   signals it answers.
 - If the user's checkout is dirty in a file you need: work in a separate worktree and fast-forward

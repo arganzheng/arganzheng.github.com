@@ -6,4 +6,5 @@
 # Git sets GIT_DIR for hooks; any `git` a test runs in a temp directory would then write to this
 # repository. tools/check.sh finds the repository from its own location, so drop them all.
 unset $(git rev-parse --local-env-vars)
-exec tools/check.sh
+# Seconds, not minutes: the site build and everything that needs it run in CI (check.yml).
+exec tools/check.sh --fast
