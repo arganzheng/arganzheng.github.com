@@ -205,7 +205,7 @@ Triton 的核心原语只有几个，全部围绕"块级张量"：
 这就是 **layout** ——Triton 编译器为每个块级张量选定的"线程到元素的映射"。它不在源代码里，而是编译器中间表示（TTGIR）的一部分，第四章会读它的具体编码。它大致这样选：
 
 - 对于要合并访存的 `tl.load`，编译器会选"每个线程拿连续几个元素、相邻线程拿相邻段"的 layout，使一个 warp 的 32 个线程覆盖连续的 32 × 16 字节 = 512 字节，并把每个线程的 8 个 BF16（16 字节）合成一条 128 bit 的向量化 load——这正是[《访存合并与 elementwise kernel》的「`float4`、`__nv_bfloat162` 与 `int4`」一节](/memory-coalescing-and-elementwise-kernels.html#2-float4__nv_bfloat162-与-int4)手写 `__nv_bfloat162`/`uint4` 向量化访存所做的事，Triton 自动做了；
-- 对于 `tl.sum(x, axis=0)` 这类归约，编译器先在线程内累加自己持有的元素，再用 warp shuffle 在 warp 内归约，最后（如果跨 warp）经 shared memory 归约——[《共享内存与 reduction》的「reduction 的六个版本」一章](/shared-memory-reduction-and-softmax.html#四reduction-的六个版本)里的三段式 reduction，Triton 自动做了；
+- 对于 `tl.sum(x, axis=0)` 这类归约，编译器先在线程内累加自己持有的元素，再用 warp shuffle 在 warp 内归约，最后（如果跨 warp）经 shared memory 归约——[《共享内存与 reduction》的「reduction 的六个版本」一章](/shared-memory-and-reduction.html#五reduction-的六个版本)里的三段式 reduction，Triton 自动做了；
 - 对于 `tl.dot`，操作数会被转换成 `mma` 指令要求的 fragment 布局（[《Tensor Core、CUTLASS 与 CuTe》的「fragment 布局与 `ldmatrix`」一章](/tensor-cores-cutlass-and-cute.html#三fragment-布局与-ldmatrix)手写的 `ldmatrix` + fragment 排布），结果落在 `mma` 输出的布局上。
 
 **layout 是 Triton 把 CUDA 的线程级细节"藏起来"的具体机制**。它能被藏起来，是因为绝大多数 kernel 里"哪个线程拿哪个元素"只有几种合理的选择，编译器按访存模式和运算类型就能选对；它藏不好的场景，就是第六章要讲的边界。
@@ -322,7 +322,7 @@ def softmax_kernel(x_ptr, out_ptr, stride, N, BLOCK_N: tl.constexpr): ...
 
 ## 三、三个 kernel 的 Triton 版本
 
-现在用 Triton 重写[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)、[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)、[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)与[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)里的三个 kernel。每个都先给理论下界，再给代码，再与 CUDA 版对照代码量和通常能达到的性能。
+现在用 Triton 重写[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)、[《共享内存与 reduction》](/shared-memory-and-reduction.html)、[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)与[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)里的三个 kernel。每个都先给理论下界，再给代码，再与 CUDA 版对照代码量和通常能达到的性能。
 
 ### 1. BF16 elementwise add
 
@@ -390,7 +390,7 @@ $$
 t_{\min} = \frac{134 \times 10^{6}}{2.0 \times 10^{12}} \approx 67\ \mu\text{s}
 $$
 
-这个下界假定每个元素只读一次。[《共享内存与 reduction》的「softmax：三遍还是一遍，差的是读几次」一节](/shared-memory-reduction-and-softmax.html#2-softmax三遍还是一遍差的是读几次)讨论过：朴素三遍实现（max、sum、normalize 各读一遍）读三次，要 3 倍时间；正确的做法是一行由一个 block 负责、把整行读进寄存器（或 shared memory）后在片上完成 max 与 sum，只读一遍全局内存。
+这个下界假定每个元素只读一次。[《softmax 与 LayerNorm》的「softmax 要扫几遍」一章](/softmax-and-layernorm.html#二softmax-要扫几遍)讨论过：朴素三遍实现（max、sum、normalize 各读一遍）读三次，要 3 倍时间；正确的做法是一行由一个 block 负责、把整行读进寄存器（或 shared memory）后在片上完成 max 与 sum，只读一遍全局内存。
 
 **Triton 版**：一行一个 program，`BLOCK_N = next_power_of_2(N)`，整行作为一个 `[BLOCK_N]` 张量加载进寄存器。
 

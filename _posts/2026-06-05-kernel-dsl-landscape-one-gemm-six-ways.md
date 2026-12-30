@@ -126,7 +126,7 @@ Table: 本文六种写法的版本与示例出处
 | ① block tile 形状 | `BM = BN = 128`、`BK = 32`，grid = (N/128, M/128) | [《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html) |
 | ② 线程 ↔ 元素映射 | `warp_m`、`warp_n`、`a_row`、`a_col` 等索引公式 | [《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html) |
 | ③ global → shared 搬运 | `cp.async` 每线程 16 字节，相邻线程读相邻地址 | [《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html) |
-| ④ shared 布局与 swizzle | `swz(row, col)`：`chunk ^= (row >> 1) & 3` | [《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html#5-padding-与-swizzle) |
+| ④ shared 布局与 swizzle | `swz(row, col)`：`chunk ^= (row >> 1) & 3` | [《共享内存与 reduction》](/shared-memory-and-reduction.html#6-错开-bankpadding-与-swizzle) |
 | ⑤ shared → 寄存器 fragment | 每个 k16 步 6 条 `ldmatrix.x4` | [《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html#3-ldmatrix按-fragment-布局从-shared-memory-装载) |
 | ⑥ mma 指令与 warp 排布 | `mma.sync.m16n8k16`，每 warp 4 × 4 条 | [《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html#1-一条指令一个小矩阵乘加) |
 | ⑦ 流水深度与同步 | 3 stage，`cp.async.wait_group 1` + `__syncthreads()` | [《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html#四实践ampere-bf16-gemm) |

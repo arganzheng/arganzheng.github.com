@@ -336,8 +336,8 @@ Table: A100 上每线程 32 个寄存器时 block 大小与占用率
 - **block 太大不灵活**。1024 线程的 block 每个 SM 只能放 2 个，一个结束后空出一半位置，要等下一个补上；最后一个没装满的 block 浪费也更多。
 - 128 到 512 都常见。ATen 用 128，本篇用 256，每个 SM 放 8–16 个 block。
 
-> [!NOTE] `__launch_bounds__(256)`
-> 写在 kernel 前面，保证 launch 时 block 不超过 256 个线程，超过会直接报错。编译器据此决定每线程最多能用多少寄存器，既不用得太多放不下，也不会过分节省。这个 kernel 只用 32 个，写不写差别不大；寄存器用得多的 kernel 才明显。
+> [!NOTE] 用 launch_bounds 声明线程数上限
+> `__launch_bounds__(256)` 写在 kernel 前面，保证 launch 时 block 不超过 256 个线程，超过会直接报错。编译器据此决定每线程最多能用多少寄存器，既不用得太多放不下，也不会过分节省。这个 kernel 只用 32 个，写不写差别不大；寄存器用得多的 kernel 才明显。
 
 ### 4. 每个 warp 多发几条读
 
@@ -484,7 +484,7 @@ int64_t off_b = i0 * bs0 + i1 * bs1;
 
 Table: 用的次数与先 contiguous() 划算的条件
 
-只用一次就直接算。会反复用到，才先整理。另一个办法是在 kernel 里分块转置：把一小块搬进 shared memory，在里面转好再写出，读和写就都是连续的，这种用法见[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)。
+只用一次就直接算。会反复用到，才先整理。另一个办法是在 kernel 里分块转置：把一小块搬进 shared memory，在里面转好再写出，读和写就都是连续的，这种用法见[《共享内存与 reduction》](/shared-memory-and-reduction.html)。
 
 ### 4. TensorIterator 在 host 侧做了什么
 
@@ -1347,7 +1347,7 @@ Table: 三版 BF16 add（n = 2²⁸，下界 0.81 ms，估计值）
 
 Table: ATen elementwise kernel 的参数
 
-[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)进入线程之间要协作的 kernel：对一行求和，要把 256 个线程各自的部分和加到一起，这需要 shared memory、warp shuffle 和 `__syncthreads()`。
+[《共享内存与 reduction》](/shared-memory-and-reduction.html)进入线程之间要协作的 kernel：对一行求和，要把 256 个线程各自的部分和加到一起，这需要 shared memory、warp shuffle 和 `__syncthreads()`。
 
 ## 十、自测
 

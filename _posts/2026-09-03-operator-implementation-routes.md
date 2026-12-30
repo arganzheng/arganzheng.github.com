@@ -152,7 +152,7 @@ Table: 和前后算子融合的办法
 >
 > Table: H100 的存储层次（量级）
 >
-> 一个 kernel 结束，寄存器和共享内存里的东西就没了，要交给下一个 kernel 的结果只能写回 HBM。这就是融合省字节的原因：几步合在一个 kernel 里，中间结果留在寄存器和共享内存里。详见 GPU Kernel 工程系列的[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html#三线程层级gridblockthread)（grid、block、thread）、[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html#1-各级存储的位置容量带宽与延迟)（各级存储）和[《共享内存与 reduction——softmax、LayerNorm 与 online softmax》](/shared-memory-reduction-and-softmax.html#三shared-memoryblock-内的公共草稿纸)（共享内存与 block 内同步）。
+> 一个 kernel 结束，寄存器和共享内存里的东西就没了，要交给下一个 kernel 的结果只能写回 HBM。这就是融合省字节的原因：几步合在一个 kernel 里，中间结果留在寄存器和共享内存里。详见 GPU Kernel 工程系列的[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html#三线程层级gridblockthread)（grid、block、thread）、[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html#1-各级存储的位置容量带宽与延迟)（各级存储）和[《共享内存与 reduction》](/shared-memory-and-reduction.html#三共享内存跨-warp-交换数据)（共享内存与 block 内同步）。
 
 ### 3. 原语组合：参考实现本身就能跑
 
@@ -852,7 +852,7 @@ void fused_add_rms_norm(torch::stable::Tensor& input,     // [..., hidden_size]
 
 `width` 决定一次读写多宽：地址和步长都对齐时取 8，走一次读 8 个 bf16（16 字节）的特化版本；不满足就取 0，走逐个元素的通用版本。**两个版本是两份手写的 kernel**，这就是「完全控制」的代价。
 
-写完之后由 `nvcc` 在构建 wheel 时编译进 `_C`，再注册成 PyTorch 算子（[第五章](#五手写的-kernel-怎样让-python-调到)）。线程、block 和启动语法从头讲起，见[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)；共享内存与块内求和见[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)。
+写完之后由 `nvcc` 在构建 wheel 时编译进 `_C`，再注册成 PyTorch 算子（[第五章](#五手写的-kernel-怎样让-python-调到)）。线程、block 和启动语法从头讲起，见[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)；共享内存与块内求和见[《共享内存与 reduction》](/shared-memory-and-reduction.html)。
 
 ### 4. Triton：写一个 block 做什么
 

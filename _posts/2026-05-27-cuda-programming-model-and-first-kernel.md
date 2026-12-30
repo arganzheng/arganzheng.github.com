@@ -1273,7 +1273,7 @@ ptxas info    : Compile time = 1.435 ms
 - **cmem[0]**：constant bank 0 的用量。kernel 参数就放在这里，第 3 节 SASS 里的 `c[0x0][0x160]`–`c[0x0][0x178]` 读的就是它。
 - **spill stores / loads**：寄存器不够时编译器把变量溢出到 local memory（实际在 L1/L2/HBM）。非零就要警惕，[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)会反复看这个数字。
 - **stack frame**：非零通常意味着递归、大数组或未内联的函数调用。
-- **smem**：静态 shared memory 用量。本篇的 kernel 不用 shared memory，所以输出里没有这一项；从[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)开始会出现 `bytes smem`。
+- **smem**：静态 shared memory 用量。本篇的 kernel 不用 shared memory，所以输出里没有这一项；从[《共享内存与 reduction》](/shared-memory-and-reduction.html)开始会出现 `bytes smem`。
 
 本系列 CUDA 示例的默认编译命令：
 
@@ -1352,7 +1352,7 @@ if (i < n) c[i] = a[i] + b[i];       // 只有最后一个 warp 可能发散，�
 
 所以 vector add 的边界检查几乎免费：整个 grid 里最多有一个 warp 会部分被挡住。要小心的是按元素值决定走哪条路的分支，那时同一个 warp 里的 lane 各不相同。
 
-**分歧之后不能假定步调一致。** 从 Volta 起，每个线程有自己的程序计数器，编译器和硬件不保证走了不同分支的 lane 何时重新会合。warp 内的线程要交换数据时，必须用 `__syncwarp()` 或名字带 `_sync` 的原语写明谁参与。vector add 没有线程间通信，用不上；[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html#五warp-级原语与原子操作)会用到，也在那里展开。
+**分歧之后不能假定步调一致。** 从 Volta 起，每个线程有自己的程序计数器，编译器和硬件不保证走了不同分支的 lane 何时重新会合。warp 内的线程要交换数据时，必须用 `__syncwarp()` 或名字带 `_sync` 的原语写明谁参与。vector add 没有线程间通信，用不上；[《共享内存与 reduction》](/shared-memory-and-reduction.html#四warp-shufflewarp-内交换数据)会用到，也在那里展开。
 
 ## 九、出错了怎么查
 

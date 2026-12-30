@@ -276,7 +276,7 @@ Table: 每线程读多少字节与 Sectors/Req
 - **比表里大**：地址没有连成片。例如每线程读 4 字节却测到 32，说明每个线程各占一个 sector，搬 32 字节只用 4 字节。
 - **等于表里的值但本身很小**：地址是连续的，只是每条指令搬得少。BF16 vector add 会是 2，就是这种。
 
-**3、有没有意外的流量。** local memory 的读写应当是 0，不是 0 说明寄存器不够，变量溢出到了显存。用 shared memory 的 kernel 还要看 bank conflict，[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)会讲。
+**3、有没有意外的流量。** local memory 的读写应当是 0，不是 0 说明寄存器不够，变量溢出到了显存。用 shared memory 的 kernel 还要看 bank conflict，[《共享内存与 reduction》](/shared-memory-and-reduction.html)会讲。
 
 ### 4. warp 在等什么：Warp State Statistics
 
