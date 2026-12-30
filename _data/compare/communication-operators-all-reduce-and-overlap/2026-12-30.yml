@@ -1,0 +1,73 @@
+# 改前 / 改后 for /versions/communication-operators-all-reduce-and-overlap/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第四章第 1 节：custom all-reduce 每张卡上有哪些缓冲区"
+    old: a1-old.webp
+    new: a1-new.webp
+    what: "拆成交换地址、缓冲区、一阶段还是两阶段、条件四小节；新增图：start、end、_flag 三个标志和输入、中间结果、地址表。注明 force_1stage、force_2stage 来自环境变量 VLLM_CUSTOM_ALLREDUCE_ALGO。"
+    why: "原文只有交换地址的代码，看不到标志放在哪里；源码里的 force_2stage 没有交代。"
+  - title: "第四章第 2 节：FlashInfer 不是让交换机做加法"
+    old: a2-old.webp
+    new: a2-new.webp
+    what: "分成多播求和（PyTorch 对称内存）与多播复制（FlashInfer）两小节。"
+    why: "原文把 FlashInfer 也归进「交换机做加法」。源码里它用多播写，加法在各张卡自己的 kernel 里。"
+  - title: "第五章第 3 节：2、4、8 张卡各归谁"
+    old: a3-old.webp
+    new: a3-new.webp
+    what: "加一张表：7、1000、2048、8192 个 token 在三种卡数上各走哪个实现。"
+    why: "四种批各走一条路只在 4 张卡上成立；2 张卡全归 FlashInfer。"
+  - title: "第五章第 4 节：结果末位为什么会变"
+    old: a4-old.webp
+    new: a4-new.webp
+    what: "换成 bf16 手算：256、0、1、1 逐个加得 256，两两加得 258，每一步写出来。"
+    why: "「26 万个里 7.8 万个对不上」没有说明来源，也看不出为什么会不同。"
+  - title: "第六章第 1 节：7、300、1000 个 token 各走一遍"
+    old: a5-old.webp
+    new: a5-new.webp
+    what: "先用表讲编译、录图、每一步各知道什么，再用新图让三个 token 数各走一遍，最后换成 2 张和 8 张卡。"
+    why: "原文只有一张分段图和一句话，没说 300 个 token 怎样走，也没说分段随卡数变。"
+  - title: "第六章第 3 节：融合 pass 的机制讲全"
+    old: a6-old.webp
+    new: a6-new.webp
+    what: "拆成六小节：省下什么、按 token 数分段编译、找什么换成什么、图上换掉哪几个节点（新图）、什么时候不换、怎样确认。pattern 和 replacement 的代码从附录移到正文。"
+    why: "原文只讲了上限怎样比较，替换怎样做要翻附录；其他文章会链到这里。"
+  - title: "第八章第 2 节：残差为什么也是切开的"
+    old: a7-old.webp
+    new: a7-new.webp
+    what: "加一张表：7 个 token、2 张卡，attention 这半层里 hidden_states 和 residual 每一步各有几行。"
+    why: "reduce-scatter 的结果只有 4 行，残差要是 7 行就加不上，原文没有解释。"
+  - title: "第十章第 2 节：GemmRsAr 的 partial 与 flags"
+    old: a8-old.webp
+    new: a8-new.webp
+    what: "新增两张卡上 partial、flags、输出的结构图；用表跟着一个计数从 0 走到 4 再清零；补上退出前的等待。"
+    why: "原文只说「置标志」，看不出标志在谁那里、什么时候清零。"
+  - title: "第十章第 3 节：方案三补上代码和先后表"
+    old: a9-old.webp
+    new: a9-new.webp
+    what: "补 PyTorch 的源码节选，用表列出信号数组每一步的值和矩阵乘在做什么。"
+    why: "原文只有一张图，没讲信号由谁写、什么时候写。"
+  - title: "总览：说明 all-to-all 和 logits 的 all-gather 在哪篇"
+    old: a10-old.webp
+    new: a10-new.webp
+    what: "加一段范围说明和两个链接；主线图、章节表跟着改。"
+    why: "读者会在通信算子这篇找这两种通信，原文没有交代。"
+removed:
+  - item: "开头直接给答案的引用块"
+    status: 合并
+    to: "开头正文、第十二章小结、脚注 q0 与 q1"
+    why: "读者还没有背景。"
+  - item: "附录 8 里的打开条件、pattern 与 replacement 代码"
+    status: 挪走
+    to: "第六章第 3 节"
+    why: "融合 pass 的机制归正文讲。"
+  - item: "附录 11 的缓冲区表"
+    status: 挪走
+    to: "第十章第 2 节"
+    why: "和新的结构图放在一起。"
+  - item: "第十章第 3 节末尾的三种做法比较表"
+    status: 挪走
+    to: "第十章第 6 节小结，多两列"
+    why: "讲完选择和打开方法再比。"
+  - item: "「26 万个 bf16 随机数里 7.8 万个对不上」"
+    status: 删了
+    to: "第五章第 4 节的手算例子"
+    why: "正文没有交代来源；它出自配套脚本末尾，脚本也已换成同一个手算例子。"
