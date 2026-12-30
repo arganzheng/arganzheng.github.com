@@ -181,6 +181,8 @@ c++ -std=c++20 -O1 -fPIC -shared $(python3-config --includes) demo.cpp \
 python3 -c "import demo; print(demo.add(2, 3))"      # 5
 ```
 
+macOS 上还要加 `-undefined dynamic_lookup`。`PyLong_FromLong` 这些函数在解释器里，链接时找不到；Linux 默认允许，macOS 要明说。
+
 ### 2. 用 pybind11 写同一个模块
 
 **pybind11** 是一个只有头文件的 C++ 库，同样的模块用它只要几行：
@@ -197,7 +199,7 @@ PYBIND11_MODULE(demo2, m) {
 
 并没有哪一段消失了，只是换成由编译器生成：
 
-![图：同一个 add 的两种写法，左边手写的五段，右边两行 pybind11 各自生成了哪几段](/img/in-post/cpp-python-binding-part-1-refcount-gil-and-pybind11-two-styles.svg)
+![同一个 add 的两种写法，左边手写的五段，右边两行 pybind11 各自生成了哪几段](/img/in-post/cpp-python-binding-part-1-refcount-gil-and-pybind11-two-styles.svg)
 
 `m.def` 是一个模板函数。编译器从 `&add` 的类型 `int (*)(int, int)` 知道有两个 `int` 参数、返回 `int`，就生成对应的转换代码。这正是[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)讲过的「按类型生成代码」。
 
@@ -249,7 +251,7 @@ struct THPVariable {
 };
 ```
 
-![图：左边是任何 Python 对象的头部，中间是 torch.Tensor 对象，右边是它指向的 TensorImpl；前 16 字节相同，cdata 从偏移 16 开始](/img/in-post/cpp-python-binding-part-1-refcount-gil-and-pybind11-thpvariable.svg)
+![左边是任何 Python 对象的头部，中间是 torch.Tensor 对象，右边是它指向的 TensorImpl；前 16 字节相同，cdata 从偏移 16 开始](/img/in-post/cpp-python-binding-part-1-refcount-gil-and-pybind11-thpvariable.svg)
 
 解释器拿到地址，只看前 16 字节，不需要知道后面是什么。C++ 代码先确认类型，再把同一个地址当作 `THPVariable*`，就能读到偏移 16 处的 `cdata`：
 
@@ -296,7 +298,7 @@ Py_DECREF(list): list is gone      refcount = 1
 
 前三行都是 1，但这个 1 的归属变了：
 
-![图：同一个整数对象在每一步之后的引用计数，以及每一个计数由谁持有](/img/in-post/cpp-python-binding-part-1-refcount-gil-and-pybind11-who-owns.svg)
+![同一个整数对象在每一步之后的引用计数，以及每一个计数由谁持有](/img/in-post/cpp-python-binding-part-1-refcount-gil-and-pybind11-who-owns.svg)
 
 把三种约定列在一起：
 
@@ -307,6 +309,9 @@ Py_DECREF(list): list is gone      refcount = 1
 | 接管 | 参数 | 被调函数 | 传进去之后就不管了 | `PyList_SET_ITEM`<br/>`PyTuple_SET_ITEM` | 传完又减：重复释放 |
 
 Table: C API 的三种引用约定
+
+> [!TIP] Java 经验参照：JNI 的 local 与 global reference
+> 看起来也是「临时用」和「长期拿着」两类，但不能直接对应。JNI 的 local reference 由 JVM 登记，native 方法返回之前，对象一定还在，返回时自动释放。Python 的借用只是一个没有加过计数的指针，**不保证对象还在**；新引用也不会自动释放，每一个都要有人去减。
 
 PyTorch 把一组 `Tensor` 转成 Python 列表，用的就是「新引用 + 接管」：
 
@@ -508,7 +513,7 @@ struct TORCH_PYTHON_API type_caster<at::IntArrayRef> {
 > [!NOTE] 其他几个 caster
 > - **`at::Device`**：读出 `torch.device` 对象里的字段，返回时每次新建一个对象。
 > - **`at::ScalarType`**：`torch.float32` 这些对象全局只有一份，返回时给它加一次计数就行。
-> - **`c10::DispatchKey`**：除了枚举，也接受字符串，先按枚举试，不行再按名字解析。
+> - **`c10::DispatchKey`**：除了枚举，也接受字符串。它继承 pybind11 默认的 caster（`type_caster_base`），`load` 里先调用基类的，不行再按名字解析。想让自己的类型多接受一种写法，可以照这个样子做。
 
 ### 4. 重载：先注册的先试
 
@@ -521,7 +526,7 @@ struct TORCH_PYTHON_API type_caster<at::IntArrayRef> {
 
 `convert.kind(1)` 得到的是 `double`，不是 `int`。
 
-pybind11 不像 C++ 那样挑最合适的一个，它按注册的先后，逐个去试 `load`，第一个全部成功的就用。浮点数的 caster 接受整数，所以 `1` 被先注册的 `double` 版本接走了。**类型更具体的要先注册**，把两行对调，`kind(1)` 就是 `int`，`kind(1.5)` 仍是 `double`。
+pybind11 不像 C++ 那样挑最合适的一个，它按注册的先后，逐个去试 `load`，第一个全部成功的就用。pybind11 3.1.0 里，浮点数的 caster 接受整数，所以 `1` 被先注册的 `double` 版本接走了。**类型更具体的要先注册**，把两行对调，`kind(1)` 就是 `int`，`kind(1.5)` 仍是 `double`。
 
 全部失败时会再试一轮，这次允许隐式转换。一次调用的全部分支是这样的：
 
@@ -651,6 +656,8 @@ PyTorch 有自己的异常类型，比如 `c10::IndexError`、`c10::OutOfMemoryE
   }
 ```
 
+真实的宏里还有一层：C++ 代码用 `TORCH_WARN` 发出的警告先攒着，返回 Python 之前，再统一变成 Python 的 `warnings`。
+
 以一次越界的索引为例，各方是这样交接的：
 
 ```mermaid
@@ -673,7 +680,9 @@ sequenceDiagram
 
 C++ 异常只在右边三列之间传播，回到解释器的那条箭头是普通的返回值。
 
-**反方向也有同样的问题**：C++ 调用 Python 函数，用的是 `PyObject_Call`，Python 那边抛了异常，C++ 只会得到一个 `nullptr`。pybind11 写 `callback(1, 2)` 时替你检查，失败就抛出 C++ 异常 `py::error_already_set`。这个异常带着原来的 Python 异常，如果没人处理，一路传回边界，会原样还给 Python。PyTorch 里手写 C API 的地方，对应的类型叫 `python_error`。
+**反方向也有同样的问题**：C++ 调用 Python 函数，用的是 `PyObject_Call`，Python 那边抛了异常，C++ 只会得到一个 `nullptr`。pybind11 写 `callback(1, 2)` 时替你检查，失败就抛出 C++ 异常 `py::error_already_set`。这个异常带着原来的 Python 异常，如果没人处理，一路传回边界，会原样还给 Python。PyTorch 里手写 C API 的地方，对应的类型叫 `python_error`。它可能穿过放开了 GIL 的代码，所以拷贝和析构时会自己去拿 GIL。
+
+同样的道理，C++ 异常也不能飞出 `extern "C"` 的回调函数，因为调用它的往往是 C 代码。析构函数和标了 `noexcept` 的函数也不行，异常一飞出来，进程就终止。
 
 > [!TIP] Java 经验参照：ThrowNew 与 ExceptionCheck
 > JNI 也不允许 C++ 异常飞出 native 方法，要用 `env->ThrowNew` 登记，再正常返回；调回 Java 之后要用 `ExceptionCheck` 检查。Python 这边是同一套规矩，只是两步都有人替你写好了。
@@ -819,6 +828,8 @@ void call_from_thread(py::function callback) {
 两行都不能少。少了 `gil_scoped_acquire`，是没有锁就碰 Python 对象；少了 `gil_scoped_release`，主线程拿着 GIL 等 `t`，`t` 等 GIL，两边都不动。
 
 `gil_scoped_acquire` 可以嵌套，已经拿着 GIL 时再构造一个也没有问题。不确定现在有没有 GIL，直接写上就行。
+
+还要留意异常。`callback` 里抛出的 Python 异常，到了 C++ 这边是 `py::error_already_set`。它要是飞出线程函数，整个进程就终止了。这个例子为了短没有处理，真实的代码要在 `gil` 还在的时候就用 `try` / `catch` 接住，因为读取异常的内容也要拿着 GIL。
 
 vLLM 的 sleep 模式里有一处真实的例子。它替换了 PyTorch 的显存分配函数，分配显存时要通知 Python，而分配可能发生在任何地方，也不知道当时有没有 GIL，于是先拿再说。这个文件用的是 C API，拿和放要手工配对：
 
@@ -1043,7 +1054,7 @@ same object: True  my_tag: hello
 clear()                          C++ = 1  Python = 1
 ```
 
-![图：创建、keep、del t、get、clear、del u 六步里，C++ 计数和 Python 计数各是多少，以及谁拿着 Python 对象](/img/in-post/cpp-python-binding-part-1-refcount-gil-and-pybind11-two-counts.svg)
+![创建、keep、del t、get、clear、del u 六步里，C++ 计数和 Python 计数各是多少，以及谁拿着 Python 对象](/img/in-post/cpp-python-binding-part-1-refcount-gil-and-pybind11-two-counts.svg)
 
 - **`keep(t)`**：C++ 计数 1 → 2，顺带把 Python 计数也加一。
 - **`del t`**：Python 计数减一，停在 1。这一个是 C++ 替它拿着的，所以对象没有释放。
@@ -1086,12 +1097,14 @@ void ConcretePyInterpreterVTable::decref(PyObject* pyobj) const {
 
 拷贝和销毁 `Tensor` 可能发生在任何线程，包括已经放开 GIL 的算子里。库替你处理好了，所以第五章的规则只管你自己的代码：放开 GIL 之后可以放心拷贝 `at::Tensor`，不能碰 `py::object`。
 
+代价是有的。计数每次在 1 和 2 之间变化，都要争一次 GIL。如果在 kernel 的循环里反复拷贝、销毁输入的 `Tensor`，其他 Python 线程又很忙，就会变慢。kernel 的参数写成 `const at::Tensor&`，里面也不拷贝，就没有这个问题。
+
 `TensorImpl` 在 `libc10.so` 里，这个库不依赖 Python，怎么能调 `Py_DECREF`？它只定义了一个接口 `PyInterpreterVTable`，由 `libtorch_python.so` 加载时把实现填进去。这是[《多态（上）》](/cpp-polymorphism-part-1-virtual-functions-callables-and-crtp.html)讲过的依赖倒置：下层定义接口，上层提供实现。
 
 > [!NOTE] 进阶：新建对象时怎样登记
 > `get_or_init` 新建之后，要把地址写进 `pyobj_slot_`，并设置 `kHasPyObject`。
 > - **C++ 计数是 1**：没有别的线程能看到这个 `Tensor`，直接写，不用原子操作。
-> - **C++ 计数大于 1**：可能有两个线程同时在新建，用 CAS（[《并发（下）》](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html)）写，只有一个成功，输的那个丢掉自己的，用对方的。赢的那个还要先给 Python 对象加一次计数，再设置 `kHasPyObject`，补上「计数大于 1 时，C++ 替它拿着一个」。
+> - **C++ 计数大于 1**：可能有两个线程同时在新建，用 CAS（[《并发（下）》](/cpp-concurrency-part-2-mutex-atomics-and-memory-order.html)）写，只有一个成功，输的那个丢掉自己的，用对方的。赢的那个还要先给 Python 对象加一次计数，再设置 `kHasPyObject`，补上「计数大于 1 时，C++ 替它拿着一个」。读的一方也有配合：计数加一用的是 `relaxed`，所以取地址之前先放一道 acquire 栅栏，保证看到 `kHasPyObject` 时，地址已经写好了。
 
 ### 4. 进阶：循环引用
 
@@ -1108,12 +1121,12 @@ static int THPVariable_traverse(PyObject* self, visitproc visit, void* arg) {
     if (tensor.use_count() == 1) {
       if (autograd_meta) {
         const auto& grad_fn = autograd_meta->grad_fn_;
-        if (grad_fn && grad_fn.use_count() == 1) {
-          Py_VISIT(grad_fn->pyobj());
+        if (grad_fn && grad_fn.use_count() == 2) {
+          Py_VISIT(grad_fn->pyobj_slot()->load_pyobj());
           // ...
 ```
 
-自己的字段直接报告。经过 C++ 对象间接拿着的，要先确认是独占的（`use_count() == 1`）才报告。如果 C++ 那边还有别人在用，却报告成「归我管」，垃圾回收就可能清掉别人正在用的对象。
+自己的字段直接报告。经过 C++ 对象间接拿着的，要先确认是独占的才报告：`tensor` 的计数是 1，说明只有这个 Python 对象拿着它；`grad_fn` 的计数是 2，一个来自 `tensor`，另一个来自 `grad_fn` 自己的 Python 对象。如果 C++ 那边还有别人在用，却报告成「归我管」，垃圾回收就可能清掉别人正在用的对象。
 
 为了速度，PyTorch 不会遍历整张计算图，所以有些环是回收不了的，表现就是显存不释放。
 
@@ -1159,7 +1172,6 @@ kernel 里 C++ 计数是 2，GIL 没有拿着；调用结束，输入和输出�
       // ...
       if (THPVariable_Check(obj.ptr())) {
         auto var = py::cast<autograd::Variable>(obj);
-        guardAgainstNamedTensor<autograd::Variable>(var);
         return var;
       }
 ```

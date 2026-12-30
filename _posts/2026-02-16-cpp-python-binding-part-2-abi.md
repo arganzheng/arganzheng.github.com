@@ -125,7 +125,7 @@ shape_ndim(s)  = 2
 
 编译之后，字段的名字就不存在了，`s->get_ndim()` 变成「从地址 `s` 往后 8 个字节，读 8 个字节」。这个 8 是编译扩展时按 V1 算出来的，写死在扩展的机器码里。到了 V2 的对象上，偏移 8 的位置是 `version`：
 
-![图：内联访问把偏移 8 编进扩展，在 V2 的对象上读到 version；调用库导出的函数，偏移 16 留在库里，读到正确的 ndim](/img/in-post/cpp-python-binding-part-2-abi-offset-baked.svg)
+![内联访问把偏移 8 编进扩展，在 V2 的对象上读到 version；调用库导出的函数，偏移 16 留在库里，读到正确的 ndim](/img/in-post/cpp-python-binding-part-2-abi-offset-baked.svg)
 
 下半部分是对的：`shape_ndim` 是库里的函数，跟着库一起重编，知道 `ndim` 在偏移 16。扩展只记了它的名字。**库只要保留这个函数，字段怎么调整都不影响旧的扩展**，代价是每次读都要多一次函数调用。第八章的 stable ABI 用的就是这个办法。
 
@@ -148,7 +148,7 @@ shape_ndim(s)  = 2
 
 布局改了又没人知道，是最糟糕的情况。要是名字也跟着变，至少加载时就能发现。GCC 的标准库 libstdc++ 就是这样做的。
 
-GCC 5 换了 `std::string` 的实现。旧的只有一个指针，长度和内容都在堆上；新的把短字符串直接放在对象里。两种实现的大小都不一样：
+GCC 5 换了 `std::string` 的实现，因为 C++11 不再允许原来的写时复制（几个字符串共用一份内容，修改时才复制）。旧的只有一个指针，长度和内容都在堆上；新的把短字符串直接放在对象里。两种实现的大小都不一样：
 
 ```text title="string_size.cpp 的输出（Linux，g++）"
 ABI=0: sizeof(std::string) = 8
@@ -157,7 +157,7 @@ ABI=1: sizeof(std::string) = 32
 
 用哪一种由宏 `_GLIBCXX_USE_CXX11_ABI` 决定，默认是 1，也就是新的。
 
-![图：std::string("hello") 在旧布局里是一个 8 字节的指针，在新布局里是 32 字节，短字符串放在对象内部；两者在符号里的名字也不同](/img/in-post/cpp-python-binding-part-2-abi-two-strings.svg)
+![std::string("hello") 在旧布局里是一个 8 字节的指针，在新布局里是 32 字节，短字符串放在对象内部；两者在符号里的名字也不同](/img/in-post/cpp-python-binding-part-2-abi-two-strings.svg)
 
 ### 2. 名字里的 `__cxx11`
 
@@ -340,6 +340,8 @@ Table: 扩展文件名里的 Python 标签
 
 pybind11 用了很多 limited API 之外的东西，所以用它写的扩展不能编成 abi3。
 
+给 PyTorch 写扩展时，用 `CppExtension(..., py_limited_api=True)`。它会加上 `-DPy_LIMITED_API`，同时**不再链接 `libtorch_python.so`**，因为那个库本身就用了 limited API 之外的东西。`at::Tensor` 的 caster 也在那个库里，所以 abi3 扩展只能用 `TORCH_LIBRARY` 注册算子，第七章会比较这两种写法。
+
 > [!NOTE] Windows
 > MSVC 的符号规则和 GCC 不同，也没有 `_GLIBCXX_USE_CXX11_ABI`。那边要保证一致的是 Visual Studio 的大版本，以及 Debug / Release 两套运行库不要混用。
 
@@ -356,8 +358,8 @@ pybind11 用了很多 limited API 之外的东西，所以用它写的扩展不�
 
 它也会做两项检查：
 
-- **编译器**：GCC 低于 5 时给出警告，仅此而已。
-- **CUDA**：`nvcc` 的大版本必须和 PyTorch 的一样，不一样直接报错；只差小版本，给出警告。`nvcc` 支持的 GCC / clang 有版本范围，超出也报错。设置环境变量 `TORCH_DONT_CHECK_COMPILER_ABI=1` 能跳过编译器的检查，但只是不再提醒，问题还在。
+- **编译器**：不是常见的 GCC / clang，或者 GCC 低于 5，会给出警告，不会停下来。设置环境变量 `TORCH_DONT_CHECK_COMPILER_ABI=1` 连警告也没有，但问题还在。
+- **CUDA**：`nvcc` 的大版本必须和 PyTorch 的一样，不一样直接报错；只差小版本，给出警告。`nvcc` 支持的 GCC / clang 有版本范围，超出也报错，上面那个环境变量同样能跳过它。
 
 它没法检查运行时会用哪个版本的 PyTorch，因为那时扩展早就编完了。
 
@@ -370,7 +372,8 @@ pybind11 用了很多 limited API 之外的东西，所以用它写的扩展不�
 | 链接了需要的库 | `cpp_extension` 自动加 | `undefined symbol: _ZN2at4_ops…` |
 | PyTorch 版本 | 你自己，在依赖里写死 | `undefined symbol`；或者不报错，数字不对 |
 | C++ 标准库的布局 | 2.7 起只有一种，不要自己加宏 | `undefined symbol`，差一个 `__cxx11` |
-| libstdc++ 够新 | 部署环境 | `version 'GLIBCXX_3.4.x' not found` |
+| 编译用的 GCC 不比 PyTorch wheel 用的旧 | 你自己，没有检查 | 不保证能用：libstdc++ 只承诺新的兼容旧的 |
+| 运行时的 libstdc++ 不比编译用的 GCC 旧 | 部署环境 | `version 'GLIBCXX_3.4.x' not found` |
 | glibc 够新 | wheel 的 manylinux 标签 | pip 找不到能装的版本；或 `GLIBC_2.x not found` |
 | Python 版本 | wheel 的 `cp312` / `abi3` 标签 | pip 找不到能装的版本；或 `ModuleNotFoundError` |
 | CUDA 大版本 | `cpp_extension` 检查 | `The detected CUDA version (…) mismatches …` |
@@ -419,7 +422,7 @@ vLLM 的算子全部用注册的方式，因为它要被 `torch.compile` 整图�
 > [!NOTE] import 一个空模块
 > 用 `TORCH_LIBRARY` 注册的扩展，没有东西要给 Python 用，但 `import` 要求必须有 `PyInit_` 入口。vLLM 用宏 `REGISTER_EXTENSION(名字)` 生成一个空模块。`import` 它只为了让 `.so` 加载，加载时静态对象的构造函数完成注册（[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)）。
 >
-> 它的经典扩展（现在只剩 ROCm）里还有一个 `TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, ops)`，只是把 `TORCH_LIBRARY` 再包了一层。多这一层，`TORCH_EXTENSION_NAME` 才会先展开成真正的名字，否则注册的命名空间就叫 `TORCH_EXTENSION_NAME` 了。
+> 它的经典扩展（现在只剩 ROCm 和 CPU）里还有一个 `TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, ops)`，只是把 `TORCH_LIBRARY` 再包了一层。多这一层，`TORCH_EXTENSION_NAME` 才会先展开成真正的名字，否则注册的命名空间就叫 `TORCH_EXTENSION_NAME` 了。
 
 ## 八、`extern "C"` 与 libtorch stable ABI
 
