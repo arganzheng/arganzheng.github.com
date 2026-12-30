@@ -341,11 +341,14 @@ Only what the repo does not show. Series are named by key.
 - RL order: 一步怎么跑 (01 一步 RL 的结构 = 一道题手算, 三个作业、两次同步、两道墙; 02 RL 框架的编程模型 =
   单控制器 / worker 组 / 资源池 and its two costs, 框架对照; 03 样本通路 = 同步 ① (TransferQueue,
   ReplayBuffer, server 模式); 04 权重同步 = 同步 ②) → 放到卡上 (05 负载画像 = FLOP / 字节 / 秒三本账 and
-  `rl_ledger.py`, 06 系统形态, 07 共置, 08 异步) → 09 Agentic → 11 verl 源码, 12 配置与排障. 分离 has no
+  `rl_ledger.py`, 06 系统形态, 07 共置, 08 异步) → 负载升级 (09 Agentic rollout = GPU 侧:
+  token 连续性, 前缀缓存 / KV 逐出, PD 分离, GPU 账; 10 沙箱与环境服务 = 环境侧: 沙箱的一生, 判分, 网关, 失败分类,
+  三个池的配比, 选型) → 11 verl 源码, 12 配置与排障. 分离 has no
   post of its own. Links about numbers go to 05; links about the step's structure to 01; links about the
   programming model / single controller to 02; links about samples / TransferQueue / ReplayBuffer to 03.
   Basic symbols (B, G, S, P, L̄) and logprob / π_old / π_ref are defined in 01; the full symbol table is
   in 05. Eviction lives in 08, code in 11.
+  Links about 沙箱 / 判分 / 环境耗时 / 环境账 go to 10; links about KV 驻留 / 粘性路由 / agent loop / GPU 账 to 09.
 - RL: in verl v0.10.0 the driver passes only `KVBatchMeta` in calls but reads result columns back
   itself (`_compute_old_log_prob`, `_compute_ref_log_prob`, `_compute_advantage`,
   `_compute_metrics`): never write 「控制器只拿元数据 / 只取两小列」.

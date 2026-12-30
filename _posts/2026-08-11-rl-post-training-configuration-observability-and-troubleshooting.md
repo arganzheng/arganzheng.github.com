@@ -30,7 +30,7 @@ updated: 2026-12-29
 
 它们在 reward 曲线上长得一样。十分钟内区分它们，靠的不是这十分钟里的机智，是开训前采集了哪些信号。
 
-前面各篇讲了一步怎么跑（[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)、[《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html)、[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)、[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）、这一步的账（[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)）、把这一步放到卡上的三种形态（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）、多了环境的生成作业（[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)）和代码（[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)）。这一篇把它们变成两件可以照着做的事：**开训前**——给定模型、GPU 数、任务形态，按固定顺序推出系统形态、配比、两套并行配置、同步方式与异步参数，算出全步 MFU 的预期值并逐项拆解损失，为 RL 特有的状态设计 checkpoint，决定要不要为确定性付吞吐的代价，在真实部署上做一轮冒烟检查（同步校验、一致性基线、确定性回归、恢复与告警演练），列出必须采集的指标；**开训后**——一张故障表，每一类只有 RL 系统才有的故障（跨引擎的 NCCL hang、同步中途的 OOM、sleep 之后的静默错误、训推差异导致的 reward 崩塌、沙箱泄漏、Ray 对象存储溢出）的信号与排查路径，以及回到开头那十分钟的排查顺序。引擎对平台的要求接在配置推导之后：形态和配比定了，向平台要哪些资源也就定了。
+前面各篇讲了一步怎么跑（[《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)、[《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html)、[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)、[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）、这一步的账（[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)）、把这一步放到卡上的三种形态（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）、多了环境的生成作业（[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)、[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)）和代码（[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)）。这一篇把它们变成两件可以照着做的事：**开训前**——给定模型、GPU 数、任务形态，按固定顺序推出系统形态、配比、两套并行配置、同步方式与异步参数，算出全步 MFU 的预期值并逐项拆解损失，为 RL 特有的状态设计 checkpoint，决定要不要为确定性付吞吐的代价，在真实部署上做一轮冒烟检查（同步校验、一致性基线、确定性回归、恢复与告警演练），列出必须采集的指标；**开训后**——一张故障表，每一类只有 RL 系统才有的故障（跨引擎的 NCCL hang、同步中途的 OOM、sleep 之后的静默错误、训推差异导致的 reward 崩塌、沙箱泄漏、Ray 对象存储溢出）的信号与排查路径，以及回到开头那十分钟的排查顺序。引擎对平台的要求接在配置推导之后：形态和配比定了，向平台要哪些资源也就定了。
 
 本篇的核心问题：
 
@@ -126,7 +126,7 @@ Table: 本文的章节安排
 | 步 | 输入 | 输出 | 依据 |
 |---|---|---|---|
 | 1 | 模型规格 · B / G / P / L̄ / L_max · 卡数 · 任务形态 | 三段时间 T_thr / T_tail / T_fwd / T_train · KV 与并发 · 长尾占比 f | [《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的账 |
-| 2 | f · 卡数 · 模型大小 · 是否 Agent | 形态（sync / colocate_async / separate_async）· 配比 n_r : n_t · 沙箱数 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) + [《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html) |
+| 2 | f · 卡数 · 模型大小 · 是否 Agent | 形态（sync / colocate_async / separate_async）· 配比 n_r : n_t · 沙箱数 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) + [《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html) |
 | 3 | 模型大小 · n_t · 序列长度 | 训练侧：FSDP 或 Megatron<br/>TP / PP / EP / CP<br/>offload<br/>动态 token batch | [《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html) + [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 4 | 模型大小 · n_r · L_max · 并发目标 | 推理侧：TP / EP / DP 实例数<br/>gpu_memory_utilization<br/>max_num_seqs<br/>CUDA graph 尺寸<br/>dtype | [《大模型推理系统揭秘》](/deep-dive-into-vllm.html) + [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 5 | 形态 · 模型大小 · 训练后端 | 同步后端：naive / nccl / nixl / sharded_nixl / delta_sharded<br/>bucket<br/>量化传输<br/>LoRA 只传 adapter | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
@@ -536,7 +536,7 @@ Table: 开训验收清单
   - 被训练样本长度 vs 生成样本长度（自加）· 被淘汰组的长度分布（自加）· training/filter_groups/evicted_samples（DAPO 过滤）· training/rollout_failure/evicted_samples（失败组）
   - 随每条轨迹存：每段的生成版本 · 推理侧逐 token logprob · 完成时间 · 进缓冲时间 · 被训练版本 · 淘汰原因（若有）
   - → 告警：rollout_probs_diff_max 相对同步基线阶跃上升；rollout_logprobs_diff_max 出现 > 1 的尖峰（MoE 路由翻转）；staleness mean 超阈值一半；clipfrac 比基线翻倍
-- **[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html) · 环境**
+- **[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html) · 环境**
   - 每轮环境耗时分布（p50 / p99）· 轨迹轮数分布 · 沙箱队列深度 · 容器启动时间 · 执行超时率 · 失败率 · 活跃容器数 vs 上限
   - 按数据源分组的 reward（自加，最重要的一个）· reward 为 0 的比例按源
   - 前缀缓存命中率（vllm:prefix_cache_hits / queries）

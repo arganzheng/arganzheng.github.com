@@ -1164,7 +1164,7 @@ Table: 训练与推理算子的三种组织方式
 
 两者差 bf16 的一格（0.0078125）。vLLM IR 对 bf16 的默认容忍度在这个值附近允许上下各 3 格，两个都算对。
 
-两者都在各自的容忍度之内，但逐位不同。一层差一点，32 层、几千个 token 累积下来，同一份权重在训练框架和推理引擎里算出的 logprob 就会不同。RL 后训练用推理引擎生成、用训练框架计算梯度，这个差直接进了重要性权重（[《RL 后训练基础设施（07）：异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）。这个差什么时候算 bug、怎样用批不变模式和统一的容忍度管住它，是[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)的内容。
+两者都在各自的容忍度之内，但逐位不同。一层差一点，32 层、几千个 token 累积下来，同一份权重在训练框架和推理引擎里算出的 logprob 就会不同。RL 后训练用推理引擎生成、用训练框架计算梯度，这个差直接进了重要性权重（[《RL 后训练基础设施（08）：异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）。这个差什么时候算 bug、怎样用批不变模式和统一的容忍度管住它，是[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)的内容。
 
 **实现分离是两边各自取得性能的前提，代价是数值不再逐位一致；契约统一让这个差有一个共同的基准可以比较**。
 

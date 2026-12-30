@@ -344,7 +344,7 @@ Table: 两次同步各搬什么、难在哪
 ### 1. 四个时刻各发生什么
 
 - **t0，开始生成**：推理引擎持有第 $$t$$ 步的权重 $$\theta_t$$。先 prefill，512 个 prompt 各一次（同一个 prompt 的 16 条回答共享前缀缓存）；再 decode，8192 条序列用连续批处理生成，完成一条补一条，直到最后一条写完。
-- **t1，开始打分**：样本交给打分作业。规则和验证器在 CPU 上，几乎不占时间；代码沙箱几十秒到几分钟（[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)）；奖励模型是一次前向。
+- **t1，开始打分**：样本交给打分作业。规则和验证器在 CPU 上，几乎不占时间；代码沙箱几十秒到几分钟（[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)）；奖励模型是一次前向。
 - **t2，开始训练**：样本和 reward 交给训练器（同步 ①）。依次做参考模型前向（用了 KL 项才有）、旧策略前向、算优势，再按 mini-batch 更新权重。
 - **t3，开始同步权重**：$$\theta_{t+1}$$ 发回推理引擎（同步 ②）。生成和训练共用一组卡时，还要先把训练状态让出、把 KV 池建回来。然后是 t0'，下一步。
 

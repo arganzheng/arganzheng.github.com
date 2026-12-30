@@ -6,7 +6,7 @@ permalink: /slides/rl-post-training-infra.html
 series: rl-post-training-infra
 date: 2026-08-11 23:30:00 +0800
 author: arganzheng
-description: "《RL 后训练基础设施》系列的分享用幻灯片：Ray 的任务、进程与组预留，一步 RL 的三个作业、两次同步与单控制器、样本通路、权重同步从训练分片到推理分片、FLOP / 字节 / 秒三本账、共置 / 分离 / 异步三种形态的墙钟与利用率、共置的显存换手、异步的 staleness 与 off-policy 修正、Agentic rollout 的沙箱与环境、verl 源码、配置与排障。"
+description: "《RL 后训练基础设施》系列的分享用幻灯片：Ray 的任务、进程与组预留，一步 RL 的三个作业、两次同步与单控制器、样本通路、权重同步从训练分片到推理分片、FLOP / 字节 / 秒三本账、共置 / 分离 / 异步三种形态的墙钟与利用率、共置的显存换手、异步的 staleness 与 off-policy 修正、Agentic rollout 的 KV 与 GPU 账、沙箱与环境服务、verl 源码、配置与排障。"
 theme: white
 transition: slide
 ---
@@ -49,7 +49,7 @@ flowchart LR
     end
     subgraph P3["负载升级"]
         direction TB
-        R8["09 Agentic rollout"]
+        R8["09 Agentic rollout"] --> R81["10 沙箱与环境服务"]
     end
     subgraph P4["落地"]
         direction TB
@@ -61,7 +61,7 @@ flowchart LR
 ```
 
 <aside class="notes" markdown="1">
-先用 Ray 的 Task、Actor 与 placement group 解释 worker 组怎样落到卡上。核心模型：一步 RL = 三个作业（生成、打分、训练）+ 两次同步（① 样本从推理引擎进训练器，② 新权重从训练器回推理引擎）。四个部分：01–04 讲一步怎么跑，和选哪种形态无关——01 三个作业与两次同步的时间线、两道墙，02 谁指挥三个作业（单控制器 + worker 组），03 同步 ①（样本通路），04 同步 ②（权重同步）；05–08 讲把这一步放到卡上——05 先算三个作业的账，06 三种形态的时间模型、长尾、配比，07 只有共置才有的显存换手，08 只有异步才有的样本过期；分离不单开一篇，配比在 06、12，跨机同步在 04。09 是负载变了，生成作业里多了环境，长尾放大到让异步从「可以考虑」变成「必须」。11、12 是源码与运维。
+先用 Ray 的 Task、Actor 与 placement group 解释 worker 组怎样落到卡上。核心模型：一步 RL = 三个作业（生成、打分、训练）+ 两次同步（① 样本从推理引擎进训练器，② 新权重从训练器回推理引擎）。四个部分：01–04 讲一步怎么跑，和选哪种形态无关——01 三个作业与两次同步的时间线、两道墙，02 谁指挥三个作业（单控制器 + worker 组），03 同步 ①（样本通路），04 同步 ②（权重同步）；05–08 讲把这一步放到卡上——05 先算三个作业的账，06 三种形态的时间模型、长尾、配比，07 只有共置才有的显存换手，08 只有异步才有的样本过期；分离不单开一篇，配比在 06、12，跨机同步在 04。09、10 是负载变了，生成作业里多了环境：09 看 GPU 侧（KV 留不住，卡反而不够），10 看环境侧（几千个沙箱怎样建、怎样管），长尾放大到让异步从「可以考虑」变成「必须」。11、12 是源码与运维。
 </aside>
 
 ---
@@ -362,7 +362,7 @@ driver 只写一行调用，不知道组里有几张卡。切法由 worker 方�
 <aside class="notes" markdown="1">
 原文 /rl-sample-path-transferqueue-and-replay-buffer.html。
 这一篇处理单控制器的两个代价。数据经过控制器：样本以键值存在 TransferQueue，调用里只传 `KVBatchMeta`（键与标签），键是 `{uid}_{session_id}_{index}`；`ReplayBuffer` 以 GRPO 组为单位取样，组状态 pending → running → finished / failure。driver 只读回结果列，用来改名、算优势和指标；模型输入由 worker 自己取。每次调用是一个同步点：rollout 做成 server 模式，driver 提交即返回、等待挪到 ReplayBuffer.sample，agent loop 经 Ray actor 调用请求推理服务，推理引擎常驻，样本完成一条进一条，这是异步形态的前提；三种 trainer 模式共用同一条样本通路。
-8B 推理场景：8192 条 × 8K token，每条 token id 32 KB；同步 ① 字节少（几百 MB 到几 GB），但它是控制流的同步点——两道同步的墙里的第一道。
+8B 推理场景：8192 条 × 8K token，每条 token id 64 KB（int64）；同步 ① 字节少（几百 MB 到几 GB），但它是控制流的同步点——两道同步的墙里的第一道。
 </aside>
 
 <!-- v -->
@@ -655,7 +655,19 @@ fp32 参数、梯度各 16.4 GB，Adam 状态 32.8 GB 只在 update_actor 期间
 
 <aside class="notes" markdown="1">
 原文 /async-rl-staleness-partial-rollout-and-off-policy-correction.html。
-结论原文：同步的墙拆掉之后，样本在三处偏离当前策略——**staleness、训推不一致、缓冲淘汰**，三者机制不同；系统要多记每 token 的推理侧 logprob 与生成版本号，修正的系统要求是 **logprob 的份数**。三者怎么在信号上分开，放在 10 的子页。
+结论原文：同步的墙拆掉之后，样本在三处偏离当前策略——**staleness、训推不一致、缓冲淘汰**，三者机制不同；系统要多记每 token 的推理侧 logprob 与生成版本号，修正的系统要求是 **logprob 的份数**。三者怎么在信号上分开，放在 12 的子页。
+</aside>
+
+<!-- v -->
+
+### 旧样本为什么还能用：重要性采样
+
+![用旧策略的 10 次采样估计新策略的平均奖励](/img/in-post/async-rl-importance-sampling.svg){: style="max-height: 420px"}
+
+每个样本乘「新概率 / 旧概率」；权重越散，有效样本越少
+
+<aside class="notes" markdown="1">
+原文 /async-rl-staleness-partial-rollout-and-off-policy-correction.html 二。旧策略采多了的样本权重小于 1，采少了的大于 1。整条序列的权重是逐 token 权重的连乘，很快失控，所以修正多在 token 级，过期要有上限。
 </aside>
 
 <!-- v -->
@@ -680,7 +692,7 @@ fp32 参数、梯度各 16.4 GB，Adam 状态 32.8 GB 只在 update_actor 期间
 drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 s
 
 <aside class="notes" markdown="1">
-原文 /async-rl-staleness-partial-rollout-and-off-policy-correction.html 二、2，原文里这张图可以逐步播放。三个组在 global_steps = 1 提交，2K / 8K / 32K 用时 40 / 150 / 600 s，阈值 2。跨度 = 当前 global_steps − 组提交时的 global_steps + 1。drop 只判完成的组、用 `>`：b 跨度 2 取走，c 第 5 步完成、5 > 2 淘汰并补发。wait 判在飞的组、用 `>=`：第 2 步 c 跨度 2 就阻塞，600 s 完成后 b、c 按标签从旧到新取走、跨度 2；第 5 步从 1050 s 开始，drop 是 600 s。
+原文 /async-rl-staleness-partial-rollout-and-off-policy-correction.html 三、3，原文里这张图可以逐步播放。三个组在 global_steps = 1 提交，2K / 8K / 32K 用时 40 / 150 / 600 s，阈值 2。跨度 = 当前 global_steps − 组提交时的 global_steps + 1。drop 只判完成的组、用 `>`：b 跨度 2 取走，c 第 5 步完成、5 > 2 淘汰并补发。wait 判在飞的组、用 `>=`：第 2 步 c 跨度 2 就阻塞，600 s 完成后 b、c 按标签从旧到新取走、跨度 2；第 5 步从 1050 s 开始，drop 是 600 s。
 </aside>
 
 <!-- v -->
@@ -692,7 +704,7 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 每个 mini-batch 都切回 θ0 算 old_log_prob，π_prox 整步不变
 
 <aside class="notes" markdown="1">
-原文 /async-rl-staleness-partial-rollout-and-off-policy-correction.html 四、2，原文里这张图可以逐步播放。parameter_sync_step = 3：mb0 save(0) 存 θ0、直接算、更新得 θ1；mb1 save(1)、restore(0)、算、restore(1)、clear(1)、更新得 θ2；mb2 同样；步末 update_weights 同步 θ3。快照只存参数分片、不含优化器状态：32B、fp32 参数合计约 131 GB，8 卡每卡约 16 GB；mb1 起每个 mini-batch 一次 D2H、两次 H2D，按 PCIe 25 GB/s 单向约 2 s。例子 token：0.20 / 0.30 / 0.33，权重 1.5、比值 1.1。
+原文 /async-rl-staleness-partial-rollout-and-off-policy-correction.html 六、6，原文里这张图可以逐步播放。parameter_sync_step = 3：mb0 save(0) 存 θ0、直接算、更新得 θ1；mb1 save(1)、restore(0)、算、restore(1)、clear(1)、更新得 θ2；mb2 同样；步末 update_weights 同步 θ3。快照只存参数分片、不含优化器状态：32B、fp32 参数合计约 131 GB，8 卡每卡约 16 GB；mb1 起每个 mini-batch 一次 D2H、两次 H2D，按 PCIe 25 GB/s 单向约 2 s。例子 token：0.20 / 0.30 / 0.33，权重 1.5、比值 1.1。
 </aside>
 
 <!-- v -->
@@ -703,6 +715,24 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 
 <!-- v -->
 
+### 五种做法，verl 默认是第二种
+
+| 做法 | verl 的开关 | 过期修了吗 |
+|---|---|---|
+| 一、不重算 | `bypass_mode: true` | 修了，但占掉裁剪区间 |
+| 二、重算，不乘权重 | 默认 | **没修，也不报错** |
+| 三、decoupled PPO | `rollout_is: token` | 修了 |
+| 四、加 TIS | `rollout_is_threshold: 2` | 修了，极端权重截断 |
+| 五、再加 MIS | `rollout_rs: token_k1` | 修了，极端 token 屏蔽 |
+
+切到异步时，要自己打开 `rollout_is`
+
+<aside class="notes" markdown="1">
+原文 /async-rl-staleness-partial-rollout-and-off-policy-correction.html 六、2 与 六、5。同步形态下默认值没有问题，两份旧策略是同一个版本。另一条路是让训练器和推理引擎逐位一致（vLLM 2026-11 的博客，1.5B 落后 8 个版本 48.53%，同步 48.91%），权重里只剩过期这一项；大模型还没有长跑。
+</aside>
+
+<!-- v -->
+
 
 ### 常见误区
 
@@ -710,21 +740,21 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 
 ---
 
-## 09 · Agentic rollout：rollout 变成分布式系统
+## 09 · Agentic rollout：等环境时，卡反而更不够
 
-**500 任务 = 8 万次容器执行、1300–1800 并发沙箱**
+**等环境时 KV 留不住，下一轮从头算**
 
 | 32 卡，目标 30 分钟 | 数 |
 |---|---|
-| decode | ≈ 1880 s——光这一项就超过 30 分钟 |
+| 同时在跑 | 约 1800 条，每卡 56 条；其中 14 条在生成 |
+| decode | ≈ 1880 s，每卡 530 token/s——光这一项就超过 30 分钟 |
 | prefill | 160 s（KV 命中）—— **1600 s**（默认配置接近全重算） |
-| 每卡 | 14 条在生成，530 token/s |
-| 训练侧 | 12.8 EFLOP |
-| token 来源 | 八成来自环境 |
+| 要多少卡 | 36–62 张，看命中率 |
+| 训练侧 | 12.8 EFLOP，八成 token 来自环境 |
 
 <aside class="notes" markdown="1">
 原文 /agentic-rollout-what-changes-on-the-gpu-side.html。
-结论原文：500 任务 × G = 8 × 20 轮 = **8 万次容器执行、667–1300 CPU·h、1300–1800 并发沙箱**；KV 驻留决定 prefill 是二次还是线性；**沙箱是第三个池**；环境方差让异步成必需。
+例子：8B、32 张 H100 做 rollout，500 任务 × G = 8 × 20 轮，每轮生成 400 token（约 10 s）、环境 30 s、返回 1600 token。容易以为四分之三时间在等环境、GPU 应该很闲；实际等的是轨迹，不是卡，卡去算别的轨迹，在跑的轨迹变多，KV 池放不下。等环境多久不改变同时在生成的条数，只改变挂着多少条、要留多少 KV。
 </aside>
 
 <!-- v -->
@@ -734,15 +764,121 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 ![ToolAgentLoop 跑一条两轮轨迹：状态机与 prompt_ids、response_mask、response_logprobs 一起增长](/img/in-post/agentic-rollout-what-changes-on-the-gpu-side-tool-agent-loop-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /agentic-rollout-what-changes-on-the-gpu-side.html 二.1，原文里这张图可以逐步播放。缩小示意：prompt 4 个 token，第 1 轮生成 3 个（含 tool_call），工具输出 = turn_separator 1 个 + 3 个，第 2 轮生成 2 个后结束；真实规模 prompt 约 2K、每轮生成约 400、工具输出约 1600、20 轮。PENDING → GENERATING → PROCESSING_TOOLS → GENERATING → TERMINATED；response_mask = 1,1,1,0,0,0,0,1,1，环境 token 的 logprob 补 0.0；第 1 轮负载均衡器选在飞请求最少的实例并记下 request_id，第 2 轮回到同一实例；收尾按 len(response_mask) = 9 切出 4 个 prompt_ids、9 个 response_ids，num_turns = 1 + 2 + 1 = 4，extra_fields 只记 min / max_global_steps。源码 verl v0.10.0 tool_agent_loop.py、router.py。
+原文 /agentic-rollout-what-changes-on-the-gpu-side.html 二、1，原文里这张图可以逐步播放。缩小示意：prompt 4 个 token，第 1 轮生成 3 个（含 tool_call），工具输出 = turn_separator 1 个 + 3 个，第 2 轮生成 2 个后结束；真实规模 prompt 约 2K、每轮生成约 400、工具输出约 1600、20 轮。PENDING → GENERATING → PROCESSING_TOOLS → GENERATING → TERMINATED；response_mask = 1,1,1,0,0,0,0,1,1，环境 token 的 logprob 补 0.0；第 1 轮负载均衡器选在飞请求最少的实例并记下 request_id，第 2 轮回到同一实例；收尾按 len(response_mask) = 9 切出 4 个 prompt_ids、9 个 response_ids，num_turns = 1 + 2 + 1 = 4，extra_fields 只记 min / max_global_steps。源码 verl v0.10.0 tool_agent_loop.py、router.py。
 </aside>
 
 <!-- v -->
 
+### token 连续性：只编码新增的
+
+![把已生成的 token 解码后再编码，会得到另一串 id](/img/in-post/agentic-rollout-retokenize-boundary.svg){: style="max-height: 420px"}
+
+旧的 token 直接拼 id，不解码再编码；否则训练用的序列和采样时不同
+
+<aside class="notes" markdown="1">
+原文 /agentic-rollout-what-changes-on-the-gpu-side.html 二、2。用 Qwen3 的分词器实跑的例子：采样得到 9207、198 两个 token，解码成文字再编码会合并成 16707 一个。verl 的 Continuous Token 只编码新增的消息，轮边界按模型家族补。
+</aside>
+
+<!-- v -->
+
+### KV 逐出：差一格，全不中
+
+![LRU 逐出：池子差一格，命中从全中变成全不中](/img/in-post/agentic-rollout-lru-eviction.svg){: style="max-height: 440px"}
+
+每卡 56 条要 147 GB，池子 50 GB：命中率接近零，不是三分之一
+
+<aside class="notes" markdown="1">
+原文 /agentic-rollout-what-changes-on-the-gpu-side.html 三、2 与 三、3。LRU 总是先扔下一个要回来的。做完同一步要的卡·秒：每卡 56 条 109 K；降到 20 条，命中率上来了但 decode 变慢，151 K；56 条加 KV 卸载 65 K。所以主要出路是把 KV 卸载到主机内存。粘性路由是命中的前提。
+</aside>
+
+<!-- v -->
+
+### prefill 打断 decode：拆到两组卡
+
+![prefill 与 decode 混在一起，和拆到两组卡](/img/in-post/agentic-rollout-pd-disaggregation.svg){: style="max-height: 420px"}
+
+命中率越高越不需要拆；先留住 KV，再考虑 PD 分离
+
+<aside class="notes" markdown="1">
+原文 /agentic-rollout-what-changes-on-the-gpu-side.html 三、6。verl v0.10.0 支持单机内多 P 多 D。命中率低时 prefill 卡要得多，命中率上来后 P 只要很少几张。
+</aside>
+
+<!-- v -->
 
 ### 常见误区
 
-- 「开了前缀缓存，多轮 prefill 就是线性的」——命中要 KV 块还在显存；等环境的 30 秒里被逐出；KV 卸载是出路
+- 「四分之三的时间在等环境，GPU 应该很闲」——等的是轨迹，不是卡
+- 「开了前缀缓存，多轮 prefill 就是线性的」——命中要 KV 块还在显存；等环境的 30 秒里被逐出
+
+---
+
+## 10 · 沙箱与环境服务：几千个环境怎样建、怎样管
+
+**沙箱的边界就是 reward 的边界**
+
+| 一步，500 任务 × 8 条 × 20 轮 | 数 |
+|---|---|
+| 执行 | 8 万次，667–1300 CPU·h |
+| 沙箱 | 整条占着 1800 个，两轮之间释放 1300 个 |
+| 机器 | 约 45 台 80 核，对 4 台 8 卡 |
+| 建一个 | 镜像在本机 4.1 s，要拉镜像 17.4 s |
+| 一条轨迹 | 800 s，跨约 5 个权重版本 |
+
+<aside class="notes" markdown="1">
+原文 /sandboxes-and-environment-services-building-and-running-thousands.html。
+沙箱是第三个池，沙箱数是第三个配比变量。「每轮都跑测试」偏重：换成 5 轮测试 + 15 轮轻操作，执行降到 183 CPU·h、沙箱约 810 个，CPU 可以超卖，先不够的是内存。环境的钱占多少看任务，Amazon 的 Sandman 训练里只有 GPU 的 1.7%–4.0%。建沙箱的时间也来自 Sandman 的实测。大规模案例还有 DeepSeek 的 DSec。
+</aside>
+
+<!-- v -->
+
+### 会话表：轨迹、沙箱、推理实例
+
+![会话表：一条轨迹同时粘在一个沙箱和一个推理实例上](/img/in-post/sandboxes-and-environment-services-session-table.svg){: style="max-height: 420px"}
+
+二十轮都要回到同一个沙箱；租约到期没人续，就收回
+
+<aside class="notes" markdown="1">
+原文 /sandboxes-and-environment-services-building-and-running-thousands.html 二、3。五个操作：创建、执行、读写文件、快照、销毁。用过的沙箱不还回热池。verl 内置的 ToolAgentLoop 每次工具调用都 create / execute / release，跨轮保留沙箱要自己写 agent loop，或在 execute 里按轨迹找回。
+</aside>
+
+<!-- v -->
+
+### 在干净的沙箱里判分
+
+![在一个干净的沙箱里判分，只带过去补丁](/img/in-post/sandboxes-and-environment-services-clean-container-grading.svg){: style="max-height: 420px"}
+
+模型用过的沙箱里，测试文件和运行环境都可能被改过
+
+<aside class="notes" markdown="1">
+原文 /sandboxes-and-environment-services-building-and-running-thousands.html 三、2。训练在鼓励模型想办法让测试通过，所以隔离要求高于 CI。只把源码的补丁带到干净的沙箱里跑测试。
+</aside>
+
+<!-- v -->
+
+### 网关：现成的 agent 不改代码接进训练
+
+![网关怎样把一串请求拼成训练用的轨迹](/img/in-post/sandboxes-and-environment-services-gateway-rebuild.svg){: style="max-height: 420px"}
+
+请求是上一次的延长就接上；历史被改写，就断成两条
+
+<aside class="notes" markdown="1">
+原文 /sandboxes-and-environment-services-building-and-running-thousands.html 四、2。Claude Code、mini-SWE-agent 这类 agent 只会发 messages，网关认出同一条会话、拼回 token 轨迹。
+</aside>
+
+<!-- v -->
+
+### 失败先分是谁的错
+
+| 谁的错 | 例子 | 怎么处理 |
+|---|---|---|
+| 模型 | 测试没过、命令超时、写坏了文件 | 记 0 分，照常训练 |
+| 平台 | 沙箱没起来、镜像没拉到、机器掉了 | 作废重跑，单独计数 |
+
+平台的错记成 0 分，等于教错
+
+<aside class="notes" markdown="1">
+原文 /sandboxes-and-environment-services-building-and-running-thousands.html 五、1 与 五、2。verl 内置的 loop 把工具抛出的异常都当成输出交给模型，不区分两类，要在自己的工具里处理。有副作用的命令不能盲目重发，要做成幂等。
+</aside>
 
 ---
 
@@ -873,7 +1009,7 @@ flowchart TB
 - 「异步的代价只是样本过期一点」——三个机制三组信号
 - 「drop 过期样本是中性的」——系统性丢长回答
 - 「开了前缀缓存多轮 prefill 就线性」——等环境时被逐出
-- 「reward 为 0 就是环境出错」——0 是合法值
+- 「测试没过就给 0 分」——先分是模型的错还是平台的错
 {: .fragments}
 
 ---
@@ -883,16 +1019,18 @@ flowchart TB
 | 篇 | 一个数 / 一个公式 |
 |---|---|
 | 00 | 两个单卡 bundle：全局两卡不等于单机两卡 |
-| 01 | 三个作业 + 两次同步；墙 ① 在 t2、墙 ② 在 t3；三份 logprob；单控制器 + worker 组 |
-| 02 | 8192 条 × 8K token；每条 token id 32 KB；调用里只传 `KVBatchMeta` |
-| 03 | 671B FP8 30–80 s；235B 直写 21.7 → 6.35 s；delta 21×；bucket 2048 MB |
-| 04 | 602 + 72 + 136 = 810 s；MFU 13%；每 token 12N_a |
-| 05 | 共置 810 / 分离 1500 / 异步 618 s；配比按时间 2 : 1 |
-| 06 | 换手 164 GB、9 s、< 3%；0.5 → 745 s；16N/n ≤ 70 GB |
-| 07 | $$s \approx \lfloor(\text{gen} + \text{wait})/T_{int}\rfloor$$；TIS min(w, 2)；3 份 logprob |
-| 08 | 8 万次执行；1300–1800 沙箱；prefill 160 vs 1600 s |
-| 09 | 十二步、四类进程、三条链路；TransferQueue |
-| 10 | 瀑布 100 − 48.0 − 24.2 − 14.5 ≈ 13%；数据 → 版本 → 异步 → 实现 |
+| 01 | 三个作业 + 两次同步；墙 ① 在 t2、墙 ② 在 t3；三份 logprob |
+| 02 | 单控制器 + worker 组；随调用走一步约 14 GB 经过 driver |
+| 03 | 8192 条 × 8K token；每条 token id 64 KB；调用里只传 `KVBatchMeta` |
+| 04 | 671B FP8 30–80 s；235B 直写 21.7 → 6.35 s；delta 21×；bucket 2048 MB |
+| 05 | 602 + 72 + 136 = 810 s；MFU 13%；每 token 12N_a |
+| 06 | 共置 810 / 分离 1500 / 异步 618 s；配比按时间 2 : 1 |
+| 07 | 换手 164 GB、9 s、< 3%；0.5 → 745 s；16N/n ≤ 70 GB |
+| 08 | $$s \approx \lfloor(\text{gen} + \text{wait})/T_{int}\rfloor$$；TIS min(w, 2)；3 份 logprob |
+| 09 | 每卡 56 条在跑、530 token/s；prefill 160 vs 1600 s；36–62 张卡 |
+| 10 | 8 万次执行；1300–1800 沙箱；判分换干净沙箱；平台的错不记 0 分 |
+| 11 | 十二步、四类进程、三条链路；TransferQueue |
+| 12 | 瀑布 100 − 48.0 − 24.2 − 14.5 ≈ 13%；数据 → 版本 → 异步 → 实现 |
 
 ---
 

@@ -48,7 +48,7 @@ updated: 2026-12-29
 | 权重布局 | FSDP 的 DTensor 分片、Megatron 的 TP/PP/EP 分片 → vLLM 的 TP/EP 分片（可能还要量化成 FP8），怎么搬？ |
 | 同步的墙 | 严格 on-policy 要求"生成完 → 训练 → 同步权重 → 再生成"，长尾的一条轨迹让所有 GPU 等它 |
 | 异步的代价 | 生成用 k 步前的权重，样本过期，重要性比修正的边界在哪？ |
-| 环境 | Agent 轨迹里八成 token 来自环境，环境的 CPU 小时与模型的 GPU 小时同量级，两个集群怎么配比？ |
+| 环境 | Agent 轨迹里八成 token 来自环境，等环境时 KV 留不住，GPU 反而不够；几千个沙箱是第三个池，三个池怎么配比？ |
 
 Table: 把组件放进 RL 循环之后才出现的五个问题
 
@@ -76,7 +76,7 @@ Table: 把组件放进 RL 循环之后才出现的五个问题
 
 ### 训练平台与调度团队
 
-你负责让 RL 任务和预训练、SFT 任务在同一个集群上跑。RL 任务对平台的要求与它们不同：一个任务里有两类形态相反的 GPU 负载、可能还有一个几千容器的沙箱集群、一个 reward 服务、一个 Ray 集群；它的弹性、checkpoint 与故障恢复语义也不同。本系列的[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)与[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)是引擎对平台提出的要求。
+你负责让 RL 任务和预训练、SFT 任务在同一个集群上跑。RL 任务对平台的要求与它们不同：一个任务里有两类形态相反的 GPU 负载、可能还有一个几千容器的沙箱集群、一个 reward 服务、一个 Ray 集群；它的弹性、checkpoint 与故障恢复语义也不同。本系列的[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)与[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)是引擎对平台提出的要求。
 
 ### 想读懂 verl 源码的开发者
 
@@ -101,8 +101,9 @@ verl 的核心目录是本系列的源码阅读线。读完后你应该能在 `v
 | 二、放到卡上 | [《负载画像》](/rl-step-ledger-flops-bytes-seconds.html) | 三个作业各做多少 FLOP、占多少显存、花多少秒（FLOP、字节、秒三本账 · KV 放不下与分波 · 为什么生成占四分之三 · 全步 MFU） |
 | ^^ | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) | 共置、分离、异步三种形态的时间模型、长尾与配比（时分复用 vs 空分复用 · 利用率、气泡与正确性代价 · rollout : train 的 GPU 配比） |
 | ^^ | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) | 只有共置才有的显存换手（显存归属切换 · sleep / wake_up 与 memory saver · CUDA graph 与 KV 池的重建代价） |
-| ^^ | [《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) | 只有异步才有的样本过期（staleness 上限 · 部分 rollout · 重要性比与训推不一致 · 样本缓冲与流式数据） |
-| 三、负载升级 | [《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html) | 生成作业里多了环境之后系统怎么变（agent loop · 几千容器的沙箱集群 · 长尾轨迹调度 · reward 服务化 · 环境账与 GPU 账） |
+| ^^ | [《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) | 只有异步才有的样本过期（重要性采样 · staleness 上限 · 部分 rollout · 训推不一致与五种修正 · 样本缓冲） |
+| 三、负载升级 | [《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html) | 生成作业里多了环境，GPU 侧怎样变（一条轨迹怎样生成 · 前缀缓存与 KV 逐出 · PD 分离 · GPU 账） |
+| ^^ | [《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html) | 几千个环境怎样建、怎样管（沙箱的一生 · 隔离、判分与镜像 · 黑盒 agent 与网关 · 失败分类 · 三个池的配比 · 选型） |
 | 四、落地 | [《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html) | 一步在 verl 里走一整圈，经过哪些函数、进程与链路；末尾对照 slime 与 AReaL（单控制器 · worker 组 · rollout server · checkpoint engine · 样本通路 · 两个反例的分歧点） |
 | ^^ | [《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) | 从账推配置，从信号推原因（GPU 配比 · 两套并行配置 · 全步 MFU · RL 状态的 checkpoint · 确定性 · 开训前的冒烟检查 · 常见故障） |
 
@@ -112,7 +113,7 @@ Table: Ray 前置篇与 RL 正文的四个部分
 
 - **第一部分讲一步怎么跑**，和选哪种形态无关：三个作业与两次同步的时间线、谁指挥三个作业，同步 ①、同步 ②。这三篇的内容在共置、分离、异步下都成立。
 - **第二部分讲把这一步放到卡上**：先算三本账，知道每一段多长、占多少显存；再是三种形态的时间模型、长尾与配比，再是只有共置才有的显存换手、只有异步才有的样本过期。分离不单开一篇：它的配比在[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)与[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)，跨机同步在[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)。
-- **第三部分是负载升级**：Agent 训练让生成作业里多了环境。
+- **第三部分是负载升级**：Agent 训练让生成作业里多了环境。前一篇看 GPU 侧，后一篇看环境侧。
 - **第四部分是落地**：源码与运维。
 
 三条交织的线索：
@@ -153,7 +154,7 @@ flowchart TB
     end
     subgraph P3["第三部分：负载升级"]
         direction TB
-        ENV["<b>生成作业里多了环境（《Agentic rollout》）</b><br/>• 一条轨迹是几十轮模型与环境交替<br/>• 环境耗时的方差远大于回答长度的方差"]
+        ENV["<b>生成作业里多了环境（《Agentic rollout》《沙箱与环境服务》）</b><br/>• 一条轨迹是几十轮模型与环境交替<br/>• 环境耗时的方差远大于回答长度的方差"]
     end
     subgraph P4["第四部分：落地"]
         direction TB
@@ -190,7 +191,7 @@ flowchart TB
 - **三种形态**：全系列唯一一个真正的选择点，[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)把它写成一张决策表。
 - **显存换手**：只有共置形态需要，是一笔「做了选择才有」的纯开销——分离形态根本不存在这个问题，详见[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)。
 - **样本过期**：只有异步形态需要，而且它是全系列唯一一个**算法上的**代价——别的机制只影响一步要多久，这一个影响训出来的模型，详见[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)。
-- **环境**：Agent 训练不引入新的形态，但它把长尾放大一到两个数量级，于是异步从「可以考虑」变成「必须」，详见[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)。
+- **环境**：Agent 训练不引入新的形态，但它把长尾放大一到两个数量级，于是异步从「可以考虑」变成「必须」，详见[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)与[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)。
 - **落地**：[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)按「配置 → worker → 一步数据流」把前面的机制串回一个系统，[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)反过来从一个异常信号倒推回它出在哪个机制上。
 
 ### 一个 RL 作业跑起来后，这组卡上住着什么
@@ -203,10 +204,10 @@ flowchart TB
 | 推理引擎的权重副本（bf16 或 FP8） | 推理引擎（vLLM 或 SGLang） | 推理侧，按推理 TP 切片 | 整个作业 | 不换手，但每步被整体覆写一次（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)） |
 | KV 池 | 推理引擎的块管理器 | 推理侧 | 整个作业；共置下每步被释放再重建 | **会**：生成段独占，训练段整块让出（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)） |
 | 参考模型权重（算 KL 用） | ref worker | 训练侧 | 整个作业 | 常驻 CPU，要算 KL 时才搬上卡 |
-| 奖励模型权重，或外部奖励服务 | RM worker，或集群里的另一批机器 | 看奖励的形态：生成式 RM 在卡上，规则校验与代码沙箱完全不在 GPU 上 | 整个作业 | 不换手（[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)） |
+| 奖励模型权重，或外部奖励服务 | RM worker，或集群里的另一批机器 | 看奖励的形态：生成式 RM 在卡上，规则校验与代码沙箱完全不在 GPU 上 | 整个作业 | 不换手（[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)） |
 | 一波 rollout 的在飞请求与它们的 KV | 推理引擎的调度器 | 推理侧 | 一波生成 | 部分 rollout 会让没写完的轨迹跨步存活（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)） |
 | 一步的训练样本（token、logprob、advantage） | 单控制器与样本队列 | CPU 内存，按 DP 维切给各 worker | 一步；异步下进 replay buffer 后可活 $$k$$ 步 | 不换手，但会跨步滞留——这就是 staleness（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)） |
-| 沙箱容器与它的会话状态 | 沙箱网关 | 集群里的 CPU 节点，几千个容器 | 一条轨迹 | 不在 GPU 上，但 GPU 在等它（[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)） |
+| 沙箱容器与它的会话状态 | 沙箱网关 | 集群里的 CPU 节点，几千个容器 | 一条轨迹 | 不在 GPU 上，但它让轨迹的 KV 白占着显存（[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)） |
 | checkpoint（训练状态 + 数据进度 + 样本缓冲 + 版本号） | 训练器与控制器 | 持久存储 | 跨作业 | 恢复语义比预训练多三样东西（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)） |
 
 Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东西
@@ -216,7 +217,7 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 1. **寿命只有三档**：整个作业、一波 rollout、一步。跨档的只有两个特例——部分 rollout 的在飞轨迹，和异步下滞留在缓冲里的样本，而这两个特例正是[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)全篇要处理的东西。
 2. **一张卡上有两份权重**。训练侧一份、推理侧一份，格式和切法都不同，还要每步对齐一次——这是 RL 系统与纯训练、纯推理系统最根本的差别，也是[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)存在的理由。
 3. **真正会换手的只有两行**：训练状态和 KV 池。其余的要么常驻、要么根本不在 GPU 上。所谓「共置的切换代价」，说到底就是这两行在一步里各搬两次。
-4. **有三样东西完全不在 GPU 上**：沙箱容器、规则类奖励、样本队列。它们一分 GPU 显存都不占，却能让一整组卡闲着——[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)算的就是这笔账。
+4. **有三样东西完全不在 GPU 上**：沙箱容器、规则类奖励、样本队列。它们一分 GPU 显存都不占，却能让一整组卡闲着——[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)算的就是这笔账。
 
 > [!NOTE] Java 经验参照：在线服务与批处理混部
 >
@@ -374,10 +375,11 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 
 这一篇会覆盖：
 
+- 重要性采样：旧策略的样本凭什么还能用，权重什么时候会失控；
 - staleness 的定义与控制：训练用第 $$t$$ 步的权重更新，样本由第 $$t-k$$ 步的权重生成；$$k$$ 的上限（AReaL 的 `max_head_offpolicyness`、verl 的 `max_off_policy_threshold` 与 `drop` / `wait` 两种策略）；$$k = 1$$–$$4$$ 在多数报告里几乎无损；
 - **部分 rollout**（Kimi k1.5、AReaL）：给每步的生成设 token 或时间上限，没生成完的序列暂停、下一步用新权重继续——一条轨迹跨越多个策略版本；它把长尾截平的代价是同一条序列的不同段来自不同策略；
 - 算法修正：重要性比 $$\rho = \pi_\theta / \pi_{old}$$ 与 clip 在 off-policy 下的行为；AReaL 的 decoupled PPO loss（把"生成策略"与"近端策略"分开）；按 token 记录 $$\log \pi_{old}$$ 与策略版本号的系统开销；
-- **训推不一致**（training-inference mismatch）：推理引擎（vLLM / SGLang，可能 FP8、不同的 kernel 与 reduce 顺序）算出的 $$\log \pi$$ 与训练器（FSDP / Megatron，bf16）算出的不同，本身就是一种 off-policy；TIS（truncated importance sampling）等修正；
+- **训推不一致**（training-inference mismatch）：推理引擎（vLLM / SGLang，可能 FP8、不同的 kernel 与 reduce 顺序）算出的 $$\log \pi$$ 与训练器（FSDP / Megatron，bf16）算出的不同，本身就是一种 off-policy；TIS（truncated importance sampling）等修正，以及让两边逐位一致；
 - 样本通路：rollout 完成一条就进**样本缓冲**（replay buffer），训练器取够一个 batch 就更新；缓冲的淘汰规则（过期、DAPO 式过滤掉全对 / 全错的组、失败的 rollout）；流式数据加载与"变长 global batch"；
 - 异步下的权重同步频率与方式：不再是"每步一次、全员停下"，而是推理引擎在请求之间换权重、或多个推理实例轮流更新；正在生成的请求怎么办——中断重来、还是记下版本继续；
 - verl 的 `colocate_async` / `separate_async` 里这些机制的实现：replay buffer、staleness 策略、流式 dataloader、异步 checkpoint 恢复；AReaL 的完全异步设计（rollout controller + 样本缓冲 + 版本管理）在[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)对照。
@@ -388,25 +390,44 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 
 实践：在 8 卡上用 verl 的 `colocate_async` 模式跑一个小模型的 GRPO，对比 $$k = 0, 1, 2, 4$$ 的吞吐与 reward 曲线；记录两侧 logprob 的差并人为放大（推理侧换 FP8）观察影响。
 
-### 9. Agentic rollout：多轮、工具、沙箱与环境服务
+### 9. Agentic rollout：多了环境，GPU 侧怎样变
 
-这一篇讨论 rollout 不再是"推理引擎批量生成"、而是"模型与环境交替几十轮"时系统的变化。它是[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的最强动机：环境的耗时方差比生成长度的方差大得多。
+rollout 不再是「推理引擎批量生成」，而是「模型与环境交替几十轮」。这一篇只把环境当成「平均等 30 秒」，看它给推理引擎带来什么。
 
 这一篇会覆盖：
 
-- agent loop 的结构：模型生成一段 → 解析出工具调用 → 环境执行（几毫秒到几分钟）→ 结果追加进上下文 → 再生成；一条轨迹几万 token、几十轮，其中八成 token 是环境返回的；
-- 推理引擎侧的要求：**前缀缓存**让每轮的追加只 prefill 新增部分（累计 prefill 从二次降到线性）；多轮 token 的连续性（chat template 在轮与轮之间的边界处理，verl 的 continuous token 机制）；一条轨迹在几十轮之间保持 KV 还是重新 prefill；
-- **沙箱集群**：代码类任务每条轨迹要起一个容器、跑测试套件、重复十几轮——一步 rollout 是几万次容器执行；容器的启动时间、镜像分发、状态回收、并发上限、隔离与安全；环境的 CPU·小时与模型的 GPU·小时同量级——**Agent RL 的集群里 GPU 旁边有一个与之匹配的 CPU 集群**；
-- 环境服务化：环境与 reward 做成独立服务（OpenAI / Anthropic 兼容的接口、会话网关），推理引擎与训练器都不直接碰它；verl 的 agent loop 与 uni-agent 网关走的就是这条路（slime 的 `slime/agent` 模块同理）；"黑盒 agent"——把 Claude Code、mini-SWE-agent 一类现成的 harness 直接接进 RL 训练；
-- 长尾调度：一步里 95% 的轨迹早已完成、5% 卡在一个 10 分钟的测试上；同步形态下 GPU 在等，异步形态下轨迹完成一条就进缓冲；轨迹级的超时、重试与丢弃策略；变长 global batch；
-- reward 的形态：规则验证器（CPU，快）、代码执行（沙箱，慢且方差大）、生成式 RM（另一个 LLM 的推理服务，共置或独立）——三种在系统上完全不同的东西怎样进同一条通路；
-- 环境账与 GPU 账：一步 SWE-bench 规模的 rollout 要多少 CPU 核·小时、多少并发容器才能让墙钟与训练匹配；沙箱并发数是新的配比变量。
+- 一条轨迹怎样生成：模型写一段、解析工具调用、环境执行、结果接回上下文；几万 token，八成来自环境，不进 loss；
+- **token 连续性**：只编码新增的消息、直接拼 id，把旧的解码再编码会得到另一串 id；
+- **前缀缓存与 KV 逐出**：命中时每轮只算新增的，不命中时整个上下文从头算，差十倍；KV 池只放得下三分之一的轨迹时，LRU 下几乎不命中；
+- 把 KV 留住的办法（卸载到主机内存、粘性路由），以及 rollout 的 **PD 分离**；
+- GPU 账：32 张卡做这一步要多少秒，换一种任务哪些数会变；
+- verl 的 agent loop：组件、一条轨迹经过的路、多模态。
 
 核心问题是：
 
-> **500 个代码任务 × $$G = 8$$ × 20 轮，每轮跑一次几十秒的测试。一步 rollout 要多少次容器执行、多少 CPU·小时、并发多少个沙箱才能在 30 分钟内完成？GPU 这一侧在这 30 分钟里做了什么？**
+> **rollout 多了环境之后，GPU 侧的工作量怎样变，卡为什么反而不够？在推理引擎这一侧能做什么？**
 
-实践：搭一个最小的沙箱环境（容器化的代码执行 + 规则 reward），用 verl 的 agent loop 在小模型上跑多轮 RL；测量每步的环境时间分布与 GPU 空闲比例，对比同步与异步。
+实践：用 verl 的 agent loop 在小模型上跑多轮 RL，看前缀缓存命中率；把在跑的轨迹数翻倍，看命中率和 prefill 时间怎样变。
+
+### 10. 沙箱与环境服务：几千个环境怎样建、怎样管
+
+上一篇的「等 30 秒」里，是一个容器在跑模型写的代码。这一篇把它打开。
+
+这一篇会覆盖：
+
+- 一个沙箱的一生：最小接口、会话表、租约、热池，建一个要多久；
+- 隔离与判分：沙箱的边界就是 reward 的边界，判分换一个干净的沙箱；镜像按任务，分发是主要工程量；
+- 环境与 reward 做成服务：现成的 agent（Claude Code、mini-SWE-agent）不改代码接进训练，由网关把请求拼回轨迹；规则、沙箱、生成式 RM 三种 reward 走一条通路；
+- 失败怎么处理：模型的错记 0 分，平台的错作废重跑；有副作用的命令不能盲目重发；
+- 长尾与调度：环境耗时的方差让异步成为必需，沙箱执行中不能中断；
+- rollout GPU、训练 GPU、沙箱 CPU 三个池的配比；
+- 选型：自建、托管服务、环境协议，以及 DeepSeek 的 DSec 和 Amazon 的 Sandman。
+
+核心问题是：
+
+> **一个沙箱从创建到销毁要经过什么，怎样保证模型刷不了分？几千个一起跑时，坏了的怎么算，要配多少台机器？**
+
+实践：搭一个最小的沙箱服务，判分放在另一个干净的沙箱里；杀掉训练进程，确认沙箱会被收回；测量每轮的环境耗时分布，算出要多少沙箱。
 
 ### 11. verl 源码导读：从一个 GRPO 配置追到每个 worker
 
@@ -469,7 +490,8 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 | [第六篇：系统形态](/rl-system-topologies-colocate-disaggregate-async.html) | 账本加系统形态 | 共置 / 分离 / 异步 · 配比 · 气泡与墙钟 |
 | [第七篇：共置](/colocated-trainer-and-rollout-engine-memory-handoff.html) | 8 卡共置 GRPO | 切换耗时与显存归属对账 · sleep level 对比 |
 | [第八篇：异步与 off-policy](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) | 异步对比实验 | k = 0 / 1 / 2 / 4 · 吞吐与 reward · 训推 logprob 差 |
-| [第九篇：Agentic rollout](/agentic-rollout-what-changes-on-the-gpu-side.html) | 最小沙箱环境与多轮 RL | 容器化执行 · 环境时间分布 · GPU 空闲比例 |
+| [第九篇：Agentic rollout](/agentic-rollout-what-changes-on-the-gpu-side.html) | 多轮 RL 的前缀缓存 | 命中率 · 在跑的轨迹数 · prefill 时间 |
+| [第十篇：沙箱与环境服务](/sandboxes-and-environment-services-building-and-running-thousands.html) | 最小的沙箱服务 | 干净沙箱判分 · 租约回收 · 环境耗时分布 |
 | [第十一篇：verl 源码导读](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html) | verl 一步的时间线对函数 | Ray dashboard · profiler · 切换 / 同步 / 等待各落在哪一段 |
 | [第十二篇：配置、可观测与排障](/rl-post-training-configuration-observability-and-troubleshooting.html) | 面板、故障注入与值班手册 | 全步 MFU · 三类故障定位 · 配置推导记录 |
 
@@ -495,7 +517,8 @@ Table: 各篇末尾「实践」对应的动手内容
 | [第七篇：共置](/colocated-trainer-and-rollout-engine-memory-handoff.html) | vLLM | `vllm/device_allocator/cumem.py` · sleep / wake_up 路径；SGLang `torch_memory_saver` |
 | [第七篇：共置](/colocated-trainer-and-rollout-engine-memory-handoff.html) | verl | `verl/workers/` 的 hybrid engine 与 sleep / wake_up 调用点 |
 | [第八篇：异步与 off-policy](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) | verl | replay buffer 与 staleness 策略 · 流式 dataloader · 异步 checkpoint 恢复 |
-| [第九篇：Agentic rollout](/agentic-rollout-what-changes-on-the-gpu-side.html) | verl | agent loop · continuous token · uni-agent 网关 |
+| [第九篇：Agentic rollout](/agentic-rollout-what-changes-on-the-gpu-side.html) | verl | agent loop · continuous token · 粘性路由 · vLLM PD 副本 |
+| [第十篇：沙箱与环境服务](/sandboxes-and-environment-services-building-and-running-thousands.html) | verl、slime | `BaseTool` 与 reward loop · uni-agent 网关 · slime 的 `Sandbox` 接口 |
 | [第十一篇：verl 源码导读](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html) | verl | main_ppo 入口 · `verl/single_controller/` · `verl/workers/` · `verl/trainer/ppo/v1/`；对照 slime 的三段通路与 AReaL 的 rollout controller |
 | [第十二篇：配置、可观测与排障](/rl-post-training-configuration-observability-and-troubleshooting.html) | verl | off-policy 与 MoE 负载指标 · 异步 checkpoint 恢复；vLLM 确定性推理 |
 
@@ -549,7 +572,8 @@ Table: 与实践线平行的源码阅读线
 | 这个任务该共置、分离还是异步？GPU 怎么分？ | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) | 三种形态各换掉什么，一张决策表 |
 | 每步的显存切换搬多少字节、要几秒？ | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) | 让渡接口与一次切换的时间线 |
 | 拆掉同步墙之后，样本在哪几处偏离当前策略？修正各要多少代价？ | [《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) | 每一处偏离的来源，要多记的量、修正与代价 |
-| Agent 训练的沙箱要多少并发？GPU 在等什么？ | [《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html) | 环境账与 GPU 账，和长尾轨迹的调度 |
+| Agent 训练里 GPU 为什么反而不够？ | [《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html) | KV 逐出、低并发 decode 与 GPU 账 |
+| 几千个沙箱怎样建、怎样判分、要配多少台机器？ | [《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html) | 沙箱的一生、失败分类与三个池的配比 |
 | verl 把权重同步、样本通路实现在哪？ | [《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html) | 从一个 GRPO 配置追到每个 worker |
 | 利用率差在哪一项？reward 曲线变缓或任务坏了从哪开始查？ | [《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) | 全步 MFU 的损失分解，异步的诊断信号与三类故障的信号 |
 

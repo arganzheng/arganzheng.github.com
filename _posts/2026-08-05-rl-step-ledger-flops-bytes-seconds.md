@@ -316,7 +316,7 @@ FLOP 一侧几乎没有杠杆：12N 里能省的只有旧策略重算的 2N。
 - 长尾的来源从"回答长度的方差"变成"环境耗时的方差"：一次测试几十秒到几分钟、几十轮，一条轨迹的墙钟以十分钟计，而且工具执行到一半时不能像生成那样暂停、下次继续（沙箱状态要保持）；
 - 账上多了一列：环境的 CPU·小时。500 个任务 × $$G = 8$$ × 20 轮 = 8 万次容器执行，每次几十秒——几百到上千 CPU·小时，与模型侧的二三十个 GPU·小时按价格算同量级、按墙钟算取决于沙箱并发数。
 
-这些让异步从"优化"变成"必需"，[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)专门讨论，环境侧的账也在那里补进来。
+这些让异步从"优化"变成"必需"，[《Agentic rollout》](/agentic-rollout-what-changes-on-the-gpu-side.html)专门讨论 GPU 侧，环境侧的账在[《沙箱与环境服务》](/sandboxes-and-environment-services-building-and-running-thousands.html)。
 
 ### 3. MoE
 
