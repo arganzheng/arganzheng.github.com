@@ -106,7 +106,7 @@ Table: 三处偏离的机制、要记的信号与处理
 2. **同一份权重下的不一致涨**，尤其是换了 FP8 或 MoE 之后：是实现的问题，同步形态下也会有；
 3. **淘汰计数涨、被训的样本变短**：是规则在筛数据，不是系统在过期。
 
-按这些信号逐步排查的顺序，在[《配置、可观测与排障》的「同步换成异步后 reward 变缓」一节](/rl-post-training-configuration-observability-and-troubleshooting.html#3-同步换成异步后-reward-变缓)。
+按这些信号逐步排查的顺序，在[《可观测与排障》的「同步换成异步后 reward 变缓」一节](/rl-observability-and-troubleshooting-detect-locate-recover.html#5-同步换成异步后-reward-变缓)。
 
 ### 3. 本文的章节安排
 
@@ -401,7 +401,7 @@ prefill 能把算力用满，一次十几秒。**单次不大，但每次同步�
 
 滚动更新，或者某个实例更新失败，都会让不同实例持有不同版本。这时样本落后多少，不只看时间，还看它落在哪个实例上。[第三章的时间线图](#1-落后几个版本)里两条短回答就是这样：同一时刻提交，落在实例 1 上落后 0，落在实例 3 上落后 1。
 
-所以**每个实例当前的版本**要能看到。[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的「权重同步漏了一部分」就靠它发现。verl 的混合切换里，训练卡上的推理实例加入前要先同步一次权重，也是为了不带着旧版本加入。
+所以**每个实例当前的版本**要能看到。[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)的「权重同步漏了一部分」就靠它发现。verl 的混合切换里，训练卡上的推理实例加入前要先同步一次权重，也是为了不带着旧版本加入。
 
 ## 五、偏离二：训推不一致
 
@@ -619,7 +619,7 @@ Table: 旧策略 logprob 的三个选项
 路由翻转的 token，两边算的是两个函数，乘权重意义不大。三种办法：
 
 1. **路由回放**：推理时记下每个 token 选中的专家，训练时强制走同样的专家。verl 用 `rollout.enable_rollout_routing_replay=True` 打开推理侧的记录，训练侧把 `router_replay.mode` 设成 `R3`，两个都默认关。部分 rollout 时各段的路由也像 logprob 一样首尾相接，DeepSeek-V4.1 用的是同样的做法。
-2. **推理侧确定性**：去掉分数并列时的随机部分（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)）。
+2. **推理侧确定性**：去掉分数并列时的随机部分（[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)）。
 3. **屏蔽**：MIS 把翻转的 token 去掉，代价是丢 1–5% 的 token。
 
 ### 8. 另一条路：让两边逐位一致
@@ -755,7 +755,7 @@ Table: 异步系统里一条样本身上要带着的十样东西
 
 Table: 异步机制在 verl v0.10.0 里的配置与位置
 
-最后一行是异步特有的：checkpoint 连 TransferQueue 一起存。恢复时，已完成的样本保留，在飞的 prompt 用恢复后的权重重新生成。调用关系在[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)，恢复流程在[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)。
+最后一行是异步特有的：checkpoint 连 TransferQueue 一起存。恢复时，已完成的样本保留，在飞的 prompt 用恢复后的权重重新生成。调用关系在[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)，恢复流程在[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)。
 
 ### 3. AReaL：在准入端拦
 

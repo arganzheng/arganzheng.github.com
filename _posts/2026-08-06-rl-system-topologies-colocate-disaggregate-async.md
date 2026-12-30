@@ -338,7 +338,7 @@ Table: 异步的四档
 
 - **off-policy**：样本来自前几个版本的权重，部分 rollout 下一条序列的前后两段还来自不同版本，要靠过期上限和重要性采样修正控制。多数报告说落后 2–4 步以内几乎无损，但每换一个任务都要重新验证（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）。
 - **在生成中换权重**：推理引擎不再有空闲期，要先中断在飞请求，换完再续接，即 verl 的 `abort → update_weights → resume`。
-- **checkpoint 要多存东西**：训练器不再有「一步」的自然边界，缓冲区与在飞请求的状态都要保存（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)）。
+- **checkpoint 要多存东西**：训练器不再有「一步」的自然边界，缓冲区与在飞请求的状态都要保存（[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)）。
 - **曲线要重新看**：横轴是「更新次数」还是「消耗的样本数」要说清楚；过期步数、缓冲深度、两侧的空闲比例是新增的必看指标。
 
 ## 五、长尾敏感性：哪种形态先撑不住
@@ -589,7 +589,7 @@ class PPOTrainerSeparateAsync(PPOTrainer):
 
 Table: 选形态要写的配置
 
-预热批数、过期后丢弃还是等待见[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)，权重同步后端见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)，完整的配置清单见[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)。
+预热批数、过期后丢弃还是等待见[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)，权重同步后端见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)，从模型和卡数推出整份配置见[《配置推导》](/rl-configuration-from-model-and-gpu-count-to-parameters.html)。
 
 > [!NOTE] 旧 trainer `fully_async_policy` 的参数名
 >

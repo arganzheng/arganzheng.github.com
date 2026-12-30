@@ -167,7 +167,7 @@ Table: 共置下一张卡上的十样东西：谁管它、换手时怎么处理�
 
 有几样东西默认谁也不让，生成和训练两个阶段都占着，加起来约 5–8 GB：
 
-- **两个 CUDA context 与两套 NCCL 通信器**：训练器的进程组（FSDP 的 all-gather / reduce-scatter）与推理引擎的进程组（TP 的 all-reduce）是独立的，各有自己的缓冲区与 channel；两套通信器在两组进程里、同一批卡上，还可能互相干扰（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的 hang 一类）。vLLM 有实验开关 `enable_nccl_comm_suspend`，sleep 时用 `ncclCommSuspend` 放掉推理侧这一套的缓冲、唤醒时恢复，要 NCCL 2.29.7 以上。
+- **两个 CUDA context 与两套 NCCL 通信器**：训练器的进程组（FSDP 的 all-gather / reduce-scatter）与推理引擎的进程组（TP 的 all-reduce）是独立的，各有自己的缓冲区与 channel；两套通信器在两组进程里、同一批卡上，还可能互相干扰（[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)的 hang 一类）。vLLM 有实验开关 `enable_nccl_comm_suspend`，sleep 时用 `ncclCommSuspend` 放掉推理侧这一套的缓冲、唤醒时恢复，要 NCCL 2.29.7 以上。
 - **CUDA graph 池**：vLLM 默认对一组 batch size 捕获 decode 的 CUDA graph，图里引用的中间缓冲在一个专用显存池里，这个池 sleep 时默认不动。verl 的 `rollout.cudagraph_capture_sizes` 让你只捕获小 batch（如 `[1, 2, 4, 8, 16, 32]`），或者 `enforce_eager: true` 干脆不用 CUDA graph——代价是 decode 每步的 kernel 启动开销回来（8B 上每步几毫秒，与 36 毫秒的带宽时间相比是 10% 量级）。另一条路是 vLLM 的 `sleep_mode_offload_cudagraph=True`：图的缓冲池 sleep 时备份到 CPU、唤醒时拷回原地址，不用重捕获；代价是一份锁页内存，TP 下每个 all-reduce 多一次拷贝（官方文档给的是 batch 为 1 时 decode 慢约 3%）。
 - **allocator 的保留段**：PyTorch caching allocator 释放张量时并不把显存还给驱动，只是标记为可复用；这些「保留但没在用」的段，另一个 allocator 拿不到（[第六章第 4 节](#4-两个-allocator一块-hbm)画了一个例子）。所以切换前要 `torch.cuda.empty_cache()`；verl 在 worker 初始化末尾用的是更彻底的 `aggressive_empty_cache(force_sync=True)`（gc + synchronize + empty_cache）。
 

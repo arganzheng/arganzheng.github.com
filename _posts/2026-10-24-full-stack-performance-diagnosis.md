@@ -100,7 +100,7 @@ Table: 一次跨层排查的记录（案例出自 SysOM-AI 论文 2.2、5.4.2 �
 | [《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html) | 坏节点怎样发现、隔离、修复、放回，Xid 怎样分类 | 没有报错的变慢和卡住，怎样落到那一台机器；落到以后交给它 |
 | [《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html) | 突然变慢的四种原因、渐渐变慢的六种原因、Flight Recorder、值班手册 | 这些原因都排除以后怎么办；时有时无的问题 |
 | [《线上调优》](/tuning-from-symptoms-to-parameters.html) | 从症状找到该调的参数 | 参数都没碰到上限，仍然慢 |
-| [《RL 后训练的配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)、[《多模态训练的配置与排障》](/multimodal-training-configuration-and-troubleshooting.html) | 两类负载特有的故障表 | 只引用，不重复 |
+| [《RL 后训练的可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)、[《多模态训练的配置与排障》](/multimodal-training-configuration-and-troubleshooting.html) | 两类负载特有的故障表 | 只引用，不重复 |
 | [《调优配置与性能回归》](/tuning-configs-and-performance-regression.html) | 一个 kernel 的回归：噪声判断、`git bisect run` | 整个软件栈一起升级时，先分清是哪个部件 |
 | [《可观测与成本》](/ai-platform-observability-cost-and-finops.html) | 四层指标、一个请求的 trace | 指标采上来以后按什么顺序看 |
 

@@ -215,7 +215,7 @@ Table: 8B 推理场景一步经过 driver 的字节：样本随调用走与 Tran
 字节数只少了四成多，变化更大的是另外三点：
 
 1. **模型的输入不再经过 driver**。token id、位置是最大的几列，由 worker 自己取。
-2. **张量不走 Ray 的对象存储**。它放不下时会溢出到磁盘，[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的故障表里有这一条。
+2. **张量不走 Ray 的对象存储**。它放不下时会溢出到磁盘，[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)的故障表里有这一条。
 3. **生成不必整批收回**。样本完成一条就能被取到（第四章）。
 
 ### 2. 一次写入、一次读取长什么样

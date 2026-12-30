@@ -442,7 +442,7 @@ flowchart TB
 >
 > - **元数据走 ZMQ**：桶里有哪些张量、各自的 offset / shape / dtype，用 ZMQ pub-sub 单独发（`MasterMetadata`），NCCL 只传字节。
 > - **先同步再复用缓冲**：`wait_for_complete()` 只等到广播 kernel 入队，不等它跑完。所以接收侧每收完一桶，先 `torch.cuda.synchronize()` 再交出张量、交换双缓冲；发送侧发起下一次广播前、发完最后一桶后也各 `synchronize` 一次。缺了这一步，缓冲会在广播途中被覆盖，权重损坏，这是这条路径的典型 bug。
-> - **几套通信器要错开**：训练器的 FSDP 进程组、推理引擎的 TP 进程组、同步用的广播组共存于同一批卡。同步时训练器空闲、推理侧已经暂停（[第九章](#九推理引擎怎样安全地换权重)），不会同时发 collective；如果推理引擎还在 decode 就收到广播，两套通信器争同一张卡的计算资源与网卡，轻则慢、重则死锁（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的 hang 一类）。
+> - **几套通信器要错开**：训练器的 FSDP 进程组、推理引擎的 TP 进程组、同步用的广播组共存于同一批卡。同步时训练器空闲、推理侧已经暂停（[第九章](#九推理引擎怎样安全地换权重)），不会同时发 collective；如果推理引擎还在 decode 就收到广播，两套通信器争同一张卡的计算资源与网卡，轻则慢、重则死锁（[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)的 hang 一类）。
 
 #### 4.2 NIXL 与 Mooncake：环形点对点
 

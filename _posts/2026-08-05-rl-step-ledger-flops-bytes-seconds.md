@@ -446,7 +446,7 @@ DeepSeek-V3 规格（671B 总参数、37B 激活）改变的是 **FLOP 与字节
 2. 一条平均 $$4596 \times 70272 \text{ 字节} = 0.323$$ GB，在它那个副本的 8 张卡上各存一份；
 3. 每个 DP 副本装 158 条，一个实例 $$4 \times 158 = 632$$ 条，8 个实例 5056 条，8192 条序列分 1.6 波。
 
-每卡吞吐是 $$632 / 32 / 35.8 \text{ ms} = 551$$ token/s，乘上 $$2N_a = 74$$ GFLOP，MFU 仍是 4%，与 8B 推理一样是个位数。MoE 的 decode 还有两项开销不在这个单卡带宽模型里：专家负载不均、专家之间的 all-to-all 通信，[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的可观测会讨论。
+每卡吞吐是 $$632 / 32 / 35.8 \text{ ms} = 551$$ token/s，乘上 $$2N_a = 74$$ GFLOP，MFU 仍是 4%，与 8B 推理一样是个位数。MoE 的 decode 还有两项开销不在这个单卡带宽模型里：专家负载不均、专家之间的 all-to-all 通信，[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)的可观测会讨论。
 
 ### 4. 公开配方落在哪里
 
@@ -461,7 +461,7 @@ Table: 公开 RL 配方的一步 token 账
 
 另有两份公开资料说的是同一张账：Kimi k1.5（2025）给每步的生成设 token 上限，没写完的序列留到下一步接着写，为的就是长尾；HybridFlow（verl 的论文，Sheng 等 2024）在 7B–70B 上测得生成占一步的大半，并给出共置形态下切换与同步的开销。
 
-R1 的论文还报告，回答长度在训练中从几百涨到上万 token。**同一个任务的账会在训练中变化一个数量级**：$$\bar L$$、KV、并发、长尾都跟着变，第一步合适的 GPU 配比，到第五百步可能已经让训练器空转一半。[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)讨论配比时会回到这一点；监控上要看的第一个量，就是回答长度的分布（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)）。
+R1 的论文还报告，回答长度在训练中从几百涨到上万 token。**同一个任务的账会在训练中变化一个数量级**：$$\bar L$$、KV、并发、长尾都跟着变，第一步合适的 GPU 配比，到第五百步可能已经让训练器空转一半。[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)讨论配比时会回到这一点；监控上要看的第一个量，就是回答长度的分布（[《可观测与排障》](/rl-observability-and-troubleshooting-detect-locate-recover.html)）。
 
 ## 六、动手：`rl_ledger.py`
 
