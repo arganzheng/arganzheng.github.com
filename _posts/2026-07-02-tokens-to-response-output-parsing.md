@@ -87,14 +87,46 @@ GPU 采样出一个 token 以后，一站一站回到客户端：
 
 #### 1.2 API Server 里的两类协程
 
-图的右边两列在 API Server 进程里，是两类协程。把这一段放大，看一步里有好几个请求时它们怎样接力：
+图的右边两列在 API Server 进程里，是两类协程：`output_handler()` 全局只有一个，`AsyncLLM.generate()` 每个请求一个。把这一段放大，看一步里有好几个请求时它们怎样接力：
 
 ![一步的输出在 API Server 进程里怎样经过 output_handler() 和各请求的 generate()](/img/in-post/tokens-to-response-output-parsing-runtime.svg)
 
 **说明**：
 
-- **`output_handler()` 全局只有一个**。它接收每一步的 `EngineCoreOutputs`，由 `OutputProcessor` 把每个请求的新 token 还原成文本，检查有没有命中 `stop` 字符串，然后放进这个请求自己的 `RequestOutputCollector`；
-- **`AsyncLLM.generate()` 每个请求一个**。它等自己的 `RequestOutputCollector` 里有东西，取出来交给 `OpenAIServingChat` 解析，再写成一个 chunk 发给客户端。流式响应用的是 SSE（Server-Sent Events，服务器持续推送的文本流），发一次叫一个 chunk。客户端断开，这个协程就被取消，并通知引擎停止生成。
+- **A 正在写工具调用**。它前面已经写出 `{"name": "get_weather`，这一步来的 token 是 `",`，也就是函数名后面的右引号和逗号。右引号一到，函数名才算完整，于是发出 `tool_calls`。只看 `",` 看不出是工具调用，要和累计的文本一起看，[第五章](#2-20-个-token-逐个看)逐个 token 走一遍；
+- **B 在写普通回答**。「广州」前面没有 `<tool_call>`，直接作为 `content` 发出；
+- **C 的客户端收得慢**。上一个 chunk 还没发完，C 的 `generate()` 停在 `yield`，没有来取。两步的文本就在 `RequestOutputCollector` 里拼在一起，下次一次取走。
+
+#### 1.3 `output_handler()` 和 `generate()` 怎样交接
+
+两类协程不直接调用对方，中间隔着 `RequestOutputCollector`：一边放，一边取。
+
+```python title="两类协程的交接（节选自 vllm/v1/engine/async_llm.py 与 output_processor.py，有删减）"
+# 每个请求一个：AsyncLLM.generate()
+q = await self.add_request(request_id, prompt, sampling_params)  # ① 创建 collector 并注册，再把请求发给 EngineCore
+finished = False
+while not finished:
+    out = q.get_nowait() or await q.get()                        # ④ 有就取走，没有就等
+    finished = out.finished
+    yield out                                                    # ⑤ 交给 OpenAIServingChat
+
+# 全局一个：output_handler()
+while True:
+    outputs = await engine_core.get_output_async()               # ② 等 EngineCore 这一步的输出
+    output_processor.process_outputs(outputs.outputs)            # ③ 逐个请求还原文本，放进它的 collector
+
+# OutputProcessor.process_outputs() 里，对每个请求：
+req_state = self.request_states.get(req_id)
+req_state.queue.put(request_output)                              # queue 就是 ① 创建的 collector
+```
+
+按编号看：
+
+1. **请求进来时建立联系**。`generate()` 调用 `add_request()`，新建一个 `RequestOutputCollector`，注册到 `OutputProcessor` 里这个请求的状态上，然后把请求发给 EngineCore。`generate()` 和 `OutputProcessor` 从此拿着同一个 collector。
+2. **每一步等输出**。`output_handler()` 在第一个请求进来时启动，之后一直循环，等 EngineCore 发来 `EngineCoreOutputs`。
+3. **放进去**。`process_outputs()` 按请求 id 找到状态，还原文本，检查有没有命中 `stop` 字符串，再 `put()` 进 collector。`put()` 不等待：里面是空的就放下，并唤醒在等的协程；里面还有没取走的，就把新文本拼在后面。
+4. **取出来**。`generate()` 先试 `get_nowait()`，有就直接取走，省一次协程切换；没有就 `await get()`，等 `put()` 唤醒。
+5. **交给上一层**。`OpenAIServingChat` 用 `async for` 遍历 `generate()`，每拿到一份就解析，写成一个 chunk 发给客户端，发完才要下一份。流式响应用的是 SSE（Server-Sent Events，服务器持续推送的文本流），发一次叫一个 chunk。客户端断开时，`generate()` 被取消，并通知引擎停止生成。
 
 > [!NOTE] 请求很多时，协程怎样不互相拖慢
 >

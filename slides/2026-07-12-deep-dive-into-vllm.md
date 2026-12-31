@@ -808,7 +808,7 @@ flowchart TB
 
 <!-- v -->
 
-### `output_handler()` 还原文本，每个请求一个 `generate()` 解析
+### `output_handler()` 还原文本，每个请求一个 `generate()` 取走再解析
 
 ![一步的输出在 API Server 进程里怎样经过 output_handler() 和各请求的 generate()](/img/in-post/tokens-to-response-output-parsing-runtime.svg){: style="max-height: 440px"}
 
