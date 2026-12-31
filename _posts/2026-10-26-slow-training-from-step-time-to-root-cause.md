@@ -25,7 +25,7 @@ flowchart TB
     subgraph NARROW["缩小范围（第二、三章）"]
         direction TB
         C2["<b>一步慢了多少，是什么形状（第二章）</b><br/>• 预期的一步时间怎样算<br/>• 一开始就慢、突然变慢、周期性、越来越慢"]
-        C3["<b>全体慢还是少数卡慢（第三章）</b><br/>• 同一步里比较各 rank 的计算时间<br/>• 等待最短的那个 rank 才是慢的"]
+        C3["<b>全体慢还是少数卡慢（第三章）</b><br/>• 同一步里比较各 rank 的计算时间<br/>• 等待最短的那个 rank 才是慢的<br/>• 任务不停，也能抓慢 rank 的时间线"]
         C2 -->|"知道什么时候慢，再看谁慢"| C3
     end
     BR["<b>四个方向，按证据进入一个（第四至七章）</b><br/>• 数据（第四章）<br/>◦ 两步之间 GPU 空着，各 rank 一起等<br/>• 计算（第五章）<br/>◦ 全部 kernel 等比例变慢：频率<br/>◦ 只有一种 kernel 变慢：形状或实现<br/>• 通信（第六章）<br/>◦ 传得慢，还是有人来得晚<br/>• 主机（第七章）<br/>◦ kernel 耗时一样，提交得晚"]
@@ -46,7 +46,7 @@ flowchart TB
 | 章 | 主题 | 内容 | 用到的案例 |
 |---|---|---|---|
 | 二 | 一步慢了多少，是什么形状 | 从 token 数、卡数算出预期的一步时间<br/>六种曲线形状，各去掉哪些可能<br/>要看每一步的值，不看滑动平均 | SmolLM3：预期一步约 0.44 s<br/>Imbue 的 MFU 曲线对照 |
-| 三 | 全体慢还是少数卡慢 | 各 rank 计算时间和等待时间的比较<br/>慢的总是同一个 rank，还是每步在换<br/>把机器分组重跑，怎样用两轮找到坏机器 | MegaScale：约 0.5% 的机器偏慢<br/>Imbue：48 台分组重跑 |
+| 三 | 全体慢还是少数卡慢 | 各 rank 计算时间和等待时间的比较<br/>慢的总是同一个 rank，还是每步在换<br/>把机器分组重跑，怎样用两轮找到坏机器<br/>任务不停，抓慢 rank 的时间线 | MegaScale：约 0.5% 的机器偏慢<br/>Imbue：48 台分组重跑 |
 | 四 | 数据 | 存储、解码、加载器、拷贝到显存四段<br/>磁盘读延迟和吞吐曲线对齐<br/>加载器的开销会不会随步数、序列长度变大 | SmolLM3 的两个原因<br/>FLARE：序列从 4k 变成 64k，生成 mask 的开销按平方增长 |
 | 五 | 计算 | 先单独测 GPU，再下「卡坏了」的结论<br/>频率下降和单个 kernel 变慢的区别<br/>换框架后矩阵形状不对齐 | SysOM-AI 案例 1：1410 MHz 降到 1200 MHz<br/>FLARE：FFN 宽度 33936 变成 8484 |
 | 六 | 通信 | 用数据量和带宽算出应有的时间<br/>带宽没变、时间变长，就是有人晚到<br/>四台机器的重传怎样拖慢 24 台 | MegaScale：MFU 逐步下降<br/>ROCm 博客：吞吐降 23% |
@@ -56,7 +56,19 @@ flowchart TB
 
 Table: 本文的章节安排
 
-文中的命令和指标名对照过各自版本的源码或文档，没有在真实集群上运行过；脚本各自验证到哪一步，写在代码块后面。
+命令和指标名对照过各自版本的源码或文档。脚本验证到下面这一步，都还没有在真实的多机训练上运行过：
+
+| 脚本 | 验证到哪一步 |
+|---|---|
+| 记录每一步的耗时（第二章） | 用空的训练函数跑通 |
+| 比较各 rank（第三章） | 4 个 CPU 进程，其中一个故意慢 25%，能指出是哪个 |
+| Slurm 分组重跑（第三章） | 用假的 `scontrol`、`srun` 检查过分组正确 |
+| 任务不停抓时间线（第三章） | PyTorch 2.16.0、2 个 CPU 进程：抓取期间训练走了 87 步没有停，取到两个 rank 的时间线，里面各有 60 多次训练线程的 `aten::mm`；GPU 上的 kernel 没有试 |
+| 看预取队列、按输入形状汇总（第四、五章） | 语法检查 |
+| 只跑加载器（第四章） | 用假的加载器跑通 |
+| 统一垃圾回收（第七章） | 用空的训练函数跑通 |
+
+Table: 本文的脚本各自验证到哪一步
 
 预期的一步时间是推算：全局 batch 约 2.36M token（192 × 3 × 4096），384 张卡每张每秒 14,000 token，2.36M ÷ (384 × 14,000) ≈ 0.44 s。Playbook 没有写明 14,000 是不是每张卡的数；按每张卡理解，训完 11T 个 token 要约 24 天，和 Playbook 计划的约 4 周相符，所以按每张卡理解。
 
@@ -127,8 +139,6 @@ for step in range(start, total):
     t0 = t1
 ```
 
-用空的训练函数跑通过，没有在真实集群上运行过。
-
 这里不需要 `synchronize`。CPU 虽然是异步提交的，但每一步总有一处要等 GPU（取 loss、梯度裁剪判断），稳定以后 CPU 走一步的时间就等于 GPU 走一步的时间。单独某一步的数会有少许错位，形状不受影响。
 
 ## 三、全体慢还是少数卡慢
@@ -161,8 +171,6 @@ def compare_ranks(step, t_data, t_fwd):
             print(step, name, f"中位 {med:.4f}",
                   [(int(i), f"{v / med:.3f}x") for v, i in zip(top.values, top.indices)])
 ```
-
-用 4 个 CPU 进程、其中一个故意慢 25% 跑通过，能指出是哪个 rank；没有在真实集群上运行过。
 
 `t_fwd` 用 `torch.cuda.Event(enable_timing=True)` 在前向的两头各记一次，过几步再读 `elapsed_time`，这样不用同步。张量并行的前向里有通信，要改成比单个 kernel 的耗时。Megatron 自带的检测器和 torchft 的做法，见[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html#3-两个现成的检测器)。
 
@@ -204,8 +212,6 @@ for g in $(seq 0 5); do
 done; wait
 ```
 
-用假的 `scontrol` 和 `srun` 检查过分组是对的，没有在真实集群上运行过。
-
 ### 5. 四个方向在 GPU 时间线上的样子
 
 范围缩小到「全体」或「某一台」以后，抓一步的时间线，看时间多在哪里。四种慢法的样子不同：
@@ -213,6 +219,41 @@ done; wait
 ![同样的 4 个 kernel 加一次通信，四种慢法在 GPU 时间线上的样子](/img/in-post/slow-training-from-step-time-to-root-cause-four-directions.svg)
 
 判断的次序是：先看有没有空隙，再看空隙在哪，没有空隙才看 kernel 的长度。抓时间线的办法见[《PyTorch 性能优化与调试》](/pytorch-performance-optimization-and-debugging.html#四度量3profiler-与-nsight怎么看出瓶颈属于哪一类)。**要抓慢的那个 rank，再抓一个正常的 rank 对照**，不要只抓 rank 0。
+
+### 6. 任务不停，抓慢 rank 的时间线
+
+时间线要用 profiler 抓，而常见的写法是把 `torch.profiler` 写进训练代码，改完重启。任务已经慢下来的时候，这样做有两个问题：重启要花时间，而且重启以后可能就不慢了。
+
+PyTorch 2.16.0 的调试服务可以在运行中抓。启动时让每个 rank 开一个小的 HTTP 服务，平时不做事，要抓的时候再发请求：
+
+```python title="训练启动时打开调试服务（实验性接口）"
+import os
+from torch.distributed.debug import start_debug_server
+
+start_debug_server(                                         # 每个 rank 都要调用，放在 init_process_group 之后
+    port=25999,                                             # 汇总的网页，只在 rank 0 上
+    worker_port=26000 + int(os.environ["LOCAL_RANK"]),      # 每个 rank 自己的服务；不写就是随机端口
+)
+```
+
+前面几节已经指出是哪个 rank 慢，就只抓它，再抓一个正常的，两边同时开始：
+
+```bash title="同时抓一个慢的 rank 和一个正常的 rank，各 3 秒"
+grab() { curl -sf -X POST "http://$1/handler/torch_profile?duration=3" -o "$2"; }
+grab <慢的机器>:<26000 + LOCAL_RANK> slow.json &
+grab <正常的机器>:<26000 + LOCAL_RANK> normal.json &
+wait       # 两份都能用 https://ui.perfetto.dev 打开
+```
+
+**说明**：
+
+- `duration` 要盖住两三步。一步 0.44 s，抓 3 秒大约有 6 步；一步 5 s，就要抓 15 秒。
+- 抓的这几秒，这两个 rank 会变慢，别的 rank 会等它们。只看两份之间的差别，不要用这几步的绝对时间。
+- 它同时记了输入形状，第五章第 2 节的按形状比较可以直接用这两份。
+- `http://<rank 0 的主机>:25999/profile` 会让**所有** rank 一起抓，再把每一份都放进同一个网页，只适合几十个 rank 以内的任务。
+- 它没有鉴权，只能放在可信的内网里，并且依赖 `jinja2`、`aiohttp`，要提前装进镜像。
+
+启动时没有打开它，就只剩 `py-spy` 和 `perf` 能在运行中附加上去，它们看不到 GPU 上的 kernel。另一个做法是在每台机器上常驻 Meta 的 [dynolog](https://github.com/facebookincubator/dynolog)，训练进程启动时设 `KINETO_USE_DAEMON=1`，之后用 `dyno gputrace` 触发，适合本来就统一管理监控程序的集群。
 
 ## 四、数据
 
@@ -233,8 +274,6 @@ batch = next(it)
 print("已经准备好的 batch 数", it._data_queue.qsize())   # 长期是 0：加载器跟不上
 ```
 
-这段只做过语法检查，没有在真实集群上运行过。
-
 `_data_queue` 是内部属性，只适合临时排查。`pin_memory=True` 时它是固定内存线程的输出队列，含义不变。
 
 ### 2. 存储：看延迟，不只看带宽
@@ -253,6 +292,8 @@ cat /proc/pressure/io              # some avg10：近 10 s 里有任务在等磁
 
 ### 3. 加载器：开销会不会随某个量变大
 
+#### 3.1 开销随哪个量变大
+
 加载器的代码在小规模试验里通常没有问题。出问题是因为某个量变大了，而代码的开销跟着它涨。要问的是「开销随什么变」：
 
 | 开销随什么变 | 案例 | 变了多少 |
@@ -265,6 +306,8 @@ Table: 加载器的开销随什么变大
 
 第二行的 256 倍是推算：长度变成 16 倍，生成 L × L 的表要做 16 × 16 倍的工作。
 
+#### 3.2 不用 GPU，单独量加载器
+
 确认的办法是不要 GPU，单独跑加载器：
 
 ```python title="只跑加载器，看每秒能出多少个 batch"
@@ -275,8 +318,6 @@ t = time.perf_counter()
 for _ in range(200): next(it)
 print("每秒 batch 数", 200 / (time.perf_counter() - t))
 ```
-
-用假的加载器跑通过，没有在真实集群上运行过。
 
 结果要高于训练每秒消耗的 batch 数。注释里那一句是重点：配置改小了，问题也就跟着消失。
 
@@ -304,6 +345,8 @@ nvidia-smi -q -d PERFORMANCE          # 逐条列出每种降频原因是不是 
 
 频率没有变，只有某一种 kernel 慢，问题在它的输入形状，或者换了实现。
 
+#### 2.1 例子：权重的宽度没有对齐
+
 FLARE 记录了一个例子。一个 Llama-80B 的任务从 FSDP 迁到 Megatron，前馈层（Feed-Forward Network，FFN）的权重原来是 8192 × 33936；张量并行度设为 4，每张卡分到 8192 × 8484。迁完以后，这个算子的实际算力掉了 65.3%。论文给的原因有两个：每次计算的 batch 变小了，8484 这个形状也没有对齐。
 
 对齐指的是 Tensor Core 按固定大小的块读数据。论文写的要求是 128 字节：
@@ -318,6 +361,8 @@ $$
 
 把 8484 补到 8512，多算 0.3% 的数，换来整块对齐。配套的 kernel 改好以后，整个任务的 MFU 从 27% 提高到 36%。
 
+#### 2.2 怎样找到变慢的形状
+
 查的办法是把新旧两份 trace 按 kernel 名汇总，再按输入形状分组比较：
 
 ```python title="按算子和输入形状汇总耗时"
@@ -328,8 +373,6 @@ with prof:
 print(prof.key_averages(group_by_input_shape=True)
           .table(sort_by="self_device_time_total", row_limit=15))
 ```
-
-这段只做过语法检查，没有在真实集群上运行过。
 
 ### 3. 说「卡坏了」之前，先单独测 GPU
 
@@ -473,8 +516,6 @@ for step in range(start, total):
         gc.collect()
 ```
 
-用空的训练函数跑通过，没有在真实集群上运行过。
-
 EROICA 在一个 3,072 张卡的任务里用的就是这个间隔。间隔要按内存增长定：两次回收之间，主机内存不能涨到上限。FLARE 统计的几个任务里，垃圾回收造成的 MFU 下降从 10%（2,048 卡的语言模型）到 60%（280 卡的多模态模型）不等。
 
 ### 5. 所有 rank 一起变慢
@@ -483,7 +524,7 @@ SysOM-AI 案例 4：一次例行的基础设施更新之后，吞吐降了 10%�
 
 横向比不出差别，只能和过去比。他们存着更新之前的 CPU 火焰图，两张一比，多出来一条以前没有的调用路径：日志客户端在序列化数据。更新把日志级别从 INFO 改成了 DEBUG，每一步都在记张量的统计值。
 
-这个案例能很快解决，是因为更新前的数据还在。没有基线时，只能按软件版本逐个换回去试，见[《性能回归》](/performance-regressions-bisection-and-prevention.html)。
+这个案例能很快解决，是因为更新前的数据还在。平时就开着[持续剖析](/performance-diagnosis-bounds-and-elimination.html#2-持续剖析慢过以后也查得到)，就有这样的数据。没有基线时，只能按软件版本逐个换回去试，见[《性能回归》](/performance-regressions-bisection-and-prevention.html)。
 
 ## 八、完整走一遍 SmolLM3
 
@@ -552,6 +593,7 @@ SmolLM3 用的是 Nanotron 自带的加载器 nanosets，它之前没有用在�
 - 逐 rank 比较计算时间：总是同一个慢，查那台机器；每步在换，查数据和代码；全体一起慢，和过去比。
 - GPU 时间线上，空隙在两步之间是数据，在 kernel 之间是主机；没有空隙而 kernel 变长是计算。
 - 通信段变长时，看同一次通信里最短的那个 rank：它短，就是它来得晚，不是网络慢。
+- 启动时打开调试服务，任务变慢时就能不停任务，只抓慢的 rank 和一个正常的 rank。
 - 说卡坏了之前，暂停任务单独测 GPU。
 - 每次试验只换一个变量；修好一处以后，重新核对证据。
 
@@ -566,6 +608,8 @@ SmolLM3 用的是 Nanotron 自带的加载器 nanosets，它之前没有用在�
 | 各 rank 一样慢 | 第七章 | 找最近的变更，和旧的火焰图比 |
 
 Table: 从看到的现象到第一条命令
+
+**配套代码**：比较各 rank 的 `compare_ranks.py` 和不停任务抓时间线的 `grab_trace.py`，在 [ai-learning-labs 的 performance-diagnosis 目录](https://github.com/arganzheng/ai-learning-labs/tree/main/performance-diagnosis)。两个都能用几个 CPU 进程试，不需要 GPU。
 
 ## 十、自测
 
