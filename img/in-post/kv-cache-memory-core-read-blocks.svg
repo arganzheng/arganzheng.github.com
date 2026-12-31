@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 304" width="760" height="304" role="img" aria-labelledby="t d">
+<title id="t">读取：按 block table 取出 K、V，拼成一条再算 attention</title>
+<desc id="d">step 2 的新 token 在位置 5。按 block table 先读 block 3 的 4 格，再读 block 1 的前 2 格，得到 6 个分数 1、1、2、0、2、3，拼在一起做一次 softmax，再对 V 加权求和。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.cb{font-size:12px;font-weight:700}.m{font-family:"DejaVu Sans Mono",monospace;font-size:10.5px}.k{font-family:"DejaVu Sans Mono",monospace;font-size:10px}.w{font-size:11px;fill:#fff}.red{font-size:11px;fill:#c62828}</style></defs>
+<rect width="760" height="304" fill="#fff" />
+<text class="title" x="12" y="22">读取：step 2 的新 token（位置 5）对前面所有 token 做 attention</text>
+<text class="cellt" x="12" y="46">block_table = [3, 1]，seq_len = 6，q = [1, 1, 0, 2]，每个头 4 维</text>
+<text class="cellt" x="118" y="79" text-anchor="end">按表找 block</text>
+<rect x="128" y="62" width="328" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="292.0" y="78.96" text-anchor="middle">block 3（slot 12–15）</text>
+<rect x="456" y="62" width="296" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="604.0" y="78.96" text-anchor="middle">block 1（slot 4–7）</text>
+<text class="cellt" x="118" y="111" text-anchor="end">位置</text>
+<text class="num" x="169.0" y="111" text-anchor="middle">0</text>
+<text class="num" x="251.0" y="111" text-anchor="middle">1</text>
+<text class="num" x="333.0" y="111" text-anchor="middle">2</text>
+<text class="num" x="415.0" y="111" text-anchor="middle">3</text>
+<text class="num" x="497.0" y="111" text-anchor="middle">4</text>
+<text class="num" x="579.0" y="111" text-anchor="middle">5</text>
+<text class="sm" x="686" y="111" text-anchor="middle">还没写，不读</text>
+<text class="cellt" x="118" y="137" text-anchor="end">K</text>
+<rect x="128" y="120" width="82" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="169.0" y="136.96" text-anchor="middle">1 1 0 0</text>
+<rect x="210" y="120" width="82" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="251.0" y="136.96" text-anchor="middle">0 0 1 1</text>
+<rect x="292" y="120" width="82" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="333.0" y="136.96" text-anchor="middle">2 0 1 1</text>
+<rect x="374" y="120" width="82" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="415.0" y="136.96" text-anchor="middle">0 0 2 0</text>
+<rect x="456" y="120" width="82" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="497.0" y="136.96" text-anchor="middle">1 1 0 1</text>
+<rect x="538" y="120" width="82" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="579.0" y="136.96" text-anchor="middle">1 1 1 2</text>
+<text class="cellt" x="118" y="173" text-anchor="end">分数 q·K ÷ √4</text>
+<rect x="128" y="156" width="82" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="169.0" y="172.96" text-anchor="middle">1</text>
+<rect x="210" y="156" width="82" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="251.0" y="172.96" text-anchor="middle">1</text>
+<rect x="292" y="156" width="82" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="333.0" y="172.96" text-anchor="middle">2</text>
+<rect x="374" y="156" width="82" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="415.0" y="172.96" text-anchor="middle">0</text>
+<rect x="456" y="156" width="82" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="497.0" y="172.96" text-anchor="middle">2</text>
+<rect x="538" y="156" width="82" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="579.0" y="172.96" text-anchor="middle">3</text>
+<text class="cellt" x="118" y="219" text-anchor="end">softmax</text>
+<rect x="128" y="202" width="82" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="169.0" y="218.96" text-anchor="middle">0.066</text>
+<rect x="210" y="202" width="82" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="251.0" y="218.96" text-anchor="middle">0.066</text>
+<rect x="292" y="202" width="82" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="333.0" y="218.96" text-anchor="middle">0.179</text>
+<rect x="374" y="202" width="82" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="415.0" y="218.96" text-anchor="middle">0.024</text>
+<rect x="456" y="202" width="82" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="497.0" y="218.96" text-anchor="middle">0.179</text>
+<rect x="538" y="202" width="82" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="579.0" y="218.96" text-anchor="middle">0.486</text>
+<text class="cellt" x="118" y="255" text-anchor="end">V（示意 1 维）</text>
+<rect x="128" y="238" width="82" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="169.0" y="254.96" text-anchor="middle">2</text>
+<rect x="210" y="238" width="82" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="251.0" y="254.96" text-anchor="middle">4</text>
+<rect x="292" y="238" width="82" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="333.0" y="254.96" text-anchor="middle">1</text>
+<rect x="374" y="238" width="82" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="415.0" y="254.96" text-anchor="middle">5</text>
+<rect x="456" y="238" width="82" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="497.0" y="254.96" text-anchor="middle">3</text>
+<rect x="538" y="238" width="82" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="579.0" y="254.96" text-anchor="middle">2</text>
+<rect x="620" y="120" width="66" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="686" y="120" width="66" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="630" y="219">6 个分数一起归一</text>
+<text class="cellt" x="630" y="173">按 block 算，再拼起来</text>
+<text class="cb" x="128" y="290">输出 = 每个权重 × 对应的 V，全部加起来 = 2.20</text>
+</svg>

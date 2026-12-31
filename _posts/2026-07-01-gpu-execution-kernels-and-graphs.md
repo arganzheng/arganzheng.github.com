@@ -29,7 +29,7 @@ date: 2026-07-01
 
 Table: 一步的四段
 
-同步调度时，一步正好是一次 `EngineCore.step()`（见[《Scheduler》](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)）。异步调度时，主循环换成 `step_with_batch_queue()`，相邻两步会重叠，同一步的发出和收尾落在两次调用里，见[第三章](#三异步调度gpu-算这一步时cpu-排好下一步)。
+同步调度时，一步正好是一次 `EngineCore.step()`（见[《Scheduler》](/scheduler-batch-and-fairness.html#4-调度循环跑在哪里enginecoreproc-的三个线程与-step)）。异步调度时，主循环换成 `step_with_batch_queue()`，相邻两步会重叠，同一步的发出和收尾落在两次调用里，见[第三章](#三异步调度gpu-算这一步时cpu-排好下一步)。
 
 ### 1. 五种浪费
 

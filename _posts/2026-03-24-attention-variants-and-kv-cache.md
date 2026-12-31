@@ -5,7 +5,7 @@ title: "现代 LLM 结构（04）：Attention 变体与 KV cache"
 subtitle: "Attention Variants and the KV Cache: Deriving MHA, GQA, MQA and MLA"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-31
 date: 2026-03-24
 ---
 
@@ -561,6 +561,10 @@ flowchart TB
 ```
 
 红色是被消掉的"每个 cached token 都要做"的升维，绿色是它被挪到的新位置——只与当前 query 有关、每步一次。
+
+换成次数看得更清楚。假设 cache 里有 1000 个历史 token，字面执行要升维 1000 次，吸收后只在 query 上乘一次：
+
+![MLA 的字面执行与吸收：升维矩阵乘在历史 token 上，还是乘在新 token 的 query 上](/img/in-post/kv-cache-memory-core-mla-absorb.svg)
 
 ### 6. 吸收后的算量与访存：decode 划算，prefill 不一定
 

@@ -481,8 +481,8 @@ flowchart LR
 %% 图：Scheduler 的全貌：Token Budget、KV Cache、Mixed Batch
 flowchart TB
     S["<b>Scheduler</b>"] --> TB["<b>Token Budget</b>"]
-    TB --> A["<b>Request A</b><br/>256 · Prefill"] & B["<b>Request B</b><br/>1 · Decode"] & C["<b>Request C</b><br/>5 · Spec Decode"]
-    A & B & C --> M["<b>Mixed Batch</b>"]
+    TB --> E["<b>Request E</b><br/>256 · Prefill"] & F["<b>Request F</b><br/>1 · Decode"] & G["<b>Request G</b><br/>5 · Spec Decode"]
+    E & F & G --> M["<b>Mixed Batch</b>"]
     classDef card fill:#ffffff,stroke:#a9b6c4,color:#243447
     classDef compute fill:#eef5ff,stroke:#5880b4,color:#1d3557
     classDef memory fill:#eff9f4,stroke:#4b9477,color:#1f4a37
@@ -490,12 +490,12 @@ flowchart TB
     classDef waiting fill:#fff5e6,stroke:#d79a45,color:#5a3a0e,stroke-dasharray:5 4
     class S card
     class TB compute
-    class A,B,C request
+    class E,F,G request
     class M memory
 ```
 
 <aside class="notes" markdown="1">
-原文：[/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)。Continuous Batching、Chunked Prefill 与 Mixed Batch 都是同一资源调度模型的结果；KV 不够时，waiting 的请求停止接纳，running 的请求才触发抢占和重算。没有 prefill / decode 两个阶段：每一步让 `num_computed_tokens` 追上 `num_tokens_with_spec`（到现在为止已有的 token：prompt + 已生成 + 投机 token，每采样一个加 1，不是最终长度）。两者是精确等式：普通 decode 时 `num_tokens_with_spec = num_computed_tokens + 1`（上一步采出的 token 正是这一步的输入），带 k 个 draft 时是 `+ 1 + k`；默认开启的异步调度下用 `num_output_placeholders` 记已调度、结果未回的 token，`num_tokens_with_spec + num_output_placeholders = num_computed_tokens + 1`。调度循环跑在 EngineCoreProc 的主线程里，另有输入、输出两个线程收发 ZMQ 消息，见[第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)。
+原文：[/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)。Continuous Batching、Chunked Prefill 与 Mixed Batch 都是同一资源调度模型的结果；KV 不够时，waiting 的请求停止接纳，running 的请求才触发抢占和重算。没有 prefill / decode 两个阶段：每一步让 `num_computed_tokens` 追上 `num_tokens_with_spec`（到现在为止已有的 token：prompt + 已生成 + 投机 token，每采样一个加 1，不是最终长度）。两者是精确等式：普通 decode 时 `num_tokens_with_spec = num_computed_tokens + 1`（上一步采出的 token 正是这一步的输入），带 k 个 draft 时是 `+ 1 + k`；默认开启的异步调度下用 `num_output_placeholders` 记已调度、结果未回的 token，`num_tokens_with_spec + num_output_placeholders = num_computed_tokens + 1`。调度循环跑在 EngineCoreProc 的主线程里，另有输入、输出两个线程收发 ZMQ 消息，见[第七章第 4 节](/scheduler-batch-and-fairness.html#4-调度循环跑在哪里enginecoreproc-的三个线程与-step)。
 </aside>
 
 <!-- v -->
@@ -530,12 +530,12 @@ flowchart TB
 
 <!-- v -->
 
-### LIFO 抢占：D 让出 block，恢复时只重算 14 个
+### LIFO 抢占：Z 让出 block，恢复时只重算 14 个
 
-![LIFO 抢占与重新入队：A、B、C、D 四个请求的队列、空闲块和 D 的计数](/img/in-post/scheduler-batch-and-fairness-preempt-steps.svg){: style="max-height: 460px"}
+![LIFO 抢占与重新入队：W、X、Y、Z 四个请求的队列、空闲块和 Z 的计数](/img/in-post/scheduler-batch-and-fairness-preempt-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /scheduler-batch-and-fairness.html 六.5，原文里这张图可以逐步播放。block = 16，空闲 5 块。step 1 D Prefill 60 个 token 占 4 块；step 2 B 跨块，空闲为 0；step 3 C 跨块分配失败，`running.pop()` 抢占的是队尾的 D 而不是 C；D 的块倒序归还，未满尾块没有 hash、插到空闲队列头，马上被 C 拿走，3 个满块留在队尾；D 的 `num_computed_tokens` 清零、放到 waiting 队头；A 完成，空闲 4 块。step 4 D 的 62 个 token 命中前 48 个（上限 num_tokens − 1 = 61，按块对齐），只重算 14 个，空闲又归零。
+原文 /scheduler-batch-and-fairness.html 六.5，原文里这张图可以逐步播放。block = 16，空闲 5 块。step 1 Z Prefill 60 个 token 占 4 块；step 2 X 跨块，空闲为 0；step 3 Y 跨块分配失败，`running.pop()` 抢占的是队尾的 Z 而不是 Y；Z 的块倒序归还，未满尾块没有 hash、插到空闲队列头，马上被 Y 拿走，3 个满块留在队尾；Z 的 `num_computed_tokens` 清零、放到 waiting 队头；W 完成，空闲 4 块。step 4 Z 的 62 个 token 命中前 48 个（上限 num_tokens − 1 = 61，按块对齐），只重算 14 个，空闲又归零。
 </aside>
 
 ---

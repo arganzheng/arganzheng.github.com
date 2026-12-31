@@ -1,0 +1,40 @@
+# 改前 / 改后 for /versions/scheduler-batch-and-fairness/2026-12-31/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图：先算计算额度，再看显存，最后看代码"
+    old: s-main-old.webp
+    new: s-main-new.webp
+    what: "主线改成三段：计算额度（第二到五章）、显存（第六章）、放回代码走一遍（第七、八章）。"
+    why: "原来源码流程插在第四章中间、线程和 `step()` 插在第五章，读到一半要先跳出去看代码。"
+  - title: "章节：源码流程、线程、状态机各自成章"
+    what: "新增第七章「一步调度的完整过程」（源码主干、`SchedulerOutput`、三个线程、结果回来）和第八章「请求的状态与等待队列」。第五章只留 Mixed Batch 本身，第六章只留接纳与抢占。"
+    why: "一节只讲一件事：先把两种资源讲完，再看代码怎样把它们合在一步里。"
+  - title: "第三章第 2 节：32K prompt 切成几块"
+    what: "图里直接写出每步算 8128、最后一步 256，以及累计算了多少；正文先给真实数字再给图。"
+    why: "原图只有「多个 chunk」，看不出为什么是 5 步。"
+  - title: "第六章第 2 节：新增「先看哪一个请求」"
+    what: "补上 fcfs / priority 两种排序的对照表、三个请求的例子，以及两种策略各自的公平性和代价。"
+    why: "标题写了 fairness，原文却没有正面讲谁先谁后。"
+  - title: "第七章第 1 节：两张流程图合成一张"
+    old: s-flow-old.webp
+    new: s-flow-new.webp
+    what: "完整流程图和「KVCacheManager 做了什么」的图合成一张，用颜色区分两边的步骤。"
+    why: "两张图讲的是同一个过程，读者要来回对。"
+  - title: "第七章第 4 节：三个线程的图"
+    what: "改成横向三列，高度减少。内容不变。"
+    why: "原图太高，一屏看不完一条消息的来回。"
+  - title: "第六章第 5 节：抢占的例子改名 W / X / Y / Z"
+    what: "请求从 A–D 改名为 W–Z；第五章的例子改名为 E–H。"
+    why: "原来表里的 D 既是请求 D，又表示 Decode。"
+removed:
+  - item: "第四章的 `schedule()` 与 `KVCacheManager` 交互图"
+    status: 合并
+    to: "第七章第 1 节的完整流程图"
+    why: "两张图讲同一个过程，合成一张，用颜色区分两边。"
+  - item: "第五章后半的 `SchedulerOutput`、三个线程、`step()`、async scheduling"
+    status: 挪走
+    to: "第七章第 3 到 5 节"
+    why: "先讲完两种资源，再看代码。"
+  - item: "第六章后半的状态机、等待中的子状态、队列、默认关闭的开关"
+    status: 挪走
+    to: "第八章"
+    why: "和「block 不够怎么办」不是一件事。"

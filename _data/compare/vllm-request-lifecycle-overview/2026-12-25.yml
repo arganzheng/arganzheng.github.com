@@ -110,7 +110,7 @@ removed:
     why: "本篇留「EngineCore 不等 Frontend」和「stop 字符串晚一步才停」两条说明。"
   - item: "图：调度器一侧，request_id 找到 KVCacheBlock"
     status: 合并
-    to: "[《KV Cache》](/kv-cache-memory-core.html#3-源码解密核心数据结构)"
+    to: "[《KV Cache》](/kv-cache-memory-core.html#3-核心数据结构)"
     why: "那里原来就有同样内容的图。"
   - item: "图：Executor 与 Worker"
     status: 合并

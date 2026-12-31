@@ -4,7 +4,7 @@ series: deep-dive-into-vllm
 title: 大模型推理系统揭秘（05）：Scheduler：GPU 这一轮到底给谁用？
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-31
 date: 2026-06-29
 ---
 
@@ -109,7 +109,7 @@ Table: 贯穿本篇的五个请求
 >
 > async scheduling 关着，每一步的结果回来以后才排下一步；也没有 Prefix Cache 命中，每个 token 都要自己算。
 >
-> 关掉 async scheduling 只是为了手算，实际部署通常是开着的：vLLM v0.35.0 没有不兼容的选项时默认开启，SGLang 的同类机制 overlap scheduler 也默认开启。开着时怎样算「还差几个」，见[本章 3.4 节](#34-async-scheduling上一步的结果还没回来差几个)；主循环怎样变，见[第五章 5.3 节](#53-async-scheduling不等结果先排下一步)。
+> 关掉 async scheduling 只是为了手算，实际部署通常是开着的：vLLM v0.35.0 没有不兼容的选项时默认开启，SGLang 的同类机制 overlap scheduler 也默认开启。开着时怎样算「还差几个」，见[本章 3.4 节](#34-async-scheduling上一步的结果还没回来差几个)；主循环怎样变，见[第七章 4.3 节](#43-async-scheduling不等结果先排下一步)。
 
 #### 3.2 从 step 1 到 step 7
 
@@ -128,39 +128,51 @@ Table: 贯穿本篇的五个请求
 
 ### 4. 本篇主线
 
-第二到五章沿计算额度一层层推进：先让 batch 能动态变化，再让单个请求也能拆开，然后讲每步的额度怎么分，最后看三类需求怎么共用这份额度；第六章讲另一种资源，KV 不够时怎么办。
+先讲计算额度（第二到五章）：让 batch 能动态变化，再让单个请求也能拆开，然后讲每步的额度怎样分，最后看三类需求怎样共用这份额度。再讲显存（第六章）：KV 不够时谁等、谁退出。两种资源都清楚了，最后看代码怎样把它们合在一步里（第七、八章）。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：第二到五章沿计算额度推进，第六章处理显存约束
+%% 图：本篇主线：先算计算额度，再看显存，最后看代码怎样把两者合在一步里
 flowchart TB
     subgraph CMP["计算额度：每一步推进多少 token（第二到五章）"]
         direction TB
         C2["<b>Continuous Batching（第二章）</b><br/>• 静态 batch 要等最慢的那个请求<br/>• 请求随时加入、随时离开"]
         C3["<b>Chunked Prefill（第三章）</b><br/>• 一条长 prompt 一步算不完<br/>• 按额度切块，分几步算完"]
-        C4["<b>Token Budget（第四章）</b><br/>• 每步一个 token 额度，边分边减<br/>• running 先拿，waiting 用剩下的<br/>• schedule() 的两个循环与源码"]
-        C5["<b>Mixed Batch（第五章）</b><br/>• prefill 一块、decode 一个、投机 1+K 个<br/>• SchedulerOutput 与 EngineCore 的三个线程"]
+        C4["<b>Token Budget（第四章）</b><br/>• 每步一个 token 额度，边分边减<br/>• running 先拿，waiting 用剩下的<br/>• 另一个上限：max_num_seqs"]
+        C5["<b>Mixed Batch（第五章）</b><br/>• prefill 一块、decode 一个、投机 1+K 个<br/>• 拼成一条序列，一次 forward 算完"]
         C2 -->|"batch 能动了，单个请求也要能拆"| C3
         C3 -->|"拆多少，由每步的额度决定"| C4
         C4 -->|"三类需求都折算成「推进几个 token」"| C5
     end
-    subgraph MEM["显存：KV Cache 不够时（第六章）"]
+    subgraph MEM["显存：KV Cache 不够时谁等、谁退出（第六章）"]
         C6["<b>Admission Control 与 Preemption（第六章）</b><br/>• waiting 分不到 block：停止接纳<br/>• running 分不到 block：抢占最晚到的，之后重算<br/>• 用 watermark 减少反复抢占"]
     end
+    subgraph IMPL["代码：两种资源怎样在一步里一起检查（第七、八章）"]
+        direction TB
+        C7["<b>一步调度的完整过程（第七章）</b><br/>• schedule() 的两个循环与源码<br/>• SchedulerOutput 装什么，结果回来更新什么<br/>• EngineCoreProc 的三个线程与 step()"]
+        C8["<b>请求的状态与等待队列（第八章）</b><br/>• WAITING、RUNNING、PREEMPTED 与六个终态<br/>• 三个等待子状态，四个等待容器"]
+        C7 -->|"每一步都在改请求的状态"| C8
+    end
     C4 -->|"额度够而 block 不够"| C6
+    C5 --> C7
+    C6 -->|"两种资源都讲完，再看代码"| C7
     classDef budget fill:#eef5ff,stroke:#5880b4,color:#1d3557
     classDef mem fill:#eff9f4,stroke:#4b9477,color:#1f4a37
+    classDef impl fill:#fff8e8,stroke:#c98a1b,color:#5a3a0e
     class C2,C3,C4,C5 budget
     class C6 mem
+    class C7,C8 impl
 ```
 
 **说明**：
 
 - **Continuous Batching**（[第二章](#二continuous-batching为什么-batch-必须动态变化)）：batch 的成员每一步都可以变，已结束的请求立刻让位，新请求立刻补进来。
 - **Chunked Prefill**（[第三章](#三chunked-prefill为什么一个-request-也不能一次吃完)）：动态的粒度再细到单个请求，一条长 prompt 拆成几块，免得它一步占满额度、卡住所有 decode。
-- **Token Budget**（[第四章](#四token-budgetscheduler-每一轮到底怎么分配)）：本篇的中心。每步一个 token 额度，按 running 优先的顺序分完；这一章也把一次 `schedule()` 的完整流程和源码走一遍。
-- **Mixed Batch**（[第五章](#五mixed-batch为什么-prefilldecode-与-speculative-可以共存)）：prefill、decode、投机解码在 Scheduler 眼里都只是「本步推进几个 token」，所以能放进同一个 batch；结果打包成 `SchedulerOutput` 交给执行层。
+- **Token Budget**（[第四章](#四token-budgetscheduler-每一轮到底怎么分配)）：每步一个 token 额度，按 running 优先的顺序分完。
+- **Mixed Batch**（[第五章](#五mixed-batch为什么-prefilldecode-与-speculative-可以共存)）：prefill、decode、投机解码在 Scheduler 眼里都只是「本步推进几个 token」，所以能放进同一个 batch。
 - **Admission Control 与 Preemption**（[第六章](#六admission-control-与-preemptionkv-cache-不够怎么办)）：额度管「算多少」，block 管「装不装得下」。block 不够时，还没进来的请求继续等；已经在跑的请求要用，就让最晚来的那个退出去。
+- **一步调度的完整过程**（[第七章](#七一步调度的完整过程从-schedule-到结果回来)）：把两种资源放回 `schedule()` 的源码里，再跟着结果走完一步。
+- **请求的状态与等待队列**（[第八章](#八请求的状态与等待队列)）：一个请求从到达到结束经过哪些状态，暂时不能调度的放在哪里。
 
 ### 5. 调度里的几个对象：谁创建、活在哪一侧、活多久、谁能看见
 
@@ -168,13 +180,13 @@ flowchart TB
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本篇章节 |
 |---|---|---|---|---|---|
-| `waiting` 队列与 `running` 列表 | Scheduler：请求到达时入 `waiting`，被接纳时移进 `running` | CPU 侧，EngineCore 进程里各一份 | 整个实例 | 只有 Scheduler | 第二、六章 |
-| `Request`：`status` 状态机、`num_computed_tokens`、block hash | EngineCore 的输入线程收到请求时建 | CPU 侧 | 从入队到终态释放 | Scheduler 持有权威副本<br/>Worker 侧只有一份靠增量同步的镜像 | 第四、六章 |
+| `waiting` 队列与 `running` 列表 | Scheduler：请求到达时入 `waiting`，被接纳时移进 `running` | CPU 侧，EngineCore 进程里各一份 | 整个实例 | 只有 Scheduler | 第二、六、八章 |
+| `Request`：`status` 状态机、`num_computed_tokens`、block hash | EngineCore 的输入线程收到请求时建 | CPU 侧 | 从入队到终态释放 | Scheduler 持有权威副本<br/>Worker 侧只有一份靠增量同步的镜像 | 第四、八章 |
 | 这一步的 token 预算 | 每次 `schedule()` 开头置为上限，边分边减 | CPU 侧，`schedule()` 的一个局部变量 | **一步**，函数返回即消失 | 只有 `schedule()` 自己 | 第四章 |
 | 请求分到的 KV block：block id 列表与引用计数 | `allocate_slots()` 从 BlockPool 里分 | block 对象在 CPU 侧，真正的 KV 张量在显存 | 请求活着期间；被抢占时整批归还 | Scheduler 看到 block 对象与引用计数<br/>Worker 只看到整数 block id | 第四、六章 |
-| `deferred_waiting` 集合 | Scheduler 发现某个等待请求暂时不可调度时记进去 | CPU 侧 | 跨步保留，直到阻塞条件解除 | 只有 Scheduler | 第六章 |
-| `SchedulerOutput` | 每次 `schedule()` 末尾打包 | CPU 侧，经共享内存广播 | **一步** | 这一步的全部 Worker | 第五章 |
-| `finished_req_ids` | 请求到终态时加进去 | CPU 侧 | 攒到下一次 `schedule()` 随 `SchedulerOutput` 下发，然后清空 | Worker 用它清掉自己镜像里那一行 | 第五、六章 |
+| `deferred_waiting` 集合 | Scheduler 发现某个等待请求暂时不可调度时记进去 | CPU 侧 | 跨步保留，直到阻塞条件解除 | 只有 Scheduler | 第八章 |
+| `SchedulerOutput` | 每次 `schedule()` 末尾打包 | CPU 侧，经共享内存广播 | **一步** | 这一步的全部 Worker | 第七章 |
+| `finished_req_ids` | 请求到终态时加进去 | CPU 侧 | 攒到下一次 `schedule()` 随 `SchedulerOutput` 下发，然后清空 | Worker 用它清掉自己镜像里那一行 | 第七章 |
 
 Table: 调度里的核心对象及其生命周期
 
@@ -189,11 +201,13 @@ Table: 调度里的核心对象及其生命周期
 |---|---|---|
 | 二 | Continuous Batching | 为什么 batch 必须动态变化 |
 | 三 | Chunked Prefill | 长 prompt 为什么也要分块，代价与 `long_prefill_token_threshold` |
-| 四 | Token Budget | 每步给每个请求多少额度；`schedule()` 的完整例子与核心源码 |
-| 五 | Mixed Batch | Prefill、Decode 与 Speculative 为什么可以共存；`SchedulerOutput`<br/>调度循环跑在哪里：EngineCoreProc 的三个线程与 `step()` |
-| 六 | Admission Control 与 Preemption | KV Cache 不够时：接纳前的检查、watermark、抢占与重算<br/>`Request` 的状态机 |
-| 七 | 本文小结 | 从「batch 调度」到「资源调度」 |
-| 八 | 自测 | 用本篇的机制解释几个调度现象 |
+| 四 | Token Budget | 每步给每个请求多少额度<br/>另一个上限：`max_num_seqs` |
+| 五 | Mixed Batch | Prefill、Decode 与 Speculative 为什么可以共存 |
+| 六 | Admission Control 与 Preemption | KV Cache 不够时：先接纳谁、接纳前的检查、watermark<br/>抢占谁、重算有多贵 |
+| 七 | 一步调度的完整过程 | `schedule()` 的流程与源码主干<br/>`SchedulerOutput` 装什么<br/>EngineCoreProc 的三个线程与 `step()`<br/>结果回来以后更新什么 |
+| 八 | 请求的状态与等待队列 | `Request` 的状态机、三个等待子状态、四个等待容器<br/>默认关闭的调度开关 |
+| 九 | 本文小结 | 从「batch 调度」到「资源调度」 |
+| 十 | 自测 | 用本篇的机制解释几个调度现象 |
 
 Table: 本文的章节安排
 
@@ -251,13 +265,13 @@ Continuous Batching 解决的是请求之间怎样进出。还有一个问题：
 
 ### 2. 把长 prompt 切成多个 chunk
 
-![32K Prompt 拆成多个 Chunk](/img/in-post/scheduler-prompt-chunks.svg)
+拿真实的大小算一遍。Llama-3-70B 跑在 8 张 H100 上，每步预算 8192 个 token，64 个请求正在 Decode，这时来了一个 32768 token 的 prompt。Decode 请求先拿走 64 个，剩下 8192 − 64 = 8128 个给它，5 步算完：
 
-这样，A 不再独占 GPU，每步只算一块，B、C 每步都能推进 1 个 token：
+![32768 个 token 的 prompt 切成 5 个 chunk，每步算多少、累计算了多少](/img/in-post/scheduler-prompt-chunks.svg)
+
+这样，它不再独占 GPU，正在 Decode 的请求每步都能推进 1 个 token：
 
 ![有无 Chunked Prefill 的对比](/img/in-post/scheduler-chunked-prefill-compare.svg)
-
-代入真实的大小。Llama-3-70B 跑在 8 张 H100 上，每步预算 8192 个 token，64 个请求正在 Decode，这时来了一个 32768 token 的 prompt：
 
 | | 不切 | 切 |
 |---|---|---|
@@ -435,13 +449,15 @@ token_budget -= num_new_tokens
 - **每排一个，都要问一次 block**。R3 的 block 5 已经写满，要一个新的；R0 刚来，也要一个。R1、R2、R4 手里的 block 还有空位，不用要。
 - 预算和 block 这一步同时用完。下一步 R2 的 block 4 也满了，麻烦就来了，见[第六章](#六admission-control-与-preemptionkv-cache-不够怎么办)。
 
-### 6. 真实规模
+### 6. 新请求只分到一部分：预算 512 的例子
 
-预算换成 512，请求换成 A（长 prompt，还有 400 个没算）、B 和 C（Decode，各 1 个）、D（刚到，prompt 300）。做法完全一样，A、B、C 用掉 402，剩下的 110 给 D：
+step 3 里每个请求都拿到了想要的数。预算不够时，最后一个请求只能拿到一部分。预算换成 512，请求换成 A（长 prompt，还有 400 个没算）、B 和 C（Decode，各 1 个）、D（刚到，prompt 300）。做法完全一样，A、B、C 用掉 402，剩下的 110 给 D，另外 190 个留到下一步：
 
 {% include anim.html name="scheduler-batch-and-fairness-budget-steps" title="schedule() 两个循环依次扣减 512 的 Token Budget 的逐步演示（A 400、B 1、C 1、D 110）" %}
 
-再看 Llama-3-70B。8 张 H100，预算是默认的 8192，500 个请求正在生成，又来了 4 个 2050 token 的 prompt：
+### 7. 真实规模：8192 的预算怎样分
+
+Llama-3-70B 跑在 8 张 H100 上，预算是默认的 8192，500 个请求正在生成，又来了 4 个 2050 token 的 prompt：
 
 | 顺序 | 请求 | 分到 | 剩余预算 |
 |---|---|---:|---:|
@@ -452,192 +468,6 @@ token_budget -= num_new_tokens
 Table: Llama-3-70B 上一步 8192 个 token 的分配
 
 500 个正在生成的请求只用了预算的 6%。预算主要是给 prompt 用的。
-
-### 7. Scheduler 的核心源码逻辑
-
-#### 7.1 完整流程：先走 running，再走 waiting
-
-一次 `schedule()` 就是两个循环：先走一遍 running，再走一遍 waiting。它们不是「Decode 循环」和「Prefill 循环」，而是「已经接纳的」和「还在等的」，两边做的事一样：算出 `num_new_tokens`，截到剩余预算，去要 block。
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 330, "nodeSpacing": 30, "rankSpacing": 34}}}%%
-%% 图：一次 schedule() 的完整流程：从定预算到产出 SchedulerOutput，各步对应的章节
-flowchart TB
-    S["<b>定这一步的 token 预算（第四章）</b><br/>token_budget = max_num_scheduled_tokens"]
-    subgraph RunLoop["1. 遍历 running（Decode、没算完的 Prefill）"]
-        L{"还有 running，<br/>且预算 > 0？"}
-        N["<b>算 num_new_tokens（第三、四章）</b><br/>= num_tokens_with_spec<br/>+ num_output_placeholders<br/>− num_computed_tokens<br/>• 再截到阈值、剩余预算、模型长度"]
-        A["<b>allocate_slots() 要 block</b>"]
-        P["<b>抢占一个 running（第六章）</b><br/>• FCFS 取队尾，PRIORITY 取最不优先的<br/>• 归还全部 block，num_computed_tokens = 0<br/>• 放回 waiting，FCFS 在队首"]
-        U["<b>记入本步</b><br/>• token_budget −= num_new_tokens<br/>• 加入 scheduled_running_reqs"]
-    end
-    W0{"本步<br/>抢占过？"}
-    subgraph WaitLoop["2. 遍历 waiting（新请求、被抢占的请求）"]
-        W1{"名额未满、预算 > 0、<br/>队列不空？"}
-        W2["<b>看队首请求（第三章）</b><br/>• 还不能调度的先跳过<br/>• 查 Prefix Cache，命中的不用算<br/>• 剩下的截到阈值和剩余预算"]
-        W3["<b>allocate_slots() 要 block</b><br/>整条要放得下，并留出 watermark"]
-        W4["<b>接纳</b><br/>• status = RUNNING，移入 running<br/>• token_budget −= num_new_tokens"]
-    end
-    OUT["<b>产出 SchedulerOutput（第五章）</b><br/>• 谁跑、跑几个 token、block 在哪<br/>• 新请求带全量，老请求只带增量"]
-    UPD["<b>执行后更新，进入下一步</b><br/>• num_computed_tokens 往前走<br/>• 到终态的请求释放 KV"]
-    S --> L
-    L -->|"是"| N
-    N -->|"为 0：跳过"| L
-    N -->|"大于 0"| A
-    A -->|"分到"| U
-    U -->|"下一个"| L
-    A -->|"分不到"| P
-    P -->|"再试"| A
-    P -->|"抢到的是它自己"| W0
-    L -->|"否"| W0
-    W0 -->|"否"| W1
-    W0 -->|"是：不接纳新请求"| OUT
-    W1 -->|"是"| W2 --> W3
-    W3 -->|"分到"| W4 -->|"下一个"| W1
-    W3 -->|"分不到：停止接纳"| OUT
-    W1 -->|"否"| OUT
-    OUT --> UPD
-    UPD -.->|"重新定预算"| S
-    classDef budget fill:#eef5ff,stroke:#5880b4,color:#1d3557
-    classDef mem fill:#eff9f4,stroke:#4b9477,color:#1f4a37
-    classDef bad fill:#ffebee,stroke:#c62828,color:#5a1a1a
-    classDef out fill:#ffffff,stroke:#a9b6c4,color:#243447
-    class S,N,U,W2,W4 budget
-    class A,W3 mem
-    class P bad
-    class OUT,UPD out
-```
-
-**说明**：
-
-- **定预算**（本章[第 2 节](#2-每一步先确定-token-budget)）：预算是一个每步重置的局部变量，边分边减；它管「这一步算多少」，不管「能不能装下」。
-- **先推进 running**（[第二章](#二continuous-batching为什么-batch-必须动态变化)）：已经接纳的请求先拿预算和 block，新来的只能用剩下的。这是 TPOT 平稳的前提，它们不会被后来的请求饿死。
-- **分到 block 吗**（[第一章](#2-两种资源两个问题)）：这是最重要的一个分叉。预算和 KV 是两个独立的约束，预算有余而 block 不够是常态。
-- **剩余预算分给 waiting**（[第三章](#三chunked-prefill为什么一个-request-也不能一次吃完)）：新请求先查 Prefix Cache，命中的 token 一个都不用算；剩下的按预算切块，一条长 prompt 因此分几步走完。
-- **抢占**（[第六章](#六admission-control-与-preemptionkv-cache-不够怎么办)）：代价是丢掉已经算好的 KV、下次重算。所以本步一旦抢占过，就不再接纳新请求，否则刚腾出来的 block 马上又被占走。
-- **产出 `SchedulerOutput`**（[第五章第 4 节](#4-scheduleroutput调度完成后发生什么)）：它是控制面交给数据面的唯一载荷，全是整数和列表。
-- **执行后更新**（本章[第 3 节](#3-每个请求有多少-token-还没算)）：`num_computed_tokens` 决定下一步这个请求还要推进多少。
-
-#### 7.2 源码主干
-
-真实的函数有一千多行，要处理多模态、LoRA、外部 KV 等情况。去掉这些，主干是这样的：
-
-```python title='vllm/v1/core/sched/scheduler.py：schedule() 的主干'
-def schedule(self):
-    token_budget = self.max_num_scheduled_tokens
-    preempted_reqs = []
-
-    # ① running：已经接纳的请求
-    req_index = 0
-    while req_index < len(self.running) and token_budget > 0:
-        request = self.running[req_index]
-        num_new_tokens = (                 # ② 还差几个
-            request.num_tokens_with_spec
-            + request.num_output_placeholders
-            - request.num_computed_tokens
-        )
-        if 0 < long_prefill_token_threshold < num_new_tokens:
-            num_new_tokens = long_prefill_token_threshold
-        num_new_tokens = min(num_new_tokens, token_budget)
-        if num_new_tokens == 0:
-            req_index += 1
-            continue
-
-        # ③ 分不到 block 就抢占，直到分到，或者抢到自己
-        while True:
-            new_blocks = self.kv_cache_manager.allocate_slots(request, num_new_tokens)
-            if new_blocks is not None:
-                break
-            if self.policy == SchedulingPolicy.PRIORITY:
-                victim = max(self.running, key=lambda r: (r.priority, r.arrival_time))
-                self.running.remove(victim)
-            else:
-                victim = self.running.pop()
-            self._preempt_request(victim)
-            preempted_reqs.append(victim)
-            if victim == request:
-                break
-        if new_blocks is None:
-            break
-
-        token_budget -= num_new_tokens
-        req_index += 1
-
-    # ④ waiting：只有本步没有抢占过才看
-    if not preempted_reqs:
-        while self.waiting and token_budget > 0:
-            if len(self.running) >= self.max_num_active_reqs:
-                break
-            request = self.waiting.peek_request()
-            computed_blocks, num_computed = self.kv_cache_manager.get_computed_blocks(request)
-            num_new_tokens = min(request.num_tokens - num_computed, token_budget)
-            new_blocks = self.kv_cache_manager.allocate_slots(
-                request, num_new_tokens, num_computed, computed_blocks,
-                full_sequence_must_fit=self.scheduler_reserve_full_isl,
-                has_scheduled_reqs=bool(self.running),
-            )
-            if new_blocks is None:
-                break                      # ⑤ 只停止接纳，不抢占别人
-            self.waiting.pop_request()
-            self.running.append(request)
-            request.status = RequestStatus.RUNNING
-            token_budget -= num_new_tokens
-
-    return SchedulerOutput(...)
-```
-
-和上面的流程图对着看：
-
-- **① 和 ④ 是两个循环**，条件里都有 `token_budget > 0`，预算用完就停。
-- **② 是第 3 节的差值**，紧接着的几行是第 4 节的截断。waiting 里的新请求不用减：它的 `num_computed_tokens` 是 0，要算的是总数减去 Prefix Cache 命中的。
-- **③ 和 ⑤ 都是 `allocate_slots()` 返回 `None`**，处理不同：running 抢占一个请求再试，waiting 直接退出循环。
-
-> [!NOTE] PRIORITY 策略的两处不同
->
-> 上面的代码没有写出来：被抢占的请求如果本步已经排过，分给它的 token 会退回预算；请求抢到了自己，会接着看后面的请求，不会就此结束。
-
-#### 7.3 每次「要 block」，KVCacheManager 做了什么
-
-流程图里只写了「要 block」。把 KVCacheManager 和 BlockPool 补上，一次 `schedule()` 是这样的，蓝色是 Scheduler 自己的步骤，橙色是对 KVCacheManager 的调用：
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
-%% 图：一次 schedule() 里 Scheduler、KVCacheManager 与 BlockPool 的交互：先排 running、block 不够就抢占，再接纳 waiting
-flowchart TB
-    S["<b>Scheduler.schedule()</b><br/>token_budget = max_num_scheduled_tokens"]
-    R["<b>取 running 队列下一个请求</b><br/>num_new_tokens 截到剩余预算"]
-    A["<b>KVCacheManager.allocate_slots()</b><br/>BlockPool.get_new_blocks()：空闲 block 够吗？"]
-    P["<b>Scheduler._preempt_request()</b><br/>• KVCacheManager.free() → BlockPool.free_blocks()<br/>• ref_cnt − 1，请求放回 waiting（FCFS 在队首）"]
-    OK["<b>记入本步</b><br/>token_budget −= num_new_tokens"]
-    W["<b>取 waiting 队首请求</b><br/>running 数未到 max_num_active_reqs"]
-    G["<b>KVCacheManager.get_computed_blocks()</b><br/>查 BlockPool 的 hash → block 表，得到命中的 block"]
-    A2["<b>KVCacheManager.allocate_slots()</b><br/>• 命中的 block touch：ref_cnt + 1<br/>• 其余 token 要新 block：够吗？"]
-    OUT["<b>打包 SchedulerOutput</b><br/>交给 Executor"]
-
-    S --> R
-    R --> A
-    A -->|够| OK
-    A -->|不够| P
-    P -->|重试| A
-    OK -->|还有 running 请求且有预算| R
-    OK -->|"running 排完，本步无抢占"| W
-    OK -->|"running 排完，本步有抢占"| OUT
-    W --> G
-    G --> A2
-    A2 -->|够，下一个 waiting 请求| W
-    A2 -->|不够 / 预算用完| OUT
-
-    classDef sched fill:#eaf2fb,stroke:#5b8fd6,color:#1d3557
-    classDef kv fill:#fdf0e6,stroke:#d9822b,color:#5a2e0e
-    class S,R,OK,W,OUT,P sched
-    class A,G,A2 kv
-```
-
-**说明**：
-
-- **先排 running**：每个请求要到 block，才能记入本步；空闲 block 不够，就让一个请求退出来，把 block 让给别人，再重试。
-- **再排 waiting**：先查 Prefix Cache，命中的部分不再算，只给剩下的 token 要新 block。本步发生过抢占，就不接纳新请求。
-- `BlockPool.*` 是这些调用最终落到的操作。block 的布局、hash 和驱逐见[《KV Cache》](/kv-cache-memory-core.html)。
 
 ### 8. 另一个上限：`max_num_seqs`
 
@@ -685,10 +515,10 @@ vLLM 没有定义一种叫 `MixedBatch` 的类型，也不会先各自组出 Pre
 
 | 请求 | 本步 token | 在做什么 | 含义 |
 |---|---:|---|---|
-| A | 256 | Prefill | 长 prompt 的一个 chunk |
-| B | 1 | Decode | 生成下一个 token |
-| C | 5 | Speculative Decode | 1 个正常的 token + 4 个 draft token |
-| D | 250 | Prefill | 新请求开始 Prefill |
+| E | 256 | Prefill | 长 prompt 的一个 chunk |
+| F | 1 | Decode | 生成下一个 token |
+| G | 5 | Speculative Decode | 1 个正常的 token + 4 个 draft token |
+| H | 250 | Prefill | 新请求开始 Prefill |
 | **合计** | **512** | | |
 
 Table: 一步 512 预算里 Prefill、Decode、Speculative 共存
@@ -701,113 +531,11 @@ Table: 一步 512 预算里 Prefill、Decode、Speculative 共存
 
 ### 3. 到了 GPU 上，就是一条序列
 
-只看上面的 A、B、C，三个请求一共 262 个 token：
+只看上面的 E、F、G，三个请求一共 262 个 token：
 
 ![一步 Mixed Batch 的 token 构成](/img/in-post/scheduler-mixed-batch-tokens.svg)
 
-A 的 256 个是一个 chunk，B 的 1 个是普通 Decode，C 的 5 个是 1 个正常 token 加 4 个 draft token。拼在一起就是一条 262 个 token 的序列，`query_start_loc = [0, 256, 257, 262]` 记着谁从哪开始。GPU 只对这条序列跑一次 forward；attention 靠 `query_start_loc` 和 `seq_lens` 知道每段属于谁、各自要看多长的上下文。
-
-### 4. SchedulerOutput：调度完成后发生什么？
-
-Scheduler 不会自己去跑模型。它把结果装进一个 `SchedulerOutput`（`vllm/v1/core/sched/output.py`），交给执行层。还是用 A、B、C 这 262 个 token 的例子：
-
-![SchedulerOutput 装了什么，执行层拿它做什么](/img/in-post/scheduler-output-to-runner.svg)
-
-**`SchedulerOutput` 是一份「这一步算什么」的清单**，没有张量，也没有 attention 相关的东西：
-
-- `num_scheduled_tokens`：每个请求这一步推进多少，这里是 `{A: 256, B: 1, C: 5}`；
-- `total_num_scheduled_tokens`：加起来一共多少，这里是 262；
-- `scheduled_new_reqs` / `scheduled_cached_reqs`：第一次进来的请求，和被抢占后恢复的请求，带完整的 prompt token 和 block id；上一步就在跑的，只带这一步新分配的 `new_block_ids`；
-- `scheduled_spec_decode_tokens`：哪些请求带了 draft token；
-- `finished_req_ids`：哪些请求已经结束，可以清理。
-
-**执行层拿到以后做三件事**：更新常驻的请求状态，拼出这一步的输入，准备好 attention 需要的信息。然后跑一次 forward、采样，新 token 回到 Scheduler，进入下一步。每一步怎样做，见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
-
-### 5. 调度循环跑在哪里：EngineCoreProc 的三个线程与 `step()`
-
-#### 5.1 三个线程：收、算、发
-
-前面几节讲的是一次 `schedule()` 内部怎么分额度。它由谁触发、算完交给谁，要回到 Scheduler 所在的进程看。默认部署下 Scheduler 活在 `EngineCoreProc` 里（进程划分见[《vLLM 整体架构》](/vllm-architecture-overview.html#六进程视图模块跑在哪怎样通信)），这个进程常驻三个线程：
-
-1. **输入线程** `process_input_sockets()`：从 ZMQ 收 API Server 发来的 `EngineCoreRequest`，用 msgspec 解码；新请求在这里就调 `preprocess_add_request()`，经 `Request.from_engine_core_request()` 构造出 Scheduler 用的 `Request`（block hash 也在这时算好），再放进 `input_queue`。解码和构造都不占主线程。
-2. **主线程** `run_busy_loop()`：每圈先 `_process_input_queue()` 取空输入队列（没有活时阻塞在这里），把新请求交给 `Scheduler.add_request()`；再 `_process_engine_step()` 调一次 `step()`，把产出的 `EngineCoreOutputs` 放进 `output_queue`。
-3. **输出线程** `process_output_sockets()`：从 `output_queue` 取出结果，序列化后经 ZMQ 发回 API Server。
-
-三个线程和前后两个进程的关系是这样的：
-
-![vLLM 默认多进程部署：API Server、EngineCoreProc 与 WorkerProc 的线程和 IPC](/img/in-post/vllm-request-lifecycle-process-view.svg)
-
-> [!NOTE] 都是 Python 线程，拆开为什么有用
->
-> Python 线程共用一把 GIL，同一时刻只有一个能执行 Python 代码。但 socket I/O 会释放 GIL，所以收发消息可以和 GPU 前向、主线程上的调度重叠；一部分序列化也能放在 GPU 跑前向的时候做。源码注释里写的就是这个理由。
-
-#### 5.2 主线程一圈：`step()` 的六件事
-
-主线程的栈底永远是 `run_busy_loop() → step()`。把这一段调用栈展开（默认 `MultiprocExecutor`）：
-
-```text title="EngineCoreProc 里的调用栈"
-EngineCoreProc                               vllm/v1/engine/core.py
-├─ process_input_sockets() 输入线程          ◀─ ZMQ 收 EngineCoreRequest
-│  └─ preprocess_add_request() → Request.from_engine_core_request()
-├─ run_busy_loop() 主线程
-│  ├─ _process_input_queue() → Scheduler.add_request()
-│  └─ _process_engine_step() → step()
-│     ├─ Scheduler.schedule()                core/sched/scheduler.py
-│     │  ├─ KVCacheManager.get_computed_blocks()   core/kv_cache_manager.py
-│     │  └─ KVCacheManager.allocate_slots()
-│     ├─ MultiprocExecutor.execute_model()   executor/multiproc_executor.py
-│     │  └─ collective_rpc() → rpc_broadcast_mq.enqueue()   共享内存广播 ↓
-│     ├─ Scheduler.get_grammar_bitmask()     GPU 跑前向时，CPU 算 grammar bitmask
-│     ├─ MultiprocExecutor.sample_tokens()   等 worker_response_mq ↑
-│     ├─ _process_aborts_queue()             执行期间到的取消先处理
-│     └─ Scheduler.update_from_output()      ◀─ ModelRunnerOutput
-└─ process_output_sockets() 输出线程         → ZMQ 发 EngineCoreOutputs ↑
-```
-
-`step()` 里的顺序：
-
-1. `schedule()` 产出 `SchedulerOutput`。
-2. `execute_model(scheduler_output, non_block=True)` 把它广播给每个 Worker，拿到一个 future 就返回，不等前向结束。
-3. 趁 GPU 在跑前向，`get_grammar_bitmask()` 在 CPU 上算这一步结构化输出的 bitmask。
-4. 等第 2 步的 future，再用 `sample_tokens(grammar_output)` 把 bitmask 发下去、等采样结果；只有 `output_rank` 回传 `ModelRunnerOutput`。等 future 的时候，主线程会顺手处理新到的请求和取消，新请求先进 waiting，下一步就能排。
-5. `_process_aborts_queue()` 先处理执行期间到达的取消请求。
-6. `update_from_output()` 把采样出的 token 追加到各 `Request`、检查停止条件、释放结束请求的 block，并产出发回前端的 `EngineCoreOutputs`。
-
-#### 5.3 async scheduling：不等结果，先排下一步
-
-上面的 `step()` 是一步接一步的。开启 async scheduling 时（没有不兼容选项时默认开启），主线程换成调 `step_with_batch_queue()`。它多了一个队列 `batch_queue`，放「已经发出去、还没取结果」的步，最多放 `max_concurrent_batches` 个（算法在 `vllm/config/vllm.py`）。它由 `async_scheduling_depth` 决定，默认是 2；PP 时再加上多出来的级数。
-
-规则只有一条：**队列没满就先排新的一步，满了才等最早那一步的结果。** 从空队列开始走三圈：
-
-| 第几圈 | 进来时队列里有 | 先排哪一步 | 然后 |
-|---|---|---|---|
-| 1 | 空 | step 1 | 只有 1 个，没满，直接返回 |
-| 2 | step 1 | step 2 | 满了，等 step 1 的结果，`update_from_output()` |
-| 3 | step 2 | step 3 | 满了，等 step 2 的结果，`update_from_output()` |
-
-Table: batch_queue 里的步怎样进出（最多 2 步在途）
-
-从第 2 圈起，GPU 还在跑第 N 步，Scheduler 已经排好了第 N+1 步。[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)那张同步与异步的对照图，下半部分靠的就是这个队列。
-
-#### 5.4 结果回来以后，更新什么
-
-`schedule()` 排完一步，就把「算过多少个」往前加了，不等 GPU 算完。所以排下一步不必等结果。那为什么还要把 `ModelRunnerOutput` 交回 Scheduler？因为有几件事，只有看到选出的 token 才知道：
-
-| `update_from_output()` 做什么 | 有什么用 |
-|---|---|
-| 把新 token 追加到 `output_token_ids` | Scheduler 手里的请求状态要完整；block 写满时，也要用它算 hash，登记到 prefix cache |
-| `check_stop()` 判断该不该停 | 停了的请求以后不再排 |
-| 归还已结束请求的 block | 等着的请求才有地方放 KV |
-| 投机解码：按猜错的个数，减小 `num_computed_tokens` | 猜错的 token 不算数，从对的地方接着算 |
-| 结构化输出：`accept_tokens()` 让语法往前走 | 下一步的 bitmask 从新的位置算起。async scheduling 下，这一项真的要等：下一步可以先排、先跑 forward，采样要等上一步的 token 回来 |
-
-Table: update_from_output() 更新什么，有什么用
-
-长 prompt 切成多个 chunk 时，中间的 chunk 不选 token，所以不需要等结果：Scheduler 自己加过数，就能接着排下一个 chunk。
-
-async scheduling 下，结果晚一步才到，要多做一次更正。例如第 N 步选出了 EOS，可第 N+1 步已经排好发出去了。Scheduler 收到第 N 步的结果，把请求标为结束；等第 N+1 步的结果回来，发现这个请求已经结束，就把多算的那个 token 丢掉。
-
-不管哪种方式，Scheduler 都只碰整数。`execute_model()` 之后的事——`SchedulerOutput` 怎样在 Worker 里变成张量、`sample_tokens()` 在 Worker 那一侧等的是哪一个同步点——在[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
+E 的 256 个是一个 chunk，F 的 1 个是普通 Decode，G 的 5 个是 1 个正常 token 加 4 个 draft token。拼在一起就是一条 262 个 token 的序列，`query_start_loc = [0, 256, 257, 262]` 记着谁从哪开始。GPU 只对这条序列跑一次 forward；attention 靠 `query_start_loc` 和 `seq_lens` 知道每段属于谁、各自要看多长的上下文。
 
 ## 六、Admission Control 与 Preemption：KV Cache 不够怎么办？
 
@@ -830,7 +558,26 @@ Table: waiting 与 running 分不到 block 时的不同处理
 
 ### 2. Admission Control：接纳前检查什么
 
-#### 2.1 依次过哪几道检查
+#### 2.1 先看哪一个请求
+
+waiting 里往往排着很多请求，先看谁由启动参数 `--scheduling-policy` 决定：
+
+| 策略 | waiting 是什么结构 | 先看谁 |
+|---|---|---|
+| `fcfs`（默认） | 双端队列 `FCFSRequestQueue` | 先到的。被抢占的请求插到队首，比新来的更早 |
+| `priority` | 堆 `PriorityRequestQueue` | `priority` 小的；一样大，看 `arrival_time` 早的 |
+
+Table: waiting 队列的两种排序（`vllm/v1/core/sched/request_queue.py`）
+
+例如队里有三个请求：P1 最先到，`priority` 是 5；P2 第二，是 0；P3 最后，也是 0。`fcfs` 的顺序是 P1、P2、P3，`priority` 的顺序是 P2、P3、P1。
+
+**两种策略怎样保证公平**：
+
+- **`fcfs`**：谁都不会一直等下去。代价是一个长请求排在前面，后面的短请求都要等它先进来。
+- **`priority`**：重要的请求先走。代价是高优先级的请求一直来，低优先级的可能一直等，vLLM 不会随等待时间提高它的优先级。
+- **两种都不看长短，也不看前缀命中多少**。SGLang 多几种选择，例如 `lpm` 让命中前缀最长的先走，对比见[《vLLM 与 SGLang》](/vllm-vs-sglang.html#四调度一个-token-预算-vs-两条队列)。
+
+#### 2.2 依次过哪几道检查
 
 waiting 循环对每个请求依次检查：
 
@@ -864,7 +611,7 @@ flowchart TB
 - **跳过**：原因在这个请求自己，例如它的 grammar 还没编译完。后面的请求不受影响，接着看。
 - **停止接纳**：名额、预算或 block 不够了，这些是大家共用的。这时不会越过它去找一个更小的请求，所以排在队首的长请求不会一直被后来的短请求插队。
 
-#### 2.2 为什么要看整条放不放得下
+#### 2.3 为什么要看整条放不放得下
 
 有了 Chunked Prefill，一个请求第一步只需要第一个 chunk 的 block。只看第一个 chunk 会放进太多请求。例如 block 放 64 个 token，池子里还空 250 个 block，来了一个 32768 token 的 prompt：
 
@@ -959,48 +706,48 @@ def _preempt_request(self, request, ...):
 
 ![Prefix Cache 命中降低重算成本](/img/in-post/scheduler-prefix-hit-recompute.svg)
 
-#### 5.2 抢占 D，只重算 14 个 token
+#### 5.2 抢占 Z，只重算 14 个 token
 
 小例子里 R0 只有 3 个 token，没有写满过 block，所以一个也命不中。下面换一组数字，把抢占、重新入队、命中和重算放在一起看：
 
 - **池子**：一个 block 放 16 个 token，开始时空闲 5 个，watermark = 0，关闭 async scheduling。
-- **A、B、C**：已经在 Decode。A 只占 1 个 block，step 3 生成最后一个 token。
-- **D**：新到的请求，prompt 有 60 个 token，要 $$\lceil 60/16 \rceil = 4$$ 个 block。
+- **W、X、Y**：已经在 Decode。W 只占 1 个 block，step 3 生成最后一个 token。
+- **Z**：新到的请求，prompt 有 60 个 token，要 $$\lceil 60/16 \rceil = 4$$ 个 block。
 
 图例：P(n) = Prefill n 个 token；D = Decode 1 个 token；× = 已被抢占，不在 running；– = 已完成。
 
-| step | A | B | C | D | 空闲 block | 这一步发生了什么 |
+| step | W | X | Y | Z | 空闲 block | 这一步发生了什么 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | D | D | D | P(60) | 5→1 | waiting 循环接纳 D，一次 Prefill 完<br>占 4 个（60 token 落在第 4 个 block 内） |
-| 2 | D | D | D | D | 1→0 | B 生成的 token 跨入新 block，再占 1 个 |
-| 3 | D | D | D | × | 0→4 | C 跨 block 时 allocate 失败 → 牺牲 running 队尾的 D（LIFO）<br>D 释放 4 个（0→4），C 拿 1 个（→3）<br>本步有抢占，waiting 队列不再接纳<br>A 完成，释放 1 个（→4） |
-| 4 | – | D | D | P(14) | 4→0 | D 在 waiting 队首被重新接纳：<br>62 token 中前 48 命中 Prefix Cache<br>（3 个写满的 block 还在池里），只重算 14 个 |
-| 5 | – | D | D | D | 0→0 | B、C、D 都在 Decode；空闲为 0，<br>下一个跨 block 的请求就会再次触发抢占 |
+| 1 | D | D | D | P(60) | 5→1 | waiting 循环接纳 Z，一次 Prefill 完<br>占 4 个（60 token 落在第 4 个 block 内） |
+| 2 | D | D | D | D | 1→0 | X 生成的 token 跨入新 block，再占 1 个 |
+| 3 | D | D | D | × | 0→4 | Y 跨 block 时 allocate 失败 → 牺牲 running 队尾的 Z（LIFO）<br>Z 释放 4 个（0→4），Y 拿 1 个（→3）<br>本步有抢占，waiting 队列不再接纳<br>W 完成，释放 1 个（→4） |
+| 4 | – | D | D | P(14) | 4→0 | Z 在 waiting 队首被重新接纳：<br>62 token 中前 48 命中 Prefix Cache<br>（3 个写满的 block 还在池里），只重算 14 个 |
+| 5 | – | D | D | D | 0→0 | X、Y、Z 都在 Decode；空闲为 0，<br>下一个跨 block 的请求就会再次触发抢占 |
 
-Table: A、B、C、D 四个请求的抢占与恢复逐步表
+Table: W、X、Y、Z 四个请求的抢占与恢复逐步表
 
 **说明**：
 
-* step 3 中真正缺 block 的是 C，但牺牲者是 D——FCFS 下 `self.running.pop()` 取的是最晚进入 running 的请求，与谁触发了失败无关；
+* step 3 中真正缺 block 的是 Y，但牺牲者是 Z——FCFS 下 `self.running.pop()` 取的是最晚进入 running 的请求，与谁触发了失败无关；
 * step 3 抢占发生后，即使预算还剩很多、waiting 里还有别的新请求，第二个循环也不会执行（`if not preempted_reqs`）；
-* step 4 中 D 重算多少，分三步算：
+* step 4 中 Z 重算多少，分三步算：
   1. 现在一共有 60 个 prompt token + step 1、2 生成的 2 个 = 62 个；
   2. 写满过的 block 有 ⌊61 ÷ 16⌋ = 3 个（step 2 结束时算过 61 个），它们的 hash 还在 BlockPool 里，命中 3 × 16 = 48 个（怎样命中见[《KV Cache》](/kv-cache-memory-core.html)）；
   3. 剩下 62 − 48 = 14 个要重算，`num_new_tokens = 14`；
 * step 5 空闲 block 归零，说明 step 4 的接纳已经把 KV 用到了底。第 3 节的 watermark 就是为了在 step 4 拒绝这次接纳。
 
-{% include anim.html name="scheduler-batch-and-fairness-preempt-steps" title="step 1–4 中抢占 D、倒序归还 block、前缀命中后只重算 14 个 token 的逐步演示（block = 16，只画 10 个 block）" %}
+{% include anim.html name="scheduler-batch-and-fairness-preempt-steps" title="step 1–4 中抢占 Z、倒序归还 block、前缀命中后只重算 14 个 token 的逐步演示（block = 16，只画 10 个 block）" %}
 
-#### 5.3 step 3 前后，D 的状态变了哪些
+#### 5.3 step 3 前后，Z 的状态变了哪些
 
-![抢占 D 前后的三个请求容器与 Request D 的字段](/img/in-post/scheduler-preempt-queues.svg)
+![抢占 Z 前后的三个请求容器与 Request Z 的字段](/img/in-post/scheduler-preempt-queues.svg)
 
 **说明**：
 
-* 左右两栏是上表 step 3 抢占 D 之前和之后，图里另外放了两个请求：E 在 `waiting` 里排队；F 的状态是 `WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR`，也在 `waiting` 里，同时记在 `deferred_waiting` 中；
-* 三个容器都只存 `Request` 的引用，抢占就是把 D 的引用从 `running` 队尾搬到 `waiting` 下标 0；
+* 左右两栏是上表 step 3 抢占 Z 之前和之后，图里另外放了两个请求：U 在 `waiting` 里排队；V 的状态是 `WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR`，也在 `waiting` 里，同时记在 `deferred_waiting` 中；
+* 三个容器都只存 `Request` 的引用，抢占就是把 Z 的引用从 `running` 队尾搬到 `waiting` 下标 0；
 * `num_tokens` 不变，已经生成的 2 个 token 还在；`num_computed_tokens` 归零，所以恢复时要推进的是 62 个 token；
-* D 的 4 个 block 从 `req_to_blocks` 摘下、还给 `BlockPool`，前 3 个写满的 block 在被别人占用之前 hash 仍能查到，这就是 step 4 命中的 48 个 token。
+* Z 的 4 个 block 从 `req_to_blocks` 摘下、还给 `BlockPool`，前 3 个写满的 block 在被别人占用之前 hash 仍能查到，这就是 step 4 命中的 48 个 token。
 
 #### 5.4 为什么选重算
 
@@ -1016,9 +763,256 @@ Table: 处理被抢占的 KV 的三种办法
 
 vLLM 的 V1 引擎只用 Recomputation，抢占路径里没有 swap。把 KV 存到 CPU 或外部存储是另一条独立的机制，由 KV Connector 完成，见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
 
-### 6. Request 的状态机
+## 七、一步调度的完整过程：从 `schedule()` 到结果回来
 
-#### 6.1 WAITING、RUNNING、PREEMPTED 之间怎样转换
+计算额度和显存两种资源都讲完了。这一章把它们放回代码里，跟着一步走完：`schedule()` 怎样同时检查两种资源，结果装成什么交给执行层，谁来驱动这个循环，GPU 算完以后又要更新什么。
+
+### 1. `schedule()`：先走 running，再走 waiting
+
+一次 `schedule()` 就是两个循环：先走一遍 running，再走一遍 waiting。它们不是「Decode 循环」和「Prefill 循环」，而是「已经接纳的」和「还在等的」，两边做的事一样：算出 `num_new_tokens`，截到剩余预算，去要 block。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360, "nodeSpacing": 30, "rankSpacing": 34}}}%%
+%% 图：一次 schedule() 的完整流程：蓝色是 Scheduler 自己的步骤，橙色是对 KVCacheManager 的调用
+flowchart TB
+    S["<b>定这一步的 token 预算（第四章）</b><br/>token_budget = max_num_scheduled_tokens"]
+    subgraph RunLoop["1. 遍历 running（Decode、没算完的 Prefill）"]
+        L{"还有 running，<br/>且预算 > 0？"}
+        N["<b>算 num_new_tokens（第三、四章）</b><br/>= num_tokens_with_spec<br/>+ num_output_placeholders<br/>− num_computed_tokens<br/>• 再截到阈值、剩余预算、模型长度"]
+        A["<b>KVCacheManager.allocate_slots()</b><br/>BlockPool.get_new_blocks()：空闲 block 够吗？"]
+        P["<b>抢占一个 running（第六章）</b><br/>• FCFS 取队尾，PRIORITY 取最不优先的<br/>• KVCacheManager.free() 归还全部 block，ref_cnt − 1<br/>• num_computed_tokens = 0，放回 waiting"]
+        U["<b>记入本步</b><br/>• token_budget −= num_new_tokens<br/>• 加入 scheduled_running_reqs"]
+    end
+    W0{"本步<br/>抢占过？"}
+    subgraph WaitLoop["2. 遍历 waiting（新请求、被抢占的请求）"]
+        W1{"名额未满、预算 > 0、<br/>队列不空？"}
+        W2["<b>KVCacheManager.get_computed_blocks()</b><br/>• 还不能调度的请求先跳过（第八章）<br/>• 查 hash → block 表，命中的不用算<br/>• 剩下的截到阈值和剩余预算"]
+        W3["<b>KVCacheManager.allocate_slots()</b><br/>• 整条要放得下，并留出 watermark（第六章）<br/>• 命中的 block：ref_cnt + 1<br/>• 其余的要新 block"]
+        W4["<b>接纳</b><br/>• status = RUNNING，移入 running<br/>• token_budget −= num_new_tokens"]
+    end
+    OUT["<b>产出 SchedulerOutput（本章第 3 节）</b><br/>• 谁跑、跑几个 token、block 在哪<br/>• 新请求带全量，老请求只带增量"]
+    UPD["<b>更新，进入下一步</b><br/>• 排完就把 num_computed_tokens 往前加<br/>• 结果回来，释放已结束请求的 KV"]
+    S --> L
+    L -->|"是"| N
+    N -->|"为 0：跳过"| L
+    N -->|"大于 0"| A
+    A -->|"分到"| U
+    U -->|"下一个"| L
+    A -->|"分不到"| P
+    P -->|"再试"| A
+    P -->|"抢到的是它自己"| W0
+    L -->|"否"| W0
+    W0 -->|"否"| W1
+    W0 -->|"是：不接纳新请求"| OUT
+    W1 -->|"是"| W2 --> W3
+    W3 -->|"分到"| W4 -->|"下一个"| W1
+    W3 -->|"分不到：停止接纳"| OUT
+    W1 -->|"否"| OUT
+    OUT --> UPD
+    UPD -.->|"重新定预算"| S
+    classDef sched fill:#eaf2fb,stroke:#5b8fd6,color:#1d3557
+    classDef kv fill:#fdf0e6,stroke:#d9822b,color:#5a2e0e
+    classDef out fill:#ffffff,stroke:#a9b6c4,color:#243447
+    class S,N,U,W4,P sched
+    class A,W2,W3 kv
+    class OUT,UPD out
+```
+
+**说明**：
+
+- **预算和 block 是两道独立的关**。预算在 Scheduler 手里，边分边减；block 要向 KVCacheManager 要，最终落到 BlockPool。预算有余而 block 不够，是常见的情况。
+- **先 running，后 waiting**。已经接纳的请求先拿预算和 block，新来的只能用剩下的，所以正在生成的请求不会被后来的饿死，TPOT 才平稳。
+- **本步抢占过，就不再接纳新请求**。否则刚腾出来的 block 马上又被占走。
+- **waiting 里的请求先查 Prefix Cache**，命中的 token 一个都不用算，剩下的才要预算和新 block。
+- block 的布局、hash 和驱逐见[《KV Cache》](/kv-cache-memory-core.html)。
+
+### 2. `schedule()` 的源码主干
+
+真实的函数有一千多行，要处理多模态、LoRA、外部 KV 等情况。去掉这些，主干是这样的：
+
+```python title='vllm/v1/core/sched/scheduler.py：schedule() 的主干'
+def schedule(self):
+    token_budget = self.max_num_scheduled_tokens
+    preempted_reqs = []
+
+    # ① running：已经接纳的请求
+    req_index = 0
+    while req_index < len(self.running) and token_budget > 0:
+        request = self.running[req_index]
+        num_new_tokens = (                 # ② 还差几个
+            request.num_tokens_with_spec
+            + request.num_output_placeholders
+            - request.num_computed_tokens
+        )
+        if 0 < long_prefill_token_threshold < num_new_tokens:
+            num_new_tokens = long_prefill_token_threshold
+        num_new_tokens = min(num_new_tokens, token_budget)
+        if num_new_tokens == 0:
+            req_index += 1
+            continue
+
+        # ③ 分不到 block 就抢占，直到分到，或者抢到自己
+        while True:
+            new_blocks = self.kv_cache_manager.allocate_slots(request, num_new_tokens)
+            if new_blocks is not None:
+                break
+            if self.policy == SchedulingPolicy.PRIORITY:
+                victim = max(self.running, key=lambda r: (r.priority, r.arrival_time))
+                self.running.remove(victim)
+            else:
+                victim = self.running.pop()
+            self._preempt_request(victim)
+            preempted_reqs.append(victim)
+            if victim == request:
+                break
+        if new_blocks is None:
+            break
+
+        token_budget -= num_new_tokens
+        req_index += 1
+
+    # ④ waiting：只有本步没有抢占过才看
+    if not preempted_reqs:
+        while self.waiting and token_budget > 0:
+            if len(self.running) >= self.max_num_active_reqs:
+                break
+            request = self.waiting.peek_request()
+            computed_blocks, num_computed = self.kv_cache_manager.get_computed_blocks(request)
+            num_new_tokens = min(request.num_tokens - num_computed, token_budget)
+            new_blocks = self.kv_cache_manager.allocate_slots(
+                request, num_new_tokens, num_computed, computed_blocks,
+                full_sequence_must_fit=self.scheduler_reserve_full_isl,
+                has_scheduled_reqs=bool(self.running),
+            )
+            if new_blocks is None:
+                break                      # ⑤ 只停止接纳，不抢占别人
+            self.waiting.pop_request()
+            self.running.append(request)
+            request.status = RequestStatus.RUNNING
+            token_budget -= num_new_tokens
+
+    return SchedulerOutput(...)
+```
+
+和上一节的流程图对着看：
+
+- **① 和 ④ 是两个循环**，条件里都有 `token_budget > 0`，预算用完就停。
+- **② 是[第四章第 3 节](#3-每个请求有多少-token-还没算)的差值**，紧接着的几行是第 4 节的截断。waiting 里的新请求不用减：它的 `num_computed_tokens` 是 0，要算的是总数减去 Prefix Cache 命中的。
+- **③ 和 ⑤ 都是 `allocate_slots()` 返回 `None`**，处理不同：running 抢占一个请求再试，waiting 直接退出循环。
+
+> [!NOTE] PRIORITY 策略的两处不同
+>
+> 上面的代码没有写出来：被抢占的请求如果本步已经排过，分给它的 token 会退回预算；请求抢到了自己，会接着看后面的请求，不会就此结束。
+
+### 3. SchedulerOutput：交给执行层的清单
+
+Scheduler 不会自己去跑模型。它把结果装进一个 `SchedulerOutput`（`vllm/v1/core/sched/output.py`），交给执行层。还是用[第五章](#3-到了-gpu-上就是一条序列)的 E、F、G，一共 262 个 token：
+
+![SchedulerOutput 装了什么，执行层拿它做什么](/img/in-post/scheduler-output-to-runner.svg)
+
+**`SchedulerOutput` 是一份「这一步算什么」的清单**，没有张量，也没有 attention 相关的东西：
+
+- `num_scheduled_tokens`：每个请求这一步推进多少，这里是 `{E: 256, F: 1, G: 5}`；
+- `total_num_scheduled_tokens`：加起来一共多少，这里是 262；
+- `scheduled_new_reqs` / `scheduled_cached_reqs`：第一次进来的请求，和被抢占后恢复的请求，带完整的 prompt token 和 block id；上一步就在跑的，只带这一步新分配的 `new_block_ids`；
+- `scheduled_spec_decode_tokens`：哪些请求带了 draft token；
+- `finished_req_ids`：哪些请求已经结束，可以清理。
+
+**执行层拿到以后做三件事**：更新常驻的请求状态，拼出这一步的输入，准备好 attention 需要的信息。然后跑一次 forward、采样，新 token 回到 Scheduler，进入下一步。每一步怎样做，见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
+
+### 4. 调度循环跑在哪里：EngineCoreProc 的三个线程与 `step()`
+
+#### 4.1 三个线程：收、算、发
+
+前面讲的是一次 `schedule()` 内部怎样分额度。它由谁触发、算完交给谁，要回到 Scheduler 所在的进程看。默认部署下 Scheduler 活在 `EngineCoreProc` 里（进程划分见[《vLLM 整体架构》](/vllm-architecture-overview.html#六进程视图模块跑在哪怎样通信)），这个进程常驻三个线程：
+
+1. **输入线程** `process_input_sockets()`：从 ZMQ 收 API Server 发来的 `EngineCoreRequest`，用 msgspec 解码；新请求在这里就调 `preprocess_add_request()`，经 `Request.from_engine_core_request()` 构造出 Scheduler 用的 `Request`（block hash 也在这时算好），再放进 `input_queue`。解码和构造都不占主线程。
+2. **主线程** `run_busy_loop()`：每圈先 `_process_input_queue()` 取空输入队列（没有活时阻塞在这里），把新请求交给 `Scheduler.add_request()`；再 `_process_engine_step()` 调一次 `step()`，把产出的 `EngineCoreOutputs` 放进 `output_queue`。
+3. **输出线程** `process_output_sockets()`：从 `output_queue` 取出结果，序列化后经 ZMQ 发回 API Server。
+
+三个线程和前后两个进程的关系是这样的：
+
+![vLLM 默认多进程部署：API Server、EngineCoreProc 与 WorkerProc 的线程和 IPC](/img/in-post/vllm-request-lifecycle-process-view.svg)
+
+> [!NOTE] 都是 Python 线程，拆开为什么有用
+>
+> Python 线程共用一把 GIL，同一时刻只有一个能执行 Python 代码。但 socket I/O 会释放 GIL，所以收发消息可以和 GPU 前向、主线程上的调度重叠；一部分序列化也能放在 GPU 跑前向的时候做。源码注释里写的就是这个理由。
+
+#### 4.2 主线程一圈：`step()` 的六件事
+
+主线程的栈底永远是 `run_busy_loop() → step()`。把这一段调用栈展开（默认 `MultiprocExecutor`）：
+
+```text title="EngineCoreProc 里的调用栈"
+EngineCoreProc                               vllm/v1/engine/core.py
+├─ process_input_sockets() 输入线程          ◀─ ZMQ 收 EngineCoreRequest
+│  └─ preprocess_add_request() → Request.from_engine_core_request()
+├─ run_busy_loop() 主线程
+│  ├─ _process_input_queue() → Scheduler.add_request()
+│  └─ _process_engine_step() → step()
+│     ├─ Scheduler.schedule()                core/sched/scheduler.py
+│     │  ├─ KVCacheManager.get_computed_blocks()   core/kv_cache_manager.py
+│     │  └─ KVCacheManager.allocate_slots()
+│     ├─ MultiprocExecutor.execute_model()   executor/multiproc_executor.py
+│     │  └─ collective_rpc() → rpc_broadcast_mq.enqueue()   共享内存广播 ↓
+│     ├─ Scheduler.get_grammar_bitmask()     GPU 跑前向时，CPU 算 grammar bitmask
+│     ├─ MultiprocExecutor.sample_tokens()   等 worker_response_mq ↑
+│     ├─ _process_aborts_queue()             执行期间到的取消先处理
+│     └─ Scheduler.update_from_output()      ◀─ ModelRunnerOutput
+└─ process_output_sockets() 输出线程         → ZMQ 发 EngineCoreOutputs ↑
+```
+
+`step()` 里的顺序：
+
+1. `schedule()` 产出 `SchedulerOutput`。
+2. `execute_model(scheduler_output, non_block=True)` 把它广播给每个 Worker，拿到一个 future 就返回，不等前向结束。
+3. 趁 GPU 在跑前向，`get_grammar_bitmask()` 在 CPU 上算这一步结构化输出的 bitmask。
+4. 等第 2 步的 future，再用 `sample_tokens(grammar_output)` 把 bitmask 发下去、等采样结果；只有 `output_rank` 回传 `ModelRunnerOutput`。等 future 的时候，主线程会顺手处理新到的请求和取消，新请求先进 waiting，下一步就能排。
+5. `_process_aborts_queue()` 先处理执行期间到达的取消请求。
+6. `update_from_output()` 把采样出的 token 追加到各 `Request`、检查停止条件、释放结束请求的 block，并产出发回前端的 `EngineCoreOutputs`。
+
+#### 4.3 async scheduling：不等结果，先排下一步
+
+上面的 `step()` 是一步接一步的。开启 async scheduling 时（没有不兼容选项时默认开启），主线程换成调 `step_with_batch_queue()`。它多了一个队列 `batch_queue`，放「已经发出去、还没取结果」的步，最多放 `max_concurrent_batches` 个（算法在 `vllm/config/vllm.py`）。它由 `async_scheduling_depth` 决定，默认是 2；PP 时再加上多出来的级数。
+
+规则只有一条：**队列没满就先排新的一步，满了才等最早那一步的结果。** 从空队列开始走三圈：
+
+| 第几圈 | 进来时队列里有 | 先排哪一步 | 然后 |
+|---|---|---|---|
+| 1 | 空 | step 1 | 只有 1 个，没满，直接返回 |
+| 2 | step 1 | step 2 | 满了，等 step 1 的结果，`update_from_output()` |
+| 3 | step 2 | step 3 | 满了，等 step 2 的结果，`update_from_output()` |
+
+Table: batch_queue 里的步怎样进出（最多 2 步在途）
+
+从第 2 圈起，GPU 还在跑第 N 步，Scheduler 已经排好了第 N+1 步。[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)那张同步与异步的对照图，下半部分靠的就是这个队列。
+
+### 5. 结果回来以后，更新什么
+
+`schedule()` 排完一步，就把「算过多少个」往前加了，不等 GPU 算完。所以排下一步不必等结果。那为什么还要把 `ModelRunnerOutput` 交回 Scheduler？因为有几件事，只有看到选出的 token 才知道：
+
+| `update_from_output()` 做什么 | 有什么用 |
+|---|---|
+| 把新 token 追加到 `output_token_ids` | Scheduler 手里的请求状态要完整；block 写满时，也要用它算 hash，登记到 prefix cache |
+| `check_stop()` 判断该不该停 | 停了的请求以后不再排 |
+| 归还已结束请求的 block | 等着的请求才有地方放 KV |
+| 投机解码：按猜错的个数，减小 `num_computed_tokens` | 猜错的 token 不算数，从对的地方接着算 |
+| 结构化输出：`accept_tokens()` 让语法往前走 | 下一步的 bitmask 从新的位置算起。async scheduling 下，这一项真的要等：下一步可以先排、先跑 forward，采样要等上一步的 token 回来 |
+
+Table: update_from_output() 更新什么，有什么用
+
+长 prompt 切成多个 chunk 时，中间的 chunk 不选 token，所以不需要等结果：Scheduler 自己加过数，就能接着排下一个 chunk。
+
+async scheduling 下，结果晚一步才到，要多做一次更正。例如第 N 步选出了 EOS，可第 N+1 步已经排好发出去了。Scheduler 收到第 N 步的结果，把请求标为结束；等第 N+1 步的结果回来，发现这个请求已经结束，就把多算的那个 token 丢掉。
+
+不管哪种方式，Scheduler 都只碰整数。`execute_model()` 之后的事——`SchedulerOutput` 怎样在 Worker 里变成张量、`sample_tokens()` 在 Worker 那一侧等的是哪一个同步点——在[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
+
+## 八、请求的状态与等待队列
+
+每一步调度都在改请求的状态。这一章看一个请求从到达到结束会经过哪些状态，暂时不能调度的请求在等什么、放在哪里。
+
+### 1. Request 的状态机
+
+#### 1.1 WAITING、RUNNING、PREEMPTED 之间怎样转换
 
 一个请求在 Scheduler 眼里的生命周期，是一个很小的状态机（`vllm/v1/request.py` 的 `RequestStatus`）。PREEMPTED 不是一个独立的队列，它只是 waiting 队列里一种特殊的状态：
 
@@ -1050,7 +1044,7 @@ flowchart TB
 
 PREEMPTED 恢复时直接回到 RUNNING，`num_computed_tokens` 从 0（或 Prefix Cache 命中数）重新开始；排队时也可能被客户端取消，和 WAITING 一样变成 FINISHED_ABORTED（图上没有画）。已经开始跑的请求不一定能一口气跑完，所以 Scheduler 每步都要同时面对新请求和恢复的请求。
 
-#### 6.2 六个终态和 `finish_reason`
+#### 1.2 六个终态和 `finish_reason`
 
 `RequestStatus` 是一个 `IntEnum`，`is_finished()` 的判断就是 `status > PREEMPTED`，所有终态都排在 PREEMPTED 之后：
 
@@ -1085,9 +1079,7 @@ class RequestStatus(enum.IntEnum):
 
 Table: 六个终态的来源与 finish_reason
 
-### 7. 等待中的三个子状态
-
-#### 7.1 三个子状态各在等什么
+### 2. 等待中的三个子状态
 
 WAITING 还有三个「仍在等待，但这一步不能调度」的子状态。waiting 循环每取到一个这样的请求，先调 `_handle_blocked_waiting_request()` 看阻塞解除了没有：解除了就当场恢复成 WAITING（或 PREEMPTED），在同一步里接着走接纳；没有就跳过，记进 `deferred_waiting`，本步末放回队里原来的位置，所以它不会因为被跳过而排到新请求后面。
 
@@ -1133,7 +1125,7 @@ flowchart TB
 2. **`WAITING_FOR_REMOTE_KVS`** 是 PD 分离里 Decode 实例的门槛：block 已经分配、`num_computed_tokens` 也已预先记上，但 KV 没到齐之前不能进模型计算。到齐后若整个 prompt 都命中，`_update_waiting_for_remote_kv()` 把 `num_computed_tokens` 退一格，让最后一个输入 token 重算一次以得到采样用的 logits。它的完整交接流程在[《PD 分离》第六章](/prefill-decode-disaggregation.html#4-状态d-怎样匹配分配目标块等待)。
 3. **`WAITING_FOR_STREAMING_REQ`** 停下的会话不在 `running` 里，却仍占着 model runner 里的一行（源码里也叫 slot），所以 waiting 循环判断名额时用的是 `len(self.running) + self.num_waiting_for_streaming_input`，它们会挤占 `max_num_seqs`。
 
-#### 7.2 等待的请求放在哪几个队列里
+### 3. 等待的请求放在哪几个队列里
 
 等待的请求也不都在一个队列里。v0.35.0 按「占没占 block」分开放：
 
@@ -1146,7 +1138,7 @@ flowchart TB
 
 Table: 等待中的请求放在哪（v0.35.0）
 
-### 8. 默认关闭的几个调度开关
+### 4. 默认关闭的几个调度开关
 
 v0.35.0 还有几个和接纳有关的参数，默认都不改变上面的行为：
 
@@ -1158,7 +1150,7 @@ v0.35.0 还有几个和接纳有关的参数，默认都不改变上面的行为
 
 Table: 默认关闭的调度参数（v0.35.0）
 
-## 七、本文小结：Scheduler：从“Batch 调度”到“资源调度”
+## 九、本文小结：Scheduler：从“Batch 调度”到“资源调度”
 
 传统推理系统是一条直线：请求进来，凑成固定的 batch，执行一次，整批一起完成。vLLM 没有一个长期存在的「当前 batch」，它每一步都重新回答两个问题：算几个 token，block 够不够。
 
@@ -1172,7 +1164,7 @@ Table: 默认关闭的调度参数（v0.35.0）
 
 预算解决「算多少」，KV Cache 管理解决「装不装得下」。同一次 forward 里可以同时有长 prompt 的一块、普通 Decode、投机解码和刚接纳的新请求，不需要为每一种准备一个 Scheduler。
 
-## 八、自测
+## 十、自测
 
 1. `max_num_batched_tokens = 8192`、`max_num_seqs = 256`：running 里有 200 个 decode 请求，waiting 里一个 6000 token 的新请求——这一步怎么调？
 

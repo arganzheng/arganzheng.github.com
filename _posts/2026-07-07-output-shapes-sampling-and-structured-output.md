@@ -534,7 +534,7 @@ Table: 不同采样参数的成本
 
 JSON schema 编译成 grammar 可能要几十到几百毫秒，甚至更久，如果在调度循环里同步做，整个引擎会为一个请求停摆。所以：
 
-- 编译进线程池，请求进入一个专门的等待状态 `WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR`（[《Scheduler》第六章第 7 节](/scheduler-batch-and-fairness.html#7-等待中的三个子状态)）；
+- 编译进线程池，请求进入一个专门的等待状态 `WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR`（[《Scheduler》第八章第 2 节](/scheduler-batch-and-fairness.html#2-等待中的三个子状态)）；
 - 调度器每步在 `_handle_blocked_waiting_request()` 里看一眼编译好了没有，不等待。好了就把请求放回 `WAITING`；
 - 编译抛异常的请求单独失败，不影响别的请求。
 

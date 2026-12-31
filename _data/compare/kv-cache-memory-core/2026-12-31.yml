@@ -1,0 +1,51 @@
+# 改前 / 改后 for /versions/kv-cache-memory-core/2026-12-31/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "第三章第 2 节：写入，补上 slot 怎么算"
+    old: k-write-old.webp
+    new: k-write-new.webp
+    what: "用开头例子里的 R1（block table = [3, 1]）逐个 token 算出 slot，画出写到 KV 池的哪一格；前面先给通用公式。原来的 Prefill / Decode 对照表保留在图后。"
+    why: "原来只有一张表，没有说清 `slot_mapping` 是怎么来的。"
+  - title: "第三章第 3 节：读取，补图并改正伪代码"
+    old: k-read-old.webp
+    new: k-read-new.webp
+    what: "接着同一个请求，画出按表取 K、V、算 6 个分数、一起 softmax、加权求和。伪代码改成先拼接所有 block 的分数再归一化。"
+    why: "原伪代码把不同 block 的分数直接相加，是错的。"
+  - title: "第二章第 3 节：每格的形状改成和正文一致"
+    what: "每格形状改为 `[num_kv_heads, block_size, 2 × head_size]`。"
+    why: "原图的维度顺序和正文的 `[B, H, N, C]` 对不上。"
+  - title: "第三章第 1 节：五段 token 的图"
+    what: "「登记进缓存」的范围改成到 `new` 为止，并写明没验证的 draft token 除外。图也收紧。"
+    why: "原图只写「大致如此，细节见源码注释」，读者还得去翻源码。"
+  - title: "第三章开头：生命周期全景图收紧"
+    what: "高度从 900 降到 382，内容不变。碎片、五种场景、链式哈希、GQA 头对应这 4 张图也同样收紧。"
+    why: "原图留白多，一屏放不下。"
+  - title: "第四章第 3 节：先看动画，状态表折叠"
+    what: "动画放到前面，t0–t8 的完整状态表收进折叠块，内容一字未删。"
+    why: "动画和大表讲的是同一件事，表格太长，把说明推得很远。"
+  - title: "第六章第 2 节：MLA 只留结论和对 vLLM 的影响"
+    what: "留下：存什么、每 token 多少字节、vLLM 怎样管理、估算显存和张量并行时要注意什么。低秩、RoPE 解耦、吸收的推导改为链接到《Attention 变体与 KV cache》；吸收的那张图也挪了过去。"
+    why: "推导在那一篇里已经讲过，而且更完整。本篇只关心它让 KV 小了多少。"
+  - title: "标题改朴实"
+    what: "「数学本质」「碎片灾难」「重现」「源码解密」换成直接说内容的标题；「分页之后的三件事」和主线重复，并进主线说明。"
+    why: "标题要说清这一节讲什么。"
+removed:
+  - item: "「分页之后的三件事」一节"
+    status: 合并
+    to: "第一章第 2 节的主线说明"
+    why: "和主线图讲的是同样的三件事。"
+  - item: "图：MLA 的两步（压缩存、还原用）"
+    status: 合并
+    to: "[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html#5-矩阵吸收)的两条路径图"
+    why: "那张图已包含这条路径。"
+  - item: "「吸收」的推导，以及 V 一侧的做法"
+    status: 合并
+    to: "[《Attention 变体与 KV cache》第四章](/attention-variants-and-kv-cache.html#5-矩阵吸收)"
+    why: "那边已有完整推导，包括 K、V 两侧。"
+  - item: "图：朴素做法与吸收，1000 个历史 token 的对比"
+    status: 挪走
+    to: "[《Attention 变体与 KV cache》「矩阵吸收」](/attention-variants-and-kv-cache.html#5-矩阵吸收)"
+    why: "那边原来没有这个对比。"
+  - item: "提示块：位置信息为什么要单独存"
+    status: 合并
+    to: "[《Attention 变体与 KV cache》「为什么 RoPE 与低秩压缩不兼容」](/attention-variants-and-kv-cache.html#4-为什么-rope-与低秩压缩不兼容)"
+    why: "那边有完整推导。"

@@ -223,7 +223,7 @@ flowchart TB
 - Attention kernel 要专门写，现成的不能直接用。
 - 每一步都要查账、记账，这部分时间花在 CPU 上，所以理念二「不让 GPU 等 CPU」更加重要。
 
-和操作系统逐项对照，见[《KV Cache》](/kv-cache-memory-core.html#2-页表思想的映射操作系统虚拟内存在推理系统中的重现)。
+和操作系统逐项对照，见[《KV Cache》](/kv-cache-memory-core.html#2-block-table和操作系统的页表对照)。
 
 ### 3. 理念二：不让 GPU 等 CPU
 
@@ -542,9 +542,9 @@ def step(self):
 - **能腾出哪些 block**：请求一结束，它的 block 就能还回去，给 waiting 里的请求用。
 - **猜对了几个**：投机解码时，猜错的 token 不算数，「已算几个」要退回去。
 
-结果晚到一步，代价是可能多排一步：请求其实已经结束了，多算的那个 token 要丢掉。更新的细节见[《Scheduler》](/scheduler-batch-and-fairness.html#54-结果回来以后更新什么)。
+结果晚到一步，代价是可能多排一步：请求其实已经结束了，多算的那个 token 要丢掉。更新的细节见[《Scheduler》](/scheduler-batch-and-fairness.html#5-结果回来以后更新什么)。
 
-一次 `schedule()` 的完整流程，见[《Scheduler》](/scheduler-batch-and-fairness.html#7-scheduler-的核心源码逻辑)的流程图。
+一次 `schedule()` 的完整流程，见[《Scheduler》](/scheduler-batch-and-fairness.html#七一步调度的完整过程从-schedule-到结果回来)的流程图。
 
 #### 3.3 KVCacheManager 与 BlockPool：KV 放在哪些 block
 
@@ -588,7 +588,7 @@ R2 的开头和 R1 一样，查到 block 1、2 是现成的，ref_cnt 从 1 变�
 
 所以显存里没有专门划给 Prefix Cache 的一块：空闲的 block 就是缓存，要用时随时可以收回。
 
-这几个对象怎样互相引用，见[《KV Cache》](/kv-cache-memory-core.html#3-源码解密核心数据结构)的数据结构图。
+这几个对象怎样互相引用，见[《KV Cache》](/kv-cache-memory-core.html#3-核心数据结构)的数据结构图。
 
 #### 3.4 StructuredOutputManager：哪些 token 可以选
 
@@ -1136,7 +1136,7 @@ Table: 主要的扩展点和替换方式
 **说明**：
 
 - **API Server 进程**放 Frontend 层。每个请求一个 asyncio 协程，另有一个公共协程统一收结果。要处理的文本多了，就用 `--api-server-count` 多起几个。
-- **EngineCore 进程**放 Engine 层，有三个线程。输入线程和输出线程负责收发和编解码，主线程只管跑 `step()`，见[《Scheduler》](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)。
+- **EngineCore 进程**放 Engine 层，有三个线程。输入线程和输出线程负责收发和编解码，主线程只管跑 `step()`，见[《Scheduler》](/scheduler-batch-and-fairness.html#4-调度循环跑在哪里enginecoreproc-的三个线程与-step)。
 - **Worker 进程**放 Worker 层，每个 TP / PP rank 一个。主循环从队列里取出调用，执行，再把结果放回去，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 
 源码里后两类进程的类名是 `EngineCoreProc` 和 `WorkerProc`。有三处和「一层对一类进程」不一样：
