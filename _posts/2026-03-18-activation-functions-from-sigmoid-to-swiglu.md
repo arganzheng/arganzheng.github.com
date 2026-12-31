@@ -372,7 +372,7 @@ class SwiGLUFFN(nn.Module):
 
 NVIDIA 的 [H100 SXM 数据表](https://resources.nvidia.com/en-us-gpu/h100-datasheet-24306)列出 BF16 Tensor Core 峰值 1,979 TFLOPS，星号注明该数值使用 sparsity；dense 峰值约为一半，即 989 TFLOPS。除以 3.35 TB/s HBM 带宽，ridge point 约 $$989/3.35=295$$ FLOPs/byte。逐元素激活约 1.25 FLOPs/byte，只有 ridge point 的 $$1/236$$，说明它更可能受带宽限制。Roofline 的两条上限与 ridge point 见《[现代 LLM 结构（02）：前向的算量与访存量](/transformer-flops-bytes-and-roofline.html)》「五、Roofline：把 FLOPs 和字节数放到同一张图上」的「算术强度与 ridge point」。
 
-**融合**把相邻小算子合成一次 kernel，减少 launch 与中间张量读写。常见模式是 bias + GELU，以及 SwiGLU 里的 SiLU + multiply。细节见《GPU Kernel 工程（09）：量化与融合 kernel——推理系统的其余部分》的「[bias + activation 与 SiLU-and-mul](/quantization-and-fused-kernels.html)」。
+**融合**把相邻小算子合成一次 kernel，减少 launch 与中间张量读写。常见模式是 bias + GELU，以及 SwiGLU 里的 SiLU + multiply。细节见[《融合与 MoE——GEMM 之外的 kernel》](/fused-and-moe-kernels.html#1-silu-and-mul一次读两段写一段)。
 
 训练时还要反向求梯度，权重梯度需要前向输入，因此激活不能随算完即弃。《[深度学习基础（03）：反向传播——手推一个两层网络](/backpropagation-by-hand.html)》的「激活为什么要存」解释了保存与 gradient checkpointing 的取舍。
 

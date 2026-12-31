@@ -34,6 +34,11 @@
   zh: 扩散 Transformer
   say: "「DiT」"
   desc: 用 Transformer 替代 U-Net 的扩散骨干
+- term: DMD
+  full: Distribution Matching Distillation
+  zh: 分布匹配蒸馏
+  say: D-M-D
+  desc: 分布匹配蒸馏：把多步扩散蒸成少步
 - term: DP
   full: data parallelism
   zh: 数据并行

@@ -1,0 +1,14 @@
+# 去掉的内容去了哪里 for /versions/multimodal-and-generative-model-training-infrastructure/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "九篇的列表、三条线索与逐篇要点清单"
+    status: 合并
+    to: "五段主线图、「每一篇改账上的哪一项」与分章导读"
+    why: "同一份目录出现了四遍，逐篇的细节在正文里。"
+  - item: "各篇核心问题的长答案"
+    status: 合并
+    to: "分章导读每篇一个问题，脚注只留结论和数字"
+    why: "推导在各篇正文。"
+  - item: "各篇的实践建议"
+    status: 合并
+    to: "「动手与源码阅读」的表，补上每篇的配套脚本"
+    why: "分散在每篇导读末尾，不好查。"

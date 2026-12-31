@@ -938,6 +938,8 @@ os.remove("broken.pt")
 
 ## 六、本文小结
 
+### 1. 要点回顾
+
 - 模型和优化器指向同一批 Parameter 对象。`backward()` 把梯度写在对象的 `.grad` 上，`step()` 读 `.grad` 并原地改值，下一次前向读到新值。
 - 优化器有两个数据结构：`param_groups` 放 Parameter 的引用和每组的超参数；`state` 以 Parameter 为键放每个参数的统计量，第一次 `step()` 才创建。float32 加 Adam 类优化器，每个参数 16 字节，一半在优化器里。
 - AdamW 的第一步只看梯度的符号，步长都等于学习率；之后方向一致的参数走大步，来回摆动的走小步。
@@ -947,6 +949,21 @@ os.remove("broken.pt")
 - 混合精度不改参数的精度，改的是算子执行时的精度。float16 需要 `GradScaler`：放大 loss 避开下溢，溢出就跳过这一步并把倍数减半。bfloat16 不需要。
 - 恢复训练要恢复模型、优化器、调度器、缩放器、训练进度、数据位置和随机数状态。都恢复了，参数与不中断时逐位相同；漏掉优化器不报错，loss 上也不容易看出来，但参数已经偏了。
 - 模型按名字对齐，优化器按位置对齐。先构造全部对象、模型放到设备上，再加载优化器；随机数状态最后恢复。
+
+### 2. 两篇合起来：一次迭代怎样转，断了怎样接
+
+两篇共同的问题是：**一次训练迭代里，数据、模型、优化器怎样配合；中断之后，怎样接得和没断过一样？**
+
+1. **先有顺序，再有数据。** Sampler 给出样本的编号，分好组派给 worker，worker 取样本、拼成 batch，主进程按派发的顺序交出（上篇[第二章](/pytorch-training-system-dataloader-how-a-batch-is-made.html#二索引样本与-batch)、[第三章](/pytorch-training-system-dataloader-how-a-batch-is-made.html#三worker-进程)）。随机数分两处管：样本顺序由主进程的 `generator` 定，数据增强由每个 worker 的种子定（上篇[第四章](/pytorch-training-system-dataloader-how-a-batch-is-made.html#四随机性)）。
+2. **batch 送上 GPU，训练循环不停下来等。** `pin_memory` 把中转拷贝挪到另一个线程，`non_blocking` 让 CPU 发出拷贝就往下走（上篇[第五章](/pytorch-training-system-dataloader-how-a-batch-is-made.html#五从主机内存到-gpu)）。
+3. **模型和优化器靠同一批 Parameter 对象配合。** `backward()` 把梯度写在上面，`step()` 读梯度、原地改值，下一次前向读到的就是新值（[第二章](#二optimizer拿着同一批-parameter-的引用)）。
+4. **这几步按固定的顺序拼成循环**（[第三章](#三完整的循环)）。混合精度换的是算子执行时的精度，参数仍是 float32（[第四章](#四混合精度循环的一个变体)）。
+5. **存盘就是把每个对象的状态收齐。** DataLoader 一侧是这一轮开始前 `generator` 的状态和已经用完的 batch 数（上篇[第六章](/pytorch-training-system-dataloader-how-a-batch-is-made.html#六从中断处接着读)）；其余是模型、优化器、调度器、缩放器、训练进度和随机数状态（[第五章](#五checkpoint-与恢复)）。
+6. **全部放回去，再往下训练，参数与不中断时逐位相同**（[第五章](#五checkpoint-与恢复)）。
+
+一样东西要不要存，两篇用的是同一个判断：**下一次迭代会读到它，又没法重新算出来，就要存。**优化器的动量、数据读到哪里都是这样；计算图每一步都重新建，所以不用存。
+
+### 3. 本篇涉及的源码位置
 
 | 路径 | 内容 |
 |---|---|

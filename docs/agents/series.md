@@ -449,7 +449,7 @@ Only what the repo does not show. Series are named by key.
 - `large-scale-training`: `../pytorch-v2.16.0`, `../megatron-core-v0.21.0`, `../deepspeed-v0.20.4`,
   `../torchtitan-v0.5.0`, `../torchft-v0.3.1`, nvidia-resiliency-ext v0.7.1.
 - `multimodal-training-infra`: `../torchtitan-v0.5.0`, `../Megatron-Bridge-v0.8.0` (Megatron Core 0.21.0), `../diffusers-v0.44.0`,
-  Megatron Energon 7.4.1.
+  Megatron Energon 7.4.1; step distillation (post 08): `../FastGen-v0.2.0`, `../FastVideo-v0.2.5`.
 - PyTorch: training series use v2.16.0, inference / operator series v2.14.0 (pinned by vLLM v0.35.0).
 - `deep-dive-into-vllm`: `../vllm-v0.27.1`, `../vllm-v0.35.0`.
 - The platform-side series (`gpu-cluster-and-resources`, `model-serving-platform`, `model-release-and-operations`, `performance-diagnosis`,
@@ -469,8 +469,16 @@ Only what the repo does not show. Series are named by key.
   `../vllm-v0.35.0`, `../pytorch-v2.14.0`, `../ray-v2.61.0`, `../kuberay-v1.8.0`, `../megatron-core-v0.21.0`; compared with slime v0.4.0,
   AReaL v2.1.2, OpenRLHF v0.12.0, NeMo RL v0.8.0, TRL v1.21.0, SkyRL v0.5.0 (tag `skyrl-v0.5.0`), prime-rl v0.13.0, Miles v0.2.1 (the last three: 02 only). verl ships vLLM 0.34.0 by default; the overview says so once.
 - `cpp-for-ai-infra`: `../pytorch-v2.14.0`, `../vllm-v0.35.0`, C++20, pybind11 3.1.0.
-- `gpu-kernel-engineering` pins vLLM v0.20.0 and has no local worktree. Add one before re-verifying source citations:
-  `git -C ../vllm worktree add ../vllm-v0.20.0 v0.20.0`.
+- `gpu-kernel-engineering` (16 body posts + recap, dates 2026-05-25 … 06-06) pins PyTorch v2.14.0,
+  Triton v3.8.0, CUTLASS v4.7.1, CUDA Toolkit 13.2.1, vLLM v0.35.0, FlashAttention v2.8.3.post2;
+  worktrees `../pytorch-v2.14.0`, `../triton-v3.8.0`, `../cutlass-v4.7.1`, `../vllm-v0.35.0`.
+  Documented exceptions, each stated where it is used: the `paged_attention` source in
+  《Attention Kernel》 is vLLM v0.24.0 (v0.35.0 deleted it); 《Kernel DSL 的版图》 pins one version per
+  writing style (CuTe DSL 4.8.0, TileLang 0.1.12, Helion 1.4.0, ThunderKittens 2.0 commit `41f4c2a`,
+  cuTile with CUDA Toolkit 13.2) in its own table; 《从 CUDA 到昇腾》 cites CANN 9.2.X docs but reads the
+  CANN 8.0.0 Add / Matmul samples (`gitee.com/ascend/samples`, tag `v0.2-8.0.0.beta1`, kept in the lab
+  repo) and `vllm-ascend` v0.35.0rc1 (`../vllm-ascend-v0.35.0rc1`). No GPU: every time is a derived
+  lower bound or marked as an estimate.
 - `ml-compilers` (选修《ML 编译器内部》, dates 2026-06-07 … 06-20):
   - Triton v3.8.0: `../triton-v3.8.0`, detached at the tag; `.venv` = python3.12 with
     `pip install -e .` built on macOS. `triton-opt`, `triton-tensor-layout` and the gtest
