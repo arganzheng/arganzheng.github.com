@@ -1,0 +1,63 @@
+# 改前 / 改后 for /versions/triton-compiler-lowering-tritongpu-to-llvm/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总览：主线图"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "主线图重画：先看一个元素走过的四站，再讲类型与下标，然后按「数据跨得越远越贵」逐个 op 讲，最后是分地址和插 barrier。每框写结论。"
+    why: "原来的框里只有 op 名和函数名，看不出各章之间的关系。"
+  - title: "第二章：跟着 A[11, 13] 走四站"
+    what: "新增一章：global memory 第 11290 字节、归 T45 搬、shared memory 第 714 字节、T14 和 T46 取用，画成一张图；LLVM IR 按这四站分段。补一条提示：数指令只数 `call`，不数 `declare`。"
+    why: "原文每章各讲一个 op，没有一个数从头跟到尾；为什么要 barrier 只能靠一句话相信。"
+  - title: "第四章第 1 节：下标怎样算出来"
+    old: c02-old.webp
+    new: c02-new.webp
+    what: "代入 T45、第 5 个元素，把 6 个基向量逐个异或到 (11, 13)；再指到 LLVM IR 里对应的移位和与运算。补一段 Python，枚举 128 个线程核对。"
+    why: "这是全篇的核心公式，原来只有代码，没有一个算过的数。"
+  - title: "第五章：向量宽度的四个上限（改正事实）"
+    what: "四个上限列成表，各代入 `add_kernel` 的值。改正：mask 的 constancy 是 16，一个谓词管 4 个元素是因为一条指令只取 4 个；没写 `other` 时实现放 0，但文档说未定义。`n` 不是 16 倍数时的 PTX 贴出来对比。"
+    why: "原文写 constancy 是 4，把因果说反了。"
+  - title: "第五章第 2 节：T45 发出的那条 cp.async"
+    what: "源地址、目的地址、字节数逐个代入：11280、704、16。补图：shared memory 第 8 到 11 行在 swizzle 之后的样子。"
+    why: "原文只给出指令，没有说地址是多少。"
+  - title: "第六章第 1 节：ldmatrix（改正事实）"
+    old: c03-old.webp
+    new: c03-new.webp
+    what: "提到 `mma.sync` 之前，按执行次序讲。补图：给出第 704 字节的是 T27 和 T59，拿到 `A[11, 13]` 的是 T14 和 T46。条数从 26 改成 24。"
+    why: "原文说每个 lane 给出自己要的元素的地址，这不对：给地址的线程和拿数据的线程不同。26 是把两行 `declare` 也数了进去。"
+  - title: "第七章：convert_layout 提到 reduce 之前，分轮讲清楚"
+    old: c05-old.webp
+    new: c05-new.webp
+    what: "三条路各成一节。过 shared memory 的那条用 matmul 的 epilogue：`C[10, 17]` 由 T8 写在第 166 字节、T34 读走；两轮各搬 64 行，图上标出 3 个 barrier。函数名改成 v3.8.0 的 `transferSwizzlingLocalMem`。"
+    why: "跨 warp 的 `reduce` 内部调用的就是这条路，应当先讲。原文把轮次、scratch、barrier 塞在表格的一格里。"
+  - title: "第八章：reduce 的三级（改正事实）"
+    old: c04-old.webp
+    new: c04-new.webp
+    what: "输入取 1 到 1024，从 T0 的 8 个数一路算到 524800。跨 warp 改成 2 次 shuffle、1 个 barrier。"
+    why: "原文写 3 次 shuffle、2 个 barrier，也是把 `declare` 行数了进去；「lane 0 写、再广播」也和源码不符。"
+  - title: "第八章第 3 节：[128, 64] 在三种 layout 下"
+    what: "核心问题问的形状，三种 layout 都编译一遍，列出每行线程内加法、`shfl` 和 barrier 的个数。"
+    why: "原来只有推导，没有结果。"
+  - title: "第九章：先给例子，再给算法"
+    what: "先列 matmul 的三块缓冲：共 48 KB，只占 32 KB；再讲四步。写明着色循环在本例没有触发，指出看哪个 lit 测试。"
+    why: "原文先贴整段算法，读者不知道它在解决多大的问题。"
+  - title: "第十章：Membar 用五行序列逐行扫（改正事实）"
+    what: "原自测题的五行序列移进正文，逐行写出记录里的读和写，再给代码和一段 Python 模拟。循环上的不动点单独成节，说明它看到的是 `cf` 的 Block。9 个 barrier 的表接回 T45 与 T14。"
+    why: "原文先代码后例子。`wait_barrier` 没有 `MemWaitOpTrait`，相邻的两条 `async_wait` 只插一个，这两处说法也改正。"
+  - title: "自测 3、4"
+    what: "第 3 题换成「两块缓冲同偏移」，答案是 4 个；第 4 题按源码重写 mbarrier 部分。"
+    why: "原答案说同偏移只多一个，漏了写 B 与写 A 相交。"
+removed:
+  - item: "`TargetInfo` 一节"
+    status: "合并"
+    to: "第四章第 2 节的提示块"
+    why: "主线用不到，AMD 一篇会用。"
+  - item: "`ReduceOpHelper` 两个函数的说明"
+    status: "删了"
+    why: "它们只用于 `RemoveLayoutConversions` 估代价，下降时不调用。"
+  - item: "结尾对下一篇内容的整段预告"
+    status: "删了"
+    why: "《编译流程、缓存与运行时》的总览已经写了。"
+  - item: "引用上一篇 `[128, 64]` 转换实验的一段"
+    status: "合并"
+    to: "第七章第 4 节，改用 matmul 自己的 epilogue"
+    why: "同一个例子更容易对上编译结果。"

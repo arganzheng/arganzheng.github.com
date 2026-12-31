@@ -1,0 +1,51 @@
+# 改前 / 改后 for /versions/triton-compiler-layout-optimization-and-tensor-cores/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总览：主线图"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "主线图重画：按转换个数 23、3、7、3、1 组织，每框写这一章的结论；epilogue 的转换与 P·V 分成两章，并排放在「同样从 #mma 出发」之下。"
+    why: "原来的框里只有 pass 名。核心问题的第二问藏在最后一章第 3 节，从主线上看不到。"
+  - title: "第二章：先看输出，五个时刻各剩哪几个转换"
+    old: c02-old.webp
+    new: c02-new.webp
+    what: "新增一章：先给出数 `convert_layout` 的命令和输出，再用一张图列出五个时刻、每个位置上有没有转换，逐列说明。`C[10, 17]` 在四个 layout 里的位置列成表，后面各章都跟着它。"
+    why: "原文先讲算法，个数只写在标题和小结里，读者不知道 23 个里各是什么、哪几个消掉了。"
+  - title: "第三章：前向传播只到 19，后面 16 个靠重物化（改正事实）"
+    what: "把前向传播在循环体上走了一遍：每个值原来的 layout、收到的 layout、从哪传来。7 个成了恒等，补回 3 个，23 变 19；剩下 16 个都在地址计算上，由后向重物化收走，19 变 3。"
+    why: "原文把 23 变 3 全算在前向传播上。按源码推，它只往下游走，管不到 load 上游的指针计算。"
+  - title: "第三章第 4 节：冲突时选谁"
+    what: "换成实际编译过的 `acc + bias`：两个 layout 相遇，规则选 `#mma`，第二次清理之后剩 4 个转换；若选 `#blocked` 只要 3 个。"
+    why: "原来的例子没有结果。规则只看 op 种类、不看代价，这个例子正好说明它为什么叫 hacky。"
+  - title: "第三章第 8 节：用 FileCheck 固定成测试"
+    what: "从《编译器开发者的工作台》移来：`combine.mlir` 的 `@range` 用例，`RUN` 与 `CHECK` 各断言什么，常用写法列成表。"
+    why: "例子测的就是本文的 pass，读到这里正好看得懂。"
+  - title: "第四章：AccelerateMatmul 加了哪 4 个，第二次清理怎样收回"
+    what: "先讲 3 变 7 新增的是哪四个，再讲 7 变 3；两次清理不再放在一起讲。`warpsPerCTA` 补三种切法的图，A 的 fragment 补 16 × 16 的格子图；版本条件列成表。动画里的 SSA 名字换成真实 IR 的。"
+    why: "原文在讲 `AccelerateMatmul` 之前就讲第二次清理，读者还不知道多出来的是什么。"
+  - title: "第五章：OptimizeThreadLocality"
+    what: "用 lit 用例 `[32, 128]` 画出每个线程手上的 4 个元素：循环里 3 次加法不通信，5 次 shuffle 挪到循环后，n 轮的 shuffle 从 5n 变成 5。"
+    why: "原文只有一段文字描述。"
+  - title: "第六章：epilogue 的转换为什么消不掉"
+    old: c04-old.webp
+    new: c04-new.webp
+    what: "画出 C 的第 10 行在两端各归谁：`C[10, 17]` 从 T8 到 T34，换了 warp。三种消除办法各卡在哪一步列成表；补上搬了多少：四分之三的元素要换 warp，占 K = 512 时一次 block 的多大比例。"
+    why: "「两个锚」只说了结论，看不到两端的排布差在哪。"
+  - title: "第七章：P·V 单独成章"
+    old: c03-old.webp
+    new: c03-new.webp
+    what: "先说清 P 从哪来、要去哪，再把两种 warp 排布画在一起：`[4, 1]` 逐格相同，`[2, 2]` 每个 warp 缺一半的列。补基向量表和一段可以自己跑的 Python；`[2, 2]` 的指令数是 8 轮、15 个 barrier、8 条 store。"
+    why: "这是核心问题的第二问。原来只有两张数字表，没有解释为什么不用搬。"
+  - title: "说法改正"
+    what: "P·V 的转换是恒等，不是「纯寄存器重排」；`RemoveLayoutConversions` 跑三次，不是两次；删去没有出处的「几个百分点」。"
+    why: "按源码与编译结果核对。"
+removed:
+  - item: "结尾对下一篇内容的整段预告"
+    status: "删了"
+    why: "《软件流水》的总览已经写了，这里只留一句衔接。"
+  - item: "Java 对照里关于 `getstatic` 的一句"
+    status: "删了"
+    why: "它不是可以随意重算的例子，和正文的条件对不上。"
+  - item: "`F32DotTC` 单独一节"
+    status: "合并"
+    to: "第四章第 4 节的提示块"
+    why: "matmul 的例子不经过它。"
