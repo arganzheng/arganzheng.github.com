@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 310" width="760" height="310" role="img" aria-labelledby="t d">
+<title id="t">两级流水只要一个缓冲</title>
+<desc id="d">每次循环体先读 LDS、再取下一轮、做矩阵乘、最后把下一轮写进同一个缓冲。第 1 轮的数据在第 0 次循环体取回并写入，在第 1 次循环体读走。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.t9{font-family:"DejaVu Sans Mono",monospace;font-size:9.5px}</style></defs>
+<rect width="760" height="310" fill="#fff" />
+<text class="title" x="12" y="22">两级流水、一个缓冲：循环体里先读走，再写入下一轮</text>
+<text class="sub" x="205.0" y="48" text-anchor="middle">进入循环之前</text>
+<text class="sub" x="355.0" y="48" text-anchor="middle">第 0 次循环体</text>
+<text class="sub" x="505.0" y="48" text-anchor="middle">第 1 次循环体</text>
+<text class="sub" x="655.0" y="48" text-anchor="middle">第 2 次循环体</text>
+<text class="cellt" x="120" y="79" text-anchor="end">读 LDS</text>
+<rect x="130" y="58" width="150" height="34" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="280" y="58" width="150" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="355.0" y="78.96" text-anchor="middle">读第 0 轮的 A、B</text>
+<rect x="430" y="58" width="150" height="34" fill="#ff9800" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="505.0" y="78.96" text-anchor="middle">读第 1 轮的 A、B</text>
+<rect x="580" y="58" width="150" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="655.0" y="78.96" text-anchor="middle">读第 2 轮的 A、B</text>
+<text class="cellt" x="120" y="121" text-anchor="end">取显存</text>
+<rect x="130" y="100" width="150" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="205.0" y="120.96" text-anchor="middle">取第 0 轮</text>
+<rect x="280" y="100" width="150" height="34" fill="#ff9800" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="355.0" y="120.96" text-anchor="middle">取第 1 轮</text>
+<rect x="430" y="100" width="150" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="505.0" y="120.96" text-anchor="middle">取第 2 轮</text>
+<rect x="580" y="100" width="150" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="655.0" y="120.96" text-anchor="middle">取第 3 轮</text>
+<text class="cellt" x="120" y="163" text-anchor="end">矩阵乘</text>
+<rect x="130" y="142" width="150" height="34" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="280" y="142" width="150" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="355.0" y="162.96" text-anchor="middle">乘第 0 轮</text>
+<rect x="430" y="142" width="150" height="34" fill="#ff9800" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="505.0" y="162.96" text-anchor="middle">乘第 1 轮</text>
+<rect x="580" y="142" width="150" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="655.0" y="162.96" text-anchor="middle">乘第 2 轮</text>
+<text class="cellt" x="120" y="205" text-anchor="end">写 LDS</text>
+<rect x="130" y="184" width="150" height="34" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="cellt" x="205.0" y="204.96" text-anchor="middle">写入第 0 轮</text>
+<rect x="280" y="184" width="150" height="34" fill="#ff9800" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="355.0" y="204.96" text-anchor="middle">写入第 1 轮</text>
+<rect x="430" y="184" width="150" height="34" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="cellt" x="505.0" y="204.96" text-anchor="middle">写入第 2 轮</text>
+<rect x="580" y="184" width="150" height="34" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="cellt" x="655.0" y="204.96" text-anchor="middle">写入第 3 轮</text>
+<text class="sub" x="120" y="257" text-anchor="end">缓冲里是</text>
+<rect x="130" y="236" width="150" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="205.0" y="256.96" text-anchor="middle">第 0 轮，16 KB</text>
+<rect x="280" y="236" width="150" height="34" fill="#ff9800" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="355.0" y="256.96" text-anchor="middle">第 1 轮，16 KB</text>
+<rect x="430" y="236" width="150" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="505.0" y="256.96" text-anchor="middle">第 2 轮，16 KB</text>
+<rect x="580" y="236" width="150" height="34" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="655.0" y="256.96" text-anchor="middle">第 3 轮，16 KB</text>
+<text class="cellt" x="12" y="296">橙色跟着第 1 轮的数据走：前一次循环体里取回、写入，下一次循环体开头读走。格子从上到下是先后，不表示时长。</text>
+</svg>

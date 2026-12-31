@@ -11,410 +11,576 @@ updated: 2026-12-31
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
 
-前六篇顺着 IR 往下走，讲的是每一站**做什么**。这一篇退一步，讲这些站是**怎样被组织起来**的：`compile()` 怎样按后端声明的阶段表逐级调用、每一级的产物存到哪、下一次调用为什么能跳过整条流水线；缓存目录名里那串 base32 是什么的哈希，改一个 pass 之后旧缓存为什么还会命中；`.json` 元数据里 34 个字段各从哪一级来、谁在用；kernel 加载时 `n_regs` / `n_spills` 从驱动查出来，启动时 Python 参数怎样经过一个所有 kernel 共用的 C 函数变成 `cuLaunchKernelEx`。
+同一段 matmul 的 Python 代码，把编译目标从 `cuda:80` 换成 `hip:gfx942`（AMD MI300X），不用改一个字。但编出来的东西差很多：一个 warp 从 32 个线程变成 64 个，没有 PTX，也没有 `ptxas`；矩阵 B 从显存读上来之后，多了一步在寄存器里换次序；循环提前取数，却只用了一份缓冲。
 
-然后把 AMD 后端（`third_party/amd`）并排放在旁边。同一个 TTIR、同一套 MLIR 基础设施、同一个 LLVM，但 layout 是 `#amd_mfma`、pass 列表不同、没有 `ptxas`——LLVM 直接出 ISA 汇编与 ELF。在没有任何 GPU 的机器上把同一个 matmul 编到 `gfx942`，看两边的差别落在哪里。
+这些差别是从哪一步开始的，哪些代码两家共用，哪些要另写一套？本文把[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)里的那个 matmul 编到 gfx942，跟着 B 的 16 个元素走一遍，从显存到寄存器，到片上内存，再到矩阵乘指令。
 
-总纲对这一篇提出的核心问题是：
+贯穿本文的核心问题是：
 
-> **同一个 `@triton.jit` 函数，用不同的 `BLOCK_SIZE` 调、用 stride 为 1 与不为 1 的张量调、在 A100 与 H100 上调，各产生几个 cache 目录？[^q0] 改了 Triton 的一个 pass 之后，旧的 cache 为什么仍然会被命中——怎样让它失效？[^q1]**
+> **B 读进寄存器之后，为什么要先转置一次再写进片上内存，而 A 不用？[^q0] 循环一边算这一轮、一边取下一轮，为什么只要一份缓冲就不会写坏正在用的数据？[^q1]**
 
 ## 一、总览
 
-本篇沿 `compile()` 的产物走：第二章是把各阶段串起来的那个循环；第三到五章是这个循环留下的东西——缓存目录按什么 key 命中、`.json` 元数据里记了什么、怎样把某一级产物 dump 出来或换掉；第六章是产物被加载、启动的那一端；第七章把 AMD 后端并排放在旁边，看同一套组织换一个后端时哪里不同。
+本文先看编出来的结果和 NVIDIA 有哪些不同，再沿着编译的次序解释：哪些 pass 是共用的，AMD 自己写的 pass 里两处影响最大的各做了什么，最后几步怎样不靠第二个编译器得到机器码。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：compile() 的循环产出各级产物，缓存、元数据、dump 与 override 是它留下的东西，再到加载与启动，最后与 AMD 后端对照
+%% 图：本篇主线：先看同一个 matmul 编到 gfx942 有哪些不同，再看哪些 pass 共用、数据怎样换法送到矩阵乘指令，最后几步怎样由 LLVM 一家完成
 flowchart TB
-    C2["<b>compile() 的骨架（第二章）</b><br/>• 后端声明的阶段表，逐级调用<br/>• metadata 字典跨阶段累积<br/>• 产物写入缓存组"]
-    subgraph GC["编译留下的东西（第三到五章）"]
+    C2["<b>同一个 matmul 编到 gfx942（第二章）</b><br/>• wave 是 64 个 lane，不是 32<br/>• 矩阵乘指令是 MFMA，一条算 32 × 32 × 8<br/>• 每轮 16 条，全文件 48 条"]
+    C3["<b>哪些 pass 共用（第三章）</b><br/>• TTIR 的 pass 几乎一样<br/>• layout 推理共用，它不认识具体硬件<br/>• 矩阵乘的编码、流水、访存各写一套"]
+    subgraph GD["AMD 自己写的两处：怎样把数据又对又快地送到 MFMA（第四、五章）"]
         direction TB
-        C3["<b>缓存 key（第三章）</b><br/>• 五个成分与目录名<br/>• 改了 pass 旧缓存为什么仍命中"]
-        C4["<b>元数据（第四章）</b><br/>• 34 个字段的来源与消费者"]
-        C5["<b>dump 与 override（第五章）</b><br/>• TRITON_KERNEL_DUMP 存每级产物<br/>• TRITON_KERNEL_OVERRIDE 替换某一级"]
-        C3 -->|"缓存目录里产物旁边的 .json"| C4
-        C4 -->|"产物也能按源码哈希另存、替换"| C5
+        C4["<b>B 操作数的路（第四章）</b><br/>• 显存按行连续，MFMA 要按列连续<br/>• 在寄存器里两个两个配对，再写 LDS<br/>• 各列错开起始位置，减少 bank 冲突"]
+        C5["<b>AMD 的流水器（第五章）</b><br/>• 默认两级，只要一份 16 KB 的缓冲<br/>• 循环体里先读走，再写入下一轮<br/>• 两个 wave 错开，一个算一个访存"]
+        C4 -->|"数据怎样提前取"| C5
     end
-    C6["<b>加载与启动（第六章）</b><br/>• 惰性加载，n_regs / n_spills 从驱动查<br/>• 所有 kernel 共用的 C launcher<br/>• 一次 kernel#91;grid#93; 调用的全流程"]
-    C7["<b>AMD 后端（第七章）</b><br/>• 同一个 matmul 编到 gfx942<br/>• 阶段表与 pass 列表的异同<br/>• 没有第二个编译器"]
-    C2 -->|"每级产物存到哪、何时命中"| C3
-    C5 -->|"产物交给驱动"| C6
-    C6 -->|"同一套组织换一个后端"| C7
-    classDef gc fill:#e3f2fd,stroke:#1565c0;
-    classDef other fill:#fff3e0,stroke:#ef6c00;
-    class C3,C4,C5 gc;
-    class C2,C6,C7 other;
+    C6["<b>从 LLVM IR 到 hsaco（第六章）</b><br/>• LLVM 直接生成机器指令，没有 ptxas<br/>• 寄存器数、溢出编译完就看得到<br/>• 不装 ROCm、没有 GPU 也能编"]
+    C2 -->|"差别从哪个 pass 开始"| C3
+    C3 -->|"矩阵乘的操作数差别最大"| C4
+    C5 -->|"IR 定了，谁来生成机器码"| C6
+    classDef gd fill:#e8f5e9,stroke:#2e7d32,color:#222;
+    classDef other fill:#fff3e0,stroke:#ef6c00,color:#222;
+    class C4,C5 gd;
+    class C2,C3,C6 other;
 ```
 
 **说明**：
 
-- **compile() 的骨架**：一个与后端无关的循环，从源扩展名对应的阶段起逐级调用（[第二章](#二compile-的骨架)）。
-- **缓存 key**：`BLOCK_SIZE`、stride 特化、架构分别落在不同成分里，目录数是乘积；核心问题的两问都在这一章（[第三章](#三缓存-key)）。
-- **元数据**：`shared`、scratch 大小等字段来自不同阶段，`n_regs` / `n_spills` 要到加载时才有（[第四章](#四元数据)）。
-- **dump 与 override**：读 SASS、改某一级 IR 再接着编，都从这里入手（[第五章](#五dump-与-override)）。
-- **加载与启动**：launcher 是所有 kernel 共用的一个预编译 C 函数，随签名变的只是一张参数提取表，constexpr 与特化为 1 的参数不传（[第六章](#六加载与启动)）。
-- **AMD 后端**：layout 通用 pass 全部共用，LLVM 直出 ISA，寄存器与 occupancy 在编译时就可见（[第七章](#七amd-后端)）。
+- **同一个 matmul 编到 gfx942**：先认几个 AMD 的名词，再逐行对照两边的产物（[第二章](#二同一个-matmul-编到-gfx942)）。
+- **哪些 pass 共用**：两个后端的 pass 表并排看（[第三章](#三哪些-pass-共用哪些自己写)）。
+- **B 操作数的路**：核心问题第一问（[第四章](#四b-操作数的路)）。
+- **AMD 的流水器**：核心问题第二问，以及两个 wave 怎样错开（[第五章](#五amd-的流水器)）。
+- **从 LLVM IR 到 hsaco**：最后三级，以及没有第二个编译器的好处与代价（[第六章](#六从-llvm-ir-到-hsaco)）。
+
+全文跟着 B 的 16 个元素走。B tile 是 `[32, 128]`，行号是 k，列号是 n；lane 0 从显存读的是第 0、1 行的前 8 列。重点看第 0 列的两个，`B[0, 0]` 和 `B[1, 0]`：
+
+| 走到哪一步 | `B[0, 0]` 和 `B[1, 0]` 在哪 |
+|---|---|
+| `tt.load` 之后 | lane 0 的 v10 低 16 位、v14 低 16 位，隔着 4 个寄存器 |
+| 线程内转置之后 | 合成一个 32 位值，低 16 位和高 16 位 |
+| 写进 LDS | 第 0、1 个元素，相邻 |
+| MFMA 的操作数 | lane 0 的一对寄存器里，和 `B[2, 0]`、`B[3, 0]` 一起 |
+
+Table: B 的第 0 列前两个元素走过的四个位置
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | `compile()` 的骨架 | 阶段表<br/>`ASTSource` 与 `IRSource`<br/>`metadata` 字典的累积<br/>缓存组 |
-| 三 | 缓存 key | 五个成分<br/>`triton_key`<br/>`JITFunction.cache_key`<br/>目录名<br/>命中与失效 |
-| 四 | 元数据 | 34 个字段的来源与消费者 |
-| 五 | dump 与 override | `TRITON_KERNEL_DUMP`、`TRITON_KERNEL_OVERRIDE`、`ir_override`；从 `.ttgir` 文件编译 |
-| 六 | 加载与启动 | `load_binary`<br/>共用的 C launcher<br/>`cuLaunchKernelEx` 的属性<br/>scratch |
-| 七 | AMD 后端 | 阶段表<br/>pass 列表的异同<br/>`#amd_mfma`<br/>LLVM 直出 ISA<br/>实测 gfx942 |
-| 八 | 本文小结 |  |
-| 九 | 自测 | 5 道题 |
+| 二 | 同一个 matmul 编到 gfx942 | wave、SGPR、VGPR、LDS<br/>一段最短的 AMD 汇编<br/>MFMA<br/>产物里的 layout<br/>和 `sm_80` 对照<br/>48 条 MFMA 从哪来 |
+| 三 | 哪些 pass 共用 | 阶段表<br/>`make_ttir`<br/>`make_ttgir` 的 pass<br/>共用的边界在哪 |
+| 四 | B 操作数的路 | MFMA 要什么次序<br/>为什么 A 不用转置<br/>线程内转置<br/>`#amd_rotating_shared`<br/>读回来 |
+| 五 | AMD 的流水器 | 两级流水与一个缓冲<br/>`num_stages` 与 LDS<br/>block pingpong |
+| 六 | 从 LLVM IR 到 hsaco | kernel 的属性<br/>汇编里的统计<br/>汇编与链接<br/>写回 C 不经过 LDS |
+| 七 | 本文小结 |  |
+| 八 | 自测 | 4 道题 |
 
 Table: 本文的章节安排
 
-源码：`python/triton/compiler/compiler.py`、`python/triton/runtime/{cache,jit,driver}.py`、`python/triton/knobs.py`、`include/triton/Tools/Sys/GetEnv.h`、`third_party/nvidia/backend/{compiler.py,driver.py,driver.c}`、`third_party/amd/backend/{compiler.py,driver.py}`。
+源码：`third_party/amd/backend/{compiler.py,driver.py}`、`third_party/amd/lib/TritonAMDGPUTransforms/`（AMD 自己的 pass，本文用到 `InThreadTranspose.cpp`、`LowerLoops.cpp`、`BlockPingpong.cpp`）、`include/triton/Dialect/TritonGPU/IR/TritonGPUAttrDefs.td`、`lib/Dialect/TritonGPU/IR/LinearLayoutConversions.cpp`。文中的 IR 和汇编，是在 Linux CPU 机器上用 Triton v3.8.0 编译 `[128, 128, 32]` 的 BF16 matmul 得到的，`num_warps = 4`、`num_stages = 2`，机器上没有 GPU，也没有装 ROCm。执行时的先后关系按源码和汇编讲，没有在 GPU 上测过性能。
 
-## 二、`compile()` 的骨架
+## 二、同一个 matmul 编到 gfx942
 
-[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html) §三讲过 `JITFunction.run` 怎样算出 `key` 并在未命中时调 `compile(ASTSource(...))`。`compile()` 本身（`compiler.py`）是一个与后端无关的循环：
+### 1. 先认几个 AMD 的名词
 
-```python title="compile() 的骨架"
-def compile(src, target=None, options=None, _env_vars=None):
-    backend = make_backend(target)                                   # ① CUDABackend / HIPBackend
-    if ir_source: src = IRSource(src, context, backend)              # ② 源可以是一个 .ttir / .ttgir / .llir / .ptx 文件
-    options = backend.parse_options(dict(options or dict(), **src.parse_options()))
-    env_vars = get_cache_invalidating_env_vars()
-    key = get_cache_key(src, backend, options, env_vars=env_vars)    # ③ 五个成分
-    hash = hashlib.sha256(key.encode("utf-8")).hexdigest()
-    fn_cache_manager = get_cache_manager(hash)                        # ④ 一个 hash 一个目录
-    metadata_group = fn_cache_manager.get_group(f"{src.name}.json") or {}
-    if not always_compile and metadata_path is not None:
-        return CompiledKernel(src, metadata_group, hash)             # ⑤ 命中：不解析、不编译
+两家的硬件结构很像，名字不同：
 
-    metadata = {"hash": hash, "target": target, **options.__dict__, **env_vars, "triton_version": __version__}
-    stages = dict(); backend.add_stages(stages, options, src.language)   # ⑥ 后端声明阶段表
-    first_stage = list(stages.keys()).index(src.ext)                     #    从源的扩展名对应的阶段开始
-    module = src.make_ir(target, options, codegen_fns, module_map, context)   # ⑦ ASTSource：跑前端；IRSource：解析文件
-    for ext, compile_ir in list(stages.items())[first_stage:]:           # ⑧ 逐级
-        next_module = compile_ir(module, metadata)                       #    每级读写 metadata
-        ... override / dump / 存入缓存组 ...
-        module = next_module
-    metadata_group[f"{name}.json"] = fn_cache_manager.put(json.dumps(metadata), ...)
-    fn_cache_manager.put_group(metadata_filename, metadata_group)        # ⑨ 最后写组文件——原子提交
-    return CompiledKernel(src, metadata_group, hash)
-```
-
-- ⑥ 阶段表是后端给的：NVIDIA 是 `ttir → ttgir → llir → ptx → cubin`，AMD 是 `ttir → ttgir → llir → amdgcn → hsaco`；Gluon 源从 `ttgir` 开始（没有 `ttir` 阶段）。`compile()` 不知道任何阶段的内容，只按顺序调。
-- ⑦ ⑧ **`metadata` 是一个跨阶段传递的可变字典**：每一级往里写自己算出的东西（`make_ttgir` 写 `shared`、`tmem_size`、`tensordesc_meta`，`make_llir` 写 `global_scratch_size`，`make_ptx` 写 `name`……），最后整个字典序列化成 `.json`。这就是第四章那 34 个字段的来历。
-- ② 源可以是**一个 IR 文件**：`triton.compile("kernel.ttgir")` 从 `ttgir` 之后的阶段继续（`first_stage += 1`：文件本身被视为该阶段的产物，不再对它跑该阶段的 pass）。这是[《编译器开发者的工作台》](/ml-compiler-developer-workbench.html)"改一个 TTGIR 再编回去"调试法的基础，也是 lit 测试之外验证后半段流水线的方法。
-- ⑨ 缓存组：一个 kernel 的所有产物（`.source`、`.ttir`、`.ttgir`、`.llir`、`.ptx`、`.cubin`、`.json`）先各自写成临时文件再重命名，最后写 `__grp__<name>.json`（列出组内所有文件的路径）——**组文件存在即整组完整**，多进程同时编译同一 kernel 时不会读到半成品。
-
-## 三、缓存 key
-
-### 1. 五个成分
-
-```python title="get_cache_key 的五个成分"
-def get_cache_key(src, backend, backend_options, env_vars):
-    key = f"{triton_key()}-{src.hash()}-{backend.hash()}-{backend_options.hash()}-{str(sorted(env_vars.items()))}"
-```
-
-| 成分 | 内容 | 什么会改变它 |
+| NVIDIA | AMD | 是什么 |
 |---|---|---|
-| `triton_key()` | 版本号 + `runtime/cache.py` 自身、`triton/compiler/**`、`triton/backends/**`、`triton/language/**` 所有 **Python** 文件内容的 SHA-256 + **`_C/libtriton.so` 整个二进制的 SHA-256** | 升级 Triton、改 Python 侧编译器代码、**重新构建 `libtriton.so`** |
-| `src.hash()` | `ASTSource`：`fn.cache_key + str(attrs) + 排序后的签名 + constants`；`fn.cache_key` = 函数源码 + 它调用的所有 `@jit` 函数的源码（`DependenciesFinder` 递归）+ 用到的全局 `constexpr` 的值 + 起始行号 | 改 kernel 源码、改被调用的 `@jit` 函数、改全局常量；不同的 `constexpr` 实参、不同的 dtype、不同的 `tt.divisibility` 特化 |
-| `backend.hash()` | NVIDIA：`f'{ptxas_version}-{arch}'`；AMD：`f'{target}'`（`hip:gfx942`） | 换 GPU 架构、换 `ptxas` 版本 |
-| `backend_options.hash()` | `CUDAOptions` 全部字段（`num_warps`、`num_stages`、`num_ctas`、`enable_fp_fusion`、`maxnreg`、`extern_libs` 的路径与**内容哈希**……）的 SHA-256 | autotune 的每个配置、`debug=True`、换 libdevice |
-| `env_vars` | `GetEnv.h` 里 `CACHE_INVALIDATING_ENV_VARS` 名单上**当前设置了**的环境变量及其值：`MLIR_ENABLE_DUMP`、`LLVM_IR_ENABLE_DUMP`、`DISABLE_MMA_V3`、`DISABLE_LLVM_OPT`、`TRITON_DISABLE_LINE_INFO`、`TRITON_F32_DEFAULT`、`TRITON_HIP_USE_ASYNC_COPY`……共约 40 个 | 设或不设这些变量 |
+| warp，32 个线程 | **wave**（wavefront），gfx942 上是 64 个 lane | 一起执行同一条指令的一组线程 |
+| block（CTA） | workgroup | 一次启动的基本单位，共用一块片上内存 |
+| shared memory | **LDS**（local data share） | workgroup 内共享的片上内存 |
+| Tensor Core、`mma.sync` | **MFMA**（matrix fused multiply-add） | 矩阵乘加指令 |
 
-Table: 缓存键的五个成分
+Table: NVIDIA 与 AMD 的名词对照
 
-回答核心问题第一问。三种变化各落在哪个成分：
+Triton 的 IR 里仍写 `warp`，指的就是 wave。本文讲 AMD 时用 wave 和 LDS。
 
-- **不同的 `BLOCK_SIZE`**：`constexpr` 实参进 `src.hash()` 的 `constants` → 每个值一个目录。
-- **stride 为 1 与不为 1**：`stride == 1` 的整数参数被[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)的特化机制提升为 `constexpr`（`equal_to_1`），其余整数按"是否 16 的倍数"分为两类（`tt.divisibility`），都进 `src.hash()` 的 `attrs` / `constants` → stride 为 1 一个目录、不为 1 但为 16 的倍数一个目录、既不为 1 也不是 16 的倍数第三个目录。指针参数按对齐（16 的倍数或否）同理。
-- **A100 与 H100**：`backend.hash()` 的 `arch`（80 / 90）不同 → 各一个目录；且 TTGIR 起就完全不同（`#mma` 版本、`wgmma`），产物不可能共享。
+寄存器分两种，这是读 AMD 汇编的关键：
 
-所以"三种变化"叠加是乘法：2 个 `BLOCK_SIZE` × 3 种 stride 特化 × 2 种架构 = 最多 12 个目录，每个目录一套完整产物。
+- **VGPR**（向量寄存器，`v0`、`v1`……）：每个 lane 各有一份，宽 32 位。每个 lane 算出来的不同的值放这里。
+- **SGPR**（标量寄存器，`s0`、`s1`……）：整个 wave 只有一份。kernel 参数、循环变量这类所有 lane 都一样的值放这里。
 
-> [!NOTE] Java 经验参照：构建缓存的 key，和那个「改了代码没生效」的坑
-> 这五个成分合起来就是一个构建缓存的 key，Gradle 的增量构建用的是同一套思路：把任务的全部输入（源文件内容、依赖的哈希、编译参数、JDK 版本）算成一个指纹，指纹没变就 `UP-TO-DATE`，直接复用上次的产物。`src.hash()` 对应源文件、`backend_options.hash()` 对应编译参数、`backend.hash()` 对应工具链版本。连「哪些环境变量算输入」都要显式登记这一点都一样——不在名单上的变量改了也不会让缓存失效。
-> 眼熟的坑也一样：Java 这边是「改了代码还是旧行为」，一查发现 classpath 上有个旧 jar、或者 IDE 编到了另一个输出目录；这里是「改了 pass 还是旧 cubin」，一查发现 `.cpp` 没重新构建，或者 `libtriton.so` 装在了另一个 venv 里。两边的第一诊断动作也对应：那边 `-verbose:class` 看类从哪个 jar 加载，这边 `python -c "import triton; print(triton.__file__)"` 看用的是哪一份。
+拿一段最短的例子看。下面是向量加法 `c[i] = a[i] + b[i]` 编到 gfx942 的主体，每个 lane 算一个 float：
 
-### 2. 目录名与内容
-
-`hash` 是 key 的 SHA-256 十六进制；目录名是它的 base32（`~/.triton/cache/7G26FXWXQI5YNQJ3B34UJOLGK57PHFWFBB23QHJBVOCHWJC6TMGA/`），`TRITON_CACHE_DIR` 可以换根目录。在 macOS（arm64，用假 `ptxas`）上编译 `add_kernel` 之后：
-
-| 文件 | 内容 |
-|---|---|
-| `__grp__add_kernel.json` | 组文件：`child_paths` 列出下面每个文件的绝对路径 |
-| `add_kernel.source` | 前端产出的 TTIR（带 loc） |
-| `add_kernel.ttir` | `make_ttir` 之后 |
-| `add_kernel.ttgir` | `make_ttgir` 之后 |
-| `add_kernel.llir` | `make_llir` 之后 |
-| `add_kernel.ptx` | `make_ptx` 之后 |
-| `add_kernel.cubin` | `make_cubin` 之后；用假 ptxas 时是 0 字节，用真 ptxas 是 ELF |
-| `add_kernel.json` | 元数据 |
-
-Table: 缓存目录里的文件
-
-`TRITON_STORE_BINARY_ONLY=1` 只存 `cubin` / `hsaco` / `json`（生产环境省磁盘）；`TRITON_ALWAYS_COMPILE=1` 忽略命中强制重编（调试用）；`TRITON_CACHE_MANAGER` / `TRITON_REMOTE_CACHE_BACKEND` 可以换成自定义实现（例如把缓存放到共享存储，让多机训练不必各编一遍）。
-
-### 3. 为什么改了 pass 旧缓存仍命中
-
-回答核心问题第二问。`triton_key()` 哈希的是 **Python 文件与 `libtriton.so`**。如果改的是 `lib/Dialect/TritonGPU/Transforms/Coalesce.cpp` 这类 C++ pass：
-
-- 只改源码不重新构建 → `libtriton.so` 没变 → key 不变 → 旧缓存命中，**改动根本没生效**（这是新手最常见的困惑：改了 C++ 忘了 `pip install -e .` 或 `ninja`）。
-- 重新构建了 → `libtriton.so` 内容变了 → `triton_key()` 变 → 所有 kernel 全部重编（`triton_key` 逐 MB 读整个 `.so` 算 SHA-256，这也是每个进程第一次编译前那几十毫秒的来源）。
-
-所以在 3.8.0 里"改了 pass 旧缓存仍命中"只有一个原因：**没有重新构建**，或者构建产物没有装到 Python 实际 import 的那份 Triton 里（多个 venv、`pip install -e .` 指向别的 checkout）。确认方法：`python -c "import triton; print(triton.__file__)"`，比对 `_C/libtriton.so` 的修改时间。主动让缓存失效的手段，按粗到细：删 `~/.triton/cache`（或改 `TRITON_CACHE_DIR`）；`TRITON_ALWAYS_COMPILE=1`（忽略命中、每次都编，产物覆盖同一目录）；设一个在 `CACHE_INVALIDATING_ENV_VARS` 名单上的无害变量（如 `MLIR_ENABLE_TIMING=1`）改变 `env_vars` 成分、落到新目录——**注意：不在名单上的环境变量不进 key**，`TRITON_PTXAS_PATH` 就不在（它通过 `backend.hash()` 的 `ptxas_version` 间接生效，换了 `ptxas` 版本才变）。
-
-反过来的坑：自定义 `knobs` 或补丁引入的新环境变量若影响编译产物却没加进名单，会造成"同一 key、不同产物"的静默错误——`GetEnv.h` 的注释要求每个影响编译的变量都登记。
-
-## 四、元数据
-
-`add_kernel.json` 的 34 个字段，按来源分：
-
-| 来源 | 字段 | 消费者 |
-|---|---|---|
-| `compile()` 开头 | `hash`、`target {backend, arch, warp_size}`、`triton_version` | `CompiledKernel`；调试 |
-| `CUDAOptions`（用户 + 默认） | `num_warps`、`num_ctas`、`num_stages`、`warp_size`、`maxnreg`、`ptx_version`、`ptx_options`、`ir_override`、`enable_fp_fusion`、`enable_reflect_ftz`、`launch_cooperative_grid`、`launch_pdl`、`supported_fp8_dtypes`、`deprecated_fp8_dot_operand_dtypes`、`default_dot_input_precision`、`allowed_dot_input_precisions`、`max_num_imprecise_acc_default`、`extern_libs`、`debug`、`backend_name`、`sanitize_overflow`、`arch`（`sm80`）、`instrumentation_mode` | 各阶段读；launcher 读 `num_warps`（blockDim）、`num_ctas`、`launch_pdl`、`launch_cooperative_grid` |
-| `make_ttgir` | `tensordesc_meta`（每个 tensor descriptor 参数的 block shape 等，launcher 据此把 `TensorDescriptor` 编码成 `CUtensorMap`）、`shared`（`ttg.shared`）、`tmem_size`（Blackwell） | launcher：动态 shared memory 大小；`load_binary`：> 48 KB 时 opt-in |
-| `make_llir` | `global_scratch_size` / `global_scratch_align`、`profile_scratch_size` / `_align` | launcher：启动前分配 scratch 并作为两个额外参数传入（[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html) §二.3） |
-| `make_ptx` / `make_amdgcn` | `name`（从 PTX 的 `.entry` / LLVM 的 `define amdgpu_kernel` 正则抓出来） | `cuModuleGetFunction` |
-| 运行时（不在 json 里） | `n_regs`、`n_spills`、`n_max_threads` | 加载后由 `cuFuncGetAttribute` 查得（§六.1） |
-
-Table: 元数据字段按来源分类
-
-`CompiledKernel.metadata` 是这个 json 反序列化成的 namedtuple（`KernelMetadata`）；`packed_metadata` 是 launcher 需要的子集打包成元组（`num_warps, num_ctas, shared, ...`）。`asm` 字典按扩展名给出每级产物的文本（`k.asm["ttgir"]`）——[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)起所有 IR dump 都是从这里拿的。
-
-## 五、dump 与 override
-
-三个机制，都以 `src.hash()`（**只含源码与特化**，不含 Triton 版本——"独立于编译器改动，便于跟踪同一个 kernel"）为目录名：
-
-| 环境变量 | 行为 |
-|---|---|
-| `TRITON_KERNEL_DUMP=1`（目录 `TRITON_DUMP_DIR`，默认 `~/.triton/dump/<src.hash>/`） | 每级产物写一份到 dump 目录；`cubin` 阶段还用 `cuobjdump -sass` 生成 `.sass`（`get_sass`）——**读 SASS 的入口** |
-| `TRITON_KERNEL_OVERRIDE=1`（目录 `TRITON_OVERRIDE_DIR`） | 每级完成后，若 override 目录里有同名文件（如 `matmul_kernel.ttgir`），用它**替换**本级产物（`parse(full_name, ext, context)`），后续阶段从被替换的 IR 继续；打印 `Overriding kernel with file …` |
-| autotune config 的 `ir_override="path/to/x.ttgir"` | 同上，但按 kernel 配置指定而不是全局环境变量——"规模化覆盖" |
-
-Table: dump 与 override 的环境变量
-
-典型用法：`TRITON_KERNEL_DUMP=1` 跑一次拿到 `.ttgir`，手改（例如换一个 layout、删一个 `convert_layout`），拷到 override 目录，`TRITON_KERNEL_OVERRIDE=1` 再跑——**不改编译器就能试一个不同的编译决定**。[《编译器开发者的工作台》](/ml-compiler-developer-workbench.html)的二分法建立在它和 `triton.compile("x.ttgir")` 之上。`USE_IR_LOC=ttgir` 让后续 IR 的 `loc` 指向 dump 出来的 `.ttgir` 文件行号而不是 Python 行号，配合 `-lineinfo` 可以在 Nsight Compute 里把 SASS 对回 TTGIR。
-
-## 六、加载与启动
-
-### 1. 加载
-
-`CompiledKernel` 构造时**不加载**——`_init_handles` 在第一次 `run` 时调用（惰性，让 `compile()` 可以在没有 GPU 的机器上跑，本系列所有 dump 都靠这一点）：
-
-```c title="load_binary：加载 cubin"
-// third_party/nvidia/backend/driver.c: load_binary(name, data, shared, device)
-cuModuleLoadData(&mod, data);                                                // cubin 字节 → CUmodule（驱动此时若发现是 PTX 会 JIT）
-cuModuleGetFunction(&fun, mod, name);
-cuFuncGetAttribute(&n_regs, CU_FUNC_ATTRIBUTE_NUM_REGS, fun);                // 《LLVM》§七.3
-cuFuncGetAttribute(&n_spills, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, fun); n_spills /= 4;
-cuFuncGetAttribute(&n_max_threads, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, fun);
-if (shared > 49152 && shared_optin > 49152)                                   // 动态 shared memory 超过 48 KB 要 opt-in
-  cuFuncSetAttribute(fun, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, shared_optin - shared_static);
+```text title="向量加法的 gfx942 汇编（注释为说明）"
+	v_cmp_gt_i32_e32 vcc, s0, v0          ; n（s0，全 wave 一份）> i（v0，每 lane 不同）？
+	s_and_saveexec_b64 s[0:1], vcc        ; 越界的 lane 从执行掩码里去掉
+	s_cbranch_execz .LBB0_2               ; 一个都不剩就跳走
+	...
+	global_load_dword v6, v[2:3], off     ; 从显存读 a[i]，地址占两个 VGPR
+	global_load_dword v7, v[4:5], off     ; 读 b[i]
+	...
+	s_waitcnt vmcnt(0)                    ; 等前面的显存读都回来
+	v_add_f32_e32 v2, v6, v7
+	global_store_dword v[0:1], v2, off
 ```
 
-返回 `(module, function, n_regs, n_spills, n_max_threads)`。`shared_optin` 是设备的 `MAX_SHARED_MEMORY_PER_BLOCK_OPTIN`（A100 163 KB、H100 227 KB），源码里有一行 `assert(shared_optin <= 228 * 1024)`。
+有两处和 NVIDIA 的习惯不同：
 
-### 2. launcher：所有 kernel 共用的 C 函数
+- **条件用执行掩码**：64 位的 `exec` 每位管一个 lane，为 0 的 lane 不执行。
+- **等待要写成指令**：load 发出后立刻往下走，结果什么时候能用由 `s_waitcnt` 显式等。`vmcnt` 数的是没回来的显存读，`lgkmcnt` 数的是没回来的 LDS 读等。这条指令由编译器插入。
 
-Python 调 kernel 时参数是 `torch.Tensor`、`int`、`float`；`cuLaunchKernelEx` 要的是 `void **params`——一个指向各参数值的指针数组，类型必须与 kernel 签名逐个对应。做这件事的是 `driver.c` 里**一个所有 kernel 共用的 C 函数** `launchKernel`（Python 侧是 `cuda_utils.launch`）：`driver.c` 在第一次用到 CUDA 驱动时由 `runtime/build.py` 编成扩展模块并缓存，之后不再为哪个 kernel 编译 C。随签名变的部分在 Python 侧：`CudaLauncher` 构造时算出 `arg_annotations`（每个参数是普通参数、tuple 还是 `constexpr`）和 `kernel_signature`（`build_signature_metadata` 把 `['*fp32', '*fp32', '*fp32', 'i32']` 这样的类型列表变成一字节一个的提取器编号），每次启动连同参数一起交给 `launch`：
+### 2. MFMA：一条指令，64 个 lane 合作算一块
 
-```c title="driver.c：所有 kernel 共用的 launch"
-static PyObject *launchKernel(PyObject *self, PyObject *args) {
-  PyArg_ParseTuple(args, "iiiKKpp(iii)OOOOOOy*O", &gridX, &gridY, &gridZ, &_stream, &_function, &launch_cooperative_grid,
-                   &launch_pdl, &num_warps, &num_ctas, &shared_memory, ..., &arg_annotations, &signature, &kernel_args);
-  extractArgs(args_data, &list_idx, kernel_args, arg_annotations);    // 展平 tuple，跳过 constexpr
-  for (Py_ssize_t i = 0; i < num_args; ++i) {
-    Extractor extractor = getExtractor(extractor_data[i]);            // signature 的第 i 个字节：指针 / i32 / fp32 / nvTmaDesc …
-    params[params_idx] = alloca(extractor.size);
-    extractor.extract(params[params_idx++], current_arg);             // Tensor → data_ptr()；int → 按类型宽度写入
-  }
-  extractPointer(params[params_idx++], global_scratch_obj);           // 末尾追加两个 scratch 指针
-  extractPointer(params[params_idx++], profile_scratch_obj);
-  _launch(gridX, gridY, gridZ, num_warps, num_ctas, launch_cooperative_grid, launch_pdl, shared_memory, (CUstream)_stream, (CUfunction)_function, params);
-}
-static void _launch(...) {
-  CUlaunchConfig config = { .gridDimX = gridX * num_ctas, .gridDimY = gridY, .gridDimZ = gridZ,
-                            .blockDimX = 32 * num_warps, .blockDimY = 1, .blockDimZ = 1,
-                            .sharedMemBytes = shared_memory, .hStream = stream, .attrs = launchAttr };
-  if (shared_memory > 228 * 1024) attr CU_LAUNCH_ATTRIBUTE_SHARED_MEMORY_MODE = ALLOW_OVERSIZED   // Blackwell
-  if (launch_pdl) attr CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION = 1                     // 与前一个 kernel 重叠 prologue
-  if (launch_cooperative_grid) attr CU_LAUNCH_ATTRIBUTE_COOPERATIVE = 1
-  if (num_ctas != 1) attr CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION = {num_ctas, 1, 1}, SCHEDULING_POLICY = SPREAD   // Hopper 集群
-  cuLaunchKernelEx(&config, function, params, 0);
-}
+本例用的指令是 `v_mfma_f32_32x32x8_bf16`：一个 wave 的 64 个 lane 一起，算一块 32 × 32 的结果，累加 8 个 k。
+
+```text title="matmul.amdgcn 里的一条 MFMA"
+	v_mfma_f32_32x32x8_bf16 v[50:65], v[128:129], v[96:97], v[50:65]
 ```
 
-**说明**：
+四组寄存器依次是结果、两个输入、累加的初值。每个 lane 出的份额可以算出来：
 
-- **block 大小永远是 `32 × num_warps`、一维**——Triton 的 program 就是一个 block，`tl.program_id` 就是 `blockIdx`。
-- grid 的 x 维乘上 `num_ctas`（集群里每个 CTA 是一个 block）。
-- `constexpr` 参数和被特化为 1 的参数**不传**（它们已经编进 cubin，签名里没有），`extractArgs` 按 `arg_annotations` 跳过它们——所以同一个 Python 函数的每个特化各有一个 `CudaLauncher`（各自的 `arg_annotations` 与 `kernel_signature`），调的是同一个 C 函数。
-- `tt.divisibility` 特化的参数正常传（它只是编译时的假设）。
-- `global_scratch` / `profile_scratch` 在 `CudaLauncher.__call__` 里按元数据大小分配后追加到参数末尾（[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html) §二.3 多出来的两个指针）。
+- **输入**：32 × 8 = 256 个 bf16，64 个 lane 分，每个 lane 4 个，占一对 VGPR（64 位）；
+- **结果**：32 × 32 = 1024 个 f32，每个 lane 16 个，占 16 个 VGPR，即 `v[50:65]`。
 
-Tensor descriptor 参数（[《软件流水》](/triton-compiler-software-pipelining.html)的 TMA）在这里被展开：`TensorDescriptor` Python 对象 → launcher 用 `tensordesc_meta` 里的 block shape、调驱动的 `cuTensorMapEncodeTiled` 填一个 128 字节的 `CUtensorMap`，按值（`__grid_constant__`）传给 kernel——TTIR 签名里一个 `!tt.tensordesc` 参数在 LLVM 层是 1 个 128 字节的参数加上 shape / stride 的标量（[《软件流水》](/triton-compiler-software-pipelining.html) TTIR 里 `%arg0: !tt.tensordesc<128x32xbf16>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64` 五个参数对应一个描述符）。
+每个 lane 的那 4 个输入必须是**沿 k 方向连续**的 4 个。[第四章](#四b-操作数的路)的转置就是为了满足这一条。
 
-### 3. 全流程
-
-把[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html) §三与本篇接起来，一次 `kernel[grid](x, y, out, n, BLOCK_SIZE=1024)` 调用：
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：一次 kernel[grid](...) 调用的全流程：JITFunction.run 算特化 key → 缓存未命中则 compile → CompiledKernel 第一次 run 时建 CudaLauncher、加载 cubin → cuLaunchKernelEx
-flowchart TB
-    jrun["<b>JITFunction.run</b><br/>算特化 key（dtype、constexpr、divisibility、equal_to_1）"]
-    hit{"self.device_caches 命中？"}
-    comp["compile(ASTSource)：五成分 key → 目录；命中读 json，否则跑阶段表"]
-    ck["CompiledKernel（惰性）"]
-    init["_init_handles：先建 CudaLauncher（按签名算参数提取表，C 函数是预编译的）"]
-    launcher["load_binary → cuModuleLoadData、n_regs / n_spills、smem opt-in"]
-    scratch["分配 global / profile scratch"]
-    launch["launch(grid, stream, function, ..., args)：解包、data_ptr、params 数组、cuLaunchKernelEx"]
-    jrun --> hit
-    hit -- "否" --> comp --> ck --> init --> launcher --> scratch --> launch
-    hit -- "是" --> scratch
-```
-
-用教程里的 `add_kernel`（`n_elements = 98432`）连调四次，看两级缓存各在哪一次命中：同参数第二次调用、`BLOCK_SIZE` 换成 512、在新进程里再调 1024。
-
-{% include anim.html name="triton-compiler-ptx-cubin-cache-runtime-and-amd-cache-steps" title="add_kernel 四次调用走过的内存缓存与磁盘缓存的逐步演示" %}
-
-热路径（`device_caches` 命中）只剩最后两步：Python 层算 key、C 层解包与 `cuLaunchKernelEx`——Triton 的启动开销（几微秒到十几微秒）主要在这里，`torch.compile` 的 CUDA graph 或 Inductor 的 `triton.compile` 直调都是为了绕开它。
-
-## 七、AMD 后端
-
-### 1. 同一个 matmul 编到 gfx942
-
-`GPUTarget("hip", "gfx942", 64)`（MI300X，**warp size 64**），`num_warps = 4`、`num_stages = 2`，在同一台没有 GPU 的 Mac 上编到 `hsaco`（AMD 的 ELF 可执行对象，`file` 报 `ELF 64-bit LSB shared object`）——**全程不需要 ROCm**：ISA 生成与链接都在进程内的 LLVM / lld 里完成。
+### 3. 产物里的 layout
 
 ```text title="matmul 编到 gfx942 的 layout 声明"
-#blocked = #ttg.blocked<{sizePerThread = [1, 8], threadsPerWarp = [16, 4], warpsPerCTA = [4, 1], order = [1, 0]}>     // A：64 lane → 16 × 4
-#blocked1 = #ttg.blocked<{sizePerThread = [2, 8], threadsPerWarp = [4, 16], warpsPerCTA = [4, 1], order = [1, 0]}>    // B
-#mma = #ttg.amd_mfma<{version = 3, warpsPerCTA = [2, 2], instrShape = [32, 32, 8], isTransposed = true}>              // MFMA v3（CDNA3）
-#shared = #ttg.swizzled_shared<{vec = 4, perPhase = 2, maxPhase = 8, order = [1, 0]}>
-#shared1 = #ttg.amd_rotating_shared<{vec = 4, perPhase = 2, maxPhase = 8, order = [0, 1]}>                            // AMD 特有的 shared 布局
-#linear = #ttg.linear<{register = [[1, 0], [0, 1], [0, 2], [0, 4]], lane = [[0, 8], [0, 16], [0, 32], [0, 64], [2, 0], [4, 0]], warp = [[8, 0], [16, 0]], block = []}>   // epilogue 用的中间 layout
+#blocked  = #ttg.blocked<{sizePerThread = [1, 8], threadsPerWarp = [16, 4], warpsPerCTA = [4, 1], order = [1, 0]}>    // 读 A
+#blocked1 = #ttg.blocked<{sizePerThread = [2, 8], threadsPerWarp = [4, 16], warpsPerCTA = [4, 1], order = [1, 0]}>    // 读 B：每 lane 2 行 × 8 列
+#linear   = #ttg.linear<{register = [[1, 0], [0, 1], [0, 2], [0, 4]], lane = [[0, 8], [0, 16], [0, 32], [0, 64], [2, 0], [4, 0]], warp = [[8, 0], [16, 0]], block = []}>    // B 在寄存器里转置之后
+#shared   = #ttg.swizzled_shared<{vec = 4, perPhase = 2, maxPhase = 8, order = [1, 0]}>        // A 在 LDS 里
+#shared1  = #ttg.amd_rotating_shared<{vec = 4, perPhase = 2, maxPhase = 8, order = [0, 1]}>    // B 在 LDS 里
+#mma      = #ttg.amd_mfma<{version = 3, warpsPerCTA = [2, 2], instrShape = [32, 32, 8], isTransposed = true}>    // 累加器与 C
 ```
 
-对照 NVIDIA：
+layout 的写法和 NVIDIA 一样，[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)讲过怎样读。`#linear` 和 `#amd_rotating_shared` 都只出现在 B 的路上。
+
+### 4. 和 `sm_80` 并排看
 
 | | NVIDIA `sm_80` | AMD `gfx942` |
 |---|---|---|
-| warp（wave）大小 | 32 | **64** → 同样的 `sizePerThread = [1, 8]`，智能构造给 `threadsPerWarp = [16, 4]`（一个 wave 一趟 16 行） |
-| Tensor Core layout | `#nvidia_mma<{versionMajor = 2, instrShape = [16, 8]}>` | `#amd_mfma<{version = 3, instrShape = [32, 32, 8]}>`——MFMA 指令 `v_mfma_f32_32x32x8_bf16`，一条算 32×32×8，输出 16 个 f32 / lane |
-| 累加器 `[128, 128]` 每 lane | 128 个 f32 | 64 个（64 lane × 4 wave × 64 = 16384） |
-| 操作数进 MMA | `ldmatrix` → `#dot_op` 寄存器 | `ds_read_b64` → `#dot_op<{parent = #mma}>` 寄存器（22 条） |
-| global load | `cp.async` 直入 shared | `global_load_dwordx4`（12 条）进寄存器再 `ds_write`；gfx950 起有 `buffer_load … lds` 直入 LDS（`TRITON_HIP_USE_ASYNC_COPY`） |
-| shared memory | `ttg.shared = 32768` | `16384`（`num_stages = 2`，`#amd_rotating_shared` 环形复用） |
-| 等待 | 硬件 scoreboard + `bar.sync` | **编译器插 `s_waitcnt`**（24 条）+ `s_barrier` |
+| 一个 warp / wave | 32 个线程 | 64 个 lane |
+| 4 个 warp 共多少线程 | 128 | 256 |
+| 读 A 的 layout | `[1, 8]`，每 warp 8 × 4 个线程 | `[1, 8]`，每 wave 16 × 4 个 lane |
+| 累加器的 layout | `#nvidia_mma`，`instrShape = [16, 8]` | `#amd_mfma`，`instrShape = [32, 32, 8]` |
+| 累加器每线程几个 f32 | 16384 ÷ 128 = 128 | 16384 ÷ 256 = 64 |
+| 从显存到片上内存 | `cp.async` 直接写进 shared memory | `global_load_dwordx4` 进寄存器，再 `ds_write` |
+| 从片上内存到操作数 | `ldmatrix` | `ds_read_b64`、`ds_read2st64_b64` |
+| 片上内存大小 | 32768 字节，`num_stages = 3` | 16384 字节，`num_stages = 2` |
+| 等 load 回来 | 5 条 `cp.async.wait_group`；普通 `ld` 由 `ptxas` 安排 | 24 条 `s_waitcnt` |
+| 最后一级 | `ptxas` 生成 `cubin` | LLVM 生成 `hsaco` |
 
-Table: 同一个 matmul 在 NVIDIA 与 AMD 上的对照
+Table: 同一个 matmul 在两个目标上的产物
 
-### 2. 阶段表与 pass 列表
+### 5. 48 条 MFMA 从哪来
 
-```python title="AMD 后端的阶段表"
-stages["ttir"]   = make_ttir      # 与 NVIDIA 完全相同的 8 个 pass
-stages["ttgir"]  = make_ttgir     # 见下
-stages["llir"]   = make_llir      # TritonAMDGPUToLLVM；datalayout；libdevice（ocml / ockl）；-O3
-stages["amdgcn"] = make_amdgcn    # LLVM 后端：translate_to_asm → ISA 汇编文本；正则抓 kernel 名
-stages["hsaco"]  = make_hsaco     # llvm-mc 汇编成 .o → lld 链接成 ELF（进程内，amd.link_hsaco）
-```
+汇编里一共 48 条 MFMA。先算一轮要几条：每个 wave 负责 64 × 64 的结果、32 个 k，一条算 32 × 32 × 8，所以是
 
-`make_ttgir` 的骨架与 NVIDIA 相同、细节不同：
+(64 ÷ 32) × (64 ÷ 32) × (32 ÷ 8) = 16 条。
 
-| 阶段 | 共用（`passes.ttgpuir.*`） | AMD 特有（`amd.passes.ttgpuir.*`） |
+48 = 3 × 16，是因为循环体在代码里出现了三份：
+
+| 在哪 | 条数 | 是什么 |
 |---|---|---|
-| layout | `convert_to_ttgpuir("hip:gfx942", num_warps, 64, …)`、`coalesce`、`f32_dot_tc`、`remove_layout_conversions`（多次）、`optimize_thread_locality`、`reduce_data_duplication` | `accelerate_matmul(arch, matrix_instr_nonkdim, kpack)`——选 MFMA 形状（`instrShape` 可由用户 `matrix_instr_nonkdim` 指定 16 或 32）<br/>`optimize_epilogue`（累加器直接以 `#mfma` 存回，省转换）<br/>`optimize_dot_operands`<br/>`hoist_layout_conversions` / `sink_layout_conversions`<br/>`in_thread_transpose`（gfx942：用 `v_perm` 在线程内转置代替 shared memory） |
-| 循环 | `fuse_nested_loops`、`triton_licm`、`canonicalize`、`cse` | `schedule_loops(num_stages)`、`pipeline(use_async_copy, use_block_pingpong)`——**自己的流水器**（`third_party/amd/lib/TritonAMDGPUTransforms/`），`block_pingpong`（两组 wave 交替做 MMA 与访存，gfx942 / gfx950 的核心优化）、`coalesce_async_copy`、`move_up_prologue_loads` |
-| 访存 | — | `canonicalize_pointers`、`convert_to_buffer_ops`（`tt.load` → `amdgpu.buffer_load`：用 128 位 buffer resource 描述符、32 位偏移，硬件做越界检查——mask 变成免费）、`optimize_buffer_op_ptr` |
-| 收尾 | `combine_tensor_select_and_if`、`allocate_warp_groups`、`fold_true_cmpi` | `warp_pipeline`、`prepare_if_combining`、`fp_sanitizer` |
+| 循环之前 | 16 | 第一次循环体，被 LLVM 单独剥出来，累加初值直接写 0 |
+| 循环体 `.LBB0_13` | 16 | 其余各次 |
+| 循环之后 | 16 | 流水的收尾：最后一轮的数据已经在 LDS 里，算完它 |
 
-Table: AMD 后端 make_ttgir 的阶段与 pass
+Table: 48 条 MFMA 的位置
 
-Blackwell / Hopper 特有的 TMA、TMEM、warp specialization pass 没有；对应的 CDNA 概念（`buffer_load … lds`、TDM on gfx1250）有自己的 pass。**共用的部分是所有与 layout 推理相关的通用 pass——它们只依赖 `DistributedEncodingTrait` 与 Linear Layout，`#amd_mfma` 实现了同一组接口就能用**（[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html) §八.3 的接口设计在这里兑现）。
+会重复执行的只有中间那 16 条。
 
-### 3. `make_llir` 到 `hsaco`：没有第二个编译器
+## 三、哪些 pass 共用，哪些自己写
 
-```python title="make_llir 给 kernel 加的属性"
-llvm.attach_datalayout(llvm_mod, "amdgcn-amd-amdhsa", arch, target_features)
-kernel_fn.add_fn_attr("amdgpu-flat-work-group-size", f"1,{total_warps_num * warp_size}")   # 1,256
-if waves_per_eu: kernel_fn.add_fn_attr("amdgpu-waves-per-eu", f"{waves_per_eu},{waves_per_eu}")   # 占用率提示 → 寄存器上限
-kernel_fn.add_fn_attr("denormal-fp-math-f32", "preserve-sign" if allow_flush_denorm else "ieee")
-llvm.optimize_module(llvm_mod, llvm.OPTIMIZE_O3, arch, '', [], enable_fp_fusion, ...)     # 注意：这里传了 arch → 有 TargetMachine（NVIDIA 路径没有，见《LLVM》§三.3）
+### 1. 阶段表：前三级同名，后两级换掉
+
+`compile()` 按后端给的阶段表逐级调用，[《编译流程、缓存与运行时》](/triton-compiler-compile-pipeline-cache-and-runtime.html)讲过这个循环。两张表是：
+
+| 级 | NVIDIA | AMD | AMD 这一级做什么 |
+|---|---|---|---|
+| 1 | `ttir` | `ttir` | 与硬件关系不大的化简 |
+| 2 | `ttgir` | `ttgir` | 选 layout、流水、访存改写 |
+| 3 | `llir` | `llir` | 变成 LLVM IR，再做 O3 优化 |
+| 4 | `ptx` | `amdgcn` | LLVM 后端直接生成机器指令的汇编 |
+| 5 | `cubin` | `hsaco` | 汇编成目标文件，链接成 ELF |
+
+Table: 两个后端的五级产物
+
+第 4 级的性质不同：PTX 是虚拟指令集，寄存器数量不限；`amdgcn` 已经是真实指令、真实寄存器。
+
+### 2. `make_ttir`：几乎一样
+
+两边都是 inliner、canonicalizer、combine、reorder_broadcast、cse、symbol_dce、loop_unroll 这一套。差别只有几处小的：gfx942 会多跑一遍 `triton_licm`（把循环里不变的计算移到外面），`sm_80` 不跑。所以两边的 TTIR 基本相同。
+
+### 3. `make_ttgir`：骨架相同，和硬件打交道的换掉
+
+| 做什么 | 共用的 pass | AMD 自己写的 pass |
+|---|---|---|
+| 给张量定 layout | `convert_to_ttgpuir`<br/>`coalesce` | — |
+| 选矩阵乘指令 | `f32_dot_tc` | `accelerate_matmul`：选 MFMA 的形状，给累加器定 `#amd_mfma`；用户可以用 `matrix_instr_nonkdim` 指定 16 或 32 |
+| 消掉多余的转换 | `remove_layout_conversions`<br/>`optimize_thread_locality`<br/>`reduce_data_duplication` | `optimize_epilogue`：C 不转换，直接写回<br/>`optimize_dot_operands`<br/>`hoist_layout_conversions`<br/>`sink_layout_conversions` |
+| 流水 | `fuse_nested_loops`<br/>`triton_licm` | `schedule_loops`<br/>`pipeline`<br/>`move_up_prologue_loads`<br/>`block_pingpong` |
+| B 的次序 | — | `in_thread_transpose` |
+| 访存指令 | — | `canonicalize_pointers`<br/>`convert_to_buffer_ops`<br/>`optimize_buffer_op_ptr`<br/>`coalesce_async_copy`（开了 async copy 才有） |
+| 收尾 | `canonicalizer`、`cse`、`symbol_dce` | `fold_true_cmpi`<br/>`prepare_if_combining` |
+
+Table: AMD 后端 make_ttgir 的 pass，按用途分组
+
+同名的事两边各写一份的，主要是第二行和第四行：选哪条矩阵乘指令、怎样把取数提前，都要知道硬件的细节。
+
+### 4. 共用的边界：能不能只问 layout
+
+`coalesce`、`remove_layout_conversions` 这些 pass 能共用，是因为它们从不问「这是哪家的硬件」，只问 layout 几个问题：每个线程拿哪些元素，这个张量能不能换成那个 layout。`#amd_mfma` 实现了同一组接口，又能写成 Linear Layout，这些 pass 就能直接用。这组接口叫 `DistributedEncodingTrait`，[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)讲过。
+
+所以接一种新硬件，最低限度是：一种描述矩阵乘操作数的 layout，一个选指令的 pass，一套到 LLVM 的下降，一张阶段表。流水和访存的 pass 是为了性能，可以后补。
+
+> [!NOTE] convert_to_buffer_ops：换一种显存读指令
+> AMD 有两种读显存的指令。`global_load` 用 64 位地址；`buffer_load` 用一个 128 位的描述符加 32 位偏移，描述符里带着缓冲区的大小，越界由硬件检查，`tt.load` 的 mask 就不必编成分支。
+>
+> 能不能换，要看偏移是否放得进 32 位。从 PyTorch 调用时，不超过 2 GB 的 tensor 会带上 `tt.pointer_range = 32` 这个属性，告诉编译器可以换。本文的例子直接调 `triton.compile`，没有带它，所以汇编里是 `global_load_dwordx4`。
+
+> [!NOTE] Hopper、Blackwell 的那些 pass，AMD 有没有对应
+> TMA、TMEM、warp specialization 的 NVIDIA 版本不会出现在上表里。功能相近的有：gfx950 起可以从显存直接写 LDS（本文称 async copy，对应 `cp.async`；开关是 `TRITON_HIP_USE_ASYNC_COPY`，gfx950 默认开）；gfx1250 有 TDM，和 TMA 一样按张量描述符搬数据。`warp_pipeline`、`allocate_warp_groups` 只在 Gluon 的路径 `gluon_to_ttgir` 里用。浮点检查工具 `fp_sanitizer` 两家都有，设了 `instrumentation_mode = "fpsan"` 才加进来。
+
+## 四、B 操作数的路
+
+### 1. MFMA 要按 k 连续，B 在显存里按 n 连续
+
+每个 lane 要给 MFMA 4 个 bf16，k 连续、n 相同。对照 A 和 B 在显存里的次序：
+
+| | shape | k 是哪一维 | 显存里连续的是哪一维 | 一次宽 load 拿到 |
+|---|---|---|---|---|
+| A | `[128, 32]`，即 `[m, k]` | 第 1 维 | 第 1 维，就是 k | 8 个连续的 k |
+| B | `[32, 128]`，即 `[k, n]` | 第 0 维 | 第 1 维，是 n | 8 个连续的 n |
+
+Table: A、B 在显存里的连续方向与 MFMA 需要的方向
+
+A 天然合适：读上来就是连续的 k，原样写进 LDS，再读回来就能用。
+
+B 的方向反了。LDS 里只能选一种次序，选哪种都有一头吃亏：
+
+- LDS 里也按 n 连续：写的时候宽，读的时候 4 个 k 在 4 行里，要读 4 次、每次 2 字节；
+- LDS 里按 k 连续：读的时候宽，但寄存器里相邻的两个元素 n 不同，写的时候要拆成 16 次、每次 2 字节。
+
+NVIDIA 的 `ldmatrix` 读的时候能顺便转置，没有这个问题。AMD 的 LDS 指令不能，要软件来做。
+
+### 2. 线程内转置：在寄存器里两个两个配对
+
+办法是选第二种，再把写的那一头补上。lane 0 手上有 2 行 × 8 列，**同一列的上下两个都在自己手里**，不用和别的 lane 交换，在寄存器里换个次序即可：
+
+![lane 0 的 16 个 B 元素，转置前后](/img/in-post/triton-compiler-amd-backend-one-matmul-on-gfx942-in-thread-transpose.svg)
+
+转置之后，相邻两个 16 位是同一列的第 0、1 行，合成一个 32 位值，可以一起写。对应的 IR 是：
+
+```mlir title="B 在 prologue 里的三步（省略属性与位置）"
+%acc_39 = tt.load %b_ptrs_37, %acc_38 : tensor<32x128x!tt.ptr<bf16>, #blocked1>
+%acc_46 = amdg.in_thread_transpose %acc_39 : tensor<32x128xbf16, #blocked1> -> tensor<32x128xbf16, #linear>
+ttg.local_store %acc_46, %acc_45 : tensor<32x128xbf16, #linear> -> !ttg.memdesc<32x128xbf16, #shared1, #smem, mutable>
 ```
 
-```llvm title="AMDGPU 的 LLVM 函数签名"
-define amdgpu_kernel void @matmul_kernel(ptr addrspace(1) inreg readonly captures(none) %0, ...)
-attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-agpr-alloc"="0" ... }
+`#linear` 就是转置后的次序。它的 `register` 第一项是 `[1, 0]`：寄存器编号加 1，行号加 1。`#blocked1` 里寄存器编号加 1 是列号加 1。除此之外，每个 lane 持有的元素没有变。
+
+编成汇编，一对元素要一条 `v_perm_b32`，从两个寄存器里各挑两个字节拼起来：
+
+```text title="第 0、1 对：拼好，一条指令写进 LDS"
+	s_mov_b32 s22, 0x5040100
+	s_mov_b32 s23, 0x7060302
+	v_perm_b32 v4, v14, v10, s22          ; 两个低 16 位：B[0,0]、B[1,0]
+	v_perm_b32 v5, v14, v10, s23          ; 两个高 16 位：B[0,1]、B[1,1]
+	v_add_u32_e32 v67, 0x2000, v80
+	ds_write2_b32 v67, v4, v5 offset1:16  ; 两个 32 位值，相隔 16 × 4 = 64 字节
 ```
 
-`amdgpu_kernel` 调用约定、`inreg`（标量参数进 SGPR）、`amdgpu-flat-work-group-size = 1,256`（4 wave × 64）、`amdgpu-waves-per-eu`（[《LLVM》](/llvm-the-shared-backend-and-nvptx.html) §七.5 的 `maxnreg` 在 AMD 上的对应：告诉编译器每个执行单元要驻留几个 wave，它据此限制 VGPR 数）。然后 `make_amdgcn` 调 LLVM 后端直出 ISA 汇编文本：
+8 对共 8 条 `v_perm_b32`、4 条 `ds_write2_b32`。
 
-```text title="make_amdgcn 直出的 ISA 汇编"
-	v_mfma_f32_32x32x8_bf16 v[18:33], v[128:129], v[98:99], v[18:33]      ; 48 条
-	s_waitcnt lgkmcnt(0)                                                   ; 24 条
-	global_load_dwordx4 ...                                                ; 12 条
-	ds_read_b64 ...                                                        ; 22 条
+#### 2.1 这个 pass 什么时候生效
+
+`InThreadTranspose.cpp` 从每个「读 LDS 给 `tt.dot` 用」的 `local_load` 往回找，直到显存 load。条件是：
+
+- load 的连续方向不是 k。A 的 load 沿 k 连续，在这里就退出了；
+- 一个 lane 沿 k 至少能拿到 2 个元素，否则没东西可以配对。
+
+第二条代入 B：k 方向 32 行，由 4 个 lane × 4 个 wave 分，每个 lane 32 ÷ (4 × 4) = 2 行。pass 想要的是 64 位 ÷ 16 位 = 4 行，这样一次能写 8 字节；只有 2 行可拿，就取 2。
+
+所以 `#blocked1` 的 `sizePerThread` 是 `[2, 8]`。原来写作 `[1, 8]`，这 2 行也是同一个 lane 的，只是当作两块重复。load 指令没有变多，仍是每 lane 两条 `global_load_dwordx4`。
+
+### 3. `#amd_rotating_shared`：各列从不同位置开始
+
+B 在 LDS 里按 k 连续，`order = [0, 1]`：每列 32 个元素挨着放，一列接一列。直接这样放，相邻的 lane 读相邻的列，起始位置都差 64 字节的整数倍，容易落到同一个 bank 上。LDS 和 shared memory 一样分成许多 bank，同一拍里一个 bank 只能响应一个请求，撞上就要排队，[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)讲过这叫 bank conflict。
+
+解决办法也是异或：每 4 个元素为一组，第几组要和一个由列号算出的数异或。
+
+- `phase = (n ÷ 2) mod 8`：每两列换一个数，和 `#swizzled_shared` 相同；
+- `blockNo = (n ÷ 16) mod 8`：每 16 列再换一次，这是 rotating 多出来的；
+- 组号 = `(k ÷ 4) ⊕ phase ⊕ blockNo`；
+- 偏移 = `n × 32 + 组号 × 4 + k mod 4`，以元素计。
+
+代入前 4 列，每列画出前 8 个位置：
+
+![B 的第 0 到 3 列在 LDS 里的位置](/img/in-post/triton-compiler-amd-backend-one-matmul-on-gfx942-lds-offsets.svg)
+
+`B[0, 2]` 的 phase 是 1，组号 0 ⊕ 1 = 1，偏移 2 × 32 + 4 = 68。汇编里能对上：第 2 列的写地址是第 0 列的地址异或 `0x88`，即 136 字节，正好 68 个 bf16。
+
+「rotating」指的是每 16 列起始的 phase 轮换一次：第一个 16 列从 0 开始，下一个从 1 开始。多换这一层，是因为 B 写和读的次序不同。看写的时候：lane 0 到 15 同时写第 0、8、16、……、120 列，各隔 8 列。
+
+- 没有 `blockNo`：phase 只有 0 和 4 两种，16 个 lane 挤在两种位置上；
+- 有 `blockNo`：组号从 0 到 7 各出现两次，错开了。
+
+> [!NOTE] 「rotating」不是缓冲区轮流使用
+> 名字容易让人想到流水线里几个缓冲轮着用。那是另一件事，由 `memdesc` 最前面的一维表示。rotating 只管一个缓冲**内部**各列怎样错开。
+
+### 4. 读回来，直接喂给 MFMA
+
+`local_load` 的结果类型是 `#ttg.dot_op<{opIdx = 1, parent = #mma, kWidth = 4}>`，`kWidth = 4` 就是「每个 lane 沿 k 连续拿 4 个」。图的最下面一行是 lane 0 读回的第一份：`B[0..3, 0]`，偏移 0 到 3，一条 `ds_read_b64`。
+
+其中两个是 lane 0 自己写的，另两个是 lane 16 写的。写的时候一个 lane 只有 2 行，读的时候要 4 行，跨 lane 的这一步由 LDS 完成。
+
+把整条路连起来，和 A 对比：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：A 和 B 从显存到 MFMA 的路
+flowchart LR
+    subgraph PA["A：读上来就沿 k 连续"]
+        direction TB
+        A1["<b>tt.load</b><br/>• #blocked<br/>• 每 lane 8 个连续的 k"]
+        A2["<b>LDS</b><br/>• #swizzled_shared<br/>• 按 k 连续"]
+        A3["<b>MFMA 操作数</b><br/>• 每 lane 4 个连续的 k"]
+        A1 -->|"local_store"| A2 -->|"local_load"| A3
+    end
+    subgraph PB["B：读上来沿 n 连续，要多一步"]
+        direction TB
+        B1["<b>tt.load</b><br/>• #blocked1<br/>• 每 lane 2 行 × 8 列"]
+        B2["<b>in_thread_transpose</b><br/>• #linear<br/>• 同列的两行配成一对"]
+        B3["<b>LDS</b><br/>• #amd_rotating_shared<br/>• 按 k 连续"]
+        B4["<b>MFMA 操作数</b><br/>• 每 lane 4 个连续的 k"]
+        B1 --> B2 -->|"local_store"| B3 -->|"local_load"| B4
+    end
+    classDef hot fill:#ffe0b2,stroke:#ef6c00,color:#222;
+    class B2,B3 hot;
+```
+
+## 五、AMD 的流水器
+
+### 1. 两级流水，一个缓冲
+
+流水的目的和 NVIDIA 相同：从显存取数很慢，趁算这一轮时把下一轮取来。[《软件流水》](/triton-compiler-software-pipelining.html)讲过，这要把循环体分成几级，隔着级的数据要放进缓冲。
+
+AMD 的流水器把一轮里的事分成两组：
+
+- **第一级**：从显存 load，写进 LDS；
+- **最后一级**：从 LDS 读出，做矩阵乘。
+
+默认 `num_stages = 2`，两组正好是相邻的两级。变换之后，循环体里 A 和 B 各做这些事（按 IR 的次序简化）：
+
+```mlir title="gfx942 上变换之后的循环体（只留主要的 op）"
+scf.for ... {
+  %a  = ttg.local_load %bufA          // 读走本轮的 A
+  %a1 = tt.load ...                   // 取下一轮的 A，进寄存器
+  %b  = ttg.local_load %bufB          // 读走本轮的 B
+  %b1 = tt.load ...                   // 取下一轮的 B，进寄存器
+  %c  = tt.dot %a, %b, %acc           // 算本轮
+  ttg.local_store %a1, %bufA          // 下一轮的 A 写进同一个缓冲
+  %t  = amdg.in_thread_transpose %b1
+  ttg.local_store %t, %bufB           // 下一轮的 B 也是
+}
+```
+
+缓冲的声明是 `memdesc<1x128x32xbf16>` 和 `memdesc<1x32x128xbf16>`，最前面的 1 表示只有一份。
+
+![两级流水，一个缓冲](/img/in-post/triton-compiler-amd-backend-one-matmul-on-gfx942-one-buffer.svg)
+
+一份够用，靠的是次序：**本轮的数据先被读进寄存器，下一轮的才写进来**。取显存的结果先落在寄存器里，不会碰到 LDS，什么时候写由程序决定。流水器保证 `local_load` 排在 `local_store` 前面。
+
+4 个 wave 共用这份 LDS，步调却不一定相同，所以汇编里写之前有一次 `s_barrier`，等所有 wave 都读完；下一次读之前再有一次，等所有 wave 都写完。
+
+NVIDIA 的 `cp.async` 做不到这一点：数据由硬件直接写进 shared memory，发出之后随时可能落地，目标位置在这期间不能有人用，只好给它另一份缓冲。
+
+### 2. `num_stages` 与 LDS 的大小
+
+缓冲数由两组相隔几级决定：`max(1, 最后一级 − 写 LDS 的那一级)`。级号从 0 数，写 LDS 在第 0 级。如果从显存直接写 LDS（async copy），理由同 `cp.async`，再加一份。A、B 每份各 8 KB：
+
+| `num_stages` | async copy | 缓冲数 | LDS |
+|---|---|---|---|
+| 2，默认 | 关，gfx942 的默认 | max(1, 1 − 0) = 1 | 16 KB |
+| 3 | 关 | 2 − 0 = 2 | 32 KB |
+| 2 | 开，gfx950 的默认 | 1 + 1 = 2 | 32 KB |
+| 3 | 开 | 2 + 1 = 3 | 48 KB |
+
+Table: 级数与缓冲数，按源码推出
+
+第一行和编译结果一致：`ttg.shared = 16384`。
+
+默认取 2 的原因，源码没有写。能确定的是代价：不开 async copy 时，每多一级多 16 KB LDS；换来的是显存读多一轮的时间回来。
+
+### 3. block pingpong：让两个 wave 错开
+
+流水只解决「一个 wave 等显存」。还有一种浪费：同一个 SIMD（执行单元）上同时驻留着几个 wave，矩阵乘部件和访存部件各只能服务一个，几个 wave 若步调一致，就会一起抢同一种部件，另一种闲着。
+
+`num_warps = 4` 时，一个 workgroup 的 4 个 wave 分在 4 个 SIMD 上，每个 SIMD 上的两个 wave 来自**两个不同的 workgroup**。理想的情况是一个在算时，另一个在访存：
+
+![两个 wave 错开，轮流访存和计算](/img/in-post/triton-compiler-amd-backend-one-matmul-on-gfx942-pingpong.svg)
+
+`block_pingpong` 这个 pass 做两件事来促成它：
+
+1. **把指令归成两簇**：访存一簇，矩阵乘一簇，中间放 `rocdl.sched.barrier`，不让 LLVM 后面的调度把两簇重新搅在一起。
+2. **设优先级**：进入 16 条 MFMA 之前 `s_setprio 1`，做完 `s_setprio 0`。优先级高的 wave 先发指令，矩阵乘能一口气做完，不被另一个 wave 插进来打断；另一个 wave 这时去访存。访存簇里最先发的几条 load 也短暂提高一次优先级。
+
+上一节的循环体里，`local_load` 与 `tt.load` 交错着排，也是这个 pass 排的，为的是少等。
+
+两个 wave 来自不同的 workgroup，没有共享数据，彼此不需要同步，所以不用额外的 barrier。`num_warps = 8` 时，一个 SIMD 上的两个 wave 属于同一个 workgroup，要用 `amdg.cond_barrier` 让一半的 wave 先走一步，再在循环里保持错开。
+
+> [!NOTE] 什么时候会用上
+> - gfx942 默认开。gfx950 要同时开 async copy。
+> - 循环必须已经被流水器处理过，`num_stages` 要大于 1；源码注释把「正好 2 级」写成前提，`num_warps = 8` 的几种方案会检查它。
+> - `num_warps = 4` 时，一轮的工作量 `M × N × K × 位宽` 要在 262144 到 16777216 之间。本例是 128 × 128 × 32 × 16 = 8388608，满足。太小时矩阵乘占不满，错开没有收益；太大时寄存器放不下整块的操作数。
+>
+> pingpong 不缩短取显存的时间，那部分仍靠流水。两者是配合关系。
+
+## 六、从 LLVM IR 到 hsaco
+
+### 1. `make_llir`：给 kernel 写上属性
+
+`make_llir` 把 TTGIR 降到 LLVM IR，然后给 kernel 函数加一组属性，LLVM 的 AMDGPU 后端要靠它们做决定：
+
+```python title="third_party/amd/backend/compiler.py：make_llir 给 kernel 加的属性"
+        llvm.attach_datalayout(llvm_mod, amd.TARGET_TRIPLE, options.arch, target_features)
+        ...
+        kernel_fn.set_calling_conv(amd.CALLING_CONV_AMDGPU_KERNEL)
+        ...
+        kernel_fn.add_fn_attr("amdgpu-flat-work-group-size", f"1,{total_warps_num*options.warp_size}")
+        ...
+        if options.waves_per_eu != 0:
+            kernel_fn.add_fn_attr("amdgpu-waves-per-eu", f"{options.waves_per_eu},{options.waves_per_eu}")
+        ...
+        denormal_mode = "preserve-sign" if options.allow_flush_denorm else "ieee"
+        kernel_fn.add_fn_attr("denormal-fp-math-f32", denormal_mode)
+        ...
+            amd.set_all_fn_arg_inreg(kernel_fn)
+        ...
+        llvm.optimize_module(llvm_mod, llvm.OPTIMIZE_O3, options.arch, '', [], options.enable_fp_fusion,
+                             disable_vector_combine=True)
+```
+
+- **`amdgpu-flat-work-group-size`**：本例是 `1,256`，4 个 wave × 64 个 lane。
+- **`amdgpu-waves-per-eu`**：要求每个 SIMD 至少能驻留几个 wave。驻留越多，每个 wave 分到的 VGPR 越少，所以它等于给寄存器设上限，作用类似 NVIDIA 的 `maxnreg`。默认不设。
+- **`inreg`**：kernel 参数由固件提前放进 SGPR，kernel 主体不用再从内存读。
+- **O3 带着架构名**：优化时知道目标是 gfx942。NVIDIA 那条路没有传，[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)讲过这一点。
+
+`exp`、`sin` 这类数学函数来自 AMD 的设备库 `ocml`、`ockl`，用到时在 O3 之前链接进来，作用相当于 NVIDIA 的 libdevice。
+
+得到的函数签名：
+
+```llvm title="matmul.llir 的函数签名（省略后面的参数与属性）"
+define amdgpu_kernel void @matmul(ptr addrspace(1) inreg readonly captures(none) %0, ptr addrspace(1) inreg readonly captures(none) %1, ...
+attributes #0 = { ... "amdgpu-flat-work-group-size"="1,256" ... "denormal-fp-math-f32"="ieee" ... }
+```
+
+### 2. `make_amdgcn`：编译完就知道用了多少寄存器
+
+这一级调用 LLVM 的 AMDGPU 后端，指令选择、调度、插 `s_waitcnt`、寄存器分配全在里面做完，输出汇编文本。主要指令的条数：
+
+| 指令 | 条数 | 做什么 |
+|---|---|---|
+| `v_mfma_f32_32x32x8_bf16` | 48 | 矩阵乘 |
+| `global_load_dwordx4` | 12 | 显存读，每条 16 字节 |
+| `ds_write2_b32`、`ds_write2st64_b64` | 12、6 | 写 LDS，前者写 B，后者写 A |
+| `ds_read_b64`、`ds_read2st64_b64` | 22、13 | 读 LDS |
+| `global_store_dwordx2` | 16 | 写回 C |
+| `s_waitcnt` | 24 | 等 load 完成 |
+| `s_barrier` | 5 | workgroup 内同步 |
+
+Table: matmul.amdgcn 的指令统计
+
+文件末尾的注释里有寄存器分配的结果：
+
+```text title="matmul.amdgcn 末尾的统计（节选）"
 ; codeLenInByte = 5708
 ; NumVgprs: 144
-; NumAgprs: 0
-; TotalNumVgprs: 144
 ; ScratchSize: 0
-; LDSByteSize: 0 bytes/workgroup (compile time only)
 ; Occupancy: 3
 ```
 
-**[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)核心问题的 AMD 版答案在编译器输出里直接写着**：144 个 VGPR、0 字节 spill（`ScratchSize`）、每 SIMD 驻留 3 个 wave（`Occupancy`）——不需要等加载，`make_amdgcn` 之后读 `k.asm["amdgcn"]` 的注释就知道（Triton 的 AMD 运行时为了接口一致仍在加载时用 `hipFuncGetAttribute` 查 `n_regs` / `n_spills`，但汇编文本里的数字在没有 GPU 的机器上就能拿到）。`make_hsaco` 用 `amd.assemble_amdgcn`（LLVM MC 层）把汇编变成目标文件、`amd.link_hsaco`（进程内 lld）链成 ELF；运行时 `hipModuleLoadData` 加载。没有 `ptxas`，没有闭源二进制，没有版本不同步的胶水；代价是 LLVM 的 AMDGPU 后端要独自承担指令调度、`s_waitcnt` 插入、寄存器分配的全部质量——这些在 NVIDIA 那边由 `ptxas` 多年的调优兜底。
+- **NumVgprs**：每个 lane 用 144 个 VGPR。大头能数出来：累加器 64 个，本轮的 A、B 操作数各 16 个，正在取的下一轮 A、B 共 16 个，合计 112 个；其余是地址和中间值。
+- **ScratchSize**：0，没有寄存器溢出到显存。
+- **Occupancy**：每个 SIMD 最多驻留几个 wave。每个 lane 可用的 VGPR 共 512 个，512 ÷ 144 向下取整是 3。pingpong 要两个，够用。
 
-`isTransposed = true` 与 `#amd_rotating_shared`、`#linear` 出现在 epilogue：AMD 的 `optimize_epilogue` 让 `[128, 128]` 累加器以转置的 MFMA layout 直接写回（每 lane 持有的 4 个连续元素沿 N 方向），避开 NVIDIA 路径那次 `#mma → #blocked` 的 shared memory 往返——[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html) §五那个"消不掉的转换"在 AMD 上被换成了另一种 layout 选择。
+NVIDIA 那边，PTX 里看不到寄存器数，要等 `ptxas` 编完、cubin 加载进驱动才能查，[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)讲过。AMD 在没有 GPU 的机器上，读 `k.asm["amdgcn"]` 就有。Triton 的 AMD 运行时为了接口一致，加载之后仍会用 `hipFuncGetAttribute` 再查一次，填进 `n_regs` 和 `n_spills`。
 
-## 八、本文小结
+### 3. `make_hsaco`：汇编、链接，都在进程内
 
-1. `compile()` 是后端无关的循环：`add_stages` 给阶段表，从源扩展名对应的阶段起逐级调用，`metadata` 字典跨阶段累积，产物写入缓存组，组文件最后写入保证原子；源可以是 IR 文件，从该阶段之后继续。
-2. 缓存 key 五成分：`triton_key`（Python 编译器代码 + `libtriton.so` 哈希，或 `TRITON_VERSION`）、`src.hash`（源码 + 依赖函数 + 全局 constexpr + 签名 + constexpr 实参 + 特化属性）、`backend.hash`（`ptxas` 版本 + 架构 / `hip:arch`）、`options.hash`（全部编译选项）、登记名单上的环境变量。`BLOCK_SIZE`、stride 特化、架构分别落在第二、二、三成分，目录数是乘积。
-3. 改 C++ pass 不重新构建（或构建没装进实际 import 的那份 Triton）→ `libtriton.so` 不变 → 命中旧缓存；重建后 `triton_key` 变化全部重编。失效手段：删缓存目录、`TRITON_ALWAYS_COMPILE`、改一个登记的环境变量。
-4. 元数据 34 字段：选项、`make_ttgir` 的 `shared` / `tmem_size` / `tensordesc_meta`、`make_llir` 的 scratch 大小、`make_ptx` 的 `name`；`n_regs` / `n_spills` 加载时从驱动查。
-5. `TRITON_KERNEL_DUMP` 按 `src.hash` 存每级产物（含 SASS），`TRITON_KERNEL_OVERRIDE` 用目录里的同名文件替换某级产物，`ir_override` 按 autotune 配置指定；`triton.compile("x.ttgir")` 从中段编译。
-6. 加载惰性：`cuModuleLoadData`、`cuFuncGetAttribute`、> 48 KB shared memory opt-in。launcher 是所有 kernel 共用的预编译 C 函数，`CudaLauncher` 按签名给它一张参数提取表：解包、`data_ptr`、`params[]`、`cuLaunchKernelEx`（block = `32 × num_warps`、grid.x × `num_ctas`、集群 / PDL / cooperative 属性），constexpr 与特化为 1 的参数不传，scratch 追加。
-7. AMD：`ttir → ttgir → llir → amdgcn → hsaco`，layout 通用 pass 全部共用，`accelerate_matmul` 产 `#amd_mfma`，自己的流水器与 `block_pingpong`、`buffer_ops`、`in_thread_transpose`、`optimize_epilogue`；`make_llir` 的 `-O3` 带 TargetMachine；LLVM 直出 ISA（`NumVgprs` / `ScratchSize` / `Occupancy` 编译时可见）、进程内 lld 链接，无第二个编译器。gfx942 实测：wave 64、MFMA 32×32×8、144 VGPR、0 spill、24 条 `s_waitcnt`。
+最后一级分两步：
 
-Triton 走完了。《TVM》换一条路：TVM。它的出发点与 Triton 相反——不是"用户定 tile、编译器定 layout"，而是 Halide 血统的"算法与调度分离"：用户（或搜索器）用调度原语显式写出完整的循环嵌套、每一层的存储位置、线程绑定；编译器负责把调度**忠实地**变成代码。看 TE 与 TensorIR 的调度原语、`sch.split / reorder / bind / cache_read / tensorize` 怎样一步步把一个 GEMM 变成 Tensor Core kernel，MetaSchedule 怎样在这个空间里搜索，Relax 图层与 MLC-LLM；然后把 Triton、TVM、XLA / StableHLO、IREE、Inductor、CUTLASS / CuTe 放进同一张设计空间表：谁决定什么、搜索空间多大、编译器可能做错的风险放在哪里。
+1. `amd.assemble_amdgcn`：用 LLVM 自带的汇编器把文本变成目标文件；
+2. `amd.link_hsaco`：用编进 Triton 的 lld 链接成 `hsaco`，它是一个 ELF 共享对象，运行时由 `hipModuleLoadData` 加载。
 
-## 九、自测
+两步都不启动外部程序，所以不装 ROCm 也能编到底。
 
-1. 一个 kernel 有参数 `(x_ptr, y_ptr, n, scale: float, BLOCK: tl.constexpr)`。用户以 `n = 1000`、`1024`、`1`，`scale = 0.5`、`1.0`，`BLOCK = 256`、`512` 的所有组合调用 12 次。产生几个缓存目录？
+**没有第二个编译器，好处和代价是同一件事的两面**：
+
+- 好处：全程开源，寄存器分配和调度都看得到、改得了；不会遇到 LLVM 生成的 PTX 版本太新、`ptxas` 不认的问题。
+- 代价：指令调度、`s_waitcnt` 插入、寄存器分配的质量全由 LLVM 的 AMDGPU 后端承担。NVIDIA 那边这些由 `ptxas` 负责。
+
+### 4. 写回 C：不经过 LDS
+
+`sm_80` 上，累加器的 layout 不适合直接写显存，要先转成 `#blocked`，这次转换要经过 shared memory，[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)讲过它为什么消不掉。
+
+gfx942 的 IR 里，`tt.store` 的数据、指针、mask 全是 `#mma`，没有这次转换：
+
+```mlir title="C 直接按累加器的 layout 写回"
+tt.store %out_61, %0, %7 : tensor<128x128x!tt.ptr<bf16>, #mma>
+```
+
+两个原因凑在一起：
+
+- **累加器本来就适合写**。`isTransposed = true` 表示把两个输入对调着乘，每个 lane 拿到的 4 个连续结果沿 n 方向，和 C 在显存里的连续方向一致。4 个 bf16 是 8 字节，正好一条 `global_store_dwordx2`。每个 lane 64 个元素，64 ÷ 4 = 16 条，和统计表一致。
+- **`optimize_epilogue` 把转换绕过去**。它发现 store 前面有一次从 `#amd_mfma` 出发的转换，就让指针和 mask 也用 `#amd_mfma` 算，数据不动。
+
+省下的是一次 LDS 往返，代价是每条 store 只有 8 字节。
+
+## 七、本文小结
+
+1. gfx942 的 wave 是 64 个 lane，矩阵乘用 MFMA。一条 `32x32x8` 的 MFMA，每个 lane 出 4 个沿 k 连续的 bf16，拿 16 个 f32 的结果。每轮每个 wave 16 条，剥出的首轮、循环体、收尾各一份，共 48 条。
+2. 只向 layout 提问的 pass 两家共用；选矩阵乘指令、流水、访存改写各写一套。
+3. B 在显存里沿 n 连续，MFMA 要沿 k 连续。每个 lane 手上有同一列的两行，先在寄存器里配对，再按 k 连续写进 LDS。A 本来就沿 k 连续，不用转置。
+4. `#amd_rotating_shared` 用列号算出的数做异或，让各列错开，减少写和读两边的 bank conflict。它和缓冲区轮换无关。
+5. 默认两级流水只要一个缓冲：取来的数据先停在寄存器里，等本轮的被读走再写进 LDS。
+6. block pingpong 把访存和矩阵乘各归一簇，用优先级让同一个 SIMD 上的两个 wave 错开。
+7. LLVM 直接生成机器指令，寄存器数、溢出、驻留的 wave 数在编译完就能看到；没有 `ptxas`，也就由 LLVM 独自负责代码质量。
+
+## 八、自测
+
+1. 把本例的 `num_warps` 从 4 改成 8，B 的 load layout 还是每个 lane 2 行吗？线程内转置还会发生吗？假设 `threadsPerWarp` 仍是 `[4, 16]`，`warpsPerCTA` 变成 `[8, 1]`。
 
    <details markdown="1"><summary>答案</summary>
-   `n` 三个值落在三类特化：1000 不是 16 的倍数（无属性）、1024 是（`tt.divisibility = 16`）、1 被提升为 constexpr（`equal_to_1`）→ 3 种。`scale` 是 float，不参与整数特化，只有 dtype（`fp32`）进签名 → 1 种。`BLOCK` 2 个值 → 2 种。指针参数按对齐假设一致。共 3 × 2 = **6 个目录**（12 次调用中每两次共享一个）。`JITFunction.device_caches` 里也是 6 个条目。
+   每个 lane 沿 k 能拿到 32 ÷ (4 × 8) = 1 行。少于 2 行，没有同列的元素可以配对，`matchInThreadTransposePattern` 直接返回失败，B 不做线程内转置，仍用原来的 layout。
+
+   K 改成 64 就又有 64 ÷ 32 = 2 行，转置恢复。
    </details>
 
-2. 团队把 `~/.triton/cache` 打包分发到训练集群以省编译时间。哪些情况下目标机器会命中、哪些会失效？
+2. 按 `#amd_rotating_shared<{vec = 4, perPhase = 2, maxPhase = 8, order = [0, 1]}>`，算 `B[5, 18]` 在 LDS 里的元素偏移。只用 `#swizzled_shared` 的规则（没有 `blockNo`）时又是多少？
 
    <details markdown="1"><summary>答案</summary>
-   命中要求 key 五成分全同：同一 Triton 安装（`triton_key` 哈希的 Python 文件与 `libtriton.so` 字节相同——同版本 wheel 即可）、同源码、同架构与**同 `ptxas` 版本**（`backend.hash`）、同选项、同一组登记环境变量的取值。失效：目标机 GPU 架构不同（A100 vs H100）；wheel 版本不同；任何一台机器设了 `MLIR_ENABLE_DUMP` 之类登记变量；`extern_libs` 路径不同（`options.hash` 含路径与内容哈希——打包的 wheel 里 libdevice 路径含安装前缀，前缀不同就失效）。另外组文件里 `child_paths` 是**绝对路径**，换目录必须同路径部署或用 `TRITON_CACHE_DIR` 指到相同位置。更稳妥的做法是实现 `TRITON_REMOTE_CACHE_BACKEND` 让所有机器共享一个远端缓存。
+   - `phase = (18 ÷ 2) mod 8 = 9 mod 8 = 1`；
+   - `blockNo = (18 ÷ 16) mod 8 = 1`；
+   - `k ÷ 4 = 1`，组号 = 1 ⊕ 1 ⊕ 1 = 1；
+   - 偏移 = 18 × 32 + 1 × 4 + 5 mod 4 = 576 + 4 + 1 = **581**。
+
+   没有 `blockNo` 时，组号 = 1 ⊕ 1 = 0，偏移 = 576 + 0 + 1 = **577**。
    </details>
 
-3. 为什么 `constexpr` 参数不出现在 launcher 的 `params[]` 里，而 `tt.divisibility = 16` 的参数出现？如果把一个整数参数标成 `do_not_specialize`，对缓存目录数和 launcher 有什么影响？
+3. AMD 路径在 `make_amdgcn` 之后就知道 `NumVgprs` 与 `ScratchSize`，NVIDIA 要到加载后。这个差别对 autotune 有什么实际影响？
 
    <details markdown="1"><summary>答案</summary>
-   `constexpr` 在前端就折叠进 IR（[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)），生成的 kernel 签名里没有它，所以 cubin 不接受这个参数；`tt.divisibility` 只是挂在参数上的**假设**属性，参数本身仍是运行时值、仍在签名里，必须传。`do_not_specialize`：该参数不再按 16 的倍数 / 等于 1 分类，所有取值共享一种特化 → 目录数除以 3（若之前三类都出现过）；launcher 中该参数总是传（即使值为 1 也不再提升为 constexpr）；代价是 AxisInfo 对它的 divisibility 只能取 1，相关的 load 向量化变差。
+   autotune 要在很多组配置里挑，寄存器溢出的配置通常不值得跑。
+
+   - **AMD**：编译完解析 `k.asm["amdgcn"]` 里的 `; ScratchSize`、`; NumVgprs`、`; Occupancy`，就能淘汰这些配置。不用加载，不用 GPU，可以在 CPU 机器上批量做。
+   - **NVIDIA**：PTX 里没有寄存器数，要把 cubin 加载进驱动查 `n_regs`、`n_spills`，需要 GPU 在场；或者看 `ptxas -v` 的日志（设 `TRITON_DUMP_PTXAS_LOG`）。
+
+   另外，AMD 的数字对应最终的机器码，因为后面只剩汇编和链接，不会再改指令。
    </details>
 
-4. AMD 路径的 `make_amdgcn` 之后就知道 `NumVgprs` 与 `ScratchSize`，NVIDIA 要到加载后。这个差别对 autotune 有什么实际影响？
+4. 同一个 matmul，`sm_80` 上 `num_stages = 3` 用 32 KB shared memory，gfx942 上 `num_stages = 2` 用 16 KB LDS。把 gfx942 也设成 3，LDS 是多少？block pingpong 还会生效吗？
 
    <details markdown="1"><summary>答案</summary>
-   autotune 的 `prune_configs_by` / `early_config_prune` 可以用寄存器与 spill 信息淘汰配置。AMD 上这些信息在编译阶段就有——`k.asm["amdgcn"]` 里的 `; NumVgprs` / `; ScratchSize` / `; Occupancy` 注释与 `.amdhsa_next_free_vgpr` 指令——可以**不加载 kernel** 就剔除会 spill 的配置（Triton 自带的 `prune_configs_by` 目前仍用加载后的 `n_regs` / `n_spills`，但用户的 prune 函数可以直接解析汇编）；NVIDIA 上要 `_init_handles` 加载 cubin 后 `cuFuncGetAttribute` 才知道，需要 GPU 在场且多一次模块加载。此外 AMD 的数字对应最终机器码（LLVM 直出），NVIDIA 的 PTX 层看不到寄存器数（[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)），只有 `ptxas -v` 的日志（`TRITON_DUMP_PTXAS_LOG`）或加载后属性可查。
+   gfx942 不用 async copy，缓冲数是 `max(1, 2 − 0) = 2`，LDS = 2 × (8 + 8) = **32 KB**，和 `sm_80` 相同。
+
+   pingpong 的一簇方案按 `num_stages = 2` 设计：它从 `local_load` 经过 `memdesc_index` 找到对应的 `local_store` 和 load，源码注释把「两级」写成前提。`num_warps = 4` 时代码并不检查级数，所以不能只凭默认值下结论：改成 3 之后要看 IR 里还有没有 `rocdl.s.setprio`、两簇排得对不对，并实测速度。
    </details>
 
-5. 同一个 matmul 在 gfx942 上 `num_stages = 2` 用了 16 KB LDS，`sm_80` 上 `num_stages = 3` 用 32 KB。把 AMD 的 `num_stages` 也设为 3，LDS 会变成多少？为什么 AMD 默认值更低？
+[^q0]: MFMA 要每个 lane 给出 4 个沿 k 连续、n 相同的 bf16。A 是 `[m, k]`，显存里沿 k 连续，读上来就合适。B 是 `[k, n]`，显存里沿 n 连续，寄存器里相邻两个元素 n 不同；直接按 k 连续的次序写 LDS，每次只能写 2 字节。每个 lane 手上正好有同一列的两行，先在寄存器里配成 32 位一对，再写进去，读的时候一条 `ds_read_b64` 就拿到 4 个。NVIDIA 的 `ldmatrix` 能在读的时候转置，所以不需要这一步。详见[第四章](#四b-操作数的路)。
 
-   <details markdown="1"><summary>答案</summary>
-   AMD 流水器的缓冲数同样是 stage 差：`num_stages = 3` → 2 个缓冲 → 2 × (8 + 8) KB = 32 KB（`#amd_rotating_shared` 的环形布局按缓冲数扩展）。默认更低的原因：gfx942 的 global load 进寄存器再 `ds_write`（无 `cp.async` 直入 LDS），多一级流水意味着更多在飞的 load **目标寄存器**（每级 A + B 每 lane 8 + 16 个 bf16 = 12 个 VGPR）而不只是 LDS；VGPR 上限 512 / lane 但占用率随之下降（本例已是 144 个、Occupancy 3）。`block_pingpong` 用两组 wave 交替来掩盖延迟，部分替代了深流水。gfx950 起有 `buffer_load … lds` 直入 LDS，`TRITON_HIP_USE_ASYNC_COPY` 打开后情形接近 NVIDIA。
-   </details>
-
-[^q0]: 缓存目录名是五成分 key（`triton_key`、`src.hash`、`backend.hash`、`options.hash`、登记的环境变量）SHA-256 的 base32。**不同的 `BLOCK_SIZE`**：constexpr 实参进 `src.hash()` 的 `constants`，每个值一个目录。**stride 为 1 与不为 1**：[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)讲的特化——等于 1 的整数被提升为 constexpr（`equal_to_1`），其余按是否 16 的倍数挂 `tt.divisibility`，都进 `src.hash()`，所以 stride = 1、stride 为 16 的倍数、stride 为其他值是三个目录（若三种都出现）。**A100 与 H100**：`backend.hash()` 是 `f'{ptxas_version}-{arch}'`，`arch` 80 与 90 不同，各一个目录（产物也确实不同：`#mma` 版本、`wgmma`）。三种变化相乘：2 × 3 × 2 最多 12 个目录，每个目录一套完整产物（`.source` / `.ttir` / `.ttgir` / `.llir` / `.ptx` / `.cubin` / `.json` 与组文件）。`JITFunction.device_caches` 是它们在进程内的镜像。详见[第三章 §1、§2](#三缓存-key)。
-
-[^q1]: 因为 `triton_key()` 哈希的是版本号、Python 侧编译器代码（`triton/compiler/**`、`triton/backends/**`、`triton/language/**`、`runtime/cache.py`）与 `_C/libtriton.so` **整个二进制**——C++ pass 的改动只有在重新构建、`libtriton.so` 字节变化、且这份 `.so` 正是 Python import 到的那份之后才进 key；只改 `.cpp` 不重建（或装到了另一个 venv），旧缓存命中且改动根本没生效——`python -c "import triton; print(triton.__file__)"` 与 `.so` 的修改时间是第一件要查的事。让它失效：删 `~/.triton/cache`（或换 `TRITON_CACHE_DIR`）；`TRITON_ALWAYS_COMPILE=1` 忽略命中；改变一个在 `GetEnv.h` 的 `CACHE_INVALIDATING_ENV_VARS` 名单上的变量（如 `MLIR_ENABLE_TIMING=1`）——不在名单上的环境变量不进 key，`TRITON_PTXAS_PATH` 就不在（它经 `backend.hash()` 的 `ptxas_version` 间接生效）；或者正确地重新构建让 `libtriton.so` 变化。详见[第三章 §3](#三缓存-key)。
+[^q1]: 下一轮的数据从显存取来，先停在寄存器里，不碰 LDS。循环体里的次序是：先把本轮的 A、B 从 LDS 读进寄存器，算完矩阵乘，经过一次 `s_barrier` 确认 4 个 wave 都读完了，再把下一轮的写进同一份缓冲。如果由硬件直接写进 LDS（gfx950 的 async copy，或 NVIDIA 的 `cp.async`），写入的时刻不受控制，就要多一份缓冲。详见[第五章](#五amd-的流水器)。

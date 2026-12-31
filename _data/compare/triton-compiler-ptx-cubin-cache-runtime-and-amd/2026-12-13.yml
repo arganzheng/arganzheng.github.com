@@ -1,0 +1,72 @@
+# 改前 / 改后 for /versions/triton-compiler-ptx-cubin-cache-runtime-and-amd/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "拆成两篇"
+    what: "原来的一篇分成《编译流程、缓存与运行时》和《AMD 后端》。前者跟着一次 kernel 调用走，后者跟着矩阵 B 的 16 个元素走，各有自己的核心问题和主线图。"
+    why: "两部分回答的是不同的问题：一个是「调用时发生了什么」，一个是「换一种 GPU 要改哪些代码」。合在一起时，AMD 只有一章，只列出了 pass 的名字。"
+  - title: "《编译流程、缓存与运行时》主线图"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "主线图重画：先看四次调用的结果，再分「能不编译就不编译」和「编完之后」两段解释，最后讲 dump 与 override。"
+    why: "原来从 `compile()` 的源码开始，读者还不知道哪些步骤会被跳过，就要先读循环。"
+  - title: "《编译流程、缓存与运行时》第二章：同一个 kernel 调用四次"
+    what: "新增一章：第一次、只改 n、只改 `BLOCK_SIZE`、换新进程，每次只改一样，用一张图标出每次走到哪一步。原有的逐步演示移到这里，第 2 次调用由「参数完全相同」改成「只改 n」。"
+    why: "先看到结果，后面读源码时就知道每一段在解释哪一格。只改 n 也命中，正好说明运行时参数不进 key。"
+  - title: "《编译流程、缓存与运行时》第四章：缓存 key（改正事实）"
+    what: "补一张图：改一样东西，key 的哪一格变。改正几处：`triton_key` 里没有 `TRITON_VERSION`；AMD 的 `backend.hash` 是整个 `GPUTarget` 的字符串，不是 `hip:arch`；换架构时编译选项的哈希也会变；`ir_override` 只有路径进 key，改文件内容不会让它失效。"
+    why: "原来的几处说法与 v3.8.0 源码不符，照着排查缓存会找错地方。"
+  - title: "《编译流程、缓存与运行时》第五章：元数据（改正事实）"
+    what: "34 个字段改按「谁来读」分组：启动时用 11 个，加载时用 3 个，其余 20 个。改正：`shared` 与 `tmem_size` 由 `make_llir` 写入，不是 `make_ttgir`。"
+    why: "按来源分类看不出字段有什么用；按使用者分类，下一章讲加载与启动时可以直接对上。"
+  - title: "《编译流程、缓存与运行时》第六章第 2 节：launcher"
+    old: c06-old.webp
+    new: c06-new.webp
+    what: "先讲驱动要什么（`void *params[]`），再用图把 5 个 Python 实参对到 PTX 的 6 个参数，其中 98432 写到字节 `80 80 01 00`，最后才是 C 代码。"
+    why: "原来直接列源码，看不出 `constexpr` 去了哪里、多出来的两个参数从哪来。"
+  - title: "《编译流程、缓存与运行时》第七章：dump 与 override 要强制重编（改正事实）"
+    old: c07-old.webp
+    new: c07-new.webp
+    what: "补上必须加 `TRITON_ALWAYS_COMPILE=1`，给出加与不加的编译结果：不加时命中缓存，PTX 逐字节不变；加了才打印 `Overriding kernel with file`，8 条 `add.f32` 变成 8 条 `sub.f32`。另外提醒，改过的产物会写回同一个缓存目录。"
+    why: "两者都排在查缓存之后。按原来的步骤做，结果没有任何变化，也没有报错。"
+  - title: "《AMD 后端》主线图"
+    new: c09-new.webp
+    what: "新增：先看产物有哪些不同，再看哪些 pass 共用，然后讲 AMD 自己写的两处，最后讲怎样得到机器码。"
+    why: "独立成篇后需要自己的主线。"
+  - title: "《AMD 后端》第二章：名词与两边对照"
+    old: c10-old.webp
+    new: c10-new.webp
+    what: "先讲清 wave、VGPR、SGPR、LDS、MFMA，再对照。48 条 MFMA 拆成循环前、循环体、循环后各 16 条，并算出一轮为什么是 16 条。改正：`#linear` 是 B 转置之后的 layout，不是 epilogue 用的。"
+    why: "原来一上来就是 layout 声明和对照表，AMD 的名词都没有解释；`#linear` 的用途也写错了。"
+  - title: "《AMD 后端》第三章：哪些 pass 共用（改正事实）"
+    what: "pass 表改按用途分组。改正：TTIR 阶段 AMD 多跑一遍 `triton_licm`，不是「完全相同」；`warp_pipeline`、`allocate_warp_groups`、`combine_tensor_select_and_if` 只在 Gluon 的路径里；`fold_true_cmpi` 是 AMD 自己的 pass。"
+    why: "原表把几条路径的 pass 混在一起，与 `make_ttgir` 的源码对不上。"
+  - title: "《AMD 后端》第四章：B 操作数的路（新增，改正事实）"
+    new: c12-new.webp
+    what: "新增一章，跟着 lane 0 的 16 个 bf16，看它们在寄存器里怎样配对、写到 LDS 的哪里、又被哪个 lane 读走，IR、汇编和偏移公式逐一对上。改正两处：线程内转置之后仍要写 LDS，不是「代替 shared memory」；`#amd_rotating_shared` 是让各列错开位置，不是「环形复用」。"
+    why: "这是 AMD 与 NVIDIA 差别最大的地方，原来只有表格里的半句话，而且说错了。"
+  - title: "《AMD 后端》第五章：流水器（新增）"
+    what: "新增一章：两级流水为什么只要一份缓冲，`num_stages` 怎样决定 LDS 大小，block pingpong 怎样让两个 wave 错开，以及它的生效条件。各配一张图。"
+    why: "原来只写了 pass 的名字和「核心优化」四个字。"
+  - title: "《AMD 后端》第六章：从 LLVM IR 到 hsaco"
+    what: "`make_llir`、`make_amdgcn`、`make_hsaco` 分节讲，补上 144 个 VGPR 的大头从哪来、`Occupancy: 3` 怎样算出。C 直接写回单独成节，说清是累加器的方向和 `optimize_epilogue` 共同的结果。"
+    why: "原来是一整段话，几个数字都没有解释。"
+removed:
+  - item: "与 v3.8.0 源码不符的原句（见上面标「改正事实」的各项）"
+    status: 删了
+    to: "改正后的说法在两篇的对应章节"
+    why: "照着做会得到错误的结论"
+  - item: "「几十毫秒」「几微秒到十几微秒」两个耗时"
+    status: 删了
+    to: "改成说明每次调用跳过了哪几步"
+    why: "没有来源，也没有测过"
+  - item: "对照表格子里的长说明（wave 一趟几行、每条 MFMA 出多少、环形复用等）"
+    status: 合并
+    to: "《AMD 后端》第二章的 MFMA 小节与对照表"
+    why: "表里只留可以直接对比的数"
+  - item: "AMD 部分对 `DistributedEncodingTrait` 接口的说明"
+    status: 合并
+    to: "《AMD 后端》第三章第 4 节，接口本身链到《MLIR（上）》"
+    why: "那一篇已经讲过接口"
+  - item: "小结末尾对《TVM》一篇的长预告"
+    status: 删了
+    to: "《TVM》自己的开头"
+    why: "拆篇之后，后面紧接的已不是《TVM》"

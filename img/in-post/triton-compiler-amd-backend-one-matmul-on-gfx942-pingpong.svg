@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 290" width="760" height="290" role="img" aria-labelledby="t d">
+<title id="t">两个 wave 错开，轮流访存和计算</title>
+<desc id="d">步调一致时两个 wave 同时访存、同时做矩阵乘，抢同一种部件；错开一段之后，一个做矩阵乘时另一个访存。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.t9{font-family:"DejaVu Sans Mono",monospace;font-size:9.5px}</style></defs>
+<rect width="760" height="290" fill="#fff" />
+<text class="title" x="12" y="22">同一个 SIMD 上的两个 wave，来自两个不同的 workgroup</text>
+<text class="sub" x="12" y="50">步调一致时</text>
+<text class="cellt" x="140" y="82" text-anchor="end">wave X</text>
+<rect x="150" y="60" width="74" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="80.96" text-anchor="middle">访存</text>
+<rect x="224" y="60" width="74" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="261.0" y="80.96" text-anchor="middle">矩阵乘</text>
+<rect x="298" y="60" width="74" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="335.0" y="80.96" text-anchor="middle">访存</text>
+<rect x="372" y="60" width="74" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="409.0" y="80.96" text-anchor="middle">矩阵乘</text>
+<rect x="446" y="60" width="74" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="483.0" y="80.96" text-anchor="middle">访存</text>
+<rect x="520" y="60" width="74" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="557.0" y="80.96" text-anchor="middle">矩阵乘</text>
+<text class="cellt" x="140" y="122" text-anchor="end">wave Y</text>
+<rect x="150" y="100" width="74" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="120.96" text-anchor="middle">访存</text>
+<rect x="224" y="100" width="74" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="261.0" y="120.96" text-anchor="middle">矩阵乘</text>
+<rect x="298" y="100" width="74" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="335.0" y="120.96" text-anchor="middle">访存</text>
+<rect x="372" y="100" width="74" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="409.0" y="120.96" text-anchor="middle">矩阵乘</text>
+<rect x="446" y="100" width="74" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="483.0" y="120.96" text-anchor="middle">访存</text>
+<rect x="520" y="100" width="74" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="557.0" y="120.96" text-anchor="middle">矩阵乘</text>
+<text class="cellt" x="606" y="82">两个都要访存，</text>
+<text class="cellt" x="606" y="102">或两个都要矩阵乘，</text>
+<text class="cellt" x="606" y="122">抢同一种部件</text>
+<text class="sub" x="12" y="166">错开之后</text>
+<text class="cellt" x="140" y="198" text-anchor="end">wave X</text>
+<rect x="150" y="176" width="74" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="196.96" text-anchor="middle">访存</text>
+<rect x="224" y="176" width="74" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="261.0" y="196.96" text-anchor="middle">矩阵乘</text>
+<rect x="298" y="176" width="74" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="335.0" y="196.96" text-anchor="middle">访存</text>
+<rect x="372" y="176" width="74" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="409.0" y="196.96" text-anchor="middle">矩阵乘</text>
+<rect x="446" y="176" width="74" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="483.0" y="196.96" text-anchor="middle">访存</text>
+<rect x="520" y="176" width="74" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="557.0" y="196.96" text-anchor="middle">矩阵乘</text>
+<text class="cellt" x="140" y="238" text-anchor="end">wave Y</text>
+<rect x="150" y="216" width="74" height="34" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="236.96" text-anchor="middle">等</text>
+<rect x="224" y="216" width="74" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="261.0" y="236.96" text-anchor="middle">访存</text>
+<rect x="298" y="216" width="74" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="335.0" y="236.96" text-anchor="middle">矩阵乘</text>
+<rect x="372" y="216" width="74" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="409.0" y="236.96" text-anchor="middle">访存</text>
+<rect x="446" y="216" width="74" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="483.0" y="236.96" text-anchor="middle">矩阵乘</text>
+<rect x="520" y="216" width="74" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="557.0" y="236.96" text-anchor="middle">访存</text>
+<text class="cellt" x="606" y="200">一个算的时候，</text>
+<text class="cellt" x="606" y="220">另一个访存</text>
+<text class="cellt" x="12" y="276">格子只表示先后次序，不按周期画。</text>
+</svg>
