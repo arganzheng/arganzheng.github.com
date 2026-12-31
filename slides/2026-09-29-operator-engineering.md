@@ -252,7 +252,7 @@ FP8 缩放状态每层约 80 KiB，32 层约 2.5 MiB；它不是参数也不是 
 <aside class="notes" markdown="1">
 原文 /training-side-operators.html 第五章。模型代码把四个线性层的 GEMM 和一次 attention 各声明成一个区域，配置写哪些区域存；不在区域里的 RMSNorm、RoPE、SwiGLU 一律重算。四档（按规则推算，没有实测）：不重算约 1088 MiB；默认约 736 MiB，32 层约 23 GiB；再重算 w13 约 288 MiB，多算约 18%；整层重算 64 MiB，多算约 33%。
 micro-batch 加到 4 条序列：默认 98.8 + 16.1 = 114.9 GB，80 GB 放不下；再重算 w13 是 54.8 GB；整层重算 24.7 GB。
-不恢复 RNG 的反例在《算子开发》的 /operators-with-backward.html 第七章：checkpoint 一段 dropout，不恢复时掩码换了一批，梯度最大差 6.44，程序正常结束。
+不恢复 RNG 的反例在《算子开发》的 /operators-with-backward.html 第八章：checkpoint 一段 dropout，不恢复时掩码换了一批，梯度从 [0, 32, 72, 0, 200, 288] 变成 [8, 0, 0, 0, 200, 0]，程序正常结束。
 </aside>
 
 <!-- v -->
@@ -386,10 +386,10 @@ FP8 保存的代价：转换不带 scale，绝对值超过 448 饱和、很小�
 | 一步的 kernel | 前向 65 + 残差 64，反向 130 | 65 |
 | 为反向保存 | 约 4.06 GiB | 0 |
 | 一次前向访存 | 128 MiB，≥ 40 µs | 2 MiB，≥ 0.63 µs |
-| 线程块 | 固定，与 M 无关 | token < 256 用 1024，否则 256 |
+| 线程块 | 固定，与 M 无关 | 带残差的 64 次：token < 256 用 1024，否则 256 |
 
 <aside class="notes" markdown="1">
-65 次调用 = 32 层 × 2 + 最后一次。训练每次存 input 64 MiB + rstd 32 KiB；反向 2 个 kernel（dx、沿 8192 行求和的 dweight）。只有访存一行来自 M 的大小（正好 128 倍）；其余来自要不要反向和 M 变不变。
+65 次调用 = 32 层 × 2 + 最后一次。训练每次存 input 64 MiB + rstd 32 KiB；反向 2 个 kernel（dx、沿 8192 行求和的 dweight）。访存一行差 64 倍：M 差 128 倍，decode 那一次还并进了加残差，每行多读写一倍；其余来自要不要反向和 M 变不变。
 坑：权重与输入类型不一致时 PyTorch 打印 Mismatch dtype ... Cannot dispatch to fused implementation，退回 8 次 ATen 调用的组合实现。
 65 个请求补齐到 72 行；RMSNorm 一行一行独立，补齐行无害，KV 写入靠 slot_mapping = −1 跳过。
 </aside>
@@ -444,7 +444,7 @@ FP8 保存的代价：转换不带 scale，绝对值超过 448 饱和、很小�
 <aside class="notes" markdown="1">
 原文 /operator-library-layering-and-ownership.html。
 四层：硬件厂商库（cuBLAS、cuDNN、NCCL）、独立领域库（FlashInfer、FlashAttention、DeepGEMM、TE）、框架与编译器（ATen、SDPA、FlexAttention、Inductor）、引擎专属（vLLM `csrc`、SGLang kernel 包、Megatron-LM `fusions`）。
-分层看维护者、发版单位、作用范围，不看技术栈；依赖只指向作用范围更大的层。
+分层看 kernel 的接口由谁定义、给多大范围用，不看技术栈，也不看编在哪个 wheel（那只决定修复怎样到用户）；依赖只指向作用范围更大的层。
 性能承诺写在契约层、由框架持有：schema、参考实现、容忍度、真实形状集合，加指定硬件、性能基线与退化阈值，自动验收。
 </aside>
 
@@ -457,7 +457,7 @@ FP8 保存的代价：转换不带 scale，绝对值超过 448 饱和、很小�
 - NCCL 约 14 周、PyTorch 约 8 周、TE 约 4 周、引擎 2 周出头、FlashInfer 约 1.5 周；NCCL 2.30.7 发布 149 天后才第一次随 vLLM 到用户手里
 
 <aside class="notes" markdown="1">
-NCCL 2.30.7（2026-06-04）经 PyTorch 2.14.0（隔 83 天）、vLLM v0.33.0（再隔 66 天）；v0.35.0 仍是这一版，已发布 186 天。
+NCCL 2.30.7（2026-06-04）经 PyTorch 2.14.0（隔 84 天）、vLLM v0.33.0（再隔 65 天）；v0.35.0 仍是这一版，已发布 186 天。
 归属按调用点和配置说：同一个 RMSNorm，TP=2 时，融合 pass 启用且编译区间上界不超过融合上限，匹配点才走 FlashInfer；未融合时由 Inductor 生成，`--enforce-eager` 是 vLLM 自己的 kernel。
 层间契约四种形式：精确 wheel 版本、版本范围加运行时探测、C ABI（pynccl）、算子 schema 与 Python API。Megatron-LM 142 处 `is_te_min_version`。
 `bench_ir_ops.py` 把登记的各实现放在 189 组形状上计时、算相对 native 的倍数，但不规定硬件、没有阈值、不进 CI，还不是承诺。验收流程：CI 触发 → 固定硬件 → 按 tolerances.py 比数值 → 189 组形状计时 → 与基线比，超阈值打回；现在只有中间两步。
@@ -467,13 +467,13 @@ NCCL 2.30.7（2026-06-04）经 PyTorch 2.14.0（隔 83 天）、vLLM v0.33.0（�
 
 ### 修复到达用户的天数
 
-**每往下一层，等待叠加一段：23、38、129、310 天**
+**每往下一层，等待叠加一段：23、38、127、309 天**
 
 ![一个修复合入不同的层之后，最晚多少天随 vLLM 到达用户](/img/in-post/operator-library-layering-and-ownership-arrival-delay.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
 原文 /operator-library-layering-and-ownership.html 四.3。
-发版间隔与钉版本延迟都取最近几次里最长的：vLLM 23、FlashInfer 20 + 18、PyTorch 63 + 66、NCCL 118 + 126 + 66 天。
+发版间隔取最近几次里最长的，钉版本延迟 FlashInfer 取八版里最长的、另两段各只算了一次：vLLM 23、FlashInfer 20 + 18、PyTorch 62 + 65、NCCL 118 + 126 + 65 天。
 </aside>
 
 <!-- v -->
@@ -492,14 +492,15 @@ NCCL 2.30.7（2026-06-04）经 PyTorch 2.14.0（隔 83 天）、vLLM v0.33.0（�
 
 <!-- v -->
 
-### 定层三问：代码在哪个 wheel、谁维护、几个使用方
+### 定层两问：接口由谁定义、给多大范围用
 
-| 调用 | 实际代码所在 | 使用方 | 层 |
+| 调用 | 接口由谁定义 | 给多大范围用 | 层 |
 |---|---|---|---|
-| KV 写入 `reshape_and_cache_flash` | `vllm` | 只有 vLLM | 引擎专属 |
-| 采样 `top_k_top_p_sampling_from_logits` | `flashinfer-python` | 多个引擎 | 领域库 |
-| `F.linear` 的矩阵乘 | `cuda-toolkit`（cuBLAS） | 整个 CUDA 生态 | 厂商库 |
-| Megatron 的 `swiglu` | `megatron-core` | 只有 Megatron | 引擎专属 |
+| KV 写入 `reshape_and_cache_flash` | vLLM | 只有 vLLM | 引擎专属 |
+| 采样 `top_k_top_p_sampling_from_logits` | FlashInfer | 多个引擎 | 领域库 |
+| attention `flash_attn_varlen_func` | FlashAttention（编在 vLLM 的 wheel 里） | 多个框架和引擎 | 领域库 |
+| `F.linear` 的矩阵乘 | NVIDIA（cuBLAS） | 整个 CUDA 生态 | 厂商库 |
+| Megatron 的 `swiglu` | Megatron-LM | 只有 Megatron | 引擎专属 |
 
 **接口由谁的私有数据结构决定，算子就归谁**
 
@@ -1020,7 +1021,7 @@ SGLang v1.0.0 把界限写死在测试里：Mixtral-8x7B 两卡吞吐至少 2660
 <aside class="notes" markdown="1">
 原文 /dependencies-build-and-delivery.html。
 三处：编进 wheel（vLLM 0.35.0 的 wheel 204.9 MiB，vLLM 自己的两个扩展加 FlashAttention 占 70%，CI 卡 500 MiB）、pip 装进来（FlashInfer 拆成源码包、jit-cache、cubin 三类包）、运行时 JIT 写进磁盘（`~/.cache/flashinfer/<版本>/<架构>/cached_ops`，H100 是 `90a`）。
-0.7.4 之后的修复只有 vLLM 用户拿到，0.7.6 新带来的问题也只有 vLLM 碰到；vLLM 选 kernel 时只探测能力、不看版本。
+0.7.4 之后的修复只有 vLLM 用户拿到，0.7.6 新带来的问题也只有 vLLM 碰到；vLLM 选 kernel 时绝大多数地方只探测能力、不看版本。
 装不进同一环境：`flashinfer-python` 差两个版本，`torch` 差一个补丁版本（2.14.0 对 2.14.1），`apache-tvm-ffi==0.1.11` 两边相同；拆开后 JIT 目录也分开：vLLM 用 `~/.cache/flashinfer/0.7.6.post1/90a/`，SGLang 用 `~/.cache/sglang/.cache/flashinfer/0.7.4/90a/`，同一个模块各编一次。
 </aside>
 
@@ -1221,7 +1222,7 @@ PyTorch 一侧：一条 `native_functions.yaml` 条目由 torchgen 生成绑定�
 **gptq_marlin_24 两个版本后删除；环境变量改名当版就失效，三个版本后删除**
 
 <aside class="notes" markdown="1">
-`gptq_marlin_24`：2024-05 #4790 准入（v0.4.3）；2026-01-08 #31688 进入 `DEPRECATED_QUANTIZATION_METHODS`，v0.14、v0.15 默认报错，`--allow-deprecated-quantization` 可重开；#32688 删除，随 v0.16.0。没有替代 kernel，迁移就是换模型。同一批进名单的 `fp_quant` 到 v0.34.0（#65230）才删，默认报错持续了 20 个小版本。
+`gptq_marlin_24`：2024-05 #4790 准入（v0.4.3）；2026-01-09 #31688 进入 `DEPRECATED_QUANTIZATION_METHODS`，v0.14、v0.15 默认报错，`--allow-deprecated-quantization` 可重开；#32688 删除，随 v0.16.0。没有替代 kernel，迁移就是换模型。同一批进名单的 `fp_quant` 到 v0.34.0（#65230）才删，默认报错持续了 20 个小版本。
 `VLLM_TRITON_ATTN_USE_TD`：v0.26 改名后旧名被忽略，警告里写 v0.25 删除，实际 v0.29 才删（#53559）。
 删除 PR 20 个文件，按名字 `git grep` 只找到 11 个；`_custom_ops.py` 的条件块里还有另外 9 个算子的 Fake 实现，要挪走而不是整块删。
 PyTorch `torch.cholesky`：v1.9 起警告里写好替换写法（`torch.linalg.cholesky(A).mH`），v2.14.0 删除，留一个只会报错的同名函数，allowlist 两条永久豁免。
@@ -1440,7 +1441,7 @@ MoE 层同时绑专家权重的布局和本步 token 数，v0.35.0 把它拆成�
 **太早，要用的输入还不存在；太晚，依赖它的东西已经建好**
 
 <aside class="notes" markdown="1">
-原文第二章第 2 节。启动时不知道下一步有 5 个 token 还是 300 个，all-reduce 不能提前定。换线性层的 kernel 要重排全部权重，Llama 3 8B 的 4 bit 权重约 4 GB，所以只在加载时排一次；不重排就换，读出来的数是错的，也不报错（《算子开发》/multiple-implementations-selection-and-fallback.html 有两种排法读错的例子）。
+原文第二章第 2 节。启动时不知道下一步有 5 个 token 还是 300 个，all-reduce 不能提前定。换线性层的 kernel 要重排全部权重，Llama 3 8B 的 4 bit 线性层权重约 3.5 GB，所以只在加载时排一次；不重排就换，读出来的数是错的，也不报错（《算子开发》/multiple-implementations-selection-and-fallback.html 有两种排法读错的例子）。
 MoE 占两行：专家权重的布局在构造时定，本步的 token 数到调用时才知道。
 all-reduce 的两个实现读写同一个普通张量，这一步用 A、下一步用 B 都对。
 </aside>

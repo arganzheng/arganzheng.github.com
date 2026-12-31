@@ -251,7 +251,7 @@ flowchart LR
 |---|---|---|
 | 归一化 | `nn.RMSNorm` → CUDA 上的 `_fused_rms_norm`，前向多返回一个 `rstd` 给反向用 | PyTorch（[ATen](# "tip: PyTorch 自带的算子库：torch.* 里的函数最后大多落到 ATen 的某个算子上。")） |
 | 投影 | `nn.Linear` 的子类 → cuBLAS | 厂商基础库 |
-| attention | 默认 `varlen`：调 PyTorch 的 `varlen_attn`，先试 cuDNN（Hopper 及以后），不满足条件就用 FlashAttention；可选 FlexAttention（`flex`、`flex_flash`） | PyTorch（代码来自 cuDNN 与 FlashAttention） |
+| attention | 默认 `varlen`：调 PyTorch 的 `varlen_attn`，先试 cuDNN（计算能力 9.x、10.x 的卡，cuDNN 9.18 起），不满足条件就用 FlashAttention；可选 FlexAttention（`flex`、`flex_flash`） | PyTorch（代码来自 cuDNN 与 FlashAttention） |
 | MLP 激活 | `F.silu(gate) * up`，默认由 `torch.compile` 融合，前向、反向各一个 kernel | PyTorch（编译器生成） |
 | 损失 | `F.cross_entropy`，按块计算，默认也开编译 | PyTorch（编译器生成） |
 | 优化器 | `torch.optim.AdamW`，`fused` 默认为真 | PyTorch |
@@ -529,7 +529,7 @@ Table: torch.optim.AdamW 三种实现的 kernel 数与访存（参数、梯度�
 
 ### 2. 参数用 float32 存
 
-第二章的例子里，梯度是 0.7311 也好、−0.2384 也好，第一步的更新量都是学习率 0.0003。Adam 的更新量由学习率定尺度，而 bf16 只有 8 位有效位，1.0 附近相邻两个可表示数差 1/128 ≈ 0.0078，一次 0.0003 的更新不到它的一半：
+第二章的例子里，梯度是 0.7311 也好、−0.2384 也好，第一步的更新量都是学习率 0.0003。Adam 的更新量由学习率定尺度，而 bf16 只有 8 位有效位，1.0 往下相邻的可表示数差 1/256 ≈ 0.0039，一次 0.0003 的更新不到它的一半：
 
 ![bf16 在 1.0 附近的可表示数与一次 -0.0003 的更新](/img/in-post/training-side-operators-bf16-update.svg)
 
@@ -906,6 +906,6 @@ Table: 两种训练分层的取舍
 
 [^q3]: 靠两样东西：确定性的算子对同样的输入给出同样的输出；会变的状态在两遍之间被存下、写回。`torch.utils.checkpoint` 默认存取 CPU 和当前显卡的默认随机数状态，自己另建生成器的算子不会被恢复；torchtitan 的重计算不自动存，要自己登记恢复的办法。Megatron-LM 还要存 tracker 里三个有名字的状态；用 TE 的 FP8 训练时，scale 与 amax 历史也要换回第一遍的值。不恢复不会报错，只是梯度对应另一个网络。详见[第五章](#五重计算被重算的一段要能重放)、[第七章](#七换成-megatron-lm--te哪几行变了)。
 
-[^q4]: 时间几乎全花在读写显存上。拆成 8 个小运算，每个参数要进出显存 20 次、80 字节；合成一个 kernel，中间结果留在寄存器里，只要 7 次、28 字节，kernel 启动也从 8 × 195 次（for-loop）降到一个运算。参数不能用 bf16 存，是因为 Adam 每步的更新量大约就是学习率 0.0003，而 bf16 在 1.0 附近相邻两个数差 0.0078，更新会被舍入掉，参数一直不动。详见[第六章](#六融合优化器)。
+[^q4]: 时间几乎全花在读写显存上。拆成 8 个小运算，每个参数要进出显存 20 次、80 字节；合成一个 kernel，中间结果留在寄存器里，只要 7 次、28 字节，kernel 启动也从 8 × 195 次（for-loop）降到一个运算。参数不能用 bf16 存，是因为 Adam 每步的更新量大约就是学习率 0.0003，而 bf16 从 1.0 往下相邻的数差 0.0039，更新会被舍入掉，参数一直不动。详见[第六章](#六融合优化器)。
 
 [^q5]: 换了实现的有归一化（并进线性层）、attention、SwiGLU、损失、优化器；矩阵乘和通信的底层没变。FP8 的 scale 由前面若干步的 amax 历史决定，每步更新、一直保留，每个 TE 线性层前向 `scale` [3]、`amax_history` [1024, 3]，反向 [2]、[1024, 2]。它既不是参数也不是 buffer，`state_dict()` 收不到，TE 通过 `get_extra_state` 打包成 `_extra_state` 放进 checkpoint。不存的话，恢复后 scale 回到 1、历史清零，恢复后的训练和不中断的训练数值不一致。详见[第七章第 6 节](#6-fp8-训练多一份跨迭代的状态)。

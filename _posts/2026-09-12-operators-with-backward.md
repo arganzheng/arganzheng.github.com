@@ -909,7 +909,7 @@ RuntimeError: one of the variables needed for gradient computation has been modi
 
 **存还是重算**，看两头：
 
-- `r` 每行一个数，8192 行才 16 KiB；重算却要把 64 MiB 的 `x` 再读一遍。**存**；
+- `r` 每行一个数，8192 行才 32 KiB；重算却要把 64 MiB 的 `x` 再读一遍。**存**；
 - `silu(a)` 有 224 MiB；重算只是在读 `a` 的时候多算一步。**不存**。
 
 ### 3. 存低精度

@@ -528,7 +528,7 @@ Table: mycard 接入编译器的三种做法
 
 > **vLLM 怎样在不改自己代码的情况下发现并加载一个新平台？[^q4]**
 
-[《大模型推理系统揭秘（16）：硬件形态的扩展：Platform 与硬件插件》](/hardware-shapes-platform-and-plugins.html)讲过 `Platform` 抽象和 out-of-tree 插件的分工。这一章只看与算子有关的部分：插件怎样被找到、平台对象里哪些方法决定算子的选择、模型层留了哪些口子。
+[《大模型推理系统揭秘（15）：硬件形态的扩展：Platform 与硬件插件》](/hardware-shapes-platform-and-plugins.html)讲过 `Platform` 抽象和 out-of-tree 插件的分工。这一章只看与算子有关的部分：插件怎样被找到、平台对象里哪些方法决定算子的选择、模型层留了哪些口子。
 
 ### 1. entry point 与 `current_platform` 的解析
 
@@ -1091,7 +1091,7 @@ Table: 平台 × 能力：各 Platform 子类在算子相关方法上的取值�
 
 **说明**：
 
-- 每格从上到下是选择顺序，最后一项是兜底；
+- 每格从上到下是选择顺序。除 attention 外，最后一项是兜底；attention 的兜底是 `TRITON_ATTN`，普通的 KV cache 不会再往下走，`TURBOQUANT` 一类只接各自的压缩 KV cache 格式；
 - rms_norm 一列取的是默认开编译的情况：多数平台只有参考实现 `native`，ROCm 打开 AITER 开关后把 `aiter` 排在前面。不开编译时，CUDA、ROCm、XPU 都改走手写的 C++ kernel；
 - 颜色是来源。**mycard 一行只有两种颜色：插件自己写的，和 PyTorch 或参考实现兜底的**；
 - all-reduce 一列只画了每个平台的主路径，CUDA 上还有别的选择（见[《推理侧算子》](/inference-side-operators.html)）；
@@ -1264,7 +1264,7 @@ Table: vLLM v0.35.0 的 vllm/ 下各平台判断出现的行数
 | AMD 镜像步骤 | 同上，步骤里带 `mirror: amd` | 236 | 0 |
 | AMD 单独的流水线 | `test-amd.yaml` | 251 | 0 |
 | Intel GPU | `intel_jobs/` 下 19 个文件 | 82 | 1 |
-| CPU | `hardware_tests/cpu.yaml` | 11 | 2 |
+| CPU | `hardware_tests/cpu.yaml` | 10 | 2 |
 | out-of-tree 插件（Intel Gaudi） | `hardware_tests/intel.yaml` | 1 | 1 |
 | out-of-tree 插件（昇腾 NPU） | `hardware_tests/ascend_npu.yaml` | 0（整步注释掉） | — |
 
@@ -1284,7 +1284,7 @@ Table: vLLM v0.35.0 按硬件划分的 CI 流水线
 2. **实现的登记簿对任何来源开放**：`register_oot`、`register_backend`、`register_linear_kernel`、PyTorch 的 `TORCH_LIBRARY_IMPL(aten, PrivateUse1, ...)`。实现可以来自主仓库、厂商库、外部 kernel 包或插件，登记的方式相同；
 3. **默认选择由平台对象给出，部署者可以覆盖**：`apply_config_platform_defaults`、`get_attn_backend_cls`、按平台分键的候选表。同一个算子在不同平台上的默认顺序可以相反（第五章第 3 节）；
 4. **框架按能力查询，不按名字判断**：`supports_fp8()`、`support_static_graph_mode()`、`fp8_dtype()`，而不是 `is_rocm()`。插件平台只有 `is_out_of_tree()` 一个名字，按名字判断对它天然无效；
-5. **每个缺口都有明确的结局**：要么有一个必定成功的兜底（`forward_native`、`Emulation*`），要么尽早报错（attention 后端为空、低比特格式无候选），不让一个算子悄悄退到 CPU 上的热路径里。
+5. **每个缺口都有明确的结局**：要么有一个不挑硬件的兜底（`forward_native`、大多数 `Emulation*`），要么尽早报错（attention 后端为空、低比特格式无候选），不让一个算子悄悄退到 CPU 上的热路径里。
 
 把这五条放到 `mycard` 上同一次 `self.input_layernorm(x)` 调用里，它们依次起作用：
 

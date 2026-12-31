@@ -133,7 +133,7 @@ LoRA、线性注意力与 SSM、MoE 各绑两种东西，分两个时间点定�
 **说明**：
 
 - 「太早」指决定要用的输入那时还不存在。启动时不知道下一步有 5 个 token 还是 300 个，也就不知道 all-reduce 的消息有多大；
-- 「太晚」指依赖它的东西已经建好。换线性层的 kernel 要重排全部权重，Llama 3 8B 的 4 bit 权重约 4 GB，不能每步做一次；不重排直接换，读出来的数是错的，也不报错（那一篇有[两种排法读错的例子](/multiple-implementations-selection-and-fallback.html#1-绑了什么决定什么时候能定)）。all-reduce 的几个实现读写同一个普通张量，这一步用一个、下一步用另一个，结果都对；
+- 「太晚」指依赖它的东西已经建好。换线性层的 kernel 要重排全部权重，Llama 3 8B 的 4 bit 线性层权重约 3.5 GB，不能每步做一次；不重排直接换，读出来的数是错的，也不报错（那一篇有[两种排法读错的例子](/multiple-implementations-selection-and-fallback.html#1-绑了什么决定什么时候能定)）。all-reduce 的几个实现读写同一个普通张量，这一步用一个、下一步用另一个，结果都对；
 - MoE 占两行，因为它绑两种东西：专家权重的布局在构造时定，本步的 token 数到调用时才知道。
 
 十四个选择点各绑什么、为什么挪不动，见[附录](#2-绑的东西与做决定的时间点)。
@@ -203,7 +203,7 @@ MoE 层是第三种情况的现成例子。它既绑专家权重的布局，又�
 
 > **什么都不绑的小算子曾经有一层专门的统一机制，它解决了什么、代价是什么，为什么仍被撤掉？[^q3]**
 
-时间点不能合并，范围缩小一些呢？只把什么都不绑的那一类收成一套，时间点上没有障碍。vLLM 做过这件事，就是 vLLM IR。它从 2026-03-31 加入，到 2026-10-23 标记弃用，不到七个月。
+时间点不能合并，范围缩小一些呢？只把什么都不绑的那一类收成一套，时间点上没有障碍。vLLM 做过这件事，就是 vLLM IR。它从 2026-04-01 加入，到 2026-10-23 标记弃用，不到七个月。
 
 ### 1. 它换来了什么
 
@@ -229,7 +229,7 @@ Table: vLLM IR 的三项收益（vLLM v0.35.0）
 | 调用路径多一层 | H100 上不开编译时，一次 RMSNorm 调用经过三层选择：`CustomOp` 选方法、IR 选实现、PyTorch Dispatcher 选设备上的 kernel |
 | 多一批编译 pass | `vllm/compilation/passes/ir/` 下有三个 pass 文件：`lowering_pass.py`、`inplace_functionalization.py`、`clone_elimination.py` |
 | 别的机制要跟着它改 | `passes/fusion/` 下 9 个文件引用 IR 算子：8 个融合 pass 的匹配模式写在它上面，外加辅助的 `matcher_utils.py`<br/>编译缓存键要把各算子的优先级表和每个实现所在源文件的哈希算进去 |
-| 迁移慢 | 这层机制 2026-03-31 加入<br/>v0.28.0（2026-08-24）时 `vllm/ir/ops/` 下有 2 个算子<br/>v0.35.0（2026-12-08）时有 5 个；同一版本里 `CustomOp` 的子类是 46 个 |
+| 迁移慢 | 这层机制 2026-04-01 加入<br/>v0.28.0（2026-08-24）时 `vllm/ir/ops/` 下有 2 个算子<br/>v0.35.0（2026-12-08）时有 5 个；同一版本里 `CustomOp` 的子类是 46 个 |
 
 Table: vLLM IR 这一层的代价（vLLM v0.35.0）
 
@@ -499,7 +499,7 @@ Table: 插件入口里的三个例子（vLLM v0.35.0）
 
 RFC #42770 提出不再发展 `CustomOp` 之后，几家树外插件的维护者说明了这些入口对他们有多重要。
 
-**vllm-gaudi（Intel Gaudi）的 PatrykWo**，2026-05-19：插件里带着 19 个模型，全靠 `register_oot` 把自己的 kernel 换进上游共用的模型文件，一共 26 处登记。假如 `CustomOp` 删了又没有替代，唯一的办法是把关心的模型全部复制一份，这对他们是「a maintenance cliff」。
+**vllm-gaudi（Intel Gaudi）的 PatrykWo**，2026-05-19：插件里自带 19 个模型；此外靠 `register_oot` 把自己的 kernel 换进上游共用的模型文件，一共 26 处登记。假如 `CustomOp` 删了又没有替代，唯一的办法是把关心的模型全部复制一份，这对他们是「a maintenance cliff」。
 
 ![插件靠登记换层；没有登记入口就只能复制模型文件](/img/in-post/an-ideal-operator-selection-layer-oot-seam.svg)
 

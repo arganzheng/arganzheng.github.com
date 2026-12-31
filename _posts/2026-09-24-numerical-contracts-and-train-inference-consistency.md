@@ -1251,9 +1251,9 @@ RMSNorm 走哪条路，看模型这时编不编译：
 
 | 情形 | RMSNorm 跑的实现 | 靠什么批不变 |
 |---|---|---|
-| 不编译（上面说的 Llama 3 8B，或 `--enforce-eager`） | `RMSNorm.forward_cuda` 调 `rms_norm_batch_invariant`，也就是上表的 `_rms_norm_kernel`，带不带残差都是它 | 每行一个程序，1024 一块按顺序累加 |
+| 不编译（上面说的 Llama 3 8B，或 `--enforce-eager`） | `RMSNorm.forward_cuda` 调 `rms_norm_batch_invariant`，再看带不带残差：<br/>• 不带（65 次里 1 次）：上表的 `_rms_norm_kernel`<br/>• 带（64 次）：C++ 的 `_C.fused_add_rms_norm` | • Triton 版：每行一个程序，1024 一块按顺序累加<br/>• C++ 版：`vllm_is_batch_invariant()` 把线程上限固定为 1024 |
 | 编译（没有调过参数的模型） | 参考实现，由 Inductor 生成规约 kernel | `torch._inductor.config.batch_invariant`：选规约 kernel 的参数时，把行数按至少 4096 算，行数不同也得到同一组参数 |
-| 直接调用 C++ 的 `_C.rms_norm` | 第三章那个 kernel | `vllm_is_batch_invariant()` 把线程上限固定为 1024 |
+| 直接调用 C++ 的 `_C.rms_norm` | 第三章那个 kernel | 同样把线程上限固定为 1024 |
 
 Table: 批不变模式下 RMSNorm 的三条路径（vLLM v0.35.0，PyTorch v2.14.0）
 

@@ -739,9 +739,9 @@ CPU 上没有线程块，写法是另一套。vLLM 的 CPU kernel 在 `csrc/cpu/
 | 向量指令包成向量类型 | `cpu_types.hpp` 按编译目标只包含一个头文件：x86、ARM、RISC-V、POWER（VSX）、s390x（VXE）各一个，都不是时退回标量版 | x86 的 `FP32Vec8` 里是一个 `__m256`，8 个 fp32 |
 | [OpenMP](# "tip: C / C++ 的多线程并行标准：在循环前写一行 #pragma omp parallel for，编译器就把各次迭代分给多个线程。") 按行并行 | 28 个文件里有 `#pragma omp`；`cmake/cpu_extension.cmake` 加 `-fopenmp` | 下面的 `rms_norm_impl` |
 | 按指令集各写一份 | attention 有 13 个 `cpu_attn*` 文件，`micro_gemm/` 下有 8 个头文件，按 AMX、NEON、RVV、VSX、VXE 等分 | `cpu_attn_amx.hpp`：用 x86 的矩阵扩展 [AMX](# "tip: Advanced Matrix Extensions，Intel 自 Sapphire Rapids 起的矩阵扩展指令：一组二维的 tile 寄存器加上 tile 之间的点积指令，用来加速 bf16、int8 的矩阵乘。") |
-| 同一份源码按指令集编两遍 | x86 上扩展库名是 `_C_AVX2` 和 `_C_AVX512`，导入时二选一（`CpuPlatform.import_kernels`） | |
+| 同一份源码按指令集编三遍 | x86 上扩展库名是 `_C`（AVX512，加 BF16、VNNI、AMX）、`_C_AVX512` 和 `_C_AVX2`，导入时三选一（`CpuPlatform.import_kernels`） | |
 | 调库 | oneDNN（`dnnl_kernels.cpp`）、zentorch | 见[《算子的实现路线》](/operator-implementation-routes.html#6-调外部库用别人写好的-kernel自己只写一层封装) |
-| 从别的引擎移植 | `sgl-kernels/` 下 31 个文件，文件头注明改自 SGLang 的 CPU kernel | `moe.cpp`、`gemm.cpp`、`flash_mla.cpp` |
+| 从别的引擎移植 | `sgl-kernels/` 下 31 个文件，其中 29 个的文件头注明改自 SGLang 的 CPU kernel | `moe.cpp`、`gemm.cpp`、`flash_mla.cpp` |
 
 Table: vLLM v0.35.0 里 CPU kernel 的几种写法（csrc/cpu/）
 

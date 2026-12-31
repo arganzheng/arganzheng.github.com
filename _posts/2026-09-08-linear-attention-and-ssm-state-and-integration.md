@@ -476,7 +476,7 @@ $$
 
 1. **在构造函数里把自己登记进 `compilation_config.static_forward_context[prefix]`**。每步的元数据是一个以层名为键的字典，层在 `forward` 里用 `forward_context.attn_metadata[self.prefix]` 取自己那份；
 2. **把「卷积 + 递推」包成一个注册过的 PyTorch 算子**，如 `vllm::mamba_mixer2`、`vllm::qwen_gdn_attention_core`。算子名要在 `CompilationConfig._attention_ops` 里，编译时图在这里断开，算子在分段图之外每步真的执行；
-3. **模型类实现 `IsHybrid`** 的三个类方法：`get_mamba_state_shape_from_config`、`get_mamba_state_dtype_from_config`、`get_mamba_state_copy_func`。前两个让平台在**模型构造之前**就算出状态页多大（[第二章第 3 节](#3-和-kv-cache-共用一个块池)的对齐要用），第三个给 prefix caching 和投机解码拷贝状态用。
+3. **模型类实现 `IsHybrid`**，要写三个类方法：`get_mamba_state_shape_from_config`、`get_mamba_state_dtype_from_config`、`get_mamba_state_copy_func`。第二个不在 `IsHybrid` 协议的声明里，但平台代码会直接调它，漏了会报错。前两个让平台在**模型构造之前**就算出状态页多大（[第二章第 3 节](#3-和-kv-cache-共用一个块池)的对齐要用），第三个给 prefix caching 和投机解码拷贝状态用。
 
 ### 3. 每步的元数据
 
@@ -620,13 +620,13 @@ last_chunk_indices_p   [2]
 2. **构造函数**：登记 `static_forward_context[prefix]`；按平台和开关选好 prefill、decode 用的 kernel；
 3. **forward**：包一个 `direct_register_custom_op` 注册的算子，算子里从 forward context 取自己的元数据和 `self.kv_cache`，按 decode、prefill 两段调 kernel，prefill 的末状态写回 `state_indices_tensor_p` 指的槽位；新算子名加进 `CompilationConfig._attention_ops`；
 4. **后端**：能复用现有的就复用（新层算的是 Mamba2 式的递推，用 `MAMBA2`；GDN 式的用 `GDN_ATTN`）。要新的：写 `AttentionBackend` 子类（`get_name`、`get_builder_cls`、`is_ssm` 返回 `True`）和 builder（多半继承 `BaseMambaAttentionMetadataBuilder`，在 `build` 里补自己要的字段），用 `register_backend(MambaAttentionBackendEnum.CUSTOM, "<类路径>", is_mamba=True)` 登记，层的 `mamba_type` 返回 `CUSTOM`；
-5. **模型类**：实现 `IsHybrid` 的三个类方法；状态拷贝函数用 `MambaStateCopyFuncCalculator` 里现成的（`get_conv_copy_spec` 按接受数错开、`get_temporal_copy_spec` 取对应列）；
+5. **模型类**：实现 `IsHybrid` 和三个类方法（含协议里没声明的 `get_mamba_state_dtype_from_config`）；状态拷贝函数用 `MambaStateCopyFuncCalculator` 里现成的（`get_conv_copy_spec` 按接受数错开、`get_temporal_copy_spec` 取对应列）；
 6. **测试**：[第五章](#五测试与验收)。
 
 > [!NOTE] 源码位置
 >
 > - 元数据：`vllm/v1/attention/backends/mamba_attn.py`（字段 37 行，`_compute_chunk_metadata` 283 行，预分配缓冲区 142–155 行，CUDA Graph 断言 247–253 行，补齐 656 行）、`gdn_attn.py`（字段 150 行，builder 204 行，`update_block_table` 273–279 行）；
-> - 断点列表：`vllm/config/compilation.py` 971–986 行；登记函数：`vllm/v1/attention/backends/registry.py` 360 行；
+> - 断点列表：`vllm/config/compilation.py` 971–995 行；登记函数：`vllm/v1/attention/backends/registry.py` 360 行；
 > - `IsHybrid`：`vllm/model_executor/models/interfaces.py` 1036 行；状态拷贝函数：`vllm/model_executor/layers/mamba/mamba_utils.py` 357–418 行。
 
 ## 五、测试与验收

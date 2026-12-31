@@ -26,7 +26,7 @@ updated: 2026-12-31
 
 | 已有系列讲到哪里 | 本系列打开什么 |
 |---|---|
-| 《算子开发》：一个算子要交出契约、实现、测试、交付四样东西，多个实现由有序的候选和能力声明来选 | 一步推理、一步训练里的每个算子来自哪个库；几百个算子分属哪几层、各层由谁维护、按什么节奏发版 |
+| 《算子开发》：一个算子要交出契约、实现、选择、与编译器的接口、测试、交付六样东西，多个实现由有序的候选和能力声明来选 | 一步推理、一步训练里的每个算子来自哪个库；几百个算子分属哪几层、各层由谁维护、按什么节奏发版 |
 | 《PyTorch 深度实践》：一个自定义算子要定义 schema、注册到 DispatchKey、写 Meta 实现 | 这个算子该留在引擎里、放进独立的算子库、交给编译器，还是推给硬件厂商，用六条判据逐条判定 |
 | 《GPU Kernel 工程》：怎样写一个 RMSNorm kernel、用多大的容忍度测它 | 容忍度为什么要按数据类型统一成一张表，RMSNorm 为什么在 float16 上单独放宽到 atol 1e-2 |
 | 《大模型推理系统揭秘》：vLLM 有平台抽象和可选的 attention 后端 | 接入一块新的加速卡时，哪些工作落在平台插件里，哪些绝不该碰框架核心；覆盖矩阵里的缺口怎样回退 |
@@ -91,7 +91,7 @@ updated: 2026-12-31
 
 地图上和算子有关的内容已经很多，但都停在「一个算子」或「一个框架」的粒度上：怎样定义和注册一个算子、怎样写一个快的 kernel、怎样把它接进 vLLM，以及《算子开发》讲的一个算子从需求到交付、多个实现怎样选。这些系列合起来给出了所有机制，但有三处只能给结论、给不出体系：
 
-1. **一个算子放在哪一层、归谁**。[《测试与 benchmark——证明一个 kernel 又对又快》](/testing-and-benchmarking-a-kernel.html)讲了一个 kernel 怎样注册成 PyTorch 算子、怎样证明它又对又快，[《大模型推理系统揭秘（16）：硬件形态的扩展：Platform 与硬件插件》](/hardware-shapes-platform-and-plugins.html)讲了 Platform 与 Attention Backend 的选择，《算子开发》的[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)讲了同一处的多个实现怎样选，但都没有讲一个新写的 kernel 该留在引擎里、贡献给独立的库，还是交给编译器，也没有讲各层由谁维护、团队之间的契约签在哪一层。
+1. **一个算子放在哪一层、归谁**。[《测试与 benchmark——证明一个 kernel 又对又快》](/testing-and-benchmarking-a-kernel.html)讲了一个 kernel 怎样注册成 PyTorch 算子、怎样证明它又对又快，[《大模型推理系统揭秘（15）：硬件形态的扩展：Platform 与硬件插件》](/hardware-shapes-platform-and-plugins.html)讲了 Platform 与 Attention Backend 的选择，《算子开发》的[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)讲了同一处的多个实现怎样选，但都没有讲一个新写的 kernel 该留在引擎里、贡献给独立的库，还是交给编译器，也没有讲各层由谁维护、团队之间的契约签在哪一层。
 2. **正确与性能怎样持续地保证**。容忍度、确定性、批不变、调优配置、性能回归各在不同的系列里出现过一次，没有作为一个体系讲：谁定标准、谁签字、换了实现之后哪些缓存和 CUDA Graph 要失效。
 3. **算子库之间的关系**。没有一篇讲过 FlashInfer、TE、DeepGEMM 这类独立算子库在生态里的位置，引擎什么时候该把外部实现 fork 回来，两个引擎依赖同一个库的不同版本意味着什么。
 
@@ -107,7 +107,7 @@ updated: 2026-12-31
 
 训练框架里，一个算子在一个设备上通常只有一个实现：PyTorch 的 Dispatcher 按张量的 DispatchKey 查表，CUDA 张量就走 CUDA kernel，剩下的选择交给 cuBLAS 内部的启发式。**DispatchKey 只能回答「这是什么张量」，回答不了「这次用哪个实现最好」**，所以推理引擎在它上面又叠了一层按策略选择的机制，这一层设计得好不好，决定了换一块卡、加一种量化格式时要改多少代码。
 
-训练侧的算子也不只来自 PyTorch：Megatron-LM core_v0.21.0 的 `megatron/core/fusions/` 下有 16 个融合算子文件，`megatron/core/` 里有 47 个文件导入 Transformer Engine（整个 `megatron/` 是 51 个），优化器在 TE、Apex、PyTorch 三个库之间回退。新模型、新硬件、新精度格式每来一次，变化都先落在这一层，而且同时落在好几个库里。
+训练侧的算子也不只来自 PyTorch：Megatron-LM core_v0.21.0 的 `megatron/core/fusions/` 下有 19 个融合算子文件，`megatron/core/` 里有 47 个文件导入 Transformer Engine（整个 `megatron/` 是 51 个），优化器在 TE、Apex、PyTorch 三个库之间回退。新模型、新硬件、新精度格式每来一次，变化都先落在这一层，而且同时落在好几个库里。
 
 > [!NOTE] Java 经验参照：JDBC 驱动与依赖仲裁
 >
@@ -127,7 +127,7 @@ updated: 2026-12-31
 
 每个问题的答案都是「看情况」，本系列要做的是把「看什么情况」讲成可以检查的判据。
 
-**一个算子放在哪个库，比它怎么写更难决定。** 一步 decode 里的算子来自至少六个地方：cuBLAS、vLLM 维护的 FlashAttention 分支、FlashInfer、vLLM 自己的 `csrc`、Inductor 生成的 Triton kernel、NCCL。一个新写的融合 kernel 是留在引擎里、贡献给 FlashInfer，还是推给硬件厂商，或者干脆不写、用原语交给编译器融合，决定了它被多少个框架复用、多久能随版本发出去、出了问题谁来修。这类决定没有现成的判据，各家框架的做法是在一次次事故和重构里形成的。本系列用六条判据来回答它：与引擎私有状态的耦合、跨框架复用、算法收敛程度、硬件亲和度、发版与交付节奏、维护归属。
+**一个算子放在哪个库，比它怎么写更难决定。** 一步 decode 里的算子来自五处：cuBLAS、vLLM 维护的 FlashAttention 分支、FlashInfer、vLLM 自己的 kernel、Inductor 生成的 Triton kernel。一个新写的融合 kernel 是留在引擎里、贡献给 FlashInfer，还是推给硬件厂商，或者干脆不写、用原语交给编译器融合，决定了它被多少个框架复用、多久能随版本发出去、出了问题谁来修。这类决定没有现成的判据，各家框架的做法是在一次次事故和重构里形成的。本系列用六条判据来回答它：与引擎私有状态的耦合、跨框架复用、算法收敛程度、硬件亲和度、发版与交付节奏、维护归属。
 
 **训练和推理的算子，契约统一、实现分离。** 同一个 SwiGLU，Megatron-LM 写成一个 `torch.autograd.Function`（Llama 无 bias，装了 Triton 时用的是 `TritonSwiGLUFunction`）：前向把输入存进 `ctx.save_for_backward`（可以先转成 FP8 再存），前向和反向各是一个手写的 Triton kernel。vLLM 写成 `silu_and_mul(Tensor! result, Tensor input) -> ()`：输出由调用者预先分配，没有反向，不保存任何东西。这两处不同来自第一个根源：**要不要反向**。第二个根源是**行数 M 多大、每步变不变**：GEMM 的算术强度 = $$1 / (\frac{1}{M} + \frac{1}{K} + \frac{1}{N})$$，M 远小于 K、N 时接近 M。训练一个 micro-batch 有 8192 个 token，`gate_up` 投影是 2493，远高于 H100 的拐点 295，在算力屋顶上；decode 一步只有几十个请求，batch 64 时约 63，远低于 295，在带宽屋顶下。prefill 说明这是两个根源：它的 M 和训练一样大，却没有反向。要说清分离在哪几处、各由哪个根源推出，需要把两类负载各自讲透再对照。
 
@@ -161,7 +161,7 @@ updated: 2026-12-31
 
 ### 把一块新硬件接进框架的工程师
 
-你要把一块新加速卡接进 PyTorch 和 vLLM：算子覆盖要做到什么程度才能跑起一个模型，缺的算子怎样回退，哪些代码放进插件、哪些绝不能碰框架核心，硬件厂商自己的算子库覆盖到哪一层时框架该怎样对接。重点读第四部分，其中[《一个理想的算子选择层》](#12-一个理想的算子选择层)列了 v0.35.0 里树外插件面对的十三个入口和各自的缺口；一个实现怎样按平台接进 vLLM、缺的算子怎样回退，在《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)和[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)里。
+你要把一块新加速卡接进 PyTorch 和 vLLM：算子覆盖要做到什么程度才能跑起一个模型，缺的算子怎样回退，哪些代码放进插件、哪些绝不能碰框架核心，硬件厂商自己的算子库覆盖到哪一层时框架该怎样对接。重点读第四部分，其中[《一个理想的算子选择层》](#12-一个理想的算子选择层)列了 v0.35.0 里树外插件面对的十三个入口和各自的缺口；一个实现怎样按平台接进 vLLM、缺的算子怎样回退，在《算子开发》的[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html)和[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)里。
 
 
 ## 系列的整体主线
@@ -172,7 +172,7 @@ updated: 2026-12-31
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：本系列主线：从两类负载到算子治理，再到生态
 flowchart TB
-    PRE["<b>前置：《算子开发》系列</b><br/>• 一个算子的契约、实现、测试、交付<br/>• 实现路线与融合办法<br/>• 多个实现的选择与回退、运行与排障"]
+    PRE["<b>前置：《算子开发》系列</b><br/>• 一个算子要交的六样：契约、实现、选择、与编译器的接口、测试、交付<br/>• 实现路线与融合办法<br/>• 多个实现的选择与回退、运行与排障"]
     subgraph P1["第一部分：两类负载——训练与推理各需要什么算子"]
         direction TB
         N01["<b>01《推理侧算子》</b><br/>• 一步 prefill 与 decode 有哪些算子、各从哪来<br/>• GEMM 的算术强度由 M 决定<br/>• 五类契约：前四类训练不需要，CUDA Graph 两边都用"]
@@ -262,7 +262,7 @@ flowchart TB
 | KV cache | 推理每一步的 `reshape_and_cache_flash` | 显存里的分页块 | 跨步，一个请求结束才释放 | 《推理侧算子》 |
 | FP8 的 scale 与 amax 历史 | TE 的 delayed scaling | TE 模块的状态，经 `get_extra_state` 进 checkpoint | 跨迭代，随 checkpoint 跨任务 | 《训练侧算子》 |
 | 优化器状态（Adam 的一阶、二阶矩） | 融合优化器 | 显存，可分片 | 整个训练，随 checkpoint 跨任务 | 《训练侧算子》 |
-| 算子注册表（schema 与各分发键上的实现） | 导入扩展库时静态注册（`TORCH_LIBRARY`、`STABLE_TORCH_LIBRARY`） | 进程内的 Dispatcher | 进程 | 《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html) |
+| 算子注册表（schema 与各分发键上的实现） | 导入扩展库时静态注册（`TORCH_LIBRARY`、`STABLE_TORCH_LIBRARY`） | 进程内的 Dispatcher | 进程 | 《算子开发》的[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html) |
 | 选择结果（`CustomOp` 选中的 forward、低比特线性层选中的 kernel） | 层构造、模型加载 | 层对象的属性 | 进程；开编译时还被固化进编译产物 | 《算子开发》的[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)、[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html) |
 | CUDA Graph | vLLM 启动时按 51 个 token 数各捕获一张；torchtitan 训练时把一次更新的前向 + 反向录成一张 | 显存 | 进程；kernel 与参数被录进图里，换实现要重新捕获 | 《推理侧算子》《训练算子与推理算子的对比》 |
 | 编译产物（Inductor 生成的 kernel、vLLM 的编译缓存） | `torch.compile` 与 vLLM 的编译 pass | 磁盘；vLLM 的缓存键含各项配置、环境变量与 IR 算子每个实现源文件的哈希 | 跨进程，直到缓存键变化 | 《算子开发》的[《算子的实现路线》](/operator-implementation-routes.html) |
@@ -354,8 +354,8 @@ flowchart TB
 这一篇会讨论：
 
 - 四层：硬件厂商的基础库（cuBLAS、cuDNN、NCCL 及其他厂商的同类库）、独立的领域算子库（FlashAttention、FlashInfer、DeepGEMM、TE）、深度学习框架与编译器（ATen、Inductor）、引擎专属算子（vLLM 的 `csrc`、SGLang 的 kernel 包、Megatron 的 `fusions`）；
-- kernel 技术栈是与分层正交的维度：任何一层都可以用 CUTLASS 或 Triton 写，它们本身不放算子；一个库该同时维护几种 kernel 语言，按所在的层定：引擎押 Triton 加一种 CuTe，领域库押得窄而深，训练框架默认只写 PyTorch 原语；
-- 每层的维护者、发版节奏（按 tag 日期算：NCCL 约 14 周一个小版本，PyTorch 约 8 周，TE 约 4 周，两个引擎 2 周出头，FlashInfer 约 1.5 周）、二进制交付方式；下层的版本要经上层逐级钉版本才到达引擎，一处修复合入引擎最晚 23 天到用户，合入 NCCL 要 310 天；用两个锚点表上的每一格对号入座；
+- kernel 技术栈是与分层正交的维度：任何一层都可以用 CUTLASS 或 Triton 写，它们本身不放算子；一个库以哪种 kernel 语言为主，按所在的层定（本系列的归纳）：引擎的小算子用 Triton、热点用 CUTLASS 或 CuTe DSL，领域库集中在能榨干硬件的写法，训练框架默认只写 PyTorch 原语；
+- 每层的维护者、发版节奏（按 tag 日期算：NCCL 约 14 周一个小版本，PyTorch 约 8 周，TE 约 4 周，两个引擎 2 周出头，FlashInfer 约 1.5 周）、二进制交付方式；下层的版本要经上层逐级钉版本才到达引擎，一处修复合入引擎最晚 23 天到用户，合入 NCCL 要 309 天；用两个锚点表上的每一格对号入座；
 - 层间契约的四种形式：精确的 wheel 版本、版本范围加运行时探测（Megatron-LM 的 142 处 `is_te_min_version`）、C ABI（vLLM 的 pynccl）、算子 schema 与 Python API；
 - 组织边界：算法、框架、kernel 团队与硬件厂商之间，接口契约和性能验收标准签在哪一层；新模型为什么先用 PyTorch 原生实现跑通作为正确性基准，再按收益逐步下沉；
 - **Java 经验参照**：JDK、Apache Commons 一类公共库、应用框架、业务代码的分层；对得上的是「越往下越稳定、越往上越贴业务」，对不上的是算子的下层（厂商库）往往是闭源二进制。
@@ -578,7 +578,7 @@ flowchart TB
 
 ### 前置要求
 
-- 读过[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)，至少是其中的[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)与[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)：知道契约、参考实现、容忍度、按平台选实现和回退各指什么；
+- 读过[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)，至少是其中的[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)、[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html)与[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)：知道契约、参考实现、容忍度、按平台选实现和回退各指什么；
 - 会用 Roofline 判断一个 kernel 是算力受限还是带宽受限（[《GPU Kernel 工程（01）：GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)；本系列在用到 GEMM 算术强度的地方会复述所需的最小集）；
 - 理解 PyTorch 的算子系统：schema、DispatchKey、自定义算子、Meta 与 Fake 实现（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)、[《扩展 PyTorch（上）——C++ 扩展与自定义算子》](/extending-pytorch-cpp-extensions-and-custom-operators.html)）；
 - 知道 `torch.compile` 的三段与融合的收益来源（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）；
@@ -599,9 +599,9 @@ flowchart TB
 - **vLLM v0.35.0**（2026-12-08，晚于本文日期）：推理侧锚点，`CustomOp`、kernel 选择、编译 pass、批不变模式、外部项目构建；
 - **SGLang v1.0.0**（2026-11-30，晚于本文日期）：kernel 依赖与 JIT kernel，作为 vLLM 的对照；
 - **FlashInfer 0.7.6.post1**（2026-12-04，晚于本文日期）：独立领域算子库的代表，vLLM v0.35.0 钉住的版本；SGLang v1.0.0 钉的是 0.7.4；
-- **torchtitan v0.5.0**（2026-12-22）：训练侧锚点之一，PyTorch 原生组件的训练做法；
-- **Megatron-LM core_v0.21.0**（2026-12-17）：训练侧锚点之二；
-- **Transformer Engine v2.22.0**（2026-12-18）：训练侧的领域算子库。
+- **torchtitan v0.5.0**（2026-12-22，晚于本文日期）：训练侧锚点之一，PyTorch 原生组件的训练做法；
+- **Megatron-LM core_v0.21.0**（2026-12-17，晚于本文日期）：训练侧锚点之二；
+- **Transformer Engine v2.22.0**（2026-12-18，晚于本文日期）：训练侧的领域算子库。
 
 硬件以 **H100 SXM**（80 GB HBM3，BF16 dense 约 989 TFLOPS，HBM 带宽 3.35 TB/s，Roofline 拐点约 295 FLOP/字节）为默认分析对象，Blackwell 只在后端选择不同的地方出现。各项目都在快速迭代，正文以**构成、判据与取舍**为主，源码引用只到目录、类与函数，不引用行号。
 
@@ -609,7 +609,7 @@ flowchart TB
 
 vLLM IR（`vllm/ir/`）是 vLLM 在模型层和各家 kernel 之间加过的一层：一个算子有一份用 PyTorch 原语写的参考实现，各家实现登记在它名下，由一张优先级表决定用哪个。上游在 2026-10 把它标为弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），v0.35.0 里 `rms_norm` 等五个算子仍走它，但不再接收新算子。
 
-本系列只在三处用到它：《数值契约与训推一致》引用它的容忍度表，《算子的准入与生命周期》把这次弃用当作一个例子，《一个理想的算子选择层》看它的收益与代价。新写一个算子的做法见[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#1-为什么要有-customop)。
+本系列主要在三处用到它：《数值契约与训推一致》引用它的容忍度表，《算子的准入与生命周期》把这次弃用当作一个例子，《一个理想的算子选择层》看它的收益与代价。新写一个算子的做法见[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#1-为什么要有-customop)。
 
 ### 关于其他硬件
 

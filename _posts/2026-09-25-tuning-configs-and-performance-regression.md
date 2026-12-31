@@ -538,7 +538,7 @@ sequenceDiagram
 - 把 10 次调用录进一个 [CUDA Graph](# "tip: CUDA 的一种执行方式：把一串 kernel 启动录下来，之后一次提交整串重放，省掉每次启动的 CPU 开销。") 再重放，测的是 GPU 上的执行时间，不含 Python 和启动开销；
 - 调优时 `num_iters` 是 20，最后取平均，单位是微秒；
 - 输入全是随机数：激活和权重取正态分布，门控输出也取正态分布，再由 top-k 选专家，所以 8 个专家分到的 token 数接近均匀。真实负载里专家冷热不均，测出来的最优值是在均匀路由下的；
-- 报 `OutOfResources`（共享内存等硬件资源不够）的组合直接跳过。
+- 报 `OutOfResources`（共享内存等硬件资源不够）的组合直接跳过；其他 `RuntimeError` 也跳过，但会打一条警告。
 
 **测量有噪声，调优只比平均值**。同一个 kernel 连测两次，耗时也会差一点：GPU 时钟随温度和功耗浮动、显存和 L2 里残留的数据不同、每次的路由不同。`tune` 对每个组合只测一轮（20 次重放的平均），然后严格取最小的那个：
 
@@ -832,7 +832,7 @@ use_tma_b = (
 
 ### 4. 加载器读不到的文件
 
-第二章第 2 节的分布表里有 9 个文件，`dtype` 字段是 `int8_w8a8`（5 个）、`float8`（2 个）、`bf16`（2 个）。v0.35.0 里所有调用 `try_get_optimal_moe_config` 的地方，dtype 字符串都来自 `_get_config_dtype_str`，它只会返回 `fp8_w8a8`、`fp8_w8a16`、`int8_w8a16`、`int4_w4a16`、`float32` 或空。这 9 个文件的名字永远拼不出来，**永远不会被读到**。
+第二章第 2 节的分布表里有 9 个文件，`dtype` 字段是 `int8_w8a8`（5 个）、`float8`（2 个）、`bf16`（2 个）。v0.35.0 里所有调用 `try_get_optimal_moe_config` 的地方，dtype 字符串几乎都来自 `_get_config_dtype_str`（只有 `dots3_note` 的视觉 MoE 直接写了 `fp8_w8a8`），它只会返回 `fp8_w8a8`、`fp8_w8a16`、`int8_w8a16`、`int4_w4a16`、`float32` 或空。这 9 个文件的名字永远拼不出来，**永远不会被读到**。
 
 以 `E=128,N=8960,device_name=NVIDIA_H100_80GB_HBM3,dtype=bf16.json` 为例，把加载器拼出的名字和目录里的名字按字段对齐：
 

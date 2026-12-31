@@ -804,7 +804,7 @@ def replacement(
 
 ![替换前后的 FX 图节点，以及 t0 这一行的数值](/img/in-post/communication-operators-all-reduce-and-overlap-fx-replace.svg)
 
-替换前，总和 [21, 62] 是图上的一个张量，要占一块显存。替换后它只在 kernel 内部出现，图上不再有这条边。两边最后的输出一样：归一化结果 [0.848, 1.133]，新残差 [30, 40]。
+替换前，总和 [21, 62] 是图上的一个张量，要占一块显存。替换后它只在 kernel 内部出现，图上不再有这条边。两边最后的输出一样：归一化结果 [0.849, 1.131]，新残差 [30, 40]。
 
 Llama 3 8B 有 32 层，每层两处带残差的 all-reduce，共 64 处。词嵌入之后还有一次 all-reduce，后面接第一层的 RMSNorm，那里还没有残差，用的是不带残差的模式。合计 65 处。
 
@@ -1636,6 +1636,7 @@ flowchart TB
 
 - FlashInfer 最先被问，执行却排在中间。提前问是为了挡住 NCCL 对称内存：FlashInfer 接的消息不交给它；
 - QuickReduce、AITER 只在 AMD 上有，PCIe IPC 和 NCCL 对称内存默认关着；
+- 图里省了一支：ROCm 上设了 `VLLM_BATCH_INVARIANT`、输入又是浮点数时，问完 vLLM custom 就走 `all_reduce_batch_invariant`，不再往下问；
 - 启动日志里列出的顺序和这条链不完全一样，排查时以代码为准。
 
 | 候选 | 判断函数 | 看输入的哪些属性 | 大小条件 |
@@ -1673,7 +1674,7 @@ flowchart TB
 
 | 路径 | 条件（全局 M = 每卡行数 × 卡数） | 做法 |
 |---|---|---|
-| native | 设了环境变量 `TORCH_SYMM_MEM_ENABLE_NATIVE_ASYNC_TP`<br/>`gather_dim = 0`、输入连续<br/>2048 < 全局 M ≤ 4096<br/>只有一个 B | 方案三：另一条 stream 逐段拷入并置信号，`torch.ops.symm_mem._async_input_mm` 按信号读 |
+| native | 设了环境变量 `TORCH_SYMM_MEM_ENABLE_NATIVE_ASYNC_TP`<br/>`gather_dim = 0`、输入连续<br/>每卡行数能被卡数整除<br/>2048 < 全局 M ≤ 4096<br/>只有一个 B | 方案三：另一条 stream 逐段拷入并置信号，`torch.ops.symm_mem._async_input_mm` 按信号读 |
 | multimem | 有交换机多播<br/>`return_A = False`、`gather_dim = 0`<br/>全局 M ≤ 2048 | 先 `multimem_all_gather_out` 一次拼齐，再普通 `matmul`，不重叠 |
 | 分解（默认） | 其余 | 方案一：`_pipelined_all_gather_and_consume`，先乘自己的段，再在两条 stream 上交替「拷一段、乘一段」 |
 

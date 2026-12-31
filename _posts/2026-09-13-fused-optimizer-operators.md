@@ -656,18 +656,18 @@ fused 优化器把「除回去」和「要不要跳过」都放进自己的 kern
 |---|---:|---:|
 | for 循环 | 2619 | 2328 |
 | foreach | 9 | 约 3072 |
-| fused | 2 | 384 |
+| fused | 2 | 387 |
 
 表：Llama 3 8B 的 AdamW 一步在三种实现下的发起与启动次数（按 v2.14.0 用 CUDA 12 构建时的装表规则推算，未在 GPU 上实测）
 
 **说明**：
 
-- 384 是这样来的：291 个张量共切成 122,593 块，每次最多 320 块；
+- 387 是这样来的：291 个张量共切成 122,593 块，每次最多 320 块，要 384 次；另有 291 个步数要加 1，一次最多 110 个张量，要 3 次；
 - **foreach 启动 kernel 的次数不一定比 for 循环少**。这个模型的张量都很大，一个张量就要好几次启动。foreach 省的是从 Python 发起的次数。张量又多又小时，它才两样都省。
 
 > [!NOTE] 用 CUDA 13 构建的 PyTorch
 >
-> kernel 的参数区更大，一次能装 2240 块而不是 320 块。foreach 降到约 440 次，fused 降到 55 次，for 循环不变。
+> kernel 的参数区更大，一次能装 2240 块而不是 320 块。foreach 降到约 440 次，fused 降到 56 次，for 循环不变。
 
 ## 七、训练框架怎样选优化器实现
 
@@ -745,7 +745,7 @@ flowchart TB
 
 只存 16 位的那个数是这样来的：float32 的 0.996 和它舍入成的 bf16 差 0.996 − 0.99609375 = −0.00009375。float32 在这附近每格是 2⁻²⁴，所以差 −0.00009375 ÷ 2⁻²⁴ ≈ −1573 格，一个 int16 放得下。
 
-TE 的 `FusedAdam` 两种都支持：`master_weights=True` 存整份，再加 `store_param_remainders=True` 只存 16 位。PyTorch 的 fused 没有这个功能，要求参数本身就是 float32。
+TE 的 `FusedAdam` 两种都支持：`master_weights=True` 存整份，再加 `store_param_remainders=True` 只存 16 位。PyTorch 的 fused 没有这个功能。bf16 参数它也收，但直接在 bf16 上改，小的更新照样会丢。
 
 TE 和 PyTorch 的 fused 其余的差别：
 
@@ -798,8 +798,12 @@ torchtitan 的参数是 [DTensor](# "tip: PyTorch 的分布式张量：一个逻
 规则写起来最简单的是「一次更新一个张量」的算子。第四章那个收张量列表的版本，列表里每个参数的切法可以不同，一条规则写不下，所以这里另包一个只收一组 p、g、m、v 的，kernel 不变：
 
 ```python title="triton_adamw_dtensor.py：只更新一个张量的算子和它的切分规则（没有运行）"
+import torch
+import triton
+from torch import Tensor
 from torch.distributed.tensor import Replicate, Shard
 from torch.distributed.tensor.experimental import register_sharding
+from triton_adamw import adamw_kernel
 
 @torch.library.custom_op("lab::adamw_one_", mutates_args=("p", "m", "v"))
 def adamw_one_(p: Tensor, g: Tensor, m: Tensor, v: Tensor, step: int, *, lr: float, beta1: float,
@@ -822,7 +826,13 @@ def adamw_one_sharding(p, g, m, v, step, **hyper):
 - [规则挂在算子上](#rs-op)，函数的参数和算子一样，只是张量换成了描述它形状和切法的对象；
 - 返回一张清单，每项是「输出怎样放，输入怎样放」。这个算子没有输出，所以前一半是空的；
 - [四个输入都是完整的](#rs-rep)，可以；
-- [四个输入都沿同一维切开](#rs-shard)，也可以。清单里没有的组合，PyTorch 会先把输入搬成清单里的某一种再算。
+- [四个输入都沿同一维切开](#rs-shard)，也可以。
+
+实际的切法不在清单里时，要看是哪个输入（按 v2.14.0 的源码推出，没有在多卡上跑过）：
+
+- **`p` 不在清单里**：报错。算子名以 `_` 结尾，DTensor 就当它原地改写第一个输入，第一个输入不能搬；
+- **`g` 的切法和 `p` 不同**：PyTorch 先把 `g` 搬成和 `p` 一样，再算；
+- **`m`、`v` 的切法和 `p` 不同**：也会先搬，但搬出来的是一份新张量，更新写进新张量就丢了，**不报错**。所以 `m`、`v` 必须和 `p` 切法一样。torchtitan 里状态跟着参数切，平时遇不到。
 
 `register_sharding` 还标着实验性，以后可能改。背景见[《分布式 PyTorch（上）——DDP 与 FSDP2：计算不切开》](/pytorch-distributed-ddp-and-fsdp2.html)。
 
@@ -831,8 +841,12 @@ def adamw_one_sharding(p, g, m, v, step, **hyper):
 第五章的 `MyAdamW` 是从 `Optimizer` 继承的，状态要自己建。接进框架时换个办法：继承 PyTorch 的 `AdamW`，状态的名字、类型、什么时候建都沿用它的，只重写 `step`：
 
 ```python title="titan_adamw.py：torchtitan 能按配置建出来的优化器（没有运行）"
+from dataclasses import dataclass
+
+import torch
 from torchtitan.components.optim import BaseOptimizer
 from torchtitan_recipes.models.llama3 import llama3_8b
+from triton_adamw_dtensor import adamw_one_
 
 class TritonAdamW(torch.optim.AdamW, BaseOptimizer):
     # !ref ti-config +5
@@ -1194,9 +1208,11 @@ Muon 的状态： ['momentum_buffer']
 | `distributed` | 各算自己的 S，加起来，再各乘各的 | 每次迭代一次，短边 × 短边 | 一样 |
 | `layer_sharded` | 每个矩阵指定一张卡，送过去算完再送回来 | 来回各一次 | 一样 |
 | `blockwise` | 各卡只拉平自己那片 | 没有 | 不一样，换了卡数结果就变 |
-| `auto` | 按运算量和带宽估一下，逐个权重在前两种里选 | 看选了哪种 | 一样 |
+| `auto` | 按运算量和带宽估一下，逐个稠密权重在前两种里选 | 看选了哪种 | 一样 |
 
 表：Megatron-LM 的 Muon 在张量并行时的几种算法（core_v0.21.0）
+
+`layer_sharded` 有前提：要同时开 `--use-distributed-optimizer` 和 `--muon-no-split-qkv`，后者关掉默认的 q、k、v 切开。只改 `--muon-tp-mode` 会报错。
 
 `duplicated` 不省运算，几张卡重复算同一个矩阵；`distributed` 省运算，但每次迭代都要等一次通信。
 
@@ -1209,18 +1225,18 @@ Muon 的状态： ['momentum_buffer']
 | 其余参数 | 自己另建一个 AdamW | 列表里再放一个 `AdamW.Config` | `--muon-scalar-optimizer`，默认 adam |
 | q、k、v 切开 | 不管，要自己切 | 用 `BlockShard` 写明每块几行 | 默认切成三块，可以每个 head 一块 |
 | 多卡 | 没有专门处理 | 整个矩阵交给一张卡算，算完送回 | 上一节的几种选项 |
-| 成批 | 没有，一个张量一个张量来 | 叠起来的专家权重用 `baddbmm` | `--muon-ns-batch-size`，默认 1 |
-| 动量系数默认值 | 0.95，用 Nesterov | 0.95，用 Nesterov | 0.9，Nesterov 要自己打开 |
+| 成批 | 没有，一个张量一个张量来 | 叠起来的专家权重用 `baddbmm` | `--muon-ns-batch-size`，默认 1；只在 `layer_sharded` 或张量并行域只有一张卡时有用 |
+| 动量系数默认值 | 0.95，用 Nesterov | 0.95，用 Nesterov | 命令行 0.9（直接建 `OptimizerConfig` 时 0.95）<br/>Nesterov 要自己打开 |
 | 迭代代码在哪 | `torch/optim/_muon.py` | `flex_shard/dist_muon.py` | 外部包 `emerging_optimizers` |
 
 表：三个框架里的 Muon
 
 **说明**：
 
-- **同样叫 Muon，默认值不同**。把 torchtitan 的配置搬到 Megatron-LM，动量和 Nesterov 都要自己写明；
+- **同样叫 Muon，默认值不同**。把 torchtitan 的配置搬到 Megatron-LM，动量、Nesterov、迭代系数（`--muon-coefficient-type`，默认 `quintic`）和更新量的缩放（`--muon-scale-mode`，默认 `spectral`）都要对一遍；
 - **PyTorch 的 Muon 没有 foreach 和 fused**，传 `foreach=True` 会报错；
-- **torchtitan 要为每个矩阵写明怎样算**：`Owned()` 表示整个矩阵交给一张卡，`BlockShard(dim=0, block_sizes=(R,))` 表示每 R 行是一个独立的矩阵。它的参数必须是 DTensor；
-- **Transformer Engine v2.22.0 没有 Muon**。
+- **torchtitan 要为每个矩阵写明怎样算**：`Owned()` 表示整个矩阵交给一张卡，`BlockShard(dim=0, block_sizes=(R,))` 表示每 R 行是一个独立的矩阵。两个外面都要再包一层 `ComputeLayout`，写明用在哪个 mesh 轴上，直接传会报 `ValueError`。它的参数必须是 DTensor；
+- **Transformer Engine v2.22.0 没有 Muon 优化器**，只有其中 Newton–Schulz 那一步的多卡实现（`optimizers/newton_schulz.py`）。
 
 在 torchtitan 里，配方把两个优化器按顺序放进列表，Muon 在前，AdamW 的 `r".*"` 收下剩下的：
 
@@ -1229,7 +1245,7 @@ OptimizersContainer.Config(
     optimizers=[
         DistMuon.Config(
             pattern=muon_pattern,                      # 只配隐藏层矩阵的名字
-            compute_sharding_by_fqn=compute_sharding,  # 每个矩阵：Owned() 或 BlockShard(...)
+            compute_sharding_by_fqn=compute_sharding,  # 参数名 → ComputeLayout(shardings_by_mesh_axis={"dp_shard": Owned()})
             bucket_configs=bucket_configs,             # 哪些矩阵一起搬、一起算
             lr=muon_lr,
             weight_decay=0.1,

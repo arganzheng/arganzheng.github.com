@@ -9,7 +9,7 @@ catalog: true
 
 > **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）；讲迁移、弃用和删除的例子保留事件当时的版本，在各处标明。
 
-算子要过的关口，前面各讲过一道：《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)里注册时的 schema 比对、[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)里的候选顺序，本系列[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)里的容忍度，[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)里的基准，[《依赖、构建与交付》](/dependencies-build-and-delivery.html)里的构建。这一篇把它们按时间串起来：一个算子怎样进入一个框架，怎样成为默认，怎样被取代，最后怎样被删掉。
+算子要过的关口，前面各讲过一道：《算子开发》的[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html)里注册时的 schema 比对、[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)里的候选顺序，本系列[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)里的容忍度，[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)里的基准，[《依赖、构建与交付》](/dependencies-build-and-delivery.html)里的构建。这一篇把它们按时间串起来：一个算子怎样进入一个框架，怎样成为默认，怎样被取代，最后怎样被删掉。
 
 例子是 vLLM 里的 `fused_add_rms_norm_static_fp8_quant`。Llama 的每个解码层里都有连着的三步：加残差、RMSNorm、量化成 [FP8](# "tip: 8 位浮点数。这里是 float8_e4m3fn：1 位符号、4 位指数、3 位尾数，H100 的张量核心能直接用它做矩阵乘。")。这个 CUDA kernel 把三步合成一次做完：
 
@@ -777,7 +777,7 @@ sequenceDiagram
 
 ### 1. 注册了但默认不选
 
-`oink` 是 `rms_norm` 的一个实现，来自一个外部插件，2026-02-24 以「opt-in」的方式进入 vLLM（PR #31828，标题是「Add opt-in SM100 Oink RMSNorm custom-op path」），到 v0.35.0 一直停在实验状态：
+`oink` 是 `rms_norm` 的一个实现，来自一个外部插件，2026-02-25 以「opt-in」的方式进入 vLLM（PR #31828，标题是「Add opt-in SM100 Oink RMSNorm custom-op path」），到 v0.35.0 一直停在实验状态：
 
 - 它登记在 `vllm/kernels/oink_ops.py`，`supported` 要求 compute capability ≥ 10.0 且外部插件注册了 `oink::` 下的算子；
 - 默认不选它。要用它，部署者设环境变量 `VLLM_USE_OINK_OPS=1`；
@@ -977,8 +977,8 @@ environment_variables: dict[str, Callable[[], Any]] = {
 | 时间 | PR | 事件 | 首次进入的版本 |
 |---|---|---|---|
 | 2024-05-16 | #4790「Add GPTQ Marlin 2:4 sparse structured support」 | 准入：kernel、绑定、量化配置类、模型测试，18 个文件、新增 2131 行；pcmoritz 批准 | v0.4.3 |
-| 2026-01-08 | #31688「[Quantization] Deprecate Long Tail of Schemes」 | 弃用：连同另外 13 个方案进入 `DEPRECATED_QUANTIZATION_METHODS`，默认报错 | v0.14.0（01-16） |
-| 2026-01-28 | #32688「[Quantization][Deprecation] Remove Marlin 24」 | 删除：20 个文件、删除 3161 行 | v0.16.0（02-24） |
+| 2026-01-09 | #31688「[Quantization] Deprecate Long Tail of Schemes」 | 弃用：连同另外 13 个方案进入 `DEPRECATED_QUANTIZATION_METHODS`，默认报错 | v0.14.0（01-17） |
+| 2026-01-28 | #32688「[Quantization][Deprecation] Remove Marlin 24」 | 删除：20 个文件、删除 3161 行 | v0.16.0（02-25） |
 
 Table: gptq_marlin_24 的准入、弃用与删除
 
@@ -1105,7 +1105,7 @@ Table: check_forward_backward_compatibility.py 的 ALLOW_LIST 条目格式
 
 vLLM 的删除版本写在日志字符串里，过期没人发现；这里**过期由代码判断**，忘了清理也不会一直豁免下去。图里两条的来历：
 
-1. `("aten::_fused_rms_norm", datetime.date(2025, 12, 30))`，临时豁免。#153666 改了它的 schema：`normalized_shape_ndim`（一个整数）换成 `normalized_shape`（一个列表），返回值从一个张量变成两个，都属于上图里不兼容的改法。它当时只在 MPS 上有实现、不支持反向，所以给了五个月的豁免，到 v2.14.0（2026-08-26）已经过期；
+1. `("aten::_fused_rms_norm", datetime.date(2025, 12, 30))`，临时豁免。#153666 改了它的 schema：`normalized_shape_ndim`（一个整数）换成 `normalized_shape`（一个列表），返回值从一个张量变成两个，都属于上图里不兼容的改法。它当时只在 MPS 上有实现、不支持反向，所以给了五个月的豁免，到 v2.14.0（2026-08-27）已经过期；
 2. `("aten::rename", datetime.date(9999, 1, 1), None, True)` 一组九条，注释是「Named tensor removal: all dimname/named overloads and ops permanently removed」。日期写到 9999 年表示永久豁免，第四个元素 `True` 声明它们不是 core。第八章讲这次删除。
 
 ### 5. PyTorch 的一次弃用到删除：`torch.cholesky`
@@ -1116,8 +1116,8 @@ vLLM 的删除版本写在日志字符串里，过期没人发现；这里**过�
 
 | 时间 | PR | 事件 | 版本 |
 |---|---|---|---|
-| 2021-05-10 | #57725「Deprecate torch.cholesky」 | 调用时打一次警告，警告里写好替换方法 | v1.9.0（2021-06-11） |
-| 2026-06-10 | #186817「Remove deprecated torch.cholesky」 | 删掉 ATen 算子，留一个只会报错的 Python 函数；allowlist 加两条永久豁免 | v2.14.0（2026-08-26） |
+| 2021-05-11 | #57725「Deprecate torch.cholesky」 | 调用时打一次警告，警告里写好替换方法 | v1.9.0（2021-06-11） |
+| 2026-06-10 | #186817「Remove deprecated torch.cholesky」 | 删掉 ATen 算子，留一个只会报错的 Python 函数；allowlist 加两条永久豁免 | v2.14.0（2026-08-27） |
 
 Table: torch.cholesky 的弃用与删除
 
@@ -1166,15 +1166,15 @@ equal: True True
 
 [vLLM IR](/operator-integration-pytorch-and-vllm.html#4-多一层的写法vllm-ir已弃用) 给 `rms_norm` 这类**不和权重布局、批次条件绑在一起的小算子**建一张登记表：一个算子登记一次参考实现，各平台的 kernel 登记成它的 provider（实现提供者），部署者用 `--ir-op-priority.<算子>=<provider 列表>` 决定先试哪个。它统一的只是这类算子「选哪个实现」这一步，第三章的三种接法都还在：`gdn_prefill_conv` 这样的条件函数不归它管，融合 pass 也照旧，只是把模式写在了 IR 算子上。
 
-上游决定去掉它，kernel 改由平台直接选。第一步是 2026-10-23（UTC）合入的 [PR #63371](https://github.com/vllm-project/vllm/pull/63371)「[vLLM IR] Deprecate ir_op_priority ahead of vLLM IR removal」。本节只讲怎样拆；为什么要撤、说明了什么，在[《一个理想的算子选择层》](/an-ideal-operator-selection-layer.html#三ir-为什么被撤)。
+上游决定去掉它，kernel 改由平台直接选。第一步是 2026-10-23 合入的 [PR #63371](https://github.com/vllm-project/vllm/pull/63371)「[vLLM IR] Deprecate ir_op_priority ahead of vLLM IR removal」。本节只讲怎样拆；为什么要撤、说明了什么，在[《一个理想的算子选择层》](/an-ideal-operator-selection-layer.html#三ir-为什么被撤)。
 
 #### 6.1 先弃用开关
 
 | 时间 | 事件 | 用户看到什么 |
 |---|---|---|
-| 2026-03-31 | PR #33825 加入 IR 机制，第一个算子是 `rms_norm` | — |
-| 2026-05-02（UTC） | PR #36823 加入第二个算子 `fused_add_rms_norm`，44 个文件 | — |
-| 2026-10-23（UTC） | PR #63371 合入：4 个文件、新增 38 行、不删代码；合入时最新的发布版本是 v0.32.0 | 设了 `--ir-op-priority` 的人多看到一条警告，参数照常生效 |
+| 2026-04-01 | PR #33825 加入 IR 机制，第一个算子是 `rms_norm` | — |
+| 2026-05-02 | PR #36823 加入第二个算子 `fused_add_rms_norm`，44 个文件 | — |
+| 2026-10-23 | PR #63371 合入：4 个文件、新增 38 行、不删代码；合入时最新的发布版本是 v0.32.0 | 设了 `--ir-op-priority` 的人多看到一条警告，参数照常生效 |
 | 2026-12-08 | v0.35.0：参数、警告、`vllm/ir` 都在，`vllm/ir/ops/` 下有 5 个算子 | 同上 |
 | 2026-12-25 | v0.36.0：同上，警告仍写「v0.34.0 删除」 | 同上 |
 

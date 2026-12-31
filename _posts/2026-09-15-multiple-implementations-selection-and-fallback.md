@@ -596,7 +596,7 @@ class PerCall:
 | `can(cfg)` | `can_implement(config)`，返回（能不能，理由） |
 | `TABLE` | `_POSSIBLE_KERNELS[PlatformEnum.CUDA]` |
 | `choose()` | `choose_mp_linear_kernel()` |
-| `want` | `--linear-backend`，但做不了时只告警就换 |
+| `want` | `--linear-backend`；这种格式里没有它的 kernel 时告警就换，有而做不了时照样报错 |
 | `disabled` | `VLLM_DISABLED_KERNELS` |
 | `Choice.skipped` | 选成功时丢弃，全都不行时进 `ValueError` |
 
@@ -611,7 +611,7 @@ def register() -> None:
     register_linear_kernel(LabW4A16LinearKernel, PlatformEnum.CUDA, "mp")
 ```
 
-包装类怎样写、插件怎样打包，见[《低比特线性层的算子》](/low-bit-linear-layer-operators.html#七把自己的-kernel-接进-vllm)。
+包装类怎样写、插件怎样打包，见[《低比特线性层》](/low-bit-linear-layer-operators.html#七把自己的-kernel-接进-vllm)。
 
 **登记了不等于会被选中**。`register_linear_kernel` 只会把它追加到表尾，函数没有「插到哪里」这个参数。`qkv_proj` 问到 Machete 就停了，轮不到它。要让它被选中，只能用 `VLLM_DISABLED_KERNELS` 禁掉前面所有能做的，或者改 vLLM 的源码换位置。这正是第四章第一条「部署者能改顺序」没有做到时的后果。
 

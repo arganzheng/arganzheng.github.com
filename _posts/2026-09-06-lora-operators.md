@@ -778,7 +778,7 @@ vLLM v0.35.0 的 `vllm/lora/` 下有 44 个 `.py` 文件，和算子有关的按
 | ^^ | `ops/torch_ops/` | 原语写的 `sgmv_*`、`bgmv_*`，CPU 用 |
 | ^^ | `ops/xpu_ops/` | 包装外部包 `vllm_xpu_kernels` 的 `bgmv_*`，Intel GPU 用 |
 | 按平台调 kernel | `punica_wrapper/` | `PunicaWrapperBase` 定接口；`PunicaWrapperGPU`、`PunicaWrapperCPU`、`PunicaWrapperXPU` 各接一套 kernel；`punica_selector.py` 按平台选一个 |
-| 层 | `layers/` | 23 个 `*WithLoRA` 类，各包住一种基座层：列并行、行并行、合并的 QKV、gate_up、MoE、嵌入、`lm_head` 等 |
+| 层 | `layers/` | 登记了 23 个 LoRA 层类（`*WithLoRA`、`*WithShardedLoRA`），各包住一种基座层：列并行、行并行、合并的 QKV、gate_up、MoE、嵌入、`lm_head` 等 |
 | 槽位与 adapter | `model_manager.py`、`worker_manager.py`、`lora_model.py`、`lora_weights.py`、`peft_helper.py` | 把模型里的层换成带 LoRA 的版本，管理槽位和 [LRU](# "tip: Least Recently Used：容量满时先换出最久没用过的那个。")，从磁盘读 adapter、校验 rank、把 s 乘进 B |
 
 表：vLLM v0.35.0 里 LoRA 算子相关的目录与分工
@@ -1144,9 +1144,9 @@ SGLang v1.0.0（2026-11-30）的 `--lora-backend` 有 `triton`、`csgmv`、`asce
 
 ![同一批 7 行：vLLM 按整批开满，SGLang 按段开](/img/in-post/lora-operators-sglang-segments.svg)
 
-- **程序数**：vLLM 不知道每组几行，只能按最坏情况开满；SGLang 先在主机上把段数算好，有几段开几个；
+- **程序数**：vLLM 不知道每组几行，只能按最坏情况开满；SGLang 先在主机上把段数算好，有几段开几个（不用 CUDA Graph 时）；
 - **rank**：t4 的 adapter 是 rank 1，SGLang 只算 1 列，补的 0 不算；
-- 代价是段数每步在变，grid 的大小也跟着变，而且每步要在主机上先把段切好。
+- 代价是段数每步在变，grid 的大小也跟着变，而且每步要在主机上先把段切好。录进 CUDA Graph 时 grid 不能变，SGLang 就按「token 数 ÷ 16 + 槽位数」开满，多出来的 program 读到空段就返回。
 
 和第三章的 Triton 版逐项对照：
 
@@ -1512,8 +1512,8 @@ v0.35.0 的 `tests/lora/` 下有 42 个文件。和本文的算子直接相关�
 |---|---|---|---|
 | kernel（`tests/lora/utils.py` 的 `assert_close`） | rtol = atol = 6e-2 | rtol = atol = 6e-2 | rtol = atol = 1e-2 |
 | 层（`test_layers.py` 的 `TOLERANCES`） | rtol = atol = 5e-3 | rtol = 3e-2，atol = 2e-2 | rtol = atol = 5e-3 |
-| MoE kernel（`test_fused_moe_lora_kernel.py`） | | atol = rtol = 1e-2 | |
-| 批不变（`test_fused_moe_lora_kernel.py`、`test_lora_shrink_batch_invariant.py`） | | atol = rtol = 0 | |
+| MoE kernel（`test_fused_moe_lora_kernel.py`） | | atol = rtol = 1e-2 到 2e-2，按用例 | |
+| 批不变（`test_fused_moe_lora_kernel.py`、`test_lora_shrink_batch_invariant.py`） | | atol = rtol = 0（后一个文件用 `torch.equal`） | |
 
 表：LoRA 测试的容忍度（vLLM v0.35.0）
 
@@ -1549,7 +1549,7 @@ v0.35.0 的 `tests/lora/` 下有 42 个文件。和本文的算子直接相关�
 7. **其他平台**：CPU 用 PyTorch 原语（sgmv 展开成 bgmv，最后是 `einsum`）；XPU 用外部包的 BGMV kernel，整批一个 adapter 且 token 数 × rank ≥ 8192 时改用两次 dense GEMM。
 8. **MoE 层**：槽位多一维专家，LoRA 增量插在专家实现内部，w13 的在激活前、w2 的在加权求和前；专家类混入 `LoRAExpertsMixin` 才能和 LoRA 一起用。
 9. **其他实现**：S-LoRA 让 adapter 和 KV cache 共用一个按页分配的池，按真实 rank 占页，kernel（MBGMM、MBGMV）按页表取权重；SGLang 默认的 `csgmv` 仍是固定槽位，但组再切成定长段、按真实 rank 屏蔽补 0 的列；FlashInfer v0.7.6.post1 没有 SGMV kernel，`SegmentGEMMWrapper` 用 CUTLASS 的 grouped GEMM 做严格的按连续段矩阵乘。
-10. **接进 vLLM**：基座权重处理完后，`from_layer` 按类型把层换成 23 个 `*WithLoRA` 之一；层的前向是基座 `quant_method.apply` 加 `punica_wrapper.add_lora_linear`，基座是哪种低比特实现都可以；槽位满了换出最久没用的，换的是槽位里的数，地址不变；调度器保证一批不超过 `max_loras` 个 adapter。
+10. **接进 vLLM**：基座权重处理完后，`from_layer` 按类型把层换成登记过的 23 个 LoRA 层类之一；层的前向是基座 `quant_method.apply` 加 `punica_wrapper.add_lora_linear`，基座是哪种低比特实现都可以；槽位满了换出最久没用的，换的是槽位里的数，地址不变；调度器保证一批不超过 `max_loras` 个 adapter。
 11. **CUDA Graph 与编译**：编号表和槽位预分配、原地写，地址不变；grid 第三维默认固定为 `max_loras + 1`，按 0 和 `max_loras + 1` 两档捕获；「有没有 LoRA」「几组」存成 CPU 张量，在注册成自定义算子的 kernel 内部才读。
 12. **加一种 kernel**：没有候选表。新平台写一个 `PunicaWrapperBase` 的子类（至少六个方法）并从平台类的 `get_punica_wrapper` 返回它；同平台换 kernel 要改 wrapper；MoE 专家混入 `LoRAExpertsMixin`。测试和逐 adapter 循环的参考比，bf16 层测试的容忍度是 `rtol = 3e-2`、`atol = 2e-2`。
 

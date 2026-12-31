@@ -50,7 +50,7 @@ transition: slide
 <aside class="notes" markdown="1">
 总纲「系列的整体主线」。01 讲三条实现路线和三种融合办法，后面各篇讲「现有几种实现」时都用这些名字；03 讲把 kernel 接进 PyTorch 和 vLLM 的完整过程，每一类算子都要做；02 起讲一类算子的各篇用同一个骨架：算什么（公式加一个能手算的小例子）→ 自己实现一个最小的（CPU 上能跑；04 到 16 再用 Triton 写一个只抓这类算子 GPU 难点的最小 kernel，和 CPU 参考对拍）→ 现有几种实现各是怎么做的 → 什么时候选哪种 → 接进引擎要实现哪些接口、怎么被选中 → 测试与验收。attention、线性注意力、MoE 分上下篇，两篇合起来走完这个骨架。拿到一类新算子，按这六块逐项回答，就是它的开发计划。
 分组之间的过渡：同样的步骤，多绑一样东西（权重布局 → 槽位与编号表 → KV cache → 定长递推状态）；再到几样都绑的整层算子和每步才能定的算子；再多一个反向和跨步的状态；最后各类都有多个实现，先横向比较怎样选，再讲跑起来以后怎样确认和排障。这两篇放最后，要等读者把每一类都见过；排障要先知道各类算子的选择结果记在哪里，所以排在选择之后。
-没有 NVIDIA 显卡也能做完全部练习；性能数字只引用上游源码注释、PR 和基准里有出处的；真实实现通过读源码讲做法和数据布局，内层循环指向《GPU Kernel 工程》。
+没有 NVIDIA 显卡也能做大部分练习，接进框架的四个脚本要显卡；性能数字只引用上游源码注释、PR 和基准里有出处的；真实实现通过读源码讲做法和数据布局，内层循环指向《GPU Kernel 工程》。
 </aside>
 
 ---
@@ -330,7 +330,7 @@ vLLM IR（第四章第 4 节）：v0.35.0 里 RMSNorm 的一次调用穿过三�
 - 激活有异常值：FP8 比 int8 稳；分布均匀：int8 误差略小
 
 <aside class="notes" markdown="1">
-原文第五章第 2–4 节。只量化权重的后备从 Turing（75）起就有，所以「checkpoint 能不能加载」和「能不能用上低精度的 Tensor Core」是两回事；H100 上加载 NVFP4 checkpoint，默认按只量化权重跑；L4（89）上按块 FP8 落到 Marlin 的 W8A16 并打告警。
+原文第五章第 2–4 节。只量化权重的后备从 Turing（75）起就有（T4 上的 MXFP4 要指定 Humming），所以「checkpoint 能不能加载」和「能不能用上低精度的 Tensor Core」是两回事；H100 上加载 NVFP4 checkpoint，默认按只量化权重跑；L4（89）上按块 FP8 落到 Marlin 的 W8A16 并打告警。
 int8 还是 FP8 看激活的分布（第五章第 3 节）：没有异常值时 int8 误差 0.0117、FP8 0.0383；前 2 个通道乘 50 之后 int8 变成 0.0502（23.14% 的激活被量化成 0），FP8 是 0.0258。按块 FP8 是 `Fp8Config` 带 `weight_block_size` 的情形（权重 128 × 128 一个 scale，激活每 token 每 128 个一个、只能动态），走单独的候选表。
 </aside>
 
@@ -367,7 +367,7 @@ Humming（第四章第 10 节）：PyPI 包 `humming-kernels`（v0.35.0 的 CUDA
 **`can_implement` 的每一条限制都返回一句人能读懂的理由**
 
 <aside class="notes" markdown="1">
-原文第七章、第八章；选不到时与开关在第六章第 5、6 节。全部候选被拒时，这些理由就是部署者看到的错误信息：mixed precision、int8、FP8 的表没有兜底，构造模型时抛 `ValueError`，每个候选一条理由；NVFP4、MXFP4、MXFP8、MXFP6 退到模拟实现（NVFP4 打告警）。W4A16 不兜底是有意的：解量化再乘要读 4 倍的权重字节。部署者能动的开关 `VLLM_DISABLED_KERNELS`、`--linear-backend` 只能删，不能排。
+原文第七章、第八章；选不到时与开关在第六章第 5、6 节。全部候选被拒时，这些理由就是部署者看到的错误信息：mixed precision、int8、FP8 的表没有兜底，构造模型时抛 `ValueError`，每个候选一条理由；NVFP4、MXFP4、MXFP8、MXFP6 退到模拟实现（NVFP4 打告警；MXFP4 的要装 amd-quark，CUDA 上默认没有）。W4A16 不兜底是有意的：解量化再乘要读 4 倍的权重字节。部署者能动的开关 `VLLM_DISABLED_KERNELS`、`--linear-backend` 只能删，不能排。
 测试：重排和 Python 参考逐元素相等；矩阵乘和「激活 × 解量化后的权重」比（`test_marlin_gemm` 平均相对误差小于 0.04，`test_triton_w4a16` rtol、atol 0.01）；选择断言期望的类名。选中了谁看默认日志里的汇总表 `Backends selected for …`；跳过的候选为什么被跳过不记日志；逐层读 `quant_method.kernel`（FP8 是 `quant_method.fp8_linear`）。
 落地顺序：先定布局 → PyTorch 写重排和解量化再乘的参考前向，在 CPU 上和 `F.linear` 对上 → 写 kernel 和 GPU 上的重排 → 包装类 → 登记、定位置、补选择测试 → 在真实 checkpoint 上读层对象确认。
 本篇常见误区：「候选都做不了会退到一个慢实现」；「权重读错布局会报错」；「`VLLM_DISABLED_KERNELS` 能调顺序」；「运行中可以按 batch 换 kernel」。
@@ -817,9 +817,9 @@ CUDA Graph（第四章第 4 节）只在纯 decode 的 batch 上整图重放。
 **同一种格式，结果随 GPU 和并行方式变**
 
 <aside class="notes" markdown="1">
-原文第四章第 1 节、附录第 7 节的判断表（按 v0.35.0 源码推出，未运行）。H100 bf16 行：装的 FlashInfer 没有 `cute_dsl_fused_moe_bf16` 时是 `TritonExperts`。H100 FP8 分块：`ep_size` 为 1 时 Triton 提到最前，大于 1 时 FlashInfer CUTLASS 提到最前；DeepEP low-latency 时是 `BatchedDeepGemmExperts`。B200 上换并行方式会换类，不一定换 kernel 库：TRT-LLM 的几个后端都是「Monolithic 版优先，开了 all2all 就落到 Modular 版」，因为 Monolithic 版自己做路由，只看得到本卡的 token。
+原文第四章第 1 节、附录第 7 节的判断表（按 v0.35.0 源码推出，未运行）。H100 bf16 行：装的 FlashInfer 没有 `cute_dsl_fused_moe_bf16` 时是 `TritonExperts`。H100 FP8 分块：`ep_size` 为 1 时 Triton 提到最前，大于 1 时 FlashInfer CUTLASS 提到最前；DeepEP low-latency 时是 `BatchedDeepGemmExperts`。B200 上换并行方式会换类，不一定换 kernel 库：TRT-LLM 的几个后端都是「Monolithic 版优先，开了 all2all 就落到 Modular 版」，因为 Monolithic 版自己做路由，只看得到本卡的 token；FP8 和不量化的例外，用 `allgather_reducescatter` 时每卡收齐了全部 token，Monolithic 版仍然能用。
 H100 上 NVFP4 其实按 W4A16 跑：没有一个 9.0 上的后端执行 NVFP4 的激活量化，日志有 `runs … activations as unquantized` 的警告；设 `VLLM_STRICT_QUANT_SCHEME=1` 让它落到更慢的模拟实现。没装 humming-kernels 时 W4A16、NVFP4 落到 `MarlinExperts`。AMD 上默认落到 Triton，设了 `VLLM_ROCM_USE_AITER=1` 才用 AITER。
-候选顺序的依据（附录第 6 节）分三种：注释写了原因的（DeepEP v2 的补齐行、Hopper 上未量化 FlashInfer kernel 比 Triton 慢、consumer Blackwell 的共享内存限制）；只写了偏好、没附基准的（Hopper 上分块 FP8「张量并行偏好 Triton、专家并行偏好 FlashInfer CUTLASS」，Humming 只在 9.0 上排到 Marlin 前）；只写偏好、但能从接口推出原因的（TRT-LLM 的 Monolithic 版排在 Modular 版前：它只接不用 all2all 的部署，排前面不会让谁选不到 TRT-LLM，两者都答应时它连路由一起做、做的事更少）。
+候选顺序的依据（附录第 6 节）分三种：注释写了原因的（DeepEP v2 的补齐行、Hopper 上未量化 FlashInfer kernel 比 Triton 慢、consumer Blackwell 的共享内存限制）；只写了偏好、没附基准的（Hopper 上分块 FP8「张量并行偏好 Triton、专家并行偏好 FlashInfer CUTLASS」，Humming 只在 9.0 上排到 Marlin 前）；只写偏好、但能从接口推出原因的（TRT-LLM 的 Monolithic 版排在 Modular 版前：它只接不用 all2all 的部署（FP8 和不量化的还接 `allgather_reducescatter`），排前面不会让谁选不到 TRT-LLM，两者都答应时它连路由一起做、做的事更少）。
 </aside>
 
 <!-- v -->
@@ -1101,7 +1101,7 @@ MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退
 |---|---|---|
 | 每步多几次判断 | 录进 CUDA Graph 后不再问 | 在图外，每步都问 |
 | 候选要备着 | 每个都占缓冲区 | 几乎不占显存 |
-| 拼批会改变结果 | 相加的顺序可能不同 | 随机数来源不同，带 `seed` 可避免 |
+| 拼批会改变结果 | 相加的顺序可能不同 | 随机数来源不同，带 `seed` 可固定；logits 的末位差另说 |
 | 要测的组合变多 | 每个候选、每段边界 | 每个候选、混批 |
 
 <aside class="notes" markdown="1">
@@ -1646,7 +1646,7 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 | 训练的跨步状态（优化器、delayed FP8） | 存在哪、谁更新、进 checkpoint、重放时怎么办 | 优化器在构造时；FP8 recipe 在进入 `autocast` 时 | 优化器实现原理上能换；状态丢了不报错 |
 
 <aside class="notes" markdown="1">
-《算子接入——把 kernel 接进 PyTorch 和 vLLM》第八章「别的算子多交什么」、《多实现的选择与回退》第三章的「各套机制一览」、《采样算子》第十章第 3 节的对比表。RMSNorm 交的六样（契约、实现、选择、与编译器的接口、测试、交付）每个算子都要交。
+《算子接入——把 kernel 接进 PyTorch 和 vLLM》第八章「别的算子多交什么」、《多实现的选择与回退》第三章的「各套机制一览」、《采样算子》第十章的对比表。RMSNorm 交的六样（契约、实现、选择、与编译器的接口、测试、交付）每个算子都要交。
 定得越早，结果固化得越深（重排过的权重、按后端分配的 KV cache、编译缓存、CUDA Graph）；定得越晚，代价换成每步的判断、常驻的候选和随拼批而变的结果。同时绑两样的拆成两次定：MoE 构造时选专家实现、每步查分块参数；LoRA 启动时分槽位、每步建编号表。
 </aside>
 
@@ -1742,5 +1742,5 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 - [《系列总结与通关自测》](/operator-development-series-recap-and-self-test.html)
 
 <aside class="notes" markdown="1">
-本系列在 AI-Infra 学习地图计算栈的「框架与算子库」，排在《GPU Kernel 工程》和《大模型推理系统揭秘》之后；《算子工程》以本系列为前置。配套练习在 `ai-learning-labs` 仓库的 `operator-development/` 下，各篇一个目录，只依赖 PyTorch，在笔记本的 CPU 上就能跑；04 到 16 的 `triton_*.py` 另要 Triton 3.8，没有显卡时设 `TRITON_INTERPRET=1` 用解释器在 CPU 上跑。
+本系列在 AI-Infra 学习地图计算栈的「框架与算子库」，排在《GPU Kernel 工程》和《大模型推理系统揭秘》之后；《算子工程》以本系列为前置。配套练习在 `ai-learning-labs` 仓库的 `operator-development/` 下，各篇一个目录，只依赖 PyTorch，在笔记本的 CPU 上就能跑；04 到 16 的 `triton_*.py` 另要 Triton 3.8，没有显卡时设 `TRITON_INTERPRET=1` 用解释器在 CPU 上跑。例外是接进框架的四个脚本：`vllm_w4a16_kernel.py`、`vllm_lab_attention.py`、`titan_adamw.py`、`te_custom_recipe.py` 要显卡和对应的框架。
 </aside>

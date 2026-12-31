@@ -369,8 +369,8 @@ vLLM 自己的 CUTLASS FP8 块量化 kernel 在候选表里排第 3，H100 上�
 |---|---|---:|
 | 引擎（vLLM `csrc`） | vLLM 发版 | 23 天 |
 | 领域库（FlashInfer） | FlashInfer 发版，vLLM 钉上它 | 38 天 |
-| 框架（PyTorch） | PyTorch 发版，vLLM 钉上它 | 129 天 |
-| 厂商库（NCCL） | NCCL 发版，PyTorch 钉上它，vLLM 钉上 PyTorch | 310 天 |
+| 框架（PyTorch） | PyTorch 发版，vLLM 钉上它 | 127 天 |
+| 厂商库（NCCL） | NCCL 发版，PyTorch 钉上它，vLLM 钉上 PyTorch | 309 天 |
 
 Table: 一处改动合入不同的层之后，最晚多少天随 vLLM 到用户手里（2026 年各库的 tag 日期）
 
@@ -459,7 +459,7 @@ Table: 放错层的两个方向各付出什么
 | 跨框架复用 | 别的框架有没有同一个契约的实现或调用 | 复用高：作用范围大的层 | custom all-reduce 复制成三份：vLLM 一份、SGLang 两份 |
 | 算法收敛程度 | 契约在最近几个版本里变了几次 | 收敛低：留在引擎或框架里迭代 | 18 种新 KV 存储类型，每种最晚 38 天而不是 23 天 |
 | 硬件亲和度 | 按哪些架构编译，启用条件里有没有硬件；真实形状下的算术强度 | 亲和高：领域库或厂商库；亲和低：编译器 | 引擎自己的 FP8 kernel 每版都要编、要测 |
-| 发版与交付节奏 | 改动跟着谁变，下层到引擎要多久 | 跟着模型变：引擎 | 引擎 23 天，领域库 38 天，框架 129 天，厂商库 310 天 |
+| 发版与交付节奏 | 改动跟着谁变，下层到引擎要多久 | 跟着模型变：引擎 | 引擎 23 天，领域库 38 天，框架 127 天，厂商库 309 天 |
 | 维护归属 | 缺口出现时谁来补 | 只有引擎需要：引擎；要专家持续投入：专门的库 | 为带种子的请求维护两千多行的第二份采样实现 |
 
 Table: 六条判据的查法、读数方向与放错的代价
@@ -739,7 +739,7 @@ flowchart TB
 
 #### 库定义接口，引擎写翻译层
 
-vLLM 的 FlashInfer 后端每步都把自己的 `block_table` 翻译成 FlashInfer 的 `plan()` 要的三个数组：
+走 FlashInfer 的原生 wrapper 时，vLLM 每步都把自己的 `block_table` 翻译成 FlashInfer 的 `plan()` 要的三个数组：
 
 ```python title="vllm/v1/attention/backends/flashinfer.py：FlashInferMetadataBuilder._compute_flashinfer_kv_metadata（v0.35.0，节选）"
 # !ref indptr +3
@@ -1128,7 +1128,7 @@ Table: 七个算子与一个对照在六条判据上的读数与结论（vLLM v0
 3. **冲突时以状态耦合为准**：私有格式跨层的接口代价最高（vLLM 的 KV 存储类型一年多里从 5 种变成 23 种），格式由写它的算子定义（vLLM 和 SGLang 的 KV 写入约定互不相同，FlashInfer 的 `append_paged_kv_cache` 两个引擎都不用），状态的不变量只有引擎能测。
 4. **能拆先拆**：读状态的 kernel 可以交给领域库，由库定义显式接口、引擎写翻译层（`block_table` 到 FlashInfer 的 CSR 三数组）；状态在初始化时传一次也是一种拆法（FlashInfer 的融合 all-reduce 在创建工作区时接收进程组）。写状态的 kernel 一般拆不开；Hopper 上 `nvfp4` 的写入能交给 FlashInfer，是因为读它的也是 FlashInfer，slot 号又成了显式参数。
 5. **七个算子的结论**：KV 写入、custom all-reduce 留在引擎；FP8 块量化 GEMM、decode attention 进领域库；RMSNorm 交给框架与编译器；MoE 框架在引擎、专家 GEMM 在领域库；采样的 kernel 在领域库、请求状态与回退在引擎。bf16 GEMM 与 NCCL 这类标准原语在厂商库。
-6. **代价要算成数**：一个不认识 -1 的写入实现，每个补齐行每步改坏另一个请求 64 KiB 的 KV（Llama 3 8B，TP=2）；一处改动合入引擎最晚 23 天到用户，合入 FlashInfer 38 天，PyTorch 129 天，NCCL 310 天；同一个 FP8 GEMM，decode（M = 64）带宽受限、prefill（M = 8192）算力受限。
+6. **代价要算成数**：一个不认识 -1 的写入实现，每个补齐行每步改坏另一个请求 64 KiB 的 KV（Llama 3 8B，TP=2）；一处改动合入引擎最晚 23 天到用户，合入 FlashInfer 38 天，PyTorch 127 天，NCCL 309 天；同一个 FP8 GEMM，decode（M = 64）带宽受限、prefill（M = 8192）算力受限。
 7. **放错层的代价不对称**：放得太高是复制（SGLang 的 custom all-reduce 改编自 vLLM v0.8.2，MoE 配置 vLLM 369 个、SGLang 405 个），可以事后下沉；有状态的算子放得太低，格式由两个仓库共同拥有，很难收回。
 
 ## 七、自测

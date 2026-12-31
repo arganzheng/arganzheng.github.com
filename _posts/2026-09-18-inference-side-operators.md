@@ -32,7 +32,7 @@ vLLM 每一步把若干请求拼成一个 batch 做一次前向，本文说的�
 - **图节点**是计算图里对算子的一次调用；
 - **kernel** 是 GPU 上实际启动执行的函数。
 
-三者不是一一对应：一次算子调用可能落到一个 kernel，也可能展开成多个；编译器还可以把多个调用融合成一个 kernel。[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)用 RMSNorm 走了一遍算子的 schema、参考实现和各个具体实现。本文追的是一步里实际会调用哪些 kernel、各来自哪个库。
+三者不是一一对应：一次算子调用可能落到一个 kernel，也可能展开成多个；编译器还可以把多个调用融合成一个 kernel。[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)用 RMSNorm 走了一遍参考实现和各个具体实现，schema 与注册在[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html)。本文追的是一步里实际会调用哪些 kernel、各来自哪个库。
 
 本文的核心问题是：
 
@@ -690,7 +690,7 @@ attention 也是这样：`Attention.forward` 先 `torch.empty` 出 `output`，�
 **说明**：
 
 - `Tensor!` 表示 kernel 原地写这个参数，`-> ()` 表示没有返回值：**内存由调用者分配，kernel 只往里写**；
-- 第一个理由是调用者能决定输出放在哪：attention 的 `output` 先按 `[T, 32 × 128]` 分配，再 `view` 成 `[T, 32, 128]` 传进去，`flash_attn_varlen_func` 只写前 `num_actual_tokens` 行，补齐的行留着不管；
+- 第一个理由是调用者能决定输出放在哪：attention 的 `output` 先按 `[T, 32 × 128]` 分配，再 `view` 成 `[T, 32, 128]` 传进去，`flash_attn_varlen_func` 只写前 `num_actual_tokens` 行（整图 CUDA Graph 时这个数已经含补齐的行）；
 - 第二个理由是 CUDA Graph。`unified_attention_with_output` 上的装饰器 `eager_break_during_capture` 的文档写明：被它装饰的算子必须写进调用者提供的输出，「返回一个新张量，每次重放地址都会变，下游的图段就会失效」；
 - 代价是正确性压到了调用者身上：形状、步长、数据类型分配错了，kernel 不一定报错。
 
@@ -799,7 +799,7 @@ CUDA Graph 把一步里的 kernel 启动、参数和显存地址录下来，之�
 
 #### 5.2 按 51 个大小录，每步向上补齐
 
-vLLM 默认在启动时按 51 个 token 数捕获：1、2、4，8 到 248 每隔 8 一个，256 到 512 每隔 16 一个（最大值是 `min(max_num_seqs × 2, 512)` 再和 `max_num_batched_tokens` 取小；B200 这一代把 512 换成 1024）。一步的 token 数向上补齐到最近的捕获大小：50 个请求的 decode 步用大小为 56 的那张图，多出的 6 行是补齐行：
+vLLM 默认在启动时按 51 个 token 数捕获：1、2、4，8 到 248 每隔 8 一个，256 到 512 每隔 16 一个（最大值是 `min(max_num_seqs × 2, 512)` 再和 `max_num_batched_tokens` 取小）。B200 这一代（CC 10.x）不共用一张表：prefill 按 token 数另排，最大到 8192；decode 按请求数另排，最大到 `max_num_seqs`。下面以 H100 为例。一步的 token 数向上补齐到最近的捕获大小：50 个请求的 decode 步用大小为 56 的那张图，多出的 6 行是补齐行：
 
 ![decode 50 个请求补齐到 56 时 CUDA Graph 读的预分配缓冲区（vLLM v0.35.0）](/img/in-post/inference-side-operators-cudagraph-buffers.svg)
 
@@ -848,7 +848,7 @@ attention 后端怎样声明自己支持哪一级捕获、元数据怎样按最�
 
 | 契约 | 为了什么 | 违反时的后果 | 训练要不要 | 实现见 |
 |---|---|---|---|---|
-| 输出预分配，作为可变参数传入 | 调用者决定输出放在哪；CUDA Graph 重放时地址不变 | 返回新张量的算子在图里地址漂移，下游图段读到旧地址 | 不要。返回新张量，输入还要留给反向 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html) |
+| 输出预分配，作为可变参数传入 | 调用者决定输出放在哪；CUDA Graph 重放时地址不变 | 返回新张量的算子在图里地址漂移，下游图段读到旧地址 | 不要。返回新张量，输入还要留给反向 | [《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html) |
 | 跨步的持久状态 | 不为历史 token 重算 K、V | 布局理解不一致或不跳过 -1，写坏别的请求的 KV，输出悄悄出错 | 没有 KV cache。跨步的是优化器状态 | [《attention 后端与 KV cache（上）》](/attention-backends-layout-write-and-read.html) |
 | 低比特权重格式 | 带宽受限的 decode 少读字节 | 选不到实现时加载阶段报错；换实现要重新重排权重 | 不要。权重每步要更新，不能只读 | [《低比特线性层》](/low-bit-linear-layer-operators.html) |
 | 采样按分布定义 | 生成的最后一步，要从分布里抽一个 | 指定了 seed 的请求走了只保证统计等价的实现，结果不可复现 | 没有这一步，最后算的是损失 | [《采样算子——每步按请求选实现》](/sampling-operators.html) |

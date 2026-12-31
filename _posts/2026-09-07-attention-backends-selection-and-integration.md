@@ -29,7 +29,7 @@ updated: 2026-12-30
 |---|---|---|
 | [逻辑形状](/attention-backends-layout-write-and-read.html#2-五个维度与六种布局) | 每一层的 KV cache 是一个 `[B, H, N, C]` 的视图：B 是块号，H 是 KV head，N 是块内第几个 token，C 是一个 head 的 K 接 V。物理布局有 6 种，对后端只表现为步长不同 | 第三章 `do_kv_cache_update`、`forward` 的 `kv_cache` 参数 |
 | [后端在三处提要求](/attention-backends-layout-write-and-read.html#5-后端在三处提要求全模型只取一种布局) | `customize_spec` 改形状，`supported_kv_cache_layouts` 限布局，`get_supported_kernel_block_sizes` 限块大小 | 第二章的能力检查、第三章的声明 |
-| [每步的元数据](/attention-backends-layout-write-and-read.html#5-每步的元数据) | 公共部分是 `query_start_loc`（每个请求的 q 从哪行开始）、`seq_lens`（总长度）、`block_table`（占了哪些块）、`slot_mapping`（本步的 K、V 写到哪）。各后端在它之上再加工：FlashAttention 要调度表，FlashInfer 要 `plan` 好的 wrapper，FlexAttention 要掩码 | 第三章的 `build`、第五章 |
+| [每步的元数据](/attention-backends-layout-write-and-read.html#5-每步的元数据) | 公共部分是 `query_start_loc`（每个请求的 q 从哪行开始）、`seq_lens`（总长度）、`block_table`（占了哪些块）、`slot_mapping`（本步的 K、V 写到哪）。各后端在它之上再加工：FlashAttention 第 3 版要调度表，FlashInfer 的原生 wrapper 要提前 `plan`，FlexAttention 要掩码 | 第三章的 `build`、第五章 |
 
 表：本文用到上篇的三样东西
 
@@ -224,7 +224,7 @@ for priority, backend in enumerate(backend_priorities):
 
 **说明**：
 
-- 后端类是按需导入的。[导入失败也算一条不合格的原因](#sel-import)：没装 FlashInfer 的环境里，`FLASHINFER` 的原因就是 `ImportError: ...`，选择继续往下走；
+- 后端类是按需导入的。[导入失败也算一条不合格的原因](#sel-import)：没装 FlashInfer 的环境里，`FLASHINFER` 的原因就是 `ModuleNotFoundError: No module named 'flashinfer'`，选择继续往下走；
 - 全部检查而不是遇到第一个合格的就停，是为了报错和日志里能列出**每一个**被拒的后端和原因。
 
 同一个 Llama 3 8B，在几种 GPU 上选到谁：
@@ -301,7 +301,7 @@ if selected_backend is not None:
 4. `TRITON_ATTN`；
 5. `TURBOQUANT`、`ROCM_OCTAVE`、`ULTRAQUANT`。
 
-在 gfx1201 和 gfx1100 两种架构上（KV cache 不是 `fp8_e5m2` 时），`TRITON_ATTN` 和 `ROCM_ATTN` 的位置对调。一个都不合格时，报错文本和 CUDA 相同，后面多一句提示：如果有后端是因为 KV cache 数据类型被拒的，列出它们支持的类型（`Supported kv_cache_dtype values: ...`）。
+RDNA4 上打开了 RDNA 的 AITER 开关时，`ROCM_AITER_UNIFIED_ATTN` 改排到最前。在 gfx1201 和 gfx1100 两种架构上（KV cache 不是 `fp8_e5m2` 时），`TRITON_ATTN` 和 `ROCM_ATTN` 的位置对调。一个都不合格时，报错文本和 CUDA 相同，后面多一句提示：如果有后端是因为 KV cache 数据类型被拒的，列出它们支持的类型（`Supported kv_cache_dtype values: ...`）。
 
 **CPU**（`vllm/platforms/cpu.py`）：没有表。MLA 模型在有 AMX 的 x86 上用 `AMX_MLA`，否则用 `CPU_MLA`；其余一律 `CPU_ATTN`。用户指定了别的后端时，它不报错，打一条 info 日志 `Cannot use <名字> backend on CPU.`，然后照样返回 CPU 的后端。KV cache 数据类型不支持时抛 `ValueError`，稀疏注意力抛 `NotImplementedError`。
 
@@ -456,7 +456,7 @@ attn_metadata = TritonAttentionMetadata(
 
 节选省略了之后处理多模态前缀和 R-SWA 的两段。[最后五行](#tri-ws)交出去的工作区是 `__init__` 里分配好的，每步都是同一块。
 
-**`build` 在哪里跑很关键**：它在模型前向之外、每步只跑一次，所有层共用结果。凡是每层都一样、又不便在 kernel 里做的事都放在这里：FlashInfer 的 `plan`、FlashAttention 的调度表、FlexAttention 的掩码。
+**`build` 在哪里跑很关键**：它在模型前向之外、每步只跑一次，所有层共用结果。凡是每层都一样、又不便在 kernel 里做的事都放在这里：FlashInfer 原生 wrapper 的 `plan`、FlashAttention 第 3 版的调度表、FlexAttention 的掩码。
 
 ### 4. `AttentionImpl`：写 KV 和算 attention
 
@@ -470,7 +470,7 @@ attn_metadata = TritonAttentionMetadata(
 | `key` | `[token 数, KV head 数, head_size]` | 本步的 K；行数可能含补齐 |
 | `value` | `[token 数, KV head 数, head_size_v]` | 本步的 V |
 | `kv_cache` | 逻辑形状 `[B, H, N, C]` | 这一层的 KV cache 视图 |
-| `slot_mapping` | `[真实 token 数]` | 写到哪些 slot；负数跳过 |
+| `slot_mapping` | `[补齐后的 token 数]` | 写到哪些 slot；补齐的行是 −1，写入时跳过 |
 
 表：do_kv_cache_update 的参数
 
@@ -491,7 +491,7 @@ attn_metadata = TritonAttentionMetadata(
 
 要点有三个：
 
-1. 只处理前 `attn_metadata.num_actual_tokens` 行，后面是补齐；
+1. 只处理前 `attn_metadata.num_actual_tokens` 行，后面是补齐。整图 CUDA Graph 时这个数等于补齐后的行数，补齐的行也会算，靠 `seq_lens` 为 0、`slot_mapping` 为 −1 保证无害；
 2. 结果写进 `output`，不新建张量；
 3. `attn_metadata is None` 时直接 `return output.fill_(0)`，`FLASH_ATTN`、`TRITON_ATTN` 都是这么写的。
 
@@ -608,7 +608,7 @@ return output.view(-1, hidden_size)
 重放时 kernel 还是去录制时的那些地址读参数。所以每步变化的东西只能**原地改写内容**，不能换一个新张量：
 
 - `slot_mapping`、`block_table`、`query_start_loc`、`seq_lens` 都放在 model runner 预分配的缓冲区里，每步覆盖写；
-- builder 自己产出的张量同样要这样。`FLASH_ATTN` 的调度表就是先算出来，再拷进一块固定的缓冲区：
+- builder 自己产出的张量同样要这样。`FLASH_ATTN` 的调度表（FlashAttention 第 3 版）就是先算出来，再拷进一块固定的缓冲区：
 
 ```python title="vllm/v1/attention/backends/flash_attn.py：FlashAttentionMetadataBuilder._store_scheduler_metadata（v0.35.0）"
 def _store_scheduler_metadata(
@@ -632,14 +632,14 @@ def _store_scheduler_metadata(
 真实的 token 数落在两档之间时，model runner 把 batch 补齐到上面一档。补出来的行要对结果没有影响：
 
 - `slot_mapping` 里补的是 −1，写入 kernel 看到负数直接返回；
-- `key`、`value` 的行数是补齐后的，`slot_mapping` 的长度是真实的，写入 kernel 以后者为准；
+- `key`、`value`、`slot_mapping` 都是补齐后的长度，所以跳过补齐行靠的是上一条的 −1，不是长度；
 - 补出来的请求 `seq_lens` 是 0，读取 kernel 要能处理长度为 0 的请求。
 
 上篇的 Triton decode kernel 对长度为 0 的请求输出 0，就是为了这一条。
 
 ### 3. `forward` 里的 Python 重放时不执行
 
-`forward` 里不能有随 GPU 上的数据变的 Python 分支，也不能把 GPU 上的值取回 CPU。录下来的只有 kernel 调用，Python 代码重放时不执行。凡是要看本步数据才能决定的事（FlashInfer 的 `plan`、选哪个 kernel 变体）都得挪到 `build` 里，而 `build` 在图外面、每步真的执行。
+`forward` 里不能有随 GPU 上的数据变的 Python 分支，也不能把 GPU 上的值取回 CPU。录下来的只有 kernel 调用，Python 代码重放时不执行。凡是要看本步数据才能决定的事（FlashInfer 原生 wrapper 的 `plan`、选哪个 kernel 变体）都得挪到 `build` 里，而 `build` 在图外面、每步真的执行。
 
 ### 4. 四个支持级别
 
@@ -975,7 +975,7 @@ class MyBackend(AttentionBackend):
 
 ### 3. 写入 kernel
 
-`tests/kernels/attention/test_cache.py` 单独测写入：`test_reshape_and_cache_flash` 对 CUDA 和 Triton 两个实现、NHD 和 HND 两种布局分别跑，期望值是用 Python 循环按 `slot_mapping` 逐个 token 写出来的一份拷贝，不量化时要求逐元素相等（`assert_close` 的默认容忍度），FP8 时先反量化再比（`atol=0.001`、`rtol=0.1`）。`test_concat_and_cache_mla` 对 MLA 的写入做同样的事。
+`tests/kernels/attention/test_cache.py` 单独测写入：`test_reshape_and_cache_flash` 对 CUDA 实现跑 NHD、HND 两种布局，对 Triton 实现只跑 NHD，期望值是用 Python 循环按 `slot_mapping` 逐个 token 写出来的一份拷贝，不量化时要求逐元素相等（`assert_close` 的默认容忍度），FP8 时先反量化再比（`atol=0.001`、`rtol=0.1`）。`test_concat_and_cache_mla` 对 MLA 的写入做同样的事。
 
 同一个目录下还有各 kernel 自己的测试：`test_flash_attn.py`、`test_triton_unified_attention.py`、`test_cpu_attn.py`、`test_flashinfer.py` 等。v0.35.0 里 `tests/kernels/attention/` 有 74 个文件，`tests/v1/attention/` 有 84 个文件。
 
@@ -1039,7 +1039,7 @@ class MyBackend(AttentionBackend):
 1. 在一台没装 FlashInfer 的 H100 机器上启动 Llama 3 8B，不指定后端，会选中哪个？如果加上 `--attention-backend FLASHINFER` 呢？
 
    <details markdown="1"><summary>答案</summary>
-   不指定：选中 `FLASH_ATTN`。它在表里排第一而且合格；`FLASHINFER` 导入失败，只是在被拒原因里多一条 `ImportError`，不影响结果。指定 `FLASHINFER`：导入失败，抛 `ValueError: Selected backend AttentionBackendEnum.FLASHINFER is not valid for this configuration. Reason: [ImportError: ...]`，不会退回自动选择。
+   不指定：选中 `FLASH_ATTN`。它在表里排第一而且合格；`FLASHINFER` 导入失败，只是在被拒原因里多一条 `ModuleNotFoundError`，不影响结果。指定 `FLASHINFER`：导入失败，抛 `ValueError: Selected backend AttentionBackendEnum.FLASHINFER is not valid for this configuration. Reason: [ModuleNotFoundError: No module named 'flashinfer']`，不会退回自动选择。
    </details>
 
 2. 一个后端的 `get_supported_head_sizes` 返回 `[64, 128]`，`supported_dtypes` 是 fp16、bf16，其他都用基类默认值。它能被选来跑一个带滑动窗口的层吗？
@@ -1051,7 +1051,7 @@ class MyBackend(AttentionBackend):
 3. `builder.build` 和 `impl.forward` 在 Llama 3 8B 的一步里各被调几次？FlashInfer 的 `plan` 应该放在哪个里面，为什么？
 
    <details markdown="1"><summary>答案</summary>
-   `build` 一次（32 层是同一个组），`forward` 32 次。`plan` 放在 `build` 里：它的结果 32 层通用，放进 `forward` 会重复做 32 次；而且它要看本步的数据、有 CPU 上的逻辑，整图 CUDA Graph 重放时 `forward` 里的 Python 不会执行。
+   `build` 一次（32 层是同一个组），`forward` 32 次。原生 wrapper 的 `plan` 放在 `build` 里：它的结果 32 层通用，放进 `forward` 会重复做 32 次；而且它要看本步的数据、有 CPU 上的逻辑，整图 CUDA Graph 重放时 `forward` 里的 Python 不会执行。
    </details>
 
 4. 一个模型有两组 attention 层，一组用的后端声明 `ALWAYS`，另一组声明 `UNIFORM_SINGLE_TOKEN_DECODE`。用户要求 `FULL` 模式的 CUDA Graph，结果是什么？

@@ -1057,7 +1057,7 @@ FP8 模型的权重如果是每块一个 scale，vLLM 会自动加上 `+quant_fp
 | all-reduce + RMSNorm | `AllReduceFusionPass`<br/>`RocmAiterAllReduceFusionPass` | `fuse_allreduce_rms` | CUDA（FlashInfer）<br/>ROCm（AITER） |
 | QK-Norm、RoPE、KV 写入 | `QKNormRoPEFusionPass`<br/>`QkNormRopeKvCacheFusionPass`<br/>`RopeKVCacheFusionPass`<br/>`MLARoPEKVCacheCatFusionPass` | `enable_qk_norm_rope_fusion`<br/>`fuse_qk_norm_rope_kvcache`<br/>`fuse_rope_kvcache`<br/>`fuse_rope_kvcache_cat_mla` | CUDA、ROCm、XPU<br/>ROCm<br/>ROCm<br/>CUDA、ROCm |
 | 其他归一化变形 | `AddRMSNormFusionPass`<br/>`RMSNormReshapeFusionPass`<br/>`RocmAiterTritonAddRMSNormPadFusionPass`<br/>`MLADualRMSNormFusionPass` | Transformers 建模后端的规范化<br/>同上<br/>`fuse_act_padding`<br/>`fuse_mla_dual_rms_norm` | CUDA、ROCm、XPU<br/>CUDA、ROCm、XPU<br/>ROCm<br/>ROCm |
-| 只给一个模型用的 | `MuseSandwichNormFusionPass`<br/>`MuseGlimmerQkRopeCacheFusionPass` | 没有开关：ROCm、AITER 可用、模型是 MuseGlimmer 时打开 | ROCm（AITER） |
+| 只给一个模型用的 | `MuseSandwichNormFusionPass`<br/>`MuseGlimmerQkRopeCacheFusionPass` | 没有开关：ROCm、AITER 可用、模型是 MuseGlimmer 时打开；前一个另要 gfx950 和 bf16 | ROCm（AITER） |
 
 Table: vllm/compilation/passes/fusion/ 下的 18 个 pass 类（v0.35.0）
 

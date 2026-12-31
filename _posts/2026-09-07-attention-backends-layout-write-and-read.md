@@ -310,7 +310,7 @@ def write_kv(key_cache, value_cache, key, value, slot_mapping):
 
 - `positions` 是本步每个 token 在自己请求里的位置（第几个 token）。[用位置除以块大小查 `block_table`](#lab-lookup) 得到块号，[再乘回去加上偏移](#lab-slot)得到 slot；
 - 写入时把 cache 的[前两维合成一维](#lab-flat)，[按 slot 号散写](#lab-scatter)。这是一次原地写：函数没有返回值，结果留在 `key_cache`、`value_cache` 里，下一步还在；
-- [`slot_mapping` 里的负数跳过](#lab-valid)。`key`、`value` 的行数可以比 `slot_mapping` 长：vLLM 为了 CUDA Graph 会把 batch 补齐到固定的几档大小，补出来的行没有 slot。真实的写入 kernel 也是这个约定，第六章会看到。
+- [`slot_mapping` 里的负数跳过](#lab-valid)。vLLM 为了 CUDA Graph 会把 batch 补齐到固定的几档大小，补出来的行在 `slot_mapping` 里填 −1。真实的写入 kernel 也是这个约定，第六章会看到。
 
 ### 3. 按块表读历史并计算
 
@@ -831,6 +831,8 @@ GQA 每组 4 个：LBHNC，key_cache 步长 (512, 32, 256, 1)，8 个 query head
 
 节选省略了方法开头对 encoder 类型的判断（encoder attention 不用 KV cache，直接返回）。
 
+源码注释说 `slot_mapping` 没有补齐，这在 v0.35.0 里已经过时：它和 `key`、`value` 一样补到固定大小，补出来的位置是 −1，靠下面 kernel 开头那个判断跳过。
+
 [`reshape_and_cache_flash`](#fla-write) 是 vLLM 自己的 CUDA kernel，一个 CUDA 线程块处理一个 token：
 
 ```cpp title="csrc/cache_kernels.cu：reshape_and_cache_flash_kernel 的开头（v0.35.0，节选）"
@@ -914,7 +916,7 @@ _FA4_DENSE_ATTENTION_KERNEL(
 - prefill 和 decode 是同一次调用，差别全在 `cu_seqlens_q`（即 `query_start_loc`）和 `seqused_k`（即 `seq_lens`）里；
 - 用 FlashAttention 的哪一版由 `fa_utils.get_flash_attn_version` 决定：compute capability 主版本是 9（Hopper）且支持时用第 3 版，是 10（Blackwell）且支持时用第 4 版，其余用第 2 版；配置项 `AttentionConfig.flash_attn_version` 可以覆盖。
 
-**元数据**：`FlashAttentionMetadata` 除了公共的那几个字段，多一个 [`scheduler_metadata`](#fla-sched)。FlashAttention 第 3、4 版在算之前要决定「每个请求的 KV 切成几段并行算」，这个决定每步在进模型之前做一次（`get_scheduler_metadata`），结果是一个 GPU 上的小张量，32 层的 kernel 启动时直接读，不用每层重新规划。
+**元数据**：`FlashAttentionMetadata` 除了公共的那几个字段，多一个 [`scheduler_metadata`](#fla-sched)。FlashAttention 第 3 版在算之前要决定「每个请求的 KV 切成几段并行算」，这个决定每步在进模型之前做一次（`get_scheduler_metadata`），结果是一个 GPU 上的小张量，32 层的 kernel 启动时直接读，不用每层重新规划。第 4 版不做这一步，字段是 `None`；第 3 版在模型有几种滑动窗口、或设了 `VLLM_BATCH_INVARIANT` 时也不做。
 
 **为什么要把一个请求的 KV 切成几段**：decode 时一个请求只有 1 行 q，默认由一个[线程块](# "tip: thread block：GPU 上一起调度的一组线程，在一个核（SM）上跑。Triton 里叫 program。")从头读到尾。batch 里请求很少、历史又很长时，GPU 上大半的核没有活干，时间全花在等那几个线程块读完。把历史切成几段，每段一个线程块同时算，再合并：
 
@@ -949,11 +951,11 @@ def supported_kv_cache_layouts(cls) -> tuple[KVCacheLayout, ...]:
     return get_flashinfer_kv_cache_layouts()
 ```
 
-Blackwell 上它要求块内 head 在外（`LBHNC` 或 `BLHNC`）；其他 GPU 上接受默认顺序里除 `LHBNC` 以外的五种，排第一的仍是 `LBNHC`。`--kv-cache-dtype nvfp4` 时 `customize_spec` 把 H 改成 2 × KV head 数：前一半槽放 K，后一半放 V。
+Blackwell 上它要求块内 head 在外（`LBHNC` 或 `BLHNC`）；其他 GPU 上接受默认顺序里除 `LHBNC` 以外的五种，排第一的仍是 `LBNHC`。`--kv-cache-dtype nvfp4` 时 `customize_spec` 把 H 改成 2 × KV head 数，一页的前一半放 K，后一半放 V。
 
 **写入**：和 `FLASH_ATTN` 是同一个 kernel，`torch.ops._C_cache_ops.reshape_and_cache_flash`，拆 K、V 的那一行也相同。
 
-**读取**：[FlashInfer](# "tip: 面向 LLM 推理的 kernel 库，提供 attention、采样等 kernel。vLLM v0.35.0 的 requirements/cuda.txt 钉的是 flashinfer-python==0.7.6.post1。") 的 kernel 分 prefill 和 decode 两类，各自要先 `plan` 再 `run`。所以每步进模型之前要先做两件事：
+**读取**：[FlashInfer](# "tip: 面向 LLM 推理的 kernel 库，提供 attention、采样等 kernel。vLLM v0.35.0 的 requirements/cuda.txt 钉的是 flashinfer-python==0.7.6.post1。") 的 kernel 分 prefill 和 decode 两类。它自己的 wrapper（下文叫原生 wrapper）要先 `plan` 再 `run`，走这条路时，每步进模型之前要先做两件事：
 
 ![FLASHINFER：先切成 decode 和 prefill 两段，再把块表压成三个数组](/img/in-post/attention-backends-and-kv-cache-operators-flashinfer.svg)
 
@@ -1001,8 +1003,8 @@ class FlashInferMetadata:
 **说明**：
 
 - model runner 总是把 decode 请求排在前面，所以[四个计数](#fi-split)就能把一个 batch 切成两段；
-- [`prefill`](#fi-prefill) 和 [`decode`](#fi-decode) 各有两种可能：FlashInfer 原生的 wrapper（`BatchPrefillWithPagedKVCacheWrapper`、`BatchDecodeWithPagedKVCacheWrapper`），或者 Blackwell 上的 TRTLLM 接口（`trtllm_batch_context_with_kv_cache`、`trtllm_batch_decode_with_kv_cache`）；
-- 图里的三个数组就是压缩行格式，原生 wrapper 只认它，不认 `block_table` 这种矩形表。builder 每步在 `_compute_flashinfer_kv_metadata` 里从 `block_table` 和 `seq_lens` 转出这三个数组，再调 wrapper 的 `plan`；
+- [`prefill`](#fi-prefill) 和 [`decode`](#fi-decode) 都可能是 FlashInfer 原生的 wrapper（`BatchPrefillWithPagedKVCacheWrapper`、`BatchDecodeWithPagedKVCacheWrapper`），也可能是另一套接口（`trtllm_batch_context_with_kv_cache`、`trtllm_batch_decode_with_kv_cache`）。后者在 CC 10.x 上两段都有，用 TRTLLM kernel；Hopper 和 CC 12.x 上只有 decode，用 XQA kernel。它的 kernel 要从 NVIDIA 的服务器下载，连不上或设了 `VLLM_BATCH_INVARIANT` 时用原生 wrapper；
+- 图里的三个数组就是压缩行格式，原生 wrapper 只认它，不认 `block_table` 这种矩形表。有一段要走原生 wrapper 时，builder 才在 `_compute_flashinfer_kv_metadata` 里从 `block_table` 和 `seq_lens` 转出这三个数组，再调 wrapper 的 `plan`。TRTLLM 和 XQA 直接读 `block_table`；
 
 **特性**：
 
@@ -1206,8 +1208,8 @@ common_kwargs = dict(
 
 | 后端 | 逻辑形状里的 H、C | 接受的布局（首选在前） | 写入 | 读取 | 元数据里多出来的 |
 |---|---|---|---|---|---|
-| `FLASH_ATTN` | H = KV head 数<br/>C = K 接 V | 不声明 | `reshape_and_cache_flash`（CUDA） | `flash_attn_varlen_func`，一个 kernel 管 prefill 和 decode | `scheduler_metadata` |
-| `FLASHINFER` | 同上；NVFP4 时 H 翻倍 | Blackwell：`LBHNC`、`BLHNC`<br/>其他：除 `LHBNC` 外的五种 | 同上 | prefill、decode 两套 wrapper 或 TRTLLM 接口 | decode / prefill 的切分<br/>压缩行格式的块号表<br/>已 `plan` 好的 wrapper |
+| `FLASH_ATTN` | H = KV head 数<br/>C = K 接 V | 不声明 | `reshape_and_cache_flash`（CUDA） | `flash_attn_varlen_func`，一个 kernel 管 prefill 和 decode | `scheduler_metadata`（第 3 版） |
+| `FLASHINFER` | 同上；NVFP4 时 H 翻倍 | Blackwell：`LBHNC`、`BLHNC`<br/>其他：除 `LHBNC` 外的五种 | 同上 | prefill、decode 各用原生 wrapper，或 TRTLLM、XQA 接口 | decode / prefill 的切分<br/>原生 wrapper 另要：压缩行格式的块号表、已 `plan` 好的 wrapper |
 | `TRITON_ATTN` | 同 `FLASH_ATTN`；按 token 按 head 量化时 C 里多两个 fp32 | 不声明 | `triton_reshape_and_cache_flash`（Triton） | `unified_attention`（Triton） | 分段 softmax 的工作区 |
 | `CPU_ATTN` | 同 `FLASH_ATTN`，但每个 head 内 K 一段、V 一段 | `LBHNC` | `cpu_attn_reshape_and_cache`（C++） | `cpu_attention_with_kv_cache`（C++，按指令集分实现） | `scheduler_metadata` |
 | `ROCM_ATTN` | H = 2（K、V 各一槽）<br/>C = 全部 head 的 K（或 V） | `LHBNC`、`LBHNC` | `reshape_and_cache`（原生）或 Triton 版 | prefill 一个 Triton kernel，decode 一个 HIP 或 Triton kernel | 无 |
@@ -1220,7 +1222,7 @@ common_kwargs = dict(
 
 - 表里没有两行是完全一样的。把 `FLASH_ATTN` 的读取 kernel 单独换成 `ROCM_ATTN` 的，它会按「K 一个平面、V 一个平面」去读一块「K、V 拼在一起」的显存，读到的全是错的；把 `FLEX_ATTENTION` 的读取放到 `LBHNC` 上，那行 `view` 直接报错；
 - 写入函数的种类比读取 kernel 少。几个后端能共用 `reshape_and_cache_flash`，是因为它们对「一个格子里是 K 接 V」这件事看法一致，并且写入 kernel 按步长寻址；
-- 元数据一列说明第三件要一起换的东西：FlashInfer 要压缩行格式的块号表和提前 `plan`，FlexAttention 要掩码，FlashAttention 要调度表。这些都得在每步进模型之前算好。
+- 元数据一列说明第三件要一起换的东西：FlashInfer 的原生 wrapper 要压缩行格式的块号表和提前 `plan`，FlexAttention 要掩码，FlashAttention 第 3 版要调度表。这些都得在每步进模型之前算好。
 
 `vllm/v1/attention/backends/` 下还有一些这里没有展开的后端，按用途分：
 
@@ -1330,7 +1332,7 @@ FP8 是一整个张量共用一个 scale。NVFP4 每 16 个数一组，每组一
 ![一个 token、一个 head 的 K 按 bf16、FP8、NVFP4 各占多少字节](/img/in-post/attention-backends-and-kv-cache-operators-nvfp4-cell.svg)
 
 - **一个格子**：`head_size // 2` 字节的 4 bit 数，后面接 `head_size // 16` 字节的 FP8 块 scale（`nvfp4_kv_cache_full_dim`）。Llama 3 8B 的 head 是 128 维，一个 head 的 K 从 bf16 的 256 字节变成 64 + 8 = 72 字节；
-- **K、V 怎样放**：`customize_spec` 把 H 翻倍，前一半槽放 K、后一半放 V（第六章第 2 节）；
+- **K、V 怎样放**：`customize_spec` 把 H 翻倍，一页的前一半字节放 K、后一半放 V。块内 head 在外时，正好是前一半 head 槽和后一半 head 槽（第六章第 2 节）；
 - **写入**：块 scale 由写入函数现算，不来自 checkpoint。FA2 路径的写入函数是 `nvfp4_quantize_append_paged_kv_cache_with_slot_mapping`，它同时拿到 `_k_scale`、`_v_scale`；
 - **读取**：只有 `FLASHINFER` 支持。Blackwell 上走 TRTLLM 的 kernel，要求 Q 是 FP8（源码里有断言）；CC 8.x、9.x、12.x 上走 FlashInfer 的 FA2 路径，Q 保持模型精度。4 bit 数在 FlashInfer 的 kernel 里怎样解，vLLM 源码看不到。
 
@@ -1459,7 +1461,7 @@ B 的元数据: block_table=[[3, 1, 6]] query_start_loc=[0, 2] seq_lens=[10]
 - **四样东西**：一块形状约定好的显存、按 `slot_mapping` 写的函数、按 `block_table` 读并计算的 kernel、每步的元数据。它们两两之间有约定，所以绑成一个后端，要换一起换。
 - **v0.35.0 的约定**：每层的 KV cache 是一块共享缓冲区上的视图，逻辑形状固定为 `[B, H, N, C]`，物理布局是六种之一，全模型统一。后端通过 `customize_spec`、`supported_kv_cache_layouts`、`get_supported_kernel_block_sizes` 提要求。
 - **GPU 上的读取 kernel**：不先把历史拷成连续的一份，而是在 kernel 里查 `block_table` 得到物理块号、按三个步长算地址，一页一页地读 K、V，用 online softmax 累加；GQA 靠 `h // GROUP` 选 KV head，不复制数据；最后一页用掩码盖住超出 `seq_len` 的位置，`seq_len` 为 0 的补齐请求输出 0。第五章的 Triton kernel 一个 program 负责（请求，query head），vLLM 的 `kernel_unified_attention` 一个 program 负责一整组 query head，同一页 K、V 只读一次。
-- **现有后端的差别**：`FLASH_ATTN`、`TRITON_ATTN`、`FLEX_ATTENTION` 把 K、V 拼在最后一维；`CPU_ATTN` 每个 head 里 K、V 各一段；`ROCM_ATTN` 把 K、V 拆成两个平面；MLA 只存一个潜向量。读取上，`FLASH_ATTN` 和 `TRITON_ATTN` 一个 kernel 管 prefill 和 decode，`FLASHINFER`、`ROCM_ATTN`、MLA 分两条路。元数据上，FlashInfer 要压缩行格式的块号表并提前 `plan`，FlexAttention 要掩码。**表里没有两行完全一样，所以只能整个后端一起换**。
+- **现有后端的差别**：`FLASH_ATTN`、`TRITON_ATTN`、`FLEX_ATTENTION` 把 K、V 拼在最后一维；`CPU_ATTN` 每个 head 里 K、V 各一段；`ROCM_ATTN` 把 K、V 拆成两个平面；MLA 只存一个潜向量。读取上，`FLASH_ATTN` 和 `TRITON_ATTN` 一个 kernel 管 prefill 和 decode，`FLASHINFER`、`ROCM_ATTN`、MLA 分两条路。元数据上，FlashInfer 的原生 wrapper 要压缩行格式的块号表并提前 `plan`，FlexAttention 要掩码。**表里没有两行完全一样，所以只能整个后端一起换**。
 - **FP8 与 NVFP4 KV cache**：按张量的 `k_scale`、`v_scale` 是静态的，来自 checkpoint，没有就取 1.0（数值小的层误差会大很多）；按 KV head 的只有 `FLASH_ATTN` 支持，按 token 按 head 的只有 `TRITON_ATTN`，后者是写入时现算的。读取有两种做法：读入时乘 scale 反量化（`TRITON_MLA`，Q 不是 FP8 时的 `TRITON_ATTN`），或者 Q 也量化成 FP8、把 scale 并进分数和输出（`FLASH_ATTN`、CUDA 上的 `TRITON_ATTN`、`FLASHMLA`、`FLASHINFER_MLA`，以及 Q 是 FP8 时的 `FLASHINFER`）。NVFP4 KV cache 只有 `FLASHINFER` 支持。
 - **滑动窗口与 prefix caching**：滑动窗口层和全注意力层分在不同的 KV cache 组，每组一张块表、一份 `slot_mapping`，`query_start_loc` 和 `seq_lens` 共用；窗口外的块在块表里换成 0 号块，kernel 必须按窗口算。prefix caching 按整块命中、最后一个 token 一定重算；命中的 token 不进本步的 query，attention 看到的是「已有 context、再来几个 token」，块表前几列和别的请求共用。
 
@@ -1530,6 +1532,6 @@ B 的元数据: block_table=[[3, 1, 6]] query_start_loc=[0, 2] seq_lens=[10]
    命中两整块、32 个 token，本步只算 8 个：`query_start_loc` 是 [0, 8]，`seq_lens` 是 [40]，`slot_mapping` 长度 8。prompt 正好 32 个 token 时，命中上限是 32 − 1 = 31，按块对齐只能命中 1 块、16 个 token，后 16 个（包括最后一个）重算。
    </details>
 
-[^q0]: 因为 attention 的 kernel 读的是一块跨步存在、由别的调用写好的显存，它对这块显存有四方面的假设，换 kernel 时这些假设都会变。一，形状与布局：K、V 是拼在一个格子里（`FLASH_ATTN`）、每个 head 内各一段（`CPU_ATTN`）、各一个平面（`ROCM_ATTN`），还是只有一个潜向量（MLA）；块内先排 token 还是先排 head；一块能放几个 token。二，写入函数：必须按读取 kernel 认的排法写。三，每步的元数据：FlashAttention 要调度表，FlashInfer 要压缩行格式的块号表和提前 `plan` 好的 wrapper，FlexAttention 要掩码。四，对 CUDA Graph 的支持程度。KV cache 启动时按选中后端的要求分配一次，运行中不能改，所以后端在层构造时选定，整个进程不换。详见[第三章第 5 节](#5-最小实现和真实后端差在哪)和[第六章第 8 节](#8-各后端对比为什么不能只换读取-kernel)。
+[^q0]: 因为 attention 的 kernel 读的是一块跨步存在、由别的调用写好的显存，它对这块显存有四方面的假设，换 kernel 时这些假设都会变。一，形状与布局：K、V 是拼在一个格子里（`FLASH_ATTN`）、每个 head 内各一段（`CPU_ATTN`）、各一个平面（`ROCM_ATTN`），还是只有一个潜向量（MLA）；块内先排 token 还是先排 head；一块能放几个 token。二，写入函数：必须按读取 kernel 认的排法写。三，每步的元数据：FlashAttention 第 3 版要调度表，FlashInfer 的原生 wrapper 要压缩行格式的块号表和提前 `plan`，FlexAttention 要掩码。四，对 CUDA Graph 的支持程度。KV cache 启动时按选中后端的要求分配一次，运行中不能改，所以后端在层构造时选定，整个进程不换。详见[第三章第 5 节](#5-最小实现和真实后端差在哪)和[第六章第 8 节](#8-各后端对比为什么不能只换读取-kernel)。
 
 [^q1]: 靠两层间接寻址。每步 model runner 给 kernel 一张 `block_table`（每个请求一行，按顺序列出它占的物理块号）和 `seq_lens`（每个请求的总长度）。kernel 里一个 program 负责一个（请求，query head）：先用（请求号，第几页）查块表得物理块号，再用块号和三个步长算出这一页的地址，把 K、V 直接从分页的显存读进寄存器，不先拷成连续的一份。布局不同只是三个步长不同，所以同一个 kernel 能读 `LBNHC` 和 `LBHNC`。分数一页一页地出来，用 online softmax 维护 `m`、`l`、`acc` 三个量，读完再除。最后一页用 `seq_lens` 算出的掩码盖住超出长度的位置；长度为 0 的补齐请求输出 0。详见[第五章](#五按块表逐页读的-triton-decode-kernel)。

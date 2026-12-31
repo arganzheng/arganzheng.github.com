@@ -45,7 +45,7 @@ flowchart TB
     end
     subgraph GB["层与层的关系（第四、五章）"]
         direction TB
-        C4["<b>维护者与发版节奏（第四章）</b><br/>• 用 tag 日期算发版间隔：从 14 周到 2 周<br/>• NCCL 经两次钉版本，到 vLLM v0.35.0 时已发布 186 天<br/>• 一处改动最晚多久到用户：引擎 23 天，厂商库 310 天"]
+        C4["<b>维护者与发版节奏（第四章）</b><br/>• 用 tag 日期算发版间隔：从 14 周到 2 周<br/>• NCCL 经两次钉版本，到 vLLM v0.35.0 时已发布 186 天<br/>• 一处改动最晚多久到用户：引擎 23 天，厂商库 309 天"]
         C5["<b>层间契约（第五章）</b><br/>• 四种形式：wheel 版本、运行时探测、C ABI、Python API<br/>• 契约在安装、构建、加载、调用时被检查"]
         C4 -- "节奏不同的库靠什么对接" --> C5
     end
@@ -62,7 +62,7 @@ flowchart TB
 
 **说明**：
 
-- **立层 ① 四层与正交的工具链**：按作用范围分四层，依赖只指向作用范围更大的层；CUTLASS、Triton 是与分层正交的工具链，每一层该押几种也在这里讲（[第二章](#二四层与正交的工具链)）。
+- **立层 ① 四层与正交的工具链**：按作用范围分四层，依赖只指向作用范围更大的层；CUTLASS、Triton 是与分层正交的工具链，每一层以哪种 kernel 语言为主也在这里讲（[第二章](#二四层与正交的工具链)）。
 - **立层 ② 逐算子归属**：拿一步 decode 和一步训练逐个算子归位，同一个 RMSNorm 随配置落在三层（[第三章](#三逐算子归属一步-decode-与一步训练)）。
 - **层间 ① 维护者与发版节奏**：用各库的 tag 日期算发版间隔，看下层的版本怎样沿依赖传到引擎（[第四章](#四各层的维护者与发版节奏)）。
 - **层间 ② 层间契约**：节奏不同的库靠 wheel 版本、运行时探测、C ABI、Python API 四种契约对接，分别在安装、构建、加载、调用时被检查（[第五章](#五层间的契约签成什么形式)）。
@@ -117,7 +117,7 @@ Table: 算子库的四层（厂商库版本取 PyTorch 2.14.0 的 CUDA 13.0 whee
 - 右侧竖栏是写 kernel 用的工具链，按横带对齐：每一层都在用 CUTLASS，用的却不是同一个版本（本章第 3 节）；
 - 引擎专属一层里，SGLang 的 `sglang-kernel` 放在 SGLang 仓库的 `python/sglang/kernels/aot` 目录下，却是一个单独发版的 wheel（版本 0.4.11，作者写的是「SGLang Kernel Team」）。它仍然只服务 SGLang，作用范围决定它属于引擎专属，而不是独立领域库。
 
-**分层的依据是作用范围、维护者和发版单位，不是技术栈**。一个库用不用 CUTLASS、是不是开源、是 C++ 还是 Python，都不改变它在哪一层。
+**分层的依据是 kernel 和它的接口由谁定义、给多大范围用，不是技术栈**。一个库用不用 CUTLASS、是不是开源、是 C++ 还是 Python，都不改变它在哪一层。
 
 #### 给一次调用定层：依次问三个问题
 
@@ -126,18 +126,19 @@ Table: 算子库的四层（厂商库版本取 PyTorch 2.14.0 的 CUDA 13.0 whee
 %% 图：给一次算子调用定层的三个问题
 flowchart TB
     Q0["<b>一次具体的算子调用</b><br/>• 模型、硬件、并行度、编译选项都已确定"]
-    Q1["<b>① 实际执行的代码在哪个 wheel 里</b><br/>• 这个 wheel 就是它的发版单位<br/>• 代码是上游的、却编进了别人的 wheel，按编进去的那个算"]
-    Q2["<b>② 这个 wheel 由谁维护</b><br/>• 出了问题找谁、谁决定发版"]
-    Q3{"③ 有几个使用方"}
+    Q1["<b>① 实际执行的是哪个 kernel，它的接口由谁定义</b><br/>• 看调用它的那个函数是谁写的，不看它编在哪个包里"]
+    Q3{"② 这个接口给多大范围用"}
+    Q2["<b>③ 它在哪个 wheel 里</b><br/>• 不改变层<br/>• 决定跟谁一起发版、修好了走哪条路到用户"]
     V["<b>硬件厂商库</b><br/>• 一种硬件上的全部软件"]
     D["<b>独立领域库</b><br/>• 多个框架、多个引擎"]
     F["<b>框架与编译器</b><br/>• 一个框架上的全部模型"]
     E["<b>引擎专属</b><br/>• 只有一个引擎"]
-    Q0 --> Q1 --> Q2 --> Q3
+    Q0 --> Q1 --> Q3
     Q3 -- "整个硬件生态" --> V
     Q3 -- "几个框架和引擎" --> D
     Q3 -- "一个框架" --> F
     Q3 -- "一个引擎" --> E
+    V & D & F & E --> Q2
     classDef eng fill:#fde7e9,stroke:#c62828
     classDef fw fill:#e3f2fd,stroke:#1565c0
     classDef dom fill:#e8f5e9,stroke:#2e7d32
@@ -150,26 +151,27 @@ flowchart TB
 
 **说明**：
 
-- 第 ① 问的对象是「这一次调用实际跑的代码」，不是算子的名字。同一个 RMSNorm 换一个配置，跑的代码就在另一个 wheel 里（第三章第 2 节）；
-- 第 ① 问的第二条处理「代码属于甲、交付属于乙」的情况：PyTorch 编进 `torch` wheel 的 FlashAttention 按框架层算，但修 bug 要等上游（本章第 2 节）；
-- 第 ② 问决定出了问题找谁，第 ③ 问决定接口能不能随便改：使用方越多，改一次接口牵动的人越多。
+- 第 ① 问的对象是「这一次调用实际跑的代码」，不是算子的名字。同一个 RMSNorm 换一个配置，跑的就是另一家的 kernel（第三章第 2 节）；
+- 第 ② 问还决定接口能不能随便改：使用方越多，改一次接口牵动的人越多；
+- 第 ③ 问单独放在最后，因为领域库的代码常常编进上层的 wheel：vLLM 的 wheel 里就有 FlashAttention 和 DeepGEMM。它们照样按 `flash_attn_varlen_func`、`fp8_gemm_nt` 这些领域库自己的接口调用，仍属领域库；变的只是交付，要随 vLLM 发版（本章第 2 节）。
 
-#### 五次真实调用各在哪一层
+#### 六次真实调用各在哪一层
 
-| 调用 | ① 实际代码所在的 wheel | ② 维护者 | ③ 使用方 | 层 |
+| 调用 | ① 接口由谁定义 | ② 给多大范围用 | 层 | ③ 所在的 wheel |
 |---|---|---|---|---|
-| KV 写入 `reshape_and_cache_flash` | `vllm`（扩展模块 `_C_cache_ops`） | vLLM 维护者 | 只有 vLLM：它按 vLLM 的 `slot_mapping` 寻址 | 引擎专属 |
-| 采样 `top_k_top_p_sampling_from_logits` | `flashinfer-python` | FlashInfer 团队 | vLLM、SGLang 等多个引擎 | 独立领域库 |
-| 投影 `F.linear` 里的矩阵乘 | `cuda-toolkit` 的 `cublas` 部分 | NVIDIA | 所有用 CUDA 做线性代数的软件 | 硬件厂商库 |
-| Megatron-LM 的 `swiglu` | `megatron-core` | Megatron-LM 维护者 | 只有 Megatron-LM | 引擎专属（用什么工具写都不变，本章第 3 节） |
-| SDPA 的 FlashAttention 后端 | `torch`（上游 FlashAttention 的源码按提交编进来） | 交付：PyTorch 团队；代码：上游 Dao-AILab | 一个框架上的全部模型 | 框架与编译器 |
+| KV 写入 `reshape_and_cache_flash` | vLLM | 只有 vLLM：它按 vLLM 的 `slot_mapping` 寻址 | 引擎专属 | `vllm`（扩展模块 `_C_cache_ops`） |
+| decode attention `flash_attn_varlen_func` | FlashAttention（上游 Dao-AILab，vLLM 用自己组织的分支） | 多个框架和引擎 | 独立领域库 | `vllm`（源码按提交编进来） |
+| 采样 `top_k_top_p_sampling_from_logits` | FlashInfer 团队 | vLLM、SGLang 等多个引擎 | 独立领域库 | `flashinfer-python` |
+| 投影 `F.linear` 里的矩阵乘 | NVIDIA（cuBLAS） | 所有用 CUDA 做线性代数的软件 | 硬件厂商库 | `cuda-toolkit` 的 `cublas` 部分 |
+| Megatron-LM 的 `swiglu` | Megatron-LM | 只有 Megatron-LM | 引擎专属（用什么工具写都不变，本章第 3 节） | `megatron-core` |
+| SDPA 的 FlashAttention 后端 | PyTorch：入口是 ATen 的 `_flash_attention_forward`，里面用上游的 kernel 源码 | 一个框架上的全部模型 | 框架与编译器 | `torch`（上游源码按提交编进来） |
 
-Table: 五个算子调用按三个问题定层
+Table: 六个算子调用按三个问题定层
 
 **说明**：
 
-- 第一行和第二行都是引擎每步必调的 kernel，差别在第 ③ 问：采样的参数是 logits、k、p，谁都造得出来；KV 写入的 `slot_mapping` 只有 vLLM 的调度器算得出来，别的引擎拿到这个 kernel 也用不了。**一个算子的接口由谁的私有数据结构决定，它就归谁**。`slot_mapping` 怎样寻址、为什么不能改用 FlashInfer 的写入函数，见[《算子的放置判据》的「与引擎私有状态的耦合」](/operator-placement-criteria.html#1-与引擎私有状态的耦合)；
-- 最后一行的代码和交付不在同一家：定层看交付，修 bug 找写代码的一方（本章第 2 节）。
+- KV 写入和采样都是引擎每步必调的 kernel，差别在第 ② 问：采样的参数是 logits、k、p，谁都造得出来；KV 写入的 `slot_mapping` 只有 vLLM 的调度器算得出来，别的引擎拿到这个 kernel 也用不了。**一个算子的接口由谁的私有数据结构决定，它就归谁**。`slot_mapping` 怎样寻址、为什么不能改用 FlashInfer 的写入函数，见[《算子的放置判据》的「与引擎私有状态的耦合」](/operator-placement-criteria.html#1-与引擎私有状态的耦合)；
+- 第二行和最后一行用的都是 FlashAttention 的 kernel 源码，层却不同。vLLM 照 FlashAttention 的接口直接调，换成上游的包，调用不用改；PyTorch 在 ATen 里自己写了一层入口（`aten/src/ATen/native/transformers/cuda/flash_attn/flash_api.cpp`），别的库用不到它，它就是框架的一个算子。两处 kernel 本身算错了，都要找写它的一方修（本章第 2 节）。
 
 ### 2. 依赖只指向作用范围更大的层
 
@@ -237,7 +239,7 @@ TVM_FFI_DLL_EXPORT_TYPED_FUNC(fused_add_rmsnorm, fused_add_rmsnorm);
 - PyTorch 按提交钉住上游的 FlashAttention 源码，编进自己的 `torch` 包，不维护分支。修 bug 要等上游修好，PyTorch 再改钉的提交；
 - vLLM 也把 FlashAttention 编进自己的包，但维护着自己的分支 `vllm-project/flash-attention`，可以自己改。
 
-两种情况都按交付它的那个包定层，修 bug 的路却不同。两种做法的取舍见[《算子在库之间的流动》](/operators-flowing-between-libraries.html)。
+wheel 不改变层，只改变修 bug 的路。两种做法的取舍见[《算子在库之间的流动》](/operators-flowing-between-libraries.html)。
 
 ### 3. 工具链是正交的一维
 
@@ -297,10 +299,10 @@ Table: Megatron-LM 的 swiglu 在两种环境里的来源（core_v0.21.0）
 | 库（层） | CUDA C++ / CUTLASS | Triton | CuTe DSL | 其他 |
 |---|---|---|---|---|
 | vLLM v0.35.0（引擎专属） | `csrc/` 下 145 个 `.cu` | 一千多个 `@triton.jit` 函数 | 线性层、attention、各模型的专用 kernel | Helion（7 个算子）<br/>TileLang（只有 mHC）<br/>FlyDSL（AMD）<br/>CPU：向量类型加 OpenMP |
-| SGLang v1.0.0（引擎专属） | `kernels/aot/` 下 44 个 `.cu` | 有 | 有 | Helion、TileLang、FlyDSL |
-| Megatron-LM core_v0.21.0（引擎专属） | 无 | `core/fusions/`、`core/ssm/` 等 | 无 | TileLang（一处实验性的 attention） |
-| PyTorch v2.14.0（框架与编译器） | ATen 下 320 个 `.cu` | 主要由 Inductor 生成 | `torch/_native/ops/` 下 4 类算子；Inductor 的 GEMM 模板 | 无 |
-| FlashInfer 0.7.6.post1（独立领域库） | `csrc/`、`include/` 下的模板 | 少数，多在 `experimental/` | 有，量很大 | 无 |
+| SGLang v1.0.0（引擎专属） | `kernels/aot/` 下 44 个 `.cu` | 有 | 有 | Helion、TileLang<br/>FlyDSL、HIP（AMD）<br/>Metal（Apple） |
+| Megatron-LM core_v0.21.0（引擎专属） | 1 个 `.cu`（重分片时的拷贝） | `core/fusions/`、`core/ssm/` 等 64 个文件 | 无 | TileLang（一处实验性的 attention） |
+| PyTorch v2.14.0（框架与编译器） | ATen 下 320 个 `.cu` | 主要由 Inductor 生成 | `torch/_native/ops/` 下 4 类算子；Inductor 的 GEMM 模板 | HIP（AMD）<br/>Metal（Apple）<br/>CPU：`Vectorized` |
+| FlashInfer 0.7.6.post1（独立领域库） | `csrc/`、`include/` 下的模板 | 少数，多在 `experimental/` | 有，量很大 | 8 个手写的 `.ptx`（KDA） |
 | TE v2.22.0（独立领域库） | `common/` 下 103 个 `.cu` | `common/triton/` 下 8 个文件 | `common/CuTeDSL/`：MXFP8 的转换 | 无 |
 
 Table: 各层的库用哪几种语言写 kernel（按各版本源码里的文件与 import 统计，不含测试和 third_party）
@@ -308,8 +310,8 @@ Table: 各层的库用哪几种语言写 kernel（按各版本源码里的文件
 **说明**：
 
 - **共同的部分是三种**：CUDA C++（含 CUTLASS / CuTe）、Triton、CuTe DSL。CuTe DSL 出现得最晚，已经进了领域库、框架和两个推理引擎；
-- **有主次**：TE 和 PyTorch 手写的 kernel 绝大多数还是 CUDA C++，CuTe DSL 各只用在一小块；FlashInfer 的新 kernel 大量用 CuTe DSL；Megatron-LM 只用 Triton 写融合算子；
-- **再多出来的只在推理引擎里**：Helion、TileLang、FlyDSL。引擎要接各方贡献、要跟硬件厂商带来的实现，这是社区项目的结果，不是一个团队该照搬的配置。
+- **有主次**：TE 和 PyTorch 手写的 kernel 绝大多数还是 CUDA C++，CuTe DSL 各只用在一小块；FlashInfer 的新 kernel 大量用 CuTe DSL；Megatron-LM 手写的 kernel 绝大多数是 Triton；
+- **再多出来的主要在推理引擎里**：Helion、FlyDSL 只有引擎用，TileLang 在 Megatron-LM 里还有一处实验性的 attention。引擎要接各方贡献、要跟硬件厂商带来的实现，这是社区项目的结果，不是一个团队该照搬的配置。
 
 #### 每多一种，仓库里要多出什么
 
@@ -328,20 +330,22 @@ Table: vLLM v0.35.0 为每种 kernel 语言多维护的东西
 
 此外还有一样写不进仓库的：能看懂、敢改它的人。只有一个人会的语言，那个人一走，用它写的 kernel 就只能冻结或重写。
 
-#### 按所在的层决定押几种
+#### 按所在的层决定以哪种为主
 
-写新 kernel 之前先查有没有现成的。同一硬件上，领域库已有稳定实现的算子（FP8 GEMM、attention 主路径、采样），直接调用，一种语言都不用加。确实要写时，按团队所在的层押注：
+下面是本文按维护成本归纳的建议，不是哪个库的规定。上表六个库用的都不止一种，它们有历史和社区贡献的原因；一个团队从头写时，可以更集中。
+
+写新 kernel 之前先查有没有现成的。同一硬件上，领域库已有稳定实现的算子（FP8 GEMM、attention 主路径、采样），直接调用，一种语言都不用加。确实要写时，按团队所在的层选：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：一个团队按所在的层押几种 kernel 语言
+%% 图：一个团队按所在的层选以哪种 kernel 语言为主（本文的归纳）
 flowchart TB
     Q0{"领域库或厂商库里有现成的？"}
     USE["<b>调用外部库</b><br/>• 不增加语言<br/>• 引擎只写选择与适配"]
     Q1{"团队的代码属于哪一层？"}
-    E["<b>引擎：两种</b><br/>• 小的融合算子：先写 PyTorch 原语交给编译器，不够再用 Triton<br/>• 热点 GEMM、attention：CUTLASS C++ 或 CuTe DSL 选一种"]
-    D["<b>领域库：一到两种，押得深</b><br/>• 守着性能最关键的几个 kernel<br/>• 选能用到新硬件全部特性的：CUDA C++、CuTe<br/>• 每代硬件都要重调"]
-    F["<b>训练框架、模型仓库：零到一种</b><br/>• 默认只写 PyTorch 原语<br/>• 编译器融合不了的个别算子用 Triton"]
+    E["<b>引擎：按算子分主次</b><br/>• 小的融合算子：先写 PyTorch 原语交给编译器，不够再用 Triton<br/>• 热点 GEMM、attention：CUTLASS C++ 或 CuTe DSL 选一种"]
+    D["<b>领域库：集中在能榨干硬件的写法</b><br/>• 守着性能最关键的几个 kernel<br/>• 选能用到新硬件全部特性的：CUDA C++、CuTe<br/>• 每代硬件都要重调"]
+    F["<b>训练框架、模型仓库：尽量不手写</b><br/>• 指 torchtitan 这类建在 PyTorch 之上的，不含 PyTorch 本身<br/>• 默认只写 PyTorch 原语<br/>• 编译器融合不了的个别算子用 Triton"]
     HW["<b>还要支持别的硬件：按硬件加，不按喜好加</b><br/>• AMD：CUDA C++ 经 HIP、Triton 都能复用，核心路径调 AITER<br/>• CPU：向量类型加 OpenMP，矩阵乘先看 oneDNN<br/>• 其他：放进硬件插件，用厂商自己的语言"]
     Q0 -- "有" --> USE
     Q0 -- "没有" --> Q1
@@ -360,18 +364,18 @@ flowchart TB
 
 **说明**：
 
-- **引擎的两种分工不同**：Triton 管数量多、改得勤的小算子，CUTLASS / CuTe 管少数几个决定吞吐的 kernel。两种覆盖了绝大多数需要手写的情况；
-- **领域库押得窄而深**：它的使用方要的就是单个 kernel 的极限性能，多一种语言不如把已有的一种多调一代硬件；
-- **第三种要有明确的理由**：新硬件只有它能写，或者在一两个 kernel 上实测过收益。vLLM 的 TileLang 就停在 mHC 这一处，没有铺开；
+- **引擎的两种分工不同**：Triton 管数量多、改得勤的小算子，CUTLASS / CuTe 管少数几个决定吞吐的 kernel；
+- **领域库求深不求多**：它的使用方要的就是单个 kernel 的极限性能，多一种语言不如把已有的一种多调一代硬件；
+- **再加一种要有明确的理由**：新硬件只有它能写，或者在一两个 kernel 上实测过收益。vLLM 的 TileLang 就停在 mHC 这一处，没有铺开；
 - 别的硬件怎样经插件接进来，见[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)。
 
 ### 5. 小结
 
-- 四层按作用范围从大到小：硬件厂商库、独立领域库、框架与编译器、引擎专属。看的是维护者、发版单位和使用方，不是算子算什么；
-- 给一次调用定层问三件事：实际代码在哪个 wheel、谁维护、几个使用方。接口由谁的私有数据结构决定（KV 写入的 `slot_mapping`），算子就归谁；
+- 四层按作用范围从大到小：硬件厂商库、独立领域库、框架与编译器、引擎专属。看的是接口由谁定义、给多大范围用，不是算子算什么，也不是它编在哪个 wheel 里；
+- 给一次调用定层问两件事：接口由谁定义、给多大范围用；再问一件它在哪个 wheel，那决定修复怎样到用户。接口由谁的私有数据结构决定（KV 写入的 `slot_mapping`），算子就归谁；
 - 依赖只指向作用范围更大的层；领域库靠 C ABI 的核心加薄绑定做到不依赖框架；
 - 工具链与分层正交：编译期消费的（CUTLASS）各钉各的，运行期消费的（Triton、CuTe DSL）一个环境只能有一个版本；
-- kernel 语言先看外部库有没有现成的，要写时引擎押两种（Triton 加一种 CuTe），领域库押得窄而深，框架和模型仓库尽量不加；每多一种，就多一套构建或预热、调优配置和维护的人。
+- kernel 语言先看外部库有没有现成的，要写时分主次：引擎的小算子用 Triton、热点用 CUTLASS 或 CuTe DSL，领域库集中在能榨干硬件的写法，训练框架和模型仓库尽量不手写（这是本文的归纳）；每多一种，就多一套构建或预热、调优配置和维护的人。
 
 ## 三、逐算子归属：一步 decode 与一步训练
 
@@ -472,7 +476,7 @@ flowchart TB
 | 顺序 | 日志 | 说明 |
 |---:|---|---|
 | 1 | `Flashinfer max size: 64 MB, Maximal number of tokens …: 8192` | 融合 pass 打开了，以及它的 token 上限 |
-| 2 | `Replaced N patterns` | 这张图里替换了几处；N 为 0 就是一处都没匹配上 |
+| 2 | `Replaced N patterns` | 这张图里替换了几处；N 为 0 就是一处都没匹配上。别的融合 pass 也打同样的话，要看日志前缀是 `allreduce_rms_fusion.py` 的那一行 |
 | 3 | `Selected implementations: rms_norm=…` | 没被融合的 RMSNorm 选了哪个实现 |
 
 Table: 确认 RMSNorm 由谁执行的三行日志（vLLM v0.35.0）
@@ -514,7 +518,7 @@ Table: 一步训练的算子归属：PyTorch 原生与 Megatron-LM + TE
 **说明**：
 
 - **这是两种分层策略**：torchtitan 几乎把一切放在框架层；Megatron-LM 把最重的三块（归一化加投影、attention、优化器）交给 TE，自己留下 SwiGLU、词表切分的交叉熵这类融合，`megatron/core` 下有 47 个文件导入 TE；
-- torchtitan 的 attention 这一格要拆开看：`varlen_attn` 的后端选择在框架层，它选中的 cuDNN 后端在厂商层，FlashAttention 后端是第二章第 2 节说的「领域库的代码、框架的交付」；
+- torchtitan 的 attention 这一格要拆开看：`varlen_attn` 的后端选择在框架层，它选中的 cuDNN 后端在厂商层，FlashAttention 后端用的是领域库的 kernel 源码，入口和交付都是框架的（第二章第 1、2 节）；
 - Apex 是 NVIDIA 维护的 PyTorch 扩展库，被多个训练框架使用，归独立领域库。Megatron 的优化器三级回退，前两级都在领域库，最后一级才回到框架。
 
 #### 两种分层各换来什么、付出什么
@@ -603,7 +607,7 @@ flowchart TB
 | 库（层） | 最近的版本与日期 | 相邻间隔（天） | 平均间隔 |
 |---|---|---|---:|
 | NCCL（厂商） | 2.28.3（2025-09-02）<br/>2.29.2（2025-12-24）<br/>2.30.3（04-15）<br/>2.31.2（08-11）<br/>2.32.3（09-17） | 113、112、118、37 | 约 14 周 |
-| PyTorch（框架） | 2.12.0（05-11）<br/>2.13.0（07-03）<br/>2.14.0（08-26）<br/>2.15.0（10-28）<br/>2.16.0（12-11） | 53、54、63、44 | 约 8 周 |
+| PyTorch（框架） | 2.12.0（05-11）<br/>2.13.0（07-03）<br/>2.14.0（08-27）<br/>2.15.0（10-28）<br/>2.16.0（12-11） | 53、55、62、44 | 约 8 周 |
 | TE（领域库） | v2.18（08-04）<br/>v2.19（09-04）<br/>v2.20（09-30）<br/>v2.21（10-30）<br/>v2.22（12-04） | 31、26、30、35 | 约 4 周 |
 | FlashInfer（领域库） | 0.7.2（10-15）<br/>0.7.3（11-04）<br/>0.7.4（11-11）<br/>0.7.5（11-18）<br/>0.7.6（11-25）<br/>0.7.7（12-10） | 20、7、7、7、15 | 约 1.5 周 |
 | vLLM（引擎） | v0.31.0（10-02）<br/>v0.32.0（10-17）<br/>v0.33.0（10-31）<br/>v0.34.0（11-14）<br/>v0.35.0（12-07） | 15、14、14、23 | 约 2 周 |
@@ -611,7 +615,7 @@ flowchart TB
 
 Table: 各层代表库的发版间隔（tag 所指提交的日期，2026 年除特别注明）
 
-表里每个日期都能自己复核：[tag](# "tip: git 里给某个提交起的固定名字，发版时打一个，例如 v0.35.0。tag 指向的提交就是这一版的源码。") 指向一个提交，在库的源码检出里运行 `git log -1 --format=%cs v0.35.0`，打印的就是那个提交的日期（vLLM 这一行得到 2026-12-07）。相邻两版的日期相减就是间隔：vLLM v0.33.0（10-31）到 v0.34.0（11-14）是 14 天。
+表里每个日期都能自己复核：[tag](# "tip: git 里给某个提交起的固定名字，发版时打一个，例如 v0.35.0。tag 指向的提交就是这一版的源码。") 指向一个提交，在库的源码检出里运行 `TZ=UTC git log -1 --date=format-local:%F --format=%cd v0.35.0`，打印的就是那个提交的 UTC 日期（vLLM 这一行得到 2026-12-07）。相邻两版的日期相减就是间隔：vLLM v0.33.0（10-31）到 v0.34.0（11-14）是 14 天。
 
 **说明**：
 
@@ -631,7 +635,7 @@ Table: 各层代表库的发版间隔（tag 所指提交的日期，2026 年除�
 
 - 圆点是版本线上的 tag，小竖线是补丁或 `.post` 版本；带圈的是被上层钉住的那一版，红字写明被谁钉，钉的版本在图左边界之外的用「←」标出；
 - vLLM v0.35.0（12-07）钉 `flashinfer-python==0.7.6.post1`（12-03），中间只隔 4 天。这个间隔时长时短：从 v0.28.0 到 v0.35.0 的八版，钉住的 FlashInfer 发布 3 到 18 天之后，vLLM 才发版。SGLang v1.0.0（11-30）钉 0.7.4（11-11），隔 19 天，当时更新的 0.7.6 已经发布 5 天，没有被采用；
-- vLLM v0.35.0 钉 `torch==2.14.0`（08-26），在图的左边界之外。2.15.0 在 10-28 就发布了，vLLM 隔了 40 天的这一版仍然没有换；SGLang v1.0.0 钉的 2.14.1 也不是最新；
+- vLLM v0.35.0 钉 `torch==2.14.0`（08-27），在图的左边界之外。2.15.0 在 10-28 就发布了，vLLM 隔了 40 天的这一版仍然没有换；SGLang v1.0.0 钉的 2.14.1 也不是最新；
 - NCCL 走得最远：PyTorch 2.14.0 的 CUDA 13.0 wheel 钉 `nvidia-nccl-cu13==2.30.7`，这一版的 tag 在 2026-06-04；图里 NCCL 那三个更新的版本，都还没有随 PyTorch 到引擎手里。TE 一行是另一种情况：Megatron-LM core_v0.21.0（12-17）的开发环境钉的不是 tag，而是 11-17 的一个提交 `d05e4b8`，比 v2.22 的 tag 早 17 天，用的是还没发布的版本。
 
 #### NCCL 2.30.7 走到 vLLM 用了多久
@@ -639,8 +643,8 @@ Table: 各层代表库的发版间隔（tag 所指提交的日期，2026 年除�
 | 环节 | 版本 | 日期 | 与上一环的间隔 |
 |---|---|---|---:|
 | NCCL 发版 | 2.30.7 | 2026-06-04 | — |
-| PyTorch 钉住它 | 2.14.0 的 CUDA 13.0 wheel | 2026-08-26 | 83 天 |
-| vLLM 第一次钉住这个 PyTorch | v0.33.0 | 2026-10-31 | 66 天 |
+| PyTorch 钉住它 | 2.14.0 的 CUDA 13.0 wheel | 2026-08-27 | 84 天 |
+| vLLM 第一次钉住这个 PyTorch | v0.33.0 | 2026-10-31 | 65 天 |
 | 本文用的 vLLM | v0.35.0，仍钉 PyTorch 2.14.0 | 2026-12-07 | 37 天 |
 
 Table: NCCL 2.30.7 到达 vLLM v0.35.0 的路径
@@ -667,8 +671,8 @@ NCCL 2.30.7 发布 149 天之后，才第一次随 vLLM 到用户手里；到 v0
 |---|---|---|---:|
 | 引擎专属（vLLM `csrc`） | vLLM 下一个版本 | 2 到 3 周以内 | 23 天 |
 | 独立领域库（FlashInfer） | FlashInfer 发版，vLLM 改钉版本，vLLM 发版 | 1 到 5 周（FlashInfer 1 到 2 周一版，再等 3 到 18 天随 vLLM 发出） | 38 天 |
-| 框架与编译器（PyTorch） | PyTorch 发版，vLLM 改 `torch==`，vLLM 发版 | 2 到 4 个月（PyTorch 8 周一版，2.14.0 又过了 66 天才进 vLLM） | 129 天 |
-| 硬件厂商库（NCCL） | NCCL 发版，PyTorch 改 wheel 依赖，PyTorch 发版，vLLM 改 `torch==` | NCCL 2.30.7 用了 149 天 | 310 天 |
+| 框架与编译器（PyTorch） | PyTorch 发版，vLLM 改 `torch==`，vLLM 发版 | 2 到 4 个月（PyTorch 8 周一版，2.14.0 又过了 65 天才进 vLLM） | 127 天 |
+| 硬件厂商库（NCCL） | NCCL 发版，PyTorch 改 wheel 依赖，PyTorch 发版，vLLM 改 `torch==` | NCCL 2.30.7 用了 149 天 | 309 天 |
 
 Table: 一个改动落在不同层时，到达 vLLM 用户的路径与等待
 
@@ -678,9 +682,9 @@ Table: 一个改动落在不同层时，到达 vLLM 用户的路径与等待
 
 **说明**：
 
-- 发版间隔取各库最近几个版本里最长的一次：vLLM 23 天、FlashInfer 20 天、PyTorch 63 天、NCCL 118 天；
-- 钉版本的延迟也取最近几次里最长的：FlashInfer 到 vLLM 18 天（v0.28.0 到 v0.35.0 八版在 3 到 18 天之间），PyTorch 2.14.0（08-26）到 vLLM v0.33.0（10-31）66 天，NCCL 2.29.7（02-27）到 PyTorch 2.13.0（07-03）126 天；
-- 领域库 20 + 18 = 38 天，框架 63 + 66 = 129 天，厂商库 118 + 126 + 66 = 310 天。**每往下一层，等待就叠加一段**。这是上限：碰巧赶上发版时，FlashInfer 的修复几天就能随 vLLM 发出去。
+- 发版间隔取各库最近几个版本里最长的一次：vLLM 23 天、FlashInfer 20 天、PyTorch 62 天、NCCL 118 天；
+- 钉版本的延迟：FlashInfer 到 vLLM 取 v0.28.0 到 v0.35.0 八版里最长的 18 天（在 3 到 18 天之间）；另外两段各只算了一次，NCCL 2.29.7（02-27）到 PyTorch 2.13.0（07-03）126 天，PyTorch 2.14.0（08-27）到 vLLM v0.33.0（10-31）65 天；
+- 领域库 20 + 18 = 38 天，框架 62 + 65 = 127 天，厂商库 118 + 126 + 65 = 309 天。**每往下一层，等待就叠加一段**。这是按上面几次算的较坏情况：碰巧赶上发版时，FlashInfer 的修复几天就能随 vLLM 发出去。
 
 一个算子的契约还在随新模型变，就要避开长的等待，这是[《算子的放置判据》](/operator-placement-criteria.html)里「发版与交付节奏」那条判据的来源。
 
@@ -711,7 +715,7 @@ Table: 一个改动落在不同层时，到达 vLLM 用户的路径与等待
 
 - 发版间隔：厂商约 14 周、框架约 8 周，领域库 1.5 到 4 周、引擎 2 周出头；
 - 下层版本到达引擎的延迟是沿途钉版本延迟之和：vLLM v0.35.0 默认的 NCCL 已经发布 186 天；
-- 改动落在哪一层，决定它多久能到用户手里：最晚引擎 23 天、领域库 38 天、框架 129 天、厂商库 310 天；
+- 改动落在哪一层，决定它多久能到用户手里：最晚引擎 23 天、领域库 38 天、框架 127 天、厂商库 309 天；
 - 修复写在出错的那一层，止血写在离用户最近的那一层：部署者当天就能用 `-cc` 关掉出错的 pass，vLLM 下一版再默认关掉。
 
 ## 五、层间的契约签成什么形式
@@ -847,15 +851,17 @@ def __init__(self, so_file: str | None = None):
             except AttributeError:
                 # !ref optional +1
                 if func.name in ["ncclCommWindowRegister", "ncclCommWindowDeregister"]: ...
-                elif func.name in ("ncclCommQueryProperties", "ncclGetLastError",
-                                   "ncclCommSuspend", "ncclCommResume"):
+                elif func.name in ("ncclCommQueryProperties", "ncclGetLastError"):
                     continue
+                elif func.name in ("ncclCommSuspend", "ncclCommResume"):
+                    if current_platform.is_rocm():
+                        continue
                 raise
         NCCLLibrary.path_to_dict_mapping[so_file] = _funcs
     self._funcs = NCCLLibrary.path_to_dict_mapping[so_file]
 ```
 
-节选去掉了 `CDLL` 外面那层打印错误信息的 `try`；两个窗口注册函数缺失时的处理（打印警告，ROCm 上 `continue`）折成了 `...`；四个可选函数原来分在三个 `elif` 里，这里并成一个。
+节选去掉了 `CDLL` 外面那层打印错误信息的 `try`；两个窗口注册函数缺失时的处理（打印警告，ROCm 上 `continue`）折成了 `...`；前两个可选函数原来各占一个 `elif`，这里并成一个。
 
 ![pynccl 加载 libnccl.so.2 后的对象：两个类级缓存与 _funcs 表（vLLM v0.35.0）](/img/in-post/operator-library-layering-and-ownership-pynccl.svg)
 
@@ -864,7 +870,7 @@ def __init__(self, so_file: str | None = None):
 - [路径](#find-so)由 `find_nccl_library` 决定：环境变量 `VLLM_NCCL_SO_PATH` 有值就用它，否则 CUDA 上是 `libnccl.so.2`、ROCm 上是 `librccl.so.1`（`vllm/utils/nccl.py`）；
 - 两个缓存都是类属性、按路径做键，同一个进程里多个通信器共用一份 `CDLL` 和一份 `_funcs`，21 个符号只查一次；
 - [绑定](#bind)就是给 ctypes 的函数对象设上 `restype`、`argtypes`：之后调用时 ctypes 按这份声明把 Python 值转成 C 参数，**声明写错了，ctypes 照样按错的布局传**；
-- 有几个函数[缺了可以跳过](#optional)，因为旧版 NCCL 或 AMD 的 RCCL 里没有；其余缺一个就报错，pynccl 整个停用，vLLM 退回别的通信路径。
+- [缺了可以跳过](#optional)的函数分两种：查属性和取错误信息的两个，在哪都能跳过；注册窗口和暂停、恢复通信器的四个，只在 ROCm 上能跳过，因为 RCCL 里没有。所以 CUDA 上用 `VLLM_NCCL_SO_PATH` 指向更旧的 NCCL，缺了后面这几个，照样报错；其余缺一个也报错，pynccl 整个停用，vLLM 退回别的通信路径。
 
 #### 排查：设了 `VLLM_NCCL_SO_PATH` 之后多卡通信行为变了
 
@@ -1037,7 +1043,7 @@ Table: 层间契约出问题时的症状与定位，按被检查的时刻排列
 
 Table: 三条组织边界与各自的交付物
 
-**正确性与性能的承诺都签在契约这一层**：schema、参考实现、容忍度、基准形状都属于算子的契约（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)），由框架一方持有；kernel 团队交付的实现要在这份契约上自动验收，而不是在某个 kernel 的实现细节里约定。
+**正确性与性能的承诺都签在契约这一层**：schema、参考实现、容忍度、基准形状都属于算子的契约（[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html)），由框架一方持有；kernel 团队交付的实现要在这份契约上自动验收，而不是在某个 kernel 的实现细节里约定。
 
 #### 例子：给 SiluAndMul 交付一个新 kernel，怎样验收
 
@@ -1161,9 +1167,9 @@ class GemmaRMSNorm(CustomOp):
 节选去掉了类型注解和文档字符串。
 
 1. **先问语义能不能用已有算子表达**：`x × (1 + w)` 就是权重换成 `1 + w` 的普通 RMSNorm。所以 [`forward_native` 先算出 `1 + w`](#gemma-w)，再调已有的 IR 算子 `rms_norm` / `fused_add_rms_norm`，不新增算子，也就不新增契约、不新增 kernel；
-2. **[`forward_cuda` 直接调 `forward_native`](#gemma-cuda)**：不开编译时也走 IR 算子，由 `rms_norm` 的优先级表选 `vllm_c` 或 `native`；开编译时和 Llama 的 RMSNorm 一样交给 Inductor；
+2. **[`forward_cuda` 直接调 `forward_native`](#gemma-cuda)**：不开编译时也走 IR 算子，但选到的和 Llama 不同：权重先转成了 fp32，和 bf16 的输入类型不一样，`vllm_c` 要求两者相同，不接，于是落到 `native`；开编译时和 Llama 的 RMSNorm 一样交给 Inductor；
 3. **TP > 1 时的融合也不用另写**：`AllReduceFusionPass` 里有专门的 `AllReduceFusedAddGemmaRMSNormPattern`，模式里就是 `weight.float() + 1.0`，替换成同一个 FlashInfer 融合 kernel，只是把参数 `weight_bias` 设成 1.0；
-4. **结论**：Gemma 的 RMSNorm 的定义归 vLLM 的模型层（引擎专属，`layernorm.py` 由 vLLM 维护），执行跟着 `rms_norm` 走，按配置落在引擎、框架或领域库，和第三章第 2 节的 Llama 完全一样。
+4. **结论**：Gemma 的 RMSNorm 的定义归 vLLM 的模型层（引擎专属，`layernorm.py` 由 vLLM 维护），执行跟着 `rms_norm` 走，按配置落在框架（Inductor 或 ATen）或领域库（和 all-reduce 融合时）。和第三章第 2 节的 Llama 差一处：不开编译时，bf16 的 Llama 用引擎的 `_C` kernel，Gemma 用 ATen。
 
 用小数字核对一下等价：Gemma 的权重初始值全 0，`1 + w` 全是 1。输入 `[1, 2, 3, 4]` 的平方均值是 7.5，除以 √7.5，得到 `[0.36523, 0.73047, 1.09375, 1.46094]`（bf16），和权重全 1 的 Llama RMSNorm 一样。
 
@@ -1270,12 +1276,12 @@ flowchart TB
 
 ## 七、本文小结
 
-1. **四层按作用范围划分**：硬件厂商库（一种硬件上的全部软件）、独立领域库（多个框架与引擎）、框架与编译器（一个框架上的全部模型）、引擎专属（一个引擎）。分层看维护者、发版单位与作用范围，不看技术栈。
+1. **四层按作用范围划分**：硬件厂商库（一种硬件上的全部软件）、独立领域库（多个框架与引擎）、框架与编译器（一个框架上的全部模型）、引擎专属（一个引擎）。分层看 kernel 的接口由谁定义、给多大范围用，不看技术栈，也不看编在哪个 wheel。
 2. **依赖只指向作用范围更大的层**：FlashInfer 的 kernel 核心通过 TVM FFI 导出，几千个源文件里只有两个包含 PyTorch 头文件。TE 的核心是 `extern "C"` 的 `nvte_*` 函数。框架只出现在薄薄的 Python 绑定里。
 3. **工具链与分层正交**：每层都用 CUTLASS，版本从 2025-09 的提交到 v4.7.1 各不相同；编译期消费的工具链可以各钉各的，Triton、CuTe DSL 这类运行期消费的工具链一个环境只能有一个版本。谁维护定义决定层，谁生成代码只是工具链。
-4. **kernel 语言按层押**：先查外部库有没有现成的；要写时，引擎押 Triton 加一种 CuTe，领域库押得窄而深，训练框架和模型仓库默认只写 PyTorch 原语。vLLM 同时用六种以上，是社区项目的结果，代价是 369 个 MoE 调优文件、多套预热和版本绑定。
-5. **归属要按调用点和配置说**：给一次调用定层，问实际代码在哪个 wheel、谁维护、几个使用方。同一个 RMSNorm，TP=2 融合成功时是 FlashInfer 的，没融合时由 Inductor 生成，不开编译时是 vLLM 自己的。认错了层，改的代码不生效，报的问题找错团队。
-6. **厂商库和框架发版最慢**：NCCL 约 14 周、PyTorch 约 8 周、TE 约 4 周、两个引擎 2 周出头、FlashInfer 约 1.5 周。下层版本到引擎的延迟是沿途钉版本延迟之和，NCCL 2.30.7 发布 149 天后才第一次进 vLLM，到 v0.35.0 时已发布 186 天。一处修复合入引擎最晚 23 天到用户，合入 FlashInfer 38 天，PyTorch 129 天，NCCL 310 天。
+4. **kernel 语言按层分主次**（本文的归纳）：先查外部库有没有现成的；要写时，引擎的小算子用 Triton、热点用 CUTLASS 或 CuTe DSL，领域库集中在能榨干硬件的写法，训练框架和模型仓库默认只写 PyTorch 原语。再加一种要有理由。vLLM 同时用六种以上，是社区项目的结果，代价是 369 个 MoE 调优文件、多套预热和版本绑定。
+5. **归属要按调用点和配置说**：给一次调用定层，问实际执行的 kernel 接口由谁定义、给多大范围用。同一个 RMSNorm，TP=2 融合成功时是 FlashInfer 的，没融合时由 Inductor 生成，不开编译时是 vLLM 自己的。认错了层，改的代码不生效，报的问题找错团队。
+6. **厂商库和框架发版最慢**：NCCL 约 14 周、PyTorch 约 8 周、TE 约 4 周、两个引擎 2 周出头、FlashInfer 约 1.5 周。下层版本到引擎的延迟是沿途钉版本延迟之和，NCCL 2.30.7 发布 149 天后才第一次进 vLLM，到 v0.35.0 时已发布 186 天。一处修复合入引擎最晚 23 天到用户，合入 FlashInfer 38 天，PyTorch 127 天，NCCL 309 天。
 7. **层间契约有四种形式**：精确的 wheel 版本、版本范围加运行时探测、C ABI、算子 schema 与 Python API。厂商库版本由框架用 `==` 拥有，领域库只能在运行时探测；把 NCCL 下限写进 FlashInfer 的安装依赖，pip 会把 `torch` 换成 CPU 版。契约越松越要靠测试补。
 8. **承诺签在契约层**：正确性基准是 PyTorch 原生实现，性能承诺是契约层上固定硬件、固定形状、带阈值、自动执行的基准；vLLM 的 `bench_ir_ops.py` 有形状集合和各实现的对比，但没有阈值、不进 CI，还不是承诺。
 
@@ -1303,7 +1309,7 @@ flowchart TB
 3. vLLM v0.35.0 默认装上的 NCCL 是哪个版本？它经过了哪几次钉版本？
 
    <details markdown="1"><summary>答案</summary>
-   2.30.7（tag 在 2026-06-04）。PyTorch 2.14.0 的 CUDA 13.0 wheel 用 `nvidia-nccl-cu13==2.30.7` 钉住它（08-26，相隔 83 天）；vLLM 从 v0.33.0（10-31，再隔 66 天）起用 `torch==2.14.0` 钉住这个 PyTorch，v0.35.0（12-07）没有换。vLLM v0.35.0 发版时这个 NCCL 已经发布 186 天。
+   2.30.7（tag 在 2026-06-04）。PyTorch 2.14.0 的 CUDA 13.0 wheel 用 `nvidia-nccl-cu13==2.30.7` 钉住它（08-27，相隔 84 天）；vLLM 从 v0.33.0（10-31，再隔 65 天）起用 `torch==2.14.0` 钉住这个 PyTorch，v0.35.0（12-07）没有换。vLLM v0.35.0 发版时这个 NCCL 已经发布 186 天。
    </details>
 
 4. FlashInfer 的 MoE 专家并行后端 `nccl_ep` 在 Blackwell 上要求 NCCL ≥ 2.30.7，为什么它不在 `requirements.txt` 里写 `nvidia-nccl-cu13>=2.30.7`？
@@ -1348,7 +1354,7 @@ flowchart TB
 
 [^q2]: 写在算子契约这一层，由框架一方持有：schema、PyTorch 原生的参考实现、按数据类型的容忍度、来自真实模型的形状集合，再加指定的硬件、性能基线与退化阈值；kernel 团队交付的任何实现都在这份契约上由测试与回归体系自动验收。不写在某个 kernel 的实现细节里，因为那样无法对比、无法自动验收、换实现就丢。vLLM v0.35.0 的 `bench_ir_ops.py` 已有各实现的对比和 189 组形状，但缺硬件约定、阈值，也不进 CI，还不构成承诺。详见[第六章](#六组织边界正确性与性能的承诺签在哪一层)。
 
-[^q3]: NCCL 2.30.7，tag 在 2026-06-04。它经过两次钉版本才到 vLLM：PyTorch 2.14.0 的 CUDA 13.0 wheel 用 `nvidia-nccl-cu13==2.30.7` 钉住它（2026-08-26，隔 83 天），vLLM v0.33.0 第一次用 `torch==2.14.0` 钉住这个 PyTorch（2026-10-31，再隔 66 天），v0.35.0（2026-12-07）仍是这一版。v0.35.0 发版时它已发布 186 天，其间 NCCL 又发了 2.31.2、2.32.3、2.32.6、2.32.7。想绕过这条链，可以用 `VLLM_NCCL_SO_PATH` 让 vLLM 的 pynccl 加载别的 `libnccl.so`，兼容性由部署者负责。详见[第四章](#四各层的维护者与发版节奏)。
+[^q3]: NCCL 2.30.7，tag 在 2026-06-04。它经过两次钉版本才到 vLLM：PyTorch 2.14.0 的 CUDA 13.0 wheel 用 `nvidia-nccl-cu13==2.30.7` 钉住它（2026-08-27，隔 84 天），vLLM v0.33.0 第一次用 `torch==2.14.0` 钉住这个 PyTorch（2026-10-31，再隔 65 天），v0.35.0（2026-12-07）仍是这一版。v0.35.0 发版时它已发布 186 天，其间 NCCL 又发了 2.31.2、2.32.3、2.32.6、2.32.7。想绕过这条链，可以用 `VLLM_NCCL_SO_PATH` 让 vLLM 的 pynccl 加载别的 `libnccl.so`，兼容性由部署者负责。详见[第四章](#四各层的维护者与发版节奏)。
 
 [^q4]: 因为 `torch` 的 CUDA 13 wheel 已经把 NCCL 钉成精确版本（PyTorch 2.13.0 是 `==2.29.7`），FlashInfer 再写 `>=2.30.7` 会让依赖无解，pip 会改装别的 `torch` 版本，在 aarch64 上甚至退到只有 CPU 的 torch 2.10.0。所以 FlashInfer 让 `torch` 提供 `libnccl`，把下限检查放到运行时（`flashinfer/moe_ep/core/validation/common.py`）：只在 `nccl_ep` 后端、compute capability ≥ 10.0 时比较，低于 2.30.7 抛 `MoEEpConfigError`，并提示用 `pip install --no-deps` 单独升级 NCCL。在装了 `torch` 的环境里，厂商库的版本由框架这一层拥有，领域库只能在运行时探测。详见[第五章第 2 节](#2-厂商库与框架精确的-wheel-版本)。
 

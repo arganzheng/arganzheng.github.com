@@ -164,7 +164,7 @@ flowchart TB
 - 只加 `--enable-expert-parallel`、数据并行仍是 1 时，每张卡本来就有同样的全部 token，不用专门的通信 kernel（`use_all2all_kernels` 为假），数据仍是 `Standard`；
 - `auto` 要两个条件都满足才解析成 `flashinfer_nvlink_one_sided`，否则是 `allgather_reducescatter`：
   - **机器**：GB200 一类的 ARM 机柜，或整个部署在一台 x86 [HGX](# "tip: NVIDIA 的 8 卡服务器平台，卡间用 NVLink 互连。") B200 / B300 上，而且装的 FlashInfer 带这种通信；
-  - **模型**：不量化、ModelOpt 的 NVFP4，或 128 × 128 分块的 FP8；没有开 LoRA，没有用 `--moe-backend` 指定后端，没有设 `VLLM_BATCH_INVARIANT`。
+  - **模型**：不量化（bf16 或 fp16）、ModelOpt 的 NVFP4，或 128 × 128 分块的 FP8；各层的专家数和 top-k 相同，top-k 在 FlashInfer 支持的那几个值里（1、2、3、4、6，以及 8 到 18 的偶数和 22）；没有开 LoRA 和弹性专家并行，没有用 `--moe-backend` 指定后端，没有设 `VLLM_BATCH_INVARIANT`。
 
 ## 三、构造时：怎样选出专家实现
 
@@ -410,7 +410,7 @@ if (
 
 **说明**：
 
-- 名字要是这种量化格式里有的。对不量化的模型写 `--moe-backend deep_gemm` 会报错，因为 DeepGEMM 只做 FP8；
+- 名字要是这种量化格式里有的。对不量化的模型写 `--moe-backend deep_gemm` 会报错，因为不量化的那张映射表里没有这个名字；
 - 有四个名字例外：`humming`、`marlin`、`rdna3`、`rdna3_int4_int8` 只做量化模型，用在不量化的层上不报错，按自动选择处理。量化模型里也常有几层没量化，不该因为它们整个模型起不来；
 - 激活格式是 `BatchedExperts` 时，名字自动换成对应的 batched 版，例如 FP8 的 `triton` 换成 `BatchedTritonExperts`。
 
@@ -1536,7 +1536,7 @@ Hopper 上分块 FP8 的那条调整，注释只写了偏好，但有两件和�
 
 **说明**：
 
-- **B200 上换并行方式会换类，不一定换 kernel 库**：TRT-LLM 的几个后端都是「Monolithic 版优先，开了 all2all 就落到 Modular 版」。Monolithic 版自己做路由，只能看到本卡的 token，所以只接受不做分发的配置；Modular 版只做专家计算，路由由 vLLM 做，分发交给 prepare/finalize；
+- **B200 上换并行方式会换类，不一定换 kernel 库**：TRT-LLM 的几个后端都是「Monolithic 版优先，开了 all2all 就落到 Modular 版」。Monolithic 版自己做路由，只能看到本卡的 token，所以只接受不做分发的配置；FP8 和不量化的例外，它们的 Monolithic 版也接受 `allgather_reducescatter`，那时每张卡已经收齐了全部 token。Modular 版只做专家计算，路由由 vLLM 做，分发交给 prepare/finalize；
 - **H100 上 NVFP4 其实按 W4A16 跑**：没有一个 9.0 上的后端执行 NVFP4 的激活量化，选中的 Humming 或 Marlin 只量化权重，启动日志里有一条 `runs … activations as unquantized` 的警告。要么接受，要么设 `VLLM_STRICT_QUANT_SCHEME=1` 让它落到更慢的模拟实现；
 - **很多格子取决于环境**：FlashInfer、humming-kernels 由 `requirements/cuda.txt` 装上；DeepGEMM 随 vLLM 的 wheel 分发，能不能用取决于运行时找不找得到 12.9 以上的 nvcc；AMD 上 AITER 要显式打开。排查时先看 DEBUG 日志，被拒的每一个类都有一条理由；
 - **表里没列的组合**照同样的步骤推：拿到这一层的两个量化键、激活格式和并行配置，按本附录第 4 节的候选表从前往后，对每个专家类过一遍 14 项检查。

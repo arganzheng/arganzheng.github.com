@@ -799,6 +799,8 @@ loss.backward()
 不想重写线性层，只想换掉量化那一步，可以用 TE 的 `CustomRecipe`。它收一个函数，TE 要建量化器时就来问它：这个量化点用哪个量化器？
 
 ```python title="te_custom_recipe.py：第七章的 kernel 包成 TE 的量化器（没有运行）"
+import torch
+import transformer_engine.pytorch as te
 from transformer_engine.common.recipe import CustomRecipe
 from transformer_engine.pytorch.custom_recipes.reference_current_scaling import CurrentScalingQuantizerRef
 from triton_fp8_linear import quantize
@@ -824,6 +826,8 @@ def triton_factory(role):
     return TritonQuantizer(dtype=torch.float8_e5m2 if backward else torch.float8_e4m3fn)
 
 
+layer = te.Linear(4096, 4096, bias=False, params_dtype=torch.bfloat16, device="cuda")
+x = torch.randn(64, 4096, dtype=torch.bfloat16, device="cuda")
 with te.autocast(enabled=True, recipe=CustomRecipe(qfactory=triton_factory)):
     y = layer(x)
 ```

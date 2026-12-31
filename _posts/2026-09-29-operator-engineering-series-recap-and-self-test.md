@@ -26,8 +26,8 @@ updated: 2026-12-31
 | [01 推理侧算子](/inference-side-operators.html) | 推理算子比前向 kernel 多出什么？ | prefill 与 decode 用同一组调用，差在形状<br/>五类契约：预分配输出、跨步状态、低比特格式、采样、可被 CUDA Graph 捕获；前四类训练不需要，CUDA Graph 两边都用 | decode batch 64 的 `down_proj` 62.7 FLOP/B，prefill 2294，拐点 295<br/>读一遍权重 15.0 GB、4.48 ms<br/>slot = 块号 × 块大小 + 块内偏移，默认块大小 64，补齐行 -1<br/>custom all-reduce 小于 8 MiB<br/>两卡张量并行一步 65 次 all-reduce（含嵌入层）<br/>组大小 128 的 4 bit 权重每个 4.125 bit，15.0 GB → 3.87 GB |
 | [02 训练侧算子](/training-side-operators.html) | 训练算子多出什么？换一种做法又变什么？ | 多出来的都是状态：保存给反向的张量、随机数状态、优化器的矩<br/>PyTorch 原生的一步几乎全用 PyTorch 自带的算子；换成 Megatron-LM + TE，这几样一个不少，换的是实现和位置 | SwiGLU 一层逐算子 672 MiB（32 层 21 GiB），编译后 448 MiB；Megatron-LM 的写法 448 MiB，FP8 保存 224 MiB<br/>重计算四档一层存约 1088 / 736 / 288 / 64 MiB<br/>`rstd` 32 KiB<br/>fused AdamW 28 B / 参数，foreach 80 B<br/>TE 的 amax 历史 [1024, 3] 与 [1024, 2]<br/>模型状态 16 B / 参数，8B 模型每卡约 16.1 GB<br/>bf16 主权重里 0.0003 的更新被舍入掉 |
 | [03 训练算子与推理算子的对比](/training-vs-inference-operators.html) | 训练和推理的算子是不是分开的？ | 契约统一、实现分离<br/>分叉的两个根源：要不要反向，M 多大、变不变<br/>推不出的：KV cache、采样、库来源 | `gate_up` 训练 2493、decode 62.9<br/>209 条 `backward` 定义、688 条求导规则<br/>vLLM 按 51 个 token 数录 CUDA Graph<br/>同一个 RMSNorm 训练一步存约 4.06 GiB 给反向，推理存 0<br/>prefill 的 M 和训练一样是 8192，签名和保存却和 decode 相同<br/>`gate_up` 由带宽受限转算力受限的交叉点 M ≈ 322 |
-| [04 算子库的分层与归属](/operator-library-layering-and-ownership.html) | 分几层、归谁、契约签在哪？ | 四层按作用范围分：厂商库、领域库、框架与编译器、引擎专属<br/>工具链与分层正交，一个库押几种 kernel 语言按所在的层定<br/>承诺签在算子契约这一层 | 发版间隔：NCCL 约 14 周、PyTorch 约 8 周、TE 约 4 周、引擎 2 周出头、FlashInfer 约 1.5 周<br/>NCCL 2.30.7 发布 149 天后才进 vLLM，到 v0.35.0 已 186 天<br/>Megatron-LM 142 处 `is_te_min_version`<br/>定层三问：代码在哪个 wheel、谁维护、几个使用方<br/>`==2.29.7` 与 `>=2.30.7` 无交集，pip 会换掉 torch |
-| [05 算子的放置判据](/operator-placement-criteria.html) | 新算子放哪一层？ | 六条判据，状态耦合优先<br/>能拆先拆：读状态的 kernel 交出去，翻译层留下<br/>拿不准时先放高一层：太高可以事后下沉，太低很难收回 | `reshape_and_cache_flash` 八个参数六个来自 vLLM 私有结构<br/>KV 存储类型 5 → 23 种<br/>DeepGEMM 按 `9.0a`、`10.0f`、`12.0f` 编译<br/>修复最晚多久到用户：引擎 23 天、FlashInfer 38 天、PyTorch 129 天、NCCL 310 天<br/>补齐行约定 vLLM 用 -1、SGLang 用 0 号 slot |
+| [04 算子库的分层与归属](/operator-library-layering-and-ownership.html) | 分几层、归谁、契约签在哪？ | 四层按作用范围分：厂商库、领域库、框架与编译器、引擎专属<br/>工具链与分层正交，一个库以哪种 kernel 语言为主按所在的层定<br/>承诺签在算子契约这一层 | 发版间隔：NCCL 约 14 周、PyTorch 约 8 周、TE 约 4 周、引擎 2 周出头、FlashInfer 约 1.5 周<br/>NCCL 2.30.7 发布 149 天后才进 vLLM，到 v0.35.0 已 186 天<br/>Megatron-LM 142 处 `is_te_min_version`<br/>定层两问：接口由谁定义、给多大范围用；在哪个 wheel 只决定修复怎样到用户<br/>`==2.29.7` 与 `>=2.30.7` 无交集，pip 会换掉 torch |
+| [05 算子的放置判据](/operator-placement-criteria.html) | 新算子放哪一层？ | 六条判据，状态耦合优先<br/>能拆先拆：读状态的 kernel 交出去，翻译层留下<br/>拿不准时先放高一层：太高可以事后下沉，太低很难收回 | `reshape_and_cache_flash` 八个参数六个来自 vLLM 私有结构<br/>KV 存储类型 5 → 23 种<br/>DeepGEMM 按 `9.0a`、`10.0f`、`12.0f` 编译<br/>修复最晚多久到用户：引擎 23 天、FlashInfer 38 天、PyTorch 127 天、NCCL 309 天<br/>补齐行约定 vLLM 用 -1、SGLang 用 0 号 slot |
 | [06 算子在库之间的流动](/operators-flowing-between-libraries.html) | 什么时候下沉，什么时候拿回来？ | 下沉三步：库里有、引擎切过去、引擎删掉自己的<br/>拿回四种程度：钉上游、维护分支、打补丁、移植<br/>跨引擎复用时 kernel 一份、接入代码两份 | 融合 all-reduce + RMSNorm 从接入到默认 215 天<br/>FlashAttention 分支一年改 35 次钉的提交、106 个独有提交<br/>DeepGEMM 钉上游 160 天后改成分支<br/>torchtitan 换 `nn.RMSNorm` 损失约 1.1%<br/>FlashInfer 融合工作区每卡：`mnnvl` 后端约 384 MiB，`trtllm` 约 512 MiB（两卡、8192 token，推算）<br/>H100 两卡上限 8192 token，正好等于默认 `max_num_batched_tokens`<br/>迁移五步：判断何时迁、接口适配、双实现对拍、切换开关、删旧实现 |
 | [07 数值契约与训推一致](/numerical-contracts-and-train-inference-consistency.html) | 对不上，是不是 bug？ | 根源是浮点加法不满足结合律<br/>三种不一致：同实现随 batch、不同实现、精度格式<br/>一致性四级，每升一级用性能换 | bf16 默认 atol 1e-3、rtol 1.6e-2；`rms_norm` 的 float16 放宽到 atol 1e-2<br/>`rms_norm` kernel 线程上限 1024 或 256（hidden 4096、bf16 时实际 512 或 256 个线程）<br/>Hopper 上 1 KiB cuBLASLt workspace 关 split-K，但线性层仍要换成 Triton 的矩阵乘<br/>逐位相同慢 2.4 到 2.9 倍<br/>fp32 `log_softmax` 拿 fp32 参考比，正确的 kernel 也有 39 万个元素判失败 |
 | [08 调优配置与性能回归](/tuning-configs-and-performance-regression.html) | 线上是不是最快？会不会悄悄变慢？ | 调优配置是 kernel 的一部分却分开存放<br/>缺了只打一条警告，kernel 改了旧配置照样加载<br/>四种选择策略；vLLM 的回归基准要人跑、要人看，自己可以立一道性能门禁 | 369 个 JSON、34 种 GPU 型号<br/>18 个 batch × 1920 个组合<br/>94 个文件带 `triton_version` 却被丢掉<br/>9 个文件名拼不出<br/>M = 16 时 1120 个程序块、896 个有活，每块 25% 是真 token<br/>H100 上 Mixtral 的文件没动，`fused_moe_kernel` 改了 35 次<br/>门禁的两个例子：SGLang 单边界限 2660 token/s，Megatron-LM 上下 5% |
@@ -127,9 +127,9 @@ Table: 本文的章节安排
 **必记**：
 
 - 分层看维护者、发版单位、作用范围，不看技术栈；依赖只指向作用范围更大的层；CUTLASS 每层都用、各钉各的，运行期消费的 `nvidia-cutlass-dsl` 一个环境只能一个版本。
-- 一个库押几种 kernel 语言按层定：先查外部库有没有现成的；要写时，引擎押 Triton 加一种 CuTe，领域库押得窄而深，训练框架和模型仓库默认只写 PyTorch 原语。
+- 一个库以哪种 kernel 语言为主，按层定（本系列的归纳）：先查外部库有没有现成的；要写时，引擎的小算子用 Triton、热点用 CUTLASS 或 CuTe DSL，领域库集中在能榨干硬件的写法，训练框架和模型仓库默认只写 PyTorch 原语。
 - 归属按调用点和配置说：H100 上 TP=2 且融合 pass 启用、编译区间上界不超过融合上限时，有 64 处带残差与 1 处无残差的 FlashInfer 融合候选；TP=1 由 Inductor 生成，`--enforce-eager` 则默认用 vLLM 自己的 kernel。
-- NCCL 2.30.7（2026-06-04）经 PyTorch 2.14.0（隔 83 天）、vLLM v0.33.0（再隔 66 天）两次钉版本，149 天后才第一次进 vLLM；到 v0.35.0 已发布 186 天。一处修复合入引擎最晚 23 天到用户，FlashInfer 38 天，PyTorch 129 天，NCCL 310 天，所以先在离用户最近的一层止血。
+- NCCL 2.30.7（2026-06-04）经 PyTorch 2.14.0（隔 84 天）、vLLM v0.33.0（再隔 65 天）两次钉版本，149 天后才第一次进 vLLM；到 v0.35.0 已发布 186 天。一处修复合入引擎最晚 23 天到用户，FlashInfer 38 天，PyTorch 127 天，NCCL 309 天，所以先在离用户最近的一层止血。
 - 层间契约四种形式：精确的 wheel 版本、版本范围加运行时探测、C ABI（pynccl）、算子 schema 与 Python API。
 - `bench_ir_ops.py` 有各实现的对比和 189 组形状，但缺硬件约定、阈值，不进 CI，还不是承诺。
 
@@ -379,7 +379,7 @@ Table: 四个决定从《算子开发》到本系列各部分各走的一步
 
 ### 4. 概念表
 
-契约、参考实现、容忍度、不透明算子、选择层四条件这些词由《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)、[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)和[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)定义。下表只列它们在本系列里再次用到的地方，以及本系列自己的概念。
+契约、参考实现、容忍度、不透明算子、选择层四条件这些词由《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)、[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html)、[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)和[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)定义。下表只列它们在本系列里再次用到的地方，以及本系列自己的概念。
 
 | 概念 | 一句话 | 详见 |
 |---|---|---|
@@ -493,7 +493,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   149 天：NCCL 2.30.7（2026-06-04）→ PyTorch 2.14.0 的 CUDA 13.0 wheel 用 `nvidia-nccl-cu13==2.30.7` 钉住（08-26，隔 83 天）→ vLLM v0.33.0 用 `torch==2.14.0` 钉住（10-31，再隔 66 天）。
+   149 天：NCCL 2.30.7（2026-06-04）→ PyTorch 2.14.0 的 CUDA 13.0 wheel 用 `nvidia-nccl-cu13==2.30.7` 钉住（08-27，隔 84 天）→ vLLM v0.33.0 用 `torch==2.14.0` 钉住（10-31，再隔 65 天）。
 
    </details>
 

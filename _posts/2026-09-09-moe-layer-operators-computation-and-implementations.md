@@ -979,7 +979,7 @@ flowchart TB
 
 表：`TritonExperts.apply` 的六步（`experts/triton_moe.py`）
 
-第 3、5 步的两块缓冲共用一块显存（`workspace13`），理由就是[第三章第 5 节](#5-用-triton-写分组矩阵乘)的那张时间表。
+第 3、5 步的两块缓冲共用一块显存（`workspace2`），理由就是[第三章第 5 节](#5-用-triton-写分组矩阵乘)的那张时间表。第 4 步激活的结果放在 `workspace13`：它可能和最终输出是同一块显存，而第 6 步写输出时，激活的结果已经用完了。
 
 #### 2.2 kernel 怎样按索引取行、写回
 
@@ -1106,7 +1106,7 @@ t0 交给 Monolithic 版时，传进去的是四个分数对应的 logits，选 
 
 **工作区**由 FlashInfer 自己管，`workspace_shapes` 的前两项返回 `(0,)`。
 
-同一个目录里 `trtllm_fp8_moe.py`、`trtllm_nvfp4_moe.py`、`trtllm_mxfp4_moe.py` 是同一套做法用在不同量化格式上，各有 Monolithic 和 Modular 两个类。
+同一个目录里 `trtllm_fp8_moe.py`、`trtllm_nvfp4_moe.py`、`trtllm_mxfp4_moe.py` 是同一套做法用在不同量化格式上，都分 Monolithic 和 Modular；MXFP4 的 Modular 有两个类，按激活是 bf16 还是 MXFP8 分。
 
 ### 6. `MarlinExperts`：只量化权重
 
@@ -1419,7 +1419,7 @@ ValueError: BatchedExperts expects batched_experts activations but the selected 
 
 表：`create_fused_moe_router` 的选择顺序
 
-`router/` 目录里其余的文件是给特定模型和平台的：`gate_linear.py` 是算路由分数的那个线性层，`bf16x3_router_gemm_sm90.py`、`bf16x3_router_gemm_sm100.py`、`bf16x3_router_gemm_rocm.py` 是它的专用矩阵乘，`dsv4_topk.py` 是一个 Triton 写的 top-k kernel（文件名里的 dsv4 指 DeepSeek V4），`routing_simulator_router.py` 在设了 `VLLM_MOE_ROUTING_SIMULATION_STRATEGY` 时顶替选中的路由器，用来模拟路由结果。
+`router/` 目录里其余的主要文件是给特定模型和平台的：`gate_linear.py` 是算路由分数的那个线性层，`bf16x3_router_gemm_sm90.py`、`bf16x3_router_gemm_sm100.py`、`bf16x3_router_gemm_rocm.py` 是它的专用矩阵乘，`dsv4_topk.py` 是一个 Triton 写的 top-k kernel（文件名里的 dsv4 指 DeepSeek V4），`routing_simulator_router.py` 在设了 `VLLM_MOE_ROUTING_SIMULATION_STRATEGY` 时顶替选中的路由器，用来模拟路由结果。
 
 ### 2. 基类要实现的方法与参数
 

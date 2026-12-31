@@ -1379,7 +1379,7 @@ CUSTOM = None
 | `MAMBA2` | `Mamba2AttentionBackend` | `MambaMixer2` | Mamba2、Nemotron-H、Falcon-H1、Zamba2、Granite 4.0 混合版 |
 | `GDN_ATTN` | `GDNAttentionBackend` | `QwenGatedDeltaNetAttention`<br/>`KimiGatedDeltaNetAttention`（KDA） | Qwen3-Next、Qwen3.5、Qwen4Exp、OLMo 混合版<br/>用 KDA 的：Kimi Linear、GLM-5.3-Flash、Bailing MoE V3<br/>Kimi K3 的 KDA 层覆盖 `get_attn_backend`，用自己的 `KimiK3KDAAttentionBackend` |
 | `LINEAR` | `LinearAttentionBackend` | `BailingMoELinearAttention`（覆盖 `get_attn_backend`，返回子类 `BailingLinearAttentionBackend`） | Bailing MoE Linear（Ring-linear） |
-| `SHORT_CONV` | `ShortConvAttentionBackend` | `ShortConv` | LFM2 系、Zaya |
+| `SHORT_CONV` | `ShortConvAttentionBackend` | `ShortConv` | LFM2 系<br/>Zaya 的 CCA 层自己实现，只复用这个后端的元数据 |
 
 表：这类层的后端由层类型一对一决定（v0.35.0）
 
