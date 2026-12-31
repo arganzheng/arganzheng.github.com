@@ -62,8 +62,10 @@ Facts that live in the repo are not repeated here. Read them there:
   PyTorch → algorithm L2 → L3 → Transformer → 现代 LLM 结构 → 预训练 → 后训练 → 实验方法论 (one
   导读) → HF 源码 → LoRA → L6 → L7 → GPU Kernel → `ml-compilers` (Infra 05, 选修) → 通信 →
   大规模训练 → vLLM → RL → 多模态推理 → 多模态训练 → 算子开发 → 算子工程 → 集群与资源 → 模型服务 → 模型上线与运维 → 训练数据工程 → 全栈性能诊断 → 开源贡献 → the seven
-  application series (L1 → L7). Body posts are daily (the recap shares the last body day); one
-  spare day after 算法 L1, PyTorch, 算法 L3, 预训练, 算法 L7 and 开源贡献. `coding-interview` sits in 2025-12, before the maps.
+  application series (L1 → L7). One body post per day, from 01-05 on; the parts of one topic
+  (上 / 中 / 下) share a day (00:00 / 12:00 / 18:00). The recap shares the last body day (20:00) and
+  the next series' overview shares it too (22:00), except after 算法 L1, PyTorch, 算法 L3, 预训练,
+  算法 L7 and 开源贡献: there the overview takes the next day, as a spare. `coding-interview` sits in 2025-12, before the maps.
 - Infra numbers follow this order: 01 Python, 02 C++, 03 PyTorch, 04 GPU Kernel, 05 ML 编译器 (选修), 06 通信,
   07 大规模训练, 08 vLLM, 09 RL, 10 多模态推理, 11 多模态训练, 12 算子开发, 13 算子工程, 14 集群与资源, 15 模型服务,
   16 模型上线与运维 (支线), 17 训练数据工程 (支线), 18 全栈性能诊断 (横切), 19 开源贡献 (横切).
@@ -75,15 +77,14 @@ Facts that live in the repo are not repeated here. Read them there:
 - Inserting a series means re-dating (and renumbering in `series.yml`) every later series so
   the order holds; already-live posts then go offline until their new date (the author
   accepted up to 12 days for 平台 / 开源贡献).
-- A series cannot start before its version pin's tag date (vLLM series: v0.27.1 tagged
-  2026-08-11, so the series is daily from 08-11), except through the update note
-  (`writing.md`「Version rule: update-note exception」): a series re-dated earlier keeps or
-  upgrades its pins and carries the note.
+- Reading order decides the date, not the pinned versions: a post whose pins were released after its
+  date keeps them and carries the note (`writing.md`「Version rule: update-note exception」).
 - Several posts on one day: order them with `date: YYYY-MM-DD HH:MM:SS` (no offset needed:
   `_plugins/local_dates.rb` reads a zero-offset `date:` / `updated:` as `site.timezone` wall
   clock). A filename-only date is 00:00 local.
-- When the next series' overview shares the day with the previous series' last post, give the
-  overview `date: … 22:00:00` (pretraining overview).
+- The rest of December is free, so a new post moves every later one by a day and still ends before
+  the end of the year. No date may be later than today: the post would go offline.
+- 《从推荐系统看 Transformer》 is outside the series: same day as the Transformer recap, 21:00.
 - A post that links forward to later-dated series carries `updated:` (coding-interview overview
   and posts 14–19).
 
@@ -474,7 +475,7 @@ Only what the repo does not show. Series are named by key.
   `../vllm-v0.35.0`, `../pytorch-v2.14.0`, `../ray-v2.61.0`, `../kuberay-v1.8.0`, `../megatron-core-v0.21.0`; compared with slime v0.4.0,
   AReaL v2.1.2, OpenRLHF v0.12.0, NeMo RL v0.8.0, TRL v1.21.0, SkyRL v0.5.0 (tag `skyrl-v0.5.0`), prime-rl v0.13.0, Miles v0.2.1 (the last three: 02 only). verl ships vLLM 0.34.0 by default; the overview says so once.
 - `cpp-for-ai-infra`: `../pytorch-v2.14.0`, `../vllm-v0.35.0`, C++20, pybind11 3.1.0.
-- `gpu-kernel-engineering` (16 body posts + recap, dates 2026-05-25 … 06-06) pins PyTorch v2.14.0,
+- `gpu-kernel-engineering` (16 body posts + recap) pins PyTorch v2.14.0,
   Triton v3.8.0, CUTLASS v4.7.1, CUDA Toolkit 13.2.1, vLLM v0.35.0, FlashAttention v2.8.3.post2;
   worktrees `../pytorch-v2.14.0`, `../triton-v3.8.0`, `../cutlass-v4.7.1`, `../vllm-v0.35.0`.
   Documented exceptions, each stated where it is used: the `paged_attention` source in
@@ -484,7 +485,7 @@ Only what the repo does not show. Series are named by key.
   CANN 8.0.0 Add / Matmul samples (`gitee.com/ascend/samples`, tag `v0.2-8.0.0.beta1`, kept in the lab
   repo) and `vllm-ascend` v0.35.0rc1 (`../vllm-ascend-v0.35.0rc1`). No GPU: every time is a derived
   lower bound or marked as an estimate.
-- `ml-compilers` (选修《ML 编译器内部》, dates 2026-06-07 … 06-20):
+- `ml-compilers` (选修《ML 编译器内部》):
   - Triton v3.8.0: `../triton-v3.8.0`, detached at the tag; `.venv` = python3.12 with
     `pip install -e .` built on macOS. `triton-opt`, `triton-tensor-layout` and the gtest
     binaries are under `build/cmake.macosx-11.0-arm64-cpython-3.12/`; the LLVM pin is
