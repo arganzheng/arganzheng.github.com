@@ -1,0 +1,83 @@
+# 改前 / 改后 for /versions/llvm-the-shared-backend-and-nvptx/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总览：主线图与一组固定的数"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "主线图重画，每框写结论；全文跟着一个线程走：线程 5、block 2，下标 261，字节偏移 1044。"
+    why: "原来的框里只有主题名；例子在 `sum`、`vadd`、`matmul` 之间换来换去，手边没有一份代码可指。"
+  - title: "第二章：先看一份完整的 kernel"
+    what: "`vadd.ll` 从第五章提到最前，后面讲容器、GEP、load、地址空间都指着它的某几行。"
+    why: "原来像查词典，先认名字，到第五章才看到东西。"
+  - title: "第三章：-O2 流水线（改正事实）"
+    old: c03-old.webp
+    new: c03-new.webp
+    what: "先给四个阶段的表和嵌套骨架，再给展开；展开、119 项、124 次 dump 全部换成 LLVM 23.1.1 的输出；列出真正改动 `sum` 的 pass。"
+    why: "原来的展开缺了几项，不是 23.1.1 的输出，次数也不对；二十多行 pass 名读不出结构。"
+  - title: "第四章：调度与寄存器分配"
+    old: c04-old.webp
+    new: c04-new.webp
+    what: "拆成三小节。补「顺序决定同时活着几个值」的对照表，再用图演示 8 个值装进 6 个寄存器、spill 2 个的全过程；指令选择补 IR 到 arm64 的连线图。"
+    why: "核心问题问的就是 spill，原文没有一处演示它怎样发生。"
+  - title: "第五章第 3 节：一个线程走完 vadd.ptx"
+    what: "加图，逐条写出目标寄存器里的值。"
+    why: "原文六条说明都对，但看不到值怎样变。"
+  - title: "第五章第 4 节：一次读多宽（改正事实）"
+    old: c06-old.webp
+    new: c06-new.webp
+    what: "分成三问：普通 `load` 看 `align`；承诺错了运行时报错；Triton 的 `tt.load` 不走这条路，自己算好宽度写成内联 PTX，贴 `add_kernel` 的真实输出。"
+    why: "原文说 Triton 把对齐写进 `load` 的 `align`，与 v3.8.0 源码不符，读者会去 `.llir` 里找不存在的东西。"
+  - title: "第五章第 5、6 节：barrier 与内联 PTX（改正事实）"
+    what: "barrier 换成「写自己的，等齐，读隔壁的」完整例子；`barrier0` 换成 23.1.1 的新名字；加一张表分清哪些指令走 intrinsic、哪些走内联 PTX。"
+    why: "原例看不出为什么要等；`ldmatrix` 在 v3.8.0 走 NVVM intrinsic，原文归到了内联汇编。"
+  - title: "第六章：兼容性（改正事实）"
+    what: "拆成三小节，说清 `.target` 是代码要求的架构、`--gpu-name` 决定生成哪一代的 SASS；补兼容表，`sm_90a` 不能前向兼容。"
+    why: "原文把两者混为一谈，并把前向兼容写成无条件成立。"
+  - title: "第七章：occupancy 与杠杆"
+    old: c09-old.webp
+    new: c09-new.webp
+    what: "先讲 occupancy 是什么，再用图画 65536 个寄存器放 8、4、2 个 block；杠杆表加一列，说明放到第四章的图里相当于什么。"
+    why: "原来只有一段算式，也没有说驻留少为什么不好。"
+  - title: "第八章：AMDGPU 对照"
+    what: "补 `vadd_amd.ll`，每组线程数改成 128，两边算出同一个 261；四处差别改成并列的表。"
+    why: "原来没有源码，汇编里的 256 从哪来说不清。"
+  - title: "第九章：Triton 怎样用 LLVM"
+    old: c11-old.webp
+    new: c11-new.webp
+    what: "原来散在第三、五、六、七章的 Triton 调用集中到这里：先看 `add_kernel` 编出来什么，再按三步讲。O3 的改动从两处补到四处，文本替换从两处补到三处。"
+    why: "读到第九章只剩一张图，前面几章又总被打断。"
+  - title: "其他事实改正"
+    what: "TVM 的 CUDA 路径产出 CUDA C；Inductor 在 Linux 上默认用 g++；kernel 参数在 101 号空间；Triton 写的是 `nvvm.reqntid`；sm_80 用 `+ptx88`；Triton 钉的 LLVM 比 23.1.1 旧；不做寄存器分配的后端不只 NVPTX 一个。"
+    why: "与对应版本的源码或编译输出不符。"
+removed:
+  - item: "「Triton 怎样调用中端」一节"
+    status: 挪走
+    to: "第九章第 2 节"
+    why: "和 Triton 的其他步骤放在一起"
+  - item: "「Triton 怎样调用 ptxas」一节"
+    status: 挪走
+    to: "第九章第 4 节"
+    why: "同上；逐条参数都保留"
+  - item: "两个正则改 PTX 头的说明"
+    status: 挪走
+    to: "第九章第 3 节，补成三处并写明原因"
+    why: "同上"
+  - item: "`disable_ptxas_opt` 作为寄存器杠杆"
+    status: 挪走
+    to: "第九章第 4 节"
+    why: "它是调试开关，不是控制寄存器的手段"
+  - item: "内联汇编在第二章的细节"
+    status: 合并
+    to: "第五章第 6 节"
+    why: "原来讲了两遍"
+  - item: "`triton-llvm-opt`"
+    status: 挪走
+    to: "第九章第 5 节的提示块"
+    why: "是单独测 pass 用的旁支"
+  - item: "「align 来自 AxisInfo」「函数参数上的 align 16 由 tt.divisibility 翻译来」"
+    status: 删了
+    to: "正确的机制在第五章 4.3 和第二章第 5 节"
+    why: "与 v3.8.0 源码不符"
+  - item: "`-print-after-all` 的前十二个 dump 名"
+    status: 删了
+    to: "换成真正改动 `sum` 的前十二次"
+    why: "原列表大多是没有改动的 pass，看不出谁起了作用"

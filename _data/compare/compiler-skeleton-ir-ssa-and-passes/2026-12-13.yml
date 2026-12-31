@@ -1,0 +1,81 @@
+# 改前 / 改后 for /versions/compiler-skeleton-ir-ssa-and-passes/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总览：主线图"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "主线图重画：每框写这一章的结论，三个大框的标题写清这一段的主线；`sum` 给出输入 {3, 1, 4} 和结果 16，并列出它在每章里是什么。"
+    why: "原来的框里只有主题名。例子没有输入数据，读者看得到 IR 的样子，看不到值怎么动。"
+  - title: "导语：核心问题（改正事实）"
+    what: "「三条指令、三个 op」改成两条、两个，并把 `a * b + c` 的两层 IR 各贴两行。"
+    why: "一次乘、一次加，两层都是两个运算；先让读者看见要比较的是什么。"
+  - title: "第二章：把 sum 走一遍三段"
+    what: "新增一节：打印语法树、生成 IR、跑 `-O2`、编到 arm64，四条命令对应三段。JIT 与特化单独成节，HotSpot 对照表收进提示块。"
+    why: "先看见每一段的产物，再讲细节；特化后面几篇都要用，原来藏在 Java 对照里。"
+  - title: "第四章第 1 节：为什么要 SSA"
+    old: c04-old.webp
+    new: c04-new.webp
+    what: "先问「循环后的 `load s` 读到谁写的」，配图：一个槽写四次，变成每轮一个值；再给定义和 φ。补一句「单赋值说的是文本，不是执行次数」。"
+    why: "原文第一句就是定义，还没有让读者看到要解决什么问题。"
+  - title: "第四章第 4 节：支配边界"
+    what: "拆成三小节，补全五个块的支配边界表，写清 φ 本身也是新定义、要再查一次；LLVM 实际用的算法进提示块。"
+    why: "原来一段里同时讲定义、规则和 LLVM 的实现。"
+  - title: "第五章：四个要素与常量传播"
+    old: c06-old.webp
+    new: c06-new.webp
+    what: "四个要素改成表，两个例子并列；常量传播用 `sum` 逐轮算（配图），第一轮 `i` 像是 0，回边一到就被推翻；补「两条路上都是 5，汇合后说不知道」的例子。"
+    why: "《AxisInfo》就是同一套方法，原文只画了一张格，没有走过一遍。"
+  - title: "第七章第 1 节：分析结果什么时候作废"
+    what: "拆成粒度、analysis 与 transform、失效三小节；补图：插入一个块之后，旧支配树里没有它。"
+    why: "原文只说「最容易出 bug」，没有例子。"
+  - title: "第七章第 2 节：顺序会改变结果"
+    old: c08-old.webp
+    new: c08-new.webp
+    what: "用 `sum_with_callee` 对比两种顺序：先内联再 LICM，乘法从 6 次降到 4 次；反过来仍是 6 次。贴 LLVM 23.1.1 逐 pass 的输出。`make_ttir` 的说明改成表，每行写为什么排在这里。"
+    why: "「顺序会改变结果」是这一章最重要的结论，原文没有例子。"
+  - title: "第八章：每下降一层丢掉什么"
+    old: c09-old.webp
+    new: c09-new.webp
+    what: "先把 `sum` 的四段表示并排，同一个 `s` 用同一种颜色；Triton 四层之后补图，元素 `[3, 5]` 从张量元素变成线程 49 的第 1 号元素、struct 的字段、一个寄存器。"
+    why: "丢掉的信息要看得见。"
+  - title: "第九章第 1 节：标量 IR 上做不出来的事"
+    what: "拆成五小节：两层 IR 并排、融合（用 3 个元素手算省掉的读写）、layout、矩阵指令、内存规划。自动微分与分布式切分收进提示块。Polly 与 FMA 的说法按源码收准。"
+    why: "这是核心问题的正面回答，原文用一口气五条长段讲完。"
+  - title: "第九章第 3、4 节：选型补全"
+    what: "补两处：XLA 在 GPU 上也用 Triton 生成 kernel；NVIDIA 的 CUDA Tile IR 是同类方案。家谱同步加边，StableHLO 与 IREE 分开。"
+    why: "原文只写了 Inductor 一个使用者，也没有提到同类的新方案。"
+  - title: "几处事实改正"
+    what: "被内联的函数由 inliner 自己删掉，`symbol-dce` 只是兜底；`make_ttgir` 里规范化在 sm_80 / sm_90 上跑四次；线程持有 64 个元素，不是 8 个；Triton 与 nvcc 用的不是同一份 LLVM；`noinline=True` 的函数不内联。"
+    why: "与 Triton v3.8.0、LLVM 23.1.1 的源码不符。自测第 4 题的原答案因此有错，换了一题。"
+removed:
+  - item: "「同一个 matmul，谁做决定」的表和表后一段"
+    status: 挪走
+    to: "[《TVM》](/tvm-schedule-language-and-auto-tuning.html)；本篇第九章第 2 节留一句结论和链接"
+    why: "表里的 swizzle、`cache_read`、`tensorize`、软件流水在这一篇都没讲过"
+  - item: "javac 与 HotSpot 对照表"
+    status: 挪走
+    to: "第二章第 3 节的提示块"
+    why: "是给 Java 读者的旁支"
+  - item: "Sea of Nodes 一节"
+    status: 挪走
+    to: "第四章第 6 节末的提示块"
+    why: "后面各篇不再用到；同时改正 Region 与 Phi 的说法"
+  - item: "Sreedhar–Gao 算法与 pruned SSA"
+    status: 挪走
+    to: "第四章第 4 节的提示块"
+    why: "是 LLVM 的实现选择，不影响理解规则"
+  - item: "φ 的两处别扭"
+    status: 合并
+    to: "[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)的同名一节，本篇留一句"
+    why: "两篇重复，那边讲得更全"
+  - item: "自动微分与分布式切分"
+    status: 挪走
+    to: "第九章第 1 节的提示块"
+    why: "是程序变换，不是优化"
+  - item: "自测第 4 题原题"
+    status: 删了
+    to: "换成「`add_inliner` 挪到 `add_combine` 之后」；另加一题算 `%s.0` 与 `%add`"
+    why: "原答案说死函数会留到 LLVM IR，与 inliner 的实现不符"
+  - item: "TVM Relax 的 dataflow block 作为「图 IR」的例子"
+    status: 删了
+    to: "只留 Sea of Nodes"
+    why: "dataflow block 是有序的绑定列表，不是无序的图"
