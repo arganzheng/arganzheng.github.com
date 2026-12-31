@@ -36,7 +36,7 @@ updated: 2026-10-18
 flowchart TB
     subgraph UP["上篇：看，像素怎样变成特征"]
         direction TB
-        A1["<b>用什么信号训练编码器</b><br/>• 图文对比：CLIP、SigLIP<br/>• 特征已经和文本对齐，所以 VLM 都用它"]
+        A1["<b>用什么信号训练编码器</b><br/>• 图文对比：CLIP、SigLIP<br/>• 特征已经和文本对齐，所以 VLM 几乎都用它"]
         A2["<b>编码器看不到什么</b><br/>• 计数、位置、绑定、小字<br/>• 自监督与生成式目标各补回一部分"]
         A3["<b>分辨率与规模</b><br/>• 一个 patch 盖住多大面积，决定小字读不读得出<br/>• 先定分辨率，再谈编码器多大"]
         A1 -->|"目标不要求的信息就不保留"| A2
@@ -50,7 +50,7 @@ flowchart TB
         B1 -->|"一张图给多少 token"| B2
         B2 -->|"放在同一组图上比"| B3
     end
-    A3 -->|"几百个特征向量，LLM 还不能直接用"| B1
+    A3 -->|"特征还没交给 LLM"| B1
     classDef on fill:#dbeafe,stroke:#1d4ed8,stroke-width:3px,color:#222
     classDef off fill:#f3f4f6,stroke:#9ca3af,color:#6b7280
     class A1,A2,A3 on

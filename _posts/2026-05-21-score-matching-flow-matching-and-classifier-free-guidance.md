@@ -483,7 +483,7 @@ Table: score matching、flow matching 与 CFG 的公式小结
 2. **网络只学猜噪声。** 真实的反向过程算不出来，但变分下界化简到最后只剩一行 MSE：猜出加进去的噪声（上篇[第四章](/diffusion-models-ddpm-score-matching-and-flow-matching.html#四反向过程把噪声变回数据)、[第五章](/diffusion-models-ddpm-score-matching-and-flow-matching.html#五训练目标从变分下界到一行-mse)）。
 3. **猜出噪声就知道往哪走。** 从纯噪声出发反复修正，DDPM 走 1000 步；DDIM 换一条确定的路径，20–50 步就够（上篇[第六章](/diffusion-models-ddpm-score-matching-and-flow-matching.html#六采样从噪声走回数据)、[第七章](/diffusion-models-ddpm-score-matching-and-flow-matching.html#七ddim-与确定性采样)）。
 4. **噪声就是分数。** 除以 $$-\sigma_t$$，预测的噪声就变成密度上升最快的方向，采样就是解一个 ODE。DDIM 能跳步，正是因为它是这个 ODE 的离散化（[第二章](#二score-matching分数的视角)）。
-5. **也可以直接学速度。** flow matching 用直线路径，同一个 toy 上走 5 步，误差是 0.041，DDIM 是 0.099（[第三章](#三flow-matching直线的视角)）。
+5. **也可以直接学速度。** flow matching 按直线路径训练，同一个 toy 上走 5 步，误差是 0.041，DDIM 是 0.099。它的实际轨迹仍会弯，reflow 拉直后一步就能采样（[第三章](#三flow-matching直线的视角)）。
 6. **再决定重点学哪些噪声水平。** 三种视角的损失只差一个权重，调度和时间步采样就是在调这个权重（[第四章](#四噪声调度与时间步采样)）。
 7. **最后让它听 prompt。** CFG 每步算有条件、无条件两份预测，把差值放大 $$w$$ 倍：更贴合 prompt，但多样性下降，计算量翻倍（[第五章](#五classifier-free-guidance)、[第六章](#六成本)）。
 

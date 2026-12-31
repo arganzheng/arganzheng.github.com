@@ -34,17 +34,17 @@ flowchart TB
         A2["<b>训练</b><br/>• 从变分下界化简到一行 MSE<br/>• 网络只学一件事：猜出加进去的噪声"]
         A3["<b>采样</b><br/>• 从纯噪声一步步往回走，要 1000 步<br/>• DDIM 跳步，20–50 步"]
         A1 -->|"训练样本随取随有"| A2
-        A2 -->|"有了噪声预测，就知道往哪走"| A3
+        A2 -->|"猜出噪声就知道往哪走"| A3
     end
     subgraph DOWN["下篇：换两种视角，再加两个技术"]
         direction TB
         B1["<b>分数：score matching</b><br/>• 预测噪声等于预测密度上升最快的方向<br/>• 采样就是解一个 ODE"]
-        B2["<b>速度：flow matching</b><br/>• 走直线路径，直接学速度<br/>• 轨迹更直，步数更少"]
+        B2["<b>速度：flow matching</b><br/>• 按直线路径训练，少步时误差更小<br/>• 实际轨迹仍会弯，reflow 再拉直"]
         B3["<b>噪声调度与 CFG</b><br/>• 训练时哪些噪声水平多学<br/>• 采样时把结果往 prompt 的方向推"]
-        B1 -->|"既然是解 ODE，就直接学速度"| B2
+        B1 -->|"那就直接学速度"| B2
         B2 -->|"网络学什么定了，再看怎样学好、怎样听 prompt"| B3
     end
-    A3 -->|"DDIM 为什么能跳步，换个视角看"| B1
+    A3 -->|"DDIM 为什么能跳步"| B1
     classDef on fill:#dbeafe,stroke:#1d4ed8,stroke-width:3px,color:#222
     classDef off fill:#f3f4f6,stroke:#9ca3af,color:#6b7280
     class A1,A2,A3 on
@@ -54,7 +54,7 @@ flowchart TB
 | 篇 | 视角 | 回答什么 |
 |---|---|---|
 | 上篇（本篇） | DDPM：预测噪声 | 去掉噪声为什么等于学会了生成<br/>变分下界怎样变成一行 MSE<br/>1000 步怎样跳到 50 步 |
-| [下篇](/score-matching-flow-matching-and-classifier-free-guidance.html) | 分数、速度，再加调度与 CFG | 三种视角为什么是同一件事<br/>直线路径为什么能少走几步<br/>CFG 的 $$w$$ 在做什么 |
+| [下篇](/score-matching-flow-matching-and-classifier-free-guidance.html) | 分数、速度，再加调度与 CFG | 三种视角为什么是同一件事<br/>为什么能用更少的步数采样<br/>CFG 的 $$w$$ 在做什么 |
 
 Table: 扩散模型：上、下两篇的分工
 
