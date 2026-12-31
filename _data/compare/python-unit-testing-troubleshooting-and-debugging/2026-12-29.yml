@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/python-unit-testing-troubleshooting-and-debugging/2026-12-29/compare.html; format: _plugins/versions.rb
+shots_removed: 8349a13f
 changes:
   - title: "主线：一篇拆成两篇，（上）让测试跑到真实路径"
     old: main-old.webp

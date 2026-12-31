@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/pytorch-dispatcher-and-operator-system/2026-12-29/compare.html; format: _plugins/versions.rb
+shots_removed: 8349a13f
 changes:
   - title: "主线：先走通一次 x + y，再看表怎样填、怎样查"
     old: main-old.webp

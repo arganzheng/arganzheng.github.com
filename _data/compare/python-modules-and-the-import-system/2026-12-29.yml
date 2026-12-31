@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/python-modules-and-the-import-system/2026-12-29/compare.html; format: _plugins/versions.rb
+shots_removed: 8349a13f
 changes:
   - title: "扩展模块单独成章"
     old: ext-old.webp

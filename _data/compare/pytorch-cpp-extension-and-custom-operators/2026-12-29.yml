@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/pytorch-cpp-extension-and-custom-operators/2026-12-29/compare.html; format: _plugins/versions.rb
+shots_removed: 8349a13f
 changes:
   - title: "主线：只留「四个阶段」"
     old: main-old.webp

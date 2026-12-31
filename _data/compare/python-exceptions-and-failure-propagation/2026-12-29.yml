@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/python-exceptions-and-failure-propagation/2026-12-29/compare.html; format: _plugins/versions.rb
+shots_removed: 8349a13f
 changes:
   - title: "BaseException 下面的几种「请停下来」"
     old: base-old.webp

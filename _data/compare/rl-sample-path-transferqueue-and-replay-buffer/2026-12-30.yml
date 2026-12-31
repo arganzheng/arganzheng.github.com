@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/rl-sample-path-transferqueue-and-replay-buffer/2026-12-30/compare.html; format: _plugins/versions.rb
+shots_removed: 8349a13f
 changes:
   - title: "主线：跟着一条样本走"
     old: main-old.webp

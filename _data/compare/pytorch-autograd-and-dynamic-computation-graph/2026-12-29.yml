@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/pytorch-autograd-and-dynamic-computation-graph/2026-12-29/compare.html; format: _plugins/versions.rb
+shots_removed: 8349a13f
 changes:
   - title: "同一步还要算参数 W 的梯度：新增"
     new: wgrad-new.webp

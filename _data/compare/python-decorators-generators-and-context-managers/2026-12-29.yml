@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/python-decorators-generators-and-context-managers/2026-12-29/compare.html; format: _plugins/versions.rb
+shots_removed: 8349a13f
 changes:
   - title: "wraps：加和不加的对比表"
     old: wraps-old.webp

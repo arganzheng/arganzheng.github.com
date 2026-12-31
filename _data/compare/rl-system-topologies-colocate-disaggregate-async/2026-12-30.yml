@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/rl-system-topologies-colocate-disaggregate-async/2026-12-30/compare.html; format: _plugins/versions.rb
+shots_removed: 8349a13f
 changes:
   - title: "主线：先建时间模型，再比长尾，再落到 verl"
     old: main-old.webp

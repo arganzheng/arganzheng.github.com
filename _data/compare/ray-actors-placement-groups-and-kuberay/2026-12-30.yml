@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/ray-actors-placement-groups-and-kuberay/2026-12-30/compare.html; format: _plugins/versions.rb
+shots_removed: 8349a13f
 changes:
   - title: "引言与主线"
     old: intro-old.webp

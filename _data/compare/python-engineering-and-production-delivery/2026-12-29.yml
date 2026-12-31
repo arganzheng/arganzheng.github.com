@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/python-engineering-and-production-delivery/2026-12-29/compare.html; format: _plugins/versions.rb
+shots_removed: 8349a13f
 changes:
   - title: "主线：六步，每步解决上一步留下的问题"
     old: main-old.webp

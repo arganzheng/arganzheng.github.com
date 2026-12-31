@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/colocated-trainer-and-rollout-engine-memory-handoff/2026-12-30/compare.html; format: _plugins/versions.rb
+shots_removed: 8349a13f
 changes:
   - title: "主线：先算账，再看两方怎样让，再算代价"
     old: main-old.webp

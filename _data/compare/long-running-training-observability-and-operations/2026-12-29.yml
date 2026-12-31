@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/long-running-training-observability-and-operations/2026-12-29/compare.html; format: _plugins/versions.rb
+shots_removed: 8349a13f
 changes:
   - title: "DCGM 字段表：新名、新单位，多一列「默认表里开着吗」"
     old: fields-old.webp

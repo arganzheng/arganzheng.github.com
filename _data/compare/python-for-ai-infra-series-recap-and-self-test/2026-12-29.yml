@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/python-for-ai-infra-series-recap-and-self-test/2026-12-29/compare.html; format: _plugins/versions.rb
+shots_removed: 8349a13f
 changes:
   - title: "总表：每格限量"
     old: table-old.webp

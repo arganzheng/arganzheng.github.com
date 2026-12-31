@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/rl-post-training-configuration-observability-and-troubleshooting/2026-12-30/compare.html; format: _plugins/versions.rb
+shots_removed: 8349a13f
 changes:
   - title: "拆成两篇：第一篇是开训前"
     old: main-old.webp
