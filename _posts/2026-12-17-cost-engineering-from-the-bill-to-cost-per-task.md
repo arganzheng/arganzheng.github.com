@@ -242,7 +242,7 @@ flowchart TB
 | **prompt 瘦身** | 删无效技巧、冗余示例、重复规则 | 输入 10–40% | 要评测遵循率不掉 | 《Prompt 与上下文工程》的[《prompt 设计》](/prompt-design-patterns-vs-wording.html) |
 | **输出瘦身** | 结构化输出、限长、不要"解释一下你的想法" | 输出 20–60% | 用户可能要解释（《产品与体验》的呈现） | 《Prompt 与上下文工程》的[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html) |
 | **上下文预算** | 卸载、清理、压缩、复述 | agent 输入 30–70% | 压缩有损；实现 | 《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)、《工具、Agent 与 harness》的[《长任务的上下文管理与子 agent》](/long-horizon-context-management-and-subagents.html) |
-| **effort 按步选** | 简单步 low、关键步 high | 推理 token 30–70% | 每步分类 | 《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html) |
+| **effort 按步选** | 简单步 low、关键步 high | 推理 token 30–70% | 每步分类 | 《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html) |
 | **步数与预算卫士** | agent 的上限与部分结果 | 砍掉长尾 | 更多部分结果 | 《工具、Agent 与 harness》的[《最小 agent 循环的解剖》](/anatomy-of-the-agent-loop.html) |
 | **PTC** | 多步数据处理变一轮 | 该类任务 50–90% | 沙箱、编码能力 | 《工具、Agent 与 harness》的[《工具调用与 MCP》](/tool-calling-mcp-tool-search-and-programmatic-tool-calling.html) |
 

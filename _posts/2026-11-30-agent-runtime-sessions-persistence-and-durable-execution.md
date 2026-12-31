@@ -133,7 +133,7 @@ Codex 的会话对象持有历史，`rollout` crate 负责把每一步写成 rol
 | 事件类 | 内容 | 为什么要记 |
 |---|---|---|
 | 用户输入 | 原文、附件引用、时间 | 起点 |
-| 模型输出 | 文本、工具调用（`call_id`、参数）、思考块（原样，《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）、`stop_reason`、usage | 重放、成本、推理状态 |
+| 模型输出 | 文本、工具调用（`call_id`、参数）、思考块（原样，《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）、`stop_reason`、usage | 重放、成本、推理状态 |
 | 工具执行 | 调用、结果（含错误）、耗时、沙箱、是否卸载与定位符 | 配对、调试、审计 |
 | 审批 | 请求、决定、决定者、时间 | 审计（谁批的）；挂起 / 唤醒的边界 |
 | 上下文操作 | 压缩（摘要内容或 blob 引用）、清理了哪些、注入了什么（记忆、规则） | "模型可见 ⟺ 已记录" |

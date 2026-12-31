@@ -85,7 +85,7 @@ x.dtype      # float32：每个元素 4 字节
 x.nbytes     # 32 × 128 × 4096 × 4 = 67,108,864 字节 = 64 MiB
 ```
 
-看到一个数组先看这三样。`nbytes` 是[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)里显存账的起点：同样的形状，`float32` 4 字节、`bfloat16` 2 字节、`int8` 1 字节。
+看到一个数组先看这三样。`nbytes` 是[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)里显存账的起点：同样的形状，`float32` 4 字节、`bfloat16` 2 字节、`int8` 1 字节。
 
 ### 2. 索引与切片
 
@@ -512,7 +512,7 @@ Table: NumPy、Pandas、Matplotlib 与 PyTorch 的边界
 
    </details>
 
-《PyTorch 使用层（上）》把形状直觉搬到 PyTorch 上：五个核心对象、二十行训练循环、Autograd 要知道的三件事，训一个字符级小 Transformer。
+《PyTorch 使用层》把形状直觉搬到 PyTorch 上：五个核心对象、二十行训练循环、Autograd 要知道的三件事，训一个字符级小 Transformer。
 
 [^q0]: 能。把公式里每个张量的下标写出来：只出现在左边的字母被求和、两边都有的被保留、右边的顺序就是输出形状——$$\text{softmax}(QK^T)V$$ 是 `"bhtd,bhsd->bhts"` 与 `"bhts,bhsd->bhtd"` 两行；30 行 NumPy 与 PyTorch 对到 $$10^{-7}$$。详见[第四章](#四reshapetranspose-与-einsum)、[第五章](#五手写-causal-attention)。
 [^q1]: 能。`groupby` 按类别算准确率并带上 `ci95`，`merge` 按题号对齐 baseline，`query` 筛出「baseline 对、新模型错」的题。详见[第六章](#六pandas评测的错误分析)。

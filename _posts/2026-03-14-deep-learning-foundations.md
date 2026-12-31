@@ -157,7 +157,7 @@ Table: 十篇正文的主题与内容
 | 参数怎样更新？学习率与 batch 怎么选？ | [优化器：从 SGD 到 AdamW](/optimizers-from-sgd-to-adamw.html) | — |
 | 训练好后为什么测试表现变差？ | [正则化与泛化](/regularization-and-generalization.html) | 讨论正则化、验证集表现与泛化边界 |
 | 损失函数怎样选择？ | [损失函数：怎样把「好」写成一个可求导的数](/loss-functions-from-mse-to-dpo.html) | MLE 推导另见[《算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss》](/from-maximum-likelihood-to-cross-entropy.html) |
-| 混合精度与浮点格式怎样取舍？ | 本系列不讲 | 见[《算法工程师的工具箱（04）：PyTorch 使用层（下）——混合精度、显存的账与多卡启用》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)与[《现代 LLM 结构（10）：浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html) |
+| 混合精度与浮点格式怎样取舍？ | 本系列不讲 | 见[《算法工程师的工具箱（04）：训练的显存账——混合精度、OOM 归因与多卡启用》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)与[《现代 LLM 结构（10）：浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html) |
 | 分布式训练和显存怎样安排？ | 本系列不讲 | 见[《大规模训练工程（01）：训练任务的状态解剖——显存账与 MFU》](/training-state-anatomy-memory-and-mfu.html)及[《大规模训练工程（02）：并行策略全景——每种并行切的是哪种状态》](/parallelism-strategies-which-state-to-shard.html) |
 | 数据从哪里来、怎样清洗配比？ | 本系列不讲 | [《预训练（04）：预训练数据工程：从 Common Crawl 到 15T token，去重、过滤与配比的账》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html) |
 
@@ -279,7 +279,7 @@ Table: 贯穿十篇的三条线索
 - Momentum：梯度的指数移动平均，在一致的方向上加速、在震荡的方向上抵消；Nesterov 的修正；
 - Adam：一阶矩 $$m$$ 与二阶矩 $$v$$，更新量 $$m / \sqrt{v}$$ 让每个参数有自己的有效学习率；偏差修正为什么必须；$$\beta_1 = 0.9$$、$$\beta_2 = 0.95$$（LLM 常用，而不是默认的 0.999）各自意味着多长的记忆窗；$$\epsilon$$ 的作用；
 - AdamW 与 $$L_2$$ 正则的区别：在 loss 里加 $$\frac{\lambda}{2}\|w\|^2$$ 会被 $$1/\sqrt{v}$$ 缩放，而 decoupled weight decay 直接对参数衰减；两者在 Adam 下不等价的推导；LLM 常用 $$\lambda = 0.1$$；
-- 优化器状态的账：Adam 每参数两个 fp32 状态 8 字节，加 fp32 主权重 4 字节，是《算法工程师的工具箱》的《PyTorch 使用层（下）》"16 字节 / 参数"里的 12；8-bit Adam、Adafactor 等减状态的方法各省多少；
+- 优化器状态的账：Adam 每参数两个 fp32 状态 8 字节，加 fp32 主权重 4 字节，是《算法工程师的工具箱》的《训练的显存账》"16 字节 / 参数"里的 12；8-bit Adam、Adafactor 等减状态的方法各省多少；
 - 学习率调度：warmup 为什么必不可少（$$v$$ 的估计在早期不可靠、更新量过大）、cosine 衰减、WSD（warmup-stable-decay）、衰减到峰值的 10% 还是 0；典型的峰值学习率量级（$$3 \times 10^{-4}$$ 级别的预训练、$$10^{-5}$$ 级别的 SFT）与它们和模型宽度的关系；
 - 梯度裁剪：按全局范数裁剪到 1.0 在做什么，为什么它是 loss spike 的第一道防线；梯度范数曲线怎么读；
 - 二阶方法与新优化器：Shampoo、Muon、SOPHIA 一类的动机（用更多曲率信息换更少步数），到知道它们存在、知道它们与 Adam 的差别在哪即可。

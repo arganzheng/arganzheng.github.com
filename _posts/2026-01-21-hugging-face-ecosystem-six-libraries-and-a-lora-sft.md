@@ -16,7 +16,7 @@ updated: 2026-11-14
 
 ## 一、总览
 
-按一次微调里遇到东西的顺序：先看 Hub 上下载下来的是什么（第二章：三个文件），再看六个库各接手哪一段（第三章），然后把六行代码写出来、对照《[算法工程师的工具箱（03）：PyTorch 使用层（上）——五个对象与二十行训练循环](/pytorch-in-use-five-objects-and-a-training-loop.html#六二十行训练循环训一个小-transformer)》里的二十行训练循环，看每一行背后发生了什么（第四章），在一个 0.5B 模型上真的跑一遍、看清 chat template、loss mask、LoRA 参数量这些名词的实物（第五章），最后讲一个习惯：卡住的时候去哪读源码（第六章）。
+按一次微调里遇到东西的顺序：先看 Hub 上下载下来的是什么（第二章：三个文件），再看六个库各接手哪一段（第三章），然后把六行代码写出来、对照《[算法工程师的工具箱（03）：PyTorch 使用层——五个对象与二十行训练循环](/pytorch-in-use-five-objects-and-a-training-loop.html#六二十行训练循环训一个小-transformer)》里的二十行训练循环，看每一行背后发生了什么（第四章），在一个 0.5B 模型上真的跑一遍、看清 chat template、loss mask、LoRA 参数量这些名词的实物（第五章），最后讲一个习惯：卡住的时候去哪读源码（第六章）。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -48,7 +48,7 @@ flowchart TB
 **说明**：
 
 - **Hub 上的三个文件**：`config.json` 能算出参数量，`tokenizer.json` 带词表、特殊 token 和 chat template，`*.safetensors` 是 `state_dict` 的磁盘格式（[第二章](#二hub-上的三个文件)）。
-- **六个库各管什么**：六个库各接手一段，对应《PyTorch 使用层（上）》的五个对象（[第三章](#三六个库各管什么)）。
+- **六个库各管什么**：六个库各接手一段，对应《PyTorch 使用层》的五个对象（[第三章](#三六个库各管什么)）。
 - **六行组装一次 LoRA SFT**：chat template、loss mask、packing、LoRA 挂载这些事，在二十行训练循环里都有位置（[第四章](#四六行组装一次-lora-sft)）。
 - **在 0.5B 模型上跑通**：可训练参数 1.78%，85% 的 token 被 mask，20 步 loss 5.3 → 1.7，答案学会了但没学会停（[第五章](#五在-05b-模型上跑通)）。
 - **为什么读源码是最快的路**：`modeling_llama.py`、`dpo_loss`、`grpo_trainer.py` 等六个入口，从 `compute_loss` 往下追（[第六章](#六为什么读源码是最快的路)）。
@@ -84,7 +84,7 @@ flowchart LR
 |---|---|---|
 | 二 | Hub 上的三个文件 | `config.json`、`tokenizer.json`、`*.safetensors`；从 config 算参数量 |
 | 三 | 六个库各管什么 | `transformers`、`datasets`、`tokenizers`、`peft`、`trl`、`accelerate` |
-| 四 | 六行组装一次 LoRA SFT | 代码；背后的每件事在《PyTorch 使用层（上）》二十行训练循环里的位置 |
+| 四 | 六行组装一次 LoRA SFT | 代码；背后的每件事在《PyTorch 使用层》二十行训练循环里的位置 |
 | 五 | 在 0.5B 模型上跑通 | chat template、loss mask 比例、LoRA 参数量、20 步的 loss |
 | 六 | 为什么读源码是最快的路 | 六个入口与它们的长度；从 `compute_loss` 往下追 |
 | 七 | 本文小结 | |
@@ -171,7 +171,7 @@ Table: Qwen2-0.5B 各部件的形状与参数量
 
 ### 3. `*.safetensors`：权重
 
-`state_dict`（《PyTorch 使用层（上）》「[参数与状态](/pytorch-in-use-five-objects-and-a-training-loop.html#3-参数与状态)」一节）的磁盘格式。一个 `.safetensors` 文件只有三段：8 个字节写 header 有多长，然后是一段 JSON header，然后是所有张量的原始字节首尾相接：
+`state_dict`（《PyTorch 使用层》「[参数与状态](/pytorch-in-use-five-objects-and-a-training-loop.html#3-参数与状态)」一节）的磁盘格式。一个 `.safetensors` 文件只有三段：8 个字节写 header 有多长，然后是一段 JSON header，然后是所有张量的原始字节首尾相接：
 
 ![safetensors 文件的字节布局——8 字节 header 长度、JSON header（每个张量的名字、dtype、shape 与在数据区的字节区间）、数据区（纯字节）；读某一层只需按 data_offsets 定位并 mmap 那一段；大模型按名字分成多个分片，由 index.json 记录每个张量在哪个文件](/img/in-post/hf-safetensors-layout.svg)
 
@@ -196,18 +196,18 @@ Table: Qwen2-0.5B 各部件的形状与参数量
 
 Table: Hugging Face 六个库各自负责的事
 
-它们的分工对应《PyTorch 使用层（上）》的「[五个对象](/pytorch-in-use-five-objects-and-a-training-loop.html#1-五个对象)」——每个库产出（或改造）训练循环里的一个东西：
+它们的分工对应《PyTorch 使用层》的「[五个对象](/pytorch-in-use-five-objects-and-a-training-loop.html#1-五个对象)」——每个库产出（或改造）训练循环里的一个东西：
 
-| 库 | 产出的对象 | 对应《PyTorch 使用层（上）》的对象 |
+| 库 | 产出的对象 | 对应《PyTorch 使用层》的对象 |
 |---|---|---|
 | `transformers` | 模型（一个 `nn.Module`）与 tokenizer | `nn.Module`；`TinyGPT` 换成 `AutoModelForCausalLM` |
 | `datasets` | `Dataset`（Arrow 格式，可直接喂 `DataLoader`） | `Dataset` / `DataLoader`；`get_batch` 换成它 |
 | `tokenizers` | 把文本变成 `input_ids` 的编码器 | `Dataset.__getitem__` 里"字符 → id"那一步 |
 | `peft` | 改造后的 `nn.Module`：线性层旁挂上 LoRA，基座 `requires_grad=False` | `nn.Module` + `requires_grad` |
 | `trl` | 训练循环本身（`SFTTrainer` 等） | 二十行 |
-| `accelerate` | 多卡启动与设备放置 | 《PyTorch 使用层（下）》「多卡启用即可」里的 DDP / FSDP |
+| `accelerate` | 多卡启动与设备放置 | 《训练的显存账》「多卡启用即可」里的 DDP / FSDP |
 
-Table: 六个库产出的对象与《PyTorch 使用层（上）》五个对象的对应
+Table: 六个库产出的对象与《PyTorch 使用层》五个对象的对应
 
 ### `generate` 的采样参数
 
@@ -240,11 +240,11 @@ trainer.train()
 3. `get_peft_model(model, LoraConfig(...))`（peft）：把基座的全部参数冻结，在每个线性层旁边挂一对小矩阵 $$A$$、$$B$$（秩 `r=16`），之后只训这些小矩阵——这就是 LoRA。
 4. `load_dataset(...)`（datasets）：从 Hub 下载一个对话数据集，得到一个按行取样本的 `Dataset`，每条是一个 `messages` 列表。
 5. `SFTTrainer(...)`（trl）：把模型、数据、tokenizer 与训练超参数（`SFTConfig`：学习率、batch、步数、bf16……）装进一个训练器。
-6. `trainer.train()`：跑《PyTorch 使用层（上）》那二十行训练循环——下一节逐行对应。
+6. `trainer.train()`：跑《PyTorch 使用层》那二十行训练循环——下一节逐行对应。
 
 ### 2. 背后发生的事
 
-把《PyTorch 使用层（上）》的二十行训练循环拿过来（SFT 版本：用 `DataLoader` 取数、loss 带 `ignore_index`），六行背后每一件事都在里面有对应位置：
+把《PyTorch 使用层》的二十行训练循环拿过来（SFT 版本：用 `DataLoader` 取数、loss 带 `ignore_index`），六行背后每一件事都在里面有对应位置：
 
 ```python title="六行背后的训练循环：每一行都在表里有位置"
 # !ref load
@@ -341,7 +341,7 @@ Qwen 的模板自动加了一段默认 system prompt；每一轮用 `<|im_start|
 挂了 LoRA 的线性层: ['down_proj', 'gate_proj', 'k_proj', 'o_proj', 'q_proj', 'up_proj', 'v_proj']
 ```
 
-七个线性层——与 《[算法工程师的数学（03）：正交与旋转、特征值与 SVD——从 RoPE 到 LoRA](/orthogonal-rotation-svd-and-low-rank.html)》表里的七个一一对应。0.5B 模型上 $$r = 16$$ 是 1.78%（比 8B 的 0.52% 高，因为小模型 $$d$$ 小、$$r(m + n) / mn$$ 更大）。按《[PyTorch 使用层（下）](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html#三显存的账)》「显存的账」算：训练状态只有 141 MB，冻结权重 2 GB（fp32）——这个模型在 CPU 上都能微调。
+七个线性层——与 《[算法工程师的数学（03）：正交与旋转、特征值与 SVD——从 RoPE 到 LoRA](/orthogonal-rotation-svd-and-low-rank.html)》表里的七个一一对应。0.5B 模型上 $$r = 16$$ 是 1.78%（比 8B 的 0.52% 高，因为小模型 $$d$$ 小、$$r(m + n) / mn$$ 更大）。按《[训练的显存账](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html#三显存的账)》「显存的账」算：训练状态只有 141 MB，冻结权重 2 GB（fp32）——这个模型在 CPU 上都能微调。
 
 ### 3. loss mask 的比例
 
@@ -375,7 +375,7 @@ Hugging Face 的库是当前算法工作的事实标准，也是**最好的教�
 
 | 想学 | 读 | 大约多长 |
 |---|---|---|
-| Llama 的结构 | `transformers/models/llama/modeling_llama.py`：`LlamaAttention`、`LlamaMLP`、`LlamaDecoderLayer`、`apply_rotary_pos_emb` | 核心几百行；每个类都是《PyTorch 使用层（上）》讲的 `nn.Module` |
+| Llama 的结构 | `transformers/models/llama/modeling_llama.py`：`LlamaAttention`、`LlamaMLP`、`LlamaDecoderLayer`、`apply_rotary_pos_emb` | 核心几百行；每个类都是《PyTorch 使用层》讲的 `nn.Module` |
 | DPO 的 loss 到底怎么算 | `trl/trainer/dpo_trainer.py` 里 `dpo_loss`：把 《[算法工程师的数学（06）：熵、交叉熵与 KL——从困惑度到 DPO](/entropy-cross-entropy-and-kl-to-dpo.html)》推出的公式变成十几行代码，还能看到 IPO、hinge 等变体各改了哪一行 | 几十行 |
 | GRPO 的优势怎么算、KL 怎么加 | `trl/trainer/grpo_trainer.py`：《[算法工程师的数学（07）：导数、梯度与链式法则——softmax 的梯度与策略梯度](/derivatives-gradients-chain-rule-and-policy-gradient.html)》的 $$(R - \text{mean}) / \text{std}$$ 与裁剪 | 几百行 |
 | LoRA 怎么挂上去 | `peft/tuners/lora/layer.py`：`Linear.forward` 里 `result += lora_B(lora_A(dropout(x))) * scaling` | 一行核心——《[算法工程师的数学（03）：正交与旋转、特征值与 SVD——从 RoPE 到 LoRA](/orthogonal-rotation-svd-and-low-rank.html)》的 $$BAx$$ |
@@ -391,7 +391,7 @@ Table: 值得直接读的 Hugging Face 源码入口
 ## 七、本文小结
 
 - **Hub 上的三个文件**：`config.json`（结构超参数，能算出参数量）、`tokenizer.json`（词表、特殊 token、chat template）、`*.safetensors`（`state_dict` 的磁盘格式，可部分加载、不能执行代码）。
-- **六个库**各管一段：`transformers` 给模型与 tokenizer、`datasets` 给数据（Arrow）、`tokenizers` 训与编码词表、`peft` 挂 LoRA、`trl` 给后训练的 Trainer、`accelerate` 给多卡启动；对应《PyTorch 使用层（上）》的五个对象。
+- **六个库**各管一段：`transformers` 给模型与 tokenizer、`datasets` 给数据（Arrow）、`tokenizers` 训与编码词表、`peft` 挂 LoRA、`trl` 给后训练的 Trainer、`accelerate` 给多卡启动；对应《PyTorch 使用层》的五个对象。
 - **六行组装 LoRA SFT**，背后的每件事——chat template、loss mask（−100）、packing、LoRA 挂载、只更新 $$A, B$$、bf16 / 裁剪 / 调度——都在二十行训练循环里有位置。
 - 0.5B 上跑通：七个线性层挂 LoRA、可训练 1.78%、训练状态 141 MB；一个 batch 85% 的 token 被 mask；20 步 loss 5.3 → 1.7，答案学会了但没学会停——**结束符要进 loss 且见够多次**。
 - **读源码是最快的路**：`modeling_llama.py`、`dpo_loss`、`grpo_trainer.py`、`peft` 的 `Linear.forward`、`LogitsProcessor`；从 `compute_loss` 往下追。库的接口会变，方法不变。

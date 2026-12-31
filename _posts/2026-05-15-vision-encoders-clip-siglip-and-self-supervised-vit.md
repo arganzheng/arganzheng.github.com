@@ -1,7 +1,7 @@
 ---
 layout: post
 series: multimodal
-title: "多模态（01）：VLM 的结构（上）：视觉编码器——CLIP、SigLIP 与自监督 ViT"
+title: "多模态（01）：VLM 的结构（上）——视觉编码器：CLIP、SigLIP 与自监督 ViT"
 subtitle: "VLM Architecture (I): Vision Encoders — CLIP, SigLIP and Self-Supervised ViTs"
 tags: [AI, Multimodal, Vision, Contrastive Learning]
 catalog: true
@@ -10,7 +10,7 @@ updated: 2026-10-18
 
 一个**视觉语言模型**（能看图回答问题的语言模型，如 GPT-4o、Qwen2.5-VL）的第一步是把一张图变成几百个向量。语言模型只认"一串向量"：一句话先被切成 token、每个 token 查表变成一个向量，再送进 Transformer；图片没有"词"，要先有一个部件把像素变成同样形状的一串向量，这个部件叫**视觉编码器**（vision encoder）。
 
-一个 VLM 由四个部件组成：分辨率策略（图怎么送进编码器）→ 视觉编码器 → connector（把编码器的输出映射到 LLM 的输入空间）→ 注入方式（图像 token 怎么进 LLM）。VLM 的结构分上下两篇讲，本篇是上篇，只讲视觉编码器；其余三个部件在下篇《[多模态（02）：VLM 的结构（下）：connector、注入方式与分辨率策略](/vlm-architecture-connectors-injection-and-dynamic-resolution.html)》，那里总览中的部件图把四个部件画在一起。
+一个 VLM 由四个部件组成：分辨率策略（图怎么送进编码器）→ 视觉编码器 → connector（把编码器的输出映射到 LLM 的输入空间）→ 注入方式（图像 token 怎么进 LLM）。VLM 的结构分上下两篇讲，本篇是上篇，只讲视觉编码器；其余三个部件在下篇《[多模态（02）：VLM 的结构（下）——connector、注入方式与分辨率策略](/vlm-architecture-connectors-injection-and-dynamic-resolution.html)》。
 
 做这件事的几乎总是一个预训练好的 **ViT**（视觉版 Transformer——把图像切成小块、每块变成一个向量后送进 Transformer，第二章细讲）——LLaVA 用 CLIP ViT-L/14，Qwen2-VL 用自己训的 ViT（从 DFN 的 CLIP 初始化），InternVL 用 InternViT-6B，Gemma 3 与 PaliGemma 用 SigLIP-SO400M。这里的 **CLIP**（图文对比预训练——用「这张图配这段文字」做训练信号的模型，第三章细讲）与 **SigLIP**（把 CLIP 的 softmax 损失换成 sigmoid 的改进版，第四章细讲）是后文反复出现的两条线。
 
@@ -23,6 +23,48 @@ updated: 2026-10-18
 > **为什么几乎所有 VLM 都用 CLIP / SigLIP 而不用 ImageNet 分类预训练的 ViT？[^q0] 编码器看不到什么？[^q1]**
 
 ## 一、总览：编码器按监督信号分类
+
+### 1. 两篇共同的问题与分工
+
+上、下两篇一起回答一个问题：**一张图怎样变成 LLM 能用的输入，要占多少 token，能留下多少信息？**
+
+两篇按**图片走到哪一步**来分。上篇讲**看**：像素怎样变成一串特征，特征里有什么、缺什么。这由编码器的训练方式决定，还没有接 LLM，可以单独讲。下篇讲**接**：特征怎样交给 LLM，一张图给多少 token。connector、注入方式和分辨率策略都会改变这笔 token 账，所以放在一起讲。分辨率策略作用在编码器之前，但它主要决定 token 数，也归在下篇。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：VLM 的结构两篇的主线：上篇（蓝色）讲图片怎样变成特征，下篇（灰色）讲特征怎样接进 LLM
+flowchart TB
+    subgraph UP["上篇：看，像素怎样变成特征"]
+        direction TB
+        A1["<b>用什么信号训练编码器</b><br/>• 图文对比：CLIP、SigLIP<br/>• 特征已经和文本对齐，所以 VLM 都用它"]
+        A2["<b>编码器看不到什么</b><br/>• 计数、位置、绑定、小字<br/>• 自监督与生成式目标各补回一部分"]
+        A3["<b>分辨率与规模</b><br/>• 一个 patch 盖住多大面积，决定小字读不读得出<br/>• 先定分辨率，再谈编码器多大"]
+        A1 -->|"目标不要求的信息就不保留"| A2
+        A2 -->|"信息还受输入分辨率限制"| A3
+    end
+    subgraph DOWN["下篇：接，特征怎样交给 LLM"]
+        direction TB
+        B1["<b>connector 与注入方式</b><br/>• 换算到 LLM 的维度，要不要压缩<br/>• 拼进序列，还是用 cross-attention 读"]
+        B2["<b>分辨率策略</b><br/>• 固定、切 tile、原生动态<br/>• 推广到视频与多图"]
+        B3["<b>信息与 token 的交换</b><br/>• 同一组图在三种策略下的 token 数<br/>• 哪些任务值得多花 token"]
+        B1 -->|"一张图给多少 token"| B2
+        B2 -->|"放在同一组图上比"| B3
+    end
+    A3 -->|"几百个特征向量，LLM 还不能直接用"| B1
+    classDef on fill:#dbeafe,stroke:#1d4ed8,stroke-width:3px,color:#222
+    classDef off fill:#f3f4f6,stroke:#9ca3af,color:#6b7280
+    class A1,A2,A3 on
+    class B1,B2,B3 off
+```
+
+| 篇 | 讲哪些部件 | 回答什么 |
+|---|---|---|
+| 上篇（本篇） | 视觉编码器 | 为什么 VLM 几乎都用 CLIP、SigLIP<br/>编码器看不到什么，怎样补<br/>分辨率和参数量哪个更重要 |
+| [下篇](/vlm-architecture-connectors-injection-and-dynamic-resolution.html) | connector、注入方式、分辨率策略 | 特征怎样映射、要不要压缩<br/>图片 token 怎样进 LLM<br/>一张图该给多少 token |
+
+Table: VLM 的结构：上、下两篇的分工
+
+### 2. 本篇的主线
 
 本篇以监督信号为轴。第二章先看编码器输出的是什么；第三、四章讲当前主流的对比目标（CLIP、SigLIP）；第五章说明对比目标丢掉了什么；第六、七章是补回这些信息的两类目标：自监督与生成式。第八、九章换到输入与规模：分辨率决定一张图有多少信息进得来，分辨率定对之后才谈编码器该多大。第十、十一章把前面的结论落到选型和动手测试上。
 
@@ -73,7 +115,7 @@ flowchart TB
 - **选型对照**：把常见编码器的目标、参数、分辨率与在 VLM 里的用途放在一张表里（[第十章](#十选型对照)）。
 - **动手**：用 open_clip 与 DINOv2 亲手测第五章的五类盲点（[第十一章](#十一动手建议)）。
 
-### 1. 五类监督信号对照表
+### 3. 五类监督信号对照表
 
 | 监督信号 | 代表 | 信号从哪来 | 学到什么 | 弱在什么 | 在 VLM 中的用途 |
 |---|---|---|---|---|---|
@@ -87,7 +129,7 @@ Table: 视觉编码器按监督信号分类
 
 这套分法与《[深度学习基础（09）：Embedding 与表示学习——从查表到句向量](/embedding-and-representation-learning.html)》「十、表示学习的五种监督信号」是同一个视角：编码器的差别不在结构——它们几乎全是 ViT——而在拿来当监督的那个信号。信号之外还有一些编码器这张表没覆盖：CNN 编码器（ConvNeXt，Eagle 用它做混合编码器的一支，见《[深度学习基础（08）：CNN——从 LeNet 到 ResNet，再到 ViT](/cnn-from-lenet-to-resnet-and-vit.html)》）与图像生成一侧的 VAE / VQ tokenizer——后者把图变成离散 token 服务的是"画出来"而不是"看懂"，不在本篇范围。
 
-### 2. 本文的章节安排
+### 4. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
@@ -118,7 +160,7 @@ Table: 本文的章节安排
 
 **1、patch 不一定是正方形。** 切块等价于一个步长 $$P$$ 的卷积，核的高与宽可以不同，正方形只是 ViT 的约定（也是几乎所有实现的默认）。
 
-**2、$$H$$、$$W$$ 必须是 $$P$$ 的倍数。** 如果除不尽，步长 $$P$$ 的卷积直接把最后不够一块的像素丢掉，所以预处理要保证整除。办法是把图先变成合适的尺寸：CLIP 是先把短边 resize 再 center-crop 到 $$224^2$$（或 $$336^2$$），LLaVA-1.5 是保持宽高比 resize 后 pad 到正方形；Qwen2-VL 则把每张图 resize 到高、宽都是 28 的倍数（patch 14 × 2×2 merge，见《[多模态（02）：VLM 的结构（下）：connector、注入方式与分辨率策略](/vlm-architecture-connectors-injection-and-dynamic-resolution.html)》），对应 Hugging Face 的 `Qwen2VLImageProcessor` 里的 `smart_resize` 函数。
+**2、$$H$$、$$W$$ 必须是 $$P$$ 的倍数。** 如果除不尽，步长 $$P$$ 的卷积直接把最后不够一块的像素丢掉，所以预处理要保证整除。办法是把图先变成合适的尺寸：CLIP 是先把短边 resize 再 center-crop 到 $$224^2$$（或 $$336^2$$），LLaVA-1.5 是保持宽高比 resize 后 pad 到正方形；Qwen2-VL 则把每张图 resize 到高、宽都是 28 的倍数（patch 14 × 2×2 merge，见《[多模态（02）：VLM 的结构（下）——connector、注入方式与分辨率策略](/vlm-architecture-connectors-injection-and-dynamic-resolution.html)》），对应 Hugging Face 的 `Qwen2VLImageProcessor` 里的 `smart_resize` 函数。
 
 用一张 8×8 的手写数字、$$P = 2$$、$$d = 3$$ 把这三步缩小到能看清：
 
@@ -447,6 +489,8 @@ Table: 视觉编码器选型对照
 Table: 视觉编码器的规则与公式小结
 
 配套代码：本文第二、三、四章的全部数字与四张图由 [`multimodal/01_vision_encoders_and_contrastive.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/multimodal/01_vision_encoders_and_contrastive.py) 产生（`patchify` / `infonce` / `toy` / `temperature` / `sigmoid` 五个子实验），CPU 上几秒跑完、不下载任何模型。第五章以后的数字来自文献。
+
+到这里，一张图变成了几百个特征向量，里面有什么、缺什么也清楚了。LLM 还不能直接用它们：维度对不上，一张图该占多少 token 也没有定。[《VLM 的结构（下）》](/vlm-architecture-connectors-injection-and-dynamic-resolution.html)接着讲 connector、注入方式和分辨率策略。
 
 ## 十三、自测
 

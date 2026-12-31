@@ -299,7 +299,7 @@ def _getitem(self, key, **kwargs):
     return format_table(pa_subtable, key, formatter=formatter, ...)         # Arrow → Python / torch / numpy
 ```
 
-`ds[0]` 走这三行：`query_table` 用 Arrow 的 `slice` / `take` 切出一行的子表（仍是 Arrow，不拷贝），`formatter` 负责转换——默认 `PythonFormatter` 转成 dict of Python 对象，`with_format("torch")` 换成 `TorchFormatter`（配套脚本：`n_tok` 变成 `Tensor`）。`ds["prompt"]` 返回一个惰性的 `Column`。所以 `Dataset` 就是"一张 Arrow 表 + 一个取出时的转换器"，`DataLoader(ds, collate_fn=...)` 里 `__getitem__` 被 worker 子进程调用，每次从 mmap 的文件页里取一条——工具箱的《PyTorch 使用层（上）》画的 DataLoader 流程图里"worker 子进程 `getitem`"那一步在这里。
+`ds[0]` 走这三行：`query_table` 用 Arrow 的 `slice` / `take` 切出一行的子表（仍是 Arrow，不拷贝），`formatter` 负责转换——默认 `PythonFormatter` 转成 dict of Python 对象，`with_format("torch")` 换成 `TorchFormatter`（配套脚本：`n_tok` 变成 `Tensor`）。`ds["prompt"]` 返回一个惰性的 `Column`。所以 `Dataset` 就是"一张 Arrow 表 + 一个取出时的转换器"，`DataLoader(ds, collate_fn=...)` 里 `__getitem__` 被 worker 子进程调用，每次从 mmap 的文件页里取一条——工具箱的《PyTorch 使用层》画的 DataLoader 流程图里"worker 子进程 `getitem`"那一步在这里。
 
 ### 2. streaming
 

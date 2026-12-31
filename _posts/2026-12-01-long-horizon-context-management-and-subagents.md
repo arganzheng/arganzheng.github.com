@@ -136,7 +136,7 @@ DeepSeek Harness 的 `compaction-tool-result-pruner` 在压缩之前先修剪超
 
 ### 3. 共同点
 
-两家都把压缩做成**多个可组合的步骤**（修剪 / 会话记忆 → 摘要 → 回退），都把结果**写进日志**，都在**思考链结束的边界**触发（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）。差别在摘要形态（Codex 服务端加密 vs DeepSeek Harness 可读事件）与可替换性（Codex 的模块是代码、DeepSeek Harness 的是插件）——[《源码级对照》](/coding-agent-harness-comparison-codex-deepseek-harness-claude-code.html)对照。
+两家都把压缩做成**多个可组合的步骤**（修剪 / 会话记忆 → 摘要 → 回退），都把结果**写进日志**，都在**思考链结束的边界**触发（《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）。差别在摘要形态（Codex 服务端加密 vs DeepSeek Harness 可读事件）与可替换性（Codex 的模块是代码、DeepSeek Harness 的是插件）——[《源码级对照》](/coding-agent-harness-comparison-codex-deepseek-harness-claude-code.html)对照。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 255}}}%%
@@ -155,7 +155,7 @@ flowchart LR
         K1["微压缩旧工具返回"] --> K2["<b>83.5% 处 auto-compact</b><br/>结构化摘要替换历史"] --> K3["CLAUDE.md · 自动记忆从磁盘重注入"]
     end
     CX ~~~ DS ~~~ CC
-    N["<b>三家的共同点</b><br/>• 多步可组合<br/>• 结果进日志<br/>• 在思考链边界触发（《API 契约（二）》）"]
+    N["<b>三家的共同点</b><br/>• 多步可组合<br/>• 结果进日志<br/>• 在思考链边界触发（《推理模型的 API》）"]
     CX -.- N
     DS -.- N
     CC -.- N
@@ -205,7 +205,7 @@ subagent 的定义有三种方式：程序化（Agent SDK 的 `agents` 参数）
 
 ### 3. Codex：`multi_agents`
 
-`tools/handlers/multi_agents*.rs`（含 v2）是 Codex 的子 agent 工具处理器，`agent-roles` crate 定义角色，`agent-graph-store` 存 agent 之间的关系图；GPT-5.6 的 ultra 模式与 Responses 的 multi-agent beta（"一次请求内运行并发子 agent 并综合"）是它在 API 层的对应（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）。
+`tools/handlers/multi_agents*.rs`（含 v2）是 Codex 的子 agent 工具处理器，`agent-roles` crate 定义角色，`agent-graph-store` 存 agent 之间的关系图；GPT-5.6 的 ultra 模式与 Responses 的 multi-agent beta（"一次请求内运行并发子 agent 并综合"）是它在 API 层的对应（《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）。
 
 ### 4. DeepSeek Harness：七种后端
 

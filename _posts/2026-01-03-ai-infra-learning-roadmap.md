@@ -313,7 +313,7 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 十篇，两类负载。理解类一篇：VLM 跑在 vLLM、SGLang 的 LLM 主路径上，引擎里的机制（占位符展开、encoder 预算与缓存、多模态 prefix cache）在 08 的[《请求形态的扩展：multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html)；这一篇只做总结与补充——编码一张图相当于多少 prefill token、多图与视频让 prefill 与 KV 涨多少、编码结果缓存在哪几层、编码阶段什么时候单独部署（E / P / D）。生成类九篇：一次生成的三段（文本编码器、DiT × 步数 × CFG、VAE 解码）的 FLOPs、显存与时间账，以及为什么单请求就是 compute-bound；单卡的 attention 后端、编译、FP8 / INT4（SVDQuant）、offload 与 VAE 分块；相邻去噪步的时间冗余（TeaCache、First-Block Cache、Cache-DiT 一族）；视频的十万级 token 让 attention 占到七成之后的稀疏化（Sparse VideoGen、Radial Attention、STA）；多卡为什么用序列并行、CFG 并行与 PipeFusion 而不是张量并行；步数蒸馏与自回归视频（CausVid、Self-Forcing）之后哪些优化失效、KV cache 怎样回归；生成服务的请求形态、批处理为什么几乎不提吞吐、三段分离、LoRA / ControlNet 与异步任务 API；SGLang Diffusion、vLLM-Omni、xDiT 三个引擎的对照导读；配置推导、有损优化的质量评测与排障。
 
-它是推理主线的**另一半**：08 讲纯文本的 LLM serving，10 讲图片进来之后多了什么（理解类）与图片作为输出时的 compute-bound serving（生成类），后者几乎每一个系统答案都与 08 相反。SGLang 与 vLLM 两个 LLM serving 主项目都把扩散 / 全模态纳入了自己的框架，图像与视频生成已经是与 LLM 并列的一类 serving 负载，做推理的 Infra 工程师绕不开它。模型本身（扩散的数学、DiT、文生图与视频配方、步数蒸馏的方法）属于算法地图 L7 的[《多模态》](/multimodal-from-vision-encoders-to-diffusion.html)系列——《扩散模型（上）：DDPM》《扩散模型（下）：score matching、flow matching 与 classifier-free guidance》《Latent diffusion、DiT 与文生图配方》《自回归图像生成与统一模型》四篇。
+它是推理主线的**另一半**：08 讲纯文本的 LLM serving，10 讲图片进来之后多了什么（理解类）与图片作为输出时的 compute-bound serving（生成类），后者几乎每一个系统答案都与 08 相反。SGLang 与 vLLM 两个 LLM serving 主项目都把扩散 / 全模态纳入了自己的框架，图像与视频生成已经是与 LLM 并列的一类 serving 负载，做推理的 Infra 工程师绕不开它。模型本身（扩散的数学、DiT、文生图与视频配方、步数蒸馏的方法）属于算法地图 L7 的[《多模态》](/multimodal-from-vision-encoders-to-diffusion.html)系列——《扩散模型（上）——DDPM》《扩散模型（下）——score matching、flow matching 与 classifier-free guidance》《Latent diffusion、DiT 与文生图配方》《自回归图像生成与统一模型》四篇。
 
 #### 11 多模态与生成模型的训练基础设施：从一个 batch 到一次训练
 

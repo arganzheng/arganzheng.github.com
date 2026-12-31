@@ -1,8 +1,8 @@
 ---
 layout: post
 series: model-as-component
-title: "模型作为组件（02）：API 契约（一）——消息、工具调用、结构化输出与流式，四家 API 的共同骨架"
-subtitle: "The LLM API Contract, Part 1: Messages, Tool Calls, Structured Output and Streaming"
+title: "模型作为组件（02）：API 契约——消息、工具调用、结构化输出与流式，四家 API 的共同骨架"
+subtitle: "The LLM API Contract: Messages, Tool Calls, Structured Output and Streaming"
 tags: [AI, LLM, AI-Application, API, Tool Calling]
 catalog: true
 ---
@@ -127,7 +127,7 @@ flowchart LR
     end
     subgraph OUT["一条 assistant 消息"]
         direction TB
-        O1["<b>思考块</b><br/>thinking / reasoning（《API 契约（二）》）"] ~~~ O2["<b>文本块</b><br/>「我先查两个系统」"] ~~~ O3["<b>工具调用块 #1</b><br/>tool_use / function_call：id · name · 参数"] ~~~ O4["<b>工具调用块 #2</b><br/>并行调用 = 同一条消息里多个块"]
+        O1["<b>思考块</b><br/>thinking / reasoning（《推理模型的 API》）"] ~~~ O2["<b>文本块</b><br/>「我先查两个系统」"] ~~~ O3["<b>工具调用块 #1</b><br/>tool_use / function_call：id · name · 参数"] ~~~ O4["<b>工具调用块 #2</b><br/>并行调用 = 同一条消息里多个块"]
     end
     IN --> M["模型"] --> OUT
     classDef in fill:#eef6ff,stroke:#5b8fd6,color:#222
@@ -138,7 +138,7 @@ flowchart LR
 
 ### 3. 谁负责把历史拼起来
 
-无状态 API（Messages、Chat Completions、`generateContent`）要求你每次把**全部历史**送过去：system、第一轮 user、第一轮 assistant（含它发出的工具调用）、工具结果、第二轮 user……历史的每一个块都要在。漏掉一个工具调用块而保留了它的结果，多数 API 会返回 400（结果找不到对应的调用）。这就是为什么"编辑历史"不是随意的操作——[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)讲推理模型时这一点会更严格。
+无状态 API（Messages、Chat Completions、`generateContent`）要求你每次把**全部历史**送过去：system、第一轮 user、第一轮 assistant（含它发出的工具调用）、工具结果、第二轮 user……历史的每一个块都要在。漏掉一个工具调用块而保留了它的结果，多数 API 会返回 400（结果找不到对应的调用）。这就是为什么"编辑历史"不是随意的操作——[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)讲推理模型时这一点会更严格。
 
 有状态 API（Responses、Interactions）让你只送新内容并引用上一次的 id，服务端拼历史。方便，但引出第六章的存储与留存问题。
 
@@ -230,7 +230,7 @@ flowchart TB
 
 - **语义**。`{"refund_eligible": true, "reason": "购买 90 天内"}` 符合 schema，但 90 天可能是编的。schema 约束的是形状，[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)里的幻觉一条不受影响。
 - **拒答与空值**。模型判断不该回答时，在 strict 模式下仍必须产出合法 JSON——它会填空字符串、null 或一个看似合理的默认值。要在 schema 里给它一个显式的出口（`status: enum["ok", "cannot_answer"]`），否则拒答会被伪装成答案。
-- **推理质量**。2024 年的一项研究（*Let Me Speak Freely?*）发现，强制模型直接输出严格格式会降低某些推理任务的表现——模型没有"先想再答"的空间。常用的缓解是在 schema 里放一个 `reasoning` 字段排在结论字段之前（字段顺序在约束解码里是生成顺序），或者两阶段：先自由推理，再一次结构化抽取。推理模型（[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）在 thinking 阶段已经有了这个空间，问题缓解了很多。
+- **推理质量**。2024 年的一项研究（*Let Me Speak Freely?*）发现，强制模型直接输出严格格式会降低某些推理任务的表现——模型没有"先想再答"的空间。常用的缓解是在 schema 里放一个 `reasoning` 字段排在结论字段之前（字段顺序在约束解码里是生成顺序），或者两阶段：先自由推理，再一次结构化抽取。推理模型（[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）在 thinking 阶段已经有了这个空间，问题缓解了很多。
 
 ### 3. 解析层仍然要有
 
@@ -289,7 +289,7 @@ flowchart TB
 
 **客户端状态**（Messages、Chat Completions、`generateContent`）：你保存历史，每次全部送过去。优点是完全可控、可移植、可审计；缺点是每轮都传全量（网络与 prefill 成本随轮数增长——缓存缓解了 prefill 成本，见[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)），以及你要自己做历史的截断与压缩。
 
-**服务端状态**（Responses 的 `previous_response_id` 与 Conversations、Interactions 的 `previous_interaction_id`）：你只送新内容，服务端拼历史。优点是简单、推理模型的内部状态（[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）能被服务端保留；缺点在下面。
+**服务端状态**（Responses 的 `previous_response_id` 与 Conversations、Interactions 的 `previous_interaction_id`）：你只送新内容，服务端拼历史。优点是简单、推理模型的内部状态（[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）能被服务端保留；缺点在下面。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%

@@ -91,7 +91,7 @@ Table: 本文的章节安排
 - **步**：每一步，网络看一眼当前的 latent，预测一个方向，沿这个方向走一小段，$$\sigma$$ 随之减小。走几十步到 $$\sigma = 0$$。这个网络用的是 Transformer，叫 **DiT**（Diffusion Transformer）。
 - **CFG**（classifier-free guidance，无分类器引导）：为了让图更贴合 prompt，每步算两次，一次给 prompt、一次给空 prompt（或负向 prompt），再把两者的差放大。
 
-本系列不讲扩散的数学，它在算法地图[《多模态（06）：扩散模型（上）：DDPM——加噪、去噪与「预测噪声」》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)。
+本系列不讲扩散的数学，它在算法地图[《多模态（06）：扩散模型（上）——DDPM：加噪、去噪与「预测噪声」》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)。
 
 ### 2. 去噪的一步怎样算
 
@@ -940,7 +940,7 @@ $$
 2. CFG 是两次前向；
 3. 步数是采样器参数，可以被蒸馏。
 
-它们的来由在算法地图[《多模态（06）：扩散模型（上）：DDPM——加噪、去噪与「预测噪声」》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)、[《多模态（08）：Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)。
+它们的来由在算法地图[《多模态（06）：扩散模型（上）——DDPM：加噪、去噪与「预测噪声」》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)、[《多模态（08）：Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)。
 
 **落地顺序**：
 

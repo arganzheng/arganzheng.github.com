@@ -1,7 +1,7 @@
 ---
 layout: post
 series: multimodal
-title: "多模态（07）：扩散模型（下）：score matching、flow matching 与 classifier-free guidance"
+title: "多模态（07）：扩散模型（下）——score matching、flow matching 与 classifier-free guidance"
 subtitle: "Diffusion II: Score Matching, Flow Matching, Noise Schedules, and Classifier-Free Guidance"
 tags: [AI, Multimodal, Diffusion, Generative Models]
 catalog: true
@@ -9,7 +9,7 @@ updated: 2026-10-18
 date: 2026-05-21
 ---
 
-[上篇](/diffusion-models-ddpm-score-matching-and-flow-matching.html)用 DDPM 的语言把扩散模型讲了一遍：加噪、猜噪声、逐步去噪、DDIM 跳步。这一篇讲另外两种看同一件事的方式——**score matching**（网络学的其实是"概率密度上升最快的方向"）与 **flow matching**（网络学的是"从噪声到数据的速度场"，SD3 与 FLUX 用的就是它）——它们的推导与记号完全不同，读起来像三个东西，实际上训练的是同一个网络、只是**参数化不同**。然后讲两个所有文生图模型都依赖的技术：噪声调度（哪些噪声水平该多学）与 **classifier-free guidance**（$$w = 7.5$$ 到底在做什么）。
+[上篇](/diffusion-models-ddpm-score-matching-and-flow-matching.html)用 DDPM 的语言把扩散模型讲了一遍：加噪、猜噪声、逐步去噪、DDIM 跳步。训练和采样已经走通，但还没有说清两件事：SD3、FLUX 这些模型不再预测噪声，它们学的是什么；prompt 又怎样控制生成的内容。这一篇先讲另外两种看同一件事的方式——**score matching**（网络学的其实是"概率密度上升最快的方向"）与 **flow matching**（网络学的是"从噪声到数据的速度场"，SD3 与 FLUX 用的就是它）——它们的推导与记号完全不同，读起来像三个东西，实际上训练的是同一个网络、只是**参数化不同**。然后讲两个所有文生图模型都依赖的技术：噪声调度（哪些噪声水平该多学）与 **classifier-free guidance**（$$w = 7.5$$ 到底在做什么）。
 
 全篇继续用上篇那个二维的两个月牙 toy：分数场可以画成箭头图、flow matching 的轨迹可以画成线、CFG 的效果可以画成点——每个概念都有一张能看的图和一组能验算的数。
 
@@ -457,6 +457,8 @@ CIFAR-10（$$32^2$$）上从零训两个小模型（同一个 U-Net，约 35M �
 
 ## 八、本文小结
 
+### 1. 要点回顾
+
 | 项 | 公式 | 备注 |
 |---|---|---|
 | 分数 | $$s = \nabla \log p_t$$，指向密度上升最快的方向；DSM 目标 $$-\epsilon/\sigma$$ | 一维混合高斯先看峰与谷；加噪让稀疏区域的分数更平滑 |
@@ -472,6 +474,20 @@ CIFAR-10（$$32^2$$）上从零训两个小模型（同一个 U-Net，约 35M �
 | 成本 | 训练每样本一个 $$t$$<br/>采样步数 × 每步前向数 × 单次前向成本<br/>compute-bound、无 KV | 常规 CFG 每步两份预测；蒸馏可改成一份 |
 
 Table: score matching、flow matching 与 CFG 的公式小结
+
+### 2. 两篇合起来：从一团噪声到一张听 prompt 的图
+
+两篇共同的问题是：**怎样训练一个网络，让它从一团纯噪声走到一张图，并且听 prompt 的？**
+
+1. **加噪不用学。** 规则是固定的，任取一个时刻 $$t$$，一步就能算出带噪样本，训练数据随取随有（上篇[第三章](/diffusion-models-ddpm-score-matching-and-flow-matching.html#三前向过程把数据变成噪声)）。
+2. **网络只学猜噪声。** 真实的反向过程算不出来，但变分下界化简到最后只剩一行 MSE：猜出加进去的噪声（上篇[第四章](/diffusion-models-ddpm-score-matching-and-flow-matching.html#四反向过程把噪声变回数据)、[第五章](/diffusion-models-ddpm-score-matching-and-flow-matching.html#五训练目标从变分下界到一行-mse)）。
+3. **猜出噪声就知道往哪走。** 从纯噪声出发反复修正，DDPM 走 1000 步；DDIM 换一条确定的路径，20–50 步就够（上篇[第六章](/diffusion-models-ddpm-score-matching-and-flow-matching.html#六采样从噪声走回数据)、[第七章](/diffusion-models-ddpm-score-matching-and-flow-matching.html#七ddim-与确定性采样)）。
+4. **噪声就是分数。** 除以 $$-\sigma_t$$，预测的噪声就变成密度上升最快的方向，采样就是解一个 ODE。DDIM 能跳步，正是因为它是这个 ODE 的离散化（[第二章](#二score-matching分数的视角)）。
+5. **也可以直接学速度。** flow matching 用直线路径，同一个 toy 上走 5 步，误差是 0.041，DDIM 是 0.099（[第三章](#三flow-matching直线的视角)）。
+6. **再决定重点学哪些噪声水平。** 三种视角的损失只差一个权重，调度和时间步采样就是在调这个权重（[第四章](#四噪声调度与时间步采样)）。
+7. **最后让它听 prompt。** CFG 每步算有条件、无条件两份预测，把差值放大 $$w$$ 倍：更贴合 prompt，但多样性下降，计算量翻倍（[第五章](#五classifier-free-guidance)、[第六章](#六成本)）。
+
+所以读一个新的扩散模型，先问四件事：网络预测的是噪声、分数还是速度，走什么路径，采样几步，用不用 CFG。它们决定了训练目标和一张图的成本。
 
 ## 九、自测
 

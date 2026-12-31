@@ -164,7 +164,7 @@ with ContextManagers(model_init_context):
     model = cls(config, *model_args, **model_kwargs)
 ```
 
-`get_init_context` 返回的上下文里有 `torch.device("meta")`。在 meta 设备下调用 `Qwen2ForCausalLM(config)`，所有 `nn.Linear`、`nn.Embedding` 的 `__init__` 照常执行，但张量**只有形状和 dtype，没有存储**——494M 参数的模型此刻占 0 字节。这是为什么加载 8B 模型时进程内存不会先冲到 32 GB 再降下来：骨架不占内存，权重直接从文件填到目标设备。《算法工程师的工具箱》的《PyTorch 使用层（下）》算的"权重 16 GB"是加载完成后的数字，加载过程没有额外的峰值。
+`get_init_context` 返回的上下文里有 `torch.device("meta")`。在 meta 设备下调用 `Qwen2ForCausalLM(config)`，所有 `nn.Linear`、`nn.Embedding` 的 `__init__` 照常执行，但张量**只有形状和 dtype，没有存储**——494M 参数的模型此刻占 0 字节。这是为什么加载 8B 模型时进程内存不会先冲到 32 GB 再降下来：骨架不占内存，权重直接从文件填到目标设备。《算法工程师的工具箱》的《训练的显存账》算的"权重 16 GB"是加载完成后的数字，加载过程没有额外的峰值。
 
 ### 3. `safe_open`、`get_slice` 与按名字填
 
@@ -177,7 +177,7 @@ for k in file_pointer.keys():
 
 `get_slice` 返回的还不是张量，是一个"切片句柄"——真正的读盘发生在 `core_model_loading.convert_and_load_state_dict_in_model` 把它赋给模型参数的那一刻，而且是 mmap：操作系统按页把文件映射进来，读到哪页才加载哪页。所以 290 个张量的加载在配套脚本里显示为 `Loading weights: 100% 290/290 [00:00<00:00, 7030 it/s]`——快到看不见，因为大部分字节还没真的读。
 
-"按名字填"是 `state_dict` 的语义：文件里的键 `model.layers.0.self_attn.q_proj.weight` 对应模型里 `model.layers[0].self_attn.q_proj.weight` 这个属性路径（工具箱的《PyTorch 使用层（上）》讲 `state_dict` 时说过键名从属性路径来）。两边对不上的键分三类，`from_pretrained` 结束后都在 `loading_info` 里：
+"按名字填"是 `state_dict` 的语义：文件里的键 `model.layers.0.self_attn.q_proj.weight` 对应模型里 `model.layers[0].self_attn.q_proj.weight` 这个属性路径（工具箱的《PyTorch 使用层》讲 `state_dict` 时说过键名从属性路径来）。两边对不上的键分三类，`from_pretrained` 结束后都在 `loading_info` 里：
 
 | 类别 | 含义 | 典型原因 |
 |---|---|---|
@@ -307,7 +307,7 @@ hidden_states = self.mlp(hidden_states)
 hidden_states = residual + hidden_states
 ```
 
-与《Transformer 原理与实现》的[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)第八章第 1 节 nanoGPT 的两行 `x = x + attn(ln_1(x)); x = x + mlp(ln_2(x))` 完全一样，只是写开了。`post_attention_layernorm` 这个名字容易误读——它是 MLP **之前**的 norm（"attention 之后"），仍是 pre-norm。类继承 `GradientCheckpointingLayer`：它重写了 `__call__`，`model.gradient_checkpointing_enable()` 之后每层的前向被 `torch.utils.checkpoint` 包住，反向时重算激活换显存（L1 工具箱《PyTorch 使用层（下）》的账）。
+与《Transformer 原理与实现》的[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)第八章第 1 节 nanoGPT 的两行 `x = x + attn(ln_1(x)); x = x + mlp(ln_2(x))` 完全一样，只是写开了。`post_attention_layernorm` 这个名字容易误读——它是 MLP **之前**的 norm（"attention 之后"），仍是 pre-norm。类继承 `GradientCheckpointingLayer`：它重写了 `__call__`，`model.gradient_checkpointing_enable()` 之后每层的前向被 `torch.utils.checkpoint` 包住，反向时重算激活换显存（L1 工具箱《训练的显存账》的账）。
 
 ## 五、attention 那一行
 
@@ -502,11 +502,11 @@ def ForCausalLMLoss(logits, labels, vocab_size, num_items_in_batch=None, ignore_
 
 **说明**：
 
-1. **升 fp32**：logits 在 bf16 下过 softmax 会丢精度（《算法工程师的工具箱》的《PyTorch 使用层（上）》"多出来的四样"之二）。
+1. **升 fp32**：logits 在 bf16 下过 softmax 会丢精度（《算法工程师的工具箱》的《PyTorch 使用层》"多出来的四样"之二）。
 2. **shift**：位置 $$t$$ 的 logits 预测 $$t+1$$ 的 token。实现是在 labels 末尾垫一个 `-100` 再整体左移一位——比 `logits[:, :-1]` 少一次拷贝。配套脚本验证：`labels = input_ids` 时模型的 `loss` 与手算 `cross_entropy(logits[0, :-1], input_ids[0, 1:])` 相等到最后一位，`3.9506`。
 3. **`ignore_index=-100`**：labels 里的 `-100` 不计入——SFT 的 loss mask（[《peft 与 trl》](/peft-and-trl-lora-sft-dpo-grpo-in-source.html)里 trl 造 labels 时把 prompt 位置全填 `-100`）就靠它。
 
-`fixed_cross_entropy` 里的 `num_items_in_batch` 是 4.46 之后修的一个著名 bug：梯度累积时每个小 batch 各自 `mean`，token 多的 batch 与 token 少的 batch 权重一样，等价于每个 token 的权重不同。修法是 Trainer 先数出整个大 batch 的有效 token 数传进来，loss 改成 `sum / num_items_in_batch`——L1 工具箱的《PyTorch 使用层（上）》讲梯度累积时提醒的"要除以累积步数"，Trainer 用这种方式做对了。
+`fixed_cross_entropy` 里的 `num_items_in_batch` 是 4.46 之后修的一个著名 bug：梯度累积时每个小 batch 各自 `mean`，token 多的 batch 与 token 少的 batch 权重一样，等价于每个 token 的权重不同。修法是 Trainer 先数出整个大 batch 的有效 token 数传进来，loss 改成 `sum / num_items_in_batch`——L1 工具箱的《PyTorch 使用层》讲梯度累积时提醒的"要除以累积步数"，Trainer 用这种方式做对了。
 
 ## 八、modular：518 个模型怎么维护
 

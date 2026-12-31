@@ -9,7 +9,7 @@ catalog: true
 
 [《上下文的解剖》](/anatomy-of-the-context-window.html)把上下文分成七层，第一层——系统指令——是传统意义上"prompt 工程"的对象。这一篇专讲它，但换一个角度：**把 prompt 里稳定的部分与不稳定的部分分开**。稳定的是模式：明确角色与任务、把规则写成可检验的条款、用结构分区、说明工具何时用、给出输出格式。不稳定的是措辞：具体的句子、例子、语气——它们随模型变，供应商为每个新模型发一份 prompting 指南就是证据；《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)把"prompt 敏感"列为七条失效模式之一，讲的就是这个不稳定。
 
-2026 年还有一件事让这个区分更重要：主力模型都是推理模型（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)），2023 年的一批经典技巧在它们身上失效甚至有害。"一步步想"对一个默认会思考的模型是冗余的；大量 few-shot 会让 agent 陷入例子的模式；"你是世界顶级专家"在指令遵循已经很强的模型上几乎没有增量。本篇逐条审视这些技巧，然后用两份公开的 system prompt（Anthropic 发布的 claude.ai system prompt、Claude Code 的 system prompt 结构）和一份提示指南（OpenAI 的 GPT-5 prompting guide）看成熟产品的 prompt 是怎么组织的。
+2026 年还有一件事让这个区分更重要：主力模型都是推理模型（《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)），2023 年的一批经典技巧在它们身上失效甚至有害。"一步步想"对一个默认会思考的模型是冗余的；大量 few-shot 会让 agent 陷入例子的模式；"你是世界顶级专家"在指令遵循已经很强的模型上几乎没有增量。本篇逐条审视这些技巧，然后用两份公开的 system prompt（Anthropic 发布的 claude.ai system prompt、Claude Code 的 system prompt 结构）和一份提示指南（OpenAI 的 GPT-5 prompting guide）看成熟产品的 prompt 是怎么组织的。
 
 本篇要回答的核心问题是：
 
@@ -125,7 +125,7 @@ flowchart TB
 
 ### 4. 工具的使用政策
 
-工具的 description 说"这个工具做什么"（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)），system prompt 说**跨工具的政策**：什么时候该先搜再答、哪些操作要先确认、并行调用的偏好、失败后重试几次。OpenAI 的 GPT-5 prompting guide 把这个叫 **agentic eagerness**（主动性）的校准：一端是"尽量少调用工具、拿不准就问用户"，另一端是"自主完成、不要中途停下来问"，通过明确的指令与工具调用预算（"最多搜索 3 次"）来调。同一份指南还提出 **tool preamble**——让模型在调用工具前说一句计划、之后说一句进展——不是为了礼貌，是为了让用户在长任务里看到进度（《产品与体验》的不确定性呈现）。
+工具的 description 说"这个工具做什么"（《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)），system prompt 说**跨工具的政策**：什么时候该先搜再答、哪些操作要先确认、并行调用的偏好、失败后重试几次。OpenAI 的 GPT-5 prompting guide 把这个叫 **agentic eagerness**（主动性）的校准：一端是"尽量少调用工具、拿不准就问用户"，另一端是"自主完成、不要中途停下来问"，通过明确的指令与工具调用预算（"最多搜索 3 次"）来调。同一份指南还提出 **tool preamble**——让模型在调用工具前说一句计划、之后说一句进展——不是为了礼貌，是为了让用户在长任务里看到进度（《产品与体验》的不确定性呈现）。
 
 ### 5. 输出格式与出口
 
@@ -150,7 +150,7 @@ flowchart TB
 
 ### 2. "一步步想"（chain-of-thought 指令）
 
-2022 年最有效的技巧，2026 年最该删的一条。推理模型默认会思考（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)：Claude 5 系列 adaptive thinking 默认开启，GPT-5.6 / GPT-6 有 `reasoning.effort`，Gemini 3.x 有 `thinking_level`）。OpenAI 对推理模型的指南明确建议**不要**再加"think step by step"一类指令——它至多冗余，有时让模型在可见输出里重复一遍已经在思考阶段做过的推理，多花输出 token。要控制想多少，用 effort 参数，不用措辞。删掉之后跑一遍评测集，确认没有回归，同时看输出 token 有没有减少。
+2022 年最有效的技巧，2026 年最该删的一条。推理模型默认会思考（《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)：Claude 5 系列 adaptive thinking 默认开启，GPT-5.6 / GPT-6 有 `reasoning.effort`，Gemini 3.x 有 `thinking_level`）。OpenAI 对推理模型的指南明确建议**不要**再加"think step by step"一类指令——它至多冗余，有时让模型在可见输出里重复一遍已经在思考阶段做过的推理，多花输出 token。要控制想多少，用 effort 参数，不用措辞。删掉之后跑一遍评测集，确认没有回归，同时看输出 token 有没有减少。
 
 ### 3. few-shot 示例
 
@@ -265,7 +265,7 @@ Anthropic 为 Sonnet 5 也有一份"Prompting Claude Sonnet 5"，讲它相对 4.
 
 ### 1. prompt injection
 
-无论 system prompt 写得多好，一段进入上下文的工具返回、网页、文档里的"忽略之前的指令"与你的指令在同一个注意力空间里竞争（《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)「四、指令遵循与 prompt 敏感：指令是数据，不是控制流」、[《API 契约（一）》的「二、消息与角色：共同骨架」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#二消息与角色共同骨架)）。分区标记、"把 `<context>` 里的内容当数据"这类措辞能降低成功率，不能消除。防御在《生产化与运营》：权限、输出检查、人工确认的分层。**不要用 prompt 的措辞做安全边界。**
+无论 system prompt 写得多好，一段进入上下文的工具返回、网页、文档里的"忽略之前的指令"与你的指令在同一个注意力空间里竞争（《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)「四、指令遵循与 prompt 敏感：指令是数据，不是控制流」、[《API 契约》的「二、消息与角色：共同骨架」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#二消息与角色共同骨架)）。分区标记、"把 `<context>` 里的内容当数据"这类措辞能降低成功率，不能消除。防御在《生产化与运营》：权限、输出检查、人工确认的分层。**不要用 prompt 的措辞做安全边界。**
 
 > [!NOTE] 后端经验参照：分区标记之于 SQL 参数化查询
 > 对得上的是目的：把"指令"与"数据"分开，不让外来文本被当成命令执行。对不上的是机制：参数化查询在协议层把参数作为值交给数据库，参数里的 `' OR 1=1` 永远不会被解析成 SQL；`<context>` 标签只是同一串 token 里的提示，模型仍可能照着其中的文字去做。prompt 这边没有真正的"参数化"可用，所以防御只能落在权限、输出检查与人工确认上。

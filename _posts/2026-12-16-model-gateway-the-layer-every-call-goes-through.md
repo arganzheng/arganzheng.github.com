@@ -71,7 +71,7 @@ flowchart TB
 | 缓存 | 重复请求重复花钱 | 《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)（供应商侧缓存是另一件事） |
 | 成本归因 | 不知道钱花在哪 | [《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html) |
 | 日志与脱敏 | trace 散落、PII 进日志 | 《评测、可观测与可追溯》的[《trace》](/tracing-spans-opentelemetry-genai-conventions-and-tooling.html) |
-| 供应商抽象 | 换模型改每处调用 | 《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)（抽象有边界） |
+| 供应商抽象 | 换模型改每处调用 | 《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)（抽象有边界） |
 
 Table: 网关的七项职责
 
@@ -220,7 +220,7 @@ flowchart TB
 
 ### 7. 供应商抽象
 
-统一的请求 / 响应形状让应用不关心供应商——但**抽象有边界**（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）：推理状态的搬运方式（thinking block / reasoning item / thought signature）、工具调用的方言、结构化输出的实现、缓存断点、流式事件的形状各家不同。网关能统一"普通对话 + 工具调用"的公分母，不能抹平推理与缓存的差异——这些要么由网关按供应商专属逻辑处理，要么由应用声明"这个请求绑定供应商"。过度抽象的网关会让你用不上供应商的新能力。
+统一的请求 / 响应形状让应用不关心供应商——但**抽象有边界**（《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）：推理状态的搬运方式（thinking block / reasoning item / thought signature）、工具调用的方言、结构化输出的实现、缓存断点、流式事件的形状各家不同。网关能统一"普通对话 + 工具调用"的公分母，不能抹平推理与缓存的差异——这些要么由网关按供应商专属逻辑处理，要么由应用声明"这个请求绑定供应商"。过度抽象的网关会让你用不上供应商的新能力。
 
 ## 三、选项与定位
 
@@ -432,7 +432,7 @@ flowchart TB
 3. 网关配置了跨供应商 fallback，一个多轮推理任务在第 8 轮被切到另一家后质量骤降。原因？网关该怎么改？
 
    <details markdown="1"><summary>答案</summary>
-   推理状态（thinking block / reasoning item / 加密压缩 item）不能跨供应商搬运，切换后模型丢了推理上下文（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)、[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）。网关应让应用声明"此会话绑定供应商"或"跨供应商仅在会话首轮"，会话中途只做同家族降档或重试，跨供应商只对无状态请求。详见[第二章](#二七项职责)、[第五章](#五网关的边界)。
+   推理状态（thinking block / reasoning item / 加密压缩 item）不能跨供应商搬运，切换后模型丢了推理上下文（《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)、[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）。网关应让应用声明"此会话绑定供应商"或"跨供应商仅在会话首轮"，会话中途只做同家族降档或重试，跨供应商只对无状态请求。详见[第二章](#二七项职责)、[第五章](#五网关的边界)。
    </details>
 
 4. 合规要求"请求内容不出本公司网络"，但团队想用托管网关的路由能力。怎么设计？
