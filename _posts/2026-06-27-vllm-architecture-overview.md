@@ -534,13 +534,15 @@ def step(self):
 - **每步有两条上限**：总共算多少个 token（`max_num_batched_tokens`），同时跑多少个请求（`max_num_seqs`）。
 - **先排 running，再接 waiting**。running 的请求要不到 block，就让其中一个退出来，把 block 让给别人，以后重算。这叫 Preemption。
 
-**为什么要上一步的结果？** 图中左边的 `ModelRunnerOutput` 带回了上一步选出的 token，有三件事要等它来了才能定：
+**排下一步，要等上一步的结果吗？** 不用等。Scheduler 排的是「算几个」，只要知道上一步会多出 1 个 token，就能接着排；这个 token 具体是几，由 Worker 自己接上。Async Scheduling 默认开启，就是这样做的：上一步还在 GPU 上，下一步已经排好了。
 
-- **请求结束了没有**：选出的是结束符，或者长度到了 `max_tokens`，这个请求就不用再排。
+那 `ModelRunnerOutput` 为什么还要交回 Scheduler？图中它连到 running，是用来**更新已有请求的状态**：
+
+- **请求结束了没有**：选出的是结束符，这个请求以后就不用再排。
 - **能腾出哪些 block**：请求一结束，它的 block 就能还回去，给 waiting 里的请求用。
 - **猜对了几个**：投机解码时，猜错的 token 不算数，「已算几个」要退回去。
 
-Async Scheduling 开着时，结果还没回来就要排下一步。Scheduler 先假定每个请求会多出 1 个 token，结果到了再更正，见[《Scheduler》](/scheduler-batch-and-fairness.html#54-结果回来以后更新什么)。
+结果晚到一步，代价是可能多排一步：请求其实已经结束了，多算的那个 token 要丢掉。更新的细节见[《Scheduler》](/scheduler-batch-and-fairness.html#54-结果回来以后更新什么)。
 
 一次 `schedule()` 的完整流程，见[《Scheduler》](/scheduler-batch-and-fairness.html#7-scheduler-的核心源码逻辑)的流程图。
 
@@ -839,11 +841,11 @@ Table: 各层共用的模块
 总图按层摆放，下面这张图画的是一步里的调用方向。EngineCore 框里的编号是一步循环的三步：1 是 schedule，2 是 execute，3 是 update。其中 execute 又分三小步：2a 跑 forward，2b 算 bitmask，2c 采样。线上的编号和它对应，一个函数占一行。线有三种：
 
 - **细线**是同一个进程里的函数调用，写着函数名，「→」后面是返回值。
-- **粗线**是进程之间的消息，写着传的对象。蓝色是发出去的，绿色是交回来的。
+- **粗线**是进程之间的消息，写着传的对象。
 - **虚线**是读写显存和卡间通信。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 460, "rankSpacing": 76}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 %% 图：一步里谁调用谁：细线是函数调用，粗线是进程间消息，虚线是读写显存和卡间通信
 flowchart TB
     Client["Client / OpenAI SDK"]
@@ -886,14 +888,12 @@ flowchart TB
     BlockPool ~~~ EX
     KVCacheManager -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>get_cached_block() → 缓存里的 block<br/>get_new_blocks() → 空闲的 block</div>"| BlockPool
     EngineCore -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>2a. execute_model()<br/>2c. sample_tokens() → ModelRunnerOutput</div>"| EX
-    EX ==>|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>发给每个 Worker<br/>2a. SchedulerOutput<br/>2c. GrammarOutput</div>"| Worker
-    Worker ==>|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>output rank 交回<br/>2c. ModelRunnerOutput</div>"| EX
+    EX ==>|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>2a. SchedulerOutput<br/>2c. GrammarOutput<br/>（广播给每个 rank）</div>"| Worker
+    Worker ==>|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>2c. ModelRunnerOutput<br/>（只有 output rank 回）</div>"| EX
     Worker -->|"<div style='white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>forward() → hidden states</div>"| Attn
     Attn -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>Attention kernel → 计算结果</div>"| FA
     Attn -.->|"读写"| Mem
     Worker -.->|"卡间通信"| NCCL
-    linkStyle 2,11 stroke:#1565c0
-    linkStyle 3,12 stroke:#2e7d32
 
     classDef cp fill:#eaf2fb,stroke:#5b8fd6,color:#1d3557
     classDef dp fill:#fdf0e6,stroke:#d9822b,color:#5a2e0e

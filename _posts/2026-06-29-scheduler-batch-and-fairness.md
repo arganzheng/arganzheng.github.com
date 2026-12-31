@@ -104,6 +104,8 @@ Table: 贯穿本篇的五个请求
 > [!NOTE] 为了能手算，这个例子关掉了什么
 >
 > async scheduling 关着，每一步的结果回来以后才排下一步；也没有 Prefix Cache 命中，每个 token 都要自己算。
+>
+> 关掉 async scheduling 只是为了手算，实际部署通常是开着的：vLLM v0.35.0 没有不兼容的选项时默认开启，SGLang 的同类机制 overlap scheduler 也默认开启。开着时怎样算「还差几个」，见[本章 3.4 节](#34-async-scheduling上一步的结果还没回来差几个)；主循环怎样变，见[第五章 5.3 节](#53-async-scheduling不等结果先排下一步)。
 
 #### 3.2 从 step 1 到 step 7
 
@@ -785,17 +787,17 @@ Table: batch_queue 里的步怎样进出（最多 2 步在途）
 
 #### 5.4 结果回来以后，更新什么
 
-`schedule()` 排完一步，就把「算过多少个」往前加了，不等 GPU 算完。那为什么还要把 `ModelRunnerOutput` 交回 Scheduler？因为有几件事，只有看到选出的 token 才知道：
+`schedule()` 排完一步，就把「算过多少个」往前加了，不等 GPU 算完。所以排下一步不必等结果。那为什么还要把 `ModelRunnerOutput` 交回 Scheduler？因为有几件事，只有看到选出的 token 才知道：
 
-| `update_from_output()` 做什么 | 下一步为什么要用到它 |
+| `update_from_output()` 做什么 | 有什么用 |
 |---|---|
-| 把新 token 追加到 `output_token_ids` | 它就是下一步要算的那个；block 写满时，也要用它算 hash，登记到 prefix cache |
-| `check_stop()` 判断该不该停 | 停了的请求不再排 |
+| 把新 token 追加到 `output_token_ids` | Scheduler 手里的请求状态要完整；block 写满时，也要用它算 hash，登记到 prefix cache |
+| `check_stop()` 判断该不该停 | 停了的请求以后不再排 |
 | 归还已结束请求的 block | 等着的请求才有地方放 KV |
 | 投机解码：按猜错的个数，减小 `num_computed_tokens` | 猜错的 token 不算数，从对的地方接着算 |
-| 结构化输出：`accept_tokens()` 让语法往前走 | 下一步的 bitmask 从新的位置算起 |
+| 结构化输出：`accept_tokens()` 让语法往前走 | 下一步的 bitmask 从新的位置算起。async scheduling 下，这一项真的要等：下一步可以先排、先跑 forward，采样要等上一步的 token 回来 |
 
-Table: update_from_output() 更新什么，下一步拿来做什么
+Table: update_from_output() 更新什么，有什么用
 
 长 prompt 切成多个 chunk 时，中间的 chunk 不选 token，所以不需要等结果：Scheduler 自己加过数，就能接着排下一个 chunk。
 
