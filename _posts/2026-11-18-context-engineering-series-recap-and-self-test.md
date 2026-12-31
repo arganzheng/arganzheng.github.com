@@ -328,7 +328,7 @@ Table: 常见误区与正确说法
 2. 一个 coding agent 在第 35 步时上下文 170K（200K 窗口），其中文件读取结果 110K、历史 40K、常驻 20K。团队打算直接压缩。按[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)给出更好的方案与预期，并说明为什么压缩不能在这一步立即做。
 
    <details markdown="1"><summary>答案</summary>
-   先卸载与清理：110K 文件读取结果多数已被消费且可恢复（文件在磁盘），清掉旧的、保留调用记录与路径（Anthropic 的 `clear_tool_uses` 或 Deep Agents 的截断为指针），预期回到约 60–70K，不用压缩；对超过 20K 的单个返回今后卸载。若仍要压缩：只能在当前工具循环闭合（模型给出回答）之后做，否则丢失思考链状态（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）；压缩 prompt 要保留改过的文件列表、测试状态、用户约束；压缩后缓存全失效一次，紧接的一步全价。同时加复述（todo）让目标回末尾。
+   先卸载与清理：110K 文件读取结果多数已被消费且可恢复（文件在磁盘），清掉旧的、保留调用记录与路径（Anthropic 的 `clear_tool_uses` 或 Deep Agents 的截断为指针），预期回到约 60–70K，不用压缩；对超过 20K 的单个返回今后卸载。若仍要压缩：只能在当前工具循环闭合（模型给出回答）之后做，否则丢失思考链状态（《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）；压缩 prompt 要保留改过的文件列表、测试状态、用户约束；压缩后缓存全失效一次，紧接的一步全价。同时加复述（todo）让目标回末尾。
    </details>
 
 3. 团队从 Claude Sonnet 4.6 迁到 Sonnet 5，只改了模型名。用[《prompt 设计》](/prompt-design-patterns-vs-wording.html)、[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)、[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)与[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)解释他们至少该做的五件事。

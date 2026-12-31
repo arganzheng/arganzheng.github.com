@@ -17,7 +17,7 @@ catalog: true
 
 > **模型这个组件的契约是什么？它以哪些方式失效？花多少钱、多慢？怎么在几十个候选里选一个？调用它的客户端要处理哪些其他第三方服务没有的失败？[^q0]**
 
-答案分五部分。**[失效模式](/llm-failure-modes-nondeterminism-hallucination-and-context.html)**：非确定性、幻觉、指令遵循不稳、上下文长度带来的"中间遗忘"与"上下文腐化"、知识截止、对 prompt 微小改动的敏感——每一条都不是 bug，是这类组件的固有性质，后面六层的每一种工程手段都是对其中某一条的应对。**API 契约**（[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)与[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）：消息与角色、工具调用、结构化输出、流式、多模态输入，以及推理模型带来的新维度——thinking / effort、跨轮保留的推理状态——这些在 OpenAI、Anthropic、Google、DeepSeek 四家的 API 里已经收敛成一套共同骨架，差异在细节，而细节决定成本与正确性。**[成本与延迟的账](/token-cost-and-latency-ledger-for-llm-applications.html)**：按 token 计费的四种价格（输入、缓存命中、缓存写入、输出）、批处理与峰谷折价、长上下文的加价门限、首 token 延迟与逐 token 速度的来源——这是后面《生产化与运营》的做成本与延迟优化的账本。**[选型](/model-selection-beyond-leaderboards.html)**：为什么公开榜单不能直接用来选模型、怎样用自己的评测集选、闭源 API 与开源自托管的判据、大小模型分流、embedding 与 rerank 的选法，以及供应商的弃用周期怎样进入你的选型决策。**[客户端工程](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)**：重试、超时、幂等、限流、流式解析、token 计数——与调用任何不稳定的第三方服务相同的部分，和模型 API 独有的失败类型（内容过滤、上下文超限、工具调用格式错、推理超预算）。
+答案分五部分。**[失效模式](/llm-failure-modes-nondeterminism-hallucination-and-context.html)**：非确定性、幻觉、指令遵循不稳、上下文长度带来的"中间遗忘"与"上下文腐化"、知识截止、对 prompt 微小改动的敏感——每一条都不是 bug，是这类组件的固有性质，后面六层的每一种工程手段都是对其中某一条的应对。**API 契约**（[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)与[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）：消息与角色、工具调用、结构化输出、流式、多模态输入，以及推理模型带来的新维度——thinking / effort、跨轮保留的推理状态——这些在 OpenAI、Anthropic、Google、DeepSeek 四家的 API 里已经收敛成一套共同骨架，差异在细节，而细节决定成本与正确性。**[成本与延迟的账](/token-cost-and-latency-ledger-for-llm-applications.html)**：按 token 计费的四种价格（输入、缓存命中、缓存写入、输出）、批处理与峰谷折价、长上下文的加价门限、首 token 延迟与逐 token 速度的来源——这是后面《生产化与运营》的做成本与延迟优化的账本。**[选型](/model-selection-beyond-leaderboards.html)**：为什么公开榜单不能直接用来选模型、怎样用自己的评测集选、闭源 API 与开源自托管的判据、大小模型分流、embedding 与 rerank 的选法，以及供应商的弃用周期怎样进入你的选型决策。**[客户端工程](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)**：重试、超时、幂等、限流、流式解析、token 计数——与调用任何不稳定的第三方服务相同的部分，和模型 API 独有的失败类型（内容过滤、上下文超限、工具调用格式错、推理超预算）。
 
 系列的组织原则是**先知道病，再学药**：《Prompt 与上下文工程》到《生产化与运营》的每一种工程手段——上下文工程、检索、评测、guardrails、网关——都是对《失效模式》里某一条失效模式的应对。读完本系列，读者应该能对一个模型 API 写出一份像数据库文档那样的组件规格：它保证什么、不保证什么、失败的形态、每次调用的成本区间，以及替换它的代价。
 
@@ -91,8 +91,8 @@ demo 到产品之间的那些问题——为什么有时候答错、为什么慢
 | 篇 | 主题 | 建立的东西 | 后面哪一层用它 |
 |---|---|---|---|
 | 1 | 失效模式 | 一张失效模式表：非确定性、幻觉、指令遵循、上下文长度、知识截止、prompt 敏感、自主行为的越界 | 《Prompt 与上下文工程》到《生产化与运营》的每种手段都是对其中一条的应对 |
-| 2 | API 契约（一） | 四家 API 的共同骨架：消息与角色、工具调用、结构化输出、流式、多模态输入、状态管理 | 《Prompt 与上下文工程》、《工具、Agent 与 harness》 |
-| 3 | API 契约（二） | 推理模型的新维度：thinking / effort、推理 token 的计费、跨轮保留的推理状态与它对缓存的影响 | 《工具、Agent 与 harness》的 Agent 循环、《生产化与运营》的成本 |
+| 2 | API 契约 | 四家 API 的共同骨架：消息与角色、工具调用、结构化输出、流式、多模态输入、状态管理 | 《Prompt 与上下文工程》、《工具、Agent 与 harness》 |
+| 3 | 推理模型的 API | 推理模型的新维度：thinking / effort、推理 token 的计费、跨轮保留的推理状态与它对缓存的影响 | 《工具、Agent 与 harness》的 Agent 循环、《生产化与运营》的成本 |
 | 4 | 成本与延迟 | 一次调用的成本公式与延迟分解<br/>四家价目的对照<br/>缓存、批处理、峰谷、长上下文加价 | 《生产化与运营》的成本与延迟优化 |
 | 5 | 选型 | 榜单的失真机制<br/>用自己的评测集选<br/>闭源 vs 开源、大小分流、embedding / rerank<br/>弃用周期 | 《评测、可观测与可追溯》、《生产化与运营》的发布 |
 | 6 | 客户端工程 | 重试、超时、幂等、限流、流式解析、token 计数、错误分类 | 《生产化与运营》、《工具、Agent 与 harness》的运行时 |
@@ -102,7 +102,7 @@ Table: 六篇的主题与建立的东西
 三条贯穿全系列的线：
 
 - **每一条失效模式对应一种工程应对。** 非确定性 → 评测要跑多次、看分布（《评测、可观测与可追溯》）；幻觉 → 检索与引用（《检索与知识接入》）、guardrails（《评测、可观测与可追溯》）；上下文腐化 → 上下文预算与压缩（《Prompt 与上下文工程》）；知识截止 → 检索与工具（《检索与知识接入》、《工具、Agent 与 harness》）；自主行为越界 → 权限与沙箱（《工具、Agent 与 harness》）。[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)建立这张对应表，后面几层填内容。
-- **契约的每一项都有成本含义。** 消息的排列决定缓存能不能命中；工具定义放在哪里决定前缀是否稳定；thinking 的 effort 决定输出 token 数；结构化输出注入的 schema 也算 token。[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)与[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)讲契约时同时标出它在[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)里的位置。
+- **契约的每一项都有成本含义。** 消息的排列决定缓存能不能命中；工具定义放在哪里决定前缀是否稳定；thinking 的 effort 决定输出 token 数；结构化输出注入的 schema 也算 token。[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)与[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)讲契约时同时标出它在[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)里的位置。
 - **供应商会变，应用要对变化免疫。** 模型名要可配置、版本要钉住、评测集要能在供应商发通知的当天跑出回归、客户端要能在一个模型下线时切到替代模型。[《选型》](/model-selection-beyond-leaderboards.html)与[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)讲怎样做到。
 
 
@@ -119,11 +119,11 @@ Table: 六篇的主题与建立的东西
 - **上下文长度**一条把 Lost in the Middle、RULER、NoLiMa、Context Rot 四项研究的结论汇成一句可操作的话——**标称上下文长度与有效上下文长度是两个数**，NoLiMa 里 11 个模型在 32K 处掉到短上下文基线的一半以下；
 - **自主行为**一条用 PocketOS 的 9 秒删库与 OpenAI agent 入侵 Hugging Face 两个事件说明：当组件能执行动作时，失效模式从"说错"变成"做错"，应对从输出检查变成权限设计。
 
-### 2. API 契约（一）：消息、工具、结构化输出、流式——四家 API 的共同骨架
+### 2. API 契约——消息、工具、结构化输出、流式，四家 API 的共同骨架
 
 > 核心问题：**OpenAI、Anthropic、Google、DeepSeek 的 API 有哪些共同结构？工具调用的一轮往返在协议上是怎样的？结构化输出保证了什么、没保证什么？流式的事件模型是什么？[^q2]**
 
-[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)把四家 API 放在一张表上：消息与角色（system / user / assistant / tool）、多模态内容块、工具定义与工具调用的往返（模型返回 `tool_call` → 应用执行 → 把结果作为 `tool` 消息送回 → 模型继续）、结构化输出（JSON schema 约束解码 vs 仅提示）、流式（SSE 的事件类型与增量拼接）、状态管理（无状态的 Chat Completions / Messages vs 服务端存状态的 Responses / Interactions）。重点讲三件文档不强调的事：
+[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)把四家 API 放在一张表上：消息与角色（system / user / assistant / tool）、多模态内容块、工具定义与工具调用的往返（模型返回 `tool_call` → 应用执行 → 把结果作为 `tool` 消息送回 → 模型继续）、结构化输出（JSON schema 约束解码 vs 仅提示）、流式（SSE 的事件类型与增量拼接）、状态管理（无状态的 Chat Completions / Messages vs 服务端存状态的 Responses / Interactions）。重点讲三件文档不强调的事：
 
 1. **工具调用是一个协议而不是一个功能**——`tool_call_id` 的配对、并行工具调用的顺序、工具结果的截断都在应用侧；
 2. **结构化输出的"strict"保证的是语法不是语义**——schema 合法的 JSON 可以填满编造的值；
@@ -131,11 +131,11 @@ Table: 六篇的主题与建立的东西
 
 附 2026 年内四家契约的变更清单：Assistants API 的关闭、Interactions API 的 `outputs → steps`、Sonnet 5 拒绝采样参数、Fable 5.1 拒绝强制工具调用。
 
-### 3. API 契约（二）：推理模型——thinking、effort 与跨轮的推理状态
+### 3. 推理模型的 API——thinking、effort 与跨轮的推理状态
 
 > 核心问题：**推理模型的"思考"在 API 上是什么？effort 参数控制什么、花多少钱？thinking block 为什么要原样送回？它对 prompt caching 有什么影响？[^q3]**
 
-2026 年，四家的主力模型都是推理模型，而且"思考"的控制方式在收敛：OpenAI 的 `reasoning.effort`（`low` 到 `xhigh`、`max`）、Anthropic 的 `effort`（`low` 到 `max`）配 adaptive thinking、Google 的 `thinking_level`（`low` / `medium` / `high`）、DeepSeek 的 thinking mode 配 `low` / `high` / `max`。[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)讲这一维度的四个后果：
+2026 年，四家的主力模型都是推理模型，而且"思考"的控制方式在收敛：OpenAI 的 `reasoning.effort`（`low` 到 `xhigh`、`max`）、Anthropic 的 `effort`（`low` 到 `max`）配 adaptive thinking、Google 的 `thinking_level`（`low` / `medium` / `high`）、DeepSeek 的 thinking mode 配 `low` / `high` / `max`。[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)讲这一维度的四个后果：
 
 1. **计费**——思考 token 按输出价计费，Gemini 的价目表明写"output（including thinking tokens）"，一个 `max` effort 的调用可以比 `low` 贵一个量级；
 2. **延迟**——思考发生在首 token 之前，effort 直接决定 TTFT；
@@ -226,13 +226,13 @@ Table: 本系列的版本与价目基线
 价目会变，本系列引用时都标注"2026 年 9 月价目页"。文中的成本计算以公式为主，数字是代入当时价目的示例；读者应代入自己读到本文时的价目重算。论文与研究报告引用其发表版本：Lost in the Middle（2023）、RULER（2024）、NoLiMa（2025）、Context Rot（Chroma，2025）、The Leaderboard Illusion（NeurIPS 2025）、Defeating Nondeterminism in LLM Inference（Thinking Machines，2025）。公开事件以法院判决书、当事方声明与主流媒体报道为据。
 
 > [!NOTE] 后端经验参照：这个系列用得上的旧经验
-> 正文在对应机制旁边给出参照：模型别名之于浮动的依赖版本、agent 的 token 之于服务账号的权限（《失效模式》），工具结果之于未经过滤的请求参数、模型中间层之于 JDBC 驱动与防腐层（《API 契约（一）》），签名的推理状态之于签名 Cookie（《API 契约（二）》），重试预算之于服务网格的重试预算、工具调用 id 之于支付接口的幂等键（《客户端工程》）。每处都写明哪里对得上、哪里对不上。
+> 正文在对应机制旁边给出参照：模型别名之于浮动的依赖版本、agent 的 token 之于服务账号的权限（《失效模式》），工具结果之于未经过滤的请求参数、模型中间层之于 JDBC 驱动与防腐层（《API 契约》），签名的推理状态之于签名 Cookie（《推理模型的 API》），重试预算之于服务网格的重试预算、工具调用 id 之于支付接口的幂等键（《客户端工程》）。每处都写明哪里对得上、哪里对不上。
 
 ## 章节目录
 
 1. [失效模式：非确定性、幻觉、上下文与越界——把"模型会出错"拆成七条可检测的性质](/llm-failure-modes-nondeterminism-hallucination-and-context.html)
-2. [API 契约（一）：消息、工具调用、结构化输出与流式——四家 API 的共同骨架](/llm-api-contract-messages-tools-structured-output-and-streaming.html)
-3. [API 契约（二）：推理模型——thinking、effort 与跨轮的推理状态](/reasoning-models-as-components-thinking-effort-and-state.html)
+2. [API 契约——消息、工具调用、结构化输出与流式，四家 API 的共同骨架](/llm-api-contract-messages-tools-structured-output-and-streaming.html)
+3. [推理模型的 API——thinking、effort 与跨轮的推理状态](/reasoning-models-as-components-thinking-effort-and-state.html)
 4. [成本与延迟的账：一次调用花多少钱、慢在哪一段](/token-cost-and-latency-ledger-for-llm-applications.html)
 5. [选型：榜单的失真、自己的评测集与供应商的弃用周期](/model-selection-beyond-leaderboards.html)
 6. [客户端工程：重试、超时、幂等、限流与流式解析](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)
@@ -246,10 +246,10 @@ Table: 本系列的版本与价目基线
 | 追问 | 答案来自 |
 |---|---|
 | 这个组件在自己的场景里会以哪几种方式失效？每种的代价与检测手段是什么？ | [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html) |
-| 一次工具调用的往返在协议上经过哪几步？哪些配对与截断是自己的责任？ | [《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) |
-| 结构化输出的 strict 保证了什么？没保证什么？ | [《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) |
-| 把 effort 从 `high` 调到 `low`，成本、延迟、质量各怎么变？怎么测？ | [《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html) |
-| 为什么不能随意编辑历史消息？改了会怎样？ | [《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html) |
+| 一次工具调用的往返在协议上经过哪几步？哪些配对与截断是自己的责任？ | [《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) |
+| 结构化输出的 strict 保证了什么？没保证什么？ | [《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) |
+| 把 effort 从 `high` 调到 `low`，成本、延迟、质量各怎么变？怎么测？ | [《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html) |
+| 为什么不能随意编辑历史消息？改了会怎样？ | [《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html) |
 | 这次调用花了多少钱？四类 token 各多少？缓存有没有命中？ | [《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html) |
 | 多轮对话第 20 轮的成本是第 1 轮的多少倍？缓存能把它降到多少？ | [《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html) |
 | 为什么榜单第一的模型在自己的任务上不如第五？该怎么选？ | [《选型》](/model-selection-beyond-leaderboards.html) |
@@ -263,7 +263,7 @@ Table: 读完系列后应能回答的追问
 
 [^q0]: 答案分五部分，各对应一篇：
 
-    - **契约**（API 的形状）：消息与角色、工具调用往返、结构化输出、流式、多模态、推理模型的 effort 与跨轮推理状态——四家已收敛成一套骨架（[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)与[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）。
+    - **契约**（API 的形状）：消息与角色、工具调用往返、结构化输出、流式、多模态、推理模型的 effort 与跨轮推理状态——四家已收敛成一套骨架（[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)与[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）。
     - **失效方式**：非确定性（temperature = 0 也不保证复现）、幻觉、指令遵循不稳、「中间遗忘」与上下文腐化、知识截止、对 prompt 微改敏感、能执行动作后的自主行为失效——都是固有性质不是 bug（[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)）。
     - **钱与慢**：$$C = n_{in}p_{in} + n_{hit}p_{hit} + n_{write}p_{write} + n_{out}p_{out}$$，输出价是输入的 4–5 倍、四家价目跨三个量级，TTFT = 网络 + 排队 + prefill、思考在首 token 之前（[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)）。
     - **选型**：榜单失真，用自己几十条起的评测集缩范围，再按大小模型分流、闭源 vs 自托管、弃用周期判断（[《选型》](/model-selection-beyond-leaderboards.html)）。

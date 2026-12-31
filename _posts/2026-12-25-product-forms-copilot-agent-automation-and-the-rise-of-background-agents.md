@@ -140,7 +140,7 @@ flowchart TB
 |---|---|---|---|
 | 2021–2023 | 补全（copilot） | GitHub Copilot | 代码模型能续写；建议可便宜拒绝 |
 | 2023–2024 | 对话（copilot） | ChatGPT 形态进各种产品 | 指令遵循的模型；对话框是最低成本的集成 |
-| 2024–2025 | 编辑器内 agent（同步） | Cursor Composer、Claude Code、Codex CLI、Windsurf | 工具调用协议成熟（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）、模型能跑几十步、diff 审阅 |
+| 2024–2025 | 编辑器内 agent（同步） | Cursor Composer、Claude Code、Codex CLI、Windsurf | 工具调用协议成熟（《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）、模型能跑几十步、diff 审阅 |
 | 2025–2026 | **后台 agent** | Codex cloud、Claude Code on the web、Cursor 后台 agent、Devin、Agents API 的"跑几天的 agent" | 运行时（《工具、Agent 与 harness》的[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)：持久化、挂起、沙箱）、上下文管理（《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)）、PR 作为交付物、成本可接受 |
 
 Table: 产品形态的演进：2021–2026

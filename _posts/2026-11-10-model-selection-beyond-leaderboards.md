@@ -168,7 +168,7 @@ xychart-beta
 
 ### 3. 应用工程师要会的是判断
 
-自托管的**实现**属于 Infra 地图（10 推理系统、16 平台）；应用工程师要会的是上面这张表的判断，以及自托管带来的接口差异——vLLM 提供 OpenAI 兼容接口，但结构化输出、缓存、工具调用的支持程度与四家不同，中间层（见[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html#八一个中间层的最小设计)）的适配器要多一个。
+自托管的**实现**属于 Infra 地图（10 推理系统、16 平台）；应用工程师要会的是上面这张表的判断，以及自托管带来的接口差异——vLLM 提供 OpenAI 兼容接口，但结构化输出、缓存、工具调用的支持程度与四家不同，中间层（见[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html#八一个中间层的最小设计)）的适配器要多一个。
 
 ## 四、榜单为什么失真：只用来缩短名单
 
@@ -217,7 +217,7 @@ MMLU、GSM8K、HumanEval 一类的静态题库有两个结构性问题：
 
 ### 3. 供应商自报的分数不可横比
 
-每家的发布博客都有一张与竞品的对比表。它们不可横比的原因是**条件不同**：effort 档（`max` 与 `high` 差很多，见[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）、是否允许工具、脚手架（agent 框架）、采样次数（pass@1 还是多次采样取最好）、题库版本。Anthropic 发布 Opus 5 时给的是"性能随 effort 变化"的曲线并注明"在 `max` 档"；OpenAI 强调"每任务成本"而不是分数。读这些表要先读脚注。
+每家的发布博客都有一张与竞品的对比表。它们不可横比的原因是**条件不同**：effort 档（`max` 与 `high` 差很多，见[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）、是否允许工具、脚手架（agent 框架）、采样次数（pass@1 还是多次采样取最好）、题库版本。Anthropic 发布 Opus 5 时给的是"性能随 effort 变化"的曲线并注明"在 `max` 档"；OpenAI 强调"每任务成本"而不是分数。读这些表要先读脚注。
 
 ### 4. 聚合指数与使用量
 
@@ -327,7 +327,7 @@ n=400  A 80%  B 85%  只 A 过 24  只 B 过 44  差 +5.0%  95% 区间 [+1.0%, +
 
 ### 6. 推理还是非推理：effort 曲线在哪一档饱和
 
-2026 年"非推理模型"几乎只剩下 effort `none` / `low` 或关闭 thinking 的档位。判断标准不是"任务难不难"，是评测集上 effort 曲线（见[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）在哪一档饱和。分类、抽取、改写通常 `low` 饱和；多步 agent、代码修改、复杂分析到 `high` 以上还在涨。
+2026 年"非推理模型"几乎只剩下 effort `none` / `low` 或关闭 thinking 的档位。判断标准不是"任务难不难"，是评测集上 effort 曲线（见[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）在哪一档饱和。分类、抽取、改写通常 `low` 饱和；多步 agent、代码修改、复杂分析到 `high` 以上还在涨。
 
 ### 7. 评测集也会过拟合
 
@@ -403,7 +403,7 @@ OpenAI 在 ChatGPT 侧退役 GPT-4o 时给出的理由是"只有 0.1% 的用户�
 |---|---|---|
 | 通知期 | 从通知到关闭多久？ | ≥ 6 个月；DeepSeek 的 4 天意味着你要有自动化的回归与切换 |
 | 快照 | 能否钉住一个不变的快照？别名（`gpt-5.6-sol`、`deepseek-flash`）背后会换 | OpenAI 有日期快照<br/>Anthropic 的模型 id 本身是版本<br/>DeepSeek 只有别名 |
-| 替代路径 | 供应商给出的替代模型是否行为兼容？ | OpenAI 的弃用表列出推荐替代；但[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html#六迁移时的默认值风险)讲过替代模型的默认值不同，要重跑评测 |
+| 替代路径 | 供应商给出的替代模型是否行为兼容？ | OpenAI 的弃用表列出推荐替代；但[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html#六迁移时的默认值风险)讲过替代模型的默认值不同，要重跑评测 |
 | 多云 | 同一模型在几个云上有？ | Claude 在 AWS / GCP / Azure 都有；一家云的区域故障不等于模型不可用 |
 | 服务端状态 | 用了 Responses / Interactions 的服务端状态吗？ | 用了就多一层锁定；中间层保留自己的历史副本 |
 

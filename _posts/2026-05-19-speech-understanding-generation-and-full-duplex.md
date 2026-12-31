@@ -1,7 +1,7 @@
 ---
 layout: post
 series: multimodal
-title: "多模态（05）：语音（下）：语音理解、语音生成与全双工"
+title: "多模态（05）：语音（下）——语音理解、语音生成与全双工"
 subtitle: "Speech II: Speech Understanding, Speech Generation (TTS), Omni Models and Full-Duplex Dialogue"
 tags: [AI, Multimodal, Speech, Audio]
 catalog: true
@@ -228,6 +228,8 @@ Moshi 的 160–200 ms 里：80 ms 分帧 + 一步 7B decode（约 40 ms，帧�
 
 ## 八、本文小结
 
+### 1. 要点回顾
+
 | 项 | 规则 | 备注 |
 |---|---|---|
 | 理解 | Whisper encoder → pool 25 Hz → 投影 → LLM（Qwen2-Audio） | 一分钟 1500 token；语音输入比文本掉 5–15 点 |
@@ -240,6 +242,19 @@ Moshi 的 160–200 ms 里：80 ms 分帧 + 一步 7B decode（约 40 ms，帧�
 | 成本 | 全双工持续 decode，单路墙钟占比 50% 但算力空转，多路同拍可 batch，瓶颈在 KV 显存 | 半双工空闲时零成本 |
 
 Table: 语音理解、生成与全双工的规则小结
+
+### 2. 两篇合起来：从一段波形到边听边说
+
+两篇共同的问题是：**怎样让 LLM 听懂声音，还能实时开口说话？** 跟着一分钟的语音走一遍：
+
+1. **先把波形变短。** 一分钟是 96 万个数，变成 mel 谱后约 6000 帧（上篇[第二章](/speech-and-omni-models-audio-encoders-codecs-and-duplex.html#二音频的表示)）。
+2. **要听，用连续特征。** Whisper 的 encoder 把 mel 谱变成特征，池化后 1500 个 token 进 LLM，和 VLM 看图是同一套结构（上篇[第三章](/speech-and-omni-models-audio-encoders-codecs-and-duplex.html#三编码器)，本篇[第二章](#二语音理解)）。
+3. **要让 LLM 自己说，主流做法是用离散 token。** LLM 擅长逐个预测 token，codec 用 RVQ 把一分钟声音写成约 3.6 万个声学 token，生成后还能还原成波形（上篇[第四章](/speech-and-omni-models-audio-encoders-codecs-and-duplex.html#四神经-codec-与-rvq)）。只做 TTS 时，也可以用流匹配直接生成 mel 谱（[第三章](#三语音生成)）。
+4. **想和说要分开。** 同一组参数既学文本又学语音 token，文本能力会下降。Moshi 先写出文本再出声，Qwen2.5-Omni 让 Thinker 只管想、Talker 只管说（[第三章](#三语音生成)）。
+5. **边听边说，靠两条流一直都在。** 模型每 80 ms 决定一次这一帧说什么，省掉了等静音和三个模型串联，时延从 1–3 秒降到约 200 ms（[第四章](#四全模态与全双工)）。
+6. **代价是一直在算。** 没人说话时也每 80 ms 跑一步，能同时服务多少路，主要受 KV 显存限制（[第六章](#六成本)）。
+
+所以选方案先看要不要说、要多快说：只听，用连续特征接 LLM；要说但不赶时间，外接 TTS 最简单；要像打电话一样对话，才需要全双工模型。
 
 ## 九、自测
 

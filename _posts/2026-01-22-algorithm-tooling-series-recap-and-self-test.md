@@ -13,8 +13,8 @@ updated: 2026-11-23
 
 1. [《Python 使用层》](/python-in-use-for-algorithm-engineers.html)：训练代码里那一小撮 Python 语法与流式过语料；
 2. [《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)：在 NumPy 上建立形状直觉，用 Pandas、Matplotlib 看结果；
-3. [《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)：写出二十行训练循环；
-4. [《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)：算这个循环要多少显存；
+3. [《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)：写出二十行训练循环；
+4. [《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)：算这个循环要多少显存；
 5. [《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)：用 Hugging Face 的六个库组装一次真实的 LoRA SFT；
 6. [《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)：解释为什么快为什么慢、怎么让实验三个月后还能复现。
 
@@ -53,8 +53,8 @@ flowchart TB
 |---|---|---|---|
 | [第一篇：Python 使用层](/python-in-use-for-algorithm-engineers.html) | 别人训练代码里的 `__getitem__`、`yield`、`@torch.no_grad()`、`**kwargs` 在干什么？10 GB 语料怎么在 16 GB 内存里过一遍？多线程为什么没用？ | 它们各是一个 Python 协议，PyTorch 建在上面<br/>生成器让峰值内存与文件大小无关<br/>GIL 让 CPU 密集的线程不并行，进程池才有用 | 19.4 MB → `list` 102.9 MB（5.3 倍）vs 生成器 11.5 MB<br/>串行 / 8 线程 / 8 进程 = 0.46 s / 0.46 s / 0.15 s（1.0× / 3.1×）<br/>六个语法 ↔ 六个 PyTorch API |
 | [第二篇：数据科学三剑客](/numpy-pandas-matplotlib-for-algorithm-engineers.html) | 看到 attention 公式能不能写出 `einsum`？拿到评测结果能不能找出退化的题？看 loss 曲线该看哪里？ | 所有"沿哪个维度"是一个概念<br/>广播太宽容所以形状错误常不报错<br/>与参考实现对数值到浮点精度是验证手写算子的标准 | 广播三条规则<br/>`(3,) + (3, 1)` → `(3, 3)`<br/>`"btd,bsd->bts"` / `"bts,bsd->btd"`<br/>误差 $$2.65 \times 10^{-7}$$<br/>`ci95` $$= 1.96\sqrt{\hat p(1 - \hat p)/n}$$<br/>对数 x 轴、多 seed 阴影带 |
-| [第三篇：PyTorch 使用层（上）](/pytorch-in-use-five-objects-and-a-training-loop.html) | 不用 `Trainer`，能不能从零写训练循环、训一个小 Transformer、解释每一行？ | 使用层只有五个对象<br/>Autograd 三件事（记图、累加、`no_grad`）<br/>二十行里每一行对应一个概念，`Trainer` 是它加外壳 | 五个对象<br/>`backward()` 累加所以要 `zero_grad`<br/>`.float()` / `ignore_index=-100` / `clip_grad_norm_(1.0)`<br/>84 万参数、第一步 loss 5.07 ≈ $$\ln 128$$、PPL 128 → 9.6<br/>CPU 上 bf16 慢 30 倍 |
-| [第四篇：PyTorch 使用层（下）](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) | 8B 全量微调要多少显存？LoRA 为什么放得进一张卡？OOM 看哪一块？ | 每个可训练参数 16 字节<br/>激活是账外的一块、与参数量无关<br/>"全量还是 LoRA"的第一道约束是有几张卡 | 2 + 2 + 4 + 4 + 4 = 16 字节<br/>128.5 / 16.7 / 5.1 GB<br/>激活 $$B = 1$$、$$T = 4096$$ 约 16.5 GiB<br/>checkpointing 多约 30% 计算换 16.5 → 1 GiB<br/>FSDP 8 卡每卡 16 GB |
+| [第三篇：PyTorch 使用层](/pytorch-in-use-five-objects-and-a-training-loop.html) | 不用 `Trainer`，能不能从零写训练循环、训一个小 Transformer、解释每一行？ | 使用层只有五个对象<br/>Autograd 三件事（记图、累加、`no_grad`）<br/>二十行里每一行对应一个概念，`Trainer` 是它加外壳 | 五个对象<br/>`backward()` 累加所以要 `zero_grad`<br/>`.float()` / `ignore_index=-100` / `clip_grad_norm_(1.0)`<br/>84 万参数、第一步 loss 5.07 ≈ $$\ln 128$$、PPL 128 → 9.6<br/>CPU 上 bf16 慢 30 倍 |
+| [第四篇：训练的显存账](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) | 8B 全量微调要多少显存？LoRA 为什么放得进一张卡？OOM 看哪一块？ | 每个可训练参数 16 字节<br/>激活是账外的一块、与参数量无关<br/>"全量还是 LoRA"的第一道约束是有几张卡 | 2 + 2 + 4 + 4 + 4 = 16 字节<br/>128.5 / 16.7 / 5.1 GB<br/>激活 $$B = 1$$、$$T = 4096$$ 约 16.5 GiB<br/>checkpointing 多约 30% 计算换 16.5 → 1 GiB<br/>FSDP 8 卡每卡 16 GB |
 | [第五篇：Hugging Face 生态](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html) | 能不能用 `peft` + `trl` 一小时跑起 LoRA SFT？卡住能不能读源码找原因？ | 六个库各管一段，六行组装<br/>背后的每件事都在二十行里有位置<br/>从 `compute_loss` 往下追是学后训练最快的路 | 三个文件<br/>Qwen2.5-0.5B 494M、可训练 8.80M（1.78%）、状态 141 MB<br/>85% 的 token 被 mask<br/>20 步 5.3 → 1.7<br/>$$\frac{\alpha}{r} BAx$$、$$\alpha = 2r$$ |
 | [第六篇：GPU 直觉与实验管理](/gpu-intuition-and-experiment-management.html) | 不写 kernel，能不能解释训练为什么慢、decode 为什么快不起来、OOM 从哪来？三个月后能复现吗？ | 两个上限之比是 ridge<br/>decode 强度 1 是 memory-bound 所以 batch 大才快<br/>显存四块<br/>七项记录齐了才谈复现 | ridge ≈ 295 FLOP/字节<br/>16.06 GB / 3.35 TB/s ≈ 4.8 ms → 209 token/s<br/>prefill 4096 token 约 67 ms<br/>MFU 40–50%<br/>KV cache 131 KB/token<br/>反向 ≈ 2 × 前向<br/>seed 差 0.14 |
 
@@ -105,7 +105,7 @@ Table: 本文的章节安排
 
 **常见误解**："形状不对会报错"——广播把 `(3,)` 与 `(3, 1)` 拼成 `(3, 3)`，沿错轴的 softmax 形状照样正确，只有下游 loss 不对时才发现。另一个："两条曲线一条在下面就是更好"——单个 seed 一路抖动、与另一方法的均值交叉，只看一条分不清是方法还是运气。
 
-### 3. 第三篇：PyTorch 使用层（上）——五个对象与二十行训练循环
+### 3. 第三篇：PyTorch 使用层——五个对象与二十行训练循环
 
 **核心问题**：不用 `Trainer`，能不能从零写一个训练循环、在小数据集上训一个小 Transformer、并解释每一行为什么在那里？
 
@@ -120,7 +120,7 @@ Table: 本文的章节安排
 
 **常见误解**："教程里五行的循环就是训练循环"——它能跑 MNIST，LLM 训练的四样标配（`autocast`、`.float()` + `ignore_index`、`clip_grad_norm_`、调度）少一样迟早出事。另一个："`autocast` 在哪都能加速"——CPU 没有 bf16 硬件路径，PyTorch 用软件模拟，反而慢 30 倍。
 
-### 4. 第四篇：PyTorch 使用层（下）——混合精度、显存的账与多卡启用
+### 4. 第四篇：训练的显存账——混合精度、OOM 归因与多卡启用
 
 **核心问题**：能不能算出一个 8B 模型全量微调要多少显存、为什么 LoRA 能放进一张卡？OOM 的时候知道看哪一块？
 
@@ -140,7 +140,7 @@ Table: 本文的章节安排
 
 **核心问题**：能不能用 `peft` + `trl` 在一小时内跑起一个 LoRA SFT？卡住的时候能不能直接读源码找到原因？
 
-**结论**：拿到一个模型先看 Hub 上的三个文件：`config.json`（结构超参数，能算出参数量）、`tokenizer.json`（词表、特殊 token、chat template）、`*.safetensors`（`state_dict` 的磁盘格式，可部分加载、不能执行代码）。六个库各管一段并对应[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)的五个对象：`transformers` 给 `nn.Module` 与 tokenizer、`datasets` 给 `Dataset`（Arrow、内存映射）、`tokenizers` 训与编码词表、`peft` 改 `nn.Module`（在线性层旁边挂 LoRA）、`trl` 给训练循环、`accelerate` 给[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)的多卡启动。六行组装一次 LoRA SFT，背后的六件事——chat template、回复之外的 label 置 −100、packing、LoRA 挂载并冻结基座、AdamW 只更新 $$A, B$$、bf16 / 裁剪 / 调度——都在二十行里有位置。在 0.5B 上跑通：七个线性层挂 LoRA，可训练 1.78%，训练状态 141 MB；一个 batch 85% 的 token 被 mask，只有 assistant 的几个 token 进入交叉熵；20 步 loss 5.3 → 1.7，答案学会了（Paris、Rome）却没学会在 `<|im_end|>` 停下——**结束符必须进 loss、且要见够多次**。读源码是学后训练最快的路：`modeling_llama.py` 的每个类是[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)的 `nn.Module`，`dpo_loss` 几十行，`peft` 的 `Linear.forward` 一行核心，`generate` 的每个采样参数是一个 `LogitsProcessor`；库的接口会变，从 `compute_loss` 往下追的方法不变。
+**结论**：拿到一个模型先看 Hub 上的三个文件：`config.json`（结构超参数，能算出参数量）、`tokenizer.json`（词表、特殊 token、chat template）、`*.safetensors`（`state_dict` 的磁盘格式，可部分加载、不能执行代码）。六个库各管一段并对应[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)的五个对象：`transformers` 给 `nn.Module` 与 tokenizer、`datasets` 给 `Dataset`（Arrow、内存映射）、`tokenizers` 训与编码词表、`peft` 改 `nn.Module`（在线性层旁边挂 LoRA）、`trl` 给训练循环、`accelerate` 给[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)的多卡启动。六行组装一次 LoRA SFT，背后的六件事——chat template、回复之外的 label 置 −100、packing、LoRA 挂载并冻结基座、AdamW 只更新 $$A, B$$、bf16 / 裁剪 / 调度——都在二十行里有位置。在 0.5B 上跑通：七个线性层挂 LoRA，可训练 1.78%，训练状态 141 MB；一个 batch 85% 的 token 被 mask，只有 assistant 的几个 token 进入交叉熵；20 步 loss 5.3 → 1.7，答案学会了（Paris、Rome）却没学会在 `<|im_end|>` 停下——**结束符必须进 loss、且要见够多次**。读源码是学后训练最快的路：`modeling_llama.py` 的每个类是[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)的 `nn.Module`，`dpo_loss` 几十行，`peft` 的 `Linear.forward` 一行核心，`generate` 的每个采样参数是一个 `LogitsProcessor`；库的接口会变，从 `compute_loss` 往下追的方法不变。
 
 **必记**：
 
@@ -173,27 +173,27 @@ Table: 本文的章节安排
 
 ### 1. 形状：从 `__getitem__` 取一条到 profiler 表里每个算子
 
-总纲把它叫形状线，六篇每篇往前推一步。[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)的 `__getitem__` 返回一条样本、`collate` 把一批 pad 到最长，第一个 batch 就有了形状 `[4, 25]`；[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)把形状做成一门语言——轴、`keepdims`、广播三条规则、`reshape` 拆 head 再 `transpose` 挪到前面、`einsum` 的下标——并指出形状 bug 最危险的一种是"能跑但错"，防御是 `assert`。[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)让同一套规则在 Tensor 上原样成立，二十行里的 `logits.view(-1, V)` 就是它；第一步 loss 该等于 $$\ln V$$，是用词表大小检查初始化。
+总纲把它叫形状线，六篇每篇往前推一步。[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)的 `__getitem__` 返回一条样本、`collate` 把一批 pad 到最长，第一个 batch 就有了形状 `[4, 25]`；[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)把形状做成一门语言——轴、`keepdims`、广播三条规则、`reshape` 拆 head 再 `transpose` 挪到前面、`einsum` 的下标——并指出形状 bug 最危险的一种是"能跑但错"，防御是 `assert`。[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)让同一套规则在 Tensor 上原样成立，二十行里的 `logits.view(-1, V)` 就是它；第一步 loss 该等于 $$\ln V$$，是用词表大小检查初始化。
 
-[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)把形状换成字节：激活是 $$B \times T \times$$ 层数 $$\times d$$ 个 bf16，序列从 4K 到 32K 激活 8 倍、显式存的 $$[T, T]$$ score 64 倍——形状直接决定 OOM 落在哪一块。[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)的 loss mask 是形状上的一行数字：`(4, 36)` 的 labels 里 122 个 −100；[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)的 KV cache 公式与 profiler 里 `mm` 调用 43 次（4 层 × 每层几个线性层 × 前后向）都是在数形状。[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)说"形状错误经常不报错"、[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)说"关键处 `assert` 形状"、[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)说"OOM 先问哪一块"——同一个习惯在三篇里各出现一次。
+[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)把形状换成字节：激活是 $$B \times T \times$$ 层数 $$\times d$$ 个 bf16，序列从 4K 到 32K 激活 8 倍、显式存的 $$[T, T]$$ score 64 倍——形状直接决定 OOM 落在哪一块。[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)的 loss mask 是形状上的一行数字：`(4, 36)` 的 labels 里 122 个 −100；[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)的 KV cache 公式与 profiler 里 `mm` 调用 43 次（4 层 × 每层几个线性层 × 前后向）都是在数形状。[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)说"形状错误经常不报错"、[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)说"关键处 `assert` 形状"、[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)说"OOM 先问哪一块"——同一个习惯在三篇里各出现一次。
 
 ### 2. 字节的账：从 `nbytes` 到 16 字节 / 参数到 4.8 ms / token
 
-系列主张"跑得动跑不动是算术"，这条线是那道算术本身。[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)给起点：`nbytes` = 形状 × dtype 字节数；[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)加上 `device` 与 `dtype`，并用 CPU 上 bf16 `autocast` 慢 30 倍的陷阱说明精度的收益来自硬件。[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)把账算全：每个可训练参数 16 字节、为什么主权重必须 fp32、代入 Llama-3-8B 得 128.5 / 16.7 / 5.1 GB、再加账外的激活 16.5 GiB，`numel() × element_size()` 是整篇的加法。[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)在真实模型上验账：Qwen2.5-0.5B 可训练 8.80M × 16 = 141 MB，CPU 上都能微调。
+系列主张"跑得动跑不动是算术"，这条线是那道算术本身。[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)给起点：`nbytes` = 形状 × dtype 字节数；[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)加上 `device` 与 `dtype`，并用 CPU 上 bf16 `autocast` 慢 30 倍的陷阱说明精度的收益来自硬件。[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)把账算全：每个可训练参数 16 字节、为什么主权重必须 fp32、代入 Llama-3-8B 得 128.5 / 16.7 / 5.1 GB、再加账外的激活 16.5 GiB，`numel() × element_size()` 是整篇的加法。[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)在真实模型上验账：Qwen2.5-0.5B 可训练 8.80M × 16 = 141 MB，CPU 上都能微调。
 
-[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)把同一笔账放到时间轴上：decode 每 token 要搬 16.06 GB 权重，除以 3.35 TB/s 得 4.8 ms；量化到 4 bit 字节降到 1/4 时间也降到 1/4，这是量化对推理有效的根本原因，而训练是 compute-bound 所以量化对训练用处不大；KV cache 131 KB / token 是第四块字节。[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)的"推理只有一份权重、训练是它的 8 倍"与[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)的"显存四块"表，是同一张账的训练侧与推理侧。
+[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)把同一笔账放到时间轴上：decode 每 token 要搬 16.06 GB 权重，除以 3.35 TB/s 得 4.8 ms；量化到 4 bit 字节降到 1/4 时间也降到 1/4，这是量化对推理有效的根本原因，而训练是 compute-bound 所以量化对训练用处不大；KV cache 131 KB / token 是第四块字节。[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)的"推理只有一份权重、训练是它的 8 倍"与[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)的"显存四块"表，是同一张账的训练侧与推理侧。
 
 ### 3. 惰性与进程：生成器、`DataLoader`、`num_proc`、每个 rank 一个进程
 
-[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)建立两个事实：生成器让数据不必全进内存（19 MB → 12 MB 峰值，与文件大小无关），GIL 让 CPU 密集的线程无用、进程池才有用（3.1×）且进程间不共享内存。[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)的 `DataLoader` 正是这两件事的产品：`for batch in loader` 惰性取数，`num_workers` 个子进程预取。[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)的 `datasets` 是同一套的工业版：`streaming=True` 所以没有 `len()`、`.map()` 不立即执行、`num_proc=8` 就是那个 `Pool`。
+[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)建立两个事实：生成器让数据不必全进内存（19 MB → 12 MB 峰值，与文件大小无关），GIL 让 CPU 密集的线程无用、进程池才有用（3.1×）且进程间不共享内存。[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)的 `DataLoader` 正是这两件事的产品：`for batch in loader` 惰性取数，`num_workers` 个子进程预取。[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)的 `datasets` 是同一套的工业版：`streaming=True` 所以没有 `len()`、`.map()` 不立即执行、`num_proc=8` 就是那个 `Pool`。
 
-[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)把"进程"推到多卡：`torchrun --nproc_per_node=8` 起 8 个进程，每张卡一个 rank，进程间只通过集合通信交换梯度，DDP 数学上等价于一个 8 倍的 batch；[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)的 `accelerate launch` 是它的统一入口。所以[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)"传给 `Pool.map` 的函数必须模块顶层可导入、全局变量在子进程里是拷贝"这类规则，在 `DataLoader` worker、`datasets.map` 与 DDP 的每个 rank 上都成立。
+[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)把"进程"推到多卡：`torchrun --nproc_per_node=8` 起 8 个进程，每张卡一个 rank，进程间只通过集合通信交换梯度，DDP 数学上等价于一个 8 倍的 batch；[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)的 `accelerate launch` 是它的统一入口。所以[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)"传给 `Pool.map` 的函数必须模块顶层可导入、全局变量在子进程里是拷贝"这类规则，在 `DataLoader` worker、`datasets.map` 与 DDP 的每个 rank 上都成立。
 
 ### 4. 从封装回到二十行：追溯的路径
 
-总纲把第三种能力叫追溯：从高层封装回到二十行，从报错回到四块，从慢回到 profiler 表。[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)给第一层地图：PyTorch 的每个 API 建在哪个 Python 协议上，traceback 从下往上读、跳过 `_call_impl`、找自己文件的最后一帧。[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)给第二层：二十行的每一行对应一个概念，`Trainer` 的 `compute_loss` 是[前向 + 算 loss 那两行](/pytorch-in-use-five-objects-and-a-training-loop.html#forward)、`training_step` 是[反向到清零那三行](/pytorch-in-use-five-objects-and-a-training-loop.html#backward)，行为不对时回到这张表想"它在哪一行做了不同的事"。[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)给第三层：六行 SFT 背后的六件事各落在二十行的哪一行（chat template 在 `__getitem__`、loss mask 在 `ignore_index=-100`、packing 在 `collate_fn`、LoRA 在 `requires_grad`），然后从 `compute_loss` 往下追源码——答案学会了却不会停这种问题只有读源码才能定位。
+总纲把第三种能力叫追溯：从高层封装回到二十行，从报错回到四块，从慢回到 profiler 表。[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)给第一层地图：PyTorch 的每个 API 建在哪个 Python 协议上，traceback 从下往上读、跳过 `_call_impl`、找自己文件的最后一帧。[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)给第二层：二十行的每一行对应一个概念，`Trainer` 的 `compute_loss` 是[前向 + 算 loss 那两行](/pytorch-in-use-five-objects-and-a-training-loop.html#forward)、`training_step` 是[反向到清零那三行](/pytorch-in-use-five-objects-and-a-training-loop.html#backward)，行为不对时回到这张表想"它在哪一行做了不同的事"。[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)给第三层：六行 SFT 背后的六件事各落在二十行的哪一行（chat template 在 `__getitem__`、loss mask 在 `ignore_index=-100`、packing 在 `collate_fn`、LoRA 在 `requires_grad`），然后从 `compute_loss` 往下追源码——答案学会了却不会停这种问题只有读源码才能定位。
 
-[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)与[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)给另外两条：OOM 按爆的时机归到四块之一；慢按 profiler 表归到 GEMM、attention、`copy_`、launch 开销或 GPU 空转。四条路径的共同点是都有一张"本层的表"——协议对照表、二十行、四块、profiler 前几行——问题先落到表上的某一格，再往下一层去。越过表能解释的范围（一个算子太慢、一个并行策略框架不支持、一个 OOM 调参绕不过）就是进 Infra 地图的信号。
+[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)与[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)给另外两条：OOM 按爆的时机归到四块之一；慢按 profiler 表归到 GEMM、attention、`copy_`、launch 开销或 GPU 空转。四条路径的共同点是都有一张"本层的表"——协议对照表、二十行、四块、profiler 前几行——问题先落到表上的某一格，再往下一层去。越过表能解释的范围（一个算子太慢、一个并行策略框架不支持、一个 OOM 调参绕不过）就是进 Infra 地图的信号。
 
 ### 5. 一个数字不算结论：置信区间、多 seed 与七项记录
 
@@ -225,10 +225,10 @@ Table: 贯穿六篇的概念及其关系
 | 形状错了会报错 | 广播太宽容：`(3,) + (3, 1)` 成 `(3, 3)`，沿错轴的 softmax 形状照样对 | 关键处 `assert` 形状，尤其 loss 前的 logits 与 labels | [《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html) |
 | 手写算子"看起来差不多"就对了 | 标准是误差在浮点精度量级 | float32 约 $$10^{-6}$$、float64 约 $$10^{-12}$$；30 行 attention 对到 $$2.65 \times 10^{-7}$$ | [《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html) |
 | 总分高 2 个点就是更好 | 80 道题的 ±10.9 分辨不出 5 个点；单 seed 与另一方法交叉 | 带 `ci95` 读表；多 seed 均值加阴影带，不重叠才算差别 | [《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html) |
-| 两次 `backward` 之间不 `zero_grad` 是 bug | Autograd 的语义是累加 | 有意为之就是梯度累积，用小 batch 模拟大 batch | [《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html) |
-| 评测时不加 `no_grad` 只是慢一点 | 每步的中间量被保存等待一个不会来的 `backward` | 显存持续增长直到 OOM，推理评测必加 | [《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html) |
-| `autocast` 把参数变成 bf16、显存减半 | 参数存储精度不变，主权重与两个矩仍是 fp32 | 减半的是矩阵乘的中间结果；训练状态仍是 16 字节 / 参数 | [《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) |
-| 加了 LoRA 还 OOM 是 LoRA 没生效 | LoRA 只减梯度与状态那 14 字节 / 参数；激活与参数量无关 | 看激活：开 gradient checkpointing、减 batch、缩短序列 | [《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) |
+| 两次 `backward` 之间不 `zero_grad` 是 bug | Autograd 的语义是累加 | 有意为之就是梯度累积，用小 batch 模拟大 batch | [《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html) |
+| 评测时不加 `no_grad` 只是慢一点 | 每步的中间量被保存等待一个不会来的 `backward` | 显存持续增长直到 OOM，推理评测必加 | [《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html) |
+| `autocast` 把参数变成 bf16、显存减半 | 参数存储精度不变，主权重与两个矩仍是 fp32 | 减半的是矩阵乘的中间结果；训练状态仍是 16 字节 / 参数 | [《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) |
+| 加了 LoRA 还 OOM 是 LoRA 没生效 | LoRA 只减梯度与状态那 14 字节 / 参数；激活与参数量无关 | 看激活：开 gradient checkpointing、减 batch、缩短序列 | [《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) |
 | loss 降下来 SFT 就成了 | 0.5B 上 20 步 5.3 → 1.7，答案对了却不会停 | 结束符要进 loss 且见够多次；看生成输出 | [《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html) |
 | decode 慢是 GPU 算不过来 | 强度 1 远低于 ridge 295，算力时间接近 0 | 时间全在搬 16 GB 权重；batch 大、量化、高带宽才有用 | [《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html) |
 
@@ -262,7 +262,7 @@ Table: 常见误区与正确说法
 
    </details>
 
-4. [《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)的手算例子 $$w = 3$$、$$x = 2$$、$$L = (wx - 1)^2$$，每次重新前向、连续 `backward()` 三次而不 `zero_grad`，`w.grad` 是多少？
+4. [《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)的手算例子 $$w = 3$$、$$x = 2$$、$$L = (wx - 1)^2$$，每次重新前向、连续 `backward()` 三次而不 `zero_grad`，`w.grad` 是多少？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -274,7 +274,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   $$\ln 151936 \approx 11.9$$；15.0 明显偏高，初始 logits 太大，检查输出层初始化（[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)：第一步 loss ≈ $$\ln V$$ 的 sanity check）。
+   $$\ln 151936 \approx 11.9$$；15.0 明显偏高，初始 logits 太大，检查输出层初始化（[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)：第一步 loss ≈ $$\ln V$$ 的 sanity check）。
 
    </details>
 
@@ -290,7 +290,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   [《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) $$B = 1$$、$$T = 4096$$ 约 16.5 GiB，与 $$B \times T$$ 成正比，×4 得约 66 GiB；开 checkpointing 只存每层输入（$$B = 1$$、$$T = 4096$$ 时 1.0 GiB），×4 约 4 GiB，代价多约 30% 计算。
+   [《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) $$B = 1$$、$$T = 4096$$ 约 16.5 GiB，与 $$B \times T$$ 成正比，×4 得约 66 GiB；开 checkpointing 只存每层输入（$$B = 1$$、$$T = 4096$$ 时 1.0 GiB），×4 约 4 GiB，代价多约 30% 计算。
 
    </details>
 
@@ -324,7 +324,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   [《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)：16.7 GB 只是参数与状态，激活与参数量无关、与 $$B \times T$$ 成正比——$$B = 1$$、$$T = 4096$$ 约 16.5 GiB，$$B = 4$$、$$T = 8192$$ 是 8 倍约 132 GiB；"加了 LoRA 还 OOM 不是参数的问题，看激活"。改法：`model.gradient_checkpointing_enable()`（[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)，多约 30% 计算）、减 batch 用梯度累积补（[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)：累加语义）、或缩短序列 / 开 `packing`（[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)）。
+   [《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)：16.7 GB 只是参数与状态，激活与参数量无关、与 $$B \times T$$ 成正比——$$B = 1$$、$$T = 4096$$ 约 16.5 GiB，$$B = 4$$、$$T = 8192$$ 是 8 倍约 132 GiB；"加了 LoRA 还 OOM 不是参数的问题，看激活"。改法：`model.gradient_checkpointing_enable()`（[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)，多约 30% 计算）、减 batch 用梯度累积补（[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)：累加语义）、或缩短序列 / 开 `packing`（[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)）。
 
    </details>
 
@@ -340,7 +340,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   [《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)：0.5B 实测就是这样——答案学会了但没在 `<|im_end|>` 停，因为结束符进 loss 的次数太少；推理时也要用与训练相同的 chat template。[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)：loss 在哪一行决定——`cross_entropy(..., ignore_index=-100)`，label 为 −100 的位置不算 loss，所以要确认结束符没有被 mask 成 −100。去读 `trl/trainer/sft_trainer.py` 的数据处理 / collator，搜 `completion_only_loss` 或 `-100`（[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)的入口）。
+   [《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)：0.5B 实测就是这样——答案学会了但没在 `<|im_end|>` 停，因为结束符进 loss 的次数太少；推理时也要用与训练相同的 chat template。[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)：loss 在哪一行决定——`cross_entropy(..., ignore_index=-100)`，label 为 −100 的位置不算 loss，所以要确认结束符没有被 mask 成 −100。去读 `trl/trainer/sft_trainer.py` 的数据处理 / collator，搜 `completion_only_loss` 或 `-100`（[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)的入口）。
 
    </details>
 
@@ -348,7 +348,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   [《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)：494M 参数、合并后推理零开销；[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)：推理只有一份 bf16 权重，$$494\text{M} \times 2 \approx 0.99$$ GB；[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)：decode 是 memory-bound，$$0.99\ \text{GB} / 3.35\ \text{TB/s} \approx 0.3$$ ms。合并前 LoRA 分支多读 $$A, B$$（8.80M × 2 字节，可忽略）并多几个小算子（[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)的 launch 开销），合并后才是"零开销"。
+   [《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)：494M 参数、合并后推理零开销；[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)：推理只有一份 bf16 权重，$$494\text{M} \times 2 \approx 0.99$$ GB；[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)：decode 是 memory-bound，$$0.99\ \text{GB} / 3.35\ \text{TB/s} \approx 0.3$$ ms。合并前 LoRA 分支多读 $$A, B$$（8.80M × 2 字节，可忽略）并多几个小算子（[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)的 launch 开销），合并后才是"零开销"。
 
    </details>
 
@@ -356,7 +356,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   [《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)：DDP 每卡一份完整模型与状态，16.7 GB + 激活，8 卡 all-reduce 梯度，数学上等价于 8 倍 batch；[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)：GIL 让线程不能并行执行 Python 字节码，所以每个 rank 是独立进程、进程间不共享内存，只通过集合通信交换梯度（[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)）；[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)：`accelerate` 统一 DDP / FSDP 的启动，就是 `torchrun --nproc_per_node=8`。
+   [《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)：DDP 每卡一份完整模型与状态，16.7 GB + 激活，8 卡 all-reduce 梯度，数学上等价于 8 倍 batch；[《Python 使用层》](/python-in-use-for-algorithm-engineers.html)：GIL 让线程不能并行执行 Python 字节码，所以每个 rank 是独立进程、进程间不共享内存，只通过集合通信交换梯度（[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)）；[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)：`accelerate` 统一 DDP / FSDP 的启动，就是 `torchrun --nproc_per_node=8`。
 
    </details>
 

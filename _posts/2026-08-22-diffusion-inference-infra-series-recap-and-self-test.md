@@ -661,7 +661,7 @@ Table: 掌握程度的判据
 
 本系列讲的是引擎层里的推理：模型已经训练好，怎样让它看图、画图、做视频时又快又省。下面这些紧挨着它，没有展开：
 
-- **扩散模型的数学、结构和配方**：本系列只用到「一步是一次前向、CFG 是两次、步数可以蒸馏」。来由在[《扩散模型（上）：DDPM》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)、[《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html)和[《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)；
+- **扩散模型的数学、结构和配方**：本系列只用到「一步是一次前向、CFG 是两次、步数可以蒸馏」。来由在[《扩散模型（上）——DDPM》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)、[《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html)和[《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)；
 - **LLM 推理系统**：调度、KV cache、PD 分离，在[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)。理解类负载、自回归视频和全模态服务都建立在它上面；
 - **一次前向的算量怎样推导**：在[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)和[《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)；
 - **kernel 怎样写**：FlashAttention、融合、低精度的内部，在[《GPU Kernel 工程》](/gpu-kernel-engineering.html)；

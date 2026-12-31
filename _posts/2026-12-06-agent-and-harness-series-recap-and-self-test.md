@@ -397,10 +397,10 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
    1. [《最小 agent 循环的解剖》](/anatomy-of-the-agent-loop.html)：防非确定性的死循环（卫士），用《模型作为组件》的工具协议；
-   2. [《工具调用与 MCP》](/tool-calling-mcp-tool-search-and-programmatic-tool-calling.html)：防指令遵循（用错工具）与上下文（定义占预算），用《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)、《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)缓存；
-   3. [《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)：防"任务丢了"与供应商锁定，用《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)推理状态（重放不重跑）；
+   2. [《工具调用与 MCP》](/tool-calling-mcp-tool-search-and-programmatic-tool-calling.html)：防指令遵循（用错工具）与上下文（定义占预算），用《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)、《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)缓存；
+   3. [《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)：防"任务丢了"与供应商锁定，用《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)推理状态（重放不重跑）；
    4. [《长任务的上下文管理与子 agent》](/long-horizon-context-management-and-subagents.html)：防上下文标称 ≠ 有效与预算耗尽，是《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)的实现，子 agent 用《Prompt 与上下文工程》的[《上下文的解剖》](/anatomy-of-the-context-window.html)隔离；
-   5. [《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)：防越界，是《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html) PocketOS 的答案，工具返回不可信来自《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)；
+   5. [《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)：防越界，是《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html) PocketOS 的答案，工具返回不可信来自《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)；
    6. [《源码级对照》](/coding-agent-harness-comparison-codex-deepseek-harness-claude-code.html)：综合；
    7. [《多 agent》](/multi-agent-orchestration-handoff-and-a2a.html)：防预算耗尽（15 倍），缓存不共享来自《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)；
    8. [《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)：防不可逆错误（人）与知识截止（记忆是《检索与知识接入》的检索，本体是《检索与知识接入》的[《结构化知识》](/structured-knowledge-sql-ontology-and-graphrag.html)）；

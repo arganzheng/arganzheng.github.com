@@ -167,7 +167,7 @@ Table: 显存的四块：大小由什么决定
 
 - **kernel** 是 GPU 上执行的一个函数——一次矩阵乘、一次 softmax、一次逐元素加。PyTorch 的每个算子对应一个或几个 kernel。
 - **kernel launch 有固定开销**（几微秒）。一个大矩阵乘几毫秒，launch 开销可忽略；一个 $$[32, 128]$$ 的逐元素加几微秒，launch 开销与计算本身相当。所以**小算子多了 GPU 会空转**——这是 `torch.compile` 做算子融合、CUDA Graph 把一串 launch 录下来一次重放（它不融合算子，只省 launch 开销）的动机，也是小模型、小 batch 时 GPU 利用率低的原因。
-- **stream** 是 kernel 的执行队列。CPU 把 kernel 扔进队列就继续往下走（异步），GPU 在后面慢慢执行。所以 **`time.time()` 测出来的不是 GPU 时间**——要 `torch.cuda.synchronize()` 等 GPU 做完再计时，或者用 profiler。`loss.item()` 会隐式同步（[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)），这也是它拖慢训练的原因。
+- **stream** 是 kernel 的执行队列。CPU 把 kernel 扔进队列就继续往下走（异步），GPU 在后面慢慢执行。所以 **`time.time()` 测出来的不是 GPU 时间**——要 `torch.cuda.synchronize()` 等 GPU 做完再计时，或者用 profiler。`loss.item()` 会隐式同步（[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)），这也是它拖慢训练的原因。
 
 ### 2. 读一张 profiler 表
 
@@ -177,7 +177,7 @@ with torch.profiler.profile(activities=[ProfilerActivity.CPU, ProfilerActivity.C
 print(prof.key_averages().table(sort_by="cuda_time_total", row_limit=10))
 ```
 
-输出每个算子的时间、调用次数、显存变化。在 CPU 上对[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)的小 Transformer 跑一步（没有 GPU 就看 CPU 时间，读法相同）：
+输出每个算子的时间、调用次数、显存变化。在 CPU 上对[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)的小 Transformer 跑一步（没有 GPU 就看 CPU 时间，读法相同）：
 
 ```text title='小 Transformer 一步的 profiler 表：aten::mm 占 25%'
 模型 0.84 M 参数, batch 32 × seq 128; 一步 44 ms（CPU）

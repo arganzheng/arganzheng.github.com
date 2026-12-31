@@ -1,8 +1,8 @@
 ---
 layout: post
 series: algorithm-tooling
-title: "算法工程师的工具箱（03）：PyTorch 使用层（上）——五个对象与二十行训练循环"
-subtitle: "PyTorch in Use, Part 1: Five Objects and a Twenty-Line Training Loop"
+title: "算法工程师的工具箱（03）：PyTorch 使用层——五个对象与二十行训练循环"
+subtitle: "PyTorch in Use: Five Objects and a Twenty-Line Training Loop"
 tags: [AI, LLM, PyTorch, Python]
 catalog: true
 updated: 2026-12-02
@@ -117,7 +117,7 @@ x.requires_grad   # 要不要对它求导：参数 True，数据 False
 ```
 
 1. **`device`**：数据在 CPU 内存还是 GPU 显存。两个 Tensor 运算必须在同一个 device 上，`RuntimeError: Expected all tensors to be on the same device` 是最常见的报错之一；`x.to("cuda")`、`model.to("cuda")` 搬过去。
-2. **`dtype`**：ndarray 也有，但 NumPy 没有 `bfloat16` / `float16` 这些为训练设计的低精度类型，也没有 `int8` 量化推理的整套算子。训练用 `float32` 或 `bfloat16`，推理还可能 `int8`；`x.float()`、`x.to(torch.bfloat16)` 转换。[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)讲 dtype 与显存、混合精度的关系。
+2. **`dtype`**：ndarray 也有，但 NumPy 没有 `bfloat16` / `float16` 这些为训练设计的低精度类型，也没有 `int8` 量化推理的整套算子。训练用 `float32` 或 `bfloat16`，推理还可能 `int8`；`x.float()`、`x.to(torch.bfloat16)` 转换。[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)讲 dtype 与显存、混合精度的关系。
 3. **`requires_grad`**：Autograd 只跟踪它为 True 的 Tensor 及其下游。模型参数默认 True，输入数据默认 False。
 
 ### 2. 原地操作
@@ -467,7 +467,7 @@ print(f"验证 loss {val_loss:.3f}  (PPL {math.exp(val_loss):.1f})")
 - [`LambdaLR(opt, ...)`](#sched)：调度器拿到优化器，每步按 warmup + cosine 改它的学习率（第五章第 2 节）。
 - [`get_batch(train, cfg, gen)`](#batch)：取一个 batch，`x` 是 `[32, 128]` 的字符 id，`y` 是每个位置的下一个字符。真实项目里这一行是 `for step, batch in enumerate(loader)`（第五章第 1 节）。
 - [`.to(DEV, non_blocking=True)`](#to-dev)：数据搬到 GPU，`non_blocking=True` 让 CPU 不等拷贝做完就继续往下提交（第二章）。
-- [`torch.autocast(..., bfloat16)`](#autocast)：这段里的矩阵乘在 bf16 上跑、reduction 留 fp32——混合精度，[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)讲；数值格式在 《[现代 LLM 结构（10）：浮点格式、数值稳定性与混合精度](/floating-point-formats-and-mixed-precision.html)》。`enabled=DEV == "cuda"` 是因为 CPU 没有 bf16 硬件路径，开了慢 30 倍（第 6 节）。
+- [`torch.autocast(..., bfloat16)`](#autocast)：这段里的矩阵乘在 bf16 上跑、reduction 留 fp32——混合精度，[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)讲；数值格式在 《[现代 LLM 结构（10）：浮点格式、数值稳定性与混合精度](/floating-point-formats-and-mixed-precision.html)》。`enabled=DEV == "cuda"` 是因为 CPU 没有 bf16 硬件路径，开了慢 30 倍（第 6 节）。
 - [`model(x)`](#forward)：前向，走 `__call__` → `forward`（第四章），得到 `[B, T, V]` 的 logits。
 - [`cross_entropy(logits.view(-1, V).float(), y.view(-1))`](#loss)：三个细节。`view(-1, V)` 把 `[B, T, V]` 展平成 `[B·T, V]`，因为 `cross_entropy` 要二维输入（[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)的 reshape）；`.float()` 让 softmax + log 在 fp32 上算，避免 bf16 下溢出和精度损失（《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》：softmax 的数值）；SFT 时还要加 `ignore_index=-100`——labels 里**你自己标成** −100 的位置不算 loss，这就是 **SFT 的 loss mask**（《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》「四、三步推出 loss」）。注意 `ignore_index` 只是"跳过值为 −100 的位置"，它不知道哪些是 prompt、哪些是 padding：把 prompt 与 padding 写成 −100 是数据处理（collator / 模板）那一步的事，这一行只负责跳过。还有 labels 与 logits 的**错位**：位置 $$t$$ 的 logits 预测的是 $$x_{t+1}$$，所以要么 labels 整体左移一位（HF 的 `labels=input_ids` 是模型内部帮你 shift），要么自己 `logits[:, :-1]` 对 `labels[:, 1:]`——上面的玩具循环里 `x`、`y` 已经是错开一位取的。`cross_entropy` 算的就是 《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》的每 token 负对数似然：内部做 log-softmax，取真实 label 那一位取负，对所有非 −100 的位置平均。
 - [`loss.backward()`](#backward)：反向传播，梯度累加到每个参数的 `.grad`（第三章第二件事；《[算法工程师的数学（07）：导数、梯度与链式法则——softmax 的梯度与策略梯度](/derivatives-gradients-chain-rule-and-policy-gradient.html)》链式法则）。
@@ -513,7 +513,7 @@ step  999  loss 2.022  lr 3.00e-05  grad_norm 0.31   53.6s
 
 ### 6. 一个 CPU 上的陷阱
 
-[`autocast` 那一行](#autocast)的 `enabled=DEV == "cuda"` 不是可有可无的：在 CPU 上开着 bf16 autocast 训，一步 1.4 秒；关掉是 0.05 秒——**慢 30 倍**。原因是 CPU 没有 bf16 的硬件路径，PyTorch 用软件模拟。混合精度的收益完全来自硬件（GPU 的 Tensor Core），没有硬件时它只是开销。[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)讲它在 GPU 上为什么快、省多少显存。
+[`autocast` 那一行](#autocast)的 `enabled=DEV == "cuda"` 不是可有可无的：在 CPU 上开着 bf16 autocast 训，一步 1.4 秒；关掉是 0.05 秒——**慢 30 倍**。原因是 CPU 没有 bf16 的硬件路径，PyTorch 用软件模拟。混合精度的收益完全来自硬件（GPU 的 Tensor Core），没有硬件时它只是开销。[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)讲它在 GPU 上为什么快、省多少显存。
 
 ### 7. 与 `Trainer` 的关系
 
@@ -572,6 +572,6 @@ step  999  loss 2.022  lr 3.00e-05  grad_norm 0.31   53.6s
 
    </details>
 
-《PyTorch 使用层（下）》讲这个训练循环要多少资源：混合精度在 GPU 上为什么快、显存的账（每参数 16 字节）、激活与 checkpointing、以及多卡怎么启用。
+《训练的显存账》讲这个训练循环要多少资源：混合精度在 GPU 上为什么快、显存的账（每参数 16 字节）、激活与 checkpointing、以及多卡怎么启用。
 
 [^q0]: **能**。五个对象各站一个位置：`Dataset` / `DataLoader` 取数组 batch，`nn.Module` 前向算 logits，`cross_entropy` 算 loss，Autograd 反向把梯度累加到 `.grad`，`Optimizer.step()` 更新参数（[第一章](#一总览)的环，[第二](#二tensor)至[五章](#五datasetdataloader-与-optimizer)逐个展开）。二十行里每一行都对应一个概念：`autocast` 是混合精度、`.float()` 是 softmax 的数值、`ignore_index=-100` 是 SFT 的 loss mask、`clip_grad_norm_` 是梯度裁剪、`zero_grad(set_to_none=True)` 是 Autograd 的累加语义、`.item()` 每 100 步一次是避免同步。84 万参数的字符级 Transformer 在 CPU 上一分钟从 PPL 128 到 9.6，第一步 loss 5.07 $$\approx \ln 128$$ 是 《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》那个检查（[第六章](#六二十行训练循环训一个小-transformer)）。

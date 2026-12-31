@@ -1,13 +1,13 @@
 ---
 layout: post
 series: model-as-component
-title: "模型作为组件（03）：API 契约（二）——推理模型：thinking、effort 与跨轮的推理状态"
-subtitle: "The LLM API Contract, Part 2: Reasoning Models — Thinking, Effort and Cross-turn State"
+title: "模型作为组件（03）：推理模型的 API——thinking、effort 与跨轮的推理状态"
+subtitle: "The API of Reasoning Models: Thinking, Effort and Cross-turn State"
 tags: [AI, LLM, AI-Application, API, Reasoning]
 catalog: true
 ---
 
-到 2026 年，四家的主力模型都是推理模型：GPT-6 Astra 与 GPT-5.6 有 `reasoning.effort`，Claude 5 系列默认开启 adaptive thinking，Gemini 3.x 有 `thinking_level`，DeepSeek V4.1 Flash 默认 thinking mode。"推理模型"不再是一个选项，是默认。这给[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)里的那套契约加了一个维度：模型在给出可见输出之前会先生成一段**不可见或半可见的思考**，这段思考**要花钱**（按输出价计费）、**要花时间**（发生在首 token 之前）、**是状态**（下一轮要原样送回，否则模型"忘了自己刚才怎么想的"），并且它的多少由一个叫 effort 的参数控制。
+到 2026 年，四家的主力模型都是推理模型：GPT-6 Astra 与 GPT-5.6 有 `reasoning.effort`，Claude 5 系列默认开启 adaptive thinking，Gemini 3.x 有 `thinking_level`，DeepSeek V4.1 Flash 默认 thinking mode。"推理模型"不再是一个选项，是默认。这给[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)里的那套契约加了一个维度：模型在给出可见输出之前会先生成一段**不可见或半可见的思考**，这段思考**要花钱**（按输出价计费）、**要花时间**（发生在首 token 之前）、**是状态**（下一轮要原样送回，否则模型"忘了自己刚才怎么想的"），并且它的多少由一个叫 effort 的参数控制。
 
 这一维度带来四个后果，每个都能让一个从非推理模型迁过来的应用出问题：
 
@@ -168,7 +168,7 @@ flowchart TB
 
 ### 3. 用量字段
 
-要把思考 token 单独记下来。OpenAI 在 `usage.output_tokens_details.reasoning_tokens`；Anthropic 把它算进 `output_tokens`（思考块的 token 数可以从返回的块估算）；Gemini 在 `usage_metadata.thoughts_token_count`；DeepSeek 在 `completion_tokens_details.reasoning_tokens`。[《API 契约（一）》的「一个中间层的最小设计」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#八一个中间层的最小设计)里的"归一化用量"要把这第五类 token 加进去——否则你只看到"输出 token 涨了"，不知道是模型话多了还是想多了。仪表盘上把"思考 / 回答"分开画。
+要把思考 token 单独记下来。OpenAI 在 `usage.output_tokens_details.reasoning_tokens`；Anthropic 把它算进 `output_tokens`（思考块的 token 数可以从返回的块估算）；Gemini 在 `usage_metadata.thoughts_token_count`；DeepSeek 在 `completion_tokens_details.reasoning_tokens`。[《API 契约》的「一个中间层的最小设计」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#八一个中间层的最小设计)里的"归一化用量"要把这第五类 token 加进去——否则你只看到"输出 token 涨了"，不知道是模型话多了还是想多了。仪表盘上把"思考 / 回答"分开画。
 
 ## 三、effort：一个旋钮，三条曲线
 
@@ -274,7 +274,7 @@ flowchart TB
 
 ### 4. 服务端状态与 ZDR 的两难
 
-OpenAI 的 `previous_response_id` 让推理状态的搬运完全透明，但依赖服务端存储（[《API 契约（一）》的「状态：谁保存对话」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#六状态谁保存对话)：默认 30 天）。合规要求 Zero Data Retention 的组织不能用它，要改成无状态模式：每次请求带完整历史，并用 `include` 要回加密的 reasoning item 随请求往返。请求体变大，但推理状态不丢；不要为了省事关掉推理状态的往返。**两种模式的成本相同**（输入 token 都是全量计费），差别在谁传、谁存。
+OpenAI 的 `previous_response_id` 让推理状态的搬运完全透明，但依赖服务端存储（[《API 契约》的「状态：谁保存对话」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#六状态谁保存对话)：默认 30 天）。合规要求 Zero Data Retention 的组织不能用它，要改成无状态模式：每次请求带完整历史，并用 `include` 要回加密的 reasoning item 随请求往返。请求体变大，但推理状态不丢；不要为了省事关掉推理状态的往返。**两种模式的成本相同**（输入 token 都是全量计费），差别在谁传、谁存。
 
 ## 五、对缓存与多轮成本的影响
 

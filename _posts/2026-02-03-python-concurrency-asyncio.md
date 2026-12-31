@@ -9,6 +9,8 @@ catalog: true
 updated: 2026-12-29
 ---
 
+[《并发、异步与任务协作（上）——线程与进程》](/python-concurrency-threads-and-processes.html)解决了网关的第一个故障：预处理是纯 Python 计算，多开线程没有用，要交给进程池；等待则交给线程。但一个线程同一时间只能等一件事，每个在等的请求都要占一个线程。本篇是三篇里的第二步，讲怎么用一个线程等很多件事。
+
 推理网关要同时照看几千个请求，每个请求的大部分时间都在等下游返回。用线程就要开几千个，光线程自己的内存和调度就吃不消。改成 `asyncio` 之后，一个线程就够了。可是某个协程里有人调了一次同步的 `requests.get`，等了 3 秒，这 3 秒里**所有请求都停住了**，连健康检查都没有响应。
 
 > **一个线程怎么同时照看几千个请求：协程怎么暂停，又由谁来恢复？[^q0] 为什么一个同步调用会卡住所有请求？[^q1] 一组任务里有一个失败或超时，其他的怎么办？[^q2]**
@@ -17,7 +19,7 @@ updated: 2026-12-29
 
 asyncio 的几个概念一环扣一环：协程能暂停，Task 让循环去跑它，Future 记着它在等什么，事件循环负责把等到结果的 Task 叫醒。本文按这个顺序讲，每一步只多一个新概念。弄清循环怎么转之后，再讲阻塞代码该放到哪里、一组任务怎么管、任务之间怎么传东西。
 
-线程、进程和 GIL 见[《并发、异步与任务协作（上）——线程与进程》](/python-concurrency-threads-and-processes.html)。本文会用到其中三点：线程等待时会放掉 GIL；线程池用固定数量的线程跑任务；有界队列满了会让生产者停下来等。
+本文会用到上篇的三点：线程等待时会放掉 GIL；线程池用固定数量的线程跑任务；有界队列满了会让生产者停下来等。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -707,6 +709,8 @@ async def limited_fetch(client: httpx.AsyncClient, url: str) -> str:
 3. 相关的几个任务用 `TaskGroup`，每个网络调用都设超时。
 4. 捕获 `CancelledError` 清理后一定要重新抛出。
 5. 队列写 `maxsize`，大批请求用 `Semaphore` 或固定数量的消费者。
+
+**留给下一篇的问题**：线程、进程和 asyncio 都有了，但网关还没有修好。哪一段用哪种、中间怎么连、请求多到处理不完时怎么办，见[《并发、异步与任务协作（下）——把三种模型组合成推理服务》](/python-concurrency-combining-models-into-an-inference-service.html)。
 
 配套代码：`contextvars`、取消与超时的验证脚本在 [ai-learning-labs/python-for-ai-infra/03-concurrency](https://github.com/arganzheng/ai-learning-labs/tree/main/python-for-ai-infra/03-concurrency)。
 

@@ -275,7 +275,7 @@ flowchart LR
 
 ### 3. 检测与应对
 
-- **格式遵循率**作为一个独立指标：输出能被下游解析的比例。结构化输出（见[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）把这一项从概率变成了语法保证，但只覆盖格式，不覆盖内容上的指令。
+- **格式遵循率**作为一个独立指标：输出能被下游解析的比例。结构化输出（见[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）把这一项从概率变成了语法保证，但只覆盖格式，不覆盖内容上的指令。
 - **指令遵循评测集**：把你 system prompt 里的每条规则变成一个测试用例（"当用户问 X 时应该拒绝"），跑评测集看遵循率。模型升级前先跑这一组。
 - **负面指令低效**：让模型"不要做 X"通常比"做 Y"效果差；《Prompt 与上下文工程》讲替代写法。
 - 应对在《Prompt 与上下文工程》与《评测、可观测与可追溯》的回归评测。
@@ -370,7 +370,7 @@ for length in (2_000, 20_000, 100_000):                           # 上下文长
 
 ### 2. 后果
 
-- **代码生成里的弃用 API**：模型学到的是训练截止时的库用法。[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)会讲 OpenAI 的 Assistants API 在 2026 年 8 月关闭、Gemini 的 Interactions API 在 6 月改了 schema——一个知识截止在此之前的模型会自信地生成已失效的调用方式。Google 为此专门提供了 Interactions API 迁移的 coding agent skill 与 Docs MCP，就是在用工具补知识截止。
+- **代码生成里的弃用 API**：模型学到的是训练截止时的库用法。[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)会讲 OpenAI 的 Assistants API 在 2026 年 8 月关闭、Gemini 的 Interactions API 在 6 月改了 schema——一个知识截止在此之前的模型会自信地生成已失效的调用方式。Google 为此专门提供了 Interactions API 迁移的 coding agent skill 与 Docs MCP，就是在用工具补知识截止。
 - **价格、政策、人事**：任何会变的事实都不该来自权重。这是《检索与知识接入》的[《进上下文还是进权重》](/knowledge-in-context-or-in-weights.html)给出的判据之一。
 
 ### 3. 检测与应对

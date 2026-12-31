@@ -82,7 +82,7 @@ flowchart TB
 | 引用可点开 | 检索的块 id 与来源文档、引用正确率 | 《检索与知识接入》、《评测、可观测与可追溯》 |
 | 不确定用行为表达 | 拒答出口、自一致性、judge | 《Prompt 与上下文工程》的[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)、《评测、可观测与可追溯》的[《运行时可靠性与物理世界的仿真》](/runtime-reliability-and-simulation-for-the-physical-world.html) |
 | 拒答说缺什么 | 结构化输出的出口字段与原因 | 《Prompt 与上下文工程》的[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html) |
-| 首字前的骨架、token 流、步骤流、进度 | 流式事件、运行时的事件流 | 《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)、《工具、Agent 与 harness》的[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)、《生产化与运营》的[《延迟工程》](/latency-engineering-from-ttft-to-multi-step-agents.html) |
+| 首字前的骨架、token 流、步骤流、进度 | 流式事件、运行时的事件流 | 《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)、《工具、Agent 与 harness》的[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)、《生产化与运营》的[《延迟工程》](/latency-engineering-from-ttft-to-multi-step-agents.html) |
 | agent 步骤可视化 | 会话日志、决策点日志 | 《工具、Agent 与 harness》的[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)、《评测、可观测与可追溯》的[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html) |
 | 审批带理由与影响 | `execpolicy` 的 `justification`、权限判定 | 《工具、Agent 与 harness》的[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html) |
 | diff 式审阅 | 变更的前后状态、提案先于生效 | 《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html) |
@@ -247,7 +247,7 @@ flowchart LR
 | **按钮化动作** | 一次点击触发预定义的任务（"总结"、"翻译"、"修复这个错误"、"生成测试"） | 任务明确、参数少、用户不该写 prompt | 编辑器右键菜单、邮件的"起草回复" |
 | **环境感知** | AI 在用户的工作流里而不是另一个窗口：IDE、邮件客户端、表格、CRM、IM 内 | 几乎所有生产力场景 | Copilot 在 IDE、AI 在 Slack / 飞书里（OpenHarness 的 ohmo——《工具、Agent 与 harness》的[《源码级对照》](/coding-agent-harness-comparison-codex-deepseek-harness-claude-code.html)） |
 | **生成式 UI** | 模型输出结构化数据，前端渲染成表格 / 图表 / 表单 / 卡片而不是一段文字 | 输出有结构（对比、列表、数据、可选项） | 购物比较卡片、数据分析的图表、表单预填；MCP Apps 是协议层版本（《工具、Agent 与 harness》的[《工具调用与 MCP》](/tool-calling-mcp-tool-search-and-programmatic-tool-calling.html)） |
-| **语音与实时** | 语音输入输出、低延迟的来回（Realtime API，《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)） | 免手、移动、客服电话、陪练 | 语音助手、电话客服 |
+| **语音与实时** | 语音输入输出、低延迟的来回（Realtime API，《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)） | 免手、移动、客服电话、陪练 | 语音助手、电话客服 |
 | **后台交付** | 提任务、走开、收到 PR / 草稿 / 报告 / 通知 | 多步、有落点、可等（[《形态》](/product-forms-copilot-agent-automation-and-the-rise-of-background-agents.html)） | 后台 coding agent、定时报告 |
 | **环境自动** | 无界面：事件触发、AI 处理、结果进系统（分类、路由、抽取） | 边界内、可验证、高量（[《形态》](/product-forms-copilot-agent-automation-and-the-rise-of-background-agents.html)的自动化） | 工单分类、表单抽取 |
 
