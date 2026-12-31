@@ -221,7 +221,7 @@ Table: 一次编译的产物、存放位置与寿命
 
 > **`a * b + c` 这一行代码在 LLVM 里是两条标量指令；同样这一行在 Triton 里是两个块级 op，操作 `tensor<128x64xf32>`。两者的「优化」分别指什么？为什么后者的优化空间不能在前者上做出来？**
 
-### 2. LLVM：所有 ML 编译器共同的后端
+### 2. LLVM：多数 ML 编译器共同的后端
 
 [《LLVM》](/llvm-the-shared-backend-and-nvptx.html)讲 LLVM，因为 Triton 和 XLA:GPU 出 PTX 都经过它，TVM 与许多 CPU 路径也用它。不理解这一层，就分不清 Triton 的 LLVM IR dump 里哪些是 Triton 决定的、哪些是 LLVM 决定的。
 
@@ -541,7 +541,7 @@ MLIR 的源码用 LLVM 23.1.1；Homebrew 的 `llvm` 包同时装好了 `mlir-opt
 ## 章节目录
 
 1. [编译器的骨架——IR、SSA 与 pass](/compiler-skeleton-ir-ssa-and-passes.html)
-2. [LLVM——所有 ML 编译器共同的后端](/llvm-the-shared-backend-and-nvptx.html)
+2. [LLVM——多数 ML 编译器共同的后端](/llvm-the-shared-backend-and-nvptx.html)
 3. [MLIR（上）——一份 IR 由什么组成](/mlir-ir-structure-dialects-and-ods.html)
 4. [MLIR（下）——怎样改一份 IR](/mlir-passes-pattern-rewriting-and-dialect-conversion.html)
 5. [Triton 编译器（一）——从 Python AST 到 TTIR](/triton-compiler-frontend-python-ast-to-ttir.html)

@@ -1,8 +1,8 @@
 ---
 layout: post
 series: ml-compilers
-title: "ML 编译器内部（02）：LLVM——所有 ML 编译器共同的后端"
-subtitle: "LLVM: the Backend Every ML Compiler Shares, and Its NVPTX Path"
+title: "ML 编译器内部（02）：LLVM——多数 ML 编译器共同的后端"
+subtitle: "LLVM: the Backend Most ML Compilers Share, and Its NVPTX Path"
 tags: [Compiler, LLVM, CUDA, GPU, AI-Infra]
 catalog: true
 updated: 2026-12-31
