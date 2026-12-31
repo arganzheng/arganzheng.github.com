@@ -1,0 +1,89 @@
+# 改前 / 改后 for /versions/<slug>/<date>/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "《软件流水》主线图"
+    old: c01-old.webp
+    new: c01a-new.webp
+    what: "一篇拆成两篇。这一篇只讲「循环怎样变成流水」：为什么提前发 load → 排调度表 → 照表改写循环 → 对着 IR 读 → 哪些循环流水不了"
+    why: "两个问题各自独立：循环变换用 `cp.async` 就能讲完；TMA、mbarrier、warp specialization 是硬件接手之后的另一件事"
+  - title: "《异步硬件路径》主线图"
+    old: c01-old.webp
+    new: c01b-new.webp
+    what: "按「交给硬件的先后」组织：MMA、搬运、累加器依次离开线程，然后给 warp 分工，最后是 Gluon。开头用三条结论承接《软件流水》"
+    why: "原来按 Ampere、Hopper、Blackwell 排，看不出每一代为什么要加那样硬件"
+  - title: "《软件流水》第二章：先讲提前发 load 的好处和代价"
+    old: c02-old.webp
+    new: c02-new.webp
+    what: "新增提前 0、1、2、3 个迭代的时间表：24、18、12、12 格；给出不等式，再引出缓冲、stage、prologue、epilogue。四个 pass 的图保留在本章第 4 节"
+    why: "原来直接进 modulo scheduling 的定义，没说提前几个才够，也没说为什么不是越多越好"
+  - title: "《软件流水》第三、四章：一张调度表贯穿"
+    what: "先给排好的表（latency、距离、stage、cluster），再一列一列说明怎么算；逐步演示改成与正文相同的 4 次迭代、2 个缓冲；补缓冲下标轮转、循环末尾用 mask 代替 epilogue"
+    why: "原来四个 pass 各讲各的，读者对不上哪个数是哪一步得到的"
+  - title: "《软件流水》第五章：对着 IR 读"
+    old: c03-old.webp
+    new: c03-new.webp
+    what: "时间线放到最前，IR 拆成 prologue、循环体、收尾三段，每段后面代入 k = 0。改正：循环体里有 3 条 `async_wait`，原来的摘录漏了一条"
+    why: "35 行 IR 配 12 个圈码一次看完，对照困难"
+  - title: "《软件流水》第五章第 6 节：num_stages 从 1 到 4"
+    what: "新增编译结果对照：缓冲 0、1、2、3 个，prologue 里 load 0、1、2、3 次，wait 的 `num` 为无、0、2、4；附一段 Python 可以自己核对"
+    why: "只有 `num_stages = 3` 一个点，看不出规律"
+  - title: "《软件流水》第六章：哪些循环流水不了（新增）"
+    what: "列出对循环、对 load 的要求，间接寻址用编译结果说明：外层 load 提前 1 个迭代，内层再提前 1 个"
+    why: "实际写 kernel 时，加了 `num_stages` 却没有生效是常见情况"
+  - title: "《软件流水》自测第 1 题（改正事实）"
+    what: "索引每个只有 2 字节时，内层 load 不参与流水，外层 load 的 latency 是 3、缓冲 3 个；原答案写反了"
+    why: "`canBeConvertedToAsyncLoad` 要求每线程连续访存至少 4 字节"
+  - title: "《异步硬件路径》第二章第 4 节：wgmma 为什么多一个缓冲"
+    old: c04-old.webp
+    new: c04-new.webp
+    what: "把 2 个缓冲和 3 个缓冲逐步并排画出来，看到 2 个时在哪一步冲突；配上 `LowerLoops` 里的 +1"
+    why: "原来只有一段文字"
+  - title: "《异步硬件路径》第三章第 3 节：一个 mbarrier 的两轮（改正事实）"
+    old: c05-old.webp
+    new: c05-new.webp
+    what: "先讲 mbarrier 里装什么，再逐步走两轮。改正两处：那一次「到达」来自执行 `barrier_expect` 的线程，TMA 引擎只报字节数；等待的条件是「phase P 已经完成」，不是「phase 位等于 P」"
+    why: "依据是 `BarrierOpToLLVM.cpp` 生成的 `mbarrier.arrive.expect_tx`，以及 `TritonNvidiaGPUOps.td` 对 `wait_barrier` 的说明"
+  - title: "《异步硬件路径》第三章：TMA 与 tensor descriptor"
+    what: "新增 512 条 `cp.async` 与 1 条 TMA 的对比图；说明 B 的行宽超过 swizzle 宽度，会拆成 2 条；补 iter_args 从 15 降到 4 时，少掉的 12 个去了哪里"
+    why: "TMA、描述符第一次出现时要先讲清是什么、里面装什么"
+  - title: "《异步硬件路径》第四章：Tensor Memory 与三代对照"
+    what: "新增累加器在 Tensor Memory 里占多大的图，和三代硬件逐项对照的表（谁发、谁算、累加器在哪、几个缓冲、几个 iter_args）"
+    why: "原来分散在三章里，没有放在一起比较"
+  - title: "《异步硬件路径》第五章：warp specialization"
+    what: "图上加了 9 步编号，新增「缓冲 0 走一圈」的表；五个 pass 各配本例的结果；Java 提示块里「满」「空」与 `notEmpty`、`notFull` 的对应改正"
+    why: "原来分区结构和 phase 的取值要靠读者自己从 IR 里推"
+  - title: "《异步硬件路径》第五章第 6 节：Hopper 的另一套实现（改正事实）"
+    what: "说明 Hopper 用的是独立的 pass 和它的条件；给出本例报错的原因：M 方向切成两半后，load 是 2048 个元素，描述符仍是 4096 个"
+    why: "原来只说「还不成熟」，没有给原因"
+  - title: "《异步硬件路径》第六章：Gluon 写同一个循环"
+    what: "例子从 `small_mma_kernel` 换成教程里带 K 循环的 `blocked_matmul_pipelined_kernel`，每一行对应到第三章的 op，并比较编译器和手写各选了什么数"
+    why: "原来的例子没有循环，和前面的流水接不上"
+removed:
+  - item: "Gluon 的 `small_mma_kernel` 示例"
+    status: 合并
+    to: "《异步硬件路径》第六章第 2 节：换成 K 循环的例子，`LHS_IN_REG` 的用处留在同一节的提示块"
+    why: "没有循环，不能和编译器的产物逐行对照"
+  - item: "`PipelineExpander` 改自 MLIR 上游"
+    status: 挪走
+    to: "《软件流水》第四章第 4 节的提示块"
+    why: "是实现来源，不影响理解展开"
+  - item: "Coalesce 的 128 bit 上限、`RemoveLayoutConversions` 的「Hacky resolve」等启发式列举"
+    status: 删了
+    to: "《异步硬件路径》第六章第 1 节换成一个具体场景：想改 warp 数和缓冲数而 `tl` 里没有地方写；启发式本身在[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)"
+    why: "一句话列出五个名词，没有说明各自会选错什么"
+  - item: "「编译器边界的制度化」这段评价"
+    status: 合并
+    to: "《异步硬件路径》第六章第 3 节：保留「往上往下复用，中间换人」和「人定 tile，编译器定 layout」"
+    why: "事实保留，去掉评价"
+  - item: "「新硬件特性往往先在 Gluon 里暴露，再进 `tl`」"
+    status: 删了
+    why: "没有找到能支持「往往」的依据；Gluon 按架构分的硬件模块列在第六章第 2 节的提示块"
+  - item: "「Triton 3.3 起自动生成 warp specialization」"
+    status: 删了
+    why: "版本号没有核实到出处"
+  - item: "CUTLASS 的 warp-specialized persistent ping-pong 这个名字"
+    status: 合并
+    to: "《异步硬件路径》第五章第 1 节：留一句 CUTLASS 在 Hopper 上用的就是这种结构"
+    why: "persistent 和 ping-pong 两个词在正文里都没有讲过"
+  - item: "《软件流水》小结后对下一篇的预告"
+    status: 删了
+    why: "上一篇、下一篇的链接由系列导航给出"

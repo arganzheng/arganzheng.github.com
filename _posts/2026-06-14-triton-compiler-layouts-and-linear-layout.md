@@ -603,16 +603,16 @@ shared memory 分成 32 个 bank，每个 bank 一次给出 4 字节，地址每
 - `ttg.memdesc_index`：取多个缓冲里的一个；
 - `ttg.async_copy_global_to_local`：不经过寄存器，直接从 global 拷进来（`cp.async`）。
 
-[《软件流水》](/triton-compiler-software-pipelining.html)把 load 变成这些 op；[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)里的 `AllocateSharedMemory` 给每个 `memdesc` 分偏移。
+[《软件流水》](/triton-compiler-software-pipelining.html)把 load 变成这些 op；[《从 TritonGPU 到 LLVM》](/triton-compiler-lowering-tritongpu-to-llvm.html)里的 `AllocateSharedMemory` 给每个 `memdesc` 分偏移。
 
 #### 2.2 另外几种
 
 | layout | 是什么 | 谁用它 |
 |---|---|---|
-| `#ttg.nvmma_shared` | Hopper 的 `wgmma` 与 TMA 要求的固定布局，由硬件定义，swizzle 宽度 128、64、32 字节，例如 `<{swizzlingByteWidth = 128, transposed = false, elementBitWidth = 16}>` | Hopper 路径上 `tt.dot` 的操作数，直接从 shared memory 喂给 `wgmma`（[《软件流水》](/triton-compiler-software-pipelining.html)） |
+| `#ttg.nvmma_shared` | Hopper 的 `wgmma` 与 TMA 要求的固定布局，由硬件定义，swizzle 宽度 128、64、32 字节，例如 `<{swizzlingByteWidth = 128, transposed = false, elementBitWidth = 16}>` | Hopper 路径上 `tt.dot` 的操作数，直接从 shared memory 喂给 `wgmma`（[《异步硬件路径》](/triton-compiler-async-hardware-tma-mbarrier-and-warp-specialization.html)） |
 | `#ttg.padded_shared` | 用 padding 避开冲突，也可以再叠加一个线性变换；Linear Layout 不能表示 padding，所以线性部分由 `paddedLinearLayout` 单独给出 | AMD 路径常用 |
 | `#ttg.shared_linear` | 直接写出偏移 → 下标的基向量表 | 上面几种都写不出来的布局，例如 shared memory 里的张量做完 reshape 之后 |
-| `#ttng.tensor_memory_encoding` | 不在 shared memory，在 Blackwell 的 Tensor Memory 里：`blockM`、`blockN`、`colStride` | `tcgen05` 的累加器（[《软件流水》](/triton-compiler-software-pipelining.html)） |
+| `#ttng.tensor_memory_encoding` | 不在 shared memory，在 Blackwell 的 Tensor Memory 里：`blockM`、`blockN`、`colStride` | `tcgen05` 的累加器（[《异步硬件路径》](/triton-compiler-async-hardware-tma-mbarrier-and-warp-specialization.html)） |
 
 Table: 寄存器之外的其他几种 layout
 

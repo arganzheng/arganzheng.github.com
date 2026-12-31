@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 501" width="760" height="501" role="img" aria-labelledby="t d">
+<title id="t">提前发 load 的四种情况</title>
+<desc id="d">一次 load 4 格、一次 dot 2 格、4 次迭代。不提前共 24 格；提前 1 个迭代 18 格，用 1 个缓冲；提前 2 个迭代 12 格，用 2 个缓冲，dot 之间没有空档；提前 3 个迭代仍是 12 格，却要 3 个缓冲。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.t10{font-size:10.5px;fill:#40566f}.wh{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}</style></defs>
+<rect width="760" height="501" fill="#fff" />
+<text class="title" x="12" y="22">一次 load 占 4 格、一次 dot 占 2 格（示意，不是实测），循环 4 次</text>
+<text class="tick" x="112" y="42" text-anchor="middle">0</text>
+<text class="tick" x="138" y="42" text-anchor="middle">1</text>
+<text class="tick" x="164" y="42" text-anchor="middle">2</text>
+<text class="tick" x="190" y="42" text-anchor="middle">3</text>
+<text class="tick" x="216" y="42" text-anchor="middle">4</text>
+<text class="tick" x="242" y="42" text-anchor="middle">5</text>
+<text class="tick" x="268" y="42" text-anchor="middle">6</text>
+<text class="tick" x="294" y="42" text-anchor="middle">7</text>
+<text class="tick" x="320" y="42" text-anchor="middle">8</text>
+<text class="tick" x="346" y="42" text-anchor="middle">9</text>
+<text class="tick" x="372" y="42" text-anchor="middle">10</text>
+<text class="tick" x="398" y="42" text-anchor="middle">11</text>
+<text class="tick" x="424" y="42" text-anchor="middle">12</text>
+<text class="tick" x="450" y="42" text-anchor="middle">13</text>
+<text class="tick" x="476" y="42" text-anchor="middle">14</text>
+<text class="tick" x="502" y="42" text-anchor="middle">15</text>
+<text class="tick" x="528" y="42" text-anchor="middle">16</text>
+<text class="tick" x="554" y="42" text-anchor="middle">17</text>
+<text class="tick" x="580" y="42" text-anchor="middle">18</text>
+<text class="tick" x="606" y="42" text-anchor="middle">19</text>
+<text class="tick" x="632" y="42" text-anchor="middle">20</text>
+<text class="tick" x="658" y="42" text-anchor="middle">21</text>
+<text class="tick" x="684" y="42" text-anchor="middle">22</text>
+<text class="tick" x="710" y="42" text-anchor="middle">23</text>
+<text class="tick" x="736" y="42" text-anchor="middle">24</text>
+<text class="sub" x="12" y="64">不提前</text>
+<text class="cellt" x="112" y="64">共 24 格，每次都等</text>
+<text class="cellt" x="102" y="88" text-anchor="end">load</text>
+<rect x="112" y="72" width="624" height="26" fill="#fafbfc" stroke="#dfe5ea" stroke-width="1.2" data-no-center=""/>
+<rect x="112" y="72" width="104" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="164.0" y="88.96" text-anchor="middle">迭代 0</text>
+<rect x="268" y="72" width="104" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="320.0" y="88.96" text-anchor="middle">迭代 1</text>
+<rect x="424" y="72" width="104" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="476.0" y="88.96" text-anchor="middle">迭代 2</text>
+<rect x="580" y="72" width="104" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="632.0" y="88.96" text-anchor="middle">迭代 3</text>
+<text class="cellt" x="102" y="117" text-anchor="end">dot</text>
+<rect x="112" y="101" width="624" height="26" fill="#fafbfc" stroke="#dfe5ea" stroke-width="1.2" data-no-center=""/>
+<rect x="216" y="101" width="52" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="242.0" y="117.96" text-anchor="middle">dot 0</text>
+<rect x="372" y="101" width="52" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="398.0" y="117.96" text-anchor="middle">dot 1</text>
+<rect x="528" y="101" width="52" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="554.0" y="117.96" text-anchor="middle">dot 2</text>
+<rect x="684" y="101" width="52" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="710.0" y="117.96" text-anchor="middle">dot 3</text>
+<text class="sub" x="12" y="155">提前 1 个迭代</text>
+<text class="cellt" x="112" y="155">共 18 格，1 个缓冲，还要等</text>
+<text class="cellt" x="102" y="179" text-anchor="end">load → 缓冲 0</text>
+<rect x="112" y="163" width="624" height="26" fill="#fafbfc" stroke="#dfe5ea" stroke-width="1.2" data-no-center=""/>
+<rect x="112" y="163" width="104" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="164.0" y="179.96" text-anchor="middle">迭代 0</text>
+<rect x="216" y="163" width="104" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="268.0" y="179.96" text-anchor="middle">迭代 1</text>
+<rect x="320" y="163" width="104" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="372.0" y="179.96" text-anchor="middle">迭代 2</text>
+<rect x="424" y="163" width="104" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="476.0" y="179.96" text-anchor="middle">迭代 3</text>
+<text class="cellt" x="102" y="208" text-anchor="end">dot</text>
+<rect x="112" y="192" width="624" height="26" fill="#fafbfc" stroke="#dfe5ea" stroke-width="1.2" data-no-center=""/>
+<rect x="216" y="192" width="52" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="242.0" y="208.96" text-anchor="middle">dot 0</text>
+<rect x="320" y="192" width="52" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="346.0" y="208.96" text-anchor="middle">dot 1</text>
+<rect x="424" y="192" width="52" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="450.0" y="208.96" text-anchor="middle">dot 2</text>
+<rect x="528" y="192" width="52" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="554.0" y="208.96" text-anchor="middle">dot 3</text>
+<text class="sub" x="12" y="246">提前 2 个迭代</text>
+<text class="cellt" x="112" y="246">共 12 格，2 个缓冲，不用等</text>
+<text class="cellt" x="102" y="270" text-anchor="end">load → 缓冲 0</text>
+<rect x="112" y="254" width="624" height="26" fill="#fafbfc" stroke="#dfe5ea" stroke-width="1.2" data-no-center=""/>
+<rect x="112" y="254" width="104" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="164.0" y="270.96" text-anchor="middle">迭代 0</text>
+<rect x="216" y="254" width="104" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="268.0" y="270.96" text-anchor="middle">迭代 2</text>
+<text class="cellt" x="102" y="299" text-anchor="end">load → 缓冲 1</text>
+<rect x="112" y="283" width="624" height="26" fill="#fafbfc" stroke="#dfe5ea" stroke-width="1.2" data-no-center=""/>
+<rect x="112" y="283" width="104" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="164.0" y="299.96" text-anchor="middle">迭代 1</text>
+<rect x="268" y="283" width="104" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="320.0" y="299.96" text-anchor="middle">迭代 3</text>
+<text class="cellt" x="102" y="328" text-anchor="end">dot</text>
+<rect x="112" y="312" width="624" height="26" fill="#fafbfc" stroke="#dfe5ea" stroke-width="1.2" data-no-center=""/>
+<rect x="216" y="312" width="52" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="242.0" y="328.96" text-anchor="middle">dot 0</text>
+<rect x="268" y="312" width="52" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="294.0" y="328.96" text-anchor="middle">dot 1</text>
+<rect x="320" y="312" width="52" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="346.0" y="328.96" text-anchor="middle">dot 2</text>
+<rect x="372" y="312" width="52" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="398.0" y="328.96" text-anchor="middle">dot 3</text>
+<text class="sub" x="12" y="366">提前 3 个迭代</text>
+<text class="cellt" x="112" y="366">共 12 格，3 个缓冲，不再变快</text>
+<text class="cellt" x="102" y="390" text-anchor="end">load → 缓冲 0</text>
+<rect x="112" y="374" width="624" height="26" fill="#fafbfc" stroke="#dfe5ea" stroke-width="1.2" data-no-center=""/>
+<rect x="112" y="374" width="104" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="164.0" y="390.96" text-anchor="middle">迭代 0</text>
+<rect x="216" y="374" width="104" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="268.0" y="390.96" text-anchor="middle">迭代 3</text>
+<text class="cellt" x="102" y="419" text-anchor="end">load → 缓冲 1</text>
+<rect x="112" y="403" width="624" height="26" fill="#fafbfc" stroke="#dfe5ea" stroke-width="1.2" data-no-center=""/>
+<rect x="112" y="403" width="104" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="164.0" y="419.96" text-anchor="middle">迭代 1</text>
+<text class="cellt" x="102" y="448" text-anchor="end">load → 缓冲 2</text>
+<rect x="112" y="432" width="624" height="26" fill="#fafbfc" stroke="#dfe5ea" stroke-width="1.2" data-no-center=""/>
+<rect x="112" y="432" width="104" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="164.0" y="448.96" text-anchor="middle">迭代 2</text>
+<text class="cellt" x="102" y="477" text-anchor="end">dot</text>
+<rect x="112" y="461" width="624" height="26" fill="#fafbfc" stroke="#dfe5ea" stroke-width="1.2" data-no-center=""/>
+<rect x="216" y="461" width="52" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="242.0" y="477.96" text-anchor="middle">dot 0</text>
+<rect x="268" y="461" width="52" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="294.0" y="477.96" text-anchor="middle">dot 1</text>
+<rect x="320" y="461" width="52" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="346.0" y="477.96" text-anchor="middle">dot 2</text>
+<rect x="372" y="461" width="52" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="398.0" y="477.96" text-anchor="middle">dot 3</text>
+</svg>

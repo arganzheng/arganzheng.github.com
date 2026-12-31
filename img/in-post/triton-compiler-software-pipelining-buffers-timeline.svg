@@ -1,0 +1,179 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 460" width="760" height="460" role="img" aria-labelledby="t d">
+<title id="t">两个缓冲在 prologue 与头两轮循环里的内容</title>
+<desc id="d">从上到下 14 步。prologue：拷贝迭代 0 进缓冲 0、迭代 1 进缓冲 1，未完成的有 A0 B0 A1 B1；async_wait num = 2 之后只剩 A1 B1，迭代 0 就绪并读出 K[0:16]。k = 0：⑧ 不用等，读迭代 0 的 K[16:32]，再把迭代 2 拷贝进缓冲 0，⑫ 等到 A1 B1 完成，读迭代 1 的 K[0:16]。k = 32 与它相同，两个缓冲对调。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.t10{font-size:10.5px;fill:#40566f}.wh{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}</style></defs>
+<rect width="760" height="460" fill="#fff" />
+<rect x="6" y="8" width="86" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="92" y="8" width="190" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="27.96" text-anchor="middle">按执行顺序</text>
+<rect x="282" y="8" width="124" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="344.0" y="27.96" text-anchor="middle">缓冲 0</text>
+<rect x="406" y="8" width="124" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="27.96" text-anchor="middle">缓冲 1</text>
+<rect x="530" y="8" width="224" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="642.0" y="27.96" text-anchor="middle">这一步之后，还没完成的 commit group</text>
+<rect x="92" y="40" width="190" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="57.96" text-anchor="middle">async_copy 迭代 0 ③</text>
+<rect x="282" y="40" width="124" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="344.0" y="57.96" text-anchor="middle">迭代 0：在路上</text>
+<rect x="406" y="40" width="124" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="57.96" text-anchor="middle">空</text>
+<rect x="538" y="43" width="50" height="22" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="563.0" y="57.96" text-anchor="middle">A0</text>
+<rect x="592" y="43" width="50" height="22" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="617.0" y="57.96" text-anchor="middle">B0</text>
+<rect x="92" y="68" width="190" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="85.96" text-anchor="middle">async_copy 迭代 1 ④</text>
+<rect x="282" y="68" width="124" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="344.0" y="85.96" text-anchor="middle">迭代 0：在路上</text>
+<rect x="406" y="68" width="124" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="85.96" text-anchor="middle">迭代 1：在路上</text>
+<rect x="538" y="71" width="50" height="22" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="563.0" y="85.96" text-anchor="middle">A0</text>
+<rect x="592" y="71" width="50" height="22" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="617.0" y="85.96" text-anchor="middle">B0</text>
+<rect x="646" y="71" width="50" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="671.0" y="85.96" text-anchor="middle">A1</text>
+<rect x="700" y="71" width="50" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="725.0" y="85.96" text-anchor="middle">B1</text>
+<rect x="92" y="96" width="190" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="113.96" text-anchor="middle">async_wait {num = 2} ⑤</text>
+<rect x="282" y="96" width="124" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="344.0" y="113.96" text-anchor="middle">迭代 0：就绪</text>
+<rect x="406" y="96" width="124" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="113.96" text-anchor="middle">迭代 1：在路上</text>
+<rect x="538" y="99" width="50" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="563.0" y="113.96" text-anchor="middle">A1</text>
+<rect x="592" y="99" width="50" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="617.0" y="113.96" text-anchor="middle">B1</text>
+<rect x="92" y="124" width="190" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="141.96" text-anchor="middle">local_load 迭代 0 ⑥</text>
+<rect x="282" y="124" width="124" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="344.0" y="141.96" text-anchor="middle">迭代 0：读 K[0:16]</text>
+<rect x="406" y="124" width="124" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="141.96" text-anchor="middle">迭代 1：在路上</text>
+<rect x="538" y="127" width="50" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="563.0" y="141.96" text-anchor="middle">A1</text>
+<rect x="592" y="127" width="50" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="617.0" y="141.96" text-anchor="middle">B1</text>
+<rect x="92" y="162" width="190" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="179.96" text-anchor="middle">async_wait {num = 2} ⑧</text>
+<rect x="282" y="162" width="124" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="344.0" y="179.96" text-anchor="middle">迭代 0：就绪</text>
+<rect x="406" y="162" width="124" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="179.96" text-anchor="middle">迭代 1：在路上</text>
+<rect x="538" y="165" width="50" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="563.0" y="179.96" text-anchor="middle">A1</text>
+<rect x="592" y="165" width="50" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="617.0" y="179.96" text-anchor="middle">B1</text>
+<rect x="92" y="190" width="190" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="207.96" text-anchor="middle">local_load 迭代 0 ⑨</text>
+<rect x="282" y="190" width="124" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="344.0" y="207.96" text-anchor="middle">迭代 0：读 K[16:32]</text>
+<rect x="406" y="190" width="124" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="207.96" text-anchor="middle">迭代 1：在路上</text>
+<rect x="538" y="193" width="50" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="563.0" y="207.96" text-anchor="middle">A1</text>
+<rect x="592" y="193" width="50" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="617.0" y="207.96" text-anchor="middle">B1</text>
+<rect x="92" y="218" width="190" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="235.96" text-anchor="middle">async_copy 迭代 2 ⑪</text>
+<rect x="282" y="218" width="124" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="344.0" y="235.96" text-anchor="middle">迭代 2：在路上</text>
+<rect x="406" y="218" width="124" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="235.96" text-anchor="middle">迭代 1：在路上</text>
+<rect x="538" y="221" width="50" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="563.0" y="235.96" text-anchor="middle">A1</text>
+<rect x="592" y="221" width="50" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="617.0" y="235.96" text-anchor="middle">B1</text>
+<rect x="646" y="221" width="50" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="671.0" y="235.96" text-anchor="middle">A2</text>
+<rect x="700" y="221" width="50" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="725.0" y="235.96" text-anchor="middle">B2</text>
+<rect x="92" y="246" width="190" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="263.96" text-anchor="middle">async_wait {num = 2} ⑫</text>
+<rect x="282" y="246" width="124" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="344.0" y="263.96" text-anchor="middle">迭代 2：在路上</text>
+<rect x="406" y="246" width="124" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="263.96" text-anchor="middle">迭代 1：就绪</text>
+<rect x="538" y="249" width="50" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="563.0" y="263.96" text-anchor="middle">A2</text>
+<rect x="592" y="249" width="50" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="617.0" y="263.96" text-anchor="middle">B2</text>
+<rect x="92" y="274" width="190" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="291.96" text-anchor="middle">local_load 迭代 1 ⑬</text>
+<rect x="282" y="274" width="124" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="344.0" y="291.96" text-anchor="middle">迭代 2：在路上</text>
+<rect x="406" y="274" width="124" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="291.96" text-anchor="middle">迭代 1：读 K[0:16]</text>
+<rect x="538" y="277" width="50" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="563.0" y="291.96" text-anchor="middle">A2</text>
+<rect x="592" y="277" width="50" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="617.0" y="291.96" text-anchor="middle">B2</text>
+<rect x="92" y="312" width="190" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="329.96" text-anchor="middle">async_wait {num = 2} ⑧</text>
+<rect x="282" y="312" width="124" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="344.0" y="329.96" text-anchor="middle">迭代 2：在路上</text>
+<rect x="406" y="312" width="124" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="329.96" text-anchor="middle">迭代 1：就绪</text>
+<rect x="538" y="315" width="50" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="563.0" y="329.96" text-anchor="middle">A2</text>
+<rect x="592" y="315" width="50" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="617.0" y="329.96" text-anchor="middle">B2</text>
+<rect x="92" y="340" width="190" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="357.96" text-anchor="middle">local_load 迭代 1 ⑨</text>
+<rect x="282" y="340" width="124" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="344.0" y="357.96" text-anchor="middle">迭代 2：在路上</text>
+<rect x="406" y="340" width="124" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="357.96" text-anchor="middle">迭代 1：读 K[16:32]</text>
+<rect x="538" y="343" width="50" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="563.0" y="357.96" text-anchor="middle">A2</text>
+<rect x="592" y="343" width="50" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="617.0" y="357.96" text-anchor="middle">B2</text>
+<rect x="92" y="368" width="190" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="385.96" text-anchor="middle">async_copy 迭代 3 ⑪</text>
+<rect x="282" y="368" width="124" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="344.0" y="385.96" text-anchor="middle">迭代 2：在路上</text>
+<rect x="406" y="368" width="124" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="385.96" text-anchor="middle">迭代 3：在路上</text>
+<rect x="538" y="371" width="50" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="563.0" y="385.96" text-anchor="middle">A2</text>
+<rect x="592" y="371" width="50" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="617.0" y="385.96" text-anchor="middle">B2</text>
+<rect x="646" y="371" width="50" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="671.0" y="385.96" text-anchor="middle">A3</text>
+<rect x="700" y="371" width="50" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="725.0" y="385.96" text-anchor="middle">B3</text>
+<rect x="92" y="396" width="190" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="413.96" text-anchor="middle">async_wait {num = 2} ⑫</text>
+<rect x="282" y="396" width="124" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="344.0" y="413.96" text-anchor="middle">迭代 2：就绪</text>
+<rect x="406" y="396" width="124" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="413.96" text-anchor="middle">迭代 3：在路上</text>
+<rect x="538" y="399" width="50" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="563.0" y="413.96" text-anchor="middle">A3</text>
+<rect x="592" y="399" width="50" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="617.0" y="413.96" text-anchor="middle">B3</text>
+<rect x="92" y="424" width="190" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="441.96" text-anchor="middle">local_load 迭代 2 ⑬</text>
+<rect x="282" y="424" width="124" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="344.0" y="441.96" text-anchor="middle">迭代 2：读 K[0:16]</text>
+<rect x="406" y="424" width="124" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="441.96" text-anchor="middle">迭代 3：在路上</text>
+<rect x="538" y="427" width="50" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="563.0" y="441.96" text-anchor="middle">A3</text>
+<rect x="592" y="427" width="50" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="617.0" y="441.96" text-anchor="middle">B3</text>
+<rect x="6" y="40" width="86" height="112" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="49.0" y="99.96" text-anchor="middle">prologue</text>
+<rect x="6" y="162" width="86" height="140" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="49.0" y="235.96" text-anchor="middle">k = 0</text>
+<rect x="6" y="312" width="86" height="140" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="49.0" y="385.96" text-anchor="middle">k = 32</text>
+</svg>

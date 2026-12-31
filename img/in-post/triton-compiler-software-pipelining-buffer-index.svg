@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 238" width="760" height="238" role="img" aria-labelledby="t d">
+<title id="t">两个缓冲的读写下标</title>
+<desc id="d">prologue 把迭代 0、1 写进缓冲 0、1。循环体第 k = 0 轮先读缓冲 0 里的迭代 0，再把迭代 2 写进缓冲 0；k = 32 先读缓冲 1 里的迭代 1，再写入迭代 3；k = 64、96 只读，拷贝被 mask 关掉。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.t10{font-size:10.5px;fill:#40566f}.wh{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}</style></defs>
+<rect width="760" height="238" fill="#fff" />
+<text class="title" x="12" y="20">2 个缓冲、4 次迭代：每一轮写哪个、读哪个</text>
+<text class="sub" x="250" y="44" text-anchor="middle">prologue</text>
+<text class="sub" x="550" y="44" text-anchor="middle">循环体</text>
+<rect x="150" y="52" width="100" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="200.0" y="68.96" text-anchor="middle">i = 0</text>
+<rect x="250" y="52" width="100" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="300.0" y="68.96" text-anchor="middle">i = 1</text>
+<rect x="350" y="52" width="100" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="400.0" y="68.96" text-anchor="middle">k = 0</text>
+<rect x="450" y="52" width="100" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="500.0" y="68.96" text-anchor="middle">k = 32</text>
+<rect x="550" y="52" width="100" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="600.0" y="68.96" text-anchor="middle">k = 64</text>
+<rect x="650" y="52" width="100" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="700.0" y="68.96" text-anchor="middle">k = 96</text>
+<text class="cellt" x="140" y="103" text-anchor="end">先读：extractIdx</text>
+<rect x="150" y="84" width="100" height="30" fill="#fafbfc" stroke="#dfe5ea" stroke-width="1.2" />
+<rect x="250" y="84" width="100" height="30" fill="#fafbfc" stroke="#dfe5ea" stroke-width="1.2" />
+<rect x="350" y="84" width="100" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="102.96" text-anchor="middle">缓冲 0，迭代 0</text>
+<rect x="450" y="84" width="100" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="500.0" y="102.96" text-anchor="middle">缓冲 1，迭代 1</text>
+<rect x="550" y="84" width="100" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="600.0" y="102.96" text-anchor="middle">缓冲 0，迭代 2</text>
+<rect x="650" y="84" width="100" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="700.0" y="102.96" text-anchor="middle">缓冲 1，迭代 3</text>
+<text class="cellt" x="140" y="137" text-anchor="end">后写：insertIdx</text>
+<rect x="150" y="118" width="100" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="200.0" y="136.96" text-anchor="middle">缓冲 0，迭代 0</text>
+<rect x="250" y="118" width="100" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="300.0" y="136.96" text-anchor="middle">缓冲 1，迭代 1</text>
+<rect x="350" y="118" width="100" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="136.96" text-anchor="middle">缓冲 0，迭代 2</text>
+<rect x="450" y="118" width="100" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="500.0" y="136.96" text-anchor="middle">缓冲 1，迭代 3</text>
+<rect x="550" y="118" width="100" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="600.0" y="136.96" text-anchor="middle">mask 关掉</text>
+<rect x="650" y="118" width="100" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="700.0" y="136.96" text-anchor="middle">mask 关掉</text>
+<text class="cellt" x="140" y="181" text-anchor="end">轮末，缓冲 0 装着</text>
+<rect x="150" y="162" width="100" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="200.0" y="180.96" text-anchor="middle">迭代 0</text>
+<rect x="250" y="162" width="100" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="300.0" y="180.96" text-anchor="middle">迭代 0</text>
+<rect x="350" y="162" width="100" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="180.96" text-anchor="middle">迭代 2</text>
+<rect x="450" y="162" width="100" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="500.0" y="180.96" text-anchor="middle">迭代 2</text>
+<rect x="550" y="162" width="100" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="600.0" y="180.96" text-anchor="middle">迭代 2</text>
+<rect x="650" y="162" width="100" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="700.0" y="180.96" text-anchor="middle">迭代 2</text>
+<text class="cellt" x="140" y="215" text-anchor="end">轮末，缓冲 1 装着</text>
+<rect x="150" y="196" width="100" height="30" fill="#fafbfc" stroke="#dfe5ea" stroke-width="1.2" />
+<rect x="250" y="196" width="100" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="300.0" y="214.96" text-anchor="middle">迭代 1</text>
+<rect x="350" y="196" width="100" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="400.0" y="214.96" text-anchor="middle">迭代 1</text>
+<rect x="450" y="196" width="100" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="500.0" y="214.96" text-anchor="middle">迭代 3</text>
+<rect x="550" y="196" width="100" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="600.0" y="214.96" text-anchor="middle">迭代 3</text>
+<rect x="650" y="196" width="100" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="700.0" y="214.96" text-anchor="middle">迭代 3</text>
+</svg>
