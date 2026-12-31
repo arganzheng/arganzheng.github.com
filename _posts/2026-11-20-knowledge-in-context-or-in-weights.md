@@ -160,7 +160,7 @@ flowchart TB
 
 ### 1. 会变的事实：检索或工具
 
-价格、库存、政策、工单状态。判据只有一条：**它会变**。变的频率决定检索还是工具——每天变的（政策）走文档检索，每秒变的（库存、工单状态）走工具直接查系统（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的工具调用）。两者的共同点是模型的回答有一个**可核对的来源**，且来源更新时回答同步更新。《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的知识截止问题在这一行彻底解决：模型不需要"知道"，只需要"查到"。
+价格、库存、政策、工单状态。判据只有一条：**它会变**。变的频率决定检索还是工具——每天变的（政策）走文档检索，每秒变的（库存、工单状态）走工具直接查系统（《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的工具调用）。两者的共同点是模型的回答有一个**可核对的来源**，且来源更新时回答同步更新。《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的知识截止问题在这一行彻底解决：模型不需要"知道"，只需要"查到"。
 
 ### 2. 结构化业务数据：SQL / API / 本体
 

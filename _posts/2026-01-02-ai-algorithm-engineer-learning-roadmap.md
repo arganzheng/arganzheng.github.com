@@ -185,7 +185,7 @@ Table: L0 数学四个分支的概念、用处与对应文章
 
 > **怎么把一个想法变成一次能跑的实验？[^q2]**
 
-系列：[《算法工程师的工具箱：从一个想法到一次能跑的实验》](/tooling-for-ai-algorithm-engineers.html)（六篇）——Python 使用层 · 数据科学三剑客 · PyTorch 使用层上下 · Hugging Face 生态 · GPU 直觉与实验管理，每篇配一个 CPU 可跑的脚本，讲的都是"用法"。想看机制，见 Infra 地图的 [01 Python](/python-for-ai-infra.html)、[03 PyTorch](/deep-dive-into-pytorch.html)。
+系列：[《算法工程师的工具箱：从一个想法到一次能跑的实验》](/tooling-for-ai-algorithm-engineers.html)（六篇）——Python 使用层 · 数据科学三剑客 · PyTorch 使用层 · 训练的显存账 · Hugging Face 生态 · GPU 直觉与实验管理，每篇配一个 CPU 可跑的脚本，讲的都是"用法"。想看机制，见 Infra 地图的 [01 Python](/python-for-ai-infra.html)、[03 PyTorch](/deep-dive-into-pytorch.html)。
 
 | 工具 | 掌握到什么程度 | 说明 | 在哪一篇 |
 |---|---|---|---|
@@ -239,7 +239,7 @@ Table: L2 机器学习基础的主题与 LLM 时代的必要性
 | CNN | 卷积、池化、[感受野](# "tip: receptive field：一个输出位置能看到输入的多大范围。叠 n 层 3×3 卷积后是 (2n + 1)×(2n + 1)，池化与步幅会成倍放大它。")、feature map；LeNet → AlexNet → VGG → ResNet | 学到 ResNet 为止：残差是关键遗产；ViT 把卷积换成了 patch embedding，但 CNN 的直觉仍在多模态里有用 | [《CNN》](/cnn-from-lenet-to-resnet-and-vit.html) |
 | 表示学习 | one-hot、Embedding 查表、skip-gram / CBOW、negative sampling、静态与上下文表示 | GPT-2 small 的输入 embedding 表有 38.6M 参数、约占模型参数 31%；text8 案例演示词向量怎样从上下文学习 | [《Embedding 与表示学习》](/embedding-and-representation-learning.html) |
 | RNN | 序列建模、长距离依赖、梯度在时间上的消失<br/>RNN → LSTM → GRU<br/>seq2seq 与 attention 的起源 | 理解 RNN 的失败才理解 attention 为什么赢：并行性与长依赖 | [《RNN》](/rnn-lstm-and-the-birth-of-attention.html) |
-| 训练实践 | 混合精度（AMP）的用法、显存的四个去向、checkpoint 的保存与恢复、多卡 DDP 的启用 | 用法在 L1 工具箱的[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)已讲<br/>本层只关心它们对训练稳定性的影响<br/>原理与大规模实现属于 Infra 地图 03、07 | L1《PyTorch 使用层（下）》 |
+| 训练实践 | 混合精度（AMP）的用法、显存的四个去向、checkpoint 的保存与恢复、多卡 DDP 的启用 | 用法在 L1 工具箱的[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)已讲<br/>本层只关心它们对训练稳定性的影响<br/>原理与大规模实现属于 Infra 地图 03、07 | L1《训练的显存账》 |
 
 Table: L3 深度学习基础的主题与概念
 
@@ -315,7 +315,7 @@ Table: L6 算法侧推理优化的主题与概念
 
 Table: L7 多模态的理解线与生成线
 
-VLM 的成本结构——一张图等于多少 token、encoder 与 decoder 各花多少、image token 的 KV——在现代 LLM 结构《多模态：vision encoder 的算量与 image token 的 KV 代价》里算过；L7 系列讲这些成本背后的设计动机与训练配方。扩散模型的成本结构（无 KV cache、compute-bound、多步迭代）与 LLM 完全不同，L7《扩散模型（上）：DDPM》算了这笔账；它的推理系统——序列并行、跨步缓存、稀疏 attention、生成服务——在 Infra 地图 10 [《多模态与生成模型的推理基础设施》](/diffusion-model-inference-infrastructure.html)。训练侧——视频解码与预先算好的 latent、分桶与打包、冻结编码器放在哪、视觉塔与 LLM 怎样切、扩散训练的时间步与 EMA——在 Infra 地图 11 [《多模态与生成模型的训练基础设施》](/multimodal-and-generative-model-training-infrastructure.html)。
+VLM 的成本结构——一张图等于多少 token、encoder 与 decoder 各花多少、image token 的 KV——在现代 LLM 结构《多模态：vision encoder 的算量与 image token 的 KV 代价》里算过；L7 系列讲这些成本背后的设计动机与训练配方。扩散模型的成本结构（无 KV cache、compute-bound、多步迭代）与 LLM 完全不同，L7《扩散模型（上）——DDPM》算了这笔账；它的推理系统——序列并行、跨步缓存、稀疏 attention、生成服务——在 Infra 地图 10 [《多模态与生成模型的推理基础设施》](/diffusion-model-inference-infrastructure.html)。训练侧——视频解码与预先算好的 latent、分桶与打包、冻结编码器放在哪、视觉塔与 LLM 怎样切、扩散训练的时间步与 EMA——在 Infra 地图 11 [《多模态与生成模型的训练基础设施》](/multimodal-and-generative-model-training-infrastructure.html)。
 
 ### 横切：实验方法论
 
@@ -423,7 +423,7 @@ L0 的推导用纸笔即可，L6、L7 与横切暂无配套代码。
 | 预训练与数据 | L0 → L1 → L2 → L3 → L4（重 scaling law 与数据工程）→ 横切 | 门槛最高，算力决定一切；小规模实验设计是核心能力 |
 | 多模态 | L3（CNN、ViT）→ L4 → L7 → L5（多模态后训练） | 理解线与生成线可以只走一条 |
 | 推理效率（算法侧） | L0 → L4 → L6 → Infra 地图 08 | 与 Infra 交界最深的方向，通常需要读两张地图 |
-| 后端工程师转算法 | L1《Python 使用层》《数据科学三剑客》（已有编程基础，前者讲训练代码里的 Python 协议、过一遍即可，重点补后者的数据科学三剑客）→ L0 → L1 其余四篇 → L2 → L3 → L4 → 任选一个方向 | 数学是最大缺口，但按需补：L1《PyTorch 使用层（上）》起的训练循环要用到 L0《从最大似然到交叉熵》的交叉熵、《导数、梯度与链式法则》的梯度，所以 L0 插在 L1 中间；Python 与 PyTorch 的机制按需读 Infra 地图 01 / 03 |
+| 后端工程师转算法 | L1《Python 使用层》《数据科学三剑客》（已有编程基础，前者讲训练代码里的 Python 协议、过一遍即可，重点补后者的数据科学三剑客）→ L0 → L1 其余四篇 → L2 → L3 → L4 → 任选一个方向 | 数学是最大缺口，但按需补：L1《PyTorch 使用层》起的训练循环要用到 L0《从最大似然到交叉熵》的交叉熵、《导数、梯度与链式法则》的梯度，所以 L0 插在 L1 中间；Python 与 PyTorch 的机制按需读 Infra 地图 01 / 03 |
 
 Table: 按目标选择的学习路径
 

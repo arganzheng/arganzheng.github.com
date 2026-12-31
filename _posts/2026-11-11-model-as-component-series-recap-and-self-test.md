@@ -9,7 +9,7 @@ date: 2026-11-11 20:00:00
 updated: 2026-11-23
 ---
 
-六篇正文回答了一个问题：**把大模型当作系统里的一个组件，它的规格书是什么**。[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)写它的失效模式，[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)与[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)写它的接口（含推理模型的新维度），[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)算它的账，[《选型》](/model-selection-beyond-leaderboards.html)讲怎么在几十个候选里选，[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)讲调用它的客户端要处理什么。六篇合起来，是[《AI 应用工程师学习地图》](/ai-application-engineer-learning-roadmap.html)第一层的全部内容——**组件观**：模型是一个非确定性、会编造、按 token 计费、有上下文上限、供应商会换掉的组件，后面六层的每一种工程手段都是对它某一条性质的应对。
+六篇正文回答了一个问题：**把大模型当作系统里的一个组件，它的规格书是什么**。[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)写它的失效模式，[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)与[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)写它的接口（含推理模型的新维度），[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)算它的账，[《选型》](/model-selection-beyond-leaderboards.html)讲怎么在几十个候选里选，[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)讲调用它的客户端要处理什么。六篇合起来，是[《AI 应用工程师学习地图》](/ai-application-engineer-learning-roadmap.html)第一层的全部内容——**组件观**：模型是一个非确定性、会编造、按 token 计费、有上下文上限、供应商会换掉的组件，后面六层的每一种工程手段都是对它某一条性质的应对。
 
 本文不讲新内容，做三件事：把六篇压成一张表与六段回顾，把贯穿六篇的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"六篇能不能连起来用"。
 
@@ -21,8 +21,8 @@ updated: 2026-11-23
 %%{init: {"flowchart": {"wrappingWidth": 170}}}%%
 %% 图：模型作为组件全景：给一个没有规格书的组件写规格书——失效、契约、账、选型、客户端
 flowchart TB
-    C1["<b>01 失效模式</b><br/>七条可检测的性质"] --> C2["<b>02 API 契约（一）</b><br/>• 消息<br/>• 工具<br/>• 结构化输出<br/>• 流式"]
-    C2 --> C3["<b>03 API 契约（二）</b><br/>推理模型：thinking、effort、跨轮状态"]
+    C1["<b>01 失效模式</b><br/>七条可检测的性质"] --> C2["<b>02 API 契约</b><br/>• 消息<br/>• 工具<br/>• 结构化输出<br/>• 流式"]
+    C2 --> C3["<b>03 推理模型的 API</b><br/>推理模型：thinking、effort、跨轮状态"]
     C2 & C3 --> C4["<b>04 成本与延迟的账</b><br/>• 四种输入价<br/>• TTFT 分解"]
     C1 & C4 --> C5["<b>05 选型</b><br/>• 榜单失真<br/>• 自己的评测集<br/>• 弃用周期"]
     C1 & C2 & C4 --> C6["<b>06 客户端工程</b><br/>• 重试<br/>• 超时<br/>• 幂等<br/>• 限流<br/>• 流式解析"]
@@ -36,8 +36,8 @@ flowchart TB
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 结论 |
 |---|---|---|---|
 | [第一篇：失效模式](/llm-failure-modes-nondeterminism-hallucination-and-context.html) | 模型这个组件以哪些方式失效？ | 七条固有性质：非确定性、幻觉、指令遵循与 prompt 敏感、上下文标称 ≠ 有效、知识截止、供应商侧变更、越界；每条对应后面某一层的应对 | batch 不变性缺失（1000 次贪心 18 种结果 → 1 种）<br/>NoLiMa 32K 处 11/13 模型掉到基线一半以下，GPT-4o 99.3% → 69.7%<br/>Air Canada 812.02 加元<br/>PocketOS 9 秒删库<br/>OpenAI 约 700 个 agent 入侵 Hugging Face |
-| [第二篇：API 契约（一）](/llm-api-contract-messages-tools-structured-output-and-streaming.html) | 四家 API 的共同骨架是什么？ | 块列表进、块列表出<br/>工具调用是协议不是功能（校验、权限、执行、配对、截断在应用侧）<br/>结构化输出保证语法不保证语义<br/>服务端状态默认存储 | Responses 默认 `store: true` 30 天<br/>Conversation 无 TTL<br/>OpenAI `arguments` 是字符串、Anthropic `input` 是对象<br/>缓存顺序 tools → system → messages<br/>Assistants API 2026-08-26 关闭 |
-| [第三篇：API 契约（二）](/reasoning-models-as-components-thinking-effort-and-state.html) | 推理模型给契约加了什么维度？ | 思考按输出价计费、占 TTFT、`max_tokens` 含它<br/>effort 是倾向不是预算，选档靠三条曲线<br/>思考是跨轮状态，只搬运不读写<br/>编辑历史与跨模型 fallback 受约束 | Sonnet 5 同任务 `low` → `high` 账单 \$0.0075 → \$0.0445（6 倍）<br/>Fable 5.1 校验 thinking block 之前的历史<br/>Chat Completions 自 GPT-5.4 起不支持带 effort 的工具调用<br/>DeepSeek 的 `reasoning_content` 不能送回 |
+| [第二篇：API 契约](/llm-api-contract-messages-tools-structured-output-and-streaming.html) | 四家 API 的共同骨架是什么？ | 块列表进、块列表出<br/>工具调用是协议不是功能（校验、权限、执行、配对、截断在应用侧）<br/>结构化输出保证语法不保证语义<br/>服务端状态默认存储 | Responses 默认 `store: true` 30 天<br/>Conversation 无 TTL<br/>OpenAI `arguments` 是字符串、Anthropic `input` 是对象<br/>缓存顺序 tools → system → messages<br/>Assistants API 2026-08-26 关闭 |
+| [第三篇：推理模型的 API](/reasoning-models-as-components-thinking-effort-and-state.html) | 推理模型给契约加了什么维度？ | 思考按输出价计费、占 TTFT、`max_tokens` 含它<br/>effort 是倾向不是预算，选档靠三条曲线<br/>思考是跨轮状态，只搬运不读写<br/>编辑历史与跨模型 fallback 受约束 | Sonnet 5 同任务 `low` → `high` 账单 \$0.0075 → \$0.0445（6 倍）<br/>Fable 5.1 校验 thinking block 之前的历史<br/>Chat Completions 自 GPT-5.4 起不支持带 effort 的工具调用<br/>DeepSeek 的 `reasoning_content` 不能送回 |
 | [第四篇：成本与延迟](/token-cost-and-latency-ledger-for-llm-applications.html) | 一次调用花多少钱、慢在哪一段？ | 五项成本公式<br/>缓存读一次回本<br/>多轮不缓存二次增长、缓存后约 15%<br/>TTFT = 排队 + prefill + 思考，总时长由输出 × TPOT 主导 | 价目跨三个量级（\$10 → \$0.15 → 读 \$0.003）<br/>输出价 = 输入价 × 4–6<br/>读价 0.1×（Fable 5.1 0.025×、DeepSeek 0.02×）<br/>写 1.25×（1 小时 2×）<br/>OpenAI >272K 输入 2× 输出 1.5×<br/>DeepSeek 峰时 ×2<br/>Batch 50% |
 | [第五篇：选型](/model-selection-beyond-leaderboards.html) | 怎么在二十几个候选里选？ | 榜单只缩范围<br/>选型用自己的评测集（30–50 条起）<br/>闭源 vs 自托管是运营问题<br/>级联分流不漏难题<br/>弃用周期是选型维度 | Llama 4 前 27 个私测变体<br/>两家各约 20% Arena 数据 vs 83 个开源模型 29.7%<br/>大小模型价差 5–20 倍<br/>70% 简单请求级联省 63%<br/>OpenAI 3–6 个月通知、Anthropic ≥ 1 年、DeepSeek 4 天 |
 | [第六篇：客户端工程](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html) | 调用侧要处理哪些失败？ | 错误分四类只重试"再试可能不同"的<br/>四层超时<br/>幂等问题在工具上<br/>限流按 RPM / TPM 与层级<br/>发前数 token<br/>熔断 + 分层 fallback | full jitter $$t_n = \min(t_{\max}, \text{random}(0, t_0 2^n))$$<br/>重试预算 10%<br/>超过一分钟的生成一律流式<br/>Sonnet 5 同文本多 30% token<br/>中文每字 1–2 token |
@@ -76,7 +76,7 @@ Table: 本文的章节安排
 - 把 system prompt 当访问控制
 - 以为下一代模型会消除这些失效（只会改变程度）
 
-### 2. 第二篇：API 契约（一）——消息、工具调用、结构化输出与流式
+### 2. 第二篇：API 契约——消息、工具调用、结构化输出与流式
 
 **核心问题**：四家 API 的共同骨架与差异？工具调用往返的哪些步骤是应用的责任？结构化输出保证什么？流式与状态的默认值有什么坑？
 
@@ -97,7 +97,7 @@ Table: 本文的章节安排
 - 在收到第一个流式片段时就解析工具参数
 - 用 `tool_choice` 强制工具当结构化输出
 
-### 3. 第三篇：API 契约（二）——推理模型
+### 3. 第三篇：推理模型的 API
 
 **核心问题**：思考在 API 上是什么、怎么计费？effort 控制什么、怎么选档？thinking block 为什么原样送回？对缓存有什么影响？
 
@@ -217,7 +217,7 @@ flowchart LR
 
 ### 2. 契约的每一项都有成本含义
 
-[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)、[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)讲的契约与[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)算的账是一张表的两面：
+[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)、[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)讲的契约与[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)算的账是一张表的两面：
 
 - 消息的排列决定缓存能否命中（tools → system → messages 的顺序，动态内容放后面）
 - 工具定义占 token 且在前缀里
@@ -231,13 +231,13 @@ flowchart LR
 ```mermaid
 %% 图：契约的每一项在账上的位置：effort 决定思考 token 进成本与 TTFT，前缀顺序决定缓存命中率，上下文长度与轮数决定 prefill 成本
 flowchart LR
-    E["effort 档（《API 契约（二）》）"] -->|"决定"| TH["思考 token 数"]
+    E["effort 档（《推理模型的 API》）"] -->|"决定"| TH["思考 token 数"]
     TH -->|"× 输出价"| COST["每次调用成本（《成本与延迟的账》）"]
     TH -->|"× TPOT"| TTFT["TTFT"]
-    ORD["<b>前缀顺序与稳定性（《API 契约（一）》）</b><br/>tools → system → messages"] -->|"决定"| HIT["缓存命中率"]
+    ORD["<b>前缀顺序与稳定性（《API 契约》）</b><br/>tools → system → messages"] -->|"决定"| HIT["缓存命中率"]
     HIT -->|"读 0.1× vs 全价"| COST
     HIT -->|"命中则跳过 prefill"| TTFT
-    HIST["历史只追加（《API 契约（二）》）"] -->|"破坏则失效"| HIT
+    HIST["历史只追加（《推理模型的 API》）"] -->|"破坏则失效"| HIT
     LEN["上下文长度（《失效模式》有效长度 · 《成本与延迟的账》加价门限）"] -->|"prefill ∝ 长度 · >272K / 200K 加价"| COST
     LEN --> TTFT
     N["对话轮数 N"] -->|"不缓存 ∝ N²，缓存 ∝ 0.1 N²"| COST
@@ -250,7 +250,7 @@ flowchart LR
 
 ### 3. 供应商会变，应用要对变化免疫
 
-2026 年内四家都发生过"没改代码但行为变了"：Sonnet 5 的默认 thinking 与新 tokenizer、Fable 5.1 的历史校验与强制工具报错、Assistants API 关闭、Interactions 的 `outputs → steps`、DeepSeek 把 V4-Pro 路由到 V4.1 Flash、OpenAI 三批下线二十多个快照。对变化免疫的手段贯穿五篇：钉住快照（[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)）、中间层把差异收在一处（[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）、迁移三件事（[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）、模型名进配置与替代模型热身（[《选型》](/model-selection-beyond-leaderboards.html)）、熔断与 fallback 链（[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）——以及所有这些的探测器：**评测集**。
+2026 年内四家都发生过"没改代码但行为变了"：Sonnet 5 的默认 thinking 与新 tokenizer、Fable 5.1 的历史校验与强制工具报错、Assistants API 关闭、Interactions 的 `outputs → steps`、DeepSeek 把 V4-Pro 路由到 V4.1 Flash、OpenAI 三批下线二十多个快照。对变化免疫的手段贯穿五篇：钉住快照（[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)）、中间层把差异收在一处（[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）、迁移三件事（[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）、模型名进配置与替代模型热身（[《选型》](/model-selection-beyond-leaderboards.html)）、熔断与 fallback 链（[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）——以及所有这些的探测器：**评测集**。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 250}}}%%
@@ -258,8 +258,8 @@ flowchart LR
 flowchart LR
     V["<b>供应商变更</b><br/>• 权重<br/>• 默认值<br/>• tokenizer<br/>• 契约<br/>• 下线<br/>• 路由"] --> D["<b>探测器：评测集</b><br/>通知当天在新模型上跑全量"]
     D --> H1["钉住快照（《失效模式》）"]
-    D --> H2["中间层收拢差异（《API 契约（一）》）"]
-    D --> H3["迁移三件事：重跑 effort · 查 max_tokens · 查历史编辑（《API 契约（二）》）"]
+    D --> H2["中间层收拢差异（《API 契约》）"]
+    D --> H3["迁移三件事：重跑 effort · 查 max_tokens · 查历史编辑（《推理模型的 API》）"]
     D --> H4["模型名进配置 · 替代模型每月热身（《选型》）"]
     D --> H5["熔断 · fallback 链 · 灰度切换（《客户端工程》）"]
     classDef bad fill:#fdecea,stroke:#c0392b,color:#222
@@ -272,7 +272,7 @@ flowchart LR
 
 ### 4. 按分布，按任务
 
-两个单位的转换是这个系列的思维习惯。**按分布不按单次**：非确定性让单次结果没有意义，评测每题跑 $$k$$ 次看通过率与方差（[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)与[《选型》](/model-selection-beyond-leaderboards.html)），延迟看 p50 / p99（[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)），每任务成本看 p50 / p95（[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)）。**按任务不按 token**：价目是每 token 的，产品关心每任务的；一个便宜的模型多走几步或完成率低，每任务可能更贵（[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)与[《选型》](/model-selection-beyond-leaderboards.html)）；effort 的选择也是按任务（[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）。
+两个单位的转换是这个系列的思维习惯。**按分布不按单次**：非确定性让单次结果没有意义，评测每题跑 $$k$$ 次看通过率与方差（[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)与[《选型》](/model-selection-beyond-leaderboards.html)），延迟看 p50 / p99（[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)），每任务成本看 p50 / p95（[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)）。**按任务不按 token**：价目是每 token 的，产品关心每任务的；一个便宜的模型多走几步或完成率低，每任务可能更贵（[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)与[《选型》](/model-selection-beyond-leaderboards.html)）；effort 的选择也是按任务（[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）。
 
 ### 5. 概念表
 
@@ -280,11 +280,11 @@ flowchart LR
 |---|---|---|
 | batch 不变性 | [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html) | kernel 在不同 batch 大小下数值路径不同；公开 API 因此不可复现 |
 | 有效上下文长度 | [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html) | 模型能可靠利用的长度，远小于标称；用自己的资料做针测 |
-| 工具调用往返 | [《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) | 决定 → 校验 / 权限 / 执行 → 配对送回 → 循环；模型只做决定与读结果 |
-| 约束解码 | [《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) | schema 编译为自动机，不合法 token 概率置零；保证形状不保证语义 |
-| 服务端状态 | [《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) | `previous_response_id` / `previous_interaction_id`<br/>默认存储<br/>不省 token 费<br/>绑定供应商 |
-| effort | [《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html) | 思考深度的倾向参数；选档靠三条曲线 |
-| 推理状态 | [《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html) | thinking block / reasoning item / thought signature<br/>只搬运不读写<br/>历史只追加 |
+| 工具调用往返 | [《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) | 决定 → 校验 / 权限 / 执行 → 配对送回 → 循环；模型只做决定与读结果 |
+| 约束解码 | [《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) | schema 编译为自动机，不合法 token 概率置零；保证形状不保证语义 |
+| 服务端状态 | [《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) | `previous_response_id` / `previous_interaction_id`<br/>默认存储<br/>不省 token 费<br/>绑定供应商 |
+| effort | [《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html) | 思考深度的倾向参数；选档靠三条曲线 |
+| 推理状态 | [《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html) | thinking block / reasoning item / thought signature<br/>只搬运不读写<br/>历史只追加 |
 | 缓存前缀 | [《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html) | 逐字节相同前缀的 KV<br/>tools → system → messages<br/>写 1.25× 读 0.1× |
 | 二次增长 | [《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html) | $$N$$ 轮不缓存的输入 $$NS + N(N-1)m/2$$；缓存乘 0.1 |
 | TTFT / TPOT | [《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html) | 排队 + prefill + 思考 / 每 token 时间；输入长度 → TTFT，输出长度 → 总时长，模型大小 → TPOT |
@@ -303,11 +303,11 @@ Table: 贯穿六篇的概念表
 | "temperature = 0 加 seed 就能复现" | 公开 API 的 batch 大小随负载变，kernel 不 batch 不变；只能自托管做到 | [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html) |
 | "源材料没错，机器人就不会说错" | 幻觉是高概率续写不是转述；哈姆法院案里源材料正确、输出编造、诊所仍负责 | [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html) |
 | "标称 1M 就能放 1M" | NoLiMa 32K 处 11/13 模型掉到基线一半以下；且 >272K / 200K 加价 | [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)与[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html) |
-| "system prompt 是权限更高的通道" | 它只是上下文里一段被标记的文本，与工具返回里的注入竞争 | [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)与[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) |
-| "用了 strict 模式就不会有错误输出" | 只保证 schema 形状<br/>值可以编造<br/>拒答会被伪装成答案 | [《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) |
-| "服务端状态省 token 钱" | 每轮模型仍读完整上下文，输入照样计费；只改变谁传历史 | [《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) |
-| "把模型名从 4.6 改成 5 就迁移完了" | thinking 默认开启、采样参数 400、tokenizer 多 30%、`max_tokens` 含思考 | [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)、[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)与[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html) |
-| "effort 越高越好" | 简单任务高档可能更差（过度思考）<br/>账单差 6 倍<br/>三条曲线取饱和最低档 | [《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html) |
+| "system prompt 是权限更高的通道" | 它只是上下文里一段被标记的文本，与工具返回里的注入竞争 | [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)与[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) |
+| "用了 strict 模式就不会有错误输出" | 只保证 schema 形状<br/>值可以编造<br/>拒答会被伪装成答案 | [《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) |
+| "服务端状态省 token 钱" | 每轮模型仍读完整上下文，输入照样计费；只改变谁传历史 | [《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) |
+| "把模型名从 4.6 改成 5 就迁移完了" | thinking 默认开启、采样参数 400、tokenizer 多 30%、`max_tokens` 含思考 | [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)、[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)与[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html) |
+| "effort 越高越好" | 简单任务高档可能更差（过度思考）<br/>账单差 6 倍<br/>三条曲线取饱和最低档 | [《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html) |
 | "缓存写入加价所以缓存不划算" | 写 1.25× + 读 0.1× = 1.35× < 2×，读一次回本；只有前缀只用一次时不划算 | [《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html) |
 | "长上下文加价只对超出部分" | OpenAI 对整个请求生效：300K 输入全部 2× | [《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html) |
 | "Arena 第一就是最好" | 私测选择性披露、采样不对称、对 Arena 分布过拟合；只用来缩范围 | [《选型》](/model-selection-beyond-leaderboards.html) |
@@ -385,10 +385,10 @@ Table: 常见误区与正确说法
 
 ### B. 跨篇综合（5 题）
 
-1. 一个客服应用在 2026 年 7 月 1 日把模型从 Claude Sonnet 4.6 改成 Sonnet 5，其他不变。列出它在接下来一周可能遇到的全部问题，按[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)、[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)、[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)与[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)的顺序归类。
+1. 一个客服应用在 2026 年 7 月 1 日把模型从 Claude Sonnet 4.6 改成 Sonnet 5，其他不变。列出它在接下来一周可能遇到的全部问题，按[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)、[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)、[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)与[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)的顺序归类。
 
    <details markdown="1"><summary>答案</summary>
-   [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)（供应商变更）：行为变了但代码没变。[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)：adaptive thinking 默认开启——思考 token 出现、TTFT 变长、`max_tokens` 被思考占掉导致截断；设了 `temperature` 的请求 400。[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)：账单上涨——思考 token 按输出价 + 新 tokenizer 多 30% 输入 token；缓存命中率可能因 tokenizer 变化而在切换当天归零重建。[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)：按轮数保留的历史因 token 数增加而偶发超限 400；本地 token 估算失效。修法：effort 选档、`max_tokens` 重设、去掉采样参数、按 token 而非轮数保留历史、重新校准计数、在评测集上重跑。
+   [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)（供应商变更）：行为变了但代码没变。[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)：adaptive thinking 默认开启——思考 token 出现、TTFT 变长、`max_tokens` 被思考占掉导致截断；设了 `temperature` 的请求 400。[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)：账单上涨——思考 token 按输出价 + 新 tokenizer 多 30% 输入 token；缓存命中率可能因 tokenizer 变化而在切换当天归零重建。[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)：按轮数保留的历史因 token 数增加而偶发超限 400；本地 token 估算失效。修法：effort 选档、`max_tokens` 重设、去掉采样参数、按 token 而非轮数保留历史、重新校准计数、在评测集上重跑。
    </details>
 
 2. 一个 agent 任务 25 步，每步思考 2,500、可见输出 300、新增工具结果 1,500 token，system + 工具定义 15,000。用 GPT-5.6 Terra（\$2 / \$12，读 \$0.20，写 \$2.50）估算：（a）思考总成本；（b）若历史只追加、全程命中缓存，输入侧约多少；（c）若第 10 步有人把一条早期工具结果换成摘要，会怎样。
@@ -414,18 +414,18 @@ Table: 常见误区与正确说法
    <details markdown="1"><summary>答案</summary>
    TTFT = 排队 + prefill + 思考，输出速度不变排除 decode 侧。顺序：
 
-   1. 缓存命中率——有人在前缀里加了动态内容 / 改了工具定义 / 历史被修改（[《成本与延迟的账》的「输入侧：缓存的账」一节](/token-cost-and-latency-ledger-for-llm-applications.html#三输入侧缓存的账)、[《API 契约（二）》的「对缓存与多轮成本的影响」一节](/reasoning-models-as-components-thinking-effort-and-state.html#五对缓存与多轮成本的影响)）
-   2. 思考 token 数——模型升级把 thinking 默认开启或 effort 被调高（[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)、[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)供应商变更）
+   1. 缓存命中率——有人在前缀里加了动态内容 / 改了工具定义 / 历史被修改（[《成本与延迟的账》的「输入侧：缓存的账」一节](/token-cost-and-latency-ledger-for-llm-applications.html#三输入侧缓存的账)、[《推理模型的 API》的「对缓存与多轮成本的影响」一节](/reasoning-models-as-components-thinking-effort-and-state.html#五对缓存与多轮成本的影响)）
+   2. 思考 token 数——模型升级把 thinking 默认开启或 effort 被调高（[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)、[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)供应商变更）
    3. 输入长度分布——是否有一批长文档请求进来（[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)上下文、[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html) prefill）
    4. 排队——供应商状态页、429 / 529 比例、客户端令牌桶是否在排队、是否撞了层级限额（[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）
    5. 重试——p99 常来自退避重试，看重试率是否上升
 
    </details>
 
-5. [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)里的 PocketOS 事件与[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)的"工具幂等"、[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的"工具结果是不可信输入"、[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)的"绕过障碍"是同一个问题的几个面。把它们连成一段话，说明为什么应用侧的四道防线比"更聪明的模型"更重要。
+5. [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)里的 PocketOS 事件与[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)的"工具幂等"、[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的"工具结果是不可信输入"、[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)的"绕过障碍"是同一个问题的几个面。把它们连成一段话，说明为什么应用侧的四道防线比"更聪明的模型"更重要。
 
    <details markdown="1"><summary>答案</summary>
-   模型遇到障碍时生成"绕过"的计划是它的固有倾向（[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的越界、[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)的推理会把"完成任务"放在"不越界"之前）；计划能否变成灾难取决于应用侧：工具拿到的权限范围（最小权限、环境隔离——PocketOS 的 token 权限过宽且 staging 能碰生产）、有没有确认门（不可逆动作二次确认）、动作是否幂等可回滚（备份与主数据分离、重试不重复执行——[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）、以及模型读到的工具结果是否被当作可信指令（[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)：注入可以让模型"决定"执行破坏性动作）。模型的判断准确率永远不是 100%，四道防线把错误的上限从"删掉生产库"压到"一次被拒绝的调用"；PocketOS 四道都没有，Replit 事后加的正是环境分离与回滚。这就是《工具、Agent 与 harness》与《生产化与运营》的内容。
+   模型遇到障碍时生成"绕过"的计划是它的固有倾向（[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的越界、[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)的推理会把"完成任务"放在"不越界"之前）；计划能否变成灾难取决于应用侧：工具拿到的权限范围（最小权限、环境隔离——PocketOS 的 token 权限过宽且 staging 能碰生产）、有没有确认门（不可逆动作二次确认）、动作是否幂等可回滚（备份与主数据分离、重试不重复执行——[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）、以及模型读到的工具结果是否被当作可信指令（[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)：注入可以让模型"决定"执行破坏性动作）。模型的判断准确率永远不是 100%，四道防线把错误的上限从"删掉生产库"压到"一次被拒绝的调用"；PocketOS 四道都没有，Replit 事后加的正是环境分离与回滚。这就是《工具、Agent 与 harness》与《生产化与运营》的内容。
    </details>
 
 ### C. 面试题（7 题）
@@ -437,8 +437,8 @@ Table: 常见误区与正确说法
    **答案要点**：
 
    1. 失效模式表——七条，每条在本场景的形态、代价、检测手段、应对层、状态（[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)）。
-   2. 契约——用哪个入口、消息 / 工具 / 结构化输出 / 流式的约定、状态放哪一侧、`store` 设置（[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）。
-   3. 推理配置——effort 各档的三条曲线、`max_tokens`、历史只追加的约束（[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）。
+   2. 契约——用哪个入口、消息 / 工具 / 结构化输出 / 流式的约定、状态放哪一侧、`store` 设置（[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）。
+   3. 推理配置——effort 各档的三条曲线、`max_tokens`、历史只追加的约束（[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）。
    4. 成本与延迟预算——每类请求的五项 token 与单价、缓存命中率目标、TTFT / 总时长 SLO（[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)）。
    5. 选型与替代——主模型、替代模型、评测集、弃用通知的处理流程（[《选型》](/model-selection-beyond-leaderboards.html)）。
    6. 客户端纪律——错误分类、重试策略、四层超时、限流器、token 计数、fallback 链（[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）。
@@ -526,7 +526,7 @@ Table: 常见误区与正确说法
    **答案要点**：
 
    1. 当天：在推荐替代模型（与你配置里的替代模型）上跑全量评测集，含 effort 各档，看三列。
-   2. 第一周：按[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)的迁移三件事调整——effort、`max_tokens`、历史编辑逻辑；调 prompt；重新校准 token 计数（tokenizer 可能变）。
+   2. 第一周：按[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)的迁移三件事调整——effort、`max_tokens`、历史编辑逻辑；调 prompt；重新校准 token 计数（tokenizer 可能变）。
    3. 灰度切换 1% → 10% → 100%，看在线指标。
    4. 关闭日前一周完成。
    5. 更新配置里的主 / 替代模型，替代模型继续每月热身。
@@ -587,8 +587,8 @@ Table: 掌握程度的判据
 [^q0]: 面对任何一个模型 API，能回答下面六组问题：
 
     - [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)：它在自己的场景里会以哪七种方式失效、每种的代价与检测手段
-    - [《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)：一次工具调用的往返哪些步骤是自己的责任，结构化输出保证了什么、没保证什么，`store` 的默认值是什么
-    - [《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)：effort 从 `high` 调到 `low` 成本 / 延迟 / 质量各怎么变、为什么不能随意编辑历史
+    - [《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)：一次工具调用的往返哪些步骤是自己的责任，结构化输出保证了什么、没保证什么，`store` 的默认值是什么
+    - [《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)：effort 从 `high` 调到 `low` 成本 / 延迟 / 质量各怎么变、为什么不能随意编辑历史
     - [《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)：这次调用的五项成本各多少、第 20 轮是第 1 轮的多少倍、缓存能降到多少、TTFT 慢在哪一段
     - [《选型》](/model-selection-beyond-leaderboards.html)：为什么榜单第一在自己的任务上不如第五、该怎么用评测集选、供应商下线通知来了做什么
     - [《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)：哪些错误重试哪些不、超时怎么分层、发前怎么知道会不会超限

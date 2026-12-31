@@ -110,7 +110,7 @@ Table: 六篇的主题与建立的东西
 
 > 核心问题：**约束解码在推理引擎里是怎么实现的？为什么 strict 模式对 schema 有限制？schema 该怎么设计才既可靠又不损害推理？解析失败了怎么修？[^q3]**
 
-《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)讲了结构化输出的三个层次与"保证语法不保证语义"。这一篇深入：约束解码把 JSON schema 编译成状态机（正则 / 上下文无关文法），每一步采样时把不合法 token 的概率置零——Outlines、XGrammar、llguidance 一类库在 vLLM 与 SGLang 里的实现，四家 API 的 strict 模式为什么要求 `additionalProperties: false`、所有字段 required、不支持部分 schema 特性（编译成本与状态空间），首次使用一个 schema 的编译延迟与缓存。schema 设计模式：推理字段排在结论前（字段顺序即生成顺序）、显式的拒答 / 不确定出口、枚举替代自由字符串、避免深层可选嵌套、数组长度上限；"直接输出严格格式损害推理"的证据与推理模型对它的缓解。解析层：Pydantic / zod / instructor 一类的角色，业务校验，失败的修复（把校验错误放回上下文重试一次），流式部分 JSON 的增量解析，`stop_reason` 为 `max_tokens` 时的处理。格式遵循率作为独立指标。
+《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)讲了结构化输出的三个层次与"保证语法不保证语义"。这一篇深入：约束解码把 JSON schema 编译成状态机（正则 / 上下文无关文法），每一步采样时把不合法 token 的概率置零——Outlines、XGrammar、llguidance 一类库在 vLLM 与 SGLang 里的实现，四家 API 的 strict 模式为什么要求 `additionalProperties: false`、所有字段 required、不支持部分 schema 特性（编译成本与状态空间），首次使用一个 schema 的编译延迟与缓存。schema 设计模式：推理字段排在结论前（字段顺序即生成顺序）、显式的拒答 / 不确定出口、枚举替代自由字符串、避免深层可选嵌套、数组长度上限；"直接输出严格格式损害推理"的证据与推理模型对它的缓解。解析层：Pydantic / zod / instructor 一类的角色，业务校验，失败的修复（把校验错误放回上下文重试一次），流式部分 JSON 的增量解析，`stop_reason` 为 `max_tokens` 时的处理。格式遵循率作为独立指标。
 
 ### 4. 上下文预算与压缩：给每一部分定配额，超了怎么办
 
@@ -124,7 +124,7 @@ Table: 六篇的主题与建立的东西
 4. **隔离**——子 agent 在自己的窗口里做探索，只把摘要带回。
 5. **复述**——Manus 的 todo.md：把目标写在上下文末尾并不断更新，对抗"目标漂到中间"。
 
-压缩与推理状态的关系（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)：只能在思考链结束处做），以及**怎么评测压缩**——用"压缩前后模型能否回答同一组问题"探测什么存活了。一张表比较五个系统的阈值与策略。
+压缩与推理状态的关系（《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)：只能在思考链结束处做），以及**怎么评测压缩**——用"压缩前后模型能否回答同一组问题"探测什么存活了。一张表比较五个系统的阈值与策略。
 
 ### 5. prompt caching 与上下文的排列
 

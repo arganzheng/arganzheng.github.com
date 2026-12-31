@@ -249,7 +249,7 @@ flowchart TB
 
 ### 3. 不"整理"历史
 
-工程师的本能是让上下文整洁：合并连续的用户消息、把冗长的工具返回换成一句总结、纠正模型上一轮的一个错字。每一项都是修改历史、都让前缀失效、都可能破坏推理状态（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）。整洁的正确时机只有一个：压缩（[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)），一次做完、接受一次失效。
+工程师的本能是让上下文整洁：合并连续的用户消息、把冗长的工具返回换成一句总结、纠正模型上一轮的一个错字。每一项都是修改历史、都让前缀失效、都可能破坏推理状态（《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）。整洁的正确时机只有一个：压缩（[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)），一次做完、接受一次失效。
 
 ### 4. 长 TTL 的账
 
@@ -327,7 +327,7 @@ id 写在系统指令最前面时，两次请求从第 38 个字节就分叉，�
 
 ### 4. 从 trace 计算
 
-《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的中间层记录了四类 token；每个请求算命中率，按会话、按请求类型、按模型聚合；再加两个派生指标——**未缓存输入 token / 请求**（绝对量）与**缓存节省的美元 / 天**（$$n_{\text{hit}} \times (p_{\text{in}} - p_{\text{hit}})$$ 减去写入加价）。第二个数字通常是让团队认真对待排列规则的那一个。命中率、未缓存 token / 请求、缓存节省美元 / 天三个指标按请求类型分开上仪表盘，命中率骤降时对照部署时间线告警。
+《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的中间层记录了四类 token；每个请求算命中率，按会话、按请求类型、按模型聚合；再加两个派生指标——**未缓存输入 token / 请求**（绝对量）与**缓存节省的美元 / 天**（$$n_{\text{hit}} \times (p_{\text{in}} - p_{\text{hit}})$$ 减去写入加价）。第二个数字通常是让团队认真对待排列规则的那一个。命中率、未缓存 token / 请求、缓存节省美元 / 天三个指标按请求类型分开上仪表盘，命中率骤降时对照部署时间线告警。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 252}}}%%

@@ -77,14 +77,14 @@ flowchart TB
 loop(task):
     ctx = [system, tools, task]
     for step in 1..MAX_STEPS:                       # 卫士 ①：步数
-        resp = model(ctx)                           # 一次调用（《模型作为组件》的《API 契约（一）》）
-        ctx.append(resp.message)                    # 含 thinking 块（《模型作为组件》的《API 契约（二）》）
+        resp = model(ctx)                           # 一次调用（《模型作为组件》的《API 契约》）
+        ctx.append(resp.message)                    # 含 thinking 块（《模型作为组件》的《推理模型的 API》）
         if no resp.tool_calls: return resp.text     # 终止条件 A：模型说完了
         for call in resp.tool_calls:                # 可并行
             if is_repeat(call, ctx): warn(ctx)       # 卫士 ②：重复调用
             if not permitted(call): result = deny(call)   # 权限（《权限、沙箱与安全边界》）
             else: result = run(call, timeout=T)     # 卫士 ③：单次超时；沙箱（《权限、沙箱与安全边界》）
-            ctx.append(tool_result(call.id, result))       # 配对（《模型作为组件》的《API 契约（一）》）
+            ctx.append(tool_result(call.id, result))       # 配对（《模型作为组件》的《API 契约》）
         if tokens(ctx) > BUDGET: compact(ctx)       # 卫士 ④：预算；压缩（《长任务的上下文管理与子 agent》）
     return partial(ctx)                             # 终止条件 B：预算耗尽，交付部分结果
 ```
@@ -109,19 +109,19 @@ Table: 本文的章节安排
 
 ### 1. 组装上下文
 
-《Prompt 与上下文工程》的七层在这里被拼成一次请求。循环特有的部分：**只追加**（历史不修改，否则缓存与推理状态都坏——《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)、《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)）、**工具返回的截断与卸载**（《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)）、**当前目标的复述**（[《长任务的上下文管理与子 agent》](/long-horizon-context-management-and-subagents.html)）。失控点：动态内容混进前缀让每一步都是缓存写入；工具返回不截断让上下文在十几步内爆掉。
+《Prompt 与上下文工程》的七层在这里被拼成一次请求。循环特有的部分：**只追加**（历史不修改，否则缓存与推理状态都坏——《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)、《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)）、**工具返回的截断与卸载**（《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)）、**当前目标的复述**（[《长任务的上下文管理与子 agent》](/long-horizon-context-management-and-subagents.html)）。失控点：动态内容混进前缀让每一步都是缓存写入；工具返回不截断让上下文在十几步内爆掉。
 
 ### 2. 调模型
 
-一次《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的调用：流式、带工具定义、带 effort（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）。失控点：
+一次《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的调用：流式、带工具定义、带 effort（《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）。失控点：
 
 - 没有超时（一次调用挂住整个循环）；
 - 重试策略不区分错误类型（《模型作为组件》的[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）；
-- 每步都用最高 effort（成本与 TTFT，《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)的按步选档）。
+- 每步都用最高 effort（成本与 TTFT，《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)的按步选档）。
 
 ### 3. 解析输出
 
-模型返回文本、工具调用、或两者。**工具调用是模型的"决定"，不是执行**——这是《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的协议：`call_id`、`name`、`arguments`。失控点：参数不是合法 JSON（strict 工具 schema 解决）、调用了不存在的工具（把错误作为结果送回让它改）、同一步返回了互相矛盾的多个调用。
+模型返回文本、工具调用、或两者。**工具调用是模型的"决定"，不是执行**——这是《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的协议：`call_id`、`name`、`arguments`。失控点：参数不是合法 JSON（strict 工具 schema 解决）、调用了不存在的工具（把错误作为结果送回让它改）、同一步返回了互相矛盾的多个调用。
 
 ### 4. 权限与执行
 
@@ -129,7 +129,7 @@ Table: 本文的章节安排
 
 ### 5. 写回
 
-每个 `call_id` 对应一条结果，缺一个就 400；错误也是结果（`is_error`）；大结果卸载留引用。失控点：漏配对；结果里带了注入文字（工具返回是不可信输入——《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)、《生产化与运营》）。
+每个 `call_id` 对应一条结果，缺一个就 400；错误也是结果（`is_error`）；大结果卸载留引用。失控点：漏配对；结果里带了注入文字（工具返回是不可信输入——《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)、《生产化与运营》）。
 
 ### 6. 终止
 
@@ -190,7 +190,7 @@ Codex CLI 的 `codex-rs` 是一个一百多个 crate 的 Rust 工作区，`core`
 
 ### 2. turn loop：一次用户输入触发
 
-收到 `Op::UserInput` 后：组装 prompt（系统指令、`AGENTS.md`——`core/src/agents_md.rs`、工具定义、对话历史），调 Responses API（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)：Codex 只对接 Responses，reasoning item 跨轮保留），处理返回的输出项——文本推给客户端，工具调用交给第三层，直到模型不再返回工具调用。压缩在这一层的边界触发（《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)讲过：轮前检查 + 长工具链的循环边界，`core/src/compact.rs` 一族）。
+收到 `Op::UserInput` 后：组装 prompt（系统指令、`AGENTS.md`——`core/src/agents_md.rs`、工具定义、对话历史），调 Responses API（《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)：Codex 只对接 Responses，reasoning item 跨轮保留），处理返回的输出项——文本推给客户端，工具调用交给第三层，直到模型不再返回工具调用。压缩在这一层的边界触发（《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)讲过：轮前检查 + 长工具链的循环边界，`core/src/compact.rs` 一族）。
 
 ### 3. 工具编排器
 

@@ -158,7 +158,7 @@ flowchart TB
 
 | 问题 | 要查清的 |
 |---|---|
-| 存多久 | OpenAI Responses 默认存 30 天（`store: true`）、ZDR 选项让不存；各家的默认与选项不同——《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) |
+| 存多久 | OpenAI Responses 默认存 30 天（`store: true`）、ZDR 选项让不存；各家的默认与选项不同——《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) |
 | 用于训练吗 | 消费级产品与 API 的条款不同<br/>企业条款通常默认不训练<br/>**核对合同不是网页** |
 | 存在哪 | 数据驻留区域；子处理者列表 |
 | 谁能看 | 供应商的访问控制与滥用监控（有些会人工审查被标记的内容） |

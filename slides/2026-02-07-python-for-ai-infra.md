@@ -374,6 +374,22 @@ flowchart TB
 
 <!-- v -->
 
+### 并发三篇：一个网关的三个故障
+
+**算力空着，请求却在排队：每篇解决一个故障，再把问题交给下一篇**
+
+| 篇 | 故障 | 解决办法 | 留下的问题 |
+|---|---|---|---|
+| 上：线程与进程 | 纯 Python 计算占住 GIL | 等待用线程，计算用进程 | 几千个请求都在等，开不起几千个线程 |
+| 中：asyncio | 一个同步调用卡住所有请求 | 阻塞代码移出事件循环 | 三种模型都有了，还没拼成服务 |
+| 下：组合成推理服务 | 队列一直涨，进程被杀 | 有界队列连接，超过上限就拒绝 | |
+
+<aside class="notes" markdown="1">
+原文 /python-concurrency-threads-and-processes.html 一.1；收尾见 /python-concurrency-combining-models-into-an-inference-service.html 第九章「并发三篇合起来」。
+</aside>
+
+<!-- v -->
+
 ### 并发 vs 并行
 
 ![并发与并行的时间线示意](/img/in-post/python-concurrency-threads-and-processes-concurrency-vs-parallelism.svg){: style="max-height: 380px"}
@@ -514,6 +530,24 @@ flowchart TB
 <aside class="notes" markdown="1">
 原文 /python-dynamic-mechanisms-reflection-and-class-creation.html。
 FastAPI 知道接口要什么参数，是因为 `inspect.signature` 能读出参数名、种类、注解和默认值。启动时读一次，生成绑定函数存进路由表。注册写法从轻到重：显式函数 → 类装饰器 → `__init_subclass__` → 元类。
+</aside>
+
+<!-- v -->
+
+### 动态机制两篇：框架写在前，你的代码写在后
+
+**前三步靠上篇的机制，后两步是代码来自别人才有的问题**
+
+| 接入一个新后端 | 靠什么 |
+|---|---|
+| 登记 | 类装饰器；外部的包用入口点 |
+| 取出 | 导入模块，`getattr` 按名字取类 |
+| 检查 | `inspect.signature` 核对方法的参数 |
+| 没有通过 | 必需的拒绝启动，可选的降级 |
+| 上线之后 | 能升级，管住谁有权填表 |
+
+<aside class="notes" markdown="1">
+原文 /python-dynamic-mechanisms-reflection-and-class-creation.html 一.1；收尾见 /python-dynamic-mechanisms-building-a-plugin-system.html 第九章「动态机制两篇合起来」。
 </aside>
 
 <!-- v -->

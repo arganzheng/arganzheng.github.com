@@ -7,7 +7,7 @@ tags: [AI, LLM, AI-Application, Structured Output, JSON Schema]
 catalog: true
 ---
 
-《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)把结构化输出分成三个层次——提示、JSON 模式、schema 约束——并给了一句结论：schema 约束保证语法不保证语义。这一篇把那一句展开成一篇：约束解码在推理引擎里是怎样实现的、为什么它能给出"不可能生成不合法 JSON"这样的硬保证、为什么 strict 模式对 schema 有限制；然后是应用侧的两件事——**schema 怎么设计**才既可靠又不损害模型的推理（字段顺序就是生成顺序，拒答要有出口，枚举替代自由字符串），**解析层怎么写**才能处理 schema 保证不了的那一半（业务校验、修复重试、流式部分 JSON、截断）。
+《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)把结构化输出分成三个层次——提示、JSON 模式、schema 约束——并给了一句结论：schema 约束保证语法不保证语义。这一篇把那一句展开成一篇：约束解码在推理引擎里是怎样实现的、为什么它能给出"不可能生成不合法 JSON"这样的硬保证、为什么 strict 模式对 schema 有限制；然后是应用侧的两件事——**schema 怎么设计**才既可靠又不损害模型的推理（字段顺序就是生成顺序，拒答要有出口，枚举替代自由字符串），**解析层怎么写**才能处理 schema 保证不了的那一半（业务校验、修复重试、流式部分 JSON、截断）。
 
 结构化输出是应用工程里少见的"硬"手段：它把一个概率行为（模型会不会按格式输出）变成一个确定性保证。理解它的机制能让你知道这个保证的边界在哪——边界之内可以放心去掉重试逻辑，边界之外一行校验都不能省。
 
@@ -170,7 +170,7 @@ Anthropic 的实现把 schema 注入为一段额外的 system 文本，实测约
 }
 ```
 
-模型先写证据、再写推理、最后给分类——结论以前面的内容为条件。反过来（先 `category` 再 `reasoning`）会让"推理"变成对已给出结论的事后辩护。2024 年的研究 *Let Me Speak Freely?* 发现强制严格格式会降低某些推理任务的表现，原因之一正是模型没有"先想"的空间；推理模型（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）在 thinking 阶段有了这个空间，问题缓解了很多，但字段顺序仍然有效——它让可见输出里也有一条从证据到结论的链，可以被审计。
+模型先写证据、再写推理、最后给分类——结论以前面的内容为条件。反过来（先 `category` 再 `reasoning`）会让"推理"变成对已给出结论的事后辩护。2024 年的研究 *Let Me Speak Freely?* 发现强制严格格式会降低某些推理任务的表现，原因之一正是模型没有"先想"的空间；推理模型（《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）在 thinking 阶段有了这个空间，问题缓解了很多，但字段顺序仍然有效——它让可见输出里也有一条从证据到结论的链，可以被审计。
 
 ```mermaid
 %% 图：字段顺序即生成顺序——evidence → reasoning → category 让结论以证据和推理为条件；反过来先 category 再 reasoning，推理变成对既定结论的事后辩护；实测「推理在前」通常高 2–5 个百分点，代价是每次多几十个输出 token
@@ -192,7 +192,7 @@ flowchart TB
 
 ### 2. 显式的拒答与不确定出口
 
-strict 模式下模型**必须**产出合法 JSON。没有出口，不该回答的输入也会得到一个看似合理的答案——《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的例子：乱码输入被分到 A / B / C 之一。每个 schema 都要有出口：分类加 `cannot_classify`，抽取字段允许 `null` 并配 `missing_reason`，判断题加 `insufficient_information`。OpenAI 的结构化输出响应里还有一个独立的 `refusal` 字段——模型因安全原因拒绝时不会硬凑 JSON，解析层在确认没有截断之后、解析 JSON 之前检查它（顺序见[「拒答与空值」一节](#6-拒答与空值)）。
+strict 模式下模型**必须**产出合法 JSON。没有出口，不该回答的输入也会得到一个看似合理的答案——《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的例子：乱码输入被分到 A / B / C 之一。每个 schema 都要有出口：分类加 `cannot_classify`，抽取字段允许 `null` 并配 `missing_reason`，判断题加 `insufficient_information`。OpenAI 的结构化输出响应里还有一个独立的 `refusal` 字段——模型因安全原因拒绝时不会硬凑 JSON，解析层在确认没有截断之后、解析 JSON 之前检查它（顺序见[「拒答与空值」一节](#6-拒答与空值)）。
 
 ### 3. 枚举替代自由字符串
 
@@ -212,7 +212,7 @@ strict 模式下模型**必须**产出合法 JSON。没有出口，不该回答�
 
 ### 7. 用工具 schema 还是输出 schema
 
-结构化输出成熟前的替代做法是定义一个 `report_result` 工具并强制调用；现在两者语义不同：**输出 schema**用于"这一步的最终结果"，**工具 schema**用于"要调用某个动作"。混用的代价《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)讲过（Fable 5.1 起强制工具调用报错）；原则是结果用 `output_config.format` / `text.format`，动作用 tools。
+结构化输出成熟前的替代做法是定义一个 `report_result` 工具并强制调用；现在两者语义不同：**输出 schema**用于"这一步的最终结果"，**工具 schema**用于"要调用某个动作"。混用的代价《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)讲过（Fable 5.1 起强制工具调用报错）；原则是结果用 `output_config.format` / `text.format`，动作用 tools。
 
 ## 四、解析层
 
@@ -289,7 +289,7 @@ for raw in samples:
 
 ### 5. 截断
 
-`max_tokens` 不够时 JSON 在中间被切断，`stop_reason` / `finish_reason` 是 `max_tokens` / `length`——这在 strict 模式下**仍会发生**（自动机保证每一步合法，不保证能走到终态）。解析层先查 `stop_reason`；推理模型上 `max_tokens` 含思考 token（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)），要留够。截断的处理是提高 `max_tokens` 重试一次或缩小 schema。
+`max_tokens` 不够时 JSON 在中间被切断，`stop_reason` / `finish_reason` 是 `max_tokens` / `length`——这在 strict 模式下**仍会发生**（自动机保证每一步合法，不保证能走到终态）。解析层先查 `stop_reason`；推理模型上 `max_tokens` 含思考 token（《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)），要留够。截断的处理是提高 `max_tokens` 重试一次或缩小 schema。
 
 ### 6. 拒答与空值
 

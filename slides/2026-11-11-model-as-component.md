@@ -26,8 +26,8 @@ transition: slide
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 170}}}%%
 flowchart TB
-    C1["01 失效模式"] --> C2["02 API 契约（一）"]
-    C2 --> C3["03 API 契约（二）"]
+    C1["01 失效模式"] --> C2["02 API 契约"]
+    C2 --> C3["03 推理模型的 API"]
     C2 & C3 --> C4["04 成本与延迟的账"]
     C1 & C4 --> C5["05 选型"]
     C1 & C2 & C4 --> C6["06 客户端工程"]
@@ -87,7 +87,7 @@ F6 供应商变更同时影响 prefill 与采样。
 
 ---
 
-## 02 · API 契约（一）：四家 API 的共同骨架
+## 02 · API 契约——四家 API 的共同骨架
 
 **块列表进出；工具调用是协议不是功能；结构化输出保证语法不保证语义**
 
@@ -128,7 +128,7 @@ req = messages + tools；asst = assistant 消息（含 1..n 个 tool_call）；t
 
 ---
 
-## 03 · API 契约（二）：推理模型加了什么维度
+## 03 · 推理模型的 API：加了什么维度
 
 **思考按输出价计费且占 TTFT；effort 是倾向不是预算；思考是只搬运的跨轮状态**
 
@@ -350,7 +350,7 @@ flowchart TB
 | 部分 | 一句话 | 出处 |
 |---|---|---|
 | 失效模式 | 七条性质，每条可检测 | [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html) |
-| 契约 | 块列表进出；工具调用是协议；思考是只搬运的状态 | [《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)、[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html) |
+| 契约 | 块列表进出；工具调用是协议；思考是只搬运的状态 | [《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)、[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html) |
 | 账 | 五项成本；读一次回本；TTFT 三段 | [《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html) |
 | 选型判据 | 自己的评测集；级联；弃用周期 | [《选型》](/model-selection-beyond-leaderboards.html) |
 | 客户端纪律 | 四类错误、四层超时、预算、传播取消 | [《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html) |

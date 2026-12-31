@@ -1,0 +1,130 @@
+# 改前 / 改后 for /versions/landing-a-mergeable-change/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "一：主线图与版本"
+    old: main-old.webp
+    new: main-new.webp
+    what: "主线分成「本机证明」「开 PR」「CI」「review 与结局」四段，每框写清这一关查什么；版本升到 PyTorch v2.16.0、vLLM v0.35.0。"
+    why: "两个项目的贡献规则都改过，按旧文做会被自动关闭或卡在 CI；原来的失败方式表、章节安排表与主线图讲的是同一份内容。"
+  - title: "一：一个 PR 的生命周期（双栏图）"
+    old: lifecycle-old.webp
+    new: lifecycle-new.webp
+    what: "PyTorch 一栏补上自动 triage、首次贡献等批准、自动 review 三步；标黄改为「要等别人」的步骤，两栏都标。"
+    why: "原图说 PyTorch 开 PR 就自动跑、只有 vLLM 要等人，现在两边都要等。"
+  - title: "二：大改动怎样拆成几个 PR"
+    old: split-old.webp
+    new: split-new.webp
+    what: "上限改为 1500 行；新增一图，并排画 ghstack 叠放与没有写权限时顺序开 PR。"
+    why: "外部贡献者用不了 ghstack，原文没有把能走的那条路讲清楚。"
+  - title: "三：vLLM 的测试要求"
+    old: agents-old.webp
+    new: agents-new.webp
+    what: "依据换成 tests/AGENTS.md：贴修复前的失败输出，不许改测试换绿。"
+    why: "原来引用的 AGENTS.md 四个问题已经不是现在的规则。"
+  - title: "四：性能数字怎样呈现"
+    old: numbers-old.webp
+    new: numbers-new.webp
+    what: "示例表换成 vLLM #63590 描述里的 kernel 计时，倍数最低的一行也留着，并逐项对照「六项」。"
+    why: "原表的数字没有出处。"
+  - title: "六：AI 政策提到写描述之前"
+    old: ai-old.webp
+    new: ai-new.webp
+    what: "从第十二章移到第六章；写明 PyTorch 的 Summary 只许人写、AI 内容放 Agent details，以及 agents-banned 标签。"
+    why: "政策决定描述的哪一栏能写什么，放在描述之后就晚了。"
+  - title: "七：PR 模板与签名"
+    old: template-old.webp
+    new: template-new.webp
+    what: "PyTorch 三个模板换成现在的一个，vLLM 换成 Motivation / Modifications / Result / Details；补 CLA、DCO 漏签时怎样补。"
+    why: "没有关联 actionable issue、也没写支持的 maintainer，PyTorch 会自动关闭 PR。"
+  - title: "八：CI 跑什么，谁能放行"
+    old: ci-old.webp
+    new: ci-new.webp
+    what: "新增依赖路径图：同一批 step 对两个 PR 各跑哪些；授权顺序表改成 /ci run 的判定流程图；补 @pytorchbot label、首次贡献等批准、改动位置对应的 ciflow 标签。"
+    why: "原文说 ciflow 标签要写权限、改 csrc 会跑全量，两条都不对；授权顺序带分支，表格看不出走向。"
+  - title: "九：CI 红了按什么顺序判断"
+    old: triage-old.webp
+    new: triage-new.webp
+    what: "判断表改成一张决策图：没跑、main 也红、偶发、自己的，每个出口写明做什么。"
+    why: "判断有先后，先看有没有跑，再看 main。"
+  - title: "十：kernel PR 的七件事"
+    new: seven-new.webp
+    what: "新增一节，列出 reviewer 看 kernel PR 时依次看的七件事；同一章补自动 review 与标签的流转。"
+    why: "原文只讲怎样回意见，没讲 reviewer 在看什么。"
+  - title: "十一：批准了为什么仍合不进"
+    old: rules-old.webp
+    new: rules-new.webp
+    what: "新增规则匹配图：一个 PR 改两个文件，逐条规则看文件与批准人是否都匹配；另补四类检查的流程图和 vLLM 的必过项。"
+    why: "merge_rules.yaml 要求同一条规则匹配全部文件，光看 yaml 看不出来。"
+  - title: "十一：合入之后，进哪个版本"
+    new: release-new.webp
+    what: "接收《读懂一个百万行的代码库》的发布节奏与 cherry-pick，配分叉图和两个项目的对照。"
+    why: "这是合入之后才会遇到的问题。"
+  - title: "十四：两份真实的日志样例"
+    old: samples-old.webp
+    new: samples-new.webp
+    what: "样例换成 PyTorch #208339 与 vLLM #47272：真实描述、CI 记录、review 往返；#47272 用的是旧模板，另列表对应到新模板。"
+    why: "原来两份样例和往返记录都是假设的。"
+removed:
+  - item: "表：这个环节典型的失败方式"
+    status: 合并
+    to: "[第一章](/landing-a-mergeable-change.html#一总览)的说明与各章开头"
+    why: "每一行的失败，在对应那一章里连同做法一起讲。"
+  - item: "表：六条通用做法与理由"
+    status: 合并
+    to: "[第一章](/landing-a-mergeable-change.html#一总览)的说明与第二至九章"
+    why: "理由和具体规定放在一起，不讲两遍。"
+  - item: "表：同一环节两种做法（第一章）"
+    status: 合并
+    to: "第十五章的两个项目逐环节对照"
+    why: "两张表重复，而且开头的概念还没讲到。"
+  - item: "表：交出的东西，合入之后还在不在（与四条说明）"
+    status: 挪走
+    to: "第十四章第 4 节"
+    why: "用到的标签、签名、日志，读到这里才都讲过。"
+  - item: "节与表：本文的章节安排"
+    status: 删了
+    to: "主线图"
+    why: "与主线图重复。"
+  - item: "PyTorch 的 fix_issue / docs_typo / preapproved 三个模板"
+    status: 删了
+    to: "第七章第 2 节的现行模板"
+    why: "v2.16.0 只剩一个模板。"
+  - item: "表：vLLM 的 PR 标题前缀"
+    status: 合并
+    to: "第七章第 3 节的常用标签表"
+    why: "现在接受任意描述性的方括号标签，不再是固定的几个。"
+  - item: "表：run_ci_command.py 的授权顺序"
+    status: 合并
+    to: "第八章第 5 节的判定流程图"
+    why: "判定有分支，也加了落后检查，用流程图表示。"
+  - item: "节：先看 main 上这个任务是不是绿的；表：分辨自己的与 main 的"
+    status: 合并
+    to: "第九章第 1 节的决策图"
+    why: "两处讲同一个判断。"
+  - item: "节：PyTorch 样例（按 fix_issue.md）、vLLM 样例（按旧模板）和两张日志表"
+    status: 删了
+    to: "第十四章的 #208339 与 #47272"
+    why: "原样例是假设的 PR，换成能点开核对的。"
+  - item: "节与表：review 往返记录表（填写示例）"
+    status: 删了
+    to: "第十四章第 3 节 #47272 的往返记录"
+    why: "原来的 reviewer 和意见是编的。"
+  - item: "表：性能案例的前后对比结果"
+    status: 删了
+    to: "第四章第 4 节的 #63590 计时表"
+    why: "原来的数字没有出处。"
+  - item: "`@pytorchbot` 与 trymerge.py 的参数对应、ghstack 合入检查的内部函数"
+    status: 删了
+    to: "第十一章第 1 节只留贡献者会敲的命令"
+    why: "贡献者用不到机器人的内部参数。"
+  - item: "test_areas 的文件名清单，以及 workflow、CODEOWNERS 等的计数"
+    status: 删了
+    to: "第十五章的文件位置表写明去哪里看"
+    why: "数字每版都变，不影响怎么做。"
+  - item: "Office Hours、4 个工作日可催"
+    status: 删了
+    to: "第十章第 1 节的现行时间"
+    why: "项目文档里已经没有这两条。"
+  - item: "开工前查重的三条命令"
+    status: 挪走
+    to: "[《找到切入点》](/finding-your-entry-point-in-open-source.html)"
+    why: "查重属于选题，那一篇已经讲了。"

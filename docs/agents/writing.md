@@ -404,7 +404,8 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
     matching release.
   - Inference, kernel and operator series: PyTorch v2.14.0, Triton v3.8.0, CUTLASS v4.7.1, CUDA Toolkit 13.2.1 (the
     set vLLM v0.35.0 is built with).
-  - Training, PyTorch and communication series: PyTorch v2.16.0 (torchtitan v0.5.0 needs a recent PyTorch). Their
+  - Training, PyTorch, communication and contributing series: PyTorch v2.16.0 (torchtitan v0.5.0 needs a recent PyTorch; the
+    contribution workflow changed in v2.16.0). Their
     overviews say why it differs from the inference series.
   - A series still on an older version moves to this set when it is next revised, whole series at once.
 

@@ -147,7 +147,7 @@ Table: 要钉住的依赖与不钉的后果
 
 ### 2. 依赖变更是别人替你做的发布
 
-供应商的模型更新、弃用（《模型作为组件》的[《选型》](/model-selection-beyond-leaderboards.html)的周期表）、价格变化、条款变化（[《治理与合规》](/governance-and-compliance-audit-retention-ai-act-and-labeling.html)）、API 变更（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的 2026 年变更清单）、MCP server 更新——都会改变系统行为，但不经你的流程。纳入的做法：
+供应商的模型更新、弃用（《模型作为组件》的[《选型》](/model-selection-beyond-leaderboards.html)的周期表）、价格变化、条款变化（[《治理与合规》](/governance-and-compliance-audit-retention-ai-act-and-labeling.html)）、API 变更（《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的 2026 年变更清单）、MCP server 更新——都会改变系统行为，但不经你的流程。纳入的做法：
 
 1. **探针集每日跑**（《评测、可观测与可追溯》的[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)——模型指纹）
 2. **订阅通知**（changelog、弃用邮件、状态页、MCP server 的 release）

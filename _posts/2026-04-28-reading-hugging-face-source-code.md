@@ -166,7 +166,7 @@ Table: 六行代码各自的入口、终点与对应的前置篇
 | 需要 | 到什么程度 | 在哪里学 |
 |---|---|---|
 | 工具箱《Hugging Face 生态》的六行代码 | 跑过一次，知道 `config.json` / `tokenizer.json` / `safetensors` 各是什么 | [工具箱的《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html) |
-| `nn.Module`、`state_dict`、`DataLoader` | 知道键名从属性路径来、`collate_fn` 做什么 | [工具箱的《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html) |
+| `nn.Module`、`state_dict`、`DataLoader` | 知道键名从属性路径来、`collate_fn` 做什么 | [工具箱的《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html) |
 | Transformer 的结构 | 能画出一个 decoder block，知道 RoPE、GQA、KV cache 各在哪 | 《[Transformer 原理与实现（01）：Transformer 长什么样——从一句话到下一个 token](/transformer-architecture-from-a-sentence-to-the-next-token.html)》 |
 | SFT / DPO / GRPO 的目标函数 | 认得 $$-\log\sigma(\beta\Delta)$$ 与 $$(R - \text{mean}) / \text{std}$$ | [后训练系列](/post-training-from-sft-to-verifiable-rewards.html)的《SFT》《在线 RL》《离线 RL》 |
 

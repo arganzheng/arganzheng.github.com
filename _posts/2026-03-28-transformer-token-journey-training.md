@@ -663,7 +663,7 @@ Table: 三种配置的 B、T 与一次更新用到的 token 数
 5. 更新：AdamW 用 `.grad` 更新 m、v，再改参数（第 1 步每个参数的改动大小都约等于学习率）；`zero_grad` 把 `.grad` 清掉；
 6. 换下一个 batch，回到 1。
 
-这六步就是[《算法工程师的工具箱（03）：PyTorch 使用层（上）——五个对象与二十行训练循环》](/pytorch-in-use-five-objects-and-a-training-loop.html)那二十行代码在模型内部做的事。几十万步之后，随机数就变成了一个语言模型（[《手搓 GPT（下）》的「先跑通：三条命令训出一个会续写的模型」一章](/nanogpt-train-py-and-training-a-model-that-writes.html#二先跑通三条命令训出一个会续写的模型)实训一个小的）。
+这六步就是[《算法工程师的工具箱（03）：PyTorch 使用层——五个对象与二十行训练循环》](/pytorch-in-use-five-objects-and-a-training-loop.html)那二十行代码在模型内部做的事。几十万步之后，随机数就变成了一个语言模型（[《手搓 GPT（下）》的「先跑通：三条命令训出一个会续写的模型」一章](/nanogpt-train-py-and-training-a-model-that-writes.html#二先跑通三条命令训出一个会续写的模型)实训一个小的）。
 
 **三个要点**：
 

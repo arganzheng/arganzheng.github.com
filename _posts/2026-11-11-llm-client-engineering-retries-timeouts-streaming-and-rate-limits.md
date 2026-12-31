@@ -125,12 +125,12 @@ Table: 本文的章节安排
 | 过载 | Anthropic 529 `overloaded_error`<br/>OpenAI 503 / 500 `server_error`<br/>Gemini 503 | 供应商侧容量 | **是**，退避更长 | 看状态页；触发 fallback 到另一模型 / 供应商 |
 | 网络 | 连接超时、连接重置、DNS | 到达前失败 | **是** | 幂等无忧（请求没到） |
 | 读超时 | 首事件 / 事件间 / 总超时 | 请求到了，可能已在生成 | **是**（但已生成的 token 可能计费） | 缩短输入、调低 effort、改流式 |
-| 请求非法 | 400 `invalid_request_error`：参数错、消息结构错（工具结果缺配对）、thinking block 校验失败 | 你的 bug 或契约变更 | **否** | 修代码；[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)、[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)的清单 |
+| 请求非法 | 400 `invalid_request_error`：参数错、消息结构错（工具结果缺配对）、thinking block 校验失败 | 你的 bug 或契约变更 | **否** | 修代码；[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)、[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)的清单 |
 | 上下文超限 | 400，OpenAI `context_length_exceeded`；Anthropic "prompt is too long" | 输入 + `max_tokens` 超过窗口 | **否**（重发同样超） | 发前数 token（第八章）；压缩历史 |
 | 输出截断 | 200 但 `stop_reason` / `finish_reason` = `max_tokens` / `length` | 回答不完整 | 视情况：提高 `max_tokens` 或调低 effort 后重试 | 监控比例 |
 | 内容过滤 / 拒答 | Anthropic `stop_reason: refusal`<br/>OpenAI `finish_reason: content_filter`（Azure 更常见）<br/>Gemini `finishReason: SAFETY` | 模型或供应商侧拒绝 | **否**（同样的输入同样拒） | 按产品逻辑处理<br/>记录<br/>不要静默重试绕过 |
 | 工具调用格式错 | 200 但 `arguments` 不是合法 JSON、参数不符 schema、调用了不存在的工具 | 模型输出错误 | **可**，一次：把错误作为 tool result 送回让模型改 | 开 strict 工具 schema |
-| 结构化输出校验失败 | 200 但业务校验不过 | 语义错误 | **可**，一次，带错误信息 | [《API 契约（一）》的「结构化输出：保证语法，不保证语义」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#四结构化输出保证语法不保证语义) |
+| 结构化输出校验失败 | 200 但业务校验不过 | 语义错误 | **可**，一次，带错误信息 | [《API 契约》的「结构化输出：保证语法，不保证语义」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#四结构化输出保证语法不保证语义) |
 | 认证 / 权限 | 401 / 403 | key 错、无权用该模型 | **否** | 配置问题 |
 | 模型不存在 | 404 `model_not_found` | 模型名错或已下线 | **否** | [《选型》](/model-selection-beyond-leaderboards.html#七供应商风险与弃用周期)的弃用流程；fallback |
 
@@ -326,7 +326,7 @@ sequenceDiagram
 
 ### 3. 服务端状态下的重复
 
-用 `previous_response_id` 链式调用时，一次超时后重试会在服务端产生两条分叉的响应。要么用返回的 id 去重（以第一条成功的为准），要么把状态放在客户端（见[《API 契约（一）》的「状态：谁保存对话」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#六状态谁保存对话)）。
+用 `previous_response_id` 链式调用时，一次超时后重试会在服务端产生两条分叉的响应。要么用返回的 id 去重（以第一条成功的为准），要么把状态放在客户端（见[《API 契约》的「状态：谁保存对话」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#六状态谁保存对话)）。
 
 ## 六、限流与容量
 
@@ -367,7 +367,7 @@ flowchart LR
 
 ## 七、流式解析的工程
 
-[《API 契约（一）》的「流式：事件模型」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#五流式事件模型)讲了协议上的事件类型；这里是实现层的坑：
+[《API 契约》的「流式：事件模型」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#五流式事件模型)讲了协议上的事件类型；这里是实现层的坑：
 
 - **SSE 的行协议**。事件以 `data:` 行开头、空行分隔；有的供应商发注释行（`: keep-alive`）或空事件作为心跳——DeepSeek 在排队时会发空行保持连接。解析器要忽略它们而不是报错，事件间超时的计时器要在收到心跳时重置。
 - **增量拼接**。文本增量直接追加；工具调用参数按 `index` / `id` 分桶拼接字符串，等该调用的 `done` 事件（或 Anthropic 的 `content_block_stop`）再解析 JSON。并行工具调用的增量会交错到达。
@@ -440,8 +440,8 @@ stateDiagram-v2
 | 层 | 做法 | 代价 |
 |---|---|---|
 | 同模型换区域 / 云 | Claude 在 Anthropic API、Bedrock、Vertex、Foundry 都有 | 最小；价格略有差别（[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html#5-区域与推理位置)里的区域加价） |
-| 同供应商换模型 | Fable 5.1 → Opus 5；Sol → Terra | 质量可能下降；推理状态的方向性（[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html#四跨轮的推理状态)：新模型的 thinking block 旧模型读不了） |
-| 换供应商 | Sonnet 5 → GPT-5.6 Terra | 中间层的消息归一化要成熟（[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html#八一个中间层的最小设计)）<br/>历史里的 thinking 块要剥掉<br/>prompt 可能要调 |
+| 同供应商换模型 | Fable 5.1 → Opus 5；Sol → Terra | 质量可能下降；推理状态的方向性（[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html#四跨轮的推理状态)：新模型的 thinking block 旧模型读不了） |
+| 换供应商 | Sonnet 5 → GPT-5.6 Terra | 中间层的消息归一化要成熟（[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html#八一个中间层的最小设计)）<br/>历史里的 thinking 块要剥掉<br/>prompt 可能要调 |
 | 降级到非模型 | 规则、缓存的答案、"稍后再试" | 功能降级，但服务不挂 |
 
 Table: fallback 的层次
@@ -480,7 +480,7 @@ fallback 的选择要**提前在评测集上验证**（[《选型》](/model-sel
 
    <details markdown="1">
    <summary>答案</summary>
-   这是"修正后重试一次"：提高 `max_tokens`（推理模型上它含思考 token，见[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）或调低 effort 后重发一次；原样重发大概率同样截断。`refusal` 是不可重试的：模型 / 供应商按政策拒绝，同样输入同样拒，反复重试可能触发更严的限制，应按产品逻辑处理并记录。两者都是 200，错误分类必须读响应体。详见[第二章](#二错误分类)。
+   这是"修正后重试一次"：提高 `max_tokens`（推理模型上它含思考 token，见[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）或调低 effort 后重发一次；原样重发大概率同样截断。`refusal` 是不可重试的：模型 / 供应商按政策拒绝，同样输入同样拒，反复重试可能触发更严的限制，应按产品逻辑处理并记录。两者都是 200，错误分类必须读响应体。详见[第二章](#二错误分类)。
    </details>
 
 2. 供应商过载，1,000 个客户端实例同时收到 529。对比"固定 2 秒后重试"、"指数退避无抖动"、"指数退避 + full jitter"三种策略在接下来 10 秒内对供应商的流量形状。

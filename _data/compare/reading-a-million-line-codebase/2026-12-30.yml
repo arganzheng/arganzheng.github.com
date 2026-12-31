@@ -1,0 +1,65 @@
+# 改前 / 改后 for /versions/reading-a-million-line-codebase/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：先定位到一个函数，再确认该不该改"
+    old: main-old.webp
+    new: main-new.webp
+    what: "六步分成「定位」「确认」两段，起点改为先看 issue 状态、在最新版复现。"
+    why: "原文走到 1:20 读历史时，才发现 issue 早已修好。"
+  - title: "三：先搜报错里的字符串"
+    new: error-new.webp
+    what: "新增一节和一张图：报错的三段文字各来自哪个源文件，搜 logaddexp_cuda 一条命令到 logaddexp_kernel_cuda()，并对照新旧代码说明为什么会抛异常。"
+    why: "核心问题问的是「定位到一个函数」，原文停在文件；有报错时，搜字符串比从 API 名追更快。"
+  - title: "三：分发表"
+    new: stub-new.webp
+    what: "新增结构图：logaddexp_stub 按设备存三个 kernel 指针，各指向哪个函数、哪个文件。"
+    why: "原文只用文字讲「按设备分发桩」。"
+  - title: "三：torch.xxx 的几种来历"
+    old: chain-old.webp
+    new: chain-new.webp
+    what: "一行链改成判断图：Python 函数、dispatch、structured_delegate、ufunc_inner_loop、组合算子各去哪找。"
+    why: "原文说这条链对任何算子都适用，其实 einsum、add 都不走这条链。"
+  - title: "三：vLLM 跨进程的一段"
+    new: process-new.webp
+    what: "按 v0.35.0 重写，补 API server → ZMQ → EngineCore，写明两处断点各搜什么。"
+    why: "原文说「跳转到定义就能走完」，实际在进程边界会断；旧的 api_server.py 只剩转发。"
+  - title: "四：谁生成了什么"
+    new: gen-new.webp
+    what: "新增关系图：一条 yaml 记录经三个生成器，变成哪些文件。"
+    why: "原文只有一张位置表，看不出来源和产物的对应。"
+  - title: "七：代码搬家与修复进了哪个版本"
+    new: history-new.webp
+    what: "新增两节：KV cache 代码从 kv_cache_utils.py 搬到 kv_cache_planning.py，历史怎样接上；#33698 早于 v0.16.0 发布却不在里面。发布节奏移走。"
+    why: "发布流程讲的是合入之后，不属于读历史。"
+  - title: "八：两小时流程与两个真实报错"
+    old: flow-old.webp
+    new: flow-new.webp
+    what: "第一步改为确认问题还在；vLLM 案例换成 #32105 的真实启动报错。"
+    why: "原来的 vLLM 案例查的是行为，不是报错。"
+removed:
+  - item: "失败方式表、六步表、章节安排表"
+    status: 合并
+    to: "引言与总览的说明"
+    why: "同一份内容讲了三遍。"
+  - item: "同一步骤在 PyTorch 与 vLLM 里的辅助（对照表）"
+    status: 合并
+    to: "第十章的对照表"
+    why: "两张表重复。"
+  - item: "六步查出的答案按保鲜期排（表与四条说明）"
+    status: 挪走
+    to: "[《系列总结与通关自测》](/contributing-to-ai-infra-open-source-series-recap-and-self-test.html)"
+    why: "用到的概念这时还没讲；全系列只留一张完整的表。"
+  - item: "RELEASE.md：发布节奏、日程表、cherry-pick、分叉图、对照表"
+    status: 挪走
+    to: "[《做出一个能被合入的改动》](/landing-a-mergeable-change.html)"
+    why: "讲的是合入之后的事。"
+  - item: "vLLM #43417（启动时监视前端进程）的 commit 与案例"
+    status: 删了
+    to: "#33698 与 #32105"
+    why: "新例子从真实报错出发，教的方法相同。"
+  - item: "本篇涉及的文件位置表"
+    status: 合并
+    to: "第九章两份样例，样例没有的列在第十章"
+    why: "与样例大部分重叠。"
+  - item: "「四十分钟」「两个小时没找到」一类耗时结论，以及构建耗时"
+    status: 删了
+    why: "没有实测过。"
