@@ -10,69 +10,110 @@ updated: 2026-12-31
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 LLVM 23.1.1（2026-09-08）发布于本文日期之后。
 
-Triton 编译器的 C++ 部分——`lib/` 目录下五万多行——没有一行在操作"Triton 自己的 IR 数据结构"。它操作的全部是 MLIR 的：`Operation`、`Value`、`Block`、`Region`、`Type`、`Attribute`、`OpBuilder`、`PatternRewriter`。TTIR 和 TTGIR 只是两个**方言**（dialect）：一组用 TableGen 声明的 op、type 和 attribute，MLIR 把它们生成 C++ 类，然后用统一的基础设施去解析、打印、验证、变换。不认识这套数据结构，读 `Coalesce.cpp` 就像读一份没有类型定义的代码。
+Triton 编译器的 C++ 部分，也就是 `lib/` 目录下的五万多行代码，操作的数据结构都来自 MLIR：`Operation`、`Value`、`Block`、`Region`、`Type`、`Attribute`、`OpBuilder`、`PatternRewriter`。TTIR 和 TTGIR 是两个**方言**（dialect）：一组用 TableGen 声明的 op、type 和 attribute。MLIR 把声明生成 C++ 类，然后用统一的基础设施去解析、打印、验证、变换。不认识这套数据结构，读 `Coalesce.cpp` 就像读一份没有类型定义的代码。
 
-这一篇讲 MLIR 的**静态结构**：IR 由什么组成、方言是什么、ODS 怎样用一段声明生成几百行 C++、Trait 与 Interface 怎样让 pass 不依赖具体的 op。《MLIR（下）》讲**变换**：pass、pattern rewrite、dialect conversion。两篇的例子用 Homebrew LLVM 23.1.1 的 `mlir-opt` 和 `mlir-tblgen` 跑，对照读的 Triton 源码是 v3.8.0 的 `TritonOps.td` 与 `TritonGPUAttrDefs.td`。
+本篇讲 MLIR 的**静态结构**：IR 由什么组成、方言是什么、ODS 怎样用一段声明生成几百行 C++、Trait 与 Interface 怎样让 pass 不依赖具体的 op。[《MLIR（下）》](/mlir-passes-pattern-rewriting-and-dialect-conversion.html)讲怎样改它：pass、pattern rewrite、dialect conversion。两篇的 IR 输出，是在 Linux CPU 机器上用 LLVM 23.1.1 的 `mlir-opt` 得到的；对照读的 Triton 源码是 v3.8.0 的 `TritonOps.td` 与 `TritonGPUAttrDefs.td`。
 
-总纲对这一篇提出的核心问题是：
+贯穿本文的核心问题是：
 
-> **`scf.for` 是一个 Op，它的循环体是一个 Region，循环携带的值（iter_args）是 Block 的参数。在这种表示下，"循环不变量外提"这个优化需要哪些信息、从哪些接口拿？[^q0] 为什么 MLIR 不像 LLVM 那样用 φ 函数？[^q1]**
+> **`scf.for` 是一个 Op，它的循环体是一个 Region，循环携带的值（iter_args）是 Block 的参数。在这种表示下，「循环不变量外提」这个优化需要哪些信息、从哪些接口拿？[^q0] 为什么 MLIR 不像 LLVM 那样用 φ 函数？[^q1]**
 
 ## 一、总览
 
-本文按**从数据结构到声明再到实例**组织：先说 MLIR 为什么存在（第二章），然后自下而上讲它的核心数据结构（第三章）、方言这个组织单位（第四章）、用 ODS 声明一个 op 并看它生成什么（第五章）、Trait 与 Interface 这个"pass 与 op 之间的契约"（第六章）、Region 与结构化控制流（第七章）、Type 与 Attribute 怎样承载 layout（第八章），最后拿 Triton 的 `tt.load`、`tt.dot`、`tt.reduce`、`#ttg.blocked` 的定义逐行对照（第九章）。
+### 1. 两篇的主线与分工
+
+两篇合起来回答一个问题：**TTGIR 里一个 `tt.load` 的 layout 写在哪里，又是怎样加上去的？** 拆分的依据是要不要改 IR：上篇讲一份 IR 摆在那里时由什么组成、怎样声明，下篇讲怎样把它改成另一份。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：从 MLIR 为什么存在出发，讲数据结构与方言、声明与契约、承载 Triton 设计的两种结构，最后对照读 Triton 的定义
+%% 图：《MLIR》两篇的主线：上篇讲一份 IR 由什么组成，下篇讲怎样改它
 flowchart TB
-    C2["<b>MLIR 为什么存在（第二章）</b><br/>• LLVM 只有一层中端 IR<br/>• 基础设施与内容分离"]
-    subgraph GD["数据结构与组织单位（第三、四章）"]
+    subgraph UP["上篇：一份 IR 由什么组成？一切都是 Operation，layout 写在类型里"]
         direction TB
-        C3["<b>核心数据结构（第三章）</b><br/>• Operation、Region、Block、Value<br/>• 通用形式：数据结构的直接打印<br/>• 一切都是 Op"]
-        C4["<b>Dialect（第四章）</b><br/>• 命名空间 + op / type / attribute<br/>• 标准方言的分工，Triton 加了哪几个"]
-        C3 -->|"op 按方言分组"| C4
+        A1["<b>一份 IR 的样子</b><br/>• Operation、Region、Block、Value<br/>• 循环携带的值是 Block 参数，不用 φ"]
+        A2["<b>op 的声明</b><br/>• 方言给 op、类型、属性分组<br/>• ODS：一段声明生成类与检查<br/>• pass 通过接口向 op 提问"]
+        A3["<b>类型与 layout</b><br/>• layout 放在张量类型的 encoding 槽位<br/>• 类型不可变，换 layout 就要换新值"]
+        A1 -->|"这些 op 从哪来"| A2
+        A2 -->|"op 产出的值是什么类型"| A3
     end
-    subgraph GS["声明与契约（第五、六章）"]
+    subgraph DOWN["下篇：怎样改这份 IR？类型不变用 pattern，类型一起变用 conversion"]
         direction TB
-        C5["<b>ODS：一段声明生成什么（第五章）</b><br/>• TableGen 声明 op<br/>• 生成类、访问器、builder、verifier"]
-        C6["<b>Trait 与 Interface（第六章）</b><br/>• 静态性质与可查询的方法集<br/>• LICM 从哪些接口拿信息"]
-        C5 -->|"声明里列出的 trait 与接口"| C6
+        B1["<b>pass 与手写遍历</b><br/>• pass 是容器，里面怎么改由你写<br/>• 最直接的写法：走一遍，见一个改一个"]
+        B2["<b>pattern + greedy driver</b><br/>• 只写「匹配什么、换成什么」<br/>• 反复扫、折叠、删死代码由 driver 做"]
+        B3["<b>dialect conversion</b><br/>• 声明哪些 op 合法、类型怎样变<br/>• 类型对不上处自动插转换"]
+        B4["<b>用起来</b><br/>• 从 linalg.matmul 降到能运行的代码<br/>• 数据流框架：AxisInfo 的底座<br/>• 从 Passes.td 到 compiler.py"]
+        B1 -->|"遍历、清理每次都要自己写"| B2
+        B2 -->|"换掉值的类型，使用者也要跟着换"| B3
+        B3 -->|"三种写法放进真实流水线"| B4
     end
-    subgraph GT["承载 Triton 设计的两种结构（第七、八章）"]
+    UP -->|"给 tt.load 加 layout 要换掉一串值，谁来换？"| DOWN
+    classDef up fill:#e3f2fd,stroke:#1565c0,color:#222;
+    classDef down fill:#e8f5e9,stroke:#2e7d32,color:#222;
+    class A1,A2,A3 up;
+    class B1,B2,B3,B4 down;
+```
+
+| 篇 | 回答的问题 | 读完能做的事 |
+|---|---|---|
+| 上（本篇） | 一份 MLIR 由什么组成？<br/>一个 op 怎样声明？ | 逐字段读懂通用形式<br/>读懂 `TritonOps.td` 里 `tt.load` 的定义<br/>说出 layout 存在哪里 |
+| [下](/mlir-passes-pattern-rewriting-and-dialect-conversion.html) | 怎样改这份 IR？<br/>何时用 pattern，何时用 conversion？ | 判断一个 Triton pass 是哪种写法<br/>写一条 pattern<br/>读懂 `ConvertTritonToTritonGPU` |
+
+Table: 《MLIR》两篇的分工
+
+### 2. 本篇主线
+
+本篇按**先看一份现成的 IR，再看它怎样声明，最后看 layout 放在哪**组织。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先用 sum 看一份 IR 由什么组成，再看 op 怎样声明、pass 怎样认识它，最后看 layout 写在类型里、读懂 tt.load 的定义
+flowchart TB
+    C2["<b>MLIR 为什么存在（第二章）</b><br/>• LLVM 只有一层中端 IR，各家前端自己再造一层<br/>• 造的时候重复写打印、验证、pass 管理<br/>• MLIR 把这些做成公用的，只让方言写内容"]
+    subgraph GD["用 sum 看一份 IR：模块、函数、循环、加法都是 Operation（第三、四章）"]
         direction TB
-        C7["<b>Region 与结构化控制流（第七章）</b><br/>• Block 参数代替 φ<br/>• Triton 把 scf 保留到最后"]
-        C8["<b>Type 与 Attribute：layout 的载体（第八章）</b><br/>• 唯一化与不可变<br/>• encoding 槽位，改 layout 等于换类型"]
+        C3["<b>核心数据结构（第三章）</b><br/>• Operation 装 Region，Region 装 Block，Block 装 Operation<br/>• 通用形式把每个字段照原样打印出来<br/>• 一个值只有两种来源：op 的结果，或 Block 的参数"]
+        C4["<b>Region 与控制流（第四章）</b><br/>• 循环携带的值就是 Block 参数：0、6、8、16<br/>• 展开成跳转后，Block 参数顶替了 φ<br/>• 核心问题第二问的答案"]
+        C3 -->|"循环里的 acc 每轮都变，SSA 怎样表示"| C4
     end
-    C9["<b>对照读 Triton（第九章）</b><br/>• TT_LoadOp、TT_DotOp、TT_ReduceOp<br/>• TritonGPU_Dialect"]
-    C2 -->|"基础设施由什么组成"| C3
-    C4 -->|"方言里的 op 怎么声明"| C5
-    C6 -->|"控制流 op 靠接口描述汇合"| C7
-    C5 -->|"属性也用同一套声明"| C8
-    C7 --> C9
-    C8 --> C9
-    classDef gd fill:#e3f2fd,stroke:#1565c0;
-    classDef gs fill:#e8f5e9,stroke:#2e7d32;
-    classDef gt fill:#f3e5f5,stroke:#6a1b9a;
-    classDef other fill:#fff3e0,stroke:#ef6c00;
+    subgraph GS["op 怎样声明，pass 怎样认识它：声明一次，通用 pass 就能用（第五至七章）"]
+        direction TB
+        C5["<b>Dialect（第五章）</b><br/>• 一个前缀管一组 op、类型、属性<br/>• Triton 借用 arith、scf，自己定义 tt、ttg<br/>• a[i] 在 Triton 里是 tt.addptr 加 tt.load"]
+        C6["<b>ODS（第六章）</b><br/>• 十几行声明生成五百多行 C++<br/>• 类、访问器、格式、约束检查自动生成<br/>• fold、verify 只生成声明，要手写"]
+        C7["<b>Trait 与 Interface（第七章）</b><br/>• pass 不认名字，只向 op 提问<br/>• LICM 问四个问题，由三个接口回答<br/>• 循环保持 scf.for，这些问题才好答"]
+        C5 -->|"方言里的一个 op 怎样写出来"| C6
+        C6 -->|"声明里的 Pure 等标记给谁看"| C7
+    end
+    subgraph GT["layout 写在类型里：能读懂 tt.load 的定义（第八、九章）"]
+        direction TB
+        C8["<b>Type 与 Attribute（第八章）</b><br/>• tensor 类型留了一个 encoding 槽位，Triton 放 layout<br/>• 类型不可变，换 layout 就要换一个新值"]
+        C9["<b>对照读 Triton（第九章）</b><br/>• 从一行 tt.load 读回它的定义<br/>• tt.dot、tt.reduce 的 layout 怎样定<br/>• TritonGPU 方言管模块属性"]
+        C8 -->|"定义里哪几行在管 layout"| C9
+    end
+    C2 -->|"公用的部分由什么组成"| C3
+    C4 -->|"scf、cf、arith 这些前缀是什么"| C5
+    C7 -->|"op 说清了，还差它的值是什么类型"| C8
+    classDef why fill:#fff3e0,stroke:#ef6c00,color:#222;
+    classDef gd fill:#e3f2fd,stroke:#1565c0,color:#222;
+    classDef gs fill:#e8f5e9,stroke:#2e7d32,color:#222;
+    classDef gt fill:#f3e5f5,stroke:#6a1b9a,color:#222;
+    class C2 why;
     class C3,C4 gd;
-    class C5,C6 gs;
-    class C7,C8 gt;
-    class C2,C9 other;
+    class C5,C6,C7 gs;
+    class C8,C9 gt;
 ```
 
 **说明**：
 
 - **MLIR 为什么存在**：每个需要更高抽象的前端都自己造一层 IR，重复实现打印、验证、pass；MLIR 把基础设施与内容分开（[第二章](#二mlir-为什么存在)）。
-- **核心数据结构**：Operation 拥有 Region，Region 拥有 Block，Block 拥有 Operation；Value 只有 OpResult 与 BlockArgument 两种（[第三章](#三核心数据结构)）。
-- **Dialect**：Triton 借用 `arith` / `scf` / `llvm` 等方言，自定义 `tt` / `ttg` / `ttng` 等方言（[第四章](#四dialect)）。
-- **ODS**：一段 TableGen 声明生成 op 的 C++ 类与 verifier、parser / printer，`has*` 开关处只生成声明（[第五章](#五ods一段声明生成什么)）。
-- **Trait 与 Interface**：pass 通过它们而不是具体 op 工作；核心问题第一问的答案在这里（[第六章](#六trait-与-interface)）。
-- **Region 与结构化控制流**：Block 参数与函数参数、Region 参数是同一机制，所以不用 φ；核心问题第二问的答案在这里（[第七章](#七region-与结构化控制流)）。
-- **Type 与 Attribute**：`RankedTensorType` 的 encoding 槽位承载 layout，类型不可变，改 layout 就要建新值（[第八章](#八type-与-attributelayout-的载体)）。
-- **对照读 Triton**：`TT_LoadOp` 的定义用到了前面讲的全部机制（[第九章](#九对照读-triton)）。
+- **核心数据结构**：先逐字段读 `sum` 打印出来的样子，再看它在内存里怎样一层套一层（[第三章](#三核心数据结构)）。
+- **Region 与控制流**：跟着 `acc` 走三轮循环，看它依次在哪四个位置；再展开成跳转，和 LLVM 的 φ 对比（[第四章](#四region-与控制流)）。
+- **Dialect**：`sum` 用到哪些方言，Triton 借用哪些、自己定义哪些（[第五章](#五dialect)）。
+- **ODS**：一段 TableGen 声明里，哪一行生成哪段 C++，哪些要自己手写（[第六章](#六ods一段声明生成什么)）。
+- **Trait 与 Interface**：LICM 怎样在不认识任何 op 名字的情况下，决定谁能搬出循环（[第七章](#七trait-与-interface)）。
+- **Type 与 Attribute**：layout 说的是谁拿哪几个元素，它放在张量类型的 encoding 槽位里（[第八章](#八type-与-attributelayout-的载体)）。
+- **对照读 Triton**：从打印出来的一行 `tt.load` 读回它的完整定义（[第九章](#九对照读-triton)）。
 
-贯穿的例子仍是[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html)的 `sum` 函数，这次写成 MLIR：
+前半篇的例子是[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html)的 `sum` 函数，这次写成 MLIR。它把数组每个元素乘 2 再累加，`a = [3, 1, 4]`、`n = 3` 时返回 16，后面一直用这组数：
 
 ```mlir title="sum 函数的 MLIR 版本"
 func.func @sum(%a: memref<?xi32>, %n: index) -> i32 {
@@ -90,16 +131,18 @@ func.func @sum(%a: memref<?xi32>, %n: index) -> i32 {
 }
 ```
 
+后半篇换成 Triton 的 matmul kernel 里读矩阵 A 的 `tt.load`，在[第五章](#五dialect)交接。
+
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | MLIR 为什么存在 | LLVM 单层 IR 的代价；"基础设施"与"内容"分离 |
-| 三 | 核心数据结构 | Operation / Value / Block / Region / Type / Attribute<br/>通用形式<br/>"一切都是 Op" |
-| 四 | Dialect | 命名空间 + op / type / attribute<br/>标准方言各自的分工<br/>Triton 加了哪几个 |
-| 五 | ODS | 一个 `.td` 定义生成什么：类、访问器、builder、verifier、parser / printer；`hasFolder` 等开关 |
-| 六 | Trait 与 Interface | `Pure`、`MemoryEffects`、`LoopLikeOpInterface`……LICM 从哪些接口拿信息 |
-| 七 | Region 与结构化控制流 | SSACFG region<br/>block 参数代替 φ<br/>`IsolatedFromAbove`<br/>`scf → cf` |
-| 八 | Type 与 Attribute | 唯一化与不可变<br/>`tensor<…, #layout>`：encoding 槽位<br/>改 layout = 换类型 |
-| 九 | 对照读 Triton | `TT_LoadOp`、`TT_DotOp`、`TT_ReduceOp`、`BlockedEncodingAttr`、`TritonGPU_Dialect` |
+| 二 | MLIR 为什么存在 | LLVM 单层 IR 的代价<br/>「基础设施」与「内容」分离 |
+| 三 | 核心数据结构 | 逐字段读通用形式<br/>Operation、Region、Block 的包含关系<br/>两种属性<br/>Value 的两种来源<br/>Location |
+| 四 | Region 与控制流 | 循环携带的值经过哪四个位置<br/>`scf → cf`，Block 参数与 φ 对照<br/>哪里能用哪个值 |
+| 五 | Dialect | 一个方言包含什么<br/>`sum` 用到的方言<br/>Triton 借用与自定义的方言 |
+| 六 | ODS | 声明一个 op<br/>自动生成的部分<br/>verifier<br/>要手写的部分<br/>汇编格式 |
+| 七 | Trait 与 Interface | 为什么需要接口<br/>LICM 的四个问题<br/>`TritonLICM` 放宽了哪一问<br/>为什么保留 `scf` |
+| 八 | Type 与 Attribute | layout 说的是什么<br/>encoding 槽位<br/>唯一化与不可变<br/>用 ODS 定义属性 |
+| 九 | 对照读 Triton | `tt.load` 的完整定义<br/>`tt.dot` 与 `tt.reduce` 的结果 layout<br/>`TritonGPU_Dialect` |
 | 十 | 本文小结 |  |
 | 十一 | 自测 | 5 道题 |
 
@@ -107,9 +150,9 @@ Table: 本文的章节安排
 
 ## 二、MLIR 为什么存在
 
-[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html) §八.2 已经点到：LLVM 只有一层中端 IR，每个需要更高抽象的前端都自己造一层——Swift 的 SIL、Rust 的 MIR、Julia 的 SSA IR、TensorFlow 的 GraphDef 与 XLA 的 HLO、TVM 的 Relay 与 TIR、Glow 的两层 IR。每一层都重新实现同样的东西：文本打印与解析、验证器、pass manager、模式重写、位置信息、多线程。Chris Lattner 在 2019 年提出 MLIR（Multi-Level Intermediate Representation）时的观察是：**这些项目的"IR 基础设施"是相同的，不同的只是"IR 的内容"**。
+`sum` 的循环在 LLVM IR 里是几个基本块和一条往回跳的 `br`，想知道「这里有个循环」，pass 要从跳转关系里重新找。在 MLIR 里它就是一个 `scf.for`，一眼能看出来。前端都想保留这种高层结构，而 LLVM 只有一层中端 IR，放不下，于是各家自己造一层：Swift 的 SIL、Rust 的 MIR、Julia 的 SSA IR、TensorFlow 的 GraphDef 与 XLA 的 HLO、TVM 的 Relay 与 TIR、Glow 的两层 IR。
 
-MLIR 把两者分开：
+每一层都重新实现了同样的东西：文本打印与解析、验证器、pass manager、模式重写、位置信息、多线程。Chris Lattner 等人 2019 年提出 MLIR（Multi-Level Intermediate Representation），出发点是：**这些项目的「IR 基础设施」相同，不同的只是「IR 的内容」**。MLIR 把两者分开：
 
 | 基础设施（MLIR 提供，所有方言共用） | 内容（每个方言自己定义） |
 |---|---|
@@ -122,40 +165,34 @@ MLIR 把两者分开：
 
 Table: MLIR 的基础设施与内容
 
-结果是 Triton 的编译器可以只写"内容"：`TritonOps.td` 几百行声明了 TTIR 的全部 op，`TritonGPUAttrDefs.td` 声明了全部 layout，剩下的 C++ 都是 pass 和 pattern。打印、解析、验证、`--mlir-print-ir-after-all`、lit 测试用的文本往返，一行没写就有了。
+所以 Triton 的编译器只写「内容」：`TritonOps.td` 声明 TTIR 的全部 op，`TritonGPUAttrDefs.td` 声明全部 layout，剩下的 C++ 主要是 pass 和 pattern。打印、解析、验证、`--mlir-print-ir-after-all`、lit 测试用的文本往返，都直接用 MLIR 的。
 
 ## 三、核心数据结构
 
-### 1. 包含关系
+### 1. 通用形式：把每个字段打印出来
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：MLIR 的包含关系：Operation 拥有 Region，Region 拥有 Block，Block 拥有 Operation，Value 是 OpResult 或 BlockArgument
-flowchart TB
-    op["<b>Operation</b><br/>• 名字（dialect.mnemonic）<br/>• 操作数 Value*<br/>• 结果 OpResult<br/>• 属性字典<br/>• Region 列表<br/>• 后继 Block 列表<br/>• Location"]
-    region["<b>Region</b><br/>Block 的有序列表"]
-    block["<b>Block</b><br/>• Block 参数（BlockArgument）<br/>• Operation 的有序列表"]
-    value["<b>Value</b><br/>• OpResult（某个 Op 的第 i 个结果）<br/>• 或 BlockArgument（某个 Block 的第 i 个参数）"]
-    type_["<b>Type</b><br/>每个 Value 有且只有一个"]
-    attr["<b>Attribute</b><br/>编译期常量数据：整数、字符串、数组、类型、layout……"]
-    op -- "0..n 个" --> region
-    region -- "1..n 个" --> block
-    block -- "0..n 个" --> op
-    op -. "产生" .-> value
-    block -. "参数是" .-> value
-    value --> type_
-    op -- "属性字典" --> attr
-    type_ -. "可带" .-> attr
+#### 1.1 一行怎么读
 
-    classDef core fill:#dde9f7,stroke:#2e6da4
-    class op core
+同一个 op 有两种文本。**自定义汇编格式**是每个 op 自己声明的可读写法；**通用形式**是数据结构的逐字段打印，加 `--mlir-print-op-generic` 得到。`sum` 里的乘法，两种写法是：
+
+```mlir title="同一条乘法的两种写法"
+%m = arith.muli %v, %two : i32
+%6 = "arith.muli"(%5, %3) <{overflowFlags = #arith.overflow<none>}> : (i32, i32) -> i32
 ```
 
-**Operation 是唯一的单位**。LLVM 有 Module、Function、BasicBlock、Instruction 四种不同的容器类；MLIR 只有 Operation 一种——模块是一个 Op（`builtin.module`），函数是一个 Op（`func.func`），循环是一个 Op（`scf.for`），加法也是一个 Op。它们的差别只在于有几个 Region、Region 里有什么。这让所有基础设施只需处理一种东西：pass manager 可以跑在任意一种 Op 上，遍历（`walk`）可以从任意一个 Op 开始递归。
+| 通用形式里的一段 | 是什么 | 自定义格式里在哪 |
+|---|---|---|
+| `%6` | 结果。名字只为打印，重新编号后 `%m` 变成 `%6` | `%m` |
+| `"arith.muli"` | op 的名字：方言 `arith`，助记符 `muli` | `arith.muli` |
+| `(%5, %3)` | 操作数，按位置排 | `%v, %two` |
+| `<{overflowFlags = …}>` | 固有属性：op 语义的一部分，这里说明没有「不会溢出」的保证 | 默认值，省略 |
+| `(i32, i32) -> i32` | 每个操作数和每个结果的类型 | 三个类型必须相同，只写一个 `i32` |
 
-### 2. 通用形式：数据结构的直接打印
+Table: 通用形式逐段对照
 
-同一段 IR 有两种文本。上面那段是**自定义汇编格式**（每个 op 自己声明的可读写法）。加 `--mlir-print-op-generic` 得到**通用形式**——它就是数据结构的逐字段打印：
+写全了，语法是固定的：`结果 = "方言.名字"(操作数)[后继 Block] <{固有属性}> ({region}) {可丢弃属性} : 函数类型`。这条乘法没有后继、Region 和可丢弃属性，所以都没出现。
+
+整个 `sum` 的通用形式：
 
 ```bash title="打印通用形式"
 mlir-opt --mlir-print-op-generic sum.mlir
@@ -181,81 +218,286 @@ mlir-opt --mlir-print-op-generic sum.mlir
 }) : () -> ()
 ```
 
-每一行的语法是固定的：`结果 = "方言.名字"(操作数) <{固有属性}> {可丢弃属性} ({region}) : 函数类型`。
+#### 1.2 模块和函数也是 op
 
-**说明**：
+- `"builtin.module"()` 是最外层的 op：零个操作数、零个结果、一个 Region。
+- `"func.func"()` 同样零个操作数、零个结果。函数名和函数类型是它的**属性**（`sym_name`、`function_type`），函数体是它的 Region。函数是一个带属性和 Region 的普通 op，没有专门的容器类。
+- `^bb0(%arg0: memref<?xi32>, %arg1: index):` 是函数体第一个 Block 的标签和**参数**。函数的参数存在这里，不是 `func.func` 的操作数：外面看不到它们，函数体靠它们拿到输入。
 
-1. `"builtin.module"()` 是最外层的 Op，零操作数、零结果、一个 Region；`"func.func"()` 同样零操作数零结果，函数名和类型是它的**属性**（`sym_name`、`function_type`），函数体是它的 Region。**函数不是一种特殊的容器，是一个带属性和 Region 的普通 Op**。
-2. `^bb0(%arg0: memref<?xi32>, %arg1: index):` 是 Region 里第一个 Block 的标签和**参数**。函数的参数不是 Op 的操作数，是函数体 Region 入口 Block 的参数——外面看不到它们，里面靠它们拿到输入。
-3. `"scf.for"(%0, %arg1, %1, %2)`：四个操作数是下界、上界、步长、**iter_args 的初值**；一个结果 `%4` 是循环结束时携带值的终值；一个 Region，其 Block 的参数 `%arg2`（归纳变量）、`%arg3`（本轮的 `acc`）。**循环携带的值在 Region 内是 Block 参数，在 Region 外是 Op 的操作数（初值）与结果（终值）**——这是 MLIR 表达循环的方式，第七章展开。
-4. `<{overflowFlags = #arith.overflow<none>}>`：尖括号里是**固有属性**（inherent attribute，Op 语义的一部分，ODS 里声明的），`#arith.overflow<none>` 是一个 `arith` 方言定义的属性值。花括号 `{…}` 里的是**可丢弃属性**（discardable attribute）——任何人可以往任何 op 上挂，op 自己不认识，pass 可以随手删；Triton 的 `tt.divisibility` 提示就是这一类（[《AxisInfo》](/triton-compiler-ttir-analysis-axisinfo.html)）。
-5. `: (i32, i32) -> i32` 每个 op 后面的函数类型列出操作数类型与结果类型——通用形式不推断任何类型，全部写出来。
-6. `"scf.yield"(%7)` 是 Block 的**终结 op**（terminator）：每个 Block 最后一个 op 必须是 terminator，它决定控制流去哪——`scf.yield` 把值交回父 op，`cf.br` 跳到别的 Block，`func.return` 返回。
-7. 位置信息（`loc(...)`）默认不打印，加 `--mlir-print-debuginfo` 才出现；每个 Op 都有一个。
+#### 1.3 循环也是 op
 
-读 MLIR 源码时可以拿通用形式来对照：`Operation` 类里就是这几个字段——`name`、`operands`、`results`、`attrs`（现在拆成 properties 与 discardable attrs）、`regions`、`successors`、`loc`。任何一个方言的任何一个 op 都能用这种形式打印和解析，**不需要该方言的任何代码**（`-allow-unregistered-dialect`）——lit 测试里偶尔见到的 `"unknown.op"()` 就是这样来的。
+`"scf.for"(%0, %arg1, %1, %2)` 有：
 
-### 3. Value 的两种来源
+- 四个操作数：下界 `%0`、上界 `%arg1`、步长 `%1`、携带值的初值 `%2`；
+- 一个结果 `%4`：循环结束时携带的值；
+- 一个 Region：里面的 Block 有两个参数，`%arg2` 是归纳变量，`%arg3` 是本轮的 `acc`。
 
-`Value` 只有两种：某个 Op 的结果（`OpResult`），或某个 Block 的参数（`BlockArgument`）。没有第三种——没有"变量"，没有"内存位置"（memref 是一个值，它指向的内存不是 IR 里的 Value）。这就是 SSA：每个 Value 恰好被定义一次（作为结果或参数），`getDefiningOp()` 对 OpResult 返回它的 Op、对 BlockArgument 返回空。use-def 链存在 Value 里：`value.getUses()`、`value.getUsers()`、`value.replaceAllUsesWith(other)`——Triton 前端的 `iv_placeholder.replace_all_uses_with(iv)`（[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)）就是最后这个方法的 Python 绑定。
+`acc` 的值怎样在这几处之间流动，[第四章](#四region-与控制流)展开。
 
-### 4. Location
+#### 1.4 每个 Block 的最后一个 op
 
-每个 Op 带一个 `Location`：`FileLineColLoc`（文件行列）、`NameLoc`（一个名字加内层位置——Triton 用它记 Python 变量名）、`CallSiteLoc`（内联时记调用链）、`FusedLoc`（多个位置合并）、`UnknownLoc`。位置是 IR 的一等成员而不是 metadata，pass 改写 op 时要把旧位置传给新 op（`rewriter.create<...>(op.getLoc(), ...)`），错误诊断（`op->emitError()`）自动带上它。
+`"scf.yield"(%7)` 是 Block 的**终结 op**（terminator），决定控制流接下来去哪：`scf.yield` 把值交回父 op，`cf.br` 跳到别的 Block，`func.return` 返回。
 
-## 四、Dialect
+Block 的最后一个 op 必须是终结 op，除非父 op 声明了 `NoTerminator`。`builtin.module` 就声明了它，所以上面最外层的 Block 里只有一个 `func.func`，末尾没有终结 op。
 
-### 1. 定义
+> [!NOTE] 不认识的方言也能解析
+> 通用形式不需要方言的任何代码就能解析和打印：加 `-allow-unregistered-dialect`，`mlir-opt` 就接受没注册过的 op。lit 测试里偶尔见到的 `"unknown.op"()` 就是这样来的。同一份 IR 也可以存成二进制的 `.mlirbc`，内容与文本等价。
 
-Dialect 是一个命名空间加三组东西：Op、Type、Attribute。`arith.addi` 属于 `arith` 方言，`!tt.ptr<bf16>` 是 `tt` 方言的类型，`#ttg.blocked<…>` 是 `ttg` 方言的属性。前缀就是方言名。一个 `MLIRContext` 里注册了哪些方言，决定它能解析和验证哪些 op——Triton 的 `ir.load_dialects(context)` 与 `backend.load_dialects(context)`（[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html) `compile()` 里）就是在做注册。
+### 2. 包含关系
 
-一个方言还可以声明：
+上面缩进的层次，对应四种对象的包含关系：
 
-- `dependentDialects`：它的 op 会生成哪些其他方言的 op（`TritonGPU_Dialect` 依赖 `tt` 与 `gpu`）；pass 声明 `getDependentDialects` 同理，pass manager 据此提前加载；
-- 方言级的接口：`DialectInlinerInterface`（这个方言的 op 能不能被内联——Triton 实现了"全部可以"）、`OpAsmDialectInterface`（自定义属性别名的打印，`#blocked = …` 提到文件头就是它做的）；
-- `hasOperationAttrVerify`：验证挂在任意 op 上的、本方言前缀的可丢弃属性（`ttg` 方言用它检查 `ttg.num-warps` 这类模块属性）。
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：MLIR 的包含关系：Operation 拥有 Region，Region 拥有 Block，Block 拥有 Operation，Value 是 OpResult 或 BlockArgument
+flowchart TB
+    op["<b>Operation</b><br/>• 名字（dialect.mnemonic）<br/>• 操作数 Value*<br/>• 结果 OpResult<br/>• 属性：固有的与可丢弃的<br/>• Region 列表<br/>• 后继 Block 列表<br/>• Location"]
+    region["<b>Region</b><br/>• Block 的有序列表"]
+    block["<b>Block</b><br/>• Block 参数（BlockArgument）<br/>• Operation 的有序列表"]
+    value["<b>Value</b><br/>• OpResult（某个 Op 的第 i 个结果）<br/>• 或 BlockArgument（某个 Block 的第 i 个参数）"]
+    type_["<b>Type</b><br/>• 每个 Value 有且只有一个"]
+    attr["<b>Attribute</b><br/>• 编译期常量数据：整数、字符串、数组、类型、layout……"]
+    op -- "0..n 个" --> region
+    region -- "0..n 个" --> block
+    block -- "0..n 个" --> op
+    op -. "产生" .-> value
+    block -. "参数是" .-> value
+    value --> type_
+    op -- "属性" --> attr
+    type_ -. "可带" .-> attr
 
-### 2. 标准方言的分工
+    classDef core fill:#dde9f7,stroke:#2e6da4,color:#222
+    class op core
+```
+
+把 `sum` 代进去，就是下面这样。橙色的常量 `%3` 定义在函数的 Block 里，被循环体的 `arith.muli` 使用：
+
+![sum 的 IR 在内存里怎样一层套一层](/img/in-post/mlir-ir-structure-dialects-and-ods-sum-in-memory.svg)
+
+**Operation 是唯一的单位**。LLVM 有 Module、Function、BasicBlock、Instruction 四种不同的类；MLIR 里模块、函数、循环、加法都是 Operation，差别只在于有几个 Region、Region 里有什么。所以基础设施只需处理一种东西：pass manager 可以跑在任意一种 op 上，遍历（`walk`）可以从任意一个 op 开始递归。
+
+函数声明（只有签名、没有函数体）的 Region 是空的，所以图里 Region 到 Block 写的是「0..n 个」。
+
+### 3. 两种属性
+
+属性分两种，差别在于**谁认识它**：
+
+- **固有属性**（inherent attribute），写在 `<{…}>` 里：op 语义的一部分，在 op 的声明里就有。它存在 op 自带的 `Properties` 结构体里，用访问器读。
+- **可丢弃属性**（discardable attribute），写在 `{…}` 里：任何人都可以往任何 op 上挂，op 自己不认识，pass 可以随手删。它存在一个字典里，按名字查。
+
+给 `sum` 的乘法挂上一个 Triton 的提示，两种就同时出现了（这一行是为说明而拼的）：
+
+```mlir title="同一个 op 上的两种属性"
+%6 = "arith.muli"(%5, %3) <{overflowFlags = #arith.overflow<none>}> {tt.divisibility = 2 : i32} : (i32, i32) -> i32
+```
+
+| | `overflowFlags` | `tt.divisibility` |
+|---|---|---|
+| 谁定义 | `arith.muli` 自己 | Triton，`arith` 方言不知道它 |
+| 存在哪 | `Properties` 结构体的字段 | 属性字典 |
+| 怎样读 | `op.getOverflowFlags()` | `op->getAttr("tt.divisibility")` |
+| 丢了会怎样 | op 的含义变了 | 程序仍然正确，只是少了一条优化信息 |
+
+Table: 固有属性与可丢弃属性
+
+`tt.divisibility = 2` 的意思是「这个值是 2 的倍数」，由分析 pass 使用，见[《AxisInfo》](/triton-compiler-ttir-analysis-axisinfo.html)。
+
+### 4. Value 的两种来源
+
+`Value` 只有两种：某个 op 的结果（`OpResult`），或某个 Block 的参数（`BlockArgument`）。结构图里的绿色和蓝色就是这两种。
+
+- `%6` 是 `arith.muli` 的结果，`%6` 的 `getDefiningOp()` 返回这个 `muli`；
+- `%arg3` 是循环体 Block 的参数，没有哪个 op 产生它，`getDefiningOp()` 返回空。
+
+没有「变量」，也没有「内存位置」这种值：`%arg0` 是一个 memref 值，它指向的那片内存不是 Value。每个 Value 恰好被定义一次，这是 SSA 的要求。
+
+谁用了这个值，记在 Value 自己身上：`value.getUses()`、`value.getUsers()`、`value.replaceAllUsesWith(other)`。Triton 前端里的 `iv_placeholder.replace_all_uses_with(iv)`（[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)）就是最后这个方法的 Python 绑定。
+
+### 5. Location
+
+每个 op 都带一个 `Location`，记录它来自源代码的哪里。默认不打印，加 `--mlir-print-debuginfo` 才显示成 `loc(...)`。常见的几种：
+
+- `FileLineColLoc`：文件、行、列；
+- `NameLoc`：一个名字加内层位置，Triton 用它记 Python 变量名；
+- `CallSiteLoc`：内联时记调用链；
+- `FusedLoc`：多个位置合并成一个；
+- `UnknownLoc`：不知道来自哪里。
+
+pass 改写 op 时要把旧位置传给新 op，写法是 `Op::create(rewriter, op.getLoc(), …)`；错误诊断 `op->emitError()` 会自动带上它。
+
+## 四、Region 与控制流
+
+### 1. 循环携带的值怎样流转
+
+`acc` 每轮都变，而 SSA 里每个值只定义一次。`scf.for` 的办法是让它依次出现在四个位置上，每个位置都是一个单独的值：
+
+![循环携带的值经过的四个位置，代入三轮](/img/in-post/mlir-ir-structure-dialects-and-ods-loop-carried-values.svg)
+
+对着 `sum` 的代码看：
+
+- **① 初值**：`iter_args(%acc = %zero)` 里的 `%zero`，是 `scf.for` 的操作数，值是 0；
+- **② Block 参数**：`%acc`，每轮开始时由上一轮的结果填上，三轮分别是 0、6、8；
+- **③ yield 的操作数**：`scf.yield %acc2`，每轮结束时交出去，三轮分别是 6、8、16；
+- **④ `scf.for` 的结果**：`%s`，最后一轮交出的 16。
+
+`n = 0` 时循环一次都不跑，初值直接成为结果，`sum` 返回 0。
+
+### 2. 展开成跳转之后
+
+#### 2.1 每条跳转都带实参
+
+`--convert-scf-to-cf` 把 `scf.for` 展开成 Block 和跳转：
+
+```mlir title="convert-scf-to-cf 之后的 sum"
+func.func @sum(%arg0: memref<?xi32>, %arg1: index) -> i32 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c0_i32 = arith.constant 0 : i32
+  %c2_i32 = arith.constant 2 : i32
+  cf.br ^bb1(%c0, %c0_i32 : index, i32)          // ① 第一次进入，带初值
+^bb1(%0: index, %1: i32):  // 2 preds: ^bb0, ^bb2   // ② i 和 acc 是 Block 参数
+  %2 = arith.cmpi slt, %0, %arg1 : index
+  cf.cond_br %2, ^bb2, ^bb3
+^bb2:  // pred: ^bb1
+  %3 = memref.load %arg0[%0] : memref<?xi32>
+  %4 = arith.muli %3, %c2_i32 : i32
+  %5 = arith.addi %1, %4 : i32
+  %6 = arith.addi %0, %c1 : index
+  cf.br ^bb1(%6, %5 : index, i32)               // ③ 跳回去，带新值
+^bb3:  // pred: ^bb1
+  return %1 : i32
+}
+```
+
+`^bb1` 有两个前驱：第一次从 `^bb0` 进来，`%1` 收到 0；以后从 `^bb2` 跳回来，`%1` 收到 `%5`，也就是 6、8、16。收到 16 的那一次，`%0` 是 3，比较失败，跳到 `^bb3` 返回 16。
+
+#### 2.2 和 LLVM 的 φ 对照
+
+[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html)里，`mem2reg` 之后的 LLVM IR 用两条 φ 表示同样的两个值：
+
+```text title="sum 在 LLVM IR 里的两条 φ"
+%s.0 = phi i32 [ 0, %entry ], [ %add, %for.inc ]
+%i.0 = phi i32 [ 0, %entry ], [ %inc, %for.inc ]
+```
+
+把 `acc` 那一条和 MLIR 的版本并排：
+
+![同一个 acc，φ 与 Block 参数的写法](/img/in-post/mlir-ir-structure-dialects-and-ods-phi-vs-block-args.svg)
+
+两边的信息完全一样，差别在**放在哪里**：φ 把「从哪个前驱来就取哪个值」集中写在汇合的 Block 开头；MLIR 把它拆开，写在每个前驱自己的跳转指令上。
+
+#### 2.3 为什么选 Block 参数
+
+三条理由，合起来就是核心问题第二问的答案：
+
+1. **φ 是要特殊对待的指令**。它必须排在 Block 最前面；同一个 Block 的多条 φ 是同时赋值，不能按顺序解释；它的操作数还要引用前驱 Block。每个处理指令的 pass 都要为它写特例。Block 参数不是指令，遍历普通 op 时遇不到它，只有处理跳转的代码要关心实参。
+2. **和函数参数、循环参数是同一个机制**。`func.func` 的参数是入口 Block 的参数，`scf.for` 的归纳变量和 `iter_args` 是循环体 Block 的参数，`cf.br` 传的实参也落在目标 Block 的参数上，C++ 里都是 `BlockArgument`。
+3. **结构化的循环用不着在 CFG 里标出汇合点**。`scf.for` 里，值只在进入循环体和离开循环时汇合，四个位置已经写清。到 `scf → cf` 之后，才需要 Block 参数承担 φ 的角色，而那一步是机械的替换。
+
+> [!NOTE] Triton 前端里的同一个机制
+> [《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)里会看到第 2 条的实例。翻译 `for` 时，前端从循环体 Block 的参数里取出携带值；翻译含 `return` 的 `if` 时，前端给汇合的 Block 加参数，再从参数里取出合并后的变量。两处用的都是 Block 的 `arg(i)`。
+
+### 3. 哪里能用哪个值
+
+`sum` 的循环体里用到了外面定义的 `%two`。规则有两条：
+
+- **里面的 Region 能用外面定义的值**。循环体用 `%two`、`%a` 都合法。同一个 Block 里，先定义后使用；跨 Block 时，定义处必须支配使用处。
+- **带 `IsolatedFromAbove` 的 op 是一道墙**。`func.func` 带这个 trait，函数体不能用函数外的值，要用只能作为参数传进来。这样各个函数互不牵连，pass manager 才能并行处理它们。
+
+MLIR 的 `DominanceInfo` 判断「值 A 在位置 B 能不能用」时，会沿着 Region 一层层往外走。
+
+> [!NOTE] 两种 Region：SSACFG 与 graph
+> 函数体和循环体是 **SSACFG region**：Block 用终结 op 连成控制流图，op 按顺序执行。另一种是 **graph region**，Block 里的 op 没有先后顺序，一个 op 可以用写在它后面的 op 定义的值。`builtin.module` 的 Region 就是 graph region，所以模块里函数谁先谁后都可以。
+
+一个 Region 能有几个 Block，也由父 op 决定：`func.func` 可以有很多个，`cf.br` 在它们之间跳；`scf.for` 声明了 `SingleBlock`，循环体只能有一个。
+
+## 五、Dialect
+
+### 1. 一个方言包含什么
+
+Dialect 是一个命名空间加三组东西：Op、Type、Attribute。前缀就是方言名：
+
+- `arith.addi` 是 `arith` 方言的 op；
+- `!tt.ptr<bf16>` 是 `tt` 方言的类型，类型前面是 `!`；
+- `#ttg.blocked<…>` 是 `ttg` 方言的属性，属性前面是 `#`。
+
+一个 `MLIRContext` 里注册了哪些方言，决定它能解析和验证哪些 op。Triton 编译前调用的 `ir.load_dialects(context)` 与 `backend.load_dialects(context)` 做的就是注册（[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)）。
+
+方言还可以声明 `dependentDialects`：我会用到哪些别的方言，加载我时一起加载。`ttg` 声明了 `tt` 与 `gpu`。如果 pass 要建某个方言的 op，而这个方言没有加载，就会在建 op 时报错，所以 pass 也要声明 `getDependentDialects`。
+
+### 2. `sum` 用到的方言
+
+`sum` 只有十来行，已经用到五个方言，展开成跳转后再多一个：
+
+| `sum` 里的 op | 方言 | 管什么 |
+|---|---|---|
+| 最外层的 `module` | `builtin` | 模块，以及 `i32`、`index`、`tensor`、`memref` 等内建类型 |
+| `func.func`、`return` | `func` | 函数 |
+| `arith.constant`、`arith.muli`、`arith.addi` | `arith` | 整数与浮点算术 |
+| `scf.for`、`scf.yield` | `scf` | 结构化控制流 |
+| `memref.load` | `memref` | 读写一段内存 |
+| `cf.br`、`cf.cond_br` | `cf` | 展开之后的跳转 |
+
+Table: sum 用到的方言
+
+#### 从 `a[i]` 到 `tt.load`
+
+`sum` 里的 `%v = memref.load %a[%i]` 一次取 1 个数。Triton 的 matmul kernel 里，读矩阵 A 的一块也是「算地址、取数」，不过分成两个 op，而且一次处理一整个张量：
+
+```mlir title="matmul kernel 里读 A 的两行（值名简化）"
+%a_ptrs = tt.addptr %base, %offs : tensor<128x32x!tt.ptr<bf16>>, tensor<128x32xi32>
+%a = tt.load %a_ptrs : tensor<128x32x!tt.ptr<bf16>>
+```
+
+- `tt.addptr`：基址加偏移，算出 128 × 32 = 4096 个地址，结果是一个元素为指针的张量；
+- `tt.load`：按这 4096 个地址取数，得到 `tensor<128x32xbf16>`。
+
+`tt` 是 Triton 自己的方言，`tensor` 是内建类型，`arith` 仍然负责算偏移。后半篇就跟着这两行走：下一章声明一个简化版的 `addptr`，第八章讲 `%a` 的类型，第九章读 `tt.load` 的完整定义。
+
+### 3. Triton 借用的与自己定义的
 
 MLIR 自带几十个方言，Triton 用到的：
 
 | 方言 | 内容 | 在 Triton 流水线里 |
 |---|---|---|
-| `builtin` | `module`、`unrealized_conversion_cast`、内建类型（`i32`、`f32`、`tensor`、`memref`、`vector`、`index`、函数类型）、内建属性 | 无处不在；`tensor<128x32xbf16, #blocked>` 是 builtin 的 `RankedTensorType` 带一个方言属性 |
-| `func` | `func.func`、`func.call`、`func.return` | Triton 用自己的 `tt.func` / `tt.call` / `tt.return`（为了挂 Triton 特有的参数属性与调用约定），但结构相同 |
-| `arith` | 整数 / 浮点算术、比较、`select`、类型转换、常量 | TTIR / TTGIR 里所有数值运算；`arith` 的 op 允许作用在 tensor 上，Triton 直接用 |
+| `builtin` | `module`、`unrealized_conversion_cast`<br/>内建类型：`i32`、`f32`、`tensor`、`memref`、`vector`、`index`、函数类型<br/>内建属性 | 无处不在；`tensor<128x32xbf16, #blocked>` 是内建的 `RankedTensorType` 带一个方言属性 |
+| `func` | `func.func`、`func.call`、`func.return` | Triton 用自己的 `tt.func` / `tt.call` / `tt.return`（为了挂 Triton 特有的参数属性与调用约定），结构相同 |
+| `arith` | 整数 / 浮点算术、比较、`select`、类型转换、常量 | TTIR / TTGIR 里的大部分数值运算；`arith` 的 op 允许作用在 tensor 上，Triton 直接用 |
 | `math` | `exp`、`log`、`sqrt`、`sin`…… | `tl.exp` 等 |
 | `scf` | 结构化控制流：`for`、`if`、`while`、`yield`、`index_switch` | 前端生成；一直保留到 `make_llir` 的 `scf-to-cf` |
 | `cf` | 非结构化控制流：`br`、`cond_br`、`switch` | 有 `return` 的 `if`；`scf-to-cf` 之后全部是它 |
 | `ub` | `poison` | 前端的归纳变量占位 |
-| `gpu` | GPU 抽象：`thread_id`、`block_id`、`barrier`、`shuffle`、`launch` | Triton 用它的少量 op 与类型（如 `gpu.barrier`），`ttg` 方言依赖它 |
-| `nvvm` | NVIDIA 特有：`nvvm.read.ptx.sreg.tid.x`、`nvvm.barrier0`、`nvvm.shfl.sync`、`nvvm.mma.sync`、`nvvm.cp.async.*`、`nvvm.wgmma.*` | `TritonGPUToLLVM` 的目标之一；`nvvm → llvm` 是 `make_llir` 的一步 |
-| `llvm` | LLVM IR 的 MLIR 镜像：`llvm.func`、`llvm.getelementptr`、`llvm.load`、`llvm.inline_asm`、`!llvm.struct<…>`、`!llvm.ptr<3>` | `TritonGPUToLLVM` 的主要目标；`translateModuleToLLVMIR` 把它变成真正的 LLVM IR（[《LLVM》](/llvm-the-shared-backend-and-nvptx.html) §九） |
-| `linalg`、`tensor`、`memref`、`vector`、`affine` | 张量 / 缓冲区 / 向量层的通用方言 | Triton **不用**——它有自己的张量语义（块级 + layout），这是 Triton 与 IREE / torch-mlir 路线的分叉点；本文例子用 `memref` 只是为了演示 |
+| `gpu` | GPU 抽象：`thread_id`、`block_id`、`barrier`、`shuffle`、`launch` | 只用到少量 op，如取线程号的 `gpu.thread_id`；`ttg` 方言依赖它 |
+| `nvvm` | NVIDIA 特有：`nvvm.read.ptx.sreg.tid.x`、`nvvm.barrier`、`nvvm.shfl.sync`、`nvvm.mma.sync`、`nvvm.cp.async.*`、`nvvm.wgmma.*` | `TritonGPUToLLVM` 的目标之一；`nvvm → llvm` 是 `make_llir` 的一步 |
+| `llvm` | LLVM IR 的 MLIR 镜像：`llvm.func`、`llvm.getelementptr`、`llvm.load`、`llvm.inline_asm`、`!llvm.struct<…>`、`!llvm.ptr<3>` | `TritonGPUToLLVM` 的主要目标；`translateModuleToLLVMIR` 把它变成真正的 LLVM IR（[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)） |
+| `linalg`、`tensor`、`memref`、`vector`、`affine` | 张量 / 缓冲区 / 向量层的通用方言 | Triton **不用**：它有自己的张量语义（块级 + layout），这是 Triton 与 IREE / torch-mlir 路线的分叉点；本文用 `memref` 只为演示 |
 
 Table: Triton 用到的 MLIR 标准方言
 
-Triton 自己的方言（`include/triton/Dialect/`）：
+Triton 自己的方言：
 
 | 方言 | 前缀 | 内容 | 出现在 |
 |---|---|---|---|
 | Triton | `tt` | 块级张量 op，无 layout | TTIR、TTGIR（TTGIR 里 `tt.load` 仍是 `tt.load`，只是类型带了 layout） |
-| TritonGPU | `ttg` | layout 属性（`#ttg.blocked`…）、`convert_layout`、shared memory（`local_alloc` / `local_load`、`memdesc` 类型）、异步拷贝、`warp_specialize` | TTGIR |
+| TritonGPU | `ttg` | layout 属性（`#ttg.blocked`…）、`convert_layout`<br/>shared memory（`local_alloc` / `local_load`、`memdesc` 类型）<br/>异步拷贝、`warp_specialize` | TTGIR |
 | TritonNvidiaGPU | `ttng` | Hopper / Blackwell 特有：TMA、`warp_group_dot`（wgmma）、`mbarrier`、TMEM、`tcgen05` | TTGIR（NVIDIA 后端） |
-| NVGPU | `nvgpu` | `TritonGPUToLLVM` 的中间产物：几条需要特殊 lowering 的 PTX 指令的 op 形式 | `make_llir` 内部 |
+| NVGPU | `nvg` | `TritonGPUToLLVM` 的中间产物：几条需要特殊 lowering 的 PTX 指令的 op 形式 | `make_llir` 内部 |
+| NVWS | `nvws` | NVIDIA 后端 warp specialization 过程中用的 op | TTGIR（NVIDIA 后端） |
 | Gluon | `gluon` | 显式 layout 语言的 op（`set_auto_layout` 等） | Gluon 路径 |
 | TritonInstrument | `tti` | ConSan / FpSan / GSan 的插桩 op | 开 sanitizer 时 |
-| AMD 的三个 | `amdgpu`、`amdg`… | AMD 后端对应物 | `third_party/amd` |
+| TritonAMDGPU | `amdg` | AMD 后端特有的 op | AMD 后端 |
 
 Table: Triton 自己的方言
 
-## 五、ODS：一段声明生成什么
+`tt`、`ttg`、`ttng`、`gluon`、`tti` 定义在 `include/triton/Dialect/`，`nvg`、`nvws` 定义在 `third_party/nvidia/`，`amdg` 定义在 `third_party/amd/`。
 
-### 1. TableGen 与 ODS
+## 六、ODS：一段声明生成什么
 
-ODS（Operation Definition Specification）是 MLIR 用 LLVM 的 **TableGen** 语言声明 op 的方式。TableGen 是一种记录（record）描述语言——定义一些带字段的类，然后实例化记录，由后端程序（`mlir-tblgen`）读取记录生成 C++。LLVM 用它声明指令集和寄存器；MLIR 用它声明 op、type、attribute、interface、pass、pattern（DRR）。
+### 1. 声明一个 op
 
-一个最小的方言与 op（`toy/ToyOps.td`，模仿 `tt.addptr`）：
+ODS（Operation Definition Specification）是 MLIR 声明 op 的方式，用的语言是 LLVM 的 **TableGen**。TableGen 描述的是记录（record）：先定义带字段的类，再实例化成记录，由 `mlir-tblgen` 读取记录、生成 C++。LLVM 用它声明指令集和寄存器；MLIR 用它声明 op、type、attribute、interface、pass 和一部分 pattern。
+
+下面声明一个最小的方言和一个 op。`toy.addptr` 是 `tt.addptr` 的简化版：去掉了 `Elementwise` 和 `SameOperandsAndResultEncoding` 两个 trait，类型也放宽或收窄成了 MLIR 自带的约束。
 
 ```text title="toy/ToyOps.td：最小方言与 op"
 include "mlir/IR/OpBase.td"
@@ -279,31 +521,33 @@ def Toy_AddPtrOp : Toy_Op<"addptr", [Pure, SameOperandsAndResultShape,
 ```
 
 > [!NOTE] Java 经验参照：又一个「写声明、生成代码」的构建步骤
-> 这套东西 Java 工程师做过：Lombok 的 `@Data`、MapStruct 的 `@Mapper`、Dagger 的 `@Component`，都是在构建期由注解处理器生成一堆 `.java`，编译进同一个产物；IDE 要装插件才跳得过去，构建没跑就满屏红。ODS 是同一件事换了一种写法——声明不写在注解里，而写在一门单独的语言（TableGen）里，由 `mlir-tblgen` 生成 `.h.inc` / `.cpp.inc` 文本包含进 C++。
-> 不同有两处。一是**生成的代码是要读的**：Lombok 生成的 getter 没什么好看的，而一个 op 的 `verify()`、访问器、汇编格式解析器只存在于 `.inc` 里——读 Triton 源码时找不到某个方法的定义，第一反应应该是去构建目录里找 `.inc`，而不是以为自己看漏了。二是**声明本身是全集**：ODS 里一行 `Pure`，决定的是 CSE、DCE、LICM 会不会动这个 op；注解处理器很少有这种跨全局的影响力。
+> 这套东西 Java 工程师做过：Lombok 的 `@Data`、MapStruct 的 `@Mapper`、Dagger 的 `@Component`，都是在构建期由注解处理器生成代码，编译进同一个产物；IDE 要装插件才跳得过去，构建没跑就满屏红。ODS 是同一件事换了一种写法：声明写在一门单独的语言（TableGen）里，由 `mlir-tblgen` 生成 `.h.inc` / `.cpp.inc`，文本包含进 C++。
+> 不同有两处。一是**生成的代码是要读的**：Lombok 生成的 getter 没什么好看的，而一个 op 的约束检查、访问器、汇编格式解析器只存在于 `.inc` 里。读 Triton 源码时找不到某个方法的定义，先去构建目录里找 `.inc`。二是**声明会影响别的代码**：ODS 里一行 `Pure`，决定的是 CSE、DCE、LICM 会不会动这个 op；注解处理器很少有这种跨全局的影响力。
 
-生成：
+### 2. 自动生成的部分
+
+用 `mlir-tblgen` 生成声明与定义，十几行 ODS 变成五百多行 C++：
 
 ```bash title="用 mlir-tblgen 生成声明与定义"
-mlir-tblgen -gen-op-decls -I /opt/homebrew/opt/llvm/include toy/ToyOps.td > toy/ToyOps.h.inc    # 202 行
-mlir-tblgen -gen-op-defs  -I /opt/homebrew/opt/llvm/include toy/ToyOps.td > toy/ToyOps.cpp.inc  # 311 行
+mlir-tblgen -gen-op-decls -I <LLVM 安装目录>/include toy/ToyOps.td > toy/ToyOps.h.inc    # 202 行
+mlir-tblgen -gen-op-defs  -I <LLVM 安装目录>/include toy/ToyOps.td > toy/ToyOps.cpp.inc  # 311 行
 ```
 
-十几行声明生成五百多行 C++。声明的每个字段对应生成物的一部分：
+哪一行声明生成哪一段代码：
+
+![五行声明各自生成什么](/img/in-post/mlir-ir-structure-dialects-and-ods-ods-declaration-to-code.svg)
 
 | ODS 字段 | 生成什么 |
 |---|---|
-| `Op<Toy_Dialect, "addptr", [...]>` | `class AddPtrOp : public ::mlir::Op<AddPtrOp, Trait1, Trait2, …>`；`getOperationName()` 返回 `"toy.addptr"` |
+| `Op<Toy_Dialect, "addptr", [...]>` | `class AddPtrOp : public ::mlir::Op<AddPtrOp, Trait1, Trait2, …>`<br/>`getOperationName()` 返回 `"toy.addptr"` |
 | ① `arguments = (ins AnyType:$ptr, AnyInteger:$offset)` | 访问器 `getPtr()`、`getOffset()`（返回 `TypedValue<Type>` / `TypedValue<IntegerType>`）<br/>`odsIndex_ptr = 0`<br/>类型约束进入 `verifyInvariants` |
 | ② `results = (outs AnyType:$result)` | `getResult()`；`OneResult` trait 自动加上 |
 | 属性（本例没有；如 `I32Attr:$axis`） | `getAxis()` / `setAxis()`<br/>属性名列表 `getAttributeNames()`<br/>进入 `Properties` 结构体 |
 | ③ `assemblyFormat` | `parse(OpAsmParser&, OperationState&)` 与 `print(OpAsmPrinter&)` 的完整实现 |
-| trait 列表 | 作为 `::mlir::Op<…>` 的模板参数——trait 就是 CRTP 混入的基类 |
+| trait 列表 | 作为 `::mlir::Op<…>` 的模板参数 |
 | `TypesMatchWith<…>` 等约束 | `verifyInvariantsImpl()` 里的检查代码 |
-| ④ `hasFolder = 1` | 只生成声明 `OpFoldResult fold(FoldAdaptor)`；**实现要手写**在 `Ops.cpp` 里 |
-| `hasVerifier = 1` / `hasCanonicalizer = 1` | 同上：声明 `verify()` / `getCanonicalizationPatterns()`，手写实现 |
-| 若干 `build(...)` 重载 | `OpBuilder::create<AddPtrOp>(loc, resultType, ptr, offset)` 用的构造函数 |
-| `Adaptor` / `GenericAdaptor<RangeT>` | 一个"只有操作数与属性、没有 Operation"的视图——Dialect Conversion 用它把**已转换的**操作数传给 pattern（[《MLIR（下）》](/mlir-passes-pattern-rewriting-and-dialect-conversion.html)） |
+| 若干 `create(...)` 与 `build(...)` 重载 | 建 op 用：`AddPtrOp::create(builder, loc, resultType, ptr, offset)`，内部调用 `build` |
+| `Adaptor` / `GenericAdaptor<RangeT>` | 一个「只有操作数与属性、没有 Operation」的视图。换类型时，pattern 靠它拿到**已经转换好的**操作数，[《MLIR（下）》](/mlir-passes-pattern-rewriting-and-dialect-conversion.html)会用到 |
 
 Table: ODS 字段与生成物
 
@@ -328,22 +572,30 @@ public:
   ::mlir::TypedValue<::mlir::IntegerType> getOffset() { ... }
   static void build(::mlir::OpBuilder &odsBuilder, ::mlir::OperationState &odsState,
                     ::mlir::Type result, ::mlir::Value ptr, ::mlir::Value offset);
+  static AddPtrOp create(::mlir::OpBuilder &builder, ::mlir::Location location,
+                         ::mlir::Type result, ::mlir::Value ptr, ::mlir::Value offset);
   ::llvm::LogicalResult verifyInvariants();
   ::mlir::OpFoldResult fold(FoldAdaptor adaptor);
   static ::mlir::ParseResult parse(::mlir::OpAsmParser &parser, ::mlir::OperationState &result);
   void print(::mlir::OpAsmPrinter &_odsPrinter);
+  ...
 };
 ```
 
 **说明**：
 
-- **`AddPtrOp` 不持有数据**。它是一个 `Operation*` 的薄包装（`Op<…>` 基类只有一个指针成员），`getPtr()` 就是 `getOperation()->getOperand(0)`。`cast<AddPtrOp>(op)`、`dyn_cast<AddPtrOp>(op)` 是零成本的视图转换，判断依据是 `op->getName()`。这就是为什么 Triton 源码里到处是 `if (auto load = dyn_cast<tt::LoadOp>(op))`——把一个泛型 `Operation*` 看成一个具体 op。
-- **trait 是模板参数**（CRTP）。`Pure` 在 TableGen 层展开成三个 trait；`OneResult`、`NOperands<2>` 是从 `arguments` / `results` 推出来的。第六章讲 trait 的用途。
-- `Properties` 是 MLIR 近年把固有属性从"字符串键的字典"改成"结构体字段"的机制——通用形式里 `<{…}>` 就是 properties。
+- **`AddPtrOp` 不持有数据**。它只包着一个 `Operation*`，`getPtr()` 就是 `getOperation()->getOperand(0)`。`dyn_cast<AddPtrOp>(op)` 看一眼 `op->getName()`，名字对就把同一个指针换个类型还回来，不复制任何东西。Triton 源码里到处是 `if (auto load = dyn_cast<tt::LoadOp>(op))`，做的是把一个泛型 `Operation*` 当成具体的 op 来用。
+- **trait 是模板参数**。`Op<AddPtrOp, …>` 把子类自己当作模板参数传给基类，这种写法叫 CRTP；基类和 trait 因此能在编译期知道子类是谁，不需要虚函数。`Pure` 展开成三个 trait；`OneResult`、`NOperands<2>` 是从 `arguments` / `results` 推出来的。
 
-### 2. 生成的 verifier
+> [!NOTE] 建 op 的旧写法
+> 早一些的代码和教程写 `builder.create<AddPtrOp>(loc, …)`。LLVM 23 里它已经标为弃用，新写法是 `AddPtrOp::create(builder, loc, …)`，参数相同，只是 builder 挪到第一个。
 
-`-gen-op-defs` 生成的 `verifyInvariantsImpl` 把 `arguments` 里的类型约束（`AnyInteger`）和 trait 里的约束（`TypesMatchWith`、`SameOperandsAndResultShape`）逐条检查：
+### 3. 生成的 verifier
+
+声明里的约束，在两个地方检查：
+
+- **写在 `arguments` / `results` 里的类型约束，以及 `TypesMatchWith`**：展开成 `verifyInvariantsImpl()` 里的代码；
+- **`SameOperandsAndResultShape` 这类 C++ 自带的 trait**：由 trait 类自己的 `verifyTrait` 检查，不出现在生成的代码里。
 
 ```cpp title="生成的 verifyInvariantsImpl"
 ::llvm::LogicalResult AddPtrOp::verifyInvariantsImpl() {
@@ -364,156 +616,294 @@ public:
 }
 ```
 
-`module.verify()`（Triton 前端 `ast_to_ttir` 的最后一步）递归调用每个 op 的 `verifyInvariants` 和手写的 `verify`。Triton 前端生成的 IR 如果类型对不上（例如 `tt.load` 的 mask 与 ptr 的 shape 不同），错误就在这里报出——不是在 Python 层，而是 MLIR 的 verifier。`triton-opt` 每个 pass 之后默认也跑一次 verifier（`-verify-each`），这是 pass 写错时最早的报警。
+两个会被拦下的例子：
 
-### 3. 自定义汇编格式
+| 写错的 op | 哪条约束不满足 | 谁检查 |
+|---|---|---|
+| `toy.addptr`，偏移是 `f32` | `AnyInteger:$offset` | `verifyInvariantsImpl()` |
+| `tt.addptr`，指针张量 128 × 32，偏移张量 64 × 32 | `SameOperandsAndResultShape` | trait 的 `verifyTrait` |
 
-`` assemblyFormat = "$ptr `,` $offset attr-dict `:` type($result) `,` type($offset)" `` 是一个小型 DSL：`$名字` 打印该操作数 / 属性，反引号里是字面量，`type(...)` 打印类型，`attr-dict` 打印剩余的可丢弃属性，`(`…`^)?` 是可选段，`oilist(...)` 是无序可选段列表。它同时生成 `parse` 和 `print`，保证往返一致。`hasCustomAssemblyFormat = 1` 则是"自己手写 parse / print"——`scf.for` 那种 `%i = %lb to %ub step %s iter_args(...)` 的复杂语法就是手写的。
+Table: 两处检查各拦什么
 
-## 六、Trait 与 Interface
+`module.verify()` 递归检查每个 op，既跑这些自动生成的约束，也跑手写的 `verify`。Triton 前端的 `ast_to_ttir` 最后一步就调用它。
 
-### 1. 两种契约
+> [!NOTE] 什么时候会真的碰到 verifier 报错
+> `tl.load` 的 mask 与指针 shape 不同，在 Python 层就处理了：`semantic.py` 先把 mask 广播到指针的 shape，广播不了直接抛错，到不了 verifier。会碰到的是另外两种情况：手改过的 `.ttir` 文件，以及 pass 改写时漏换了某个操作数的类型。`triton-opt` 默认在每个 pass 之后都跑一次 verifier（`-verify-each`），pass 写错时，这是最早的报警。
 
-pass 面对的是任意方言的任意 op。它不能为每种 op 写特例，需要一套"问 op 问题"的机制：
+### 4. 要手写的部分
 
-- **Trait**：编译期的静态性质，写在类型里。`op->hasTrait<OpTrait::IsTerminator>()`。它不带方法或只带静态方法；表示"这个 op 满足某个不变量"。
-- **Interface**：运行时可查询的一组方法，op 实现它就能被 `dyn_cast<SomeInterface>(op)` 转成接口视图，然后调用方法。表示"这个 op 能回答某类问题"。
+`has*` 开头的开关只生成函数声明，函数体要在 `.cpp` 里自己写：
+
+| 开关 | 生成的声明 | 手写什么 |
+|---|---|---|
+| ④ `hasFolder = 1` | `OpFoldResult fold(FoldAdaptor)` | 这个 op 能不能直接化简成一个已有的值或常量 |
+| `hasVerifier = 1` | `LogicalResult verify()` | 声明表达不了的合法性条件 |
+| `hasCanonicalizer = 1` | `getCanonicalizationPatterns(…)` | 注册几条化简用的 pattern |
+
+Table: 只生成声明的开关
+
+`tt.addptr` 的 `fold` 是个完整的例子：偏移是 0，结果就是原来的指针，这个 op 可以去掉。
+
+```cpp title="AddPtrOp::fold（lib/Dialect/Triton/IR/Ops.cpp）"
+OpFoldResult AddPtrOp::fold(FoldAdaptor adaptor) {
+  // addptr(ptr, 0) -> ptr
+  if (matchPattern(adaptor.getOffset(), m_Zero())) {
+    return getPtr();
+  }
+  return {};
+}
+```
+
+返回空表示折不动。谁来调用 `fold`、`verify` 之外的这两个函数，是[《MLIR（下）》](/mlir-passes-pattern-rewriting-and-dialect-conversion.html)的内容。
+
+### 5. 自定义汇编格式
+
+`assemblyFormat` 是一个小型 DSL，同时生成 `parse` 和 `print`，保证往返一致。`toy.addptr` 的格式和它打印出来的一行，逐段对应：
+
+```text title="格式与打印结果"
+$ptr   `,`   $offset   attr-dict   `:`   type($result)   `,`   type($offset)
+%base   ,    %off                   :    !llvm.ptr        ,    i64
+```
+
+- `$名字`：打印这个操作数或属性；
+- 反引号里：原样输出的字面量；
+- `type(…)`：打印类型。`ptr` 的类型没有写，因为 `TypesMatchWith` 说它与 `result` 相同，解析时能推出来；
+- `attr-dict`：剩余的属性，这里没有，所以空着；
+- `(…^)?`：可选的一段；
+- `oilist(…)`：几段可选内容，次序任意。
+
+格式太复杂时改用 `hasCustomAssemblyFormat = 1`，自己手写 `parse` / `print`。`scf.for` 那种 `%i = %lb to %ub step %s iter_args(...)` 的写法就是手写的。
+
+## 七、Trait 与 Interface
+
+### 1. 为什么需要它们
+
+`sum` 的循环里如果有一条 `%k = arith.muli %x, %y`，`%x`、`%y` 都来自循环外，那么每一轮算出来都一样，应该搬到循环外只算一次。做这件事的 pass 叫**循环不变量外提**（LICM）。
+
+最直接的写法是认名字：`if (isa<arith::MulIOp>(op)) … else if (isa<arith::AddIOp>(op)) …`。问题是 MLIR 有几十个方言，还不断有新的，列不完；Triton 的 `tt.addptr` 也不会出现在 MLIR 自带的 pass 里。
+
+MLIR 的办法是反过来：pass 只提问题，由 op 自己回答。回答的方式有两种：
+
+- **Trait**：编译期的静态性质，写在类型里，查法是 `op->hasTrait<OpTrait::IsTerminator>()`。它表示「这个 op 满足某个不变量」。
+- **Interface**：一组运行时可以调用的方法。op 实现了它，pass 就能用 `dyn_cast<SomeInterface>(op)` 拿到接口视图，再调用方法。它表示「这个 op 能回答某类问题」。
 
 | 名称 | 类型 | 含义 | 谁在用 |
 |---|---|---|---|
-| `Pure` | trait 组合 | 无内存副作用 + 总是可推测执行（= `NoMemoryEffect` + `AlwaysSpeculatable`） | CSE、DCE、LICM、canonicalize：可以自由删、合并、移动 |
+| `Pure` | trait 组合 | 无内存副作用，且总是可以提前执行（= `NoMemoryEffect` + `AlwaysSpeculatable`） | CSE、DCE、LICM、canonicalize：可以自由删、合并、移动 |
 | `NoMemoryEffect` | interface 的一种实现 | 不读不写内存 | 同上 |
-| `MemoryEffectsOpInterface` | interface | `getEffects()` 返回读 / 写 / 分配 / 释放哪些**资源**（资源可以是具体的 memref 值，也可以是方言定义的抽象资源，如 Triton 的 `GlobalMemory`） | LICM 判断 load 能不能外提<br/>DCE 判断 store 不能删<br/>调度判断两个 op 能不能交换 |
+| `MemoryEffectsOpInterface`（C++ 里叫 `MemoryEffectOpInterface`） | interface | `getEffects()` 返回读 / 写 / 分配 / 释放哪些**资源**<br/>资源可以是具体的 memref 值，也可以是方言定义的抽象资源，如 Triton 的 `GlobalMemory` | LICM 判断 load 能不能外提<br/>DCE 判断 store 不能删<br/>调度判断两个 op 能不能交换 |
 | `RecursiveMemoryEffects` | trait | 本 op 的副作用等于其 Region 内所有 op 的副作用之和 | `scf.for`、`scf.if`：循环有没有副作用取决于循环体 |
-| `ConditionallySpeculatable` | interface | 能不能在原本不会执行的路径上提前执行（除零、越界读不能） | LICM 外提到循环外意味着即使循环零次也会执行 |
+| `ConditionallySpeculatable` | interface | 能不能在原本不会执行的路径上提前执行（除零、越界读不能） | LICM：外提之后，循环一次不跑也会执行它 |
 | `Commutative` | trait | 操作数可交换 | canonicalize 把常量挪到右边，CSE 认为 `a+b` 与 `b+a` 相同 |
-| `SameOperandsAndResultType` / `SameOperandsAndResultShape` / `Elementwise` | trait | 类型 / 形状约束；逐元素 | verifier；Triton 的 `Elementwise` 让 `ReorderBroadcast` 知道哪些 op 可以与 broadcast 交换 |
-| `InferTypeOpInterface` | interface | `inferReturnTypes(...)` 从操作数算结果类型 | builder 可以省略结果类型；Dialect Conversion 在换了操作数类型后重算结果类型 |
+| `SameOperandsAndResultType` / `SameOperandsAndResultShape` / `Elementwise` | trait | 类型 / 形状约束；逐元素 | verifier；`Elementwise` 让 Triton 的 `ReorderBroadcast` 知道哪些 op 可以与 broadcast 交换 |
+| `InferTypeOpInterface` | interface | `inferReturnTypes(...)` 从操作数算结果类型 | builder 可以省略结果类型；换了操作数类型后可以重算结果类型 |
 | `IsTerminator` / `ReturnLike` | trait | Block 末尾的 op；把值交给父 op | 控制流分析 |
 | `SingleBlock` / `SingleBlockImplicitTerminator<YieldOp>` | trait | Region 只有一个 Block；末尾隐含 yield | `scf.for`、`tt.reduce` |
-| `IsolatedFromAbove` | trait | Region 内不能引用 Region 外的 Value | `func.func`、`builtin.module`：函数体不能用外面的值——所以 pass manager 可以并行处理各函数 |
-| `LoopLikeOpInterface` | interface | `getLoopInductionVars()`、`getRegionIterArgs()`、`getYieldedValues()`、`getLoopBody()`、`moveOutOfLoop(op)`、`isDefinedOutsideOfLoop(value)` | LICM、循环流水化、`LoopAwareCSE` |
-| `RegionBranchOpInterface` | interface | 控制流怎样进出各 Region：哪个 Region 先执行、哪些操作数传给哪个 Region 的参数、Region 结束后去哪 | 数据流分析框架（AxisInfo 靠它知道 `scf.for` 的 yield 值流回 block 参数，[《AxisInfo》](/triton-compiler-ttir-analysis-axisinfo.html)）、`scf → cf` 转换 |
+| `IsolatedFromAbove` | trait | Region 内不能引用 Region 外的 Value | `func.func`、`builtin.module`：pass manager 可以并行处理各函数 |
+| `LoopLikeOpInterface` | interface | `getLoopRegions()`、`getLoopInductionVars()`、`getRegionIterArgs()`、`getYieldedValues()`、`isDefinedOutsideOfLoop(value)`、`moveOutOfLoop(op)` | LICM |
+| `RegionBranchOpInterface` | interface | 控制流怎样进出各 Region：初值和 yield 的值都流进 Block 参数，最后流到 op 的结果 | 数据流分析框架（[《AxisInfo》](/triton-compiler-ttir-analysis-axisinfo.html)靠它处理循环） |
 | `DotOpInterface`（Triton） | interface | `tt.dot` 与 `tt.dot_scaled` 共有的 `verifyDims` 等 | `AccelerateMatmul` 统一处理两种 dot |
 
 Table: Triton 用到的 trait 与 interface
 
-> [!NOTE] Java 经验参照：Trait 像标记接口，Interface 就是接口——但能事后加
-> 这一栏对应得很整齐：`IsTerminator`、`Commutative` 这类 trait 相当于 `Serializable`、`RandomAccess` 这种标记接口——不带方法，只声明「我满足某个不变量」，由别人的代码据此改变行为；`MemoryEffectsOpInterface`、`LoopLikeOpInterface` 则是货真价实的接口，pass 调 `dyn_cast` 拿到接口视图再调方法。pass 依赖接口而不是具体 op，就是面向接口编程那一条，只是这里的收益更大：一个 LICM 能搬动任何方言的循环，包括它写出来时还不存在的方言。
-> 不成立的地方是扩展方向。Java 里一个类实现了哪些接口，在类定义处就写死了，第三方想加只能包一层适配器；MLIR 允许**事后**给别人的 op 挂上接口实现（external model，在方言注册时注入），所以 Triton 能给上游 `scf` 的 op 补自己需要的接口，不必 fork MLIR。
+> [!NOTE] Java 经验参照：Trait 像标记接口，Interface 就是接口，但能事后加
+> 这一栏对应得很整齐：`IsTerminator`、`Commutative` 这类 trait 相当于 `Serializable`、`RandomAccess` 这种标记接口，不带方法，只声明「我满足某个不变量」，由别人的代码据此改变行为；`MemoryEffectsOpInterface`、`LoopLikeOpInterface` 是货真价实的接口，pass 调 `dyn_cast` 拿到接口视图再调方法。pass 依赖接口而不是具体 op，就是面向接口编程那一条，收益更大：一个 LICM 能搬动任何方言的循环，包括它写出来时还不存在的方言。
+> 不成立的地方是扩展方向。Java 里一个类实现了哪些接口，在类定义处就写死了，第三方想加只能包一层适配器；MLIR 允许**事后**给别人的 op 或类型挂上接口实现（external model，在方言注册时注入）。Triton 的 `ttg` 方言初始化时，就给内建的 `RankedTensorType` 挂了自己的接口实现 `TensorModel`，不必改 MLIR 的代码。
 
-### 2. LICM 的例子
+> [!NOTE] 方言级的接口
+> 整个方言也可以实现接口，回答与具体 op 无关的问题：
+> - `DialectInlinerInterface`：这个方言的函数和 op 能不能内联。Triton 的回答是都可以，标了 `noinline` 的函数除外；
+> - `OpAsmDialectInterface`：打印时怎样给属性起别名。IR 文件头的 `#blocked = …` 就来自它，下一章会看到。
 
-回答核心问题的第一问。`mlir-opt --loop-invariant-code-motion` 对：
+### 2. LICM 跑出来的结果
+
+回答核心问题的第一问。拿 `sum` 改一个版本：乘数从常量 2 换成参数 `%x * %y`，每轮再读同一个地址 `q[idx]`，把两者之和累加起来：
 
 ```mlir title="LICM 的输入"
-scf.for %i = %c0 to %n step %c1 {
-  %inv = arith.muli %x, %y : i32
-  %v = memref.load %q[%c0] : memref<?xi32>
-  %s = arith.addi %inv, %v : i32
-  memref.store %s, %p[%i] : memref<?xi32>
-}
-```
-
-结果：
-
-```mlir title="LICM 的结果"
-%0 = arith.muli %arg3, %arg4 : i32          // 外提了
-scf.for %arg5 = %c0 to %arg2 step %c1 {
-  %1 = memref.load %arg1[%c0] : memref<?xi32>   // 没外提
-  %2 = arith.addi %0, %1 : i32
-  memref.store %2, %arg0[%arg5] : memref<?xi32>
-}
-```
-
-`muli` 出去了，`load` 留下了——尽管它的地址 `%q[%c0]` 也是不变的。LICM 用了四个接口：
-
-1. **`LoopLikeOpInterface`**：`scf.for` 实现它，所以 LICM 知道这是一个循环、循环体是哪个 Region、哪些值是归纳变量与 iter_args（这些值定义在循环内，依赖它们的 op 不能外提）。**不需要像 LLVM 那样从 CFG 上找回边和自然循环**——循环是 IR 里的一等对象。
-2. **`isDefinedOutsideOfLoop(value)`**：判断 `%x`、`%y` 是循环外的值，`%i`（Block 参数）不是。
-3. **`MemoryEffectsOpInterface`**：`arith.muli` 是 `Pure`——无内存效应；`memref.load` 报告"读 `%q`"，循环里的 `memref.store` 报告"写 `%p`"。MLIR 的 LICM（`mlir/Transforms/Utils/LoopInvariantCodeMotionUtils.cpp`）只外提**无副作用**的 op，一个有读效应的 load 即使地址不变也不外提——它不做别名分析，不知道 `%p` 与 `%q` 会不会是同一块内存。这是"保守正确"（[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html#5-别名分析licm-能不能外提一个-load)）。
-4. **`ConditionallySpeculatable`**：`muli` 是 `AlwaysSpeculatable`（提前执行没有危害）；`arith.divsi` 不是（除零），即使操作数不变也不能外提到循环外——循环可能零次迭代，外提就凭空制造了一次除法。
-
-Triton 的 `TritonLICM`（`lib/Dialect/Triton/Transforms/LoopInvariantCodeMotion.cpp`）在通用版之上多做一件事：在**整个循环只有读、没有任何写**时，把 `tt.load` 也外提；循环里有一条 `tt.store`，哪怕写的是别的张量，load 也留在循环里。它同样不做别名分析。外提时它把「循环至少执行一次」（`lowerBound < upperBound`）并进 load 的 mask，循环一次都不跑时外提出来的 load 也不会访存。它用的接口相同，只是在「循环里没有写」这个条件下放松了第 3 条。
-
-**这就是接口的意义**：LICM 的实现里没有出现 `scf::ForOp` 或 `arith::MulIOp` 的名字。换成 `affine.for`、换成 Triton 未来任何新的逐元素 op，只要实现了相应接口，同一个 pass 自动适用。Triton 给 `tt.load` 声明 `MemoryEffectsOpInterface`（读 `GlobalMemory` 资源）、给 `tt.store` 声明 `MemWrite<GlobalMemory>`，就是为了让 MLIR 的 CSE / DCE / LICM 正确对待它们：`tt.load` 的结果没人用也不能被 DCE 删吗？能——它只有读效应，读没有副作用；`tt.store` 不能删。
-
-## 七、Region 与结构化控制流
-
-### 1. SSACFG Region
-
-一个 Region 是若干 Block 的列表；Block 之间用 terminator 的后继（successor）连成 CFG——这叫 **SSACFG region**（MLIR 还有一种 Graph region，Block 内 op 无顺序，用于数据流图，Triton 不用）。`func.func` 的 Region 可以有多个 Block（`cf.br` 跳转），`scf.for` 的 Region 只有一个（`SingleBlock`）。
-
-支配关系在 Region 内定义：同一 Block 内按顺序，跨 Block 按 CFG；Region 内的 op 可以使用**外层 Region** 定义的值（`scf.for` 循环体用 `%two`），除非该 op 是 `IsolatedFromAbove`（函数体不能用函数外的值）。MLIR 的 `DominanceInfo` 处理这个嵌套：判断"值 A 在位置 B 可用"要沿 Region 树往上走。
-
-### 2. Block 参数代替 φ
-
-`--convert-scf-to-cf` 把 `sum` 的循环变成非结构化形式：
-
-```mlir title="convert-scf-to-cf 之后的 sum"
-func.func @sum(%arg0: memref<?xi32>, %arg1: index) -> i32 {
+func.func @licm_read_only(%q: memref<?xi32>, %idx: index, %n: index, %x: i32, %y: i32) -> i32 {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
-  %c0_i32 = arith.constant 0 : i32
-  %c2_i32 = arith.constant 2 : i32
-  cf.br ^bb1(%c0, %c0_i32 : index, i32)          // ① 跳转时传实参
-^bb1(%0: index, %1: i32):  // 2 preds: ^bb0, ^bb2   // ② 块参数 = LLVM 的两个 φ
-  %2 = arith.cmpi slt, %0, %arg1 : index
-  cf.cond_br %2, ^bb2, ^bb3
-^bb2:  // pred: ^bb1
-  %3 = memref.load %arg0[%0] : memref<?xi32>
-  %4 = arith.muli %3, %c2_i32 : i32
-  %5 = arith.addi %1, %4 : i32
-  %6 = arith.addi %0, %c1 : index
-  cf.br ^bb1(%6, %5 : index, i32)               // ③ 回边也传实参
-^bb3:  // pred: ^bb1
-  return %1 : i32
+  %zero = arith.constant 0 : i32
+  %result = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %zero) -> (i32) {
+    %inv = arith.muli %x, %y : i32
+    %v = memref.load %q[%idx] : memref<?xi32>
+    %s = arith.addi %inv, %v : i32
+    %next = arith.addi %acc, %s : i32
+    scf.yield %next : i32
+  }
+  return %result : i32
 }
 ```
 
-与[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html) `mem2reg` 之后的 LLVM IR 逐行对应：`^bb1` 是 `for.cond`，它的两个参数 `%0`、`%1` 就是 `%i.0 = phi [0, entry], [%inc, for.inc]` 和 `%s.0 = phi [...]`。差别只在**信息放在哪**：φ 把"从哪个前驱来取哪个值"写在目标块开头的 φ 指令里；Block 参数把它写在每个前驱的跳转指令上（① ③ 的实参列表）。
+`%inv` 和 `%v` 每一轮都一样，看起来都该搬出去。`mlir-opt --loop-invariant-code-motion` 的结果：
 
-为什么 MLIR 选后者（核心问题第二问）：
+```mlir title="LICM 的结果（循环部分）"
+%0 = arith.muli %arg3, %arg4 : i32               // 搬出来了
+%1 = scf.for %arg5 = %c0 to %arg2 step %c1 iter_args(%arg6 = %c0_i32) -> (i32) {
+  %2 = memref.load %arg0[%arg1] : memref<?xi32>  // 没有搬
+  %3 = arith.addi %0, %2 : i32
+  %4 = arith.addi %arg6, %3 : i32
+  scf.yield %4 : i32
+}
+```
 
-1. **φ 是"假指令"**：它必须排在块的最前面、多个 φ 之间是并行赋值语义（不能按顺序解释）、它的操作数引用的是前驱块而不是普通的值——每个处理指令的 pass 都要为 φ 写特例。Block 参数不是指令，它是 Block 的属性，普通 op 的遍历根本看不见它，只有处理 terminator 的代码需要关心。
-2. **与函数参数、Region 参数统一**：`func.func` 的入口 Block 参数是函数参数，`scf.for` 的 Region 参数是归纳变量和 iter_args，`cf.br` 的目标 Block 参数是 φ——**三者是同一个机制** `BlockArgument`。[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)的前端用同一段代码（`_find_carries` + `set_value`）处理 `for` 的携带值和 `if` 的汇合值，正因如此。
-3. **结构化控制流下根本不需要汇合点的显式表示**：`scf.for` 的 iter_args 在 Region 边界上进出，"汇合"由 `RegionBranchOpInterface` 描述（初值与 yield 值都流向 Block 参数），数据流分析框架据此工作（[《AxisInfo》](/triton-compiler-ttir-analysis-axisinfo.html)里的循环处理）。到了 `scf → cf` 之后才需要 Block 参数在 CFG 上扮演 φ，而那一步是机械的。
+乘法出去了，load 留在循环里。循环里一条写内存的 op 都没有，load 仍然不动。原因在下面第三问。
 
-### 3. Triton 为什么把 `scf` 保留到最后
+### 3. LICM 问的四个问题
 
-`make_llir` 的前几个 pass 里才有 `add_scf_to_cf`。在此之前，所有 TTGIR 级的循环变换——流水化（`Pipeline`）、`LoopAwareCSE`、`TritonLICM`、`FuseNestedLoops`、`OptimizeAccumulatorInit`——都作用在 `scf.for` 上，用 `LoopLikeOpInterface` 拿归纳变量、iter_args、yield 值，用 Region 的边界确定循环体。如果早早下降到 `cf`，每个 pass 都得先从 CFG 重新识别循环（[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html) §八.1 说的"丢掉的信息要重新发现"）。`scf → cf` 放在 lowering 到 LLVM 方言之前，是因为 LLVM 方言只有 `llvm.br` / `llvm.cond_br`，没有结构化循环。
+LICM 的实现里没有出现 `scf::ForOp` 或 `arith::MulIOp`。它对着循环和循环体里的每个 op 问四个问题，由三个接口回答。
+
+#### 3.1 循环在哪
+
+`LoopLikeOpInterface` 回答。`scf.for` 实现了它，LICM 用 `getLoopRegions()` 拿到循环体，不用像 LLVM 那样从 CFG 上找回边和自然循环。
+
+#### 3.2 操作数都定义在循环外吗
+
+还是 `LoopLikeOpInterface`，方法是 `isDefinedOutsideOfLoop(value)`。
+
+- `%inv` 的操作数 `%x`、`%y` 是函数参数，在循环外；
+- `%next` 用到 `%acc`，它是循环体 Block 的参数，在循环内，不能搬。
+
+一个 op 搬出去之后，用到它结果的 op 会重新检查一遍。`%s = %inv + %v` 里，`%inv` 已经在外面了，但 `%v` 还在里面，所以 `%s` 也留下。
+
+#### 3.3 有没有内存效应
+
+`MemoryEffectsOpInterface` 回答。
+
+- `arith.muli` 没有内存效应，通过；
+- `memref.load` 报告「读 `%q`」，不通过。
+
+通用 LICM 只搬**没有内存效应**的 op，只看这个 op 自己，不看循环里别的 op。它不做别名分析，所以干脆一律不搬 load。这是保守的做法：不会错，但会漏掉能搬的（[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html)讲过搬 load 需要什么条件）。
+
+#### 3.4 提前执行安全吗
+
+`ConditionallySpeculatable` 回答。`n = 0` 时循环一次都不跑，循环体里的 op 本来不会执行，搬到外面就一定会执行一次。
+
+- `arith.muli` 多算一次没有危害，通过；
+- `arith.divsi %x, %y` 不通过：`n = 0` 且 `%y = 0` 时，原来的程序什么都不做，搬出去就会除零。只有除数是已知常量，且不是 0 和 −1 时才可以。
+
+#### 3.5 判定表
+
+后三问合起来：
+
+| 循环体里的 op | 操作数都在循环外 | 没有内存效应 | 可以提前执行 | 结果 |
+|---|---|---|---|---|
+| `%inv = arith.muli %x, %y` | 是 | 是 | 是 | 搬出去 |
+| `%v = memref.load %q[%idx]` | 是 | **否**，读 | — | 留下 |
+| `%s = arith.addi %inv, %v` | **否**，`%v` 在循环内 | — | — | 留下 |
+| `arith.divsi %x, %y` | 是 | 是 | **否**，可能除零 | 留下 |
+| `memref.store %x, %q[%idx]` | 是 | **否**，写 | — | 留下 |
+
+Table: LICM 对五个 op 的判断
+
+前三行就是上面跑出来的结果；后两行不在这段程序里，按 LICM 与 `arith` 的源码推出。
+
+换成 `affine.for`，或者 Triton 以后新加的逐元素 op，只要实现了这三个接口，同一个 pass 就能处理它们。Triton 给 `tt.load` 声明「读 `GlobalMemory`」、给 `tt.store` 声明 `MemWrite<GlobalMemory>`，也是为了让 MLIR 自带的 CSE、DCE、LICM 能正确对待它们。例如没人用的 `tt.load` 会被 DCE 删掉，因为只读不写；`tt.store` 不会。
+
+### 4. `TritonLICM` 放宽了哪一问
+
+Triton 另有一个 `TritonLICM`（`lib/Dialect/Triton/Transforms/LoopInvariantCodeMotion.cpp`），接口相同，只在第三问上放宽：**整个循环只有读、没有写时，`tt.load` 也可以搬**。
+
+```cpp title="TritonLICM 的判断条件"
+// shouldMoveOutOfRegion
+[&](Operation *op, Region *region) {
+  if (!isa<LoadOp>(op))
+    return isSpeculatable(op) && isMemoryEffectFree(op);
+  if (!isLoopMemoryEffectFreeOrOnlyRead.contains(loopLike))
+    isLoopMemoryEffectFreeOrOnlyRead[loopLike] =
+        isMemoryEffectFreeOrOnlyRead(loopLike);
+  return isMemoryEffectFreeOrOnlyRead(op) &&
+         isLoopMemoryEffectFreeOrOnlyRead[loopLike];
+},
+```
+
+- 上面那个循环只有读，如果里面是 `tt.load`，它就会被搬出去；
+- 循环里只要有一条 `tt.store`，哪怕写的是别的张量，load 也留下。它同样不做别名分析。
+
+第四问也要处理：循环一次不跑时，搬出来的 load 不能真的去读内存。`TritonLICM` 把「下界 < 上界」这个比较并进 load 的 mask。循环一次不跑时比较为假，mask 全是 0，不会读。这只对 `scf.for` 做，`scf.while` 里的 load 不搬。
+
+### 5. Triton 为什么把 `scf` 保留到最后
+
+到 `make_llir` 才有 `add_scf_to_cf`。在此之前，TTGIR 上所有和循环有关的变换，流水化（`Pipeline`）、`LoopAwareCSE`、`TritonLICM`、`FuseNestedLoops`、`OptimizeAccumulatorInit`，看到的都是 `scf.for`：归纳变量、`iter_args`、yield 的值都能直接取到，循环体就是一个 Region。
+
+如果早早展开成 `cf`，「循环在哪」这第一问就没有现成答案，每个 pass 都得先从跳转关系里重新识别循环。这是[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html)说的「丢掉的信息要重新发现」。
+
+最后还是要展开，是因为 LLVM 方言只有 `llvm.br` / `llvm.cond_br`，没有结构化循环。
 
 ## 八、Type 与 Attribute：layout 的载体
 
-### 1. 唯一化与不可变
+### 1. layout 说的是谁拿哪几个元素
 
-`Type` 与 `Attribute` 都是 **MLIRContext 里唯一化（uniqued）的不可变对象**：`i32` 在整个上下文里只有一个实例，`tensor<128x32xbf16>` 也只有一个；比较两个类型是否相同就是比较指针。创建（`IntegerType::get(ctx, 32)`、`RankedTensorType::get(shape, elemTy, encoding)`）要么找到已有的返回，要么新建并登记。
+`tt.load` 读进来的 `%a` 是 128 × 32 个 bf16。在 GPU 上，执行它的是 4 个 warp、每个 warp 32 个线程，一共 128 个线程，每个线程分到 4096 / 128 = 32 个元素。**layout** 规定的是：哪个线程拿哪 32 个。
 
-后果：**类型不能就地修改**。要把一个 `tensor<128x32xbf16, #blocked1>` 的值变成 `#blocked2` 的，不能改类型，只能创建新 op（`ttg.convert_layout`）产生一个新类型的新值，然后 `replaceAllUsesWith`。Triton 的所有 layout 变换 pass（[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)与[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)）都是这个形状：算出目标 layout → 建新 op → 替换使用 → 删旧 op。
+Triton 最常用的 layout 是 `#ttg.blocked`，用四个数组描述：
 
-### 2. `RankedTensorType` 的 encoding 槽位
+- `sizePerThread`：一个线程一次拿多大一块；
+- `threadsPerWarp`：一个 warp 的 32 个线程排成几行几列；
+- `warpsPerCTA`：4 个 warp 排成几行几列；
+- `order`：线程和 warp 编号时，哪一维先变。
 
-MLIR 内建的 `tensor` 类型有三个参数：shape、元素类型、和一个**可选的 `Attribute encoding`**——MLIR 没有规定 encoding 是什么，留给方言填。稀疏张量方言填稀疏格式，Triton 填 layout：
+同一个 128 × 32，在编译过程中先后用过两种：
+
+![A 的两种 layout：同一个线程拿到的元素不同](/img/in-post/mlir-ir-structure-dialects-and-ods-two-layouts-of-a.svg)
+
+- **左边是默认的** `[1, 1], [1, 32], [4, 1]`：一个线程每次拿 1 个，32 个线程横着排成一行，4 个 warp 竖着排。线程 0 拿到第 0、4、8……行的第 0 列，共 32 行，每行 1 个。
+- **右边是 `Coalesce` 之后的** `[1, 8], [8, 4], [4, 1]`：一个线程每次拿一行里连续的 8 个，线程排成 8 行 4 列。线程 0 拿到第 0、32、64、96 行的前 8 个，也是 32 个。
+
+`A[11, 13]` 在左边由线程 109 持有，在右边由线程 45 持有。为什么要从左边换到右边，是[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)的内容；这里只看它写在 IR 的什么地方。
+
+### 2. encoding 槽位
+
+MLIR 内建的 `tensor` 类型有三个参数：shape、元素类型，和一个**可选的 `encoding` 属性**。MLIR 没有规定 encoding 是什么，留给方言填：稀疏张量方言填稀疏格式，Triton 填 layout。
 
 ```text title="tensor 类型的 encoding 槽位"
-tensor<128x32xbf16>                                         // TTIR：encoding 为空
-tensor<128x32xbf16, #ttg.blocked<{sizePerThread = [1, 8], threadsPerWarp = [4, 8], warpsPerCTA = [4, 1], order = [1, 0]}>>   // TTGIR
+// TTIR：encoding 为空
+tensor<128x32xbf16>
+
+// TTGIR：encoding 里是 layout
+tensor<128x32xbf16, #ttg.blocked<{sizePerThread = [1, 8], threadsPerWarp = [8, 4], warpsPerCTA = [4, 1], order = [1, 0]}>>
 ```
 
-这是 Triton 的关键设计决定（[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html) §八.2）用 MLIR 机制实现的方式：**layout 是类型的一部分**，所以每个 op 的每个操作数和结果都带着它，任何 pass 都能看到、verifier 能检查一致性（`SameOperandsAndResultEncoding` trait：操作数与结果 layout 相同）、`convert_layout` 是唯一能改变它的 op。
+打印整份 TTGIR 时，layout 会提到文件头起一个别名，正文里只写 `tensor<128x32xbf16, #blocked1>`。别名只影响打印；每次打印重新编号，同一个 layout 在两份输出里的别名可能不同，要看文件头的定义。
 
-### 3. 用 ODS 定义属性
+所以在 Triton 里 **layout 是类型的一部分**，带来三个好处：
 
-`TritonGPUAttrDefs.td` 里 `#ttg.blocked` 的声明（节选）：
+- 每个 op 的每个操作数和结果都带着它，任何 pass 打开 IR 就能看到；
+- verifier 能检查一致性，例如 `SameOperandsAndResultEncoding` 这个 trait 要求操作数与结果的 layout 相同；
+- 想给同一个张量换一种分法，必须写一个 `ttg.convert_layout`，不会悄悄发生。
+
+### 3. 类型不可变：换 layout 就要换一个新值
+
+`%a` 的 layout 要从 `#blocked1` 换成另一个，能不能直接把它的类型改掉？不能。
+
+`Type` 与 `Attribute` 都是 `MLIRContext` 里**唯一化**（uniqued）的不可变对象：`i32` 在整个上下文里只有一个实例，`tensor<128x32xbf16>` 也只有一个，所有这种类型的值都指向它。改了它，就等于改了所有值的类型。唯一化的好处是，比较两个类型相不相同，只要比较指针。
+
+`RankedTensorType::get(shape, elemTy, encoding)` 的行为也由此而来：已有相同的就返回那一个，没有才新建并登记。
+
+所以换 layout 只能产生一个新值。Triton 的 layout 变换 pass 都按这个次序做：
+
+1. 算出目标 layout；
+2. 建一个新 op，结果是带新 layout 的新值。可以是 `ttg.convert_layout`，也可以是重建的原 op；
+3. 用 `replaceAllUsesWith` 把旧值的使用者改指新值；
+4. 旧 op 没人用了，删掉。
+
+具体的 pass 见[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)与[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)。
+
+### 4. 用 ODS 定义属性
+
+属性和 op 用同一套声明机制。`TritonGPUAttrDefs.td` 里 `#ttg.blocked` 的声明（节选）：
 
 ```text title="BlockedEncodingAttr 的 ODS 声明（节选）"
 def BlockedEncodingAttr : DistributedEncoding<"BlockedEncoding", "blocked_encoding"> {
   let mnemonic = "blocked";
+  ...
   let parameters = (
     ins
     ArrayRefParameter<"unsigned">:$sizePerThread,
     ArrayRefParameter<"unsigned">:$threadsPerWarp,
     ArrayRefParameter<"unsigned">:$warpsPerCTA,
     ArrayRefParameter<"unsigned">:$order, // the fastest-changing axis first
+    ...
     "CGAEncodingAttr":$CGALayout
   );
   let genVerifyDecl = 1;
@@ -521,15 +911,26 @@ def BlockedEncodingAttr : DistributedEncoding<"BlockedEncoding", "blocked_encodi
 }
 ```
 
-`AttrDef` 与 `OpDef` 同一套机制：`parameters` 生成 `getSizePerThread()` 等访问器和 `get(ctx, …)` 构造函数（带唯一化），`mnemonic` 决定文本里 `#ttg.blocked<…>` 的写法，`genVerifyDecl` 要求手写 `verify()`（检查四个数组长度相同、`order` 是一个置换等）。`DistributedEncoding` 是 Triton 定义的属性基类，带 `LayoutEncodingTrait` 与 `DistributedEncodingTrait` 两个**属性接口**——[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)会看到，所有 layout 相关的 pass 通过这些接口（`toLinearLayout()` 等）而不是具体类来工作。
+- `mnemonic`：决定文本里写成 `#ttg.blocked<…>`；
+- `parameters`：生成 `getSizePerThread()` 等访问器，以及带唯一化的 `get(ctx, …)`；
+- `genVerifyDecl`：要求手写 `verify()`，检查四个数组长度相同、`order` 是一个置换等；
+- `DistributedEncoding`：Triton 定义的属性基类，带 `LayoutEncodingTrait` 与 `DistributedEncodingTrait` 两个**属性接口**。
 
-属性同样是唯一化的：两个参数完全相同的 `#blocked` 是同一个对象，比较是指针比较。Triton 在文本里给它们起别名（`#blocked = #ttg.blocked<…>` 写在文件头，正文用 `#blocked`）是 `OpAsmDialectInterface` 的功能，只影响打印。
+最后一条和第七章是同一个思路：处理 layout 的 pass 通过接口（例如 `toLinearLayout()`）工作，不必区分眼前是 `#blocked` 还是别的 layout。
 
 ## 九、对照读 Triton
 
-### 1. `TT_LoadOp`
+### 1. `tt.load`：从一行读回定义
 
-`include/triton/Dialect/Triton/IR/TritonOps.td`：
+编译 matmul 时，读 A 的那一行打印出来是：
+
+```mlir title="TTIR 里的一条 tt.load"
+%a = tt.load %a_ptrs_34 : tensor<128x32x!tt.ptr<bf16>>
+```
+
+这一行有三处没有写出来：结果类型是什么？mask 在哪里？带上 layout 之后，谁保证指针和结果的 layout 一致？答案都在 `include/triton/Dialect/Triton/IR/TritonOps.td` 的定义里：
+
+![一行 tt.load 与它的定义](/img/in-post/mlir-ir-structure-dialects-and-ods-tt-load-line-vs-definition.svg)
 
 ```text title="TT_LoadOp 的定义"
 def TT_LoadOp : TT_Op<"load", [
@@ -558,7 +959,7 @@ def TT_LoadOp : TT_Op<"load", [
     );
 
     let results = (outs TT_Type:$result);
-
+    ...
     let assemblyFormat = [{
       $ptr (`,` $mask^)? (`,` $other^)?
       oilist(
@@ -572,111 +973,191 @@ def TT_LoadOp : TT_Op<"load", [
 }
 ```
 
-1. ① 两个 Triton 自定义 trait：ptr、mask、other、result 的 shape 相同；layout（encoding）相同——TTGIR 阶段 verifier 靠它保证 load 的四个张量 layout 一致。
-2. ② `AttrSizedOperandSegments`：有多个可选操作数时，用一个属性记录每段有几个，否则 `mask` 缺席时无法知道第二个操作数是 mask 还是 other。
-3. ③ 三个接口：`PredicatedOpInterface`（这个 op 有一个谓词操作数——mask——流水化 pass 用它处理 prologue / epilogue 的条件执行）、`MemoryEffectsOpInterface`（手写实现：读 `GlobalMemory`；`isVolatile` 时还要报告写效应以防被 CSE）、`InferTypeOpInterface`（结果类型 = ptr 的 pointee 类型，builder 可以不传结果类型）。
-4. ④ `TypesMatchWith<描述, 参照, 被检查者, 变换>`：result 的类型必须等于对 ptr 类型应用 `getPointeeType` 的结果；mask 必须是"与 pointee 同 shape 的 i1"；后两条带条件——操作数不足时跳过。
-5. ⑤ `TT_PtrLike` 是 `AnyTypeOf<[TT_Ptr, TT_PtrTensor]>`：标量指针或指针张量都行——这就是 `tl.load(x_ptr)` 与 `tl.load(x_ptr + offs)` 是同一个 op 的原因。
-6. ⑥ 三个带默认值的固有属性，对应 Python 的 `cache_modifier` / `eviction_policy` / `volatile` 参数；枚举属性由 `TritonAttrDefs.td` 定义。
-7. ⑦ 汇编格式：`oilist` 让两个修饰符可以任意顺序、任意省略；结尾只写 ptr 的类型，其余类型由 ④ 推出。所以 TTIR 里是 `%a = tt.load %a_ptrs : tensor<128x32x!tt.ptr<bf16>>`，不用重复写结果类型。
-8. ⑧ `hasCanonicalizer`：手写在 `lib/Dialect/Triton/IR/Ops.cpp` 里，包含 mask 恒真时去掉 mask、`other` 无用时去掉等模式。
+#### 1.1 操作数、结果与属性：②⑤⑥
 
-### 2. `TT_DotOp` 与 `TT_ReduceOp`
+- **⑤ `TT_PtrLike` 是「指针，或指针张量」**。所以 `tl.load(x_ptr)` 与 `tl.load(x_ptr + offs)` 是同一个 op。
+- **`mask` 和 `other` 是可选的操作数**。`mask` 说哪些位置真的去读，`other` 是不读的位置填什么值。上面那一行两个都没给。
+- **② `AttrSizedOperandSegments` 记录每段有几个操作数**。操作数在内存里是一个平铺的数组，有了可选操作数，光看「一共 2 个」不够直接，就用一个属性写明 `ptr`、`mask`、`other` 各占几个。
+- **⑥ 三个带默认值的固有属性**，对应 Python 里 `tl.load` 的 `cache_modifier`、`eviction_policy`、`volatile` 参数。
 
-```text title="TT_DotOp 的定义"
+#### 1.2 类型与 layout 的约束：①④
+
+- **④ `TypesMatchWith<描述, 参照, 被检查者, 变换>`**：对参照的类型做一次变换，必须等于被检查者的类型。第一条里，`getPointeeType` 把 `tensor<128x32x!tt.ptr<bf16>>` 变成 `tensor<128x32xbf16>`，也就是 `%a` 的类型。变换保留 encoding，所以指针带 `#blocked1` 时，结果也必须带 `#blocked1`。
+- **后两条带条件**：操作数不够多时跳过，因为没有 mask 就不用检查 mask。
+- **① 两个 Triton 自定义的 trait**：`ptr`、`mask`、`other`、`result` 的 shape 相同，encoding 也相同。
+
+举一个违反的例子：指针是 128 × 32，mask 写成了 64 × 32。① 的 shape 检查不满足，④ 的第二条要求 mask 是 `tensor<128x32xi1>`，也不满足。
+
+基类 `TT_Op` 还自动加了两个 trait，每个 `tt` 的 op 都有：`TensorSizeTrait` 检查张量的元素个数是 2 的幂且不超上限，`VerifyTensorLayoutsTrait` 检查 layout 本身合法。
+
+#### 1.3 三个接口：③
+
+第七章的 LICM 要问的问题，`tt.load` 在这里回答：
+
+- `MemoryEffectsOpInterface`：手写实现，报告「读 `GlobalMemory`」；`isVolatile` 时再加一个写效应，这样 CSE 和 DCE 都不会动它；
+- `InferTypeOpInterface`：结果类型由 `ptr` 的类型推出，建 op 时不用传结果类型；
+- `PredicatedOpInterface`：Triton 自己的接口，意思是「这个 op 带一个控制是否执行的操作数」，对 load 来说就是 mask。流水化把循环的头尾拆开时，靠它给 load 加条件。
+
+#### 1.4 文本格式与化简：⑦⑧
+
+- **⑦ 冒号后面只写 `ptr` 的类型**，其余类型由 ④ 推出，所以打印时不重复。两个修饰符放在 `oilist` 里，次序任意，默认值就不打印。
+- **⑧ `hasCanonicalizer`** 对应手写在 `lib/Dialect/Triton/IR/Ops.cpp` 里的 `CanonicalizeMaskedLoadPattern`，处理 mask 是常量的情况：
+
+| mask | 有没有 `other` | 化简成 |
+|---|---|---|
+| 全是 1 | 有没有都行 | 去掉 mask 和 `other` 的 `tt.load` |
+| 全是 0 | 有 | 直接用 `other`，load 消失 |
+| 全是 0 | 没有 | 不动，结果是未定义的值 |
+
+Table: tt.load 的三种化简情形
+
+### 2. `tt.dot`：结果的 layout 跟累加器走
+
+```text title="TT_DotOp 的定义（节选）"
 def TT_DotOp : TT_Op<"dot", [Pure,
                              DeclareOpInterfaceMethods<InferTypeOpInterface>,
                              DeclareOpInterfaceMethods<DotOpInterface>,
-                             TypesMatchWith<"result's type matches accumulator's type", "d", "c", "$_self">]> {
-    let arguments = (ins TT_FpIntTensor:$a, TT_FpIntTensor:$b, TT_FpIntTensor:$c,
-                         DefaultValuedAttr<TT_InputPrecisionAttr, "::mlir::triton::InputPrecision::IEEE">:$inputPrecision,
-                         DefaultValuedAttr<I32Attr, "0">:$maxNumImpreciseAcc);
+                             TypesMatchWith<"result's type matches accumulator's type",
+                                            "d", "c", "$_self">]> {
+    ...
+    let arguments = (
+      ins
+      TT_FpIntTensor:$a,
+      TT_FpIntTensor:$b,
+      TT_FpIntTensor:$c,
+      DefaultValuedAttr<TT_InputPrecisionAttr, "::mlir::triton::InputPrecision::IEEE">:$inputPrecision,
+      DefaultValuedAttr<I32Attr, "0">:$maxNumImpreciseAcc
+    );
+
     let results = (outs TT_FpIntTensor:$d);
+    ...
     let hasVerifier = 1;
 }
 ```
 
-`Pure`：矩阵乘没有副作用，两个相同操作数的 `dot` 会被 CSE 合并、无人使用的会被删。`inputPrecision` 属性（`tf32` / `tf32x3` / `ieee`…）是 `F32DotTC` pass 的输入。`TypesMatchWith d == c`：结果类型等于累加器类型——**包括 layout**，这是为什么 `AccelerateMatmul` 改累加器 layout 时结果 layout 跟着变（[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)）。
+它算的是 `d = a @ b + c`，`c` 是累加器。
 
-```text title="TT_ReduceOp 的定义"
-def TT_ReduceOp: TT_Op<"reduce", [Pure, SameOperandsShape, SameOperandsEncoding, SingleBlock,
-                                  DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
+- **`TypesMatchWith<…, "d", "c", "$_self">`**：结果类型等于累加器类型，**包括 layout**。所以 `AccelerateMatmul` 改了累加器的 layout，结果的 layout 跟着变（[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)）。
+- **`Pure`**：矩阵乘没有副作用，两个操作数相同的 `dot` 会被 CSE 合并，没人用的会被删。
+- **`inputPrecision`**（`tf32` / `tf32x3` / `ieee`…）：两个 f32 相乘时用什么精度，`F32DotTC` pass 据此决定要不要拆成几次乘法。
+- **`hasVerifier`**：手写检查，例如 `a` 带了 layout 而 `b` 没带，会报 `mismatching encoding between A and B operands`。
+
+### 3. `tt.reduce`：自带一个组合函数
+
+```text title="TT_ReduceOp 的定义（节选）"
+def TT_ReduceOp: TT_Op<"reduce",
+                       [Pure,
+                        SameOperandsShape,
+                        SameOperandsEncoding,
+                        SingleBlock,
+                        DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
+    let summary = "Reduction using generic combination algorithm";
     let arguments = (ins Variadic<TT_Tensor>:$srcs, I32Attr:$axis);
     let results = (outs Variadic<TT_Type>:$result);
     let regions = (region SizedRegion<1>:$combineOp);
     let hasVerifier = 1;
     let hasRegionVerifier = 1;
+    ...
 }
 ```
 
-`Variadic` 操作数与结果（多输入规约，如 argmax 的 value 与 index）、一个 `SizedRegion<1>`（组合函数的 IR）、`SingleBlock`。结果类型由 `InferTypeOpInterface` 推出：去掉 `axis` 那一维，**layout 变成 `#ttg.slice<{dim = axis, parent = 输入 layout}>`**（[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)）——这就是 `#slice` layout 存在的原因：规约的结果 layout 由输入 layout 通过一个纯函数决定，用一个参数化属性表达比枚举所有情况简单。
+- **`regions`**：规约要知道两个数怎样合成一个，求和是加法，求最大值是比较。`tt.reduce` 把这个组合函数写成 IR，放在自己的 Region 里。`SizedRegion<1>` 与 `SingleBlock` 限定它只有一个 Block。
+- **`Variadic`**：可以同时规约几个张量。例如 argmax 要同时带着最大值和它的下标。
+- **`InferTypeOpInterface`**：推出结果类型，去掉 `axis` 那一维。
 
-### 3. `TritonGPU_Dialect`
+结果的 layout 也由它推出。拿一个 128 × 128 的张量沿第 1 维求和，得到 128 个数，第 i 个数放在哪个线程，就看输入的第 i 行原来在哪些线程手上。Triton 把这个关系写成一个属性：`#ttg.slice<{dim = 1, parent = 输入的 layout}>`，意思是「把 parent 沿第 1 维压掉」。不管输入是哪种 layout 都能这样写，不必为每种组合单独定义一个 layout（[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)）。
 
-```text title="TritonGPU_Dialect 的定义"
+### 4. `TritonGPU_Dialect`：谁管模块属性
+
+```text title="TritonGPU_Dialect 的定义（节选）"
 def TritonGPU_Dialect : Dialect {
   let name = "ttg";
+
   let cppNamespace = "::mlir::triton::gpu";
+
   let hasOperationAttrVerify = 1;
-  let dependentDialects = ["triton::TritonDialect", "mlir::gpu::GPUDialect"];
+  ...
+  let dependentDialects = [
+    "triton::TritonDialect",
+    "mlir::gpu::GPUDialect",
+  ];
+
   let extraClassDeclaration = [{
     void registerTypes();
+
     LinearLayout toLinearLayout(ArrayRef<int64_t> shape, Attribute layout);
     LinearEncodingAttr toLinearEncoding(ArrayRef<int64_t> shape, Attribute layout);
+
     static int getNumCTAs(ModuleOp mod);
     static int getThreadsPerWarp(ModuleOp mod);
     ...
   }];
+  ...
 }
 ```
 
-`hasOperationAttrVerify` 验证 `ttg.num-warps`、`ttg.threads-per-warp`、`ttg.num-ctas`、`ttg.target` 这些挂在 `builtin.module` 上的可丢弃属性——TTGIR 文件头的 `module attributes {"ttg.num-warps" = 4 : i32, "ttg.target" = "cuda:80", …}` 就是它们；`getNumCTAs(mod)`、`getThreadsPerWarp(mod)` 是各 pass 读这些属性的入口。`toLinearLayout` 挂在方言上，是[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)里 Linear Layout 的总入口：任何 layout 属性 + shape → 一个线性映射。
+TTGIR 开头，layout 别名之后，是模块这一行：
+
+```mlir title="TTGIR 的模块属性"
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "cuda:80", "ttg.threads-per-warp" = 32 : i32} {
+```
+
+这四个是挂在 `builtin.module` 上的可丢弃属性，`builtin` 方言不认识它们。
+
+- **`hasOperationAttrVerify`**：带 `ttg.` 前缀的可丢弃属性挂到任何 op 上，都交给 `ttg` 方言检查。它只检查挂的位置：`ttg.num-warps` 可以挂在模块或 `tt.func` 上，另外三个只能挂在模块上。
+- **`getNumCTAs(mod)`、`getThreadsPerWarp(mod)`**：各个 pass 从这里读这些属性。
+- **`toLinearLayout`**：任何 layout 属性加一个 shape，换算成统一的线性映射，是[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)里 Linear Layout 的总入口。
 
 ## 十、本文小结
 
-1. MLIR 把 IR 的**基础设施**（数据结构、打印解析、验证、pass、pattern、conversion、分析框架）与**内容**（方言定义的 op / type / attribute）分开；Triton 只写内容和 pass。
-2. 核心数据结构：Operation 是唯一单位（模块、函数、循环、加法都是 Op），持有操作数、结果、属性、Region、位置；Region 是 Block 列表；Block 有参数和 Op 列表，以 terminator 结束；Value 只有 OpResult 与 BlockArgument 两种；Type 和 Attribute 在 Context 里唯一化、不可变。`--mlir-print-op-generic` 直接打印这个结构。
-3. Dialect 是命名空间 + op / type / attribute；Triton 借用 `arith` / `math` / `scf` / `cf` / `ub` / `gpu` / `nvvm` / `llvm`，自定义 `tt` / `ttg` / `ttng` / `nvgpu` / `gluon` / `tti`，不用 `linalg` / `tensor` / `memref`。
-4. ODS 用 TableGen 声明 op：`arguments` / `results` / `regions` / trait 列表 / `assemblyFormat` / `hasFolder` 等，生成 C++ 类（薄包装 `Operation*`，trait 是 CRTP 模板参数）、访问器、builder、verifier、parser / printer；`has*` 开关处只生成声明，实现手写。属性用 `AttrDef` 同一套机制。
-5. Trait 是静态性质，Interface 是可查询的方法集；pass 通过它们而不是具体 op 工作。LICM 用 `LoopLikeOpInterface`（找循环与 iter_args）、`isDefinedOutsideOfLoop`、`MemoryEffectsOpInterface`（只提无副作用的 op——不做别名分析，所以地址不变的 load 也不提）、`ConditionallySpeculatable`（除法不提）。
-6. Block 参数代替 φ：φ 是需要特例的假指令，Block 参数与函数参数、Region 参数是同一机制；结构化控制流下汇合由 `RegionBranchOpInterface` 描述，`scf → cf` 之后 Block 参数才在 CFG 上扮演 φ。Triton 把 `scf` 保留到 `make_llir` 才下降，让所有循环变换都在结构化 IR 上做。
-7. `RankedTensorType` 的 encoding 槽位承载 layout；类型不可变，所以改 layout = 建 `convert_layout` 新值 + 替换使用。`#ttg.blocked` 用 `AttrDef` 声明四个数组参数。
-8. `TT_LoadOp` 的定义展示了全部机制：自定义 trait 保 shape / layout 一致、`AttrSizedOperandSegments` 处理可选操作数、三个接口（谓词、内存效应、类型推断）、`TypesMatchWith` 约束、`oilist` 汇编格式、手写 canonicalizer。
+1. **MLIR 把 IR 的基础设施与内容分开**。数据结构、打印解析、验证、pass、pattern、conversion、分析框架由 MLIR 提供；op、type、attribute 由方言定义。Triton 只写内容和 pass。
+2. **Operation 是唯一的单位**。模块、函数、循环、加法都是 op，持有操作数、结果、属性、Region、位置；Region 装 Block，Block 有参数和一串 op。`--mlir-print-op-generic` 按这个结构逐字段打印。
+3. **Value 只有两种来源**：op 的结果，或 Block 的参数。`scf.for` 携带的值依次是初值操作数、Block 参数、yield 的操作数、op 的结果，`sum` 里就是 0、6、8、16。
+4. **Block 参数代替 φ**（核心问题第二问）。来源写在每条跳转的实参上，不需要一种特殊指令；它与函数参数、循环参数是同一个机制。
+5. **Dialect 是一个前缀加一组 op、type、attribute**。Triton 借用 `arith`、`math`、`scf`、`cf`、`ub`、`gpu`、`nvvm`、`llvm`，自定义 `tt`、`ttg`、`ttng`、`nvg`、`nvws`、`gluon`、`tti`、`amdg`，不用 `linalg`、`tensor`、`memref` 方言。
+6. **ODS 用一段声明生成 op 的 C++ 类**：访问器、`create` / `build`、约束检查、解析与打印。`hasFolder`、`hasVerifier`、`hasCanonicalizer` 只生成声明，实现要手写。属性用同一套机制定义。
+7. **pass 通过 trait 和 interface 认识 op**（核心问题第一问）。LICM 问四个问题：循环在哪、操作数是否都在循环外、有没有内存效应、能不能提前执行；由 `LoopLikeOpInterface`、`MemoryEffectsOpInterface`、`ConditionallySpeculatable` 三个接口回答。Triton 把 `scf` 保留到 `make_llir`，这些问题才有现成的答案。
+8. **layout 是张量类型的 encoding**。类型唯一化、不可变，换 layout 就要产生一个新值，再把使用者改过去。
+9. **`TT_LoadOp` 的定义用到了以上全部机制**：trait 保证 shape 与 layout 一致，接口报告内存效应和结果类型，`TypesMatchWith` 推出没打印的类型，canonicalizer 手写。
 
-这一篇的 IR 是静态的：怎么表示、怎么声明、怎么验证。《MLIR（下）》讲怎么**改**它——MLIR 提供三种变换机制，Triton 的每个 pass 都属于其中一种：pass 基础设施（`OperationPass`、PassManager 的嵌套、analysis 的缓存与失效）；pattern rewrite（`RewritePattern` + greedy driver，canonicalize 与 `Combine` 都是它，还有声明式的 DRR 与 PDLL）；dialect conversion（`ConversionTarget`、`TypeConverter`、`applyPartialConversion`——把无 layout 的张量全部换成带 layout 的、把 TTGIR 全部换成 LLVM 方言，都要用它，且为什么 greedy rewrite 做不了这件事）。最后用 `mlir-opt` 把一个 `linalg.matmul` 逐步下降到 LLVM 方言，并写一个最小的 C++ pass 挂进 `mlir-opt`。
+给 `%a` 加上 layout，要换掉它自己和所有使用者的类型。由谁来换、按什么次序换，是下一篇[《MLIR（下）——怎样改一份 IR》](/mlir-passes-pattern-rewriting-and-dialect-conversion.html)的内容。
 
 ## 十一、自测
 
 1. 用通用形式写出 `%r = arith.select %c, %a, %b : i32`（`%c: i1`）。它有几个操作数、几个结果、几个 Region、几个固有属性？
 
    <details markdown="1"><summary>答案</summary>
-   `%r = "arith.select"(%c, %a, %b) : (i1, i32, i32) -> i32`。三个操作数、一个结果、零个 Region、零个固有属性（`select` 没有属性；对比 `arith.addi` 有 `overflowFlags`）。`arith.select` 声明了 `Pure` 与 `SameOperandsAndResultType`（对后两个操作数与结果）等 trait。
+   `%r = "arith.select"(%c, %a, %b) : (i1, i32, i32) -> i32`。三个操作数、一个结果、零个 Region、零个固有属性（对比 `arith.addi` 有 `overflowFlags`）。`arith.select` 声明了 `Pure`，以及 `AllTypesMatch<["true_value", "false_value", "result"]>`：后两个操作数与结果同类型，`%c` 不在其中，它是 `i1`。
    </details>
 
 2. 一个新方言的 op `mydialect.sqrt_inplace %buf : memref<?xf32>` 就地开平方。它应该声明什么内存效应？如果错误地声明为 `Pure`，`--cse` 或 `--canonicalize` 会做什么？
 
    <details markdown="1"><summary>答案</summary>
-   应声明 `MemoryEffectsOpInterface`，效应为读并写 `%buf` 指向的资源（`MemRead` + `MemWrite` 于操作数 `$buf`）。若声明 `Pure`：它零结果，`Pure` 且无使用者 → DCE（canonicalize 内置）直接删掉它；若有两次调用且操作数相同 → CSE 合并成一次。两者都改变程序语义。这是 Triton 给 `tt.store` 声明 `MemWrite<GlobalMemory>`、给 `tt.load` 声明读效应的原因。
+   应声明 `MemoryEffectsOpInterface`，效应为读并写 `%buf` 指向的内存（操作数 `$buf` 上的 `MemRead` 加 `MemWrite`）。若声明成 `Pure`，它没有结果，也就没有使用者，canonicalize 和 CSE 都会把它当死代码删掉，开平方就没有发生。Triton 给 `tt.store` 声明 `MemWrite<GlobalMemory>`，防的就是这件事。
    </details>
 
 3. 为什么 `scf.for` 的 Region 只能有一个 Block（`SingleBlock`），而 `func.func` 的 Region 可以有多个？如果允许 `scf.for` 循环体内有 `cf.br` 跳到体内另一个 Block，会破坏什么？
 
    <details markdown="1"><summary>答案</summary>
-   `scf.for` 表达的是**结构化**循环：循环体从 Block 开头执行到 `scf.yield`，yield 的值流回 iter_args——`RegionBranchOpInterface`、`LoopLikeOpInterface` 的方法（`getYieldedValues` 等）都建立在"只有一个出口、出口就是 Block 末尾"之上；流水化、`LoopAwareCSE` 也假设循环体是直线代码加嵌套的结构化 op。允许多 Block 就要重新分析体内的 CFG，结构化带来的好处就没了。`func.func` 的 Region 是 SSACFG，本来就是"任意 CFG"的容器，`scf → cf` 之后函数体就是多 Block 的。Triton 前端遇到带 `return` 的 `if` 退回 `cf` 分支而不是 `scf.if`，正是因为 `scf.if` 的 Region 也是单出口的，`return` 会造成第二个出口。
+   `scf.for` 表达的是**结构化**循环：循环体从 Block 开头执行到 `scf.yield`，yield 的值流回 `iter_args`。`RegionBranchOpInterface`、`LoopLikeOpInterface` 的方法（`getYieldedValues` 等）都假设只有一个出口，出口就在 Block 末尾；流水化、`LoopAwareCSE` 也假设循环体是一串直线代码加嵌套的结构化 op。允许多个 Block，就要重新分析体内的 CFG，结构化的好处就没了。`func.func` 的 Region 本来就是「任意 CFG」的容器，`scf → cf` 之后函数体就有多个 Block。`scf.if` 的 Region 也是单出口的，而 `return` 会造成第二个出口，所以 Triton 前端遇到带 `return` 的 `if`，改用 `cf` 的分支。
    </details>
 
-4. `tensor<128x32xbf16, #blocked1>` 与 `tensor<128x32xbf16, #blocked2>` 是同一个 `Type` 对象吗？一个 pass 想把某个 `tt.load` 的结果从前者改成后者，最少要建几个新 op、调几次 `replaceAllUsesWith`？
+4. `tensor<128x32xbf16, #blocked1>` 与 `tensor<128x32xbf16, #blocked2>`（两种不同的 layout）是同一个 `Type` 对象吗？一个 pass 想把某个 `tt.load` 的结果从前者改成后者，最少要建几个新 op？如果连 load 自己也要按 `#blocked2` 执行呢？
 
    <details markdown="1"><summary>答案</summary>
-   不是——encoding 是类型的参数，不同 encoding 是不同的唯一化对象，指针不同。最少两种做法：(a) 保留 load，在它之后插一个 `ttg.convert_layout`（1 个新 op），把原结果的所有使用替换成 convert 的结果（1 次 RAUW，但要先排除 convert 自己对原值的使用）；(b) 重建 load：新建一个结果类型为 `#blocked2` 的 `tt.load`，其 ptr / mask / other 操作数也必须是 `#blocked2`（`SameLoadStoreOperandsAndResultEncoding`），所以要为它们各插一个 `convert_layout`（最多 3 个）再建 load（共最多 4 个新 op），然后 1 次 RAUW 替换旧 load 的结果、删旧 load。Coalesce（[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)）做的是 (b)：它要改的正是 load 自己的 layout，而不是在后面加转换。
+   不是同一个：encoding 是类型的参数，参数不同就是两个不同的对象。只改结果，建 1 个新 op：在 load 后面插一个 `ttg.convert_layout`，再把原结果的使用者（convert 自己除外）改指新值。
+
+   连 load 也要换，就得重建它。`ptr`、`mask`、`other` 都必须是 `#blocked2`，各插一个 `convert_layout`，最多 3 个；重建的 load 1 个；使用者如果仍然要 `#blocked1`，结果后面再插 1 个转回去。最多 5 个新 op。Coalesce（[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)）做的就是后一种，前后都插转换，多余的由后面的 `RemoveLayoutConversions` 消掉。
    </details>
 
-5. Triton 的 `tt.func` 而不用 MLIR 的 `func.func`，代价是要自己实现 `FunctionOpInterface`、`CallableOpInterface`、`SymbolOpInterface`。列出两个非要这么做的理由，并说明 MLIR 的 inliner 为什么仍然能内联 `tt.call`。
+5. Triton 用自己的 `tt.func` 而不用 MLIR 的 `func.func`，代价是要自己实现 `FunctionOpInterface`、`CallableOpInterface`、`SymbolOpInterface`。列出两个这么做的理由，并说明 MLIR 的 inliner 为什么仍然能内联 `tt.call`。
 
    <details markdown="1"><summary>答案</summary>
-   理由：(1) 参数属性——`tt.divisibility` 等要挂在函数参数上并参与 `ModuleAxisInfoAnalysis` 的跨函数传播，Triton 需要控制这些属性的验证与打印；(2) kernel 与设备函数的区分（`public` / `private` 可见性、`noinline` 属性、Triton 特有的调用约定与返回类型规则），以及 `ttg` 方言级别的模块属性（`ttg.num-warps`）与函数的配合。MLIR 的 inliner 不认识 `tt.call` 的名字，它通过接口工作：`CallOpInterface`（这是一个调用、目标是哪个符号）、`CallableOpInterface`（被调对象的 Region 在哪）、以及方言实现的 `DialectInlinerInterface`（`TritonDialect` 回答"任何 op 都可以内联进任何 Region"、并处理返回值的接回）。实现了这些接口，通用 inliner 就能用。
+   理由：(1) 参数属性。`tt.divisibility` 等要挂在函数参数上，并参与跨函数的 `ModuleAxisInfoAnalysis`，Triton 需要控制它们的验证与打印。(2) 区分 kernel 与设备函数：可见性、`noinline` 属性、Triton 特有的调用约定与返回类型规则，以及 `ttg.num-warps` 这样可以挂在函数上的属性。
+
+   MLIR 的 inliner 不认识 `tt.call` 的名字，它通过接口工作：`CallOpInterface` 说明这是一个调用、目标是哪个符号；`CallableOpInterface` 说明被调函数的 Region 在哪；`DialectInlinerInterface` 由 `tt` 方言实现，回答能不能内联（除非函数标了 `noinline`，否则都可以），并负责把返回值接回调用处。
    </details>
 
-[^q0]: 四样信息，来自三个接口和一个工具函数。(1) **哪里是循环、循环体是哪个 Region、哪些值是循环自己定义的**（归纳变量、iter_args）：`LoopLikeOpInterface` 的 `getLoopBody()` / `getLoopInductionVars()` / `getRegionIterArgs()`——`scf.for` 实现了它，所以不需要从 CFG 找回边。(2) **一个 op 的操作数是否都定义在循环外**：`LoopLikeOpInterface::isDefinedOutsideOfLoop(value)`（或已被判定不变的循环内值）。(3) **这个 op 有没有内存副作用**：`MemoryEffectsOpInterface`——`arith.muli` 是 `Pure`（无效应），可提；`memref.load` 报告读效应，MLIR 的通用 LICM 不做别名分析，即使地址不变也不提（第六章的例子里 load 留在了循环内）。(4) **提前执行是否安全**：`ConditionallySpeculatable`——`divsi` 可能除零，循环零次时外提会凭空执行，不提。Triton 的 `TritonLICM` 在同样接口上放松了 (3)：地址不变的 `tt.load` 也提，因为 Triton 语义假定 load 与 store 不别名，且它额外证明循环至少执行一次。详见[第六章 §2](#六trait-与-interface)。
+[^q0]: 要知道四件事，由三个接口回答。(1) **循环在哪**：`LoopLikeOpInterface` 的 `getLoopRegions()` 给出循环体，`scf.for` 实现了它，所以不需要从 CFG 找回边。(2) **操作数是否都定义在循环外**：同一个接口的 `isDefinedOutsideOfLoop(value)`；归纳变量和 `iter_args` 是循环体 Block 的参数，算循环内。(3) **有没有内存效应**：`MemoryEffectsOpInterface`。`arith.muli` 没有，可以搬；`memref.load` 报告读效应，MLIR 的通用 LICM 不做别名分析，地址不变也不搬。(4) **提前执行是否安全**：`ConditionallySpeculatable`。`arith.divsi` 可能除零，循环零次时搬出去会凭空执行一次，不搬。Triton 的 `TritonLICM` 放宽了 (3)：整个循环只有读、没有写时，地址不变的 `tt.load` 也搬；`scf.for` 可能一次都不跑，所以它把「下界 < 上界」并进 load 的 mask，零次迭代时 mask 全为假，不会读内存。详见[第七章](#七trait-与-interface)。
 
-[^q1]: 因为 Block 参数把 φ 要表达的"从哪个前驱来取哪个值"放在了**跳转指令的实参列表**上，而不是目标块开头的一条假指令里，这带来三个好处。(1) φ 必须在块首、多个 φ 是并行赋值、操作数引用前驱块——每个遍历指令的 pass 都要为它写特例；Block 参数不是 op，普通遍历看不见它，只有处理 terminator 的代码关心。(2) 函数参数（入口 Block 的参数）、Region 参数（`scf.for` 的归纳变量与 iter_args）、CFG 汇合点（`cf.br` 目标块的参数）是**同一个机制** `BlockArgument`——Triton 前端用同一段代码处理 `for` 的携带值与 `if` 的汇合值。(3) 在结构化控制流里根本不需要显式的汇合点：`scf.for` 的初值是 Op 操作数、每轮的值是 Region 的 Block 参数、终值是 Op 结果，进出关系由 `RegionBranchOpInterface` 描述，数据流分析靠它工作；只有 `scf → cf` 之后才需要 Block 参数在 CFG 上扮演 φ，那一步是机械的（第七章 §2 的 `--convert-scf-to-cf` 输出与[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html)里 `mem2reg` 后的 LLVM IR 逐行对应）。详见[第七章](#七region-与结构化控制流)。
+[^q1]: 两者信息相同，差别在写在哪里：φ 把「从哪个前驱来就取哪个值」写在汇合 Block 开头的一条特殊指令里，Block 参数把它写在每条**跳转指令的实参**上。这有三个好处。(1) φ 必须在块首、多条 φ 同时赋值、操作数引用前驱 Block，每个处理指令的 pass 都要为它写特例；Block 参数不是 op，只有处理跳转的代码要关心。(2) 函数参数、`scf.for` 的归纳变量与 `iter_args`、`cf.br` 目标 Block 的参数是**同一个机制** `BlockArgument`。(3) 结构化循环里不需要在 CFG 上标出汇合点：`scf.for` 的初值是操作数、每轮的值是 Block 参数、终值是 op 的结果；只有 `scf → cf` 之后才需要 Block 参数承担 φ 的角色，那一步是机械的替换。详见[第四章](#四region-与控制流)。

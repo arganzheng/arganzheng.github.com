@@ -1,0 +1,68 @@
+# 改前 / 改后 for /versions/mlir-passes-pattern-rewriting-and-dialect-conversion/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "导语与总览：主线图"
+    old: b01-old.webp
+    new: b01-new.webp
+    what: "开头承接上篇留下的问题；主线改成「pass 是容器，里面改 IR 有三种写法」：手写遍历、pattern、dialect conversion。边上写前一种为什么不够用。"
+    why: "原文说每个 pass 都属于三种机制之一，其实 `Coalesce`、`RemoveLayoutConversions` 是手写遍历，不在其中。"
+  - title: "核心问题的问法与答案（改正事实）"
+    what: "从「为什么必须用 Dialect Conversion」改成「为什么用」。答案改为：手工插转换也能做；整个函数都换时，有四件事要自己写，框架替你做了。"
+    why: "原答案说不存在每步都合法的次序，但 Triton 的 `Coalesce` 就是手工插转换做的。"
+  - title: "第二章：手写遍历与插件"
+    what: "新增手写版：走一遍 `sum`，把乘 2 换成左移 1 位，用插件跑起来，看到没人用的常量 2 还留着。插件一节从第三章末提前到这里。"
+    why: "没有最简单的写法作对照，看不出 driver 省了什么。"
+  - title: "第三章：greedy driver 的一轮"
+    old: b03-old.webp
+    new: b03-new.webp
+    what: "同一处改写写成 pattern；流程图后代入 `sum` 走五步，再用一张图对比改写前、手写遍历后、driver 后。原来的长列表拆成四个小问题。"
+    why: "原来流程图之后没有例子，停止条件、fold、局部性挤在一个列表里。"
+  - title: "第三章：什么时候停（改正事实）"
+    what: "分清两个上限：`max-iterations` 限外层轮数，`max-num-rewrites` 限一轮之内的改写次数，默认不限；到上限只返回 failure，由调用的 pass 决定怎么办。"
+    why: "原文说两条互相抵消的 pattern 会被 `max-iterations` 拦下并报错，源码里拦不住，也没有那句报错。"
+  - title: "第四章：给 tt.load 加 layout 会牵动一串 op"
+    old: b05-old.webp
+    new: b05-new.webp
+    what: "三步图：只换 a、连指针也换、再换 b，每一步哪里不合法；接着给出 `Coalesce` 手工插转换的三行 IR；最后列出整函数要做的四件事，对应到框架的四个组件。"
+    why: "原来只有文字推理，第一个不合法的地方也说错了：先是 `tt.load` 自己，不是 `tt.dot` 的结果类型。"
+  - title: "第四章：概念与 Triton 代码合在一起"
+    what: "原来一节讲完四个组件，后面再按 Triton 代码重讲一遍；现在每个组件一节，先一两句用途，紧跟代码，再代入 K 循环。"
+    why: "读者要来回翻才能把概念和代码对上。"
+  - title: "第四章：插桥与生效时间"
+    old: b06-old.webp
+    new: b06-new.webp
+    what: "materialization 从三种改成两种；新增 `scf.for` 四处一起换类型的图；补两种模式下改动何时生效的表。"
+    why: "23.1.1 没有 argument materialization；「所有改动都推迟」也只对替换和删除成立。"
+  - title: "第四章：不走通用 pattern 的 op"
+    what: "长括号改成三列表：op、为什么单独写、结果的 layout。`tt.dot` 单独拆成三步：128 × 128 / 128 = 128 ≥ 16，取 [4, 4]。"
+    why: "原来一句话里塞了八个 pattern，`tt.expand_dims` 的方向还写反了。"
+  - title: "第五章：只转一半时看见桥"
+    what: "`unrealized_conversion_cast` 移到这里，放在 `mm.mlir` 之后；新增图：一个 memref 参数拆成 7 个。写明 `--reconcile-unrealized-casts` 消不掉时不报错。"
+    why: "原来例子先用后给；原文说消不掉会报错，与源码不符。LLVM IR 的行数也改成实际的 89 行与 253 行。"
+  - title: "第六章：汇合"
+    what: "新增图：12 与 12 汇合还是 12，乘 7 得 84；12 与 13 汇合就不再是常量。框架的类分成必须用到的三个和其他变体两张表。"
+    why: "汇合是这一章的重点，原来只有一句话。"
+  - title: "第七章：名字怎样对应"
+    what: "新增两张表：Python 名与命令行名，各级 pass 声明在哪个 `Passes.td`。"
+    why: "原文说两边一一对应，其实 `add_to_llvmir`、`add_convert_to_ttgpuir` 等都对不上；声明的路径也写错了。"
+  - title: "小结：两篇合起来"
+    what: "新增一节：一个 `tt.load` 从声明到带上 layout 的七步，串起上、下两篇；末尾给出读陌生 pass 的三个问题。"
+    why: "最后一篇要收住整个主题。"
+removed:
+  - item: "argument materialization 一行"
+    status: 删了
+    why: "MLIR 23.1.1 没有这一种，Block 参数的情形归入 source"
+  - item: "PDLL 正文"
+    status: 挪走
+    to: "第三章第 4 节的提示块，代码保留"
+    why: "Triton 不用它，后文也不依赖"
+  - item: "与 LLVM PreservedAnalyses 的比较"
+    status: 挪走
+    to: "第二章第 5 节的提示块"
+    why: "是旁支"
+  - item: "用 Homebrew 的 clang++ 编译插件的命令"
+    status: 合并
+    to: "第二章第 3 节，换成 CMake 与 Ninja 的写法"
+    why: "与现在跑出结果的环境一致"
+  - item: "小结末段对前端一篇的逐条预告"
+    status: 删了
+    why: "《从 Python AST 到 TTIR》的总览已有，这里还误说 make_ttir 的八个 pass 全是 pattern rewrite"

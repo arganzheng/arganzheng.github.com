@@ -1,0 +1,51 @@
+# 改前 / 改后 for /versions/mlir-ir-structure-dialects-and-ods/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总览：两篇的主线与分工"
+    new: a01-new.webp
+    what: "新增一节：一张图画出上、下两篇合起来的主线，一张表写每篇回答什么、读完能做什么，并写明拆分依据是「要不要改 IR」。"
+    why: "两篇是一个主题的上 / 下，原来读者看不到整体，也不知道为什么在这里切开。"
+  - title: "总览：本篇主线图"
+    old: a01-old.webp
+    new: a02-new.webp
+    what: "主线图重画，每框写这一章的结论；前半用同一个 `sum`，后半用 matmul 里的 `tt.load`。"
+    why: "原来的框里多是名词，看不出一章接一章在推进什么。"
+  - title: "第三章：先看打印结果，再讲包含关系"
+    what: "通用形式提到最前，逐项讲一行怎么读；新增内存结构图：`sum` 的模块、函数、循环一层套一层，常量 2 用同一种颜色从定义跟到使用。两种属性单独成节。"
+    why: "原来只有类之间的关系图，看不到一份真实的 IR 在内存里的样子。"
+  - title: "第三章：改正语法与规则"
+    what: "通用形式的次序改为 Region 在可丢弃属性之前；「每个 Block 必须以 terminator 结尾」补上例外 `NoTerminator`；Region 里的 Block 可以是 0 个；`builtin.module` 是 graph region。"
+    why: "原文与 MLIR 23.1.1 的 LangRef 和源码不符。"
+  - title: "第四章：Region 与控制流提前"
+    what: "从第七章提到第四章。新增两张图：携带值经过的四个位置，代入 [3, 1, 4] 得 0 → 6 → 8 → 16；φ 和 Block 参数并排。"
+    why: "读懂 `scf.for` 就要用到 Block 参数，原来隔了三章才解释。核心问题第二问也在这里直接回答。"
+  - title: "第五、六章：方言与 ODS"
+    what: "先列 `sum` 用到的方言，再列 Triton 的；方言前缀改正（`nvg`、`nvws`、`amdg`）；ODS 新增「声明的哪一行生成哪一段」对照图，自动生成的和要手写的分成两节，建 op 的写法改为 `Op::create`。"
+    why: "声明与生成物原来只有一张长表；`rewriter.create` 在 23.1.1 已标为弃用。"
+  - title: "第七章：LICM 问的四个问题"
+    old: a07-old.webp
+    new: a07-new.webp
+    what: "先给一次真实的 LICM 运行结果：乘法搬出去，load 留下；再把判断拆成四问，由三个接口回答，用五个 op 的判定表收尾。"
+    why: "核心问题第一问的答案原来散在一段长文字里，接口个数前后也不一致。"
+  - title: "第七章：TritonLICM 放宽了哪一问（改正事实）"
+    what: "改成：整个循环只有读时才搬 load；循环可能一次不跑，用「下界 < 上界」并进 mask 来保护。附源码。"
+    why: "原文说它假定 load 与 store 不别名、证明循环至少跑一次，两点都与源码不符。"
+  - title: "第八章：layout 写在类型里"
+    old: a08-old.webp
+    new: a08-new.webp
+    what: "先用格子图说明 layout 是什么：同一个 A，默认 A[11, 13] 归线程 109，Coalesce 后归线程 45；再讲它放在 encoding 槽位，以及类型不可变带来的后果。"
+    why: "原来直接讲槽位，没有说 layout 描述的是哪件事；示例里的 threadsPerWarp 也改成编译器真正给出的 [8, 4]。"
+  - title: "第九章：对照读 Triton"
+    what: "新增图：`tt.load` 的一行 IR 与它的定义逐段对应；八个标注按操作数、约束、接口、文本格式分成四小节；canonicalizer 对 mask 的三种处理按源码改写。"
+    why: "原来是一张长列表，IR 里看到的东西和定义对不上号。"
+removed:
+  - item: "篇末对下一篇内容的长段预告"
+    status: 合并
+    to: "总览第 1 节「两篇的主线与分工」；篇末留一句承接"
+    why: "分工图已经讲清"
+  - item: "LoopLikeOpInterface 给流水化、LoopAwareCSE 用的说法"
+    status: 删了
+    why: "源码里这两个 pass 直接处理 scf.for，不经过这个接口"
+  - item: "用 mask 与 ptr 形状不同说明 verifier 报错"
+    status: 合并
+    to: "第六章第 3 节，换成 tt.addptr 的例子"
+    why: "从 Python 写不出原来的错误，前端会先广播或报错"
