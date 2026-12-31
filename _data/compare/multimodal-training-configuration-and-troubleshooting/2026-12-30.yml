@@ -1,0 +1,26 @@
+# 去掉的内容去了哪里 for /versions/multimodal-training-configuration-and-troubleshooting/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "triage_sim.py 全文"
+    status: 挪走
+    to: "ai-learning-labs 的 multimodal-training-infra/triage_sim.py"
+    why: "正文第六章留判别函数和四份日志算出的数，模拟日志的部分放仓库。"
+  - item: "第九章《练习》"
+    status: 合并
+    to: "第六章第 6 节、第八章第 3 节与小结后的配套代码"
+    why: "判别规则紧跟在它总结的症状后面。"
+  - item: "总览里逐章的说明列表与章节安排表"
+    status: 合并
+    to: "主线图的各框"
+    why: "三处讲同一件事。"
+  - item: "第二章七步的表"
+    status: 合并
+    to: "七步的流程图与图后的依据列表"
+    why: "图和表是同一份内容，只留依据的链接。"
+  - item: "第七章宽表里的「在哪」「后果」两列"
+    status: 合并
+    to: "同一张表的「看到的现象」「原因」两列"
+    why: "按现象查的索引，细节在链接的文章里。"
+  - item: "只重算 11 层的方案"
+    status: 合并
+    to: "第四章第 6 节的算式与表：11 层是算出来的下限，改选 13 层"
+    why: "只剩 0.4 GiB，激活公式的误差比它大。"

@@ -1,0 +1,22 @@
+# 去掉的内容去了哪里 for /versions/heterogeneous-model-parallelism-vlm-and-video-dit/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "vlm_pipeline_sim.py 全文"
+    status: 挪走
+    to: "ai-learning-labs 的 multimodal-training-infra/vlm_pipeline_sim.py"
+    why: "正文留 1F1B 的排法、结果表和怎样改参数。"
+  - item: "总览里逐章的说明列表与章节安排表"
+    status: 合并
+    to: "主线图的各框"
+    why: "三处讲同一件事。"
+  - item: "第八章《与 LLM 长上下文训练的对照》"
+    status: 合并
+    to: "第七章第 6 节"
+    why: "对照的是同一个机制，表与说明完整保留。"
+  - item: "实践建议"
+    status: 合并
+    to: "第四章第 6 节与第七章第 5 节末尾"
+    why: "四条都保留，放到各自要验证的数字旁边。"
+  - item: "94 层怎样切成 16 段"
+    status: 合并
+    to: "第五章第 4 节末尾的说明"
+    why: "一节只讲一件事；它是框架的切层规则，正文只要切完的结果。"
