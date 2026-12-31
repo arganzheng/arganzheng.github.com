@@ -231,6 +231,14 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 框架把一段 Python 代码变成一串 kernel 调用，是用户代码与 GPU 之间的第一层，所以排在最前面：不理解框架，就不知道 kernel 在哪里被调用、显存由谁分配。
 
+从用户代码到 GPU，不是只有 PyTorch 一条路：
+
+- **JAX**：把 Python 函数交给 XLA 编译成整张图再执行，是 Google TPU 上的主流，MaxText 用它训练，vLLM 的 TPU 后端 `tpu-inference` 也把模型统一编译到 JAX 上执行。
+- **自带运行时**：llama.cpp 用 C/C++ 写的 ggml 自己管张量和 kernel，完全不经过 PyTorch，常见于 CPU、Apple 芯片和端侧部署。
+- **直接写 kernel**：CUDA、Triton 写的 kernel 可以不借助框架，从 Python 或 C++ 直接调用。
+
+这张地图以 PyTorch 为主线，是因为 vLLM、SGLang、Megatron 这些主流的训练和推理引擎都建在它上面，连 TensorRT-LLM 现在也只保留了 PyTorch 后端。读懂 PyTorch，后面这些系列的源码才读得懂。
+
 #### 03 PyTorch 深度实践：从 Tensor 到深度学习运行时
 
 > **PyTorch 如何把张量计算表达成可求导、可扩展、可优化、可分布式执行的深度学习系统？**
