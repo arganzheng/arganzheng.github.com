@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0 与 diffusers v0.44.0，都发布于本文日期之后。Megatron-Bridge 的仓库已归档，v0.8.0 是最后一个版本。
+> **更新 @2026-12-31**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0 与 diffusers v0.44.0，都发布于本文日期之后。Megatron-Bridge 的独立仓库在 2026-12-21 转为只读，v0.8.0 是最后一个版本，后续开发并入 [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)。带着它的 Megatron-LM 正式版还没有发布，FLUX 与 Wan 的代码也还没搬过去，所以本文仍用 v0.8.0。
 
 前面几篇讲机制时，各指向三个框架里的一两个文件。这一篇把这些点连成线：同一个 FLUX.1-dev 的训练步，在三个框架里各从哪里取数据、在哪里编码、在哪里加噪和算 loss、由谁调反向与优化器、在哪里验证和存 checkpoint，最后怎样变回 Hugging Face 的权重。
 
@@ -25,7 +25,7 @@ updated: 2026-12-31
 > **三个框架的训练目标是同一行公式：$$x_t = (1-\sigma)\,x_0 + \sigma\,\varepsilon$$，目标 $$\varepsilon - x_0$$，MSE。分歧全在这一行之外：编码在训练卡上还是离线，并行用 FSDP 还是 Megatron-Core 的多维切分，一步的代码归框架还是归用户脚本。**
 
 > [!NOTE]
-> **为什么是这三家。**它们正好占住三种做法：PyTorch 原生的切分（torchtitan）、Megatron 的多维切分（Megatron-Bridge）、一个脚本（diffusers）。机制看懂了，别的框架多半是其中两种的组合。Megatron-Bridge 虽已归档，它的代码仍是「多维切分怎样接到多模态模型上」最完整的一份，配方覆盖 FLUX、Wan 与 Qwen3-VL 235B。新开的项目可以看第七章列的 NeMo AutoModel 与 VeOmni。
+> **为什么是这三家。**它们正好占住三种做法：PyTorch 原生的切分（torchtitan）、Megatron 的多维切分（Megatron-Bridge）、一个脚本（diffusers）。机制看懂了，别的框架多半是其中两种的组合。Megatron-Bridge 的独立仓库虽已转为只读，它的代码仍是「多维切分怎样接到多模态模型上」最完整的一份，配方覆盖 FLUX、Wan 与 Qwen3-VL 235B。新开的项目可以看第七章列的 NeMo AutoModel、VeOmni 和并入后的 Megatron-LM。
 
 ## 一、总览
 
@@ -675,6 +675,12 @@ Table: 按任务选框架
 
 这几个选择背后是同一个判断：**模型能不能整个放进一张卡做前向和反向**。能（加 FSDP 分片状态）就不需要 Megatron-Core 的多维切分，torchtitan 与 diffusers 的简单就是优势；不能（视频的长序列、几百 B 的 MoE），TP、PP、CP、EP 就是必需的，Megatron-Bridge 的复杂是为这个付的。
 
+> [!NOTE] 新项目还能选 Megatron-Bridge 吗
+> 表里的 Megatron-Bridge 指独立仓库的 v0.8.0，它不再更新。新项目按任务分：
+>
+> - **训 VLM**：可以关注 Megatron-LM 的 `megatron/bridge/`。`main` 分支里已经有 Qwen3.5-VL 等模型的训练配方，但还没有带着它的正式版；
+> - **训图像、视频的 DiT**：到 2026-12-31 那边还没有 FLUX 与 Wan，先看下一节的 NeMo AutoModel 与 VeOmni。
+
 ### 4. 同类框架：NeMo AutoModel 与 VeOmni
 
 这两个框架走的是中间路线：模型直接用 Hugging Face 上的类，不转权重；并行用 PyTorch 原生的 FSDP2，再补上序列并行与专家并行。
@@ -765,4 +771,4 @@ Table: 两个同类框架（按各自 README 与配方目录整理，没有跑�
 [^q1]: Megatron-Bridge 适合模型放不进一张卡做前向反向的任务：大规模 VLM（Qwen3-VL 235B 配方 256 卡）、MoE（要 EP 与 PP）、视频 DiT（Wan 14B 一条序列 TP 2 × CP 4 用满 8 卡），代价是上手成本最高，扩散配方没有 EMA 与采样验证、默认不做 CFG 置空。torchtitan 适合单机到几台机、FSDP 能放下的文生图预训练（12B DiT FSDP 8 每卡约 22 GiB）与读懂机制、试验 PyTorch 原生并行，代码短，EMA 与采样验证现成（默认关），但 FLUX 没有 TP、PP。diffusers 适合微调、LoRA、DreamBooth，冻结编码器的省显存开关最全、输出直接可用，只有数据并行一维，全量微调 12B 要 ZeRO-2 以上。详见[第七章](#七逐环节对照与选型)。
 [^q2]: 三家的分工是「框架循环 + 模型预处理」「框架循环 + step 函数」「全在一个脚本」。**torchtitan** 由通用的 `Trainer.train_step` 推动，引擎先调 `FluxModel.preprocess_inputs`（编码、采 σ 加噪、CP 切分），再前向、`MSELoss`、`backward`、`optim_step`；checkpoint、验证与 EMA 要在配方里配上才有。**Megatron-Bridge** 由 Megatron-Core 的 `forward_backward_func` 推动，它对每个 micro batch 调一次 `FluxForwardStep`（取 latent、加噪、前向，返回张量和 loss 函数），反向与梯度同步都归它。**diffusers** 由 `train_dreambooth_flux.py` 的 `main(args)` 自己推动，编码、加噪、前向、loss 都写在循环里，只有反向与梯度裁剪经过 `accelerator`。详见[第三章](#三torchtitan通用训练器加一个预处理)、[第四章](#四megatron-bridge配方provider-与-step-函数)、[第五章](#五diffusers一个脚本加-accelerate)，文件对照见[第七章](#七逐环节对照与选型)。
 [^q3]: diffusers 训练的就是 Hugging Face 上那个类，`save_pretrained` 直接是原格式。torchtitan 用 `FluxStateDictAdapter`：改名，把融合的 `qkv` 与 single block 的 `linear1` 按 `[3072, 3072, 3072, 12288]` 拆成 `to_q`、`to_k`、`to_v`、`proj_mlp`，最后一层 adaLN 的 shift 与 scale 对调；`initial_load_in_hf` 与 `last_save_in_hf` 控制进出。Megatron-Bridge 用 `MegatronModelBridge` 的映射表，FLUX、Wan 用 `convert_checkpoints.py import / export`，VLM 可直接从 HF 目录加载，训练中 `also_save_hf_checkpoint` 另存一份；导出只含 DiT，要和原 pipeline 的其余组件拼回去。交错的原因：TP 沿 dim 0 等分 `linear_qkv`，按 query group 交错成 `[4 个 q 头, k, v] × 8` 之后，TP 4 的每一段正好是两个完整的组，各 rank 的 attention 互不依赖；首尾相接存放的话，rank 0、1 全是 q，rank 2 是 q 与 k 各一截，rank 3 是 k 的后半与全部 v，没法算。FSDP 的分片只是存储，前向前收齐，所以 torchtitan 不需要对齐。详见[第六章](#六hugging-face-权重怎样进出)。
-[^q4]: 看模型能不能整个放进一张卡做前向和反向。能（训练状态可以用 FSDP 或 ZeRO 分片），就选简单的：在自有图上微调用 diffusers，几十张卡的文生图预训练用 torchtitan。不能，例如视频的一条序列几万 token，或几百 B 的 MoE，就要 TP、PP、CP、EP，用 Megatron-Bridge 的现成配方；它已归档，新项目可以看 NeMo AutoModel 与 VeOmni。步数蒸馏三家都没有，用 FastGen 或 FastVideo。详见[第七章](#3-按任务选)。
+[^q4]: 看模型能不能整个放进一张卡做前向和反向。能（训练状态可以用 FSDP 或 ZeRO 分片），就选简单的：在自有图上微调用 diffusers，几十张卡的文生图预训练用 torchtitan。不能，例如视频的一条序列几万 token，或几百 B 的 MoE，就要 TP、PP、CP、EP，用 Megatron-Bridge 的现成配方；它已并入 Megatron-LM，新项目可以看 NeMo AutoModel 与 VeOmni，训 VLM 还可以关注 Megatron-LM。步数蒸馏三家都没有，用 FastGen 或 FastVideo。详见[第七章](#3-按任务选)。

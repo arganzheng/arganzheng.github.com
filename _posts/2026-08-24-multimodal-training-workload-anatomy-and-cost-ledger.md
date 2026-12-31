@@ -156,8 +156,11 @@ Table: 本系列用到的三个训练框架
 
 每个框架怎样配置、怎样选，在[《三个框架的对照》](/multimodal-training-frameworks-compared.html)里展开。
 
-> [!NOTE] Megatron-Bridge 仓库已归档
-> v0.8.0（2026-12-17）是目前最新的发布，GitHub 仓库现在是只读的归档状态。本系列仍用它，因为 v0.8.0 里有 Wan、FLUX 与 Qwen3-VL 的完整配方，可以对着代码把机制讲清楚。
+> [!NOTE] Megatron-Bridge 并入了 Megatron-LM
+> v0.8.0（2026-12-17）是独立仓库的最后一个版本，仓库在 2026-12-21 转为只读，后续开发在 [Megatron-LM](https://github.com/NVIDIA/Megatron-LM) 的 `megatron/bridge/` 目录。本系列仍用 v0.8.0，原因有两个：
+>
+> - Megatron-LM 最新的正式版 Core 0.21.0 还不带这个目录，只有 `main` 分支有；
+> - 到 2026-12-31，`main` 里还没有 FLUX、Wan 的代码，Qwen3-VL 只有模型代码，没有训练配方。这三样 v0.8.0 都有。
 
 ### 4. torchtitan 训练 FLUX 的一步
 

@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0、diffusers v0.44.0 与 PyTorch v2.16.0，都发布于本文日期之后。Megatron-Bridge 的仓库已归档，v0.8.0 是最后一个版本。
+> **更新 @2026-12-31**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0、diffusers v0.44.0 与 PyTorch v2.16.0，都发布于本文日期之后。Megatron-Bridge 的独立仓库在 2026-12-21 转为只读，v0.8.0 是最后一个版本，后续开发并入 [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)。带着它的 Megatron-LM 正式版还没有发布，FLUX 与 Wan 的代码也还没搬过去，所以本文仍用 v0.8.0。
 
 LLM（Large Language Model，大语言模型）训练的 loss 是下一个 token 的交叉熵：一个 batch 定了，loss 就定了，同一批数据算两遍得到同一个数；模型只有一份正在训练的权重，加上优化器状态。扩散模型训练的一步，前向加反向的结构与 LLM 相同（[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)：一个样本只走一次去噪网络），但在这之外多了三样东西：
 

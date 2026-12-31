@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期。文中引用的 torchtitan v0.5.0、Megatron-Bridge v0.8.0、diffusers v0.44.0 发布于本文日期之后；Megatron-Bridge 的仓库已归档，v0.8.0 是最后一个版本。
+> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期。文中引用的 torchtitan v0.5.0、Megatron-Bridge v0.8.0、diffusers v0.44.0 发布于本文日期之后；Megatron-Bridge 的独立仓库在 2026-12-21 转为只读，v0.8.0 是最后一个版本，后续开发并入 [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)。带着它的 Megatron-LM 正式版还没有发布，FLUX 与 Wan 的代码也还没搬过去，所以本文仍用 v0.8.0。
 
 十篇正文回答的是一个问题：**一个能把 LLM 训练跑好的团队，接手 VLM 或者图像、视频生成模型的训练，哪些经验还成立，哪些要换**。本文不讲新内容，只做三件事：
 

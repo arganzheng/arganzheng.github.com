@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-30
 ---
 
-> **更新 @2026-12-30**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0（锁定 Energon 7.4.1）与 diffusers v0.44.0，都发布于本文日期之后。Megatron-Bridge 的仓库已归档，v0.8.0 是最后一个版本。
+> **更新 @2026-12-30**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0（锁定 Energon 7.4.1）与 diffusers v0.44.0，都发布于本文日期之后。Megatron-Bridge 的独立仓库在 2026-12-21 转为只读，v0.8.0 是最后一个版本，后续开发并入 [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)。带着它的 Megatron-LM 正式版还没有发布，FLUX 与 Wan 的代码也还没搬过去，所以本文仍用 v0.8.0。
 
 [《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)把一步训练拆成数据、冻结编码、主干三段。这一篇讲第一段：一个样本从对象存储到 GPU，路上经过哪些处理、每一步放在哪。
 

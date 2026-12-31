@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文引用 Megatron-Bridge v0.8.0（Megatron Core 0.21.0）、torchtitan v0.5.0、diffusers v0.44.0 与 PyTorch v2.16.0，都发布于本文日期之后。Megatron-Bridge 的仓库已归档，v0.8.0 是最后一个版本。
+> **更新 @2026-12-31**：本文引用 Megatron-Bridge v0.8.0（Megatron Core 0.21.0）、torchtitan v0.5.0、diffusers v0.44.0 与 PyTorch v2.16.0，都发布于本文日期之后。Megatron-Bridge 的独立仓库在 2026-12-21 转为只读，v0.8.0 是最后一个版本，后续开发并入 [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)。带着它的 Megatron-LM 正式版还没有发布，FLUX 与 Wan 的代码也还没搬过去，所以本文仍用 v0.8.0。
 
 LLM 训练的并行方式都建在一个整齐的模型上：Qwen3-8B 是 36 个一模一样的 Transformer 层，每个 micro-batch 是一条 4096 个 token 的序列，前向加反向约 201 TFLOPs，换哪条序列都一样。[流水线并行](# "tip: Pipeline Parallelism，PP：把模型按层切成几段放到不同的卡上，micro-batch 依次流过各段。")按层数均分，[上下文并行](# "tip: Context Parallelism，CP：把一条序列按 token 切到几张卡上，attention 时在卡间交换 K / V。")只在序列长到放不下时才开。[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)里的每一条结论都默认了这种整齐。
 
@@ -413,7 +413,7 @@ if self.use_dist_train:
 - 视觉组可以有自己的一套 TP / PP / CP，和语言组无关。
 
 > [!NOTE]
-> 按源码读，v0.8.0 打包和拆包的顺序对不上：发送端 `pack_dist_train_vision_module_output` 拼的是「最终特征、deepstack 0、1、2」，接收端 `set_dist_train_input_tensors` 却把 `torch.chunk` 的最后一份当最终特征、前三份当 deepstack。有两张视觉卡发给同一个语言 rank 时，接收端还会先按发送者拼起来再切 4 份，切出的每一份也不是同一种特征。这几处都不会报形状错误。我们没有跑过，用之前先拿它与不分组时的 loss 对一次。
+> 按源码读，v0.8.0 打包和拆包的顺序对不上：发送端 `pack_dist_train_vision_module_output` 拼的是「最终特征、deepstack 0、1、2」，接收端 `set_dist_train_input_tensors` 却把 `torch.chunk` 的最后一份当最终特征、前三份当 deepstack。有两张视觉卡发给同一个语言 rank 时，接收端还会先按发送者拼起来再切 4 份，切出的每一份也不是同一种特征。这几处都不会报形状错误。我们没有跑过，用之前先拿它与不分组时的 loss 对一次。Megatron-LM 的 `main` 分支里是同样的代码，我们提交了 [issue #11123](https://github.com/NVIDIA/Megatron-LM/issues/11123) 和修复 [PR #11124](https://github.com/NVIDIA/Megatron-LM/pull/11124)：4 份特征改成沿 hidden 维拼，两种错位都不再出现。
 
 功能测试 `test_pretrain_dist_train.py` 的布局是 8 张卡：
 

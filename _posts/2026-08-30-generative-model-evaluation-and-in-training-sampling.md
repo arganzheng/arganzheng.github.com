@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0 与 diffusers v0.44.0，都发布于本文日期之后。Megatron-Bridge 的仓库已归档，v0.8.0 是最后一个版本。
+> **更新 @2026-12-31**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0 与 diffusers v0.44.0，都发布于本文日期之后。Megatron-Bridge 的独立仓库在 2026-12-21 转为只读，v0.8.0 是最后一个版本，后续开发并入 [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)。带着它的 Megatron-LM 正式版还没有发布，FLUX 与 Wan 的代码也还没搬过去，所以本文仍用 v0.8.0。
 
 LLM 训练每隔几百步算一次验证集 loss：从验证集里取几十个 batch，做和训练一样的前向，不做反向，几秒到几十秒就结束，训练接着跑。这套做法搬到文生图模型上，只能完成一半：验证 loss 照样能算，但它说明不了生成的图好不好；要知道图好不好，得**真的生成图**——从纯噪声出发走 50 步去噪，开 [CFG](# "tip: Classifier-Free Guidance，无分类器引导：每步再跑一次空文本的前向，按强度合成两个预测") 时每步两次前向，再拿生成的图去算 [FID](# "tip: Fréchet Inception Distance：把生成图与真实图都过一遍 Inception-v3，比较两组 2048 维特征的均值与协方差，越小越好") 一类的指标。这就是一次推理任务，跑在训练的卡上，或者另找一组卡。
 

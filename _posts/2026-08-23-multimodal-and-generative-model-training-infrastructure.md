@@ -331,7 +331,7 @@ Table: 源码阅读的起点
 
 Table: 版本基线
 
-- **为什么主要是前三家**：它们正好占住三种做法，Megatron 的多维切分、PyTorch 原生的切分、一个脚本。Megatron-Bridge 的仓库已归档，v0.8.0 是最后一个版本，但它的配方覆盖 FLUX、Wan 和 Qwen3-VL 235B，讲「多维切分怎样接到多模态模型上」仍是最完整的一份。新开项目可以看 NeMo AutoModel 与 VeOmni，见[《三个框架的对照》](/multimodal-training-frameworks-compared.html)；
+- **为什么主要是前三家**：它们正好占住三种做法，Megatron 的多维切分、PyTorch 原生的切分、一个脚本。Megatron-Bridge 的独立仓库已转为只读，后续开发并入 Megatron-LM，但那边还没有带着它的正式版，FLUX 与 Wan 也还没搬过去。本系列用独立仓库的最后一个版本 v0.8.0，它的配方覆盖 FLUX、Wan 和 Qwen3-VL 235B，讲「多维切分怎样接到多模态模型上」仍是最完整的一份。新开项目可以看 NeMo AutoModel 与 VeOmni，训 VLM 还可以关注 Megatron-LM，见[《三个框架的对照》](/multimodal-training-frameworks-compared.html)；
 - **硬件**：默认 H100 SXM，80 GB，BF16 峰值 989 TFLOPS；
 - **数字的来源**：按公式估算，不是实测。用来判断量级和比例，不要当成承诺；
 - **视频的例子用 Wan2.1-14B**，因为 Megatron-Bridge 的配方是它。Wan2.2-A14B 换成两个专家，每一步只用其中一个，单步的账相同，权重多一份。

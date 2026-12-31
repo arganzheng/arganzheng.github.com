@@ -452,6 +452,8 @@ Only what the repo does not show. Series are named by key.
   `../torchtitan-v0.5.0`, `../torchft-v0.3.1`, nvidia-resiliency-ext v0.7.1.
 - `multimodal-training-infra`: `../torchtitan-v0.5.0`, `../Megatron-Bridge-v0.8.0` (Megatron Core 0.21.0), `../diffusers-v0.44.0`,
   Megatron Energon 7.4.1; step distillation (post 08): `../FastGen-v0.2.0`, `../FastVideo-v0.2.5`.
+  Megatron-Bridge moved into Megatron-LM (`megatron/bridge/`). Switch the whole series once a Megatron-LM release ships it;
+  check first that FLUX, Wan and Qwen3-VL recipes are there.
 - PyTorch: training series and the contributing series use v2.16.0, inference / operator series v2.14.0 (pinned by vLLM v0.35.0).
 - `deep-dive-into-vllm`: `../vllm-v0.27.1`, `../vllm-v0.35.0`.
 - The platform-side series (`gpu-cluster-and-resources`, `model-serving-platform`, `model-release-and-operations`, `performance-diagnosis`,

@@ -569,7 +569,7 @@ checkpoint 要存学生与 fake 两套，343 GB 对普通训练的 172 GB。Wan2
 <aside class="notes" markdown="1">
 原文 /multimodal-training-frameworks-compared.html。
 同一行公式：$$x_t = (1-\sigma)\,x_0 + \sigma\,\varepsilon$$，目标 $$\varepsilon - x_0$$，MSE。不同的是 $$\sigma$$ 的分布与这行代码归框架还是归用户脚本。
-选型看一个模型能不能整个放进一张卡做前向反向：能，用 diffusers 或 torchtitan；不能，用 Megatron-Bridge，或 NeMo AutoModel、VeOmni（同样能多维切分，直接用 Hugging Face 的模型）。Megatron-Bridge 的仓库已归档，v0.8.0 是最后一个版本。
+选型看一个模型能不能整个放进一张卡做前向反向：能，用 diffusers 或 torchtitan；不能，用 Megatron-Bridge，或 NeMo AutoModel、VeOmni（同样能多维切分，直接用 Hugging Face 的模型）。Megatron-Bridge 的独立仓库已转为只读，v0.8.0 是最后一个版本，后续开发并入 Megatron-LM；那边还没有带着它的正式版，也还没有 FLUX 与 Wan。
 一个训练步比 LLM 多四个环节：冻结编码、采时间步加噪、EMA、采样验证。
 </aside>
 

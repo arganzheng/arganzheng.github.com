@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文引用 Megatron-Bridge v0.8.0 与 torchtitan v0.5.0，都发布于本文日期之后。Megatron-Bridge 的仓库已归档，v0.8.0 是最后一个版本。
+> **更新 @2026-12-31**：本文引用 Megatron-Bridge v0.8.0 与 torchtitan v0.5.0，都发布于本文日期之后。Megatron-Bridge 的独立仓库在 2026-12-21 转为只读，v0.8.0 是最后一个版本，后续开发并入 [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)。带着它的 Megatron-LM 正式版还没有发布，FLUX 与 Wan 的代码也还没搬过去，所以本文仍用 v0.8.0。
 
 前面九篇各处理一步训练里的一段：数据、形状、冻结模块、并行、训练目标、评测、蒸馏，最后落到三个框架的源码。这一篇把它们用起来，做两件日常工作：
 

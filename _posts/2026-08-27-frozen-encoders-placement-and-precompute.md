@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0（Megatron Core 0.21.0）、diffusers v0.44.0 与 PyTorch v2.16.0，都发布于本文日期之后。Megatron-Bridge 的仓库已归档，v0.8.0 是最后一个版本。
+> **更新 @2026-12-31**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0（Megatron Core 0.21.0）、diffusers v0.44.0 与 PyTorch v2.16.0，都发布于本文日期之后。Megatron-Bridge 的独立仓库在 2026-12-21 转为只读，v0.8.0 是最后一个版本，后续开发并入 [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)。带着它的 Megatron-LM 正式版还没有发布，FLUX 与 Wan 的代码也还没搬过去，所以本文仍用 v0.8.0。
 
 LLM 训练里，模型的每一个参数都在训练：混合精度加 Adam，每个参数在卡上要 16 到 18 字节，每个 token 过一个参数要 6 次浮点运算（前向 2 次、反向 4 次），[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)的整本显存账都建在这个前提上。多模态与生成模型的训练打破了它：模型里有一大块参数**只做前向、从不更新**。
 

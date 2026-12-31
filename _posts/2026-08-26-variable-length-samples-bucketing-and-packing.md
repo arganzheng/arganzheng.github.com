@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-30
 ---
 
-> **更新 @2026-12-30**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0（锁定 Energon 7.4.1）与 diffusers v0.44.0，「只重分图像」一节引用 LoongForge v0.2.3，都发布于本文日期之后。Megatron-Bridge 的仓库已归档，v0.8.0 是最后一个版本。
+> **更新 @2026-12-30**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0（锁定 Energon 7.4.1）与 diffusers v0.44.0，「只重分图像」一节引用 LoongForge v0.2.3，都发布于本文日期之后。Megatron-Bridge 的独立仓库在 2026-12-21 转为只读，v0.8.0 是最后一个版本，后续开发并入 [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)。带着它的 Megatron-LM 正式版还没有发布，FLUX 与 Wan 的代码也还没搬过去，所以本文仍用 v0.8.0。
 
 LLM 训练里，样本的形状不是问题：预训练把文档流切成一段段 4096 个 token，SFT 把长短不一的对话装进 4096 个位置的箱子，每条序列的 token 数相同，算量也相同，8 张卡各拿一条，同时算完、同时做梯度 all-reduce。
 
