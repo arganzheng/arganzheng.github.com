@@ -482,7 +482,7 @@ Table: 一个推理副本就位时，各处出现的东西
 3. **打进镜像**：把权重做成 OCI 镜像，用 image volume 挂载。分发交给镜像仓库和节点的镜像缓存，同一个节点上第二次起就不用再拉；没有缓存的节点仍要拉完整的 140 GB。
 4. **节点缓存**：提前把权重拉到一组节点的本地盘，Pod 调度到这些节点时直接用。代价是占盘，还要管好「哪些节点上有哪个版本」。
 
-四条路在 KServe 里各对应一种 `storageUri` 或一个 CRD，写法见[《Serving 平台选型》](/choosing-a-serving-platform-kserve-llm-d-dynamo.html#5-权重从哪来)。各要读多久、并发扩容时源上的热点怎么办，见[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html#四推理侧的权重分发)。
+四条路在 KServe 里各对应一种 `storageUri` 或一个 CRD，写法见[《Serving 平台选型》](/choosing-a-serving-platform-kserve-llm-d-dynamo.html#5-权重从哪来)。各要读多久、并发扩容时源上的热点怎么办，见[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html#六推理侧的权重分发)。
 
 ### 4. 缩短冷启动的办法
 

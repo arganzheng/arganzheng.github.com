@@ -376,7 +376,7 @@ Table: 核心问题的答案：同步、分片、异步各改变了哪个数
 | 格式 | 一次读多少 | 要多少带宽 | 读几遍 | 放哪里 |
 |---|---|---|---|---|
 | **语言模型语料**：离线分好词的几个大 `.bin` | 几 KiB，在大文件里随机跳 | 很小：64 张 H100 训 8B，[约 2.1 MB/s、每秒约 750 次读](/training-data-pipeline-sample-to-token.html#七吞吐与读放大) | 常常一遍 | 并行文件系统，或先拷到本地 NVMe |
-| **预先算好的特征**：图像、视频的 latent，打成 tar 分片 | 顺序读，每样本几 MiB | 大：每节点[约 309 MiB/s](/multimodal-training-data-pipeline-decoding-and-latent-caching.html#4-训练时要读多少字节)，32 个节点就是 10 GB/s | 每个 epoch 一遍 | 对象存储 + 缓存层 |
+| **预先算好的特征**：图像、视频的 latent，打成 tar 分片 | 顺序读，每样本几 MiB | 大：每节点[约 309 MiB/s](/multimodal-training-data-pipeline-decoding-and-latent-caching.html#5-训练时要读多少字节)，32 个节点就是 10 GB/s | 每个 epoch 一遍 | 对象存储 + 缓存层 |
 | **原始小文件**：一张图一个文件 | 几十到几百 KiB，每个文件一次 `open` | 不大，但元数据操作多 | 每个 epoch 一遍 | 先打成 tar 分片再训；打不了就用元数据独立的缓存层 |
 
 Table: 三种训练数据的读法
