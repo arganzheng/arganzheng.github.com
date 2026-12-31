@@ -1,0 +1,61 @@
+# 改前 / 改后 for /versions/triton-compiler-frontend-python-ast-to-ttir/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总览：主线图与全文的例子"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "先看一行 Python 的终点，再按执行顺序走到那里。新增一张表：`a_ptrs = …` 这一行在每一章里是什么样子。"
+    why: "原来要读到第五章才第一次看到 TTIR，前面讲的机制没有落点。"
+  - title: "第二章第 1、2 节：不用 GPU 编出 TTIR"
+    what: "新增：两种装法、从源码构建的命令与各步耗时、为什么要一个假 `ptxas`、编译 matmul 的完整脚本。"
+    why: "从这篇起读者就要自己打印 IR，这部分原来在《编译器开发者的工作台》，太靠后。"
+  - title: "第二章第 3、4 节：一行 Python 变成九个 op"
+    new: c03-new.webp
+    what: "先给 `a_ptrs` 的九个 op，用真实数值逐个算一遍，再提三个疑问，分别由后面的章节回答。"
+    why: "原文把九个 op 混在整份 TTIR 的 12 条编号说明里。"
+  - title: "第四章：15 个实参各落进哪个字典"
+    what: "补图：每个实参落进 `signature`、`constants`、`attrs` 的哪一个，最后剩 9 个形参；「等于 1」和「16 的倍数」各用一小节说明用处。"
+    why: "原文只有一段文字列出三个字典的内容。"
+  - title: "第五章第 3 节：隐式广播（改正事实）"
+    what: "改正：隐式广播与 NumPy 相同，秩小的一侧前面补 1；要求秩相同的是显式的 `tl.broadcast_to`。补 `[128]` 与 `[32, 128]` 的例子。"
+    why: "原文说它「比 NumPy 严格」，与 `semantic.py` 的 `broadcast_impl_value` 不符。"
+  - title: "第五章第 5 节：`constexpr` 赋给变量"
+    what: "补图和自测第 6 题：同一个 `BLOCK_K // 2`，直接用、先赋值、赋值并加标注，三种写法只有第二种报错。"
+    why: "这是写 kernel 时常见的报错，原文只说「物化成常量」，没有说后果。"
+  - title: "第五章第 6 节：`scf.if` 的结果（改正事实）"
+    new: c07-new.webp
+    what: "改正：`if` 之前已有、只在一支里改过的变量也是 `scf.if` 的结果，另一支交出旧值。补流程图和四种情况的表。"
+    why: "原文只说两支都赋值的变量，漏了最常见的只有一支的 `if`。"
+  - title: "第六章第 3 节：完整的 TTIR 分四段读"
+    what: "签名与常量、三个地址、循环、写回，每段后面紧跟说明；四段拼起来就是完整输出。"
+    why: "原来一大段 IR 后面跟 12 条编号说明，要来回翻。"
+  - title: "第七章第 1、2 节：`make_ttir` 前后差在哪"
+    what: "新增前后对照图：这一行从 33 个 op 变成 9 个，整个 kernel 从 198 个变成 60 个，每个消失的 op 写明原因。改正「pass 全是模式改写」的说法。"
+    why: "原文只列八个 pass，看不到它们的作用。内联、CSE、删死函数和循环展开不是模式改写。"
+  - title: "第七章第 3 节：两个 `addptr` 什么时候能合并（改正事实）"
+    new: c10-new.webp
+    what: "改正条件：偏移是 64 位，或两个都是常量且相加不溢出。用 $$2^{30} + 2^{30}$$ 说明 `i32` 运行时值为什么不能合并。"
+    why: "原文说同 shape 的 `ptr + X + Y` 就会合并；常见的 `i32` 偏移其实不会。"
+  - title: "第七章第 5 节：广播推迟到运算之后（改正事实）"
+    what: "减少的是计算量，不是访存量；例子改成显式 `tl.broadcast_to` 之后再 `exp`，补图：16384 次变成 128 次。"
+    why: "原来的例子 `tl.exp(x[:, None])` 里没有广播，这个 pass 用不上。"
+removed:
+  - item: "TTIR 上的 ①–⑫ 编号说明"
+    status: 合并
+    to: "第六章第 3 节，分散到四段 IR 各自的说明里"
+    why: "说明紧跟对应的代码"
+  - item: "「`ptr + X + Y` 会合成一个 `addptr`」"
+    status: 删了
+    to: "第七章第 3 节给出正确的条件"
+    why: "`i32` 运行时偏移不会合并"
+  - item: "「隐式广播比 NumPy 严格」"
+    status: 删了
+    to: "第五章第 3 节"
+    why: "与源码不符"
+  - item: "`make_ttir` 表的「源码」一列"
+    status: 合并
+    to: "表后面的一句话"
+    why: "表太宽；文件名全部保留"
+  - item: "`tl.exp(x[:, None])` 的例子"
+    status: 删了
+    to: "换成显式 `broadcast_to` 的例子"
+    why: "`x[:, None]` 只加一维，不广播"

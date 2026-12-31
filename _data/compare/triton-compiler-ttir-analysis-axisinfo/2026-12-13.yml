@@ -1,0 +1,70 @@
+# 改前 / 改后 for /versions/triton-compiler-ttir-analysis-axisinfo/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总览：主线图与全文的 16 个元素"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "主线改成「为什么需要 → 怎样证明 → 怎样使用」。全文固定看 `pid = 1` 的第 1024–1039 号元素，对照 `n = 1001` 时的 1001–1016。"
+    why: "原来按数据流分析的组成部分排，读者先学格和三个属性，读到第六章才知道它们用来做什么。"
+  - title: "第二章：一条 load 还是四条"
+    new: c02-new.webp
+    what: "新增一章。同一个 kernel 编译两次，只差 `n` 上的标记：一次是 2 条 `ld.global.v4.b32`，一次是 8 条 `ld.global.b32`。由此得出连续、起点对齐、谓词相同三个条件，各配一行真实的元素。"
+    why: "先有问题，三个属性的定义才有着落。"
+  - title: "第三章：三个属性"
+    what: "开头补图，三个条件各对应一个数。divisibility 先说为什么只看段首；第 0 维是 1 的原因改为「contiguity 为 1 时每个元素都是段首」。"
+    why: "原文直接给形式定义，第 0 维的解释不清楚。"
+  - title: "第四章第 1 节：三种状态（改正事实）"
+    what: "把「还没算到」和「一无所知」分开讲，用一张小表说明：循环变量如果从全 1 开始，循环里永远推不出对齐。"
+    why: "原文一处说循环变量和 `if` 的结果初值是全 1，另一处又说未初始化是 rank 0，前后矛盾。源码是后者。"
+  - title: "第五章第 1–3 节：沿 `offs` 逐个 op 推"
+    old: c05-old.webp
+    new: c05-new.webp
+    what: "规则按 `pid * 1024` → `offs` → 指针 → mask 的次序讲，每条先讲道理再代入，两种写法左右对照；补「两个连续量相加」的图。"
+    why: "原来按 op 类别排，规则与核心问题要读者自己对上。"
+  - title: "第五章第 4 节：mask 为什么每 16 个相同"
+    what: "补图：`N = 1040` 的界线落在段与段之间，`N = 1030` 落在段中间；公式放在图后面。"
+    why: "原文只有公式。"
+  - title: "第五章第 5–8 节：二维、取模、`reshape` 与其余的 op（改正事实）"
+    what: "补 `a_ptrs` 前两行的真实地址和 4 到 19 变形的图；改正 `select`、`shl` / `shr`、`max` / `min` 的规则；`load` 结果的 constancy 只在同一线程内去重。"
+    why: "几条规则漏了条件，与 `AxisInfo.cpp` 不符。"
+  - title: "第六章：循环走两轮"
+    old: c08-old.webp
+    new: c08-new.webp
+    what: "先用一维的例子走两轮，再看原来的二维图；`join` 的 divisibility 修正用 `0 1 4 5` 和 `16 17 18 19` 算一遍。改正：增量里只要有一个 16 的倍数，对齐就不丢。"
+    why: "原文从格与不动点讲起；用 `join(x, x) = x` 说明分析会停，理由不够：真正的原因是每个数只会变小、又有下限。"
+  - title: "第七章：三个公式"
+    what: "两种写法都代入，合成一句「四个上界取最小」。补充：Coalesce 不看 mask，`N` 没有标记时 `sizePerThread` 仍是 4，生成指令时才退成逐个读。"
+    why: "只看 TTGIR 会漏掉 mask 的问题。"
+  - title: "第八章第 2 节：常见写法"
+    what: "表里新增一列「什么时候其实不丢」；改正 `offs % n`、`tl.where`、循环增量三行。"
+    why: "原文把取模一律当成丢光；除数是 16 的倍数时仍保住 16，一条宽 load 够用。"
+  - title: "第九章：核对"
+    what: "新增四十来行 Python，重写主要规则并拿真实的数核对；收入 `expected-remark` 的完整例子；补一条真实的 `vectorization fails` remark 并逐个字段解释。"
+    why: "没有 `triton-opt` 的读者也能动手核对；`expected-remark` 讲的是 AxisInfo，放在这里比《编译器开发者的工作台》合适。"
+  - title: "第十二章：自测第 3 题重出，新增第 6 题"
+    what: "第 3 题分「`K`、`N` 都不是 16 的倍数」和「有一个是」两种情况，给出四行结果；第 6 题问为什么用 `expected-remark`。"
+    why: "原题没有说 `K`、`N` 的对齐情况，答案只在其中一种下成立。"
+removed:
+  - item: "「各类值的悲观初值与信息来源」表"
+    status: 合并
+    to: "第四章：三种状态、形参上的标记、用户的提示"
+    why: "表里循环变量那一行是错的，其余三行各有一节"
+  - item: "`ub.poison` 那一行"
+    status: 挪走
+    to: "第四章第 2 节的提示块"
+    why: "是旁支，但要说明为什么给最乐观的值"
+  - item: "「来路与去路」流程图"
+    status: 挪走
+    to: "第七章开头"
+    why: "读到这里各个环节都讲过了，适合回看"
+  - item: "跨函数一节"
+    status: 挪走
+    to: "第六章第 5 节的提示块"
+    why: "只有 `noinline=True` 才用得上"
+  - item: "「循环变量的初值是全 1」"
+    status: 删了
+    to: "第四章第 1 节"
+    why: "与源码不符"
+  - item: "Java 经验参照里「表里每一行 JVM 都有对应物」「`TypeInt` 带 null 性」"
+    status: 删了
+    to: "其余内容保留在第十章的提示块"
+    why: "`TypeInt` 只有整数区间，null 性属于指针类型"
