@@ -331,7 +331,7 @@ Only what the repo does not show. Series are named by key.
   recap, the deck and other series' pointers.
 - 03 (`vllm-architecture-overview`) is the L0 概要设计: goals and five design principles first
   (chapter 3), then the 4+1 views they lead to (modules, processes, control / data plane). Internals of a module (L1: data structures, function-level flow)
-  go in the post that opens it. Posts carry per-post 「本章源码导航」 tables; there is no
+  go in the post that opens it. No 「源码导航」 table in any post: name the file and function where the text explains them. There is no
   standalone source walkthrough.
 - Never link `/source-code-request-walkthrough.html`: the post was dissolved and deliberately
   has no redirect.

@@ -72,6 +72,10 @@ flowchart TB
 - **block 够不够**：这些 token 的 KV 要有地方放。block 不会每步重置，请求活着就一直占着。
 - **两个问题互相独立**。预算有剩、block 不够，是常见的情况。
 
+> [!NOTE] 要的是 block，函数为什么叫 allocate_slots
+>
+> slot 是放 1 个 token 的 K、V 的一格，一个 block 默认有 64 格。Scheduler 只知道「这个请求要多算几个 token」，也就是要几格，所以传进去的是 token 数。`allocate_slots()`（`vllm/v1/core/kv_cache_manager.py`）再换算成要补几个 block：最后一个 block 还有空格，就一个都不用拿；不够才去 BlockPool 取整个的 block。
+
 写成式子。第 $$i$$ 个请求这一步推进 $$x_i$$ 个 token，它手里有 $$r_i$$ 个 token 还没算过，为此要新拿 $$b_i$$ 个 block：
 
 $$
@@ -117,8 +121,8 @@ Table: 贯穿本篇的五个请求
 
 - **step 1**：R1 用掉 5 个，预算还剩 7 − 5 = 2 个。R2 的 prompt 有 3 个 token，就先算 2 个。这是 Chunked Prefill。
 - **step 2**：R3、R4 到达，不等 R1、R2 结束就进来。这是 Continuous Batching。
-- **step 3**：R0 在读 prompt，另外四个在生成，算在同一步里。这是 Mixed Batch。[《总纲》](/deep-dive-into-vllm.html)和[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)里那个「5 个请求、7 个 token」的例子，就是这一步。
-- **step 4**：R2 前三步存了 2 + 1 + 1 = 4 个 token，block 4 正好写满。这一步要存第 5 个，得要一个新 block，而池子空了，R0 被赶出去。这是 Preemption。四个请求各算 1 个，预算还剩 3 个，用不上。
+- **step 3**：R0 在做 Prefill，另外四个在 Decode，算在同一步里。这是 Mixed Batch。[《总纲》](/deep-dive-into-vllm.html)和[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)里那个「5 个请求、7 个 token」的例子，就是这一步。
+- **step 4**：R2 前三步存了 2 + 1 + 1 = 4 个 token，block 4 正好写满。这一步要存第 5 个，得要一个新 block，而池子空了，R0 被赶出去。这是 Preemption。R0 上一步已经做完 Prefill、进了 running，仍然会被抢占：能抢的本来就只有 running 里的请求，它们才占着 block。默认抢最晚进来的那个，R0 的 KV 丢掉，已经生成的 token 保留，详见[第六章第 4 节](#4-preemptionrunning-里的请求缺-block)。四个请求各算 1 个，预算还剩 3 个，用不上。
 - **step 5**：R1 在 step 4 结束，还了 2 个 block，R0 可以回来了。它的 KV 已经丢掉，3 个 prompt token 和生成过的 1 个 token 要从头再算，一共 4 个。
 - **step 6、7**：只剩 R0，每步算 1 个，直到生成第 4 个 token。
 
@@ -207,7 +211,7 @@ Table: 本文的章节安排
 
 **说明**：
 
-- **上半张是 Static Batching**。B、C 早就结束了，batch 仍要等 A 到 Step 12。它们空出来的 slot 没有人用，新请求 D 已经在排队，也进不来。
+- **上半张是 Static Batching**。B、C 早就结束了，batch 仍要等 A 到 Step 12。它们空出来的名额没有人用，新请求 D 已经在排队，也进不来。
 - **下半张是 Continuous Batching**。A 完成，下一步 D 就加入；C 完成就离开。batch 的成员每一步都可以不同。
 
 ### 2. Continuous Batching：每一步重新组 batch
@@ -216,9 +220,9 @@ LLM 的生成天然是迭代的：一步一个 token，一个请求要几百步�
 
 **不再固定整个 batch 的生命周期，而是在每一步开始之前，重新决定哪些请求参与执行。** 这就是 Continuous Batching。它只管请求的进出，每个请求算几个 token 是后面两章的事。
 
-把时间拉长，看 4 个 slot 上 12 步的占用：
+把时间拉长。假设最多同时跑 4 个请求（`max_num_seqs = 4`），也就是有 4 个并发名额，看它们在 12 步里的占用：
 
-![静态 Batch 的空转与 Continuous Batching 的逐步重组：4 个 slot、12 个 step](/img/in-post/why-llm-serving-is-hard-static-vs-continuous-batching.svg)
+![静态 Batch 的空转与 Continuous Batching 的逐步重组：4 个并发名额、12 个 step](/img/in-post/why-llm-serving-is-hard-static-vs-continuous-batching.svg)
 
 同样 48 格，Static Batching 只有 27 格在做事；Continuous Batching 一个请求结束，下一步就由别的请求补上，48 格全部用满。
 
@@ -312,7 +316,7 @@ if 0 < long_prefill_token_threshold < num_new_tokens:
 
 ### 2. 每一步先确定 Token Budget
 
-`schedule()` 的第一件事，是把预算设成上限 `max_num_scheduled_tokens`。它默认等于启动参数 `--max-num-batched-tokens`：
+`schedule()` 的第一件事，是把预算设成上限 `max_num_scheduled_tokens`。它默认等于启动参数 `--max-num-batched-tokens`，这类调度参数和默认值都在 `vllm/config/scheduler.py` 的 `SchedulerConfig` 里：
 
 | 显卡 | 在线服务 | 离线推理 |
 |---|---:|---:|
@@ -374,7 +378,7 @@ Table: 四种请求在 Scheduler 眼里只是差值不同
 
 async scheduling 默认开启：上一步还在 GPU 上时，就要排下一步。这时新 token 还没有回来，`num_tokens_with_spec` 没有加 1，直接相减会得到 0。
 
-所以多一个数 `num_output_placeholders`，记着「已经调度、结果还没回来」的 token 有几个：
+所以 `AsyncScheduler`（`vllm/v1/core/sched/async_scheduler.py`）多记一个数 `num_output_placeholders`，记着「已经调度、结果还没回来」的 token 有几个：
 
 ```python title='schedule() 里 num_new_tokens 的计算'
 num_new_tokens = (
@@ -705,7 +709,7 @@ A 的 256 个是一个 chunk，B 的 1 个是普通 Decode，C 的 5 个是 1 �
 
 ### 4. SchedulerOutput：调度完成后发生什么？
 
-Scheduler 不会自己去跑模型。它把结果装进一个 `SchedulerOutput`，交给执行层。还是用 A、B、C 这 262 个 token 的例子：
+Scheduler 不会自己去跑模型。它把结果装进一个 `SchedulerOutput`（`vllm/v1/core/sched/output.py`），交给执行层。还是用 A、B、C 这 262 个 token 的例子：
 
 ![SchedulerOutput 装了什么，执行层拿它做什么](/img/in-post/scheduler-output-to-runner.svg)
 
@@ -771,7 +775,7 @@ EngineCoreProc                               vllm/v1/engine/core.py
 
 #### 5.3 async scheduling：不等结果，先排下一步
 
-上面的 `step()` 是一步接一步的。开启 async scheduling 时（没有不兼容选项时默认开启），主线程换成调 `step_with_batch_queue()`。它多了一个队列 `batch_queue`，放「已经发出去、还没取结果」的步，最多放 `max_concurrent_batches` 个。它由 `async_scheduling_depth` 决定，默认是 2；PP 时再加上多出来的级数。
+上面的 `step()` 是一步接一步的。开启 async scheduling 时（没有不兼容选项时默认开启），主线程换成调 `step_with_batch_queue()`。它多了一个队列 `batch_queue`，放「已经发出去、还没取结果」的步，最多放 `max_concurrent_batches` 个（算法在 `vllm/config/vllm.py`）。它由 `async_scheduling_depth` 决定，默认是 2；PP 时再加上多出来的级数。
 
 规则只有一条：**队列没满就先排新的一步，满了才等最早那一步的结果。** 从空队列开始走三圈：
 
@@ -951,7 +955,7 @@ def _preempt_request(self, request, ...):
 
 #### 5.1 归还的 block 还可能命中
 
-抢占一次就释放全部 KV，恢复时要把整条序列重新算一遍。但归还的 block 不会马上清空：写满过的 block 还留着 hash，在被别人拿走之前，仍然能被 Prefix Cache 命中。
+抢占一次就释放全部 KV，恢复时要把整条序列重新算一遍。但归还的 block 不会马上清空：写满过的 block 还留着 hash，在被别人拿走之前，仍然能被 Prefix Cache 命中（`vllm/v1/core/block_pool.py`）。
 
 ![Prefix Cache 命中降低重算成本](/img/in-post/scheduler-prefix-hit-recompute.svg)
 
@@ -1127,7 +1131,7 @@ flowchart TB
 
 1. **`WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR`** 只是把请求推迟到 grammar 编译完，编译失败的请求在 `update_from_output()` 里以 `FINISHED_ERROR` 结束。
 2. **`WAITING_FOR_REMOTE_KVS`** 是 PD 分离里 Decode 实例的门槛：block 已经分配、`num_computed_tokens` 也已预先记上，但 KV 没到齐之前不能进模型计算。到齐后若整个 prompt 都命中，`_update_waiting_for_remote_kv()` 把 `num_computed_tokens` 退一格，让最后一个输入 token 重算一次以得到采样用的 logits。它的完整交接流程在[《PD 分离》第六章](/prefill-decode-disaggregation.html#4-状态d-怎样匹配分配目标块等待)。
-3. **`WAITING_FOR_STREAMING_REQ`** 停下的会话不在 `running` 里，却仍占着 model runner 的一个请求 slot，所以 waiting 循环判断名额时用的是 `len(self.running) + self.num_waiting_for_streaming_input`，它们会挤占 `max_num_seqs`。
+3. **`WAITING_FOR_STREAMING_REQ`** 停下的会话不在 `running` 里，却仍占着 model runner 里的一行（源码里也叫 slot），所以 waiting 循环判断名额时用的是 `len(self.running) + self.num_waiting_for_streaming_input`，它们会挤占 `max_num_seqs`。
 
 #### 7.2 等待的请求放在哪几个队列里
 
@@ -1167,27 +1171,6 @@ Table: 默认关闭的调度参数（v0.35.0）
 5. **Admission Control 与 Preemption**：waiting 分不到 block 就继续等；running 分不到 block，就让最晚来的退出去，之后重算。
 
 预算解决「算多少」，KV Cache 管理解决「装不装得下」。同一次 forward 里可以同时有长 prompt 的一块、普通 Decode、投机解码和刚接纳的新请求，不需要为每一种准备一个 Scheduler。
-
-<details markdown="1">
-<summary><b>📂 本章源码导航</b></summary>
-
-| 想看什么 | 从哪开始 |
-|---|---|
-| **Scheduler 核心调度逻辑** | `vllm/v1/core/sched/scheduler.py` → `Scheduler.schedule()` |
-| **async scheduling 的占位** | `vllm/v1/core/sched/async_scheduler.py` → `AsyncScheduler._update_after_schedule()` |
-| **调度参数与默认值** | `vllm/config/scheduler.py` → `SchedulerConfig` |
-| **Request 状态与生命周期** | `vllm/v1/request.py` → `RequestStatus`；终态判定 `vllm/v1/core/sched/utils.py` → `check_stop()`；阻塞子状态 `Scheduler._handle_blocked_waiting_request()` |
-| **KV Cache 分配、watermark、整条检查** | `vllm/v1/core/kv_cache_manager.py` → `allocate_slots()` |
-| **Prefix Cache** | `vllm/v1/core/kv_cache_manager.py`、`block_pool.py` |
-| **Preemption** | `Scheduler._preempt_request()` |
-| **Scheduler → Executor** | `vllm/v1/core/sched/output.py` → `SchedulerOutput` |
-| **调度循环与线程** | `vllm/v1/engine/core.py` → `EngineCoreProc.run_busy_loop()`、`_process_input_queue()`、`_process_engine_step()`、`process_input_sockets()` / `process_output_sockets()`、`preprocess_add_request()`；`EngineCore.step()` / `step_with_batch_queue()`；并发批数 `vllm/config/vllm.py` → `VllmConfig.max_concurrent_batches` |
-| **Scheduler → Worker 的投递** | `vllm/v1/executor/multiproc_executor.py` → `MultiprocExecutor.execute_model()` / `sample_tokens()` / `collective_rpc()` |
-| **执行层拿到 `SchedulerOutput` 之后** | [《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量) |
-
-Table: Scheduler 源码导航
-
-</details>
 
 ## 八、自测
 

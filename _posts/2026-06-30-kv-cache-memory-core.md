@@ -315,7 +315,7 @@ class BlockPool:
 
 #### 1.2 `allocate_slots()`：把一个请求的 token 分成五段
 
-Scheduler 排到一个请求时，调 `allocate_slots()` 给它要 block。它先把这个请求的 token 从左到右分成五段（引自源码注释）：
+Scheduler 排到一个请求时，调 `KVCacheManager.allocate_slots()`（`vllm/v1/core/kv_cache_manager.py`）给它要 block。它先把这个请求的 token 从左到右分成五段（引自源码注释）：
 
 ![allocate_slots() 的 block 布局](/img/in-post/kv-cache-memory-core-allocate-slots-layout.svg)
 
@@ -483,7 +483,7 @@ def hash_block_tokens(
     )
 ```
 
-1. **前一个 block 的 hash**。第一个 block 没有前一个，用固定的起点 `NONE_HASH`。
+1. **前一个 block 的 hash**。第一个 block 没有前一个，用固定的起点 `NONE_HASH`，启动时由 `init_none_hash()` 定下。
 2. **本 block 的 token id**。
 3. **`extra_keys`**。有时 token 完全相同，KV 也不能共用，例如用了不同的 LoRA adapter。这些差别不在 token id 里，要另外放进来，由 `generate_block_hash_extra_keys()` 收集：
 
@@ -680,10 +680,10 @@ Table: 各类注意力层的 KV 形状、寿命与 v0.35.0 的管理器
 
 #### 1.2 spec 管一个 block 多大，manager 管留多久
 
-vLLM 把「一个 block 有多大」和「一个 block 留多久」分成两件事，每一层各有一份（`vllm/v1/kv_cache_interface.py`）：
+vLLM 把「一个 block 有多大」和「一个 block 留多久」分成两件事，每一层各有一份（`vllm/v1/kv_cache_interface.py`），合在一起是一个 `KVCacheLayerConfig`：
 
 - **多大，由 spec 回答**。`AttentionSpec` 记着 `num_kv_heads`、`head_size`、`dtype`、`kv_quant_mode`，一层里一个 block 占一页，页大小是 `block_size × num_kv_heads × 2 × head_size × dtype 字节`（量化时公式略有变化，见第六章）。MLA 用 `MLAAttentionSpec`，没有那个 2；Mamba 用 `MambaSpec`，页大小由状态张量的形状决定，和 `block_size` 无关。
-- **留多久，由 manager 回答**。`ManagerConfig` 指定这一层归哪个 manager 管，带上它的参数，例如滑窗的 `sliding_window`。
+- **留多久，由 manager 回答**。`ManagerConfig` 指定这一层归哪个 manager 管（各种 manager 在 `vllm/v1/core/single_type_kv_cache_manager.py`），带上它的参数，例如滑窗的 `sliding_window`。
 
 全注意力和滑窗的 spec 可以完全相同，区别只在 manager。同一个请求最多占多少 block，也由 manager 决定：
 
@@ -702,6 +702,8 @@ vLLM 把「一个 block 有多大」和「一个 block 留多久」分成两件�
 
 1. **所有层的管理方式相同**（Llama）：一个组。各层 KV head 数不同也不要紧，大小按层分别算。
 2. **不同**（Gemma-3 的全注意力 + 滑窗）：先把每层的页大小统一，再由 `_get_kv_cache_groups_uniform_page_size()` 按「每组层数相同」切组。
+
+分好组以后，`get_kv_cache_config_from_groups()` 算出池子里一共放多少个 block。
 
 每组的层数要相同，是因为所有组共用一个 `BlockPool`、一套 `block_id`。同一个 block 这会儿归全注意力组，过一会儿可能归滑窗组，所以它在每个组里占的字节数必须一样，也就是**每组层数相同、每层页大小相同**。
 
@@ -730,7 +732,7 @@ Gemma-3 的两种层 `num_kv_heads`、`head_dim`、`block_size` 都相同，页�
 
 - 页小的层，如果能整除最大的页，就把它的 `block_size` 放大到同样的字节数。页小一半的层，每个 block 装两倍的 token。
 - 不能整除的注意力层，把页填充到最大（`page_size_padded`）。
-- Mamba 层的页大小由状态形状决定，没法靠 `block_size` 调，就反过来：启动时 `Platform.update_block_size_for_backend()` 把注意力层的 `block_size` 调大到「注意力页 ≥ Mamba 页」，再把 Mamba 页填充到一样大，日志里会打印 「Setting attention block size to N tokens」。所以 Mamba 混合模型的 `block_size` 往往是几百甚至上千，而不是 64。
+- Mamba 层的页大小由状态形状决定，没法靠 `block_size` 调，就反过来：启动时 `Platform.update_block_size_for_backend()`（`vllm/platforms/interface.py`）把注意力层的 `block_size` 调大到「注意力页 ≥ Mamba 页」，再把 Mamba 页填充到一样大，日志里会打印 「Setting attention block size to N tokens」。所以 Mamba 混合模型的 `block_size` 往往是几百甚至上千，而不是 64。
 
 ### 3. 一个请求在各组里怎么分 block
 
@@ -771,7 +773,7 @@ block table 本身的长度不变，第 i 项永远对应第 i 个 64 token，�
 
 #### 4.2 各组怎样对齐到同一个长度
 
-一个请求只能从一个位置接着算，所以各组要取一个都满足的 L。`HybridKVCacheCoordinator.find_longest_cache_hit()` 这样找：
+一个请求只能从一个位置接着算，所以各组要取一个都满足的 L。协调各组的对象叫 coordinator（`vllm/v1/core/kv_cache_coordinator.py`），由 `get_kv_cache_coordinator()` 按组数选一种。多组时是 `HybridKVCacheCoordinator`，它的 `find_longest_cache_hit()` 这样找：
 
 1. 全注意力组先查，得到一个上界。
 2. 其他组在上界以内查。
@@ -1048,7 +1050,7 @@ scale 在写 cache 时动态计算，checkpoint 里的 scale 一律不用。每�
 
 Table: v0.35.0 主要 attention 后端的 supported_kv_cache_dtypes
 
-每个后端类的 `supported_kv_cache_dtypes` 列出它接受的取值，后端选择时不匹配的直接排除。所以 per-token-head 量化只能走 Triton 后端；在 H100 上用默认的 FlashAttention 时，能选的只有 E4M3 按张量量化。FlashAttention 的 FP8 路径连 query 也一起量化（没有 `q_scale` 时用 `k_scale` 代替，会打警告），attention 的乘法在 FP8 上做。
+每个后端类（`vllm/v1/attention/backends/`）的 `supported_kv_cache_dtypes` 列出它接受的取值，后端选择时不匹配的直接排除。所以 per-token-head 量化只能走 Triton 后端；在 H100 上用默认的 FlashAttention 时，能选的只有 E4M3 按张量量化。FlashAttention 的 FP8 路径连 query 也一起量化（没有 `q_scale` 时用 `k_scale` 代替，会打警告），attention 的乘法在 FP8 上做。
 
 #### 3.5 算账：Llama-3-70B / 8×H100 能多装多少
 
@@ -1091,31 +1093,6 @@ Table: Llama-3-70B / 8×H100 每卡 50 GiB KV 池在 BF16 与 FP8 下的并发�
 - **前缀驱逐**：默认直接丢弃。设置 `--kv-offloading-size` 后，block 在 CPU 内存里还有一份副本，被驱逐之后能取回来，不必重算。这要求 connector 支持混合 KV（第五章第 6 节），否则滑窗模型会退回不区分窗口的显存占用。
 
 副本还可以放到磁盘或别的机器。每一层取回要多久、什么时候不如重算、多个实例怎样共享，见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
-
-<details markdown="1">
-<summary><b>📂 本章源码导航</b></summary>
-
-**KV Cache 与 PagedAttention**
-
-| 想看什么 | 从哪开始 |
-|---|---|
-| **block 的分配与释放（核心）** | `vllm/v1/core/kv_cache_manager.py` → `KVCacheManager.allocate_slots()`、`get_computed_blocks()`、`free()` |
-| 物理 KV 池、null_block、LRU 驱逐、Prefix Cache 注册 | `vllm/v1/core/block_pool.py` → `BlockPool.get_new_blocks()`、`free_blocks()`、`touch()`、`cache_full_blocks()`；`BlockHashToBlockMap` |
-| 空闲队列、block 元数据 | `vllm/v1/core/kv_cache_utils.py` → `FreeKVCacheBlockQueue`、`KVCacheBlock` |
-| block hash、`extra_keys`、`NONE_HASH` | `vllm/v1/core/kv_cache_utils.py` → `hash_block_tokens()`、`generate_block_hash_extra_keys()`、`get_request_block_hasher()`、`init_none_hash()` |
-| 命中查找、各类层的 block 管理 | `vllm/v1/core/single_type_kv_cache_manager.py` → `FullAttentionManager`、`SlidingWindowManager`、`MambaManager` 的 `find_longest_cache_hit()` / `remove_skipped_blocks()` |
-| 多组协调 | `vllm/v1/core/kv_cache_coordinator.py` → `get_kv_cache_coordinator()`、`UnitaryKVCacheCoordinator`、`HybridKVCacheCoordinator.find_longest_cache_hit()` |
-| 各类 KV spec、manager 配置、量化模式 | `vllm/v1/kv_cache_interface.py` → `KVCacheSpec` 及其子类、`ManagerConfig`、`KVCacheLayerConfig`、`KVQuantMode`、`KVCacheConfig` |
-| 分组与页大小统一 | `vllm/v1/core/kv_cache_planning.py` → `get_kv_cache_groups()`、`unify_kv_cache_spec_page_size()`、`_get_kv_cache_groups_uniform_page_size()`、`get_kv_cache_config_from_groups()` |
-| Mamba 混合模型的 block 大小对齐 | `vllm/platforms/interface.py` → `Platform.update_block_size_for_backend()` |
-| MLA 层 | `vllm/model_executor/layers/attention/mla_attention.py` → `MLAAttention.get_kv_cache_config()` |
-| KV 量化的 scale | `vllm/model_executor/layers/quantization/kv_cache.py` → `BaseKVCacheMethod` |
-| 各后端支持的 KV dtype | `vllm/v1/attention/backends/*.py` → `supported_kv_cache_dtypes` |
-| 相关配置 | `vllm/config/cache.py` → `CacheConfig`（`block_size`、`cache_dtype`、`enable_prefix_caching`、`prefix_caching_hash_algo`、`prefix_cache_retention_interval`、`kv_offloading_size`） |
-
-Table: KV Cache 与 PagedAttention 源码导航
-
-</details>
 
 ## 七、本文小结
 

@@ -210,7 +210,7 @@ flowchart LR
 
 #### 1.2 按架构名查注册表
 
-架构名就是 `config.json` 里 `architectures` 字段的值，例如 `Qwen3ForCausalLM`。注册表（`vllm/model_executor/models/registry.py`）按架构名记一对（模块名，类名）[^q2]：
+架构名就是 `config.json` 里 `architectures` 字段的值，例如 `Qwen3ForCausalLM`。注册表（`vllm/model_executor/models/registry.py` 的 `_VLLM_MODELS`）按架构名记一对（模块名，类名）[^q2]：
 
 ```python title="vllm/model_executor/models/registry.py（节选）：同一张表，三种去处"
 _TEXT_GENERATION_MODELS = {
@@ -288,9 +288,9 @@ Transformers 库里已经有几乎所有开源模型的 PyTorch 实现，但它�
 具体过程（`vllm/model_executor/models/transformers/base.py`）：
 
 1. **建一个空壳**：在 meta device 上用 `AutoModel.from_config` 建出原来的模型。meta device 上的张量只有形状、没有数据，不占显存。
-2. **逐个模块替换**：`recursive_replace` 走遍所有子模块。词表 embedding、`nn.Linear` 这类按类型直接换；q、k、v 合并这类要看计算关系，由一组 **Fuser** 识别。
+2. **逐个模块替换**：`recursive_replace` 走遍所有子模块。词表 embedding、`nn.Linear` 这类按类型直接换；q、k、v 合并这类要看计算关系，由一组 **Fuser**（同目录的 `fusers/`）识别。
 3. **Fuser 看的是计算图，不是名字**。例如 `QKVFuser` 先用 `torch.fx` 把模块的 `forward` 记成一张图，再找「同一个输入恰好进了三个 Linear」。三个里输出更宽的是 q，另外两个是 k、v；三个一样宽时，按先后顺序当作 q、k、v。找到以后，它把 `forward` 里的三次调用改写成一次 `qkv_proj(x)` 再切开。
-4. **接上 attention**：把配置里的 `_attn_implementation` 设成 `"vllm"`。Transformers 的模型代码会按这个名字查 attention 函数，查到的是 vLLM 注册的 `vllm_attention_forward`，它转手调用 vLLM 的 `Attention` 层。
+4. **接上 attention**：`_create_attention_instances()` 给每层建一个 vLLM 的 `Attention`，再把配置里的 `_attn_implementation` 设成 `"vllm"`。Transformers 的模型代码会按这个名字查 attention 函数，查到的是 vLLM 注册的 `vllm_attention_forward`，它转手调用 vLLM 的 `Attention` 层。
 5. **生成改名规则**：每合并一组权重，就登记一条「`q_proj` 装到 `qkv_proj` 的 q 段」这样的规则，加载权重时用（见[第 2 节](#2-装进权重)）。
 
 **说明**：
@@ -302,7 +302,7 @@ Transformers 库里已经有几乎所有开源模型的 PyTorch 实现，但它�
 
 #### 1.5 能力协议：模型声明支持哪些功能
 
-找到类以后，引擎还要知道它支持哪些功能[^q3]。vLLM 没有让所有模型继承一个大基类，而是用一组小接口（Python 的 `Protocol`）。`Qwen3ForCausalLM` 的类头就是它的能力清单：
+找到类以后，引擎还要知道它支持哪些功能[^q3]。vLLM 没有让所有模型继承一个大基类，而是用一组小接口（Python 的 `Protocol`，在 `vllm/model_executor/models/` 的 `interfaces_base.py` 和 `interfaces.py`）。`Qwen3ForCausalLM` 的类头就是它的能力清单：
 
 ```python title="vllm/model_executor/models/qwen3.py（节选）"
 class Qwen3ForCausalLM(
@@ -353,7 +353,7 @@ Table: 主要的能力协议
 
 #### 2.1 加载的五步
 
-Worker 按 `load_format` 取一个加载器，默认是 `DefaultModelLoader`，然后调用基类的 `load_model`：
+Worker 的 ModelRunner 在 `load_model()`（`vllm/v1/worker/gpu/model_runner.py`）里按 `load_format` 取一个加载器，默认是 `DefaultModelLoader`（`vllm/model_executor/model_loader/default_loader.py`），然后调用基类的 `load_model`：
 
 ```python title="vllm/model_executor/model_loader/base_loader.py：BaseModelLoader.load_model（节选）"
 with set_default_torch_dtype(model_config.dtype):
@@ -411,7 +411,7 @@ class Qwen3Model(nn.Module, EagleModelMixin):
 
 #### 2.3 切片：每个 rank 只取自己的那几行
 
-每张卡上的 `qkv_proj` 由 q、k、v 三段拼成，每段取自对应权重里属于本 rank 的行。装一段要算三个数：
+每张卡上的 `qkv_proj` 是一个 `QKVParallelLinear`（`vllm/model_executor/layers/linear.py`），由 q、k、v 三段拼成，每段取自对应权重里属于本 rank 的行。装一段要算三个数：
 
 - **每段行数** = 每张卡分到的头数 × 每个头的维数
 - **装到哪** = 前面几段的行数之和，由标签 `shard_id` 决定
@@ -478,7 +478,7 @@ Table: Qwen3-8B、TP = 2：rank 1 的五段怎样装
 
 #### 1.1 声明两件事：长什么样、归谁管
 
-每个带状态的层实现一个方法 `get_kv_cache_config(vllm_config)`，返回一个 `KVCacheLayerConfig`。它说清两件事：
+每个带状态的层实现一个方法 `get_kv_cache_config(vllm_config)`，返回一个 `KVCacheLayerConfig`（`vllm/v1/kv_cache_interface.py`）。它说清两件事：
 
 - **`spec`**：一页长什么样，几个头、每个头几维、什么 dtype，据此算出一页多少字节。
 - **`manager_config`**：用哪个 manager 管理，也就是什么时候分配、什么时候可以释放。
@@ -503,7 +503,7 @@ return FullAttentionManager.layer_config(spec)
 
 #### 1.2 四种层的规格
 
-滑动窗口层的 `spec` 和普通 attention 一样，只换了 manager；MLA 反过来，manager 一样，只换了 `spec`：
+滑动窗口层的 `spec` 和普通 attention 一样，只换了 manager；MLA 反过来，manager 一样，只换了 `spec`。各种 manager 在 `vllm/v1/core/single_type_kv_cache_manager.py`：
 
 | 层 | `spec` | manager | 一页放什么 |
 |---|---|---|---|
@@ -560,7 +560,7 @@ flowchart TB
     class D,K c;
 ```
 
-分组和多组之间怎样协调，见[《KV Cache》的混合 KV 一章](/kv-cache-memory-core.html#五混合-kv一个模型里有几种注意力)。新模型的状态如果能用现有的 `spec` 和 manager 表示，运行时一行都不用改；表示不了，就要新写规格或 manager，这是接入里最贵的情况。
+Worker 收集规格的函数在 `vllm/v1/worker/gpu/attn_utils.py`。分组和多组之间怎样协调，见[《KV Cache》的混合 KV 一章](/kv-cache-memory-core.html#五混合-kv一个模型里有几种注意力)。新模型的状态如果能用现有的 `spec` 和 manager 表示，运行时一行都不用改；表示不了，就要新写规格或 manager，这是接入里最贵的情况。
 
 ### 2. 状态怎样传进来：forward context
 
@@ -595,7 +595,7 @@ def forward(
 
 #### 2.2 另一条路：forward context
 
-ModelRunner 每一步把这些信息放进 **forward context**，attention 层要用时自己去取：
+ModelRunner 每一步把这些信息放进 **forward context**（`vllm/forward_context.py`），attention 层要用时自己去取：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 360}}}%%
@@ -672,7 +672,7 @@ Table: 算子层的三个入口
 
 #### 1.2 CustomOp：一个算子换一份实现
 
-一个 `CustomOp` 有一个名字和几份实现：`forward_native` 是纯 PyTorch 的参考实现，`forward_cuda`、`forward_hip`（ROCm）、`forward_xpu`、`forward_cpu` 等是各平台的手写 kernel。用哪一份在构造时决定：
+一个 `CustomOp`（`vllm/model_executor/custom_op.py`）有一个名字和几份实现：`forward_native` 是纯 PyTorch 的参考实现，`forward_cuda`、`forward_hip`（ROCm）、`forward_xpu`、`forward_cpu` 等是各平台的手写 kernel。用哪一份在构造时决定：
 
 ```mermaid
 %% 图：一个 CustomOp 用哪份实现：先看开关，再看平台
@@ -749,11 +749,11 @@ class Qwen3Model(nn.Module, EagleModelMixin):
     ...
 ```
 
-`"input_ids": 0` 的意思是第 0 维（这一步的 token 数）会变，其余都固定。`positions` 写 `-1`，因为 M-RoPE 的位置有三行，会变的是最后一维。
+这个装饰器在 `vllm/compilation/decorators.py`。`"input_ids": 0` 的意思是第 0 维（这一步的 token 数）会变，其余都固定。`positions` 写 `-1`，因为 M-RoPE 的位置有三行，会变的是最后一维。
 
 #### 2.2 编译配置里：在哪些算子处切图
 
-`CompilationConfig._attention_ops` 列出要把图切开的算子，例如 `vllm::unified_attention_with_output`、`vllm::unified_mla_attention_with_output`、`vllm::mamba_mixer2`。它们依赖每步都变的 metadata，切出来单独执行；切点之间的部分整段编译、融合。
+`CompilationConfig._attention_ops`（`vllm/config/compilation.py`）列出要把图切开的算子，例如 `vllm::unified_attention_with_output`、`vllm::unified_mla_attention_with_output`、`vllm::mamba_mixer2`。它们依赖每步都变的 metadata，切出来单独执行；切点之间的部分整段编译、融合。
 
 #### 2.3 新模型要做到的两点
 
@@ -786,7 +786,7 @@ Table: 通用实现与特化实现的取舍
 
 ### 2. 例子：Qwen3.5 按硬件各写一份
 
-最看重性能的一批模型，在 v0.35.0 里有单独的目录 `vllm/models/`，每个模型按硬件分子目录。Qwen3.5 的入口文件只做一件事：看当前是什么平台，导入对应的实现。
+最看重性能的一批模型，在 v0.35.0 里有单独的目录 `vllm/models/`，每个模型按硬件分子目录。Qwen3.5 在 `vllm/models/qwen3_5/`，它的入口文件只做一件事：看当前是什么平台，导入对应的实现。
 
 ```mermaid
 %% 图：Qwen3.5 按平台选择实现：入口相同，NVIDIA、AMD、Intel XPU 各有一份，其他平台回到通用实现
@@ -885,7 +885,7 @@ vLLM 仓库里有一套现成的测试，可以照着一级级往上走[^q5]：
 | 1 | 注册与能力位 | 在 `tests/models/registry.py` 加一条 `_HfExamplesInfo`，跑 `test_registry.py` | 注册项、能力协议 |
 | 2 | 建结构、初始化 KV | `test_initialization.py`：随机权重，层数压到最少 | 模型类、KV 规格 |
 | 3 | 真实权重，单卡单请求 | 漏加载检查，单层输出与 Transformers 对比 | 权重映射 |
-| 4 | 与参考实现对数值 | `test_common.py`：两边各贪心生成 32 个 token，取前 5 个 logprob，在第一个分叉处，双方选的 token 要在对方的前 5 名里 | 位置编码、mask、KV 读写 |
+| 4 | 与参考实现对数值 | `tests/models/language/generation/test_common.py`：两边各贪心生成 32 个 token，取前 5 个 logprob，在第一个分叉处，双方选的 token 要在对方的前 5 名里 | 位置编码、mask、KV 读写 |
 | 5 | 动态 batch、分段 Prefill | 同一条序列一次算完，与分成几段算完，logits 对比；再混入长短不同的请求 | 位置、KV 读写 |
 | 6 | 长时间服务 | 流式、中途取消、抢占、反复加载，看有没有泄漏 | KV 回收、请求状态 |
 | 7 | 多卡：TP → PP → EP | 每加一种，都和单卡对比 | 权重切分、段间传递 |
@@ -962,7 +962,7 @@ DeepSeek V3 有 128 个头，每个头 128 维。每层每个 token 用 bf16 存
 
 #### 1.2 模型层：一个 MLA 层
 
-`DeepseekV2MLAAttention` 准备好各个投影，交给公共的 `MultiHeadLatentAttentionWrapper`。这是一个 `PluggableLayer`，硬件插件可以整层替换。
+`DeepseekV2MLAAttention`（`vllm/model_executor/models/deepseek_v2.py`）准备好各个投影，交给公共的 `MultiHeadLatentAttentionWrapper`（`vllm/model_executor/layers/mla.py`）。这是一个 `PluggableLayer`，硬件插件可以整层替换。
 
 #### 1.3 运行时层：一种新的规格
 
@@ -1107,30 +1107,6 @@ Table: 三层各接住什么差异
 2. **运行时层最贵**，因为调度器和 Worker 要按同一份规格一起变。
 3. **模型文件只描述计算**。KV、block table、序列长度从 forward context 取，换调度、换 kernel 都不用改它。
 4. **能跑和跑得快是两件事**。先用通用实现做对，再由 profiling 决定要不要按硬件特化。
-
-<details markdown="1">
-<summary><b>📂 本章源码导航</b></summary>
-
-| 想看什么 | 从哪开始 |
-|---|---|
-| 注册表 | `vllm/model_executor/models/registry.py`：`_VLLM_MODELS`、`_ModelInfo`、`inspect_model_cls`、`resolve_model_cls` |
-| Transformers backend | `vllm/model_executor/models/transformers/base.py`（`recursive_replace`、`_create_attention_instances`）、`fusers/` |
-| 能力协议 | `vllm/model_executor/models/interfaces_base.py`、`interfaces.py` |
-| 加载流程 | `vllm/model_executor/model_loader/base_loader.py`、`default_loader.py`、`utils.py` |
-| 权重映射与切片 | `vllm/model_executor/models/utils.py`（`WeightsMapper`、`AutoWeightsLoader`）、`vllm/model_executor/layers/linear.py`（`QKVParallelLinear`） |
-| Worker 上的加载与包装 | `vllm/v1/worker/gpu/model_runner.py`：`load_model` |
-| KV 规格 | `vllm/v1/kv_cache_interface.py`、`vllm/v1/core/single_type_kv_cache_manager.py` |
-| 收集各层的规格 | `vllm/v1/worker/gpu/attn_utils.py`：`get_kv_cache_layer_configs` |
-| 模型与 attention 的接缝 | `vllm/model_executor/layers/attention/attention.py`、`vllm/forward_context.py` |
-| `CustomOp`、`PluggableLayer` | `vllm/model_executor/custom_op.py` |
-| 编译边界 | `vllm/compilation/decorators.py`、`vllm/config/compilation.py`（`_attention_ops`） |
-| 模型文件范例 | `vllm/model_executor/models/qwen3.py`；按硬件特化的 `vllm/models/qwen3_5/` |
-| DeepSeek | `vllm/model_executor/models/deepseek_v2.py`、`deepseek_mtp.py`、`vllm/model_executor/layers/mla.py` |
-| 新架构的测试 | `tests/models/registry.py`、`test_registry.py`、`test_initialization.py`、`language/generation/test_common.py` |
-
-Table: 模型接入的源码导航
-
-</details>
 
 ## 十、自测
 
