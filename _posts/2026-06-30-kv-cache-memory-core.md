@@ -736,7 +736,7 @@ Gemma-3 的两种层 `num_kv_heads`、`head_dim`、`block_size` 都相同，页�
 
 ### 3. 一个请求在各组里怎么分 block
 
-分好组之后，`HybridKVCacheCoordinator`（`vllm/v1/core/kv_cache_coordinator.py`）给每个组配一个 `SingleTypeKVCacheManager` 子类：全注意力和 MLA 用 `FullAttentionManager`，滑窗用 `SlidingWindowManager`，Mamba 用 `MambaManager`。`allocate_slots()` 的每一步对各组分别算要几个 block、分别分配，block 都从同一个 `BlockPool` 取。
+分好组之后，`get_kv_cache_coordinator()` 按组数选一个 coordinator（`vllm/v1/core/kv_cache_coordinator.py`）。有多个组时选的是 `HybridKVCacheCoordinator`，它给每个组配一个 `SingleTypeKVCacheManager` 子类：全注意力和 MLA 用 `FullAttentionManager`，滑窗用 `SlidingWindowManager`，Mamba 用 `MambaManager`。`allocate_slots()` 的每一步对各组分别算要几个 block、分别分配，block 都从同一个 `BlockPool` 取。
 
 各组的差别，在于 `allocate_slots()` 里调用的 `remove_skipped_blocks()`。它做两件事：
 
@@ -773,7 +773,7 @@ block table 本身的长度不变，第 i 项永远对应第 i 个 64 token，�
 
 #### 4.2 各组怎样对齐到同一个长度
 
-一个请求只能从一个位置接着算，所以各组要取一个都满足的 L。协调各组的对象叫 coordinator（`vllm/v1/core/kv_cache_coordinator.py`），由 `get_kv_cache_coordinator()` 按组数选一种。多组时是 `HybridKVCacheCoordinator`，它的 `find_longest_cache_hit()` 这样找：
+一个请求只能从一个位置接着算，所以各组要取一个都满足的 L。`HybridKVCacheCoordinator.find_longest_cache_hit()` 这样找：
 
 1. 全注意力组先查，得到一个上界。
 2. 其他组在上界以内查。
