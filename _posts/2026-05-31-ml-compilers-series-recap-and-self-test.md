@@ -9,7 +9,7 @@ date: 2026-05-31 20:00:00
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
+> **更新 @2026-12-11**：本文引用的是 Triton v3.8.0（2026-08-28 发布）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 全系列回答总纲提出的一个问题：**一段块级的张量程序，怎样一步步变成一条条 GPU 指令，中间每一个决定是哪个 pass、凭什么分析做的。** [《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html)[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)[《MLIR（下）》](/mlir-passes-pattern-rewriting-and-dialect-conversion.html)讲通用机制；从[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)到[《AMD 后端》](/triton-compiler-amd-backend-one-matmul-on-gfx942.html)，跟着同一个 matmul 走完 Triton v3.8.0 的流水线；[《编译器开发者的工作台》](/ml-compiler-developer-workbench.html)讲出错时怎样查；[《TVM》](/tvm-schedule-language-and-auto-tuning.html)对照另一种分工。
 

@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 NCCL 2.32.3 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 NCCL 2.32.3。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《NCCL 架构（上）》](/nccl-architecture-initialization-topology-channels-and-tuning-table.html)讲完了初始化：NCCL 看清机器，搜出能同时放下几条 ring，建好了 channel 和到邻居的连接，又在调优表里给每种「算法 × 协议」填好延迟和带宽。
 

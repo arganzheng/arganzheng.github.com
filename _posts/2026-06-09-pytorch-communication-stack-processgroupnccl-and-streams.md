@@ -9,7 +9,7 @@ updated: 2026-12-31
 date: 2026-06-09
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0、PyTorch v2.16.0、NCCL 2.32.3 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 vLLM v0.35.0、PyTorch v2.16.0、NCCL 2.32.3。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《NCCL 架构（下）》](/nccl-architecture-execution-how-one-all-reduce-runs.html)讲完了 `ncclAllReduce` 内部怎样搬数据。它的最后一个参数是 `stream`，决定这次通信的 kernel 排进 GPU 上的哪条队列。
 

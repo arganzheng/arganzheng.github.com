@@ -8,7 +8,7 @@ catalog: true
 date: 2026-09-09
 ---
 
-> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期），SGLang 是 v1.0.0，FlashInfer 是 0.7.6.post1，Megatron-LM 是 core_v0.21.0。
+> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布），SGLang 是 v1.0.0，FlashInfer 是 0.7.6.post1，Megatron-LM 是 core_v0.21.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)讲的是换了实现之后结果还对不对。这一篇讲另一半：线上跑的是不是最快的做法，下一个版本会不会悄悄变慢。
 

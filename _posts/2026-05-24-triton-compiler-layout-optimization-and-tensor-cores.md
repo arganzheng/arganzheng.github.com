@@ -9,7 +9,7 @@ updated: 2026-12-31
 date: 2026-05-24
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
+> **更新 @2026-12-11**：本文引用的是 Triton v3.8.0（2026-08-28 发布）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)结束时，matmul kernel 的 TTGIR 里有 **23 个** `ttg.convert_layout`。它们来自两个各自为政的 pass：`ConvertTritonToTritonGPU` 给每个张量一个默认 layout，`expand_dims` 与 `tt.dot` 前后对不上，就各插转换；`Coalesce` 给每个 load / store 换一个访存友好的 layout，又在前后各插转换。每个 pass 只保证自己的 op 拿到想要的 layout，用 `convert_layout` 与外界隔离。而一个跨 warp 的 `convert_layout`，就是一次 shared memory 往返，外加若干个 barrier。
 

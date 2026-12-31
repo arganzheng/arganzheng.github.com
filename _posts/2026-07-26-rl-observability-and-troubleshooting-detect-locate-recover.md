@@ -9,7 +9,7 @@ date: 2026-07-26
 updated: 2026-12-30
 ---
 
-> **更新 @2026-12-30**：本文以 verl v0.10.0、vLLM v0.35.0、PyTorch v2.14.0 为准，它们发布于本文日期之后。verl v0.10.0 里旧 trainer 已删除，两次完整训练的 reward 曲线不能再做到逐位相同，确定性回归要改成「回放同一批轨迹，只比训练侧」。
+> **更新 @2026-12-30**：本文以 verl v0.10.0、vLLM v0.35.0、PyTorch v2.14.0 为准。verl v0.10.0 里旧 trainer 已删除，两次完整训练的 reward 曲线不能再做到逐位相同，确定性回归要改成「回放同一批轨迹，只比训练侧」。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 <style>
 .post-container .table-responsive .async-rl-table th,

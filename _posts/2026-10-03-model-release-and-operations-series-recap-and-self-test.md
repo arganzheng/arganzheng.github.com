@@ -9,7 +9,7 @@ date: 2026-10-03 20:00:00
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0、OpenCost v1.122.0 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 vLLM v0.35.0、OpenCost v1.122.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 四篇正文跟着一个模型版本走完了一生：[《从 checkpoint 到可上线的模型》](/from-checkpoint-to-servable-model.html)把训练 checkpoint 做成引擎能读、内容不会再变的版本；[《评测与发布》](/model-evaluation-and-release.html)在占满的 GPU 上把它换上线，或者退回去；[《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html)看它占着的卡算得满不满；[《GPU 成本与 FinOps》](/gpu-cost-and-finops.html)把这些卡时换成钱，分到人，再决定改什么、买多少。
 

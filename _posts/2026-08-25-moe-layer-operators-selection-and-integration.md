@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
+> **更新 @2026-12-31**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《MoE 层（上）——算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)讲了 MoE（Mixture of Experts，混合专家）层算什么、vLLM 把它拆成哪几段，最后逐个看了六种专家实现怎样排序、怎样摆权重、在哪里加权求和。还没有回答的是：实现有十几种，一个部署只用其中一个，用的是谁？同一个 FP8 模型，在 H100 上只开张量并行时用 Triton 写的 `TritonExperts`；把专家分到多张卡上，就换成 [FlashInfer](# "tip: 一个 LLM 推理 kernel 库。它的 fused_moe 模块里有 CUTLASS 写的分组矩阵乘，也有来自 TensorRT-LLM 的整层 MoE kernel（vLLM 源码里称为 TRTLLM-Gen）。") 的 `FlashInferExperts`；搬到 B200 上，又换成 FlashInfer 里来自 TensorRT-LLM 的 `TrtLlmFp8ExpertsMonolithic`。
 

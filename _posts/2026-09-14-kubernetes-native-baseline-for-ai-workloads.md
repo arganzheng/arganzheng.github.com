@@ -9,7 +9,7 @@ date: 2026-09-14
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Kubernetes v1.38.0、Multus v4.3.2 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 Kubernetes v1.38.0、Multus v4.3.2。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 本系列后面讲的 Kueue、Volcano、HAMi、KServe，都是在 Kubernetes 的几样原生概念上加东西：对象与控制器、Pod、工作负载、Pod 网络、Service、调度、存储、配置与密钥和权限。本文把这几样逐个讲清楚，每个概念配一张图和一个能在普通集群里跑的例子。已熟悉 Kubernetes 概念、扩展机制和日常配置排障的读者，可以跳过本文和后面两篇 Kubernetes 文章，直接从[《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)读起。
 

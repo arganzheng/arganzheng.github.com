@@ -9,7 +9,7 @@ tags: [Operator, Kernel, PyTorch, vLLM, Dispatcher, Debugging, AI-Infra]
 catalog: true
 ---
 
-> **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
+> **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)讲了各类算子怎样在几个实现里选一个、选不到怎么办。这一篇讲服务跑起来以后：模型里的一行调用，每一步到底跑了哪个 kernel？结果不对、变慢了，先查哪里？
 

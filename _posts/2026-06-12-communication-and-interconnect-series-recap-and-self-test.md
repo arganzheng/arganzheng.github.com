@@ -9,7 +9,7 @@ date: 2026-06-12 20:00:00
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 vLLM v0.35.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 正文各篇合起来回答了一个问题：**一次 all_reduce 从调用到完成，数据在 PCIe、NVLink、InfiniBand 上是怎么流动的，为什么有时候是带宽的问题、有时候是延迟的问题**。[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)造尺子（α-β 模型与 ring 的推导），[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html)与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)给尺子填上真实刻度（链路带宽、拓扑等级、RDMA 的三条路径），[《NCCL 架构（上）》](/nccl-architecture-initialization-topology-channels-and-tuning-table.html)、[《NCCL 架构（下）》](/nccl-architecture-execution-how-one-all-reduce-runs.html)讲 NCCL 如何在这些刻度上做决定，[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)讲 PyTorch 如何使用 NCCL 而不浪费它，[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)、[《通信调优与排障（下）》](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html)把前面这些变成一条曲线和几棵判别树，[《推理侧的通信（上）》](/inference-communication-small-all-reduce-bypassing-nccl.html)、[《推理侧的通信（下）》](/inference-communication-kv-cache-transfer-across-machines.html)与[《MoE 的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html)把同一套方法用到推理的 decode TP、PD 分离和 MoE 的 all_to_all 上——那里 NCCL 的常规路径不再是答案，绕开它的三种办法各自付了什么代价。
 

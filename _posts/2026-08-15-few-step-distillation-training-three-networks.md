@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文引用 FastGen v0.2.0 与 FastVideo v0.2.5，都发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用 FastGen v0.2.0 与 FastVideo v0.2.5。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 一个训好的扩散模型生成一段视频要走 50 步，每步开 [CFG](# "tip: Classifier-Free Guidance，无分类器引导：每步再跑一次空文本的前向，按强度合成两个预测") 前向两次，合计 100 次前向。上线前常常再训一轮，教出一个只走 2–4 步、不用 CFG 的学生，生成时的前向从 100 次降到 4 次。学生怎样部署见[《少步扩散模型》](/few-step-diffusion-models-after-distillation.html)，本文讲这一轮训练本身。
 

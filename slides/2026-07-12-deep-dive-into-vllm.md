@@ -50,7 +50,7 @@ transition: slide
 | KV 池按预热后实测剩余的显存来定，`gpu_memory_utilization` 默认 1.0（NVIDIA 卡） | 06 · 16 |
 
 <aside class="notes" markdown="1">
-全系列用 vLLM v0.35.0（2026-12-07）；表里列的是相比 v0.27.1（2026-08-11）最需要注意的变化。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
+全系列用 vLLM v0.35.0（2026-12-08）；表里列的是相比 v0.27.1（2026-08-11）最需要注意的变化。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
 </aside>
 
 ---

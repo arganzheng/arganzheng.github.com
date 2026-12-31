@@ -8,7 +8,7 @@ catalog: true
 date: 2026-08-22
 ---
 
-> **更新 @2026-12-29**：本文的源码引用基于 vLLM v0.35.0、SGLang v1.0.0 和 FlashInfer v0.7.6.post1，都晚于本文日期。Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写，3.9.0 晚于本文日期）。
+> **更新 @2026-12-29**：本文的源码引用基于 vLLM v0.35.0、SGLang v1.0.0 和 FlashInfer v0.7.6.post1。Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《低比特线性层》](/low-bit-linear-layer-operators.html)里，一个线性层绑的是权重在显存里的布局：kernel 在加载时选定，权重按它重排，之后每一步、每一行都乘同一份权重。LoRA 线性层多绑一样东西：**每个请求各自的 adapter**。同一批里，请求 R0 挂客服 adapter、R2 挂代码 adapter、R1 什么都不挂，甚至两个 adapter 的 rank 都不一样。基座的矩阵乘 $$xW$$ 整批共用；低秩增量 $$s \cdot (xA)B$$ 每个请求不同。
 
@@ -1173,7 +1173,7 @@ SGLang v1.0.0（2026-11-30）的 `--lora-backend` 有 `triton`、`csgmv`、`asce
 
 ### 3. FlashInfer：按连续段的 segment GEMM
 
-FlashInfer v0.7.6.post1（2026-12-03）里没有专门的 LoRA kernel：`include/flashinfer/gemm/group_gemm_lora.cuh` 只有一行 `// TODO(Zihao): port punica's sgmv kernel`。语义相同、能直接拿来做 LoRA 的是 `SegmentGEMMWrapper`（`flashinfer/gemm/gemm_base.py`）：输入按段拼在一起，第 `i` 段乘 `weights[weight_indices[i]]`，即 $$y_i = x_i W_{\text{weight\_indices}[i]}$$。分两步：
+FlashInfer v0.7.6.post1（2026-12-04）里没有专门的 LoRA kernel：`include/flashinfer/gemm/group_gemm_lora.cuh` 只有一行 `// TODO(Zihao): port punica's sgmv kernel`。语义相同、能直接拿来做 LoRA 的是 `SegmentGEMMWrapper`（`flashinfer/gemm/gemm_base.py`）：输入按段拼在一起，第 `i` 段乘 `weights[weight_indices[i]]`，即 $$y_i = x_i W_{\text{weight\_indices}[i]}$$。分两步：
 
 1. **算参数**：`compute_sm80_group_gemm_args` 是一个每段一个 program 的 Triton kernel，按 `seg_indptr` 和 `weight_indices` 写出每段的尺寸和三个指针，权重指针是 `w + w_i * k * n`；
 2. **做矩阵乘**：`CutlassSegmentGEMMRun`（`include/flashinfer/gemm/group_gemm.cuh`）把这些交给 [CUTLASS](# "tip: NVIDIA 的 C++ 模板库，用来拼装 GEMM 类 kernel；见《GPU Kernel 工程》系列。") 的 `GemmGrouped`：Tensor Core、float32 累加，线程块 tile 128 × 128 × 32。compute capability 9.x 且 CUDA ≥ 12.3 时改走 `group_gemm_sm90.cuh` 的 Hopper 版本。

@@ -9,7 +9,7 @@ updated: 2026-12-31
 date: 2026-05-25
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
+> **更新 @2026-12-11**：本文引用的是 Triton v3.8.0（2026-08-28 发布）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 到[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)为止，matmul kernel 的 layout 已经定好，Tensor Core 也喂得进去，但 K 方向的循环还是朴素的：每次迭代先等 A、B 两块从 global memory 到达，再算 `dot`，再发下一次 load。global memory 的一次访问要几百个时钟，一条 `mma` 只要十几个时钟，Tensor Core 大部分时间在等数据。
 

@@ -9,7 +9,7 @@ updated: 2026-12-31
 date: 2026-10-16
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0、PyTorch v2.16.0 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 vLLM v0.35.0、PyTorch v2.16.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 一个 PR 在 vLLM 里开了十天。作者修了一个真实的 bug，本地测试全绿，描述写了两屏，还顺手把同一目录下三个文件的 import 排了序。十天里发生的事是：DCO check 红了，有一个 commit 忘了 `-s`；`pre-commit` 没跑，新贡献者的 PR 要有 `verified` 或 `ready` 标签才跑；Buildkite 一个任务也没起，`/ci run` 要有写权限的 reviewer 先来敲；main 往前走了两百个 commit，其中一个改了同一个文件，mergify 打上了 `needs-rebase`。reviewer 最终打开它时，看到的是一个混着无关 import 重排的 diff、一份找不到「怎么测的」的描述、一片灰色的 CI。他留了一句 "could you split the unrelated changes out and show the failure before the fix?"，然后去看下一个。
 

@@ -9,7 +9,7 @@ updated: 2026-12-31
 date: 2026-10-15
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0、PyTorch v2.16.0 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 vLLM v0.35.0、PyTorch v2.16.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 一个很典型的第一次贡献是这样开始的：2026 年 9 月 7 日，打开 PyTorch 的 issue 列表，按 `good first issue` 过滤，看到 #191394 "[Elastic] FileStore rendezvous leaks the mkstemp file descriptor"——`_create_file_store()` 调了 `tempfile.mkstemp()` 却没有关掉返回的文件描述符。问题描述清楚、附了代码链接、改动显然只有几行。花一个晚上搭好环境、复现、修掉、补一个回归测试，第二天开 PR。然后发现，这个 issue 下已经挂着 **16 个 open 的 PR**。你的是第十七个。
 

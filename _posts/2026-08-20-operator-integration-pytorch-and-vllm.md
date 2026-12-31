@@ -8,7 +8,7 @@ tags: [Operator, Kernel, PyTorch, vLLM, Architecture, AI-Infra]
 catalog: true
 ---
 
-> **说明**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期），PyTorch 基于 v2.14.0。vLLM IR 在 v0.35.0 里仍在使用，但上游已标为弃用，本文只讲它的思想。
+> **说明**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布），PyTorch 基于 v2.14.0。vLLM IR 在 v0.35.0 里仍在使用，但上游已标为弃用，本文只讲它的思想。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)写出了几个 kernel，也算清了什么时候该用哪一个。这一篇接着往下做：kernel 写好了，怎样让模型代码用上它，怎样证明它没算错，怎样送到用户的机器上。
 

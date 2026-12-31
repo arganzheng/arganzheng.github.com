@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0、NIXL v1.5.2 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 vLLM v0.35.0、NIXL v1.5.2。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [上篇](/inference-communication-small-all-reduce-bypassing-nccl.html)讲的是一台机器里的小消息：decode 每层两次 all_reduce，每次几十到几百 KB，要省的是一次次等待。
 

@@ -9,7 +9,7 @@ updated: 2026-12-31
 date: 2026-09-26
 ---
 
-> **更新 @2026-12-31**：本文基于 KServe v0.21.0、llm-d v1.1.0、Dynamo v1.8.0、KubeRay v1.8.0、Triton Inference Server v2.76.0 和 AIBrix v0.8.0，它们比文章日期新。
+> **更新 @2026-12-31**：本文基于 KServe v0.21.0、llm-d v1.1.0、Dynamo v1.8.0、KubeRay v1.8.0、Triton Inference Server v2.76.0 和 AIBrix v0.8.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html)把一个推理副本拆开讲了一遍：多机用 LeaderWorkerSet，扩缩容用 KEDA，缩容前先 drain。这些对象都能自己写。写一个服务，大约是一份 LWS、一个 Service、一个 `ScaledObject`；要按 KV cache 选副本，还得加上 `InferencePool`、EPP 和 `HTTPRoute`。写到第十个服务，或者要交给十几个团队自己用时，就需要一个平台替你生成它们。
 

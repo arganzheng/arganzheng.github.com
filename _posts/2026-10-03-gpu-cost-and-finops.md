@@ -9,7 +9,7 @@ updated: 2026-12-31
 date: 2026-10-03
 ---
 
-> **更新 @2026-12-31**：本文基于 OpenCost v1.122.0、DCGM Exporter 4.10.0、vLLM v0.35.0、Kueue v0.21.2、llm-d-router v1.1.0，它们比文章日期新。
+> **更新 @2026-12-31**：本文基于 OpenCost v1.122.0、DCGM Exporter 4.10.0、vLLM v0.35.0、Kueue v0.21.2、llm-d-router v1.1.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html)把一个 64 卡集群上「分配了但没算」的 50 个点拆成了七项。财务看完还是同一个问题：上个月 115,200 美元，该谁付？
 

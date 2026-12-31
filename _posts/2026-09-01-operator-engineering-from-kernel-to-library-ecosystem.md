@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-29**：本系列的源码引用基于 vLLM v0.35.0、SGLang v1.0.0、FlashInfer 0.7.6.post1，训练侧是 torchtitan v0.5.0、Megatron-LM core_v0.21.0、TE v2.22.0，都晚于本文日期；讲迁移、弃用、升级的例子保留事件当时的版本。
+> **更新 @2026-12-29**：本系列的源码引用基于 vLLM v0.35.0、SGLang v1.0.0、FlashInfer 0.7.6.post1，训练侧是 torchtitan v0.5.0、Megatron-LM core_v0.21.0、TE v2.22.0；讲迁移、弃用、升级的例子保留事件当时的版本。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 ## 内容简介
 
@@ -595,13 +595,13 @@ flowchart TB
 
 括号内为 GitHub 公开 Release 日期（北京时间）。
 
-- **PyTorch v2.14.0**（2026-09-03）：算子契约、Dispatcher、`torch.library`、SDPA 与 FlexAttention；
-- **vLLM v0.35.0**（2026-12-08，晚于本文日期）：推理侧锚点，`CustomOp`、kernel 选择、编译 pass、批不变模式、外部项目构建；
-- **SGLang v1.0.0**（2026-11-30，晚于本文日期）：kernel 依赖与 JIT kernel，作为 vLLM 的对照；
-- **FlashInfer 0.7.6.post1**（2026-12-04，晚于本文日期）：独立领域算子库的代表，vLLM v0.35.0 钉住的版本；SGLang v1.0.0 钉的是 0.7.4；
-- **torchtitan v0.5.0**（2026-12-22，晚于本文日期）：训练侧锚点之一，PyTorch 原生组件的训练做法；
-- **Megatron-LM core_v0.21.0**（2026-12-17，晚于本文日期）：训练侧锚点之二；
-- **Transformer Engine v2.22.0**（2026-12-18，晚于本文日期）：训练侧的领域算子库。
+- **PyTorch v2.14.0**（2026-09-02）：算子契约、Dispatcher、`torch.library`、SDPA 与 FlexAttention；
+- **vLLM v0.35.0**（2026-12-08）：推理侧锚点，`CustomOp`、kernel 选择、编译 pass、批不变模式、外部项目构建；
+- **SGLang v1.0.0**（2026-11-30）：kernel 依赖与 JIT kernel，作为 vLLM 的对照；
+- **FlashInfer 0.7.6.post1**（2026-12-04）：独立领域算子库的代表，vLLM v0.35.0 钉住的版本；SGLang v1.0.0 钉的是 0.7.4；
+- **torchtitan v0.5.0**（2026-12-22）：训练侧锚点之一，PyTorch 原生组件的训练做法；
+- **Megatron-LM core_v0.21.0**（2026-12-17）：训练侧锚点之二；
+- **Transformer Engine v2.22.0**（2026-12-18）：训练侧的领域算子库。
 
 硬件以 **H100 SXM**（80 GB HBM3，BF16 dense 约 989 TFLOPS，HBM 带宽 3.35 TB/s，Roofline 拐点约 295 FLOP/字节）为默认分析对象，Blackwell 只在后端选择不同的地方出现。各项目都在快速迭代，正文以**构成、判据与取舍**为主，源码引用只到目录、类与函数，不引用行号。
 

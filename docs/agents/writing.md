@@ -454,7 +454,9 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   post. Refreshing means re-verifying every claim about that project, never mixing two versions.
 - Re-dating a series to an earlier date does not roll its pins back: keep them (or upgrade them
   when a newer version has features worth refreshing) and put the update note on the overview and
-  on every post whose pins now postdate its date.
+  on every post whose pins now postdate its date. Wording:
+  `> **更新 @YYYY-MM-DD**：本文引用的是 X vA（YYYY-MM-DD 发布）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。`
+- A version's date is its GitHub Release date (UTC). Where a table needs tag / commit dates, say so.
 
 ## Source citations
 

@@ -9,7 +9,7 @@ updated: 2026-12-30
 date: 2026-07-16
 ---
 
-> **更新 @2026-12-30**：源码引用以 verl v0.10.0（2026-12-03 发布）和它固定的 TransferQueue 0.1.12 为准，发布于本文日期之后。这一版的 verl 只剩经过 TransferQueue 的 trainer；存储单元默认不限制条数。
+> **更新 @2026-12-30**：源码引用以 verl v0.10.0（2026-12-03 发布）和它固定的 TransferQueue 0.1.12 为准。这一版的 verl 只剩经过 TransferQueue 的 trainer；存储单元默认不限制条数。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)把一步 RL 拆成三个作业加两次同步，[《RL 框架的编程模型》](/rl-programming-model-separating-control-plane-and-data-plane.html)讲了谁来指挥它们：一个控制器（driver）写算法流程，每个作业交给一组 worker 去算。它留下了[单控制器的两个代价](/rl-programming-model-separating-control-plane-and-data-plane.html#5-留下的两个代价)：
 

@@ -9,7 +9,7 @@ date: 2026-09-29
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0、LiteLLM v1.115.1 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 vLLM v0.35.0、LiteLLM v1.115.1。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 MaaS（Model as a Service，模型即服务）把模型包装成按用量计费的 API。它分两种：一种自己运行推理引擎，例如 Together、Fireworks；另一种不运行模型，只把请求转给前一种，例如 OpenRouter。[《模型网关》](/model-gateway-replica-routing-and-canary.html)和[《多租户与配额》](/multi-tenancy-and-token-quotas.html)讲的是自己的集群里怎样选副本、怎样按 token 限额和计费。请求一旦要发给别的公司，情况就变了：看不到对方的 KV cache 和队列，对方跑的量化版本可能不同，用量也由对方来报。
 

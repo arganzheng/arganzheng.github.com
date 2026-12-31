@@ -8,7 +8,7 @@ catalog: true
 date: 2026-09-11
 ---
 
-> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）；讲迁移、弃用和删除的例子保留事件当时的版本，在各处标明。
+> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布）；讲迁移、弃用和删除的例子保留事件当时的版本，在各处标明。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 算子要过的关口，前面各讲过一道：《算子开发》的[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html)里注册时的 schema 比对、[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)里的候选顺序，本系列[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)里的容忍度，[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)里的基准，[《依赖、构建与交付》](/dependencies-build-and-delivery.html)里的构建。这一篇把它们按时间串起来：一个算子怎样进入一个框架，怎样成为默认，怎样被取代，最后怎样被删掉。
 

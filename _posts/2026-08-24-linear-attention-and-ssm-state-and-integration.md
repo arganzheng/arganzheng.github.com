@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
+> **更新 @2026-12-31**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《线性注意力与 SSM（上）——递推式与 prefill、decode 两套 kernel》](/linear-attention-and-ssm-prefill-and-decode-kernels.html)讲了这类层怎样算：每个请求有一份定长的状态，每来一个 token 就读出来、衰减、写入新内容、再写回去；prefill 按块算，decode 一次一步，两套 kernel 读写同一个槽位。
 

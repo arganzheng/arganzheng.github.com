@@ -9,7 +9,7 @@ date: 2026-01-27 18:00:00
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0、Pydantic v2.14.4 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 vLLM v0.35.0、Pydantic v2.14.4。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 前两篇沿着"类型信息如何流动"展开：[《类型表达与 typing 工具箱》](/python-type-expression-and-the-typing-toolbox.html)讲怎么写（`typing` 工具箱），[《类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)讲怎么分发、谁消费（存根、mypy、运行时读注解）。本篇的组织轴切换——不再讨论类型信息本身，而是讨论**用这些能力去构建什么**：数据契约。
 

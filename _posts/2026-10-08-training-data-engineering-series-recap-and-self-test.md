@@ -9,7 +9,7 @@ date: 2026-10-08 20:00:00
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0、torchtitan v0.5.0、Ray 2.61.0、NeMo Curator v1.4.0 等版本发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 vLLM v0.35.0、torchtitan v0.5.0、Ray 2.61.0、NeMo Curator v1.4.0 等版本。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 本系列跟着同一份语料走完了一条训练数据管线：Common Crawl 的 CC-MAIN-2024-10 快照，31.6 亿个网页。[《CPU 与 GPU 混合的数据流水线》](/cpu-gpu-data-pipelines-with-ray-data.html)把它拆成两个作业，在 CPU 上抽正文、过规则，去重之后在 GPU 上打分；[《用 GPU 去重》](/gpu-deduplication-exact-fuzzy-and-semantic.html)讲夹在两个作业之间的那一步，约 4.97 亿篇去到 2.76 亿篇；[《合成数据的批量生成》](/batch-synthetic-data-generation.html)把打分留下的 1998 万篇高分文档用 SmolLM2-1.7B 改写成四种格式；[《把 PDF 变成训练文本》](/pdf-to-training-text-cpu-extraction-and-gpu-ocr.html)讲同一份抓取里的另一路原料，先分流再分别走 CPU 抽取与 GPU OCR；[《交付给训练》](/delivering-data-to-training-sharding-mixing-streaming-and-resume.html)把三份产出写成训练分片，讲比例在哪一层实现、训练中断和缩容之后怎样接着读。
 

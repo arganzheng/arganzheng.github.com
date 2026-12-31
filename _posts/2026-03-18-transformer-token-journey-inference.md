@@ -9,7 +9,7 @@ date: 2026-03-18 12:00:00
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-30**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：实测用的 PyTorch 2.15（2026-10-28）、引用的 vLLM v0.35.0 发布于本文日期之后。
+> **更新 @2026-12-30**：本文实测用的是 PyTorch 2.15（2026-10-28 发布），引用的是 vLLM v0.35.0（2026-12-08 发布）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 > **本篇在系列中的位置。** 《Transformer 原理与实现》系列的第三篇。[《一个 token 的旅程（上）》](/transformer-token-journey-training.html)讲参数怎样训练出来，本篇讲训练好之后怎样用它生成文字；[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)再把这两篇对应到代码。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
 

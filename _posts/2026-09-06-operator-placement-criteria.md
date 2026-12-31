@@ -8,7 +8,7 @@ catalog: true
 date: 2026-09-06
 ---
 
-> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期），SGLang 是 v1.0.0，FlashInfer 是 0.7.6.post1。算法收敛、接入方式这两条判据要看变化过程，相应的地方保留了旧版本的数。
+> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布），SGLang 是 v1.0.0，FlashInfer 是 0.7.6.post1。算法收敛、接入方式这两条判据要看变化过程，相应的地方保留了旧版本的数。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《算子库的分层与归属》](/operator-library-layering-and-ownership.html)把算子库分成四层：硬件厂商库、独立领域库、框架与编译器、引擎专属，并把一步 decode 的每个算子归了位。归位回答的是「现在在哪一层」。这一篇回答「应该在哪一层」：一个新算子来了，是留在引擎里、放进独立的算子库、交给编译器，还是推给硬件厂商。定下来之后代码怎样搬过去，看[《算子在库之间的流动》](/operators-flowing-between-libraries.html)。
 
@@ -261,7 +261,7 @@ Table: vLLM 与 SGLang 之间互相复制的算子（vLLM v0.35.0、SGLang v1.0.
 
 #### 查法：契约在最近几个版本里变了几次
 
-- vLLM 的 KV cache 存储类型 `CacheDType`，从 v0.10.0（2025-07-23）的 5 种取值涨到 v0.35.0（2026-12-07）的 23 种（下图），新增的有按 token 与 head 分组量化的 int4 / int8 / fp8、NVFP4 等。每多一种，写入 kernel 就要多一个分支；
+- vLLM 的 KV cache 存储类型 `CacheDType`，从 v0.10.0（2025-07-23）的 5 种取值涨到 v0.35.0（2026-12-07）的 23 种（下图；日期是打 tag 的日子），新增的有按 token 与 head 分组量化的 int4 / int8 / fp8、NVFP4 等。每多一种，写入 kernel 就要多一个分支；
 - FP8 块量化 GEMM 的契约是「FP8 激活加每 1 × 128 一个 scale，乘以 FP8 权重加每 128 × 128 一个 scale，输出 bf16」。vLLM 的 `DeepGemmFp8BlockScaledMMKernel.can_implement` 只接受激活分组 `GroupShape(1, 128)`，给 FlashInfer 实现写的 `can_implement` 做同样的检查：两家库实现的是同一个契约。
 
 ![vLLM 的 KV 存储类型 CacheDType 的取值个数（v0.10.0 到 v0.35.0）](/img/in-post/operator-placement-criteria-dtype-growth.svg)

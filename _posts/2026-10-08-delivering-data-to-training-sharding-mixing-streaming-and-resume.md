@@ -9,7 +9,7 @@ date: 2026-10-08
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Megatron Core 0.21.0、torchtitan v0.5.0、Ray 2.61.0 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 Megatron Core 0.21.0、torchtitan v0.5.0、Ray 2.61.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 网页这条线的产出是三份 Parquet：CC-MAIN-2024-10 去重后的网页主体、其中教育价值分 3 分及以上的高分子集、用 SmolLM2-1.7B 改写出的合成数据。[《把 PDF 变成训练文本》](/pdf-to-training-text-cpu-extraction-and-gpu-ocr.html)产出的 PDF 文本是另一份来源，交接方式相同，本篇的账只算网页这三份。训练任务不直接读 Parquet：Megatron 要 `.bin` / `.idx`，MosaicML Streaming 要 MDS 分片，Energon 要带索引的分片或 `.bin` / `.idx`。从 Parquet 到训练分片要经过一次 tokenize 与写出。
 

@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0、PyTorch v2.14.0、CUTLASS v4.7.1 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 vLLM v0.35.0、PyTorch v2.14.0、CUTLASS v4.7.1。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《Tensor Core GEMM（上）——从一条 mma 到 BF16 GEMM》](/tensor-core-gemm-from-mma-to-bf16-gemm.html)在 A100 上写出了一个完整的 BF16 GEMM。要让 Tensor Core 一直有活干，得做四件事：把数据搬进共享内存，错开 bank 摆好，用 `ldmatrix` 装成 fragment，再发 `mma`。每一件都由 256 个线程自己动手，共享内存的带宽已经快用满了。
 

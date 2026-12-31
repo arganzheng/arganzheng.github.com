@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-30
 ---
 
-> **更新 @2026-12-30**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0 与 diffusers v0.44.0，都发布于本文日期之后。
+> **更新 @2026-12-30**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0 与 diffusers v0.44.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 LLM（Large Language Model，大语言模型）训练的一个样本是一条打包好的 4096-token 序列：磁盘上 16 KiB 的整数，读进来直接进模型，前向加反向约 201 TFLOPs（Tera FLOPs，万亿次浮点运算），整个模型都在训练。本系列的另外三种样本长这样：
 

@@ -8,7 +8,7 @@ catalog: true
 date: 2026-09-10
 ---
 
-> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期），FlashInfer 基于 0.7.6.post1，SGLang 基于 v1.0.0；讲历史的例子保留当时的版本。
+> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布），FlashInfer 基于 0.7.6.post1，SGLang 基于 v1.0.0；讲历史的例子保留当时的版本。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)讲怎样保证换了实现结果还对，[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)讲怎样保证一直快。这一篇讲交付：**一个 kernel 写好以后，怎样以二进制的形式到达用户的 GPU，并且在升级时不出事**。
 

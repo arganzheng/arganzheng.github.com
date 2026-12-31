@@ -9,7 +9,7 @@ updated: 2026-12-31
 date: 2026-05-20
 ---
 
-> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 LLVM 23.1.1（2026-09-08）发布于本文日期之后。
+> **更新 @2026-12-11**：本文引用的是 LLVM 23.1.1（2026-09-08 发布）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 Triton 编译器的 C++ 部分，也就是 `lib/` 目录下的五万多行代码，操作的数据结构都来自 MLIR：`Operation`、`Value`、`Block`、`Region`、`Type`、`Attribute`、`OpBuilder`、`PatternRewriter`。TTIR 和 TTGIR 是两个**方言**（dialect）：一组用 TableGen 声明的 op、type 和 attribute。MLIR 把声明生成 C++ 类，然后用统一的基础设施去解析、打印、验证、变换。不认识这套数据结构，读 `Coalesce.cpp` 就像读一份没有类型定义的代码。
 

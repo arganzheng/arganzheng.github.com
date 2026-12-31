@@ -9,7 +9,7 @@ updated: 2026-12-31
 date: 2026-09-27
 ---
 
-> **更新 @2026-12-31**：本文基于 Gateway API Inference Extension v1.6.2、llm-d-router v1.1.0、llm-d v1.1.0、Dynamo v1.8.0 和 vLLM v0.35.0，它们比文章日期新。
+> **更新 @2026-12-31**：本文基于 Gateway API Inference Extension v1.6.2、llm-d-router v1.1.0、llm-d v1.1.0、Dynamo v1.8.0 和 vLLM v0.35.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html)里，一个 70B 模型的副本由 KEDA 按负载扩缩，平时 2 个、高峰 6 个；本篇取 4 个副本在线的时刻。把它们暴露出去最省事的做法是一个 `Service` 加一个 Ingress：`kube-proxy` 在 4 个 Pod 之间轮询，客户端拿到一个 URL，`POST /v1/chat/completions`，完事。这套东西跑起来没有任何报错，但第一周的监控会出现一组反直觉的图形：
 

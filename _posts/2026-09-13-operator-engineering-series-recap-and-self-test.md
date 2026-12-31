@@ -9,7 +9,7 @@ date: 2026-09-13 20:00:00
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-29**：本系列的源码引用基于 vLLM v0.35.0，训练侧是 torchtitan v0.5.0、Megatron-LM core_v0.21.0、TE v2.22.0，都晚于本文日期；讲迁移、弃用、升级的例子保留事件当时的版本。
+> **更新 @2026-12-29**：本系列的源码引用基于 vLLM v0.35.0，训练侧是 torchtitan v0.5.0、Megatron-LM core_v0.21.0、TE v2.22.0；讲迁移、弃用、升级的例子保留事件当时的版本。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 本系列的正文回答了[总纲](/operator-engineering-from-kernel-to-library-ecosystem.html)提出的一个问题：**几百个算子作为一个整体怎么组织、怎么管**。四部分依次回答有哪些算子、放在哪、怎样管住、换硬件会怎样：第一部分把一步推理与一步训练的每个算子追到来源（[《推理侧算子》](/inference-side-operators.html)、[《训练侧算子》](/training-side-operators.html)、[《训练算子与推理算子的对比》](/training-vs-inference-operators.html)）；第二部分讲每个算子现在在哪一层、应该在哪一层、怎样搬（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)、[《算子的放置判据》](/operator-placement-criteria.html)、[《算子在库之间的流动》](/operators-flowing-between-libraries.html)）；第三部分讲怎样保证一直正确、一直快、装得上，怎样进出（[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)到[《算子的准入与生命周期》](/operator-admission-and-lifecycle.html)四篇）；第四部分看多硬件生态（[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)），最后一篇[《一个理想的算子选择层》](/an-ideal-operator-selection-layer.html)从这些现状提出设计主张。单个算子怎样实现、怎样接进引擎、多个实现怎样选、上线后怎样排障，由前置的[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)讲，这里不回顾。源码基线是 vLLM v0.35.0、PyTorch v2.14.0、torchtitan v0.5.0、Megatron-LM core_v0.21.0、TE v2.22.0、SGLang v1.0.0、FlashInfer 0.7.6.post1，硬件默认 H100 SXM。
 

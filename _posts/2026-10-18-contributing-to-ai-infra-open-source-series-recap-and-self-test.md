@@ -9,7 +9,7 @@ date: 2026-10-18 20:00:00
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0、SGLang v1.0.1、PyTorch v2.16.0 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 vLLM v0.35.0、SGLang v1.0.1、PyTorch v2.16.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 五篇正文回答了一个问题：**面对一个百万行的开源项目，如何找到切入点、做出一个能被合入的改动**。[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html)讲怎么读：从报错、符号、issue 出发，有目标地检索。[《找到切入点》](/finding-your-entry-point-in-open-source.html)讲怎么选：去读 maintainer 已经写出的需求，动手前查重。[《做出一个能被合入的改动》](/landing-a-mergeable-change.html)讲怎么交：每条规则都对应 reviewer 十分钟里的一个问题。[《两个真实 PR 的完整走读》](/two-real-prs-pytorch-and-vllm.html)把规则放到两条真实的时间线上，看时间花在哪里。[《读懂一个新项目的贡献规则》](/reading-contribution-rules-of-a-new-project.html)换一个项目，把规则从头查一遍。
 

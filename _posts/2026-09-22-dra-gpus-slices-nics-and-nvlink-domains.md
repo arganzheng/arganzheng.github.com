@@ -9,7 +9,7 @@ date: 2026-09-22
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Kubernetes v1.38.0、GPU Operator v26.7.3、Kueue v0.21.2、Multus v4.3.2 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 Kubernetes v1.38.0、GPU Operator v26.7.3、Kueue v0.21.2、Multus v4.3.2。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 前面几篇用 device plugin 把 GPU 和网卡放进了 Pod，写法只有一种：`nvidia.com/gpu: 1`，要几个。[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)、[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)、[《RDMA 进容器》](/rdma-networking-in-containers.html)各自碰到过这个写法不够用的地方，也各自找了绕路的办法：打节点标签，按规格拆资源名，换一个调度器，靠 NUMA 提示碰运气。
 

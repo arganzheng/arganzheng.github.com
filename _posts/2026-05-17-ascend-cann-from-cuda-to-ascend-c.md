@@ -9,7 +9,7 @@ date: 2026-05-17
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0、TileLang v0.1.12 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 vLLM v0.35.0、TileLang v0.1.12。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 前十五篇把一个 kernel 的快与慢拆成了两个数——字节与 FLOPs——以及一套固定动作：先算下界、再测实际、再用 profiler 解释差距。这套方法不依赖 CUDA，但前十五篇的每一行代码都依赖 NVIDIA 的编程模型。[《Kernel DSL 的版图——同一个 GEMM 的九种写法》](/kernel-dsl-landscape-one-gemm-nine-ways.html)里的九种写法把决定权在程序员和编译器之间挪了一遍，底下仍是同一套概念：`threadIdx`、warp、shared memory、`__syncthreads()`、`mma.sync`。
 

@@ -9,7 +9,7 @@ updated: 2026-12-31
 date: 2026-06-08
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 NCCL 2.32.3 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 NCCL 2.32.3。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 训练脚本里一句 `dist.all_reduce(t)`，底下是 NCCL 在搬数据。[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)讲了 ring 算法每一步该传哪一块，[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html)和[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)讲了卡与卡、机器与机器之间有哪些路。NCCL 把两头接上：它看清这台机器有哪些路，再用这些路把数据送到对端。
 

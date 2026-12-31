@@ -8,7 +8,7 @@ catalog: true
 date: 2026-09-05
 ---
 
-> **更新 @2026-12-29**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期），版本号、发版日期与钉版本关系也取到这一天；对照的 SGLang 是同期的 v1.0.0，FlashInfer 是 v0.35.0 钉的 0.7.6.post1；训练侧是 torchtitan v0.5.0、Megatron-LM core_v0.21.0 与 Transformer Engine v2.22.0。
+> **更新 @2026-12-29**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布），版本号、发版日期与钉版本关系也取到这一天；对照的 SGLang 是同期的 v1.0.0，FlashInfer 是 v0.35.0 钉的 0.7.6.post1；训练侧是 torchtitan v0.5.0、Megatron-LM core_v0.21.0 与 Transformer Engine v2.22.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《训练算子与推理算子的对比》](/training-vs-inference-operators.html)把一步训练和一步推理的两张来源表逐行对齐，回答了训练和推理的算子在哪里共享、在哪里分叉。这一篇换一个角度看同样的两张表：每一格的算子由哪个库提供，那个库归谁维护、多久发一次版，上层又通过什么接口用它。
 

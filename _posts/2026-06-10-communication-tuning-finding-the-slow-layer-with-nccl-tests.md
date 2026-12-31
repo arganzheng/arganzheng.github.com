@@ -9,7 +9,7 @@ updated: 2026-12-31
 date: 2026-06-10
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 PyTorch v2.16.0、NCCL 2.32.3 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 PyTorch v2.16.0、NCCL 2.32.3。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 前面几篇讲了一次集合通信理论上要多久（[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)）、链路能给多少带宽（[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html)、[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)）、NCCL 怎样选算法并执行（[《NCCL 架构（上）》](/nccl-architecture-initialization-topology-channels-and-tuning-table.html)、[《NCCL 架构（下）》](/nccl-architecture-execution-how-one-all-reduce-runs.html)），以及 PyTorch 怎样把它排进 stream（[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)）。这条路上每一环都可能出错，而表现只有三种：**慢**、**卡住**、**结果不对**。
 

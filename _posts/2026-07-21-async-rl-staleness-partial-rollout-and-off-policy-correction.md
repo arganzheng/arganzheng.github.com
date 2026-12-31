@@ -9,7 +9,7 @@ updated: 2026-12-30
 date: 2026-07-21
 ---
 
-> **更新 @2026-12-30**：本文以 verl v0.10.0、AReaL v2.1.2、slime v0.4.0 为准，它们发布于本文日期之后；meituan 的 `fully_async` 在 verl-recipe（提交 `fa64d1c`），跑在 verl v0.9.1 上。
+> **更新 @2026-12-30**：本文以 verl v0.10.0、AReaL v2.1.2、slime v0.4.0 为准；meituan 的 `fully_async` 在 verl-recipe（提交 `fa64d1c`），跑在 verl v0.9.1 上。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 <style>
 .post-container .table-responsive .async-rl-table th,

@@ -9,7 +9,7 @@ updated: 2026-12-29
 date: 2026-08-28
 ---
 
-> **更新 @2026-12-29**：文中的框架源码引用基于 PyTorch v2.14.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0、torchtitan v0.5.0 和 Megatron-Bridge v0.8.0，都晚于本文日期。第五章 Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写，3.9.0 晚于本文日期）。
+> **更新 @2026-12-29**：文中的框架源码引用基于 PyTorch v2.14.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0、torchtitan v0.5.0 和 Megatron-Bridge v0.8.0。第五章 Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)写的 RMSNorm 只有前向：给一行 `x`，算出一行 `y`，推理到此结束。训练时还要倒着走一遍：后面的层告诉它「`y` 变大一点，损失会变多少」，它要算出「`x` 和 `weight` 变大一点，损失会变多少」。这叫**反向**。
 

@@ -9,7 +9,7 @@ updated: 2026-12-29
 date: 2026-08-29
 ---
 
-> **更新 @2026-12-29**：框架源码引用基于 PyTorch v2.14.0、Transformer Engine v2.22.0、Megatron-LM core_v0.21.0 和 torchtitan v0.5.0，都晚于本文日期。第四章自己写的 Triton kernel，输出取自 Triton 3.9.0、PyTorch 2.16.0 的解释器运行，两者都晚于本文日期。
+> **更新 @2026-12-29**：框架源码引用基于 PyTorch v2.14.0、Transformer Engine v2.22.0、Megatron-LM core_v0.21.0 和 torchtitan v0.5.0。第四章自己写的 Triton kernel，输出取自 Triton 3.9.0、PyTorch 2.16.0 的解释器运行。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《带反向的算子》](/operators-with-backward.html)算出了 RMSNorm 的 `weight` 的梯度：`[4.58, 2.76, −1.76, 5.52]`。拿到梯度，下一步就是改参数。做这件事的是**优化器**，每个训练步的最后跑一次，把全部参数改一遍。
 

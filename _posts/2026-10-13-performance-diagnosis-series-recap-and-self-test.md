@@ -9,7 +9,7 @@ date: 2026-10-13 20:00:00
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 PyTorch v2.16.0 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 PyTorch v2.16.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 五篇正文回答同一个问题：**从一个现象出发，怎样一层一层排除，最后落到一张卡、一个进程或一次改动上**。[《诊断方法》](/performance-diagnosis-bounds-and-elimination.html)给出一套通用的步骤，后面四篇把它用在四种现象上：[《训练变慢》](/slow-training-from-step-time-to-root-cause.html)、[《推理变慢》](/slow-inference-from-ttft-and-tpot-to-root-cause.html)、[《卡住与偶发抖动》](/hangs-and-intermittent-stalls.html)、[《性能回归》](/performance-regressions-bisection-and-prevention.html)。
 

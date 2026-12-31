@@ -9,7 +9,7 @@ updated: 2026-12-31
 date: 2026-09-18
 ---
 
-> **更新 @2026-12-31**：本文基于 Kubernetes v1.38.0、device plugin v0.20.2、Container Toolkit v1.20.3、GPU Operator v26.7.3，晚于文章日期。
+> **更新 @2026-12-31**：本文基于 Kubernetes v1.38.0、device plugin v0.20.2、Container Toolkit v1.20.3、GPU Operator v26.7.3。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)结束在一个 Pending 的 Pod 上：`resources.limits` 里写了 `nvidia.com/gpu: 1`，`kubectl describe` 里是 `0/4 nodes are available: 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }, 3 Insufficient nvidia.com/gpu`。原因很直接——没有任何组件告诉 [kubelet](# "tip: 每台节点上一个的 K8s 代理进程：发现调度到本节点的 Pod，让容器运行时把容器建起来，并把节点有多少资源上报给 API server。") 这台机器上有 GPU。但把 device plugin 装上、Pod 调度成功之后，故障并没有结束，只是换了地方，变成三种：
 

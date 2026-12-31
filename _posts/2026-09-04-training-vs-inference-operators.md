@@ -8,7 +8,7 @@ catalog: true
 date: 2026-09-04
 ---
 
-> **更新 @2026-12-29**：本文的 vLLM 源码引用基于 v0.35.0，训练侧基于 torchtitan v0.5.0、Megatron-LM core_v0.21.0 与 Transformer Engine v2.22.0，都晚于本文日期。
+> **更新 @2026-12-29**：本文的 vLLM 源码引用基于 v0.35.0，训练侧基于 torchtitan v0.5.0、Megatron-LM core_v0.21.0 与 Transformer Engine v2.22.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《推理侧算子》](/inference-side-operators.html)和[《训练侧算子》](/training-side-operators.html)各自列出了一步推理、一步训练用到的算子和它们多出来的要求。这一篇把两边放在一起，回答这个系列开头提出的问题：训练和推理的算子是不是分开的。
 

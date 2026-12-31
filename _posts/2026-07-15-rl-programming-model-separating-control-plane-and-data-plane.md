@@ -9,7 +9,7 @@ date: 2026-07-15
 updated: 2026-12-30
 ---
 
-> **更新 @2026-12-30**：源码引用以 verl v0.10.0 为准，对照的框架是 slime v0.4.0、Miles v0.2.1、AReaL v2.1.2、SkyRL v0.5.0、prime-rl v0.13.0、OpenRLHF v0.12.0、NeMo RL v0.8.0、TRL v1.21.0，都发布于本文日期之后。verl 从这一版起只有一个 trainer（`verl/trainer/ppo/v1/`），`trainer.use_v1` 不再起作用。
+> **更新 @2026-12-30**：源码引用以 verl v0.10.0 为准，对照的框架是 slime v0.4.0、Miles v0.2.1、AReaL v2.1.2、SkyRL v0.5.0、prime-rl v0.13.0、OpenRLHF v0.12.0、NeMo RL v0.8.0、TRL v1.21.0。verl 从这一版起只有一个 trainer（`verl/trainer/ppo/v1/`），`trainer.use_v1` 不再起作用。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《一步 RL 的结构》](/rl-step-anatomy-from-one-prompt-to-two-syncs.html)讲的作业流与实现无关：一步是生成、打分、训练三个作业加两次同步，换哪个框架都一样。写成程序时，还有两件事要定：
 

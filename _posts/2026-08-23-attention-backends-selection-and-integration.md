@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-30
 ---
 
-> **更新 @2026-12-30**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
+> **更新 @2026-12-30**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《attention 后端与 KV cache（上）——KV 怎样排、写、读》](/attention-backends-layout-write-and-read.html)讲了一个 attention 后端由四样东西组成：一块按约定排好的 KV cache、写进去的函数、读出来的 kernel、每步的元数据。它们两两之间有约定，要换就整个后端一起换。上篇还写了一个 Triton decode kernel，能直接在分页的 KV cache 里读一个请求的历史。
 

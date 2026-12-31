@@ -9,7 +9,7 @@ date: 2026-09-16
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Kubernetes v1.38.0、KServe v0.21.0、GPU Operator v26.7.3、Kueue v0.21.2 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 Kubernetes v1.38.0、KServe v0.21.0、GPU Operator v26.7.3、Kueue v0.21.2。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲了对象和它们的字段，[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)讲了一个 Pod 从提交到运行要经过的五个组件。本文用这些概念把 AI 平台上最常做的五件事配出来：每个场景先给能直接用的配置，再给验证它生效的命令，然后列出这个场景最常见的出错方式，以及去哪里看原因；最后换成平台上常装的扩展组件再做一遍。
 

@@ -9,7 +9,7 @@ updated: 2026-12-31
 date: 2026-05-13
 ---
 
-> **更新 @2026-12-31**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.35.0、PyTorch v2.14.0、CUTLASS v4.7.1 发布于本文日期之后。
+> **更新 @2026-12-31**：本文引用的是 vLLM v0.35.0、PyTorch v2.14.0、CUTLASS v4.7.1。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 把权重从 BF16 换成 INT4，要读的字节少了四分之三。[《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html#六prefill-与-decode同一个公式两种瓶颈)说过，decode 的瓶颈就是读显存，所以它应该快不少。实际也是这样，但换到 prefill，同一个 kernel 就不快了。
 

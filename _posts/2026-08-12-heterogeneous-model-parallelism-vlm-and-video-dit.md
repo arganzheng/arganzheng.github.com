@@ -9,7 +9,7 @@ catalog: true
 updated: 2026-12-31
 ---
 
-> **更新 @2026-12-31**：本文引用 Megatron-Bridge v0.8.0（Megatron Core 0.21.0）、torchtitan v0.5.0、diffusers v0.44.0 与 PyTorch v2.16.0，都发布于本文日期之后。Megatron-Bridge 的独立仓库在 2026-12-21 转为只读，v0.8.0 是最后一个版本，后续开发并入 [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)。带着它的 Megatron-LM 正式版还没有发布，FLUX 与 Wan 的代码也还没搬过去，所以本文仍用 v0.8.0。
+> **更新 @2026-12-31**：本文引用 Megatron-Bridge v0.8.0（Megatron Core 0.21.0）、torchtitan v0.5.0、diffusers v0.44.0 与 PyTorch v2.16.0。Megatron-Bridge 的独立仓库在 2026-12-21 转为只读，v0.8.0 是最后一个版本，后续开发并入 [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)。带着它的 Megatron-LM 正式版还没有发布，FLUX 与 Wan 的代码也还没搬过去，所以本文仍用 v0.8.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 LLM 训练的并行方式都建在一个整齐的模型上：Qwen3-8B 是 36 个一模一样的 Transformer 层，每个 micro-batch 是一条 4096 个 token 的序列，前向加反向约 201 TFLOPs，换哪条序列都一样。[流水线并行](# "tip: Pipeline Parallelism，PP：把模型按层切成几段放到不同的卡上，micro-batch 依次流过各段。")按层数均分，[上下文并行](# "tip: Context Parallelism，CP：把一条序列按 token 切到几张卡上，attention 时在卡间交换 K / V。")只在序列长到放不下时才开。[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)里的每一条结论都默认了这种整齐。
 
