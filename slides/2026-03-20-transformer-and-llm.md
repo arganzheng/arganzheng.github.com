@@ -389,10 +389,10 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 
 **训练多出留到反向的激活值、梯度和优化器状态；推理只多出 KV cache**
 
-![显存里留着什么：训练的一步与推理的一个请求，按整个进程、一个请求、一步之内分三行](/img/in-post/transformer-02-memory-objects-train-vs-infer.svg){: style="max-height: 500px"}
+![显存里留着什么：训练的一步与推理的一个请求，按整个进程、一个请求、一步之内分三行，方块高度按 GB 画（Llama-3-8B、上下文 8K）](/img/in-post/transformer-02-memory-objects-train-vs-infer.svg){: style="max-height: 540px"}
 
 <aside class="notes" markdown="1">
-原文 /transformer-token-journey-inference.html 第四章 4.1。按活多久分三行：整个进程里，训练有参数和优化器状态，推理只有只读的参数；一个请求的生成过程里，只有推理的 KV cache，它是唯一跨步留下来的中间量；一步之内，训练的激活值要留到反向，推理的中间结果下一站算完就丢。
+原文 /transformer-token-journey-inference.html 第四章 4.1。按活多久分三行，方块高度按 GB 画，数字是 Llama-3-8B、上下文 8K：整个进程里，训练有参数 16 GB 和优化器状态 96 GB，推理只有只读的参数 16 GB；一个请求的生成过程里，只有推理的 KV cache，一个 8K 的请求约 1.1 GB，它是唯一跨步留下来的中间量；一步之内，两边都有激活值，训练要留到反向，44 GB，推理下一层用完就释放，约 0.8 GB。
 </aside>
 
 <!-- v -->
