@@ -1,0 +1,86 @@
+# 改前 / 改后 for /versions/triton-compiler-layouts-and-linear-layout/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总览：主线图"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "主线图重画：一章一框，按「谁持有哪个元素 → 谁来定 → 要多少代价」分成两组加一章，每框 2 到 3 条要点，框与框之间写清为什么接着读下一章。"
+    why: "原来先讲 Linear Layout 再讲两个 pass，读者还没见过任何一次转换，就要先学判定转换代价的数学。现在先有 23 个 `convert_layout`，再问它们各要多少代价。"
+  - title: "总览：同一个元素走完四个 layout"
+    new: c02-new.webp
+    what: "新增一张表：A 的第 11 行和 `A[11, 13]` 在默认 layout、Coalesce、shared memory、`#dot_op` 里各在哪。"
+    why: "原文每节换一个例子，几种 layout 之间的关系看不出来。"
+  - title: "第二章第 1 节：layout 是什么"
+    old: c03-old.webp
+    new: c03-new.webp
+    what: "拆成三小节：先画第 11 行的两种分法，再给出「layout 是函数」的定义并代入一次，最后讲它决定哪四件事。"
+    why: "原文第一句就是定义，没有例子。先看见「同一行可以分给 32 个线程，也可以分给 4 个」，定义才有着落。"
+  - title: "第三章第 6 节：#dot_op"
+    old: c06-old.webp
+    new: c06-new.webp
+    what: "分两步讲：先定哪些 warp 要这一行（配图：第 11 行在 warp 0 和 warp 1 各有一份），再定 warp 里哪个 lane，并把 T14:7 算一遍。"
+    why: "原文是一句很长的话，`kWidth` 和「由累加器推出」都没有例子。"
+  - title: "第四章第 2 节：expand_dims（改正事实）"
+    old: c08-old.webp
+    new: c08-new.webp
+    what: "改正推导方向：结果的 layout 由输入的 `#blocked` 插一维得到，不是先取默认 layout 再倒推；IR 换成 v3.8.0 编译输出里的三个 op；补图，说明这两次转换都不搬数据。"
+    why: "原文写「结果取默认 layout」，与 `TritonExpandDimsPattern` 的源码相反；IR 里的别名也对不上它的定义。"
+  - title: "第六章第 1 节：#swizzled_shared（改正事实）"
+    old: c12-old.webp
+    new: c12-new.webp
+    what: "先讲什么是 bank conflict，再讲 XOR；三个参数各给算式；补 bank 占用图，把 `A[11, 13]` 的偏移算一遍。改正两处：A 的一行是 64 字节，两行转完一圈 bank；layout 的方向是偏移 → 下标。"
+    why: "原文写「128 字节一行时两行占一个 bank 周期」，与 A 的一行 64 字节不符；又把 layout 的方向写成「下标 → 字节偏移」，与源码相反。"
+  - title: "第七章第 6 节：转换的四种结局（改正事实）"
+    old: c16-old.webp
+    new: c16-new.webp
+    what: "原来「只改 `sizePerThread` 是零成本」的反例是错的：4096 个元素里 3072 个要换 lane。它改作 warp 内 shuffle 的例子，零搬运换成另外两个核对过的例子；四种结局列成一张表。"
+    why: "每线程从 8 列变成 4 列之后，一行的列 4 到 7 归了下一个 lane，必须 shuffle。"
+  - title: "第七章第 6 节：核心问题第二问"
+    old: c17-old.webp
+    new: c17-new.webp
+    what: "先看一个元素，再用图把两张基向量表按位对齐，四条红线就是换 warp 的原因；补一段 26 行的 Python，数出 4096 个元素里 3072 个要换 warp。"
+    why: "原文是一段很长的文字，要读者来回翻两张表。"
+removed:
+  - item: "三个事实错误的原句（零成本反例、layout 方向、128 字节一行）"
+    status: 删了
+    to: "改正后的说法在第七章 6.2、第六章 1.4 和 1.3"
+    why: "与 v3.8.0 源码不符"
+  - item: "Triton 与 nvcc、其他 MLIR 编译器的对比"
+    status: 合并
+    to: "导语第二段"
+    why: "保留对比，去掉铺垫"
+  - item: "模块属性一节"
+    status: 挪走
+    to: "第二章末尾的提示块"
+    why: "是查 IR 时用的旁支；正文只需要「4 个 warp、每 warp 32 个线程」"
+  - item: "`triton-tensor-layout` 的命令与两种输出"
+    status: 挪走
+    to: "第三章第 1 节的提示块"
+    why: "主线换成 A 的 layout，工具的用法和小例子原样保留"
+  - item: "「4 个 warp 与 8 个 warp 下同一个 `#blocked` 覆盖的元素数不同」"
+    status: 删了
+    to: "改成「`warpsPerCTA` 的乘积必须等于 `num-warps`」"
+    why: "同一个 `#blocked` 的 warp 数是写死的，这句话不成立"
+  - item: "「非单射」对回绕与复制的统一说法"
+    status: 挪走
+    to: "第七章 4.1，`ensureLayoutNotLargerThan` 之后"
+    why: "要先有映射的概念"
+  - item: "Linear Layout 取代 2.x 特例代码的历史"
+    status: 挪走
+    to: "第七章第 1 节的提示块"
+    why: "是背景，不影响主线"
+  - item: "LL 的九种运算表"
+    status: 合并
+    to: "第七章第 5 节：三种主线用到的写在正文，其余六种留在表里"
+    why: "原表不分主次"
+  - item: "与 CuTe 对照"
+    status: 挪走
+    to: "第七章第 5 节末的提示块"
+    why: "五条差别全部保留，改成列表"
+  - item: "自测第 3 题原题"
+    status: 删了
+    to: "换成 load 与 store 结果不同的题；「load 取最大、store 收紧」的原因写进第五章 1.4"
+    why: "原题按自己的数字算，两者相同"
+  - item: "旧稿的 `%59` 到 `%69` 那段 IR"
+    status: 删了
+    to: "换成 `[128, 128, 32]` 编译输出里的同一段"
+    why: "全文统一用同一次编译的输出"
