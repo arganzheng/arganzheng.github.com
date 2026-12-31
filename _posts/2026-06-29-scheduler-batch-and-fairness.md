@@ -783,6 +783,24 @@ Table: batch_queue 里的步怎样进出（最多 2 步在途）
 
 从第 2 圈起，GPU 还在跑第 N 步，Scheduler 已经排好了第 N+1 步。[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)那张同步与异步的对照图，下半部分靠的就是这个队列。
 
+#### 5.4 结果回来以后，更新什么
+
+`schedule()` 排完一步，就把「算过多少个」往前加了，不等 GPU 算完。那为什么还要把 `ModelRunnerOutput` 交回 Scheduler？因为有几件事，只有看到选出的 token 才知道：
+
+| `update_from_output()` 做什么 | 下一步为什么要用到它 |
+|---|---|
+| 把新 token 追加到 `output_token_ids` | 它就是下一步要算的那个；block 写满时，也要用它算 hash，登记到 prefix cache |
+| `check_stop()` 判断该不该停 | 停了的请求不再排 |
+| 归还已结束请求的 block | 等着的请求才有地方放 KV |
+| 投机解码：按猜错的个数，减小 `num_computed_tokens` | 猜错的 token 不算数，从对的地方接着算 |
+| 结构化输出：`accept_tokens()` 让语法往前走 | 下一步的 bitmask 从新的位置算起 |
+
+Table: update_from_output() 更新什么，下一步拿来做什么
+
+长 prompt 切成多个 chunk 时，中间的 chunk 不选 token，所以不需要等结果：Scheduler 自己加过数，就能接着排下一个 chunk。
+
+async scheduling 下，结果晚一步才到，要多做一次更正。例如第 N 步选出了 EOS，可第 N+1 步已经排好发出去了。Scheduler 收到第 N 步的结果，把请求标为结束；等第 N+1 步的结果回来，发现这个请求已经结束，就把多算的那个 token 丢掉。
+
 不管哪种方式，Scheduler 都只碰整数。`execute_model()` 之后的事——`SchedulerOutput` 怎样在 Worker 里变成张量、`sample_tokens()` 在 Worker 那一侧等的是哪一个同步点——在[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 
 ## 六、Admission Control 与 Preemption：KV Cache 不够怎么办？

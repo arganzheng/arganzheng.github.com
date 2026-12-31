@@ -40,7 +40,7 @@ flowchart TB
         direction TB
         C2["<b>对话被拼成什么样（第二章）</b><br/>• 5 条消息加 1 个工具<br/>• 7 段文本，232 个 token"]
         C3["<b>从请求到 token 的几步（第三章）</b><br/>• 校验、解析消息、套模板、分词<br/>• 展开图片、写约束、组装"]
-        C4["<b>模板从哪来，图片放在哪（第四章）</b><br/>• 按顺序找到一份模板<br/>• 1 个图片占位换成 1369 个"]
+        C4["<b>模板从哪来，图片放在哪（第四章）</b><br/>• 按顺序找到一份模板<br/>• 1 个图片占位换成 1369 个<br/>• 图片在 CPU 上变成像素，在 GPU 上变成向量"]
         C2 -- "这个结果是怎样得到的" --> C3
         C3 -- "放大「套模板」这一步" --> C4
     end
@@ -61,7 +61,7 @@ flowchart TB
 
 - [第二章](#二对话被拼成什么样)把请求和拼出来的 232 个 token 逐段对上；
 - [第三章](#三从请求到-token-要走几步)走一遍中间的步骤，每一步改了什么；
-- [第四章](#四模板从哪来图片放在哪)讲用哪一份模板，图片怎样在文本里占位；
+- [第四章](#四模板从哪来图片放在哪)讲用哪一份模板，图片怎样在文本里占位，图片本身又在哪里处理；
 - [第五章](#五拼出来的-token-能不能复用-kv)看多轮对话怎样接着用上一轮的 KV；
 - [第六章](#六模板和模型不配时会怎样)列出常见故障和检查办法。
 
@@ -71,7 +71,7 @@ flowchart TB
 |---|---|---|
 | 二 | 对话被拼成什么样 | 请求、文本、token 三者的对应<br/>特殊 token 与 chat template |
 | 三 | 从请求到 token 要走几步 | 渲染流水线的七步<br/>工具调用参数的变化<br/>请求里哪些字段会影响结果 |
-| 四 | 模板从哪来，图片放在哪 | 找模板的顺序<br/>content format 与图片占位 |
+| 四 | 模板从哪来，图片放在哪 | 找模板的顺序<br/>content format 与图片占位<br/>图片：CPU 上变成像素，GPU 上变成向量 |
 | 五 | 拼出来的 token 能不能复用 KV | prefix cache：三次请求各命中多少<br/>工具换顺序、去掉思考内容的影响 |
 | 六 | 模板和模型不配时会怎样 | 故障对照表<br/>用 `/tokenize` 检查 |
 | 七 | 本文小结 |  |
@@ -184,7 +184,7 @@ flowchart TB
     parse["<b>② 解析消息：parse_chat_messages()</b><br/>• messages → ConversationMessage<br/>• 图片收进 mm_data，留下占位标记<br/>• 历史 tool_calls 的 arguments：字符串 → dict"]
     tmpl["<b>③ 套模板：safe_apply_chat_template()</b><br/>• resolve_chat_template() 选模板<br/>• Jinja 渲染出 prompt 文本<br/>• add_generation_prompt 补上助手轮开头"]
     tok["<b>④ 分词：tokenize_prompts_async()</b><br/>• 文本 → token id<br/>• add_special_tokens=False"]
-    mm["<b>⑤ 展开图片：_process_multimodal()</b><br/>• HF processor：一个占位 → N 个<br/>• 产出 PlaceholderRange"]
+    mm["<b>⑤ 展开图片：_process_multimodal()</b><br/>• HF processor：图片 → 像素张量<br/>• 一个占位 → N 个，产出 PlaceholderRange"]
     adj["<b>⑥ 写约束：Parser.adjust_request()</b><br/>按 tool_choice 写入结构化输出约束"]
     ip["<b>⑦ 组装：InputProcessor.process_inputs()</b><br/>• 合并 generation_config 的停止 token<br/>• 组装 mm_features"]
     req -- "5 条消息，1 个工具" --> chk --> parse -- "arguments 已是 dict" --> tmpl -- "一段文本" --> tok
@@ -203,7 +203,7 @@ flowchart TB
 2. **解析消息**：把 OpenAI 格式的消息改成模板认识的 `ConversationMessage`。其中 `arguments` 的变化在下一节用例子讲。
 3. **套模板**：用哪一份模板见[第四章](#四模板从哪来图片放在哪)。模板不认识的 `chat_template_kwargs` 会在这里被过滤掉，不报错。
 4. **分词**：模板已经写好了 BOS 这样的开头，所以 `add_special_tokens` 默认是 `false`；再加一次就会有两个 BOS。
-5. **展开图片**：图片要占多少个 token 取决于它的分辨率，这一步才知道。每段占位的起点和长度记在 `PlaceholderRange` 里。
+5. **展开图片**：图片要占多少个 token 取决于它的分辨率，这一步才知道。每段占位的起点和长度记在 `PlaceholderRange` 里。这一步只做预处理，不跑 ViT，见[第四章第 3 节](#3-图片在-cpu-上变成像素在-gpu-上变成向量)。
 6. **写约束**：`required` 或点名函数会在这里变成一条结构化输出约束，影响的是输出，见[《从 token 到响应》第六章](/tokens-to-response-output-parsing.html#2-在采样时加约束)。
 7. **组装**：停止 token 有两个来源，tokenizer 的 `eos_token` 和模型的 `generation_config.json`，这里并成一个停止集合。Qwen2.5 合起来是 151645（`<|im_end|>`）和 151643。
 
@@ -279,7 +279,32 @@ vLLM 默认分析模板的 Jinja 语法来判断：有遍历 `message['content']
 - **占位标记相同，区别只在位置**：两种 content format 写下的都是 `<|vision_start|><|image_pad|><|vision_end|>`；
 - **数量由分辨率决定**：1024×1024 的图在 Qwen2.5-VL 里切成 37×37 个格子，所以是 1369 个 token。
 
-这 1369 个位置之后怎样填上图片的内容，在[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html#2-多模态-token-与占位符如何进入-prompt)里讲。
+### 3. 图片：在 CPU 上变成像素，在 GPU 上变成向量
+
+占位只说明「这里有一张图」，1369 个 token id 全都一样，没有图片的内容。图片的内容走另一条路：
+
+![一张图从 API Server 到 Worker：CPU 上变成像素张量和占位，GPU 上由 ViT 变成 1369 个向量，填进占位的位置](/img/in-post/messages-to-tokens-chat-template-image-to-embedding.svg)
+
+**说明**：
+
+**1、API Server 进程里，Renderer 只做预处理，用的是 CPU。**
+
+Renderer 调用 Hugging Face 的 processor，产出两样东西：
+
+- **像素张量**（`pixel_values`）。图片先缩放到 1036×1036，这样边长正好是 28 的倍数；再切成边长 14 的小方块，叫 patch，每边 74 个，共 74 × 74 = 5476 个。
+- **占位的个数**。Qwen2.5-VL 把相邻的 2×2 个 patch 合成 1 个 token，所以是 5476 ÷ 4 = 1369 个。
+
+这一步没有跑神经网络。只看尺寸就能算出占位的个数，不用等模型看过图。
+
+**2、Worker 进程里，ViT 才真正看图，用的是 GPU。**
+
+ViT（Vision Transformer）是多模态模型里专门看图的那部分网络。它收下像素张量，算出 1369 个向量。文字的向量从 Embedding 表里查，图片的向量填进占位的位置，拼成一条，再交给语言模型做 Prefill。
+
+**3、所以有图片的请求，发给引擎的不只是 token id。**
+
+像素张量也装进 `EngineCoreRequest`，经 EngineCore 交给 Worker。Scheduler 不看像素，只看图片占哪几个位置。
+
+ViT 的输出怎样缓存、一步最多编码几张图、同一张图怎样不重复处理，见[《multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html#三多模态图片位置的-embedding-来自-encoder)。
 
 ## 五、拼出来的 token 能不能复用 KV
 
@@ -374,7 +399,7 @@ curl http://localhost:8000/tokenize -H 'Content-Type: application/json' -d '{
 ## 七、本文小结
 
 - **拼什么**：chat template 把消息和工具拼成模型训练时的格式。例子里 5 条消息加 1 个工具是 232 个 token，其中工具占 132 个，排在最前面。
-- **怎样拼**：校验、解析消息、套模板、分词、展开图片、写约束、组装，都在 API Server 进程里。引擎只收到 token id。
+- **怎样拼**：校验、解析消息、套模板、分词、展开图片、写约束、组装，都在 API Server 进程里。引擎收到的是 token id；有图片时，再加上像素张量，由 Worker 上的 ViT 变成向量。
 - **为什么要拼得一致**：历史对话每一轮都会重新拼，和上次逐个 token 相同才能命中 prefix cache。工具列表的内容和顺序要固定。
 - **配错了怎么查**：多数故障返回 200。用 `/tokenize` 看工具在不在、标记有没有被切碎、末尾对不对。
 

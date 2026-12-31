@@ -387,12 +387,16 @@ Table: Frontend 层的模块
 
 #### 2.2 AsyncLLM：发出去，再收回来
 
-![AsyncLLM 里的两类协程：generate() 每个请求一个，负责发出；output_handler() 所有请求共用，负责收回](/img/in-post/vllm-architecture-overview-m-asyncllm.svg)
+![AsyncLLM 里的两类协程和队列：output_handler() 收回一批，按请求放进各自的队列；每个 generate() 只等自己的队列](/img/in-post/vllm-architecture-overview-m-asyncllm.svg)
 
 **说明**：
 
 - **它自己不做重活**，只把 InputProcessor、EngineCoreClient、OutputProcessor 串起来。这三个对象和 Renderer 都由它创建。
-- **发和收是分开的**。每个请求的 `generate()` 发完就去等自己的队列；收结果只有一个 `output_handler()`，收到一批，按请求分到各个队列。
+- **发：每个请求一个协程**。`generate()` 把请求发出去，然后等自己的队列。
+- **收：所有请求共用一个协程**。EngineCore 每算完一步，把这一步所有请求的新 token 打成一批发回来。`output_handler()` 收下这一批，还原成文本，再按请求放进各自的队列。
+- **取：各等各的**。R1 的队列里有了「很好」，R1 的 `generate()` 就醒来，把它返回给客户端。R3 的队列还空着，它就继续等，不影响别人。
+
+所以同时有 100 个请求，就有 100 个 `generate()`、100 个队列，`output_handler()` 仍然只有 1 个。这个队列在源码里叫 `RequestOutputCollector`，只留一个位置：上一份还没取走，新的就和它合成一份。
 
 两类协程怎样配合，见[《从 token 到响应》](/tokens-to-response-output-parsing.html#1-两类协程的分工)。
 
@@ -402,9 +406,10 @@ Table: Frontend 层的模块
 
 **说明**：
 
-- **Renderer 管内容**：套 chat template 把对话拼成一段文本，再 tokenize；有图片时，也由它处理。
+- **Renderer 管内容**：套 chat template 把对话拼成一段文本，再 tokenize。
+- **有图片时，Renderer 只做 CPU 上的预处理**：把图片变成像素张量，并在 token id 里留好占位。真正看图的神经网络（ViT）在 Worker 的 GPU 上跑，见[《从 messages 到 token》](/messages-to-tokens-chat-template.html#3-图片在-cpu-上变成像素在-gpu-上变成向量)。
 - **InputProcessor 管请求**：校验采样参数，检查长度，打包成 `EngineCoreRequest`。
-- 过了这一步，后面就只有 token id，没有文本了。
+- 过了这一步，后面就没有文本了，只有 token id；有图片时，再加上像素张量。
 
 **两张容易混的表**。文本变成 token id，查的是 tokenizer 词表。模型拿到 token id 以后，还要查另一张表，把它换成向量，那是 Embedding 表。两张表用同一套 token id 编号，但不是一回事：
 
@@ -528,6 +533,14 @@ def step(self):
 - **它不分 Prefill 和 Decode 两个阶段**，只看每个请求还差几个 token，这就是[理念三](#4-理念三调度任务统一抽象成-token-数)的「调度任务统一抽象成 token 数」。分到几千个，就是 Prefill；分到 1 个（投机解码时是 1 + K 个，K 是猜的个数，见[《Scheduler》](/scheduler-batch-and-fairness.html#2-speculative-decoding-为什么可以自然融入)），就是 Decode；额度不够只分到一部分，就是 Chunked Prefill。
 - **每步有两条上限**：总共算多少个 token（`max_num_batched_tokens`），同时跑多少个请求（`max_num_seqs`）。
 - **先排 running，再接 waiting**。running 的请求要不到 block，就让其中一个退出来，把 block 让给别人，以后重算。这叫 Preemption。
+
+**为什么要上一步的结果？** 图中左边的 `ModelRunnerOutput` 带回了上一步选出的 token，有三件事要等它来了才能定：
+
+- **请求结束了没有**：选出的是结束符，或者长度到了 `max_tokens`，这个请求就不用再排。
+- **能腾出哪些 block**：请求一结束，它的 block 就能还回去，给 waiting 里的请求用。
+- **猜对了几个**：投机解码时，猜错的 token 不算数，「已算几个」要退回去。
+
+Async Scheduling 开着时，结果还没回来就要排下一步。Scheduler 先假定每个请求会多出 1 个 token，结果到了再更正，见[《Scheduler》](/scheduler-batch-and-fairness.html#54-结果回来以后更新什么)。
 
 一次 `schedule()` 的完整流程，见[《Scheduler》](/scheduler-batch-and-fairness.html#7-scheduler-的核心源码逻辑)的流程图。
 
@@ -688,14 +701,33 @@ Table: Worker 层的模块
 - **R2 是新来的**，领一个空行，写进全部 900 个 token id 和 15 个 block 编号。
 - **R1 已经有一行了**，只要改一个数：已算 2050 个。上一步选出的 token，Worker 自己已经记下，不用再传。block 33 还没写满，也不用新 block。
 
-这就是[理念二](#3-理念二不让-gpu-等-cpu)「不让 GPU 等 CPU」里的增量传输。
+这就是[理念二](#3-理念二不让-gpu-等-cpu)「不让 GPU 等 CPU」里的增量传输。它省掉的不只是上一步那 1 个 token，而是 R1 的全部历史：
+
+| R1 这一步要传的 | Worker 不留状态，每步传全量 | Worker 留着 slot，只传增量 |
+|---|---:|---:|
+| token id | 2051 个 | 0 个 |
+| block 编号 | 33 个 | 0 个 |
+| 已算几个、这一步算几个 | 2 个数 | 2 个数 |
+
+Table: R1 在 Decode 时，传全量和传增量各要传多少
+
+全量的那一列，每生成一个 token 就多一个，几百个请求一起跑，每步都要打包几十万个数。打包和发送用的是 CPU 的时间，省下来，GPU 就少等。
+
+> [!NOTE] 两种 slot：请求的一行，和 KV 的一格
+>
+> 源码里有两个东西都叫 slot：
+>
+> - **请求的 slot**，就是这里说的：Worker 表里的一行，每个请求占一行。
+> - **KV 的 slot**：显存里的一格，放一个 token 的 K、V。每个 token 写进哪一格，记在 `slot_mapping` 里，下一步「准备输入」就会算到它。
+>
+> 本文单说 slot 时，都指请求的那一行。
 
 **2、准备输入。**
 
 从每一行取出这一步要算的 token，拼成一条：R1 出 1 个，R2 出 900 − 128 = 772 个，共 773 个。每个 token 还要带两样东西：
 
 - **position**：它是请求里的第几个，从 0 数。
-- **KV 写到哪**：由 position 和 block 表算出来。例如 R1 这个 token 的 position 是 2050，2050 ÷ 64 = 32 余 2，所以写进它的第 33 个 block（编号也是 33）的第 2 格（从 0 数）。
+- **KV 写到哪**：由 position 和 block 表算出来。例如 R1 这个 token 的 position 是 2050，2050 ÷ 64 = 32 余 2，所以写进它的第 33 个 block（编号也是 33）的第 2 格（从 0 数）。换算成整个 KV Cache 里的第几格，是 33 × 64 + 2 = 2114，这就是图中的 `slot_mapping`。
 
 **3、forward。**
 
@@ -711,9 +743,15 @@ hidden states 还不能直接选 token。`lm_head` 是 Model 的最后一层，�
 
 #### 4.3 Model 与 Attention Backend：网络结构和 kernel 分开
 
-![Model 定义网络结构，Attention Backend 负责调用 FlashAttention、FlashInfer 或 Triton 的 kernel，并读写 KV Cache](/img/in-post/vllm-architecture-overview-m-model.svg)
+![Model 的一层怎样走：Attention 这一步交给 Attention Backend，由它读写 KV Cache、调用 kernel，结果再回到 Model](/img/in-post/vllm-architecture-overview-m-model.svg)
 
 **说明**：
+
+图中跟着 R1 这一步要算的 1 个 token（position 2050）走一层：
+
+- **左边是 Model**。只有橙色的 Attention 要用到别的 token，其他几步都只算这个 token 自己。
+- **中间是 Attention Backend**。它收下 Q、K、V，先把新的 K、V 写进 KV Cache，再读出 R1 全部 2051 个 token 的 K、V，算出结果交回 Model。
+- **右边是 KV Cache**，每一层各有一份。新的 K、V 写进 block 33 的第 2 格；读的时候按 block 表找到 block 1 到 33。
 
 **1、Model 只写网络结构：有几层，每层先做什么、后做什么。**
 
@@ -754,7 +792,7 @@ class LlamaForCausalLM(nn.Module):
 
 **2、Attention Backend 执行 Attention 的计算。**
 
-它在启动时由 Platform 按硬件和模型选好。换一种硬件，换这一块。FlashAttention 和 FlashInfer 是第三方库，图上画成虚线；Triton 的那个 kernel 是 vLLM 自己写的。
+它在启动时由 Platform 按硬件和模型选好，之后 Prefill 和 Decode 都用它。换一种硬件，换这一块。FlashAttention 和 FlashInfer 是第三方库，图上画成虚线；Triton 的那个 kernel 是 vLLM 自己写的。
 
 见[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)和[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#五减少-hbm-读写flashattention线性注意力层与算子融合)。
 
@@ -801,11 +839,11 @@ Table: 各层共用的模块
 总图按层摆放，下面这张图画的是一步里的调用方向。EngineCore 框里的编号是一步循环的三步：1 是 schedule，2 是 execute，3 是 update。其中 execute 又分三小步：2a 跑 forward，2b 算 bitmask，2c 采样。线上的编号和它对应，一个函数占一行。线有三种：
 
 - **细线**是同一个进程里的函数调用，写着函数名，「→」后面是返回值。
-- **粗线**是进程之间的消息，写着传的对象。
+- **粗线**是进程之间的消息，写着传的对象。蓝色是发出去的，绿色是交回来的。
 - **虚线**是读写显存和卡间通信。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 460, "rankSpacing": 76}}}%%
 %% 图：一步里谁调用谁：细线是函数调用，粗线是进程间消息，虚线是读写显存和卡间通信
 flowchart TB
     Client["Client / OpenAI SDK"]
@@ -848,12 +886,14 @@ flowchart TB
     BlockPool ~~~ EX
     KVCacheManager -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>get_cached_block() → 缓存里的 block<br/>get_new_blocks() → 空闲的 block</div>"| BlockPool
     EngineCore -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>2a. execute_model()<br/>2c. sample_tokens() → ModelRunnerOutput</div>"| EX
-    EX ==>|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>2a. SchedulerOutput<br/>2c. GrammarOutput<br/>（广播给每个 rank）</div>"| Worker
-    Worker ==>|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>2c. ModelRunnerOutput<br/>（只有 output rank 回）</div>"| EX
+    EX ==>|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>发给每个 Worker<br/>2a. SchedulerOutput<br/>2c. GrammarOutput</div>"| Worker
+    Worker ==>|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>output rank 交回<br/>2c. ModelRunnerOutput</div>"| EX
     Worker -->|"<div style='white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>forward() → hidden states</div>"| Attn
     Attn -->|"<div style='text-align:left;white-space:nowrap;background:rgb(238,238,238);padding:0 5px'>Attention kernel → 计算结果</div>"| FA
     Attn -.->|"读写"| Mem
     Worker -.->|"卡间通信"| NCCL
+    linkStyle 2,11 stroke:#1565c0
+    linkStyle 3,12 stroke:#2e7d32
 
     classDef cp fill:#eaf2fb,stroke:#5b8fd6,color:#1d3557
     classDef dp fill:#fdf0e6,stroke:#d9822b,color:#5a2e0e

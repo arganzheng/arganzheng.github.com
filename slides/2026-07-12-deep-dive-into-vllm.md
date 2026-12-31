@@ -431,11 +431,11 @@ flowchart LR
 | 2 | 解析消息 | 工具参数：JSON 字符串 → dict |
 | 3 | 套模板 | 消息 + 工具 → 一段文本 |
 | 4 | 分词 | 文本 → 232 个 token id |
-| 5 | 展开图片 | 1024×1024 的图：1 个占位 → 1369 个 |
+| 5 | 展开图片 | 1024×1024 的图：像素张量 + 1369 个占位 |
 | 6 | 写约束 | 按 `tool_choice` 写结构化输出约束 |
 | 7 | 组装 | 合并停止 token |
 
-**引擎只收到最后那串 token id**
+**引擎收到 token id；有图片时再加像素张量，ViT 在 Worker 的 GPU 上跑**
 
 <aside class="notes" markdown="1">
 原文：[/messages-to-tokens-chat-template.html#三从请求到-token-要走几步](/messages-to-tokens-chat-template.html#三从请求到-token-要走几步)。原文是流程图，每步带函数名，这里改成表。找模板的顺序：`--chat-template` → vLLM 强制替换的少数模板 → processor 模板（不带 `tools` 时）→ tokenizer 模板 → vLLM 兜底文件。两种 content format 下图片占位不同：`openai` 由模板按内容顺序写，`string` 由 vLLM 写、默认放在文字前面。
