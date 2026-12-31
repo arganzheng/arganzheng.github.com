@@ -1278,7 +1278,7 @@ GPT-2 的上下文是 1024。想用更短的上下文微调，就调用 [`crop_b
 
 ### 1. 谁做 weight decay
 
-weight decay（权重衰减）是每次更新时把参数往 0 拉一点，让权重别长得太大（[《算法工程师的工具箱（03）：PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)）。nanoGPT 不是对所有参数一视同仁，而是[按维度分两组](#opt-groups)：
+weight decay（权重衰减）是每次更新时把参数往 0 拉一点，让权重别长得太大（[《算法工程师的工具箱（03）：PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)）。nanoGPT 不是对所有参数一视同仁，而是[按维度分两组](#opt-groups)：
 
 | 组 | 有哪些参数 | 玩具模型里 | 为什么 |
 |---|---|---:|---|

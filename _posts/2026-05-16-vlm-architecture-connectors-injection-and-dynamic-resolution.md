@@ -1,14 +1,14 @@
 ---
 layout: post
 series: multimodal
-title: "多模态（02）：VLM 的结构（下）：connector、注入方式与分辨率策略"
+title: "多模态（02）：VLM 的结构（下）——connector、注入方式与分辨率策略"
 subtitle: "VLM Architecture (II): Connectors, Injection Methods and Resolution Strategies"
 tags: [AI, Multimodal, VLM, 架构]
 catalog: true
 updated: 2026-11-14
 ---
 
-VLM 由四个部件组成：分辨率策略 → 视觉编码器 → connector → 注入方式。上篇《[多模态（01）：VLM 的结构（上）：视觉编码器——CLIP、SigLIP 与自监督 ViT](/vision-encoders-clip-siglip-and-self-supervised-vit.html)》讲了视觉编码器，本篇讲其余三个。
+VLM 由四个部件组成：分辨率策略 → 视觉编码器 → connector → 注入方式。上篇《[多模态（01）：VLM 的结构（上）——视觉编码器：CLIP、SigLIP 与自监督 ViT](/vision-encoders-clip-siglip-and-self-supervised-vit.html)》讲了视觉编码器：一张图经过 ViT 变成一串特征，特征里留下什么，由训练信号和输入分辨率决定。但特征还没有交到 LLM 手里，本篇讲其余三个部件，把它们接进去。
 
 编码器把一张图变成了几百个 $$d_v$$ 维向量（CLIP-L 是 1024 维）。LLM 的输入是 $$d$$ 维向量（7B 模型是 4096 维）——两边维度不同、"语言"也不同，中间要有一个转接头。这一步有三个设计选择：**connector**——用什么把编码器的 $$d_v$$ 维特征映射到 LLM 的 $$d$$ 维输入空间，顺便要不要压缩 token 数；**注入方式**——图片 token 是像文本一样进入 LLM 的输入序列（decoder-only 注入），还是通过额外的 cross-attention 层被 LLM "看"（cross-attention 注入）；**分辨率策略**——固定尺寸、切 tile、还是让编码器接受原生分辨率。三个选择合起来回答一个问题：一张图在 LLM 里占多少 token、保留了多少信息、花了多少算力。
 
@@ -576,6 +576,8 @@ VLM 训练的显存主要由 LLM 决定（与文本 SFT 相同），图片 token
 
 ## 十、本文小结
 
+### 1. 要点回顾
+
 | 项 | 规则 | 备注 |
 |---|---|---|
 | MLP projector | 逐 patch 映射，不压缩，保留空间结构 | LLaVA-1.5 凭它超过 BLIP-2；参数可忽略 |
@@ -590,6 +592,19 @@ VLM 训练的显存主要由 LLM 决定（与文本 SFT 相同），图片 token
 | 任务敏感性 | 自然图不敏感<br/>文档 / 图表 / 文字极敏感<br/>空间受益原生 | 设计看目标负载 |
 
 Table: VLM 结构的规则小结
+
+### 2. 两篇合起来：一张图怎样走进 LLM
+
+两篇共同的问题是：**一张图怎样变成 LLM 能用的输入，要占多少 token，能留下多少信息？** 跟着一张 3000 × 2100 的 A4 文档照片走一遍：
+
+1. **先定用多大的图。** 缩到 $$336^2$$，小字就糊了，后面换什么编码器、什么 LLM 都读不出来（上篇[第八章](/vision-encoders-clip-siglip-and-self-supervised-vit.html#八分辨率与-token)）。切 tile 或用原生分辨率，才能保住小字（[第四章](#四固定分辨率与-tile)、[第五章](#五原生动态分辨率)）。
+2. **编码器把每个 patch 变成一个向量。** 各家的编码器几乎都是 ViT，差别在用什么信号训练（上篇[第二章](/vision-encoders-clip-siglip-and-self-supervised-vit.html#二vit-回顾编码器输出的是什么)）。
+3. **多数 VLM 选图文对比训练的 CLIP 或 SigLIP。** 它们的特征已经和文本对齐（上篇[第三章](/vision-encoders-clip-siglip-and-self-supervised-vit.html#三对比学习clip-在优化什么)）。代价是计数、位置、小字保留得少（上篇[第五章](/vision-encoders-clip-siglip-and-self-supervised-vit.html#五编码器看不到什么)），自监督和生成式目标可以补回一部分（上篇[第六章](/vision-encoders-clip-siglip-and-self-supervised-vit.html#六自监督编码器)、[第七章](/vision-encoders-clip-siglip-and-self-supervised-vit.html#七生成式目标caption-与自回归)）。
+4. **connector 把特征换算到 LLM 的维度。** 一个 MLP 就够；再加 2×2 merge，token 减到四分之一，空间结构还在（[第二章](#二connector从编码器空间到-llm-空间)）。
+5. **图片 token 拼进文本序列。** LLM 不用改，代价是占上下文和 KV；cross-attention 注入不占序列，但要改模型（[第三章](#三注入方式)）。
+6. **最后看花了多少 token。** 这张文档照片，固定分辨率是 576 个，AnyRes 是 2242 个，Qwen2-VL 的推荐配置是 1218 个。文档任务值得多花；换成自然图片，多花的 token 提升很小（[第七章](#七信息-vs-token-的交换)）。
+
+所以设计或挑选一个 VLM，先看任务要读多细，由此定分辨率和 token 预算，再选编码器和 connector。顺序不能反：前一步丢掉的信息，后一步补不回来。
 
 ## 十一、自测
 

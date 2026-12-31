@@ -1,14 +1,14 @@
 ---
 layout: post
 series: algorithm-tooling
-title: "算法工程师的工具箱（04）：PyTorch 使用层（下）——混合精度、显存的账与多卡启用"
-subtitle: "PyTorch in Use, Part 2: Mixed Precision, the Memory Ledger and Turning On Multi-GPU"
+title: "算法工程师的工具箱（04）：训练的显存账——混合精度、OOM 归因与多卡启用"
+subtitle: "The Training Memory Ledger: Mixed Precision, OOM Attribution and Turning On Multi-GPU"
 tags: [AI, LLM, PyTorch, Python]
 catalog: true
 updated: 2026-09-14
 ---
 
-[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)的二十行训练循环写出来之后，第一个撞上的问题几乎总是 `CUDA out of memory`。这一篇把"跑得动跑不动"从试出来变成算出来：训练时每个参数在显存里有几份东西、各多少字节；激活为什么与参数量无关却可能是大头；混合精度省的是哪一块；LoRA 为什么能把 128 GB 变成 17 GB；一张卡放不下时 DDP 与 FSDP 各做了什么。这是 L5 里"全量还是 LoRA、几张卡"这个决策的第一道约束，先于任何效果上的考虑。
+[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)的二十行训练循环写出来之后，第一个撞上的问题几乎总是 `CUDA out of memory`。这一篇把"跑得动跑不动"从试出来变成算出来：训练时每个参数在显存里有几份东西、各多少字节；激活为什么与参数量无关却可能是大头；混合精度省的是哪一块；LoRA 为什么能把 128 GB 变成 17 GB；一张卡放不下时 DDP 与 FSDP 各做了什么。这是 L5 里"全量还是 LoRA、几张卡"这个决策的第一道约束，先于任何效果上的考虑。
 
 全篇的核心问题是：
 
@@ -136,7 +136,7 @@ Table: fp32、bf16、fp16 的范围与精度
 
 **loss scaling**（`GradScaler`）是给 fp16 打的补丁：把 loss 乘一个大数（如 $$2^{16}$$）再反向，让小梯度不下溢，更新前再除回去；遇到 inf 就跳过这一步并把倍数减半。bf16 与 fp32 同指数位，不需要这一套。当前 LLM 训练基本用 bf16，`GradScaler` 只在没有原生 bf16 的老硬件（V100 及更早——bf16 Tensor Core 从 Ampere / A100 开始）上遇到。
 
-> **注意**：混合精度的全部收益来自硬件对 bf16 矩阵乘的专门支持。普通笔记本 / 桌面 CPU 没有这条路径，`autocast` 在 CPU 上反而慢 30 倍（[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)末尾的陷阱）；带 AVX-512 BF16 / AMX 的服务器 Xeon（Cooper Lake、Sapphire Rapids 起）是例外，PyTorch 的 CPU autocast 就是为它们准备的。
+> **注意**：混合精度的全部收益来自硬件对 bf16 矩阵乘的专门支持。普通笔记本 / 桌面 CPU 没有这条路径，`autocast` 在 CPU 上反而慢 30 倍（[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)末尾的陷阱）；带 AVX-512 BF16 / AMX 的服务器 Xeon（Cooper Lake、Sapphire Rapids 起）是例外，PyTorch 的 CPU autocast 就是为它们准备的。
 
 ## 三、显存的账
 

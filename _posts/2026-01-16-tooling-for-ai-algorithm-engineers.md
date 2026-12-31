@@ -17,7 +17,7 @@ catalog: true
 
 算法工程师的日常是把一个想法变成一次实验：读到一篇论文说"把 DPO 的 sigmoid 换成 hinge 会更稳"，当天下午就要在一个 1B 模型、一万条偏好对上跑出对比曲线。这条路上要经过的东西很固定——NumPy / Pandas 处理数据与结果、PyTorch 定义与训练模型、Hugging Face 提供模型与训练器、GPU 决定跑得动跑不动、实验跟踪工具记录发生了什么。每一样都能学成一门专业，但算法工程师对每一样的需求只到某个深度为止，越过那条线就进入了 Infra 地图的范围。本系列逐个工具说明那条线在哪里：会到什么程度就够、哪些内部不需要懂、以及为什么。和 L0 一样，每一篇尽量给出一个能算出来的数字——因为"跑得动跑不动"最终是显存与算力的算术，而不是对工具的熟悉程度。
 
-**例子**："全量微调一个 8B 模型要多少显存"在[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)里是一道算术题：训练时每个参数在显存里有五份东西（bf16 权重 2 字节、bf16 梯度 2 字节、fp32 主权重 4 字节、AdamW 的两个矩各 4 字节），共 16 字节；Llama-3-8B 的 8.03B 参数 × 16 = 128.5 GB，一张 80 GB 的卡放不下；换成 LoRA（《[算法工程师的数学（03）：正交与旋转、特征值与 SVD——从 RoPE 到 LoRA](/orthogonal-rotation-svd-and-low-rank.html)》算过是 41.9M 可训练参数）就是 16.06 GB 的冻结权重加 0.67 GB 的训练状态，一张卡绰绰有余。会算这笔账，"全量还是 LoRA、几张卡"就从试出来变成算出来。
+**例子**："全量微调一个 8B 模型要多少显存"在[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)里是一道算术题：训练时每个参数在显存里有五份东西（bf16 权重 2 字节、bf16 梯度 2 字节、fp32 主权重 4 字节、AdamW 的两个矩各 4 字节），共 16 字节；Llama-3-8B 的 8.03B 参数 × 16 = 128.5 GB，一张 80 GB 的卡放不下；换成 LoRA（《[算法工程师的数学（03）：正交与旋转、特征值与 SVD——从 RoPE 到 LoRA](/orthogonal-rotation-svd-and-low-rank.html)》算过是 41.9M 可训练参数）就是 16.06 GB 的冻结权重加 0.67 GB 的训练状态，一张卡绰绰有余。会算这笔账，"全量还是 LoRA、几张卡"就从试出来变成算出来。
 
 系列覆盖的范围可以概括为六层工具：
 
@@ -25,8 +25,8 @@ catalog: true
 |---|---|---|
 | 语言（用法） | Python 使用层：训练代码里的六个语法 · 生成器流式过语料 · dataclass 配置 · 多进程 | [《Python 使用层》](/python-in-use-for-algorithm-engineers.html) |
 | 数值与数据 | NumPy 的形状与广播 · Pandas 的错误分析 · Matplotlib 看曲线 | [《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html) |
-| 框架（用法） | PyTorch 五个对象 · 二十行训练循环 · Autograd 三件事 | [《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html) |
-| 框架（资源） | 混合精度 · 显存的账（16 字节 / 参数）· 激活与 checkpointing · DDP / FSDP | [《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) |
+| 框架（用法） | PyTorch 五个对象 · 二十行训练循环 · Autograd 三件事 | [《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html) |
+| 框架（资源） | 混合精度 · 显存的账（16 字节 / 参数）· 激活与 checkpointing · DDP / FSDP | [《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) |
 | 模型生态 | Hugging Face 六个库 · 六行 LoRA SFT · Hub 三个文件 · 读源码 | [《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html) |
 | 硬件与管理 | 两个上限 · 四块显存 · profiler · 实验记录的最小一行 | [《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html) |
 
@@ -72,8 +72,8 @@ Table: Python、PyTorch、CUDA 在算法地图与 Infra 地图上的分工
 
 1. [《Python 使用层》](/python-in-use-for-algorithm-engineers.html)：把训练代码里反复出现的 Python 语法讲到能读能用；
 2. [《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)：用 NumPy 写一个 attention；
-3. [《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)：写一个能跑的训练循环；
-4. [《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)：算它的显存；
+3. [《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)：写一个能跑的训练循环；
+4. [《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)：算它的显存；
 5. [《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)：用 Hugging Face 组装一次真实模型的微调；
 6. [《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)：看它跑得快不快、记录它以便复现。
 
@@ -83,11 +83,11 @@ Table: Python、PyTorch、CUDA 在算法地图与 Infra 地图上的分工
 
 ### 会用 `Trainer` 但不知道它在做什么的人
 
-你能跑通 `trl` 的 SFT，但 loss 不对、OOM、跑得慢的时候不知道往哪看。[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)的二十行训练循环是所有高层封装背后的东西，[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)的显存账与[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)的 profiler 是排查这三类问题的工具。
+你能跑通 `trl` 的 SFT，但 loss 不对、OOM、跑得慢的时候不知道往哪看。[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)的二十行训练循环是所有高层封装背后的东西，[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)的显存账与[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)的 profiler 是排查这三类问题的工具。
 
 ### Infra 工程师，想知道算法同事怎么用你维护的东西
 
-你维护训练框架与集群，想知道用户视角的 PyTorch 与 Hugging Face 长什么样、他们最常撞的墙是什么。[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)与[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)直接回答。
+你维护训练框架与集群，想知道用户视角的 PyTorch 与 Hugging Face 长什么样、他们最常撞的墙是什么。[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)与[《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)直接回答。
 
 
 ## 系列的整体主线
@@ -98,8 +98,8 @@ Table: Python、PyTorch、CUDA 在算法地图与 Infra 地图上的分工
 |---|---|---|
 | 读懂手里的代码、过一遍语料 | 六个语法 · 生成器流水线 · dataclass 配置 | [《Python 使用层》](/python-in-use-for-algorithm-engineers.html) |
 | 写出模型的数学 | 形状与广播 · 手写一个 attention | [《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html) |
-| 把模型训起来 | 五个对象 · 二十行训练循环 · 训一个小 Transformer | [《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html) |
-| 算它要多少资源 | 混合精度 · 16 字节 / 参数 · 激活 · DDP / FSDP | [《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) |
+| 把模型训起来 | 五个对象 · 二十行训练循环 · 训一个小 Transformer | [《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html) |
+| 算它要多少资源 | 混合精度 · 16 字节 / 参数 · 激活 · DDP / FSDP | [《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) |
 | 换成真实的模型与数据 | 六个库 · 六行 LoRA SFT · Hub 上的三个文件 | [《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html) |
 | 判断快慢、留下记录 | 算力与带宽两个上限 · 四块显存 · profiler · 可复现 | [《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html) |
 | 看结果、下结论 | Pandas 错误分析 · Matplotlib 多 seed 曲线 | [《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html) |
@@ -160,7 +160,7 @@ Table: 贯穿六篇的三条线索
 
 > **看到一个 attention 的公式，能不能写出对应的 `einsum`？拿到评测结果，能不能按类别算出错误率？[^q2]**
 
-### 3. PyTorch 使用层（上）：五个对象与二十行训练循环
+### 3. PyTorch 使用层——五个对象与二十行训练循环
 
 第三篇把形状直觉搬到 PyTorch 上，写出一个完整的训练循环。
 
@@ -178,7 +178,7 @@ Table: 贯穿六篇的三条线索
 
 > **不用 `Trainer`，能不能从零写一个训练循环、在小数据集上训一个小 Transformer、并解释每一行为什么在那里？**
 
-### 4. PyTorch 使用层（下）：混合精度、显存的账与多卡启用
+### 4. 训练的显存账——混合精度、OOM 归因与多卡启用
 
 第四篇讲这个训练循环要多少资源：这是"全量还是 LoRA、几张卡"的第一道约束。
 
@@ -202,9 +202,9 @@ Table: 贯穿六篇的三条线索
 这一篇会覆盖：
 
 - 六个库各管什么，按一次微调里用到的顺序：`tokenizers`（把文本切成 token id；BPE 训练与编码）→ `datasets`（装数据；Arrow、`map`、`streaming`）→ `transformers`（模型定义与加载、`generate`、`Trainer`）→ `peft`（Parameter-Efficient Fine-Tuning，参数高效微调；LoRA 挂到模型上）→ `trl`（Transformer Reinforcement Learning；SFT / DPO / GRPO / Reward 的 Trainer）→ `accelerate`（多卡启动）。六者的关系：`transformers` 是中心，`tokenizers` 与 `datasets` 给它喂输入，`peft` 改它的层，`trl` 用它的 `Trainer` 训，`accelerate` 把这一切放到多卡上；
-- 这六个库与 PyTorch 的分工：PyTorch 是底座——`transformers` 的模型就是一个 `nn.Module`，`Trainer` 里跑的就是[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)那二十行。算法工程师日常两者都用：改模型结构、写自定义 loss 时在 PyTorch 层；换数据、调配方、跑一次标准 SFT / DPO 时在这六个库的层。[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)开头有一张对照表；
+- 这六个库与 PyTorch 的分工：PyTorch 是底座——`transformers` 的模型就是一个 `nn.Module`，`Trainer` 里跑的就是[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)那二十行。算法工程师日常两者都用：改模型结构、写自定义 loss 时在 PyTorch 层；换数据、调配方、跑一次标准 SFT / DPO 时在这六个库的层。[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)开头有一张对照表；
 - Hub 上的三个文件：`config.json`（从它算参数量）、`tokenizer.json`（词表、特殊 token、chat template）、`*.safetensors`；
-- 六行组装一次 LoRA SFT，以及它背后发生的每件事——chat template、loss mask、packing、LoRA 挂载——在[《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)的二十行里的对应位置；
+- 六行组装一次 LoRA SFT，以及它背后发生的每件事——chat template、loss mask、packing、LoRA 挂载——在[《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)的二十行里的对应位置；
 - 为什么读源码是学后训练最快的路：`modeling_llama.py`、`dpo_trainer.py` 的 `dpo_loss`、`peft` 的 `Linear.forward`、`generate` 的 `LogitsProcessor`——各自的入口与长度；
 - 在一个 0.5B 模型上跑通一次 LoRA SFT。
 
@@ -249,7 +249,7 @@ Table: 贯穿六篇的三条线索
 
 Table: 各篇配套脚本做的事
 
-六件事做完，L1 就够了。其中[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)的账最值得做：它把"跑得动跑不动"从试出来变成算出来。
+六件事做完，L1 就够了。其中[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)的账最值得做：它把"跑得动跑不动"从试出来变成算出来。
 
 与它平行的源码阅读线：
 
@@ -284,8 +284,8 @@ Table: 各篇平行的源码阅读线
 
 1. [Python 使用层：读懂训练代码的语法、流式过一遍语料、把实验写成脚本](/python-in-use-for-algorithm-engineers.html)
 2. [数据科学三剑客：NumPy 的形状直觉、Pandas 的错误分析、Matplotlib 的曲线](/numpy-pandas-matplotlib-for-algorithm-engineers.html)
-3. [PyTorch 使用层（上）：五个对象与二十行训练循环](/pytorch-in-use-five-objects-and-a-training-loop.html)
-4. [PyTorch 使用层（下）：混合精度、显存的账与多卡启用](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)
+3. [PyTorch 使用层——五个对象与二十行训练循环](/pytorch-in-use-five-objects-and-a-training-loop.html)
+4. [训练的显存账——混合精度、OOM 归因与多卡启用](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)
 5. [Hugging Face 生态：六个库与一次 LoRA SFT 的组装](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)
 6. [GPU 直觉与实验管理：两个上限、四块显存、能复现](/gpu-intuition-and-experiment-management.html)
 7. [系列总结与通关自测](/algorithm-tooling-series-recap-and-self-test.html)
@@ -299,8 +299,8 @@ Table: 各篇平行的源码阅读线
 |---|---|
 | 别人代码里的 `__getitem__` / `yield` / `@no_grad` / `**kwargs` 在干什么？ | [《Python 使用层》](/python-in-use-for-algorithm-engineers.html) |
 | 这个公式对应什么 `einsum`？形状对不对？ | [《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html) |
-| 不用 `Trainer` 怎么写训练循环？每一行为什么在那里？ | [《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html) |
-| 这个模型全量微调要多少显存？LoRA 呢？OOM 落在哪一块？ | [《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) |
+| 不用 `Trainer` 怎么写训练循环？每一行为什么在那里？ | [《PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html) |
+| 这个模型全量微调要多少显存？LoRA 呢？OOM 落在哪一块？ | [《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) |
 | 怎么用 `peft` + `trl` 一小时跑起 SFT？卡住了去读哪个文件？ | [《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html) |
 | 这一步 300 ms 花在哪？decode 为什么快不起来？ | [《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html) |
 | 三个月后怎么复现今天这次实验？ | [《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html) |

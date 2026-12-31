@@ -6,10 +6,10 @@ subtitle: "Workload Anatomy: Data, Frozen Encoding and Backbone in One Training 
 date: 2026-08-24
 tags: [Multimodal, VLM, Diffusion, DiT, Video Generation, Training, torchtitan, Megatron, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
-> **更新 @2026-12-29**：torchtitan 从 v0.3.0 更新到 v0.5.0，Megatron-Bridge 从 v0.7.1 更新到 v0.8.0。torchtitan 训练 FLUX 的三段分到了两处代码里（第二章），三本账的公式与数字不变。
+> **更新 @2026-12-30**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0 与 diffusers v0.44.0，都发布于本文日期之后。
 
 LLM（Large Language Model，大语言模型）训练的一个样本是一条打包好的 4096-token 序列：磁盘上 16 KiB 的整数，读进来直接进模型，前向加反向约 201 TFLOPs（Tera FLOPs，万亿次浮点运算），整个模型都在训练。本系列的另外三种样本长这样：
 
@@ -17,7 +17,7 @@ LLM（Large Language Model，大语言模型）训练的一个样本是一条打
 2. **一段 5 秒的 720p 视频**，训练文生视频模型 Wan2.1-14B：81 帧解码后 214 MiB，在 DiT 里是 75,600 个 token；
 3. **一条带三张图的图文样本**，训练 VLM（Vision-Language Model，视觉语言模型）Qwen3-VL-8B：图先过视觉编码器，再和文本一起进语言模型；而在第一阶段，视觉编码器和语言模型都冻结，只训中间几个小的投影层。
 
-四种样本的单样本算量从 200 T 到 20 P 不等，花在哪里也各不相同。本篇把一步训练拆成**数据、冻结编码、主干**三段，用 FLOP、字节、秒三本账给这四个算例记账，后面八篇的每一个机制都记回这张账上。本文的核心问题是：
+四种样本的单样本算量从 200 T 到 20 P 不等，花在哪里也各不相同。本篇把一步训练拆成**数据、冻结编码、主干**三段，先走一遍训练步，再用 FLOP、字节、秒三本账给这四个算例记账。后面各篇的每一个机制，改的都是这张账上的某一项。本文的核心问题是：
 
 > **FLUX.1-dev 训一张 1024² 的图，DiT 的前向反向、T5 与 VAE 的编码各多少 FLOPs？换成 Wan 的 5 秒 720p 视频，哪一项变了几个量级？[^q0] VLM 第一阶段冻结视觉编码器与语言模型、只训投影层，算量为什么还有全量训练的六成？[^q1]**
 
@@ -25,59 +25,53 @@ LLM（Large Language Model，大语言模型）训练的一个样本是一条打
 
 ## 一、总览
 
-本文按**三本账的顺序**组织：先把一步训练拆成三段，讲清扩散训练的一步只走一次去噪网络，再依次记 FLOP、字节、秒三本账，最后看几个参数怎样放大这本账、它和 LLM 训练对照起来差在哪，并给出把全部公式写成代码的账本脚本。第五章「冻结的位置」单独成章，因为它是多模态训练里改变 FLOP 账最多的一个开关，而 LLM 训练里没有对应物。
+本篇先走一遍训练步，再记账。先看清一步里有哪些环节、三个框架各写在哪，才知道账上每一项在算什么；再依次记 FLOP、字节、秒三本账；最后看哪些参数会放大这些账，以及它和 LLM 训练差在哪。冻结的位置单独成章，因为它对 FLOP 账的影响最大，而 LLM 训练里没有对应的东西。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 480}}}%%
-%% 图：本篇主线：从一步训练的三段到三本账与对照
+%% 图：本篇主线：先走一遍训练步，再记 FLOP、字节、秒三本账，最后看放大与对照
 flowchart TB
-    subgraph SPLIT["拆开一步训练（第二、三章）"]
+    subgraph SPLIT["先看清一步训练里做了什么（第二、三章）"]
         direction TB
-        C2["<b>一步训练的三段（第二章）</b><br/>• 数据：读取、解码、缩放、裁剪<br/>• 冻结编码：T5、CLIP、VAE、冻结的 ViT，只前向<br/>• 主干：训练的部分，前向加反向"]
-        C3["<b>扩散训练只走一次去噪网络（第三章）</b><br/>• 每个样本随机取一个时间步<br/>• 训练一个样本是推理一次生成的 1/9（FLUX）、1/33（Wan）"]
-        C2 -- "第三段的算量从哪来" --> C3
+        C2["<b>一个训练步的十个环节（第二章）</b><br/>• 比 LLM 多四个：冻结编码、加噪、EMA、采样验证<br/>• 归成三段：数据、冻结编码、主干<br/>• 三个框架：同一行加噪公式，写在不同的地方"]
+        C3["<b>扩散训练只走一次去噪网络（第三章）</b><br/>• 推理一步步走，训练随机取一个时间步直接算<br/>• 训练一个样本是推理一次生成的 1/9 到 1/33"]
+        C2 -- "主干这一段要走几次" --> C3
     end
-    subgraph LEDGER["三本账：FLOP、字节、秒（第四至七章）"]
+    subgraph LEDGER["三本账：算多少、放多少、要多久（第四至七章）"]
         direction TB
-        C4["<b>FLOP 账（第四章）</b><br/>• 训练 = 3 × 前向<br/>• 四个算例：201 T、223 T、19.6 P、253 T"]
-        C5["<b>冻结的位置（第五章）</b><br/>• 冻结在前：只前向，不存激活<br/>• 冻结在后：反向仍要穿过它"]
-        C6["<b>字节账（第六章）</b><br/>• 每样本字节数：16 KiB 到 214 MiB<br/>• 显存：16 字节与 2 字节，激活"]
-        C7["<b>秒的账（第七章）</b><br/>• 每样本时间：0.5 s 到 51 s<br/>• 数据段每卡每秒要供给的样本数"]
-        C4 -- "冻结的模块按几倍记" --> C5
-        C5 -- "算量之外的字节" --> C6
-        C6 -- "FLOPs 与字节换成秒" --> C7
+        C4["<b>FLOP 账：训练是前向的 3 倍（第四章）</b><br/>• 一个线性层：前向、dgrad、wgrad 三个矩阵乘<br/>• attention 的 2 个矩阵乘，反向变 4 个<br/>• 四个算例：201 T、233 T、19.9 P、253 T"]
+        C5["<b>冻结之后按几倍记（第五章）</b><br/>• 在训练的模块之前：1 倍，不存激活<br/>• 在训练的模块之后：2 倍，梯度要穿过它<br/>• 只训 1.8% 的参数，算量仍有 62%"]
+        C6["<b>字节账：放得下吗（第六章）</b><br/>• 每样本 16 KiB 到 214 MiB<br/>• 参数侧：训练的 16 字节，冻结的 2 字节<br/>• 激活侧：随 token 数涨"]
+        C7["<b>秒的账：数据跟得上吗（第七章）</b><br/>• 每样本 0.1 s 到 51 s<br/>• 数据段每秒要供给多少样本"]
+        C4 -- "3 倍里哪一份可以不算" --> C5
+        C5 -- "不算的那份，激活要不要存" --> C6
+        C6 -- "FLOPs 和字节换成时间" --> C7
     end
-    subgraph USE["放大与对照（第八、九章）"]
-        direction TB
-        C8["<b>三个放大器（第八章）</b><br/>• 分辨率、帧数、图像数"]
-        C9["<b>与 LLM 训练的对照（第九章）</b><br/>• 同一张表上的四种样本"]
-        C8 -- "放回 LLM 训练旁边" --> C9
-    end
-    C10["<b>练习（第十章）</b><br/>• multimodal_training_ledger.py"]
-    C3 -- "一个样本 = 一次前向加反向" --> C4
-    C7 -- "账随样本形状怎样变" --> C8
-    C9 -- "全部公式写成代码" --> C10
+    C8["<b>放大与对照（第八章）</b><br/>• 分辨率、帧数、图像数各把哪一项放大<br/>• 四种样本和 LLM 放在一张表上<br/>• 每一项由后面哪一篇处理"]
+    C9["<b>账本脚本（第九章）</b><br/>• 换模型、换卡重算"]
+    C3 -- "一个样本 = 一次前向 + 一次反向" --> C4
+    C7 -- "换分辨率、换时长，账怎样变" --> C8
+    C8 -- "全部公式写成脚本" --> C9
     classDef split fill:#fff3e0,stroke:#b45309;
     classDef ledger fill:#e3f2fd,stroke:#1565c0;
     classDef use fill:#e8f5e9,stroke:#2e7d32;
     classDef prac fill:#f5f5f5,stroke:#616161;
     class C2,C3 split;
     class C4,C5,C6,C7 ledger;
-    class C8,C9 use;
-    class C10 prac;
+    class C8 use;
+    class C9 prac;
 ```
 
 **说明**：
 
-- **一步训练的三段**：数据、冻结编码、主干三段各做什么，哪一段只前向、哪一段前向加反向（[第二章](#二一步训练的三段数据冻结编码主干)）。
-- **扩散训练只走一次去噪网络**：每个样本随机取一个时间步，第三段只是一次前向加一次反向，不是推理时的几十步（[第三章](#三扩散训练每个样本只走一次去噪网络)）。
-- **FLOP 账**：训练 = 3 × 前向，四个算例的单样本算量（[第四章](#四flop-账四个算例的单样本算量)）。
-- **冻结的位置**：冻结的模块按几倍记，取决于它在训练模块之前还是之后（[第五章](#五冻结的位置决定反向走多远)）。
-- **字节账**：每样本字节数与显存（[第六章](#六字节账每样本字节数与显存)）。
-- **秒的账**：把 FLOPs 与字节换成每样本时间，再算数据段每卡每秒要供给多少样本（[第七章](#七秒的账每样本时间与数据段的供给速率)）。
-- **三个放大器**：分辨率、帧数、图像数怎样放大这本账（[第八章](#八三个放大器分辨率帧数图像数)）。
-- **与 LLM 训练的对照**：四种样本与 LLM 训练放在一张表上（[第九章](#九与-llm-训练的对照)）。
-- **练习**：把全部公式写成账本脚本 `multimodal_training_ledger.py`（[第十章](#十练习multimodal_training_ledgerpy)）。
+- **一个训练步的十个环节**：LLM 训练只有主干一段，多模态训练多出数据和冻结编码两段；本系列用的三个框架在这里第一次出场（[第二章](#二一个训练步的十个环节)）。
+- **扩散训练只走一次去噪网络**：每个样本随机取一个时间步，主干只做一次前向加一次反向（[第三章](#三扩散训练每个样本只走一次去噪网络)）。
+- **FLOP 账**：先讲清 3 倍怎么来，再给四个算例逐个记账；核心问题第一问的答案在这里（[第四章](#四flop-账训练是前向的-3-倍)）。
+- **冻结之后按几倍记**：取决于冻结的模块在训练的模块之前还是之后；核心问题第二问的答案在这里（[第五章](#五冻结的位置决定反向走多远)）。
+- **字节账**：每样本字节数，以及显存的参数侧与激活侧（[第六章](#六字节账每样本字节数与显存)）。
+- **秒的账**：每样本时间，数据段每秒要供给多少样本（[第七章](#七秒的账每样本时间与数据段的供给速率)）。
+- **放大与对照**：三个放大器、与 LLM 训练的对照，以及账上每一项由哪一篇处理（[第八章](#八放大与对照)）。
+- **账本脚本**：本文的公式都在脚本里（[第九章](#九账本脚本multimodal_training_ledgerpy)）。
 
 ### 1. 四个算例
 
@@ -92,49 +86,82 @@ Table: 本篇的四个算例
 
 8B LLM 选 Qwen3-8B，因为它就是 Qwen3-VL-8B 里的语言模型：一条纯文本样本在两者上的账完全相同，VLM 多出来的部分一眼就能看出。硬件按 H100 SXM（BF16 稠密峰值 989 TFLOPS，80 GB [HBM](# "tip: High Bandwidth Memory，高带宽显存")）算，主干的 MFU（Model FLOPs Utilization，模型算力利用率）默认取 0.4。全篇的数字都按公式估算，不是实测。
 
-### 2. 记账符号
+> [!NOTE] 视频为什么用 Wan2.1，而推理系列用 Wan2.2
+> Megatron-Bridge v0.8.0 的训练配方是 Wan2.1-14B。推理系列的 Wan2.2-A14B 是两份结构与它相同的 14B DiT，按噪声高低分工。训练时一个样本只取一个时间步，只经过其中一份，所以本文按样本记的 token 数、FLOPs 和激活换成 Wan2.2 也成立；多出来的是另一份模型的训练状态。
 
-| 符号 | 含义 | FLUX.1-dev 1024² |
-|---|---|---|
-| $$N$$ | 主干一条序列的 token 数 | 4,608（4,096 个图像 token + 512 个文本 token） |
-| $$P$$ | 参数量（决定显存） | 11.9B |
-| $$P_\text{tok}$$ | 一个 token 经过的矩阵乘参数量（决定 FLOPs） | 6.45B |
-| $$L, d$$ | 含 attention 的层数、attention 的宽度 | 57、3072 |
-| $$f$$ | MLP 的中间维 | 12,288 |
-| $$\eta$$ | MFU | 0.4（VAE 编码取 0.2） |
-| 峰值 | H100 SXM BF16 稠密 | 989 TFLOPS |
-
-Table: 记账符号与 FLUX.1-dev 1024² 的取值
-
-### 3. 本文的章节安排
+### 2. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 一步训练的三段 | LLM 训练的一步<br/>torchtitan 训练 FLUX 的一步<br/>一个样本在三段里的张量<br/>四个算例各有哪三段 |
-| 三 | 扩散训练只走一次去噪网络 | 随机取一个时间步<br/>手算一个训练样本<br/>训练一个样本与推理一次生成的算量<br/>时间步不改变算量 |
-| 四 | FLOP 账 | 训练 = 前向 × 3<br/>8B LLM、FLUX、Wan、Qwen3-VL 逐个推导 |
-| 五 | 冻结的位置 | 线性层反向的两个矩阵乘<br/>训练、冻结在后、冻结在前<br/>Qwen3-VL 第一阶段<br/>冻结在前的模块不存激活 |
-| 六 | 字节账 | 一个样本在每一站的字节数<br/>训练状态、冻结权重与激活 |
+| 二 | 一个训练步的十个环节 | LLM 训练的一步<br/>多出的四个环节与三段<br/>三个框架的分工<br/>torchtitan 训练 FLUX 的一步<br/>三个框架的加噪与 loss<br/>一个样本在三段里的张量 |
+| 三 | 扩散训练只走一次去噪网络 | 随机取一个时间步<br/>同一组三个数：推理与训练<br/>训练一个样本与推理一次生成的算量<br/>时间步不改变算量 |
+| 四 | FLOP 账 | 前向的两项<br/>线性层的三个矩阵乘<br/>attention 的反向<br/>8B LLM、FLUX、Wan、Qwen3-VL 逐个推导 |
+| 五 | 冻结的位置 | 训练、冻结在后、冻结在前<br/>Qwen3-VL 第一阶段<br/>四种冻结组合<br/>冻结与激活 |
+| 六 | 字节账 | 一个样本在每一站的字节数<br/>显存的参数侧<br/>显存的激活侧 |
 | 七 | 秒的账 | 每样本时间<br/>冻结编码的时间<br/>数据段的供给速率 |
-| 八 | 三个放大器 | 分辨率、帧数、图像数 |
-| 九 | 与 LLM 训练的对照 | 四种样本放在一张表上 |
-| 十 | 练习 | `multimodal_training_ledger.py` |
-| 十一 | 本文小结 | |
-| 十二 | 自测 | 7 道题 |
+| 八 | 放大与对照 | 分辨率、帧数、图像数<br/>与 LLM 训练的对照<br/>每一项由哪一篇处理 |
+| 九 | 账本脚本 | 用法、核心函数、输出 |
+| 十 | 本文小结 | 规则、公式 |
+| 十一 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
 
-## 二、一步训练的三段：数据、冻结编码、主干
+## 二、一个训练步的十个环节
 
-> **LLM 训练的一步只有主干一段，多模态训练的一步多出哪两段？[^q2]**
+> **LLM 训练的一步只有主干一段，多模态训练的一步多出哪两段？[^q2] 三个框架把它们各写在哪？[^q3]**
 
 ### 1. LLM 训练的一步只有主干
 
 LLM 训练的数据在训练开始前就离线分好词，存成整数数组（Megatron 的 `.bin` / `.idx`）。训练时数据加载器按下标切出一段 4096 个 token，拷到 GPU，模型做一次前向、一次反向，优化器更新全部参数。这一步里 GPU 上只有一件事：**主干的前向与反向**。它的账在[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)的[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)里已经记清：每参数每 token 6 FLOPs，加一项随序列长度平方增长的 attention；显存是每参数 16 字节的训练状态加激活。
 
-### 2. torchtitan 训练 FLUX 的一步
+### 2. 多出的四个环节，归成三段
 
-换成文生图。torchtitan 把一步训练分在两处：冻结编码和加噪写在 FLUX 模型自己的 `preprocess_inputs` 里，前向和反向由各个模型共用的训练引擎（`TrainingEngine`）来做。先看 `preprocess_inputs`：
+取数据、前向、交叉熵 loss、反向、优化器更新，每隔一段时间存 checkpoint、算一次验证 loss，这是 LLM 训练的全部环节。文生图与文生视频多出四个：冻结编码、加噪、EMA、采样验证。
+
+| # | 环节 | LLM 训练里 | 生成模型训练里多了什么 | 归到哪一段 |
+|---:|---|---|---|---|
+| 1 | 取数据 | 一串整数 | 像素或预先算好的 latent 与文本嵌入，见[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html) | ① 数据 |
+| 2 | 冻结编码 | 无 | T5、CLIP、VAE 编码器，放法见[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html) | ② 冻结编码 |
+| 3 | 采时间步、加噪 | 无 | 每个样本随机取 $$\sigma$$，$$x_t = (1-\sigma)\,x_0 + \sigma\,\epsilon$$ | ③ 主干 |
+| 4 | 前向 | Transformer | DiT，多两个输入：时间步与文本条件 | ③ 主干 |
+| 5 | loss | 交叉熵 | 对 $$\epsilon - x_0$$ 的 MSE，可按 $$\sigma$$ 加权 | ③ 主干 |
+| 6 | 反向 | 相同 | 相同 | ③ 主干 |
+| 7 | 优化器 | 相同 | 相同 | ③ 主干 |
+| 8 | EMA | 无 | 每步对参数做一次滑动平均，见[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html) | 主干之外 |
+| 9 | 验证 | 验证 loss | 验证 loss 说明不了生成质量，要真的采样出图，见[《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html) | 主干之外 |
+| 10 | checkpoint | 相同 | 相同，另有 Hugging Face 格式的进出 | 主干之外 |
+
+Table: 一个训练步的十个环节：LLM 与生成模型的对照
+
+**说明**：
+
+1. **三段的分法看 GPU 上做什么。**数据段在 CPU 上；冻结编码段在 GPU 上，只前向；主干段在 GPU 上，前向加反向。加噪是几次逐元素乘加，算进主干段，算量可以忽略。
+2. **第 6、7、10 项和 LLM 训练相同**，三个框架在这几项上沿用各自训练 LLM 的那一套。
+3. **第 8、9 项不在每个样本的账上。**EMA 每步更新一次参数的滑动平均，采样验证每隔很多步做一次，各有单独一篇来算。
+4. **理解类的 VLM 只多出前两段。**它没有加噪、EMA 和采样验证，loss 仍是交叉熵；多出来的是图像的解码，以及第一阶段冻结的视觉编码器。
+
+### 3. 三个框架的分工
+
+本系列引用三个框架的源码。它们训练的是同一个目标，差别在这一步的代码归谁管：
+
+| | torchtitan v0.5.0 | Megatron-Bridge v0.8.0 | diffusers v0.44.0 |
+|---|---|---|---|
+| 是什么 | PyTorch 原生的训练框架 | Megatron-Core 之上的配方库，附带 Hugging Face 权重转换 | 扩散模型库，训练是 `examples/` 下的单文件脚本 |
+| 冻结编码在哪做 | 训练卡上，每步现算 | FLUX、Wan 在训练前离线算好；VLM 用冻结开关 | 训练卡上现算，或只算一次 |
+| 加噪写在哪 | 模型类的 `preprocess_inputs` | 传给训练循环的 step 函数 | 脚本的 `for` 循环里 |
+| 并行 | 主要用 FSDP | 数据并行加 TP、PP、CP、EP | 交给 accelerate |
+| 本系列用它的例子 | FLUX.1-dev | Wan2.1-14B、Qwen3-VL、FLUX.1-dev | FLUX.1-dev、SDXL |
+
+Table: 本系列用到的三个训练框架
+
+每个框架怎样配置、怎样选，在[《三个框架的对照》](/multimodal-training-frameworks-compared.html)里展开。
+
+> [!NOTE] Megatron-Bridge 仓库已归档
+> v0.8.0（2026-12-17）是目前最新的发布，GitHub 仓库现在是只读的归档状态。本系列仍用它，因为 v0.8.0 里有 Wan、FLUX 与 Qwen3-VL 的完整配方，可以对着代码把机制讲清楚。
+
+### 4. torchtitan 训练 FLUX 的一步
+
+拿文生图走一遍。torchtitan 把一步训练分在两处：冻结编码和加噪写在 FLUX 模型自己的 `preprocess_inputs` 里，前向和反向由各个模型共用的训练引擎（`TrainingEngine`）来做。先看 `preprocess_inputs`：
 
 ```python title="torchtitan/models/flux/model.py：FluxModel.preprocess_inputs（v0.5.0，节选）"
 input_dict["image"] = input_dict.pop("labels")
@@ -190,7 +217,62 @@ with spmd.no_typecheck():
 2. **冻结编码段是[`preprocess_data`](#encode)。**它依次调用 CLIP 文本编码器、T5 编码器和 VAE 的 `encode`，得到文本嵌入与图像 latent。三个编码器都不训练，每一步现算一遍。
 3. **主干段是剩下的部分。**先[随机取一个时间步](#timestep)、[把 latent 与噪声按时间步混合](#mix)、[算出目标 `noise - image_encodings`](#target)，这几行都在 `torch.no_grad()` 里，是逐元素运算；然后 DiT [前向一次](#forward)、[反向一次](#backward)。
 
-### 3. 一个样本在三段里的张量
+### 5. 加噪与 loss：三个框架是同一行公式
+
+上面 torchtitan 的[取时间步](#timestep)、[混合](#mix)、[算目标](#target)三行，在另外两个框架里是这样写的：
+
+<div class="code-tabs" data-labels="Megatron-Bridge|diffusers" markdown="1">
+
+```python title="megatron/bridge/diffusion/common/flow_matching/flow_matching_pipeline.py：FlowMatchingPipeline.step（v0.8.0，节选）"
+sigma, timesteps, sampling_method = self.sample_timesteps(batch_size, device)
+noise = torch.randn_like(latents, dtype=torch.float32)
+noisy_latents = self.noise_schedule.forward(latents.float(), noise, sigma)
+...
+model_pred = self.model_adapter.forward(model, inputs)
+target = noise - latents.float()
+weighted_loss, average_weighted_loss, ... = self.compute_loss(
+    model_pred, target, sigma, batch
+)
+```
+
+```python title="examples/dreambooth/train_dreambooth_flux.py：训练循环（v0.44.0，节选）"
+noise = torch.randn_like(model_input)
+u = compute_density_for_timestep_sampling(
+    weighting_scheme=args.weighting_scheme, ...
+)
+indices = (u * noise_scheduler_copy.config.num_train_timesteps).long()
+timesteps = noise_scheduler_copy.timesteps[indices].to(device=model_input.device)
+sigmas = get_sigmas(timesteps, n_dim=model_input.ndim, dtype=model_input.dtype)
+noisy_model_input = (1.0 - sigmas) * model_input + sigmas * noise
+...
+target = noise - model_input
+loss = torch.mean(
+    (weighting.float() * (model_pred.float() - target.float()) ** 2).reshape(
+        target.shape[0], -1
+    ),
+    1,
+)
+```
+
+</div>
+
+**说明**：
+
+1. **三家的公式一样**：$$x_t = (1-\sigma)\,x_0 + \sigma\,\epsilon$$，目标 $$\epsilon - x_0$$，逐元素平方误差。Megatron-Bridge 的 `noise_schedule` 是 `LinearInterpolationSchedule`，`forward` 里就是 `(1.0 - sigma) * x0 + sigma * x1`。代码里的 `sigma` 就是下一章公式里的 $$t$$。
+2. **不同的是 $$\sigma$$ 怎样抽**：
+
+   | 框架与配方 | 分布 | 参数 |
+   |---|---|---|
+   | torchtitan FLUX | 均匀 | `torch.rand` |
+   | Megatron-Bridge FLUX | logit-normal | 均值 0、标准差 1，`flow_shift` 1.0；每个 micro-batch 有 10% 的概率整批改用均匀 |
+   | Megatron-Bridge Wan 预训练 | logit-normal | 标准差 1.5，`flow_shift` 2.5；改用均匀的概率 20% |
+   | diffusers | 由 `--weighting_scheme` 选 | 默认 `none`，就是均匀 |
+
+   Table: 三个框架抽时间步的分布
+
+   分布影响学到什么和 loss 的方差，不改变 FLOPs，细节在[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)。
+
+### 6. 一个样本在三段里的张量
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 480}}}%%
@@ -221,7 +303,7 @@ flowchart TB
 2. **冻结编码段把图像压小，把文本放大。**图像从 12 MiB 压成 512 KiB 的 latent（VAE 在空间上各压 8 倍、通道从 3 变 16）；文本从 512 个整数（2 KiB）变成 $$[512, 4096]$$ 的 bf16 嵌入，4 MiB。**进主干之前，文本比图像大 8 倍。**
 3. **主干段的输入是两条拼起来的序列。**latent 按 $$2 \times 2$$ 打成 4,096 个 64 维的 token，与 512 个文本 token 拼成 4,608 个 token；目标与网络输出都是 $$[4096, 64]$$，和输入的图像部分同形状。
 
-### 4. 四个算例各有哪三段
+### 7. 四个算例各有哪三段
 
 | 算例 | ① 数据段 | ② 冻结编码段 | ③ 主干段 |
 |---|---|---|---|
@@ -234,14 +316,15 @@ Table: 四个算例的三段
 
 Wan 的配方把前两段挪到了训练之外：Megatron-Bridge 的 `prepare_dataset_wan.py` 先把视频的 VAE latent 与 umT5 文本嵌入算好写成 WebDataset，训练时只读——这样做的账在[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)。Qwen3-VL 的视觉编码器在全量训练时是主干的一部分，在第一阶段变成冻结编码段，**同一个模块属于哪一段，由训练阶段决定**，[第五章](#五冻结的位置决定反向走多远)专门讲这件事。
 
-### 5. 小结
+### 8. 小结
 
+- 生成模型的一步有十个环节，比 LLM 多冻结编码、加噪、EMA、采样验证四个；三个框架的加噪与 loss 是同一行公式，差别在代码归谁管。
 - 一步训练 = ① 数据段（CPU 上解码、缩放、裁剪）+ ② 冻结编码段（不训练的编码器只做前向）+ ③ 主干段（训练的部分做前向加反向）。
 - LLM 训练只有第三段；前两段是多模态训练多出来的，可以每步现算（torchtitan 的 FLUX），也可以离线做完（Megatron-Bridge 的 Wan）。
 
 ## 三、扩散训练每个样本只走一次去噪网络
 
-> **扩散模型推理一次生成要走几十次去噪网络，训练一个样本为什么只走一次？[^q3]**
+> **扩散模型推理一次生成要走几十次去噪网络，训练一个样本为什么只走一次？[^q4]**
 
 ### 1. 训练的一步：随机取一个时间步
 
@@ -259,22 +342,18 @@ $$
 
 每个样本只覆盖一个时间步；几十个时间步上的预测能力，靠的是不同样本、不同步数随机取到不同的 $$t$$。
 
-### 2. 用三个数手算一个训练样本
+### 2. 同一组三个数：推理一步步走，训练一步算出
 
-取一个只有 3 个数的 latent，沿用推理系列《负载画像》里的那组数，这次取 $$t = 0.30$$：
+取一个只有 3 个数的 latent，沿用推理系列《负载画像》里的那组数。左边是推理，右边是训练，这次抽到 $$t = 0.30$$：
 
-| 量 | 第 1 个数 | 第 2 个数 | 第 3 个数 |
-|---|---:|---:|---:|
-| 干净 latent $$x_0$$（VAE 编码器的输出） | 0.50 | −0.20 | 0.10 |
-| 噪声 $$\epsilon$$ | 0.80 | 0.30 | −1.00 |
-| 带噪 latent $$x_t = 0.7\, x_0 + 0.3\, \epsilon$$ | 0.59 | −0.05 | −0.23 |
-| 目标 $$v = \epsilon - x_0$$ | 0.30 | 0.50 | −1.10 |
-| 网络的预测 $$\hat v$$（假设） | 0.20 | 0.60 | −1.00 |
-| 平方误差 $$(\hat v - v)^2$$ | 0.01 | 0.01 | 0.01 |
+![同一组三个数：推理一步步走，训练一步算出](/img/in-post/multimodal-training-workload-anatomy-and-cost-ledger-noising.svg)
 
-Table: 用三个数手算一个 flow matching 训练样本（t = 0.30）
+**说明**：
 
-验算第一列：$$0.7 \times 0.50 + 0.3 \times 0.80 = 0.59$$。loss 是三个平方误差的平均 0.01。整个过程只调用了一次网络，加噪和算目标是几次逐元素乘加，与一次前向相比可以忽略。
+- **左边**：推理时干净 latent 是未知的，只能从纯噪声出发，每走一步都要问一次网络。橙色的数从 0.80 走到 0.50，用了 28 次前向（方向取理想值）。
+- **右边**：训练时干净 latent 在手里。$$0.7 \times 0.50 + 0.3 \times 0.80 = 0.59$$，一次乘加就到了 $$t = 0.30$$ 的位置，不用走前面那些步。
+- **loss**：目标是 $$0.80 - 0.50 = 0.30$$，假设网络预测 0.20，平方误差 $$(0.20 - 0.30)^2 = 0.01$$。另外两个数同样是 0.01，平均得 loss 0.01。
+- 整个过程只调用了一次网络。加噪和算目标是几次逐元素乘加，与一次前向相比可以忽略。
 
 ### 3. 训练一个样本与推理一次生成的算量
 
@@ -304,9 +383,25 @@ $$t$$ 只改变网络的输入数值（$$x_t$$ 混了多少噪声）和一个时
 - 扩散训练的一个样本 = 随机一个 $$t$$ + 一次加噪 + 一次前向 + 一次反向；推理的几十步在训练里不存在。
 - 训练一个样本约是推理一次生成的 $$3 / (T g)$$：FLUX 1/9，Wan 1/33。
 
-## 四、FLOP 账：四个算例的单样本算量
+## 四、FLOP 账：训练是前向的 3 倍
 
-### 1. 训练 = 前向 × 3
+> **训练一个样本为什么是一次前向的 3 倍？四个算例各是多少？[^q5]**
+
+### 1. 一次前向的两项
+
+三本账用到的符号，右边一列以 FLUX.1-dev 1024² 为例：
+
+| 符号 | 含义 | FLUX.1-dev 1024² |
+|---|---|---|
+| $$N$$ | 主干一条序列的 token 数 | 4,608（4,096 个图像 token + 512 个文本 token） |
+| $$P$$ | 参数量（决定显存） | 11.9B |
+| $$P_\text{tok}$$ | 一个 token 经过的矩阵乘参数量（决定 FLOPs） | 6.45B |
+| $$L, d$$ | 含 attention 的层数、attention 的宽度 | 57、3072 |
+| $$f$$ | MLP 的中间维 | 12,288 |
+| $$\eta$$ | MFU | 0.4（VAE 编码取 0.2） |
+| 峰值 | H100 SXM BF16 稠密 | 989 TFLOPS |
+
+Table: 记账符号与 FLUX.1-dev 1024² 的取值
 
 一次前向的算量沿用推理系列《负载画像》[「FLOP 账」](/diffusion-inference-workload-anatomy-and-cost-ledger.html#四flop-账一步要算多少)一章的两项：
 
@@ -314,15 +409,64 @@ $$
 \text{FLOPs}_\text{fwd} = \underbrace{2\, P_\text{tok}\, N}_{\text{线性层}} + \underbrace{4\, L\, N^2\, d}_{\text{attention 的 } QK^\top \text{ 与 } PV}
 $$
 
-因果 attention（LLM）的分数矩阵只算下三角，第二项减半；DiT 与 ViT 的 attention 是双向的，不减半。训练时每个线性层在反向里再做两个同样大小的矩阵乘（对输入的梯度 dgrad、对权重的梯度 wgrad），attention 的两个矩阵乘在反向里变成四个，所以：
+- **线性层**：每个 token 乘一遍它经过的权重，每个权重一次乘、一次加，所以是 $$2 P_\text{tok}$$。
+- **attention**：$$QK^\top$$ 和 $$PV$$ 两个矩阵乘，各 $$2 N^2 d$$，这里 $$P$$ 是 softmax 之后的分数矩阵。因果 attention（LLM）只算下三角，这一项减半；DiT 与 ViT 是双向的，不减半。
+
+### 2. 一个线性层：前向一个矩阵乘，反向两个
+
+一个线性层 $$y = xW$$。反向要算两样东西：
+
+- **dgrad**：$$\partial x = \partial y\, W^\top$$，把梯度传给前一层；
+- **wgrad**：$$\partial W = x^\top\, \partial y$$，用来更新这一层的权重。
+
+取 2 个 token、3 维输入、2 维输出，三个矩阵乘的数都可以手算：
+
+![一个线性层的前向与反向：三个一样大的矩阵乘](/img/in-post/multimodal-training-workload-anatomy-and-cost-ledger-three-matmuls.svg)
+
+**说明**：
+
+- 三个矩阵乘都用到 token、输入维、输出维三个长度，只是求和的那一维不同，所以都是 $$2 \times 2 \times 3 \times 2 = 24$$ FLOPs。
+- **②和③可以分别省掉**，条件不同，写在每行右上角；[第五章](#五冻结的位置决定反向走多远)用它推出冻结的模块按几倍记。
+
+写成循环（$$x$$ 是 $$[n_\text{tok}, n]$$，$$W$$ 是 $$[n, k]$$），三段的循环次数一样：
+
+```python title="一个线性层的前向与两个反向矩阵乘"
+for t in range(n_tok):                       # 前向：y = x W
+    for i in range(n):
+        for j in range(k):
+            y[t][j] += x[t][i] * W[i][j]     # 2·n_tok·n·k
+for t in range(n_tok):                       # dgrad：∂x = ∂y Wᵀ，给前一层
+    for i in range(n):
+        for j in range(k):
+            dx[t][i] += dy[t][j] * W[i][j]   # 2·n_tok·n·k
+for i in range(n):                           # wgrad：∂W = xᵀ ∂y，给本层权重
+    for j in range(k):
+        for t in range(n_tok):
+            dW[i][j] += x[t][i] * dy[t][j]   # 2·n_tok·n·k
+```
+
+### 3. attention：前向两个矩阵乘，反向四个
+
+attention 的核心没有权重，但有两个矩阵乘，每个的两个输入都要梯度。softmax 是逐行运算，算量可以忽略：
+
+| 前向 | 反向 | 为什么要算 |
+|---|---|---|
+| $$S = QK^\top$$ | $$\partial Q = \partial S\, K$$ | 传给产生 $$Q$$ 的投影 |
+| ^^ | $$\partial K = \partial S^\top Q$$ | 传给产生 $$K$$ 的投影 |
+| $$O = PV$$，$$P = \text{softmax}(S)$$ | $$\partial P = \partial O\, V^\top$$ | 经 softmax 传回 $$\partial S$$ |
+| ^^ | $$\partial V = P^\top\, \partial O$$ | 传给产生 $$V$$ 的投影 |
+
+Table: attention 的两个前向矩阵乘与四个反向矩阵乘（省略缩放系数）
+
+每个矩阵乘都是 $$N \times N \times d$$ 的规模，各 $$2N^2 d$$ FLOPs（$$d$$ 是各头宽度之和）。前向 2 个，反向 4 个，一共 6 个，也是前向的 3 倍。所以两项合起来：
 
 $$
 \text{FLOPs}_\text{train} = 3 \times \text{FLOPs}_\text{fwd}
 $$
 
-这就是 LLM 训练的「每参数每 token 6 FLOPs」（$$3 \times 2$$）。这个 3 只对**训练的**部件成立，冻结的部件是 1 或 2，[第五章](#五冻结的位置决定反向走多远)推导。
+这就是 LLM 训练的「每参数每 token 6 FLOPs」（$$3 \times 2$$）。它只对**训练的**部件成立，冻结的部件按[第五章](#五冻结的位置决定反向走多远)的规则记。
 
-### 2. 8B LLM：Qwen3-8B 的 4096 个 token
+### 4. 8B LLM：Qwen3-8B 的 4096 个 token
 
 Qwen3-8B 有 36 层，$$d = 4096$$，32 个 query 头与 8 个 KV 头（每头 128 维），SwiGLU 的中间维 12,288，词表 151,936，输入嵌入与输出层不共享：
 
@@ -338,7 +482,7 @@ Table: Qwen3-8B 一个 token 经过的矩阵乘参数
 
 一条 4096-token 序列：线性项 $$2 \times 7.57\text{B} \times 4096 = 62.0$$ T，因果 attention $$4 \times 36 \times 4096^2 \times 4096 / 2 = 4.95$$ T，前向 67.0 T，**训练 201 T**。attention 只占 7%。
 
-### 3. FLUX.1-dev 1024²：主干 223 T，编码不到 5%
+### 5. FLUX.1-dev 1024²：主干 223 T，编码不到 5%
 
 **token 数。**1024² 的图经 VAE 在空间上各压 8 倍得到 $$128 \times 128$$ 的 latent，再按 $$2 \times 2$$ 打包成 $$64 \times 64 = 4096$$ 个图像 token；T5 文本固定 512 个 token，与图像 token 拼成一条序列做联合 attention，$$N = 4608$$。
 
@@ -355,7 +499,9 @@ Table: Qwen3-8B 一个 token 经过的矩阵乘参数
 
 Table: FLUX.1-dev 1024² 三个冻结编码器的前向 FLOPs
 
-VAE 编码器是卷积网络，没有 $$P_\text{tok}$$ 可用，要逐层数：一个 $$3 \times 3$$ 卷积在每个输出像素上做 $$2 \times C_\text{in} \times C_\text{out} \times 9$$ 次浮点运算。FLUX 的编码器通道数 128 / 256 / 512 / 512，每一级两个残差块（各两个卷积）加一个下采样卷积，最低分辨率上有一个 attention：
+VAE 编码器是卷积网络，没有 $$P_\text{tok}$$ 可用，要逐层数：一个 $$3 \times 3$$ 卷积在每个输出像素上做 $$2 \times C_\text{in} \times C_\text{out} \times 9$$ 次浮点运算。FLUX 的编码器通道数 128 / 256 / 512 / 512，每一级两个残差块（各两个卷积）加一个下采样卷积，最低分辨率上有一个 attention。
+
+拿第 1 级写全：4 个 $$128 \to 128$$ 的卷积，每个 $$2 \times 128 \times 128 \times 9 \times 1024^2 = 0.309$$ T，共 1.237 T；下采样卷积的输出是 512²，只有四分之一的像素，0.077 T。合计 1.31 T。其余各级同样算：
 
 | 一级 | 分辨率 | 通道 | FLOPs |
 |---|---|---:|---:|
@@ -370,7 +516,7 @@ Table: FLUX VAE 编码器 1024² 各级的 FLOPs
 
 冻结编码合计 9.7 T，占一个训练样本总算量（233 T）的 4.2%。**FLUX 1024² 的算力几乎全在主干。**
 
-### 4. Wan2.1-14B 720p 81 帧：attention 占七成
+### 6. Wan2.1-14B 720p 81 帧：attention 占七成
 
 **token 数。**Wan 的 3D VAE 在空间上压 8 倍、时间上压 4 倍且第一帧单独编码，81 帧得到 $$1 + 80/4 = 21$$ 个 latent 帧，每帧 $$90 \times 160$$；patch 为 $$1 \times 2 \times 2$$，一帧 $$45 \times 80 = 3600$$ 个 token，$$N = 3600 \times 21 = 75{,}600$$。文本走 cross-attention，不进 $$N$$。
 
@@ -381,13 +527,37 @@ Table: FLUX VAE 编码器 1024² 各级的 FLOPs
 - cross-attention $$4 \times 40 \times 75600 \times 512 \times 5120 = 0.03$$ P；
 - 前向 6.52 P，attention 占 72%，**训练 19.6 P**，是 LLM 样本的 97 倍。
 
-**冻结编码。**umT5-XXL 与 T5-XXL 的编码器结构相同，512 个 token 4.84 T。3D VAE 编码器在 81 帧全分辨率上做 $$3 \times 3 \times 3$$ 的因果卷积，逐层数下来约 382 T，其中前两级（81 帧、720×1280 与 360×640）占 286 T。冻结编码合计 0.39 P，占 1.9%。
+**冻结编码。**umT5-XXL 与 T5-XXL 的编码器结构相同，512 个 token 4.84 T。3D VAE 编码器的卷积是 $$3 \times 3 \times 3$$ 的，每个输出位置做 $$2 \times C_\text{in} \times C_\text{out} \times 27$$ 次浮点运算，位置数还要乘帧数。第 1 级的 4 个 $$96 \to 96$$ 卷积就是 $$4 \times 2 \times 96^2 \times 27 \times 81 \times 720 \times 1280 = 149$$ T：
+
+| 一级 | 帧数 × 分辨率 | 通道 | FLOPs |
+|---|---|---:|---:|
+| 1 | 81 × 720×1280 | 96 | 151.7 T |
+| 2 | 81 × 360×640 | 192 | 134.3 T |
+| 3 | 41 × 180×320 | 384 | 68.0 T |
+| 4 | 21 × 90×160 | 384 | 9.6 T |
+| 中间块（两个残差块 + 逐帧 attention） | 21 × 90×160 | 384 | 16.7 T |
+| 合计（含输入、输出卷积） | | | 382 T |
+
+Table: Wan 3D VAE 编码器 720p 81 帧各级的 FLOPs（含该级末尾的下采样）
+
+前两级占 286 T，因为时间维的压缩从第 2 级末尾才开始，前两级都要处理全部 81 帧。冻结编码合计 0.39 P，占 1.9%。
 
 **从 FLUX 到 Wan，变了两个量级的是 attention 项**：$$N$$ 涨了 16.4 倍，attention 项涨了 $$16.4^2 \times \frac{40 \times 5120}{57 \times 3072} \approx 315$$ 倍，从 14.9 T 到 4.68 P；线性项只涨 30 倍。
 
-### 5. Qwen3-VL-8B：视觉编码器随图像数变
+### 7. Qwen3-VL-8B：视觉编码器随图像数变
 
-**视觉编码器。**Qwen3-VL 的视觉编码器把图像切成 16×16 的 patch，一张 1024² 的图是 $$64 \times 64 = 4096$$ 个 patch；27 层 ViT（Vision Transformer，视觉 Transformer），$$d = 1152$$，MLP 中间维 4,304，每张图内部做双向全注意力。之后 merger 把每 $$2 \times 2$$ 个 patch 合并成一个 4096 维的 token 送进语言模型，一张图 1,024 个 token；另有 3 个 deepstack merger 把第 8、16、24 层的特征也合并后送进语言模型的前三层。一张图的前向：
+**结构。**先看一张图怎样进语言模型：
+
+![Qwen3-VL-8B：一张图怎样进语言模型](/img/in-post/multimodal-training-workload-anatomy-and-cost-ledger-qwen3vl-structure.svg)
+
+**说明**：
+
+- **patch**：图切成 16×16 像素的小块，一张 1024² 的图是 $$64 \times 64 = 4096$$ 个。
+- **ViT**（Vision Transformer，视觉 Transformer）：视觉编码器，27 层，$$d = 1152$$，MLP 中间维 4,304，每张图内部做双向全注意力。
+- **merger**：连接两个模型的投影层，把相邻 $$2 \times 2$$ 个 patch 拼成一个 4,608 维的向量，投影成语言模型的 4,096 维。一张图变成 1,024 个 token，填进输入序列里图像的位置。
+- **deepstack**：另外 3 个同样的 merger，把 ViT 第 8、16、24 层的输出也投影一遍，加到语言模型第 0、1、2 层的输出上。
+
+**一张图的前向。**
 
 | 部分 | 算式 | FLOPs |
 |---|---|---:|
@@ -408,7 +578,12 @@ $$
 
 视觉部分占 21%。同一条序列如果是纯文本，视觉部分为零，总量 201 T。**VLM 的单样本算量随图像数在 201 T 到 253 T 之间变**，而按 token 数打包时这两种样本长度相同——这是[《变长样本》](/variable-length-samples-bucketing-and-packing.html)要处理的负载不均。
 
-### 6. 小结
+### 8. 小结
+
+- 训练的部件按前向的 3 倍记：线性层是前向、dgrad、wgrad 三个矩阵乘，attention 是 2 个变 6 个。
+- 图像与 VLM 的单样本算量和 LLM 同级，视频高两个量级，高出来的主要是 attention。
+
+![四个算例的训练算量构成](/img/in-post/multimodal-training-workload-anatomy-and-cost-ledger-flops-breakdown.svg)
 
 | 算例 | 主干一次前向 | 冻结编码 | 训练一个样本 | 相对 LLM | attention 占前向 |
 |---|---:|---:|---:|---:|---:|
@@ -417,34 +592,15 @@ $$
 | Wan2.1-14B，720p 81 帧 | 6.52 P | 0.39 P | 19.9 P | 99 | 72% |
 | Qwen3-VL-8B，三张图，全量 | 84.4 T（视觉 17.4 + 语言 67.0） | — | 253 T | 1.26 | 视觉 36%、语言 7% |
 
-Table: 四个算例的单样本 FLOPs
+Table: 四个算例的单样本 FLOPs（「attention 占前向」只算主干，图里的占比按含冻结编码的训练总量算）
 
 ## 五、冻结的位置决定反向走多远
 
-> **冻结的模块在训练的模块之前和之后，反向的代价有什么不同？[^q4]**
+> **冻结的模块在训练的模块之前和之后，反向的代价有什么不同？[^q6]**
 
-### 1. 一个线性层在反向里的两个矩阵乘
+### 1. 三种情形：训练、冻结在后、冻结在前
 
-一个线性层 $$y = x W$$，前向一个矩阵乘；反向两个：dgrad $$\partial x = \partial y\, W^\top$$ 把梯度传给前一层，wgrad $$\partial W = x^\top \partial y$$ 给这一层的权重。写成循环（$$x$$ 是 $$[n_\text{tok}, n]$$，$$W$$ 是 $$[n, k]$$）：
-
-```python title="一个线性层的前向与两个反向矩阵乘"
-for t in range(n_tok):                       # 前向：y = x W
-    for i in range(n):
-        for j in range(k):
-            y[t][j] += x[t][i] * W[i][j]     # 2·n_tok·n·k
-for t in range(n_tok):                       # dgrad：∂x = ∂y Wᵀ，给前一层
-    for i in range(n):
-        for j in range(k):
-            dx[t][i] += dy[t][j] * W[i][j]   # 2·n_tok·n·k
-for i in range(n):                           # wgrad：∂W = xᵀ ∂y，给本层权重
-    for j in range(k):
-        for t in range(n_tok):
-            dW[i][j] += x[t][i] * dy[t][j]   # 2·n_tok·n·k
-```
-
-三段循环一样大。冻结一个层，就是不要它的 wgrad；但 dgrad 要不要，看**前面还有没有要训练的东西**。
-
-### 2. 三种情形：训练、冻结在后、冻结在前
+冻结一个线性层，就是不要它的 wgrad。dgrad 能不能也省掉，看它**前面还有没有要训练的东西**：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -471,11 +627,11 @@ flowchart TB
 
 **说明**：
 
-- **attention 核心（$$QK^\top$$ 与 $$PV$$）没有权重**，它的反向全是 dgrad（对 Q、K、V 的梯度，前向的 2 倍），只要梯度要穿过这一层就一分不少，所以冻结在后的部件里它仍是 3 倍；
+- **attention 核心（$$QK^\top$$ 与 $$PV$$）没有权重**，第四章的四个反向矩阵乘全是 dgrad，只要梯度要穿过这一层就一分不少，所以冻结在后的部件里它仍是 3 倍；
 - **冻结在前**的部件，梯度在它后面那个训练的部件那里就停了：PyTorch 的 autograd 只在某个输入需要梯度时才记录运算，部件的参数全部 `requires_grad=False`、输入又是像素这种不需要梯度的数据时，它的前向不建反向图，也不保存任何激活；
 - 文生图、文生视频的文本编码器和 VAE 都是冻结在前：只做 1 倍前向，第四章的冻结编码就是这么记的。
 
-### 3. Qwen3-VL 第一阶段只训 merger
+### 2. Qwen3-VL 第一阶段只训 merger
 
 VLM 训练的第一阶段通常冻结视觉编码器和语言模型，只训连接两者的投影层，让图像特征先对齐到语言模型的输入空间（算法上的理由见[《VLM 的训练：数据、阶段与评测》](/vlm-training-recipe-data-stages-and-evaluation.html)）。Megatron-Bridge 的 Qwen3-VL-8B 预训练配方就是这样设的：
 
@@ -487,32 +643,7 @@ cfg.model.freeze_vision_projection = False
 cfg.model.seq_length = 4096
 ```
 
-三个开关落到模型的 `freeze` 方法上：
-
-```python title="megatron/bridge/models/qwen_vl/modelling_qwen3_vl/model.py：Qwen3VLModel.freeze（v0.8.0，节选）"
-modules = []
-if freeze_language_model and self.language_model is not None:
-    modules.append(self.language_model)
-if freeze_vision_model and self.vision_model is not None:
-    modules.append(self.vision_model)
-if freeze_vision_projection and self.vision_model is not None:
-    modules.append(self.vision_model.decoder.deepstack_merger_list)
-    modules.append(self.vision_model.merger)
-
-for module in modules:
-    for param in module.parameters():
-        param.requires_grad = False
-
-# !ref unfreeze +5
-if freeze_vision_model and not freeze_vision_projection:
-    if self.vision_model is not None:
-        for param in self.vision_model.decoder.deepstack_merger_list.parameters():
-            param.requires_grad = True
-        for param in self.vision_model.merger.parameters():
-            param.requires_grad = True
-```
-
-merger 和 deepstack merger 在代码里挂在 `vision_model` 下面，冻结视觉模型时它们也被冻上，所以最后[再把这两组的 `requires_grad` 设回 True](#unfreeze)。第一阶段训练的是 **merger 加 3 个 deepstack merger，4 × 40.1M ≈ 1.6 亿参数**，占全部 8.77B 的 1.8%。
+三个开关把对应参数的 `requires_grad` 设成 `False`（源码在[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html#3-qwen3-vl-的-freeze)）。代码里 merger 和 deepstack merger 都挂在 `vision_model` 下面，`freeze_vision_projection = False` 会把它们重新打开。所以第一阶段训练的是 **merger 加 3 个 deepstack merger，4 × 40.1M ≈ 1.6 亿参数**，占全部 8.77B 的 1.8%。
 
 这 1.6 亿参数夹在中间：视觉编码器在它们前面，语言模型在它们后面。
 
@@ -525,17 +656,18 @@ merger 和 deepstack merger 在代码里挂在 `vision_model` 下面，冻结视
 3. **语言模型冻结在后，梯度必须穿过它。**loss 在语言模型的最后一层算出来，要传到第 0 层的输入（merger 的输出在这里加进序列），36 层的 dgrad 一层都不能少；deepstack 的特征加在语言模型前三层，也要等梯度传到那里。线性层 $$2 \times 62.0 = 124$$ T，attention $$3 \times 4.95 = 14.8$$ T，合计 139 T。
 4. **合计 158 T，是全量训练 253 T 的 62%。**省掉的是语言模型的 wgrad（62 T）和视觉编码器的反向（33 T），而语言模型的前向与 dgrad 这两份大头都还在。
 
-### 4. 四种冻结组合的账
+### 3. 四种冻结组合的账
 
-同一条带三张图的样本，换不同的冻结组合（全部按第 2 节的规则记）：
+同一条带三张图的样本，换不同的冻结组合（全部按第 1 节的规则记）：
 
 | 训练的部件 | 视觉编码器 | merger ×4 | 语言模型 | 合计 | 相对全量 |
 |---|---:|---:|---:|---:|---:|
 | 全部（全量训练） | 3 倍：49.2 T | 3 倍：3.0 T | 3 倍：200.8 T | 253 T | 100% |
 | merger + 语言模型（冻结视觉编码器） | 1 倍：16.4 T | 3 倍：3.0 T | 3 倍：200.8 T | 220 T | 87% |
 | 只有 merger（第一阶段） | 1 倍：16.4 T | 3 倍：3.0 T | 2 倍（attention 3 倍）：138.8 T | 158 T | 62% |
+| 视觉编码器 + merger（冻结语言模型） | 3 倍：49.2 T | 3 倍：3.0 T | 2 倍（attention 3 倍）：138.8 T | 191 T | 76% |
 
-Table: Qwen3-VL-8B 一条带三张 1024² 图的样本在三种冻结组合下的训练 FLOPs
+Table: Qwen3-VL-8B 一条带三张 1024² 图的样本在四种冻结组合下的训练 FLOPs
 
 **说明**：
 
@@ -543,13 +675,21 @@ Table: Qwen3-VL-8B 一条带三张 1024² 图的样本在三种冻结组合下�
 - **冻结在后的模块，冻结只能省掉它的三分之一**（语言模型从 200.8 T 到 138.8 T），因为前向与 dgrad 都还在；
 - 第一阶段可训练的参数只有全量的 1.8%，算量却有 62%：**算量看梯度要穿过多少层，不看有多少参数在更新**。参数少省下的是显存（[第六章](#六字节账每样本字节数与显存)），不是算力。
 
-### 5. 冻结在前的模块不存激活
+### 4. 冻结与激活
 
-冻结还改变激活的账。冻结在前的模块不建反向图，激活为零；冻结在后的模块要为 dgrad 保存激活，只能省掉专门给 wgrad 用的那几份。
+激活是前向算出、留到反向用的中间结果。冻结的位置同样决定它要不要存：
 
-PyTorch 的 autograd 代码生成（`tools/autograd/gen_variable_type.py`）给每个要保存的输入加了 `grad_fn->should_compute_output(...)` 的判断：矩阵乘 $$y = xW$$ 的输入 $$x$$ 只在算 $$\partial W$$ 时用到，权重不需要梯度时就不保存它。但 LayerNorm、激活函数、attention 的反向都要用自己的输入或输出（attention 要 Q、K、V 和输出），这些照样要存。所以第一阶段的语言模型，激活比全量训练少一些，但不会少到零；练习脚本按全量估，是上限。
+| 位置 | 建反向图吗 | 激活 |
+|---|---|---|
+| 训练 | 建 | 全部要存 |
+| 冻结在后 | 建 | 只省掉专给 wgrad 用的那几份 |
+| 冻结在前 | 不建 | 不存 |
 
-### 6. 小结
+Table: 冻结的位置与激活
+
+冻结在后省得不多。矩阵乘 $$y = xW$$ 的输入 $$x$$ 只在算 $$\partial W$$ 时用到，权重冻结就不用存；但 LayerNorm、激活函数、attention 的反向都要用自己的输入或输出（attention 要 Q、K、V），这些照样要存。所以第一阶段的语言模型，激活比全量训练少一些，但不会少到零。本文按全量估，是上限。autograd 怎样判断一个输入要不要存，见[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html#1-requires_grad-是唯一的开关)。
+
+### 5. 小结
 
 - 一个部件按几倍前向记账：训练 3 倍；冻结在后 2 倍（attention 核心 3 倍）；冻结在前 1 倍。
 - VLM 第一阶段只训 1.6 亿参数的 merger，算量仍有全量的 62%，因为语言模型在 merger 之后，反向要穿过整个语言模型。
@@ -557,7 +697,7 @@ PyTorch 的 autograd 代码生成（`tools/autograd/gen_variable_type.py`）给�
 
 ## 六、字节账：每样本字节数与显存
 
-> **一个样本从磁盘到主干要搬多少字节，显存又被什么占住？[^q5]**
+> **一个样本从磁盘到主干要搬多少字节，显存又被什么占住？[^q7]**
 
 ### 1. 一个样本在每一站的字节数
 
@@ -576,40 +716,65 @@ Table: 四个算例每个样本在各站的字节数
 2. **冻结编码把图像与视频压回来，把文本放大。**FLUX 的 latent 512 KiB、Wan 的 latent 9.2 MiB，而两者进主干的文本嵌入都是 $$[512, 4096]$$ 的 bf16，在内存中 4 MiB。Wan 的离线脚本写盘时只留 226 个位置（有效 token 之后补零），盘上约 1.77 MiB，训练时再补到 512。要不要把这两样预先算好存起来，是[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)的存储账：算好之后，每个图像样本要读的从几百 KiB 变成 4.5 MiB。
 3. **Qwen3-VL 的 `pixel_values` 比解码后的图还大 8 倍。**处理器把每个 16×16 的 patch 摊平成 $$3 \times 2 \times 16 \times 16 = 1536$$ 个数（图像在时间维上复制一份，凑成视觉编码器要的 2 帧），以 fp32 存：一张 1024² 的图 $$4096 \times 1536 \times 4$$ 字节 = 24 MiB。
 
-### 2. 显存：训练状态、冻结权重与激活
+### 2. 显存的参数侧：训练的 16 字节，冻结的 2 字节
 
-显存的三项各按什么记：
+- **训练的参数**：每参数 16 字节，即 bf16 参数与梯度各 2、fp32 主参数 4、Adam 的两个矩各 4，推导在[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)的[「混合精度的字节账」](/training-state-anatomy-memory-and-mfu.html#三混合精度的字节账16-与-18)一章；
+- **冻结的参数**：只有 bf16 权重，每参数 2 字节，没有梯度和优化器状态。
 
-- **训练的参数**：每参数 16 字节（bf16 参数与梯度各 2、fp32 主参数 4、Adam 的两个矩各 4），推导在[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)的[「混合精度的字节账」](/training-state-anatomy-memory-and-mfu.html#三混合精度的字节账16-与-18)一章；
-- **冻结的参数**：只有 bf16 权重，每参数 2 字节，没有梯度和优化器状态；
-- **激活**：按 Megatron 的每层每 token $$(18 + 4f/d) \cdot d$$ 字节估（FlashAttention、不切分、不重算；同一篇的[「激活的字节账」](/training-state-anatomy-memory-and-mfu.html#四激活的字节账sbh34--5ash)一章），全量重算时每层只留输入 $$2 N d$$ 字节，再加反向时展开的一层。
+| 算例 | 训练参数 × 16 | 冻结参数 × 2 |
+|---|---:|---:|
+| 8B LLM | 122 GiB | 0 |
+| FLUX.1-dev | 177 GiB | 9.3 GiB |
+| Wan2.1-14B（编码器在卡上时） | 213 GiB | 10.8 GiB |
+| Qwen3-VL-8B，全量 | 131 GiB | 0 |
+| Qwen3-VL-8B，第一阶段 | 2.4 GiB | 16.0 GiB |
 
-| 算例 | 训练参数 × 16 | 冻结参数 × 2 | 激活：不重算 | 激活：全量重算 |
-|---|---:|---:|---:|---:|
-| 8B LLM，4096 token | 122 GiB | 0 | 20.4 GiB（含 logits 3.5 GiB） | 5.1 GiB |
-| FLUX.1-dev，1024² | 177 GiB | 9.3 GiB | 25.6 GiB | 2.0 GiB |
-| Wan2.1-14B，720p 81 帧（编码器在卡上时） | 213 GiB | 10.8 GiB | 415 GiB | 39.2 GiB |
-| Qwen3-VL-8B，三张图，全量 | 131 GiB | 0 | 32.1 GiB | 6.2 GiB |
-| Qwen3-VL-8B，三张图，第一阶段 | 2.4 GiB | 16.0 GiB | 不超过 20.4 GiB | 不超过 5.1 GiB |
-
-Table: 四个算例单样本的显存（不切分）
+Table: 四个算例参数侧的显存（不切分）
 
 **说明**：
 
-1. **训练状态和 LLM 一样大，解法也一样。**几个主干的训练状态都在 120–215 GiB，一张卡放不下，用 FSDP（Fully Sharded Data Parallel，全分片数据并行）或 Megatron 的分布式优化器分到多卡——这部分照搬 LLM 训练。
+1. **训练状态和 LLM 一样大，解法也一样。**几个主干的训练状态都在 120–215 GiB，一张卡放不下，用 FSDP（Fully Sharded Data Parallel，全分片数据并行）或 Megatron 的分布式优化器分到多卡，照搬 LLM 训练的做法。
 2. **冻结参数是新的一项，而且不小。**FLUX 的 T5-XXL 每卡一份就是 9 GiB；8 卡 FSDP 时 DiT 的训练状态每卡约 22 GiB，T5 不分片的话占到它的四成。怎样放它是[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)的主题。
 3. **第一阶段的显存账整个翻过来。**训练状态从 131 GiB 降到 2.4 GiB，冻结权重 16 GiB 成了大头；算量却只降了 38%。
-4. **视频的激活一个样本就放不下。**Wan 的 75,600 个 token 不重算要 415 GiB，全量重算也要 39 GiB，加上训练状态，必须把一条序列切到多卡，Megatron-Bridge 的 Wan 14B 配方开 CP（Context Parallel，上下文并行）4，见[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)。
-5. **低分辨率图像的激活小，但 batch 大。**torchtitan 默认 256²、每卡 32 个样本：一个样本不重算 4.3 GiB，32 个就是 136 GiB，所以它的默认配置开全量重算（`FullActivationRematConfig`），32 个样本降到约 10 GiB。
 
-### 3. 小结
+> [!NOTE] 16 字节还是 18 字节
+> 梯度用 bf16 存是 16 字节，用 fp32 存是 18 字节，由框架的配置决定。本文一律按 16 记；《冻结模块放在哪》算 Qwen3-VL 时按 fp32 梯度记 18 字节，所以全量训练在那里是 147 GiB。
+
+### 3. 显存的激活侧：随 token 数线性增长
+
+激活按每层每 token $$(18 + 4f/d) \cdot d$$ 字节估。这是 bf16、FlashAttention、不切分、不重算时，一层要为反向留下的全部张量：
+
+- $$18d$$ 是和 MLP 中间维无关的部分：两个 LayerNorm 的输入、Q / K / V 投影的输入、Q、K、V、输出投影的输入、MLP 第一个线性层的输入，再加两个 dropout mask；
+- $$4f$$ 是 MLP 中间维上的两份：激活函数的输入与输出，各 $$f$$ 个数、每个 2 字节。
+
+逐项的推导在[「激活的字节账」](/training-state-anatomy-memory-and-mfu.html#四激活的字节账sbh34--5ash)一章。全量重算时每层只留输入 $$2 N d$$ 字节，再加反向时展开的一层。
+
+| 算例 | 激活：不重算 | 激活：全量重算 |
+|---|---:|---:|
+| 8B LLM，4096 token | 20.4 GiB（含 logits 3.5 GiB） | 5.1 GiB |
+| FLUX.1-dev，1024² | 25.6 GiB | 2.0 GiB |
+| Wan2.1-14B，720p 81 帧 | 415 GiB | 39.2 GiB |
+| Qwen3-VL-8B，三张图，全量 | 32.1 GiB | 6.2 GiB |
+| Qwen3-VL-8B，三张图，第一阶段 | 不超过 20.4 GiB | 不超过 5.1 GiB |
+
+Table: 四个算例单样本的激活（不切分）
+
+**说明**：
+
+1. **视频的激活一个样本就放不下。**Wan 的 75,600 个 token 不重算要 415 GiB，全量重算也要 39 GiB，加上训练状态，必须把一条序列切到多卡。Megatron-Bridge 的 Wan 14B 配方开 CP（Context Parallel，上下文并行）4，见[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)。
+2. **低分辨率图像的激活小，但 batch 大。**torchtitan 默认 256²、每卡 32 个样本：一个样本不重算 4.3 GiB，32 个就是 136 GiB，所以它的默认配置开全量重算（`FullActivationRematConfig`），32 个样本降到约 10 GiB。
+
+> [!NOTE] 这个公式用在本文的模型上是估算
+> 公式按标准 Transformer 层推出。Qwen3 的 MLP 是 SwiGLU，中间维上多存两份（K、V 比 Q 窄，省回一点），逐项列出来是每 token $$37d$$ 字节，比公式的 $$30d$$ 多两成。DiT 的 block 还有 adaLN 调制和 cross-attention，也不完全一样。用它看量级和比例，不用它定显存余量。
+
+### 4. 小结
 
 - 每样本字节数：LLM 16 KiB；图像解码后 MiB 级；视频解码后 214 MiB；文本嵌入 4 MiB，常常比图像 latent 还大。
-- 显存比 LLM 多两项：冻结参数（每参数 2 字节）和视觉 / 视频 token 带来的激活；冻结让训练状态变小，不让算量变小。
+- 显存比 LLM 多两项：冻结参数（每参数 2 字节）和视觉 / 视频 token 带来的激活；冻结让训练状态大幅变小，算量却降得不多（第一阶段还有 62%）。
 
 ## 七、秒的账：每样本时间与数据段的供给速率
 
-> **每个样本在 H100 上算多久？数据段每秒要供给多少样本？[^q6]**
+> **每个样本在 H100 上算多久？数据段每秒要供给多少样本？[^q8]**
 
 ### 1. 每样本时间
 
@@ -643,7 +808,7 @@ $$
 \text{进程数} \ge \frac{\text{每卡每秒的样本数} \times \text{每卡数} \times t_\text{decode}}{\text{每个进程的并行度}}
 $$
 
-$$t_\text{decode}$$ 是一个样本的解码、缩放、裁剪时间，取决于原图大小、解码库与 CPU，要在自己的机器上量（[第十章](#十练习multimodal_training_ledgerpy)的练习）。上表最后一列给出了要求的一半：
+$$t_\text{decode}$$ 是一个样本的解码、缩放、裁剪时间，取决于原图大小、解码库与 CPU，要在自己的机器上量（[第九章](#九账本脚本multimodal_training_ledgerpy)的练习）。上表最后一列给出了要求的一半：
 
 - **样本越便宜，数据段越紧**：FLUX 256² 按 torchtitan 的默认配方每卡每秒 8.5 个样本，一台 8 卡机每秒要解码、缩放 68 张原图；LLM 每卡每秒 2 个样本，读的是现成的整数；
 - **视频反过来**：Wan 一个样本 51 秒（主干 49.5 秒加 3D VAE 编码），每卡每秒只要 0.019 个样本、4.2 MiB 解码后的帧，数据段的压力在单个样本的解码量（214 MiB）和磁盘上的大文件，而不在速率上。
@@ -656,7 +821,9 @@ $$t_\text{decode}$$ 是一个样本的解码、缩放、裁剪时间，取决于
 - 冻结编码的占比随主干变小而变大：FLUX 1024² 算力不到 5%，256² 按配方的全量激活重算约占一步时间的 12%。
 - 数据段的要求是每卡每秒 $$1 / t_\text{sample}$$ 个样本：低分辨率图像最紧，视频最松。
 
-## 八、三个放大器：分辨率、帧数、图像数
+## 八、放大与对照
+
+> **换分辨率、换时长、换图像数，账上哪一项变得最快？[^q9]**
 
 账上有三个随样本变的乘数。前两个在扩散模型里，第三个在 VLM 里。
 
@@ -699,7 +866,7 @@ Table: Qwen3-VL-8B 一条 4096-token 样本在不同图像数下的训练 FLOPs
 
 第一阶段的数据是图文对，没有纯文本样本，那一格不填。图像数对 VLM 的放大没有分辨率、帧数那么剧烈，但它不体现在 token 数上：四行的序列长度都是 4096，打包器看不出它们的区别。
 
-## 九、与 LLM 训练的对照
+### 4. 与 LLM 训练的对照
 
 | 项 | 8B LLM，4096 token | FLUX.1-dev，1024² | Wan2.1-14B，720p 81 帧 | Qwen3-VL-8B，三张图 |
 |---|---|---|---|---|
@@ -718,136 +885,59 @@ Table: 四种样本的训练账对照
 
 **说明**：
 
-1. **算量与 LLM 同级的，系统上差在算量之外。**FLUX 与 VLM 的单样本 FLOPs 只比 LLM 多 16% 和 26%，差别在数据要解码（第六章）、冻结编码器占显存（第六章）、VLM 样本的算量随图像数变（第八章）。
+1. **算量与 LLM 同级的，系统上差在算量之外。**FLUX 与 VLM 的单样本 FLOPs 只比 LLM 多 16% 和 26%，差别在数据要解码（第六章）、冻结编码器占显存（第六章）、VLM 样本的算量随图像数变（本章第 3 节）。
 2. **视频在每一本账上都高两个量级**：FLOPs 99 倍、解码后字节一万三千倍、激活 20 倍，attention 成了主项。
 3. **冻结让参数账和算力账分开**：第一阶段的 VLM 只更新 1.8% 的参数，算量是全量的 62%。
 
-## 十、练习：`multimodal_training_ledger.py`
+### 5. 每一项由哪一篇处理
 
-下面的脚本把本文的全部公式写成代码，只用 Python 标准库，可以在笔记本上直接运行。它内置四个算例，输出每个样本的三段 FLOPs（含每个部件按几倍前向记）、每样本字节数、显存三项、单样本时间与每卡每秒要供给的数据量。
+| 账上的哪一项 | 问题 | 在哪一篇处理 |
+|---|---|---|
+| 数据段：解码后的字节、供给速率 | CPU 跟不上，GPU 就空等 | [《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html) |
+| $$N$$ 与图像数随样本变 | 各卡算量不同，快的等慢的 | [《变长样本》](/variable-length-samples-bucketing-and-packing.html) |
+| 冻结参数 × 2 字节、1 倍前向 | 占显存、占时间，却不更新 | [《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html) |
+| 主干的训练状态与激活 | 编码器让流水线不均；视频一个样本就放不下 | [《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html) |
+| 时间步、CFG 置空、EMA | FLOPs 不变，但多出随机量和一份权重 | [《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html) |
+| 采样验证 | 一次验证就是很多次推理 | [《评测与训练中的采样》](/generative-model-evaluation-and-in-training-sampling.html) |
+| 整张账 | 从模型和数据推出一份配置 | [《配置推导与排障》](/multimodal-training-configuration-and-troubleshooting.html) |
 
-```python title="multimodal_training_ledger.py：多模态训练的单样本账本"
-"""多模态与生成模型训练的单样本账本：数据、冻结编码、主干三段的 FLOPs、字节与秒。
+Table: 账上的每一项由后面哪一篇处理
 
-纯标准库。用法：
-  python multimodal_training_ledger.py                       # 四个算例
-  python multimodal_training_ledger.py --model flux --res 256
-  python multimodal_training_ledger.py --model wan --frames 49
-  python multimodal_training_ledger.py --model vlm --images 0 --train merger
-所有数字按公式估算，不是实测。
-"""
-import argparse
-from dataclasses import dataclass
+### 6. 小结
 
-PEAK = 989e12          # H100 SXM BF16 稠密峰值，FLOP/s
-HBM = 80e9             # 每卡显存，字节
-GiB = 2 ** 30
+- 分辨率与帧数进 $$N$$，attention 按 $$N^2$$ 涨；图像数不进语言模型的 token 数，只加在视觉编码器上。
+- 图像与 VLM 的单样本算量和 LLM 同级，系统上差在数据、冻结编码器和样本不均；视频在每一本账上都高一到四个量级。
 
+## 九、账本脚本：`multimodal_training_ledger.py`
 
-# ---------- 一个 Transformer 部件：前向 FLOPs、参数、激活 ----------
-@dataclass
-class Tower:
-    name: str
-    layers: int        # 含 attention 的层数
-    d: int             # 隐维度（attention 的 Q 宽度）
-    ffn: int           # MLP 中间维
-    p_tok: float       # 一个 token 经过的 GEMM 参数量
-    params: float      # 总参数量（显存按它算）
-    causal: bool = False
+本文的公式都写在一个脚本里，只用 Python 标准库，在 `ai-learning-labs` 的 `multimodal-training-infra/multimodal_training_ledger.py`：
 
-    def fwd(self, n_tok, n_seq=1):
-        """一次前向：线性项 2·P_tok·N + attention 项 4·L·n²·d（每条序列）。"""
-        n = n_tok / n_seq
-        attn = 4 * self.layers * n * n * self.d * n_seq
-        if self.causal:
-            attn /= 2
-        return 2 * self.p_tok * n_tok, attn
+```bash title="multimodal_training_ledger.py 的几种用法"
+# 四个算例
+python multimodal_training_ledger.py
+# torchtitan 默认配方的口径：256²、全量重算
+python multimodal_training_ledger.py --model flux --res 256 --recompute
+# 换帧数；只训 merger；两个 VAE 编码器逐级的 FLOPs
+python multimodal_training_ledger.py --model wan --frames 49
+python multimodal_training_ledger.py --model vlm --images 3 --train merger
+python multimodal_training_ledger.py --vae
+```
 
-    def act_bytes(self, n_tok, recompute=False):
-        """为反向保留的激活：Megatron 的 s·h·(18 + 4f/h)，FlashAttention、无 TP。
+核心是下面三个函数。第一个是第四章的前向公式：
 
-        全量重算时每层只留输入（2·s·h 字节），反向时再展开一层。
-        """
-        layer = n_tok * self.d * (18 + 4 * self.ffn / self.d)
-        if recompute:
-            return n_tok * self.d * 2 * self.layers + layer
-        return layer * self.layers
+```python title="Tower.fwd：一个 Transformer 部件的一次前向"
+def fwd(self, n_tok, n_seq=1):
+    """一次前向：线性项 2·P_tok·N + attention 项 4·L·n²·d（每条序列）。"""
+    n = n_tok / n_seq
+    attn = 4 * self.layers * n * n * self.d * n_seq
+    if self.causal:
+        attn /= 2
+    return 2 * self.p_tok * n_tok, attn
+```
 
+后两个是第五章的规则：先判断一个部件按几倍记，再沿前向的顺序把整条链走一遍，记住前面有没有训练的部件：
 
-def gemm_params(layers, d, d_q, d_kv, ffn, gated, extra=0.0):
-    attn = d * d_q * 2 + d * d_kv * 2                # Q、O 与 K、V 投影
-    mlp = d * ffn * (3 if gated else 2)
-    return layers * (attn + mlp) + extra
-
-
-# Qwen3-8B：也是 Qwen3-VL-8B 的语言模型
-VOCAB = 151936
-LLM = Tower("Qwen3-8B", 36, 4096, 12288,
-            gemm_params(36, 4096, 4096, 1024, 12288, True, extra=4096 * VOCAB),
-            8.19e9, causal=True)
-# Qwen3-VL-8B 的视觉编码器（27 层 ViT）
-VIT = Tower("Qwen3-VL ViT", 27, 1152, 4304,
-            gemm_params(27, 1152, 1152, 1152, 4304, False, extra=1536 * 1152),
-            0.415e9)
-MERGER_P = 4608 * 4608 + 4608 * 4096            # 一个 merger：4608 → 4608 → 4096
-N_MERGERS = 4                                    # merger + 3 个 deepstack merger
-# FLUX.1-dev：19 个双流块 + 38 个单流块，一个 token 每块经过 12·d² 参数
-FLUX = Tower("FLUX.1-dev DiT", 57, 3072, 4 * 3072, 57 * 12 * 3072 ** 2, 11.9e9)
-# Wan2.1-14B：40 层；一个视频 token 每层过 self-attn 4d²、cross-attn 的 Q/O 2d²、FFN
-WAN = Tower("Wan2.1-14B DiT", 40, 5120, 13824,
-            40 * (6 * 5120 ** 2 + 2 * 5120 * 13824), 14.3e9)
-# 冻结的文本编码器：T5-XXL 与 umT5-XXL 的编码器结构相同（24 层、4096、门控 FFN 10240）
-T5 = Tower("T5-XXL encoder", 24, 4096, 10240,
-           gemm_params(24, 4096, 4096, 4096, 10240, True), 4.76e9)
-UMT5 = Tower("umT5-XXL encoder", 24, 4096, 10240, T5.p_tok, 5.68e9)
-CLIP_L = Tower("CLIP-L text", 12, 768, 3072, gemm_params(12, 768, 768, 768, 3072, False),
-               0.123e9)
-
-
-# ---------- VAE 编码器：逐层数卷积 ----------
-def conv(cin, cout, k, pix):
-    return 2 * cin * cout * k * pix
-
-
-def flux_vae_enc(h, w):
-    """FLUX 的 2D VAE 编码器：ch 128，ch_mult (1,2,4,4)，每级 2 个 ResNet 块。"""
-    f, c_in = conv(3, 128, 9, h * w), 128
-    for i, m in enumerate((1, 2, 4, 4)):
-        c = 128 * m
-        for _ in range(2):
-            f += conv(c_in, c, 9, h * w) + conv(c, c, 9, h * w)
-            f += conv(c_in, c, 1, h * w) if c_in != c else 0
-            c_in = c
-        if i < 3:
-            h, w = h // 2, w // 2
-            f += conv(c, c, 9, h * w)
-    n = h * w                                    # 中间块：2 个 ResNet + 1 个 attention
-    f += 4 * conv(512, 512, 9, n) + 8 * 512 * 512 * n + 4 * n * n * 512
-    return f + conv(512, 32, 9, n)
-
-
-def wan_vae_enc(h, w, frames):
-    """Wan 的因果 3D VAE 编码器：base 96，dim_mult (1,2,4,4)，后两次下采样压时间。"""
-    dims = [96, 96, 192, 384, 384]
-    t = frames
-    f = conv(3, 96, 27, t * h * w)
-    for i, (c_in, c) in enumerate(zip(dims[:-1], dims[1:])):
-        for _ in range(2):
-            f += conv(c_in, c, 27, t * h * w) + conv(c, c, 27, t * h * w)
-            f += conv(c_in, c, 1, t * h * w) if c_in != c else 0
-            c_in = c
-        if i < 3:
-            h, w = h // 2, w // 2
-            f += conv(c, c, 9, t * h * w)       # 每帧一次 2D 下采样
-            if i >= 1:                           # 时间下采样：每 4 帧一块
-                t = 1 + (frames - 1) // 4 * (2 if i == 1 else 1)
-                f += conv(c, c, 3, t * h * w)
-    n = h * w                                    # 中间块：逐帧 attention
-    f += 4 * conv(384, 384, 27, t * n) + t * (8 * 384 * 384 * n + 4 * n * n * 384)
-    return f + conv(384, 32, 27, t * n)
-
-
-# ---------- 冻结在前 / 在后：一个部件在反向里走几遍 ----------
+```python title="passes 与 chain：冻结的位置决定记几倍"
 def passes(trained, upstream_trained):
     """返回 (线性层倍数, attention 核心倍数)，以一次前向为 1。
 
@@ -862,184 +952,62 @@ def passes(trained, upstream_trained):
     return 1, 1
 
 
-@dataclass
-class Part:
-    name: str
-    lin: float         # 一次前向的线性项 FLOPs
-    attn: float        # 一次前向的 attention 项 FLOPs
-    trained: bool
-    act: float = 0.0   # 训练或需要 dgrad 时保留的激活字节
-    params: float = 0.0
-    act_rc: float = 0.0  # 全量重算时保留的激活字节
-    mfu: float = 0.4
-
-
-def chain(parts):
-    """parts 按前向顺序排列；返回每个部件的训练 FLOPs。"""
+def chain(parts, recompute=False):
+    """parts 按前向顺序排列；返回每个部件的训练 FLOPs。全量重算时，要反向的部件多做一次前向。"""
     out, upstream = [], False
     for p in parts:
         k_lin, k_attn = passes(p.trained, upstream)
+        if recompute and (p.trained or upstream):
+            k_lin, k_attn = k_lin + 1, k_attn + 1
         out.append((p, k_lin * p.lin + k_attn * p.attn, (k_lin, k_attn)))
         upstream = upstream or p.trained
     return out
+```
 
+FLUX 1024² 的输出：
 
-# ---------- 四个算例 ----------
-def llm_sample(seq=4096):
-    lin, attn = LLM.fwd(seq)
-    act = LLM.act_bytes(seq) + seq * VOCAB * 6          # logits：bf16 + fp32
-    act_rc = LLM.act_bytes(seq, True) + seq * VOCAB * 6
-    parts = [Part("语言模型", lin, attn, True, act, LLM.params, act_rc=act_rc)]
-    data = {"原始（token id，int32）": seq * 4}
-    return f"Qwen3-8B，{seq} token", parts, data
-
-
-def flux_sample(res=1024, txt=512, jpeg_bpp=2.0):
-    """jpeg_bpp：JPEG 每像素约多少 bit，按训练分辨率估（假设，不是实测）。"""
-    n_img = (res // 16) ** 2
-    lin, attn = FLUX.fwd(n_img + txt)
-    t5 = sum(T5.fwd(txt))
-    clip = sum(CLIP_L.fwd(77))
-    parts = [Part("T5-XXL 编码", t5, 0, False, 0, T5.params),
-             Part("CLIP 编码", clip, 0, False, 0, CLIP_L.params),
-             Part("VAE 编码", flux_vae_enc(res, res), 0, False, 0, 84e6, mfu=0.2),
-             Part("DiT", lin, attn, True, FLUX.act_bytes(n_img + txt), FLUX.params,
-                  act_rc=FLUX.act_bytes(n_img + txt, True))]
-    data = {"原始（JPEG，估）": res * res * jpeg_bpp / 8,
-            "解码裁剪后（fp32 张量）": res * res * 3 * 4,
-            "VAE latent（bf16）": (res // 8) ** 2 * 16 * 2,
-            "T5 文本嵌入（bf16）": txt * 4096 * 2}
-    return f"FLUX.1-dev，{res}² 图，{txt} 个文本 token", parts, data
-
-
-def wan_sample(h=720, w=1280, frames=81, txt=512, mbps=8.0, fps=16):
-    """mbps：视频码率（假设）；Wan 2.1 生成 16 fps，81 帧约 5 秒。"""
-    f_lat = (frames - 1) // 4 + 1
-    n = (h // 16) * (w // 16) * f_lat
-    lin, attn = WAN.fwd(n)
-    cross = 4 * WAN.layers * n * txt * WAN.d            # cross-attention 的 QKᵀ 与 PV
-    parts = [Part("umT5 编码", sum(UMT5.fwd(txt)), 0, False, 0, UMT5.params),
-             Part("VAE 编码", wan_vae_enc(h, w, frames), 0, False, 0, 127e6, mfu=0.2),
-             Part("DiT", lin, attn + cross, True, WAN.act_bytes(n), WAN.params,
-                  act_rc=WAN.act_bytes(n, True))]
-    data = {"原始（视频码流，估）": mbps * 1e6 / 8 * frames / fps,
-            "解码后（uint8 RGB）": h * w * 3 * frames,
-            "VAE latent（bf16）": (h // 8) * (w // 8) * f_lat * 16 * 2,
-            "umT5 文本嵌入（bf16）": txt * 4096 * 2}
-    return f"Wan2.1-14B，{h}p {frames} 帧（{n:,} token）", parts, data
-
-
-def vlm_sample(images=3, res=1024, seq=4096, train=("vit", "merger", "llm"),
-               jpeg_bpp=2.0):
-    patches = (res // 16) ** 2 * images                 # 每张图 (res/16)² 个 patch
-    vit_lin, _ = VIT.fwd(patches)
-    vit_attn = VIT.fwd((res // 16) ** 2)[1] * images    # 每张图内部做 attention
-    merger = 2 * N_MERGERS * MERGER_P * patches / 4     # 2×2 合并后 1/4 个 token
-    lin, attn = LLM.fwd(seq)
-    logits = seq * VOCAB * 6
-    parts = [Part("ViT", vit_lin, vit_attn, "vit" in train,
-                  VIT.act_bytes(patches), VIT.params, act_rc=VIT.act_bytes(patches, True)),
-             Part("merger ×4", merger, 0, "merger" in train,
-                  0, N_MERGERS * MERGER_P),
-             Part("语言模型", lin, attn, "llm" in train, LLM.act_bytes(seq) + logits,
-                  LLM.params, act_rc=LLM.act_bytes(seq, True) + logits)]
-    data = {"原始（JPEG，估）": res * res * jpeg_bpp / 8 * images,
-            "解码后（uint8 RGB）": res * res * 3 * images,
-            "pixel_values（fp32 patch）": patches * 1536 * 4,
-            "token id（int32）": seq * 4}
-    title = f"Qwen3-VL-8B，{images} 张 {res}² 图、{seq} token，训练 {'+'.join(train)}"
-    return title, parts, data
-
-
-# ---------- 打印 ----------
-def fmt(x, unit="FLOPs"):
-    for k, s in ((1e18, "E"), (1e15, "P"), (1e12, "T"), (1e9, "G")):
-        if x >= k:
-            return f"{x / k:7.2f} {s}{unit}"
-    return f"{x:9.3g} {unit}"
-
-
-def fbytes(x):
-    for k, s in ((2 ** 30, "GiB"), (2 ** 20, "MiB"), (2 ** 10, "KiB")):
-        if x >= k:
-            return f"{x / k:8.2f} {s}"
-    return f"{x:8.0f} B"
-
-
-def report(title, parts, data, mfu, llm_ref):
-    rows = chain(parts)
-    total = sum(f for _, f, _ in rows)
-    secs = sum(f / (PEAK * (mfu if p.trained else p.mfu)) for p, f, _ in rows)
-    print(f"\n=== {title}")
-    print("[1] 三段的 FLOPs（以一次前向为 1 的倍数：线性项, attention 项）")
-    for p, f, k in rows:
-        tag = "训练" if p.trained else "冻结"
-        print(f"  {p.name:12s} {tag} ×{k} {fmt(f)}  占 {f / total:6.1%}")
-    print(f"  {'合计':12s}          {fmt(total)}  = LLM 样本的 {total / llm_ref:.2f} 倍")
-    print("[2] 每样本字节数（数据段）")
-    for k, v in data.items():
-        print(f"  {k:22s} {fbytes(v)}")
-    print("[3] 显存（单样本、不切分）")
-    train_p = sum(p.params for p in parts if p.trained)
-    frozen_p = sum(p.params for p in parts if not p.trained)
-    up, act, act_rc = False, 0.0, 0.0
-    for p in parts:
-        if p.trained or up:              # 冻结在前的部件不留激活
-            act += p.act
-            act_rc += p.act_rc
-        up = up or p.trained
-    print(f"  训练参数 ×16 字节  {fbytes(train_p * 16)}  （bf16 参数与梯度、fp32 主参数与 Adam）")
-    print(f"  冻结参数 ×2 字节   {fbytes(frozen_p * 2)}")
-    print(f"  激活，不重算       {fbytes(act)}")
-    print(f"  激活，全量重算     {fbytes(act_rc)}")
-    need = (train_p * 16 + frozen_p * 2 + act) / HBM
-    print(f"  不切分、不重算时要 {need:.1f} 张 80 GB 卡的显存")
-    print(f"[4] 秒（主干 MFU {mfu}）")
-    print(f"  一个样本 {secs:8.2f} s，每卡每秒要供给 {1 / secs:6.2f} 个样本")
-    for k, v in data.items():
-        print(f"  数据段读入 {k:22s} {fbytes(v / secs)}/s")
-    return total
-
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="all", choices=["all", "llm", "flux", "wan", "vlm"])
-    ap.add_argument("--res", type=int, default=1024)
-    ap.add_argument("--frames", type=int, default=81)
-    ap.add_argument("--images", type=int, default=3)
-    ap.add_argument("--train", default="vit,merger,llm",
-                    help="VLM 训练哪些部件，例如 merger 或 merger,llm")
-    ap.add_argument("--mfu", type=float, default=0.4)
-    a = ap.parse_args()
-
-    llm_ref = sum(f for _, f, _ in chain(llm_sample()[1]))
-    jobs = {"llm": lambda: llm_sample(),
-            "flux": lambda: flux_sample(res=a.res),
-            "wan": lambda: wan_sample(frames=a.frames),
-            "vlm": lambda: vlm_sample(images=a.images, res=a.res,
-                                      train=tuple(a.train.split(",")))}
-    for name in (jobs if a.model == "all" else [a.model]):
-        report(*jobs[name](), a.mfu, llm_ref)
-
-
-if __name__ == "__main__":
-    main()
+```text title="python multimodal_training_ledger.py --model flux 的输出"
+=== FLUX.1-dev，1024² 图，512 个文本 token
+[1] 三段的 FLOPs（以一次前向为 1 的倍数：线性项, attention 项）
+  T5-XXL 编码    冻结 ×(1, 1)    4.84 TFLOPs  占   2.1%
+  CLIP 编码      冻结 ×(1, 1)   13.30 GFLOPs  占   0.0%
+  VAE 编码       冻结 ×(1, 1)    4.88 TFLOPs  占   2.1%
+  DiT          训练 ×(3, 3)  223.09 TFLOPs  占  95.8%
+  合计                     232.83 TFLOPs  = LLM 样本的 1.16 倍
+[2] 每样本字节数（数据段）
+  原始（JPEG，估）               256.00 KiB
+  解码裁剪后（fp32 张量）            12.00 MiB
+  VAE latent（bf16）         512.00 KiB
+  T5 文本嵌入（bf16）              4.00 MiB
+[3] 显存（单样本、不切分）
+  训练参数 ×16 字节    177.32 GiB  （bf16 参数与梯度、fp32 主参数与 Adam）
+  冻结参数 ×2 字节       9.25 GiB
+  激活，不重算          25.55 GiB
+  激活，全量重算         1.95 GiB
+  不切分、不重算时要 2.8 张 80 GB 卡的显存
+[4] 秒（主干 MFU 0.4）
+  一个样本     0.60 s，每卡每秒要供给   1.66 个样本
+  数据段读入 原始（JPEG，估）               426.04 KiB/s
+  数据段读入 解码裁剪后（fp32 张量）            19.97 MiB/s
+  数据段读入 VAE latent（bf16）         852.08 KiB/s
+  数据段读入 T5 文本嵌入（bf16）              6.66 MiB/s
 ```
 
 可以试这几件事：
 
-1. 用 `--model flux --res 256` 与 `--res 1024` 各跑一次，比较冻结编码的占比，再把 `flux_sample` 里的 `txt=512` 改成 256，看 256² 时冻结编码的占比降到多少。
-2. 用 `--model vlm --train merger`、`--train merger,llm`、默认的全量各跑一次，对照第五章的表；再试 `--train vit`（只训视觉编码器、冻结后面的一切），想一想为什么这种组合几乎没有人用。
+1. 用 `--model flux --res 256 --recompute` 与 `--res 1024` 各跑一次，比较冻结编码的占比，再把 `flux_sample` 里的 `txt=512` 改成 256，看 256² 时冻结编码的占比降到多少。
+2. 用 `--model vlm --train merger`、`--train merger,llm`、默认的全量各跑一次，对照第五章的表；再试 `--train vit,merger`，看冻结语言模型能省多少。
 3. 用 `--model wan --frames 17` 到 `--frames 121`，记下激活（全量重算）一行，算一下每帧数要几张卡的上下文并行才能把激活压到 20 GiB 以内。
 4. 在自己的机器上量 $$t_\text{decode}$$：用 Pillow 打开一批 JPEG，缩放、裁剪成 256²，记下单张的平均耗时，代入[第七章](#七秒的账每样本时间与数据段的供给速率)的公式，算出 8 卡训练 FLUX 256² 需要几个数据加载进程。
-5. 把 `PEAK` 换成你手上的卡的 BF16 稠密峰值，把 `--mfu` 换成你实测的值，重算第九章的对照表。
+5. 把 `PEAK` 换成你手上的卡的 BF16 稠密峰值，把 `--mfu` 换成你实测的值，重算第八章的对照表。
 
-## 十一、本文小结
+## 十、本文小结
 
 ### 1. 要点回顾
 
 | 项 | 规则 | 数字 |
 |---|---|---|
+| 一步训练的十个环节 | 比 LLM 多冻结编码、加噪、EMA、采样验证 | 三个框架是同一行加噪公式 |
 | 一步训练的三段 | 数据（CPU 解码、缩放、裁剪）+ 冻结编码（只前向）+ 主干（前向加反向） | LLM 只有第三段 |
 | 扩散训练的一个样本 | 随机一个时间步、一次前向、一次反向 | FLUX 训练一个样本是推理一次生成的 1/9，Wan 1/33 |
 | FLOP 账 | 训练的部件 3 倍前向；前向 = $$2 P_\text{tok} N + 4 L N^2 d$$ | LLM 201 T；FLUX 1024² 223 T；Wan 81 帧 19.6 P；Qwen3-VL 三张图 253 T |
@@ -1064,13 +1032,13 @@ t_\text{sample} &= \sum_\text{部件} \frac{\text{FLOPs}_\text{部件}}{\text{�
 \end{aligned}
 $$
 
-## 十二、自测
+## 十一、自测
 
 1. torchtitan 默认用 256² 训练 FLUX.1-dev、T5 文本 512 个 token，配方开全量激活重算。一个样本的主干训练 FLOPs 是多少？冻结编码占一步时间的几成（主干与 T5 的 MFU 取 0.4，VAE 取 0.2）？为什么比 1024² 时高得多？
 
    <details markdown="1">
    <summary>答案</summary>
-   $$N = 256 + 512 = 768$$，主干前向 $$2 \times 6.45\text{B} \times 768 + 4 \times 57 \times 768^2 \times 3072 = 9.9 + 0.4 = 10.3$$ T，训练 31.0 T，全量重算再多一次前向，41.3 T，H100 上 104 ms。T5 仍是 512 个 token、4.84 T，12 ms；VAE 编码 0.27 T，按 MFU 0.2 约 1.4 ms；冻结编码约 14 ms，占一个样本 118 ms 的 12%（每卡 32 个样本，一步 3.78 s 里 0.44 s）。1024² 时编码的算力只占 4.2%：分辨率降下来，主干的算量跟着图像 token 数降，文本编码的算量只看文本长度，不变。详见[第八章](#八三个放大器分辨率帧数图像数)。
+   $$N = 256 + 512 = 768$$，主干前向 $$2 \times 6.45\text{B} \times 768 + 4 \times 57 \times 768^2 \times 3072 = 9.9 + 0.4 = 10.3$$ T，训练 31.0 T，全量重算再多一次前向，41.3 T，H100 上 104 ms。T5 仍是 512 个 token、4.84 T，12 ms；VAE 编码 0.27 T，按 MFU 0.2 约 1.4 ms；冻结编码约 14 ms，占一个样本 118 ms 的 12%（每卡 32 个样本，一步 3.78 s 里 0.44 s）。1024² 时编码的算力只占 4.2%：分辨率降下来，主干的算量跟着图像 token 数降，文本编码的算量只看文本长度，不变。详见[第八章](#八放大与对照)。
    </details>
 
 2. FLUX.1-dev 推理一张 1024² 的图走 28 步、无 CFG。训练一个 1024² 样本的 DiT 算量是推理一次生成的几分之一？为什么训练不需要走 28 步？
@@ -1091,7 +1059,7 @@ $$
 
    <details markdown="1">
    <summary>答案</summary>
-   语言模型在训练的部件之后，冻结在后：线性层 2 倍、attention 3 倍，138.8 T。视觉编码器 3 倍 49.2 T、merger 3 倍 3.0 T，合计 191 T，是全量 253 T 的 75%，只省约四分之一：语言模型的前向和 dgrad 都省不掉。详见[第五章](#五冻结的位置决定反向走多远)。
+   语言模型在训练的部件之后，冻结在后：线性层 2 倍、attention 3 倍，138.8 T。视觉编码器 3 倍 49.2 T、merger 3 倍 3.0 T，合计 191 T，是全量 253 T 的 76%，只省约四分之一：语言模型的前向和 dgrad 都省不掉。详见[第五章](#五冻结的位置决定反向走多远)。
    </details>
 
 5. 文本编码器在训练的 DiT 之前，冻结。它要不要为反向保存激活？如果把它换到训练的部件之后（例如一个冻结的奖励模型接在生成网络后面算 loss），又怎样？
@@ -1115,16 +1083,22 @@ $$
    按 torchtitan 的默认配方（全量重算）单样本 0.118 s，每卡每秒 8.5 个，8 卡 68 个；不重算是 0.092 s、整机 87 个。每个进程每秒处理 40 张，至少 $$68 / 40 = 1.7$$，取 2 个（不重算时 $$87 / 40 \approx 2.2$$，取 3 个），再留出余量。25 ms 是题目给的假设，实际值要在自己的机器上量。详见[第七章](#七秒的账每样本时间与数据段的供给速率)。
    </details>
 
-[^q0]: FLUX.1-dev 1024²：VAE 压 8 倍、2×2 打包，4,096 个图像 token 加 512 个文本 token，$$N = 4608$$。DiT 一次前向 $$2 \times 6.45\text{B} \times 4608 + 4 \times 57 \times 4608^2 \times 3072 = 59.5 + 14.9 = 74.4$$ T，训练是前向加反向共 3 倍，223 T。T5-XXL 编码 512 个 token 4.84 T，VAE 编码器逐层数卷积 4.88 T，CLIP 0.01 T，冻结编码合计 9.7 T，占 4.2%。与 8B LLM 一条 4096-token 序列的 201 T 同一个量级。换成 Wan2.1-14B 720p 81 帧：75,600 个 token，前向 6.52 P，其中 attention 4.68 P（72%），训练 19.6 P，是 LLM 样本的约 100 倍；变了两个量级的是 attention 项（14.9 T → 4.68 P，约 315 倍），线性项只涨 30 倍；H100 上 MFU 0.4 时一个样本的主干约 49.5 s，加上 3D VAE 编码约 51 s。以上按公式估算。详见[第四章](#四flop-账四个算例的单样本算量)。
+[^q0]: FLUX.1-dev 1024²：VAE 压 8 倍、2×2 打包，4,096 个图像 token 加 512 个文本 token，$$N = 4608$$。DiT 一次前向 $$2 \times 6.45\text{B} \times 4608 + 4 \times 57 \times 4608^2 \times 3072 = 59.5 + 14.9 = 74.4$$ T，训练是前向加反向共 3 倍，223 T。T5-XXL 编码 512 个 token 4.84 T，VAE 编码器逐层数卷积 4.88 T，CLIP 0.01 T，冻结编码合计 9.7 T，占 4.2%。与 8B LLM 一条 4096-token 序列的 201 T 同一个量级。换成 Wan2.1-14B 720p 81 帧：75,600 个 token，前向 6.52 P，其中 attention 4.68 P（72%），训练 19.6 P，是 LLM 样本的约 100 倍；变了两个量级的是 attention 项（14.9 T → 4.68 P，约 315 倍），线性项只涨 30 倍；H100 上 MFU 0.4 时一个样本的主干约 49.5 s，加上 3D VAE 编码约 51 s。以上按公式估算。详见[第四章](#四flop-账训练是前向的-3-倍)。
 
 [^q1]: Megatron-Bridge 的 Qwen3-VL-8B 预训练配方冻结视觉编码器与语言模型，训练 merger 与 3 个 deepstack merger（约 1.6 亿参数，占 1.8%）。视觉编码器在 merger 之前，冻结在前，只做前向（三张 1024² 图 16.4 T），不建反向图；语言模型在 merger 之后，冻结在后，loss 的梯度必须穿过全部 36 层才能到达 merger，线性层要算 dgrad（2 倍前向，124 T），attention 的反向全是 dgrad（3 倍，14.8 T），只省掉 wgrad。合计约 158 T，全量训练 $$3 \times (17.4 + 67.0) = 253$$ T，前者是后者的 62%。详见[第五章](#五冻结的位置决定反向走多远)。
 
-[^q2]: 多出数据段和冻结编码段。数据段在 CPU 上把 JPEG / 视频解码、缩放、裁剪、分词（LLM 训练读的是离线分好词的整数）；冻结编码段在 GPU 上让不训练的编码器（文本编码器、VAE 编码器、冻结的 ViT）做一次前向，得到文本嵌入与 latent。torchtitan 的 FLUX 每步现算这两段，Megatron-Bridge 的 Wan 配方把它们离线做完、训练时只读。详见[第二章](#二一步训练的三段数据冻结编码主干)。
+[^q2]: 多出数据段和冻结编码段。数据段在 CPU 上把 JPEG / 视频解码、缩放、裁剪、分词（LLM 训练读的是离线分好词的整数）；冻结编码段在 GPU 上让不训练的编码器（文本编码器、VAE 编码器、冻结的 ViT）做一次前向，得到文本嵌入与 latent。torchtitan 的 FLUX 每步现算这两段，Megatron-Bridge 的 Wan 配方把它们离线做完、训练时只读。详见[第二章](#二一个训练步的十个环节)。
 
-[^q3]: flow matching 的带噪 latent $$x_t = (1-t)\, x_0 + t\, \epsilon$$ 在任意时间步都能由干净 latent 和噪声直接算出，训练每个样本随机取一个 $$t$$，加噪、前向一次、与目标 $$\epsilon - x_0$$ 算 MSE、反向一次，不需要像推理那样从纯噪声一步步走。训练一个样本是 3 次前向，推理一次生成是 $$T \times g$$ 次：FLUX 1024² 223 T 对 2.08 P（1/9），Wan 19.6 P 对 652 P（1/33）。时间步只改输入数值，不改算量。详见[第三章](#三扩散训练每个样本只走一次去噪网络)。
+[^q3]: torchtitan 写在模型类的 `FluxModel.preprocess_inputs` 里，编码也在这里每步现算；Megatron-Bridge 写在传给训练循环的 step 函数里（`FlowMatchingPipeline.step`），FLUX 与 Wan 的编码在训练前离线做完；diffusers 写在训练脚本的 `for` 循环里。三家的公式相同：$$x_t = (1-\sigma)\,x_0 + \sigma\,\epsilon$$，目标 $$\epsilon - x_0$$，MSE；不同的是 $$\sigma$$ 的分布。详见[第二章](#二一个训练步的十个环节)。
 
-[^q4]: 冻结在前（文本编码器、VAE、第一阶段的视觉编码器）：梯度在后面训练的部件那里就停了，它只做 1 倍前向，参数和输入都不需要梯度时 autograd 不建反向图、不存激活。冻结在后（第一阶段的语言模型）：梯度要穿过它，线性层要算 dgrad（共 2 倍前向），attention 的反向全是 dgrad（共 3 倍），只省掉 wgrad；大部分激活也要存，只省掉线性层专给 wgrad 用的输入。所以冻结在前能省掉三分之二，冻结在后只能省三分之一。详见[第五章](#五冻结的位置决定反向走多远)。
+[^q4]: flow matching 的带噪 latent $$x_t = (1-t)\, x_0 + t\, \epsilon$$ 在任意时间步都能由干净 latent 和噪声直接算出，训练每个样本随机取一个 $$t$$，加噪、前向一次、与目标 $$\epsilon - x_0$$ 算 MSE、反向一次，不需要像推理那样从纯噪声一步步走。训练一个样本是 3 次前向，推理一次生成是 $$T \times g$$ 次：FLUX 1024² 223 T 对 2.08 P（1/9），Wan 19.6 P 对 652 P（1/33）。时间步只改输入数值，不改算量。详见[第三章](#三扩散训练每个样本只走一次去噪网络)。
 
-[^q5]: 字节：LLM 一条 4096-token 序列从磁盘到 GPU 都是 16 KiB；FLUX 1024² 的 JPEG 几百 KiB，解码裁剪后 12 MiB（fp32），进主干前是 512 KiB 的 latent 加 4 MiB 的 T5 嵌入；Wan 720p 81 帧解码后 214 MiB，latent 9.2 MiB；Qwen3-VL 三张图的 `pixel_values` 72 MiB。显存：训练的参数每个 16 字节（主干 120–215 GiB，靠 FSDP 分片，与 LLM 相同），冻结的参数每个 2 字节（FLUX 的 T5 约 9 GiB），激活随 token 数线性（Wan 一个样本不重算 415 GiB、全量重算 39 GiB）。详见[第六章](#六字节账每样本字节数与显存)。
+[^q5]: 线性层前向一个矩阵乘，反向两个：dgrad $$\partial x = \partial y\, W^\top$$ 与 wgrad $$\partial W = x^\top \partial y$$，三个一样大。attention 前向两个矩阵乘（$$QK^\top$$、$$PV$$），反向对 $$Q$$、$$K$$、$$P$$、$$V$$ 各一个，共四个，合起来也是 3 倍。四个算例含冻结编码的单样本算量：8B LLM 201 T，FLUX 1024² 233 T，Wan 720p 81 帧 19.9 P，Qwen3-VL-8B 三张图 253 T。详见[第四章](#四flop-账训练是前向的-3-倍)。
 
-[^q6]: MFU 0.4 时：8B LLM 0.51 s，FLUX 1024² 0.60 s（冻结编码 37 ms），Qwen3-VL 三张图全量 0.64 s、第一阶段 0.40 s，Wan 720p 81 帧 51 s（3D VAE 编码约 1.9 s）。数据段每卡每秒要供给 $$1 / t_\text{sample}$$ 个样本：LLM 约 2 个，FLUX 1024² 1.7 个，FLUX 256²（torchtitan 默认配方，全量重算）8.5 个，Wan 0.019 个；数据加载进程数 ≥ 样本速率 × 单样本解码时间。详见[第七章](#七秒的账每样本时间与数据段的供给速率)。
+[^q6]: 冻结在前（文本编码器、VAE、第一阶段的视觉编码器）：梯度在后面训练的部件那里就停了，它只做 1 倍前向，参数和输入都不需要梯度时 autograd 不建反向图、不存激活。冻结在后（第一阶段的语言模型）：梯度要穿过它，线性层要算 dgrad（共 2 倍前向），attention 的反向全是 dgrad（共 3 倍），只省掉 wgrad；大部分激活也要存，只省掉线性层专给 wgrad 用的输入。所以冻结在前能省掉三分之二，冻结在后只能省三分之一。详见[第五章](#五冻结的位置决定反向走多远)。
+
+[^q7]: 字节：LLM 一条 4096-token 序列从磁盘到 GPU 都是 16 KiB；FLUX 1024² 的 JPEG 几百 KiB，解码裁剪后 12 MiB（fp32），进主干前是 512 KiB 的 latent 加 4 MiB 的 T5 嵌入；Wan 720p 81 帧解码后 214 MiB，latent 9.2 MiB；Qwen3-VL 三张图的 `pixel_values` 72 MiB。显存：训练的参数每个 16 字节（主干 120–215 GiB，靠 FSDP 分片，与 LLM 相同），冻结的参数每个 2 字节（FLUX 的 T5 约 9 GiB），激活随 token 数线性（Wan 一个样本不重算 415 GiB、全量重算 39 GiB）。详见[第六章](#六字节账每样本字节数与显存)。
+
+[^q8]: MFU 0.4 时：8B LLM 0.51 s，FLUX 1024² 0.60 s（冻结编码 37 ms），Qwen3-VL 三张图全量 0.64 s、第一阶段 0.40 s，Wan 720p 81 帧 51 s（3D VAE 编码约 1.9 s）。数据段每卡每秒要供给 $$1 / t_\text{sample}$$ 个样本：LLM 约 2 个，FLUX 1024² 1.7 个，FLUX 256²（torchtitan 默认配方，全量重算）8.5 个，Wan 0.019 个；数据加载进程数 ≥ 样本速率 × 单样本解码时间。详见[第七章](#七秒的账每样本时间与数据段的供给速率)。
+
+[^q9]: attention 项，它按 $$N^2$$ 涨。FLUX 从 1024² 到 2048²，图像 token 变 4 倍，训练一个样本贵 5.6 倍；Wan 从 17 帧到 121 帧（7 倍），贵 18 倍。图像数的影响小得多：4096-token 的 Qwen3-VL 样本从纯文本到三张图，201 T 变 253 T，但序列长度不变，按 token 数打包时看不出来。详见[第八章](#八放大与对照)。

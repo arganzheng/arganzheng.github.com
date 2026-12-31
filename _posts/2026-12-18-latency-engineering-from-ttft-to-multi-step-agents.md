@@ -133,7 +133,7 @@ xychart-beta
 
 ### 4. 思考：推理模型在首字之前的一段
 
-用推理模型时，prefill 之后、第一个可见的回答 token 之前还有一段思考（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）。思考 token 与回答 token 一样逐个 decode，所以这一段的时长约等于思考 token 数乘每 token 时间，全部算进 TTFT。按第一章表里每 token 20–80 ms 算，想 500 个 token 就是 10–40 秒。开头那个 4 秒就有人关页面的 RAG 问答，如果换成默认开启思考的推理模型，光思考这一段就把预算用光了。
+用推理模型时，prefill 之后、第一个可见的回答 token 之前还有一段思考（《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）。思考 token 与回答 token 一样逐个 decode，所以这一段的时长约等于思考 token 数乘每 token 时间，全部算进 TTFT。按第一章表里每 token 20–80 ms 算，想 500 个 token 就是 10–40 秒。开头那个 4 秒就有人关页面的 RAG 问答，如果换成默认开启思考的推理模型，光思考这一段就把预算用光了。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -162,7 +162,7 @@ flowchart TB
 
 ②和③的 TTFT 一样长，差别只在用户等的那段时间里看不看得到东西。这一段由三件事决定：effort 定它多长，没有精确的预算能卡住它，流里给不给用户看决定它算不算「卡」。
 
-**1、effort 档位决定这一段多长。** effort 是倾向，不是预算：同一档下简单问题想得少、难题想得多（[《API 契约（二）》的「effort：一个旋钮，三条曲线」一章](/reasoning-models-as-components-thinking-effort-and-state.html#三effort一个旋钮三条曲线)）。落到延迟上有两条：
+**1、effort 档位决定这一段多长。** effort 是倾向，不是预算：同一档下简单问题想得少、难题想得多（[《推理模型的 API》的「effort：一个旋钮，三条曲线」一章](/reasoning-models-as-components-thinking-effort-and-state.html#三effort一个旋钮三条曲线)）。落到延迟上有两条：
 
 1. 选档看延迟曲线。在评测集上每一档量一遍 TTFT 的 p95，用户在等的路径选质量不掉的最低档，或者关掉思考：OpenAI 用 `effort: none`（支持的模型），Anthropic 用 `thinking: disabled`（Opus 5 上只在 effort ≤ `high` 时允许），DeepSeek 切到非 thinking 模式；Gemini 3.x 最低是 `thinking_level: low`，不能完全关。
 2. 思考让 TTFT 的分布变宽。同一档下难题想得久，p95 由难题决定，所以定档看 p95 不看均值。按路径分档：意图分类、改写查询用 `low` 或关闭，需要多步推理的回答用 `high`；agent 里逐步选档见[第五章](#五agent-的多步延迟)。
@@ -185,7 +185,7 @@ Table: 思考期间流里到达的内容
 
 做法：
 
-1. 默认给状态，不给原文。思考一开始就推「正在思考」和已用秒数（agent 推步骤流），首次反馈回到 1 秒左右，也就是图里的③。思考内容不是可靠的解释（[《API 契约（二）》的「三种可见性」一节](/reasoning-models-as-components-thinking-effort-and-state.html#1-三种可见性)），不当作「推理过程」给用户看。
+1. 默认给状态，不给原文。思考一开始就推「正在思考」和已用秒数（agent 推步骤流），首次反馈回到 1 秒左右，也就是图里的③。思考内容不是可靠的解释（[《推理模型的 API》的「三种可见性」一节](/reasoning-models-as-components-thinking-effort-and-state.html#1-三种可见性)），不当作「推理过程」给用户看。
 2. 产品确实要展示时只展示摘要，默认折叠，标明是摘要。DeepSeek 返回的完整 `reasoning_content` 也按这个处理：它长，且可能与最终答案不一致。
 3. 在 trace 里分开记「首个事件」和「首个回答 token」两个时间点，两者之差就是思考段；按 effort 档分开看它的 p95，这一段才能有自己的预算和告警。
 
@@ -205,7 +205,7 @@ Table: 思考期间流里到达的内容
 
 ### 2. 流式的三层
 
-- **token 流**：模型输出逐 token 推到前端（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的流式事件）。
+- **token 流**：模型输出逐 token 推到前端（《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的流式事件）。
 - **步骤流**：agent 的每一步（调了什么工具、拿到什么）推到前端（《工具、Agent 与 harness》的[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)的事件流）——用户看到"正在搜索…找到 3 个文件…正在修改…"比等 30 秒看结果好得多。
 - **进度与预估**：长任务给进度（完成 3 / 7 步）与预估——《产品与体验》讲呈现。
 
@@ -305,7 +305,7 @@ flowchart TB
 | **减步数** | PTC 把多步数据处理变一轮<br/>更好的工具描述减少试错<br/>工作流替代不必要的循环 | 最大 | 《工具、Agent 与 harness》的[《工具调用与 MCP》](/tool-calling-mcp-tool-search-and-programmatic-tool-calling.html)、[《最小 agent 循环的解剖》](/anatomy-of-the-agent-loop.html) |
 | **并行** | 一步内多个独立工具调用并行；独立子任务交给并行子 agent | 墙钟大降，token 不降 | 《工具、Agent 与 harness》的[《长任务的上下文管理与子 agent》](/long-horizon-context-management-and-subagents.html)、[《多 agent》](/multi-agent-orchestration-handoff-and-a2a.html) |
 | **级联** | 简单任务走短路径（一次调用），复杂的才进循环 | 多数任务变快 | 《检索与知识接入》的[《从流水线到 agentic retrieval》](/from-rag-pipelines-to-agentic-retrieval.html)、《模型作为组件》的[《选型》](/model-selection-beyond-leaderboards.html) |
-| **每步更快** | 缓存命中（agent 的前缀稳定——《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)）、卸载让每步 prefill 小、effort 按步选 | 每步降 30–70% | 《Prompt 与上下文工程》、《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html) |
+| **每步更快** | 缓存命中（agent 的前缀稳定——《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)）、卸载让每步 prefill 小、effort 按步选 | 每步降 30–70% | 《Prompt 与上下文工程》、《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html) |
 | **后台异步** | 长任务不让用户等，交付可审阅的中间物 | 感知延迟归零 | 《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html) |
 | **步骤流** | 每步推事件 | 感知 | 本篇第三章 |
 

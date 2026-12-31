@@ -135,7 +135,7 @@ Table: 本文的章节安排
 
 Table: 三类任务的七层预算参考
 
-最后一行是最常被忘的：Claude Code 预留约 33K（16.5%），因为压缩摘要本身要用模型生成、模型回答也要空间；推理模型的思考 token 也算输出（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）。**触发线 = 窗口 − 预留**，Claude Code 的 83.5% 就是 100% − 16.5%。
+最后一行是最常被忘的：Claude Code 预留约 33K（16.5%），因为压缩摘要本身要用模型生成、模型回答也要空间；推理模型的思考 token 也算输出（《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）。**触发线 = 窗口 − 预留**，Claude Code 的 83.5% 就是 100% − 16.5%。
 
 ### 2. 三条线
 
@@ -329,7 +329,7 @@ flowchart LR
 
 ### 4. 压缩与推理状态
 
-《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)讲过：推理模型的思考块跨轮保留，编辑历史中间会让校验失败或丢失推理状态。压缩替换了整段历史，必然丢掉思考块——所以**压缩只能在一个思考链结束处做**（模型给出最终回答之后、下一个用户请求之前），不能在工具循环中间。Codex 的"循环边界"触发点正是这个约束的体现：它等所有工具结果收齐、循环闭合，再压缩，再重放待处理请求。
+《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)讲过：推理模型的思考块跨轮保留，编辑历史中间会让校验失败或丢失推理状态。压缩替换了整段历史，必然丢掉思考块——所以**压缩只能在一个思考链结束处做**（模型给出最终回答之后、下一个用户请求之前），不能在工具循环中间。Codex 的"循环边界"触发点正是这个约束的体现：它等所有工具结果收齐、循环闭合，再压缩，再重放待处理请求。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%

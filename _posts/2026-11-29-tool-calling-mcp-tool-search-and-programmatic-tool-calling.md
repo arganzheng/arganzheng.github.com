@@ -7,7 +7,7 @@ tags: [AI, LLM, AI-Application, Agent, MCP, Tool Calling]
 catalog: true
 ---
 
-《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)讲了工具调用在**模型 API** 上的协议：模型返回 `tool_call`，应用执行，结果按 `call_id` 送回。这一篇讲工具的**生态协议**——工具从哪来、怎么被发现、怎么被授权、怎么被描述——以及 2026 年围绕"工具太多"出现的两个新机制：**tool search**（定义按需加载）与**程序化工具调用**（模型写一段程序调多个工具，只把结果送回）。
+《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)讲了工具调用在**模型 API** 上的协议：模型返回 `tool_call`，应用执行，结果按 `call_id` 送回。这一篇讲工具的**生态协议**——工具从哪来、怎么被发现、怎么被授权、怎么被描述——以及 2026 年围绕"工具太多"出现的两个新机制：**tool search**（定义按需加载）与**程序化工具调用**（模型写一段程序调多个工具，只把结果送回）。
 
 生态协议的事实标准是 **MCP**（Model Context Protocol）。它 2024 年 11 月由 Anthropic 发布，2025 年 12 月捐给 Linux 基金会下的 Agentic AI Foundation（Anthropic、OpenAI、Block 共同创始，治理按维护者而不是公司席位），TypeScript 与 Python SDK 各过十亿次累计下载，AWS 与 Google 都有几十个托管 MCP server。2026-07-28 版是它发布以来最大的修订，有破坏性变更——本篇第二章讲它改了什么、为什么。
 
@@ -67,9 +67,9 @@ flowchart TB
 
 | 来源 | 谁执行 | 谁定义 schema | 代表 |
 |---|---|---|---|
-| 应用自定义函数 | 你的代码 | 你 | 《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的 function calling |
+| 应用自定义函数 | 你的代码 | 你 | 《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的 function calling |
 | MCP server | server（本地进程或远程 HTTP） | server 暴露，client 发现 | 文件系统、GitHub、数据库、企业系统的 MCP server |
-| 供应商服务端工具 | 供应商 | 供应商 | web search、code interpreter、file search、computer use（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)「三、工具调用是一个协议」） |
+| 供应商服务端工具 | 供应商 | 供应商 | web search、code interpreter、file search、computer use（《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)「三、工具调用是一个协议」） |
 | harness 内置工具 | harness | harness | Codex 的 shell / `apply_patch` / `plan`；DeepSeek Harness 的 fs / shell / todo |
 
 Table: 工具的四个来源
@@ -163,13 +163,13 @@ flowchart TB
 - **用 MCP 接外部工具是默认**：主流 harness 都是 MCP client（Codex 的 `codex-mcp` / `rmcp-client` crate，DeepSeek Harness 的 `mcp` 包组，Claude Code 原生）；自己写的业务工具也可以做成 MCP server 让多个 agent 复用。
 - **检查 server 的规范版本**：2026-07-28 有破坏性变更，旧 server 在新 client 上可能要改。
 - **远程 server 必须做授权**：HTTP 传输的 server 应实现 OAuth 2.1 流程，token 带 `resource`、server 校验受众；stdio 的 server 从环境取凭据、不做 OAuth。
-- **安全**：MCP 规范的安全章节写得直白——它"通过任意数据访问与代码执行路径实现强大能力"，一个恶意或被攻陷的 server 就是一个注入源与数据出口。工具返回是不可信输入（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）；每个 server 当作一个权限主体，权限按最小原则给（[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)）。
+- **安全**：MCP 规范的安全章节写得直白——它"通过任意数据访问与代码执行路径实现强大能力"，一个恶意或被攻陷的 server 就是一个注入源与数据出口。工具返回是不可信输入（《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）；每个 server 当作一个权限主体，权限按最小原则给（[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)）。
 
 ## 三、工具描述与它的位置
 
 ### 1. 描述是 prompt
 
-《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)讲过：工具的名字、描述、参数 schema 三部分都是模型读的文本，写法决定用不用对。2026 年的补充是**描述与系统提示的分工**：工具描述说"这个工具做什么、参数是什么、什么时候用 / 不用"；系统提示说跨工具的政策（《Prompt 与上下文工程》的[《prompt 设计》](/prompt-design-patterns-vs-wording.html)：先搜再答、哪些要确认、并行偏好、工具预算）。Codex 把项目的 `AGENTS.md` 拼进系统提示（`core/src/agents_md.rs`），DeepSeek Harness 的 `system-prompt` 包负责 prompt 段与工具 schema 的组装——两家都把"工具怎么用"的政策与"工具是什么"的定义分开放。
+《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)讲过：工具的名字、描述、参数 schema 三部分都是模型读的文本，写法决定用不用对。2026 年的补充是**描述与系统提示的分工**：工具描述说"这个工具做什么、参数是什么、什么时候用 / 不用"；系统提示说跨工具的政策（《Prompt 与上下文工程》的[《prompt 设计》](/prompt-design-patterns-vs-wording.html)：先搜再答、哪些要确认、并行偏好、工具预算）。Codex 把项目的 `AGENTS.md` 拼进系统提示（`core/src/agents_md.rs`），DeepSeek Harness 的 `system-prompt` 包负责 prompt 段与工具 schema 的组装——两家都把"工具怎么用"的政策与"工具是什么"的定义分开放。
 
 ### 2. 从模型的视角写
 
@@ -183,7 +183,7 @@ DeepSeek Harness 的仓库规范里有一条值得照搬："**从模型的视角
 
 ### 1. 问题
 
-一个 agent 接十几个 MCP server，每个暴露几个到几十个工具，完整 schema 加起来几千到上万 token，每一步都在上下文里（《Prompt 与上下文工程》的[《上下文的解剖》](/anatomy-of-the-context-window.html)的 ②）。三个代价：预算、缓存前缀（工具定义在最前，任何一个 server 的变化让一切失效——《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)）、选择准确率（工具越多模型越容易选错——《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）。
+一个 agent 接十几个 MCP server，每个暴露几个到几十个工具，完整 schema 加起来几千到上万 token，每一步都在上下文里（《Prompt 与上下文工程》的[《上下文的解剖》](/anatomy-of-the-context-window.html)的 ②）。三个代价：预算、缓存前缀（工具定义在最前，任何一个 server 的变化让一切失效——《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)）、选择准确率（工具越多模型越容易选错——《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）。
 
 ### 2. 做法
 

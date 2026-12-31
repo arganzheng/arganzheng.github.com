@@ -1,0 +1,18 @@
+# 去掉的内容去了哪里 for /versions/generative-model-evaluation-and-in-training-sampling/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "eval_ledger.py 全文"
+    status: 挪走
+    to: "ai-learning-labs 的 multimodal-training-infra/eval_ledger.py"
+    why: "正文留公式、结果表和三个可以试的改动。"
+  - item: "异步验证的两个配方与 eval_watch.sh 全文"
+    status: 挪走
+    to: "ai-learning-labs 的 multimodal-training-infra/torchtitan_flux_eval/"
+    why: "怎样接起来、容易出错的几处写进第六章方案二，完整文件放仓库。"
+  - item: "总览里逐章的说明列表与章节安排表"
+    status: 合并
+    to: "主线图的各框"
+    why: "三处讲同一件事。"
+  - item: "第八章《练习》"
+    status: 合并
+    to: "第六章第 2、5 节与小结后的配套代码"
+    why: "放到各自要验证的数字旁边。"

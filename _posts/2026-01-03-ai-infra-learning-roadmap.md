@@ -313,13 +313,13 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 十篇，两类负载。理解类一篇：VLM 跑在 vLLM、SGLang 的 LLM 主路径上，引擎里的机制（占位符展开、encoder 预算与缓存、多模态 prefix cache）在 08 的[《请求形态的扩展：multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html)；这一篇只做总结与补充——编码一张图相当于多少 prefill token、多图与视频让 prefill 与 KV 涨多少、编码结果缓存在哪几层、编码阶段什么时候单独部署（E / P / D）。生成类九篇：一次生成的三段（文本编码器、DiT × 步数 × CFG、VAE 解码）的 FLOPs、显存与时间账，以及为什么单请求就是 compute-bound；单卡的 attention 后端、编译、FP8 / INT4（SVDQuant）、offload 与 VAE 分块；相邻去噪步的时间冗余（TeaCache、First-Block Cache、Cache-DiT 一族）；视频的十万级 token 让 attention 占到七成之后的稀疏化（Sparse VideoGen、Radial Attention、STA）；多卡为什么用序列并行、CFG 并行与 PipeFusion 而不是张量并行；步数蒸馏与自回归视频（CausVid、Self-Forcing）之后哪些优化失效、KV cache 怎样回归；生成服务的请求形态、批处理为什么几乎不提吞吐、三段分离、LoRA / ControlNet 与异步任务 API；SGLang Diffusion、vLLM-Omni、xDiT 三个引擎的对照导读；配置推导、有损优化的质量评测与排障。
 
-它是推理主线的**另一半**：08 讲纯文本的 LLM serving，10 讲图片进来之后多了什么（理解类）与图片作为输出时的 compute-bound serving（生成类），后者几乎每一个系统答案都与 08 相反。SGLang 与 vLLM 两个 LLM serving 主项目都把扩散 / 全模态纳入了自己的框架，图像与视频生成已经是与 LLM 并列的一类 serving 负载，做推理的 Infra 工程师绕不开它。模型本身（扩散的数学、DiT、文生图与视频配方、步数蒸馏的方法）属于算法地图 L7 的[《多模态》](/multimodal-from-vision-encoders-to-diffusion.html)系列——《扩散模型（上）：DDPM》《扩散模型（下）：score matching、flow matching 与 classifier-free guidance》《Latent diffusion、DiT 与文生图配方》《自回归图像生成与统一模型》四篇。
+它是推理主线的**另一半**：08 讲纯文本的 LLM serving，10 讲图片进来之后多了什么（理解类）与图片作为输出时的 compute-bound serving（生成类），后者几乎每一个系统答案都与 08 相反。SGLang 与 vLLM 两个 LLM serving 主项目都把扩散 / 全模态纳入了自己的框架，图像与视频生成已经是与 LLM 并列的一类 serving 负载，做推理的 Infra 工程师绕不开它。模型本身（扩散的数学、DiT、文生图与视频配方、步数蒸馏的方法）属于算法地图 L7 的[《多模态》](/multimodal-from-vision-encoders-to-diffusion.html)系列——《扩散模型（上）——DDPM》《扩散模型（下）——score matching、flow matching 与 classifier-free guidance》《Latent diffusion、DiT 与文生图配方》《自回归图像生成与统一模型》四篇。
 
 #### 11 多模态与生成模型的训练基础设施：从一个 batch 到一次训练
 
 > **一个 8B 的 VLM 训一条带三张图的样本，比训一条 512 token 的纯文本贵 11 倍；FLUX 训一张 1024² 的图与 8B LLM 训 4096 token 算量相当；Wan 训一段 720p 视频是它的近九十倍。LLM 训练基础设施里哪些答案在这里照样成立，哪些要改？**
 
-九篇。负载画像：一步训练的三段账（数据、冻结编码、主干）与它和推理的差别；数据管线：视频解码与预处理放在哪、预先算好 latent 与文本嵌入的存储账、断点续训要存什么；变长样本：分辨率分桶、序列打包与跨 rank 的负载均衡；冻结模块放在哪：文本编码器、VAE 与冻结的 ViT 是每步现算、单独部署还是预先算好；异构模型怎样切：VLM 的视觉塔与 LLM 怎样放进流水线、视频 DiT 的上下文并行；扩散训练目标对系统的影响：时间步与噪声的随机数、CFG 置空、EMA 的显存与分片；评测与训练中的采样：生成模型的评测是一次推理；三个框架的对照与配置推导、排障。主框架 Megatron-Bridge（Qwen3-VL、FLUX、Wan 的训练配方），torchtitan 与 diffusers 作对照。
+十篇。负载画像：一步训练的三段账（数据、冻结编码、主干）与它和推理的差别；数据管线：视频解码与预处理放在哪、预先算好 latent 与文本嵌入的存储账、断点续训要存什么；变长样本：分辨率分桶、序列打包与跨 rank 的负载均衡；冻结模块放在哪：文本编码器、VAE 与冻结的 ViT 是每步现算、单独部署还是预先算好；异构模型怎样切：VLM 的视觉塔与 LLM 怎样放进流水线、视频 DiT 的上下文并行；扩散训练目标对系统的影响：时间步与噪声的随机数、CFG 置空、EMA 的显存与分片；评测与训练中的采样：生成模型的评测是一次推理；步数蒸馏的训练：教师、学生、fake 三个网络的算力、显存与多卡执行；三个框架的对照与配置推导、排障。主框架 Megatron-Bridge（Qwen3-VL、FLUX、Wan 的训练配方），torchtitan 与 diffusers 作对照。
 
 它是训练主线的**另一半**，与 10 对称：07 讲 LLM 训练，11 讲像素、帧与扩散目标进来之后多了什么。读者是做 LLM 训练基础设施、要接手多模态或生成模型训练的工程师。
 
@@ -363,7 +363,7 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 > **一个推理引擎怎样变成可以对外提供的 API？**
 
-Serving 平台（KServe / Triton Inference Server / Ray Serve / llm-d / Dynamo）怎样部署副本、按什么指标扩缩；模型网关怎样路由请求，怎样按租户限额、按 token 计费。MaaS 怎样把一个请求在多家供应商之间路由、切换和对账。
+五篇：推理副本与扩缩容（一个副本由哪些 Pod 组成、按什么指标扩缩、怎样排空）；Serving 平台选型（KServe、llm-d、Dynamo 各要写什么、替你生成什么，Triton Inference Server 和 Ray Serve 适合什么）；模型网关（怎样按前缀缓存和负载选副本、怎样按会话灰度）；多租户与配额（怎样按租户限额、排队、按 token 记账）；MaaS（一个请求怎样在多家供应商之间路由、切换和对账）。
 
 ### 支线：MLOps / LLMOps
 
@@ -373,7 +373,7 @@ Serving 平台（KServe / Triton Inference Server / Ray Serve / llm-d / Dynamo�
 
 > **一个训好的 checkpoint 怎样变成线上版本？上线之后怎样知道它跑得好不好、花了多少钱？**
 
-三篇：从 checkpoint 到可上线的模型（格式转换、量化、与引擎版本匹配、验收、版本登记）；评测与发布（评测当作批量推理来跑、分清噪声和退化、卡不够时怎样灰度、回滚要多久）；可观测与成本（GPU 指标与请求指标怎样对上、利用率的差距去了哪里、钱怎样分摊）。
+四篇：从 checkpoint 到可上线的模型（格式转换、量化、与引擎版本匹配、验收、版本登记）；评测与发布（评测当作批量推理来跑、分清噪声和退化、卡不够时怎样灰度、回滚要多久、怎样把发布流程固定下来）；GPU 利用率（GPU 指标与请求指标怎样对上、分配率和有效利用率的差距去了哪里）；GPU 成本与 FinOps（钱怎样分到团队、模型和租户，账单出来之后改什么、预留多少卡）。
 
 实验跟踪、流水线编排是 MLOps 的通用问题，与计算栈关系不大，不写。
 
@@ -385,7 +385,7 @@ Serving 平台（KServe / Triton Inference Server / Ray Serve / llm-d / Dynamo�
 
 > **训练样本怎样用 GPU 加工出来，又怎样不间断地喂给训练？**
 
-只讲与计算栈直接相关的四步：CPU 与 GPU 混合的数据流水线（以 Ray Data 为例，含 GPU 打分）、用 GPU 去重、合成数据的批量生成、交付给训练（分片、混合、流式读取与断点续读）。数据怎么选、怎么配比由算法地图的[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)讲；Kafka、Flink、数据湖与通用的 Spark 内容在架构视图上标了位置，但不写。
+只讲与计算栈直接相关的五步：CPU 与 GPU 混合的数据流水线（以 Ray Data 为例，含 GPU 打分）、用 GPU 去重、合成数据的批量生成、把 PDF 变成训练文本（先分流，再分别走 CPU 抽取与 GPU OCR）、交付给训练（分片、数据版本、混合、流式读取与断点续读）。数据怎么选、怎么配比由算法地图的[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)讲；Kafka、Flink、数据湖与通用的 Spark 内容在架构视图上标了位置，但不写。
 
 ### 横切：每一块都用得上的方法
 
@@ -483,7 +483,7 @@ flowchart LR
 
 | 步 | 先读 | 读完会碰到的问题 | 往下到 |
 |---|---|---|---|
-| 1 | 15 模型服务：Serving 平台与模型网关两篇 | 为什么扩一个副本要等好几分钟？为什么同一个会话要路由到同一个副本？ | 08 |
+| 1 | 15 模型服务：推理副本与扩缩容、模型网关两篇 | 为什么扩一个副本要等好几分钟？为什么同一个会话要路由到同一个副本？ | 08 |
 | 2 | 08 vLLM：1–3、5、6 篇 | KV cache 为什么这么大？一次前向算了什么？ | 前置知识：模型结构 |
 | 3 | 《现代 LLM 结构》的算量与访存量、KV cache 两篇；没写过 Transformer 的先读《Transformer 原理与实现》 | 一张卡放不下怎么办？ | 08 的 9、10 篇，06 |
 | 4 | 06 通信与互联 | 一步里除了通信，时间都花在哪些 kernel 上？ | 08 的 7 篇，04 |

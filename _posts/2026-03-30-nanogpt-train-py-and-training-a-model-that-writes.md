@@ -470,7 +470,7 @@ def get_batch(split):
     return x, y
 ```
 
-PyTorch 自带的做法是 `Dataset` + `DataLoader` 两个类（[《算法工程师的工具箱（03）：PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)）；作者用一个函数代替，注释里自称「穷人的 DataLoader」。
+PyTorch 自带的做法是 `Dataset` + `DataLoader` 两个类（[《算法工程师的工具箱（03）：PyTorch 使用层》](/pytorch-in-use-five-objects-and-a-training-loop.html)）；作者用一个函数代替，注释里自称「穷人的 DataLoader」。
 
 ### 1. 随机窗口，右移一位
 
@@ -1118,7 +1118,7 @@ scaler = torch.cuda.amp.GradScaler(enabled=(dtype == 'float16'))
 
 bf16 能表示的数几乎和 fp32 一样小，不需要它。`enabled=False` 时它的每个方法都是空操作，所以循环里不用写两套代码。
 
-混合精度的完整做法见[《算法工程师的工具箱》的《PyTorch 使用层（下）》第二章「混合精度」](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html#二混合精度)。
+混合精度的完整做法见[《算法工程师的工具箱》的《训练的显存账》第二章「混合精度」](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html#二混合精度)。
 
 > [!NOTE] 第二章开头那条 GradScaler 警告的来历
 > `device_type` 只认 `cuda`，CPU 和 Apple 芯片的 `mps` 都走 CPU 分支，所以第二章的训练是 fp32。但没有 CUDA 时 `dtype` 会选成 `float16`，GradScaler 因此以为要启用，发现没有 CUDA 又自己关掉，顺便打印一条警告。
