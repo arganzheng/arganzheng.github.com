@@ -372,7 +372,7 @@ vLLM v0.35.0 里手写 kernel 用到的语言有这些：
 
 越靠前，要自己决定的越多，新硬件的特性也越早能用；越靠后写得越快，性能越依赖编译器。各种语言的写法、编译方式、换来什么和锁定什么，见[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-nine-ways.html)。
 
-**后面几类算子里的例子**：低比特线性层的 Marlin（`csrc/quantization/marlin/`，CUDA C++，[《低比特线性层》](/low-bit-linear-layer-operators.html)）；MoE 的 Triton 专家实现（`fused_moe/experts/triton_moe.py`，[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)）；自定义 all-reduce（`csrc/custom_all_reduce.cu`，[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)）。训练侧「前向、反向各一个手写融合 kernel」是写反向的五种方式之一（[《带反向的算子》](/operators-with-backward.html)）。
+**后面几类算子里的例子**：低比特线性层的 Marlin（`csrc/quantization/marlin/`，CUDA C++，[《低比特线性层》](/low-bit-linear-layer-operators.html)）；MoE 的 Triton 专家实现（`fused_moe/experts/triton_moe.py`，[《MoE 层（上）——算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)）；自定义 all-reduce（`csrc/custom_all_reduce.cu`，[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)）。训练侧「前向、反向各一个手写融合 kernel」是写反向的五种方式之一（[《带反向的算子》](/operators-with-backward.html)）。
 
 ### 6. 调外部库：用别人写好的 kernel，自己只写一层封装
 

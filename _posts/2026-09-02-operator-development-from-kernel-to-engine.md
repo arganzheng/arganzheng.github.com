@@ -101,7 +101,7 @@ vLLM v0.35.0 和 PyTorch v2.14.0 里的各套选择机制，正好落在这三�
 | LoRA 线性层 | 每个请求各自的 adapter（槽位里的 A、B）；本步每行该用哪个 adapter | 构造带 LoRA 的层时分配槽位，adapter 用到时拷进空槽位<br/>kernel 在构造 LoRA 管理器时按平台定一次<br/>编号表每步重建 | 没有候选表：`punica_selector.py` 的 `get_punica_wrapper` 导入平台类 `get_punica_wrapper()` 给出的 `PunicaWrapper`，一个平台一种实现（CUDA、ROCm 上是两个 Triton kernel：shrink、expand）<br/>每步 `LoRAKernelMeta.prepare_tensors` 把各行的槽位号排序、计数，kernel 照表取权重 | [《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html) |
 | attention | 各后端互不兼容的 KV cache 布局与块大小、每步的元数据 | 构造 attention 层时选后端类；KV cache 随后按各层后端提的要求分配一次 | `v1/attention/selector.py` 的 `get_attn_backend`：平台给优先级表，后端自己检查配置，取排位最靠前的合格者<br/>KV cache 是全模型共用的一块缓冲区，各层取视图；后端通过 `customize_spec`、`supported_kv_cache_layouts`、`get_supported_kernel_block_sizes` 提要求 | [《attention 后端与 KV cache（上）》](/attention-backends-layout-write-and-read.html)、[《attention 后端与 KV cache（下）》](/attention-backends-selection-and-integration.html) |
 | 线性注意力与 SSM | 定长、每步原地改写的递推状态（conv_state、ssm_state）、每步的元数据 | 层类型定了，后端就定了<br/>prefill 的 kernel 在构造层时按平台和开关定，decode 的每步按 batch 的组成定<br/>状态随 KV cache 在启动时分配 | `MambaAttentionBackendEnum`：层的 `mamba_type` 一对一取后端类，没有优先级表<br/>层的构造函数里按平台和 `--gdn-prefill-backend`、`--mamba-backend`、`--mamba-prefill-backend` 选 kernel，有 Triton 写的通用实现兜底 | [《线性注意力与 SSM（上）》](/linear-attention-and-ssm-prefill-and-decode-kernels.html)、[《线性注意力与 SSM（下）》](/linear-attention-and-ssm-state-and-integration.html) |
-| MoE 层 | 各专家实现互不兼容的专家权重布局、跨卡通信方式 | 构造时选专家实现，权重加载后按它转换、拼装 | `fused_moe/oracle/` 按量化格式分的 9 个文件，逐个候选问 `is_supported_config` | [《MoE 层（下）：选择、调参与接入》](/moe-layer-operators-selection-and-integration.html) |
+| MoE 层 | 各专家实现互不兼容的专家权重布局、跨卡通信方式 | 构造时选专家实现，权重加载后按它转换、拼装 | `fused_moe/oracle/` 按量化格式分的 9 个文件，逐个候选问 `is_supported_config` | [《MoE 层（下）——选择、调参与接入》](/moe-layer-operators-selection-and-integration.html) |
 | ^^ | 本步的 token 数 | 每步 | 专家实现的 `apply` 开头按 token 数查分块参数；`fused_moe/configs/` 下 369 个调优 JSON，取最近的键 | ^^ |
 | all-reduce | 本步消息的大小 | 启动时建候选，每次调用选 | `CudaCommunicator.all_reduce` 里按固定顺序逐个问各候选的 `should_*`，第一个答应的执行，最后落到 pynccl | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html) |
 | reduce-scatter、all-gather 与 GEMM 的重叠 | 本步的 token 数 | 以 `GemmRsAr` 为例：启动时探测一次（`maybe_init_gemm_rs_ar`），构造模型时每个投影层检查一次（`can_run`），每次调用只看 token 数（`should_run`） | 没有统一的判断链：写了序列并行的模型在前向里自己选，例如 `GemmRsAr` 的 `should_run` 不答应时走「GEMM + `sp_reduce_scatter`」；门槛都是「token 数够多才融合」 | ^^ |
@@ -185,8 +185,8 @@ flowchart TB
     end
     subgraph P4["第四部分：整层算子 MoE"]
         direction TB
-        N10["<b>10《MoE 层（上）：算什么、怎样分段、现有实现》</b><br/>• 按专家排序，一次启动做完所有专家的矩阵乘<br/>• 路由、prepare、专家计算、finalize 四段，相邻两段靠什么对上<br/>• 现有专家实现差在哪"]
-        N11["<b>11《MoE 层（下）：选择、调参与接入》</b><br/>• 决定拆成两次：构造时选专家实现，每步按 token 数查分块参数<br/>• 常见部署选到谁；共享专家与合并的重叠<br/>• 加一种专家实现，让它支持 LoRA"]
+        N10["<b>10《MoE 层（上）——算什么、怎样分段、现有实现》</b><br/>• 按专家排序，一次启动做完所有专家的矩阵乘<br/>• 路由、prepare、专家计算、finalize 四段，相邻两段靠什么对上<br/>• 现有专家实现差在哪"]
+        N11["<b>11《MoE 层（下）——选择、调参与接入》</b><br/>• 决定拆成两次：构造时选专家实现，每步按 token 数查分块参数<br/>• 常见部署选到谁；共享专家与合并的重叠<br/>• 加一种专家实现，让它支持 LoRA"]
         N10 -- "每段各有几种做法，怎样选" --> N11
     end
     subgraph P5["第五部分：每步才定的算子"]
@@ -223,7 +223,7 @@ flowchart TB
 
 - 从[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)起，讲一类算子的各篇用同一个骨架：这类算子算什么（公式加一个能手算的小例子）→ 自己实现一个最小的（CPU 上能跑）→ 现有几种实现各是怎么做的 → 什么时候选哪种 → 接进引擎要实现哪些接口、怎么被选中 → 测试与验收；分上下篇的几类，两篇合起来走完这个骨架；
 - 第一部分：《算子的实现路线》讲三条实现路线、三种融合办法和取舍，后面各篇讲「几种做法」时都用这些名字；《无状态小算子——RMSNorm、激活与 RoPE》把骨架的前四步用在最简单的一类算子上；《算子接入——把 kernel 接进 PyTorch 和 vLLM》讲后两步，用 `SiluAndMul` 走一遍注册、用 `CustomOp` 接进 vLLM、测试和交付，这些步骤每一类算子都要做；
-- 第二部分是两类线性层：低比特线性层绑权重布局，构造时选 kernel、加载后重排；LoRA 线性层的基座可以是任何一种低比特实现，多出的那一半绑每个请求各自的 adapter。LoRA 另有两块内容放在它们所属的主题里：挂在 MoE 专家上的写法在[《MoE 层（下）：选择、调参与接入》](/moe-layer-operators-selection-and-integration.html#6-让它支持-lora)，训练时要多存什么在[《带反向的算子》](/operators-with-backward.html#6-挂上-lora多存一份输入)；
+- 第二部分是两类线性层：低比特线性层绑权重布局，构造时选 kernel、加载后重排；LoRA 线性层的基座可以是任何一种低比特实现，多出的那一半绑每个请求各自的 adapter。LoRA 另有两块内容放在它们所属的主题里：挂在 MoE 专家上的写法在[《MoE 层（下）——选择、调参与接入》](/moe-layer-operators-selection-and-integration.html#6-让它支持-lora)，训练时要多存什么在[《带反向的算子》](/operators-with-backward.html#6-挂上-lora多存一份输入)；
 - 第三部分是两类带跨步状态的序列算子：attention 的 KV cache 随序列增长、每步追加；线性注意力与 SSM 的状态定长、每步原地改写，沿用 attention 后端那套框架，但后端由层的类型直接定。两类都是上篇讲怎样算、下篇讲怎样接进引擎；
 - 第四部分：MoE 层同时绑专家权重的布局、跨卡通信方式和本步的 token 数，上篇讲算什么、怎样分段和现有实现，下篇讲两次决定、调参与接入；
 - 第五部分：通信和采样计算上毫无关系，放在一起是因为选择方式相同，都要到调用时按输入判断；
@@ -329,7 +329,7 @@ LoRA 线性层在基座的矩阵乘 $$xW$$ 旁边加一条低秩支路 $$s \cdot
 - 四个最小版本：按请求循环、按连续段（SGMV）、按 adapter 分组、每行取自己的（BGMV），矩阵乘次数依次是请求数 × 2、段数 × 2、adapter 数 × 2、恒为 2 次批量矩阵乘；结果在容忍度内相等，不逐位相等；
 - 自己写一个最小的 Triton kernel：shrink、expand 各一次启动算完所有组，难点是每组行数每步都变、grid 却要启动前定下，做法是把排序索引表交给 kernel，grid 按组开满、行数不够的 program 早退，按行号取 `x`、按槽位号读 A、B，都不复制；
 - 槽位布局：`lora_a_stacked` 每片 `[max_loras, 1, max_lora_rank, in]`，`lora_b_stacked` 每片 `[max_loras, 1, out, max_lora_rank]`，缩放系数在加载时乘进 B；`qkv_proj` 三片、`gate_up_proj` 两片；
-- 现有实现：vLLM 在 CUDA、ROCm 上用两个 Triton kernel，稳定排序得到按槽位排好的行号表，每个线程块按行号从原矩阵取行，`x` 不搬动；shrink 沿 `in` 做 split-K，expand 沿 `out` 分块加回基座输出，两步之间要等 shrink 全部加完，所以分两次启动；CPU 用 PyTorch 原语，XPU 用外部包的 BGMV kernel；MoE 层上的 LoRA 插在专家实现内部，写法在[《MoE 层（下）：选择、调参与接入》](/moe-layer-operators-selection-and-integration.html#6-让它支持-lora)；
+- 现有实现：vLLM 在 CUDA、ROCm 上用两个 Triton kernel，稳定排序得到按槽位排好的行号表，每个线程块按行号从原矩阵取行，`x` 不搬动；shrink 沿 `in` 做 split-K，expand 沿 `out` 分块加回基座输出，两步之间要等 shrink 全部加完，所以分两次启动；CPU 用 PyTorch 原语，XPU 用外部包的 BGMV kernel；MoE 层上的 LoRA 插在专家实现内部，写法在[《MoE 层（下）——选择、调参与接入》](/moe-layer-operators-selection-and-integration.html#6-让它支持-lora)；
 - 别处的做法：S-LoRA 让 adapter 和 KV cache 共用一个按页分配的池，按真实 rank 占页；SGLang 默认的 `csgmv` 仍是固定槽位，组再切成定长段、按真实 rank 屏蔽补 0 的列；FlashInfer 的 `SegmentGEMMWrapper` 用 grouped GEMM 做按连续段的矩阵乘；训练侧只训一个 adapter，重点换成反向、张量并行下 A、B 怎样摆、融合，为反向多存的一份输入在[《带反向的算子》](/operators-with-backward.html#6-挂上-lora多存一份输入)；
 - 怎么选：一张按 adapter 数、rank、混杂程度、prefill 与 decode 排的判断表；v0.35.0 里没有候选表，一个平台一个 `PunicaWrapper`；槽位的显存账，固定槽位还是统一分页；
 - 接进 vLLM：基座权重处理完后，`from_layer` 把层换成 23 个 `*WithLoRA` 之一，前向是基座的 `quant_method.apply` 加 `punica_wrapper.add_lora_linear`，基座是哪种低比特实现都可以；槽位由两层 LRU 管理；编号表和槽位预分配、原地写，才能进 CUDA Graph；
@@ -385,7 +385,7 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 文章：[《attention 后端与 KV cache（下）——怎样选、怎样接进 vLLM》](/attention-backends-selection-and-integration.html)
 
-### 8. 线性注意力与 SSM（上）：递推式与 prefill、decode 两套 kernel
+### 8. 线性注意力与 SSM（上）——递推式与 prefill、decode 两套 kernel
 
 混合模型里，一部分 attention 层换成了线性注意力或 SSM 层：Qwen3-Next-80B-A3B 有 48 层，每 4 层里只有 1 层是 attention，另外 3 层是 Gated DeltaNet。这类层也绑一份跨步的状态，但它不随序列增长，每来一个 token 原地改写一次。上篇讲这份状态怎样算出来。**每个 token 都要先读旧状态再改写它，这样的递推在 GPU 上怎样算得快？**
 
@@ -405,9 +405,9 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 实践：`linear-attention-ssm/` 下的 `linear_attn_hand.py`（3 个 token 用三种算法各算一遍）、`gdn_solve_hand.py`（两个 token 的方程组）、`gated_delta_rule.py`（GDN 的逐 token 递推、按块、decode 一步，prefill 接 decode 与一口气递推对照，Mamba2 套用同一套按块代码）、`conv_state.py`（短卷积的 prefill 接 decode）、`mamba1_scan.py`（Mamba-1 的并行前缀扫描与 Mamba-2 的块内矩阵对照）、`triton_gdn_prefill.py`（按块 prefill 的三个 Triton kernel）、`triton_gdn_decode.py`（GDN decode 一步的 Triton kernel，和逐 token 递推对拍）。
 
-文章：[《线性注意力与 SSM（上）：递推式与 prefill、decode 两套 kernel》](/linear-attention-and-ssm-prefill-and-decode-kernels.html)
+文章：[《线性注意力与 SSM（上）——递推式与 prefill、decode 两套 kernel》](/linear-attention-and-ssm-prefill-and-decode-kernels.html)
 
-### 9. 线性注意力与 SSM（下）：状态的存放、回退与接入
+### 9. 线性注意力与 SSM（下）——状态的存放、回退与接入
 
 每个请求在每个 GDN 层只有一个 conv_state 和一个 ssm_state，Qwen3-Next 上合计约 1.05 MiB，和上下文多长无关。它要和随序列增长的 KV cache 放进同一个显存池，又因为每步都被覆盖，回不到过去的某个时刻。**状态定长、原地改写，对存放、回退和接入各意味着什么？**
 
@@ -424,9 +424,9 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 实践：`linear-attention-ssm/` 下的 `state_bytes.py` 算 Qwen3-Next 的状态字节数和混合模型的 attention 块大小，`mamba_metadata.py` 列出一个混合 batch 的 Mamba2 元数据，`linear_attn_hand.py` 的后半演示几种回退办法。
 
-文章：[《线性注意力与 SSM（下）：状态的存放、回退与接入》](/linear-attention-and-ssm-state-and-integration.html)
+文章：[《线性注意力与 SSM（下）——状态的存放、回退与接入》](/linear-attention-and-ssm-state-and-integration.html)
 
-### 10. MoE 层（上）：算什么、怎样分段、现有实现
+### 10. MoE 层（上）——算什么、怎样分段、现有实现
 
 一个 MoE 层由路由、分发、专家计算、合并四段组成，每段有多种做法。它同时绑三样：专家权重的布局、跨卡通信方式、本步的 token 数。要说清「用哪个实现」怎样决定，先得知道这一层算什么、vLLM 把它拆成了哪几段、每一段有哪些现成的做法。**一个 MoE 层怎样从逐个专家循环变成一次启动做完，拆成几段以后相邻两段靠什么对上？**
 
@@ -444,9 +444,9 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 实践：`moe-layer/` 下的 `moe_min.py` 是朴素版、排序版和补齐布局，`triton_grouped_gemm.py` 是分组矩阵乘的 Triton kernel，`moe_modular.py` 的第 1、2 段把最小实现拆成 prepare/finalize 和专家两段。
 
-文章：[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)
+文章：[《MoE 层（上）——算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)
 
-### 11. MoE 层（下）：选择、调参与接入
+### 11. MoE 层（下）——选择、调参与接入
 
 同一个模型在不同的机器、不同的部署方式下会用到不同的专家实现。MoE 层绑的三样东西里，专家权重的布局和跨卡通信方式构造模型时就定了，本步的 token 数每一步才知道，所以「用哪个实现」不是一次定下的。**一个同时绑了几样东西的算子，决定怎样拆成几次做？**
 
@@ -466,7 +466,7 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 实践：`moe-layer/` 下 `moe_select.py` 重演六种部署的逐个询问；`moe_modular.py` 的第 4–6 段按本步 token 数查分块参数、算补齐多少行；`sorted_experts.py` 是一个新专家类的 PyTorch 版和 Triton 版。
 
-文章：[《MoE 层（下）：选择、调参与接入》](/moe-layer-operators-selection-and-integration.html)
+文章：[《MoE 层（下）——选择、调参与接入》](/moe-layer-operators-selection-and-integration.html)
 
 ### 12. 通信算子——all-reduce 及其与计算的重叠
 
@@ -657,10 +657,10 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 | 《LoRA：按请求挂不同 adapter 的线性层》 | [`operator-development/lora/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/lora)：`lora_min.py`、`triton_lora_shrink_expand.py` | 按槽位堆叠 adapter<br/>四个版本对数、数矩阵乘次数<br/>建每步的编号表<br/>按组取行的 shrink、expand Triton kernel | 四个版本结果在容忍度内相等，矩阵乘次数各不相同<br/>不挂的行、不整除块长的组也对得上 |
 | 《attention 后端与 KV cache（上）——KV 怎样排、写、读》 | [`operator-development/attention-backend/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/attention-backend)：`paged_attention.py`、`kv_layouts.py`、`fp8_kv_cache.py`、`prefix_and_window.py`、`triton_paged_decode.py` | 带分页 KV cache 的 attention<br/>几种物理布局<br/>FP8 KV cache 的两种读法<br/>prefix caching 与滑动窗口的元数据<br/>逐页读的 decode Triton kernel | 分页与不分页结果一致<br/>布局决定哪些 `view` 合法<br/>`k_scale` 取校准值和取 1.0 的误差差多少 |
 | 《attention 后端与 KV cache（下）——怎样选、怎样接进 vLLM》 | [`operator-development/attention-backend/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/attention-backend)：`vllm_lab_attention.py`、`check_lab_attention.py` | 把上篇的 kernel 接成后端 `LAB_ATTN`<br/>在 CPU 上核对它的登记和分派 | 纯 decode 的步走自己的 kernel，其余交给父类 |
-| 《线性注意力与 SSM（上）：递推式与 prefill、decode 两套 kernel》 | [`operator-development/linear-attention-ssm/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/linear-attention-ssm)：`linear_attn_hand.py`、`gdn_solve_hand.py`、`gated_delta_rule.py`、`conv_state.py`、`mamba1_scan.py`、`triton_gdn_prefill.py`、`triton_gdn_decode.py` | 三种算法手算<br/>两个 token 的方程组<br/>GDN 的递推、按块与 decode 一步<br/>短卷积<br/>Mamba-1 的扫描与 Mamba-2 的块内矩阵<br/>prefill 的三个 Triton kernel、decode 一步的 Triton kernel | 按块与逐 token 结果对上<br/>prefill 接 decode 与一口气递推一致<br/>块内衰减比不先掩码会出 NaN |
-| 《线性注意力与 SSM（下）：状态的存放、回退与接入》 | [`operator-development/linear-attention-ssm/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/linear-attention-ssm)：`state_bytes.py`、`mamba_metadata.py`、`linear_attn_hand.py` 后半 | 状态字节数与 attention 块大小<br/>混合 batch 的 Mamba2 元数据<br/>几种回退办法 | 状态不随序列增长<br/>回到过去要么有快照，要么能重放 |
-| 《MoE 层（上）：算什么、怎样分段、现有实现》 | [`operator-development/moe-layer/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/moe-layer)：`moe_min.py`、`triton_grouped_gemm.py`、`moe_modular.py` 第 1、2 段 | 朴素版、排序版、补齐布局；分组矩阵乘的 Triton kernel；分成两段的版本 | 三个索引数组；两段靠什么对上 |
-| 《MoE 层（下）：选择、调参与接入》 | [`operator-development/moe-layer/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/moe-layer)：`moe_select.py`、`moe_modular.py` 第 4–6 段、`sorted_experts.py` | 逐个询问候选；按本步 token 数查分块参数；写一个新专家类 | DeepEP low-latency 时前 10 个候选被拒<br/>300 个 token 取键 256<br/>补位行输出为 0 |
+| 《线性注意力与 SSM（上）——递推式与 prefill、decode 两套 kernel》 | [`operator-development/linear-attention-ssm/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/linear-attention-ssm)：`linear_attn_hand.py`、`gdn_solve_hand.py`、`gated_delta_rule.py`、`conv_state.py`、`mamba1_scan.py`、`triton_gdn_prefill.py`、`triton_gdn_decode.py` | 三种算法手算<br/>两个 token 的方程组<br/>GDN 的递推、按块与 decode 一步<br/>短卷积<br/>Mamba-1 的扫描与 Mamba-2 的块内矩阵<br/>prefill 的三个 Triton kernel、decode 一步的 Triton kernel | 按块与逐 token 结果对上<br/>prefill 接 decode 与一口气递推一致<br/>块内衰减比不先掩码会出 NaN |
+| 《线性注意力与 SSM（下）——状态的存放、回退与接入》 | [`operator-development/linear-attention-ssm/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/linear-attention-ssm)：`state_bytes.py`、`mamba_metadata.py`、`linear_attn_hand.py` 后半 | 状态字节数与 attention 块大小<br/>混合 batch 的 Mamba2 元数据<br/>几种回退办法 | 状态不随序列增长<br/>回到过去要么有快照，要么能重放 |
+| 《MoE 层（上）——算什么、怎样分段、现有实现》 | [`operator-development/moe-layer/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/moe-layer)：`moe_min.py`、`triton_grouped_gemm.py`、`moe_modular.py` 第 1、2 段 | 朴素版、排序版、补齐布局；分组矩阵乘的 Triton kernel；分成两段的版本 | 三个索引数组；两段靠什么对上 |
+| 《MoE 层（下）——选择、调参与接入》 | [`operator-development/moe-layer/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/moe-layer)：`moe_select.py`、`moe_modular.py` 第 4–6 段、`sorted_experts.py` | 逐个询问候选；按本步 token 数查分块参数；写一个新专家类 | DeepEP low-latency 时前 10 个候选被拒<br/>300 个 token 取键 256<br/>补位行输出为 0 |
 | 《通信算子——all-reduce 及其与计算的重叠》 | [`operator-development/per-step-selection/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/per-step-selection)：`shm_all_reduce.py`、`triton_all_reduce.py`、`rs_ag_overlap.py` | 共享内存版 all-reduce 与按大小选<br/>相加的 Triton kernel<br/>reduce-scatter 加 all-gather<br/>分块 GEMM + 逐块发送 | 少一次等待就会读到下一次的数；分块不改变结果 |
 | 《采样算子——每步按请求选实现》 | [`operator-development/per-step-selection/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/per-step-selection)：`sampling.py`、`threshold_details.py`、`logits_pipeline.py`、`spec_decode_rejection.py`、`spec_decode_four_kernels.py`、`triton_gumbel.py` | 过滤、Gumbel-max、不存状态的噪声<br/>logits 改写的顺序<br/>拒绝采样 | 同一个 seed 可复现；拒绝采样的输出分布等于目标分布 |
 | 《带反向的算子》 | [`operator-development/backward-operators/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/backward-operators) | RMSNorm 的三个带反向的版本、autograd 图、原地修改、带 dropout 的重计算<br/>前向、反向各一个 Triton kernel<br/>在一个小模型里换上自己的版本 | 各版本保存了什么；重算两遍不一致时不报错<br/>`dw` 两步归约的结果逐位可复现 |
@@ -715,10 +715,10 @@ vLLM IR 是 vLLM 在模型层和各家 kernel 之间加的一层函数式算子�
 | 05 | [LoRA：按请求挂不同 adapter 的线性层](/lora-operators.html) | 同一批里各行乘不同的 adapter 时，权重怎样放、每步怎样取、一次启动怎样算完 |
 | 06 | [attention 后端与 KV cache（上）——KV 怎样排、写、读](/attention-backends-layout-write-and-read.html) | 绑跨步状态的算子怎么实现，kernel 怎样逐页读历史，为什么要整个后端一起换 |
 | 07 | [attention 后端与 KV cache（下）——怎样选、怎样接进 vLLM](/attention-backends-selection-and-integration.html) | 启动时怎样选中一个后端，自己写的 kernel 要再交哪几个类 |
-| 08 | [线性注意力与 SSM（上）：递推式与 prefill、decode 两套 kernel](/linear-attention-and-ssm-prefill-and-decode-kernels.html) | 每步都要先读再改写的递推怎样在 GPU 上算得快，prefill 和 decode 为什么各要一套 kernel |
-| 09 | [线性注意力与 SSM（下）：状态的存放、回退与接入](/linear-attention-and-ssm-state-and-integration.html) | 定长、原地改写的状态放在哪，怎样回到过去，怎样接进 vLLM |
-| 10 | [MoE 层（上）：算什么、怎样分段、现有实现](/moe-layer-operators-computation-and-implementations.html) | 一个 MoE 层怎样一次启动做完所有专家，拆成几段以后靠什么对上 |
-| 11 | [MoE 层（下）：选择、调参与接入](/moe-layer-operators-selection-and-integration.html) | 同时绑几样东西的整层算子，「用哪个实现」怎样拆成几次决定，怎样加一种实现 |
+| 08 | [线性注意力与 SSM（上）——递推式与 prefill、decode 两套 kernel](/linear-attention-and-ssm-prefill-and-decode-kernels.html) | 每步都要先读再改写的递推怎样在 GPU 上算得快，prefill 和 decode 为什么各要一套 kernel |
+| 09 | [线性注意力与 SSM（下）——状态的存放、回退与接入](/linear-attention-and-ssm-state-and-integration.html) | 定长、原地改写的状态放在哪，怎样回到过去，怎样接进 vLLM |
+| 10 | [MoE 层（上）——算什么、怎样分段、现有实现](/moe-layer-operators-computation-and-implementations.html) | 一个 MoE 层怎样一次启动做完所有专家，拆成几段以后靠什么对上 |
+| 11 | [MoE 层（下）——选择、调参与接入](/moe-layer-operators-selection-and-integration.html) | 同时绑几样东西的整层算子，「用哪个实现」怎样拆成几次决定，怎样加一种实现 |
 | 12 | [通信算子——all-reduce 及其与计算的重叠](/communication-operators-all-reduce-and-overlap.html) | 每次调用才能定的选择写在哪里、代价是什么，通信怎样和 GEMM 重叠 |
 | 13 | [采样算子——每步按请求选实现](/sampling-operators.html) | 按这一批请求的参数每步选实现，logits 改写和投机解码各在哪一步 |
 | 14 | [带反向的算子](/operators-with-backward.html) | 把一个推理算子变成训练算子要多交什么，反向有哪几种写法，怎样换进训练框架 |
@@ -766,10 +766,10 @@ vLLM IR 是 vLLM 在模型层和各家 kernel 之间加的一层函数式算子�
 [^q17]: 把「先读旧值再改写」整块写成一个方程组。块内每个 token 要减去的旧值，等于块起点状态给出的一份，加上前面几个 token 刚写进去的贡献；后者只依赖更早的 token，所以系数矩阵是下三角的，一次解出整块的写入量。再把和块起点状态有关的部分拆出来：解方程组得到 u、w，两者都不依赖起点状态，所以所有块可以同时解；沿块排队的只剩 $$U = u - wS$$ 和更新 $$S$$ 这两次矩阵乘。详见[《线性注意力与 SSM（上）》的第三章第 2 节](/linear-attention-and-ssm-prefill-and-decode-kernels.html#2-一块之内解一个方程组)和[第 5 节](/linear-attention-and-ssm-prefill-and-decode-kernels.html#5-把块起点状态拆出方程组u-和-w)。
 [^q18]: 相同的是三样一起交：一种状态布局（从 KV cache 池里分页）、每步由 builder 建的元数据（哪些请求 decode、哪些 prefill、各自的状态槽位）、按这两样读写的 kernel，换实现要一起换。差别有四点：状态定长，不随序列增长，不开 prefix caching 时每个请求只占 1 块；每步原地改写，不是追加；后端只有声明类和 builder，计算写在层里，层类型一对一决定后端，不走优先级表，kernel 在层的构造函数里按平台和开关选，有 Triton 兜底；prefill 和 decode 是两套 kernel。详见[《线性注意力与 SSM（上）》的第七章](/linear-attention-and-ssm-prefill-and-decode-kernels.html#七什么时候选哪种)和[《线性注意力与 SSM（下）》的第四章](/linear-attention-and-ssm-state-and-integration.html#四接进-vllm)。
 [^q19]: 要么存一份过去的样子，要么能重新算出来。prefix caching 在块边界把状态拷成快照，命中时从快照接着算，所以 prefill 也要切在块边界上；投机解码给每个草稿 token 留一个槽位，验证完从被接受的最后一个槽位继续；实验性的 ReplaySSM 只把每步写进状态的量追加进一个环，用时从检查点重放。KV cache 不需要这些，截断到第 i 个 token 就是那时的样子。详见[《线性注意力与 SSM（下）》的第三章](/linear-attention-and-ssm-state-and-integration.html#三怎样回到过去的状态)。
-[^q20]: 路由先在所有专家上给 token 打分，选出分数最高的 top_k 个专家和各自的权重；token 只在选中的专家里算 FFN，结果按权重相加。7 个 token、4 个专家、top-2 的例子里算 14 次 FFN，全算是 28 次。照公式逐个专家循环，kernel 启动次数随专家数线性增长，每次矩阵乘的行数还不同。fused 的做法是把 M × top_k 个（token，专家）对按专家稳定排序，让同一个专家的行挨在一起，一个 grouped GEMM kernel 做完所有专家的矩阵乘。排序版比朴素版多三个索引数组：`order`（排序后第 p 行来自哪个展平下标）、`offsets`（每个专家行数的前缀和）、`inv`（`order` 的逆排列）；取输入用 `order // top_k`，还原用 `y_perm[inv]`。GPU 上每个专家的段还要补齐到块大小的整数倍，补位填 M × top_k，这是 `moe_align_block_size` 的输出布局。详见[《MoE 层（上）：算什么、怎样分段、现有实现》的第二章](/moe-layer-operators-computation-and-implementations.html#二moe-层算什么)和[第三章](/moe-layer-operators-computation-and-implementations.html#三自己实现一个最小的)。
-[^q21]: 四段：路由（Router）、量化与分发（prepare）、重排 + 专家矩阵乘 + 还原（专家计算）、送回与合并（finalize）；prepare 和 finalize 由同一个类实现，因为两头用同一套跨卡通信机制。相邻两段靠三样东西对上：同为 Modular 或同为 Monolithic 接口；激活格式满足 `is_superset`（`Standard`、`BatchedExperts`、`PaddedStandard`）；专家类的 `_supports_parallel_config` 接受这种通信方式。加权求和由谁做，通过专家段交出的 `TopKWeightAndReduce` 对象商定。现有的专家实现差在三处：排序结果是只交索引（Triton、Marlin）还是拷成按专家连续的缓冲（DeepGEMM、CUTLASS）；权重加载后要不要换摆法（DeepGEMM、Marlin、TRT-LLM 要换）；加权求和在专家段做还是交给 finalize（batched 版交给 finalize）。FlashInfer TRT-LLM 的 Monolithic 版连路由一起做。详见[《MoE 层（上）：算什么、怎样分段、现有实现》的第四章](/moe-layer-operators-computation-and-implementations.html#四vllm-把一层分成四段)和[第六章](/moe-layer-operators-computation-and-implementations.html#六现有的专家实现)。
-[^q22]: 拆成两次。第一次在构造模型时：`quant_method.__init__` 调对应量化格式的 `select_*_moe_backend` 选出一个专家类，用到的是构造时就知道的东西：量化格式、平台和 GPU 型号、并行配置与跨卡通信方式。权重加载之后按选中的后端转换布局，`make_moe_kernel` 把 prepare/finalize 和专家对象拼成 `FusedMoEKernel`，专家实现从此不能再换。第二次在每一步：`TritonExperts.apply` 按本步 token 数调 `try_get_optimal_moe_config` 取分块参数（覆盖值 → 用户目录 → `configs/` 下的调优 JSON 取最近的键 → 默认配置）。每步的决定只能在不改变权重摆法和激活格式的范围内做：DeepGEMM 和 Triton 读同一种摆法，关掉默认打开的 E8M0（`VLLM_USE_DEEP_GEMM_E8M0=0`）后可以每步在两者之间选；开了 CUDA Graph 时它们只在捕获时执行一次。详见[《MoE 层（下）：选择、调参与接入》的第三章](/moe-layer-operators-selection-and-integration.html#三构造时怎样选出专家实现)和[第五章](/moe-layer-operators-selection-and-integration.html#五每步按-token-数定分块参数)。
-[^q23]: 写一个 `FusedMoEExpertsModular` 的子类（kernel 自己做路由的继承 `FusedMoEExpertsMonolithic`），实现九个方法：六个能力声明 `activation_format`、`_supports_current_device`、`_supports_no_act_and_mul`、`_supports_quant_scheme`、`_supports_activation`、`_supports_parallel_config`，以及每步用到的 `workspace_shapes`、`finalize_weight_and_reduce_impl`、`apply`。登记在 `fused_moe/oracle/` 下对应量化格式的文件里：后端枚举、`backend_to_kernel_cls`、候选表的位置、`--moe-backend` 名字的映射。树外插件不改仓库：平台类重写 `get_moe_backends()`（v0.35.0 只有 FP8 的 oracle 会查它），或者用 `CustomOp.register_oot`、`PluggableLayer.register_oot` 换掉更大的一块。详见[《MoE 层（下）：选择、调参与接入》的第七章](/moe-layer-operators-selection-and-integration.html#七接进-vllm加一种专家实现)。
+[^q20]: 路由先在所有专家上给 token 打分，选出分数最高的 top_k 个专家和各自的权重；token 只在选中的专家里算 FFN，结果按权重相加。7 个 token、4 个专家、top-2 的例子里算 14 次 FFN，全算是 28 次。照公式逐个专家循环，kernel 启动次数随专家数线性增长，每次矩阵乘的行数还不同。fused 的做法是把 M × top_k 个（token，专家）对按专家稳定排序，让同一个专家的行挨在一起，一个 grouped GEMM kernel 做完所有专家的矩阵乘。排序版比朴素版多三个索引数组：`order`（排序后第 p 行来自哪个展平下标）、`offsets`（每个专家行数的前缀和）、`inv`（`order` 的逆排列）；取输入用 `order // top_k`，还原用 `y_perm[inv]`。GPU 上每个专家的段还要补齐到块大小的整数倍，补位填 M × top_k，这是 `moe_align_block_size` 的输出布局。详见[《MoE 层（上）——算什么、怎样分段、现有实现》的第二章](/moe-layer-operators-computation-and-implementations.html#二moe-层算什么)和[第三章](/moe-layer-operators-computation-and-implementations.html#三自己实现一个最小的)。
+[^q21]: 四段：路由（Router）、量化与分发（prepare）、重排 + 专家矩阵乘 + 还原（专家计算）、送回与合并（finalize）；prepare 和 finalize 由同一个类实现，因为两头用同一套跨卡通信机制。相邻两段靠三样东西对上：同为 Modular 或同为 Monolithic 接口；激活格式满足 `is_superset`（`Standard`、`BatchedExperts`、`PaddedStandard`）；专家类的 `_supports_parallel_config` 接受这种通信方式。加权求和由谁做，通过专家段交出的 `TopKWeightAndReduce` 对象商定。现有的专家实现差在三处：排序结果是只交索引（Triton、Marlin）还是拷成按专家连续的缓冲（DeepGEMM、CUTLASS）；权重加载后要不要换摆法（DeepGEMM、Marlin、TRT-LLM 要换）；加权求和在专家段做还是交给 finalize（batched 版交给 finalize）。FlashInfer TRT-LLM 的 Monolithic 版连路由一起做。详见[《MoE 层（上）——算什么、怎样分段、现有实现》的第四章](/moe-layer-operators-computation-and-implementations.html#四vllm-把一层分成四段)和[第六章](/moe-layer-operators-computation-and-implementations.html#六现有的专家实现)。
+[^q22]: 拆成两次。第一次在构造模型时：`quant_method.__init__` 调对应量化格式的 `select_*_moe_backend` 选出一个专家类，用到的是构造时就知道的东西：量化格式、平台和 GPU 型号、并行配置与跨卡通信方式。权重加载之后按选中的后端转换布局，`make_moe_kernel` 把 prepare/finalize 和专家对象拼成 `FusedMoEKernel`，专家实现从此不能再换。第二次在每一步：`TritonExperts.apply` 按本步 token 数调 `try_get_optimal_moe_config` 取分块参数（覆盖值 → 用户目录 → `configs/` 下的调优 JSON 取最近的键 → 默认配置）。每步的决定只能在不改变权重摆法和激活格式的范围内做：DeepGEMM 和 Triton 读同一种摆法，关掉默认打开的 E8M0（`VLLM_USE_DEEP_GEMM_E8M0=0`）后可以每步在两者之间选；开了 CUDA Graph 时它们只在捕获时执行一次。详见[《MoE 层（下）——选择、调参与接入》的第三章](/moe-layer-operators-selection-and-integration.html#三构造时怎样选出专家实现)和[第五章](/moe-layer-operators-selection-and-integration.html#五每步按-token-数定分块参数)。
+[^q23]: 写一个 `FusedMoEExpertsModular` 的子类（kernel 自己做路由的继承 `FusedMoEExpertsMonolithic`），实现九个方法：六个能力声明 `activation_format`、`_supports_current_device`、`_supports_no_act_and_mul`、`_supports_quant_scheme`、`_supports_activation`、`_supports_parallel_config`，以及每步用到的 `workspace_shapes`、`finalize_weight_and_reduce_impl`、`apply`。登记在 `fused_moe/oracle/` 下对应量化格式的文件里：后端枚举、`backend_to_kernel_cls`、候选表的位置、`--moe-backend` 名字的映射。树外插件不改仓库：平台类重写 `get_moe_backends()`（v0.35.0 只有 FP8 的 oracle 会查它），或者用 `CustomOp.register_oot`、`PluggableLayer.register_oot` 换掉更大的一块。详见[《MoE 层（下）——选择、调参与接入》的第七章](/moe-layer-operators-selection-and-integration.html#七接进-vllm加一种专家实现)。
 [^q24]: 线性层和 attention 的实现绑的是持久的东西（重排过的权重、按后端形状分配的 KV cache），这些东西启动时就有，而且定了之后换不了。all-reduce 绑的是本次输入的属性：最优实现取决于消息字节数，Llama 3 8B 上从 1 个 token 的 8 KiB 到 8192 个 token 的 64 MiB，跨四个数量级；小消息要固定开销小的实现，大消息要带宽利用高的实现。消息大小每步都在变，启动时无从得知，所以所有候选在启动时建好、常驻，`CudaCommunicator.all_reduce` 每次调用按固定顺序逐个问 `should_*`，第一个答应的执行。详见[《通信算子——all-reduce 及其与计算的重叠》的第二章](/communication-operators-all-reduce-and-overlap.html#二all-reduce-算什么)和[第五章](/communication-operators-all-reduce-and-overlap.html#五每次调用怎样选)。
 [^q25]: 挑到最快的实现，通信仍然排在 GEMM 之后、下一次计算之前。拆成 reduce-scatter 和 all-gather（序列并行）有两个好处：一是中间逐 token 的加残差、RMSNorm 每张卡只做 T/n 个 token；二是每块数据只有一个去向，reduce-scatter 的第 d 块只依赖 GEMM 输出里属于 rank d 的那几行，all-gather 之后 GEMM 的第 s 段只依赖第 s 段输入，于是 GEMM 可以按同样的边界分块，算完一块传一块，把通信藏到计算后面。搬的字节数不变：all-reduce 本来就是 reduce-scatter 加 all-gather。做法有三种：分解成几次小 GEMM 用两条 stream 交替，一个 kernel 里按 tile 交错（vLLM 的 `GemmRsAr`），GEMM kernel 按信号读输入；门槛都是 token 数够多才融合。详见[《通信算子——all-reduce 及其与计算的重叠》的第八章](/communication-operators-all-reduce-and-overlap.html#八把-all-reduce-拆成-reduce-scatter-与-all-gather)和[第十章](/communication-operators-all-reduce-and-overlap.html#十现有的三种重叠做法与选择)。
 [^q26]: 写在调用路径上：`Sampler.sample` 里的 `fused_sampler_eligible`，四个条件任一成立就不走融合采样（这一批没有任何请求开 top-k 或 top-p、有请求要返回处理后的 logprobs、有贪心请求、有请求显式带了 `seed`）；更外一层，`GPUModelRunner.sample` 看这一批有没有草稿 token，决定交给 `Sampler` 还是 `RejectionSampler`。判断只读 CPU 上的 NumPy 数组。代价是每步多几次 Python 里的判断、同一个请求的结果可能随拼批对象而变（带 seed 可以管住）、测试矩阵变大；采样在 CUDA Graph 之外，每步都真的执行这些判断。详见[《采样算子——每步按请求选实现》的第五章](/sampling-operators.html#五每步怎样选实现)和[第十章](/sampling-operators.html#十每步才选的代价)。

@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-development
-title: "算子开发（09）：线性注意力与 SSM（下）：状态的存放、回退与接入"
+title: "算子开发（09）：线性注意力与 SSM（下）——状态的存放、回退与接入"
 subtitle: "Linear Attention and SSM Operators, Part 2: Where the State Lives, How to Roll It Back, and Adding a Layer to vLLM"
 date: 2026-09-08 12:00:00 +0800
 tags: [Operator, vLLM, Mamba, Linear-Attention, SSM, KV-Cache, Prefix-Caching, Speculative-Decoding, AI-Infra]
@@ -11,7 +11,7 @@ updated: 2026-12-31
 
 > **更新 @2026-12-31**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
 
-[《线性注意力与 SSM（上）：递推式与 prefill、decode 两套 kernel》](/linear-attention-and-ssm-prefill-and-decode-kernels.html)讲了这类层怎样算：每个请求有一份定长的状态，每来一个 token 就读出来、衰减、写入新内容、再写回去；prefill 按块算，decode 一次一步，两套 kernel 读写同一个槽位。
+[《线性注意力与 SSM（上）——递推式与 prefill、decode 两套 kernel》](/linear-attention-and-ssm-prefill-and-decode-kernels.html)讲了这类层怎样算：每个请求有一份定长的状态，每来一个 token 就读出来、衰减、写入新内容、再写回去；prefill 按块算，decode 一次一步，两套 kernel 读写同一个槽位。
 
 kernel 会算了，状态还没有着落。普通 attention 的 KV cache 是**追加**写的：第 8 个 token 的 K、V 一直在原处，要从那里接着算，只读前 8 个就行。这类层的状态是**覆盖**写的，算完第 9 个 token，「算完第 8 个时」的状态就没了。可是推理引擎里有两件事要回到过去：[prefix caching](# "tip: 多个请求有相同的开头（如同一段 system prompt）时，后来的请求直接复用先来的请求算好的缓存，从相同部分的末尾接着算。") 要从两个请求相同开头的末尾接着算，[投机解码](# "tip: 先用一个小模型或额外的头一次猜出 K 个 token，再让大模型一步验证这 K 个 token，接受前面猜对的那几个。")要在猜错时退回去。
 

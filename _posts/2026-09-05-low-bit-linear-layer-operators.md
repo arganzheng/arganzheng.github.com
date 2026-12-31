@@ -1283,7 +1283,7 @@ humming-kernels[cu13]==0.1.20
 
 它在自动选择里通常排在后面，只有 H100 上被提到 Marlin 之前（第六章第 3 节）。
 
-Humming 还有一个不经过自动选择的入口：`--quantization humming` 是一个独立的量化方法（`vllm/model_executor/layers/quantization/humming.py`），它的 `HummingLinearMethod.apply` 直接调 `humming_forward`，不和 Marlin、Machete 竞争。MoE 层也有一套 Humming 的实现（`fused_moe/experts/fused_humming_moe.py`），见[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)。
+Humming 还有一个不经过自动选择的入口：`--quantization humming` 是一个独立的量化方法（`vllm/model_executor/layers/quantization/humming.py`），它的 `HummingLinearMethod.apply` 直接调 `humming_forward`，不和 Marlin、Machete 竞争。MoE 层也有一套 Humming 的实现（`fused_moe/experts/fused_humming_moe.py`），见[《MoE 层（上）——算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)。
 
 ### 11. 同一层在各 kernel 下的布局
 

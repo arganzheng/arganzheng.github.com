@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-development
-title: "算子开发（08）：线性注意力与 SSM（上）：递推式与 prefill、decode 两套 kernel"
+title: "算子开发（08）：线性注意力与 SSM（上）——递推式与 prefill、decode 两套 kernel"
 subtitle: "Linear Attention and SSM Operators, Part 1: The Recurrence and Its Two Kernels, Chunked Prefill and Per-Step Decode"
 tags: [Operator, Kernel, vLLM, Mamba, Linear-Attention, SSM, Triton, AI-Infra]
 catalog: true
@@ -63,7 +63,7 @@ attention 层读一块随序列增长的 KV cache。GDN 层也绑一份跨步存
 
 ### 1. 两篇合起来回答什么
 
-两篇围绕一个问题：**一个「状态定长、每步原地改写」的层，在推理引擎里怎样算、状态怎样管**。上篇讲算法和 kernel，下篇讲存储和框架。
+两篇围绕一个问题：**一个「状态定长、每步原地改写」的层，在推理引擎里怎样算、状态怎样管**。按「算一次」和「跨步保存」分开：上篇讲给定旧状态怎样算出输出和新状态，也就是算法和 kernel，包括现成的几套怎样选；下篇讲这份状态在两步之间放在哪、被覆盖后怎样找回、由引擎的哪些代码传递。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -74,14 +74,16 @@ flowchart TB
         U1["<b>算什么</b><br/>• 历史压成一个定长状态，每个 token 改写一次<br/>• 同一个结果的三种算法"]
         U2["<b>怎样写</b><br/>• prefill：一次几百个 token，按块并行<br/>• decode：一次一个 token，读、更新、写回"]
         U3["<b>有哪些现成的，怎样选</b><br/>• GDN、Mamba2、Lightning Attention<br/>• 按平台与开关选 kernel"]
-        U1 --> U2 --> U3
+        U1 -- "按块、单步各写一套" --> U2
+        U2 -- "真实的 kernel 怎样做这几步" --> U3
     end
     subgraph D["下篇：状态怎样管"]
         direction TB
         D1["<b>状态放在哪</b><br/>• 每个请求一格，和 KV cache 共用块池"]
         D2["<b>怎样回到过去</b><br/>• 每步都被覆盖，要提前另存"]
         D3["<b>怎样接进 vLLM、怎样验收</b>"]
-        D1 --> D2 --> D3
+        D1 -- "原地改写，旧状态没了" --> D2
+        D2 -- "存取都要引擎配合" --> D3
     end
     U3 -- "kernel 会算了，状态由谁分配、怎样退回" --> D1
     style U fill:#f3f8fd,stroke:#1565c0
@@ -1522,7 +1524,7 @@ decode 没有命令行开关，按 batch 的组成走[第五章第 4 节](#4-dec
 - **现成的实现**：vLLM v0.35.0 的 GDN kernel 改写自 flash-linear-attention（Triton，分块六步），Mamba2 的改写自 state-spaces/mamba（Triton，SSD 五步），另有 FlashInfer、CuTe DSL、AITER、HIP、SYCL、CPU 几套；不依赖 pip 上的 `fla`、`mamba_ssm`；
 - **怎么选**：后端由层类型一对一定下，kernel 在层的构造函数里按平台和 `--gdn-prefill-backend`、`--mamba-backend`、`--mamba-prefill-backend` 选，有 Triton 兜底。
 
-算完的状态存在哪里、每步都被覆盖之后怎样回到过去、怎样接进引擎，见[《线性注意力与 SSM（下）：状态的存放、回退与接入》](/linear-attention-and-ssm-state-and-integration.html)。
+算完的状态存在哪里、每步都被覆盖之后怎样回到过去、怎样接进引擎，见[《线性注意力与 SSM（下）——状态的存放、回退与接入》](/linear-attention-and-ssm-state-and-integration.html)。
 
 **落地顺序**（自己写这类算子时）：
 

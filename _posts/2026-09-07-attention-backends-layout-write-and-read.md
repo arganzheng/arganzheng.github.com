@@ -34,7 +34,7 @@ vLLM 把「写 KV、读 KV、算 attention」这一组实现叫 **attention 后�
 
 ### 1. 两篇合起来回答什么
 
-两篇围绕一个问题：**一个 attention 后端由什么组成，怎样自己写一个并用起来**。
+两篇围绕一个问题：**一个 attention 后端由什么组成，怎样自己写一个并用起来**。按「kernel 本身」和「引擎怎样用它」分开：上篇只看 kernel 和它读写的那块显存，讲 KV 的排法、写法、读法，写出的 kernel 用脚本就能跑；下篇看引擎，讲启动时怎样选中一个后端、每一步怎样调到它。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 520}}}%%

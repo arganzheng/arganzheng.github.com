@@ -554,7 +554,7 @@ CUDA Graph（第五章）：每步变化的张量只能原地改写；补齐的�
 
 ---
 
-## 08 · 线性注意力与 SSM（上）：递推式与两套 kernel
+## 08 · 线性注意力与 SSM（上）——递推式与两套 kernel
 
 **状态定长、原地改写：每来一个 token，衰减、加新的、再读**
 
@@ -638,7 +638,7 @@ decode 的最小 Triton kernel（第四章第 2 节）：按 `state_indices` 找
 
 ---
 
-## 09 · 线性注意力与 SSM（下）：状态的存放、回退与接入
+## 09 · 线性注意力与 SSM（下）——状态的存放、回退与接入
 
 **状态大小和上下文长度无关，和 KV cache 共用一个块池**
 
@@ -702,7 +702,7 @@ CUDA Graph（第四章第 4 节）只在纯 decode 的 batch 上整图重放。
 
 ---
 
-## 10 · MoE 层（上）：算什么、怎样分段、现有实现
+## 10 · MoE 层（上）——算什么、怎样分段、现有实现
 
 **按专家排序，一个 kernel 做完所有专家的矩阵乘**
 
@@ -775,12 +775,12 @@ CUDA Graph（第四章第 4 节）只在纯 decode 的 batch 上整图重放。
 
 <aside class="notes" markdown="1">
 原文第六章第 1、9 节。第三处差别是加权求和在专家段做（NoOP）还是交给 finalize（`BatchedTritonExperts` 是 Delegate）。kernel 位置：`fused_moe.py`（Triton）、外部库 `deep_gemm`、`csrc/quantization/w8a8/cutlass/moe/`、外部库 `flashinfer`、`csrc/moe/marlin_moe_wna16/`、`fused_batched_moe.py`。
-专家段能和哪些 prepare/finalize 拼、能做哪些量化格式，都写在专家类的能力声明里；构造模型时逐个询问这些声明来选实现，在《MoE 层（下）：选择、调参与接入》。
+专家段能和哪些 prepare/finalize 拼、能做哪些量化格式，都写在专家类的能力声明里；构造模型时逐个询问这些声明来选实现，在《MoE 层（下）——选择、调参与接入》。
 </aside>
 
 ---
 
-## 11 · MoE 层（下）：选择、调参与接入
+## 11 · MoE 层（下）——选择、调参与接入
 
 **同时绑三样，决定拆成两次：构造时选专家实现，每步查分块参数**
 

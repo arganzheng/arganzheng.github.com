@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-development
-title: "算子开发（11）：MoE 层（下）：选择、调参与接入"
+title: "算子开发（11）：MoE 层（下）——选择、调参与接入"
 subtitle: "The MoE Layer, Part 2: Choosing an Expert Implementation, Per-Step Tuning and Integration"
 date: 2026-09-09 12:00:00 +0800
 tags: [Operator, Kernel, vLLM, MoE, Quantization, AI-Infra]
@@ -11,7 +11,7 @@ updated: 2026-12-31
 
 > **更新 @2026-12-31**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
 
-[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)讲了 MoE（Mixture of Experts，混合专家）层算什么、vLLM 把它拆成哪几段，最后逐个看了六种专家实现怎样排序、怎样摆权重、在哪里加权求和。还没有回答的是：实现有十几种，一个部署只用其中一个，用的是谁？同一个 FP8 模型，在 H100 上只开张量并行时用 Triton 写的 `TritonExperts`；把专家分到多张卡上，就换成 [FlashInfer](# "tip: 一个 LLM 推理 kernel 库。它的 fused_moe 模块里有 CUTLASS 写的分组矩阵乘，也有来自 TensorRT-LLM 的整层 MoE kernel（vLLM 源码里称为 TRTLLM-Gen）。") 的 `FlashInferExperts`；搬到 B200 上，又换成 FlashInfer 里来自 TensorRT-LLM 的 `TrtLlmFp8ExpertsMonolithic`。
+[《MoE 层（上）——算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)讲了 MoE（Mixture of Experts，混合专家）层算什么、vLLM 把它拆成哪几段，最后逐个看了六种专家实现怎样排序、怎样摆权重、在哪里加权求和。还没有回答的是：实现有十几种，一个部署只用其中一个，用的是谁？同一个 FP8 模型，在 H100 上只开张量并行时用 Triton 写的 `TritonExperts`；把专家分到多张卡上，就换成 [FlashInfer](# "tip: 一个 LLM 推理 kernel 库。它的 fused_moe 模块里有 CUTLASS 写的分组矩阵乘，也有来自 TensorRT-LLM 的整层 MoE kernel（vLLM 源码里称为 TRTLLM-Gen）。") 的 `FlashInferExperts`；搬到 B200 上，又换成 FlashInfer 里来自 TensorRT-LLM 的 `TrtLlmFp8ExpertsMonolithic`。
 
 选中之后还没完：Triton 的 kernel 一次处理几行，要看这一步有多少个 token，每一步都得重新定。本文的核心问题是：
 
@@ -1252,6 +1252,8 @@ else:
 
 ## 九、本文小结
 
+### 1. 本篇
+
 1. **两次决定**：构造时选专家实现，每步定分块参数。权重只存一份、摆法跟着实现走，所以前一个定了不能改；后一个不动权重，可以跟着 token 数变。
 2. **构造时怎样选**：候选排成一队逐个问，第一个 14 项检查全过的就用它。起决定作用的是四项：哪种卡、什么量化、怎样并行、收到的数据怎么摆。手动指定的后端不行就报错，不退回自动选择。
 3. **常见部署**：B200 上基本是 TRT-LLM，只开张量并行用 Monolithic 版，跨卡分发用 Modular 版。H100 上按格式不同：FP8 分块只开张量并行用 Triton，专家分到多张卡用 FlashInfer CUTLASS；NVFP4 被 Humming 只按权重量化跑。
@@ -1271,7 +1273,9 @@ else:
 5. kernel 有分块参数的，给目标 GPU 补调优文件；
 6. 要支持 DeepEP low-latency 一类通信方式的，再写一个声明 `BatchedExperts` 的版本。
 
-**两篇合起来**，一个 MoE 层从算法到上线是这几步：
+### 2. 两篇合起来
+
+两篇围绕的问题是：一个 MoE 层怎样算，vLLM 怎样从十几种实现里定下一个，怎样自己加一种。从算法到上线是这几步：
 
 | 步 | 做什么 | 在哪里讲 |
 |---:|---|---|
