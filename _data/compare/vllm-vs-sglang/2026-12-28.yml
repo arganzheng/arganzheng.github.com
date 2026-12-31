@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/vllm-vs-sglang/2026-12-28/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "第一章第 2、3 节：对象对照表与三个结论"
     old: c1-old.webp

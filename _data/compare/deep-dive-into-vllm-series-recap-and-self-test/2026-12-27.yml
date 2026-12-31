@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/deep-dive-into-vllm-series-recap-and-self-test/2026-12-27/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "开头"
     old: c-intro-old.webp

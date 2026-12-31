@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/python-scopes-and-closures/2026-12-14/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "编译器怎么给名称分类"
     old: classify-old.webp

@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/how-to-measure-llm-serving/2026-12-12/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "主线"
     old: main-old.webp

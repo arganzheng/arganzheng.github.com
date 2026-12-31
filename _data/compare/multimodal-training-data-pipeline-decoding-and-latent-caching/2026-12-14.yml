@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/multimodal-training-data-pipeline-decoding-and-latent-caching/2026-12-14/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "第二章第 3 节：torchtitan 的流式读与打乱"
     old: c1-old.webp

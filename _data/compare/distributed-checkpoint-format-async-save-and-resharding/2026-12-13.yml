@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/distributed-checkpoint-format-async-save-and-resharding/2026-12-13/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "Megatron 异步保存单独成节"
     new: c-async-new.webp

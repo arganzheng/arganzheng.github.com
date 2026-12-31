@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/transformer-token-journey-training-and-inference/2026-12-24/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "主线图：三步各自回答一个问题"
     old: main-old.webp

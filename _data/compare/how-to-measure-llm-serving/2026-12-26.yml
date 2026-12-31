@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/how-to-measure-llm-serving/2026-12-26/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "第二章第 1 节：把 3658 ms 拆开"
     old: c1-old.webp

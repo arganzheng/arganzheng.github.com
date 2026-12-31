@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/diffusion-training-objective-system-costs/2026-12-14/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "加噪代码：从训练器搬到模型"
     old: step-old.webp

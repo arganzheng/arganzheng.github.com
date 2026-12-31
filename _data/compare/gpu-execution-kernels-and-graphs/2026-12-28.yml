@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/gpu-execution-kernels-and-graphs/2026-12-28/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "第一章第 2 节：每一步多少毫秒"
     old: c1-old.webp

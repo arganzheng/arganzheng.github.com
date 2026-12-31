@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/why-llm-serving-is-hard/2026-12-11/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "主线图：从「三条假设、三个差异、三个变化」改成跟着一个请求走"
     old: main-old.webp

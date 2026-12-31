@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/request-shapes-multi-lora-and-multimodal/2026-12-26/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "第一章第 3 节：请求的处理流程"
     old: c1-old.webp

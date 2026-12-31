@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/model-shapes-registration-kv-specs-and-kernels/2026-12-27/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "第三章第 1 节：找到模型类"
     old: c1-old.webp
