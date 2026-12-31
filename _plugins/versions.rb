@@ -22,7 +22,10 @@
 #
 # _data/compare/<slug>/<date>.yml (written by hand; every text is Markdown):
 #   changes:  [{ title, old, new, what, why }]   old / new: file names in
-#             img/versions/<slug>/<date>/compare/; leave `old` out for something new
+#             img/versions/<slug>/<date>/compare/; leave `old` out for something new,
+#             both out for an item that needs no picture
+#   shots_removed: <commit>   the screenshots were deleted to save space; the commit still
+#             has them, and the page shows the text only
 #   removed:  [{ item, status, to, why }]        status: one of STATUS
 require 'cgi'
 require_relative 'wikilinks'
@@ -68,7 +71,9 @@ module Versions
     where = "_data/compare/#{slug}/#{date}.yml"
     folder = "/img/versions/#{slug}/#{date}/compare/"
     (data['changes'] || []).each do |c|
-      raise "#{where}: 「#{c['title']}」 needs title, new, what and why" unless %w[title new what why].all? { |k| c[k] }
+      raise "#{where}: 「#{c['title']}」 needs title, what and why, and new when there is old" unless %w[title what why].all? { |k| c[k] } && (c['new'] || !c['old'])
+
+      next if data['shots_removed']
 
       [c['old'], c['new']].compact.each do |f|
         raise "#{where}: no such file #{folder}#{f}" unless File.file?(File.join(site.source, folder, f))

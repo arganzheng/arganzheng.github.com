@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/training-stability-and-data-pipeline/2026-12-13/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "torchtitan 的数据位置：按 v0.5.0 重写"
     old: titan-old.webp

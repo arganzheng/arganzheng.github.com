@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/nccl-tests-tuning-and-debugging-hangs/2026-12-12/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "第二章第 3 节：多机怎么启动"
     old: c1-old.webp

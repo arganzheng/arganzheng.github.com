@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/python-execution-model-code-objects-functions-and-frames/2026-12-14/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "总览只留本篇的内容"
     old: overview-old.webp

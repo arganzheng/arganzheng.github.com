@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/messages-to-tokens-chat-template/2026-12-26/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "开头：对话格式和训练时不一样会怎样"
     old: c-intro-old.webp

@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/vllm-request-lifecycle-overview/2026-12-25/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "主线：按 4+1 视图分章"
     old: main-old.webp

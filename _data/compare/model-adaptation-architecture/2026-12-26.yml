@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/model-adaptation-architecture/2026-12-26/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "主线图：两张合成一张"
     old: c-main-old.webp

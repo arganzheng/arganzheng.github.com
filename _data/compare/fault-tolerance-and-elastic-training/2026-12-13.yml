@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/fault-tolerance-and-elastic-training/2026-12-13/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "第一章第 5 节：四个环节的时间线图"
     old: c1-old.webp

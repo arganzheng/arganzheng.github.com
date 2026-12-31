@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/request-shapes-multi-lora-and-multimodal/2026-12-25/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "主线图"
     old: c-main-old.webp

@@ -79,6 +79,11 @@ class VersionsTest < Minitest::Test
       assert_equal [{ 'status' => '挪走', 'count' => 1 }], data.call(change, removed)['counts']
       assert_raises(RuntimeError) { data.call(change.merge('old' => 'gone.webp'), removed) }
       assert_raises(RuntimeError) { data.call(change, removed.merge('status' => '其他')) }
+      text_only = change.reject { |k, _| k == 'new' }
+      assert data.call(text_only, removed)
+      assert_raises(RuntimeError) { data.call(text_only.merge('old' => 'x-new.webp'), removed) }
+      pruned = { 'shots_removed' => 'abc', 'changes' => [change.merge('new' => 'gone.webp')] }
+      assert Versions.compare_data(Site.new(d, { 'compare' => { 'a' => { '2026-01-02' => pruned } } }), 'a', '2026-01-02')
       assert_nil Versions.compare_data(Site.new(d, {}), 'a', '2026-01-02')
     end
   end

@@ -11,13 +11,15 @@ layout: default
     {% if v.note %}<p>为什么重写：{{ v.note | escape }}</p>{% endif %}
     {% if d.removed.size > 0 %}<p class="vc-sum"><a href="#removed">删掉和挪走的内容 {{ d.removed.size }} 项</a>：{% for c in d.counts %}{{ c.status }} {{ c.count }}{% unless forloop.last %}，{% endunless %}{% endfor %}</p>{% endif %}
 
+    {% if d.shots_removed %}<p>这一版的截图已清理，下面只留文字。要看图：<code>git checkout {{ d.shots_removed }} -- {{ d.folder | remove_first: '/' }}</code></p>{% endif %}
+
     {%- for c in d.changes %}
     <section class="vc-item">
         <h2>{{ forloop.index }}. {{ c.title | escape }}</h2>
-        <div class="vc-pair{% unless c.old %} vc-new-only{% endunless %}">
+        {% if c.new and d.shots_removed == nil %}<div class="vc-pair{% unless c.old %} vc-new-only{% endunless %}">
             {% if c.old %}<figure><figcaption>改前</figcaption><img src="{{ d.folder | append: c.old | prepend: site.baseurl }}" alt="改前：{{ c.title | escape }}" loading="lazy" tabindex="0" role="button" title="点击放大"></figure>{% endif %}
             <figure><figcaption>{% if c.old %}改后{% else %}改后（新增，原来没有）{% endif %}</figcaption><img src="{{ d.folder | append: c.new | prepend: site.baseurl }}" alt="改后：{{ c.title | escape }}" loading="lazy" tabindex="0" role="button" title="点击放大"></figure>
-        </div>
+        </div>{% endif %}
         <dl><dt>改了什么</dt><dd>{{ c.what | markdownify }}</dd><dt>为什么改</dt><dd>{{ c.why | markdownify }}</dd></dl>
     </section>
     {%- endfor %}

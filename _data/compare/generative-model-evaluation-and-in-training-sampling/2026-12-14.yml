@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/generative-model-evaluation-and-in-training-sampling/2026-12-14/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "验证配置：换成一个完整的配方函数"
     old: cfg-old.webp

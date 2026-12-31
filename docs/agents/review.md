@@ -24,11 +24,16 @@ review of a content change.
   "<why it is replaced>"` (`--of a,b` when several posts replace it; `retire` to take it down).
   Commit it with the rewrite. Small edits need no snapshot.
 - With the rewrite, write `_data/compare/<slug>/<date>.yml` (format: `_plugins/versions.rb`):
-  `changes` = the before / after items of the report, screenshots as WebP; `removed` = everything
+  `changes` = the before / after items of the report; screenshots (WebP) only for the key ones: the
+  mainline figure and the few changes that cannot be judged from text, the other items leave
+  `old` / `new` out; `removed` = everything
   the new text dropped or moved, one row each, with where it is now. Get the candidates from
   `ruby tools/versions-diff.rb <slug>/<date>`, then check each one by reading: never paste the list.
   Useful content that is nowhere any more is 漏了: put it back or ask. Give the user
   `/versions/<slug>/<date>/compare.html` with the report.
+- Published site too large (GitHub Pages limit: 1 GB; `du -sm _site`): delete the oldest
+  `img/versions/<slug>/<date>/compare/` folders and set `shots_removed: <commit that has them>` in
+  their `_data/compare` file. Keep versions the user has not looked at yet.
 - Figures edited or deleted: `tools/versions.py sync`, same commit.
 - `version_commit` must be on GitHub, or CI's `versions.py check` fails: save with
   `--ref origin/master`, or after a rebase point it at the rebased commit.

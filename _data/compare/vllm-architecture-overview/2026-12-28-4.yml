@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/vllm-architecture-overview/2026-12-28-4/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "第八章第 1 节：进程数怎样算"
     old: c-num-old.webp

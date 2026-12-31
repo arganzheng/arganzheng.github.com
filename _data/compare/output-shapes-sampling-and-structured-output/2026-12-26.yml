@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/output-shapes-sampling-and-structured-output/2026-12-26/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "第二章第 2 节：Sampler 的流水线"
     old: c1-old.webp

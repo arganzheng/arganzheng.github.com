@@ -1,4 +1,5 @@
 # 改前 / 改后 for /versions/tiered-and-shared-kv-cache/2026-12-27/compare.html; format: _plugins/versions.rb
+shots_removed: 5edeac8c
 changes:
   - title: "第三章第 2 节：2000 token 的账"
     old: c1-old.webp
