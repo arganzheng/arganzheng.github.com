@@ -1,0 +1,21 @@
+# 去掉的内容去了哪里 for /versions/frozen-encoders-placement-and-precompute/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "frozen_placement_ledger.py 全文"
+    status: 挪走
+    to: "ai-learning-labs 的 multimodal-training-infra/frozen_placement_ledger.py"
+    why: "正文留公式与结果；脚本新增编码集群的配比和 LoRA 的账。"
+  - item: "preprocess_inputs 与 preprocess_data 的源码"
+    status: 合并
+    to: "《负载画像》的训练步与《数据管线》第五章第 1 节"
+    why: "三篇贴了同一段，这里只用结论：编码不在 no_grad 里。"
+  - item: "四种冻结组合逐模块的倍数"
+    status: 合并
+    to: "《负载画像》第五章第 3 节的表"
+    why: "两张表相同；这里换成各组合存不存激活。"
+  - item: "VAE 与 DiT 的激活在三个时刻各占多少的表"
+    status: 合并
+    to: "第三章的显存变化图与第五章的组成表"
+    why: "换成一条随时间变化的线。"
+  - item: "VAE 没关梯度时每样本 0.49 GiB、分片后能多放约 15 个样本"
+    status: 删了
+    why: "这是默认配置漏关梯度时的数；放法的比较改按已关梯度计。"

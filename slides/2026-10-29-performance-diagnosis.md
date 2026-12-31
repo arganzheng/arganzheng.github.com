@@ -69,13 +69,13 @@ flowchart LR
 
 ## 01 · 诊断方法：先算该多快
 
-**13 ms 一个 token，读权重只要 4.8 ms**
+**上周 9 ms 一个 token，今天 13 ms，读权重只要 4.8 ms（示例）**
 
-![Llama 3 8B 轻负载生成一个 token：实测 13 ms，理论下界 4.8 ms](/img/in-post/performance-diagnosis-bounds-and-elimination-bound.svg){: style="max-height: 430px"}
+![Llama 3 8B 生成一个 token：今天 13 ms，理论下界 4.8 ms（13 ms 为示例）](/img/in-post/performance-diagnosis-bounds-and-elimination-bound.svg){: style="max-height: 430px"}
 
 <aside class="notes" markdown="1">
 原文 /performance-diagnosis-bounds-and-elimination.html。
-下界 = 要处理的量 ÷ 硬件的速度。8.03B 参数 × 2 字节 ÷ 3.35 TB/s ≈ 4.8 ms；计算只要 0.016 ms，所以轻负载的 decode 由显存带宽决定。13 ms 出自 2024 年 9 月 vLLM 博客。能同时进行的取最大，一个等另一个的相加。
+下界 = 要处理的量 ÷ 硬件的速度。8.03B 参数 × 2 字节 ÷ 3.35 TB/s ≈ 4.8 ms；计算只要 0.016 ms，所以轻负载的 decode 由显存带宽决定。9 ms 和 13 ms 是示例，后面几页接着用。能同时进行的取最大，一个等另一个的相加。
 </aside>
 
 <!-- v -->
@@ -85,7 +85,23 @@ flowchart LR
 ![分段之和要等于总时间，没有量到的 200 ms 单独列出来](/img/in-post/performance-diagnosis-bounds-and-elimination-residual.svg){: style="max-height: 430px"}
 
 <aside class="notes" markdown="1">
-没有量到的部分超过总时间的一成，先补测量再往下查。博客给出的 HTTP 33%、调度 29%、GPU 38% 诊断的是 v0.6.0 之前的版本，现在的比例已经不是这样，只用来示范怎样分段。
+没有量到的部分超过总时间的一成，先补测量再往下查。
+</aside>
+
+<!-- v -->
+
+### 多出来的 4 ms，全在「排下一步」
+
+![引擎的一步分成四段，上周和今天各多少（示例）](/img/in-post/performance-diagnosis-bounds-and-elimination-segments.svg){: style="max-height: 300px"}
+
+| 接着做什么 | 结果（示例） | 说明 |
+|---|---|---|
+| 同版本的另一台机器 | 9.1 ms | 不是代码和参数 |
+| 停掉同机的日志压缩任务 | 预测 9.0，实测 9.1 ms | 恢复 |
+| 再启动它 | 12.9 ms | 又变慢，因果成立 |
+
+<aside class="notes" markdown="1">
+示例关掉了异步调度，四件事一件接一件，才能相加。GPU 两次都是 6.3 ms，所以先不看 kernel。真实的分段案例见原文提示块：vLLM 2024 年的 HTTP 33%、调度 29%、GPU 38%，那是 v0.6.0 之前的版本。
 </aside>
 
 <!-- v -->
@@ -112,7 +128,7 @@ flowchart LR
 **指标的粒度比问题粗时，「正常」没有意义**
 
 <aside class="notes" markdown="1">
-瞬时指标的采样间隔不能大于现象时长；累计计数器不会漏，但看不到形状。
+瞬时指标的采样间隔不能大于现象时长；累计计数器不会漏，但看不到形状。想查已经过去的那一刻，要事先开着持续剖析（例如 Parca Agent），拿两段时间相减。
 </aside>
 
 ---
@@ -145,7 +161,7 @@ rank 1 到 7 的通信都「变长」了 7 ms（示意的数），只看它们�
 ![同样的 4 个 kernel 加一次通信，四种慢法在 GPU 时间线上的样子](/img/in-post/slow-training-from-step-time-to-root-cause-four-directions.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-空隙在两步之间是数据，在 kernel 之间是主机；没有空隙而 kernel 变长是计算。要抓慢的那个 rank 和一个正常的 rank，不要只抓 rank 0。
+空隙在两步之间是数据，在 kernel 之间是主机；没有空隙而 kernel 变长是计算。要抓慢的那个 rank 和一个正常的 rank，不要只抓 rank 0。启动时打开 PyTorch 2.16.0 的调试服务，就不用停任务：向这两个 rank 的服务各发一次 torch_profile 请求。
 </aside>
 
 <!-- v -->
@@ -183,6 +199,19 @@ inter_token_latency 在引擎进程里记，API 进程往外发得慢，它看�
 
 <!-- v -->
 
+### 两种容易看错的情况
+
+| 看到的 | 容易以为 | 其实 | 看哪个数 |
+|---|---|---|---|
+| PD 分离，D 的排队变长 | 名额不够 | 在等 KV 传过来 | `num_requests_kv_fetch_by_stage` |
+| TPOT 变长，token 间隔不变 | 网关慢 | 投机解码每步产出变少 | 1 + 接受数 ÷ 草稿次数 |
+
+<aside class="notes" markdown="1">
+D 开始取 KV 时请求仍在等待队列里，KV 到齐后被调度才算排队结束。inter_token_latency 每一步记一次，不管这一步出了几个 token；一步 12 ms，每步从 3.4 个 token 降到 1.8 个，TPOT 从 3.5 ms 变成 6.7 ms（示例）。
+</aside>
+
+<!-- v -->
+
 ### #49460：配额用完，全体停住
 
 ![容器限 6 个核时，配额在一个周期里怎样用完](/img/in-post/slow-inference-from-ttft-and-tpot-to-root-cause-cfs-quota.svg){: style="max-height: 400px"}
@@ -193,6 +222,23 @@ inter_token_latency 在引擎进程里记，API 进程往外发得慢，它看�
 观察到的事实：token 间隔 7–9 ms 变成 68–93 ms，没有排队，KV 32%，SM 活跃度 7%–12%，限流比例约 1.00。
 提交者的判断：编译语法的线程池按整机 172 核开了 86 个线程。截至 2026 年 12 月 issue 没有关闭，也没有维护者确认；缺的是「只限制编译线程数（包括每次编译再开的线程），再测一次」。
 图里的 7 ms 用完、停 93 ms 是本文的推算。修复 PR #49461 还没有合并；它的实测里，线程池从 86 降到 8，限流只少了 16%，因为每次编译内部还会开线程。
+</aside>
+
+<!-- v -->
+
+### 本文复现：停多久和推算一致
+
+| 占 CPU 的进程 | 推算：8 ms + 停顿 | 配额 2 核的 P99 | 不限配额的 P99 |
+|---:|---:|---:|---:|
+| 0 | 8 ms | 9.8 / 10.3 ms | 9.5 / 8.9 ms |
+| 3 | 41.3 ms | 43.4 / 43.7 ms | 9.4 / 8.6 ms |
+| 4 | 58.0 ms | 59.8 / 59.9 ms | 8.4 / 9.3 ms |
+| 6 | 74.7 ms | 77.8 / 76.0 ms | 8.3 / 9.8 ms |
+
+**P50 一直是 8.1 ms，只看它发现不了**
+
+<aside class="notes" markdown="1">
+8 核虚拟机，容器限 2 核，模拟的引擎每步 1 ms CPU 加 7 ms 等待，跑了两遍。去掉配额就恢复，说明慢在配额，不在抢核。它验证的是「配额用完，引擎跟着停」，没有验证 #49460 里用掉配额的就是编译线程。
 </aside>
 
 ---
@@ -322,7 +368,7 @@ vLLM #52630：向量模型吞吐从 3092 降到 2458，标题写「从 torch 2.1
 **显出慢的和真正慢的，往往不是同一个**
 
 <aside class="notes" markdown="1">
-看到一处慢，先问它在等谁。最后一行是 EROICA 论文的案例：闲置的推理进程把通信从 gloo 换成 NCCL，和训练抢 GPU，一步从约 22 s 变成约 26 s，查了一个月。
+看到一处慢，先问它在等谁。最后一行是 EROICA 论文的案例：闲置的推理进程把通信从 Gloo 换成 NCCL，和训练抢 GPU，一步从约 22 s 变成约 26 s，查了一个月。
 </aside>
 
 ---

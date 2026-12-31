@@ -1,0 +1,26 @@
+# 改前 / 改后 for /versions/performance-regressions-bisection-and-prevention/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图：先看进程放到第三章"
+    old: main-old.webp
+    new: main-new.webp
+    what: "第三章加「先看清机器上所有的进程」，第六章加「多半有人在抢」。"
+    why: "图上的次序要和动手的次序一致。"
+  - title: "「先看清机器上所有的进程」移到动手之前"
+    old: proc-old.webp
+    new: proc-new.webp
+    what: "从第六章移到第三章末尾，补上它能省掉哪些工作、排除不了什么。"
+    why: "原文自己写着「放在二分之前做」，却排在二分之后。"
+  - title: "脚本验证到哪一步，合成一张表"
+    old: script-old.webp
+    new: script-new.webp
+    what: "每个脚本一行：验证到哪一步，还缺什么。"
+    why: "同样的说明原来散在五个代码块后面。"
+removed:
+  - item: "第六章第 2 节「先看清机器上所有的进程」"
+    status: 挪走
+    to: "[第三章第 6 节](/performance-regressions-bisection-and-prevention.html#6-先看清机器上所有的进程)"
+    why: "要在二分之前做。"
+  - item: "代码块后面各自一句的「没有在真实集群上运行过」"
+    status: 合并
+    to: "[第一章的验证表](/performance-regressions-bisection-and-prevention.html#1-本文的章节安排)"
+    why: "同样的话在一篇里重复多次；合成一张表，还能看出每个脚本具体缺哪一步验证。"

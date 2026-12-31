@@ -1,0 +1,16 @@
+# 改前 / 改后 for /versions/model-evaluation-and-release/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "LWS 的 partition"
+    old: part-old.webp
+    new: part-new.webp
+    what: "新增图：放量，以及两种回滚写法。"
+    why: "只调大 `partition` 不能回滚，光看文字容易弄错。"
+  - title: "把发布流程固定下来"
+    new: flow-new.webp
+    what: "新增第九章：六步各由谁批准，硬指标自动退，软指标停下来叫人，附判断脚本。"
+    why: "原文讲了每个判断怎样做，没有说谁来做、什么时候做。"
+removed:
+  - item: "按会话哈希分流的做法"
+    status: 挪走
+    to: "[《模型网关》](/model-gateway-replica-routing-and-canary.html) 第六章"
+    why: "属于网关"

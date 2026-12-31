@@ -1,0 +1,38 @@
+# 改前 / 改后 for /versions/ai-platform-observability-cost-and-finops/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：拆出《GPU 利用率》"
+    old: main-old.webp
+    new: main-new.webp
+    what: "前半变成[《GPU 利用率》](/gpu-utilization-where-did-fifty-points-go.html)。核心问题提前到第六章回答。"
+    why: "原文核心问题在第十章，前面夹着三章成本。"
+  - title: "一张卡的指标怎样归到团队"
+    old: join-old.webp
+    new: join-new.webp
+    what: "在原流程图旁新增数据结构图：三张表各有哪些列，合成哪一行。"
+    why: "流程图说了从哪来，没有说合起来是什么样子。"
+  - title: "主线：成本单独成篇"
+    new: main2-new.webp
+    what: "后半变成[《GPU 成本与 FinOps》](/gpu-cost-and-finops.html)：先算到人，再决定改什么、买多少。"
+    why: "管预算的读者不必先读采集。"
+  - title: "按 token 分到租户"
+    new: split-new.webp
+    what: "新增图和算例：只按输出分，和输入按 0.1 折算，差多少。"
+    why: "原文只说「按 token 占比」，没有说输入怎样算。"
+  - title: "预留多少张卡"
+    old: ldc-old.webp
+    new: ldc-new.webp
+    what: "新增负载历时曲线和预留的算法：每天用满 15.4 小时才值得预留。"
+    why: "原文只说要预留，没有给算法。"
+removed:
+  - item: "分配率、使用率之外的三个易混度量"
+    status: 挪走
+    to: "《模型上线与运维》总纲"
+    why: "四篇都要用"
+  - item: "mini-platform 目录清单"
+    status: 挪走
+    to: "《模型上线与运维》总纲"
+    why: "目录跨四篇"
+  - item: "成本模型、每百万 token、FinOps 三章"
+    status: 挪走
+    to: "[《GPU 成本与 FinOps》](/gpu-cost-and-finops.html)"
+    why: "独立成篇"

@@ -549,7 +549,21 @@ Table: 8 卡的结论怎样搬到 1024 卡
 - **融合、FP8、编译、CUDA graph**：融合是无风险的基线；FP8 只快 GEMM，step 时间降 15–19%；torchtitan 只编译小函数，DeepCompile 把 ZeRO 通信编进图；CUDA graph 只治 ⑥，拆损失时要关掉。
 - **纪律**：配置进 git；每次只改一个变量，前后各跑 100 步基准加 trace；比率在 8 卡上量，绝对量用账本外推。
 
-### 2. 本篇涉及的源码位置
+### 2. 两篇合起来：从规格到跑满
+
+两篇共同的问题是：**一个 70B 模型要在 1024 张 H100 上训练，配置怎样定，怎样知道它跑得够不够快，不够快又从哪里改？**
+
+1. **先定不能动的边界。** 每卡 80 GB 显存、TP 只能走 NVLink、global batch 给定（上篇[第二章](/thousand-gpu-configuration-deriving-parallelism.html#二输入与三个硬约束)）。
+2. **在边界里依次定并行度**：TP 8、PP 4、DP 32、CP 1，每一步的上限由上一步决定（上篇[第三章](/thousand-gpu-configuration-deriving-parallelism.html#三定并行度tp--pp--dp--cp)）。
+3. **再定 micro-batch 和重计算。** $$b = 1$$ 时每卡 54.6 GB，放得下，不用重计算（上篇[第四章](/thousand-gpu-configuration-deriving-parallelism.html#四定-micro-batch)、[第五章](/thousand-gpu-configuration-deriving-parallelism.html#五放不下时重计算与-offload)）。
+4. **给七项损失各定一个预算。** 相加 3.84 s，留 0.59 s 余量，预期 4.43 s/step，MFU 42%（上篇[第六章](/thousand-gpu-configuration-deriving-parallelism.html#六预期-mfu七项各留多少)）。
+5. **跑基准，拿 trace 与预算逐项对照。** 构造的示例里实测 5.81 s，多出的 1.38 s 按七项拆开（[第二章](#二七项各在时间线上什么样)、[第三章](#三拆一次-42--32)）。
+6. **从便宜的改起。** 先修配置错误：让通信藏进计算，打开融合、编译和 CUDA graph（[第四章](#四处置一让通信藏进计算)、[第五章](#五处置二融合fp8编译cuda-graph)）；再查慢卡；最后才改结构，也就是回到第 2 步重选并行度。
+7. **每个开关先在 8 卡上验证**，再用账本外推到 1024 卡（[第六章](#六先在-8-卡验证再外推)）。
+
+把两篇连起来的是第 4 步的预算。**没有它，32% 只是一个数；有了它，才知道缺了多少、缺在哪一项。**
+
+### 3. 本篇涉及的源码位置
 
 {: style="overflow-wrap:anywhere"}
 | 项目 | 路径 | 关键符号 / 内容 |
@@ -568,7 +582,7 @@ Table: 8 卡的结论怎样搬到 1024 卡
 
 Table: 本篇涉及的源码位置
 
-### 3. 配套代码
+### 4. 配套代码
 
 `ai-learning-labs/large-scale-training/train-ledger/`：`sweep/recipes.py` 是第六章的 8 卡配置矩阵，`mfu_breakdown.py` 是完整的七项分桶脚本（含合成 trace 的测试），`ledger/` 是外推用的显存与通信账本。
 

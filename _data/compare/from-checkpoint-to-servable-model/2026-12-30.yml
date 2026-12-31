@@ -1,0 +1,21 @@
+# 改前 / 改后 for /versions/from-checkpoint-to-servable-model/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "合并分片"
+    old: merge-old.webp
+    new: merge-new.webp
+    what: "新增一节和一张图：按哪个方向拼，顺序拼反是什么结果。"
+    why: "导出四步里原来只展开了 QKV。"
+  - title: "新增了特殊 token"
+    old: token-old.webp
+    new: token-new.webp
+    what: "新增：模板、结束标记、词表、embedding 要一起变，漏一处会怎样。"
+    why: "例子换了工具调用模板，原文没有讲怎样换。"
+  - title: "写一个认得新格式的解析器"
+    new: parser-new.webp
+    what: "新增一节，含完整插件代码。"
+    why: "换了格式而没有解析器，工具调用会原样当作文本返回。"
+  - title: "版本编号怎样算出来"
+    old: id-old.webp
+    new: id-new.webp
+    what: "新增图，另加一节「从一条响应查到版本」。"
+    why: "原文说了要用哈希，没有画出三样东西怎样合成一个编号。"
