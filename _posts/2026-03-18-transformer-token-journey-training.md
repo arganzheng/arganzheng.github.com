@@ -437,7 +437,7 @@ Table: Llama-3-8B、B = 1、T = 8192 训练时每层为反向保存的激活值�
 
 **说明**：
 
-- 参数只有 16 GB，随 $$T$$ 线性增长的那部分激活值就有 41 GiB。
+- 参数只有 15 GiB，随 $$T$$ 线性增长的那部分激活值就有 41 GiB。
 - attention 权重随 $$T^2$$ 增长，朴素实现要再存 128 GiB。实际训练用 FlashAttention 这类实现，分块计算、不把整张表存下来，反向时重算，就只剩 41 GiB 左右。
 - 激活值随 batch 和序列长度增长，是训练里最容易超出显存的一项。常用的办法是**激活值重算**（activation checkpointing）：前向只留每层的输入，反向走到这一层时把它再前向一遍，用时间换显存。
 
@@ -668,7 +668,7 @@ Table: 三种配置的 B、T 与一次更新用到的 token 数
 **三个要点**：
 
 - 送进 $$T$$ 个 token，一次前向就得到 $$T$$ 行预测，训练和推理都一样。训练能把 $$T$$ 行全部用上，是因为 **causal mask** 让每一行都没有看到答案，而答案就在原文里；**teacher forcing** 用真实文本当前文，$$T$$ 个输入事先都有，不用等模型一个一个猜。
-- 反向要用前向的中间量，所以**激活值**必须保存到反向结束；它与 $$B \times T$$ 成正比，长上下文训练时比参数还大（Llama-3-8B、$$T = 8192$$：线性部分约 41 GiB，朴素实现的 attention 权重表再加 128 GiB，参数 16 GB）。
+- 反向要用前向的中间量，所以**激活值**必须保存到反向结束；它与 $$B \times T$$ 成正比，长上下文训练时比参数还大（Llama-3-8B、$$T = 8192$$：线性部分约 41 GiB，朴素实现的 attention 权重表再加 128 GiB，参数 15 GiB）。
 - 一次更新用 $$B \times T$$ 个 token。$$T$$ 决定练得到多长的前文，通常取满；$$B$$ 决定梯度有多稳，波动与 $$1/\sqrt{B}$$ 成正比。显存放不下时，用梯度累积和多卡凑。
 
 配套脚本 `token_journey.py`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）实现了这个玩具 GPT，打印本文的形状、逐位置 loss、梯度和 AdamW 一步里的每个量；第七章的梯度波动由 `token_journey_batch_noise.py` 量出。两个都只用 CPU。

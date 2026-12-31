@@ -389,10 +389,10 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 
 **训练多出留到反向的激活值、梯度和优化器状态；推理只多出 KV cache**
 
-![显存里留着什么：训练的一步与推理的一个请求，按整个进程、一个请求、一步之内分三行，方块高度按 GB 画（Llama-3-8B、上下文 8K）](/img/in-post/transformer-02-memory-objects-train-vs-infer.svg){: style="max-height: 540px"}
+![显存里留着什么：训练的一步与推理的一个请求，按整个进程、一个请求、一步之内分三行，方块高度按 GiB 画（Llama-3-8B、上下文 8K）](/img/in-post/transformer-02-memory-objects-train-vs-infer.svg){: style="max-height: 540px"}
 
 <aside class="notes" markdown="1">
-原文 /transformer-token-journey-inference.html 第四章 4.1。按活多久分三行，方块高度按 GB 画，数字是 Llama-3-8B、上下文 8K：整个进程里，训练有参数 16 GB 和优化器状态 96 GB，推理只有只读的参数 16 GB；一个请求的生成过程里，只有推理的 KV cache，一个 8K 的请求约 1.1 GB，它是唯一跨步留下来的中间量；一步之内，两边都有激活值，训练要留到反向，44 GB，推理下一层用完就释放，约 0.8 GB。
+原文 /transformer-token-journey-inference.html 第四章 4.1。按活多久分三行，方块高度按 GiB 画，数字是 Llama-3-8B、上下文 8K：整个进程里，训练有参数 15 GiB 和优化器状态 90 GiB，推理只有只读的参数 15 GiB；一个请求的生成过程里，只有推理的 KV cache，一个 8K 的请求 1 GiB，它是唯一跨步留下来的中间量；一步之内，两边都有激活值，训练要留到反向，41 GiB，推理下一层用完就释放，约 0.7 GiB。
 </aside>
 
 <!-- v -->
@@ -404,7 +404,7 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 ![显存随时间的变化（示意）：训练连续三步的锯齿，一次请求里 KV cache 一级级上涨](/img/in-post/transformer-02-memory-over-time.svg){: style="max-height: 500px"}
 
 <aside class="notes" markdown="1">
-示意图，不按比例。Llama-3-8B、上下文 8K：训练的一步（B = 1）参数 16 GB、梯度 32 GB、优化器状态 96 GB、激活值 41 GiB。梯度和激活值不同时占满，峰值在前向结束时，约 156 GB；推理一个 8K 的请求 KV cache 1 GiB，48 个这样的请求 48 GiB。
+示意图，不按比例。Llama-3-8B、上下文 8K：训练的一步（B = 1）参数 15 GiB、梯度 30 GiB、优化器状态 90 GiB、激活值 41 GiB。梯度和激活值不同时占满，峰值在前向结束时，约 146 GiB；推理一个 8K 的请求 KV cache 1 GiB，48 个这样的请求 48 GiB。
 </aside>
 
 <!-- v -->
@@ -416,7 +416,7 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 - KV cache 不存 Q——旧 token 的 Q 用过即弃
 - 序列到上下文上限后裁掉最左边的 token：位置全变，KV cache 整体作废
 - AdamW 第 1 步：每个参数的改动 ≈ lr，与梯度大小无关
-- 训练 Llama-3-8B、T = 8192：激活约 **41 GiB**（朴素 attention 表再 +128 GiB），参数才 16 GB
+- 训练 Llama-3-8B、T = 8192：激活约 **41 GiB**（朴素 attention 表再 +128 GiB），参数才 15 GiB
 
 <aside class="notes" markdown="1">
 加速比：256 + 256 时无 cache 前向 98,176 个位置、有 cache 512 个，差 192 倍，实测 4.2 倍——模型小，每次调用的固定开销占大头。同一次运行里生成 16 / 64 / 256 / 768 个是 2.6 / 3.1 / 4.2 / 9.1 倍：生成越长越大；也跟机器和线程数有关，重跑几遍 256 + 256 在 3.8～5.9 倍之间。有 cache 的耗时接近线性：每步 decode 从 0.69 ms 涨到 0.84 ms，其中 0.06 ms 是 torch.cat 每步复制整份 cache，推理引擎预先分配显存块、不复制。

@@ -83,7 +83,7 @@ AdamW 为每个参数另存两个滑动平均 m、v，用它们决定改多少�
 **必记**：
 
 - 随机初始化 loss $$\approx \ln V$$：16 词 2.78（实测 2.7805）、GPT-2 词表 10.8、65 字符 4.17。
-- Llama-3-8B、$$B = 1$$、$$T = 8192$$ 训练时，每层要为反向保存约 1.28 GiB 随 $$T$$ 线性增长的激活值（32 层 41 GiB，FFN 占 28 GiB），朴素 attention 的 $$[h, T, T]$$ 权重表每层再加 4 GiB（32 层 128 GiB，随 $$T^2$$ 增长）；参数只有 16 GB。
+- Llama-3-8B、$$B = 1$$、$$T = 8192$$ 训练时，每层要为反向保存约 1.28 GiB 随 $$T$$ 线性增长的激活值（32 层 41 GiB，FFN 占 28 GiB），朴素 attention 的 $$[h, T, T]$$ 权重表每层再加 4 GiB（32 层 128 GiB，随 $$T^2$$ 增长）；参数只有 15 GiB。
 - `targets` 若是 `idx[:, 1:]` 这样的切片要用 `.reshape(-1)`，`.view(-1)` 会因不连续报错。
 - AdamW 第 1 步，学习率 0.01：梯度 0.14 和 −0.00017 的两个参数，改动分别是 −0.01 和 +0.01（不计权重衰减）。
 
@@ -233,7 +233,7 @@ Table: 训练与推理两条线在六篇里的落点
 | 多头比单头多算很多 | $$h \times 2T^2 d_h = 2T^2 d$$ | 只多一个 $$W_O$$ 和 $$h$$ 倍的权重表 | [《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html) |
 | 推理就是训练时的前向 | decode 的输入是 $$[B, 1]$$，靠 cache 而不是重算 | 训练、prefill、decode 是三种形态，decode 瓶颈在访存 | [《一个 token 的旅程（下）》](/transformer-token-journey-inference.html) |
 | KV cache 也要存 Q | 旧 token 的 Q 之后没人再用 | 只存 K、V，每层每 token 一份 | [《一个 token 的旅程（下）》](/transformer-token-journey-inference.html) |
-| 训练显存主要是参数 | 优化器状态、激活值、梯度都比参数大，其中激活值随 $$B \times T$$ 增长 | Llama-3-8B、8K、$$B = 1$$：优化器状态 96 GB、激活值 41 GiB、梯度 32 GB，参数只有 16 GB | [《一个 token 的旅程（下）》](/transformer-token-journey-inference.html) |
+| 训练显存主要是参数 | 优化器状态、激活值、梯度都比参数大，其中激活值随 $$B \times T$$ 增长 | Llama-3-8B、8K、$$B = 1$$：优化器状态 90 GiB、激活值 41 GiB、梯度 30 GiB，参数只有 15 GiB | [《一个 token 的旅程（下）》](/transformer-token-journey-inference.html) |
 | 三个独立的 Q/K/V Linear 与 `c_attn` 不等价 | 宽矩阵横着切开就是三个矩阵 | 合并只为一次 GEMM 更快 | [《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html) |
 | 推理时 lm_head 也要算全部位置 | 下一个 token 只要最后一个分布 | 只算 `x[:, [-1], :]`，1024 个位置时省 79 GFLOPs 的 99.9% | [《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html) |
 | 梯度累积时 loss 不除步数，等于学习率放大 $$k$$ 倍 | 只对 SGD 成立。AdamW 会除以梯度自己的大小，改动量几乎不变 | AdamW 下受影响的是梯度裁剪：总范数大了 $$k$$ 倍，本来不用裁的梯度也被裁 | [《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html) |
@@ -266,7 +266,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   $$4 \times 2048 \times 128256 \times 2$$ B $$\approx 2.1$$ GB——训练时必须全算（每个位置都有目标）。推理只需要最后一个位置的分布，全算是浪费 $$T - 1$$ 倍的 lm_head 计算与这 2 GB 显存。
+   $$4 \times 2048 \times 128256 \times 2$$ B $$\approx 1.96$$ GiB——训练时必须全算（每个位置都有目标）。推理只需要最后一个位置的分布，全算是浪费 $$T - 1$$ 倍的 lm_head 计算与这约 2 GiB 显存。
 
    </details>
 
@@ -450,7 +450,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 训练：参数 + 梯度 + 优化器状态 + 激活值；激活值随 $$B \times T$$ 增长，$$B = 1$$、$$T = 8192$$ 时线性部分约 41 GiB（FFN 占 28 GiB），朴素 attention 的权重表再 128 GiB，参数本身只有 16 GB；(2) FlashAttention 不存权重表，激活重算再用时间换显存；(3) 推理：参数 + KV cache，8K 上下文一条请求 1 GiB，一张 80 GB 卡除掉 16 GB 权重只能同时服务几十条；(4) 推理没有反向，中间量用完即弃。
+   **答案要点**：(1) 训练：参数 + 梯度 + 优化器状态 + 激活值；激活值随 $$B \times T$$ 增长，$$B = 1$$、$$T = 8192$$ 时线性部分约 41 GiB（FFN 占 28 GiB），朴素 attention 的权重表再 128 GiB，参数本身只有 15 GiB；(2) FlashAttention 不存权重表，激活重算再用时间换显存；(3) 推理：参数 + KV cache，8K 上下文一条请求 1 GiB，一张 80 GB 卡除掉 15 GiB 权重只能同时服务几十条；(4) 推理没有反向，中间量用完即弃。
    **追问方向**：$$T$$ 翻倍各项怎么变（线性部分翻倍、权重表 4 倍、KV cache 翻倍）；logits 那一项多大（$$8192 \times 128256$$，fp32 3.9 GiB）；GQA 对两边各有什么影响。
    **好答案与一般答案的区别**：一般答案说「训练要存梯度」；好答案能按层、按每 token 多少个数把 41 GiB 和 128 KiB 当场算出来。
 
