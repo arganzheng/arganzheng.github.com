@@ -748,7 +748,7 @@ flowchart TB
 | | vLLM v0.35.0 | SGLang v1.0.0 |
 |---|---|---|
 | 在哪里换 | 编译时，在计算图里替换 | 每次调用时，在 RMSNorm 里判断 |
-| 默认开不开 | 开（H100 或 Blackwell、多卡、装了 FlashInfer） | 看模型：名单里的 21 个架构（DeepSeek V3、Qwen3 MoE、gpt-oss 等）在多卡 H100 或 Blackwell 上自动打开；**Llama 不在名单里**，要用户传 `--flashinfer-allreduce-fusion-backend` |
+| 默认开不开 | 开（H100 或 Blackwell、多卡、装了 FlashInfer） | 看模型：名单里的 21 个架构（DeepSeek V3、Qwen3 MoE、gpt-oss 等）在多卡 H100 或 Blackwell 上自动打开，MiMo V2 只在 Blackwell 上自动打开；**Llama 不在名单里**，要用户传 `--flashinfer-allreduce-fusion-backend` |
 | H100 单机默认用哪个后端 | 先试 `mnnvl`，建不起来退 `trtllm` | `auto` 选 `trtllm` |
 | 一步最多多少 token 还融合 | 8192（两卡，Llama 3 8B） | 2048 |
 | 结果写到哪 | 写回输入张量 | 新分配两个张量 |
@@ -1401,7 +1401,7 @@ Table: 融合没生效时的三条日志（vLLM v0.35.0）
 | | vLLM v0.35.0 | SGLang v1.0.0 |
 |---|---|---|
 | 在哪里调用 | 编译 pass `AllReduceFusionPass` 把图里的 all-reduce + RMSNorm 换成自定义算子 | 模型层：`layernorm.py` 的 RMSNorm 里直接调 `flashinfer_allreduce_residual_rmsnorm` |
-| 什么时候打开 | `-O2`、TP > 1、CUDA、capability 9.0 或 10.x、装了 FlashInfer | 名单里的 21 个架构在 SM90 或 SM100、TP > 1 时自动设为 `auto`（还要求没开 attention DP、单机或 SM100、`moe_a2a_backend` 为 `none`）；其他模型（含 Llama）由用户传 `--flashinfer-allreduce-fusion-backend`。`--enforce-disable-flashinfer-allreduce-fusion` 强制关 |
+| 什么时候打开 | `-O2`、TP > 1、CUDA、capability 9.0 或 10.x、装了 FlashInfer | 名单里的 21 个架构在 SM90 或 SM100、TP > 1 时自动设为 `auto`（还要求没开 attention DP、单机或 SM100、`moe_a2a_backend` 为 `none`）；MiMo V2 在 SM100 上自动设为 `cutedsl`；其他模型（含 Llama）由用户传 `--flashinfer-allreduce-fusion-backend`。`--enforce-disable-flashinfer-allreduce-fusion` 强制关 |
 | 用哪个后端 | `auto`：单机先 `mnnvl`，建不起来退 `trtllm`；多机只在 Blackwell 上用 `mnnvl` | `auto`：SM90 单机 `trtllm`，SM100 `mnnvl` |
 | 怎样确认 FlashInfer 有这个接口 | `hasattr` 检查 `allreduce_fusion` 与 `create_allreduce_fusion_workspace` | 同样检查两个函数，再用 `inspect.signature` 看有没有 `group`、`comm_backend`、`trigger_completion_at_end` 三个参数 |
 | 大小上限 | 按 capability 与 TP 分表（H100、TP=2 为 64 MiB，Llama 3 8B 即 8192 个 token） | 按 `max_token_num` 创建工作区；本步超过 2048 个 token（`FUSE_ALLREDUCE_MAX_BATCH_SIZE`）不融合 |
