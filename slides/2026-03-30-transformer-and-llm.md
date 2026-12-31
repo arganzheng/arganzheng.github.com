@@ -278,7 +278,17 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 ![同一组 16 个分数上的贪心、温度 1、温度 0.5、温度 2、top-k = 3：token 3 的概率依次是选中、0.244、0.548、0.131、0.545](/img/in-post/transformer-02-sampling-five-ways.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /transformer-token-journey-inference.html 第三章。温度除在 softmax 之前的分数上：小于 1 拉大差距，大于 1 缩小差距，趋近 0 就是贪心。top-k 把第 k 名之后的分数改成 −∞；top-p 从高到低累加概率，加够 p 就停，p = 0.5 时留 4 个。训练不需要采样：下一个输入在原文里，loss 直接用正确答案的概率，抽样这一步也没有梯度。
+原文 /transformer-token-journey-inference.html 第三章。温度除在 softmax 之前的分数上：小于 1 拉大差距，大于 1 缩小差距，趋近 0 就是贪心。top-k 把第 k 名之后的分数改成 −∞；top-p 从高到低累加概率，加够 p 就停，p = 0.5 时留 4 个。训练不需要采样，见下一页。
+</aside>
+
+<!-- v -->
+
+### 训练为什么不需要采样：两边方向相反
+
+![同一个分布：推理从分布出发抽出 token 15，训练从正确答案 token 3 出发查到概率 0.244，loss 是 1.41](/img/in-post/transformer-token-journey-inference-sampling-vs-loss.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第三章第 5 节。推理是已知分布、求 token；训练是已知 token、求它的概率。训练若也先采样再看对错，会丢掉「概率高一点还是低一点」的信息，采样这一步也没有梯度。例外是预训练之后的强化学习。
 </aside>
 
 <!-- v -->
@@ -288,7 +298,37 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 ![没有 KV cache 的生成：每一步都把整段序列重新前向一遍，旧 token 的位置反复重算](/img/in-post/transformer-token-journey-inference-naive-recompute.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /transformer-token-journey-inference.html 第二章、第四章第 1 节。生成是一个循环：整段序列过一次前向，从最后一个位置的分布里抽 1 个 token，接到末尾，再来一圈。聊天也是这个循环，模型在补全一份对话剧本。causal 结构下旧 token 的 K、V 不随新 token 改变，所以重算它们没有用处。
+原文 /transformer-token-journey-inference.html 第二章、第四章第 1 节。生成是一个循环：整段序列过一次前向，从最后一个位置的分布里抽 1 个 token，接到末尾，再来一圈。聊天也是这个循环，模型在补全一份对话剧本。旧 token 的 K、V 重算出来一个数都不变，原因见后两页。
+</aside>
+
+<!-- v -->
+
+### K、V 只由这个位置的 x 和参数决定
+
+![位置 1 的 K、V 在追加 t3 前后各算一遍：x1、W_K、W_V 都没变，k1、v1 也没变](/img/in-post/transformer-token-journey-inference-kv-from-xi.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第四章第 2 节。k = x · W_K、v = x · W_V，别的 token 不出现在式子里。推理时参数不变，所以 x 不变，K、V 就不变。
+</aside>
+
+<!-- v -->
+
+### causal mask 保证 x 也不变
+
+![追加 t3：有 causal mask 时旧的三行输出不变，没有 mask 时全变](/img/in-post/transformer-token-journey-inference-causal-mask-keeps-x.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文第四章第 3 节。第 0 层的 x 来自 embedding，本来就不变；第 1 层起 x 来自上一层的输出，要靠 causal mask 挡住新 token。残差、LayerNorm、FFN 每个位置各算各的，所以能一层层推到所有层。双向模型没有这条性质。
+</aside>
+
+<!-- v -->
+
+### cache 里存什么：每层一对 K、V
+
+![KV cache 的结构：玩具模型 2 层 2 头，每层 K、V 形状都是 1 × 2 × 3 × 4，新 token 追加成新的一行](/img/in-post/transformer-token-journey-inference-cache-layout.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文第四章第 4 节。形状 [B, h, 已有 token 数, d_h]，只有第三个数会变。玩具模型 3 个 token 共 2 × 2 × 2 × 3 × 4 = 96 个数，每多一个 token 加 32 个。q 只在算自己那个位置的输出时用一次，不存。
 </aside>
 
 <!-- v -->
@@ -308,7 +348,7 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 ![d = 4 单头玩具：prefill 把 t0–t2 的 K、V 写进 cache（3 行），decode 只算 t3 一行并追加成第 4 行，q3 与 4 行 K 打分得到 out3](/img/in-post/transformer-token-journey-inference-kv-append-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /transformer-token-journey-inference.html 第四章第 4 节，原文里这张图可以逐步播放。d = 4 单头、W_V = I：prefill 送入 t0–t2，K 行 (1, 0, 2, 0)、(0, 1, 0, 2)、(1, 1, 1, 1)，V = x 写进 cache（3 × 4），3 × 3 打分表遮 3 格，输出 (1, 0, 1, 0)、(0.12, 0.88, 0.12, 0.88)、(0.73, 0.73, 0.27, 0.27)。decode 送入 t3 = (0, 1, 1, 0)：q3 = (1, 1, 1, 0)，k3 = (0, 1, 1, 1)，v3 = (0, 1, 1, 0)，torch.cat 追加成第 4 行（4 × 4），旧行不动；q3 · K = (3, 1, 3, 2)，除以 2 后 softmax 得 (0.336, 0.124, 0.336, 0.204)，out3 = (0.67, 0.66, 0.54, 0.12)。不用 cache 要算 4 × 4 表、遮 6 格，其中 3 行 prefill 已算过。真实形状：玩具模型每层 [1, 2, 3, 4] → [1, 2, 4, 4]；GPT-2 small 12 层 × 12 头 × 64 维。
+原文 /transformer-token-journey-inference.html 第四章第 5 节，原文里这张图可以逐步播放。d = 4 单头、W_V = I：prefill 送入 t0–t2，K 行 (1, 0, 2, 0)、(0, 1, 0, 2)、(1, 1, 1, 1)，V = x 写进 cache（3 × 4），3 × 3 打分表遮 3 格，输出 (1, 0, 1, 0)、(0.12, 0.88, 0.12, 0.88)、(0.73, 0.73, 0.27, 0.27)。decode 送入 t3 = (0, 1, 1, 0)：q3 = (1, 1, 1, 0)，k3 = (0, 1, 1, 1)，v3 = (0, 1, 1, 0)，torch.cat 追加成第 4 行（4 × 4），旧行不动；q3 · K = (3, 1, 3, 2)，除以 2 后 softmax 得 (0.336, 0.124, 0.336, 0.204)，out3 = (0.67, 0.66, 0.54, 0.12)。不用 cache 要算 4 × 4 表、遮 6 格，其中 3 行 prefill 已算过。真实形状：玩具模型每层 [1, 2, 3, 4] → [1, 2, 4, 4]；GPT-2 small 12 层 × 12 头 × 64 维。
 </aside>
 
 <!-- v -->

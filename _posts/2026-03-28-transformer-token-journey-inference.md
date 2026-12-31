@@ -6,7 +6,7 @@ subtitle: "A Token's Journey, Part 2: Inference, from Prompt to One Token at a T
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
 date: 2026-03-28 12:00:00
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 > **更新 @2026-12-30**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：实测用的 PyTorch 2.15（2026-10-28）、引用的 vLLM v0.35.0 发布于本文日期之后。
@@ -39,7 +39,7 @@ flowchart TB
     end
     subgraph Q["再让它快起来（第四至六章）"]
         direction TB
-        C["<b>KV cache（第四章）</b><br/>• 朴素做法重算了什么<br/>• 旧 token 的 K、V 为什么不变<br/>• 存什么、怎样读写、代码"]
+        C["<b>KV cache（第四章）</b><br/>• 朴素做法重算了什么<br/>• K、V 只由 x 和参数决定<br/>• causal mask 保证 x 不变<br/>• 存什么、怎样读写、代码"]
         D["<b>prefill 与 decode（第五章）</b><br/>• 两个阶段各送进什么<br/>• decode 一步读写了什么"]
         E["<b>快慢与显存（第六章）</b><br/>• 第一个字慢，后面的字快<br/>• 拼 batch、实测、显存"]
         C -->|"第一步写满，之后每步加一行"| D
@@ -227,18 +227,27 @@ Table: GPT-2 small 上同一个 prompt 在三种采样设置下的续写
 
 ### 5. 训练为什么不需要采样
 
-采样是为了定出下一个输入 token，训练时这个 token 早就有了。同一个分布，两边的用法不同：
+训练和推理都要先算出同一种东西：下一个 token 的概率分布。拿到分布之后，两边的方向正好相反：
+
+- **推理：已知分布，求 token。** 下一个 token 还没有写出来，要按 16 个概率抽出一个。
+- **训练：已知 token，求它的概率。** 下一个 token 就在原文里，拿它的编号去分布里查，看模型给了它多大的概率，再算成 loss。
+
+![同一个分布，推理和训练的用法方向相反。中间是 16 个 token 的概率，token 3 最高，0.244。上面是推理：从分布出发采样，抽到 token 15，接到末尾当下一个输入。下面是训练：从原文里的下一个 token 3 出发，查分布的第 3 格，得到概率 0.244，取负对数得到 loss 1.41](/img/in-post/transformer-token-journey-inference-sampling-vs-loss.svg)
+
+采样回答的是「下一个 token 是谁」，训练时这个问题早有答案，所以用不着采样：
 
 | | 推理 | 训练 |
 |---|---|---|
-| 下一个输入从哪来 | 还没有写出来，只能从分布里抽一个 | 原文里就有，直接用（[teacher forcing](/transformer-token-journey-training.html#四teacher-forcinglogits--t-个-loss)） |
-| 拿分布做什么 | 抽出 1 个 token | 查正确答案的概率 $$p$$，算 $$-\ln p$$ |
+| 已知什么 | 概率分布 | 概率分布，以及原文里的下一个 token |
+| 求什么 | 下一个 token | 这个 token 的概率 $$p$$，再算 $$-\ln p$$ |
+| 下一个输入从哪来 | 刚抽出的 token | 原文里的 token（[teacher forcing](/transformer-token-journey-training.html#四teacher-forcinglogits--t-个-loss)），$$T$$ 个输入一次送进去 |
 
 Table: 同一个分布，推理和训练各怎样用
 
-1. **采样是为了得到下一个输入。** 训练时整段原文事先都有，$$T$$ 个输入一次送进去，用不着模型自己写。
-2. **loss 用的是整个分布，抽出一个 token 反而丢了信息。** 本章这组分数的正确答案是 token 3，概率 0.244，[loss 就是](/transformer-token-journey-training.html#2-一个位置的-loss-怎么算) $$-\ln 0.244 = 1.41$$。上面温度 1 的 10 次抽样，第一次抽到 15，第七次抽到 3，loss 都是 1.41，和抽到谁没有关系。改成先抽一个再看对不对，就只剩「对」或「错」，每次的结果还不一样。
-3. **抽样这一步没有梯度。** 抽出的是一个编号，把某个分数改动一点点，编号要么不变，要么突然跳到另一个，反向传播走不过去。
+如果训练时也先采样，再看抽得对不对，会有两个问题：
+
+1. **丢掉信息。** 图里的正确答案是 token 3，[loss 是](/transformer-token-journey-training.html#2-一个位置的-loss-怎么算) $$-\ln 0.244 = 1.41$$，概率高一点或低一点，loss 都跟着变。改成采样，结果只剩「对」或「错」，而且每次不一样：上面温度 1 的 10 次里，第一次抽到 15 是错，第七次抽到 3 是对，可模型的参数一个都没有变。
+2. **没有梯度。** 采样得到的是一个编号。把某个分数改动一点点，编号要么不变，要么突然跳到另一个，反向传播走不过去。
 
 例外是预训练之后的强化学习。那时没有现成的答案，要让模型自己写出完整的回答，再按得分调整参数，所以训练过程里也要采样，梯度也换一种办法算。
 
@@ -269,14 +278,32 @@ def positions_without_cache(T, k):
 
 $$T = 3$$、$$k = 5$$ 时是 25；$$T = 256$$、$$k = 256$$ 时是 98,176。式子里有 $$k^2$$，生成的长度翻倍，后一项变成约 4 倍。
 
-### 2. 旧 token 的 K、V 不随新 token 改变
+### 2. K、V 只由这个位置的 x 和参数决定
 
-上图里旧的 K 没有变，不是巧合。看[《Transformer 长什么样》的 attention 六步手算](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-六步手算d--4t--3)：
+上图里旧的 K 没有变，不是巧合。位置 $$i$$ 的 K、V 是这样算的：
 
-- $$k_i = x_i W_K$$、$$v_i = x_i W_V$$，位置 $$i$$ 的 K、V 只由它自己的向量 $$x_i$$ 算出，参数在推理时又不变。所以只要 $$x_i$$ 不变，K、V 就不变。
-- causal mask 让位置 $$i$$ 只能看左边，新 token 总是接在右边，所以 $$x_i$$ 也不会因为它而改变（[《算法工程师的数学（04）：概率入门》](/probability-basics-language-model-as-conditional-distribution.html)用图讲过这条因果性）。
+$$k_i = x_i W_K, \qquad v_i = x_i W_V$$
 
-拿六步手算里 $$d = 4$$、3 个 token 的玩具验证一下：在末尾追加第 4 个 token $$t_3 = (0, 1, 1, 0)$$，再算一遍 attention，看前三行的输出变不变：
+式子里只有两样东西：这个位置自己的向量 $$x_i$$（attention 的输入），和参数 $$W_K$$、$$W_V$$。别的 token 不出现在式子里。
+
+用[《Transformer 长什么样》的 attention 六步手算](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-六步手算d--4t--3)里 $$d = 4$$、3 个 token 的例子，看位置 1：在末尾追加第 4 个 token $$t_3 = (0, 1, 1, 0)$$，前后各算一遍 $$k_1$$、$$v_1$$。
+
+![位置 1 的 K、V，追加新 token 前后各算一遍。左边序列是 t0、t1、t2，右边末尾多了 t3。两边都只拿 x1 = (0, 1, 0, 1) 乘 W_K 得到 k1 = (0, 1, 0, 2)，乘 W_V 得到 v1 = (0, 1, 0, 1)，结果相同；t0、t2、t3 没有参与](/img/in-post/transformer-token-journey-inference-kv-from-xi.svg)
+
+推理时参数不变，所以 **$$x_i$$ 不变，$$k_i$$、$$v_i$$ 就不变**。剩下的问题是：来了新 token，$$x_i$$ 会不会变？
+
+### 3. causal mask 保证 x 也不变
+
+$$x_i$$ 从哪来，要分两种情况：
+
+- **第 0 层**：$$x_i$$ 来自 token $$i$$ 自己的 embedding 和位置 embedding，和别的 token 无关，本来就不会变。
+- **第 1 层起**：$$x_i$$ 来自上一层位置 $$i$$ 的输出。上一层的 attention 混进了别的 token 的信息，如果其中包括新 token，$$x_i$$ 就变了。
+
+causal mask 挡住的正是第二种情况：位置 $$i$$ 只能看自己和左边，新 token 总是接在右边（[《算法工程师的数学（04）：概率入门》](/probability-basics-language-model-as-conditional-distribution.html)用图讲过这条因果性）。还是上面的例子，追加 $$t_3$$ 之后把 attention 再算一遍，有 mask 和没有 mask 各算一次：
+
+![末尾追加 t3，旧的三行输出变不变。有 causal mask：t0、t1、t2 看 t3 的格子都被遮住，三行输出追加前后完全相同，下一层的 K、V 也不变，可以存。没有 mask：t0、t1、t2 对 t3 的权重是 0.114、0.258、0.215，三行输出全变，下一层的 K、V 全要重算](/img/in-post/transformer-token-journey-inference-causal-mask-keeps-x.svg)
+
+四次计算的输出放在一起：
 
 | | t0 的输出 | t1 的输出 | t2 的输出 | t3 的输出 |
 |---|---|---|---|---|
@@ -287,26 +314,49 @@ $$T = 3$$、$$k = 5$$ 时是 25；$$T = 256$$、$$k = 256$$ 时是 98,176。式�
 
 Table: 追加一个 token：有 causal mask 时前三行输出一个数都不变，没有 mask 时全变了
 
-有 mask 时，前三行逐位相同，因为 t0、t1、t2 根本不看 t3；没有 mask（encoder 那种双向 attention）时，每个旧 token 都会去看新来的 t3，三行全变。这一层的输出就是下一层的输入，所以下一层旧 token 的 $$x$$ 也不变，它们的 K、V 也不变；一层一层推上去，**所有层**的旧 K、V 都不变。这条性质只对 causal 模型成立：双向模型每来一个新 token 都得把整段重算，没法这样缓存。
+**说明**：
 
-### 3. cache 里存什么
+- **有 mask**：t0、t1、t2 不看 t3，前三行一个数都没有变。
+- **没有 mask**（encoder 那种双向 attention）：每个旧 token 都去看新来的 t3，三行全变。
+- **从一层推到所有层**：attention 之后的残差相加、LayerNorm、FFN 都是每个位置各算各的，不会把新 token 的信息带给旧位置。所以这一层旧位置的输出不变，下一层旧位置的 $$x$$ 就不变，它们的 K、V 也不变；一层一层推上去，**所有层**的旧 K、V 都不变。
 
-既然不变，就算一次，存下来。存的地方叫 **KV cache**：每层一对张量，一个放 K、一个放 V，每个处理过的 token 占一行，形状是 $$[B, h, \text{已有 token 数}, d_h]$$，$$d_h = d / h$$ 是每个头的维度。请求开始时它是空的，请求结束时释放。
+这条性质只对 causal 模型成立。双向模型每来一个新 token 都得把整段重算，没法这样缓存。
 
-Q 不用存。位置 $$i$$ 的 q 只在算位置 $$i$$ 的输出时用一次，旧位置的输出已经算过了，也没有谁会再用到。
+### 4. cache 里存什么：每层一对 K、V
 
-### 4. 怎样读写：第 1 步写满，之后每步追加一行
+既然不变，就算一次，存下来。存的地方叫 **KV cache**。下图是玩具模型（2 层、每层 2 个头）读完 prompt `[3, 7, 1]` 之后的 cache：
+
+![KV cache 的结构。玩具模型 2 层，每层一个 K、一个 V，形状都是 [1, 2, 3, 4]，每个头一片。放大第 0 层第 0 个头：K、V 各 3 行，对应 token 3、7、1，每行 4 个数，下一个 token 追加成第 4 行。形状依次是 1 个请求、2 个头、已有 token 数 3、每个头 4 维。q 只在算自己的输出时用一次，不在 cache 里](/img/in-post/transformer-token-journey-inference-cache-layout.svg)
+
+**说明**：
+
+- **每层一对**：每一层的 $$W_K$$、$$W_V$$ 不同，$$x$$ 也不同，算出的 K、V 就不同，所以每层各存一份。
+- **形状**是 $$[B, h, \text{已有 token 数}, d_h]$$，$$d_h = d / h$$ 是每个头的维度。四个数里只有「已有 token 数」会变，每生成一步加 1。
+- **一共多少个数**：2 层 × 2（K 和 V）× 2 个头 × 3 个 token × 4 维 = 96 个。每多一个 token，再加 32 个。换成真实模型是多少显存，见[第六章第 6 节](#6-代价每个-token-都要占一份显存)。
+- **什么时候有、什么时候没有**：请求开始时是空的，请求结束时释放。
+
+**Q 为什么不用存**，看一个 token 的 q、k、v 各被谁用到：
+
+| | 谁来用 | 用几次 | 存不存 |
+|---|---|---|---|
+| $$q_i$$ | 只有位置 $$i$$ 自己：拿它去和各行 K 打分 | 1 次，算完位置 $$i$$ 的输出就没用了 | 不存 |
+| $$k_i$$ | 位置 $$i$$ 和它右边的每个位置：和它们的 q 打分 | 之后每一步都要 | 存 |
+| $$v_i$$ | 位置 $$i$$ 和它右边的每个位置：按权重加进它们的输出 | 之后每一步都要 | 存 |
+
+Table: 同一个 token 的 q、k、v 各被谁用到
+
+### 5. 怎样读写：第 1 步写满，之后每步追加一行
 
 有了 cache，生成分成两种步：
 
 - **第 1 步**：cache 是空的，整个 prompt 一起送进去，和原来一样算，顺便把每层每个 token 的 K、V 写进 cache。这一步叫 **prefill**（预填充）。
 - **之后每一步**：只送进上一步抽出的 **1 个** token，算它自己的 q、k、v；k、v 追加到 cache 末尾，q 去和 cache 里全部 K 打分，再对全部 V 加权求和。这一步叫 **decode**（解码）。
 
-下面的动画沿用[第 2 节](#2-旧-token-的-kv-不随新-token-改变)的 $$d = 4$$ 例子：prefill 写入 3 行 K、V；decode 只送入 $$t_3$$、只算它这一行，k、v 追加成 cache 的第 4 行，前 3 行原样不动。
+下面的动画沿用[第 2 节](#2-kv-只由这个位置的-x-和参数决定)的 $$d = 4$$ 例子：prefill 写入 3 行 K、V；decode 只送入 $$t_3$$、只算它这一行，k、v 追加成 cache 的第 4 行，前 3 行原样不动。
 
 {% include anim.html name="transformer-token-journey-inference-kv-append-steps" title="prefill 写入 cache、decode 只算新 token 一行并追加的逐步演示（缩小为 d = 4 单头，prefill 3 个 token、decode 1 个）" %}
 
-### 5. 代码：attention 里接上旧的 K、V
+### 6. 代码：attention 里接上旧的 K、V
 
 读写 cache 发生在 attention 里，算出 q、k、v 之后、打分之前。mask 也要跟着取对应的几行：
 
@@ -340,7 +390,7 @@ x = wte(idx) + wpe(pos)
   两者一致: True
 ```
 
-### 6. 用与不用，差别在每步送进什么
+### 7. 用与不用，差别在每步送进什么
 
 | 做法 | 每一步送进模型的 | 前面的 token 怎样起作用 |
 |---|---|---|
@@ -352,7 +402,7 @@ Table: 每一步送进模型的是整段还是 1 个 token，取决于用不用 
 > [!NOTE] Java 经验参照：KV cache 是 memoization，不是可淘汰的缓存
 > KV cache 的做法与 memoization 相同：结果只由输入决定，算一次存下来，以空间换时间。它与 Caffeine、Redis 这类缓存的差别在于条目不能随意淘汰：之后每一步 decode 都要读**全部**历史 token 的 K、V，缺一个 token 的份，新 token 的输出就是错的。显存不够时只能把整条请求的 cache 释放掉，之后从 prompt 重新 prefill。
 
-### 7. 训练为什么不需要 KV cache
+### 8. 训练为什么不需要 KV cache
 
 KV cache 省掉的是「同一段前文在相邻两次前向里重复算」的那部分，训练里没有这种重复：
 
@@ -514,7 +564,7 @@ Table: 生成长度与 KV cache 的加速比（prompt 256 个 token，同一次�
 **说明**：
 
 - 每步从 0.691 ms 涨到 0.840 ms，多了 0.15 ms。新 token 的 q 要和 cache 里全部 K 打分，cache 越长打分越多。
-- 其中约 0.06 ms 来自 `torch.cat`：[第四章第 5 节](#5-代码attention-里接上旧的-kv)的 `torch.cat` 每步都新建一个张量，把整份旧 cache 复制过去。推理引擎预先分配好显存，新 token 的 K、V 直接写进去，这一项就固定在 0.019 ms。
+- 其中约 0.06 ms 来自 `torch.cat`：[第四章第 6 节](#6-代码attention-里接上旧的-kv)的 `torch.cat` 每步都新建一个张量，把整份旧 cache 复制过去。推理引擎预先分配好显存，新 token 的 K、V 直接写进去，这一项就固定在 0.019 ms。
 
 ### 6. 代价：每个 token 都要占一份显存
 
@@ -696,7 +746,7 @@ Table: 裁掉最左边 1 个 token 之后，留下的每个 token 的位置编�
 - 列数四行都一样：Q、K、V 每行 $$d_h = 4$$ 个数，由模型结构决定。变的只有行数，也就是这一次前向送进了几个 token。
 - 训练和 prefill 的 Q、K 行数相同，打分表是方的。第 $$i$$ 行是位置 $$i$$ 的 q 给每个位置的 k 打的分，右上三角是它右边的位置，被 mask 遮掉。
 - 有 cache 的 decode 是唯一 Q 和 K 行数不同的走法：Q 只有新 token 的 1 行，K、V 是 cache 里的 3 行加新算的 1 行。打分表的 4 格都在新 token 的左边或者是它自己，没有要遮的。
-- 第三行和第四行算出的最后一行完全相同（[第四章第 5 节](#5-代码attention-里接上旧的-kv)验证过）。KV cache 省掉的就是第四行里红色的格子：Q、K、V 各 3 行，打分表的前 3 行。
+- 第三行和第四行算出的最后一行完全相同（[第四章第 6 节](#6-代码attention-里接上旧的-kv)验证过）。KV cache 省掉的就是第四行里红色的格子：Q、K、V 各 3 行，打分表的前 3 行。
 - 没有 cache 时红色的部分每一步都要重算，而且每步多一行：下一步是 5 个 token、打分表 $$5 \times 5$$。
 - 两种框是两种「留下」。橙色虚线框里的都是激活值，为这一步的反向留着，反向结束就释放；绿色框里的 K、V 为后面每一步 decode 留着，请求结束才释放。
 - 图里画的是一段、一个头的那一份。训练时这样的有 $$2 \times 2 = 4$$ 份（2 段、2 个头），推理时 2 份；两层各有一套。
@@ -795,8 +845,8 @@ Table: 训练、prefill、decode 三种运转方式的差别
 ## 九、本文小结
 
 - **推理线**：生成是一个循环，每圈取最后一个位置的分布、抽 1 个 token、接到末尾。聊天也是这个循环，只是 prompt 排成了对话剧本。朴素做法每圈把整段重新前向一遍，累计算量随生成长度按平方增长。
-- **采样**：贪心取概率最大的；温度改分数的差距，top-k、top-p 去掉概率低的，再按概率抽。训练不需要采样：下一个输入在原文里，loss 直接用正确答案的概率。
-- **KV cache**：causal 结构下旧 token 的 K、V 不随新 token 改变，算一次存下来；实测有 / 无 cache 输出完全一致、生成 256 个 token 快约 4 倍，生成越长加速比越大；代价是每层每 token 一份 K、V（Llama-3-8B 128 KiB / token）。
+- **采样**：贪心取概率最大的；温度改分数的差距，top-k、top-p 去掉概率低的，再按概率抽。推理是已知分布求 token，训练是已知 token 求它的概率，所以训练不需要采样。
+- **KV cache**：K、V 只由这个位置的 $$x$$ 和参数算出，causal mask 又保证 $$x$$ 不受新 token 影响，所以旧 token 的 K、V 算一次就能存下来；实测有 / 无 cache 输出完全一致、生成 256 个 token 快约 4 倍，生成越长加速比越大；代价是每层每 token 一份 K、V（Llama-3-8B 128 KiB / token）。
 - **prefill 与 decode**：prefill 一次算完 prompt（同训练的前向，只取最后位置），写满 cache，决定第一个字要等多久；之后每步 decode 只算 1 个 token。decode 一步读全部权重只算 1 个 token（GPT-2 small 在 A100 上读 0.12 ms、算 0.0008 ms），所以是访存密集。
 - **上下文长度**：推理时的序列不能超过上下文长度上限，不超过训练用过的最大 $$T$$ 效果才有保证（玩具模型 $$T = 5$$ 训练，位置 5 的 loss 是 5.031，比乱猜的 2.77 还高）。序列长到上限后裁掉最左边的 token，留下的 token 位置全变，cache 整体作废。
 - **训练与推理对照**：训练、prefill、decode 是三种不同的运转形态，走的是同一张结构图、同一份参数。逐个方框看，差别集中在两处：位置 embedding 取第几行，attention 里 K、V 从哪里来、存到哪里去。此外还有 dropout、保存什么、瓶颈在哪的不同。KV cache 省掉的是旧 token 的 Q、K、V 和打分表里它们的那几行；训练的显存每一步涨落一次，峰值在前向结束时，推理的 KV cache 在一次请求里只涨不落（Llama-3-8B、8K：训练的一步峰值约 156 GB，一个请求的 KV cache 1 GiB）。
@@ -830,7 +880,7 @@ Table: 训练、prefill、decode 三种运转方式的差别
 
    <details markdown="1"><summary>答案</summary>
 
-   Q 只在"做预测的那个位置"用一次：新 token 的 Q 去看所有 K。旧 token 的 Q 在它自己那一步用完就没用了——之后没有人再以它为 query。而旧 token 的 K、V 每一步都被新 token 看，所以要存。见[第四章第 2 节](#2-旧-token-的-kv-不随新-token-改变)。
+   Q 只在"做预测的那个位置"用一次：新 token 的 Q 去看所有 K。旧 token 的 Q 在它自己那一步用完就没用了——之后没有人再以它为 query。而旧 token 的 K、V 每一步都被新 token 看，所以要存。见[第四章第 4 节](#4-cache-里存什么每层一对-kv)。
    </details>
 
 2. 一个请求 prompt 256 个 token、生成 256 个 token。无 KV cache 时一共前向了多少个 token 位置？有 cache 时呢？实测的加速比为什么远小于两者之比？
@@ -872,7 +922,7 @@ Table: 训练、prefill、decode 三种运转方式的差别
 
    <details markdown="1"><summary>答案</summary>
 
-   不能。没有 mask 时每个旧 token 都会看新来的 token，追加一个 token 后旧 token 这一层的输出全变（玩具例子里 t0 从 $$(0.92, 0.43, 0.57, 0.08)$$ 变成 $$(0.82, 0.49, 0.62, 0.07)$$），下一层的 K、V 随之全变，缓存失效。见[第四章第 2 节](#2-旧-token-的-kv-不随新-token-改变)。
+   不能。没有 mask 时每个旧 token 都会看新来的 token，追加一个 token 后旧 token 这一层的输出全变（玩具例子里 t0 从 $$(0.92, 0.43, 0.57, 0.08)$$ 变成 $$(0.82, 0.49, 0.62, 0.07)$$），下一层的 K、V 随之全变，缓存失效。见[第四章第 3 节](#3-causal-mask-保证-x-也不变)。
    </details>
 
 8. 训练 Llama-3-8B、$$T = 8192$$ 时，为什么显存里"激活值"比 16 GB 的参数还大？推理同样的上下文为什么没有这个问题？

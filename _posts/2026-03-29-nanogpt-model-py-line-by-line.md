@@ -980,7 +980,7 @@ Table: GPT.forward 每一步之后的形状
 | ② [前向](#gen-fwd) | 整个窗口过一遍模型 |
 | ③ [除以温度](#gen-temp) | 取最后一个位置的分数，除以 `temperature` |
 | ④ [top-k](#gen-topk) | 比第 $$k$$ 大还小的分数改成 $$-\infty$$，这些词不会被抽到 |
-| ⑤ [抽样](#gen-sample) | softmax 变成概率，`multinomial` 按概率抽一个（[《算法工程师的数学（04）：概率入门》](/probability-basics-language-model-as-conditional-distribution.html)的类别分布采样） |
+| ⑤ [采样](#gen-sample) | softmax 变成概率，`multinomial` 按概率抽一个（[《算法工程师的数学（04）：概率入门》](/probability-basics-language-model-as-conditional-distribution.html)的类别分布采样） |
 | ⑥ [接上](#gen-cat) | 接到序列末尾，下一轮继续 |
 
 Table: generate 循环体的六步
