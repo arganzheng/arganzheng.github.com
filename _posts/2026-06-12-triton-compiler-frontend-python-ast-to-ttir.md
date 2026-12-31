@@ -5,7 +5,7 @@ title: "ML 编译器内部（05）：Triton 编译器（一）——从 Python A
 subtitle: "The Triton Compiler I: from Python AST to TTIR"
 tags: [Compiler, MLIR, Triton, GPU, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-31
 ---
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
@@ -240,7 +240,7 @@ Table: 一次调用的 specialization 列表
 
 Table: ASTSource 的字段
 
-`ASTSource.hash()` 把这四样哈希在一起（`fn.cache_key`、`attrs`、排序后的 `signature`、`constants`），是磁盘缓存 key 的一部分（[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html)）。注意这里**没有实参的值**——`M = 1024` 这个数不在 `ASTSource` 里，只有"`M` 是 `i32` 且是 16 的倍数"这两个事实在。编译器能看到的只有这些。
+`ASTSource.hash()` 把这四样哈希在一起（`fn.cache_key`、`attrs`、排序后的 `signature`、`constants`），是磁盘缓存 key 的一部分（[《缓存、运行时与 AMD 对照》](/triton-compiler-compile-pipeline-cache-and-runtime.html)）。注意这里**没有实参的值**——`M = 1024` 这个数不在 `ASTSource` 里，只有"`M` 是 `i32` 且是 16 的倍数"这两个事实在。编译器能看到的只有这些。
 
 `triton.compile(src, target, options)` 之后的事在 `compile()` 函数里：先查磁盘缓存，未命中则 `src.make_ir(...)` 调 `ast_to_ttir` 得到 TTIR 模块，然后按后端 `add_stages` 给出的顺序（`ttir → ttgir → llir → ptx → cubin`）依次运行，每一步的产物写进缓存目录。本文只走到 `ttir` 这一格。
 
@@ -391,7 +391,7 @@ if (hasattr(fn, '__self__') and _is_triton_value(fn.__self__)) or language.core.
 
 这是前端做 SSA 构造的方式（[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html) §四.7 的预告）：结构化控制流让"汇合点"只有 `scf.for` 的入口和出口，不需要支配边界——空跑一遍找出哪些变量需要成为 iter_args 就够了。代价是**循环体被翻译两次**（编译时间），以及一条限制：`_verify_loop_carried_variable` 要求携带变量在循环前后类型相同——循环里不能改变张量的 shape 或 dtype，因为 block 参数的类型是固定的。
 
-`tl.range(..., num_stages=, loop_unroll_factor=, warp_specialize=, flatten=)` 是带选项的 `range`：选项变成 `scf.for` 上的属性（`tt.num_stages`、`tt.loop_unroll_factor`、`tt.warp_specialize`、`tt.flatten`），供[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html)的流水化 pass 和本篇 §六 的 `LoopUnroll` 读取。
+`tl.range(..., num_stages=, loop_unroll_factor=, warp_specialize=, flatten=)` 是带选项的 `range`：选项变成 `scf.for` 上的属性（`tt.num_stages`、`tt.loop_unroll_factor`、`tt.warp_specialize`、`tt.flatten`），供[《软件流水》](/triton-compiler-software-pipelining.html)的流水化 pass 和本篇 §六 的 `LoopUnroll` 读取。
 
 `if` 的处理（`visit_If`）分三路：条件是 `constexpr` → 编译期选择一支；条件是标量 `tl.tensor` 且分支里**没有 `return`** → `scf.if`（两支各一个 Region，两支都赋值的变量成为 `scf.if` 的结果，与 `for` 一样用 liveins 差分找出来）；分支里有 `return` → 退回到 `cf.cond_br` + 基本块（`visit_if_top_level`），因为 `scf.if` 的 Region 里不能有 `return`。`while` → `scf.while`，条件与循环体各一个 Region。多元素张量作条件直接报错：`Boolean value of Tensor with more than one value is ambiguous`——GPU 上一个 block 的所有线程必须走同一条控制流。
 

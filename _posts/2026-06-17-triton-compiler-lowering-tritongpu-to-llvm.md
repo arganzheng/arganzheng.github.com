@@ -1,11 +1,11 @@
 ---
 layout: post
 series: ml-compilers
-title: "ML 编译器内部（10）：Triton 编译器（六）——TritonGPU 到 LLVM 的下降"
-subtitle: "The Triton Compiler VI: Lowering TritonGPU to LLVM"
+title: "ML 编译器内部（11）：Triton 编译器（七）——从 TritonGPU 到 LLVM：块级 op 怎样变成每线程指令"
+subtitle: "The Triton Compiler VII: From TritonGPU to LLVM, How a Block-Level Op Becomes Per-Thread Instructions"
 tags: [Compiler, MLIR, LLVM, Triton, GPU, CUDA, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-31
 ---
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
@@ -265,7 +265,7 @@ TTGIR：`#blocked<{sizePerThread = [4], threadsPerWarp = [32], warpsPerCTA = [4]
 
 ### 3. 流水化之后：`cp.async`
 
-matmul 的 LLVM IR 里**没有一条 `ld.global`**——`tt.load` 在[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html)被 `async_copy_global_to_local` 取代，它的 lowering 是：
+matmul 的 LLVM IR 里**没有一条 `ld.global`**——`tt.load` 在[《软件流水》](/triton-compiler-software-pipelining.html)被 `async_copy_global_to_local` 取代，它的 lowering 是：
 
 ```llvm title="cp.async 的 lowering"
 tail call void asm sideeffect "cp.async.cg.shared.global [ $0 + 0 ], [ $1 + 0 ], 0x10, $2;", "r,l,r"(ptr addrspace(3) %74, ptr addrspace(1) %46, i32 %75)

@@ -124,9 +124,9 @@ flowchart TB
 | [《AxisInfo》](/triton-compiler-ttir-analysis-axisinfo.html) | TTIR 级分析：一切向量化决定的地基 |
 | [《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html) | 分布式 layout 的语义、Linear Layout、初始 layout 与 Coalesce |
 | [《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html) | RemoveLayoutConversions、AccelerateMatmul、shared layout 与 swizzle |
-| [《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html) | 软件流水的三段分解、TMA / wgmma / warp specialization、Blackwell、Gluon |
+| [《软件流水》](/triton-compiler-software-pipelining.html) | 软件流水的三段分解、TMA / wgmma / warp specialization、Blackwell、Gluon |
 | [《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html) | load / store、reduce、dot、convert_layout 的 lowering；shared memory 分配与 barrier 插入 |
-| [《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html) | LLVM → PTX → cubin、编译缓存、launcher、AMD 对照 |
+| [《缓存、运行时与 AMD 对照》](/triton-compiler-compile-pipeline-cache-and-runtime.html) | LLVM → PTX → cubin、编译缓存、launcher、AMD 对照 |
 | [《TVM》](/tvm-schedule-language-and-auto-tuning.html) | 调度语言与自动调优：另一条路 |
 | [《编译器开发者的工作台》](/ml-compiler-developer-workbench.html) | 构建、`triton-opt`、lit 测试、二分定位、读一个真实 PR |
 
@@ -335,7 +335,7 @@ Table: 一次编译的产物、存放位置与寿命
 
 ### 9. Triton 编译器（五）：软件流水、Hopper / Blackwell 路径与 Gluon
 
-[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html)讲循环变换。GEMM 的 K 循环要把下一块的 load 与当前块的 `mma` 重叠，这在 CUDA 里是手写的多 stage `cp.async` 环形缓冲，在 Triton 里是几个 pass 的合作。
+[《软件流水》](/triton-compiler-software-pipelining.html)讲循环变换。GEMM 的 K 循环要把下一块的 load 与当前块的 `mma` 重叠，这在 CUDA 里是手写的多 stage `cp.async` 环形缓冲，在 Triton 里是几个 pass 的合作。
 
 这一篇会覆盖：
 
@@ -379,7 +379,7 @@ Table: 一次编译的产物、存放位置与寿命
 
 ### 11. Triton 编译器（七）：编译流水线的组织、缓存、运行时与 AMD 对照
 
-[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html)走完最后一段：LLVM IR 变成可 launch 的 cubin，以及 Python 侧的运行时怎样把它跑起来。
+[《缓存、运行时与 AMD 对照》](/triton-compiler-compile-pipeline-cache-and-runtime.html)走完最后一段：LLVM IR 变成可 launch 的 cubin，以及 Python 侧的运行时怎样把它跑起来。
 
 这一篇会覆盖：
 
@@ -444,7 +444,7 @@ Table: 一次编译的产物、存放位置与寿命
 
 ## 贯穿全系列的源码阅读线
 
-系列没有练手项目——编译器不是靠写一个玩具编译器学会的，而是靠读懂一个真实编译器的每个 pass、能在它的 IR 上动手。贯穿全系列的对象是**同一个 Triton matmul kernel**（BF16、`BLOCK_M=128, BLOCK_N=128, BLOCK_K=32`、`num_warps=4`、`num_stages=3`）：[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)拿到它的 TTIR，[《AxisInfo》](/triton-compiler-ttir-analysis-axisinfo.html)打出每个值的 AxisInfo，[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)看 Coalesce 给它的 layout，[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)看 `AccelerateMatmul` 之后的 `#mma`，[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html)看流水化之后的循环，[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)看它的 LLVM IR，[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html)看 PTX 与 cache 目录。每一篇的 IR 都是上一篇的输出。
+系列没有练手项目——编译器不是靠写一个玩具编译器学会的，而是靠读懂一个真实编译器的每个 pass、能在它的 IR 上动手。贯穿全系列的对象是**同一个 Triton matmul kernel**（BF16、`BLOCK_M=128, BLOCK_N=128, BLOCK_K=32`、`num_warps=4`、`num_stages=3`）：[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)拿到它的 TTIR，[《AxisInfo》](/triton-compiler-ttir-analysis-axisinfo.html)打出每个值的 AxisInfo，[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)看 Coalesce 给它的 layout，[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)看 `AccelerateMatmul` 之后的 `#mma`，[《软件流水》](/triton-compiler-software-pipelining.html)看流水化之后的循环，[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)看它的 LLVM IR，[《缓存、运行时与 AMD 对照》](/triton-compiler-compile-pipeline-cache-and-runtime.html)看 PTX 与 cache 目录。每一篇的 IR 都是上一篇的输出。
 
 | 篇 | 项目 | 目录 / 文件 |
 |---|---|---|
@@ -493,7 +493,7 @@ MLIR 的源码用 LLVM 23.1.1；Homebrew 的 `llvm` 包同时装好了 `mlir-opt
 
 ### 关于 AMD 与其他后端
 
-主线是 NVIDIA 后端；AMD 后端在[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html)作为"另一套 `third_party/`"完整对照一次，说明哪些 pass 是共享的、哪些是各自的。其他厂商基于 Triton 的后端（Intel XPU、各家 ASIC）遵循同一套插件机制，不单独展开。
+主线是 NVIDIA 后端；AMD 后端在[《缓存、运行时与 AMD 对照》](/triton-compiler-compile-pipeline-cache-and-runtime.html)作为"另一套 `third_party/`"完整对照一次，说明哪些 pass 是共享的、哪些是各自的。其他厂商基于 Triton 的后端（Intel XPU、各家 ASIC）遵循同一套插件机制，不单独展开。
 
 
 ## 章节目录
@@ -506,9 +506,9 @@ MLIR 的源码用 LLVM 23.1.1；Homebrew 的 `llvm` 包同时装好了 `mlir-opt
 6. [Triton 编译器（二）：AxisInfo：一切向量化决定的地基](/triton-compiler-ttir-analysis-axisinfo.html)
 7. [Triton 编译器（三）：layout 系统与 Linear Layout](/triton-compiler-layouts-and-linear-layout.html)
 8. [Triton 编译器（四）：layout 优化与 Tensor Core 路径](/triton-compiler-layout-optimization-and-tensor-cores.html)
-9. [Triton 编译器（五）：软件流水、Hopper / Blackwell 路径与 Gluon](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html)
+9. [Triton 编译器（五）：软件流水、Hopper / Blackwell 路径与 Gluon](/triton-compiler-software-pipelining.html)
 10. [Triton 编译器（六）：TritonGPU 到 LLVM 的下降](/triton-compiler-lowering-tritongpu-to-llvm.html)
-11. [Triton 编译器（七）：编译流水线的组织、缓存、运行时与 AMD 对照](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html)
+11. [Triton 编译器（七）：编译流水线的组织、缓存、运行时与 AMD 对照](/triton-compiler-compile-pipeline-cache-and-runtime.html)
 12. [TVM：调度语言与自动调优——另一条路](/tvm-schedule-language-and-auto-tuning.html)
 13. [编译器开发者的工作台](/ml-compiler-developer-workbench.html)
 14. [系列总结与通关自测](/ml-compilers-series-recap-and-self-test.html)

@@ -5,7 +5,7 @@ title: "ML 编译器内部（02）：LLVM——所有 ML 编译器共同的后�
 subtitle: "LLVM: the Backend Every ML Compiler Shares, and Its NVPTX Path"
 tags: [Compiler, LLVM, CUDA, GPU, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-31
 ---
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 LLVM 23.1.1（2026-09-08）、Triton v3.8.0（2026-08-28）发布于本文日期之后。
@@ -336,7 +336,7 @@ exit:
 | 3 | shared | `ld.shared` / `st.shared`、`cp.async…shared` | `__shared__` | `#shared` layout 的缓冲区、`convert_layout` 的 scratch、reduce 的跨 warp 交换 |
 | 4 | const | `ld.const` | `__constant__` | kernel 参数（`ld.param`）在此类空间 |
 | 5 | local | `ld.local` / `st.local` | 局部数组、spill | **spill 去的地方**；Triton IR 不主动生成 |
-| 7 | shared::cluster | `ld.shared::cluster`、`mapa` | 线程块集群的分布式共享内存 | Hopper 多 CTA 路径（[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html)） |
+| 7 | shared::cluster | `ld.shared::cluster`、`mapa` | 线程块集群的分布式共享内存 | Hopper 多 CTA 路径（[《软件流水》](/triton-compiler-software-pipelining.html)） |
 
 Table: NVPTX 的地址空间
 
@@ -630,7 +630,7 @@ vadd:                                   ; @vadd
 3. ③ 分支用 exec mask（`s_and_saveexec`）显式表达 SIMT 的分歧；
 4. ④ 编译器直接打印出 `NumVgprs: 8`、`ScratchSize: 0`（无 spill）、`Occupancy: 8`——在 NVIDIA 路径上要等 `ptxas` 才知道的数字，这里 `llc` 一步给出。
 
-Triton 的 AMD 后端（`third_party/amd`）因此比 NVIDIA 后端少一个阶段：`make_llir` → `make_amdgcn`（LLVM 直出 ISA 汇编）→ `make_hsaco`（用 LLVM 的 `lld` 链接成可加载的对象），没有 `ptxas` 这一级黑盒，寄存器压力在 LLVM 的 `-print-after-all` 里就能看到。[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html)对照两个后端的完整流水线。
+Triton 的 AMD 后端（`third_party/amd`）因此比 NVIDIA 后端少一个阶段：`make_llir` → `make_amdgcn`（LLVM 直出 ISA 汇编）→ `make_hsaco`（用 LLVM 的 `lld` 链接成可加载的对象），没有 `ptxas` 这一级黑盒，寄存器压力在 LLVM 的 `-print-after-all` 里就能看到。[《缓存、运行时与 AMD 对照》](/triton-compiler-compile-pipeline-cache-and-runtime.html)对照两个后端的完整流水线。
 
 ## 九、LLVM 在 Triton 里的位置
 
@@ -715,7 +715,7 @@ LLVM 有一层 IR、一套 pass 基础设施，服务于所有前端。MLIR 把�
 4. 为什么 Triton 的 `mma.sync` 用内联汇编而不是 LLVM 的 `llvm.nvvm.mma.*` intrinsic？这个选择让 LLVM 失去了什么能力，Triton 在哪一层把它补回来？
 
    <details markdown="1"><summary>答案</summary>
-   intrinsic 覆盖不全（新指令、新 dtype 组合、`wgmma` 的各种形状和描述符形式往往先出现在 PTX 里，LLVM 的 intrinsic 定义滞后）且 Triton 需要精确控制指令文本与操作数绑定；内联汇编让 Triton 不依赖 LLVM 版本就能用新指令。失去的是 LLVM 对这些指令的语义理解：不能调度（`sideeffect` 禁止重排）、不知道延迟、不能与相邻指令合并或消除。Triton 在 TTGIR 层补回调度：`ReorderInstructions`、Pipeline 的 stage 分配、`Prefetch` 都是在 LLVM 看不见 `mma` 语义的前提下，由 Triton 自己在更高一层安排指令顺序（[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html)）。
+   intrinsic 覆盖不全（新指令、新 dtype 组合、`wgmma` 的各种形状和描述符形式往往先出现在 PTX 里，LLVM 的 intrinsic 定义滞后）且 Triton 需要精确控制指令文本与操作数绑定；内联汇编让 Triton 不依赖 LLVM 版本就能用新指令。失去的是 LLVM 对这些指令的语义理解：不能调度（`sideeffect` 禁止重排）、不知道延迟、不能与相邻指令合并或消除。Triton 在 TTGIR 层补回调度：`ReorderInstructions`、Pipeline 的 stage 分配、`Prefetch` 都是在 LLVM 看不见 `mma` 语义的前提下，由 Triton 自己在更高一层安排指令顺序（[《软件流水》](/triton-compiler-software-pipelining.html)）。
    </details>
 
 5. 同一份 PTX 文本，用 `--gpu-name=sm_80` 和 `--gpu-name=sm_90a` 各编一次，寄存器用量可能不同吗？为什么 Triton 的编译缓存 key 里要包含 `ptxas` 的版本（`backend.hash()` 返回 `f'{ptxas_version}-{arch}'`）？

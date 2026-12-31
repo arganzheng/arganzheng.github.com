@@ -377,7 +377,7 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 | iter_args | 15 | 4 |
 
 <aside class="notes" markdown="1">
-原文 /triton-compiler-software-pipelining-hopper-blackwell-gluon.html。
+原文 /triton-compiler-software-pipelining.html。
 结论原文：`AssignLatencies`（提前 (S−1)/(层级+1) 个迭代）→ `ScheduleLoops`（最长 latency 路径分 stage）→ `LowerLoops`（**缓冲数 = stage 差**）→ `PipelineExpander`；Hopper `wgmma` 异步 +1 缓冲、TMA + mbarrier；Blackwell TMEM + `tcgen05`；`warp_specialize` 三区；**Gluon 跳过全部自动 pass**。
 补充要点：warp specialization：默认区 4 warp epilogue、1 warp MMA、2 warp TMA
 </aside>
@@ -389,7 +389,7 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 ![四个 pass 逐步改写 matmul K 循环：latency、stage、cluster，拆成拷贝与等待，再按迭代 × stage 展开](/img/in-post/triton-compiler-software-pipelining-hopper-blackwell-gluon-stages-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /triton-compiler-software-pipelining-hopper-blackwell-gluon.html 二.3–二.5，原文里这张图可以逐步播放。num_stages = 3、K 缩小为 4 次迭代：load 的 latency = (3 − 1) / 1 = 2，到 yield 的距离 2、stage 0；convert 与 dot 距离 0、stage 2；addptr 是 load 地址的距离 1 依赖，进 stage 1，排在 load 的 cluster 之前。LowerLoops：stageDiff = 2 个缓冲，load 拆成 stage 0 的 async_copy + commit 和 stage 2 的 async_wait + local_load。PipelineExpander（不剥离 epilogue）：序言是迭代 0、1 的 stage 0，稳态每轮做迭代 i 的 dot 与迭代 i+2 的拷贝，越界的迭代 4、5 拷贝由谓词 k < K − 64 关掉；updateWaits 把 num 定为 2。
+原文 /triton-compiler-software-pipelining.html 二.3–二.5，原文里这张图可以逐步播放。num_stages = 3、K 缩小为 4 次迭代：load 的 latency = (3 − 1) / 1 = 2，到 yield 的距离 2、stage 0；convert 与 dot 距离 0、stage 2；addptr 是 load 地址的距离 1 依赖，进 stage 1，排在 load 的 cluster 之前。LowerLoops：stageDiff = 2 个缓冲，load 拆成 stage 0 的 async_copy + commit 和 stage 2 的 async_wait + local_load。PipelineExpander（不剥离 epilogue）：序言是迭代 0、1 的 stage 0，稳态每轮做迭代 i 的 dot 与迭代 i+2 的拷贝，越界的迭代 4、5 拷贝由谓词 k < K − 64 关掉；updateWaits 把 num 定为 2。
 </aside>
 
 <!-- v -->
@@ -440,7 +440,7 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 | gfx942 | wave 64、MFMA 32×32×8、144 VGPR、0 spill、Occupancy 3 |
 
 <aside class="notes" markdown="1">
-原文 /triton-compiler-ptx-cubin-cache-runtime-and-amd.html。
+原文 /triton-compiler-compile-pipeline-cache-and-runtime.html。
 结论原文：`compile()` 按阶段表逐级、`metadata` 累积、缓存组原子；**key 五成分**（含 `libtriton.so` 哈希）；惰性加载、所有 kernel 共用的 C launcher、`cuLaunchKernelEx`；AMD：layout pass 共用、`#amd_mfma`、自己的流水器、**LLVM 直出 ISA、无第二编译器**。
 补充要点：dump / override：`MLIR_ENABLE_DUMP`、`TRITON_KERNEL_OVERRIDE`
 </aside>
@@ -452,7 +452,7 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 ![add_kernel 四次调用走过的两级缓存：第一次两级都未命中、跑五级编译；同参数内存命中；BLOCK_SIZE=512 落到新目录；新进程内存未命中、磁盘命中](/img/in-post/triton-compiler-ptx-cubin-cache-runtime-and-amd-cache-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /triton-compiler-ptx-cubin-cache-runtime-and-amd.html 六.3，原文里这张图可以逐步播放。教程 add_kernel，n_elements = 98432（16 的倍数）。调用 1（BLOCK_SIZE=1024，grid (97,1,1)）：kernel_cache 未命中；compile() 用五成分算出目录 7G26…，没有 __grp__add_kernel.json，跑 ttir → ttgir → llir → ptx → cubin 五级，写 .source 到 .json，最后写组文件；第一次 run 时 _init_handles 才建 CudaLauncher、load_binary。调用 2 同参数：内存命中，直接启动。调用 3（BLOCK_SIZE=512，grid (193,1,1)）：内存 key 与磁盘 key 都变，新目录 B，再编一遍。调用 4 在新进程：内存未命中、磁盘组文件齐全，命中，跳过全部五级，仍惰性加载。BLOCK_SIZE 两个值 × n 的三类特化 × 两种架构 = 12 个目录。源码 runtime/jit.py `JITFunction.run`、compiler/compiler.py `compile`、runtime/cache.py（Triton v3.8.0）。
+原文 /triton-compiler-compile-pipeline-cache-and-runtime.html 六.3，原文里这张图可以逐步播放。教程 add_kernel，n_elements = 98432（16 的倍数）。调用 1（BLOCK_SIZE=1024，grid (97,1,1)）：kernel_cache 未命中；compile() 用五成分算出目录 7G26…，没有 __grp__add_kernel.json，跑 ttir → ttgir → llir → ptx → cubin 五级，写 .source 到 .json，最后写组文件；第一次 run 时 _init_handles 才建 CudaLauncher、load_binary。调用 2 同参数：内存命中，直接启动。调用 3（BLOCK_SIZE=512，grid (193,1,1)）：内存 key 与磁盘 key 都变，新目录 B，再编一遍。调用 4 在新进程：内存未命中、磁盘组文件齐全，命中，跳过全部五级，仍惰性加载。BLOCK_SIZE 两个值 × n 的三类特化 × 两种架构 = 12 个目录。源码 runtime/jit.py `JITFunction.run`、compiler/compiler.py `compile`、runtime/cache.py（Triton v3.8.0）。
 </aside>
 
 <!-- v -->

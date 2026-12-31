@@ -5,7 +5,7 @@ title: "ML 编译器内部（06）：Triton 编译器（二）——AxisInfo：�
 subtitle: "The Triton Compiler II: AxisInfo, the Analysis Behind Every Vectorization Decision"
 tags: [Compiler, MLIR, Triton, GPU, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-31
 ---
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。

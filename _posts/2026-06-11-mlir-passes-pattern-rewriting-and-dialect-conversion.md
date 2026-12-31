@@ -1,11 +1,11 @@
 ---
 layout: post
 series: ml-compilers
-title: "ML 编译器内部（04）：MLIR（下）——Pass、Pattern Rewrite 与 Dialect Conversion"
-subtitle: "MLIR II: Passes, Pattern Rewriting and Dialect Conversion"
+title: "ML 编译器内部（04）：MLIR（下）——怎样改一份 IR"
+subtitle: "MLIR II: How an IR Gets Rewritten"
 tags: [Compiler, MLIR, LLVM, Triton, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-31
 ---
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 LLVM 23.1.1（含 MLIR，2026-09-08）、Triton v3.8.0（2026-08-28）发布于本文日期之后。

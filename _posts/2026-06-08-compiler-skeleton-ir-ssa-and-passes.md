@@ -5,7 +5,7 @@ title: "ML 编译器内部（01）：编译器的骨架——IR、SSA 与 pass"
 subtitle: "The Skeleton of a Compiler: IR, SSA and Passes"
 tags: [Compiler, LLVM, MLIR, Triton, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-31
 ---
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 LLVM 23.1.1（2026-09-08）、Triton v3.8.0（2026-08-28）发布于本文日期之后。
@@ -143,7 +143,7 @@ Table: javac 与 HotSpot 各是哪一段
 
 对照到 ML 编译器，有两点：
 
-- **IR 是可以序列化、跨进程的**：`.class` 文件就是被写到磁盘上的 IR。Triton 的编译缓存（[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html)）保存的 `.ttir` / `.ttgir` / `.llir` 文件是同一回事——IR 的文本形式。
+- **IR 是可以序列化、跨进程的**：`.class` 文件就是被写到磁盘上的 IR。Triton 的编译缓存（[《缓存、运行时与 AMD 对照》](/triton-compiler-compile-pipeline-cache-and-runtime.html)）保存的 `.ttir` / `.ttgir` / `.llir` 文件是同一回事——IR 的文本形式。
 - **JIT 与 AOT 的区别在"何时"而不在"怎么"**：C2 和 native-image 用的是同一套优化，只是一个在运行时（有 profile、有实参类型）、一个在构建时。`torch.compile` 和 Triton 都是 JIT——在第一次调用时才知道 shape、dtype 和 `constexpr` 的值，编译器拿这些值做特化，这是它们比 AOT 的 nvcc 多出的一块信息（[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)）。
 
 ### 3. nvcc：两级后端
@@ -164,7 +164,7 @@ flowchart LR
     class nvvm,ptx ir
 ```
 
-CUDA 的编译器 nvcc 有**两级后端**：LLVM 的 NVPTX 后端把 IR 编成 PTX，PTX 是一种虚拟指令集（有无限多寄存器、与具体 GPU 代际无关）；`ptxas` 再把 PTX 编成某一代 GPU 的真实机器码 SASS，寄存器分配、指令调度这些"真正的后端工作"发生在 `ptxas` 里。这个结构决定了后面几篇的一个事实：**Triton 生成的 LLVM IR 和 PTX 里都没有寄存器数量的概念，spill 是 `ptxas` 决定的**（[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)、[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html)）。Triton 复用的是这张图的后半段——从 NVVM IR 往右，与 nvcc 完全相同；它替换的是前半段：前端不是 C++ 的 EDG 而是 Python 的 `ast`，中端在进入 LLVM 之前多了两层张量级的 IR（TTIR、TTGIR）。
+CUDA 的编译器 nvcc 有**两级后端**：LLVM 的 NVPTX 后端把 IR 编成 PTX，PTX 是一种虚拟指令集（有无限多寄存器、与具体 GPU 代际无关）；`ptxas` 再把 PTX 编成某一代 GPU 的真实机器码 SASS，寄存器分配、指令调度这些"真正的后端工作"发生在 `ptxas` 里。这个结构决定了后面几篇的一个事实：**Triton 生成的 LLVM IR 和 PTX 里都没有寄存器数量的概念，spill 是 `ptxas` 决定的**（[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)、[《缓存、运行时与 AMD 对照》](/triton-compiler-compile-pipeline-cache-and-runtime.html)）。Triton 复用的是这张图的后半段——从 NVVM IR 往右，与 nvcc 完全相同；它替换的是前半段：前端不是 C++ 的 EDG 而是 Python 的 `ast`，中端在进入 LLVM 之前多了两层张量级的 IR（TTIR、TTGIR）。
 
 ## 三、IR 的形态
 

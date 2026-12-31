@@ -1,12 +1,12 @@
 ---
 layout: post
 series: ml-compilers
-title: "ML 编译器内部（14）：系列总结与通关自测"
+title: "ML 编译器内部（16）：系列总结与通关自测"
 subtitle: "ML Compiler Internals: Series Recap and Final Self-Test"
 tags: [Compiler, MLIR, LLVM, Triton, TVM, GPU, AI-Infra]
 catalog: true
 date: 2026-06-20 20:00:00
-updated: 2026-12-11
+updated: 2026-12-31
 ---
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
@@ -29,9 +29,9 @@ updated: 2026-12-11
 | [06 AxisInfo](/triton-compiler-ttir-analysis-axisinfo.html) | 编译器凭什么知道一条 load 可以 128 bit？ | 三个量 contiguity / divisibility / constancy 的格与 gcd join<br/>逐 op 传递规则<br/>`splat + arange` 是 contiguity 的唯一来源<br/>参数属性是 divisibility 的来源<br/>`getVectorSize = min(128 / 位宽, contiguity, alignment)`、mask 用 constancy | `pid * 1024 + arange(1024)` → `[1024], [1024], [1]`<br/>换成 `pid * n` → divisibility 1<br/>`multiple_of(pid * n, 16)` → 16（写在参数 `n` 上挂不上）<br/>`a_ptrs` 的 `[1, 32], [2, 16]` → alignment 8 |
 | [07 layout 系统](/triton-compiler-layouts-and-linear-layout.html) | layout 是什么、怎样统一？ | layout = 硬件位置 → 张量下标的函数，在类型里<br/>`#blocked` 智能构造<br/>`#slice` / `#mma` / `#dot_op`<br/>Linear Layout = GF(2) 线性映射，基向量表<br/>转换代价由 `dst⁻¹∘src` 逐维 `quotient` 判定<br/>默认 layout 每线程 1 元素<br/>Coalesce 按 AxisInfo 定 `order` 与 `sizePerThread` | `[64, 64]` 默认 `#blocked`：lane 管列低 5 位、warp 位 2 管行 1、寄存器管行 2..32<br/>到 `#mma` 需 shared memory（warp 位 → lane 位）<br/>A tile → `[1, 8], [8, 4], [4, 1]` |
 | [08 layout 优化](/triton-compiler-layout-optimization-and-tensor-cores.html) | 二十多个 `convert_layout` 怎样变成一个？ | `RemoveLayoutConversions` 两阶段：锚点前向传播 + 冲突消解 + 后向重物化（代价模型）+ 三种 hoist<br/>`AccelerateMatmul` 选 MMA 版本、`warpsPerCTA` 偏向 M、`kWidth = 32 / 位宽`<br/>epilogue 转换被 `dot` 与 `store` 两个锚夹住 | 23 → 3 → 7 → 3 → 1<br/>`[128, 128]` → `warpsPerCTA = [2, 2]`<br/>`#mma → #dot_op` 在 `[4, 1]` 下零 shared memory、`[2, 2]` 下 8 条 `st.shared` + 15 barrier |
-| [09 流水与异步](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html) | `num_stages` 变成了什么？ | `AssignLatencies`（提前 `(S−1)/(层级+1)` 个迭代）→ `ScheduleLoops`（最长 latency 路径分 stage）→ `LowerLoops`（缓冲数 = stage 差）→ `PipelineExpander`<br/>Hopper `wgmma` 异步 +1 缓冲、TMA + mbarrier<br/>Blackwell TMEM + `tcgen05`<br/>`warp_specialize` 三区<br/>Gluon 跳过全部自动 pass | `num_stages = 3`：2 缓冲、prologue 2 次 load、`async_wait {num = 2}`、15 个 iter_args<br/>Hopper 3 缓冲、`pendings = 1`、iter_args 4<br/>WS：默认区 4 warp epilogue、1 warp MMA、2 warp TMA |
+| [09 流水与异步](/triton-compiler-software-pipelining.html) | `num_stages` 变成了什么？ | `AssignLatencies`（提前 `(S−1)/(层级+1)` 个迭代）→ `ScheduleLoops`（最长 latency 路径分 stage）→ `LowerLoops`（缓冲数 = stage 差）→ `PipelineExpander`<br/>Hopper `wgmma` 异步 +1 缓冲、TMA + mbarrier<br/>Blackwell TMEM + `tcgen05`<br/>`warp_specialize` 三区<br/>Gluon 跳过全部自动 pass | `num_stages = 3`：2 缓冲、prologue 2 次 load、`async_wait {num = 2}`、15 个 iter_args<br/>Hopper 3 缓冲、`pendings = 1`、iter_args 4<br/>WS：默认区 4 warp epilogue、1 warp MMA、2 warp TMA |
 | [10 下降到 LLVM](/triton-compiler-lowering-tritongpu-to-llvm.html) | tile 级 op 怎样变成每线程指令？ | 张量 → 每线程 struct<br/>`applyLinearLayout` 把基向量 XOR 成地址算术<br/>`load` 按 `vec` 发谓词 `ld.global.vN`<br/>`reduce` 三级由规约维落在 register / lane / warp 位决定<br/>`mma.sync` 内联汇编与 `ldmatrix`<br/>`convert_layout` 三条路<br/>`AllocateSharedMemory` 着色复用<br/>`Membar` 区间相交插 barrier | rowsum：7 加 + 5 shuffle + 16 字节<br/>matmul 64 条 `mma.sync`、26 条 `ldmatrix`、24 条 `cp.async`、9 个 barrier<br/>流水线缓冲 32 KB、epilogue scratch 16 KB 复用其中一段、`ttg.shared = 32768` |
-| [11 缓存与运行时](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html) | 编译流水线怎样组织、产物去哪、AMD 有什么不同？ | `compile()` 按阶段表逐级、`metadata` 累积、缓存组原子<br/>key 五成分<br/>dump / override<br/>惰性加载、所有 kernel 共用的 C launcher、`cuLaunchKernelEx`<br/>AMD：layout pass 共用、`#amd_mfma`、自己的流水器、LLVM 直出 ISA、无第二编译器 | `triton_key` 含 `libtriton.so` 哈希<br/>34 个元数据字段<br/>block = `32 × num_warps`<br/>gfx942：wave 64、MFMA 32×32×8、144 VGPR、0 spill、`Occupancy 3` |
+| [11 缓存与运行时](/triton-compiler-compile-pipeline-cache-and-runtime.html) | 编译流水线怎样组织、产物去哪、AMD 有什么不同？ | `compile()` 按阶段表逐级、`metadata` 累积、缓存组原子<br/>key 五成分<br/>dump / override<br/>惰性加载、所有 kernel 共用的 C launcher、`cuLaunchKernelEx`<br/>AMD：layout pass 共用、`#amd_mfma`、自己的流水器、LLVM 直出 ISA、无第二编译器 | `triton_key` 含 `libtriton.so` 哈希<br/>34 个元数据字段<br/>block = `32 × num_warps`<br/>gfx942：wave 64、MFMA 32×32×8、144 VGPR、0 spill、`Occupancy 3` |
 | [12 TVM](/tvm-schedule-language-and-auto-tuning.html) | 另一条路怎么走？ | 算法 / 调度分离<br/>block 是算法、循环是调度<br/>原语带形式化前置条件<br/>DLight 规则 = Triton 自动决定的显式版<br/>MetaSchedule 搜带采样点的 trace<br/>设计空间是一条轴 | CPU 1089 → 52 μs<br/>Metal 700 GFLOP/s<br/>DLight `storage_align(…, 16, 8)` 代替 swizzle<br/>MetaSchedule 空间 10⁴–10⁶ vs Triton autotune 几十个 |
 | [13 工作台](/ml-compiler-developer-workbench.html) | 怎样改它、测它、定位它？ | macOS 可构建，假 `ptxas` 编到 PTX<br/>lit 277 文件 9.5 s、gtest 毫秒、pytest 需 GPU<br/>`MLIR_ENABLE_DUMP` 72 份<br/>二分八步<br/>性能回归：固定 config → TTGIR 结构差异 → `USE_IR_LOC=ttgir` 归因 → `git bisect run`<br/>lit 两种断言<br/>加 pass 七步<br/>读 PR 倒序 | `lit < 20`<br/>`--run-reproducer`<br/>`TRITON_INTERPRET=1` 是编译器 / kernel 的分界线 |
 
@@ -156,9 +156,9 @@ Table: 一个 matmul kernel 的完整路径
 
 ### 2. 五条线
 
-- **IR + pass + lowering**：每一站都是"读 IR 的某种信息 → 做一个决定 → 写回 IR"；信息在哪一层还在，决定就要在哪一层做（[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html) §八 → [《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)把 layout 放进类型 → [《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html)把 `scf` 保留到最后）。
+- **IR + pass + lowering**：每一站都是"读 IR 的某种信息 → 做一个决定 → 写回 IR"；信息在哪一层还在，决定就要在哪一层做（[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html) §八 → [《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)把 layout 放进类型 → [《软件流水》](/triton-compiler-software-pipelining.html)把 `scf` 保留到最后）。
 - **局部改写 + 前后隔离 + 全局清理**：Coalesce、AccelerateMatmul、`ConvertTritonToTritonGPU` 都只改自己的 op、用 `convert_layout` 隔离，`RemoveLayoutConversions` 统一收拾——每个 pass 保持简单，正确性靠 verifier 与不变量。
-- **接口让分析与 op 解耦**：LICM 不认识 `scf.for`（[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)），`Membar` 不认识 `cp.async`（[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)），AMD 后端复用全部 layout pass（[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html)）——靠 `LoopLikeOpInterface`、`MemoryEffectsOpInterface`、`DistributedEncodingTrait`。
+- **接口让分析与 op 解耦**：LICM 不认识 `scf.for`（[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)），`Membar` 不认识 `cp.async`（[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)），AMD 后端复用全部 layout pass（[《缓存、运行时与 AMD 对照》](/triton-compiler-compile-pipeline-cache-and-runtime.html)）——靠 `LoopLikeOpInterface`、`MemoryEffectsOpInterface`、`DistributedEncodingTrait`。
 - **谁决定**：从 XLA / Inductor（编译器全决定）到 Triton（用户定 tile）到 TVM 调度 / CUTLASS / Gluon（用户全决定）是一条轴；风险随位置移动；每个系统都在补另一端（[《TVM》](/tvm-schedule-language-and-auto-tuning.html) §九）。
 - **每样东西活多久**：分析结果只活在一个 pass 里、IR 与 layout 活一次编译、落盘产物按 hash 跨进程、仓库里的 lit 测试永久——而「为什么这么决定」从来不留痕。排障时手上能有什么证据，完全由这条线决定（下一节）。
 
@@ -303,7 +303,7 @@ Table: 常见误区与事实
 1. 用户把 `tl.load(x_ptr + offs, mask=offs < n)` 改成 `tl.load(x_ptr + offs, mask=offs < n, other=0.0)` 后 kernel 变慢了。沿着 05 → 06 → 09 → 10 解释可能的原因链。
 
    <details markdown="1"><summary>答案</summary>
-   `other` 让 load 的 lowering 多出 `mov` 默认值（[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)），本身代价小；但若这个 load 在循环里被流水化，`LowerLoops` 对带非零 `other` 的 load 不能直接用 `cp.async`（它无法写默认值，[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html) §二.4 的注释）——要么退回"寄存器里流水"（发 remark "severe performance degradation"）、要么在 `local_load` 之后加 `select`（多一次 shared memory 读后修补）。`other=0.0` 恰好是零——`cp.async` 的 `src_size = 0` 语义能写零，Triton 对零值有特殊处理；若写成非零常量或张量就走慢路。排查：`MLIR_ENABLE_DIAGNOSTICS=remarks` 看有没有那条 remark，对比两版 TTGIR 里 `async_copy_global_to_local` 是否存在。
+   `other` 让 load 的 lowering 多出 `mov` 默认值（[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)），本身代价小；但若这个 load 在循环里被流水化，`LowerLoops` 对带非零 `other` 的 load 不能直接用 `cp.async`（它无法写默认值，[《软件流水》](/triton-compiler-software-pipelining.html) §二.4 的注释）——要么退回"寄存器里流水"（发 remark "severe performance degradation"）、要么在 `local_load` 之后加 `select`（多一次 shared memory 读后修补）。`other=0.0` 恰好是零——`cp.async` 的 `src_size = 0` 语义能写零，Triton 对零值有特殊处理；若写成非零常量或张量就走慢路。排查：`MLIR_ENABLE_DIAGNOSTICS=remarks` 看有没有那条 remark，对比两版 TTGIR 里 `async_copy_global_to_local` 是否存在。
    </details>
 
 2. 一个 attention kernel 在 Ampere 上第二个 `tl.dot` 之前出现了一次经 shared memory 的 `convert_layout`（P 从 `#mma` 到 `#dot_op`）。用 07 与 08 说明它出现的条件，并给出两种消除办法。
@@ -353,7 +353,7 @@ Table: 常见误区与事实
 4. `num_stages` 在 Ampere 与 Hopper 上分别变成什么？为什么 Hopper 多一个缓冲？
 
    <details markdown="1"><summary>答案</summary>
-   要点见 B.3 与[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html) §三 / §四：latency、stage 差、`cp.async` + `commit_group` + `wait_group`；`wgmma` 异步与 `pendings = 1`；TMA + mbarrier 把 iter_args 从 15 降到 4。追问：`async_wait {num}` 的语义。
+   要点见 B.3 与[《软件流水》](/triton-compiler-software-pipelining.html) §三 / §四：latency、stage 差、`cp.async` + `commit_group` + `wait_group`；`wgmma` 异步与 `pendings = 1`；TMA + mbarrier 把 iter_args 从 15 降到 4。追问：`async_wait {num}` 的语义。
    </details>
 
 5. Membar 分析是什么、为什么必要、它保守在哪。
@@ -365,7 +365,7 @@ Table: 常见误区与事实
 6. Triton 的编译缓存 key 由什么组成？团队分发缓存时会遇到什么问题？
 
    <details markdown="1"><summary>答案</summary>
-   五成分（[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html) §三）；分发问题见《缓存、运行时与 AMD 对照》自测 2：架构、`ptxas` 版本、wheel 字节、登记环境变量、`extern_libs` 路径、组文件的绝对路径；解法是远端缓存后端。追问：改 pass 不生效的第一件事查什么。
+   五成分（[《缓存、运行时与 AMD 对照》](/triton-compiler-compile-pipeline-cache-and-runtime.html) §三）；分发问题见《缓存、运行时与 AMD 对照》自测 2：架构、`ptxas` 版本、wheel 字节、登记环境变量、`extern_libs` 路径、组文件的绝对路径；解法是远端缓存后端。追问：改 pass 不生效的第一件事查什么。
    </details>
 
 7. 比较 Triton、TVM、CUTLASS 三种"写高性能 GEMM"的方式：谁决定什么、搜索空间、风险、可移植性。
@@ -409,7 +409,7 @@ Table: 读完系列后可以追问到底的问题
 - 想给 Triton 提 PR：[《编译器开发者的工作台》](/ml-compiler-developer-workbench.html)的工作台 + [《AI-Infra 开源贡献指南》](/contributing-to-ai-infra-open-source.html)的流程；从 `test/` 里一个 lit 用例开始读、从一个 `emitRemark` 的改进开始写。
 - 想给新硬件接后端：B.4 的清单，`third_party/amd` 是范例；先让 lit 全绿再谈性能。
 - 想在 MLIR 生态里横向迁移：IREE、torch-mlir、StableHLO 用的是同一套基础设施（[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)与[《MLIR（下）》](/mlir-passes-pattern-rewriting-and-dialect-conversion.html)），差别只在方言与 pass。
-- 想做 GPU 上的极致性能而不想等编译器：Gluon（[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html) §七）或 CUTLASS，两者在设计空间轴上是邻居。
+- 想做 GPU 上的极致性能而不想等编译器：Gluon（[《软件流水》](/triton-compiler-software-pipelining.html) §七）或 CUTLASS，两者在设计空间轴上是邻居。
 - 本系列在整张地图上的位置（选修，属于「GPU 计算软件栈」，排在[《GPU Kernel 工程》](/gpu-kernel-engineering.html)与[《PyTorch 深度实践》](/deep-dive-into-pytorch.html)之后）见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)；三张地图如何拼在一起见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。
 
 回到总纲：[《ML 编译器内部：从 SSA、MLIR 到 Triton 编译器》](/ml-compiler-internals.html)。

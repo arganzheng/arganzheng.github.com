@@ -1,11 +1,12 @@
 ---
 layout: post
 series: ml-compilers
-title: "ML 编译器内部（09）：Triton 编译器（五）——软件流水、Hopper / Blackwell 路径与 Gluon"
-subtitle: "The Triton Compiler V: Software Pipelining, the Hopper / Blackwell Paths, and Gluon"
+title: "ML 编译器内部（10）：Triton 编译器（六）——异步硬件路径：TMA、mbarrier 与 warp specialization"
+subtitle: "The Triton Compiler VI: Asynchronous Hardware Paths, with TMA, mbarrier and Warp Specialization"
+date: 2026-06-16 12:00:00
 tags: [Compiler, MLIR, Triton, GPU, CUDA, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-31
 ---
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。

@@ -1,11 +1,11 @@
 ---
 layout: post
 series: ml-compilers
-title: "ML 编译器内部（11）：Triton 编译器（七）——编译流水线的组织、缓存、运行时与 AMD 对照"
-subtitle: "The Triton Compiler VII: Pipeline Orchestration, the Cache, the Runtime, and the AMD Backend"
+title: "ML 编译器内部（12）：Triton 编译器（八）——编译流程、缓存与运行时：一次 kernel 调用走过的路"
+subtitle: "The Triton Compiler VIII: The Path of One Kernel Call through Compilation, Cache and Runtime"
 tags: [Compiler, Triton, GPU, CUDA, ROCm, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-31
 ---
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
@@ -254,7 +254,7 @@ static void _launch(...) {
 - `tt.divisibility` 特化的参数正常传（它只是编译时的假设）。
 - `global_scratch` / `profile_scratch` 在 `CudaLauncher.__call__` 里按元数据大小分配后追加到参数末尾（[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html) §二.3 多出来的两个指针）。
 
-Tensor descriptor 参数（[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html)的 TMA）在这里被展开：`TensorDescriptor` Python 对象 → launcher 用 `tensordesc_meta` 里的 block shape、调驱动的 `cuTensorMapEncodeTiled` 填一个 128 字节的 `CUtensorMap`，按值（`__grid_constant__`）传给 kernel——TTIR 签名里一个 `!tt.tensordesc` 参数在 LLVM 层是 1 个 128 字节的参数加上 shape / stride 的标量（[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html) TTIR 里 `%arg0: !tt.tensordesc<128x32xbf16>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64` 五个参数对应一个描述符）。
+Tensor descriptor 参数（[《软件流水》](/triton-compiler-software-pipelining.html)的 TMA）在这里被展开：`TensorDescriptor` Python 对象 → launcher 用 `tensordesc_meta` 里的 block shape、调驱动的 `cuTensorMapEncodeTiled` 填一个 128 字节的 `CUtensorMap`，按值（`__grid_constant__`）传给 kernel——TTIR 签名里一个 `!tt.tensordesc` 参数在 LLVM 层是 1 个 128 字节的参数加上 shape / stride 的标量（[《软件流水》](/triton-compiler-software-pipelining.html) TTIR 里 `%arg0: !tt.tensordesc<128x32xbf16>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64` 五个参数对应一个描述符）。
 
 ### 3. 全流程
 

@@ -1,11 +1,11 @@
 ---
 layout: post
 series: ml-compilers
-title: "ML 编译器内部（13）：编译器开发者的工作台"
+title: "ML 编译器内部（14）：编译器开发者的工作台"
 subtitle: "The ML Compiler Developer's Workbench"
 tags: [Compiler, MLIR, Triton, LLVM, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-31
 ---
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
@@ -123,7 +123,7 @@ MLIR_ENABLE_DUMP=1 TRITON_ALWAYS_COMPILE=1 python my_kernel.py 2> dump.log
 |---|---|---|---|
 | `make_ttir` | <span style="white-space:nowrap">[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)</span> | <span style="white-space:nowrap">1–9</span> | `InlinerPass` → `CanonicalizerPass` → `TritonRewriteTensorDescriptorToPointer` → `CanonicalizerPass` → `TritonCombineOps` → `TritonReorderBroadcast` → `CSEPass` → `SymbolDCEPass` → `TritonLoopUnroll` |
 | `make_ttgir` | [《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)<br/>[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html) | <span style="white-space:nowrap">10–19</span> | `ConvertTritonToTritonGPU` → `TritonGPUCoalesce` → `TritonGPUF32DotTC` → `TritonGPUPlanCTAPass` → `TritonGPURemoveLayoutConversions` → `TritonGPUOptimizeThreadLocality` → `TritonGPUAccelerateMatmul` → `TritonGPURemoveLayoutConversions` → `TritonGPUOptimizeDotOperands` → `CanonicalizerPass` |
-| ^^ | <span style="white-space:nowrap">[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html)</span> | <span style="white-space:nowrap">20–49</span> | `TritonNvidiaGPUOptimizeDescriptorEncodingPass` → `TritonLoopAwareCSE` → `TritonGPUFuseNestedLoops` → `CanonicalizerPass` → `TritonLoopInvariantCodeMotion` → `CanonicalizerPass` → `TritonGPUCombineTensorSelectAndIf` → `NVGPUWarpSpecialization` → `TritonGPUAssignLatencies` → `TritonGPUScheduleLoops` → `TritonGPUPipeline` → `CanonicalizerPass` → `TritonLoopAwareCSE` → `TritonGPUPrefetch` → `TritonGPUOptimizeDotOperands` → `CanonicalizerPass` → `TritonGPUCoalesceAsyncCopy` → `TritonNvidiaGPUOptimizeTMemLayoutsPass` → `TritonNvidiaGPUFuseTMEMLoadReducePass` → `TritonGPURemoveLayoutConversions` → `TritonNvidiaGPUInterleaveTMemPass` → `TritonGPUReduceDataDuplication` → `TritonGPUReorderInstructions` → `TritonLoopAwareCSE` → `SymbolDCEPass` → `TritonGPUFenceInsertion` → `TritonNvidiaGPUMMALoweringPass` → `SCCPPass` → `CSEPass` → `CanonicalizerPass` |
+| ^^ | <span style="white-space:nowrap">[《软件流水》](/triton-compiler-software-pipelining.html)</span> | <span style="white-space:nowrap">20–49</span> | `TritonNvidiaGPUOptimizeDescriptorEncodingPass` → `TritonLoopAwareCSE` → `TritonGPUFuseNestedLoops` → `CanonicalizerPass` → `TritonLoopInvariantCodeMotion` → `CanonicalizerPass` → `TritonGPUCombineTensorSelectAndIf` → `NVGPUWarpSpecialization` → `TritonGPUAssignLatencies` → `TritonGPUScheduleLoops` → `TritonGPUPipeline` → `CanonicalizerPass` → `TritonLoopAwareCSE` → `TritonGPUPrefetch` → `TritonGPUOptimizeDotOperands` → `CanonicalizerPass` → `TritonGPUCoalesceAsyncCopy` → `TritonNvidiaGPUOptimizeTMemLayoutsPass` → `TritonNvidiaGPUFuseTMEMLoadReducePass` → `TritonGPURemoveLayoutConversions` → `TritonNvidiaGPUInterleaveTMemPass` → `TritonGPUReduceDataDuplication` → `TritonGPUReorderInstructions` → `TritonLoopAwareCSE` → `SymbolDCEPass` → `TritonGPUFenceInsertion` → `TritonNvidiaGPUMMALoweringPass` → `SCCPPass` → `CSEPass` → `CanonicalizerPass` |
 | `make_llir` | <span style="white-space:nowrap">[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)</span> | <span style="white-space:nowrap">50–70</span> | `TritonGPUCombineTensorSelectAndIf` → `TritonGPUAllocateWarpGroups` → `SCFToControlFlowPass` → `GluonInline` → `AllocateSharedMemoryNv` → `TritonTensorMemoryAllocationPass` → `TritonNvidiaGPUCheckMatmulTwoCTAPass` → `TritonGPUProxyFenceInsertion` → `TritonNvidiaGPUTMemBarrierInsertionPass` → `ConvertTritonGPUToLLVM` → `InitializeWSClusterBarriers` → `CanonicalizeLLVMIR` → `CSEPass` → `ConvertWarpSpecializeToLLVM` → `ReconcileUnrealizedCastsPass` → `ConvertNVGPUToLLVM` → `CanonicalizerPass` → `CSEPass` → `SymbolDCEPass` → `ConvertNVVMToLLVMPass` → `LLVMDIScope` |
 
 Table: dump.log 里的 70 个 pass（matmul_kernel，sm_80，Triton v3.8.0，72 次 dump 按顺序去重）
@@ -182,7 +182,7 @@ flowchart TB
 
 **说明**：
 
-- **`triton.compile("X.ttgir")`**（[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html) §二）：`IRSource` 从该阶段**之后**继续。要能把中间 IR 编到底，IR 必须是某个阶段边界（`ttgir` 边界是 `make_ttgir` 结束）；pass 中间的 IR 不能直接用 `compile()`，但可以先用 `triton-opt` 把剩余的 `make_ttgir` pass 跑完（按 §三.1 的表接着跑），再交给 `compile()`。或者用 **override**：`TRITON_KERNEL_OVERRIDE=1` 加 override 目录里的 `X.ttgir`，`compile()` 在 `ttgir` 阶段用你的文件替换产物——适合"手改一处再跑"。
+- **`triton.compile("X.ttgir")`**（[《缓存、运行时与 AMD 对照》](/triton-compiler-compile-pipeline-cache-and-runtime.html) §二）：`IRSource` 从该阶段**之后**继续。要能把中间 IR 编到底，IR 必须是某个阶段边界（`ttgir` 边界是 `make_ttgir` 结束）；pass 中间的 IR 不能直接用 `compile()`，但可以先用 `triton-opt` 把剩余的 `make_ttgir` pass 跑完（按 §三.1 的表接着跑），再交给 `compile()`。或者用 **override**：`TRITON_KERNEL_OVERRIDE=1` 加 override 目录里的 `X.ttgir`，`compile()` 在 `ttgir` 阶段用你的文件替换产物——适合"手改一处再跑"。
 - **`TRITON_INTERPRET=1`**：`python/triton/runtime/interpreter.py` 用 numpy 逐 op 解释 TTIR 语义（每个 `tl.*` 函数有 numpy 实现），CPU 上跑、可以 `print` 与 `pdb`。它是"编译器错还是 kernel 错"的分界线。
 - **崩溃的复现**：pass 崩溃时 MLIR 打印一个 reproducer（含 `{-# external_resources: { mlir_reproducer: { pipeline: "...", ... } } #-}` 元数据）；保存成 `.mlir`，`triton-opt repro.mlir --run-reproducer` 用同样的 pipeline 重跑——Triton 自己的 `AGENTS.md` 把这条写成了给编码代理的规则。
 - **verifier 报错**：`error: 'tt.dot' op operand … layout mismatch` 这类错误在 pass 之后的 `-verify-each` 处报出（[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html) §五.2），报错位置就是出错的 pass；`--mlir-print-ir-after-failure` 给出当时的 IR。
@@ -259,7 +259,7 @@ print("regs", k.n_regs, "spills", k.n_spills, "shared", k.metadata.shared)
 
 Table: 性能回归的基线对比信号
 
-用一个假设的回归说明这一步。A 上这个 `matmul_kernel`（`sm_80`、`num_stages = 3`）的 TTGIR 就是[《软件流水》的「Ampere 上的产物」](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html#三ampere-上的产物)那一份：两个 `ttg.local_alloc` 各是 `memdesc<2x…>` 的双缓冲，`ttg.async_copy_global_to_local` 共 6 个（prologue 4 个、循环体 2 个），循环里 `ttg.async_wait {num = 2}`。假设 B 上 AxisInfo 对 `a_ptrs` 推出的 contiguity 变小了，`LowerLoops` 判定这个 load 不能用 `cp.async`，走了[《软件流水》里 `LowerLoops` 的那个 else 分支](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html#4-lowerloopsload-变成什么)：
+用一个假设的回归说明这一步。A 上这个 `matmul_kernel`（`sm_80`、`num_stages = 3`）的 TTGIR 就是[《软件流水》的「Ampere 上的产物」](/triton-compiler-software-pipelining.html)那一份：两个 `ttg.local_alloc` 各是 `memdesc<2x…>` 的双缓冲，`ttg.async_copy_global_to_local` 共 6 个（prologue 4 个、循环体 2 个），循环里 `ttg.async_wait {num = 2}`。假设 B 上 AxisInfo 对 `a_ptrs` 推出的 contiguity 变小了，`LowerLoops` 判定这个 load 不能用 `cp.async`，走了[《软件流水》里 `LowerLoops` 的那个 else 分支](/triton-compiler-software-pipelining.html)：
 
 ```bash title="两个版本的 TTGIR 对比"
 for v in A B; do
@@ -457,7 +457,7 @@ Triton 每隔几周把 `cmake/llvm-info.json` 的 `llvm_hash` 推进到 LLVM mai
 1. `MLIR_ENABLE_DUMP=1` 对一个 Gluon kernel 会 dump 多少个 pass？为什么比 `tl` kernel 少得多？
 
    <details markdown="1"><summary>答案</summary>
-   `make_ttir` 不存在（Gluon 直接生成 TTGIR）；`ttgir` 阶段走 `gluon_to_ttgir`，只有 inliner、canonicalizer、`infer_coalesced_encodings`、`resolve_auto_encodings`、`combine_tensor_select_and_if` 等几个不做 layout 优化的 pass（[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html) §七.3）；`make_llir` 与 `tl` 相同（约 20 个）。总数约 25–30，而 `tl` 的 matmul kernel 是 70 个 pass（72 次 dump）。少的正是 Coalesce、RemoveLayoutConversions、AccelerateMatmul、Pipeline、WarpSpecialization 等全部自动决策 pass。
+   `make_ttir` 不存在（Gluon 直接生成 TTGIR）；`ttgir` 阶段走 `gluon_to_ttgir`，只有 inliner、canonicalizer、`infer_coalesced_encodings`、`resolve_auto_encodings`、`combine_tensor_select_and_if` 等几个不做 layout 优化的 pass（[《软件流水》](/triton-compiler-software-pipelining.html) §七.3）；`make_llir` 与 `tl` 相同（约 20 个）。总数约 25–30，而 `tl` 的 matmul kernel 是 70 个 pass（72 次 dump）。少的正是 Coalesce、RemoveLayoutConversions、AccelerateMatmul、Pipeline、WarpSpecialization 等全部自动决策 pass。
    </details>
 
 2. 你手改了 dump 出来的 `X.ttgir`（删掉一个 `convert_layout`、把两端 layout 改成一致），想验证性能。用哪条路径最快把它跑起来？会在哪一步被拒绝？

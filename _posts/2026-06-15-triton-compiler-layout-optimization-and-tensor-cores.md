@@ -5,7 +5,7 @@ title: "ML 编译器内部（08）：Triton 编译器（四）——layout 优�
 subtitle: "The Triton Compiler IV: Layout Optimization and the Tensor Core Path"
 tags: [Compiler, MLIR, Triton, GPU, AI-Infra]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-31
 ---
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
@@ -285,7 +285,7 @@ if (mmaResult.versionMajor == 3) {                                          // H
 rewriter.replaceOpWithNewOp<ConvertLayoutOp>(dotOp, dotOp.getType(), newDot->getResult(0));   // 结果转回原 layout
 ```
 
-Ampere 与 Hopper 的根本差别在这里：`mma.sync` 的操作数在**寄存器**里（所以是 `#dot_op` 分布式 layout），`wgmma` 的操作数在 **shared memory** 里（B 必须，A 可选），所以 v3 路径把操作数变成 `ttg.local_alloc` 出来的 `memdesc`，`tt.dot` 变成 `ttng.warp_group_dot`。[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html)讲 `wgmma` 的异步语义。Blackwell 的 `BlockedToMMAv5` 又不同：累加器进 Tensor Memory（`ttng.tmem_alloc`），`tt.dot` 变成 `ttng.tc_gen5_mma`。
+Ampere 与 Hopper 的根本差别在这里：`mma.sync` 的操作数在**寄存器**里（所以是 `#dot_op` 分布式 layout），`wgmma` 的操作数在 **shared memory** 里（B 必须，A 可选），所以 v3 路径把操作数变成 `ttg.local_alloc` 出来的 `memdesc`，`tt.dot` 变成 `ttng.warp_group_dot`。[《软件流水》](/triton-compiler-software-pipelining.html)讲 `wgmma` 的异步语义。Blackwell 的 `BlockedToMMAv5` 又不同：累加器进 Tensor Memory（`ttng.tmem_alloc`），`tt.dot` 变成 `ttng.tc_gen5_mma`。
 
 ### 5. `F32DotTC`
 
@@ -333,7 +333,7 @@ tt.store %c_ptrs_62, %0, %mask_68 : tensor<128x128x!tt.ptr<bf16>, #blocked1>
 
 ### 2. 能不能不转？
 
-Gluon（[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html)）里可以：用户直接用 `#mma` layout 做 store——每个 lane 持有的 2 个相邻 bf16 = 32 bit，`st.global.b32`，warp 内 4 个 lane 覆盖一行的 8 列、8 组 lane 覆盖 8 行——每条 store 指令 32 个 lane 写 8 行 × 16 字节，不是合并访存，但省掉了 shared memory 往返。孰优孰劣取决于 epilogue 占比，编译器的固定策略选了合并访存。前向传播让 `truncf` 留在 `#mma`、转换落在它之后，所以至少搬的是 bf16 而不是 f32。
+Gluon（[《软件流水》](/triton-compiler-software-pipelining.html)）里可以：用户直接用 `#mma` layout 做 store——每个 lane 持有的 2 个相邻 bf16 = 32 bit，`st.global.b32`，warp 内 4 个 lane 覆盖一行的 8 列、8 组 lane 覆盖 8 行——每条 store 指令 32 个 lane 写 8 行 × 16 字节，不是合并访存，但省掉了 shared memory 往返。孰优孰劣取决于 epilogue 占比，编译器的固定策略选了合并访存。前向传播让 `truncf` 留在 `#mma`、转换落在它之后，所以至少搬的是 bf16 而不是 f32。
 
 ### 3. 两个实验：attention 的 P·V
 
