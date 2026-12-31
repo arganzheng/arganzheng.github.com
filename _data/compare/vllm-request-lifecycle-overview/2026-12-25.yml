@@ -90,11 +90,11 @@ changes:
 removed:
   - item: "图：一次 schedule() 的流程"
     status: 挪走
-    to: "[《Scheduler》](/scheduler-batch-and-fairness.html#7-scheduler-的核心源码逻辑)"
+    to: "[《Scheduler》](/scheduler-batch-and-fairness.html#2-schedule-的源码主干)"
     why: "讲的是 Scheduler 内部，本篇留两个队列、两条上限和 Preemption 的说明。"
   - item: "图：三类进程的线程和 IPC"
     status: 挪走
-    to: "[《Scheduler》](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)"
+    to: "[《Scheduler》](/scheduler-batch-and-fairness.html#4-调度循环跑在哪里enginecoreproc-的三个线程与-step)"
     why: "原图画到函数。本篇换成更概要的一张。"
   - item: "图和表：Prefill 与 Decode 的数据流、对比"
     status: 挪走
