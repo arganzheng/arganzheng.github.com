@@ -552,10 +552,10 @@ Coalesce 一次只动一个 op，前后各一个桥就够了。`ConvertTritonToT
 
 | 要做的事 | 在 K 循环里是什么 | 框架里由谁做 |
 |---|---|---|
-| 在哪里插桥 | `tt.dot` 算出的 layout 和 `yield` 需要的不同 | materialization（§5.2） |
-| 旧值对应哪个新值 | 处理 `tt.dot` 时，要拿到新的 `%a`，不是旧的 | 转换值映射，经 adaptor 交给 pattern（§4） |
-| `scf.for` 的 Block 参数怎样换 | 初值、Block 参数、`yield`、结果四处要一起换 | `convertRegionTypes`（§5.2） |
-| 有没有漏掉的 op | 函数里每个张量都要带 layout | `ConversionTarget`（§2） |
+| 在哪里插桥 | `tt.dot` 算出的 layout 和 `yield` 需要的不同 | materialization（本章第 5.2 节） |
+| 旧值对应哪个新值 | 处理 `tt.dot` 时，要拿到新的 `%a`，不是旧的 | 转换值映射，经 adaptor 交给 pattern（本章第 4 节） |
+| `scf.for` 的 Block 参数怎样换 | 初值、Block 参数、`yield`、结果四处要一起换 | `convertRegionTypes`（本章第 5.2 节） |
+| 有没有漏掉的 op | 函数里每个张量都要带 layout | `ConversionTarget`（本章第 2 节） |
 
 Table: 整函数换类型要做的四件事，以及 Dialect Conversion 里由谁负责
 
@@ -565,10 +565,10 @@ Dialect Conversion 把它们做成了一个框架。使用者写三份声明，d
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：Dialect Conversion 的四个组件：ConversionTarget 定合法性，TypeConverter 定类型怎么变，ConversionPattern 定 op 怎么变，driver 按次序执行
 flowchart TB
-    target["<b>ConversionTarget：哪些 op 要改（§2）</b><br/>• Legal：这些 op / 方言不用动<br/>• Illegal：这些必须消失<br/>• Dynamic：由谓词判断，如「所有张量都带 layout」"]
-    tc["<b>TypeConverter：换成什么类型（§3）</b><br/>• addConversion：tensor&lt;…&gt; → tensor&lt;…, #blocked&gt;<br/>• materialization：两个类型之间插什么 op"]
-    pats["<b>ConversionPattern 集合：怎样重建一个 op（§4）</b><br/>• matchAndRewrite(op, adaptor, rewriter)<br/>• adaptor 里是已经转换过的操作数"]
-    driver["<b>driver：按什么次序做，何时生效（§5）</b><br/>• 前序收集，不合法的 op 先试 fold，再试 pattern<br/>• 新 op 立即插入，旧 op 的替换和删除推迟到最后<br/>• 一条 pattern 失败，只撤销它自己的改动<br/>• 必须合法的 op 转不了，整体失败"]
+    target["<b>ConversionTarget：哪些 op 要改（本章第 2 节）</b><br/>• Legal：这些 op / 方言不用动<br/>• Illegal：这些必须消失<br/>• Dynamic：由谓词判断，如「所有张量都带 layout」"]
+    tc["<b>TypeConverter：换成什么类型（本章第 3 节）</b><br/>• addConversion：tensor&lt;…&gt; → tensor&lt;…, #blocked&gt;<br/>• materialization：两个类型之间插什么 op"]
+    pats["<b>ConversionPattern 集合：怎样重建一个 op（本章第 4 节）</b><br/>• matchAndRewrite(op, adaptor, rewriter)<br/>• adaptor 里是已经转换过的操作数"]
+    driver["<b>driver：按什么次序做，何时生效（本章第 5 节）</b><br/>• 前序收集，不合法的 op 先试 fold，再试 pattern<br/>• 新 op 立即插入，旧 op 的替换和删除推迟到最后<br/>• 一条 pattern 失败，只撤销它自己的改动<br/>• 必须合法的 op 转不了，整体失败"]
     target --> driver
     tc --> driver
     pats --> driver
@@ -651,7 +651,7 @@ TritonGPUTypeConverter::TritonGPUTypeConverter(MLIRContext *context, int numWarp
 
 Table: TritonGPUTypeConverter 对三种类型的处理
 
-③ 是 TTGIR 里每个张量初始 layout 的来源，按 shape、`num_warps`、`threads_per_warp` 算，算法见[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)。④ 是「两边 layout 不同时插什么」，§5.2 会用到。
+③ 是 TTGIR 里每个张量初始 layout 的来源，按 shape、`num_warps`、`threads_per_warp` 算，算法见[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)。④ 是「两边 layout 不同时插什么」，本章第 5.2 节 会用到。
 
 ### 4. `ConversionPattern`：怎样重建一个 op
 
@@ -1058,10 +1058,10 @@ NVIDIA 专用的 pass 绑定在 `third_party/nvidia/triton_nvidia.cc`，Python �
 
 1. **声明**：`tt.load` 在 `TritonOps.td` 里声明，ODS 生成它的类、访问器和 verifier（[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)的 ODS 一章）。
 2. **起点**：前端产出的 `tt.load`，结果类型是 `tensor<128x32xbf16>`，encoding 槽位是空的（上篇的 Type 与 Attribute 一章）。
-3. **为什么不能原地改**：类型不可变，layout 又是类型的一部分。加 layout 要换掉结果的类型，使用它的 op 都受影响（[第四章](#四dialect-conversion) §1）。
-4. **谁需要改**：`ConversionTarget` 规定张量都带 encoding 的 op 才合法。这个 `tt.load` 不合法，driver 就来处理它（第四章 §2）。
-5. **换成什么**：`TypeConverter` 算出默认的 `#blocked1`，`GenericOpPattern` 用新类型重建 load（第四章 §3、§4）。
-6. **对不上怎么办**：`tt.dot` 要的 layout 和默认的不同，就插 `ttg.convert_layout`；循环携带的指针由 `SCFForPattern` 连同 Block 参数一起换（第四章 §5、§6）。
+3. **为什么不能原地改**：类型不可变，layout 又是类型的一部分。加 layout 要换掉结果的类型，使用它的 op 都受影响（[第四章](#四dialect-conversion)第 1 节）。
+4. **谁需要改**：`ConversionTarget` 规定张量都带 encoding 的 op 才合法。这个 `tt.load` 不合法，driver 就来处理它（第四章第 2 节）。
+5. **换成什么**：`TypeConverter` 算出默认的 `#blocked1`，`GenericOpPattern` 用新类型重建 load（第四章第 3 节、第 4 节）。
+6. **对不上怎么办**：`tt.dot` 要的 layout 和默认的不同，就插 `ttg.convert_layout`；循环携带的指针由 `SCFForPattern` 连同 Block 参数一起换（第四章第 5 节、第 6 节）。
 7. **之后**：`Coalesce` 用手写遍历给 load 换更合适的 layout，多余的转换由 `RemoveLayoutConversions` 清理。它们都经同一条注册链进入 `compiler.py`（[第七章](#七triton-的一个-pass-从哪里来)）。
 
 读一个陌生的 Triton pass，先问三件事：

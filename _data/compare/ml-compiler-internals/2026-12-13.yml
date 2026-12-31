@@ -1,0 +1,18 @@
+# 改前 / 改后 for /versions/<slug>/<date>/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "主线从「一个 kernel 的六层下降」扩成整个系列：先讲通用机制，再跟着一个 matmul 逐层下降，然后讲出错怎样查，最后对照 TVM。每篇一个框，写出这一篇要点"
+    why: "原图只覆盖 Triton 的流水线，看不出骨架、LLVM、MLIR、工作台和 TVM 各在哪个位置"
+  - title: "从 13 篇到 15 篇"
+    what: "《软件流水》与《异步硬件路径》分成两篇，《编译流程、缓存与运行时》与《AMD 后端》分成两篇；Triton 编译器（一）到（九）的统一前缀保留。工作台移到 TVM 前面"
+    why: "拆开的两处各是两个独立的问题。工作台查的是 Triton 编译器的错，应该紧跟在它后面；TVM 是另一条路，放最后做对照"
+  - title: "分章导读"
+    old: c02-old.webp
+    new: c02-new.webp
+    what: "每篇导读按改后的正文重写，核心问题与正文开头一致。图里是《从 TritonGPU 到 LLVM》这一篇"
+    why: "正文换了例子和次序，导读要对得上"
+  - title: "产物寿命表、源码阅读表、版本基线"
+    what: "按 15 篇重新标篇号，改正几处数字；AMD 单独成篇，原来「关于 AMD 与其他后端」一节并入版本基线和《AMD 后端》的导读"
+    why: "篇目变了；AMD 不再只是附带的对照"

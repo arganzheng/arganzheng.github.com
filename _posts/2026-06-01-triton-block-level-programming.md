@@ -1076,10 +1076,10 @@ Table: 三个 kernel 在 A100 上的量级（下界是算的，其余三列是�
 
 ### 3. 把中间产物打印出来
 
-不改代码，设两个环境变量，每一层的产物都会存成文件：
+不改代码，设几个环境变量，每一层的产物都会存成文件。命中编译缓存时不会重新编译，也就没有产物可存，所以要加上 `TRITON_ALWAYS_COMPILE=1`：
 
 ```bash title="把每一层存下来，再搜关键词"
-TRITON_KERNEL_DUMP=1 TRITON_DUMP_DIR=./triton_dump python bench.py
+TRITON_ALWAYS_COMPILE=1 TRITON_KERNEL_DUMP=1 TRITON_DUMP_DIR=./triton_dump python bench.py
 cd triton_dump/*matmul*/ 2>/dev/null || ls triton_dump
 grep "^#" *.ttgir                              # 所有 layout
 grep -c "convert_layout" *.ttgir               # 换手几次
@@ -1181,7 +1181,7 @@ Table: CUDA 与 Triton 的对应
 
 | 环境变量 | 作用 |
 |---|---|
-| `TRITON_KERNEL_DUMP=1`、`TRITON_DUMP_DIR` | 存下每一层的产物 |
+| `TRITON_KERNEL_DUMP=1`、`TRITON_DUMP_DIR` | 存下每一层的产物，配 `TRITON_ALWAYS_COMPILE=1` 用 |
 | `TRITON_PRINT_AUTOTUNING=1` | 打印 autotune 选了哪个 |
 | `TRITON_CACHE_AUTOTUNING=1` | autotune 的结果落盘 |
 | `TRITON_CACHE_DIR` | 换编译缓存的位置 |

@@ -209,7 +209,7 @@ Table: 和 MLIR_ENABLE_DUMP 配合的开关
 
 #### 2.1 对一份 IR 跑几个 pass
 
-一份 IR 可以从 `dump.log` 里剪出来，也可以用 `TRITON_KERNEL_DUMP=1` 拿到 `~/.triton/dump/<hash>/` 下每个阶段的产物。`triton-opt` 能对它跑任意几个 pass：
+一份 IR 可以从 `dump.log` 里剪出来，也可以用 `TRITON_KERNEL_DUMP=1` 拿到 `~/.triton/dump/<hash>/` 下每个阶段的产物（同样要配 `TRITON_ALWAYS_COMPILE=1`，命中缓存时什么也不存）。`triton-opt` 能对它跑任意几个 pass：
 
 ```bash title="用 triton-opt 跑 pass 子集"
 # 只跑一个 pass

@@ -1,0 +1,15 @@
+# 改前 / 改后 for /versions/<slug>/<date>/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "逐篇回顾"
+    what: "15 篇各写一节，每节用正文里的那个例子和数字收尾"
+    why: "原来是要点罗列，和正文的例子对不上"
+  - title: "新增「一个元素的完整路径」"
+    new: r01-new.webp
+    what: "A[11, 13] 从默认 layout 走到 Tensor Core，C[10, 17] 走写回那一段，每一步写出它在哪、由什么决定、在哪一篇"
+    why: "这个元素从《layout 系统与 Linear Layout》一直跟到《从 TritonGPU 到 LLVM》，总结里要能一眼看完"
+  - title: "常见误区与通关自测"
+    what: "改正 A4、A7、A8、B1、B3、B4、B5、C4、C6、C7 的题目或答案；B1 重新出题；误区按新的结论改写"
+    why: "旧答案里有错，或与改后的正文不一致"
+  - title: "跨篇引用"
+    what: "「第几篇 §几」改成文章标题加链接"
+    why: "拆篇之后旧的坐标都失效了，标题不会随次序变"
