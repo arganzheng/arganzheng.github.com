@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 378" width="760" height="378" role="img" aria-labelledby="t d">
+<title id="t">waves 为 0.4、1.2、9.5 时，block 位置被占用的比例随时间变化</title>
+<desc id="d">waves 越小，空着的位置和尾巴占的比例越大。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="760" height="378" fill="#fff" />
+<text class="title" x="12" y="22">108 个 SM × 每个 SM 放 8 个 block = 一波 864 个 block</text>
+<text class="sub" x="12" y="54">grid = 346，waves = 0.4</text>
+<rect x="70" y="106.0" width="58" height="24.0" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<rect x="70" y="70" width="58" height="60" fill="none" stroke="#94a3b8" stroke-width="1.2" />
+<path class="arr" d="M70,130 L730,130" marker-end="url(#ar)" />
+<text class="note" x="62" y="78" text-anchor="end">100%</text>
+<text class="note" x="62" y="134" text-anchor="end">0</text>
+<text class="note" x="142" y="104">60% 的位置从头空到尾：grid 太小</text>
+<text class="sub" x="12" y="158">grid = 1037，waves = 1.2</text>
+<rect x="70" y="174" width="58" height="60" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<rect x="128" y="222.0" width="58" height="12.0" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<rect x="70" y="174" width="116" height="60" fill="none" stroke="#94a3b8" stroke-width="1.2" />
+<path class="arr" d="M70,234 L730,234" marker-end="url(#ar)" />
+<text class="note" x="62" y="182" text-anchor="end">100%</text>
+<text class="note" x="62" y="238" text-anchor="end">0</text>
+<text class="note" x="200" y="208">第二波只有 20% 的位置有 block，却占一半时间</text>
+<text class="sub" x="12" y="262">grid = 8192，waves = 9.5</text>
+<rect x="70" y="278" width="522" height="60" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<rect x="592" y="309.2" width="58" height="28.799999999999997" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<rect x="70" y="278" width="580" height="60" fill="none" stroke="#94a3b8" stroke-width="1.2" />
+<path class="arr" d="M70,338 L730,338" marker-end="url(#ar)" />
+<text class="note" x="62" y="286" text-anchor="end">100%</text>
+<text class="note" x="62" y="342" text-anchor="end">0</text>
+<text class="note" x="664" y="312">尾巴只占 1/10</text>
+<text class="note" x="12" y="364">横轴是时间，一格宽是一个 block 的时长（假设都一样长）；灰框是所有位置，蓝色是有 block 的部分</text>
+</svg>

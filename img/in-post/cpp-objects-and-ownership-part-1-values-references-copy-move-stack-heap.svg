@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 230" width="760" height="230" role="img" aria-labelledby="t d">
+<title id="t">p、q 是栈上两个独立的对象，h 是栈上的指针，指向堆上的对象</title>
+<desc id="d">栈帧里 p 是 x=1 y=2，q 是 x=3 y=2，h 存着堆上对象的地址；堆上的 Point 是 x=5 y=6</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.r{fill:#c62828;font-weight:700}</style></defs>
+<rect width="760" height="230" fill="#fff" />
+<rect x="12" y="36" width="380" height="178" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="24" y="26">栈：main 的栈帧</text>
+<rect x="520" y="36" width="228" height="178" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="532" y="26">堆</text>
+<text class="mono" x="28" y="75">Point p</text>
+<rect x="150" y="56" width="76" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="188.0" y="75.96" text-anchor="middle">x = 1</text>
+<rect x="226" y="56" width="76" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="264.0" y="75.96" text-anchor="middle">y = 2</text>
+<text class="mono" x="28" y="125">Point q = p</text>
+<rect x="150" y="106" width="76" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="188.0" y="125.96" text-anchor="middle">x = 3</text>
+<rect x="226" y="106" width="76" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="264.0" y="125.96" text-anchor="middle">y = 2</text>
+<text class="mono" x="28" y="175">Point* h</text>
+<rect x="150" y="156" width="152" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="226.0" y="175.96" text-anchor="middle">堆上的地址</text>
+<rect x="558" y="156" width="76" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="596.0" y="175.96" text-anchor="middle">x = 5</text>
+<rect x="634" y="156" width="76" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="672.0" y="175.96" text-anchor="middle">y = 6</text>
+<path class="arr" d="M302,172 L558,172" marker-end="url(#ar)" />
+<text class="note" x="430" y="162" text-anchor="middle">指向</text>
+<text class="tick" x="316" y="75">一个对象</text>
+<text class="tick" x="316" y="125">另一个对象</text>
+</svg>

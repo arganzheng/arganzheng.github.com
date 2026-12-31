@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 236" width="760" height="236" role="img" aria-labelledby="t d">
+<title id="t">occupancy 25% 时，每个 warp 同时发几条读决定带宽够不够</title>
+<desc id="d">16 个 warp 各 1 条 512 B 的读是 8 KiB，不够 11.2 KB；各 4 条是 32 KiB。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.need{stroke:#b91c1c;stroke-width:1.6;stroke-dasharray:5 4;fill:none}</style></defs>
+<rect width="760" height="236" fill="#fff" />
+<text class="title" x="12" y="22">只读不写的 kernel：喂满标称带宽，每个 SM 要约 11 KB 的读在飞</text>
+<text class="sub" x="12" y="73">16 个 warp，每个 1 条读</text>
+<text class="note" x="12" y="93">16 × 1 × 512 B</text>
+<rect x="250" y="62" width="92.0" height="32" fill="#fed7aa" stroke="#607d8b" stroke-width="1.2" />
+<text class="note" x="387.3729765891778" y="83">8 KiB，不够，最多七成多</text>
+<text class="sub" x="12" y="121">16 个 warp，每个 4 条读</text>
+<text class="note" x="12" y="141">16 × 4 × 512 B</text>
+<rect x="250" y="110" width="368.0" height="32" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="note" x="630.0" y="131">32 KiB，2.9 倍</text>
+<text class="sub" x="12" y="169">64 个 warp，每个 1 条读</text>
+<text class="note" x="12" y="189">64 × 1 × 512 B</text>
+<rect x="250" y="158" width="368.0" height="32" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="note" x="630.0" y="179">32 KiB，2.9 倍</text>
+<path class="need" d="M375.3729765891778,48 L375.3729765891778,206" />
+<text class="note r" x="375.3729765891778" y="42" text-anchor="middle">需要 11.2 KB</text>
+<text class="note" x="12" y="222">warp 数加不上去时，让每个 warp 多发几条互不依赖的读再等，效果和多几倍 warp 一样</text>
+</svg>

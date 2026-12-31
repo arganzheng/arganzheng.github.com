@@ -641,7 +641,7 @@ def lora_triton(x, base_out, A_stk, B_stk, token_lora,
 
 expand 不需要 split-K：它的求和维就是 `r`，一个 program 一次 `tl.dot` 算完；`OUT` 有几千列，N 方向的块已经足够多。
 
-分块、`tl.dot`、掩码这些 Triton 的基本写法见[《Triton——块级编程与编译器的边界》的「四个原语」](/triton-block-level-programming.html#2-四个原语program_idarangeloadstoremask)和[「`tl.dot` 与 L2 swizzle」](/triton-block-level-programming.html#3-matmultldot-与-l2-swizzle)；split-K 的一般讨论见[《GEMM——从 naive 到分块》的「split-K、stream-K 与 GEMV」](/gemm-from-naive-to-tiled.html#十split-kstream-k-与-gemv)。
+分块、`tl.dot`、掩码这些 Triton 的基本写法见[《Triton——块级编程与编译器的边界》的「四个原语」](/triton-block-level-programming.html#2-四个原语program_idarangeloadstoremask)和[「matmul」一节](/triton-block-level-programming.html#4-matmul60-行)；split-K 的一般讨论见[《GEMM——从 naive 到分块》的「split-K、stream-K 与 GEMV」](/gemm-from-naive-to-tiled.html#十一m-很小时)。
 
 对拍代码：随机生成 adapter，调第 1 节的 `stack_adapters` 和第 5 节 float64 的 `reference`，覆盖三种边界：
 
@@ -931,7 +931,7 @@ ram = tl.load(cta_lora_seq_indices + offset_m)
 
 和第二节的两种语义对照：这个 kernel 按组处理，同组的行共享一片权重，接近 SGMV；但它不要求同组的行在批里连续，靠排序后的行号表间接取行，因此 prefill 和 decode 用同一个 kernel。`LoRAModelRunnerMixin._set_active_loras` 的注释写明「cuda 平台 prefill 和 decode 用同一组 kernel，这个标志一般被忽略」，并且总是把 `is_prefill` 设成 `True`。
 
-块内的矩阵乘（`tl.dot` 的分块、L2 swizzle）和普通 Triton [GEMM](# "tip: General Matrix Multiply，通用矩阵乘。") 一样，不在这里重讲，见[《Triton——块级编程与编译器的边界》的「`tl.dot` 与 L2 swizzle」](/triton-block-level-programming.html#3-matmultldot-与-l2-swizzle)；按排好的行号从原矩阵取行、不搬数据的写法，和 MoE 的 `fused_moe_kernel` 是同一个思路，见同篇的[「vLLM 的 `fused_moe_kernel`：grouped GEMM」](/triton-block-level-programming.html#2-vllm-的-fused_moe_kernelgrouped-gemm)。
+块内的矩阵乘（`tl.dot` 的分块、L2 swizzle）和普通 Triton [GEMM](# "tip: General Matrix Multiply，通用矩阵乘。") 一样，不在这里重讲，见[《Triton——块级编程与编译器的边界》的「matmul」一节](/triton-block-level-programming.html#4-matmul60-行)；按排好的行号从原矩阵取行、不搬数据的写法，和 MoE 的 `fused_moe_kernel` 是同一个思路，见同篇的[「vLLM 的 `fused_moe_kernel`」](/triton-block-level-programming.html#2-vllm-的-fused_moe_kernel)。
 
 ### 5. shrink 与 expand：为什么分开、各怎样分块
 
@@ -966,7 +966,7 @@ self.add_expand(y, buffer, lora_b_stacked, output_slices, add_inputs=add_inputs,
 **说明**：
 
 - **为什么分两次**：expand 要用完整的 $$xA$$，而 shrink 为了填满 GPU 沿 `in` 切成多份（split-K），每份只有部分和，要等所有份加完才是 $$xA$$。一次 kernel 里做不到「等所有线程块都加完再接着算」，所以在这里断开，用全局内存里的缓冲区交接；
-- **split-K**：shrink 的输出只有 `r` 列，M 又小（decode 时就是请求数），按输出分块只有几个块；沿求和维切开，块数就成倍增加。表里的 64 是上限：源码取 `min(split_k, cdiv(in, block_k))`，M < 128 时 `block_k` 是 256，所以 4096 维的输入实际切 16 份，`down_proj` 的 14336 维切 56 份。这是小 M、大 K 矩阵乘的标准做法，原理见[《GEMM——从 naive 到分块》的「split-K、stream-K 与 GEMV」](/gemm-from-naive-to-tiled.html#十split-kstream-k-与-gemv)；
+- **split-K**：shrink 的输出只有 `r` 列，M 又小（decode 时就是请求数），按输出分块只有几个块；沿求和维切开，块数就成倍增加。表里的 64 是上限：源码取 `min(split_k, cdiv(in, block_k))`，M < 128 时 `block_k` 是 256，所以 4096 维的输入实际切 16 份，`down_proj` 的 14336 维切 56 份。这是小 M、大 K 矩阵乘的标准做法，原理见[《GEMM——从 naive 到分块》的「split-K、stream-K 与 GEMV」](/gemm-from-naive-to-tiled.html#十一m-很小时)；
 - **原子加的顺序不固定**，同样的输入两次结果可能差最后一位。`LoRAConfig.split_k_reduction` 默认 `"atomic"`；设成 `"kernel"`（或开 `VLLM_BATCH_INVARIANT=1`）时，各份先写进 `[片数, 8, M, r]` 的 float32 临时张量（`FIXED_SHRINK_SPLIT_K = 8`），再由 `_lora_shrink_reduce_kernel` 按固定顺序相加，并且 `BLOCK_K` 固定为 256，让不同 M 下切法一致；
 - **多片一次做完**：`qkv_proj` 的三片共用一个 `x`，shrink 的 grid 第二维是片号，三片在一次启动里各算各的；expand 时各片的输出宽度不同（4096、1024、1024），kernel 读 `output_hs_ptr` 拿到本片的宽度，`slice_start_loc` 给出本片在 y 里的起始列；
 - **分块参数可以按 GPU 调**：设了 `VLLM_TUNED_CONFIG_FOLDER` 时读 `<GPU 名>_SHRINK.json`、`<GPU 名>_EXPAND_<TRUE|FALSE>.json`，按 `max_loras`、片数、M、K、N 逐层取最近的键；v0.35.0 仓库里没有随附这类文件，不设时打一条「Using default LoRA kernel configs」告警，用上表的默认值。

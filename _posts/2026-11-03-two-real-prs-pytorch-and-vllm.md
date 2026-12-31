@@ -72,7 +72,7 @@ flowchart TB
 flowchart TB
     subgraph A["PyTorch #185344"]
         direction TB
-        A1["起点：maintainer 开的性能 issue"] --> A2["阅读：定位到 aten 里的 lu_factor"] --> A3["diff：1 个文件 +104，附 3792 点命中率表"] --> A4["CI：219 项检查，2 个无关 docs 失败 → merge -i"] --> A5["review 往返 → 合入"]
+        A1["起点：maintainer 开的性能 issue"] --> A2["阅读：定位到 aten 里的 lu_factor"] --> A3["diff：1 个文件 +104，附 3792 点命中率表"] --> A4["CI：219 项检查，2 个 docs 失败，很可能无关 → merge -i"] --> A5["review 往返 → 合入"]
     end
     subgraph B["vLLM #47272"]
         direction TB
@@ -89,7 +89,7 @@ flowchart TB
 
 - **不知道 review 在等什么**。PyTorch 的那个 PR 开出来四小时之内就收到了 reviewer 的三条行内评论，没有一条是关于算法的：一条关于代码注释里的数字与 PR 描述不一致，一条关于注释里"Blackwell"指的是哪块卡，一条要求删掉一句 "Authored with Claude"。贡献者如果把 review 想成"检查算法对不对"，会对这些意见感到意外，甚至觉得是吹毛求疵；理解了 reviewer 在守什么（可维护性、数据来源可追溯、项目政策），就知道这些恰恰是必经的第一轮。
 - **不知道沉默意味着什么**。vLLM 的那个 PR 在开出后 47 天没有任何 maintainer 评论，期间 mergify 打了一次 `needs-rebase`，原 issue 被 stale bot 自动关闭。作者在这 47 天里没有 ping 过任何人。`docs/contributing/README.md` 写着"7 天没 review 可以 ping"，但知道这条规则和在第 8 天真的去 ping 是两回事。
-- **不知道 CI 失败的责任归属**。PyTorch 的 PR 合入时 `pull` 里两个 docs 任务失败，作者用 `@pytorchbot merge -i` 忽略——因为它改的是一个 `.cpp` 文件，Dr. CI 给出的失败原因是脚本退出码 127。vLLM 的 PR 第一次跑 Buildkite 有六个任务失败，全部是作者自己引入的：修好了一个边界之后，三个已有测试恰好卡在那个边界上。两种失败的处理方式完全不同，区分它们的依据在 CI 日志里而不在直觉里。
+- **不知道 CI 失败的责任归属**。PyTorch 的 PR 合入时 `pull` 里两个 docs 任务失败，作者用 `@pytorchbot merge -i` 忽略：它改的是一个 `.cpp` 文件，Dr. CI 给出的失败原因是脚本退出码 127，很可能与改动无关。vLLM 的 PR 第一次跑 Buildkite 有六个任务失败，全部是作者自己引入的：修好了一个边界之后，三个已有测试恰好卡在那个边界上。两种失败的处理方式完全不同，区分它们的依据在 CI 日志里而不在直觉里。
 - **不知道合入之后还有一段**。两个 PR 都在合入后被问"进了哪个版本"。PyTorch 的进了 v2.13.0；vLLM 的合入于 8 月 20 日，v0.28.0 在 8 月 26 日发布，但它**不在** v0.28.0 里——v0.28.0 的 release 分支以 8 月 17 日的 main 为基点，之后只收 cherry-pick。截至 9 月 7 日它只存在于 v0.28.1rc0 与 v0.29.0 的几个 rc 标签中。不查 tag 就回答"在最新版里"，是错的。
 
 ### 2. 方法
@@ -146,9 +146,9 @@ Table: 两个 PR 的基本事实
 |---|---|---|---|
 | 起点 | issue 创建时间、`Fixes #`、前置 PR | issue 到 PR 开出的间隔：#185344 的 27 天、#47272 的 124 天 | 这段里到底在做什么。#185344 只能推断为在采数据，#47272 的 63 天连推断都做不了 |
 | 阅读 | PR 最终改了哪些文件 | 改动落在哪一层 | 读过但最后没改的文件、走错的路、有意避开的更大改法 |
-| diff | 每个 commit 的时间与内容 | 推送的节奏 | force-push 覆盖掉的那几版——#47272 首日两次、07-21 又一次，从 PR 页上再也看不到 |
+| diff | 每个 commit 的时间与内容 | 推送的节奏 | force-push 覆盖掉的那几版——#47272 首日两次、07-21 和 08-18 各一次，时间线上只剩事件，旧内容看不到了 |
 | 测试与数据 | 新增的测试文件、描述里的数字表 | 测试放在哪、数字长什么样 | 采那 3792 个点花掉的机时、失败的拟合、没进 PR 的实验 |
-| CI | 每次 run 的编号、起止时间、失败项 | CI 的墙上时间与失败归因（2 个无关的 docs 失败 vs 6 个自己引入的） | 提交前在本地跑过哪些测试、有没有 `rg` 过边界用例 |
+| CI | 每次 run 的编号、起止时间、失败项 | CI 的墙上时间与失败归因（2 个很可能无关的 docs 失败 vs 6 个自己引入的） | 提交前在本地跑过哪些测试、有没有 `rg` 过边界用例 |
 | review | 评论与 commit 的时间戳、标签事件 | 等 review 与往返各占多少 | 第 8 天有没有想起该 ping 却没发、哪条意见自己其实不同意 |
 | 合入之后 | 合入时间、`git tag --contains` 的结果 | 合入到发布的间隔：32 天打 tag、37 天发布，对比截至 09-07 还没发布 | 有没有回访这个改动、有没有在等可能的 revert |
 
@@ -157,7 +157,7 @@ Table: 七个阶段的可见痕迹与不可见部分
 **说明**：
 
 1. **走读算得出来的全是「谁在等谁」，算不出来的全是「作者在干什么」。** 两个 PR 最长的那一段都落在后一类：#185344 的 27 天只能推断为采数据，#47272 的 63 天连推断都做不了。所以第八章那份复盘模板的第 0 节「事实」可以照抄 GitHub，第 8 节「时间去了哪里」只有作者自己能填。
-2. **force-push 是唯一会抹掉痕迹的动作。** 它覆盖的版本在 PR 页上不留任何记录，所以回应 review 意见时不要 force-push 打乱 review 上下文，而复盘里要自己记下改过几版、每版改了什么。
+2. **force-push 是唯一会抹掉痕迹的动作。** 它在时间线上留下一条事件，但被覆盖的内容看不到了，所以回应 review 意见时不要 force-push 打乱 review 上下文，而复盘里要自己记下改过几版、每版改了什么。
 3. **看不见不等于不重要，而且可省与不可省的判断全在第四列。** #185344 的 42 分钟往返是可省的，27 天的数据是不可省的——只看 GitHub 的时间线会得出一个错误结论：「这个 PR 五天就合了，很顺」。
 4. **第四列过期得非常快**，几周之后作者自己也记不清提交前跑过哪些测试、哪条意见当时为什么没争。所以复盘要在合入当天写，不要攒。
 
@@ -266,7 +266,7 @@ rg -n "linalgPreferredBackend" aten/src/ATen/Context.h
 rg -n "preferred_linalg_library" torch/backends/cuda/__init__.py
 ```
 
-五条命令给出完整的路径：`native_functions.yaml` 的 `linalg_lu_factor_ex` → `aten/src/ATen/native/BatchLinearAlgebra.cpp` 的 `TORCH_IMPL_FUNC(linalg_lu_factor_ex_out)` 调 `lu_factor_stub` → `aten/src/ATen/native/cuda/linalg/BatchLinearAlgebra.cpp` 用 `REGISTER_CUDA_DISPATCH(lu_factor_stub, &lu_factor)` 注册 → `lu_factor` 内部按 `at::globalContext().linalgPreferredBackend()` 与形状决定调 `BatchLinearAlgebraLibBlas.cpp` 的 `lu_factor_batched_cublas` 还是 `BatchLinearAlgebraLib.cpp` 的 `lu_factor_looped_cusolver`。改动只需要落在 `lu_factor` 这一个函数附近，这也是为什么最终 diff 只有一个文件。
+五条命令给出完整的路径：`native_functions.yaml` 的 `linalg_lu_factor_ex` → `aten/src/ATen/native/BatchLinearAlgebra.cpp` 的 `TORCH_IMPL_FUNC(linalg_lu_factor_ex_out)` 调 `lu_factor_stub` → `aten/src/ATen/native/cuda/linalg/BatchLinearAlgebra.cpp` 用 `REGISTER_CUDA_DISPATCH(lu_factor_stub, &lu_factor)` 注册 → `lu_factor` 内部（不带 MAGMA 的构建；带 MAGMA 时较大的批量方阵默认先交给 MAGMA）按 `at::globalContext().linalgPreferredBackend()` 与形状决定调 `BatchLinearAlgebraLibBlas.cpp` 的 `lu_factor_batched_cublas` 还是 `BatchLinearAlgebraLib.cpp` 的 `lu_factor_looped_cusolver`。改动只需要落在 `lu_factor` 这一个函数附近，这也是为什么最终 diff 只有一个文件。
 
 测试在哪：`rg -n "def test_linalg_lu" test/test_linalg.py` 找到 `test_linalg_lu_family`、`test_linalg_lu_solve`。它们不按后端区分；新启发式只是在两个都正确的实现之间换了切换点，所以 PR 没有新增测试，靠这些既有用例保证正确性——这是第二章说明的那条放宽标准。
 
@@ -320,7 +320,7 @@ diff 里没有任何与 LU 无关的改动，没有格式化，没有顺手重�
 Overall accuracy: 3696/3792 (97.5%)
 --- Accuracy by GPU ---      a100 98.8% · h100 96.9% · l40 96.5% · rtx5090 97.6%
 --- Accuracy by dtype ---    float32 98.3% · float64 96.4% · complex64 98.6% · complex128 96.5%
---- Accuracy by batch size --- batch=2 95.8% … batch=64 99.5%
+--- Accuracy by batch size --- batch=2 95.8% · batch=4 94.4% … batch=64 99.5%
 --- Wrong predictions: 96 cases ---（逐条列出 GPU / dtype / batch / N / 预测 / 实际 / 慢多少倍）
 Severity breakdown of wrong predictions:
   < 1.5x slowdown (mild):     93
@@ -328,7 +328,7 @@ Severity breakdown of wrong predictions:
   > 3x slowdown (severe):      0
 ```
 
-这张表没有说"快了多少"，因为一个启发式不能用单一加速比描述；它说的是**在多大的采样空间里、选对的比例是多少、选错的时候最坏损失多大**。96 个误判逐条列出，最差 1.81x，没有超过 3x 的。reviewer 据此能判断风险上限，而不必自己跑 benchmark。body 还主动指出弱点："batch=2 is the noisy area -- L40/RTX5090 and H100 tend do disagree there"。
+这张表没有说"快了多少"，因为一个启发式不能用单一加速比描述；它说的是**在多大的采样空间里、选对的比例是多少、选错的时候最坏损失多大**。96 个误判逐条列出，最差 1.81x，没有超过 3x 的。reviewer 据此能判断风险上限，而不必自己跑 benchmark。小 batch 最容易选错，最低的是 batch=4 的 94.4%。body 也主动指出了 batch=2 的问题："batch=2 is the noisy area -- L40/RTX5090 and H100 tend do disagree there"。
 
 对新贡献者来说，这张表也暴露了这个 PR 真正的成本：4 种 GPU、3792 个点。GitHub 上看不到这些数据是怎么采的，但 issue 开出（4 月 30 日）到 PR 开出（5 月 27 日）之间有 27 天，而 PR 本身只开了 5 天——合理的推断是，大部分时间花在数据上，而不是那 104 行代码上。
 
@@ -351,15 +351,15 @@ BC Lint                           pull_request  success   .github/workflows/lint
 Check mergeability of ghstack PR  pull_request  success   .github/workflows/check_mergeability_ghstack.yml
 ```
 
-`gh pr checks 185344` 列出 219 项：178 通过、39 跳过、2 失败。两个失败都是 `pull` 里的 `linux-docs / build-docs-cpp-false` 与 `build-docs-python-false`。Dr. CI 在 PR 顶部的评论把它们归为 "2 New Failures"，附的原因是 `[OSDC] Step script exited with code 127. This is a script/workflow error, not an infrastructure issue.`——退出码 127 是"命令找不到"，与一个只改 `.cpp` 的 PR 没有关系。（写作时这两个任务的日志已过期，无法进一步核对；在 v2.14.0 检出里 docs 构建已从 `pull.yml` 移到 `.github/workflows/docs-build.yml`，`pull.yml` 里只留了一段注释说明。）
+`gh pr checks 185344` 列出 219 项：178 通过、39 跳过、2 失败。两个失败都是 `pull` 里的 `linux-docs / build-docs-cpp-false` 与 `build-docs-python-false`。Dr. CI 在 PR 顶部的评论把它们归为 "2 New Failures"，附的原因是 `[OSDC] Step script exited with code 127. This is a script/workflow error, not an infrastructure issue.`——退出码 127 是"命令找不到"，与一个只改 `.cpp` 的 PR 很可能没有关系。但证据并不完整：这两个任务在 PR 上重跑后仍然失败，而同期抽查的 3 次 main 运行里它们都是绿的，所以不能归为"main 本来就红"。（写作时这两个任务的日志已过期，无法进一步核对；在 v2.14.0 检出里 docs 构建已从 `pull.yml` 移到 `.github/workflows/docs-build.yml`，`pull.yml` 里只留了一段注释说明。）
 
 这两个失败直接影响了合入。`.github/merge_rules.yaml` 的 "Linear Algebra" 规则要求 `mandatory_checks_name` 为 `EasyCLA`、`Lint`、`pull`——它是这个文件命中的第一条规则（`patterns` 里有 `aten/src/ATen/native/cuda/linalg/**`，`approved_by` 是 mruberry、lezcano、IvanYashchuk 三人），所以 IvanYashchuk 的 approve 算数。`pull` 里的失败只有被 Dr. CI 归为 flaky 或 broken trunk 的才会被 `trymerge.py` 自动放过（`get_classifications` 加 `IGNORABLE_FAILED_CHECKS_THESHOLD`，至多 10 个）；这两个被归为 New Failures，`@pytorchbot merge` 就会拒绝。第 6 节的时间线里能看到这一步。
 
 > [!NOTE] Java 经验参照：Jenkins 上的「这不是我的问题」
 >
-> 「主干本来就是红的」这件事你一定遇过，判断方法也一样：先看同一个任务在主干上的最近几次结果，再看失败的 step 和退出码——这里退出码 127 是「命令找不到」，一个只改 `.cpp` 的 PR 不可能引起它，和 Jenkins 上看到 `No such file or directory` 时的推断完全同构。
+> 「主干本来就是红的」这件事你一定遇过，判断方法也一样：先看同一个任务在主干上的最近几次结果，再看失败的 step 和退出码——这里退出码 127 是「命令找不到」，一个只改 `.cpp` 的 PR 不太可能引起它，和 Jenkins 上看到 `No such file or directory` 时的推断完全同构。
 >
-> 对不上的是你手上的权限。Jenkins 里你通常能自己点 Rebuild、能进 workspace 看现场、能让有权限的人点一下 override 强行放过；这里外部贡献者**什么都点不了**：PyTorch 的 `ciflow/*` 标签要写权限才能打，vLLM 的 Buildkite 要 reviewer 敲 `/ci run`。能用的只有三样——`gh pr checks` 看清单、Dr. CI 的归因、以及 `@pytorchbot merge -i` 这个「带着已知无关失败合入」的显式入口。最后这个把 Jenkins 世界里一次口头的 override 变成了一条留在 PR 上的命令，谁放过了什么、什么时候放过的，都是可查的记录。
+> 对不上的是你手上的权限。Jenkins 里你通常能自己点 Rebuild、能进 workspace 看现场、能让有权限的人点一下 override 强行放过；这里外部贡献者**什么都点不了**：PyTorch 的 `ciflow/*` 标签要写权限才能打，vLLM 的 Buildkite 要 reviewer 敲 `/ci run`。能用的只有三样——`gh pr checks` 看清单、Dr. CI 的归因、以及 `@pytorchbot merge -i` 这个「带着已知无关失败合入」的显式入口——它也要写权限，这个 PR 的作者有，外部新人要请 reviewer 代发。最后这个把 Jenkins 世界里一次口头的 override 变成了一条留在 PR 上的命令，谁放过了什么、什么时候放过的，都是可查的记录。
 
 ### 6. review
 
@@ -578,11 +578,11 @@ gh pr list --repo vllm-project/vllm --state all --search "47272 in:body,title" \
 | commit 形态 | 8 个 "Update"，commit 体只有 `[ghstack-poisoned]`；CLA 由 EasyCLA 检查 | 4 个有标题的 commit + 2 个 merge main<br/>非 merge commit 都带 `Signed-off-by`<br/>作者的 3 个带 `Co-authored-by: Claude`<br/>DCO 由 probot dco 检查 |
 | CI 触发 | 开 PR 即跑 pull + Lint；`ciflow/trunk` 标签额外拉起 trunk | 开 PR 只跑 pre-commit / DCO；`ready` 之后 maintainer `/ci run` |
 | CI 规模 | 219 项检查、7 个 workflow | 88 项检查、1 个 Buildkite build，按 `source_file_dependencies` 选任务，AMD 镜像成对 |
-| CI 失败 | 2 个 docs 任务，脚本错误，与改动无关 → `merge -i` 忽略 | 6 个测试任务，改动引入 → 修 3 个测试的配置 → 再跑 |
+| CI 失败 | 2 个 docs 任务，脚本错误，很可能与改动无关 → `merge -i` 忽略 | 6 个测试任务，改动引入 → 修 3 个测试的配置 → 再跑 |
 | review 形态 | 4 小时内 3 条行内 + 1 条总评，全部关于注释与来源<br/>作者逐条回复并推 commit<br/>4 天后 ping | 47 天沉默 → 社区成员 2 条长评论 → maintainer 1 条带代码的行内意见 + 自己推 1 个 commit |
 | 维持原样 | "加 cublas 用户开关"——作者说明其他算子 benchmark 已旧，暂不做 | "把请求侧一起修"——作者明确只修启动容量 |
 | AI 政策 | `AI_POLICY.md`；描述保留 "Authored with Claude."，代码注释里的同一句被 reviewer 要求删除 | `AGENTS.md` + `docs/contributing/README.md`<br/>描述末尾声明 + commit trailer<br/>claude[bot] 对 fork PR 默认不 review |
-| 合入命令 | `@pytorchbot merge` → `merge_rules.yaml` 校验 `approved_by` 与 `mandatory_checks_name`（Linear Algebra：EasyCLA · Lint · pull） | maintainer 打 `ready` → 绿 CI → GitHub merge |
+| 合入命令 | `@pytorchbot merge` → `merge_rules.yaml` 校验 `approved_by` 与 `mandatory_checks_name`（Linear Algebra：EasyCLA · Lint · pull） | maintainer 打 `ready`、开 auto-merge → CI 绿后自动合入 |
 | 进入版本 | v2.13.0（合入 32 天后打 tag，37 天后 release） | 不在 v0.28.0<br/>只在 rc 标签中<br/>正式版本待 v0.29.0 |
 
 Table: 两个走读的对照表
@@ -645,7 +645,7 @@ gantt
 
 加上 PR 之前的 27 天（推断为 benchmark 采集），按上表归类，从 issue 到合入的 32 天里约 31 天是作者自己在工作，等待与往返合计不到一天半。
 
-**哪些可以省**：几乎没有。三条行内意见都是作者提交前自己核对一遍就能避免的（注释与描述的数字对齐、注释里不放与维护无关的话、说清 "Blackwell" 指哪块卡），但它们合计只耗了 42 分钟往返。CI 的两个 docs 失败不是作者的，8 分钟识别、10 分钟处理。**哪些是正常成本**：27 天的 benchmark 是这类"性能启发式"PR 的本体——没有 3792 个点就没有那张表，没有那张表 reviewer 就无法在不自己跑数据的情况下批准；4 天的 fp64 模拟验证是 reviewer 用一条评论买到的额外置信度，换来的是阈值常数一个都不用改。
+**哪些可以省**：几乎没有。三条行内意见都是作者提交前自己核对一遍就能避免的（注释与描述的数字对齐、注释里不放与维护无关的话、说清 "Blackwell" 指哪块卡），但它们合计只耗了 42 分钟往返。CI 的两个 docs 失败很可能不是作者的，8 分钟识别、10 分钟处理。**哪些是正常成本**：27 天的 benchmark 是这类"性能启发式"PR 的本体——没有 3792 个点就没有那张表，没有那张表 reviewer 就无法在不自己跑数据的情况下批准；4 天的 fp64 模拟验证是 reviewer 用一条评论买到的额外置信度，换来的是阈值常数一个都不用改。
 
 ### 2. vLLM #47272 的时间线
 
@@ -654,18 +654,18 @@ gantt
 | 02-27 19:45 | @kvcache670 开 issue #35541；同日开 PR #35542（未合入） | — | 起点（他人） |
 | 04-28 22:44 | @njhill 的 #41069 合入，部分修复 | 60 天 | 他人 |
 | 07-01 08:51 | PR 开出<br/>mergify 打 `v1`、`bug`<br/>github-actions 提示 CI 不自动跑 | 63 天 | 作者工作（不可见） |
-| 07-01 09:01、10:02 | 两次 force-push；10:08 请求 9 位 reviewer | 77 分钟 | 作者工作 |
+| 07-01 09:01、10:02 | 两次 force-push；10:08 从 draft 转为 ready，2 秒内按 CODEOWNERS 自动请求 9 位 reviewer | 77 分钟 | 作者工作 |
 | 07-12 07:02 | mergify：冲突，打 `needs-rebase` | 11 天 | 等 review |
 | 07-21 10:04–11:00 | 作者 force-push 解决冲突；`needs-rebase` 移除 | 9 天 | 等 review（期间作者只做了 rebase） |
 | 07-30 02:16 | issue #35541 被 stale bot 自动关闭 | — | — |
 | 08-16 12:02、14:17 | @malaiwah 两条评论：5090 实测表、开 #52530 并划定边界 | 26 天 | 等 review |
 | 08-17 21:34 | @njhill 行内评论：auto-fit 未覆盖，给出代码，要求第三个测试 | 1 天 7 小时 | 等 review 结束（距开 PR 47 天 13 小时） |
 | 08-18 04:18–05:15 | 作者推 `f3a4aec1`、force-push、回复 njhill 与 malaiwah | 7 小时 | 作者工作 + 往返 |
-| 08-19 21:55–22:45 | mergify 打 `kv-cache-manager`；njhill 推 `c0e82683`、合并 main、打 `ready`、批准、`/ci run` → Buildkite #84702 | 1 天 17 小时 | 等 review |
-| 08-19 22:45 → 23:46 | Buildkite #84702 报 6 项失败；作者定位到 3 个测试，推 `e4fa9878` "Fix CI tests that sized the KV cache pool exactly to max\_model\_len" | 1 小时 | CI + 作者工作 |
-| 08-20 01:11 | 作者评论：逐个解释 6 个失败的根因与修法，并说明已审计整个 `tests/` | 1 小时 25 分 | 作者工作 |
+| 08-19 21:55–22:45 | mergify 打 `kv-cache-manager`；njhill 推 `c0e82683`、合并 main、打 `ready`、批准、开启 auto-merge、`/ci run` → Buildkite #84702 | 1 天 17 小时 | 等 review |
+| 08-19 22:46 → 08-20 00:33 | Buildkite #84702 跑完，6 项失败；作者在它跑完前就开始修（commit 的 author date 是 23:46） | 1 小时 47 分 | CI + 作者工作 |
+| 08-20 01:11 前后 | 作者推 `e4fa9878` "Fix CI tests that sized the KV cache pool exactly to max\_model\_len"（3 个测试），并评论：逐个解释 6 个失败的根因与修法，说明已审计整个 `tests/` | 38 分钟 | 作者工作 |
 | 08-20 01:38 | 合并 main；作者与 njhill 同时 `/ci run` → Buildkite #84725 | 27 分钟 | 往返 |
-| 08-20 02:49 | 88 项全绿（build 用时 1 小时 10 分）；njhill 合入 | 1 小时 11 分 | CI |
+| 08-20 02:49 | 88 项全绿（build 用时 1 小时 10 分）；njhill 在 01:39 重新开启了 auto-merge，CI 结束后自动合入 | 1 小时 11 分 | CI |
 
 Table: vLLM #47272 的时间线
 
@@ -673,7 +673,7 @@ PR 阶段总计 49 天 18 小时。分解：
 
 - **等 review**：约 47 天 13 小时（07-01 → 08-17，其中 9 天在等一次 rebase）加合入前的 1 天 17 小时，合计约 49 天
 - **往返**：约 8 小时（08-18 的回复与 08-20 的 `/ci run`）
-- **CI**：约 4 小时（两个 Buildkite build 加定位与解释失败）
+- **CI**：约 3 小时（两个 Buildkite build：1 小时 47 分和 1 小时 10 分）
 - **作者工作**：PR 开出后不到 1 天（首日 77 分钟、08-18 数小时、08-19 夜里修测试）
 
 同样摆到时间轴上，形状和 PyTorch 那张正好相反——几乎整条轴都是"等 review"，作者、往返和 CI 挤在两端：
@@ -698,7 +698,7 @@ gantt
     maintainer 推 commit、ready、/ci run :r1, 2026-08-19 21:55, 2026-08-19 22:45
     合并 main、再次 /ci run           :r2, 2026-08-20 01:11, 2026-08-20 01:38
     section CI
-    Buildkite 84702 报 6 项失败       :c1, 2026-08-19 22:45, 2026-08-19 23:46
+    Buildkite 84702 报 6 项失败       :c1, 2026-08-19 22:46, 2026-08-20 00:33
     Buildkite 84725 全绿后合入        :c2, 2026-08-20 01:38, 2026-08-20 02:49
     section 外部事件
     mergify 打 needs-rebase          :milestone, e1, 2026-07-12 07:02, 0m
@@ -706,7 +706,7 @@ gantt
     社区成员两条长评论                :milestone, e3, 2026-08-16 12:02, 0m
 ```
 
-**哪些可以省**：47 天的沉默里，作者一次也没有 ping。`docs/contributing/README.md` 写着 "If the PR is not reviewed within 7 days, please feel free to ping the reviewer or the vLLM team."——第 8 天、第 15 天各留一句话，不保证有效，但把主动权留在自己手里。请求 9 位 reviewer 的做法反而稀释了责任：没有一个人觉得"是自己的"。另一处可省的是 6 个 CI 失败——`rg -ln "num_gpu_blocks_override=3[23]" tests/` 在提交前就能找到那两个把池子开到边界上的测试；第三个（1 MB 池子）不容易预见，但前两个可以。这两项合起来，PR 的历时可能从 50 天压到两三周。**哪些是正常成本**：CI 不自动跑，是 vLLM 用 GPU 预算换来的规则，必须等 `ready`；maintainer 的一条评论把范围扩大到 auto-fit，是正确的技术判断，7 小时的响应是合理的；两轮 Buildkite 各一个多小时是硬件矩阵的固定开销；合入后错过 v0.28.0，是两周一版 + 提前切分支的节奏决定的，与作者无关。
+**哪些可以省**：47 天的沉默里，作者一次也没有 ping。`docs/contributing/README.md` 写着 "If the PR is not reviewed within 7 days, please feel free to ping the reviewer or the vLLM team."——第 8 天、第 15 天各留一句话，不保证有效，但把主动权留在自己手里。9 位 reviewer 是 CODEOWNERS 按改动路径自动请求的，不是作者请的；名单越长，越没有一个人觉得"是自己的"，所以更要主动点名问一两位最近改过这个文件的人。另一处可省的是 6 个 CI 失败——`rg -ln "num_gpu_blocks_override=3[23]" tests/` 在提交前就能找到那两个把池子开到边界上的测试；第三个（1 MB 池子）不容易预见，但前两个可以。这两项合起来，PR 的历时可能从 50 天压到两三周。**哪些是正常成本**：CI 不自动跑，是 vLLM 用 GPU 预算换来的规则，必须等 `ready`；maintainer 的一条评论把范围扩大到 auto-fit，是正确的技术判断，7 小时的响应是合理的；两轮 Buildkite 各一个多小时是硬件矩阵的固定开销；合入后错过 v0.28.0，是两周一版 + 提前切分支的节奏决定的，与作者无关。
 
 还有一段"不可见"的时间：PR 开出前的 63 天（从 #41069 合入到 #47272 开出）与 PyTorch 那边的 27 天性质不同。PyTorch 作者在采数据；vLLM 作者在这 63 天里的工作无法从 GitHub 看到——可能是遇到 bug、定位、写复现，也可能只是在 7 月 1 日才碰到它。走读能算出来的只有 GitHub 上留下痕迹的时间，这也是贡献日志存在的理由之一：只有作者自己记，才知道时间真正去了哪里。
 
@@ -718,7 +718,7 @@ gantt
 | PR 历时 | 5 天 6 小时 | 49 天 18 小时 |
 | 其中：等 review | ≈ 1 天 6 小时（2 段） | ≈ 49 天（1 段 47 天 + 1 段 2 天） |
 | 其中：往返 | ≈ 1.5 小时 | ≈ 8 小时 |
-| 其中：CI 处理 | ≈ 20 分钟 | ≈ 4 小时 |
+| 其中：CI 处理 | ≈ 20 分钟 | ≈ 3 小时 |
 | 其中：作者工作 | ≈ 4 天（含 reviewer 引出的验证） | &lt; 1 天 |
 | review 往返轮数 | 1 轮（3 条意见 + 1 条 TODO） | 1 轮（1 条意见 + reviewer 自己补 1 个 commit） |
 | 可省的部分（估计） | ≈ 42 分钟（提交前自查注释） | 可能 30–40 天（按时 ping）+ 1 轮 CI（提交前 rg 测试） |
@@ -819,7 +819,7 @@ Table: PR 各阶段耗时记录模板
 - 三条以内，每条对应上表一行
 ```
 
-两个走读填出来的"下次省什么"作为示例：PyTorch #185344——提交前用 PR 描述里的数字校对一遍代码注释；把与维护无关的署名句只留在描述里。vLLM #47272——第 8 天 ping 一次，只请求一两位与文件路径匹配的 reviewer；提交前 `rg` 一遍 `tests/` 里踩在新边界上的配置；PR 开出后每隔两周重跑一次查重命令，看有没有相邻 PR 出现。
+两个走读填出来的"下次省什么"作为示例：PyTorch #185344——提交前用 PR 描述里的数字校对一遍代码注释；把与维护无关的署名句只留在描述里。vLLM #47272——第 8 天 ping 一次，从自动请求的 9 位里点名问一两位最近改过这个文件的；提交前 `rg` 一遍 `tests/` 里踩在新边界上的配置；PR 开出后每隔两周重跑一次查重命令，看有没有相邻 PR 出现。
 
 ## 九、本文小结
 
@@ -832,7 +832,7 @@ Table: PR 各阶段耗时记录模板
 - **PyTorch #185344**
   - issue 由 maintainer 开、长期贡献者接；27 天采 3792 个点。
   - PR 5 天：4 小时内 3 条注释类意见、1 条"更大改法"被婉拒、reviewer 引出 4 天补验证。
-  - merge 被 `pull` 里两个无关 docs 失败挡住 → `merge -i`；进 v2.13.0。
+  - merge 被 `pull` 里两个 docs 失败（很可能无关）挡住 → `merge -i`；进 v2.13.0。
 - **vLLM #47272**
   - issue 部分修复过一次并被 stale 关闭。
   - PR 47 天无 review、作者未 ping；社区成员划边界开配套 PR。
@@ -853,7 +853,7 @@ Table: PR 各阶段耗时记录模板
 | 签名 | EasyCLA | DCO probot；`Signed-off-by` 每个 commit |
 | CI 何时跑 | 开 PR 即跑 pull / Lint；`ciflow/` 标签加跑 | pre-commit / DCO 即跑；测试任务等 `ready` + `/ci run` |
 | CI 失败归属 | Dr. CI 分 New Failures / flaky / broken trunk | Buildkite 页面；作者自己解释每个失败 |
-| 合入 | `@pytorchbot merge`<br/>`merge_rules.yaml`<br/>`-i` 可忽略 | `ready` + 绿 CI + maintainer 点合入；mergify 管 rebase |
+| 合入 | `@pytorchbot merge`<br/>`merge_rules.yaml`<br/>`-i` 可忽略 | `ready` + 绿 CI；maintainer 可提前开 auto-merge；mergify 管 rebase |
 | 进版本 | 按固定日程切分支，rc 十几个；合入到 release 约一个月 | 两周一版，切分支后 main 上的合入要等下一版 |
 
 Table: 同一环节在 PyTorch 与 vLLM 的两种做法
@@ -905,7 +905,7 @@ Table: 本篇涉及的文件位置
 
    <details markdown="1"><summary>答案</summary>
 
-   采 3792 个 benchmark 数据点覆盖多 shape / dtype / 设备，证明改动在所有情形下不回归；性能相关改动没有这份数据不会被 review 通过，这是项目对正确性与性能的硬要求。
+   采 3792 个 benchmark 数据点覆盖多 shape / dtype / 设备，说明新规则选对的比例和选错时的最坏损失（97.5% 选对，96 个误判里最差慢 1.81 倍）；性能相关改动没有这份数据不会被 review 通过，这是项目对正确性与性能的硬要求。
 
    </details>
 
@@ -921,7 +921,7 @@ Table: 本篇涉及的文件位置
 
    <details markdown="1"><summary>答案</summary>
 
-   PR 描述里说“快 15%”、代码注释里写“快 20%”会被 reviewer 质疑数据真实性；PyTorch 不接受在代码注释里写作者名或 AI 工具署名，署名（含 AI 辅助声明）放 PR 描述。
+   PR 描述里写约 3800 个采样点、代码注释里写约 3200 个，reviewer 就会要求对齐，因为以后要靠它追溯数据来源；代码注释里的 “Authored with Claude” 被 reviewer 要求删掉，理由是它不帮助维护，AI 辅助声明放 PR 描述。
 
    </details>
 

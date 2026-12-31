@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 184" width="760" height="184" role="img" aria-labelledby="t d">
+<title id="t">加残差与 RMSNorm 分开和融合时每个元素的 HBM 流量</title>
+<desc id="d">分开是读 3 写 2 共 10 字节，融合是读 2 写 2 共 8 字节。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="760" height="184" fill="#fff" />
+<text class="title" x="12" y="22">每个元素要在 HBM 上搬几次（BF16，每格 2 字节）</text>
+<text class="sub" x="12" y="61">分开</text>
+<text class="note" x="12" y="79">两个 kernel</text>
+<rect x="150" y="48" width="62" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="181.0" y="67.96" text-anchor="middle">读 h</text>
+<rect x="215" y="48" width="62" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="246.0" y="67.96" text-anchor="middle">读 a</text>
+<rect x="280" y="48" width="62" height="32" fill="#fed7aa" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="311.0" y="67.96" text-anchor="middle">写 h</text>
+<rect x="371" y="48" width="62" height="32" fill="#fecaca" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="402.0" y="67.96" text-anchor="middle">再读 h</text>
+<rect x="436" y="48" width="62" height="32" fill="#fed7aa" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="467.0" y="67.96" text-anchor="middle">写 x</text>
+<text class="sub" x="550" y="69">10 字节</text>
+<text class="sub" x="12" y="129">融合</text>
+<text class="note" x="12" y="147">一个 kernel</text>
+<rect x="150" y="116" width="62" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="181.0" y="135.96" text-anchor="middle">读 h</text>
+<rect x="215" y="116" width="62" height="32" fill="#bfdbfe" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="246.0" y="135.96" text-anchor="middle">读 a</text>
+<rect x="280" y="116" width="62" height="32" fill="#fed7aa" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="311.0" y="135.96" text-anchor="middle">写 h</text>
+<rect x="345" y="116" width="62" height="32" fill="#fed7aa" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="376.0" y="135.96" text-anchor="middle">写 x</text>
+<text class="sub" x="550" y="137">8 字节</text>
+<text class="note" x="150" y="100">加残差：h = h + a</text>
+<text class="note" x="371" y="100">RMSNorm</text>
+<text class="note" x="150" y="168">加完的 h 还在寄存器里，直接拿来求平方和、缩放，不用再读</text>
+</svg>

@@ -625,7 +625,20 @@ Table: 接入一块新卡的六步
 
 Table: 几个容易混淆的名字
 
-### 3. 本篇涉及的源码位置
+### 3. 两篇合起来：给表加一行，给表加一列
+
+两篇共同的问题是：**PyTorch 里没有的算子、没有的设备，怎样接进去，让用户照常写 PyTorch 代码？**
+
+1. **入口都是 Operator Table。** 一行是一个算子，一列是一个 DispatchKey，调用时查表找函数。往格子里填函数，就是扩展（上篇[第一章](/extending-pytorch-cpp-extensions-and-custom-operators.html#一总览给-operator-table-加一行)）。
+2. **填格子的方法也相同。** C++ 代码编成 `.so`，加载时自己登记进表里（上篇[第四章](/extending-pytorch-cpp-extensions-and-custom-operators.html#四让-c-代码变成算子)）。加算子要先用 `TORCH_LIBRARY` 声明 Schema（上篇[第二章](/extending-pytorch-cpp-extensions-and-custom-operators.html#二先定契约schema)）；加设备时算子是现成的，只用 `TORCH_LIBRARY_IMPL` 填格子（[第五章](#五最小算子集合只管内存不做计算)）。
+3. **加一行，就把这一行要用的几格填完。** CPU、CUDA、反向、Fake，填完后测试、打包（上篇[第五章](/extending-pytorch-cpp-extensions-and-custom-operators.html#五阶段二cpu-实现)到[第九章](/extending-pytorch-cpp-extensions-and-custom-operators.html#九打包与-abi)）。
+4. **加一列，要先让 PyTorch 认识这种设备。** 占用预留的 PrivateUse1，登记设备名，再提供切换设备、分配内存的运行时（[第二章](#二一块卡怎样拿到-dispatchkey)到[第四章](#四设备运行时guardallocator-与钩子)）。
+5. **这一列有几千格，不可能一次填完。** 先写 13 个只管内存的算子（[第五章](#五最小算子集合只管内存不做计算)），其余的靠默认实现和退回 CPU 兜底，结果正确，只是慢（[第六章](#六缺的算子)、[第七章](#七退回-cpu-的一次-x--y)）。
+6. **最后两个方向会合。** Profiler 指出新卡上哪个算子最热，就给那一格写 kernel。检查输入、处理 stride 和 dtype，做的事与上篇写 CPU、CUDA 实现时一样，只是注册到另一个 Key。
+
+所以接到一个需求，先问缺的是**算子**还是**设备**：缺算子，按上篇的四个阶段走；缺设备，按本篇的六步走。
+
+### 4. 本篇涉及的源码位置
 
 | 路径 | 内容 |
 |---|---|

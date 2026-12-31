@@ -29,6 +29,15 @@ updated: 2026-12-30
 
 ![千卡配置与调优的全过程：① 规格（Llama 3 70B、1024 张 H100、s = 8192、每 step 4M token）→ ② 算配置（TP、PP、DP、CP，micro-batch，要不要重计算，预期 MFU 42%）→ ③ 跑基准（100 个稳态 step、一份 profiler trace，实测 MFU 32%）→ ④ 拆差距（七项损失各多少、折成 MFU 点）→ ⑤ 处置（重叠、融合、编译，隔离慢卡，8 卡验证再外推）。前两步是本篇，后三步是下篇；两条回边：结构或 batch 不对时回去改并行度，改了开关后重跑基准](/img/in-post/thousand-gpu-configuration-deriving-parallelism-overview.svg)
 
+两篇按**任务跑起来没有**来分：上篇只用公开规格和公式，一张卡都不用；下篇要有跑出来的 trace 才能往下做。
+
+| 篇 | 哪几步 | 回答什么 |
+|---|---|---|
+| 上篇（本篇） | ① 规格<br/>② 算配置 | TP、PP、DP、CP 各取多少，micro-batch 取多大，要不要重计算<br/>这组配置应该跑到多少 MFU |
+| [下篇](/thousand-gpu-tuning-finding-lost-mfu.html) | ③ 跑基准<br/>④ 拆差距<br/>⑤ 处置 | 实测比预期低，差距落在哪几项<br/>先修哪一项，怎样修<br/>怎样先在 8 卡上验证 |
+
+Table: 上、下两篇各回答什么
+
 ### 1. 本篇的主线
 
 「算配置」这一步内部也有先后：先定下不能动的边界，再在边界里依次定并行度、micro-batch、重计算，最后用定好的配置算出预期 MFU。

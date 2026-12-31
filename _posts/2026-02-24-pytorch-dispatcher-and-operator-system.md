@@ -1068,7 +1068,7 @@ Meta 实现不计算数值，只推断输出元数据。它服务于大模型结
 
 [第三章](#2-原生算子native_functionsyaml)的 `dot` 只有 7 行声明，它在每个后端上却都要一个包装函数、一句注册代码，另外还要 C++ 入口、Python 绑定、Autograd 包装和反向函数。`native_functions.yaml` 里有上千个算子，这些代码全部手写，会大量重复，还会出现 Schema 改了实现没改、新增一种形式忘了注册的问题。
 
-所以开发者只写声明和函数主体，其余在构建时由 **torchgen** 按声明生成。生成 C++ 源码的一般做法（以及与宏、静态注册的配合）见[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)。
+所以开发者只写声明和函数主体，其余在构建时由 **torchgen** 按声明生成。生成 C++ 源码的一般做法（以及与宏、静态注册的配合）见[《宏与静态注册（下）》](/cpp-macros-part-2-static-registration-and-codegen.html)。
 
 ### 2. Codegen 读什么、生成什么
 
@@ -1303,7 +1303,7 @@ Table: 普通状态与 inference_mode 下三步合并的差别
 
 Table: unboxed 与 boxed 两种调用约定
 
-`IValue` 是一个能装下 Tensor、整数、浮点数、列表等任意参数类型的统一容器。boxed 的用处是「一个函数处理所有算子」：fallback 不知道自己会被哪个算子调用，只能用统一的签名接收参数。一个实现只需按其中一种约定写，另一种由 `aten/src/ATen/core/boxing/` 里的模板自动生成适配代码。这种「抹掉具体类型、用统一签名调用」的做法是 C++ 的类型擦除，见[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)。
+`IValue` 是一个能装下 Tensor、整数、浮点数、列表等任意参数类型的统一容器。boxed 的用处是「一个函数处理所有算子」：fallback 不知道自己会被哪个算子调用，只能用统一的签名接收参数。一个实现只需按其中一种约定写，另一种由 `aten/src/ATen/core/boxing/` 里的模板自动生成适配代码。这种「抹掉具体类型、用统一签名调用」的做法是 C++ 的类型擦除，见[《多态（下）》](/cpp-polymorphism-part-2-type-erasure-and-tagged-unions.html)。
 
 > [!NOTE] Java 经验参照：装箱
 > 名字和 Java 的装箱是同一个意思。Java 把 `int` 包成 `Integer`，才能放进 `List<Object>` 这类统一的容器，或者经反射的 `Method.invoke(Object... args)` 传递；这里把 `Tensor`、`double`、`int64_t` 包成 `IValue`，才能用同一个函数签名调用任意算子。boxed 调用相当于反射调用，unboxed 调用相当于直接调用方法；代价也相同，多一次包装和拆开。

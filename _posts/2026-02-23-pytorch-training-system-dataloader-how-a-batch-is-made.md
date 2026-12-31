@@ -761,6 +761,10 @@ for num_workers in (0, 2):
 
 Table: 本篇涉及的源码位置
 
+数据这一侧讲完了：batch 已经在 GPU 上，中断后也能从原处接着读。一次迭代里剩下的几行，由[《训练系统（下）》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html)接着讲：
+
+> **拿到 batch 之后，模型和优化器怎样配合着改同一批参数？存盘时除了数据位置，还要存哪些状态，恢复后才和没中断过一样？**
+
 ## 八、自测
 
 1. 10 个样本，`batch_size=4`，`drop_last=False`。一轮有几个 batch？最后一个有几个样本？

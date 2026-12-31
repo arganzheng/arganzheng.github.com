@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 274" width="760" height="274" role="img" aria-labelledby="t d">
+<title id="t">转置后相邻 16 行输出共用一批 sector</title>
+<desc id="d">每个 sector 装 16 个 BF16，属于 16 行不同的输出。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="760" height="274" fill="#fff" />
+<text class="title" x="12" y="22">x 转置后逐行输出：相邻的 16 行输出，读的是同一批 sector</text>
+<text class="note" x="12" y="52">x 在内存里（每行 4096 个 BF16，32 B 一个 sector 装 16 个）</text>
+<text class="sub" x="12" y="84">x 的第 0 行</text>
+<rect x="190" y="64" width="30" height="28" fill="#fef08a" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="205.0" y="81.96" text-anchor="middle">0</text>
+<rect x="220" y="64" width="30" height="28" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="235.0" y="81.96" text-anchor="middle">1</text>
+<rect x="250" y="64" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="265.0" y="81.96" text-anchor="middle">2</text>
+<rect x="280" y="64" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="295.0" y="81.96" text-anchor="middle">3</text>
+<rect x="310" y="64" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="325.0" y="81.96" text-anchor="middle">4</text>
+<rect x="340" y="64" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="355.0" y="81.96" text-anchor="middle">5</text>
+<rect x="370" y="64" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="385.0" y="81.96" text-anchor="middle">6</text>
+<rect x="400" y="64" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="415.0" y="81.96" text-anchor="middle">7</text>
+<rect x="430" y="64" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="445.0" y="81.96" text-anchor="middle">8</text>
+<rect x="460" y="64" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="475.0" y="81.96" text-anchor="middle">9</text>
+<rect x="490" y="64" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="505.0" y="81.96" text-anchor="middle">10</text>
+<rect x="520" y="64" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="535.0" y="81.96" text-anchor="middle">11</text>
+<rect x="550" y="64" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="565.0" y="81.96" text-anchor="middle">12</text>
+<rect x="580" y="64" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="595.0" y="81.96" text-anchor="middle">13</text>
+<rect x="610" y="64" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="625.0" y="81.96" text-anchor="middle">14</text>
+<rect x="640" y="64" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="655.0" y="81.96" text-anchor="middle">15</text>
+<rect x="190" y="64" width="480" height="28" fill="none" stroke="#c2410c" stroke-width="1.2" style="stroke-width:2"/>
+<text class="note" x="680" y="82">… 共 4096 个</text>
+<text class="sub" x="12" y="120">x 的第 1 行</text>
+<rect x="190" y="100" width="30" height="28" fill="#fef08a" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="205.0" y="117.96" text-anchor="middle">0</text>
+<rect x="220" y="100" width="30" height="28" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="235.0" y="117.96" text-anchor="middle">1</text>
+<rect x="250" y="100" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="265.0" y="117.96" text-anchor="middle">2</text>
+<rect x="280" y="100" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="295.0" y="117.96" text-anchor="middle">3</text>
+<rect x="310" y="100" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="325.0" y="117.96" text-anchor="middle">4</text>
+<rect x="340" y="100" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="355.0" y="117.96" text-anchor="middle">5</text>
+<rect x="370" y="100" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="385.0" y="117.96" text-anchor="middle">6</text>
+<rect x="400" y="100" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="415.0" y="117.96" text-anchor="middle">7</text>
+<rect x="430" y="100" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="445.0" y="117.96" text-anchor="middle">8</text>
+<rect x="460" y="100" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="475.0" y="117.96" text-anchor="middle">9</text>
+<rect x="490" y="100" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="505.0" y="117.96" text-anchor="middle">10</text>
+<rect x="520" y="100" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="535.0" y="117.96" text-anchor="middle">11</text>
+<rect x="550" y="100" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="565.0" y="117.96" text-anchor="middle">12</text>
+<rect x="580" y="100" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="595.0" y="117.96" text-anchor="middle">13</text>
+<rect x="610" y="100" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="625.0" y="117.96" text-anchor="middle">14</text>
+<rect x="640" y="100" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="655.0" y="117.96" text-anchor="middle">15</text>
+<rect x="190" y="100" width="480" height="28" fill="none" stroke="#c2410c" stroke-width="1.2" style="stroke-width:2"/>
+<text class="note" x="680" y="118">… 共 4096 个</text>
+<text class="sub" x="12" y="156">x 的第 2 行</text>
+<rect x="190" y="136" width="30" height="28" fill="#fef08a" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="205.0" y="153.96" text-anchor="middle">0</text>
+<rect x="220" y="136" width="30" height="28" fill="#bbf7d0" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="235.0" y="153.96" text-anchor="middle">1</text>
+<rect x="250" y="136" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="265.0" y="153.96" text-anchor="middle">2</text>
+<rect x="280" y="136" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="295.0" y="153.96" text-anchor="middle">3</text>
+<rect x="310" y="136" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="325.0" y="153.96" text-anchor="middle">4</text>
+<rect x="340" y="136" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="355.0" y="153.96" text-anchor="middle">5</text>
+<rect x="370" y="136" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="385.0" y="153.96" text-anchor="middle">6</text>
+<rect x="400" y="136" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="415.0" y="153.96" text-anchor="middle">7</text>
+<rect x="430" y="136" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="445.0" y="153.96" text-anchor="middle">8</text>
+<rect x="460" y="136" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="475.0" y="153.96" text-anchor="middle">9</text>
+<rect x="490" y="136" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="505.0" y="153.96" text-anchor="middle">10</text>
+<rect x="520" y="136" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="535.0" y="153.96" text-anchor="middle">11</text>
+<rect x="550" y="136" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="565.0" y="153.96" text-anchor="middle">12</text>
+<rect x="580" y="136" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="595.0" y="153.96" text-anchor="middle">13</text>
+<rect x="610" y="136" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="625.0" y="153.96" text-anchor="middle">14</text>
+<rect x="640" y="136" width="30" height="28" fill="#f3f4f6" stroke="#607d8b" stroke-width="1.2" />
+<text class="cellt" x="655.0" y="153.96" text-anchor="middle">15</text>
+<rect x="190" y="136" width="480" height="28" fill="none" stroke="#c2410c" stroke-width="1.2" style="stroke-width:2"/>
+<text class="note" x="680" y="154">… 共 4096 个</text>
+<text class="note" x="12" y="192">……</text>
+<text class="note" x="430" y="188" text-anchor="middle">……</text>
+<text class="sub" x="12" y="216">y 的第 0 行</text>
+<text class="note" x="120" y="216">线程 0、1、2… 依次读每一行的第 0 个（黄）：每个线程碰一个 sector，32 B 只用 2 B</text>
+<text class="sub" x="12" y="238">y 的第 1 行</text>
+<text class="note" x="120" y="238">依次读每一行的第 1 个（绿）：还是刚才那些 sector，还在 L2 里就不用再读 HBM</text>
+<text class="sub" x="12" y="260">一批 sector</text>
+<text class="note" x="120" y="260">4096 行 × 32 B = 128 KB，远小于 40 MB 的 L2</text>
+</svg>

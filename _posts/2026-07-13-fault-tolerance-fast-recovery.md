@@ -1006,12 +1006,6 @@ NGPU=4 CUDA_VISIBLE_DEVICES=4,5,6,7 MODULE=ft_recipe CONFIG=replica_1 ./run_trai
 5. **作业内重启省的是等待**：不等 watchdog、不等调度器补节点；进程、CUDA、communicator 照样全部重建。
 6. **要让其余的卡不停，得有副本维**：torchft 每步定一次名单，出错的一步作废，回来的副本从邻居拷参数。
 
-以上都有一个前提：训练停了，有人报错或者有超时到点。还有两种问题什么都不触发：一张卡慢了 20%，全体跟着慢 20%；一张卡算错了一个数，错误被平均进所有副本。
-
-> **没有报错、没有超时，怎样知道是哪张卡慢了、哪张卡算错了？**
-
-这是[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html)的内容。
-
 ### 2. 本篇涉及的源码位置
 
 | 路径 | 内容 |
@@ -1032,6 +1026,12 @@ Table: 本篇涉及的源码位置
 ### 3. 配套代码
 
 [`ai-learning-labs/large-scale-training/`](https://github.com/arganzheng/ai-learning-labs/tree/main/large-scale-training) 里的 `09_ft_toys.py` 有本篇的三个小实验：`mtbf` 算故障间隔，`watchdog` 演示超时，`elastic` 模拟副本组的掉线与回归，都在 CPU 上跑。第九章的两个演练需要 8 张卡。
+
+上面这些办法都有一个前提：训练停了，有人报错或者有超时到点。还有两种问题什么都不触发：一张卡慢了 20%，全体跟着慢 20%；一张卡算错了一个数，错误被平均进所有副本。
+
+> **没有报错、没有超时，怎样知道是哪张卡慢了、哪张卡算错了？**
+
+这是[《容错与弹性（下）》](/fault-tolerance-stragglers-and-silent-corruption.html)的内容。
 
 ## 十一、自测
 

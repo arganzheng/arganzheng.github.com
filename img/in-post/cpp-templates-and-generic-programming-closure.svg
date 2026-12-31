@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 210" width="760" height="210" role="img" aria-labelledby="t d">
+<title id="t">[=] 存一份拷贝，[&amp;] 存地址：之后改 n，只有 [&amp;] 看得到</title>
+<desc id="d">创建时 n=5，按值捕获的闭包里是 5，按引用捕获的闭包里是 n 的地址；n 改成 9 后，前者返回 5，后者返回 9</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.r{fill:#c62828;font-weight:700}</style></defs>
+<rect width="760" height="210" fill="#fff" />
+<rect x="12" y="36" width="352" height="158" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="12" y="26">创建两个 lambda 时</text>
+<text class="mono12" x="28" y="81">n</text>
+<rect x="56" y="60" width="60" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="86.0" y="79.96" text-anchor="middle">5</text>
+<text class="cellt" x="202" y="54">[=] 的闭包</text>
+<rect x="202" y="60" width="140" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="272.0" y="79.96" text-anchor="middle">n = 5（拷贝）</text>
+<text class="cellt" x="202" y="134">[&amp;] 的闭包</text>
+<rect x="202" y="140" width="140" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="272.0" y="159.96" text-anchor="middle">n 的地址</text>
+<path class="arr" d="M202,156 L86,156 L86,92" marker-end="url(#ar)" />
+<rect x="396" y="36" width="352" height="158" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="396" y="26">n = 9; 之后再调用</text>
+<text class="mono12" x="412" y="81">n</text>
+<rect x="440" y="60" width="60" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="470.0" y="79.96" text-anchor="middle">9</text>
+<text class="cellt" x="586" y="54">[=] 的闭包</text>
+<rect x="586" y="60" width="140" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="656.0" y="79.96" text-anchor="middle">n = 5（拷贝）</text>
+<text class="cellt" x="586" y="134">[&amp;] 的闭包</text>
+<rect x="586" y="140" width="140" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="656.0" y="159.96" text-anchor="middle">n 的地址</text>
+<path class="arr" d="M586,156 L470,156 L470,92" marker-end="url(#ar)" />
+<text class="cellt" x="586" y="110">返回 5</text>
+<text class="cellt" x="586" y="188">返回 9</text>
+</svg>

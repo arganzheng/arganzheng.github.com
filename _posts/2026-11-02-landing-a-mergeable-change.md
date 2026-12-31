@@ -10,7 +10,7 @@ updated: 2026-11-14
 
 一个 PR 在 vLLM 里开了十天。作者修了一个真实的 bug，本地测试全绿，描述写了两屏，还顺手把同一目录下三个文件的 import 排了序。十天里发生的事是：DCO check 红了（有一个 commit 忘了 `-s`）；`pre-commit` 没跑（新贡献者的 PR 默认不跑，需要 `verified` 或 `ready` 标签）；Buildkite 一个任务也没起（`/ci run` 要有写权限的 reviewer 来敲）；mergify 打上了 `needs-rebase`（main 已经往前走了两百个 commit）；标题没有 `[Bugfix]` 前缀，没人被分派。reviewer 最终打开它时，看到的是一个 diff 里混着无关的 import 重排、描述里找不到"怎么测的"、CI 一片灰色的 PR。他留了一句"could you split the unrelated changes out and add a test plan?"，然后去看下一个。
 
-同一周在 PyTorch 那边，另一个 PR 被 `pr-sanity-checks` 直接拦下：2 300 行，超过了 `.github/scripts/pr-sanity-check.sh` 里写死的 2 000 行上限。作者把它拆成三个 PR 重新提交，但没有用 `ghstack`，三个 PR 互相依赖却各自独立，第一个合入前后两个就一直红着。合入之后 `@pytorchbot merge` 又拒绝了：缺 `release notes:` 标签。
+同一周在 PyTorch 那边，另一个 PR 被 `pr-sanity-checks` 直接拦下：2 300 行，超过了 `.github/scripts/pr-sanity-check.sh` 里写死的 2 000 行上限。作者把它拆成三个 PR 同时提交，三个 PR 互相依赖却没有说明先后，第一个合入前后两个就一直红着。approve 之后 `@pytorchbot merge` 又拒绝了：缺 `release notes:` 标签。
 
 这两个故事里没有一行代码是错的。它们失败在**改动之外的一切**——diff 的形状、描述的结构、测试怎么证明、CI 怎么触发、签名、标签、机器人。这些东西在两个项目的仓库里都有明文规定，散落在 `CONTRIBUTING.md`、`AI_POLICY.md`、PR 模板、`.lintrunner.toml`、`.pre-commit-config.yaml`、`.github/workflows/`、`.buildkite/`、`merge_rules.yaml`、`mergify.yml` 十几个文件里。本篇把它们按一次贡献的自然顺序串起来：从 diff 到测试、数据、lint、描述、CI、review、合入，再到被拒之后怎么办和 AI 辅助的政策。
 
@@ -91,7 +91,7 @@ flowchart TB
 - **最小 diff**：一个 PR 只做一件事；PyTorch 超过 2000 行 CI 直接失败，vLLM 超过 500 行的架构改动要先有 RFC（[第二章](#二最小-diff一个-pr-只做一件事)）。
 - **测试**：测试替 reviewer 确认正确性；两个项目的测试框架，没有 GPU 时怎么办（[第三章](#三测试改动必须带测试)）。
 - **benchmark**：性能改动要带前后对比、硬件和 shape（[第四章](#四benchmark性能改动必须带数字)）。
-- **本地 lint**：CI 的 lint 挂了，其他任务都不往下走，所以先在本机过（[第五章](#五本地-lintci-的第一道门)）。
+- **本地 lint**：lint 是合入的必过项，本机几分钟就能查出来，所以先在本机过（[第五章](#五本地-lintci-的第一道门)）。
 - **PR 描述与签名**：模板的每一栏都是 reviewer 要问的一个问题；PyTorch 要 CLA，vLLM 每个 commit 要 DCO 签名（[第六章](#六pr-描述与签名)）。
 - **CI 矩阵**：PyTorch 开 PR 就跑、其余靠 `ciflow/*` 标签，vLLM 要 reviewer 先放行（[第七章](#七ci-矩阵什么会跑什么不会)）。
 - **读 CI 日志**：红了先看 main 上是不是也红，分辨自己的失败与 main 的失败（[第八章](#八读-ci-日志是自己的问题吗)）。
@@ -111,7 +111,7 @@ flowchart TB
 | diff | 一个 PR 改了 40 个文件<br/>顺手重构<br/>顺手格式化无关文件 | reviewer 不知从哪看起；PyTorch 超 2000 行直接被 CI 拦下 |
 | 测试 | "本地跑过了"但 diff 里没有测试；或者测试只是把 bug 复现一遍 | "how did you verify this?"；搁置 |
 | 数据 | 性能 PR 没有前后对比、没有硬件和 shape | "how much faster?"；搁置 |
-| lint | 没跑本地 lint；CI 的 Lint / pre-commit 红了 | 其他任务不会往下走；vLLM 的 mergify 机器人会留言催 |
+| lint | 没跑本地 lint；CI 的 Lint / pre-commit 红了 | 合入被挡住，reviewer 第一眼看到红色；vLLM 的 mergify 机器人会留言催 |
 | 描述 | 描述两屏长、没有 Fixes #、没有 Test Plan、标题没有前缀 | PyTorch 视为 spam；vLLM 没人分派 |
 | 签名 | vLLM 某个 commit 没带 Signed-off-by | DCO check 红；机器人留言 |
 | CI | 不知道 vLLM 的 CI 要人来触发；不知道 PyTorch 的 trunk 不在 PR 上跑 | 以为 CI 是绿的，合入后才发现问题 |
@@ -132,7 +132,7 @@ Table: 问题：这个环节典型的失败方式
 | 一个 PR 只做一件事 | reviewer 一次只能在脑子里装一个"为什么"；无关改动让他无法用 diff 回答"这一行为什么变了" |
 | 改动必须带测试 | 测试是 reviewer 不用自己跑代码就能确认正确性的唯一办法；也是防止将来被别人弄坏的唯一办法 |
 | 性能改动必须带数字 | 没有数字的"更快"要 reviewer 自己去测；他不会 |
-| 先过本地 lint 再推 | CI 的 lint 挂了，其他任务根本不跑；每一次红色的 push 都在消耗信任 |
+| 先过本地 lint 再推 | lint 是合入的必过项，红了就合不进；每一次红色的 push 都在消耗信任 |
 | 按模板写描述 | 模板的每一栏都是 reviewer 要问的一个问题；空着等于让他问 |
 | 把 CI 变绿是作者的责任 | reviewer 不会替你看日志；分清"自己的失败"和"main 的失败"是基本功 |
 
@@ -150,7 +150,7 @@ Table: 六条通用做法与理由
 flowchart LR
     subgraph PT["PyTorch v2.14.0"]
     direction TB
-    P1["<b>起点</b><br/>actionable issue（或 preapproved 的讨论）"] --> P2["<b>作者开 PR</b><br/>• fix_issue 模板，写 Fixes #N<br/>• 大改动用 ghstack 叠成多个 PR"]
+    P1["<b>起点</b><br/>actionable issue（或 preapproved 的讨论）"] --> P2["<b>作者开 PR</b><br/>• fix_issue 模板，写 Fixes #N<br/>• 大改动拆成多个 PR（ghstack 要写权限）"]
     P2 --> P3["<b>自动</b><br/>• pull + Lint 立即跑<br/>• labeler.yml 按路径打 module: / release notes: 标签"]
     P3 --> P4["<b>triage 分派 reviewer</b><br/>• a couple business days<br/>• 4 个工作日无回应可留言"]
     P4 --> P5["<b>review 往返</b><br/>• reviewer 视改动打 ciflow/trunk 等标签加跑<br/>• 每次 push 自动重跑"]
@@ -175,7 +175,7 @@ flowchart LR
 |---|---|---|
 | 规则文件 | CONTRIBUTING.md（技术）+ AI_POLICY.md + GitHub wiki | docs/contributing/README.md + AGENTS.md |
 | PR 体积上限 | .github/scripts/pr-sanity-check.sh：>2000 行 CI 失败 | docs/contributing/README.md：>500 行架构改动无 RFC 打 rfc-required |
-| 拆分工具 | ghstack（CONTRIBUTING.md "Run Specific CI Jobs" 提到） | 无专门工具<br/>顺序开 PR<br/>每人最多 6 个 open PR |
+| 拆分工具 | ghstack（CONTRIBUTING.md "Run Specific CI Jobs" 提到；要仓库写权限）<br/>没有写权限就顺序开 PR | 无专门工具<br/>顺序开 PR<br/>每人最多 6 个 open PR |
 | 测试框架 | unittest：TestCase / run_tests / instantiate_device_type_tests | pytest；AGENTS.md 的四个问题 |
 | benchmark | PR 模板 checklist："Included benchmark results" | benchmarks/kernels/；vllm bench serve&#124;throughput&#124;latency |
 | 本地 lint | lintrunner（.lintrunner.toml，61 个 linter）；spin lint / spin fixlint | pre-commit（.pre-commit-config.yaml）；pre-commit run |
@@ -271,7 +271,9 @@ fi
 
 绕过它需要 `skip-pr-sanity-checks` 标签（`lint.yml` 里这个 job 的 `if:` 条件排除了带该标签的 PR；截至 2026-09 查询该标签存在），只有 maintainer 会打。这是一个明确的信号：超过 2 000 行的 PR 项目根本不打算 review。
 
-拆分的工具是 `ghstack`。它把本地一串 commit 变成一叠 PR，每个 PR 的 base 是上一个 PR 的 head（分支形如 `gh/<user>/<N>/base`、`gh/<user>/<N>/head`、`gh/<user>/<N>/orig`），可以从下往上逐个 review、逐个合入，修改中间一个会自动更新上面所有。`CONTRIBUTING.md` 在 "Run Specific CI Jobs" 一节直接用 `ghstack submit` 作为提交命令，并说明"It is not recommended to use this workflow unless you are also using `ghstack`"；`.github/workflows/check_mergeability_ghstack.yml` 专门检查 `gh/**/base` 分支的可合并性；`.github/scripts/trymerge.py` 里的 `get_ghstack_prs` 负责在合入时按顺序处理整叠。检出根目录的 `AGENTS.md` 有一节 "ghstack Workflow"，写明了识别 ghstack commit 的三个信号（detached HEAD、`ghstack-source-id` trailer、`origin/gh/USERNAME/N` 分支）和"Never push directly"的规则。
+有仓库写权限的人用 `ghstack` 拆分。它要把分支推到 `pytorch/pytorch` 本身，**从 fork 提 PR 的外部贡献者用不了**，只能像下一节的 vLLM 那样顺序开 PR：先开第 1 层，合入后再开第 2 层，并在描述里写明后面还有什么。
+
+`ghstack` 把本地一串 commit 变成一叠 PR，每个 PR 的 base 是上一个 PR 的 head（分支形如 `gh/<user>/<N>/base`、`gh/<user>/<N>/head`、`gh/<user>/<N>/orig`），可以从下往上逐个 review、逐个合入，修改中间一个会自动更新上面所有。`CONTRIBUTING.md` 在 "Run Specific CI Jobs" 一节直接用 `ghstack submit` 作为提交命令，并说明"It is not recommended to use this workflow unless you are also using `ghstack`"；`.github/workflows/check_mergeability_ghstack.yml` 专门检查 `gh/**/base` 分支的可合并性；`.github/scripts/trymerge.py` 里的 `get_ghstack_prs` 负责在合入时按顺序处理整叠。检出根目录的 `AGENTS.md` 有一节 "ghstack Workflow"，写明了识别 ghstack commit 的三个信号（detached HEAD、`ghstack-source-id` trailer、`origin/gh/USERNAME/N` 分支）和"Never push directly"的规则。
 
 一叠 PR 怎么切，原则是**每一层单独看都是完整的、可合入的、有测试的**：
 
@@ -367,7 +369,7 @@ kernel 改动还有一条专门的要求。"Adding or Changing Kernels" 一节�
 
 ### 4. 没有 GPU 怎么办
 
-vLLM 的 `docs/contributing/README.md` "Testing" 一节直接承认没有 GPU 时很多测试跑不起来："not all unit tests pass when run on CPU platforms … rely on the continuous integration system to run the tests for now"——但下面第七章会讲，vLLM 的 CI 不会自动为你跑。这两条加在一起意味着：没有 GPU 的 vLLM 贡献者，测试验证依赖 reviewer 替你触发 CI，PR 周期会更长，选题时就要考虑。PyTorch 这边 CPU 上能跑的测试多得多，`instantiate_device_type_tests` 生成的 `_cpu` 版本至少能在本地验证逻辑；CUDA 版本交给 `pull` 里的 CUDA job。
+vLLM 的 `docs/contributing/README.md` "Testing" 一节直接承认没有 GPU 时很多测试跑不起来："not all unit tests pass when run on CPU platforms … rely on the continuous integration system to run the tests for now"——但下面第七章会讲，vLLM 的 CI 不会自动为你跑。这两条加在一起意味着：没有 GPU 的 vLLM 贡献者，测试验证依赖 reviewer 替你触发 CI，PR 周期会更长，选题时就要考虑。PyTorch 这边 CPU 上能跑的测试多得多，`instantiate_device_type_tests` 生成的 `_cpu` 版本至少能在本地验证逻辑；CUDA 版本交给 CI：`pull` 里的 CUDA job 只编译不跑测试，真正跑 CUDA 测试的是 `trunk`，需要 `ciflow/trunk` 标签。
 
 ## 四、benchmark：性能改动必须带数字
 
@@ -443,9 +445,9 @@ Command: python benchmarks/kernels/benchmark_rmsnorm.py --dtype bfloat16
 
 ## 五、本地 lint：CI 的第一道门
 
-### 1. 为什么 lint 排在 CI 最前面
+### 1. 为什么要先在本地过 lint
 
-两个项目的 CI 都把 lint 放在最前面并且独立成一个任务：PyTorch 是 `.github/workflows/lint.yml`（workflow 名 `Lint`，也是 `merge_rules.yaml` 里每条规则 `mandatory_checks_name` 的一项），vLLM 是 `.github/workflows/pre-commit.yml`。lint 红了，reviewer 看到的第一个信号就是红色，很多人会直接跳过。本地跑一遍只要几十秒到几分钟，是这条流程里性价比最高的一步。
+两个项目都把 lint 独立成一个任务，与测试互不依赖，lint 红了测试照样会跑，但合不进去：PyTorch 是 `.github/workflows/lint.yml`（workflow 名 `Lint`，也是 `merge_rules.yaml` 里每条规则 `mandatory_checks_name` 的一项），vLLM 是 `.github/workflows/pre-commit.yml`。lint 红了，reviewer 看到的第一个信号就是红色，很多人会直接跳过。本地跑一遍只要几十秒到几分钟，是这条流程里性价比最高的一步。
 
 ### 2. PyTorch：lintrunner 与 spin
 
@@ -925,6 +927,24 @@ Table: 怎么回应 review 意见
 - **处理完后主动 ping**："@reviewer addressed all comments, PTAL"——vLLM 的文档明确写了 "ping the reviewer to re-review the PR"；
 - **争辩要有依据**：数字、已有 issue、上游约束。没有依据就照做。
 
+### 3. kernel PR：reviewer 依次看的七件事
+
+改动里有新的 CUDA kernel 时，reviewer 的问题大致按这个顺序来。前面的过不了，后面的不用看：
+
+| 看什么 | 具体问题 |
+|---|---|
+| 该不该有这个 kernel | `torch.compile` 能不能生成<br/>CUTLASS、FlashInfer 有没有现成的<br/>和已有的 kernel 是不是重复 |
+| 正确性边界 | 测了 0 行、不整齐的宽度、不连续的输入、所有 dtype 吗<br/>原地修改的参数在 schema 里标了 `Tensor!` 吗 |
+| 数值 | 容差合不合理，有没有为了让测试通过而调大<br/>量化 kernel 有没有附模型评测 |
+| 多架构 | A100 上能不能编<br/>只有新卡能用的路径有没有退路<br/>`CMakeLists.txt` 里的架构列表配对了吗 |
+| 编译时间与体积 | 模板实例化了多少种组合，不常用的能不能砍<br/>要不要拆成单独的 `.cu`，好并行编译 |
+| 代码复用 | 归约、向量化读写、dtype 分发，`csrc/` 里已有的工具函数用上了吗 |
+| benchmark 可不可信 | 有没有 warmup，冲没冲 L2<br/>中位数还是平均值<br/>对手的 dtype、形状、时钟一样吗 |
+
+Table: 评审一个 kernel PR 时依次看的七件事
+
+测试和 benchmark 怎样做到经得起这几问，见[《测试与 benchmark——证明一个 kernel 又对又快》](/testing-and-benchmarking-a-kernel.html)。
+
 ## 十、合入
 
 ### 1. PyTorch：@pytorchbot merge 与 merge_rules.yaml
@@ -936,7 +956,7 @@ PyTorch 的 PR 不由人点 "Merge" 按钮，而是由机器人合入。`CONTRIB
 | 评论 | 含义 |
 |---|---|
 | `@pytorchbot merge` | 默认：等所有 mandatory checks 通过后合入。explainer 的提示语："Your change will be merged once all checks pass (ETA 0-4 Hours)." |
-| `@pytorchbot merge -i` | --ignore-current：忽略当前已失败的 check，等 pending 的跑完再合。提示语："Your change will be merged while ignoring the following N checks: …" |
+| `@pytorchbot merge -i` | --ignore-current：忽略当前已失败的 check，等 pending 的跑完再合。只有对仓库有写权限的人能用。提示语："Your change will be merged while ignoring the following N checks: …" |
 | `@pytorchbot merge -f "<reason>"` | --force：立即合入，绕过 CI。提示语："Your change will be merged immediately since you used the force (-f) flag, bypassing any CI checks (ETA: 1-5 minutes). Please use -f as last resort and instead consider -i/--ignore-current …" |
 | `@pytorchbot revert …` | --revert + --reason：回滚已合入的 PR（.github/workflows/revert.yml；需要权限与理由） |
 | `@pytorchbot rebase` | .github/workflows/tryrebase.yml → tryrebase.py，rebase 到 main（--branch 可指定分支） |
@@ -1278,7 +1298,7 @@ No.
 | 测试 | test/test_foo.py::TestFoo::test_foo_empty_input，用 instantiate_device_type_tests 生成 _cpu / _cuda 两份；改动前 CUDA 版 illegal memory access，改动后通过 |
 | lint | spin fixlint → 0 errors（2026-09-xx） |
 | CI | push 1：pull + Lint 自动；请 reviewer 打 ciflow/trunk 补 ROCm |
-| 合入 | approve 后评论 @pytorchbot merge；若某无关 job 红且 HUD 显示 main 也红 → @pytorchbot merge -i 由 reviewer 决定 |
+| 合入 | approve 后评论 @pytorchbot merge；某个 job 在 main 上也红（broken trunk）或被判为 flaky，机器人自动忽略（最多 10 个）；其他无关失败请 reviewer 用 @pytorchbot merge -i（要写权限） |
 
 Table: PyTorch PR 的日志条目示例
 
@@ -1345,7 +1365,7 @@ Table: review 往返记录表（填写示例）
 
 ### 1. 要点回顾：可合入的改动
 
-- **最小 diff**：一个 PR 一件事；PyTorch `pr-sanity-check.sh` 2000 行硬上限 + ghstack 叠 PR；vLLM >500 行架构改动需 RFC、顺序开 PR、6 个 open PR 上限
+- **最小 diff**：一个 PR 一件事；PyTorch `pr-sanity-check.sh` 2000 行硬上限 + 拆成小 PR（ghstack 要写权限，没有就顺序开）；vLLM >500 行架构改动需 RFC、顺序开 PR、6 个 open PR 上限
 - **测试**
   - PyTorch：`TestCase` / `run_tests` / `@parametrize` / `instantiate_device_type_tests`（`common_utils.py`、`common_device_type.py`），`TEST_HAS_MAIN` linter 强制入口
   - vLLM：pytest；`AGENTS.md` 四个问题（模块为何 / I/O 契约 / 防什么失败 / 最便宜的层级）+ 五条规则；kernel 用 `torch.library.opcheck`；模型改动跑 `tests/evals` 或 `vllm bench`
@@ -1450,7 +1470,7 @@ GitHub 标签（截至 2026-09 查询）：PyTorch 存在 `actionable`、`skip-p
 
    <details markdown="1"><summary>答案</summary>
 
-   `pr-sanity-check.sh` 直接失败，不进 review；用 ghstack 把改动叠成一串互相依赖的小 PR，每个独立可 review、按顺序合入。
+   `pr-sanity-check.sh` 直接失败，不进 review；把改动拆成一串小 PR，每个独立可 review、按顺序合入。有写权限的人用 ghstack 一次叠好，外部贡献者等前一个合入再开下一个。
 
    </details>
 
@@ -1487,4 +1507,4 @@ GitHub 标签（截至 2026-09 查询）：PyTorch 存在 `actionable`、`skip-p
    </details>
 
 [^q0]: 四件事：改了什么、是不是只改了这一件事；为什么改、怎么验证的；怎么证明对、以后怎么防回归；有没有把别的东西弄坏。PR 的四个部分各替他回答一个（下一条），做到了，reviewer 的十分钟花在判断设计上而不是找信息上。签名是门票：PyTorch 的 EasyCLA、vLLM 的 DCO（`git commit -s`，每个 commit）。详见[第十三章](#十三回答核心问题reviewer-的十分钟)。
-[^q1]: **diff 回答「改了什么、是不是只改了这一件事」**：一个 PR 一件事、最小 diff——PyTorch `pr-sanity-check.sh` 2000 行硬上限、大改动用 ghstack 叠成一串小 PR；vLLM > 500 行架构改动要 RFC、6 个 open PR 上限；lint 干净（PyTorch `lintrunner -a`；vLLM `.pre-commit-config.yaml`）让 reviewer 不用看格式（[第二章](#二最小-diff一个-pr-只做一件事)、[第五章](#五本地-lintci-的第一道门)）。**描述回答「为什么改、怎么验证的」**：PyTorch 的 `Fixes #N` / Summary / Checklist / BC-breaking?；vLLM 的 Purpose / Test Plan / Test Result 加标题前缀 `[Bugfix]` `[Kernel]` `[Core]`；benchmark 要有基线、对比、硬件、shape、命令、不利 case（[第四章](#四benchmark性能改动必须带数字)、[第六章](#六pr-描述与签名)）。**测试回答「怎么证明对、以后怎么防回归」**：PyTorch 用 `TestCase` / `@parametrize` / `instantiate_device_type_tests`；vLLM 用 pytest，`AGENTS.md` 的四个问题 + 五条规则，kernel 用 `torch.library.opcheck`（[第三章](#三测试改动必须带测试)）。**CI 状态回答「没有把别的东西弄坏」**：PyTorch PR 自动跑 `pull` + `Lint`，`trunk` / `periodic` / `slow` 靠 `ciflow/*` 标签触发；vLLM PR 默认只跑 pre-commit，需要 maintainer 打 `ready` 或 `/ci run`；红了先看 main 是否也红（[第七章](#七ci-矩阵什么会跑什么不会)、[第八章](#八读-ci-日志是自己的问题吗)）。
+[^q1]: **diff 回答「改了什么、是不是只改了这一件事」**：一个 PR 一件事、最小 diff——PyTorch `pr-sanity-check.sh` 2000 行硬上限、大改动拆成一串小 PR（有写权限用 ghstack，没有就顺序开）；vLLM > 500 行架构改动要 RFC、6 个 open PR 上限；lint 干净（PyTorch `lintrunner -a`；vLLM `.pre-commit-config.yaml`）让 reviewer 不用看格式（[第二章](#二最小-diff一个-pr-只做一件事)、[第五章](#五本地-lintci-的第一道门)）。**描述回答「为什么改、怎么验证的」**：PyTorch 的 `Fixes #N` / Summary / Checklist / BC-breaking?；vLLM 的 Purpose / Test Plan / Test Result 加标题前缀 `[Bugfix]` `[Kernel]` `[Core]`；benchmark 要有基线、对比、硬件、shape、命令、不利 case（[第四章](#四benchmark性能改动必须带数字)、[第六章](#六pr-描述与签名)）。**测试回答「怎么证明对、以后怎么防回归」**：PyTorch 用 `TestCase` / `@parametrize` / `instantiate_device_type_tests`；vLLM 用 pytest，`AGENTS.md` 的四个问题 + 五条规则，kernel 用 `torch.library.opcheck`（[第三章](#三测试改动必须带测试)）。**CI 状态回答「没有把别的东西弄坏」**：PyTorch PR 自动跑 `pull` + `Lint`，`trunk` / `periodic` / `slow` 靠 `ciflow/*` 标签触发；vLLM PR 默认只跑 pre-commit，需要 maintainer 打 `ready` 或 `/ci run`；红了先看 main 是否也红（[第七章](#七ci-矩阵什么会跑什么不会)、[第八章](#八读-ci-日志是自己的问题吗)）。

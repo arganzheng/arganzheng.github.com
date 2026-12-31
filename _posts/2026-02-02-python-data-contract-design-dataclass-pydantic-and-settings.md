@@ -1180,7 +1180,17 @@ Table: Java 与 Python 数据契约对照
 5. **配置也是契约**：`BaseSettings` 先按优先级选来源，再校验，选中的值非法时不回退到低优先级的来源；`.env` 里有不认识的键默认报错，和别的程序共用时设 `extra="ignore"`（第六章）。
 6. **边界校验一次，内部自由传递**：外部数据进门时用 Pydantic，内部传递用 `@dataclass`，已有且可信的 dict 用 `TypedDict` 约束形状；vLLM 也是这样分的：入口用 `BaseModel`，启动配置用 Pydantic dataclass，跨进程消息用 `msgspec.Struct`，引擎内部用普通 dataclass；不要在每 token 的热路径上反复校验（第七章）。
 
-回看类型系统这三篇：[《类型表达与 typing 工具箱》](/python-type-expression-and-the-typing-toolbox.html)讲注解怎么写，[《类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)讲存根和 `py.typed` 怎么分发、mypy 和运行时库怎么消费，本篇把消费端的能力落成数据契约。注解本身不强制任何检查，约束来自消费它的工具：静态检查靠 mypy，运行时校验靠 Pydantic 这样的库。所以注解要写（先给人和 IDE 读，将来上 mypy 不用回头补），边界要校验，热路径要干净。
+### 类型系统三篇合起来
+
+三篇共同的问题是：**写在代码里的一个类型，怎样真的拦住错误？** 跟着 `max_tokens` 这个字段走一遍：
+
+1. **写下来。** 它可能没有，就写成 `int | None`。意思写清楚了，但注解本身不强制任何检查（上篇[第三章](/python-type-expression-and-the-typing-toolbox.html#三一个值有几种可能)）。
+2. **让工具读得到。** 注解随源码走，C 扩展和没写注解的库靠 `.pyi` 存根，`py.typed` 告诉检查器这个包的注解可信（中篇[第二章](/python-type-information-distribution-and-consumption.html#二类型载体与分发存根typeshed-与-pytyped)）。
+3. **代码写错了，由静态检查拦。** mypy 不执行代码，忘了判断 `None` 就做加法，在运行之前就会报错。它看不到运行时进来的数据（中篇[第三章](/python-type-information-distribution-and-consumption.html#三类型信息消费层上静态分析与推理)）。
+4. **数据不对，由运行时的库拦。** 请求里的 `"32"` 是字符串：`@dataclass` 只把注解当字段清单，照样收下；Pydantic 按注解转换、校验（中篇[第四章](/python-type-information-distribution-and-consumption.html#四类型信息消费层下动态消费运行时如何读取类型注解)，本篇[第二章](#二dataclass标准库的数据类)、[第三章](#三pydantic带校验的数据模型)）。
+5. **所以校验放在边界，做一次。** 外部数据进门时用 Pydantic，进来以后用 `@dataclass` 传递，由 mypy 管住内部的代码（[第七章](#七选型边界校验一次内部自由传递)）。
+
+约束来自读注解的工具，不来自注解。所以注解要写（先给人和 IDE 读，将来上 mypy 不用回头补），边界要校验，热路径要干净。
 
 ## 十、自测
 

@@ -1,0 +1,172 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "按 foo.cpp registry.cpp 链接，__mod_init_func（Linux 叫 .init_array）里 foo.o 的初始化排在前面。进程加载时，g_registry 所在的 bss 已经清零：24 字节、三个字段全是 0，构造函数还没跑。",
+   "code": "std::map<std::string, Factory> g_registry;          // 动态初始化：要跑 std::map 的构造函数",
+   "show": [
+    "i-foo",
+    "i-reg",
+    "z-lab",
+    "z-0",
+    "z-1",
+    "z-2"
+   ]
+  },
+  {
+   "caption": "加载器先跑 foo.o 的初始化：构造 reg_foo，它的构造函数往 g_registry 里插入 \"foo\"。",
+   "code": "static Registrar reg_foo(\"foo\", &make_foo);        // 构造函数里写 g_registry",
+   "show": [
+    "ins"
+   ],
+   "merge": {
+    "ins": [
+     "i-foo"
+    ]
+   }
+  },
+  {
+   "caption": "libc++ 插入时根是空的，新节点直接挂到 __end_node_.__left_；接着读 __begin_node()->__left_，而 __begin_node_ 本该指向 __end_node_、这里还是 0，读地址 0，SIGSEGV，进程在 main 之前退出，退出码 139。",
+   "code": "if (__begin_node()->__left_ != nullptr)",
+   "show": [
+    "c-lab",
+    "c-0",
+    "c-1",
+    "c-2",
+    "crash"
+   ],
+   "merge": {
+    "c-0": [
+     "z-0",
+     "ins"
+    ],
+    "c-1": [
+     "z-1",
+     "ins"
+    ],
+    "c-2": [
+     "z-2"
+    ],
+    "crash": [
+     "z-0",
+     "ins"
+    ]
+   }
+  },
+  {
+   "caption": "换一个标准库实现，零内存上的插入可能碰巧不崩，\"foo\" 写进了这片还没构造的内存。",
+   "show": [
+    "alt"
+   ],
+   "merge": {
+    "alt": [
+     "ins"
+    ]
+   }
+  },
+  {
+   "caption": "接着跑 registry.o 的初始化：std::map 的构造函数把三个字段重新写成空表，__begin_node_ 指向 __end_node_。前面插入的 \"foo\" 被覆盖掉，进 main 时表是空的。",
+   "show": [
+    "r-lab",
+    "r-0",
+    "r-1",
+    "r-2",
+    "n-lost"
+   ],
+   "merge": {
+    "r-0": [
+     "i-reg",
+     "alt"
+    ],
+    "r-1": [
+     "i-reg",
+     "alt"
+    ],
+    "r-2": [
+     "i-reg",
+     "alt"
+    ]
+   }
+  },
+  {
+   "caption": "写法二把表放进 registry() 的函数内静态。registry.cpp 不再有要动态初始化的全局变量，__mod_init_func 里只剩 foo.o 的条目；bss 里多了一个 guard 变量，和 r 一样是 0。",
+   "code": "static std::map<std::string, Factory> r;   // 第一次调用时构造",
+   "show": [
+    "j-foo",
+    "j-none",
+    "y-lab",
+    "y-g",
+    "y-0",
+    "y-1",
+    "y-2"
+   ]
+  },
+  {
+   "caption": "reg_foo 的构造函数调 registry()。编译器在声明处插入的检查看到 guard 是 0，调 __cxa_guard_acquire（多线程时只放一个进来），构造 r，再 __cxa_guard_release 把 guard 置 1。r 在第一次被用到之前构造好了，跟两个 .o 的顺序无关。",
+   "show": [
+    "call",
+    "k-lab",
+    "k-g",
+    "k-0",
+    "k-1",
+    "k-2"
+   ],
+   "merge": {
+    "call": [
+     "j-foo",
+     "y-g"
+    ],
+    "k-g": [
+     "y-g"
+    ],
+    "k-0": [
+     "y-0",
+     "j-foo"
+    ],
+    "k-1": [
+     "y-1",
+     "j-foo"
+    ],
+    "k-2": [
+     "y-2",
+     "j-foo"
+    ]
+   }
+  },
+  {
+   "caption": "插入 \"foo\"：根和 __begin_node_ 都指向这个节点，size 是 1。",
+   "show": [
+    "f-lab",
+    "f-g",
+    "f-0",
+    "f-1",
+    "f-2"
+   ],
+   "merge": {
+    "f-0": [
+     "k-0",
+     "k-1"
+    ],
+    "f-1": [
+     "k-1"
+    ],
+    "f-2": [
+     "k-2"
+    ]
+   }
+  },
+  {
+   "caption": "之后 main 再调 registry()，guard 已是 1，跳过构造直接返回 r，表里有 \"foo\"。把链接顺序换过来也一样：谁先调 registry()，谁触发构造。",
+   "code": "return r;",
+   "show": [
+    "main"
+   ],
+   "merge": {
+    "main": [
+     "f-g",
+     "f-0"
+    ]
+   }
+  }
+ ]
+}

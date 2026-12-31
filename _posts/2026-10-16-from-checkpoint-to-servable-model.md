@@ -196,6 +196,9 @@ Table: 两个导出工具的输出
 
 例子用的是 Megatron-Bridge：
 
+> [!NOTE] Megatron-Bridge 的仓库搬了家
+> 它的独立仓库在 2026 年 12 月 21 日转为只读，代码并进了 Megatron-LM 的 `main` 分支。带着它的 Megatron-LM 正式版还没有发布，所以本文用独立仓库的最后一个正式版 v0.8.0。
+
 ```bash title="把第 3000 步导出成 HF 目录"
 ./scripts/conversion/convert.sh export \
   --executor local --device cpu \
@@ -687,10 +690,27 @@ for path in sorted(root.rglob("*")):
 
 text = json.dumps(files, indent=2, sort_keys=True)
 (root / "MANIFEST.json").write_text(text)
+print("manifest id:", hashlib.sha256(text.encode()).hexdigest()[:16])
+```
+
+清单的哈希固定了**权重目录**，目录就用它命名。副本下载完，照着清单再算一遍，不一致就不启动。
+
+一个版本还包括镜像和启动参数，所以**版本编号**要把三样合起来再算一次：
+
+```python title="release_id.py：三样合成一个版本编号"
+import hashlib, json
+
+release = {
+    "manifest": "5b1d7e0a94c2f638",                  # 上面算出的清单哈希
+    "image": "registry/vllm@sha256:…",               # 镜像摘要，不用标签
+    "args": ["--tensor-parallel-size", "2", "--tool-call-parser", "sft_tool_v7",
+             "--fingerprint-mode", "custom", "--fingerprint-value", "$RELEASE_ID"],  # 其余参数略
+}
+text = json.dumps(release, sort_keys=True)
 print("release id:", hashlib.sha256(text.encode()).hexdigest()[:16])
 ```
 
-清单本身的哈希就是这个版本的编号。副本下载完，照着清单再算一遍，不一致就不启动。
+参数里要写版本编号的地方，先写成占位符 `$RELEASE_ID`，算完再换成真值，否则编号会依赖它自己。这样只升级引擎、只改一个参数，权重目录不用再复制一份，版本编号却会变，指标和日志里才分得出是哪一个。
 
 ### 4. 共享的 KV 缓存也要按版本隔开
 
@@ -724,14 +744,14 @@ flowchart TB
 `cache_prefix` 设成 `auto` 能隔开上图这种情况，因为它把完整的模型路径、镜像标签、revision、量化方式都算了进去。但官方文档写明它**不包含权重文件**：路径不变、只换了内容（例如都挂在 `/models/current`），前缀还是一样。把版本编号直接写进去最稳妥：
 
 ```bash title="用版本编号隔开 KV 缓存，并写进响应"
-vllm serve /models/3f9a2c71b0d84e55 \
+vllm serve /models/5b1d7e0a94c2f638 \
   --served-model-name llama-70b \
   --kv-transfer-config '{"kv_connector": "MooncakeStoreConnector", "kv_role": "kv_both",
      "kv_connector_extra_config": {"cache_prefix": "3f9a2c71b0d84e55"}}' \
   --fingerprint-mode custom --fingerprint-value 3f9a2c71b0d84e55
 ```
 
-目录名就是第 3 节算出的版本编号，路径末段自然也就不同了。
+`5b1d…` 是权重目录的清单哈希，`3f9a…` 是版本编号，都由第 3 节算出（示意）。
 
 最后两个参数让每个响应的 `system_fingerprint` 字段带上版本编号，线上出现一条坏回答，能查到是哪个版本给的。不设的话，vLLM 默认填自己的版本号加一段配置的哈希。这段哈希不包含 tokenizer，也不包含权重的内容，换了权重也可能不变，不能当版本号用。
 
@@ -742,7 +762,7 @@ vllm serve /models/3f9a2c71b0d84e55 \
 有了编号，还要能回答：它从哪来，查过什么，现在能不能用。一条记录写这些字段：
 
 ```yaml title="一条版本登记记录（哈希和路径为示意）"
-release_id: 3f9a2c71b0d84e55            # 清单的哈希，全局唯一
+release_id: 3f9a2c71b0d84e55            # 清单、镜像、参数三样的哈希，全局唯一
 status: candidate
 source:
   run: sft-tool-v7                      # 训练任务
@@ -751,7 +771,7 @@ source:
   base: meta-llama/Llama-3.3-70B-Instruct
   dataset: tool-sft-2026w50
 artifact:
-  uri: s3://models/3f9a2c71b0d84e55/
+  uri: s3://models/5b1d7e0a94c2f638/    # 目录用清单的哈希命名
   size_bytes: 72669806592
   chat_template_sha256: 21af9735911f…
 quantization:
@@ -761,7 +781,7 @@ quantization:
 engine:
   image: registry/vllm@sha256:…         # 摘要，不用标签
   args: ["--tensor-parallel-size", "2", "--tool-call-parser", "sft_tool_v7",
-         "--tool-parser-plugin", "/models/3f9a2c71b0d84e55/sft_tool_v7.py",
+         "--tool-parser-plugin", "/models/5b1d7e0a94c2f638/sft_tool_v7.py",
          "--enable-auto-tool-choice"]
 checks:                                 # 第七章四级检查的结果
   files: {passed: true, report: s3://…}

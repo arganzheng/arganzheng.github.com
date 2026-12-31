@@ -74,11 +74,6 @@
   zh: GPT 训练后量化
   say: 逐字母 G-P-T-Q
   desc: 逐层用二阶信息补偿误差的训练后权重量化方法
-- term: SDPA
-  full: scaled dot-product attention
-  zh: 缩放点积注意力
-  say: S-D-P-A
-  desc: PyTorch 的融合 attention 函数，自选 kernel
 - term: GEMV
   full: general matrix–vector multiply
   zh: 矩阵乘向量

@@ -1,0 +1,33 @@
+# 去掉的内容去了哪里 for /versions/cpp-concurrency-memory-model-tls-and-guards/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "线程、锁、条件变量、`c10::ThreadPool`"
+    status: 合并
+    to: "[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)第二章至第四章"
+    why: "拆成上篇：大家共用的数据怎样保护。"
+  - item: "内存序、引用计数为什么增用 relaxed、减用 acq_rel"
+    status: 合并
+    to: "[《并发（上）》](/cpp-concurrency-part-1-locks-and-atomics.html)第五、六章"
+    why: "先看两个线程各加一次会少一，再讲内存序。"
+  - item: "`thread_local`、守卫、`no_grad` 的完整链路"
+    status: 合并
+    to: "[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)第二章"
+    why: "拆成下篇：怎样做到不共用。"
+  - item: "`LocalDispatchKeySet`、`DeviceGuard` 的两层设计、`ThreadLocalState`"
+    status: 合并
+    to: "[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)第三章至第五章"
+    why: "同上。"
+  - item: "`parallel_for`、CUDA kernel 的提交为什么不用锁"
+    status: 合并
+    to: "[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)第六、七章"
+    why: "同上。"
+  - item: "SIMD 与 `Vectorized<T>`"
+    status: 挪走
+    to: "[《宏与静态注册（上）》](/cpp-macros-part-1-preprocessor-and-torch-check.html)第四章"
+    why: "它靠同一份源码按指令集编几遍，属于条件编译。"
+  - item: "mini-c10 的原子引用计数、`GradMode`、`Parallel.h`"
+    status: 合并
+    to: "[《并发（下）》](/cpp-concurrency-part-2-thread-local-and-parallelism.html)第八章"
+    why: "引用计数在上篇，另外两个在下篇。"
+  - item: "libc++ 与 libstdc++ 的 `shared_ptr` 内存序对照"
+    status: 删了
+    why: "标准库的实现细节，不影响读 PyTorch 源码。"

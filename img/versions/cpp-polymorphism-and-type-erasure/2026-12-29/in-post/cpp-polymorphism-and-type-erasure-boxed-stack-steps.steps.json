@@ -1,0 +1,136 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "boxed 调用方（比如 TorchScript 解释器）已经把三个参数压在栈顶：self = [1, 2]、other = [10, 20] 是 Tensor 的 IValue，alpha = 1 是 Scalar 的 IValue。数值是演示值。",
+   "show": [
+    "l1",
+    "d1",
+    "s1-0",
+    "s1-1",
+    "s1-2"
+   ]
+  },
+  {
+   "caption": "kernel 签名去掉 DispatchKeySet 后有 3 个参数，编译期得到 num_inputs = 3：要从栈顶数几个位置，模板实例化时就定了。",
+   "code": "constexpr size_t num_inputs = guts::typelist::size<ArgTypes>::value;",
+   "show": [
+    "nin"
+   ]
+  },
+  {
+   "caption": "peek(stack, i, 3) 取栈顶往下第 3 − i 个位置。const Tensor& 的形参直接绑到栈内 IValue 里的 Tensor，没有拷贝，也没有引用计数变化；alpha 用 to<Scalar>() 转成一个 Scalar 值。栈的内容没有变。",
+   "code": "return *(stack.end() - N + i);",
+   "show": [
+    "l2",
+    "p-0",
+    "p-1",
+    "p-2",
+    "n2"
+   ],
+   "merge": {
+    "p-0": [
+     "s1-0"
+    ],
+    "p-1": [
+     "s1-1"
+    ],
+    "p-2": [
+     "s1-2"
+    ]
+   }
+  },
+  {
+   "caption": "kernel 运行：[1, 2] + 1 × [10, 20] = [11, 22]，返回值先存进局部变量 output。这时输入还在栈上，形参的引用仍然有效。",
+   "code": "ReturnType_ output = call_functor_with_args_from_stack<",
+   "show": [
+    "l3",
+    "out",
+    "n3"
+   ],
+   "merge": {
+    "out": [
+     "p-0",
+     "p-1",
+     "p-2"
+    ]
+   }
+  },
+  {
+   "caption": "kernel 返回之后才 drop：弹出栈顶 3 个 IValue。顺序反过来（先 drop 再调用），self、other 的引用就指向已经析构的 IValue。",
+   "code": "torch::jit::drop(*stack, num_inputs);",
+   "show": [
+    "l4",
+    "drop"
+   ]
+  },
+  {
+   "caption": "把 output 装成 IValue 压回栈顶：栈从「…, self, other, alpha」变成「…, result」，输入被输出替换。",
+   "code": "push_outputs<ReturnType_, AllowDeprecatedTypes>::call(",
+   "show": [
+    "l5",
+    "d5",
+    "push"
+   ],
+   "move": {
+    "push": "out"
+   }
+  },
+  {
+   "caption": "反方向：调用方手里是 C++ 参数，kernel 只认 Stack。boxArgs 新建一个 vector，reserve(3) 一次堆分配，再把三个参数各构造成一个 IValue。",
+   "code": "torch::jit::Stack stack = boxArgs<Args...>(std::forward<Args>(args)...);",
+   "show": [
+    "m2",
+    "b-0",
+    "b-1",
+    "b-2",
+    "n7"
+   ],
+   "move": {
+    "b-0": "c-0",
+    "b-1": "c-1",
+    "b-2": "c-2"
+   }
+  },
+  {
+   "caption": "callBoxed 把 &stack 交给 boxed kernel，它按同一约定自己弹出 3 个输入、压入 1 个输出，栈里只剩 result = [11, 22]。",
+   "code": "boxed_kernel_func.callBoxed(opHandle, dispatchKeySet, &stack);",
+   "show": [
+    "m3",
+    "bres",
+    "n8"
+   ],
+   "merge": {
+    "bres": [
+     "b-0",
+     "b-1",
+     "b-2"
+    ]
+   }
+  },
+  {
+   "caption": "PopResult 检查栈里正好 1 个值，把 stack[0] 里的 Tensor 移出来返回；被移走的 IValue 变成 None。",
+   "code": "return std::move(stack[0]).to<Result>();",
+   "show": [
+    "m4",
+    "none",
+    "ret"
+   ],
+   "move": {
+    "ret": "bres"
+   }
+  },
+  {
+   "caption": "stack 是 BoxedKernelWrapper::call 的局部变量，函数返回时析构：剩下的 IValue 析构，vector 的堆内存释放。和第 1–6 步相比，多出来的就是第 7、9、10 步的分配、构造和析构。",
+   "show": [
+    "m5",
+    "free"
+   ],
+   "merge": {
+    "free": [
+     "none"
+    ]
+   }
+  }
+ ]
+}

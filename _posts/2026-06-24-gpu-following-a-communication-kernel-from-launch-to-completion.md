@@ -532,7 +532,7 @@ flowchart TB
 
 - **CPU 停在同步调用里**：Python 栈停在 `.item()`、`torch.cuda.synchronize()` 或某个隐式同步上，说明 CPU 在等 GPU（第二章第 1 节），真正的问题在 GPU 上排着的某个 kernel。
 - **GPU-Util 是 100% 还是 0%**：100% 说明有 kernel 赖在 SM 上不走，多数是通信 kernel 在等一个永远不来的 flag（第六章第 1 节）；0% 说明 GPU 没活干，问题在 CPU 侧，比如某个 rank 走了不同的分支、没有发出这次集合通信。
-- **[cuda-gdb](# "tip: NVIDIA 的 GPU 调试器，在 gdb 上加了查看 kernel、block、线程的命令")**：附着到进程后，`info cuda kernels` 列出这张卡上正在跑的 kernel 和它们的 grid，能确认卡住的是哪个。附着要求和 gdb 一样的 ptrace 权限（[《操作系统》第二章](/os-following-a-rank-from-launch-to-exit.html#二启动进程线程与环境变量)）。
+- **[cuda-gdb](# "tip: NVIDIA 的 GPU 调试器，在 gdb 上加了查看 kernel、block、线程的命令")**：附着到进程后，`info cuda kernels` 列出这张卡上正在跑的 kernel 和它们的 grid，能确认卡住的是哪个，用法见[《CUDA 编程模型与第一个 kernel》的「调试 kernel」一章](/cuda-programming-model-and-first-kernel.html#九出错了怎么查)。附着要求和 gdb 一样的 ptrace 权限（[《操作系统》第二章](/os-following-a-rank-from-launch-to-exit.html#二启动进程线程与环境变量)）。
 - **找到等的是谁**：同一次集合通信在各 rank 的序号、NCCL 的日志、PyTorch 的 Flight Recorder，这一套在[《通信调优与排障（下）》的「Flight Recorder」一章](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html#五flight-recorder按序号对齐各-rank-的记录)。
 
 ## 八、本文小结
