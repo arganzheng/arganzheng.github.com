@@ -1,0 +1,68 @@
+# 改前 / 改后 for /versions/ml-compiler-developer-workbench/2026-12-15/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总览：主线图"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "一章一框，按「看 IR → 锁定 pass → 写成测试 → 查变慢 → 改编译器 → 读 PR」重排；写 lit 测试提到性能回归之前。核心问题改成「怎样定位到是哪个 pass，并固定成一个几十行的 lit 测试」。"
+    why: "原来定位和测试之间隔着一整章性能回归，核心问题的最后一步接不上。「半小时」「20 行」没有依据，真实的测试是 33 行。"
+  - title: "总览：全篇跟一个真实的错误"
+    what: "换成 Triton 的 PR #10646：地址里的 `row % 192` 被换成 `(row / 192) * 128`，第 200 行从 136 读到 256。第三到五章和第八章都跟着它走。"
+    why: "原文只列步骤，没有一次真的从「结果错」走到测试。"
+  - title: "第四章第 2.1、2.2 节：二分的判据（改正事实）"
+    old: c02-old.webp
+    new: c02-new.webp
+    what: "改成用好版本接着编，配图说明为什么用坏版本分不出方向；补 6 轮的推演表，以及「跑完剩下的 pass」怎样做。"
+    why: "原文让同一个编译器从中间接着编：错误在前在后，结果都是错，7 轮之后什么也得不到。"
+  - title: "第四章第 2.3 节：时对时错的 bug"
+    what: "新增实测：坏版本两份输入各跑 60 次，错 5 次和 7 次，好版本 120 次全对。讲清为什么跑一次通过不算数，以及先抓住一份出错的 dump 再二分。"
+    why: "这个错误不是每次都出现，照普通的二分做会被带偏。"
+  - title: "第四章第 2.5、3 节：读 diff，找到出错的几行"
+    old: c03-old.webp
+    new: c03-new.webp
+    what: "贴两个版本的真实 IR，代入第 200 行，画出地址少了哪一项；再用图讲 `rematMapping` 里过期的一行和修复的 4 行 C++。"
+    why: "原来这里是 `convert_layout` 的计数，那里没有错误可找。计数的用法移到第三章。"
+  - title: "第四章第 1 节：解释器分得清什么（改正事实）"
+    what: "解释器对、编译错，说明错在前端或 pass；解释器也错，才是 kernel 自己的问题。附一段能跑的小 kernel 和输出。"
+    why: "原文把前端归到「解释器也错」那一边，但解释器不经过前端的代码生成。"
+  - title: "第五章：写成 lit 测试"
+    what: "用 #10646 的 33 行测试讲每行 `CHECK` 钉什么；新增 `triton-reduce` 的判断脚本，五条手工做法各对到测试里的一处；讲清测试在坏版本上也可能碰巧通过。"
+    why: "原来的两个长例子和本文的案子无关，也没有讲自动缩小。"
+  - title: "第六章第 2.2 节：结构差异（改正事实）"
+    old: c04-old.webp
+    new: c04-new.webp
+    what: "假设的回归换成能自己造的差异：`stride_ak` 从常量改成运行时参数，`async_copy_global_to_local` 从 6 个变成 3 个，配图说明 16 字节与 2 字节走的两条路，remark 用实际打印的那条。"
+    why: "原文说会打印「Pipelining load…」并在寄存器里提前几个迭代。实际编译出来不是这样：这个 load 根本没有进流水。"
+  - title: "第三章：看 IR"
+    what: "画图说明每份 dump 是 pass 之前的 IR；70、72、74 三个数进提示块；底层开关的表加「怎样关掉它」一列。改正：环境变量是 `DISABLE_PTXAS_OPT`；`--mlir-print-ir-after-change` 要和 `-after-all` 一起用；默认构建就能用 `-debug-only`。"
+    why: "排查时要的是开关；原文的几个名字和前提照做没有效果。"
+  - title: "第七章：加一个 pass"
+    what: "先给一个数 `convert_layout` 的最小 pass 全文，再列七步清单，每步对到例子。改正带选项的 pass 该用哪个宏；补一正一反的 pattern 用例和一个能手算的单元测试。"
+    why: "原来只有文件名，照做不出来；带选项的宏写错了，编译不过。"
+  - title: "第八章：倒着读一个真实的 PR"
+    what: "用 #10646 按「测试 → .td → C++ → compiler.py」走一遍；CODEOWNERS 的目录和 CONTRIBUTING 的引文按 v3.8.0 改正。"
+    why: "原来只有读法，没有例子。"
+removed:
+  - item: "首次构建、macOS 的两个问题、假 `ptxas`"
+    status: 挪走
+    to: "[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)"
+    why: "读者从那篇起就要用"
+  - item: "`expected-remark` 的 16 行例子与自测第 4 题"
+    status: 挪走
+    to: "[《AxisInfo》](/triton-compiler-ttir-analysis-axisinfo.html)；本文留两行写法"
+    why: "它就是那篇核心问题的可执行版本"
+  - item: "`@range` 的 `FileCheck` 例子"
+    status: 挪走
+    to: "[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)"
+    why: "那篇先用到 `CHECK`"
+  - item: "「半小时是熟练之后的量级」"
+    status: 删了
+    to: "—"
+    why: "没有依据"
+  - item: "`TRITON_BUILD_WITH_CCACHE` 与「发行版 wheel 没有调试日志」"
+    status: 删了
+    to: "第三章 2.2 写了正确的前提"
+    why: "前者只是编译缓存；后者与构建配置不符"
+  - item: "小结末尾对总结篇的介绍"
+    status: 删了
+    to: "过渡改接[《TVM》](/tvm-schedule-language-and-auto-tuning.html)"
+    why: "篇次对调"

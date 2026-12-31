@@ -1,0 +1,69 @@
+# 改前 / 改后 for /versions/tvm-schedule-language-and-auto-tuning/2026-12-13/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "总览：主线图"
+    old: c01-old.webp
+    new: c01-new.webp
+    what: "按「调度由谁来写」重排：人写（TensorIR → CPU 五步 → GPU → 下降），规则和搜索写（DLight、MetaSchedule、Relax），最后比较决定权。每框写结论，不再列小节名。"
+    why: "原来 DLight 和 MetaSchedule 挤在一章，图上看不出「谁来写」这条线。"
+  - title: "全篇跟第 37 行第 90 列"
+    what: "四种矩阵尺寸都看同一个元素落在哪一段循环、哪个线程、哪个 warp；开头加一张位置表。"
+    why: "原文每换一章就换一次尺寸，读者跟不住任何一个数。实测数字全部保留。"
+  - title: "第二章：不分离会怎样；TVM 与 MLIR 的关系"
+    what: "先把同一个矩阵乘写三遍，说明为什么要把调度单拎出来；新增一节，用对照表和图说明 TVM 自成一套 IR，只在一处数学库上可选依赖 MLIR。"
+    why: "总纲承诺了这一项，原文没有讲。"
+  - title: "第三章第 5 节：编出来的函数怎样被调用"
+    what: "新增：参数打包成 16 字节一格，入口检查、解包、计算，配图与对照表，和 Triton 的 launcher 并排；附三种传错参数的真实报错。第 1 节补一次真跑和 NumPy 对拍。"
+    why: "总纲承诺了这一项，原文只有「packed function」一句。"
+  - title: "第四章第 1.1 节：换循环顺序，结果不变"
+    old: c02-old.webp
+    new: c02-new.webp
+    what: "五步拆成五小节。第一步用 4 × 4 的数值例子和格子图讲清两种顺序的累加过程，再回到 128 讲快慢。"
+    why: "原文把五步塞在一张表里，没有解释为什么换了顺序还对。"
+  - title: "第四章：五步的耗时（弱化结论）"
+    what: "加 GFLOP/s 一列；写明第 2、4 步只差 3% 和 10%，又是单次数字，不能说更快。"
+    why: "原文没有波动数据，差别可能只是计时误差。"
+  - title: "第四章第 2 节：为什么被拒绝"
+    what: "先讲两种合法的 block，再用小表对比拆之前和拆之后；加「不会写错有前提」提示块。"
+    why: "原文断言调度「不会错」。源码里检查可以关掉，仿射绑定那项检查被注释掉了，`tensorize` 也不验证实现。"
+  - title: "第五章：循环怎样分到线程，数据由谁搬"
+    old: c03-old.webp
+    new: c03-new.webp
+    what: "先算搬进 shared memory 省多少读取（1/64），再用两张图说明 C[37, 90] 归哪个线程、它用的 128 个数由谁搬来，由此引出 barrier。十四行代码放在后面。"
+    why: "原文直接给十四行代码，看不出为什么要搬、为什么要 barrier。"
+  - title: "第六章：先 tensorize 后下降"
+    what: "顺序和执行一致；pass 清单改成表，写清前后变化与 Triton 的对应，次序按 v0.26 源码改正；原语一览移到这里，加「本文用在哪里」一列。"
+    why: "原来的清单是一串名字，次序有误；一览表出现时有一半原语还没讲。"
+  - title: "第七章：DLight 独立成章"
+    what: "加规则判定表（CUDA sm_70 以上、静态轴大于 64、f16 或 int8 才走 Tensor Core）；骨架分五段读；画出 16 个 warp 的分工，并与 Triton 并排。"
+    why: "原文没有说什么条件下走 Tensor Core，切块因子写成「查表」，实际是常量。"
+  - title: "第八章：MetaSchedule 独立成章"
+    old: c04-old.webp
+    new: c04-new.webp
+    what: "补 AutoTVM → Ansor → MetaSchedule 的演变、两条 trace 决策点对照图、一轮搜索的流程图；空间大小从自测移进正文，改正为 10⁵ 到 10⁶。"
+    why: "原来只有结果，没有过程；空间写成 10⁴ 到 10⁶，和自己的推导对不上。"
+  - title: "第九章：融合前后"
+    what: "画出 7 个算子变成 3 种 PrimFunc；按源码列出 zero pipeline 的几步；MLC-LLM 的规则列表按 2026-12-12 的代码改正。"
+    why: "融合只有文字；原来的规则列表与实际代码不符。"
+  - title: "第十章：设计空间"
+    what: "先画一条轴再给大表，每格第一句是结论；加 Halide；改正 XLA 的 autotuner 与 Inductor 的默认后端；从《编译器的骨架》移来「同一个 matmul，谁做决定」表并改正 TVM 一列。"
+    why: "原文把 XLA、IREE、Inductor 说成在轴的中间，和同一段后半句矛盾，它们在编译器全定的一端。"
+removed:
+  - item: "原语一览表"
+    status: 挪走
+    to: "本篇第六章第 3 节"
+    why: "那时每个原语都已经讲过。"
+  - item: "「生成的 LLVM IR（CPU）」一节"
+    status: 合并
+    to: "本篇第四章末的提示块；调用约定部分扩成第三章第 5 节"
+    why: "它是 CPU 那份调度的产物，放在 GPU 之后打断主线。"
+  - item: "JMH 提示块"
+    status: 挪走
+    to: "本篇第八章第 5 节"
+    why: "讲的是测量，和搜索放在一起。"
+  - item: "自测 4 的推导（155 种）"
+    status: 挪走
+    to: "本篇第八章第 3 节；自测换成切 128"
+    why: "它是核心问题的答案，不该只在自测里。"
+  - item: "小结末尾对工作台的介绍"
+    status: 删了
+    why: "工作台现在排在本篇之前，结尾改接总结篇。"
