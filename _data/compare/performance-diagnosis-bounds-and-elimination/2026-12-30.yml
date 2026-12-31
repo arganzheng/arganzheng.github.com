@@ -1,0 +1,52 @@
+# 改前 / 改后 for /versions/performance-diagnosis-bounds-and-elimination/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "开头换成一个能查到底的例子"
+    old: intro-old.webp
+    new: intro-new.webp
+    what: "原来是 vLLM 2024 年的「13 ms 一个 token」。改成示例：负载没变，上周 9 ms，今天 13 ms。"
+    why: "旧例子只能算出差 8 ms，查不到原因；新例子每一章都往前推一步，最后改好并验证。"
+  - title: "主线图：每一章写明例子走到哪"
+    old: main-old.webp
+    new: main-new.webp
+    what: "每个框加一条「示例」，从 13 ms 走到实测 9.1 ms。"
+    why: "只看图就能看出六章怎样接起来。"
+  - title: "第四章的分段账"
+    old: seg-old.webp
+    new: seg-new.webp
+    what: "33%、29%、38% 换成引擎一步的四段，新增一张图和一张表；多出的 4 ms 全在「排下一步」。旧数据移到同一节的提示块。"
+    why: "旧数据只有百分比，和 13 ms 不是同一个条件，加不起来；新的一份账能加出总时间。"
+  - title: "三种对照用到例子上"
+    old: ctrl-old.webp
+    new: ctrl-new.webp
+    what: "新增一张表：跨时间、跨机器、只换一个变量各得到什么。"
+    why: "原来只讲方法，没有演示。"
+  - title: "新增：持续剖析"
+    new: prof-new.webp
+    what: "讲它采什么、花多少、看不到什么、什么时候值得装，以 Parca Agent v0.52.1 为例。"
+    why: "原来的工具都只能抓现在，「昨天慢过，今天正常」没有办法查。"
+  - title: "验证：先预测，再实测"
+    old: verify-old.webp
+    new: verify-new.webp
+    what: "用例子预测 9.0 ms、快 1.44 倍；停掉同机任务实测 9.1 ms，再启动又回到 12.9 ms。2.7 倍对不上 2.63 倍的案例移到提示块。"
+    why: "把预测、改一处、反过来再测一次，完整走一遍。"
+removed:
+  - item: "vLLM 2024 年的 33%、29%、38% 分段"
+    status: 挪走
+    to: "[第四章第 4 节的提示块](/performance-diagnosis-bounds-and-elimination.html#4-例子多出来的-4-ms-全在排下一步)"
+    why: "是真实数据，留作案例；不再当主例子。"
+  - item: "两组数条件不同，不能相乘；旧版本的比例已经不成立"
+    status: 挪走
+    to: "[第四章第 4 节的提示块](/performance-diagnosis-bounds-and-elimination.html#4-例子多出来的-4-ms-全在排下一步)"
+    why: "跟着那组数据一起放。"
+  - item: "排查记录里「HTTP 和引擎共用一把全局解释器锁」一行，以及挪到另一个进程的做法"
+    status: 挪走
+    to: "[第四章第 4 节的提示块](/performance-diagnosis-bounds-and-elimination.html#4-例子多出来的-4-ms-全在排下一步)"
+    why: "属于那个案例；记录表换成示例的四行。"
+  - item: "「消除一段最多能快多少」的图、HTTP 减半只有 1.20 倍、2.7 倍对不上 2.63 倍"
+    status: 挪走
+    to: "[第七章第 2 节的提示块](/performance-diagnosis-bounds-and-elimination.html#2-改一处测一次)"
+    why: "同一个案例的后半段。"
+  - item: "代码块后面各自一句的「没有在真实集群上运行过」"
+    status: 合并
+    to: "[第一章的验证表](/performance-diagnosis-bounds-and-elimination.html#1-本文的章节安排)"
+    why: "同样的话在一篇里重复多次；合成一张表，还能看出每个脚本具体缺哪一步验证。"

@@ -6,51 +6,51 @@ subtitle: "Diffusion Training Objectives and Their System Costs: Timesteps, Capt
 date: 2026-08-29
 tags: [Multimodal, VLM, Diffusion, DiT, Video Generation, Training, torchtitan, Megatron, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-31
 ---
 
-> **更新 @2026-12-29**：torchtitan v0.3.0 → v0.5.0，Megatron-Bridge v0.7.1 → v0.8.0，diffusers v0.40.0 → v0.44.0。结论变了两处：torchtitan 有了内置的 EMA（`optim.ema`，默认关），见第七章；torchtitan 打开 CP 时，同一个样本的各个 CP rank 会抽到不同的时间步与噪声，见第二章。
+> **更新 @2026-12-31**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0、diffusers v0.44.0 与 PyTorch v2.16.0，都发布于本文日期之后。Megatron-Bridge 的仓库已归档，v0.8.0 是最后一个版本。
 
-LLM（Large Language Model，大语言模型）训练的 loss 是下一个 token 的交叉熵：一个 batch 定了，loss 就定了，同一批数据算两遍得到同一个数；模型只有一份正在训练的权重，加上优化器状态。扩散模型训练的一步，前向加反向的结构与 LLM 相同（[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)第三章：一个样本只走一次去噪网络），但在这之外多了三样东西：
+LLM（Large Language Model，大语言模型）训练的 loss 是下一个 token 的交叉熵：一个 batch 定了，loss 就定了，同一批数据算两遍得到同一个数；模型只有一份正在训练的权重，加上优化器状态。扩散模型训练的一步，前向加反向的结构与 LLM 相同（[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)：一个样本只走一次去噪网络），但在这之外多了三样东西：
 
 1. **时间步与噪声**：每个样本在 GPU 上再抽一个时间步 $$t$$ 和一份与 latent 同形状的噪声，loss 本身成了随机量；
 2. **CFG 置空**：为了推理时能做 [CFG](# "tip: Classifier-Free Guidance，无分类器引导：推理每步多算一次无条件（或负向提示词）的前向，按强度把两个预测合成。")，训练时按一定概率把文本条件换掉；
-3. **EMA 权重**：训练的权重之外再维护一份 [EMA](# "tip: Exponential Moving Average，指数滑动平均：每步把当前权重按小比例混进一份影子权重，评测与发布用这份影子。")（Exponential Moving Average，指数滑动平均）权重，评测和发布用它。
+3. **EMA 权重**：训练的权重之外再维护一份 [EMA](# "tip: Exponential Moving Average，指数滑动平均：每步把当前权重按小比例混进一份影子权重，评测与发布用这份影子。") 权重（按时间平滑过的一份副本，下文叫**影子**），评测和发布用它。
 
 三样都不改 FLOP 账，却各有系统代价。贯穿全篇的例子沿用[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)：torchtitan v0.5.0 的 `flux_dev` 默认配置，8 张 H100 用 [FSDP](# "tip: Fully Sharded Data Parallel，完全分片数据并行：参数、梯度、优化器状态都按卡切开，用到某层时再 all-gather 收齐。")（分片度 8）训 FLUX.1-dev 的 11.9B [DiT](# "tip: Diffusion Transformer，用 Transformer 做去噪网络的扩散模型主干。")，图像 256²，每卡每步 32 个样本（全局 256 个），训练 30,000 步，一步约 3.78 s。本文的核心问题是：
 
-> **时间步取均匀还是 logit-normal、要不要 shift 与 loss 加权，在系统上改变什么，一步里又有几个独立的时间步？[^q0] CFG 置空在三个框架里各在哪决定、换成什么，系统上要准备什么？[^q1] 给 12B 的 DiT 加 EMA，8 卡 FSDP 下每卡多占多少显存、每步多花多少时间？EMA 权重该放卡上、放 CPU，还是只在保存 checkpoint 时算？[^q2] 混合精度下，flow matching 一步里的时间步、加噪、目标与 loss 各是什么精度，哪里会丢精度？[^q3]**
+> **一步里抽多少个独立的时间步、按什么分布抽、怎样加权，在系统上改变什么？[^q0] 给 12B 的 DiT 加 EMA，8 卡 FSDP 下每卡多占多少显存、每步多花多少时间，影子该放在哪？[^q1]**
 
 > **扩散训练的三样附加项都不改 FLOP 账：时间步采样改的是 loss 的方差，也就改了一步该有多少个独立样本；CFG 置空改的是数据管线要准备什么；EMA 多一份 fp32 权重，代价按字节记——显存、每步一次逐元素更新的带宽、checkpoint 的大小。**
 
 ## 一、总览
 
-本文按**这三样东西在一步训练里出现的先后**组织：先抽时间步与噪声（第二到四章），再决定文本条件是否置空（第五章），前向反向之后优化器更新，EMA 跟在优化器后面（第六、七章）；loss 的数值问题横跨整步，放在第八章；第九章把三个框架放进一张表并给出账本脚本。时间步占三章，是因为它同时牵涉分布、随机数在各卡上的安排和 batch 大小三件事；EMA 占两章，一章算账，一章讲放法与 checkpoint。
+三样东西按一步训练里出现的先后讲：先抽时间步与噪声（第二到四章），再决定文本条件是否置空（第五章），优化器更新之后是 EMA（第六、七章）。数值精度横跨整步，放在第八章。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 480}}}%%
 %% 图：本篇主线：一步训练里时间步、置空、EMA 依次出现，各记一笔系统账
 flowchart TB
-    subgraph TS["时间步与噪声（第二至四章）"]
+    subgraph TS["时间步与噪声：代价记在 loss 的方差上（第二至四章）"]
         direction TB
-        C2["<b>一步多出的随机量（第二章）</b><br/>• 时间步 t、噪声 ε、置空，各在哪抽、什么形状<br/>• 同一样本的卡要相同，不同样本的卡要不同"]
-        C3["<b>时间步的取法（第三章）</b><br/>• 均匀、logit-normal、mode<br/>• shift：σ = s·u / (1 + (s − 1)·u)"]
-        C4["<b>时间步的系统代价（第四章）</b><br/>• 一步有几个独立的 t<br/>• loss 加权与有效样本数"]
+        C2["<b>一步多出的随机量（第二章）</b><br/>• 时间步、噪声、置空，各在哪抽、什么形状<br/>• 同一样本的几张卡要相同，不同样本要不同<br/>• 两个框架各做错一半"]
+        C3["<b>时间步的取法（第三章）</b><br/>• 两端容易、中间难，所以多抽中间<br/>• 分辨率越高越要往噪声端推：shift<br/>• 均匀、logit-normal、mode 六种配方对照"]
+        C4["<b>时间步的系统代价（第四章）</b><br/>• loss 方差多出一项：不同 σ 的平均 loss 不同<br/>• 靠独立的 σ 个数平均掉，不是靠样本数<br/>• 加权按有效样本数折算"]
         C2 -- "t 从什么分布里抽" --> C3
         C3 -- "分布与个数决定 loss 方差" --> C4
     end
-    C5["<b>CFG 置空（第五章）</b><br/>• 数据侧逐样本、训练步里整批、不置空<br/>• 空文本嵌入与全零张量"]
-    subgraph EMA["EMA（第六、七章）"]
+    C5["<b>CFG 置空：代价记在数据管线上（第五章）</b><br/>• 逐样本换空文本、整批换全零、不置空<br/>• 空文本的嵌入不是全零张量"]
+    subgraph EMA["EMA：代价按字节记（第六、七章）"]
         direction TB
-        C6["<b>EMA 的账（第六章）</b><br/>• 11.9B × 4 字节 = 44.3 GiB<br/>• 每卡每步 5–14 ms（分片时）"]
-        C7["<b>EMA 放在哪（第七章）</b><br/>• 卡上分片、CPU、降频<br/>• torchtitan 的 optim.ema<br/>• checkpoint 多三分之一"]
+        C6["<b>一份影子的账（第六章）</b><br/>• 11.9B × 4 字节 = 44.3 GiB，分片后每卡 5.54 GiB<br/>• 每步读写一遍：分片时 5–14 ms"]
+        C7["<b>影子放在哪（第七章）</b><br/>• 卡上分片、CPU、降频；只在保存时算做不到<br/>• torchtitan 的 optim.ema<br/>• checkpoint 大三分之一"]
         C6 -- "显存与带宽怎样摆" --> C7
     end
-    C8["<b>混合精度下的数值（第八章）</b><br/>• 时间步进模型前变成 bf16<br/>• loss 一律升到 fp32"]
-    C9["<b>实现对照与练习（第九章）</b><br/>• 三个框架一张表<br/>• diffusion_objective_ledger.py"]
-    C4 -- "条件这一侧的随机量" --> C5
-    C5 -- "前向反向、优化器之后" --> C6
-    C7 -- "整步的精度" --> C8
+    C8["<b>混合精度下的数值（第八章）</b><br/>• 时间步进模型前变成 bf16，0.5–1 之间只有 128 个值<br/>• loss 一律升到 fp32 再求和"]
+    C9["<b>三个框架的对照（第九章）</b><br/>• torchtitan、Megatron-Bridge、diffusers"]
+    TS -- "条件这一侧的随机量" --> C5
+    C5 -- "前向反向、优化器之后" --> EMA
+    EMA -- "整步的精度" --> C8
     C8 -- "三个框架各怎样做" --> C9
     classDef rnd fill:#fff3e0,stroke:#b45309;
     classDef cond fill:#f3e5f5,stroke:#7b1fa2;
@@ -64,17 +64,6 @@ flowchart TB
     class C9 cmp;
 ```
 
-**说明**：
-
-- **一步多出的随机量**：一步里多抽的时间步、噪声与置空，以及它们在各卡上该怎样安排（[第二章](#二一步训练多出的随机量时间步噪声与置空)）。
-- **时间步的取法**：均匀、logit-normal、mode 与 shift 几种分布的比较（[第三章](#三时间步的取法均匀logit-normalmode-与-shift)）。
-- **时间步的系统代价**：把分布、抽取个数和 loss 加权换算成有效样本数（[第四章](#四时间步采样的系统代价loss-方差加权与-batch)）。
-- **CFG 置空**：条件这一侧，置空在哪决定、换成什么、多花什么（[第五章](#五cfg-置空在哪决定换成什么)）。
-- **EMA 的账**：EMA 的显存与每步更新的带宽（[第六章](#六ema-的账显存与每步更新)）。
-- **EMA 放在哪**：几种放法、torchtitan 内置的实现和 checkpoint（[第七章](#七ema-放在哪卡上cpu降频与-checkpoint)）。
-- **混合精度下的数值**：逐个张量看时间步与 loss 的精度（[第八章](#八混合精度下的数值时间步与-loss-的精度)）。
-- **实现对照与练习**：三个框架一张表与账本脚本（[第九章](#九实现对照与练习)）。
-
 和 LLM 训练放在一起看，三样东西各落在账上的哪一栏：
 
 | 附加项 | LLM 训练里 | 扩散训练里 | 改 FLOP 账吗 | 系统账记在哪 |
@@ -85,26 +74,12 @@ flowchart TB
 
 Table: 扩散训练的三样附加项与 LLM 训练的对照
 
-### 本文的章节安排
-
-| 章 | 主题 | 内容 |
-|---|---|---|
-| 二 | 一步多出的随机量 | LLM 的 loss 由 batch 决定<br/>时间步、噪声、置空的形状与精度<br/>随机数在各并行维度上的安排 |
-| 三 | 时间步的取法 | torchtitan 的均匀采样<br/>diffusers 的 logit-normal 与 mode<br/>Megatron-Bridge 的 shift 与混入均匀<br/>六种取法的 σ 分布 |
-| 四 | 时间步的系统代价 | loss 的两层随机<br/>每步有几个独立的时间步<br/>loss 加权与有效样本数<br/>batch 该多大 |
-| 五 | CFG 置空 | 训练为什么要置空<br/>三个框架的四种做法<br/>各自的系统影响 |
-| 六 | EMA 的账 | EMA 的公式与衰减调度<br/>`EMAModel` 的实现<br/>FSDP 下每卡的状态<br/>每步更新的带宽账 |
-| 七 | EMA 放在哪 | 卡上分片、放 CPU、降频<br/>为什么不能只在保存时算<br/>torchtitan 的 `optim.ema`<br/>checkpoint 与恢复 |
-| 八 | 混合精度下的数值 | 一步里每个张量的精度<br/>时间步进模型前变成 bf16<br/>loss 用 fp32 算<br/>加权与检查的开销 |
-| 九 | 实现对照与练习 | 三个框架的对照表<br/>`diffusion_objective_ledger.py`<br/>实践建议 |
-| 十 | 本文小结 | |
-| 十一 | 自测 | 7 道题 |
-
-Table: 本文的章节安排
+> [!NOTE]
+> 还有一类附加项这里不单独讲：表示对齐，例如 REPA。训练时让 DiT 中间层的特征去对齐一个预训练视觉编码器（DINOv2）的特征，收敛快得多（算法见[《Latent Diffusion 与 DiT》](/latent-diffusion-dit-and-text-to-image-recipes.html)）。它在系统上多的是一个冻结的视觉编码器，每步对干净的图像做一次前向，账怎样算见[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)；三个框架的配方都没有带它。
 
 ## 二、一步训练多出的随机量：时间步、噪声与置空
 
-> **扩散训练的一步在 GPU 上多抽哪些随机数？一个样本被切到几张卡上时，这几张卡该抽到相同还是不同的值？[^q4]**
+> **扩散训练的一步在 GPU 上多抽哪些随机数？一个样本被切到几张卡上时，这几张卡该抽到相同还是不同的值？[^q2]**
 
 ### 1. LLM 的 loss 只由 batch 决定
 
@@ -112,7 +87,7 @@ LLM 预训练的一步：数据加载器给出一批 token，模型前向算出�
 
 ### 2. 扩散训练一步抽三样随机量
 
-torchtitan 训 FLUX 的一步分在两处：模型自己的 `preprocess_inputs` 编码、加噪，通用的训练引擎做前向、loss 和反向。前一处在冻结编码（[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)第二章）之后有这几行：
+torchtitan 训 FLUX 的一步分在两处：模型自己的 `preprocess_inputs` 编码、加噪，通用的训练引擎做前向、loss 和反向。前一处在冻结编码之后有这几行：
 
 ```python title="torchtitan/models/flux/model.py：FluxModel.preprocess_inputs 的加噪（v0.5.0，节选）"
 with torch.no_grad(), torch.device(image_encodings.device):
@@ -143,7 +118,7 @@ return (
 )
 ```
 
-返回的四项依次是模型输入、标签、模型的其余参数、loss 的其余参数。引擎拿到以后与训练 LLM 走同一段代码：
+返回的四项依次是模型输入、标签、模型的其余参数、loss 的其余参数。引擎拿到以后，与训练 LLM 走同一段代码：
 
 ```python title="torchtitan/training_engine.py：_non_pp_forward_backward_microbatch（v0.5.0，节选）"
 pred = self.model_parts[0](inputs, **model_kwargs)
@@ -159,10 +134,10 @@ loss.backward()
 
 1. [噪声](#noise)与 [VAE](# "tip: Variational Autoencoder，变分自编码器：训练时用编码器把图像压成 latent。") 输出的 latent 同形状同精度：256² 时每卡 $$[32, 16, 32, 32]$$ 个 [bf16](# "tip: bfloat16：8 位指数、7 位尾数的 16 位浮点，范围与 fp32 相同，有效数字只有 8 位。")，1 MiB；
 2. [时间步](#rand)每个样本一个，在 $$[0, 1)$$ 上均匀取，fp32，在默认的 CUDA 随机数生成器上抽；
-3. [加噪](#mixlat)是 $$x_t = (1-t)\,x_0 + t\,\epsilon$$，目标是 $$v = \epsilon - x_0$$（[目标](#tgt)），推导与手算见《负载画像》第三章；
+3. [加噪](#mixlat)是 $$x_t = (1-t)\,x_0 + t\,\epsilon$$，目标是 $$v = \epsilon - x_0$$（[目标](#tgt)），推导与手算见《负载画像》；
 4. 模型[拿到的时间步](#tin)与加噪用的是同一个 $$t$$，[loss](#lossfn) 是预测与目标的均方误差（MSE，Mean Squared Error）。
 
-第三样随机量在数据加载器的后台线程里：每个样本的 [T5](# "tip: T5-XXL 文本编码器，把 prompt 编码成 512 × 4096 的序列。")、[CLIP](# "tip: CLIP ViT-L/14 的文本编码器，输出一个 768 维的池化向量。") 两路文本各以 0.447 的概率换成空字符串的 token（第五章）。三样随机量的形状、位置与精度：
+第三样随机量在数据加载器的后台线程里：每个样本的 [T5](# "tip: T5-XXL 文本编码器，把 prompt 编码成 512 × 4096 的序列。")、[CLIP](# "tip: CLIP ViT-L/14 的文本编码器，输出一个 768 维的池化向量。") 两路文本各以 0.447 的概率换成空字符串的 token。0.447 是 $$\sqrt{0.2}$$，这样两路都空的样本正好占 20%（第五章）。三样随机量的形状、位置与精度：
 
 ![一步训练里时间步、噪声与置空的张量流（torchtitan flux_dev，每卡）](/img/in-post/diffusion-training-objective-system-costs-step-tensors.svg)
 
@@ -179,12 +154,15 @@ loss.backward()
 - **同一个样本被切到几张卡上**（[TP](# "tip: Tensor Parallel，张量并行：把一层的矩阵按行或列切到几张卡上。")、[CP](# "tip: Context Parallel，上下文并行：把一条序列按 token 切到几张卡上，attention 时交换 K、V。")）：这几张卡必须抽到同一个 $$t$$ 和同一份噪声，否则一个样本的几段 token 按不同的 $$t$$ 加噪；
 - **不同的样本**（不同的 DP rank、同一卡上不同的 micro-batch）：应当抽到互不相关的值，否则全局 batch 里独立的 $$(t, \epsilon)$$ 比样本少。
 
-两个框架都只做对了一半：
+![哪些卡要抽到同一个 σ，哪些要不同](/img/in-post/diffusion-training-objective-system-costs-rng-rule.svg)
 
-- **torchtitan**：各 DP rank 不同，这一条是对的；各 CP rank 也不同，打开 CP 就违反了第一条。`FluxTrainer.__init__` 调 `set_determinism(distinct_seed_mesh_axes=["cp", "dp_shard", "dp_replicate"])`，种子加上这三个维度的 rank 偏移，注释写的理由是「data-parallel ranks need distinct model RNG streams」。而 `preprocess_inputs` 先在每张卡上各自抽 $$t$$ 与噪声，再调 `shard_tensors` 取本卡的那一段 token，所以 CP = 2 时一张图的前半段与后半段按不同的 $$t$$ 加噪，两张卡的调制向量也来自不同的 $$t$$（读源码得出的结论，没有运行验证）。`flux_dev` 默认 CP = 1，不受影响；要开 CP，先从这个列表里去掉 `"cp"`；
-- **Megatron-Bridge**：`_set_random_seed` 只给种子加 $$100 \times$$ [PP](# "tip: Pipeline Parallel，流水线并行：把模型按层切成几段放在不同的卡上。") rank，要打开 `rng.data_parallel_random_init` 才再加 $$10 \times$$ DP rank，而 FLUX、Wan 的配方只设 `RNGConfig(seed=1234)`；Megatron-Core 的 `model_parallel_cuda_manual_seed` 把默认 CUDA 生成器设成这个种子。训练步里的 `torch.rand`、`torch.randn_like` 都用默认生成器，所以**同一步里各 DP rank 抽到同样的 $$\sigma$$，形状相同时噪声也逐元素相同**（读源码得出的结论）。
-
-Megatron-Bridge 的两个配方都是 DP = 1（FLUX 用 2 卡 TP2，Wan 14B 用 8 卡 TP2 × CP4），所以这一点在配方里看不出来；把 FLUX 配方扩到 4 个 DP 组、全局 batch 仍是 16 时，16 个样本只有 4 组不同的 $$(\sigma, \epsilon)$$。要让各 DP rank 抽到不同的值，就得让种子带上 DP rank：打开 `data_parallel_random_init`（它的本意是让各 DP rank 的参数初始化不同，从预训练权重加载时没有副作用），或者在训练步里用一个按 DP rank 播种的 `torch.Generator` 专门抽 $$\sigma$$ 与噪声。这个问题已报给上游（[NVIDIA-NeMo/Megatron-Bridge#7331](https://github.com/NVIDIA-NeMo/Megatron-Bridge/issues/7331)）。
+> [!WARNING]
+> **两个框架都只做对了一半。**
+>
+> - **torchtitan**：各 DP rank 不同，这一条是对的；各 CP rank 也不同，打开 CP 就违反了第一条。`FluxTrainer.__init__` 调 `set_determinism(distinct_seed_mesh_axes=["cp", "dp_shard", "dp_replicate"])`，种子加上这三个维度的 rank 偏移，注释写的理由是「data-parallel ranks need distinct model RNG streams」。而 `preprocess_inputs` 先在每张卡上各自抽 $$t$$ 与噪声，再调 `shard_tensors` 取本卡的那一段 token，所以 CP = 2 时一张图的前半段与后半段按不同的 $$t$$ 加噪，两张卡的调制向量也来自不同的 $$t$$（读源码得出的结论，没有运行验证）。`flux_dev` 默认 CP = 1，不受影响；要开 CP，先从这个列表里去掉 `"cp"`；
+> - **Megatron-Bridge**：`_set_random_seed` 只给种子加 $$100 \times$$ [PP](# "tip: Pipeline Parallel，流水线并行：把模型按层切成几段放在不同的卡上。") rank，要打开 `rng.data_parallel_random_init` 才再加 $$10 \times$$ DP rank，而 FLUX、Wan 的配方只设 `RNGConfig(seed=1234)`；Megatron-Core 的 `model_parallel_cuda_manual_seed` 把默认 CUDA 生成器设成这个种子。训练步里的 `torch.rand`、`torch.randn_like` 都用默认生成器，所以**同一步里各 DP rank 抽到同样的 $$\sigma$$，形状相同时噪声也逐元素相同**（读源码得出的结论）。
+>
+> Megatron-Bridge 的两个配方都是 DP = 1（FLUX 用 2 卡 TP2，Wan 14B 用 8 卡 TP2 × CP4），所以这一点在配方里看不出来；把 FLUX 配方扩到 4 个 DP 组、全局 batch 仍是 16 时，16 个样本只有 4 组不同的 $$(\sigma, \epsilon)$$。要让各 DP rank 抽到不同的值，就得让种子带上 DP rank：打开 `data_parallel_random_init`（它的本意是让各 DP rank 的参数初始化不同，从预训练权重加载时没有副作用），或者在训练步里用一个按 DP rank 播种的 `torch.Generator` 专门抽 $$\sigma$$ 与噪声。这个问题已报给上游（[NVIDIA-NeMo/Megatron-Bridge#7331](https://github.com/NVIDIA-NeMo/Megatron-Bridge/issues/7331)）。 有 4 个 DP 组时，在 `sample_timesteps` 里打印每个 rank 的 `sigma`，就能看出打开前后的差别。
 
 ### 4. 小结
 
@@ -193,13 +171,28 @@ Megatron-Bridge 的两个配方都是 DP = 1（FLUX 用 2 卡 TP2，Wan 14B 用 
 
 ## 三、时间步的取法：均匀、logit-normal、mode 与 shift
 
-三个框架里，时间步的取法有三类：直接均匀取；先从别的分布取一个 $$u \in [0, 1]$$ 当作 $$\sigma$$；取完 $$u$$ 再做一次 shift 变换。下文用 $$\sigma$$ 指加噪公式里的那个系数（$$x_t = (1-\sigma)\,x_0 + \sigma\,\epsilon$$），torchtitan 的代码里它就叫 `timesteps`，Megatron-Bridge 与 diffusers 把 $$\sigma \times 1000$$ 叫 `timesteps`。
+> **为什么不均匀地抽时间步？三个框架各按什么分布抽？[^q3]**
 
-### 1. 均匀：torchtitan
+下文用 $$\sigma$$ 指加噪公式里的那个系数（$$x_t = (1-\sigma)\,x_0 + \sigma\,\epsilon$$）。torchtitan 的代码里它就叫 `timesteps`，Megatron-Bridge 与 diffusers 把 $$\sigma \times 1000$$ 叫 `timesteps`。
+
+### 1. 为什么不均匀取
+
+两个理由，各对应一种变换：
+
+- **两端容易学，中间难**。$$\sigma$$ 接近 0 时图像几乎是干净的，接近 1 时几乎全是噪声，这两种情形网络能做的都不多；真正要判断「这里该是什么」的是中间。所以多抽中间，少抽两端：**logit-normal** 与 **mode**。
+- **分辨率越高，同样的 $$\sigma$$ 破坏得越少**。一片蓝天在 256² 里占 1 个 token，在 512² 里占 4 个；给每个 token 加同样强度的独立噪声，4 个一平均，噪声就只剩一半，天是什么颜色更容易看出来。要破坏得一样彻底，$$\sigma$$ 就得往 1 推：**shift**。SD3 的论文（Esser 等，2024）给的换算是，token 数从 $$n$$ 变成 $$m$$ 时 $$s = \sqrt{m/n}$$，1024² 实际取 3。
+
+一个 $$\sigma$$ 就是这样一步步得到的：
+
+![从正态分布的 z 到加噪用的 σ](/img/in-post/diffusion-training-objective-system-costs-sigma-chain.svg)
+
+三个框架用的是这条链的不同部分：torchtitan 直接均匀取，diffusers 有前两步，Megatron-Bridge 三步都有。
+
+### 2. 均匀：torchtitan
 
 torchtitan 只有一行 `timesteps = torch.rand((batch_size,))`，$$\sigma$$ 在 $$[0, 1)$$ 上均匀。没有配置项可以换分布，也没有 loss 加权。
 
-### 2. logit-normal 与 mode：diffusers
+### 3. logit-normal 与 mode：diffusers
 
 diffusers 的 [SD3](# "tip: Stable Diffusion 3，Stability AI 的 MMDiT 文生图模型，提出了 logit-normal 时间步采样。")、FLUX 一类训练脚本调同一个函数取 $$u$$：
 
@@ -235,7 +228,7 @@ def compute_density_for_timestep_sampling(
 2. [mode](#mode) 把均匀的 $$u$$ 过一个单调函数 $$f(u) = 1 - u - s\,(\cos^2(\pi u/2) - 1 + u)$$，`mode_scale` $$s$$ 默认 1.29。$$s = 0$$ 时就是均匀；$$s = 1.29$$ 时在 $$\sigma = 0.5$$ 处是一个尖峰（密度约 3.8），两端的密度约 $$1/(1+s) = 0.44$$，比 logit-normal 厚。
 3. 训练脚本 `train_dreambooth_flux.py` 拿到 $$u$$ 以后还要离散化：`indices = (u * 1000).long()`，再从调度器的 1000 个 `timesteps` 里按下标取，所以 diffusers 的 $$\sigma$$ 只有 1000 档。`--weighting_scheme` 默认是 `none`，即均匀。
 
-### 3. shift 与混入均匀：Megatron-Bridge
+### 4. shift 与混入均匀：Megatron-Bridge
 
 Megatron-Bridge 的 FLUX 与 Wan 共用 `FlowMatchingPipeline`：
 
@@ -274,7 +267,7 @@ timesteps = sigma * self.num_train_timesteps
 
 Table: Megatron-Bridge v0.8.0 里 FLUX 与 Wan 的时间步默认取法
 
-### 4. 六种取法的 σ 分布
+### 5. 六种取法的 σ 分布
 
 把这几种取法画在一起（概率密度按公式算，混合分布按比例合成）：
 
@@ -294,15 +287,18 @@ Table: 六种取法下 σ 落在两端与中间的概率（按 200 万次抽样�
 **说明**：
 
 1. **logit-normal 把两端的样本减到均匀的七分之一**：$$\sigma < 0.1$$ 或 $$> 0.9$$ 的样本从 20% 降到 2.8%。一个全局 256 样本的 batch，均匀取时两端各约 26 个，logit-normal 各约 3.6 个。
-2. **shift 把重心推向噪声端**：Wan 的预训练配方有 20% 的样本落在 $$\sigma > 0.9$$（微调配方 25%），是均匀取法的两倍。shift 的理由是算法上的（SD3 的论文，Esser 等，2024：分辨率越高，同样的噪声破坏的信息越少，要更多的噪声）；系统上它改变的只是各个 $$\sigma$$ 出现的频率，不改算量。
-3. 这些取法都不改 FLOP 账（《负载画像》第三章第 4 节）。它们的系统代价在下一章。
+2. **shift 把重心推向噪声端**：Wan 的预训练配方有 20% 的样本落在 $$\sigma > 0.9$$（微调配方 25%），是均匀取法的两倍。系统上 shift 改变的只是各个 $$\sigma$$ 出现的频率，不改算量。
+3. 这些取法都不改 FLOP 账。它们的系统代价在下一章。
 
-### 5. 小结
+### 6. 小结
 
+- 多抽中间用 logit-normal 或 mode，分辨率高时用 shift 往噪声端推。
 - torchtitan 均匀；diffusers 提供 logit-normal 与 mode，脚本默认均匀，且离散成 1000 档；Megatron-Bridge 默认 logit-normal，每个 micro-batch 以一定概率整批换成均匀，Wan 再做 shift。
 - logit-normal(0, 1) 让 $$\sigma$$ 落在两端各 10% 区间的概率从 10% 降到 1.4%；Wan 预训练配方的 shift 让 20% 的样本落在 $$\sigma > 0.9$$。
 
 ## 四、时间步采样的系统代价：loss 方差、加权与 batch
+
+> **为什么扩散训练的 loss 比 LLM 抖得厉害？batch 该按什么数来定？[^q4]**
 
 ### 1. loss 的两层随机
 
@@ -317,6 +313,12 @@ $$
 $$
 \operatorname{Var}(w\ell) = \underbrace{\mathbb{E}_\sigma\!\left[\operatorname{Var}(w\ell \mid \sigma)\right]}_{\text{同一个 } \sigma \text{ 下，数据与噪声的随机}} + \underbrace{\operatorname{Var}_\sigma\!\left(\mathbb{E}[w\ell \mid \sigma]\right)}_{\text{不同 } \sigma \text{ 的平均 loss 不同}}
 $$
+
+用六个样本算一遍。三个 $$\sigma$$，各抽到两个样本：
+
+![loss 方差的两项：同一个 σ 内的散布与不同 σ 之间的起伏](/img/in-post/diffusion-training-objective-system-costs-loss-variance.svg)
+
+如果这一步六个样本都用同一个 $$\sigma$$，散布只剩橙点那一项（0.01），看起来很稳；可是下一步换一个 $$\sigma$$，整批的 loss 就从 1.0 跳到 0.4。第二项没有消失，只是从一步之内挪到了步与步之间。
 
 LLM 只有第一项（数据的随机）。第二项是扩散训练多出来的，它的大小由两件事决定：
 
@@ -346,7 +348,15 @@ Table: 一步训练里独立的时间步个数（按配方默认值与源码推�
 
 ### 3. loss 加权与有效样本数
 
-加权让第二项更大或更小。三个框架里的权重：
+按 $$\sigma$$ 给 loss 加权，等于让一部分样本少算一点。权重太集中，一批样本就白算了大半。衡量它的是加权平均的 Kish 有效样本数：
+
+$$
+B_\text{eff} = \frac{\left(\sum_i w_i\right)^2}{\sum_i w_i^2}
+$$
+
+![Kish 有效样本数的三个小例子](/img/in-post/diffusion-training-objective-system-costs-kish.svg)
+
+三个框架里的权重：
 
 ```python title="src/diffusers/training_utils.py：compute_loss_weighting_for_sd3（v0.44.0）"
 def compute_loss_weighting_for_sd3(weighting_scheme: str, sigmas=None):
@@ -363,13 +373,7 @@ def compute_loss_weighting_for_sd3(weighting_scheme: str, sigmas=None):
 
 Megatron-Bridge 的 `compute_loss` 在 `use_loss_weighting=True`（Wan 默认）时用 `loss_weight = 1.0 + self.flow_shift * sigma`，FLUX 关掉。
 
-衡量一组权重把多少样本「浪费」掉，可以用加权平均的 Kish 有效样本数：
-
-$$
-B_\text{eff} = \frac{\left(\sum_i w_i\right)^2}{\sum_i w_i^2}
-$$
-
-所有权重相等时 $$B_\text{eff} = B$$；一个权重远大于其他时 $$B_\text{eff} \to 1$$。它只看权重的集中程度，假设各样本未加权的 loss 方差相近；在 $$\sigma$$ 小的一端未加权的 loss 并不小（第 1 节），这个假设偏乐观。手算三个样本，$$\sigma = 0.01, 0.5, 0.9$$，用 `sigma_sqrt`：$$w = 10{,}000,\ 4,\ 1.23$$，$$B_\text{eff} = 10{,}005.2^2 / (10^8 + 16 + 1.5) = 1.001$$，三个样本只顶一个。
+$$B_\text{eff}$$ 只看权重的集中程度，假设各样本未加权的 loss 方差相近；在 $$\sigma$$ 小的一端未加权的 loss 并不小（第 1 节），这个假设偏乐观。手算三个样本，$$\sigma = 0.01, 0.5, 0.9$$，用 `sigma_sqrt`：$$w = 10{,}000,\ 4,\ 1.23$$，$$B_\text{eff} = 10{,}005.2^2 / (10^8 + 16 + 1.5) = 1.001$$，三个样本只顶一个。
 
 ```python title="Kish 有效样本数：两个求和就是两个循环"
 s, s2 = 0.0, 0.0
@@ -401,7 +405,7 @@ Table: 几种 loss 权重的 Kish 有效样本比例（按公式计算）
 
 1. **独立的 $$\sigma$$ 够不够**：按上一节的表数一数，而不是看全局 batch；Megatron-Bridge 扩 DP 时先把随机种子按 DP rank 区分开，Wan 打包时记住一包只有一个 $$\sigma$$；
 2. **权重有没有界**：无界的权重（`sigma_sqrt`）先按 $$B_\text{eff}$$ 折算，再决定 batch；
-3. **按 $$\sigma$$ 分桶记 loss**：Megatron-Bridge 的 `metrics` 里只有一批 $$\sigma$$ 的最小、最大、均值，训练步也没有把它交给日志（只在 `DEBUG_TRAINING=1` 时打印）；把 loss 按 $$\sigma$$ 分 8 到 10 个桶各记均值与方差，才能看出第 1 节那条曲线，进而估出第二项方差有多大、logit-normal 相对均匀省了多少样本。
+3. **按 $$\sigma$$ 分桶记 loss**：Megatron-Bridge 的 `metrics` 里只有一批 $$\sigma$$ 的最小、最大、均值，训练步也没有把它交给日志（只在 `DEBUG_TRAINING=1` 时打印）；把 loss 按 $$\sigma$$ 分 8 到 10 个桶各记均值与方差，才能看出第 1 节那条曲线，进而估出第二项方差有多大、logit-normal 相对均匀省了多少样本。在 torchtitan 上，可以写一个自己的模型子类，让 `preprocess_inputs` 返回的第四项（loss 的其余参数）带上 `timesteps`，再写一个用 `reduction="none"` 的 loss 组件按它分桶。
 
 ### 5. 小结
 
@@ -410,9 +414,11 @@ Table: 几种 loss 权重的 Kish 有效样本比例（按公式计算）
 
 ## 五、CFG 置空：在哪决定、换成什么
 
+> **CFG 置空在三个框架里各在哪决定、换成什么，系统上要准备什么？[^q5]**
+
 ### 1. 训练为什么要置空
 
-推理做 CFG 时，每一步要两个预测：带文本的 $$v_c$$ 和无条件的 $$v_u$$，合成 $$v = v_u + g\,(v_c - v_u)$$（推理系列[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)讲过它的算量）。训练时不跑两次前向（《负载画像》第三章第 4 节），模型「无条件」的能力靠一个办法学到：按概率 $$p$$ 把样本的文本条件换成「没有条件」，被换掉的样本照样只走一次前向。置空本身不改算量，系统上要回答的是：在哪一步决定换、换成什么、这个替代物从哪来。
+推理做 CFG 时，每一步要两个预测：带文本的 $$v_c$$ 和无条件的 $$v_u$$，合成 $$v = v_u + g\,(v_c - v_u)$$（推理系列[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)讲过它的算量）。训练时不跑两次前向，模型「无条件」的能力靠一个办法学到：按概率 $$p$$ 把样本的文本条件换成「没有条件」，被换掉的样本照样只走一次前向。置空本身不改算量，系统上要回答的是：在哪一步决定换、换成什么、这个替代物从哪来。
 
 先排除一种情形：FLUX.1-dev 是 guidance 蒸馏模型，引导强度作为一个标量输入（`guidance_embeds`），推理只走一次前向，不做 CFG。在它上面微调时，diffusers 传 `--guidance_scale`，Megatron-Bridge 的 FLUX 适配器传 `guidance_scale=3.5`，都不需要置空。torchtitan 的 `FluxModel` 没有 guidance 嵌入，是按 FLUX 结构从头训练、推理用真正的 CFG（验证时强度 5），所以要置空。
 
@@ -459,13 +465,13 @@ Table: 三个框架里 CFG 置空的四种做法
 
 ### 3. 各自的系统影响
 
-**1、torchtitan：置空不省任何东西。**被置空的样本把 512 个空字符串 token 送进 T5-XXL，编码的算量与普通文本一样（编码器不接 attention mask，填充位也要算）；两个编码器各自独立置空，$$0.447^2 = 20\%$$ 的样本两路都空，$$2 \times 0.447 \times 0.553 = 49\%$$ 只空一路，`0.447` 就是按 20% 两路都空倒推的（$$\sqrt{0.2}$$）。换成预先算好的嵌入时，等价的做法是存一份空文本的 T5、CLIP 输出（约 4 MiB，全数据集共用），加载时按同样的概率替换（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)第七章）。
+**1、torchtitan：置空不省任何东西。**被置空的样本把 512 个空字符串 token 送进 T5-XXL，编码的算量与普通文本一样（编码器不接 attention mask，填充位也要算）；两个编码器各自独立置空，$$0.447^2 = 20\%$$ 的样本两路都空，$$2 \times 0.447 \times 0.553 = 49\%$$ 只空一路。换成预先算好的嵌入时，等价的做法是存一份空文本的 T5、CLIP 输出（约 4 MiB，全数据集共用），加载时按同样的概率替换（[《数据管线》](/multimodal-training-data-pipeline-decoding-and-latent-caching.html)）。
 
 **2、Megatron-Bridge FLUX：全零张量与整批置空。**打开 `cfg_dropout_prob` 后，替换物是全零张量，而 T5 对空字符串的输出是一个确定的非零张量，推理时 FLUX 的无条件分支喂的是后者；训练用全零，等于学了一个推理时用不上的条件。决定用的是 Python 的 `random.random()`（[此处](#pycoin)），粒度是整个 micro-batch：micro-batch 为 1 时等于逐样本，大于 1 时一批全空或全不空；各 DP rank 的 Python 随机数种子同样相同。系统上的好处是不需要存空文本的嵌入，也不需要编码器。
 
-**3、Megatron-Bridge Wan：不置空，推理用负向提示词。**Wan 的推理流水线 `flow_inference_pipeline.py` 做 CFG 时，「无条件」分支喂的是默认负向提示词（`sample_neg_prompt`）的 [umT5](# "tip: 多语言版 T5-XXL 文本编码器，Wan 用它编码 prompt。") 嵌入，强度 5.0。负向提示词是一句普通文本，训练里的普通条件就覆盖了它，所以训练不必为它准备替代物；代价全在推理：每步两次前向，Wan 推理一次生成的 100 次前向（《负载画像》第三章）里有一半来自这里。
+**3、Megatron-Bridge Wan：不置空，推理用负向提示词。**Wan 的推理流水线 `flow_inference_pipeline.py` 做 CFG 时，「无条件」分支喂的是默认负向提示词（`sample_neg_prompt`）的 [umT5](# "tip: 多语言版 T5-XXL 文本编码器，Wan 用它编码 prompt。") 嵌入，强度 5.0。负向提示词是一句普通文本，训练里的普通条件就覆盖了它，所以训练不必为它准备替代物；代价全在推理：每步两次前向，Wan 推理一次生成的 100 次前向里有一半来自这里。
 
-**4、diffusers 预先算好时：置空被固定。**SDXL 脚本在建缓存时就把选中的 caption 换成 `""` 再编码，之后每轮都是同一批样本无条件；这与「每轮重新抽」不等价（《数据管线》第七章）。
+**4、diffusers 预先算好时：置空被固定。**SDXL 脚本在建缓存时就把选中的 caption 换成 `""` 再编码，之后每轮都是同一批样本无条件；这与「每轮重新抽」不等价。
 
 ### 4. 小结
 
@@ -474,15 +480,25 @@ Table: 三个框架里 CFG 置空的四种做法
 
 ## 六、EMA 的账：显存与每步更新
 
-### 1. EMA 的公式与衰减调度
+### 1. 影子怎样跟着权重走
 
-每次优化器更新之后，把当前权重按小比例混进一份影子权重：
+每次优化器更新之后，把当前权重按小比例混进影子：
 
 $$
 \theta_\text{ema} \leftarrow d\,\theta_\text{ema} + (1-d)\,\theta = \theta_\text{ema} - (1-d)\,(\theta_\text{ema} - \theta)
 $$
 
-手算一个数：$$d = 0.9$$，$$\theta_\text{ema} = 0.50$$，这一步的 $$\theta = 0.60$$，第一种写法 $$0.9 \times 0.50 + 0.1 \times 0.60 = 0.51$$，第二种 $$0.50 - 0.1 \times (0.50 - 0.60) = 0.51$$，相同。展开递推，$$k$$ 步以前的权重以 $$d^k$$ 的系数留在影子里，影子大致是最近 $$1/(1-d)$$ 步的平均：$$d = 0.9999$$ 时约 10,000 步。
+取一个参数、$$d = 0.5$$，走五步：
+
+![EMA 的影子怎样跟着权重走](/img/in-post/diffusion-training-objective-system-costs-ema-steps.svg)
+
+**说明**：
+
+- 展开递推，$$k$$ 步以前的权重以 $$d^k$$ 的系数留在影子里，影子大致是最近 $$1/(1-d)$$ 步的平均。$$d = 0.5$$ 时约 2 步，$$d = 0.9999$$ 时约 10,000 步；
+- 平均掉的是每步更新里的随机抖动。扩散训练的 loss 方差大（第四章），权重也抖，所以评测和发布用影子；
+- 代价是影子落在后面。刚开始训练时权重变得快，窗口太长，影子里还留着大量初始权重。所以衰减通常要从小往大爬。
+
+### 2. 衰减怎样爬升
 
 diffusers 的 `EMAModel` 默认 `decay=0.9999`，但每一步实际用的衰减由 `get_decay` 给出：
 
@@ -511,7 +527,11 @@ def get_decay(self, optimization_step: int) -> float:
 2. [warmup 的调度](#warm)（`use_ema_warmup=True`，默认 $$\gamma = 1$$、幂 2/3）上升得更慢：30,000 步时 0.99896，窗口约 966 步。
 3. 两种调度都只看 `optimization_step`，也就是 `step()` 被调用的次数；它存在 EMA 的 `state_dict` 里，恢复训练后调度能接上。
 
-### 2. EMAModel 的实现
+把几种设置画在一起，其中 `half_life_fractions` 是 torchtitan 的写法（第七章第 5 节）：
+
+![三种衰减设置的平均窗口随训练步数的变化](/img/in-post/diffusion-training-objective-system-costs-ema-window.svg)
+
+### 3. EMAModel 的实现
 
 ```python title="src/diffusers/training_utils.py：EMAModel 的构造与 step（v0.44.0，节选）"
 # __init__
@@ -571,7 +591,7 @@ else:
 
 diffusers 的 `text_to_image` 脚本用 `--use_ema` 打开 EMA，影子从另一份 `from_pretrained` 的完整模型构造，不经过 `accelerate.prepare`，所以是**每个进程一份完整副本**；`--foreach_ema` 选 foreach 分支；`--offload_ema` 把影子放在 [pinned](# "tip: 页锁定的主机内存，GPU 可以直接 DMA，异步拷贝要用它。") 主机内存（第七章）。
 
-### 3. FSDP 下每卡的状态
+### 4. FSDP 下每卡的状态
 
 8 卡 FSDP 时 rank 0 上与 DiT 有关的状态（torchtitan 的混合精度：分片参数 fp32，计算时收齐成 bf16，梯度按 fp32 reduce-scatter）：
 
@@ -581,8 +601,8 @@ diffusers 的 `text_to_image` 脚本用 `--use_ema` 打开 EMA，影子从另一
 
 1. **训练状态每卡 22.2 GiB**：分片参数、分片梯度、Adam 的两个矩，各 $$11.9\text{B} \times 4 / 8 = 5.54$$ GiB。
 2. **分片的影子再加 5.54 GiB**，与分片参数一一对应：同样的 `DTensor` 分片、同样的下标范围，更新时只读本卡的那一片参数，不需要任何通信。
-3. **完整的影子是 44.3 GiB**，比本卡全部训练状态还大一倍。[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)算过 torchtitan 默认配置一张卡在 DiT 反向开始时约 36.4 GiB，加上完整影子是 80.7 GiB，超过一张 H100 的 79.6 GiB；加上分片的影子是 41.9 GiB。
-4. **foreach 的临时张量在优化器之后出现**：此时激活与梯度已经释放，分片时多出的 5.54 GiB 临时张量落在峰值以下；不分片时它是又一份 44.3 GiB。
+3. **完整的影子是 44.3 GiB**，比本卡全部训练状态还大一倍。[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)算过 torchtitan 默认配置一张卡的峰值约 33.9 GiB，加上完整影子是 78.2 GiB，一张 H100 只有 79.6 GiB，几乎占满；加上分片的影子是 39.5 GiB。
+4. **foreach 的临时张量在优化器之后出现**：此时激活与梯度已经释放，分片时多出的 5.54 GiB 临时张量落在峰值以下；不分片时它又是一份 44.3 GiB：影子加临时张量 88.7 GiB，单这两样就超过了一张卡。
 
 | 影子的放法 | 每卡常驻 | foreach 临时 | 主机内存 |
 |---|---:|---:|---:|
@@ -592,7 +612,7 @@ diffusers 的 `text_to_image` 脚本用 `--use_ema` 打开 EMA，影子从另一
 
 Table: 11.9B DiT 的 EMA 在 8 卡上的三种放法的显存（fp32 影子）
 
-### 4. 每步更新的带宽账
+### 5. 每步更新的带宽账
 
 EMA 更新是逐元素运算，算量可以忽略，时间由读写显存的字节数决定。三种写法每个参数读写几次：
 
@@ -616,7 +636,7 @@ for i in range(n):
     ema[i] = ema[i] - b[i]               # 读 2、写 1
 ```
 
-第一种是 PyTorch `torch/optim/swa_utils.py` 里 `get_ema_multi_avg_fn` 与 torchtitan 的 `optim.ema` 的写法：就地更新，没有本章第 2 节里那份与影子一样大的临时张量。影子与分片参数都是 fp32，每次 4 字节，三种写法分别是每参数 12、24、32 字节。按 H100 的 [HBM](# "tip: High Bandwidth Memory，GPU 上的高带宽显存。") 峰值带宽 3.35 TB/s 算（实际带宽更低，这是下限）：
+第一种是 PyTorch `torch/optim/swa_utils.py` 里 `get_ema_multi_avg_fn` 与 torchtitan 的 `optim.ema` 的写法：就地更新，没有本章第 3 节里那份与影子一样大的临时张量。影子与分片参数都是 fp32，每次 4 字节，三种写法分别是每参数 12、24、32 字节。按 H100 的 [HBM](# "tip: High Bandwidth Memory，GPU 上的高带宽显存。") 峰值带宽 3.35 TB/s 算（实际带宽更低，这是下限）：
 
 | 写法 | 每参数字节 | 分片：每卡 1.49B 参数 | 占一步 3.78 s | 不分片：每卡 11.9B 参数 | 占一步 |
 |---|---:|---:|---:|---:|---:|
@@ -632,13 +652,15 @@ Table: EMA 每步更新的时间（按 HBM 峰值带宽估算）
 2. **不分片时 8 张卡各自把同一份 11.9B 更新一遍**，时间涨 8 倍，结果完全相同。
 3. **ZeRO-3 下的 diffusers foreach 分支还要先 all-gather 整个模型**：每卡收 $$7/8 \times 11.9\text{B} \times 2$$ 字节约 20.8 GB，按 [NVLink](# "tip: NVIDIA 的 GPU 间高速互连；这里取 H100 上的有效带宽。") 有效 300 GB/s（单向）约 70 ms，并且在这一刻每卡多一份 22 GiB 的 bf16 完整参数。
 
-### 5. 小结
+### 6. 小结
 
-- EMA 的影子是一份 fp32 权重：11.9B 参数 44.3 GiB；与 FSDP 同样分片时每卡 5.54 GiB，每卡完整副本时一张 80 GB 的卡放不下 torchtitan 的默认配置。
+- EMA 的影子是一份 fp32 权重：11.9B 参数 44.3 GiB；与 FSDP 同样分片时每卡 5.54 GiB，每卡一份完整副本时，torchtitan 的默认配置几乎占满一张 80 GB 的卡，foreach 写法的临时张量再也放不下。
 - 每步更新按带宽记账：分片时每卡 5–14 ms，不分片时 43–114 ms；`_foreach_lerp_` 的读写是 diffusers foreach 写法的一半。
 - diffusers 默认的衰减调度 $$(1+s)/(10+s)$$ 让影子平均最近约九分之一的步数，30,000 步的训练碰不到 0.9999。
 
 ## 七、EMA 放在哪：卡上、CPU、降频与 checkpoint
+
+> **影子除了放卡上，能不能放 CPU、少更新几次，或者只在保存 checkpoint 时算？[^q6]**
 
 一步训练里 EMA 出现在三处：优化器之后的更新、验证时把影子换上去、保存 checkpoint。
 
@@ -673,8 +695,8 @@ diffusers 的 `text_to_image` 脚本就是这样排的：EMA 只在 `accelerator
 
 用 FSDP2 分片之后的 `model.parameters()` 构造 `EMAModel`，或直接对分片参数做 `torch._foreach_lerp_`；torchtitan 的 `optim.ema` 就是后一种（第 5 节）。
 
-- 解决的：每卡 5.54 GiB、每步 5–14 ms，没有通信；影子与参数的分片一一对应，保存时可以和模型一起进[分布式 checkpoint](/distributed-checkpoint-format-async-save-and-resharding.html)，换卡数恢复时一起重分片。
-- 不解决的：验证时把影子换上去，要先 `store` 训练权重：diffusers 的 `store` 拷到主机，每卡 5.95 GB，按 [PCIe](# "tip: 主机与 GPU 之间的总线；H100 SXM 是 PCIe Gen5 ×16，理论 64 GB/s（单向）。") 有效 50 GB/s（单向）约 0.12 s，拷回再 0.12 s，每次验证一次，相对验证本身的几十次去噪可以不计；diffusers 的 `save_pretrained` 假设完整副本，要改成把影子放进模型的 `state_dict` 一起存。Megatron-Bridge 没有模型权重的 EMA（全仓搜索），要自己加这几行。
+- **解决什么**：每卡 5.54 GiB、每步 5–14 ms，没有通信；影子与参数的分片一一对应，保存时可以和模型一起进[分布式 checkpoint](/distributed-checkpoint-format-async-save-and-resharding.html)，换卡数恢复时一起重分片。
+- **不解决什么**：验证时把影子换上去，要先 `store` 训练权重：diffusers 的 `store` 拷到主机，分片时每卡 5.95 GB，按 [PCIe](# "tip: 主机与 GPU 之间的总线；H100 SXM 是 PCIe Gen5 ×16，理论 64 GB/s（单向）。") 有效 50 GB/s（单向）约 0.12 s，拷回再 0.12 s，每次验证一次，相对验证本身的几十次去噪可以不计；diffusers 的 `save_pretrained` 假设完整副本，要改成把影子放进模型的 `state_dict` 一起存。Megatron-Bridge 没有模型权重的 EMA（全仓搜索），要自己加这几行。
 
 ### 2. 方案二：放 CPU（diffusers 的 `--offload_ema`）
 
@@ -690,21 +712,23 @@ if accelerator.sync_gradients:
             ema_unet.to(device="cpu", non_blocking=True)
 ```
 
-- 解决的：前向反向期间卡上没有影子，激活最多的时刻省下 44.3 GiB（完整副本）。
-- 不解决的：每步把整个影子[搬上卡](#h2d)、更新、再[搬回主机](#d2h)，**更新那一刻卡上仍要放下整个影子和 foreach 的临时张量**，只是这一刻激活已经释放；PCIe 每步往返 $$2 \times 47.6$$ GB，按 50 GB/s 约 1.9 s，是一步 3.78 s 的一半，8 张卡同时搬时主机内存带宽还是共享的。`to("cpu", non_blocking=True)` 的目标在 PyTorch 里分配成 pinned 内存，每卡 44.3 GiB pinned，8 卡 354 GiB。分片后再 offload，往返降到 $$2 \times 5.95$$ GB、约 0.24 s（一步的 6.3%），仍比方案一多 20 倍以上的时间，只为省 5.54 GiB。
+- **解决什么**：前向反向期间卡上没有影子，激活最多的时刻省下 44.3 GiB（完整副本）。
+- **不解决什么**：每步把整个影子[搬上卡](#h2d)、更新、再[搬回主机](#d2h)，**更新那一刻卡上仍要放下整个影子和 foreach 的临时张量**，只是这一刻激活已经释放；PCIe 每步往返 $$2 \times 47.6$$ GB，按 50 GB/s 约 1.9 s，是一步 3.78 s 的一半，8 张卡同时搬时主机内存带宽还是共享的。`to("cpu", non_blocking=True)` 的目标在 PyTorch 里分配成 pinned 内存，每卡 44.3 GiB pinned，8 卡 354 GiB。分片后再 offload，往返降到 $$2 \times 5.95$$ GB、约 0.24 s（一步的 6.3%），仍比方案一多 20 倍以上的时间，只为省 5.54 GiB。
 
 ### 3. 方案三：降频，每 $$k$$ 步更新一次
 
 每 $$k$$ 步更新一次，衰减换成 $$d^k$$（$$d = 0.9999$$、$$k = 10$$ 时是 0.9990），影子覆盖的步数不变，更新的带宽与 offload 的 PCIe 都降到 $$1/k$$。
 
-- 解决的：方案二的 0.24 s 降到每步平均 24 ms；方案一的 5–14 ms 降到 1 ms 以下。
-- 不解决的：影子只采到每 $$k$$ 步的权重，是同一条轨迹的稀疏采样；diffusers 的 `get_decay` 按 `step()` 的调用次数算调度，降频调用时 $$(1+s)/(10+s)$$ 的 $$s$$ 变成真实步数的 $$1/k$$，衰减上升慢 $$k$$ 倍，要自己换算。
+- **解决什么**：方案二的 0.24 s 降到每步平均 24 ms；方案一的 5–14 ms 降到 1 ms 以下。
+- **不解决什么**：影子只采到每 $$k$$ 步的权重，是同一条轨迹的稀疏采样；diffusers 的 `get_decay` 按 `step()` 的调用次数算调度，降频调用时 $$(1+s)/(10+s)$$ 的 $$s$$ 变成真实步数的 $$1/k$$，衰减上升慢 $$k$$ 倍，要自己换算。
 
 ### 4. 方案四：只在保存 checkpoint 时算——做不到
 
 EMA 是整条训练轨迹的加权和，$$\theta_\text{ema}(T) = \sum_{s \le T} (1-d)\,d^{\,T-s}\,\theta_s$$（忽略初值项），每一步的 $$\theta_s$$ 都要进去；保存 checkpoint 时手上只有当前这一步的 $$\theta_T$$，算不出来。能事后调整的办法要训练时多记东西：EDM2（Karras 等，CVPR 2024，*Analyzing and Improving the Training Dynamics of Diffusion Models*）的 post-hoc EMA 在训练时维护两份不同长度的 EMA、定期存快照，训练后再用这些快照拟合出任意长度的 EMA——每步仍要更新，只是把「衰减取多少」推迟到训练之后决定。
 
 ### 5. 现成的实现：torchtitan 的 `optim.ema`
+
+#### 5.1 打开它
 
 torchtitan v0.5.0 自带方案一，默认关（`Optim.Config.ema` 是 `None`），FLUX 的几个配方也没有打开。要打开就写一个配方函数：
 
@@ -729,6 +753,8 @@ def flux_dev_ema():
 [`EMA.Config`](#emacfg) 里每写一个数就多维护一份影子，两个列表至少填一个。上面这份配置在每张卡上的状态、怎样更新、存到哪里：
 
 ![torchtitan optim.ema 的状态：两份影子、每步的更新与 checkpoint 里的键](/img/in-post/diffusion-training-objective-system-costs-titan-ema.svg)
+
+#### 5.2 怎样更新
 
 更新在优化器与学习率调度器之后，每份影子一条 `_foreach_lerp_`：
 
@@ -768,6 +794,8 @@ for key, decay in zip(self.ema_keys, decays):
 
 Table: 三种衰减设置在训练不同阶段的窗口（窗口取 1/(1−d)，按公式计算）
 
+#### 5.3 恢复、导出与 offload
+
 使用时有四处容易出错：
 
 - **中途才打开 EMA**：旧 checkpoint 里没有 `ema` 的键，加载会失败。第一次恢复设 `exclude_from_loading=["ema"]`，影子从加载的权重重新开始；之后必须去掉，否则每次恢复都丢掉积累的平均。
@@ -795,14 +823,21 @@ Table: 11.9B DiT 的 checkpoint 大小（按每参数字节数估算）
 2. **diffusers 恢复时要带上 `optimization_step`**：`EMAModel.state_dict()` 里有它，`save_pretrained` 把它写进模型配置，`load_model_hook` 读回来；漏了它，衰减调度从 0 重新开始：恢复后第一步影子被当前权重整个覆盖（$$s \le 0$$ 时 `get_decay` 返回 0），之前积累的平均全部丢掉，之后衰减按 $$(1+s)/(10+s)$$ 从头长起来。
 3. diffusers 只在 main process 写 EMA（`save_pretrained` 先在主机上建一份完整的 fp32 模型再拷入影子）；分片的影子要像模型一样由每个 rank 写自己的那一片，torchtitan 就是这样，换卡数恢复时影子与参数一起重分片。
 
-### 7. 小结
+### 7. 在卡上量这几笔账
 
-- EMA 放卡上并与 FSDP 同样分片：每卡 5.54 GiB、每步 5–14 ms，是 8 卡 FSDP 下唯一放得下又几乎不花时间的放法。
+- **diffusers**：在 `examples/text_to_image/train_text_to_image.py` 上依次跑不加 `--use_ema`、加 `--use_ema`、再加 `--foreach_ema`、再加 `--offload_ema`，用 `torch.cuda.max_memory_allocated()` 与每步时间对照第六、七章的表（那个脚本训的是 UNet，按它的参数量重算）；
+- **torchtitan**：用上面的 `flux_dev_ema` 与 `flux_dev` 对照每卡多出的显存和每步时间，再打开 `offload_to_cpu` 看每步多花多少。
+
+### 8. 小结
+
+- EMA 放卡上并与 FSDP 同样分片：每卡 5.54 GiB、每步 5–14 ms，8 卡 FSDP 下显存和时间都几乎不用多付，首选它。
 - 放 CPU 省的是前向反向期间的显存，更新时卡上仍要整个影子；完整副本每步往返 PCIe 约 1.9 s，不可取。降频把带宽与 PCIe 降到 $$1/k$$。
 - EMA 不能只在保存 checkpoint 时算；它让 checkpoint 大三分之一；diffusers 恢复时要带上 `optimization_step`。
 - torchtitan 的 `optim.ema` 是现成的分片 EMA，默认关；中途打开时第一次恢复要排除 `ema` 键，最后一步的 checkpoint 默认不含影子。
 
 ## 八、混合精度下的数值：时间步与 loss 的精度
+
+> **混合精度下，一步里的时间步、加噪、目标与 loss 各是什么精度，哪里会丢精度？[^q7]**
 
 ### 1. 一步里每个张量的精度
 
@@ -838,9 +873,11 @@ bf16 有 8 位有效数字（7 位尾数加隐含位），能表示多细可以�
 
 Table: bf16 表示时间步的分辨率
 
+![bf16 装不下 σ 的刻度：0.6 附近的几个值](/img/in-post/diffusion-training-objective-system-costs-bf16-ticks.svg)
+
 **说明**：
 
-1. **模型看到的时间步与加噪用的 $$\sigma$$ 不一致**：torchtitan 与 Megatron-Bridge 用 fp32 的 $$\sigma$$ 加噪，告诉模型的却是舍入后的值；$$\sigma \in [0.5, 1)$$ 时差最多 $$2^{-9} \approx 0.002$$。例：$$\sigma = 0.997$$ 舍入成 0.99609375。0–1000 的整数时间步转成 bf16 只剩 507 个不同的值。
+1. **模型看到的时间步与加噪用的 $$\sigma$$ 不一致**：torchtitan 与 Megatron-Bridge 用 fp32 的 $$\sigma$$ 加噪，告诉模型的却是舍入后的值；$$\sigma \in [0.5, 1)$$ 时差最多 $$2^{-9} \approx 0.002$$。0–1000 的整数时间步转成 bf16 只剩 507 个不同的值。
 2. **时间步嵌入的高频通道受影响最大**：FLUX 的嵌入先乘 1000 再取 $$\cos(1000\,t\,f_j)$$，最高频 $$f_0 = 1$$ 的通道里，两个相邻 bf16 值的相位差 $$1000 \times 2^{-8} = 3.9$$ 弧度，介于其间的 $$t$$ 无法表示。嵌入本身在 fp32 里算（`t[:, None].float()`），但输入已经舍入过了。
 3. **改成 fp32 几乎不花钱**：时间步每样本一个数。torchtitan 可以在 `FluxModel._apply_fsdp` 里给根模块单独一份 `mixed_precision_policy(..., cast_forward_inputs=False)`，四个输入投影和各个 block 自己也是 `fully_shard` 过的，会各自转换输入；Megatron-Bridge 删掉那一行 `.to(torch.bfloat16)`。这对训练质量的影响源码里没有答案，需要实验；系统上能确定的只是这个不一致存在，而且三个框架都有。
 
@@ -865,20 +902,19 @@ Megatron-Bridge 的 `compute_loss` 是 `mse_loss(model_pred.float(), target.floa
 2. **升精度救不回已经舍入的目标**：torchtitan 与 diffusers 的目标是两个 bf16 相减的 bf16 结果，相对舍入误差最多 $$2^{-9} \approx 0.2\%$$，`.float()` 只是把它原样放大成 fp32；Megatron-Bridge 用 fp32 的噪声与 `latents.float()` 相减，目标是 fp32。
 3. **梯度的规约也是 fp32**：torchtitan 的 `precision.reduce_dtype` 默认 `float32`（可选 `bfloat16`），Megatron-Bridge 的 Wan 配方 `grad_reduce_in_fp32=True`，这一点与 LLM 训练相同（[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)）。
 
-### 4. 加权与检查的开销
+### 4. loss 检查带来的 GPU 同步
 
-**1、`sigma_sqrt` 的权重在 bf16 里算。**diffusers 的 FLUX 脚本用 latent 的 dtype 取 $$\sigma$$，`(sigmas**-2.0).float()` 先在 bf16 里求 $$\sigma^{-2}$$ 再升精度；$$10^6$$ 在 bf16 的范围内，但只有 8 位有效数字。第四章已经说明这个权重在系统上更大的问题是有效样本数。
+> [!NOTE]
+> **`sigma_sqrt` 的权重在 bf16 里算。**diffusers 的 FLUX 脚本用 latent 的 dtype 取 $$\sigma$$，`(sigmas**-2.0).float()` 先在 bf16 里求 $$\sigma^{-2}$$ 再升精度；$$10^6$$ 在 bf16 的范围内，但只有 8 位有效数字。第四章已经说明这个权重在系统上更大的问题是有效样本数。
 
-**2、Megatron-Bridge 每个 micro-batch 有十几次 GPU 同步。**`FlowMatchingPipeline.step` 在算完 loss 后做 `if torch.isnan(average_weighted_loss) or average_weighted_loss > 100: raise ValueError(...)`，再往 `metrics` 字典里放 11 个 `.item()`。每个 `.item()` 都要 CPU 等 GPU 把前面的活做完，CPU 就不能提前把下一个 micro-batch 的 kernel 排进队列。Wan 一个 micro-batch 要几秒，这点等待看不出来；FLUX 配方 micro-batch 为 1，2 卡 TP2 上一个 1024² 样本约 0.28 s、256² 约 0.05 s（按公式估算），同步点之间的空隙就不再可以忽略。`> 100` 这个阈值对加权后的 loss 生效，Wan 的权重最大 $$1 + 2.5 = 3.5$$，相当于未加权的 MSE 至少超过 28 才报错。
+Megatron-Bridge 每个 micro-batch 有十几次 GPU 同步。`FlowMatchingPipeline.step` 在算完 loss 后做 `if torch.isnan(average_weighted_loss) or average_weighted_loss > 100: raise ValueError(...)`，再往 `metrics` 字典里放 11 个 `.item()`。每个 `.item()` 都要 CPU 等 GPU 把前面的活做完，CPU 就不能提前把下一个 micro-batch 的 kernel 排进队列。Wan 一个 micro-batch 要几秒，这点等待看不出来；FLUX 配方 micro-batch 为 1，2 卡 TP2 上一个 1024² 样本约 0.28 s、256² 约 0.05 s（按公式估算），同步点之间的空隙就不再可以忽略。`> 100` 这个阈值对加权后的 loss 生效，Wan 的权重最大 $$1 + 2.5 = 3.5$$，相当于未加权的 MSE 至少超过 28 才报错。
 
 ### 5. 小结
 
 - 三个框架都把时间步以 bf16 送进模型，$$\sigma \in [0.5, 1)$$ 只有 128 个可表示的值，与 fp32 加噪的 $$\sigma$$ 最多差 0.002；改成 fp32 几乎不花钱，质量影响要实验。
 - loss 一律升到 fp32 再求和；目标在 torchtitan 与 diffusers 里是 bf16 相减的结果，Megatron-Bridge 是 fp32。
 
-## 九、实现对照与练习
-
-### 1. 实现对照
+## 九、三个框架的对照
 
 | 机制 | torchtitan v0.5.0（flux） | Megatron-Bridge v0.8.0（FLUX / Wan） | diffusers v0.44.0（训练脚本） |
 |---|---|---|---|
@@ -893,134 +929,12 @@ Megatron-Bridge 的 `compute_loss` 是 `mse_loss(model_pred.float(), target.floa
 
 Table: 扩散训练目标相关机制在三个框架里的实现对照
 
-### 2. 练习：扩散训练目标的账本脚本
-
-第三、四、六、七章的数字都可以用下面的脚本重算，只用 Python 标准库，在任何机器上都能跑。改 `PARAMS`、`GPUS`、`STEP_S` 与两个带宽，就能换成自己的模型和卡。
-
-```python title="diffusion_objective_ledger.py：时间步分布、loss 加权、EMA 与 bf16 时间步的账（按公式估算）"
-import math
-import random
-import struct
-
-GiB = 2**30
-PARAMS, GPUS, STEP_S = 11.9e9, 8, 3.78   # DiT 参数量、FSDP 卡数、一步秒数
-HBM, PCIE = 3.35e12, 50e9                # H100 HBM 峰值带宽；PCIe 有效带宽，单向
-rng = random.Random(0)
-
-
-def shift(u, s):
-    return s * u / (1 + (s - 1) * u)
-
-
-def logit_normal(m, std):
-    return 1 / (1 + math.exp(-rng.gauss(m, std)))
-
-
-def mode(scale=1.29):
-    u = rng.random()
-    y = 1 - u - scale * (math.cos(math.pi * u / 2) ** 2 - 1 + u)
-    return min(1.0, max(0.0, y))
-
-
-def mixed(base, ratio, s):
-    """Megatron-Bridge：以 ratio 的概率改用均匀，再 shift。"""
-    u = rng.random() if rng.random() < ratio else base()
-    return shift(u, s)
-
-
-SCHEMES = {
-    "均匀": lambda: rng.random(),
-    "logit-normal(0, 1)": lambda: logit_normal(0, 1),
-    "mode 1.29": mode,
-    "MB FLUX": lambda: mixed(lambda: logit_normal(0, 1), 0.1, 1.0),
-    "MB Wan 预训练": lambda: mixed(lambda: logit_normal(0, 1.5), 0.2, 2.5),
-    "MB Wan 微调": lambda: shift(rng.random(), 3.0),
-}
-
-
-def sigma_table(n=200_000):
-    print("取法                  P(σ<0.1)  P(σ>0.9)  中位数")
-    for name, draw in SCHEMES.items():
-        xs = sorted(draw() for _ in range(n))
-        lo = sum(x < 0.1 for x in xs) / n
-        hi = sum(x > 0.9 for x in xs) / n
-        print(f"{name:<20} {lo:8.3f} {hi:9.3f} {xs[n // 2]:7.3f}")
-
-
-def kish(ws):
-    s = sum(ws)
-    s2 = sum(w * w for w in ws)
-    return s * s / s2
-
-
-def weight_table(batch=256):
-    grid = [k / 1000 for k in range(1, 1001)]           # 1000 档等距 σ
-    wan = [SCHEMES["MB Wan 预训练"]() for _ in range(200_000)]
-    rows = {
-        "sigma_sqrt": [1 / x**2 for x in grid],
-        "cosmap": [2 / (math.pi * (1 - 2 * x + 2 * x * x)) for x in grid],
-        "1 + 2.5σ（Wan 预训练）": [1 + 2.5 * x for x in wan],
-    }
-    for name, ws in rows.items():
-        r = kish(ws) / len(ws)
-        print(f"{name:<24} B_eff/B = {r:.4f}，batch {batch} → {batch * r:.1f}")
-
-
-def ema_table():
-    full = PARAMS * 4
-    shard = full / GPUS
-    print(f"EMA 影子：完整 {full / GiB:.1f} GiB，分片 {shard / GiB:.2f} GiB")
-    ways = (("_foreach_lerp_", 12), ("diffusers foreach", 24),
-            ("diffusers 逐张量", 32))
-    for name, bpp in ways:
-        t1 = PARAMS / GPUS * bpp / HBM
-        print(f"  {name:<18} 分片 {t1 * 1e3:5.1f} ms（{t1 / STEP_S:.2%}），"
-              f"不分片 {t1 * GPUS * 1e3:5.0f} ms（{t1 * GPUS / STEP_S:.1%}）")
-    for name, size in (("分片", shard), ("完整", full)):
-        t = 2 * size / PCIE
-        print(f"  offload 往返（{name}）{t:.3f} s，占一步 {t / STEP_S:.1%}")
-    print(f"  checkpoint：{PARAMS * 12 / GiB:.0f} → {PARAMS * 16 / GiB:.0f} GiB")
-    for s in (10_000, 30_000, 89_990):
-        d = min((1 + s) / (10 + s), 0.9999)
-        print(f"  第 {s} 步：衰减 {d:.5f}，窗口约 {1 / (1 - d):.0f} 步")
-
-
-def bf16(x):
-    """fp32 → bf16，就近舍入到偶数。"""
-    a = struct.unpack("<I", struct.pack("<f", x))[0]
-    a = ((a + 0x7FFF + ((a >> 16) & 1)) >> 16) << 16
-    return struct.unpack("<f", struct.pack("<I", a))[0]
-
-
-def bf16_table():
-    vals = {bf16(k / 1_000_000) for k in range(500_000, 1_000_000)} - {1.0}
-    print(f"[0.5, 1) 里的 bf16 值：{len(vals)} 个；0.997 → {bf16(0.997)}")
-    ints = {bf16(float(k)) for k in range(1001)}
-    print(f"0–1000 的整数时间步转 bf16 后：{len(ints)} 个不同的值")
-
-
-if __name__ == "__main__":
-    sigma_table()
-    weight_table()
-    ema_table()
-    bf16_table()
-```
-
-可以试这几件事：
+**配套代码**：第三、四、六、七、八章的数字可以用 [ai-learning-labs](https://github.com/arganzheng/ai-learning-labs) 的 `multimodal-training-infra/diffusion_objective_ledger.py` 重算，只用 Python 标准库，几秒跑完。可以试这几件事：
 
 1. 把 `SCHEMES` 里 Wan 预训练的 logit 标准差从 1.5 改成 1.0、shift 从 2.5 改成 1.0，看 $$P(\sigma > 0.9)$$ 怎样变；
 2. 在 `weight_table` 里把 `grid` 换成 `[rng.random() for _ in range(200_000)]`（连续的均匀 $$\sigma$$），看 `sigma_sqrt` 的有效样本比例是变好还是变坏，为什么；
-3. 把 `PARAMS` 换成 Wan2.1-14B 的 14.3B、`GPUS` 换成 8、`STEP_S` 换成 8.2（一个 720p 81 帧样本、8 卡、全量重算），重算 EMA 的显存与每步时间；
+3. 换成 Wan2.1-14B：`PARAMS` 14.3B、`GPUS` 8、`STEP_S` 8.2（8 卡一步算一个 720p 81 帧样本，全量重算），重算 EMA 的显存与每步时间；
 4. 把 `ema_table` 里的衰减调度换成 warmup 版 $$1 - (1 + s)^{-2/3}$$，比较 30,000 步时的窗口。
-
-### 3. 实践建议
-
-有 GPU 的读者，可以把这几章的账量出来：
-
-1. **diffusers 的 EMA**：在 `examples/text_to_image/train_text_to_image.py` 上分别跑不加 `--use_ema`、加 `--use_ema`、再加 `--foreach_ema`、再加 `--offload_ema`，用 `torch.cuda.max_memory_allocated()` 与每步时间对照第六、七章的表（模型换成 UNet，按它的参数量重算）；
-2. **torchtitan 的分片 EMA**：用第七章第 5 节的 `flux_dev_ema` 配方跑，与 `flux_dev` 对照每卡多出的显存和每步时间，再把 `offload_to_cpu` 打开看每步多花多少；
-3. **按 $$\sigma$$ 分桶的 loss**：给 torchtitan 写一个自己的模型子类，在 `preprocess_inputs` 返回的第四项（loss 的其余参数）里带上 `timesteps`，再写一个 loss 组件用 `reduction="none"` 按它分 10 个桶记均值与方差，画出第四章第 1 节的那条曲线；
-4. **Megatron-Bridge 各 DP rank 的 $$\sigma$$**：在 4 个 DP 组上跑 FLUX 配方，在 `sample_timesteps` 里打印每个 rank 的 `sigma`，再打开 `rng.data_parallel_random_init` 对照。
 
 ## 十、本文小结
 
@@ -1028,7 +942,7 @@ if __name__ == "__main__":
 2. **时间步取法决定 loss 方差里扩散独有的那一项**：logit-normal(0, 1) 把两端 10% 区间的样本从各 10% 降到各 1.4%，Wan 预训练配方的 shift 让 20% 的样本落在 $$\sigma > 0.9$$。**要平均这一项靠的是独立的 $$\sigma$$ 个数**：torchtitan 每样本一个（256），Megatron-Bridge 默认各 DP rank 种子相同、扩 DP 时独立个数不随 DP 增长，Wan 一包只有一个。
 3. **loss 加权按 Kish 有效样本数折算**：有界权重（`cosmap`、$$1 + s\,\sigma$$）只损失 4%–7%；`sigma_sqrt` 在 1000 档离散 $$\sigma$$ 上把 256 个样本变成不到 1 个。
 4. **CFG 置空不改算量，改的是替代物从哪来**：torchtitan 逐样本逐编码器、以 0.447 的概率换成空字符串（20% 两路都空），空文本照样过编码器；Megatron-Bridge 的 FLUX 默认不置空、打开时整批换成全零张量，Wan 不置空、推理用负向提示词。预先算好时存一份空文本的嵌入。
-5. **EMA 多一份 fp32 权重**：11.9B 参数 44.3 GiB，与 FSDP 同样分片时每卡 5.54 GiB、每步 5–14 ms；每卡完整副本放不进 torchtitan 默认配置的 80 GB 卡。放 CPU 每步往返 PCIe（完整副本约 1.9 s），降频把带宽降到 $$1/k$$，**只在保存时算做不到**。checkpoint 大三分之一。torchtitan 的 `optim.ema` 是现成的分片实现，默认关；Megatron-Bridge 没有；diffusers 恢复时要带 `optimization_step`。
+5. **EMA 多一份 fp32 权重**：11.9B 参数 44.3 GiB，与 FSDP 同样分片时每卡 5.54 GiB、每步 5–14 ms；每卡一份完整副本加上 torchtitan 默认配置的峰值是 78.2 GiB，几乎占满一张卡。放 CPU 每步往返 PCIe（完整副本约 1.9 s），降频把带宽降到 $$1/k$$，**只在保存时算做不到**。checkpoint 大三分之一。torchtitan 的 `optim.ema` 是现成的分片实现，默认关；Megatron-Bridge 没有；diffusers 恢复时要带 `optimization_step`。
 6. **混合精度下，时间步在三个框架里都以 bf16 进模型**，$$[0.5, 1)$$ 只有 128 个可表示的值，与加噪用的 fp32 $$\sigma$$ 最多差 0.002；loss 一律升到 fp32 求和。
 
 ## 十一、自测
@@ -1065,7 +979,7 @@ if __name__ == "__main__":
 
    <details markdown="1">
    <summary>答案</summary>
-   完整影子 $$14.3\text{B} \times 4 = 57.2$$ GB = 53.3 GiB，分片每卡 6.66 GiB。每卡 1.79B 参数 × 12 字节 = 21.5 GB，约 6.4 ms；完整副本每卡 53.3 GiB，更新 171.6 GB 约 51 ms。Wan 一步约 8.2 s（含全量重算），时间都可以忽略，但完整副本的 53 GiB 显存在 80 GB 的卡上放不下训练状态与激活。详见[第六章](#六ema-的账显存与每步更新)。
+   完整影子 $$14.3\text{B} \times 4 = 57.2$$ GB = 53.3 GiB，分片每卡 6.66 GiB。每卡 1.79B 参数 × 12 字节 = 21.5 GB，约 6.4 ms；完整副本每卡 53.3 GiB，更新 171.6 GB 约 51 ms。Wan 一步约 8.2 s（含全量重算），时间都可以忽略，但完整副本的 53.3 GiB 加上训练状态 46.6 GiB（TP 2 × CP 4 的配方，见[《异构模型怎样切》](/heterogeneous-model-parallelism-vlm-and-video-dit.html)）已经超过一张 80 GB 的卡。详见[第六章](#六ema-的账显存与每步更新)。
    </details>
 
 6. diffusers 的 `EMAModel` 默认 `decay=0.9999`、不开 warmup。第 9,000 步时实际用的衰减是多少？影子大约平均最近多少步？为什么恢复训练时必须带上 `optimization_step`？
@@ -1083,11 +997,10 @@ if __name__ == "__main__":
    </details>
 
 [^q0]: 时间步取法不改 FLOP 账，改的是 loss 方差里扩散独有的一项：不同 $$\sigma$$ 的平均 loss 不同（$$\sigma \to 0$$ 时看不见噪声、$$\sigma \to 1$$ 时看不见 $$x_0$$）。logit-normal(0, 1) 让 $$\sigma$$ 落在 $$[0, 0.1)$$、$$(0.9, 1]$$ 的概率从均匀的各 10% 降到各 1.4%，Megatron-Bridge 的 Wan 预训练（logit-normal(0, 1.5)、20% 均匀、shift 2.5）让 20% 的样本落在 $$\sigma > 0.9$$。平均这一项靠一步里独立的 $$\sigma$$ 个数：torchtitan `flux_dev` 每样本一个、各 DP rank 种子不同，256 个；Megatron-Bridge 每个 micro-batch 一个，默认各 DP rank 种子相同，扩 DP 时独立个数不随 DP 增长；Wan 打包后一包只有一个。loss 加权按 Kish 有效样本数 $$(\sum w)^2 / \sum w^2$$ 折算：`cosmap` 与 $$1 + s\,\sigma$$ 损失 4%–7%，`sigma_sqrt` 在 1000 档离散 $$\sigma$$ 上只剩 0.25%（256 个样本顶 0.64 个）。batch 要按独立的 $$\sigma$$ 个数与 $$B_\text{eff}$$ 来定，而不是按样本数。详见[第三章](#三时间步的取法均匀logit-normalmode-与-shift)与[第四章](#四时间步采样的系统代价loss-方差加权与-batch)。
-
-[^q1]: torchtitan 在数据加载器里决定：每个样本的 T5、CLIP 各以 0.447 的概率换成空字符串的 token（两路都空 20%），空文本照样过编码器，不省算力；预先算好时存一份空文本的嵌入（约 4 MiB）加载时替换。Megatron-Bridge 的 FLUX 在训练步的适配器里按 micro-batch 决定，换成 `torch.zeros_like` 全零张量（与空文本的嵌入不同），但 `FluxForwardStep` 传 `cfg_dropout_prob=0.0`，默认不置空——FLUX.1-dev 是 guidance 蒸馏模型，微调用 guidance 标量；Wan 不置空，推理的 CFG 用负向提示词的 umT5 嵌入，代价在推理的两次前向。diffusers 的 SDXL 脚本在建缓存时把 caption 换成空字符串，之后每轮固定。详见[第五章](#五cfg-置空在哪决定换成什么)。
-
-[^q2]: EMA 影子是一份 fp32 权重：11.9B × 4 字节 = 44.3 GiB。用 FSDP2 分片后的参数构造时影子同样分片，每卡 5.54 GiB；diffusers 脚本那样从完整模型构造时每卡 44.3 GiB，加上 torchtitan 默认配置约 36.4 GiB 的峰值超过 80 GB。每步更新是逐元素运算，按带宽记：分片时每卡 1.49B 参数，`_foreach_lerp_`（每参数 12 字节）5.3 ms、diffusers foreach（24 字节）10.7 ms、逐张量（32 字节）14.2 ms，不到一步 3.78 s 的 0.4%；不分片时 ×8。应当放卡上并与 FSDP 同样分片；放 CPU 只省前向反向期间的显存，更新时卡上仍要整个影子，完整副本每步 PCIe 往返约 1.9 s；可以每 $$k$$ 步更新一次、衰减取 $$d^k$$。只在保存 checkpoint 时算做不到：EMA 是整条轨迹的加权和，每步的权重都要进去。EMA 让 checkpoint 从 133 GiB 变成 177 GiB，diffusers 恢复时要带 `optimization_step`。torchtitan 有现成的分片实现 `optim.ema`（默认关），Megatron-Bridge 没有 EMA。详见[第六章](#六ema-的账显存与每步更新)与[第七章](#七ema-放在哪卡上cpu降频与-checkpoint)。
-
-[^q3]: 抽 $$\sigma$$ 在 torchtitan 与 Megatron-Bridge 里是 fp32，diffusers 的 FLUX 脚本按 latent 的 dtype（bf16）取；加噪在 torchtitan 是 fp32（类型提升）、Megatron-Bridge 是 fp32 再转 bf16、diffusers 是 bf16；进模型的时间步三个框架都是 bf16（FSDP 的 `cast_forward_inputs`、适配器的 `.to(bf16)`、模型里的 `.to(hidden_states.dtype)`），$$[0.5, 1)$$ 只有 128 个可表示的值，与加噪用的 fp32 $$\sigma$$ 最多差 0.002，0–1000 的整数时间步转 bf16 只剩 507 个值；目标在 torchtitan 与 diffusers 是 bf16 相减（相对误差最多 0.2%），Megatron-Bridge 是 fp32；loss 一律升到 fp32 再求和（torchtitan 每卡 52 万项求和后除以全局元素数）。详见[第八章](#八混合精度下的数值时间步与-loss-的精度)。
-
-[^q4]: 三样：每样本一个时间步（`torch.rand`，fp32）、一份与 latent 同形状的高斯噪声（256² 时每卡 1 MiB bf16）、每个文本编码器一次是否置空的硬币（数据加载器里）。生成它们几乎不花时间。同一个样本被 TP、CP 切到的几张卡必须抽到同样的 $$t$$ 与噪声，不同 DP rank 应抽到不同的值。torchtitan 的种子按 CP、DP 两类维度都加了偏移：各 DP rank 不同是对的，打开 CP 后同一样本的各段也抽到不同的 $$t$$，要自己改；Megatron-Bridge 默认只按 PP rank 区分，`data_parallel_random_init` 默认关，各 DP rank 同一步抽到同样的 $$\sigma$$ 与噪声。详见[第二章](#二一步训练多出的随机量时间步噪声与置空)。
+[^q1]: EMA 影子是一份 fp32 权重：11.9B × 4 字节 = 44.3 GiB。用 FSDP2 分片后的参数构造时影子同样分片，每卡 5.54 GiB；diffusers 脚本那样从完整模型构造时每卡 44.3 GiB，加上 torchtitan 默认配置约 33.9 GiB 的峰值是 78.2 GiB，几乎占满一张 80 GB 的卡，foreach 的临时张量再也放不下。每步更新是逐元素运算，按带宽记：分片时每卡 1.49B 参数，`_foreach_lerp_`（每参数 12 字节）5.3 ms、diffusers foreach（24 字节）10.7 ms、逐张量（32 字节）14.2 ms，不到一步 3.78 s 的 0.4%；不分片时 ×8。应当放卡上并与 FSDP 同样分片；放 CPU 只省前向反向期间的显存，更新时卡上仍要整个影子，完整副本每步 PCIe 往返约 1.9 s；可以每 $$k$$ 步更新一次、衰减取 $$d^k$$。只在保存 checkpoint 时算做不到：EMA 是整条轨迹的加权和，每步的权重都要进去。EMA 让 checkpoint 从 133 GiB 变成 177 GiB，diffusers 恢复时要带 `optimization_step`。torchtitan 有现成的分片实现 `optim.ema`（默认关），Megatron-Bridge 没有 EMA。详见[第六章](#六ema-的账显存与每步更新)与[第七章](#七ema-放在哪卡上cpu降频与-checkpoint)。
+[^q2]: 三样：每样本一个时间步（`torch.rand`，fp32）、一份与 latent 同形状的高斯噪声（256² 时每卡 1 MiB bf16）、每个文本编码器一次是否置空的硬币（数据加载器里）。生成它们几乎不花时间。同一个样本被 TP、CP 切到的几张卡必须抽到同样的 $$t$$ 与噪声，不同 DP rank 应抽到不同的值。torchtitan 的种子按 CP、DP 两类维度都加了偏移：各 DP rank 不同是对的，打开 CP 后同一样本的各段也抽到不同的 $$t$$，要自己改；Megatron-Bridge 默认只按 PP rank 区分，`data_parallel_random_init` 默认关，各 DP rank 同一步抽到同样的 $$\sigma$$ 与噪声。详见[第二章](#二一步训练多出的随机量时间步噪声与置空)。
+[^q3]: 两端的时间步学不到多少：$$\sigma$$ 接近 0 时图像几乎干净，接近 1 时几乎全是噪声，所以用 logit-normal 或 mode 多抽中间。分辨率越高，相邻 token 的内容越重复，同样强度的噪声一平均就小了，要用 shift $$\sigma = s\,u / (1 + (s-1)\,u)$$ 往噪声端推。torchtitan 均匀取；diffusers 的脚本默认均匀，可选 logit-normal 与 mode，离散成 1000 档；Megatron-Bridge 的 FLUX 是 logit-normal(0, 1) 混 10% 均匀，Wan 预训练是 logit-normal(0, 1.5) 混 20% 均匀再 shift 2.5。详见[第三章](#三时间步的取法均匀logit-normalmode-与-shift)。
+[^q4]: loss 的方差多了一项：不同 $$\sigma$$ 的平均 loss 不同，LLM 没有。它要靠一步里**独立的 $$\sigma$$ 个数**平均掉，所以 batch 按两个数定：独立的 $$\sigma$$ 有几个（torchtitan 每样本一个；Megatron-Bridge 扩 DP 时不增加；Wan 一包只有一个），加权之后的有效样本数 $$B_\text{eff} = (\sum w)^2 / \sum w^2$$ 是多少（有界的权重损失 4%–7%，`sigma_sqrt` 只剩 0.25%）。详见[第四章](#四时间步采样的系统代价loss-方差加权与-batch)。
+[^q5]: torchtitan 在数据加载器里决定：每个样本的 T5、CLIP 各以 0.447 的概率换成空字符串的 token（两路都空 20%），空文本照样过编码器，不省算力；预先算好时存一份空文本的嵌入（约 4 MiB）加载时替换。Megatron-Bridge 的 FLUX 在训练步的适配器里按 micro-batch 决定，换成 `torch.zeros_like` 全零张量（与空文本的嵌入不同），但 `FluxForwardStep` 传 `cfg_dropout_prob=0.0`，默认不置空——FLUX.1-dev 是 guidance 蒸馏模型，微调用 guidance 标量；Wan 不置空，推理的 CFG 用负向提示词的 umT5 嵌入，代价在推理的两次前向。diffusers 的 SDXL 脚本在建缓存时把 caption 换成空字符串，之后每轮固定。详见[第五章](#五cfg-置空在哪决定换成什么)。
+[^q6]: 放 CPU 只省前向反向期间的显存，更新时整个影子还要搬上卡：完整副本每步往返 PCIe 约 1.9 s，分片后约 0.24 s。每 $$k$$ 步更新一次、衰减取 $$d^k$$，代价降到 $$1/k$$，但按次数算的衰减调度要自己换算。只在保存时算做不到：影子是整条轨迹的加权和，保存时手上只有当前一步的权重。首选仍是放卡上、与 FSDP 同样分片。详见[第七章](#七ema-放在哪卡上cpu降频与-checkpoint)。
+[^q7]: 抽 $$\sigma$$ 在 torchtitan 与 Megatron-Bridge 里是 fp32，diffusers 的 FLUX 脚本按 latent 的 dtype（bf16）取；加噪在 torchtitan 是 fp32（类型提升）、Megatron-Bridge 是 fp32 再转 bf16、diffusers 是 bf16；进模型的时间步三个框架都是 bf16（FSDP 的 `cast_forward_inputs`、适配器的 `.to(bf16)`、模型里的 `.to(hidden_states.dtype)`），$$[0.5, 1)$$ 只有 128 个可表示的值，与加噪用的 fp32 $$\sigma$$ 最多差 0.002，0–1000 的整数时间步转 bf16 只剩 507 个值；目标在 torchtitan 与 diffusers 是 bf16 相减（相对误差最多 0.2%），Megatron-Bridge 是 fp32；loss 一律升到 fp32 再求和（torchtitan 每卡 52 万项求和后除以全局元素数）。详见[第八章](#八混合精度下的数值时间步与-loss-的精度)。

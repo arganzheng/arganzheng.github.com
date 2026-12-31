@@ -1,0 +1,14 @@
+# 去掉的内容去了哪里 for /versions/variable-length-samples-bucketing-and-packing/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "pack_balance.py 全文与输出"
+    status: 挪走
+    to: "ai-learning-labs 的 multimodal-training-infra/pack_balance.py"
+    why: "正文留算量函数、LPT 和结果表；脚本新增只重分图像的比较。"
+  - item: "wan_data_step 里四次相同的前缀和"
+    status: 合并
+    to: "「DiT 的两套边界」一节的源码，留一次作例子"
+    why: "四次算法相同，读者要看的是两套边界各用哪个长度。"
+  - item: "两种按算量均衡的做法的分段文字"
+    status: 合并
+    to: "第八章的方案一、方案二，各拆成做法、解决什么、不解决什么"
+    why: "与新增的方案三并列，便于比较。"

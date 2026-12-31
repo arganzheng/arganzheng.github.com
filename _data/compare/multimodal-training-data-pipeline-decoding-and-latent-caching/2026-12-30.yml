@@ -1,0 +1,14 @@
+# 去掉的内容去了哪里 for /versions/multimodal-training-data-pipeline-decoding-and-latent-caching/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "measure_tcpu.py 全文"
+    status: 挪走
+    to: "ai-learning-labs 的 multimodal-training-infra/measure_tcpu.py"
+    why: "正文留计时的核心循环和量完要看的三样东西。"
+  - item: "视频解码三种放法的分段文字"
+    status: 合并
+    to: "「视频解码的三种放法」一节的表"
+    why: "三种放法逐项可比，表里按做法、解决什么、不解决什么列出，判断图保留。"
+  - item: "GIL 对后台线程的影响"
+    status: 挪走
+    to: "第四章的提示块「一个线程会不会被 GIL 拖慢」"
+    why: "它解释旁支问题，不影响主线。"

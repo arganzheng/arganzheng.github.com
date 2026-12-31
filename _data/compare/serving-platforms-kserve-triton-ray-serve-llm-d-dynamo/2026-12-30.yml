@@ -1,0 +1,60 @@
+# 改前 / 改后 for /versions/serving-platforms-kserve-triton-ray-serve-llm-d-dynamo/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：拆成《推理副本与扩缩容》和《Serving 平台选型》"
+    old: main-old.webp
+    new: main-new.webp
+    what: "前半变成[《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html)：副本长什么样、上线下线各多久、提前多久扩。"
+    why: "原文的核心问题是扩缩容，答案却要到第九章才出现，中间隔着四套平台的字段。"
+  - title: "主线：选型单独成篇"
+    new: main2-new.webp
+    what: "后半变成[《Serving 平台选型》](/choosing-a-serving-platform-kserve-llm-d-dynamo.html)：三套 LLM 服务栈、通用框架、怎么选。"
+    why: "选型有自己的问题：各要写什么、替你生成什么。"
+  - title: "两台机器怎样组成一个引擎；按组滚动"
+    new: two-new.webp
+    what: "新增按组滚动升级的图。"
+    why: "原文只写了字段，没有说升级时哪一组先走、什么时候要多出一组卡。"
+  - title: "冷启动：权重到达新副本的四条路"
+    old: cold-old.webp
+    new: cold-new.webp
+    what: "四条路画在一张图里，和扩容时间的五段放在同一章。"
+    why: "原来权重加载在 KServe 一章，扩容时间在第八章，中间隔了四章。"
+  - title: "HPA 一次同步怎样算出副本数"
+    new: hpa-new.webp
+    what: "新增数值图：每个副本的指标、期望副本数、取整。"
+    why: "阈值推演要用到这个算法，原文默认读者知道。"
+  - title: "缩容稳定窗口"
+    new: win-new.webp
+    what: "新增图：过去 15 分钟里取最大值。"
+    why: "原文只给参数，不说它为什么能防止反复增减。"
+  - title: "KServe 的配置逐层合并"
+    old: layers-old.webp
+    new: layers-new.webp
+    what: "新增图，合并规则表保留。"
+    why: "排障时最常见的疑问是「这个默认值从哪来」。"
+  - title: "Dynamo Planner 的两个回路"
+    old: plan-old.webp
+    new: plan-new.webp
+    what: "拆成 DGDR 和 Planner 两节，补两个回路的图和三个要改的默认值。"
+    why: "原文把估配置和运行时扩缩写在一节，看不出 `max_gpu_budget` 会限制扩容。"
+  - title: "选型补上 AIBrix"
+    old: aib-old.webp
+    new: aib-new.webp
+    what: "对比表保留，新增 AIBrix 一节。"
+    why: "检查选型时发现漏了它，它的重点是多模型、多 LoRA。"
+removed:
+  - item: "每篇开头的「引擎的需求 / K8s 的空缺」"
+    status: 挪走
+    to: "《模型服务》总纲的需求表和组件补缺表"
+    why: "每篇都讲一遍，重复"
+  - item: "Dynamo 的路由成本公式"
+    status: 挪走
+    to: "[《模型网关》](/model-gateway-replica-routing-and-canary.html) 第五章"
+    why: "属于选副本"
+  - item: "「实践：mini-platform/serve/」一章"
+    status: 合并
+    to: "[《推理副本与扩缩容》](/inference-replicas-and-autoscaling.html) 第八章"
+    why: "放在配置和压测旁边"
+  - item: "四栏表「需求 → 空缺 → 机制 → 代价」"
+    status: 合并
+    to: "两篇各自的「代价与边界」和小结"
+    why: "需求与空缺已在总纲"
