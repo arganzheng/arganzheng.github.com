@@ -285,10 +285,10 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 
 ### 训练为什么不需要采样：两边方向相反
 
-![同一个分布：推理从分布出发抽出 token 3，训练从正确答案 token 3 出发查到概率 0.244，loss 是 1.41](/img/in-post/transformer-token-journey-inference-sampling-vs-loss.svg){: style="max-height: 440px"}
+![模型前向得到 16 个 logits，softmax 变成 16 个概率；推理从分布采样抽到 token 3，训练拿正确答案 3 查到概率 0.244，loss 是 1.41](/img/in-post/transformer-token-journey-inference-sampling-vs-loss.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文第三章第 5 节。推理是已知分布、求 token；训练是已知 token、求它的概率。训练若也先采样再看对错，会丢掉「概率高一点还是低一点」的信息，采样这一步也没有梯度。例外是预训练之后的强化学习。
+原文第三章第 5 节。上段两边共用：前向得到 logits，softmax 变成概率。下段方向相反：推理是已知分布、求 token；训练是已知 token、求它的概率。训练若也先采样再看对错，会丢掉「概率高一点还是低一点」的信息，采样这一步也没有梯度。例外是预训练之后的强化学习。
 </aside>
 
 <!-- v -->
