@@ -1,0 +1,55 @@
+# 改前 / 改后 for /versions/rdma-networking-in-containers/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图"
+    old: main-old.webp
+    new: main-new.webp
+    what: "第二章从「RDMA 的工作原理」换成「NCCL 走 RDMA 时要什么」。"
+    why: "原理在通信系列已经有一整篇，这里只讲对容器的要求。"
+  - title: "原理一章收成三节：容器里要有什么"
+    old: need-old.webp
+    new: need-new.webp
+    what: "每条要求对应一个缺了会出现的错误，错误信息是用 Soft-RoCE 实测的。"
+    why: "读者来这一篇是要把网卡交给 Pod，不是学 verbs。"
+  - title: "分到的网卡怎样到 net1"
+    new: res-new.webp
+    what: "新增图：同一个 PCI 地址从 device plugin 的分配记录走到 CNI。"
+    why: "注解、资源名和插件三处要对上，原来只有文字。"
+  - title: "netns 的两种模式"
+    new: netns-new.webp
+    what: "新增图：宿主机和两个 Pod 各看得到哪些 RDMA 设备。"
+    why: "共享模式下 Pod 能看到全部设备，是隔离上的坑。"
+  - title: "实践：没有 RDMA 网卡也能做"
+    old: lab-old.webp
+    new: lab-new.webp
+    what: "用内核的 Soft-RoCE 逐条验证：缺设备文件、缺锁内存权限、缺 GID 时各报什么错；真网卡的步骤单独一节，写明没有跑过。"
+    why: "原来的输出是假定的。"
+  - title: "移到通信系列：TCP 与 RDMA 的软件层"
+    old: gtcp-old.webp
+    new: gtcp-new.webp
+    what: "图和说明移到《RDMA 与 GPUDirect》第二章第 3 节。"
+    why: "讲的是通信原理，放在讲原理的那篇。"
+  - title: "移到通信系列：RDMA READ 与四种传输操作"
+    old: gread-old.webp
+    new: gread-new.webp
+    what: "图、六步说明和传输操作表移到《RDMA 与 GPUDirect》第六章第 2 节；补上 READ 在 NCCL 里还用在哪。"
+    why: "同上。"
+removed:
+  - item: "verbs 对象：PD、MR、QP、CQ 与门铃页"
+    status: 合并
+    to: "[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)第三、四、六章"
+    why: "那边讲得更细；补了用户态与内核态两套实现。"
+  - item: "InfiniBand 与 RoCE v2 的区别"
+    status: 合并
+    to: "[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)第七章；与容器有关的留在[《RDMA 进容器》](/rdma-networking-in-containers.html)第二章第 3 节"
+    why: "寻址方式和 GID 的来源已补到那边的表里。"
+  - item: "每个机制在容器里对应一条要求"
+    status: 合并
+    to: "[《RDMA 进容器》](/rdma-networking-in-containers.html)第二章第 2 节"
+    why: "改成「要什么、缺了报什么错」。"
+  - item: "DRA 分网卡（DRANET）的段落"
+    status: 挪走
+    to: "[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html)第六章"
+    why: "随 DRA。"
+  - item: "没跑过的终端输出"
+    status: 删了
+    why: "换成 Soft-RoCE 的实测输出。"

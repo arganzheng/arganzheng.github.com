@@ -1,14 +1,14 @@
 ---
 layout: post
 series: gpu-cluster-and-resources
-title: "集群与资源（00·上）：读本系列需要的 Kubernetes 最小集"
+title: "集群与资源（00-1）：读本系列需要的 Kubernetes 最小集"
 subtitle: "Kubernetes for AI Workloads: Objects, Pods, Workloads, Services, Scheduling, Storage and Configuration"
 tags: [Kubernetes, AI-Infra]
 catalog: true
 date: 2026-10-01
 ---
 
-本系列后面讲的 Kueue、Volcano、HAMi、KServe，都是在 Kubernetes 的几样原生概念上加东西：对象与控制器、Pod、工作负载、Pod 网络、Service、调度、存储、配置与密钥和权限。本文把这几样逐个讲清楚，每个概念配一张图和一个能在普通集群里跑的例子。已熟悉 Kubernetes 概念、扩展机制和日常配置排障的读者，可以跳过本文和后两篇，直接从[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)读起。
+本系列后面讲的 Kueue、Volcano、HAMi、KServe，都是在 Kubernetes 的几样原生概念上加东西：对象与控制器、Pod、工作负载、Pod 网络、Service、调度、存储、配置与密钥和权限。本文把这几样逐个讲清楚，每个概念配一张图和一个能在普通集群里跑的例子。已熟悉 Kubernetes 概念、扩展机制和日常配置排障的读者，可以跳过本文和后面两篇 Kubernetes 文章，直接从[《引擎的需求清单与资源层的整体架构》](/engine-requirements-and-resource-layer-architecture.html)读起。
 
 > **Kubernetes 怎样把一份 YAML 变成节点上运行的进程？[^q0] 两台节点上的 Pod，怎样直接用对方的 IP 通信？[^q1] Pod 在跑，为什么不接流量？[^q2] 两个有编号的 Pod 为什么不一定同时启动？[^q3] 换一个 Pod，原来的数据还在吗？[^q4] 改了 ConfigMap，容器里为什么还是旧值？[^q5]**
 
@@ -49,7 +49,7 @@ flowchart TB
     subgraph GC["权限与扩缩容（第十、十一章）"]
         direction TB
         C10["<b>身份与权限（第十章）</b><br/>• Namespace 划范围<br/>• ServiceAccount + RBAC"]
-        C11["<b>扩缩容（第十一章）</b><br/>• HPA、KEDA 管副本数<br/>• Cluster Autoscaler 管节点数"]
+        C11["<b>扩缩容（第十一章）</b><br/>• HPA、KEDA 管副本数<br/>• Cluster Autoscaler、Karpenter 管节点数"]
         C10 -->|"副本数和节点数按负载自动增减"| C11
     end
     C3 -->|"直接建的 Pod 没了不会补"| C4
@@ -73,7 +73,7 @@ flowchart TB
 - **围绕 Pod ⑤ 存储**：`emptyDir` 跟 Pod、`hostPath` 跟节点、PVC 跟后端，决定换一个 Pod 后数据还在不在（[第八章](#八存储换一个-pod数据还在不在)）。
 - **围绕 Pod ⑥ 配置与密钥**：ConfigMap 和 Secret 作环境变量或卷注入，环境变量只在建容器时取一次、卷原地更新；Secret 只是 base64，能在命名空间里建 Pod 的人就能读到（[第九章](#九配置与密钥configmap-与-secret)）。
 - **权限与扩缩容 ① 身份与权限**：Namespace 划名字和配额的范围，Pod 里的进程用 ServiceAccount 的身份访问 API server，RBAC 给它授权（[第十章](#十身份与权限namespaceserviceaccount-与-rbac)）。
-- **权限与扩缩容 ② 扩缩容**：HPA、KEDA 决定要几个 Pod，Cluster Autoscaler 看节点放不放得下（[第十一章](#十一扩缩容hpakeda-与-cluster-autoscaler)）。
+- **权限与扩缩容 ② 扩缩容**：HPA、KEDA 决定要几个 Pod，Cluster Autoscaler 和 Karpenter 在节点放不下时加节点（[第十一章](#十一扩缩容副本数与节点数)）。
 
 | 章 | 概念 | 例子 |
 |---|---|---|
@@ -85,10 +85,10 @@ flowchart TB
 | 七 | requests / limits 与 allocatable<br/>nodeSelector、亲和性、污点<br/>优先级与抢占、ResourceQuota | 只让带容忍的 Pod 上 GPU 节点 |
 | 八 | emptyDir、hostPath<br/>PVC、PV、StorageClass、CSI | checkpoint 卷 |
 | 九 | ConfigMap、Secret 的两种注入方式<br/>更新语义：环境变量、卷、subPath<br/>Secret 存在哪、谁能读 | `trainer` 的 `train-config`<br/>`hf-token` |
-| 十 | Namespace、ServiceAccount、RBAC | 一个只能读 Pod 的身份 |
-| 十一 | HPA、KEDA、Cluster Autoscaler | — |
+| 十 | Namespace、ServiceAccount、RBAC<br/>令牌怎样变成权限 | 一个只能读 Pod 的身份 |
+| 十一 | HPA、KEDA<br/>Cluster Autoscaler、Karpenter | 按排队请求数算副本数 |
 | 十二 | 本文小结 | — |
-| 十三 | 自测 | 9 道题 |
+| 十三 | 自测 | 10 道题 |
 
 Table: 本文的章节安排
 
@@ -260,6 +260,8 @@ kubectl -n ai-basics get pods -l app=web -w
 
 ### 1. Pod 里有什么
 
+#### 1.1 一组共享网络和卷的容器
+
 Pod 是一组一起调度、一起运行在同一台节点上的容器。它们共享一个网络命名空间（同一个 IP，互相用 `localhost` 访问）和 Pod 级别声明的卷。
 
 | 从外到内 | 是什么 | 谁建 | 几对几 | 在下面的 `pair` 里 |
@@ -301,28 +303,34 @@ kubectl -n ai-basics exec pair -c writer -- wget -qO- http://localhost:8080/log.
 
 `writer` 只往 `/data/log.txt` 追加时间，`reader` 只把 `/data` 当网页目录。在 `writer` 里用 `localhost:8080` 能读到自己写的文件：网络和目录都是共享的。
 
+#### 1.2 沙箱：先建好共用的环境，再放容器
+
 ![Pod pair 的组成：Pod 级 cgroup、一个沙箱、两个容器及其进程、一个共享卷](/img/in-post/kubernetes-native-baseline-pod-anatomy.svg)
 
 **说明**：
 
 - **沙箱先于容器。**沙箱（PodSandbox）是 kubelet 和容器运行时之间的接口 CRI 里的概念：Pod 级别的隔离环境，持有容器共用的命名空间和 IP。kubelet 先调 `RunPodSandbox` 让运行时建沙箱，再把各个容器放进去。所以 Pod 的 IP 属于整个 Pod，不属于某个容器。
-- **沙箱具体是什么，由运行时决定。**containerd 配 runc 时，沙箱是一个 pause 容器（[containerd v2.3.5 默认的镜像](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/config/config.go)是 `registry.k8s.io/pause:3.10.2`），它的进程 `/pause` 一直睡着，占住网络、IPC、UTS 三个命名空间和 Pod 自己的 `/dev/shm`，业务容器重启时这些都不变。Kata Containers 这类运行时把沙箱做成一台轻量虚拟机。runc 下各部分归谁见本节最后的表。
+- **沙箱具体是什么，由运行时决定。**containerd 配 runc 时，沙箱是一个 pause 容器（[containerd v2.4.4 默认的镜像](https://github.com/containerd/containerd/blob/v2.4.4/internal/cri/config/config.go)是 `registry.k8s.io/pause:3.10.2`），它的进程 `/pause` 一直睡着，占住网络、IPC、UTS 三个命名空间和 Pod 自己的 `/dev/shm`，业务容器重启时这些都不变。Kata Containers 这类运行时把沙箱做成一台轻量虚拟机。runc 下各部分归谁见本节最后的提示块。
 - **资源上限分两层。**kubelet 先为 Pod 建一个 cgroup，沙箱和容器的 cgroup 都放在它下面。每个容器的 `limits` 管它自己；每个容器都写了 `limits` 时，加起来就是 Pod 这一层的上限。
 - **每个容器有自己的文件系统。**只有挂了同一个卷的目录才共享；`writer` 的 `/tmp` 和 `reader` 的 `/tmp` 互不相干。
 - **一个 Pod 只在一台节点上。**一个训练作业有 4 个节点，就至少要 4 个 Pod；一个 Pod 不能横跨两台机器。
 
-runc 下，沙箱是 pause 进程加它占住的命名空间，不含 cgroup。命名空间和 cgroup 是每个容器都用的底层机制，沙箱只是其中让容器共用的那一部分：
+> [!NOTE] runc 下命名空间和 cgroup 归谁
+>
+> runc 下，沙箱是 pause 进程加它占住的命名空间，不含 cgroup。命名空间和 cgroup 是每个容器都用的底层机制，沙箱只是其中让容器共用的那一部分：
+>
+> | 部分 | 谁建 | 归谁 |
+> |---|---|---|
+> | 网络命名空间 | containerd 在启动 pause 之前先建好，挂在 `/var/run/netns/` 下；CNI 插件给它配网卡和 IP，pause 再加入 | 沙箱，所有容器共用：同一个 IP 和一套端口 |
+> | IPC、UTS 命名空间 | pause 启动时建 | 沙箱，所有容器共用：共享内存、同一个主机名 |
+> | PID、mount 命名空间 | 每个容器启动时建 | 各容器自己的；Pod 设 `shareProcessNamespace: true` 时 PID 命名空间才共用 |
+> | cgroup | Pod 级 cgroup 由 kubelet 建；pause 和每个业务容器在它下面各有一个子 cgroup | 不属于沙箱 |
+>
+> Table: runc 下 Pod 的命名空间和 cgroup 各归谁
+>
+> 源码见 containerd v2.4.4 的 [`sandbox_run.go`](https://github.com/containerd/containerd/blob/v2.4.4/internal/cri/server/sandbox_run.go)（先建网络命名空间再调 CNI）、[`podsandbox/sandbox_run_linux.go`](https://github.com/containerd/containerd/blob/v2.4.4/internal/cri/server/podsandbox/sandbox_run_linux.go)（pause 的 cgroup 放在 kubelet 传来的 Pod 级 cgroup 下）和 [`WithPodNamespaces`](https://github.com/containerd/containerd/blob/v2.4.4/internal/cri/opts/spec_opts.go)（业务容器加入 pause 的网络、IPC、UTS 命名空间）。
 
-| 部分 | 谁建 | 归谁 |
-|---|---|---|
-| 网络命名空间 | containerd 在启动 pause 之前先建好，挂在 `/var/run/netns/` 下；CNI 插件给它配网卡和 IP，pause 再加入 | 沙箱，所有容器共用：同一个 IP 和一套端口 |
-| IPC、UTS 命名空间 | pause 启动时建 | 沙箱，所有容器共用：共享内存、同一个主机名 |
-| PID、mount 命名空间 | 每个容器启动时建 | 各容器自己的；Pod 设 `shareProcessNamespace: true` 时 PID 命名空间才共用 |
-| cgroup | Pod 级 cgroup 由 kubelet 建；pause 和每个业务容器在它下面各有一个子 cgroup | 不属于沙箱 |
-
-Table: runc 下 Pod 的命名空间和 cgroup 各归谁
-
-源码见 containerd v2.3.5 的 [`sandbox_run.go`](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/server/sandbox_run.go)（先建网络命名空间再调 CNI）、[`podsandbox/sandbox_run_linux.go`](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/server/podsandbox/sandbox_run_linux.go)（pause 的 cgroup 放在 kubelet 传来的 Pod 级 cgroup 下）和 [`WithPodNamespaces`](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/opts/spec_opts.go)（业务容器加入 pause 的网络、IPC、UTS 命名空间）。Pod 的 IP 从哪里来，见[五、Pod 网络](#五pod-网络每个-pod-一个-ip)。
+Pod 的 IP 从哪里来，见[五、Pod 网络](#五pod-网络每个-pod-一个-ip)。
 
 ### 2. Pod 的状态：phase、conditions 与容器状态
 
@@ -556,7 +564,7 @@ Table: StatefulSet 的主要字段
 - **按序号逐个建、倒序删。**默认 `kv-0` Ready 之后才建 `kv-1`；缩容从序号最大的开始删。
 - **PVC 不随 Pod 删除。**删 Pod、缩容、甚至删掉 StatefulSet，PVC 默认都留着，数据不丢；确实不要了，要自己删 PVC。这个例子要求集群有默认的 StorageClass，PVC 怎样变成一块真的盘，见[八、存储](#八存储换一个-pod数据还在不在)。
 - **不记录"完成"。**StatefulSet 维持的是长期运行的副本，序号是身份，不是任务编号；跑完就结束的分片任务仍用 Indexed Job。
-- **在 AI 平台里。**多机推理用的 LeaderWorkerSet 是在 StatefulSet 之上做的：leader 默认是一个 StatefulSet（v1.1.0 起也可以改用 Deployment），每组的 worker 又各是一个 StatefulSet，见《Serving 平台》。
+- **在 AI 平台里。**多机推理用的 LeaderWorkerSet 是在 StatefulSet 之上做的：leader 默认是一个 StatefulSet（v1.1.0 起也可以改用 Deployment），每组的 worker 又各是一个 StatefulSet，见《推理副本与扩缩容》。
 
 ### 4. DaemonSet：每台节点一个
 
@@ -711,10 +719,10 @@ sequenceDiagram
 
 **说明**：
 
-- **先有网络命名空间，再起 pause 容器。**[containerd v2.3.5 的 `RunPodSandbox`](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/server/sandbox_run.go) 先建命名空间、调 CNI，网络配好后才在里面启动 pause 容器；之后 Pod 的各个容器都加入这个命名空间，所以共用 eth0 和 IP。
+- **先有网络命名空间，再起 pause 容器。**[containerd v2.4.4 的 `RunPodSandbox`](https://github.com/containerd/containerd/blob/v2.4.4/internal/cri/server/sandbox_run.go) 先建命名空间、调 CNI，网络配好后才在里面启动 pause 容器；之后 Pod 的各个容器都加入这个命名空间，所以共用 eth0 和 IP。
 - **flannel 插件自己不建网卡。**它读 flanneld 写好的 `/run/flannel/subnet.env`（本节点网段、MTU），把配置改写后交给 bridge 插件；bridge 插件建网桥和 veth，再调 host-local 插件分地址（[flannel 的 CNI 插件](https://github.com/flannel-io/cni-plugin/blob/v1.9.1-flannel3/flannel_linux.go)）。这种一个插件调另一个的做法叫委托（delegate），CNI 规范允许。
 - **host-local 用文件记账。**每分出一个地址，就在 `/var/lib/cni/networks/<网络名>/` 下建一个以 IP 为名的文件，内容是容器 ID 和网卡名；Pod 删除时 containerd 调 `DEL`，文件随之删掉。
-- **containerd 只把 eth0 的地址报给 kubelet。**[containerd 只看名为 `eth0` 的网卡](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/server/sandbox_run.go)上的 IP，第一个作为 `network.ip`，其余（双栈时的 IPv6）作为 `additional_ips`；kubelet 把它们写进 `status.podIPs`。插件在 eth0 之外建的网卡，Kubernetes 看不到（第 6 节）。
+- **containerd 只把 eth0 的地址报给 kubelet。**[containerd 只看名为 `eth0` 的网卡](https://github.com/containerd/containerd/blob/v2.4.4/internal/cri/server/sandbox_run.go)上的 IP，第一个作为 `network.ip`，其余（双栈时的 IPv6）作为 `additional_ips`；kubelet 把它们写进 `status.podIPs`。插件在 eth0 之外建的网卡，Kubernetes 看不到（第 6 节）。
 
 containerd 读哪个配置文件，也有规定：
 
@@ -742,7 +750,7 @@ containerd 读哪个配置文件，也有规定：
 
 **说明**：
 
-- **只加载第一个文件。**containerd v2.3.5 默认的 `max_conf_num` 是 1：把 `/etc/cni/net.d/` 里的文件按名字排序，只用第一个。文件名前的数字就是用来排先后的。
+- **只加载第一个文件。**containerd v2.4.4 默认的 `max_conf_num` 是 1：把 `/etc/cni/net.d/` 里的文件按名字排序，只用第一个。文件名前的数字就是用来排先后的。
 - **`plugins` 是一条链。**`ADD` 时按顺序调用：`flannel` 建网卡、分地址，`portmap` 再按 Pod 的 `hostPort` 写端口映射规则。
 - **`name` 是网络名。**host-local 的记账目录 `/var/lib/cni/networks/cbr0/` 就用这个名字。
 
@@ -890,7 +898,9 @@ Table: Pod 里的网卡与设备各由谁给
 
 ## 六、Service：给一组 Pod 一个稳定地址
 
-### 1. Service、EndpointSlice 与 DNS
+### 1. 从 ClusterIP 到 Pod：一次请求怎样走
+
+#### 1.1 ClusterIP：一个不属于任何网卡的地址
 
 Pod 会被替换，IP 也跟着变。Service 给一组 Pod 一个不变的名字和一个虚拟 IP（VIP，virtual IP）。这个 VIP 写在 `spec.clusterIP` 字段里，Kubernetes 里就叫它 ClusterIP；之所以叫「虚拟」，是因为没有哪张网卡配着这个地址，发往它的包在节点上被改写成某个 Pod 的 IP。`web.yaml` 里的 Service 用 selector `app: web` 选中 Pod：
 
@@ -900,6 +910,16 @@ kubectl -n ai-basics get endpointslices -l kubernetes.io/service-name=web -o yam
 kubectl -n ai-basics run client --rm -it --restart=Never \
   --image=busybox:1.37.0 -- wget -qO- http://web
 ```
+
+**说明**：
+
+- **Service 给的是一个地址，不是一个程序。**它只是 API 里的一个对象，不创建 Pod，也不转发包。
+- **ClusterIP 也是 Service 的默认类型。**`type` 不写就是 `ClusterIP`，只在集群内可达；`NodePort` 在此之上让每台节点再开一个端口，`LoadBalancer` 再要一个外部 IP（第 3 节）。
+- **同命名空间用短名。**`http://web` 能用，是因为 Pod 的 DNS 搜索域里有 `ai-basics.svc.cluster.local`；跨命名空间写 `web.ai-basics`。
+
+#### 1.2 后端列表：EndpointSlice 只标出 Ready 的 Pod
+
+Service 和 Pod 之间隔着一个 EndpointSlice 对象，里面是后端的 IP、端口和是否就绪：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -925,13 +945,16 @@ flowchart TB
 
 **说明**：
 
-- **蓝色维护后端列表，绿色是一次请求。**图里 ① ② 是 client 发出请求的两步。
+- **蓝色维护后端列表，绿色是一次请求。**EndpointSlice Controller 按 Service 的 selector 维护 EndpointSlice；kube-proxy（或集群的替代实现）把它翻成节点上的转发规则。图里 ① ② 是 client 发出请求的两步，下一节细讲。
+- **只有 Ready 的后端接流量。**Pod 的 `Ready` 是 False 时，EndpointSlice 里它的 `ready` 也是 false，转发规则不选它。第三章的 ⑤ 就是这一步。
 
-再看 `node-2` 上的 `client` 访问 `http://web` 时，这些规则在哪台节点上生效（运行视图）：
+#### 1.3 一次请求：地址在发包的节点上被改写
+
+`node-2` 上的 `client` 访问 `http://web` 时，这些规则在哪台节点上生效（运行视图）：
 
 ![client 访问 http://web 的运行视图：DNS 查询和连接都在 client 所在的 node-2 上被改写](/img/in-post/kubernetes-native-baseline-service-runtime.svg)
 
-一次请求按时间顺序经过这几步：
+按时间顺序是这几步：
 
 ```mermaid
 %% 图：client 访问 http://web 的一次请求
@@ -950,13 +973,12 @@ sequenceDiagram
 
 **说明**：
 
-- **ClusterIP 也是 Service 的默认类型。**`type` 不写就是 `ClusterIP`，只在集群内可达；`NodePort` 在此之上让每台节点再开一个端口，`LoadBalancer` 再要一个外部 IP（第 3 节）。
 - **改写发生在发包的那台节点上。**`client` 的包还没离开 `node-2`，就被 `node-2` 的规则把目的地址改成了某个 Pod IP；之后就是普通的 Pod 到 Pod，走第五章的 Pod 网络。每台节点的 kube-proxy 都在本节点写一份同样的规则。
 - **DNS 本身也是一个 Service。**`10.96.0.10` 是 kube-system 里 `kube-dns` Service 的 ClusterIP（kubeadm 取 Service 网段的第 10 个地址），背后是两个 coredns Pod；kubelet 把它写进每个 Pod 的 `/etc/resolv.conf`。
-- **Service 不创建 Pod，也不转发包。**它只是一个对象。EndpointSlice Controller 按它的 selector 维护 EndpointSlice，kube-proxy（或集群的替代实现）把 EndpointSlice 翻成节点上的转发规则。
-- **只有 Ready 的后端接流量。**Pod 的 `Ready` 是 False 时，EndpointSlice 里它的 `ready` 也是 false，转发规则不选它。第三章的 ⑤ 就是这一步。
-- **同命名空间用短名。**`http://web` 能用，是因为 Pod 的 DNS 搜索域里有 `ai-basics.svc.cluster.local`；跨命名空间写 `web.ai-basics`。
-- **Service 只做连接级的分发。**它不知道哪台推理副本还有空闲的 KV cache，按请求内容选副本要靠后面讲的推理网关（《模型网关与多租户》）。
+
+#### 1.4 只做连接级的分发
+
+转发规则在建立连接时选一个后端，之后这条连接上的所有请求都去同一个 Pod。它不看请求内容，也不知道哪台推理副本还有空闲的 KV cache。所以客户端用长连接（HTTP/2、gRPC）访问推理服务时，几条连接就可能把流量全压在少数副本上；按请求内容选副本，要靠后面讲的推理网关（《模型网关》）。
 
 ### 2. Headless Service：让 ranks 互相找到
 
@@ -1049,14 +1071,26 @@ spec:
 |---|---|---|---|
 | `nodeSelector` | Pod | 只选带这些标签的节点 | 标签全部匹配才行 |
 | node affinity | Pod | 必须（`required…`）或偏好（`preferred…`）某类节点，可写 In / NotIn 等表达式 | `preferred` 只影响打分，选不到也会放到别处 |
+| pod affinity / anti-affinity | Pod | 按「哪里已经有某类 Pod」选：要和它们在同一个域（`topologyKey`，如同一台节点、同一个机架），或避开它们 | 看的是已经放好的 Pod，一次仍只定一个 Pod 的位置，保证不了一组 Pod 都放得进同一个机架 |
 | 污点 taint | 节点 | `NoSchedule`：没有容忍的 Pod 不调度上来；`PreferNoSchedule`：尽量不调度上来；`NoExecute`：已在上面的也驱逐 | — |
 | 容忍 toleration | Pod | 允许被调度到带匹配污点的节点 | 只是"允许"，不会把 Pod 吸到这台节点上；要配合 ① 才能选中 |
 
-Table: 选节点的四种机制
+Table: 选节点的五种机制
 
 ### 3. 优先级与抢占
 
-`PriorityClass` 给 Pod 一个优先级数值。高优先级的 Pod 放不下时，调度器会在某台节点上找出一批低优先级的 Pod 驱逐掉腾出位置，事件里能看到 `Preempted`。抢占绕不过硬性条件：Pod 要求的标签、容忍不满足，腾空也放不上去；被驱逐的 Pod 还有终止宽限期，腾出位置要时间。
+`PriorityClass` 给 Pod 一个优先级数值。高优先级的 Pod 放不下时，调度器会在某台节点上找出一批低优先级的 Pod 驱逐掉腾出位置，事件里能看到 `Preempted`。
+
+以两台 8 卡节点为例，`chat` 要 4 张卡、优先级 1000，两台都放不下：
+
+![抢占前后两台节点上的卡：调度器驱逐优先级更低的 batch-a，等它退出后把 chat 放到 node-1](/img/in-post/kubernetes-native-baseline-preemption.svg)
+
+**说明**：
+
+- **只赶优先级更低的 Pod。**`node-2` 上的 `train` 和 `chat` 优先级一样，不能赶，所以选中的是 `node-1`。
+- **抢占绕不过硬性条件。**Pod 要求的标签、容忍不满足，腾空也放不上去。
+- **腾出位置要时间。**被驱逐的 Pod 有终止宽限期，这段时间 `chat` 一直是 Pending；`status.nominatedNodeName` 写着它在等哪台节点。
+- **按 Pod 选，不按作业选。**被赶走的如果是多机训练里的一个 Pod，整个作业都会停下。
 
 ### 4. ResourceQuota：命名空间的总量
 
@@ -1093,6 +1127,7 @@ Table: 一个 Pod 从创建到调度要过的四关
 
 - 调度器按 requests 和单台节点的剩余量装箱，不看实时利用率，也不把几台节点的剩余量加起来。
 - 标签选节点，污点挡住无关 Pod，容忍只是放行。
+- 高优先级的 Pod 放不下时，调度器在一台节点上驱逐优先级更低的 Pod，等它们退出后再绑定。
 - ResourceQuota 管命名空间的总量，在创建时检查，不预留节点。
 
 ## 八、存储：换一个 Pod，数据还在不在
@@ -1328,6 +1363,8 @@ Secret 还有几种带固定字段的类型：`kubernetes.io/dockerconfigjson` �
 
 ## 十、身份与权限：Namespace、ServiceAccount 与 RBAC
 
+### 1. 身份、权限和绑定各是一个对象
+
 Namespace 给对象名字划范围、给配额划范围，但不隔离网络：不同命名空间的 Pod 默认可以互相访问，要隔离得另配 NetworkPolicy。
 
 Pod 里的进程访问 API server 时，用的是 Pod 的 ServiceAccount。下面给一个监控脚本一个"只能读 `ai-basics` 里的 Pod"的身份：
@@ -1388,20 +1425,72 @@ flowchart LR
 - **Role 限一个命名空间，ClusterRole 管全集群。**控制器要读所有命名空间的 Pod，就用 ClusterRole 加 ClusterRoleBinding。
 - **先分清是哪个身份没权限。**用户 `kubectl apply` 被拒和 Pod 里的进程读不到 API 是两个身份；报错里的 `User "system:serviceaccount:…"` 说明是后者。
 
-## 十一、扩缩容：HPA、KEDA 与 Cluster Autoscaler
+### 2. Pod 里的进程怎样用这个身份
+
+上面三个对象只是登记。Pod 要用这个身份，在 `spec` 里写 `serviceAccountName`；不写就用命名空间里名叫 `default` 的 ServiceAccount，它没有任何额外权限：
+
+```yaml title="who.yaml：用 pod-reader 身份运行的 Pod"
+apiVersion: v1
+kind: Pod
+metadata:
+  name: who
+  namespace: ai-basics
+spec:
+  serviceAccountName: pod-reader
+  containers:
+  - name: main
+    image: curlimages/curl:8.24.0
+    command: [sleep, "3600"]
+```
+
+```bash title="在 Pod 里带上令牌，直接访问 API server"
+kubectl apply -f who.yaml
+kubectl -n ai-basics wait --for=condition=Ready pod/who --timeout=60s
+kubectl -n ai-basics exec who -- sh -c '
+  D=/var/run/secrets/kubernetes.io/serviceaccount
+  U=https://kubernetes.default.svc/api/v1/namespaces/ai-basics/pods
+  curl -s -o /dev/null -w "list:   %{http_code}\n" --cacert $D/ca.crt -H "Authorization: Bearer $(cat $D/token)" $U
+  curl -s -o /dev/null -w "delete: %{http_code}\n" --cacert $D/ca.crt -H "Authorization: Bearer $(cat $D/token)" -X DELETE $U/web'
+```
+
+```text title="实测输出（kind，脚本在 ai-learning-labs 的 k8s-basics/）"
+list:   200
+delete: 403
+```
+
+第二个请求的响应里写着原因：`User "system:serviceaccount:ai-basics:pod-reader" cannot delete resource "pods" in API group "" in the namespace "ai-basics"`。中间发生的事：
+
+![Pod 里的进程访问 API server 的一次请求：令牌文件、认证得到用户名、按 RoleBinding 和 Role 鉴权](/img/in-post/kubernetes-native-baseline-rbac-request.svg)
+
+**说明**：
+
+- **令牌是 kubelet 挂进来的。**它替 Pod 向 API server 申请一个令牌，和集群的 CA 证书一起放进 `/var/run/secrets/kubernetes.io/serviceaccount/`。client-go 这类客户端库默认就读这个目录，所以控制器的代码里看不到登录这一步。
+- **令牌和这个 Pod 绑在一起。**它约 1 小时到期，kubelet 提前换新；Pod 删掉以后，没到期的令牌也不再有效。
+- **先认证，再鉴权。**令牌无效是 401，说明不知道你是谁；身份对、权限不够是 403，报错里写着用户名、动作和资源。
+- **不访问 API server 的 Pod 可以不挂。**训练和推理进程一般用不到，设 `automountServiceAccountToken: false`，容器被攻破时少一份可以拿走的凭据。
+
+### 3. 小结
+
+- ServiceAccount 是身份，Role 写能做什么，RoleBinding 把两者连起来；都限在一个命名空间里。
+- Pod 用 `serviceAccountName` 选身份，kubelet 把令牌挂进容器，进程带着它访问 API server。
+- 401 是身份问题，403 是权限问题。
+
+## 十一、扩缩容：副本数与节点数
 
 扩容分两层：先决定要几个 Pod，再看节点够不够放这些 Pod。
 
+### 1. 两层各由谁决定
+
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：两层扩容：副本数由 HPA / KEDA 决定，节点数由 Cluster Autoscaler 决定
+%% 图：两层扩容：副本数由 HPA / KEDA 决定，节点数由 Cluster Autoscaler 或 Karpenter 决定
 flowchart TB
     M["<b>指标</b><br/>• CPU 利用率、每秒请求数、队列长度"]
     H["<b>HPA / KEDA</b><br/>• 按指标改 Deployment 的 replicas"]
     D["<b>Deployment</b><br/>• 建出新的 Pod"]
     P{"现有节点放得下吗？"}
     RUN["<b>新 Pod 运行</b>"]
-    CA["<b>Cluster Autoscaler</b><br/>• 看到 Pending 的 Pod<br/>• 扩一个能放下它的节点组"]
+    CA["<b>Cluster Autoscaler 或 Karpenter</b><br/>• 看到 Pending 的 Pod<br/>• 前者扩一个能放下它的节点组<br/>• 后者按 Pod 的要求挑机型，直接建节点"]
     M --> H --> D --> P
     P -->|"放得下"| RUN
     P -->|"Pending"| CA -->|"新节点加入"| RUN
@@ -1411,11 +1500,33 @@ flowchart TB
 |---|---|---|---|
 | HPA（Horizontal Pod Autoscaler，水平 Pod 扩缩器） | 副本数 | metrics API 里的资源、自定义或外部指标 | 不管节点；缩到 0 要用 v1.37 Beta 的 `HPAScaleToZero` 并配外部指标 |
 | KEDA（Kubernetes Event-driven Autoscaling） | 副本数，可启停到 0 | 队列长度等外部事件源，转成 HPA 能读的指标 | 不管节点 |
-| Cluster Autoscaler | 节点数 | 因资源不足而 Pending 的 Pod、空闲节点 | 不决定应用要几个副本；扩哪个节点组都放不下的 Pod，它也救不了 |
+| Cluster Autoscaler | 节点数，按预先建好的节点组加减 | 因资源不足而 Pending 的 Pod、空闲节点 | 不决定应用要几个副本；扩哪个节点组都放不下的 Pod，它也救不了 |
+| Karpenter | 节点数和机型，不需要预先建节点组 | 同上，再加 `NodePool` 里写的机型范围和上限 | 不决定应用要几个副本；要有对应云厂商的实现，自建机房多半用不上 |
 
-Table: 三个扩缩容组件的分工
+Table: 四个扩缩容组件的分工
 
-推理服务按排队请求数扩容、GPU 节点扩容慢这些问题，在《Serving 平台》展开。
+### 2. HPA 怎样算副本数
+
+HPA 每 15 秒算一次，公式只有一条：
+
+$$
+\text{期望副本数} = \left\lceil \text{当前副本数} \times \frac{\text{指标的当前平均值}}{\text{目标值}} \right\rceil
+$$
+
+推理服务有 3 个副本，目标是每个副本平均排队 5 个请求。现在平均排了 12 个，期望副本数是 $$\lceil 3 \times 12 / 5 \rceil = \lceil 7.2 \rceil = 8$$，HPA 把 `replicas` 从 3 改成 8。
+
+**说明**：
+
+- **差一点不动。**当前值与目标值之比在 0.9 到 1.1 之间时不扩也不缩，免得来回抖。
+- **缩容更慢。**默认取过去 5 分钟里算出的最大值，负载刚降下来不会马上删副本。
+- **公式假设负载能摊到新副本上。**新副本要先加载模型才接流量；如果节点也要现加，还得等机器启动、装好驱动。这段时间排队只会更长，所以推理服务的目标值要留余量。
+
+推理服务用什么指标扩容、GPU 节点扩容慢怎么办，在《推理副本与扩缩容》展开。
+
+### 3. 小结
+
+- HPA / KEDA 改副本数，Cluster Autoscaler / Karpenter 改节点数；前者造成的 Pending 触发后者。
+- 期望副本数 = 当前副本数 × 指标当前值 ÷ 目标值，向上取整。
 
 实验结束，确认没有往 `ai-basics` 放入其他对象后，运行 `kubectl delete namespace ai-basics`；第四、七章打过的节点标签和污点，在每台打过的节点上用 `kubectl label node <节点名> accelerator-` 和 `kubectl taint node <节点名> dedicated-` 去掉。
 
@@ -1442,7 +1553,8 @@ Table: 三个扩缩容组件的分工
   - ConfigMap、Secret 作环境变量或卷注入；环境变量建容器时取一次，卷经 `..data` 原地更新，`subPath` 跟不上。
   - Secret 只是 base64；etcd 落盘加密要另配，能在命名空间里建 Pod 的人能读到其中的 Secret。
 - **权限、扩缩容**
-  - ServiceAccount + RBAC 授权；HPA / KEDA 管副本，Cluster Autoscaler 管节点。
+  - Pod 用 ServiceAccount 的令牌访问 API server：先认证得到用户名，再按 RoleBinding 和 Role 鉴权。
+  - HPA / KEDA 按「当前副本数 × 指标当前值 ÷ 目标值」改副本数；放不下时 Cluster Autoscaler 或 Karpenter 加节点。
 
 ## 十三、自测
 
@@ -1517,6 +1629,14 @@ Table: 三个扩缩容组件的分工
    能。它可以建一个 Deployment，让 Pod 以卷或环境变量引用 `hf-token`，再从容器的输出里读出来；能在命名空间里建 Pod（直接或经控制器）就能读到其中任何 Secret。限制办法是把密钥放进别的命名空间，或者不给它建工作负载的权限。
 
    </details>
+
+10. 控制器 Pod 的日志里有 `User "system:serviceaccount:ml:default" cannot list resource "jobs"`。缺的是令牌、身份还是权限？
+
+    <details markdown="1"><summary>答案</summary>
+
+    缺权限。报错里有用户名，说明令牌有效、认证已经通过；鉴权没找到允许它 `list jobs` 的规则。名字是 `default`，说明 Pod 没写 `serviceAccountName`：先建一个专用的 ServiceAccount，用 RoleBinding 授予读 Job 的 Role，再在 Pod 里写上它。
+
+    </details>
 
 [^q0]: `kubectl apply` 把对象写进 API server（存在 etcd）；Deployment Controller 建 ReplicaSet，ReplicaSet Controller 按模板建 Pod；调度器给 Pod 选节点并写入 `spec.nodeName`；那台节点的 kubelet 看到后让 containerd 建沙箱和容器，再把状态写回 Pod。每一步都是一个组件 watch 对象、做决定、写回对象。详见[第二章](#二对象与控制器kubernetes-怎样工作)和[第三章](#三pod最小的运行单位)。
 [^q1]: Kubernetes 只要求每个 Pod 一个集群内唯一的 IP、Pod 之间不做 NAT，实现交给 CNI 插件。建沙箱时 containerd 调 CNI：建一对 veth，一端放进 Pod 改名 eth0，从本节点网段分一个地址。同节点的包经网桥 cni0 直达；跨节点时，flannel 的 VXLAN 后端把整个包封装进节点 IP 之间的 UDP 包（端口 8472），对端解开后内层地址不变；直接路由方案则在路由表里把对方网段指向对方节点。详见[第五章](#五pod-网络每个-pod-一个-ip)。

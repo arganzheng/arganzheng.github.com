@@ -323,7 +323,7 @@ Table: 按语料性质选检索主力
 
 ### 2. 让 agent 选
 
-agentic retrieval（[《从流水线到 agentic retrieval》](/from-rag-pipelines-to-agentic-retrieval.html)）的一个好处是三类检索可以都做成工具，让模型按问题选：精确标识符用 grep，自然语言描述用向量，关系用 SQL / LSP。工具描述（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）要写清各自适合什么，否则模型会用向量搜函数名。
+agentic retrieval（[《从流水线到 agentic retrieval》](/from-rag-pipelines-to-agentic-retrieval.html)）的一个好处是三类检索可以都做成工具，让模型按问题选：精确标识符用 grep，自然语言描述用向量，关系用 SQL / LSP。工具描述（《模型作为组件》的[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）要写清各自适合什么，否则模型会用向量搜函数名。
 
 ### 3. 不要照搬
 

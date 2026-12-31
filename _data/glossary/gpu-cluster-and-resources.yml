@@ -19,11 +19,6 @@
   zh: 每卡一份完整模型
   say: D-D-P
   desc: 数据并行：每卡一份完整模型，梯度做 all-reduce
-- term: LoRA
-  full: Low-Rank Adaptation
-  zh: 低秩适配
-  say: "/ˈlɔːrə/「洛拉」"
-  desc: 冻结原权重、只训低秩矩阵的微调方法
 - term: OOB
   full: out-of-band
   zh: 带外

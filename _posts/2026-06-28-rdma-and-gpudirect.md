@@ -28,13 +28,13 @@ TCP/IP 的路径上有内核协议栈、至少两次内存拷贝和一个必须�
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：路径 A 说明为什么需要 RDMA，路径 B 按一次 RDMA WRITE 的先后走完第三到七章，路径 C 把 MR 换成显存，最后合到诊断工具
 flowchart TB
-    A["<b>路径 A：TCP（第二章）</b><br/>• 两次拷贝，主机内存每字节访问 4 次<br/>• 每个 MSS 一次协议处理<br/>• 400 Gb/s 原理上跑不满"]
+    A["<b>路径 A：TCP（第二章）</b><br/>• 两次拷贝，主机内存每字节访问 4 次<br/>• 每个 MSS 一次协议处理，400 Gb/s 原理上跑不满<br/>• RDMA 的三个承诺：旁路内核、零拷贝、卸载到网卡"]
     subgraph PB["路径 B：RDMA，数据经主机内存中转（第三到七章）"]
         direction TB
         B3["<b>建对象（第三章）</b><br/>• PD、QP、CQ<br/>• SQ、CQ 在用户态内存，QP 上下文在网卡<br/>• 末节：NCCL 只用 RC QP"]
         B4["<b>注册内存（第四章）</b><br/>• MR：pin 页，地址写进 MPT / MTT<br/>• lkey / rkey<br/>• 末节：NCCL 的 MR cache"]
         B5["<b>建连（第五章）</b><br/>• 带外交换 QPN、GID、rkey<br/>• QP 状态机 RESET → INIT → RTR → RTS<br/>• 末节：NCCL 用自己的 TCP"]
-        B6["<b>发送与完成（第六章）</b><br/>• 写 WQE、写门铃、网卡 DMA、轮询 CQE<br/>• 同一组 QPN、rkey、地址跟到对端<br/>• 末节：NCCL 用 RDMA WRITE + IMM 和 FIFO"]
+        B6["<b>发送与完成（第六章）</b><br/>• 写 WQE、写门铃、网卡 DMA、轮询 CQE<br/>• 四种操作：WRITE、WRITE + IMM、READ、SEND<br/>• 同一组 QPN、rkey、地址跟到对端<br/>• 末节：NCCL 用 RDMA WRITE + IMM 和 FIFO"]
         B7["<b>链路层与多路径（第七章）</b><br/>• InfiniBand：LID、信用流控<br/>• RoCE v2：GID、PFC + ECN<br/>• 多 QP、自适应路由、MRC"]
         B3 -->|"还缺网卡能读写的内存"| B4
         B4 -->|"rkey 和 QPN 要交给对端"| B5
@@ -178,6 +178,14 @@ RDMA 通过三个设计把上面每一项成本移走：
 - **zero copy（零拷贝）**：网卡的 DMA 引擎直接从应用注册过的 buffer 读数据、直接写到对端应用注册过的 buffer。没有 socket buffer，没有中间拷贝。前提是 buffer 必须**事先注册**（[第四章](#四内存注册mr-与-mr-cache)），网卡要知道它的物理地址且它不能被换出。
 - **CPU offload（CPU 卸载）**：可靠传输——分段、重传、顺序、拥塞控制——全部由网卡硬件完成。CPU 每个**消息**（不是每个包）只做两件事：post 一个 Work Request，poll 一个 Work Completion，所以一个核就能驱动一张 400 Gb/s 网卡。NCCL 里驱动网卡的是 proxy 线程（每个 communicator 一个，`ncclCommSplit` 时选了共享资源的子 communicator 与父共用），它不做可靠传输，只做三件事：GPU kernel 把一块数据写进 buffer 后，替它 post RDMA WRITE；轮询 CQ；收完以后更新 GPU 能看到的 flag，需要时先做一次 flush（[第八章](#4-flush为什么收完还要读一次)）。GPU 自己不能驱动网卡，原因见[《NCCL 架构（下）》的「proxy：跨机时谁来操作网卡」一章](/nccl-architecture-execution-how-one-all-reduce-runs.html#七proxy跨机时谁来操作网卡)。
 
+![TCP 与 RDMA WRITE：数据经过哪些层、拷贝几次](/img/in-post/rdma-networking-in-containers-tcp-vs-rdma.svg)
+
+**说明**：
+
+- 图里两端的数据都在主机内存里，只比较软件层；显存那一段见[第 4 节](#4-三条路径的对照表)。两栏的六层相同，上面三层是发送端，下面三层是接收端。
+- 左栏 TCP：发送端进程调 `send()` 进内核，CPU 把数据拷进 socket 缓冲区（拷贝 1）；接收端网卡发中断叫醒内核，协议栈收包、重组，CPU 再把数据拷给阻塞在 `recv()` 上的进程（拷贝 2）。
+- 右栏 RDMA WRITE：标「内核旁路」的两层，数据不经过；标「零拷贝」的两段，是网卡 DMA 直接读写进程的 MR；分段和重传写在网卡的框里，就是 CPU 卸载。接收端进程不会被唤醒。
+
 三者合起来，路径 A 的四次主机内存访问变成路径 B 的两次（GPU 拷进来、网卡读出去），CPU 从每包参与变成每消息参与。再加上 GPUDirect RDMA，主机内存访问变成零次。
 
 > [!NOTE] Java 经验参照：零拷贝止于内核，RDMA 止于对端 CPU
@@ -226,7 +234,12 @@ Table: TCP、RDMA 与 GPUDirect RDMA 三条路径的对照
 
 ### 1. 对象层级
 
-RDMA 的用户态接口叫 **verbs**，由 rdma-core 的 `libibverbs` 提供，头文件 `<infiniband/verbs.h>`。它不是 socket 那种"一个 fd 搞定一切"的接口，而是一组显式的对象，层级如下：
+RDMA 的用户态接口叫 **verbs**，由 rdma-core 的 `libibverbs` 提供，头文件 `<infiniband/verbs.h>`。Linux 上它有两套实现：
+
+- **用户态**：`libibverbs` 加上网卡厂商的用户态驱动（provider）。ConnectX-4 及以后的网卡用 mlx5，ConnectX-3 用 mlx4。NCCL、MPI 走的是这一套，本篇讲的也是它。
+- **内核态**：内核的 `ib_core` 提供同名的一套接口，给 NFS over RDMA、iSER 这类内核模块用。
+
+verbs 不是 socket 那种"一个 fd 搞定一切"的接口，而是一组显式的对象，层级如下：
 
 ![verbs 对象层级：device、context、PD、MR、QP、CQ](/img/in-post/rdma-and-gpudirect-verbs-objects.svg)
 
@@ -459,6 +472,28 @@ verbs 提供两类数据操作：
 
 **单边（one-sided）：RDMA WRITE / RDMA READ**。发起方直接指定对端的地址和 rkey，网卡把数据写到（或从）对端内存。**对端的 CPU 和软件完全不参与**，也不会得到任何完成通知——数据就静静地出现在它的内存里。发起方得到一个本地完成，表示数据已经离开本地（WRITE）或已经到达本地（READ）。
 
+WRITE 的完整过程在[下一节](#3-一次-rdma-write-的完整过程)。READ 反过来，把对端 MR 拉回本地：
+
+![一次 RDMA READ：A 的网卡把 B 的 MR 读回自己的 MR](/img/in-post/rdma-networking-in-containers-rdma-read.svg)
+
+**说明**：
+
+- ① A 的进程把 READ 的 WQE 写进 SQ，再写门铃页。WQE 的字段和 WRITE 一样：本地地址和 lkey 指明数据落到哪，对端地址和 rkey 指明从哪读。
+- ② A 的网卡向 B 的网卡发读请求。请求里只有对端地址、rkey 和长度，不带数据。
+- ③ B 的网卡按 rkey 查翻译表，校验地址范围和读权限（B 注册 MR 时要带 `IBV_ACCESS_REMOTE_READ`），再 DMA 读出 B 的 MR。
+- ④ 读响应带着数据回到 A 的网卡。
+- ⑤ A 的网卡按 lkey 查翻译表，DMA 写进 A 的 MR。
+- ⑥ A 的网卡往 CQ 写一条 CQE。A 的进程轮询到它，数据就已经在自己的 MR 里了。B 这边只有网卡在干活，进程和内核都不知道被读过。
+
+| 操作 | 数据方向 | 发起方要知道对端地址和 rkey | 对端进程事先要做什么 | 对端 CQ 里有没有完成 |
+|---|---|---|---|---|
+| RDMA WRITE | 本地 MR → 对端 MR | 要 | 不用做什么 | 没有 |
+| RDMA WRITE WITH IMM | 本地 MR → 对端 MR，另带 32 位立即数 | 要 | 在 RQ 里放一个接收请求 | 有，带着立即数 |
+| RDMA READ | 对端 MR → 本地 MR | 要 | 不用做什么 | 没有 |
+| SEND / RECV | 本地缓冲区 → 对端 RECV 指定的缓冲区 | 不要 | post 一个 RECV，指定数据落到哪 | 有 |
+
+Table: verbs 的几种传输操作
+
 单边操作的优点正是它的缺点：对端不知道数据到了。要通知对端，有三种办法：
 
 1. **RDMA WRITE WITH IMMEDIATE**：变体 `IBV_WR_RDMA_WRITE_WITH_IMM`，写数据的同时附带 32 位立即数，对端会消耗一个 recv WR 并产生一个 `IBV_WC_RECV_RDMA_WITH_IMM` 完成，`wc.imm_data` 里是那 32 位。对端不需要为数据准备 recv buffer（recv WR 可以 0 SGE），只需要 poll。
@@ -540,7 +575,11 @@ lastWr->send_flags = IBV_SEND_SIGNALED;        // 只有最后一个 WR 产生�
 - **用 immediate 传大小**。`immData = reqs[0]->send.size`：接收方在 `ncclIbTest` 里 poll 到 `IBV_WC_RECV_RDMA_WITH_IMM` 时，把 `wc->imm_data` 记进这个请求的完成记录（`cmplsRecords->sizes[0]`），从而得知实际收了多少字节——这就是 NCCL 检测接收完成的机制。多个请求合并（multi-send，`nreqs > 1`）时，立即数放不下多个大小，NCCL 改为把一组大小 RDMA WRITE 到对端的完成记录里。
 - **与 adaptive routing 兼容**。IB 网络开 adaptive routing 后包可能走不同路径乱序到达，`RDMA_WRITE_WITH_IMM` 的完成要等它之前所有数据落地才产生（RC 语义保证），所以大于 `NCCL_IB_AR_THRESHOLD`（默认 8192 字节）的消息拆成"一个大 RDMA_WRITE + 一个 0 字节 RDMA_WRITE_WITH_IMM"，让立即数在数据全部到达后才触发对端完成。
 
-RDMA READ 在 NCCL 里只用于一个特殊目的：GDR 接收后的 **flush**（`ncclIbIflush`，`wr.opcode = IBV_WR_RDMA_READ`）。[第八章](#4-flush为什么收完还要读一次)解释为什么需要它。
+RDMA READ 不用来搬集合通信的数据，2.32.3 里只在三种地方出现：
+
+- **GDR 接收后的 flush**（`ncclIbIflush`）：读一次自己刚收到的缓冲区，保证数据已经落进显存，[第八章](#4-flush为什么收完还要读一次)解释为什么需要它。
+- **端口故障切换**（`net_ib/p2p_resiliency.cc`，默认关闭）：一个端口出错后，发送方读对端的完成记录，确认哪些数据已经到了、哪些要重发。
+- **单边接口的 get**（`net_ib/gin.cc`）：上层要读对端内存时用，和 all-reduce 这类集合通信无关。
 
 ### 5. 接收方怎么告诉发送方"往哪写"
 
@@ -625,12 +664,13 @@ RDMA 的 verbs 接口与传输语义（RC / UC / UD、WRITE / READ / SEND）是 
 |---|---|---|
 | 链路层 | IB 链路层，专用交换机 | 以太网，普通以太网交换机 |
 | 网络层 | IB 网络层（GRH 可选） | IPv4 / IPv6（IB 传输报文封装在 UDP 4791 里） |
-| 寻址 | LID（16 位，子网管理器 SM 分配） | GID = IPv6 地址或 IPv4 映射地址（RoCE 没有 LID） |
+| 寻址 | LID（16 位，子网管理器 SM 分配）；GID 由端口 GUID 生成 | GID = IPv6 地址或 IPv4 映射地址（RoCE 没有 LID），由网卡上配的 IP 生成：没配 IP，就没有能跨机用的 GID |
 | 路由 | SM 计算的转发表，子网内 LID 转发 | 普通 IP 路由，可跨三层 |
 | 无损保证 | 链路层信用（credit-based）流控 | PFC（Priority Flow Control）逐跳暂停 |
 | 拥塞控制 | IB CC（较少启用）+ adaptive routing | ECN 标记 + DCQCN（网卡侧速率控制） |
 | MTU | 256 B … 4096 B（active_mtu，通常 4096） | 同以太网，通常 1024 … 4096 B 的 IB MTU |
 | 管理 | 需要 SM（opensm 或交换机内置） | 不需要 SM；靠 DHCP / 静态 IP 与 ARP |
+| `ibv_devinfo` 里的 `link_layer` | `InfiniBand` | `Ethernet` |
 
 Table: InfiniBand 与 RoCE v2 的逐层对照
 

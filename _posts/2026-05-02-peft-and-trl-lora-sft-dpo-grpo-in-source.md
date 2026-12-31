@@ -217,7 +217,7 @@ def forward(self, x, *args, **kwargs):
     return result
 ```
 
-核心一行 `result + lora_B(lora_A(dropout(x))) * scaling` 就是 $$xW + \frac{\alpha}{r}\,x A^T B^T$$——**先算瘦的 `lora_A(x)`**（$$[T, 896] \to [T, 16]$$），再 `lora_B`（$$[T, 16] \to [T, 896]$$），永远不物化 $$BA$$；《[算法工程师的数学（01）：向量、矩阵与形状——一个 token 过一层要算多少](/vectors-matrices-shapes-and-flops.html)》讲结合律成本时说的"先让输入过瘦的那个"，代码里天然如此。配套脚本给 B 填随机数后对拍：`forward == base + B(A x)*scaling: True`。`_cast_input_dtype` 是 bf16 基座 + fp32 adapter 时的类型对齐（LoRA 参数常保持 fp32，工具箱《PyTorch 使用层（下）》的混合精度）。`disable_adapters` 分支是 `with model.disable_adapter():` 上下文——第六章 DPO 用它拿参考模型的输出，不用再存一份基座。
+核心一行 `result + lora_B(lora_A(dropout(x))) * scaling` 就是 $$xW + \frac{\alpha}{r}\,x A^T B^T$$——**先算瘦的 `lora_A(x)`**（$$[T, 896] \to [T, 16]$$），再 `lora_B`（$$[T, 16] \to [T, 896]$$），永远不物化 $$BA$$；《[算法工程师的数学（01）：向量、矩阵与形状——一个 token 过一层要算多少](/vectors-matrices-shapes-and-flops.html)》讲结合律成本时说的"先让输入过瘦的那个"，代码里天然如此。配套脚本给 B 填随机数后对拍：`forward == base + B(A x)*scaling: True`。`_cast_input_dtype` 是 bf16 基座 + fp32 adapter 时的类型对齐（LoRA 参数常保持 fp32，工具箱《训练的显存账》的混合精度）。`disable_adapters` 分支是 `with model.disable_adapter():` 上下文——第六章 DPO 用它拿参考模型的输出，不用再存一份基座。
 
 ### 3. `merge`、`unmerge` 与 `get_delta_weight`
 

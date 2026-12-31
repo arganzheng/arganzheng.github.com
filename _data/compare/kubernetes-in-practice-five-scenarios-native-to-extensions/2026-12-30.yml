@@ -1,0 +1,34 @@
+# 改前 / 改后 for /versions/kubernetes-in-practice-five-scenarios-native-to-extensions/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图"
+    old: main-old.webp
+    new: main-new.webp
+    what: "通用排障集中到第二章，按「停在哪一站」排。"
+    why: "排障原来散在五个场景里，出了错不知道翻哪个场景。"
+  - title: "停在 kubelet：准入加五步各报什么错"
+    old: stop-old.webp
+    new: stop-new.webp
+    what: "从场景四移到第二章。"
+    why: "任何 Pod 都会遇到，不只是挂存储的。"
+  - title: "节点掉线以后，四个时刻各是什么状态"
+    old: lost-old.webp
+    new: lost-new.webp
+    what: "新增状态图：Node、两个 rank 的 Pod、Job 在四个时刻。"
+    why: "「为什么等了 6 分钟」要看几个对象的先后。"
+  - title: "没有空余 GPU 时的滚动更新"
+    new: roll-new.webp
+    what: "新增图：默认配置卡在 Pending，`maxSurge: 0` 逐个替换。"
+    why: "GPU 集群上滚动更新最常见的卡住原因。"
+  - title: "静态 PV 与动态建卷"
+    new: pv-new.webp
+    what: "新增图：PVC、PV、StorageClass 的字段怎样互相指。"
+    why: "三个对象互相引用，只看 YAML 对不上。"
+removed:
+  - item: "场景一、场景四里的通用排障"
+    status: 挪走
+    to: "[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)第二章"
+    why: "按停在哪一站集中讲。"
+  - item: "原文其余各节"
+    status: 合并
+    to: "[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)"
+    why: "全部保留。"

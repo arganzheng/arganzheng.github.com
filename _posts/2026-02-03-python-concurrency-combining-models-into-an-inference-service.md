@@ -9,6 +9,8 @@ catalog: true
 updated: 2026-12-29
 ---
 
+前两篇讲完了三种模型：[上篇](/python-concurrency-threads-and-processes.html)的结论是等待用线程、纯 Python 计算用进程，[中篇](/python-concurrency-asyncio.html)用 asyncio 让一个线程照看几千个请求，并把阻塞的代码移出事件循环。它们各自解决了网关的一个故障，但还没有拼成一个服务，也没有规定请求太多时怎么办。本篇是最后一步。
+
 推理网关压测到每秒 200 个请求时，p99 延迟涨到 8 秒，GPU 利用率却只有 30%。队列里的请求越积越多，内存一直涨，直到进程被系统杀掉。修它要用上线程、进程和 asyncio 三种模型，还要决定哪一段用哪种、中间怎么连、装不下时怎么办。
 
 > **三种模型怎么拼成一个服务？[^q0] 流量超过处理能力时怎么稳住？[^q1] 服务变慢时，第一步该看什么？[^q2]**
@@ -16,8 +18,6 @@ updated: 2026-12-29
 ## 一、总览
 
 本文跟着一个请求走：先为每一段选好模型，再看请求怎么攒成一批、结果怎么逐个 token 返回、推理线程和 GPU 谁在等谁。单个请求走通之后，再处理流量过载、服务启停，最后讲变慢时怎么找到原因。
-
-三种模型本身分别在前两篇讲过：[《（上）——线程与进程》](/python-concurrency-threads-and-processes.html)和[《（中）——asyncio》](/python-concurrency-asyncio.html)。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -827,6 +827,19 @@ Table: 开头的网关查出的三个原因与改法
 3. 定下队列长度、超时、并发数，满了返回 429。
 4. 写好 `lifespan`、三种探针和停机宽限时间。
 5. 上线前就加好分段计时和心跳协程，不要等变慢了再补。
+
+### 并发三篇合起来
+
+三篇共同的问题是：**算力空着，请求却在排队，怎样让一个网关同时照看很多请求，又不被其中某一段拖住？** 跟着这个网关走一遍：
+
+1. **先分清时间花在等待上，还是花在计算上。** GIL 在等待时会让出来，在计算时只轮流交接，所以多开线程救不了纯 Python 的预处理（上篇[第二章](/python-concurrency-threads-and-processes.html#二并发并行与-gil)）。
+2. **计算交给进程池。** 只交预处理这一段，模型不跟着复制（上篇[第五章](/python-concurrency-threads-and-processes.html#五进程启动与数据)）。
+3. **等待交给事件循环。** 几千个请求都在等网络，用一个线程照看就够了（中篇[第三章](/python-concurrency-asyncio.html#三future-与事件循环)）。
+4. **不让任何一段堵住循环。** 同步 SDK 用 `to_thread`（中篇[第四章](/python-concurrency-asyncio.html#四阻塞代码放到哪里)），等 GPU 用一个专用的推理线程（[第五章](#五事件循环之外推理线程与-gpu)）。
+5. **各段用有界队列和 Future 连起来，超过上限就拒绝。** 这样过载时处理能力以内的请求仍然能完成（[第三章](#三异步批处理用-queue-和-future-攒批)、[第六章](#六过载时怎么稳住有界队列与信号量)）。
+6. **还是慢，就先拆延迟。** 找到在涨的那一段，再回到第 1 步，问它在等待还是在计算（[第八章](#八定位瓶颈)）。
+
+网关的三个故障，最后各对应一处改动：预处理进了进程池，`requests.get` 换成异步客户端或 `to_thread`，队列加了上限。
 
 配套代码：取消、超时与关闭行为的验证脚本在 [ai-learning-labs/python-for-ai-infra/03-concurrency](https://github.com/arganzheng/ai-learning-labs/tree/main/python-for-ai-infra/03-concurrency)。
 

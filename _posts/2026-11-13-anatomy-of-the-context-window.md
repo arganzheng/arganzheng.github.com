@@ -186,7 +186,7 @@ flowchart TB
 
 ### 4. 对话历史
 
-之前每一轮的消息，包括模型发出的工具调用与思考块（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)：思考块要原样保留）。性质：**只追加**（修改会破坏缓存与推理状态）、随轮数线性增长、**可摘要**——但摘要是有损的且要在思考链的边界做。它是多轮成本二次增长的来源（《模型作为组件》的[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)），也是压缩的主要对象。
+之前每一轮的消息，包括模型发出的工具调用与思考块（《模型作为组件》的[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)：思考块要原样保留）。性质：**只追加**（修改会破坏缓存与推理状态）、随轮数线性增长、**可摘要**——但摘要是有损的且要在思考链的边界做。它是多轮成本二次增长的来源（《模型作为组件》的[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)），也是压缩的主要对象。
 
 ### 5. 检索结果
 

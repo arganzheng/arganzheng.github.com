@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 486" width="760" height="486" role="img" aria-labelledby="t d">
+<title id="t">控制器读写的数据结构：informer 缓存、工作队列与 Reconcile</title>
+<desc id="d">API server 中的 TrainJob 经 Reflector 的 List 与 Watch 进入 RealFIFO，再落进本地缓存 threadSafeMap；事件回调把键 default/llama-sft 加入 workqueue 的 queue 与 dirty；worker 取出键，读缓存里的 spec，发现 JobSet 不存在，向 API server 创建 JobSet 并写回 status。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="760" height="486" fill="#fff" />
+<rect x="10" y="16" width="200" height="330" fill="#f5f7fa" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="110" y="38" text-anchor="middle">API server（对象存在 etcd）</text>
+<rect x="20" y="52" width="180" height="24" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
+<text class="monob" x="110.0" y="67.96" text-anchor="middle">TrainJob llama-sft</text>
+<rect x="20" y="76" width="180" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="28" y="91">spec.trainer.numNodes: 4</text>
+<rect x="20" y="98" width="180" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="28" y="113">spec.runtimeRef: torch-…</text>
+<rect x="20" y="120" width="180" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="28" y="135">status.conditions: []</text>
+<rect x="20" y="172" width="180" height="24" fill="#fff8e1" stroke="#607d8b" stroke-width="1.2" />
+<text class="monob" x="110.0" y="187.96" text-anchor="middle">JobSet llama-sft</text>
+<rect x="20" y="196" width="180" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="note" x="28" y="211">（Reconcile 前不存在）</text>
+<text class="note" x="110" y="250" text-anchor="middle">④ 之后由控制器创建</text>
+<text class="note" x="110" y="300" text-anchor="middle">命名空间都是 default</text>
+<rect x="240" y="16" width="310" height="200" fill="#fafbfc" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="395" y="38" text-anchor="middle">informer（在控制器进程里）</text>
+<rect x="252" y="52" width="96" height="52" fill="#e3f2fd" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="300.0" y="72.0" text-anchor="middle">Reflector</text>
+<text class="note" x="300.0" y="92.0" text-anchor="middle">List + Watch</text>
+<text class="mono" x="366" y="56">RealFIFO.items</text>
+<rect x="366" y="62" width="172" height="20" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="452.0" y="75.96" text-anchor="middle">Added   default/llama-sft</text>
+<rect x="366" y="82" width="172" height="20" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="452.0" y="95.96" text-anchor="middle">Updated default/qwen-dpo</text>
+<text class="note" x="252" y="132">threadSafeMap.items（本地缓存）</text>
+<rect x="252" y="140" width="130" height="22" fill="#e6f4ea" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="317.0" y="154.96" text-anchor="middle">default/llama-sft</text>
+<rect x="382" y="140" width="156" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="460.0" y="154.96" text-anchor="middle">→ *TrainJob（副本）</text>
+<rect x="252" y="162" width="130" height="22" fill="#e6f4ea" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="317.0" y="176.96" text-anchor="middle">default/qwen-dpo</text>
+<rect x="382" y="162" width="156" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="460.0" y="176.96" text-anchor="middle">→ *TrainJob（副本）</text>
+<path class="arr" d="M210,78 L250,78" marker-end="url(#ar)" />
+<text class="note" x="230" y="70" text-anchor="middle">watch</text>
+<path class="arr" d="M348,78 L364,78" marker-end="url(#ar)" />
+<path class="arr" d="M500,102 L500,138" marker-end="url(#ar)" />
+<rect x="240" y="256" width="310" height="140" fill="#fafbfc" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="395" y="278" text-anchor="middle">workqueue（Typed[string]，只存键）</text>
+<text class="mono" x="248" y="305">queue</text>
+<rect x="318" y="290" width="116" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="376.0" y="304.96" text-anchor="middle">default/llama-sft</text>
+<rect x="434" y="290" width="116" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="492.0" y="304.96" text-anchor="middle">default/qwen-dpo</text>
+<text class="mono" x="248" y="331">dirty</text>
+<rect x="318" y="316" width="116" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="376.0" y="330.96" text-anchor="middle">default/llama-sft</text>
+<rect x="434" y="316" width="116" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="492.0" y="330.96" text-anchor="middle">default/qwen-dpo</text>
+<text class="mono" x="248" y="357">processing</text>
+<rect x="318" y="342" width="116" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="note" x="376.0" y="356.96" text-anchor="middle">（空）</text>
+<text class="note" x="395" y="386" text-anchor="middle">键还在 dirty 里时再 Add，不会重复入队</text>
+<path class="arr" d="M395,186 L395,254" marker-end="url(#ar)" />
+<text class="note" x="402" y="226">事件回调：Add(键)</text>
+<rect x="574" y="120" width="176" height="276" fill="#e6f4ea" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="662" y="142" text-anchor="middle">worker：Reconcile(键)</text>
+<text class="note" x="586" y="172">① Get() 取出 llama-sft</text>
+<text class="note" x="586" y="200">② 从本地缓存读 spec</text>
+<text class="note" x="586" y="228">③ 看实际：JobSet 在不在</text>
+<text class="note" x="586" y="256">④ 不在就创建 JobSet</text>
+<text class="note" x="586" y="284">⑤ 写回 status</text>
+<text class="note" x="586" y="312">⑥ Done(键)</text>
+<text class="note" x="586" y="340">失败时 AddRateLimited(键)</text>
+<path class="arr" d="M550,330 L572,330" marker-end="url(#ar)" />
+<text class="note" x="561" y="322" text-anchor="middle">Get</text>
+<path class="arr" d="M574,196 L540,160" marker-end="url(#ar)" />
+<text class="note" x="548" y="196">读</text>
+<path class="sav" d="M662,396 L662,430 L110,430 L110,348" marker-end="url(#ag)" />
+<text class="g" x="386" y="448" text-anchor="middle">④⑤ 写操作都发给 API server，不直接改本地缓存</text>
+<text class="note" x="386" y="470" text-anchor="middle">写进去的变化再经 watch 回到缓存，触发下一轮 Reconcile</text>
+</svg>

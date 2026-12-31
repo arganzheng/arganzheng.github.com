@@ -1,7 +1,7 @@
 ---
 layout: post
 series: multimodal
-title: "多模态（04）：语音（上）：从波形到 token——mel 谱、Whisper 与神经 codec"
+title: "多模态（04）：语音（上）——从波形到 token：mel 谱、Whisper 与神经 codec"
 subtitle: "Speech I: From Waveform to Tokens — Mel Spectrograms, Whisper, and Neural Codecs with RVQ"
 tags: [AI, Multimodal, Speech, Audio]
 catalog: true
@@ -17,6 +17,49 @@ updated: 2026-09-21
 > **一秒钟的声音在模型眼里是什么？[^q0] 语音为什么比图片更需要离散 token，RVQ 又是怎么用几个小码本表示高保真音频的？[^q1]**
 
 ## 一、总览：两条路、三个层次
+
+### 1. 两篇共同的问题与分工
+
+上、下两篇一起回答一个问题：**怎样让 LLM 听懂声音，还能实时开口说话？**
+
+两篇的分界是**表示**和**用法**。上篇讲声音能变成哪几种表示：连续特征适合听，离散 token 适合说。下篇拿这两种表示去做事：听、说，再到边听边说。先有表示，才谈得上用哪一种，所以上篇在前。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：语音两篇的主线：上篇（蓝色）讲声音的表示，下篇（灰色）讲怎样用这些表示听和说
+flowchart TB
+    subgraph UP["上篇：表示，声音变成什么"]
+        direction TB
+        A1["<b>波形到 mel 谱</b><br/>• 每秒 16000 个数，太长，单个数没有意义<br/>• 变成每秒约 100 个 80 维向量"]
+        A2["<b>连续特征：适合听</b><br/>• Whisper 的 encoder<br/>• 保留声学细节，LLM 不能直接生成它"]
+        A3["<b>离散 token：适合说</b><br/>• 神经 codec 与 RVQ<br/>• 一秒几百个整数，能还原成波形"]
+        A1 -->|"交给编码器"| A2
+        A2 -->|"要开口说，得有能逐个预测的 token"| A3
+    end
+    subgraph DOWN["下篇：用法，拿这些表示听和说"]
+        direction TB
+        B1["<b>语音理解</b><br/>• 编码器 + connector + LLM<br/>• 一分钟约 1500 个 token"]
+        B2["<b>语音生成</b><br/>• TTS 的三条路<br/>• LLM 直接说会伤文本能力，要把想和说分开"]
+        B3["<b>全双工</b><br/>• 每 80 ms 决定一次说还是听<br/>• 时延由四段相加"]
+        B1 -->|"听懂了，还要能说"| B2
+        B2 -->|"合进一个模型，并且实时"| B3
+    end
+    A2 -->|"用来听"| B1
+    A3 -->|"用来说"| B2
+    classDef on fill:#dbeafe,stroke:#1d4ed8,stroke-width:3px,color:#222
+    classDef off fill:#f3f4f6,stroke:#9ca3af,color:#6b7280
+    class A1,A2,A3 on
+    class B1,B2,B3 off
+```
+
+| 篇 | 主题 | 回答什么 |
+|---|---|---|
+| 上篇（本篇） | 表示：mel 谱、连续特征、离散 token | 一秒钟的声音在模型眼里是什么<br/>语音为什么需要离散 token<br/>RVQ 怎样用几个小码本表示高保真音频 |
+| [下篇](/speech-understanding-generation-and-full-duplex.html) | 用法：理解、生成、全双工 | 音频怎样进 LLM<br/>LLM 直接说话，怎样不伤文本能力<br/>边听边说的时延由什么决定 |
+
+Table: 语音：上、下两篇的分工
+
+### 2. 本篇的主线
 
 本文按"信号 → 特征 → 离散 token"的压缩顺序组织：先看声音本身是什么、怎么变成 mel 谱（每秒 16000 个数 → 100 个 80 维向量），再看编码器怎么把 mel 谱变成特征（Whisper、HuBERT），最后看 codec 怎么把它变成几个整数（RVQ）。第五章动手听不同码本层数的重建。
 
@@ -44,7 +87,7 @@ flowchart TB
 - **神经 codec 与 RVQ**：codec 把一秒音频压成几十到几百个离散 token，RVQ 用几个小码本逐级量化残差，由粗到细（[第四章](#四神经-codec-与-rvq)）。
 - **动手**：用不同层数的码本解码同一段语音，测 WER 与音质，看第一个码本装了多少内容（[第五章](#五动手建议)）。
 
-### 1. 声音进入 LLM 的两条路
+### 3. 声音进入 LLM 的两条路
 
 | 路 | 表示 | 理解 | 生成 | 代表 |
 |---|---|---|---|---|
@@ -56,7 +99,7 @@ Table: 声音进入 LLM 的两条路
 
 VLM 几乎全在第一行（理解用连续特征），因为它们不生成图片。语音模型要生成，主流做法是让 LLM 输出离散 token（第二、三行）——但这是**工程上的选择而不是唯一可行**：下篇第三章的 F5-TTS / CosyVoice 用 flow matching 直接生成连续的 mel 谱，WaveNet 早就自回归地生成过波形；离散 token 赢在能复用 LLM 的整套训练与推理基础设施、序列短。这是核心问题后半的答案，第四章展开。
 
-### 2. 三个层次的 token
+### 4. 三个层次的 token
 
 音频 token 分三个层次，对应压缩的三个粒度：
 
@@ -70,7 +113,7 @@ Table: 音频 token 的三个层次
 
 一段一分钟的语音：声学 token 约 3.6 万（EnCodec 8 码本）、语义 token 约 1500–3000、文本 200 词。语音 LLM 要在这三层之间选择或组合：AudioLM 的做法是先生成语义 token 再生成声学 token（内容与声音分开）；Moshi 的做法是把语义与声学 token 一起以多流的方式生成——都在下篇。
 
-### 3. 本文的章节安排
+### 5. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
@@ -254,6 +297,8 @@ RVQ 的层次结构决定了语音生成的形态：第 1 个码本的 token 序
 | 语义蒸馏 | 第一码本蒸馏 HuBERT / WavLM（SpeechTokenizer、Mimi） | 一个 codec 同时给语义与声学 |
 
 Table: 音频编码器与 codec 的规则小结
+
+声音现在有了两种表示：连续特征保留的细节多，适合听；codec 的离散 token 能逐个生成、再还原成波形，适合说。[《语音（下）》](/speech-understanding-generation-and-full-duplex.html)接着讲怎样用它们：让 LLM 听懂语音，让它开口说话，最后做到边听边说。
 
 ## 七、自测
 

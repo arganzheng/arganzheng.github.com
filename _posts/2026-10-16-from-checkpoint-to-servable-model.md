@@ -24,13 +24,13 @@ flowchart TB
     subgraph MAKE["做出这套文件（第三至五章）"]
         direction TB
         C3["<b>权重（第三章）</b><br/>• 去掉优化器状态，合并分片<br/>• 改名、拆开融合的张量、定精度<br/>• 写成 safetensors 和索引"]
-        C4["<b>权重以外的文件（第四章）</b><br/>• 导出工具写哪些、从底座抄哪些<br/>• SFT 改过的模板和结束标记要自己换上"]
+        C4["<b>权重以外的文件（第四章）</b><br/>• 导出工具写哪些、从底座抄哪些<br/>• SFT 改过的模板、结束标记、新增的 token<br/>• 认新格式的工具调用解析器"]
         C5["<b>量化（第五章）</b><br/>• 在哪一步做，要不要校准数据<br/>• 权重、scale、量化配置三处要一致"]
         C3 -->|"权重已是引擎认得的名字"| C4
         C4 -->|"BF16 的完整目录，留作基线"| C5
     end
     C6["<b>与引擎版本的匹配（第六章）</b><br/>• 架构、量化格式、解析器各看哪个版本<br/>• 升级引擎时哪些要重查"]
-    C7["<b>验收：查出不报错的错误（第七章）</b><br/>• 哪一项不匹配会报错，哪一项不会<br/>• 文件、装载、输入输出、数值四级检查"]
+    C7["<b>验收：查出不报错的错误（第七章）</b><br/>• 哪一项不匹配会报错，哪一项不会<br/>• 文件、装载、输入输出、数值四级检查<br/>• 每一级用哪里的卡"]
     subgraph FIX["固定下来（第八、九章）"]
         direction TB
         C8["<b>不可变的版本（第八章）</b><br/>• 权重目录、引擎镜像、启动参数一起固定<br/>• 用内容的哈希引用，不用路径和标签"]
@@ -56,7 +56,7 @@ flowchart TB
 
 - **引擎要读的一套文件**（[第二章](#二引擎要读的一套文件)）：先看终点，才知道训练 checkpoint 里缺什么。
 - **权重**（[第三章](#三权重从训练分片到-safetensors)）：合并分片、改名、拆开融合的张量，三步都不改数值，却都可能放错位置。
-- **权重以外的文件**（[第四章](#四权重以外的文件)）：导出工具大多从底座抄，SFT 改过的部分要自己换上。
+- **权重以外的文件**（[第四章](#四权重以外的文件)）：导出工具大多从底座抄，SFT 改过的部分要自己换上。模型换了一种写工具调用的格式，还要配一个**解析器**（parser）：引擎里的一段代码，从模型写出的文本里找出函数名和参数，填进响应的 `tool_calls` 字段。
 - **量化**（[第五章](#五量化fp8-多出来的两样东西)）：FP8 多出 scale 张量和量化配置，三处要一致。
 - **与引擎版本的匹配**（[第六章](#六与引擎版本的匹配)）：同一个目录，换一个引擎版本就要重新确认。
 - **验收**（[第七章](#七验收查出不报错的错误)）：本篇的重点。前面每一步可能留下的错误，在这里集中查。
@@ -68,11 +68,11 @@ flowchart TB
 |---|---|---|---|
 | 二 | 引擎要读的一套文件 | 六类文件各管什么<br/>vLLM 启动时按什么顺序读<br/>训练 checkpoint 里有而引擎不要的部分 | 同一件事写在两个文件里，例如结束标记 |
 | 三 | 权重：从训练分片到 safetensors | 合并分片、改名、拆开融合的张量<br/>torchtitan 与 Megatron-Bridge 两条导出路径<br/>导出精度、LoRA 合并、EMA 权重选哪一份 | 形状相同而名字对错的张量<br/>导出了 EMA 以外的那一份 |
-| 四 | 权重以外的文件 | 导出工具写哪些、抄哪些<br/>config 里不影响张量形状的字段<br/>新模板和结束标记怎样进到目录里 | 沿用底座的旧模板<br/>RoPE 参数不对，只在长文本上变差 |
+| 四 | 权重以外的文件 | 导出工具写哪些、抄哪些<br/>新模板、结束标记、新增的 token 怎样进到目录里<br/>写一个解析器插件<br/>config 里不影响张量形状的字段 | 沿用底座的旧模板<br/>RoPE 参数不对，只在长文本上变差 |
 | 五 | 量化 | FP8 动态量化不需要校准数据，其他格式需要<br/>校准用新模板拼出来的数据<br/>量化后多出来的张量和配置 | 量化配置在，scale 张量却缺了 |
 | 六 | 与引擎版本的匹配 | 一份兼容清单：架构、量化格式、tokenizer、解析器<br/>换引擎版本与换权重分开做 | 解析器与新模板的格式对不上<br/>换了实现，数值有小偏差 |
-| 七 | 验收：查出不报错的错误 | 不匹配对照表：报错、输出乱码、悄悄变差三类<br/>四级检查：文件齐全、权重装全、输入输出一致、数值接近<br/>BF16 和 FP8 分开比，才知道错在哪一步 | 全部集中在这一章查 |
-| 八 | 不可变的版本 | 一个版本包含什么：权重目录、引擎镜像、启动参数<br/>Hugging Face 提交号、OCI 摘要、自建清单三种做法<br/>共享的 KV 缓存怎样按版本隔开 | 路径没变、内容变了<br/>新版本读到旧权重算出的 KV |
+| 七 | 验收：查出不报错的错误 | 不匹配对照表：报错、输出乱码、悄悄变差三类<br/>四级检查：文件齐全、权重装全、输入输出一致、数值接近<br/>每一级要几张卡、从哪来<br/>BF16 和 FP8 分开比，才知道错在哪一步 | 全部集中在这一章查 |
+| 八 | 不可变的版本 | 一个版本包含什么：权重目录、引擎镜像、启动参数<br/>Hugging Face 提交号、OCI 摘要、自建清单三种做法<br/>共享的 KV 缓存怎样按版本隔开<br/>怎样从一条响应查到版本 | 路径没变、内容变了<br/>新版本读到旧权重算出的 KV |
 | 九 | 版本登记 | 一条完整的登记记录<br/>候选、已评测、线上、可回滚、已退役五个状态<br/>按回滚窗口决定旧版本留多久 | 登记的和线上跑的不是同一份 |
 | 十、十一 | 小结与自测 | 要点、落地顺序、自测题 | |
 
@@ -142,7 +142,19 @@ Table: 在两个文件里重复出现的信息
 
 名字映射和分片合并的原理，[《权重同步：从训练分片到推理分片》](/weight-sync-from-training-shards-to-inference-shards.html)按张量逐个讲过，那里是训练途中在线传给引擎；这里结果要写成文件。下面只看改名这一步里最难发现的错误。
 
-### 2. 融合的 QKV 怎样拆
+### 2. 合并分片：按原来切的方向拼
+
+训练时一个权重矩阵按行或者按列切开，分在几个 rank 上。用两个 rank、4 行 4 列的小矩阵看：
+
+![按原来的切分维度合并分片，以及顺序拼反的结果](/img/in-post/from-checkpoint-to-servable-model-shard-merge.svg)
+
+**说明**：
+
+- **方向拼错**：按列切的两份上下拼，得到 (8, 2)，形状不对，加载时会报错。
+- **顺序拼反**：形状、名字、dtype 都对，内容全错，引擎照收。
+- 分片格式里记着每一块在完整张量里的起始位置，合并工具靠它排顺序。自己写合并脚本时，要读这个位置，不能按文件名排：`rank_10` 会排在 `rank_2` 前面。
+
+### 3. 融合的 QKV 怎样拆
 
 Megatron 把每层的 Q、K、V 三个投影存成一个 `linear_qkv.weight`，HF 目录里是三个张量。Llama-3.3-70B 有 64 个 Q 头、8 组 K/V，每 8 个 Q 头共用一组 K 和 V，所以 Megatron 按组交错存放：8 个 Q 头、1 个 K 头、1 个 V 头，接着是下一组。
 
@@ -182,7 +194,7 @@ v_slice = torch.arange(                             # 9, 19, 29, …
 > [!NOTE] 同类的错误：Q、K 的行顺序
 > 旋转位置编码把一个头的 128 维两两配对。torchtitan 按相邻两维配对，HF 按前一半和后一半配对，所以 torchtitan v0.5.0 导出时要用 `_permute` 重排 Q 和 K 的行。漏了这一步，形状同样不变。
 
-### 3. 两个导出工具各写了什么
+### 4. 两个导出工具各写了什么
 
 | | torchtitan v0.5.0 `convert_to_hf.py` | Megatron-Bridge v0.8.0 `convert.sh export` |
 |---|---|---|
@@ -222,7 +234,11 @@ Table: 两个导出工具的输出
 - **改过**：用内存里的那份重新保存。
 - `config.json` 来自底座，但会删掉 `quantization_config`，因为导出的权重没有量化。
 
-对大多数训练，这样做是对的。例子里的 SFT 却换了工具调用的模板：新模板写在数据处理代码里，训练框架不知道，导出工具更不知道。所以导出之后要补一步，把训练真正用过的模板放进目录：
+对大多数训练，这样做是对的。例子里的 SFT 却改了三样训练框架不知道的东西：工具调用的模板、结束标记，可能还有新增的 token。下面三节分别处理。
+
+### 2. 换上训练用的模板和结束标记
+
+新模板写在数据处理代码里，导出工具拿不到。导出之后要补一步，把训练真正用过的模板放进目录：
 
 ```bash title="换上训练用的模板"
 cp /train/sft-tool-v7/chat_template.jinja /release/sft-tool-v7-3000-bf16/chat_template.jinja
@@ -233,7 +249,105 @@ shasum -a 256 /release/sft-tool-v7-3000-bf16/chat_template.jinja
 
 如果模板用了新的结束标记，还要改两处：`tokenizer_config.json` 的 `eos_token`，和 `generation_config.json` 的 `eos_token_id`。
 
-### 2. 只影响计算、不影响形状的字段
+### 3. 新增了特殊 token，四处要一起变
+
+模板里的标记可以是普通文本，也可以做成一个特殊 token。做成新 token，词表就多了一个编号，模型里每个编号对应一行权重：
+
+![新增一个特殊 token 时一起变的几处（数值为示意）](/img/in-post/from-checkpoint-to-servable-model-added-token.svg)
+
+少改一处，出错的样子不同：
+
+| 漏了什么 | vLLM v0.35.0 的反应 |
+|---|---|
+| `vocab_size` 没改，两个矩阵多了一行 | 加载时断言失败：行数必须等于 `vocab_size` |
+| tokenizer 有新 token，矩阵和 `vocab_size` 都没扩 | 启动正常；请求里一出现它，就返回 `Token id 128256 is out of vocabulary` |
+| tokenizer 还是底座的 | 不报错，新标记被切成几个普通 token，和训练时不一样 |
+
+Table: 新增 token 时漏改一处的后果
+
+**尽量不要新增**。Llama-3.3 的词表里预留了两百多个没有用过的编号（`<|reserved_special_token_…|>`），拿一个来用，矩阵的行数和 `vocab_size` 都不变，只要改 tokenizer 里它的名字。例子的 SFT 用普通文本作标记，没有新增 token。
+
+### 4. 写一个认得新格式的解析器
+
+模型按模板教的格式写工具调用。例子的新模板教它这样写：
+
+```text title="模型的输出"
+我来查一下。<call name="get_weather">{"city": "北京"}</call>
+```
+
+客户端要的却是 OpenAI 格式的字段：
+
+```json title="响应里应当有的字段"
+{"content": "我来查一下。",
+ "tool_calls": [{"type": "function",
+   "function": {"name": "get_weather", "arguments": "{\"city\": \"北京\"}"}}]}
+```
+
+从上面到下面这一步由解析器来做。vLLM 自带几十种，先查有没有现成的：新格式如果和 Hermes 一样是 `<tool_call>{…}</tool_call>`，用 `--tool-call-parser hermes` 就行。都对不上，再写一个插件，放进发布目录：
+
+```python title="sft_tool_v7.py：工具调用解析器插件"
+import re
+
+from vllm.entrypoints.generate.base.protocol import (
+    DeltaFunctionCall, DeltaMessage, DeltaToolCall,
+    ExtractedToolCallInformation, FunctionCall, ToolCall,
+)
+from vllm.renderers.chat_utils import make_tool_call_id
+from vllm.tool_parsers.abstract_tool_parser import ToolParser, ToolParserManager
+from vllm.tool_parsers.utils import partial_tag_overlap
+
+# !ref p-format +1
+CALL = re.compile(r'<call name="([^"]+)">(.*?)</call>', re.DOTALL)
+
+# !ref p-register +2
+@ToolParserManager.register_module("sft_tool_v7")
+class SftToolV7Parser(ToolParser):
+    def __init__(self, tokenizer, tools=None):
+        super().__init__(tokenizer, tools)
+        self.text_sent = 0          # 正文已经发出多少个字符
+        self.calls_sent = 0         # 已经发出几个调用
+
+    # !ref p-full +6
+    def extract_tool_calls(self, model_output, request):
+        calls = [ToolCall(function=FunctionCall(name=n, arguments=a.strip()))
+                 for n, a in CALL.findall(model_output)]
+        text = model_output.partition("<call ")[0] if calls else model_output
+        return ExtractedToolCallInformation(
+            tools_called=bool(calls), tool_calls=calls, content=text or None)
+
+    # !ref p-stream +16
+    def extract_tool_calls_streaming(self, previous_text, current_text, delta_text,
+                                     previous_token_ids, current_token_ids,
+                                     delta_token_ids, request):
+        head, tag, _ = current_text.partition("<call ")
+        end = len(head) if tag else len(head) - partial_tag_overlap(head, "<call ")
+        content = head[self.text_sent:end]
+        self.text_sent = max(self.text_sent, end)
+        calls = CALL.findall(current_text)
+        new = [DeltaToolCall(index=i, id=make_tool_call_id(), type="function",
+                             function=DeltaFunctionCall(name=n, arguments=a.strip()))
+               for i, (n, a) in enumerate(calls) if i >= self.calls_sent]
+        self.calls_sent = len(calls)
+        if not content and not new:
+            return None
+        return DeltaMessage(content=content or None, tool_calls=new)
+```
+
+**说明**：
+
+- [格式](#p-format)：和模板里教的写法一字不差。改了模板，这一行也要跟着改。
+- [注册名字](#p-register)：启动参数 `--tool-call-parser` 用的就是它。
+- [非流式](#p-full)：拿到完整的文本，一次找出所有调用。
+- [流式](#p-stream)：文本一段一段地来。`<call ` 可能只到了一半，所以末尾像是标记开头的几个字符先扣住不发；一个调用等 `</call>` 到齐了再整个发出。
+
+> [!NOTE] 这个插件省略了什么
+> - 参数不是边生成边发，参数很长时客户端要多等一会儿。
+> - 正文恰好以 `<c` 这样的半截标记结束时，扣住的字符不会补发。
+> - 解析的逻辑用替身模块试过（一次给全、每次给 1、3、7 个字符，结果相同），没有在 vLLM 里跑过。上线前要过第七章的第三级检查。
+
+解析器在引擎里的位置，以及怎样保证参数符合 schema，见[《从 token 到响应：输出解析》](/tokens-to-response-output-parsing.html)。
+
+### 5. 只影响计算、不影响形状的字段
 
 `config.json` 里的 `hidden_size`、`num_hidden_layers` 写错，参数形状就变了，加载时会报错。`rope_theta` 和 `rope_scaling` 不一样：它们只进入位置编码的公式，任何张量的形状都不变。
 
@@ -254,9 +368,9 @@ $$\Delta_i(L) = L \cdot \lvert f_i - f_i' \rvert$$
 
 Table: 丢了 rope_scaling 之后，角度偏差随距离的变化（按公式计算）
 
-相距 100 个 token 时，角度几乎没变，短对话读起来一切正常。相距 8000 个 token 时，15 个频率已经偏了 1 弧度以上，远处的内容就对不准了。所以这类错误**要用长文本查**，只问一句「你好」查不出来。
+相距 100 个 token 时，角度几乎没变，短对话读起来一切正常。相距 8000 个 token 时，15 个频率已经偏了 1 弧度以上，远处的内容就对不准了。所以这类错误**要用长文本查**，只问一句「你好」查不出来。更便宜的办法是在启动之前，把 `config.json` 和底座的逐个字段比一遍，第七章的检查脚本会做。
 
-### 3. 默认采样参数
+### 6. 默认采样参数
 
 `generation_config.json` 里还有 `temperature` 和 `top_p`。vLLM 默认读它（`--generation-config auto`），请求里没写的参数就用这里的值。公开的 Llama-3.3-70B FP8 仓库写的是 temperature 0.6、top_p 0.9。
 
@@ -329,7 +443,7 @@ tokenizer.save_pretrained(DST)
 ```
 
 > [!WARNING] 模板要在量化之前放进源目录
-> 把 tokenizer 交给 `oneshot` 时，llm-compressor 0.16.0 会改写它的 `save_pretrained`：保存之后，用**源目录里的原文件**再覆盖一遍，内存里改过的模板会被丢掉，只留一行日志。它这样做是为了去掉校准过程中留下的截断、填充设置。所以不要在脚本里给 `tokenizer.chat_template` 赋值，先把模板文件放进 BF16 目录，两种保存方式的结果才一样。
+> 把 tokenizer 交给 `oneshot` 时，llm-compressor 0.16.0 会改写它的 `save_pretrained`：保存之后，用**源目录里的原文件**再覆盖一遍，内存里改过的模板会被丢掉，只留一行日志。它这样做是为了去掉校准过程中留下的截断、填充设置。所以不要在脚本里给 `tokenizer.chat_template` 赋值，先把模板文件放进 BF16 目录，两种保存方式的结果才一样。解析器插件不归它管，量化之后要自己复制到 FP8 目录。
 
 ## 六、与引擎版本的匹配
 
@@ -348,7 +462,7 @@ tokenizer.save_pretrained(DST)
 
 Table: 发布目录与引擎版本的兼容清单
 
-例子里要特别确认解析器。SFT 换了工具模板，模型输出的调用格式跟着变了，沿用底座的 `--tool-call-parser` 就解析不出来。解析器怎样工作，见[《从 token 到响应：输出解析》](/tokens-to-response-output-parsing.html)。
+例子里要特别确认解析器。SFT 换了工具模板，模型输出的调用格式跟着变了，沿用底座的 `--tool-call-parser` 就解析不出来，要换成第四章写的那一个。插件直接引用 vLLM 内部的模块，升级引擎时这些模块可能改名，所以每次升级都要重跑第三级检查。
 
 ### 2. 换引擎和换权重分开做
 
@@ -371,14 +485,14 @@ Table: 发布目录与引擎版本的兼容清单
 |---|---|---|---|
 | 启动报错 | 张量名不认识 | `There is no module or parameter named …` | 二 |
 | ^^ | 没有量化的模型少了张量 | `Following weights were not initialized from checkpoint` | 一 |
-| ^^ | 形状不同、架构不支持 | 报错退出 | 二 |
+| ^^ | 形状不同、架构不支持、词表行数和 `vocab_size` 不等 | 报错退出 | 二 |
 | 输出乱码 | **量化模型**少了 `weight_scale` | 默认不检查，照常启动 | 一 |
 | ^^ | QKV 拆错、Q/K 行没有重排 | 名字和形状都对，照常启动 | 四 |
 | 悄悄变差 | 模板是底座的旧模板 | 照常拼成文本 | 一 |
 | ^^ | 结束 token 少了一个 | 部分回答停不下来，直到长度上限 | 三 |
 | ^^ | 解析器和模板对不上 | `tool_calls` 为空，仍返回 200 | 三 |
 | ^^ | 默认采样参数变了 | 照常采样 | 三 |
-| ^^ | `rope_theta`、`rope_scaling` 不对 | 照常计算，长文本变差 | 四 |
+| ^^ | `rope_theta`、`rope_scaling` 不对 | 照常计算，长文本变差 | 一 |
 | ^^ | 导出了另一步、另一份（EMA）权重 | 完全正常的一个模型，只是不是这一个 | 四 |
 
 Table: 不匹配对照表
@@ -391,10 +505,10 @@ Table: 不匹配对照表
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 %% 图：验收的四级检查，每一级要什么资源、拦住什么
 flowchart TB
-    L1["<b>一、文件</b><br/>• 只读文件头，不要 GPU，几秒<br/>• 拦住：缺张量、缺 scale、模板不对"]
+    L1["<b>一、文件</b><br/>• 只读文件头，不要 GPU，几秒<br/>• 拦住：缺张量、缺 scale、模板不对、config 丢字段"]
     L2["<b>二、装载</b><br/>• 用上线的镜像和参数启动一个副本<br/>• 拦住：名字、形状、架构、漏装的张量"]
     L3["<b>三、输入和输出</b><br/>• 往副本发请求，比较 token 和响应字段<br/>• 拦住：模板、结束 token、解析器、采样参数"]
-    L4["<b>四、数值</b><br/>• 同样的 token，比较每个位置的 logprob<br/>• 拦住：权重放错、RoPE 不对、导错了步数"]
+    L4["<b>四、数值</b><br/>• 同样的 token，比较每个位置的 logprob<br/>• 拦住：权重放错、导错了步数<br/>• 引擎没用上的 RoPE 参数"]
     OK["可以登记成候选版本"]
     L1 -->|"文件齐全"| L2 -->|"权重装全"| L3 -->|"token 一致"| L4 -->|"偏差在噪声以内"| OK
     classDef a fill:#e3f2fd,stroke:#1565c0;
@@ -405,15 +519,39 @@ flowchart TB
     class OK c;
 ```
 
-### 2. 第一级：文件齐全
+### 2. 用哪里的卡
 
-safetensors 的文件头写明了每个张量的名字、类型、形状和位置，不用读数据就能查。下面的脚本只用 Python 标准库：
+第一级不用 GPU。后三级要用，而线上的卡是满的：
+
+| 跑什么 | 要几张 H100 | 在哪里跑 |
+|---|---:|---|
+| 第二、三级：FP8，上线的镜像和参数 | 2 | 训练集群 |
+| 第四级：vLLM 上的 BF16 | 4 | 训练集群 |
+| 第四级：训练框架的前向 | 沿用训练的配置 | 训练集群，训练作业结束时顺手跑 |
+
+Table: 四级检查要用的卡
+
+- **BF16 为什么要 4 张**：权重 141 GB，两张 80 GB 的卡放完权重，几乎不剩 KV 缓存的空间。
+- **为什么放在训练集群**：checkpoint 就在那里，训练作业刚结束，卡还在手上。把验收排成训练作业的最后一步，不要等卡还回去再申请。
+- **训练集群的卡型和线上不同**：第二、三级照样能跑，第四级的偏差里会多一份硬件差异。线上的那 2 张卡，等到下一篇做离线评测时再腾。
+
+### 3. 第一级：文件齐全
+
+safetensors 的文件头写明了每个张量的名字、类型、形状和位置，不用读数据就能查。脚本查五件事：
+
+- [分片](#l1-shards)：每个文件的实际大小要等于头部算出来的大小，下载中断的文件在这里露出来；索引和分片里的张量名要一一对上。
+- [逐层对照](#l1-layers)：80 层的结构一样，某一层比别的层少一个张量就是漏了，不用预先知道该有哪些名字。
+- [scale 成对](#l1-scale)：每个 FP8 权重都要有同名的 `_scale`。
+- [config](#l1-config)：除了量化配置、dtype 和版本号，其余字段都要和底座相同，SFT 有意改过的除外。RoPE 参数在新旧两种 transformers 里写法不同（`rope_scaling` 加 `rope_theta`，或者合成一个 `rope_parameters`），先并成一种再比。
+- [文本](#l1-text)：最大的 token 编号要小于 `vocab_size`；`eos_token` 要在 `generation_config.json` 的列表里；模板的哈希要等于训练时记下的那个。
+
+只用 Python 标准库，三个参数是目录、模板的哈希、底座的 `config.json`：
 
 ```python title="check_release_dir.py：只读文件头的检查"
 import hashlib, json, pathlib, re, struct, sys
 from collections import defaultdict
 
-root, want_template = pathlib.Path(sys.argv[1]), sys.argv[2]
+root, want_template, base = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 load = lambda name: json.loads((root / name).read_text())
 errors = []
 
@@ -448,9 +586,23 @@ for name, t in tensors.items():
     if t["dtype"] == "F8_E4M3" and name + "_scale" not in tensors:
         errors.append(f"FP8 权重没有 scale：{name}")
 
-# !ref l1-text +8
+# !ref l1-config +11
+SKIP = {"quantization_config", "transformers_version", "_name_or_path", "torch_dtype", "dtype"}
+def fields(cfg):                       # 两种写法的 RoPE 参数并成一种
+    rope = {"rope_theta": cfg.pop("rope_theta", None)}
+    rope.update(cfg.pop("rope_scaling", None) or {})
+    rope.update(cfg.pop("rope_parameters", None) or {})
+    return {**{k: v for k, v in cfg.items() if k not in SKIP}, "rope": rope}
+ours, theirs = fields(load("config.json")), fields(json.loads(open(base).read()))
+for k in sorted(set(ours) | set(theirs)):
+    if ours.get(k) != theirs.get(k):
+        errors.append(f"config 的 {k} 和底座不同：{ours.get(k)}，底座是 {theirs.get(k)}")
+
+# !ref l1-text +10
 tok = load("tokenizer_config.json")
 ids = {t["content"]: t["id"] for t in load("tokenizer.json")["added_tokens"]}
+if max(ids.values()) >= ours["vocab_size"]:
+    errors.append(f"最大的 token 编号 {max(ids.values())} 超出 vocab_size {ours['vocab_size']}")
 eos = load("generation_config.json")["eos_token_id"]
 if ids[tok["eos_token"]] not in (eos if isinstance(eos, list) else [eos]):
     errors.append(f"generation_config 里没有 {tok['eos_token']}")
@@ -464,27 +616,21 @@ print(f"{len(tensors)} 个张量，{len(layers)} 层，{len(errors)} 个问题")
 print("\n".join(errors))
 ```
 
-**说明**：
-
-- [分片检查](#l1-shards)：每个文件的实际大小要等于头部算出来的大小，下载中断的文件在这里露出来；索引和分片里的张量名要一一对上。
-- [逐层对照](#l1-layers)：80 层的结构一样，某一层比别的层少一个张量就是漏了，不用预先知道该有哪些名字。
-- [scale 成对](#l1-scale)：每个 FP8 权重都要有同名的 `_scale`。
-- [文本一侧](#l1-text)：`eos_token` 要在 `generation_config.json` 的列表里；模板的哈希要等于训练时记下的那个。
-
-拿公开的 FP8 仓库试。权重数据没有下载，只取了 15 个分片的真实文件头，后面补成同样大小的空洞文件。第一次用原样的目录，第二次从第 37 层去掉一个 `weight_scale`，再把期望的模板换成另一份：
+拿公开的 FP8 仓库试。权重数据没有下载，只取了 15 个分片的真实文件头，后面补成同样大小的空洞文件。Meta 的底座仓库要申请权限，底座 config 就用这个仓库自己的，去掉量化配置。第一次用原样的目录；第二次制造三个错误：第 37 层去掉一个 `weight_scale`，config 里删掉 `rope_scaling`，期望的模板换成另一份：
 
 ```text title="检查脚本在公开 FP8 仓库文件头上的输出（Python 3.9，macOS）"
 1283 个张量，80 层，0 个问题
 
-1282 个张量，80 层，3 个问题
+1282 个张量，80 层，4 个问题
 第 37 层少了 self_attn.q_proj.weight_scale
 FP8 权重没有 scale：model.layers.37.self_attn.q_proj.weight
+config 的 rope 和底座不同：{'rope_theta': 500000.0}，底座是 {'rope_theta': 500000.0, 'factor': 8.0, 'high_freq_factor': 4.0, 'low_freq_factor': 1.0, 'original_max_position_embeddings': 8192, 'rope_type': 'llama3'}
 模板是 e10ca381b1cc，训练时用的是 21af9735911f
 ```
 
 **查不出**：张量的内容。一个全是 0 的权重，也能通过这一级。
 
-### 3. 第二级：权重装全
+### 4. 第二级：权重装全
 
 用准备上线的镜像和启动参数起一个副本。多加一个参数，让 vLLM 检查有没有参数没被文件里的张量填上：
 
@@ -517,7 +663,7 @@ enable_weights_track = (
 
 **查不出**：名字和形状都对、内容放错的张量，例如第三章按行直接切开的 QKV。
 
-### 4. 第三级：输入和输出一致
+### 5. 第三级：输入和输出一致
 
 这一级查引擎的两端：对话拼成的 token 是不是训练时那一串，模型的输出有没有正确地停下来、解析出来。
 
@@ -557,7 +703,7 @@ print("不一致：", bad)
 
 **查不出**：权重。token 全对、能停能解析，模型仍然可能算错。
 
-### 5. 第四级：数值接近
+### 6. 第四级：数值接近
 
 给两个模型同样的一串 token，比较每个位置上「下一个 token 的 log 概率」（logprob）。不让模型自由生成，因为生成的文本只要有一个 token 不同，后面就无法逐个对照了。
 
@@ -612,8 +758,8 @@ for k in BUCKETS:
 
 几处要注意：
 
-- **BF16 要 4 张卡**。权重 141 GB，两张 80 GB 的卡放完权重几乎不剩 KV 缓存的空间。`tp` 不同也会带来很小的偏差。
-- **样本里要有长文本**，至少几条超过 32K token。第四章的表说明，RoPE 的错误在短文本上看不见。
+- **`tp` 不同也会带来很小的偏差**：BF16 用 4 张卡，FP8 用 2 张。
+- **样本里要有长文本**，至少几条超过 32K token。第四章的表说明，RoPE 的错误在短文本上看不见。第一级只比了文件里写的字段，引擎读错或没有用上，要到这里才露出来。
 - **训练框架那一侧**用同一批 token 做一次前向，存成同样的格式。
 
 **阈值怎样定**：不要抄一个固定的数。先把同一份 BF16 目录跑两遍，换一种请求顺序，得到的偏差就是引擎自己的噪声；再拿两次比较的结果和它对照。看偏差的**分布**比看平均值有用：
@@ -710,7 +856,16 @@ text = json.dumps(release, sort_keys=True)
 print("release id:", hashlib.sha256(text.encode()).hexdigest()[:16])
 ```
 
-参数里要写版本编号的地方，先写成占位符 `$RELEASE_ID`，算完再换成真值，否则编号会依赖它自己。这样只升级引擎、只改一个参数，权重目录不用再复制一份，版本编号却会变，指标和日志里才分得出是哪一个。
+参数里要写版本编号的地方，先写成占位符 `$RELEASE_ID`，算完再换成真值，否则编号会依赖它自己。
+
+从文件到编号，再到用编号的地方：
+
+![从文件清单到版本编号，再到三处引用（哈希为示意）](/img/in-post/from-checkpoint-to-servable-model-release-id.svg)
+
+**说明**：
+
+- **目录名用清单的哈希**：只升级引擎、只改一个参数，清单不变，权重不用再复制一份。
+- **其余三处用版本编号**：三样里改了任何一样，编号就变，指标和日志里才分得出是哪一个。
 
 ### 4. 共享的 KV 缓存也要按版本隔开
 
@@ -743,17 +898,25 @@ flowchart TB
 
 `cache_prefix` 设成 `auto` 能隔开上图这种情况，因为它把完整的模型路径、镜像标签、revision、量化方式都算了进去。但官方文档写明它**不包含权重文件**：路径不变、只换了内容（例如都挂在 `/models/current`），前缀还是一样。把版本编号直接写进去最稳妥：
 
-```bash title="用版本编号隔开 KV 缓存，并写进响应"
+```bash title="用版本编号隔开 KV 缓存"
 vllm serve /models/5b1d7e0a94c2f638 \
   --served-model-name llama-70b \
   --kv-transfer-config '{"kv_connector": "MooncakeStoreConnector", "kv_role": "kv_both",
-     "kv_connector_extra_config": {"cache_prefix": "3f9a2c71b0d84e55"}}' \
-  --fingerprint-mode custom --fingerprint-value 3f9a2c71b0d84e55
+     "kv_connector_extra_config": {"cache_prefix": "3f9a2c71b0d84e55"}}'
 ```
 
 `5b1d…` 是权重目录的清单哈希，`3f9a…` 是版本编号，都由第 3 节算出（示意）。
 
-最后两个参数让每个响应的 `system_fingerprint` 字段带上版本编号，线上出现一条坏回答，能查到是哪个版本给的。不设的话，vLLM 默认填自己的版本号加一段配置的哈希。这段哈希不包含 tokenizer，也不包含权重的内容，换了权重也可能不变，不能当版本号用。
+### 5. 从一条响应查到版本
+
+线上出现一条坏回答，要能查到是哪个版本给的。OpenAI 格式的响应里有一个 `system_fingerprint` 字段，启动时把版本编号填进去：
+
+```bash title="让每个响应带上版本编号"
+vllm serve /models/5b1d7e0a94c2f638 \
+  --fingerprint-mode custom --fingerprint-value 3f9a2c71b0d84e55   # 其余参数同上
+```
+
+不设的话，vLLM 默认填自己的版本号加一段配置的哈希。这段哈希不包含 tokenizer，也不包含权重的内容，换了权重也可能不变，不能当版本号用。
 
 ## 九、版本登记
 
@@ -827,7 +990,9 @@ flowchart TB
     class X bad;
 ```
 
-状态可以改，其余字段写进去就不再改。检查结果有变化，追加一条，不覆盖旧的。
+- **谁来改状态**：发布流水线，不靠人手改。每一步的触发、门槛和批准人，见[《评测与发布》](/model-evaluation-and-release.html#九把发布流程固定下来)。
+- **没通过验收的**：不登记成候选，检查报告发给这次训练的负责人，由他决定重新导出还是重新训练。
+- **其余字段写进去就不再改**。检查结果有变化，追加一条，不覆盖旧的。
 
 灰度期间会有两个版本同时是「线上」。登记里的状态要由发布系统去改，并且定期和真实情况核对：从每个副本取一个响应，看 `system_fingerprint` 是不是登记里的编号。登记写着新版本，实际还有一个副本没有换，是很常见的不一致。
 
@@ -841,12 +1006,13 @@ flowchart TB
 - **窗口以后**：删掉 FP8 目录和本地副本，对象存储里留 BF16 基线。
 - **一直保留**：登记记录、清单和检查报告。它们很小，查历史问题要用。
 
-放在哪一层存储决定回滚要多久，[《评测与发布》](/model-evaluation-and-release.html)的最后一章会用这个时间来算。
+放在哪一层存储决定回滚要多久，[《评测与发布》](/model-evaluation-and-release.html#八回滚要多久)的第八章会用这个时间来算。
 
 ## 十、本文小结
 
 - 训练 checkpoint 要变成引擎能读的目录，经过四步：挑出权重、合并分片、改名和拆分、量化。权重以外还要 config、tokenizer、模板、generation config，这些常从底座抄来。
 - 引擎加载时只核对名字和形状。内容放错、模板过期、RoPE 参数不对、解析器不配，都能正常启动、返回 200。
+- SFT 改了工具调用的格式，要一起换的有模板、结束标记和解析器；新增 token 还要扩 embedding、`lm_head` 和 `vocab_size`。
 - vLLM v0.35.0 默认**不检查量化模型有没有漏装的权重**，要加 `enable_weights_track`。
 - 验收分四级：文件、装载、输入输出、数值。数值比较拆成「训练 vs BF16」和「BF16 vs FP8」两次，样本里要有长文本。
 - 版本等于权重目录、引擎镜像和启动参数，都用内容的哈希引用。共享的 KV 缓存也要用版本编号隔开。
@@ -854,8 +1020,8 @@ flowchart TB
 **落地顺序**：
 
 1. 让训练代码导出标准样本：几百条渲染后的 token，和一批带长文本的 token 序列。
-2. 把第一级检查接进导出流程，不通过就不生成清单。
-3. 用清单的哈希作版本编号，目录名、KV 缓存前缀、`system_fingerprint` 都用它。
+2. 把第一级检查接进导出流程，不通过就不生成清单。这一级不要 GPU，最先做。
+3. 目录用清单的哈希命名；清单、镜像、参数合起来算出版本编号，登记表、KV 缓存前缀、`system_fingerprint` 都用它。
 4. 加上第三、四级检查，先攒几次正常发布的偏差，再定阈值。
 
 ## 十一、自测
@@ -900,7 +1066,15 @@ flowchart TB
 
    </details>
 
-6. 新旧两个版本放在 `/models/v6/llama-sft` 和 `/models/v7/llama-sft`，共用一个 MooncakeStore，`cache_prefix` 没有设置。会出什么问题？
+6. 权重和模板都没动，只把 vLLM 从 v0.34 升到 v0.35。目录名要不要变，版本编号要不要变？
+
+   <details markdown="1"><summary>答案</summary>
+
+   目录名不变，它是清单的哈希，文件没有变。版本编号要变，因为镜像的摘要变了；不变的话，指标和日志里分不出新旧两个版本。
+
+   </details>
+
+7. 新旧两个版本放在 `/models/v6/llama-sft` 和 `/models/v7/llama-sft`，共用一个 MooncakeStore，`cache_prefix` 没有设置。会出什么问题？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -908,7 +1082,7 @@ flowchart TB
 
    </details>
 
-7. 两个副本的 `system_fingerprint` 相同（没有设置 `--fingerprint-mode`），能说明权重是同一份吗？
+8. 两个副本的 `system_fingerprint` 相同（没有设置 `--fingerprint-mode`），能说明权重是同一份吗？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -916,8 +1090,8 @@ flowchart TB
 
    </details>
 
-[^q0]: 先从 checkpoint 里挑出权重、去掉优化器状态，合并分片，把训练框架的名字换成 HF 的名字并拆开融合的 QKV，转成 BF16 写成 safetensors；再换上 SFT 用的模板和结束标记；最后量化成 FP8，多出每个权重一个的 `weight_scale` 和 `quantization_config`。导出工具默认从底座复制 tokenizer 和模板，新模板要自己放进去。详见[第三章](#三权重从训练分片到-safetensors)、[第四章](#四权重以外的文件)、[第五章](#五量化fp8-多出来的两样东西)。
+[^q0]: 先从 checkpoint 里挑出权重、去掉优化器状态，合并分片，把训练框架的名字换成 HF 的名字并拆开融合的 QKV，转成 BF16 写成 safetensors；再换上 SFT 用的模板和结束标记，放进认得新格式的解析器；最后量化成 FP8，多出每个权重一个的 `weight_scale` 和 `quantization_config`。导出工具默认从底座复制 tokenizer 和模板，新模板要自己放进去。详见[第三章](#三权重从训练分片到-safetensors)、[第四章](#四权重以外的文件)、[第五章](#五量化fp8-多出来的两样东西)。
 
-[^q1]: 做四级检查：只读文件头，确认张量齐全、scale 成对、模板哈希正确；打开 `enable_weights_track` 启动，确认没有漏装；用训练时存下的样本比较 token，并看停止原因和工具调用解析；最后在同样的 token 上比较 logprob，先比训练框架和 BF16，再比 BF16 和 FP8，样本里要有几万 token 的长文本。能启动、能聊天只说明名字和形状对。详见[第七章](#七验收查出不报错的错误)。
+[^q1]: 做四级检查：只读文件头，确认张量齐全、scale 成对、config 与底座一致、模板哈希正确；打开 `enable_weights_track` 启动，确认没有漏装；用训练时存下的样本比较 token，并看停止原因和工具调用解析；最后在同样的 token 上比较 logprob，先比训练框架和 BF16，再比 BF16 和 FP8，样本里要有几万 token 的长文本。能启动、能聊天只说明名字和形状对。详见[第七章](#七验收查出不报错的错误)。
 
 [^q2]: 版本由权重目录、引擎镜像、启动参数三样组成，都用内容的哈希引用：HF 提交号、OCI 摘要，或自建清单的 SHA-256。副本下载后照清单核对，哈希一致就是同一份。登记里写明回滚目标，并在两周的回滚窗口内保留权重。路径、标签和 `main` 分支都不能保证内容不变。详见[第八章](#八不可变的版本)、[第九章](#九版本登记)。

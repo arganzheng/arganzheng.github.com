@@ -1,0 +1,64 @@
+# 改前 / 改后 for /versions/gpu-sharing-and-partitioning-mig-mps-hami/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图"
+    old: main-old.webp
+    new: main-new.webp
+    what: "三种接线各一个框，每框写结论；DRA 的切分移走。"
+    why: "原来三种接线挤在一个框里。"
+  - title: "MPS 的节点图：箭头不再压字"
+    old: mps-old.webp
+    new: mps-new.webp
+    what: "重排连线，内容不变。"
+    why: "原图有箭头穿过文字。"
+  - title: "HAMi 的算力限制：记账区怎样配合"
+    old: region-old.webp
+    new: region-new.webp
+    what: "拦截层拆成四小节；新增记账区图，用两个容器前后两轮的数值讲 `recentKernel` 与 `utilizationSwitch`。"
+    why: "原来是一段长文字加代码，看不出两个字段怎样配合。"
+  - title: "动态 MIG：一次请求前后的 slice"
+    old: dyn-old.webp
+    new: dyn-new.webp
+    what: "单独成节，新增前后状态图：哪些实例在用、保留、被销毁。"
+    why: "原来和「与官方插件互斥」挤在一节里，两件事不相干。"
+  - title: "几个 vLLM 先后启动，显存怎样分完"
+    new: vllm-new.webp
+    what: "新增一节：公式、例子、显存格子图，并列出四种共享方式下各会怎样。"
+    why: "启动时 OOM 是共卡最常见的事故，原来只在实践一章零散提到。"
+  - title: "核心问题：三种方案放在同一张卡上比"
+    old: answer-old.webp
+    new: answer-new.webp
+    what: "题设统一成 A100 40 GB 与 Qwen2.5-3B，表里写出每个服务剩多少 KV cache；一个服务 OOM 的后果按启动时、运行时、Xid 分开。"
+    why: "原来题设是 7B，三列各带「要量化或换 80 GB 卡」的前提，结果不能横着比。"
+  - title: "实践：两种方案的结果看哪里"
+    old: lab-old.webp
+    new: lab-new.webp
+    what: "三种方案统一到同一张卡、同一个模型；预期结果写成「看哪个字段、说明什么」。"
+    why: "原来 MIG 按 40 GB、HAMi 按 80 GB 写；命令也没有实跑过，不写假定的输出。"
+removed:
+  - item: "DRA 的可分区设备与可消耗容量"
+    status: 挪走
+    to: "[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html)第五章"
+    why: "随 DRA。"
+  - item: "共享演进表里 Kubernetes v1.33–v1.38 的四行"
+    status: 挪走
+    to: "[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html)第二、五、八章"
+    why: "随 DRA；HAMi 与 device plugin 的行留在第二章第 6 节。"
+  - item: "切分之后多出什么对象"
+    status: 合并
+    to: "[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)第八章第 1 节"
+    why: "在总览时读者还没学到这些组件。"
+  - item: "决策树"
+    status: 合并
+    to: "[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)第七章第 3 节"
+    why: "先看具体场景，再给通用选法。"
+  - item: "7B 模型的题设"
+    status: 合并
+    to: "[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)第一章第 3 节、第七章第 1 节"
+    why: "换成 3B；7B 放不下的说明保留。"
+  - item: "「三种方案不在同样的硬件上」一段"
+    status: 删了
+    why: "已统一到同一张卡。"
+  - item: "每个机制的新问题里与前几章重复的条目"
+    status: 合并
+    to: "[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)第三、四、五章"
+    why: "前几章已经讲过。"

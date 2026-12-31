@@ -1,0 +1,16 @@
+# 改前 / 改后 for /versions/gpu-cluster-and-resources/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "新增 DRA 的导读"
+    new: dra-new.webp
+    what: "覆盖范围、核心问题、实践。"
+    why: "新的一篇。"
+  - title: "实践线"
+    old: lab-old.webp
+    new: lab-new.webp
+    what: "改成仓库里真有的目录，标明哪些跑过、哪些要真 GPU。"
+    why: "原来的 `mini-platform/` 目录没有实体。"
+removed:
+  - item: "原文各节"
+    status: 合并
+    to: "[《总纲》](/gpu-cluster-and-resources.html)"
+    why: "全部保留，按新结构改写。"

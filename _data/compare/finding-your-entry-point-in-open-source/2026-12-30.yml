@@ -1,0 +1,125 @@
+# 改前 / 改后 for /versions/finding-your-entry-point-in-open-source/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "引言：24 个 PR 修同一处"
+    new: intro-new.webp
+    what: "新增 #191394 的时间线图：第一个 PR 在 issue 开出不到三小时后出现，最后合入的就是它，其余 23 个被关闭。"
+    why: "原文只有「16 个 open 的 PR」一个数字，看不出后来的人为什么白做。"
+  - title: "总览：主线图重画，去掉重复的五小节"
+    old: main-old.webp
+    new: main-new.webp
+    what: "主线图按「写明的需求 → 没写成任务的工作 → 查重 → 清单」分组。四类失败方式并进引言和说明，章节安排表删掉。"
+    why: "原来的总览把后面各章的内容先讲了一遍。"
+  - title: "第二章：PyTorch 的状态机换成正式版"
+    old: state-old.webp
+    new: state-new.webp
+    what: "五个状态各写明含义和贡献者能做什么；`not planned` 改为 `won't fix`；补上 PR 自动关闭的条件和怎样请求重新评估。"
+    why: "RFC-0058 已经合入，规则写进了 v2.16.0 的 `CONTRIBUTING.md`，不再是草案。"
+  - title: "第二章：标签怎样打上"
+    old: labelflow-old.webp
+    new: labelflow-new.webp
+    what: "新增一张图，跟着一个 PR 和一个 issue 看标签怎样来、最后谁会看到。长 YAML 放进提示块。"
+    why: "原文是两大段 YAML，读者要自己推导。原文还说标签推导对 PR 也生效，现在只对 issue 生效。"
+  - title: "第二章：vLLM 的标签"
+    old: vllmlabel-old.webp
+    new: vllmlabel-new.webp
+    what: "说明 `new-model` 标签为什么搜不到 issue；自动打标的三套规则改成一张表。"
+    why: "`600-new-model.yml` 模板已经删除，原来的解释不成立。"
+  - title: "第三章：roadmap 没打勾的项"
+    old: roadmap-old.webp
+    new: roadmap-new.webp
+    what: "用 #33702 的三个没打勾的项，对照它们的实际状态。"
+    why: "原文建议「挑一个未勾选的项」，但有一项其实早已合入。"
+  - title: "第四章：关闭不等于修好"
+    old: disabled-old.webp
+    new: disabled-new.webp
+    what: "补上 #195960 关闭后又被 bot 重开的过程。"
+    why: "原文说修好后关闭 issue 会恢复测试，没有说关闭也可能只是试试。"
+  - title: "第五章：回归报告的完整例子"
+    old: regression-old.webp
+    new: regression-new.webp
+    what: "用 vLLM #63705 走一遍五个要素：八个版本的数字、别人怎样接手、为什么没有复现。"
+    why: "原文只列要素，没有例子；例子还说明了安装方式也要写。"
+  - title: "第六章：Adadelta 的示例怎样修好"
+    old: adadelta-old.webp
+    new: adadelta-new.webp
+    what: "补上根因（示例写在基类的 docstring 里）、#185401 的 diff，以及 issue 空开四个月的经过。"
+    why: "看到 diff 才明白「成体系」是改内容的来源。"
+  - title: "第七章：补 maintainer 的条件、过期的弃用项和 #50128 的结局"
+    old: deprecation-old.webp
+    new: deprecation-new.webp
+    what: "补测试一节加两位 maintainer 的要求；弃用一节加 `--ir-op-priority` 的实例；测量一节写到 issue 关闭，并更正两个人用的显卡。"
+    why: "原文把 L20 和 RTX 3050 的测量写混了，也没有写后来怎样。"
+  - title: "第八章：查重的顺序"
+    old: dup-old.webp
+    new: dup-new.webp
+    what: "先查已合入的修复，再查 open 的 PR，再看动手的信号。补上每人 6 个 open PR 的上限和 `agents-banned` 标签；有效期表从总览移到这里。"
+    why: "原文先讲规则后讲查重，已修好的检查夹在命令后面，容易漏掉。"
+  - title: "第九章：九月的清单加「后来怎样」"
+    old: candidates-old.webp
+    new: candidates-new.webp
+    what: "六个候选合成一张表，补上 12 月 30 日的结局。"
+    why: "三个月后回看，正好检验当时的判断。"
+  - title: "第九章：十二月重查六个候选，并抽样看空位"
+    new: freeslots-new.webp
+    what: "新增六个候选的判断，选定 #211314 并写出复现步骤；新增各标签空位比例的图和抽样方法。"
+    why: "原来的清单没有一个能动手；「`good first issue` 最挤」是凭印象写的，抽样结果是 `actionable` 最挤、`needs reproduction` 最空。"
+removed:
+  - item: "表：选题的四类失败方式"
+    status: 合并
+    to: "引言，以及第一章说明后面的一段"
+    why: "撞车、越级、选了项目不要的，引言已有完整的例子；「选了做不完的」补进引言。"
+  - item: "节：方法（五步）"
+    status: 合并
+    to: "第一章开头、主线图和说明"
+    why: "五步与主线图逐项对应，讲了两遍。"
+  - item: "表：总览里的 PyTorch 与 vLLM 对照"
+    status: 合并
+    to: "第十章的对照表和文件位置表，规则放进第八章第 3 节"
+    why: "同一张对照表在文首和文末各出现一次。"
+  - item: "表：PyTorch 标签按前缀的五层"
+    status: 挪走
+    to: "`module:`、`oncall:` 留在第二章第 2 节；`ciflow/`、`release notes:`、`topic:` 归[《做出一个能被合入的改动》](/landing-a-mergeable-change.html)"
+    why: "后三类打在 PR 上，与选题无关。"
+  - item: "各标签的数量（682、63、396、535 等）"
+    status: 删了
+    why: "三个月就变了一截。正文只留量级和查询命令。"
+  - item: "vLLM 的 PR 标签：`ready`、`ready-run-all-tests`、`verified`、`needs-rebase`"
+    status: 挪走
+    to: "[《做出一个能被合入的改动》](/landing-a-mergeable-change.html)"
+    why: "开 PR 之后才用得到。"
+  - item: "`mergify.yml` 的规则名列表、`issue_autolabel.yml` 的关键词列表"
+    status: 合并
+    to: "第二章第 5 节的表和提示块"
+    why: "规则已增加很多，完整列表读文件更准；保留一条规则和 `rocm` 的例子。"
+  - item: "wiki 的「Only PRs that address issues labeled actionable will be considered for review」"
+    status: 合并
+    to: "第二章第 1 节，换成 `CONTRIBUTING.md` 的原文"
+    why: "规则已经写进仓库，以仓库为准。"
+  - item: "`600-new-model.yml` 的标签名与仓库不一致"
+    status: 删了
+    why: "模板已删除。「按标题搜」的做法保留。"
+  - item: "表：vLLM 性能 issue 模板的字段"
+    status: 合并
+    to: "第五章第 1 节的一段文字"
+    why: "三个字段都不必填，一句话就能说清。"
+  - item: "PyTorch `benchmarks/` 的全部子目录"
+    status: 合并
+    to: "第五章第 2 节的表，列常用的七个"
+    why: "只写目录名，看不出各测什么。"
+  - item: "`RELEASE.md` 的 cherry-pick 命令和补丁版本的条件"
+    status: 挪走
+    to: "[《做出一个能被合入的改动》](/landing-a-mergeable-change.html)的发布一章"
+    why: "属于合入之后的流程；这里只留「回归修复可以进发布分支」。"
+  - item: "三个 PR 模板（`fix_issue.md`、`docs_typo.md`、`preapproved.md`）"
+    status: 删了
+    why: "已经合成一个模板，纯文档改动也不再有例外。"
+  - item: "「`good first issue` 是竞争最激烈的池子」"
+    status: 删了
+    why: "抽样结果不支持，换成第九章第 4 节的数据。"
+  - item: "《做出一个能被合入的改动》的预告和核心问题"
+    status: 删了
+    why: "目录已经给出下一篇，第九章末尾有链接。"
+  - item: "自测：`600-new-model.yml` 一题，「五分钟内做哪几项检查」一题"
+    status: 合并
+    to: "第十一章，换成 Job Board 为什么是空的、`actionable` 且没有 PR 时还差哪一步"
+    why: "前者的模板已删除；后者只要求背清单，换成要用判断链的题。"

@@ -327,7 +327,7 @@ Table: 源码阅读的起点
 
 不需要：
 
-- 扩散模型的数学。[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)会讲清要用到的几个词。想了解来由，看[《扩散模型（上）：DDPM》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)、[《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html)和[《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)；
+- 扩散模型的数学。[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)会讲清要用到的几个词。想了解来由，看[《扩散模型（上）——DDPM》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)、[《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html)和[《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)；
 - 用过 SGLang Diffusion、vLLM-Omni 或 xDiT；
 - CUDA 编程。
 

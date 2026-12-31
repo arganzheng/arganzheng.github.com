@@ -1,0 +1,14 @@
+# 去掉的内容去了哪里 for /versions/multimodal-training-workload-anatomy-and-cost-ledger/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "账本脚本全文"
+    status: 挪走
+    to: "ai-learning-labs 的 multimodal-training-infra/multimodal_training_ledger.py"
+    why: "占全文四分之一。正文留三个核心函数和 FLUX 的输出。"
+  - item: "Qwen3VLModel.freeze 源码、autograd 保存输入的判断"
+    status: 合并
+    to: "《冻结模块放在哪》的「冻结在源码里改了什么」一章"
+    why: "那一篇已有同样的源码和说明，这里留结论。"
+  - item: "三个数手算的表"
+    status: 合并
+    to: "「扩散训练每个样本只走一次去噪网络」一章的数值图"
+    why: "数字相同，图上同时画出推理的多步作对照。"

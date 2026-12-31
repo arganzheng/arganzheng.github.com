@@ -14,9 +14,53 @@ updated: 2026-12-29
 
 ## 一、总览
 
-两个问题的根源都在 CPython 的全局解释器锁（GIL）。它决定了线程适合等待、不适合计算；要用上多核就得换成进程，而进程之间互相隔离，数据要专门搬过去。所以本文从 GIL 讲起，先讲线程，再讲进程，每一种都按「怎么启动、怎么配合、边界在哪」的顺序讲。
+### 1. 三篇共同的问题与分工
 
-网关还有另外两个故障：协程里一个同步调用卡住所有请求，见[《并发、异步与任务协作（中）——asyncio》](/python-concurrency-asyncio.html)；过载时怎么稳住、怎么找到变慢的那一段，见[《并发、异步与任务协作（下）——把三种模型组合成推理服务》](/python-concurrency-combining-models-into-an-inference-service.html)。
+并发这三篇一起回答一个问题：**算力空着，请求却在排队，怎样让一个网关同时照看很多请求，又不被其中某一段拖住？**
+
+开头的网关其实有三个故障：预处理算不快，一个同步调用会卡住所有请求，队列没有上限。三篇就按故障来分，每篇解决一个：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：三篇的全貌：网关的三个故障，每篇解决一个，再把问题交给下一篇
+flowchart TB
+    subgraph PA["上篇（本篇）：线程与进程"]
+        direction TB
+        A1["<b>故障：开了 32 个线程，还是一个一个算</b><br/>• 预处理是纯 Python 计算，占着 GIL"]
+        A2["<b>按时间花在哪里选</b><br/>• 等待用线程<br/>• 纯 Python 计算用进程<br/>• 进程的代价：数据要专门搬过去"]
+        A1 --> A2
+    end
+    subgraph PB["中篇：asyncio"]
+        direction TB
+        B1["<b>故障：一个同步调用，所有请求都停住</b><br/>• 协程共用一个线程"]
+        B2["<b>一个线程照看几千个请求</b><br/>• 等待时让出，由事件循环叫醒<br/>• 阻塞的代码交给线程池和进程池"]
+        B1 --> B2
+    end
+    subgraph PC["下篇：组合成推理服务"]
+        direction TB
+        C1["<b>故障：队列一直涨，直到进程被杀</b><br/>• 收得进来，处理不完"]
+        C2["<b>三种模型各管一段</b><br/>• 用有界队列和 Future 连起来<br/>• 超过上限就拒绝<br/>• 变慢时先拆延迟，再找原因"]
+        C1 --> C2
+    end
+    A2 -->|"几千个请求都在等，<br/>开不起几千个线程"| B1
+    B2 -->|"三种模型都有了，<br/>还没有拼成服务"| C1
+    classDef now fill:#fff3e0,stroke:#ef6c00,color:#222
+    classDef other fill:#eceff1,stroke:#90a4ae,color:#222
+    class A1,A2 now
+    class B1,B2,C1,C2 other
+```
+
+| 篇 | 解决哪个故障 | 回答什么 |
+|---|---|---|
+| 上篇（本篇） | 纯 Python 计算占住 GIL | 线程为什么没有变快<br/>换成进程要付什么代价 |
+| [中篇](/python-concurrency-asyncio.html) | 一个同步调用卡住所有请求 | 一个线程怎么照看几千个请求<br/>阻塞的代码该放到哪里 |
+| [下篇](/python-concurrency-combining-models-into-an-inference-service.html) | 队列一直涨，直到进程被杀 | 三种模型怎么拼成一个服务<br/>过载时怎么稳住，变慢了怎么查 |
+
+Table: 并发三篇各解决网关的哪个故障
+
+### 2. 本篇的主线
+
+两个问题的根源都在 CPython 的全局解释器锁（GIL）。它决定了线程适合等待、不适合计算；要用上多核就得换成进程，而进程之间互相隔离，数据要专门搬过去。所以本文从 GIL 讲起，先讲线程，再讲进程，每一种都按「怎么启动、怎么配合、边界在哪」的顺序讲。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -53,7 +97,7 @@ flowchart TB
 - **进程的启动与数据**：每个进程有自己的解释器和 GIL，代价是数据要搬过去（[第五章](#五进程启动与数据)）。
 - **进程的协作与边界**：怎么限量派任务，worker 崩溃了会怎样（[第六章](#六进程的协作与边界)）。
 
-### 1. 本文的章节安排
+### 3. 本文的章节安排
 
 | 章 | 主题 | 小节 |
 |---|---|---|
@@ -697,6 +741,8 @@ Table: 线程与进程的对比
 3. 计算用进程池，写好 `__main__` 保护，明确 `max_workers` 和启动方式。
 4. 所有队列都写 `maxsize`。
 5. 大数据用共享内存，模型用 `initializer` 加载。
+
+**留给下一篇的问题**：线程解决了等待，但每个在等的请求都占着一个线程。网关要同时照看几千个请求时，就得开几千个线程。[《并发、异步与任务协作（中）——asyncio》](/python-concurrency-asyncio.html)换一种做法：让一个线程照看所有在等的请求。
 
 配套代码：线程池与进程池的取消、超时、关闭、上下文和 `BrokenProcessPool` 验证脚本在 [ai-learning-labs/python-for-ai-infra/03-concurrency](https://github.com/arganzheng/ai-learning-labs/tree/main/python-for-ai-infra/03-concurrency)。
 

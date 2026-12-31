@@ -1,0 +1,87 @@
+# 改前 / 改后 for /versions/gpu-in-containers-driver-cuda-device-plugin/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "《容器里的 GPU》主线图"
+    old: main-old.webp
+    new: main-new.webp
+    what: "「卡分错了」一章去掉 DRA；每框写要点，箭头写原因。"
+    why: "DRA 单独成篇，这一篇集中讲一个 Pod 怎样用上 GPU。"
+  - title: "CDI：补上「一个设备名怎样变成容器里的卡」"
+    old: cdi-old.webp
+    new: cdi-new.webp
+    what: "先讲默认的 CDI，再讲老的 legacy；新增注入步骤图，与原来的数据结构图搭配。"
+    why: "CDI 是现在的默认路径；原来只有数据结构图，没有步骤。"
+  - title: "版本检查：逐段匹配的例子"
+    old: require-old.webp
+    new: require-new.webp
+    what: "拿驱动 570 代进去，数据中心卡与消费级卡各一列，逐段看满足不满足。"
+    why: "「空格是或、逗号是且」用文字看不清，结果也因卡而异。"
+  - title: "镜像的层：两个镜像共用到哪一层"
+    old: layers-old.webp
+    new: layers-new.webp
+    what: "新增两个镜像与节点磁盘的层对照图。"
+    why: "说明能不能共用由层的摘要决定，各自 `pip install` 出来的层不能共用。"
+  - title: "拉取时间：把算术画成时间条"
+    old: pull-old.webp
+    new: pull-new.webp
+    what: "新增时间条：一台 20 + 50 = 70 s，30 台同时拉 600 + 50 = 650 s。"
+    why: "一眼看出瓶颈从解压换成了传输。"
+  - title: "核心问题的结果表：CDI 与 legacy 分两列"
+    old: three-old.webp
+    new: three-new.webp
+    what: "结果按两种注入方式分开写。"
+    why: "同一个组合，在 legacy 下建容器时就被拒，在 CDI 下到 CUDA 初始化才报错。"
+  - title: "新篇《DRA》：主线图"
+    old: dmain-old.webp
+    new: dmain-new.webp
+    what: "从 02、03、05 三篇的零散小节合成独立一篇：选卡、切卡、GPU 与网卡成对、整柜 NVLink 四件事，一套对象。左边是原来在《容器里的 GPU》里的一节。"
+    why: "同一个机制分在三篇里讲，读者拼不起来；DRA 在 v1.38 的主要功能都已 GA，值得单独讲清楚。"
+  - title: "新篇《DRA》：一次分配从头到尾"
+    old: dalloc-old.webp
+    new: dalloc-new.webp
+    what: "时序图保留；后面跟着的选卡例子，输出来自 kind 集群的实测。"
+    why: "原来的例子没有跑过，看不到分配结果长什么样。"
+  - title: "新篇《DRA》：切卡怎样记账"
+    new: dcount-new.webp
+    what: "新增共享计数器图：分出 `3g.40gb` 之后，哪些切法还能选。"
+    why: "原来在《GPU 共享与切分》里只有一段文字。"
+  - title: "新篇《DRA》：GPU 与网卡成对"
+    new: dnic-new.webp
+    what: "新增配对图：不写约束与写约束，分到的 GPU 与网卡各是哪一对。"
+    why: "原文说这件事要靠 Alpha 的派生属性，不对：标准属性 `resource.kubernetes.io/pcieRoot` 加 `matchAttribute` 就可以。"
+  - title: "新篇《DRA》：整柜 NVLink 与 ComputeDomain"
+    new: dcd-new.webp
+    what: "新增一章：一个作业的 IMEX 域怎样建起来，建出了哪些对象。"
+    why: "GB200 / GB300 整柜系统现在就要用它，原来全系列没有讲。"
+  - title: "新篇《DRA》：现在该不该用"
+    old: duse-old.webp
+    new: duse-new.webp
+    what: "把「能不能上生产」写成决策树；另有两张表分别说 Kubernetes 与驱动的成熟度，以及换过去之前要核对的四件事。"
+    why: "原来只有一句结论「先在测试集群验证」，没有区分硬件和需求。"
+removed:
+  - item: "DRA 的四个对象、CEL、调度时序、完整示例"
+    status: 挪走
+    to: "[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html)第三、四章"
+    why: "单独成篇。"
+  - item: "资源模型的演进表"
+    status: 挪走
+    to: "[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html)第二章第 2 节"
+    why: "随 DRA。"
+  - item: "DRA 各特性在 v1.38.0 的状态、NVIDIA 这边的状态"
+    status: 挪走
+    to: "[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html)第八章"
+    why: "随 DRA。"
+  - item: "生产训练集群不要把 DRA 当唯一路径"
+    status: 挪走
+    to: "[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html)第八章第 4 节"
+    why: "随 DRA。"
+  - item: "实践「DRA 初试」"
+    status: 合并
+    to: "[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html)第九章"
+    why: "换成能在 kind 里跑通的实验。"
+  - item: "没跑过的终端输出"
+    status: 合并
+    to: "[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)第九章「装好之后看哪几个字段」"
+    why: "不写没有跑过的输出。"
+  - item: "ClusterPolicy 表的「类型」列"
+    status: 删了
+    why: "看字段名和用途就够。"

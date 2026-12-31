@@ -1,0 +1,54 @@
+# 改前 / 改后 for /versions/ai-job-scheduling-gang-queue-topology/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图"
+    old: main-old.webp
+    new: main-new.webp
+    what: "加上「Kubernetes 原生的 gang」一章；每框写要点，箭头写为什么接着看下一章。"
+    why: "v1.38 的调度器自己已经能整组调度，不讲它就说不清为什么还要 Volcano 和 Kueue。"
+  - title: "原生 PodGroup：四个对象怎样互相指"
+    new: pg-new.webp
+    what: "新增第三章：怎样写、开哪几个开关、调度器怎样处理一组 Pod、它不管什么。"
+    why: "原文没有这一块。它默认关着，也没有队列和配额，要说清楚现在能不能用。"
+  - title: "Volcano 的回收：gang 和 capacity 要放在同一层"
+    new: tiers-new.webp
+    what: "更正说法并新增图：默认分层下，`reclaim` 会把一组 Pod 拆开；放同一层就拦得住；要整组收回用 `gangreclaim`。"
+    why: "原文说 gang 会保护整组不被拆。读源码、在 kind 里实跑，结果都相反。"
+  - title: "Kueue：借用与回收的三步账"
+    new: ledger-new.webp
+    what: "新增账本图：两个 ClusterQueue 的名义、已用、借入三步各是多少。"
+    why: "「借、等、收回」用文字讲，数字对不上。"
+  - title: "拓扑：先试哪个 HyperNode，再试哪个"
+    new: hyper-new.webp
+    what: "新增数值图：`highestTierAllowed` 为 1 时两个作业各试了哪几个、选中哪个。"
+    why: "原来只有字段说明，看不出算法怎样走。"
+  - title: "选型：从两个到四个"
+    old: choose-old.webp
+    new: choose-new.webp
+    what: "原生 PodGroup、Volcano、Kueue、KAI Scheduler 放在一张表里比，再按场景选。"
+    why: "KAI 是现在的主流选项之一，默认就会回收，原文没有。"
+  - title: "核心问题的结果图"
+    old: borrow-old.webp
+    new: borrow-new.webp
+    what: "Volcano 一栏按实测改正。"
+    why: "同上，原来的说法不对。"
+  - title: "实践：在 kind 里真跑，贴真实输出"
+    old: lab-old.webp
+    new: lab-new.webp
+    what: "整章重写：4 台假报 8 卡的节点，把核心问题按原数字跑一遍，输出都是 GitHub Actions 里跑出来的。"
+    why: "原来的命令没有跑过，输出是假定的。"
+removed:
+  - item: "一个作业排队时控制面里的对象图"
+    status: 挪走
+    to: "[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)第十二章第 1 节"
+    why: "放在总览里太早，对象都还没讲。"
+  - item: "设计差别的长对比表"
+    status: 合并
+    to: "[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)第六章第 2 节"
+    why: "保留逐项对比，前面加四种方案一览。"
+  - item: "TrainJob 2 节点 DDP 的提交与观察"
+    status: 合并
+    to: "[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)第十三章第 3 节"
+    why: "换成 4 节点任务 T，借用、等待、回收三步都有真实输出。"
+  - item: "没跑过的终端输出"
+    status: 删了
+    why: "换成实测输出。"

@@ -153,8 +153,8 @@ flowchart LR
 flowchart LR
     W["prompt 版本 N（不可变）"]
     W --> T["<b>模板 + 分区结构 + 变量占位</b><br/>← 《prompt 设计》的六个部分"]
-    W --> M["<b>绑定的模型 id / 快照 · effort · max_tokens</b><br/>← 《API 契约（二）》、《选型》"]
-    W --> S["<b>关联的 schema（含字段顺序）· 工具集版本</b><br/>← 《结构化输出》 · 《API 契约（一）》"]
+    W --> M["<b>绑定的模型 id / 快照 · effort · max_tokens</b><br/>← 《推理模型的 API》、《选型》"]
+    W --> S["<b>关联的 schema（含字段顺序）· 工具集版本</b><br/>← 《结构化输出》 · 《API 契约》"]
     W --> C["<b>缓存断点的位置</b><br/>← 《prompt caching 与上下文的排列》"]
     W --> N["变更说明：改了什么 · 为什么 · 评测结果"]
     T & M & S & C --> B["<b>一起决定行为：</b><br/>• 同文本换 effort ≠ 同一版本<br/>• 同 schema 换字段顺序 ≠ 同一版本"]

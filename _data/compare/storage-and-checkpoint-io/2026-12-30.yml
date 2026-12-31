@@ -1,0 +1,48 @@
+# 改前 / 改后 for /versions/storage-and-checkpoint-io/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图"
+    old: main-old.webp
+    new: main-new.webp
+    what: "先讲文件怎样铺到多台服务器，再讲三类负载各怎样用；新增「卷怎样进 Pod」「验收与排查」。"
+    why: "原来 checkpoint 一章讲算术，读者不知道带宽从哪来。"
+  - title: "新增一章：条带化"
+    new: stripe-new.webp
+    what: "一个文件的 8 块怎样轮流写到 4 个存储目标。"
+    why: "聚合带宽能不能到，先看文件铺了几个目标。"
+  - title: "同样 1 TB，铺法不同差 16 倍"
+    new: ost-new.webp
+    what: "每个存储目标分到多少画进格子，最忙的那个决定时间。数字由脚本 `stripe.py` 算出。"
+    why: "并行文件系统最常见的误配置。"
+  - title: "容量：一天写 48 TB"
+    new: cap-new.webp
+    what: "新增一节：留几份、什么时候删。"
+    why: "原文只算带宽，没算盘会不会满。"
+  - title: "缓存层里有哪些块"
+    new: cache-new.webp
+    what: "新增图：读了一会儿、预热之后、缓存盘放不下时。"
+    why: "命中率不是一个固定的数，要看这三种情形。"
+  - title: "新增一章：卷怎样进 Pod"
+    new: vol-new.webp
+    what: "共享卷、本地盘、主机内存三种写法，各配 YAML。"
+    why: "原文讲了选哪种存储，没讲怎样挂进 Pod。"
+  - title: "新增：一次 checkpoint 十几分钟，慢在哪"
+    new: slow-new.webp
+    what: "按「写了几个文件 → 聚合与单文件 → 是否一直慢」排查。"
+    why: "上线以后最常被问的问题。"
+removed:
+  - item: "这一层在节点、内存和持久存储上各留下什么"
+    status: 挪走
+    to: "[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)第九章第 1 节"
+    why: "放在总览里太早。"
+  - item: "实践：mini-platform/storage/"
+    status: 合并
+    to: "[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)第三章第 2 节、第八章第 1 节"
+    why: "`stripe.py` 与 `dcp-bench.py` 跟着用到它们的那一节走。"
+  - item: "训练数据读路径一节"
+    status: 合并
+    to: "[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)第五章"
+    why: "单独成章，补数据格式、预热、淘汰和 FUSE 进程的运维。"
+  - item: "DCP 的 API 细节（StagingOptions 等）"
+    status: 合并
+    to: "[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)"
+    why: "那篇讲写法，这一篇讲存储要多少带宽。"

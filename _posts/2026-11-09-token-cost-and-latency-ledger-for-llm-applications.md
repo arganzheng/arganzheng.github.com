@@ -85,7 +85,7 @@ $$
 C = n_{\text{in}} \, p_{\text{in}} + n_{\text{hit}} \, p_{\text{hit}} + n_{\text{write}} \, p_{\text{write}} + \left(n_{\text{out}} + n_{\text{think}}\right) p_{\text{out}}
 $$
 
-五个量：$$n_{\text{in}}$$ 是未缓存的输入 token，$$n_{\text{hit}}$$ 是命中缓存的输入 token，$$n_{\text{write}}$$ 是本次写入缓存的输入 token（只有 OpenAI GPT-5.6 起与 Anthropic 对写入加价；Gemini 与 DeepSeek 的写入按普通输入价），$$n_{\text{out}}$$ 是可见输出，$$n_{\text{think}}$$ 是思考 token（见[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）。三者的关系：$$n_{\text{in}} + n_{\text{hit}} + n_{\text{write}}$$ 等于请求的总输入 token 数。长上下文加价是对整个请求乘一个系数（OpenAI 272K 以上、Gemini 3.1 Pro 200K 以上）。
+五个量：$$n_{\text{in}}$$ 是未缓存的输入 token，$$n_{\text{hit}}$$ 是命中缓存的输入 token，$$n_{\text{write}}$$ 是本次写入缓存的输入 token（只有 OpenAI GPT-5.6 起与 Anthropic 对写入加价；Gemini 与 DeepSeek 的写入按普通输入价），$$n_{\text{out}}$$ 是可见输出，$$n_{\text{think}}$$ 是思考 token（见[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）。三者的关系：$$n_{\text{in}} + n_{\text{hit}} + n_{\text{write}}$$ 等于请求的总输入 token 数。长上下文加价是对整个请求乘一个系数（OpenAI 272K 以上、Gemini 3.1 Pro 200K 以上）。
 
 这个公式的每一项都能在响应的 `usage` 字段里找到对应的数：OpenAI 的 `input_tokens` / `input_tokens_details.cached_tokens` / `output_tokens` / `output_tokens_details.reasoning_tokens`，Anthropic 的 `input_tokens` / `cache_read_input_tokens` / `cache_creation_input_tokens` / `output_tokens`，DeepSeek 的 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`。**用 usage 核对账单**是这一层的基本纪律。
 
@@ -151,7 +151,7 @@ flowchart TB
 
 Table: 四家的 prompt cache 机制
 
-缓存的顺序是 `tools → system → messages`（Anthropic 明写，其余同理）：改工具定义会让 system 与消息全部失效，改 system 会让消息失效。这就是[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)说"工具定义放在稳定的前缀位置"的原因。
+缓存的顺序是 `tools → system → messages`（Anthropic 明写，其余同理）：改工具定义会让 system 与消息全部失效，改 system 会让消息失效。这就是[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)说"工具定义放在稳定的前缀位置"的原因。
 
 ### 3. 写入为什么收费，什么时候划算
 
@@ -179,14 +179,14 @@ xychart-beta
 
 ### 4. 命中率是一个要监控的指标
 
-命中率 = $$n_{\text{hit}} / (n_{\text{in}} + n_{\text{hit}} + n_{\text{write}})$$。多轮对话与 agent 场景下正常值在 70–90%；掉到 30% 以下通常是三件事之一：前缀里混进了动态内容、历史被修改（见[《API 契约（二）》的「对缓存与多轮成本的影响」一节](/reasoning-models-as-components-thinking-effort-and-state.html#五对缓存与多轮成本的影响)）、请求间隔超过 TTL。排查时把请求体打印出来，看 tools 与 system 之前有没有混进任何动态内容；命中率的目标是 70% 以上。Anthropic 静默不缓存不足门限的块，OpenAI 也只在达到 1,024 token 后开始——一个 800 token 的 system prompt 永远不会被缓存，这不是 bug。
+命中率 = $$n_{\text{hit}} / (n_{\text{in}} + n_{\text{hit}} + n_{\text{write}})$$。多轮对话与 agent 场景下正常值在 70–90%；掉到 30% 以下通常是三件事之一：前缀里混进了动态内容、历史被修改（见[《推理模型的 API》的「对缓存与多轮成本的影响」一节](/reasoning-models-as-components-thinking-effort-and-state.html#五对缓存与多轮成本的影响)）、请求间隔超过 TTL。排查时把请求体打印出来，看 tools 与 system 之前有没有混进任何动态内容；命中率的目标是 70% 以上。Anthropic 静默不缓存不足门限的块，OpenAI 也只在达到 1,024 token 后开始——一个 800 token 的 system prompt 永远不会被缓存，这不是 bug。
 
 ## 四、输出侧：可见输出与思考
 
 输出价是输入价的 4–6 倍，且不能缓存。控制输出成本只有三个手段：
 
-- **控制思考**：effort 选档（见[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）。这是推理模型上最大的一项。
-- **控制回答长度**：在 prompt 里要求简洁、用结构化输出去掉寒暄、`max_tokens` 兜底（但截断有代价，见[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）。
+- **控制思考**：effort 选档（见[《推理模型的 API》](/reasoning-models-as-components-thinking-effort-and-state.html)）。这是推理模型上最大的一项。
+- **控制回答长度**：在 prompt 里要求简洁、用结构化输出去掉寒暄、`max_tokens` 兜底（但截断有代价，见[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）。
 - **别让模型输出可以由代码产出的东西**：让它返回一个 id 而不是复述整条记录，返回 diff 而不是整个文件。
 
 **一次 agent 任务里，输出侧的成本常常小于输入侧**。20 步的循环，每步输入是累积的历史（几万 token），输出是几千 token 的思考加几百 token 的调用——输入 token 总量是输出的 5–10 倍，但输入大半命中缓存打一折，两边最后差不多。所以两边都要看。
@@ -281,7 +281,7 @@ xychart-beta
 
 这个 15% 依赖三个前提，破坏任何一个都退回二次增长：
 
-1. **历史只追加不修改**（见[《API 契约（二）》的「对缓存与多轮成本的影响」一节](/reasoning-models-as-components-thinking-effort-and-state.html#五对缓存与多轮成本的影响)）。
+1. **历史只追加不修改**（见[《推理模型的 API》的「对缓存与多轮成本的影响」一节](/reasoning-models-as-components-thinking-effort-and-state.html#五对缓存与多轮成本的影响)）。
 2. **请求间隔小于 TTL**（5 分钟内下一轮；用户离开十分钟再回来，第一次请求要重写整个前缀）。
 3. **前缀里没有动态内容**。
 
@@ -328,7 +328,7 @@ prefill 为什么是 compute-bound 而 decode 是 memory-bound，见《大模型
 
 ### 3. 量级
 
-2026 年公开 API 的典型量级（因模型、负载而异，只作为判断异常的参照）：命中缓存的短请求 TTFT 几百毫秒；50K 未缓存输入的 prefill 秒级；`high` effort 的思考几秒到几十秒；TPOT 从小模型的十几毫秒到大模型的几十毫秒——也就是每秒 20–80 个 token。一个 800 token 的回答在 30 ms/token 下要 24 秒，用户不开流式会认为它卡死了。这是[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html#1-为什么流式是默认)说"流式是默认"的原因。
+2026 年公开 API 的典型量级（因模型、负载而异，只作为判断异常的参照）：命中缓存的短请求 TTFT 几百毫秒；50K 未缓存输入的 prefill 秒级；`high` effort 的思考几秒到几十秒；TPOT 从小模型的十几毫秒到大模型的几十毫秒——也就是每秒 20–80 个 token。一个 800 token 的回答在 30 ms/token 下要 24 秒，用户不开流式会认为它卡死了。这是[《API 契约》](/llm-api-contract-messages-tools-structured-output-and-streaming.html#1-为什么流式是默认)说"流式是默认"的原因。
 
 ### 4. 尾延迟
 

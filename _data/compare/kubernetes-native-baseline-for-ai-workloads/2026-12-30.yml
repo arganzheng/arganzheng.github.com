@@ -1,0 +1,29 @@
+# 改前 / 改后 for /versions/kubernetes-native-baseline-for-ai-workloads/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图"
+    old: main-old.webp
+    new: main-new.webp
+    what: "扩缩容一框加上 Karpenter。"
+    why: "它已经是云上加节点的主流做法。"
+  - title: "Service：拆成四小节"
+    old: svc-old.webp
+    new: svc-new.webp
+    what: "先讲 ClusterIP 是什么，再讲后端列表、一次请求、只做连接级分发。"
+    why: "原来说明都堆在两张图后面，要点互相打断。"
+  - title: "抢占：两台节点上的例子"
+    new: preempt-new.webp
+    what: "新增图：赶走谁、等多久、为什么不选另一台。"
+    why: "原来只有一段文字。"
+  - title: "身份：令牌怎样变成权限"
+    new: rbac-new.webp
+    what: "新增一节和一个能跑的例子（kind 实跑）：令牌从哪来、401 和 403 的区别。"
+    why: "原来只登记了三个对象，没讲进程怎样用上。"
+  - title: "HPA 怎样算副本数"
+    new: hpa-new.webp
+    what: "新增公式和代入数值的例子。"
+    why: "原文只说「按指标扩」。"
+removed:
+  - item: "原文各节"
+    status: 合并
+    to: "[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)"
+    why: "全部保留；命名空间归属表收进提示块。"

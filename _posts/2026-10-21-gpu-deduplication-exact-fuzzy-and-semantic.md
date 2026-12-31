@@ -14,30 +14,30 @@ date: 2026-10-21
 
 > **给 4.97 亿篇文档做模糊去重，签名、分桶、边各有多大，哪一步要跨卡交换、交换多少？[^q0] 同一个桶里的几篇文档怎样变成「留一篇、删其余」，为什么相似度只有 0.25 的两篇也会被删掉一篇？[^q1] 语义去重比模糊去重多出来的 GPU 时间花在哪一步？[^q2] FineWeb 在 CPU 上用 datatrove 做同一件事，哪一步只能单进程跑，GPU 版怎样把它拆开？[^q3]**
 
-文中的机制以 NeMo Curator v1.4.0 为准，它用 RAPIDS 的几个库在 GPU 上做表格和图运算：cuDF（GPU 上的 DataFrame）、cuML（GPU 上的机器学习算法，这里用 k-means）、cuGraph（GPU 上的图算法，这里用连通分量）、RapidsMPF（多卡之间的 shuffle）。CPU 版的对照是 datatrove v0.11.0 里 FineWeb 用的代码（`examples/fineweb.py`）。MinHash 与 LSH 的数学（为什么签名相等的概率等于 Jaccard 相似度、S 曲线怎样随 band 数变化）不再推导，见[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)第四章与[《去重——MinHash 与 LSH 的概率》](/deduplication-minhash-and-lsh-probabilities.html)。
+文中的机制以 NeMo Curator v1.4.0 为准，它用 RAPIDS 的几个库在 GPU 上做表格和图运算：cuDF（GPU 上的 DataFrame）、cuML（GPU 上的机器学习算法，这里用 k-means）、cuGraph（GPU 上的图算法，这里用连通分量）、RapidsMPF（多卡之间的 shuffle），版本是它依赖的 RAPIDS 26.08。对照的两种实现：datatrove v0.11.0 里 FineWeb 用的代码（`examples/fineweb.py`），以及 Data-Juicer 1.6.4 跑在 Ray 上的 MinHash 去重。MinHash 与 LSH 的数学（为什么签名相等的概率等于 Jaccard 相似度、S 曲线怎样随 band 数变化）不再推导，见[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)第四章与[《去重——MinHash 与 LSH 的概率》](/deduplication-minhash-and-lsh-probabilities.html)。
 
 ## 一、总览
 
-本篇先算每一步的数据量，再按三种去重的顺序讲数据怎样在卡间流：第二章给 4.97 亿篇文档的每个中间结果算大小，并说明 NeMo Curator 公布的加速数字能回答什么、不能回答什么；第三章是最简单的精确去重，用它讲清「按键 shuffle」；第四章是本篇的主体，模糊去重的五个阶段；第五章是语义去重；第六章讲这类作业为什么要用常驻的 Actor 组来跑；第七章和 FineWeb 的 CPU 实现对照。
+本篇先算每一步的数据量，再按三种去重的顺序讲数据怎样在卡间流：第二章给 4.97 亿篇文档的每个中间结果算大小，并说明 NeMo Curator 公布的加速数字能回答什么、不能回答什么；第三章是最简单的精确去重，用它讲清「按键 shuffle」；第四章是本篇的主体，模糊去重的五个阶段，每个阶段都按「步骤 → 数据结构 → 本例多大」讲；第五章是语义去重；第六章讲这类作业为什么要用常驻的 Actor 组来跑；第七章和另外两种实现对照：FineWeb 用的 datatrove，以及把并查集拆到多个 Ray Actor 上的 Data-Juicer。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
-%% 图：本篇主线：先算数据量，再按精确、模糊、语义三种去重讲数据怎样在卡间流，最后是运行方式与 CPU 对照
+%% 图：本篇主线：先算数据量，再按精确、模糊、语义三种去重讲数据怎样在卡间流，最后是运行方式与另外两种实现
 flowchart TB
     C2["<b>每一步的数据量（第二章）</b><br/>• 4.97 亿篇的哈希、签名、分桶行、边、向量各多大<br/>• 公开的 16 倍能回答什么"]
     subgraph DEDUP["三种去重的数据流（第三至五章）"]
         direction TB
         C3["<b>精确去重（第三章）</b><br/>• 每张卡算 md5<br/>• 按哈希 shuffle，同一哈希落到同一张卡"]
-        C4["<b>模糊去重（第四章）</b><br/>• 签名 → (id, bucket) 行 → shuffle<br/>• 同桶连边 → 弱连通分量 → 删除清单"]
-        C5["<b>语义去重（第五章）</b><br/>• 嵌入推理 → 多卡 k-means<br/>• 簇内两两余弦：一次矩阵乘"]
+        C4["<b>模糊去重（第四章）</b><br/>• 签名 → (id, bucket) 行 → shuffle<br/>• 同桶连边 → 弱连通分量 → 删除清单<br/>• 多卡连通分量：每轮只交换前沿的标签"]
+        C5["<b>语义去重（第五章）</b><br/>• 嵌入推理 → 多卡 k-means<br/>• 簇内排序，只和排在前面的比余弦<br/>• 时间几乎都在嵌入推理"]
         C3 -->|"只抓逐字相同"| C4
         C4 -->|"只抓字面相近"| C5
     end
     C6["<b>去重作业怎样跑（第六章）</b><br/>• 一组常驻的 GPU Actor 直接互传<br/>• 一段做完再起下一段，中间落盘"]
-    C7["<b>CPU 版对照（第七章）</b><br/>• datatrove：落盘排序、多路归并<br/>• 聚类只开一个任务"]
+    C7["<b>另外两种实现（第七章）</b><br/>• datatrove：落盘排序、多路归并，聚类只开一个任务<br/>• Data-Juicer：并查集分到多个 Ray Actor"]
     C2 -->|"从最简单的交换讲起"| C3
     C5 -->|"三种去重都要跨卡交换"| C6
-    C6 -->|"同一件事在 CPU 上"| C7
+    C6 -->|"同一件事的另外两种做法"| C7
     classDef base fill:#f5f5f5,stroke:#616161;
     classDef dedup fill:#e3f2fd,stroke:#1565c0;
     classDef run fill:#fff3e0,stroke:#ef6c00;
@@ -50,10 +50,10 @@ flowchart TB
 
 - **每一步的数据量**：精确去重只交换 22 GB，模糊去重的分桶要交换 477 GB，语义去重要先给 2.76 亿篇算出向量，嵌入阶段按 float32 写出约 848 GB（[第二章](#二每一步的数据量)）。
 - **精确去重**：哈希在各卡上各算各的，按哈希值 shuffle 之后，同一哈希的文档落在同一张卡上，组内只留一篇（[第三章](#三精确去重一次按哈希-shuffle)）。
-- **模糊去重**：签名在各卡上各算各的；分桶是一次多卡 shuffle，每轮 5 个 band；同桶的文档连成边，cuGraph 求弱连通分量，每个分量留一篇（[第四章](#四模糊去重五个阶段的数据流)）。
-- **语义去重**：先用嵌入模型给每篇文档算向量，多卡 k-means 分簇，簇内两两算余弦相似度（[第五章](#五语义去重嵌入分簇与簇内比较)）。
+- **模糊去重**：签名在各卡上各算各的；分桶是一次多卡 shuffle，每轮 5 个 band；同桶的文档连成边，cuGraph 用多源扩展求弱连通分量，每轮只跨卡发送前沿顶点的标签，每个分量留一篇（[第四章](#四模糊去重五个阶段的数据流)）。
+- **语义去重**：先用嵌入模型给每篇文档算向量，多卡 k-means 分簇；簇内按到中心的距离排序，每篇只和排在前面的比余弦，近似重复的删掉（[第五章](#五语义去重嵌入分簇与簇内比较)）。
 - **去重作业怎样跑**：shuffle 和连通分量要在一组固定的 GPU 进程之间直接通信，只能在常驻 Actor 上一段一段地跑（[第六章](#六去重作业怎样跑)）。
-- **CPU 版对照**：FineWeb 用 datatrove 在 CPU 上做的同一件事，分桶靠落盘排序，聚类只有一个进程（[第七章](#七cpu-版对照datatrove)）。
+- **另外两种实现**：FineWeb 用 datatrove 在 CPU 上做的同一件事，分桶靠落盘排序，聚类只有一个进程；Data-Juicer 把并查集按哈希分给多个 Ray Actor，反复交换父节点直到不变（[第七章](#七对照datatrove-与-data-juicer)）。
 
 ### 1. 本文的章节安排
 
@@ -61,10 +61,10 @@ flowchart TB
 |---|---|---|---|
 | 二 | 每一步的数据量 | 三种去重各比什么<br/>4.97 亿篇的各个中间结果<br/>公开的 16 倍，以及一篇论文的分阶段时间 | 4.97 亿篇、约 1.12 TB Parquet 进入去重 |
 | 三 | 精确去重 | 每张卡算 md5<br/>按哈希分区：一行去哪张卡<br/>组内留一篇、删除清单怎样用 | 逐字相同的转载被标出来 |
-| 四 | 模糊去重 | 三条流水线与中间落盘<br/>签名、(id, bucket) 行、shuffle、显存与溢写<br/>边与弱连通分量、删除清单<br/>参数：S 曲线与 FineWeb 的对照 | 2.21 亿篇被删，留下 2.76 亿篇 |
-| 五 | 语义去重 | 嵌入推理<br/>多卡 k-means<br/>簇内两两余弦、阈值与留哪一篇 | 2.76 亿篇里字面不同、内容相同的页面 |
+| 四 | 模糊去重 | 三条流水线与中间落盘<br/>每个阶段的步骤、数据结构、本例多大<br/>签名、(id, bucket) 行、shuffle、显存与溢写<br/>边与多卡弱连通分量、删除清单<br/>参数：S 曲线与 FineWeb 的对照 | 2.21 亿篇被删，留下 2.76 亿篇 |
+| 五 | 语义去重 | 6 篇文档的例子<br/>嵌入推理<br/>多卡 k-means<br/>簇内两两余弦、阈值与留哪一篇 | 2.76 亿篇里字面不同、内容相同的页面 |
 | 六 | 去重作业怎样跑 | 一段一段执行的 Actor 池<br/>shuffle Actor 与 cuGraph Actor 的通信<br/>和流式执行的区别 | 去重作业在 3 台 8 卡节点上提交 |
-| 七 | CPU 版对照 | datatrove 的四个阶段<br/>落盘排序代替 shuffle<br/>单进程的并查集 | FineWeb 实际怎样去重这个快照 |
+| 七 | 另外两种实现 | datatrove 的四个阶段<br/>落盘排序代替 shuffle<br/>单进程的并查集<br/>Data-Juicer：分到多个 Ray Actor 的并查集 | FineWeb 实际怎样去重这个快照 |
 | 八 | 动手（建议） | 在一张卡上跑通模糊去重 | |
 | 九、十 | 小结与自测 | 要点、落地顺序、自测题 | |
 
@@ -224,7 +224,7 @@ flowchart TB
 - **流水线一只用本地数据**，每张卡读自己的文件、算自己的签名，不交换。
 - **流水线二和三要交换**：LSH 的 shuffle、连通分量的图计算、删除清单之前按分量再 shuffle 一次。
 
-下面一节一个阶段，先看下图里 6 篇文档的例子怎样走完全程，再看每一步在 4.97 亿篇上的规模。
+下面一节一个阶段，每节按「步骤 → 数据结构 → 本例多大」讲。先看下图里 6 篇文档的例子怎样走完全程，各节再看这一步在 4.97 亿篇上的规模。
 
 ![6 篇文档的模糊去重：签名、分桶、边与连通分量](/img/in-post/gpu-deduplication-exact-fuzzy-and-semantic-minhash-to-components.svg)
 
@@ -232,7 +232,7 @@ flowchart TB
 
 ### 2. 签名：每篇 260 个 32 位哈希
 
-`MinHashStage` 调用 cuDF 的字符串操作 `str.minhash`：
+**步骤**：`MinHashStage` 调用 cuDF 的字符串操作 `str.minhash`，一次处理一整列文档：
 
 ```python
 # NeMo Curator v1.4.0  stages/deduplication/fuzzy/minhash.py（GPUMinHash.minhash32）
@@ -241,19 +241,20 @@ seeds_b = cudf.Series(self.seeds[:, 1], dtype="uint32")
 return ser.str.minhash(a=seeds_a, b=seeds_b, seed=self.seeds[0][0], width=self.char_ngram)
 ```
 
-**说明**：
-
 - `width=24`：把文档切成长度 24 的字符窗口（字符 n-gram），每个窗口用 MurmurHash3 算一个 32 位哈希。
 - `seeds_a`、`seeds_b` 各 260 个数，每一对 $$(a_i, b_i)$$ 对窗口的哈希值做一次线性变换，相当于第 i 个哈希函数；每个函数在全部窗口上取最小值，得到签名的第 i 位。
-- 一次处理一整列文档，输出是一列 `list<uint32>`，每行 260 个数。
 
-每篇 1040 B，4.97 亿篇 517 GB，写到 `cache_path/minhash`。这一步只和文本长度成正比，各卡之间没有交换。
+**数据结构**：输出表两列，`_curator_dedup_id`（int64 的文档 id）和 `_minhash_signature`（`list<uint32>`，每行 260 个数）。「6 篇文档的模糊去重」图的第 ① 步就是这张表，只是每篇缩成 8 个数。
 
-`char_ngrams` 小于 20 时 Curator 会打警告：窗口太短，常见的短语在大量文档里都出现，约 5% 的候选对是误报。
+**本例多大**：每篇 1040 B，4.97 亿篇 517 GB，写到 `cache_path/minhash`。这一步只和文本长度成正比，各卡之间没有交换。
+
+> [!NOTE] n-gram 太短会怎样
+>
+> `char_ngrams` 小于 20 时 Curator 会打警告：窗口太短，常见的短语在大量文档里都出现，约 5% 的候选对是误报。
 
 ### 3. (id, bucket) 行：一篇文档变成 20 行
 
-LSH 的输入是签名，输出是「同一个桶里有哪些文档」。Curator 把它写成表的变换：
+**步骤**：LSH 的输入是签名，输出是「同一个桶里有哪些文档」。Curator 把它写成表的变换：每轮取 5 个 band，每个 band 的 13 个哈希压成一个桶号，再把「一行 5 个桶号」摊成 5 行：
 
 ```python
 # NeMo Curator v1.4.0  stages/deduplication/fuzzy/lsh/lsh.py（minhash_to_bands）
@@ -266,23 +267,43 @@ melted_df = id_df.melt(id_vars=[self.id_field], value_name="_bucket_id",
                        value_vars=[f"_bucket_{i}" for i in range(len(band_ranges))])
 ```
 
-**说明**：
-
 - `list.take(indices)` 从每行的 260 个哈希里取出这个 band 的 13 个；`hash_values(method="md5")` 把这 13 个数压成一个 32 字符的字符串；前面加上 `b{i}_`，让不同 band 的同一组值落进不同的桶。
-- `melt` 把「一行 5 个 bucket 列」变成「5 行，每行一个 bucket」。「6 篇文档的模糊去重」图的第 ② 步就是 24 行这样的表（6 篇 × 4 个 band）。
-- `i` 从这一轮的第一个 band 重新数起，前缀只区分同一轮里的 band；不同轮各自 shuffle、各写各的输出，不会混在一起。
+- `melt` 把「一行 5 个 bucket 列」变成「5 行，每行一个 bucket」。
 
-一行约 48 B（8 B 的 id、约 36 B 的字符串、4 B 的字符串偏移）。4.97 亿篇 × 20 个 band 是 99 亿行、477 GB，比签名本身还小一点，但它要全部交换。
+**数据结构**：两列，`_curator_dedup_id` 和 `_bucket_id`（字符串：`b{i}_` 加 32 个十六进制字符）。「6 篇文档的模糊去重」图的第 ② 步就是 24 行这样的表（6 篇 × 4 个 band）。
+
+**本例多大**：一行约 48 B（8 B 的 id、约 36 B 的字符串、4 B 的字符串偏移）。4.97 亿篇 × 20 个 band 是 99 亿行、477 GB，比签名本身还小一点，但它要全部交换。
+
+> [!NOTE] band 前缀为什么每轮重新数
+>
+> `i` 从这一轮的第一个 band 重新数起，前缀只区分同一轮里的 band；不同轮各自 shuffle、各写各的输出，不会混在一起。
 
 ### 4. shuffle：按 bucket 把行送到同一张卡
 
-和精确去重一样，每张卡按 `hash(bucket) mod P` 给行分区、发给负责的卡。不同的是数据量：
+#### 4.1 一行去哪张卡、每张卡发多少
+
+**步骤**：和精确去重一样，每张卡按 `hash(bucket) mod P` 给行分区、发给负责的卡。交换由 RapidsMPF 完成，卡与卡之间用 UCX（一个通信库，同一台节点内走 NVLink，跨节点走 InfiniBand 或以太网）直接传 GPU 内存，不经过 CPU。行都到齐以后，每个分区在自己的卡上按 bucket 分组：
+
+```python
+# NeMo Curator v1.4.0  stages/deduplication/fuzzy/lsh/lsh.py（group_by_bucket）
+df = df[df[CURATOR_LSH_BUCKET_FIELD].duplicated(keep=False)]   # 只留至少两篇文档的桶
+return df.groupby(CURATOR_LSH_BUCKET_FIELD)[self.id_field].agg(list) \
+         .list.sort_values().reset_index()                     # 每个桶 → 排好序的 id 列表
+```
+
+只有一篇文档的桶不可能产生重复，先扔掉；每个桶的 id 列表排好序，下一步建边时同一组文档在不同 band 里连出的边完全相同。
+
+**数据结构**：分组之后每个桶一行，`_bucket_id` 和排好序的 id 列表（`list<int64>`），写到 `cache_path/lsh`。6 篇文档的例子里，24 行只剩 8 行、4 个桶，就是图中第 ② 步右边的四组。
+
+**本例多大**：
 
 ![LSH 一轮 shuffle 中一张 GPU 的数据去向与显存](/img/in-post/gpu-deduplication-exact-fuzzy-and-semantic-shuffle-runtime.svg)
 
-图里的数字按 4.97 亿篇、3 台 8 卡节点推算（`00_ledger.py`）。一轮 5 个 band 是 24.8 亿行、119 GB；每张卡读入约 4.97 GB，只有 1/24 留在本卡，7/24 经 NVLink 发到同一台节点的其他卡，16/24 经网络发到另外两台节点。24 张卡合计，一轮有 79 GB 跨节点。
+图里的数字按 4.97 亿篇、3 台 8 卡节点推算（`00_ledger.py`）。一轮 5 个 band 是 24.8 亿行、119 GB；每张卡读入约 4.97 GB，只有 1/24 留在本卡，7/24 经 NVLink 发到同一台节点的其他卡，16/24 经网络发到另外两台节点。24 张卡合计，一轮有 79 GB 跨节点。分组之后，真实数据里绝大多数桶都只有一篇文档，写出的桶表比 477 GB 小得多。
 
-交换由 RapidsMPF 完成，卡与卡之间用 UCX（一个通信库，同一台节点内走 NVLink，跨节点走 InfiniBand 或以太网）直接传 GPU 内存，不经过 CPU。显存的管理有三个参数：
+#### 4.2 显存放不下时
+
+要交换的行先进显存，三个参数管它：
 
 | 参数 | 默认 | 作用 |
 |---|---|---|
@@ -294,22 +315,15 @@ Table: LSH 阶段的显存参数
 
 本例每轮每卡约 5 GB，离 57.6 GB 的溢写上限很远。同样的数据放到一台 8 卡节点上，每轮每卡约 15 GB，仍放得下；要到几十亿篇文档、几张卡的规模，才需要调小 `bands_per_iteration` 或依赖溢写。
 
-输出分区数 `lsh_num_output_partitions` 默认由执行器决定：取输入任务数向下取到 2 的幂。签名 517 GB 按 2 GiB 一组读入约 240 个任务，向下取到 128 个分区。
-
-shuffle 完成后，每个分区在自己的卡上按 bucket 分组：
-
-```python
-# NeMo Curator v1.4.0  stages/deduplication/fuzzy/lsh/lsh.py（group_by_bucket）
-df = df[df[CURATOR_LSH_BUCKET_FIELD].duplicated(keep=False)]   # 只留至少两篇文档的桶
-return df.groupby(CURATOR_LSH_BUCKET_FIELD)[self.id_field].agg(list) \
-         .list.sort_values().reset_index()                     # 每个桶 → 排好序的 id 列表
-```
-
-只有一篇文档的桶不可能产生重复，先扔掉；每个桶的 id 列表排好序，下一步建边时同一组文档在不同 band 里连出的边完全相同。6 篇文档的例子里，24 行只剩 8 行、4 个桶；在真实数据里，绝大多数桶都只有一篇文档，写出的桶表比 477 GB 小得多。
+> [!NOTE] 输出分区数怎样定
+>
+> `lsh_num_output_partitions` 默认由执行器决定：取输入任务数向下取到 2 的幂。签名 517 GB 按 2 GiB 一组读入约 240 个任务，向下取到 128 个分区。
 
 ### 5. 边与弱连通分量
 
-`BucketsToEdgesStage` 把每个桶的 id 列表变成边：
+#### 5.1 建边与求分量
+
+**步骤**：先建边，再求分量。`BucketsToEdgesStage` 把每个桶的 id 列表变成边：
 
 ```python
 # NeMo Curator v1.4.0  stages/deduplication/fuzzy/buckets_to_edges.py
@@ -331,20 +345,45 @@ vertices, labels = self.weakly_connected_components(
     df, self.source_field, self.destination_field)
 ```
 
-`weakly_connected_components` 调用 pylibcugraph 的多卡版本（`MGGraph`）：每张卡持有图的一块，用 2D 划分（把邻接矩阵切成行块和列块，卡排成一个网格，每张卡只和同一行、同一列的卡通信），减少每次交换要联系的卡数。输出是两列：文档 id 和它所在分量的编号。
+**数据结构**：边表两列 `(_curator_dedup_id_x, _curator_dedup_id_y)`，每条 16 B；连通分量的输出也是两列，文档 id 和它所在分量的编号 `_duplicate_group_id`。
 
-边有多少，取决于重复文档的分布，没有公开数据，只能给范围（假设）：
+#### 5.2 多卡上怎样求弱连通分量
+
+`weakly_connected_components` 调用 pylibcugraph 的多卡版本（`MGGraph`；Curator 1.4.0 依赖的 RAPIDS 是 26.08）。每张卡持有一部分顶点和它们的边，边按 2D 划分（把邻接矩阵切成行块和列块，卡排成一个网格，每张卡只和同一行、同一列的卡通信），减少每次交换要联系的卡数。cuGraph 26.08 的算法（`components/weakly_connected_components_impl.cuh`）不是逐条边做并查集，而是多源扩展：
+
+1. 选一批根，每个根把自己的编号当标签；
+2. 每一轮，前沿顶点把标签推给还没访问的邻居（原子比较并交换写入），邻居在别的卡上就跨卡发送；
+3. 推到一个已经有别的标签的顶点，说明两个根在同一个分量里，记一条冲突边（大标签，小标签）；
+4. 前沿空了，用冲突边建一张第二层图，它的顶点只有根，递归求它的分量，再把结果映射回原来的顶点。
+
+![多卡弱连通分量：多源扩展、冲突边与递归合并](/img/in-post/gpu-deduplication-exact-fuzzy-and-semantic-wcc-multi-gpu.svg)
+
+**说明**：
+
+- **每一轮跨卡发送的只是前沿顶点的标签**，数据量和这一轮的前沿大小成正比，不是整张图。图中第 1 轮 v3 的标签 3 推给另一张卡上的 v4，第 2、3 轮 v2 与 v5 之间也要跨卡。
+- **根怎样选**：每轮新加的根，度数之和凑够一个阈值就停；第一层如果有度数很高的顶点，先从它做一次 BFS，把它所在的大分量一次处理掉，图就小了很多（源码注释说是为了降低峰值显存）。图中为了能手算，直接取 3 个根。
+- **结果和顺序无关**：不管选哪几个根、冲突边记在哪一轮，最后每个分量都是一个编号。
+
+#### 5.3 边有多少
+
+**本例多大**：边有多少，取决于重复文档的分布，没有公开数据，只能给范围（假设）：
 
 - **下限**：删掉 R 篇文档至少要 R 条边才能把它们连到各自留下的那篇上。R = 4.97 亿 − 2.76 亿 ≈ 2.21 亿，下限 2.21 亿条、3.5 GB。
 - **上限**：一个分量有 m 篇文档时，每个 band 在它里面最多连出 m − 1 条边，20 个 band 最多 20(m − 1) 条；全部分量加起来最多 20R 条、约 71 GB。同一组文档在几个 band 里分成一样的桶时，因为 id 列表已排序，连出的边相同，`drop_duplicates` 会去掉，实际远小于上限。
 
 即使取上限，71 GB 分到 24 张卡上每张约 3 GB，图放得下。
 
+#### 5.4 相似度 0.25 的两篇为什么也被删一篇
+
 6 篇文档的例子里，d0 和 d2 的 2 词 n-gram Jaccard 只有 0.25，没有一个 band 相同，但它们分别和 d1 同桶，被连进了同一个分量，最后三篇只留一篇。这是连通分量的**传递性**：A 像 B、B 像 C，A 和 C 就算重复。Curator v1.4.0 的模糊去重在建边之后**不再精确计算 Jaccard 复核**，同桶即连边；datatrove 也一样。链越长，首尾越不像。
 
 ### 6. 删除清单
 
-`IdentifyDuplicatesStage` 按分量号再做一次 shuffle，让同一分量的文档落在同一张卡上，然后每个分量留第一行、其余写进删除清单（`duplicated(keep="first")`）。哪一篇算「第一行」取决于 shuffle 之后的行序，相当于随机留一篇，不按质量或长度挑。只有出现在边里的文档会进入这一步，6 篇文档的例子里 d5 没有边，直接保留。
+**步骤**：`IdentifyDuplicatesStage` 按分量号再做一次 shuffle，让同一分量的文档落在同一张卡上，然后每个分量留第一行、其余写进删除清单（`duplicated(keep="first")`）。哪一篇算「第一行」取决于 shuffle 之后的行序，相当于随机留一篇，不按质量或长度挑。只有出现在边里的文档会进入这一步，6 篇文档的例子里 d5 没有边，直接保留。
+
+**数据结构**：一列 `_curator_dedup_id`，就是要删的 id，写到 `output_path`。按区间读它、过滤原文的删除作业见第三章第 3 节。
+
+**本例多大**：约 2.21 亿个 id，每个 8 B，约 1.8 GB（推算）。
 
 ### 7. 参数：S 曲线与 FineWeb 的对照
 
@@ -362,6 +401,12 @@ Table: 两种配置下一对文档成为候选的概率
 ## 五、语义去重：嵌入、分簇与簇内比较
 
 模糊去重抓不到字面不同、内容相同的页面，语义去重用嵌入向量来抓。它通常在模糊去重之后做，本例的输入是 2.76 亿篇。
+
+先看 6 篇文档怎样走完全程，再看每一步在 2.76 亿篇上的规模：
+
+![语义去重的 6 篇文档：分簇、簇内排序、两两余弦与删除](/img/in-post/gpu-deduplication-exact-fuzzy-and-semantic-semantic-toy.svg)
+
+图里的向量是示意值，只画 3 维（真实是 768 维），数值由这 6 个向量直接算出；排序规则和阈值与 Curator v1.4.0 的默认值相同：`which_to_keep="hard"`，`eps = 0.01`。降准的两条报道余弦 0.9983，删掉排在后面的 s1；同是央行、内容不同的 s2 只有 0.934，留下。
 
 ### 1. 嵌入推理
 
@@ -406,8 +451,8 @@ for start_idx in range(0, num_rows, batch_size):     # batch_size 默认 1024
 
 **说明**：
 
-- 簇内的文档先按留存策略排好序（`which_to_keep`：`"hard"` 留离簇中心远的，`"easy"` 留近的，`"random"` 随机）。
-- 每一行只和排在它前面的行比，取最大的相似度。最大值 ≥ 1 − `eps` 就说明前面已经有一篇和它几乎一样的，它被删；`eps` 默认 0.01，即余弦 ≥ 0.99。
+- 簇内的文档先按留存策略排好序（`which_to_keep`：`"hard"` 离簇中心远的排前面、优先留下，`"easy"` 近的排前面，`"random"` 随机）。图中簇 0 按距离从大到小是 s2、s0、s1。
+- 每一行只和排在它前面的行比，取最大的相似度。最大值 ≥ 1 − `eps` 就说明前面已经有一篇和它几乎一样的，它被删；`eps` 默认 0.01，即余弦 ≥ 0.99。排第一的那一行前面没有文档，最大值记 0，一定留下。
 - 一批 1024 行，乘的矩阵是 (前面所有行 × 768) × (768 × 1024)，显存只需要放下一个簇的向量和一个 (簇大小 × 1024) 的结果。
 
 计算量按 K = 1000 算是 $$5.9 \times 10^{16}$$ FLOP，在 H100 峰值下约 1 分钟，比嵌入推理小三个量级。所以语义去重多出来的 GPU 时间，几乎都花在第一步给全部文本算向量上。
@@ -439,7 +484,9 @@ Table: 要在 Actor 之间通信的段
 
 三条流水线之间都落盘，坏在哪一条就从那一条的输入重跑：签名 517 GB 已经写好，LSH 坏了不用重算签名。一条流水线内部，shuffle 组里任何一个 Actor 挂掉，整组都要重来，因为别的 Actor 手里的分区缺了它发来的那一份。这一点和多卡训练的集合通信一样：一组进程是一起成功、一起失败的。
 
-## 七、CPU 版对照：datatrove
+## 七、对照：datatrove 与 Data-Juicer
+
+### 1. datatrove：落盘排序，聚类只开一个任务
 
 FineWeb 用 datatrove 在 CPU 上给每个快照做 MinHash 去重，代码在 `examples/fineweb.py`。四个阶段和 Curator 一一对应，但交换的方式不同：
 
@@ -459,6 +506,28 @@ Table: datatrove 与 NeMo Curator 的模糊去重对照
 - **GPU 版把聚类拆到多卡上。**cuGraph 的弱连通分量每张卡持有图的一块，边数增加时可以加卡，不受一台机器内存的限制。
 
 datatrove 每篇的签名是 14 × (8 × 8 B + 4 B) = 952 B，4.97 亿篇约 473 GB，和 Curator 的 517 GB 差不多。两者处理的数据量是同一个量级，差别在数据怎样交换、聚类能不能并行。
+
+### 2. Data-Juicer：把并查集拆到多个 Ray Actor 上
+
+Data-Juicer 1.6.4（阿里开源的数据处理框架）的 `ray_bts_minhash_deduplicator` 跑在 Ray 上，是第三种拆法。它不建边、不跑图算法，分桶和聚类合成一步，用分布在多个 Actor 上的并查集：
+
+1. **签名**：在 CPU 上算，或者在 GPU 上用和 Curator 同一个 cuDF `str.minhash`（`GPUMinHashActor`）。
+2. **按 band 值分给 Actor**：起 `union_find_parallel_num` 个 `BTSUnionFind` Actor（默认是集群 CPU 数的一半），每个 (band 值, id) 按 band 值的哈希送到其中一个；同一个 band 值的 id 在这个 Actor 的本地并查集里直接合并。
+3. **反复交换父节点**：每个 Actor 把自己的 (id, 父节点) 按 id 送到负责这个 id 的 Actor，合并之后再重新平衡，直到一轮下来没有父节点再变化（`merge` 里的 `while` 循环）。
+4. **查重**：最后每个 Actor 只留自己负责的、被并到别处的 id，读文档时按 id 去问对应的 Actor。
+
+和另外两种比：
+
+| 对比项 | datatrove | NeMo Curator | Data-Juicer |
+|---|---|---|---|
+| 签名在哪算 | CPU | GPU | CPU 或 GPU |
+| 同桶的文档怎样碰到一起 | 落盘排序、多路归并 | 跨卡 shuffle | 按 band 值哈希送到 Actor |
+| 聚类 | 1 个任务的并查集 | 多卡 cuGraph 弱连通分量 | 多个 Actor 的并查集，反复交换父节点 |
+| 能不能加机器 | 聚类不能 | 能，加卡 | 能，加 Actor |
+
+Table: 三种模糊去重实现怎样拆开聚类
+
+分布式并查集的做法出自 BTS Union-Find 的论文（[IEEE 10598116](https://ieeexplore.ieee.org/document/10598116)）。本篇只对照做法，不比快慢：三者没有在同一份数据、同样硬件上的计时。
 
 ## 八、动手（建议）
 
@@ -485,9 +554,10 @@ datatrove 每篇的签名是 14 × (8 × 8 B + 4 B) = 952 B，4.97 亿篇约 473
 - **先算每一步的数据量。**4.97 亿篇：文本 1.12 TB 只读不交换；精确去重交换 22 GB；模糊去重的签名 517 GB 落盘，分桶交换 477 GB（分 4 轮，每轮 119 GB）；边 3.5 GB 到约 71 GB（假设）。
 - **GPU 版省下的时间主要在签名。**SEDD 论文在 100 GB 数据上量到：签名与分桶快约 45 倍，比较与合并快约 4.7 倍。NVIDIA 公布的 16 倍只有总时间，不能按这个比例拆。
 - **同桶即连边，没有复核。**k 篇的桶连 k − 1 条边；连通分量有传递性，Jaccard 只有 0.25 的两篇也可能被并进同一个分量。
+- **多卡连通分量是多源扩展。**cuGraph 选一批根，标签沿边逐轮推开，每轮只跨卡发送前沿的标签；两个根相遇记一条冲突边，在只剩根的第二层图上递归合并。
 - **语义去重的成本在嵌入推理。**2.76 亿篇约 123 H100 小时（30% 利用率假设），簇内两两比较只要分钟级；簇数按 1000 起步。
 - **shuffle 和连通分量要一组固定的 GPU Actor 直接通信**，所以去重用一段一段执行的 Actor 池，不能挂进流式流水线。
-- **datatrove 的聚类不能靠加机器变快。**它用落盘排序代替 shuffle，聚类只开 1 个任务；GPU 版用多卡 cuGraph 把它拆开。
+- **datatrove 的聚类不能靠加机器变快。**它用落盘排序代替 shuffle，聚类只开 1 个任务；GPU 版用多卡 cuGraph 把它拆开，Data-Juicer 把并查集分到多个 Ray Actor 上。
 
 **落地顺序**：
 
@@ -528,10 +598,18 @@ datatrove 每篇的签名是 14 × (8 × 8 B + 4 B) = 952 B，4.97 亿篇约 473
    </details>
 8. datatrove 的签名和分桶都能加机器变快，聚类为什么不能？
    <details markdown="1"><summary>答案</summary>
-   它只开 1 个任务，在一台机器的内存里对全部候选对做并查集，不能按数据量加机器；`fineweb.py` 给它配 8 核、200 GB 内存、限时 30 小时。
+   它只开 1 个任务，在一台机器的内存里对全部候选对做并查集，不能按数据量加机器；`fineweb.py` 给它配 8 核、200 GB 内存、限时 30 小时。Data-Juicer 的做法是把并查集按哈希分给多个 Ray Actor，反复交换父节点直到不变。
    </details>
+9. 「多卡弱连通分量」图里，如果只选 v0 和 v3 两个根，还会记冲突边吗？最后的分量变不变？
+   <details markdown="1"><summary>答案</summary>
+   不会记冲突边：v0 的标签 0 沿 v1、v2 跨卡推到 v5、v6、v7，没有遇到别的标签；v3 的标签只推到 v4。分量不变，仍是 {v0, v1, v2, v5, v6, v7} 和 {v3, v4}，只是不用第二层图。
+   </details>
+10. 「语义去重的 6 篇文档」图里，把 `which_to_keep` 改成 `"easy"`（离中心近的排前面），删哪两篇？
+    <details markdown="1"><summary>答案</summary>
+    簇 0 按距离从小到大是 s1（0.0037）、s0（0.0097）、s2（0.0254）：s0 与 s1 的余弦 0.9983 ≥ 0.99，删 s0；s2 前面的最大值 0.9519，留下。簇 1 是 s4、s3、s5：删 s3。所以删 s0 和 s3，留下的是离中心近的 s1、s4。
+    </details>
 
 [^q0]: 按 NeMo Curator v1.4.0 的默认参数（24 字符 n-gram、20 个 band × 13 个 32 位哈希）：签名每篇 1040 B，合计 517 GB，在各卡本地算、落盘，不交换；LSH 把每篇展开成 20 行 (id, bucket)，每行约 48 B，合计 477 GB，分 4 轮、每轮 119 GB 全部跨卡 shuffle，3 台 8 卡节点上每轮有 79 GB 跨节点；边每条 16 B，没有公开数据，只能按删掉的 2.21 亿篇估出 3.5 GB 到约 71 GB 的范围。精确去重只交换 22 GB。NeMo Curator 公布的「10.7 小时 → 0.65 小时」没有分阶段时间，也没写 CPU 对照的实现；SEDD 论文在 100 GB 数据、4 张 V100 上量过分阶段时间，签名与分桶快约 45 倍，比较与合并快约 4.7 倍。详见[第二章](#二每一步的数据量)和[第四章](#四模糊去重五个阶段的数据流)。
 [^q1]: 同一个桶里的 k 篇文档按顺序连成 k − 1 条边；所有边去重后求弱连通分量，每个分量按分量号 shuffle 到同一张卡，留第一行、其余写进删除清单。连通分量有传递性：6 篇文档的例子里 d0 与 d1 在 band 1 同桶、d1 与 d2 在 band 0 同桶，d0 与 d2 的 Jaccard 只有 0.25、没有一个 band 相同，也被并进同一个分量。Curator 和 datatrove 在建边之后都不复核 Jaccard。详见[第四章第 5、6 节](#5-边与弱连通分量)。
 [^q2]: 花在嵌入推理上。给 2.76 亿篇文档用 embeddinggemma-300m 算向量约 $$1.3 \times 10^{20}$$ FLOP，按 30% 利用率（假设）约 123 H100 小时；k-means 每轮只交换簇中心；簇内两两余弦在 1000 个簇时约 $$5.9 \times 10^{16}$$ FLOP，峰值下约 1 分钟。详见[第五章](#五语义去重嵌入分簇与簇内比较)。
-[^q3]: 聚类。datatrove 的签名和分桶都能多任务并行（分桶用落盘排序加多路归并代替 shuffle，开 14 × 50 个任务），但聚类只开 1 个任务，在一台机器的内存里对全部候选对做并查集，FineWeb 的配置给它 8 核、200 GB 内存、限时 30 小时。GPU 版用 cuGraph 的多卡弱连通分量，图按 2D 划分分到各卡上，边多了可以加卡。详见[第七章](#七cpu-版对照datatrove)。
+[^q3]: 聚类。datatrove 的签名和分桶都能多任务并行（分桶用落盘排序加多路归并代替 shuffle，开 14 × 50 个任务），但聚类只开 1 个任务，在一台机器的内存里对全部候选对做并查集，FineWeb 的配置给它 8 核、200 GB 内存、限时 30 小时。GPU 版用 cuGraph 的多卡弱连通分量，图按 2D 划分分到各卡上，边多了可以加卡；Data-Juicer 1.6.4 则把并查集按哈希分给多个 Ray Actor，反复交换父节点直到不变。详见[第七章](#七对照datatrove-与-data-juicer)。

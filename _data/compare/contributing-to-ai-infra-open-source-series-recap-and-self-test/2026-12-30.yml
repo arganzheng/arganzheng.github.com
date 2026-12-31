@@ -1,0 +1,43 @@
+# 改前 / 改后 for /versions/contributing-to-ai-infra-open-source-series-recap-and-self-test/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "全景图：四篇变五篇，每框写出要点"
+    old: main-old.webp
+    new: main-new.webp
+    what: "加上《读懂一个新项目的贡献规则》，箭头写明前一篇的什么结论是后一篇的前提。"
+    why: "原图每框只有一行主题。"
+  - title: "一：五篇的核心问题与必记判据"
+    old: table-old.webp
+    new: table-new.webp
+    what: "按新正文更新结论和数字，加 05 一行。"
+    why: "原表有多处规则已经过期：PyTorch 上限 2000 行、催 review 要等 4 个工作日、四个状态标签。"
+  - title: "三：项目差别改成「CI 由谁放行」"
+    old: three-old.webp
+    new: three-new.webp
+    what: "两种风格的叙述改成三个项目的对照表，并写明对推送习惯的影响。"
+    why: "「厚重」「轻快」说不出具体差别；放行方式最能说明一个项目怎样运作。"
+  - title: "三：每样东西能用多久（全系列只留这一张）"
+    old: life-old.webp
+    new: life-new.webp
+    what: "收进总纲和 01 的两张表，每一行写出过期的样子和出处；补 SGLang 的批准只对一个 commit 有效。"
+    why: "原来三张表各讲一遍。"
+  - title: "四：常见误区"
+    old: myth-old.webp
+    new: myth-new.webp
+    what: "「good first issue 最挤」改为「actionable 最挤」，新增灰色 CI、批准了仍合不进、按指南做就不会错三条。"
+    why: "2026-12-30 抽样：最新 60 个 actionable 全有 PR，needs reproduction 有 55 个空着。"
+  - title: "五：自测题按现行规则重出"
+    old: quizA-old.webp
+    new: quizA-new.webp
+    what: "A 组 10 题换数字和规则，新增 SGLang 批准失效一题；B 组加到 6 题，C 组加到 8 题。"
+    why: "旧题的答案有的已经不成立。"
+removed:
+  - item: "表：贯穿四篇的概念及其关系（六行）"
+    status: 合并
+    to: "第三章第 1、2、3 节、第四章误区表与 B 组自测；各概念的细节在原来的正文篇目里"
+    why: "每一行只是列出哪篇讲了什么，内容在正文和自测里都有。"
+  - item: "A 组旧第 9 题：PR 上的标签经 label_to_label.yml 推出别的标签"
+    status: 删了
+    why: "v2.16.0 里这份规则只对 issue 生效，题目的前提不成立；标签来源在[《找到切入点》](/finding-your-entry-point-in-open-source.html)第二章。"
+  - item: "逐篇回顾里的「第一篇」「第二篇」等篇次说法"
+    status: 删了
+    why: "加一篇就全部错位，改用文章标题。"

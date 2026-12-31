@@ -349,6 +349,16 @@ flowchart LR
 
 <!-- v -->
 
+### RDMA READ：把对端内存拉回来
+
+![一次 RDMA READ：A 的网卡把 B 的 MR 读回自己的 MR](/img/in-post/rdma-networking-in-containers-rdma-read.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+READ 与 WRITE 用同一套 MR、QP、CQ：读请求不带数据，B 的网卡校验 rkey 后 DMA 读出 MR，响应带数据回到 A，A 的网卡写进本地 MR 再写 CQE；B 的进程和内核都不参与。NCCL 发数据用 WRITE（最后一个带 IMM），READ 只用在 `ncclIbIflush`。
+</aside>
+
+<!-- v -->
+
 ### 路径 C 上一次 RDMA WRITE：核写 WQE、门铃、轮询，网卡搬数据
 
 ![路径 C 上一次 RDMA WRITE 的全流程：GPU、proxy 线程、主机内存、网卡与对端逐步做了什么](/img/in-post/rdma-and-gpudirect-gdr-write-steps.svg){: style="max-height: 460px"}

@@ -1,0 +1,32 @@
+# 改前 / 改后 for /versions/cluster-reliability-gpu-node-lifecycle/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图"
+    old: main-old.webp
+    new: main-new.webp
+    what: "结构不变，补「训练任务怎样上报」和「计划内维护」。"
+    why: "原稿结构合理，这一批只补缺口。"
+  - title: "三级验收：先后顺序和不通过时去哪"
+    new: three-new.webp
+    what: "新增流程图。"
+    why: "原来只有表，看不出一级不过还要不要做下一级。"
+  - title: "新增：训练任务怎样上报可疑的卡"
+    new: report-new.webp
+    what: "写明任务侧能看到什么、怎样交给平台。"
+    why: "静默出错的卡，平台自己看不见。"
+  - title: "迁走推理副本：先补后撤"
+    new: move-new.webp
+    what: "新增图：两种做法下可用副本数怎样变。"
+    why: "先驱逐后补会少一个副本。"
+  - title: "新增：计划内维护"
+    new: maint-new.webp
+    what: "驱动、内核、固件升级怎样分批做。"
+    why: "每个集群都要做，原文没有。"
+  - title: "NVSentinel 的配置：接上训练任务的上报和计划内维护"
+    new: conf-new.webp
+    what: "新增两段配置：把 SuspectGPU 对象转成健康事件；给一台节点登记维护。"
+    why: "对应新增的两节，不然只有道理、没有写法。这两段按 v1.38.0 的文档和 chart 写成，没有跑过，文中写明了。"
+removed:
+  - item: "原文各节"
+    status: 合并
+    to: "[《集群可靠性》](/cluster-reliability-gpu-node-lifecycle.html)"
+    why: "全部保留，没有删减。"

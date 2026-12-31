@@ -377,16 +377,21 @@ Only what the repo does not show. Series are named by key.
 
 ### `gpu-cluster-and-resources`, `model-serving-platform`, `model-release-and-operations`
 
-- 14 `gpu-cluster-and-resources`: 00·上 / 中 / 下 Kubernetes primers (no lab) → 01 需求 → 一张卡 (02 容器里的 GPU,
-  03 GPU 共享与切分) → 一组卡 (04 AI 任务调度, 05 RDMA 进容器, 06 存储与 checkpoint I/O) → 整个集群 (07 集群可靠性).
-- 15 `model-serving-platform`: 01 Serving 平台 → 02 模型网关与多租户 → 03 MaaS.
-- 16 `model-release-and-operations`: 01 从 checkpoint 到可上线的模型 → 02 评测与发布 → 03 可观测、成本与 FinOps.
+- 14 `gpu-cluster-and-resources`: 00-1 / 00-2 / 00-3 Kubernetes primers (no lab) → 01 需求 → 一张卡 (02 容器里的 GPU,
+  03 GPU 共享与切分) → 一组卡 (04 AI 任务调度, 05 RDMA 进容器, 06 DRA, 07 存储与 checkpoint I/O) → 整个集群 (08 集群可靠性) → 09 recap.
+  05 and 06 share one day: their order is the time in `date:`. Everything about DRA (objects, claims, driver maturity,
+  pairing, ComputeDomain) lives in 06; 02 / 03 / 05 keep one sentence and a link.
+- 15 `model-serving-platform`: 管副本 (01 推理副本与扩缩容, 02 Serving 平台选型) → 管请求 (03 模型网关, 04 多租户与配额) → 05 MaaS.
+  The 10-row requirements table and the component gap table live in its overview.
+- 16 `model-release-and-operations`: 01 从 checkpoint 到可上线的模型 → 02 评测与发布 → 03 GPU 利用率 → 04 GPU 成本与 FinOps.
+  The table of hands-on directories (`serve/`, `gateway/`, `obs/`, `cost/`) lives in its overview.
 - 14's overview 主线 is two paths (训练作业 / 推理请求) drawn on `img/in-post/gpu-cluster-and-resources-two-paths.svg`
   (generator `~/Desktop/blog-compare/_tools/svg-gen/gpu-cluster-and-resources-two-paths.py`); never describe
   it as 「训练作业自下而上穿过四层」: a training job does not use GPU sharing.
-- 14's posts name later posts (《Serving 平台》…) as plain text, without a link.
-- Ownership: the PD request sequence and the EPP plugin chain live in 模型网关, Serving 平台 keeps deployment
-  shapes and a one-line definition of InferencePool / EPP; 推理侧的权重分发 lives in 存储 and Serving 平台 links to
+- 14's posts name later posts (《推理副本与扩缩容》…) as plain text, without a link.
+- Ownership: the PD request sequence and the EPP plugin chain live in 模型网关, 推理副本 keeps deployment
+  shapes, 平台选型 a one-line definition of InferencePool / EPP; 灰度的分流机制 (会话哈希, LoRA 路由) lives in 模型网关,
+  灰度的指标、噪声与回滚 in 评测与发布; the saturation point is defined in 推理副本; 推理侧的权重分发 lives in 存储 and 推理副本 links to
   it. Node health (Xid 分类, 隔离, 复验, 备机) lives in 集群可靠性; 任务侧的恢复 in 《容错与弹性（上）》.
 - 需求 is the requirements inventory (what training and inference engines need → which needs
   native Kubernetes cannot meet → which layer and component fills each); it does not explain
@@ -446,15 +451,18 @@ Only what the repo does not show. Series are named by key.
 - `large-scale-training`: `../pytorch-v2.16.0`, `../megatron-core-v0.21.0`, `../deepspeed-v0.20.4`,
   `../torchtitan-v0.5.0`, `../torchft-v0.3.1`, nvidia-resiliency-ext v0.7.1.
 - `multimodal-training-infra`: `../torchtitan-v0.5.0`, `../Megatron-Bridge-v0.8.0` (Megatron Core 0.21.0), `../diffusers-v0.44.0`,
-  Megatron Energon 7.4.1.
-- PyTorch: training series use v2.16.0, inference / operator series v2.14.0 (pinned by vLLM v0.35.0).
+  Megatron Energon 7.4.1; step distillation (post 08): `../FastGen-v0.2.0`, `../FastVideo-v0.2.5`.
+  Megatron-Bridge moved into Megatron-LM (`megatron/bridge/`). Switch the whole series once a Megatron-LM release ships it;
+  check first that FLUX, Wan and Qwen3-VL recipes are there.
+- PyTorch: training series and the contributing series use v2.16.0, inference / operator series v2.14.0 (pinned by vLLM v0.35.0).
 - `deep-dive-into-vllm`: `../vllm-v0.27.1`, `../vllm-v0.35.0`.
 - The platform-side series (`gpu-cluster-and-resources`, `model-serving-platform`, `model-release-and-operations`, `performance-diagnosis`,
   `training-data-engineering`): `../vllm-v0.35.0`, mostly CLI flags / metric names / OpenAI protocol fields. `gpu-cluster-and-resources` also uses
   PyTorch v2.16.0 (torchrun, DCP) and NCCL 2.32.3 (log lines); `performance-diagnosis` uses
-  PyTorch v2.16.0 for training and v2.14.0 (pinned by vLLM v0.35.0) for inference. `contributing-to-ai-infra-open-source`: `../vllm-v0.28.0`. The contributing series also uses `../pytorch-v2.14.0`.
+  PyTorch v2.16.0 for training and v2.14.0 (pinned by vLLM v0.35.0) for inference.
+- `contributing-to-ai-infra-open-source`: `../pytorch-v2.16.0`, `../vllm-v0.35.0`, `../sglang-v1.0.1`. GitHub facts (labels, issues, PRs) carry their query date in the text.
 - Platform-series components (stated once in the 14 overview's 组件与版本基线; newer posts state their own): Kubernetes v1.38.0, GPU Operator v26.7.3, k8s-device-plugin
-  v0.20.2, Container Toolkit v1.20.2, DCGM Exporter 4.10.0, dra-driver-nvidia-gpu v0.5.1,
+  v0.20.2, Container Toolkit v1.20.3, DCGM Exporter 4.10.0, dra-driver-nvidia-gpu v0.5.1, DRANET v1.6.0,
   mig-parted v0.15.2, Network Operator v26.10.1, k8s-rdma-shared-dev-plugin v1.5.4, Multus
   v4.3.2, Kueue v0.21.2, Volcano v1.16.1, Kubeflow Trainer v2.4.0, KubeRay v1.8.0, Slinky
   slurm-operator v1.3.0, JobSet v0.13.0, HAMi v2.11.1, KServe v0.21.0, LWS v1.1.0, GIE v1.6.2,

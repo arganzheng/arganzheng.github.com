@@ -1,0 +1,131 @@
+# 改前 / 改后 for /versions/two-real-prs-pytorch-and-vllm/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线：选 PR → 两次走读 → 时间 → 新人能照做什么"
+    old: main-old.webp
+    new: main-new.webp
+    what: "主线图每框写出这一章的要点；时间线提前到走读之后，新增「新人能照做哪些」一章，「映射回前三篇」一章拆掉。"
+    why: "原文走读完接一张对照表和一张映射表，没有回答第一次贡献的人能照着做什么。"
+  - title: "一：总览"
+    old: over-old.webp
+    new: over-new.webp
+    what: "保留主线图、七个阶段的表，两个 PR 的基本事实收成简表。时间全部换成北京时间。"
+    why: "原总览有五个小节，结论在走读之前就讲了一遍，走读时又讲一遍。"
+  - title: "二：两位作者的身份不一样"
+    new: authors-new.webp
+    what: "新增一节：#185344 的作者提过 251 个 PR，#47272 的作者第一次给 vLLM 提 PR。"
+    why: "身份决定了哪些做法新人能照做，原文没有写。"
+  - title: "三：先讲 LU、cuBLAS、cuSOLVER"
+    new: lu-new.webp
+    what: "走读前新增一节，讲清 LU 分解、批量，以及三个库各擅长什么。"
+    why: "原文直接用这些名字，不知道它们就看不懂这个改动。"
+  - title: "三：新旧规则在哪里切换"
+    old: crossover-old.webp
+    new: crossover-new.webp
+    what: "新增阈值表、一次代入（batch=128 得 1542）和一张图：五种 batch 下的新旧切换点，与 issue 实测的交叉区间对照。"
+    why: "原文只贴函数，看不出 512 错在哪里、新规则改了多少。"
+  - title: "三：3792 个点怎么看"
+    old: mispredict-old.webp
+    new: mispredict-new.webp
+    what: "新增一张误判图：选错时慢多少，complex128、batch=64、n=1536 在三种卡上各是多少倍。并写明验证表只覆盖 batch 2–64。"
+    why: "只有命中率，看不出选错的代价。"
+  - title: "三：CI 的三个问题"
+    old: ci-pt-old.webp
+    new: ci-pt-new.webp
+    what: "拆成三节：跑了什么、两个失败是谁的、它们为什么挡住了合入。"
+    why: "原文混在一段里，读完分不清「无关」和「不挡合入」是两回事。"
+  - title: "三：合入之后又变成了什么"
+    new: later-new.webp
+    what: "新增一节：#190329 的自定义 LU kernel 接管了大部分形状，MAGMA 被弃用；写明 v2.16.0 里的现状。"
+    why: "原文停在 v2.14.0。"
+  - title: "四：null block 占掉的一块"
+    old: null-block-old.webp
+    new: null-block-new.webp
+    what: "新增一张图：50 块里 49 块可用，只够 784 个 token，要 800 个的请求永远等不到。另有一张流程图画出卡死的循环。"
+    why: "null block、抢占原来没有解释，「挂死」只有一句话。"
+  - title: "四：检查时少算一块，分配时不变"
+    old: check-memory-old.webp
+    new: check-memory-new.webp
+    what: "新增一张图：修改前后检查用的字节数各是多少。另写明 v0.35.0 里这段代码搬到了 kv_cache_planning.py。"
+    why: "这是整个 PR 的核心，原文只有 diff。"
+  - title: "四：六个失败，三个原因"
+    old: ci-vllm-old.webp
+    new: ci-vllm-new.webp
+    what: "改成一张表：每个测试原来的配置、为什么恰好卡在边界、怎样改。"
+    why: "原文是一整段文字，六个任务其实只有三个原因。"
+  - title: "四：相邻的两个 PR"
+    old: neighbors-old.webp
+    new: neighbors-new.webp
+    what: "更新三个编号的结局：#48724 作为重复 PR 关闭，#47272 进了 v0.29.0。"
+    why: "原文写「无正式版本」，已经过时。"
+  - title: "五：时间重新归类"
+    old: timeline-old.webp
+    new: timeline-new.webp
+    what: "#47272 的等待拆成约 40 天等 review、约 9 天等作者 rebase；两张时间线按北京时间重算。"
+    why: "原文把 49 天都算作等 review，其中一段 PR 有冲突，等的是作者。"
+  - title: "六：新人能照做哪些"
+    new: newcomer-new.webp
+    what: "新增一章：逐环节对照、靠写权限的四件事和替代做法、人人能做的七件事、按现在的规则重走一遍哪里不同。每条都写依据。"
+    why: "这是读者读完最想知道的，原文没有回答。"
+  - title: "映射表拆成正文里的链接"
+    old: mapping-old.webp
+    new: mapping-new.webp
+    what: "22 行映射逐条变成对应环节旁边的链接。"
+    why: "读到那一步就能跳过去，不用翻到后面查表。"
+  - title: "九：自测"
+    old: quiz-old.webp
+    new: quiz-new.webp
+    what: "5 题里换掉 3 题，新题考阈值代入、误判归因和时间归类。"
+    why: "原来的题多数是复述，其中「把 PR 拆小」对 #47272 不成立。"
+removed:
+  - item: "图：总览里两条时间线并排"
+    status: 合并
+    to: "[《两个真实 PR 的完整走读》](/two-real-prs-pytorch-and-vllm.html)第五章的两张时间线与并排表"
+    why: "和主线图、第五章重复。"
+  - item: "节：四种典型的失败方式"
+    status: 合并
+    to: "[《两个真实 PR 的完整走读》](/two-real-prs-pytorch-and-vllm.html)第三章第 6、7 节，第四章第 6、8 节，第五章第 2 节"
+    why: "四种情况都在走读里发生，放到发生的地方讲。"
+  - item: "表：两个 PR 的基本事实（长表）"
+    status: 合并
+    to: "[《两个真实 PR 的完整走读》](/two-real-prs-pytorch-and-vllm.html)第一章的简表；标签、签名、CI、合入方式在第六章第 1 节"
+    why: "开头还没读到这些环节，列出来看不懂。"
+  - item: "表：七个阶段的可见痕迹与不可见部分"
+    status: 合并
+    to: "[《两个真实 PR 的完整走读》](/two-real-prs-pytorch-and-vllm.html)第五章第 4 节"
+    why: "讲的是时间，算完时间线再看才有用。"
+  - item: "表：本文的章节安排"
+    status: 合并
+    to: "[《两个真实 PR 的完整走读》](/two-real-prs-pytorch-and-vllm.html)第一章的主线图"
+    why: "主线图已经写了每章的要点。"
+  - item: "章：映射回前三篇（22 行）"
+    status: 合并
+    to: "[《两个真实 PR 的完整走读》](/two-real-prs-pytorch-and-vllm.html)第三、四、五、六章各环节末尾的链接"
+    why: "逐条核对过，没有漏行。"
+  - item: "表：同一环节在 PyTorch 与 vLLM 的两种做法"
+    status: 合并
+    to: "[《两个真实 PR 的完整走读》](/two-real-prs-pytorch-and-vllm.html)第六章第 1 节"
+    why: "和逐环节对照是同一张表。"
+  - item: "发布节奏、cherry-pick 的五种理由"
+    status: 挪走
+    to: "[《做出一个能被合入的改动》](/landing-a-mergeable-change.html)"
+    why: "那一篇专门讲发布，这里只留两个 PR 各进了哪一版。"
+  - item: "v2.14.0 之前两个 ROCm commit 碰过同一个文件"
+    status: 删了
+    why: "和这个改动的主题无关。"
+  - item: "数字：早点 ping 可以省 30–40 天"
+    status: 删了
+    why: "没有依据：无法知道 ping 之后会等多久。"
+  - item: "推断：issue 到合入的 32 天里作者有 31 天在工作"
+    status: 删了
+    why: "和「开 PR 之前的 27 天看不见」矛盾。"
+  - item: "自测旧题 3 里的建议：把 PR 拆小、换标题前缀"
+    status: 删了
+    why: "#47272 只改一件事，没有可拆的地方；标题一开始就有正确的前缀。"
+  - item: "自测旧题 2、4、5"
+    status: 合并
+    to: "[《两个真实 PR 的完整走读》](/two-real-prs-pytorch-and-vllm.html)第三、四、五章的正文"
+    why: "答案都在正文里，题目换成需要自己算的。"
+  - item: "文件表里的 fix_issue.md、旧 RELEASE.md"
+    status: 合并
+    to: "[《两个真实 PR 的完整走读》](/two-real-prs-pytorch-and-vllm.html)第八章第 2 节"
+    why: "换成 v2.16.0、v0.35.0 里现行的文件。"

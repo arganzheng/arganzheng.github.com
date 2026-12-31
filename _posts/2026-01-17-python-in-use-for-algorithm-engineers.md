@@ -408,7 +408,7 @@ AssertionError: shape mismatch: x row has 2 features, w expects 3
 |---|---|---|
 | 形状 | `mat1 and mat2 shapes cannot be multiplied (32x768 and 1024x768)` | 在出错前一行 `print(x.shape, w.shape)`；[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)的形状规则 |
 | 设备 | `Expected all tensors to be on the same device, but found cuda:0 and cpu` | 某个张量忘了 `.to(device)`——常见于手建的 mask 或 label |
-| 类型 | `expected scalar type Float but found BFloat16` | `autocast` 之外把 bf16 与 fp32 混算了；[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) |
+| 类型 | `expected scalar type Float but found BFloat16` | `autocast` 之外把 bf16 与 fp32 混算了；[《训练的显存账》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) |
 
 Table: 三类最常见的错误与第一反应
 

@@ -9,8 +9,8 @@
   zh: AMD GPU 软件栈
   say: "/ˈrɒkəm/「若康」"
   desc: AMD 的 GPU 软件栈
-- term: DP
-  full: data parallelism
-  zh: 数据并行
-  say: 逐字母 D-P
-  desc: 数据并行：多份模型副本各处理一部分请求
+- term: CLA
+  full: Contributor License Agreement
+  zh: 贡献者许可协议
+  say: 逐字母 C-L-A
+  desc: 贡献者签一次的授权协议；PyTorch 用它

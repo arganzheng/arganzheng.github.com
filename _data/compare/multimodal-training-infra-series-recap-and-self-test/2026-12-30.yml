@@ -1,0 +1,13 @@
+# 去掉的内容去了哪里 for /versions/multimodal-training-infra-series-recap-and-self-test/2026-12-30/compare.html; format: _plugins/versions.rb
+removed:
+  - item: "每篇几百字的「结论」与「必记」清单"
+    status: 合并
+    to: "逐篇回顾：一段结论、三个要点、一个误解"
+    why: "推导和全部数字在各篇正文，这里只留要记住的。"
+  - item: "九篇的四列大表"
+    status: 合并
+    to: "「十篇的问题与要记住的数」"
+    why: "结论一列与逐篇回顾重复。"
+  - item: "本文的章节安排表"
+    status: 删了
+    why: "目录里已有。"

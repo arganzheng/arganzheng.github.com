@@ -1,0 +1,22 @@
+# 改前 / 改后 for /versions/gpu-cluster-and-resources-series-recap-and-self-test/2026-12-30/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "各篇之间的依赖"
+    old: deps-old.webp
+    new: deps-new.webp
+    what: "加上 DRA。"
+    why: "跟着正文走。"
+  - title: "「GPU 是不透明整数」"
+    old: int-old.webp
+    new: int-new.webp
+    what: "从五篇改成六篇，加上 DRA：不再数整数，按属性分。"
+    why: "这条线到 DRA 才有真正的答案。"
+  - title: "常见误区"
+    old: wrong-old.webp
+    new: wrong-new.webp
+    what: "改正与正文不一致的几条。"
+    why: "正文结论更新了。"
+removed:
+  - item: "原文各节"
+    status: 合并
+    to: "[《系列总结》](/gpu-cluster-and-resources-series-recap-and-self-test.html)"
+    why: "全部保留；自测题按新章节改了出处。"

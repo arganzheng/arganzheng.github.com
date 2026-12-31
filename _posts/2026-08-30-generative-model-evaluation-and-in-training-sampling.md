@@ -6,10 +6,10 @@ subtitle: "Evaluation and In-Training Sampling: Evaluating a Generative Model Is
 date: 2026-08-30
 tags: [Multimodal, VLM, Diffusion, DiT, Video Generation, Training, torchtitan, Megatron, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2026-12-31
 ---
 
-> **更新 @2026-12-29**：torchtitan v0.3.0 → v0.5.0，Megatron-Bridge v0.7.1 → v0.8.0，diffusers v0.40.0 → v0.44.0。torchtitan 这边有三处变化：`flux_dev` 不再自带 validator 与 checkpointer，要自己写进配方，命令行也不能改这些字段；验证生成的图每张一个文件名，不再互相覆盖；模型权重的 EMA 有了（默认关），但验证时不会换上去。
+> **更新 @2026-12-31**：本文引用 torchtitan v0.5.0、Megatron-Bridge v0.8.0 与 diffusers v0.44.0，都发布于本文日期之后。Megatron-Bridge 的独立仓库在 2026-12-21 转为只读，v0.8.0 是最后一个版本，后续开发并入 [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)。带着它的 Megatron-LM 正式版还没有发布，FLUX 与 Wan 的代码也还没搬过去，所以本文仍用 v0.8.0。
 
 LLM 训练每隔几百步算一次验证集 loss：从验证集里取几十个 batch，做和训练一样的前向，不做反向，几秒到几十秒就结束，训练接着跑。这套做法搬到文生图模型上，只能完成一半：验证 loss 照样能算，但它说明不了生成的图好不好；要知道图好不好，得**真的生成图**——从纯噪声出发走 50 步去噪，开 [CFG](# "tip: Classifier-Free Guidance，无分类器引导：每步再跑一次空文本的前向，按强度合成两个预测") 时每步两次前向，再拿生成的图去算 [FID](# "tip: Fréchet Inception Distance：把生成图与真实图都过一遍 Inception-v3，比较两组 2048 维特征的均值与协方差，越小越好") 一类的指标。这就是一次推理任务，跑在训练的卡上，或者另找一组卡。
 
@@ -21,51 +21,37 @@ LLM 训练每隔几百步算一次验证集 loss：从验证集里取几十个 b
 
 ## 一、总览
 
-本文按**评测的代价从哪来、怎样把它挪开**来组织。第二章从 LLM 与 VLM 训练里的评测出发，说明扩散模型为什么还要生成；第三、四章拆开 torchtitan 的 validator，算出一次验证的账；第五章把账扩到 FID、CLIP score、GenEval、VBench 这些正式指标；第六章讲三种放法各把代价挪到哪；第七章回答生成时用哪份权重；第八章是练习。
+本文只有一条线：**评测的代价从哪来，怎样把它挪开**。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 480}}}%%
 %% 图：本篇主线：从「评测要生成」到一次验证的账、指标的账与三种放法
 flowchart TB
-    C2["<b>LLM、VLM 与扩散模型的评测（第二章）</b><br/>• LLM、VLM：验证 loss，几秒；VLM 另有基准题<br/>• 扩散模型：验证 loss 看不出图的好坏，要生成"]
-    subgraph VAL["一次验证的账（第三、四章）"]
+    C2["<b>为什么要生成（第二章）</b><br/>• LLM、VLM 的验证 loss 是一次前向，几秒<br/>• 扩散模型的验证 loss 随时间步变，也测不到 50 步的采样路径"]
+    subgraph VAL["训练中的一次验证（第三、四章）"]
         direction TB
-        C3["<b>torchtitan 的 validator（第三章）</b><br/>• 每 1000 步，12 个 batch，前 50 个样本生成图<br/>• Megatron-Bridge 的 FLUX、Wan 只算验证 loss"]
-        C4["<b>一次验证的账（第四章）</b><br/>• 生成一张图 3.5 s，被 all-gather 卡住<br/>• 一次验证约 51 步训练，每 1000 步多 5%"]
+        C3["<b>torchtitan 的 validator 做了什么（第三章）</b><br/>• 每 1000 步停下来，前 50 个样本生成图，全部样本算 loss<br/>• Megatron-Bridge 的 FLUX、Wan 只算验证 loss"]
+        C4["<b>相当于多少步训练（第四章）</b><br/>• 生成一张图 3.5 s，被 all-gather 卡住<br/>• 一次约 51 步，每 1000 步多 5%"]
         C3 -- "把两段换成秒" --> C4
     end
-    C5["<b>指标的账（第五章）</b><br/>• FID、CLIP score、GenEval、VBench<br/>• 算力几乎全在生成，FID-10K 要 7.3 GPU 时"]
-    C6["<b>三种放法（第六章）</b><br/>• 同步：训练停下等<br/>• 异步：存 checkpoint，另一组卡生成<br/>• 代理：只算验证 loss"]
-    C7["<b>EMA 权重还是训练权重（第七章）</b><br/>• EMA 落后训练约 s/10 步<br/>• diffusers 的交换要搬 2 × 48 GB"]
-    C8["<b>练习（第八章）</b><br/>• 评测账本脚本<br/>• 把 torchtitan 的验证改成异步"]
-    C2 -- "扩散模型的验证要生成，看一个框架怎么做" --> C3
-    C4 -- "从 400 张验证图到上万张的正式指标" --> C5
+    C5["<b>正式指标的账（第五章）</b><br/>• FID、CLIP score、GenEval、VBench<br/>• 算力几乎全在生成，FID-10K 要 7.3 GPU 时"]
+    C6["<b>三种放法（第六章）</b><br/>• 同步：训练停下等<br/>• 异步：存 checkpoint，另一组卡生成<br/>• 代理：只算验证 loss 和一小组固定的图"]
+    C7["<b>用哪份权重生成（第七章）</b><br/>• EMA 落后训练约 s/10 步<br/>• 训练卡上换权重要搬 2 × 48 GB，异步评测不用换"]
+    C2 -- "看一个框架怎么做" --> VAL
+    VAL -- "从 400 张验证图到上万张的正式指标" --> C5
     C5 -- "这么贵的活放在哪" --> C6
     C6 -- "生成用哪份权重" --> C7
-    C7 -- "全部公式写成代码" --> C8
     classDef why fill:#eceff1,stroke:#607d8b;
     classDef cost fill:#e3f2fd,stroke:#1565c0;
     classDef metric fill:#fff8e1,stroke:#f9a825;
     classDef place fill:#fff3e0,stroke:#b45309;
-    classDef use fill:#e8f5e9,stroke:#2e7d32;
     class C2 why;
     class C3,C4 cost;
     class C5 metric;
     class C6,C7 place;
-    class C8 use;
 ```
 
-**说明**：
-
-- **LLM、VLM 与扩散模型的评测**：LLM 与 VLM 的验证 loss 是一次前向，扩散模型的验证 loss 随时间步变化、看不出 CFG 与采样的问题，所以要生成（[第二章](#二llmvlm-与扩散模型的训练中评测)）。
-- **torchtitan 的 validator**：读 validator 的源码，一次验证做了什么（[第三章](#三torchtitan-的-validator一次验证做了什么)）。
-- **一次验证的账**：把一次验证换成训练步数（[第四章](#四一次验证相当于多少步训练)）。
-- **指标的账**：FID、CLIP score、GenEval、VBench 这些正式指标要多少 GPU 时（[第五章](#五指标的算力账)）。
-- **三种放法**：同步、异步、代理三种方案各把代价挪到哪（[第六章](#六三种放法)）。
-- **EMA 权重还是训练权重**：生成时用哪份权重（[第七章](#七用-ema-权重还是训练权重生成)）。
-- **练习**：账本脚本与异步验证的脚本（[第八章](#八练习)）。
-
-### 1. 本篇的算例
+本文用到四个算例：
 
 | 算例 | 训练配置 | 训练中的评测 | 训练外的评测 |
 |---|---|---|---|
@@ -77,22 +63,6 @@ flowchart TB
 Table: 本篇的四个算例
 
 [GBS](# "tip: Global Batch Size，全局 batch 大小：一步优化里所有数据并行副本合计的样本数") 是全局 batch 大小。硬件与 MFU（Model FLOPs Utilization，模型算力利用率）沿用[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)：H100 SXM BF16 稠密峰值 989 TFLOPS，MFU 取 0.4；all-gather 的有效带宽沿用[《冻结模块放在哪》](/frozen-encoders-placement-and-precompute.html)的 NVLink 300 GB/s（单向）。全篇数字按公式估算，不是实测。
-
-### 2. 本文的章节安排
-
-| 章 | 主题 | 内容 |
-|---|---|---|
-| 二 | 训练中评测的三种情形 | LLM：验证 loss<br/>VLM：验证 loss 与基准题<br/>扩散模型：验证 loss 不够 |
-| 三 | torchtitan 的 validator | 配置<br/>`validate()` 的两段<br/>一个 rank 的 384 个样本<br/>生成一张图<br/>容易忽略的细节<br/>Megatron-Bridge 的 FLUX 与 Wan |
-| 四 | 一次验证相当于多少步训练 | 一步训练<br/>生成一张图与 all-gather<br/>验证 loss<br/>合计与对照 |
-| 五 | 指标的算力账 | 四个指标要生成什么<br/>特征提取的算量<br/>FID 的样本数<br/>GPU 时 |
-| 六 | 三种放法 | 同步<br/>异步<br/>代理指标<br/>时间线 |
-| 七 | EMA 权重还是训练权重 | EMA 落后多少步<br/>diffusers 的交换<br/>两份权重各用在哪 |
-| 八 | 练习 | `eval_ledger.py`<br/>异步验证脚本 |
-| 九 | 本文小结 | |
-| 十 | 自测 | 7 道题 |
-
-Table: 本文的章节安排
 
 ## 二、LLM、VLM 与扩散模型的训练中评测
 
@@ -133,12 +103,12 @@ Qwen3-VL 在 Megatron-Bridge 里走的就是上面的循环。`_pretrain_common`
 
 ### 3. 扩散模型的验证 loss 说明不了生成质量
 
-扩散模型的验证 loss 同样能算：取验证集的图，按[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html#三扩散训练每个样本只走一次去噪网络)第三章的公式加噪、一次前向、与目标 $$\epsilon - x_0$$ 算 MSE。它有两个问题：
+扩散模型的验证 loss 同样能算：取验证集的图，按[《负载画像》](/multimodal-training-workload-anatomy-and-cost-ledger.html)的公式加噪、一次前向、与目标 $$\epsilon - x_0$$ 算 MSE。它有两个问题：
 
 1. **它随时间步变，随机取时间步时噪声很大。**$$t$$ 接近 1 时输入几乎是纯噪声，网络只能猜一个平均的方向；$$t$$ 接近 0 时输入几乎是干净的图，噪声却猜不出来。不同 $$t$$ 上 loss 的下限不同，训练时随机取的 $$t$$ 混在一起，两次验证的差可能只是取到的 $$t$$ 不同。torchtitan 的做法是固定 8 个时间步、按样本轮转（第三章），源码注释说这是照 SD3 论文的做法；SD3 的技术报告（Esser 等，2024）报告这样算的验证 loss 与 GenEval、人工偏好评分高度相关。
 2. **它测不到生成路径上的问题。**验证 loss 只检查「给一个加了噪的 $$x_t$$，预测得准不准」，而生成是 50 步的迭代，每一步的输入是上一步的输出，误差会累积；CFG 的强度、采样器的步长表、VAE 解码、多样性下降（不同噪声生成几乎一样的图）都不在 loss 里。
 
-所以扩散模型训练里除了验证 loss，还要**定期生成一批图**：少量图给人看，大量图算 FID、CLIP score 这类指标。后者就是一次推理。
+所以扩散模型训练里除了验证 loss，还要**定期生成一批图**：少量图给人看，大量图算指标。最常用的是 **FID**：把生成的图和真实的图各自变成一堆特征，比较两堆的平均位置和散开的程度，越接近越好（怎样算见第五章）。算它要先有几千到几万张图，这就是一次推理。
 
 | | LLM | VLM（Qwen3-VL） | 扩散模型（FLUX） |
 |---|---|---|---|
@@ -418,7 +388,11 @@ Wan2.1-14B 的配方（`wan_14b_pretrain_8gpu_h100_bf16_config`）同样是 `eva
 - 算量 $$2 \times 10.33 = 20.7$$ T，MFU 0.4 时 52 ms；
 - 但模型是 FSDP 分片的，每个 block 前向前都要 all-gather 收齐、前向后再释放。11.9B 参数 bf16 共 23.8 GB，每卡要收其中的 7/8，即 20.8 GB，按 300 GB/s 要 69 ms。
 
-预取能让通信和计算重叠，一次前向的时间取两者中较大的那个，**69 ms，通信比计算长**。条件是：
+预取能让通信和计算重叠，一次前向的时间取两者中较大的那个，**69 ms，通信比计算长**：
+
+![一次前向里 all-gather 与计算谁长](/img/in-post/generative-model-evaluation-and-in-training-sampling-gather-timeline.svg)
+
+一次前向的 token 数低于某个门槛，通信就藏不住：
 
 $$
 \frac{2 P_\text{tok}\, T}{\eta \cdot \text{峰值}} < \frac{2 P \cdot \tfrac{7}{8}}{\text{带宽}}
@@ -485,6 +459,15 @@ Table: 四个生成指标要生成的内容与打分方式
 
 GenEval 的 553 个 prompt 与每个 prompt 4 张图来自它的仓库（Ghosh 等，NeurIPS 2023 Datasets and Benchmarks）；VBench 的 946 个 prompt（`prompts/all_dimension.txt`）与每个 prompt 5 段视频来自它的仓库说明（Huang 等，CVPR 2024），其中时间闪烁一维要求每个 prompt 25 段，下面的账没有计入。
 
+> [!NOTE]
+> **指标在换代，账的形状没变。**模型变强以后，老指标会失准：
+>
+> - [GenEval 2](https://arxiv.org/abs/2512.16853)（2025 年 12 月）报告，原来的 GenEval 已接近满分，用检测器加 CLIP 判分与人的判断越差越远。它换成 800 个 prompt，用 VLM 逐条回答「图里是不是有三个红色的杯子」这类问题；
+> - [CMMD](https://arxiv.org/abs/2401.09603) 把 FID 的 Inception 特征换成 CLIP 特征，也不再假设特征服从高斯分布，需要的样本更少；
+> - [VBench-2.0](https://arxiv.org/abs/2503.21755) 补上物理规律、常识这些维度。
+>
+> 对系统的影响是打分变贵了：用 8B 的 VLM 看一张 1024² 图、答一个问题约 25 T，一张图问 10 个问题是 0.25 P，是生成这张图（50 步 CFG，7.45 P）的 3%。大头仍在生成，但打分模型要占一张卡的显存，不能再当作免费。
+
 ### 2. 指标本身的特征提取可以忽略
 
 | 每张图 | 算量 | 与生成一张 256² 图（1033 T）相比 |
@@ -499,7 +482,11 @@ Table: 指标的特征提取与生成的算量对照
 
 ### 3. FID 要几千到几万张图
 
-FID 把两组图的 Inception 特征各自拟合成高斯分布，比较两个高斯的距离：
+FID 把两组图的 Inception 特征各自拟合成高斯分布，比较两个高斯的距离。先看只有一个特征时怎样算：
+
+![FID 怎样从两组图算出一个数](/img/in-post/generative-model-evaluation-and-in-training-sampling-fid-example.svg)
+
+真实的 FID 每张图有 2048 个特征，均值变成向量，方差变成协方差矩阵，形式不变：
 
 $$
 \text{FID} = \lVert \mu_r - \mu_g \rVert^2 + \operatorname{Tr}\!\left(\Sigma_r + \Sigma_g - 2 (\Sigma_r \Sigma_g)^{1/2}\right)
@@ -585,9 +572,11 @@ if accelerator.is_main_process:
 训练只负责每隔 $$K$$ 步存一次 checkpoint；另一组卡（评测卡）发现新的 checkpoint 就加载权重、批量生成、算指标。torchtitan 现成的零件：
 
 - `CheckpointManager.Config(interval=1000, async_mode="async")`：`interval` 默认 500，这里取和验证一样的频率；`async` 让保存在后台进行（阻塞训练的只有把状态拷到主机内存的那一段，机制见[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html#七异步保存)）；
-- `torchtitan/models/flux/inference/infer.py`：构造同一个 `FluxTrainer`，从配方的 `checkpointer` 加载权重，按 rank 轮流分 prompt 生成并存图（文件名带 prompt 序号）。把 `load_only=True` 和 `exclude_from_loading` 写进评测用的配方，就只加载模型（第八章）。
+- `torchtitan/models/flux/inference/infer.py`：构造同一个 `FluxTrainer`，从配方的 `checkpointer` 加载权重，按 rank 轮流分 prompt 生成并存图（文件名带 prompt 序号）。把 `load_only=True` 和 `exclude_from_loading` 写进评测用的配方，就只加载模型。
 
-**解决了什么**：训练只付出存 checkpoint 的时间；评测卡上的生成可以开大 batch，不受训练的并行方式约束。**没解决的**：评测结果比训练晚一个间隔；要多一组卡、多一份存储（checkpoint 至少要保留到评测读完），以及一套发现 checkpoint、调度评测、回写结果的流程。
+**解决了什么**：训练只付出存 checkpoint 的时间；评测卡上的生成可以开大 batch，不受训练的并行方式约束。
+
+**没解决的**：评测结果比训练晚一个间隔；要多一组卡、多一份存储（checkpoint 至少要保留到评测读完），以及一套发现 checkpoint、调度评测、回写结果的流程。
 
 评测卡要多少，按「一次评测的 GPU 秒 ≤ 一个间隔的墙钟时间 × 卡数」算：
 
@@ -604,7 +593,21 @@ $$
 
 Table: 异步评测要跟上训练所需的 H100 数（torchtitan flux_dev，8 卡训练）
 
-**每 1000 步一次 FID-10K，要和训练一样多的卡**；放宽到每 5000 步，1–2 张卡就够。频率与样本数是这一方案唯一要调的两个旋钮。
+**每 1000 步一次 FID-10K，几乎要和训练一样多的卡**；放宽到每 5000 步，1–2 张卡就够。频率与样本数是这一方案唯一要调的两个旋钮。
+
+**怎样接起来**。两组卡挂同一个共享存储，写两个配方，外加一个监视脚本：
+
+1. **训练配方**：validator 的 `save_img_count` 设成 0，只算验证 loss；checkpointer 每 1000 步异步保存，并把 `last_save_model_only` 设成 `False`，否则最后一步会写到另一个目录 `checkpoint/exports/step-N`，监视脚本扫不到；
+2. **评测配方**：`load_only=True`，`exclude_from_loading` 排除优化器、学习率调度器和数据状态。排除优化器时必须连 `lr_scheduler` 一起排除，否则配置检查会报错；
+3. **监视脚本**：每分钟扫一次 checkpoint 目录，看到 `step-N/.metadata`（DCP 写完才有）就用 `infer.py` 加载这一步、生成一批图。
+
+有两个数要提前定：
+
+- 每个 checkpoint 约 133 GiB（参数加 Adam 的两个矩），`keep_latest_k` 默认只留最近 10 个。评测落后训练超过 10 个间隔，checkpoint 还没读就被删了；
+- 评测时一次生成 16 个 prompt，加上 CFG 每次前向是 24,576 个 token，高于第四章的门槛，all-gather 藏得住，每张图接近 2.6 s。
+
+> [!NOTE]
+> 评测卡也可以不用训练框架，换成推理引擎（[《引擎对照》](/diffusion-engines-compared-sglang-diffusion-vllm-omni-xdit.html)），批量生成更快。只是要把跳步缓存、少步采样这类会改变图的加速关掉，否则量出来的是加速方法的损失，不是 checkpoint 的好坏。
 
 ### 3. 方案三：只算便宜的代理指标
 
@@ -628,7 +631,11 @@ Table: 异步评测要跟上训练所需的 H100 数（torchtitan flux_dev，8 �
 
 实际的训练通常把三种组合起来：**方案三在训练卡上每几百到一千步做，方案二在 checkpoint 上每几千步算 FID、GenEval，方案一只在调试小模型时用。**Megatron-Bridge 的扩散配方默认就是方案三加「读 checkpoint 的推理脚本」。
 
-### 5. 小结
+### 5. 在卡上比较三种设置
+
+训练与评测各用一组卡（各 8 张 H100 时数字与本文对得上，卡少时换成 `flux_debugmodel` 看趋势），依次跑 `flux_dev`（不验证）、`flux_dev_val`（每卡生成 50 张）和只算 loss 的训练配方。用第 1000 步与第 2000 步两行日志的时间戳相减，与第四章的 5.1% 和 0.4% 对照。不要看 `time_metrics/end_to_end(s)`：验证之后的第一步会重置计时窗口，验证花的时间不在里面。
+
+### 6. 小结
 
 - 方案一（同步）：不需要额外资源，训练停的时间 = 评测的时间，生成还被 all-gather 拖慢；diffusers 只在主进程上生成，其他卡空等。
 - 方案二（异步）：训练只付出存 checkpoint 的时间，评测卡数 = 生成量 × 每张时间 / 间隔时间，每 1000 步一次 FID-10K 要 7 张 H100。
@@ -640,7 +647,7 @@ Table: 异步评测要跟上训练所需的 H100 数（torchtitan flux_dev，8 �
 
 ### 1. EMA 权重落后训练权重多少步
 
-[EMA](# "tip: Exponential Moving Average，指数移动平均：每步按 θ_ema ← d·θ_ema + (1−d)·θ 更新一份平均权重") 权重是训练权重按衰减系数 $$d$$ 做的指数平均，它的显存、更新开销与 checkpoint 见[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)。这里只关心一件事：**它反映的是多久以前的权重**。指数平均的有效窗口约 $$1 / (1 - d)$$ 步。diffusers 的 `EMAModel` 默认不开 warmup，第 $$s$$ 步的衰减系数是：
+[EMA](# "tip: Exponential Moving Average，指数移动平均：每步按 θ_ema ← d·θ_ema + (1−d)·θ 更新一份平均权重") 权重怎样更新、占多少显存见[《扩散训练目标对系统的影响》](/diffusion-training-objective-system-costs.html)。这里只关心一件事：**它反映的是多久以前的权重**。衰减系数是 $$d$$ 时，有效窗口约 $$1 / (1 - d)$$ 步。diffusers 默认的衰减是：
 
 $$
 d_s = \min\!\left(\frac{1 + s}{10 + s},\ 0.9999\right), \qquad \frac{1}{1 - d_s} = \frac{10 + s}{9}
@@ -703,223 +710,7 @@ Table: EMA 权重与训练权重各用在哪
 - diffusers 默认设置下 EMA 的有效窗口是 $$(10 + s) / 9$$ 步，约 9 万步之后固定为 1 万步；EMA 生成的图反映的是几千步之前的模型。
 - 在训练卡上用 EMA 验证要 store / copy_to / restore 三次搬运，12B 模型 fp32 每次 48 GB；放到异步评测里，评测卡直接加载 EMA，训练卡上不用交换。
 
-## 八、练习
-
-### 1. 评测账本脚本
-
-把本文的全部数字写成一个脚本，纯 Python，任何机器上都能跑。改 `LOCAL_BS`、`save_img_count`、分辨率、评测频率，看一次验证与评测卡数怎样变。
-
-```python title="eval_ledger.py：训练中评测的算力账"
-"""训练中评测的算力账（按公式估算，不是实测）。
-H100 SXM BF16 稠密峰值 989 TFLOPS，MFU 0.4。"""
-PEAK = 989e12
-GPU_S = PEAK * 0.4       # 每卡每秒有效 FLOPs
-VAE_S = PEAK * 0.2       # VAE 编码的 MFU 取 0.2
-NVLINK = 300e9           # all-gather 有效带宽（单向）
-
-
-def fwd(n, p_tok, layers, d, batch=1):
-    """一次前向：2·P_tok·N + 4·L·N²·d（双向 attention）。"""
-    return batch * (2 * p_tok * n + 4 * layers * n**2 * d)
-
-
-# FLUX.1-dev，torchtitan flux_dev：256²，T5 512 token
-P = 11.9e9               # 参数量：决定 all-gather 字节
-PTOK = 57 * 12 * 3072**2  # 6.45B：决定 FLOPs
-T5 = 4.845e12            # T5-XXL 编码 512 token
-VAE = 0.27e12            # VAE 编码一张 256²
-BS = 32                  # 每卡 batch，训练与验证相同
-
-f256 = fwd(768, PTOK, 57, 3072)
-f1024 = fwd(4608, PTOK, 57, 3072)
-
-# 一步训练：DiT 全量重算 4 倍前向 + 编码
-enc = BS * T5 / GPU_S + BS * VAE / VAE_S
-t_step = BS * 4 * f256 / GPU_S + enc
-
-# 生成一张图：每次前向 batch 2，FSDP 收齐参数
-gather = P * 2 * 7 / 8 / NVLINK
-f_cfg = fwd(768, PTOK, 57, 3072, batch=2)
-t_fwd = max(f_cfg / GPU_S, gather)
-t5_gather = 4.76e9 * 2 * 7 / 8 / NVLINK
-t_img = 50 * t_fwd + 2 * max(T5 / GPU_S, t5_gather)
-# 验证 loss 一个 batch：编码 + 一次前向
-t_loss = BS * f256 / GPU_S + enc
-
-print(f"前向 256² {f256/1e12:.2f} T，1024² {f1024/1e12:.1f} T")
-print(f"一步训练 {t_step:.2f} s")
-print(f"生成一次前向：计算 {f_cfg/GPU_S*1e3:.0f} ms，"
-      f"all-gather {gather*1e3:.0f} ms")
-print(f"生成一张图 {t_img:.2f} s，loss 一个 batch {t_loss:.2f} s")
-
-for cnt in (50, -1, 0):
-    n_img = 12 * BS if cnt == -1 else cnt
-    t = n_img * t_img + 12 * t_loss
-    print(f"save_img_count={cnt}: 生成 {n_img} 张，{t:.0f} s"
-          f" = {t/t_step:.0f} 步，每 1000 步 +{t/(1000*t_step):.1%}")
-
-# 另一组卡批量生成：每卡一份完整权重，不通信
-img256 = (50 * 2 * f256 + 2 * T5) / GPU_S
-img1024 = (50 * 2 * f1024 + 2 * T5) / GPU_S
-img1024_28 = (28 * f1024 + T5) / GPU_S   # 28 步、无 CFG
-print(f"每张图：256² {img256:.2f} s，1024² {img1024:.1f} s，"
-      f"1024² 28 步 {img1024_28:.2f} s")
-
-for name, n, t1 in (("FID-10K 256²", 10_000, img256),
-                    ("FID-30K 256²", 30_000, img256),
-                    ("FID-30K 1024²", 30_000, img1024),
-                    ("GenEval 256²", 553 * 4, img256),
-                    ("GenEval 1024² 28 步", 553 * 4, img1024_28)):
-    gs = n * t1
-    print(f"{name}: {gs/3600:.1f} GPU 时，8 卡 {gs/8/60:.0f} min"
-          f" = {gs/8/t_step:.0f} 步训练")
-
-# 异步：评测卡数 = 一次评测的 GPU 秒 / K 步的墙钟时间
-for n, k in ((10_000, 1000), (10_000, 5000),
-             (5_000, 5000), (30_000, 5000)):
-    print(f"FID-{n//1000}K 每 {k} 步：{n*img256/(k*t_step):.1f} 张卡")
-
-# 打分模型的算量（每张图）
-inception = 2 * 5.71e9   # torchvision：5.71 G 次乘加
-clip = 2 * 0.304e9 * 257 + 2 * 0.123e9 * 77
-print(f"Inception {inception/1e9:.0f} GFLOPs，CLIP-L {clip/1e12:.2f} T")
-
-
-# Wan2.1-14B：VBench 946 个 prompt × 5 段
-def wan(n):
-    return (2 * 11.95e9 * n + 4 * 40 * n**2 * 5120
-            + 4 * 40 * n * 512 * 5120)
-
-
-for tag, n in (("720p", 75_600), ("480p", 21 * 30 * 52)):
-    gen = 100 * wan(n)
-    gh = 946 * 5 * gen / GPU_S / 3600
-    print(f"Wan {tag}：一段 {gen/1e15:.0f} P"
-          f"（{gen/GPU_S/60:.1f} GPU 分钟）"
-          f" = {gen/(3*wan(n)):.0f} 个训练样本，"
-          f"VBench {gh:,.0f} GPU 时")
-
-# Qwen3-VL-8B：每 500 步，32 个迭代 × GBS 32
-ev = 32 * 32 * 84.4e12   # 一次前向：视觉 17.4 + 语言 67.0
-for tag, tr in (("全量", 253e12), ("第一阶段", 158e12)):
-    r = ev / (32 * tr)
-    print(f"Qwen3-VL {tag}：一次验证 = {r:.1f} 步，+{r/500:.1%}")
-# MMMU 900 题：每题一张 1024² 图 + 200 文本 token 的预填充
-n = 1024 + 200
-pre = 5.80e12 + 2 * 7.57e9 * n + 2 * 36 * n**2 * 4096
-print(f"MMMU 预填充 {900*pre/1e15:.0f} P")
-
-# EMA：diffusers 默认 decay = min((1+s)/(10+s), 0.9999)
-print(f"EMA 交换搬 {2*P*4/1e9:.0f} GB，"
-      f"PCIe 50 GB/s {2*P*4/50e9:.1f} s")
-for s in (1_000, 9_000, 18_000, 30_000, 89_990):
-    d = min((1 + s) / (10 + s), 0.9999)
-    print(f"第 {s} 步：decay {d:.5f}，窗口 {1/(1-d):,.0f} 步")
-```
-
-可以试的改动：
-
-1. 把 `BS` 改成 4：训练一步变短，生成一张图的时间不变，一次验证相当于多少步？
-2. 把 `f_cfg` 的 `batch` 从 2 改成 32（一次生成 16 个 prompt），`t_img` 再除以 16：all-gather 还卡不卡？一次验证的 50 张图要多久？
-3. 给 FID-10K 换成 1024²，异步每 5000 步一次要几张卡？
-
-### 2. 把 torchtitan 的验证改成异步
-
-这一项要 GPU：训练与评测各一组卡（各 8 张 H100 时数字与本文对得上；卡少时换成 `flux_debugmodel` 看趋势）。两组卡挂同一个共享存储。
-
-**第一步：写两个配方。**在第三章的 `flux_eval_recipes.py` 后面加上训练用和评测用的各一个：
-
-```python title="flux_eval_recipes.py（续）：异步评测的训练配方与评测配方（没有实跑）"
-import os
-
-from torchtitan.models.flux.trainer import Inference
-
-
-def flux_dev_async_train():
-    """训练：只算验证 loss，每 1000 步异步存 checkpoint。"""
-    config = flux_dev_val()
-    # !ref noimg
-    config.validator.save_img_count = 0
-    config.checkpointer = CheckpointManager.Config(
-        interval=1000,
-        async_mode="async",
-        # !ref fulllast
-        last_save_model_only=False,
-    )
-    return config
-
-
-def flux_dev_async_eval():
-    """评测：只加载模型，按 prompt 文件生成。"""
-    config = flux_dev()
-    config.checkpointer = CheckpointManager.Config(
-        load_only=True,
-        # !ref excl
-        exclude_from_loading=["optimizer", "lr_scheduler", "dataloader"],
-    )
-    config.inference = Inference(
-        prompts_path=os.environ["EVAL_PROMPTS"],
-        save_img_folder=os.environ["EVAL_OUT"],
-        local_batch_size=16,
-        img_size=256,
-        sampling=SamplingConfig(
-            enable_classifier_free_guidance=True,
-            classifier_free_guidance_scale=5.0,
-            denoising_steps=50,
-        ),
-    )
-    return config
-```
-
-**说明**：
-
-1. [`save_img_count = 0`](#noimg) 让 validator 跳过生成、只算 12 个 batch 的验证 loss（第三章源码里 `image_idx >= 0` 立刻成立，`break`）。
-2. [`last_save_model_only=False`](#fulllast)：默认的 `True` 会把最后一步写到另一个目录 `checkpoint/exports/step-N`，下面的脚本扫不到；设成 `False` 后最后一步也在 `checkpoint/step-N`。
-3. [`exclude_from_loading`](#excl) 排除优化器时必须把 `lr_scheduler` 一起排除，否则配置检查会报错。
-4. 每个 checkpoint 约 133 GiB（参数加 Adam 的两个矩），`keep_latest_k` 默认只留最近 10 个。评测落后训练不能超过 10 个间隔，否则还没读就被删了。
-
-**第二步：训练节点启动训练。**
-
-```bash title="训练节点：方案三 + 存 checkpoint"
-MODULE=flux_eval_recipes CONFIG=flux_dev_async_train NGPU=8 \
-  ./run_train.sh --output-dir /shared/flux_run
-```
-
-**第三步：评测节点上发现新的 checkpoint 就生成。**
-
-```bash title="评测节点：eval_watch.sh"
-#!/usr/bin/env bash
-# 发现训练写完的新 checkpoint，就加载它生成一批图
-set -euo pipefail
-# 训练的输出目录，checkpoint 在 $RUN/checkpoint/step-N
-RUN=${RUN:-/shared/flux_run}
-# 每行一个 prompt，行数要不少于评测卡数
-export EVAL_PROMPTS=${EVAL_PROMPTS:-./eval_prompts.txt}
-done_steps=" "
-while true; do
-  for d in "$RUN"/checkpoint/step-*; do
-    [ -f "$d/.metadata" ] || continue          # DCP 写完才有 .metadata
-    step=${d##*step-}
-    case "$done_steps" in *" $step "*) continue ;; esac
-    EVAL_OUT="eval/step-$step" \
-    ENTRYPOINT=torchtitan.models.flux.inference.infer \
-    MODULE=flux_eval_recipes CONFIG=flux_dev_async_eval NGPU=8 \
-      ./run_train.sh --output-dir "$RUN" --resume-step "$step"
-    done_steps="$done_steps$step "
-  done
-  sleep 60
-done
-```
-
-**说明**：
-
-1. 命令行只剩两项：`--output-dir` 指到训练的输出目录，`--resume-step` 指定读哪一步；其余都在配方里，随步数变的输出目录用环境变量传。
-2. `local_batch_size=16` 加上 CFG 每次前向是 32 条序列、24,576 个 token，高于第四章的门槛，all-gather 藏得住，每张图接近 2.6 s。
-3. 生成的图在 `$RUN/eval/step-N/` 下，文件名带 prompt 序号，可以接着算 FID 与 CLIP score。
-
-**第四步：比较三种设置的总时间**：`flux_dev`（不验证）、`flux_dev_val`（每卡生成 50 张）、`flux_dev_async_train`。用第 1000 步与第 2000 步那两行日志的时间戳相减，与第四章的 5.1% 和 0.4% 对照。不要看 `time_metrics/end_to_end(s)`：验证之后的第一步会重置计时窗口，验证花的时间不在里面。
-
-## 九、本文小结
+## 八、本文小结
 
 1. **生成模型的评测是一次推理。**扩散模型的验证 loss 要固定时间步才可比，也测不到采样路径；看生成质量要生成，一张图 50 步 × CFG 2 = 100 次前向。
 2. **torchtitan 的 validator 与训练同步执行**，`flux_dev` 不带，要自己写进配方。本文的配置是每 1000 步一次，每卡 12 个 batch（与训练同为 32 个样本）算固定 8 个时间步的验证 loss，前 50 个样本各生成一张图；`freq` 与 `save_img_count` 的默认值（10、-1）不能直接用。
@@ -929,7 +720,13 @@ done
 6. **三种放法**：同步让训练停下等；异步只付出存 checkpoint 的时间，评测卡数 = 生成量 × 每张时间 / 间隔时间（FID-10K 每 1000 步要 7 张 H100）；代理指标每次十几秒。常见组合是训练卡上算代理指标，checkpoint 上异步算正式指标。
 7. **监控用训练权重，正式指标用 EMA 权重。**diffusers 默认的 EMA 有效窗口是 $$(10 + s) / 9$$ 步；在训练卡上用 EMA 验证要搬 2 × 48 GB，放到异步评测里直接从 checkpoint 加载 EMA 就不用交换。
 
-## 十、自测
+**配套代码**：在 [ai-learning-labs](https://github.com/arganzheng/ai-learning-labs) 的 `multimodal-training-infra/` 里。`eval_ledger.py` 重算本文的全部数字，只用 Python 标准库；`torchtitan_flux_eval/` 是第三章的验证配方、第六章异步评测的两个配方与监视脚本，按 v0.5.0 的配置类写，没有在 GPU 上跑过。`eval_ledger.py` 可以试这几处改动：
+
+1. 把 `BS` 改成 4：训练一步变短，生成一张图的时间不变，一次验证相当于多少步？
+2. 把 `f_cfg` 的 `batch` 从 2 改成 32（一次生成 16 个 prompt），`t_img` 再除以 16：all-gather 还卡不卡？50 张图要多久？
+3. FID-10K 换成 1024²，异步每 5000 步一次要几张卡？
+
+## 九、自测
 
 1. 给 torchtitan `flux_dev` 配上第三章的 validator，8 卡一次验证一共生成多少张图、算多少个样本的验证 loss？最后落盘几张图？
 
@@ -981,15 +778,9 @@ done
    </details>
 
 [^q0]: 一次验证按每卡算：12 个 batch，验证 batch 与训练相同（每卡 32 个样本），384 个样本各做一次前向算固定时间步的验证 loss，约 15 s；前 50 个样本（`save_img_count=50`，每个 rank 各自计数）各生成一张 256² 图，50 步、CFG 拼成 batch 2，每次前向只有 1536 个 token，FSDP 收齐 20.8 GB 参数要 69 ms、比计算的 52 ms 长，一张图约 3.53 s，50 张 176 s。合计约 192 s，一步训练（全量重算）3.78 s，相当于 51 步，每 1000 步多 5%，九成多在生成；按算量只算约 39 步，差的是 all-gather。若 `save_img_count=-1`，384 张图，约 363 步、36%；只算 loss 时 4 步、0.4%。`flux_dev` 本身不带 validator，这组参数（每 1000 步、12 个 batch、50 张）要自己写进配方。以上按公式估算。详见[第四章](#四一次验证相当于多少步训练)。
-
 [^q1]: FID 至少要 1 万张图。256²、50 步 CFG 时一张 1.04 P，批量生成（每卡一份完整权重、不通信、MFU 0.4）约 2.64 s，1 万张 7.3 GPU 时：在 8 张训练卡上同步做要停约 55 分钟，相当于 870 步训练，每 1000 步一次就让墙钟时间接近翻倍。交给另一组卡异步做，评测卡数 = 生成量 × 每张时间 / 间隔的墙钟时间：每 1000 步（63 分钟）一次要 7 张 H100，每 5000 步一次要 1.4 张；训练只付出存 checkpoint 的时间（异步保存只阻塞几秒），评测结果晚一个间隔。Inception 特征提取每张 11 GFLOPs，可以忽略。详见[第五章](#五指标的算力账)与[第六章](#六三种放法)。
-
 [^q2]: LLM 与 VLM 的验证是 1 次前向的 loss，和训练同一个函数：Megatron-Bridge 默认每 500 步、32 个迭代 × GBS 32，Qwen3-VL-8B 全量训练时一次验证约 10.7 步、占 2.1%，第一阶段 17.1 步、占 3.4%。VLM 的基准题要自回归解码，Megatron-Bridge v0.8.0 不带，通常把 checkpoint 交给外部评测框架离线跑；MMMU 900 题的预填充约 22 P，时间花在解码上。扩散模型的验证 loss 有两个问题：它随时间步变，随机时间步时两次验证不可比（torchtitan 固定 8 个时间步轮转来解决）；它只检查单步预测，测不到 50 步采样路径、CFG、VAE 解码与多样性的问题，所以还要真的生成图。详见[第二章](#二llmvlm-与扩散模型的训练中评测)。
-
 [^q3]: torchtitan 的 `FluxValidator.validate` 每次重建验证数据加载器（同一批 COCO 样本），对每个 batch 先逐个 prompt 生成图（一次一张，CFG 拼成 batch 2，50 步，直到每卡 `save_img_count` 张），再对整个 batch 编码、按 $$t_k = (k + 0.5)/8$$ 轮转的固定时间步加噪、一次前向算 MSE，最后 all-reduce 求平均；它在保存 checkpoint 之后同步执行，第 1 步和每 `freq` 步一次（本文配 1000，默认是 10）。Megatron-Bridge 的 FLUX 与 Wan 配方每 2000 步调通用的 `evaluate`，用训练的 forward step 做 32 个迭代的前向，时间步随机采样，只算 loss；`_last_batch` 被存下却没有代码使用，训练中不生成图，生成用 `inference_flux.py` / `inference_wan.py` 读 checkpoint。详见[第三章](#三torchtitan-的-validator一次验证做了什么)。
-
 [^q4]: FID 生成几千到几万张（常见 10K、30K），用 Inception-v3 的 2048 维特征比较分布；CLIP score 对每张图与 prompt 算 CLIP 相似度，常与 FID 共用一批图；GenEval 553 个 prompt × 4 张 = 2,212 张，用 Mask2Former 检测物体、数量、颜色、位置；VBench 946 个 prompt × 5 段 = 4,730 段视频，16 个维度各用一个打分模型。打分的算量可以忽略（Inception 每张 11 GFLOPs、CLIP-L 0.18 T，生成一张 256² 图 1033 T），算力 99.9% 以上在生成：256² FID-10K 7.3 GPU 时，1024² FID-30K 157 GPU 时，GenEval 1.6–3.2 GPU 时，Wan 720p 的 VBench 约 2,166 GPU 时。详见[第五章](#五指标的算力账)。
-
 [^q5]: 方案一在训练卡上同步做：不要额外资源，但训练停的时间就是评测的时间，而且 FSDP 下小 batch 生成被 all-gather 卡住；diffusers 只在主进程生成，其他 7 张卡空等。方案二存 checkpoint 交给另一组卡：训练只付出存 checkpoint 的时间，代价是多一组卡（数量 = 生成量 × 每张时间 / 间隔时间）、存储与调度，结果晚一个间隔。方案三只算代理指标（固定时间步的验证 loss、固定 seed 的小图集与它的 CLIP score）：每次十几秒，但只能说明训练正常，不能代替正式指标。常见组合是方案三加方案二。详见[第六章](#六三种放法)。
-
 [^q6]: 看训练是否正常用训练权重，它反映当前这一步；正式指标、选 checkpoint 与发布用 EMA 权重。diffusers 默认的 EMA 衰减系数是 $$\min((1+s)/(10+s), 0.9999)$$，有效窗口 $$(10+s)/9$$ 步，约 9 万步后固定为 1 万步，所以 EMA 生成的图反映几千步之前的模型。两份都用时生成量翻倍。在训练卡上用 EMA 验证要 `store`（训练权重拷到 CPU）、`copy_to`、`restore`，11.9B 参数 fp32 一次验证经 PCIe 搬 96 GB、约 2 s，并占 48 GB 主机内存；异步评测直接从 checkpoint 加载 EMA，训练卡上不用交换。详见[第七章](#七用-ema-权重还是训练权重生成)。

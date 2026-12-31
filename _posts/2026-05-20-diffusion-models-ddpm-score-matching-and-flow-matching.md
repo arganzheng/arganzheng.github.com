@@ -1,7 +1,7 @@
 ---
 layout: post
 series: multimodal
-title: "多模态（06）：扩散模型（上）：DDPM——加噪、去噪与「预测噪声」"
+title: "多模态（06）：扩散模型（上）——DDPM：加噪、去噪与「预测噪声」"
 subtitle: "Diffusion I: DDPM — Forward Noising, Reverse Denoising, the ELBO, and DDIM"
 tags: [AI, Multimodal, Diffusion, Generative Models]
 catalog: true
@@ -17,6 +17,48 @@ updated: 2026-10-18
 > **"扩散模型学的是去噪"——去掉噪声为什么等于学会了生成？[^q0] 训练目标从一个复杂的变分下界怎么变成了一行 MSE？DDIM 为什么能 1000 步跳到 50 步？[^q1]**
 
 ## 一、总览
+
+### 1. 两篇共同的问题与分工
+
+上、下两篇一起回答一个问题：**怎样训练一个网络，让它从一团纯噪声走到一张图，并且听 prompt 的？**
+
+两篇按**先走通一遍，再换角度和改进**来分。上篇只用 DDPM 一种说法，把加噪、训练、采样从头推到尾。下篇不换网络，先用分数和速度两种说法重新解释它，再讲两个实际模型都要用的技术：噪声调度和 CFG。三种说法放在一篇里同时推，记号会互相干扰，所以先学会一种。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：扩散模型两篇的主线：上篇（蓝色）用 DDPM 把训练和采样走通，下篇（灰色）换两种视角并讲调度与 CFG
+flowchart TB
+    subgraph UP["上篇：用 DDPM 走通一遍"]
+        direction TB
+        A1["<b>加噪</b><br/>• 规则固定，不用学<br/>• 一步就能算出任意时刻的带噪样本"]
+        A2["<b>训练</b><br/>• 从变分下界化简到一行 MSE<br/>• 网络只学一件事：猜出加进去的噪声"]
+        A3["<b>采样</b><br/>• 从纯噪声一步步往回走，要 1000 步<br/>• DDIM 跳步，20–50 步"]
+        A1 -->|"训练样本随取随有"| A2
+        A2 -->|"猜出噪声就知道往哪走"| A3
+    end
+    subgraph DOWN["下篇：换两种视角，再加两个技术"]
+        direction TB
+        B1["<b>分数：score matching</b><br/>• 预测噪声等于预测密度上升最快的方向<br/>• 采样就是解一个 ODE"]
+        B2["<b>速度：flow matching</b><br/>• 按直线路径训练，少步时误差更小<br/>• 实际轨迹仍会弯，reflow 再拉直"]
+        B3["<b>噪声调度与 CFG</b><br/>• 训练时哪些噪声水平多学<br/>• 采样时把结果往 prompt 的方向推"]
+        B1 -->|"那就直接学速度"| B2
+        B2 -->|"网络学什么定了，再看怎样学好、怎样听 prompt"| B3
+    end
+    A3 -->|"DDIM 为什么能跳步"| B1
+    classDef on fill:#dbeafe,stroke:#1d4ed8,stroke-width:3px,color:#222
+    classDef off fill:#f3f4f6,stroke:#9ca3af,color:#6b7280
+    class A1,A2,A3 on
+    class B1,B2,B3 off
+```
+
+| 篇 | 视角 | 回答什么 |
+|---|---|---|
+| 上篇（本篇） | DDPM：预测噪声 | 去掉噪声为什么等于学会了生成<br/>变分下界怎样变成一行 MSE<br/>1000 步怎样跳到 50 步 |
+| [下篇](/score-matching-flow-matching-and-classifier-free-guidance.html) | 分数、速度，再加调度与 CFG | 三种视角为什么是同一件事<br/>为什么能用更少的步数采样<br/>CFG 的 $$w$$ 在做什么 |
+
+Table: 扩散模型：上、下两篇的分工
+
+### 2. 本篇的主线
 
 本篇先讲扩散的直觉和文生图的训练、采样流程（第二章），再按"前向 → 反向 → 训练目标 → 采样"推导 DDPM（第三到六章），最后讲加速（第七章）。推导各章先给公式与手算，再给 toy 上跑出来的结果。
 
@@ -58,7 +100,7 @@ flowchart TB
 - **DDIM 与确定性采样**：同一个网络配一条确定性的反向路径，可以大步走，toy 上 20 步接近 1000 步（[第七章](#七ddim-与确定性采样)）。
 - **动手**：在 CIFAR-10 上复现训练与两种采样，按 $$t$$ 分桶看训练 MSE（[第八章](#八动手建议)）。
 
-### 1. 本文的章节安排
+### 3. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
@@ -367,6 +409,8 @@ CIFAR-10（$$32^2$$）上从零训一个小 DDPM（约 35M 参数的 U-Net，`di
 Table: DDPM 的公式小结
 
 配套代码：本文全部 toy 数字与五张图由 [`multimodal/06_ddpm_toy.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/multimodal/06_ddpm_toy.py) 产生（`forward` / `closedform` / `train` / `sample` / `ddim` 五个子实验；模型与调度在同目录 `_diffusion_toy.py`），CPU 一分钟。下篇的 flow matching 与 CFG 实验复用这里训好的模型。
+
+到这里，训练和采样已经走通：网络学会猜噪声，就能从纯噪声走回数据。还有两件事没讲：论文和新模型里常见的分数、速度，和这里的噪声是什么关系；prompt 怎样控制生成的内容。[《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html)接着讲。
 
 ## 十、自测
 
