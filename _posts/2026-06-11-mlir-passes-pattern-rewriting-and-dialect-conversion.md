@@ -651,7 +651,7 @@ TritonGPUTypeConverter::TritonGPUTypeConverter(MLIRContext *context, int numWarp
 
 Table: TritonGPUTypeConverter 对三种类型的处理
 
-③ 是 TTGIR 里每个张量初始 layout 的来源，按 shape、`num_warps`、`threads_per_warp` 算，算法见[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)。④ 是「两边 layout 不同时插什么」，本章第 5.2 节 会用到。
+③ 是 TTGIR 里每个张量初始 layout 的来源，按 shape、`num_warps`、`threads_per_warp` 算，算法见[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)。④ 是「两边 layout 不同时插什么」，本章第 5.2 节会用到。
 
 ### 4. `ConversionPattern`：怎样重建一个 op
 

@@ -9,11 +9,6 @@
   zh: TVM 的低层张量程序 IR
   say: T-I-R
   desc: TVM 的低层张量程序 IR
-- term: TE
-  full: Tensor Expression
-  zh: TVM 的张量表达式与调度接口
-  say: T-E
-  desc: TVM 的张量表达式与调度接口
 - term: MFMA
   full: matrix fused multiply-add
   zh: AMD CDNA 的矩阵指令
