@@ -192,7 +192,7 @@ API Server 给每个副本算一个负载分，发给分低的那个：
 | 每次 All-Reduce 要等几张卡 | 4 张 | 8 张 |
 | 两边的 4 张卡之间 | 不通信 | 每层 2 次 All-Reduce |
 | 前缀缓存 | 两份，互不可见 | 一份 |
-| 坏一张卡 | 另一个副本还能服务 | 整个服务停 |
+| 坏一张卡 | 一条命令起的：整个服务停；两个副本各自单独起的：另一个还能服务 | 整个服务停 |
 | 适合 | 模型不大、请求很多 | 模型大、单个请求要快 |
 
 Table: 8 张 H100 跑 Llama-3-70B 的两种用法
@@ -224,12 +224,12 @@ DP 是每张卡处理不同的请求，TP 是几张卡一起算同一个请求�
 
 ![Column Parallel 与 Row Parallel 的切法](/img/in-post/multi-gpu-scaling-strategies-column-row-parallel.svg)
 
-上排和下排是前后两个不同的矩阵。d 是每张卡分到的列数或行数。
+上排的 $$W_1$$ 和下排的 $$W_2$$ 是前后两个矩阵，$$W_{10}$$ 是 $$W_1$$ 分到第 0 张卡的那一份。d 是每张卡分到的列数或行数。
 
 | | Column Parallel | Row Parallel |
 |---|---|---|
 | 每张卡的输入 | 完整的 X | 输入的一段 |
-| 每张卡算出 | 输出的一段：$$Y_i = XW_i$$ | 部分和：$$Z_i = Y_iW_i$$ |
+| 每张卡算出 | 输出的一段：$$Y_i = XW_{1i}$$ | 部分和：$$Z_i = Y_iW_{2i}$$ |
 | 怎样得到完整结果 | 拼起来 | 加起来 |
 | 用在哪里 | Q / K / V Projection，Gate / Up Projection | O Projection，Down Projection |
 
@@ -840,7 +840,9 @@ token 14 要看全部 15 个 token 的 KV，其中 8 个在对面卡上，所以
 
 每张卡都有完整的 KV，所以 PCP 缩短的是 prefill，显存一点没省。它还会增加卡数：TP = 4、PCP = 2 要 8 张卡。v0.35.0 里只支持 MLA 模型：
 
-```bash title="用 PCP 加速长 prompt"
+DeepSeek-V3.2 的权重约 671 GB，8 张 80 GB 的 H100 放不下，要用 8 张 H200（每张 141 GB）：
+
+```bash title="用 PCP 加速长 prompt（8 张 H200）"
 vllm serve deepseek-ai/DeepSeek-V3.2 --tensor-parallel-size 4 \
   --prefill-context-parallel-size 2 --enable-expert-parallel
 ```
@@ -995,7 +997,7 @@ sequenceDiagram
     activate W1
     W0->>W0: worker.execute_model() 前向
     W1->>W1: worker.execute_model() 前向
-    W0<<->>W1: NCCL All-Reduce（TP 组，每层 2 次，走 GroupCoordinator → CudaCommunicator / CustomAllreduce）
+    W0<<->>W1: All-Reduce（TP 组，每层 2 次，用哪种实现见第三章第 7 节）
     deactivate W1
     Note over W1: rank != output_rank，返回值丢弃，不回复
     W0->>X: worker_response_mq.enqueue((SUCCESS, ModelRunnerOutput))

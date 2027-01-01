@@ -495,7 +495,7 @@ Table: 少一个右括号时两种请求的结果
 | `tool_choice` | 一定会调用工具吗 | 调用格式和函数名 | 参数符合 schema | 正常结束时的 `finish_reason` |
 |---|---|---|---|---|
 | `none` | 不会，也不解析 | — | — | `stop` |
-| `auto`，没有工具标 `strict` | 模型自己决定 | 不保证 | 不保证 | 有调用时 `tool_calls`，没有时 `stop` |
+| `auto`，没有工具标 `strict` | 模型自己决定 | 不保证（见下） | 不保证 | 有调用时 `tool_calls`，没有时 `stop` |
 | `auto`，工具标了 `strict` | 模型自己决定 | 保证 | 保证 | 有调用时 `tool_calls`，没有时 `stop` |
 | `required` | 至少一次 | 保证 | 标了 `strict` 才保证 | `tool_calls` |
 | 点名一个函数 | 恰好一次 | 保证 | 标了 `strict` 才保证 | **`stop`** |
@@ -506,6 +506,7 @@ Table: `tool_choice` 与 `strict` 各能保证什么，以及 `finish_reason`
 
 - **点名一个函数时，`finish_reason` 是 `stop`**。这是 OpenAI 的约定，vLLM 照做。客户端如果只在 `finish_reason == "tool_calls"` 时才执行工具，点名函数的调用就会被漏掉。要看 `tool_calls` 里有没有内容；
 - **默认是第二行，什么都不保证**。带了工具而不写 `tool_choice`，就是 `auto`；
+- **`auto` 也有一种情况能保证格式**：请求带了 `parallel_tool_calls: false`，而且没有同时要求 `response_format`。要限制「只调一次」，vLLM 就得约束调用的格式，所以格式和函数名有保证，参数仍然不保证；
 - **`required` 不等于参数正确**。没有 `strict` 时，参数是合法的 JSON，但可能缺字段、类型不对；
 - **保证只对写完的输出成立**。到了 `max_tokens` 被截断，仍然会得到半截 JSON，这时 `finish_reason` 是 `length`；
 - **约束管格式，不管内容**。城市写成「广洲」，它一样放行。
@@ -524,10 +525,11 @@ Table: `tool_choice` 与 `strict` 各能保证什么，以及 `finish_reason`
 |---|---|
 | `auto`，格式约束已生效（`strict` 或 `--tool-strict-level`） | 两者都有效：要么是合法的工具调用，要么是符合 schema 的正文 |
 | `auto`，没有加约束 | 只有正文的 schema 生效，模型就写不出 `<tool_call>` 了 |
-| `required` | 工具优先，正文的 schema 被忽略，服务端日志有一条警告 |
-| 点名一个函数 | 返回 400 |
+| `required`，或点名一个函数 | 工具优先，正文的 schema 被忽略，服务端日志有一条警告 |
 
 Table: 工具调用与 JSON 输出格式同时出现时的结果
+
+会返回 400 的是另一种写法：不用 `response_format`，而是用 vLLM 自己的 `structured_outputs` 字段（`json`、`regex`、`choice` 等），同时又点名一个函数。
 
 智能体常见的需求是「中间调工具，最后给一份 JSON」，对应第一行：给工具标上 `strict`，再设 `response_format`。
 

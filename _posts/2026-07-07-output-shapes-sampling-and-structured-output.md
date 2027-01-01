@@ -376,14 +376,14 @@ batch 里的行则每步重排：`sort_batch_req_ids()` 把带 draft 的请求�
 **说明**：
 
 - B、D、F 结束，槽位 4、2、0 依次还回空闲列表。列表后进先出，所以新来的 G 拿到最后还回的 0；
-- G 把 F 留下的 `min_p` 改写成自己的 0.25，把 `output_bin_counts` 整行清零再重新计数；
+- G 把 F 留下的 `min_p` 改写成自己的 0.25，因为它也开了 penalty，还把 `output_bin_counts` 整行清零再重新计数；
 - 槽位 2、4 里还留着 D、B 的旧值，没有清。映射里没有它们，kernel 读不到；
 - A、C、E 换了行号，槽位没变，它们的状态一个字节都没有搬；
 - 这一步只上传 4 个数的映射 `idx_mapping = [5, 3, 1, 0]`。
 
 > [!NOTE] Java 经验参照：对象池里的对象要自己重置
 >
-> 槽位的用法和对象池一样：借一个编号，用完归还，下一个借到的人看到的是上一个人留下的内容。对象池要求借出时重置所有字段，这里也是：`add_request()` 必须把这个槽位的每一项状态都写一遍，包括「没有设置这个参数」的情况。漏写一项，不会报错，表现是某个请求用上了上一个请求的参数。
+> 槽位的用法和对象池一样：借一个编号，用完归还，下一个借到的人看到的是上一个人留下的内容。对象池要求借出时重置所有字段，这里也是：`add_request()` 必须把这个槽位的每一项状态都写一遍，包括「没有设置这个参数」的情况（例外是 penalties 的计数：没开 penalty 就不清，kernel 也不会去读）。漏写一项，不会报错，表现是某个请求用上了上一个请求的参数。
 >
 > 差别在代价。槽位里的状态是 GPU 上的张量，penalties 的计数表就有几百 MiB，而一步只有十毫秒左右，所以不能靠「每步按当前请求重建一份」来省掉这份心智负担。
 
@@ -560,7 +560,7 @@ if model_output is None:
 **说明**：
 
 - 正常情况：填 bitmask 比 forward 短，被完全遮住，GPU 不多等。
-- 异常情况：请求多、K 大、或每步只有几 ms 时，填 bitmask 比 forward 长，GPU 在 idle 段空转等 RPC 2。`fill_bitmask_parallel_threshold` 就是为此而设。
+- 异常情况：请求多、K 大、或每步只有几 ms 时，填 bitmask 比 forward 长，GPU 在 idle 段空转等 RPC 2。请求超过 128 个（`fill_bitmask_parallel_threshold`）时，vLLM 改用多个线程并行填；开了投机解码就不能并行，所以 K 大时帮不上忙。
 
 **异步调度**下还多一处等待。引擎会在上一步的结果回来之前就发出下一步的 forward，但掩码取决于上一步采出的 token。所以批里有这样的请求时，`step_with_batch_queue()` 照常发 forward，把 `sample_tokens` 推迟到上一步的结果处理完、FSM 推进之后再发。
 
@@ -773,7 +773,7 @@ Table: 第 2 个 draft 不合法时的四行掩码
 **说明**：
 
 1. 掩码在最前（③ 的第一步），所以后面所有处理步骤和拒绝采样看到的都是去掉非法 token 之后的分布；
-2. draft 在采样之后立刻产生（③ 的最后一步），但要等调度器在 ④ 里用 `trim_spec_tokens()` 过滤后才成为下一步的输入；
+2. draft 在采样之后立刻产生（③ 的最后一步），但不随采样结果返回。④ 之后，引擎在 `post_step()` 里另外取回 draft，用 `trim_spec_tokens()` 过滤，才成为下一步的输入。这是同步调度的做法，异步调度见[第 2.1 节](#21-draft-先过一遍-grammar)；
 3. FSM 的真正推进只发生在 ④ 的 `accept_tokens()`；② 里为填掩码做的推进全部 `rollback`。
 
 ## 六、多卡与 PD 分离
@@ -808,7 +808,10 @@ TP 下 `lm_head` 按词表切，每张卡只算出 `[num_tokens, V / tp]` 的一
 2. 用 all-to-all 代替 all-gather：每个 rank 只收自己那几个请求的完整 logits；
 3. 各采各的，再 all-gather 采样结果。
 
-它省的是通信量和重复的采样计算，多出来的是最后一次很小的 all-gather。要求 `max_num_seqs` 不小于 TP 数、`max_logprobs` 不为 `-1`，而且模型实现了 `compute_logits_local()`；不满足时启动就报错。
+它省的是通信量和重复的采样计算，多出来的是最后一次很小的 all-gather。能不能用，分两种情况：
+
+- **下面几种配置，启动就报错**：TP 数是 1；`max_num_seqs` 小于 TP 数；`max_logprobs` 是 `-1`；开了 `return_sampling_mask`；开了 LoRA 而且目标里有 `lm_head`（没指定 `target_modules` 也算有）。
+- **模型没有实现 `compute_logits_local()`**，只打一条警告，退回每个 rank 都采样。
 
 #### 1.4 两种方式的通信量
 
@@ -896,7 +899,7 @@ toy proxy 丢弃 P 的输出 token，D 从空的输出历史开始生成，计�
 
    <details markdown="1"><summary>答案</summary>
 
-   没有计算代价：每步先在 CPU 上看这批请求有没有人用，没有就不发 kernel。但有显存代价：`output_bin_counts` 启动时就按 `max_num_seqs × V` 个 int32 分配。V = 128256、`max_num_seqs = 1024` 时是 501 MiB，每个采样的 rank 各一份。并发用不到 1024 时，调小 `max_num_seqs` 可以省下来。
+   几乎没有计算代价：每步先在 CPU 上看这批请求有没有人用，没有就不发 penalties 的 kernel；只是采样后更新状态时，顺带给计数表加 1。但有显存代价：`output_bin_counts` 启动时就按 `max_num_seqs × V` 个 int32 分配。V = 128256、`max_num_seqs = 1024` 时是 501 MiB，每个采样的 rank 各一份。并发用不到 1024 时，调小 `max_num_seqs` 可以省下来。
 
    </details>
 

@@ -96,10 +96,10 @@ flowchart TB
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 %% 图：一个带 adapter 和图片的请求在原有链路上多走的三步
 flowchart TB
-    IN["<b>请求带进来什么</b><br/>• messages、工具定义、模板开关<br/>• 一个 adapter 名<br/>• 几张图片或一段视频"] --> REND["<b>先压成一串 token id（《从 messages 到 token》）</b><br/>• chat template 把对话与工具定义渲染成 prompt<br/>• 图片位置先放普通占位 token<br/>• 这一步不破坏任何假设，但模板与模型不配是最常见的线上故障"]
-    REND --> SCH["<b>调度：多了两种预算（第二章第 6 节、第三章第 3 节）</b><br/>• 运行中的请求用到的 adapter 个数有上限，超了的请求推迟<br/>• encoder 另有一份计算预算和一块缓存<br/>• 一张图由 encoder 一次编完<br/>• decoder 的 prefill 分块可以切在图中间"]
-    SCH --> HASH["<b>改动一：块哈希多加一个键（第四章）</b><br/>• 加 adapter 名与路径；加（图片哈希，块内偏移）<br/>• 否则同一串 token 在不同 adapter、不同图片下会错误复用 KV"]
-    HASH --> EMB["<b>改动二：embedding 之后盖一层（第三章第 2 节）</b><br/>• 占位 token 查表得到「形状对、值错」的向量<br/>• 再按一张布尔掩码把 encoder 的输出散射进去"]
+    IN["<b>请求带进来什么</b><br/>• messages、工具定义、模板开关<br/>• 一个 adapter 名<br/>• 几张图片或一段视频"] --> REND["<b>先压成一串 token id（《从 messages 到 token》）</b><br/>• chat template 把对话与工具定义渲染成 prompt<br/>• 图片位置先放普通占位 token<br/>• 这一步不破坏任何假设"]
+    HASH --> SCH["<b>调度：多了两种预算（第二章第 6 节、第三章第 3 节）</b><br/>• 运行中的请求用到的 adapter 个数有上限，超了的请求推迟<br/>• encoder 另有一份计算预算和一块缓存<br/>• 一张图由 encoder 一次编完<br/>• decoder 的 prefill 分块可以切在图中间"]
+    REND --> HASH["<b>改动一：块哈希多加一个键（第四章）</b><br/>• 加 adapter 名与路径；加（图片哈希，块内偏移）<br/>• 否则同一串 token 在不同 adapter、不同图片下会错误复用 KV"]
+    SCH --> EMB["<b>改动二：embedding 之后盖一层（第三章第 2 节）</b><br/>• 占位 token 查表得到「形状对、值错」的向量<br/>• 再按一张布尔掩码把 encoder 的输出散射进去"]
     EMB --> LIN["<b>改动三：线性层旁边加一项（第二章第 2 节）</b><br/>• token 不按 adapter 物理重排，只按分好组的行号数组去取<br/>• 每个 LoRA 层多两次 kernel"]
     LIN --> KV["<b>写进 KV，之后与普通请求无区别</b><br/>• 两种扩展的代价形态相反：一个花显存，一个花 KV<br/>• 对照见第五章第 4 节"]
     classDef inp fill:#eef5ff,stroke:#5880b4;
@@ -264,7 +264,9 @@ Table: LoRA 链上的三种编号
 - **`lora_idx` → 槽位**：`lora_idx=1` 这一格查到槽位 1，从 `lora_token_start_loc[1]=2` 开始取 3 个行号（第 0、1、5 行），乘 `lora_a_stacked[1]`。`lora_idx=0` 和 `lora_idx=3` 查到 −1，整格退出。
 - **两个 1 相等只是碰巧**。`lora_idx` 是「本步第几组」：如果请求 C 不在这一步，就没有 −1 那一组，`lora_idx=0` 对应的就是槽位 1（图右下）。
 
-> [!NOTE] lm_head 上的 LoRA 用另一份映射
+> [!NOTE] lm_head 上的 LoRA 默认不生效，打开后用另一份映射
+> 没有指定 `target_modules` 时，vLLM 不给 `lm_head` 和输入 embedding 挂 LoRA。adapter 里带了这两层的权重，也只打一条警告、不使用。要用就加 `--enable-lora-embedding-modules`。
+>
 > `make_lora_inputs()` 还会给出一份 `prompt_lora_mapping`，每个采样位置一个 id。`lm_head` 只算要采样的那几行，行数和 token 数对不上，所以要单独一份。
 
 #### 2.5 shrink 和 expand：两次小矩阵乘
@@ -299,9 +301,10 @@ lora_id = tl.load(lora_ids + lora_idx)
 if lora_id == -1:
     return                                             # 没有 LoRA 的那组 token：整个 program 直接退出
 lora_m_size = tl.load(num_tokens_per_lora + lora_idx)  # 这个 adapter 有几行
-cta_m_offset = pid_m * BLOCK_M
+cta_m_offset = pid_m * BLOCK_M                         # pid_m：第几块行，由 grid 的第一维算出
 if cta_m_offset >= lora_m_size:
     return                                             # 超出这个 adapter 的行数：早退
+cta_m_len = min(BLOCK_M, lora_m_size - cta_m_offset)   # 最后一块不满 BLOCK_M 行时，实际有几行
 lora_m_indices_start = tl.load(lora_token_start_loc + lora_idx)
 ram = tl.load(token_indices_sorted_by_lora_ids + lora_m_indices_start + cta_m_offset + tl.arange(0, BLOCK_M) % cta_m_len)
                                                        # 这个 CTA（= program）要处理的原始行号（gather）
@@ -709,7 +712,7 @@ encoder 用双向注意力，一张图必须整体编码。所以 encoder 预算
 | budget 或 cache 不够，本步还没算到图 | **只算图前面的文本**（`num_new_tokens = start_pos - num_computed_tokens`），图留到下一步 |
 | budget 或 cache 不够，而 prefix cache 命中已经把 `num_computed_tokens` 推到了图中间 | 这一步这个请求一个 token 也不算（`num_new_tokens = 0`） |
 | 设了 `disable_chunked_mm_input=True`，本步窗口只覆盖图的一部分 | 退回到图之前，不切开图；起点已经在图中间时，这一步不算。默认是 `False`，允许切 |
-| 请求被抢占 | 已扣的 encoder budget 加回去 |
+| 用 priority 策略，抢占了一个本步已经排好的请求 | 它扣掉的 encoder budget 加回去。默认的 FCFS 不会抢到本步排好的请求，没有这一步 |
 
 Table: encoder 输入的调度规则
 

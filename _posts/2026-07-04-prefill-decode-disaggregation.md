@@ -379,7 +379,7 @@ Table: 首 token 的两种切分点
 | 自由度 | P 侧可能追求 | D 侧可能追求 | 新增约束 |
 |---|---|---|---|
 | Batch 与调度 | 较高输入吞吐、受控 TTFT、长短 Prompt 公平性 | 稳定 ITL、持续 batch、合适的并发 | 接纳速率与网络、D 容量必须匹配 |
-| TP / PP | 满足 Prompt 计算时限的并行策略 | 满足逐 token 延迟和显存容量的策略 | KV 分片可能需要重组，不能只复制相同 block ID |
+| TP / PP | 满足 Prompt 计算时限的并行策略 | 满足逐 token 延迟和显存容量的策略 | KV 分片可能需要重组，不能只复制相同 block ID；用 NIXL 时只有 P 能开 PP，D 必须 PP = 1 |
 | 硬件与拓扑 | 符合该负载计算、HBM 与通信需求的设备 | 符合该负载带宽、容量与通信需求的设备 | 两侧布局兼容、传输路径和成本 |
 | 实例数量 | 随输入需求变化扩缩 | 随生成需求与驻留量变化扩缩 | 不能让 P 的 KV 产出长期超过 D 的消费能力 |
 
@@ -1313,7 +1313,10 @@ P 把到期时间放在 `remote_blocks_expiry_time` 里交给 D，D 检查两次
 
 #### 6.4 加载失败：fail 还是 recompute
 
-`kv_load_failure_policy` 决定 D 加载失败后怎么办，默认是 `"fail"`，可设为 `"recompute"`。Worker 上报错误 block 后，`Scheduler._update_requests_with_invalid_blocks()` 根据受影响请求的有效前缀决定从哪里重算：第一个失败的块之前算有效，从它开始重算。NIXL 按整个请求上报失败，所以从远端读的部分要全部重算，只留下 D 本地原来就命中的前缀。
+`kv_load_failure_policy` 决定 D 加载失败后怎么办，默认是 `"fail"`，可设为 `"recompute"`。设成 `recompute` 时从哪里开始重算，要看 Connector 怎样上报：
+
+- **NIXL 按请求上报**（`failed_recving`）。`Scheduler._handle_failed_recving()` 把这个请求的 `num_computed_tokens` 直接清零，已经分配的块全部归还，请求重新排队。再次调度时，它和新请求一样查一次本地前缀缓存：能命中多少算多少，其余在 D 本地重算。上一次命中过的块如果已经被驱逐，这次就要从头算。
+- **有的 Connector 按块上报**（`invalid_block_ids`）。`_update_requests_with_invalid_blocks()` 保留第一个坏块之前的部分，从坏块开始重算。
 
 `examples/disaggregated/kv_load_failure_recovery_offline/` 提供了故障注入示例。两种策略的取舍见[第五章第 5 节](#5-失败与状态恢复交接失败节点故障与流式续接)。
 
@@ -1338,7 +1341,7 @@ flowchart TB
         D3 -->|"finished_recving<br/>且无错误块"| D4["<b>更新有效范围</b><br/>解除阻塞，回到可调度"]
         D3 -->|"带错误块，或租约<br/>快到期而放弃读取"| D5{"kv_load_failure_policy"}
         D5 -->|"fail"| D6["<b>请求失败</b><br/>交由上层重试"]
-        D5 -->|"recompute"| D7["<b>保留有效前缀</b><br/>缺失范围本地重算"]
+        D5 -->|"recompute"| D7["<b>已算的清零、块归还</b><br/>重新查本地前缀缓存，其余本地重算"]
         D4 --> D8["<b>末输入 token 前向</b><br/>进入普通 Decode"]
         D7 --> D8
     end
@@ -1409,7 +1412,7 @@ vLLM 不包含池级的路由和控制。它向外提供信息和开关，由外
 | 第五章的问题 | vLLM 提供什么 | 外部系统负责什么 |
 |---|---|---|
 | 路由 | 交接参数 `kv_transfer_params`<br/>排队与 KV 用量等指标 | 选 P 和 D，编排两次请求 |
-| KV Affinity | KV 事件 `KVCacheEvent`（`BlockStored`、`BlockRemoved`） | 维护缓存位置视图，处理丢事件和重启 |
+| KV Affinity | KV 事件 `KVCacheEvent`（`BlockStored`、`BlockRemoved`、`AllBlocksCleared`） | 维护缓存位置视图，处理丢事件和重启；收到 `AllBlocksCleared` 要清掉这个实例的全部记录 |
 | 多轮复用 | `bidirectional_kv_xfer`：P 可以从 D 拉回已有的 KV | 记住每个对话上次的交接参数 |
 | 容量配比与扩缩容 | 单实例的吞吐与延迟指标 | 决定 P、D 各几个实例，何时扩缩 |
 | 背压 | 单实例的接纳上限，如 `--max-num-queued-reqs` | 按 D 的容量限制送进 P 的请求 |

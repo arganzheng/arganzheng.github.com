@@ -250,7 +250,7 @@ GPU 越快，一步越短，CPU 这部分就越显眼。
 **说明**：
 
 - **进程隔离**。Python 有 GIL，一个进程里同一时刻只有一个线程在执行 Python 代码。图中来了一个新请求，tokenize 占了 6 ms，第 2 步的调度只能往后推，GPU 空等 9 ms。分到两个进程以后，tokenize 再慢也不影响调度，GPU 只等调度自己的 3 ms。
-- **异步调度**。剩下的这 3 ms，靠提前排下一步省掉：每步从 13 ms 降到 10 ms。上一步的结果还没出来，下一步怎么排，见[第五章第 2 节](#2-控制面与数据面过界的只有整数)。
+- **异步调度**。剩下的这 3 ms，靠提前排下一步省掉：每步从 13 ms 降到 10 ms。上一步的结果还没出来，下一步怎么排，见[第五章第 2 节](#2-控制面与数据面过界的是-id数量和参数)。
 - **增量传输**。每步都传全量，要重复打包、发送几千个 token id，请求越长越慢。Worker 记下这些以后，后面每步只要告诉它「R1 再算 1 个 token」；写满一个 block 时，再加上新分到的 block id。
 
 **体现在架构上**：Frontend 是单独的进程；EngineCore 只管调度和执行；Worker 里每个请求留一份状态。
@@ -304,7 +304,7 @@ Table: 各种情况都变成「这一步算几个 token」
 
 前三条理念都要靠它：block 对控制面来说只是一个编号，所以分配和共用都不用搬数据；两边分开了，才能同时干活；调度只算数量，所以不用关心模型长什么样。
 
-**体现在架构上**：这是整个架构最重要的一条分界。Frontend 层和 Engine 层是控制面，Worker 层是数据面。五个视图里都看得到它，[第五章第 2 节](#2-控制面与数据面过界的只有整数)专门讲。
+**体现在架构上**：这是整个架构最重要的一条分界。Frontend 层和 Engine 层是控制面，Worker 层是数据面。五个视图里都看得到它，[第五章第 2 节](#2-控制面与数据面过界的是-id数量和参数)专门讲。
 
 **代价**：
 
@@ -350,7 +350,7 @@ Table: 各种情况都变成「这一步算几个 token」
 - **Frontend 层**面对用户。它把文本变成 token id 交给 Engine 层，再把新的 token id 变回文本。
 - **Engine 层**做决定：这一步给哪些请求算，各算几个 token，KV 放在哪。它只用 CPU，不碰张量。
 - **Worker 层**做计算。每张 GPU 一份，按 Engine 层的安排跑模型，采样出下一个 token。
-- **上面两层是控制面，下面一层是数据面**。这是全图最重要的一条分界，[第五章第 2 节](#2-控制面与数据面过界的只有整数)专门讲。
+- **上面两层是控制面，下面一层是数据面**。这是全图最重要的一条分界，[第五章第 2 节](#2-控制面与数据面过界的是-id数量和参数)专门讲。
 - **虚线框不是 vLLM 的**，由别人提供，vLLM 负责选用和调用。从上到下三层，下面两层和[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html#第一张图架构视图)里的分法一致：
   - **第三方库**：例如 Attention Backend 是 vLLM 的接口，真正的 kernel 可以来自 FlashAttention。
   - **GPU 计算软件栈**：把 kernel 交给 GPU 执行，在卡之间传数据。换一家硬件，这一层就换一套，例如 AMD 用 ROCm，昇腾用 CANN。
@@ -507,7 +507,7 @@ def step(self):
     # 2b. execute：趁 GPU 在算，CPU 算好语法 bitmask
     grammar_output = self.scheduler.get_grammar_bitmask(scheduler_output)
 
-    # 2c. execute：等 forward 跑完，再让 Worker 采样
+    # 2c. execute：等 Worker 把 forward 提交给 GPU，再让它采样
     model_output = future.result()
     if model_output is None:
         model_output = self.model_executor.sample_tokens(grammar_output)
@@ -522,7 +522,7 @@ def step(self):
 - **一步循环是三步**：schedule 排出这一步，execute 交给 Worker 执行，update 用结果更新请求状态。
 - **execute 在源码里拆成两次调用**：`execute_model()` 跑 forward，`sample_tokens()` 采样。拆开是为了让算 bitmask 和 forward 同时进行：bitmask 要到采样时才用，不必让 forward 等它。
 - **先处理 ABORT，再更新状态**。GPU 在算的时候，客户端可能已经断开了。
-- **这是一步接一步的版本**。Async Scheduling 开着时跑的是 `step_with_batch_queue()`，做的还是这三步，只是不等上一步的结果就排下一步，见[第五章第 2 节](#2-控制面与数据面过界的只有整数)。
+- **这是一步接一步的版本**。Async Scheduling 开着时跑的是 `step_with_batch_queue()`，做的还是这三步，只是不等上一步的结果就排下一步，见[第五章第 2 节](#2-控制面与数据面过界的是-id数量和参数)。
 
 #### 3.2 Scheduler：这一步给谁算
 
@@ -933,7 +933,7 @@ Table: 一步里的主要调用、参数和返回值（vLLM v0.35.0）
 - **Worker 不会反过来问 Scheduler**。它收到什么就算什么。
 - **Executor 和 Worker 之间的那一对粗线，是控制面和数据面之间唯一的来往**，下一节单独看。单卡时 Worker 就在 EngineCore 进程里，这一对粗线变成普通的函数调用。
 
-### 2. 控制面与数据面：过界的只有整数
+### 2. 控制面与数据面：过界的是 id、数量和参数
 
 #### 2.1 两半各拿着什么
 
@@ -944,13 +944,13 @@ vLLM 把系统分成两半：
 
 代入 Llama-3-70B、8 张 H100、prompt 2050 个 token 的第 1 步，两边手里的东西是这样的：
 
-![控制面和数据面各拿着什么：控制面有 Request 和 KVCacheBlock，数据面有权重、KV Cache 和激活，过界的只有整数](/img/in-post/vllm-architecture-overview-planes.svg)
+![控制面和数据面各拿着什么：控制面有 Request 和 KVCacheBlock，数据面有权重、KV Cache 和激活，过界的是 id、数量和参数](/img/in-post/vllm-architecture-overview-planes.svg)
 
 **说明**：
 
 - **图上是第 1 步的一个瞬间**：block 已经分好，`num_computed` 还没更新，所以是 0。
 - **去的是 `SchedulerOutput`**，写一份到共享内存，8 个 Worker 都读。第一次调度的请求带上全部 prompt token id、采样参数和 block id；已经在跑的请求只带增量：这一步算几个 token，新分到哪些 block。
-- **回的是 `ModelRunnerOutput`**，主体是每个请求采样出的 token id，只由 output rank 发一份。需要时再带上 logprobs。
+- **回的是 `ModelRunnerOutput`**，主体是每个请求采样出的 token id，只由 output rank 发一份。需要时再带上 logprobs，这是一组小数。
 - **从不过界的是权重、激活和 KV Cache**。控制面里的「block」只是一个小对象，记着 block id、ref_cnt 和 hash；真正的 K、V 在显存里，block id 就是它的下标。
 - **激活在 Worker 之间直接传**，走 NCCL，不经过 EngineCore。
 
@@ -966,15 +966,15 @@ vLLM 把系统分成两半：
 
 Table: 控制面与数据面在五个视图里的样子
 
-有三个例外，光传整数不够。它们过界时都在 CPU 内存里，和权重、KV 相比小得多：
+有三种情况，还要多传一个张量或数组。它们过界时都在 CPU 内存里，和权重、KV 相比小得多：
 
-| 情况 | 为什么整数不够 | 传什么、往哪边 | 在哪一篇讲 |
+| 情况 | 为什么 id 和参数不够 | 传什么、往哪边 | 在哪一篇讲 |
 |---|---|---|---|
 | 输入里有图片，或者直接传 embedding | 图片的像素没法用 token id 表示 | 输入张量，去；只在第一次调度时传一次 | [《multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html) |
 | Structured Output | 要告诉 Sampler 词表里哪些 token 能选 | 每个请求一行 bitmask，去；每步都传 | [《采样参数与结构化输出》](/output-shapes-sampling-and-structured-output.html) |
 | Embedding 这类 pooling 模型 | 用户要的结果就是一个向量，不是 token | 结果向量，回；算完传一次 | 本系列不展开 |
 
-Table: 过界的不只是整数的三种情况
+Table: 还要传张量或数组的三种情况
 
 #### 2.2 分离的好处与代价
 
@@ -1071,7 +1071,7 @@ API Server 里还有一个同名的 `RequestState`（`vllm/v1/engine/output_proc
 - **`ModelRunnerOutput`** 带回每个请求选出的 token id。EngineCore 用它更新 `Request`，这一步就结束了。
 - **`finished_req_ids`** 告诉 Worker 哪些请求结束了，好收回它们的 slot。
 
-**3、显存域：唯一可以跨请求共享的域。**
+**3、显存域：同一个 block 可以被几个请求共用。**
 
 ![显存域：KVCacheBlock 记 ref_cnt 和 hash，BlockTables 记每个请求占哪些 block，两行都写着 1，指向显存里同一份 K、V](/img/in-post/vllm-architecture-overview-d-memory.svg)
 
@@ -1162,13 +1162,13 @@ Table: 主要的扩展点和替换方式
 
 两道边界的作用不同：
 
-- **第一道边界隔开文本和 token id**。EngineCore 和 Worker 从头到尾见不到文本，也不需要 tokenizer。
+- **第一道边界隔开文本和 token id**。EngineCore 和 Worker 不处理文本，还原文本是 API Server 的事。只有结构化输出时，EngineCore 要用 tokenizer 的词表算 bitmask，见[第四章第 3.4 节](#34-structuredoutputmanager哪些-token-可以选)。
 - **第二道边界就是控制面和数据面的分界**。单卡时没有这道进程边界，它退化成一次普通的函数调用，但传的东西不变。
 
 第二道边界一去一回并不对称：
 
 - **去的时候写一次，每个 Worker 都读**。TP=8 时，8 张卡各有 1/8 的权重，要一起算同一个 batch。这一步有谁、各算几个 token、KV 写到哪个 block，8 个 rank 必须一致，forward 里的 all-reduce 才对得上。
-- **回的时候只有一个 Worker 发**，叫 output rank。TP 的各个 rank 采样结果相同，收一份就够；PP 只有最后一段算得出 logits，所以由最后一段的第一个 rank 来回。
+- **回的时候通常只有一个 Worker 发**，叫 output rank（用了 KVConnector 时每个 Worker 都要回，见[第四章第 3.6 节](#36-executor把一步交给所有-worker)）。TP 的各个 rank 采样结果相同，收一份就够；PP 只有最后一段算得出 logits，所以由最后一段的第一个 rank 来回。
 
 ## 七、开发视图：设计怎样落到代码仓
 
@@ -1646,9 +1646,9 @@ Table: 一个请求在各处的对象
 - **三层**：Frontend 层转换文本，Engine 层做决定，Worker 层做计算。
 - **两个平面**：控制面做决定，只传 id 和数量；数据面做计算，张量只在 GPU 上和 GPU 之间。
 - **四个域**：请求、调度、显存、模型，两边的对象靠 request id 和 block id 对上。
-- **三类进程**：API Server、EngineCore、Worker，和三层一一对应。
+- **三类进程**：API Server、EngineCore、Worker，大体对应三层；单卡时 Worker 并进 EngineCore 进程。
 - **两道边界**：第一道隔开文本和 token id，第二道隔开控制面和数据面，过边界的只有消息。
-- **一个循环**：schedule、execute、update，每生成一个 token 转一圈。
+- **一个循环**：schedule、execute、update，每一步转一圈，Decode 时通常每个请求出一个 token。
 
 五条理念在架构里各有落点：
 
@@ -1779,4 +1779,4 @@ Table: 每项功能对应的模块，以及在哪一篇打开
 
 [^q0]: 目标是不浪费显存、不浪费 GPU 时间，还要跟得上模型和硬件的变化。由此有五条理念：像操作系统管内存那样管显存；不让 GPU 等 CPU；调度任务统一抽象成 token 数；控制面与数据面分离；核心稳定，变化留在接口后面。详见[第三章](#三设计目标与五条理念)。
 [^q1]: 分三层。**Frontend 层**（API Server、AsyncLLM、Renderer、InputProcessor、OutputProcessor、EngineCoreClient）负责文本和 token id 互相转换，不管先算谁。**Engine 层**（EngineCore、Scheduler、KVCacheManager、StructuredOutputManager、KVConnector、Executor）决定每一步给谁算、算几个、KV 放在哪，不管怎样算。**Worker 层**（Worker、ModelRunner、Model、Attention Backend、Sampler、Speculator）在每张 GPU 上计算，不管选哪些请求。VllmConfig、Plugin、Platform、Metrics 由各层共用。详见[第四章](#四逻辑视图上分层与模块)。
-[^q2]: 决定「算什么」的是**控制面**，在 CPU 上，只处理 request id、token id、block id；「执行计算」的是**数据面**，在 GPU 上，只处理权重、激活和 KV Cache。两者之间只有 `SchedulerOutput` 和 `ModelRunnerOutput`，里面都是整数。一个请求先在 API Server 变成 token id，经 ZMQ 进入 EngineCore 排队；之后每一步，EngineCore 排好，广播给所有 Worker，其中一个交回采样出的 token id，EngineCore 更新状态、进入下一步，同时把 token id 发回 API Server 变成文本。详见[第五章第 2 节](#2-控制面与数据面过界的只有整数)和[第九章](#九场景视图1沿着时间走一遍)。
+[^q2]: 决定「算什么」的是**控制面**，在 CPU 上，只处理 request id、token id、block id；「执行计算」的是**数据面**，在 GPU 上，只处理权重、激活和 KV Cache。两者之间只有 `SchedulerOutput` 和 `ModelRunnerOutput`，里面是 id、数量和参数，没有权重、激活和 KV。一个请求先在 API Server 变成 token id，经 ZMQ 进入 EngineCore 排队；之后每一步，EngineCore 排好，广播给所有 Worker，其中一个交回采样出的 token id，EngineCore 更新状态、进入下一步，同时把 token id 发回 API Server 变成文本。详见[第五章第 2 节](#2-控制面与数据面过界的是-id数量和参数)和[第九章](#九场景视图1沿着时间走一遍)。

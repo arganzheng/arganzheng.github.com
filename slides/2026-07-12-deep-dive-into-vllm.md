@@ -242,7 +242,7 @@ flowchart TB
 ```
 
 <aside class="notes" markdown="1">
-原文：[/vllm-architecture-overview.html#2-控制面与数据面过界的只有整数](/vllm-architecture-overview.html#2-控制面与数据面过界的只有整数)。向下的 `SchedulerOutput`：第一次被调度的请求带全部 prompt token id、采样参数和块号，已经在跑的只带新增的部分；向上的 `ModelRunnerOutput` 主要是选出的 token id。权重、KV 和中间结果都不经过 EngineCore。KVCacheManager 管的块只是编号、引用计数和哈希，真正的 K、V 在显存里。
+原文：[/vllm-architecture-overview.html#2-控制面与数据面过界的是-id数量和参数](/vllm-architecture-overview.html#2-控制面与数据面过界的是-id数量和参数)。向下的 `SchedulerOutput`：第一次被调度的请求带全部 prompt token id、采样参数和块号，已经在跑的只带新增的部分；向上的 `ModelRunnerOutput` 主要是选出的 token id。权重、KV 和中间结果都不经过 EngineCore。KVCacheManager 管的块只是编号、引用计数和哈希，真正的 K、V 在显存里。
 </aside>
 
 <!-- v -->
@@ -890,7 +890,7 @@ flowchart TB
 ![同样 8 张卡的三种切法](/img/in-post/multi-gpu-scaling-strategies-eight-cards.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#2-同样-8-张卡三种用法差多少](/multi-gpu-scaling-strategies.html#2-同样-8-张卡三种用法差多少)。DP2×TP4 权重存两份，每卡 35.3 GB；TP8 每卡 17.6 GB。可同时放的请求约 370 对 550。DP 的好处是坏一张卡另一个副本还能服务。
+原文：[/multi-gpu-scaling-strategies.html#2-同样-8-张卡三种用法差多少](/multi-gpu-scaling-strategies.html#2-同样-8-张卡三种用法差多少)。DP2×TP4 权重存两份，每卡 35.3 GB；TP8 每卡 17.6 GB。可同时放的请求约 370 对 550。想让坏一张卡时另一个副本还能服务，两个副本要各自单独起；用一条命令起的 DP，坏一个就全停。
 </aside>
 
 <!-- v -->

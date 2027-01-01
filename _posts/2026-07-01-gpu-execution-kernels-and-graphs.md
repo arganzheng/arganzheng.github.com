@@ -124,7 +124,7 @@ flowchart TB
     subgraph CUT["让一步更短（第三到六章）"]
         direction TB
         L0["<b>削互相等待：异步调度（第三章）</b><br/>• GPU 算这一步时，CPU 已在排下一步<br/>• 采样结果留在 GPU，Scheduler 先放占位符<br/>• 代价：晚一步才知道请求结束，可能多算一步"]
-        L1["<b>削 launch：CUDA Graph（第四章）</b><br/>• 几百个 kernel 录成一张图，一次提交<br/>• prefill 按 token 数分档，decode 按请求数分档<br/>• 整图、分段、eager 各在什么时候用<br/>• 代价：补齐到档位，录图占显存"]
+        L1["<b>削 launch：CUDA Graph（第四章）</b><br/>• 上千个 kernel 录成一张图，一次提交<br/>• prefill 按 token 数分档，decode 按请求数分档<br/>• 整图、分段、eager 各在什么时候用<br/>• 代价：补齐到档位，录图占显存"]
         L2["<b>削 HBM 读写次数（第五章）</b><br/>• FlashAttention：N×N 中间矩阵不写回 HBM<br/>• 线性注意力层：每个请求只读写一份状态<br/>• 算子融合：手写 kernel 与编译期融合<br/>• 切图的位置就是融合的边界"]
         L3["<b>削每个数的字节：低精度（第六章）</b><br/>• 权重 FP8 / INT4，KV 也能量化<br/>• 读权重 5.3 ms → 2.6 ms → 1.3 ms<br/>• 代价：精度要自己验证"]
         L0 -- "CPU 与 GPU 重叠了，GPU 还要等 launch" --> L1
@@ -150,7 +150,7 @@ flowchart TB
 **说明**：
 
 - **[第二章](#二forward-之前scheduleroutput-如何变成-gpu-张量)是基础**：后面几章都要用到「slot」「input_ids」「slot_mapping」这几样东西，先讲清它们是什么、从哪来。
-- **[第三章](#三异步调度gpu-算这一步时cpu-排好下一步)和[第四章](#四cuda-graph几百个-kernel-一次提交)解决 CPU 拖累 GPU**。第三章管两步之间的空隙，第四章管一步之内 kernel 之间的空隙。
+- **[第三章](#三异步调度gpu-算这一步时cpu-排好下一步)和[第四章](#四cuda-graph上千个-kernel-一次提交)解决 CPU 拖累 GPU**。第三章管两步之间的空隙，第四章管一步之内 kernel 之间的空隙。
 - **[第五章](#五减少-hbm-读写flashattention线性注意力层与算子融合)和[第六章](#六低精度让每个数更小)解决显存带宽**。流量 = 读写次数 × 每次的字节，第五章减次数，第六章减字节，可以叠加。第四章切图的位置，还决定了第五章能融合哪些算子。
 - **前四种手段都不改变步数**：300 个 token 还是约 300 步。只有[第七章](#七投机解码一步产出多个-token)的投机解码能减少步数，但它要用闲着的算力，请求多了就不划算。
 
@@ -510,9 +510,9 @@ EngineCore 用一个长度为 2 的队列控制提前量（`step_with_batch_queu
 - **有些步骤必须等**。结构化输出要根据上一个 token 才能算出下一步允许哪些 token。这时 `execute_model()` 照常先发出去，`sample_tokens()` 等上一步的 token 回来再发，forward 的时间仍然被用上了。
 - **默认开着**。embedding 这类 pooling 模型没有「下一步」，不用它；executor 不支持时也会自动关掉。`--no-async-scheduling` 可以手动关，用来排查问题。
 
-GPU 现在一步接一步，不再等 CPU 排队。但一步之内，几百上千个 kernel 还是 CPU 一个个提交的。
+GPU 现在一步接一步，不再等 CPU 排队。但一步之内，上千个 kernel 还是 CPU 一个个提交的。
 
-## 四、CUDA Graph：几百个 kernel 一次提交
+## 四、CUDA Graph：上千个 kernel 一次提交
 
 ### 1. 痛点：GPU 等 CPU 提交 kernel
 
@@ -966,7 +966,7 @@ pass 是对计算图的一次改写：找到某种形状的子图，换成另一
 |---|---|---|
 | 一边是手写算子 | 有的 FP8 模型用手写的分组量化 kernel，前面的 RMSNorm 合不进去 | `fuse_norm_quant`、`fuse_act_quant` |
 | 一边是通信 | all-reduce + RMSNorm | `fuse_allreduce_rms` |
-| 一边是 vLLM 私有的数据结构 | RoPE + KV 写入，编译器不懂 KV 的分页布局 | `fuse_rope_kvcache` 等 |
+| 一边是 vLLM 私有的数据结构 | RoPE + KV 写入，编译器不懂 KV 的分页布局 | `fuse_rope_kvcache` 等，只给 AMD 显卡；MLA 另有 `fuse_rope_kvcache_cat_mla`，N 卡也能用 |
 
 Table: vLLM 的融合 pass 补哪些空缺
 
@@ -1041,10 +1041,10 @@ vLLM 先切图，再逐段编译。pass 每次只看得到一段，**跨过切�
 **说明**：
 
 - **all-reduce + RMSNorm 不受影响**：两处都在同一段里。
-- **RoPE + KV 写入融不了**：RoPE 在切口上方，KV 写入在切口下方。默认切法下，vLLM 直接把这两个开关关掉。
+- **RoPE + KV 写入融不了**：RoPE 在切口上方，KV 写入在切口下方。这组融合只有 AMD 显卡有，默认切法下 vLLM 也把它关掉；在 H100 上，不管怎样切图都没有。
 - **attention + 量化融不了**：attention 是切图算子，它输出的量化在切口另一侧。硬要打开 `fuse_attn_quant`，vLLM 就不切图了，CUDA Graph 从 `FULL_AND_PIECEWISE` 变成 `FULL`，这要求 attention 后端支持 prefill 的整图。
 
-想两样都要，可以打开 `use_inductor_graph_partition`：先在整张图上做完融合，生成代码时再按切图算子分区录图。它默认是关的。
+既要分段录图，又要跨过切口融合，可以打开 `use_inductor_graph_partition`：先在整张图上做完融合，生成代码时再按切图算子分区录图。它默认是关的。
 
 到这里，搬运的次数减下来了，每次搬的还是 BF16，一个数 2 字节。
 
@@ -1305,15 +1305,17 @@ draft 一直留在显存里，不回 CPU。所以它和[第三章](#三异步调
 
 draft 模型自己也要写 KV，它在本步 forward 之后马上就跑，来不及等下一次调度。所以 Scheduler 分 block 时多留 `num_lookahead_tokens` 格：EAGLE、MTP、DSpark、独立小模型是 K，n-gram 和 suffix 不跑模型，是 0。例子里 K = 3、每个 token 的 KV 在每张卡上是 40 KiB，每张卡多留 3 × 40 KiB = 120 KiB。
 
-#### 5.3 猜错了，只改一个数
+#### 5.3 猜错了，把计数减回去
 
 ```python title="vllm/v1/core/sched/scheduler.py：update_from_output()（简化）"
 num_accepted = max(len(generated_token_ids) - num_sampled, 0)
 num_rejected = len(scheduled_spec_token_ids) - num_accepted
 request.num_computed_tokens -= num_rejected
+if request.num_output_placeholders > 0:          # 异步调度时才有占位
+    request.num_output_placeholders -= num_rejected
 ```
 
-常说的「KV 回滚」就是最后一行减法。被拒的 token 写下的 KV 留在原地，不清理。`num_computed_tokens` 退回去之后，下一步就从那个位置重新写，直接盖掉：
+常说的「KV 回滚」就是 `num_computed_tokens` 这行减法。开着异步调度时，下一步已经按「K 个都接受」排好，占了 K 个位置，所以占位的个数也要减掉被拒的。被拒的 token 写下的 KV 留在原地，不清理。`num_computed_tokens` 退回去之后，下一步就从那个位置重新写，直接盖掉：
 
 ![连续两步的 KV 槽位（K=3）](/img/in-post/decoding-extensions-spec-kv-slots.svg)
 
@@ -1326,7 +1328,7 @@ request.num_computed_tokens -= num_rejected
 
 #### 5.4 怎样尽量用上整图
 
-[第四章](#四cuda-graph几百个-kernel-一次提交)说过，纯 decode 批次能用整图，条件是每个请求的 token 数相同。开了投机解码，就是每个请求恰好 1 + K 个。刚做完 prefill 的请求还没有 draft，vLLM 给它补上 K 个 `-1`，凑齐个数，这几个位置一定被拒绝。补的代价是多算几个位置，换来的是整个批次都能用整图。
+[第四章](#四cuda-graph上千个-kernel-一次提交)说过，纯 decode 批次能用整图，条件是每个请求的 token 数相同。开了投机解码，就是每个请求恰好 1 + K 个。刚做完 prefill 的请求还没有 draft，vLLM 给它补上 K 个 `-1`，凑齐个数，这几个位置一定被拒绝。补的代价是多算几个位置，换来的是整个批次都能用整图。
 
 ### 6. RejectionSampler：一次 forward 之后怎样验证
 
@@ -1459,7 +1461,7 @@ Table: 按存活概率挑 4 个位置去验证，加粗的是选中的
 
 R1 三个全选，R2 只选第一个，平均多得到 0.9 + 0.81 + 0.65 + 0.6 = 2.96 个 token。平均分，每个请求验证 2 个，是 0.9 + 0.81 + 0.6 + 0.3 = 2.61 个。
 
-- **接受率从哪来**：DSpark 自带一个输出置信度的头；其他方法用最近的统计来估计。
+- **接受率从哪来**：DSpark 自带一个输出置信度的头；其他方法用 draft 模型给这个 token 的概率来估计，再按最近实际接受了几个随时校准。
 - **一步验证几个**：vLLM 启动时实测不同大小的批次各要多久，运行时挑「每毫秒得到的 token 最多」的那个数。
 - **怎么开**：`enable_adaptive_verification`，默认关。它要求能用整图，不支持 LoRA 和 PP。
 
@@ -1481,7 +1483,7 @@ R1 三个全选，R2 只选第一个，平均多得到 0.9 + 0.81 + 0.65 + 0.6 =
 - **CUDA Graph 把上千次提交变成一次**。形状和地址固定，所以按档位录图、补齐到最近的一档。decode 图按请求数分档，prefill 图按 token 数分档。默认纯 decode 用整图，其他批次分段，超出档位的逐个提交。
 - **减少 HBM 读写，靠的是中间结果不写回**。FlashAttention 分块算，N × N 的矩阵只在 SRAM 里出现；算子融合把相邻的小算子合成一个 kernel。
 - **线性注意力层每个请求只有一份固定大小的状态**。decode 逐个 token 更新，prefill 每 64 个 token 一块。
-- **默认开编译时，融合由 Inductor 做**，vLLM 的 pass 只补它融不了的：手写算子、通信、KV 写入。切图的位置就是融合的边界。
+- **默认开编译时，融合由 Inductor 做**，vLLM 的 pass 只补它融不了的：手写算子、通信，以及 AMD 显卡上的 KV 写入。切图的位置就是融合的边界。
 - **量化让每个数更小**。FP8 权重和激活让 prefill 的计算和 decode 的读都减半；INT4 权重只减少读，对 prefill 没有帮助。
 - **投机解码用闲着的算力换更少的步数**，拒绝采样保证输出的分布不变。猜错时只把 `num_computed_tokens` 减回去。例子里 32 个请求以内约快一倍，256 个请求反而更慢。Dynamic K 和 Adaptive Verification 按负载调整猜多少、验证多少。
 
@@ -1539,7 +1541,7 @@ R1 三个全选，R2 只选第一个，平均多得到 0.9 + 0.81 + 0.65 + 0.6 =
 
    <details markdown="1"><summary>答案</summary>
 
-   打开的是 all-reduce + RMSNorm（`fuse_allreduce_rms`，要装 FlashInfer）。200 个 token 不生效：工作区 0.5 MiB ÷ 每 token 16 KiB = 32，只在不超过 32 个 token 时用。RoPE 在切口之前，KV 写入本身是切图算子，pass 逐段运行，看不到切口另一边。
+   打开的是 all-reduce + RMSNorm（`fuse_allreduce_rms`，要装 FlashInfer）。200 个 token 不生效：工作区 0.5 MiB ÷ 每 token 16 KiB = 32，只在不超过 32 个 token 时用。RoPE + KV 写入的融合只给 AMD 显卡，H100 上本来就没有。在 AMD 显卡上，默认切法也用不上它：RoPE 在切口之前，KV 写入本身是切图算子，pass 逐段运行，看不到切口另一边。
 
    </details>
 
@@ -1567,7 +1569,7 @@ R1 三个全选，R2 只选第一个，平均多得到 0.9 + 0.81 + 0.65 + 0.6 =
 
    </details>
 
-[^q0]: 先看一步的时间花在哪，再逐项减少。CPU 和 GPU 互相等，用异步调度，让 CPU 在 GPU 计算时排好下一步（[第三章](#三异步调度gpu-算这一步时cpu-排好下一步)）；GPU 等 CPU 逐个提交 kernel，用 CUDA Graph 一次提交（[第四章](#四cuda-graph几百个-kernel-一次提交)）；GPU 等显存，用 FlashAttention 和算子融合减少读写次数（[第五章](#五减少-hbm-读写flashattention线性注意力层与算子融合)），用量化减少每次的字节（[第六章](#六低精度让每个数更小)）；一步只出 1 个 token，用投机解码一次验证多个（[第七章](#七投机解码一步产出多个-token)）。前四种让一步更短，最后一种让步数更少。
+[^q0]: 先看一步的时间花在哪，再逐项减少。CPU 和 GPU 互相等，用异步调度，让 CPU 在 GPU 计算时排好下一步（[第三章](#三异步调度gpu-算这一步时cpu-排好下一步)）；GPU 等 CPU 逐个提交 kernel，用 CUDA Graph 一次提交（[第四章](#四cuda-graph上千个-kernel-一次提交)）；GPU 等显存，用 FlashAttention 和算子融合减少读写次数（[第五章](#五减少-hbm-读写flashattention线性注意力层与算子融合)），用量化减少每次的字节（[第六章](#六低精度让每个数更小)）；一步只出 1 个 token，用投机解码一次验证多个（[第七章](#七投机解码一步产出多个-token)）。前四种让一步更短，最后一种让步数更少。
 [^q1]: 在 Worker 进程的 `GPUModelRunner.execute_model()` 里做，分四步：按 `SchedulerOutput` 更新每个请求的 slot 和 block table；按请求数和 token 数选 CUDA Graph 或 eager；从 slot 取数，拼成 `input_ids`、`positions`；准备 attention metadata，包括 block table（能读哪些 block）和 `slot_mapping`（每个 token 的 KV 写到哪一格，= block_id × block_size + 偏移）。CPU 只传几个小数组，取数和计算由 GPU 上的 kernel 完成。详见[第二章](#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 [^q2]: 让 CPU 的工作和 GPU 的计算重叠。一步之内，`execute_model()` 和 `sample_tokens()` 只提交、不等待，等结果的事交给单独的输出线程。两步之间，Scheduler 不等 token 回来，用占位符先排好下一步，最多提前到两步；真正的 token 留在显存的 slot 里，GPU 自己取。这样一步的时间从 CPU + GPU 变成两者中较长的那个。代价是请求遇到结束符时，下一步已经发出，会多算 1 个丢掉。详见[第三章](#三异步调度gpu-算这一步时cpu-排好下一步)。
 [^q3]: 它们不经过 softmax attention 的后端，有自己的一套。每个请求每层只有一份固定大小的状态（Qwen3-Next 是 32 × 128 × 128，BF16 下 1 MiB），和上下文长度无关。decode 每步 1 个 token，用递归形式原地更新状态；prefill 用分块形式，每 64 个 token 一块，块内用矩阵乘并行，块间传状态，2050 个 token 串行 33 步。详见[第五章第 2 节](#2-线性注意力层没有-nn-矩阵换成一条状态链)。

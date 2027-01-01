@@ -958,7 +958,7 @@ DeepSeek V3 有 128 个头，每个头 128 维。每层每个 token 用 bf16 存
 - **MLA**：512 维 latent + 64 维带位置信息的 key = 576 维，576 × 2 = 1,152 字节
 - **完整的 K 和 V**：128 × (128 + 128) × 2 = 65,536 字节
 
-1,152 ÷ 65,536 ≈ 1.8%。推导见[《Attention 变体与 KV cache》的 MLA 一章](/attention-variants-and-kv-cache.html#四mla把-kv-压成一个-latent)。
+1,152 ÷ 65,536 ≈ 1.8%。这里拿来比较的是每头 128 维、不压缩的普通 MHA。推导见[《Attention 变体与 KV cache》的 MLA 一章](/attention-variants-and-kv-cache.html#四mla把-kv-压成一个-latent)。
 
 #### 1.2 模型层：一个 MLA 层
 
