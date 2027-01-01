@@ -156,8 +156,8 @@ Table: 本文的章节安排
 
 一个请求有两种等待：第一个字看 TTFT，后面的字看 ITL。TPOT 是 ITL 的平均，会盖住卡顿。很多请求放在一起看分位数，整个系统看 Goodput：每秒有多少请求同时满足各项延迟目标。带宽利用率和 MFU 用来找原因，不用来下结论。
 
-- **公式**：TPOT = (E2E − TTFT) ÷ (N − 1)。例子里 TTFT 300 ms，其中排队 185 ms，读 prompt 102 ms。
-- **吞吐涨，Goodput 可能掉**：一步的请求从 128 加到 256，吞吐多 53%，TPOT 从 11.9 ms 变成 15.6 ms；目标是 15 ms 时，Goodput 从接近 100% 掉到 0。
+- **公式**：TPOT = (E2E − TTFT) ÷ (N − 1)。例子里 TTFT 300 ms，其中排队 189 ms，读 prompt 98 ms。
+- **吞吐涨，Goodput 可能掉**：新请求都命中前缀时，一步的请求从 128 加到 256，吞吐多 42%，TPOT 从 13.5 ms 变成 19.1 ms；目标是 15 ms 时，Goodput 从接近 100% 掉到 0。
 - **压测固定四样**：输入输出长度、到达方式、前缀缓存冷热、请求数；要测一组请求速率。
 
 **常见误解**：「GPU 利用率 95% 说明系统高效」。它只说明有 kernel 在跑；生成时卡在读显存，算力只用一成左右是正常的。
@@ -206,11 +206,11 @@ Scheduler 没有 prefill 阶段和 decode 阶段，只决定这一步给每个�
 
 ### 7. 第七篇：GPU 执行：如何让每个 Token 算得更快？
 
-一步的时间约等于 max(读显存, 计算) + 卡间通信 + 零碎开销。浪费有五种，对策各不相同：CPU 和 GPU 互相等，用异步调度；等 CPU 发指令，用 CUDA Graph；等显存送数据，用 FlashAttention 和算子融合；每个数太大，用量化；步数太多，用投机解码。
+一步的时间约等于 max(读显存, 计算) + 卡间通信 + 固定开销。浪费有五种，对策各不相同：CPU 和 GPU 互相等，用异步调度；等 CPU 发指令，用 CUDA Graph；等显存送数据，用 FlashAttention 和算子融合；每个数太大，用量化；步数太多，用投机解码。
 
-- **一步多久**：1、64、256 个请求分别是 8.3、10.1、15.6 ms。一个请求的时间 97% 花在 decode。
+- **一步多久**：只生成时，1、64、256 个请求分别是 8.3、10.7、18.2 ms。一个请求的时间 97% 花在 decode。
 - **CUDA Graph 按档位录**：纯 decode 按请求数查整图，其他批次按 token 总数查分段图；H100 默认 51 档，超出 512 就逐个提交。
-- **投机解码的分界**：一步约 140 个 token。1 个请求约快 2.0 倍；256 个请求一步从 15.6 ms 变成 51.1 ms，反而更慢。
+- **投机解码的分界**：一步约 190 个 token。1 个请求约快 2.0 倍；256 个请求一步从 18.2 ms 变成 51.1 ms，反而更慢。
 
 **常见误解**：「CUDA Graph 把 forward 融成一个大 kernel」。每个 kernel 还是原来那个，省的是提交和中间的空隙；融合默认由 Inductor 做。
 
@@ -241,7 +241,7 @@ Scheduler 没有 prefill 阶段和 decode 阶段，只决定这一步给每个�
 共置时，长 prompt 会拖慢正在生成的请求，长生成又占住 KV，让新请求进不来。分开以后互不干扰，代价是多一次 KV 交接，两边的卡和显存也不再共用。交接要守两条：匹配不等于就绪，计算结束不等于块可以回收。
 
 - **传多少**：2050 个 token 是 641 MiB；共用一条 400 Gb/s 链路要 13.4 ms，8 张卡各走一条要 1.7 ms。
-- **干扰的差别**：来一个 2050 token 的 prompt，整段共置卡 102 ms，每步 512 个 token 是 4 次 33 ms，分离后 D 一直是 10 ms。
+- **干扰的差别**：来一个 2050 token 的 prompt，整段共置卡 98 ms，每步读 512 个 token 是 4 次 29 ms，分离后 D 一直是 10.7 ms。
 - **积压会占满 P**：P 靠租约回收源块；D 停住约 1 分钟，P 的 KV 池就满了。
 
 **常见误解**：「P 的前缀命中了，传输也就省了」。省的是计算；D 上没有这些 KV，仍然要传。
@@ -304,8 +304,8 @@ LoRA 和图片打破了三个假设：同一批请求用同一份权重，embedd
 
 请求会碰到四道限制：入口、名额（`max_num_seqs`）、每步预算（`max_num_batched_tokens`）、KV 池。先碰到哪一道，就停在哪一道，调别的没有用。TTFT 拆成排队和读 prompt，ITL 分清是均值高还是只有 P99 高。每个参数都是拿一个指标换另一个。
 
-- **预算换卡顿**：2048 → 8192，总吞吐多 5%，最长一次卡顿从 99 ms 变成 376 ms。
-- **名额换 TPOT**：约 550 个请求装满 KV 池，那时 TPOT 约 24 ms；目标 15 ms 时最多约 234 个。
+- **预算换卡顿**：2048 → 8192，总吞吐多 2%，最长一次卡顿从 95 ms 变成 372 ms。
+- **名额换 TPOT**：约 550 个请求装满 KV 池，那时 TPOT 约 33 ms。目标 15 ms 时，前缀都命中最多约 162 个，都没命中只有 20 个，PD 分离后的 D 实例约 173 个。
 - **服务端指标和压测对不上是正常的**：TTFT 不含网络，ITL 每步记一次，排队只算第一次，也没有 Goodput。
 
 **常见误解**：「KV 用量 95% 该告警」。用量高说明显存没有浪费；用量贴近 1，同时一直有抢占，才要告警。
@@ -348,7 +348,7 @@ vLLM 是一个调度器加块：调度结果发给被动的 Worker，块可以�
 - **显存**（[《KV Cache》](/kv-cache-memory-core.html)）：前 31 块是 system prompt，后来的请求可以直接用。
 - **时间**（[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)）：大头在 decode，所以多数优化针对它。
 - **通信**（[《Multi-GPU》](/multi-gpu-scaling-strategies.html)）：数据量很小，时间主要花在 160 次启动和等待上。
-- **交接**（[《PD 分离》](/prefill-decode-disaggregation.html)）：13.4 ms 比一步 decode 的 10 ms 还长，所以要一边传、一边算别的请求。
+- **交接**（[《PD 分离》](/prefill-decode-disaggregation.html)）：13.4 ms 比一步 decode 的 10.7 ms 还长，所以要一边传、一边算别的请求。
 
 改一笔，常常会动另一笔：
 
@@ -363,15 +363,17 @@ Table: 四种常见改动各省哪一笔、多出哪一笔
 
 第一行最常用，把数字列出来：
 
-| 一步的请求数 | 每张卡读显存 | 计算 | 一步实际 | 每秒产出 |
-|---:|---:|---:|---:|---:|
-| 1 | 5.3 ms | 0.05 ms | 8.3 ms | 约 120 token |
-| 64 | 7.1 ms | 2.9 ms | 10.1 ms | 约 6300 token |
-| 256 | 12.6 ms | 11.5 ms | 15.6 ms | 约 16400 token |
+| 一步的请求数 | 每张卡读显存 | 计算 | 通信 | 一步实际 | 每秒产出 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 5.3 ms | 0.04 ms | 0.01 ms | 8.3 ms | 约 120 token |
+| 64 | 7.1 ms | 2.2 ms | 0.6 ms | 10.7 ms | 约 6000 token |
+| 256 | 12.6 ms | 9.0 ms | 2.6 ms | 18.2 ms | 约 14100 token |
 
-Table: 一步的请求数增加时，时间和产出怎样变（70B、8 张 H100、TP=8）
+Table: 一步的请求数增加时，时间和产出怎样变（70B、8 张 H100、TP=8；只算生成，每步另有 3 ms 固定开销）
 
-从 1 个加到 64 个，一步只慢了约两成，产出约 53 倍，因为权重只读一遍。从 64 加到 256，读 KV 和计算都追了上来，产出是原来的 2.6 倍，每个字却要多等五成。**请求少的时候，加请求几乎是免费的；过了这一段，就要拿延迟去换。**
+从 1 个加到 64 个，一步只慢了约三成，产出约 49 倍，因为权重只读一遍。从 64 加到 256，读 KV、计算和通信都追了上来，产出是原来的 2.4 倍，每个字却要多等七成。**请求少的时候，加请求几乎是免费的；过了这一段，就要拿延迟去换。**
+
+新请求还要在这些步里读 prompt：都命中前缀时，64 个请求的 TPOT 是 10.9 ms，没命中就是 29.5 ms，见[《线上调优》](/tuning-from-symptoms-to-parameters.html#2-名额吞吐换每个字的速度)。
 
 这些毫秒数都是按带宽和算力估算的量级，用来判断方向，不是 benchmark 结果。
 
@@ -484,7 +486,7 @@ Table: 一个请求这一步推进几个 token
 
 Table: 同一个差别在各篇里带来的不同做法
 
-这只是起点，不是定律：prefill 的 batch 太小，一样用不满算力；decode 的请求够多，也会变成卡在计算，分界约是一步 140 个 token。
+这只是起点，不是定律：prefill 的 batch 太小，一样用不满算力；decode 一步算的 token 够多，也会变成卡在计算。开投机解码（K = 3）时，分界约是一步 190 个 token。
 
 ### 6. 边界与契约：变化停在哪一层
 
@@ -548,7 +550,7 @@ Table: 跨篇的常见误区与正确做法
 
    <details markdown="1"><summary>答案</summary>
 
-   每卡权重 17.6 GB → 8.8 GB，8.8 GB / 3.35 TB/s ≈ 2.6 ms（BF16 是 5.3 ms）。TTFT 里的 prefill 部分也减半，但原因不同：prefill 卡在计算，受益的是 FP8 GEMM 算力翻倍（1979 vs 989 TFLOPS），不是带宽；排队的时间不变。[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)里的例子：prefill 从 92 ms 降到 46 ms；换成 INT4 权重（W4A16），prefill 仍是 92 ms。
+   每卡权重 17.6 GB → 8.8 GB，8.8 GB / 3.35 TB/s ≈ 2.6 ms（BF16 是 5.3 ms）。TTFT 里的 prefill 部分也会变短，但原因不同：prefill 卡在计算，受益的是 FP8 GEMM 算力翻倍（1979 vs 989 TFLOPS），不是带宽；排队的时间不变。[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)里的例子：prefill 从 95 ms 降到 59 ms，没有减半，因为卡间通信不变；换成 INT4 权重（W4A16），prefill 仍是 95 ms。
 
    </details>
 
@@ -556,7 +558,7 @@ Table: 跨篇的常见误区与正确做法
 
    <details markdown="1"><summary>答案</summary>
 
-   E2E ≈ 0.5 + 199 × 0.04 ≈ 8.46 s；decode 约 7.96 s，占 94%。与[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)的例子（3658 ms 里 TTFT 占 300 ms，其余 92% 是 decode）同一结论：长输出下 E2E 受 Decode 主导。
+   E2E ≈ 0.5 + 199 × 0.04 ≈ 8.46 s；decode 约 7.96 s，占 94%。与[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)的例子（3849 ms 里 TTFT 占 300 ms，其余 92% 是 decode）同一结论：长输出下 E2E 受 Decode 主导。
 
    </details>
 
@@ -584,11 +586,11 @@ Table: 跨篇的常见误区与正确做法
 
    </details>
 
-8. H100 上算力利用率按 40% 估，一步约 140 个 token 是卡在读显存和卡在计算的分界。20 个请求、K = 5 时投机解码的验证还"免费"吗？64 个请求、K = 3 呢？
+8. 每个 token 的计算按 35 µs 估，开投机解码时，一步约 190 个 token 是卡在读显存和卡在计算的分界。20 个请求、K = 5 时投机解码的验证还"免费"吗？64 个请求、K = 3 呢？
 
    <details markdown="1"><summary>答案</summary>
 
-   20 × 6 = 120 < 140：计算约 5.4 ms，读显存约 5.8 ms，验证还藏在读显存里。64 × 4 = 256 > 140：计算 11.5 ms，超过读显存的 7.1 ms，验证要多花时间，一步从 10.1 ms 变成约 16.5 ms（含起草 2 ms）。这时每步仍能得到 2.5 个 token，总的还快约 1.5 倍；到 256 个请求就变成更慢（[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#7-收益与代价什么时候划算)）。
+   20 × 6 = 120 < 190：计算约 4.2 ms，读显存约 5.8 ms，验证还藏在读显存里。64 × 4 = 256 > 190：计算 9.0 ms，超过读显存的 7.1 ms，验证要多花时间，一步从 10.7 ms 变成约 16.5 ms（含起草 2 ms）。这时每步仍能得到 2.5 个 token，总的还快约 1.6 倍；到 256 个请求就变成更慢（[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#7-收益与代价什么时候划算)）。
 
    </details>
 
@@ -614,7 +616,7 @@ Table: 跨篇的常见误区与正确做法
 
    <details markdown="1"><summary>答案</summary>
 
-   [《线上调优》](/tuning-from-symptoms-to-parameters.html)：TPOT 高而 TTFT 正常 → 问题在 Decode 一步，不在排队。[《Scheduler》](/scheduler-batch-and-fairness.html)：budget 调大让长 prompt 的 prefill 一次进同一个 step，同批 decode 请求这一步等更久——TPOT 抖，但表现为尖峰（ITL P99），不是一直偏高。[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)：开投机后一步是 256 × 4 = 1024 个 token，远超约 140 的分界，一步从 15.6 ms 变成 51.1 ms；每步平均得到 2.5 个 token，TPOT ≈ 51.1 ÷ 2.5 ≈ 20 ms，正好对得上。所以先查 EAGLE：关掉它，或者用 Dynamic K 让请求多时不猜。再看日志里的 `Per-position acceptance rate`，以及 ITL 分位数，判断是否还有 budget 造成的尖峰。
+   [《线上调优》](/tuning-from-symptoms-to-parameters.html)：TPOT 高而 TTFT 正常 → 问题在 Decode 一步，不在排队。[《Scheduler》](/scheduler-batch-and-fairness.html)：budget 调大让长 prompt 的 prefill 一次进同一个 step，同批 decode 请求这一步等更久——TPOT 抖，但表现为尖峰（ITL P99），不是一直偏高。[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)：开投机后一步是 256 × 4 = 1024 个 token，远超约 190 的分界，一步从 18.2 ms 变成 51.1 ms；每步平均得到 2.5 个 token，TPOT ≈ 51.1 ÷ 2.5 ≈ 20 ms，正好对得上。所以先查 EAGLE：关掉它，或者用 Dynamic K 让请求多时不猜。再看日志里的 `Per-position acceptance rate`，以及 ITL 分位数，判断是否还有 budget 造成的尖峰。
 
    </details>
 
@@ -642,7 +644,7 @@ Table: 跨篇的常见误区与正确做法
 
    <details markdown="1"><summary>答案</summary>
 
-   先看名额是不是真的用完了，没用完就什么都不会变。用完了，放开以后 running 可以到 512，但 KV 未必装得下。[《KV Cache》](/kv-cache-memory-core.html)：每个请求约 734 MiB，每卡约 92 MiB；每卡约 50 GiB 的池放得下约 550 个，512 个满长请求刚好装下，输出再长一些就会触发抢占和重算。[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)：即使装得下，生成的每一步也要读全部 KV，256 个请求时每卡读 24.6 GB，已超过权重的 17.6 GB；512 个时读 49.3 GB，TPOT 从 15.6 ms 涨到 23 ms，吞吐从 16.4k 涨到 22.3k（+36%）。[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)：TPOT 目标若是 20 ms，这一步就让全部请求越线，Goodput 掉到 0。[《线上调优》](/tuning-from-symptoms-to-parameters.html)：验证看 TPOT 的 P95、`num_preemptions` 的速率、`kv_cache_usage_perc` 和逐请求算的 Goodput，而不是 tokens/s；有 TPOT 目标时，按目标设名额，多出的请求在队列里等，TTFT 变长就加副本。
+   先看名额是不是真的用完了，没用完就什么都不会变。用完了，放开以后 running 可以到 512，但 KV 未必装得下。[《KV Cache》](/kv-cache-memory-core.html)：每个请求约 734 MiB，每卡约 92 MiB；每卡约 50 GiB 的池放得下约 550 个，512 个满长请求刚好装下，输出再长一些就会触发抢占和重算。[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)：即使装得下，生成的每一步也要读全部 KV，256 个请求时每卡读 24.6 GB，已超过权重的 17.6 GB；512 个时读 49.3 GB，新请求都命中前缀时，TPOT 从 19.1 ms 涨到 31.5 ms，吞吐从 13.4k 涨到 16.3k（+21%）。[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)：TPOT 目标若是 20 ms，这一步就让全部请求越线，Goodput 掉到 0。[《线上调优》](/tuning-from-symptoms-to-parameters.html)：验证看 TPOT 的 P95、`num_preemptions` 的速率、`kv_cache_usage_perc` 和逐请求算的 Goodput，而不是 tokens/s；有 TPOT 目标时，按目标设名额，多出的请求在队列里等，TTFT 变长就加副本。
 
    </details>
 
@@ -700,7 +702,7 @@ Table: 跨篇的常见误区与正确做法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 分离移除的是两种干扰的直接竞争（长 prompt 拖长本步 → ITL 尖峰；长生成占 KV → 新请求进不来），代价是权重 / 容量共享减少、多了交接（[《PD 分离》](/prefill-decode-disaggregation.html)）；(2) 先算交接账：Llama-3-70B 每 token 320 KiB，2050 token 641 MiB，400 Gb/s 共享链路 13.4 ms、八路并行 1.7 ms，与一步 decode 10 ms 比较决定能否重叠；(3) 两个契约："匹配不等于就绪"、"计算结束不等于块可回收"，以及背压在接纳前 / 交接前 / 交接中 / 超时后四处传播；(4) 公平比较至少三套方案：普通共置、调优过的 Chunked Prefill 共置（[《Scheduler》](/scheduler-batch-and-fairness.html)）、PD 分离，固定总 GPU 数与成本；(5) 先验证正确性，再控制负载分布、扫描到达率找 SLO 失效点、报告 Goodput 与分位数（[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)）、主动注入故障。
+   **答案要点**：(1) 分离移除的是两种干扰的直接竞争（长 prompt 拖长本步 → ITL 尖峰；长生成占 KV → 新请求进不来），代价是权重 / 容量共享减少、多了交接（[《PD 分离》](/prefill-decode-disaggregation.html)）；(2) 先算交接账：Llama-3-70B 每 token 320 KiB，2050 token 641 MiB，400 Gb/s 共享链路 13.4 ms、八路并行 1.7 ms，与一步 decode 10.7 ms 比较决定能否重叠；(3) 两个契约："匹配不等于就绪"、"计算结束不等于块可回收"，以及背压在接纳前 / 交接前 / 交接中 / 超时后四处传播；(4) 公平比较至少三套方案：普通共置、调优过的 Chunked Prefill 共置（[《Scheduler》](/scheduler-batch-and-fairness.html)）、PD 分离，固定总 GPU 数与成本；(5) 先验证正确性，再控制负载分布、扫描到达率找 SLO 失效点、报告 Goodput 与分位数（[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)）、主动注入故障。
    **追问方向**：P/D 容量配比怎么估（三段稳态不等式）；MLA 与 TP8 → TP2 的布局重组；PD 与共享缓存、offloading 的区别。
    **好答案与一般答案的区别**：一般答案背"长 prompt 适合分离"；好答案给出交接数据量与时间的量级、两个契约，并说明比较时不能把扩充资源的收益归给架构。
 
@@ -762,5 +764,5 @@ Table: 掌握程度的判据
 回到总纲：[《大模型推理系统揭秘：从 vLLM 看 LLM Serving Infra 核心技术》](/deep-dive-into-vllm.html)。
 
 [^q0]: 五个问题：这一步给谁算、算几个（token 级调度、准入与抢占）；中间结果放哪、怎样复用、何时释放（分页的 KV、前缀缓存、分层存储）；要算的 token 怎样更快（五种浪费和各自的对策）；一张卡、一个实例不够时怎样扩（TP / PP / EP / CP / DP、PD 分离、集群组件）；请求、模型、硬件变化时改动停在哪一层。还要能把每个概念对到 vLLM 的进程、模块和对象上，并用同样的办法去看 SGLang。详见[第一章](#一总览系列回答的问题与主线)、[第二章](#二逐篇回顾)。
-[^q1]: 记住例子里的这一组，其余能推出来：Llama-3-70B 每个 token 的 KV 是 320 KiB，一个 2050 + 300 的请求共 734 MiB、37 个块（每块 64 个 token）；每张卡 17.6 GB 权重，读一遍 5.3 ms；prefill 约 92 ms；1 / 64 / 256 个请求的一步是 8.3 / 10.1 / 15.6 ms；KV 池约放 550 个请求；TP8 每步 160 次 All-Reduce；PD 交接 641 MiB，约 13.4 ms；投机解码的分界约一步 140 个 token；重算约 45 µs / token。结论记两条：KV 是大多数约束的源头，调度的单位是 token。详见[第三章](#三贯穿全系列的几条线)。
+[^q1]: 记住例子里的这一组，其余能推出来：Llama-3-70B 每个 token 的 KV 是 320 KiB，一个 2050 + 300 的请求共 734 MiB、37 个块（每块 64 个 token）；每张卡 17.6 GB 权重，读一遍 5.3 ms；prefill 约 95 ms；1 / 64 / 256 个请求只生成的一步是 8.3 / 10.7 / 18.2 ms；KV 池约放 550 个请求；TP8 每步 160 次 All-Reduce；PD 交接 641 MiB，约 13.4 ms；投机解码的分界约一步 190 个 token；重算约 45 µs / token。结论记两条：KV 是大多数约束的源头，调度的单位是 token。详见[第三章](#三贯穿全系列的几条线)。
 [^q2]: 用第五章自测：A 组 10 题至少对 8 题，B 组 5 题至少对 4 题，C 组 8 题每题说出一半以上要点。D 组的表给出「读过」「掌握」「能教人」三级的表现。详见[第五章](#五通关自测)。

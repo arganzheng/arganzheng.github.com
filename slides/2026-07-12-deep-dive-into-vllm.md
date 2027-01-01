@@ -150,7 +150,7 @@ flowchart TB
 **权重可以分摊，KV 不能分摊：先定延迟目标，再看能放多少个请求**
 
 <aside class="notes" markdown="1">
-原文：[/why-llm-serving-is-hard.html#五必须一起算又不能无限加](/why-llm-serving-is-hard.html#五必须一起算又不能无限加)。每步时间 ≈（17.6 GB + 请求数 × 96 MB）÷ 3.35 TB/s。从 1 到 64，产出约 48 倍；从 64 到 512，请求数 8 倍，产出和每步时间都是 2.8 倍。假设每步不超过 10 ms，最多约 160 个。
+原文：[/why-llm-serving-is-hard.html#五必须一起算又不能无限加](/why-llm-serving-is-hard.html#五必须一起算又不能无限加)。每步时间 ≈（17.6 GB + 请求数 × 96 MB）÷ 3.35 TB/s。从 1 到 64，产出约 48 倍；从 64 到 512，请求数 8 倍，产出和每步时间都是 2.8 倍。假设每步不超过 10 ms，最多约 160 个；这里只算生成，没算新请求读 prompt。
 </aside>
 
 <!-- v -->
@@ -178,7 +178,7 @@ flowchart TB
 ![一个请求的时间线：TTFT、ITL、TPOT 与 E2E](/img/in-post/how-to-measure-llm-serving-request-timeline.svg){: style="max-height: 430px"}
 
 <aside class="notes" markdown="1">
-原文：[/how-to-measure-llm-serving.html#二一个请求等了多久](/how-to-measure-llm-serving.html#二一个请求等了多久)。TTFT 300 ms 里，排队 185 ms，读 prompt 只有 102 ms。299 个间隔里有 4 次 102 ms 的卡顿，TPOT 只从 10 ms 变成 11.2 ms。E2E 3658 ms。
+原文：[/how-to-measure-llm-serving.html#二一个请求等了多久](/how-to-measure-llm-serving.html#二一个请求等了多久)。TTFT 300 ms 里，排队 189 ms，读 prompt 只有 98 ms。299 个间隔里有 4 次 98 ms 的卡顿，TPOT 只从 10.7 ms 变成 11.9 ms。E2E 3849 ms。
 </aside>
 
 <!-- v -->
@@ -198,7 +198,7 @@ flowchart TB
 ![六个请求对两条延迟目标：Requests/s 与 Goodput](/img/in-post/how-to-measure-llm-serving-goodput.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文：[/how-to-measure-llm-serving.html#2-goodput只数按时做完的](/how-to-measure-llm-serving.html#2-goodput只数按时做完的)。两项都达标才计入，不能分开算达标率再相乘。吞吐上涨时 Goodput 可能下降：一步的请求从 128 加到 256，吞吐多 53%，TPOT 从 11.9 ms 变成 15.6 ms，目标是 15 ms 时全部越线。
+原文：[/how-to-measure-llm-serving.html#2-goodput只数按时做完的](/how-to-measure-llm-serving.html#2-goodput只数按时做完的)。两项都达标才计入，不能分开算达标率再相乘。吞吐上涨时 Goodput 可能下降：一步的请求从 128 加到 256，吞吐多 42%，TPOT 从 13.5 ms 变成 19.1 ms（新请求都命中前缀），目标是 15 ms 时全部越线。
 </aside>
 
 <!-- v -->
@@ -208,7 +208,7 @@ flowchart TB
 ![生成与读 prompt 时的 GPU 利用率、带宽利用率与 MFU](/img/in-post/how-to-measure-llm-serving-utilization.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文：[/how-to-measure-llm-serving.html#1-三个利用率说的是三件事](/how-to-measure-llm-serving.html#1-三个利用率说的是三件事)。利用率只说明有 kernel 在跑。生成时带宽用了约七成，MFU 约一成；读 prompt 时 MFU 约四成。压测要固定四个条件：输入输出长度、到达方式、缓存冷热、请求数，并且测一组请求速率。
+原文：[/how-to-measure-llm-serving.html#1-三个利用率说的是三件事](/how-to-measure-llm-serving.html#1-三个利用率说的是三件事)。利用率只说明有 kernel 在跑。生成时带宽用了约三分之二，MFU 约一成；读 prompt 时 MFU 约四成。压测要固定四个条件：输入输出长度、到达方式、缓存冷热、请求数，并且测一组请求速率。
 </aside>
 
 ---
@@ -593,16 +593,16 @@ flowchart TB
 
 ## 07 · GPU 执行：先缩短一步，再减少步数
 
-| 同时 decode 的请求 | 读显存 | 计算 | 一步 |
-|---:|---:|---:|---:|
-| 1 | 5.3 ms | 0.05 ms | 8.3 ms |
-| 64 | 7.1 ms | 2.9 ms | 10.1 ms |
-| 256 | 12.6 ms | 11.5 ms | 15.6 ms |
+| 同时 decode 的请求 | 读显存 | 计算 | 通信 | 一步 |
+|---:|---:|---:|---:|---:|
+| 1 | 5.3 ms | 0.04 ms | 0.01 ms | 8.3 ms |
+| 64 | 7.1 ms | 2.2 ms | 0.6 ms | 10.7 ms |
+| 256 | 12.6 ms | 9.0 ms | 2.6 ms | 18.2 ms |
 
-**一步 ≈ max(读显存, 计算) + 卡间通信与零碎开销（约 3 ms）**
+**一步 ≈ max(读显存, 计算) + 卡间通信 + 固定开销（约 3 ms）**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#一总览一步的时间花在哪](/gpu-execution-kernels-and-graphs.html#一总览一步的时间花在哪)。估算，Llama-3-70B、8×H100、BF16。每步都要读一遍权重：每卡 17.6 GB ÷ 3.35 TB/s ≈ 5.3 ms。计算按 40% 利用率，每个 token 约 45 µs。Prefill 2050 token 约 92 ms，占 3%；300 步 decode 约 3000 ms，占 97%，所以多数优化针对 decode。
+原文：[/gpu-execution-kernels-and-graphs.html#一总览一步的时间花在哪](/gpu-execution-kernels-and-graphs.html#一总览一步的时间花在哪)。估算，Llama-3-70B、8×H100、BF16。每步都要读一遍权重：每卡 17.6 GB ÷ 3.35 TB/s ≈ 5.3 ms。计算按约 50% 利用率，每个 token 约 35 µs，卡间通信约 10 µs，合起来 45 µs。Prefill 2050 token 约 95 ms，占 3%；300 步 decode 约 3200 ms，占 97%，所以多数优化针对 decode。
 </aside>
 
 <!-- v -->
@@ -725,15 +725,15 @@ flowchart TB
 
 | 组合 | 每卡权重 | Prefill 2050 token | 1 个请求一步 | 64 个请求一步 |
 |---|---:|---:|---:|---:|
-| BF16 权重 + BF16 KV | 17.6 GB | 92 ms | 8.3 ms | 10.1 ms |
-| FP8 权重和激活 + BF16 KV | 8.8 GB | 46 ms | 5.7 ms | 7.5 ms |
-| FP8 权重和激活 + FP8 KV | 8.8 GB | 46 ms | 5.6 ms | 6.5 ms |
-| INT4 权重 + BF16 KV | 4.4 GB | 92 ms | 4.3 ms | 6.1 ms |
+| BF16 权重 + BF16 KV | 17.6 GB | 95 ms | 8.3 ms | 10.7 ms |
+| FP8 权重和激活 + BF16 KV | 8.8 GB | 59 ms | 5.7 ms | 8.1 ms |
+| FP8 权重和激活 + FP8 KV | 8.8 GB | 59 ms | 5.7 ms | 7.2 ms |
+| INT4 权重 + BF16 KV | 4.4 GB | 95 ms | 4.4 ms | 6.8 ms |
 
 **INT4 权重只减少读，不减少算**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#4-代入例子每一步快多少](/gpu-execution-kernels-and-graphs.html#4-代入例子每一步快多少)。估算，Llama-3-70B、8×H100、TP=8。W4A16 做乘法前先把权重还原成 BF16；两边都是 FP8 才能用 FP8 矩阵乘，算力是 BF16 的两倍（1979 对 989 TFLOPS）。约 3 ms 的通信和小算子不变，所以一步没有快一倍。精度要用自己的任务测。
+原文：[/gpu-execution-kernels-and-graphs.html#4-代入例子每一步快多少](/gpu-execution-kernels-and-graphs.html#4-代入例子每一步快多少)。估算，Llama-3-70B、8×H100、TP=8。W4A16 做乘法前先把权重还原成 BF16；两边都是 FP8 才能用 FP8 矩阵乘，算力是 BF16 的两倍（1979 对 989 TFLOPS）。通信和约 3 ms 的固定开销不变，所以 prefill 和 decode 都没有快一倍。精度要用自己的任务测。
 </aside>
 
 <!-- v -->
@@ -786,10 +786,10 @@ flowchart TB
 
 ![同时跑的请求越多，投机解码越不划算](/img/in-post/gpu-execution-kernels-and-graphs-spec-payoff.svg){: style="max-height: 480px"}
 
-**分界约 140 个 token / 步，K = 3 时约 35 个请求**
+**分界约 190 个 token / 步，K = 3 时约 47 个请求**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#7-收益与代价什么时候划算](/gpu-execution-kernels-and-graphs.html#7-收益与代价什么时候划算)。估算，K = 3，每步平均得到 2.5 个 token，起草每步 2 ms。32 个请求以内约快一倍；256 个请求一步从 15.6 ms 变成 51.1 ms，慢 3.3 倍，只换来 2.5 倍的 token。按负载调整：Dynamic K 按请求数换 K，Adaptive Verification 把验证的机会给最可能猜对的位置。
+原文：[/gpu-execution-kernels-and-graphs.html#7-收益与代价什么时候划算](/gpu-execution-kernels-and-graphs.html#7-收益与代价什么时候划算)。估算，K = 3，每步平均得到 2.5 个 token，起草每步 2 ms。32 个请求以内约快一倍；256 个请求一步从 18.2 ms 变成 51.1 ms，是原来的 2.8 倍，只换来 2.5 倍的 token。按负载调整：Dynamic K 按请求数换 K，Adaptive Verification 把验证的机会给最可能猜对的位置。
 </aside>
 
 ---
@@ -1022,7 +1022,7 @@ flowchart TB
 ![一个 2050 token 的 prompt 到来时，三种做法的每步时间与 TTFT](/img/in-post/prefill-decode-disaggregation-interference-numbers.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文：[/prefill-decode-disaggregation.html#二为什么要拆分共置的干扰去不掉](/prefill-decode-disaggregation.html#二为什么要拆分共置的干扰去不掉)。64 个请求正在生成，每步 10 ms。整段共置：一步 102 ms，卡 1 次；每步最多 512 个 token：33 ms，连续卡 4 次，新请求的 TTFT 142 ms；分离：D 始终 10 ms，新请求约 116 ms。拆开以后有三个设计问题：计算如何拆、状态如何交接、系统如何协同。
+原文：[/prefill-decode-disaggregation.html#二为什么要拆分共置的干扰去不掉](/prefill-decode-disaggregation.html#二为什么要拆分共置的干扰去不掉)。64 个请求正在生成，每步 10.7 ms。整段共置：一步 98 ms，卡 1 次；每步最多读 512 个 token：29 ms，连续卡 4 次，新请求的 TTFT 126 ms；分离：D 始终 10.7 ms，新请求约 119 ms。拆开以后有三个设计问题：计算如何拆、状态如何交接、系统如何协同。
 </aside>
 
 <!-- v -->
@@ -1076,7 +1076,7 @@ flowchart TB
 | CPU 内存（每卡 64 GB/s，单向） | 约 1.3 ms | 快约 70 倍 |
 | 远端内存（一张 400 Gb/s 网卡，单向） | 约 13 ms | 快约 7 倍 |
 | 本地 SSD（一块 7 GB/s 的盘） | 约 94 ms | 差不多 |
-| 重算（8×H100，40% 利用率） | 约 89 ms | — |
+| 重算（8×H100，每 token 45 µs） | 约 89 ms | — |
 
 **时间都随长度成比例增长；短前缀输在固定开销上。**
 
@@ -1388,39 +1388,39 @@ flowchart LR
 
 <!-- v -->
 
-### 预算调大 4 倍：吞吐多 5%，卡顿变成 3.8 倍
+### 预算调大 4 倍：吞吐多 2%，卡顿变成 3.9 倍
 
 ![两种 token 预算下，4 个新 prompt 怎样分到各步](/img/in-post/tuning-from-symptoms-to-parameters-token-budget.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文：[/tuning-from-symptoms-to-parameters.html#1-token-预算吞吐换卡顿](/tuning-from-symptoms-to-parameters.html#1-token-预算吞吐换卡顿)。64 个请求在生成，同时来了 4 个 2050 token 的 prompt。预算 2048：最长一次卡顿 99 ms，Total 20.3k tok/s；预算 8192：376 ms，21.4k tok/s，Output Tokens/s 反而从 764 降到 329。聊天类服务按 ITL 上限反推预算。
+原文：[/tuning-from-symptoms-to-parameters.html#1-token-预算吞吐换卡顿](/tuning-from-symptoms-to-parameters.html#1-token-预算吞吐换卡顿)。64 个请求在生成，同时来了 4 个 2050 token 的 prompt。预算 2048：最长一次卡顿 95 ms；预算 8192：372 ms。如果一直有 prompt 在排队，Total 从 21.5k 涨到 22.0k tok/s，Output 从约 670 降到约 170。聊天类服务按 ITL 上限反推预算。
 </aside>
 
 <!-- v -->
 
 ### 名额：默认值不会替你守住延迟目标
 
-| 一步里的请求数 | TPOT | Output Tokens/s | KV 用 fp8 的 TPOT |
+| 一步里的请求数 | TPOT，命中前缀 | TPOT，没命中 | Output Tokens/s（命中） |
 |---:|---:|---:|---:|
-| 64 | 10.1 ms | 6.3k | 9.2 ms |
-| 128 | 11.9 ms | 10.7k | 10.1 ms |
-| 256 | 15.6 ms | 16.4k | 11.9 ms |
-| 512 | 23.0 ms | 22.3k | 15.6 ms |
+| 64 | 10.9 ms | 29.5 ms | 5.9k |
+| 128 | 13.5 ms | 51.0 ms | 9.5k |
+| 256 | 19.1 ms | 94.8 ms | 13.4k |
+| 512 | 31.5 ms | 184 ms | 16.3k |
 
-**目标 15 ms：最多约 234 个请求；KV 用 fp8，约 468 个**
+**目标 15 ms：命中前缀约 162 个，没命中只有 20 个**
 
 <aside class="notes" markdown="1">
-原文：[/tuning-from-symptoms-to-parameters.html#2-名额吞吐换每个字的速度](/tuning-from-symptoms-to-parameters.html#2-名额吞吐换每个字的速度)。Llama-3-70B、8×H100、TP=8。`max_num_seqs` 默认 1024，这个例子碰不到：约 550 个请求就装满每张卡 50 GiB 的 KV 池，那时 TPOT 约 24 ms。fp8 的代价在精度，要用自己的评测集确认。
+原文：[/tuning-from-symptoms-to-parameters.html#2-名额吞吐换每个字的速度](/tuning-from-symptoms-to-parameters.html#2-名额吞吐换每个字的速度)。Llama-3-70B、8×H100、TP=8。`max_num_seqs` 默认 1024，这个例子碰不到：约 550 个请求就装满每张卡 50 GiB 的 KV 池，那时 TPOT 约 33 ms。走一个请求就进一个，新请求要在这些步里读 prompt，命中前缀读 66 个，没命中读 2050 个。KV 用 fp8，命中时的名额从 162 变成约 210；代价在精度，要用自己的评测集确认。
 </aside>
 
 <!-- v -->
 
-### 长 prompt 慢 8%，短问题从 1.5 秒降到 0.2 秒
+### 长 prompt 慢 4%，短问题从 1.5 秒降到 0.2 秒
 
 ![长 prompt 与短问题怎样分每一步的预算](/img/in-post/tuning-from-symptoms-to-parameters-long-prompt.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文：[/tuning-from-symptoms-to-parameters.html#3-长-prompt让它慢一点短的快很多](/tuning-from-symptoms-to-parameters.html#3-长-prompt让它慢一点短的快很多)。预算 8192，32768 token 的长文档先到，200 token 的短问题后到。`long_prefill_token_threshold` 设为 2048：长 prompt 从 1.52 秒变成 1.64 秒，正在生成的请求卡顿从 376 ms 降到约 100 ms。
+原文：[/tuning-from-symptoms-to-parameters.html#3-长-prompt让它慢一点短的快很多](/tuning-from-symptoms-to-parameters.html#3-长-prompt让它慢一点短的快很多)。预算 8192，32768 token 的长文档先到，200 token 的短问题后到。`long_prefill_token_threshold` 设为 2048：长 prompt 从 1.51 秒变成 1.58 秒，正在生成的请求卡顿从 372 ms 降到约 100 ms。
 </aside>
 
 <!-- v -->
@@ -1524,7 +1524,7 @@ vLLM 引擎相当于单机内核；集群层由 vLLM 组织另开的项目（vLL
 ![同一个请求在五篇里的五笔账](/img/in-post/deep-dive-into-vllm-series-recap-five-accounts.svg){: style="max-height: 470px"}
 
 <aside class="notes" markdown="1">
-系列总结第三章第 1 节：[/deep-dive-into-vllm-series-recap-and-self-test.html#1-一个请求的五笔账](/deep-dive-into-vllm-series-recap-and-self-test.html#1-一个请求的五笔账)。改一笔常会动另一笔：一步放更多请求省时间、涨显存；拆成 PD 去掉干扰、多一次交接。一步的请求 1 → 64 → 256，时间 8.3 → 10.1 → 15.6 ms，每秒产出约 120 → 6300 → 16400 token。
+系列总结第三章第 1 节：[/deep-dive-into-vllm-series-recap-and-self-test.html#1-一个请求的五笔账](/deep-dive-into-vllm-series-recap-and-self-test.html#1-一个请求的五笔账)。改一笔常会动另一笔：一步放更多请求省时间、涨显存；拆成 PD 去掉干扰、多一次交接。一步的请求 1 → 64 → 256，时间 8.3 → 10.7 → 18.2 ms，每秒产出约 120 → 6000 → 14100 token。
 </aside>
 
 ---

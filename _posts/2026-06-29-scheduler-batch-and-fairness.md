@@ -277,10 +277,10 @@ Continuous Batching 解决的是请求之间怎样进出。还有一个问题：
 |---|---|---|
 | 每步给长 prompt 算多少 | 32768 | 8192 − 64 = 8128 |
 | 要几步 | 1 | 5（4 × 8128 + 256） |
-| 每步多久 | 约 1.5 秒 | 约 0.38 秒 |
-| 64 个 Decode 请求 | 停住 1.5 秒 | 每 0.38 秒出一个 token |
+| 每步多久 | 约 1.5 秒 | 约 0.37 秒 |
+| 64 个 Decode 请求 | 停住 1.5 秒 | 每 0.37 秒出一个 token |
 
-Table: 32K prompt 切与不切，对 Decode 请求的影响（每步时间按[《线上调优》](/tuning-from-symptoms-to-parameters.html#1-token-预算吞吐换卡顿)的估算：10 ms + 每个 token 0.045 ms）
+Table: 32K prompt 切与不切，对 Decode 请求的影响（每步时间按[《线上调优》](/tuning-from-symptoms-to-parameters.html#1-token-预算吞吐换卡顿)的估算：这一步的 token 总数 × 0.045 ms + 3 ms）
 
 - **切多大，由剩余预算决定**：先给 Decode 请求，剩下的都给它。
 - **进度记在 `num_computed_tokens` 里**：算完第一块是 8128，下一步从第 8129 个 token 接着算。

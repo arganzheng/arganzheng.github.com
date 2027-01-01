@@ -212,10 +212,10 @@ rate(vllm:prefix_cache_hits_total[5m]) / rate(vllm:prefix_cache_queries_total[5m
 合起来：
 
 $$
-t_{\text{一步}} \approx \underbrace{\frac{\text{权重字节} + \text{KV 字节}}{\text{显存带宽}}}_{\text{decode}} + \underbrace{c \times \text{prompt token 数}}_{\text{prefill}}
+t_{\text{一步}} \approx \max\left(\underbrace{\frac{\text{权重字节} + \text{KV 字节}}{\text{显存带宽}}}_{\text{decode 主要看这一项}},\ \underbrace{c_1 \times n}_{\text{prefill 主要看这一项}}\right) + c_2 \times n + \text{固定开销}
 $$
 
-$$c$$ 是每个 prompt token 的时间，由模型和卡数决定，压测一次就能量出来。[《线上调优》](/tuning-from-symptoms-to-parameters.html#四动手之前先算账)对 Llama 3 70B、8 张 H100 的估算是：64 个请求一起生成约 10 ms，$$c$$ 约 45 µs。
+$$n$$ 是这一步送进模型的全部 token，$$c_1$$、$$c_2$$ 是每个 token 的计算时间和卡间通信时间。读显存和计算同时进行，取较长的那个。有大段 prompt 时，式子就是 $$(c_1 + c_2) \times n$$ 加固定开销，压测一次就能量出来。[《线上调优》](/tuning-from-symptoms-to-parameters.html#四动手之前先算账)对 Llama 3 70B、8 张 H100 的估算是：64 个请求一起生成约 11 ms，$$c_1 + c_2$$ 约 45 µs，固定开销约 3 ms。
 
 ### 2. 分清活变多了，还是同样的活变慢了
 
