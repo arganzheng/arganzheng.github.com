@@ -5,7 +5,7 @@ title: "模型服务（03）：模型网关——请求发给哪个副本，新�
 subtitle: "The Model Gateway: Picking a Replica, Canary Releases and LoRA Routing"
 tags: [Kubernetes, GPU, Gateway API, llm-d, Dynamo, LoRA, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-09-27
 ---
 
@@ -1281,31 +1281,6 @@ Table: 模型网关各机制的代价
 5. 要灰度时，先让认证层能按会话注入头。
 
 副本选好了，还没回答谁先谁后：两个团队同时打满这 4 个副本时，按什么规则排队、各能用多少，见[《多租户与配额》](/multi-tenancy-and-token-quotas.html)。
-
-本文涉及的源码位置：
-
-| 内容 | 位置 |
-|---|---|
-| `InferencePool` | `GIE api/v1/inferencepool_types.go`、`shared_types.go`（`inference.networking.k8s.io/v1`） |
-| `InferencePoolImport` | `GIE apix/v1alpha1/inferencepoolimport_types.go`（`inference.networking.x-k8s.io/v1alpha1`） |
-| EPP 协议、引擎指标协议 | `GIE docs/proposals/004-endpoint-picker-protocol/`（Implemented）、`003-model-server-protocol/` |
-| 参考 EPP（只做轮询）与 conformance | `GIE pkg/lwepp/`、`conformance/`、`site-src/implementations/gateways.md` |
-| body-based routing 与模型名重写的提案 | `GIE docs/proposals/1964-pluggable-bbr-framework`、`1816-inferenceomodelrewrite`、`1199-inferencemodel-api-evolution` |
-| `EndpointPickerConfig` | `llm-d-router apix/config/v1/endpointpickerconfig_types.go`（`llm-d.ai/v1`） |
-| `InferenceModelRewrite` | `llm-d-router apix/v1alpha2/inferencemodelrewrite_types.go`（`llm-d.ai/v1alpha2`） |
-| 请求流水线与调度 | `llm-d-router pkg/epp/requestcontrol/director.go`<br/>`pkg/epp/scheduling/scheduler_profile.go`：`runFilterPlugins`、`runScorerPlugins`、`enforceScoreRange` |
-| 插件 | `llm-d-router pkg/epp/framework/plugins/`；稳定级别在 `cmd/epp/runner/runner.go` |
-| 前缀索引 | `llm-d-router requesthandling/dataproducer/approximateprefix/`、`preciseprefixcache/`<br/>`pkg/kvcache/indexer.go`、`pkg/kvevents/pool.go` |
-| 副本间同步 | `llm-d-router pkg/epp/framework/plugins/datalayer/cross_plugin/` |
-| PD sidecar | `llm-d-router pkg/sidecar/proxy/`、`pkg/sidecar/constants/constants.go`、`docs/disaggregation.md` |
-| 控制头 | `llm-d-router pkg/epp/metadata/consts.go` |
-| 部署与容量 | `llm-d-router docs/operations.md`、`docs/architecture.md`、`docs/coordinator_architecture.md` |
-| llm-d 的配方 | `llm-d guides/`：`optimized-baseline`、`precise-prefix-cache-routing`、`multi-model-routing`、`rollouts` |
-| Dynamo | `dynamo deploy/inference-gateway/ext-proc/src/`、`deploy/operator/internal/dynamo/epp/inference_pool.go`<br/>`examples/backends/vllm/deploy/gaie/disagg.yaml` |
-| vLLM | `vllm/entrypoints/openai/chat_completion/protocol.py`、`entrypoints/common/cli_args.py`、`entrypoints/serve/lora/api_router.py`<br/>`vllm/v1/metrics/loggers.py`、`vllm/engine/arg_utils.py`（`kv_events_config`）、`vllm/envs.py` |
-| KServe | `kserve pkg/apis/serving/v1alpha2/llm_inference_service_types.go`：`RouterSpec`、`SchedulerSpec` |
-
-Table: 本文涉及的源码位置
 
 ## 十一、自测
 

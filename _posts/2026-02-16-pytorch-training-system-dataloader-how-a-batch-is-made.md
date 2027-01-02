@@ -5,7 +5,7 @@ title: "PyTorch 深度实践（05）：训练系统（上）——DataLoader：�
 subtitle: "The Training System, Part 1: DataLoader, How a Batch Is Made"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2027-01-02
 date: 2026-02-16
 ---
 
@@ -75,7 +75,7 @@ flowchart TB
 | 四 | 随机性 | 样本顺序<br/>worker 的种子<br/>让增强的结果与 `num_workers` 无关 |
 | 五 | 从主机内存到 GPU | `pin_memory`<br/>`non_blocking`<br/>反方向的拷贝 |
 | 六 | 从中断处接着读 | 要记的两样东西<br/>代码与验证 |
-| 七 | 本文小结 | 含源码位置 |
+| 七 | 本文小结 | 要点 |
 | 八 | 自测 | 8 道题 |
 
 Table: 本文的章节安排
@@ -752,15 +752,6 @@ for num_workers in (0, 2):
 - 样本顺序由主进程的 `generator` 决定，与 `num_workers` 无关；增强由每个 worker 的种子 `base_seed + k` 决定，换 `num_workers` 就会变，除非按样本定种子。
 - `pin_memory=True` 把中转拷贝挪到另一个线程，`non_blocking=True` 让 CPU 不等拷贝完成。拷贝和计算在同一条 stream 里，仍然先后执行。
 - 续读要记两样：这一轮开始前 `generator` 的状态，和这一轮已经用完的 batch 数。跳过在 Sampler 里做，不读样本。
-
-| 路径 | 内容 |
-|---|---|
-| [`torch/utils/data/dataloader.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/data/dataloader.py) | `DataLoader`、单进程和多进程两种迭代器、索引的派发与按序交出 |
-| [`torch/utils/data/sampler.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/data/sampler.py) | `SequentialSampler`、`RandomSampler`、`BatchSampler` |
-| [`torch/utils/data/distributed.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/data/distributed.py) | `DistributedSampler` |
-| [`torch/utils/data/_utils/`](https://github.com/pytorch/pytorch/tree/v2.16.0/torch/utils/data/_utils) | `worker.py`：worker 进程的主循环与种子<br/>`collate.py`：`default_collate`<br/>`pin_memory.py`：pin_memory 线程 |
-
-Table: 本篇涉及的源码位置
 
 数据这一侧讲完了：batch 已经在 GPU 上，中断后也能从原处接着读。一次迭代里剩下的几行，由[《训练系统（下）》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html)接着讲：
 

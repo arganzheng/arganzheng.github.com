@@ -5,7 +5,7 @@ title: "通信与互联（09）：推理侧的通信（上）——小消息 all
 subtitle: "Communication in Inference, Part 1: Why Small all_reduce Calls Bypass NCCL"
 tags: [NCCL, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-06-11
 ---
 
@@ -1061,35 +1061,7 @@ if __name__ == "__main__":
 
 需要一台 8 卡 H100 一类的机器才能跑出这几条边界，笔记本上跑不了。
 
-### 4. 源码与工具位置
-
-<details markdown="1"><summary>展开：本篇涉及的源码文件与工具</summary>
-
-| 内容 | 位置 |
-|---|---|
-| custom all-reduce 的 kernel | vLLM `csrc/custom_all_reduce.cuh`：`cross_device_reduce_1stage`、`cross_device_reduce_2stage`、`CustomAllreduce::allreduce` / `register_buffer` / `register_graph_buffers` / `get_graph_buffer_ipc_meta` |
-| 握手与共用结构 | `csrc/custom_collective_common.cuh`：`Signal`、`RankData`、`RankSignals`、`barrier_at_start`、`barrier_at_end`、`st_flag_release` / `ld_flag_acquire`、`packed_reduce`、`kMaxBlocks` / `defaultBlockLimit` |
-| torch 绑定 | `csrc/custom_all_reduce.cu`：`init_custom_ar`、`all_reduce`、`meta_size`、`allocate_shared_buffer_and_handle`、`open_mem_handle` |
-| 同一套机制的 all_gather / reduce_scatter | `csrc/custom_all_gather_reduce_scatter.cuh`、`csrc/mnnvl_lamport.cuh` |
-| Python 侧 | `vllm/distributed/device_communicators/custom_all_reduce.py`：`CustomAllreduce.__init__` / `should_custom_ar` / `custom_all_reduce` / `capture` / `register_graph_buffers` / `create_shared_buffer`、`_can_p2p` |
-| 阈值表与 P2P 检测 | `all_reduce_utils.py`：`CUSTOM_ALL_REDUCE_MAX_SIZES`、`SYMM_MEM_ALL_REDUCE_MAX_SIZES`、`FI_MNNVL_ALLREDUCE_MAX_SIZE_MB`、`NCCL_SYMM_MEM_ALL_REDUCE_CONFIG`、`gpu_p2p_access_check`、`can_actually_p2p`；`vllm/config/compilation.py`：`FI_ALLREDUCE_FUSION_MAX_SIZE_MB` |
-| 后端选择链 | `cuda_communicator.py`：`CudaCommunicator.__init__` / `all_reduce` / `_log_all_reduce_backend_selection` |
-| PyNccl | `pynccl.py`：`PyNcclCommunicator`、`register_nccl_symmetric_ops`；`pynccl_wrapper.py`：`NCCLLibrary`；`vllm/utils/nccl.py`：`find_nccl_library`；`pynccl_allocator.py`：`is_symmetric_memory_enabled` |
-| FlashInfer 接入 | `flashinfer_all_reduce.py`：`FlashInferAllReduce.should_use_fi_ar` / `_resolve_fi_ar_backend`；`vllm/compilation/passes/fusion/allreduce_rms_fusion.py`：`AllReduceFusionPass` |
-| FlashInfer 的 kernel | FlashInfer `include/flashinfer/comm/trtllm_mnnvl_allreduce.cuh`：`oneshotAllreduceFusionKernel`、`twoshotAllreduceKernel`、`LamportFlags`；`flashinfer/comm/trtllm_mnnvl_ar.py`：`MNNVLAllReduceFusionWorkspace`、`MNNVL_ONE_SHOT_THRESHOLD` |
-| 对称内存 | `symm_mem.py`：`SymmMemCommunicator`；PyTorch `torch/csrc/distributed/c10d/symm_mem/CUDASymmetricMemoryOps.cu`：`multimem_all_reduce_kernel` |
-| AMD 上的后端 | `quick_all_reduce.py`：`QuickAllReduce`；`aiter_custom_all_reduce.py`：`AiterCustomAllreduce` |
-| 组管理 | `vllm/distributed/parallel_state.py`：`GroupCoordinator`（`all_reduce`、`_all_reduce_out_place`、`graph_capture`）、`get_tp_group`、`set_custom_all_reduce` |
-| NVLink 全互联检测 | `vllm/platforms/cuda.py`：`is_fully_connected`；`nvlink_fabric.py`：`get_symmetric_memory_topology` |
-| 环境变量 | `vllm/envs.py`：`VLLM_ALLREDUCE_USE_FLASHINFER`、`VLLM_FLASHINFER_ALLREDUCE_BACKEND`、`VLLM_ALLREDUCE_USE_SYMM_MEM`、`VLLM_USE_NCCL_SYMM_MEM`、`VLLM_NCCL_SO_PATH`、`VLLM_DISABLE_PYNCCL`、`VLLM_SKIP_P2P_CHECK`、`VLLM_BATCH_INVARIANT`；`csrc` 里的 `VLLM_CUSTOM_ALLREDUCE_ALGO` |
-| NCCL 调优常数 | NCCL `src/tuning/cost_model.cc`：`ncclTunerConstantsDefaults`（`baseLatencies`、`hwLatencies`）；`src/enqueue/enqueue.cc`：`ncclLaunchPrepare`、`ncclLaunchKernel` |
-| 工具 | `nvidia-smi topo -m`、nccl-tests `all_reduce_perf`、torch profiler |
-
-Table: 本篇涉及的源码与工具位置
-
-</details>
-
-### 5. 留给下篇的
+### 4. 留给下篇的
 
 本篇的消息小、参与者固定、要求和，所以由 GPU 上的一个小 kernel 来搬，省的是一次次等待。
 

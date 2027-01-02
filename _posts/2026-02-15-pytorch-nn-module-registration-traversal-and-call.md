@@ -5,7 +5,7 @@ title: "PyTorch 深度实践（04）：nn.Module——登记、遍历与调用"
 subtitle: "nn.Module: Registration, Traversal and the Call Protocol"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2027-01-02
 date: 2026-02-15
 ---
 
@@ -109,7 +109,7 @@ Table: nn.Module 的四个机制
 | 四 | 遍历 | `named_modules` 的递归和名字的由来<br/>`parameters()` 怎样去重<br/>`.to()` 对 Parameter 和 Buffer 的不同做法<br/>`train()` / `eval()` 改了什么、谁读它 |
 | 五 | `state_dict` | 怎样把树拍平成字典，包一层后键怎样变<br/>返回的是引用<br/>`load_state_dict` 怎样对齐<br/>在 meta 设备上构造再加载<br/>它不包含什么 |
 | 六 | 调用 | `__call__` 到 `forward` 之间的 hook<br/>直接调 `forward` 少了什么<br/>hook 的用途和代价 |
-| 七 | 本文小结 | 含源码位置 |
+| 七 | 本文小结 | 要点 |
 | 八 | 自测 | 10 道题 |
 
 Table: 本文的章节安排
@@ -1060,7 +1060,7 @@ print(log)
 
 {% include anim.html name="pytorch-nn-module-registration-traversal-and-call-hook-stack-steps" title="net(x) 里嵌套的模块调用与 hook 日志逐条追加的逐步演示，以及直接调 blk.forward 的对照" %}
 
-hook 登记在实例的 hook 表里（第二章 `__dict__` 里那十一张表），`register_*` 返回一个句柄，用完要移除：
+hook 登记在实例的 hook 表里（第二章 `__dict__` 里那十一张表），`register_*` 返回一个句柄（`RemovableHandle`），用完要移除：
 
 ```python title='移除 hook'
 print(len(blk._forward_pre_hooks), len(blk._forward_hooks))
@@ -1098,17 +1098,6 @@ print(len(blk._forward_pre_hooks), len(blk._forward_hooks))
 - **`state_dict`** 是遍历时把 Parameter 和要保存的 Buffer 按「路径 + 名字」写进一个字典。它返回的是引用；它没有类定义、普通属性和训练状态。`load_state_dict` 按键对齐，`strict=False` 时要看返回的 `missing_keys` 和 `unexpected_keys`。模型外面包一层（DDP、`torch.compile`），键就多一段前缀，保存时取里面的模型。
 - **加载**默认把值拷进原有的 Parameter，对象不换；`assign=True` 换成字典里的 Tensor，配合 meta 设备上的构造，权重在内存里只有一份，优化器要在加载之后建。
 - **调用** `net(x)` 经过 `__call__`，在 `forward` 前后执行登记在这个实例上的 hook；直接调 `forward` 会跳过它们。
-
-| 路径 | 内容 |
-|---|---|
-| [`torch/nn/modules/module.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/module.py) | `Module`：`__init__`、`__setattr__`、`__getattr__`、`register_buffer`、`named_modules`、`_named_members`、`_apply`、`train`、`state_dict`、`load_state_dict`、`_call_impl` |
-| [`torch/nn/parameter.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/parameter.py) | `Parameter`、`Buffer` |
-| [`torch/nn/modules/container.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/container.py) | `Sequential`、`ModuleList`、`ModuleDict` |
-| [`torch/nn/modules/dropout.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/dropout.py)<br/>[`torch/nn/modules/batchnorm.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/modules/batchnorm.py) | 读 `self.training` 的两个模块 |
-| [`torch/utils/hooks.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/hooks.py) | `RemovableHandle`：`register_*_hook` 返回的句柄 |
-| [`torch/serialization.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/serialization.py) | `torch.save` / `torch.load`、`weights_only` 的受限 unpickler |
-
-Table: 本篇涉及的源码位置
 
 ## 八、自测
 

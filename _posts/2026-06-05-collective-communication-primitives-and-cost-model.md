@@ -5,7 +5,7 @@ title: "通信与互联（01）：集合通信原语与代价模型——α-β �
 subtitle: "Collective Communication Primitives and the Alpha-Beta Cost Model: Deriving Ring All-Reduce"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-06-05
 ---
 
@@ -1136,21 +1136,6 @@ all_gather     ring   n=8    S=   1G  T=    37651.0 us  lat=  0.2%  algbw=  28.5
 - 最后两行分别是《推理侧的通信》要处理的 decode 场景，以及 all_gather 的 busbw 与 all_reduce 一样落在链路带宽上、algbw 却不同。
 
 后面几篇对这个脚本的使用方式是：《硬件互联》的[「测一测：每段链路的实际带宽」一节](/hardware-interconnect-pcie-nvlink-and-topology.html#五测一测每段链路的实际带宽)用 `nvbandwidth` 与 `ib_write_bw` 测出你机器上真实的 β，《通信调优与排障（上）》用 nccl-tests 最小消息的时间反推 α，把默认值换掉；然后每一条实测曲线都与它输出的理论值比，差距就是那一篇要解释的东西。
-
-### 5. 本篇涉及的源码与工具位置
-
-| 路径 | 内容 |
-|---|---|
-| nccl-tests `src/all_reduce.cu` | `AllReduceGetBw`：algbw = S/T，busbw 系数 $$2(n-1)/n$$；`AllReduceGetCollByteCount` |
-| nccl-tests `src/all_gather.cu`、`src/reduce_scatter.cu`、`src/alltoall.cu` | `AllGatherGetBw`、`ReduceScatterGetBw`、`AlltoAllGetBw`：baseBw 乘 `nranks` 得总量，系数 $$(n-1)/n$$ |
-| nccl-tests `src/broadcast.cu`、`src/reduce.cu` | `BroadcastGetBw`、`ReduceGetBw`：系数 1 |
-| nccl-tests `src/common.cu` | `BenchTime` 计时后调用 `collTest->getBw(...)`；`nranks = nProcs * nThreads * nGpus` |
-| NCCL 2.32.3 `src/tuning/` | `ncclTuningGetNsteps`、`ncclTuningTreeModelInit`：ring 步数 $$2(n-1)$$ / $$n-1$$，tree 带宽 ×0.92，tree 延迟 $$2[(p-1)\alpha_i + \log_2 N\,\alpha_e]$$；读取 `NCCL_ALGO` / `NCCL_PROTO` |
-| NCCL 2.32.3 `src/graph/trees.cc` | `ncclGetBtree`、`ncclGetDtree`：单棵与 double binary tree 的构造 |
-| PyTorch `torch/csrc/distributed/c10d/reducer.hpp` | `kDefaultBucketBytesCap = 25 MiB`、`kDefaultFirstBucketBytes = 1 MiB`（DDP bucket 默认值） |
-| comm-probe `cost_model.py` | 本篇增量，见下 |
-
-Table: 本篇涉及的源码与工具位置
 
 模型里的 α 和 β 目前都是量级估计。[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)给它们填上真实的数字：一台 8 卡服务器内部有哪些链路、每条多快、GPU 到 GPU 和 GPU 到网卡的路径怎么选，以及为什么两张看起来一样的卡之间的带宽可以差一个量级。
 

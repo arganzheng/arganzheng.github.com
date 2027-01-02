@@ -5,7 +5,7 @@ title: "通信与互联（07）：通信调优与排障（上）——慢：用 
 subtitle: "Tuning and Debugging Communication, Part 1: Finding the Slow Layer with nccl-tests"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-06-10
 ---
 
@@ -167,7 +167,7 @@ Table: 一次 all_reduce 穿过的六层及其故障与观测手段
 | 六 | 参数：改哪一个 | 看到什么现象动哪个<br/>参数怎样被读取<br/>算法与协议、并行度、缓冲、路径、网络、Socket、特殊功能 |
 | 七 | 曲线正常，训练还是慢 | 三种原因<br/>多个通信组共用一张网卡怎样算 |
 | 八 | 「慢」的判别树 | 从曲线偏在哪一段查到原因<br/>回答核心问题 |
-| 九 | 本文小结 | 要点、检查项、参数与日志活在哪、源码位置、comm-probe 的 `sweep.sh` |
+| 九 | 本文小结 | 要点、检查项、参数与日志活在哪、comm-probe 的 `sweep.sh` |
 | 十 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
@@ -399,7 +399,7 @@ NVIDIA 随 NCCL 源码发布了一份实测（`docs/perf/v2.31.2-1.md`，NCCL 2.
 
 ### 4. 实测偏离预测的三种样子
 
-把预测线叠在实测曲线上，就是[第九章](#5-comm-probe-本篇增量sweepsh)里 `sweep.sh` 画的图。预测与实测的偏差只有三种，各对应一类原因：
+把预测线叠在实测曲线上，就是[第九章](#4-comm-probe-本篇增量sweepsh)里 `sweep.sh` 画的图。预测与实测的偏差只有三种，各对应一类原因：
 
 1. **平台低**是 β 的问题：路径、GDR、channel 数；
 2. **左端整体偏低**（小消息 time 偏大）是 α 的问题：协议、跨 NUMA、proxy 线程；
@@ -886,40 +886,7 @@ Table: 「慢」的检查项
 
 Table: 参数与日志：谁创建、活在哪、活多久、谁能看见
 
-### 4. 源码与工具位置
-
-<details markdown="1"><summary>展开：本篇涉及的源码文件与工具</summary>
-
-| 项目 | 路径 | 关键函数 / 内容 |
-|---|---|---|
-| nccl-tests 2.22.0 | `src/common.cu` | `getopt_long` 参数表与 usage<br/>参数默认值<br/>`run()`<br/>`NCCL_TESTS_MIN_BW`<br/>`CheckDelta` |
-| ^^ | `src/control_mpi.h` · `src/control_env.h` | 多进程的 rank 发现、uniqueId 分发、结果汇总：MPI 版与环境变量版 |
-| ^^ | `src/common.h` | `NCCL_TESTS_VERSION` |
-| ^^ | `src/util.cu` | `writeResultHeader` 列名；`writeResultFooter` 的 "Out of bounds values" / "Avg bus bandwidth" |
-| ^^ | `src/all_reduce.cu` 等 | `*GetBw`：algbw → busbw 的系数 |
-| ^^ | `verifiable/verifiable.cu` | `ncclVerifiablePrepareInput` / `ncclVerifiableVerify`（精确校验；avg 放宽 2 ulp） |
-| ^^ | `README.md` · `doc/PERFORMANCE.md` | 编译选项 `MPI=1`<br/>Arguments 与默认值<br/>busbw 的推导 |
-| NCCL 2.32.3 | `src/include/param.h` · `src/misc/param.cc` | `NCCL_PARAM` 宏<br/>`ncclLoadParam`<br/>`initEnv` 与 `NCCL_CONF_FILE`<br/>`ncclGetEnv` |
-| ^^ | `src/param/` | `NCCL_NO_CACHE`；`ncclparam` 命令行工具 |
-| ^^ | `src/plugin/env.cc` | `NCCL_ENV_PLUGIN` |
-| ^^ | `src/debug.cc` · `src/include/debug.h` | `ncclDebugInit`：`NCCL_DEBUG` 级别、`NCCL_DEBUG_SUBSYS`、`NCCL_DEBUG_FILE` 的 `%h`/`%p`<br/>`ncclDebugLog` 行格式<br/>TRACE 需 `ENABLE_TRACE` |
-| ^^ | `src/tuning/cost_model.cc` · `tuning_general.cc` | `NCCL_ALGO` / `NCCL_PROTO` 的 `parseList`<br/>`hwLatencies`、`baseLatencies` 常数表<br/>`NCCL_NTHREADS` |
-| ^^ | `src/graph/connect.cc` | `NCCL_MIN_NCHANNELS` / `NCCL_MAX_NCHANNELS` |
-| ^^ | `src/graph/paths.cc` | `ncclGetLevel`<br/>`NCCL_P2P_LEVEL` / `NCCL_P2P_DISABLE` / `NCCL_NET_GDR_LEVEL` |
-| ^^ | `src/graph/topo.cc` | `topoPathTypeStr`（LOC NVL … SYS）；`NCCL_TOPO_FILE` |
-| ^^ | `src/graph/search.cc` | `NCCL_CROSS_NIC`；`NCCL_GRAPH_DUMP_FILE` |
-| ^^ | `src/init.cc` | `NCCL_BUFFSIZE`<br/>`NCCL_COLLNET_ENABLE`<br/>`NCCL_TOPO_DUMP_FILE`<br/>`NCCL_NET`<br/>`ncclAlgoStr`/`ncclProtoStr` |
-| ^^ | `src/transport/net_ib/` | `NCCL_IB_HCA` 解析（`^` 与 `=`）<br/>`IB_GID_INDEX` / `IB_TC` / `IB_SL` / `IB_QPS_PER_CONNECTION` / `IB_SPLIT_DATA_ON_QPS` / `IB_TIMEOUT` / `IB_RETRY_CNT`<br/>"NET/IB : Using …" |
-| ^^ | `src/transport/net.cc` · `p2p.cc` · `shm.cc` | "via NET/IB/…/GDRDMA" · "via P2P/…" · "via SHM/…" |
-| ^^ | `src/transport/nvls.cc` | `NCCL_NVLS_ENABLE` |
-| ^^ | `src/transport/net_socket.cc` · `src/misc/socket.cc` | `NCCL_SOCKET_NTHREADS` / `NCCL_NSOCKS_PERTHREAD`；`NCCL_SOCKET_IFNAME` |
-| ^^ | `src/enqueue/enqueue.cc` | COLL 日志的 opCount 行；TUNING 日志的 "N Bytes -> Algo … proto …" |
-
-Table: 本篇涉及的源码与工具位置
-
-</details>
-
-### 5. comm-probe 本篇增量：`sweep.sh`
+### 4. comm-probe 本篇增量：`sweep.sh`
 
 `sweep.sh` 对一组原语跑 nccl-tests 扫描、解析成 CSV、画出 busbw 曲线并叠上[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)里 `cost_model.py` 的 ring 预测：
 

@@ -5,7 +5,7 @@ title: "PyTorch 深度实践（11）：性能优化与调试"
 subtitle: "Performance Optimization and Debugging in PyTorch"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2027-01-02
 date: 2026-02-20
 ---
 
@@ -507,7 +507,7 @@ with profile(
 print(prof.key_averages().table(sort_by="self_cuda_time_total", row_limit=15))
 ```
 
-它同时记录 CPU 侧的算子调用（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里的入口、分发）和 GPU 侧的 Kernel 执行，并把两者关联起来。`record_function` 在时间线上打自定义标记，`schedule` 避免记录 warmup。
+它同时记录 CPU 侧的算子调用（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里的入口、分发）和 GPU 侧的 Kernel 执行，并把两者关联起来。两侧的来源不同：CPU 侧由 PyTorch 自己在算子入口处记录；GPU 侧由 NVIDIA 的 CUPTI 库上报，PyTorch 通过 Kineto 调用它。CUPTI 不可用时，PyTorch 退回旧的 CUDA 计时方式：汇总表里仍有 CUDA 时间，导出的 JSON 时间线里没有 GPU 这一侧。`record_function` 在时间线上打自定义标记，`schedule` 避免记录 warmup。
 
 > [!NOTE] Java 经验参照：JFR 与 async-profiler
 > `torch.profiler` 更接近 JFR 的事件记录，而不是 async-profiler 的调用栈采样：每次算子调用、每个 Kernel 都是一条带起止时间的事件，所以调用次数是精确的，开销也随算子数量增长（开 `with_stack=True` 时更明显）。JVM 的 profiler 面对一种处理器；`torch.profiler` 要把 CPU 侧的算子事件和 GPU 侧的 Kernel 事件放到同一条时间轴上，并标出哪次提交对应哪个 Kernel。
@@ -1812,21 +1812,6 @@ Table: 症状、归类、工具与处方速查
 | 融合是 memory-bound 算子的处方 | 第六章 §3 | [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)：融合与内存规划 |
 
 Table: 本篇各结论与前几篇机制的对应
-
-### 6. 本篇涉及的源码位置
-
-| 路径 | 内容 |
-|---|---|
-| `torch/utils/benchmark/` | `Timer`、`Compare`：处理预热、同步与统计的 Benchmark 工具 |
-| `torch/profiler/profiler.py`、`torch/csrc/profiler/`、`third_party/kineto/` | Profiler 的 Python 接口、C++ 采集与 CUPTI 集成 |
-| `c10/cuda/CUDAStream.h`、`torch/cuda/streams.py` | Stream 与 Event：异步执行模型的实现 |
-| `c10/cuda/CUDAFunctions.cpp` | `set_sync_debug_mode` 检测隐式同步的实现 |
-| `c10/core/AllocatorConfig.h`、`c10/cuda/CUDACachingAllocator.cpp`、`torch/cuda/memory.py` | 缓存分配器：block 池、碎片、`allocated` / `reserved`、memory snapshot |
-| `torch/cuda/graphs.py`、`aten/src/ATen/cuda/CUDAGraph.cpp` | CUDA Graphs：消除 launch 开销 |
-| `torch/utils/checkpoint.py` | Activation Checkpointing：用 `saved_tensors_hooks` 实现的重算 |
-| `aten/src/ATen/native/transformers/` | `scaled_dot_product_attention` 的 FlashAttention / 内存高效实现选择 |
-
-Table: 本篇涉及的源码位置
 
 到这里讲的都是一张卡。第八章 §2 算过，7B 模型仅静态显存就要 112 GB，单卡放不下。[《分布式 PyTorch（上）》](/pytorch-distributed-ddp-and-fsdp2.html)进入多卡：
 

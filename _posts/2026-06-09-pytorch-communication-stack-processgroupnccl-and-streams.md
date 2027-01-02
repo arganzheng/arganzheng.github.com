@@ -5,7 +5,7 @@ title: "通信与互联（06）：PyTorch 的通信栈——ProcessGroupNCCL、s
 subtitle: "PyTorch's Communication Stack: ProcessGroupNCCL, Stream Semantics, and Compute-Communication Overlap"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-06-09
 ---
 
@@ -127,7 +127,7 @@ flowchart TB
 | 七 | 函数式集合通信 | AsyncCollectiveTensor 与 `wait_tensor`<br/>WorkRegistry<br/>`torch.compile` 如何重排通信 |
 | 八 | 错误处理与超时 | watchdog 每 1 s 做什么<br/>超时后的四种处置<br/>哪些 rank 会留下 dump<br/>timeout 参数到底约束什么 |
 | 九 | 对照 | Gloo、UCC、vLLM 的 PyNccl；对称内存与 NCCL 的关系 |
-| 十 | 小结 | 要点、牵着的对象、检查项、源码位置、comm-probe 的 `overlap_bench.py` |
+| 十 | 小结 | 要点、牵着的对象、检查项、comm-probe 的 `overlap_bench.py` |
 | 十一 | 自测 | 5 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
@@ -1283,41 +1283,7 @@ Table: 一次 all_reduce 牵着的对象：谁创建、活在哪、活多久、�
   - 过了 10 分钟仍不报错、不退出 → 这个 rank 没有未完成的集合通信，或 watchdog 自己卡在 CUDA / NCCL 调用里：`py-spy dump --native` 看栈
   - 退出时不想调 `ncclCommAbort` → torchrun 下要显式设 `TORCH_NCCL_ASYNC_ERROR_HANDLING=3`
 
-### 4. 源码与工具位置
-
-<details markdown="1"><summary>展开：本篇涉及的源码文件与工具</summary>
-
-| 主题 | 路径 | 函数 / 类 / 符号 |
-|---|---|---|
-| Python 入口 | `torch/distributed/distributed_c10d.py` | `init_process_group`、`_new_process_group_helper`、`_nccl2_device`、`_get_split_source`、`all_reduce`、`_coalescing_manager`、`_CoalescingManager`、`new_group`、`barrier` |
-| 默认超时 | `torch/distributed/constants.py` | `default_pg_timeout`、`default_pg_nccl_timeout` |
-| rendezvous | `torch/distributed/rendezvous.py` | `rendezvous`、`_create_c10d_store` |
-| ProcessGroup 外壳 | `torch/csrc/distributed/c10d/ProcessGroup.hpp` / `.cpp` | `ProcessGroup::allreduce`（dispatcher）、`BackendType`、`WorkRegistry`、`register_work`、`wait_tensor` |
-| 算子注册 | `torch/csrc/distributed/c10d/Ops.cpp` | `c10d::allreduce_`、`IMPL_ALLREDUCE` |
-| Backend 接口 | `torch/csrc/distributed/c10d/Backend.hpp` | `Backend::allreduce`、`supportsCoalescing`、`startCoalescing`、`endCoalescing`、`Options::timeout`、`kBackendDefaultTimeout` |
-| Work 接口 | `torch/csrc/distributed/c10d/Work.hpp` / `.cpp` | `Work::wait`、`synchronize`、`isCompleted`、`blockCurrentStream`、`getFuture`、`kNoTimeout` |
-| NCCL 后端入口 | `torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCLBackend.cpp` | `allreduce`、`allreduce_coalesced`、`coalesceWorks`、`startCoalescing`、`endCoalescing`、`setBoundDeviceId`、`ensureInitialized`、`runAbortHooks` |
-| NCCL 后端实现 | `torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCL.hpp` / `.cpp` | `ProcessGroupNCCL`、`init`、`initNcclResources`、`split`、`all_reduce`、`sendImpl`、`batch_op_issue`、`barrierImpl`、`handleWatchdogFailure`、`abortProcess` |
-| stream、入队与 watchdog | `torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCLUtils.cpp` | `getOperationStream`、`createWork`、`enqueueWork`、`checkAndAbortIfTimedOutOrError`、`checkWorkQueue`、`timeoutWatchdog` |
-| 一次操作 | `torch/csrc/distributed/c10d/nccl2/WorkNCCL.hpp` / `.cpp`、`WorkNCCLQueue.cpp` | `WorkNCCL`、`State`、`InputTensorShelf`、`NCCLEventPool`、`wait`、`synchronizeInternal`、`checkStatus`、`garbageCollect`、`completedInputTensors_` |
-| 创建 communicator | `torch/csrc/distributed/c10d/nccl2/NCCLBootstrap.cpp` | `exchangeUniqueIds`、`createNcclComm` |
-| 选项与环境变量名 | `torch/csrc/distributed/c10d/NCCLCommon.hpp` | `NCCLOptions`、`ErrorHandlingMode`、`kProcessGroupNCCLDefaultTimeout`、`TORCH_NCCL_*` 声明 |
-| 钩子 | `torch/csrc/distributed/c10d/hooks/` | `FlightRecorderHook`、`HealthCheckHook`、`NanCheckHook` |
-| Store | `torch/csrc/distributed/c10d/TCPStore.hpp` / `.cpp` | `TCPStore`、`TCPStoreOptions`（`isServer`、`useLibUV`、`waitWorkers`） |
-| 函数式集合通信 | `torch/distributed/functional_collectives.py`、`_functional_collectives.py`、`torch/csrc/distributed/c10d/Functional.cpp` | `all_reduce`、`wait_tensor`、`AsyncCollectiveTensor`、`_maybe_wrap_tensor`、`allow_inflight_collective_as_graph_input_ctx`、`c10d::all_reduce_` |
-| 编译重排 | `torch/_inductor/config.py`、`torch/_inductor/comms.py` | `aten_distributed_optimizations.enable_simple_overlap`、`simple_overlap`、`reorder_for_compute_comm_overlap_passes` |
-| Caching Allocator | `c10/cuda/CUDACachingAllocator.cpp` | `recordStream`、`release_cached_blocks`、`synchronize_and_free_events`、`expandable_segments` |
-| 对称内存 | `torch/csrc/distributed/c10d/symm_mem/` | `SymmetricMemory.hpp`（`get_buffer_ptrs`、`barrier`、`put_signal`、`wait_signal`、`rendezvous`、`set_backend`）、`CUDASymmetricMemory.cu`、`CUDASymmetricMemoryOps.cu`（`one_shot_all_reduce`、`two_shot_all_reduce_`、`multimem_all_reduce_`、`multimem_one_shot_all_reduce`）、`NCCLSymmetricMemory.cu`、`nccl_dev_cap.hpp`（`NCCL_HAS_SYMMEM_SUPPORT`） |
-| 对称内存 Python | `torch/distributed/_symmetric_memory/__init__.py` | `empty`、`rendezvous`、`set_backend`、`get_backend`、`put_signal`、`wait_signal` |
-| 其他后端 | `torch/csrc/distributed/c10d/ProcessGroupGloo.hpp`、`ProcessGroupUCC.hpp` | `ProcessGroupGloo::AsyncWork`、`Options::threads`；`ProcessGroupUCC::WorkUCC`、`cuda_ee`、`stream` |
-| NCCL 侧旋钮 | `nccl/src/tuning/tuning_general.cc`、`src/init.cc`、`src/device/common.h` | `NCCL_NTHREADS`、`NCCL_MAX_CTAS` / `NCCL_MIN_CTAS`、`ncclDevKernel_*` |
-| vLLM 对照（v0.35.0） | `vllm/distributed/device_communicators/pynccl_wrapper.py`、`pynccl.py` | `ctypes.CDLL`、`VLLM_NCCL_SO_PATH`、`find_nccl_library`、`PyNcclCommunicator.all_reduce(in_tensor, out_tensor=None, op, stream=None)`、`bind_stream` |
-
-Table: 本篇涉及的源码与工具位置
-
-</details>
-
-### 5. comm-probe 本篇增量：`overlap_bench.py`
+### 4. comm-probe 本篇增量：`overlap_bench.py`
 
 **做什么。** 用 `torchrun` 在 n 张卡上跑：单独 GEMM、单独 all_reduce、两者在两条 stream 上重叠，报告三者的 GPU 时间与重叠率；然后逐个开启"重叠杀手"（`.item()` 读归约结果、`cudaFree`、`wait()` 放早、`torch.cuda.synchronize()`）重跑，对比重叠率掉了多少；每种模式各录一份 `torch.profiler` trace 供对照。
 

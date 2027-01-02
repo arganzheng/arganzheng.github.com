@@ -5,7 +5,7 @@ title: "模型上线与运维（03）：GPU 利用率——分配率和使用率
 subtitle: "GPU Utilization: Where Did the Fifty Points Go"
 tags: [Kubernetes, GPU, Observability, DCGM, Prometheus, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-10-02
 ---
 
@@ -253,7 +253,7 @@ vLLM 的指标在 `vllm/v1/metrics/loggers.py` 的 `PrometheusStatLogger` 里定
 | | `vllm:kv_cache_usage_perc` | Gauge，0–1；"KV-cache usage. 1 means 100 percent usage." |
 | | `vllm:engine_sleep_state{sleep_state}` | Gauge；缩容到"睡眠"而非零的形态 |
 | 延迟 | `vllm:time_to_first_token_seconds` | Histogram；TTFT |
-| | `vllm:inter_token_latency_seconds` | Histogram；相邻两次输出的间隔。每次恰好吐一个 token 时才约等于 TPOT，开了投机解码就不等 |
+| | `vllm:inter_token_latency_seconds` | Histogram；相邻两次输出的间隔（ITL）。每次恰好吐一个 token 时才约等于 TPOT，开了投机解码就不等 |
 | | `vllm:request_time_per_output_token_seconds` | Histogram；每请求平均 TPOT |
 | | `vllm:e2e_request_latency_seconds` | Histogram；端到端 |
 | | `vllm:request_queue_time_seconds` · `request_prefill_time_seconds` · `request_decode_time_seconds` · `request_inference_time_seconds` | Histogram；一个请求的时间分解 |
@@ -948,33 +948,6 @@ Table: 共用一张卡时，指标能不能归到每个 Pod
 4. 约定训练侧的最小指标集，写进任务提交的规范。
 5. 接长期存储，再开始出账单。
 
-这 50 个点换算成钱是多少、由谁付、下个月改哪里，见[《GPU 成本与 FinOps》](/gpu-cost-and-finops.html)。
-
-本文涉及的源码位置：
-
-| 项目 | 路径 | 关键符号 / 内容 |
-|---|---|---|
-| DCGM Exporter 4.10.0 | `etc/default-counters.csv` | 默认字段表；`SM_UTIL_RATIO` / `SM_OCCUPANCY_RATIO` / ECC / NVLINK 错误计数为注释行 |
-| ^^ | `internal/pkg/counters/counter_config.go` · `duplicate_definitions.go` | `appendDCGMCounter`：输出名取自配置里写的名字；同一字段编号写两个名字时报 `conflicting definitions` |
-| ^^ | `internal/pkg/appconfig/settings.go` · `const.go` | 命令行参数与配置键的对应；`KubernetesGPUIDType` 的 `uid` / `device-name` |
-| ^^ | `internal/pkg/transformation/kubernetes.go` · `types.go` | `PodMapper` · `listPods`（`PodResourcesListerClient.List`）· `availablePodLabelName` · `toDeviceToPodsDRA` |
-| ^^ | `internal/pkg/transformation/const.go` | `podAttribute` / `namespaceAttribute` / `containerAttribute` / `uidAttribute` / `vgpuAttribute` / `podLabelPrefix` / `dra_*` |
-| ^^ | `internal/pkg/transformation/process_metrics.go` | `isPerProcessMetric`：只有 `GPU_UTIL_RATIO` 与 `FB_USED_BYTES` 按进程拆 |
-| ^^ | `internal/pkg/rendermetrics/render_metrics.go` | `FE_GPU` 标签：`gpu` · `UUID` · `pci_bus_id` · `device` · `modelName` · `GPU_I_PROFILE` · `GPU_I_ID` · `hostname` |
-| ^^ | `internal/pkg/utils/utils.go` | `SanitizeLabelName` |
-| ^^ | `deployment/values.yaml` · `templates/_helpers.tpl` | `config.metrics` / `config.sources.kubernetes` / `kubernetes.rbac` · `kubeletPath` · `serviceMonitor`；已移除的键在模板里报错 |
-| Kubernetes v1.38.0 | `pkg/kubelet/cm/devicemanager/manager.go` | `ManagerImpl.GetDevices(podUID, containerName)`（pod-resources List 的设备来源） |
-| vLLM v0.35.0 | `vllm/v1/metrics/loggers.py` · `buckets.py` · `utils.py` | `PrometheusStatLogger`：全部 `vllm:*` 名字；`buckets.py` 是各指标族的默认桶<br/>`labelnames = [model_name, engine]`<br/>`create_metric_per_engine` |
-| ^^ | `vllm/v1/metrics/perf.py` | `vllm:estimated_flops_per_gpu_total` 等估算指标（本篇未用） |
-| ^^ | `docs/design/metrics.md` | Counter 的 `_total` 后缀；ITL 与每请求 TPOT 的区别 |
-| Kueue v0.21.2 | `pkg/metrics/metrics.go` | `kueue_pending_workloads{cluster_queue,status}` · `admitted_active_workloads` · `admission_wait_time_seconds` · `cluster_queue_resource_usage` / `_nominal_quota` / `_resource_reservation` / `_resource_pending` |
-| ^^ | `pkg/constants/constants.go` | `KueueName = "kueue"`（Subsystem） |
-| llm-d-router v1.1.0 | `pkg/epp/metrics/llm_d_router_metrics.go` | `LLMDRouterEndpointPickerSubsystem = "llm_d_epp"`；`request_total` · `request_input/output_tokens` · `request_ttft_seconds` · `request_streaming_tpot_seconds` · `average_kv_cache_utilization` · `ready_endpoints` · `plugin_duration_seconds` |
-| ^^ | `pkg/epp/metrics/cardinality.go` · `pkg/common/observability/metrics/cardinality.go` | `maxModelLabelValues` / `DefaultFairnessIDLabelLimit = 1000` · `OverflowValue = "other"` |
-| ^^ | `pkg/epp/metadata/consts.go` | `FlowFairnessIDKey` · `TTFTSLOHeaderKey` |
-
-Table: 本文涉及的源码位置
-
 上面各节没有列出、看板和告警会用到的指标：
 
 | 层 | 指标 | 用途 |
@@ -987,9 +960,12 @@ Table: 本文涉及的源码位置
 | ^^ | `DCGM_FI_DEV_ROW_REMAP_UNCORRECTABLE_TOTAL`、`ROW_REMAP_FAILED` | HBM 行重映射；ECC 字段在默认表中被注释 |
 | 容器 | `container_cpu_usage_seconds_total`、`container_memory_working_set_bytes` | dataloader 的 CPU；异步 checkpoint 暂存在主机内存里 |
 | 引擎 | `vllm:prefix_cache_queries_total`、`vllm:prefix_cache_hits_total` | 前缀缓存命中率 = hits / queries |
+| ^^ | `vllm:estimated_flops_per_gpu_total` | 引擎按模型结构估算的计算量，除以时间和峰值算力就是 MFU；启动时加 `--enable-mfu-metrics` 才有 |
 | ^^ | `vllm:num_preemptions_total`、`vllm:request_success_total{finished_reason}` | 抢占次数；完成数按结束原因 |
 
 Table: 其余常用指标速查
+
+这 50 个点换算成钱是多少、由谁付、下个月改哪里，见[《GPU 成本与 FinOps》](/gpu-cost-and-finops.html)。
 
 ## 十一、自测
 

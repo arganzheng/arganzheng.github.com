@@ -5,7 +5,7 @@ title: "通信与互联（11）：MoE 的通信——all-to-all、DeepEP 与 GPU
 subtitle: "Communication for MoE: All-to-All, DeepEP and GPU-Initiated Networking"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-06-12
 ---
 
@@ -158,7 +158,7 @@ flowchart TB
 | 六 | 底座换成 NCCL GIN | DeepEP V2 变了什么<br/>还有哪些实现，各适合什么 |
 | 七 | 框架里怎样接 | Megatron 和 vLLM 各在通信前后做什么<br/>和 TP、DP 叠加时多出什么通信 |
 | 八 | 测一测与排障 | 热点、慢、卡住各怎样查 |
-| 九 | 本文小结 | 回到开头的问题，怎样选，算账脚本与源码位置 |
+| 九 | 本文小结 | 回到开头的问题，怎样选，算账脚本 |
 | 十 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
@@ -1583,35 +1583,6 @@ if __name__ == "__main__":
 </details>
 
 要和 DeepEP 比，直接跑它自带的 `tests/test_low_latency.py`、`test_internode.py`。
-
-### 5. 源码与工具位置
-
-<details markdown="1"><summary>按内容查源码</summary>
-
-| 内容 | 位置 |
-|---|---|
-| NCCL all_to_all | NCCL 2.32.3 `src/nccl.h.in`：`ncclAlltoAll`<br/>`src/collectives.cc`：`ncclAlltoAll`<br/>`src/enqueue/enqueue.cc`：`taskAppend`（展开为 `p2pTaskAppend`）、`scheduleP2pTasksToPlan`、`NCCL_P2P_LL_THRESHOLD`<br/>`src/init.cc`：`ncclP2pSchedule`、`NCCL_P2P_NET_CHUNKSIZE`<br/>`src/ce_coll.cc`：`ncclCeImplemented`、`ncclLaunchCeColl`<br/>`src/device/sendrecv.h` |
-| NCCL GIN | `src/include/nccl_device/`：`gin.h`、`ll_a2a.h`、`net_device.h`（`NCCL_NET_DEVICE_GIN_PROXY` / `GIN_GDAKI`）、`README.md`<br/>`src/dev_runtime.cc`：`ncclDevCommCreate`<br/>`src/gin/gin_host.cc`：`NCCL_GIN_ENABLE`<br/>`src/gin/gin_host_proxy.cc`<br/>`src/transport/net_ib/gin.cc`：`NCCL_GIN_TYPE`<br/>`src/transport/net_ib/gdaki/gin_host_gdaki.cc`<br/>`contrib/nccl_ep` |
-| nccl-tests | `src/alltoall.cu`：`AlltoAllGetBw`（busbw 系数 $$(n-1)/n$$），有 `ncclAlltoAll` 时用它，否则 send/recv group |
-| PyTorch all_to_all | `torch/distributed/distributed_c10d.py`：`all_to_all_single`、`all_to_all`<br/>`torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCLBackend.cpp`：`alltoall_base`、`alltoall`<br/>`torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCL.cpp`：`allToAllSingleImpl`、`all_to_all_v_single`、`all_to_all` |
-| PyTorch 对称内存 a2a | `torch/csrc/distributed/c10d/symm_mem/nvshmem_extension.cu`：`all_to_all_vdev`、`all_to_all_vdev_2d`、`all_to_all_vdev_2d_offset`、`exchangeSplitAndOffset`、`allToAllV`、`get_a2a_nblocks`<br/>`SymmetricMemory.cpp`（schema）<br/>`NVSHMEMSymmetricMemory.cpp`<br/>`torch/distributed/_symmetric_memory/__init__.py`：`set_backend`、Meta 实现<br/>`test/distributed/test_nvshmem.py`：`test_all_to_all_vdev` |
-| Megatron dispatcher | `megatron/core/transformer/moe/token_dispatcher.py`：`MoETokenDispatcher`、`MoEAllGatherTokenDispatcher`、`MoEAlltoAllTokenDispatcher`（`preprocess`、`cuda_sync_point`、`_maybe_dtoh_and_synchronize`）、`MoEFlexTokenDispatcher`（`_initialize_metadata`）、`_DeepepManager`、`_DeepepV2Manager`、`_HybridEPManager`、`_NCCLEPManager`<br/>`moe_layer.py`（按 `moe_token_dispatcher_type` 选择）<br/>`transformer_config.py`：`moe_token_dispatcher_type`、`moe_flex_dispatcher_backend`、`moe_flex_dispatcher_num_sms` |
-| Megatron DeepEP 封装 | `megatron/core/transformer/moe/fused_a2a.py`：`get_buffer`、`get_hidden_bytes`、`FusedDispatch`、`FusedCombine`、`set_deepep_num_sms`、`HybridEPDispatch`<br/>`moe_utils.py`：`permute`、`unpermute`、`sort_chunks_by_idxs`、`get_capacity`、`pad_routing_map`、`track_moe_metrics`<br/>`megatron/core/tensor_parallel/mappings.py`：`_AllToAll`、`all_to_all` |
-| DeepEP Python | `deep_ep/buffer.py`：`Buffer.__init__`（NVSHMEM 环境变量）、`set_num_sms`、`get_dispatch_config` / `get_combine_config`、`get_low_latency_rdma_size_hint`、`get_dispatch_layout`、`dispatch`、`combine`、`internode_dispatch` / `internode_combine`、`low_latency_dispatch`、`low_latency_combine`、`clean_low_latency_buffer`、`get_next_low_latency_combine_buffer`、`get_comm_stream`；`deep_ep/utils.py`：`check_nvlink_connections`、`EventOverlap` |
-| DeepEP host | `csrc/deep_ep.cpp`：`Buffer::Buffer`（`cudaMalloc` + `cudaIpcGetMemHandle`、pinned 计数器）、`Buffer::sync`（`cudaIpcOpenMemHandle`、`internode::init` / `alloc`）、`intranode_dispatch` / `internode_dispatch`（CPU 等 `moe_recv_counter`，`NUM_CPU_TIMEOUT_SECS`）、`low_latency_dispatch` / `low_latency_combine`（`phases`、`recv_hook`）；`csrc/config.hpp`：`Config`、`get_nvl_buffer_size_hint` / `get_rdma_buffer_size_hint`、`LowLatencyBuffer`、`LowLatencyLayout`、`get_low_latency_rdma_size_hint` |
-| DeepEP kernel | `csrc/kernels/configs.cuh`：`NUM_MAX_NVL_PEERS`、`NUM_MAX_RDMA_PEERS`、`LOW_LATENCY_SEND_PHASE` / `RECV_PHASE`<br/>`layout.cu`：`get_dispatch_layout`<br/>`intranode.cu`：`notify_dispatch`、`dispatch`、`combine`、`barrier_block`<br/>`internode.cu`：`dispatch`（`WarpRole::kRDMASender` / `kRDMASenderCoordinator` / `kRDMAAndNVLForwarder` / `kForwarderCoordinator` / `kNVLReceivers`）、`combine`（`kNVLSender` / `kNVLAndRDMAForwarder` / `kRDMAReceiver` / `kCoordinator`）、`SymBuffer` / `AsymBuffer`<br/>`internode_ll.cu`：`dispatch<kUseFP8, kUseUE8M0, kHidden>`、`combine<kUseLogFMT, ...>`、`clean_low_latency_buffer`、`logfmt_encode`<br/>`runtime.cu`：`internode::init`（`nvshmemx_init_attr`）、`alloc`（`nvshmem_align`）、`barrier` |
-| IBGDA | `csrc/kernels/ibgda_device.cuh`：`ibgda_get_rc`、`ibgda_reserve_wqe_slots`、`ibgda_write_rdma_write_wqe`、`ibgda_write_rdma_write_inl_wqe`、`ibgda_write_amo_add_wqe`、`ibgda_update_dbr`、`ibgda_ring_db`、`ibgda_post_send`、`ibgda_submit_requests`、`nvshmemi_ibgda_put_nbi_warp`、`nvshmemi_ibgda_amo_nonfetch_add`、`nvshmemi_ibgda_rma_p`、`ibgda_poll_cq`、`nvshmemi_ibgda_quiet` |
-| DeepEP 文档 | `README.md`：性能表（H800 + CX7，官方数字）、Network configurations（`NVSHMEM_IB_SL`、adaptive routing）、示例代码、Undefined-behavior PTX usage；`third-party/README.md`：NVSHMEM 3.3.9+、IBGDA 的两种启用方式 |
-| vLLM all2all | `vllm/config/parallel.py`：`All2AllBackend`、`_resolve_all2all_backend`、`ParallelConfig.all2all_backend`、`use_sequence_parallel_moe`、`use_batched_dp_moe`、`enable_eplb` / `EPLBConfig`<br/>`vllm/distributed/device_communicators/cuda_communicator.py`：`CudaCommunicator.__init__`（按后端建 manager）、`dispatch_router_logits` / `dispatch` / `combine`<br/>`all2all.py`：`AgRsAll2AllManager`、`DeepEPAll2AllManagerBase`、`DeepEPHTAll2AllManager`、`DeepEPLLAll2AllManager`、`NixlEPAll2AllManager`、`FlashInferNVLinkTwoSidedManager` / `OneSidedManager`、`MoriAll2AllManager`<br/>`base_device_communicator.py`：`All2AllManagerBase`<br/>`vllm/envs.py`：`VLLM_DEEPEP_BUFFER_SIZE_MB`、`VLLM_DEEPEP_HIGH_THROUGHPUT_FORCE_INTRA_NODE`、`VLLM_DEEPEP_LOW_LATENCY_USE_MNNVL` |
-| DeepEP V2（a56d6156） | `deep_ep/buffers/elastic.py`：`ElasticBuffer`（`dispatch`、`combine`、`get_theoretical_num_sms`、`get_theoretical_num_qps`）<br/>`deep_ep/include/deep_ep/impls/`：`dispatch.cuh`、`hybrid_dispatch.cuh`、`dispatch_copy_epilogue.cuh`、`combine.cuh`<br/>`deep_ep/include/deep_ep/common/`：`layout.cuh`（接收区与每格的内容）、`comm.cuh`（GIN barrier）<br/>`csrc/kernels/backend/nccl.cu`（创建设备端 communicator、登记窗口） |
-| vLLM 的 DeepEP V2 封装 | `all2all.py`：`DeepEPV2All2AllManager`<br/>`prepare_finalize/deepep_v2.py`<br/>`tools/ep_kernels/`（锁定的 DeepEP 提交） |
-| vLLM prepare / finalize | `vllm/model_executor/layers/fused_moe/all2all_utils.py`：`maybe_make_prepare_finalize`（`use_fp8_dispatch` 的判定）<br/>`prepare_finalize/deepep_ht.py`：`DeepEPHTPrepareAndFinalize._do_dispatch` / `prepare` / `finalize`<br/>`prepare_finalize/deepep_ll.py`：`DeepEPLLPrepareAndFinalize`（`SUPPORTED_HIDDEN_SIZES`、`prepare_async`、`_receiver`、`finalize_async`）<br/>`prepare_finalize/naive_dp_ep.py`、`nixl_ep.py`、`flashinfer_nvlink_*.py` |
-| vLLM EPLB | `vllm/distributed/eplb/eplb_state.py`：`EplbState`、`EplbStats`<br/>`policy/default.py`：`DefaultEplbPolicy.rebalance_experts`、`rebalance_experts_hierarchical`<br/>`rebalance_execute.py`：`rearrange_expert_weights_inplace` |
-| 工具 | nccl-tests `alltoall_perf`<br/>`ib_write_bw --use_cuda`（《RDMA 与 GPUDirect》）<br/>`nvidia-smi topo -mp`（《硬件互联》）<br/>torch profiler<br/>comm-probe `moe_a2a_model.py`、`a2a_bench.py`（下） |
-
-Table: 本篇涉及的源码与工具位置
-
-</details>
 
 本系列各篇的示例代码合起来叫 comm-probe，随文给出，由读者自己存成文件：`cost_model.py` 算理论值，`topo_map.py` 画拓扑，`rdma_write.c` 验证 GDR，`nccl_log_reader.py` 读 NCCL 的决策，`overlap_bench.py` 检查重叠，`sweep.sh` 与 `hang_lab/` 跑曲线和 hang 剧本，`tp_ar_bench.py` 与 `kv_xfer/` 测推理侧的两种通信，`moe_a2a_model.py` 与 `a2a_bench.py` 算 MoE 的账。
 

@@ -6,7 +6,7 @@ subtitle: "The Training System, Part 2: Optimizer, Mixed Precision and Checkpoin
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
 date: 2026-02-16 12:00:00
-updated: 2026-12-29
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-29**：本文的 PyTorch 源码引用与行为以 v2.16.0 为准。
@@ -79,7 +79,7 @@ flowchart TB
 | 三 | 完整的循环 | 训练与评估函数<br/>四种常见错误<br/>梯度裁剪和学习率调度器放在哪一行 |
 | 四 | 混合精度 | autocast 改了什么<br/>GradScaler 怎样处理下溢与溢出 |
 | 五 | checkpoint 与恢复 | 要存哪些状态<br/>优化器按位置对齐<br/>完整的保存与恢复函数<br/>验证与漏掉一样的后果 |
-| 六 | 本文小结 | 含源码位置 |
+| 六 | 本文小结 | 要点 |
 | 七 | 自测 | 9 道题 |
 
 Table: 本文的章节安排
@@ -962,19 +962,6 @@ os.remove("broken.pt")
 6. **全部放回去，再往下训练，参数与不中断时逐位相同**（[第五章](#五checkpoint-与恢复)）。
 
 一样东西要不要存，两篇用的是同一个判断：**下一次迭代会读到它，又没法重新算出来，就要存。**优化器的动量、数据读到哪里都是这样；计算图每一步都重新建，所以不用存。
-
-### 3. 本篇涉及的源码位置
-
-| 路径 | 内容 |
-|---|---|
-| [`torch/optim/optimizer.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/optim/optimizer.py) | `Optimizer` 基类：`param_groups`、`state`、`zero_grad`、`state_dict`、`load_state_dict` |
-| [`torch/optim/adam.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/optim/adam.py)<br/>[`torch/optim/adamw.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/optim/adamw.py) | Adam 的更新规则；`AdamW` 是解耦权重衰减的 `Adam` |
-| [`torch/optim/lr_scheduler.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/optim/lr_scheduler.py) | 学习率调度器 |
-| [`torch/amp/autocast_mode.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/amp/autocast_mode.py)<br/>[`torch/amp/grad_scaler.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/amp/grad_scaler.py) | autocast 的 Python 入口；`GradScaler` |
-| [`torch/nn/utils/clip_grad.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/utils/clip_grad.py) | `clip_grad_norm_` |
-| [`torch/serialization.py`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/serialization.py) | `torch.save`、`torch.load` |
-
-Table: 本篇涉及的源码位置
 
 ## 七、自测
 

@@ -5,7 +5,7 @@ title: "模型服务（02）：Serving 平台选型——KServe、llm-d、Dynamo
 subtitle: "Choosing a Serving Platform: KServe, llm-d or Dynamo"
 tags: [Kubernetes, GPU, KServe, llm-d, Dynamo, Triton, Ray, vLLM, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-09-26
 ---
 
@@ -1025,23 +1025,6 @@ Table: 三套平台各要写什么、生成什么
 - **Triton 与 Ray Serve**：一个进程服务很多个小模型，用 Triton；Python 逻辑重、多阶段，用 Ray Serve。只跑一个 vLLM，两者都不需要。
 
 平台把请求送到副本，靠的是中间那层路由。它怎样选副本、怎样在新旧版本之间分流，见[《模型网关》](/model-gateway-replica-routing-and-canary.html)。
-
-本文涉及的源码位置：
-
-| 内容 | 位置 |
-|---|---|
-| `InferenceService` | `kserve pkg/apis/serving/v1beta1/`：`inference_service.go`、`predictor.go`、`component.go`<br/>`config/runtimes/kserve-vllmserver.yaml` |
-| `LLMInferenceService` 的字段 | `kserve pkg/apis/serving/v1alpha2/llm_inference_service_types.go` |
-| 配置合并与生成 | `kserve pkg/controller/v1alpha2/llmisvc/`：`config_merge.go`、`workload_multi_node.go`、`scaling.go`<br/>`config/llmisvcconfig/` |
-| 路由组 | `kserve pkg/controller/v1alpha2/llmisvc/`：`router_group.go`、`router_group_routing.go` |
-| 权重加载 | `kserve pkg/webhook/admission/pod/storage_initializer_injector.go`<br/>`pkg/controller/v1alpha2/llmisvc/workload_storage.go`<br/>`pkg/apis/serving/v1alpha1/local_model_cache_types.go` |
-| llm-d | `llm-d docs/architecture/`、`docs/api-reference/artifacts.md`、`guides/`<br/>`llm-d-router pkg/epp/`、`pkg/sidecar/` |
-| Dynamo | `dynamo deploy/operator/api/v1beta1/`<br/>`deploy/operator/internal/dynamo/component_common.go`（默认宽限期）<br/>`components/src/dynamo/vllm/`、`components/src/dynamo/planner/`<br/>`examples/backends/vllm/deploy/disagg.yaml`、`disagg_planner.yaml` |
-| Triton | `triton-server docs/user_guide/`：`model_repository.md`、`model_configuration.md`、`batcher.md`、`ensemble_models.md`、`metrics.md` |
-| KubeRay | `kuberay ray-operator/apis/ray/v1/rayservice_types.go`<br/>`config/samples/ray-service.llm-serve.yaml` |
-| AIBrix | `aibrix api/`（`autoscaling`、`model`、`orchestration`）<br/>`docs/source/designs/architecture.rst` |
-
-Table: 本文涉及的源码位置
 
 ## 八、自测
 

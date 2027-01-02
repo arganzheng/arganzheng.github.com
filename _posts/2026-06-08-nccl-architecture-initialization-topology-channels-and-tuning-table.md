@@ -5,7 +5,7 @@ title: "通信与互联（04）：NCCL 架构（上）——初始化：看清�
 subtitle: "NCCL Architecture, Part 1: Initialization — Topology, Channels and the Tuning Table"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-06-08
 ---
 
@@ -205,7 +205,7 @@ Table: NCCL 的主要对象：谁创建、在哪里、活多久、谁能看见
 | 八 | 候选 | 七种算法<br/>哪些组合会被禁用 |
 | 九 | 调优表 | 一个公式<br/>逐项代入 A100<br/>表在内存里的样子<br/>各算法的公式 |
 | 十 | 读初始化日志 | 逐段看<br/>改拓扑文件做实验 |
-| 十一 | 本文小结 | 要点、怎样看到这些对象、源码位置 |
+| 十一 | 本文小结 | 要点、怎样看到这些对象 |
 | 十二 | 自测 | 七道题 |
 
 Table: 本文的章节安排
@@ -404,7 +404,7 @@ flowchart TB
 
 ### 3. 链路带宽怎样填
 
-NCCL 不去实测链路，而是按型号查常数，数值取得比标称值低一些。下面都是单向带宽：
+NCCL 不去实测链路，而是按型号查常数（`src/graph/topo.h`），数值取得比标称值低一些。下面都是单向带宽：
 
 | 链路 | 怎样算 | 例子（GB/s） |
 |---|---|---|
@@ -1204,24 +1204,6 @@ Table: 改拓扑文件观察选择的变化
 | 调优表 | `NCCL_DEBUG_SUBSYS=TUNING` |
 
 Table: 初始化留下的对象，以及怎样看到它们
-
-### 3. 源码位置
-
-| 主题 | 文件（NCCL 2.32.3） | 从哪个函数看起 |
-|---|---|---|
-| 初始化骨架 | `src/init.cc` | `initTransportsRank` |
-| bootstrap | `src/bootstrap.cc` | `bootstrapInit`、`bootstrapAllGather` |
-| 拓扑探测 | `src/graph/xml.cc`<br/>`src/graph/topo.cc` | `ncclTopoFillGpu`<br/>`ncclTopoGetSystem` |
-| 拓扑图的结构、带宽常数 | `src/graph/topo.h` | `ncclTopoNode`、`ncclTopoLinkList`<br/>`ncclTopoNVLinkBw` |
-| 路径 | `src/graph/paths.cc` | `ncclTopoSetPaths`、`ncclTopoCheckP2p`、`ncclTopoCheckGdr` |
-| 图搜索 | `src/graph/search.cc` | `ncclTopoCompute`、`ncclTopoSearchRec` |
-| 拼接 ring 和 tree | `src/graph/connect.cc`<br/>`src/graph/trees.cc` | `ncclTopoPostset`<br/>`ncclGetDtree` |
-| channel 与连接的结构 | `src/include/comm.h`<br/>`src/include/device.h` | `ncclChannel`<br/>`ncclConnInfo` |
-| transport | `src/transport.cc`<br/>`src/transport/` | `ncclTransports[]`<br/>`p2p.cc`、`shm.cc`、`net.cc` |
-| 调优常数与禁用规则 | `src/tuning/cost_model.cc` | `ncclTuningCostModelInit` |
-| 各算法的公式 | `src/tuning/ring.cc`、`tree.cc`、`nvls.cc` | `ncclTuningRingModelInit` |
-
-Table: 本篇涉及的源码位置
 
 ## 十二、自测
 

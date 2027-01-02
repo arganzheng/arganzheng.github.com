@@ -5,7 +5,7 @@ title: "PyTorch 深度实践（02）：Tensor 与内存布局"
 subtitle: "Tensor Abstraction and Memory Layout in PyTorch"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2027-01-02
 date: 2026-02-13
 ---
 
@@ -986,7 +986,7 @@ print((i64 + 1).dtype)     # torch.int64：大类相同，标量不改变结果
 
 Table: dtype promotion 的六种组合
 
-device 不参与这个规则；autocast 是另一套机制，它在算子执行之前转换输入的 dtype。工程中拿不准时，用上面这种小例子打印出来确认。
+device 不参与这个规则；autocast 是另一套机制，它在算子执行之前转换输入的 dtype。工程中拿不准时，用 `torch.result_type(a, b)` 直接问结果的 dtype，它只看类型，不做运算；参数可以是 Tensor、标量或 dtype。
 
 > [!NOTE] Java 经验参照：类型不匹配在什么时候暴露
 > 写 Java 时，`float[]` 和 `double[]` 是两个类型，`float + double` 提升为 `double` 由编译器按语言规范确定，传错类型在编译期就报出来。Tensor 的静态类型都是 `torch.Tensor`，dtype 是运行时属性，类型提升在每次算子调用时才计算；dtype 不一致的代码要到运行时才表现出来——结果的 dtype 变了、数据区大小跟着变，或者算子直接报错。习惯了靠编译器把关的读者，需要在关键位置自己断言 dtype。
@@ -1558,25 +1558,6 @@ flowchart TB
     LOGIC --> F["<b>算子执行</b><br/>按 shape 遍历，按 stride 取数，按 dtype 算，在 device 上跑"]
     PHYS --> F
 ```
-
-### 3. 本篇涉及的源码位置
-
-本篇讨论的机制在源码中的位置（对应[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)的代码地图）：
-
-| 路径 | 内容 |
-|---|---|
-| `c10/core/TensorImpl.h` | Tensor 元数据：`sizes_and_strides_`、`storage_offset_`、`data_type_`、`device_opt_`、`key_set_` |
-| `c10/core/StorageImpl.h` | 底层存储：数据指针、字节数、所属 Allocator |
-| `c10/core/Contiguity.h` | `is_contiguous()` 的判断 |
-| `aten/src/ATen/TensorUtils.cpp` | `computeStride`：新形状能否用一组 stride 表达 |
-| `aten/src/ATen/native/TensorShape.cpp` | `view`、`reshape`、`transpose`、`permute`、`squeeze` 等只改 metadata 的操作 |
-| `aten/src/ATen/native/TensorProperties.cpp`、`TensorConversions.cpp` | `contiguous()`、`.to()`：何时拷贝、何时只改 metadata |
-| `aten/src/ATen/ExpandUtils.h` | 广播规则 `infer_size` 与 `expand` |
-| `torch/headeronly/core/ScalarType.h`、`c10/core/ScalarType.cpp`、`aten/src/ATen/native/TypeProperties.cpp` | dtype 枚举定义、两两提升表 `promoteTypes` 与按类别合并的 `result_type`（dtype promotion） |
-| `c10/cuda/CUDACachingAllocator.cpp` | 缓存分配器：为什么 `del` 之后显存仍被占用 |
-| `torch/_tensor.py`、`torch/csrc/autograd/python_variable.cpp` | Python `torch.Tensor` 对象与它包装的 C++ Tensor |
-
-Table: 本篇涉及的源码位置
 
 [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)将进入 Tensor 之上的梯度系统：
 

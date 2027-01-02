@@ -5,7 +5,7 @@ title: "PyTorch 深度实践（12）：分布式 PyTorch（上）——DDP 与 F
 subtitle: "Distributed PyTorch, Part 1: DDP and FSDP2, the Computation Stays Whole"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-30
+updated: 2027-01-02
 date: 2026-02-21
 ---
 
@@ -840,7 +840,7 @@ print(rank, par.redistribute(mesh, [Shard(0)]).to_local().tolist())   # rank 1�
 
 ### 4. matmul：由输入的摆放推出输出的摆放
 
-对 DTensor 做运算时，每个 rank 只用自己本地的那一块算，DTensor 负责推出「本地算出来的东西拼成什么」。以 Y = XW 为例，X 的形状记作 [m, k]，W 是 [k, n]，Y 是 [m, n]：
+对 DTensor 做运算时，每个 rank 只用自己本地的那一块算，DTensor 负责推出「本地算出来的东西拼成什么」。每类算子有一份摆放规则，矩阵乘法的规则就是从 `mk,kn->mn` 这个 einsum 式子推出来的（`torch/distributed/tensor/_ops/_matrix_ops.py`）。以 Y = XW 为例，X 的形状记作 [m, k]，W 是 [k, n]，Y 是 [m, n]：
 
 $$Y_{mn} = \sum_k X_{mk} W_{kn}$$
 
@@ -1518,19 +1518,6 @@ Table: 8B 模型在 4 机 32 卡上的推算
 - [《训练系统（下）》](/pytorch-training-system-optimizer-mixed-precision-and-checkpoint.html)的混合精度与 checkpoint：在这里变成 `MixedPrecisionPolicy` 和 DCP；
 - [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)的 graph break：DDP 在桶边界切图，FSDP2 先编译 block 再分片；
 - [《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)的异步 Stream 与同步点：通信 Stream 和计算 Stream 的重叠建立在它上面。
-
-### 4. 本文涉及的源码位置
-
-| 路径 | 内容 |
-|---|---|
-| `torch/distributed/distributed_c10d.py` | `init_process_group`、集合通信的 Python API、进程组管理 |
-| `torch/csrc/distributed/c10d/nccl2/`、`ProcessGroupGloo.cpp`、`Work.hpp`（后两个在 `c10d/` 下） | NCCL / Gloo 后端；异步通信的 `Work` 句柄 |
-| `torch/csrc/distributed/c10d/reducer.cpp`、`torch/nn/parallel/distributed.py` | DDP：Reducer 的梯度桶与 all_reduce 触发；Python 包装 |
-| `torch/distributed/tensor/`、`torch/distributed/device_mesh.py` | DTensor 与 `DeviceMesh`；matmul 的摆放规则在 `tensor/_ops/_matrix_ops.py` |
-| `torch/distributed/fsdp/_fully_shard/` | FSDP2：`fully_shard`、分片单元、prefetch、all_gather / reduce_scatter 的调度 |
-| `torch/distributed/checkpoint/`、`torch/distributed/run.py`、`torch/distributed/elastic/` | 分布式 checkpoint；`torchrun` 与弹性启动 |
-
-Table: 本文涉及的源码位置
 
 DDP 和 FSDP2 有同一个前提：一条样本能在一张卡上算完。模型或序列再大，这个前提就不成立了：
 

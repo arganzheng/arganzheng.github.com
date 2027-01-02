@@ -6,7 +6,7 @@ subtitle: "Tuning and Debugging Communication, Part 2: Finding the Missing Rank 
 date: 2026-06-10 12:00:00
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-31**：本文引用的是 PyTorch v2.16.0、NCCL 2.32.3。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
@@ -116,7 +116,7 @@ flowchart TB
 | 六 | timeout 管什么 | 从哪里算起<br/>它管不到的地方<br/>回答核心问题 |
 | 七 | 结果不对 | 归约顺序、算法差异、NaN、数据竞争、正确性验收 |
 | 八 | 判别树与一小时流程 | 「卡住」「结果不对」两棵树，一小时排障流程 |
-| 九 | 本文小结 | 要点、检查项、排障对象、源码位置、comm-probe 的 `hang_lab/`、两篇合起来的结论 |
+| 九 | 本文小结 | 要点、检查项、排障对象、comm-probe 的 `hang_lab/`、两篇合起来的结论 |
 | 十 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
@@ -388,7 +388,7 @@ Table: MatchState 的六种结果与对应 hang 类别
 - **少了一条**：rank 5 这一行要靠调试服务主动取才有。只靠超时自动 dump 时，rank 5 多半没有文件，看到的是「其余 rank 完全一致，唯独缺 rank 5」；崩溃的 rank 也是这个样子。两种情况都给 `fr_trace.py` 加 `--allow-incomplete-ranks`，再去看 rank 5 的进程：还在就是卡住，不在就是崩溃。
 - **完全一致**：没有 culprit，一个文件也不缺，都停在序号 6、都没完成。去看 NCCL WARN 和 dmesg。
 
-类 B 有一种歧义：如果每一步的 all_reduce 大小完全相同，跳过一次的 rank 在后续每个序号上的形状都与别人一致，匹配会一路 `FULLY_MATCHED`，直到最后一个序号上别人有条目、它没有——这时报的是缺失条目（`Not all ranks joining collective`），指向同一个 rank，只是不能告诉你它是在哪一步跳过的。真实训练里 DDP bucket、FSDP 各层参数的形状各不相同，所以这个歧义很少出现；[第九章](#5-comm-probe-本篇增量hang_lab)的 `hang_lab/` 的脚本故意让每步大小不同，就是为了让匹配结果无歧义。
+类 B 有一种歧义：如果每一步的 all_reduce 大小完全相同，跳过一次的 rank 在后续每个序号上的形状都与别人一致，匹配会一路 `FULLY_MATCHED`，直到最后一个序号上别人有条目、它没有——这时报的是缺失条目（`Not all ranks joining collective`），指向同一个 rank，只是不能告诉你它是在哪一步跳过的。真实训练里 DDP bucket、FSDP 各层参数的形状各不相同，所以这个歧义很少出现；[第九章](#4-comm-probe-本篇增量hang_lab)的 `hang_lab/` 的脚本故意让每步大小不同，就是为了让匹配结果无歧义。
 
 {% include anim.html name="nccl-tests-tuning-and-debugging-hangs-fr-skip-steps" title="rank 2 少调一次 all_reduce：Flight Recorder 账本、hang、dump 与 fr_trace 配对的逐步演示（缩小为 4 个 rank）" %}
 
@@ -699,31 +699,7 @@ Table: 「卡住」与「结果不对」的检查项
 
 Table: 排障时手里的几样东西：谁创建、活在哪、活多久、谁能看见
 
-### 4. 源码与工具位置
-
-<details markdown="1"><summary>展开：本篇涉及的源码文件与工具</summary>
-
-| 项目 | 路径 | 关键函数 / 内容 |
-|---|---|---|
-| PyTorch 2.16.0 | `torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCLUtils.cpp` | `timeoutWatchdog`<br/>`checkWorkQueue` |
-| ^^ | `torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCL.cpp` | `abortProcess`<br/>`ErrorHandlingMode` 的处置 |
-| ^^ | `torch/csrc/distributed/c10d/nccl2/WorkNCCL.cpp` | `WorkNCCL::checkStatus`：超时判断 |
-| ^^ | `torch/csrc/distributed/c10d/NCCLCommon.hpp` | `TORCH_NCCL_*` 变量名<br/>`kProcessGroupNCCLDefaultTimeout` |
-| ^^ | `torch/csrc/distributed/c10d/hooks/` | `FlightRecorderHook`：何时记录、何时写文件<br/>`NanCheckHook` |
-| ^^ | `torch/csrc/distributed/c10d/FlightRecorder.hpp/.cpp` | `Entry` 字段<br/>`DebugInfoWriter` 默认路径<br/>`TORCH_FR_*` 与别名 |
-| ^^ | `torch/csrc/distributed/c10d/ProcessGroupWrapper.cpp` | `TORCH_DISTRIBUTED_DEBUG=DETAIL` 的跨 rank 核对 |
-| ^^ | `torch/csrc/distributed/c10d/NanCheck.cu` | `checkForNan` |
-| ^^ | `torch/distributed/debug/` | 调试服务的前端与各个路由 |
-| ^^ | `torch/distributed/flight_recorder/fr_trace.py` · `components/` | 分析工具<br/>`MatchState`<br/>参数 |
-| ^^ | `torch/distributed/distributed_c10d.py` · `constants.py` | `init_process_group(timeout=)`；`default_pg_nccl_timeout` |
-| NCCL 2.32.3 | `src/ras/` | RAS 子系统<br/>ncclras 客户端（`client.cc`）<br/>`collOpCounts` 比对（`client_support.cc`）<br/>`NCCL_RAS_ENABLE` |
-| nccl-tests 2.22.0 | `verifiable/verifiable.cu` | `ncclVerifiablePrepareInput` / `ncclVerifiableVerify`（精确校验；avg 放宽 2 ulp） |
-
-Table: 本篇涉及的源码与工具位置
-
-</details>
-
-### 5. comm-probe 本篇增量：`hang_lab/`
+### 4. comm-probe 本篇增量：`hang_lab/`
 
 `hang_lab/` 是三个 torchrun 脚本加一份诊断剧本。三个脚本共用一个骨架，每步的 tensor 大小随步数变化（让 Flight Recorder 的匹配无歧义），并把 timeout 设短：
 
@@ -796,7 +772,7 @@ Table: 三种情形下 fr_trace.py 的预期输出与判读
 
 每个脚本都在 60 秒 timeout 后自动写文件、再等 15 秒退出，剧本第 4 步是为了不等，也为了拿到没超时的 rank 的记录。这三个脚本练的是"各 rank 最后一次操作一致还是不一致"这个判据、以及 py-spy 与 Flight Recorder 各自能回答什么问题——这是[第八章](#八判别树与一小时流程)判别树的基础。
 
-### 6. 两篇合起来
+### 5. 两篇合起来
 
 | 现象 | 先做什么 | 判断的依据 | 结论落在哪一层 |
 |---|---|---|---|

@@ -6,7 +6,7 @@ subtitle: "Communication in Inference, Part 2: Moving the KV Cache Across Machin
 date: 2026-06-11 12:00:00
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-31**：本文引用的是 vLLM v0.35.0、NIXL v1.5.2。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
@@ -635,28 +635,7 @@ print(f"efficiency:  {byts/secs/1e9/(nic_gbps/8)*100:.0f}% of NIC, {byts/secs/1e
 - 单机两个实例之间走的是 `cuda_ipc`（NVLink），会比网卡快。要测网卡，把两个实例放到两台机器上，或者用 `UCX_TLS=rc,cuda_copy` 去掉 `cuda_ipc`。
 - 走网卡时，比 `ib_write_bw` 低一两成是正常的软件开销。低一倍以上，按[上一章的顺序](#2-从路径查到亲和)查，多数是退到了 `cuda_copy` 或 `tcp`，或者几张卡挤在一张网卡上。
 
-### 4. 源码与工具位置
-
-<details markdown="1"><summary>展开：本篇涉及的源码文件与工具</summary>
-
-| 内容 | 位置 |
-|---|---|
-| connector 接口 | vLLM `vllm/distributed/kv_transfer/kv_connector/v1/base.py`：`KVConnectorBase_V1`、`KVConnectorRole`、`KVConnectorMetadata` |
-| 注册与配置 | `kv_connector/factory.py`：`KVConnectorFactory`；`vllm/config/kv_transfer.py`：`KVTransferConfig` |
-| NIXL 共用部分 | `v1/nixl/base_worker.py`：`register_kv_caches`、`_nixl_handshake`、`add_remote_agent`、`_compute_desc_ids`、`_handle_heartbeat`；`base_scheduler.py`；`metadata.py`；`stats.py` |
-| pull | `v1/nixl/pull_worker.py`：`start_load_kv`、`_read_blocks`、`_get_new_notifs`；`pull_scheduler.py`：`request_finished` |
-| push | `v1/nixl/push_worker.py`：`_push_writer_loop`、`_xfer_blocks`；`push_scheduler.py`；设计文档 `docs/design/nixl_kv_push_connector.md` |
-| 两边卡数不同时的对应 | `v1/nixl/tp_mapping.py`：`compute_tp_mapping`、`TPMapping` |
-| Mooncake | `v1/mooncake/mooncake_connector.py`：`MooncakeConnectorWorker`；`v1/mooncake/transfer/te.py`：`TransferEngineBackend` |
-| KV 大小 | `vllm/v1/kv_cache_interface.py`：`AttentionSpec`、`MLAAttentionSpec` |
-| 环境变量 | `VLLM_NIXL_SIDE_CHANNEL_HOST`、`VLLM_NIXL_SIDE_CHANNEL_PORT`；UCX 的 `UCX_TLS`、`UCX_NET_DEVICES`、`UCX_LOG_LEVEL` |
-| 工具 | `ib_write_bw --use_cuda`、`nvidia-smi topo -mp`、`tests/v1/kv_connector/nixl_integration/toy_proxy_server.py` |
-
-Table: 本篇涉及的源码与工具位置
-
-</details>
-
-### 5. 两篇合起来
+### 4. 两篇合起来
 
 推理侧的两类通信都绕开了 NCCL 的常规路径，用的是同一个判断过程：
 

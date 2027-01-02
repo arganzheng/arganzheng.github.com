@@ -5,7 +5,7 @@ title: "PyTorch 深度实践（08）：扩展 PyTorch（上）——C++ 扩展�
 subtitle: "Extending PyTorch, Part 1: C++ Extensions and Custom Operators"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2027-01-02
 date: 2026-02-18
 ---
 
@@ -1543,23 +1543,6 @@ Table: 自定义算子与原生算子各环节的对应
 5. `opcheck` 与 `gradcheck` 通过
 6. Benchmark 证明它比原生组合有价值
 7. 在目标环境里能重新构建、安装、加载
-
-### 5. 本篇涉及的源码位置
-
-本篇的注册、Autograd 与 Fake 分发按 [PyTorch v2.16.0](https://github.com/pytorch/pytorch/tree/v2.16.0) 核对。源码位置如下（对应[《PyTorch 整体介绍》第七章「代码视角——源码目录与库的分层」](/pytorch-overall-introduction.html#七第三张地图代码视角源码目录与库的分层)的代码地图）：
-
-| 路径 | 内容 |
-|---|---|
-| `torch/utils/cpp_extension.py` | `load`、`CppExtension`、`CUDAExtension`、`BuildExtension`：扩展的构建与加载 |
-| `torch/library.h`、`torch/library.py` | `TORCH_LIBRARY` / `TORCH_LIBRARY_IMPL` 宏；`torch.library.custom_op`、`register_fake`、`opcheck` |
-| `torch/extension.h`、`torch/csrc/api/include/torch/` | 扩展统一包含的头；libtorch C++ 前端 |
-| `aten/src/ATen/Dispatch.h` | `AT_DISPATCH_*` 宏族 |
-| `c10/cuda/CUDAGuard.h`、`CUDAStream.h`、`CUDAException.h` | `CUDAGuard`、`getCurrentCUDAStream`、`C10_CUDA_KERNEL_LAUNCH_CHECK` |
-| `aten/src/ATen/native/cuda/Loops.cuh` | `gpu_kernel`：CUDA 版 TensorIterator，替代手写 launch 配置 |
-| `torch/csrc/autograd/custom_function.h` | C++ 侧 `torch::autograd::Function` |
-| `torch/testing/_internal/optests/` | `opcheck` 的实现：对自定义算子跑 Schema、Autograd、FakeTensor 等一致性测试 |
-
-Table: 本篇涉及的源码位置
 
 本篇给表加了一行，用的都是 PyTorch 已经支持的设备。[《扩展 PyTorch（下）》](/extending-pytorch-new-hardware-with-privateuse1.html)给表加一列：
 

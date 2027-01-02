@@ -5,7 +5,7 @@ title: "PyTorch 深度实践（07）：Dispatcher 与算子系统"
 subtitle: "The Dispatcher and Operator System in PyTorch"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2027-01-02
 date: 2026-02-17
 ---
 
@@ -147,7 +147,7 @@ Table: 开发态与运行态各做什么
 | 二 | 先走一遍 | CUDA 上需要梯度的 `x + y`：两次查表，各取到哪个函数 |
 | 三 ~ 六 | 开发态 | 定义 → 注册 → 实现 → Codegen（横向粘合） |
 | 七 ~ 八 | 运行态 | 分发 → 执行，末尾换几种上下文对比 |
-| 九 | 小结 | 容易混淆的名字、源码阅读的顺序、源码位置 |
+| 九 | 小结 | 容易混淆的名字、源码阅读的顺序 |
 | 十 | 自测 | 7 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
@@ -1119,7 +1119,7 @@ Table: 自定义算子没有 Codegen 时，各部分从哪里来
 
 ### 4. 读源码时怎样绕开生成代码
 
-生成的代码只在构建目录里，源码树里搜不到 `wrapper_CUDA_add_Tensor`。读一个原生算子时，从声明直接跳到实现：先在 `native_functions.yaml` 里找到算子，再按 `dispatch` 字段（或 `structured_delegate` 指向的那一条）找 `aten/src/ATen/native/` 下的函数主体，生成代码只在需要时展开。
+生成的代码只在构建目录里，源码树里搜不到 `wrapper_CUDA_add_Tensor`。自己编译过 PyTorch 的话，注册代码在 `build/aten/src/ATen/` 的 `RegisterCPU`、`RegisterCUDA` 等文件里，Python 绑定和 Autograd 包装在 `torch/csrc/autograd/generated/` 里。读一个原生算子时，从声明直接跳到实现：先在 `native_functions.yaml` 里找到算子，再按 `dispatch` 字段（或 `structured_delegate` 指向的那一条）找 `aten/src/ATen/native/` 下的函数主体，生成代码只在需要时展开。
 
 表填好了。下面回到 `x + y`，把[第二章](#二先走一遍x--y-从-python-到-kernel)略过的查表细节补上。
 
@@ -1554,23 +1554,6 @@ Table: 几个容易混淆的名字
 4. 在 `derivatives.yaml` 里找反向公式；
 5. 用 Meta Tensor 验证 shape 推断；
 6. 用 Profiler 看实际 launch 了哪些 Kernel。
-
-### 3. 本篇涉及的源码位置
-
-本篇讨论的机制在源码中的位置（对应[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)的代码地图）：
-
-| 路径 | 内容 |
-|---|---|
-| `aten/src/ATen/native/native_functions.yaml` | 全部原生算子的 Schema 与 `dispatch` 字段 |
-| `torchgen/`、`tools/autograd/` | Codegen：`torchgen/gen.py` 读 yaml，生成注册代码与 C++ API；`tools/autograd/gen_python_functions.py`、`gen_variable_type.py` 生成 Python 绑定与 Autograd 包装 |
-| `aten/src/ATen/core/dispatch/Dispatcher.h`、`OperatorEntry.h` | Dispatcher 与 Operator Table：每个算子一个 `OperatorEntry`，按 DispatchKey 存实现 |
-| `c10/core/DispatchKey.h`、`DispatchKeySet.h` | DispatchKey 的定义与优先级；`DispatchKeySet` 的位运算与最高优先级 Key 计算 |
-| `aten/src/ATen/core/boxing/` | boxed / unboxed 调用约定：Kernel 如何被统一调用 |
-| `aten/src/ATen/TensorIterator.h`、`native/cpu/Loops.h`、`native/cuda/Loops.cuh` | TensorIterator 与它在 CPU / CUDA 上的循环模板 |
-| `aten/src/ATen/native/BinaryOps.cpp`、`native/cpu/BinaryOpsKernel.cpp`、`native/ufunc/add.h` | `add` 的结构化入口、CPU 实现；CUDA 实现由 ufunc Codegen 从 `add.h` 中的标量函数生成 |
-| `build/aten/src/ATen/RegisterCPU.cpp` 等、`torch/csrc/autograd/generated/python_torch_functions*.cpp` | Codegen 产物：各后端的注册文件；`torch.add` 的 Python 绑定（构建后才存在） |
-
-Table: 本篇涉及的源码位置
 
 往这张表里加东西有两个方向：[《扩展 PyTorch（上）》](/extending-pytorch-cpp-extensions-and-custom-operators.html)加一行，用 C++ 和 CUDA 写一个自定义算子，完成定义、注册、实现三步；[《扩展 PyTorch（下）》](/extending-pytorch-new-hardware-with-privateuse1.html)填一列，接入一种新硬件。
 

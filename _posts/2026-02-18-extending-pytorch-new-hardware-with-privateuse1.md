@@ -6,7 +6,7 @@ subtitle: "Extending PyTorch, Part 2: New Hardware with PrivateUse1"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
 date: 2026-02-18 12:00:00
-updated: 2026-12-29
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-29**：本文的 PyTorch 源码引用与行为以 v2.16.0 为准。
@@ -95,7 +95,7 @@ flowchart TB
 | 四 ~ 五 | 让 Tensor 能放上去 | 切换设备、分配内存；13 个只管内存的算子 |
 | 六 ~ 七 | 让 `x + y` 算出来 | 没写的格子里是什么；退回 CPU 的四次拷贝 |
 | 八 | 编译 | 被 `torch.compile` 看见还要登记什么 |
-| 九 | 小结 | 接入顺序、源码位置 |
+| 九 | 小结 | 接入顺序、容易混淆的名字、两篇合起来 |
 | 十 | 自测 | 5 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
@@ -637,21 +637,6 @@ Table: 几个容易混淆的名字
 6. **最后两个方向会合。** Profiler 指出新卡上哪个算子最热，就给那一格写 kernel。检查输入、处理 stride 和 dtype，做的事与上篇写 CPU、CUDA 实现时一样，只是注册到另一个 Key。
 
 所以接到一个需求，先问缺的是**算子**还是**设备**：缺算子，按上篇的四个阶段走；缺设备，按本篇的六步走。
-
-### 4. 本篇涉及的源码位置
-
-| 路径 | 内容 |
-|---|---|
-| `test/cpp_extensions/open_registration_extension/torch_openreg/` | OpenReg 全部代码 |
-| 其中 `csrc/aten/OpenRegMinimal.cpp`、`csrc/aten/native/Minimal.cpp` | 最小算子集合的注册与实现、回退函数 |
-| 其中 `csrc/runtime/` | Guard、Allocator、钩子、随机数生成器 |
-| `docs/source/accelerator/` | 官方接入文档 |
-| `c10/core/impl/DeviceGuardImplInterface.h`、`c10/core/Allocator.h` | 设备运行时的两个接口与登记表 |
-| `aten/src/ATen/native/CPUFallback.cpp` | `cpu_fallback` |
-| `aten/src/ATen/core/dispatch/OperatorEntry.cpp` | 一个格子取哪个实现 |
-| `torch/_dynamo/device_interface.py`、`torch/_inductor/codegen/common.py` | 编译侧的两处登记 |
-
-Table: 本篇涉及的源码位置
 
 算子能在一种设备上逐个执行之后，下一个问题是怎样把许多算子合起来编译：[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)。
 

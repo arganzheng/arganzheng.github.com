@@ -6,7 +6,7 @@ subtitle: "Dynamic Resource Allocation: Allocating GPUs, Slices, NICs and NVLink
 tags: [Kubernetes, GPU, DRA, RDMA, AI, AI-Infra]
 catalog: true
 date: 2026-09-22
-updated: 2026-12-31
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-31**：本文引用的是 Kubernetes v1.38.0、GPU Operator v26.7.3、Kueue v0.21.2、Multus v4.3.2。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
@@ -320,7 +320,7 @@ constraints:
   matchAttribute: "gpu.nvidia.com/partition2"
 ```
 
-`matchAttribute` 要求被选中的几个设备在这个属性上取值相同。驱动 v0.5.1 默认不发布这个属性，用它有三个前提：
+`matchAttribute` 要求被选中的几个设备在这个属性上取值相同；反过来要求各不相同，写 `distinctAttribute`（Beta），例如两个网络接口必须来自两张不同的物理网卡。分区用的是前一种，驱动 v0.5.1 默认不发布这个属性，用它有三个前提：
 
 1. **打开特性门**：驱动的 `FabricManagerPartitioning`，Alpha，默认关闭；节点上的 Fabric Manager 还要以 `FABRIC_MODE=1` 运行。打开后每张卡带上 `partition1`、`partition2`、`partition4`、`partition8` 几个属性，值是它所在的 1、2、4、8 卡分区的编号。
 2. **张数对得上**：分到的卡必须正好等于一个分区。2 张卡配 `partition2`，4 张卡配 `partition4`；对不上时调度能通过，节点上的 `NodePrepareResources` 失败。
@@ -335,7 +335,7 @@ NAME                                 STATE                AGE
 old-style-extended-resources-htb8t   allocated,reserved   1s
 ```
 
-Pod 的 `status.extendedResourceClaimStatus` 里记着这个 claim 的名字，以及哪个容器的哪个资源名对应哪个请求。
+Pod 的 `status.extendedResourceClaimStatus` 里记着这个 claim 的名字，以及哪个容器的哪个资源名对应哪个请求。kubelet 分配设备时先看这个字段：记在里面的资源已经由 DRA 满足，device plugin 那条路直接跳过。
 
 **说明**：
 
@@ -858,20 +858,6 @@ Table: 四件事在 DRA 里的写法与前提
 - **记账不等于隔离**：可消耗容量只防止分超，运行时超用要靠 MIG、MPS 或 HAMi。
 - **成熟度分两半**：Kubernetes 的主要功能在 v1.38 都已 GA；NVIDIA 驱动只有 `ComputeDomain` 正式支持，分配 GPU 还没有。
 - **换过去之前**：同一批卡只能归 device plugin 或 DRA 之一；默认没有抢占；配额和看板都要改写法。
-
-### 2. 本篇涉及的源码与 CRD 位置
-
-| 位置 | 看什么 |
-|---|---|
-| kubernetes `staging/src/k8s.io/api/resource/v1/types.go` | `ResourceSliceSpec` / `Device`（`Attributes`、`Capacity`、`ConsumesCounters`、`AllowMultipleAllocations`、`Taints`）、`DeviceClassSpec`（`Selectors`、`ExtendedResourceName`）、`DeviceRequest`（`Exactly` / `FirstAvailable`）、`DeviceConstraint`（`MatchAttribute` / `DistinctAttribute`），以及各项数量上限 |
-| kubernetes `pkg/scheduler/framework/plugins/dynamicresources/dynamicresources.go` | `PreFilter`、`Filter`、`Score`（`firstAvailable` 的打分）、`Reserve`、`PreBind`；`cannot allocate all claims` 出自这里 |
-| kubernetes `pkg/kubelet/cm/devicemanager/manager.go` | `isDRAExtendedResource`：老写法由 DRA 满足时，device plugin 这条路跳过 |
-| kubernetes `pkg/features/kube_features.go` | 各 DRA 特性门在每个版本的状态 |
-| dra-driver-nvidia-gpu `cmd/`、`api/nvidia.com/resource/v1beta1` | GPU 插件、compute-domain 的控制器与守护进程；`ComputeDomain` 的字段 |
-| gpu-operator `api/nvidia/v1alpha1/gpucluster_types.go`、`manifests/state-dra-driver/` | Operator 里实验性的 DRA 路径：`draDriver` 的镜像、特性门与 compute domain 配置 |
-| dranet `pkg/driver/dra_hooks.go`、`nri_hooks.go` | 发布与准备网卡；建沙箱、建容器时接入 Pod |
-
-Table: 本篇涉及的源码与 CRD
 
 配套代码：[ai-learning-labs/gpu-cluster-and-resources/dra](https://github.com/arganzheng/ai-learning-labs/tree/main/gpu-cluster-and-resources/dra)，`run.sh` 一条命令跑完第九章，完整的实测输出在 `expected/out.txt`。
 

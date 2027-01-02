@@ -6,7 +6,7 @@ subtitle: "Distributed PyTorch, Part 2: TP, PP, CP and EP, Splitting the Computa
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
 date: 2026-02-21 12:00:00
-updated: 2026-12-29
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-29**：本文的 PyTorch 源码引用与行为以 v2.16.0 为准。
@@ -849,17 +849,6 @@ mesh 上不用增加卡：同样 8 张卡，既是 CP 组，也是 FSDP2 的分�
 从 DDP 到 EP，每选一种都是在回答同样两个问题：**每张卡的显存降到多少，多出来的通信能不能藏在计算后面。**
 
 [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)里的两样东西也在本文出现：`pipeline()` 用 `torch.export` 切 stage，异步 TP 由 Inductor 改写图里的通信。
-
-### 3. 本文涉及的源码位置
-
-| 路径 | 内容 |
-|---|---|
-| `torch/distributed/tensor/parallel/` | TP：`ColwiseParallel`、`RowwiseParallel`、`SequenceParallel`、`loss_parallel` |
-| `torch/distributed/_symmetric_memory/` | 异步 TP 用的对称内存与分块流水 |
-| `torch/distributed/pipelining/` | PP 的 stage、`pipeline()` 与各种调度 |
-| `torch/distributed/tensor/experimental/_context_parallel/` | CP 的 `context_parallel` 与 ring attention |
-
-Table: 本文涉及的源码位置
 
 到这里，PyTorch 的执行系统从单卡讲到了多机。最后一个问题是：这样一个横跨 Python、C++、CUDA、编译器和分布式运行时的框架，怎样保证每次改动不破坏正确性和性能？这是[《PyTorch 的工程体系》](/pytorch-engineering-system.html)的内容。
 

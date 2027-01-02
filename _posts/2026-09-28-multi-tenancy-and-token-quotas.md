@@ -5,7 +5,7 @@ title: "模型服务（04）：多租户与配额——谁先谁后，按什么�
 subtitle: "Multi-tenancy and Token Quotas: Admission, Fair Queueing and Metering"
 tags: [Kubernetes, GPU, llm-d, Multi-tenancy, Rate Limiting, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-09-28
 ---
 
@@ -718,22 +718,6 @@ Table: 多租户与配额各机制的代价
 5. 需要按比例分，最后才上按权重公平。
 
 到这里，平台有了一个能按租户限额、按规则排队、逐 token 记账的入口。它管的都是自己 GPU 上的模型；上层应用还会用到供应商的 API，怎样用一个入口、一张账单管住两边，见[《MaaS》](/maas-multi-provider-routing-failover-and-reconciliation.html)。
-
-本文涉及的源码位置：
-
-| 内容 | 位置 |
-|---|---|
-| 控制头 | `llm-d-router pkg/epp/metadata/consts.go`：`ObjectiveKey`、`FlowFairnessIDKey`、`DefaultFairnessID` |
-| `InferenceObjective` | `llm-d-router apix/v1/inferenceobjective_types.go`（`llm-d.ai/v1`） |
-| flow control | `llm-d-router pkg/epp/flowcontrol/`；配置在 `apix/config/v1/endpointpickerconfig_types.go` 的 `FlowControlConfig`、`PriorityBandConfig` |
-| 拒绝原因 | `llm-d-router pkg/epp/requestcontrol/admission.go`：`translateFlowControlError`；`pkg/common/error/` |
-| 按权重公平 | `llm-d-router pkg/epp/framework/plugins/flowcontrol/fairness/weightedfairshare/` |
-| `qos-contract` | `llm-d-router pkg/epp/framework/plugins/requesthandling/requestheader/qoscontract/` |
-| 用量指标 | `llm-d-router pkg/epp/handlers/response.go`：`HandleResponseBody`；`pkg/epp/metrics/llm_d_router_metrics.go` |
-| 三档 objective、信任边界 | `llm-d guides/flow-control/`；`docs/api-reference/epp-http-headers.md` |
-| 流式 `usage` | `vllm/entrypoints/serve/engine/protocol.py`、`vllm/entrypoints/generate/base/protocol.py`：`StreamOptions`、`UsageInfo`、`PromptTokenUsageInfo`<br/>`llm-d-router` 的 `parsers/openai/openai.go`：`extractUsage` |
-
-Table: 本文涉及的源码位置
 
 ## 十、自测
 

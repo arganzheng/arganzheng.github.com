@@ -5,7 +5,7 @@ title: "集群与资源（04）：AI 任务调度——gang scheduling、队列�
 subtitle: "Scheduling AI Jobs: Gang Scheduling, Queues, Quotas and Topology Awareness"
 tags: [Kubernetes, GPU, Kueue, Volcano, Scheduling, AI, AI-Infra]
 catalog: true
-updated: 2026-12-30
+updated: 2027-01-02
 date: 2026-09-20
 ---
 
@@ -168,7 +168,7 @@ Kueue 不碰 Pod 的节点选择，它只决定"这个任务现在能不能开�
 | 十一 | 回答核心问题 | 借用 / 抢占 / 等待 × Volcano / Kueue / Slurm 的行为与配置项 |
 | 十二 | 代价与边界 | 排队时控制面里的对象各活多久<br/>四栏表；每个机制引入的新问题 |
 | 十三 | 实践 | kind 里假报 32 张 GPU：死锁、原生 PodGroup、Kueue、Volcano |
-| 十四 | 小结 | 要点、源码位置 |
+| 十四 | 小结 | 要点 |
 | 十五 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
@@ -1537,7 +1537,7 @@ team-b  已用 16  其中借入 0
 >
 > Kubernetes v1.38 自己也有一种叫 `workloads` 的对象，在 `scheduling.k8s.io` 组里。`kubectl get workloads` 查到的是它，显示 `No resources found`，容易误以为 Kueue 没有收到作业。写 `workloads.kueue.x-k8s.io`。
 
-全名也查不到 `Workload`，才说明作业绕过了 Kueue：没带 `queue-name` 标签，或 Kueue 的 `integrations.frameworks` 里没有启用 `trainer.kubeflow.org/trainjob`。这样的 `TrainJob` 会直接跑起来，不占任何队列的配额。Kueue 也只能在 `suspend` 为 `true` 时改 `TrainJob` 的 `runtimePatches`，已经跑起来的没法补收。
+全名也查不到 `Workload`，才说明作业绕过了 Kueue：没带 `queue-name` 标签，或 Kueue 的 `integrations.frameworks` 里没有启用 `trainer.kubeflow.org/trainjob`。这样的 `TrainJob` 会直接跑起来，不占任何队列的配额。要让没带标签的作业也归 Kueue 管，把 Kueue 配置里的 `manageJobsWithoutQueueName` 设为 `true`（默认 `false`）：它们会一直挂起，直到指定了队列并获得准入。Kueue 也只能在 `suspend` 为 `true` 时改 `TrainJob` 的 `runtimePatches`，已经跑起来的没法补收。
 
 ### 4. Volcano：四种配置，四个结果
 
@@ -1675,50 +1675,6 @@ Table: PodGroup 停在 Pending 与 Inqueue 的区别
   - 借用：Volcano 看 `capability` 是否大于 `deserved`，Kueue 看 `borrowingLimit` 和 `lendingLimit`，Slurm 默认的 `GrpTRES` 不借。
   - 回收：Volcano 要 `gangreclaim`，还要让 B 能入队；Kueue 要 `reclaimWithinCohort`；Slurm 要 `PreemptType=preempt/qos`。
   - 默认值：Volcano 和 Kueue 借了不还，KAI Scheduler 会还，Slurm 不借。
-
-### 2. 本篇涉及的源码与 CRD 位置
-
-| 项目（版本） | 路径 | 类型 / 字段 / 函数 |
-|---|---|---|
-| Volcano v1.16.1 | `staging/src/volcano.sh/apis/pkg/apis/scheduling/v1beta1/types.go` | `PodGroupSpec.MinMember` / `MinTaskMember` / `Queue` / `PriorityClassName` / `MinResources` / `NetworkTopology` / `SubGroupPolicy`<br/>`NetworkTopologySpec.Mode` / `HighestTierAllowed` / `HighestTierName`<br/>`PodGroupPhase`（`Pending` / `Inqueue` / `Running` / `Unknown` / `Completed`）<br/>`QueueSpec.Weight` / `Capability` / `Reclaimable` / `Guarantee` / `Deserved` / `Priority` / `Parent` / `DequeueStrategy` |
-|  | `scheduling/v1beta1/labels.go` | `KubeGroupNameAnnotationKey`（`scheduling.k8s.io/group-name`）、`QueueNameAnnotationKey`（`scheduling.volcano.sh/queue-name`）、`PodPreemptable`（`volcano.sh/preemptable`） |
-|  | `batch/v1alpha1/job.go`、`register.go` | `JobSpec.SchedulerName` / `MinAvailable` / `Tasks` / `Plugins` / `Policies` / `Queue` / `PriorityClassName` / `NetworkTopology`<br/>`TaskSpec.Replicas` / `MinAvailable` / `Template`<br/>`GroupName = batch.volcano.sh` |
-|  | `topology/v1alpha1/hypernode_types.go`、`labels.go` | `HyperNodeSpec.Tier` / `TierName` / `Members`<br/>`MemberSpec.Type` / `Selector`（`ExactMatch` / `RegexMatch` / `LabelMatch`）<br/>`volcano.sh/network-topology-mode` |
-|  | `pkg/scheduler/actions/{enqueue,allocate,preempt,reclaim,backfill,gangpreempt,gangreclaim,shuffle}` | `enqueue.Action.Execute`（`JobEnqueueable` → `PodGroupInqueue`）<br/>`allocate.Action.Execute` / `allocateForJob` / `selectBestHyperNodeForJob`<br/>`preempt.Action.Execute`（`JobStarving`、`ContainsNetworkTopology` 跳过）<br/>`reclaim.Action.Execute`（`Queue.Reclaimable`、`Statement.Evict` / `Pipeline`）<br/>`gangreclaim.AllowWholeBundleKey` |
-|  | `pkg/scheduler/framework/{statement,session_plugins}.go` | `Statement.Allocate` / `Pipeline` / `Evict` / `Commit` / `Discard`<br/>`Session.Reclaimable` / `Preemptable`（按 tier 逐层表决） |
-|  | `pkg/scheduler/plugins/gang/gang.go` | `gangPlugin.OnSessionOpen`：`AddJobValidFn` / `AddJobReadyFn` / `AddJobPipelinedFn` / `AddJobOrderFn` / `AddJobStarvingFns` / `AddPreemptableFn` / `AddReclaimableFn`；`OnSessionClose` 写 `Unschedulable` |
-|  | `pkg/scheduler/plugins/capacity/capacity.go` | `capacityPlugin.buildQueueAttrs`（`deserved` / `capability` / `guarantee` / `realCapability`）、`checkDeservedExceedance` |
-|  | `pkg/scheduler/plugins/{priority,drf,binpack,proportion}` | `PluginName`；`binpack.weight` / `binpack.resources` |
-|  | `pkg/scheduler/plugins/network-topology-aware/network_topology_aware.go` | `PluginName = network-topology-aware`<br/>`AddHyperNodeGradientForJobFn`<br/>参数 `weight`、`hypernode.binpack.*`、`hypernode.binpack.normal-pod.fading` |
-|  | `pkg/scheduler/api/queue_info.go` | `QueueInfo.Reclaimable`（默认 true） |
-|  | `pkg/controllers/job/job_controller_actions.go`；`pkg/controllers/podgroup/pg_controller_handler.go` | `createOrUpdatePodGroup`；Pod 无 group-name 注解时自动建 PodGroup |
-|  | `pkg/controllers/job/plugins/` | `factory.go`（`ssh` / `env` / `svc` / `pytorch`）<br/>`distributed-framework/pytorch/pytorch.go`（`MASTER_ADDR` / `MASTER_PORT` / `WORLD_SIZE` / `RANK`，`DefaultPort = 23456`）<br/>`svc/svc.go`（headless Service、`Hostname` / `Subdomain`） |
-|  | `installer/helm/chart/volcano/config/volcano-scheduler.conf`；`docs/design/capacity-scheduling.md`、`Network Topology Aware Scheduling.md`、`hyperNode-auto-discovery.md` | 默认 actions / tiers<br/>三个配额语义的定义<br/>HyperNode / tier 定义<br/>拓扑发现 |
-| Kueue v0.21.2 | `apis/kueue/v1beta2/clusterqueue_types.go` | `ClusterQueueSpec.ResourceGroups` / `CohortName` / `QueueingStrategy` / `NamespaceSelector` / `FlavorFungibility` / `Preemption` / `AdmissionChecksStrategy` / `StopPolicy` / `FairSharing`<br/>`ResourceQuota.NominalQuota` / `BorrowingLimit` / `LendingLimit`<br/>`ClusterQueuePreemption.ReclaimWithinCohort` / `BorrowWithinCohort` / `WithinClusterQueue`<br/>`StrictFIFO` / `BestEffortFIFO` |
-|  | `apis/kueue/v1beta2/{resourceflavor,localqueue,cohort,workload,workloadpriorityclass,admissioncheck,provisioningrequestconfig,fairsharing}_types.go` | `ResourceFlavorSpec.NodeLabels` / `NodeTaints` / `Tolerations` / `TopologyName`<br/>`LocalQueueSpec.ClusterQueue`<br/>`CohortSpec.ParentName` / `ResourceGroups`<br/>`WorkloadSpec.PodSets` / `QueueName` / `PriorityClassRef`<br/>`PodSet.Count` / `MinCount` / `TopologyRequest`<br/>`Admission.PodSetAssignments[].Flavors` / `TopologyAssignment`<br/>condition `QuotaReserved` / `Admitted` / `Evicted` / `Preempted` 与 reason `WaitingForQuota` / `NoMatchingFlavor` / `ExceedsMaxQuota` / `TopologyPlacementFailed` / `InCohortReclamation` / `InCohortReclaimWhileBorrowing`<br/>`WorkloadPriorityClass.Value`<br/>`AdmissionCheckSpec.ControllerName`<br/>`ProvisioningRequestControllerName`<br/>`ProvisioningRequestConfigSpec.ProvisioningClassName` / `ManagedResources` / `RetryStrategy`<br/>`FairSharing.Weight` |
-|  | `apis/kueue/v1beta2/topology_types.go` | `TopologySpec.Levels[].NodeLabel`<br/>`PodSetRequiredTopologyAnnotation` / `PodSetPreferredTopologyAnnotation` / `PodSetUnconstrainedTopologyAnnotation` / `PodSetSliceRequiredTopologyAnnotation` / `PodSetSliceSizeAnnotation` / `PodSetGroupName`<br/>`TopologySchedulingGate`（`kueue.x-k8s.io/topology`） |
-|  | `apis/config/v1beta2/configuration_types.go` | `Configuration.WaitForPodsReady`（`Timeout` / `BlockAdmission` / `RequeuingStrategy`）、`FairSharing.PreemptionStrategies`（`LessThanOrEqualToFinalShare` / `LessThanInitialShare`）、`Integrations.Frameworks`、`ManageJobsWithoutQueueName` |
-|  | `pkg/controller/constants/constants.go` | `QueueLabel`（`kueue.x-k8s.io/queue-name`）、`WorkloadPriorityClassLabel`（`kueue.x-k8s.io/priority-class`） |
-|  | `pkg/controller/jobframework/{interface,reconciler,workload_names}.go` | `GenericJob.IsSuspended` / `Suspend` / `PodSets` / `RunWithPodSetsInfo`<br/>`JobReconciler.ReconcileGenericJob` / `startJob` / `stopJob`<br/>`GenerateWorkloadNamePrefix`、`hashLength` |
-|  | `pkg/controller/jobs/trainjob/trainjob_controller.go`；`pkg/controller/jobs/{rayjob,raycluster}/` | `FrameworkName = trainer.kubeflow.org/trainjob`<br/>`TrainJob.PodSets`（渲染 JobSet）、`RunWithPodSetsInfo`（`runtimePatches`，`kueue.x-k8s.io/manager`）<br/>`ray.io/rayjob` / `ray.io/raycluster` |
-|  | `pkg/scheduler/scheduler.go`、`flavorassigner/{flavorassigner,tas_flavorassigner}.go`、`preemption/preemption.go`、`pkg/cache/scheduler/{tas_flavor_snapshot,tas_topology_tree}.go` | `Scheduler.schedule` / `nominate` / `processEntry`<br/>`FlavorAssigner.AssignFlavors` / `AssignTopology`<br/>`Preemptor.GetTargetsWithStrategy` / `IssuePreemptions`<br/>TAS 域容量快照、`newTopologyTree`（补 hostname 一级） |
-|  | `site/content/en/docs/concepts/topology_aware_scheduling.md`、`site/static/examples/tas/sample-gpu-queues.yaml`、`docs/tasks/run/trainjobs.md` | TAS 定义、示例标签名、TrainJob 用法 |
-| Kubeflow Trainer v2.4.0 | `pkg/apis/trainer/v1alpha1/trainjob_types.go` | `TrainJobSpec.RuntimeRef` / `Trainer` / `Initializer` / `RuntimePatches` / `Suspend` / `ManagedBy`<br/>`Trainer.Image` / `Command` / `Args` / `NumNodes` / `NumProcPerNode` / `ResourcesPerNode`<br/>`RuntimePatch.Manager`<br/>`PodSpecPatch.NodeSelector` / `Tolerations` / `SchedulingGates` |
-|  | `pkg/apis/trainer/v1alpha1/trainingruntime_types.go` | `TrainingRuntimeSpec.MLPolicy` / `PodGroupPolicy` / `Scheduling` / `Template`（`JobSetTemplateSpec.Spec` = `jobsetv1alpha2.JobSetSpec`）<br/>`PodGroupPolicySource.Coscheduling` / `Volcano`<br/>`VolcanoPodGroupPolicySource.NetworkTopology`<br/>`TorchMLPolicySource.EnvInjection` |
-|  | `pkg/constants/constants.go` | `PET_NNODES` / `PET_NPROC_PER_NODE` / `PET_NODE_RANK` / `PET_MASTER_ADDR` / `PET_MASTER_PORT`<br/>`ContainerTrainerPort = 29500`<br/>`Node`<br/>`LabelTrainJobAncestor` |
-|  | `pkg/runtime/framework/plugins/torch/torch.go`、`jobset/jobset.go`、`volcano/volcano.go`、`coscheduling/coscheduling.go`；`pkg/runtime/core/trainingruntime.go` | `Torch.EnforceMLPolicy`<br/>`JobSet.IdentifyPodNetwork`<br/>`Volcano.Build` / `EnforcePodGroupPolicy` / `Delete`<br/>`TrainingRuntime.newRuntimeInfo`（注解传播） |
-|  | `manifests/base/runtimes/torch_distributed.yaml` | `torch-distributed` ClusterTrainingRuntime |
-| KubeRay v1.8.0 | `ray-operator/apis/ray/v1/{raycluster,rayjob}_types.go` | `RayClusterSpec.HeadGroupSpec` / `WorkerGroupSpecs` / `EnableInTreeAutoscaling` / `AutoscalerOptions` / `Suspend` / `ManagedBy`<br/>`WorkerGroupSpec.Replicas` / `MinReplicas` / `MaxReplicas`<br/>`RayJobSpec.RayClusterSpec` / `Entrypoint` / `SubmissionMode` / `Suspend` / `ShutdownAfterJobFinishes` |
-|  | `ray-operator/main.go`<br/>`controllers/ray/batchscheduler/volcano/volcano_scheduler.go` | `--batch-scheduler`（`volcano` / `yunikorn` / `kai-scheduler` / `scheduler-plugins`）<br/>`QueueNameLabelKey`（`volcano.sh/queue-name`）、PodGroup `MinMember` 计算 |
-| Slinky slurm-operator v1.3.0 | `api/v1beta1/groupversion_info.go`、`{controller,nodeset,loginset,accounting,restapi,token}_types.go` | `slinky.slurm.net/v1beta1`；`NodeSetSpec.Replicas` / `ScaleStrategy.Mode` / `Partition.Enabled` / `Partition.Config` |
-|  | `docs/concepts/architecture.md`、`docs/usage/{tutorial-pytorch,topology,autoscaling}.md`、`docs/versioning.md` | 架构<br/>`sbatch` 用法<br/>`topology.slinky.slurm.net/spec` 注解<br/>KEDA 扩缩<br/>`slurm-bridge` 的存在 |
-| Kubernetes v1.38.0 | `pkg/scheduler/framework/plugins/noderesources/fit.go`<br/>`dynamicresources/dynamicresources.go`<br/>`gangscheduling/gangscheduling.go`、`topologyaware/topology_placement.go`<br/>`staging/src/k8s.io/api/scheduling/v1beta1/types.go` | `Fit.Filter` / `Score` / `ScorePlacement`<br/>`DynamicResources.Filter` / `Reserve` / `PreBind`<br/>`GangScheduling.PreEnqueue` / `PlacementFeasible`<br/>`TopologyPlacement.GeneratePlacements`<br/>`PodGroupSpec.SchedulingPolicy` / `SchedulingConstraints`、`TopologyConstraint.Key`<br/>feature gate `GenericWorkload` / `TopologyAwareWorkloadScheduling` / `WorkloadWithJob` |
-|  | `pkg/scheduler/schedule_one_podgroup.go`、`algorithm_podgroup.go`<br/>`pkg/controller/job/job_scheduling_manager.go` | `podGroupCycle`<br/>`podGroupSchedulingDefaultAlgorithm` / `podGroupSchedulingPlacementAlgorithm`<br/>`getManagementMode`、`getOrCreateWorkload`、`getOrCreatePodGroup` |
-| KAI Scheduler v0.22.0 | `pkg/scheduler/conf_util/scheduler_conf_util.go`<br/>`docs/queues/README.md` | 默认 action 的顺序<br/>`quota` / `overQuotaWeight` / `limit` |
-| PyTorch v2.16.0 | `torch/distributed/argparse_util.py`、`run.py` | `PET_<dest>` 环境变量作为 torchrun 参数默认值 |
-| k8s-device-plugin v0.20.2 | `internal/lm/imex.go` | `nvidia.com/gpu.clique` 标签 |
-
-Table: 本篇涉及的源码与 CRD 位置
 
 ## 十五、自测
 

@@ -5,7 +5,7 @@ title: "集群与资源（07）：存储与 checkpoint I/O——条带化、带�
 subtitle: "Storage and Checkpoint I/O: Striping, Bandwidth and Capacity, and Reading Data and Weights"
 tags: [Kubernetes, GPU, 存储, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-09-23
 ---
 
@@ -108,7 +108,7 @@ Table: 存储层的引擎需求
 | 七 | 卷怎样进 Pod | RWX PVC · 本地盘与 Pod 重建 · 主机内存 · 存储网 · GDS 的开关 |
 | 八 | 验收与排查 | `dcp-bench.py` · 十几分钟的 checkpoint 慢在哪 |
 | 九 | 代价与边界 | 对象住在哪里、活多久 · 每个机制引入的新问题 |
-| 十 | 本文小结 | 要点 · 四栏表 · 源码位置 |
+| 十 | 本文小结 | 要点 · 四栏表 |
 | 十一 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
@@ -276,6 +276,19 @@ PyTorch 的 Distributed Checkpoint（DCP）让**每个 rank 只写自己持有�
 同步写的 1 分钟里 GPU 是空转的。异步 checkpoint 把"写"拆成两步：先把状态从显存拷到主机内存（stage），训练立刻继续；再由后台线程或进程把主机内存里的副本写到存储（upload）。怎样调用、数据经过哪几块内存、哪里会重新停下来，见[《分布式 checkpoint》的「异步保存」一章](/distributed-checkpoint-format-async-save-and-resharding.html#七异步保存)。对存储来说，要紧的是写被摊到了整个间隔上：
 
 ![同步与异步 checkpoint 的时间线](/img/in-post/storage-and-checkpoint-io-sync-async-timeline.svg)
+
+> [!NOTE] `dcp.async_save` 默认不用 pinned 内存
+> PyTorch v2.16.0 里，不传 `async_stager` 时，stage 用的是普通主机内存，而且拷完才返回。要用 pinned 内存，或者让拷贝也在后台进行，得自己传：
+>
+> ```python title='打开 pinned 内存与异步 stage'
+> from torch.distributed.checkpoint.staging import DefaultStager, StagingOptions
+>
+> stager = DefaultStager(StagingOptions(use_pinned_memory=True, use_async_staging=True))
+> resp = dcp.async_save(state, checkpoint_id=path, async_stager=stager)
+> resp.staging_completion.result()    # 拷完之前不能改参数，下一次 optimizer.step() 前要等它
+> ```
+>
+> 下表按 pinned 内存算。不用 pinned 时占的主机内存一样多，只是拷贝更慢。写存储默认在后台线程里做，`async_checkpointer_type=AsyncCheckpointerType.PROCESS` 换成单独的进程，不和训练抢 GIL。这几个开关怎样组合，见[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)。
 
 同步模式下存储在 1 分钟里被压满、其余时间空闲，带宽需求由"停顿能忍多久"决定；异步模式下训练只在 stage 期间停，存储写被摊到整个间隔上，带宽需求由"下一次 checkpoint 之前写得完"决定，但 host 内存里的副本要一直驻留到 upload 结束。于是算术变成：
 
@@ -757,22 +770,6 @@ CSI 只是接口；带宽、并发、元数据这些属性全在存储系统本�
 | 权重并发读 | 节点上的缓存不进调度 | 本地 NVMe 缓存 / 流式加载 / P2P / 权重进镜像 / GDS | 缓存预热<br/>P2P 组件<br/>镜像巨大 |
 
 Table: 引擎需求 → K8s 空缺 → 平台机制 → 代价：存储
-
-### 3. 本篇涉及的源码位置
-
-| 项目 | 路径 | 关键符号 / 内容 |
-|---|---|---|
-| PyTorch v2.16.0 | `torch/distributed/checkpoint/state_dict_saver.py` | `save` · `async_save` · `AsyncCheckpointerType`（`THREAD/PROCESS`）· `AsyncSaveResponse` |
-| ^^ | `torch/distributed/checkpoint/filesystem.py` | `FileSystemWriter`（`single_file_per_rank/sync_files/thread_count/per_thread_copy_ahead`） |
-| ^^ | `torch/distributed/checkpoint/staging.py` | `BlockingAsyncStager` · `DefaultStager` · `StagingOptions` |
-| ^^ | `torch/distributed/checkpoint/state_dict.py` | `get_state_dict` · `StateDictOptions`（`full_state_dict/cpu_offload`） |
-| ^^ | `torch/distributed/checkpoint/resharding.py` | 恢复时按元数据重新分片 |
-| vLLM v0.35.0 | `vllm/config/load.py` | `load_format` 的取值：`runai_streamer` · `modelexpress` 等 |
-| 配套代码 | [`storage/`](https://github.com/arganzheng/ai-learning-labs/tree/main/gpu-cluster-and-resources/storage) | `stripe.py`（铺法与时间）· `dcp-bench.py`（验收）· `expected/`（输出） |
-| NVIDIA GPU Operator v26.7.3 | `api/nvidia/v1/clusterpolicy_types.go` | `GPUDirectStorageSpec`（`gds`） |
-| ^^ | `controllers/object_controls.go` · `assets/state-driver/0500_daemonset.yaml` | `GDS_ENABLED` / `MOFED_ENABLED`；`nvidia-fs-ctr` |
-
-Table: 本篇涉及的源码位置
 
 ## 十一、自测
 

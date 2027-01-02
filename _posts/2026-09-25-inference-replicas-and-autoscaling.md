@@ -5,7 +5,7 @@ title: "模型服务（01）：推理副本与扩缩容——8 分钟才就绪�
 subtitle: "Inference Replicas and Autoscaling: LeaderWorkerSet, Cold Start, Draining and KEDA"
 tags: [Kubernetes, GPU, LeaderWorkerSet, KEDA, vLLM, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-09-25
 ---
 
@@ -1011,19 +1011,6 @@ Table: 副本与扩缩容各机制的代价
 5. 跑一遍 `scale-bench.py`，对照触发时刻、就绪耗时和 `waiting`。
 
 本篇的对象都要自己写。谁来替你生成这些对象，KServe、llm-d、Dynamo 各管到哪一步，见[《Serving 平台选型》](/choosing-a-serving-platform-kserve-llm-d-dynamo.html)。
-
-本文涉及的源码位置：
-
-| 内容 | 位置 |
-|---|---|
-| LWS 的字段与滚动更新 | `lws api/leaderworkerset/v1/leaderworkerset_types.go`<br/>`pkg/controllers/leaderworkerset_controller.go`：`planRollingUpdate`、`rollingUpdatePartitionWithFloor` |
-| worker 的 owner 引用 | `lws pkg/controllers/pod_controller.go`：`setControllerReferenceWithStatefulSet` |
-| DisaggregatedSet | `lws api/disaggregatedset/v1/disaggregatedset_types.go`、`disaggregatedsetrolescaler_types.go` |
-| vLLM 跨机启动 | `vllm/entrypoints/cli/serve.py`：`run_headless`<br/>`vllm/v1/executor/multiproc_executor.py`：`MultiprocExecutor`<br/>`docs/deployment/frameworks/lws.md` |
-| vLLM 的排空与指标 | `vllm/v1/engine/core.py`：`_handle_shutdown`<br/>`vllm/v1/metrics/loggers.py` |
-| KEDA | `keda apis/keda/v1alpha1/scaledobject_types.go`：`ScaledObjectSpec`、`IsPollingIntervalRelevant`<br/>`pkg/scalers/prometheus_scaler.go`、`cron_scaler.go` |
-
-Table: 本文涉及的源码位置
 
 ## 十一、自测
 

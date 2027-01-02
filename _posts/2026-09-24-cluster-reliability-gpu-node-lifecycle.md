@@ -6,7 +6,7 @@ subtitle: "Cluster Reliability: The Life of a GPU Node from Acceptance to Retire
 tags: [Kubernetes, GPU, 可靠性, AI, AI-Infra]
 catalog: true
 date: 2026-09-24
-updated: 2026-12-31
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-31**：本文引用的是 Kubernetes v1.38.0、NVSentinel v1.38.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
@@ -724,6 +724,12 @@ Table: node drainer 的三种迁走方式
 
 ⑤ 默认是 0，表示不限次数。设了上限，超过后节点停在隔离状态，标签 `dgxc.nvidia.com/nvsentinel-state` 变成 `remediation-failed`。内置的分析规则另有一条：同一台节点 7 天内修复达到 5 次，就建议联系厂商。
 
+**默认规则写在哪里。**上面的配置只覆盖了一部分默认值，要查全部规则或改判断，看仓库里这几个文件：
+
+- **哪个错误对应哪个动作**：Xid 在 `health-monitors/syslog-health-monitor/pkg/common/Xid-Catalog.xlsx`，DCGM 错误在 `distros/kubernetes/nvsentinel/charts/gpu-health-monitor/files/dcgmerrorsmapping.csv`。
+- **隔离规则和熔断的默认值**：同一个 `charts/` 目录下的 `fault-quarantine/values.yaml`。
+- **怎样算反复出故障**：`health-events-analyzer/values.yaml`。
+
 **接上训练任务的上报。**[第四章第 5 节](#5-训练任务怎样上报可疑的卡)的 `SuspectGPU` 对象，用一条策略就能变成健康事件：
 
 ```yaml title="nvsentinel-values.yaml：把 SuspectGPU 对象转成健康事件"
@@ -860,20 +866,6 @@ Table: gpu-17 从报错到放回
 | 失败后马上有节点可用 | 不管物理机的维修 | 自动修复、复验，按故障率备机 | 多买几台节点；多维护一套系统 |
 
 Table: 集群可靠性的四栏表
-
-### 3. 本篇涉及的源码与文档位置
-
-| 内容 | 位置（NVSentinel v1.38.0） |
-|---|---|
-| Xid 目录与动作对应 | `health-monitors/syslog-health-monitor/pkg/common/Xid-Catalog.xlsx`、`common.go` |
-| DCGM 错误与动作对应 | `distros/kubernetes/nvsentinel/charts/gpu-health-monitor/files/dcgmerrorsmapping.csv` |
-| 隔离规则与熔断默认值 | `distros/kubernetes/nvsentinel/charts/fault-quarantine/values.yaml` |
-| 反复出故障的识别规则 | `distros/kubernetes/nvsentinel/charts/health-events-analyzer/values.yaml` |
-| 验收与复验 | `docs/configuration/validation.md` |
-| 监听自定义资源、产生健康事件 | `docs/configuration/kubernetes-object-monitor.md` |
-| 计划内维护 `MaintenanceRequest` | `docs/configuration/lifecycle-manager.md` |
-
-Table: 本篇涉及的源码与文档位置
 
 配套代码：[`gpu-cluster-and-resources/spares.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/gpu-cluster-and-resources/spares.py) 复现本文的备机数、熔断概率和检查开销，也可以换成自己集群的节点数和故障率重算。只用 Python 标准库。
 

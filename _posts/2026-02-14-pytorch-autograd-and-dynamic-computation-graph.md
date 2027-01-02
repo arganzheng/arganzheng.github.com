@@ -5,7 +5,7 @@ title: "PyTorch 深度实践（03）：自动求导与动态计算图"
 subtitle: "Autograd and Dynamic Computation Graphs in PyTorch"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-29
+updated: 2027-01-02
 date: 2026-02-14
 ---
 
@@ -424,6 +424,8 @@ PyTorch 把每个算子的这条公式写在 [`tools/autograd/derivatives.yaml`]
 ```
 
 `mv` 有两个输入，所以有两行公式。`ger` 是外积，也就是 3.5 的逐对相乘；`conj()` 是取共轭，对实数没有影响。`vec` 那一行写的是 `Wᵀv`，就是 3.4 说的 `Jᵀv` 写法。[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)会讲这个文件怎样参与算子定义。
+
+构建时，这些公式被生成成 C++ 的反向节点，例如 `SumBackward0`，放在构建目录的 `torch/csrc/autograd/generated/` 下。源码仓库里没有这个目录，所以在 GitHub 上搜 `SumBackward0` 找不到定义，要看反向怎么算，直接查这份 YAML。
 
 #### 3.7 连起来走一遍
 
@@ -2106,23 +2108,6 @@ Autograd 的核心任务，是把数学上的链式法则变成一次沿动态�
 ### 4. Mini-Autograd 的核心
 
 父节点 + 局部导数 + 拓扑排序 + 逆序遍历 + 多路梯度相加 = 自动求导的核心骨架。
-
-### 5. 本篇涉及的源码位置
-
-本篇讨论的机制在源码中的位置（对应[《PyTorch 整体介绍》第七章「代码视角——源码目录与库的分层」](/pytorch-overall-introduction.html#七第三张地图代码视角源码目录与库的分层)的代码地图）：
-
-| 路径 | 内容 |
-|---|---|
-| `torch/csrc/autograd/engine.cpp` | 反向执行引擎：依赖计数、ready queue、按设备的工作线程 |
-| `torch/csrc/autograd/node.h` | `Node`：`grad_fn` 在 C++ 中的基类，`next_edges` 构成计算图 |
-| `torch/csrc/autograd/variable.h` | `AutogradMeta`：`requires_grad`、`grad_`、`grad_fn_` 存放在这里，挂在 TensorImpl 上 |
-| `torch/csrc/autograd/saved_variable.h` | `SavedVariable`：保存中间值与 version counter 检查（in-place 报错的来源） |
-| `tools/autograd/derivatives.yaml` | 每个算子的导数公式 |
-| `torch/csrc/autograd/generated/`（构建后才存在） | 由上者生成：`Functions.cpp`（反向节点）与 `VariableType*.cpp`（注册到 Autograd Key 的包装 Kernel） |
-| `torch/autograd/function.py`、`torch/csrc/autograd/custom_function.h` | Python 与 C++ 的自定义 `autograd.Function` |
-| `torch/autograd/graph.py`、`torch/autograd/gradcheck.py` | `saved_tensors_hooks`；`gradcheck` 的有限差分实现 |
-
-Table: 本篇涉及的源码位置
 
 [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)将进入 Tensor 和 Autograd 之上的模型组织层：
 

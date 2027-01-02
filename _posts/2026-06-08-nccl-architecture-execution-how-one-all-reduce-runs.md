@@ -6,7 +6,7 @@ title: "通信与互联（05）：NCCL 架构（下）——执行：一次 all_
 subtitle: "NCCL Architecture, Part 2: Execution — How One all_reduce Picks an Algorithm and Moves Data"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-31**：本文引用的是 NCCL 2.32.3。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
@@ -131,7 +131,7 @@ flowchart TB
 | 六 | 三种协议 | 通知对端的难处<br/>Simple、LL、LL128<br/>三种协议对照 |
 | 七 | proxy | 为什么需要 CPU 线程<br/>两端各有哪些内存<br/>一个 slot 过网的全程<br/>工作单怎样交接<br/>三个游标、卡住与抖动 |
 | 八 | 读执行日志 | 连接行与选择行<br/>用脚本核对 |
-| 九 | 本文小结 | 本篇要点<br/>两篇合起来的全过程<br/>源码位置 |
+| 九 | 本文小结 | 本篇要点<br/>两篇合起来的全过程 |
 | 十 | 自测 | 九道题 |
 
 Table: 本文的章节安排
@@ -205,7 +205,7 @@ NCCL_PROTO="LL,Simple;allreduce:^LL"         # 默认 LL 和 Simple；all_reduce
 allreduce,1048577,4294967295,ring,ll128,-1,-1,-1
 ```
 
-插件拿到的是 NCCL 已经估好的时间表，它可以改其中任何一格，也可以在初始化时改掉模型的常数，例如换成你实测的每步延迟；2.32.3 的接口（v6）还允许改每次搬的块大小。实测曲线和模型不一致时，应该用它修正那一段，而不是用环境变量把所有大小都固定成一种（[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)）。
+插件要实现的主要是 `getCollInfo` 这个函数，每次调用集合操作时 NCCL 都会问它一次。它拿到的是 NCCL 已经估好的时间表，它可以改其中任何一格，也可以在初始化时改掉模型的常数，例如换成你实测的每步延迟；2.32.3 的接口（v6）还允许改每次搬的块大小。实测曲线和模型不一致时，应该用它修正那一段，而不是用环境变量把所有大小都固定成一种（[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)）。
 
 ## 三、四台机器上的选择
 
@@ -876,21 +876,7 @@ ring：8 条，每条 24/24 GB/s，路径 NVL/PIX
 
 所以性能不对时，也沿这条线往回找：先看选了什么（第 5 步），再看表是怎样填出来的（第 4 步），最后看机器有没有被认对（第 1、2 步）。
 
-### 3. 源码位置
-
-| 主题 | 文件（NCCL 2.32.3） | 从哪个函数看起 |
-|---|---|---|
-| 执行时的选择 | `src/enqueue/enqueue.cc` | `ncclGetAlgoInfo` |
-| tuner 插件 | `src/include/plugin/tuner/tuner_v6.h`<br/>`plugins/tuner/example/` | `getCollInfo` |
-| 入队与 group | `src/enqueue/enqueue.cc`<br/>`src/group.cc` | `ncclEnqueueCheck`<br/>`groupLaunch` |
-| 切分与启动 | `src/enqueue/enqueue.cc` | `calcCollChunking`、`finishPlan`、`ncclLaunchKernel` |
-| 任务与启动内容的结构 | `src/include/comm.h`<br/>`src/include/device.h` | `ncclTaskColl`、`ncclKernelPlan`<br/>`ncclDevWorkBatch`、`ncclDevWorkColl` |
-| ring 的执行 | `src/device/all_reduce.h` | `runRing` |
-| 三种协议 | `src/device/prims_simple.h`<br/>`src/device/prims_ll.h`<br/>`src/device/prims_ll128.h` | `waitPeer`、`postPeer`<br/>`storeLL`、`readLL`<br/>`flagThread` |
-| proxy | `src/proxy.cc`<br/>`src/transport/net.cc` | `ProxyAppend`、`ncclProxyProgress`<br/>`sendProxyProgress` |
-| 两篇都没有展开的部分 | `src/register/`<br/>`src/scheduler/`<br/>`src/ras/`<br/>`src/plugin/` | 注册用户 buffer<br/>对称内存 kernel 的调度<br/>运行时诊断<br/>net、tuner、profiler 等插件的加载 |
-
-Table: 本篇涉及的源码位置
+两篇没有展开的部分，想继续读源码可以从这几个目录开始：`src/register/`（注册用户 buffer，省掉中转）、`src/scheduler/`（对称内存 kernel 的调度）、`src/ras/`（运行时诊断）、`src/plugin/`（net、tuner、profiler 插件的加载）。
 
 ## 十、自测
 

@@ -5,7 +5,7 @@ title: "集群与资源（05）：RDMA 进容器——第二张网卡、设备�
 subtitle: "RDMA in Containers: The Second NIC, Device Injection and Verifying NCCL's Path"
 tags: [Kubernetes, GPU, RDMA, AI, AI-Infra]
 catalog: true
-updated: 2026-12-30
+updated: 2027-01-02
 date: 2026-09-21
 ---
 
@@ -140,7 +140,7 @@ class C7,C8,C9 a;
 | 七 | 容器内验证与排障 | `ibv_devinfo` · rdma link · nccl-tests · NCCL_DEBUG=INFO 判读 · 常见坑表 · 核心问题的三层排查表 |
 | 八 | 代价与边界 | 在内核和进程里留下什么 · 每个机制引入的新问题与不该用的场景 |
 | 九 | 实践 | Soft-RoCE：没有 RDMA 网卡时逐条验证容器要求 · 真硬件：驱动 → net1 → nccl-tests |
-| 十 | 本文小结 | 要点 · 四栏表 · 源码/CRD 位置 |
+| 十 | 本文小结 | 要点 · 四栏表 |
 | 十一 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
@@ -1056,44 +1056,6 @@ kubectl logs -l job-name=nccl-tests,batch.kubernetes.io/job-completion-index=0 -
 | "走了哪条路"要可验证 | K8s 只知道 Pod Running | 容器内清单 + `NCCL_DEBUG=INFO` 判读 | 需要 MPI/多 Pod 启动；要人读日志 |
 
 Table: 引擎需求 → K8s 空缺 → 平台机制 → 代价：RDMA 网络
-
-### 3. 本篇涉及的源码与 CRD 位置
-
-| 项目 | 路径 | 关键符号 / 内容 |
-|---|---|---|
-| Multus CNI v4.3.2 | `pkg/k8sclient/k8sclient.go` | `networkAttachmentAnnot`（`k8s.v1.cni.cncf.io/networks`）· `resourceNameAnnot`（…`/resourceName`）· `defaultNetAnnot`<br/>`GetNetAttachDef`<br/>`getKubernetesDelegate` 读 `resourceName` |
-| ^^ | `pkg/draclient/draclient.go` | `GetPodResourceMap`：按 `ResourceClaim` 分配结果查 `ResourceSlice`，读设备属性 `k8s.cni.cncf.io/resourceName` / `deviceID` |
-| ^^ | `docs/thick-plugin.md` · `deployments/multus-daemonset{,-thick}.yml` | `thin/thick` 两种形态；`daemon-config.json` |
-| ^^ | `docs/configuration.md` | `clusterNetwork/delegates` · `namespaceIsolation` · `readinessindicatorfile` |
-| ^^ | `docs/how-to-use.md` · `examples/macvlan-pod.yml` | NAD 与 networks 注解的写法（JSON 形式含 `interface/ips/gateway`） |
-| k8s-rdma-shared-dev-plugin v1.5.4 | `pkg/types/types.go` | `UserConfigList.configList/periodicUpdateInterval`<br/>`UserConfig.resourceName/resourcePrefix/rdmaHcaMax/devices/selectors`<br/>`Selectors.vendors/deviceIDs/drivers/ifNames/linkTypes` |
-| ^^ | `pkg/resources/resources_manager.go` | `rdmaHcaResourcePrefix` = `"rdma"`；`ValidateRdmaSystemMode`（拒绝 exclusive） |
-| ^^ | `pkg/resources/server.go` | `Allocate`（Devices 或 CDI 注解）<br/>`resourceName` = `prefix/name`<br/>`rdmaHcaMax` 个 Device<br/>`cdiResourcePrefix` = `"nvidia.com"` |
-| ^^ | `pkg/resources/rdma_device_spec.go` · `pkg/utils/utils.go` | `requiredRdmaDevices`（`rdma_cm/umad/uverbs`）<br/>`Get`<br/>`VerifyRdmaSpec`<br/>`GetRdmaDevices` |
-| ^^ | `deployment/k8s/base/configmap.yaml` · `example/test-hca-pod.yaml` | 配置示例；`IPC_LOCK` 与 `rdma/hca_shared_devices_a` 请求 |
-| NVIDIA Network Operator v26.10.1 | `api/v1alpha1/nicclusterpolicy_types.go` | `NicClusterPolicySpec.ofedDriver/rdmaSharedDevicePlugin/sriovDevicePlugin/secondaryNetwork/nvIpam/ibKubernetes/`…<br/>`OFEDDriverSpec`<br/>`DevicePluginSpec.useCdi`<br/>`SecondaryNetworkSpec.multus/cniPlugins/ipoib`<br/>`MultusSpec.deploymentType`<br/>`DriverUpgradePolicySpec` |
-| ^^ | `api/v1alpha1/groupversion_info.go` | `mellanox.com/v1alpha1` |
-| ^^ | `api/v1alpha1/{hostdevicenetwork,ipoibnetwork,macvlannetwork}_types.go` | `networkNamespace/resourceName/master/mode/mtu/ipam` |
-| ^^ | `manifests/state-hostdevice-network/0010-hostdevice-net-cr.yml` | 生成的 NAD：type `host-device` + `resourceName` 注解 |
-| ^^ | `manifests/state-ipoib-network/0010-ipoib-net-cr.yaml` | 生成的 NAD：type `ipoib` + `master` |
-| ^^ | `manifests/state-ofed-driver/0050_ofed-driver-ds.yaml` | `/run/mellanox/drivers` · `/dev/infiniband` · `/etc/modprobe.d/ib_core.conf` |
-| ^^ | `manifests/state-rdma-shared-device-plugin/` | `ConfigMap` 与 `DaemonSet`（`hostNetwork`，挂 `/dev`） |
-| ^^ | `example/crs/*.yaml` · `example/*.yml` · `example/sriov-network/` | `NicClusterPolicy` 示例<br/>`rdma-gpu-test-pod`<br/>SR-IOV 的 `isRdma` |
-| ^^ | `controllers/mofed_wait_labels.go` · `pkg/nodeinfo/attributes.go` | `network.nvidia.com/operator.mofed.wait` |
-| ^^ | `docs/host-ofed.md` · `docs/mofed-container-env-vars.md` | 宿主机 OFED 与 Operator 共存；驱动容器 env |
-| NVIDIA GPU Operator v26.7.3 | `api/nvidia/v1/clusterpolicy_types.go` | `DriverSpec.GPUDirectRDMA`（json `rdma`）：`Enabled/UseHostMOFED`<br/>`GDRCopySpec`（`gdrcopy`） |
-| ^^ | `controllers/object_controls.go` | `transformPeerMemoryContainer`；`GPU_DIRECT_RDMA_ENABLED` / `USE_HOST_MOFED` / `MOFED_ENABLED` |
-| ^^ | `assets/state-driver/0500_daemonset.yaml` | `nvidia-peermem-ctr`（`reload_nvidia_peermem` / `probe_nvidia_peermem`）· `/run/mellanox/drivers` 挂载 |
-| ^^ | `cmd/nvidia-validator/main.go` | `nvidia-peermem-ready`；`lsmod` 检查 |
-| ^^ | `internal/nodeinfo/attributes.go` | `NodeLabelWaitOFED` |
-| NCCL 2.32.3（仅日志与变量） | `src/transport/net_ib/{init,connect,gdr,p2p}.cc` | `NCCL_IB_HCA`（`^/=` 语义）· `NCCL_IB_GID_INDEX` · `NCCL_IB_ROCE_VERSION_NUM` · `NCCL_IB_ADDR_FAMILY` · `ncclIbGetGidIndex` · `ibGdrSupportInitOnce`（`nvidia_peermem`）· `ncclIbDmaBufSupport` · `"NET/IB : Using …; OOB …"` · `"NET/IB : No device found."` |
-| ^^ | `src/transport/net_socket/common.cc` · `src/misc/socket.cc` | `"NET/Socket : Using …"`；`NCCL_SOCKET_IFNAME` |
-| ^^ | `src/bootstrap.cc` | `"Bootstrap : no socket interface found"` |
-| ^^ | `src/init.cc` · `src/plugin/net.cc` | `"Using network %s"`<br/>`NCCL_NET`<br/>`NCCL_DMABUF_ENABLE`<br/>`"DMA-BUF is available on GPU device %d"`<br/>内部插件顺序 IB → Socket |
-| ^^ | `src/transport/net.cc` · `src/graph/paths.cc` | `"via NET/%s/%d/GDRDMA"`<br/>`NCCL_NET_GDR_LEVEL`<br/>`ncclTopoCheckGdr`（判定日志是 TRACE 级）<br/>`ncclTopoNeedFlush` |
-| nccl-tests 2.22.0 | `src/common.cu` · `src/control_mpi.h` | 参数表<br/>MPI 的使用<br/>`-T` 超时 |
-
-Table: 本篇涉及的源码与 CRD 位置
 
 ## 十一、自测
 

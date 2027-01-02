@@ -5,7 +5,7 @@ title: "集群与资源（01）：引擎的需求清单与资源层的整体架�
 subtitle: "What Engines Demand from the Platform, and How the Resource Layer Fits Together"
 tags: [Kubernetes, GPU, MLOps, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-09-17
 ---
 
@@ -99,7 +99,7 @@ flowchart TB
 | 八 | 核心问题：两张需求表 | 32 卡训练任务与 TP=2 推理服务各一张表，"原生 K8s 能否满足"列与补缺的篇目 |
 | 九 | 代价与边界 | 每叠一层的代价<br/>什么时候不该上这一层（含自建与托管的分工）<br/>本系列的边界 |
 | 十 | 实践 | 节点清单与一个注定 Pending 的 GPU Pod |
-| 十一 | 小结 | 要点、源码与 [CRD](# "tip: CustomResourceDefinition：在 K8s 里注册新的资源类型，配合控制器扩展出原生没有的对象，如 TrainJob、ClusterQueue。") 位置 |
+| 十一 | 小结 | 要点 |
 | 十二 | 自测 | 六道题 |
 
 Table: 本文的章节安排
@@ -446,7 +446,7 @@ Table: K8s 的四个假设、AI 负载缺的东西与补在哪里
 **三种空缺，补起来的难度不同**：
 
 - **缺插件**：装上就好，对象模型不变。GPU 不被识别（`Insufficient nvidia.com/gpu`）、RDMA 设备不在容器里，都是装一个 device plugin 或 [Operator](# "tip: K8s 的一种扩展方式：一个控制器加若干自定义资源，把一套软件的安装、升级和配置自动化，如 GPU Operator。") 的事。
-- **缺概念**：要改用新的对象来表达工作负载。"一组 Pod""设备的属性""配额与队列"在原生对象里没有对应的字段，要引入新 CRD 加控制器，或者扩展调度器。
+- **缺概念**：要改用新的对象来表达工作负载。"一组 Pod""设备的属性""配额与队列"在原生对象里没有对应的字段，要引入新 [CRD](# "tip: CustomResourceDefinition：在 K8s 里注册新的资源类型，配合控制器扩展出原生没有的对象，如 TrainJob、ClusterQueue。") 加控制器，或者扩展调度器。
 - **缺信号**：要在引擎与平台之间新建一条信息通道，例如把引擎的指标采出来、送到扩缩容控制器和网关手里。
 
 资源层补的是前两种，第三种归交付层。存储是例外：接口够用，缺的是容量规划（本章第 4 节）。第 2–5 节逐条看前三个假设在原生对象上具体怎样失效。
@@ -828,27 +828,6 @@ kubectl delete -f cluster/pending-gpu-pod.yaml
 - **资源层**用设备、切分、调度、网络、存储、可靠性六块，把裸节点变成能跑的 Pod；之后的事归交付层。训练只走资源层，推理两层都走。Slurm 与 Ray 是调度部分的同位替代。
 - **核心问题**：32 卡训练任务 13 条需求，原生满足 2 条；TP=2 推理服务 5 条，原生满足 1 条。其余归成四组：GPU 属性、成组、队列、网络与存储。
 - **每叠一层**多一份版本契约，对象数量翻倍。单团队固定负载、只有小模型固定副本、或能接受托管黑盒时，不该上这一层。
-
-### 2. 本篇涉及的源码与 CRD 位置
-
-| 路径 | 内容 |
-|---|---|
-| PyTorch 2.16.0 `torch/distributed/run.py` | 模块文档：`--nnodes` / `--nproc-per-node` / `--rdzv-backend` / `--rdzv-endpoint` / `--rdzv-id` / `--max-restarts`<br/>环境变量 `MASTER_ADDR`、`MASTER_PORT`、`WORLD_SIZE`、`RANK`、`LOCAL_RANK`、`LOCAL_WORLD_SIZE`、`TORCHELASTIC_RUN_ID`<br/>"Failure Modes" 与 "Membership Changes" 两节 |
-| PyTorch 2.16.0 `torch/distributed/elastic/agent/server/api.py` | `SimpleElasticAgent._invoke_run()`（监控循环：`SUCCEEDED` → `_exit_barrier()`；`FAILED` / `UNHEALTHY` → `_restart_workers()` 或停止）、`_rendezvous()`、`_monitor_workers()`；`local_elastic_agent.py` 的 `LocalElasticAgent` 是本机实现 |
-| PyTorch 2.16.0 `torch/distributed/elastic/rendezvous/dynamic_rendezvous.py` | `RendezvousSettings.min_nodes` / `max_nodes`、`_DistributedRendezvousOpExecutor`<br/>`rendezvous/api.py` 的 `RendezvousHandler.next_rendezvous()`<br/>`c10d_rendezvous_backend.py` 是 `c10d` 后端的实现 |
-| vLLM v0.35.0 `vllm/config/cache.py`、`vllm/config/parallel.py` | `CacheConfig.gpu_memory_utilization`（默认 `None`）与 `resolved_gpu_memory_utilization`（启用可扩展 KV cache 时取 1.0，否则 0.92）；`ParallelConfig.tensor_parallel_size` |
-| Kubernetes v1.38.0 `pkg/scheduler/framework/plugins/helper/resource_fit.go`（`noderesources/fit.go` 调用它） | `Fits()`、`FitsRequest()`、`InsufficientResource`（`Reason` 为 `Insufficient <资源名>`） |
-| Kubernetes v1.38.0 `staging/src/k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1/api.proto` | `ListAndWatch`、`GetPreferredAllocation`、`Allocate` 等 rpc；`pkg/kubelet/cm/devicemanager/manager.go` 的 `ManagerImpl.Allocate()` / `GetCapacity()` |
-| Kubernetes v1.38.0 `staging/src/k8s.io/api/resource/v1/types.go` | DRA 的 `ResourceSlice`、`ResourceClaim`、`ResourceClaimTemplate`、`DeviceClass`（[《DRA》](/dra-gpus-slices-nics-and-nvlink-domains.html)展开） |
-| GPU Operator v26.7.3 `api/nvidia/v1/clusterpolicy_types.go` | `ClusterPolicySpec` |
-| Kueue v0.21.2 `apis/kueue/v1beta2/clusterqueue_types.go`、`resourceflavor_types.go`、`topology_types.go` | `ClusterQueueSpec.CohortName`、`ReclaimWithinCohort` / `BorrowWithinCohort`<br/>`ResourceFlavorSpec.NodeLabels`<br/>`Topology` CRD |
-| Volcano v1.16.1 `staging/src/volcano.sh/apis/pkg/apis/scheduling/v1beta1/types.go`、`pkg/scheduler/plugins/gang/gang.go` | `PodGroupSpec.MinMember`<br/>`QueueSpec.Capability` / `Deserved` / `Guarantee`<br/>gang 插件 |
-| Kubeflow Trainer v2.4.0 `pkg/apis/trainer/v1alpha1/trainjob_types.go`、`trainingruntime_types.go`、`pkg/constants/constants.go` | `TrainJobSpec.RuntimeRef`<br/>TrainJob 侧 `Trainer.NumNodes`、`Trainer.NumProcPerNode`；Runtime 侧 `MLPolicy.NumNodes`<br/>`TorchEnvNumNodes = "PET_NNODES"` 等 torchrun 环境变量常量 |
-| KubeRay v1.8.0 `ray-operator/apis/ray/v1/` | `RayClusterSpec`、`RayJobSpec`、`RayServiceSpec` |
-| Slinky slurm-operator v1.3.0 `api/v1beta1/` | `ControllerSpec`、`NodeSetSpec`、`LoginSetSpec` |
-| NCCL 2.32.3 `src/misc/utils.cc`、`src/transport/p2p.cc`、`src/transport/shm.cc` | `getHostHash()`、`p2pCanConnect()`、`shmCanConnect()` |
-
-Table: 本篇涉及的源码与 CRD 位置
 
 ## 十二、自测
 

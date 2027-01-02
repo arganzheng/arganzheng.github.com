@@ -5,7 +5,7 @@ title: "模型上线与运维（04）：GPU 成本与 FinOps——账单怎样�
 subtitle: "GPU Cost and FinOps: Allocating the Bill and Acting on It"
 tags: [Kubernetes, GPU, FinOps, OpenCost, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-10-03
 ---
 
@@ -604,21 +604,6 @@ Table: 成本核算各机制的代价
 4. 开 OpenCost 的推理成本，给每个模型一个每百万 token 的数。
 5. 每月挑闲置最多的两三项改参数。
 6. 连续两三个月曲线稳定之后，再谈预留。
-
-本文涉及的源码位置：
-
-| 项目 | 路径 | 关键符号 / 内容 |
-|---|---|---|
-| OpenCost v1.122.0 | `core/pkg/opencost/allocation.go` | `Allocation`：`GPUHours` · `GPUCost` · `GPUCostAdjustment` · `GPUCostIdle` · `GPUAllocation{IsGPUShared, GPUUsageAverage, GPURequestAverage}` |
-| ^^ | `core/pkg/opencost/allocationprops.go` | `AllocationLabelProp`（`"label:"`） |
-| ^^ | `pkg/costmodel/allocation_helpers.go` | `applyGPUsAllocated`（GPUHours = request × hours）· `applyGPUUsageAvg` / `Max` · `applyGPUUsageShared` · `applyNodeCostPerGPUHr`（GPUCost） |
-| ^^ | `pkg/costmodel/costmodel.go` | `nvidia.com/gpu.count` / `gpu.shared` 的节点解析；`gpuIdleCost` = 资产 − 分配 |
-| ^^ | `pkg/costmodel/metrics.go` · `router.go` · `aggregation.go` | `node_gpu_hourly_cost` · `container_gpu_allocation`；`/allocation/compute` 的 `aggregate` / `includeIdle` / `shareIdle` |
-| ^^ | `modules/prometheus-source/pkg/prom/metricsquerier.go` | `queryFmtGPUsRequested`（`nvidia_com_gpu`）· `queryFmtGPUsUsageAvg`（`DCGM_FI_PROF_GR_ENGINE_ACTIVE`）· `queryFmtNodeCostPerGPUHr` |
-| ^^ | `pkg/cloud/models/models.go` · `configs/default.json` | `CustomPricing` 的 `GPU` / `SpotGPU` 键；默认 `"GPU": "0.95"` |
-| ^^ | `pkg/inferencecost/`、`docs/inference-cost-tracking.md` | `llm_cost_per_million_tokens`、`cost_basis`、`allocation_method`；`calculateComputeTimeSplit`、`calculateMultiplierSplit` |
-
-Table: 本文涉及的源码位置
 
 ## 十、自测
 

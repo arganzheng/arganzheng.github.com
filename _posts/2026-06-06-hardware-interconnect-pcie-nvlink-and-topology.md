@@ -5,7 +5,7 @@ title: "通信与互联（02）：硬件互联——PCIe、NVLink、NVSwitch 与
 subtitle: "Hardware Interconnect: PCIe, NVLink, NVSwitch and Network Topology"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-06-06
 ---
 
@@ -164,7 +164,7 @@ Table: 路径上的每一段：单向带宽、由什么决定、在哪里查
 | 八 | 主机内存 | pinned memory、staging buffer；什么时候必须经过主机内存<br/>P2P 开关对比 |
 | 九 | NUMA 与亲和 | socket、内存节点、PCIe 设备的归属<br/>为什么绑核影响通信<br/>NCCL 怎么用亲和 |
 | 十 | 集群拓扑 | fat-tree 与超额订阅<br/>rail-optimized 与 PXN<br/>对调度的意义 |
-| 十一 | 小结 | 要点、检查项、源码位置、comm-probe 的 `topo_map.py` |
+| 十一 | 小结 | 要点、检查项、comm-probe 的 `topo_map.py` |
 | 十二 | 自测 | 5 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
@@ -1157,30 +1157,7 @@ NCCL 对此有明确的配合。当一个 GPU 需要发给的目标 GPU 不在�
 8. RoCE：`ethtool -S` 的 pause / discard / ECN 计数；交换机侧 PFC/ECN 配置。
 9. 多机：任务是否跨了 leaf / pod；每台机器的 GPU–NIC 映射是否一致（用 topo_map.py 在每台机器上跑一遍对比）。
 
-### 3. 本篇涉及的源码与工具位置
-
-<details markdown="1"><summary>展开源码与工具位置表（NCCL 2.32.3）</summary>
-
-以 NCCL 2.32.3 的源码树为准。
-
-| 位置 | 内容 |
-|---|---|
-| `src/include/graph.h` | `PATH_LOC`/`PATH_NVL`/`PATH_NVB`/`PATH_C2C`/`PATH_PIX`/`PATH_PXB`/`PATH_P2C`/`PATH_PXN`/`PATH_PHB`/`PATH_SYS`/`PATH_NET`/`PATH_DIS` 路径类型 |
-| `src/graph/topo.h` | `SM80_NVLINK_BW`/`SM90_NVLINK_BW`/`SM100_NVLINK_BW`、`PCI_BW`、`*_QPI_BW`、`AMD_ZEN*_BW`、`NET_BW` 带宽常量、`INTEL_P2P_OVERHEAD`<br/>`ncclTopoNVLinkBw` |
-| `src/graph/topo.cc` | `topoPathTypeStr[]`<br/>`kvDictPciGen[]` 与 `ncclTopoAddPci`（PCIe 带宽 = width×speed/80）<br/>`ncclTopoAddNvLinks`（NVLink 带宽 = count×每链路）<br/>`ncclTopoGetInterCpuBw`<br/>`ncclTopoGetLocal`、`ncclTopoSortDevsByRailPlane`、`ncclTopoGetLocalNet`（为 GPU 选网卡）<br/>`ncclTopoGetCpuAffinity` 与 `NCCL_PARAM(IgnoreCpuAffinity, "IGNORE_CPU_AFFINITY", 0)`<br/>`ncclTopoGetSystem` 读 `NCCL_TOPO_FILE` / 写 `NCCL_TOPO_DUMP_FILE` |
-| `src/graph/xml.cc` | `ncclTopoGetXmlFromSys`（读 `/sys/bus/pci/devices/*/{max_link_speed,max_link_width,numa_node}`）<br/>`ncclTopoGetXmlFromCpu`（读 `/sys/devices/system/node/node*/cpumap`）<br/>`ncclTopoFillGpu`、`ncclTopoFillNet` |
-| `src/graph/paths.cc` | `ncclTopoComputePaths`<br/>`ncclTopoCheckP2p`（默认 `p2pLevel = PATH_PXB`，AMD CPU 且 GPU ≤ 2 张时 `PATH_SYS`）与 `NCCL_P2P_LEVEL`/`NCCL_P2P_DISABLE`（经 `ncclGetLevel`）<br/>`ncclTopoCheckGdr`（默认 `netGdrLevel = PATH_PXB`）与 `NCCL_NET_GDR_LEVEL`<br/>`NCCL_PARAM(PxnDisable, "PXN_DISABLE", 0)`<br/>`ncclGetLocalCpu` |
-| `src/graph/search.cc` | `NCCL_PARAM(CrossNic, "CROSS_NIC", 2)` |
-| `src/transport/nvls.cc` | `NCCL_PARAM(NvlsEnable, "NVLS_ENABLE", 2)` |
-| `src/proxy.cc` | `ncclProxyProgress`（推进网络收发的线程，启动时打印 CPU core）；`ncclProxyService`（处理建连等请求，启动时设亲和，由它创建的线程继承）；`NCCL_PROXY_CPUSET`（`ncclGetEnv`） |
-| `src/init.cc` | 调用 `ncclTopoGetCpuAffinity` 后 `sched_setaffinity`，分配主机资源后恢复 |
-| 工具 | `nvidia-smi topo -m` / `-mp` / `-p2p r`、`nvidia-smi nvlink -s`、`lspci -tv` / `-vvv`、`numactl -H`、`/sys/bus/pci/devices/*/{numa_node,local_cpulist,class}`、`nvbandwidth`、cuda-samples `p2pBandwidthLatencyTest`、perftest `ib_write_bw` / `ib_read_bw` / `ib_write_lat` |
-
-Table: 本篇涉及的源码与工具位置
-
-</details>
-
-### 4. comm-probe 本篇增量：`topo_map.py`
+### 3. comm-probe 本篇增量：`topo_map.py`
 
 `topo_map.py` 做三件事：
 

@@ -5,7 +5,7 @@ title: "通信与互联（03）：RDMA 与 GPUDirect——绕过 CPU 和主机�
 subtitle: "RDMA and GPUDirect: Bypassing the CPU and Host Memory"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-06-07
 ---
 
@@ -118,7 +118,7 @@ flowchart TB
 | C：GPUDirect RDMA | 八 | GPUDirect RDMA | 网卡 DMA 到显存的机制<br/>nvidia-peermem 与 DMA-BUF<br/>`NCCL_NET_GDR_LEVEL` / `GDR_READ`<br/>flush<br/>PCIe 拓扑限制 |
 | | 九 | GDRCopy 与 GPUDirect 家族 | CPU 直接读写显存映射<br/>NCCL 用它做什么<br/>GPUDirect P2P / Storage |
 | 三条路径 | 十 | 测一测与排障 | ibstat / `ibv_devinfo` / `show_gids` / rdma link / `ib_write_bw` --use_cuda；按顺序的检查清单与按现象的排障 |
-| | 十一 | 本文小结 | 要点、源码位置、comm-probe 的 `rdma_write.c` |
+| | 十一 | 本文小结 | 要点、comm-probe 的 `rdma_write.c` |
 | | 十二 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
@@ -1088,37 +1088,7 @@ Table: 三条路径的拷贝次数与带宽上限
 - **GPUDirect RDMA**：MR 换成显存，网卡经 BAR1 读写。`NCCL_NET_GDR_LEVEL` 默认 `PXB`，跨 root complex 不开；Ampere 上收完要用一次 RDMA READ 做 flush，Hopper 不需要。
 - **GDRCopy**：CPU 经同一个 BAR1 映射读写显存里的 flag，默认关闭，只影响延迟。
 
-### 2. 本篇涉及的源码与工具位置
-
-<details markdown="1"><summary>展开源码与工具位置表（NCCL 2.32.3）</summary>
-
-以 NCCL 2.32.3 源码树为准。
-
-| 位置 | 内容 |
-|---|---|
-| `src/transport/net_ib/p2p.cc` `ncclIbIsend` / `ncclIbMultiSend` | 发送路径：等 FIFO、构造 `IBV_WR_RDMA_WRITE` 链 + 末尾 `IBV_WR_RDMA_WRITE_WITH_IMM`、按 QP 轮转 post |
-| `src/transport/net_ib/p2p.cc` `ncclIbIrecv` / `ncclIbPostFifo` | 接收路径：每 QP post 0 SGE recv WR；把 `ncclIbSendFifo`（addr / size / rkeys / tag / idx）RDMA WRITE 到发送方 |
-| `src/transport/net_ib/p2p.cc` `ncclIbTest` | 轮询 CQ<br/>`IBV_WC_RECV_RDMA_WITH_IMM` 的 `imm_data` 作为接收大小<br/>错误时打印 status、opcode、两端 GID |
-| `src/transport/net_ib/p2p.cc` `ncclIbIflush` | GDR 接收后的 flush：对自身 loopback QP 发 `IBV_WR_RDMA_READ` |
-| `src/transport/net_ib/connect.cc` `ncclIbQpCreate` / `ncclIbQpInit` / `ncclIbQpRtr` / `ncclIbQpRts` | QP 状态机三步<br/>RC 类型<br/>IB 用 dlid、RoCE 用 GRH<br/>timeout / retry_cnt 来源 |
-| `src/transport/net_ib/connect.cc` `ncclIbConnect` / `ncclIbAccept` / `ncclIbListen` | 用 `ncclSocket*` 交换 `ncclIbConnectionMetadata`；非阻塞状态机 `ncclIbCommState` |
-| `src/transport/net_ib/connect.cc` `ncclIbGetGidIndex` | RoCE 下 GID 索引的自动选择；`NCCL_IB_GID_INDEX` / `NCCL_IB_ROCE_VERSION_NUM` / `NCCL_IB_ADDR_FAMILY` |
-| `src/transport/net_ib/reg.cc` `ncclIbRegMrDmaBufInternal2` / `ncclIbMrCache` / `ncclIbDeregMr` | 注册缓存：按页对齐、区间包含命中、引用计数；`ibv_reg_mr` / `ibv_reg_mr_iova2` / `ibv_reg_dmabuf_mr` 三条路 |
-| `src/transport/net_ib/gdr.cc`、`init.cc` `ncclIbGdrSupport` / `ncclIbDmaBufSupport` / `ncclIbGetPhysProperties` | 探测 peermem（`/sys/module/nvidia_peermem/version` 等）与 DMA-BUF（试调 `ibv_reg_dmabuf_mr`）；填 `ptrSupport` |
-| `src/transport/net_ib/` 各文件 `NCCL_PARAM(...)` | `NCCL_IB_GID_INDEX`、`IB_TIMEOUT`、`IB_RETRY_CNT`、`IB_SL`、`IB_TC`、`IB_AR_THRESHOLD`、`IB_ADAPTIVE_ROUTING`、`IB_PCI_RELAXED_ORDERING`、`IB_USE_INLINE`、`IB_FIFO_TC`、`IB_QPS_PER_CONNECTION`、`IB_SPLIT_DATA_ON_QPS`、`IB_DISABLE`、`IB_MERGE_NICS`、`GDR_FLUSH_DISABLE`；`NCCL_IB_HCA` 由 `ncclGetEnv` 读取 |
-| `src/misc/ibvwrap.cc` / `src/misc/ibvsymbols.cc` | `wrap_ibv_*` 封装；`dlopen` libibverbs，按 `IBVERBS_1.8` / `IBVERBS_1.12` 取 `ibv_reg_mr_iova2` / `ibv_reg_dmabuf_mr` |
-| `src/misc/gdrwrap.cc` | `dlopen` libgdrapi：`gdr_open` / `gdr_pin_buffer` / `gdr_map` / `gdr_copy_to_mapping`；`ncclGdrCudaCalloc` |
-| `src/init.cc` `initGdrCopy` / `dmaBufSupported` | `NCCL_GDRCOPY_ENABLE`（默认 0）、`NCCL_GDRCOPY_FIFO_ENABLE`、`NCCL_DMABUF_ENABLE`（默认 1）与 `CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED` |
-| `src/graph/paths.cc` `ncclTopoCheckGdr` / `ncclTopoNeedFlush` | `NCCL_NET_GDR_LEVEL`（默认 PXB）、`NCCL_NET_GDR_READ`（默认 -2）、`NCCL_NET_GDR_C2C`、`NCCL_NET_FORCE_FLUSH`；Hopper 不 flush |
-| `src/transport/net.cc` 发送/接收 `proxySetup` 一路、`ncclNetLocalRegisterBuffer` | channel buffer 与用户 buffer 的注册：先 `cuMemGetHandleForAddressRange` + `regMrDmaBuf`，回退 `regMr`；`NCCL_GDRCOPY_SYNC_ENABLE` / `GDRCOPY_FLUSH_ENABLE` |
-| `src/register/register.cc` `ncclCommRegister` / `ncclRegister` | 用户 buffer 注册的 communicator 级缓存 `ncclRegCache`；`NCCL_LOCAL_REGISTER` |
-| 工具 | `ibstat`、`ibv_devinfo -v`、`rdma link`、`show_gids`、`ib_write_bw` / `ib_write_lat`（perftest，`--use_cuda`、`-x`、`-q`、`-R`）、`lsmod`、`ulimit -l`、`lspci -vv` |
-
-Table: 本篇涉及的源码与工具位置
-
-</details>
-
-### 3. comm-probe 本篇增量：`rdma_write.c`
+### 2. comm-probe 本篇增量：`rdma_write.c`
 
 **它做什么**：两台机器之间用 `libibverbs` 建一条 RC 连接，客户端把一块 buffer 用 `IBV_WR_RDMA_WRITE_WITH_IMM` 写到服务端的 buffer，服务端从 CQ 的 `IBV_WC_RECV_RDMA_WITH_IMM` 得知完成并校验内容；报告耗时与带宽。编译时加 `-DUSE_CUDA` 把 buffer 换成 `cudaMalloc` 的显存，走 GPUDirect RDMA。它复现的是 NCCL `net_ib/` 的最小骨架：PD / MR / CQ / RC QP、TCP 带外交换、三步状态机、WRITE + IMM、poll。
 

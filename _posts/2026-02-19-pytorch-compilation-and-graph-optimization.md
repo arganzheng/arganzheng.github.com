@@ -5,7 +5,7 @@ title: "PyTorch 深度实践（10）：编译执行与图优化"
 subtitle: "Compilation and Graph Optimization in PyTorch"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-30
+updated: 2027-01-02
 date: 2026-02-19
 ---
 
@@ -160,7 +160,7 @@ flowchart TB
 | 七 | 完整过程 | `f` 的四次调用逐步走一遍，与 Eager 对照 |
 | 八 | 自定义图 pass | 把 `mm`、`add`、`relu` 换成手写算子：钩子、写法、验证、训练、缓存 |
 | 九 | 整图导出 | `torch.export` 与 AOTInductor，与 `torch.compile` 怎样选 |
-| 十 | 本文小结 | 汇总表、容易混淆的名字、排查顺序、源码位置 |
+| 十 | 本文小结 | 汇总表、容易混淆的名字、排查顺序 |
 | 十一 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
@@ -380,7 +380,7 @@ Dynamo 的设计目标正好相反：**尽最大努力捕获，捕获不了的�
 
 #### 2.1 帧求值钩子：在函数执行之前拿到字节码
 
-Dynamo 通过 CPython 的帧求值钩子（PEP 523）介入：解释器执行一个函数帧之前，先把这一帧交给 Dynamo，Dynamo 拿到它的字节码。然后 Dynamo 不运行这段字节码，而是**符号化地求值**：维护一个模拟的 Python 栈，逐条解释指令。
+Dynamo 通过 CPython 的帧求值钩子（PEP 523）介入，挂钩子的是一段 C 代码（`torch/csrc/dynamo/eval_frame.c`）：解释器执行一个函数帧之前，先把这一帧交给 Dynamo，Dynamo 拿到它的字节码。然后 Dynamo 不运行这段字节码，而是**符号化地求值**：维护一个模拟的 Python 栈，逐条解释指令。
 
 | 遇到的指令 | Dynamo 怎么做 |
 |---|---|
@@ -1401,7 +1401,7 @@ Table: dynamic 参数的三种取值
 > [!NOTE] Java 经验参照：失败一次后放宽假设
 > 这与 HotSpot 的做法同向：去优化之后重新编译时，C2 通常不再做刚被打破的那条投机，产出更通用、可能稍慢的代码。差别在旧产物的去留：HotSpot 把旧版本作废，这里静态的 `relu` 版仍然留在条目列表里，只是排在动态版后面：`[128, 32]` 的输入先过了动态版的 `s0 > 64`，静态版不会再被命中。
 
-Dynamic Shape 的实现基础是 **SymInt**：一种可以是具体整数、也可以是符号表达式的整数类型。Tensor 的 `shape` 在编译期以 SymInt 表示，算子的 Meta 实现在 SymInt 上推断输出 shape，产生的约束（如 `s0 * 32 == s1`）成为 Guard。这是[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里 Meta 实现的又一个用途。
+Dynamic Shape 的实现基础是 **SymInt**：一种可以是具体整数、也可以是符号表达式的整数类型。Tensor 的 `shape` 在编译期以 SymInt 表示，算子的 Meta 实现在 SymInt 上推断输出 shape，产生的约束（如 `s0 * 32 == s1`）记在一个叫 `ShapeEnv` 的对象里，捕获结束时转成 Guard。这是[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里 Meta 实现的又一个用途。
 
 真正困难的是**数据依赖的 shape**：`torch.nonzero(x)` 的输出长度取决于 `x` 的值，编译期无法推断（unbacked SymInt）。这类算子在默认配置下导致 Graph Break；`fullgraph=True` 时可以进图，但后面的代码如果要用到这个长度的性质，需要 `torch._check` 显式提供约束。
 
@@ -2093,26 +2093,6 @@ Table: 几个容易混淆的名字
 5. `TORCH_LOGS="aot_graphs"`：前向 / 反向图是否符合预期；
 6. `TORCH_LOGS="output_code"`：融合是否发生，Extern Kernel 是哪些，自定义 pass 换上的算子在不在；
 7. Profiler：实际 launch 了什么，各花多少时间。
-
-### 5. 本篇涉及的源码位置
-
-本篇讨论的机制在源码中的位置（对应[《PyTorch 整体介绍》第七章「代码视角——源码目录与库的分层」](/pytorch-overall-introduction.html#七第三张地图代码视角源码目录与库的分层)的代码地图）：
-
-| 路径 | 内容 |
-|---|---|
-| `torch/_dynamo/eval_frame.py`、`torch/csrc/dynamo/eval_frame.c` | `torch.compile` 入口；接管 CPython 帧求值的 C 扩展 |
-| `torch/_dynamo/symbolic_convert.py`、`guards.py`、`output_graph.py` | 字节码符号执行、Guard 生成、FX Graph 输出 |
-| `torch/fx/graph.py`、`node.py`、`graph_module.py`、`_symbolic_trace.py` | FX IR：`Graph`、`Node`、`GraphModule`；`symbolic_trace` |
-| `torch/_functorch/aot_autograd.py`、`partitioners.py` | AOTAutograd：联合前反向图的生成；min-cut 切分决定保存什么、重算什么 |
-| `torch/_subclasses/fake_tensor.py`、`torch/fx/experimental/symbolic_shapes.py` | FakeTensor；`SymInt` 与 `ShapeEnv`（动态 shape） |
-| `torch/_decomp/`、`torch/_prims/`、`torch/_refs/` | 算子分解与参考实现：torch 级词汇下降到 ATen 级 |
-| `torch/_inductor/compile_fx.py`、`graph.py`、`scheduler.py`、`codegen/triton.py`、`codegen/cpp.py` | Inductor：入口、lowering、融合决策、Triton 与 C++ 代码生成 |
-| `torch/_inductor/fx_passes/pre_grad.py`、`fx_passes/post_grad.py`、`custom_graph_pass.py`、`pattern_matcher.py` | Inductor 自己的图 pass；自定义 pass 钩子的调用位置；`CustomGraphPass`；按函数描述的模式匹配 |
-| `torch/_inductor/codecache.py` | 各层编译缓存的 key 与读写 |
-| `torch/export/`、`torch/_higher_order_ops/cond.py` | `torch.export`；`torch.cond` |
-| `torch/_inductor/package/`、`torch/csrc/inductor/aoti_package/`、`torch/csrc/inductor/aoti_runtime/` | AOTInductor 的打包、加载与运行时 |
-
-Table: 本篇涉及的源码位置
 
 编译之后快了多少、省下的是 Python 开销、分发开销、Kernel launch 还是访存，用 Profiler 和 Benchmark 测量的方法见[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)。
 
