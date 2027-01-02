@@ -20,13 +20,13 @@ transition: slide
 | 同一个 RMSNorm 在 H100 上的跑法 | 三种：编译器生成、vLLM 手写、融进 FlashInfer |
 | 4 bit 权重的线性层在 CUDA 上的候选 | 7 个，按性能排序 |
 | `fused_moe/configs/` 下按 GPU 型号调好的 JSON | 369 个 |
-| 钉的 FlashInfer 版本 | vLLM 0.7.6.post1，SGLang 0.7.4 |
+| 钉的 FlashInfer 版本 | vLLM 0.7.6.post1，SGLang 0.7.7 |
 
 <aside class="notes" markdown="1">
 总纲：/operator-engineering-from-kernel-to-library-ecosystem.html。
 已有系列回答「一个算子怎么做出来」，本系列回答「几百个算子作为一个整体怎么组织、怎么管」。前置是《算子开发》系列：它把一个算子拆成一份契约、多个实现和一层选择，讲实现路线、多实现的选择与回退、运行与排障，本讲义直接用这些词。
 训练那边：Megatron-LM 的优化器在 Transformer Engine、Apex、PyTorch 三个库之间回退。
-基线：vLLM v0.35.0、PyTorch v2.14.0、torchtitan v0.5.0、Megatron-LM core_v0.21.0、TE v2.22.0、SGLang v1.0.0、FlashInfer 0.7.6.post1，硬件默认 H100 SXM。讲历史的例子保留当时的版本。
+基线：vLLM v0.35.0、PyTorch v2.14.0、torchtitan v0.5.0、Megatron-LM core_v0.21.0、TE v2.22.0、SGLang v1.0.1、FlashInfer 0.7.6.post1，硬件默认 H100 SXM。讲历史的例子保留当时的版本。
 </aside>
 
 ---
@@ -592,7 +592,7 @@ ABI 是编译好的二进制之间怎样互相调用：符号名、参数位置�
 <aside class="notes" markdown="1">
 KV 存储类型从 v0.10.0 的 5 种变成 v0.35.0 的 23 种。Hopper 上 `nvfp4` 的写入交给了 FlashInfer：读它的也是 FlashInfer，slot 号和「负数跳过」成了显式参数。交出去的只是 kernel，分组检查、按模型排除、权重布局转换仍在 vLLM 里。
 七个算子：KV 写入、custom all-reduce 留在引擎；FP8 块量化 GEMM、decode attention 进领域库；RMSNorm 交给框架与编译器；MoE 框架在引擎、专家 GEMM 在领域库；采样 kernel 在领域库、请求状态与回退在引擎。
-放错层的代价不对称：太高是复制（SGLang 的 custom all-reduce 改编自 vLLM v0.8.2，MoE 配置 369 对 405 个），可以事后下沉；有状态的放太低，格式两个仓库共同拥有，很难收回。
+放错层的代价不对称：太高是复制（SGLang 的 custom all-reduce 改编自 vLLM v0.8.2，MoE 配置 369 对 458 个），可以事后下沉；有状态的放太低，格式两个仓库共同拥有，很难收回。
 KV 存储类型 16 个半月加了 18 种；写入 kernel 若在 FlashInfer，最坏情况每种多等 15 天。
 硬件亲和要按真实形状算：FP8 qkv_proj decode（M = 64）算术强度 122 FLOP/B，带宽受限；prefill（M = 8192）2114，算力受限；RMSNorm 约 1，交给编译器。
 排查：启动日志 `Selected <类名> for Fp8LinearMethod`；`Custom allreduce is disabled ...`；带 `seed` 的请求让整批采样离开 FlashInfer。
@@ -692,7 +692,7 @@ flowchart TB
         V2["<b>call_trtllm_fused_allreduce_norm</b><br/>先试 mnnvl 后端，建不起来退 trtllm"]
         V1 --> V2
     end
-    subgraph SG["SGLang v1.0.0：调用时决定"]
+    subgraph SG["SGLang v1.0.1：调用时决定"]
         direction TB
         S1["<b>RMSNorm 前向</b><br/>Llama 要用户先打开；≤ 2048 个 token 才融合"]
         S2["<b>flashinfer_allreduce_residual_rmsnorm</b><br/>H100 单机用 trtllm 后端"]
@@ -706,9 +706,9 @@ flowchart TB
 **8192 个 token 的块：vLLM 融合走 two-shot，SGLang 不融合**
 
 <aside class="notes" markdown="1">
-vLLM 在编译期按区间替换（上限 8192 个 token），默认打开。SGLang 在调用时判断，本步超过 2048 个 token（`FUSE_ALLREDUCE_MAX_BATCH_SIZE`）不融合；21 个架构在多卡 H100 或 Blackwell 上自动打开，Llama 不在名单里，要传 `--flashinfer-allreduce-fusion-backend`。
+vLLM 在编译期按区间替换（上限 8192 个 token），默认打开。SGLang 在调用时判断，本步超过 2048 个 token（`FUSE_ALLREDUCE_MAX_BATCH_SIZE`）不融合；H100 上默认不开，要传 `--flashinfer-allreduce-fusion-backend`；Blackwell 上对名单里的 22 个架构等自动打开，Llama 不在名单里。
 one-shot 的门槛（H100、TP=2，折合 token 数）：vLLM 走 `mnnvl` 时交给 FlashInfer，64 个；走 `trtllm` 时用 vLLM 自己的表，4096 个（32 MiB）；SGLang 走 `trtllm`，交给 FlashInfer，16384 个（512 MiB）。所以 2048 个 token 时，vLLM 的 `mnnvl` 是 two-shot，`trtllm` 和 SGLang 都是 one-shot。
-钉不同版本：vLLM 的 0.7.6.post1 比 SGLang 的 0.7.4 多 #9379（lamport 清零的大小）和 #3850（MNNVL 后端的分组 FP8）；它比 #9949 进 main 晚七天发版却不含它，因为发布分支早就分出去了。查包含关系用 `git merge-base --is-ancestor`，不看版本号和日期。
+钉不同版本：SGLang 的 0.7.7 比 vLLM 的 0.7.6.post1 多 #9949（清零偏移改用 64 位，每份缓冲区达到 1 GiB 时不再静默算错）；0.7.6.post1 比 #9949 进 main 晚七天发版却不含它，因为发布分支早就分出去了。查包含关系用 `git merge-base --is-ancestor`，不看版本号和日期。
 按 kernel 分发：SGLang 登记了 kernel hub 的 `sgl-flash-attn3`，但 `SGLANG_USE_SGL_FA3_KERNEL` 默认为真，FA3 默认来自 `sgl-fa3`；设成 0 才去 hub，任何异常都回退。
 </aside>
 
@@ -1004,7 +1004,7 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 <aside class="notes" markdown="1">
 原文 /tuning-configs-and-performance-regression.html 第七章，里面有一个一百行以内、能直接用的最小门禁脚本。vLLM v0.35.0 自己的 CI 里没有这样一道门禁。
 图是 Megatron-LM core_v0.21.0 的 `gpt3_7b_tp1_pp4_memory_speed`：基线和用例放在一起、每种机型一份，H100 的中位数是 1.060 秒，上下 5% 都不通过；先丢掉热身再取中位数（第 2 步是 11.01 秒）；`mem-max-allocated-bytes` 用同样的 5%。
-SGLang v1.0.0 把界限写死在测试里：Mixtral-8x7B 两卡吞吐至少 2660 token/s，单边，每晚跑一次。
+SGLang v1.0.1 把界限写死在测试里：Mixtral-8x7B 两卡吞吐至少 2660 token/s，单边，每晚跑一次。
 为什么要双边：变快了不换基线，以后退回原来的速度也查不出。
 </aside>
 
@@ -1016,13 +1016,13 @@ SGLang v1.0.0 把界限写死在测试里：Mixtral-8x7B 两卡吞吐至少 2660
 
 ![vLLM v0.35.0 部署里的三类产物与各自钉版本的位置](/img/in-post/dependencies-build-and-delivery-artifacts.svg){: style="max-height: 420px"}
 
-- vLLM 钉 FlashInfer `==0.7.6.post1`，SGLang 钉 `==0.7.4`：pip 无解，装不进同一个环境
+- vLLM 钉 FlashInfer `==0.7.6.post1`，SGLang 钉 `==0.7.7`：pip 无解，装不进同一个环境
 
 <aside class="notes" markdown="1">
 原文 /dependencies-build-and-delivery.html。
 三处：编进 wheel（vLLM 0.35.0 的 wheel 204.9 MiB，vLLM 自己的两个扩展加 FlashAttention 占 70%，CI 卡 500 MiB）、pip 装进来（FlashInfer 拆成源码包、jit-cache、cubin 三类包）、运行时 JIT 写进磁盘（`~/.cache/flashinfer/<版本>/<架构>/cached_ops`，H100 是 `90a`）。
-0.7.4 之后的修复只有 vLLM 用户拿到，0.7.6 新带来的问题也只有 vLLM 碰到；vLLM 选 kernel 时绝大多数地方只探测能力、不看版本。
-装不进同一环境：`flashinfer-python` 差两个版本，`torch` 差一个补丁版本（2.14.0 对 2.14.1），`apache-tvm-ffi==0.1.11` 两边相同；拆开后 JIT 目录也分开：vLLM 用 `~/.cache/flashinfer/0.7.6.post1/90a/`，SGLang 用 `~/.cache/sglang/.cache/flashinfer/0.7.4/90a/`，同一个模块各编一次。
+0.7.7 里的修复只有 SGLang 用户拿到，vLLM 用户要等下一次改钉版本；vLLM 选 kernel 时绝大多数地方只探测能力、不看版本。
+装不进同一环境：`flashinfer-python` 差一个版本，`torch` 差一个小版本（2.14.0 对 2.15.0），`apache-tvm-ffi==0.1.11` 两边相同；拆开后 JIT 目录也分开：vLLM 用 `~/.cache/flashinfer/0.7.6.post1/90a/`，SGLang 用 `~/.cache/sglang/.cache/flashinfer/0.7.7/90a/`，同一个模块各编一次。
 </aside>
 
 <!-- v -->

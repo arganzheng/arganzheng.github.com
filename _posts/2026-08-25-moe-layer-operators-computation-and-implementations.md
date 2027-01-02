@@ -940,7 +940,7 @@ flowchart TB
 - 加一种新的跨卡通信库，只要写一个 prepare/finalize 类，输出三种格式之一，现有的专家实现里声明了这种格式的都能直接用；加一种新的专家 kernel 同理。
 
 > [!NOTE] SGLang 怎样让两段对上
-> SGLang v1.0.0 也把这一层分成两段：`python/sglang/srt/layers/moe/` 下的 `token_dispatcher/`（分发与合并）和 `moe_runner/`（各后端的专家计算）。它不让两边各自声明格式，而是按（分发输出格式，runner 后端）成对登记转换函数，例如 `moe_runner/deep_gemm.py` 里为 `deep_gemm` 登记了 `standard`、`deepep_ll`、`deepep_normal` 等几种输入。支持哪些组合，看的是登记了哪些对。
+> SGLang v1.0.1 也把这一层分成两段：`python/sglang/srt/layers/moe/` 下的 `token_dispatcher/`（分发与合并）和 `moe_runner/`（各后端的专家计算）。它不让两边各自声明格式，而是按（分发输出格式，runner 后端）成对登记转换函数，例如 `moe_runner/deep_gemm.py` 里为 `deep_gemm` 登记了 `standard`、`deepep_ll`、`deepep_normal` 等几种输入。支持哪些组合，看的是登记了哪些对。
 
 ## 六、现有的专家实现
 

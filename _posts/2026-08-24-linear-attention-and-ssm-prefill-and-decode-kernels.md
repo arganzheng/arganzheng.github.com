@@ -1513,7 +1513,7 @@ decode 没有命令行开关，按 batch 的组成走[第五章第 4 节](#4-dec
 
 - 两种层的默认值不一样：GDN 的 `auto` 在 FlashInfer 支持的卡上自动用它；Mamba2 的 FlashInfer 要显式打开，因为条件更窄、不满足会报错；
 - 表里没有一格是「这类层整个跑不了」：GDN 和 Mamba2 都有 Triton 写的通用实现兜底，这一点和 attention 后端（选不到就报错）不同；
-- 换推理框架也是这个格局：SGLang v1.0.0 里 GDN、KDA、Mamba2、Lightning、短卷积各有自己的后端类，Mamba2 的单步 kernel 同样在 `triton` 和 `flashinfer` 之间选。
+- 换推理框架也是这个格局：SGLang v1.0.1 里 GDN、KDA、Mamba2、Lightning、短卷积各有自己的后端类，Mamba2 的单步 kernel 同样在 `triton` 和 `flashinfer` 之间选。
 
 ## 八、本文小结
 

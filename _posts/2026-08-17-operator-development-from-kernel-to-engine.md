@@ -692,7 +692,7 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 - vLLM 里改写自第三方的 kernel：GDN 的来自 flash-linear-attention（文件头写明），Mamba2 的来自 state-spaces/mamba v2.2.4（[《线性注意力与 SSM（上）》](/linear-attention-and-ssm-prefill-and-decode-kernels.html)用到）；
 - PyTorch：v2.14.0（Dispatcher、`derivatives.yaml`、`torch.optim`、`torch.utils.checkpoint`、对称内存上的通信与 GEMM 重叠算子）；
 - 训练侧：Megatron-LM core_v0.21.0、Transformer Engine v2.22.0（[《带反向的算子》](/operators-with-backward.html)、[《融合优化器》](/fused-optimizer-operators.html)、[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html)，以及[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)里训练侧的重叠），torchtitan v0.5.0（《带反向的算子》《融合优化器》用到）；
-- SGLang、FlashInfer、Megatron-Bridge：只作对照（SGLang v1.0.0、FlashInfer v0.7.6.post1、Megatron-Bridge v0.8.0），版本在该处写明；
+- SGLang、FlashInfer、Megatron-Bridge：只作对照（SGLang v1.0.1、FlashInfer v0.7.6.post1、Megatron-Bridge v0.8.0），版本在该处写明；
 - Triton：3.8.0（[《低比特线性层》](/low-bit-linear-layer-operators.html)、[《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html)、[《attention 后端与 KV cache（上）》](/attention-backends-layout-write-and-read.html)、[《线性注意力与 SSM（上）》](/linear-attention-and-ssm-prefill-and-decode-kernels.html)、[《MoE 层（上）》](/moe-layer-operators-computation-and-implementations.html)、[《通信算子》](/communication-operators-all-reduce-and-overlap.html)、[《采样算子》](/sampling-operators.html)和训练侧三篇里自己写的最小 kernel）；
 - 练习代码：在 PyTorch 2.2.2（CPU）上写成；用到 `torch.library.custom_op` 的脚本需要 PyTorch 2.4 及以上，`muon_optimizer.py` 里和 `torch.optim.Muon` 对照的一段需要 2.10 及以上。
 

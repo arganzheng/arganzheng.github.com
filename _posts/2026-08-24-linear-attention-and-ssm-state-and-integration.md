@@ -264,7 +264,7 @@ attention 块大小调到 576 个 token，一页 1,179,648 B；GDN 页补齐 7.4
 
 > [!NOTE] 另一种存法：SGLang 给状态单开一个池
 >
-> vLLM 让两种页一样大、共用一套块号，显存在两者之间自动流动，代价是 `block_size` 变大。SGLang v1.0.0 默认把两者分开：
+> vLLM 让两种页一样大、共用一套块号，显存在两者之间自动流动，代价是 `block_size` 变大。SGLang v1.0.1 默认把两者分开：
 >
 > - 状态放在单独的 `MambaPool`（`mem_cache/memory_pool.py`），attention 的 KV 池不用迁就它；
 > - 两个池的比例启动时定下，由 `--mamba-full-memory-ratio`（默认 0.9，状态显存与 KV 显存之比）或 `--max-mamba-cache-size` 决定，比例不合适时一边会先用完；

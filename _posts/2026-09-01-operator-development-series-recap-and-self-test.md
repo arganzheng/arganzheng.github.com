@@ -161,7 +161,7 @@ Table: 本文的章节安排
 - 最小 Triton kernel 的分工与难点：shrink、expand 各一次启动算完所有组；难点是每组行数每步都变，grid 却要在启动前定。把排序索引表（按槽位排好的行号、每组的槽位号、起点、行数）交给 kernel，grid 按（组内 M 块，第二维，组）开满，槽位号是 −1 或行数不够的 program 直接返回，不用把行数读回主机；按行号间接取 `x`、按槽位号直接读 A、B，都不复制；四种掩码管组尾、`in`、rank、`out` 不整除块长；shrink 的第二维做 split-K。
 - vLLM 在 CUDA、ROCm 上用两个 Triton kernel：稳定排序得到按槽位排好的行号表，grid 第三维遍历组，每个线程块按行号从原矩阵取行，`x` 不搬动；shrink 沿 `in` 做 split-K、原子加进 float32 缓冲区，expand 要等 shrink 全部加完，所以分两次启动。CPU 用 PyTorch 原语，XPU 用外部包的 BGMV kernel，整批一个 adapter 且 token 数 × rank 不小于 8192 时改用 dense GEMM。
 - 槽位显存在启动时一次分配：Llama 3 8B、rank 16、bf16，一层每个槽位 2.5 MiB，32 层 80 MiB；`max_loras` 设成 8 是 640 MiB，和实际加载了几个 adapter 无关，KV cache 只能用剩下的。
-- S-LoRA（arXiv 2311.03285）走另一条路：adapter 平时放在主机内存，GPU 上 adapter 与 KV cache 共用一个页池，一页是一个长 H 的向量，rank r 的 A 占 r 页，按真实 rank 分、不补 0，kernel（MBGMM、MBGMV）按页表取权重。`max_lora_rank = 64`、8 个槽位时槽位区 2.5 GiB，实际多是 rank 8 时只要 320 MiB。adapter 成千上万、rank 差别大、显存是瓶颈时选统一分页；adapter 少、rank 相近、要 CUDA Graph 时选固定槽位，vLLM v0.35.0 和 SGLang v1.0.0 都是固定槽位，SGLang 的 `csgmv` 按真实 rank 屏蔽补 0 的列，省计算不省显存。
+- S-LoRA（arXiv 2311.03285）走另一条路：adapter 平时放在主机内存，GPU 上 adapter 与 KV cache 共用一个页池，一页是一个长 H 的向量，rank r 的 A 占 r 页，按真实 rank 分、不补 0，kernel（MBGMM、MBGMV）按页表取权重。`max_lora_rank = 64`、8 个槽位时槽位区 2.5 GiB，实际多是 rank 8 时只要 320 MiB。adapter 成千上万、rank 差别大、显存是瓶颈时选统一分页；adapter 少、rank 相近、要 CUDA Graph 时选固定槽位，vLLM v0.35.0 和 SGLang v1.0.1 都是固定槽位，SGLang 的 `csgmv` 按真实 rank 屏蔽补 0 的列，省计算不省显存。
 - `from_layer` 在基座权重处理完之后把层换成 23 个 `*WithLoRA` 之一，所以 LoRA 层包住的是已经按选中 kernel 重排好的低比特层。LoRA 一侧要原始 bf16 激活，`requires_unquantized_input = True` 让前一个算子不提前量化。
 - CUDA Graph：编号表和槽位预分配、原地写；grid 第三维默认固定为 `max_loras + 1`，按 0 和 `max_loras + 1` 两档捕获。
 - 训练时只训一个 adapter：基座冻结后本来不用存输入，A 的梯度又要用它，于是整个 `x` 又存回来，见[《带反向的算子》](/operators-with-backward.html#6-挂上-lora多存一份输入)。

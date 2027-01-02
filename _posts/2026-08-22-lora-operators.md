@@ -8,7 +8,7 @@ catalog: true
 date: 2026-08-22
 ---
 
-> **更新 @2026-12-29**：本文的源码引用基于 vLLM v0.35.0、SGLang v1.0.0 和 FlashInfer v0.7.6.post1。Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
+> **更新 @2027-01-02**：本文的源码引用基于 vLLM v0.35.0、SGLang v1.0.1 和 FlashInfer v0.7.6.post1。Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《低比特线性层》](/low-bit-linear-layer-operators.html)里，一个线性层绑的是权重在显存里的布局：kernel 在加载时选定，权重按它重排，之后每一步、每一行都乘同一份权重。LoRA 线性层多绑一样东西：**每个请求各自的 adapter**。同一批里，请求 R0 挂客服 adapter、R2 挂代码 adapter、R1 什么都不挂，甚至两个 adapter 的 rank 都不一样。基座的矩阵乘 $$xW$$ 整批共用；低秩增量 $$s \cdot (xA)B$$ 每个请求不同。
 
@@ -1134,7 +1134,7 @@ vLLM 的槽位是「启动时按 `max_loras × max_lora_rank` 一次分配」（
 
 ### 2. SGLang：组再切成定长段
 
-SGLang v1.0.0（2026-11-30）的 `--lora-backend` 有 `triton`、`csgmv`、`ascend`、`torch_native`、`triton_v2`、`intel_xpu` 六个选项，默认 `csgmv`，即 `ChunkedSgmvLoRABackend`。它也是排序后按 adapter 分组，再把每组切成定长的段，一段交给一个 program。
+SGLang v1.0.1（2026-12-22）的 `--lora-backend` 有 `triton`、`csgmv`、`ascend`、`torch_native`、`triton_v2`、`intel_xpu` 六个选项，默认 `csgmv`，即 `ChunkedSgmvLoRABackend`。它也是排序后按 adapter 分组，再把每组切成定长的段，一段交给一个 program。
 
 每步先在 CPU 上做两件事：
 
@@ -1159,9 +1159,9 @@ SGLang v1.0.0（2026-11-30）的 `--lora-backend` 有 `triton`、`csgmv`、`asce
 | 不挂的请求 | 槽位号 −1 | 占一个 rank 为 0 的槽位，kernel 读到 rank 0 返回 |
 | shrink 的求和 | split-K，原子加进 float32 缓冲区 | 默认不切 K，一个 program 沿 `in` 走完，结果直接按输入 dtype 存 |
 
-表：第三章的 Triton 版与 SGLang 的分块 SGMV 对照（SGLang v1.0.0）
+表：第三章的 Triton 版与 SGLang 的分块 SGMV 对照（SGLang v1.0.1）
 
-显存这一侧 SGLang 仍是固定槽位：`LoRAMemoryPool` 给 A 分配 `(max_loras_per_batch, max_lora_rank × 片数, input_dim)` 的张量。所以它省掉的是补 0 的**计算**，不是补 0 的**显存**。
+显存这一侧 SGLang 仍是固定槽位：`LoRAMemoryPool` 给 A 分配 `(max_device_loras, max_lora_rank × 片数, input_dim)` 的张量。所以它省掉的是补 0 的**计算**，不是补 0 的**显存**。
 
 > [!NOTE] SGLang 也有 split-K 版，以及代码在哪
 > 设 `SGLANG_ENABLE_LORA_CSGMV_SPLIT_K=1`，并且是 bf16、最大 rank 32、输入维 4096 或 12288、块大小是（16，16，256）时才用。它不用原子加：各份部分和先写进一个多一维的 float32 缓冲区，再由第二个 kernel 加起来。
@@ -1194,7 +1194,7 @@ FlashInfer v0.7.6.post1（2026-12-04）里没有专门的 LoRA kernel：`include
 | `fused_moe_lora` | CUDA、ROCm | MoE：按（槽位，专家）分组 | 1 次（one-shot、small-batch）或 2 次 | 按（槽位，专家）排好的索引 | `ops/triton_ops/fused_moe_lora_op.py` |
 | FlashInfer TRT-LLM LoRA 专家 | Blackwell | w13 增量融进第一次专家矩阵乘 | w13 融合，w2 另算 | FlashInfer 内部 | `fused_moe/experts/trtllm_lora_moe.py` |
 | S-LoRA 的 MBGMM / MBGMV | CUDA | 一批里多种 rank，按页取权重 | 按阶段分：prefill 用 MBGMM，decode 用 MBGMV | 每个 adapter 的页表 | 论文 arXiv 2311.03285 |
-| SGLang `csgmv` | CUDA（Triton） | 排序后按 adapter 分组，组再切成定长段 | 2 次 | `permutation` + 每段的 adapter 下标 + 每个槽位的真实 rank | SGLang v1.0.0 `kernels/ops/lora/dense/chunked_sgmv_*.py` |
+| SGLang `csgmv` | CUDA（Triton） | 排序后按 adapter 分组，组再切成定长段 | 2 次 | `permutation` + 每段的 adapter 下标 + 每个槽位的真实 rank | SGLang v1.0.1 `kernels/ops/lora/dense/chunked_sgmv_*.py` |
 | FlashInfer `SegmentGEMMWrapper` | CUDA（CUTLASS，sm80 / sm90） | 严格 SGMV：每段连续、乘一片权重 | 1 次（另有 1 次算参数的 Triton kernel） | `seg_indptr` + `weight_indices` | FlashInfer v0.7.6.post1 `flashinfer/gemm/gemm_base.py` |
 
 表：多 adapter LoRA 的实现对照（vLLM v0.35.0 及其他实现）
@@ -1283,7 +1283,7 @@ vLLM 里「用哪种 LoRA 实现」只在少数几处决定，大多数是平台
 
 **什么时候选哪条**：
 
-1. **固定槽位**：一批里同时用到的 adapter 不多（`max_loras` 是个位数到几十），rank 相近，部署要 CUDA Graph 和简单的换入换出。vLLM v0.35.0 和 SGLang v1.0.0 都走这条；rank 差别大时，先学 SGLang 在 kernel 里按真实 rank 屏蔽多余的列，省掉补 0 的计算；
+1. **固定槽位**：一批里同时用到的 adapter 不多（`max_loras` 是个位数到几十），rank 相近，部署要 CUDA Graph 和简单的换入换出。vLLM v0.35.0 和 SGLang v1.0.1 都走这条；rank 差别大时，先学 SGLang 在 kernel 里按真实 rank 屏蔽多余的列，省掉补 0 的计算；
 2. **统一分页**：要同时服务的 adapter 成千上万、rank 从个位数到上百、每步用到的集合变化大，而且显存已经是 KV cache 和 adapter 互相争的瓶颈。这时补 0 和静态切分浪费的显存，比页表带来的 kernel 复杂度更贵。
 
 拿第 3 节的数字估一下：`max_lora_rank = 64`、8 个槽位时槽位区是 2.5 GiB；如果实际 adapter 大多是 rank 8，按真实 rank 只要 320 MiB，差出来的 2.2 GiB 在固定槽位下只能空着，在统一分页下可以给 KV cache。

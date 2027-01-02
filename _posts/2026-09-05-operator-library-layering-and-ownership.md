@@ -8,7 +8,7 @@ catalog: true
 date: 2026-09-05
 ---
 
-> **更新 @2026-12-29**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布），版本号、发版日期与钉版本关系也取到这一天；对照的 SGLang 是同期的 v1.0.0，FlashInfer 是 v0.35.0 钉的 0.7.6.post1；训练侧是 torchtitan v0.5.0、Megatron-LM core_v0.21.0 与 Transformer Engine v2.22.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
+> **更新 @2027-01-02**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布），版本号、发版日期与钉版本关系也取到这一天；对照的 SGLang 是 v1.0.1（2026-12-22 发布），FlashInfer 是 v0.35.0 钉的 0.7.6.post1；训练侧是 torchtitan v0.5.0、Megatron-LM core_v0.21.0 与 Transformer Engine v2.22.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《训练算子与推理算子的对比》](/training-vs-inference-operators.html)把一步训练和一步推理的两张来源表逐行对齐，回答了训练和推理的算子在哪里共享、在哪里分叉。这一篇换一个角度看同样的两张表：每一格的算子由哪个库提供，那个库归谁维护、多久发一次版，上层又通过什么接口用它。
 
@@ -104,19 +104,19 @@ Table: 本文的章节安排
 | 硬件厂商库 | 一种硬件上的全部软件 | cuBLAS / cuBLASLt（CUDA 13.0.3 工具包）<br/>cuDNN 9.24.0.43<br/>NCCL 2.30.7 | 硬件厂商（这里是 NVIDIA） | 二进制；pip 上是 `nvidia-*`、`cuda-toolkit` 这类 wheel。cuBLAS、cuDNN 闭源，NCCL 开源 |
 | 独立领域库 | 多个框架、多个引擎 | FlashInfer 0.7.6.post1<br/>FlashAttention（含 vLLM 的分支）<br/>DeepGEMM<br/>Transformer Engine（TE）v2.22.0 | 领域团队或社区：FlashInfer 团队、Dao-AILab、DeepSeek、NVIDIA 的 TE 团队 | 自己的 wheel（可带 JIT 编译），或被上层按 commit 拉源码编进自己的二进制 |
 | 框架与编译器 | 一个框架上的全部模型 | PyTorch：ATen、SDPA、FlexAttention、Inductor | PyTorch 团队 | `torch` wheel；Inductor 生成的 kernel 在用户机器上现场编译 |
-| 引擎专属 | 一个引擎 | vLLM 的 `csrc`（`_C`、`_C_cache_ops`、`_C_custom_ar`）<br/>SGLang 的 `sglang-kernel` 0.4.11<br/>Megatron-LM 的 `megatron/core/fusions/` | 各引擎的维护者 | 随引擎的 wheel 发布 |
+| 引擎专属 | 一个引擎 | vLLM 的 `csrc`（`_C`、`_C_cache_ops`、`_C_custom_ar`）<br/>SGLang 的 `sglang-kernel` 0.4.12<br/>Megatron-LM 的 `megatron/core/fusions/` | 各引擎的维护者 | 随引擎的 wheel 发布 |
 
 Table: 算子库的四层（厂商库版本取 PyTorch 2.14.0 的 CUDA 13.0 wheel 所钉的版本）
 
-表里厂商库的三个版本，是 vLLM v0.35.0 钉住的 PyTorch 2.14.0、按 CUDA 13.0 构建的 wheel 声明的依赖（SGLang v1.0.0 钉的是它的补丁版 2.14.1），第五章第 2 节会看到它们写在哪里。
+表里厂商库的三个版本，是 vLLM v0.35.0 钉住的 PyTorch 2.14.0、按 CUDA 13.0 构建的 wheel 声明的依赖（SGLang v1.0.1 钉的是下一个小版本 2.15.0），第五章第 2 节会看到它们写在哪里。
 
-![四层算子库与正交的工具链（vLLM v0.35.0、SGLang v1.0.0、Megatron-LM core_v0.21.0 一侧的真实版本）](/img/in-post/operator-library-layering-and-ownership-four-layers.svg)
+![四层算子库与正交的工具链（vLLM v0.35.0、SGLang v1.0.1、Megatron-LM core_v0.21.0 一侧的真实版本）](/img/in-post/operator-library-layering-and-ownership-four-layers.svg)
 
 **说明**：
 
 - 四条横带是四层，越往下作用范围越大。每个方框是一个真实的库，写的是本系列锚点钉住的版本；
 - 右侧竖栏是写 kernel 用的工具链，按横带对齐：每一层都在用 CUTLASS，用的却不是同一个版本（本章第 3 节）；
-- 引擎专属一层里，SGLang 的 `sglang-kernel` 放在 SGLang 仓库的 `python/sglang/kernels/aot` 目录下，却是一个单独发版的 wheel（版本 0.4.11，作者写的是「SGLang Kernel Team」）。它仍然只服务 SGLang，作用范围决定它属于引擎专属，而不是独立领域库。
+- 引擎专属一层里，SGLang 的 `sglang-kernel` 放在 SGLang 仓库的 `python/sglang/kernels/aot` 目录下，却是一个单独发版的 wheel（版本 0.4.12，作者写的是「SGLang Kernel Team」）。它仍然只服务 SGLang，作用范围决定它属于引擎专属，而不是独立领域库。
 
 **分层的依据是 kernel 和它的接口由谁定义、给多大范围用，不是技术栈**。一个库用不用 CUTLASS、是不是开源、是 C++ 还是 Python，都不改变它在哪一层。
 
@@ -220,7 +220,7 @@ TVM_FFI_DLL_EXPORT_TYPED_FUNC(fused_add_rmsnorm, fused_add_rmsnorm);
 方向反过来会怎样？假如 FlashInfer 的 kernel 核心直接用 PyTorch 的 C++ 接口：
 
 - 编出的 `.so` 只能配编译时用的那个 `torch`（这套 C++ 接口不承诺跨版本兼容，第五章第 5 节）；
-- 于是每个 FlashInfer 版本，要为每个 `torch` 版本各发一个包。vLLM 钉 2.14.0，SGLang 钉 2.14.1，拿到的是两份不同的二进制；
+- 于是每个 FlashInfer 版本，要为每个 `torch` 版本各发一个包。vLLM 钉 2.14.0，SGLang 钉 2.15.0，拿到的是两份不同的二进制；
 - 「被多个引擎共用」就只剩源码层面的共用了。
 
 #### 一个 vLLM 环境里各包的依赖
@@ -230,7 +230,7 @@ TVM_FFI_DLL_EXPORT_TYPED_FUNC(fused_add_rmsnorm, fused_add_rmsnorm);
 **说明**：
 
 - 实线是写进 wheel 元数据的依赖：vLLM 用 `==` 钉住 `torch` 和 `flashinfer-python`，`torch` 用 `==` 把三个厂商库钉到补丁号。它们都从作用范围小的层指向作用范围大的层；
-- 唯一向上的箭头是 FlashInfer 的 Python 绑定指向 `torch`，而且是虚线、不写版本：它只用 `torch.Tensor` 这个类型，kernel 核心本身不认识 PyTorch。所以同一个 FlashInfer wheel 能装进 vLLM 的 `torch` 2.14.0 环境，也能装进 SGLang 的 2.14.1 环境；
+- 唯一向上的箭头是 FlashInfer 的 Python 绑定指向 `torch`，而且是虚线、不写版本：它只用 `torch.Tensor` 这个类型，kernel 核心本身不认识 PyTorch。所以同一个 FlashInfer wheel 能装进 vLLM 的 `torch` 2.14.0 环境，也能装进 SGLang 的 2.15.0 环境；
 - 右边那条虚线是 vLLM 的 pynccl 越过框架和领域库，直接加载厂商库的 `libnccl.so.2`（第五章第 3 节）。
 
 #### 代码属于领域库、交付属于上层
@@ -251,7 +251,7 @@ CUTLASS、Triton、CuTe DSL 这类东西本身不放任何算子，它们是写 
 | 库（层） | CUTLASS | Triton 与 Python DSL |
 |---|---|---|
 | vLLM v0.35.0（引擎专属） | v4.7.1（`CMakeLists.txt` 的 `CUTLASS_REVISION`） | 运行用 `torch` 带来的 Triton；`triton_kernels` 取自 Triton v3.5.1 源码；`nvidia-cutlass-dsl[cu13]==4.8.0` |
-| `sglang-kernel` 0.4.11（引擎专属） | `57e3cfb`（2025-09-16 的提交） | `nvidia-cutlass-dsl[cu13]==4.8.0`（SGLang 的 `pyproject.toml`） |
+| `sglang-kernel` 0.4.12（引擎专属） | `57e3cfb`（2025-09-16 的提交） | `nvidia-cutlass-dsl[cu13]==4.8.0`（SGLang 的 `pyproject.toml`） |
 | PyTorch 2.14.0（框架与编译器） | v4.6.1（`third_party/cutlass`） | Triton 3.8.0（`.ci/docker/triton_version.txt`） |
 | FlashInfer 0.7.6.post1（独立领域库） | `b46b16d`（2026-04-21 的提交） | `nvidia-cutlass-dsl>=4.8.0` |
 | TE v2.22.0（独立领域库） | `cdcf8d8`（2026-08-26 的提交） | `common/triton/` 下的几个 Triton kernel，用环境里已有的 Triton |
@@ -263,7 +263,7 @@ Table: 各库钉住的 kernel 工具链版本
 一个 vLLM v0.35.0 进程里，同时装着按 CUTLASS v4.7.1 编的 vLLM 扩展和按另一个 CUTLASS 提交编的 FlashInfer kernel，这不冲突，而 `nvidia-cutlass-dsl` 却必须统一。差别在工具链被消费的方式：
 
 - **编译期消费的工具链可以各钉各的**：CUTLASS 是只有头文件的 C++ 模板库，模板在各库自己的编译单元里展开，编进各自的 `.so`，运行时不存在一个「CUTLASS 库」需要加载；
-- **运行期消费的工具链一个环境只能有一个版本**：Triton 和 [CuTe DSL](# "tip: NVIDIA 在 CUTLASS 4 里推出的 Python 写 kernel 的方式，pip 包名 nvidia-cutlass-dsl：用 Python 描述分块与数据搬运，运行时生成并编译成 GPU 代码。") 是 Python 包，kernel 在用户机器上由它们现场生成和编译。同一个环境只能装一个 `triton`、一个 `nvidia-cutlass-dsl`，所以 vLLM v0.35.0 与 SGLang v1.0.0 都钉 `nvidia-cutlass-dsl[cu13]==4.8.0`，Triton 的版本则由 `torch` 决定。
+- **运行期消费的工具链一个环境只能有一个版本**：Triton 和 [CuTe DSL](# "tip: NVIDIA 在 CUTLASS 4 里推出的 Python 写 kernel 的方式，pip 包名 nvidia-cutlass-dsl：用 Python 描述分块与数据搬运，运行时生成并编译成 GPU 代码。") 是 Python 包，kernel 在用户机器上由它们现场生成和编译。同一个环境只能装一个 `triton`、一个 `nvidia-cutlass-dsl`，所以 vLLM v0.35.0 与 SGLang v1.0.1 都钉 `nvidia-cutlass-dsl[cu13]==4.8.0`，Triton 的版本则由 `torch` 决定。
 
 两种消费方式的差别，在 kernel 的机器码什么时候生成：
 
@@ -276,7 +276,7 @@ Table: 各库钉住的 kernel 工具链版本
 
 - 左边是编译期消费：两个 `.so` 里各有一份按不同 CUTLASS 版本展开的代码，可以并存；
 - 右边是运行期消费：`site-packages` 里每个包名只有一个目录，装第二个版本会把第一个替换掉。vLLM v0.35.0 用的 Triton 3.8.0 来自 `torch==2.14.0`（PyTorch v2.14.0 的 `.ci/docker/triton_version.txt`），vLLM 自己不能另选；
-- 所以**两个都想用 CuTe DSL 的库必须在同一个版本上对齐**，这是工具链里唯一需要跨层协调的地方。vLLM v0.35.0 与 SGLang v1.0.0 钉同一个 `4.8.0`，FlashInfer 0.7.6.post1 写 `>=4.8.0`，在这一项上三者互不冲突。
+- 所以**两个都想用 CuTe DSL 的库必须在同一个版本上对齐**，这是工具链里唯一需要跨层协调的地方。vLLM v0.35.0 与 SGLang v1.0.1 钉同一个 `4.8.0`，FlashInfer 0.7.6.post1 写 `>=4.8.0`，在这一项上三者互不冲突。
 
 #### 层看谁写定义，不看谁生成代码
 
@@ -300,7 +300,7 @@ Table: Megatron-LM 的 swiglu 在两种环境里的来源（core_v0.21.0）
 | 库（层） | CUDA C++ / CUTLASS | Triton | CuTe DSL | 其他 |
 |---|---|---|---|---|
 | vLLM v0.35.0（引擎专属） | `csrc/` 下 145 个 `.cu` | 一千多个 `@triton.jit` 函数 | 线性层、attention、各模型的专用 kernel | Helion（7 个算子）<br/>TileLang（只有 mHC）<br/>FlyDSL（AMD）<br/>CPU：向量类型加 OpenMP |
-| SGLang v1.0.0（引擎专属） | `kernels/aot/` 下 44 个 `.cu` | 有 | 有 | Helion、TileLang<br/>FlyDSL、HIP（AMD）<br/>Metal（Apple） |
+| SGLang v1.0.1（引擎专属） | `kernels/aot/` 下 44 个 `.cu` | 有 | 有 | Helion、TileLang<br/>FlyDSL、HIP（AMD）<br/>Metal（Apple） |
 | Megatron-LM core_v0.21.0（引擎专属） | 1 个 `.cu`（重分片时的拷贝） | `core/fusions/`、`core/ssm/` 等 64 个文件 | 无 | TileLang（一处实验性的 attention） |
 | PyTorch v2.14.0（框架与编译器） | ATen 下 320 个 `.cu` | 主要由 Inductor 生成 | `torch/_native/ops/` 下 4 类算子；Inductor 的 GEMM 模板 | HIP（AMD）<br/>Metal（Apple）<br/>CPU：`Vectorized` |
 | FlashInfer 0.7.6.post1（独立领域库） | `csrc/`、`include/` 下的模板 | 少数，多在 `experimental/` | 有，量很大 | 8 个手写的 `.ptx`（KDA） |
@@ -610,9 +610,9 @@ flowchart TB
 | NCCL（厂商） | 2.28.3（2025-09-02）<br/>2.29.2（2025-12-24）<br/>2.30.3（04-15）<br/>2.31.2（08-11）<br/>2.32.3（09-17） | 113、112、118、37 | 约 14 周 |
 | PyTorch（框架） | 2.12.0（05-11）<br/>2.13.0（07-03）<br/>2.14.0（08-27）<br/>2.15.0（10-28）<br/>2.16.0（12-11） | 53、55、62、44 | 约 8 周 |
 | TE（领域库） | v2.18（08-04）<br/>v2.19（09-04）<br/>v2.20（09-30）<br/>v2.21（10-30）<br/>v2.22（12-04） | 31、26、30、35 | 约 4 周 |
-| FlashInfer（领域库） | 0.7.2（10-15）<br/>0.7.3（11-04）<br/>0.7.4（11-11）<br/>0.7.5（11-18）<br/>0.7.6（11-25）<br/>0.7.7（12-10） | 20、7、7、7、15 | 约 1.5 周 |
+| FlashInfer（领域库） | 0.7.2（10-15）<br/>0.7.3（11-04）<br/>0.7.4（11-11）<br/>0.7.5（11-18）<br/>0.7.6（11-25）<br/>0.7.7（12-10）<br/>0.7.8（12-16） | 20、7、7、7、15、6 | 约 1.5 周 |
 | vLLM（引擎） | v0.31.0（10-02）<br/>v0.32.0（10-17）<br/>v0.33.0（10-31）<br/>v0.34.0（11-14）<br/>v0.35.0（12-07） | 15、14、14、23 | 约 2 周 |
-| SGLang（引擎） | v0.5.20（09-18）<br/>v0.5.21（09-30）<br/>v0.5.22（10-14）<br/>v0.5.23（10-29）<br/>v1.0.0（11-30） | 12、14、15、32 | 约 2.5 周 |
+| SGLang（引擎） | v0.5.20（09-18）<br/>v0.5.21（09-30）<br/>v0.5.22（10-14）<br/>v0.5.23（10-29）<br/>v1.0.0（11-30）<br/>v1.0.1（12-19） | 12、14、15、32、19 | 约 2.5 周 |
 
 Table: 各层代表库的发版间隔（tag 所指提交的日期，2026 年除特别注明）
 
@@ -622,7 +622,7 @@ Table: 各层代表库的发版间隔（tag 所指提交的日期，2026 年除�
 
 1. **厂商库和框架明显更慢**：厂商库约 14 周一个小版本，框架约 8 周；领域库 1.5 到 4 周，引擎 2 周出头，这两层差不多；
 2. **领域库内部差别很大**：TE 跟训练框架的节奏，一个月一版；FlashInfer 跟推理引擎的节奏，常常一周一版，中间还插 `.post` 补丁（vLLM v0.35.0 钉的 0.7.6.post1 就是 12-03 的一个补丁）；
-3. 两个推理引擎平时都是两周一版，最近一版都隔得更久：vLLM v0.35.0 用了 23 天，SGLang 的 1.0 用了 32 天。
+3. 两个推理引擎平时都是两周一版，年底都放慢了：vLLM v0.35.0 用了 23 天，SGLang 的 v1.0.0 用了 32 天，v1.0.1 用了 19 天。
 
 ### 2. 下层的版本经上层钉版本才到达引擎
 
@@ -635,8 +635,8 @@ Table: 各层代表库的发版间隔（tag 所指提交的日期，2026 年除�
 **说明**：
 
 - 圆点是版本线上的 tag，小竖线是补丁或 `.post` 版本；带圈的是被上层钉住的那一版，红字写明被谁钉，钉的版本在图左边界之外的用「←」标出；
-- vLLM v0.35.0（12-07）钉 `flashinfer-python==0.7.6.post1`（12-03），中间只隔 4 天。这个间隔时长时短：从 v0.28.0 到 v0.35.0 的八版，钉住的 FlashInfer 发布 3 到 18 天之后，vLLM 才发版。SGLang v1.0.0（11-30）钉 0.7.4（11-11），隔 19 天，当时更新的 0.7.6 已经发布 5 天，没有被采用；
-- vLLM v0.35.0 钉 `torch==2.14.0`（08-27），在图的左边界之外。2.15.0 在 10-28 就发布了，vLLM 隔了 40 天的这一版仍然没有换；SGLang v1.0.0 钉的 2.14.1 也不是最新；
+- vLLM v0.35.0（12-07）钉 `flashinfer-python==0.7.6.post1`（12-03），中间只隔 4 天。这个间隔时长时短：从 v0.28.0 到 v0.35.0 的八版，钉住的 FlashInfer 发布 3 到 18 天之后，vLLM 才发版。SGLang v1.0.1（12-19）钉 0.7.7（12-10），隔 9 天，当时更新的 0.7.8 已经发布 3 天，没有被采用；
+- vLLM v0.35.0 钉 `torch==2.14.0`（08-27），在图的左边界之外。2.15.0 在 10-28 就发布了，vLLM 隔了 40 天的这一版仍然没有换；SGLang v1.0.1 换到了 2.15.0，而 2.16.0 这时已经发布 8 天；
 - NCCL 走得最远：PyTorch 2.14.0 的 CUDA 13.0 wheel 钉 `nvidia-nccl-cu13==2.30.7`，这一版的 tag 在 2026-06-04；图里 NCCL 那三个更新的版本，都还没有随 PyTorch 到引擎手里。TE 一行是另一种情况：Megatron-LM core_v0.21.0（12-17）的开发环境钉的不是 tag，而是 11-17 的一个提交 `d05e4b8`，比 v2.22 的 tag 早 17 天，用的是还没发布的版本。
 
 #### NCCL 2.30.7 走到 vLLM 用了多久
@@ -1108,7 +1108,7 @@ sequenceDiagram
 3. **Fake 实现**：原语在 [Fake 张量](# "tip: 只有形状、dtype、设备等元数据、不分配显存也不做计算的张量。torch.compile 抓图时用它推出每个算子输出的形状。")上能跑，编译时不断图；
 4. **编译器的输入**：开编译时 Inductor 能把它和前后的算子融合。
 
-SGLang v1.0.0 把这一条写成了硬性要求。它的统一算子契约 `BaseFusedOp` 里，每个实现来源对应一个 `forward_<backend>` 方法，其中只有 `forward_native` 是**必须写的**，文档称它是「其他所有实现都要与之比对的纯 torch 正确性参考」。
+SGLang v1.0.1 把这一条写成了硬性要求。它的统一算子契约 `BaseFusedOp` 里，每个实现来源对应一个 `forward_<backend>` 方法，其中只有 `forward_native` 是**必须写的**，文档称它是「其他所有实现都要与之比对的纯 torch 正确性参考」。
 
 #### 之后按收益逐层下沉
 
@@ -1267,7 +1267,7 @@ flowchart TB
 >
 > - Java 里大致越往下发版越慢（JDK 半年一版，业务代码天天发）。算子库不是：领域库 FlashInfer 约 1.5 周一版，比它上面的 PyTorch 快得多，也比引擎快；
 > - JDK 是开源的，出了问题可以读源码、打补丁；cuBLAS、cuDNN 是闭源二进制，只能等厂商发版；
-> - Maven 遇到两个模块要同一个库的不同版本，可以仲裁，也可以用 shading 改包名各带一份。Python 一个环境里只能有一个 `flashinfer-python`，vLLM v0.35.0（0.7.6.post1）和 SGLang v1.0.0（0.7.4）钉的不同，就装不进同一个环境。
+> - Maven 遇到两个模块要同一个库的不同版本，可以仲裁，也可以用 shading 改包名各带一份。Python 一个环境里只能有一个 `flashinfer-python`，vLLM v0.35.0（0.7.6.post1）和 SGLang v1.0.1（0.7.7）钉的不同，就装不进同一个环境。
 
 ### 4. 小结
 
@@ -1322,7 +1322,7 @@ flowchart TB
 5. 一个 vLLM 进程里，vLLM 的扩展按 CUTLASS v4.7.1 编译，FlashInfer 按 CUTLASS 的另一个提交编译，会冲突吗？两者若要求不同版本的 `nvidia-cutlass-dsl` 呢？
 
    <details markdown="1"><summary>答案</summary>
-   CUTLASS 不冲突：它是只有头文件的模板库，在各自的编译单元里展开、编进各自的 `.so`，运行时没有一个需要加载的「CUTLASS 库」。`nvidia-cutlass-dsl` 会冲突：它是运行时生成 kernel 的 Python 包，一个环境只能装一个版本，所以 vLLM v0.35.0 与 SGLang v1.0.0 都钉 4.8.0。
+   CUTLASS 不冲突：它是只有头文件的模板库，在各自的编译单元里展开、编进各自的 `.so`，运行时没有一个需要加载的「CUTLASS 库」。`nvidia-cutlass-dsl` 会冲突：它是运行时生成 kernel 的 Python 包，一个环境只能装一个版本，所以 vLLM v0.35.0 与 SGLang v1.0.1 都钉 4.8.0。
    </details>
 
 6. 没装 Triton 的环境里，Megatron-LM 的 `swiglu` 会退到 `torch.compile` 生成的 kernel，这时它属于框架与编译器层吗？
@@ -1359,4 +1359,4 @@ flowchart TB
 
 [^q4]: 因为 `torch` 的 CUDA 13 wheel 已经把 NCCL 钉成精确版本（PyTorch 2.13.0 是 `==2.29.7`），FlashInfer 再写 `>=2.30.7` 会让依赖无解，pip 会改装别的 `torch` 版本，在 aarch64 上甚至退到只有 CPU 的 torch 2.10.0。所以 FlashInfer 让 `torch` 提供 `libnccl`，把下限检查放到运行时（`flashinfer/moe_ep/core/validation/common.py`）：只在 `nccl_ep` 后端、compute capability ≥ 10.0 时比较，低于 2.30.7 抛 `MoEEpConfigError`，并提示用 `pip install --no-deps` 单独升级 NCCL。在装了 `torch` 的环境里，厂商库的版本由框架这一层拥有，领域库只能在运行时探测。详见[第五章第 2 节](#2-厂商库与框架精确的-wheel-版本)。
 
-[^q5]: 因为 PyTorch 原生实现一份代码同时承担四个角色：语义定义（之后任何 kernel 都拿它的输出比对）、回退（任何平台、任何参数都能跑）、Fake 实现（编译时不断图）、编译器的输入（开编译时 Inductor 能把它和前后算子融合）。SGLang v1.0.0 的 `BaseFusedOp` 把 `forward_native` 标为必须实现的正确性参考，vLLM 的 `CustomOp` 同样以 `forward_native` 打底。之后按收益逐层下沉：编译器融合后仍不够快，才写引擎 kernel，别的引擎也要、接口稳定了才进领域库；下沉后原生实现不删。详见[第六章第 2 节](#2-正确性基准先用-pytorch-原生实现跑通)。
+[^q5]: 因为 PyTorch 原生实现一份代码同时承担四个角色：语义定义（之后任何 kernel 都拿它的输出比对）、回退（任何平台、任何参数都能跑）、Fake 实现（编译时不断图）、编译器的输入（开编译时 Inductor 能把它和前后算子融合）。SGLang v1.0.1 的 `BaseFusedOp` 把 `forward_native` 标为必须实现的正确性参考，vLLM 的 `CustomOp` 同样以 `forward_native` 打底。之后按收益逐层下沉：编译器融合后仍不够快，才写引擎 kernel，别的引擎也要、接口稳定了才进领域库；下沉后原生实现不删。详见[第六章第 2 节](#2-正确性基准先用-pytorch-原生实现跑通)。

@@ -8,7 +8,7 @@ catalog: true
 date: 2026-09-06
 ---
 
-> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布），SGLang 是 v1.0.0，FlashInfer 是 0.7.6.post1。算法收敛、接入方式这两条判据要看变化过程，相应的地方保留了旧版本的数。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
+> **更新 @2027-01-02**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布），SGLang 是 v1.0.1（2026-12-22 发布），FlashInfer 是 0.7.6.post1。算法收敛、接入方式这两条判据要看变化过程，相应的地方保留了旧版本的数。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《算子库的分层与归属》](/operator-library-layering-and-ownership.html)把算子库分成四层：硬件厂商库、独立领域库、框架与编译器、引擎专属，并把一步 decode 的每个算子归了位。归位回答的是「现在在哪一层」。这一篇回答「应该在哪一层」：一个新算子来了，是留在引擎里、放进独立的算子库、交给编译器，还是推给硬件厂商。定下来之后代码怎样搬过去，看[《算子在库之间的流动》](/operators-flowing-between-libraries.html)。
 
@@ -189,13 +189,13 @@ Table: 两个算子的参数逐个追到产出者（vLLM v0.35.0）
 
 #### 查法：到别的框架里找同一个计算
 
-- DeepGEMM 在 vLLM v0.35.0 里按提交构建进 wheel，SGLang v1.0.0 依赖 `sgl-deep-gemm==0.2.9`，FlashInfer 0.7.6.post1 的 MoE 专家并行后端也调用它；
+- DeepGEMM 在 vLLM v0.35.0 里按提交构建进 wheel，SGLang v1.0.1 依赖 `sgl-deep-gemm==0.3.0`，FlashInfer 0.7.6.post1 的 MoE 专家并行后端也调用它；
 - FlashInfer 的 `top_k_top_p_sampling_from_*` 同时被 vLLM 与 SGLang 的采样器调用；
 - vLLM 的 `reshape_and_cache_flash` 没有别的使用方，SGLang 写的是自己的 `store_cache`。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：三个契约各有几个使用方（vLLM v0.35.0、SGLang v1.0.0、FlashInfer 0.7.6.post1）
+%% 图：三个契约各有几个使用方（vLLM v0.35.0、SGLang v1.0.1、FlashInfer 0.7.6.post1）
 flowchart LR
     subgraph USERS["使用方"]
         direction TB
@@ -236,14 +236,14 @@ flowchart LR
 
 复用高的算子留在某一个引擎里，别的引擎就复制一份，之后各自修改、各自调优。vLLM 与 SGLang 之间就有这样几份：
 
-| 算子 | SGLang v1.0.0 里的来源说明 | 现在的状态 |
+| 算子 | SGLang v1.0.1 里的来源说明 | 现在的状态 |
 |---|---|---|
 | custom all-reduce 的 CUDA kernel | `kernels/aot/csrc/allreduce/custom_all_reduce.cuh`：「Adapted from vllm v0.8.2」（2025-03-24） | SGLang 的版本 799 行，vLLM 的 364 行；SGLang 在 CUDA 上默认已改用自己重写的 `CustomAllReduceV2`，这一份留作回退 |
 | custom all-reduce 的 Python 封装 | `srt/distributed/device_communicators/custom_all_reduce.py`：改编自 vLLM v0.6.4.post1（2024-11-15） | 各自维护 |
 | MoE 的 Triton kernel | `srt/layers/moe/moe_runner/triton_utils/fused_moe.py`：改编自 vLLM 2024-11-15 的一个提交 | 各自维护 |
-| MoE 的调优配置 | SGLang 按 Triton 版本分目录放了 405 个 `E=…` 配置文件 | vLLM 的 369 个按 GPU 型号命名；两边为各自的 kernel 各调一遍 |
+| MoE 的调优配置 | SGLang 按 Triton 版本分目录放了 458 个 `E=…` 配置文件 | vLLM 的 369 个按 GPU 型号命名；两边为各自的 kernel 各调一遍 |
 
-Table: vLLM 与 SGLang 之间互相复制的算子（vLLM v0.35.0、SGLang v1.0.0）
+Table: vLLM 与 SGLang 之间互相复制的算子（vLLM v0.35.0、SGLang v1.0.1）
 
 复制是双向的：vLLM 查找 MoE 配置文件的 `get_moe_configs` 上面也写着「Adapted from: https://github.com/sgl-project/sglang/pull/2628」。
 
@@ -518,9 +518,9 @@ def do_kv_cache_update(self, layer, key, value, kv_cache, slot_mapping):
 
 #### 五条约定，没有一条相同
 
-对照 SGLang v1.0.0：
+对照 SGLang v1.0.1：
 
-| 约定 | vLLM v0.35.0 | SGLang v1.0.0 |
+| 约定 | vLLM v0.35.0 | SGLang v1.0.1 |
 |---|---|---|
 | 写入算子 | `_C_cache_ops.reshape_and_cache_flash`（`csrc/cache_kernels.cu`） | `store_cache`（`kernels/ops/kvcache/kvcache.py`，JIT 编译的 CUDA kernel） |
 | 位置参数 | `slot_mapping`：由 `block_table` 与 token 位置算出 | `loc`：由 `ReqToTokenPool.req_to_token`（每个请求一行 token 位置）给出 |
@@ -636,7 +636,7 @@ def block_scaled_mm(A, As, B, Bs, out):        # A: [M, K]，B: [N, K]
 | 判据 | `reshape_and_cache_flash` | FP8 块量化 GEMM（DeepGEMM `fp8_gemm_nt`） |
 |---|---|---|
 | 与引擎私有状态的耦合 | 高：八个参数里六个来自 vLLM 的私有结构（KV 布局、`slot_mapping` 与 -1 约定、`cache_dtype`、层的 scale 缓冲区） | 无：参数是激活、权重、各自的 scale 与输出 |
-| 跨框架复用 | 低：SGLang 写的是自己的 `store_cache`；FlashInfer 的 `append_paged_kv_cache` 两个引擎都不用 | 高：vLLM、SGLang（`sgl-deep-gemm==0.2.9`）、FlashInfer 的 MoE 专家并行后端都调用 |
+| 跨框架复用 | 低：SGLang 写的是自己的 `store_cache`；FlashInfer 的 `append_paged_kv_cache` 两个引擎都不用 | 高：vLLM、SGLang（`sgl-deep-gemm==0.3.0`）、FlashInfer 的 MoE 专家并行后端都调用 |
 | 算法收敛程度 | 低：`CacheDType` 从 v0.10.0 的 5 种到 v0.35.0 的 23 种，DCP 又给 -1 加了一层含义 | 高：1 × 128 激活分组、128 × 128 权重分块，FlashInfer 与 DeepGEMM 实现同一个契约 |
 | 硬件亲和度 | 低：每个 token 一次带宽受限的拷贝（加可选的量化） | 高：按 `9.0a`、`10.0f`、`12.0f` 分别编译，用各代 GPU 的专有指令 |
 | 发版与交付节奏 | 跟着 KV 格式与新模型变，要随 vLLM 两周多一版 | 契约稳定，vLLM 按提交钉住即可 |
@@ -1130,7 +1130,7 @@ Table: 七个算子与一个对照在六条判据上的读数与结论（vLLM v0
 4. **能拆先拆**：读状态的 kernel 可以交给领域库，由库定义显式接口、引擎写翻译层（`block_table` 到 FlashInfer 的 CSR 三数组）；状态在初始化时传一次也是一种拆法（FlashInfer 的融合 all-reduce 在创建工作区时接收进程组）。写状态的 kernel 一般拆不开；Hopper 上 `nvfp4` 的写入能交给 FlashInfer，是因为读它的也是 FlashInfer，slot 号又成了显式参数。
 5. **七个算子的结论**：KV 写入、custom all-reduce 留在引擎；FP8 块量化 GEMM、decode attention 进领域库；RMSNorm 交给框架与编译器；MoE 框架在引擎、专家 GEMM 在领域库；采样的 kernel 在领域库、请求状态与回退在引擎。bf16 GEMM 与 NCCL 这类标准原语在厂商库。
 6. **代价要算成数**：一个不认识 -1 的写入实现，每个补齐行每步改坏另一个请求 64 KiB 的 KV（Llama 3 8B，TP=2）；一处改动合入引擎最晚 23 天到用户，合入 FlashInfer 38 天，PyTorch 127 天，NCCL 309 天；同一个 FP8 GEMM，decode（M = 64）带宽受限、prefill（M = 8192）算力受限。
-7. **放错层的代价不对称**：放得太高是复制（SGLang 的 custom all-reduce 改编自 vLLM v0.8.2，MoE 配置 vLLM 369 个、SGLang 405 个），可以事后下沉；有状态的算子放得太低，格式由两个仓库共同拥有，很难收回。
+7. **放错层的代价不对称**：放得太高是复制（SGLang 的 custom all-reduce 改编自 vLLM v0.8.2，MoE 配置 vLLM 369 个、SGLang 458 个），可以事后下沉；有状态的算子放得太低，格式由两个仓库共同拥有，很难收回。
 
 ## 七、自测
 
@@ -1170,7 +1170,7 @@ Table: 七个算子与一个对照在六条判据上的读数与结论（vLLM v0
    不走。`Sampler.sample` 发现 `SamplingStates.any_explicit_seed` 为真，整批改用 vLLM 自己的 `gumbel_sample`，它按每个请求的种子采样；FlashInfer 的 kernel 生成随机数时把行号也算进去，同一个种子换一行结果就变。这说明状态耦合：kernel 本身无状态、可以交给领域库，但「每个请求一个种子」是引擎的请求状态，带着它的调用只能留在引擎。
    </details>
 
-7. vLLM 的 `fused_moe/configs/` 有 369 个调优文件，SGLang 有 405 个，两边为什么不共用一份？
+7. vLLM 的 `fused_moe/configs/` 有 369 个调优文件，SGLang 有 458 个，两边为什么不共用一份？
 
    <details markdown="1"><summary>答案</summary>
    调优配置只对它所调的那个 kernel 有效。两份配置分别对应 vLLM 和 SGLang 各自维护的 Triton `fused_moe_kernel`（SGLang 的改编自 vLLM 2024-11 的一个提交，之后各自演进），kernel 不同，分块参数的最优值也不同；SGLang 还按 Triton 版本分目录存放。这是「放得太高」的代价：同一类 kernel 留在两个引擎里，同一块 GPU 要调两遍。
@@ -1208,7 +1208,7 @@ Table: 确认一个算子实际用了哪一层实现的四种情况（vLLM v0.35
 
 [^q0]: 先看与引擎私有状态的耦合：把 schema 的每个参数追到产出它的地方，参数里有引擎定义的格式（KV 布局、`slot_mapping` 的 -1 约定、KV 存储类型、进程组与 CUDA Graph 地址登记、每个请求的随机数生成器），而且拆不出来的，留在引擎。没有私有状态，或者无状态的核心能拆出来、状态与翻译层留在引擎的，再依次看：契约还在变的先在引擎里迭代；契约稳定、编译器从原语生成就够快的交给框架与编译器（RMSNorm）；要手写、只有一个引擎需要的留在引擎；多个框架都需要的进独立领域库（FP8 块量化 GEMM、decode attention、top-k / top-p 采样 kernel）；语义是多年不变的行业标准原语的进硬件厂商库（bf16 GEMM、NCCL）。发版节奏与维护归属决定落到下层之后引擎钉版本、钉提交还是维护分支。详见[第二章](#二六条判据)、[第四章](#四判据冲突时以状态耦合为准)。
 [^q1]: 六条逐条：状态耦合，`reshape_and_cache_flash` 的八个参数里六个来自 vLLM 的私有结构（后端定义的 KV 布局、由调度器块号算出并用 -1 表示跳过的 `slot_mapping`、23 种取值的 `kv_cache_dtype`、`Attention` 层的 scale 缓冲区），DeepGEMM `fp8_gemm_nt` 的参数只有激活、权重、各自的 scale 和输出；跨框架复用，KV 写入只有 vLLM 用（SGLang 用自己的 `store_cache`，FlashInfer 的 `append_paged_kv_cache` 两个引擎都不用），DeepGEMM 被 vLLM、SGLang 和 FlashInfer 的 MoE 专家并行后端调用；算法收敛，vLLM 的 KV 存储类型从 v0.10.0 的 5 种变成 v0.35.0 的 23 种，FP8 块量化的契约固定为 1 × 128 激活分组、128 × 128 权重分块；硬件亲和，KV 写入是带宽受限的拷贝，DeepGEMM 按 `9.0a`、`10.0f`、`12.0f` 分别编译；发版节奏，KV 写入要跟着新 KV 格式随 vLLM 两周多一版，FP8 GEMM 契约稳定，按提交钉住即可；维护归属，KV 格式的不变量只有 vLLM 能测，DeepGEMM 由 DeepSeek 的仓库维护。所以前者是引擎专属，后者是独立领域库；交出去的只是 kernel，分组检查、按模型排除、权重布局转换仍在 vLLM 里。详见[第三章](#三一对对照kv-写入与-fp8-块量化-gemm)。
-[^q2]: 放得太低，引擎只能通过下层的接口和节奏改它：FlashInfer 的采样 kernel 把行号算进随机数，带种子的请求只能改用 vLLM 自己的采样实现；DeepGEMM 的 pybind11 绑定要按 Python 版本各编一份，vLLM 后来维护了一份分支才换掉；下层新版本到引擎要经过逐层钉版本，vLLM v0.35.0 默认的 NCCL 已经发布 186 天。无状态的算子这些都绕得开，有状态的算子放下去则一份格式由两个仓库共同拥有，每加一种格式都要等下层发版。放得太高，其他引擎就复制一份：SGLang 的 custom all-reduce CUDA kernel 改编自 vLLM v0.8.2、Python 封装改编自 v0.6.4.post1，MoE 的 Triton kernel 改编自 vLLM 2024-11 的一个提交，两边的 MoE 调优配置各 369 和 405 个，同一个 bug 两边各修、同一块 GPU 两边各调。前者事后很难收回，后者可以事后下沉。详见[第二章第 7 节](#7-放错层的两个方向代价不对称)。
+[^q2]: 放得太低，引擎只能通过下层的接口和节奏改它：FlashInfer 的采样 kernel 把行号算进随机数，带种子的请求只能改用 vLLM 自己的采样实现；DeepGEMM 的 pybind11 绑定要按 Python 版本各编一份，vLLM 后来维护了一份分支才换掉；下层新版本到引擎要经过逐层钉版本，vLLM v0.35.0 默认的 NCCL 已经发布 186 天。无状态的算子这些都绕得开，有状态的算子放下去则一份格式由两个仓库共同拥有，每加一种格式都要等下层发版。放得太高，其他引擎就复制一份：SGLang 的 custom all-reduce CUDA kernel 改编自 vLLM v0.8.2、Python 封装改编自 v0.6.4.post1，MoE 的 Triton kernel 改编自 vLLM 2024-11 的一个提交，两边的 MoE 调优配置各 369 和 458 个，同一个 bug 两边各修、同一块 GPU 两边各调。前者事后很难收回，后者可以事后下沉。详见[第二章第 7 节](#7-放错层的两个方向代价不对称)。
 [^q3]: 以与引擎私有状态的耦合为准，它是前提条件，其余五条在它满足之后才比较。理由有三：私有格式跨层传递的接口代价最高，格式按引擎的节奏变，每变一次下层都要配合发版、引擎再改钉版本；状态的格式由写它的算子定义，多个引擎各有一套（vLLM 用 -1、SGLang 用预留的 0 号 slot 吸收补齐行），下层库要么支持每一套，要么定义第三套而没人用；状态的不变量（补齐行不写、不归本卡的 token 不写）只有引擎造得出测试输入。状态耦合高时先问能不能拆：读状态的 kernel 可以由库定义显式接口、引擎写翻译层后交出去（decode attention、采样），状态在初始化时传一次也是一种拆法（FlashInfer 融合 all-reduce 的工作区接收进程组）；拆不开的留在引擎（KV 写入，以及仍在 CUDA Graph 捕获里登记地址的 custom all-reduce）。详见[第四章](#四判据冲突时以状态耦合为准)。
 
 

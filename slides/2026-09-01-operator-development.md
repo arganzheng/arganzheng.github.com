@@ -402,7 +402,7 @@ rank 不同的 adapter 补 0 到 `max_lora_rank`：补的 0 不改变结果，�
 <aside class="notes" markdown="1">
 原文第四章第 3 节、第六章第 3 节。`lora_a_stacked` 每片 `[max_loras, 1, max_lora_rank, in]`，`lora_b_stacked` 每片 `[max_loras, 1, out, max_lora_rank]`；`qkv_proj` 三片、`gate_up_proj` 两片。写入一个槽位是 `set_lora`：先清零再拷进 A、B，rank 小的部分保持 0。每个 token 的槽位号（`token_lora_mapping`）决定取哪一片，-1 不取。
 显存账：Llama 3 8B、rank 16、bf16，一层每个槽位 2.5 MiB，32 层 80 MiB；`max_loras` 设成 8 是 640 MiB，`max_lora_rank` 再设成 64 是 2.5 GiB。这块显存在 `load_model` 里分配，算进模型占用，KV cache 只能用剩下的。
-对照 S-LoRA（arXiv 2311.03285，第五章第 1 节、第六章第 4 节）：adapter 平时在主机内存，GPU 上 adapter 与 KV cache 共用一个页池，一页是一个长 H 的向量，rank r 的 A 占 r 页，按真实 rank 分、不补 0，kernel（MBGMM、MBGMV）按页表取权重。代价是多一层间接寻址、和 KV cache 共用分配器。8 个槽位、`max_lora_rank = 64` 时槽位区 2.5 GiB，若实际多是 rank 8 只要 320 MiB：adapter 成千上万、rank 差别大时选统一分页；adapter 少、rank 相近、要 CUDA Graph 时固定槽位（vLLM v0.35.0、SGLang v1.0.0 都是）。
+对照 S-LoRA（arXiv 2311.03285，第五章第 1 节、第六章第 4 节）：adapter 平时在主机内存，GPU 上 adapter 与 KV cache 共用一个页池，一页是一个长 H 的向量，rank r 的 A 占 r 页，按真实 rank 分、不补 0，kernel（MBGMM、MBGMV）按页表取权重。代价是多一层间接寻址、和 KV cache 共用分配器。8 个槽位、`max_lora_rank = 64` 时槽位区 2.5 GiB，若实际多是 rank 8 只要 320 MiB：adapter 成千上万、rank 差别大时选统一分页；adapter 少、rank 相近、要 CUDA Graph 时固定槽位（vLLM v0.35.0、SGLang v1.0.1 都是）。
 </aside>
 
 <!-- v -->

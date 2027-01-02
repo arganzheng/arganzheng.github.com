@@ -527,7 +527,7 @@ def dispatch_forward(self, compile_native: bool):
 
 > [!NOTE] 另一套 CustomOp，和 SGLang 的同类做法
 > - **`hw_agnostic/`**：`vllm/model_executor/hw_agnostic/` 下有一个同名的 `CustomOp` 基类和它的两个子类（`RMSNorm`、`SiluAndMul`），带自己的一张 `op_registry_oot`。环境变量 `VLLM_USE_HW_AGNOSTIC=1` 打开时，[Transformers 建模后端](# "tip: vLLM 加载模型的一条路径：不用 vLLM 自己重写的模型文件，直接复用 Hugging Face Transformers 里的模型定义。")从这里取层；`llama.py` 这类 vLLM 自己实现的模型不受影响，用的仍是 `vllm/model_executor/layers/` 下的类。外部平台想两条路径都换掉，按 `docs/design/custom_op.md` 的写法，先用 `hw_agnostic.resolve(...)` 取到类，再调这个类的 `register_oot`；
-> - **SGLang**：v1.0.0 的 `RMSNorm` 继承 `BaseFusedOp`，也是按平台分方法，外层多了几样：环境变量 `SGLANG_FORCE_FUSED_OP_BACKEND` 可以全模型强制走某个后端（比如 `native`，用来排查数值），可以按 `priority` 挑后端，`enable_fused_op_trace` 能记下每次调用走了哪条路径。`RMSNorm` 在 CUDA 上仍落到 `forward_cuda`，方法体里用 `if` 在 `sgl_kernel` 的 `rmsnorm`、`fused_add_rmsnorm`、运行时编译的同名 kernel（默认只在 Blackwell 上走；`cast_x_before_out_mul=True` 的模型在别的卡上也走）、批不变 kernel 和 `forward_native` 之间挑，外层看不到这一层的选择。ROCm 上没开 AITER 时，它从 `vllm._custom_ops` 导入 `rms_norm`，调的就是 vLLM 的 `torch.ops._C.rms_norm`，没装 vLLM 才退到 `forward_native`：PyTorch 算子这一层确实与引擎无关。
+> - **SGLang**：v1.0.1 的 `RMSNorm` 继承 `BaseFusedOp`，也是按平台分方法，外层多了几样：环境变量 `SGLANG_FORCE_FUSED_OP_BACKEND` 可以全模型强制走某个后端（比如 `native`，用来排查数值），可以按 `priority` 挑后端，`enable_fused_op_trace` 能记下每次调用走了哪条路径。`RMSNorm` 在 CUDA 上仍落到 `forward_cuda`，方法体里用 `if` 在 `sgl_kernel` 的 `rmsnorm`、`fused_add_rmsnorm`、运行时编译的同名 kernel（默认只在 Blackwell 上走；`cast_x_before_out_mul=True` 的模型在别的卡上也走）、批不变 kernel 和 `forward_native` 之间挑，外层看不到这一层的选择。ROCm 上没开 AITER 时，它从 `vllm._custom_ops` 导入 `rms_norm`，调的就是 vLLM 的 `torch.ops._C.rms_norm`，没装 vLLM 才退到 `forward_native`：PyTorch 算子这一层确实与引擎无关。
 
 ### 3. 每个平台的方法里写什么
 

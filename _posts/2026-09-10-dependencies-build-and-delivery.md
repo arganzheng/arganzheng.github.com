@@ -8,7 +8,7 @@ catalog: true
 date: 2026-09-10
 ---
 
-> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布），FlashInfer 基于 0.7.6.post1，SGLang 基于 v1.0.0；讲历史的例子保留当时的版本。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
+> **更新 @2027-01-02**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布），FlashInfer 基于 0.7.6.post1，SGLang 基于 v1.0.1（2026-12-22 发布）；讲历史的例子保留当时的版本。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)讲怎样保证换了实现结果还对，[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)讲怎样保证一直快。这一篇讲交付：**一个 kernel 写好以后，怎样以二进制的形式到达用户的 GPU，并且在升级时不出事**。
 
@@ -247,7 +247,7 @@ Table: 一个 vLLM 进程会写的四类 JIT 缓存
 **JIT 缓存是交付物的一部分**：它不在任何安装包里，但决定了第一次启动要多花多少时间。所以两个引擎都想办法把它收拢，方便拷到另一台机器或挂到持久卷上：
 
 - vLLM 把 Inductor 和 Triton 的缓存都指到自己的编译缓存目录下；
-- SGLang v1.0.0 走得更远：`import sglang` 时把上表四类，连同 TileLang、Humming 的缓存目录，全部指到 `~/.cache/sglang/` 下。
+- SGLang v1.0.1 走得更远：`import sglang` 时把上表四类，连同 TileLang、Humming 的缓存目录，全部指到 `~/.cache/sglang/` 下。
 
 ### 6. 小结
 
@@ -465,35 +465,35 @@ flowchart TB
 
 PyPI 上两个引擎的元数据：
 
-| 依赖 | vLLM 0.35.0 | SGLang 1.0.0 |
+| 依赖 | vLLM 0.35.0 | SGLang 1.0.1 |
 |---|---|---|
-| `torch` | `==2.14.0` | `==2.14.1` |
+| `torch` | `==2.14.0` | `==2.15.0` |
 | `apache-tvm-ffi` | `==0.1.11` | `==0.1.11` |
-| `flashinfer-python` | `==0.7.6.post1` | `[cu13]==0.7.4` |
+| `flashinfer-python` | `==0.7.6.post1` | `[cu13]==0.7.7` |
 | `kernels`（Hugging Face 的 kernel hub 客户端） | 不依赖 | `>=0.14.1,<0.15` |
 
-Table: vLLM 0.35.0 与 SGLang 1.0.0 在 PyPI 元数据里与算子有关的版本约束
+Table: vLLM 0.35.0 与 SGLang 1.0.1 在 PyPI 元数据里与算子有关的版本约束
 
-TVM FFI 的版本一样，`torch` 差一个补丁版本，FlashInfer 差两个版本。两个 `==` 指向同一个包的两个版本，pip 无解，**两个引擎不能装进同一个 Python 环境**。后果有四个：
+TVM FFI 的版本一样，`torch` 差一个小版本，FlashInfer 差一个版本。两个 `==` 指向同一个包的两个版本，pip 无解，**两个引擎不能装进同一个 Python 环境**。后果有四个：
 
 1. **部署要分开**：两个引擎各用一个虚拟环境或一个镜像。想在同一个进程里同时用两边的代码（比如用 SGLang 的某个工具函数处理 vLLM 的输出）就做不到，Python 一个进程里只能导入一个 `flashinfer`；
-2. **修复到达的时间不同**：0.7.4 之后 FlashInfer 又发了 0.7.5、0.7.6、0.7.6.post1，这几个版本里修的问题，vLLM 0.35.0 的用户有，SGLang 1.0.0 的用户没有；反过来，0.7.6 新带来的问题（第七章）也只有 vLLM 碰到。同一个 FlashInfer bug 的报告，要先问清楚是哪个引擎、哪个版本；
-3. **JIT 缓存不共享**：FlashInfer 的缓存路径里带版本号，同一台机器上两个环境各编各的。SGLang 还把 FlashInfer 的工作目录挪到 `~/.cache/sglang/` 下，路径变成 `~/.cache/sglang/.cache/flashinfer/0.7.4/90a/`，和 vLLM 用的 `~/.cache/flashinfer/0.7.6.post1/90a/` 连上一级目录都不同；
+2. **修复到达的时间不同**：0.7.7 里修的问题，SGLang 1.0.1 的用户有，vLLM 0.35.0 的用户没有。融合 all-reduce 的工作区很大时会静默算错，就是这样一个修复（[《算子在库之间的流动》](/operators-flowing-between-libraries.html#3-钉不同版本的后果)）。谁拿到得早会来回换：19 天前的 SGLang 1.0.0 钉 0.7.4，比 vLLM 0.35.0 旧，没有 0.7.5 到 0.7.6.post1 的修复，也没碰到 0.7.6 新带来的问题（第七章）。同一个 FlashInfer bug 的报告，要先问清楚是哪个引擎、哪个版本；
+3. **JIT 缓存不共享**：FlashInfer 的缓存路径里带版本号，同一台机器上两个环境各编各的。SGLang 还把 FlashInfer 的工作目录挪到 `~/.cache/sglang/` 下，路径变成 `~/.cache/sglang/.cache/flashinfer/0.7.7/90a/`，和 vLLM 用的 `~/.cache/flashinfer/0.7.6.post1/90a/` 连上一级目录都不同；
 4. **共享库要同时兼容两个调用方的节奏**：FlashInfer 改了一个函数签名，先升级的引擎先改调用代码，另一个要等到下一次改钉版本才发现。[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)讲过这种契约在调用时才被检查。
 
 pip 逐个包求交集，卡在两个包上：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：vLLM 0.35.0 与 SGLang 1.0.0 为什么装不进同一个环境，拆开后各自的 FlashInfer 与 JIT 目录
+%% 图：vLLM 0.35.0 与 SGLang 1.0.1 为什么装不进同一个环境，拆开后各自的 FlashInfer 与 JIT 目录
 flowchart TB
-    Q["<b>pip install vllm==0.35.0 sglang==1.0.0</b><br/>• 同一个 Python 环境"]
+    Q["<b>pip install vllm==0.35.0 sglang==1.0.1</b><br/>• 同一个 Python 环境"]
     V["<b>vllm 0.35.0 的约束</b><br/>• torch==2.14.0<br/>• apache-tvm-ffi==0.1.11<br/>• flashinfer-python==0.7.6.post1"]
-    S["<b>sglang 1.0.0 的约束</b><br/>• torch==2.14.1<br/>• apache-tvm-ffi==0.1.11<br/>• flashinfer-python#91;cu13#93;==0.7.4"]
+    S["<b>sglang 1.0.1 的约束</b><br/>• torch==2.15.0<br/>• apache-tvm-ffi==0.1.11<br/>• flashinfer-python#91;cu13#93;==0.7.7"]
     X{"三个包逐个求交集"}
     NO["<b>torch、flashinfer-python 无解</b><br/>• 只有 tvm-ffi 能满足<br/>• 只能拆成两个环境"]
     E1["<b>环境 1：vLLM</b><br/>• FlashInfer 0.7.6.post1<br/>• ~/.cache/flashinfer/0.7.6.post1/90a/"]
-    E2["<b>环境 2：SGLang</b><br/>• FlashInfer 0.7.4<br/>• ~/.cache/sglang/.cache/flashinfer/0.7.4/90a/"]
+    E2["<b>环境 2：SGLang</b><br/>• FlashInfer 0.7.7<br/>• ~/.cache/sglang/.cache/flashinfer/0.7.7/90a/"]
     Q --> V
     Q --> S
     V --> X
@@ -505,7 +505,7 @@ flowchart TB
 
 **说明**：
 
-- `torch` 的 2.14.0 与 2.14.1 只差一个补丁版本，换成 `~=2.14.0` 就能同时满足；写成 `==` 是两个引擎各自的选择，理由在[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)里讲过。`[cu13]` 是 extra，只多拉几个依赖，不改变版本号的约束；
+- `torch` 的 2.14.0 与 2.15.0 差一个小版本，把 `==` 放宽成 `~=2.14.0` 也没有交集：`~=` 只放宽补丁号，2.15.0 不在 `2.14.*` 里。要装到一起，只能等一方改钉的版本；两边都写 `==` 的理由在[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)里讲过。`[cu13]` 是 extra，只多拉几个依赖，不改变版本号的约束；
 - 拆开以后，同一台 H100 上的 `sampling` 模块要在两个 JIT 目录里各编一次，两份产物互不可见；
 - SGLang 的目录多出一层 `sglang/.cache`，来自它启动时把 `FLASHINFER_WORKSPACE_BASE` 设成 `~/.cache/sglang`（`sglang/srt/environ.py` 的 `third_party_cache_defaults`），FlashInfer 在这个前缀后面再接 `.cache/flashinfer`。
 
@@ -574,9 +574,9 @@ PLATFORM_PLUGINS_GROUP = "vllm.platform_plugins"
 
 #### 4.2 SGLang：从 Hub 下载编好的 kernel
 
-SGLang v1.0.0 能从 Hugging Face 的 kernel hub 按需下载编译好的 kernel：不装整个库，只取一个 FlashAttention 3。`pyproject.toml` 声明了这个依赖：
+SGLang v1.0.1 能从 Hugging Face 的 kernel hub 按需下载编译好的 kernel：不装整个库，只取一个 FlashAttention 3。`pyproject.toml` 声明了这个依赖：
 
-```toml title="python/pyproject.toml：kernel hub 依赖（SGLang v1.0.0，节选）"
+```toml title="python/pyproject.toml：kernel hub 依赖（SGLang v1.0.1，节选）"
 [tool.kernels.dependencies]
 "kernels-community/sgl-flash-attn3" = 1
 ```
@@ -585,7 +585,7 @@ SGLang v1.0.0 能从 Hugging Face 的 kernel hub 按需下载编译好的 kernel
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：SGLang v1.0.0 加载 FlashAttention 3 kernel 的路径
+%% 图：SGLang v1.0.1 加载 FlashAttention 3 kernel 的路径
 flowchart TB
     A["<b>第一次调用 FA3</b><br/>• _load_fa3_kernels 带 @cache_once，每个进程只解析一次<br/>• 先读环境变量 SGLANG_USE_SGL_FA3_KERNEL"] --> E{"变量为真吗"}
     E -- "是（默认）" --> SGL["<b>sgl_fa3</b><br/>• sgl-fa3==0.1.0 包里编好的 FA3"]
@@ -597,7 +597,7 @@ flowchart TB
 
 对应的源码：
 
-```python title="python/sglang/kernels/ops/attention/flash_attention_v3.py：_load_fa3_kernels（SGLang v1.0.0，节选）"
+```python title="python/sglang/kernels/ops/attention/flash_attention_v3.py：_load_fa3_kernels（SGLang v1.0.1，节选）"
 SGL_FA3_KERNEL_REPO = "kernels-community/sgl-flash-attn3"
 SGL_FA3_KERNEL_REVISION = "v1"
 DEFAULT_FA3_KERNEL_LOCKFILE = "kernels.lock"
@@ -1581,10 +1581,10 @@ Table: 升级一个 pip 依赖与升级一个源码构建的依赖
    不报错。pip 不知道三类包之间有关系，照样装上。`import flashinfer` 时，cubin 的版本与 FlashInfer 不逐字相同，jit-cache 的版本 `0.7.4+cu130` 也不以 `0.7.6+` 开头，两类包都被忽略，各打一条「Ignoring incompatible …」警告；cubin 改为用到时下载，其余 kernel 现场编译。现象是首次启动特别慢。执行 `vllm download-kernels` 换成 0.7.6 的预编译包即可。
    </details>
 
-3. 同一台 H100 上，一个虚拟环境装 vLLM 0.35.0，另一个装 SGLang 1.0.0，都用默认设置。两边的 FlashInfer JIT 产物会写到哪里？能共用吗？
+3. 同一台 H100 上，一个虚拟环境装 vLLM 0.35.0，另一个装 SGLang 1.0.1，都用默认设置。两边的 FlashInfer JIT 产物会写到哪里？能共用吗？
 
    <details markdown="1"><summary>答案</summary>
-   vLLM 那边写到 `~/.cache/flashinfer/0.7.6.post1/90a/cached_ops/`；SGLang 在 `import sglang` 时把 `FLASHINFER_WORKSPACE_BASE` 设成 `~/.cache/sglang`，写到 `~/.cache/sglang/.cache/flashinfer/0.7.4/90a/cached_ops/`。不能共用：版本号不同，目录不同，即使基准目录相同，也会落在两个版本子目录里。
+   vLLM 那边写到 `~/.cache/flashinfer/0.7.6.post1/90a/cached_ops/`；SGLang 在 `import sglang` 时把 `FLASHINFER_WORKSPACE_BASE` 设成 `~/.cache/sglang`，写到 `~/.cache/sglang/.cache/flashinfer/0.7.7/90a/cached_ops/`。不能共用：版本号不同，目录不同，即使基准目录相同，也会落在两个版本子目录里。
    </details>
 
 4. 生产镜像装了 0.7.6.post1 的 jit-cache 并设置了 `FLASHINFER_DISABLE_JIT=1`。部署一个走 FlashInfer FA2 prefill、head_dim 为 512 的模型，会怎样？
@@ -1619,7 +1619,7 @@ Table: 升级一个 pip 依赖与升级一个源码构建的依赖
 
 [^q0]: `requirements/cuda.txt` 里改 `flashinfer-python` 一行，同时改受牵连的 `nvidia-cudnn-frontend` 约束，以及 vLLM 里直接写死 trtllm-gen cubin 名字的 `trtllm_bmm.py`。vLLM 的扩展不用重编，只重建镜像；cubin 与 jit-cache 由 `flashinfer download-kernels` 按已装的版本换新。这个文件在 CI 的 `run_all_patterns` 里，改了会跑全部测试，但 vLLM 绝大多数地方只探测能力，接口不兼容可能变成静默换后端，还要跑性能基准。上线后第一次启动：JIT 目录换成 `~/.cache/flashinfer/0.7.6/90a/`，旧缓存全部用不上，jit-cache 默认配置之外的模块现编，autotune 重新跑。四天后又改一次，是因为 0.7.6 给 H100 SXM 新加了一个 jit-cache 里没有的专用 MoE 模块，机器上有 `nvcc` 和 `ninja` 就会绕过已装的通用模块去现编，约 13.5 分钟，CI 超时；0.7.6.post1 改成有通用模块就用它。详见[第七章](#七升级一个外部库flashinfer-074--076)。
 
-[^q1]: 两个引擎的 PyPI 元数据各写了一个 `==`（vLLM 0.35.0 是 `flashinfer-python==0.7.6.post1`，SGLang 1.0.0 是 `==0.7.4`；`torch` 也差一个补丁版本），pip 无解，两者不能装进同一个 Python 环境，也不能在一个进程里同时使用。0.7.4 之后的修复只有 vLLM 的用户拿到，0.7.6 新带来的问题也只有 vLLM 碰到；FlashInfer 的 JIT 缓存路径带版本号，两边各编各的（SGLang 还把缓存基准目录挪到 `~/.cache/sglang/`）；FlashInfer 改了接口，先升级的一方先改代码，另一方要到下次改钉版本才发现。详见[第三章](#三引入外部算子的三种方式)。
+[^q1]: 两个引擎的 PyPI 元数据各写了一个 `==`（vLLM 0.35.0 是 `flashinfer-python==0.7.6.post1`，SGLang 1.0.1 是 `==0.7.7`；`torch` 也差一个小版本），pip 无解，两者不能装进同一个 Python 环境，也不能在一个进程里同时使用。0.7.7 里的修复只有 SGLang 的用户拿到，vLLM 的用户要等下一次改钉版本；FlashInfer 的 JIT 缓存路径带版本号，两边各编各的（SGLang 还把缓存基准目录挪到 `~/.cache/sglang/`）；FlashInfer 改了接口，先升级的一方先改代码，另一方要到下次改钉版本才发现。详见[第三章](#三引入外部算子的三种方式)。
 
 [^q2]: 按 commit 从源码构建（vLLM 的 8 个 `external_projects`）适合引擎要改它的代码、要用统一的编译设置与架构列表、或需要的改动还没进上游发布的库，代价是构建时间、wheel 体积和 ABI 都由引擎承担，升级要重编整个 wheel。pip 钉版本（FlashInfer）适合接口稳定、自己发版并负责预编译的库，代价是只能跟上游节奏、一个环境只能一个版本。运行时接入（vLLM 的 `vllm.general_plugins` 插件、SGLang 经 `kernels` 包从 Hugging Face Hub 下载 kernel）适合只有部分部署需要、引擎不想维护的实现，引擎不必发版，代价是兼容性交给部署者，出错时只表现为能力探测失败、静默回退。详见[第三章第 5 节](#5-三种方式的对照)。
 

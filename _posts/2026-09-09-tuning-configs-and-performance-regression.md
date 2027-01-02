@@ -8,7 +8,7 @@ catalog: true
 date: 2026-09-09
 ---
 
-> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布），SGLang 是 v1.0.0，FlashInfer 是 0.7.6.post1，Megatron-LM 是 core_v0.21.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
+> **更新 @2027-01-02**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布），SGLang 是 v1.0.1（2026-12-22 发布），FlashInfer 是 0.7.6.post1，Megatron-LM 是 core_v0.21.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
 
 [《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)讲的是换了实现之后结果还对不对。这一篇讲另一半：线上跑的是不是最快的做法，下一个版本会不会悄悄变慢。
 
@@ -1024,9 +1024,9 @@ fused_moe 加载器读不到的：9
 
 ### 3. 方案三：离线调优表
 
-在代表性的形状上离线测出最优值，存成文件，运行时查表。vLLM 的 369 个 JSON 是这一类。SGLang v1.0.0 也有一份同样格式的表（它的 Triton MoE kernel 改编自 vLLM），但多做了一件事，把 Triton 版本放进了目录名：
+在代表性的形状上离线测出最优值，存成文件，运行时查表。vLLM 的 369 个 JSON 是这一类。SGLang v1.0.1 也有一份同样格式的表（它的 Triton MoE kernel 改编自 vLLM），但多做了一件事，把 Triton 版本放进了目录名：
 
-```python title="sglang/srt/layers/moe/moe_runner/triton_utils/fused_moe_triton_config.py：get_moe_configs（v1.0.0，节选）"
+```python title="sglang/srt/layers/moe/moe_runner/triton_utils/fused_moe_triton_config.py：get_moe_configs（v1.0.1，节选）"
 # We found that using the fused_moe_kernel config from Triton 3.1.0
 # with Triton 3.2.0 results in negative performance gains,
 # so we also include the Triton version as a key for finding
@@ -1045,7 +1045,9 @@ config_file_path = os.path.join(
 )
 ```
 
-源码里开头的注释是两个长行，这里折成四行。节选之后的代码是：当前 Triton 版本的目录里没有这个文件时，按版本号从新到旧依次找别的目录，找到就用，并打一条「Fallback to triton version …」的警告。SGLang 的 `configs/` 下有 `triton_3_1_0` 到 `triton_3_8_0` 九个目录，共 405 个文件。
+源码里开头的注释是两个长行，这里折成四行。节选之后的代码是：当前 Triton 版本的目录里没有这个文件时，按版本号从新到旧依次找别的目录，找到就用，并打一条「Fallback to triton version …」的警告。SGLang 的 `configs/` 下有 `triton_3_1_0` 到 `triton_3_8_0` 九个目录，共 458 个文件。
+
+v1.0.1 自己就会走到这条回退：它钉的 PyTorch 2.15.0 带的是 Triton 3.9，目录却只到 `triton_3_8_0`，所以查到的都是在 3.8.0 或更早版本上调的参数。表还能用，是不是仍然最优，要在 3.9 上重新量才知道；**引擎升一次 PyTorch，离线表就可能整体落后一个 Triton 版本**。
 
 **它解决的**：运行时零开销（一次字典查找），没有冷启动；选择可解释（日志里有文件路径）；调优可以花几个小时，因为只做一次。
 
@@ -1375,9 +1377,9 @@ vLLM v0.35.0 在自己的 CI 里没有这样一道门禁（第六章第 1 节）
 
 ### 2. SGLang：在测试里写死界限
 
-SGLang v1.0.0 的性能测试是普通的单元测试，界限直接写在代码里。其中一个跑的正好是 Mixtral-8x7B、TP=2：
+SGLang v1.0.1 的性能测试是普通的单元测试，界限直接写在代码里。其中一个跑的正好是 Mixtral-8x7B、TP=2：
 
-```python title="test/registered/basic_perf/test_moe_throughput.py：Mixtral-8x7B 在两块卡上的吞吐（SGLang v1.0.0，节选）"
+```python title="test/registered/basic_perf/test_moe_throughput.py：Mixtral-8x7B 在两块卡上的吞吐（SGLang v1.0.1，节选）"
 register_cuda_ci(est_time=268, stage="nightly", runner_config="2-gpu-large")
 ...
         check_perf(
@@ -1647,4 +1649,4 @@ $ perf_gate.py check baseline.json H200 b1.json
 
 [^q4]: 拦不住。CI 里与 MoE 相关的是 `MoE Kernels`（改了 `fused_moe/` 包括 `configs/` 就触发，但只比数值）和 JIT 监视器的端到端测试（只抓预热后的编译与 autotune）。性能基准分 kernel 层（`benchmark_moe.py`、`benchmark_moe_defaults.py`）和引擎层（`.buildkite/performance-benchmarks/`，含 Mixtral-8x7B TP=2 的 latency 与 throughput 用例），都要手动运行；`compare-json-results.py` 只输出比值和颜色，不以失败退出。发现变慢靠人看结果，判断前先用均值差和标准误排除噪声；其中 latency、throughput 用例没有固定后端，v0.35.0 在 H100 上测的是 FlashInfer，不是读调优文件的 Triton。定位按「后端 → 调优文件命中 → kernel 层对比 → 用 `VLLM_TUNED_CONFIG_FOLDER` 换配置复原」逐层进行，再用 `git log -- <配置文件>`、`git log -L ':^def fused_moe_kernel(:…'` 缩小提交范围，必要时 `git bisect run`。详见[第六章](#六性能回归体系)。
 
-[^q5]: 给主力用例设一道性能门禁：在固定机型上跑，和仓库里存的基线比，慢出阈值就让检查失败。要定五件事：基线和代码放在一起、改动走评审；按机型分开存；阈值由同一版本重复运行的波动定，再放宽一些；至少拦慢的一边，快出阈值时提醒换基线；换基线要写原因、由负责人签字。SGLang v1.0.0 在测试里写死界限，例如 Mixtral-8x7B、两块卡的输出吞吐不低于 2660 token/s，单边、每晚跑；Megatron-LM core_v0.21.0 按机型存基线文件，取第 5 到 20 步耗时的中位数，上下 5% 都不通过。vLLM v0.35.0 自己的 CI 里没有这样的检查。门禁只管得到它跑的用例。详见[第七章](#七性能门禁)。
+[^q5]: 给主力用例设一道性能门禁：在固定机型上跑，和仓库里存的基线比，慢出阈值就让检查失败。要定五件事：基线和代码放在一起、改动走评审；按机型分开存；阈值由同一版本重复运行的波动定，再放宽一些；至少拦慢的一边，快出阈值时提醒换基线；换基线要写原因、由负责人签字。SGLang v1.0.1 在测试里写死界限，例如 Mixtral-8x7B、两块卡的输出吞吐不低于 2660 token/s，单边、每晚跑；Megatron-LM core_v0.21.0 按机型存基线文件，取第 5 到 20 步耗时的中位数，上下 5% 都不通过。vLLM v0.35.0 自己的 CI 里没有这样的检查。门禁只管得到它跑的用例。详见[第七章](#七性能门禁)。

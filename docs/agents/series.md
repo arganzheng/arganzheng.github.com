@@ -445,8 +445,7 @@ Only what the repo does not show. Series are named by key.
 
 - Pinned checkouts live next to the blog repo (git worktrees of `../pytorch` / `../vllm`):
   `communication-and-interconnect`: `../nccl-v2.32.3`, `../nccl-tests-v2.22.0`, `../pytorch-v2.16.0`, `../vllm-v0.35.0`,
-  `../megatron-core-v0.21.0`, `../DeepEP` (v1.2.1). Two of its posts are still on the old baseline (`../nccl` v2.28.9-1,
-  `../nccl-tests` v2.18.3, `../pytorch-v2.12.0`, `../vllm-v0.23.0`): 《NCCL 架构》 and 《推理侧的通信》.
+  `../megatron-core-v0.21.0`, `../DeepEP` (v1.2.1).
 - `deep-dive-into-pytorch`: `../pytorch-v2.16.0` for the whole series (overview, posts, recap, deck). The overview says why
   it differs from the inference series.
 - `large-scale-training`: `../pytorch-v2.16.0`, `../megatron-core-v0.21.0`, `../deepspeed-v0.20.4`,
@@ -543,7 +542,7 @@ Only what the repo does not show. Series are named by key.
 
 ## 《算子工程》
 
-- One baseline for the whole series: vLLM v0.35.0, SGLang v1.0.0, FlashInfer 0.7.6.post1, PyTorch v2.14.0, torchtitan
+- One baseline for the whole series: vLLM v0.35.0, SGLang v1.0.1, FlashInfer 0.7.6.post1, PyTorch v2.14.0, torchtitan
   v0.5.0, Megatron-LM core_v0.21.0, TE v2.22.0, Megatron-Bridge v0.8.0 (《算子开发》 uses the same set). Examples about a migration, deprecation or upgrade keep the versions of the event.
 - vLLM IR is being deprecated: use it only as a deprecation example, never as "how to add an operator".
 - 01 (inference) and 02 (training) stay separate posts, 03 compares them. Some redundancy is fine; each post must read on its
