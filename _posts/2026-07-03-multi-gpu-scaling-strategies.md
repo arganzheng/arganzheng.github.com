@@ -34,7 +34,7 @@ flowchart TB
     end
     subgraph CUT["装不下：切开，每种切法带来一种通信"]
         direction TB
-        TP["<b>TP：一个 Linear 放不下（第三章）</b><br/>• 层内按列切、按行切，成对用<br/>• 每层两次 All-Reduce，频率最高<br/>• 直接加在一步的时间上，要留在机内"]
+        TP["<b>TP：一个 Linear 放不下（第三章）</b><br/>• 层内按列切、按行切，成对用<br/>• 每层两次 All-Reduce，频率最高<br/>• 直接加在一步的时间上，要留在 NVLink 域内"]
         PP["<b>PP：整个模型太大（第四章）</b><br/>• 按层分成 Stage<br/>• 只在 Stage 边界传一次 hidden_states，可以跨机<br/>• 单个请求不会变快，要同时放几个 microbatch"]
         EP["<b>EP：Expert 太多，放不下、也读不过来（第五章）</b><br/>• 按 Expert 分到各张卡，每张卡只存、只读自己那几个<br/>• 用的就是 DP × TP 那些卡，不额外占卡<br/>• 每个 MoE 层一次 Dispatch、一次 Combine<br/>• 副本要一起走每一步，热门 Expert 多放几份"]
         CP["<b>CP：上下文太长（第六章）</b><br/>• 按 token 切<br/>• PCP 每层收齐 K、V，DCP 合并部分结果"]
@@ -42,7 +42,7 @@ flowchart TB
         PP -- "MoE：大头是 Expert" --> EP
         EP -- "权重放下了，轮到上下文" --> CP
     end
-    COMBO["<b>组合起来（第七章）</b><br/>• rank 按 DP × PP × PCP × TP 排布，TP 在最内层<br/>• 机内走 NVLink，跨机走网卡，差一个数量级<br/>• 让通信和计算重叠，减少同步点<br/>• 觉得慢时，先分清是带宽不够还是在等人<br/>• 按模型规模和场景选组合"]
+    COMBO["<b>组合起来（第七章）</b><br/>• rank 按 DP × PP × PCP × TP 排布，TP 在最内层<br/>• NVLink 域内和走网卡差一个数量级<br/>• 域是一台 8 卡机器，或一个 NVL72 机柜<br/>• 让通信和计算重叠，减少同步点<br/>• 觉得慢时，先分清是带宽不够还是在等人<br/>• 按模型规模和场景选组合"]
     Q -- "吞吐" --> DP
     Q -- "容量" --> TP
     DP -- "整组卡再复制 N 份" --> COMBO
@@ -68,7 +68,7 @@ flowchart TB
 - **DP：整个模型复制一份**（[第二章](#二dp-data-parallelism复制整份模型)）：DP（Data Parallelism）和其余四种不是一类。它的前提就是一组卡已经装得下，所以叠加时总在最外层。
 - **通信的位置与频率**（[TP](#6-每步要传多少)、[PP](#2-一个请求怎样走过各个-stage)、[EP](#2-ep-的五个阶段)、[CP](#2-按-token-切以后缺什么)）：TP 是每层两次，PP 是每个 Stage 边界一次。Llama-3-70B 有 80 层，TP 每步要做 160 次 All-Reduce，PP 分 4 个 Stage 只传 3 次。频率差这么多，直接决定了哪种切法可以跨机器。
 - **混合并行与 rank 布局**（[rank 的排布](#1-rank-的排布)、[怎样选组合](#6-怎样选组合)）：vLLM 把 TP 排在最内层，让 rank 相邻、通信最频繁的 TP 组落在同一台机器里。DP 的副本整体复制，排在最外层。
-- **通信落在哪条链路上**（[第七章第 2 节](#2-哪种通信走哪条链路)）：同一个 All-Reduce，走 NVLink 和走网卡差一个数量级。「TP 留在机内、PP 可以跨机器」不是要背的口诀，是从链路带宽推出来的。
+- **通信落在哪条链路上**（[第七章第 2 节](#2-哪种通信走哪条链路)）：同一个 All-Reduce，走 NVLink 和走网卡差一个数量级。「TP 留在机内、PP 可以跨机器」不是要背的口诀，是从链路带宽推出来的。换成 NVL72 机柜，界线就从一台机器变成一个机柜。
 - **让通信不出现在关键路径上**（[重叠](#4-通信的时候算点别的)、[排查](#5-觉得通信慢按什么顺序查)）：重叠能把通信藏到计算后面，但藏不掉同步点，最慢的 rank 不到，大家都得等。所以排查时先分清：是带宽打满了，还是在等某个 rank。
 
 | 遇到的问题 | 用什么 | 切的是什么 | 卡之间传什么 |
@@ -363,7 +363,9 @@ Table: H100、TP = 8 时按大小选择 All-Reduce 实现（v0.35.0 默认配置
 >
 > 同样是 NCCL，它可以把卡连成环（Ring）、连成树（Tree），或者让 NVSwitch 做加法（NVLS），取决于消息大小和卡的连接方式，见[《NCCL 架构（上）》的「候选：哪些算法和协议能用」一章](/nccl-architecture-initialization-topology-channels-and-tuning-table.html#八候选哪些算法和协议能用)。
 
-### 8. 为什么 TP 要留在一台机器里
+### 8. 为什么 TP 要留在一个 NVLink 域里
+
+用 NVLink 直接连在一起的一组 GPU，叫一个 **NVLink 域**。8 卡 H100 机器里，它就是这台机器的 8 张卡，所以平常说「TP 留在一台机器里」。
 
 #### 8.1 每一次都直接加到这一步的时间上
 
@@ -391,16 +393,26 @@ $$
 | 走哪里 | 每张卡的单向带宽 | 一次 4 MiB | 每步 160 次 |
 |---|---:|---:|---:|
 | 机内 NVLink | 450 GB/s | 16 µs | 2.6 ms |
+| NVL72 机柜内的 NVLink，可以跨主机 | 900 GB/s | 8 µs | 1.3 ms |
 | 跨机 400 Gb/s 网卡（IB 或 RoCE） | 50 GB/s | 147 µs | 23.5 ms |
 
-Table: 同一次 All-Reduce 走机内和跨机的传输时间下限（TP = 8 的数据量）
+Table: 同一次 All-Reduce 在三种链路上的传输时间下限（TP = 8 的数据量）
 
-拿它和这一步的计算比。每张卡至少要把 17.6 GB 权重和 256 个请求的 KV（每个请求 2350 个 token，合计约 24.6 GB）读一遍，42.2 GB ÷ 3.35 TB/s ≈ 12.6 ms：
+拿它和 H100 上这一步的计算比。每张卡至少要把 17.6 GB 权重和 256 个请求的 KV（每个请求 2350 个 token，合计约 24.6 GB）读一遍，42.2 GB ÷ 3.35 TB/s ≈ 12.6 ms：
 
 - **走机内**，通信 2.6 ms，是计算的一小部分；
 - **走跨机**，通信 23.5 ms，比计算还长。
 
 小数据也躲不过去：每次跨机至少要多等几微秒到几十微秒，160 次加起来就是几毫秒。
+
+#### 8.3 NVL72：域是一个机柜，TP 可以跨主机
+
+GB200、GB300 的 NVL72 机柜里有 18 台主机，每台 4 张卡，72 张卡全在一个 NVLink 域里（硬件见[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html#2-nvswitchany-to-any-全带宽)）。这时要看的是域，不是主机：
+
+- **TP = 8 跨两台主机也没有问题**。通信走 NVLink，就是上表的第二行，比 H100 机内还快一倍。
+- **出了机柜还是走网卡**，TP 组不能跨机柜。
+- **放得开，不等于要开大**。TP 从 8 变成 16，每张卡要收的数据几乎不变（1.75 份变成 1.875 份），计算却只剩一半，通信占的比例反而接近翻倍。这种卡的显存也更大，GB200 每张 186 GB，Llama-3-70B 的 141 GB 权重一张就放得下。所以仍然取「装得下、够快」的最小值。
+- **All-Reduce 的实现要跟着换**。vLLM 自己写的那个只能在一台主机内用，跨主机时由 FlashInfer 来做，见[《推理侧的通信（上）》](/inference-communication-small-all-reduce-bypassing-nccl.html#5-按拓扑各能用谁)。
 
 > [!NOTE] Java 经验参照：热循环里的屏障
 >
@@ -735,10 +747,13 @@ All-Gather 的份数随卡数一直涨，All-to-All 最多 8 份。8 张卡时�
 | 场景 | `--all2all-backend` |
 |---|---|
 | 单机、卡不多 | 默认的 `auto` |
+| 一个 NVL72 机柜以内 | 默认的 `auto`，它会选 `flashinfer_nvlink_one_sided`：发送方经 NVLink 直接写进对方的显存 |
 | 多机，以 prefill 为主 | `deepep_high_throughput` |
 | 多机，以 decode 为主 | `deepep_low_latency` |
 
 Table: 常用的 EP 通信后端
+
+NVL72 那一行有条件：不带 LoRA，没有手动指定 `--moe-backend`，权重是 BF16 / FP16、NVFP4 或按 128 × 128 分块的 FP8。不满足时 `auto` 退回 All-Gather 的做法，启动日志里会写原因。
 
 DeepEP 怎样实现，见[《MoE 的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html)。
 
@@ -790,6 +805,12 @@ vLLM 的做法是先分再合：
 Table: DeepSeek-V3 分到 16 张卡，每张卡的权重
 
 80 GB 的 H100 放得下，剩下的留给 KV。
+
+#### 5.5 EP 分到 64 张卡：八台机器，还是一个机柜
+
+EP 的卡越多，每张卡存的 Expert 越少，能留给 KV 的显存越多。但在 8 卡机器上，卡一多就要出机器。EP = 64 时，一张卡的其余 63 个对端里只有 7 个在同一台机器上，其余 56 个都要走网卡。按上一节的估算，一个 Token 发 7.5 份，约 6.7 份经过网卡。
+
+NVL72 的一个机柜有 72 张卡，64 张的 EP 组整个放在 NVLink 域里，7.5 份都走每卡单向 900 GB/s 的 NVLink，是 400 Gb/s 网卡的 18 倍。**在 NVL72 上受益最大的是 EP，不是 TP**。两种机器上各走哪条链路，[第七章第 2 节](#2-哪种通信走哪条链路)有图。
 
 ### 6. MoE 的副本要一起走每一步
 
@@ -999,10 +1020,21 @@ graph TB
 | 链路 | 单向带宽 | 适合放什么 |
 |---|---:|---|
 | 机内 NVLink / NVSwitch（H100） | 每卡 450 GB/s | TP，8 张卡以内的 EP |
+| NVL72 机柜内的 NVLink / NVSwitch | 每卡 900 GB/s | TP，72 张卡以内的 EP，同一机柜里的 PP |
 | 机内 PCIe 5.0 x16 | 64 GB/s | 每步的输入和结果，量很小 |
 | 跨节点 400 Gb/s 网卡（InfiniBand 或 RoCE） | 每卡 50 GB/s | PP，跨机的 EP |
 
-Table: 三种链路的带宽与用途
+Table: 几种链路的带宽与用途
+
+同样的并行配置，放在不同的机器上，走的链路也不同。以 DP = 16 × TP = 4、打开 EP 的 64 张卡为例，看 GPU 0 要和谁通信：
+
+![DP 16 × TP 4、打开 EP：64 张卡放在 8 台 8 卡机器和一个 NVL72 机柜上，GPU 0 和其他卡各走哪条链路](/img/in-post/multi-gpu-scaling-strategies-nvlink-domain.svg)
+
+**说明**：
+
+- **TP 没有变化**：两边都在一台机器里，走 NVLink。
+- **EP 变化最大**：左边的 63 个对端里有 56 个要走网卡，右边一个都没有。
+- **每台主机只有 4 张卡**，所以右边的 EP 组跨了 16 台主机。启动时仍要按多机来配，只是数据不经过网卡。
 
 跨机时要确认网卡能直接读写显存（GPUDirect RDMA），否则数据要绕到内存里再走一遍。
 
@@ -1100,8 +1132,8 @@ Table: 应用侧常见的通信现象
 |---|---|
 | 一张卡装得下，也够快 | 只用 DP，一卡一个副本 |
 | 一张卡装不下，或者单个请求不够快 | 机内 TP，取装得下、够快的最小值 |
-| 一台机器装不下 | TP = 8，再加 PP |
-| 大型 MoE | 很多个副本，打开 EP |
+| 一台机器装不下 | 8 卡机器：TP = 8，再加 PP<br/>NVL72：先在机柜内把 TP 开到装得下，出机柜才加 PP |
+| 大型 MoE | 很多个副本，打开 EP；有 NVL72 时，EP 组不出机柜 |
 | MoE 的长上下文 | 加 DCP 省 KV，加 PCP 缩短 prefill |
 | 以上都定了，还要更多吞吐 | 整套复制几份 |
 
@@ -1141,7 +1173,7 @@ Table: 同一种并行策略，训练和推理的差别
 ## 八、本文小结
 
 - **DP** 复制整份模型，加吞吐，不加单个请求的速度。请求按负载分发，各副本的前缀缓存互不可见。
-- **TP** 把每一层切开：一对 Linear 先 Column Parallel、再 Row Parallel，中间的 softmax 和 SiLU 留在本卡算。单个请求变快，KV 也按 Head 切开。代价是每层两次 All-Reduce，都要等，所以留在一台机器里。
+- **TP** 把每一层切开：一对 Linear 先 Column Parallel、再 Row Parallel，中间的 softmax 和 SiLU 留在本卡算。单个请求变快，KV 也按 Head 切开。代价是每层两次 All-Reduce，都要等，所以留在一个 NVLink 域里：8 卡机器是一台机器，NVL72 是一个机柜。
 - **PP** 按层分成 Stage，只在 Stage 边界传 `hidden_states`，适合跨机器。单个请求不会变快，要靠足够的并发填满各个 Stage，最慢的 Stage 决定多久出来一个 microbatch。
 - **EP** 把完整的 Expert 分到所有副本的卡上。MoE 已经省了计算，EP 分担的是权重的存放和读取，计算总量不变。默认用 All-Gather 加 Reduce-Scatter，卡多了改成 All-to-All；副本里还有 TP 时，先各分一份 Token 再交换；所有副本必须一起走每一步。
 - **CP** 按 token 切。PCP 搬 K、V，让几张卡分着读 prompt，省时间；DCP 搬 Q 和部分结果，让几张卡分着存 KV，省显存。
@@ -1191,4 +1223,4 @@ Table: 同一种并行策略，训练和推理的差别
 
 [^q0]: 装得下、只是不够快，就用 DP 复制整份模型，各副本服务不同的请求。装不下就切：TP 把每一层切开，权重和 KV Head 都按卡分；PP 按层分成 Stage，每个 Stage 存自己那些层的权重和 KV；EP 把 MoE 的 Expert 分到各卡，每张卡只存、只读自己那几个；CP 按 token 切，PCP 分担 prompt 的计算，DCP 分担 KV 的存储。详见[第二](#二dp-data-parallelism复制整份模型)至[第六章](#六cp-context-parallelism长上下文按-token-切)。
 [^q1]: DP：权重存几份，前缀缓存不共享。TP：每层两次 All-Reduce，下一层要等它做完，Llama-3-70B 每步 160 次。PP：单个请求不会变快，并发不够时有空闲。EP：每个 MoE 层都要跨卡交换 Token，所有副本必须一起走每一步，热门 Expert 会拖慢所有卡。CP：PCP 每层要 All-Gather KV，而且不省显存；DCP 每层要合并部分结果。详见[第二](#二dp-data-parallelism复制整份模型)至[第六章](#六cp-context-parallelism长上下文按-token-切)。
-[^q2]: 总卡数是 DP × PP × PCP × TP，TP 在最内层，所以同一个 TP 组的 rank 相邻，走机内 NVLink（H100 每卡单向 450 GB/s）。PP 每个 microbatch 只传一次 `hidden_states`，可以跨机器走网卡（400 Gb/s 约合单向 50 GB/s）。EP 组跨过所有副本，卡多时也要走网卡。详见[第七章](#七组合起来rank-怎样排通信走哪条链路)。
+[^q2]: 总卡数是 DP × PP × PCP × TP，TP 在最内层，所以同一个 TP 组的 rank 相邻，走机内 NVLink（H100 每卡单向 450 GB/s）。PP 每个 microbatch 只传一次 `hidden_states`，可以跨机器走网卡（400 Gb/s 约合单向 50 GB/s）。EP 组跨过所有副本，卡多时也要走网卡；在 NVL72 上，一个机柜的 72 张卡都走 NVLink。详见[第七章](#七组合起来rank-怎样排通信走哪条链路)。

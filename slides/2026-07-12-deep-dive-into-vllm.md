@@ -1034,12 +1034,12 @@ flowchart TB
 
 <!-- v -->
 
-### TP 为什么要留在一台机器里
+### TP 为什么要留在一个 NVLink 域里
 
 ![两张卡的时间条：先等最慢的卡，再一起传，传完才能往下算](/img/in-post/multi-gpu-scaling-strategies-all-reduce-critical-path.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#8-为什么-tp-要留在一台机器里](/multi-gpu-scaling-strategies.html#8-为什么-tp-要留在一台机器里)。256 个请求同时 decode，一次合并 4 MiB：机内 16 µs，跨机 147 µs，每步 160 次。假设 GPU 1 每段慢 20 µs，只画传输。
+原文：[/multi-gpu-scaling-strategies.html#8-为什么-tp-要留在一个-nvlink-域里](/multi-gpu-scaling-strategies.html#8-为什么-tp-要留在一个-nvlink-域里)。NVLink 域在 8 卡机器上是一台机器，在 NVL72 上是一个机柜（72 张卡，每卡单向 900 GB/s，4 MiB 约 8 µs）；EP 64 卡也不出机柜。256 个请求同时 decode，一次合并 4 MiB：机内 16 µs，跨机 147 µs，每步 160 次。假设 GPU 1 每段慢 20 µs，只画传输。
 </aside>
 
 <!-- v -->
