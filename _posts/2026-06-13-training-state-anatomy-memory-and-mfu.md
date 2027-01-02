@@ -107,7 +107,7 @@ flowchart TB
 | 五 | 张量之外的开销 | CUDA context、NCCL、allocator<br/>80 GB 逐项扣到 61–72 GiB<br/>对账工具与对象总表 |
 | 六 | 算力账 | 6N 的来源<br/>注意力的 s² 项<br/>三档模型的 step 下限 |
 | 七 | MFU 与 HFU | PaLM 的定义<br/>重计算的影响<br/>同一个例子算两遍<br/>公开的参考水平<br/>用代码对账 |
-| 八 | 小结 | 要点、公式速查、源码位置 |
+| 八 | 小结 | 要点、公式速查 |
 | 九 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
@@ -299,7 +299,7 @@ Table: 一个 1024×1024 线性层在 bf16 + Adam 下的五份字节
 - 加到 4.0 以后，bf16 相邻两个数相隔 0.0313，0.01 不到一半，加多少次都是 4.0。准确值是 10.00，差了六成。
 - 这里把 1000 个相同的数顺序相加，是为了看清原因。真实梯度有正有负，all-reduce 也不是逐个相加，误差没有这么极端。
 
-Megatron 因此在 bf16 训练下**默认**用 fp32 累加和归约梯度。反向算出一层的 bf16 `param.grad`，hook 立刻把它加进常驻的 fp32 `param.main_grad`，随后释放。bf16 梯度只在一层反向的瞬间存在，所以是 2 + 4 + 12，不是 2 + 2 + 4 + 12。这份 fp32 梯度也是 DP 归约的对象，通信字节数随之翻倍。
+Megatron 因此在 bf16 训练下**默认**用 fp32 累加和归约梯度（`accumulate_allreduce_grads_in_fp32`，要关就加 `--grad-reduce-in-bf16`）。反向算出一层的 bf16 `param.grad`，hook 立刻把它加进常驻的 fp32 `param.main_grad`，随后释放。bf16 梯度只在一层反向的瞬间存在，所以是 2 + 4 + 12，不是 2 + 2 + 4 + 12。这份 fp32 梯度也是 DP 归约的对象，通信字节数随之翻倍。
 
 **bf16 梯度的 16 字节配置仍然可用**，要把两件事分开看：
 
@@ -643,7 +643,7 @@ Table: caching allocator 的三个数
 > [!NOTE] memory_stats 里常看的计数器
 > `torch.cuda.memory_stats()` 的键形如 `"{stat}.{pool}.{current|peak|allocated|freed}"`：
 >
-> - `allocated_bytes`、`reserved_bytes`：上面的两个数，带 `.peak` 的是峰值。
+> - `allocated_bytes`、`reserved_bytes`：上面的两个数，带 `.peak` 的是峰值。Megatron 加 `--log-memory-to-tensorboard` 后，日志里每次都会记下这两个数。
 > - `active_bytes`：活着的 block，加上已释放但 stream 事件未完成、暂不能复用的 block。
 > - `inactive_split_bytes`：碎片，即切出来的空闲部分，因为相邻 block 在用而合并不了。
 > - `requested_bytes`：用户实际请求的字节，与 `allocated_bytes` 之差是对齐的开销。
@@ -1024,26 +1024,7 @@ Table: 公式速查
 
 三档模型的数字见[第三章第 6 节](#6-三档模型的常驻状态)（常驻状态）、[第四章第 5 节](#5-三档模型的激活与-logits)（激活）和[第六章第 3 节](#3-三档模型的-floptoken-与-step-时间下限)（FLOP 与下限）。
 
-### 3. 本篇涉及的源码位置
-
-| 路径 | 内容 |
-|---|---|
-| Megatron Core 0.21.0 `megatron/training/theoretical_memory_usage.py` | `compute_weight_and_optimizer_memory()`：按结构公式算参数量、最重分片，内部 `num_bytes_per_parameter()` 返回 18 或 $$6 + 12/d$$<br/>`compute_activation_memory()`（SP + 选择性重计算，每层 $$18 + 4f/h$$，除以 TP）<br/>`compute_activation_memory_without_sp()`（每层 $$10 + 24/t$$，×1.05）<br/>`report_theoretical_memory()` 按 `sequence_parallel` / `recompute_granularity` 选分支 |
-| Megatron Core 0.21.0 `docs/user-guide/features/dist_optimizer.md` | 每参数字节表：fp16 20 / $$4 + 16/d$$，bf16 18 / $$6 + 12/d$$，fp32 16 / $$8 + 8/d$$ |
-| Megatron Core 0.21.0 `megatron/training/training.py` | `num_floating_point_operations()` 及内层 `transformer_flops()`（各层前向 FLOP 加总后乘 3，不含重计算）<br/>`training_log()` 计算 `throughput`（TFLOP/s/GPU）、在 `--log-memory-to-tensorboard` 时记录 `torch.cuda.memory_stats()` 的 `reserved_bytes` / `allocated_bytes`、首次报告时调用 `report_theoretical_memory()` 与 `report_memory()`<br/>`compute_throughputs_and_append_to_progress_log()` |
-| Megatron Core 0.21.0 `megatron/core/transformer/attention.py`、`mlp.py` | `SelfAttention.estimate_flops()`（投影项加按 $$\sum L_i^2$$ 算、已因果减半的分数项）、`MLP.estimate_flops()`（SwiGLU 三个矩阵） |
-| Megatron Core 0.21.0 `megatron/training/utils/common_utils.py` | `report_memory()`：allocated / max allocated / reserved / max reserved（/ device memory used） |
-| Megatron Core 0.21.0 `megatron/training/arguments.py` | `validate_args()`：bf16 下默认 `accumulate_allreduce_grads_in_fp32 = True`（18 字节的来源），`--grad-reduce-in-bf16` 关闭 |
-| Megatron Core 0.21.0 `megatron/core/distributed/distributed_data_parallel.py`、`param_and_grad_buffer.py` | 反向 hook `param.main_grad.add_(param.grad.data)`；`_ParamAndGradBuffer` 的连续梯度 buffer，dtype 由 `grad_reduce_in_fp32` 决定 |
-| Megatron Core 0.21.0 `megatron/core/transformer/transformer_config.py` | `TransformerConfig.recompute_granularity` / `recompute_method` / `recompute_num_layers` |
-| PyTorch 2.16.0 `torch/cuda/memory.py` | `memory_stats()`（键 `allocated_bytes` / `reserved_bytes` / `active_bytes` / `inactive_split_bytes` / `requested_bytes` / `num_alloc_retries` / `num_ooms`）、`memory_allocated()`、`memory_reserved()`、`max_memory_allocated()`、`mem_get_info()`、`memory_summary()`、`_record_memory_history()` |
-| PyTorch 2.16.0 `c10/core/AllocatorConfig.h`、`AllocatorConfig.cpp` | `kMinBlockSize` 512、`kSmallSize` 1 MiB、`kSmallBuffer` 2 MiB、`kMinLargeAlloc` 10 MiB、`kRoundLarge` 2 MiB、`large_segment_size()` 默认 20 MiB；环境变量 `PYTORCH_ALLOC_CONF`（旧名 `PYTORCH_CUDA_ALLOC_CONF`）与 `expandable_segments` 等选项 |
-| PyTorch 2.16.0 `c10/cuda/CUDACachingAllocator.cpp` | caching allocator 本体：segment / block、小池与大池、expandable segments |
-| PyTorch 2.16.0 `aten/src/ATen/cuda/CublasHandlePool.cpp` | `getChosenWorkspaceSize()`：Hopper / Blackwell 默认 32 MiB cuBLAS workspace，`CUBLAS_WORKSPACE_CONFIG` 覆盖 |
-
-Table: 本篇涉及的源码位置
-
-### 4. 配套代码
+### 3. 配套代码
 
 [`ai-learning-labs/large-scale-training/`](https://github.com/arganzheng/ai-learning-labs/tree/main/large-scale-training) 里，`01_state_toys.py` 是本篇在 CPU 上的四个小实验（`bytes`、`activations`、`flops`、`timeline`），`train-ledger/` 是第七章第 5 节的账本。都不需要 GPU；文中的 H100 数字是按公式算的账。
 

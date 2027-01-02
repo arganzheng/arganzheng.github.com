@@ -80,7 +80,7 @@ flowchart TB
 | 五 | 算错的卡：重跑一遍，分清三种原因 | 三种结论<br/>Megatron 的状态机<br/>torchtitan 的重放<br/>确定性 |
 | 六 | 换掉这张卡 | 归因与隔离<br/>开训前体检 |
 | 七 | 演练 | 拖慢一个 rank、篡改一个梯度 |
-| 八 | 小结 | 要点、三框架、源码位置、配套代码 |
+| 八 | 小结 | 要点、三框架、配套代码 |
 | 九 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
@@ -97,7 +97,7 @@ Table: 本文的章节安排
 
 Table: 4 个 rank 的整段时间（CPU、gloo 实测，第七章的演练）
 
-四个数几乎一样，看不出谁慢。原因是梯度归约要所有人到齐：快的 rank 早就算完了，停在 all-reduce 里等 rank 2。**每个 rank 的 step 时间，量到的都是最慢那个 rank 的速度。**
+四个数几乎一样，看不出谁慢。原因是梯度归约要所有人到齐：快的 rank 早就算完了，停在 all-reduce 里等 rank 2。DDP 在反向的最后调 `finalize_backward()`（`reducer.cpp`），逐个 bucket 等归约完成，`backward()` 才返回。**每个 rank 的 step 时间，量到的都是最慢那个 rank 的速度。**
 
 只看一个快的 rank，还会得出错误的结论：它的大部分时间花在 all-reduce 里，看起来像「通信慢了」。
 
@@ -402,7 +402,7 @@ Table: gpu_sniff_test 的五个测试
 
 ### 3. 每次加入前体检：NVRx 的健康检查
 
-`ft_launcher` 在每次 rendezvous 之前检查本节点，没过的不能加入：
+`ft_launcher` 在每次 rendezvous 之前检查本节点，没过的不能加入。检查项都在 `shared_utils/health_check.py`：
 
 - **默认查**：GPU 状态（ECC、Xid、温度、功耗，经 <span class="inline-tip" data-tip="NVIDIA Management Library，查询 GPU 状态与拓扑的管理库">NVML</span>），网卡链路状态。
 - **按配置查**：存储能否访问，外部的节点检查服务。
@@ -534,23 +534,7 @@ Table: 想演练的故障与注入的方式
 
 Table: 三框架在找慢卡、找错卡上各有什么
 
-### 4. 本篇涉及的源码位置
-
-| 路径 | 内容 |
-|---|---|
-| Megatron Core 0.21.0 `megatron/core/utils.py` | `StragglerDetector` |
-| Megatron Core 0.21.0 `megatron/core/rerun_state_machine.py` | `RerunStateMachine`、错误注入 |
-| Megatron Core 0.21.0 `megatron/core/distributed/param_and_grad_buffer.py`、`megatron/training/losses.py` | 两处校验点 |
-| Megatron Core 0.21.0 `megatron/training/gpu_sniff_test.py`、`determinism.py` | 体检；确定性开关的检查 |
-| Megatron Core 0.21.0 `megatron/core/fault_injector.py` | 故障注入 |
-| NVRx 0.7.1 `attribution/straggler/straggler.py`、`reporting.py` | `Detector`；两种分数 |
-| NVRx 0.7.1 `shared_utils/health_check.py` | GPU、网卡、存储检查 |
-| torchtitan v0.5.0 `torchtitan/observability/sdc_replayer.py` | `SDCReplayer` |
-| PyTorch 2.16.0 `torch/csrc/distributed/c10d/reducer.cpp` | DDP 在 `finalize_backward()` 里等归约 |
-
-Table: 本篇涉及的源码位置
-
-### 5. 配套代码
+### 4. 配套代码
 
 [`ai-learning-labs/large-scale-training/`](https://github.com/arganzheng/ai-learning-labs/tree/main/large-scale-training) 里 `09_ft_toys.py` 的 `straggler` 用 4 个 CPU 进程演示第二章的判据。
 

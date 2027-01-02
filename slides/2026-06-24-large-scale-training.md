@@ -145,7 +145,7 @@ MFU 不含重计算，能换算成训练天数；HFU 含重计算，只说明 GP
 
 <aside class="notes" markdown="1">
 原文 /parallelism-strategies-which-state-to-shard.html。
-TP 的通信夹在每一层的计算中间，很难藏起来，所以留在 NVLink 内，$$N_t \le 8$$。PP 传得最少、又能重叠，放最远。DP 的量不小，但能藏在反向里。组合顺序 TP → CP → PP → DP。
+TP 的通信夹在每一层的计算中间，很难藏起来，所以留在 NVLink 域内，8 卡机器上 $$N_t \le 8$$。PP 传得最少、又能重叠，放最远。DP 的量不小，但能藏在反向里。组合顺序 TP → CP → PP → DP。
 405B（TP 8 / PP 16 / DP 128）每个 step：TP 237 GB 走 NVLink，DP 12.6 GB、PP 1.07 GB 走 IB；每卡常驻 13 GB，在途激活可达 73 GB。
 </aside>
 
@@ -373,6 +373,16 @@ m 个 micro-batch：默认 3N·m；延迟归约 (m + 2)N；再加前向后不释
 原文 /thousand-gpu-configuration-deriving-parallelism.html。
 s = 8192，每个 step 4M token。候选 A：TP8 / PP4（v = 4）/ DP32，b = 1、m = 16，气泡 4.7%，每卡 54.6 GB，不重计算，预期 MFU 42%。
 为什么不用 FSDP：每卡每个 step 只有 4096 个 token，FSDP128 默认要传 282 GB、5.6 s；调开关降到 53 GB、1.1 s 时，每卡显存又到 89 GB。候选 A 的 DP 通信是 13.2 GB、0.26 s。
+</aside>
+
+<!-- v -->
+
+### 换成 NVL72：域大了，TP 不必跟着大
+
+![8 卡 H100 机器与 NVL72 机柜上 TP 组和 EP 组各占多大、走哪条链路](/img/in-post/thousand-gpu-configuration-deriving-parallelism-nvlink-domain.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第二章第 5 节。TP 的边界是 NVLink 域，不是主机：NVL72 上 TP8 跨两台主机，0.94 GB 走 900 GB/s 是 1.0 ms。t 从 8 开到 32，通信量几乎不变，每卡计算缩到四分之一，通信占比从 12% 涨到 51%，所以公开的 405B 配方在 NVL72 上只用 TP 2 到 4。受益最大的是专家并行，64 卡一组仍在域内。
 </aside>
 
 <!-- v -->

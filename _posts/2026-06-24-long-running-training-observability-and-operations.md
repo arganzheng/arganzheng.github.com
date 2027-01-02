@@ -97,7 +97,7 @@ flowchart TB
 | 四 | 停住：找到缺席的那个 rank | 决策树 · 完整走查 · 缺 dump 怎么办 · 赶在退出前取证 · 成因 · 演练 |
 | 五 | 变慢：step 从 12 秒变成 40 秒 | 四种原因的样子 · 四个查询 · 从节点到卡 · 渐渐变慢 · 两份 trace 做差 |
 | 六 | 值班与成本 | 开训清单 · 值班手册 · 复盘 · 一次事故多少钱 · 先修什么 |
-| 七 | 本文小结 | 要点 · 源码位置 · 配套代码 |
+| 七 | 本文小结 | 要点 · 配套代码 |
 | 八 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
@@ -392,7 +392,7 @@ flowchart TB
 
 同步训练里，一个 rank 没有发起某次集合通信，其余的就会在那里一直等，直到 PyTorch 的 watchdog 判定超时（默认 10 分钟，torchtitan 训练期默认 100 秒）。报超时的都是**在等的** rank，不是肇事的那个。
 
-**Flight Recorder**（FR）就是为此准备的：每个 rank 把最近 2000 次集合通信的操作、形状、状态和调用栈记在内存里，超时后写成一个文件，叫 dump。把各 rank 的 dump 按序号对齐，第一个对不上的地方就是答案。记哪些字段、有哪些环境变量、分析器怎样对齐，见[《通信调优与排障（下）》](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html#五flight-recorder按序号对齐各-rank-的记录)；超时到进程退出的过程，见[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html#八错误处理与超时watchdog-与-abort-hook)。本章讲值班时怎样用它。
+**Flight Recorder**（FR）就是为此准备的：每个 rank 把最近 2000 次集合通信的操作、形状、状态和调用栈记在内存里，超时后写成一个文件，叫 dump。它是挂在通信调用上的一组 hook（`FlightRecorderHook.cpp`）：`onPre` 在发起前登记一条，`onResult` 在完成时改状态，`onAbort` 在超时后写文件。把各 rank 的 dump 按序号对齐，第一个对不上的地方就是答案。记哪些字段、有哪些环境变量、分析器怎样对齐，见[《通信调优与排障（下）》](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html#五flight-recorder按序号对齐各-rank-的记录)；超时到进程退出的过程，见[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html#八错误处理与超时watchdog-与-abort-hook)。本章讲值班时怎样用它。
 
 ### 1. 先看有没有超时
 
@@ -946,30 +946,7 @@ Table: 五项改进的投入与收益
 - **渐渐变慢**：两份 trace 拆成七项做差，前提是开训时存了一份。
 - **成本**：1024 卡上一次 hang 约 2,000 美元，一个 MFU 点一个月约 4.4 万美元。
 
-### 2. 本篇涉及的源码位置
-
-| 路径 | 关键符号 |
-|---|---|
-| **PyTorch v2.16.0** | |
-| `torch/csrc/distributed/c10d/hooks/FlightRecorderHook.cpp` | `onPre`、`onResult`、`onAbort` |
-| `torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCLUtils.cpp`、`ProcessGroupNCCL.cpp` | `timeoutWatchdog`、`handleWatchdogFailure`、`abortProcess` |
-| `torch/distributed/flight_recorder/fr_trace.py`、`components/` | `torchfrtrace` 的入口、对齐与报错 |
-| `torch/distributed/debug/` | `start_debug_server` |
-| `torch/distributed/run.py`、`torch/distributed/elastic/agent/server/local_elastic_agent.py` | 日志参数；替 worker 设 `TORCH_NCCL_ASYNC_ERROR_HANDLING=1` |
-| `torch/cuda/memory.py` | `memory_stats` |
-| **Megatron Core 0.21.0** | |
-| `megatron/core/timers.py`、`megatron/core/utils.py` | `Timers`、`StragglerDetector` |
-| `megatron/training/training.py` | `training_log`；收到信号先存 checkpoint 再退出 |
-| **torchtitan v0.5.0** | |
-| `torchtitan/observability/metrics.py`、`structured_logger/` | `MetricsProcessor`、每 rank 的 JSONL、`generate_gantt_trace` |
-| `torchtitan/components/optim/optim.py` | `Optim._update`：更新前检查是否有限 |
-| `torchtitan/distributed/utils.py` | `init_distributed`：三个 FR 变量 |
-| **NVRx 0.7.1** | |
-| `src/nvidia_resiliency_ext/fault_tolerance/timeout_dump/` | 终止前取栈 |
-
-Table: 本篇涉及的源码位置
-
-### 3. 配套代码
+### 2. 配套代码
 
 [`ai-learning-labs/large-scale-training/`](https://github.com/arganzheng/ai-learning-labs/tree/main/large-scale-training) 里的 `train-ledger/` 是本篇的完整文件：
 

@@ -222,7 +222,7 @@ DTensor 是「带着座位图的张量」：除了本卡的数值，还记着它
 
 ### 1. 一次运行是一个 Python 函数
 
-torchtitan 没有 YAML。一次运行就是一个返回 `Trainer.Config` 的函数，`run_train.sh` 用 `MODULE` 和 `CONFIG` 两个环境变量选中它。本篇的配置照着官方 recipe `llama3_8b()` 写：
+torchtitan 没有 YAML。一次运行就是一个返回 `Trainer.Config` 的函数，`run_train.sh` 用 `MODULE` 和 `CONFIG` 两个环境变量选中它。本篇的配置照着官方 recipe `llama3_8b()` 写（`torchtitan_recipes/models/llama3.py`）：
 
 ```python title="runs/titan/ledger_llama3_1b.py"
 """train-ledger / runs/titan/ledger_llama3_1b.py -- Llama 3.2 1B shape, 8 GPUs: FSDP 4 x TP 2.
@@ -296,6 +296,8 @@ def llama3_1b_fsdp4_tp2() -> Trainer.Config:
 - **批次**：按 token 数定。每个 DP 副本 16,384 个 token，四个副本合起来每步 8 条序列。没写 `num_tokens_per_train_step`，所以没有梯度累积。
 - **`fsdp_reshard_after_forward`**：前向算完要不要释放参数，第五章讲。
 - **重计算**：`DefaultActivationRematConfig()` 保存矩阵乘法和 TP 通信的输出，其余在反向时重算。
+
+模型的规模写在 `torchtitan/models/llama3/flavors.py`：`build_model_config("1B", …)` 按名字找到那一档的层数、维度和头数。
 
 配置是一棵树：model、optim、dataloader 等每个组件都有自己的 `Config`，`Config.build()` 造出实例。模型的每一层也是如此，所以能精确到某个 `Linear` 用哪种实现，第八章打开上下文并行就靠这一点。
 
@@ -684,9 +686,10 @@ stage 0 的参数也被 FSDP 切开了。要在什么时候取回？如果每个
 
 ### 4. 换调度就是换一张表
 
-执行器不关心表是怎么来的：
+执行器不关心表是怎么来的。torchtitan 在 `_build_pipeline_schedule()`（`distributed/pipeline_parallel.py`）里选表：
 
 - **交错、zero-bubble**：重写 `_calculate_single_rank_operations()`，生成另一张计算表，后面几步变换照用。zero-bubble 把反向拆成 `I`（对输入求导）和 `W`（对权重求导）两种动作。
+- **按名字选**：`pipeline_parallel_schedule` 写调度的名字，由 PyTorch 的 `get_schedule_class()` 换成对应的类。
 - **手写**：`pipeline_parallel_schedule_csv` 指定一个 CSV，由 `_load_csv()` 读进来。
 
 一条 `step` 里谁先谁后完全摆在表上，换调度不用改执行代码。Megatron、DeepSpeed、PyTorch 三种写法的取舍见《三个框架对比》的[「进程组与 1F1B：写在哪一层」](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html#五进程组与-1f1b写在哪一层)一节。
@@ -710,7 +713,7 @@ config = apply_transforms(config, [
 
 一共改了三处：
 
-- **输入**：`Decoder` 在预处理时沿 token 维切给各 `cp` rank，默认连续切。
+- **输入**：`Decoder` 在预处理时调 `shard_tensors()`（`distributed/context_parallel.py`），沿 token 维切给各 `cp` rank，默认连续切。
 - **attention**：换成下表两种做法之一。
 - **参数**：形状不变。`cp` 轴并入 FSDP 的分片轴，参数因此切得更细，梯度归约也覆盖这条轴。
 
@@ -720,6 +723,8 @@ config = apply_transforms(config, [
 | `Ulysses…` | 用 all-to-all 把「按 token 切」换成「按 head 切」，每张卡算完整序列的一部分 head，算完再换回来 | head 数能被 TP × CP 整除 |
 
 Table: torchtitan 两种 CP attention 的区别
+
+两种做法的类都在 `models/common/attention/cp_attention.py`；第一种的收集由 `cp_all_gather_tensors()` 完成，和 `shard_tensors()` 在同一个文件。
 
 第一种为什么只要收齐 K、V：每个 token 用自己的 Q 去查所有 token 的 K、V，所以 Q 各算各的，K、V 要齐。用分组查询注意力时 K、V 的头数少于 Q，要传的更少。通信量的推导见《并行策略全景》的[「上下文并行」](/parallelism-strategies-which-state-to-shard.html#四上下文并行)一节。
 
@@ -736,26 +741,6 @@ Table: torchtitan 两种 CP attention 的区别
 5. **流水线是一张动作表**：取回、归约、收发都是表里的一行，所以能和 FSDP 自由组合。
 
 三个框架到这里都各自读完了。下一篇 [《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)用同一个模型、同样的卡数，把显存和通信摆在一起比。
-
-本篇涉及的源码位置（torchtitan v0.5.0 与 PyTorch 2.16.0）：
-
-| 路径 | 内容 | 本文 |
-|---|---|---|
-| `torchtitan/train.py`、`trainer.py`、`training_engine.py` | `Trainer`：取数、日志、`train_step()`<br/>`TrainingEngine`：`initialize()`、`forward_backward()`、`optim_step()` | 第三、六章 |
-| `torchtitan/config/` | `TrainingConfig`、`PrecisionConfig`、`ParallelismConfig`、`CommConfig`<br/>`configurable.py`：`Config.build()`<br/>`transform/context_parallel.py`：`ContextParallelTransform` | 第三、八章 |
-| `torchtitan/distributed/parallelism_context.py` | `ParallelismContext`：`from_config()`、`build_mesh()`、`get_mesh()` | 第二章 |
-| `torchtitan/models/base/{module,sharding,model}.py` | `Module._parallelize()`、`ShardingConfig`<br/>`BaseModel.parallelize()`、`pipeline()` | 第四章 |
-| `torchtitan/models/common/decoder_sharding.py`、`linear/linear.py` | 各种层的布局声明<br/>`ColumnParallelLinear`、`RowParallelLinear` | 第四章 |
-| `torchtitan/models/llama3/flavors.py`、`torchtitan_recipes/models/llama3.py` | `build_model_config()`、`_1b()`<br/>可以直接跑的 `llama3_8b()`、`llama3_70b()` | 第三章 |
-| `torchtitan/distributed/fsdp.py` | `apply_fsdp_to_decoder()`、`get_fsdp_reshard_after_forward_policy()`、`linear_param_shard_placements()` | 第五章 |
-| `torchtitan/distributed/pipeline_parallel.py` | `pipeline_llm()`、`_build_pipeline_schedule()`、`_pipeline_module_split()` | 第七章 |
-| `torchtitan/models/common/attention/cp_attention.py`、`distributed/context_parallel.py` | `AllGatherKV…InnerAttention`、`Ulysses…InnerAttention`<br/>`cp_all_gather_tensors()`、`shard_tensors()` | 第八章 |
-| `torchtitan/components/`、`observability/`、`distributed/utils.py` | 数据、优化器、checkpoint、loss<br/>指标、profiler<br/>`clip_grad_norm_()`、`dist_sum_tensor()`、`set_pg_timeouts()` | 第六章 |
-| `torch/distributed/device_mesh.py`、`tensor/_api.py` | `DeviceMesh`、`init_device_mesh()`<br/>`DTensor.redistribute()`、`to_local()`、`full_tensor()` | 第二章 |
-| `torch/distributed/fsdp/_fully_shard/` | `_fully_shard.py`：`fully_shard()`、`FSDPModule`<br/>`_fsdp_state.py`：三个 hook<br/>`_fsdp_param_group.py`：`unshard()`、`wait_for_unshard()`、`reshard()`、`_backward_prefetch()`<br/>`_fsdp_collectives.py`：`foreach_all_gather()`、`foreach_reduce()` | 第五、六章 |
-| `torch/distributed/pipelining/{schedules,stage,_backward}.py` | `Schedule1F1B`、`_Action`、`_PipelineScheduleRuntime`、`_add_unshard_reshard()`、`_add_reduce_grad()`、`_add_send_recv()`<br/>`PipelineStage` | 第七章 |
-
-Table: 本篇涉及的源码位置
 
 配套代码在 [`ai-learning-labs/large-scale-training/`](https://github.com/arganzheng/ai-learning-labs/tree/main/large-scale-training)：`03_06_one_param.py` 打印第六章小模型的每一步，是单进程模拟；`05_torchtitan_toys.py` 用 CPU 进程真的建网格、转换布局、跑 `fully_shard`，并记录每个 hook 前后参数的形状和精度。都不需要 GPU。
 

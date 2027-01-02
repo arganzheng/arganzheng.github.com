@@ -158,7 +158,7 @@ flowchart TB
 | 七 | 一个参数的一生与 train_step | 小模型的数值<br/>真实配置的时刻表<br/>四个回调 |
 | 八 | 1F1B | 三段循环、收发合并、归约的时机 |
 | 九 | Megatron-FSDP | 何时该用、三条路径、v2 的三段内存 |
-| 十 | 本文小结 | 要点、源码位置、配套代码 |
+| 十 | 本文小结 | 要点、配套代码 |
 | 十一 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
@@ -658,6 +658,8 @@ Table: 只切优化器状态与全切开的对比
 
 Table: Megatron Core 0.21.0 的三条 FSDP 路径
 
+前两条路径共用一个工厂函数 `FullyShardedDataParallel()`（`megatron/core/distributed/fsdp/mcore_fsdp_adapter.py`），它按版本号返回 `mcore_adapter_v1.py` 或 `mcore_adapter_v2.py` 里的包装类。PyTorch 后端是另一个文件 `torch_fully_sharded_data_parallel.py`。
+
 - **v1** 沿用 buffer 的思路，整个模型选一个 `ShardingStrategy`，更新仍由 `DistributedOptimizer` 完成。
 - **v2** 的接口接近 PyTorch 的 `fully_shard`，每个 Transformer 层调用一次，下一节细看。
 - **PyTorch 后端**直接调用 `fully_shard`。除了表里的限制，还要求不绑定 embedding 与输出层、不用 fp16。
@@ -728,25 +730,6 @@ flowchart TB
 5. **6 字节省不掉时**，用 TP / PP 切模型，或者换 Megatron-FSDP 把参数也切开。
 
 下一篇 [《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)用同一个小模型，看把参数也切开之后，参数什么时候取回、什么时候释放。
-
-本篇涉及的源码位置（Megatron Core 0.21.0）：
-
-| 路径 | 内容 | 本文 |
-|---|---|---|
-| `megatron/core/parallel_state.py` | `initialize_model_parallel()`（`order`、`num_distributed_optimizer_instances`、`create_gloo_process_groups`）<br/>`RankGenerator`、`generate_masked_orthogonal_rank_groups()` | 第三章 |
-| `megatron/core/process_groups_config.py`、`hyper_comm_grid.py` | `ProcessGroupCollection`、`HyperCommGrid`：显式传递的进程组 | 第三章 |
-| `megatron/core/model_parallel_config.py` | `ModelParallelConfig`：各并行度、`sequence_parallel`、四个回调、`deallocate_pipeline_outputs` | 第七章 |
-| `megatron/core/tensor_parallel/layers.py` | `ColumnParallelLinear`、`RowParallelLinear`、`VocabParallelEmbedding`<br/>`LinearWithGradAccumulationAndAsyncCommunication`<br/>`set_tensor_model_parallel_attributes()`、`param_is_not_tensor_parallel_duplicate()` | 第四章 |
-| `megatron/core/tensor_parallel/mappings.py` | `_CopyToModelParallelRegion` 等成对的通信<br/>`all_to_all_sp2hp()` / `all_to_all_hp2sp()`（Ulysses 式） | 第四章 |
-| `megatron/core/distributed/distributed_data_parallel.py`、`distributed_data_parallel_config.py` | `DistributedDataParallel`：`_make_forward_pre_hook()`、`_make_backward_post_hook()`、`no_sync()`、`start_grad_sync()` / `finish_grad_sync()`、`start_param_sync()`、`zero_grad_buffer()`<br/>`DistributedDataParallelConfig`：两个 `overlap_*`、`bucket_size`、`grad_reduce_in_fp32` | 第五章 |
-| `megatron/core/distributed/param_and_grad_buffer.py`、`finalize_model_grads.py` | `_ParamAndGradBuffer`、`_ParamAndGradBucket`、`_ParamAndGradBucketGroup`、`shard_buffer()`、`group_params_for_buffers()`<br/>`finalize_model_grads()` | 第五章 |
-| `megatron/core/optimizer/distrib_optimizer.py`、`optimizer.py` | `DistributedOptimizer`：`_build_gbuf_range_map()`、`_build_model_gbuf_param_range_map()`、`_build_model_and_main_param_groups()`、`_copy_model_grads_to_main_grads()`、`_copy_main_params_to_model_params()`、`step_with_ready_grads()`<br/>`MixedPrecisionOptimizer`、`Float16OptimizerWithFloat16Params`、`ChainedOptimizer` | 第六章 |
-| `megatron/core/pipeline_parallel/schedules.py`、`p2p_communication.py` | `get_forward_backward_func()`、`forward_backward_no_pipelining()`、`forward_backward_pipelining_without_interleaving()`、`forward_backward_pipelining_with_interleaving()`<br/>`deallocate_output_tensor()`、`custom_backward()`<br/>`P2PCommunicator` | 第八章 |
-| `megatron/core/distributed/fsdp/` | `mcore_fsdp_adapter.py` 的工厂函数 `FullyShardedDataParallel()`<br/>`mcore_adapter_v1.py`、`mcore_adapter_v2.py`<br/>`src/megatron_fsdp/fully_shard.py` 的 `ShardingStrategy`、`fully_shard_model()`、`fully_shard_optimizer()`<br/>`megatron_fsdp.py` 的 `MegatronFSDP`<br/>`uneven_dtensor.py` | 第九章 |
-| `megatron/core/distributed/torch_fully_sharded_data_parallel.py` | PyTorch FSDP2 后端 | 第九章 |
-| `megatron/training/training.py`、`arguments.py`、`config/common_config.py` | `pretrain()`、`setup_model_and_optimizer()`、`wrap_model_chunks_with_ddp()`、`train()`、`train_step()`、`training_log()`<br/>`validate_args()`：`accumulate_allreduce_grads_in_fp32` 的默认值 | 第三、七章 |
-
-Table: 本篇涉及的源码位置
 
 配套代码在 [`ai-learning-labs/large-scale-training/`](https://github.com/arganzheng/ai-learning-labs/tree/main/large-scale-training)：`03_06_one_param.py` 打印第七章小模型的每一步，并核对三个框架得到同样的新参数，是单进程模拟，不需要 GPU；`03_megatron_toys.py` 用两个 CPU 进程真的跑一遍 reduce-scatter 和 all-gather，并生成 rank 列表与 1F1B 次序。
 

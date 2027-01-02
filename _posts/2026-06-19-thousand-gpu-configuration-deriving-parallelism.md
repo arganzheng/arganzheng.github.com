@@ -9,7 +9,7 @@ updated: 2026-12-30
 date: 2026-06-19
 ---
 
-> **更新 @2026-12-30**：版本为 Megatron Core 0.21.0、torchtitan v0.5.0、DeepSpeed 0.20.4、PyTorch 2.16.0。与本篇有关的变化：torchtitan 的重计算改成按 region 点名，默认几乎不重算矩阵乘法，并能把选中的激活搬到 CPU；H100 上的 Float8 训练已从 torchtitan 移除。
+> **更新 @2027-01-02**：版本为 Megatron Core 0.21.0、torchtitan v0.5.0、DeepSpeed 0.20.4、PyTorch 2.16.0。与本篇有关的变化：torchtitan 的重计算改成按 region 点名，默认几乎不重算矩阵乘法，并能把选中的激活搬到 CPU；H100 上的 Float8 训练已从 torchtitan 移除。第二章新增一节，讲换到 GB200 / GB300 NVL72 时 TP、EP、PP、DP 各怎么变。
 
 [《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)算出了一个训练任务的字节账和 FLOP 账，[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)讲了每种并行切哪种状态、通信多少，[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)把这些做法对到了 Megatron、DeepSpeed、torchtitan 的代码上。本篇和下篇把它们用到一个具体任务上：一个 70B 的 dense 模型，1024 张 H100。
 
@@ -78,12 +78,12 @@ flowchart TB
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 一 | 总览 | 全过程与本篇的主线 |
-| 二 | 输入与三个硬约束 | 模型与集群<br/>三个与配置无关的数<br/>显存、链路、global batch 三条约束 |
+| 二 | 输入与三个硬约束 | 模型与集群<br/>三个与配置无关的数<br/>显存、链路、global batch 三条约束<br/>NVL72 上 TP 的上限 |
 | 三 | 定并行度 | TP 为什么取 8<br/>PP 取几<br/>交错之后在途激活多少<br/>DP 用 ZeRO-1 还是 FSDP<br/>什么时候要 CP<br/>候选 A 与 B 的对照 |
 | 四 | 定 micro-batch | b 小的代价<br/>b 大的代价<br/>三个框架里怎么设 |
 | 五 | 放不下时：重计算与 offload | 三种重计算的代价<br/>按层重计算：b = 2 时省多少<br/>Megatron 与 torchtitan 怎么配<br/>激活 offload |
 | 六 | 预期 MFU：七项各留多少 | 七项损失<br/>七项的预算<br/>余量与目标 42% |
-| 七 | 本文小结 | 要点<br/>源码位置 |
+| 七 | 本文小结 | 要点<br/>配套代码 |
 | 八 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
@@ -149,7 +149,7 @@ $$
 8 \times \frac{7}{8} \times 8192 \times 8192 \times 2 \approx 0.94\text{ GB}
 $$
 
-一层一个 micro-batch 要搬 0.94 GB。同样这一层的计算，按 989 TFLOPS 算约 5.8 ms，按实际能跑到的六成多约 9 ms（第六章第 2 节）。0.94 GB 走 NVLink 要 2.1 ms，可以和计算重叠；走网卡要 19 ms，比计算还长一倍。所以 **TP 组不能跨出一个节点**，$$t \le 8$$。
+一层一个 micro-batch 要搬 0.94 GB。同样这一层的计算，按 989 TFLOPS 算约 5.8 ms，按实际能跑到的六成多约 9 ms（第六章第 2 节）。0.94 GB 走 NVLink 要 2.1 ms，可以和计算重叠；走网卡要 19 ms，比计算还长一倍。所以 **TP 组不能跨出 NVLink 域**。8 卡的 H100 机器上，一个域就是一个节点，$$t \le 8$$。
 
 其余三种并行的通信量都小得多，可以走网卡：
 
@@ -164,7 +164,43 @@ Table: 四种并行每 step 每卡的通信量（$$N_{local}$$ 是 TP、PP 切�
 
 通信时间超了不会跑不起来，只会变慢，所以除了 TP 这一条，其余通信量是用来比较候选的指标，不是约束。
 
-### 5. 约束三：global batch 是给定的
+### 5. NVL72 上，TP 组可以跨主机，但不必开得更大
+
+上一节的限制是 NVLink 域，不是主机。GB200 NVL72 把这两者分开了：一个机柜 18 个计算托盘，每个托盘是一台主机、4 张卡，72 张卡全在一个 NVLink 域里，每卡单向 900 GB/s（硬件见[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html#2-nvswitchany-to-any-全带宽)）。
+
+![8 卡 H100 机器与 NVL72 机柜上的 TP 组和专家并行组。左边两个节点各 8 张卡，一个 TP8 组占满一个节点，走 NVLink 搬 0.94 GB 要 2.1 ms，TP16 要跨节点走网卡，约 20 ms。右边一个机柜 18 个托盘、每个 4 张卡，TP8 占两个托盘，跨主机仍走 NVLink，要 1.0 ms；64 张卡的专家并行组占 16 个托盘，也在域内；出机柜才走网卡](/img/in-post/thousand-gpu-configuration-deriving-parallelism-nvlink-domain.svg)
+
+**说明**：
+
+- **TP8 跨了两台主机，通信照样快**。同样搬 0.94 GB，H100 的 NVLink 要 2.1 ms，NVL72 要 1.0 ms；走网卡要 19 ms。
+- **出了机柜还是网卡**。72 卡以外，差距从 9 倍变成 18 倍，TP 组更不能跨机柜。
+
+域大了，$$t$$ 是不是该跟着开大？通信量几乎不变，每张卡的计算却按 $$t$$ 缩短，通信占的比例每翻一倍 $$t$$ 就接近翻倍：
+
+| $$t$$ | 每层每 micro-batch 的通信量 | 走 900 GB/s 的 NVLink | 每层计算（沿用上节 9 ms 的口径） | 通信 ÷ 计算 |
+|---:|---:|---:|---:|---:|
+| 8 | 0.94 GB | 1.0 ms | 9 ms | 12% |
+| 16 | 1.01 GB | 1.1 ms | 4.5 ms | 25% |
+| 32 | 1.04 GB | 1.2 ms | 2.3 ms | 51% |
+
+Table: NVL72 上把 TP 开大，通信占比的变化（计算仍按 H100 算；Blackwell 算得更快，占比还要更高）
+
+所以 NVL72 放宽的是 TP 的上限，不是推荐值。NVIDIA 公开的 Llama 3.1 405B 配方里，1024 张 H100 用 TP 8，256 张 GB200 或 GB300 只用 TP 2 到 4。单卡显存大了，不用靠 TP 把模型切那么细，是其中一个原因。
+
+四种并行在 NVL72 上的变化：
+
+| 并行方式 | 8 卡 H100 机器 | NVL72 |
+|---|---|---|
+| TP | 上限 8，一个节点 | 上限放宽到一个机柜；显存放得下就取小 |
+| 专家并行（EP） | 超过 8 就跨节点，all-to-all 走网卡 | 受益最大：64 卡一组仍在域内，DeepSeek-V3 的公开配方取 32 到 64 |
+| PP | 走网卡，量小 | 同一机柜内的相邻 stage 走 NVLink，跨机柜的走网卡 |
+| DP | 走网卡，靠重叠藏起来 | 跨机柜的部分不变 |
+
+Table: NVLink 域从 8 卡变成 72 卡，四种并行各有什么变化
+
+表里的公开配方见 Megatron Bridge 的[性能汇总](https://github.com/NVIDIA-NeMo/Megatron-Bridge/blob/main/docs/performance-summary.md)和[历史版本](https://github.com/NVIDIA-NeMo/Megatron-Bridge/blob/main/docs/performance-summary-archive.md)。本篇后面仍按 8 卡一台的 H100 算。
+
+### 6. 约束三：global batch 是给定的
 
 每 step 的 512 条序列由训练配方决定，它影响收敛，不是性能参数。配置能决定的只是它怎么切：
 
@@ -208,7 +244,7 @@ $$
 
 ### 1. TP 为什么取 8
 
-上限是 8（第二章第 4 节）。剩下的问题是取 8 还是更小的 4。
+H100 机器上的上限是 8（第二章第 4 节）。剩下的问题是取 8 还是更小的 4。
 
 TP 从 8 降到 4，每张卡的静态状态和每层激活都翻倍：一层一个 micro-batch 的激活从 342 MB 涨到 684 MB。PP 救不了激活：流水线把层分给更多 stage，每个 stage 却要同时存更多 micro-batch，在途的总层数不降（第 3 节）。代进显存公式：
 
@@ -594,7 +630,7 @@ $$
 
 同一层一个 micro-batch 的前向加反向，按标称峰值是 $$1.86\text{ s} / (20 \times 16) \approx 5.8\text{ ms}$$，按实际效率约 9 ms。整层全搬，PCIe 一直占满也跟不上计算。所以 H100 上只挑一部分激活搬，并且只在显存实在放不下时才划算。
 
-torchtitan 的 offload 是重计算策略的一部分：每个保存下来的 region，除了「存 GPU」还可以选「搬到 CPU」。官方 recipe `llama3_8b_activation_offload()` 搬走 block 输入和 attention 的全部 region：
+torchtitan 的 offload 是重计算策略的一部分：每个保存下来的 region，除了「存 GPU」还可以选「搬到 CPU」。搬运由 `ActivationOffloader`（`torchtitan/distributed/activation_offload.py`）完成。官方 recipe `llama3_8b_activation_offload()` 搬走 block 输入和 attention 的全部 region：
 
 ```python title="torchtitan_recipes/models/llama3.py：llama3_8b_activation_offload() 的核心配置"
 config.activation_remat = DefaultActivationRematConfig(
@@ -707,27 +743,9 @@ $$
 - **重计算**：全量 +33% FLOP、省 94% 激活；选择性在 FlashAttention 下几乎不省；按层最经济；先确认放不下再开。offload 在 H100 的 PCIe 上只能搬一部分。
 - **预期 MFU**：理论 1.86 s；七项预算相加 3.84 s（48%）；另留 0.59 s 余量，目标 4.43 s，**42%**。
 
-### 2. 本篇涉及的源码位置
+### 2. 配套代码
 
-{: style="overflow-wrap:anywhere"}
-| 项目 | 路径 | 关键符号 / 内容 |
-|---|---|---|
-| <span style="white-space:nowrap">Megatron Core 0.21.0</span> | `megatron/core/pipeline_parallel/schedules.py` | `forward_backward_pipelining_with_interleaving`<br/>`get_pp_rank_microbatches`：交错调度的 warmup 数 |
-| ^^ | `megatron/core/transformer/transformer_config.py` | `recompute_granularity` / `recompute_method` / `recompute_num_layers` / `recompute_modules`<br/>`fine_grained_activation_offloading` / `offload_modules` |
-| ^^ | `megatron/core/activation_policy/recompute/recompute.py`、`tensor_parallel/random.py` | `checkpointed_forward`：`uniform` / `block` 分组<br/>`CheckpointFunction`：带 TP 随机数状态 |
-| ^^ | `megatron/core/num_microbatches_calculator.py` | `get_num_microbatches` |
-| ^^ | `megatron/training/theoretical_memory_usage.py` | `compute_activation_memory`：交错调度的 $$1 + (p-1)/(pv)$$ |
-| <span style="white-space:nowrap">torchtitan v0.5.0</span> | `torchtitan/config/parallelism.py`、`configs.py` | `ParallelismConfig` 各 degree、`pipeline_parallel_schedule`、`fsdp_reshard_after_forward`、`fsdp_defer_gradient_reduction`<br/>`TrainingConfig.num_tokens_per_microbatch_per_dp_rank`<br/>`PrecisionConfig.reduce_dtype` |
-| ^^ | `torchtitan/training_engine.py` | `_forward_backward_body`：累积期间何时打开梯度同步 |
-| ^^ | `torchtitan/distributed/activation_remat.py`、`activation_offload.py` | `DefaultActivationRematConfig` / `FullActivationRematConfig` / `BlockRematOverride`<br/>`ActivationOffloader` |
-| <span style="white-space:nowrap">PyTorch v2.16.0</span> | `torch/distributed/pipelining/schedules.py` | `Schedule1F1B` / `ScheduleInterleaved1F1B` |
-| ^^ | `torch/utils/checkpoint.py`、`torch/autograd/graph.py` | `checkpoint`（`use_reentrant`）/ `create_selective_checkpoint_contexts`<br/>`save_on_cpu` |
-
-Table: 本篇涉及的源码位置
-
-### 3. 配套代码
-
-`ai-learning-labs/large-scale-training/07_config_toys.py`：`config` 枚举 39 组并行度并按显存过滤（第三章第 6 节），`accum` 验证梯度累积与大 batch 等价（第二章第 5 节），`recompute` 量三种重计算策略的激活与 FLOP（第五章第 1 节）。
+`ai-learning-labs/large-scale-training/07_config_toys.py`：`config` 枚举 39 组并行度并按显存过滤（第三章第 6 节），`accum` 验证梯度累积与大 batch 等价（第二章第 6 节），`recompute` 量三种重计算策略的激活与 FLOP（第五章第 1 节）。
 
 配置算出来了，预期 42%。[《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html)把它跑起来：
 

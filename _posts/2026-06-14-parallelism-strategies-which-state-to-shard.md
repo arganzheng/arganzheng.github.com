@@ -9,7 +9,7 @@ updated: 2026-12-29
 date: 2026-06-14
 ---
 
-> **更新 @2026-12-29**：版本换到 Megatron Core 0.21.0、DeepSpeed 0.20.4、torchtitan v0.5.0、PyTorch 2.16.0。变了的结论：FSDP2 不设 `reduce_dtype` 时，梯度按参数自己的 dtype 归约，fp32 参数的归约字节数因此是 bf16 的两倍；第八章三框架对照表按新版重写。通信量全部按十进制单位给出，ZeRO-3 / FSDP 的通信写明了每个 micro-batch 做几遍，Llama 3 405B 三档配置按论文 Table 4 代入。
+> **更新 @2027-01-02**：版本换到 Megatron Core 0.21.0、DeepSpeed 0.20.4、torchtitan v0.5.0、PyTorch 2.16.0。变了的结论：FSDP2 不设 `reduce_dtype` 时，梯度按参数自己的 dtype 归约，fp32 参数的归约字节数因此是 bf16 的两倍；第八章三框架对照表按新版重写。通信量全部按十进制单位给出，ZeRO-3 / FSDP 的通信写明了每个 micro-batch 做几遍，Llama 3 405B 三档配置按论文 Table 4 代入。补了 NVL72：TP 的边界是 NVLink 域，不是节点。
 
 [《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)算出了一个数字：混合精度 + Adam 下，每个参数在训练时要占 16 字节。一个 70B 的模型光是参数、梯度和优化器状态就是 1.13 TB，还没算激活；405B 是 6.5 TB。任何一张 80 GB 的卡都放不下其中的零头。所以这些字节必须被切开放到很多卡上——**怎么切**，就是并行策略的全部内容。
 
@@ -102,12 +102,12 @@ flowchart TB
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 数据并行与 ZeRO | DP 的 2N<br/>ZeRO-1/2/3 各切什么<br/>2N 怎样变成 3N<br/>m 个 micro-batch 时 all-gather 几次<br/>FSDP1 与 FSDP2、HSDP |
-| 三 | 张量并行与序列并行 | 2×2 矩阵手算列切与行切<br/>每层 2 + 2 次 all-reduce<br/>为什么不出节点<br/>SP 把 all-reduce 拆成 AG + RS |
+| 三 | 张量并行与序列并行 | 2×2 矩阵手算列切与行切<br/>每层 2 + 2 次 all-reduce<br/>为什么不出 NVLink 域<br/>SP 把 all-reduce 拆成 AG + RS |
 | 四 | 上下文并行 | 为什么 TP/SP 不够<br/>Ring Attention 与 Ulysses<br/>GQA 的影响 |
 | 五 | 流水线并行 | 气泡率的推导<br/>GPipe → 1F1B → interleaved → zero-bubble |
 | 六 | 专家并行 | 一个 token 的六步<br/>all-to-all 通信量<br/>负载不均<br/>分块流水<br/>EP 组与 DP 组 |
 | 七 | 组合与实例 | 五元组大表<br/>组合顺序与 rank 排布<br/>Llama 3 405B<br/>用代码对账<br/>原语对应表 |
-| 八 | 小结 | 一张总表、三框架对照、源码位置 |
+| 八 | 小结 | 一张总表、三框架对照 |
 | 九 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
@@ -496,7 +496,7 @@ TP 前向 + 反向与单卡逐格相等: True
 
 与上面两张手算表逐格一致。这 20 行就是 TP 的全部机制。
 
-### 4. 为什么 TP 不出节点
+### 4. 为什么 TP 不出 NVLink 域
 
 上一节说 $$N_t$$ 越大，通信占比越高。还有一个更硬的原因：这四次 all-reduce **在关键路径上**。行切层的输出必须归约完才能加残差、过 LayerNorm、进下一个子层；列切层反向对 $$X$$ 的梯度必须归约完才能继续往前传。没有别的计算可以填进这段等待（Megatron 的 `LinearWithGradAccumulationAndAsyncCommunication` 能把反向里对输入的梯度 all-reduce 与对权重的梯度 GEMM 重叠，能藏一部分但不是全部）。
 
@@ -508,7 +508,7 @@ TP 的每一次通信都直接加在 step 时间上。405B 一次搬 470 MB，�
 - NVLink 上按 250 GB/s 算，一次约 1.9 ms，一个 step 约 0.95 s。
 - 跨节点的 IB 按 50 GB/s 算，一次约 9.4 ms，一个 step 约 4.7 s，而 405B 的整个 step 才 6.4 s 左右（第七章）。
 
-所以 TP 几乎只在 NVLink 域内用，$$N_t \le 8$$ 成了惯例，NVL72 一类机器上可以更大。TP 收成一行：**切参数、梯度、优化器状态与层内激活；每层 $$4 \times 2sbh$$ 个元素；NVLink；不可重叠；节点内**。
+所以 TP 只在 NVLink 域内用。8 卡机器上，一个域就是一个节点，$$N_t \le 8$$ 成了惯例。GB200 NVL72 把 72 张卡连进一个域，TP 组可以跨主机，但公开的配方并没有把 $$N_t$$ 开得更大，原因见[《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html#5-nvl72-上tp-组可以跨主机但不必开得更大)。TP 收成一行：**切参数、梯度、优化器状态与层内激活；每层 $$4 \times 2sbh$$ 个元素；NVLink；不可重叠；不出 NVLink 域**。
 
 ### 5. SP：把 all-reduce 拆成 all-gather + reduce-scatter，激活再降 N_t 倍
 
@@ -527,7 +527,18 @@ Table: 有无 SP 时层边界的通信
 
 ### 6. 两种写法
 
-PyTorch 用 DTensor 声明每个张量怎样分布，通信**从布局推导出来**：输出从「按列切」变成「完整」，框架就自动插入一次 all-reduce。Megatron 则是手写的，$$f$$、$$g$$ 和 SP 的两种通信各是一个 `autograd.Function`。类名见[第八章的源码位置](#3-本篇涉及的源码位置)，实现见[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)与[《torchtitan》](/torchtitan-architecture-and-source-guide.html)。
+PyTorch 用 DTensor 声明每个张量怎样分布，通信**从布局推导出来**：输出从「按列切」变成「完整」，框架就自动插入一次 all-reduce。Megatron 则是手写的，$$f$$、$$g$$ 和 SP 的两种通信各是一个 `autograd.Function`，前向和反向分别写明要做什么：
+
+| | PyTorch：声明布局 | Megatron：手写通信 |
+|---|---|---|
+| 列切 | `ColwiseParallel`<br/>权重 `Shard(0)`，输出 `Shard(-1)` | $$f$$：`_CopyToModelParallelRegion`<br/>前向原样传，反向 all-reduce |
+| 行切 | `RowwiseParallel`<br/>权重 `Shard(1)`，输入 `Shard(-1)`，输出 `Replicate()` | $$g$$：`_ReduceFromModelParallelRegion`<br/>前向 all-reduce，反向原样传 |
+| SP 进列切层 | `SequenceParallel` 的输出是 `Shard(1)`（序列维），列切层要完整输入，框架插入 all-gather | `_GatherFromSequenceParallelRegion`<br/>前向 all-gather，反向 reduce-scatter |
+| SP 出行切层 | 行切层的输出改成 `Shard(1)`，框架插入 reduce-scatter | `_ReduceScatterToSequenceParallelRegion`<br/>前向 reduce-scatter，反向 all-gather |
+
+Table: 列切、行切与 SP 在两个框架里的写法
+
+`nn.Linear` 的权重形状是（输出维, 输入维），所以按输出维切的列切是 `Shard(0)`，行切是 `Shard(1)`。Megatron 的四个类都在 `megatron/core/tensor_parallel/mappings.py`。完整的实现见[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)与[《torchtitan》](/torchtitan-architecture-and-source-guide.html)。
 
 ## 四、上下文并行
 
@@ -645,7 +656,7 @@ GQA 改变了两者的比较。MHA 下 $$h_{kv} = h$$，Ring 每层 $$12sbh$$ �
 
 真正排除 Ulysses 的是头数上限：8 个 K/V 头先被 TP = 8 分完，每张卡只剩 1 个，$$N_c$$ 不能再大于 1（除非复制 K/V 头）。所以 GQA + TP 的大模型只能在"注意力内部不换布局"的做法里选：Ring，或者 all-gather K/V。Llama 3 论文选的是后者：先 all-gather K 和 V，再用本卡的 Q 块算注意力。论文承认这段通信露在关键路径上，理由有两条：更容易支持文档 mask 之类不同形状的注意力 mask；GQA 下 K/V 很小，注意力的计算又随 $$s^2$$ 增长，all-gather 的时间可以忽略。CP 收成一行：**切激活（含注意力）；每层字节数 Ring $$\approx 12sbh_{kv}$$、all-gather K/V $$\approx 8sbh_{kv}$$、Ulysses $$\approx 8sb(h + h_{kv})/N_c$$；可跨节点；Ring 可重叠，另两种不可；长序列必需**。
 
-对后面的组合，有一点要记住：**CP 的各卡持有同一份参数的副本，梯度要在 DP × CP 上归约**。PyTorch 的 CP 是实验 API，用 `context_parallel()` 把 SDPA 换成 ring 版本；Megatron 的在 Transformer Engine 的注意力内核里，位置见[第八章](#3-本篇涉及的源码位置)。
+对后面的组合，有一点要记住：**CP 的各卡持有同一份参数的副本，梯度要在 DP × CP 上归约**。PyTorch 的 CP 是实验 API，用 `context_parallel()` 把 SDPA 换成 ring 版本：`_templated_ring_attention()` 就是第 2 节那个「算一块、传一块」的循环，`_HeadTailLoadBalancer` 把序列头尾的 token 配对分给同一张卡，抵消因果 mask 造成的计算量不均。Megatron 的在 Transformer Engine 的注意力内核里，用 `cp_comm_type` 选 ring、all-gather 还是 all-to-all。
 
 ## 五、流水线并行
 
@@ -772,7 +783,20 @@ PP 的通信量是所有维度里最小的：每个 micro-batch 在每个 stage 
 
 ### 7. 两种写法
 
-PyTorch 把每种调度做成一个类，展开成一张按时间步排列的动作表再逐步执行；Megatron 用过程式的函数，1F1B 和 interleaved 各一个。对照见[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)，类名见[第八章](#3-本篇涉及的源码位置)。
+PyTorch 把每种调度做成一个类，展开成一张按时间步排列的动作表再逐步执行；Megatron 用过程式的函数，1F1B 和 interleaved 各一个：
+
+| 调度 | PyTorch | Megatron |
+|---|---|---|
+| GPipe（第 2 节） | `ScheduleGPipe` | — |
+| 1F1B（第 3 节） | `Schedule1F1B` | `forward_backward_pipelining_without_interleaving()` |
+| Interleaved 1F1B（第 4 节） | `ScheduleInterleaved1F1B` | `forward_backward_pipelining_with_interleaving()` |
+| Looped BFS：一张卡有多个 stage 时，先把前一个 stage 的 micro-batch 全做完 | `ScheduleLoopedBFS` | — |
+| Zero-bubble（第 5 节） | `ScheduleInterleavedZeroBubble`（论文的 ZB1P，可以一卡多 stage）<br/>`ScheduleZBVZeroBubble`（ZB-V） | — |
+| DualPipe 的 V 形变体：一张卡两个 stage，不用双份参数 | `ScheduleDualPipeV` | — |
+
+Table: 流水线调度在两个框架里的名字
+
+更细的对照见[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)。
 
 ## 六、专家并行
 
@@ -818,6 +842,8 @@ $$
 **例子**：$$h = 8192$$、bf16，一个 token 的隐藏向量是 $$8192 \times 2 = 16$$ KB，$$k = 2$$ 时 dispatch 发 32 KB、combine 收 32 KB，反向再来一遍。8192 个 token、$$N_e = 8$$：每层每卡 $$4 \times 7/8 \times 8192 \times 32\ \text{KB} \approx 0.9$$ GB。
 
 与 TP 每层的 $$8sbh$$ 个元素量级相同（$$k = 2$$ 时正好相等），但形态完全不同：TP 的 all-reduce 是环状流水化的、每步只与邻居通信；all-to-all 是 $$N_e(N_e - 1)$$ 条独立的流同时发生，跨节点时同时压满所有网卡，没有环可以借力。它也在关键路径上——专家的 GEMM 要等 token 到齐。所以 EP 与 TP 一样偏爱节点内，但它比 TP 更能容忍跨节点（可以按专家分块流水化，第 5 节），而 $$N_e$$ 常常需要大于 8（专家数 64 到 256 时每卡只放几个专家才划算）。
+
+NVL72 正好解开这个矛盾。上面的例子换成 $$N_e = 64$$，每层每卡约 1.06 GB：8 卡机器上要跨节点，按单向 50 GB/s 的网卡算是 21 ms；64 张卡都在一个机柜里时走 NVLink，按单向 900 GB/s 算是 1.2 ms。
 
 ### 4. 负载不均：通信与计算的双重代价，容量因子与辅助损失
 
@@ -1258,29 +1284,7 @@ Table: 三框架对并行策略的覆盖
 - DeepSpeed 从 ZeRO-3 出发，是因为它对用户模型零侵入；
 - torchtitan 用 FSDP2 + DTensor，是因为 per-parameter 分片让各维度可以自由组合。
 
-### 3. 本篇涉及的源码位置
-
-| 路径 | 内容 |
-|---|---|
-| PyTorch 2.16.0 `torch/distributed/fsdp/_fully_shard/_fully_shard.py` | `fully_shard()`：per-parameter `Shard(0)` DTensor 分片<br/>`mesh` 为 2D 时是 HSDP<br/>`reshard_after_forward` 在 $$2N$$ 与 $$3N$$ 之间切换（可为整数：重分片到更小的组）<br/>`FSDPModule` 的 `set_requires_gradient_sync()`、`set_reshard_after_backward()` |
-| torchtitan v0.5.0 `torchtitan/training_engine.py`、`torchtitan/config/parallelism.py` | `_forward_backward_body()`：延迟归约时逐个 micro-batch 设置上面两个开关<br/>`fsdp_defer_gradient_reduction`（默认 `False`）、`fsdp_reshard_after_forward`（默认无 PP 时释放、有 PP 时不释放） |
-| PyTorch 2.16.0 `torch/distributed/fsdp/_fully_shard/_fsdp_param.py`、`_fsdp_param_group.py` | `FSDPParam`（单个参数的 sharded / unsharded 状态）<br/>`FSDPParamGroup` 的 `unshard()` / `reshard()` / `post_backward()`<br/>`FSDPCommContext` 的 all-gather copy-in / all-gather / reduce-scatter / all-reduce 四条 stream |
-| PyTorch 2.16.0 `torch/distributed/fsdp/_fully_shard/_fsdp_collectives.py`、`_fsdp_api.py`、`_fsdp_common.py` | `foreach_all_gather()`、`foreach_reduce()`（一组参数拼成一次集合通信）<br/>`MixedPrecisionPolicy`、`DataParallelMeshDims`<br/>`HSDPMeshInfo` |
-| PyTorch 2.16.0 `torch/distributed/fsdp/fully_sharded_data_parallel.py`、`_flat_param.py`、`api.py` | FSDP1：`FullyShardedDataParallel`、`FlatParameter` / `FlatParamHandle`、`ShardingStrategy`（`FULL_SHARD` / `SHARD_GRAD_OP` / `NO_SHARD` / `HYBRID_SHARD`） |
-| PyTorch 2.16.0 `torch/distributed/tensor/parallel/style.py`、`api.py` | `ColwiseParallel`（权重 `Shard(0)`、输出 `Shard(-1)`）、`RowwiseParallel`（权重 `Shard(1)`、输入 `Shard(-1)`、输出 `Replicate()`）、`SequenceParallel`；`parallelize_module()` |
-| PyTorch 2.16.0 `torch/distributed/pipelining/schedules.py` | `ScheduleGPipe`、`Schedule1F1B`（`PipelineScheduleSingle`）<br/>`ScheduleInterleaved1F1B`、`ScheduleLoopedBFS`、`ScheduleInterleavedZeroBubble`、`ScheduleZBVZeroBubble`、`ScheduleDualPipeV`（`PipelineScheduleMulti` / `_PipelineScheduleRuntime`）<br/>`get_schedule_class()` |
-| PyTorch 2.16.0 `torch/distributed/tensor/experimental/_context_parallel/_attention.py`、`_load_balancer.py` | `context_parallel()`、`_templated_ring_attention()`、`_AllToAllRotater` / `_AllGatherRotater`、`set_rotate_method()`；`_HeadTailLoadBalancer` |
-| PyTorch 2.16.0 `torch/distributed/device_mesh.py` | `DeviceMesh`、`init_device_mesh()`；`DeviceMesh.__getitem__` 按名取子 mesh、`_flatten()` 合并维度——HSDP 与多维组合的底座 |
-| PyTorch 2.16.0 `torch/csrc/distributed/c10d/reducer.hpp` | `kDefaultBucketBytesCap`（DDP 25 MiB bucket） |
-| Megatron Core 0.21.0 `megatron/core/tensor_parallel/layers.py` | `ColumnParallelLinear`（`gather_output`）、`RowParallelLinear`（`input_is_parallel`）、`LinearWithGradAccumulationAndAsyncCommunication`（反向 all-reduce 与权重梯度 GEMM 重叠） |
-| Megatron Core 0.21.0 `megatron/core/tensor_parallel/mappings.py` | `_CopyToModelParallelRegion` / `_ReduceFromModelParallelRegion`（无 SP 的共轭对）；`_GatherFromSequenceParallelRegion` / `_ReduceScatterToSequenceParallelRegion`（SP 的共轭对） |
-| Megatron Core 0.21.0 `megatron/core/parallel_state.py` | `initialize_model_parallel()` 默认 `order="tp-cp-ep-dp-pp"`、`RankGenerator`；返回 `ProcessGroupCollection`（含 `dp_cp` 组） |
-| Megatron Core 0.21.0 `megatron/core/pipeline_parallel/schedules.py` | `forward_backward_pipelining_without_interleaving()`（1F1B）、`forward_backward_pipelining_with_interleaving()`、`get_forward_backward_func()`；`get_tensor_shapes()`（SP 时 PP 载荷除以 $$N_t$$） |
-| Megatron Core 0.21.0 `megatron/core/transformer/moe/token_dispatcher.py`、`moe_utils.py` | `MoEAlltoAllTokenDispatcher`、`MoEAllGatherTokenDispatcher`、`MoEFlexTokenDispatcher`；`switch_load_balancing_loss_func()`、`get_capacity()` |
-
-Table: 本篇涉及的源码位置
-
-### 4. 配套代码
+### 3. 配套代码
 
 [`ai-learning-labs/large-scale-training/`](https://github.com/arganzheng/ai-learning-labs/tree/main/large-scale-training) 里，`02_parallelism_toys.py` 是本篇的小实验（`zero`、`tp`、`ring`、`ulysses`、`pp`、`ep`、`bubble`、`mesh`），`train-ledger/ledger/parallel.py` 是第七章第 4 节的账本。都不需要 GPU；文中的 GB 数是按公式算的账。
 

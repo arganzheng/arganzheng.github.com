@@ -66,7 +66,7 @@ flowchart TB
 | 四 | 归因：从曲线分辨是哪一种 | 五种指纹<br/>决策树<br/>走一遍第 137,000 步<br/>用重跑确认 |
 | 五 | 处置：裁剪、跳过、回退、改配置 | 四种处置各改什么<br/>裁剪 · 跳过一步更新 · 回退加跳过 · 改配置<br/>回退的账与值班卡片 |
 | 六 | 对应演练：注入一个坏 batch | 信号记录器<br/>注入与预期 |
-| 七 | 本文小结 | 要点<br/>源码位置<br/>配套代码 |
+| 七 | 本文小结 | 要点<br/>配套代码 |
 | 八 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
@@ -349,7 +349,7 @@ flowchart TB
 
 接着反查这批样本。每步用 $$B$$ 个样本，第 136,999 步用的是第 $$136{,}998 \times B$$ 到 $$136{,}999 \times B - 1$$ 号，rank 17 拿其中属于自己的那一片。样本号怎样变成具体的文档，见[《训练数据管线》](/training-data-pipeline-sample-to-token.html#二从样本号到文档)。假设查到的是一段被当成文本切开的二进制文件，成因就清楚了。
 
-这一次平均 loss 最高 4.8，单 rank 最高 11.2。Megatron 自带的 spike 检查（`check_for_spiky_loss`）抓不到它：门槛是最初 100 步最大 loss 的 10 倍，从头训练时约 118。能抓到的是「grad norm 超过近期中位数 3 倍」和「最大 loss 远高于平均」这两条自己加的规则。
+这一次平均 loss 最高 4.8，单 rank 最高 11.2。Megatron 自带的 spike 检查（`check_for_spiky_loss`）抓不到它。检查写在 `_checked_loss()`（`megatron/training/losses.py`）里：本 rank 算完 loss、还没跨卡平均时，先查 NaN 和 inf，再用 `is_unexpectedly_large()` 和历史最大值比。门槛是最初 100 步最大 loss 的 10 倍，从头训练时约 118。能抓到的是「grad norm 超过近期中位数 3 倍」和「最大 loss 远高于平均」这两条自己加的规则。
 
 ### 4. 用重跑确认
 
@@ -393,7 +393,7 @@ $$
 g \leftarrow g \cdot \min\left(1,\ \frac{c}{\lVert g \rVert_2}\right)
 $$
 
-阈值默认都是 1.0：Megatron 的 `--clip-grad`，torchtitan 的 `Optim.Config.max_norm`。
+阈值默认都是 1.0：Megatron 的 `--clip-grad`，torchtitan 的 `Optim.Config.max_norm`。Megatron 把它拆成两个函数：`get_grad_norm_fp32()` 算出全局范数，`clip_grad_by_total_norm_fp32()` 拿着这个数去乘系数，所以记进日志的是裁剪之前的范数。
 
 Adam 本来就会把更新量除以 $$\sqrt{v}$$，为什么还要裁剪？看一个参数。它平时的梯度是 0.1，某一步来了一个 10。$$\beta_1 = 0.9$$，$$\beta_2 = 0.999$$，「步长 / lr」就是 $$m / \sqrt{v}$$：
 
@@ -542,7 +542,7 @@ Table: 六种配置手段对准的成因、代价与开关
 
 这几种手段的原理见[《预训练：配方与训练稳定性》](/pretraining-recipe-and-training-stability.html#3-六个开关)。工程上补三点：
 
-- **QK-LayerNorm 要在开训前决定**。它改变了模型结构，训到一半加进去，前面学到的权重就不对了。中途发现 logit 增长，用 `qk_clip`：最大 logit 超过阈值时，按比例缩小 $$W_q$$、$$W_k$$。
+- **QK-LayerNorm 要在开训前决定**。它改变了模型结构，训到一半加进去，前面学到的权重就不对了。中途发现 logit 增长，用 `qk_clip`：最大 logit 超过阈值时，按比例缩小 $$W_q$$、$$W_k$$。实现是 `clip_qk()`（`optimizer/qk_clip.py`）：先在全部 DP rank 上取每层最大 logit 的最大值，再逐层缩放，各副本因此缩得一样多。
 - **改了学习率，要确认它真的生效**。调度器状态在 checkpoint 里，恢复时可能用旧的盖掉新的。Megatron 的 `--override-opt-param-scheduler` 让命令行参数优先。恢复后第一件事是看日志里的 learning rate。
 - **一次只改一样**。同时降学习率又跳数据，spike 没了也不知道是谁的功劳。
 
@@ -637,33 +637,7 @@ Table: 演练的五步与预期（按源码与前面的 toy 推出，没有在 8
 - **回退加跳过**一次约 150–250 步，20 次合计 0.4%。真正的前提是 checkpoint 够密、数据能精确重放。
 - **学习率、精度、logit 增长要改配置**，跳过治不了。QK-LayerNorm 得在开训前决定。
 
-### 2. 本篇涉及的源码位置
-
-| 路径 | 关键符号 |
-|---|---|
-| **Megatron Core 0.21.0** | |
-| `megatron/core/optimizer/clip_grads.py` | `get_grad_norm_fp32`、`clip_grad_by_total_norm_fp32`、`count_zeros_fp32` |
-| `megatron/core/optimizer/optimizer.py` | `_filter_grads_for_norm`、`get_grad_stats_parallel_group`、`MixedPrecisionOptimizer.step` |
-| `megatron/core/optimizer/qk_clip.py` | `clip_qk`：记录最大 logit，或按阈值缩放 |
-| `megatron/core/optimizer/__init__.py` | `get_standard_config_overrides`：weight decay 的例外 |
-| `megatron/core/optimizer/grad_scaler.py` | `DynamicGradScaler` |
-| `megatron/core/optimizer_param_scheduler.py` | `OptimizerParamScheduler` |
-| `megatron/core/rerun_state_machine.py` | `is_unexpectedly_large`、`get_skipped_iterations_from_tracker_file` |
-| `megatron/training/training.py` | `train`（跳过分支）、`dummy_train_step`、`training_log` |
-| `megatron/training/losses.py` | `_checked_loss`：NaN、inf、spiky loss 检查 |
-| **torchtitan v0.5.0** | |
-| `torchtitan/distributed/utils.py` | `clip_grad_norm_`、`dist_max_tensor` |
-| `torchtitan/components/optim/optim.py` | `Optim._update`：裁剪、有限性检查、更新 |
-| `torchtitan/components/loss.py` | `CrossEntropyLoss`：`z_loss_weight` |
-| `torchtitan/observability/metrics.py` | `MetricsProcessor.log_async` |
-| **DeepSpeed 0.20.4** | |
-| `deepspeed/runtime/zero/stage_1_and_2.py` | `scaled_global_norm`、`unscale_and_clip_grads`、`has_overflow` |
-| **PyTorch 2.16.0** | |
-| `torch/nn/utils/clip_grad.py` | `get_total_norm`、`clip_grads_with_norm_` |
-
-Table: 本篇涉及的源码位置
-
-### 3. 配套代码
+### 2. 配套代码
 
 [`ai-learning-labs/large-scale-training/`](https://github.com/arganzheng/ai-learning-labs/tree/main/large-scale-training) 里的 `10_stab_toys.py`（`bf16`、`logit`、`spike` 三个子命令）与 `10_clip_skip.py`（裁剪与跳过更新的对照）都能在 CPU 上跑。
 

@@ -87,7 +87,7 @@ flowchart TB
 | 七 | 异步保存 | 三段时间线<br/>数据在哪几块内存里<br/>线程还是进程<br/>四处代价 |
 | 八 | 三个框架的差别 | 对照表<br/>Megatron、DeepSpeed、torchtitan 各一节 |
 | 九 | 存放、保留、校验 | 两级存储与邻居副本<br/>保留策略<br/>fsync 与版本兼容 |
-| 十 | 小结 | 要点、源码位置、配套代码 |
+| 十 | 小结 | 要点、配套代码 |
 | 十一 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
@@ -686,6 +686,8 @@ Megatron 同样会因为 global batch 除不尽报错。只能改 micro-batch、
 
 Table: 后台写盘用线程与用进程的差别
 
+DCP 的两种写法各是一个文件：`_async_thread_executor.py` 和 `_async_process_executor.py`（都在 `torch/distributed/checkpoint/`）。
+
 [《千卡配置与调优（下）》](/thousand-gpu-tuning-finding-lost-mfu.html)讲过 CPU 发射开销。如果那一项本来就高，后台线程会直接拖慢训练，应该用进程。
 
 ### 4. 要占多少主机内存
@@ -812,7 +814,7 @@ DP 副本靠 `replica_id` 区分，只有主副本才写。默认打开的 `--ck
 
 #### 2.2 异步保存：常驻 worker
 
-`--async-save` 全部交给 NVRx，并且必须同时开 `--use-persistent-ckpt-worker`。每个训练进程旁边有一个常驻的 worker 进程：
+`--async-save` 全部交给 NVRx，并且必须同时开 `--use-persistent-ckpt-worker`。每个训练进程旁边有一个常驻的 worker 进程，由 NVRx 的 `PersistentAsyncCaller`（`checkpointing/async_ckpt/core.py`）拉起和管理：
 
 ![Megatron 异步保存时训练进程、NVRx worker 进程与三条队列里的内容](/img/in-post/distributed-checkpoint-nvrx-async-worker.svg)
 
@@ -1009,25 +1011,7 @@ checkpoint 解决了状态怎样安全地存、灵活地读。故障发生后，
 
 这是[《容错与弹性（上）》](/fault-tolerance-fast-recovery.html)的内容。
 
-### 2. 本篇涉及的源码位置
-
-| 路径 | 内容 |
-|---|---|
-| PyTorch 2.16.0 `torch/distributed/checkpoint/state_dict_saver.py`、`state_dict_loader.py` | `save` / `async_save` 的四步；`load` |
-| PyTorch 2.16.0 `torch/distributed/checkpoint/default_planner.py`、`_dedup_save_plans.py`、`planner_helpers.py` | 列计划、去重、求交集 `create_read_items_for_chunk_list()` |
-| PyTorch 2.16.0 `torch/distributed/checkpoint/filesystem.py`、`metadata.py` | 写文件与提交标记；`Metadata` 的结构 |
-| PyTorch 2.16.0 `torch/distributed/checkpoint/staging.py`、`_async_thread_executor.py`、`_async_process_executor.py` | `DefaultStager`、`StagingOptions`；线程与进程两种后台写法 |
-| PyTorch 2.16.0 `torch/distributed/checkpoint/state_dict.py` | `get_state_dict` / `set_state_dict`，优化器状态按 FQN 编址 |
-| Megatron Core 0.21.0 `megatron/core/dist_checkpointing/mapping.py`、`strategies/torch.py`、`strategies/fully_parallel.py` | `ShardedTensor`；与 DCP 的对接；DP 副本间分摊读写 |
-| Megatron Core 0.21.0 `megatron/core/optimizer/distrib_optimizer.py` | `sharded_param_state_dp_reshardable` / `_fully_reshardable` |
-| Megatron Core 0.21.0 `megatron/training/checkpointing.py`、`config/training_config.py` | `save_checkpoint` / `load_checkpoint`；`CheckpointConfig` |
-| NVRx 0.7.1 `checkpointing/async_ckpt/core.py`、`checkpointing/local/replication/` | `PersistentAsyncCaller`；复制组 |
-| DeepSpeed 0.20.4 `deepspeed/runtime/checkpoint_engine/`、`deepspeed/checkpoint/ds_to_universal.py` | 四种写入引擎；universal 转换 |
-| torchtitan v0.5.0 `torchtitan/components/checkpointer/base.py`、`dcp.py` | `CheckpointManager` 与配置 |
-
-Table: 本篇涉及的源码位置
-
-### 3. 配套代码
+### 2. 配套代码
 
 [`ai-learning-labs/large-scale-training/`](https://github.com/arganzheng/ai-learning-labs/tree/main/large-scale-training) 里的 `08_ckpt_toys.py` 是本篇的小实验：`save`、`reshard`、`async` 用 gloo 在 CPU 上跑真实的 DCP，`young` 打印第三章的公式表。都不需要 GPU。第七章和第九章的两段节选需要多卡。
 

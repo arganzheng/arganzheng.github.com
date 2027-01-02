@@ -80,7 +80,7 @@ flowchart TB
 | 七 | 副本组弹性 | quorum<br/>一个 step 里的三次交互<br/>HSDP 的梯度 |
 | 八 | 三种恢复方式怎样选 | 对照表、三框架 |
 | 九 | 演练 | 杀一个 rank、杀一个副本组 |
-| 十 | 小结 | 要点、源码位置、配套代码 |
+| 十 | 小结 | 要点、配套代码 |
 | 十一 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
@@ -313,7 +313,7 @@ gloo 把超时抛成异常，NCCL 的 watchdog 则结束整个进程，计时的
 
 - **启动器 `ft_launcher`**：代替 `torchrun`。拉起训练进程之前，先给每个 rank 起一个监视进程。
 - **训练进程**：进入和离开区段时，经本机 socket 告诉自己的监视进程（`start_section` / `end_section`）。
-- **监视进程 `RankMonitorServer`**：计时。超时就对自己盯着的 rank 发 `SIGKILL`，剩下的交给 agent。训练进程重启时它不重启。
+- **监视进程 `RankMonitorServer`**（`fault_tolerance/rank_monitor_server.py`）：计时。超时就对自己盯着的 rank 发 `SIGKILL`，剩下的交给 agent。训练进程重启时它不重启。
 
 Megatron 用 `--enable-ft-package` 接上这套机制，`megatron/training/ft_integration.py` 划了四个区段：`setup`（第一次迭代之前）、`step`、`checkpointing`、`tensor_metrics`，其余时间归 `out-of-section`。
 
@@ -1007,24 +1007,7 @@ NGPU=4 CUDA_VISIBLE_DEVICES=4,5,6,7 MODULE=ft_recipe CONFIG=replica_1 ./run_trai
 5. **作业内重启省的是等待**：不等 watchdog、不等调度器补节点；进程、CUDA、communicator 照样全部重建。
 6. **要让其余的卡不停，得有副本维**：torchft 每步定一次名单，出错的一步作废，回来的副本从邻居拷参数。
 
-### 2. 本篇涉及的源码位置
-
-| 路径 | 内容 |
-|---|---|
-| PyTorch 2.16.0 `torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCL.cpp`、`NCCLCommon.hpp` | watchdog、超时处理；默认超时与错误处理模式 |
-| PyTorch 2.16.0 `torch/distributed/run.py`、`launcher/api.py` | torchrun 的命令行；`launch_agent()` |
-| PyTorch 2.16.0 `torch/distributed/elastic/agent/server/api.py`、`local_elastic_agent.py` | agent 主循环 `_invoke_run()`；拉起与检查 worker |
-| PyTorch 2.16.0 `torch/distributed/elastic/rendezvous/dynamic_rendezvous.py` | rendezvous 的状态、规则与四个超时 |
-| NVRx 0.7.1 `fault_tolerance/launcher.py`、`ft_rendezvous_barrier.py` | `ft_launcher`；作业内重启的 rendezvous |
-| NVRx 0.7.1 `fault_tolerance/rank_monitor_server.py`、`config.py` | 监视进程；超时配置 |
-| Megatron Core 0.21.0 `megatron/training/ft_integration.py`、`checkpointing.py` | 四个区段的划分；加载 |
-| torchft 0.3.1 `src/lighthouse.rs`、`src/manager.rs` | `quorum_compute()`；副本组的代表 |
-| torchft 0.3.1 `torchft/manager.py`、`process_group.py` | `start_quorum` / `allreduce` / `should_commit`；可重建的进程组 |
-| torchtitan v0.5.0 `torchtitan/experiments/torchft/`、`torchtitan_recipes/torchft/llama3.py` | HSDP 的集成；两个副本组的 recipe |
-
-Table: 本篇涉及的源码位置
-
-### 3. 配套代码
+### 2. 配套代码
 
 [`ai-learning-labs/large-scale-training/`](https://github.com/arganzheng/ai-learning-labs/tree/main/large-scale-training) 里的 `09_ft_toys.py` 有本篇的三个小实验：`mtbf` 算故障间隔，`watchdog` 演示超时，`elastic` 模拟副本组的掉线与回归，都在 CPU 上跑。第九章的两个演练需要 8 张卡。
 

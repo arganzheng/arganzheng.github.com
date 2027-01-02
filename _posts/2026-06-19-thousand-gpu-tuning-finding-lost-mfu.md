@@ -68,7 +68,7 @@ flowchart TB
 | 四 | 处置一：让通信藏进计算 | DP 梯度与反向重叠<br/>TP 分块流水<br/>PP 点对点<br/>重叠没发生的原因 |
 | 五 | 处置二：融合、FP8、编译、CUDA graph | 融合 kernel<br/>FP8<br/>torch.compile 编译到哪一层<br/>CUDA graph |
 | 六 | 先在 8 卡验证，再外推 | 改一个变量、前后各跑基准<br/>8 卡配置矩阵<br/>七项分桶脚本<br/>外推到 1024 卡 |
-| 七 | 本文小结 | 要点<br/>源码位置 |
+| 七 | 本文小结 | 要点<br/>两篇合起来<br/>配套代码 |
 | 八 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
@@ -419,9 +419,9 @@ Table: 三个框架把编译停在哪一层
 > DeepSpeed 平时靠 hook 在每个 module 前后取参数、放参数。DeepCompile 关掉这些 hook，改由编译 pass 在 FX 图里直接插入 all-gather、释放和 reduce-scatter 节点。ZeRO-3 下分两轮：
 >
 > 1. **抓图**：`engine.compile()` 用 Dynamo 抓出前向图，AOTAutograd 生成反向图，关掉 ZeRO-3 的 module hook。
-> 2. **第一轮 pass**：`add_z3_gather_release` 在参数第一次使用前插入 all-gather，最后一次使用后插入释放，梯度算完插入归约。
+> 2. **第一轮 pass**：`add_z3_gather_release` （`deepspeed/compile/passes/zero3_compile.py`）在参数第一次使用前插入 all-gather，最后一次使用后插入释放，梯度算完插入归约。
 > 3. **跑几步测量**：记录每个算子的耗时和每个时刻的显存余量。
-> 4. **第二轮 pass**：在第 5 步触发（`deepspeed/compile/init_z3.py` 的 `WARMUP = 5`），`prefetch` 把 all-gather 提前并合并，`selective_gather` 在显存有余量时让部分参数不释放。
+> 4. **第二轮 pass**：在第 5 步触发（`deepspeed/compile/init_z3.py` 的 `WARMUP = 5`），`prefetch`（`passes/prefetch.py`）把 all-gather 提前并合并，`selective_gather`（`passes/selective_gather.py`）在显存有余量时让部分参数不释放。
 >
 > 手工调 `stage3_prefetch_bucket_size`、`stage3_param_persistence_threshold` 这些阈值的事，DeepCompile 用测到的时间和显存来定。它支持 ZeRO-1、2、3；遇到 graph break 时，断开处的参数按 eager 方式逐个取回。基准要跳过前几步，让两轮编译都完成。
 
@@ -563,26 +563,7 @@ Table: 8 卡的结论怎样搬到 1024 卡
 
 把两篇连起来的是第 4 步的预算。**没有它，32% 只是一个数；有了它，才知道缺了多少、缺在哪一项。**
 
-### 3. 本篇涉及的源码位置
-
-{: style="overflow-wrap:anywhere"}
-| 项目 | 路径 | 关键符号 / 内容 |
-|---|---|---|
-| <span style="white-space:nowrap">Megatron Core 0.21.0</span> | `megatron/core/distributed/distributed_data_parallel.py`、`distributed_data_parallel_config.py` | 默认 bucket 大小；只在第一个 stage 分 bucket<br/>`overlap_grad_reduce` / `overlap_param_gather` / `bucket_size` / `pad_buckets_for_high_nccl_busbw` |
-| ^^ | `megatron/core/distributed/param_and_grad_buffer.py` | `_ParamAndGradBucketGroup.finish_param_sync` |
-| ^^ | `megatron/core/model_parallel_config.py` | `tp_comm_overlap` / `overlap_p2p_comm` / `batch_p2p_comm` |
-| ^^ | `megatron/core/transformer/transformer_config.py` | `cuda_graph_impl`<br/>`num_layers_in_first/last_pipeline_stage`<br/>`fp8` / `fp8_recipe` |
-| ^^ | `megatron/core/extensions/transformer_engine.py` | `TELinear` / `TELayerNormColumnParallelLinear` / `TERowParallelLinear` |
-| ^^ | `megatron/training/config/common_config.py` | `ProfilingConfig`：`use_pytorch_profiler` / `pytorch_profiler_collect_shapes` / `profile_ranks` |
-| <span style="white-space:nowrap">torchtitan v0.5.0</span> | `torchtitan/config/transform/async_tensor_parallel.py` | `AsyncTensorParallelTransform` |
-| ^^ | `torchtitan/distributed/local_compile.py`、`accelerator_graph.py` | `LocalCompileConfig` / `local_compile`<br/>CUDA graph 的录制与重放 |
-| ^^ | `torchtitan/observability/profiler.py` | `Profiler.Config` / `KinetoTraceProfiler` |
-| <span style="white-space:nowrap">DeepSpeed 0.20.4</span> | `deepspeed/compile/` | `init_z3`：两轮 pass<br/>`passes/zero3_compile.py` / `prefetch.py` / `selective_gather.py` |
-| <span style="white-space:nowrap">PyTorch v2.16.0</span> | `torch/distributed/pipelining/schedules.py` | `ScheduleInterleaved1F1B` 等：通信作为调度动作 |
-
-Table: 本篇涉及的源码位置
-
-### 4. 配套代码
+### 3. 配套代码
 
 `ai-learning-labs/large-scale-training/train-ledger/`：`sweep/recipes.py` 是第六章的 8 卡配置矩阵，`mfu_breakdown.py` 是完整的七项分桶脚本（含合成 trace 的测试），`ledger/` 是外推用的显存与通信账本。
 

@@ -126,7 +126,7 @@ flowchart TB
 | 六 | Stage 3（二） | trace 与预取<br/>三个旋钮<br/>六个阈值调大调小会怎样 |
 | 七 | 一个参数的一生 | 小模型的数值<br/>真实配置的时刻表<br/>梯度累积时通信乘 m<br/>对象总表 |
 | 八 | 流水线引擎 | 指令序列、与 ZeRO 的限制 |
-| 九 | 本文小结 | 要点、源码位置、配套代码 |
+| 九 | 本文小结 | 要点、配套代码 |
 | 十 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
@@ -342,6 +342,12 @@ Stage 2 省下了完整梯度的显存，代价是累积几次就要归约几次
 - **按分区切片再归约**：卡 1 只写回分区 1 的四个格子。
 - **按整个参数拷贝**：`Q`、`P` 与分区 1 有交集，整份梯度拷进 `grads_in_partition`，共 9 个元素，多于分区的 4 个；其中归约过的只有绿格，构造主参数的 `.grad` 时再切出来。
 
+源码里这条路径是三个函数，都在 `runtime/zero/stage_1_and_2.py`：
+
+1. **`reduce_ready_partitions_and_remove_grads()`**：每个参数的梯度算完时由 hook 调用。先看 bucket 还装不装得下，装不下就先归约，再把这份梯度放进去。
+2. **`reduce_ipg_grads()`**：归约一个 bucket，并把 bucket 里的参数标成已归约。
+3. **`average_tensor()`**：按分区切片、发起通信，再除以 DP 卡数。
+
 > [!NOTE] 影响这条路径的几个开关
 >
 > - `overlap_comm=True`：通信放在单独的 stream 上，与反向计算重叠。
@@ -394,7 +400,7 @@ Stage 1/2 之后，每张卡还常驻完整的 bf16 参数，$$2N$$ 字节，加
 
 Table: Stage 3 挂在每个子 module 上的四个 hook
 
-「直接持有」的意思是：一个 Transformer 层里有七个 `Linear`，取回和释放是按每个 `Linear` 做的，不是整层一起。
+「直接持有」的意思是：一个 Transformer 层里有七个 `Linear`，取回和释放是按每个 `Linear` 做的，不是整层一起。hook 在 engine 构造时就挂好：`setup_zero_stage3_hooks()` 从最外层的 module 开始，调 `_register_deepspeed_module()` 递归走到每个叶子（`runtime/zero/parameter_offload.py`）。
 
 取回是异步的，所以参数有三种状态。下图是 2 张卡中的 rank 0，`A` 从已释放到可用：
 
@@ -461,7 +467,7 @@ sequenceDiagram
 
 如果每个 module 都等到自己的前向 hook 才发 all-gather，计算就要停下来等参数。解决办法是提前发：算当前 module 时，后面几个 module 的参数已经在路上。
 
-提前发要知道后面是谁。PyTorch 的模型是一段 Python 代码，执行之前看不出顺序。DeepSpeed 让第一个 micro-batch 老实地逐个取，同时记下 module 的执行次序，这份记录叫 **trace**；从第二个 micro-batch 起按 trace 预取。之后每进一个 module，协调器都会核对，次序和 trace 不一致就作废重记。
+提前发要知道后面是谁。PyTorch 的模型是一段 Python 代码，执行之前看不出顺序。DeepSpeed 让第一个 micro-batch 老实地逐个取，同时记下 module 的执行次序，这份记录叫 **trace**；从第二个 micro-batch 起按 trace 预取。记录由 `record_module()` 做；之后每进一个 module，`trace_prologue()` 都会核对，次序和 trace 不一致就作废重记。
 
 ### 2. 三个旋钮
 
@@ -645,22 +651,6 @@ Megatron 把次序写死在三段循环里；DeepSpeed 把次序变成数据，�
 5. **Stage 1/2 是另一套数据结构**：参数完整，拍平后按卡数均分，只切主参数和梯度。
 
 下一篇 [《torchtitan》](/torchtitan-architecture-and-source-guide.html)同样把参数切开，但分片是带名字和形状的张量，不是一维碎片。
-
-本篇涉及的源码位置（DeepSpeed 0.20.4）：
-
-| 路径 | 内容 | 本文 |
-|---|---|---|
-| `deepspeed/__init__.py`、`runtime/engine.py` | `initialize()`<br/>`DeepSpeedEngine`：`_configure_distributed_model()`、`_configure_optimizer()`、`_configure_zero_optimizer()`、`forward()`、`backward()`、`_backward_epilogue()`、`step()`、`_take_model_step()`、`is_gradient_accumulation_boundary()`、`get_data_types()` | 第三章 |
-| `runtime/config.py`、`runtime/constants.py`、`runtime/zero/config.py` | `DeepSpeedConfig` 解析与校验 JSON<br/>`DeepSpeedZeroConfig`：`stage` 与各阈值 | 第三、六章 |
-| `runtime/zero/stage_1_and_2.py` | `DeepSpeedZeroOptimizer`：`bit16_groups_flat`、`single_partition_of_fp32_groups`、`reduce_ready_partitions_and_remove_grads()`、`reduce_ipg_grads()`、`average_tensor()`、`step()`、`update_lp_params()`<br/>`IPGBucket` | 第四章 |
-| `runtime/zero/partition_parameters.py` | `Init`：`_post_init_method()`、`_convert_to_deepspeed_param()`、`_partition()`<br/>`ZeroParamStatus`、`free_param()`、`AllGatherCoalescedHandle`、`GatheredParameters` | 第五章 |
-| `runtime/zero/parameter_offload.py` | `DeepSpeedZeRoOffload`：`setup_zero_stage3_hooks()`、`_register_deepspeed_module()`<br/>不用 `zero.Init` 时的 `_convert_to_zero_parameters()` | 第五章 |
-| `runtime/zero/partitioned_param_coordinator.py` | `PartitionedParameterCoordinator`：`fetch_sub_module()`、`release_sub_module()`、`record_module()`、`trace_prologue()` | 第五、六章 |
-| `runtime/zero/stage3.py` | `DeepSpeedZeroOptimizer_Stage3`：`_create_fp16_partitions_with_defragmentation()`、`_create_fp32_partitions()`、`create_reduce_and_remove_grad_hooks()`、`__avg_scatter_grads()`、`partition_grads()`、`step()`、`_reassign_or_swap_out_partitioned_parameters()`、`_post_step()` | 第五、七章 |
-| `runtime/pipe/{module,engine,schedule,dualpipev,topology,p2p}.py` | `PipelineModule`、`LayerSpec`、`TiedLayerSpec`<br/>`PipelineEngine`：`train_batch()`、`_exec_schedule()`<br/>`TrainSchedule`、`DualPipeVSchedule`、`PipeInstruction` 子类<br/>`ProcessTopology`、`PipelineParallelGrid` | 第三、八章 |
-| `utils/groups.py`、`comm/comm.py` | `mpu` 委托、`_clone_world_group()`、`_create_expert_and_data_parallel()`、`_create_zero_param_parallel_group()`、`_init_tp_mesh_device()`<br/>对 `torch.distributed` 的封装 | 第三章 |
-
-Table: 本篇涉及的源码位置（路径从 `deepspeed/` 起）
 
 配套代码在 [`ai-learning-labs/large-scale-training/`](https://github.com/arganzheng/ai-learning-labs/tree/main/large-scale-training)：`03_06_one_param.py` 打印第七章小模型的每一步，是单进程模拟；`04_deepspeed_toys.py` 用 4 个 CPU 进程真的跑一遍分片、取回和归约，并与单进程的结果对数。都不需要 GPU。
 

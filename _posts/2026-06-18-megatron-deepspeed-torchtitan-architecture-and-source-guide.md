@@ -139,7 +139,7 @@ Table: 本文的章节安排
 
 > [!NOTE] 真实的 Megatron buffer 里还有空隙
 >
-> 图里参数首尾相接。实际上每个参数的起点对齐到 64 个元素，每个 bucket 的末尾补到 `lcm(N_d, 128)` 的倍数（`optimizer/param_layout.py`），这样切点和通信都落在对齐的地址上。
+> 图里参数首尾相接。实际上每个参数的起点对齐到 64 个元素，每个 bucket 的末尾补到 `lcm(N_d, 128)` 的倍数（`optimizer/param_layout.py` 的 `pad_param_start()` 和 `pad_bucket_end()`），这样切点和通信都落在对齐的地址上。
 
 ### 2. 同一个参数走完一个 step
 
@@ -629,18 +629,6 @@ def probe_step(records: list, count_comm: bool = False):
 5. **容器决定可组合性**：字节区间最快，`ds_tensor` 最灵活，`DTensor` 自带形状和放法，换并行度、换调度最容易。
 
 本篇用的模型只有 1.5B 个参数、8 张卡。模型换成 70B、卡换成 1024 张时，TP、PP、DP 各取多少，下一篇 [《千卡配置与调优（上）》](/thousand-gpu-configuration-deriving-parallelism.html)一步步算出来。
-
-三个框架的源码位置表在各自导读的「本文小结」里。本篇额外用到的是：
-
-| 路径 | 内容 | 本文 |
-|---|---|---|
-| Megatron `megatron/core/optimizer/param_layout.py` | `pad_param_start()`、`pad_bucket_end()`：buffer 的对齐规则 | 第二章 |
-| DeepSpeed `deepspeed/runtime/zero/partitioned_param_coordinator.py` | 取回、预取、释放的规则 | 第三章 |
-| DeepSpeed `deepspeed/runtime/pipe/schedule.py` | `TrainSchedule.steps()`、`DualPipeVSchedule` | 第五章 |
-| torchtitan `torchtitan/distributed/fsdp.py`、`training_engine.py` | 词表单元不释放；延迟归约的三个开关 | 第三、四章 |
-| PyTorch `torch/distributed/pipelining/schedules.py` | `_Action`、`_PipelineScheduleRuntime` | 第五章 |
-
-Table: 本篇涉及的源码位置
 
 配套代码在 [`ai-learning-labs/large-scale-training/`](https://github.com/arganzheng/ai-learning-labs/tree/main/large-scale-training)：`03_06_one_param.py` 打印第二章三列对照图的全部数字，并断言三个框架更新后的参数一致，是单进程模拟；`06_compare_toys.py` 用两个 CPU 进程打印四种切法。都不需要 GPU。
 

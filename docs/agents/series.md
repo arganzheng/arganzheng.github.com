@@ -204,6 +204,11 @@ Facts that live in the repo are not repeated here. Read them there:
   wide, constrained layout), copied to `img/in-post/<series>-NN-*.svg`. Subsample or rasterize
   scatter / quiver so an SVG stays under ~150 KB.
 
+## Source locations in a post
+
+No 「源码导航」 / 「本篇涉及的源码位置」 table in a body post of any series, and none in the 小结: name the file and function
+where the text explains them, and only when the name helps the reader. A reading-path table belongs in the overview.
+
 ## References between series
 
 - A post may link to earlier-dated posts of any series, never to later-dated ones (roadmaps
@@ -331,7 +336,7 @@ Only what the repo does not show. Series are named by key.
   recap, the deck and other series' pointers.
 - 03 (`vllm-architecture-overview`) is the L0 概要设计: goals and five design principles first
   (chapter 3), then the 4+1 views they lead to (modules, processes, control / data plane). Internals of a module (L1: data structures, function-level flow)
-  go in the post that opens it. No 「源码导航」 table in any post: name the file and function where the text explains them. There is no
+  go in the post that opens it. There is no
   standalone source walkthrough.
 - Never link `/source-code-request-walkthrough.html`: the post was dissolved and deliberately
   has no redirect.

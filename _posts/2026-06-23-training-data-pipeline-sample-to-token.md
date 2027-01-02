@@ -91,7 +91,7 @@ flowchart TB
 | 六 | 怎样精确恢复 | 三条要求 · 位置是一个整数 · 哪些改动会悄悄断掉 · 位置是迭代器状态 · 检查表 |
 | 七 | 吞吐与读放大 | 需要的带宽 · 对象存储的读放大 · 启动时间 · 谁在等谁 |
 | 八 | 对应演练：杀掉再恢复，样本序列要一样 | 校验脚本 · 要验证的组合 |
-| 九 | 本文小结 | 要点 · 源码位置 · 配套代码 |
+| 九 | 本文小结 | 要点 · 配套代码 |
 | 十 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
@@ -266,6 +266,7 @@ Table: 样本 61 的输入与标签
 
 - **默认两个都关**。模型要自己学会「EOD 之前的内容和后面无关」。文档远长于行长时影响很小。
 - **打开**之后，mask 变成一块一块的，每块是一篇。短文档很多、或者行很长时更该打开；Llama 3 的论文说他们训练时用的就是文档内注意力。
+- mask 和 position id 都在取样本时由 `_get_ltor_masks_and_position_ids()`（`gpt_dataset.py`）造出来：找到每个 EOD 的位置，把它后面的行对前面的列关掉，后面的编号从 0 重新数。
 - 两个开关要一起开。只开 mask，后一篇的位置编码从 6 开始，和它单独出现时不一样。
 
 ### 3. 变长样本：拼成一行，另记边界
@@ -282,7 +283,7 @@ Table: 样本 61 的输入与标签
 
 > [!NOTE] torchtitan 用 position id 表示边界
 >
-> torchtitan 没有单独的边界字段。每篇文档的 position id 从 0 开始，值为 0 的地方就是新文档的起点；样本 61 是 0 1 2 3 4 5 0 1。文档 mask 和变长注意力的边界都从它推出来。所以 position id 错了，mask 也跟着错。
+> torchtitan 没有单独的边界字段。每篇文档的 position id 从 0 开始，值为 0 的地方就是新文档的起点；样本 61 是 0 1 2 3 4 5 0 1。文档 mask 和变长注意力的边界都从它推出来：`get_document_mask_mod()` 数到目前为止出现过几个 0，得到每个 token 的文档号，文档号相同才能互相看到。所以 position id 错了，mask 也跟着错。
 >
 > 它有两种打包：首尾相接再切行（`ConcatThenSplitPackingConfig`，预训练用，一格不浪费）；同时开着几行，放进第一个装得下的（`FirstFitPackingConfig`，不切断样本，适合对话）。
 
@@ -646,29 +647,7 @@ Table: 要验证的组合与预期（按源码推出，没有在集群上实跑�
 - **吞吐**：训练只需要几 MB/s。拖慢它的是读放大（`s3://` 整块读可达 9.5 万倍）和并发不够。
 - **索引要在开训前建好**，大语料上构建要几十分钟到几小时。
 
-### 2. 本篇涉及的源码位置
-
-| 路径 | 关键符号 |
-|---|---|
-| **Megatron Core 0.21.0** | |
-| `megatron/core/datasets/blended_dataset.py`、`helpers.cpp` | `BlendedDataset`、`build_blending_indices`、`build_sample_idx` |
-| `megatron/core/datasets/gpt_dataset.py` | `_build_document_sample_shuffle_indices`、`_query_document_sample_shuffle_indices`、`_get_ltor_masks_and_position_ids` |
-| `megatron/core/datasets/indexed_dataset.py` | `IndexedDataset.get`、`_IndexWriter`、四种 `_BinReader`、`DType.optimal_dtype` |
-| `megatron/core/datasets/blended_megatron_dataset_builder.py` | 每个来源建多少样本 |
-| `megatron/core/packed_seq_params.py`、`megatron/training/datasets/sft_dataset.py` | `cu_seqlens` 与贪心打包 |
-| `megatron/training/datasets/data_samplers.py` | `MegatronPretrainingSampler`、`build_pretraining_data_loader` |
-| `megatron/training/state.py`、`training.py` | `TrainState.consumed_train_samples`、多阶段混合、`dummy_train_step` |
-| `tools/preprocess_data.py`、`tools/merge_datasets.py` | 离线 tokenize 与合并 |
-| **torchtitan v0.5.0** | |
-| `torchtitan/components/data/loader.py` | `GrainDataLoader`：三个键、三项检查、预取 |
-| `torchtitan/components/data/dataset.py`、`packing.py`、`sources.py` | 切片与混合、两种打包、数据源 |
-| `torchtitan/models/common/attention/attention.py` | `get_document_mask_mod`：由 position id 推出文档边界 |
-| **DeepSpeed 0.20.4** | |
-| `deepspeed/runtime/data_pipeline/data_sampling/data_sampler.py` | `DeepSpeedDataSampler`：唯一带状态的采样器 |
-
-Table: 本篇涉及的源码位置
-
-### 3. 配套代码
+### 2. 配套代码
 
 [`ai-learning-labs/large-scale-training/`](https://github.com/arganzheng/ai-learning-labs/tree/main/large-scale-training) 里的 `10_data_chain.py` 用 Megatron 的数据类跑出全篇样本 61 的每一个数；`10_stab_toys.py` 的 `resume` 与 `packing` 是两种恢复方式和打包利用率。都能在 CPU 上跑。
 
