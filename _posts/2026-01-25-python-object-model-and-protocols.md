@@ -6,7 +6,7 @@ subtitle: "How Objects Work — Object Model and Protocols"
 tags: [Python]
 catalog: true
 date: 2026-01-25
-updated: 2026-12-31
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-31**：本文引用的是 PyTorch v2.14.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
@@ -181,6 +181,14 @@ flowchart TB
 ```
 
 两条路径里都有 `__call__`，但接收者不同：前者由元类负责造实例，后者由实例的类型负责执行模型调用。
+
+![实例、类、元类各有自己的字典](/img/in-post/python-object-model-and-protocols-three-dicts.svg)
+
+**说明**：
+
+- 实例、类、元类是三个对象，各有自己的 `__dict__`。实例字典里只有 `__init__` 写进去的状态，方法都在类字典里。
+- 调用一个对象，用的是**它的类型**里的 `__call__`：`runner(batch)` 用 `Runner` 的，`Runner(model)` 用 `type` 的。
+- `type` 的类型还是 `type` 自己，不用再往右画。
 
 必须写 `__new__` 的典型情况，是继承 `int`、`str`、`tuple` 这类不可变类型。下面的 `Positive` 要把传入的数取绝对值：
 
@@ -593,6 +601,29 @@ flowchart TB
     STORE --> RESULT["返回同一个 Linear 子模块"]
 ```
 
+再加上一个参数、一个缓冲区和一个普通属性，看它们各存在哪里：
+
+```python title='四种属性各登记到哪个字典'
+class Net(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.name = "demo"                            # 普通属性
+        self.scale = nn.Parameter(torch.ones(1))      # 参数
+        self.register_buffer("step", torch.zeros(1))  # 缓冲区
+        self.linear = nn.Linear(4, 4)                 # 子模块
+
+net = Net()
+print(list(net.state_dict()))   # ['scale', 'step', 'linear.weight', 'linear.bias']
+```
+
+![net 的参数、缓冲区和子模块各存在哪个字典](/img/in-post/python-object-model-and-protocols-module-dicts.svg)
+
+**说明**：
+
+- 三个注册字典是 `net.__dict__` 里的三个键，`scale`、`step`、`linear` 各在其中一个里面；普通属性 `name` 直接在 `net.__dict__` 里（图里省略了存放 hook 的几个字典）。
+- `linear` 也是 `nn.Module`，有自己的三个字典，所以模块连成一棵树。
+- `state_dict()` 先取自己的参数和缓冲区，再进入 `_modules` 里的每个子模块，把键名接在前面，得到 `linear.weight`。普通属性 `name` 不在里面，不会存进 checkpoint。
+
 这三个字典是 `Module.__init__` 创建的。忘写 `super().__init__()` 就给子模块赋值，`__setattr__` 找不到可以登记的地方，会报错：
 
 ```python title='忘写 super().__init__()，赋值子模块就报错'
@@ -844,6 +875,10 @@ class CountDown:                        # 既是可迭代对象又是迭代器
 c = CountDown(2)
 print(list(c), list(c))                 # [2, 1] []    —— 第二次遍历是空的：迭代器耗尽后不会重置
 ```
+
+![列表的迭代器各记各的位置，CountDown 只有一份进度](/img/in-post/python-object-model-and-protocols-iterators.svg)
+
+列表自己不记录取到哪里，位置存在每个迭代器里，所以两次遍历互不影响。`CountDown` 把进度存在自己身上，两次 `iter(c)` 拿到的是同一个对象，第二次遍历就接着已经用完的进度。
 
 `torch.utils.data.DataLoader` 是可迭代对象——每个 epoch 的 `for batch in loader` 都重新调用 `iter(loader)`，开始一轮迭代。默认情况下会创建新迭代器，多 worker 模式也会重建 worker；但 `persistent_workers=True` 且 `num_workers > 0` 时，会复用迭代器及 worker，并重置本轮迭代状态。不能因此笼统地说“每次都创建新对象”；应在每个 epoch 重新向 loader 请求迭代，而不是继续对上一轮已经耗尽的迭代器调用 `next()`。
 

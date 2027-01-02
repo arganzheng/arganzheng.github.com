@@ -76,6 +76,16 @@ flowchart TB
 原文 /python-execution-model-code-objects-functions-and-frames.html 二，原文里这张图可以逐步播放。CALL 2 把调用者值栈上的 2、3 放进 add 帧的 x、y；RESUME 不改值；两条 LOAD_FAST 按下标取 x、y 压栈，值栈两格满（co_stacksize = 2）；BINARY_OP 弹出 2、3 压回 5，偏移 8 是它的内联缓存，下一条在 10；RETURN_VALUE 弹出 add 的帧，5 压到调用者的值栈。
 </aside>
 
+<!-- v -->
+
+### 帧用 `f_back` 连起来，traceback 用 `tb_next`，方向相反
+
+![异常抛出时的三个帧与三个 traceback 对象](/img/in-post/python-execution-model-code-objects-functions-and-frames-frames-traceback.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-execution-model-code-objects-functions-and-frames.html 四.2。帧从里往外：inner 的 `f_back` 是 outer，outer 的是 `<module>`。traceback 从外往里：`exc.__traceback__` 是 `<module>` 那一个，沿 `tb_next` 到 inner。`tb_lineno` 记的是异常经过这一帧时的行号（10、6、2），之后不变。
+</aside>
+
 ---
 
 ## 02 · 作用域与闭包：名称去哪找，编译期就定了
@@ -93,6 +103,16 @@ flowchart TB
 原文 /python-scopes-and-closures.html。
 结论原文：名称属于哪个作用域在编译期按「本函数里有没有绑定」决定，运行时只是按位置取值；闭包 = 函数对象 + cell。
 补充要点：要改外层的名称用 `global` / `nonlocal`；每调用一次外层函数就新建一个 cell，两次得到的闭包互不影响。
+</aside>
+
+<!-- v -->
+
+### 取值指令按下标取槽，只有全局名称查字典
+
+![inner(80) 执行时五个名称各从哪里取值](/img/in-post/python-scopes-and-closures-slots.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-scopes-and-closures.html 二.4。inner(80) 的帧：槽 0 是 x = 80，槽 1 是 doubled = 160，槽 2 是 seen，存着 cell 的引用，cell 里是 [20, 160]。`LOAD_FAST` 直接取槽，`LOAD_DEREF` 取槽再进 cell，`LOAD_GLOBAL` 先查模块字典、再查内置字典。3.14 起 `LOAD_FAST` 多半显示成 `LOAD_FAST_BORROW`。
 </aside>
 
 <!-- v -->
@@ -132,6 +152,16 @@ flowchart TB
 原文 /python-modules-and-the-import-system.html。
 结论原文：`import` 是**运行时动作**——执行模块顶层代码，注册与 CUDA 初始化都在这一步。
 补充要点：模块在顶层代码执行完之前就已在 `sys.modules` 里（循环导入拿到半成品就在这个窗口）；顶层代码抛异常时模块会被删掉，下次 `import` 重新执行。`.py`、`.so`、zip 里的文件只是不同的 loader，`torch._C` 由 `ExtensionFileLoader` 载入。
+</aside>
+
+<!-- v -->
+
+### `import mypackage.model` 之后，三处各指着哪个模块
+
+![import mypackage.model 之后，三处各指着哪个模块](/img/in-post/python-modules-and-the-import-system-after-import.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-modules-and-the-import-system.html 三。`sys.modules` 里父包和子模块各登记一次；当前命名空间只绑定 `mypackage`；子模块挂成父包的 `model` 属性，所以 `mypackage.model.Model` 才找得到。Python 3.15 的 `lazy import` 到第一次用到名称时才执行模块，只为注册而写的导入不能用它（原文八.1）。
 </aside>
 
 <!-- v -->
@@ -213,6 +243,16 @@ flowchart TB
 原文 /python-object-model-and-protocols.html。
 结论原文：`obj.attr` 是一个固定算法；`model(x)` 查类型上的 `__call__`——**直接调 `forward` 绕过全部 hook**。
 补充要点：方法、`classmethod`、`staticmethod`、`property` 只是描述符 `__get__` 返回值不同；只定义 `__eq__` 会让 `__hash__` 变成 `None`。
+</aside>
+
+<!-- v -->
+
+### `nn.Module` 的参数、缓冲区和子模块各在一个字典里
+
+![net 的参数、缓冲区和子模块各存在哪个字典](/img/in-post/python-object-model-and-protocols-module-dicts.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-object-model-and-protocols.html 三.5。`scale` 在 `_parameters`，`step` 在 `_buffers`，`linear` 在 `_modules`；linear 有自己的三个字典，模块连成一棵树。`state_dict()` 的键是 scale、step、linear.weight、linear.bias；普通属性 name 不在里面。
 </aside>
 
 <!-- v -->

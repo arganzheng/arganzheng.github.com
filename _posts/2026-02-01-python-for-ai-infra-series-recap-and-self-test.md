@@ -6,7 +6,7 @@ subtitle: "Python for AI-Infra: Series Recap and Final Self-Test"
 tags: [Python, AI-Infra]
 catalog: true
 date: 2026-02-01 20:00:00
-updated: 2026-12-30
+updated: 2027-01-02
 ---
 
 十八篇正文回答了一个问题：**在 AI-Infra 系统里，Python 不承担最重的计算，那它到底承担什么，为此需要掌握它的哪些机制**。答案是组织、调度、扩展、观测和交付：Python 是控制平面和胶水层。
@@ -121,6 +121,7 @@ Table: 本文的章节安排
 - 同一文件以 `__main__` 和模块名两个名字导入会执行两次：注册表里出现重复项、`isinstance` 莫名为 `False`；入口文件要薄。
 - editable 安装不复制文件，只改查找路径：一行 `.pth` 把 `src/` 追加进 `sys.path`（复杂布局下 setuptools 64 起用 `MetaPathFinder`，PEP 660）；改 `.py` 不用重装，但要重启进程才生效；改 `[project.scripts]`、增减依赖要重装。
 - 子进程的注册表取决于启动方式：`fork` 复制主进程的内存，运行期间注册的也在；`spawn` 从头导入，只有写在模块顶层的注册会重新发生。
+- Python 3.15 的 `lazy import` 到第一次用到名称时才执行模块，只为注册而写的导入不能用它。
 - flat 布局下测试通过与否取决于 `pytest` 还是 `python -m pytest`、`tests/` 下有没有 `__init__.py`，与包装得对不对无关；src 布局把这条路堵死。
 - `importlib.util.find_spec(name)` 只查找不导入：返回 `None` 表示没装，返回 spec 时模块也没有进 `sys.modules`。
 

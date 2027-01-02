@@ -6,7 +6,7 @@ subtitle: "How Code Is Loaded — Modules and the Import System"
 tags: [Python]
 catalog: true
 date: 2026-01-23
-updated: 2026-12-30
+updated: 2027-01-02
 ---
 
 函数要先存在才能被调用，而让它存在的动作是 `import`：找到文件、编译、执行顶层代码、把结果放进一个模块对象。写了 `@register("cuda")` 的后端类能出现在注册表里，唯一的原因是它所在的文件被导入并执行过。AI-Infra 里一批经典故障也都出在这一步——"本地能跑、换台机器就 `ImportError`"、"明明写了注册装饰器、运行时却找不到后端"、"`python -m` 能跑、`python script.py` 不能"。
@@ -217,6 +217,16 @@ flowchart TB
 - **第 5 步在第 6 步之前**。模块在顶层代码执行完之前就已经在 `sys.modules` 里了，此时它是一个"部分初始化"的模块。循环导入之所以表现为 `AttributeError`/`ImportError: cannot import name`，就是有人在这个窗口期拿到了它（第九章）。
 - **第 3 步是可插拔的**。`sys.meta_path` 是一个普通列表，谁都可以往里插 finder。下一章展开。
 
+七步走完之后，同一个模块对象被几处引用着：
+
+![import mypackage.model 之后，三处各指着哪个模块](/img/in-post/python-modules-and-the-import-system-after-import.svg)
+
+**说明**：
+
+- **`sys.modules`** 里有两个键，父包和子模块各登记一次，键是完整的模块名。
+- **当前命名空间**里只多了 `mypackage` 一个名称，指着包，不是子模块。
+- 写 `mypackage.model.Model` 时，先从名称 `mypackage` 找到包，再在包的字典里找到 `model`，最后在子模块的字典里找到 `Model`。中间这一步靠的就是第 7 步挂上去的属性。
+
 > [!NOTE] 与 Java 对照：import 会不会执行代码
 > Java 的 `import` 是编译期声明，只简化名称书写；Python 的 `import` 是运行时语句，要走上面的查找、加载、执行和绑定过程。
 >
@@ -325,6 +335,8 @@ json /.../lib/python3.12/json/__init__.py
 > 它不是 Python 自带的，是 setuptools 装进来的。Python 3.12 的标准库删掉了 `distutils`，setuptools 自带了一份副本，这个 finder 认领 `distutils` 这个名字，把它指到副本上。
 >
 > 它靠 `site-packages` 下的 `distutils-precedence.pth` 进入列表：解释器启动时会执行 `.pth` 文件里以 `import` 开头的行，那一行把这个 finder 插到了最前面。第三方代码都可以这样抢在自带的 finder 之前，决定一个名字导入成什么。
+>
+> Python 3.15 起，启动时要执行的代码改写在 `.start` 文件里，每行一个 `包.模块:函数`（PEP 829）。`.pth` 里以 `import` 开头的行已弃用，以后的版本会忽略它们；写目录的行不受影响。
 
 #### 2.2 第二层：sys.path 的每一项交给谁
 
@@ -588,6 +600,8 @@ Runner 重复注册：原来的来自 __main__，新的来自 app
 False False
 ```
 
+![app.py 执行两遍后的模块、类与注册表](/img/in-post/python-modules-and-the-import-system-executed-twice.svg)
+
 同一个文件以 `__main__` 和 `app` 两个名字各执行了一遍，`sys.modules` 里有两个条目，两个 `Runner` 类对象，注册表里第二个覆盖了第一个。规避方法是让入口文件尽量薄：`__main__` 里只 `from myproject.cli import main; main()`，业务代码不放在会被当作脚本运行的文件里。
 
 ### 4. PyTorch 的一个真实报错
@@ -721,6 +735,18 @@ print("再导入一次:", len(BACKENDS), "个")
 
 `cuda.py` 就在旁边，装饰器也写了，但没有人导入它，注册表就是空的。"写了装饰器却找不到后端"，最常见的原因就是这一条。
 
+> [!NOTE] 3.15 的 lazy import 不会马上注册
+> Python 3.15 起可以在模块顶层写 `lazy import cuda`（PEP 810）：先绑定一个占位对象，等 `cuda` 这个名称第一次被用到时才真正导入。它能缩短启动时间，但只为注册而写的导入不能这样改：
+>
+> ```python title='把 main.py 里的 import cuda 换成 lazy import cuda（Python 3.15.3）'
+> lazy import cuda
+> print(list(BACKENDS))     # []          cuda.py 还没有执行
+> cuda.CudaBackend          # 第一次用到，这时才导入
+> print(list(BACKENDS))     # ['cuda']
+> ```
+>
+> 用 `python -X lazy_imports=all` 启动时，模块顶层的普通 `import` 也会变成这样，注册表同样是空的。
+
 ### 2. 注册表不对的几种情形
 
 | 情形 | 注册表会怎样 | 怎么发现 |
@@ -814,6 +840,8 @@ class B: ...
 - 写 `import a`，不写 `from a import A`：只绑定模块对象，到 `a.A` 执行时才去取。
 - 把 `import` 写进函数里：函数被调用时才导入。
 - 只在类型注解里用到时，写进 `if TYPE_CHECKING:`：运行时根本不导入。
+
+Python 3.15 起还可以写 `lazy from a import A`，同样推迟到第一次用到时，而导入语句仍留在文件顶部（见[第八章第 1 节](#1-导入了才会注册)的说明）。
 
 第三种最常见。`Runner` 要创建 `Backend`，`Backend` 只在注解里提到 `Runner`：
 
@@ -1025,6 +1053,17 @@ ExtensionFileLoader
 ## 十一、导入语法与名称绑定
 
 `import math`、`import numpy as np`、`from math import sqrt` 三种写法的区别只有一点：**第三章第 7 步绑定什么名称**。`import` 绑定模块名；`as` 只是在当前命名空间起一个别名，不会创建第二个模块对象（`import numpy as np; import numpy; np is numpy` 为 `True`）；`from ... import` 直接绑定成员，简洁但来源不明显、容易被同名覆盖。
+
+导入的是包里的子模块时，三种写法绑定的对象差别更大：
+
+![三种 import 写法绑定的名称各指着哪个对象](/img/in-post/python-modules-and-the-import-system-bound-names.svg)
+
+**说明**：
+
+- `import mypackage.model` 绑定的是最左边的 `mypackage`，要写全 `mypackage.model` 才能用到子模块。
+- 加上 `as m`，绑定的就是子模块本身。
+- `from mypackage.model import Model` 直接绑定类。它绑定的是导入那一刻的对象：之后再给 `mypackage.model.Model` 换一个值（例如测试里打补丁），这边的 `Model` 不会跟着变。
+- 三种写法都走完整的七步，`sys.modules` 里登记的内容一样。
 
 工程惯例：模块级依赖用 `import package.submodule`，生态约定的缩写用 `as`（`np`、`pd`），少量稳定的公共对象用 `from ... import`（`Path`、`contextmanager`），不用 `from module import *`。
 

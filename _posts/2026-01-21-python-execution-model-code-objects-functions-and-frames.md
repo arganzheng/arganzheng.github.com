@@ -6,7 +6,7 @@ subtitle: "How Code Runs — Code Objects, Functions and Frames"
 tags: [Python]
 catalog: true
 date: 2026-01-21
-updated: 2026-12-30
+updated: 2027-01-02
 ---
 
 Python 常被认为是一门"简单易学"的语言。但在深度学习框架、推理服务和分布式训练系统里，真正需要掌握的不是语法，而是语法背后的运行时模型。下面这些写法在 AI-Infra 代码里随处可见，每一行都依赖一个可以被替换、被拦截、被扩展的机制：
@@ -244,6 +244,15 @@ print(predict.__qualname__)     # predict
 print(predict.__globals__ is globals())   # True
 ```
 
+![函数对象 predict 的字段各指着什么](/img/in-post/python-execution-model-code-objects-functions-and-frames-function-fields.svg)
+
+**说明**：
+
+- **`__code__`** 指着编译时就造好的 code object，执行 `def` 不会再编译一次。
+- **`__defaults__`** 指着一个元组，从右往左对应最后几个参数：这里只有一格，是 `scale` 的默认值 2。
+- **`__closure__`** 是 `None`，因为 `predict` 没有用到外层函数的变量。用到时它是一个装着 cell 的元组，见[《作用域与闭包》](/python-scopes-and-closures.html)。
+- **`__globals__`** 指回模块字典，而模块字典里的 `predict` 又指着这个函数对象。
+
 `__globals__` 是函数定义所在模块的命名空间字典——这决定了函数里的全局名称在**定义它的模块**中查找，而不是在调用它的模块中。[《作用域与闭包》](/python-scopes-and-closures.html)的作用域规则、[《模块与导入系统》](/python-modules-and-the-import-system.html)里"模块的顶层代码执行后名称才存在"，都以 `__globals__` 这个字段为基础——查全局名称就是查这个字典。
 
 ### 2. 每执行一次 def 造一个新对象
@@ -280,6 +289,8 @@ print(add(1))                # [1]
 print(add(2))                # [1, 2]    —— 上一次的 1 还在
 print(add.__defaults__)      # ([1, 2],) —— 改的就是函数对象里存的那个列表
 ```
+
+![两次调用的 seen 指着同一个默认列表](/img/in-post/python-execution-model-code-objects-functions-and-frames-shared-default.svg)
 
 1. 执行 `def` 时，`[]` 求值一次，得到一个空列表，存进 `add.__defaults__`。
 2. `add(1)` 没有传 `seen`，局部变量 `seen` 就指向这个列表，追加 1。
@@ -359,6 +370,15 @@ inner 2
 ```
 
 三行各是一帧：模块顶层执行到第 10 行调用了 `outer`，`outer` 执行到第 6 行调用了 `inner`，`inner` 在第 2 行抛出异常。
+
+![异常抛出时的三个帧与三个 traceback 对象](/img/in-post/python-execution-model-code-objects-functions-and-frames-frames-traceback.svg)
+
+**说明**：
+
+- **帧**用 `f_back` 连起来，方向是从里往外：被调用的指着调用它的。
+- **traceback 对象**每个对应一帧，用 `tb_next` 连起来，方向相反，从外往里。上面的循环沿 `tb_next` 走，所以先打印 `<module>`，最后才是出错的 `inner`。
+- **`tb_lineno`** 记的是异常经过这一帧时的行号。帧之后还会往下执行，`f_lineno` 会变，`tb_lineno` 不变。
+- traceback 只包含从捕获异常的那一帧到抛出异常的那一帧；`f_back` 则一直连到最外层。
 
 ### 3. 装饰器多出一帧
 
