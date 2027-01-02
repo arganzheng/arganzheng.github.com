@@ -6,7 +6,7 @@ subtitle: "Efficient Inference and Model Compression: Series Recap and Final Sel
 tags: [AI, LLM, Inference, Quantization]
 catalog: true
 date: 2026-04-26 20:00:00
-updated: 2026-11-23
+updated: 2027-01-02
 ---
 
 六篇正文回答了一个问题：**不改硬件、不改推理引擎，怎么让同一个模型更快、更小、更便宜——以及每种办法让模型的输出改变了多少**。
@@ -46,7 +46,7 @@ flowchart TB
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
 | [第一篇：解码策略、采样与约束生成](/decoding-strategies-sampling-and-constrained-generation.html) | 同一个模型，temperature 从 0.6 调到 1.0，pass@1 与 pass@64 各怎么变？为什么方向相反？ | 采样参数本身就在改分布：pass@1 奖励稳定走最可能的路、最优低温，pass@k 奖励至少一次走到、最优中高温<br/>两者各自单独调温度<br/>推理模型不用 greedy | $$dH/dT = \text{Var}(z)/T^3$$<br/>128K 词表尾部总质量可达 10%<br/>pass@1 最优 $$T \approx 0.2$$、pass@100 最优 $$\approx 0.8$$<br/>R1 / Qwen3：$$T = 0.6$$、top-p 0.95、无重复惩罚<br/>pass@k $$= 1 - \binom{n-c}{k}/\binom{n}{k}$$ |
-| [第二篇：投机解码：草稿、接受率与树](/speculative-decoding-drafters-acceptance-and-trees.html) | 为什么 EAGLE 的接受率高于 Medusa 而草稿成本差不多？一个 70B 模型该用什么草稿？ | 接受率 $$= 1 - \text{TV}(p, q)$$，训草稿就是蒸馏<br/>EAGLE 赢在条件依赖与特征输入<br/>树用宽度换深度但受 ridge 约束<br/>投机是延迟工具不是吞吐工具 | $$\mathbb{E}[\text{tokens}] = \frac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$、speedup $$= \mathbb{E}/(\gamma c + 1)$$<br/>$$c \approx 0.02$$–$$0.05$$<br/>接受长度 Medusa 2.5–3 → EAGLE 3.8–4.5 → EAGLE-3 5–6.5<br/>MTP 接受率 85–90%、约 1.8×<br/>$$B \cdot N_{tree} \lesssim \text{ridge}$$ |
+| [第二篇：投机解码：草稿、接受率与树](/speculative-decoding-drafters-acceptance-and-trees.html) | 为什么 EAGLE 的接受率高于 Medusa 而草稿成本差不多？一个 70B 模型该用什么草稿？ | 接受率 $$= 1 - \text{TV}(p, q)$$，训草稿就是蒸馏<br/>EAGLE 赢在条件依赖与特征输入<br/>树用宽度换深度但受 ridge 约束<br/>DFlash 一次猜完一段，快在起草省时间；DSpark 补上位置依赖<br/>大 batch 先缩短验证长度，仍不划算再关 | $$\mathbb{E}[\text{tokens}] = \frac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$、speedup $$= \mathbb{E}/(\gamma c + 1)$$，一次起草时 $$= \mathbb{E}/(c_{\text{block}} + 1)$$<br/>$$c \approx 0.02$$–$$0.05$$<br/>接受长度 Medusa 2.5–3 → EAGLE 3.8–4.5 → EAGLE-3 5–6.5<br/>MTP 接受率 85–90%、约 1.8×<br/>Qwen3-8B 猜 15 个：EAGLE-3 5.63 ms、DFlash 1.75 ms<br/>$$B \cdot N_{tree} \lesssim \text{ridge}$$ |
 | [第三篇：训练后量化：误差模型、GPTQ、AWQ 与旋转](/post-training-quantization-gptq-awq-and-rotation.html) | 一个 4-bit 模型比 16-bit 慢在哪、快在哪？为什么同样是 4 bit 有的模型无损、有的崩掉？ | 快在 memory-bound 的 decode、慢在 prefill 与大 batch<br/>崩掉几乎总是分布形状——权重重尾与激活的固定通道离群<br/>GPTQ 补偿、AWQ 保护、SmoothQuant 迁移、旋转摊平 | 舍入误差方差 $$\Delta^2/12$$，每少 1 bit ×4<br/>group 内一个 $$15\sigma$$ 权重让 INT4 的 $$\Delta = 2\sigma$$<br/>g128 有效 4.156 bit、元数据 4%<br/>Hadamard 把 1000 摊成约 19<br/>QuaRot 70B W4A4KV4 困惑度 3.32 → 3.73<br/>70B 权重 141 → 39.8 GB |
 | [第四篇：量化感知训练、低比特与量化模型的评测](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html) | 困惑度只升 0.1 的 4-bit 模型，在什么任务上会掉 5 个点？怎么在部署前发现？ | 困惑度是所有 token 的平均，任务由关键 token 的 argmax 决定<br/>先掉的是多步推理、长上下文、多语言与指令细节<br/>逐 token KL 是直接度量<br/>QAT 在末段以全精度的自己为教师把退化压回一半 | STE：$$\hat{w} = w + \text{sg}(Q(w) - w)$$<br/>Llama-3-8B W4：PPL +0.36、MMLU −1–2、GSM8K −3–6、needle −10 以上<br/>4-bit 均值 KL 0.01–0.05 nat、超 0.1 明显<br/>NF4 双重量化 4.127 bit<br/>末段 QAT 用最后 5–10% token<br/>Gemma 3 QAT 5000 步 |
 | [第五篇：KV cache 压缩：量化、驱逐与稀疏 attention](/kv-cache-compression-quantization-eviction-and-sparse-attention.html) | 128K 上下文的 KV 从 40 GiB 压到 10 GiB，哪种办法在哪类任务上安全？ | key 有固定通道离群、value 没有，所以 key per-channel、value per-token<br/>FP8 KV 永远是第一步<br/>驱逐假设"过去不重要 = 将来不重要"，在问题未知、信息密度高的任务上不成立 | 70B 每 token KV 320 KiB、128K 为 40 GiB → FP8 20 → INT4 12.5（元数据 25%，实际 3.2×）→ +SnapKV 25% 3.1 GiB<br/>KIVI 2 bit：key per-token 崩掉、per-channel +0.1<br/>sink 吃 30–50% 注意力<br/>NSA 64K 下 KV 读取 ÷ 11 |
@@ -87,20 +87,21 @@ Table: 本文的章节安排
 
 ### 2. 第二篇：投机解码：草稿、接受率与树
 
-**核心问题**：为什么 EAGLE 的接受率高于 Medusa 而草稿成本差不多？一个 70B 模型该用什么草稿？
+**核心问题**：为什么 EAGLE 的接受率高于 Medusa 而草稿成本差不多？一个 70B 模型该用什么草稿？DFlash 看不到自己刚猜的 token，为什么还能比 EAGLE-3 快？
 
-**结论**：加速比只由接受率 $$\alpha$$ 与草稿成本 $$c$$ 决定，两者都是算法工程师能改的。$$\alpha = 1 - \text{TV}(p, q)$$——接受率是两个分布的重叠，不是 argmax 一致率；所以训草稿的正确目标是最小化 KL$$(p \parallel q)$$，即以目标模型为教师的前向 KL 蒸馏，且要 on-policy（DistillSpec：相对普通投机的加速比再 +10–45%）。Medusa 的 $$K$$ 个头相互独立、预测的是边缘分布，边缘天然比条件分布平、与目标重叠小；EAGLE 在目标模型的特征空间里自回归，每个草稿 token 以前一个草稿 token 和特征为条件，特征比 token 携带更多"目标想什么"的信息。EAGLE-2 用草稿置信度动态分配树的分支，EAGLE-3 去掉特征回归约束、融合低中高三层特征、用训练时测试修暴露偏差。树把一轮验证从一条链变成多条路径，但 $$B \cdot N_{tree} \lesssim \text{ridge}$$ 的约束更紧——树在 batch 1 上最有效，batch 增大要缩小树。MTP 头与 EAGLE 结构相同，且与主模型联合训练，接受率更高；n-gram 在复制类任务上免费拿 2–3 倍，自由生成上接近零。
+**结论**：加速比只由接受率 $$\alpha$$ 与草稿成本 $$c$$ 决定，两者都是算法工程师能改的。$$\alpha = 1 - \text{TV}(p, q)$$——接受率是两个分布的重叠，不是 argmax 一致率；所以训草稿的正确目标是最小化 KL$$(p \parallel q)$$，即以目标模型为教师的前向 KL 蒸馏，且要 on-policy（DistillSpec：相对普通投机的加速比再 +10–45%）。Medusa 的 $$K$$ 个头相互独立、预测的是边缘分布，边缘天然比条件分布平、与目标重叠小；EAGLE 在目标模型的特征空间里自回归，每个草稿 token 以前一个草稿 token 和特征为条件，特征比 token 携带更多"目标想什么"的信息。EAGLE-2 用草稿置信度动态分配树的分支，EAGLE-3 去掉特征回归约束、融合低中高三层特征、用训练时测试修暴露偏差。树把一轮验证从一条链变成多条路径，但 $$B \cdot N_{tree} \lesssim \text{ridge}$$ 的约束更紧——树在 batch 1 上最有效，batch 增大要缩小树。MTP 头与 EAGLE 结构相同，且与主模型联合训练，接受率更高。DFlash 用 5 层的块扩散草稿一次 forward 填满一排空位，起草时间不随个数增长，代价是位置之间没有依赖、越靠后越不准；DSpark 在它上面加 Markov head 补上相邻依赖，再用 confidence head 按负载决定验证几个。70B 的草稿先用模型自带的，再找配套的 DFlash / DSpark / EAGLE-3，最后才自己训；n-gram 在复制类任务上免费拿 2–3 倍，自由生成上接近零。
 
 **必记**：
 
-- $$\mathbb{E}[\text{tokens}] = \frac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$，speedup $$= \mathbb{E}[\text{tokens}] / (\gamma c + 1)$$；$$\alpha = 0.8$$、$$\gamma = 4$$、$$c = 0.1$$ 时 2.4 倍。
-- 接受率随位置递减：EAGLE 第 1 个草稿约 0.8、第 5 个约 0.5；greedy 下接受率最高、随温度上升而下降。
+- $$\mathbb{E}[\text{tokens}] = \frac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$，speedup $$= \mathbb{E}[\text{tokens}] / (\gamma c + 1)$$；$$\alpha = 0.8$$、$$\gamma = 4$$、$$c = 0.1$$ 时 2.4 倍。一次起草时分母是 $$c_{\text{block}} + 1$$。
+- 整段都被接受的概率随长度下降：每个位置 0.8 时，5 个全中是 0.33。条件接受率看结构：聊天任务第 1 → 第 7 个位置，EAGLE-3 从 0.53 升到 0.74，DFlash 从 0.72 降到 0.63。greedy 下接受率通常最高。
 - $$c$$：Medusa / EAGLE 对 70B 约 0.02–0.03；8B 给 70B 起草约 0.11，接受率 0.6–0.75、加速 1.5–2 倍。
 - 接受长度（树）：Medusa 2.5–3、EAGLE 3.8–4.5、EAGLE-2 4.5–5.5、EAGLE-3 5–6.5；加速 2.2–2.8× → 3.5–6.5×。
 - MTP（DeepSeek-V3）：$$\gamma = 1$$，第二个 token 接受率 85–90%，约 1.8 倍，零额外训练。
+- 起草耗时（Qwen3-8B）：EAGLE-3 7 步 2.58 ms、15 步 5.63 ms；DFlash block size 8 和 16 都约 1.75 ms。统一数据重训后，GSM8K 上四种草稿的加速比差距从 4.60 缩到 1.53。
 - 树节点：Medusa 64、EAGLE 约 26、EAGLE-2/3 约 60；batch 8 × 64 节点 = 512 已过 ridge（295）。
 
-**常见误解**："草稿模型在数据上困惑度越低越好"——目标是像目标模型一样犯错，不是像数据；SFT 让草稿像数据，与目标的分歧不受控。另一个："投机解码对任何负载都加速"——大 batch 进入 compute-bound、短输出固定开销占比大、128K 上下文下验证 60 个节点的 KV 读取是普通 decode 的 60 倍；它是延迟优化的工具，吞吐服务上要关掉或退到 $$\gamma = 1$$。
+**常见误解**："草稿模型在数据上困惑度越低越好"——目标是像目标模型一样犯错，不是像数据；SFT 让草稿像数据，与目标的分歧不受控。另一个："投机解码对任何负载都加速"——大 batch 进入 compute-bound、短输出固定开销占比大、128K 上下文下验证 60 个节点的 KV 读取是普通 decode 的 60 倍；吞吐服务上先缩短验证长度（按 batch 换 $$\gamma$$，或按置信度截断），仍不划算再关掉。第三个："接受长度越长越快"——还要看起草和验证各花多少时间，难猜的任务上 DFlash 的接受长度不如 EAGLE-3 的 60 节点大树（3.19 对 4.33），吞吐却一样。
 
 ### 3. 第三篇：训练后量化：误差模型、GPTQ、AWQ 与旋转
 
@@ -202,7 +203,7 @@ Table: 本文的章节安排
 
 系列不讲蒸馏的方法（那在后训练系列），但把它当工具用了三次，且每次教师都是"更大的自己"或"全精度的自己"。[《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html)：训草稿就是蒸馏——最小化 KL$$(p \parallel q)$$、on-policy、目标模型是教师，DistillSpec 把加速比再提高 10–45%。[《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html)：QAT + 蒸馏几乎总是优于交叉熵，教师是量化前的自己，Gemma 3 用 5000 步蒸馏把 PTQ 的退化压回一半。[《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)：剪枝后必须蒸馏恢复，Minitron 同样 94B token 蒸馏比继续预训练高 3–4 MMLU 点，教师前向多花 60% 算力。三处的理由相同：目标是每个位置的完整分布而不是一个正确 token，任务是"恢复到原样"而不是重新学习。
 
-与此并行的是另一条趋势——**把部署需求提前到训练阶段**。[《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html)的 MTP 头兼作训练目标与草稿，与主模型联合训练所以接受率 85–90% 高于事后训的 EAGLE；[《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html)的 Llama 3.2 与 Gemma 3 由厂商发布 QAT 版本，因为只有厂商有训练数据、全精度教师与算力；[《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html)的 NSA / MoBA、MLA、跨层共享把 KV 效率设计进结构，让推理时的压缩需求变小；[《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)的 Llama 3.2 用剪枝做初始化、再用预训练规模的 9T token 蒸馏。这是总纲说的"压缩不再是部署工程师的事后处理，而是模型发布的一部分"在六篇里的具体形态。
+与此并行的是另一条趋势——**把部署需求提前到训练阶段**。[《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html)的 MTP 头兼作训练目标与草稿，与主模型联合训练所以接受率 85–90% 高于事后训的 EAGLE，2026 年又多了随模型一起发布的专用草稿（DSpark、DFlash）；[《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html)的 Llama 3.2 与 Gemma 3 由厂商发布 QAT 版本，因为只有厂商有训练数据、全精度教师与算力；[《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html)的 NSA / MoBA、MLA、跨层共享把 KV 效率设计进结构，让推理时的压缩需求变小；[《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)的 Llama 3.2 用剪枝做初始化、再用预训练规模的 9T token 蒸馏。这是总纲说的"压缩不再是部署工程师的事后处理，而是模型发布的一部分"在六篇里的具体形态。
 
 | 概念 | 出现的篇 | 关系 |
 |---|---|---|
@@ -212,7 +213,7 @@ Table: 本文的章节安排
 | 离群值、massive activations、sink | 三、五、六 | 三：SmoothQuant / per-token / 旋转<br/>五：key per-channel、sink 不可驱逐<br/>六：sink head 不可剪 |
 | 困惑度 vs 关键 token | 一、三、四、五、六 | 一：采样参数是协议的一部分<br/>三：敏感层<br/>四：机制与四类任务<br/>五：needle 试金石<br/>六：删层的脱节 |
 | 蒸馏（教师 = 自己） | 二、四、六 | 二：草稿<br/>四：QAT<br/>六：剪枝恢复——都是"恢复到原分布" |
-| 训练阶段为部署设计 | 二、四、五、六 | MTP 头<br/>厂商 QAT<br/>NSA / MLA / 跨层共享<br/>剪枝初始化 + 9T 蒸馏 |
+| 训练阶段为部署设计 | 二、四、五、六 | MTP 头、随模型发布的草稿<br/>厂商 QAT<br/>NSA / MLA / 跨层共享<br/>剪枝初始化 + 9T 蒸馏 |
 | 采样温度 | 一、二、四 | 一：pass@1 与 pass@k 的相反响应<br/>二：接受率在 greedy 下最高、随温度下降<br/>四：量化前后必须同一采样参数 |
 
 Table: 贯穿六篇的概念及其关系
@@ -268,7 +269,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   $$B \le 295/60 \approx 4$$（4 × 60 = 240 在 ridge 内，5 × 60 = 300 已过）。batch 16 时 960 个节点远过 ridge，要缩成 $$\gamma = 1$$–$$2$$ 的链式草稿或按 batch 动态关闭投机。
+   $$B \le 295/60 \approx 4$$（4 × 60 = 240 在 ridge 内，5 × 60 = 300 已过）。batch 16 时 960 个节点远过 ridge，要换成一条链并缩短验证长度，仍不划算就按 batch 动态关闭投机。
 
    </details>
 
@@ -334,7 +335,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   [《解码策略、采样与约束生成》](/decoding-strategies-sampling-and-constrained-generation.html)：$$T = 0.6$$、top-p 0.95、关掉重复惩罚、不 greedy，评测多次采样报均值；[《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html)：长输出是投机收益最大的负载，EAGLE-3 在 $$T = 0.6$$ 下接受率略降仍 2.5–4×，但 128K 下验证 $$N_{tree}$$ 个节点的 KV 读取要专门 kernel；[《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html)：FP8 KV 必开、INT4 谨慎（生成误差在几万 token 的链上累积）、不驱逐（推理链每一步都可能被回看）；[《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html)：R1-Distill 的 4-bit 在 AIME 掉 5–10 点，比非推理模型敏感，选 W8A8 / FP8 权重或 QAT 版本，并用 AIME / GPQA 多次采样而不是 MMLU 判断。
+   [《解码策略、采样与约束生成》](/decoding-strategies-sampling-and-constrained-generation.html)：$$T = 0.6$$、top-p 0.95、关掉重复惩罚、不 greedy，评测多次采样报均值；[《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html)：长输出是投机收益最大的负载，DSpark / DFlash 或 EAGLE-3 在 $$T = 0.6$$ 下接受率略降仍 2.5–4×，但 128K 下验证 $$N_{tree}$$ 个节点的 KV 读取要专门 kernel；[《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html)：FP8 KV 必开、INT4 谨慎（生成误差在几万 token 的链上累积）、不驱逐（推理链每一步都可能被回看）；[《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html)：R1-Distill 的 4-bit 在 AIME 掉 5–10 点，比非推理模型敏感，选 W8A8 / FP8 权重或 QAT 版本，并用 AIME / GPQA 多次采样而不是 MMLU 判断。
 
    </details>
 
@@ -358,7 +359,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   [《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)：Minitron 式按激活重要性剪宽度（精度优先）到 8B，几种候选形状各 ~2B token 短训选优，再以 70B 为教师做 ~100B token 的 logits 蒸馏（教师前向约 $$70/(3 \times 8) \approx 2.9$$ 倍学生训练算力——比 Minitron 15B → 8B 的 0.6 倍重得多），恢复后重做 SFT / DPO；[《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html)：QAT 并入恢复末段（Llama 3.2 的顺序：剪枝 → 蒸馏 → SFT + QAT → DPO），或末段几百 GPU 小时以全精度的自己为教师；[《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html)：最后 PTQ 到 W4A16（剪后模型对量化更敏感 1.5–2×，退化要重测）+ [《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html)的 FP8 KV；[《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html)：需要低延迟再训一个 EAGLE-3 头（1–2 天 8 卡）。评测按[《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html)：GSM8K / MATH、RULER、IFEval、逐 token KL，不是 MMLU；推理类任务恢复最慢，是"能用"的判据。
+   [《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)：Minitron 式按激活重要性剪宽度（精度优先）到 8B，几种候选形状各 ~2B token 短训选优，再以 70B 为教师做 ~100B token 的 logits 蒸馏（教师前向约 $$70/(3 \times 8) \approx 2.9$$ 倍学生训练算力——比 Minitron 15B → 8B 的 0.6 倍重得多），恢复后重做 SFT / DPO；[《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html)：QAT 并入恢复末段（Llama 3.2 的顺序：剪枝 → 蒸馏 → SFT + QAT → DPO），或末段几百 GPU 小时以全精度的自己为教师；[《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html)：最后 PTQ 到 W4A16（剪后模型对量化更敏感 1.5–2×，退化要重测）+ [《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html)的 FP8 KV；[《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html)：需要低延迟再训一个配套草稿（DSpark、DFlash 或 EAGLE-3）。评测按[《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html)：GSM8K / MATH、RULER、IFEval、逐 token KL，不是 MMLU；推理类任务恢复最慢，是"能用"的判据。
 
    </details>
 
@@ -438,7 +439,7 @@ Table: 常见误区与正确说法
 
 | 水平 | 表现 |
 |---|---|
-| 读过 | 能说出六篇各讲什么<br/>知道 top-p / min-p、EAGLE、GPTQ / AWQ、STE、KIVI、Minitron 这些名词<br/>知道"除投机解码外都改变分布" |
+| 读过 | 能说出六篇各讲什么<br/>知道 top-p / min-p、EAGLE、DFlash、GPTQ / AWQ、STE、KIVI、Minitron 这些名词<br/>知道"除投机解码外都改变分布" |
 | 掌握 | A 组能不翻书算出 8 题以上<br/>B 组能说出每题用了哪几篇的什么<br/>拿到一份量化 / 剪枝报告能指出它的"无损"在哪个指标、哪类任务、什么协议下成立，并估出该方法在自己负载上的收益区间 |
 | 能教人 | C 组每题能给出全部要点并预判追问；能解释六篇里每个反直觉结论（pass@k 随温度上升、边缘分布的接受率低于条件分布、W4A16 在 prefill 上更慢、驱逐 sink 即崩、删层 PPL 不动而 GSM8K 掉一半）为什么成立 |
 
@@ -460,6 +461,6 @@ Table: 掌握程度的判据
 
 回到总纲：[《高效推理与压缩（算法侧）：解码、投机、量化与 KV》](/efficient-inference-and-compression-for-llms.html)。
 
-[^q0]: 六个：采样参数怎么定、评测用 greedy 还是采样、温度改了 pass@k 怎么变（变形 / 截断 / 搜索、pass@1 与 pass@k 的相反响应）；投机解码在这个负载上有收益吗、草稿用什么、接受率预期多少（$$1 - \text{TV}$$、蒸馏训草稿、EAGLE 与 MTP、ridge 约束）；量化到几位、用哪种方法、group 多大、为什么这个模型量化后崩了（$$\Delta^2/12$$、重尾与离群、GPTQ / AWQ / 旋转）；需要 QAT 吗、怎么在部署前发现量化的任务退化（STE、末段 QAT、困惑度掩盖的四类任务、逐 token KL）；128K 的 KV 怎么压、哪种办法在这类任务上安全（key / value 的结构、FP8 → INT4 → 驱逐的安全序、sink）；一个 70B 怎么变成能用的 8B、剪枝 + 蒸馏还是从头训（余弦相似度、悬崖、Minitron 的 token 账）。详见[第二章](#二逐篇回顾)。
+[^q0]: 六个：采样参数怎么定、评测用 greedy 还是采样、温度改了 pass@k 怎么变（变形 / 截断 / 搜索、pass@1 与 pass@k 的相反响应）；投机解码在这个负载上有收益吗、草稿用什么、接受率预期多少（$$1 - \text{TV}$$、蒸馏训草稿、EAGLE、MTP 与 DFlash / DSpark、ridge 约束）；量化到几位、用哪种方法、group 多大、为什么这个模型量化后崩了（$$\Delta^2/12$$、重尾与离群、GPTQ / AWQ / 旋转）；需要 QAT 吗、怎么在部署前发现量化的任务退化（STE、末段 QAT、困惑度掩盖的四类任务、逐 token KL）；128K 的 KV 怎么压、哪种办法在这类任务上安全（key / value 的结构、FP8 → INT4 → 驱逐的安全序、sink）；一个 70B 怎么变成能用的 8B、剪枝 + 蒸馏还是从头训（余弦相似度、悬崖、Minitron 的 token 账）。详见[第二章](#二逐篇回顾)。
 [^q1]: 尾部总质量可达 10%、pass@1 最优 $$T \approx 0.2$$ 与 pass@100 约 0.8、推理模型 $$T = 0.6$$ / top-p 0.95；$$\alpha = 1 - \text{TV}$$、$$\mathbb{E}[\text{tokens}] = \frac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$、接受长度 Medusa 2.5–3 → EAGLE-3 5–6.5、MTP 85–90%、$$B \cdot N_{tree} \lesssim \text{ridge}$$；$$\Delta^2/12$$ 与每少 1 bit ×4、$$15\sigma$$ 让 $$\Delta \approx 2.1\sigma$$、g128 = 4.156 bit、Hadamard 1000 → 约 19、70B 141 → 39.8 GB；Llama-3-8B W4 的 PPL +0.36 / MMLU −1–2 / GSM8K −3–6 / needle −10 以上、KL 0.01–0.05 nat、末段 QAT 5–10% token；70B 128K KV 40 → 20 → 12.5 → 3.1 GiB、key per-channel / value per-token、sink 30–50%；余弦 0.85–0.95、悬崖 70B 约 40%、Minitron 94B token 对 8T 省 85×（论文口径至多 40×）、蒸馏比继续预训练 +3–4 MMLU。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
 [^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 7 道面试题（每题说出一半以上要点）；D 组的表给出"读过 / 掌握 / 能教人"三级的表现。详见[第五章](#五通关自测)。

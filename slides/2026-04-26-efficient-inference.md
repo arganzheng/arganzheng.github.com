@@ -124,7 +124,7 @@ flowchart TB
 
 | 量 | 数 |
 |---|---|
-| 期望产出 | $$\mathbb E[\text{tokens}] = \frac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$，speedup $$= \mathbb E/(\gamma c + 1)$$，c ≈ 0.02–0.05 |
+| 期望产出 | $$\mathbb E[\text{tokens}] = \frac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$，speedup $$= \mathbb E/(\gamma c + 1)$$，c ≈ 0.02–0.05；一次起草的分母是 $$c_{\text{block}} + 1$$ |
 | 平均接受长度 | Medusa 2.5–3 → EAGLE 3.8–4.5 → EAGLE-3 5–6.5 |
 | MTP 头（与主模型联合训练） | 接受率 85–90%、约 1.8× |
 | 树的约束 | $$B \cdot N_{tree} \lesssim \text{ridge}$$：batch 8 × 64 节点 = 512 已过 H100 的 295 |
@@ -136,7 +136,7 @@ flowchart TB
 ![树状草稿的逐层验证：兄弟累加目标概率与 coin 比较，拒绝格子清零后从残差补一个 token](/img/in-post/speculative-decoding-drafters-acceptance-and-trees-tree-verify-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /speculative-decoding-drafters-acceptance-and-trees.html 四.3，原文里这张图可以逐步播放。SGLang v0.5.11 `tree_speculative_sampling_target_only`：draft_probs 初始全 0，候选当作确定性 top-k，同层兄弟按 next_sibling 依次累加目标概率和父节点的 coin 比。根下 A 累计 0.30 < 0.62 拒，B 累计 0.75 ≥ 0.62 接受；B 下 B1 0.80 ≥ 0.35 接受；B1 下 B1a 0.20 < 0.70 拒且无兄弟，accept_token_num = 2。B1 那一行 relu(p − draft_probs) 剩 C 0.55、D 0.25，和 0.80；新 coin 0.40 × 0.80 = 0.32，补出 C。
+原文 /speculative-decoding-drafters-acceptance-and-trees.html 四.3，原文里这张图可以逐步播放。SGLang v1.0.1 `tree_speculative_sampling_target_only`：draft_probs 初始全 0，候选当作确定性 top-k，同层兄弟按 next_sibling 依次累加目标概率和父节点的 coin 比。根下 A 累计 0.30 < 0.62 拒，B 累计 0.75 ≥ 0.62 接受；B 下 B1 0.80 ≥ 0.35 接受；B1 下 B1a 0.20 < 0.70 拒且无兄弟，accept_token_num = 2。B1 那一行 relu(p − draft_probs) 剩 C 0.55、D 0.25，和 0.80；新 coin 0.40 × 0.80 = 0.32，补出 C。
 </aside>
 
 <!-- v -->
@@ -146,7 +146,51 @@ flowchart TB
 ![EAGLE-2 动态草稿树：逐步展开前沿、按路径概率乘积打分，全局取 top-8 后按下标排序建树](/img/in-post/speculative-decoding-drafters-acceptance-and-trees-eagle2-tree-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /speculative-decoding-drafters-acceptance-and-trees.html 五.3，原文里这张图可以逐步播放。topk = 2、3 步、num_draft_tokens = 9：第 1 步 A 0.50、B 0.40；第 2 步 A1 0.30、A2 0.14、B1 0.32、B2 0.04，前沿 B1、A1；第 3 步 B1a 0.16、B1b 0.064、A1a 0.15、A1b 0.12。10 个分数取 top-8，B1b、B2 落选；没展开的 A2 凭 0.14 入选。按下标排序得 A、B、A1、A2、B1、B1a、A1a、A1b。源码 SGLang v0.5.11 spec_utils.py `select_top_k_tokens`、eagle_utils.py `organize_draft_results`。
+原文 /speculative-decoding-drafters-acceptance-and-trees.html 五.3，原文里这张图可以逐步播放。topk = 2、3 步、num_draft_tokens = 9：第 1 步 A 0.50、B 0.40；第 2 步 A1 0.30、A2 0.14、B1 0.32、B2 0.04，前沿 B1、A1；第 3 步 B1a 0.16、B1b 0.064、A1a 0.15、A1b 0.12。10 个分数取 top-8，B1b、B2 落选；没展开的 A2 凭 0.14 入选。按下标排序得 A、B、A1、A2、B1、B1a、A1a、A1b。源码 SGLang v1.0.1 spec_utils.py `select_top_k_tokens`、eagle_utils.py `organize_draft_results`。
+</aside>
+
+<!-- v -->
+
+### 一次起草：DFlash 的时间不随个数增长
+
+**猜 15 个：EAGLE-3 要 5.63 ms，DFlash 只要 1.75 ms**
+
+![EAGLE-3 与 DFlash 的起草耗时](/img/in-post/speculative-decoding-drafters-acceptance-and-trees-draft-latency.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文 /speculative-decoding-drafters-acceptance-and-trees.html 七.1。数据来自 Long 等 2026 年 10 月的对照研究（arXiv 2610.24993 表 7），SGLang，单个请求，greedy。只跑一次，草稿就可以做到 5 层，第 1 个位置猜得更准。统一数据重训后，GSM8K 上四种草稿的加速比差距从 4.60 缩到 1.53。
+</aside>
+
+<!-- v -->
+
+### DFlash 的结构：一个已知 token 加一排空位
+
+![DFlash 起草一次的结构](/img/in-post/speculative-decoding-drafters-acceptance-and-trees-dflash-structure.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文 /speculative-decoding-drafters-acceptance-and-trees.html 七.2。target 取 5 层 hidden state，合成一份上文特征，送进草稿每一层的 K、V；EAGLE-3 只给输入端。block 内互相看得到中间结果，看不到对方选了哪个 token。
+</aside>
+
+<!-- v -->
+
+### 代价：几个位置同时选，会拼出 of problem
+
+![并行起草拼出不通顺的组合](/img/in-post/speculative-decoding-drafters-acceptance-and-trees-parallel-collision.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文 /speculative-decoding-drafters-acceptance-and-trees.html 七.4。聊天任务的条件接受率，第 1 → 第 7 个位置：EAGLE-3 0.53 → 0.74，DFlash 0.72 → 0.63。草稿直接取概率最大的词时不会拼错，vLLM v0.35.0 默认就是这样。
+</aside>
+
+<!-- v -->
+
+### DSpark：加一行偏置补上相邻依赖
+
+![Markov head 怎样修正第二个词](/img/in-post/speculative-decoding-drafters-acceptance-and-trees-markov-head.svg){: style="max-height: 400px"}
+
+- confidence head 估计每个位置被接受的概率，请求多时少验证
+
+<aside class="notes" markdown="1">
+原文 /speculative-decoding-drafters-acceptance-and-trees.html 七.5。平均接受长度比 DFlash 高 16–18%、比 EAGLE-3 高 27–31%（DSpark 论文）。DeepSeek-V4-Flash 线上：总吞吐相当时，每个用户的生成速度比 γ = 1 的 MTP 快 60–85%。
 </aside>
 
 <!-- v -->

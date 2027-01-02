@@ -5,11 +5,11 @@ title: "现代 LLM 结构（08）：投机解码——草稿、验证与收益�
 subtitle: "Speculative Decoding: Drafts, Verification and When It Pays Off"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
-updated: 2026-12-08
+updated: 2027-01-02
 date: 2026-03-28
 ---
 
-> **更新 @2026-12-08**：「草稿从哪里来」一节补上随检查点发布的专用草稿模块（DeepSeek 的 DSpark）。新增内容依据 DeepSeek-V4.1-Flash 论文（2026 年 9 月）与官方仓库，其余内容仍以发文时的版本为准。
+> **更新 @2027-01-02**：「草稿从哪里来」一节补上一次猜完一段的 DFlash 和随检查点发布的 DSpark。新增内容依据 DFlash 论文（2026 年 2 月）、DSpark 论文（2026 年 7 月）、DeepSeek-V4.1-Flash 论文（2026 年 9 月）与官方仓库，其余内容仍以发文时的版本为准。
 
 > **本篇在系列中的位置。** 现代 LLM 结构系列的第八篇。[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)算出 batch 小时 decode 受带宽限制、Tensor Core 大多空闲；[《MTP——改训练目标而不改主干的多 token 预测》](/multi-token-prediction-mtp.html)的 MTP 模块给了一个现成的草稿来源。本篇不改结构、不改数值格式，改的是解码流程：先猜几个 token，再用一次前向验证，输出分布严格不变。完整地图见[总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
 
@@ -33,7 +33,7 @@ flowchart TB
         direction TB
         C4["<b>期望接受数与加速比（第四章）</b><br/>• 一轮期望产出 $$(1 - \alpha^{\gamma+1})/(1 - \alpha)$$ 个<br/>• $$\alpha$$ = 0.8、$$\gamma$$ = 4、$$c$$ = 0.1 时加速 2.4 倍"]
         C5["<b>验证何时免费、何时不再免费（第五章）</b><br/>• $$B(\gamma+1)$$ 在 ridge 以下：权重只读一遍<br/>• 60% MFU 下 B = 64 掉到 1.6 倍、B = 128 低于 1"]
-        C6["<b>草稿从哪里来（第六章）</b><br/>• 独立小模型、Medusa、EAGLE、n-gram、MTP、DSpark<br/>• 改变 $$\alpha$$ 与 $$c$$，改不了收益区间"]
+        C6["<b>草稿从哪里来（第六章）</b><br/>• 独立小模型、Medusa、EAGLE、n-gram、MTP<br/>• 一次猜完一段：DFlash、DSpark<br/>• 改变 $$\alpha$$ 与 $$c$$，改不了收益区间"]
         C4 -->|"前提：验证 γ+1 个与验证 1 个同价"| C5
         C5 -->|"区间由 ridge 定，区间内的收益由 α 与 c 定"| C6
     end
@@ -68,7 +68,7 @@ flowchart TB
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：投机解码的时间模型：一轮的两段耗时、期望产出与决定加速比的三个量
 flowchart TB
-    SRC["<b>草稿来源（第六章）</b><br/>• 独立小模型、Medusa、EAGLE、n-gram、MTP 模块<br/>• 决定接受率 $$\alpha$$ 与单次代价 $$c$$"]
+    SRC["<b>草稿来源（第六章）</b><br/>• 独立小模型、Medusa、EAGLE、n-gram、MTP、DFlash<br/>• 决定接受率 $$\alpha$$ 与单次代价 $$c$$"]
     TM["<b>时间模型 T(m)（第二章）</b><br/>$$T(m) = \max(\text{读一遍权重},\ 2Nm/F)$$<br/>• Llama-3-8B、H100：m 小于 316 时恒为 4.8 ms"]
     DR["<b>① 起草：草稿模型自回归 $$\gamma$$ 步</b><br/>耗时 $$\gamma \cdot c \cdot T(B)$$"]
     VF["<b>② 验证：目标模型一次前向（第五章）</b><br/>算 $$B(\gamma + 1)$$ 行，耗时 $$T(B(\gamma + 1))$$"]
@@ -93,9 +93,9 @@ flowchart TB
     class OUT,SP res;
 ```
 
-- **草稿来源**：草稿可以是一个独立小模型，也可以是挂在目标模型上的几个头、一层 Transformer、上下文里的 n-gram 或 MTP 模块。它们的区别归结为两个数：单个位置的接受率 $$\alpha$$，草稿一次前向相对目标一次前向的代价 $$c$$（[第六章](#六草稿从哪里来)）。
+- **草稿来源**：草稿可以是一个独立小模型，也可以是挂在目标模型上的几个头、一层 Transformer、上下文里的 n-gram、MTP 模块，或者一次猜完一段的 DFlash。它们的区别归结为两个数：单个位置的接受率 $$\alpha$$，草稿一次前向相对目标一次前向的代价 $$c$$（[第六章](#六草稿从哪里来)）。
 - **时间模型 T(m)**：一次前向处理 $$m$$ 行的时间下界，取"把权重读一遍"与"把 FLOPs 算完"的较大者。$$m$$ 小于 316 时它是常数 4.8 ms，多算几行不多花时间（[第二章](#二时间模型一次前向的时间与-m)）。
-- **① 起草**：草稿模型自回归 $$\gamma$$ 步，每步的代价是目标前向的 $$c$$ 倍，合计 $$\gamma \cdot c \cdot T(B)$$。这段时间不论草稿最后被接受几个都要花。
+- **① 起草**：草稿模型自回归 $$\gamma$$ 步，每步的代价是目标前向的 $$c$$ 倍，合计 $$\gamma \cdot c \cdot T(B)$$。这段时间不论草稿最后被接受几个都要花。DFlash 这类一次猜完一段的草稿只跑一次，不乘 $$\gamma$$。
 - **② 验证**：目标模型对"前缀 + $$\gamma$$ 个草稿"做一次前向，一次得到 $$\gamma + 1$$ 个位置的分布。行数从 $$B$$ 变成 $$B(\gamma + 1)$$，权重仍只读一遍；它是否仍然只花 $$T(B)$$，取决于 $$B(\gamma + 1)$$ 有没有越过 ridge（[第五章](#五验证-γ1-个-token-为什么几乎免费何时不再免费)）。
 - **③ 判定**：从第 1 个草稿起，以概率 $$\min(1, p/q)$$ 接受；第一次拒绝时从残差分布重采样一个 token，本轮结束。这一步只是在已有的 $$p$$、$$q$$ 上做比较与采样，不做前向，并且保证输出分布与不投机时相同（[第三章](#三投机解码的算法与分布等式)）。
 - **本轮产出**：最少 1 个（第 1 个草稿就被拒），最多 $$\gamma + 1$$ 个（全接受再加一个）。$$\alpha$$ = 0.8、$$\gamma$$ = 4 时期望 3.36 个（[第四章](#四期望接受数与加速比)）。
@@ -122,7 +122,7 @@ Table: 一轮投机解码里六样对象的产生时机、存放位置与被拒�
 | 三 | 投机解码的算法与分布等式 | 一次前向只产出一个 token 的问题<br/>一轮的四步与输出分布严格不变的证明<br/>KV cache 的回退 |
 | 四 | 期望接受数与加速比 | 一轮产出 token 数的分布<br/>加速比公式与毫秒账<br/>几组 α、γ 的对比 |
 | 五 | 验证 γ+1 个 token 何时不再免费 | ridge 之下验证几乎免费<br/>转折 batch 与各 batch 的加速比<br/>与 weight-only 量化画在同一条 $$T(m)$$ 上 |
-| 六 | 草稿从哪里来 | 独立小模型<br/>Medusa、EAGLE<br/>n-gram、MTP<br/>随检查点发布的 DSpark |
+| 六 | 草稿从哪里来 | 独立小模型<br/>Medusa、EAGLE<br/>n-gram、MTP<br/>一次猜完一段的 DFlash<br/>随检查点发布的 DSpark |
 | 七 | 实践 | 脚本新增的函数、文本模型的成本表 |
 | 八 | 本文小结 |  |
 | 九 | 自测 | 5 道题 |
@@ -314,6 +314,14 @@ Table: 投机解码几个 α、γ 组合的期望 token 数与加速比
 
 $$\gamma$$ 越大，期望接受数增长越慢（$$\alpha^\gamma$$ 衰减），而草稿成本线性增长；$$c = 0.1$$ 时 $$\gamma = 4$$ 与 $$\gamma = 8$$ 的加速比相同（都是 2.40），最优 $$\gamma$$ 由 $$\alpha$$ 与 $$c$$ 共同决定。
 
+分母里的 $$\gamma c$$ 来自逐个起草：猜 $$\gamma$$ 个就要跑 $$\gamma$$ 次草稿。DFlash、DSpark 一次前向猜完一段，只付一次起草时间 $$c_{\text{block}}$$：
+
+$$
+\text{speedup} = \frac{\mathbb{E}[\text{tokens}]}{c_{\text{block}} + 1}
+$$
+
+同样取 $$\alpha = 0.8$$，设 $$c_{\text{block}} = 0.25$$：$$\gamma = 4$$ 时是 $$3.36 / 1.25 = 2.7$$，$$\gamma = 8$$ 时是 $$4.33 / 1.25 = 3.5$$。起草时间不再随 $$\gamma$$ 增长，可以多猜；但验证的行数仍是 $$B(\gamma + 1)$$，下一章的限制照样成立。
+
 ## 五、验证 γ+1 个 token 为什么几乎免费、何时不再免费
 
 "验证 $$\gamma + 1$$ 个与验证 1 个同样贵"是 Roofline 的直接推论。目标模型的 GEMM 从 $$[B, k] \times [k, n]$$ 变成 $$[B(\gamma + 1), k] \times [k, n]$$：FLOPs 乘 $$\gamma + 1$$，**权重读取不变**。只要 $$B(\gamma + 1)$$ 仍在 ridge 之下，
@@ -374,7 +382,8 @@ INT4 在 $$B < \text{ridge}/4$$ 时兑现字节收益，投机解码在 $$B < \t
 | EAGLE（Li 等 2024） | 一层 Transformer 在特征级自回归起草 | ~0.02–0.05 | 约 0.8（论文报告） |
 | n-gram / prompt lookup | 在上下文中查找 n-gram 复制后续 token | ≈0 | 任务依赖：改写/摘要/<span class="inline-tip" data-tip="retrieval-augmented generation，检索增强生成：先从语料检索相关资料再生成">RAG</span> 高，自由生成低 |
 | DeepSeek-V3 MTP | 训练时联合训练的一个额外 block | 1/61 层的量级 | 第二 token 85–90%（技术报告） |
-| DSpark（DeepSeek，2026） | 随检查点发布的 3 个 block，一次前向出 5 个草稿位置 | 3/40 层的量级 | 论文未给出 |
+| DFlash（Chen 等 2026） | 5 层 Transformer，一次前向填满一排空位（通常 7–15 个） | 整段约 0.25（Qwen3-8B 实测） | 越靠后越低；聊天任务第 1 个约 0.72，第 7 个约 0.63 |
+| DSpark（DeepSeek，2026） | DFlash 主干加一个小头；V4 检查点里是 3 个 block，一次前向出 5 个草稿位置 | 整段是 3/40 层的量级（V4-Flash） | 平均接受长度比 DFlash 高 16–18%（论文） |
 
 Table: 常见草稿方案的形态、代价 c 与接受率 α（文献通常报告的量级）
 
@@ -383,7 +392,7 @@ Table: 常见草稿方案的形态、代价 c 与接受率 α（文献通常报�
 - **EAGLE** 的观察是：在特征（倒数第二层的 hidden state）而非 token 层面做自回归，不确定性更低；草稿模块只有一层 decoder，输入是目标模型的特征与已采样 token 的 embedding。论文报告 LLaMA2-Chat 70B 上约 2.7–3.5×，EAGLE-2 用动态草稿树进一步提高。它的 $$\alpha$$ 通常高于 Medusa，$$c$$ 是一层对全模型的比例。
 - **n-gram / prompt lookup**：把上下文里最近出现的 n-gram 后面接的 token 当草稿，零成本、零训练，在有大量复制的任务（改写、摘要、代码编辑、RAG）上 $$\alpha$$ 很高，在自由生成上接近 0——加速比完全依赖任务。
 - **DeepSeek-V3 的 MTP**：训练时就带一个预测下一下个 token 的额外模块，推理时可当草稿用（$$\gamma = 1$$）。技术报告称第二个 token 的接受率在 85–90% 之间，对应 $$\mathbb{E}[\text{tokens}] = 1 + \alpha \approx 1.85 \sim 1.9$$，报告的解码吞吐提升约 1.8×，与 $$c$$ 很小时 $$1.9 / (c + 1)$$ 的估算一致。
-
+- **DFlash**：输入是刚确定的 token 加一排空位，一次前向把空位全部填上，上文来自目标模型中间几层的 hidden state。上面几种带自回归的方案猜得越多越慢，它基本不变。代价是各位置同时选 token，后一个不知道前一个选了什么，越靠后越容易被拒。论文报告 Qwen3-8B 上平均加速约 4.9×、EAGLE-3 约 2.0×；另一项研究用同样的数据重新训练后，差距明显缩小，它快主要是因为起草省时间。
 
 **随检查点发布的专用草稿模块。** 2026 年起，草稿模块不再是使用者自己配的小模型，而是和主模型一起训练、一起发布。DeepSeek 在 2026 年 6 月发布了带 DSpark 模块的 V4 检查点，DeepSeek-V4.1-Flash（2026 年 9 月）把它放进了主检查点，取代 V3 的 MTP 模块：
 
@@ -402,10 +411,11 @@ flowchart TB
 
 对照前面的几种方案：
 
+- **与 DFlash 的关系**：第 ① 步就是 DFlash 的做法，第 ② 到 ④ 步是 DSpark 加上的。
 - **与 Medusa 的区别**：Medusa 的各个头独立预测，后面的头不知道前面的头猜了什么；DSpark 的第 ② 步补上了这层依赖。
 - **与 V3 的 MTP 的区别**：MTP 一次只多猜 1 个 token（$$\gamma = 1$$），DSpark 一次猜 5 个；MTP 在预训练全程与主干联合训练，DSpark 在预训练之后单独训练，主干冻结。
 - **第 ④ 步对应本文的主结论**：[第五章](#五验证-γ1-个-token-为什么几乎免费何时不再免费)算过，验证 $$\gamma + 1$$ 个 token 只在 batch 小、还处在 memory-bound 区间时才几乎免费。DSpark 没有把验证长度写死，而是按当前负载动态选：负载低时多验证，负载高时少验证。
-- 论文没有给出接受率和加速比的数字，表里的 $$c$$ 是按层数比估的。
+- **效果**：用同样的数据训练，DSpark 的平均接受长度比 EAGLE-3 高 27%–31%，比 DFlash 高 16%–18%（Qwen3-4B / 8B / 14B，温度 1.0）。在 DeepSeek-V4-Flash 的线上流量里，总吞吐相当时，每个用户的生成速度比原来的 MTP（$$\gamma = 1$$）快 60%–85%。数字来自 [DSpark 论文](https://arxiv.org/pdf/2607.05147)，是作者自己的实测；表里的 $$c$$ 是按层数比估的。
 
 同一时期把草稿模块放进检查点的还有 MiniMax-M3.1-Flash 和 Mistral Large 4（2026 年 10 月）。
 
@@ -573,9 +583,9 @@ DeepSeek-V3 的投机一行按其技术报告的 MTP 接受率转述。[《多�
 |---|---|
 | 正确性 | 以 $$\min(1, p/q)$$ 接受、拒绝后从 $$\text{norm}(\max(0, p - q))$$ 重采样，输出分布严格等于目标模型 $$p$$；草稿 $$q$$ 只影响效率 |
 | 期望产出 | 一轮 $$\frac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$ 个 token；$$\alpha = 0.8$$、$$\gamma = 4$$ 时 3.36 |
-| 加速比 | $$\mathbb{E}[\text{tokens}] / (\gamma c + 1)$$，$$c = 0.1$$ 时 2.4×；成立的前提是验证 $$\gamma + 1$$ 个 token 与验证 1 个同样贵 |
+| 加速比 | $$\mathbb{E}[\text{tokens}] / (\gamma c + 1)$$，$$c = 0.1$$ 时 2.4×；一次猜完一段的草稿分母换成 $$c_{\text{block}} + 1$$；成立的前提是验证 $$\gamma + 1$$ 个 token 与验证 1 个同样贵 |
 | 收益区间 | $$B \lesssim \text{ridge}/(\gamma + 1) \approx 60$$；越过之后验证进入 compute-bound，被拒绝 token 的 FLOPs 开始花真时间，大 batch 下可低于 1 |
-| 草稿来源 | 独立小模型、Medusa、EAGLE、n-gram、MTP 模块——改变的是 $$\alpha$$ 与 $$c$$，改不了收益区间 |
+| 草稿来源 | 独立小模型、Medusa、EAGLE、n-gram、MTP 模块、DFlash、DSpark——改变的是 $$\alpha$$ 与 $$c$$，改不了收益区间 |
 
 Table: 投机解码的正确性、收益与边界
 

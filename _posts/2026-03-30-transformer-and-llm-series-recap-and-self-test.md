@@ -6,7 +6,7 @@ subtitle: "Modern LLM Architecture: Series Recap and Final Self-Test"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
 date: 2026-03-30 20:00:00
-updated: 2026-12-08
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-08**：总览表与逐篇回顾补上各篇新增的 2025–2026 年内容（DSA、CSA / HCA、NoPE 交错、DeepSeek-V3 之后的 MoE、4 位浮点、多条残差流与 n-gram 查表参数），「下一步」一章改写了线性 attention 与 SSM 那一条。
@@ -55,7 +55,7 @@ flowchart TB
 | [第五篇：长上下文的成本与结构手段](/long-context-cost-and-structural-remedies.html) | 一个 128K 请求贵在哪里？滑窗把哪项改成了什么函数？ | KV 线性、prefill attention 二次、$$s \times s$$ 的 logits 不能物化<br/>滑窗把单序列 KV 与单步 attention 改成 $$O(W)$$、整段 prefill 改成 $$O(sW)$$<br/>线性 attention / SSM 把历史压进递归状态（decode 用递归形式，训练与 prefill 用分块形式），混合架构折中质量与成本<br/>DSA 不减 KV，每步的主 attention 只算索引器选出的 top-k 条 | 8B 128K：16 GiB KV、约 6.5 PFLOP、60% MFU 约 11 s<br/>交叉点 8B 约 28.6K、70B 约 53.8K<br/>[Qwen3-Next 配置](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct/raw/main/config.json)算例：混合结构约 3.04 GiB，对照全 attention 12 GiB<br/>DeepSeek-V3.2 在 128K 下的一层：36.5 G → 2.72 G FLOPs，KV 多 11% |
 | [第六篇：MoE 的路由、激活参数量与通信形态](/moe-compute-and-communication.html) | V3 每 token 只算 37B，为什么比 dense 70B 难部署得多？ | 三个"参数量"分开：总参数定显存、激活参数定 FLOPs、每步实际读取的参数定 decode 带宽——中等 batch 下几乎读全部专家 | $$E[1 - (1 - k/E)^B]$$：$$B = 32$$ 时 163 个、读 434B<br/>FP8 671 GB 放不进 640 GB<br/>每 token 每层 dispatch 56 KiB + combine 112 KiB<br/>每专家 GEMM $$Tk/E$$ 行<br/>每 token 的激活比例：Mixtral 25%、V3 3.1%、Kimi K3 1.8% |
 | [第七篇：MTP](/multi-token-prediction-mtp.html) | 每个位置多预测一个 token，多花了什么、多得了什么？为什么顺序不并行？ | 信号密度 ×$$(1 + D)$$（$$D$$ 是额外预测的 token 数），主干被逼编码更远的未来<br/>顺序模块喂真实 $$t_{i+1}$$ 保持因果链（teacher forcing 的延伸）<br/>推理时丢弃或做投机 draft | 自有参数：2 个 RMSNorm + $$2d \to d$$ 投影 + 1 个 block<br/>$$\lambda$$ 0.3 → 0.1<br/>接受率 85–90%、TPS 1.8 倍<br/>nanoGPT 上主任务不变、$$t+2$$ 命中 45%、+29% 参数 |
-| [第八篇：投机解码——草稿、验证与收益条件](/speculative-decoding-draft-verify-and-payoff.html) | 同一套投机解码，为什么 batch 1 加速 2 倍、batch 64 没有收益？ | 接受 / 拒绝重采样让输出分布严格等于目标模型<br/>验证 γ+1 个 token 只在 memory-bound 区间免费 | $$\mathbb{E}[\text{tokens}] = (1-\alpha^{\gamma+1})/(1-\alpha)$$<br/>α=0.8、γ=4、c=0.1：3.36 token、约 2.4×<br/>转折 batch ≈ ridge/(γ+1) ≈ 60<br/>完全 compute-bound 时 0.62×<br/>DSpark：3 个 block，一次前向 5 个草稿位置 |
+| [第八篇：投机解码——草稿、验证与收益条件](/speculative-decoding-draft-verify-and-payoff.html) | 同一套投机解码，为什么 batch 1 加速 2 倍、batch 64 没有收益？ | 接受 / 拒绝重采样让输出分布严格等于目标模型<br/>验证 γ+1 个 token 只在 memory-bound 区间免费 | $$\mathbb{E}[\text{tokens}] = (1-\alpha^{\gamma+1})/(1-\alpha)$$<br/>α=0.8、γ=4、c=0.1：3.36 token、约 2.4×<br/>转折 batch ≈ ridge/(γ+1) ≈ 60<br/>完全 compute-bound 时 0.62×<br/>DFlash / DSpark：一次前向猜完一段，起草时间不乘 γ |
 | [第九篇：多模态：vision encoder 的算量与 image token 的 KV 代价](/multimodal-vision-encoder-cost-and-image-token-kv.html) | 一张 1024² 的图在 Qwen2-VL 里等于多少 token？为什么 encoder 输出 21 MiB 与 KV 400 多 MiB 同时成立？ | 输入侧要算 encoder、image token 与 decoder KV 三笔，长期占用的是 KV<br/>输出侧分离散图像 token 自回归、diffusion、解耦视觉路径与语音 token，成本单位随结构而变 | 输入：$$n_{img} = \lceil H/28 \rceil \lceil W/28 \rceil$$，1024² → 1369<br/>encoder 11.8 TFLOP<br/>70B 规格 KV 428 MiB 是 encoder 输出 21 MiB 的 20 倍<br/>输出：[Emu3 论文](https://arxiv.org/html/2409.18869v1)的 512×512 图像为 4096 个自回归 token 步 |
 | [第十篇：浮点格式、数值稳定性与混合精度](/floating-point-formats-and-mixed-precision.html) | BF16 相对精度只有 FP16 的 1/8，为什么成了默认？用在权重更新上会怎样？ | 指数位定范围、尾数位定精度<br/>前向反向要范围，更新要精度——所以 BF16 计算 + FP32 master weights | BF16 1/8/7、单位舍入 $$2^{-8} \approx 0.004$$<br/>FP16 最大 65504、$$e^x$$ 在 $$x > 11.09$$ 溢出<br/>E4M3 最大 448 无 inf<br/>$$k = 4096$$ 的点积在 BF16 中累加：噪声估计 25%，高斯输入实测 7.2%<br/>16 B/参数、8B 训练状态 128 GB<br/>E2M1 最大只到 6；MXFP4 平均 4.25 位、NVFP4 4.5 位 |
 
@@ -279,7 +279,7 @@ Table: 本文的章节安排
 - $$\alpha = 0.8$$、$$\gamma = 4$$：$$\mathbb{E} = 3.36$$；$$c = 0.1$$ 时 2.4×，$$c = 0.02$$ 时 3.1×；$$\gamma$$ 从 4 加到 8 在 $$c = 0.1$$ 下加速比不变。
 - 峰值算力下 $$B = 64$$ 的验证前向 $$T(5B) = 4.86$$ ms，刚过转折；按 60% MFU 折算有效 ridge 约 177，$$B = 64$$ 时加速掉到 1.6、$$B = 128$$ 低于 1。
 - 草稿来源（独立小模型、Medusa、EAGLE、n-gram、MTP 模块）改变 $$\alpha$$ 与 $$c$$，改不了收益区间；DeepSeek-V3 的 MTP 模块当草稿：$$\gamma = 1$$、接受率 85–90%，约 1.8×。
-- DSpark（DeepSeek，2026 年）：随检查点发布的 3 个 block，一次前向出 5 个草稿位置，验证几个按当前负载动态选；在 DeepSeek-V4.1-Flash 里取代了 MTP 模块。论文没有给接受率。
+- DSpark（DeepSeek，2026 年）：随检查点发布的 3 个 block，一次前向出 5 个草稿位置，验证几个按当前负载动态选；在 DeepSeek-V4.1-Flash 里取代了 MTP 模块。主干沿用 DFlash：一排空位一次填满，起草时间不随个数增长。平均接受长度比 DFlash 高 16–18%、比 EAGLE-3 高 27–31%（论文）。
 
 **常见误解**："草稿模型差会让输出变差"（只会变慢，分布不变）；"投机解码总是加速"（大 batch、高吞吐负载下要关掉或缩到 $$\gamma = 1$$）；"MTP 是投机解码的必要条件"（它只是草稿来源之一）。
 

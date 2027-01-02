@@ -304,7 +304,7 @@ sum by (position) (rate(vllm:spec_decode_num_accepted_tokens_per_pos_total[5m]))
 - **大模型换了，草稿没有跟着换**：例如微调后上线了新权重，草稿还是照旧模型训练的。
 - **草稿 token 数调大了**：平均接受的个数没有增加，比例自然下降；这时 TPOT 不一定变长，要看第一个查询。
 
-验证只要一个变量：同样的负载，关掉投机解码再测一次。关掉反而更快，就先关掉或少猜几个，再去处理草稿。什么条件下投机解码划算，见[《投机解码：草稿、接受率与树》](/speculative-decoding-drafters-acceptance-and-trees.html#八何时投机反而变慢)。
+验证只要一个变量：同样的负载，关掉投机解码再测一次。关掉反而更快，就先关掉或少猜几个，再去处理草稿。什么条件下投机解码划算，见[《投机解码：草稿、接受率与树》](/speculative-decoding-drafters-acceptance-and-trees.html#九何时投机反而变慢)。
 
 ### 6. 下一个岔路：GPU 忙不忙
 

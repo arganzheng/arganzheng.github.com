@@ -4,7 +4,7 @@ title: "现代 LLM 结构：从 GPT-2 到今天的演进（总纲）"
 subtitle: "Modern LLM Architecture: From GPT-2 to Today"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
-updated: 2026-12-08
+updated: 2027-01-02
 date: 2026-03-20 22:00:00
 ---
 
@@ -379,7 +379,7 @@ DeepSeek-V4 标称 1M 上下文，它的技术报告在 MRCR 检索任务上的�
 1. MTP：主干之上加预测模块，训练时同时预测后面几个 token，推理时可以丢掉——[《MTP——改训练目标而不改主干的多 token 预测》](/multi-token-prediction-mtp.html)；
 2. 投机解码：不改结构、不改输出分布，用一个便宜的草稿（小模型、或留下来的 MTP 模块）先猜几个 token，再用一次前向把它们全部验证掉——[《投机解码——草稿、验证与收益条件》](/speculative-decoding-draft-verify-and-payoff.html)。
 
-3. 专用草稿模块：DeepSeek 的 DSpark 是随检查点发布的 3 个 block，一次前向出 5 个草稿位置，在 DeepSeek-V4.1-Flash 里取代了 MTP 模块——[《投机解码——草稿、验证与收益条件》](/speculative-decoding-draft-verify-and-payoff.html)。
+3. 专用草稿模块：DFlash 一次前向猜完一段；DeepSeek 的 DSpark 在它上面补了相邻依赖，是随检查点发布的 3 个 block，一次前向出 5 个草稿位置，在 DeepSeek-V4.1-Flash 里取代了 MTP 模块——[《投机解码——草稿、验证与收益条件》](/speculative-decoding-draft-verify-and-payoff.html)。
 
 前两步相邻，因为 DeepSeek-V3 的 MTP 模块正是它自己投机解码的草稿来源。
 
@@ -592,7 +592,7 @@ Llama-3-8B / 70B、DeepSeek-V3、Mixtral 8x7B 与多模态模型贯穿其中。2
 - **分布等式**：推导接受 / 拒绝重采样，输出分布严格等于目标模型，草稿只影响效率。
 - **期望产出与加速比**：一轮期望产出 $$\frac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$ 个 token；$$\alpha = 0.8$$、$$\gamma = 4$$、草稿成本 10% 时加速约 2.4×。
 - **收益条件**：验证 $$\gamma + 1$$ 个 token 为什么几乎免费，又在 $$B \gtrsim \text{ridge}/(\gamma+1) \approx 60$$ 后失效甚至低于 1。
-- **草稿从哪里来**：独立小模型、Medusa、EAGLE、n-gram、MTP 模块，以及随检查点发布的专用草稿模块（DeepSeek 的 DSpark）。MTP 模块只是草稿来源之一，不是投机解码的必要条件。
+- **草稿从哪里来**：独立小模型、Medusa、EAGLE、n-gram、MTP 模块、一次猜完一段的 DFlash，以及随检查点发布的专用草稿模块（DeepSeek 的 DSpark）。MTP 模块只是草稿来源之一，不是投机解码的必要条件。
 
 > **同一套投机解码，为什么 batch 1 时加速 2 倍，batch 64 时没有收益？[^q12]**
 
@@ -673,7 +673,7 @@ Table: 贯穿全系列的三个模型：参数量、权重字节、FLOPs、KV ca
 | [05 长上下文](/long-context-cost-and-structural-remedies.html) | Mistral 7B<br/>Gemma 2<br/>Xiao 等 2023（StreamingLLM）<br/>DeepSeek-V3.2 技术报告（DSA） |
 | [06 MoE](/moe-compute-and-communication.html) | Fedus 等 2021（Switch Transformer）<br/>Mixtral 与 DeepSeek-V3 的技术报告<br/>transformers 的 modeling_deepseek_v3.py<br/>Roller 等 2021（Hash Layers）<br/>LatentMoE 论文 |
 | [07 MTP](/multi-token-prediction-mtp.html) | Gloeckle 等 2024（多 token 预测）<br/>DeepSeek-V3 技术报告的 MTP 章节 |
-| [08 投机解码](/speculative-decoding-draft-verify-and-payoff.html) | Leviathan 等 2023 与 Chen 等 2023（投机解码）<br/>Cai 等 2024（Medusa）<br/>Li 等 2024（EAGLE）<br/>DeepSeek-V4.1-Flash 论文的 DSpark 章节 |
+| [08 投机解码](/speculative-decoding-draft-verify-and-payoff.html) | Leviathan 等 2023 与 Chen 等 2023（投机解码）<br/>Cai 等 2024（Medusa）<br/>Li 等 2024（EAGLE）<br/>Chen 等 2026（DFlash）<br/>Cheng 等 2026（DSpark）<br/>DeepSeek-V4.1-Flash 论文的 DSpark 章节 |
 | [09 多模态](/multimodal-vision-encoder-cost-and-image-token-kv.html) | Dosovitskiy 等 2020（ViT）<br/>Liu 等 2023（LLaVA-1.5）<br/>Qwen2-VL 与 Qwen2.5-VL 技术报告<br/>Alayrac 等 2022（Flamingo）<br/>Llama 3.2 Vision 与 InternVL2 的 config.json |
 | [10 浮点格式与混合精度](/floating-point-formats-and-mixed-precision.html) | Micikevicius 等 2017（混合精度）<br/>Micikevicius 等 2022（FP8 格式）<br/>DeepSeek-V3 技术报告的 FP8 训练章节<br/>OCP Microscaling 规范（MXFP4）<br/>NVFP4 预训练论文 |
 

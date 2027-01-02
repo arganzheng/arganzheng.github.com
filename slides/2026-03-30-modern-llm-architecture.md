@@ -522,14 +522,14 @@ flowchart LR
 | 期望产出 | $$(1-\alpha^{\gamma+1})/(1-\alpha)$$：α=0.8、γ=4 → 3.36 token | γ 越大增量越小，草稿成本线性涨 |
 | 加速比 | $$\mathbb{E}[\text{tokens}]/(\gamma c + 1)$$：c=0.1 → 2.4×，c=0.02 → 3.1× | 前提是验证 γ+1 个与验证 1 个同样贵 |
 | 转折 batch | ridge/(γ+1) ≈ 60：B=64 时 T(5B) = 4.86 ms，刚过转折；60% MFU 下 B=64 掉到 1.6、B=128 低于 1 | 完全 compute-bound 时 3.36/5.4 ≈ 0.62 |
-| 草稿来源 | 独立小模型、Medusa、EAGLE、n-gram、MTP 模块（α≈0.85–0.9，1.8×） | 改 α 与 c，改不了收益区间 |
+| 草稿来源 | 独立小模型、Medusa、EAGLE、n-gram、MTP 模块（α≈0.85–0.9，1.8×）、DFlash / DSpark（一次猜完一段） | 改 α 与 c，改不了收益区间 |
 
 Table: 投机解码的正确性、收益与边界
 
 <aside class="notes" markdown="1">
 原文 /speculative-decoding-draft-verify-and-payoff.html。单步：q(x)·min(1, p/q) = min(p, q)，拒绝后从 norm(max(0, p − q)) 重采样，两项相加恰好 p(x)。KV 回退要精确到位置：被拒绝位置本身的 KV 也要丢。
 结论原文：先猜 γ 个 token、再用一次前向验证，接受 / 拒绝重采样让输出分布**严格等于**目标模型；验证 γ+1 个 token 只在 memory-bound 区间几乎免费。
-2026 年起草稿模块随检查点发布：DeepSeek 的 DSpark 是 3 个 block，一次前向出 5 个草稿位置，再按当前负载动态决定验证几个。
+DFlash 一次前向填满一排空位，起草时间不随个数增长。2026 年起草稿模块随检查点发布：DeepSeek 的 DSpark 在 DFlash 主干上加一个小头，V4 检查点里是 3 个 block，一次前向出 5 个草稿位置，再按当前负载动态决定验证几个。
 </aside>
 
 <!-- v -->
