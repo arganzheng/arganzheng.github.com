@@ -308,8 +308,7 @@ Table: 各种情况都变成「这一步算几个 token」
 
 **代价**：
 
-- 同一件事记了两份，控制面有元数据，数据面有实物，必须一直对得上。
-- CPU 排一步比 GPU 算一步还慢时，控制面就成了瓶颈。
+同一件事记了两份，必须一直对得上；CPU 排得比 GPU 算得还慢时，控制面会成为瓶颈，见[第五章第 2.2 节](#22-分离的好处与代价)。
 
 ### 6. 理念五：核心稳定，变化留在接口后面
 
@@ -407,7 +406,7 @@ Table: Frontend 层的模块
 **说明**：
 
 - **Renderer 管内容**：套 chat template 把对话拼成一段文本，再 tokenize。
-- **有图片时，Renderer 只做 CPU 上的预处理**：把图片变成像素张量，并在 token id 里留好占位。真正看图的神经网络（ViT）在 Worker 的 GPU 上跑，见[《从 messages 到 token》](/messages-to-tokens-chat-template.html#3-图片在-cpu-上变成像素在-gpu-上变成向量)。
+- **有图片时，Renderer 只做 CPU 上的预处理**：把图片变成像素张量，并在 token id 里留好占位。真正看图的神经网络（ViT）在 Worker 的 GPU 上跑，见[《从 messages 到 token》](/messages-to-tokens-chat-template.html#3-图片的内容走另一条路)。
 - **InputProcessor 管请求**：校验采样参数，检查长度，打包成 `EngineCoreRequest`。
 - 过了这一步，后面就没有文本了，只有 token id；有图片时，再加上像素张量。
 
@@ -559,36 +558,17 @@ def step(self):
 - **KVCacheManager 按请求记账**：R1 占了哪些 block，R2 占了哪些。
 - **BlockPool 按 block 记账**：每个 block 有几个请求在用（ref_cnt），哪些空着，内容的 hash 是什么。
 
-**2、BlockPool 的账记在三个数据结构里。**
-
-| 数据结构 | 是什么 | 用来做什么 |
-|---|---|---|
-| `blocks` | 数组，下标就是 `block_id`，每项是一个 `KVCacheBlock` | 存每个 block 的元数据，如 `ref_cnt`、`block_hash` |
-| `free_block_queue` | 双向链表，串起所有 `ref_cnt` 为 0 的 block | 要新 block，从队头取；命中 Prefix Cache 时，不管那个 block 排在哪，都能直接摘走 |
-| `cached_block_hash_to_block` | hash 表，内容的 hash → `block_id` | 查 Prefix Cache：这段内容有没有现成的 block |
-
-Table: BlockPool 的三个数据结构
-
-block 总数 N 在启动时定下来：扣掉权重等占用后，剩下的显存能切成几个 block，N 就是几。编号从 0 到 N-1，其中 0 号保留作占位（`null_block`），不分配给请求。
-
-**3、共用靠 hash 表。**
+**2、共用靠 hash 表。**
 
 一个 block 写满以后，按内容算出 hash，登记到表里。新请求进来，先按同样的办法算自己开头几个 block 的 hash，到表里查。查到了，就把那个 block 的 ref_cnt 加 1，直接用；第一个查不到的地方往后，才要分配新 block。
 
-R2 的开头和 R1 一样，查到 block 1、2 是现成的，ref_cnt 从 1 变成 2，对应下图的第 ② 行。这两个 block 共 128 个 token，不用再算。
+R2 的开头和 R1 一样，查到 block 1、2 是现成的，ref_cnt 从 1 变成 2。这两个 block 共 128 个 token，不用再算。
 
-**4、空闲的 block 也能命中。**
+**3、空闲的 block 就是缓存。**
 
-请求结束时，ref_cnt 减 1。减到 0 的 block 回到空闲队列，但里面的 K、V 没有清掉，hash 也还在表里：
+请求结束时，ref_cnt 减 1，减到 0 的 block 排进空闲队列。里面的 K、V 没有清掉，hash 也还在表里，所以后来的请求仍然能命中它；一直没人命中，才分给别的请求、写进新内容。显存里没有专门划给 Prefix Cache 的一块。
 
-![跟着 block 1 和 block 34 走：R2 命中时 ref_cnt 加 1，结束后 34 回到空闲队列、hash 还在，之后被 R3 命中，或者分给 R4](/img/in-post/vllm-architecture-overview-m-blocklife.svg)
-
-- **回到队列时，还有用的排后面**。写满的 block 有 hash，以后可能命中，排到队尾，尽量晚点分出去。没写满的（图中的 46）不会再被命中，排到队头，先给别人用。
-- **之后有两种结局**。R3 来了，命中 block 34，就把它从链表里摘走，ref_cnt 加 1；一直没人命中，等它排到队头，就分给 R4，这时才从 hash 表里删掉。
-
-所以显存里没有专门划给 Prefix Cache 的一块：空闲的 block 就是缓存，要用时随时可以收回。
-
-这几个对象怎样互相引用，见[《KV Cache》](/kv-cache-memory-core.html#3-核心数据结构)的数据结构图。
+BlockPool 用哪三个数据结构记账，见[《KV Cache》](/kv-cache-memory-core.html#3-核心数据结构)；归还的 block 排在队列哪一头、什么时候被收回，见[它的复用过程图](/kv-cache-memory-core.html#4-归还与复用)。
 
 #### 3.4 StructuredOutputManager：哪些 token 可以选
 
@@ -629,7 +609,7 @@ Executor 只往共享内存的广播队列里写一次，所有 Worker 读到同
 
 **2、不一样的是各自手里的东西。**
 
-每个 Worker 拿着自己那份权重和 KV，按同一份安排各算各的，再用 all-reduce 合起来。所以它们必须算同一批请求。
+每个 Worker 拿着自己那份权重和 KV，按同一份安排各算各的，再用 all-reduce 合起来。所以这一步有哪些请求、各算几个 token、KV 写到哪个 block，8 个 rank 必须一致。
 
 **3、图里只有 rank 0 回结果，因为 8 张卡只做 TP。**
 
@@ -949,8 +929,8 @@ vLLM 把系统分成两半：
 **说明**：
 
 - **图上是第 1 步的一个瞬间**：block 已经分好，`num_computed` 还没更新，所以是 0。
-- **去的是 `SchedulerOutput`**，写一份到共享内存，8 个 Worker 都读。第一次调度的请求带上全部 prompt token id、采样参数和 block id；已经在跑的请求只带增量：这一步算几个 token，新分到哪些 block。
-- **回的是 `ModelRunnerOutput`**，主体是每个请求采样出的 token id，只由 output rank 发一份。需要时再带上 logprobs，这是一组小数。
+- **去的是 `SchedulerOutput`**，写一份到共享内存，8 个 Worker 都读。第一次调度的请求带全部内容，已经在跑的只带增量，原因见[第四章第 4.2 节](#42-modelrunner这一步怎么算)。
+- **回的是 `ModelRunnerOutput`**，主体是每个请求采样出的 token id，没有用 KVConnector 时只由 output rank 发一份。需要时再带上 logprobs，这是一组小数。
 - **从不过界的是权重、激活和 KV Cache**。控制面里的「block」只是一个小对象，记着 block id、ref_cnt 和 hash；真正的 K、V 在显存里，block id 就是它的下标。
 - **激活在 Worker 之间直接传**，走 NCCL，不经过 EngineCore。
 
@@ -990,7 +970,7 @@ Table: 还要传张量或数组的三种情况
 
 **3、调度状态只有一份。**
 
-8 张卡各有 1/8 的权重，每一步必须算同一批请求，结果才能合到一起。如果每张卡各排各的，一张先算 R1、另一张先算 R2，就合不上了。所以只由 EngineCore 排一次，再把同一份 `SchedulerOutput` 发给所有 rank，见[《两道边界上传什么》](#2-两道边界上传什么)。
+8 张卡每一步必须算同一批请求（[第四章第 3.6 节](#36-executor把一步交给所有-worker)）。只由 EngineCore 排一次，再把同一份 `SchedulerOutput` 发给所有 rank，就不会一张先算 R1、另一张先算 R2。
 
 **4、换部署方式不用改调度。**
 
@@ -1021,18 +1001,11 @@ Table: 控制面和数据面的语言分工
 
 ModelRunner 准备输入的代码也是 Python，有一部分在 CPU 上跑。它归数据面，是因为它在 Worker 进程里，只按 `SchedulerOutput` 执行，不做决定。
 
-Python 慢，但只要它和 GPU 的时间重叠，就看不出来。假设 CPU 排一步要 3 ms，GPU 算一步要 10 ms：
-
-![控制面和数据面一前一后时每步 13 ms，Async Scheduling 让两者重叠后每步 10 ms](/img/in-post/vllm-architecture-overview-overlap.svg)
+Python 慢，但只要它和 GPU 的时间重叠，就看不出来。[理念二的图](#3-理念二不让-gpu-等-cpu)里，CPU 排一步要 3 ms，GPU 算一步要 10 ms：一前一后，每步 13 ms；重叠以后，每步只有较长的那个，10 ms。
 
 **说明**：
 
-- **一前一后**：每步是两段时间相加，13 ms。GPU 有近四分之一的时间在等。
-- **重叠**：每步是两段里较长的那个，10 ms。这就是 Async Scheduling，默认开启，遇到不兼容的配置会自动关掉。
-- **怎样做到重叠**，靠两件事：
-  - **CPU 提交完就走**。CUDA 的 Stream 是一条排队的命令：CPU 把 kernel 放进去就返回，不等 GPU 算完。
-  - **先用占位符顶上**。排第 N+1 步时，第 N 步的 token 还没出来。Scheduler 只需要知道「会多出 1 个 token」，先记一个占位；真正的 token id 留在 GPU 上，下一步直接取。
-  - 完整的时序见[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)。
+- **怎样做到重叠**：CPU 把 kernel 提交到 GPU 就返回，接着排下一步；上一步的 token 还没出来，先用占位符顶上。这就是 Async Scheduling，默认开启，遇到不兼容的配置会自动关掉。完整的时序见[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)。
 - **前提是 CPU 比 GPU 快**。模型越小、卡越快、并发越高，这个前提越难满足。
 
 前提不满足时，就会出现[理念二](#3-理念二不让-gpu-等-cpu)「不让 GPU 等 CPU」里的情况：GPU 计算只占 38% 的时间。进程隔离和异步调度，都是冲着它来的。
@@ -1058,7 +1031,6 @@ Python 慢，但只要它和 GPU 的时间重叠，就看不出来。假设 CPU 
 - **`Request`** 在 EngineCore 里，每个请求一个对象，记着完整的状态：排到哪了、算了几个 token、生成了哪些 token。
 - **`RequestState`** 在 Worker 里，是一张大表，所有请求共用，每个请求占一行，这一行就是它的 slot。里面只有执行时要用的：全部 token id、已算几个、上一步选出的 token。
 - **怎样更新**：第一次调度时写入整行，之后每步只改增量，请求结束就收回这一行。
-- **为什么要有副本**：Worker 每步都要取 token 来拼输入。自己留一份，就不用每步重传几千个 token id。
 - **从不往回传**：EngineCore 只收选出的 token，不收这张表。两边一旦对不上，结果就是错的，没有「重新读一遍」来补救。
 
 API Server 里还有一个同名的 `RequestState`（`vllm/v1/engine/output_processor.py`），存的是 detokenize 的进度等，和这里的不是一回事。
@@ -1165,10 +1137,7 @@ Table: 主要的扩展点和替换方式
 - **第一道边界隔开文本和 token id**。EngineCore 和 Worker 不处理文本，还原文本是 API Server 的事。只有结构化输出时，EngineCore 要用 tokenizer 的词表算 bitmask，见[第四章第 3.4 节](#34-structuredoutputmanager哪些-token-可以选)。
 - **第二道边界就是控制面和数据面的分界**。单卡时没有这道进程边界，它退化成一次普通的函数调用，但传的东西不变。
 
-第二道边界一去一回并不对称：
-
-- **去的时候写一次，每个 Worker 都读**。TP=8 时，8 张卡各有 1/8 的权重，要一起算同一个 batch。这一步有谁、各算几个 token、KV 写到哪个 block，8 个 rank 必须一致，forward 里的 all-reduce 才对得上。
-- **回的时候通常只有一个 Worker 发**，叫 output rank（用了 KVConnector 时每个 Worker 都要回，见[第四章第 3.6 节](#36-executor把一步交给所有-worker)）。TP 的各个 rank 采样结果相同，收一份就够；PP 只有最后一段算得出 logits，所以由最后一段的第一个 rank 来回。
+第二道边界一去一回并不对称：去的时候写一次，每个 Worker 都读；回的时候，没有用 KVConnector 就只有一个 Worker 发，叫 output rank。原因见[第四章第 3.6 节](#36-executor把一步交给所有-worker)。
 
 ## 七、开发视图：设计怎样落到代码仓
 
@@ -1594,9 +1563,19 @@ sequenceDiagram
 
 ### 2. 处理一个请求：进门、循环、出门
 
-不管 prompt 多长、几张卡，请求走的都是同一条路。先进 waiting 队列，然后一步一步地循环，满足结束条件就离开：
+不管 prompt 多长、几张卡，请求走的都是同一条路。先进 waiting 队列，然后一步一步地循环，满足结束条件就离开。下面三张图的列相同，编号从 ① 连到 ⑪。
 
-![处理一个请求：进门时变成 token id，中间循环 schedule、execute、update，结束时归还 KV block](/img/in-post/vllm-architecture-overview-request-sequence.svg)
+**1、进门（①–③）：只做一次。**
+
+![进门：API Server 把文本变成 token id，EngineCore 建 Request，排进 waiting 队列](/img/in-post/vllm-architecture-overview-request-enter.svg)
+
+**2、一圈（④–⑩）：每一步都重复。**
+
+![一圈：Scheduler 定这一步算什么，Worker 执行计算，更新状态后把新 token 变回文本发给 Client](/img/in-post/vllm-architecture-overview-request-step.svg)
+
+**3、出门（⑪）：满足结束条件后只做一次。**
+
+![出门：EngineCore 移除 Request、归还全部 block，API Server 发出 DONE](/img/in-post/vllm-architecture-overview-request-exit.svg)
 
 **说明**：
 
@@ -1607,7 +1586,7 @@ sequenceDiagram
 
 **代入一个例子**：Llama-3-70B 跑在 8 张 H100 上，prompt 有 2050 个 token，生成 300 个，没有命中 Prefix Cache，prompt 一步算完：
 
-![代入数字：一个请求转 300 圈，每一圈算几个 token、占几个 block；列和编号与上一张图相同](/img/in-post/vllm-architecture-overview-request-rounds.svg)
+![代入数字：一个请求转 300 圈，每一圈算几个 token、占几个 block；列和编号与前三张图相同](/img/in-post/vllm-architecture-overview-request-rounds.svg)
 
 **说明**：
 
@@ -1617,7 +1596,7 @@ sequenceDiagram
 
 ### 3. 同一个请求，在每一处都是不同的对象
 
-请求每跨过一道边界，就换一个对象。上一节的时序图里都标出了它们：写在箭头旁边的是消息，黄条是长期保存的对象。按图里的编号排成一张表，就能看出谁拿着请求的真实状态，谁只是一次性的消息：
+请求每跨过一道边界，就换一个对象。上一节的三张时序图里都标出了它们：写在箭头旁边的是消息，黄条是长期保存的对象。按图里的编号排成一张表，就能看出谁拿着请求的真实状态，谁只是一次性的消息：
 
 | 走到哪 | 对象 | 在哪个进程 | 里面装着什么 | 活多久 |
 |---|---|---|---|---|

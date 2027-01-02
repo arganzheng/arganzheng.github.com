@@ -45,7 +45,7 @@ flowchart TB
     L2 -->|"差异还改了「怎么算」"| L3["<b>第三层：算子层（第五章）</b><br/>• 改的模块：Attention Backend、kernel<br/>• Attention 后端、CustomOp、量化方法<br/>• 对上层不可见，但每个平台都要给一份"]
     L3 -- "三层都接住了，还差性能" --> SPEC["<b>抽象的边界：仍需特化 kernel（第六章）</b><br/>• 通用实现保证能跑，特化 kernel 保证跑得快<br/>• 新模型按硬件分目录，各写一份"]
     SPEC -- "分层与边界清楚了，排成施工顺序" --> OK["<b>接入一个新模型的完整路径（第七章）</b><br/>• 先试 Transformers backend，不行再写模型文件<br/>• 验收阶梯：每级只加一个变量<br/>• 接不上时按层次定位"]
-    OK -- "用一个真实架构对照三层" --> DS["<b>DeepSeek 的三个特性落在哪几层（第八章）</b><br/>• MLA：latent cache 改了 KV 规格与 attention 后端<br/>• MoE：逐 token 路由落到并行配置与 fused MoE kernel<br/>• MTP：多步候选与验证落到注册表、调度预算与采样"]
+    OK -- "用一个真实架构对照三层" --> DS["<b>DeepSeek V3 和 V4 落在哪几层（第八章）</b><br/>• MLA：latent cache 改了 KV 规格与 attention 后端<br/>• MoE：逐 token 路由落到并行配置与 fused MoE kernel<br/>• MTP：多步候选与验证落到注册表、调度预算与采样<br/>• V4：几个 token 合存一格，一层有几种缓存"]
     classDef chg fill:#f5f5f5,stroke:#616161;
     classDef l1 fill:#e8f5e9,stroke:#2e7d32;
     classDef l2 fill:#fff8e1,stroke:#f9a825;
@@ -66,7 +66,7 @@ flowchart TB
 - **算子层**（[第五章](#五算子层attention-后端customop-与量化方法)）：换一个 kernel 有三个入口。模型文件看不到这一层的变化。
 - **抽象的边界**（[第六章](#六抽象的边界仍需特化-kernel)）：三层都接住了，模型能跑，但不一定跑得快。这时按硬件单独写一份实现。
 - **完整路径**（[第七章](#七接入一个新模型的完整路径)）：把三层排成施工顺序：先试、再写、逐级验收，接不上时按层定位。
-- **DeepSeek 对照**（[第八章](#八deepseek-的三个特性落在哪几层)）：MLA、MoE、MTP 各穿过几层，一一对应到源码。
+- **DeepSeek 对照**（[第八章](#八deepseek-v3-和-v4-落在哪几层)）：MLA、MoE、MTP 各穿过几层，一一对应到源码；再看 V4 又改了什么。
 
 ### 2. 三层对应整体架构里的哪些模块
 
@@ -117,7 +117,7 @@ Table: 接入一个模型时产生的对象及其生命周期
 | 五 | 算子层 | 三个入口：Attention 后端、`CustomOp`、量化方法<br/>编译的边界 |
 | 六 | 抽象的边界 | 通用实现与特化实现的取舍<br/>Qwen3.5 按硬件各写一份 |
 | 七 | 完整路径 | 先试再写、模型文件要提供什么<br/>验收阶梯、发布门槛、按现象定位 |
-| 八 | DeepSeek 对照 | MLA、MoE、MTP 各落在哪几层 |
+| 八 | DeepSeek 对照 | V3 的 MLA、MoE、MTP 各落在哪几层，V4 又改了什么 |
 | 九 | 本文小结 | 三层与各个扩展点 |
 | 十 | 自测 | 7 道题，答案折叠在题后 |
 
@@ -518,7 +518,7 @@ Table: 几种状态的规格与管理方式
 
 ![四种层的一页放什么、什么时候释放](/img/in-post/model-shapes-registration-kv-specs-and-kernels-pages.svg)
 
-滑动窗口层算下一个 token（第 12 个）时，窗口 6 只看得到 token 7 到 12。第 1 个 block 里是 token 0 到 3，全部用不到，可以释放；第 2 个 block 里还有 token 7，要留着。
+滑动窗口层算位置 12 的 token 时，前面 0 到 11 已经算完，窗口是 6，只看得到位置 7 到 12。第 1 个 block 里是 token 0 到 3，全部用不到，可以释放；第 2 个 block 里还有 token 7，要留着。
 
 #### 1.3 一页多少字节，能放多少块
 
@@ -644,11 +644,13 @@ flowchart TB
 
 Table: 一步里的数据走哪条路
 
+![一步里的数据分两条路：模型收到 4 个 token 和 positions，attention 从 forward context 取 seq_lens、block_table、slot_mapping，再去 KV 池读写](/img/in-post/model-shapes-registration-kv-specs-and-kernels-forward-context.svg)
+
 **说明**：
 
 - **模型只看到一条 4 个 token 的序列**，不知道它们属于两个请求。RoPE 只要 `positions` 就能算。
 - **attention 要分清两个请求**，靠的是 `seq_lens` 和 `block_table`：R1 的 q 读 block 3 和 1 里的 7 个位置，R0 的 q 只读 block 2 里的 3 个。
-- **`slot_mapping` 是新 K、V 写到哪一格**，等于 block 编号 × 4 + 块内偏移。R1 的位置 6 在第 2 个 block、偏移 2，写到 1 × 4 + 2 = 6；R0 写到 2 × 4 + 0、1、2，也就是 8、9、10。
+- **`slot_mapping` 是新 K、V 写到哪一格**（[《KV Cache》写入一节](/kv-cache-memory-core.html#2-写入prefill-批量写decode-逐-slot-追加)），等于 block 编号 × 4 + 块内偏移。R1 的位置 6 在第 2 个 block、偏移 2，写到 1 × 4 + 2 = 6；R0 写到 2 × 4 + 0、1、2，也就是 8、9、10。
 
 ModelRunner 怎样把 `SchedulerOutput` 变成这些张量，见[《GPU 执行（上）》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 
@@ -692,6 +694,8 @@ flowchart LR
 
 - **用 Inductor 编译（默认）**：基调是 `"none"`，用 PyTorch 实现，让编译器把相邻的算子融合成一个 kernel。
 - **不编译（例如 `--enforce-eager`）**：基调是 `"all"`，没有编译器帮忙，手写 kernel 更快。
+
+编译时为什么不用手写 kernel，见[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)。
 
 以 CUDA 上的 `SiluAndMul`（登记的名字是 `silu_and_mul`）为例：
 
@@ -939,9 +943,9 @@ Table: 按现象定位到层
 
 顺序是：先确认模型被认出来，再确认能力声明，再确认权重，再看运行时状态，最后看后端、编译和性能。模型还没装对就去查 kernel，多半白费力气。
 
-## 八、DeepSeek 的三个特性落在哪几层
+## 八、DeepSeek V3 和 V4 落在哪几层
 
-> **DeepSeek 的 MLA、MoE、MTP 分别落在哪几层，vLLM 用什么接住它们？[^q7]**
+> **DeepSeek V3 的 MLA、MoE、MTP 分别落在哪几层，vLLM 用什么接住它们？到了 V4 又改了什么？[^q7]**
 
 DeepSeek V3 同时改了三处：缓存的内容（MLA）、MLP 的执行方式（MoE）、一步产出几个 token（MTP）。`DeepseekV3ForCausalLM` 是 `DeepseekV2ForCausalLM` 的空子类，代码都在 `deepseek_v2.py`。
 
@@ -951,7 +955,7 @@ DeepSeek V3 同时改了三处：缓存的内容（MLA）、MLP 的执行方式�
 
 普通 attention 为每个 token 缓存完整的 K 和 V。MLA 只缓存一个压缩后的向量（latent），用的时候再还原：
 
-![传统 KV Cache 与 MLA latent cache](/img/in-post/model-shapes-kv-vs-latent.svg)
+![一个 token 在一层里存什么：普通 MHA 是 128 个头各一份 K、V，共 65,536 字节；MLA 是一个 512 维 latent 加 64 维带位置的 key，共 1,152 字节](/img/in-post/model-shapes-kv-vs-latent.svg)
 
 DeepSeek V3 有 128 个头，每个头 128 维。每层每个 token 用 bf16 存：
 
@@ -996,7 +1000,14 @@ return FullAttentionManager.layer_config(spec)
 `vllm/v1/attention/backends/mla/` 下有 FlashMLA、FlashInfer MLA、CUTLASS MLA、Triton MLA 等。它们把 Prefill 和 Decode 分开算：
 
 - **Prefill**：把 latent 还原成完整的 K、V，再按普通 attention 算。
-- **Decode**：把还原用的矩阵先乘进 query，直接在 latent 上算，不用还原。
+- **Decode**：把还原用的矩阵先乘进 query，直接在 latent 上算，不用还原。这叫矩阵吸收。
+
+Prefill 为什么不也这样做？因为两个阶段卡在不同的地方：
+
+- **Decode 卡在读显存**。一个请求一次只有 1 个 query，吸收以后，每个历史 token 只读 576 个数。多出来的计算不是瓶颈。
+- **Prefill 卡在算力**。几千个 query 一起算，吸收会让每个头对每个历史 token 的计算从 320 维（K 192 维 + V 128 维）变成 1088 维（576 + 512），约 3.4 倍。还原 K、V 每个 token 只做一次，反而更省。
+
+推导见[《Attention 变体与 KV cache》的算量一节](/attention-variants-and-kv-cache.html#6-吸收后的算量与访存decode-划算prefill-不一定)。
 
 ### 2. MoE：每个 token 走不同的专家
 
@@ -1091,6 +1102,96 @@ Table: DeepSeek 的三个特性落在哪几层
 
 三个特性都穿过了三层，但真正**新增**的东西不多：MLA 加了一种规格和一组后端，MoE 加了融合专家层，MTP 只加了一个模型类。其余都是现成的扩展点。
 
+### 5. DeepSeek V4：同样三层，又改了什么
+
+V4 仍有 MoE 和 MTP，attention 换成了新的结构。原理见[《Attention 变体与 KV cache》的 DeepSeek-V4 一章](/attention-variants-and-kv-cache.html#五沿序列方向压缩deepseek-v4-的-csa-与-hca)，这里要用到三点：
+
+- **几个 token 合存一格**。CSA 层每 4 个 token 合成一格，HCA 层每 128 个合成一格。远处的内容只留压缩后的格子。
+- **每一层都另留最近 128 个 token 的原样 KV**，叫滑窗 KV。
+- **所有头共用一个 512 维的向量**，K 和 V 都是它，用的时候不用再还原。
+
+以 V4-Flash 为例，43 层里有 2 层只有滑窗，21 层是 CSA，20 层是 HCA。下面逐层看 vLLM 怎样接住它。
+
+#### 5.1 运行时层：一个新字段，几种缓存并存
+
+V3 每层只声明一种缓存，V4 每层要声明好几种：
+
+| 缓存 | 哪些层有 | 一格代表几个 token | 一格多大 | manager |
+|---|---|---|---|---|
+| 滑窗 KV | 43 层都有 | 1 | 584 字节 | `SlidingWindowManager`，窗口 128 |
+| 压缩 KV | CSA、HCA | 4 或 128 | 584 字节 | `FullAttentionManager` |
+| 索引器的 K，用来挑选该读哪些格 | CSA | 4 | 132 字节 | `FullAttentionManager` |
+| 压缩器的中间状态，等凑满一组再合成 | CSA、HCA | 1 | 2 到 8 KiB | `SlidingWindowManager`，窗口 8 或 128 |
+
+Table: DeepSeek V4 每层要声明的几种缓存（FP8，英伟达 H100 默认的后端）
+
+规格上新增的是 `tokens_per_state`，也就是一格代表几个 token：
+
+```python title="vllm/models/deepseek_v4/attention.py：DeepseekV4Attention.get_kv_cache_config（节选）"
+spec = MLAAttentionSpec(
+    block_size=vllm_config.cache_config.block_size,
+    num_kv_heads=1,
+    max_tp_shards=1,
+    head_size=self.head_dim,
+    # !ref v4-ratio
+    tokens_per_state=self.compress_ratio,
+    ...
+)
+# !ref v4-mgr
+return FullAttentionManager.layer_config(spec)
+```
+
+[一格代表 4 或 128 个 token](#v4-ratio)，所以同样 256 个 token 的 block，CSA 层装 64 格，HCA 层只装 2 格。[管理方式不用改](#v4-mgr)：调度器照旧按 token 数分 block，不知道里面压缩过。
+
+变的是写到哪一格。token 是一组里的最后一个，才写一格；其他 token 只更新中间状态：
+
+![DeepSeek V4 的几种缓存怎样写：位置 1019 在滑窗里写一格，在 CSA 层凑满一组写第 254 格，在 HCA 层不写](/img/in-post/model-shapes-registration-kv-specs-and-kernels-v4-slots.svg)
+
+**说明**：
+
+- **CSA 层最多选 512 格**（V4-Flash 的 `index_topk`）。图中只有 255 格，不够 512，所以全选。上下文有 100 万个 token 时，要从 26 万格里选。
+- **block 大小是 256**。V4 的 kernel 只支持这个大小，没有指定 `--block-size` 时，启动时会从默认的 64 改成 256。
+- **前缀命中按 256 个 token 对齐**。几种缓存的 block 大小不同（256、64、8、4），命中的长度要对每一种都是整数个 block，所以取最小公倍数。两个请求的公共前缀有 1000 个 token，最多命中 768 个。
+
+随上下文增长的只有压缩 KV 和索引器的 K，平均到每个 token：
+
+- **CSA 层**：（584 + 132）÷ 4 = 179 字节，21 层共 3,759 字节
+- **HCA 层**：584 ÷ 128 ≈ 4.6 字节，20 层共约 91 字节
+
+合计约 3,850 字节。V3 是 61 层 × 1,152 = 70,272 字节，V4-Flash 约是它的 5.5%。滑窗 KV 和中间状态每个请求有上限，没有算在里面。
+
+> [!NOTE] 为什么比论文算出的 3,471 字节多
+>
+> 《Attention 变体与 KV cache》按模型的定义算，每个 token 是 3,471 字节。vLLM 多出两处：压缩 KV 每格多 8 字节的缩放因子（576 变成 584）；索引器的 K 默认用 FP8 存，每格 132 字节，不是 FP4 的 68 字节。后一处可以用 `--attention-config.indexer_kv_dtype mxfp4` 改成 FP4。
+
+#### 5.2 模型层：按硬件分目录，专家按 token id 查表
+
+- **代码位置变了**。V3 所有平台共用 `deepseek_v2.py`，V4 在 `vllm/models/deepseek_v4/` 下，英伟达、AMD、Intel XPU、CPU 各有一份 `model.py`，公共部分放在外层和 `common/`。入口 `__init__.py` 按当前平台选一份，做法和[第六章的 Qwen3.5](#2-例子qwen35-按硬件各写一份)相同。
+- **前 3 层的 MoE 不用路由器**。每个 token 走哪 6 个专家，按 token id 查一张固定的表（`tid2eid`）。所以 `input_ids` 要一直传到 MoE 层，V3 里它在 embedding 之后就不用了。
+- **残差有 4 路**（mHC）。层与层之间传的是 4 份 hidden states，每层先合成一份再算，算完再分回 4 份。
+- **MTP 也有自己的类** `DeepSeekV4MTP`，接入方法和 V3 相同：改写架构名，再查一次注册表。V4 另外支持 DSpark，也是投机解码的一种 draft。
+
+#### 5.3 算子层：模型自己选后端
+
+V3 的 MLA 层经 `get_attn_backend` 选后端。V4 一次要读两种缓存，通用的后端接不住，所以由模型文件自己选：`_select_dsv4_attn_cls` 在 H100、B200 上默认用 FlashMLA，在 SM12 的卡上用 FlashInfer。新增的 kernel 有三类：
+
+- **压缩**：把一组 token 的中间状态合成一格，同时做归一化、加 RoPE、量化、写入缓存。
+- **挑选**：CSA 层的索引器给所有格子打分，选出 top-k。
+- **稀疏 attention**：只读选中的压缩格和滑窗里的格。Decode 时直接从两种缓存里读；Prefill 先把它们取出来，拼进一块临时显存再算。
+
+#### 5.4 和 V3 对照
+
+| | V3 | V4 |
+|---|---|---|
+| 模型层 | 一份代码，各平台共用 | 按硬件分目录，各写一份 |
+| 运行时层 | 新规格 `MLAAttentionSpec` | 沿用它，加 `tokens_per_state`；一层声明几种缓存 |
+| 算子层 | 一组通用的 MLA 后端 | 专用后端，加压缩、挑选两类 kernel |
+| Scheduler | 不改 | 不改 |
+
+Table: DeepSeek V3 和 V4 各层的改动
+
+V4 改得比 V3 深，但仍然停在三层里面：状态再复杂，也是用规格和 manager 说清楚的，所以 Scheduler 不用认识 CSA 和 HCA。
+
 ## 九、本文小结
 
 | 层 | 接住的差异 | 关键对象 | 接入时做什么 |
@@ -1166,6 +1267,14 @@ Table: 三层各接住什么差异
 
    </details>
 
+8. DeepSeek V4 的 HCA 层每 128 个 token 合存一格，调度器为什么不用知道？一个 256 个 token 的 block 在这一层装几格？
+
+   <details markdown="1"><summary>答案</summary>
+
+   压缩率写在规格的 `tokens_per_state` 里，只影响一个 block 在这一层占多少字节、kernel 写到第几格。调度器仍按 token 数分 block，用的还是 `FullAttentionManager`。256 ÷ 128 = 2，装 2 格。
+
+   </details>
+
 [^q0]: 按差异的性质分三层。**模型层**接住「算什么」的差异：先按架构名找到实现（专用实现、按硬件分目录的实现，或 Transformers backend），再用 `WeightsMapper` 把权重改名、合并、按 rank 切片。**运行时层**接住「状态长什么样」的差异：每层用 `get_kv_cache_config` 声明规格和 manager，调度器和 Worker 按同一份规格算账和分配；这一层横跨控制面和数据面，所以最贵。**算子层**接住「怎么算」的差异：Attention 后端、`CustomOp`、量化方法，每个平台一份。让差异停在尽可能靠上的一层；三层都接住了但不够快，再按硬件特化。详见[第二章](#二模型差异从哪来穿过哪几层)的矩阵和[第三](#三模型层找到模型类装进权重)至[六章](#六抽象的边界仍需特化-kernel)。
 [^q1]: 由 `ModelConfig` 回答。它把 `config.json` 和命令行参数合成一份统一的配置：架构名、用途（生成、pooling、draft）、dtype、量化方式、最大上下文、并行相关的派生量；`is_hybrid` 等能力位来自注册表返回的 `_ModelInfo`。之后选类、加载、选后端、算 KV 大小都只看这一份。详见[第三章第 1 节](#1-找到模型类)。
 [^q2]: 由注册表按架构名决定，有三种去处：`vllm/model_executor/models/` 下的专用实现、`vllm/models/` 下按硬件分目录的实现、Transformers backend。不在表里时，可以用插件登记，或者由 vLLM 自动尝试 Transformers backend。主进程只在子进程里检查能力并缓存结果，Worker 建模型时才真正 import 类。详见[第三章第 1 节](#1-找到模型类)。
@@ -1173,4 +1282,4 @@ Table: 三层各接住什么差异
 [^q4]: 先跑 `vllm serve <model>`。能跑、正确、够快就直接用；公共层拼得出、现有 KV 规格表示得了，就写一个模型文件；否则才扩展运行时或算子。写的时候结构和权重分开验证，再沿验收阶梯逐级打开并行、量化、投机解码、编译，每级只加一个变量。性能优化放在数值正确之后，由 profiling 决定做什么。详见[第七章](#七接入一个新模型的完整路径)。
 [^q5]: 十级：注册与能力位 → 随机权重建结构 → 真实权重单卡 → 与 Transformers 对 logprob → 动态 batch 与分段 Prefill → 长时间服务 → 多卡 → 量化 → 前缀缓存与投机解码 → 编译与特化 kernel。每级只加一个变量，失败时就查新加的那一个。最容易漏的是第五级。详见[第七章第 3 节](#3-验收阶梯每级只加一个变量)。
 [^q6]: 按「认出模型 → 能力声明 → 权重 → 运行时状态 → 后端与编译」的顺序查。架构不支持看注册表；功能被拒看能力协议；名字对不上、漏加载看权重映射；单卡正确多卡不对看切分；一次 Prefill 正确、分段不对看 KV 规格和位置；换后端或加 `--enforce-eager` 就好，看 kernel 和编译边界。详见[第七章第 6 节](#6-接不上时先查哪一层)。
-[^q7]: 三个特性都穿过三层。**MLA**：模型层是 `DeepseekV2MLAAttention`；运行时层加了 `MLAAttentionSpec`（1 个「头」× 576 维，没有 V），管理方式不变；算子层是一组 MLA 后端。**MoE**：模型层是路由器、共享专家和 `FusedMoEFactory`；运行时层是 EP 分组和 EPLB，`SchedulerOutput` 里没有 MoE 字段；算子层是 fused MoE kernel 和跨卡通信。**MTP**：`hf_config_override` 改写架构名，从同一个 checkpoint 建出 `DeepSeekMTP` 当 draft；预算、槽位、回退和 `RejectionSampler` 都复用投机解码的公共机制。详见[第八章](#八deepseek-的三个特性落在哪几层)。
+[^q7]: 三个特性都穿过三层。**MLA**：模型层是 `DeepseekV2MLAAttention`；运行时层加了 `MLAAttentionSpec`（1 个「头」× 576 维，没有 V），管理方式不变；算子层是一组 MLA 后端。**MoE**：模型层是路由器、共享专家和 `FusedMoEFactory`；运行时层是 EP 分组和 EPLB，`SchedulerOutput` 里没有 MoE 字段；算子层是 fused MoE kernel 和跨卡通信。**MTP**：`hf_config_override` 改写架构名，从同一个 checkpoint 建出 `DeepSeekMTP` 当 draft；预算、槽位、回退和 `RejectionSampler` 都复用投机解码的公共机制。**V4**：几个 token 合存一格，规格加 `tokens_per_state`，一层声明几种缓存，仍用原来的 manager；模型代码按硬件分目录；attention 用专用后端，另加压缩和挑选的 kernel；Scheduler 不改。详见[第八章](#八deepseek-v3-和-v4-落在哪几层)。

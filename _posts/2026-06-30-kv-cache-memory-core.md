@@ -236,10 +236,20 @@ flowchart TB
 - **Request 是逻辑层**，只记 token 和进度，不直接碰显存。Scheduler 通过 KVCacheManager 给它分配 block。
 - **SingleTypeKVCacheManager 记着每个请求持有哪些 block**，记在 `req_to_blocks` 里。KVCacheManager 内部经 KVCacheCoordinator，为每个 KV Cache Group 配一个。Group 是 KV 形状相同的一组层：普通模型只有一个，混合了滑窗注意力或 Mamba 层的模型才有多个，第五章讲。
 - **KVCacheBlocks 是一次分配的结果**，交给 Scheduler。`blocks[i][j]` 是第 i 个 Group 的第 j 个 block。
-- **BlockPool 全局只有一份，持有全部 KVCacheBlock 对象**。
+- **BlockPool 全局只有一份，持有全部 KVCacheBlock 对象**。它的账记在三个数据结构里，见下表。
 - **KVCacheBlock 只是元数据**，任一时刻只在一个地方：
   - 有请求在用（`ref_cnt > 0`）时，在请求的 block 序列里；
   - 没有请求在用（`ref_cnt` 为 0）时，靠前后两个指针串进 `free_block_queue`，等着重新分配，或者被 Prefix Cache 命中（[第三章第 4 节](#4-归还与复用)）。
+
+| 数据结构 | 是什么 | 用来做什么 |
+|---|---|---|
+| `blocks` | 数组，下标就是 `block_id`，每项是一个 `KVCacheBlock` | 存每个 block 的元数据，如 `ref_cnt`、`block_hash` |
+| `free_block_queue` | 双向链表，串起所有 `ref_cnt` 为 0 的 block | 要新 block，从队头取；命中 Prefix Cache 时，不管那个 block 排在哪，都能直接摘走 |
+| `cached_block_hash_to_block` | hash 表，内容的 hash → `block_id` | 查 Prefix Cache：这段内容有没有现成的 block |
+
+Table: BlockPool 的三个数据结构
+
+block 总数 N 在启动时定下来：扣掉权重等占用后，剩下的显存能切成几个 block，N 就是几，编号从 0 到 N−1。
 
 #### 3.2 `block_id` 怎样对上显存
 
@@ -399,6 +409,18 @@ kernel 拿到的只有 Block Table、序列长度和 HBM 上的 `kv_cache`，没
 - **写和读走两套索引**。写入用 `slot_mapping`（token → 物理 slot），读取用 `block_table`（每个请求一行 → 物理 block 列表）。kernel 不要求 block 连续，也不关心相邻的 block 属于谁，所以不同请求的 block 可以在同一次 forward 里混着读——这是 Continuous Batching 能把 Prefill 和 Decode 塞进一个 batch 的前提。
 
 ### 4. 归还与复用
+
+先跟着两个 block 走一遍。`block_size` 是 64，R1 占着 block 1 到 33；R2 有 900 个 token，开头 128 个和 R1 一样：
+
+![跟着 block 1 和 block 34 走：R2 命中时 ref_cnt 加 1，结束后 34 回到空闲队列、hash 还在，之后被 R3 命中，或者分给 R4](/img/in-post/kv-cache-memory-core-block-reuse.svg)
+
+**说明**：
+
+- **共用只是加计数**。R2 查到 block 1、2 是现成的，`ref_cnt` 从 1 变成 2，这 128 个 token 不用再算；其余 772 个 token 新分 34 到 46，共 13 个 block。
+- **归还以后还能命中**。R2 结束，34 的 `ref_cnt` 减到 0，回到空闲队列，里面的 K、V 没有清掉，hash 也还在表里。
+- **之后有两种结局**。R3 来了，命中 34，就把它从链表里摘走；一直没人命中，等它排到队头，就分给 R4，这时才从 hash 表里删掉。
+
+下面逐项看：排到队列的哪一头、什么时候驱逐、`ref_cnt` 怎样变。
 
 #### 4.1 归还时排到队列的哪一头
 

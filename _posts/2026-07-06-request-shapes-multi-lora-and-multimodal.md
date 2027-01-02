@@ -4,7 +4,7 @@ series: deep-dive-into-vllm
 title: 大模型推理系统揭秘（12）：请求形态的扩展：multi-LoRA 与多模态
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-29
+updated: 2027-01-02
 date: 2026-07-06
 ---
 
@@ -60,14 +60,16 @@ flowchart TB
     subgraph Q3["三个假设，各对应一章"]
         direction TB
         C2["<b>multi-LoRA（第二章）</b><br/>• 假设 ① 不再成立：每行 token 乘自己 adapter 的权重<br/>• 同 batch 异构 adapter 的 kernel<br/>• 槽位与 LRU、动态加载、槽位显存<br/>• 对调度与 CUDA graph 的影响"]
-        C3["<b>多模态（第三章）</b><br/>• 假设 ② 不再成立：图片位置的 embedding 来自 encoder<br/>• processor 复用与缓存、占位符与 embedding 合并<br/>• encoder 的独立执行、预算与缓存<br/>• 一张图的显存、视频与音频"]
+        C3["<b>多模态（第三章）</b><br/>• 假设 ② 不再成立：图片位置的 embedding 来自 encoder<br/>• processor 把图片变成像素，并按内容缓存<br/>• 占位符与 embedding 合并<br/>• encoder 的独立执行、预算与缓存<br/>• 一张图的显存、视频与音频"]
         C4["<b>prefix cache 隔离（第四章）</b><br/>• 假设 ③ 不再成立：adapter 或图片不同，KV 就不同<br/>• adapter 与图片各往块哈希里加什么键<br/>• 什么时候仍能复用、更新 adapter 权重"]
         C2 -- "除了权重，<br/>embedding 也因请求而异" --> C3
         C3 -- "两者都会影响 KV" --> C4
     end
-    C5["<b>LoRA 与多模态同时使用（第五章）</b><br/>• 一个请求同时带 adapter 和图片，走完全程<br/>• LoRA 与多模态的交叉点<br/>• 两个扩展的开销对照<br/>• 放到 PD 分离和其他硬件上"]
+    C5["<b>LoRA 与多模态同时使用（第五章）</b><br/>• 一个请求同时带 adapter 和图片，走完全程<br/>• LoRA 与多模态的交叉点<br/>• 新增了哪些对象，各活多久<br/>• 两个扩展的开销对照"]
+    C6["<b>放到 PD 分离与其他硬件上（第六章）</b><br/>• 两侧都要有同样的 adapter<br/>• 图片只在 prefill 时用到，encoder 可以单独成池<br/>• 换硬件：LoRA 的两个 kernel 和 ViT 的注意力要重新实现"]
     C1 -- "请求自带 adapter 或图片，<br/>三个假设逐个不成立" --> Q3
     Q3 -- "两种扩展同时打开" --> C5
+    C5 -- "换到别的部署方式，还要注意什么" --> C6
     classDef base fill:#f5f5f5,stroke:#616161
     classDef lora fill:#fff8e1,stroke:#f9a825
     classDef mm fill:#eef5ff,stroke:#5880b4
@@ -77,7 +79,7 @@ flowchart TB
     class C2 lora
     class C3 mm
     class C4 iso
-    class C5 out
+    class C5,C6 out
 ```
 
 **说明**：
@@ -86,7 +88,8 @@ flowchart TB
 - **multi-LoRA**（[第二章](#二multi-lora同一个-batch每一行乘不同的权重)）：假设 ① 不成立，batch 内每行 token 还要乘它自己 adapter 的 `B·A`。代价是启动时就占住的显存，和每步多出来的 kernel。
 - **多模态**（[第三章](#三多模态图片位置的-embedding-来自-encoder)）：假设 ② 不成立，一部分位置的 embedding 来自 encoder，encoder 有自己的预算和缓存。图片贵在它占的 KV。
 - **prefix cache 隔离**（[第四章](#四prefix-cache-隔离块哈希要多加什么键)）：假设 ③ 不成立，块哈希要加 adapter 的键和图片的键。这一处是正确性问题：漏掉了不会报错，只会算出错的结果。
-- **LoRA 与多模态同时使用**（[第五章](#五lora-与多模态同时使用)）：一个请求同时带 adapter 和图片时怎样走完全程，两者的开销怎样对照，放到 PD 分离和其他硬件上又要注意什么。
+- **LoRA 与多模态同时使用**（[第五章](#五lora-与多模态同时使用)）：一个请求同时带 adapter 和图片时怎样走完全程，两者的开销怎样对照。
+- **放到 PD 分离与其他硬件上**（[第六章](#六放到-pd-分离与其他硬件上)）：只用其中一种扩展时也要看。两侧各要准备什么，换硬件要重新实现什么。
 
 ### 3. 请求的处理流程：比普通请求多走三步
 
@@ -137,9 +140,10 @@ Table: 带 adapter 和图片的请求多走的几步
 | 二 | multi-LoRA（假设 ①） | LoRA 的公式与两步计算<br/>同 batch 异构 adapter 的 kernel<br/>GPU 槽位与两级 LRU<br/>动态加载<br/>槽位显存<br/>调度<br/>CUDA graph<br/>量化 + LoRA |
 | 三 | 多模态（假设 ②） | 输入处理流水线与 processor 缓存<br/>占位符与 embedding 合并<br/>encoder 的独立执行与预算<br/>EncoderCacheManager<br/>一张图的显存<br/>视频与音频 |
 | 四 | prefix cache 隔离（假设 ③） | 只看 token id 会复用错的 KV<br/>adapter 与图片各加什么键<br/>命中条件与例子<br/>更新 adapter 权重 |
-| 五 | LoRA 与多模态同时使用 | 一个请求走完全程<br/>交叉点<br/>新增对象的生命周期<br/>开销对照<br/>放到 PD 分离与其他硬件上 |
-| 六 | 本文小结 |  |
-| 七 | 自测 | 5 道题 |
+| 五 | LoRA 与多模态同时使用 | 一个请求走完全程<br/>交叉点<br/>新增对象的生命周期<br/>开销对照 |
+| 六 | 放到 PD 分离与其他硬件上 | P、D 两侧各要准备什么<br/>encoder 单独成池<br/>换硬件要重新实现什么 |
+| 七 | 本文小结 |  |
+| 八 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -220,7 +224,7 @@ vLLM 用的是论文 *Punica: Multi-Tenant LoRA Serving* 的做法（`vllm/lora/
 - 一次 launch 处理全部 adapter。kernel 的 grid（一次 launch 里所有计算单元的排列）多开一维，遍历 adapter；
 - 每个 program（grid 里的一个计算单元，见[《Triton》](/triton-block-level-programming.html#1-一个-program-就是一个-block)）只看自己 adapter 那一段行号，按行号从原始 x 里 **gather**（按索引取行）要算的几行，乘自己 adapter 的权重块，再把结果按同样的行号加回 y。
 
-x 和 y 从头到尾都没有被重排。下图就是这个 6 token 的例子（`max_loras=3`，所以 grid 第三维有 `max_loras + 1 = 4` 格）：上半是 x 的 6 行及其归属，中间是按槽位排好的行号数组，下半是 4 个 program 各自按行号去 gather 哪些行：
+x 和 y 从头到尾都没有被重排。下图就是这个 6 token 的例子（`max_loras=3`，所以 grid 第三维有 `max_loras + 1 = 4` 格）。上面是 x 的 6 行，中间是按槽位排好的行号数组，下面是 4 个 program 各取哪几行，以及它们从元数据里读到的三个数：
 
 ![multi-LoRA kernel 的 gather：token 不动，按排序后的行号数组分组取行](/img/in-post/request-shapes-multi-lora-and-multimodal-lora-gather.svg)
 
@@ -292,7 +296,7 @@ Table: LoRA 的两个 Triton kernel
 
 #### 2.6 对应到 kernel 源码
 
-不想看代码的读者可以跳过这一小节，前面的图已经是全部原理。`_lora_shrink_kernel` 的关键几行：
+`_lora_shrink_kernel` 的关键几行：
 
 ```python title="_lora_shrink_kernel 的关键几行"
 slice_id = tl.program_id(axis=1)
@@ -352,7 +356,11 @@ self.lora_b_stacked = tuple(torch.zeros(max_loras, 1, lora_b_out_size, max_lora_
 
 > [!NOTE] Java 经验参照：一次分配好的槽位，不是按需增长的池
 >
-> 「GPU 上一排槽位 + CPU 上一层缓存 + 最久未用淘汰」这套结构，对着连接池加二级缓存的经验大体读得通，但有两处要改口。第一，**容量是一次分配好的**：槽位数和每个槽位的大小在启动时由参数定下，哪怕线上只用到一个 adapter，其余槽位的显存也一直占着——对象池可以先小后大、按需增长，这里不能，因为显存要在启动 profile 时一并算进 KV 池的扣除项。第二，**换入的代价是一次拷贝而不是一次构造**：淘汰一个 adapter 不会释放槽位，只是把另一份权重从主机内存拷进同一块显存；所以命中率低时的表现不是「变慢一点」，而是每步多出一次 PCIe 传输，并且这段时间 GPU 在等。规划的办法也因此不同：对象池看 QPS 和持有时间，这里直接数「同时在线的 adapter 有几个」，让它不超过槽位数。
+> 「GPU 上一排槽位，CPU 上一层缓存，淘汰最久没用的」，和连接池加二级缓存很像。有三处不同：
+>
+> - **容量一次分配好**。对象池可以先小后大。这里槽位的个数和大小在启动时就定下，线上只用一个 adapter，其余槽位的显存也一直占着，因为这部分要在启动时从 KV 池里扣掉。
+> - **换入是一次拷贝，不是构造一个新对象**。淘汰不会释放槽位，只是把另一份权重从主机内存拷进同一块显存。命中率低时，每次换入都多一次 PCIe 传输，这段时间 GPU 在等。
+> - **规划时数 adapter 的个数**。对象池看 QPS 和持有时间，这里只数「同时在用的 adapter 有几个」，不要超过槽位数。
 
 #### 3.2 两层缓存和一张对照表
 
@@ -431,7 +439,11 @@ Table: 请求用到一个已加载的 adapter 时的三种情况
 
 #### 4.3 加载时整个 batch 都在等
 
-无论哪一种加载，都在引擎的单线程主循环里做，**这段时间整个 batch 都在等**。一个完整的 rank-16 adapter 有 414 MB，等多久取决于它放在本地盘还是网络存储。所以：
+无论哪一种加载，都在引擎的单线程主循环里做，**这段时间整个 batch 都在等**。一个完整的 rank-16 adapter 有 414 MB，在三种情况下停的时间差得很多：
+
+![新请求要用 adapter b：在槽位里不停，在 CPU 缓存里停约 2.8 ms，两层都没有时先读盘约 59 ms](/img/in-post/request-shapes-multi-lora-and-multimodal-load-stall.svg)
+
+读盘这一次，停掉的时间够所有请求各生成五六个 token。放在网络存储上会更久。所以：
 
 - 新 adapter 先调 API 加载，返回成功后再放流量；
 - `max_cpu_loras` 设得比在线的 adapter 个数大，避免重新读盘；
@@ -511,14 +523,21 @@ Table: 不同配置下录的 CUDA graph
 
 默认多录一套图，换来的是**没有 LoRA 请求的 batch 不付 LoRA 的 launch 开销**。`_lora_shrink_kernel` 开头那个 `if lora_id == -1: return` 则保证同一张图能跑在只有一部分请求带 LoRA 的 batch 上：grid 按 `max_loras + 1` 开，没用到的那几格直接退出。
 
+**代入一步**：这一步的请求用到 3 个 adapter，另外还有几个请求不用 LoRA，一共 4 组。
+
+- **默认**：用 `num_active_loras = 9` 的图，grid 第三维开 9 格，4 格有对应的组，5 格空跑；
+- **打开 `specialize_active_lora`**：4 正好是一档，开 4 格，没有空跑；
+- **这一步没有任何 LoRA 请求**：两种配置都用 0 那张图，不跑 LoRA 的 kernel。
+
 ### 8. 量化模型 + LoRA
 
 基座量化不影响 LoRA 路径：包装层先让基座自己的 `quant_method`（FP8、GPTQ、AWQ 任何一种）算出输出，再把 `lora_dtype`（默认跟基座 dtype，量化基座时通常是 bf16）精度的 `B·A·x` 加上去。**LoRA 权重本身不量化**，所以第 5 节算的槽位显存在 W4A16 基座上不变，只是相对占比更高：基座每卡从 17.6 GB 降到约 4.4 GB，8 个槽位的 1.44 GB 就不能忽略了。
 
-LoRA 还可以挂在另外两处：
-
-- **MoE 的 expert 权重**：`FusedMoEWithLoRA`，格式由 `enable_mixed_moe_lora_format`、`enable_moe_shared_loras` 控制；
-- **多模态模型的视觉塔与 connector**：`enable_tower_connector_lora`，[第五章第 2 节](#2-lora-与多模态的交叉点)会讲到。
+> [!NOTE] LoRA 还可以挂在哪里
+>
+> - **MoE 的 expert 权重**：`FusedMoEWithLoRA`，格式由 `enable_mixed_moe_lora_format`、`enable_moe_shared_loras` 控制；
+> - **多模态模型的视觉塔与 connector**：打开 `enable_tower_connector_lora`，[第五章第 2 节](#2-lora-与多模态的交叉点)会讲到；
+> - **`lm_head` 和输入 embedding**：默认不挂，要加 `--enable-lora-embedding-modules`，见[第 2.4 节](#24-三种编号请求槽位kernel-各认各的)。
 
 ## 三、多模态：图片位置的 embedding 来自 encoder
 
@@ -537,7 +556,7 @@ Table: 多模态要改的模块
 
 #### 1.1 一张图经过三个进程
 
-文本请求在[渲染流水线](/messages-to-tokens-chat-template.html#三从请求到-token-要走几步)里走到 tokenize 就结束了，多模态请求在那之后还要做三件事：把图片变成像素张量；算出它会占多少 token；把占位符（placeholder：在 prompt 里替图片占位的 N 个特殊 token，N 就是这张图会变成多少个 embedding）展开进 prompt。chat template 只写下了**一个**占位标记（[《从 messages 到 token》第四章](/messages-to-tokens-chat-template.html#四模板从哪来图片放在哪)），这里把它换成 N 个。
+文本请求在[渲染流水线](/messages-to-tokens-chat-template.html#三从请求到-token-要走几步)里走到 tokenize 就结束了，多模态请求在那之后还要做三件事：把图片变成像素张量；算出它会占多少 token；把占位符（placeholder：在 prompt 里替图片占位的 N 个特殊 token，N 就是这张图会变成多少个 embedding）展开进 prompt。chat template 只写下了**一个**占位标记（[《从 messages 到 token》第五章](/messages-to-tokens-chat-template.html#五图片怎样进-prompt)），这里把它换成 N 个。
 
 一张图从进门到变成 KV，要跨三个进程，路上有两级缓存：processor cache 和 encoder cache。
 
@@ -568,6 +587,18 @@ flowchart TB
   class pcache,enc cache;
   class emb,merge,dec gpu;
 ```
+
+进程的分工看清以后，再跟着一张图看数据。例子是一张 1024×1024 的图，用 Qwen2.5-VL：
+
+![一张 1024×1024 的图从 API Server 到 Worker：CPU 上变成像素张量和占位，GPU 上由 ViT 变成 1369 个向量，填进占位的位置](/img/in-post/request-shapes-multi-lora-and-multimodal-image-to-embedding.svg)
+
+**说明**：
+
+- **API Server 进程里只做预处理，用的是 CPU**。Renderer 调用 Hugging Face 的 processor，产出两样东西：
+  - **像素张量**（`pixel_values`）。图片先缩放到 1036×1036，这样边长正好是 28 的倍数；再切成边长 14 的小方块，叫 patch，每边 74 个，共 74 × 74 = 5476 个；
+  - **占位的个数**。Qwen2.5-VL 把相邻的 2×2 个 patch 合成 1 个 token，所以是 5476 ÷ 4 = 1369 个。只看尺寸就能算出来，不用等模型看过图。
+- **Worker 进程里，ViT 才真正看图，用的是 GPU**。ViT（Vision Transformer）是多模态模型里专门看图的那部分网络。它收下像素张量，算出 1369 个向量。文字的向量从 Embedding 表里查，图片的向量填进占位的位置，拼成一条，再交给语言模型做 Prefill。
+- **发给引擎的不只是 token id**。像素张量也装进 `EngineCoreRequest`，经 EngineCore 交给 Worker。Scheduler 不看像素，只看图片占哪几个位置。
 
 #### 1.2 processor 的三步：处理图片、展开占位符、记下位置
 
@@ -608,6 +639,10 @@ class PlaceholderRange:
 | `shm` | 单写者的共享内存环形缓冲（`ShmObjectStoreSenderCache` / `ShmObjectStoreReceiverCache`） | 单个对象大小受 `mm_shm_cache_max_object_size_mb` 限制 |
 
 Table: 两种 processor cache
+
+默认的 `lru` 里，API 进程手上没有张量，却要判断「这张图还用不用传」。它靠的是两边按同样的规则放入和淘汰：
+
+![processor cache 放得下 2 张图，依次来 X、Y、X、Z：API 进程只存哈希和元数据，引擎进程存张量，第三次只传 None](/img/in-post/request-shapes-multi-lora-and-multimodal-processor-cache.svg)
 
 大小由 `mm_processor_cache_gb` 决定，默认 4 GiB。官方文档提醒总占用是 `mm_processor_cache_gb × (api_server_count + data_parallel_size)`。这是主机内存，不是显存，但多进程部署时容易忘掉。
 
@@ -726,6 +761,8 @@ Table: encoder 输入的调度规则
 
 Table: 两个带图请求争用 encoder budget
 
+![第 1 步图 1 用掉 576 个 encoder 预算，剩 448 个放不下图 2，r2 只算图前面的 64 个 token；第 2 步再编码图 2](/img/in-post/request-shapes-multi-lora-and-multimodal-encoder-budget.svg)
+
 第 1 步里 r2 的 token budget 还剩 280 个没用上：卡住它的是 encoder budget，不是 token budget。
 
 ### 4. `EncoderCacheManager`：encoder 输出的分配与释放
@@ -840,15 +877,14 @@ Table: LLaVA 类与 Qwen2-VL 类一张图的显存
 
 ### 2. adapter 与图片各加什么键
 
-`hash_block_tokens()` 留了一个 `extra_keys` 参数，就是用来区分这些情况的。`generate_block_hash_extra_keys()`（`vllm/v1/core/kv_cache_utils.py`）为每个块收集：
+`hash_block_tokens()` 留了一个 `extra_keys` 参数，就是用来区分这些情况的。`generate_block_hash_extra_keys()`（`vllm/v1/core/kv_cache_utils.py`）为每个块收集。全部的键在[《KV Cache》](/kv-cache-memory-core.html#1-block-hash链式哈希与-extra_keys)里列过，这里只看 LoRA 和图片两种：
 
 | 键 | 加在哪些块上 | 作用 |
 |---|---|---|
 | `("lora", lora_name, lora_path)` | 这个请求的**每一块** | 不同 adapter 各有一条哈希链；同一个名字换了路径，也算另一个 adapter |
 | `("mm", identifier, 图的起点 − 块的起点)` | 与图的占位区间**重叠的块** | 区分不同的图，以及同一张图的不同位置 |
-| `("cache_salt", …)` | 第一块 | 租户隔离，见[《KV Cache》](/kv-cache-memory-core.html) |
 
-Table: 块哈希里的 extra_keys
+Table: LoRA 和图片加进块哈希的键
 
 哈希是链式的，一块不同，后面所有块都不同。所以图片的键只要加在重叠的块上，图后面的文本块也自然被隔开。
 
@@ -952,9 +988,11 @@ Table: 输入变化带进来的新对象及其生命周期
 
 Table: multi-LoRA 与多模态的开销对照
 
-### 5. 放到 PD 分离与其他硬件上
+## 六、放到 PD 分离与其他硬件上
 
-#### 5.1 PD 分离：adapter 两边都要，图片只要一边
+只用 LoRA，或者只带图片，也会遇到这一章的问题。
+
+### 1. PD 分离：adapter 两边都要，图片只要一边
 
 **PD 分离**（prefill 和 decode 放在两个实例上，算完的 KV 从 P 传到 D，见[《PD 分离》](/prefill-decode-disaggregation.html)）下，两种扩展各有要注意的地方：
 
@@ -965,7 +1003,7 @@ Table: multi-LoRA 与多模态的开销对照
   - `ECTransferConfig` 配置 encoder 输出怎样传给 prefill 实例，连接器有共享文件系统的示例实现，也有走 RDMA 的 Mooncake；
   - 一张图的 encoder 输出只有 9–21 MiB，是 KV 的 1/20，传一次的代价不大。换来的是 encoder 的激活峰值不再和 prefill 抢显存，图片多的负载可以单独加 encoder 实例。
 
-#### 5.2 其他硬件：要重新实现什么
+### 2. 其他硬件：要重新实现什么
 
 **其他硬件**上，要重新实现的是两样东西：
 
@@ -974,7 +1012,7 @@ Table: multi-LoRA 与多模态的开销对照
 
 平台接口怎样组织见[《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html)。
 
-## 六、本文小结
+## 七、本文小结
 
 - 执行链路有三个隐含假设：batch 内所有 token 乘同一份权重、输入 embedding 靠查表、相同的 token 前缀 KV 就相同。multi-LoRA 让第一条不成立，多模态让第二条不成立，两者都让第三条不成立。
 - **multi-LoRA 用一个 kernel 处理全部 adapter**：`lora_shrink` / `lora_expand` 的 grid 多开一维遍历 adapter，用排好序的行号去 gather 各自的行，token 本身不重排。FLOPs 只多约 0.3%，但每步多 640 次 kernel launch。
@@ -986,7 +1024,7 @@ Table: multi-LoRA 与多模态的开销对照
 - **prefix cache 靠块哈希里的键隔离**：adapter 的名字和路径加在每一块上，图片哈希与偏移加在与图重叠的块上。键里没有权重内容，所以更新 adapter 要换一个新路径。
 - 放到 PD 分离上，P 和 D 都要有同样的 adapter；图片只在 prefill 时用到，encoder 还可以单独成一个池。
 
-## 七、自测
+## 八、自测
 
 1. `max_loras = 8`、`max_lora_rank = 16`、Llama-3-70B TP8 全部线性层挂 LoRA：每卡的 LoRA 槽位占多少显存？与实际加载几个 adapter 有关吗？
 

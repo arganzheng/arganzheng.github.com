@@ -5,7 +5,7 @@ title: 大模型推理系统揭秘（08）：从 token 到响应：流式还原�
 date: 2026-07-02
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-29
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-25**：本文引用的是 vLLM v0.35.0（2026-12-08 发布）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
@@ -50,9 +50,9 @@ flowchart TB
 
 **说明**：
 
-- [第二章](#二一个-token-怎样回到客户端)看两个进程和两类协程的分工，以及一个 delta 怎样流过两个 parser；
+- [第二章](#二一个-token-怎样回到客户端)看两个进程和两类协程的分工；
 - [第三章](#三从-token-到文本)讲哪些 token 到了不能马上发；
-- [第四章](#四切出思考过程)讲怎样判断思考在哪里结束；
+- [第四章](#四切出思考过程)先看三道加工怎样接起来，再讲怎样判断思考在哪里结束；
 - [第五章](#五抠出工具调用)跟着 20 个 token 走一遍；
 - [第六章](#六格式写坏了怎么办)比较几种 `tool_choice` 各能保证什么。
 
@@ -60,10 +60,10 @@ flowchart TB
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 一个 token 怎样回到客户端 | 两类协程的分工<br/>一个 delta 怎样流过 parser<br/>一个 chunk 不一定是一个 token |
+| 二 | 一个 token 怎样回到客户端 | 两类协程的分工<br/>一个 chunk 不一定是一个 token |
 | 三 | 从 token 到文本 | 一个字跨两个 token<br/>stop 字符串的扣留<br/>停止 token |
-| 四 | 切出思考过程 | 按 token id 找边界<br/>为什么还要看 prompt<br/>`deepseek_r1` 的流式切分 |
-| 五 | 抠出工具调用 | 要打开的参数<br/>20 个 token 逐步看<br/>tool parser 和模板配对<br/>工具由谁执行 |
+| 四 | 切出思考过程 | 三道加工怎样接起来<br/>按 token id 找边界<br/>为什么还要看 prompt<br/>`deepseek_r1` 的流式切分 |
+| 五 | 抠出工具调用 | 要打开的参数<br/>20 个 token 逐步看<br/>tool parser 和模板配对<br/>工具由谁执行<br/>流结束时和非流式请求 |
 | 六 | 格式写坏了怎么办 | 流式和非流式的不同结果<br/>约束的两种写法：structural tag 与 JSON schema<br/>`tool_choice` 与约束、`finish_reason` 对照<br/>和 JSON 输出格式一起用 |
 | 七 | 本文小结 |  |
 | 八 | 自测 | 5 道题 |
@@ -120,13 +120,22 @@ req_state = self.request_states.get(req_id)
 req_state.queue.put(request_output)                              # queue 就是 ① 创建的 collector
 ```
 
+请求 C 收得慢，它的 collector 在两步里这样变：
+
+![请求 C 的 collector：先放进「广州」，没取走又来「现在」，拼成「广州现在」，一次取走后变空](/img/in-post/tokens-to-response-output-parsing-collector-states.svg)
+
 按编号看：
 
-1. **请求进来时建立联系**。`generate()` 调用 `add_request()`，新建一个 `RequestOutputCollector`，注册到 `OutputProcessor` 里这个请求的状态上，然后把请求发给 EngineCore。`generate()` 和 `OutputProcessor` 从此拿着同一个 collector。
-2. **每一步等输出**。`output_handler()` 在第一个请求进来时启动，之后一直循环，等 EngineCore 发来 `EngineCoreOutputs`。
-3. **放进去**。`process_outputs()` 按请求 id 找到状态，还原文本，检查有没有命中 `stop` 字符串，再 `put()` 进 collector。`put()` 不等待：里面是空的就放下，并唤醒在等的协程；里面还有没取走的，就把新文本拼在后面。
-4. **取出来**。`generate()` 先试 `get_nowait()`，有就直接取走，省一次协程切换；没有就 `await get()`，等 `put()` 唤醒。
-5. **交给上一层**。`OpenAIServingChat` 用 `async for` 遍历 `generate()`，每拿到一份就解析，写成一个 chunk 发给客户端，发完才要下一份。流式响应用的是 SSE（Server-Sent Events，服务器持续推送的文本流），发一次叫一个 chunk。客户端断开时，`generate()` 被取消，并通知引擎停止生成。
+1. **请求进来时建立联系**。`generate()` 新建一个 collector，注册到 `OutputProcessor` 里，两边从此拿着同一个。
+2. **每一步等输出**。`output_handler()` 在第一个请求进来时启动，之后一直循环。
+3. **放进去**。`process_outputs()` 还原文本，检查有没有命中 `stop` 字符串，再 `put()` 进 collector。
+4. **取出来**。有就直接取走，省一次协程切换；没有就等 `put()` 唤醒。
+5. **交给上一层**。`OpenAIServingChat` 用 `async for` 遍历 `generate()`，每拿到一份就解析，写成一个 chunk 发给客户端，发完才要下一份。流式响应用的是 SSE（Server-Sent Events，服务器持续推送的文本流），发一次叫一个 chunk。
+
+> [!NOTE] 两个容易问到的细节
+>
+> - **`put()` 不等待**。collector 是空的就放下，并唤醒在等的协程；还有没取走的，就把新文本拼在后面。所以一个客户端收得再慢，也拖不住 `output_handler()`。
+> - **客户端断开时**，`generate()` 被取消，并通知引擎停止生成。
 
 > [!NOTE] 请求很多时，协程怎样不互相拖慢
 >
@@ -134,69 +143,7 @@ req_state.queue.put(request_output)                              # queue 就是 
 >
 > 还原和解析都是 CPU 上的工作，不占 GPU，也不占引擎的调度循环。忙不过来时，用 `--api-server-count` 多开几个 API Server 进程。
 
-### 2. 一个 delta 怎样流过 parser
-
-一步新增的文本和 token id 叫一个 **delta**。它要先后经过两个 parser，才能变成响应里的字段。
-
-#### 2.1 先推理阶段，后工具阶段
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：一步采出的 token 在 API Server 进程里变成 OpenAI 响应字段
-flowchart TB
-  core["<b>EngineCore 进程</b><br/>EngineCoreOutputs：每个请求本步的新 token id"]
-  subgraph api["API Server 进程"]
-    direction TB
-    det["<b>OutputProcessor + IncrementalDetokenizer</b><br/>（第三章）<br/>• 增量 detokenize 出 delta_text<br/>• 检查 stop 字符串，停止 token 不进文本<br/>• 按 skip_special_tokens 删特殊 token"]
-    rp{"推理已结束？<br/>StreamState.reasoning_ended"}
-    rs["<b>ReasoningParser</b><br/>（第四章）<br/>• extract_reasoning_streaming() 切出 reasoning<br/>• is_reasoning_end_streaming() 看到结束标记就切换阶段"]
-    tp["<b>ToolParser</b><br/>（第五章）<br/>• auto：extract_tool_calls_streaming()<br/>• required / 点名函数：JSON 路径或同一个 parser"]
-    dm["<b>DeltaMessage</b><br/>• reasoning<br/>• content<br/>• tool_calls"]
-    sse["<b>SSE chunk</b><br/>choices#91;0#93;.delta，最后一个带 finish_reason"]
-    det --> rp
-    rp -- "否" --> rs
-    rp -- "是" --> tp
-    rs -- "结束标记之后的文本" --> tp
-    rs --> dm
-    tp --> dm --> sse
-  end
-  core -- "ZMQ" --> det
-```
-
-**说明**：
-
-- **两个阶段由一个标志区分**。入口是 `Parser.parse_delta()`，它看 `reasoning_ended`。推理阶段（模型在写思考过程）里它是假，delta 交给 reasoning parser；结束标记一到就置真，从此都交给 tool parser。
-- **没配的 parser 直接跳过**。没配 reasoning parser，从第一个 token 起就在工具阶段；两个都没配，delta 原样作为 `content`。
-- **每个请求一份状态**。`StreamState` 跟着 parser 实例走，请求之间互不影响。
-
-#### 2.2 切换的那一步：一个 delta 分给两个 parser
-
-一个 delta 可以有好几个 token：投机解码一步接受几个，`delta_text` 就是它们拼起来的文本。这时结束标记可能夹在中间。例如 DeepSeek-R1-Distill 配 `deepseek_r1` 和 `hermes`，先思考，再说一句话，然后调用工具：
-
-| 步 | delta_text | reasoning_ended | reasoning parser 切出 | 交给 tool parser | 发给客户端 |
-|---:|---|---|---|---|---|
-| 1 | 先查实时数据 | 假 | 全部是 reasoning | — | `reasoning`：先查实时数据 |
-| 2 | 。`</think>`我 | 假 → 真 | 「。」是 reasoning，「我」留下 | 我 | `reasoning`：。<br/>`content`：我 |
-| 3 | 查一下。 | 真 | — | 查一下。 | `content`：查一下。 |
-| 4 | `<tool_call>` | 真 | — | `<tool_call>` | 不发 |
-
-Table: 结束标记夹在一个 delta 中间时的处理（按 v0.35.0 的 `parse_delta()` 推演）
-
-第 2 步把标记前后的文字分开，一个 chunk 里同时带两个字段。从这一步起，tool parser 的累计文本从「我」算起，看不到前面的思考。
-
-#### 2.3 流结束时补发剩下的内容
-
-最后一个 delta 里有工具调用时，已经解析出来、还没发出去的参数在这里补齐。
-
-> [!NOTE] 思考没写完就被截断
->
-> 思考还没写完就到了 `max_tokens`，少数 reasoning parser 会把已有的文本补发为 `content`。`deepseek_r1` 不补，这时只有 `reasoning`，没有 `content`。
-
-#### 2.4 非流式请求：对全文解析一次
-
-非流式请求不走 `parse_delta()`。生成结束后对全文调用一次 `Parser.parse()`，同样是先切推理、再找工具调用。
-
-### 3. 一个 chunk 不一定是一个 token
+### 2. 一个 chunk 不一定是一个 token
 
 chunk 和 token 的数量经常对不上：
 
@@ -275,15 +222,62 @@ Table: 三种停止条件
 
 ## 四、切出思考过程
 
-### 1. 找到思考结束的标记
+### 1. 三道加工怎样接起来
+
+一步新增的文本和 token id 叫一个 **delta**。上一章把它还原成文本，接下来它要先后经过两个 parser，才能变成响应里的字段：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：一步采出的 token 在 API Server 进程里变成 OpenAI 响应字段
+flowchart TB
+  core["<b>EngineCore 进程</b><br/>EngineCoreOutputs：每个请求本步的新 token id"]
+  subgraph api["API Server 进程"]
+    direction TB
+    det["<b>OutputProcessor + IncrementalDetokenizer</b><br/>（第三章）<br/>• 增量 detokenize 出 delta_text<br/>• 检查 stop 字符串，停止 token 不进文本<br/>• 按 skip_special_tokens 删特殊 token"]
+    rp{"推理已结束？<br/>StreamState.reasoning_ended"}
+    rs["<b>ReasoningParser</b><br/>（第四章）<br/>• extract_reasoning_streaming() 切出 reasoning<br/>• is_reasoning_end_streaming() 看到结束标记就切换阶段"]
+    tp["<b>ToolParser</b><br/>（第五章）<br/>• auto：extract_tool_calls_streaming()<br/>• required / 点名函数：JSON 路径或同一个 parser"]
+    dm["<b>DeltaMessage</b><br/>• reasoning<br/>• content<br/>• tool_calls"]
+    sse["<b>SSE chunk</b><br/>choices#91;0#93;.delta，最后一个带 finish_reason"]
+    det --> rp
+    rp -- "否" --> rs
+    rp -- "是" --> tp
+    rs -- "结束标记之后的文本" --> tp
+    rs --> dm
+    tp --> dm --> sse
+  end
+  core -- "ZMQ" --> det
+```
+
+**说明**：
+
+- **两个阶段由一个标志区分**。入口是 `Parser.parse_delta()`，它看 `reasoning_ended`。推理阶段（模型在写思考过程）里它是假，delta 交给 reasoning parser；结束标记一到就置真，从此都交给 tool parser。
+- **没配的 parser 直接跳过**。没配 reasoning parser，从第一个 token 起就在工具阶段；两个都没配，delta 原样作为 `content`。
+- **每个请求一份状态**。`StreamState` 跟着 parser 实例走，请求之间互不影响。
+
+### 2. 找到思考结束的标记
 
 推理模型先写一段思考，再写正式回答，中间用 `</think>` 之类的标记隔开。启动时用 `--reasoning-parser` 指定模型对应的 reasoning parser，vLLM 就会把标记之前的放进 `reasoning`，之后的放进 `content`，标记本身不发。
 
 `</think>` 在这些模型的词表里是单个 token，所以判断边界时比较 token id 就够了，不需要在文本里搜索。
 
-### 2. 为什么还要看 prompt
+相关的参数和请求字段：
 
-#### 2.1 输出里都没有 `<think>`，结果却相反
+| 参数 | 作用 | 默认值 |
+|---|---|---|
+| `--reasoning-parser <名字>` | 选 reasoning parser | 空，不切分思考 |
+| `--reasoning-parser-plugin` | 从一个 Python 文件注册自己写的 reasoning parser | 空 |
+| 请求字段 `include_reasoning` | `false` 时不返回 `reasoning`。这时连 logprobs 和 token id 也不返回，防止从里面还原出思考内容 | `true` |
+
+Table: 切分思考相关的启动参数和请求字段
+
+> [!NOTE] 不返回思考，不等于不思考
+>
+> `include_reasoning: false` 只是不返回，模型照样会思考，token 照样要算。有一个例外：请求同时带了输出约束时，约束会从第一个 token 就开始生效，不再等思考结束，模型也就写不出正常的思考过程。不想让模型思考，要用[模板的开关](/messages-to-tokens-chat-template.html#3-请求里哪些字段会影响结果)。
+
+### 3. 为什么还要看 prompt
+
+#### 3.1 输出里都没有 `<think>`，结果却相反
 
 只看输出不能确定开头那一段是不是思考。下面两个模型，输出里都没有 `<think>`，结果却相反：
 
@@ -294,7 +288,7 @@ Table: 三种停止条件
 - **DeepSeek-R1-Distill**：模板已经在 prompt 末尾写了 `<think>`，模型接着写思考内容，输出里只会出现 `</think>`；
 - **Qwen3 关闭思考**：模板在 prompt 末尾写了一对空的 `<think></think>`，思考已经结束，输出从第一个 token 起就是正式回答。
 
-#### 2.2 从 prompt 末尾往前找
+#### 3.2 从 prompt 末尾往前找
 
 所以在解析第一个 delta 之前，vLLM 先从 prompt 末尾往前找这两个标记，看先遇到哪一个：
 
@@ -314,27 +308,40 @@ Table: 从 prompt 末尾判断初始阶段
 >
 > 从 prompt 判断出的初始状态会随请求发给 EngineCore，两边又用同一个 `is_reasoning_end_streaming()` 找结束标记。所以约束开始生效的位置，和 `content` 开始的位置是同一个 token。
 
-### 3. 流式切分：以 `deepseek_r1` 为例
+### 4. 流式切分：以 `deepseek_r1` 为例
 
-推理阶段里每来一个 delta，`deepseek_r1` 比较「之前的 token」和「这一步的新 token」，决定这一步发什么：
+一步来一个 token 时很简单：标记来之前都是思考，来之后都是正文，标记本身不进任何字段。
 
-| 之前的 token 里 | 本步新 token 里 | 本步发出 |
-|---|---|---|
-| 有 `<think>`，也有 `</think>` | — | 全部是 `content` |
-| 有 `<think>`，没有 `</think>` | 有 `</think>` | 标记前是 `reasoning`，标记后是 `content` |
-| 有 `<think>`，没有 `</think>` | 没有 `</think>` | 全部是 `reasoning` |
-| 没有 `<think>` | 有 `<think>` | 标记之间是 `reasoning`，`</think>` 之后是 `content` |
-| 没有 `<think>` | 没有 `<think>` | `</think>` 出现前都是 `reasoning`，之后是 `content` |
+投机解码一步可能接受几个 token，结束标记就会夹在一个 delta 中间。例如 DeepSeek-R1-Distill 配 `deepseek_r1` 和 `hermes`，先思考，再说一句话，然后调用工具：
 
-Table: `deepseek_r1` 的 reasoning parser 怎样流式切分
+![结束标记夹在一步中间：句号进 reasoning，「我」进 content，之后的文本交给 tool parser](/img/in-post/tokens-to-response-output-parsing-reasoning-split.svg)
+
+图按 v0.35.0 的 `parse_delta()` 推演。
 
 **说明**：
 
-- **这一步只有一个标记 token 时，什么都不发**。标记本身不进任何字段。
-- **一步有几个 token 时才需要第 2、4 行的切法**。投机解码可能一次给出「…。`</think>`广州」，要从中间切开，一半进 `reasoning`，一半进 `content`。
-- **最后一行是 `deepseek_r1` 自己改过的**。基类在这种情况下发 `content`；而 DeepSeek-R1-Distill 的 `<think>` 在 prompt 里，输出里看不到，所以要改成 `reasoning`。上图第一个例子走的就是这一行。
+- **第 2 步**：标记前后的文字分开，一个 chunk 里同时带 `reasoning` 和 `content` 两个字段。`reasoning_ended` 在这一步从假变真。
+- **第 3 步起**：都交给 tool parser。它的累计文本从「我」算起，看不到前面的思考。
+- **第 4 步**：`<tool_call>` 后面是哪个函数还不知道，先不发，见[第五章](#2-20-个-token-逐个看)。
 
-### 4. 先切思考，再找工具
+> [!NOTE] `deepseek_r1` 怎样处理每一种情况
+>
+> 它比较「之前的 token」和「这一步的新 token」：
+>
+> | 之前的 token 里 | 本步新 token 里 | 本步发出 |
+> |---|---|---|
+> | 有 `<think>`，也有 `</think>` | — | 全部是 `content` |
+> | 有 `<think>`，没有 `</think>` | 有 `</think>` | 标记前是 `reasoning`，标记后是 `content` |
+> | 有 `<think>`，没有 `</think>` | 没有 `</think>` | 全部是 `reasoning` |
+> | 没有 `<think>` | 有 `<think>` | 标记之间是 `reasoning`，`</think>` 之后是 `content` |
+> | 没有 `<think>` | 没有 `<think>` | `</think>` 出现前都是 `reasoning`，之后是 `content` |
+>
+> Table: `deepseek_r1` 的 reasoning parser 怎样流式切分
+>
+> - **只有一个标记 token 时，什么都不发**。第 2、4 行只在一步有几个 token 时才用得上。
+> - **最后一行是 `deepseek_r1` 自己改过的**。基类在这种情况下发 `content`；而 DeepSeek-R1-Distill 的 `<think>` 在 prompt 里，输出里看不到，所以要改成 `reasoning`。上图走的就是这一行。
+
+### 5. 先切思考，再找工具
 
 模型在思考里可能会写「我可以用 `<tool_call>` 查一下」，这不是真的调用。所以两个 parser 有先后：思考没结束时不找工具调用，结束之后才从那里开始找。
 
@@ -350,22 +357,16 @@ vllm serve Qwen/Qwen2.5-7B-Instruct \
   --tool-call-parser hermes
 ```
 
-输出解析相关的参数都在这里：
+工具解析相关的参数：
 
 | 参数 | 作用 | 默认值 |
 |---|---|---|
 | `--enable-auto-tool-choice` | 允许模型自己决定要不要调用工具。必须同时配 `--tool-call-parser`，否则启动报错 | 关 |
 | `--tool-call-parser <名字>` | 选 tool parser | 无 |
-| `--reasoning-parser <名字>` | 选 reasoning parser | 空，不切分思考 |
-| `--tool-parser-plugin`、`--reasoning-parser-plugin` | 从一个 Python 文件注册自己写的 parser，之后就能用上面两个参数选它 | 空 |
-| 请求字段 `include_reasoning` | `false` 时不返回 `reasoning`。这时连 logprobs 和 token id 也不返回，防止从里面还原出思考内容 | `true` |
+| `--tool-parser-plugin` | 从一个 Python 文件注册自己写的 tool parser，之后就能用上一个参数选它 | 空 |
 | 请求字段 `skip_special_tokens` | 还原文本时删不删特殊 token。`hermes` 在请求带工具时把它改成 `false` | `true` |
 
-Table: 输出解析相关的启动参数和请求字段
-
-> [!NOTE] 不返回思考，不等于不思考
->
-> `include_reasoning: false` 只是不返回，模型照样会思考，token 照样要算。有一个例外：请求同时带了输出约束时，约束会从第一个 token 就开始生效，不再等思考结束，模型也就写不出正常的思考过程。不想让模型思考，要用[模板的开关](/messages-to-tokens-chat-template.html#3-请求里哪些字段会影响结果)。
+Table: 工具解析相关的启动参数和请求字段
 
 ### 2. 20 个 token 逐个看
 
@@ -441,6 +442,17 @@ v0.35.0 里很多新模型的 parser 换成了一套统一的引擎（`vllm/pars
 > - **目前主要用于 gpt-oss**（Harmony 格式）。其他模型走这条路的代码还在开发中，要用环境变量 `VLLM_USE_EXPERIMENTAL_PARSER_CONTEXT` 打开。
 > - **调用工具的是 API Server 进程**。对 EngineCore 来说，每一轮都是一个普通的新请求。
 
+### 6. 流结束时和非流式请求
+
+前面讲的都是流式请求中间的一步。还有两种情况：
+
+- **流结束时**：最后一个 delta 里有工具调用，已经解析出来、还没发出去的参数在这里补齐。
+- **非流式请求**：不走 `parse_delta()`。生成结束后对全文调用一次 `Parser.parse()`，同样是先切思考、再找工具调用。
+
+> [!NOTE] 思考没写完就被截断
+>
+> 思考还没写完就到了 `max_tokens`，少数 reasoning parser 会把已有的文本补发为 `content`。`deepseek_r1` 不补，这时只有 `reasoning`，没有 `content`。
+
 ## 六、格式写坏了怎么办
 
 ### 1. 同一段坏输出，流式和非流式结果不同
@@ -471,6 +483,16 @@ Table: 少一个右括号时两种请求的结果
 要从根上避免写坏，就要在模型**选 token 的时候**限制它：每一步只允许选符合格式的 token。这叫**约束解码**。
 
 加不加约束，由 `Parser.adjust_request()` 在请求进引擎之前决定。它看两样东西：请求的 `tool_choice`，还有工具上的 `strict` 字段（`strict: true` 写在工具的 `function` 里）。引擎收到约束后，把它编译成 grammar，每一步算出一张 bitmask，盖掉不合法的 token。怎样实现、花多少代价，见[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html#四结构化输出每步一张掩码)。
+
+接着看上一节少写括号的例子。模型写到「广州」，下一个 token 有几个候选：
+
+![写完「广州」之后，不加约束选中少一个括号的 token，加约束后它被盖掉，选中带两个括号的 token](/img/in-post/tokens-to-response-output-parsing-constraint-pick.svg)
+
+**说明**：
+
+- **不加约束时**，`"}` 加换行分数最高，被选中。它只结束了参数，外层还差一个 `}`，后面就写坏了。
+- **加约束以后**，grammar 知道外层还没结束，这个 token 不合法，分数盖成负无穷。剩下的里面选最高的，正好是带两个括号的那个。
+- **「市」也合法**。约束只管格式，城市名写什么它不管。
 
 #### 2.2 约束的两种写法
 

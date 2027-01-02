@@ -85,8 +85,6 @@ flowchart TB
 - **但有一部分放不出去**（[第八章](#八插件的边界给主仓库打的补丁)）：凡是要给抽象加一个新方法、或者核心流程要多一个挂点的情况，都得回主仓库。主仓库还没改的时候，插件只能在运行时替换主仓库的类，这些补丁的位置就是边界的真实位置。
 - **五条检查**（[第九章](#九验收五条检查)）：前四条查解耦，最后一条查性能。两类问题的处理方式完全不同：解耦问题能靠重构解决，性能问题只能靠特化 kernel（[《模型形态的扩展》第六章](/model-shapes-registration-kv-specs-and-kernels.html#六抽象的边界仍需特化-kernel)讲的那件事）。
 
-把这条线和三道边界对起来：**平台抽象**是第三、四章，Serving 核心只依赖 `Platform` / `current_platform` 提供的能力，不依赖具体芯片；**后端选择**是第五章，Platform、Attention Backend 与 kernel 之间是几条并行路径而不是一棵继承树；**插件扩展**是第六到八章，Out-of-Tree 机制让新硬件放到主仓库之外独立演进。
-
 ### 2. 一次请求在异构硬件上的执行路径
 
 先看一次请求经过哪些模块。下图是 decode 的一步，类名来自 vLLM v0.35.0 和 vllm-ascend v0.35.0rc1：
@@ -181,7 +179,7 @@ Table: 硬件抽象里的对象及其生命周期
 | 三 | Platform 的解析 | 启动时怎样从内置平台和插件里选出 `current_platform` |
 | 四 | Platform 的接口 | 换 Worker、换通信实现、检查配置、回答能力 |
 | 五 | kernel 的平台分派 | Attention Backend 的选择、平台算子库、CustomOp、模型的平台目录、各平台对照 |
-| 六 | 硬件插件 | entry point、最少要实现的类、主仓库与插件的分工 |
+| 六 | 硬件插件 | entry point、最少要实现的类、主仓库与插件的分工、其他树外插件 |
 | 七 | 昇腾插件 | 平台识别、Worker 与设备生命周期、Attention Backend、KV Cache、算子、量化、通信 |
 | 八 | 插件的边界 | 插件给主仓库打的补丁：打在哪里、为什么、什么时候能删 |
 | 九 | 验收 | 五条检查及其在 v0.35.0 上的结果 |
@@ -366,6 +364,13 @@ Table: 内置五个平台的探测依据
 
 - **主进程里的那一份**用来回答配置问题，例如填哪个 Worker 类、支不支持某种量化。
 - **Worker 进程里的那一份**才真正用在设备上，例如选 Attention Backend、建通信组。
+
+![昇腾机器、两张卡时的四个进程：API Server 用自己的 current_platform 检查配置、填 worker_cls，config 传给 EngineCore 和 Worker，每个 Worker 再用自己的一份选通信实现和 attention 后端](/img/in-post/hardware-shapes-platform-and-plugins-processes.svg)
+
+**说明**：
+
+- **跟着 `worker_cls` 走**：API Server 的那一份平台对象只填了一个类名字符串。字符串跟着 config 传到 Worker，Worker 自己导入这个类，建出 `NPUWorker`。
+- **两边认出的平台要一致**。例如某个 Worker 的环境里少装了插件，主进程填的是 `NPUWorker`，它自己却认不出昇腾，问到的通信实现和 attention 后端就都不对。
 
 核心代码不需要知道它背后是内置平台还是插件平台。
 
@@ -817,6 +822,32 @@ Table: vLLM 主仓库与昇腾插件的分工
 
 可见「接入昇腾」不是在几个文件里加一句 `if device == "npu"`。一个真正可用的后端，要完成下一章的七项工作。
 
+### 4. 其他树外插件
+
+除了昇腾，还有不少芯片也用同一个 entry point `vllm.platform_plugins` 接入。下表是 vLLM 文档里列出的，或者放在 `vllm-project` 组织下的插件，版本按 2027 年 1 月 2 日查到的最新正式版：
+
+| 插件 | 芯片 | 登记的名字 | 最新正式版 | 谁在维护 |
+|---|---|---|---|---|
+| [vllm-ascend](https://github.com/vllm-project/vllm-ascend) | 华为昇腾 | `ascend` | v0.34.0 | vLLM 组织 |
+| [vllm-gaudi](https://github.com/vllm-project/vllm-gaudi) | Intel Gaudi | `hpu` | v0.33.0 | vLLM 组织 |
+| [vllm-neuron](https://github.com/vllm-project/vllm-neuron) | AWS Trainium | `neuron` | v0.32.0.1.4.0 | vLLM 组织 |
+| [vllm-torchtpu](https://github.com/vllm-project/vllm-torchtpu) | Google TPU（PyTorch 模型） | `torchtpu` | v0.34.0 | vLLM 组织 |
+| [vllm-sail](https://github.com/vllm-project/vllm-sail) | 平头哥 PPU | `ppu` | v0.34.0 | vLLM 组织 |
+| [vllm-metal](https://github.com/vllm-project/vllm-metal) | Apple Silicon | `metal` | v0.36.0 | vLLM 组织 |
+| [sendnn-inference](https://github.com/torch-spyre/sendnn-inference)（原 vllm-spyre） | IBM Spyre | `sendnn_inference` | v2.6.3 | torch-spyre 组织 |
+| [vLLM-metax](https://github.com/MetaX-MACA/vLLM-metax) | 沐曦 GPU | `metax` | v0.32.0 | 厂商 |
+| [vllm-iluvatar](https://github.com/Deep-Spark/vllm-iluvatar) | 天数智芯 GPU | `iluvatar` | v0.31.0 | 厂商 |
+| [vLLM-Kunlun](https://github.com/baidu/vLLM-Kunlun) | 百度昆仑芯 | `kunlun` | v0.28.0 | 厂商 |
+| [vllm-musa](https://github.com/MooreThreads/vllm-musa) | 摩尔线程 GPU | `musa` | v0.28.0 | 厂商 |
+
+Table: vLLM 的树外硬件插件
+
+**说明**：
+
+- **版本号大多跟着 vLLM 走**：插件 v0.33.0 配 vLLM v0.33.0。Neuron 在后面再加自己的版本，`0.32.0.1.4.0` 是配 vLLM 0.32.0 的插件 1.4.0。Spyre 是例外，用自己的版本号。
+- **插件通常比 vLLM 晚几个版本**。这时 vLLM 已经到 v0.36.0，表中多数插件停在 v0.28.0 到 v0.34.0。选芯片时要先看它的插件支持到哪个版本，新模型、新功能能不能用，取决于这个版本。
+- **TPU 有两个插件**：vllm-torchtpu 跑 PyTorch 模型，原来的 tpu-inference 正在改名为 vllm-jax，专门跑 JAX 模型。v0.35.0 主仓库里的 `tpu.py` 转发到的是后者。
+
 ## 七、昇腾插件：七项能力各由哪个类实现
 
 vllm-ascend v0.35.0rc1 配套 vLLM v0.35.0，支持 Atlas 800I A2 / A3、Atlas 300I Duo、950 系列，版本表里配套的是 CANN 9.3.0 的开发版和 torch 2.13.0。下表是七项能力在插件里的实现，后面七节逐项展开：
@@ -976,7 +1007,7 @@ return backend_map[backend_key]
 
 **1、`slot_mapping` 说明这一步的 K、V 写到哪。**
 
-槽位是 `block_ids[i // 4] × 4 + i % 4`。token 7 的 i = 7：`block_ids[1] × 4 + 3 = 2 × 4 + 3 = 11`。
+槽位的算法和 GPU 相同，见[《KV Cache》写入一节](/kv-cache-memory-core.html#2-写入prefill-批量写decode-逐-slot-追加)。token 7 的 i = 7：`block_ids[1] × 4 + 3 = 2 × 4 + 3 = 11`。
 
 **2、`block_tables` 和 `seq_lens` 说明从哪读、读多少。**
 
@@ -1024,7 +1055,7 @@ vLLM 的 KV Cache 管理器保持平台无关，它只管逻辑块：块 0、块
 **说明**：
 
 - **调度器一侧**：r1 的 7 个 token 占块 5 和块 2，调度器只知道这两个编号，换芯片时这一层一行也不改。
-- **Worker 一侧**：第 i 个 token 的槽位是 `block_ids[i // 4] × 4 + i % 4`，前 4 个落在 20 到 23，后 3 个落在 8 到 10。这个计算两种设备上相同。
+- **Worker 一侧**：槽位的算法和上一节相同，前 4 个 token 落在 20 到 23，后 3 个落在 8 到 10。两种设备上没有区别。
 - **不同的只有三处**：KV 张量分配在哪个设备上；槽位索引的整数类型，vLLM 用 int64，昇腾的算子要 int32；读写它的是哪个 kernel。AscendAttentionBackend 的 KV 形状 `(2, num_blocks, block_size, num_kv_heads, head_size)` 和 FlashAttention 一样。
 
 #### 4.2 昇腾要自己处理的几处
@@ -1270,11 +1301,32 @@ current_platform.verify_quantization(...)
 current_platform.supports_fp8()
 ```
 
-如果上层必须自己判断“这个芯片是否支持某算子”，说明能力抽象还不够完整。检查一里那 1047 行，很多就是还没有对应能力方法的地方。
+如果上层必须自己判断“这个芯片是否支持某算子”，说明能力抽象还不够完整。v0.35.0 只做到一部分，从检查一的 1047 行里挑三处看：
+
+| 位置 | 代码怎样问 | 属于哪种情况 |
+|---|---|---|
+| `config/mamba.py`，Mamba 缓存能不能用随机舍入 | 不是 CUDA，也不是 AMD gfx950，就报错 | **没有能力方法**。插件的芯片就算支持，也没有地方声明 |
+| `v1/engine/utils.py`，引擎退出时等多久 | `is_rocm()` 时换成另一个常量 | **没有能力方法**。平台没法报告自己退出要多久 |
+| `models/minimax_m3/common/indexer.py`，能不能用 FP8 的索引缓存 | `is_cuda and current_platform.supports_fp8()` | **有能力方法，但又加了芯片名**。其他平台返回 True 也没用 |
+
+Table: 三处还在认芯片名的判断（vLLM v0.35.0）
+
+前两种要先给 `Platform` 加方法；第三种不一定能直接去掉芯片名，要先确认后面的 kernel 在别的平台上真的能跑。
 
 ### 3. 检查三：不支持的配置是否能提前失败？
 
-要的是启动阶段就发现，并给出明确的错误信息；不要服务启动成功，等请求跑到某个深层 kernel 时才崩溃。
+「不支持」有两种，处理办法正好相反：
+
+| | 真的不支持 | 支持，但是很慢 |
+|---|---|---|
+| 例子 | 昇腾上用 `awq` 量化，`verify_quantization("awq")` 不通过 | 某个算子没有专用 kernel，退回 `forward_native` |
+| 结果 | 算不出来，或者算错 | 结果正确，可能慢一个量级 |
+| 该怎么办 | 启动时就挡住 | 不能挡，挡了就没法先跑通再优化 |
+| 怎样发现 | 启动时查能力 | 不报错，只能跑基准 |
+
+Table: 两种「不支持」
+
+前四条检查管的是第一种，检查五管的是第二种。这一节看第一种：要的是启动阶段就发现，并给出明确的错误信息；不要服务启动成功，等请求跑到某个深层 kernel 时才崩溃。
 
 v0.35.0 和 vllm-ascend 里的例子：
 
@@ -1284,7 +1336,9 @@ v0.35.0 和 vllm-ascend 里的例子：
 
 > [!NOTE] Java 经验参照：fail-fast 只能盖住一半
 >
-> 「不支持的组合在启动时就报错，而不是跑到一半才炸」是熟悉的 fail-fast：构造时校验完参数，之后的调用就不用再防。这里只能做到一半，因为**这一类系统里的「不支持」有两种**。一种是真的不支持：某个 attention 后端在这块芯片上没有实现，启动时查一下能力就能挡住，这正是上面说的那种检查。另一种是支持但很慢：算子有一份通用实现能跑出正确结果，只是比特化实现慢一个量级；这种情况下没有任何异常可抛，启动检查也不该拦它（拦了就没法先跑通再优化）。所以这套机制的验收必须分成两条：本章前四条查「能不能挡住真的不支持」，最后一条查「跑起来之后是不是只是能跑」。后一条没有自动化办法，只能跑基准。
+> 「不支持的组合在启动时就报错，而不是跑到一半才炸」是熟悉的 fail-fast：构造时校验完参数，之后的调用就不用再防。
+>
+> 这里只能做到一半：它挡得住上表的第一种，挡不住第二种，因为没有任何异常可抛。
 
 ### 4. 检查四：插件是否能独立演进？
 
@@ -1296,39 +1350,41 @@ v0.35.0 和 vllm-ascend 里的例子：
 
 前面几项都是「跑得对」：功能、数值、数据类型、KV Cache、多卡通信、异常处理。最后还要看性能是否达到预期。
 
+这一条在源码里查不出来，要在真实的机器上比。同一个模型、同样的输入输出长度和并发，逐项看：
+
+| 看什么 | 看到什么，说明有问题 |
+|---|---|
+| TTFT | 比预期高很多：Prefill 的 attention 或 MLP 没有用上专用 kernel |
+| TPOT | 比预期高很多：Decode 的 attention 慢，或者每步提交 kernel 的开销大 |
+| 吞吐随并发的变化 | 并发加上去，吞吐很早就不涨了：大 batch 下某个算子成了瓶颈 |
+| profiling 的时间线 | 一个 `CustomOp` 的位置上排着一串很短的小 kernel：它退回了 `forward_native`，每个 PyTorch 算子各发一次 |
+
+Table: 检查五要比什么，怎样看出算子退回了通用实现
+
+最后一行最直接：专用实现是一个 kernel，通用实现是好几个小 kernel。开了编译时要另外看：通用实现会被融合，小 kernel 少不代表没有退回。各项指标怎样测，见[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)。
+
 能在 NPU 上返回结果，只能说明适配链路打通了；能在真实模型、真实 batch 和真实上下文长度下稳定达到目标吞吐，才算完成了工程适配。
 
 ## 十、本文小结：Platform 是边界，不是万能胶
 
-这一篇最重要的结论可以概括为三句话。
+从上往下看，越靠近芯片，换得越多：
 
-第一：
+| 层 | 换芯片时变不变 | 关键对象 | v0.35.0 做到什么程度 |
+|---|---|---|---|
+| Serving 核心 | 不变 | Scheduler、KVCacheManager、请求的状态机 | `v1/core/` 只剩 2 行平台判断，都不涉及调度和分配 |
+| Platform | 每种芯片一份 | `current_platform`、`worker_cls` | 内置五种，其余靠插件；还有能力没有对应的方法 |
+| Worker 与通信 | 换 | Worker、ModelRunner、Device Communicator | ROCm 和 CUDA 共用；昇腾继承 GPU 的版本 |
+| Attention 与算子 | 换 | Attention Backend、`CustomOp`、模型的平台目录 | 没有专用 kernel 的算子可以退回 PyTorch 实现 |
+| 插件 | 放在主仓库之外 | entry point `vllm.platform_plugins` | 能独立发布；昇腾还要打 52 个补丁文件 |
 
-> **Serving 核心应该依赖抽象能力，而不是依赖具体芯片。**
+Table: 换一块芯片，各层变什么
 
-一次请求经过的模块里，Engine、Scheduler、KV Cache Manager 都不关心设备；v0.35.0 的 `v1/core/` 只剩 2 行平台判断，都不涉及调度和分配的逻辑。
+记住四点：
 
-第二：
-
-> **Platform 是硬件能力中心，但不是所有底层组件的唯一调用父类。**
-
-Worker、Device Communicator、Attention Backend、CustomOp 的实现、模型的平台目录，都从 Platform 获取能力或由 Platform 指定类名；它们各有自己的接口和实现树，是几条并行的路径。
-
-第三：
-
-> **Out-of-Tree 让硬件适配可以独立演进，但前提是主仓库提供稳定的扩展契约。**
-
-插件用 entry point 登记，探测时插件优先；契约没覆盖到的地方，插件只能在运行时打补丁，补丁清单就是主仓库还缺的扩展点。
-
-因此，vLLM 的硬件解耦并不是简单地增加几个平台类，而是建立了多层边界：Serving Core / 抽象契约 / 平台实现 / 硬件运行时 / kernel。最终，硬件差异应该停留在最底层：
-
-1. 芯片差异
-2. 运行时差异
-3. 平台实现差异
-4. Backend / Worker / kernel 差异
-5. Serving 核心保持稳定
-
-这正是一个高性能推理框架面对异构硬件时最重要的架构能力：
+1. **Serving 核心依赖抽象能力，不依赖具体芯片**。它问「有没有」，不问「是谁」。
+2. **Platform 是硬件能力中心，但不是所有底层组件的父类**。Worker、Device Communicator、Attention Backend、CustomOp、模型的平台目录各有自己的接口和实现树，是几条并行的路径。
+3. **Out-of-Tree 能独立演进，前提是主仓库提供稳定的扩展契约**。契约没覆盖到的地方，插件只能在运行时打补丁，补丁清单就是主仓库还缺的扩展点。
+4. **不支持有两种**。真的不支持，启动时挡住；支持但是慢，只有跑基准才看得出来。
 
 > **让底层硬件快速变化，让上层 Serving 逻辑尽量不变。**
 

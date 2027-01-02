@@ -288,6 +288,7 @@ LoRA 和图片打破了三个假设：同一批请求用同一份权重，embedd
 - **接入顺序**：先试 Transformers backend，接不住再写一个文件并注册；验收阶梯 10 级，每级只加一个变量。
 - **能力用 `Supports*` 协议声明**：启动时查类，建好实例后再查一次。
 - **MLA**：每个 token 存 512 维 latent 加 64 维 RoPE key，新规格是 `MLAAttentionSpec`，管理方式不变。
+- **DeepSeek V4**：几个 token 合存一格，规格上只加 `tokens_per_state`，每层声明几种缓存；Scheduler 仍不用改。
 
 **常见误解**：「新模型能跑就是适配完成」。能跑只是起点，还要数值正确、性能够、能长期维护。
 
@@ -298,6 +299,7 @@ LoRA 和图片打破了三个假设：同一批请求用同一份权重，embedd
 - **五层边界**：Serving Core、抽象契约、平台实现、硬件运行时、Kernel。
 - **怎样接入**：经 `vllm.platform_plugins` 注册，探测时插件优先；至少提供 `Platform` 子类、Worker、一个 Attention Backend、通信组件和算子。
 - **补丁清单就是缺口**：vllm-ascend v0.35.0rc1 有 52 个补丁文件，说明主仓库还缺这些扩展点。
+- **选芯片先看插件版本**：插件通常比 vLLM 晚几个版本，新模型、新功能能不能用，取决于插件跟到哪一版。
 
 **常见误解**：「Attention Backend 是 Platform 的子类」。它由 Platform 派发，有自己的实现树，否则平台和 backend 会组合爆炸。
 
@@ -523,7 +525,7 @@ Table: 各种变化停在哪一层
 | 多开几个副本，前缀缓存会自动共用 | 每个 DP 副本、每个实例各有一个 KV 池，互不可见 | 让路由把相同前缀发到同一处，或者用共享存储 | [《Multi-GPU》](/multi-gpu-scaling-strategies.html)<br/>[《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
 | 投机解码总能加速 | 请求数 × (1 + K) 超过约 190，验证就要花时间 | 请求少时开，请求多时减小 K 或关掉 | [《GPU 执行（下）》](/gpu-execution-speculative-decoding.html)<br/>[《线上调优》](/tuning-from-symptoms-to-parameters.html) |
 | 投机解码猜错了，要恢复 block table、释放写过的块 | KV 的位置早已预留，没有东西要撤销 | 只把 `num_computed_tokens` 减去被拒的个数，下一步直接覆盖；MTP 也一样 | [《GPU 执行（下）》](/gpu-execution-speculative-decoding.html#六kv-cachelookahead-与回退)<br/>[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html#3-mtp同一个-checkpoint-建出第二个模型) |
-| 配了 `--tool-call-parser`，工具调用就一定合法 | parser 只能从写好的文本里找，认的格式还要和模板教的一致 | 模板和 parser 配对，再用 `required`、`strict` 在采样时约束 | [《从 messages 到 token》](/messages-to-tokens-chat-template.html#六模板和模型不配时会怎样)<br/>[《从 token 到响应》](/tokens-to-response-output-parsing.html#六格式写坏了怎么办) |
+| 配了 `--tool-call-parser`，工具调用就一定合法 | parser 只能从写好的文本里找，认的格式还要和模板教的一致 | 模板和 parser 配对，再用 `required`、`strict` 在采样时约束 | [《从 messages 到 token》](/messages-to-tokens-chat-template.html#七模板和模型不配时会怎样)<br/>[《从 token 到响应》](/tokens-to-response-output-parsing.html#六格式写坏了怎么办) |
 | 有长 prompt 干扰，就该上 PD 分离 | 分离要多传一次 KV，两边的卡也不能互相补 | 先调好 Chunked Prefill，再在相同卡数下比 Goodput | [《Scheduler》](/scheduler-batch-and-fairness.html)<br/>[《PD 分离》](/prefill-decode-disaggregation.html) |
 | vLLM 和 SGLang 谁更快有定论 | 一张吞吐图背后至少有七个变量，两边又在不断发版 | 按工作负载选，用自己的 trace、同一口径测 | [《vLLM 与 SGLang》](/vllm-vs-sglang.html) |
 

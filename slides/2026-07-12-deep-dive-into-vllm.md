@@ -450,7 +450,7 @@ flowchart LR
 **两个工具换个顺序，就只剩第 1 块能用**
 
 <aside class="notes" markdown="1">
-原文：[/messages-to-tokens-chat-template.html#五拼出来的-token-能不能复用-kv](/messages-to-tokens-chat-template.html#五拼出来的-token-能不能复用-kv)。v0.35.0 默认每块 64 个 token，只有写满的块能复用。模型上一轮生成的 token 也能复用，前提是模板重新拼出来时一个 token 都不差。Qwen3 的模板会去掉历史思考内容，那一轮生成的部分就不能用。
+原文：[/messages-to-tokens-chat-template.html#六拼出来的-token-能不能复用-kv](/messages-to-tokens-chat-template.html#六拼出来的-token-能不能复用-kv)。v0.35.0 默认每块 64 个 token，只有写满的块能复用。模型上一轮生成的 token 也能复用，前提是模板重新拼出来时一个 token 都不差。Qwen3 的模板会去掉最后一个用户问题之前的思考内容，那里往后都不能用；Agent 连续调用工具时中间没有新问题，思考都留着，KV 能一直接着用。
 </aside>
 
 <!-- v -->
@@ -468,7 +468,7 @@ flowchart LR
 **用 `POST /tokenize` 看拼出来的 token**
 
 <aside class="notes" markdown="1">
-原文：[/messages-to-tokens-chat-template.html#六模板和模型不配时会怎样](/messages-to-tokens-chat-template.html#六模板和模型不配时会怎样)。例子：Llama 3 的 `<|eot_id|>` 在 Qwen2.5 词表里是 7 个普通 token。会直接报错的只有两类：服务端没开工具解析返回 400；parser 必需的 token 不在词表里，启动失败。检查三样：工具在不在、标记有没有被切碎、末尾对不对。支持工具的模板样例在 `examples/tool_chat_template_*.jinja`。
+原文：[/messages-to-tokens-chat-template.html#七模板和模型不配时会怎样](/messages-to-tokens-chat-template.html#七模板和模型不配时会怎样)。例子：Llama 3 的 `<|eot_id|>` 在 Qwen2.5 词表里是 7 个普通 token。会直接报错的只有两类：服务端没开工具解析返回 400；parser 必需的 token 不在词表里，启动失败。检查三样：工具在不在、标记有没有被切碎、末尾对不对。支持工具的模板样例在 `examples/tool_chat_template_*.jinja`。
 </aside>
 
 ---
@@ -548,6 +548,16 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文：[/kv-cache-memory-core.html](/kv-cache-memory-core.html)。固定大小的块按需分配；请求持 block table。示例中 2,000 token 前缀有 31 个写满的 block（1,984 个 token）可由后续请求复用，第二个请求只算 66 个 token。Prefix Cache 两条容易忽略的规则：命中最多到 `num_tokens − 1`（最后一个 token 要重算出 logits，按块对齐后是最后一整块，2048 token 完全一致也只命中 31 个 block）；命中的块若还在空闲队列（`ref_cnt == 0`），也算进本次分配的容量，容量不够时一块都不 touch。驱逐：LRU，同一请求链尾先走，没写满的块插队首最先被分走——驱逐发生在别人申请新块时顺手做，没有后台回收线程。顺带一个容易看错的指标：`vllm:kv_cache_usage_perc` 是「1 − 空闲队列长度 ÷ 总块数」，而空闲队列里有一大半块还装着有用的缓存，所以「用量 70%、空闲 30%」不等于「30% 是浪费」——接纳新请求取走的正是这些仍有缓存价值的块。命中率塌掉的五种负载：前缀开头不稳定、工作集比块池大（LRU 轮转下接近零命中）、高负载、抢占与前缀无感的多实例路由、整块粒度。
+</aside>
+
+<!-- v -->
+
+### 一个 block 的一生：共用、归还、再命中
+
+![跟着 block 1 和 block 34 走：共用只加计数，归还后 hash 还在，之后被命中或分给别人](/img/in-post/kv-cache-memory-core-block-reuse.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文：[/kv-cache-memory-core.html#4-归还与复用](/kv-cache-memory-core.html#4-归还与复用)。block_size 是 64。R1 占 block 1 到 33；R2 有 900 个 token，开头 128 个和 R1 一样，block 1、2 的 `ref_cnt` 从 1 变成 2，其余 772 个 token 新分 34 到 46。R2 结束，34 回到空闲队列，K、V 没有清掉，hash 也还在表里。之后 R3 命中就把它摘走；一直没人命中，排到队头时分给 R4，这时才删 hash。
 </aside>
 
 <!-- v -->
@@ -895,6 +905,16 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文：[/tokens-to-response-output-parsing.html#四切出思考过程](/tokens-to-response-output-parsing.html#四切出思考过程)。按 token id 找 `</think>`。从 prompt 末尾往前找，先遇到 `<think>` 说明还没结束，先遇到 `</think>` 说明已经结束。思考里写的 `<tool_call>` 不算调用。同一个 `--reasoning-parser` 在 API Server 和 EngineCore 各有一份实例，约束开始生效和 `content` 开始是同一个 token。
+</aside>
+
+<!-- v -->
+
+### 结束标记夹在中间：一个 delta 分给两个 parser
+
+![一个 delta 里夹着思考的结束标记时，前半段进 reasoning，后半段交给 tool parser](/img/in-post/tokens-to-response-output-parsing-reasoning-split.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文：[/tokens-to-response-output-parsing.html#四切出思考过程](/tokens-to-response-output-parsing.html#四切出思考过程)。投机解码一步接受几个 token，`delta_text` 是它们拼起来的文本，`</think>` 就可能夹在中间。这一步的 chunk 同时带 `reasoning` 和 `content`。从这一步起 tool parser 的累计文本从标记之后算，看不到前面的思考。
 </aside>
 
 <!-- v -->
@@ -1282,6 +1302,18 @@ flowchart TB
 
 <!-- v -->
 
+### encoder 有自己的预算：一张图要么全算，要么不算
+
+![第 1 步图 1 用掉 576 个 encoder 预算，剩 448 个放不下图 2，r2 只算图前面的 64 个 token；第 2 步再编码图 2](/img/in-post/request-shapes-multi-lora-and-multimodal-encoder-budget.svg){: style="max-height: 440px"}
+
+**卡住 r2 的是 encoder budget，token budget 还剩 280 个**
+
+<aside class="notes" markdown="1">
+原文：[/request-shapes-multi-lora-and-multimodal.html#3-encoder-的独立执行与预算](/request-shapes-multi-lora-and-multimodal.html#3-encoder-的独立执行与预算)。encoder 用双向注意力，一张图必须整体编码；decoder 的 prefill 可以切开。这是 Token Budget 的第一个例外。例子里两个预算都是 1024，两个请求各 680 个 token、带一张 576 token 的图。两个预算的默认值都是 `max_num_batched_tokens`，留存的那一个可以用 `--encoder-cache-size` 调。
+</aside>
+
+<!-- v -->
+
 ### prefix cache 隔离：adapter 与图片都要进块哈希
 
 ![五个请求的 prefix cache 命中情况：不加键会错误命中，加键后只复用相同的块](/img/in-post/request-shapes-multi-lora-and-multimodal-prefix-isolation.svg){: style="max-height: 440px"}
@@ -1445,6 +1477,16 @@ flowchart TB
 原文：[/model-shapes-registration-kv-specs-and-kernels.html#1-mla缓存里存的东西变了](/model-shapes-registration-kv-specs-and-kernels.html#1-mla缓存里存的东西变了)。MLA 落在三层：模型层的 `DeepseekV2MLAAttention` + `MultiHeadLatentAttentionWrapper`，运行时层的 `MLAAttentionSpec`（1 个"头" × 576 维），算子层的一族 MLA 后端，prefill、decode 两条计算路径。
 </aside>
 
+<!-- v -->
+
+### DeepSeek V4：几个 token 合存一格，Scheduler 仍不用改
+
+![DeepSeek V4 的几种缓存怎样写：位置 1019 在滑窗里写一格，在 CSA 层凑满一组写第 254 格，在 HCA 层不写](/img/in-post/model-shapes-registration-kv-specs-and-kernels-v4-slots.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文：[/model-shapes-registration-kv-specs-and-kernels.html#5-deepseek-v4同样三层又改了什么](/model-shapes-registration-kv-specs-and-kernels.html#5-deepseek-v4同样三层又改了什么)。V4-Flash 共 43 层：2 层只有滑窗，21 层 CSA（4 个 token 一格），20 层 HCA（128 个 token 一格）。规格沿用 `MLAAttentionSpec`，加一个 `tokens_per_state`，一层声明几种缓存。随上下文增长的部分每 token 约 3,850 字节，V3 是 70,272。block 大小固定 256，前缀命中也按 256 对齐。模型层按硬件分目录，算子层多了压缩、挑选两类 kernel。
+</aside>
+
 ---
 
 ## 15 · 硬件形态的扩展：Platform 是边界，不是万能胶
@@ -1455,6 +1497,16 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文：[/hardware-shapes-platform-and-plugins.html](/hardware-shapes-platform-and-plugins.html)。四种外部变化的最后一种：输入、输出、模型都还是软件侧的变化，硬件也是部署级、实例启动时定下。一次请求路径上碰到芯片的只有三处：设备（`torch.cuda`）、kernel（CUDA 实现）、通信（NCCL），默认都按 CUDA 写；Engine、Scheduler、KV Cache Manager 不关心设备。`current_platform` 在每个进程第一次访问时探测内置平台和插件，插件优先；之后 Worker 和通信靠返回类名换掉，kernel 靠 Attention Backend 选择、`import_kernels()`、`CustomOp` 和模型的平台目录分派。Platform 是硬件能力中心，不是所有底层组件的唯一父类。插件经 entry point 注册，主仓库缺扩展点的地方只能打补丁：vllm-ascend v0.35.0rc1 有 52 个补丁文件。验收：v0.35.0 的 `v1/core/` 只剩 2 行平台判断。
+</aside>
+
+<!-- v -->
+
+### 每个进程各认一次平台，只有类名在进程间传
+
+![昇腾机器、两张卡时的四个进程各有一份 current_platform，worker_cls 跟着 config 传到 Worker](/img/in-post/hardware-shapes-platform-and-plugins-processes.svg){: style="max-height: 540px"}
+
+<aside class="notes" markdown="1">
+原文：[/hardware-shapes-platform-and-plugins.html#2-每个进程各解析一次](/hardware-shapes-platform-and-plugins.html#2-每个进程各解析一次)。API Server 的那一份回答配置问题，填好 `worker_cls`；Worker 的那一份才用在设备上，选通信实现和 attention 后端。两边环境要一致，某个 Worker 少装了插件，认出的平台就不对。除了昇腾，Gaudi、Trainium、TPU、Apple Silicon、昆仑芯、摩尔线程等也用同一个 entry point 接入，插件通常比 vLLM 晚几个版本。
 </aside>
 
 ---
