@@ -193,7 +193,7 @@ decode 还要读 KV：64 个请求各 2048 token 时 17.2 GB，比读权重的 1
 <aside class="notes" markdown="1">
 原文 /training-side-operators.html。主线用 PyTorch 原生的写法（torchtitan v0.5.0，bf16），最后换成 Megatron-LM + TE 看哪几行变了；大规模预训练里更常见的是后者。例子是 Llama 3 8B、seq 8192。
 torchtitan 的默认路径上没有自己写的 kernel：归一化是 `_fused_rms_norm`，attention 是 `varlen_attn`（先试 cuDNN，再试 FlashAttention），激活由编译器融合，优化器是 fused AdamW，矩阵乘和通信落到 cuBLAS 与 NCCL。
-怎样写反向、怎样写融合优化器、FP8 的 scale 怎样定，在《算子开发》的 /operators-with-backward.html、/fused-optimizer-operators.html、/fp8-training-operators.html。
+怎样写反向、怎样写融合优化器、FP8 的 scale 怎样定，在《算子开发》的 /operators-with-backward.html、/fused-optimizer-operators.html、/low-precision-training-operators.html。
 </aside>
 
 <!-- v -->
@@ -266,7 +266,7 @@ micro-batch 加到 4 条序列：默认 98.8 + 16.1 = 114.9 GB，80 GB 放不下
 <aside class="notes" markdown="1">
 原文 /training-side-operators.html 第六章。第一步偏差修正后更新量就是学习率；bf16 的 1.0 减 0.0003 连续 100 次仍是 1.0，float32 是 0.9700。每卡模型状态 16 字节 / 参数（参数、梯度各 4 字节，两个矩 8 字节），torchtitan 8 卡约 16.1 GB。for-loop 实现每步启动 8 × 195 = 1560 次 kernel、读写约 80 GB，fused 约 28 GB。
 Megatron 示例 `--grad-reduce-in-bf16`：16 个 micro-batch 在 bf16 里累加，误差 0.53%（float32 缓冲区 7.7e-8）。
-`_extra_state` 加载时的检查（TE v2.22.0 默认拒绝 pickle、空的 `_extra_state` 被静默跳过）在《算子开发》的 /fp8-training-operators.html。
+`_extra_state` 加载时的检查（TE v2.22.0 默认拒绝 pickle、空的 `_extra_state` 被静默跳过）在《算子开发》的 /low-precision-training-operators.html。
 </aside>
 
 <!-- v -->

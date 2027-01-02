@@ -780,7 +780,7 @@ Table: 16 个 micro-batch 的梯度在不同缓冲区里累加的误差（PyTorc
 
 FP8 能表示的范围很窄（[E4M3](# "tip: FP8 的一种格式：4 位指数、3 位尾数，最大 448。") 最大 448，很小的数会变成 0），张量要先乘一个 scale 放大到合适的范围再转换。训练时权重和激活每步都在变，scale 也得跟着变。Megatron-LM 的 `fp8_recipe` 默认 `"delayed"`：**这一步用的 scale，由前面若干步记下的 [amax](# "tip: absolute maximum，一个张量所有元素绝对值的最大值。") 决定**，不等这一步的张量算出来。例如历史里最大的 amax 是 4，这一步的 scale 就是 448 ÷ 4 = 112。
 
-为什么要乘 scale、历史怎样一步步更新，见[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#三用历史定-scaledelayed-scaling)。
+为什么要乘 scale、历史怎样一步步更新，见[《低精度训练算子：FP8 与 NVFP4》](/low-precision-training-operators.html#三用历史定-scaledelayed-scaling)。
 
 于是每个 TE 线性层都带着一份每步更新、一直留着的状态。以只有一个 GEMM 的 `linear_fc1` 为例，按示例脚本的 `--fp8-amax-history-len 1024`：
 
@@ -815,7 +815,7 @@ Table: linear_fc1 的 delayed scaling 状态（amax_history_len = 1024）
 
 torchtitan 也能做 FP8 训练：配置里加一个 `MXFP8LinearTransform`，它把线性层换成 `MXFP8Linear`，量化部分来自 [torchao](# "tip: PyTorch 官方的量化与低精度训练库，单独发版。")，要 Blackwell 及以后的 GPU。它用的是另一种定法，MXFP8：每 32 个数共用一个 scale，量化时当场从这 32 个数里算出来，用完就丢，**没有跨迭代的状态**，也就没有上面三条约束；代价是每 32 个数多存 1 字节的 scale。Llama 3 8B 的默认配置不开它。
 
-推理也可以用 FP8，但 scale 在离线量化时就定下、随权重一起加载，运行时不变。**会随训练演化、又要跨任务保留的算子状态，只在训练侧出现**。scale 的几种定法、TE 里的源码与约束，见[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html)。
+推理也可以用 FP8，但 scale 在离线量化时就定下、随权重一起加载，运行时不变。**会随训练演化、又要跨任务保留的算子状态，只在训练侧出现**。scale 的几种定法、TE 里的源码与约束，见[《低精度训练算子：FP8 与 NVFP4》](/low-precision-training-operators.html)。
 
 ### 7. 两种分层各换来什么
 

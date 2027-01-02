@@ -929,7 +929,7 @@ RuntimeError: one of the variables needed for gradient computation has been modi
 >
 > PyTorch 2.13 之前，CPU 上超出 FP8 范围的数转出来是 NaN，不是 448；GPU 上一直是 448。
 
-TE 做 FP8 训练时存的也是 FP8，但会先乘一个系数，把数放大或缩小到 FP8 合适的范围，不会像这里直接变 0 或顶到头。见[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html)。
+TE 做 FP8 训练时存的也是 FP8，但会先乘一个系数，把数放大或缩小到 FP8 合适的范围，不会像这里直接变 0 或顶到头。见[《低精度训练算子：FP8 与 NVFP4》](/low-precision-training-operators.html)。
 
 ### 4. 搬到 CPU 内存
 

@@ -244,7 +244,7 @@ flowchart TB
 | [融合 pass](/operator-runtime-and-troubleshooting.html#五vllm-自己的融合-pass) | 图里有没有这个模式 | 图里相邻的几个算子 | 编译时 | 不能，要重新编译 |
 | [PyTorch 优化器](/fused-optimizer-operators.html#3-没有指定时默认用哪种) | 参数的类型与设备 | 不绑 | 构造优化器时 | 原理上能 |
 | [Megatron-LM 优化器](/fused-optimizer-operators.html#2-megatron-lm按导入是否成功在三个库之间回退) | 装了哪个库 | 不绑，看装了哪个库 | 导入时 | 不能 |
-| [FP8 训练的 recipe](/fp8-training-operators.html#九te-的实现与怎样选) | GPU 的算力 | delayed 绑历史，其余不绑 | 进入 `autocast` 时 | 能 |
+| [FP8 训练的 recipe](/low-precision-training-operators.html#十te-的实现与怎样选) | GPU 的算力 | delayed 绑历史，其余不绑 | 进入 `autocast` 时 | 能 |
 
 表：各套选择机制看什么、绑什么、什么时候选、能不能换
 

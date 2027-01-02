@@ -6,7 +6,7 @@ permalink: /slides/operator-development.html
 series: operator-development
 date: 2026-09-01 23:30:00 +0800
 author: arganzheng
-description: "《算子开发》系列的分享用幻灯片：实现路线、无状态小算子、算子接入、低比特线性层、LoRA、attention 后端与 KV cache、线性注意力与 SSM、MoE 层、通信算子、采样算子、带反向的算子、融合优化器、FP8 训练算子、多实现的选择与回退、运行与排障。"
+description: "《算子开发》系列的分享用幻灯片：实现路线、无状态小算子、算子接入、低比特线性层、LoRA、attention 后端与 KV cache、线性注意力与 SSM、MoE 层、通信算子、采样算子、带反向的算子、融合优化器、低精度训练算子、多实现的选择与回退、运行与排障。"
 theme: white
 transition: slide
 ---
@@ -42,7 +42,7 @@ transition: slide
 | 绑跨步状态的序列算子 | 06、07 attention 后端（上、下）· 08、09 线性注意力与 SSM（上、下） | 随序列增长的 KV cache；定长递推状态 |
 | 整层算子 | 10、11 MoE 层（上、下） | 专家权重布局、通信方式、本步 token 数 |
 | 每步才定的算子 | 12 通信算子 · 13 采样算子 | 本次消息大小；这一批的采样参数 |
-| 训练侧 | 14 带反向 · 15 融合优化器 · 16 FP8 训练 | 为反向保存的张量；优化器状态；scale |
+| 训练侧 | 14 带反向 · 15 融合优化器 · 16 低精度训练 | 为反向保存的张量；优化器状态；scale |
 | 选择、运行与排障 | 17 选择与回退 · 18 运行与排障 | 横向：各类都见过之后 |
 
 本系列主线：先讲实现路线与接入，再按算子绑的东西由少到多分篇，最后讲选择与排障
@@ -1354,14 +1354,14 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 
 ---
 
-## 16 · FP8 训练算子：缩放系数从哪来
+## 16 · 低精度训练算子：FP8 与 NVFP4
 
 **FP8 能表示的数少，转之前先乘一个 scale，把数挪进误差稳定的那一段**
 
 ![E4M3 在几个区间里的取值与间距](/img/in-post/fp8-training-operators-spacing.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /fp8-training-operators.html，图在第二章第 2 节。E4M3 从 0.0156 到 448 这一段误差都差不多，差 2.9 万倍；再小就越来越粗，不到 0.001 变成 0。所以 scale 不用很准，只要把数挪进这一段。版本：Transformer Engine v2.22.0、Megatron-LM core_v0.21.0。
+原文 /low-precision-training-operators.html，图在第二章第 2 节。E4M3 从 0.0156 到 448 这一段误差都差不多，差 2.9 万倍；再小就越来越粗，不到 0.001 变成 0。所以 scale 不用很准，只要把数挪进这一段。版本：Transformer Engine v2.22.0、Megatron-LM core_v0.21.0。
 </aside>
 
 <!-- v -->
@@ -1371,7 +1371,7 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 ![定 scale 的三种办法各看哪些数](/img/in-post/fp8-training-operators-three-sources.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文第二章第 3 节、第五章第 4 节。TE 的四种内置 recipe：delayed（看前几步）；current（这一步，整个张量）；按块（这一步，1×128 或 128×128，scale 取 2 的幂）；MXFP8（这一步，每 32 个一个，scale 存成 1 字节）。只有 delayed 有跨步状态。
+原文第二章第 3 节、第五章第 4 节。TE 的四种 FP8 recipe：delayed（看前几步）；current（这一步，整个张量）；按块（这一步，1×128 或 128×128，scale 取 2 的幂）；MXFP8（这一步，每 32 个一个，scale 存成 1 字节）。只有 delayed 有跨步状态。
 </aside>
 
 <!-- v -->
@@ -1431,7 +1431,7 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 ![一个 1 × 3 输入、2 × 3 权重的 FP8 反向手算](/img/in-post/fp8-training-operators-backward-numbers.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文第八章第 2 节。梯度 g 用 E5M2，scale = 57344 ÷ 0.5 = 114688。dx 的第一个数：57344 × 224 − 24576 × 112 = 10092544，除以 114688 × 1120，得 0.0786。验收不能用 `gradcheck`：FP8 的输出一级一级，要和 float32 的梯度、和参考实现各比一次（第十一章第 3 节）。
+原文第八章第 2 节。梯度 g 用 E5M2，scale = 57344 ÷ 0.5 = 114688。dx 的第一个数：57344 × 224 − 24576 × 112 = 10092544，除以 114688 × 1120，得 0.0786。验收不能用 `gradcheck`：FP8 的输出一级一级，要和 float32 的梯度、和参考实现各比一次（第十二章第 3 节）。
 </aside>
 
 <!-- v -->
@@ -1446,18 +1446,73 @@ Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数�
 
 <!-- v -->
 
+### 降到 4 位（NVFP4）：三次矩阵乘的输入各不相同
+
+![NVFP4 线性层的三次矩阵乘各用什么输入](/img/in-post/low-precision-training-operators-nvfp4-matmuls.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第九章第 1 节。4 位只有 8 个绝对值：0、0.5、1、1.5、2、3、4、6；每 16 个数一个 scale。照搬 MXFP8 的做法训不稳（arXiv:2509.25149 附录 E.1：早期就发散），TE 的 `NVFP4BlockScaling` 默认多做三件事。没有跨步状态。
+</aside>
+
+<!-- v -->
+
+### 权重按方块定 scale：前向、反向用同一份数
+
+![4 × 4 权重按行、按列、整块定 scale 各得到什么](/img/in-post/low-precision-training-operators-nvfp4-weights.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文第九章第 2 节。用 4 × 4 代替 16 × 16。按行、按列两份不一样，反向求的就是另一个函数的导数。代价：一个 scale 管 256 个数，离最大值太远的变成 0。
+</aside>
+
+<!-- v -->
+
+### 梯度随机舍入：单次更不准，累加起来没有偏差
+
+![就近舍入与随机舍入累加后的差别](/img/in-post/low-precision-training-operators-nvfp4-rounding.svg){: style="max-height: 450px"}
+
+<aside class="notes" markdown="1">
+原文第九章第 3 节。一个线性层的实验（CPU）：dw 的误差，就近一次 14.7%、平均 64 次还是 14.7%；随机一次 18.2%、平均 64 次 11.2%。用在激活或权重上会发散（论文附录 E.3）。
+</aside>
+
+<!-- v -->
+
+### 随机 Hadamard 变换：不让一个大数压掉其余 15 个
+
+![一个通道 16 个 token 直接量化与先做 Hadamard 变换再量化](/img/in-post/low-precision-training-operators-nvfp4-hadamard.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文第九章第 4 节。只用在算权重梯度的两个输入上，g 和 x 乘同一个 H，矩阵乘时自己抵消，不用变换回来。总误差并没有变小（6.56 对 8.96），有没有用要看训练曲线：论文里验证 loss 变好。
+</aside>
+
+<!-- v -->
+
+### NVFP4 值不值得换：先测一步的时间，再比 loss
+
+| 看什么 | 已有的结果 |
+|---|---|
+| 精度 | 12B 模型、10 万亿 token：MMLU 76.57，FP8 是 77.36；GSM8K 92.27 对 89.08；代码两项低 2.5 到 3.2 个点 |
+| 哪些层不换 | Nemotron 3 Super：最后 15% 的层、attention 投影、embedding、MTP 留在 BF16 |
+| 速度 | Nemotron 3 Ultra 预训练：比 MXFP8 在 GB300 上低 2.0%，GB200 上低 8.3% |
+
+<aside class="notes" markdown="1">
+原文第九章第 5、6 节。精度出自 arXiv:2509.25149 表 2，分层出自 Nemotron 3 Super 技术报告表 3，速度出自 Megatron-Bridge issue #6352（单个报告，没有给出原因）。理论上 4 位的 Tensor Core 算力是 FP8 的 2 倍（GB200）或 3 倍（GB300）。
+</aside>
+
+<!-- v -->
+
 ### 什么时候选哪种
 
 | 情形 | 选 |
 |---|---|
 | 数据中心的 Blackwell、Rubin（SM 10.x） | MXFP8，TE 的默认 |
+| SM 10.0、10.3，MXFP8 已经训稳，还想更快 | 试 NVFP4，先测一步的时间 |
 | SM ≥ 12.0 | current |
 | H100，数据大小差很多，CUDA ≥ 12.9 | 按块 |
 | 会突然出现很大的数，或要 `torch.compile` | 不选 delayed |
 | 量化的读写是瓶颈，能接受有记忆的麻烦 | delayed |
 
 <aside class="notes" markdown="1">
-原文第九、十章。H100 上不传 recipe，默认是 delayed。Megatron-LM 用 `--fp8-format` 打开、`--fp8-recipe` 选；用按块和 MXFP8 时要写 `--fp8-format e4m3`，写成 `hybrid` 梯度就成了 E5M2。只想换掉量化那一步，用 TE 的 `CustomRecipe` 给出自己的量化器（第十章第 4 节，代码没有运行过）。哪种收敛更好要在自己的模型上比。
+原文第十、十一章。H100 上不传 recipe，默认是 delayed。Megatron-LM 用 `--fp8-format` 打开、`--fp8-recipe` 选；用按块和 MXFP8 时要写 `--fp8-format e4m3`，写成 `hybrid` 梯度就成了 E5M2。只想换掉量化那一步，用 TE 的 `CustomRecipe` 给出自己的量化器（第十一章第 4 节，代码没有运行过）。哪种收敛更好要在自己的模型上比。
 常见误区：「丢了 FP8 状态，加载会报错」；「换了 MXFP8 还要用 TE 的 checkpoint、关掉 torch.compile」（这些只为 delayed）。
 </aside>
 

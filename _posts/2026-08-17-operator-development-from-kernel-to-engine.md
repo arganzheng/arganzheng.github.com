@@ -23,7 +23,7 @@ updated: 2027-01-02
 
 读完这个系列，读者应该能做到三件事：
 
-1. 拿到任何一类算子的需求（一个归一化、一种低比特格式的线性层、一种 LoRA kernel、一个 attention 后端、一个线性注意力层、一个 MoE 层、一种通信或采样实现、一个带反向的训练算子、一个融合优化器、一种 FP8 训练的缩放方式），知道要写哪些东西、各写在哪里，并把它接进引擎；
+1. 拿到任何一类算子的需求（一个归一化、一种低比特格式的线性层、一种 LoRA kernel、一个 attention 后端、一个线性注意力层、一个 MoE 层、一种通信或采样实现、一个带反向的训练算子、一个融合优化器、一种 FP8 训练的缩放方式或 NVFP4 训练），知道要写哪些东西、各写在哪里，并把它接进引擎；
 2. 说得出这类算子现有的几种实现各是怎么做的；
 3. 知道什么情况下选哪一种实现方式。
 
@@ -45,7 +45,7 @@ updated: 2027-01-02
 | 采样 | 再加：每步按这一批请求的采样参数判断能不能走融合采样<br/>采样之前 logits processor 与结构化输出的 bitmask 改写 logits<br/>有草稿 token 的步换成投机解码的拒绝采样 |
 | 带反向的训练算子 | 再加：反向怎么算、为反向保存哪些张量、重计算时能不能原样重放 |
 | 融合优化器 | 再加：跨步的状态（每个参数一份 `exp_avg`、`exp_avg_sq`）存在哪里、谁在什么时候更新、怎样进 checkpoint；几种实现读写同一份状态，差在一步拆成几次算子调用<br/>多卡时给算子写切分规则<br/>Muon 这类更新要做矩阵乘，矩阵切在几张卡上时还要通信 |
-| FP8 训练算子 | 再加：缩放系数从哪来。delayed scaling 用历史的 amax 定 scale，带跨步状态，要回答存在哪、谁更新、怎样进 checkpoint、重计算和多卡时怎么办；current、按块、MXFP8 三种每步自己算 scale，不带状态，按块的两种要从高精度输入量化行、列两份<br/>反向再做两次 FP8 矩阵乘，要单独写 |
+| 低精度训练算子 | 再加：缩放系数从哪来。delayed scaling 用历史的 amax 定 scale，带跨步状态，要回答存在哪、谁更新、怎样进 checkpoint、重计算和多卡时怎么办；current、按块、MXFP8 三种每步自己算 scale，不带状态，按块的两种要从高精度输入量化行、列两份<br/>反向再做两次 FP8 矩阵乘，要单独写<br/>降到 4 位（NVFP4），权重、梯度和算权重梯度的输入各多一步处理 |
 
 表：各类算子在 kernel 之外还要做的事
 
@@ -115,7 +115,7 @@ vLLM v0.35.0 和 PyTorch v2.14.0 里的各套选择机制，正好落在这三�
 | 采样 | 本步这一批请求的采样参数；这一步有没有草稿 token | 启动时探测，每步判断 | `v1/worker/gpu/sample/sampler.py` 的 `Sampler.sample`：四个条件任一成立，这一批就不用融合采样 kernel，改走「过滤 + Gumbel」的分步采样<br/>更外一层 `GPUModelRunner.sample`：这一批只要有一个请求带草稿 token，整批交给 `RejectionSampler` | [《采样算子——每步按请求选实现》](/sampling-operators.html) |
 | 带反向的训练算子 | autograd 图里为反向保存的张量 | 每次前向时建图 | PyTorch 的五种写法：原语自动求导、`derivatives.yaml`、`torch.autograd.Function`、`custom_op` 的 `register_autograd`、前向反向各一个手写融合 kernel | [《带反向的算子》](/operators-with-backward.html) |
 | 融合优化器 | 不绑：PyTorch 的三种实现读写同一份状态；Megatron-LM 按装了哪些库探测 | 构造优化器时传参；Megatron-LM 在导入时按装了哪些库定 | `torch.optim.AdamW` 的 for-loop、foreach、fused 三种实现<br/>Megatron-LM 在 Transformer Engine、Apex、PyTorch 之间回退 | [《融合优化器》](/fused-optimizer-operators.html) |
-| FP8 训练的线性层 | delayed scaling：跨步的 amax 历史与 scale<br/>current、按块、MXFP8：不绑跨步状态 | 进 `autocast` 时按传入的 recipe 定；delayed 的状态第一次在 FP8 上下文里前向时创建，每步结束时更新 | Transformer Engine 的 `te.autocast(recipe=…)`，换 recipe 不用改模块；不传时 SM 10.x 上用 MXFP8，SM 12.0 及以上用 current，其余用 delayed<br/>Megatron-LM 的 `--fp8-recipe`（默认 `delayed`）经 `get_fp8_recipe` 变成 TE 的 recipe | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html) |
+| FP8 训练的线性层 | delayed scaling：跨步的 amax 历史与 scale<br/>current、按块、MXFP8、NVFP4：不绑跨步状态 | 进 `autocast` 时按传入的 recipe 定；delayed 的状态第一次在 FP8 上下文里前向时创建，每步结束时更新 | Transformer Engine 的 `te.autocast(recipe=…)`，换 recipe 不用改模块；不传时 SM 10.x 上用 MXFP8，SM 12.0 及以上用 current，其余用 delayed；NVFP4 要自己传<br/>Megatron-LM 的 `--fp8-recipe`（默认 `delayed`）经 `get_fp8_recipe` 变成 TE 的 recipe，NVFP4 用 `--fp4-format` | [《低精度训练算子：FP8 与 NVFP4》](/low-precision-training-operators.html) |
 
 表：各类算子绑什么、什么时候定、由哪套机制选实现（推理侧 vLLM v0.35.0，训练侧 PyTorch v2.14.0、Transformer Engine v2.22.0）
 
@@ -206,7 +206,7 @@ flowchart TB
         direction TB
         N14["<b>14《带反向的算子》</b><br/>• 写反向的五种方式<br/>• 为反向保存的张量、重计算对算子的要求<br/>• 四类检查，接进 torchtitan 与 Megatron-LM"]
         N15["<b>15《融合优化器》</b><br/>• AdamW 的三种实现与框架怎样选<br/>• 状态存在哪、怎样进 checkpoint<br/>• Muon：更新要做矩阵乘时算子怎样写"]
-        N16["<b>16《FP8 训练算子：缩放系数从哪来》</b><br/>• 看前几步：带跨步状态，重计算与多卡都要处理<br/>• 看这一步：整个张量、按块、每 32 个一个 scale<br/>• 反向再做两次 FP8 矩阵乘；什么时候选哪种 recipe"]
+        N16["<b>16《低精度训练算子：FP8 与 NVFP4》</b><br/>• 看前几步：带跨步状态，重计算与多卡都要处理<br/>• 看这一步：整个张量、按块、每 32 个一个 scale<br/>• 反向再做两次 FP8 矩阵乘；什么时候选哪种 recipe<br/>• 降到 4 位：权重分方块、梯度随机舍入、随机 Hadamard 变换"]
         N14 -- "训练里多出的算子" --> N15
         N15 -- "另一类跨步状态" --> N16
     end
@@ -574,9 +574,9 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 文章：[《融合优化器》](/fused-optimizer-operators.html)
 
-### 16. FP8 训练算子：缩放系数从哪来
+### 16. 低精度训练算子：FP8 与 NVFP4
 
-训练里的线性层用 FP8 做矩阵乘时，要先把输入和权重乘一个缩放系数 scale，让张量里的数落在 FP8 能表示的范围里。推理时权重不变，权重的 scale 在加载时就定了；训练时权重和激活每步都在变，scale 每一步都要重新定。scale 从哪来，决定了这个算子带不带跨步的状态。**FP8 的缩放系数有几种定法，各给算子带来什么约束，什么时候选哪一种？**
+训练里的线性层用 FP8 做矩阵乘时，要先把输入和权重乘一个缩放系数 scale，让张量里的数落在 FP8 能表示的范围里。推理时权重不变，权重的 scale 在加载时就定了；训练时权重和激活每步都在变，scale 每一步都要重新定。scale 从哪来，决定了这个算子带不带跨步的状态。**FP8 的缩放系数有几种定法，各给算子带来什么约束，什么时候选哪一种？再降到 4 位，又要多做什么？**
 
 这一篇会讨论：
 
@@ -587,17 +587,18 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 - 块分多小才有用：同一个 scale 管的数大小差到 2.9 万倍以上时，小的那些变成 0，分块才有区别；有固定几列特别大时，块越短被拖累的数越少；分块以后梯度可以用误差小一半的 E4M3，整个张量一个 scale 时只能用 E5M2；
 - 自己写三种量化 kernel：看历史的只读一遍，看这一步的要先多读一遍求最大值，MXFP8 一个 program 管一块；
 - 反向：存下 FP8 的 x、w，只新量化梯度，再做两次矩阵乘，求导时当「转成 FP8」不存在；三次矩阵乘共用一个 Triton kernel；1×128、1×32 的块还要从高精度输入按列再量化一份；
-- 硬件与选择：delayed 与 current 要 SM ≥ 8.9，按块要 SM ≥ 9.0 且 CUDA ≥ 12.9，MXFP8 要 SM 10.x（数据中心的 Blackwell、Rubin）；不传 recipe 时 TE 在 SM 10.x 上用 MXFP8，SM 12.0 及以上用 current，其余用 delayed；
-- 接进训练框架：TE 里换 recipe 就是换传给 `autocast` 的对象，只想换量化 kernel 用 `CustomRecipe`；Megatron-LM 用 `--fp8-format` 打开 FP8、`--fp8-recipe` 选 recipe（默认 `delayed`）；
+- 降到 4 位（NVFP4）：权重 16 × 16 一个 scale，前向和反向用同一份数；梯度随机舍入，累加起来没有偏差；算权重梯度前先做随机 Hadamard 变换，不让一个大数把同块的其余 15 个压成 0。哪些层留在高精度，精度和速度各换来什么；
+- 硬件与选择：delayed 与 current 要 SM ≥ 8.9，按块要 SM ≥ 9.0 且 CUDA ≥ 12.9，MXFP8 要 SM 10.x（数据中心的 Blackwell、Rubin），NVFP4 训练要 SM 10.0 或 10.3；不传 recipe 时 TE 在 SM 10.x 上用 MXFP8，SM 12.0 及以上用 current，其余用 delayed；
+- 接进训练框架：TE 里换 recipe 就是换传给 `autocast` 的对象，只想换量化 kernel 用 `CustomRecipe`；Megatron-LM 用 `--fp8-format` 打开 FP8、`--fp8-recipe` 选 recipe（默认 `delayed`），NVFP4 用 `--fp4-format e2m1`；
 - 验收：和优化器状态、推理侧 KV cache 对照；两类训练状态丢了都不报错，必须有「存、读、再走一步」的对照；FP8 的反向不能用 `gradcheck`，改成和 float32 的梯度、和参考实现各比一次，再开、关重计算比梯度。
 
 核心问题是：
 
-> **delayed scaling 的缩放系数，状态存在哪里，怎样进 checkpoint？[^q33] TE 的另外三种 FP8 recipe（current scaling、按块缩放、MXFP8），scale 各从哪来、粒度多大，换用它们以后哪些约束不再成立，什么时候该选哪一种？[^q34] FP8 线性层的反向怎样写，写好的 kernel 怎样接进训练框架？[^q35]**
+> **delayed scaling 的缩放系数，状态存在哪里，怎样进 checkpoint？[^q33] TE 的另外三种 FP8 recipe（current scaling、按块缩放、MXFP8），scale 各从哪来、粒度多大，换用它们以后哪些约束不再成立，什么时候该选哪一种？[^q34] FP8 线性层的反向怎样写，写好的 kernel 怎样接进训练框架？降到 4 位（NVFP4）还要多做什么？[^q35]**
 
-实践：`training-only-operators/` 下的 `fp8_steps.py` 是手算与各张图里的数，`triton_fp8_quant.py` 是三个量化 kernel，`fake_fp8_linear.py` 是带 amax 历史的假 FP8 线性层、状态的两种存法和重计算的对照；`fp8_scaling_recipes.py` 用 `torch.float8_e4m3fn` 做真实的 E4M3 舍入，对四种 recipe 做手算核对，比较带尖峰与宽动态范围两组输入的误差；`fp8_linear_backward.py` 是带反向的 FP8 线性层和重计算的测试；`triton_fp8_linear.py` 是 FP8 矩阵乘的 Triton kernel、前向和反向；`te_custom_recipe.py` 把量化 kernel 接进 TE，要 NVIDIA 显卡和 TE v2.22.0。
+实践：`training-only-operators/` 下的 `fp8_steps.py` 是手算与各张图里的数，`triton_fp8_quant.py` 是三个量化 kernel，`fake_fp8_linear.py` 是带 amax 历史的假 FP8 线性层、状态的两种存法和重计算的对照；`fp8_scaling_recipes.py` 用 `torch.float8_e4m3fn` 做真实的 E4M3 舍入，对四种 recipe 做手算核对，比较带尖峰与宽动态范围两组输入的误差；`fp8_linear_backward.py` 是带反向的 FP8 线性层和重计算的测试；`nvfp4_training.py` 是 NVFP4 三件事的小例子和误差比较；`triton_fp8_linear.py` 是 FP8 矩阵乘的 Triton kernel、前向和反向；`te_custom_recipe.py` 把量化 kernel 接进 TE，要 NVIDIA 显卡和 TE v2.22.0。
 
-文章：[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html)
+文章：[《低精度训练算子：FP8 与 NVFP4》](/low-precision-training-operators.html)
 
 ### 17. 多实现的选择与回退
 
@@ -654,7 +655,7 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 ## 贯穿全系列的实践线
 
-每篇的「自己实现一个最小的」都在 CPU 上用 PyTorch 完成，验证的是**算得对**，不是跑得快。低比特线性层到 FP8 训练算子，每一类算子再用 Triton 写一个只抓它的 GPU 难点的最小 kernel，和 CPU 参考对拍。配套脚本放在练习仓库 `ai-learning-labs` 的 `operator-development/` 下；attention 后端、线性注意力与 SSM、MoE 层的上下篇各共用一个目录，通信与采样共用一个，融合优化器与 FP8 训练算子共用一个，多实现的选择和算子的运行与排障共用一个：
+每篇的「自己实现一个最小的」都在 CPU 上用 PyTorch 完成，验证的是**算得对**，不是跑得快。低比特线性层到低精度训练算子，每一类算子再用 Triton 写一个只抓它的 GPU 难点的最小 kernel，和 CPU 参考对拍。配套脚本放在练习仓库 `ai-learning-labs` 的 `operator-development/` 下；attention 后端、线性注意力与 SSM、MoE 层的上下篇各共用一个目录，通信与采样共用一个，融合优化器与低精度训练算子共用一个，多实现的选择和算子的运行与排障共用一个：
 
 | 篇 | 配套代码 | 动手做什么 | 要看到的东西 |
 |---|---|---|---|
@@ -673,7 +674,7 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 | 《采样算子——每步按请求选实现》 | [`operator-development/per-step-selection/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/per-step-selection)：`sampling.py`、`threshold_details.py`、`logits_pipeline.py`、`spec_decode_rejection.py`、`spec_decode_four_kernels.py`、`triton_gumbel.py` | 过滤、Gumbel-max、不存状态的噪声<br/>logits 改写的顺序<br/>拒绝采样 | 同一个 seed 可复现；拒绝采样的输出分布等于目标分布 |
 | 《带反向的算子》 | [`operator-development/backward-operators/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/backward-operators) | RMSNorm 的三个带反向的版本、autograd 图、原地修改、带 dropout 的重计算<br/>前向、反向各一个 Triton kernel<br/>在一个小模型里换上自己的版本 | 各版本保存了什么；重算两遍不一致时不报错<br/>`dw` 两步归约的结果逐位可复现 |
 | 《融合优化器》 | [`operator-development/training-only-operators/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/training-only-operators)：`adamw_steps.py`、`adamw_three_ways.py`、`chunk_table.py`、`optimizer_acceptance.py`、`muon_steps.py`、`muon_optimizer.py`、`triton_adamw.py`、`triton_adamw_dtensor.py`、`titan_adamw.py` | AdamW 两步手算<br/>三种写法、自己的 `Optimizer` 子类与 checkpoint<br/>没有梯度的一步、溢出的一步<br/>Muon 的小矩阵例子与最小实现<br/>一个最小的融合 kernel，注册切分规则、接进 torchtitan | 三种写法结果一致<br/>只恢复参数时训练结果不同<br/>Muon 五次迭代把各方向的强度拉到 1 附近 |
-| 《FP8 训练算子：缩放系数从哪来》 | [`operator-development/training-only-operators/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/training-only-operators)：`fp8_steps.py`、`fake_fp8_linear.py`、`fp8_scaling_recipes.py`、`fp8_linear_backward.py`、`triton_fp8_quant.py`、`triton_fp8_linear.py`、`te_custom_recipe.py` | 带 amax 历史的假 FP8 线性层<br/>四种 recipe 在几组输入上的误差<br/>带反向的 FP8 线性层<br/>三个量化 kernel、一个 FP8 矩阵乘 kernel<br/>接进 TE | 重计算要换回旧状态，不换也不报错<br/>量级差很多时，按块的误差不变 |
+| 《低精度训练算子：FP8 与 NVFP4》 | [`operator-development/training-only-operators/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/training-only-operators)：`fp8_steps.py`、`fake_fp8_linear.py`、`fp8_scaling_recipes.py`、`fp8_linear_backward.py`、`nvfp4_training.py`、`triton_fp8_quant.py`、`triton_fp8_linear.py`、`te_custom_recipe.py` | 带 amax 历史的假 FP8 线性层<br/>四种 recipe 在几组输入上的误差<br/>带反向的 FP8 线性层<br/>NVFP4 的方块 scale、随机舍入、Hadamard 变换<br/>三个量化 kernel、一个 FP8 矩阵乘 kernel<br/>接进 TE | 重计算要换回旧状态，不换也不报错<br/>量级差很多时，按块的误差不变<br/>随机舍入单次更不准，平均 64 次后更准 |
 | 《多实现的选择与回退》 | [`operator-development/runtime-and-selection/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/runtime-and-selection)：`selection_layer.py`、`layer_backends.py` | 写一个最小的选择层<br/>生成启动日志里的汇总表<br/>把一层的配置代进候选表推一遍 | 换一种 GPU 选到另一个；点名的做不了就报错<br/>推出的结果与汇总表一致 |
 | 《算子的运行与排障》 | [`operator-development/runtime-and-selection/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/runtime-and-selection)：`runtime_steps.py`、`layer_backends.py`、`eager_norm_case.py` | 装候选表、三次调用各选到谁、缓存目录名、补齐档位<br/>数案例里每步的 kernel 个数<br/>有 GPU 时启动一次，读汇总表、debug 日志和层对象 | 候选表里多写一个 `native`，后面的就全被截掉<br/>权重类型一变，每步从 65 个 kernel 变成 712 个<br/>每类算子实际选中了谁 |
 
@@ -699,7 +700,7 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 - vLLM：v0.35.0，它依赖 PyTorch 2.14.0、FlashInfer 0.7.6.post1，CUDA 依赖里钉了 Humming 的 `humming-kernels` 0.1.20（[《低比特线性层》](/low-bit-linear-layer-operators.html)用到）；
 - vLLM 里改写自第三方的 kernel：GDN 的来自 flash-linear-attention（文件头写明），Mamba2 的来自 state-spaces/mamba v2.2.4（[《线性注意力与 SSM（上）》](/linear-attention-and-ssm-prefill-and-decode-kernels.html)用到）；
 - PyTorch：v2.14.0（Dispatcher、`derivatives.yaml`、`torch.optim`、`torch.utils.checkpoint`、对称内存上的通信与 GEMM 重叠算子）；
-- 训练侧：Megatron-LM core_v0.21.0、Transformer Engine v2.22.0（[《带反向的算子》](/operators-with-backward.html)、[《融合优化器》](/fused-optimizer-operators.html)、[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html)，以及[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)里训练侧的重叠），torchtitan v0.5.0（《带反向的算子》《融合优化器》用到）；
+- 训练侧：Megatron-LM core_v0.21.0、Transformer Engine v2.22.0（[《带反向的算子》](/operators-with-backward.html)、[《融合优化器》](/fused-optimizer-operators.html)、[《低精度训练算子：FP8 与 NVFP4》](/low-precision-training-operators.html)，以及[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)里训练侧的重叠），torchtitan v0.5.0（《带反向的算子》《融合优化器》用到）；
 - SGLang、FlashInfer、Megatron-Bridge：只作对照（SGLang v1.0.1、FlashInfer v0.7.6.post1、Megatron-Bridge v0.8.0），版本在该处写明；
 - Triton：3.8.0（[《低比特线性层》](/low-bit-linear-layer-operators.html)、[《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html)、[《attention 后端与 KV cache（上）》](/attention-backends-layout-write-and-read.html)、[《线性注意力与 SSM（上）》](/linear-attention-and-ssm-prefill-and-decode-kernels.html)、[《MoE 层（上）》](/moe-layer-operators-computation-and-implementations.html)、[《通信算子》](/communication-operators-all-reduce-and-overlap.html)、[《采样算子》](/sampling-operators.html)和训练侧三篇里自己写的最小 kernel）；
 - 练习代码：在 PyTorch 2.2.2（CPU）上写成；用到 `torch.library.custom_op` 的脚本需要 PyTorch 2.4 及以上，`muon_optimizer.py` 里和 `torch.optim.Muon` 对照的一段需要 2.10 及以上。
@@ -731,7 +732,7 @@ vLLM IR 是 vLLM 在模型层和各家 kernel 之间加的一层函数式算子�
 | 13 | [采样算子——每步按请求选实现](/sampling-operators.html) | 按这一批请求的参数每步选实现，logits 改写和投机解码各在哪一步 |
 | 14 | [带反向的算子](/operators-with-backward.html) | 把一个推理算子变成训练算子要多交什么，反向有哪几种写法，怎样换进训练框架 |
 | 15 | [融合优化器](/fused-optimizer-operators.html) | AdamW 的几种实现差在哪，状态存在哪里、怎样进 checkpoint，Muon 怎样写 |
-| 16 | [FP8 训练算子：缩放系数从哪来](/fp8-training-operators.html) | 缩放系数有几种定法，跨步的状态带来哪些约束，反向怎样写，什么时候选哪种 recipe |
+| 16 | [低精度训练算子：FP8 与 NVFP4](/low-precision-training-operators.html) | 缩放系数有几种定法，跨步的状态带来哪些约束，反向怎样写，降到 4 位还要多做什么，什么时候选哪种 recipe |
 | 17 | [多实现的选择与回退](/multiple-implementations-selection-and-fallback.html) | 各套选择机制为什么并存，评判一个选择层看哪些条件，选不到时怎么办 |
 | 18 | [算子的运行与排障](/operator-runtime-and-troubleshooting.html) | 一次调用实际落到哪个实现，结果不对或变慢时先查什么 |
 | 19 | [系列总结与通关自测](/operator-development-series-recap-and-self-test.html) | 各篇连起来能不能答对、能不能动手 |
@@ -787,9 +788,9 @@ vLLM IR 是 vLLM 在模型层和各家 kernel 之间加的一层函数式算子�
 [^q30]: 优化器的状态是每个参数张量一份 `exp_avg`、`exp_avg_sq`（形状、类型、设备都和参数相同）和一个标量 `step`，存在优化器对象的 `self.state[p]` 字典里，第一次 `step()` 时才创建；Llama 3 8B 用 float32 时占 64.2 GB。它经 `optimizer.state_dict()` 进 checkpoint，键是参数的序号，加载时按构造优化器时的参数顺序对回去。丢了不报错：$$m$$、$$v$$ 从 0 重新累积，步数从 1 开始，头一段更新量和不中断的训练不同。详见[《融合优化器》的第二章](/fused-optimizer-operators.html#二adamw-的一步算什么)和[第九章](/fused-optimizer-operators.html#九优化器的状态)。
 [^q31]: for-loop 对每个参数张量做 9 次运算，N 个张量 9N 次，每个参数读写 80 字节（float32）；foreach 每个（设备，类型）组 9 次 `torch._foreach_*` 算子调用，读写量不变，另有一份和全部参数一样大的临时张量；fused 每组 2 次调用（`_foreach_add_` 加步数，`_fused_adamw_` 做其余全部），每个参数读写 28 字节，配合 `GradScaler` 时 32 字节。`fused`、`foreach` 都不指定时不会选 fused：参数在 `cuda`、`xpu`、`mtia` 等设备上时用 foreach，否则（包括 CPU）用 for-loop。详见[《融合优化器》的第六章](/fused-optimizer-operators.html#六pytorch-里的三种实现)。
 [^q32]: AdamW 每个数只看自己，瓶颈是读写显存，所以要融合成一个 kernel；Muon 把整个梯度矩阵的各个方向拉到差不多强，要做 5 次迭代、每次三次矩阵乘，瓶颈是运算，所以要用 bf16 的矩阵乘，把同形状的矩阵叠成一批一次算完。它只用在隐藏层的二维权重上，embedding、输出层和一维参数仍用 AdamW；矩阵切在几张卡上时，至少要把每次迭代的小矩阵跨卡求和。详见[《融合优化器》的第十一章](/fused-optimizer-operators.html#十一muon更新要做矩阵乘的优化器)。
-[^q33]: delayed scaling 的状态是每个 TE 模块的 `scale` 和 `amax_history`（`Linear` 前向 [3] 与 [L, 3]，反向 [2] 与 [L, 2]，L 默认 1024），存在模块的 `fp8_meta` 字典里，同时被 `FP8GlobalStateManager` 的全局缓冲引用；第一次在 FP8 上下文里前向时才按配方创建，所以不能登记成 buffer。它经 `get_extra_state()` 连同配方一起 pickle 成一个 `uint8` 张量，以 `<模块路径>._extra_state` 为键进 `state_dict`；TE v2.22.0 加载时默认拒绝这份 pickle，要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`。丢了不报错：scale 回到 1，小于约 0.0156 的数会变粗，不到约 0.001 的变成 0，和不中断的训练不同。详见[《FP8 训练算子：缩放系数从哪来》的第三章](/fp8-training-operators.html#三用历史定-scaledelayed-scaling)和[第四章](/fp8-training-operators.html#四有记忆带来的麻烦)。
-[^q34]: `Float8CurrentScaling` 用这一步整个张量的 amax，scale = 448 / amax，FP32；`Float8BlockScaling` 用这一步每块的 amax，块是 1×128（默认用于激活和梯度）或 128×128（默认用于权重），FP32 的 scale 默认向下取到 2 的整数次幂；`MXFP8BlockScaling` 每 32 个一块，scale 以 E8M0（1 字节，只存指数）保存。三者的状态类里没有张量，于是重计算不用换回状态，`_extra_state` 是空张量，CUDA Graph 下没有要放在回放之外的更新，`torch.compile` 可以用；current 只在序列并行时对要 all-gather 的张量做一次 all-reduce，按块和 MXFP8 不需要同步 scale。代价是 current 每次量化多读一遍输入，1×128、1×32 的块在训练时要从高精度输入量化行、列两份。选择：SM 10.x（数据中心的 Blackwell、Rubin）上用 MXFP8，SM 12.0 及以上用 current（两者都是 TE 在这类 GPU 上的默认）；SM 9.0、CUDA ≥ 12.9 且张量里有量级差很多（2.9 万倍以上）的部分时用按块；激活有尖峰或要 `torch.compile` 时不选 delayed。详见[《FP8 训练算子：缩放系数从哪来》的第五章](/fp8-training-operators.html#五用这一步定-scale)和[第九章](/fp8-training-operators.html#九te-的实现与怎样选)。
-[^q35]: 反向把「转成 FP8」当作不存在，照普通线性层做两次矩阵乘，得到对输入和对权重的梯度。前向存下 FP8 的 x、w 直接用，只新量化梯度；1×128、1×32 的块在反向要按另一个方向读，前向时就要从高精度输入再量化一份按列的。三次矩阵乘可以共用一个 kernel，前向、反向各注册成一个算子，用 `register_autograd` 连上，再装进模块。接进 TE：换 recipe 是换传给 `autocast` 的对象；只想换量化 kernel，写一个 `CustomRecipe`，给每个量化点返回自己的量化器；Megatron-LM 用 `--fp8-recipe custom` 引用它。验收不用 `gradcheck`，和 float32 的梯度、和参考实现各比一次。详见[《FP8 训练算子：缩放系数从哪来》的第八章](/fp8-training-operators.html#八反向再做两次矩阵乘)和[第十章第 4 节](/fp8-training-operators.html#4-把自己的量化-kernel-接进-tecustomrecipe)。
+[^q33]: delayed scaling 的状态是每个 TE 模块的 `scale` 和 `amax_history`（`Linear` 前向 [3] 与 [L, 3]，反向 [2] 与 [L, 2]，L 默认 1024），存在模块的 `fp8_meta` 字典里，同时被 `FP8GlobalStateManager` 的全局缓冲引用；第一次在 FP8 上下文里前向时才按配方创建，所以不能登记成 buffer。它经 `get_extra_state()` 连同配方一起 pickle 成一个 `uint8` 张量，以 `<模块路径>._extra_state` 为键进 `state_dict`；TE v2.22.0 加载时默认拒绝这份 pickle，要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`。丢了不报错：scale 回到 1，小于约 0.0156 的数会变粗，不到约 0.001 的变成 0，和不中断的训练不同。详见[《低精度训练算子：FP8 与 NVFP4》的第三章](/low-precision-training-operators.html#三用历史定-scaledelayed-scaling)和[第四章](/low-precision-training-operators.html#四有记忆带来的麻烦)。
+[^q34]: `Float8CurrentScaling` 用这一步整个张量的 amax，scale = 448 / amax，FP32；`Float8BlockScaling` 用这一步每块的 amax，块是 1×128（默认用于激活和梯度）或 128×128（默认用于权重），FP32 的 scale 默认向下取到 2 的整数次幂；`MXFP8BlockScaling` 每 32 个一块，scale 以 E8M0（1 字节，只存指数）保存。三者的状态类里没有张量，于是重计算不用换回状态，`_extra_state` 是空张量，CUDA Graph 下没有要放在回放之外的更新，`torch.compile` 可以用；current 只在序列并行时对要 all-gather 的张量做一次 all-reduce，按块和 MXFP8 不需要同步 scale。代价是 current 每次量化多读一遍输入，1×128、1×32 的块在训练时要从高精度输入量化行、列两份。选择：SM 10.x（数据中心的 Blackwell、Rubin）上用 MXFP8，SM 12.0 及以上用 current（两者都是 TE 在这类 GPU 上的默认）；SM 9.0、CUDA ≥ 12.9 且张量里有量级差很多（2.9 万倍以上）的部分时用按块；激活有尖峰或要 `torch.compile` 时不选 delayed。详见[《低精度训练算子：FP8 与 NVFP4》的第五章](/low-precision-training-operators.html#五用这一步定-scale)和[第十章](/low-precision-training-operators.html#十te-的实现与怎样选)。
+[^q35]: 反向把「转成 FP8」当作不存在，照普通线性层做两次矩阵乘，得到对输入和对权重的梯度。前向存下 FP8 的 x、w 直接用，只新量化梯度；1×128、1×32 的块在反向要按另一个方向读，前向时就要从高精度输入再量化一份按列的。三次矩阵乘可以共用一个 kernel，前向、反向各注册成一个算子，用 `register_autograd` 连上，再装进模块。接进 TE：换 recipe 是换传给 `autocast` 的对象；只想换量化 kernel，写一个 `CustomRecipe`，给每个量化点返回自己的量化器；Megatron-LM 用 `--fp8-recipe custom` 引用它。验收不用 `gradcheck`，和 float32 的梯度、和参考实现各比一次。降到 4 位用 `NVFP4BlockScaling`：权重 16×16 一个 scale，让前向和反向读到同一份数；梯度随机舍入，累加起来没有偏差；算权重梯度的两个输入先做随机 Hadamard 变换，变换在矩阵乘里自己抵消。末尾的层留在 BF16，速度不一定比 MXFP8 快，要先测（[第九章](/low-precision-training-operators.html#九降到-4-位nvfp4-训练多做的三件事)）。详见[《低精度训练算子：FP8 与 NVFP4》的第八章](/low-precision-training-operators.html#八反向再做两次矩阵乘)和[第十一章第 4 节](/low-precision-training-operators.html#4-把自己的量化-kernel-接进-tecustomrecipe)。
 [^q36]: 构造这一层时，量化方法类把它的形状和量化参数装成一份配置（权重类型 `uint4b8`、bf16 激活、group size 128、无 zero point），`choose_mp_linear_kernel` 沿 CUDA 的七个候选依次检查：类名在 `VLLM_DISABLED_KERNELS` 里的跳过；`is_supported` 不过的跳过；再调 `can_implement(config)`，第一个返回真的被选中。在 H100 上，`qkv_proj` 先被 `CutlassW4A8LinearKernel` 拒绝（要求 FP8 激活），再被 `MacheteLinearKernel` 接受；权重加载后被重排成 Machete 的布局，之后不能换。全都不能做时，把每个候选的拒绝理由拼成一条消息抛 `ValueError`，不静默回退：这张表里没有参考实现。详见[《多实现的选择与回退》的第二章](/multiple-implementations-selection-and-fallback.html#二一次选择)。
 [^q37]: 四个条件：有序的候选，平台给默认值、部署者可以覆盖；实现自己声明能力；表尾有一个必定成功的实现；选择结果可解释、可观测，成功时也能说明为什么没选更靠前的。v0.35.0 里没有一套四条全满足：已弃用的 IR 优先级表满足前三条；低比特线性层和 MoE 的 oracle 有表和能力声明，但部署者只能删候选或指定一个，mixed precision 等几张表没有兜底；attention、线性层、MoE 选中了谁都在 info 级的汇总表里，差在理由：attention 和 MoE 的在 debug 日志里，线性层选成功时丢弃；all-reduce 和采样有兜底，每次调用选了谁却没有记录；`CustomOp` 只有平台到方法的固定映射。详见[《多实现的选择与回退》的第四章](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足四条)。
 [^q38]: 不开编译时依次经过六站：模型层的 `RMSNorm`（一个 `CustomOp`，构造时在 CUDA 上选定 `forward_cuda`）；`forward_cuda` 里的批不变检查，不开就调 `forward_native`；IR 算子 `ir.ops.rms_norm`；按候选表 `["vllm_c", "native"]` 从前往后问，选出 `vllm_c`；`vllm_c` 分配输出、调用 `torch.ops._C.rms_norm`，这里才第一次经过 PyTorch 的 Dispatcher，按 CUDA 键查到注册的函数；最后启动 `csrc/layernorm_kernels.cu` 里的 CUDA kernel。开编译（默认）时，`CustomOp` 被关掉，IR 算子被记成图节点，`VllmIRLoweringPass` 查同一张候选表（这时默认是 `["native"]`）选中 `native`，把节点替换成一串 PyTorch 原语，由 Inductor 融合生成 Triton kernel。详见[《算子的运行与排障》的第二章](/operator-runtime-and-troubleshooting.html#二一次调用经过哪几站)。

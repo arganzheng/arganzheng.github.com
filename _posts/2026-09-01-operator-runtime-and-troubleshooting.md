@@ -731,7 +731,7 @@ Backends selected for LlamaForCausalLM (<模型名>):
 | [all-reduce](/communication-operators-all-reduce-and-overlap.html#2-确认线上用的是哪个) | `Using […] all-reduce backends (in dispatch order) …`，只列候选 | 无，拿消息大小去对 |
 | [采样](/sampling-operators.html#2-确认走了哪条路) | `Using FlashInfer for top-p & top-k sampling.` 或回退告警 | 无，看这批请求的参数 |
 | [融合优化器](/fused-optimizer-operators.html#十测试与验收) | 无 | `param_groups` 里的 `fused`、`foreach` |
-| [FP8 训练](/fp8-training-operators.html#2-验收清单) | 无 | `fp8_meta["recipe"]`，转出来的张量类型 |
+| [FP8 训练](/low-precision-training-operators.html#2-验收清单) | 无 | `fp8_meta["recipe"]`，转出来的张量类型 |
 
 表：各类算子确认实际实现的办法（vLLM v0.35.0；后两行对着 PyTorch v2.14.0 与 Transformer Engine v2.22.0）
 
@@ -923,8 +923,8 @@ self.input_layernorm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)     
 
 | 现象 | 多半是 | 怎样确认 | 怎样修 |
 |---|---|---|---|
-| 开重计算后损失变差，关掉就好 | 两遍前向不一样：随机数没恢复，或 FP8 的 scale 已经更新 | 同一个种子，开、关各跑一步，比梯度 | 从默认发生器取随机数；FP8 用 `te.checkpoint`（[《带反向的算子》](/operators-with-backward.html#2-有随机数时要先恢复)、[《FP8 训练算子》](/fp8-training-operators.html#2-重计算第二遍前向要用第一遍的状态)） |
-| 从 checkpoint 恢复后损失跳一下 | 状态没存或没读回：优化器的 `m`、`v`，FP8 的 scale 和历史 | 存、读、再走一步，和不中断的比 | 把状态放进 `state_dict`（[《融合优化器》](/fused-optimizer-operators.html#1-存进-checkpoint)、[《FP8 训练算子》](/fp8-training-operators.html#1-要进-checkpoint)） |
+| 开重计算后损失变差，关掉就好 | 两遍前向不一样：随机数没恢复，或 FP8 的 scale 已经更新 | 同一个种子，开、关各跑一步，比梯度 | 从默认发生器取随机数；FP8 用 `te.checkpoint`（[《带反向的算子》](/operators-with-backward.html#2-有随机数时要先恢复)、[《低精度训练算子：FP8 与 NVFP4》](/low-precision-training-operators.html#2-重计算第二遍前向要用第一遍的状态)） |
+| 从 checkpoint 恢复后损失跳一下 | 状态没存或没读回：优化器的 `m`、`v`，FP8 的 scale 和历史 | 存、读、再走一步，和不中断的比 | 把状态放进 `state_dict`（[《融合优化器》](/fused-optimizer-operators.html#1-存进-checkpoint)、[《低精度训练算子：FP8 与 NVFP4》](/low-precision-training-operators.html#1-要进-checkpoint)） |
 | 同样的输入跑两次，梯度最后几位不同 | 反向里用原子加，先后不定 | 同一输入算两遍反向，逐位比 | 分两步加（[《带反向的算子》](/operators-with-backward.html#3-分两步加每次结果都一样)）；只是最后几位不同，也可以接受 |
 | 损失一直降得慢，换任何设置都一样 | 自己写的反向公式漏了一项 | 用 float64 跑 `gradcheck` | 改公式（[《带反向的算子》](/operators-with-backward.html#4-用-gradcheck-查公式)） |
 | 自己写的优化器录进 CUDA Graph 后，更新量不对 | 步数由 Python 计数，回放时停住 | 看 `state["step"]` 有没有涨 | 步数放进 GPU 上的张量。PyTorch 自带的没设 `capturable=True` 会直接报错（[《融合优化器》](/fused-optimizer-operators.html#3-cuda-graph-要-capturable)） |
