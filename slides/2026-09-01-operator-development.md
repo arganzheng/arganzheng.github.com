@@ -63,8 +63,9 @@ transition: slide
 
 <aside class="notes" markdown="1">
 原文 /operator-implementation-routes.html，图在第四章第 1 节。
-两个问题（第二章第 1 节）：kernel 从哪来，三条路线（原语组合、直接手写、调外部库）；怎样和前后融合，三种办法（编译器自动融合、图上按模式替换、在模型代码里直接调融合算子）。编译器自动融合不算实现路线：交出的还是那份原语代码，开不开编译是部署时的开关。「图上按模式替换」自己不产出 kernel。
-例子是「加残差、RMSNorm、静态 FP8 量化」三步（第二章第 3 节）：玩具那一行用原语（融合或不融合）和手写 kernel（两个或一个融合 kernel）各走一遍，FP8 结果都是 [88, 88, 448, 352]。CPU eager 追踪到 16 次 ATen 调用，逐步物化每元素 87 字节，融成一个 kernel 是 7 字节；约 1.1 FLOP/B，远小于 H100 的约 20 FLOP/B，这段带宽受限，融合比单点快重要（第二章第 2、4 节，第三章第 1 节）。
+先分清两个词（第二章第 1 节）：算子说的是算什么，kernel 说的是在某种硬件上怎么算。一个算子可以有多种实现，一个 kernel 也可以做完几个算子。
+两个问题（第二章第 2 节）：kernel 从哪来，三条路线（原语组合、直接手写、调外部库）；怎样和前后融合，三种办法（编译器自动融合、图上按模式替换、在模型代码里直接调融合算子）。编译器自动融合不算实现路线：交出的还是那份原语代码，开不开编译是部署时的开关。「图上按模式替换」自己不产出 kernel。
+例子是「加残差、RMSNorm、静态 FP8 量化」三步（第二章第 4 节）：玩具那一行用原语（融合或不融合）和手写 kernel（两个或一个融合 kernel）各走一遍，FP8 结果都是 [88, 88, 448, 352]。CPU eager 追踪到 16 次 ATen 调用，逐步物化每元素 87 字节，融成一个 kernel 是 7 字节；约 1.1 FLOP/B，远小于 H100 的约 20 FLOP/B，这段带宽受限，融合比单点快重要（第二章第 3、5 节，第三章第 1 节）。
 同一张图里 RMSNorm 由 Inductor 生成、没量化的矩阵乘由 cuBLAS 做、attention 调 FlashAttention 或 FlashInfer，三者共存。把整个模型导出给 TensorRT、ONNX Runtime 是整图级的另一类，vLLM 不走（第四章第 4 节）。
 </aside>
 
@@ -85,7 +86,7 @@ transition: slide
 <aside class="notes" markdown="1">
 原文第四章第 1 节。字节数按主体张量每次读写只计一遍，是数据搬运模型，不是实测。
 图上按模式替换的例子：`RMSNormQuantFusionPass` 把子图换成 `_C.fused_add_rms_norm_static_fp8_quant`。调外部库的例子：ROCm 上 AITER 的加残差与 RMSNorm；Blackwell 上 FlashInfer 的 `add_rmsnorm_fp4quant`。
-直接手写交的是 kernel、Python 入口、对拍测试，每块硬件、每种组合各一份。调外部库交的是封装、版本钉和能力声明（第二章第 6 节）；换来不用随硬件换代写 kernel，锁定的是库的布局约定、版本和功能边界。
+直接手写交的是 kernel、Python 入口、对拍测试，每块硬件、每种组合各一份。调外部库交的是封装、版本钉和能力声明（第二章第 7 节），库里的 kernel 多半也是手写的，只是由库的维护者写；换来不用随硬件换代写 kernel，锁定的是库的布局约定、版本和功能边界。
 融合的第三种办法不依赖编译：v0.35.0 的 `LlamaMLP.forward` 在模型代码里直接调「激活 + 量化」的融合 kernel。
 </aside>
 

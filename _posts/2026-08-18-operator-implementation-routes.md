@@ -5,7 +5,7 @@ title: "算子开发（01）：算子的实现路线"
 subtitle: "Operator Implementation Routes: Composing Primitives, Hand-Written Kernels, External Libraries, and How They Fuse"
 tags: [Operator, Kernel, vLLM, PyTorch, Inductor, FlashInfer, AI-Infra]
 catalog: true
-updated: 2026-12-30
+updated: 2027-01-02
 date: 2026-08-18
 ---
 
@@ -20,7 +20,7 @@ date: 2026-08-18
 
 后面各篇讲低比特线性层、attention 后端、MoE 层「现有几种实现各是怎么做的」时，用的就是这些名字。
 
-例子保持最小：Llama 解码层里带残差的那次归一化，并假设模型是 FP8 静态量化的（激活用一个 per-tensor 的 scale；FP8 和 scale 是什么，第二章第 3 节讲）：
+例子保持最小：Llama 解码层里带残差的那次归一化，并假设模型是 FP8 静态量化的（激活用一个 per-tensor 的 scale；FP8 和 scale 是什么，第二章第 4 节讲）：
 
 ```python title="vllm/model_executor/models/llama.py：LlamaDecoderLayer.forward 里带残差的归一化（v0.35.0，节选）"
 hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
@@ -44,7 +44,7 @@ hidden_states = self.mlp(hidden_states)
 
 ## 一、总览
 
-前两章各回答一个问题：第二章看一个 kernel 从哪来，第三章看它怎样和前后的算子合在一起。两个问题的答案可以自由组合，所以第四章把它们放进一张表，再给出一段计算怎么选的判断。
+前两章各回答一个问题：第二章看一个 kernel 从哪来，第三章看它怎样和前后的算子合在一起。两个问题的答案可以自由组合，所以第四章把它们放进一张表，再给出一段计算怎么选的判断。算子和 kernel 这两个词，在[第二章第 1 节](#1-什么是算子什么是-kernel)先说清楚。
 
 有三件事不在这一篇。kernel 写好之后怎样接进 PyTorch 和 vLLM，在[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html)；用哪种语言写，在 GPU Kernel 工程系列的[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-nine-ways.html)；接进去以后运行时还要付哪些代价，在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
 
@@ -52,7 +52,7 @@ hidden_states = self.mlp(hidden_states)
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：一个 kernel 从哪来，怎样和前后的算子融合，一段计算怎么选
 flowchart TB
-    C2["<b>三条实现路线：一个 kernel 从哪来（第二章）</b><br/>• 先讲 GPU 怎样执行 kernel、为什么数读写的字节<br/>• 原语组合：参考实现本身就能跑<br/>• 直接手写：在一个 kernel 里做完三步<br/>• 调外部库：只写一层封装"]
+    C2["<b>三条实现路线：一个 kernel 从哪来（第二章）</b><br/>• 先分清算子和 kernel，再讲为什么只数读写的字节<br/>• 原语组合：参考实现本身就能跑<br/>• 直接手写：在一个 kernel 里做完三步<br/>• 调外部库：只写一层封装"]
     C3["<b>和前后的算子融合：少读写几遍显存（第三章）</b><br/>• 编译器自动融合：Inductor 把原语合成一个 kernel<br/>• 图上按模式替换：认出子图，换成手写的融合 kernel<br/>• 在模型代码里直接调融合算子"]
     C4["<b>一段计算怎么选（第四章）</b><br/>• 三条路线 × 三种融合办法的组合表<br/>• 融合交给编译器，还是写进模型代码<br/>• 判断图：从一段计算走到一种做法<br/>• 边界：把整个模型导出给图编译器"]
     C2 -- "单个 kernel 有了，和前后的算子还能不能合" --> C3
@@ -71,7 +71,7 @@ flowchart TB
 
 | 章节 | 标题 | 内容 |
 |---|---|---|
-| 二 | 三条实现路线 | 两个问题；GPU 怎样执行一个 kernel，为什么数字节；例子的场景与手算；原语组合；直接手写；调外部库 |
+| 二 | 三条实现路线 | 什么是算子，什么是 kernel；两个问题；GPU 怎样执行一个 kernel，为什么数字节；例子的场景与手算；原语组合；直接手写；调外部库 |
 | 三 | 和前后的算子融合 | 编译器自动融合；图上按模式替换与 `FUSED_OPS` 表；在模型代码里直接调与 `maybe_fused_act_quant`；三种办法对比 |
 | 四 | 一段计算怎么选 | 路线与融合办法的组合；融合交给编译器还是写进模型代码；判断图；整模型导出的边界 |
 
@@ -81,7 +81,55 @@ flowchart TB
 
 本章用「加残差、RMSNorm、量化成 FP8」三步把三条路线各走一遍。三步的语义由只用 PyTorch 原语写的参考实现给出，别的做法都要和它对得上。
 
-### 1. 两个问题：kernel 从哪来，怎样和前后的算子融合
+### 1. 什么是算子，什么是 kernel
+
+**算子**（operator）说的是**算什么**：有名字、有输入输出、有计算规则。例如 RMSNorm 这个算子，规则是每个数除以这一行的均方根，再乘权重。输入 `[1, 2, 3, 4]`，均方根约 2.739，权重全取 1 时输出约 `[0.365, 0.730, 1.095, 1.461]`。用什么硬件、分几步算，都不改变这个结果的定义。
+
+**kernel** 说的是**在某种硬件上怎么算**：一段真正执行计算的程序。本系列不特别说明时指 GPU kernel，也就是由 CPU 启动、由成千上万个 GPU 线程同时执行的一个函数。CPU 上做计算的函数也叫 kernel，例如 oneDNN 里的矩阵乘。
+
+两者不是一一对应的，两个方向都可以是一对多：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：算子和 kernel 不是一一对应：一个算子可以有多种实现，一个 kernel 也可以做完几个算子
+flowchart TB
+    subgraph ONE["一个算子，多种实现"]
+        direction TB
+        OP["<b>算子 RMSNorm</b><br/>• 输入一行数和权重<br/>• 每个数除以均方根，再乘权重"]
+        K8["<b>用 PyTorch 原语拼</b><br/>• 平方、求均值、乘系数……<br/>• 逐个执行，启动 8 个 kernel"]
+        K1["<b>手写一个 CUDA kernel</b><br/>• rms_norm<br/>• 启动 1 个 kernel"]
+        OP --> K8
+        OP --> K1
+    end
+    subgraph MANY["几个算子，一个 kernel"]
+        direction TB
+        A["<b>算子：加残差</b>"]
+        N["<b>算子：RMSNorm</b>"]
+        Q["<b>算子：量化成 FP8</b>"]
+        F["<b>一个融合 kernel</b><br/>• fused_add_rms_norm_static_fp8_quant<br/>• 三步一次做完，启动 1 个 kernel"]
+        A --> F
+        N --> F
+        Q --> F
+    end
+    ONE ~~~ MANY
+    classDef op fill:#e3f2fd,stroke:#1565c0
+    classDef k fill:#fff3e0,stroke:#b45309
+    class OP,A,N,Q op
+    class K8,K1,F k
+```
+
+**说明**（蓝色是算子，橙色是 kernel）：
+
+- **一个算子可以有多种实现**：结果要对得上，快慢可以差很多。「三条实现路线」讲的就是这些实现从哪来；
+- **一个 kernel 可以做完几个算子**：这就是融合，[第三章](#三和前后的算子融合)讲；
+- **原语也是算子**：指 PyTorch 自带的基础算子，如 `add`、`pow`、`mean`，各有现成的 kernel。大一点的算子可以用它们拼出来；
+- **有的算子不启动 kernel**：例如 `view` 只改形状信息，不碰数据。
+
+> [!NOTE] PyTorch 的 Dispatcher 说的 kernel 是另一个意思
+>
+> Dispatcher 是 PyTorch 里按设备等条件挑选实现的部件。它说「选中一个 kernel」，指的是选中表里注册的一个 C++ 函数，这个函数可能再去启动一个或几个 GPU kernel，也可能一个都不启动。本文的 kernel 都指真正做计算的那段程序。
+
+### 2. 两个问题：kernel 从哪来，怎样和前后的算子融合
 
 给一段计算找实现，要先后回答两个问题。第一个是 **kernel 从哪来**，答案就是三条实现路线：
 
@@ -108,14 +156,14 @@ Table: 和前后算子融合的办法
 
 - **编译器自动融合不算第四条实现路线**：写算子的人交出的还是那份原语代码，开不开编译是部署时的开关。kernel 确实由编译器新生成，但那是融合的结果；
 - **图上按模式替换也不算**：它自己不产出 kernel，只是把已有的融合 kernel 接进编译图；
-- **直接手写和调外部库，看 kernel 由谁写、谁维护**，不看 Python 里怎么调。`_C.rms_norm` 在 Python 里也是一次函数调用，但 kernel 在 vLLM 自己的 `csrc/` 里，算直接手写；`from flashinfer import …` 调的 kernel 由 FlashInfer 维护，算调外部库；
+- **直接手写和调外部库，看 kernel 由谁写、谁维护**，不看 Python 里怎么调。`_C.rms_norm` 在 Python 里也是一次函数调用，但 kernel 在 vLLM 自己的 `csrc/` 里，算直接手写；`from flashinfer import …` 调的 kernel 由 FlashInfer 维护，算调外部库。库里的 kernel 多半也是人手写的，只是写的人不是你；
 - 本章的三条路线先不管融合，只看一段计算自己怎么实现；融合在[第三章](#三和前后的算子融合)。
 
-### 2. GPU 怎样执行一个 kernel，为什么只数读写的字节
+### 3. GPU 怎样执行一个 kernel，为什么只数读写的字节
 
 后面比较各种做法时，只数两样：启动了几个 kernel，读写了多少字节显存。这一节说明原因。
 
-#### 2.1 线程怎样分组，数据放在哪
+#### 3.1 线程怎样分组，数据放在哪
 
 一次 kernel 启动开出一个 **grid**。grid 由若干**线程块**（block）组成，每个 block 里有几十到上千个线程：
 
@@ -139,7 +187,7 @@ Table: H100 的存储层次（量级）
 
 grid、block、thread 的细节见 GPU Kernel 工程系列的[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html#三线程层级gridblockthread)，共享内存与 block 内同步见[《按行归约（上）——共享内存与 reduction》](/row-wise-reduction-shared-memory.html#三共享内存跨-warp-交换数据)。
 
-#### 2.2 算得慢，还是搬得慢
+#### 3.2 算得慢，还是搬得慢
 
 一段计算的耗时，看它更受算力限制还是更受显存带宽限制。衡量的是**算术强度**：每读写 1 字节做几次浮点运算（FLOP/B）。
 
@@ -149,7 +197,7 @@ GPU 自己也有一个比值：峰值算力 ÷ 显存带宽。H100 SXM 不用 Te
 
 模型的完整讲法见[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html#六roofline-与硬件代际)，融合为什么只省字节见[《融合与 MoE——GEMM 之外的 kernel》](/fused-and-moe-kernels.html#三融合省的是往返显存)。
 
-### 3. 例子：加残差、RMSNorm、量化三步
+### 4. 例子：加残差、RMSNorm、量化三步
 
 后面三节都用同一个例子。这一节先讲清场景，再把三步在四个数上算一遍。
 
@@ -168,11 +216,11 @@ GPU 自己也有一个比值：峰值算力 ÷ 显存带宽。H100 SXM 不用 Te
 - 第三个数 1.85938 乘 250 是 464.8，超过 448，被截成 448：标定 scale 时见过的最大值是 448 × 0.004 = 1.792，这一行比它大。转成 FP8 后，矩阵乘看到的这一行相当于 [0.352, 0.352, 1.792, 1.408]（每个数乘回 0.004）；
 - 三步里只有第二步要看整行，第一步和第三步都只看自己那个元素。所以**三步可以合进一个「一行交给一组线程」的 kernel**，至于由谁、在什么时候把它们合起来，是第三章的内容。
 
-### 4. 原语组合：参考实现本身就能跑
+### 5. 原语组合：参考实现本身就能跑
 
 原语组合是只用 PyTorch 原语写，不写任何 kernel。
 
-#### 4.1 三步的参考实现
+#### 5.1 三步的参考实现
 
 前两步在 `vllm/ir/ops/layernorm.py`：
 
@@ -210,7 +258,7 @@ out = out.clamp(_FP8_MIN, _FP8_MAX).to(_FP8_DTYPE)
 - `_FP8_MIN`、`_FP8_MAX` 是 ±448，`_FP8_DTYPE` 在 NVIDIA GPU 上是 `torch.float8_e4m3fn`；
 - 这份参考实现就是 vLLM 里名叫 `native` 的那个实现，也是其他实现的对拍基准（[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#六测试与验收)）。
 
-#### 4.2 量化的 scale 有三种粒度
+#### 5.2 量化的 scale 有三种粒度
 
 上面代码里的 `group_broadcast` 把 scale 扩展成能和 `x` 逐元素相乘的形状：静态 per-tensor 的 scale 只有一个数，不用扩展；按组量化时每组一个 scale，要先沿组内方向复制。三种粒度的 scale 形状如下：
 
@@ -222,7 +270,7 @@ out = out.clamp(_FP8_MIN, _FP8_MAX).to(_FP8_DTYPE)
 - 本文的例子是最左边那种：一个离线标定的数，量化就是「乘它的倒数、截断、转 FP8」三个逐元素操作；
 - 动态 per-token 和 per-group 要先求每行或每组的绝对值最大值，再除以 448 得到 scale，这一步本身是一次规约。[块量化模型](/stateless-operators-rmsnorm-activation-and-rope.html#3-例外单点快得多时打开-customop-再用融合-pass-补回来)用的是最右边那种。
 
-#### 4.3 不融合时要读写多少
+#### 5.3 不融合时要读写多少
 
 eager 模式是不开编译时 PyTorch 的执行方式：Python 每调用一个原语，就立刻启动一个 kernel，算出一个完整的结果张量写进显存，下一个原语再从显存读回来。这样把中间结果整块写出去，叫**物化**（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#1-从-eager-到图)）。
 
@@ -264,7 +312,7 @@ Table: CPU eager 追踪：加残差、RMSNorm、静态 FP8 量化的 16 次 ATen
 - 逐步物化中间结果时，每元素账面读写 87 字节，T = 64 时是 262,144 × 87 B = 21.75 MiB。若只计主体输入输出的一次读写，则只有读 `x`、`residual` 和写新 `residual`、FP8 输出：每元素 2 + 2 + 2 + 1 = 7 B，即 1.75 MiB。两者相差的是中间张量的读写账，不是实测显存流量；
 - 这两个数之间的差距就是融合能省的上限。7 字节是只计主体输入输出的口径，不限定生成代码实际读几遍。
 
-#### 4.4 哪些硬件能跑
+#### 5.4 哪些硬件能跑
 
 这条路线省的是自己写 kernel，前提是这块硬件上已经有人把这些原语的 kernel 实现好。同一个 `torch.add`，在不同硬件上由不同的人提供 kernel：
 
@@ -296,11 +344,11 @@ flowchart LR
 
 **后面几类算子里的例子**：每类算子都留着一份原语写的实现当基准和兜底，例如激活的 `SiluAndMul.forward_native`、RoPE 的 `RotaryEmbedding.forward_static`（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-激活与-rope-的参考实现)）。训练侧 `torch.optim.AdamW` 的 for-loop 和 foreach 两种实现也是原语组合（[《融合优化器》](/fused-optimizer-operators.html)）。
 
-### 5. 直接手写：在 kernel 里把三步做完
+### 6. 直接手写：在 kernel 里把三步做完
 
 第二条路线是自己写 kernel。三步可以各写一个，也可以一次写进同一个 kernel。
 
-#### 5.1 一行怎样分给线程
+#### 6.1 一行怎样分给线程
 
 vLLM 的 `csrc/layernorm_quant_kernels.cu` 里就有一个把三步做完的 CUDA kernel：
 
@@ -349,13 +397,13 @@ for (int idx = threadIdx.x; idx < hidden_size; idx += blockDim.x) {
 - 第二个循环重新读一遍刚写回的 `residual`（这一行 8 KiB，多半还在缓存里），[先把归一化结果舍入到输入的数据类型](#k-round)，再[乘 scale 的倒数并转 FP8](#k-quant)。`scaled_fp8_conversion` 做的就是「乘 `scale_inv`、截到 ±448、用硬件指令转 FP8」；
 - 这个 kernel 只认「加残差 + RMSNorm + 静态 per-tensor FP8 量化」这一种组合。换成动态 per-token 量化，要另一个 kernel（`rms_norm_dynamic_per_token_quant`）。
 
-#### 5.2 输出和参考实现差一格
+#### 6.2 输出和参考实现差一格
 
 图里第三个数的归一化结果是 1.86719，参考实现算出来是 1.85938，差了 bf16 的一个最小单位（0.0078125）：kernel 在 fp32 里连乘 `x × s_variance × w` 后舍入一次，参考实现先舍入成 bf16 再乘 `weight`，又舍入一次。两者乘 250 都超过 448，FP8 结果都是 448；其余三个数两边相同。
 
 源码注释说先舍入到 `scalar_t` 再量化，是为了在 FP8 的边界上和「先归一化、再单独量化」的组合路径结果一致：组合路径里量化 kernel 读到的就是 bf16 的归一化结果。**手写 kernel 不仅要快，还要和参考实现对得上。**
 
-#### 5.3 要交什么，用什么写
+#### 6.3 要交什么，用什么写
 
 走这条路线，要交的不止 kernel：
 
@@ -375,11 +423,17 @@ vLLM v0.35.0 里手写 kernel 用到的语言有这些：
 
 **后面几类算子里的例子**：低比特线性层的 Marlin（`csrc/quantization/marlin/`，CUDA C++，[《低比特线性层》](/low-bit-linear-layer-operators.html)）；MoE 的 Triton 专家实现（`fused_moe/experts/triton_moe.py`，[《MoE 层（上）——算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)）；自定义 all-reduce（`csrc/custom_all_reduce.cu`，[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)）。训练侧「前向、反向各一个手写融合 kernel」是写反向的五种方式之一（[《带反向的算子》](/operators-with-backward.html)）。
 
-### 6. 调外部库：用别人写好的 kernel，自己只写一层封装
+### 7. 调外部库：用别人写好的 kernel，自己只写一层封装
 
 第三条路线是不写 kernel，调厂商或社区库里现成的。
 
-#### 6.1 vLLM 调了哪些库
+库里的 kernel 也是别人写出来的，大多就是上一节那样手写的，或者用代码模板生成的。那为什么单算一条路线？因为三条路线分的不是 kernel 用什么技术写，而是**由谁写、谁维护，你要交什么**：
+
+- **原语组合**：你不产生新的 kernel，用的是 PyTorch 已有的。这些 kernel 同样是别人手写的，或者来自 cuBLAS 这样的库；
+- **直接手写**：kernel 归你，换一代硬件要你自己改；
+- **调外部库**：kernel 归库的维护者，你只写封装、钉版本、声明能力。
+
+#### 7.1 vLLM 调了哪些库
 
 vLLM v0.35.0 里的矩阵乘、attention、MoE 的专家计算，大部分是这样来的：
 
@@ -402,7 +456,7 @@ Table: vLLM v0.35.0 调用的外部 kernel 库（节选）
 1. **ROCm 上的加残差和 RMSNorm**：AITER 有现成的 kernel，vLLM 把它登记成 `rms_norm` 的一个候选实现，名叫 `aiter`。部署者设了 `VLLM_ROCM_USE_AITER=1`、又录 CUDA Graph 时，ROCm 平台把它排到候选名单最前（[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#五由什么开关选到哪种实现)）；
 2. **Blackwell 上的三步合一**：模型用 NVFP4 量化时，FlashInfer 库里有一个函数 `add_rmsnorm_fp4quant`，一次调用做完加残差、RMSNorm 和 NVFP4 量化。vLLM 把它包成一个 PyTorch 算子，再由第三章第 2 节的 `RMSNormQuantFusionPass` 换进图。
 
-#### 6.2 一层封装里有什么
+#### 7.2 一层封装里有什么
 
 封装做的事总是三步：把张量整理成库要的样子，调库函数，结果写回引擎给的缓冲区。上面第 2 处是这样一层封装：
 
@@ -474,7 +528,7 @@ if (
 
 AITER 那一处同样是这三样：封装是 `vllm/kernels/aiter_ops.py` 里的 `_rocm_aiter_rmsnorm2d_fwd_with_add_impl`，注册在 `vllm_aiter` 这个算子库下；能力声明写成一个函数，只接受 fp16、bf16、不带 `variance_size`、并且能不拷贝就摊平成二维的输入，别的输入退回名单里的下一个实现。
 
-#### 6.3 换来什么，锁定什么
+#### 7.3 换来什么，锁定什么
 
 - **换来什么**：kernel 不用自己写，也不用自己随硬件换代去调。上表里的库各自贴着一类硬件：cuBLAS 和 FlashInfer 跟着 NVIDIA 的新架构，AITER 跟着 AMD 的，oneDNN、zentorch 跟着 CPU 的指令集；
 - **锁定什么**：布局和接口由库定。上面的封装里有一个张量 `block_scale_unswizzled`，库在这种调用下并不写它，但库的参数检查要求它存在且尺寸完整，替换函数里只好每次分配一个（源码注释写明了这一点）。AITER 的归一化只收稠密的二维输入，封装要先判断摊平是不是免费的。库升级慢于 PyTorch 或 CUDA 时，整个引擎的升级要等它；
@@ -491,7 +545,13 @@ AITER 那一处同样是这三样：封装是 `vllm/kernels/aiter_ops.py` 里的
 
 #### 1.1 三步在编译时经过哪几站
 
-模型里「加残差 + RMSNorm」调的是 `ir.ops.fused_add_rms_norm`。它是登记在 vLLM 里的一个算子，名下有几份实现：`native` 是上一章的参考实现，`vllm_c` 是手写 kernel。用哪一份由一张**优先级表**定：从前往后，取第一个能用的。这类算子在下文叫 **IR 算子**（[机制与现状](/operator-integration-pytorch-and-vllm.html#4-多一层的写法vllm-ir已弃用)）。
+模型里「加残差 + RMSNorm」调的是 `ir.ops.fused_add_rms_norm`。这里的 `ir` 是 vLLM IR，源码在 `vllm/ir/`：vLLM 在模型层和各家 kernel 之间加的一层。`fused_add_rms_norm` 是注册在这一层里的一个算子，名下有几份实现：`native` 是上一章的参考实现，`vllm_c` 是手写 kernel。用哪一份由一张**优先级表**定：从前往后，取第一个能用的。注册在 vLLM IR 里的算子，下文叫 **IR 算子**。
+
+> [!NOTE] vLLM IR 已弃用，这里为什么还要讲
+>
+> - **就是总纲里说的那个已弃用的 vLLM IR**。本文引用的 v0.35.0 里，RMSNorm 仍然经过它，读这一版的编译流程绕不开；
+> - **新算子不要再往里加**。上游的方向是去掉这一层，平台的选择写回 `CustomOp`。机制见[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#4-多一层的写法vllm-ir已弃用)；
+> - **不要和编译器泛称的 IR 混淆**。IR 是 intermediate representation（中间表示）的缩写，下面的 FX 图也是一种 IR，它属于 PyTorch，没有弃用。
 
 > [!NOTE] 背景：torch.compile 的三段
 >
@@ -558,7 +618,7 @@ def forward(self, x_1, residual_1, weight_1, scale_1):
     return (_to_copy_5, _to_copy_2)
 ```
 
-输出里每行末尾原本还有 `;  x_1 = None` 这类标记（FX 生成代码时标出「这个变量之后不再用」），这里去掉了。16 个节点和[第二章第 4 节](#4-原语组合参考实现本身就能跑) eager 下的 16 次调用一一对应。图里最关键的依赖是：同一行后半段要等这一行的均方，别的行不必等。
+输出里每行末尾原本还有 `;  x_1 = None` 这类标记（FX 生成代码时标出「这个变量之后不再用」），这里去掉了。16 个节点和[第二章第 5 节](#5-原语组合参考实现本身就能跑) eager 下的 16 次调用一一对应。图里最关键的依赖是：同一行后半段要等这一行的均方，别的行不必等。
 
 ![加残差、RMSNorm、静态 FP8 量化的 16 个 FX 节点与单 kernel 融合示意](/img/in-post/operator-implementation-routes-fx-fused.svg)
 
@@ -609,7 +669,7 @@ vLLM 的配置文档把这一点写成了默认值的依据：`CompilationConfig
 
 ### 2. 图上按模式替换：认出一段子图，换成手写的融合 kernel
 
-第 1 节是编译器**生成** kernel，这一节是 vLLM 选用一个**已有**的 kernel。「加残差 + RMSNorm + FP8 量化」这种常见组合，vLLM 手里已经有一个写好的 CUDA kernel，就是第二章第 5 节那一个。图上按模式替换也要开编译，做法和编辑器里的「查找并替换」一样：
+第 1 节是编译器**生成** kernel，这一节是 vLLM 选用一个**已有**的 kernel。「加残差 + RMSNorm + FP8 量化」这种常见组合，vLLM 手里已经有一个写好的 CUDA kernel，就是第二章第 6 节那一个。图上按模式替换也要开编译，做法和编辑器里的「查找并替换」一样：
 
 - **查找的是一小段图**：「一个 `fused_add_rms_norm` 节点，它的归一化输出接着进一个静态 FP8 量化节点」，这一小段叫**模式**；
 - **替换成的是一个节点**：调用 `_C.fused_add_rms_norm_static_fp8_quant`；
@@ -700,7 +760,7 @@ if hasattr(torch.ops._C, "rms_norm_per_block_quant"):
 
 - 本文的例子是[第二项](#fo-static)：键（`kFp8StaticTensorSym`，`True`），即静态 per-tensor 的对称 FP8 量化、带残差，值就是那个手写融合算子；
 - [按组量化](#fo-block)的四项只在 `_C` 扩展里编了 `rms_norm_per_block_quant` 时才加进表（它只有 CUDA 版本），分组大小 128 和 64、有无残差共用一个算子；
-- 一共 8 项，值都是 vLLM 自己写的 CUDA kernel。换进图的 kernel 也可以来自外部库：同一个 pass 在 [Blackwell](# "tip: NVIDIA 继 Hopper（H100）之后的一代 GPU 架构，B200 属于这一代，架构号 sm100。") 上、装了 FlashInfer 时，还会注册「`fused_add_rms_norm` + [NVFP4](# "tip: NVIDIA 的 4 位浮点量化格式：每 16 个元素一组，共用一个 FP8 的 scale，Blackwell 的 Tensor Core 能直接算。") 量化」的模式，换成 FlashInfer 库里的 `add_rmsnorm_fp4quant`，它不在这张表里（第二章第 6 节）；
+- 一共 8 项，值都是 vLLM 自己写的 CUDA kernel。换进图的 kernel 也可以来自外部库：同一个 pass 在 [Blackwell](# "tip: NVIDIA 继 Hopper（H100）之后的一代 GPU 架构，B200 属于这一代，架构号 sm100。") 上、装了 FlashInfer 时，还会注册「`fused_add_rms_norm` + [NVFP4](# "tip: NVIDIA 的 4 位浮点量化格式：每 16 个元素一组，共用一个 FP8 的 scale，Blackwell 的 Tensor Core 能直接算。") 量化」的模式，换成 FlashInfer 库里的 `add_rmsnorm_fp4quant`，它不在这张表里（第二章第 7 节）；
 - 归一化换成 LayerNorm，或者量化方式不在这些模式里，这种办法就不生效。每多一种组合，就要多一个融合 kernel、多注册一个模式。
 
 #### 2.2 什么时候匹配得上
@@ -888,7 +948,7 @@ flowchart TB
     G["<b>原语组合 + 编译器自动融合</b><br/>• 归一化、激活、量化的各种组合<br/>• 不用再写别的"]
     Q5{"现成的库覆盖这种算子、数据格式和硬件吗"}
     L["<b>调外部库</b><br/>• 矩阵乘、attention、MoE 专家计算<br/>• 交封装、版本钉、能力声明"]
-    H["<b>直接手写</b><br/>• 语言怎么选见第二章第 5 节"]
+    H["<b>直接手写</b><br/>• 语言怎么选见第二章第 6 节"]
     Q4{"它前后有能并进来的小算子，而且省下的读写值得吗"}
     P["<b>补一个融合 kernel</b><br/>• 开编译：图上按模式替换<br/>• 不开编译：在模型代码里直接调"]
     K["保持一个不透明调用"]
@@ -916,7 +976,7 @@ flowchart TB
 - **小算子开编译时先交给编译器**：即使库里有它的 kernel 也一样。AITER 和 Oink 都有 RMSNorm，但 vLLM 开编译时把 `custom_ops` 设成 `none`、优先级表设成 `["native"]`，让 Inductor 去融（[「开编译：参考实现能被融合」](/stateless-operators-rmsnorm-activation-and-rope.html#2-开编译参考实现能被融合)）；
 - **编译器不够快时换回手写或库**：H100 上分组量化的手写 CUDA kernel 比原语实现快，vLLM 对块量化模型自动换回手写（[「例外」](/stateless-operators-rmsnorm-activation-and-rope.html#3-例外单点快得多时打开-customop-再用融合-pass-补回来)）；
 - **小算子不开编译时用单个的手写或库 kernel**：默认名单是 `["vllm_c", "native"]`，有手写 kernel 就用，没有就退回原语（[「不开编译：手写 kernel 单点快」](/stateless-operators-rmsnorm-activation-and-rope.html#1-不开编译手写-kernel-单点快)）；
-- **大算子先问库**：第二章第 6 节的表里，矩阵乘、attention、MoE 专家计算都有库。这些 kernel 贴着每一代硬件的专用指令，库的维护者随硬件更新，自己追不划算。库没有覆盖的格式或硬件才手写；
+- **大算子先问库**：第二章第 7 节的表里，矩阵乘、attention、MoE 专家计算都有库。这些 kernel 贴着每一代硬件的专用指令，库的维护者随硬件更新，自己追不划算。库没有覆盖的格式或硬件才手写；
 - **不透明的调用旁边有能并进来的小算子时补一个融合 kernel**：`FUSED_OPS` 里的 4 个手写融合算子和 FlashInfer 的 `add_rmsnorm_fp4quant` 都是这样进来的。开编译时由融合 pass 把它换进图，不开编译时模型代码直接调它（[上一节](#2-融合交给编译器还是写进模型代码)）。
 
 ### 4. 边界：把整个模型导出给图编译器是另一类做法
