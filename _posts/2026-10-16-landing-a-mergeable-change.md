@@ -5,7 +5,7 @@ title: "AI-Infra 开源贡献指南（03）：做出一个能被合入的改动"
 subtitle: "Landing a Mergeable Change: Diff, Tests, Benchmarks, PR, CI and Review"
 tags: [Open Source, PyTorch, vLLM, CI, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-10-16
 ---
 
@@ -1531,42 +1531,7 @@ Table: 一个 PR 交出的东西，合入之后还在不在
 
 Table: 两个项目逐环节对照
 
-### 3. 文件位置表
-
-| 项目 | 路径 | 查什么 |
-|---|---|---|
-| PyTorch | `CONTRIBUTING.md` | "PR lifecycle"、"Why was my issue or PR closed?"、"AI-Assisted Development"、"Spin"、"Unit testing"、"Skip CI while iterating"、"Keep PR stacks small"、"Merging your Change"、"GreenLight"、"CI failure tips" |
-|  | `AI_POLICY.md`、`AGENTS.md` | AI 政策；给 agent 的指令、commit message 要求、ghstack 规则 |
-|  | `.github/PULL_REQUEST_TEMPLATE.md` | PR 模板 |
-|  | `.agents/skills/pr-review/SKILL.md` | 自动 review 用的规则 |
-|  | `.lintrunner.toml`；`pyproject.toml` 的 `[tool.spin.commands]` | linter 清单；spin 子命令 |
-|  | `.github/scripts/pr-sanity-check.sh` | 1500 行上限 |
-|  | `.github/workflows/{pull,trunk,periodic,slow,inductor,lint}.yml` | 各 workflow 的触发条件 |
-|  | `.github/pytorch-probot.yml`；`.github/labeler.yml` | 有效的 ciflow 标签；按路径打标签 |
-|  | `.github/merge_rules.yaml` | 谁的批准算数、哪些 check 必过 |
-|  | `CODEOWNERS`（由 `OWNERSHIP.yaml` 生成） | 谁会被请来 review |
-|  | `.github/scripts/trymerge.py`、`label_utils.py` | 合入检查：`find_matching_merge_rule`、`check_for_sev`、`ensure_mergeable_labels` |
-|  | `torch/testing/_internal/common_utils.py`、`common_device_type.py`、`opinfo/core.py` | 测试基类与装饰器、`OpInfo` |
-|  | `test/run_test.py`、`test/cpp/`、`benchmarks/`、`tools/testing/` | 测试入口、C++ 测试、benchmark、测试选择 |
-|  | `RELEASE.md` | 发布日程、cherry-pick |
-| vLLM | `docs/contributing/README.md` | "Linting"、"Testing"、"DCO and Signed-off-by"、"AI Assisted Contributions"、"PR Title and Classification"、"Adding or Changing Kernels"、"Notes for Large Changes"、"What to Expect for the Reviews"、"Pull Request Limits and Escalation" |
-|  | `AGENTS.md`、`docs/contributing/agent-workflow.md` | 贡献政策；AI PR 描述的四项必填 |
-|  | `tests/AGENTS.md`、`docs/contributing/model/tests.md` | 怎样写测试；模型测试 |
-|  | `.agents/skills/pr-checklist/SKILL.md` | 提 PR 前的自查 |
-|  | `.github/PULL_REQUEST_TEMPLATE.md`、`DCO` | PR 模板；DCO 协议文本 |
-|  | `.pre-commit-config.yaml`、`tools/pre_commit/` | hook 清单与脚本 |
-|  | `.buildkite/test_areas/*.yaml`、`.buildkite/ci_config.yaml` | step 与依赖路径；改了就全跑的文件 |
-|  | `.buildkite/scripts/{ci-fetch-log,ci-clean-log,rerun-test}.sh` | 拉日志、清洗、循环重跑 |
-|  | `.github/workflows/scripts/run_ci_command.py` | `/ci` 命令的解析与授权 |
-|  | `.github/workflows/{pre-commit,_reusable-pre-commit,new_pr_bot,add_label_automerge,stale}.yml` | pre-commit 门槛、欢迎评论、auto-merge 加 `ready`、stale |
-|  | `.github/mergify.yml`、`.github/CODEOWNERS` | 自动标签与留言；review 请求 |
-|  | `docs/contributing/ci/failures.md` | CI 失败怎样归因、开 issue |
-|  | `docs/contributing/{release_process,deprecation_policy,profiling}.md` | 发布与 cherry-pick、弃用政策、profile |
-|  | `benchmarks/kernels/`、`vllm/benchmarks/` | kernel benchmark；`vllm bench` 的实现 |
-
-Table: 本篇涉及的文件位置
-
-### 4. 贡献日志本篇增量
+### 3. 贡献日志本篇增量
 
 一页「PR 草稿与往返记录」：元信息 · diff 摘要表 · 测试清单 · benchmark 表与命令 · 本地检查记录 · 描述初稿 · CI 记录 · review 往返 · 结局。到本篇结束，这一页对应的 PR 应该已经真实提交。
 

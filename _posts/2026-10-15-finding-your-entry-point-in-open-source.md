@@ -5,7 +5,7 @@ title: "AI-Infra 开源贡献指南（02）：找到切入点——从 issue、R
 subtitle: "Finding Your Entry Point: Issues, RFCs, Roadmaps, CI Failures and Regressions"
 tags: [Open Source, PyTorch, vLLM, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-10-15
 ---
 
@@ -975,22 +975,6 @@ Table: 2026 年 12 月 30 日重新查的六个候选
 | 没人理的 PR | 60 天标 `Stale`，再 30 天关闭 | 90 天标 `stale`，再 30 天关闭 |
 
 Table: 选题各环节的 PyTorch 与 vLLM 对照
-
-### 3. 本篇涉及的文件位置
-
-| 主题 | PyTorch v2.16.0 | vLLM v0.35.0 |
-|---|---|---|
-| 标签自动化 | `.github/labeler.yml`<br/>`.github/label_to_label.yml`<br/>`CODEOWNERS` | `docs/contributing/labels.md`<br/>`.github/mergify.yml`<br/>`.github/workflows/issue_autolabel.yml`<br/>`.github/workflows/stale.yml` |
-| issue 模板 | `.github/ISSUE_TEMPLATE/`：<br/>`bug-report.yml`、`pt2-bug-report.yml`<br/>`feature-request.yml`、`release-feature-request.yml`<br/>`documentation.yml`、`deprecation.yml`<br/>`ci-sev.md`、`disable-ci-jobs.md`、`disable-autorevert.md` | `.github/ISSUE_TEMPLATE/`：<br/>`100-documentation.yml`、`200-installation.yml`、`300-usage.yml`<br/>`400-bug-report.yml`、`450-ci-failure.yml`<br/>`500-feature-request.yml`、`700-performance-discussion.yml`、`750-RFC.yml` |
-| PR 模板 | `.github/PULL_REQUEST_TEMPLATE.md` | `.github/PULL_REQUEST_TEMPLATE.md` |
-| 贡献规则 | `CONTRIBUTING.md`："Issue and PR Workflow"、"AI-Assisted Development"<br/>`AI_POLICY.md` | `AGENTS.md`："Contribution Policy (Mandatory)"<br/>`docs/contributing/README.md`<br/>`docs/contributing/agent-workflow.md` |
-| RFC | `pytorch/rfcs` 仓库的 `README.md`、`RFC-0000-template.md` | `.github/ISSUE_TEMPLATE/750-RFC.yml` |
-| CI 失败 | `CONTRIBUTING.md`："CI failure tips"<br/>`torch/testing/_internal/common_utils.py` | `docs/contributing/ci/failures.md`<br/>`.buildkite/scripts/` 下的 `ci-fetch-log.sh`、`ci-clean-log.sh`、`rerun-test.sh` |
-| 性能 | `benchmarks/` | `vllm bench`、`benchmarks/kernels/`<br/>`.buildkite/performance-benchmarks/` |
-| 弃用 | `.github/ISSUE_TEMPLATE/deprecation.yml` | `docs/contributing/deprecation_policy.md` |
-| 发布与回归修复 | `RELEASE.md` | `docs/contributing/release_process.md` |
-
-Table: 本篇涉及的文件位置
 
 ## 十一、自测
 

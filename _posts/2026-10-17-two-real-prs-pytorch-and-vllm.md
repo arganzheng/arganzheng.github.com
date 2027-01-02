@@ -5,7 +5,7 @@ title: "AI-Infra 开源贡献指南（04）：两个真实 PR 的完整走读—
 subtitle: "Two Real Pull Requests, End to End: One in PyTorch, One in vLLM"
 tags: [Open Source, PyTorch, vLLM, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-10-17
 ---
 
@@ -1037,35 +1037,6 @@ Table: 两个 PR 之后变化的规则
   - 没赶上 v0.28.0，进 v0.29.0。
 - **时间**：PyTorch 的在数据和验证，是正常成本；vLLM 的约 40 天在等 review、9 天在等 rebase，作者能做的是早点名、早 rebase。
 - **新人能照做的**：查重、写清边界、短复现、收住范围、自己归因 CI、数字对齐、点名问人。直接起 `ciflow`、`merge -i`、第一次 `/ci run` 要请有权限的人。
-
-### 2. 本篇涉及的文件位置
-
-| 项目 / 版本 | 路径 | 与走读的关系 |
-|---|---|---|
-| PyTorch v2.16.0 | `aten/src/ATen/native/cuda/linalg/BatchLinearAlgebra.cpp` | `get_lu_factor_solver_backend`、`lu_factor`、`REGISTER_CUDA_DISPATCH(lu_factor_stub)` |
-| ^^ | `aten/src/ATen/native/BatchLinearAlgebra.cpp` | `TORCH_IMPL_FUNC(linalg_lu_factor_ex_out)`、`lu_factor_stub` |
-| ^^ | `aten/src/ATen/native/cuda/linalg/BatchLinearAlgebraLib.cpp`、`BatchLinearAlgebraLibBlas.cpp`、`LinAlgBlas3Kernels.cu` | `lu_factor_looped_cusolver`、`lu_factor_batched_cublas`、自定义 kernel |
-| ^^ | `aten/src/ATen/native/native_functions.yaml` | `linalg_lu_factor_ex` |
-| ^^ | `aten/src/ATen/Context.h`、`torch/backends/cuda/__init__.py` | `linalgPreferredBackend`、`preferred_linalg_library` |
-| ^^ | `test/test_linalg.py` | `test_linalg_lu_family`、`test_linalg_lu_solve` |
-| ^^ | `.github/merge_rules.yaml` | "Linear Algebra"、"Core Maintainers" |
-| ^^ | `.github/pytorch-probot.yml` | `ciflow_push_tags` 含 `ciflow/trunk` |
-| ^^ | `.github/workflows/{pull,trunk,lint,lint-bc,tsan,check_mergeability_ghstack,docs-build}.yml` | #185344 触发过的 workflow，以及现在的 docs 构建 |
-| ^^ | `.github/PULL_REQUEST_TEMPLATE.md`、`AI_POLICY.md` | 关联 issue 或支持的 maintainer；Summary 与 Agent details |
-| ^^ | `CONTRIBUTING.md` | PR lifecycle、Pre-conditions、Merging your Change |
-| vLLM v0.35.0 | `vllm/v1/core/kv_cache_planning.py` | `get_kv_cache_configs`、`_auto_fit_max_model_len`、`_check_enough_kv_cache_memory`（v0.28.0 在 `kv_cache_utils.py`） |
-| ^^ | `vllm/v1/core/block_pool.py` | `BlockPool.__init__` 的 `null_block`、`get_usage` |
-| ^^ | `vllm/config/cache.py` | `num_gpu_blocks_override` |
-| ^^ | `tests/v1/core/test_kv_cache_planning.py` | 本 PR 留下的两个用例 |
-| ^^ | `tests/v1/e2e/general/test_async_scheduling.py`、`test_context_length.py`、`tests/v1/sample/test_logprobs.py` | 被修正的三个测试 |
-| ^^ | `.buildkite/test_areas/misc.yaml`、`engine.yaml` | 任务、`source_file_dependencies`、AMD 镜像 |
-| ^^ | `.github/PULL_REQUEST_TEMPLATE.md`、`.github/mergify.yml`、`.github/CODEOWNERS` | 描述模板；`bug`、`needs-rebase`、`kv-cache-manager` 标签；自动请求 reviewer |
-| ^^ | `docs/contributing/README.md`、`agent-workflow.md`、`release_process.md` | 签名、AI 声明、标题、7 天可 ping、`/ci run`；查重命令；发布与 cherry-pick |
-| ^^ | `docs/community/reviewers.md` | reviewer 名单与各自熟悉的方向 |
-| GitHub | pytorch/pytorch #185344、#181999、#190329、#190661、#195439 | PR、issue、后续改动 |
-| ^^ | vllm-project/vllm #47272、#35541、#41069、#35542、#52530、#48724、#61183、#53558 | PR、issue、前置修复、相邻 PR、后来的重构 |
-
-Table: 本篇涉及的文件位置
 
 ## 九、自测
 

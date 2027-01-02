@@ -5,7 +5,7 @@ subtitle: A Guide to Contributing to AI-Infra Open Source Projects
 tags: [Open Source, PyTorch, vLLM, AI, AI-Infra]
 catalog: true
 date: 2026-10-13 22:00:00
-updated: 2026-12-31
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-31**：本系列引用的软件版本见[项目与版本基线](#项目与版本基线)。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
@@ -250,12 +250,12 @@ Table: 贡献日志的五页与每页要填的东西
 |---|---|---|
 | 《读懂一个百万行的代码库》 | PyTorch | `CONTRIBUTING.md`（Codebase structure 一节）、`AGENTS.md`<br/>`test/` 与 `torch/testing/_internal/` 的组织 |
 | ^^ | vLLM | `docs/contributing/README.md`、`docs/contributing/incremental_build.md`<br/>`tests/` 的组织 |
-| 《找到切入点》 | PyTorch | `CONTRIBUTING.md`（Issue and PR Workflow 一节）<br/>`.github/labeler.yml`、`.github/label_to_label.yml`<br/>`pytorch/rfcs` 仓库 |
-| ^^ | vLLM | `docs/contributing/labels.md`<br/>`.github/ISSUE_TEMPLATE/`（`750-RFC.yml`、`450-ci-failure.yml`、`700-performance-discussion.yml`）<br/>`docs/contributing/ci/failures.md`、`docs/contributing/deprecation_policy.md` |
-| 《做出一个能被合入的改动》 | PyTorch | `CONTRIBUTING.md`（Unit testing、Merging your Change、CI failure tips）、`AI_POLICY.md`<br/>`.github/PULL_REQUEST_TEMPLATE.md`、`.lintrunner.toml`<br/>`.github/merge_rules.yaml`、`.github/pytorch-probot.yml`、`RELEASE.md` |
-| ^^ | vLLM | `docs/contributing/README.md`、`AGENTS.md`、`tests/AGENTS.md`<br/>`.github/PULL_REQUEST_TEMPLATE.md`、`.pre-commit-config.yaml`<br/>`.buildkite/ci_config.yaml`、`.buildkite/test_areas/`、`.github/mergify.yml` |
+| 《找到切入点》 | PyTorch | `CONTRIBUTING.md`（Issue and PR Workflow 一节）<br/>`.github/ISSUE_TEMPLATE/`（`pt2-bug-report.yml`、`deprecation.yml`、`ci-sev.md`）<br/>`.github/labeler.yml`（按路径打标签）、`.github/label_to_label.yml`（由标签推标签）、`CODEOWNERS`（谁来 review）<br/>`pytorch/rfcs` 仓库的 `RFC-0000-template.md` |
+| ^^ | vLLM | `docs/contributing/labels.md`、`.github/mergify.yml`（自动标签）<br/>`.github/ISSUE_TEMPLATE/`（`750-RFC.yml`、`450-ci-failure.yml`、`700-performance-discussion.yml`）<br/>`docs/contributing/ci/failures.md`、`docs/contributing/deprecation_policy.md`<br/>`benchmarks/kernels/`、`.buildkite/performance-benchmarks/`（性能） |
+| 《做出一个能被合入的改动》 | PyTorch | `CONTRIBUTING.md`（Unit testing、Merging your Change、CI failure tips）、`AI_POLICY.md`、`AGENTS.md`<br/>`.github/PULL_REQUEST_TEMPLATE.md`、`.lintrunner.toml`<br/>`torch/testing/_internal/`（测试基类、装饰器与 `OpInfo`）<br/>`.github/pytorch-probot.yml`（有效的 ciflow 标签）、`.github/scripts/pr-sanity-check.sh`（1500 行上限）<br/>`.github/merge_rules.yaml`（谁的批准算数）、`.github/scripts/trymerge.py`（合入检查）、`RELEASE.md` |
+| ^^ | vLLM | `docs/contributing/README.md`、`AGENTS.md`、`tests/AGENTS.md`<br/>`docs/contributing/agent-workflow.md`（AI PR 的必填项）、`.agents/skills/pr-checklist/SKILL.md`（提交前自查）<br/>`.github/PULL_REQUEST_TEMPLATE.md`、`.pre-commit-config.yaml`<br/>`.buildkite/ci_config.yaml`、`.buildkite/test_areas/`、`.github/mergify.yml`<br/>`.github/workflows/scripts/run_ci_command.py`（`/ci` 命令与授权）、`.buildkite/scripts/`（拉日志、重跑）、`docs/contributing/release_process.md` |
 | 《两个真实 PR 的完整走读》 | 两个项目 | 两个 PR 各自改动的源码、测试、benchmark 文件，以及 PR 页面上的 CI 与 review 记录 |
-| 《读懂一个新项目的贡献规则》 | SGLang | `docs/docs/developer_guide/contribution_guide.mdx`、`.github/MAINTAINER.md`<br/>`.github/workflows/pr-gate.yml`、`.claude/rules/unit-test-admission.md` |
+| 《读懂一个新项目的贡献规则》 | SGLang | `docs/docs/developer_guide/contribution_guide.mdx`、`.github/MAINTAINER.md`（角色与合入流程）<br/>`.github/workflows/pr-gate.yml`、`.github/CI_PERMISSIONS.json`（谁能放行 CI）<br/>`.github/workflows/close-stale-prs.yml`（自动关闭的规则）、`.github/CODEOWNERS`<br/>`.claude/rules/unit-test-admission.md`（单元测试准入） |
 
 Table: 文档阅读线：各篇要读的文件
 

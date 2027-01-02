@@ -5,7 +5,7 @@ title: "AI-Infra 开源贡献指南（05）：读懂一个新项目的贡献规�
 subtitle: "Reading the Contribution Rules of a New Project: SGLang as a Worked Example"
 tags: [Open Source, SGLang, PyTorch, vLLM, CI, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-10-18
 ---
 
@@ -78,7 +78,7 @@ flowchart TB
 | 五 | CI、批准与合入 | `run-ci` 与逐个 commit 批准<br/>四种角色<br/>分支规则 |
 | 六 | 文字和实际不一致时听谁的 | 45 个 PR 的统计<br/>两处不一致<br/>判断顺序 |
 | 七 | 一页规则卡 | 三个项目并排<br/>空白模板 |
-| 八 | 本文小结 | 要点、文件位置 |
+| 八 | 本文小结 | 要点 |
 | 九 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
@@ -490,25 +490,6 @@ Table: 三个项目的贡献规则卡（查询于 2026-12-30）
 - **SGLang 逐个 commit 放行 CI**：要有 `run-ci` 标签，还要最新的 commit 被批准。推一次，批准就作废一次。
 - **文字和实际不一致时**，先满足机器检查的条件，再看最近合入的外部 PR，然后看 `main` 上较新的文字，还不清楚就问。
 - **没有写也是一种答案**，要记下来，并换一种办法确认。
-
-### 2. 本篇涉及的文件位置
-
-| 路径 | 内容 |
-|---|---|
-| sglang `docs/docs/developer_guide/contribution_guide.mdx` | 贡献指南：本地检查、测试、标题、触发 CI |
-| sglang `.github/MAINTAINER.md` | 四种角色、合入流程、模块负责人、CI 维护模式 |
-| sglang `.github/pull_request_template.md`、`workflows/pr-title.yml` | 描述的五栏；标题检查 |
-| sglang `.github/workflows/pr-gate.yml`、`CI_PERMISSIONS.json` | CI 放行条件；能放行的人 |
-| sglang `.github/workflows/close-stale-prs.yml` | 自动关闭 PR 的三条规则 |
-| sglang `.github/CODEOWNERS` | 每个目录由谁批准 |
-| sglang `.claude/rules/unit-test-admission.md` | 单元测试准入条件 |
-| sglang `docs/docs/sglang-diffusion/contributing.mdx` | 扩散方向的规则，含 AI 一节 |
-| sglang `AGENTS.md`（`main`，commit `f9e4812`） | 默认不提交新的单元测试 |
-| pytorch `CONTRIBUTING.md`、`AI_POLICY.md`、`.github/PULL_REQUEST_TEMPLATE.md`、`.github/merge_rules.yaml` | PR 流程与前置条件；AI 政策；描述模板；批准规则 |
-| vllm `docs/contributing/README.md`、`tests/AGENTS.md`、`.github/PULL_REQUEST_TEMPLATE.md` | RFC 门槛、标题、`/ci run`、AI 要求；测试要求；描述模板 |
-| vllm `.github/workflows/scripts/run_ci_command.py` | 谁能发 `/ci run` 的判断 |
-
-Table: 本篇涉及的文件位置
 
 ## 九、自测
 
