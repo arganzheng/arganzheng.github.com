@@ -333,7 +333,7 @@ DeepSeek-V4 标称 1M 上下文，它的技术报告在 MRCR 检索任务上的�
 
 1. LayerNorm → RMSNorm、GELU → SwiGLU、去掉 bias：部件简化，等参数等算量下更低的 loss，并讲清怎样从 config 数参数——[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)；
 2. MHA → GQA → MLA：省 K/V 投影的参数和 KV cache——[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)；
-3. dense FFN → MoE：总参数与每 token 激活参数解耦、计算与权重驻留分离。DeepSeek-V3 之后专家数从 256 个到 896 个，每 token 的激活比例降到 2% 上下，另有哈希路由与 LatentMoE——[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html)；
+3. dense FFN → MoE：总参数与每 token 激活参数解耦、计算与权重驻留分离。DeepSeek-V3 之后专家数从 256 个到 896 个，超大模型每 token 的激活比例降到 2% 上下，另有哈希路由、LatentMoE 与分位数均衡——[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html)；
 4. FP32 → BF16 → FP8 → 4 位浮点：每个数占几个字节、误差在哪积累。4 位浮点从 gpt-oss 的发布格式（MXFP4）走到 Nemotron 3 Super 的预训练（NVFP4）和 DeepSeek-V4 的专家权重——[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)；训练后量化（模型训完再压低权重位数）改的是部署时的表示，不在本系列；
 5. n-gram 查表参数：DeepSeek-V4.1-Flash 的 196B 参数放在两张按 n-gram 查的表里，每 token 只读 48 行，算量与表的大小无关——[《从 GPT-2 到 Llama——五处改动与参数量》的「2026 年：残差流的条数与查表参数」一节](/gpt2-to-llama-five-changes-and-parameter-count.html#4-2026-年残差流的条数与查表参数)。
 
@@ -568,7 +568,7 @@ Llama-3-8B / 70B、DeepSeek-V3、Mixtral 8x7B 与多模态模型贯穿其中。2
 - **专家并行（EP）**：两次 all-to-all 与字节数，EP 与 TP 的对比及两者的组合；是否跨卡 all-to-all 取决于部署方式。
 - **grouped GEMM**：$$M$$ 维为什么小。
 - **负载均衡**：三种做法。
-- **DeepSeek-V3 之后**：专家数与激活比例的走向（Kimi K3 是 896 个里选 16 个）、DeepSeek-V4 前 3 层的哈希路由、打分函数从 sigmoid 换成 sqrt(softplus)、LatentMoE 先降维再路由与分发。
+- **DeepSeek-V3 之后**：专家数与激活比例的走向（Kimi K3 是 896 个里选 16 个）、DeepSeek-V4 前 3 层的哈希路由、打分函数从 sigmoid 换成 sqrt(softplus)、LatentMoE 先降维再分发、Kimi K3 的分位数均衡直接算出选择偏置。
 
 > **DeepSeek-V3 每 token 只算 37B 参数，为什么部署它比部署一个 dense 70B 难得多？[^q10] 把"参数量"、"激活参数量"、"每步实际读取的参数量"三个数分开算。**
 
@@ -671,7 +671,7 @@ Table: 贯穿全系列的三个模型：参数量、权重字节、FLOPs、KV ca
 | [03 位置编码与外推](/positional-encoding-and-long-context.html) | Su 等 2021（RoPE）<br/>Chen 等 2023（Position Interpolation）<br/>Peng 等 2023（YaRN）<br/>Press 等 2021（ALiBi）<br/>transformers 的 modeling_llama4.py |
 | [04 Attention 变体与 KV cache](/attention-variants-and-kv-cache.html) | Shazeer 2019（MQA）<br/>Ainslie 等 2023（GQA）<br/>DeepSeek-V2 论文的 MLA 章节<br/>FlashAttention 论文的 IO 复杂度分析<br/>DeepSeek-V4 与 DeepSeek-V4.1-Flash 的技术报告 |
 | [05 长上下文](/long-context-cost-and-structural-remedies.html) | Mistral 7B<br/>Gemma 2<br/>Xiao 等 2023（StreamingLLM）<br/>DeepSeek-V3.2 技术报告（DSA） |
-| [06 MoE](/moe-compute-and-communication.html) | Fedus 等 2021（Switch Transformer）<br/>Mixtral 与 DeepSeek-V3 的技术报告<br/>transformers 的 modeling_deepseek_v3.py<br/>Roller 等 2021（Hash Layers）<br/>LatentMoE 论文 |
+| [06 MoE](/moe-compute-and-communication.html) | Fedus 等 2021（Switch Transformer）<br/>Mixtral 与 DeepSeek-V3 的技术报告<br/>transformers 的 modeling_deepseek_v3.py<br/>Roller 等 2021（Hash Layers）<br/>LatentMoE 论文<br/>Kimi K3 技术报告 |
 | [07 MTP](/multi-token-prediction-mtp.html) | Gloeckle 等 2024（多 token 预测）<br/>DeepSeek-V3 技术报告的 MTP 章节 |
 | [08 投机解码](/speculative-decoding-draft-verify-and-payoff.html) | Leviathan 等 2023 与 Chen 等 2023（投机解码）<br/>Cai 等 2024（Medusa）<br/>Li 等 2024（EAGLE）<br/>Chen 等 2026（DFlash）<br/>Cheng 等 2026（DSpark）<br/>DeepSeek-V4.1-Flash 论文的 DSpark 章节 |
 | [09 多模态](/multimodal-vision-encoder-cost-and-image-token-kv.html) | Dosovitskiy 等 2020（ViT）<br/>Liu 等 2023（LLaVA-1.5）<br/>Qwen2-VL 与 Qwen2.5-VL 技术报告<br/>Alayrac 等 2022（Flamingo）<br/>Llama 3.2 Vision 与 InternVL2 的 config.json |

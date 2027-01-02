@@ -378,7 +378,7 @@ flowchart TB
 
 ### DeepSeek-V3 之后的 MoE
 
-**骨架不变：专家更多、激活比例降到 2% 上下；哈希路由、sqrt(softplus) 打分、LatentMoE 先降维再分发**
+**骨架不变：专家更多，超大模型的激活比例降到 2% 上下**
 
 | 模型 | 路由专家 | 每 token 激活 | 激活比例 |
 |---|---|---|---|
@@ -386,9 +386,22 @@ flowchart TB
 | Kimi K2（2025-07） | 384 | 8 | 2.1% |
 | DeepSeek-V4-Pro（2026-04） | 384 | 6 | 1.6% |
 | Kimi K3（2026-07） | 896 | 16 | 1.8% |
+| GLM-5.4（2026-12） | 256 | 8 | 3.1% |
 
 <aside class="notes" markdown="1">
-原文 /moe-compute-and-communication.html 第八章。V4 前 3 层按 token 编号哈希选专家（V3 这 3 层是 dense FFN）。LatentMoE：隐状态先降到 ℓ 维，分发字节与专家权重都是原来的 ℓ/d。
+原文 /moe-compute-and-communication.html 第八章。V4 前 3 层按 token 编号哈希选专家（V3 这 3 层是 dense FFN）。LatentMoE：隐状态先降到 ℓ 维，分发字节与专家权重都是原来的 ℓ/d；Kimi K3 从 7168 降到 3584，激活专家数翻倍到 16，按 V3 的精度算通信量仍是 168 KiB。另有打分函数从 sigmoid 换成 sqrt(softplus)。哈希路由在 V4.1-Flash 里没有沿用。GLM-5.4、Qwen4-35B-A3B 沿用 256 选 8，激活比例仍是 3.1%。
+</aside>
+
+<!-- v -->
+
+### 分位数均衡：一次算出偏置
+
+![分位数均衡：由 8 个 token 的分数一次算出 4 个专家的偏置](/img/in-post/moe-compute-and-communication-quantile-balancing.svg){: style="max-height: 440px"}
+
+**由分数直接算出偏置，不再用固定步长试探**
+
+<aside class="notes" markdown="1">
+原文 /moe-compute-and-communication.html 第八章第 5 节。Kimi K3 每层 896 个专家，V3 的固定步长 γ 不好取：小了慢，大了来回摆。做法：每个 token 第 k+1 名的分数是门槛；每个专家取「分数 − 门槛」里第 q+1 大的，取负就是偏置，q = Tk/E。图里 q = 2：E0 第 3 大的差值 0.22，偏置 −0.22；负载从 4、3、1、0 变成 2、2、2、2。同一批数据用 γ = 0.01 的固定步长要更新 19 次。真实训练用直方图加一次 all-reduce 估计分位数。DeepSeek-V4.1-Flash 仍用固定步长，给文本和图像各备一套偏置。
 </aside>
 
 <!-- v -->

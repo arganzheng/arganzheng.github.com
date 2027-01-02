@@ -230,7 +230,7 @@ Table: 本文的章节安排
    - 每专家 GEMM 只有 $$Tk/E$$ 行，小 batch 下碎成许多小矩阵
    - 负载不均时最慢的卡决定全层时间；节点受限路由（每 token 最多 4 个节点）、aux-loss-free 均衡、冗余专家都围绕这一项
 4. dense 70B 用一台机器做 TP 就能跑。对 V3，TP-8 会把 $$d_{ff} = 2048$$ 的专家切成 256 列，GEMM 太瘦，且不减少每卡读的专家数。
-5. DeepSeek-V3 之后骨架没变，变了四处：专家更多、每 token 的激活比例更小；DeepSeek-V4 前 3 层用哈希路由，选哪些专家只由 token 编号决定；打分函数从 sigmoid 换成没有上界的 sqrt(softplus)；LatentMoE 在进专家之前先把隐状态从 $$d$$ 降到 $$\ell$$，专家权重与分发字节都变成 $$\ell / d$$。
+5. DeepSeek-V3 之后骨架没变，变了五处：专家更多、超大模型的激活比例降到 2% 上下；DeepSeek-V4 前 3 层用哈希路由，选哪些专家只由 token 编号决定（V4.1-Flash 没有沿用）；打分函数从 sigmoid 换成没有上界的 sqrt(softplus)；LatentMoE 在进专家之前先把隐状态从 $$d$$ 降到 $$\ell$$，专家权重与分发字节都变成 $$\ell / d$$；Kimi K3 的分位数均衡由分数直接算出选择偏置，不再用固定步长试探。
 
 **必记**：
 
@@ -239,8 +239,8 @@ Table: 本文的章节安排
 - V3 每步读取：$$B = 8$$ 时 164B（是激活 37B 的 4.4 倍），$$B = 32$$ 时 434B（11.6 倍）；434B 对 dense 70B，按参数是 6.2 倍，按字节（FP8 434 GB 对 BF16 141 GB）是 3 倍。
 - all-to-all 每 token 每层 168 KiB = 8 × 7168 × 3 字节；4096 token 的 prompt 每层 672 MiB、58 层 38 GiB。
 - 专家 GEMM 强度是 $$Tk/E$$，比 dense 低 $$E/k = 32$$ 倍；过 ridge 需一层里约 9600 个 token。
-- 专家数 / 每 token 激活数：Mixtral 8 / 2（25%）、V3 256 / 8（3.1%）、V4-Pro 384 / 6（1.6%）、Kimi K3 896 / 16（1.8%）。
-- LatentMoE 的假设换算：V3 每 token 每层 168 KiB 的 dispatch + combine，专家工作在 $$\ell = 1792$$ 时是 42 KiB。
+- 专家数 / 每 token 激活数：Mixtral 8 / 2（25%）、V3 256 / 8（3.1%）、V4-Pro 384 / 6（1.6%）、Kimi K3 896 / 16（1.8%）、GLM-5.4 256 / 8（3.1%）。
+- LatentMoE 的假设换算：V3 每 token 每层 168 KiB 的 dispatch + combine，专家工作在 $$\ell = 1792$$ 时是 42 KiB。Kimi K3 实际用 $$\ell = 3584$$、选 16 个，按同样的精度算仍是 168 KiB。
 
 **常见误解**："激活 37B 就像 37B 的 dense 一样部署"——对 dense 70B，总参数是 9.5 倍，中等 batch 下每步读取的参数是 6–9 倍。"MoE 的通信也是 all-reduce"——EP 是 all-to-all，量与 $$k \cdot d$$ 成正比、与专家参数量无关。
 
