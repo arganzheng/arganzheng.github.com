@@ -6,7 +6,7 @@ subtitle: "Where Names Are Resolved — Scopes and Closures"
 tags: [Python]
 catalog: true
 date: 2026-01-22
-updated: 2026-12-30
+updated: 2027-01-02
 ---
 
 [《代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)说函数对象携带 `__globals__`，帧里存放局部变量。那么函数体里写下一个名称时，Python 在哪里找它？答案是**编译期就决定了**——这是理解闭包、`nonlocal` 和"循环里的 lambda 全都返回同一个值"的钥匙。
@@ -333,7 +333,18 @@ limit    LOAD_GLOBAL
 
 `x`、`doubled` 是 `LOAD_FAST`，`seen` 是 `LOAD_DEREF`，`min`、`limit` 是 `LOAD_GLOBAL`，与上面那张表逐行对得上（`append` 是属性，用 `LOAD_ATTR`）。
 
-只有 `LOAD_GLOBAL` 在运行时按名字查字典：先查模块的 `__dict__`，找不到再查 `builtins`。局部变量和 cell 都按编译时排好的下标取值，运行时不再"找"。
+下图是 `outer` 第二次调用 `inner`（`x` 是 80）、执行到 `min(doubled, limit)` 那一行时的样子。一次调用的帧里有一段连续的槽，编译时就排好了谁在第几格，`LOAD_FAST`、`LOAD_DEREF` 后面的数字就是槽的下标：
+
+![inner(80) 执行时五个名称各从哪里取值：x、doubled 直接在帧的槽 0、槽 1 里，seen 的槽 2 存着 cell 的引用，limit 在模块字典里查到，min 在模块字典里没有，再到内置字典里查到](/img/in-post/python-scopes-and-closures-slots.svg)
+
+**说明**：
+
+- **`LOAD_FAST`（蓝）一步到位**：槽里就是 `x`、`doubled` 的值。
+- **`LOAD_DEREF`（黄）多走一步**：槽 2 里存的是 cell 的引用，要进 cell 才拿到列表。
+- **`LOAD_GLOBAL`（绿）按名字查字典**：`limit` 在模块字典里查到；`min` 在模块字典里没有，再查内置字典。只有这一种在运行时才去"找"，前两种的下标在编译时已经定了。
+
+> [!NOTE] 在 3.14 及以后的版本上跑这段代码
+> 打印出来的 `LOAD_FAST` 多半会变成 `LOAD_FAST_BORROW`。它仍然按同一个下标从槽里取值，只是不增加对象的引用计数。
 
 ## 三、闭包就是"函数对象 + cell"
 
@@ -380,7 +391,7 @@ Table: 一个闭包从创建到被调用的四步
 
 {% include anim.html name="python-scopes-and-closures-closure-cell-steps" title="outer([10, 80]) 与 inner(5) 执行时帧、cell 与 __closure__ 的逐步演示（CPython v3.12.12 的指令，含循环里的两次 inner 调用）" %}
 
-所以 `inner` 还能用 `seen`：外层帧销毁了，但 cell 对象被内层函数对象引用着，所以还活着。再调用一次 `outer()` 会新建另一个 cell 和另一个 `inner` 函数对象，两次得到的闭包互不影响（第四章的两个计数器就是这样各数各的）。这就是**词法作用域**：名称的解析依据函数**定义时**的代码结构，与调用位置无关。
+所以 `inner` 还能用 `seen`：外层帧销毁了，但 cell 对象被内层函数对象引用着，所以还活着。再调用一次 `outer()` 会新建另一个 cell 和另一个 `inner` 函数对象，两次得到的闭包互不影响（[第四章](#四nonlocal-与-unboundlocalerror)的两个计数器就是这样各数各的）。这就是**词法作用域**：名称的解析依据函数**定义时**的代码结构，与调用位置无关。
 
 在 AI-Infra 中闭包常用来携带少量配置进入回调：后端名、重试次数、指标标签、模型引用。
 
@@ -405,6 +416,13 @@ c2 = make_counter()
 print(c1(), c1(), c2())                  # 1 2 1 —— 两个计数器各数各的
 print(c1.__closure__[0].cell_contents)   # 2     —— c1 两次改的是同一个 cell
 ```
+
+两个计数器互不影响，因为每调用一次 `make_counter`，就新建一个 cell 和一个函数对象。下图是三次调用之后的样子：
+
+![两个计数器：c1、c2 是两个函数对象，共用一份 increment 的字节码，各指着自己的 cell，c1 的 count 从 0 数到 2，c2 的从 0 数到 1](/img/in-post/python-scopes-and-closures-counters.svg)
+
+- **代码只有一份**：两个函数对象的 `__code__` 是同一个 code object，里面只记着「要从外层借一个叫 `count` 的变量」，不记它的值。
+- **值在各自的 cell 里**：`nonlocal count` 让 `count += 1` 改的是 `__closure__[0]` 指着的那个 cell。
 
 去掉 `nonlocal` 会得到：
 
@@ -556,7 +574,11 @@ print([allow() for _ in range(3)])            # [True, True, False]
 print([retry.allow() for _ in range(3)])      # [True, True, False]
 ```
 
-计数的行为完全一样，区别在计数之外：
+计数的行为完全一样，状态存放的地方不同：
+
+![同一个重试计数，闭包把 count 和 limit 存在两个 cell 里，由 __closure__ 元组按下标指着；类的实例把它们存在实例字典里，按名字存取，方法在所有实例共用的类字典里](/img/in-post/python-scopes-and-closures-state.svg)
+
+`__closure__` 里只有下标，没有名字；实例字典里名字就是键，所以从外面读、改都方便。具体到三件事：
 
 | 要做的事 | 闭包 `allow` | 类 `retry` |
 |---|---|---|
