@@ -955,7 +955,7 @@ flowchart TB
 | 装得下，要更多吞吐 | DP | 复制整份模型 | 权重存几份，前缀缓存不共享 |
 | 一张卡装不下、不够快 | TP | 每一层都切开 | 每层 2 次 All-Reduce |
 | 一台机器装不下 | PP | 按层分成 Stage | 单个请求不变快 |
-| MoE 的 Expert 太多 | EP | Expert 分到各卡 | 副本要一起走 |
+| Expert 太多，放不下、读不过来 | EP | Expert 分到各卡 | 副本要一起走 |
 | 长上下文 | CP | 按 token 切 | 每层多一次收发 |
 
 <aside class="notes" markdown="1">
@@ -1060,6 +1060,16 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文：[/multi-gpu-scaling-strategies.html#四pp-pipeline-parallelism按层分成-stage](/multi-gpu-scaling-strategies.html#四pp-pipeline-parallelism按层分成-stage)。每个 Stage 放自己那些层的权重和 KV，KV 不在 Stage 之间传。单个请求出一个 token 要走完四个 Stage，约 42 ms，TP4 是 10.5 ms；换来的是每个 microbatch 只传几次 hidden_states，可以跨机器。
+</aside>
+
+<!-- v -->
+
+### MoE 省计算，EP 分存放和读取
+
+![MoE 省计算，EP 分存放和读取：4 个 Token、8 个 Expert 的例子](/img/in-post/multi-gpu-scaling-strategies-moe-vs-ep.svg){: style="max-height: 520px"}
+
+<aside class="notes" markdown="1">
+原文：[/multi-gpu-scaling-strategies.html#1-moe-的一层在算什么](/multi-gpu-scaling-strategies.html#1-moe-的一层在算什么)。MoE 是模型结构：一个 Token 只算几个 Expert，单卡上也成立。EP 是部署方式：计算总量不变，每张卡只存、只读自己那几个。DeepSeek-V3 一步 32 个 Token 时平均用到 256 个 Expert 里的约 163 个，要读约 434 GB 权重。EP 不额外占卡，用的就是 DP × TP 那些卡。
 </aside>
 
 <!-- v -->

@@ -1883,7 +1883,7 @@ vLLM v0.35.0 不依赖 pip 上的 `fla`（flash-linear-attention）或 `mamba_ss
 
 **说明**：
 
-- 放进仓库而不是钉版本依赖，是[《算子的实现路线》](/operator-implementation-routes.html#6-调外部库用别人写好的-kernel自己只写一层封装)里「调外部库」的一种变体：省掉了一个版本钉，代价是上游的修复要手动同步；
+- 放进仓库而不是钉版本依赖，是[《算子的实现路线》](/operator-implementation-routes.html#7-调外部库用别人写好的-kernel自己只写一层封装)里「调外部库」的一种变体：省掉了一个版本钉，代价是上游的修复要手动同步；
 - `vllm/third_party/flash_linear_attention/ops/` 下 20 个 `.py`、`vllm/model_executor/layers/mamba/` 下 42 个 `.py`（含子目录）。
 
 [^q0]: 因为两边的 token 数不同，适合的算法不同。递推式有三种算法（逐 token、整段矩阵、按块），结果相同，成本不同。prefill 一次几千个 token，逐 token 要串行几千步且用不上矩阵乘单元，所以用按块：块内是矩阵乘，块间只串行传一个状态，GDN 块长 64 时 4096 个 token 串行 64 步。decode 每个请求只有 1 个 token，按块没有意义，单步 kernel 一次做完「读槽位、更新、写回」。两套 kernel 读写同一个槽位，所以能接力。详见[第二章第 5 节](#5-同一个结果的三种算法)和[第五章](#五vllm-的-gdn-是怎么做的)。

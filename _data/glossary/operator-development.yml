@@ -1,0 +1,45 @@
+- term: EP
+  full: expert parallelism
+  zh: 专家并行
+  say: 逐字母 E-P
+  desc: 把 MoE 的专家分到不同卡上，每张卡只存、只读自己那几个
+- term: GDN
+  full: Gated DeltaNet
+  zh: 门控 DeltaNet
+  say: G-D-N
+  desc: 一种线性注意力，状态定长、每步原地改写
+- term: GEMM
+  full: general matrix multiply
+  zh: 通用矩阵乘
+  say: "/dʒɛm/「jem」"
+  desc: 稠密矩阵乘，线性层的主体计算
+- term: LoRA
+  full: Low-Rank Adaptation
+  zh: 低秩适配
+  say: "/ˈlɔːrə/「洛拉」"
+  desc: 在冻结的权重旁加两个小矩阵，只训练这两个
+- term: MoE
+  full: mixture of experts
+  zh: 混合专家
+  say: 逐字母 M-O-E
+  desc: 一层有很多个专家，每个 token 只用其中几个
+- term: RoPE
+  full: rotary position embedding
+  zh: 旋转位置编码
+  say: "/roʊp/「柔普」"
+  desc: 按位置把 q、k 向量转一个角度
+- term: SSM
+  full: state-space model
+  zh: 状态空间模型
+  say: S-S-M
+  desc: Mamba 一类的序列模型，用定长的递推状态代替 KV cache
+- term: TE
+  full: Transformer Engine
+  zh: NVIDIA 的 Transformer 训练算子库
+  say: T-E
+  desc: 提供融合的归一化与线性层、attention、FP8 训练配方
+- term: TP
+  full: tensor parallelism
+  zh: 张量并行
+  say: 逐字母 T-P
+  desc: 把一层的矩阵切到多张卡上

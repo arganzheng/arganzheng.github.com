@@ -36,7 +36,7 @@ flowchart TB
         direction TB
         TP["<b>TP：一个 Linear 放不下（第三章）</b><br/>• 层内按列切、按行切，成对用<br/>• 每层两次 All-Reduce，频率最高<br/>• 直接加在一步的时间上，要留在机内"]
         PP["<b>PP：整个模型太大（第四章）</b><br/>• 按层分成 Stage<br/>• 只在 Stage 边界传一次 hidden_states，可以跨机<br/>• 单个请求不会变快，要同时放几个 microbatch"]
-        EP["<b>EP：Expert 太多（第五章）</b><br/>• 按 Expert 分到各张卡<br/>• 每个 MoE 层一次 Dispatch、一次 Combine<br/>• 副本要一起走每一步，热门 Expert 多放几份"]
+        EP["<b>EP：Expert 太多，放不下、也读不过来（第五章）</b><br/>• 按 Expert 分到各张卡，每张卡只存、只读自己那几个<br/>• 用的就是 DP × TP 那些卡，不额外占卡<br/>• 每个 MoE 层一次 Dispatch、一次 Combine<br/>• 副本要一起走每一步，热门 Expert 多放几份"]
         CP["<b>CP：上下文太长（第六章）</b><br/>• 按 token 切<br/>• PCP 每层收齐 K、V，DCP 合并部分结果"]
         TP -- "层太多，一台机器放不下" --> PP
         PP -- "MoE：大头是 Expert" --> EP
@@ -63,7 +63,7 @@ flowchart TB
 - **切哪一维**：四种切法对应四种「太大」，不能互相替代，实际部署常常同时用两三种。
   - TP（Tensor Parallelism，[第三章](#三tp-tensor-parallelism每一层都切开)）
   - PP（Pipeline Parallelism，[第四章](#四pp-pipeline-parallelism按层分成-stage)）
-  - EP（Expert Parallelism，[第五章](#五ep-expert-parallelism把-expert-分到各张卡)）
+  - EP（Expert Parallelism，[第五章](#五ep-expert-parallelism把-expert-分到各张卡)）：只用在 MoE 模型上。除了装下权重，它还让每张卡每一步少读权重；它把 Expert 重新分到已有的卡上，不像 TP、PP 那样让总卡数翻倍
   - CP（Context Parallelism，[第六章](#六cp-context-parallelism长上下文按-token-切)）
 - **DP：整个模型复制一份**（[第二章](#二dp-data-parallelism复制整份模型)）：DP（Data Parallelism）和其余四种不是一类。它的前提就是一组卡已经装得下，所以叠加时总在最外层。
 - **通信的位置与频率**（[TP](#6-每步要传多少)、[PP](#2-一个请求怎样走过各个-stage)、[EP](#2-ep-的五个阶段)、[CP](#2-按-token-切以后缺什么)）：TP 是每层两次，PP 是每个 Stage 边界一次。Llama-3-70B 有 80 层，TP 每步要做 160 次 All-Reduce，PP 分 4 个 Stage 只传 3 次。频率差这么多，直接决定了哪种切法可以跨机器。
@@ -76,12 +76,16 @@ flowchart TB
 | 装得下，要更多吞吐 | DP | 不切，整个复制 | 普通模型不传 |
 | 每一层都太大，或者单个请求不够快 | TP | 层内的 Linear | 部分和的 All-Reduce，每层 2 次 |
 | 一台机器装不下所有层 | PP | 按层切成 Stage | `hidden_states` 的 P2P send，每个 Stage 边界 1 次 |
-| MoE 的 Expert 太多 | EP | 按 Expert 切 | Token 和 Expert 的输出，每个 MoE 层 Dispatch、Combine 各 1 次 |
+| MoE 的 Expert 太多：放不下，每一步也读不过来 | EP | 按 Expert 切 | Token 和 Expert 的输出，每个 MoE 层 Dispatch、Combine 各 1 次 |
 | 上下文太长 | CP | 按序列切 | K、V，或者 Attention 的部分结果 |
 
 Table: 五种并行策略的选择表
 
-TP、PP、EP、CP 解决的是「装不下」，DP 解决的是「不够快」，所以 DP 总在最外层：先用切法把模型放进一组卡，再把这组卡整体复制几份。
+TP、PP、EP、CP 是把一份模型切开，DP 是把整份模型复制几份，所以 DP 总在最外层：先用切法把模型放进一组卡，再把这组卡整体复制。切开首先是为了装下，但几种切法带来的好处不止这一样：
+
+- **TP** 还让单个请求变快：每一层由几张卡一起算；
+- **EP** 还让每张卡每一步少读权重：只读分到自己这里的 Expert；
+- **CP** 里的 PCP 只省时间、不省显存，DCP 才省显存。
 
 ### 2. 同样 8 张卡，三种用法差多少
 
@@ -581,11 +585,29 @@ $$
 
 打分的公式和一个 Expert 的完整计算见[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html#2-moe-层的结构)。
 
-#### 1.2 为什么按 Expert 分到各张卡
+#### 1.2 MoE 省的是计算，存放和读取没有省
 
-MoE 的权重很大，每个 Token 用到的却很少。DeepSeek-V3 每层 256 个 Expert，每个 Token 只用 8 个；全部权重约 671 GB，一台 8 卡 H100 放不下。
+MoE 是模型结构，和用几张卡无关。它让总参数可以做得很大，不同的 Expert 各学各的，而每个 Token 只算其中几个。DeepSeek-V3 每层 256 个 Expert，每个 Token 只用 8 个：总参数 671B，一个 Token 只算约 37B。
 
-TP 也能切 Expert，把每个 Expert 都切成几份。但 Expert 本来就小，切完以后矩阵太窄，GPU 算起来效率低。更自然的办法是**每张卡放几个完整的 Expert**，这就是 EP。新的问题是：Token 在这张卡上，它选的 Expert 可能在另一张卡上。
+省下的只是计算。一个 batch 里有很多 Token，各选各的 Expert，合起来几乎每个 Expert 都有人选。下图是 4 个 Token、8 个 Expert、每个 Token 选 2 个：
+
+![MoE 省计算，EP 分存放和读取：4 个 Token、8 个 Expert 的例子](/img/in-post/multi-gpu-scaling-strategies-moe-vs-ep.svg)
+
+- **横着看一行，是一个 Token 的计算**：8 个 Expert 只算 2 个。这是 MoE 带来的，放在一张卡上也一样。
+- **竖着看一列，是一个 Expert 的权重**：只要有一个 Token 选了它，这一步就要把它从显存里读出来。4 个 Token 已经用到了 8 个里的 6 个。
+- **放到 DeepSeek-V3 上**：假设 Token 选 Expert 是均匀的，32 个 Token 平均用到 256 个里的约 163 个，这一步要读约 434 GB 权重（FP8）；128 个 Token 时用到 98%。推导见[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html#1-期望激活专家数的推导)。
+
+所以 MoE 留下两个问题：全部权重约 671 GB，一台 8 卡 H100 放不下；decode 的时间主要花在读权重上，而每一步几乎要把所有 Expert 读一遍。
+
+#### 1.3 为什么按 Expert 分到各张卡
+
+TP 也能切 Expert，把每个 Expert 都切成几份。但 Expert 本来就小，切完以后矩阵太窄，GPU 算起来效率低。更自然的办法是**每张卡放几个完整的 Expert**，这就是 EP。上面图里的最后一行就是它：
+
+- **每张卡只存、只读自己那几个 Expert**。图里每张卡存 2 个、最多读 2 个。DeepSeek-V3 的 256 个 Expert 分到 32 张卡，每张卡每层只有 8 个，batch 再大也只读这 8 个。
+- **计算总量不变，结果也不变**。图里分之前、分之后都是算 8 次，只是换了地方算。
+- **可以分到很多张卡上**。TP 每层都要等 All-Reduce，一般不出一台机器；EP 不把 Expert 切碎，可以分到几十张卡。
+
+新的问题是：Token 在这张卡上，它选的 Expert 可能在另一张卡上。
 
 ### 2. EP 的五个阶段
 
@@ -1113,7 +1135,7 @@ Table: 同一种并行策略，训练和推理的差别
 - **DP** 复制整份模型，加吞吐，不加单个请求的速度。请求按负载分发，各副本的前缀缓存互不可见。
 - **TP** 把每一层切开：一对 Linear 先 Column Parallel、再 Row Parallel，中间的 softmax 和 SiLU 留在本卡算。单个请求变快，KV 也按 Head 切开。代价是每层两次 All-Reduce，都要等，所以留在一台机器里。
 - **PP** 按层分成 Stage，只在 Stage 边界传 `hidden_states`，适合跨机器。单个请求不会变快，要靠足够的并发填满各个 Stage，最慢的 Stage 决定多久出来一个 microbatch。
-- **EP** 把完整的 Expert 分到所有副本的卡上。默认用 All-Gather 加 Reduce-Scatter，卡多了改成 All-to-All；副本里还有 TP 时，先各分一份 Token 再交换；所有副本必须一起走每一步。
+- **EP** 把完整的 Expert 分到所有副本的卡上。MoE 已经省了计算，EP 分担的是权重的存放和读取，计算总量不变。默认用 All-Gather 加 Reduce-Scatter，卡多了改成 All-to-All；副本里还有 TP 时，先各分一份 Token 再交换；所有副本必须一起走每一步。
 - **CP** 按 token 切。PCP 搬 K、V，让几张卡分着读 prompt，省时间；DCP 搬 Q 和部分结果，让几张卡分着存 KV，省显存。
 - **放到机器上时**，通信最频繁的 TP 组放在相邻的卡上，PP 可以跨机器。通信太慢时，先查链路，再考虑把一个 batch 拆成两半来重叠（DBO）。
 
@@ -1159,6 +1181,6 @@ Table: 同一种并行策略，训练和推理的差别
 
    </details>
 
-[^q0]: 装得下、只是不够快，就用 DP 复制整份模型，各副本服务不同的请求。装不下就切：TP 把每一层切开，权重和 KV Head 都按卡分；PP 按层分成 Stage，每个 Stage 存自己那些层的权重和 KV；EP 把 MoE 的 Expert 分到各卡；CP 按 token 切，PCP 分担 prompt 的计算，DCP 分担 KV 的存储。详见[第二](#二dp-data-parallelism复制整份模型)至[第六章](#六cp-context-parallelism长上下文按-token-切)。
+[^q0]: 装得下、只是不够快，就用 DP 复制整份模型，各副本服务不同的请求。装不下就切：TP 把每一层切开，权重和 KV Head 都按卡分；PP 按层分成 Stage，每个 Stage 存自己那些层的权重和 KV；EP 把 MoE 的 Expert 分到各卡，每张卡只存、只读自己那几个；CP 按 token 切，PCP 分担 prompt 的计算，DCP 分担 KV 的存储。详见[第二](#二dp-data-parallelism复制整份模型)至[第六章](#六cp-context-parallelism长上下文按-token-切)。
 [^q1]: DP：权重存几份，前缀缓存不共享。TP：每层两次 All-Reduce，下一层要等它做完，Llama-3-70B 每步 160 次。PP：单个请求不会变快，并发不够时有空闲。EP：每个 MoE 层都要跨卡交换 Token，所有副本必须一起走每一步，热门 Expert 会拖慢所有卡。CP：PCP 每层要 All-Gather KV，而且不省显存；DCP 每层要合并部分结果。详见[第二](#二dp-data-parallelism复制整份模型)至[第六章](#六cp-context-parallelism长上下文按-token-切)。
 [^q2]: 总卡数是 DP × PP × PCP × TP，TP 在最内层，所以同一个 TP 组的 rank 相邻，走机内 NVLink（H100 每卡单向 450 GB/s）。PP 每个 microbatch 只传一次 `hidden_states`，可以跨机器走网卡（400 Gb/s 约合单向 50 GB/s）。EP 组跨过所有副本，卡多时也要走网卡。详见[第七章](#七组合起来rank-怎样排通信走哪条链路)。

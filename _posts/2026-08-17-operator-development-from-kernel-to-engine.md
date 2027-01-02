@@ -5,7 +5,7 @@ subtitle: "Operator Development: From One Kernel to an Operator Inside Training 
 date: 2026-08-17 22:00:00
 tags: [Operator, Kernel, PyTorch, vLLM, Quantization, Attention, MoE, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-31**：本系列的源码引用基于 vLLM v0.35.0、Megatron-LM core_v0.21.0、Transformer Engine v2.22.0 和 torchtitan v0.5.0。vLLM IR（`vllm/ir/`）在 v0.35.0 里仍在使用，但上游已在 [PR #63371](https://github.com/vllm-project/vllm/pull/63371) 把它标为弃用，文档写明不要再往里加新算子；本系列只讲它的思想，不讲它的实现细节。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
@@ -13,6 +13,13 @@ updated: 2026-12-31
 ## 内容简介
 
 《算子开发：从一个 kernel 到接进训练与推理引擎》面向**要自己实现算子的工程师**：写 kernel 的人、读 vLLM 或 PyTorch 源码的人、给一块新硬件做适配的人。它排在 [AI-Infra 学习地图](/ai-infra-learning-roadmap.html)的引擎层，在[《GPU Kernel 工程》](/gpu-kernel-engineering.html)和[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)之后。
+
+先说清两个词：
+
+- **算子**说的是算什么：有名字、输入输出和计算规则，例如 RMSNorm；
+- **kernel** 说的是在某种硬件上怎么算：一段真正执行计算的程序，本系列主要指在 GPU 上由成千上万个线程同时执行的一个函数。
+
+一个算子可以有好几种实现，一个 kernel 也可以一次做完几个算子，例子见[《算子的实现路线》](/operator-implementation-routes.html#1-什么是算子什么是-kernel)。
 
 读完这个系列，读者应该能做到三件事：
 
@@ -121,7 +128,7 @@ vLLM v0.35.0 和 PyTorch v2.14.0 里的各套选择机制，正好落在这三�
 
 ## 缩写
 
-本系列常用的缩写：GEMM（通用矩阵乘）、MoE（混合专家）、LoRA（低秩适配，在冻结的权重旁加两个小矩阵）、SSM（状态空间模型）、GDN（Gated DeltaNet，一种线性注意力）、RoPE（旋转位置编码）、TP（张量并行）、EP（专家并行）、ABI（应用二进制接口）、JIT / AOT（运行时编译 / 提前编译）、OOT（out-of-tree，树外，指不在主仓库里的硬件插件）、TE（Transformer Engine，NVIDIA 的 Transformer 训练算子库）。各篇第一次用到时给出解释。
+{% include glossary-table.html series="operator-development" %}
 
 ## 为什么写这个系列？
 
@@ -238,6 +245,7 @@ flowchart TB
 
 这一篇会讨论：
 
+- 什么是算子，什么是 kernel，两者为什么不是一一对应；
 - 三条实现路线，说的是 kernel 从哪来：原语组合用后端已有的，直接手写是自己写，调外部库是用别人写好的；三步在 CPU eager 下是 16 次 ATen 调用、每元素读写 87 字节，融成一个 kernel 是 7 字节，拆成两个手写 kernel 是 11 字节（主体张量单次读写模型，不是实测）；
 - 怎样和前后的算子融合：把相邻几步合进一个 kernel，中间结果就不用写回显存再读出来。能合，靠的是依赖只在一行之内。办法有三种：编译器自动融合什么都不用交，但要开编译；图上按模式替换要交一个 kernel 加一个模式，也要开编译；在模型代码里直接调要交一个 kernel 加表里的一行，不开编译也生效；
 - 直接手写要交 kernel、Python 入口、对拍测试和接入办法，每块硬件、每种组合各一份；用哪种语言写，在[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-nine-ways.html)；

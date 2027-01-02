@@ -14,7 +14,7 @@ updated: 2026-12-30
 [《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)的总纲把算子按「绑什么」分类：低比特线性层绑权重的内存布局，attention 绑跨步存在的 KV cache，MoE 层几样都绑。RMSNorm、激活、RoPE 是第一类，什么都不绑：不绑权重在显存里的布局，也不绑跨步存在的状态，输出只由这一次的输入决定。这一类有两个特点：
 
 - **「用哪个实现」在哪个时间点定都行**：可以在构造模型层时定，也可以推迟到编译时；
-- **耗时由搬多少字节决定**：每个元素只做几次运算，算力闲着等数据，所以能不能和前后的算子融合，比单个 kernel 快不快重要（[《算子的实现路线》](/operator-implementation-routes.html#2-gpu-怎样执行一个-kernel为什么只数读写的字节)的「为什么只数读写的字节」）。
+- **耗时由搬多少字节决定**：每个元素只做几次运算，算力闲着等数据，所以能不能和前后的算子融合，比单个 kernel 快不快重要（[《算子的实现路线》](/operator-implementation-routes.html#3-gpu-怎样执行一个-kernel为什么只数读写的字节)的「为什么只数读写的字节」）。
 
 Llama 解码层里，这三种算子各出现在这些地方：
 
@@ -340,7 +340,7 @@ $$a' = a\cos\theta - b\sin\theta, \qquad b' = b\cos\theta + a\sin\theta$$
 
 ## 四、最小实现：用 PyTorch 原语写的参考实现
 
-手算的每一步都是一个 PyTorch 原语。把它们写进一个函数，就是最小实现：不写任何 kernel，PyTorch 支持的设备上都能跑。它是三条实现路线里的「原语组合」（[《算子的实现路线》](/operator-implementation-routes.html#4-原语组合参考实现本身就能跑)），也是后面每一种实现对拍的基准。
+手算的每一步都是一个 PyTorch 原语。把它们写进一个函数，就是最小实现：不写任何 kernel，PyTorch 支持的设备上都能跑。它是三条实现路线里的「原语组合」（[《算子的实现路线》](/operator-implementation-routes.html#5-原语组合参考实现本身就能跑)），也是后面每一种实现对拍的基准。
 
 ### 1. RMSNorm：一个函数，七行原语
 
@@ -542,7 +542,7 @@ def rms_norm(x, weight, epsilon, variance_size=None):
 
 #### 2.1 kernel 里怎样分工
 
-kernel 本身在 `csrc/layernorm_kernels.cu`。输入取 4 个请求的一步 decode：`x` 是 `[4, 4096]` 的 bf16，共 32 KiB。图里的 grid、block、线程是 GPU 执行一个 kernel 的三级单位，见[《算子的实现路线》](/operator-implementation-routes.html#2-gpu-怎样执行一个-kernel为什么只数读写的字节)。
+kernel 本身在 `csrc/layernorm_kernels.cu`。输入取 4 个请求的一步 decode：`x` 是 `[4, 4096]` 的 bf16，共 32 KiB。图里的 grid、block、线程是 GPU 执行一个 kernel 的三级单位，见[《算子的实现路线》](/operator-implementation-routes.html#3-gpu-怎样执行一个-kernel为什么只数读写的字节)。
 
 ![vllm_c 的 rms_norm kernel 怎样把 [4, 4096] 分给线程](/img/in-post/anatomy-of-an-operator-kernel-threads.svg)
 
@@ -611,7 +611,7 @@ Inductor 怎样把 16 个原语节点合成一个 kernel、为什么「一行交
 
 **说明**：
 
-- 思路都一样：第 2 节的 kernel 在一行之内读两遍，第一遍求平方和，第二遍乘系数写回。融合 kernel 把加残差放进第一遍、把量化放进第二遍，归一化的中间结果不落显存。`fused_add_rms_norm_static_fp8_quant` 在一行四个数上的两遍循环，见[《算子的实现路线》](/operator-implementation-routes.html#5-直接手写在-kernel-里把三步做完)的「直接手写」一节；
+- 思路都一样：第 2 节的 kernel 在一行之内读两遍，第一遍求平方和，第二遍乘系数写回。融合 kernel 把加残差放进第一遍、把量化放进第二遍，归一化的中间结果不落显存。`fused_add_rms_norm_static_fp8_quant` 在一行四个数上的两遍循环，见[《算子的实现路线》](/operator-implementation-routes.html#6-直接手写在-kernel-里把三步做完)的「直接手写」一节；
 - 接进模型的办法有两种。`fused_add_rms_norm` 是在模型代码里直接调：`RMSNorm` 的调用带 `residual`、优先级表选中 `vllm_c` 时走它（[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#3-每个平台的方法里写什么)）。带量化的四个是图上按模式替换，由融合 pass 换进编译图（[《算子的实现路线》](/operator-implementation-routes.html#2-图上按模式替换认出一段子图换成手写的融合-kernel)），什么时候会换见第六章第 2、3 节；
 - 代价是每种组合一个 kernel：静态、动态 per-token、按组三种量化方式各要一个，换一种归一化或量化方式就要再写。
 
@@ -634,7 +634,7 @@ Inductor 怎样把 16 个原语节点合成一个 kernel、为什么「一行交
 
 - 两处交的东西和 `vllm_c` 一样少：一个转调的 Python 函数，加一条能力声明。kernel 怎样写、怎样随硬件换代调优，由库的维护者负责；
 - 能力声明比 `vllm_c` 的长，因为库对输入的内存布局有自己的要求。AITER 的 kernel 只收稠密的二维输入，`aiter_ops.py` 的注释说明了为什么要先判断「摊平是不是免费的」：摊平如果要整块拷贝一次，花的时间比 kernel 省下的多；
-- 调外部库这条路线一般要交的三样（薄封装、版本钉、能力声明），见[《算子的实现路线》](/operator-implementation-routes.html#6-调外部库用别人写好的-kernel自己只写一层封装)。
+- 调外部库这条路线一般要交的三样（薄封装、版本钉、能力声明），见[《算子的实现路线》](/operator-implementation-routes.html#7-调外部库用别人写好的-kernel自己只写一层封装)。
 
 ### 6. 激活的几种实现
 
@@ -740,7 +740,7 @@ CPU 上没有线程块，写法是另一套。vLLM 的 CPU kernel 在 `csrc/cpu/
 | [OpenMP](# "tip: C / C++ 的多线程并行标准：在循环前写一行 #pragma omp parallel for，编译器就把各次迭代分给多个线程。") 按行并行 | 28 个文件里有 `#pragma omp`；`cmake/cpu_extension.cmake` 加 `-fopenmp` | 下面的 `rms_norm_impl` |
 | 按指令集各写一份 | attention 有 13 个 `cpu_attn*` 文件，`micro_gemm/` 下有 8 个头文件，按 AMX、NEON、RVV、VSX、VXE 等分 | `cpu_attn_amx.hpp`：用 x86 的矩阵扩展 [AMX](# "tip: Advanced Matrix Extensions，Intel 自 Sapphire Rapids 起的矩阵扩展指令：一组二维的 tile 寄存器加上 tile 之间的点积指令，用来加速 bf16、int8 的矩阵乘。") |
 | 同一份源码按指令集编三遍 | x86 上扩展库名是 `_C`（AVX512，加 BF16、VNNI、AMX）、`_C_AVX512` 和 `_C_AVX2`，导入时三选一（`CpuPlatform.import_kernels`） | |
-| 调库 | oneDNN（`dnnl_kernels.cpp`）、zentorch | 见[《算子的实现路线》](/operator-implementation-routes.html#6-调外部库用别人写好的-kernel自己只写一层封装) |
+| 调库 | oneDNN（`dnnl_kernels.cpp`）、zentorch | 见[《算子的实现路线》](/operator-implementation-routes.html#7-调外部库用别人写好的-kernel自己只写一层封装) |
 | 从别的引擎移植 | `sgl-kernels/` 下 31 个文件，其中 29 个的文件头注明改自 SGLang 的 CPU kernel | `moe.cpp`、`gemm.cpp`、`flash_mla.cpp` |
 
 Table: vLLM v0.35.0 里 CPU kernel 的几种写法（csrc/cpu/）
@@ -796,7 +796,7 @@ vLLM 的默认选法是：**不开编译用手写的 kernel，开编译用原语
 
 例子从单个 RMSNorm 扩成 Llama 解码层里连着的三步：加残差、RMSNorm、把结果量化成 FP8 交给下一个线性层。读之前要知道两件事：
 
-- **三步各算什么**：FP8、静态 scale 的含义和一行四个数的手算，见[《算子的实现路线》](/operator-implementation-routes.html#3-例子加残差rmsnorm量化三步)；
+- **三步各算什么**：FP8、静态 scale 的含义和一行四个数的手算，见[《算子的实现路线》](/operator-implementation-routes.html#4-例子加残差rmsnorm量化三步)；
 - **量化那一步也有两种实现**：它在模型里是 `QuantFP8` 层，由 `--compilation-config` 里的 `custom_ops` 决定用哪个，`all` 用手写的，`none` 用原语（机制见[《算子接入——把 kernel 接进 PyTorch 和 vLLM》](/operator-integration-pytorch-and-vllm.html#2-注册构造时选方法调用)）。
 
 `torch.compile` 怎样把原语合成一个 kernel，见[《算子的实现路线》](/operator-implementation-routes.html#1-编译器自动融合inductor-把原语融成一个-kernel)的「编译器自动融合」一节。
@@ -819,7 +819,7 @@ vLLM 的默认选法是：**不开编译用手写的 kernel，开编译用原语
 
 **说明**：
 
-- 上面 8 行是 `native` 的函数体在 eager 下的 8 次 kernel 启动，顺序和参考实现的代码一致。它们正是[《算子的实现路线》](/operator-implementation-routes.html#4-原语组合参考实现本身就能跑)那张 16 行表里 RMSNorm 的部分（第 5 到 11 行，加上开头把 `x` 转 fp32 的一次）；
+- 上面 8 行是 `native` 的函数体在 eager 下的 8 次 kernel 启动，顺序和参考实现的代码一致。它们正是[《算子的实现路线》](/operator-implementation-routes.html#5-原语组合参考实现本身就能跑)那张 16 行表里 RMSNorm 的部分（第 5 到 11 行，加上开头把 `x` 转 fp32 的一次）；
 - 每个 `[T,4096]` 的中间结果都要整块写出去，后面的 kernel 再读回来。例如第 1 行写出的 fp32 `x`（橙色 4 字节），第 2 行和第 6 行各读一遍（蓝色 4 字节）。`add(epsilon)`、`rsqrt` 只处理 `[T,1]`，记 0；
 - 代入 T = 64：`native` 是 8 次启动、262,144 × 36 B = 9 MiB，`vllm_c` 是 1 次启动、1 MiB。手写 kernel 少 7 次启动，在这个模型下字节数是九分之一；
 - 虚线是计数口径的差别：`vllm_c` 源码对 `x` 有两遍读取（求平方和一遍、乘系数一遍），把第二遍也计入就是 6 字节/元素，T = 64 时为 1.5 MiB。同一行只有 8 KiB，第二遍读可能命中缓存，所以 4 和 6 字节是两种计数，不是实测 [HBM](# "tip: High Bandwidth Memory，GPU 的显存，在计算芯片之外。H100 上 80 GB、约 3.35 TB/s，比片上的寄存器和共享内存慢得多。") 流量，也不是严格的上下界。下文各表仍用单次读写模型。
@@ -857,7 +857,7 @@ default = ["native"] if using_inductor else ["vllm_c", "native"]
 - ③ 融合被手写 kernel 挡住：假设开编译但优先级表把 `vllm_c` 排第一，又没有对应的融合 kernel：lowering 换进图的是 `_C.fused_add_rms_norm` 这个外部调用，Inductor 只能把后面的量化单独生成一个 kernel。手写 kernel 单点更快，整段反而回到 11 字节、两次启动；
 - ④ 开编译，图上按模式替换：融合 pass 匹配成功，也是一个 kernel、7 字节，kernel 由人写。
 
-[《算子的实现路线》](/operator-implementation-routes.html#2-gpu-怎样执行一个-kernel为什么只数读写的字节)说过，这段计算带宽受限，代入本例的数核对一下：三步每个元素只做 8 次左右的浮点运算（加残差 1 次、平方 1 次、累加 1 次、乘系数 1 次、乘 weight 1 次、乘 scale 倒数 1 次、截断的上下限比较 2 次），按单次读写模型要搬 7 字节，约 1.1 FLOP/B，远小于 H100 的约 20 FLOP/B（67 TFLOPS 的 fp32 算力 ÷ 3.35 TB/s 的 HBM 读写合计带宽，NVIDIA H100 数据手册）。用 3.35 TB/s 估算两种跑法只搬数据要花多久：
+[《算子的实现路线》](/operator-implementation-routes.html#3-gpu-怎样执行一个-kernel为什么只数读写的字节)说过，这段计算带宽受限，代入本例的数核对一下：三步每个元素只做 8 次左右的浮点运算（加残差 1 次、平方 1 次、累加 1 次、乘系数 1 次、乘 weight 1 次、乘 scale 倒数 1 次、截断的上下限比较 2 次），按单次读写模型要搬 7 字节，约 1.1 FLOP/B，远小于 H100 的约 20 FLOP/B（67 TFLOPS 的 fp32 算力 ÷ 3.35 TB/s 的 HBM 读写合计带宽，NVIDIA H100 数据手册）。用 3.35 TB/s 估算两种跑法只搬数据要花多久：
 
 | 场景 | 元素数（T × 4096） | ①③：11 B/元素 | ②④：7 B/元素 |
 |---|---:|---:|---:|
@@ -913,7 +913,7 @@ flowchart TB
 
 ### 3. 例外：单点快得多时，打开 CustomOp 再用融合 pass 补回来
 
-默认值也有例外，出在「块量化」的 FP8 模型上。块量化指权重按 128 × 128 的块各存一个 scale；与之配套，激活在运行时按每个 token 每 128 个元素一组做动态量化，即[《算子的实现路线》](/operator-implementation-routes.html#4-原语组合参考实现本身就能跑)里三种量化粒度那张图最右边的一种。`hidden_size` 4096 的激活 `[T, 4096]`，每行 32 组，要在运行时求出 `[T, 32]` 个 scale：每组先求 128 个数的绝对值最大值，再除以 448。
+默认值也有例外，出在「块量化」的 FP8 模型上。块量化指权重按 128 × 128 的块各存一个 scale；与之配套，激活在运行时按每个 token 每 128 个元素一组做动态量化，即[《算子的实现路线》](/operator-implementation-routes.html#5-原语组合参考实现本身就能跑)里三种量化粒度那张图最右边的一种。`hidden_size` 4096 的激活 `[T, 4096]`，每行 32 组，要在运行时求出 `[T, 32]` 个 scale：每组先求 128 个数的绝对值最大值，再除以 448。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%

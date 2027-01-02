@@ -354,7 +354,7 @@ flowchart TB
 
 ## 五、vLLM 自己的融合 pass
 
-这一章换一段计算：FP8 量化的 Llama 里，加残差、RMSNorm、量化三步连在一起，来自[《算子的实现路线》](/operator-implementation-routes.html#3-例子加残差rmsnorm量化三步)。
+这一章换一段计算：FP8 量化的 Llama 里，加残差、RMSNorm、量化三步连在一起，来自[《算子的实现路线》](/operator-implementation-routes.html#4-例子加残差rmsnorm量化三步)。
 
 ![加残差、RMSNorm、量化三步：4 个数怎样变成 FP8](/img/in-post/operator-runtime-and-troubleshooting-fp8-three-steps.svg)
 
