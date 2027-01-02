@@ -955,7 +955,7 @@ DeepSeek V3 同时改了三处：缓存的内容（MLA）、MLP 的执行方式�
 
 普通 attention 为每个 token 缓存完整的 K 和 V。MLA 只缓存一个压缩后的向量（latent），用的时候再还原：
 
-![一个 token 在一层里存什么：普通 MHA 是 128 个头各一份 K、V，共 65,536 字节；MLA 是一个 512 维 latent 加 64 维带位置的 key，共 1,152 字节](/img/in-post/model-shapes-kv-vs-latent.svg)
+![普通 MHA 的 KV Cache 和 MLA 的 latent cache：高度都是 sequence_length，宽度按比例画，一个 token 是 65,536 字节对 1,152 字节](/img/in-post/model-shapes-kv-vs-latent.svg)
 
 DeepSeek V3 有 128 个头，每个头 128 维。每层每个 token 用 bf16 存：
 

@@ -1563,19 +1563,9 @@ sequenceDiagram
 
 ### 2. 处理一个请求：进门、循环、出门
 
-不管 prompt 多长、几张卡，请求走的都是同一条路。先进 waiting 队列，然后一步一步地循环，满足结束条件就离开。下面三张图的列相同，编号从 ① 连到 ⑪。
+不管 prompt 多长、几张卡，请求走的都是同一条路。先进 waiting 队列，然后一步一步地循环，满足结束条件就离开：
 
-**1、进门（①–③）：只做一次。**
-
-![进门：API Server 把文本变成 token id，EngineCore 建 Request，排进 waiting 队列](/img/in-post/vllm-architecture-overview-request-enter.svg)
-
-**2、一圈（④–⑩）：每一步都重复。**
-
-![一圈：Scheduler 定这一步算什么，Worker 执行计算，更新状态后把新 token 变回文本发给 Client](/img/in-post/vllm-architecture-overview-request-step.svg)
-
-**3、出门（⑪）：满足结束条件后只做一次。**
-
-![出门：EngineCore 移除 Request、归还全部 block，API Server 发出 DONE](/img/in-post/vllm-architecture-overview-request-exit.svg)
+![处理一个请求：进门时变成 token id，中间循环 schedule、execute、update，结束时归还 KV block](/img/in-post/vllm-architecture-overview-request-sequence.svg)
 
 **说明**：
 
@@ -1586,7 +1576,7 @@ sequenceDiagram
 
 **代入一个例子**：Llama-3-70B 跑在 8 张 H100 上，prompt 有 2050 个 token，生成 300 个，没有命中 Prefix Cache，prompt 一步算完：
 
-![代入数字：一个请求转 300 圈，每一圈算几个 token、占几个 block；列和编号与前三张图相同](/img/in-post/vllm-architecture-overview-request-rounds.svg)
+![代入数字：一个请求转 300 圈，每一圈算几个 token、占几个 block；列和编号与上一张图相同](/img/in-post/vllm-architecture-overview-request-rounds.svg)
 
 **说明**：
 
@@ -1596,7 +1586,7 @@ sequenceDiagram
 
 ### 3. 同一个请求，在每一处都是不同的对象
 
-请求每跨过一道边界，就换一个对象。上一节的三张时序图里都标出了它们：写在箭头旁边的是消息，黄条是长期保存的对象。按图里的编号排成一张表，就能看出谁拿着请求的真实状态，谁只是一次性的消息：
+请求每跨过一道边界，就换一个对象。上一节的时序图里都标出了它们：写在箭头旁边的是消息，黄条是长期保存的对象。按图里的编号排成一张表，就能看出谁拿着请求的真实状态，谁只是一次性的消息：
 
 | 走到哪 | 对象 | 在哪个进程 | 里面装着什么 | 活多久 |
 |---|---|---|---|---|
