@@ -227,9 +227,9 @@ Worker 给每个请求分一个固定的 **slot**（行号），它的状态都�
 
 Table: SchedulerOutput 到 GPU 输入的四步翻译
 
-用[《Scheduler》](/scheduler-batch-and-fairness.html)里的 5 个小请求走一遍。R0 刚来，这一步要算 3 个 token；R1 到 R4 各算 1 个，一共 7 个。每个请求一种颜色，从上跟到下：
+用[《Scheduler》](/scheduler-batch-and-fairness.html)里的 5 个小请求走一遍。R0 刚来，这一步要算 3 个 token；R1 到 R4 各算 1 个，一共 7 个。左边是每一步做什么，右边是这一步的真实数组，每个请求一种颜色，从上跟到下：
 
-![四步翻译里每个数组的真实内容：5 个请求、7 个 token](/img/in-post/gpu-execution-kernels-and-graphs-four-steps-arrays.svg)
+![SchedulerOutput 到 GPU 输入的四步：每步做什么，以及 5 个请求、7 个 token 的真实数组](/img/in-post/gpu-execution-kernels-and-graphs-four-steps-arrays.svg)
 
 第 ③ 步以后有两种长度的数组：`idx_mapping`、`seq_lens` 每个请求一格，共 5 格；`input_ids`、`slot_mapping` 每个 token 一格，共 7 格。`query_start_loc` 把两者对上：R0 从第 4 格开始，到第 7 格之前结束。
 
@@ -784,9 +784,9 @@ O = O_acc / l                                          # 最后只除一次
 
 #### 1.4 省了什么，没省什么
 
-![标准做法与 FlashAttention 的 HBM 读写量对比](/img/in-post/gpu-execution-kernels-and-graphs-standard-vs-flash.svg)
+![标准做法与 FlashAttention 的对照：哪些经过 HBM，哪些只在 SRAM](/img/in-post/gpu-execution-kernels-and-graphs-standard-vs-flash.svg)
 
-图中下半部分的数来自 [FlashAttention 论文](https://arxiv.org/abs/2205.14135)的实测，显卡是 A100。K、V 仍要重读，所以总读写量没有降到 0，是原来的九分之一左右。
+橙色的字是代入例子的数，也就是 2050 个 token、64 个头。最后一行的实测来自 [FlashAttention 论文](https://arxiv.org/abs/2205.14135)，显卡是 A100，含前向和反向。K、V 仍要重读，所以总读写量没有降到 0，是原来的九分之一左右。
 
 S 和 P 不占显存，还带来另一个好处：能算多长的序列，不再受 N × N 的矩阵限制。
 

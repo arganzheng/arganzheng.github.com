@@ -627,7 +627,12 @@ flowchart TB
 
 ### forward 之前：SchedulerOutput 如何变成 GPU 张量
 
-![四步翻译里每个数组的真实内容：5 个请求、7 个 token](/img/in-post/gpu-execution-kernels-and-graphs-four-steps-arrays.svg){: style="max-height: 420px"}
+| 步骤 | 函数 | 5 个请求、7 个 token 时 |
+|---|---|---|
+| ① 更新 slot | `add_requests()`、`update_requests()` | 新请求 R0 领到空着的 slot 3 |
+| ② 选执行模式 | `dispatch_cg_and_sync_dp()` | 含 prefill，用 8 个 token 的分段图 |
+| ③ 拼输入 | `prepare_inputs()` | `idx_mapping` = 2、0、4、1、3 |
+| ④ attention metadata | `prepare_attn()` | `slot_mapping` = 6、19、24、29、8、9、10 |
 
 **每个请求固定占一个 slot；取数由 GPU 上的小 kernel 做**
 
@@ -687,7 +692,7 @@ flowchart TB
 
 ### FlashAttention：N×N 的中间矩阵不写回显存
 
-![标准做法与 FlashAttention 的 HBM 读写量对比](/img/in-post/gpu-execution-kernels-and-graphs-standard-vs-flash.svg){: style="max-height: 420px"}
+![标准做法与 FlashAttention 的对照：哪些经过 HBM，哪些只在 SRAM](/img/in-post/gpu-execution-kernels-and-graphs-standard-vs-flash.svg){: style="max-height: 520px"}
 
 **计算量没有减少，省的是 HBM 读写**
 
