@@ -550,6 +550,7 @@ for priority, backend in enumerate(backend_priorities):
 **说明**：
 
 - **第一列和第四列只差芯片**。H100 上 FlashAttention 排第一；compute capability 10.x 上的 causal attention，FlashInfer 排第一。
+- **MLA 模型用另一张表，也看芯片**。H100 这一代及更早，FlashAttention 的 MLA kernel 排第一，后面依次是 FlashMLA、FlashInfer、Triton；B200 上 FlashInfer 的 MLA kernel 排第一。
 - **第二列只多了一个启动参数**。FlashAttention 的 `supported_kv_cache_dtypes` 只有 `auto`、`float16`、`bfloat16`、`fp8`、`fp8_e4m3`，没有 `fp8_e5m2`；FlashInfer 有，于是选中 FlashInfer。
 - **第三列的表多了一项**。`TRITON_FLASH_ATTN` 只在 H100 这一代、模型用到多模态双向 attention 时才加进来。
 - **被拒的原因都记在 `invalid_reasons` 里**。一个合法的都没有时，报错信息把每个候选的原因逐个列出。

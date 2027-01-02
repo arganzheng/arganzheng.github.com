@@ -1,10 +1,10 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: 大模型推理系统揭秘（07）：GPU 执行：如何让每个 Token 算得更快？
+title: 大模型推理系统揭秘（07）：GPU 执行（上）：怎样让一步更短？
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-29
+updated: 2027-01-02
 date: 2026-07-01
 ---
 
@@ -12,9 +12,15 @@ date: 2026-07-01
 
 > **版本说明**：文件路径、类名和函数名以 vLLM v0.35.0（tag `4cc0dd4`）为准。
 
-[《Scheduler》](/scheduler-batch-and-fairness.html)决定这一轮算哪些 token，[《KV Cache》](/kv-cache-memory-core.html)决定它们的状态放在哪里。这一篇的问题是：
+[《Scheduler》](/scheduler-batch-and-fairness.html)决定这一轮算哪些 token，[《KV Cache》](/kv-cache-memory-core.html)决定它们的状态放在哪里。接下来轮到 GPU 执行。一个请求要等多久，可以拆成两项相乘：
 
-> **这些已经确定要算的 token，怎么算得更快？[^q0]**
+$$
+\text{总延迟} = \text{单步耗时} \times \text{步数}
+$$
+
+两项的办法不同，所以分两篇讲。这一篇减少单步耗时，[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html)用投机解码减少步数。本篇的问题是：
+
+> **这些已经确定要算的 token，怎样让算它们的这一步更短？[^q0]**
 
 ## 一、总览：一步的时间花在哪
 
@@ -41,7 +47,7 @@ Prefill 一次算很多 token，GPU 的时间主要花在计算上。Decode 每�
 | GPU 在**等 CPU 发指令** | 一步之内，kernel 之间有空隙 | CUDA Graph | 有用，但 token 数常常超出档位 | 有用，效果最明显 | 四 |
 | GPU 在**等 HBM 送数据** | 算力闲着，显存带宽占满 | FlashAttention、算子融合 | 有用 | 有用 | 五 |
 | 搬的**每个数太大** | 带宽被用不着的精度占掉 | FP8、INT4 量化 | FP8 有用，INT4 权重没有 | 有用 | 六 |
-| **步数太多** | 一步只产出 1 个 token | 投机解码 | 没有 | 有用 | 七 |
+| **步数太多** | 一步只产出 1 个 token | 投机解码 | 没有 | 有用 | [下篇](/gpu-execution-speculative-decoding.html) |
 
 Table: 一步里的五种浪费，各自的对策对 prefill 和 decode 有没有用
 
@@ -99,7 +105,7 @@ Table: 一步 decode 的时间（估算，Llama-3-70B、8×H100、BF16；这里�
 
 - **5.3 ms 是读一遍权重的下限**。不管有几个请求，这份权重每步都要读一次。请求越多，摊到每个 token 上越少，所以要拼 batch。
 - **64 个请求比 1 个请求只慢 2.4 ms，产出却是 64 倍**。这就是 [Continuous Batching](/scheduler-batch-and-fairness.html) 有用的原因。
-- **卡间通信和固定开销合起来占了三分之一**，它们也是可以省的：第四、五章会回到这 3 ms。
+- **卡间通信和固定开销合起来占了三分之一**，这里的 3 ms 是默认配置的数，已经用上了 CUDA Graph。关掉它还会更长，见[第四章](#22-能省多少)。
 
 #### 2.4 一个请求从头到尾：97% 的时间在 decode
 
@@ -113,40 +119,39 @@ prompt 2050 个 token、输出 300 个，64 个请求同时跑：
 
 Table: 一个请求的时间账
 
-Prefill 再快一倍，整个请求也只快 1.5%。所以本篇的大多数手段针对 decode。
+Prefill 再快一倍，整个请求也只快 1.5%。所以两篇的大多数手段针对 decode。
 
-### 3. 本篇的主线：先让一步更短，再让步数更少
+### 3. 两篇的主线：上篇让一步更短，下篇让步数更少
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
-%% 图：本篇主线：先备好一步的输入，再逐段缩短一步，最后减少步数
+%% 图：两篇共用的主线：总延迟 = 单步耗时 × 步数，上篇让一步更短，下篇让步数更少
 flowchart TB
-    C2["<b>forward 之前的翻译（第二章）</b><br/>• SchedulerOutput 翻译成 input_ids、slot_mapping、block table<br/>• 每个请求固定占一个 slot，跨步不搬动<br/>• 一次 forward 里 Prefill 和 Decode 各怎样走<br/>• forward 里的 kernel 从哪来"]
-    T["<b>一步的时间花在哪（第一章）</b><br/>• CPU 调度、准备输入、处理输出<br/>• CPU 逐个 launch kernel<br/>• 从 HBM 读权重与 KV<br/>• 真正的乘加，多卡时还有通信"]
-    subgraph CUT["让一步更短（第三到六章）"]
+    T["<b>总延迟 = 单步耗时 × 步数（第一章）</b><br/>• 300 个输出 token，约 300 步，每步 10.7 ms<br/>• 一步 = max(读显存, 计算) + 通信 + 固定开销<br/>• 步数 = 输出 token 数 ÷ 每步得到的 token 数"]
+    subgraph UP["上篇：让一步更短"]
         direction TB
+        C2["<b>forward 之前的翻译（第二章）</b><br/>• SchedulerOutput 翻译成 input_ids、slot_mapping、block table<br/>• 每个请求固定占一个 slot，跨步不搬动<br/>• 一次 forward 里 Prefill 和 Decode 各怎样走<br/>• forward 里的 kernel 从哪来"]
         L0["<b>削互相等待：异步调度（第三章）</b><br/>• GPU 算这一步时，CPU 已在排下一步<br/>• 采样结果留在 GPU，Scheduler 先放占位符<br/>• 代价：晚一步才知道请求结束，可能多算一步"]
         L1["<b>削 launch：CUDA Graph（第四章）</b><br/>• 上千个 kernel 录成一张图，一次提交<br/>• prefill 按 token 数分档，decode 按请求数分档<br/>• 整图、分段、eager 各在什么时候用<br/>• 代价：补齐到档位，录图占显存"]
         L2["<b>削 HBM 读写次数（第五章）</b><br/>• FlashAttention：N×N 中间矩阵不写回 HBM<br/>• 线性注意力层：每个请求只读写一份状态<br/>• 算子融合：手写 kernel 与编译期融合<br/>• 切图的位置就是融合的边界"]
         L3["<b>削每个数的字节：低精度（第六章）</b><br/>• 权重 FP8 / INT4，KV 也能量化<br/>• 读权重 5.3 ms → 2.6 ms → 1.3 ms<br/>• 代价：精度要自己验证"]
+        C2 -- "输入备好，逐段缩短" --> L0
         L0 -- "CPU 与 GPU 重叠了，GPU 还要等 launch" --> L1
         L1 -- "launch 不再是瓶颈，接着等 HBM" --> L2
         L2 -- "次数减完，再减每个数的字节" --> L3
     end
-    MID["<b>一步更短了，步数没有变</b><br/>• 一步仍然只产出一个 token<br/>• 300 个输出 token 还是约 300 步"]
-    L4["<b>削步数：投机解码（第七章）</b><br/>• draft 猜 K 个，target 一次 forward 验证<br/>• Speculator：EAGLE-3、MTP、DSpark 等<br/>• 拒绝采样保证输出分布不变<br/>• 请求多到算力不再闲置时，收益消失"]
-    T -- "先看输入怎样备好" --> C2
-    C2 -- "输入备好，逐段缩短" --> L0
-    L3 -- "四章都只缩短一步" --> MID
-    MID -- "再省时间只能减少步数" --> L4
+    subgraph DOWN["下篇：让步数更少"]
+        direction TB
+        D1["<b>投机解码</b><br/>• draft 猜 K 个，target 一次 forward 验证<br/>• Scheduler 排 1 + K 个 token，KV 多留几格<br/>• RejectionSampler 决定收下几个，输出分布不变<br/>• 请求多到算力不再闲置时，收益消失"]
+    end
+    T -- "先看一步" --> C2
+    L3 -- "一步短了，仍是约 300 步" --> D1
     classDef base fill:#f5f5f5,stroke:#616161;
     classDef cut fill:#e3f2fd,stroke:#1565c0;
-    classDef mid fill:#fff8e1,stroke:#f9a825;
     classDef last fill:#e8f5e9,stroke:#2e7d32;
-    class C2,T base;
-    class L0,L1,L2,L3 cut;
-    class MID mid;
-    class L4 last;
+    class T base;
+    class C2,L0,L1,L2,L3 cut;
+    class D1 last;
 ```
 
 **说明**：
@@ -154,7 +159,7 @@ flowchart TB
 - **[第二章](#二forward-之前scheduleroutput-如何变成-gpu-张量)是基础**：后面几章都要用到「slot」「input_ids」「slot_mapping」这几样东西，先讲清它们是什么、从哪来。
 - **[第三章](#三异步调度gpu-算这一步时cpu-排好下一步)和[第四章](#四cuda-graph上千个-kernel-一次提交)解决 CPU 拖累 GPU**。第三章管两步之间的空隙，第四章管一步之内 kernel 之间的空隙。
 - **[第五章](#五减少-hbm-读写flashattention线性注意力层与算子融合)和[第六章](#六低精度让每个数更小)解决显存带宽**。流量 = 读写次数 × 每次的字节，第五章减次数，第六章减字节，可以叠加。第四章切图的位置，还决定了第五章能融合哪些算子。
-- **前四种手段都不改变步数**：300 个 token 还是约 300 步。只有[第七章](#七投机解码一步产出多个-token)的投机解码能减少步数，但它要用闲着的算力，请求多了就不划算。
+- **这四种手段都不改变步数**：300 个 token 还是约 300 步。只有[下篇](/gpu-execution-speculative-decoding.html)的投机解码能减少步数。它要改的不止 GPU 执行，Scheduler 的预算、KV 的分配和采样都要配合，所以单独成篇。
 
 ### 4. 一步执行里的几个对象：谁创建、活在哪一侧、活多久
 
@@ -167,15 +172,13 @@ flowchart TB
 | 上一步选出的 token | GPU 采样后写进 slot | 显存，同时拷一份回 CPU | 到下一步 | 三 |
 | 录好的 CUDA Graph 和它读写的固定 buffer | 启动时按档位录制 | 显存 | 整个实例 | 四 |
 | 权重，以及量化用的 scale | 启动时加载 | 显存 | 整个实例 | 六 |
-| draft token | Speculator 在上一步末尾产出 | 显存里的 slot | 到下一步 | 七 |
-| 给 draft 预留的 lookahead 位置 | Scheduler 分配 block 时多留 | 显存里的 KV block | 一步，用不上的下一步覆盖 | 七 |
 
 Table: 一步执行里的核心对象及其生命周期
 
 **说明**：
 
 - **只有 slot、CUDA Graph 和权重跨步存在**，其余每步重做。所以「把 `SchedulerOutput` 翻译成张量」是每一步都要付的成本，要尽量放到 GPU 上做。
-- **上一步的 token 和 draft 都留在显存里**，下一步直接用。这是第三章异步调度能成立的前提。
+- **上一步的 token 留在显存里**，下一步直接用。这是第三章异步调度能成立的前提。
 
 ### 5. 本文的章节安排
 
@@ -185,10 +188,9 @@ Table: 一步执行里的核心对象及其生命周期
 | 三 | 异步调度 | CPU 与 GPU 在哪里互相等<br/>怎样提前排好下一步，代价是什么 |
 | 四 | CUDA Graph | 录图、分档、查图<br/>整图、分段、eager 各在什么时候用 |
 | 五 | 减少 HBM 读写 | FlashAttention<br/>线性注意力层在 vLLM 里怎样执行<br/>手写的融合 kernel 与编译期融合 |
-| 六 | 低精度 | 量化权重、激活、KV 各省什么<br/>FP8 与 INT4 在例子里快多少 |
-| 七 | 投机解码 | 原理与无损性<br/>EAGLE-3、MTP、DSpark<br/>调度、KV、CUDA Graph 怎样配合<br/>什么时候划算，按负载调 K |
-| 八 | 本文小结 | |
-| 九 | 自测 | 10 道题 |
+| 六 | 低精度 | 量化权重、激活、KV 各省什么<br/>FP8 与 INT4 在例子里快多少<br/>同一步经过各章之后还剩多长 |
+| 七 | 本文小结 | 逐章结论，以及留给下篇的问题 |
+| 八 | 自测 | 8 道题 |
 
 Table: 本文的章节安排
 
@@ -198,21 +200,15 @@ Table: 本文的章节安排
 
 做翻译的是 Worker 进程里的 `GPUModelRunner.execute_model()`（`vllm/v1/worker/gpu/model_runner.py`）：
 
-![SchedulerOutput → GPU 输入的映射](/img/in-post/source-code-request-walkthrough-scheduler-output-to-gpu.svg)
-
 ### 1. 输入：SchedulerOutput 交出来什么
 
-`SchedulerOutput`（`vllm/v1/core/sched/output.py`）经共享内存 `MessageQueue` 广播到每个 Worker 进程，里面几乎全是 Python 的 int 和 list：
+`SchedulerOutput`（`vllm/v1/core/sched/output.py`）经共享内存 `MessageQueue` 广播到每个 Worker 进程，里面几乎全是 Python 的 int 和 list，没有张量。Worker 用到的是三类信息：
 
-| 字段 | 类型 | 含义 |
-|---|---|---|
-| `scheduled_new_reqs` | `list[NewRequestData]` | 首次调度的请求：带 `prompt_token_ids`、`sampling_params`、`block_ids`、`num_computed_tokens` |
-| `scheduled_cached_reqs` | `CachedRequestData` | 继续执行的请求，按列存：`req_ids`、`new_block_ids`、`num_computed_tokens` |
-| `num_scheduled_tokens` | `dict[str, int]` | 每个请求本轮推进多少 token；`total_num_scheduled_tokens` 是总和 |
-| `scheduled_spec_decode_tokens` | `dict[str, list[int]]` | 本轮要验证的 draft token；异步调度时先填 −1 占位 |
-| `finished_req_ids` / `preempted_req_ids` | `set[str]` | 结束和被抢占的请求，Worker 据此收回 slot |
+- 新请求：完整的 prompt token 和 block_id；
+- 老请求：这一步新分到的 block_id，没有就不带；
+- 每个请求这一步算几个 token，以及哪些请求结束了、被抢占了。
 
-Table: SchedulerOutput 的字段
+各个字段的名字和类型见[《Scheduler》](/scheduler-batch-and-fairness.html#3-scheduleroutput交给执行层的清单)。
 
 ### 2. 四步翻译：从调度决策到 kernel 参数
 
@@ -224,12 +220,18 @@ Worker 给每个请求分一个固定的 **slot**（行号），它的状态都�
 
 | 步骤 | 函数 | 做什么 | 细节 |
 |---|---|---|---|
-| ① 更新 slot | `finish_requests()`、`add_requests()`、`update_requests()`<br/>`block_tables.apply_staged_writes()` | 结束的请求收回 slot，新请求领一个，已有请求写进新的 block_id | 只写变化的部分<br/>例如 Req A 已算 256、本轮 256 个 token；Req B 在 decode，1 个；Req C 带 K 个 draft，1 + K 个 |
+| ① 更新 slot | `finish_requests()`、`add_requests()`、`update_requests()`<br/>`block_tables.apply_staged_writes()` | 结束的请求收回 slot，新请求领一个，已有请求写进新的 block_id | 只写变化的部分 |
 | ② 选执行模式 | `dispatch_cg_and_sync_dp()` | 看这一批有几个请求、几个 token，决定用哪张 CUDA Graph，还是 eager | 先选图，才知道输入要补齐到多长，见第四章 |
 | ③ 拼输入 | `prepare_inputs()` | 从 slot 取数，拼成一条 `input_ids`、`positions` | CPU 只往显存拷几个小数组：`idx_mapping`（批次里第几个请求在哪个 slot）、`query_start_loc`（每个请求从第几个 token 开始）<br/>token 本身由 GPU 上的小 kernel 去 slot 里取<br/>**Prefix Cache 命中的那段已计入 `num_computed_tokens`，不在本轮 token 里** |
 | ④ 准备 attention metadata | `prepare_attn()` | 告诉 kernel 每个请求能读哪些 block、新的 KV 写到哪里 | `gather_block_tables()` 按 `idx_mapping` 抄出本步的 block table<br/>`compute_slot_mappings()` 算出每个 token 的 `slot_mapping` |
 
 Table: SchedulerOutput 到 GPU 输入的四步翻译
+
+用[《Scheduler》](/scheduler-batch-and-fairness.html)里的 5 个小请求走一遍。R0 刚来，这一步要算 3 个 token；R1 到 R4 各算 1 个，一共 7 个。每个请求一种颜色，从上跟到下：
+
+![四步翻译里每个数组的真实内容：5 个请求、7 个 token](/img/in-post/gpu-execution-kernels-and-graphs-four-steps-arrays.svg)
+
+第 ③ 步以后有两种长度的数组：`idx_mapping`、`seq_lens` 每个请求一格，共 5 格；`input_ids`、`slot_mapping` 每个 token 一格，共 7 格。`query_start_loc` 把两者对上：R0 从第 4 格开始，到第 7 格之前结束。
 
 #### 2.3 Worker 一侧的数据结构
 
@@ -272,7 +274,7 @@ flowchart TB
 #### 2.4 代入一个例子：从 request_id 到显存里的一格
 {: id="代入一个例子从-request_id-到显存里的一格"}
 
-用[《Scheduler》](/scheduler-batch-and-fairness.html)里的 5 个小请求看这个过程，每个 block 只放 4 个 token。R0 刚来，这一步要算 3 个 token；R1 到 R4 各算 1 个，一共 7 个。蓝色的 R1 从头跟到尾：
+还是这 5 个请求，每个 block 放 4 个 token。这次只跟着蓝色的 R1，看它怎样从 EngineCore 走到显存里的一格：
 
 ![R1 的 request_id 怎样变成 KV 张量里的第 6 格：EngineCore 里的 block 元数据、Worker 的 slot 表、这一步的批次](/img/in-post/gpu-execution-kernels-and-graphs-request-to-slot.svg)
 
@@ -460,33 +462,7 @@ WorkerProc（每张卡一个进程）              vllm/v1/
 
 第 1 步的 token 还没算出来，第 2 步怎么排？
 
-**Scheduler 只需要知道「每个请求再算 1 个」，不需要知道是哪个 token**。`AsyncScheduler._update_after_schedule()` 在排完一步后，给每个请求记一个占位：
-
-```python title="vllm/v1/core/sched/async_scheduler.py（节选）"
-request.num_output_placeholders += (
-    self.num_sampled_tokens_per_step + cur_num_spec_tokens
-)
-# Add placeholders for the new draft/spec tokens.
-request.spec_token_ids = spec_token_placeholders   # [-1] * K
-```
-
-排下一步时，把占位也算进去：
-
-$$
-\text{num\_new\_tokens} = \text{已有的 token 数} + \text{占位数} - \text{num\_computed\_tokens}
-$$
-
-代入第二章的 R1（没开投机解码）。它有 7 个 token，已算 6 个：
-
-| 时刻 | 已有的 token | 占位 | 已算过 | 该算几个 |
-|---|---:|---:|---:|---:|
-| 排第 N 步 | 7 | 0 | 6 | 7 + 0 − 6 = 1 |
-| 排完第 N 步，结果没回来 | 7 | 1 | 7 | 7 + 1 − 7 = 1 |
-| 如果等第 N 步的 token 回来再排 | 8 | 0 | 7 | 8 + 0 − 7 = 1 |
-
-Table: R1 的占位怎样记账
-
-第二行和第三行算出的都是 1，所以不用等第 N 步的 token 回来，就能分 token 预算和 KV block。
+**Scheduler 只需要知道「每个请求再算 1 个」，不需要知道是哪个 token**。它给每个请求记一个占位，表示「有 1 个 token 已经排了，结果还没回来」，排下一步时把占位也算进去，就能照样分 token 预算和 KV block。这几个数怎样记，见[《Scheduler》](/scheduler-batch-and-fairness.html#34-async-scheduling上一步的结果还没回来差几个)。
 
 EngineCore 用一个长度为 2 的队列控制提前量（`step_with_batch_queue()`，参数 `async_scheduling_depth`，默认 2）：**队列没满就先排新的一步，满了才停下来等最早那步的结果**。
 
@@ -530,28 +506,27 @@ Decode 的一步要启动**上千个** kernel。以 80 层的 Llama-3-70B 为例
 
 #### 1.2 什么时候 GPU 会空等
 
-提交是异步的，CPU 交完就走，不等 GPU 算完。平时 CPU 跑在前面，把 GPU 的队列填满，提交的开销看不见。只有一种情况会露出来：
+提交是异步的，CPU 交完就走，不等 GPU 算完。空等要满足两个条件：
 
-> **一个 kernel 在 GPU 上的执行时间，比 CPU 提交它的时间还短。这时 GPU 追上 CPU，队列空了，开始出现气泡。**
+1. **kernel 在 GPU 上的执行时间，比 CPU 提交它的时间还短**。Prefill 的 kernel 动辄跑几百微秒，CPU 提交一次几微秒，GPU 追不上 CPU。Decode 里却有大量一两微秒就算完的小 kernel。
+2. **前面排好的已经用完**。大 kernel 执行时，CPU 会趁机把后面的小 kernel 先排进队列。这些排好的接着执行，中间没有空隙。
 
-Prefill 的 kernel 动辄跑几百微秒，CPU 提交一次几微秒，GPU 追不上 CPU。Decode 里却有大量一两微秒就算完的小 kernel。
+#### 1.3 一个大 kernel 后面跟着一串小 kernel
 
-#### 1.3 用 3 个小 kernel 看气泡怎样出现
+设 CPU 提交一个 kernel 要 4 µs；大 kernel 执行 40 µs，小 kernel 执行 1.5 µs：
 
-![无 CUDA Graph：Decode 阶段的 Launch-Bound 气泡](/img/in-post/gpu-execution-kernels-and-graphs-launch-bound-bubbles.svg)
+![一个大 kernel 后面跟着一串小 kernel：前 15 个没有空隙，第 16 个起 GPU 每次都要等](/img/in-post/gpu-execution-kernels-and-graphs-launch-bound-bubbles.svg)
 
 **说明**：
 
-1. 时刻 0，CPU 开始提交 K1，花了 4 μs。
-2. 时刻 4，CPU 提交完 K1，立刻开始提交 K2；同一时间 GPU 拿到 K1 开始执行。
-3. 时刻 5.5，GPU 只用 1.5 μs 就把 K1 算完了，去队列里找 K2，发现 K2 要到时刻 7 才提交完，只能空转 1.5 μs。
-4. 时刻 7 到 9 GPU 算 K2；K3 的提交更慢，要到时刻 12 才完成，GPU 又空转 3 μs。
+1. 第 4 到 44 µs，GPU 在算大 kernel，CPU 已经提交了 10 个小的。
+2. 从第 44 µs 起，GPU 每 1.5 µs 算完一个，CPU 每 4 µs 才补一个。排好的越用越少。
+3. 第 66.5 µs，15 个小 kernel 算完，队列空了。第 16 个要到 68 µs 才提交完，GPU 第一次空等。
+4. 之后每个小 kernel 前都要等：4 − 1.5 = 2.5 µs。
 
-放大到一步。假设有 400 个这样的小 kernel，提交平均 4 μs、执行平均 1.5 μs：
+放大到一步。假设追上以后还有 400 个这样的小 kernel，GPU 一共空等 400 × 2.5 = 1000 µs，也就是 1 ms。
 
-- 总时间由 CPU 决定：400 × 4 = 1600 μs；
-- GPU 真正干活：400 × 1.5 = 600 μs；
-- GPU 空等：1600 − 600 = 1000 μs，占 62.5%。
+请求越少、卡越多，大 kernel 就越短，CPU 能提前排进去的越少，气泡也就越多。
 
 ### 2. 办法：先录一遍，之后一次重放
 
@@ -565,10 +540,10 @@ Prefill 的 kernel 动辄跑几百微秒，CPU 提交一次几微秒，GPU 追�
 
 #### 2.2 能省多少
 
-接着上一节的例子。假设一步里所有 kernel 的执行时间加起来是 8000 μs，另有 1000 μs 是那 400 个小 kernel 之间的空等：
+代入 64 个请求的一步 decode。第一章算出的 10.7 ms 是用上 CUDA Graph 的结果，逐个提交时要再加上刚才的 1 ms 气泡：
 
-- 逐个提交：8000 + 1000 = 9000 μs；
-- 重放一张图：一次提交约 10 μs，加上 8000 μs，共 8010 μs，省 11%。
+- 逐个提交：10.7 + 1.0 = 11.7 ms；
+- 重放一张图：只提交一次，10.7 ms，省 9%。
 
 实际省多少，看原来有多少气泡：模型越小、卡越多、请求越少，每个 kernel 越短，省得越多。
 
@@ -611,7 +586,7 @@ Table: BatchExecutionDescriptor 的主要字段
 
 档位按两种方式数：
 
-- **decode 图按请求数分档**：每个请求固定 1 个 token（开投机解码时是 1 + K 个），请求数定了，形状就定了。最大一档不超过 `max_num_seqs`。
+- **decode 图按请求数分档**：每个请求固定 1 个 token（开[投机解码](/gpu-execution-speculative-decoding.html)时是 1 + K 个），请求数定了，形状就定了。最大一档不超过 `max_num_seqs`。
 - **prefill 或混合批次按 token 总数分档**：每个请求的 token 数不一样，只固定总数。
 
 ![CUDA Graph 的分档、录图与查图](/img/in-post/gpu-execution-kernels-and-graphs-cudagraph-buckets.svg)
@@ -809,7 +784,11 @@ O = O_acc / l                                          # 最后只除一次
 
 #### 1.4 省了什么，没省什么
 
-![Standard Attention 与 FlashAttention 的对照](/img/in-post/gpu-execution-kernels-and-graphs-standard-vs-flash.svg)
+![标准做法与 FlashAttention 的 HBM 读写量对比](/img/in-post/gpu-execution-kernels-and-graphs-standard-vs-flash.svg)
+
+图中下半部分的数来自 [FlashAttention 论文](https://arxiv.org/abs/2205.14135)的实测，显卡是 A100。K、V 仍要重读，所以总读写量没有降到 0，是原来的九分之一左右。
+
+S 和 P 不占显存，还带来另一个好处：能算多长的序列，不再受 N × N 的矩阵限制。
 
 | | 标准做法 | FlashAttention |
 |---|---|---|
@@ -833,16 +812,9 @@ Decode 时每个请求只有 1 个新 token，Q 只有一行，没法沿 Q 切�
 > - **SM 和 SM 之间**：只切 K、V，就是 Flash-Decoding / split-KV。
 > - **GPU 和 GPU 之间**：沿序列切，叫 Ring Attention。
 
-#### 1.6 vLLM 怎样选 attention 的实现
+#### 1.6 vLLM 里 attention 的几种实现
 
-同一个注意力公式，vLLM 有很多种实现，叫 attention backend，放在 `vllm/v1/attention/backends/`。启动时按显卡、数据类型、模型结构，从一张优先级表里选第一个可用的：
-
-| 显卡 | 普通 attention | MLA（DeepSeek 一类） |
-|---|---|---|
-| Hopper 和更早（如 H100） | FlashAttention → FlashInfer → Triton → FlexAttention | FlashAttention MLA 优先 |
-| Blackwell | FlashInfer → FlashAttention → …… | FlashInfer MLA 优先 |
-
-Table: CUDA 平台上 attention backend 的优先级
+同一个注意力公式，vLLM 有很多种实现，叫 attention backend，放在 `vllm/v1/attention/backends/`。启动时由平台按显卡、数据类型、模型结构选第一个可用的，H100 上默认是 FlashAttention，Blackwell 上默认是 FlashInfer。怎样选，见[《硬件形态的扩展》](/hardware-shapes-platform-and-plugins.html#1-attention-backend平台按条件选一个)。
 
 几种实现的分工：
 
@@ -857,6 +829,8 @@ Table: CUDA 平台上 attention backend 的优先级
 > **Qwen3-Next 的 48 层里有 36 层不是 softmax attention。这些层在 vLLM 里怎样执行？[^q3]**
 
 #### 2.1 原理：历史压成一份固定大小的状态
+
+FlashAttention 省的是中间结果的读写，每步仍要把全部历史 KV 读一遍。线性注意力连这部分也省了。
 
 普通 attention 要留着每个历史 token 的 K、V，新 token 来了就把它们全部读一遍。线性注意力去掉了 softmax，于是历史可以边走边累加进一个矩阵 S，新 token 只要读写这个矩阵。Qwen3-Next 用的是其中一种，叫 Gated DeltaNet（GDN）：每来一个 token，先让旧的内容衰减一点，再写入新的，最后读出结果。
 
@@ -887,19 +861,22 @@ Table: Gated DeltaNet 层在两个阶段的算法
 
 #### 2.4 一份状态有多大
 
-Qwen3-Next 的一层，状态是 32 个头 × 128 × 128，BF16 下 1 MiB，另有一份很小的卷积状态。36 层合计约 36 MiB。它和上下文长度无关：100 个 token 是这么大，10 万个 token 也是这么大。它在 vLLM 里怎样分配，见[《KV Cache》](/kv-cache-memory-core.html)。
+Qwen3-Next 的一层，状态是 32 个头 × 128 × 128，BF16 下 1 MiB，另有一份很小的卷积状态。36 层合计约 36 MiB。它和上下文长度无关。拿普通 attention 比一比，同样一层，按 8 个 KV 头、每头 128 维、BF16 算，每个 token 的 K、V 是 4 KiB：
 
-#### 2.5 对投机解码的影响：猜错了不能退回
+| 历史长度 | 普通 attention 每步要读 | 线性注意力每步要读 |
+|---:|---:|---:|
+| 2050 个 token | 8 MiB | 1 MiB |
+| 10 万个 token | 约 390 MiB | 1 MiB |
 
-普通 attention 的 KV 按 token 存，猜错的位置下次覆盖就行。状态是累加出来的，加进去的 token 减不掉。所以开投机解码时，每个请求要留 K + 1 份状态，每验证一个位置存一份：
+Table: 生成一个 token，一层要读多少历史
 
-![线性注意力层的一份状态在 prefill、decode、投机解码三种场合怎样读写](/img/in-post/gpu-execution-kernels-and-graphs-linear-state.svg)
+它在 vLLM 里怎样分配，见[《KV Cache》](/kv-cache-memory-core.html)。
 
-图中最下面，K = 3，这一步的输入是 4 个 token：s 是上一步已经确定的，d1 到 d3 是猜的。d1 被接受、d2 被拒绝，最后一份「只含正确 token」的状态是第 1 份，下一步就从它接着算。投机解码的完整过程见[第七章](#七投机解码一步产出多个-token)。
-
-#### 2.6 对 CUDA Graph 的影响：整图只覆盖纯 decode
+#### 2.5 对 CUDA Graph 和投机解码的影响
 
 prefill 切成几块随长度变化，形状不固定，录不成整图。PIECEWISE 模式下，这一层的核心算子和普通 attention 一样，是切图的位置。
+
+状态是累加出来的，加进去的 token 减不掉。所以开投机解码时，每个请求要多留几份状态，见[下篇](/gpu-execution-speculative-decoding.html#5-线性注意力层每步留-k--1-份状态)。
 
 ### 3. 手写的融合 kernel：几个算子合成一个
 
@@ -1106,7 +1083,17 @@ E4M3 多一位尾数，精度更好；范围小一些，用一个缩放系数（
 >
 > Blackwell 还能直接计算 4 位浮点 NVFP4。权重和激活都是 4 位时，矩阵乘比 FP8 更快，但误差也更大。
 
-#### 3.2 一次 FP8 矩阵乘在 vLLM 里怎样走
+#### 3.2 scale 怎样起作用：4 个权重走一遍
+
+![4 个权重除以 scale、取整、再乘回来，误差只来自取整](/img/in-post/gpu-execution-kernels-and-graphs-fp8-rounding.svg)
+
+**说明**：
+
+- **0.02 变成 9**：0.02 ÷ 0.00234 = 8.5，附近能表示的只有 8 和 9，取整后乘回来是 0.0211，误差 5.5%。
+- **scale 管的是范围，不是精度**。E4M3 能表示的绝对值大约从 0.002 到 448，更大的会溢出，更小的会变成 0。除以 scale，让最大的一个正好落在 448，就不会溢出。
+- **单个误差有正有负，加起来会抵消一部分**。和输入相乘再求和，结果只差 0.5%。
+
+#### 3.3 一次 FP8 矩阵乘在 vLLM 里怎样走
 
 1. 加载时，权重除以 scale，存成 FP8；
 2. 每次 forward，激活也除以自己的 scale，转成 FP8。scale 可以提前定好（静态），也可以当场按每个 token 的最大值算（动态）；
@@ -1146,339 +1133,21 @@ Table: 几种量化组合的一步时间（估算，Llama-3-70B、8×H100、TP=8
 
 表里只算了时间。精度掉多少和模型、任务、校准数据都有关，**上线前要用自己的任务测一遍**，不能只看公开榜单。
 
-到这里，一步已经压得差不多了：GPU 不用等 CPU，读写少了，每个数也小了。剩下一件事没变：300 个 token，还是要跑约 300 步。
+### 5. 回到开头的一步：经过各章之后还剩多长
 
-## 七、投机解码：一步产出多个 token
+把 64 个请求的一步放在一起看。CPU 排一步按第三章的 3 ms 算，气泡按第四章的 1 ms 算：
 
-前面几章让一步更短。这一章让一步多产出几个 token，从而少走几步。
-
-### 1. 为什么可行：多算几个位置几乎不花时间
-
-普通 decode 一步只产出 1 个 token，下一个要等这一个出来才能算：
-
-![传统 Decode 的逐 token 串行](/img/in-post/gpu-execution-kernels-and-graphs-sequential-decode.svg)
-
-第一章算过，1 个请求走一步，读显存 5.3 ms，计算只要 0.04 ms，算力几乎全闲着。一步里算 4 个位置，计算是 0.14 ms，还是藏在 5.3 ms 里面。
-
-问题是后面几个 token 还不知道。投机解码的办法是**先用便宜的方法猜出来，再让大模型一次检查**。
-
-### 2. 原理：draft 猜 K 个，target 一次验证
-
-#### 2.1 一轮怎样走
-
-猜的一方叫 draft，大模型叫 target。一轮这样走：
-
-```mermaid
-%% 图：Speculative Decoding 的一轮：Draft 串行猜 K 步，Target 一次前向核对，拒绝采样按位置接受或重采
-sequenceDiagram
-    participant D as Draft Model<br/>(小而快)
-    participant T as Target Model<br/>(大而准)
-    participant V as Rejection Sampling
-
-    D->>D: 串行走 K=5 步（便宜）
-    D->>T: 候选序列 [$$d_1\ d_2\ d_3\ d_4\ d_5$$]
-    Note over T: 一次 Forward 同时算出<br/>所有位置的真实分布 [$$q_1 \dots q_6$$]<br/>耗时 ≈ 1 次正常 Decode 步
-    T->>V: $$q_1 \dots q_6$$
-    V->>V: 位置1: $$q(d_1)/p(d_1)$$ ≥ u → 接受 ✓
-    V->>V: 位置2: 接受 ✓
-    V->>V: 位置3: 拒绝 ✗ → 从残差分布重采样得 $$t_3'$$
-    Note over V: 位置 4、5 的候选一并丢弃
-    V-->>T: 本轮产出 3 个 token: $$d_1, d_2, t_3'$$
-```
+![64 个请求的一步 decode，经过各章之后还剩多长](/img/in-post/gpu-execution-kernels-and-graphs-step-breakdown.svg)
 
 **说明**：
 
-- **图中的 u 是每个位置抽的一个 0 到 1 之间的随机数**，概率比值不小于它就接受。规则怎么来的，见 2.3 节。
-- **一次 target forward 产出了 3 个 token**：接受的 2 个，加上被拒位置重采的 1 个。
-- **从第一个被拒的位置起，后面全部作废**，因为它们是接着一个错的 token 往下猜的。
-- **全部接受时能得到 K + 1 个**：最后一个位置算出的分布，正好用来再采一个，叫 bonus token。
+- **从 14.7 ms 到 7.2 ms，一步短了一半**。前两项 vLLM 默认就打开了，量化要自己选模型和参数。
+- **第五章没有单独一行**。融合省的是小 kernel，已经算在 3 ms 的固定开销里；FlashAttention 主要帮 prefill，这里只看 decode。
+- **剩下的大头有两项**：读显存 3.5 ms，固定开销 3 ms。
 
-#### 2.2 能并行的是验证，不是生成
+还有一件事没变：300 个 token，仍然要跑约 300 步。再想快，就要减少步数，这是[下篇](/gpu-execution-speculative-decoding.html)的内容。
 
-token 之间的依赖并没有消失：$$d_2$$ 还是要等 $$d_1$$。能并行的是验证。候选已经全写出来了，每个位置前面是什么都已知，target 就能一次算完。
-
-> [!NOTE] Java 经验参照：先猜后验，但不是「结果一样就接受」
->
-> 「先用便宜的办法猜几步，再用权威的办法核对，猜错就回滚」，这在工程里很常见：CPU 的分支预测、乐观锁的 compare-and-set。有两处差别：
->
-> - **接受的判据**。乐观锁是等值判断，版本号一样就提交。投机解码按概率接受：draft 和 target 对同一个 token 给的概率不同，按两者的比值决定。
-> - **回滚的粒度**。乐观锁冲突时整笔事务作废。这里只丢掉第一个被拒位置之后的部分，前面接受的连 KV 都留着。
-
-#### 2.3 拒绝采样：保证输出的分布不变
-
-target 不能直接收下 draft 猜的 token，否则输出就成了 draft 的风格。每个 token 要按概率接受或拒绝，这个办法叫拒绝采样。设 draft 给出的概率是 $$p(x)$$，target 的是 $$q(x)$$。对 draft 猜的 $$x^*$$：
-
-$$P(\text{接受 } x^*) = \min\left(1, \frac{q(x^*)}{p(x^*)}\right)$$
-
-一旦拒绝，就从「target 认为可能、draft 低估了」的那部分里重采：
-
-$$q'(x) = \frac{\max\left(0, q(x) - p(x)\right)}{\sum_{z} \max\left(0, q(z) - p(z)\right)}$$
-
-代入一个只有 3 个 token 的词表。先算接受的部分，再算拒绝后重采的部分，最后加起来：
-
-| | A | B | C |
-|---|---:|---:|---:|
-| draft 的概率 p | 0.6 | 0.3 | 0.1 |
-| target 的概率 q | 0.4 | 0.5 | 0.1 |
-| 猜到它时，接受的概率 | 0.4 ÷ 0.6 = 0.67 | 1 | 1 |
-| ① 猜到它并接受 | 0.6 × 0.67 = 0.4 | 0.3 × 1 = 0.3 | 0.1 × 1 = 0.1 |
-| 猜到它但被拒绝，合计 0.2 | 0.6 − 0.4 = 0.2 | 0 | 0 |
-| max(0, q − p) | 0 | 0.2 | 0 |
-| 重采时的概率 q′，上一行除以总和 0.2 | 0 | 1 | 0 |
-| ② 拒绝后重采得到，0.2 × q′ | 0 | 0.2 | 0 |
-| **最后输出它的概率，① + ②** | **0.4** | **0.5** | **0.1** |
-
-Table: 拒绝采样之后，输出的概率正好等于 target 的概率
-
-draft 猜 A 猜多了，多出来的 0.2 在拒绝时退掉，重采时全给了被低估的 B。最后一行和 target 完全一样，所以**投机解码只改变快慢，不改变输出的分布**。temperature 为 0 时，逐个 token 都相同。严格的证明见[《投机解码：草稿、验证与收益条件》](/speculative-decoding-draft-verify-and-payoff.html#三投机解码的算法与分布等式)。
-
-### 3. 候选从哪来：各种 Speculator
-
-#### 3.1 常用的几种方法
-
-负责猜的组件，在 vLLM 里叫 **Speculator**。验证、接受、更新 KV 对谁都是同一套，区别只在怎么猜：
-
-![Speculative Decoding 的通用流程](/img/in-post/gpu-execution-kernels-and-graphs-spec-decode-flow.svg)
-
-| 方法 | 怎么猜 | 要不要另外训练 | draft 怎么跑 | 官方给出的增益：请求少 / 请求多 |
-|---|---|---|---|---|
-| **EAGLE-3** | 小的 draft 头，输入是 target 内部的 feature | 要，针对每个 target 单独训练 | 串行 K 次 | 高 / 中到高 |
-| **MTP** | 模型自带的多 token 预测层 | 不用，但模型出厂时要带 | 串行 K 次 | 高 / 中到高 |
-| **DSpark** | 一次算出 K 个位置，再从左到右补上相邻依赖 | 要；DeepSeek-V4.1 自带 | 1 次 | — |
-| Draft model | 另一个完整的小模型 | 不用，找一个同词表的小模型 | 串行 K 次 | 高 / 中 |
-| n-gram | 在上文里找重复出现过的片段，接着抄 | 不用 | 不跑模型 | 低到中 / 中 |
-| suffix | 同上，用后缀树找，也能查以前的输出 | 不用 | 不跑模型 | 低到中 / 中 |
-
-Table: vLLM 里的几种 Speculator
-
-前三种是现在的主流，都用到了 target 自己算出来的东西，和 target 结合得越来越紧：
-
-![从独立的 draft model 到 EAGLE-3，再到模型自带的 MTP 和 DSpark](/img/in-post/gpu-execution-kernels-and-graphs-speculation-spectrum.svg)
-
-#### 3.2 EAGLE-3：复用 target 的 feature
-
-target 算到最后几层时，已经知道了很多关于「接下来要说什么」的信息。EAGLE 把这些中间结果（hidden state）交给一个很小的 draft 头，它只有一层左右，就能猜得比一个独立的小模型准：
-
-![EAGLE：复用 target 的 hidden feature](/img/in-post/gpu-execution-kernels-and-graphs-eagle.svg)
-
-#### 3.3 MTP：模型出厂就带
-
-DeepSeek、Qwen 等模型在预训练时，多训练了几层，专门预测再往后的 token。推理时直接拿来当 draft，不用另外训练：
-
-![MTP：训练阶段就具备的多 token 预测](/img/in-post/gpu-execution-kernels-and-graphs-mtp.svg)
-
-#### 3.4 DSpark：一次算出 K 个位置
-
-上面两种猜 K 个要跑 K 次，K 越大，起草越慢。DSpark 一次算出 K 个位置，再用一个很小的 Markov head 从左到右调整，让后一个 token 和前一个接得上：
-
-![EAGLE-3、MTP 串行起草，DSpark 一次 forward 起草 K 个位置](/img/in-post/gpu-execution-kernels-and-graphs-draft-serial-parallel.svg)
-
-各种方法的训练、接受率和候选树，见[《投机解码：草稿、接受率与树》](/speculative-decoding-drafters-acceptance-and-trees.html)。
-
-#### 3.5 draft 自己的 KV 有多大
-
-跑模型的 Speculator 也有 KV Cache，和 target 的分开存：
-
-- EAGLE 头只有一层，每个 token 4 KiB。2350 个 token 约 9 MiB，和 target 的 734 MiB 比可以忽略。
-- 独立的 1B 小模型，每个 token 约 32 KiB，是 target 的十分之一，要算进显存预算。
-
-### 4. vLLM 里的一步：四个组件怎样配合
-
-![投机解码在 vLLM 里涉及的四个组件](/img/in-post/decoding-extensions-spec-decode-roles.svg)
-
-在代码里，每种方法是一个 Speculator 类（`vllm/v1/worker/gpu/spec_decode/`），都实现 `propose()`。EAGLE、MTP 和独立小模型共用「串行跑 K 次」的父类 `AutoRegressiveSpeculator`，n-gram 和 suffix 直接在 GPU 上查找。
-
-一步的顺序是：**先验证上一步猜的，再为下一步猜**。
-
-1. Scheduler 给请求排 1 + K 个 token；
-2. target 跑一次 forward；
-3. `RejectionSampler` 决定接受几个；
-4. `Speculator.propose()` 用刚得到的 token 和 hidden state，猜下一步的 K 个，存进请求的 slot；
-5. 结果回到 Scheduler，按被拒的个数回退。
-
-draft 一直留在显存里，不回 CPU。所以它和[第三章](#三异步调度gpu-算这一步时cpu-排好下一步)的异步调度能一起用：Scheduler 用 K 个 `-1` 占位，照样提前排好下一步。
-
-### 5. Scheduler 与 KV：draft 进预算、预留 lookahead 槽位、按拒绝数回退
-
-#### 5.1 draft 也占 token 预算
-
-普通 decode 一步 1 个 token，带 draft 是 1 + K 个，都从 `max_num_batched_tokens` 里扣。预算不够，就截断 draft，只验证前面几个。还在 prefill 的请求不带 draft。
-
-#### 5.2 多留几格 KV
-
-draft 模型自己也要写 KV，它在本步 forward 之后马上就跑，来不及等下一次调度。所以 Scheduler 分 block 时多留 `num_lookahead_tokens` 格：EAGLE、MTP、DSpark、独立小模型是 K，n-gram 和 suffix 不跑模型，是 0。例子里 K = 3、每个 token 的 KV 在每张卡上是 40 KiB，每张卡多留 3 × 40 KiB = 120 KiB。
-
-#### 5.3 猜错了，把计数减回去
-
-```python title="vllm/v1/core/sched/scheduler.py：update_from_output()（简化）"
-num_accepted = max(len(generated_token_ids) - num_sampled, 0)
-num_rejected = len(scheduled_spec_token_ids) - num_accepted
-request.num_computed_tokens -= num_rejected
-if request.num_output_placeholders > 0:          # 异步调度时才有占位
-    request.num_output_placeholders -= num_rejected
-```
-
-常说的「KV 回滚」就是 `num_computed_tokens` 这行减法。开着异步调度时，下一步已经按「K 个都接受」排好，占了 K 个位置，所以占位的个数也要减掉被拒的。被拒的 token 写下的 KV 留在原地，不清理。`num_computed_tokens` 退回去之后，下一步就从那个位置重新写，直接盖掉：
-
-![连续两步的 KV 槽位（K=3）](/img/in-post/decoding-extensions-spec-kv-slots.svg)
-
-**说明**：
-
-1. 每步的输入是 1 + K 个，不是 K 个：上一步最后选出的那个 token，它的 KV 还没写，这一步要补上。
-2. 没盖掉的旧 KV 不会被别的请求读到。Prefix Cache 只缓存已经确认的部分，也以 `num_computed_tokens` 为界。
-
-{% include anim.html name="gpu-execution-kernels-and-graphs-spec-rollback-steps" title="draft 进预算、预留 lookahead、游标回退再覆盖的逐步演示（一个请求，K = 3，N 取 20）" %}
-
-#### 5.4 怎样尽量用上整图
-
-[第四章](#四cuda-graph上千个-kernel-一次提交)说过，纯 decode 批次能用整图，条件是每个请求的 token 数相同。开了投机解码，就是每个请求恰好 1 + K 个。刚做完 prefill 的请求还没有 draft，vLLM 给它补上 K 个 `-1`，凑齐个数，这几个位置一定被拒绝。补的代价是多算几个位置，换来的是整个批次都能用整图。
-
-### 6. RejectionSampler：一次 forward 之后怎样验证
-
-#### 6.1 要取哪些位置的 logits
-
-普通情况，每个请求只取最后一个位置。带 draft 的请求要取 1 + K 个。例如一批里 R0 带 3 个 draft，R1 在 prefill 100 个 token：
-
-| | R0 | R1 |
-|---|---|---|
-| 输入 | 上一个 token、d1、d2、d3 | prompt 的 100 个 token |
-| 在批次里的位置 | 0、1、2、3 | 4 到 103 |
-| 取哪些位置的 logits | 0、1、2 用来验证 d1、d2、d3<br/>3 用来采 bonus | 103，采第一个输出 token |
-
-Table: 带 draft 的请求取 1 + K 个位置的 logits
-
-所以 logits 不再是每个请求一行，总行数 = 请求数 + draft 总数。
-
-#### 6.2 验证的几步
-
-1. 先按每个请求自己的采样参数处理 logits：惩罚、temperature、top-k、top-p。同一个请求的几行用同一份参数。拒绝采样以处理后的分布为准，所以结果和不开投机时一样。
-2. 逐个位置算接受还是拒绝。
-3. 找到第一个被拒的位置，在那里重采；全接受就采 bonus。
-4. 把结果写回 slot，后面的作废。
-
-这几步都是 GPU 上的 kernel，按请求并行。采样参数怎样处理，见[《采样与结构化输出》](/output-shapes-sampling-and-structured-output.html)。
-
-#### 6.3 draft 的概率按多少算
-
-接受的概率是 $$\min(1, q/p)$$，$$q$$ 从 target 的 logits 来，$$p$$ 由 `draft_sample_method` 决定：
-
-- **`greedy`（默认）**：draft 每次选概率最大的那个。这时可以看成 draft 对它有 100% 的把握，即 $$p = 1$$，接受的概率就是 $$q$$。target 给 0.6，就有 60% 的机会接受。
-- **`probabilistic`**：draft 按自己的分布随机采样，验证时用完整的比值 $$q/p$$。要多存一份 draft 的概率。
-
-两种都不改变输出的分布。
-
-把 R0 的 3 个 draft 按默认方式验证一遍。每个位置抽一个 0 到 1 之间的随机数 u，u 小于接受的概率就接受（表里的 q 和 u 是假设的）：
-
-| 位置 | 核对哪个 | target 给它的概率 q | 随机数 u | 结果 |
-|---:|---|---:|---:|---|
-| 0 | d1 | 0.9 | 0.3 | 0.3 < 0.9，接受 |
-| 1 | d2 | 0.2 | 0.6 | 0.6 > 0.2，拒绝，在这里重采出 r2 |
-| 2 | d3 | — | — | 前面已经拒绝，作废 |
-| 3 | bonus | — | — | 没有全部接受，不采 |
-
-Table: R0 的 3 个 draft 怎样验证
-
-这一步 R0 得到 2 个 token：d1 和 r2。因为 $$p$$ 全部压在 d2 上，重采时就是从 target 的分布里去掉 d2，再按比例选一个。
-
-> [!NOTE] 其他验证方法，有的会改变输出的分布
->
-> `rejection_sample_method` 默认是 `standard`，就是上面这种逐个位置验证。还可以选：
->
-> - **`block`**：把 K 个 draft 当成一整块一起判断，平均能多接受一些，输出的分布仍然不变。
-> - **`fly`**：target 在某个位置拿不准时，先放过不一致的 token，看后面几个是否都对得上。这样接受得更多，但**输出的分布会变**。
-> - **`synthetic`**：按指定的接受率放行，只用来做性能测试。
-
-### 7. 收益与代价：什么时候划算
-
-#### 7.1 加速比怎么算
-
-$$\text{加速比} = \frac{\text{每步平均得到的 token 数}}{\text{开投机后一步的时间} \div \text{不开时一步的时间}}$$
-
-- **分子由接受率决定**。文本越容易猜，接受越多。
-- **分母由请求数决定**。每个请求从算 1 个位置变成 1 + K 个，请求一多，算力就不再闲着。
-
-#### 7.2 请求越多越不划算
-
-代入例子，K = 3，每步平均得到 2.5 个 token，起草每步 2 ms：
-
-![同时跑的请求越多，投机解码越不划算](/img/in-post/gpu-execution-kernels-and-graphs-spec-payoff.svg)
-
-**说明**：
-
-- **32 个请求以内约快一倍**：一步多出起草的 2 ms，再加不到 1 ms 的通信，得到的 token 是 2.5 倍。
-- **64 个请求，还划算，但只快到 1.6 倍**：一步要算 64 × 4 = 256 个 token，计算 256 × 35 µs = 9.0 ms，超过了读显存的 7.1 ms，验证不再免费。加上通信 2.6 ms、固定开销 3 ms、起草 2 ms，一步约 16.5 ms；不开时是 10.7 ms，加速比 = 2.5 ÷（16.5 ÷ 10.7）= 1.6。
-- **256 个请求，反而更慢**：一步要算 1024 个 token，计算 35.8 ms、通信 10.2 ms，一步从 18.2 ms 变成 51.1 ms，是原来的 2.8 倍，只换来 2.5 倍的 token。
-
-分界点在计算时间等于读显存的地方。K = 3 时约 47 个请求就到了：一步 47 × 4 = 188 个 token，计算 188 × 35 µs = 6.6 ms，读显存（17.6 + 47 × 0.096）÷ 3.35 也是 6.6 ms。所以投机解码适合请求不多、在意单个请求延迟的服务。
-
-#### 7.3 接受率的影响
-
-还是例子里的 1 个请求、300 个 token。步数 = 300 ÷ 每步平均得到的 token 数，总时间 = 步数 × 一步的时间：
-
-| 方法 | 每步平均得到 | 步数 | 一步 | 总时间 | 相对 |
-|---|---:|---:|---:|---:|---:|
-| 不开 | 1 | 300 | 8.3 ms | 2490 ms | 1.0× |
-| EAGLE-3，K = 3，好猜的文本 | 2.5 | 120 | 10.3 ms | 1240 ms | 2.0× |
-| EAGLE-3，K = 3，难猜的文本 | 1.6 | 188 | 10.3 ms | 1940 ms | 1.3× |
-| n-gram，K = 3，大段抄原文 | 3.5 | 86 | 8.3 ms | 710 ms | 3.5× |
-| n-gram，K = 3，几乎不重复 | 1.2 | 250 | 8.3 ms | 2080 ms | 1.2× |
-
-Table: 不同接受率下的 decode 总时间（估算，1 个请求）
-
-vLLM 会定期打印一行投机解码的指标，其中 `Per-position acceptance rate` 是从第 1 个一直接受到这个位置的比例。例如 0.81、0.61、0.41，说明猜 100 次，第 3 个位置只用上 41 次，再加第 4 个多半不值得。
-
-#### 7.4 什么时候不该开
-
-- 并发高、只看总吞吐；
-- 输出很短，时间主要在 prefill，投机解码帮不上；
-- 文本难猜，或者 temperature 很高。
-
-### 8. 按负载调整：Dynamic K 与 Adaptive Verification
-
-负载是变的：白天请求多，晚上请求少。固定的 K 总有一头不合适。vLLM 有两种办法：
-
-#### 8.1 Dynamic K：按请求数换 K
-
-`num_speculative_tokens_per_batch_size` 是一张表，每一项是「请求数从几到几，用多大的 K」：
-
-```json
-[[1, 64, 3], [65, 128, 1], [129, 512, 0]]
-```
-
-64 个请求以内猜 3 个，再多只猜 1 个，超过 128 个就不猜。同一步里所有请求用同一个 K。
-
-#### 8.2 Adaptive Verification：把验证的机会给最可能猜对的
-
-draft 照样猜 K 个，但不全拿去验证。target 每多验证一个位置，都要花计算，那就先验证最可能被接受的。
-
-一个位置要被接受，前面的必须全部被接受，所以看的是连乘出来的**存活概率**。例如 R1 第 3 个位置是 0.9 × 0.9 × 0.8 = 0.65。两个请求各猜 3 个，这一步只验证 4 个：
-
-| | 第 1 个 | 第 2 个 | 第 3 个 |
-|---|---|---|---|
-| R1 前面都接受时，这个位置的接受率 | 0.9 | 0.9 | 0.8 |
-| R1 的存活概率 | **0.9** | **0.81** | **0.65** |
-| R2 前面都接受时，这个位置的接受率 | 0.6 | 0.5 | 0.4 |
-| R2 的存活概率 | **0.6** | 0.3 | 0.12 |
-
-Table: 按存活概率挑 4 个位置去验证，加粗的是选中的
-
-R1 三个全选，R2 只选第一个，平均多得到 0.9 + 0.81 + 0.65 + 0.6 = 2.96 个 token。平均分，每个请求验证 2 个，是 0.9 + 0.81 + 0.6 + 0.3 = 2.61 个。
-
-- **接受率从哪来**：DSpark 自带一个输出置信度的头；其他方法用 draft 模型给这个 token 的概率来估计，再按最近实际接受了几个随时校准。
-- **一步验证几个**：vLLM 启动时实测不同大小的批次各要多久，运行时挑「每毫秒得到的 token 最多」的那个数。
-- **怎么开**：`enable_adaptive_verification`，默认关。它要求能用整图，不支持 LoRA 和 PP。
-
-### 9. 多卡与 PD 分离下的约束
-
-- **TP**：draft 的 TP 只能是 1，或者和 target 相同（`draft_tensor_parallel_size`）。
-- **PP**：draft 整个放在最后一级，因为 logits 只在那里产生。
-- **DP**：MoE 模型开了 DP，Dynamic K 会被关掉。各个 DP 副本要一起做专家之间的通信，K 不同，形状就对不上。
-- **PD 分离**：D 实例等远端 KV 传过来的那一步不跑 forward，也就不留 lookahead 的格子，否则两边的 block 数对不上。
-- **Prefix Cache**：EAGLE 和 MTP 的 draft KV 除了当前 token，还依赖后面一个 token，所以算 block 的 hash 时会多包含 1 个 token。命中的长度基本不受影响。
-
-多卡怎样切模型见[《Multi-GPU》](/multi-gpu-scaling-strategies.html)，PD 分离见[《PD 分离》](/prefill-decode-disaggregation.html)。
-
-## 八、本文小结
+## 七、本文小结
 
 - **一步的时间 ≈ max(读显存, 计算) + 卡间通信 + 固定开销**。Llama-3-70B、8×H100、TP=8，1 个请求一步约 8.3 ms，其中读权重 5.3 ms，计算只有 0.04 ms；64 个请求约 10.7 ms。Decode 占一个请求 97% 的时间，所以多数优化针对它。
 - **forward 之前要翻译**。每个请求在 Worker 里固定占一个 slot。每步更新 slot、选图、拼 `input_ids` 和 `positions`、算 block table 和 `slot_mapping`，取数大多由 GPU 上的小 kernel 做。
@@ -1488,9 +1157,9 @@ R1 三个全选，R2 只选第一个，平均多得到 0.9 + 0.81 + 0.65 + 0.6 =
 - **线性注意力层每个请求只有一份固定大小的状态**。decode 逐个 token 更新，prefill 每 64 个 token 一块。
 - **默认开编译时，融合由 Inductor 做**，vLLM 的 pass 只补它融不了的：手写算子、通信，以及 AMD 显卡上的 KV 写入。切图的位置就是融合的边界。
 - **量化让每个数更小**。FP8 权重和激活让 prefill 的计算和 decode 读权重的时间都减半；INT4 权重只减少读，对 prefill 没有帮助。
-- **投机解码用闲着的算力换更少的步数**，拒绝采样保证输出的分布不变。猜错时只把 `num_computed_tokens` 减回去。例子里 32 个请求以内约快一倍，256 个请求反而更慢。Dynamic K 和 Adaptive Verification 按负载调整猜多少、验证多少。
+- **各项加起来，64 个请求的一步从 14.7 ms 变成 7.2 ms**，步数没有变。怎样让一步多得几个 token，见[《GPU 执行（下）：怎样让步数更少？》](/gpu-execution-speculative-decoding.html)。
 
-## 九、自测
+## 八、自测
 
 1. Llama-3-70B、TP=8、BF16，1 个请求的一步 decode，每张卡要读多少权重？H100 上最少多久？一步约 8.3 ms，其余时间在做什么？
 
@@ -1532,11 +1201,11 @@ R1 三个全选，R2 只选第一个，平均多得到 0.9 + 0.81 + 0.65 + 0.6 =
 
    </details>
 
-6. Qwen3-Next 的线性注意力层 prefill 2050 个 token，要串行多少步？开投机解码、K = 3 时，为什么每个请求要留 4 份状态？
+6. Qwen3-Next 的线性注意力层 prefill 2050 个 token，要串行多少步？上下文从 2050 涨到 10 万个 token，decode 每步读的状态变大多少？
 
    <details markdown="1"><summary>答案</summary>
 
-   每块 64 个 token，⌈2050 ÷ 64⌉ = 33 块，块间传一份状态，串行 33 步。状态是累加出来的，猜错的 token 加进去就减不掉，所以每验证一个位置（1 + 3 = 4 个）存一份，下一步从最后一个被接受的位置接着算。
+   每块 64 个 token，⌈2050 ÷ 64⌉ = 33 块，块间传一份状态，串行 33 步。状态的大小不变，每层始终是 1 MiB，和上下文长度无关。普通 attention 每层要读的 KV 会从 8 MiB 涨到约 390 MiB。
 
    </details>
 
@@ -1556,23 +1225,7 @@ R1 三个全选，R2 只选第一个，平均多得到 0.9 + 0.81 + 0.65 + 0.6 =
 
    </details>
 
-9. K = 4、方法是 EAGLE-3，Scheduler 对一个 decode 请求有哪三处不同？4 个 draft 接受了 1 个，KV 怎么处理？
-
-   <details markdown="1"><summary>答案</summary>
-
-   预算按 1 + 4 = 5 个 token 扣；分 block 时多留 4 格 lookahead 给 draft 模型；一步结束后按拒绝数回退。接受 1 个、拒绝 3 个，`num_computed_tokens` 减 3，那 3 格的旧 KV 留着，下一步直接盖掉。
-
-   </details>
-
-10. K = 3、每步平均得到 2.5 个 token。8 个请求时约快一倍，256 个请求时反而变慢，为什么？有什么办法？
-
-   <details markdown="1"><summary>答案</summary>
-
-   8 个请求一步 32 个 token，计算 1.1 ms，藏在 5.5 ms 的读显存里，验证几乎免费，一步从 8.6 ms 变成 10.8 ms。256 个请求一步 1024 个 token，计算约 36 ms，通信约 10 ms，一步从 18.2 ms 变成 51.1 ms，是原来的 2.8 倍，超过 2.5 倍的收获。可以用 Dynamic K 在请求多时减小 K 或关掉，也可以用 Adaptive Verification 只验证最可能猜对的位置。
-
-   </details>
-
-[^q0]: 先看一步的时间花在哪，再逐项减少。CPU 和 GPU 互相等，用异步调度，让 CPU 在 GPU 计算时排好下一步（[第三章](#三异步调度gpu-算这一步时cpu-排好下一步)）；GPU 等 CPU 逐个提交 kernel，用 CUDA Graph 一次提交（[第四章](#四cuda-graph上千个-kernel-一次提交)）；GPU 等显存，用 FlashAttention 和算子融合减少读写次数（[第五章](#五减少-hbm-读写flashattention线性注意力层与算子融合)），用量化减少每次的字节（[第六章](#六低精度让每个数更小)）；一步只出 1 个 token，用投机解码一次验证多个（[第七章](#七投机解码一步产出多个-token)）。前四种让一步更短，最后一种让步数更少。
+[^q0]: 先看一步的时间花在哪，再逐项减少。CPU 和 GPU 互相等，用异步调度，让 CPU 在 GPU 计算时排好下一步（[第三章](#三异步调度gpu-算这一步时cpu-排好下一步)）；GPU 等 CPU 逐个提交 kernel，用 CUDA Graph 一次提交（[第四章](#四cuda-graph上千个-kernel-一次提交)）；GPU 等显存，用 FlashAttention 和算子融合减少读写次数（[第五章](#五减少-hbm-读写flashattention线性注意力层与算子融合)），用量化减少每次的字节（[第六章](#六低精度让每个数更小)）。例子里 64 个请求的一步从 14.7 ms 变成 7.2 ms，步数不变。
 [^q1]: 在 Worker 进程的 `GPUModelRunner.execute_model()` 里做，分四步：按 `SchedulerOutput` 更新每个请求的 slot 和 block table；按请求数和 token 数选 CUDA Graph 或 eager；从 slot 取数，拼成 `input_ids`、`positions`；准备 attention metadata，包括 block table（能读哪些 block）和 `slot_mapping`（每个 token 的 KV 写到哪一格，= block_id × block_size + 偏移）。CPU 只传几个小数组，取数和计算由 GPU 上的 kernel 完成。详见[第二章](#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 [^q2]: 让 CPU 的工作和 GPU 的计算重叠。一步之内，`execute_model()` 和 `sample_tokens()` 只提交、不等待，等结果的事交给单独的输出线程。两步之间，Scheduler 不等 token 回来，用占位符先排好下一步，最多提前到两步；真正的 token 留在显存的 slot 里，GPU 自己取。这样一步的时间从 CPU + GPU 变成两者中较长的那个。代价是请求遇到结束符时，下一步已经发出，会多算 1 个丢掉。详见[第三章](#三异步调度gpu-算这一步时cpu-排好下一步)。
 [^q3]: 它们不经过 softmax attention 的后端，有自己的一套。每个请求每层只有一份固定大小的状态（Qwen3-Next 是 32 × 128 × 128，BF16 下 1 MiB），和上下文长度无关。decode 每步 1 个 token，用递归形式原地更新状态；prefill 用分块形式，每 64 个 token 一块，块内用矩阵乘并行，块间传状态，2050 个 token 串行 33 步。详见[第五章第 2 节](#2-线性注意力层没有-nn-矩阵换成一条状态链)。

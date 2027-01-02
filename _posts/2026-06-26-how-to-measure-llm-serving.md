@@ -113,7 +113,7 @@ $$n$$ 是这一步送进模型的全部 token：每个正在生成的请求 1 �
 
 Table: 两种步骤的时间（加粗的是读显存和计算里较长的那个）
 
-有大段 prompt 时，计算总比读显存长，公式可以简化成 $$n \times 45\ \mu\text{s} + 3\ \text{ms}$$。后面各篇说的「每个 prompt token 约 45 µs」就是这样来的：35 µs 计算加 10 µs 通信。各项的推导见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#2-代入例子每一步多少毫秒)。
+有大段 prompt 时，计算总比读显存长，公式可以简化成 $$n \times 45\ \mu\text{s} + 3\ \text{ms}$$。后面各篇说的「每个 prompt token 约 45 µs」就是这样来的：35 µs 计算加 10 µs 通信。各项的推导见[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#2-代入例子每一步多少毫秒)。
 
 ### 2. 四个指标各回答一个问题
 

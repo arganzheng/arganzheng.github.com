@@ -9,7 +9,7 @@ date: 2026-07-12 20:00:00
 updated: 2026-12-27
 ---
 
-十八篇正文回答了一个问题：**一个生成请求，为什么会牵动计算、显存、调度、通信和状态管理，vLLM 又怎样把它们组织起来**。本文不讲新内容，只做三件事：
+十八篇正文（07 分上、下两篇）回答了一个问题：**一个生成请求，为什么会牵动计算、显存、调度、通信和状态管理，vLLM 又怎样把它们组织起来**。本文不讲新内容，只做三件事：
 
 1. 每篇压成一段结论、几个数字和一个常见误解；
 2. 把散在各篇里的线索串起来，看同一个请求、同一份 KV 在各篇里各经历了什么；
@@ -109,7 +109,8 @@ flowchart TB
 | [04 从 messages 到 token](/messages-to-tokens-chat-template.html) | 对话和工具怎样变成 token，怎样拼才能复用 KV？ | chat template 按训练时的格式拼文本；历史每一轮重拼，逐个 token 相同才能复用 |
 | [05 Scheduler](/scheduler-batch-and-fairness.html) | GPU 这一步给谁算、各算几个？ | 先服务 running，再接纳 waiting，直到 token 预算、名额或 KV 块用尽 |
 | [06 KV Cache](/kv-cache-memory-core.html) | 中间结果放在哪，怎样复用，何时释放？ | 按块分页，写满的块按内容哈希复用，空闲的块按 LRU 淘汰 |
-| [07 GPU 执行](/gpu-execution-kernels-and-graphs.html) | 要算的 token 定了，怎样更快？ | 一步里有四种浪费，各有对策；第五种是步数太多，靠投机解码 |
+| [07 GPU 执行（上）](/gpu-execution-kernels-and-graphs.html) | 要算的 token 定了，怎样让一步更短？ | 一步里有四种浪费，各有对策；64 个请求的一步能从 14.7 ms 压到 7.2 ms，步数不变 |
+| [07 GPU 执行（下）](/gpu-execution-speculative-decoding.html) | 怎样让步数更少，输出又不变？ | 投机解码先猜 K 个，一次验证；调度预算、KV 和采样都要配合，请求多时不划算 |
 | [08 从 token 到响应](/tokens-to-response-output-parsing.html) | token 怎样变成 `content`、`reasoning`、`tool_calls`？ | 边生成边还原，不能确定的先不发；格式要在采样时保证 |
 | [09 Multi-GPU](/multi-gpu-scaling-strategies.html) | 一张卡不够时怎样切，代价是什么？ | 装得下就复制（DP），装不下就切（TP、PP、EP、CP）；通信越频繁，卡要放得越近 |
 | [10 PD 分离](/prefill-decode-disaggregation.html) | 读 prompt 和生成为什么要分开，KV 怎样交接？ | 两个阶段不再互相干扰，代价是多一次交接，池子也不再共享 |
@@ -204,12 +205,13 @@ Scheduler 没有 prefill 阶段和 decode 阶段，只决定这一步给每个�
 
 **常见误解**：「块池装不下全部前缀时，装得下的那部分照样命中」。按顺序轮流访问时，LRU 恰好在每段前缀再被用到之前把它淘汰，命中率接近 0。
 
-### 7. 第七篇：GPU 执行：如何让每个 Token 算得更快？
+### 7. 第七篇：GPU 执行（上、下）：让一步更短，让步数更少
 
-一步的时间约等于 max(读显存, 计算) + 卡间通信 + 固定开销。浪费有五种，对策各不相同：CPU 和 GPU 互相等，用异步调度；等 CPU 发指令，用 CUDA Graph；等显存送数据，用 FlashAttention 和算子融合；每个数太大，用量化；步数太多，用投机解码。
+总延迟 = 单步耗时 × 步数，上、下两篇各管一项。一步的时间约等于 max(读显存, 计算) + 卡间通信 + 固定开销。浪费有五种，对策各不相同：CPU 和 GPU 互相等，用异步调度；等 CPU 发指令，用 CUDA Graph；等显存送数据，用 FlashAttention 和算子融合；每个数太大，用量化。这四种在上篇。步数太多，用投机解码，在下篇。
 
 - **一步多久**：只生成时，1、64、256 个请求分别是 8.3、10.7、18.2 ms。一个请求的时间 97% 花在 decode。
 - **CUDA Graph 按档位录**：纯 decode 按请求数查整图，其他批次按 token 总数查分段图；H100 默认 51 档，超出 512 就逐个提交。
+- **投机解码要改三处**：每个请求排 1 + K 个 token，都占预算；KV 多留 K 格左右，猜错只减计数；每个请求取 1 + K 行 logits，由 `RejectionSampler` 决定收下几个。
 - **投机解码的分界**：一步约 190 个 token。1 个请求约快 2.0 倍；256 个请求一步从 18.2 ms 变成 51.1 ms，反而更慢。
 
 **常见误解**：「CUDA Graph 把 forward 融成一个大 kernel」。每个 kernel 还是原来那个，省的是提交和中间的空隙；融合默认由 Inductor 做。
@@ -346,7 +348,7 @@ vLLM 是一个调度器加块：调度结果发给被动的 Worker，块可以�
 
 - **调度**（[《Scheduler》](/scheduler-batch-and-fairness.html)）：没有单独的 prefill 阶段，每步分到一些 token 额度，直到读完。
 - **显存**（[《KV Cache》](/kv-cache-memory-core.html)）：前 31 块是 system prompt，后来的请求可以直接用。
-- **时间**（[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)）：大头在 decode，所以多数优化针对它。
+- **时间**（[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)）：大头在 decode，所以多数优化针对它。
 - **通信**（[《Multi-GPU》](/multi-gpu-scaling-strategies.html)）：数据量很小，时间主要花在 160 次启动和等待上。
 - **交接**（[《PD 分离》](/prefill-decode-disaggregation.html)）：13.4 ms 比一步 decode 的 10.7 ms 还长，所以要一边传、一边算别的请求。
 
@@ -387,10 +389,10 @@ Table: 一步的请求数增加时，时间和产出怎样变（70B、8 张 H100
 | KV 池与其中的块 | 启动时按剩下的显存一次性划好 | 每张卡的显存 | 整个实例；块在其中反复分配与归还 | 一个块的内容只有引用它的请求看得见；前缀相同可共用 | [《KV Cache》](/kv-cache-memory-core.html) |
 | 前缀哈希表与空闲块队列 | 块写满时按内容登记 | 调度进程的 CPU 侧 | 跨请求，直到块被逐出 | **只有调度器**——执行侧不知道某块是命中来的还是刚算的 | [《KV Cache》](/kv-cache-memory-core.html)<br/>[《vLLM 与 SGLang》](/vllm-vs-sglang.html) |
 | 请求对象的权威副本 | 请求进入引擎时创建 | 调度进程 | 从入队到终态释放 | 调度器；执行侧只有一份靠增量同步的镜像 | [《vLLM 整体架构》](/vllm-architecture-overview.html)<br/>[《Scheduler》](/scheduler-batch-and-fairness.html) |
-| 执行侧的镜像与它的槽位 | Worker 首次见到该请求时领一个 | Worker 进程 | 到请求结束；槽位在此期间不变，结束后归还 | 只有本 Worker；调度器不知道槽位号 | [《vLLM 整体架构》](/vllm-architecture-overview.html)<br/>[《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
+| 执行侧的镜像与它的槽位 | Worker 首次见到该请求时领一个 | Worker 进程 | 到请求结束；槽位在此期间不变，结束后归还 | 只有本 Worker；调度器不知道槽位号 | [《vLLM 整体架构》](/vllm-architecture-overview.html)<br/>[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html) |
 | 这一轮的调度结果 | 每步 `schedule()` 末尾打包 | CPU 侧，经共享内存广播 | **一步** | 本步全部 Worker | [《Scheduler》](/scheduler-batch-and-fairness.html)<br/>[《vLLM 与 SGLang》](/vllm-vs-sglang.html) |
 | 这一轮的 token 预算 | 每步开头置为上限，边分边减 | 调度进程里的一个局部变量 | **一步**，函数返回即消失 | 只有 `schedule()` 自己 | [《Scheduler》](/scheduler-batch-and-fairness.html) |
-| CUDA Graph 与它那块固定输入 buffer | 启动时按档位分别录制：decode 图按请求数，其他按 token 总数 | 每张卡的显存 | 整个实例 | 每步选最近的一档重放 | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
+| CUDA Graph 与它那块固定输入 buffer | 启动时按档位分别录制：decode 图按请求数，其他按 token 总数 | 每张卡的显存 | 整个实例 | 每步选最近的一档重放 | [《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html) |
 | adapter 的 GPU 槽位 | 启动时按上限一次分配好，空着也占 | 每张卡的显存 | 整个实例；里面的内容按最久未用换出 | 同一步里用同一个 adapter 的请求 | [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html) |
 | encoder 的输出 | prefill 前现算，按图片哈希记账 | 张量在显存，账在 CPU 侧 | 这张图的占位 token 全部 prefill 完就可以清掉；没被挤出之前可以复用 | 本实例的请求可按哈希共用 | [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html) |
 | 编译好的 grammar 与每步的掩码 | 调度进程异步编译；掩码每步现填 | **调度进程的 CPU 侧** | grammar 比请求长（同 schema 可复用）；掩码一步 | grammar 只有调度器；掩码每步广播给全部 Worker | [《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html) |
@@ -443,7 +445,7 @@ flowchart LR
 | [《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html) | 既占容量也占带宽：256 个请求时，每步读 KV 24.6 GB，已超过权重的 17.6 GB |
 | [《Scheduler》](/scheduler-batch-and-fairness.html) | 准入、watermark、抢占都由「块够不够」触发 |
 | [《KV Cache》](/kv-cache-memory-core.html) | 分页减少浪费，前缀缓存让重算变便宜，这也是抢占选重算的原因 |
-| [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) | 投机解码要预留 lookahead 的位置；猜错的不清理，下一步直接覆盖 |
+| [《GPU 执行（下）》](/gpu-execution-speculative-decoding.html) | 投机解码要预留 lookahead 的位置；猜错的不清理，下一步直接覆盖 |
 | [《Multi-GPU》](/multi-gpu-scaling-strategies.html) | 跟着切法走：TP 按 head，PP 按层，DP 各有一池 |
 | [《PD 分离》](/prefill-decode-disaggregation.html) | 要交接的就是它；没人取走时，积压占满 P 的显存 |
 | [《KV 分层与共享》](/tiered-and-shared-kv-cache.html) | 离开显存以后还能取回，也能给别的实例用 |
@@ -462,7 +464,7 @@ Table: KV Cache 在各篇里的角色
 |---|---|---|
 | 普通生成 | 1 | [《Scheduler》](/scheduler-batch-and-fairness.html) |
 | Chunked Prefill | 剩余的 prompt，或预算允许的一段 | [《Scheduler》](/scheduler-batch-and-fairness.html) |
-| 投机解码 | 1 + K | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
+| 投机解码 | 1 + K | [《GPU 执行（下）》](/gpu-execution-speculative-decoding.html) |
 | 前缀命中 | 命中的部分跳过，只算剩下的 | [《KV Cache》](/kv-cache-memory-core.html) |
 | 等远端 KV，或等 grammar 编译 | 0，还不能调度 | [《PD 分离》](/prefill-decode-disaggregation.html)<br/>[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html) |
 | 遇到图片，encoder 预算不够 | 截到图之前 | [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html) |
@@ -480,7 +482,7 @@ Table: 一个请求这一步推进几个 token
 | [《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html) | 算术强度约 2050 FLOP/B，是 H100 拐点 295 的约 7 倍 | 1 个请求时约 1 FLOP/B，算力几乎全闲着 |
 | [《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html) | 和排队一起决定 TTFT | 决定 TPOT 和 ITL |
 | [《Scheduler》](/scheduler-batch-and-fairness.html) | 切成小段 | 每步先安排它，再把剩下的预算给 prompt |
-| [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) | FP8 权重和激活有用，INT4 权重没用 | 两种都有用，投机解码也只对它有用 |
+| [《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)<br/>[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html) | FP8 权重和激活有用，INT4 权重没用 | 两种都有用，投机解码也只对它有用 |
 | [《PD 分离》](/prefill-decode-disaggregation.html) | 单独一组实例，按 TTFT 配 | 单独一组实例，按 TPOT 和 KV 容量配 |
 | [《Serving Infra 的下一站》](/from-inference-engine-to-ai-serving-os.html) | encoder 也可以单独成池，三个池各自扩缩 | draft 每步都要和目标模型来回，仍放在一起 |
 
@@ -518,8 +520,8 @@ Table: 各种变化停在哪一层
 | Scheduler 先跑 prefill 阶段，再跑 decode 阶段 | vLLM 不分阶段，只看每个请求推进几个 token；SGLang 才先组 prefill batch | 按 token 预算理解两者的混批 | [《Scheduler》](/scheduler-batch-and-fairness.html)<br/>[《vLLM 与 SGLang》](/vllm-vs-sglang.html) |
 | 抢占重算太贵，应该换出 | 前缀块大多还在缓存里，实际要重算的往往不多 | 保持重算；想再省，就开 KV offloading，恢复时从 CPU 取 | [《KV Cache》](/kv-cache-memory-core.html)<br/>[《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
 | 多开几个副本，前缀缓存会自动共用 | 每个 DP 副本、每个实例各有一个 KV 池，互不可见 | 让路由把相同前缀发到同一处，或者用共享存储 | [《Multi-GPU》](/multi-gpu-scaling-strategies.html)<br/>[《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
-| 投机解码总能加速 | 请求数 × (1 + K) 超过约 140，验证就要花时间 | 请求少时开，请求多时减小 K 或关掉 | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)<br/>[《线上调优》](/tuning-from-symptoms-to-parameters.html) |
-| 投机解码猜错了，要恢复 block table、释放写过的块 | KV 的位置早已预留，没有东西要撤销 | 只把 `num_computed_tokens` 减去被拒的个数，下一步直接覆盖；MTP 也一样 | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退)<br/>[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html#3-mtp同一个-checkpoint-建出第二个模型) |
+| 投机解码总能加速 | 请求数 × (1 + K) 超过约 190，验证就要花时间 | 请求少时开，请求多时减小 K 或关掉 | [《GPU 执行（下）》](/gpu-execution-speculative-decoding.html)<br/>[《线上调优》](/tuning-from-symptoms-to-parameters.html) |
+| 投机解码猜错了，要恢复 block table、释放写过的块 | KV 的位置早已预留，没有东西要撤销 | 只把 `num_computed_tokens` 减去被拒的个数，下一步直接覆盖；MTP 也一样 | [《GPU 执行（下）》](/gpu-execution-speculative-decoding.html#六kv-cachelookahead-与回退)<br/>[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html#3-mtp同一个-checkpoint-建出第二个模型) |
 | 配了 `--tool-call-parser`，工具调用就一定合法 | parser 只能从写好的文本里找，认的格式还要和模板教的一致 | 模板和 parser 配对，再用 `required`、`strict` 在采样时约束 | [《从 messages 到 token》](/messages-to-tokens-chat-template.html#六模板和模型不配时会怎样)<br/>[《从 token 到响应》](/tokens-to-response-output-parsing.html#六格式写坏了怎么办) |
 | 有长 prompt 干扰，就该上 PD 分离 | 分离要多传一次 KV，两边的卡也不能互相补 | 先调好 Chunked Prefill，再在相同卡数下比 Goodput | [《Scheduler》](/scheduler-batch-and-fairness.html)<br/>[《PD 分离》](/prefill-decode-disaggregation.html) |
 | vLLM 和 SGLang 谁更快有定论 | 一张吞吐图背后至少有七个变量，两边又在不断发版 | 按工作负载选，用自己的 trace、同一口径测 | [《vLLM 与 SGLang》](/vllm-vs-sglang.html) |
@@ -550,7 +552,7 @@ Table: 跨篇的常见误区与正确做法
 
    <details markdown="1"><summary>答案</summary>
 
-   每卡权重 17.6 GB → 8.8 GB，8.8 GB / 3.35 TB/s ≈ 2.6 ms（BF16 是 5.3 ms）。TTFT 里的 prefill 部分也会变短，但原因不同：prefill 卡在计算，受益的是 FP8 GEMM 算力翻倍（1979 vs 989 TFLOPS），不是带宽；排队的时间不变。[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)里的例子：prefill 从 95 ms 降到 59 ms，没有减半，因为卡间通信不变；换成 INT4 权重（W4A16），prefill 仍是 95 ms。
+   每卡权重 17.6 GB → 8.8 GB，8.8 GB / 3.35 TB/s ≈ 2.6 ms（BF16 是 5.3 ms）。TTFT 里的 prefill 部分也会变短，但原因不同：prefill 卡在计算，受益的是 FP8 GEMM 算力翻倍（1979 vs 989 TFLOPS），不是带宽；排队的时间不变。[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)里的例子：prefill 从 95 ms 降到 59 ms，没有减半，因为卡间通信不变；换成 INT4 权重（W4A16），prefill 仍是 95 ms。
 
    </details>
 
@@ -582,7 +584,7 @@ Table: 跨篇的常见误区与正确做法
 
    <details markdown="1"><summary>答案</summary>
 
-   纯 decode 按请求数分档：13 → 16 个请求的整图，白算 3 行。开了投机解码仍按请求数查，用 16 个请求、每个 4 个 token 的那张整图，白算 3 个请求的 12 个位置。第三种是混合批次，按 token 总数分档：300 → 304（256 以上每隔 16 一档），用分段图，白算 4 个位置。总数超过 512 就逐个提交（[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#3-怎样用启动时按档位录好每步查表重放)）。
+   纯 decode 按请求数分档：13 → 16 个请求的整图，白算 3 行。开了投机解码仍按请求数查，用 16 个请求、每个 4 个 token 的那张整图，白算 3 个请求的 12 个位置。第三种是混合批次，按 token 总数分档：300 → 304（256 以上每隔 16 一档），用分段图，白算 4 个位置。总数超过 512 就逐个提交（[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#3-怎样用启动时按档位录好每步查表重放)）。
 
    </details>
 
@@ -590,7 +592,7 @@ Table: 跨篇的常见误区与正确做法
 
    <details markdown="1"><summary>答案</summary>
 
-   20 × 6 = 120 < 190：计算约 4.2 ms，读显存约 5.8 ms，验证还藏在读显存里。64 × 4 = 256 > 190：计算 9.0 ms，超过读显存的 7.1 ms，验证要多花时间，一步从 10.7 ms 变成约 16.5 ms（含起草 2 ms）。这时每步仍能得到 2.5 个 token，总的还快约 1.6 倍；到 256 个请求就变成更慢（[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#7-收益与代价什么时候划算)）。
+   20 × 6 = 120 < 190：计算约 4.2 ms，读显存约 5.8 ms，验证还藏在读显存里。64 × 4 = 256 > 190：计算 9.0 ms，超过读显存的 7.1 ms，验证要多花时间，一步从 10.7 ms 变成约 16.5 ms（含起草 2 ms）。这时每步仍能得到 2.5 个 token，总的还快约 1.6 倍；到 256 个请求就变成更慢（[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html#八什么时候划算k-取多大)）。
 
    </details>
 
@@ -612,11 +614,11 @@ Table: 跨篇的常见误区与正确做法
 
 ### B. 跨篇综合（5 题）
 
-1. 线上同时有约 256 个请求在生成，TPOT 从 15 ms 涨到 20 ms，TTFT 不变，最近两个改动是把 token budget 调大和开了 EAGLE K=3。用[《线上调优》](/tuning-from-symptoms-to-parameters.html)、[《Scheduler》](/scheduler-batch-and-fairness.html)、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)判断该先查哪个。
+1. 线上同时有约 256 个请求在生成，TPOT 从 15 ms 涨到 20 ms，TTFT 不变，最近两个改动是把 token budget 调大和开了 EAGLE K=3。用[《线上调优》](/tuning-from-symptoms-to-parameters.html)、[《Scheduler》](/scheduler-batch-and-fairness.html)、[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html)判断该先查哪个。
 
    <details markdown="1"><summary>答案</summary>
 
-   [《线上调优》](/tuning-from-symptoms-to-parameters.html)：TPOT 高而 TTFT 正常 → 问题在 Decode 一步，不在排队。[《Scheduler》](/scheduler-batch-and-fairness.html)：budget 调大让长 prompt 的 prefill 一次进同一个 step，同批 decode 请求这一步等更久——TPOT 抖，但表现为尖峰（ITL P99），不是一直偏高。[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)：开投机后一步是 256 × 4 = 1024 个 token，远超约 190 的分界，一步从 18.2 ms 变成 51.1 ms；每步平均得到 2.5 个 token，TPOT ≈ 51.1 ÷ 2.5 ≈ 20 ms，正好对得上。所以先查 EAGLE：关掉它，或者用 Dynamic K 让请求多时不猜。再看日志里的 `Per-position acceptance rate`，以及 ITL 分位数，判断是否还有 budget 造成的尖峰。
+   [《线上调优》](/tuning-from-symptoms-to-parameters.html)：TPOT 高而 TTFT 正常 → 问题在 Decode 一步，不在排队。[《Scheduler》](/scheduler-batch-and-fairness.html)：budget 调大让长 prompt 的 prefill 一次进同一个 step，同批 decode 请求这一步等更久——TPOT 抖，但表现为尖峰（ITL P99），不是一直偏高。[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html)：开投机后一步是 256 × 4 = 1024 个 token，远超约 190 的分界，一步从 18.2 ms 变成 51.1 ms；每步平均得到 2.5 个 token，TPOT ≈ 51.1 ÷ 2.5 ≈ 20 ms，正好对得上。所以先查 EAGLE：关掉它，或者用 Dynamic K 让请求多时不猜。再看日志里的 `Per-position acceptance rate`，以及 ITL 分位数，判断是否还有 budget 造成的尖峰。
 
    </details>
 
@@ -692,7 +694,7 @@ Table: 跨篇的常见误区与正确做法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 原理：用闲置算力换轮次，验证并行化、生成没有，分布严格无损（[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)）；(2) 收益条件：请求数 × (1 + K) 在约 140 token / 步的分界之下，验证才"免费"；K = 3、每步平均得到 2.5 个 token 时，1 个请求约 2.0×，256 个请求每步慢 3.3 倍、反而更慢（《GPU 执行》）；(3) 选 Speculator：n-gram 不跑模型，大段抄原文时可达 3.5×；EAGLE-3、MTP、DSpark 复用 target 的 hidden state，猜得更准；独立 draft 模型的 KV 要算进显存（1B draft 约 target 的 10%）；(4) 调度侧代价：`1 + K` 进预算、`num_lookahead_tokens` 预留、拒绝回滚；(5) 验证：看日志里的 `Per-position acceptance rate` 调 K，负载变化大时用 Dynamic K 或 Adaptive Verification，用 Goodput 与 TPOT 分位数而不是单请求加速比；高并发吞吐优先的场景先实测。
+   **答案要点**：(1) 原理：用闲置算力换轮次，验证并行化、生成没有，分布严格无损（[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html)）；(2) 收益条件：请求数 × (1 + K) 在约 190 token / 步的分界之下，验证才"免费"；K = 3、每步平均得到 2.5 个 token 时，1 个请求约 2.0×，256 个请求一步的时间是原来的 2.8 倍、反而更慢；(3) 选 Speculator：n-gram 不跑模型，大段抄原文时可达 3.5×；EAGLE-3、MTP、DFlash、DSpark 复用 target 的 hidden state，猜得更准；独立 draft 模型的 KV 要算进显存（1B draft 约 target 的 10%）；(4) 调度侧代价：`1 + K` 进预算、`num_lookahead_tokens` 预留、拒绝回滚；(5) 验证：看日志里的 `Per-position acceptance rate` 调 K，负载变化大时用 Dynamic K 或 Adaptive Verification，用 Goodput 与 TPOT 分位数而不是单请求加速比；高并发吞吐优先的场景先实测。
    **追问方向**：与结构化输出叠加时 FSM 如何推进与回滚；temperature、`min_p` 这些采样参数为什么要在验证之前处理；PD 分离下 draft 放哪一侧。
    **好答案与一般答案的区别**：一般答案说"小模型猜大模型验"；好答案给出临界点的计算与何时负收益。
 
@@ -722,7 +724,7 @@ Table: 跨篇的常见误区与正确做法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 问题：请求长度到达时未知，按最坏预留连续显存让有效 KV 只占 20.4%–38.2%（[《KV Cache》](/kv-cache-memory-core.html)）；(2) 分页：固定 `block_size` 的块、用多少申请多少、Block Table 做逻辑到物理映射，碎片上限一块；(3) Prefix Cache：块满才进缓存，链式哈希编码整个前缀，`ref_cnt` 共享物理块，所有 `ref_cnt == 0` 的块在同一条 LRU 队列上、驱逐是分配的副作用；2000 token 的 system prompt 命中 31 个 block；(4) 对调度的影响：抢占选重算不选 swap，因为前缀块大多还在（[《Scheduler》](/scheduler-batch-and-fairness.html)）；Admission 与 Watermark 由块数触发；(5) 对请求形态的影响：LoRA 与多模态要往 `extra_keys` 加 adapter 的名字与路径、图片哈希与偏移，否则会错误复用（[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)）；EAGLE 主动少命中一块以拿 hidden state（[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)）；DP 副本间缓存不共享（[《Multi-GPU》](/multi-gpu-scaling-strategies.html)）；PD 下 P 命中不等于 D 免传（[《PD 分离》](/prefill-decode-disaggregation.html)）。
+   **答案要点**：(1) 问题：请求长度到达时未知，按最坏预留连续显存让有效 KV 只占 20.4%–38.2%（[《KV Cache》](/kv-cache-memory-core.html)）；(2) 分页：固定 `block_size` 的块、用多少申请多少、Block Table 做逻辑到物理映射，碎片上限一块；(3) Prefix Cache：块满才进缓存，链式哈希编码整个前缀，`ref_cnt` 共享物理块，所有 `ref_cnt == 0` 的块在同一条 LRU 队列上、驱逐是分配的副作用；2000 token 的 system prompt 命中 31 个 block；(4) 对调度的影响：抢占选重算不选 swap，因为前缀块大多还在（[《Scheduler》](/scheduler-batch-and-fairness.html)）；Admission 与 Watermark 由块数触发；(5) 对请求形态的影响：LoRA 与多模态要往 `extra_keys` 加 adapter 的名字与路径、图片哈希与偏移，否则会错误复用（[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)）；EAGLE 主动少命中一块以拿 hidden state（[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)）；DP 副本间缓存不共享（[《Multi-GPU》](/multi-gpu-scaling-strategies.html)）；PD 下 P 命中不等于 D 免传（[《PD 分离》](/prefill-decode-disaggregation.html)）。
    **追问方向**：GQA / MLA / FP8 三个正交层面各缩多少；KV 读取何时超过权重读取；分层存储的带宽量级。
    **好答案与一般答案的区别**：一般答案把它讲成"虚拟内存分页"就停下；好答案说清复用粒度是块、`ref_cnt` 与哈希两者独立，并能举出它牵动的三四处系统行为。
 

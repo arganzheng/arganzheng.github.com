@@ -99,7 +99,7 @@ removed:
     why: "只展开最常用的 `serve`。"
   - item: "`--enable-prefix-caching`、`--block-size`、CUDA Graph 捕获尺寸的规则"
     status: 合并
-    to: "[《KV Cache》](/kv-cache-memory-core.html)、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)"
+    to: "[《KV Cache》](/kv-cache-memory-core.html)、[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)"
     why: "默认就是对的，平时不用调，参数表里不再列。"
   - item: "参数表的「定义位置」列，指标和压测代码的源码路径"
     status: 删了

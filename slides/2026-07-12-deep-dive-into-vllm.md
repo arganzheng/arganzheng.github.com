@@ -62,7 +62,7 @@ transition: slide
 flowchart TB
     subgraph S1["从一个实例到多个实例"]
         direction LR
-        A["<b>一、问题与全景</b><br/>01 难在哪<br/>02 怎样衡量<br/>03 vLLM 整体架构"] --> B["<b>二、一个实例之内</b><br/>04 从 messages 到 token<br/>05 Scheduler<br/>06 KV Cache<br/>07 GPU 执行<br/>08 从 token 到响应"] --> C["<b>三、往外扩</b><br/>09 Multi-GPU<br/>10 PD 分离<br/>11 KV 分层与共享"]
+        A["<b>一、问题与全景</b><br/>01 难在哪<br/>02 怎样衡量<br/>03 vLLM 整体架构"] --> B["<b>二、一个实例之内</b><br/>04 从 messages 到 token<br/>05 Scheduler<br/>06 KV Cache<br/>07 GPU 执行（上、下）<br/>08 从 token 到响应"] --> C["<b>三、往外扩</b><br/>09 Multi-GPU<br/>10 PD 分离<br/>11 KV 分层与共享"]
     end
     subgraph S2["变化、调优、对照与展望"]
         direction LR
@@ -104,7 +104,7 @@ flowchart TB
 **变化段按粒度排：请求级（输入、输出，同一 batch 逐请求不同）→ 部署级（模型、硬件，实例启动时定下）。**
 
 <aside class="notes" markdown="1">
-01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-architecture-overview.html](/vllm-architecture-overview.html)；04 [/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)；05 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；06 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；07 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)；08 [/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)；09 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；10 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；11 [/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)；12 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；13 [/output-shapes-sampling-and-structured-output.html](/output-shapes-sampling-and-structured-output.html)；14 [/model-shapes-registration-kv-specs-and-kernels.html](/model-shapes-registration-kv-specs-and-kernels.html)；15 [/hardware-shapes-platform-and-plugins.html](/hardware-shapes-platform-and-plugins.html)；16 [/tuning-from-symptoms-to-parameters.html](/tuning-from-symptoms-to-parameters.html)；17 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)；18 [/from-inference-engine-to-ai-serving-os.html](/from-inference-engine-to-ai-serving-os.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
+01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-architecture-overview.html](/vllm-architecture-overview.html)；04 [/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)；05 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；06 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；07 上 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)、下 [/gpu-execution-speculative-decoding.html](/gpu-execution-speculative-decoding.html)；08 [/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)；09 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；10 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；11 [/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)；12 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；13 [/output-shapes-sampling-and-structured-output.html](/output-shapes-sampling-and-structured-output.html)；14 [/model-shapes-registration-kv-specs-and-kernels.html](/model-shapes-registration-kv-specs-and-kernels.html)；15 [/hardware-shapes-platform-and-plugins.html](/hardware-shapes-platform-and-plugins.html)；16 [/tuning-from-symptoms-to-parameters.html](/tuning-from-symptoms-to-parameters.html)；17 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)；18 [/from-inference-engine-to-ai-serving-os.html](/from-inference-engine-to-ai-serving-os.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
 </aside>
 
 ---
@@ -161,7 +161,7 @@ flowchart TB
 |---|---|---|
 | 步数事先不知道 | 每一步给谁算、算几个 token | 《Scheduler》 |
 | KV 越积越多 | 怎样存、怎样共用、放不下时去哪 | 《KV Cache》·《KV 分层与共享》 |
-| 生成时 GPU 在等数据 | 怎样少读、少等，或一次多产出几个 token | 《GPU 执行》 |
+| 生成时 GPU 在等数据 | 怎样少读、少等，或一次多产出几个 token | 《GPU 执行（上）》《GPU 执行（下）》 |
 | 两种步骤抢同一批卡 | 混在一起怎样切，分开了怎样交接 | 《Scheduler》·《PD 分离》 |
 | 一张卡放不下权重 | 模型怎样切到多张卡 | 《Multi-GPU》 |
 
@@ -627,7 +627,7 @@ flowchart TB
 
 ### forward 之前：SchedulerOutput 如何变成 GPU 张量
 
-![SchedulerOutput → GPU 输入的映射](/img/in-post/source-code-request-walkthrough-scheduler-output-to-gpu.svg){: style="max-height: 420px"}
+![四步翻译里每个数组的真实内容：5 个请求、7 个 token](/img/in-post/gpu-execution-kernels-and-graphs-four-steps-arrays.svg){: style="max-height: 420px"}
 
 **每个请求固定占一个 slot；取数由 GPU 上的小 kernel 做**
 
@@ -687,7 +687,7 @@ flowchart TB
 
 ### FlashAttention：N×N 的中间矩阵不写回显存
 
-![标准 Attention 与 FlashAttention 的 HBM 读写和分块计算](/img/in-post/gpu-execution-kernels-and-graphs-standard-vs-flash.svg){: style="max-height: 420px"}
+![标准做法与 FlashAttention 的 HBM 读写量对比](/img/in-post/gpu-execution-kernels-and-graphs-standard-vs-flash.svg){: style="max-height: 420px"}
 
 **计算量没有减少，省的是 HBM 读写**
 
@@ -704,7 +704,7 @@ flowchart TB
 **每个请求只有一份固定大小的状态；prefill 2050 token 串行 33 步**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#2-线性注意力层没有-nn-矩阵换成一条状态链](/gpu-execution-kernels-and-graphs.html#2-线性注意力层没有-nn-矩阵换成一条状态链)。Qwen3-Next 的 48 层里有 36 层是 Gated DeltaNet，一层的状态是 32 × 128 × 128，BF16 下 1 MiB，和上下文长度无关。decode 每步更新一次，prefill 每 64 个 token 一块。整图只覆盖纯 decode。猜错的 token 加进状态就减不掉，所以开投机解码时每个请求留 K + 1 份状态。
+原文：[/gpu-execution-kernels-and-graphs.html#2-线性注意力层没有-nn-矩阵换成一条状态链](/gpu-execution-kernels-and-graphs.html#2-线性注意力层没有-nn-矩阵换成一条状态链)。Qwen3-Next 的 48 层里有 36 层是 Gated DeltaNet，一层的状态是 32 × 128 × 128，BF16 下 1 MiB，和上下文长度无关。decode 每步更新一次，prefill 每 64 个 token 一块。整图只覆盖纯 decode。猜错的 token 加进状态就减不掉，所以开投机解码时每个请求留 K + 1 份状态，见 [/gpu-execution-speculative-decoding.html#六kv-cachelookahead-与回退](/gpu-execution-speculative-decoding.html#六kv-cachelookahead-与回退)。
 </aside>
 
 <!-- v -->
@@ -713,7 +713,7 @@ flowchart TB
 
 ![一层 Llama 的 FX 节点与默认 splitting_ops 切出的段（示意）](/img/in-post/gpu-execution-kernels-and-graphs-split-fusion-boundary.svg){: style="max-height: 420px"}
 
-**all-reduce + RMSNorm 在段内能融，RoPE + KV 写入跨切口融不了**
+**all-reduce + RMSNorm 在段内能融；RoPE + KV 写入跨切口，而且只有 AMD 才有这个融合**
 
 <aside class="notes" markdown="1">
 原文：[/gpu-execution-kernels-and-graphs.html#5-切图的位置就是融合的边界](/gpu-execution-kernels-and-graphs.html#5-切图的位置就是融合的边界)。默认开编译时，RMSNorm 这类层用 PyTorch 原语写的参考实现，由 Inductor 和前后的算子合成一个 Triton kernel。vLLM 的 pass 只补编译器融不了的三类：手写算子、通信、KV 写入。例子（BF16、TP=8、H100）默认只多开 `fuse_allreduce_rms`，一步不超过 32 个 token 时生效，80 层省 160 个 kernel。
@@ -738,6 +738,18 @@ flowchart TB
 
 <!-- v -->
 
+### 64 个请求的一步：从 14.7 ms 到 7.2 ms
+
+![64 个请求的一步 decode，经过各章之后还剩多长](/img/in-post/gpu-execution-kernels-and-graphs-step-breakdown.svg){: style="max-height: 420px"}
+
+**步数没有变：300 个 token 仍是约 300 步**
+
+<aside class="notes" markdown="1">
+原文：[/gpu-execution-kernels-and-graphs.html#5-回到开头的一步经过各章之后还剩多长](/gpu-execution-kernels-and-graphs.html#5-回到开头的一步经过各章之后还剩多长)。估算。CPU 排一步按 3 ms，气泡按 1 ms。异步调度去掉前一项，CUDA Graph 去掉后一项，量化减少读显存。融合省的是小 kernel，已算在 3 ms 的固定开销里。再想快就要减少步数，由投机解码来做。
+</aside>
+
+<!-- v -->
+
 ### 投机解码：先猜 K 个，再一次验证
 
 ![Speculator、Scheduler 与 Target 在投机解码中的角色](/img/in-post/decoding-extensions-spec-decode-roles.svg){: style="max-height: 420px"}
@@ -745,17 +757,49 @@ flowchart TB
 **拒绝采样保证输出的分布不变**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)。一步的顺序：Scheduler 排 1 + K 个 token，target 跑一次 forward，`RejectionSampler` 决定接受几个，`Speculator.propose()` 为下一步猜 K 个，结果回到 Scheduler，按被拒的个数回退。draft 一直留在显存里，能和异步调度一起用。
+原文：[/gpu-execution-speculative-decoding.html](/gpu-execution-speculative-decoding.html)。一步的顺序：Scheduler 排 1 + K 个 token，target 跑一次 forward，`RejectionSampler` 决定接受几个，`Speculator.propose()` 为下一步猜 K 个，结果回到 Scheduler，按被拒的个数回退。draft 一直留在显存里，能和异步调度一起用。
 </aside>
 
 <!-- v -->
 
-### 候选从哪来：EAGLE-3、MTP 串行，DSpark 一次出 K 个
+### 候选从哪来：EAGLE-3、MTP 串行，DFlash、DSpark 一次出 K 个
 
-![EAGLE-3、MTP 串行起草，DSpark 一次 forward 起草 K 个位置](/img/in-post/gpu-execution-kernels-and-graphs-draft-serial-parallel.svg){: style="max-height: 420px"}
+![串行起草跑 3 次，DFlash 和 DSpark 只跑 1 次](/img/in-post/gpu-execution-speculative-decoding-draft-ways.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#3-候选从哪来各种-speculator](/gpu-execution-kernels-and-graphs.html#3-候选从哪来各种-speculator)。三种都复用 target 算出来的 hidden state。EAGLE-3 要针对每个 target 训练一个小的 draft 头；MTP 是模型出厂就带的层；DSpark 一次算出 K 个位置，再用很小的 Markov head 补上相邻依赖。另外还有独立的 draft model，以及不跑模型的 n-gram 和 suffix。
+原文：[/gpu-execution-speculative-decoding.html#三候选从哪来串行起草一次起草不跑模型](/gpu-execution-speculative-decoding.html#三候选从哪来串行起草一次起草不跑模型)。四种都复用 target 算出来的 hidden state。EAGLE-3 要针对每个 target 训练一个小的 draft 头；MTP 是模型出厂就带的层；DFlash 一次 forward 填出 K 个空位，起草时间基本不随 K 增长；DSpark 同样一次算出 K 个位置，再用很小的 Markov head 补上相邻依赖。另外还有独立的 draft model，以及不跑模型的 n-gram 和 suffix。
+</aside>
+
+<!-- v -->
+
+### 连着的两步：上一步末尾猜，下一步开头验证
+
+![连着的两步里，调度、验证和起草各在什么时候](/img/in-post/gpu-execution-speculative-decoding-two-steps-timeline.svg){: style="max-height: 400px"}
+
+**draft 留在显存，Scheduler 用 −1 占位，所以能和异步调度一起用**
+
+<aside class="notes" markdown="1">
+原文：[/gpu-execution-speculative-decoding.html#四vllm-里的一步先验证再起草](/gpu-execution-speculative-decoding.html#四vllm-里的一步先验证再起草)。第 N + 1 步在第 N 步算完之前就排好了。收到第 N 步的结果，Scheduler 才知道拒了几个，再把计数减回去。每个请求凑齐 1 + K 行，纯 decode 批次能继续用整图。
+</aside>
+
+<!-- v -->
+
+### draft 也占 token 预算
+
+![开投机解码前后，一步的 token 预算怎样分](/img/in-post/gpu-execution-speculative-decoding-token-budget.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文：[/gpu-execution-speculative-decoding.html#五schedulerdraft-也占-token-预算](/gpu-execution-speculative-decoding.html#五schedulerdraft-也占-token-预算)。预算 2048、64 个请求、K = 3：生成从 64 个变成 256 个，prompt 每步少读 192 个。预算不够时，老请求截断 draft，新请求凑不齐 1 + K 就等下一步。
+</aside>
+
+<!-- v -->
+
+### lookahead：快到 block 边界时，多拿一个 block
+
+![block 边界附近：为 lookahead 多拿一个 block，猜错后那个 block 接着用](/img/in-post/gpu-execution-speculative-decoding-lookahead-block.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文：[/gpu-execution-speculative-decoding.html#2-跨过-block-边界时多拿一个-block](/gpu-execution-speculative-decoding.html#2-跨过-block-边界时多拿一个-block)。draft 模型在本步 forward 之后马上要写自己的 KV，来不及等下一次调度，所以提前留格子。EAGLE-3、MTP、DSpark 留 K 格，DFlash 默认 K + 1 格，n-gram 和 suffix 是 0。
 </aside>
 
 <!-- v -->
@@ -767,29 +811,39 @@ flowchart TB
 **「KV 回滚」就是 `num_computed_tokens -= num_rejected`**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退](/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退)。① draft 占 token 预算，带 K 个 draft 的请求本轮是 1 + K 个，预算不够就截断；② 分 block 时多留 `num_lookahead_tokens` 格给 draft 模型写 KV，n-gram 和 suffix 是 0；③ 按拒绝数回退，被拒的 KV 不清理，下一步直接盖掉。
+原文：[/gpu-execution-speculative-decoding.html#六kv-cachelookahead-与回退](/gpu-execution-speculative-decoding.html#六kv-cachelookahead-与回退)。① draft 占 token 预算，带 K 个 draft 的请求本轮是 1 + K 个，预算不够就截断；② 分 block 时多留 `num_lookahead_tokens` 格给 draft 模型写 KV，n-gram 和 suffix 是 0；③ 按拒绝数回退，被拒的 KV 不清理，下一步直接盖掉。
 </aside>
 
 <!-- v -->
 
 ### 游标回退再覆盖：被拒的 KV 不清理
 
-![投机解码在调度器里：draft 进预算、预留 lookahead、游标回退，下一步覆盖旧 KV](/img/in-post/gpu-execution-kernels-and-graphs-spec-rollback-steps.svg){: style="max-height: 460px"}
+![投机解码在调度器里：draft 进预算、预留 lookahead、游标回退，下一步覆盖旧 KV](/img/in-post/gpu-execution-speculative-decoding-spec-rollback-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退](/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退)。原文里这张图可以逐步播放。K = 3，已算 20 个位置：输入 s、d1、d2、d3 放在 20–23，游标到 24。d1 接受，d2 被拒并重采 r2，拒绝 2 个，游标退回 22。下一步 r2 盖掉 d2，d1′ 盖掉 d3。
+原文：[/gpu-execution-speculative-decoding.html#六kv-cachelookahead-与回退](/gpu-execution-speculative-decoding.html#六kv-cachelookahead-与回退)。原文里这张图可以逐步播放。K = 3，已算 20 个位置：输入 s、d1、d2、d3 放在 20–23，游标到 24。d1 接受，d2 被拒并重采 r2，拒绝 2 个，游标退回 22。下一步 r2 盖掉 d2，d1′ 盖掉 d3。
+</aside>
+
+<!-- v -->
+
+### RejectionSampler：3 个请求、9 行 logits，一次验证完
+
+![一批 3 个请求怎样验证：从 target 的概率到写回 sampled](/img/in-post/gpu-execution-speculative-decoding-rejection-sampler-batch.svg){: style="max-height: 500px"}
+
+<aside class="notes" markdown="1">
+原文：[/gpu-execution-speculative-decoding.html#2-跟着-9-行-logits-走一遍](/gpu-execution-speculative-decoding.html#2-跟着-9-行-logits-走一遍)。四个 kernel：统计、核对、重采、写回。`cu_num_logits` 是前缀和，记每个请求从第几行开始。没有 draft 的请求等于全部接受，走同一条路。默认的 greedy 起草下，接受的概率就是 target 给它的概率。
 </aside>
 
 <!-- v -->
 
 ### 什么时候划算：请求越多，越不划算
 
-![同时跑的请求越多，投机解码越不划算](/img/in-post/gpu-execution-kernels-and-graphs-spec-payoff.svg){: style="max-height: 480px"}
+![同时跑的请求越多，投机解码越不划算](/img/in-post/gpu-execution-speculative-decoding-spec-payoff.svg){: style="max-height: 480px"}
 
 **分界约 190 个 token / 步，K = 3 时约 47 个请求**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#7-收益与代价什么时候划算](/gpu-execution-kernels-and-graphs.html#7-收益与代价什么时候划算)。估算，K = 3，每步平均得到 2.5 个 token，起草每步 2 ms。32 个请求以内约快一倍；256 个请求一步从 18.2 ms 变成 51.1 ms，是原来的 2.8 倍，只换来 2.5 倍的 token。按负载调整：Dynamic K 按请求数换 K，Adaptive Verification 把验证的机会给最可能猜对的位置。
+原文：[/gpu-execution-speculative-decoding.html#八什么时候划算k-取多大](/gpu-execution-speculative-decoding.html#八什么时候划算k-取多大)。估算，K = 3，每步平均得到 2.5 个 token，起草每步 2 ms。32 个请求以内约快一倍；256 个请求一步从 18.2 ms 变成 51.1 ms，是原来的 2.8 倍，只换来 2.5 倍的 token。按负载调整：Dynamic K 按请求数换 K，Adaptive Verification 把验证的机会给最可能猜对的位置。
 </aside>
 
 ---
@@ -955,6 +1009,16 @@ flowchart TB
 
 <!-- v -->
 
+### TP 为什么要留在一台机器里
+
+![两张卡的时间条：先等最慢的卡，再一起传，传完才能往下算](/img/in-post/multi-gpu-scaling-strategies-all-reduce-critical-path.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文：[/multi-gpu-scaling-strategies.html#8-为什么-tp-要留在一台机器里](/multi-gpu-scaling-strategies.html#8-为什么-tp-要留在一台机器里)。256 个请求同时 decode，一次合并 4 MiB：机内 16 µs，跨机 147 µs，每步 160 次。假设 GPU 1 每段慢 20 µs，只画传输。
+</aside>
+
+<!-- v -->
+
 ### PP：按层分成 Stage，只在边界传 hidden_states
 
 ![PP = 4 时权重和 KV block 怎样分到四个 Stage](/img/in-post/multi-gpu-scaling-strategies-pp-kv-by-stage.svg){: style="max-height: 460px"}
@@ -981,6 +1045,26 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文：[/multi-gpu-scaling-strategies.html#五ep-expert-parallelism把-expert-分到各张卡](/multi-gpu-scaling-strategies.html#五ep-expert-parallelism把-expert-分到各张卡)。H100 上默认的 allgather_reducescatter。卡多了以后浪费变大：64 张卡时每个 Token 发 63 份，All-to-All 平均 7.5 份，要换成 DeepEP 等后端。
+</aside>
+
+<!-- v -->
+
+### 一张卡上的多个 Expert，一次 kernel 算完
+
+![Grouped GEMM：按 Expert 排序，用一次 kernel 算完一张卡上的多个 Expert](/img/in-post/multi-gpu-scaling-strategies-grouped-gemm.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文：[/multi-gpu-scaling-strategies.html#32-一张卡上的多个-expert-怎样一起算](/multi-gpu-scaling-strategies.html#32-一张卡上的多个-expert-怎样一起算)。和上一页是同一组数：GPU 0 的部分和是 1、6、0、4。offset 记每个 Expert 从第几行开始。
+</aside>
+
+<!-- v -->
+
+### 副本里还有 TP：先各分一份 Token，免得重复算
+
+![副本里有 TP 时，4 张卡先各取四分之一的 Token，算完再收齐](/img/in-post/multi-gpu-scaling-strategies-ep-sequence-parallel.svg){: style="max-height: 500px"}
+
+<aside class="notes" markdown="1">
+原文：[/multi-gpu-scaling-strategies.html#53-副本里还有-tp先各分一份免得重复算](/multi-gpu-scaling-strategies.html#53-副本里还有-tp先各分一份免得重复算)。Attention 做完 All-Reduce，同一个副本的 4 张卡手里是同样的 Token。打开 EP 且 DP、TP 都大于 1 时自动这样做，开关是 use_sequence_parallel_moe。
 </aside>
 
 <!-- v -->

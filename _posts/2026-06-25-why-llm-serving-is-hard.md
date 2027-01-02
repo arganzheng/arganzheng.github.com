@@ -324,7 +324,7 @@ Table: 请求数增加时，每步时间与产出的变化（只算生成，不�
 |---|---|---|---|
 | 一个请求算 1 次，到达时就知道 | 算几百次，结束时才知道 | 每一步给谁算、算几个 token | [《Scheduler》](/scheduler-batch-and-fairness.html) |
 | 中间结果算完就释放 | KV 越积越多，一直占到结束 | KV 怎样存、怎样共用、显存放不下时去哪 | [《KV Cache》](/kv-cache-memory-core.html)<br/>[《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
-| 一次前向算完整个输入 | 生成时每步只算 1 个 token，GPU 在等数据 | 怎样少读、少等，或者一次多产出几个 token | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
+| 一次前向算完整个输入 | 生成时每步只算 1 个 token，GPU 在等数据 | 怎样少读、少等，或者一次多产出几个 token | [《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)<br/>[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html) |
 | 只有一种步骤 | 两种步骤瓶颈相反，又抢同一批卡 | 混在一起怎样切，分开了怎样交接 | [《Scheduler》](/scheduler-batch-and-fairness.html)<br/>[《PD 分离》](/prefill-decode-disaggregation.html) |
 | 多数模型一张卡放得下 | 70B 的权重有 141 GB，一张卡放不下 | 模型怎样切到多张卡 | [《Multi-GPU》](/multi-gpu-scaling-strategies.html) |
 | 看吞吐和单次延迟 | 第一个字和后面的字要分开看 | 用什么指标，指标变差时动哪个参数 | [《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)<br/>[《线上调优》](/tuning-from-symptoms-to-parameters.html) |

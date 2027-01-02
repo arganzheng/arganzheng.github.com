@@ -98,11 +98,11 @@ removed:
     why: "原图画到函数。本篇换成更概要的一张。"
   - item: "图和表：Prefill 与 Decode 的数据流、对比"
     status: 挪走
-    to: "[《GPU 执行》](/gpu-execution-kernels-and-graphs.html) 第二章第 6 节"
+    to: "[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html) 第二章第 6 节"
     why: "讲的是 forward 内部。"
   - item: "图：Worker 一侧，block_id 到 slot_mapping"
     status: 挪走
-    to: "[《GPU 执行》](/gpu-execution-kernels-and-graphs.html) 第二章第 2 节"
+    to: "[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html) 第二章第 2 节"
     why: "属于 ModelRunner 内部。"
   - item: "图：一个 token 的回程"
     status: 挪走
@@ -130,11 +130,11 @@ removed:
     why: "改成一张表：每个视图按什么分组、回答什么。"
   - item: "图：单次 Decode 迭代的时间线"
     status: 合并
-    to: "本篇第三章第 2.3 节的新图，一步的四个阶段在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html) 第二章第 3 节"
+    to: "本篇第三章第 2.3 节的新图，一步的四个阶段在[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html) 第二章第 3 节"
     why: "原图说 Python 只占约 1%，是估算，和 vLLM 团队公布的实测对不上。"
   - item: "图：从 HTTP 请求到 GPU kernel 的调用链"
     status: 删了
-    why: "图有错：Executor 画进了 WorkerProc，CUDA Graph 画在 Attention 之后。三道边界的说明放进[《GPU 执行》](/gpu-execution-kernels-and-graphs.html) 第二章第 4 节。"
+    why: "图有错：Executor 画进了 WorkerProc，CUDA Graph 画在 Attention 之后。三道边界的说明放进[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html) 第二章第 4 节。"
   - item: "表：调用主干之外 import 最多的方向"
     status: 删了
     why: "数字只对 v0.27.1 成立，留一句结论和两个例子。"

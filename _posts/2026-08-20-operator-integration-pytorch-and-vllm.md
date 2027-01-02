@@ -523,7 +523,7 @@ def dispatch_forward(self, compile_native: bool):
 > [!NOTE] 背景：vLLM 默认开编译
 > vLLM v0.35.0 的优化级别默认是 O2（`VllmConfig.optimization_level`）：模型用 `torch.compile` 编译（编译模式 `VLLM_COMPILE`，后端 Inductor），还录 CUDA Graph。部署者加 `--enforce-eager` 或 `-O0` 才不编译：编译模式变成 `NONE`，也不录 CUDA Graph。本文说「开编译」就是这个默认配置，「不开编译」指加了 `--enforce-eager` 的配置。
 >
-> 开编译时融合由谁来做、O0 到 O3 各打开什么、`--enforce-eager` 与 `-O0` 差在哪，见[《大模型推理系统揭秘（07）：GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)的「编译期融合」一节。
+> 开编译时融合由谁来做、O0 到 O3 各打开什么、`--enforce-eager` 与 `-O0` 差在哪，见[《大模型推理系统揭秘（07）：GPU 执行（上）：怎样让一步更短？》](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)的「编译期融合」一节。
 
 > [!NOTE] 另一套 CustomOp，和 SGLang 的同类做法
 > - **`hw_agnostic/`**：`vllm/model_executor/hw_agnostic/` 下有一个同名的 `CustomOp` 基类和它的两个子类（`RMSNorm`、`SiluAndMul`），带自己的一张 `op_registry_oot`。环境变量 `VLLM_USE_HW_AGNOSTIC=1` 打开时，[Transformers 建模后端](# "tip: vLLM 加载模型的一条路径：不用 vLLM 自己重写的模型文件，直接复用 Hugging Face Transformers 里的模型定义。")从这里取层；`llama.py` 这类 vLLM 自己实现的模型不受影响，用的仍是 `vllm/model_executor/layers/` 下的类。外部平台想两条路径都换掉，按 `docs/design/custom_op.md` 的写法，先用 `hw_agnostic.resolve(...)` 取到类，再调这个类的 `register_oot`；

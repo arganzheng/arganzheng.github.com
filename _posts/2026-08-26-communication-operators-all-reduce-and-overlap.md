@@ -713,7 +713,7 @@ bf16 只有 8 位有效数字，256 往上每隔 2 才有一个能表示的数�
 
 一步有 64 处带残差的 all-reduce。7 个 token 时一处少 112 KiB，一步少 7 MiB；64 个请求同时 decode 时一处少 1 MiB，一步少 64 MiB。另外每处少发起一个 kernel。消息小的时候，发起 kernel 占的时间比搬数据多，这一项更要紧。
 
-合成后的 kernel 由 FlashInfer 提供。模型代码不用改：vLLM 编译时在[计算图](# "tip: torch.compile 把模型的一段 Python 代码记录成的一张图，节点是算子，边是张量，也叫 FX 图。")上找「all-reduce 后面接 RMSNorm」，找到就换掉。做这件事的程序叫**融合 pass**：输入一张图，输出改过的图。vLLM 里还有哪些这样的 pass，见[《GPU 执行：如何让每个 Token 算得更快？》的「编译期融合：开编译时由 pass 在图上换成融合 kernel」一节](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)。
+合成后的 kernel 由 FlashInfer 提供。模型代码不用改：vLLM 编译时在[计算图](# "tip: torch.compile 把模型的一段 Python 代码记录成的一张图，节点是算子，边是张量，也叫 FX 图。")上找「all-reduce 后面接 RMSNorm」，找到就换掉。做这件事的程序叫**融合 pass**：输入一张图，输出改过的图。vLLM 里还有哪些这样的 pass，见[《GPU 执行（上）：怎样让一步更短？》的「编译期融合：开编译时由 pass 在图上换成融合 kernel」一节](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)。
 
 #### 3.2 只换小消息：按 token 数分段编译
 

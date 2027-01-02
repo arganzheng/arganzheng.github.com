@@ -93,7 +93,7 @@ removed:
   - item: "投机解码作为多模型协同（原第六章第 4 节）"
     status: 合并
     to: "第三章第 1 节"
-    why: "原理在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)；这里只留 draft 为什么不单独成池。"
+    why: "原理在[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)；这里只留 draft 为什么不单独成池。"
   - item: "并行策略的联合优化公式、多目标调度公式"
     status: 删了
     why: "没有给出怎么算，读者用不上。"

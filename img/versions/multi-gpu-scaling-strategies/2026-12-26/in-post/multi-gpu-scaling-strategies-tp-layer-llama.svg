@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 550" width="760" height="550" role="img" aria-labelledby="t d">
+<title id="t">TP=8 下一层 Transformer</title>
+<desc id="d">Attention 与 MLP 各是一次 Column TP、本地计算、Row TP，各在末尾做一次 All-Reduce。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="550" fill="#fff" />
+<text class="title" x="12" y="22">Llama-3-70B 的一层在 TP = 8 下怎样算</text>
+<text class="sub" x="219.0" y="50" text-anchor="middle">GPU 0</text>
+<text class="sub" x="369.0" y="50" text-anchor="middle">GPU 1</text>
+<text class="sub" x="519.0" y="50" text-anchor="middle">……</text>
+<text class="sub" x="669.0" y="50" text-anchor="middle">GPU 7</text>
+<text class="cellt" x="138" y="73" text-anchor="end">Input</text>
+<text class="tick" x="138" y="88" text-anchor="end">每卡一样</text>
+<rect x="150" y="60" width="138" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="219.0" y="79.96" text-anchor="middle">完整的 8192 个数</text>
+<rect x="300" y="60" width="138" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="369.0" y="79.96" text-anchor="middle">完整的 8192 个数</text>
+<rect x="450" y="60" width="138" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="519.0" y="79.96" text-anchor="middle">完整的 8192 个数</text>
+<rect x="600" y="60" width="138" height="32" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="669.0" y="79.96" text-anchor="middle">完整的 8192 个数</text>
+<path class="arr" d="M219.0,92 L219.0,116" marker-end="url(#ar)" />
+<path class="arr" d="M369.0,92 L369.0,116" marker-end="url(#ar)" />
+<path class="arr" d="M519.0,92 L519.0,116" marker-end="url(#ar)" />
+<path class="arr" d="M669.0,92 L669.0,116" marker-end="url(#ar)" />
+<text class="cellt" x="138" y="129" text-anchor="end">Q / K / V Projection</text>
+<text class="tick" x="138" y="144" text-anchor="end">Column TP</text>
+<rect x="150" y="116" width="138" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="219.0" y="135.96" text-anchor="middle">Head 0–7 · KV Head 0</text>
+<rect x="300" y="116" width="138" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="369.0" y="135.96" text-anchor="middle">Head 8–15 · KV Head 1</text>
+<rect x="450" y="116" width="138" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="519.0" y="135.96" text-anchor="middle">……</text>
+<rect x="600" y="116" width="138" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="669.0" y="135.96" text-anchor="middle">Head 56–63 · KV Head 7</text>
+<path class="arr" d="M219.0,148 L219.0,172" marker-end="url(#ar)" />
+<path class="arr" d="M369.0,148 L369.0,172" marker-end="url(#ar)" />
+<path class="arr" d="M519.0,148 L519.0,172" marker-end="url(#ar)" />
+<path class="arr" d="M669.0,148 L669.0,172" marker-end="url(#ar)" />
+<text class="cellt" x="138" y="185" text-anchor="end">Attention Compute</text>
+<text class="tick" x="138" y="200" text-anchor="end">只用本卡的 KV</text>
+<rect x="150" y="172" width="138" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="219.0" y="191.96" text-anchor="middle">8 个 Head 的输出</text>
+<rect x="300" y="172" width="138" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="369.0" y="191.96" text-anchor="middle">8 个 Head 的输出</text>
+<rect x="450" y="172" width="138" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="519.0" y="191.96" text-anchor="middle">……</text>
+<rect x="600" y="172" width="138" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="669.0" y="191.96" text-anchor="middle">8 个 Head 的输出</text>
+<path class="arr" d="M219.0,204 L219.0,228" marker-end="url(#ar)" />
+<path class="arr" d="M369.0,204 L369.0,228" marker-end="url(#ar)" />
+<path class="arr" d="M519.0,204 L519.0,228" marker-end="url(#ar)" />
+<path class="arr" d="M669.0,204 L669.0,228" marker-end="url(#ar)" />
+<text class="cellt" x="138" y="241" text-anchor="end">O Projection</text>
+<text class="tick" x="138" y="256" text-anchor="end">Row TP</text>
+<rect x="150" y="228" width="138" height="32" fill="#fff" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="219.0" y="247.96" text-anchor="middle">部分和</text>
+<rect x="300" y="228" width="138" height="32" fill="#fff" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="369.0" y="247.96" text-anchor="middle">部分和</text>
+<rect x="450" y="228" width="138" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="519.0" y="247.96" text-anchor="middle">……</text>
+<rect x="600" y="228" width="138" height="32" fill="#fff" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="669.0" y="247.96" text-anchor="middle">部分和</text>
+<path class="arr" d="M219.0,260 L219.0,284" marker-end="url(#ar)" />
+<path class="arr" d="M369.0,260 L369.0,284" marker-end="url(#ar)" />
+<path class="arr" d="M519.0,260 L519.0,284" marker-end="url(#ar)" />
+<path class="arr" d="M669.0,260 L669.0,284" marker-end="url(#ar)" />
+<rect x="150" y="284" width="588" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sub" x="444" y="304" text-anchor="middle">第 1 次 All-Reduce：8 份部分和相加，每卡得到完整的 8192 个数</text>
+<text class="sub" x="138" y="304" text-anchor="end">Attention Out</text>
+<path class="arr" d="M219.0,314 L219.0,338" marker-end="url(#ar)" />
+<path class="arr" d="M369.0,314 L369.0,338" marker-end="url(#ar)" />
+<path class="arr" d="M519.0,314 L519.0,338" marker-end="url(#ar)" />
+<path class="arr" d="M669.0,314 L669.0,338" marker-end="url(#ar)" />
+<text class="cellt" x="138" y="351" text-anchor="end">Gate / Up Projection</text>
+<text class="tick" x="138" y="366" text-anchor="end">Column TP</text>
+<rect x="150" y="338" width="138" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="219.0" y="357.96" text-anchor="middle">3584 个数</text>
+<rect x="300" y="338" width="138" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="369.0" y="357.96" text-anchor="middle">3584 个数</text>
+<rect x="450" y="338" width="138" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="519.0" y="357.96" text-anchor="middle">……</text>
+<rect x="600" y="338" width="138" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="669.0" y="357.96" text-anchor="middle">3584 个数</text>
+<path class="arr" d="M219.0,370 L219.0,394" marker-end="url(#ar)" />
+<path class="arr" d="M369.0,370 L369.0,394" marker-end="url(#ar)" />
+<path class="arr" d="M519.0,370 L519.0,394" marker-end="url(#ar)" />
+<path class="arr" d="M669.0,370 L669.0,394" marker-end="url(#ar)" />
+<text class="cellt" x="138" y="407" text-anchor="end">Activation：SiLU、⊙</text>
+<text class="tick" x="138" y="422" text-anchor="end">GPU 本地计算</text>
+<rect x="150" y="394" width="138" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="219.0" y="413.96" text-anchor="middle">3584 个数</text>
+<rect x="300" y="394" width="138" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="369.0" y="413.96" text-anchor="middle">3584 个数</text>
+<rect x="450" y="394" width="138" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="519.0" y="413.96" text-anchor="middle">……</text>
+<rect x="600" y="394" width="138" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="669.0" y="413.96" text-anchor="middle">3584 个数</text>
+<path class="arr" d="M219.0,426 L219.0,450" marker-end="url(#ar)" />
+<path class="arr" d="M369.0,426 L369.0,450" marker-end="url(#ar)" />
+<path class="arr" d="M519.0,426 L519.0,450" marker-end="url(#ar)" />
+<path class="arr" d="M669.0,426 L669.0,450" marker-end="url(#ar)" />
+<text class="cellt" x="138" y="463" text-anchor="end">Down Projection</text>
+<text class="tick" x="138" y="478" text-anchor="end">Row TP</text>
+<rect x="150" y="450" width="138" height="32" fill="#fff" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="219.0" y="469.96" text-anchor="middle">部分和</text>
+<rect x="300" y="450" width="138" height="32" fill="#fff" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="369.0" y="469.96" text-anchor="middle">部分和</text>
+<rect x="450" y="450" width="138" height="32" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="519.0" y="469.96" text-anchor="middle">……</text>
+<rect x="600" y="450" width="138" height="32" fill="#fff" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="669.0" y="469.96" text-anchor="middle">部分和</text>
+<path class="arr" d="M219.0,482 L219.0,506" marker-end="url(#ar)" />
+<path class="arr" d="M369.0,482 L369.0,506" marker-end="url(#ar)" />
+<path class="arr" d="M519.0,482 L519.0,506" marker-end="url(#ar)" />
+<path class="arr" d="M669.0,482 L669.0,506" marker-end="url(#ar)" />
+<rect x="150" y="506" width="588" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sub" x="444" y="526" text-anchor="middle">第 2 次 All-Reduce：再相加一次，交给下一层</text>
+<text class="sub" x="138" y="526" text-anchor="end">MLP Out</text>
+</svg>

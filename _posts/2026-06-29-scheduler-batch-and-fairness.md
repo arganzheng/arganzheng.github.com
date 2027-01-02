@@ -121,7 +121,7 @@ Table: 贯穿本篇的五个请求
 
 - **step 1**：R1 用掉 5 个，预算还剩 7 − 5 = 2 个。R2 的 prompt 有 3 个 token，就先算 2 个。这是 Chunked Prefill。
 - **step 2**：R3、R4 到达，不等 R1、R2 结束就进来。这是 Continuous Batching。
-- **step 3**：R0 在做 Prefill，另外四个在 Decode，算在同一步里。这是 Mixed Batch。[《总纲》](/deep-dive-into-vllm.html)和[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)里那个「5 个请求、7 个 token」的例子，就是这一步。
+- **step 3**：R0 在做 Prefill，另外四个在 Decode，算在同一步里。这是 Mixed Batch。[《总纲》](/deep-dive-into-vllm.html)和[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)里那个「5 个请求、7 个 token」的例子，就是这一步。
 - **step 4**：R2 前三步存了 2 + 1 + 1 = 4 个 token，block 4 正好写满。这一步要存第 5 个，得要一个新 block，而池子空了，R0 被赶出去。这是 Preemption。R0 上一步已经做完 Prefill、进了 running，仍然会被抢占：能抢的本来就只有 running 里的请求，它们才占着 block。默认抢最晚进来的那个，R0 的 KV 丢掉，已经生成的 token 保留，详见[第六章第 4 节](#4-preemptionrunning-里的请求缺-block)。四个请求各算 1 个，预算还剩 3 个，用不上。
 - **step 5**：R1 在 step 4 结束，还了 2 个 block，R0 可以回来了。它的 KV 已经丢掉，3 个 prompt token 和生成过的 1 个 token 要从头再算，一共 4 个。
 - **step 6、7**：只剩 R0，每步算 1 个，直到生成第 4 个 token。
@@ -412,7 +412,7 @@ num_new_tokens = (
 
 Table: async scheduling 下的三个数：结果没回来，照样算出 1 个
 
-`num_computed_tokens` 在 `schedule()` 排完时就往前加，不等 GPU 算完。Scheduler 只要知道「有 1 个」就能排；这个 token 具体是几，由 Worker 自己接上，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)。同步调度时，`num_output_placeholders` 一直是 0。
+`num_computed_tokens` 在 `schedule()` 排完时就往前加，不等 GPU 算完。Scheduler 只要知道「有 1 个」就能排；这个 token 具体是几，由 Worker 自己接上，见[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)。同步调度时，`num_output_placeholders` 一直是 0。
 
 ### 4. 这一步给它几个
 
@@ -527,7 +527,7 @@ Table: 一步 512 预算里 Prefill、Decode、Speculative 共存
 
 普通 Decode 一步推进 1 个 token，投机解码希望一步推进 $$1 + k$$ 个。对 Scheduler 来说两者走的是同一条计算链：读出 `num_tokens_with_spec` 和 `num_computed_tokens`，相减，再被预算截一次。差别只在前一个数上，多了 `spec_token_ids` 的长度。
 
-所以不需要另写一套 Speculative Scheduler。这背后的设计是：**上层优化可以改变一个请求一步想推进多少 token，不需要改变 Scheduler 分配资源的方式。** draft token 从哪来、怎样验证、KV 怎样回滚，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)。
+所以不需要另写一套 Speculative Scheduler。这背后的设计是：**上层优化可以改变一个请求一步想推进多少 token，不需要改变 Scheduler 分配资源的方式。** draft token 从哪来、怎样验证、KV 怎样回滚，见[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html)。
 
 ### 3. 到了 GPU 上，就是一条序列
 
@@ -912,13 +912,19 @@ Scheduler 不会自己去跑模型。它把结果装进一个 `SchedulerOutput`�
 
 **`SchedulerOutput` 是一份「这一步算什么」的清单**，没有张量，也没有 attention 相关的东西：
 
-- `num_scheduled_tokens`：每个请求这一步推进多少，这里是 `{E: 256, F: 1, G: 5}`；
-- `total_num_scheduled_tokens`：加起来一共多少，这里是 262；
-- `scheduled_new_reqs` / `scheduled_cached_reqs`：第一次进来的请求，和被抢占后恢复的请求，带完整的 prompt token 和 block id；上一步就在跑的，只带这一步新分配的 `new_block_ids`；
-- `scheduled_spec_decode_tokens`：哪些请求带了 draft token；
-- `finished_req_ids`：哪些请求已经结束，可以清理。
+| 字段 | 类型 | 装什么 |
+|---|---|---|
+| `num_scheduled_tokens` | `dict[str, int]` | 每个请求这一步推进多少，这里是 `{E: 256, F: 1, G: 5}` |
+| `total_num_scheduled_tokens` | `int` | 加起来一共多少，这里是 262 |
+| `scheduled_new_reqs` | `list[NewRequestData]` | 第一次进来的，和被抢占后恢复的请求<br/>带完整的 `prompt_token_ids`、`sampling_params`、`block_ids`、`num_computed_tokens` |
+| `scheduled_cached_reqs` | `CachedRequestData` | 上一步就在跑的请求，按列存<br/>只带 `req_ids`、这一步新分配的 `new_block_ids`、`num_computed_tokens` |
+| `scheduled_spec_decode_tokens` | `dict[str, list[int]]` | 哪些请求带了 draft token；异步调度时先填 −1 占位 |
+| `finished_req_ids` | `set[str]` | 哪些请求已经结束，Worker 据此收回 slot |
+| `preempted_req_ids` | `set[str]` | 哪些请求这一步被抢占了，Worker 同样收回 slot |
 
-**执行层拿到以后做三件事**：更新常驻的请求状态，拼出这一步的输入，准备好 attention 需要的信息。然后跑一次 forward、采样，新 token 回到 Scheduler，进入下一步。每一步怎样做，见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
+Table: SchedulerOutput 的主要字段
+
+**执行层拿到以后做三件事**：更新常驻的请求状态，拼出这一步的输入，准备好 attention 需要的信息。然后跑一次 forward、采样，新 token 回到 Scheduler，进入下一步。每一步怎样做，见[《GPU 执行（上）》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 
 ### 4. 调度循环跑在哪里：EngineCoreProc 的三个线程与 `step()`
 
@@ -984,7 +990,7 @@ EngineCoreProc                               vllm/v1/engine/core.py
 
 Table: batch_queue 里的步怎样进出（最多 2 步在途）
 
-从第 2 圈起，GPU 还在跑第 N 步，Scheduler 已经排好了第 N+1 步。[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)那张同步与异步的对照图，下半部分靠的就是这个队列。
+从第 2 圈起，GPU 还在跑第 N 步，Scheduler 已经排好了第 N+1 步。[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)那张同步与异步的对照图，下半部分靠的就是这个队列。
 
 ### 5. 结果回来以后，更新什么
 
@@ -1004,7 +1010,7 @@ Table: update_from_output() 更新什么，有什么用
 
 async scheduling 下，结果晚一步才到，要多做一次更正。例如第 N 步选出了 EOS，可第 N+1 步已经排好发出去了。Scheduler 收到第 N 步的结果，把请求标为结束；等第 N+1 步的结果回来，发现这个请求已经结束，就把多算的那个 token 丢掉。
 
-不管哪种方式，Scheduler 都只碰整数。`execute_model()` 之后的事——`SchedulerOutput` 怎样在 Worker 里变成张量、`sample_tokens()` 在 Worker 那一侧等的是哪一个同步点——在[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
+不管哪种方式，Scheduler 都只碰整数。`execute_model()` 之后的事——`SchedulerOutput` 怎样在 Worker 里变成张量、`sample_tokens()` 在 Worker 那一侧等的是哪一个同步点——在[《GPU 执行（上）》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 
 ## 八、请求的状态与等待队列
 

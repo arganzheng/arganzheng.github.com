@@ -93,7 +93,7 @@ removed:
     why: "和 A9 都在算 KV 大小"
   - item: "自测 B3：PD 分离里开 EAGLE"
     status: "删了"
-    why: "太偏；做法在[《PD 分离》](/prefill-decode-disaggregation.html)和[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)里"
+    why: "太偏；做法在[《PD 分离》](/prefill-decode-disaggregation.html)和[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)里"
   - item: "自测 C8：复述五笔账"
     status: "合并"
     to: "五笔账已画成图，在第三章第 1 节"

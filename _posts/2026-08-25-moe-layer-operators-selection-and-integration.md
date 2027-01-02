@@ -766,7 +766,7 @@ Marlin 也用行块，但不查文件，按平均每个专家的行数现算，�
 
 ### 6. 录进 CUDA Graph 之后
 
-[CUDA Graph](# "tip: CUDA 的一种执行方式：把一串 kernel 启动录下来，之后一次提交整串重放，省掉每次启动的 CPU 开销。") 重放时不执行 Python（[《GPU 执行：如何让每个 Token 算得更快？》的「先录一遍，之后一次重放」一节](/gpu-execution-kernels-and-graphs.html#2-办法先录一遍之后一次重放)）。查表和「要不要排序」都是 Python 写的，只在录的那一次执行。vLLM 预先录好几种行数，每步补到最近的一种：
+[CUDA Graph](# "tip: CUDA 的一种执行方式：把一串 kernel 启动录下来，之后一次提交整串重放，省掉每次启动的 CPU 开销。") 重放时不执行 Python（[《GPU 执行（上）：怎样让一步更短？》的「先录一遍，之后一次重放」一节](/gpu-execution-kernels-and-graphs.html#2-办法先录一遍之后一次重放)）。查表和「要不要排序」都是 Python 写的，只在录的那一次执行。vLLM 预先录好几种行数，每步补到最近的一种：
 
 ![这一步 7 个 token 补到 8 行：补的那行专家编号是 −1，不进专家；块大小和 kernel 按 8 个 token 录死](/img/in-post/moe-layer-operators-selection-and-integration-cudagraph-padding.svg)
 

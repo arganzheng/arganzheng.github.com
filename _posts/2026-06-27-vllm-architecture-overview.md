@@ -741,7 +741,7 @@ hidden states 还不能直接选 token。`lm_head` 是 Model 的最后一层，�
 
 它放在 `sample_tokens()` 里，不放在 forward 里，是因为**只有要选 token 的位置才需要 logits**。图中 773 个位置，只有 R1 的这 1 个和 R2 的最后 1 个要选，所以只算 2 行 logits，再由 Sampler 选出 2 个 token。词表有十几万个 token，773 行全算一遍，又慢又占显存。
 
-这几步怎样落到张量上，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#2-四步翻译从调度决策到-kernel-参数)；Prefill 和 Decode 为什么一个费算力、一个费读显存，见[它的对照图](/gpu-execution-kernels-and-graphs.html#4-一次-forward-里prefill-和-decode-各怎样走)。
+这几步怎样落到张量上，见[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#2-四步翻译从调度决策到-kernel-参数)；Prefill 和 Decode 为什么一个费算力、一个费读显存，见[它的对照图](/gpu-execution-kernels-and-graphs.html#4-一次-forward-里prefill-和-decode-各怎样走)。
 
 #### 4.3 Model 与 Attention Backend：网络结构和 kernel 分开
 
@@ -796,7 +796,7 @@ class LlamaForCausalLM(nn.Module):
 
 它在启动时由 Platform 按硬件和模型选好，之后 Prefill 和 Decode 都用它。换一种硬件，换这一块。FlashAttention 和 FlashInfer 是第三方库，图上画成虚线；Triton 的那个 kernel 是 vLLM 自己写的。
 
-见[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)和[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#五减少-hbm-读写flashattention线性注意力层与算子融合)。
+见[《模型形态的扩展》](/model-shapes-registration-kv-specs-and-kernels.html)和[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#五减少-hbm-读写flashattention线性注意力层与算子融合)。
 
 #### 4.4 Sampler：选出下一个 token
 
@@ -819,7 +819,7 @@ class LlamaForCausalLM(nn.Module):
 - **只有开了 Speculative Decoding 才有这个模块**。平时 Model 一步只产出 1 个 token。
 - **猜错不影响结果**。猜的 token 都要经 Model 验证，错的丢掉，换成 Model 选的。
 
-什么时候划算，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)。
+什么时候划算，见[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html)。
 
 ### 5. 各层共用：VllmConfig、Plugin、Platform、Metrics
 
@@ -1032,7 +1032,7 @@ Python 慢，但只要它和 GPU 的时间重叠，就看不出来。假设 CPU 
 - **怎样做到重叠**，靠两件事：
   - **CPU 提交完就走**。CUDA 的 Stream 是一条排队的命令：CPU 把 kernel 放进去就返回，不等 GPU 算完。
   - **先用占位符顶上**。排第 N+1 步时，第 N 步的 token 还没出来。Scheduler 只需要知道「会多出 1 个 token」，先记一个占位；真正的 token id 留在 GPU 上，下一步直接取。
-  - 完整的时序见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)。
+  - 完整的时序见[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)。
 - **前提是 CPU 比 GPU 快**。模型越小、卡越快、并发越高，这个前提越难满足。
 
 前提不满足时，就会出现[理念二](#3-理念二不让-gpu-等-cpu)「不让 GPU 等 CPU」里的情况：GPU 计算只占 38% 的时间。进程隔离和异步调度，都是冲着它来的。
@@ -1091,7 +1091,7 @@ API Server 里还有一个同名的 `RequestState`（`vllm/v1/engine/output_proc
 
 四个域各对应一类问题，后面各篇就是按这几类问题展开的：请求域是输入；调度域回答「这一步给谁算、算几个 token」；显存域回答「KV 怎样存、怎样共用」；模型域回答「怎样算得更快」。
 
-block id 怎样分配和命中，见[《KV Cache》](/kv-cache-memory-core.html)；request id 和 block id 怎样一步步变成显存里的一格，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#代入一个例子从-request_id-到显存里的一格)。
+block id 怎样分配和命中，见[《KV Cache》](/kv-cache-memory-core.html)；request id 和 block id 怎样一步步变成显存里的一格，见[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#代入一个例子从-request_id-到显存里的一格)。
 
 > [!NOTE] Java 经验参照：权威数据与本地副本
 >
@@ -1137,7 +1137,7 @@ Table: 主要的扩展点和替换方式
 
 - **API Server 进程**放 Frontend 层。每个请求一个 asyncio 协程，另有一个公共协程统一收结果。要处理的文本多了，就用 `--api-server-count` 多起几个。
 - **EngineCore 进程**放 Engine 层，有三个线程。输入线程和输出线程负责收发和编解码，主线程只管跑 `step()`，见[《Scheduler》](/scheduler-batch-and-fairness.html#4-调度循环跑在哪里enginecoreproc-的三个线程与-step)。
-- **Worker 进程**放 Worker 层，每个 TP / PP rank 一个。主循环从队列里取出调用，执行，再把结果放回去，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
+- **Worker 进程**放 Worker 层，每个 TP / PP rank 一个。主循环从队列里取出调用，执行，再把结果放回去，见[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 
 源码里后两类进程的类名是 `EngineCoreProc` 和 `WorkerProc`。有三处和「一层对一类进程」不一样：
 
@@ -1346,7 +1346,7 @@ flowchart LR
 - **图里是主要的几个**。FlashMLA、DeepGEMM 等标成可选（`optional=True`），目标架构不支持时不产出；`_vllm_fa3_C` 要求 CUDA 12.3 以上。
 - **三类进程装的是同一个 wheel，用到的部分不同**。`vllm/platforms/cuda.py` 一导入就加载 `_C_stable_libtorch`，所以 API Server 和 EngineCore 进程里也有它；真正在 GPU 上调用这些 kernel 的，只有跑模型的进程，也就是数据面。
 
-Python 怎样调到这些 kernel，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#3-forward-里的-kernel-从哪来python-怎样调到-c--cuda--triton)。
+Python 怎样调到这些 kernel，见[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#3-forward-里的-kernel-从哪来python-怎样调到-c--cuda--triton)。
 
 ## 八、部署视图：进程怎样落到 GPU 上
 
@@ -1680,7 +1680,7 @@ Table: 四问与承担的模块
 | **在线服务，兼容 OpenAI API**：换掉地址就能接入 | API Server、Renderer、InputProcessor | messages 怎样变成 token | [《从 messages 到 token》](/messages-to-tokens-chat-template.html) |
 | **Continuous Batching**：请求随时进出，GPU 不空等 | **Scheduler** | 这一步给谁算，显存不够时让谁退出 | [《Scheduler》](/scheduler-batch-and-fairness.html) |
 | **PagedAttention、Prefix Cache**：显存不留碎片，相同的开头只算一次 | **KVCacheManager** | KV 怎样分块、共用、回收 | [《KV Cache》](/kv-cache-memory-core.html) |
-| **高效 kernel、CUDA Graph、Quantization、Speculative Decoding**：每一步算得更快，或少跑几步 | **ModelRunner**、Attention Backend、Speculator | id 怎样变成张量，怎样算得更快 | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
+| **高效 kernel、CUDA Graph、Quantization、Speculative Decoding**：每一步算得更快，或少跑几步 | **ModelRunner**、Attention Backend、Speculator | id 怎样变成张量，怎样算得更快 | [《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html) |
 | **Streaming、Reasoning、Tool Calling**：边生成边返回，切出思考过程和工具调用 | OutputProcessor、Parser | token 怎样变回文本，tool call 怎样切出来 | [《从 token 到响应》](/tokens-to-response-output-parsing.html) |
 | **TP、PP、DP、EP**：一张卡放不下，或者算不过来 | **Executor、Worker** | 模型怎样切到多张卡上 | [《Multi-GPU》](/multi-gpu-scaling-strategies.html) |
 | **PD 分离**：Prefill 和 Decode 互不干扰 | KVConnector | KV 怎样从一个实例传到另一个 | [《PD 分离》](/prefill-decode-disaggregation.html) |

@@ -230,7 +230,7 @@ flowchart LR
 - **EngineCore 进程**（`v1/engine/core.py` 的 `EngineCoreProc`）：经 ZMQ 收请求，由 `Scheduler` 和 `KVCacheManager` 做决策，再通过 `Executor` 下发。
 - **Worker 进程**（`v1/executor/multiproc_executor.py` 的 `WorkerProc`，每个 TP / PP rank 一个）：`SchedulerOutput` 经共享内存 `MessageQueue`（`rpc_broadcast_mq`）广播到所有 worker；`GPUModelRunner` 翻译成张量、forward、采样；`ModelRunnerOutput` 回到 EngineCore。
 
-调度决策只做**一次**，然后作为数据跨两道边界传递。`SchedulerOutput` 因此是全系统最重要的契约（字段见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)）。
+调度决策只做**一次**，然后作为数据跨两道边界传递。`SchedulerOutput` 因此是全系统最重要的契约（字段见[《GPU 执行（上）》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)）。
 
 ### 2. SGLang：每个 TP rank 一份调度器
 
@@ -320,7 +320,7 @@ Table: 进程与边界对照
 
 | | vLLM：算一次，传结果 | SGLang：不传结果，各算一次 |
 |---|---|---|
-| 代价 | 每步序列化、跨进程传，worker 再翻译成张量（[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)的「翻译层」） | 每个 rank 都花一份 CPU 做同样的决策；所有 rank 必须**输入相同、决策相同** |
+| 代价 | 每步序列化、跨进程传，worker 再翻译成张量（[《GPU 执行（上）》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)的「翻译层」） | 每个 rank 都花一份 CPU 做同样的决策；所有 rank 必须**输入相同、决策相同** |
 | 好处 | worker 完全被动，调度器可以任意复杂，不用管确定性 | Scheduler 和 ModelRunner 之间没有进程边界，`ScheduleBatch` 直接变成 `ForwardBatch` |
 
 Table: 一份决策与 N 份相同的决策
@@ -483,7 +483,7 @@ Table: 抢占与撤回
 
 #### 4.1 要解决什么：上一轮的 token 还没回来，怎样排下一轮
 
-GPU 跑这一轮时，CPU 如果干等，跑完以后 GPU 又要等 CPU 排下一轮（[《GPU 执行》第三章第 2 节](/gpu-execution-kernels-and-graphs.html#2-一步之内的时序cpu-与-gpu-在哪里等谁)）。两边的办法都是**提前排**：GPU 跑第 N 轮时，CPU 就把第 N+1 轮排好。
+GPU 跑这一轮时，CPU 如果干等，跑完以后 GPU 又要等 CPU 排下一轮（[《GPU 执行（上）》第三章第 2 节](/gpu-execution-kernels-and-graphs.html#2-一步之内的时序cpu-与-gpu-在哪里等谁)）。两边的办法都是**提前排**：GPU 跑第 N 轮时，CPU 就把第 N+1 轮排好。
 
 难点是第 N+1 轮的输入正是第 N 轮采样出来的 token，而它还没算出来。两边的办法也一样：
 
@@ -669,7 +669,7 @@ Table: 块哈希表与基数树的强项和代价
 
 ### 1. runner 与 worker 的位置
 
-- **vLLM 的 `GPUModelRunner`**（`v1/worker/gpu/model_runner.py`）在 worker 进程里。每个请求在 `RequestState` 里占一个 slot，每步只更新变化的部分（[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)）。
+- **vLLM 的 `GPUModelRunner`**（`v1/worker/gpu/model_runner.py`）在 worker 进程里。每个请求在 `RequestState` 里占一个 slot，每步只更新变化的部分（[《GPU 执行（上）》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)）。
 - **SGLang 的 `ModelRunner`** 在调度进程里，由 `TpModelWorker.forward_batch_generation()` 调用，`ScheduleBatch` 直接转成 `ForwardBatch`。
 
 SGLang 的调度和 forward 在同一个进程，要避免互相挡住：`Scheduler.run_batch()` 在 `forward_stream` 上发起 forward，结果拷回 CPU 走单独的 `copy_stream`，不挡下一轮 forward。
@@ -699,7 +699,7 @@ Table: SGLang 默认的 attention backend
 
 #### 3.1 vLLM：一套配置，按 batch 的形态选图
 
-`CompilationConfig` 默认 `cudagraph_mode = FULL_AND_PIECEWISE`（[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)）：
+`CompilationConfig` 默认 `cudagraph_mode = FULL_AND_PIECEWISE`（[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)）：
 
 - **纯 decode 的 batch**：整个 forward 录成一张图。
 - **其它形态**：用 `torch.compile` 切成分段图，把 attention 留在图外。
@@ -916,7 +916,7 @@ Table: 多级缓存挂在哪里
 
 ## 九、解码的扩展
 
-[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)（投机解码）、[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)（multi-LoRA 与多模态）与[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html)（结构化输出）讲的几类扩展两边都有，差别在清单与默认值。
+[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html)（投机解码）、[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)（multi-LoRA 与多模态）与[《输出形态的扩展》](/output-shapes-sampling-and-structured-output.html)（结构化输出）讲的几类扩展两边都有，差别在清单与默认值。
 
 | 能力 | vLLM | SGLang |
 |---|---|---|

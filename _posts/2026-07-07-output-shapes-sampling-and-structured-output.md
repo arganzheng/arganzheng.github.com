@@ -33,14 +33,14 @@ date: 2026-07-07
 
 > [!NOTE] 两件相关的事在别的文章里
 >
-> - **投机解码的原理**：它不改变输出分布，只改变一次 forward 产出几个 token，见[《GPU 执行》第七章](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)。它会让一个请求占多行 logits，由此产生的影响在本文第五章讲。
+> - **投机解码的原理**：它不改变输出分布，只改变一次 forward 产出几个 token，见[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html)。它会让一个请求占多行 logits，由此产生的影响在本文第五章讲。
 > - **输出解析**：token 采出来之后，API Server 还要把它切成 `content`、`reasoning`、`tool_calls` 交给客户端。那一步不改变任何 token，见[《从 token 到响应》](/tokens-to-response-output-parsing.html)。
 
 ## 一、总览：输出的三个默认约定
 
 ### 1. 从 hidden_states 到 token
 
-[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)的 forward 结束在 `hidden_states`，接下来是：
+[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)的 forward 结束在 `hidden_states`，接下来是：
 
 ![从 hidden_states 到采样的最后一步](/img/in-post/decoding-extensions-sampling-chain.svg)
 
@@ -682,7 +682,7 @@ Table: 结构化输出的代价
 
 ## 五、与投机解码同时开启
 
-前面三章都按「每个请求一行 logits」讲。开了投机解码，一个带 K 个 draft 的请求要一次验证 K 个位置，再加一个 bonus 位置，占 `K + 1` 行。投机解码本身（draft 从哪来、预算与回滚、拒绝采样）见[《GPU 执行》第七章](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)，这一章只看多行带来的影响。
+前面三章都按「每个请求一行 logits」讲。开了投机解码，一个带 K 个 draft 的请求要一次验证 K 个位置，再加一个 bonus 位置，占 `K + 1` 行。投机解码本身（draft 从哪来、预算与回滚、拒绝采样）见[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html)，这一章只看多行带来的影响。
 
 ### 1. 采样参数按行展开
 

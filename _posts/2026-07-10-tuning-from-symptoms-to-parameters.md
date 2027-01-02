@@ -266,7 +266,7 @@ Table: 用了某个功能以后变慢：症状、确认方法与先动的参数
 - **`n` 是翻倍的请求**。`n=4` 的一个请求，引擎会当成 4 个来跑：占 4 个名额，各自生成、各自占 KV，只有相同的 prompt 部分可以共用。用户请求数没有变，处理中的请求却多了 3 倍，原因往往在这里。
 - **`logprobs` 每一步都有代价**。每生成一个 token，都要在整个词表里挑出概率最大的几个，再传回 CPU、转成文字发出去。要的个数越多，这些工作越多。
 
-机制见[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)（LoRA）、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)（投机解码）和[《采样与结构化输出》](/output-shapes-sampling-and-structured-output.html)。
+机制见[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)（LoRA）、[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html)（投机解码）和[《采样与结构化输出》](/output-shapes-sampling-and-structured-output.html)。
 
 #### 3.5 GPU 有空闲，或者流量突增
 
@@ -277,7 +277,7 @@ Table: 用了某个功能以后变慢：症状、确认方法与先动的参数
 
 Table: 吞吐低和流量突增：症状、确认方法与先动的参数
 
-异步调度和 CUDA Graph 见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)，入口上限怎样设见[第四章第 6 节](#6-入口早点拒绝好过一起超时)。
+异步调度和 CUDA Graph 见[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)，入口上限怎样设见[第四章第 6 节](#6-入口早点拒绝好过一起超时)。
 
 ### 4. PD 分离部署的症状
 
@@ -556,7 +556,7 @@ $$\text{上限} = \text{TTFT 目标} \times \text{每秒能读多少 prompt toke
 - **投机解码**：请求少时能明显降低 TPOT；请求多了，GPU 没有空闲的算力去验证猜出来的 token，反而变慢。
 - **`--stream-interval`**：设成 5，就每攒 5 个 token 发一次，减轻 CPU 和网络的负担。用户看到的是一小段一小段地出字，ITL 的 P99 会变差。CPU 确实是瓶颈时才用。
 
-前四项的机制见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)和[《Multi-GPU》](/multi-gpu-scaling-strategies.html)。
+前四项的机制见[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)和[《Multi-GPU》](/multi-gpu-scaling-strategies.html)。
 
 ### 8. 合起来：给这个服务定一组参数
 

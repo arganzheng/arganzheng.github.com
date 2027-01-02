@@ -210,7 +210,7 @@ Table: 一个 token 过一层时，基座与 LoRA 路径的乘加次数
 
 #### 2.1 切开 batch 或重排 token，代价都大
 
-- **按 adapter 把 batch 切开，逐个做小 GEMM**：8 个 adapter 就是 8 组 launch，每次只处理几行。decode 阶段本来就是 launch-bound（一步的时间由上千次 kernel 启动的固定开销决定，而不是计算量，见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)），再乘上 adapter 个数就更慢。
+- **按 adapter 把 batch 切开，逐个做小 GEMM**：8 个 adapter 就是 8 组 launch，每次只处理几行。decode 阶段本来就是 launch-bound（一步的时间由上千次 kernel 启动的固定开销决定，而不是计算量，见[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)），再乘上 adapter 个数就更慢。
 - **先把 token 按 adapter 物理重排成连续的几段**：每层都要重排一次 x，再把 y 排回去，搬数据的开销比 LoRA 本身的计算还大。
 
 #### 2.2 Punica：x 不动，只准备一份行号数组
@@ -471,7 +471,7 @@ Table: 一个 LoRA 槽位每层每卡的参数量
 | 项 | 量 | 说明 |
 |---|---|---|
 | 额外 FLOPs | 整个模型约多 0.3%；默认只切一半，TP=8 时每张卡约多 1% | 忽略 |
-| 额外 kernel | 4 个线性层 × 2（shrink + expand）× 80 层 = **640 次 / 步** | q/k/v 合并成一层、gate/up 合并成一层，所以每个 Transformer 层是 `qkv_proj`、`o_proj`、`gate_up_proj`、`down_proj` 四个。与[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)里一步上千个 kernel 同量级，**必须进 CUDA graph** |
+| 额外 kernel | 4 个线性层 × 2（shrink + expand）× 80 层 = **640 次 / 步** | q/k/v 合并成一层、gate/up 合并成一层，所以每个 Transformer 层是 `qkv_proj`、`o_proj`、`gate_up_proj`、`down_proj` 四个。与[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)里一步上千个 kernel 同量级，**必须进 CUDA graph** |
 | fp32 中间缓冲 | `[num_slices, tokens, r]`，每层 `torch.empty` 一次 | 64 个请求 decode 时 `qkv_proj` 是 `3 × 64 × 16 × 4 B = 12 KiB`；prefill 2050 token 时 384 KiB，都可忽略 |
 | 元数据 | 每步一次 `sort` + `unique` + 若干 H2D | 每步一次，与层数无关 |
 
@@ -499,7 +499,7 @@ GPU 上只有 `max_loras` 个槽位，一步里用到的 adapter 就不能超过
 
 ### 7. 对 CUDA graph 的影响
 
-[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)说 CUDA graph 要求图内的 kernel 序列和形状固定。LoRA 路径的 640 个 kernel 只在有 LoRA 请求时才需要，于是「本步有几组 adapter」成了图的一个维度：图的描述里多了 `num_active_loras` 这个字段（`vllm/v1/worker/gpu/cudagraph_utils.py`），`get_lora_capture_cases()`（`vllm/v1/worker/gpu/lora_utils.py`）决定录哪几种。以 `max_loras = 8` 为例：
+[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)说 CUDA graph 要求图内的 kernel 序列和形状固定。LoRA 路径的 640 个 kernel 只在有 LoRA 请求时才需要，于是「本步有几组 adapter」成了图的一个维度：图的描述里多了 `num_active_loras` 这个字段（`vllm/v1/worker/gpu/cudagraph_utils.py`），`get_lora_capture_cases()`（`vllm/v1/worker/gpu/lora_utils.py`）决定录哪几种。以 `max_loras = 8` 为例：
 
 | 配置 | 录的 `num_active_loras` | 说明 |
 |---|---|---|
@@ -655,7 +655,7 @@ def _merge_multimodal_embeddings(inputs_embeds, multimodal_embeddings, is_multim
 掩码由 `EncoderRunner.gather_mm_embeddings()`（`vllm/v1/worker/gpu/mm/encoder_runner.py`）构造：对本步每个还在 prefill 的请求，找出与 `[num_computed_tokens, num_computed_tokens + num_scheduled_tokens)` 这个窗口重叠的图，只取 encoder 输出的对应片段。
 
 > [!NOTE] encoder 输出取不到时会怎样
-> encoder 输出从 `EncoderCache.encoder_outputs[identifier]` 取，这是一个普通的 `dict[str, torch.Tensor]`。取不到会报 `Encoder cache miss`。唯一的例外是投机解码的 draft 多看了一个位置、读到了尚未编码的下一张图，这时退回用查表的 embedding 起草（见[《GPU 执行》的投机解码一章](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)）。
+> encoder 输出从 `EncoderCache.encoder_outputs[identifier]` 取，这是一个普通的 `dict[str, torch.Tensor]`。取不到会报 `Encoder cache miss`。唯一的例外是投机解码的 draft 多看了一个位置、读到了尚未编码的下一张图，这时退回用查表的 embedding 起草（见[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html)）。
 
 ### 3. encoder 的独立执行与预算
 

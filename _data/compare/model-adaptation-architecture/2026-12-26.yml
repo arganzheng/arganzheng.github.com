@@ -93,7 +93,7 @@ removed:
     why: "打分没有依据。"
   - item: "运行时数据流上的对象表（五行）"
     status: 合并
-    to: "[《Scheduler》](/scheduler-batch-and-fairness.html)、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)"
+    to: "[《Scheduler》](/scheduler-batch-and-fairness.html)、[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)"
     why: "那两篇已经讲过，这里只留接缝图和链接。"
   - item: "动态部分与静态部分的对照表"
     status: 合并
@@ -105,7 +105,7 @@ removed:
     why: "指标和排查方法在那两篇里讲得更完整。"
   - item: "MTP 的预算、预留槽位、回退过程"
     status: 合并
-    to: "[《GPU 执行》第七章](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)"
+    to: "[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html)"
     why: "所有投机解码方法共用这套机制，这里只讲 MTP 怎样接进来。"
   - item: "DeepSeek 的「三层架构」「接入的本质」两节"
     status: 合并

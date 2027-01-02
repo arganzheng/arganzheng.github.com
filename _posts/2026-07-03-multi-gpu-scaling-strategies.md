@@ -4,7 +4,7 @@ series: deep-dive-into-vllm
 title: 大模型推理系统揭秘（09）：Multi-GPU：一张卡不够时如何扩展？
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-30
+updated: 2027-01-02
 date: 2026-07-03
 ---
 
@@ -26,29 +26,40 @@ date: 2026-07-03
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：缺什么决定切哪一维，切法决定通信的位置与频率，组合方式决定通信落在哪条链路
+%% 图：本篇主线：先分清缺什么，再看每种切法切什么、传什么，最后组合起来放到机器上
 flowchart TB
-    Q{"缺的是容量<br/>还是吞吐？"}
-    Q -->|"装不下"| CUT["<b>切哪一维（第三至六章）</b><br/>• TP：一个 Linear 放不下 → 层内按行列切（第三章）<br/>• PP：整个模型太大 → 按层分成 Stage（第四章）<br/>• EP：Expert 太多 → 按 Expert 切（第五章）<br/>• CP：上下文太长 → 按序列切（第六章）"]
-    Q -->|"装得下但不够快"| DPN["<b>DP：整个模型复制一份（第二章）</b><br/>• 什么都不切，各副本处理不同请求<br/>• 永远是最外层"]
-    CUT -- "每种切法带来一种通信" --> COMM["<b>切法一定，通信的位置与频率就定了（第三至六章）</b><br/>• TP：每层两次 All-Reduce，频率最高（第三章）<br/>• PP：只在 Stage 边界一次 P2P send（第四章）<br/>• EP：每个 MoE 层一次 Dispatch、一次 Combine（第五章）<br/>• CP：每层收齐 K、V，或合并部分结果（第六章）"]
-    COMM -- "几种切法叠在一起用" --> COMBO["<b>混合并行与 rank 布局（第七章第 1、6 节）</b><br/>• 按模型规模与场景选组合<br/>• rank 按 DP × PP × PCP × TP 排布，TP 在最内层<br/>• TP 组 rank 相邻、PP 组隔一个 TP 组、DP 组隔一整个副本"]
-    DPN -- "整组卡再复制 N 份，放在最外层" --> COMBO
-    COMBO -- "rank 摆定，每组通信走哪条链路" --> LINK["<b>通信落在哪条链路上（第七章第 2 节）</b><br/>• 机内：NVLink / NVSwitch<br/>• 跨节点：显存 → PCIe → 网卡 → IB 或 RoCE<br/>• 两者差一个数量级，所以高频通信必须留在机内"]
-    LINK -- "链路定了，再把通信藏起来" --> OPT["<b>让通信不出现在关键路径上（第七章第 4、5 节）</b><br/>• 与计算重叠、减少同步点<br/>• 定位时先分清是带宽不够还是在等人"]
+    Q{"缺的是吞吐<br/>还是容量？<br/>（第一章）"}
+    subgraph COPY["装得下，但不够快：复制"]
+        DP["<b>DP（第二章）</b><br/>• 什么都不切，各副本处理不同请求<br/>• 普通模型的副本之间不通信<br/>• 前缀缓存不共享，要挑副本<br/>• 叠加时永远在最外层"]
+    end
+    subgraph CUT["装不下：切开，每种切法带来一种通信"]
+        direction TB
+        TP["<b>TP：一个 Linear 放不下（第三章）</b><br/>• 层内按列切、按行切，成对用<br/>• 每层两次 All-Reduce，频率最高<br/>• 直接加在一步的时间上，要留在机内"]
+        PP["<b>PP：整个模型太大（第四章）</b><br/>• 按层分成 Stage<br/>• 只在 Stage 边界传一次 hidden_states，可以跨机<br/>• 单个请求不会变快，要同时放几个 microbatch"]
+        EP["<b>EP：Expert 太多（第五章）</b><br/>• 按 Expert 分到各张卡<br/>• 每个 MoE 层一次 Dispatch、一次 Combine<br/>• 副本要一起走每一步，热门 Expert 多放几份"]
+        CP["<b>CP：上下文太长（第六章）</b><br/>• 按 token 切<br/>• PCP 每层收齐 K、V，DCP 合并部分结果"]
+        TP -- "层太多，一台机器放不下" --> PP
+        PP -- "MoE：大头是 Expert" --> EP
+        EP -- "权重放下了，轮到上下文" --> CP
+    end
+    COMBO["<b>组合起来（第七章）</b><br/>• rank 按 DP × PP × PCP × TP 排布，TP 在最内层<br/>• 机内走 NVLink，跨机走网卡，差一个数量级<br/>• 让通信和计算重叠，减少同步点<br/>• 觉得慢时，先分清是带宽不够还是在等人<br/>• 按模型规模和场景选组合"]
+    Q -- "吞吐" --> DP
+    Q -- "容量" --> TP
+    DP -- "整组卡再复制 N 份" --> COMBO
+    CP -- "几种切法叠在一起用" --> COMBO
     classDef q fill:#f5f5f5,stroke:#616161
+    classDef copy fill:#fff8e1,stroke:#f9a825
     classDef cut fill:#e3f2fd,stroke:#1565c0
-    classDef comm fill:#fff8e1,stroke:#f9a825
-    classDef opt fill:#e8f5e9,stroke:#2e7d32
+    classDef combo fill:#e8f5e9,stroke:#2e7d32
     class Q q
-    class CUT,DPN cut
-    class COMM,COMBO comm
-    class LINK,OPT opt
+    class DP copy
+    class TP,PP,EP,CP cut
+    class COMBO combo
 ```
 
 **说明**：
 
-- **缺的是容量还是吞吐**：这个分叉决定了后面的全部选择。容量不够，是被迫拆开，拆开就一定要通信；吞吐不够，是整体复制，普通模型的副本之间不用传任何激活。所以先分清是哪一种。
+- **缺的是吞吐还是容量**：这个分叉决定了后面的全部选择。容量不够，是被迫拆开，拆开就一定要通信；吞吐不够，是整体复制，普通模型的副本之间不用传任何激活。所以先分清是哪一种。
 - **切哪一维**：四种切法对应四种「太大」，不能互相替代，实际部署常常同时用两三种。
   - TP（Tensor Parallelism，[第三章](#三tp-tensor-parallelism每一层都切开)）
   - PP（Pipeline Parallelism，[第四章](#四pp-pipeline-parallelism按层分成-stage)）
@@ -72,35 +83,6 @@ Table: 五种并行策略的选择表
 
 TP、PP、EP、CP 解决的是「装不下」，DP 解决的是「不够快」，所以 DP 总在最外层：先用切法把模型放进一组卡，再把这组卡整体复制几份。
 
-训练也用这五种策略，但显存里装的东西不一样。同样是 Llama-3-70B：
-
-| 显存里放什么 | 训练（Adam，混合精度） | 推理（bf16） |
-|---|---|---|
-| 权重 | fp32，每个参数 4 字节 | bf16，每个参数 2 字节 |
-| 梯度 | 4 字节 | 没有 |
-| 优化器状态 | m、v 各 4 字节 | 没有 |
-| **固定的部分合计** | 每个参数 16 字节，约 **1130 GB** | 每个参数 2 字节，约 **141 GB** |
-| 随负载增长的部分 | 为反向传播保存的激活，随 batch 和序列长度增长 | KV，随并发请求数和上下文长度增长 |
-
-Table: 训练和推理的显存构成（Llama-3-70B）
-
-8 张 H100 一共 640 GB，推理放得下，训练连固定的部分都放不下。所以训练还有专门切权重、梯度和优化器状态的 ZeRO（Zero Redundancy Optimizer）和 FSDP（Fully Sharded Data Parallel）。推理没有梯度和优化器状态，用不上它们。
-
-同一种切法，两边在意的东西也不同：
-
-| 策略 | 训练 | 推理 | 为什么不同 |
-|---|---|---|---|
-| DP | 每个 step 归约一次梯度 | 副本之间不通信，只由调度器分发请求 | 推理没有梯度 |
-| ZeRO / FSDP | 切优化器状态、梯度、参数 | 没有；权重放不下就用 TP、PP | 要切的状态多半不存在 |
-| TP | 切权重和层内激活<br/>每层前向 2 次、反向 2 次 All-Reduce | 切权重和 KV<br/>每层 2 次 All-Reduce | 训练一次传得多，看**带宽**<br/>decode 一次只有几百 KiB，但每出一个 token 都要走完所有层，看**延迟** |
-| PP | 气泡用 micro-batch 填<br/>边界传激活和梯度 | 气泡用并发请求填<br/>边界只传激活 | micro-batch 数由配置定<br/>并发请求数由线上流量定，长短不一，更难填满 |
-| CP | 切激活，前向、反向都要传 K、V | 切长 prompt 的 prefill，或 decode 时的 KV | decode 每步只算一个新 token，要切的是 KV |
-| EP | 前向、反向各有 Dispatch 和 Combine | 只有前向的 Dispatch 和 Combine | 推理没有反向；批次小，更在意 All-to-All 的延迟 |
-
-Table: 同一种并行策略，训练和推理的差别
-
-训练一侧的推导见[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html#2-并行是状态的放置方案)。
-
 ### 2. 同样 8 张卡，三种用法差多少
 
 先看一笔具体的账：8 张 H100，跑 Llama-3-70B，每个请求 2050 个输入 token、300 个输出 token，整个请求的 KV 约 734 MiB。
@@ -120,9 +102,9 @@ Table: 同一种并行策略，训练和推理的差别
 | 二 | DP | 请求发给哪个副本<br/>前缀缓存为什么不共享<br/>DP2×TP4 和 TP8 怎么选 |
 | 三 | TP | Column Parallel 和 Row Parallel 怎样配对<br/>一层 Transformer 怎样切<br/>每步传多少，由谁来做 All-Reduce |
 | 四 | PP | Stage 和 KV cache 怎样分<br/>prefill 和 decode 怎样走过各个 Stage<br/>流水线气泡，最慢的 Stage<br/>单个请求为什么不会变快 |
-| 五 | EP | Router、Dispatch、Expert 计算、Combine<br/>All-Gather 与 All-to-All 两种做法<br/>副本为什么要一起走<br/>热门 Expert 怎样处理 |
+| 五 | EP | Router、Dispatch、Expert 计算、Combine<br/>All-Gather 与 All-to-All 两种做法<br/>副本里还有 TP 时怎样避免重复计算<br/>副本为什么要一起走<br/>热门 Expert 怎样处理 |
 | 六 | CP | 按 token 切以后缺什么<br/>PCP 分担 prefill<br/>DCP 分担存 KV<br/>和 Ring Attention 的区别 |
-| 七 | 混合并行 | rank 的排布<br/>通信走哪条链路<br/>通信与计算重叠<br/>慢了怎么查 |
+| 七 | 混合并行 | rank 的排布<br/>通信走哪条链路<br/>通信与计算重叠<br/>慢了怎么查<br/>和训练时有什么不同 |
 | 八 | 本文小结 | 六条要点 |
 | 九 | 自测 | 5 道题 |
 
@@ -224,7 +206,7 @@ DP 是每张卡处理不同的请求，TP 是几张卡一起算同一个请求�
 
 ![Column Parallel 与 Row Parallel 的切法](/img/in-post/multi-gpu-scaling-strategies-column-row-parallel.svg)
 
-上排的 $$W_1$$ 和下排的 $$W_2$$ 是前后两个矩阵，$$W_{10}$$ 是 $$W_1$$ 分到第 0 张卡的那一份。d 是每张卡分到的列数或行数。
+$$W_{10}$$ 是 $$W_1$$ 分到第 0 张卡的那一份。d 是每张卡分到的列数或行数。
 
 | | Column Parallel | Row Parallel |
 |---|---|---|
@@ -254,9 +236,7 @@ Table: Column Parallel 与 Row Parallel 的区别
 
 ![W₁ 按列切、W₂ 按行切的形状](/img/in-post/multi-gpu-scaling-strategies-tp-split-shapes.svg)
 
-每张卡刚算出的 $$Y_i$$ 留在本卡，直接乘自己的 $$W_{2i}$$，只在最后做一次 All-Reduce：
-
-![Linear 1 列切、Linear 2 行切（TP=4）](/img/in-post/multi-gpu-scaling-strategies-two-linears-column-row.svg)
+每张卡刚算出的 $$Y_i$$ 留在本卡，直接乘自己的 $$W_{2i}$$，得到部分和 $$Z_i$$。只在最后做一次 All-Reduce，如图的下半部分。
 
 写成式子，就是把一次矩阵乘拆成四段再相加，每张卡算其中一段：
 
@@ -306,6 +286,7 @@ Table: Transformer 各部分的 TP 方式
 
 - **Attention**：64 个 Head 分到 8 张卡，每卡 8 个；KV Head 只有 8 个，每卡 1 个。所以 **KV cache 也跟着切成了 8 份**，每张卡算自己的 Head 时只读自己的 KV。
 - **MLP**：中间的 28672 维切成 8 份，每卡 3584 维。
+- **RMSNorm 和残差**：输入已经合并好，每张卡各算一遍，不用通信。
 - **All-Reduce**：每层 2 次，80 层就是 **160 次 All-Reduce**，每生成一个 token 都要走一遍。
 
 ### 6. 每步要传多少
@@ -384,7 +365,12 @@ Table: H100、TP = 8 时按大小选择 All-Reduce 实现（v0.35.0 默认配置
 
 All-Reduce 做完之前，后面的计算不能开始，所以它的时间会直接加到每一步上：
 
-![All-Reduce 位于每层的关键路径](/img/in-post/multi-gpu-scaling-strategies-all-reduce-critical-path.svg)
+![两张卡的时间条：先等最慢的卡，再一起传，传完才能往下算](/img/in-post/multi-gpu-scaling-strategies-all-reduce-critical-path.svg)
+
+**说明**：
+
+- **先等最慢的卡**。GPU 0 算完了也不能走，要等 GPU 1 也交出部分和。
+- **再等传完**。同样 4 MiB，走机内要 16 µs，走跨机要 147 µs，比一段计算还长。这两个数怎样算出来，见[下一小节](#82-走机内和走网卡差多少)。
 
 一次通信的时间可以粗略分成两部分：
 
@@ -584,10 +570,10 @@ graph LR
 
 #### 1.1 每个 Token 只用几个 Expert
 
-MoE（Mixture of Experts）模型把一层的 FFN 换成很多个小的 FFN，每个叫一个 **Expert**。每个 Token 先过一个很小的 **Router**（也叫 Gate），选出 Top-K 个 Expert，只由它们来算，再按路由权重加起来。例如一个 Token 选了 E3（权重 0.7）和 E17（权重 0.3）：
+MoE（Mixture of Experts）模型把一层的 FFN 换成很多个小的 FFN，每个叫一个 **Expert**。每个 Token 先过一个很小的 **Router**（也叫 Gate），选出 Top-K 个 Expert，只由它们来算，再按路由权重加起来。例如一个 Token 选了 E0 和 E2，权重各 0.5：
 
 $$
-y = 0.7 \times E_3(x) + 0.3 \times E_{17}(x)
+y = 0.5 \times E_0(x) + 0.5 \times E_2(x)
 $$
 
 - **Router** 是一个小的线性层：用这个 Token 的 `hidden_states` 给每个 Expert 打一个分，取最高的 K 个，分数归一化以后就是路由权重。
@@ -642,13 +628,16 @@ Table: 四个 Token 在两张卡上的部分和与最终结果
 
 #### 3.2 一张卡上的多个 Expert 怎样一起算
 
-一张卡通常同时放着几十个 Expert，每个收到的 Token 数还不一样，所以先按 Expert ID 给 Token 分组：
+一张卡通常同时放着几十个 Expert，每个收到的 Token 数还不一样。逐个 Expert 启动一次 GPU 计算太慢，vLLM 的办法是先把 Token 按 Expert 排好，再用一次 kernel 把所有 Expert 一起算完，这叫 **Grouped GEMM**。
 
-![GPU 0 本地分组的数据流](/img/in-post/multi-gpu-scaling-strategies-local-expert-grouping.svg)
+还是上面 4 个 Token，看 GPU 0 怎样算出那一行部分和 1、6、0、4：
 
-逐个 Expert 启动一次 GPU 计算太慢，分好组以后用一次 kernel 把所有 Expert 一起算完，这叫 **Grouped GEMM**：
+![Grouped GEMM：按 Expert 排序，用一次 kernel 算完一张卡上的多个 Expert](/img/in-post/multi-gpu-scaling-strategies-grouped-gemm.svg)
 
-![Grouped GEMM：一张 GPU 上多个 Expert 的批量计算](/img/in-post/multi-gpu-scaling-strategies-grouped-gemm.svg)
+1. **摊成行**。一个 Token 选了本卡几个 Expert，就占几行。t1 两个都选中，占两行；t2 一个也没选中，不出现。
+2. **按 Expert 排好**。同一个 Expert 的行挨在一起，成为一个小矩阵。每组从第几行开始，记在 `offset` 里。
+3. **一次 kernel**。kernel 拿着 `offset`，知道哪几行乘哪个 Expert 的权重。两组行数不同也没关系。
+4. **加回去**。每行乘上自己的路由权重，同一个 Token 的几行相加。
 
 Grouped GEMM 省的是一次次启动的开销，省不掉另一个问题：**每个 Expert 分到的 Token 太少时，GPU 填不满**。GPU 一次按 128 行左右的小块来算，某个 Expert 只收到 1 个 Token，这一块也要占满一次。decode 时尤其明显，要靠更多的并发来填，见[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html#2-为什么-moe-的-gemm-天然低效)。
 
@@ -660,21 +649,25 @@ Grouped GEMM 省的是一次次启动的开销，省不掉另一个问题：**�
 
 #### 4.1 只发给目标 Expert 所在的卡
 
-All-Gather 有浪费。上面的例子里，t1 的两个 Expert 都在 GPU 0 上，根本不用发给 GPU 1。另一种做法是只发给目标 Expert 所在的 GPU。每张卡都给其他卡发不同的内容，这种通信叫 **All-to-All**。下面以 4 张卡、64 个 Expert 为例，GPU 0 的 6 个 Token 按目标 GPU 分头发出去：
+All-Gather 有浪费。上面的例子里，t1 的两个 Expert 都在 GPU 0 上，根本不用发给 GPU 1。另一种做法是只发给目标 Expert 所在的 GPU。每张卡都给其他卡发不同的内容，这种通信叫 **All-to-All**。
 
-![All-to-All Dispatch](/img/in-post/multi-gpu-scaling-strategies-all-to-all-dispatch.svg)
-
-发送之前要先按目标 GPU 把 Token 重排、打包，并记下每个 Token 的原始位置、Expert ID 和路由权重，Combine 时才能放回原位。整个过程连起来是这样，只画其中两张卡：
-
-![MoE + EP 执行过程全图](/img/in-post/multi-gpu-scaling-strategies-moe-ep-overview.svg)
-
-$$t_0$$ 选了 $$E_3$$ 和 $$E_{17}$$，一个在本卡，一个在 GPU 1，所以两张卡上都算了 $$t_0$$，最后回到 GPU 0 加权求和。
-
-#### 4.2 用同样 4 个 Token 走一遍
-
-代入上一节的 4 个 Token，All-Gather 要发 4 份，All-to-All 只要发 2 份，结果一样：
+同样 4 个 Token，All-Gather 要发 4 份，All-to-All 只要发 2 份，结果一样：
 
 ![EP 的 All-to-All 做法：只把 Token 发给目标 Expert 所在的 GPU](/img/in-post/multi-gpu-scaling-strategies-ep-alltoall.svg)
+
+t0 选了 E0 和 E2，一个在本卡，一个在 GPU 1，所以两张卡上都算了 t0，最后回到 GPU 0 相加。
+
+#### 4.2 发送之前：重排、打包、记下原位置
+
+All-Gather 每张卡收到的都一样，顺序也固定。All-to-All 发给每张卡的内容不同，个数也不同，所以发送之前要先整理：
+
+![发送缓冲区：按目标 GPU 重排，每份记下原位置、Expert ID 和路由权重](/img/in-post/multi-gpu-scaling-strategies-all-to-all-dispatch.svg)
+
+1. **按目标 GPU 重排**。发给同一张卡的挨在一起，再告诉对方一共几份，对方才知道收多少。
+2. **每份带上三样东西**。Expert ID 告诉对方用哪个 Expert 算，路由权重用来加权，原位置留给 Combine。
+3. **Combine 按原位置加回去**。对方算完，结果沿原路发回。GPU 1 发回的 3 加到位置 0，和本卡算的 1 合成 4。
+
+这些整理也要花时间，所以卡少时，All-to-All 省下的流量不一定抵得过它。
 
 #### 4.3 卡越多，All-to-All 省得越多
 
@@ -740,9 +733,23 @@ Attention 不受影响，每个副本仍按 TP 切 Head，各管各的请求和 
 - **关闭时**，每个副本各有一套 Expert，按 TP 切开，副本之间不通信。
 - **打开时**，全部副本共用一套 Expert，每卡放 8 个完整的。Expert 占的显存省下一半，副本之间从此要在每个 MoE 层交换 Token。
 
-#### 5.3 例子：DeepSeek-V3 用 16 张卡
+#### 5.3 副本里还有 TP：先各分一份，免得重复算
 
-大型 MoE 常用很多个单卡副本。DeepSeek-V3 用两台机器、16 张卡，写 `--data-parallel-size 16 --enable-expert-parallel`，每张卡一个副本：
+DP = 2、TP = 4 时还有一个麻烦。Attention 做完 All-Reduce，同一个副本的 4 张卡手里是**同样的** Token。如果照[第 3 节](#3-默认做法all-gather-加-reduce-scatter)直接在 8 张卡之间 All-Gather，每个 Token 就会出现 4 次，Expert 也要算 4 遍。
+
+vLLM 的做法是先分再合：
+
+![副本里有 TP 时，4 张卡先各取四分之一的 Token，算完再收齐](/img/in-post/multi-gpu-scaling-strategies-ep-sequence-parallel.svg)
+
+- **先分**：副本内的 4 张卡各留四分之一，8 个 Token 每卡 2 个。Token 数除不尽时先补齐，最后再去掉。
+- **中间不变**：8 张卡各拿着不同的 Token，按前面讲的做法交换和计算。
+- **后合**：副本内再做一次 All-Gather，4 张卡又都有全部 8 个结果。
+
+所以每个 MoE 层比 TP = 1 时多一次副本内的 All-Gather，它走机内。源码里的开关是 `use_sequence_parallel_moe`：打开了 EP，而且 DP 和 TP 都大于 1 时自动生效。H100 上默认的 `allgather_reducescatter` 和 DeepEP 都这样做，代码见[《MoE 的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#8-vllm-里-tpdp-与-ep-叠加)。
+
+#### 5.4 例子：DeepSeek-V3 用 16 张卡
+
+大型 MoE 常用很多个单卡副本。DeepSeek-V3 用两台机器、16 张卡，写 `--data-parallel-size 16 --enable-expert-parallel`，每张卡一个副本，也就没有上面的重复：
 
 | 每张卡放什么 | 怎样算 | 显存 |
 |---|---|---:|
@@ -796,11 +803,7 @@ vLLM 的办法叫 EPLB（Expert Parallelism Load Balancer），用 `--enable-epl
 
 ### 2. 按 token 切以后缺什么
 
-把一条序列切成几个 chunk，每张卡一个。以 64K 的序列、4 张卡为例：
-
-![64K 序列切成 4 个 chunk](/img/in-post/multi-gpu-scaling-strategies-cp-sequence-chunks.svg)
-
-每张卡就只算自己那些 token 的 Q、K、V，也可以只存自己那个 chunk 的 KV。MLP 一个 token 一个 token 地算，切开没有影响。麻烦在 Attention：后面的 token 要看前面所有 token 的 K、V，而它们在别的卡上：
+把一条序列切成几个 chunk，每张卡一个。每张卡就只算自己那些 token 的 Q、K、V，也可以只存自己那个 chunk 的 KV。MLP 一个 token 一个 token 地算，切开没有影响。麻烦在 Attention：后面的 token 要看前面所有 token 的 K、V，而它们在别的卡上。以 64000 个 token、4 张卡为例：
 
 ![序列切成 4 个 chunk 以后，每张卡的 Q 要看哪些卡上的 K、V](/img/in-post/multi-gpu-scaling-strategies-cp-blocks.svg)
 
@@ -809,7 +812,21 @@ vLLM 的办法叫 EPLB（Expert Parallelism Load Balancer），用 `--enable-epl
 - **搬 K、V**：把别的卡上的 K、V 拿过来，在本卡算完。可以一次 All-Gather，也可以沿着环一站一站传。
 - **搬 Q 和结果**：K、V 留在原处，每张卡用同一个 Q 查自己那个 chunk，最后把各卡的部分结果合并。
 
-prefill 时 Q 很多，K、V 反正也要存下来，适合搬 K、V，这就是 PCP。decode 时每步只有一个新 token 的 Q，搬 Q 和结果最省，这就是 DCP。
+两条路差多少，用 DeepSeek-V3 算一下。一条 128K 的 prompt，KV 一共 8.6 GiB，分到 8 张卡，decode 出一个 token：
+
+| | 每张卡每层要收什么 | 每层 | 61 层合计 |
+|---|---|---:|---:|
+| 搬 K、V | 另外 7 张卡上的 KV | 约 126 MiB | 约 7.5 GiB |
+| 搬 Q 和结果 | 这个 token 其余 Head 的 Q，约 126 KiB<br/>各卡的部分结果和 $$S_i$$，约 28 KiB | 约 154 KiB | 约 9.2 MiB |
+
+Table: decode 一个 token，两条路各要传多少（DeepSeek-V3，8 张卡，BF16）
+
+**说明**：
+
+- **搬 K、V 的量随上下文增长**，每出一个 token 都要重来一次。机内 450 GB/s，7.5 GiB 要传约 18 ms。
+- **搬 Q 和结果的量和上下文长度无关**。V3 有 128 个 Head，每个 Head 的 Q 是 576 个数，结果是 128 个数。每张卡只有其中 16 个 Head 的 Q，所以要先收齐。
+
+所以 decode 适合搬 Q 和结果，这就是 DCP。prefill 正好反过来：Q 和 K、V 一样多，而且 K、V 反正要存下来，搬一次就够，适合搬 K、V，这就是 PCP。
 
 ### 3. PCP：几张卡分着读一条 prompt
 
@@ -849,7 +866,7 @@ vllm serve deepseek-ai/DeepSeek-V3.2 --tensor-parallel-size 4 \
 
 ### 4. DCP：几张卡分着存 KV
 
-DCP（Decode Context Parallelism）把 KV 按 token 分到几张卡，不再各存一份。新 token 的 Q 每张卡都有，各自只查本卡的 KV，再把结果合起来。
+DCP（Decode Context Parallelism）把 KV 按 token 分到几张卡，不再各存一份。新 token 的 Q 先让每张卡都有一份，各自只查本卡的 KV，再把结果合起来。
 
 #### 4.1 部分结果怎样合并
 
@@ -877,7 +894,7 @@ $$
 
 > [!NOTE] 实际传的是和的对数
 >
-> 各个 $$e^s$$ 加起来可能很大，所以传的是它的对数（LSE，log-sum-exp）。同样的合并技巧在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)的 FlashAttention 里也用到，那里合并的是一张卡上先后算的几块。
+> 各个 $$e^s$$ 加起来可能很大，所以传的是它的对数（LSE，log-sum-exp）。同样的合并技巧在[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html)的 FlashAttention 里也用到，那里合并的是一张卡上先后算的几块。
 
 #### 4.3 能省多少，什么时候有用
 
@@ -894,16 +911,7 @@ Table: 一条 128K 的 prompt，DeepSeek-V3 的 KV 怎样存
 
 ### 5. 和 Ring Attention 有什么不同
 
-说到 Context Parallelism，常见的例子是 Ring Attention。它也把序列切成 chunk 分到几张卡，但不 All-Gather KV，而是让 KV 在卡之间转圈：
-
-```mermaid
-%% 图：Ring Attention：4 个 GPU 各持一段序列，K、V 沿环传递四步凑出全局注意力
-graph LR
-    G0["<b>GPU 0</b><br/>$$t_1$$–$$t_{16000}$$"] -->|"$$K_0 V_0$$"| G1["<b>GPU 1</b><br/>$$t_{16001}$$–$$t_{32000}$$"]
-    G1 -->|"$$K_1 V_1$$"| G2["<b>GPU 2</b><br/>$$t_{32001}$$–$$t_{48000}$$"]
-    G2 -->|"$$K_2 V_2$$"| G3["<b>GPU 3</b><br/>$$t_{48001}$$–$$t_{64000}$$"]
-    G3 -->|"$$K_3 V_3$$"| G0
-```
+说到 Context Parallelism，常见的例子是 Ring Attention。它也把序列切成 chunk 分到几张卡，但不 All-Gather KV，而是让 KV 在卡之间转圈。
 
 每张卡先用自己的 Q 算本地这个 chunk 的 KV，然后把 KV 交给下一张卡，再算刚收到的那个。4 张卡走 4 步，每个 Q 就见过了全部 KV，每一步的部分结果用[第 4 节](#4-dcp几张卡分着存-kv)的办法合并。
 
@@ -976,41 +984,12 @@ Table: 三种链路的带宽与用途
 
 ### 3. 一步怎样发下去、收回来
 
-#### 3.1 用共享内存广播，只有一张卡回结果
+一步的输入和结果不走 GPU 之间的通信。`SchedulerOutput` 写进 CPU 上的一块共享内存，同一个副本的所有 worker 读到同一份；算完只有 `output_rank` 交结果，它是最后一个 Stage 的第一张卡。过程见[《vLLM 整体架构》](/vllm-architecture-overview.html#2-两道边界上传什么)。
 
-TP 的几张卡要算同一批请求，必须拿到完全一样的输入。这部分不走 GPU 之间的通信，而是走 CPU 上的共享内存。以 TP = 2 为例：
+多卡时要留意两点：
 
-```mermaid
-%% 图：TP=2 一个 decode step 的消息路径：SchedulerOutput 经共享内存广播给全部 worker，只有 output_rank 回传结果
-sequenceDiagram
-    participant E as EngineCore<br/>(Scheduler)
-    participant X as MultiprocExecutor
-    participant Q as rpc_broadcast_mq<br/>(共享内存 MessageQueue)
-    participant W0 as WorkerProc rank 0<br/>(TP rank 0 = output_rank)
-    participant W1 as WorkerProc rank 1<br/>(TP rank 1)
-    E->>X: execute_model(scheduler_output)
-    X->>Q: enqueue(("execute_model", args, output_rank=0))
-    Note over X,Q: collective_rpc 只写一次，所有 worker 读到同一份 SchedulerOutput
-    Q-->>W0: dequeue
-    Q-->>W1: dequeue
-    activate W0
-    activate W1
-    W0->>W0: worker.execute_model() 前向
-    W1->>W1: worker.execute_model() 前向
-    W0<<->>W1: All-Reduce（TP 组，每层 2 次，用哪种实现见第三章第 7 节）
-    deactivate W1
-    Note over W1: rank != output_rank，返回值丢弃，不回复
-    W0->>X: worker_response_mq.enqueue((SUCCESS, ModelRunnerOutput))
-    deactivate W0
-    X->>E: ModelRunnerOutput（sampled token ids）
-```
-
-- **每张卡一个 worker 进程**（`WorkerProc`），平时就等在 `rpc_broadcast_mq` 上，来一份 `SchedulerOutput` 就算一步。
-- **只有 `output_rank` 交结果**：它是最后一个 Stage 的第一张卡。用 PP 时，前面几个 Stage 手里只有 `hidden_states`，没有 token。
-- **PP 的 `hidden_states` 不经过这个队列**：后面的 Stage 先用 `irecv_tensor_dict()` 从上一个 Stage 的卡上收，再开始算；前面的 Stage 算完用 `isend_tensor_dict()` 发出去，不等对方收完。
+- **PP 的 `hidden_states` 不经过这个队列**：后面的 Stage 先用 `irecv_tensor_dict()` 从上一个 Stage 的卡上收，再开始算；前面的 Stage 算完用 `isend_tensor_dict()` 发出去，不等对方收完。它们手里只有 `hidden_states`，没有 token，所以不回结果。
 - **每个副本都有自己的一套**：一个 EngineCore 加 TP × PP 个 worker。上面 8 张卡的例子里，两台机器各有一套。
-
-#### 3.2 多卡部署多出来的对象
 
 和单卡相比，多卡部署多出来的就是下面这些对象。它们活多久、谁能看见，决定了通信发生在哪里：
 
@@ -1098,13 +1077,44 @@ Table: 应用侧常见的通信现象
 
 Table: 按情况选择并行方式
 
+### 7. 和训练时有什么不同
+
+这五种策略训练也用，但显存里装的东西不一样。同样是 Llama-3-70B：
+
+| 显存里放什么 | 训练（Adam，混合精度） | 推理（bf16） |
+|---|---|---|
+| 权重 | fp32，每个参数 4 字节 | bf16，每个参数 2 字节 |
+| 梯度 | 4 字节 | 没有 |
+| 优化器状态 | m、v 各 4 字节 | 没有 |
+| **固定的部分合计** | 每个参数 16 字节，约 **1130 GB** | 每个参数 2 字节，约 **141 GB** |
+| 随负载增长的部分 | 为反向传播保存的激活，随 batch 和序列长度增长 | KV，随并发请求数和上下文长度增长 |
+
+Table: 训练和推理的显存构成（Llama-3-70B）
+
+8 张 H100 一共 640 GB，推理放得下，训练连固定的部分都放不下。所以训练还有专门切权重、梯度和优化器状态的 ZeRO（Zero Redundancy Optimizer）和 FSDP（Fully Sharded Data Parallel）。推理没有梯度和优化器状态，用不上它们。
+
+同一种切法，两边在意的东西也不同：
+
+| 策略 | 训练 | 推理 | 为什么不同 |
+|---|---|---|---|
+| DP | 每个 step 归约一次梯度 | 副本之间不通信，只由调度器分发请求 | 推理没有梯度 |
+| ZeRO / FSDP | 切优化器状态、梯度、参数 | 没有；权重放不下就用 TP、PP | 要切的状态多半不存在 |
+| TP | 切权重和层内激活<br/>每层前向 2 次、反向 2 次 All-Reduce | 切权重和 KV<br/>每层 2 次 All-Reduce | 训练一次传得多，看**带宽**<br/>decode 一次只有几百 KiB，但每出一个 token 都要走完所有层，看**延迟** |
+| PP | 气泡用 micro-batch 填<br/>边界传激活和梯度 | 气泡用并发请求填<br/>边界只传激活 | micro-batch 数由配置定<br/>并发请求数由线上流量定，长短不一，更难填满 |
+| CP | 切激活，前向、反向都要传 K、V | 切长 prompt 的 prefill，或 decode 时的 KV | decode 每步只算一个新 token，要切的是 KV |
+| EP | 前向、反向各有 Dispatch 和 Combine | 只有前向的 Dispatch 和 Combine | 推理没有反向；批次小，更在意 All-to-All 的延迟 |
+
+Table: 同一种并行策略，训练和推理的差别
+
+训练一侧的推导见[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html#2-并行是状态的放置方案)。
+
 ## 八、本文小结
 
 - **DP** 复制整份模型，加吞吐，不加单个请求的速度。请求按负载分发，各副本的前缀缓存互不可见。
 - **TP** 把每一层切开：一对 Linear 先 Column Parallel、再 Row Parallel，中间的 softmax 和 SiLU 留在本卡算。单个请求变快，KV 也按 Head 切开。代价是每层两次 All-Reduce，都要等，所以留在一台机器里。
 - **PP** 按层分成 Stage，只在 Stage 边界传 `hidden_states`，适合跨机器。单个请求不会变快，要靠足够的并发填满各个 Stage，最慢的 Stage 决定多久出来一个 microbatch。
-- **EP** 把完整的 Expert 分到所有副本的卡上。默认用 All-Gather 加 Reduce-Scatter，卡多了改成 All-to-All；所有副本必须一起走每一步。
-- **CP** 按 token 切。PCP 让几张卡分着读 prompt，省时间；DCP 让几张卡分着存 KV，省显存。
+- **EP** 把完整的 Expert 分到所有副本的卡上。默认用 All-Gather 加 Reduce-Scatter，卡多了改成 All-to-All；副本里还有 TP 时，先各分一份 Token 再交换；所有副本必须一起走每一步。
+- **CP** 按 token 切。PCP 搬 K、V，让几张卡分着读 prompt，省时间；DCP 搬 Q 和部分结果，让几张卡分着存 KV，省显存。
 - **放到机器上时**，通信最频繁的 TP 组放在相邻的卡上，PP 可以跨机器。通信太慢时，先查链路，再考虑把一个 batch 拆成两半来重叠（DBO）。
 
 ## 九、自测

@@ -650,7 +650,7 @@ Table: 一步里的数据走哪条路
 - **attention 要分清两个请求**，靠的是 `seq_lens` 和 `block_table`：R1 的 q 读 block 3 和 1 里的 7 个位置，R0 的 q 只读 block 2 里的 3 个。
 - **`slot_mapping` 是新 K、V 写到哪一格**，等于 block 编号 × 4 + 块内偏移。R1 的位置 6 在第 2 个 block、偏移 2，写到 1 × 4 + 2 = 6；R0 写到 2 × 4 + 0、1、2，也就是 8、9、10。
 
-ModelRunner 怎样把 `SchedulerOutput` 变成这些张量，见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
+ModelRunner 怎样把 `SchedulerOutput` 变成这些张量，见[《GPU 执行（上）》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 
 ## 五、算子层：Attention 后端、CustomOp 与量化方法
 
@@ -668,7 +668,7 @@ Table: 算子层的三个入口
 
 #### 1.1 Attention 后端：整个 attention 换一份实现
 
-`Attention.__init__` 把本层的条件交给 `get_attn_backend`：每个头多宽、什么 dtype、KV 用什么 dtype、是不是 MLA、有没有滑动窗口。它从当前平台的候选里选出第一个都支持的，之后不再变。各个后端用什么 kernel、怎样分块，见[《GPU 执行》第五章](/gpu-execution-kernels-and-graphs.html#五减少-hbm-读写flashattention线性注意力层与算子融合)。
+`Attention.__init__` 把本层的条件交给 `get_attn_backend`：每个头多宽、什么 dtype、KV 用什么 dtype、是不是 MLA、有没有滑动窗口。它从当前平台的候选里选出第一个都支持的，之后不再变。各个后端用什么 kernel、怎样分块，见[《GPU 执行（上）》第五章](/gpu-execution-kernels-and-graphs.html#五减少-hbm-读写flashattention线性注意力层与算子融合)。
 
 #### 1.2 CustomOp：一个算子换一份实现
 
@@ -728,7 +728,7 @@ checkpoint 里写的是 `q_proj`、`k_proj`、`v_proj`，vLLM 里只有 `qkv_pro
 
 三个里只有一部分不量化时，vLLM 抛 `ValueError`（`Detected some but not all shards of … are quantized`）：它们已经合成一个参数，只能用同一种格式。
 
-各种量化格式怎样算，见[《GPU 执行》第六章](/gpu-execution-kernels-and-graphs.html#六低精度让每个数更小)。
+各种量化格式怎样算，见[《GPU 执行（上）》第六章](/gpu-execution-kernels-and-graphs.html#六低精度让每个数更小)。
 
 ### 2. 编译的边界
 
@@ -762,7 +762,7 @@ class Qwen3Model(nn.Module, EagleModelMixin):
 1. `forward` 里不按张量的**值**走 Python 分支，否则编译器追踪不下去。
 2. 新写的 attention 类算子要注册成自定义算子，并加进切图的列表。
 
-切图和融合的细节见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#5-切图的位置就是融合的边界)。
+切图和融合的细节见[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#5-切图的位置就是融合的边界)。
 
 ## 六、抽象的边界：仍需特化 kernel
 
@@ -1010,7 +1010,7 @@ MoE 把一个大 MLP 换成很多小 MLP（专家），路由器为每个 token 
 
 ### 3. MTP：同一个 checkpoint 建出第二个模型
 
-DeepSeek V3 的 checkpoint 里多带了一层，训练时就用来预测再下一个 token。用它当投机解码的 draft，不需要另外找小模型。投机解码的原理（draft 猜几个，target 一次验证）见[《GPU 执行》第七章](/gpu-execution-kernels-and-graphs.html#七投机解码一步产出多个-token)，这里只看怎样接进来。
+DeepSeek V3 的 checkpoint 里多带了一层，训练时就用来预测再下一个 token。用它当投机解码的 draft，不需要另外找小模型。投机解码的原理（draft 猜几个，target 一次验证）见[《GPU 执行（下）》](/gpu-execution-speculative-decoding.html)，这里只看怎样接进来。
 
 #### 3.1 模型层：改写架构名，再查一次注册表
 
@@ -1073,7 +1073,7 @@ return hidden_states, self.shared_head(hidden_states)
 
 #### 3.4 运行时层和算子层：复用投机解码的机制
 
-**运行时层先占位置，再按接受数回退。** draft token 要占 token 预算，KV 要预留位置；验证后只前进被接受的个数，被拒的位置下一步直接覆盖，见[《GPU 执行》的调度器与 KV 一节](/gpu-execution-kernels-and-graphs.html#5-scheduler-与-kvdraft-进预算预留-lookahead-槽位按拒绝数回退)。
+**运行时层先占位置，再按接受数回退。** draft token 要占 token 预算，KV 要预留位置；验证后只前进被接受的个数，被拒的位置下一步直接覆盖，见[《GPU 执行（下）》的调度器与 KV 一节](/gpu-execution-speculative-decoding.html#六kv-cachelookahead-与回退)。
 
 **算子层**的验证用公共的 `RejectionSampler`。
 
